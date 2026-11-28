@@ -28,14 +28,17 @@ import {
   openAssignLayerDialog,
   openCircleDialog,
   openEllipseDialog,
+  openExtrudeSurfaceDialog,
   openLayerEditDialog,
   openLayerNewDialog,
   openMovePointDialog,
   openPointDialog,
+  openRevolveSurfaceDialog,
 } from './geo-dialogs.js'
 import { currentLayer, layerRows } from './geo-model.js'
 import { GEO_PANEL_STYLES, createGeoObjectsPanel } from './geo-panel.js'
 import { createGeoSession } from './geo-session.js'
+import { createGeoSurfaceSession } from './geo-surface-session.js'
 import { GEO_VIEWPORT_STYLES, createGeoViewportOverlay } from './geo-viewport.js'
 import { createSolidSession } from './session.js'
 import { formatKernelStatusText, kernelStatusTone } from './solid-api.js'
@@ -185,6 +188,11 @@ export default {
     const session = createSolidSession({ notify })
     /** 几何文档会话：/api/geo/* 的客户端状态 + 选择（面板/视口/命令共享）。 */
     const geoSession = createGeoSession({ notify })
+    /**
+     * 曲面内核会话（P172/M3）：文档曲面 → /api/geo/surface* 的 mesh/面积缓存。
+     * 视口与面板共享同一份状态；内核 503 只进状态，不伪造几何。
+     */
+    const surfaceSession = createGeoSurfaceSession()
 
     /** 常驻隐藏文件框；面板/插件卸载时移除。见 pickStepFile 注释。 */
     let stepFileInput = null
@@ -211,6 +219,11 @@ export default {
       dialogs: {
         circle: (centerId) => openCircleDialog(api, { session: geoSession, centerId }),
         ellipse: (centerId) => openEllipseDialog(api, { session: geoSession, centerId }),
+        // 曲面轮廓点齐后打开向量/轴参数对话框（P172）。
+        extrudeSurface: (profile) =>
+          openExtrudeSurfaceDialog(api, { session: geoSession, profile }),
+        revolveSurface: (profile) =>
+          openRevolveSurfaceDialog(api, { session: geoSession, profile }),
       },
     })
 
@@ -277,6 +290,8 @@ export default {
         detachGeoOverlay()
         if (next === null) return
         geoOverlay = createGeoViewportOverlay(geoSession, next, {
+          // 内核曲面网格（P172）：视口订阅它的就绪/更新事件重绘。
+          surfaceSession,
           // 拾取控制器统一决定"选择"还是"命令拾取"；视口不判断命令语义。
           onPick: (hit) => pickController.handlePick(hit),
           onDoubleClick: () => pickController.handleDoubleClick(),
@@ -293,6 +308,8 @@ export default {
 
     const geoPanel = createGeoObjectsPanel(geoSession, {
       notify,
+      // 曲面属性区的面积/包围盒/未就绪状态（P172）。
+      surfaceSession,
       actions: {
         newLayer: layerActions.newLayer,
         renameLayer: layerActions.renameLayer,
@@ -381,6 +398,8 @@ export default {
         startLine: () => pickController.startLine(),
         startPolyline: () => pickController.startPolyline(),
         startSurface: () => pickController.startSurface(),
+        startExtrudeSurface: () => pickController.startExtrudeSurface(),
+        startRevolveSurface: () => pickController.startRevolveSurface(),
         startCircle: () => pickController.startCircle(),
         startArc: () => pickController.startArc(),
         startEllipse: () => pickController.startEllipse(),
@@ -530,6 +549,9 @@ export default {
       geoStatusHandle?.update?.()
       layerStatusHandle?.update?.()
       api.refreshRibbon?.()
+      // P172：文档变化 → 曲面内核对账。签名没变时零请求；删除对象/换文档会
+      // dispose 旧内核面，避免 worker 里堆积已删除曲面的网格资源。
+      void surfaceSession.sync(geoSession.getState().document)
     })
 
     /**
@@ -540,7 +562,9 @@ export default {
      *  - `layers()` 图层面板行（id/name/count/current/visible/locked/color，P171）；
      *  - `currentLayer()` 当前图层定义（没有图层时 null）；
      *  - `selectLayer(id)` 在图层面板里选中某层（rename/color/delete 的目标）；
-     *  - `session`   会话本体，供验收直接调 load/create/undo/layer-*。
+     *  - `surfaceState()` 每个曲面对象的内核会话状态（surfaceId/area/loading/error，P172）；
+     *  - `session`   会话本体，供验收直接调 load/create/undo/layer-*；
+     *  - `surfaceSession` 曲面内核对账会话（验收可 `await sync(doc)` / `retry()`）。
      */
     const debugHook = {
       state: () => geoSession.getState(),
@@ -552,7 +576,9 @@ export default {
       layers: () => layerRows(geoSession.getState().document),
       currentLayer: () => currentLayer(geoSession.getState().document) ?? null,
       selectLayer: (id) => geoSession.selectLayer(typeof id === 'string' ? id : null),
+      surfaceState: () => surfaceSession.state(),
       session: geoSession,
+      surfaceSession,
     }
     globalThis.__cad3dGeo = debugHook
 
@@ -568,6 +594,9 @@ export default {
       unsubscribeGeo()
       pickController.dispose()
       detachGeoOverlay()
+      // 退出/切换 profile：把内核里本会话创建的曲面还回去，再结束会话。
+      void surfaceSession.disposeAll()
+      surfaceSession.release()
       statusHandle?.dispose?.()
       geoStatusHandle?.dispose?.()
       layerStatusHandle?.dispose?.()
