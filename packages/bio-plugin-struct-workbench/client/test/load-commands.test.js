@@ -366,7 +366,7 @@ test('定义入口唯一性：样式/工况/组合各一条，且都在 define �
     )
     for (const command of loadCommands) {
       assert.ok(
-        ['nodal', 'frame', 'surface', 'unload'].includes(command.group),
+        ['nodal', 'frame', 'surface', 'solid', 'unload'].includes(command.group),
         `荷载页分组只能是节点 / 框架 / 面 / 卸载，实际「${command.group}」（${command.id}）`,
       )
       assert.equal(command.groupLabel(), translate('zh-CN', 'workbench.group.' + command.group))
@@ -376,7 +376,7 @@ test('定义入口唯一性：样式/工况/组合各一条，且都在 define �
       )
     }
     // 三个施加组按 节点 → 框架 → 面 排列；每组内按 order 排。
-    const groupOrder = ['nodal', 'frame', 'surface', 'unload']
+    const groupOrder = ['nodal', 'frame', 'surface', 'solid', 'unload']
     const ordered = loadCommands
       .slice()
       .sort((left, right) => groupOrder.indexOf(left.group) - groupOrder.indexOf(right.group))
@@ -670,13 +670,13 @@ test('八条施加命令：标题/分组/大小/类型锁定传参/选择快照�
   )
   assert.deepEqual(
     APPLY_LOAD_ENTRIES.map((entry) => entry.group),
-    ['nodal', 'nodal', 'frame', 'frame', 'frame', 'frame', 'surface', 'surface'],
+    ['nodal', 'nodal', 'frame', 'frame', 'frame', 'frame', 'surface', 'solid'],
   )
   assert.deepEqual(
     commands.map((command) => command.title()),
     ['节点荷载', '强制节点位移', '框架荷载', '温度荷载', '应变荷载', '跨内集中力', '面荷载', '实体面压力'],
   )
-  assert.deepEqual(commands.map((command) => command.order), [20, 25, 30, 31, 32, 33, 40, 41])
+  assert.deepEqual(commands.map((command) => command.order), [20, 25, 30, 31, 32, 33, 40, 50])
   assert.deepEqual(commands.map((command) => command.size), [
     'large',
     'large',

@@ -93,6 +93,7 @@ export const workbenchMessages = {
     'workbench.group.nodal': '节点荷载',
     'workbench.group.frame': '框架荷载',
     'workbench.group.surface': '面荷载',
+    'workbench.group.solid': '体块荷载',
     'workbench.group.unload': '卸载',
     'workbench.group.solve': '求解',
     'workbench.group.check': '检查',
