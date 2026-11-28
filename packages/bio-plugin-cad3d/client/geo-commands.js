@@ -440,7 +440,7 @@ export function createGeoLayerCommands({ getState, notify, refreshRibbon, action
         if (layersOf(state?.document).length <= 1) return '文档只有一个图层，不能删除。'
         return '不能删除当前图层；请先切换到其它图层。'
       },
-      hint: '删除图层；层上有对象时服务端会列出 objectIds 并提示先用 moveTo 迁移',
+      hint: '删除图层；层上有对象时先选迁移目标层，删除后对象归入该层',
     }),
     command(
       'cad3d.geo.layer-current',

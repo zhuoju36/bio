@@ -18,7 +18,14 @@
  * `geo-commands.js` 的拾取控制器），本文件不提供假成功入口。
  */
 
-import { findLayer, layerRows, layersOf } from './geo-model.js'
+import {
+  buildDeleteLayerPayload,
+  findLayer,
+  layerDeleteTargets,
+  layerObjectCount,
+  layerRows,
+  layersOf,
+} from './geo-model.js'
 
 /** 点对话框稳定 id（平台按 id 保证单实例）。 */
 export const GEO_POINT_DIALOG_ID = 'bio-plugin-cad3d.geo.point'
@@ -46,6 +53,9 @@ export const GEO_LAYER_EDIT_DIALOG_ID = 'bio-plugin-cad3d.geo.layer-edit'
 
 /** 移到图层对话框稳定 id。 */
 export const GEO_ASSIGN_LAYER_DIALOG_ID = 'bio-plugin-cad3d.geo.assign-layer'
+
+/** 删除图层对话框稳定 id（P171 体验补齐：有对象时先选迁移目标层）。 */
+export const GEO_LAYER_DELETE_DIALOG_ID = 'bio-plugin-cad3d.geo.layer-delete'
 
 /** M2a 的圆/椭圆平面固定为 XY（法向 +Z）。 */
 const FIXED_NORMAL = Object.freeze([0, 0, 1])
@@ -332,6 +342,8 @@ function openDialogShell(api, config) {
  * @param {Array<{key:string, label:string, parse?:(text:string)=>number|undefined}>} config.fields
  * @param {(values:object)=>string|null} [config.validate] 返回错误文案（null 表示通过）
  * @param {(values:object)=>Promise<object>} config.perform
+ * @param {boolean} [config.inlineFailure] 服务端失败原文写进表单内联错误条
+ *   （默认走宿主的窗口错误条；「删除图层」要同时保留用户已选的目标层，用内联）。
  */
 function wireForm(api, shell, config) {
   const { handle, error, submitButton, cancelButton, inputs } = shell
@@ -344,6 +356,12 @@ function wireForm(api, shell, config) {
     for (const input of inputs) input.setAttribute('aria-invalid', 'true')
     const target = invalidIndex === undefined ? inputs[0] : inputs[invalidIndex]
     target?.focus?.()
+  }
+
+  /** 只显示原文、不改输入框状态：409 不是"填错了"，用户只需要换个目标层。 */
+  function showInlineMessage(message) {
+    error.textContent = message
+    error.hidden = false
   }
 
   async function submit() {
@@ -384,7 +402,13 @@ function wireForm(api, shell, config) {
       cancelButton.disabled = false
       submitButton.textContent = config.submitText
       handle.setBusy?.(false)
-      handle.setError?.(result?.message ?? `${config.actionText}失败。`)
+      const message =
+        typeof result?.message === 'string' && result.message !== ''
+          ? result.message
+          : `${config.actionText}失败。`
+      // 内联失败保留在表单里：用户改完 moveTo 可以直接重试，不需要重新打开窗口。
+      if (config.inlineFailure === true) showInlineMessage(message)
+      else handle.setError?.(message)
       return
     }
     handle.close()
@@ -1078,6 +1102,137 @@ export function openAssignLayerDialog(api, options = {}) {
     actionText: '移到图层',
     submitText: '移动',
     busyText: '移动中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「删除图层」对话框（P171 体验补齐）。
+ *
+ * 层上有对象时**必须**由用户选迁移目标层（排除被删层自身），空层直接删：
+ * 客户端不替用户猜"迁到哪层"。非法目标层与服务端 409/400 原文都留在窗口内联
+ * 错误条，不关窗——用户可以改选目标层重试，而不是重新走一遍命令。
+ *
+ * @param {object} api
+ * @param {{
+ *   session: object,
+ *   layer: {id:string, name?:string, count?:number},
+ *   layers?: Array<{id:string, name:string, count:number, order?:number}>,
+ * }} options `layer`/`layers` 来自 `layerRows`（面板行已带对象数）
+ */
+export function openDeleteLayerDialog(api, options = {}) {
+  const session = options.session
+  const document = session?.getState?.()?.document
+  const layerId = typeof options.layer?.id === 'string' ? options.layer.id : ''
+  if (layerId === '') {
+    const message = '删除图层需要指定图层 id。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const knownLayer = findLayer(document, layerId)
+  if (knownLayer === undefined && options.layer === undefined) {
+    const message = `图层 ${layerId} 不存在，无法删除。`
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const rows = Array.isArray(options.layers) ? options.layers : layerRows(document)
+  const row = rows.find((item) => item?.id === layerId)
+  const rawCount = row?.count ?? options.layer?.count
+  const count =
+    Number.isFinite(rawCount) && rawCount > 0
+      ? Math.floor(rawCount)
+      : layerObjectCount(document, layerId)
+  const name =
+    typeof row?.name === 'string' && row.name !== ''
+      ? row.name
+      : typeof knownLayer?.name === 'string' && knownLayer.name !== ''
+        ? knownLayer.name
+        : typeof options.layer?.name === 'string' && options.layer.name !== ''
+          ? options.layer.name
+          : layerId
+  const targets = layerDeleteTargets(rows, layerId)
+  if (count > 0 && targets.length === 0) {
+    const message = `图层 ${name} 上有 ${count} 个对象，但没有其它图层可以作为迁移目标。`
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+
+  const needsMoveTo = count > 0
+  const submitText = needsMoveTo ? '迁移并删除' : '删除'
+  const shell = openDialogShell(api, {
+    id: GEO_LAYER_DELETE_DIALOG_ID,
+    title: '删除图层',
+    description: needsMoveTo
+      ? `图层「${name}」上有 ${count} 个对象，删除前请选择迁移目标图层。`
+      : `图层「${name}」为空，直接删除。`,
+    dialogKind: 'layer-delete',
+    actionText: '删除图层',
+    hintText: needsMoveTo
+      ? `对象会迁移到目标图层；被删除的是图层「${name}」（${layerId}）。`
+      : '图层为空，直接删除；此操作不可撤销。',
+    fields: needsMoveTo
+      ? [
+          {
+            key: 'moveTo',
+            label: '迁移目标图层',
+            param: 'moveTo',
+            control: 'select',
+            value: targets[0]?.id ?? '',
+            options: targets.map((target) => ({
+              value: target.id,
+              label: `${target.name}（${target.count} 个对象）`,
+            })),
+          },
+        ]
+      : [],
+    submitText,
+    busyText: '删除中…',
+    session,
+    requireMethod: 'deleteLayer',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: needsMoveTo
+      ? [
+          {
+            key: 'moveTo',
+            label: '迁移目标图层',
+            parse: (text) => (typeof text === 'string' && text !== '' ? text : undefined),
+          },
+        ]
+      : [],
+    validate: (values) => {
+      if (!needsMoveTo) return null
+      return targets.some((target) => target.id === values.moveTo)
+        ? null
+        : { message: '请选择有效的迁移目标图层。', index: 0 }
+    },
+    perform: (values) => {
+      const built = buildDeleteLayerPayload(
+        { id: layerId, count },
+        needsMoveTo ? values.moveTo : undefined,
+      )
+      if (built.ok !== true) return built
+      return built.payload.moveTo === undefined
+        ? session.deleteLayer(layerId)
+        : session.deleteLayer(layerId, { moveTo: built.payload.moveTo })
+    },
+    onSuccess: (result) => {
+      const deleted =
+        typeof result.deleted === 'string' && result.deleted !== '' ? result.deleted : layerId
+      const moved = Array.isArray(result.moved) ? result.moved.length : 0
+      if (moved > 0) {
+        api.notify?.(`已删除图层 ${deleted}，迁移 ${moved} 个对象。`, 'info')
+        return
+      }
+      api.notify?.(`已删除图层 ${deleted}。`, 'info')
+    },
+    actionText: '删除图层',
+    submitText,
+    busyText: '删除中…',
+    inlineFailure: true,
   })
   return { ok: true, opened: true }
 }
