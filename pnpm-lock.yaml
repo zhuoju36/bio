@@ -129,6 +129,12 @@ importers:
         specifier: workspace:*
         version: link:../bio-geo
 
+  packages/bio-gltf:
+    dependencies:
+      '@zhuoju36/bio-geo':
+        specifier: workspace:*
+        version: link:../bio-geo
+
   packages/bio-host:
     dependencies:
       '@cordisjs/plugin-loader':
