@@ -36,8 +36,10 @@ import {
   dotVec3,
   errorFromUnknown,
   isFiniteNumber,
+  isSolidKernelError,
   lengthVec3,
   normalizeVec3,
+  parseGeoBrepOp,
   parseGeoCurveOffsetDistance,
   parseGeoCurveSpec,
   parseGeoCurveSplitParameters,
@@ -52,6 +54,8 @@ import {
 } from '@zhuoju36/bio-solid'
 import type {
   BooleanOp,
+  GeoBrepOp,
+  GeoBrepResult,
   GeoCurveInfo,
   GeoCurveIntersection,
   GeoCurveKind,
@@ -125,6 +129,12 @@ interface StoredGeoSurface {
   readonly kind: GeoSurfaceKind
 }
 
+/** B-rep 编辑结果：形状 + 操作种类（tessellate 不需要重算 kind）。 */
+interface StoredBrep {
+  readonly shape: OcctShape
+  readonly kind: GeoBrepOp['kind']
+}
+
 /**
  * 一条精确曲线：同时持有 Geom 句柄（投影用）与 B-Rep 边（长度/包围盒/采样用）。
  *
@@ -169,6 +179,13 @@ const geoShapes = new Map<string, StoredGeoShape>()
 const geoSurfaces = new Map<string, StoredGeoSurface>()
 /** 精确曲线独立命名空间：`curve-N`。 */
 const geoCurves = new Map<string, StoredGeoCurve>()
+/**
+ * B-rep 编辑结果独立命名空间：`brep-N`（M4）。
+ *
+ * 编辑结果不能塞回 `bodies`：body 的 `dispose`/布尔/IO 语义与编辑结果不同，
+ * 混用会让"释放编辑结果"看起来像删了一个 body。源对象也不被改动。
+ */
+const breps = new Map<string, StoredBrep>()
 let loaded: OcctLoadResult | null = null
 let initError: SolidKernelError | null = null
 let initPromise: Promise<OcctLoadResult> | null = null
@@ -176,6 +193,7 @@ let sequence = 0
 let geoSequence = 0
 let surfaceSequence = 0
 let curveSequence = 0
+let brepSequence = 0
 let fileSequence = 0
 
 /* ─────────────────────────── 初始化 ─────────────────────────── */
@@ -1858,6 +1876,623 @@ function opSurfaceDispose(payload: unknown): unknown {
   return { disposed: true }
 }
 
+/* ─────────────────── B-rep 编辑（M4） ─────────────────── */
+
+/** 编辑源种类：body 是实体，face 是单张面，surface 是曲面体（可能是实体/壳）。 */
+type EditSourceKind = 'body' | 'face' | 'surface' | 'other'
+
+interface EditSource {
+  readonly shape: OcctShape
+  readonly kind: EditSourceKind
+}
+
+/**
+ * 按 id 找编辑源。
+ *
+ * 编辑操作横跨三个已有命名空间：`body-N`（实体）、`shape-N`（面 shape，用于
+ * 加厚）、`surface-N`（曲面体，用于偏移/加厚）。这里**只在编辑入口**做统一
+ * 解析，body/shape/surface 各自的 tessellate/dispose 仍保持命名空间隔离：
+ * 把 shapeId 传给 `tessellate` 依旧报 `solid-body-not-found`。
+ *
+ * 源形状是借用的（Map 持有），调用方绝不能在这里 delete。
+ */
+function editSourceOf(objectId: string): EditSource {
+  const body = bodies.get(objectId)
+  if (body !== undefined) return { shape: body, kind: 'body' }
+  const geoShape = geoShapes.get(objectId)
+  if (geoShape !== undefined) {
+    return { shape: geoShape.shape, kind: geoShape.kind === 'face' ? 'face' : 'other' }
+  }
+  const surface = geoSurfaces.get(objectId)
+  if (surface !== undefined) return { shape: surface.shape, kind: 'surface' }
+  throw solidError('solid-body-not-found', `对象不存在或已 dispose：${objectId}`, 'bodyId')
+}
+
+/** 实体体积（m³）。面对 VolumeProperties 给 0，不抛。 */
+function volumeOf(oc: OcctModule, shape: OcctShape): number {
+  const props = new oc.GProp_GProps_1()
+  try {
+    oc.BRepGProp.VolumeProperties_1(shape, props, false, false, false)
+    return props.Mass()
+  } finally {
+    safeDelete(props)
+  }
+}
+
+/** 表面面积（m²）。纯边结果为 0。 */
+function areaOf(oc: OcctModule, shape: OcctShape): number {
+  const props = new oc.GProp_GProps_1()
+  try {
+    oc.BRepGProp.SurfaceProperties_1(shape, props, false, false)
+    return props.Mass()
+  } finally {
+    safeDelete(props)
+  }
+}
+
+/** 边数（截面结果可能只有边，没有面）。 */
+function edgeCountOf(oc: OcctModule, shape: OcctShape): number {
+  const explorer = new oc.TopExp_Explorer_2(
+    shape,
+    oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+    oc.TopAbs_ShapeEnum.TopAbs_SHAPE,
+  )
+  let count = 0
+  try {
+    while (explorer.More()) {
+      count += 1
+      explorer.Next()
+    }
+  } finally {
+    safeDelete(explorer)
+  }
+  return count
+}
+
+/** `BRepCheck_Analyzer` 的 valid 口径（与 `query.valid` 相同）。 */
+function validOf(oc: OcctModule, shape: OcctShape): boolean {
+  const analyzer = new oc.BRepCheck_Analyzer(shape, true)
+  try {
+    return analyzer.IsValid_2()
+  } finally {
+    safeDelete(analyzer)
+  }
+}
+
+function registerBrep(shape: OcctShape, kind: GeoBrepOp['kind']): string {
+  if (shape.IsNull()) {
+    safeDelete(shape)
+    throw solidError('solid-operation-failed', 'B-rep 编辑返回了空形状')
+  }
+  if (breps.size >= maxBodies) {
+    safeDelete(shape)
+    throw solidError(
+      'solid-memory-limit',
+      `brep 数已达上限 ${maxBodies}；请 disposeGeoBrep 不再需要的结果。`,
+    )
+  }
+  try {
+    guardHeap()
+  } catch (error) {
+    safeDelete(shape)
+    throw error
+  }
+  brepSequence += 1
+  const brepId = `brep-${brepSequence}`
+  breps.set(brepId, { shape, kind })
+  return brepId
+}
+
+function brepEntry(brepId: string): StoredBrep {
+  const entry = breps.get(brepId)
+  if (entry === undefined) {
+    throw solidError(
+      'solid-body-not-found',
+      `brep 不存在或已 dispose：${brepId}`,
+      'brepId',
+    )
+  }
+  return entry
+}
+
+/** 结果度量；`volume` 只在有实体体积时出现（面/边结果省略）。 */
+function brepResultOf(
+  oc: OcctModule,
+  shape: OcctShape,
+  kind: GeoBrepOp['kind'],
+  brepId: string,
+): GeoBrepResult {
+  const volume = volumeOf(oc, shape)
+  const area = areaOf(oc, shape)
+  if (!Number.isFinite(area) || !Number.isFinite(volume)) {
+    throw solidError('solid-operation-failed', `编辑结果 ${brepId} 的面积/体积不是有限数`)
+  }
+  return volume > 0
+    ? {
+        brepId,
+        kind,
+        volume,
+        area,
+        bounds: boundsOf(oc, shape, false),
+        faceCount: faceCountOf(oc, shape),
+        valid: validOf(oc, shape),
+      }
+    : {
+        brepId,
+        kind,
+        area,
+        bounds: boundsOf(oc, shape, false),
+        faceCount: faceCountOf(oc, shape),
+        valid: validOf(oc, shape),
+      }
+}
+
+/** 登记 + 度量；度量失败时把刚登记的 brep 回收，避免半成品。 */
+function finishBrep(oc: OcctModule, shape: OcctShape, kind: GeoBrepOp['kind']): GeoBrepResult {
+  const brepId = registerBrep(shape, kind)
+  try {
+    return brepResultOf(oc, shape, kind, brepId)
+  } catch (error) {
+    breps.delete(brepId)
+    safeDelete(shape)
+    throw error
+  }
+}
+
+/**
+ * OCCT 构造器的 `Shape()` 在未完成时可能抛裸值（embind 把指针当异常抛），
+ * 直接让它冒到 dispatch 会被归一成"内核操作失败：16402712"这种不可读消息。
+ * 这里统一转成 422 + 可操作的说明；已经是契约错误的原样保留。
+ */
+function makerShape(
+  maker: { IsDone(): boolean; Shape(): OcctShape },
+  label: string,
+): OcctShape {
+  let shape: OcctShape
+  try {
+    shape = shapeOfMaker(maker, label)
+  } catch (error) {
+    if (isSolidKernelError(error)) throw error
+    throw solidError(
+      'solid-operation-failed',
+      `${label}没有返回可用形状：OCCT 在该输入上抛出了未结构化错误（形状可能退化或超出可偏移范围）`,
+      'bodyId',
+    )
+  }
+  return shape
+}
+
+/** 无完成标志的算法（布尔 cut）的结果形状；同样兜住裸值异常。 */
+function operationShape(operation: { Shape(): OcctShape }, label: string): OcctShape {
+  let shape: OcctShape
+  try {
+    shape = operation.Shape()
+  } catch (error) {
+    if (isSolidKernelError(error)) throw error
+    throw solidError(
+      'solid-operation-failed',
+      `${label}没有返回可用形状：OCCT 在该输入上抛出了未结构化错误`,
+      'bodyId',
+    )
+  }
+  if (shape.IsNull()) {
+    safeDelete(shape)
+    throw solidError('solid-operation-failed', `${label}返回了空形状`, 'bodyId')
+  }
+  return shape
+}
+
+/**
+ * 圆角/倒角/抽壳需要**有体积的闭合形状**（实体）。
+ *
+ * 单张面（shape face / planar surface）没有体积，直接拒成 422 比让 OCCT
+ * 返回一张"偏移过的面"更诚实；面请走 thicken（加厚）或 offset（平行面）。
+ */
+function requireSolidSource(oc: OcctModule, source: EditSource, label: string): void {
+  if (
+    source.kind === 'face' ||
+    source.kind === 'other' ||
+    !(volumeOf(oc, source.shape) > 0)
+  ) {
+    throw solidError(
+      'solid-operation-failed',
+      `${label}需要实体或壳体（当前对象没有实体体积）；面请用 thicken 或 offset`,
+      'bodyId',
+    )
+  }
+}
+
+/**
+ * 把 `faceIds`（与 tessellate 的 faceId 同口径：TopExp_Explorer 顺序）追加到
+ * 闭合面列表。
+ *
+ * 越界编号是参数错误（400），不是内核失败：调用方拿了别的 shape 的编号。
+ */
+function appendClosingFaces(
+  oc: OcctModule,
+  shape: OcctShape,
+  faceIds: readonly number[],
+  list: { Append_1(face: OcctShape): void },
+): void {
+  const wanted = new Set(faceIds)
+  let index = 0
+  let appended = 0
+  const explorer = new oc.TopExp_Explorer_2(
+    shape,
+    oc.TopAbs_ShapeEnum.TopAbs_FACE,
+    oc.TopAbs_ShapeEnum.TopAbs_SHAPE,
+  )
+  try {
+    while (explorer.More()) {
+      const rawFace = explorer.Current()
+      if (wanted.has(index)) {
+        const face = oc.TopoDS.Face_1(rawFace)
+        try {
+          list.Append_1(face)
+        } finally {
+          safeDelete(face)
+        }
+        appended += 1
+      }
+      safeDelete(rawFace)
+      index += 1
+      explorer.Next()
+    }
+  } finally {
+    safeDelete(explorer)
+  }
+  if (appended !== wanted.size) {
+    const outOfRange = [...wanted].filter((faceId) => faceId >= index).sort((a, b) => a - b)
+    throw solidError(
+      'solid-invalid-parameter',
+      `faceIds 超出面数（该对象共 ${index} 个面）：${outOfRange.join(', ')}`,
+      'faceIds',
+    )
+  }
+}
+
+/**
+ * 圆角：全部边逐条 `Add_2(radius, edge)` 后 Build。
+ *
+ * v1 不暴露选边——没有稳定 edge id，按索引传边等于让调用方猜 OCCT 的遍历
+ * 顺序，误操作比"不支持"更难排查。
+ */
+function applyFillet(oc: OcctModule, shape: OcctShape, radius: number): OcctShape {
+  const maker = new oc.BRepFilletAPI_MakeFillet(
+    shape,
+    oc.ChFi3d_FilletShape.ChFi3d_Rational,
+  )
+  const explorer = new oc.TopExp_Explorer_2(
+    shape,
+    oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+    oc.TopAbs_ShapeEnum.TopAbs_SHAPE,
+  )
+  let edgeCount = 0
+  try {
+    while (explorer.More()) {
+      const rawEdge = explorer.Current()
+      const edge = oc.TopoDS.Edge_1(rawEdge)
+      safeDelete(rawEdge)
+      try {
+        maker.Add_2(radius, edge)
+      } finally {
+        safeDelete(edge)
+      }
+      edgeCount += 1
+      explorer.Next()
+    }
+    if (edgeCount === 0) {
+      throw solidError('solid-operation-failed', '该对象没有 B-Rep 边，无法圆角', 'bodyId')
+    }
+    maker.Build()
+    return makerShape(maker, '圆角')
+  } finally {
+    safeDelete(explorer)
+    safeDelete(maker)
+  }
+}
+
+/** 倒角：全部边逐条 `Add_2(distance, edge)` 后 Build（与圆角同口径）。 */
+function applyChamfer(oc: OcctModule, shape: OcctShape, distance: number): OcctShape {
+  const maker = new oc.BRepFilletAPI_MakeChamfer(shape)
+  const explorer = new oc.TopExp_Explorer_2(
+    shape,
+    oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+    oc.TopAbs_ShapeEnum.TopAbs_SHAPE,
+  )
+  let edgeCount = 0
+  try {
+    while (explorer.More()) {
+      const rawEdge = explorer.Current()
+      const edge = oc.TopoDS.Edge_1(rawEdge)
+      safeDelete(rawEdge)
+      try {
+        maker.Add_2(distance, edge)
+      } finally {
+        safeDelete(edge)
+      }
+      edgeCount += 1
+      explorer.Next()
+    }
+    if (edgeCount === 0) {
+      throw solidError('solid-operation-failed', '该对象没有 B-Rep 边，无法倒角', 'bodyId')
+    }
+    maker.Build()
+    return makerShape(maker, '倒角')
+  } finally {
+    safeDelete(explorer)
+    safeDelete(maker)
+  }
+}
+
+/**
+ * 抽壳。
+ *
+ * - 给了开口面：`MakeThickSolidByJoin(S, 开口面, -thickness, ...)`，厚度取
+ *   负值 = 向实体内部抽（正厚度会向外加料）；实测 1 m 立方体开一个面、0.05
+ *   壁厚得到体积 0.2305、11 面、valid。
+ * - 没给开口面：`MakeThickSolidByJoin` 传空闭合面列表**不会**得到封闭空腔
+ *   （本构建实测返回的是内缩后的实体，0.9³ = 0.729，包围盒也缩到 0.05..0.95），
+ *   所以改用"内偏移 + 布尔差"：OffsetShape(-thickness) 得到内腔实体，再
+ *   用 `BRepAlgoAPI_Cut(S, 内腔)` 得到壁厚为 thickness 的封闭空心体（实测
+ *   体积 0.271、12 面、valid）。这不是近似——差集是精确 B-Rep。
+ *   内偏移或差集失败（厚度过大等）如实报 422，不返回半成品。
+ */
+function applyShell(
+  oc: OcctModule,
+  shape: OcctShape,
+  thickness: number,
+  faceIds: readonly number[] | undefined,
+): OcctShape {
+  if (faceIds !== undefined && faceIds.length > 0) {
+    const maker = new oc.BRepOffsetAPI_MakeThickSolid_1()
+    const list = new oc.TopTools_ListOfShape_1()
+    try {
+      appendClosingFaces(oc, shape, faceIds, list)
+      maker.MakeThickSolidByJoin(
+        shape,
+        list,
+        -thickness,
+        1e-3,
+        oc.BRepOffset_Mode.BRepOffset_Skin,
+        false,
+        false,
+        oc.GeomAbs_JoinType.GeomAbs_Arc,
+        false,
+      )
+      return makerShape(maker, '抽壳')
+    } finally {
+      safeDelete(list)
+      safeDelete(maker)
+    }
+  }
+
+  const offsetMaker = new oc.BRepOffsetAPI_MakeOffsetShape_1()
+  let inner: OcctShape
+  try {
+    offsetMaker.PerformByJoin(
+      shape,
+      -thickness,
+      1e-3,
+      oc.BRepOffset_Mode.BRepOffset_Skin,
+      false,
+      false,
+      oc.GeomAbs_JoinType.GeomAbs_Arc,
+      false,
+    )
+    inner = makerShape(offsetMaker, '无开口抽壳的内偏移')
+  } finally {
+    safeDelete(offsetMaker)
+  }
+  try {
+    const cut = new oc.BRepAlgoAPI_Cut_3(shape, inner)
+    try {
+      if (cut.IsDone !== undefined && !cut.IsDone()) {
+        throw solidError(
+          'solid-operation-failed',
+          '无开口抽壳的布尔差未完成（壁厚可能大于构件尺寸）',
+          'thickness',
+        )
+      }
+      return operationShape(cut, '无开口抽壳')
+    } finally {
+      safeDelete(cut)
+    }
+  } finally {
+    safeDelete(inner)
+  }
+}
+
+/** 偏移：实体/壳体/面都走 `PerformByJoin`（面得到平行面，实体得到加料/减料实体）。 */
+function applyOffset(oc: OcctModule, shape: OcctShape, distance: number): OcctShape {
+  const maker = new oc.BRepOffsetAPI_MakeOffsetShape_1()
+  try {
+    maker.PerformByJoin(
+      shape,
+      distance,
+      1e-3,
+      oc.BRepOffset_Mode.BRepOffset_Skin,
+      false,
+      false,
+      oc.GeomAbs_JoinType.GeomAbs_Arc,
+      false,
+    )
+    return makerShape(maker, '偏移')
+  } finally {
+    safeDelete(maker)
+  }
+}
+
+/**
+ * 加厚：面/壳体 → 实体（`MakeThickSolidBySimple`）。
+ *
+ * 方向按面的法向：先试 `-thickness`（实测 4×2 平面得到 z∈[-0.1,0]、体积
+ * 0.8），若体积非正再换 `+thickness` 重试（面朝向由 B-Rep 决定，不能假设）。
+ * 实体 body 不走这条路径——`MakeThickSolidBySimple` 在本构建对实体返回不可读
+ * 的 `Shape()`，而且"实体加厚"本身应由 offset 表达。
+ */
+function thickenOnce(oc: OcctModule, shape: OcctShape, offset: number): OcctShape {
+  const maker = new oc.BRepOffsetAPI_MakeThickSolid_1()
+  try {
+    try {
+      maker.MakeThickSolidBySimple(shape, offset)
+    } catch (error) {
+      if (isSolidKernelError(error)) throw error
+      throw solidError(
+        'solid-operation-failed',
+        '加厚失败：该面/壳体在当前 OCCT 构建下不可偏移（可能不是单一面或已退化）',
+        'bodyId',
+      )
+    }
+    return makerShape(maker, '加厚')
+  } finally {
+    safeDelete(maker)
+  }
+}
+
+function applyThicken(oc: OcctModule, shape: OcctShape, thickness: number): OcctShape {
+  let result = thickenOnce(oc, shape, -thickness)
+  if (volumeOf(oc, result) > 0) return result
+  safeDelete(result)
+  result = thickenOnce(oc, shape, thickness)
+  if (!(volumeOf(oc, result) > 0)) {
+    safeDelete(result)
+    throw solidError(
+      'solid-operation-failed',
+      '加厚结果的体积非正（面可能退化或朝向不可用）',
+      'bodyId',
+    )
+  }
+  return result
+}
+
+/**
+ * 截面：`BRepAlgoAPI_Section_3(a, b, true)`。
+ *
+ * 两个实体求交得到的是**边**（交线），所以 `faceCount`/`area` 可以是 0；
+ * 用边数判断"非空"。结果为空（不相交）报 422，不能当成功返回。
+ */
+function applySection(
+  oc: OcctModule,
+  shapeA: OcctShape,
+  shapeB: OcctShape,
+  idA: string,
+  idB: string,
+): OcctShape {
+  const section = new oc.BRepAlgoAPI_Section_3(shapeA, shapeB, true)
+  try {
+    if (!section.IsDone()) {
+      throw solidError(
+        'solid-operation-failed',
+        `截面计算未完成（${idA} × ${idB} 可能已退化）`,
+        'bodyId',
+      )
+    }
+    const shape = operationShape(section, '截面')
+    const faces = faceCountOf(oc, shape)
+    const edges = edgeCountOf(oc, shape)
+    if (faces === 0 && edges === 0) {
+      safeDelete(shape)
+      throw solidError(
+        'solid-operation-failed',
+        `两个对象没有相交结果：${idA} × ${idB}`,
+        'bodyId',
+      )
+    }
+    return shape
+  } finally {
+    safeDelete(section)
+  }
+}
+
+function opBrepApply(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const parsed = parseGeoBrepOp(record.op)
+  if (!parsed.ok) throw parsed.error
+  const op = parsed.spec
+  const source = editSourceOf(op.bodyId)
+
+  switch (op.kind) {
+    case 'fillet': {
+      requireSolidSource(oc, source, '圆角')
+      return finishBrep(oc, applyFillet(oc, source.shape, op.radius), op.kind)
+    }
+    case 'chamfer': {
+      requireSolidSource(oc, source, '倒角')
+      return finishBrep(oc, applyChamfer(oc, source.shape, op.distance), op.kind)
+    }
+    case 'shell': {
+      requireSolidSource(oc, source, '抽壳')
+      return finishBrep(
+        oc,
+        applyShell(oc, source.shape, op.thickness, op.faceIds),
+        op.kind,
+      )
+    }
+    case 'offset': {
+      if (source.kind === 'other') {
+        throw solidError(
+          'solid-operation-failed',
+          '偏移需要实体、壳体或面；点/线/折线不能偏移',
+          'bodyId',
+        )
+      }
+      return finishBrep(oc, applyOffset(oc, source.shape, op.distance), op.kind)
+    }
+    case 'thicken': {
+      if (source.kind === 'body') {
+        throw solidError(
+          'solid-operation-failed',
+          'thicken 需要面/壳体；该 id 是实体 body，请用 offset 加料',
+          'bodyId',
+        )
+      }
+      if (source.kind === 'other') {
+        throw solidError(
+          'solid-operation-failed',
+          'thicken 需要面/壳体；点/线/折线没有可加厚的面',
+          'bodyId',
+        )
+      }
+      if (volumeOf(oc, source.shape) > 1e-9) {
+        throw solidError(
+          'solid-operation-failed',
+          'thicken 需要面/壳体；该对象已经是实体（有体积），请用 offset',
+          'bodyId',
+        )
+      }
+      return finishBrep(oc, applyThicken(oc, source.shape, op.thickness), op.kind)
+    }
+    case 'section': {
+      const other = editSourceOf(op.otherBodyId)
+      return finishBrep(
+        oc,
+        applySection(oc, source.shape, other.shape, op.bodyId, op.otherBodyId),
+        op.kind,
+      )
+    }
+  }
+}
+
+function opBrepTessellate(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const brepId = requireString(record, 'brepId')
+  const entry = brepEntry(brepId)
+  const options = record.options === undefined ? undefined : (record.options as TessellationOptions)
+  const result = tessellateShape(oc, entry.shape, options)
+  return { mesh: result.mesh, faceCount: result.faceCount } satisfies GeoSurfaceTessellation
+}
+
+function opBrepDispose(payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const brepId = requireString(record, 'brepId')
+  const entry = breps.get(brepId)
+  if (entry === undefined) return { disposed: false }
+  breps.delete(brepId)
+  safeDelete(entry.shape)
+  return { disposed: true }
+}
+
 /* ─────────────────── 精确曲线（P170/M2b） ─────────────────── */
 
 /** 曲线默认分段数：圆/椭圆/样条 64，弧 32（半圆至少 8 段的要求在此之上）。 */
@@ -2908,6 +3543,12 @@ async function dispatch(request: SolidWorkerRequest): Promise<unknown> {
       return opGeoCurveTrim(oc, request.payload)
     case 'geo-curve-offset':
       return opGeoCurveOffset(oc, request.payload)
+    case 'brep-apply':
+      return opBrepApply(oc, request.payload)
+    case 'brep-tessellate':
+      return opBrepTessellate(oc, request.payload)
+    case 'brep-dispose':
+      return opBrepDispose(request.payload)
   }
 }
 
