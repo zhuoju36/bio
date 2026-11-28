@@ -377,7 +377,7 @@ try {
       .locator('.bio-shell-ribbon-panel[data-tab="assign"] [data-command]')
       .evaluateAll((buttons) => buttons.map((button) => button.dataset.command))
   ).filter(Boolean)
-  expect(assignCommands.length >= 14, '② 「指定」页至少 14 条命令', String(assignCommands.length))
+  expect(assignCommands.length >= 16, '② 「指定」页至少 16 条命令', String(assignCommands.length))
   let emptyOk = true
   const emptyDetail = []
   for (const commandId of assignCommands) {
