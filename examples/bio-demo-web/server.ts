@@ -937,6 +937,10 @@ function geoBodyResponse(action: string, body: unknown): GeoApiResponse | undefi
       return geoService.createBatch(body)
     case 'update':
       return geoService.update(body)
+    // M7：批量更新（一次变换 = 一条 undo）。必须排在单条 update 之后，二者
+    // 路径不同（`update/batch` 不会被 `update` 前缀误吃，靠的是精确匹配）。
+    case 'update/batch':
+      return geoService.updateBatch(body)
     case 'delete':
       return geoService.remove(body)
     case 'layers':
@@ -3548,7 +3552,7 @@ async function handleRequest(
           code: 'geo-unknown-route',
           message:
             `接口不存在：${url.pathname}。` +
-            '/api/geo/* 只提供 state、surface-spec、curve-spec、objects、objects/batch、update、delete、' +
+            '/api/geo/* 只提供 state、surface-spec、curve-spec、objects、objects/batch、update、update/batch、delete、' +
             'layers、layers/update、layers/delete、layers/current、layers/assign、' +
             'import-3dm、export-3dm、' +
             'curve、curve/trim、curve/offset、curve/intersect、curve/dispose、' +

@@ -1086,3 +1086,91 @@ test('export3dm：POST /export-3dm 返回文件名/字节/warnings；未加载�
   assert.equal(missingBytes.ok, false)
   assert.equal(missingBytes.code, 'geo-invalid-response')
 })
+
+test('updateBatch：POST /api/geo/update/batch 原样提交 patches，选择保持', async () => {
+  const moved = {
+    ...pointDocument(),
+    objects: [{ kind: 'point', id: 'pt-1', point: [3, 5, 0] }],
+  }
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, { ok: true, document: pointDocument(), history: { canUndo: true, canRedo: false, depth: 1 } }),
+    [GEO_ENDPOINTS.updateBatch]: () =>
+      response(200, {
+        ok: true,
+        ids: ['pt-1'],
+        document: moved,
+        history: { canUndo: true, canRedo: false, depth: 2, undoLabel: '批量更新几何对象' },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  session.select('pt-1')
+
+  const result = await session.updateBatch([{ id: 'pt-1', patch: { point: [3, 5, 0] } }])
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.ids, ['pt-1'])
+  assert.equal(calls[1].path, '/api/geo/update/batch')
+  assert.equal(calls[1].method, 'POST')
+  assert.deepEqual(calls[1].body, { patches: [{ id: 'pt-1', patch: { point: [3, 5, 0] } }] })
+  // 批量更新是原地改字段：id 不变，选择保留（可以继续拖下一次）。
+  assert.deepEqual(session.getState().selectedIds, ['pt-1'])
+  assert.deepEqual(session.getState().document.objects[0].point, [3, 5, 0])
+  assert.equal(session.getState().history.depth, 2)
+  assert.equal(session.getState().history.undoLabel, '批量更新几何对象')
+
+  // 空数组 / 形状不对在客户端就拦下（零请求）。
+  const before = calls.length
+  const empty = await session.updateBatch([])
+  assert.equal(empty.ok, false)
+  assert.equal(empty.code, 'geo-invalid-parameter')
+  const malformed = await session.updateBatch([{ id: 'pt-1' }])
+  assert.equal(malformed.ok, false)
+  assert.equal(calls.length, before, '非法批量零请求')
+})
+
+test('updateBatch：服务端 422 原文透出，文档与选择保持原状', async () => {
+  const { fetchImpl } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, { ok: true, document: pointDocument(), history: { canUndo: true, canRedo: false, depth: 1 } }),
+    [GEO_ENDPOINTS.updateBatch]: () =>
+      response(422, {
+        ok: false,
+        error: { code: 'geo-invalid-document', message: '批量更新几何对象后文档校验未通过（1 项错误）：直线退化' },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  session.select('pt-1')
+  const result = await session.updateBatch([{ id: 'pt-1', patch: { point: [9, 9, 9] } }])
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'geo-invalid-document')
+  assert.ok(result.message.includes('直线退化'))
+  assert.deepEqual(session.getState().selectedIds, ['pt-1'])
+  assert.deepEqual(session.getState().document.objects[0].point, [3, 4, 0], '失败不改文档')
+})
+
+test('appendSelect：Shift 追加不取消；重复 id 与非法 id 不改变选择', async () => {
+  const document = {
+    ...pointDocument(),
+    counters: { point: 2, curve: 0, surface: 0 },
+    objects: [
+      { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
+      { kind: 'point', id: 'pt-2', point: [1, 0, 0] },
+    ],
+  }
+  const { fetchImpl } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, { ok: true, document, history: { canUndo: false, canRedo: false, depth: 0 } }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  session.select('pt-1')
+  session.appendSelect('pt-2')
+  assert.deepEqual(session.getState().selectedIds, ['pt-1', 'pt-2'])
+  // 已选中再 Shift 点击：保持不动（不是切换）。
+  session.appendSelect('pt-1')
+  assert.deepEqual(session.getState().selectedIds, ['pt-1', 'pt-2'])
+  session.appendSelect('pt-99')
+  assert.deepEqual(session.getState().selectedIds, ['pt-1', 'pt-2'])
+})
