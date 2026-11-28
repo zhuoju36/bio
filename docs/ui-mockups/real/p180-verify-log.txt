@@ -1,0 +1,79 @@
+# P180 真机冒烟（三维网格 UI / M5b）
+
+- 端口 5248；数据 /tmp/p180-arch-data；工作区 /tmp/p180-arch-workspace
+- 检查项：48/48 PASS；FAIL 0
+- 运行：完成
+
+演示服务 PID=3570356（端口 5248，数据 /tmp/p180-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5248
+PASS 演示服务已启动且 /api/geo/state 可读：true
+PASS API 创建网格 ms-1（立方体 [0,1]³）：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"orde
+PASS API 创建网格 ms-2（x 偏移 0.5）：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"orde
+PASS 服务端网格对象 id 为 ms-1、ms-2：ms-1,ms-2
+PASS 对象列表出现网格行 ms-1
+PASS 面板行类型标注「网格」
+PASS 命令存在：cad3d.geo.mesh-import
+PASS 命令存在：cad3d.geo.mesh-boolean
+PASS 命令存在：cad3d.geo.mesh-simplify
+PASS 命令存在：cad3d.geo.mesh-repair
+PASS 命令存在：cad3d.geo.mesh-measure
+PASS 命令存在：cad3d.geo.mesh-export
+PASS 属性面板显示类型「网格」：选中对象 |  | ID | ms-1 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 顶点 | 98 个 | 三角 | 192 个 | 体积 | 1.000 m³ | 包围盒 | (0.000, 0.000, 0.000) ~ (1.000, 1.000, 1.000) m | 面积 | — | 流形 | —
+PASS 属性面板顶点 98 个：选中对象 |  | ID | ms-1 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 顶点 | 98 个 | 三角 | 192 个 | 体积 | 1.000 m³ | 包围盒 | (0.000, 0.000, 0.000) ~ (1.000, 1.000, 1.000) m | 面积 | — | 流形 | —
+PASS 属性面板三角 192 个：选中对象 |  | ID | ms-1 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 顶点 | 98 个 | 三角 | 192 个 | 体积 | 1.000 m³ | 包围盒 | (0.000, 0.000, 0.000) ~ (1.000, 1.000, 1.000) m | 面积 | — | 流形 | —
+PASS 属性面板体积 1.000 m³（客户端 meshVolume）：选中对象 |  | ID | ms-1 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 顶点 | 98 个 | 三角 | 192 个 | 体积 | 1.000 m³ | 包围盒 | (0.000, 0.000, 0.000) ~ (1.000, 1.000, 1.000) m | 面积 | — | 流形 | —
+PASS 属性面板显示包围盒：选中对象 |  | ID | ms-1 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 顶点 | 98 个 | 三角 | 192 个 | 体积 | 1.000 m³ | 包围盒 | (0.000, 0.000, 0.000) ~ (1.000, 1.000, 1.000) m | 面积 | — | 流形 | —
+PASS 属性面板显示图层：选中对象 |  | ID | ms-1 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 顶点 | 98 个 | 三角 | 192 个 | 体积 | 1.000 m³ | 包围盒 | (0.000, 0.000, 0.000) ~ (1.000, 1.000, 1.000) m | 面积 | — | 流形 | —
+PASS 视口 Raycaster 命中网格并选中：ms-1
+截图 /tmp/p180-01-mesh-display.png
+PASS 「网格布尔…」打开 mesh-boolean 对话框
+PASS 布尔结果创建为文档网格 ms-3："ms-3"
+PASS 布尔成功后选中新对象 ms-3：ms-3
+PASS 输入网格对象保留（3 个网格）
+PASS 布尔 union 体积 = 1.500 m³：已创建网格布尔结果 ms-3（220 三角）。 | 网格测量 ms-3：体积 1.500 m³、面积 8.000 m²、三角 220、流形。
+PASS 布尔结果报告流形状态：已创建网格布尔结果 ms-3（220 三角）。 | 网格测量 ms-3：体积 1.500 m³、面积 8.000 m²、三角 220、流形。
+PASS meshState 记录 ms-3 内核体积 1.5：{"volume":1.5,"area":8,"triangleCount":220,"manifold":true,"bounds":{"min":[0,0,0],"max":[1.5,1,1]}}
+截图 /tmp/p180-02-boolean.png
+PASS 「减面…」打开 mesh-simplify 对话框
+PASS 减面 50%：192 → 更少三角：96
+PASS 减面比例接近 50%：96/192
+PASS 减面后文档 positions 被替换
+PASS 减面后仍选中原对象 ms-1：ms-1
+截图 /tmp/p180-03-simplify.png
+PASS 「测量网格」报告 ms-1 体积/面积/三角/流形：已创建网格布尔结果 ms-3（220 三角）。 | 网格测量 ms-3：体积 1.500 m³、面积 8.000 m²、三角 220、流形。 | 已减面：192 → 96 三角。 | 网格测量 ms-1：体积 1.000 m³、面积 6.000 m²、三角 96、流形。
+PASS 「导出网格…」打开 mesh-export 对话框
+PASS 下载文件名用内核返回名（.obj）：mesh-5.obj
+PASS OBJ 文件已下载且非空：/tmp/p180-export.obj
+PASS 导出内容含 OBJ 顶点行：# bio-mesh OBJ（三角网格）
+v 1 0 0
+v 1 0 0.75
+v 1 0 1
+v 1 0.25 0.5
+v 1 0.25 0.75
+v 1 0
+截图 /tmp/p180-04-export.png
+PASS 导入生成新网格对象 ms-4："ms-4"
+PASS 导入成功后选中新网格：ms-4
+PASS 导入 toast 带对象 id：已创建网格布尔结果 ms-3（220 三角）。 | 网格测量 ms-3：体积 1.500 m³、面积 8.000 m²、三角 220、流形。 | 已减面：192 → 96 三角。 | 网格测量 ms-1：体积 1.000 m³、面积 6.000 m²、三角 96、流形。 | 已导出网格：mesh-5.obj | 已导入网格 ms-4（4 三角）。
+截图 /tmp/p180-05-import.png
+PASS 「修复网格」报告焊接/退化/翻面/非流形边数字：、流形。 | 已减面：192 → 96 三角。 | 网格测量 ms-1：体积 1.000 m³、面积 6.000 m²、三角 96、流形。 | 已导出网格：mesh-5.obj | 已导入网格 ms-4（4 三角）。 | 网格修复 ms-4：焊接 0 顶点、移除 0 退化三角、翻转 0 三角、非流形边 0；几何无变化。
+PASS API 新建图层「网格层」：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 把 ms-1/ms-2/ms-3 移到 ly-2：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS 隐藏层网格不画/不拾取：null
+PASS 隐藏层网格不能被程序选中
+截图 /tmp/p180-06-hidden-layer.png
+PASS 锁定层网格可画不可选：null
+PASS 锁定层拾取给出「图层已锁定」提示：已创建网格布尔结果 ms-3（220 三角）。 | 网格测量 ms-3：体积 1.500 m³、面积 8.000 m²、三角 220、流形。 | 已减面：192 → 96 三角。 | 网格测量 ms-1：体积 1.000 m³、面积 6.000 m²、三角 96、流形。 | 已导出网格：mesh-5.obj | 已导入网格 ms-4（4 三角）。 | 网格修复 ms-4：焊接 0 顶点、移除 0 
+截图 /tmp/p180-07-locked-layer.png
+PASS 页面无 pageerror：[]
+PASS 控制台无非预期 error：[]
+
+FAILED:
+
+服务端日志末尾：
+[bio-demo] 工作区根 1 个；默认根 /tmp/p180-arch-workspace；配置 /tmp/p180-arch-data/workspace-roots.json
+[bio-demo] 求解运行时：worker（worker_threads，femrs wasm）
+bio 最小 UI 已启动: http://127.0.0.1:5248
+求解结果目录: /tmp/p180-arch-data/struct-results
+profile: arch-scheme（建筑方案）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+装配: bio-plugin-ai, bio-plugin-cad3d
