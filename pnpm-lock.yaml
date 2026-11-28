@@ -41,6 +41,12 @@ importers:
       '@zhuoju36/bio-i18n':
         specifier: workspace:*
         version: link:../../packages/bio-i18n
+      '@zhuoju36/bio-mesh':
+        specifier: workspace:*
+        version: link:../../packages/bio-mesh
+      '@zhuoju36/bio-mesh-manifold':
+        specifier: workspace:*
+        version: link:../../packages/bio-mesh-manifold
       '@zhuoju36/bio-plugin-ai':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-ai

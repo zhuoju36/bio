@@ -1,0 +1,381 @@
+/**
+ * `/api/solid/brep/*` 的**契约测试**（M4 B-rep 内核的 HTTP 接线）。
+ *
+ * 锁的是用户与 HTTP 共同依赖的决策点，而不是行覆盖率：
+ *
+ *  - 六种 op（fillet / chamfer / shell / offset / thicken / section）都能穿过
+ *    `parseGeoBrepOp` 进入内核，响应回 `{ok:true,result}`，且内核收到的是**校验后的**
+ *    op（多余字段被剥掉、可选 `faceIds` 只在真的给了时出现）；
+ *  - tessellate 的 `options` 原样透传，响应 mesh 的 TypedArray 已数组化；
+ *  - dispose 幂等：内核回 false 时响应仍是 200 + `disposed:false`；
+ *  - 请求形状错误（非对象 / 未知 kind / 非正半径 / 重复 faceIds）一律 400
+ *    `solid-invalid-parameter`，`field` 重定基到请求体里的实际字段，且坏请求在
+ *    进内核之前停住；
+ *  - 内核错误保留 `solid-*` code，状态码由 `httpStatusOf` 映射（404 / 422 / 503）；
+ *  - 路由判定：非 POST、未知子路径、未知 action 都回 404 `geo-brep-unknown-route`
+ *    （`server.ts` 只负责写帧）。
+ *
+ * 这里用实现 `GeoBrepKernel` 的假内核，**不加载 wasm**；真机数字在
+ * `solid-brep-kernel.integration.test.ts` 与 P177 冒烟里。
+ */
+
+import assert from 'node:assert/strict'
+import { describe, test } from 'node:test'
+
+import type {
+  GeoBrepKernel,
+  GeoBrepOp,
+  GeoBrepResult,
+  MeshData,
+  SolidBBox,
+  SolidKernelError,
+  TessellationOptions,
+} from '@zhuoju36/bio-solid'
+
+import {
+  createGeoBrepService,
+  dispatchGeoBrepAction,
+  resolveGeoBrepRoute,
+} from './geo-brep-api.ts'
+import type { GeoBrepApiResponse } from './geo-brep-api.ts'
+import { meshToJson } from './geo-shape-api.ts'
+import type { MeshJson } from './geo-shape-api.ts'
+
+/** 失败响应里的错误信封（契约：`{ok:false,error:{code,message,field?}}`）。 */
+interface ErrorView {
+  code: string
+  message: string
+  field?: string
+}
+
+const FAKE_BOUNDS: SolidBBox = { min: [0, 0, 0], max: [1, 1, 1] }
+
+/** 与真实内核同形状的最小网格（2 个三角形、1 张面），`edges.faceIds` 验证可选字段。 */
+const FAKE_MESH: MeshData = {
+  positions: Float32Array.from([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]),
+  normals: Float32Array.from([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
+  indices: Uint32Array.from([0, 1, 2, 0, 2, 3]),
+  faceOfTriangle: Uint32Array.from([0, 0]),
+  edges: [
+    { points: Float32Array.from([0, 0, 0, 1, 0, 0]), faceIds: Uint32Array.from([0]) },
+    { points: Float32Array.from([1, 0, 0, 1, 1, 0]), faceIds: Uint32Array.from([0]) },
+  ],
+}
+
+/** 假内核的确定性结果：不追求几何正确，只要求沿 kind 可区分、可断言。 */
+function resultFor(op: GeoBrepOp, sequence: number): GeoBrepResult {
+  const base = {
+    brepId: `brep-${sequence}`,
+    kind: op.kind,
+    area: 6,
+    bounds: FAKE_BOUNDS,
+    faceCount: 26,
+    valid: true,
+  }
+  // section 是纯边结果：契约里没有体积，这里也不能塞一个假的。
+  return op.kind === 'section' ? base : { ...base, volume: 0.9756 }
+}
+
+/** 六种 op 各一份最小合法请求（与 `GEO_BREP_KINDS` 一一对应）。 */
+const OPS: readonly GeoBrepOp[] = [
+  { kind: 'fillet', bodyId: 'body-1', radius: 0.1 },
+  { kind: 'chamfer', bodyId: 'body-1', distance: 0.1 },
+  { kind: 'shell', bodyId: 'body-1', thickness: 0.05, faceIds: [0] },
+  { kind: 'offset', bodyId: 'body-1', distance: 0.1 },
+  { kind: 'thicken', bodyId: 'body-1', thickness: 0.1 },
+  { kind: 'section', bodyId: 'body-1', otherBodyId: 'body-2' },
+]
+
+/**
+ * 假 brep 内核：记录调用并按需拒绝。
+ *
+ * `failure` 是 `unknown` 而不是 `SolidKernelError`：既要能模拟契约错误，也要能验证
+ * "裸 Error / 字符串"会被 HTTP 层收敛成 `solid-operation-failed`（422）。
+ */
+class FakeGeoBrepKernel implements GeoBrepKernel {
+  readonly applied: GeoBrepOp[] = []
+  readonly tessellations: { brepId: string; options: TessellationOptions | undefined }[] = []
+  readonly disposed: string[] = []
+  /** true = 模拟"已经 dispose 过"（内核回 false）。 */
+  disposeMiss = false
+  /** 非 null 时所有方法都以它拒绝。 */
+  failure: unknown = null
+
+  #guard(): void {
+    if (this.failure !== null) throw this.failure
+  }
+
+  async applyGeoBrep(op: GeoBrepOp): Promise<GeoBrepResult> {
+    this.#guard()
+    this.applied.push(op)
+    return resultFor(op, this.applied.length)
+  }
+
+  async tessellateGeoBrep(
+    brepId: string,
+    options?: TessellationOptions,
+  ): Promise<{ mesh: MeshData; faceCount: number }> {
+    this.#guard()
+    this.tessellations.push({ brepId, options })
+    return { mesh: FAKE_MESH, faceCount: 2 }
+  }
+
+  async disposeGeoBrep(brepId: string): Promise<boolean> {
+    this.#guard()
+    this.disposed.push(brepId)
+    return !this.disposeMiss
+  }
+}
+
+function makeService(): {
+  kernel: FakeGeoBrepKernel
+  service: ReturnType<typeof createGeoBrepService>
+} {
+  const kernel = new FakeGeoBrepKernel()
+  return { kernel, service: createGeoBrepService(kernel) }
+}
+
+function resultOf(response: GeoBrepApiResponse): GeoBrepResult {
+  assert.equal(response.body['ok'], true)
+  const value = response.body['result']
+  assert.ok(value !== undefined, '成功响应必须带 result')
+  return value as GeoBrepResult
+}
+
+function meshOf(response: GeoBrepApiResponse): MeshJson {
+  assert.equal(response.body['ok'], true)
+  const value = response.body['mesh']
+  assert.ok(value !== undefined, '成功响应必须带 mesh')
+  return value as MeshJson
+}
+
+function errorOf(response: GeoBrepApiResponse): ErrorView {
+  assert.equal(response.body['ok'], false)
+  const value = response.body['error']
+  assert.ok(value !== null && typeof value === 'object', '失败响应必须带 error 对象')
+  return value as ErrorView
+}
+
+describe('B-rep 编辑：apply 六种 op', () => {
+  test('fillet / chamfer / shell / offset / thicken / section 都回 200 + result', async () => {
+    const { kernel, service } = makeService()
+
+    for (let index = 0; index < OPS.length; index += 1) {
+      const op = OPS[index]
+      assert.ok(op !== undefined)
+      const response = await service.apply(op)
+      assert.equal(response.status, 200)
+      const result = resultOf(response)
+      assert.equal(result.brepId, `brep-${index + 1}`)
+      assert.equal(result.kind, op.kind)
+      assert.equal(result.valid, true)
+      assert.equal(result.faceCount, 26)
+      // section 没有体积；其余五种是实体结果，体积必须存在。
+      assert.equal(result.volume === undefined, op.kind === 'section')
+      // 内核收到的是校验后的 op：白名单字段、值与请求一致。
+      assert.deepEqual(kernel.applied[index], op)
+      // 成功响应必须能直接 JSON 化（没有 TypedArray / undefined 混进去）。
+      assert.doesNotThrow(() => JSON.stringify(response.body))
+    }
+
+    assert.equal(kernel.applied.length, 6)
+  })
+
+  test('解析器剥掉多余字段：内核收到的 op 不含 extra', async () => {
+    const { kernel, service } = makeService()
+    const response = await service.apply({
+      kind: 'fillet',
+      bodyId: 'body-7',
+      radius: 0.25,
+      extra: 'should-be-dropped',
+    })
+    assert.equal(response.status, 200)
+    assert.deepEqual(kernel.applied[0], { kind: 'fillet', bodyId: 'body-7', radius: 0.25 })
+  })
+
+  test('请求体不是对象 → 400 solid-invalid-parameter，field=body', async () => {
+    const { kernel, service } = makeService()
+    for (const body of [null, [1, 2, 3], 'fillet', 42, undefined]) {
+      const response = await service.apply(body)
+      assert.equal(response.status, 400)
+      const error = errorOf(response)
+      assert.equal(error.code, 'solid-invalid-parameter')
+      assert.equal(error.field, 'body')
+    }
+    // 坏请求必须在进入内核之前停住。
+    assert.equal(kernel.applied.length, 0)
+  })
+
+  test('非法 op → 400，field 重定基到请求体实际字段', async () => {
+    const { kernel, service } = makeService()
+    const cases: { body: unknown; field: string }[] = [
+      // 未知 kind：解析器报 spec.kind，HTTP 上就是 kind。
+      { body: { kind: 'blob', bodyId: 'body-1' }, field: 'kind' },
+      // 缺 bodyId。
+      { body: { kind: 'fillet', radius: 0.1 }, field: 'bodyId' },
+      // 半径 0。
+      { body: { kind: 'fillet', bodyId: 'body-1', radius: 0 }, field: 'radius' },
+      // 负距离。
+      { body: { kind: 'chamfer', bodyId: 'body-1', distance: -1 }, field: 'distance' },
+      // 抽壳厚度非有限数（JSON 里用字符串模拟客户端错误）。
+      { body: { kind: 'shell', bodyId: 'body-1', thickness: 'x' }, field: 'thickness' },
+      // 开口面重复。
+      {
+        body: { kind: 'shell', bodyId: 'body-1', thickness: 0.05, faceIds: [0, 0] },
+        field: 'faceIds[1]',
+      },
+      // 自己和自己求交。
+      {
+        body: { kind: 'section', bodyId: 'body-1', otherBodyId: 'body-1' },
+        field: 'otherBodyId',
+      },
+    ]
+    for (const entry of cases) {
+      const response = await service.apply(entry.body)
+      assert.equal(response.status, 400)
+      const error = errorOf(response)
+      assert.equal(error.code, 'solid-invalid-parameter')
+      assert.equal(error.field, entry.field)
+    }
+    assert.equal(kernel.applied.length, 0)
+  })
+
+  test('内核错误按 httpStatusOf 映射：不存在 404、几何失败 422、内核不可用 503', async () => {
+    const { kernel, service } = makeService()
+
+    kernel.failure = {
+      code: 'solid-body-not-found',
+      message: 'body 不存在或已 dispose：body-9',
+      field: 'bodyId',
+    } satisfies SolidKernelError
+    const notFound = await service.apply({ kind: 'fillet', bodyId: 'body-9', radius: 0.1 })
+    assert.equal(notFound.status, 404)
+    assert.equal(errorOf(notFound).code, 'solid-body-not-found')
+
+    kernel.failure = {
+      code: 'solid-operation-failed',
+      message: '圆角半径过大，OCCT 生成失败',
+      field: 'radius',
+    } satisfies SolidKernelError
+    const failed = await service.apply({ kind: 'fillet', bodyId: 'body-1', radius: 99 })
+    assert.equal(failed.status, 422)
+    assert.equal(errorOf(failed).code, 'solid-operation-failed')
+
+    kernel.failure = {
+      code: 'solid-kernel-unavailable',
+      message: 'OCCT wasm 未安装',
+    } satisfies SolidKernelError
+    const unavailable = await service.apply({ kind: 'fillet', bodyId: 'body-1', radius: 0.1 })
+    assert.equal(unavailable.status, 503)
+    assert.equal(errorOf(unavailable).code, 'solid-kernel-unavailable')
+
+    // 裸 Error（非契约异常）收敛成 422，不伪装成 400。
+    kernel.failure = new Error('worker 之外冒出来的错误')
+    const crash = await service.apply({ kind: 'fillet', bodyId: 'body-1', radius: 0.1 })
+    assert.equal(crash.status, 422)
+    assert.equal(errorOf(crash).code, 'solid-operation-failed')
+  })
+})
+
+describe('B-rep 编辑：tessellate / dispose', () => {
+  test('tessellate 透传 options，mesh 数组化、faceCount 原样', async () => {
+    const { kernel, service } = makeService()
+    const options: TessellationOptions = { chord: 0.01, angle: 0.5, lod: 'fine' }
+    const response = await service.tessellate({ brepId: 'brep-3', options })
+    assert.equal(response.status, 200)
+    assert.equal(response.body['faceCount'], 2)
+    assert.deepEqual(meshOf(response), meshToJson(FAKE_MESH))
+    assert.deepEqual(kernel.tessellations, [{ brepId: 'brep-3', options }])
+    assert.doesNotThrow(() => JSON.stringify(response.body))
+  })
+
+  test('不给 options 时以 undefined 调用；brep 不存在 → 404', async () => {
+    const { kernel, service } = makeService()
+    const ok = await service.tessellate({ brepId: 'brep-1' })
+    assert.equal(ok.status, 200)
+    assert.equal(kernel.tessellations[0]?.options, undefined)
+
+    kernel.failure = {
+      code: 'solid-body-not-found',
+      message: 'brep 不存在或已 dispose：brep-9',
+      field: 'brepId',
+    } satisfies SolidKernelError
+    const missing = await service.tessellate({ brepId: 'brep-9' })
+    assert.equal(missing.status, 404)
+    assert.equal(errorOf(missing).field, 'brepId')
+  })
+
+  test('缺 brepId / options 不是对象 → 400，不进内核', async () => {
+    const { kernel, service } = makeService()
+    const missing = await service.tessellate({})
+    assert.equal(missing.status, 400)
+    assert.equal(errorOf(missing).field, 'brepId')
+
+    const badOptions = await service.tessellate({ brepId: 'brep-1', options: 1 })
+    assert.equal(badOptions.status, 400)
+    assert.equal(errorOf(badOptions).field, 'options')
+    assert.equal(kernel.tessellations.length, 0)
+  })
+
+  test('dispose 幂等：true / false 都是 200 + disposed', async () => {
+    const { kernel, service } = makeService()
+    const first = await service.dispose({ brepId: 'brep-1' })
+    assert.equal(first.status, 200)
+    assert.equal(first.body['disposed'], true)
+
+    kernel.disposeMiss = true
+    const missed = await service.dispose({ brepId: 'brep-1' })
+    assert.equal(missed.status, 200)
+    assert.equal(missed.body['disposed'], false)
+    assert.deepEqual(kernel.disposed, ['brep-1', 'brep-1'])
+  })
+
+  test('dispose 缺 brepId → 400，且不进内核（内核不被调用）', async () => {
+    const { kernel, service } = makeService()
+    const response = await service.dispose({})
+    assert.equal(response.status, 400)
+    const error = errorOf(response)
+    assert.equal(error.code, 'solid-invalid-parameter')
+    assert.equal(error.field, 'brepId')
+    assert.deepEqual(kernel.disposed, [])
+  })
+})
+
+describe('B-rep 路由判定', () => {
+  test('POST /api/solid/brep 是 apply；/tessellate、/dispose 是各自动作', () => {
+    assert.deepEqual(resolveGeoBrepRoute('POST', '/api/solid/brep'), {
+      kind: 'action',
+      action: 'apply',
+    })
+    assert.deepEqual(resolveGeoBrepRoute('POST', '/api/solid/brep/tessellate'), {
+      kind: 'action',
+      action: 'tessellate',
+    })
+    assert.deepEqual(resolveGeoBrepRoute('POST', '/api/solid/brep/dispose'), {
+      kind: 'action',
+      action: 'dispose',
+    })
+  })
+
+  test('非 POST / 未知子路径 / 未知 action → 404 geo-brep-unknown-route', async () => {
+    const cases = [
+      resolveGeoBrepRoute('GET', '/api/solid/brep'),
+      resolveGeoBrepRoute('DELETE', '/api/solid/brep/dispose'),
+      resolveGeoBrepRoute('POST', '/api/solid/brep/fillet'),
+      resolveGeoBrepRoute('POST', '/api/solid/brep/tessellate/extra'),
+      resolveGeoBrepRoute('POST', '/api/solid/brepx'),
+    ]
+    for (const route of cases) {
+      assert.equal(route.kind, 'response')
+      if (route.kind !== 'response') continue
+      assert.equal(route.response.status, 404)
+      assert.equal(errorOf(route.response).code, 'geo-brep-unknown-route')
+    }
+
+    const { service } = makeService()
+    const dispatched = await dispatchGeoBrepAction(service, 'apply-all', {})
+    assert.equal(dispatched.status, 404)
+    assert.equal(errorOf(dispatched).code, 'geo-brep-unknown-route')
+    assert.doesNotThrow(() => JSON.stringify(dispatched.body))
+  })
+})
