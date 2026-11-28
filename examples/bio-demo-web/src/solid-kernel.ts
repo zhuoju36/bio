@@ -41,6 +41,12 @@ import type {
   CreateBodyResult,
   CreateBodySpec,
   ExportResult,
+  GeoShapeId,
+  GeoShapeInfo,
+  GeoShapeKernel,
+  GeoShapeRayHit,
+  GeoShapeSpec,
+  GeoShapeTessellation,
   ImportFormat,
   ImportResult,
   IoFormat,
@@ -50,6 +56,7 @@ import type {
   SolidKernelStatus,
   SolidQuery,
   SolidQueryResult,
+  SolidRay,
   TessellationOptions,
   TessellationResult,
   TransformResult,
@@ -108,10 +115,10 @@ type Startup = {
 /**
  * wasm 内核客户端。
  *
- * 实现 `SolidKernel` 与 `SolidKernelFactory`：`create()` 返回一个新的独立
- * 会话（新 worker）。演示服务只建一个（`bodies` 在同一进程内共享）。
+ * 实现 `SolidKernel` 与 `GeoShapeKernel`：body 与 shape 共用同一个 worker 的
+ * 串行通道。`SolidKernelClientFactory` 才实现 `SolidKernelFactory`。
  */
-export class SolidKernelClient implements SolidKernel {
+export class SolidKernelClient implements SolidKernel, GeoShapeKernel {
   readonly #options: ResolvedSolidKernelClientOptions
   readonly #pending = new Map<number, Pending>()
   #worker: Worker | null = null
@@ -462,6 +469,35 @@ export class SolidKernelClient implements SolidKernel {
 
   async create(spec: CreateBodySpec): Promise<CreateBodyResult> {
     return this.createBody(spec)
+  }
+
+  /* ─────────────────── GeoShapeKernel（P169/M1b） ─────────────────── */
+
+  async createGeoShape(spec: GeoShapeSpec): Promise<GeoShapeInfo> {
+    return this.#enqueue<GeoShapeInfo>('geo-create', { spec })
+  }
+
+  async updateGeoShape(shapeId: GeoShapeId, spec: GeoShapeSpec): Promise<GeoShapeInfo> {
+    return this.#enqueue<GeoShapeInfo>('geo-update', { shapeId, spec })
+  }
+
+  async tessellateGeoShape(
+    shapeId: GeoShapeId,
+    options?: TessellationOptions,
+  ): Promise<GeoShapeTessellation> {
+    return this.#enqueue<GeoShapeTessellation>(
+      'geo-tessellate',
+      options === undefined ? { shapeId } : { shapeId, options },
+    )
+  }
+
+  async raycastGeoShape(shapeId: GeoShapeId, ray: SolidRay): Promise<GeoShapeRayHit | null> {
+    return this.#enqueue<GeoShapeRayHit | null>('geo-raycast', { shapeId, ray })
+  }
+
+  async disposeGeoShape(shapeId: GeoShapeId): Promise<boolean> {
+    const result = await this.#enqueue<{ disposed: boolean }>('geo-dispose', { shapeId })
+    return result.disposed
   }
 }
 
