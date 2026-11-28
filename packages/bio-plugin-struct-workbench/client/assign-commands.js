@@ -21,6 +21,7 @@
  */
 
 import { t } from './i18n.js'
+import { ASSIGN_ICONS } from './assign-icons.js'
 import {
   openFrameSectionAssignDialog,
   openLinkStiffnessAssignDialog,
@@ -219,6 +220,7 @@ export function createAssignCommands({ api, source, store }) {
       // 标签截成“端部释…”并只剩一个汉字图标（P137 视觉复核）。large 让
       // 图标+完整标签都可见，14 条命令在 1600px 内仍能排下。
       size: 'small',
+      icon: spec.icon,
       enabled: enabledFor(store, spec.kind),
       disabledReason: disabledReasonFor(store, spec.kind),
       run: run(spec.kind, spec.open),
@@ -232,6 +234,7 @@ export function createAssignCommands({ api, source, store }) {
     group: GROUPS.nodes,
     groupKey: 'nodes',
     order: 10,
+    icon: ASSIGN_ICONS.nodeAxes,
     kind: 'node',
     open: (options) => openSupportAxesAssignDialog(api, options),
   })
@@ -241,6 +244,7 @@ export function createAssignCommands({ api, source, store }) {
     group: GROUPS.nodes,
     groupKey: 'nodes',
     order: 11,
+    icon: ASSIGN_ICONS.nodeConstraints,
     kind: 'node',
     open: (options) => openSupportConstraintsAssignDialog(api, options),
   })
@@ -252,6 +256,7 @@ export function createAssignCommands({ api, source, store }) {
     group: GROUPS.frames,
     groupKey: 'frames',
     order: 20,
+    icon: ASSIGN_ICONS.frameSection,
     kind: 'frame',
     open: (options) => openFrameSectionAssignDialog(api, options),
   })
@@ -261,6 +266,7 @@ export function createAssignCommands({ api, source, store }) {
     group: GROUPS.frames,
     groupKey: 'frames',
     order: 21,
+    icon: ASSIGN_ICONS.material,
     kind: 'frame',
     open: (options) =>
       openMaterialAssignDialog(api, { ...options, kindLabel: t('workbench.assign.kind.frame') }),
@@ -271,6 +277,7 @@ export function createAssignCommands({ api, source, store }) {
     group: GROUPS.frames,
     groupKey: 'frames',
     order: 22,
+    icon: ASSIGN_ICONS.releases,
     kind: 'frame',
     open: (options) => openMemberReleasesAssignDialog(api, options),
   })
@@ -280,6 +287,7 @@ export function createAssignCommands({ api, source, store }) {
     group: GROUPS.frames,
     groupKey: 'frames',
     order: 23,
+    icon: ASSIGN_ICONS.orientation,
     kind: 'frame',
     open: (options) => openMemberOrientationAssignDialog(api, options),
   })
@@ -289,6 +297,7 @@ export function createAssignCommands({ api, source, store }) {
     group: GROUPS.frames,
     groupKey: 'frames',
     order: 24,
+    icon: ASSIGN_ICONS.segments,
     kind: 'frame',
     open: (options) => openMemberSegmentsAssignDialog(api, options),
   })
@@ -300,6 +309,7 @@ export function createAssignCommands({ api, source, store }) {
     group: GROUPS.links,
     groupKey: 'links',
     order: 30,
+    icon: ASSIGN_ICONS.linkStiffness,
     kind: 'link',
     open: (options) => openLinkStiffnessAssignDialog(api, options),
   })
@@ -311,6 +321,7 @@ export function createAssignCommands({ api, source, store }) {
     group: GROUPS.surfaces,
     groupKey: 'surfaces',
     order: 40,
+    icon: ASSIGN_ICONS.surfaceSection,
     kind: 'surface',
     open: (options) => openSurfaceSectionAssignDialog(api, options),
   })
@@ -320,6 +331,7 @@ export function createAssignCommands({ api, source, store }) {
     group: GROUPS.surfaces,
     groupKey: 'surfaces',
     order: 41,
+    icon: ASSIGN_ICONS.thickness,
     kind: 'surface',
     open: (options) => openSurfaceThicknessAssignDialog(api, options),
   })
@@ -329,6 +341,7 @@ export function createAssignCommands({ api, source, store }) {
     group: GROUPS.surfaces,
     groupKey: 'surfaces',
     order: 42,
+    icon: ASSIGN_ICONS.surfaceBehavior,
     kind: 'surface',
     open: (options) => openSurfaceBehaviorAssignDialog(api, options),
   })
@@ -338,6 +351,7 @@ export function createAssignCommands({ api, source, store }) {
     group: GROUPS.surfaces,
     groupKey: 'surfaces',
     order: 43,
+    icon: ASSIGN_ICONS.material,
     kind: 'surface',
     open: (options) =>
       openMaterialAssignDialog(api, { ...options, kindLabel: t('workbench.assign.kind.surface') }),
@@ -350,6 +364,7 @@ export function createAssignCommands({ api, source, store }) {
     group: GROUPS.solids,
     groupKey: 'solids',
     order: 50,
+    icon: ASSIGN_ICONS.material,
     kind: 'solid',
     open: (options) =>
       openMaterialAssignDialog(api, { ...options, kindLabel: t('workbench.assign.kind.solid') }),
@@ -360,6 +375,7 @@ export function createAssignCommands({ api, source, store }) {
     group: GROUPS.solids,
     groupKey: 'solids',
     order: 51,
+    icon: ASSIGN_ICONS.solidHint,
     kind: 'solid',
     open: (options) => {
       void openSolidAnalysisHint(api, options)
