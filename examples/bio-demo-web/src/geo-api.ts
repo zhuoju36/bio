@@ -15,6 +15,7 @@ import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from '
 import { join } from 'node:path'
 
 import {
+  decodeMeshBase64,
   emptyArchDocument,
   findGeoObject,
   isSurfaceKind,
@@ -27,6 +28,7 @@ import type {
   ArchDocument,
   GeoIssue,
   GeoLayerId,
+  GeoMeshInput,
   GeoObjectDef,
   GeoObjectId,
   GeoObjectKind,
@@ -34,7 +36,7 @@ import type {
   Vec3,
 } from '@zhuoju36/bio-geo'
 import { GeoStore, GeoStoreError } from '@zhuoju36/bio-geo-model'
-import type { CreateLayerInput, UpdateLayerPatch } from '@zhuoju36/bio-geo-model'
+import type { CreateLayerInput, UpdateLayerPatch, UpdateMeshPatch } from '@zhuoju36/bio-geo-model'
 import {
   errorFromUnknown,
   httpStatusOf,
@@ -116,6 +118,16 @@ const CREATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   'loft-surface': ['kind', 'sections', 'style'],
   'sweep-surface': ['kind', 'profile', 'path', 'style'],
   'patch-surface': ['kind', 'boundaries', 'style'],
+  // 网格服务端从 base64 推算计数；triangleCount/vertexCount 允许传但**不信任**。
+  mesh: [
+    'kind',
+    'positionsBase64',
+    'indicesBase64',
+    'normalsBase64',
+    'triangleCount',
+    'vertexCount',
+    'style',
+  ],
 }
 
 /** 更新 patch 的字段白名单：按 kind 区分，跨类型字段一律报 400。 */
@@ -136,6 +148,8 @@ const PATCH_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   'loft-surface': ['sections', 'style'],
   'sweep-surface': ['profile', 'path', 'style'],
   'patch-surface': ['boundaries', 'style'],
+  // 计数由服务端从 base64 重算，patch 不接受 triangleCount/vertexCount。
+  mesh: ['positionsBase64', 'indicesBase64', 'normalsBase64', 'style'],
 }
 
 const STYLE_FIELDS = ['name', 'color', 'group', 'visible', 'locked'] as const
@@ -169,6 +183,7 @@ const GEO_OBJECT_KINDS = [
   'loft-surface',
   'sweep-surface',
   'patch-surface',
+  'mesh',
 ] as const
 
 type ParseFailure = { readonly ok: false; readonly message: string; readonly field?: string }
@@ -268,6 +283,13 @@ type CreateSpec =
       readonly boundaries: readonly (readonly GeoObjectId[])[]
       readonly style?: GeoStyle
     }
+  | {
+      readonly kind: 'mesh'
+      readonly positions: Float32Array
+      readonly indices: Uint32Array
+      readonly normals?: Float32Array
+      readonly style?: GeoStyle
+    }
 
 /** 更新补丁的中间形态：先按字段类型收齐，再按对象 kind 分派给 store。 */
 interface UpdatePatch {
@@ -303,6 +325,10 @@ interface UpdatePatch {
   sections?: readonly (readonly GeoObjectId[])[]
   path?: readonly GeoObjectId[]
   boundaries?: readonly (readonly GeoObjectId[])[]
+  /** 网格的 base64 补丁：省略 = 不改；服务端合并现有字节后交给 store 重编码。 */
+  positionsBase64?: string
+  indicesBase64?: string
+  normalsBase64?: string
   style?: GeoStyle
 }
 
@@ -500,6 +526,37 @@ function parseStyle(value: unknown, field: string): ParseResult<GeoStyle | undef
   return okay(Object.keys(style).length === 0 ? undefined : style)
 }
 
+function parseMeshGeometry(body: Record<string, unknown>): ParseResult<GeoMeshInput> {
+  const positionsBase64 = body['positionsBase64']
+  if (typeof positionsBase64 !== 'string') {
+    return fail('缺少 positionsBase64（Float32Array 小端字节的 base64）', 'positionsBase64')
+  }
+  const indicesBase64 = body['indicesBase64']
+  if (typeof indicesBase64 !== 'string') {
+    return fail('缺少 indicesBase64（Uint32Array 小端字节的 base64）', 'indicesBase64')
+  }
+  const normalsBase64 = body['normalsBase64']
+  if (normalsBase64 !== undefined && typeof normalsBase64 !== 'string') {
+    return fail('normalsBase64 必须是 base64 字符串', 'normalsBase64')
+  }
+  /*
+   * 计数（triangleCount / vertexCount）即使传了也**不用**：长度由解码后的数组
+   * 决定，写闸门再校验一次。客户端给错计数只会误导，服务端不应把它当输入。
+   */
+  const decoded =
+    normalsBase64 === undefined
+      ? decodeMeshBase64(positionsBase64, indicesBase64)
+      : decodeMeshBase64(positionsBase64, indicesBase64, normalsBase64)
+  if (decoded === undefined) {
+    return fail(
+      'positionsBase64 / indicesBase64 / normalsBase64 不是合法 base64，' +
+        '或解码后字节长度不是 4 的倍数',
+      'positionsBase64',
+    )
+  }
+  return okay(decoded)
+}
+
 function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
   if (!isRecord(body)) return fail('请求体必须是 JSON 对象', 'body')
   // 明确拒绝而不是忽略：客户端若传 layerId，说明它期待“直接建到某层”，
@@ -516,7 +573,7 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
     return fail(
       `kind 必须是 point / line / polyline / circle / arc / ellipse / spline / ` +
         `trimmed-curve / offset-curve / planar-surface / extrude-surface / ` +
-        `revolve-surface / loft-surface / sweep-surface / patch-surface，实际是 ${String(kindValue)}`,
+        `revolve-surface / loft-surface / sweep-surface / patch-surface / mesh，实际是 ${String(kindValue)}`,
       'kind',
     )
   }
@@ -752,6 +809,27 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
           : { kind, boundaries: boundaries.value, style },
       )
     }
+    case 'mesh': {
+      const mesh = parseMeshGeometry(body)
+      if (!mesh.ok) return mesh
+      const decoded = mesh.value
+      return okay(
+        style === undefined
+          ? {
+              kind,
+              positions: decoded.positions,
+              indices: decoded.indices,
+              ...(decoded.normals === undefined ? {} : { normals: decoded.normals }),
+            }
+          : {
+              kind,
+              positions: decoded.positions,
+              indices: decoded.indices,
+              ...(decoded.normals === undefined ? {} : { normals: decoded.normals }),
+              style,
+            },
+      )
+    }
   }
 }
 
@@ -980,6 +1058,16 @@ function parseUpdatePatchFields(
       }
       break
     }
+    case 'mesh': {
+      for (const field of ['positionsBase64', 'indicesBase64', 'normalsBase64'] as const) {
+        if (value[field] === undefined) continue
+        if (typeof value[field] !== 'string') {
+          return fail(`patch.${field} 必须是 base64 字符串`, `patch.${field}`)
+        }
+        patch[field] = value[field]
+      }
+      break
+    }
   }
   const style = parseStyle(value['style'], 'patch.style')
   if (!style.ok) return style
@@ -1115,6 +1203,15 @@ export function createGeoService(options: GeoApiOptions): GeoService {
         return store.createSweepSurface(spec.profile, spec.path, spec.style)
       case 'patch-surface':
         return store.createPatchSurface(spec.boundaries, spec.style)
+      case 'mesh':
+        return store.createMesh(
+          {
+            positions: spec.positions,
+            indices: spec.indices,
+            ...(spec.normals === undefined ? {} : { normals: spec.normals }),
+          },
+          spec.style,
+        )
     }
   }
 
@@ -1365,6 +1462,44 @@ export function createGeoService(options: GeoApiOptions): GeoService {
           if (patch.boundaries !== undefined) target.boundaries = patch.boundaries
           if (patch.style !== undefined) target.style = patch.style
           store.updatePatchSurface(object.id, target)
+          break
+        }
+        case 'mesh': {
+          /*
+           * 补丁可能只给一部分 base64：positions/indices 先与现有文档合并成完整
+           * 两份再解码，交给 store 重编码；这样“只换 indices”也基于原 positions。
+           * normals 只解码补丁显式给出的那份（合并语义交给 store）。
+           */
+          const geometryChanged =
+            patch.positionsBase64 !== undefined ||
+            patch.indicesBase64 !== undefined ||
+            patch.normalsBase64 !== undefined
+          const target: UpdateMeshPatch = {}
+          if (geometryChanged) {
+            const positionsBase64 = patch.positionsBase64 ?? object.positionsBase64
+            const indicesBase64 = patch.indicesBase64 ?? object.indicesBase64
+            /*
+             * 只解码**补丁里显式给了**的 normals：没给就交给 store 的合并语义
+             * （顶点数不变保留原法向、变了自动丢弃）。若在这里把旧 normals 也
+             * 塞进 decoded，store 会以为调用方明确要求保留旧法向，改顶点数时
+             * 反而变成一次 422。
+             */
+            const decoded =
+              patch.normalsBase64 === undefined
+                ? decodeMeshBase64(positionsBase64, indicesBase64)
+                : decodeMeshBase64(positionsBase64, indicesBase64, patch.normalsBase64)
+            if (decoded === undefined) {
+              return badRequest(
+                '网格 base64 无法解码，或解码后字节长度不是 4 的倍数',
+                'patch.positionsBase64',
+              )
+            }
+            target.positions = decoded.positions
+            target.indices = decoded.indices
+            if (decoded.normals !== undefined) target.normals = decoded.normals
+          }
+          if (patch.style !== undefined) target.style = patch.style
+          store.updateMesh(object.id, target)
           break
         }
       }

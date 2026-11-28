@@ -21,8 +21,12 @@ import {
   arcGeometry,
   circleCenter,
   curveLength,
+  decodeMeshDef,
   ellipseParams,
+  encodeMesh,
   lineEndpoints,
+  meshBounds,
+  meshVolume,
   polylineLength,
   resolvePoint,
   sampleCurve,
@@ -141,7 +145,7 @@ test('初始 state：空文档、计数器归零、历史为空、可 JSON 序�
     { id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 },
   ])
   assert.equal(document.currentLayerId, 'ly-1')
-  assert.deepEqual(document.counters, { point: 0, curve: 0, surface: 0, layer: 1 })
+  assert.deepEqual(document.counters, { point: 0, curve: 0, surface: 0, mesh: 0, layer: 1 })
   const history = historyOf(response)
   assert.deepEqual(history, { canUndo: false, canRedo: false, depth: 0 })
   // 历史随响应下发，必须能直接 JSON.stringify（客户端不做额外转换）。
@@ -201,7 +205,7 @@ test('创建点/线/折线/面：id 前缀、几何长度面积、计数器各�
 
   const document = documentOf(surfaceResponse)
   assert.equal(document.objects.length, 7)
-  assert.deepEqual(document.counters, { point: 4, curve: 2, surface: 1, layer: 1 })
+  assert.deepEqual(document.counters, { point: 4, curve: 2, surface: 1, mesh: 0, layer: 1 })
   assert.equal(historyOf(surfaceResponse).depth, 7)
   assert.equal(historyOf(surfaceResponse).undoLabel, '创建面')
 })
@@ -415,7 +419,7 @@ test('new：空文档 + 清历史；id 计数器重新从 1 开始', () => {
   const reset = service.reset()
   assert.equal(reset.status, 200)
   assert.equal(documentOf(reset).objects.length, 0)
-  assert.deepEqual(documentOf(reset).counters, { point: 0, curve: 0, surface: 0, layer: 1 })
+  assert.deepEqual(documentOf(reset).counters, { point: 0, curve: 0, surface: 0, mesh: 0, layer: 1 })
   assert.deepEqual(historyOf(reset), { canUndo: false, canRedo: false, depth: 0 })
   assert.equal(createPoint(service, [0, 0, 0]), 'pt-1')
 })
@@ -446,7 +450,7 @@ test('保存 → 修改 → 打开：恢复 id/计数器/引用并清历史', ()
   const parsed = onDisk as ArchDocument
   assert.equal(parsed.format, 'bio-arch')
   assert.equal(parsed.objects.length, 6)
-  assert.deepEqual(parsed.counters, { point: 3, curve: 2, surface: 1, layer: 1 })
+  assert.deepEqual(parsed.counters, { point: 3, curve: 2, surface: 1, mesh: 0, layer: 1 })
 
   const savedDocument = JSON.stringify(documentOf(saved))
 
@@ -464,7 +468,7 @@ test('保存 → 修改 → 打开：恢复 id/计数器/引用并清历史', ()
   const secondOpen = reopened.open()
   assert.equal(secondOpen.status, 200)
   assert.equal(JSON.stringify(documentOf(secondOpen)), savedDocument)
-  assert.deepEqual(documentOf(secondOpen).counters, { point: 3, curve: 2, surface: 1, layer: 1 })
+  assert.deepEqual(documentOf(secondOpen).counters, { point: 3, curve: 2, surface: 1, mesh: 0, layer: 1 })
   const nextPoint = reopened.create({ kind: 'point', point: [7, 7, 7] })
   assert.equal(createdId(nextPoint), 'pt-4')
 })
@@ -640,7 +644,7 @@ test('创建曲线族：圆/三点弧/椭圆/样条，长度从 state 计算', (
 
   const document = documentOf(splineResponse)
   assert.equal(document.objects.length, 11)
-  assert.deepEqual(document.counters, { point: 7, curve: 4, surface: 0, layer: 1 })
+  assert.deepEqual(document.counters, { point: 7, curve: 4, surface: 0, mesh: 0, layer: 1 })
   assert.equal(historyOf(splineResponse).depth, 11)
   assert.equal(historyOf(splineResponse).undoLabel, '创建样条')
 })
@@ -821,7 +825,7 @@ test('曲线 undo/redo 与 save/open：id、计数器、引用稳定', () => {
   const secondOpen = reopened.open()
   assert.equal(secondOpen.status, 200)
   assert.equal(JSON.stringify(documentOf(secondOpen)), savedDocument)
-  assert.deepEqual(documentOf(secondOpen).counters, { point: 4, curve: 4, surface: 0, layer: 1 })
+  assert.deepEqual(documentOf(secondOpen).counters, { point: 4, curve: 4, surface: 0, mesh: 0, layer: 1 })
   const next = reopened.create({ kind: 'circle', center, normal: [0, 0, 1], radius: 1 })
   assert.equal(createdId(next), 'cv-5')
 })
@@ -1212,7 +1216,7 @@ test('图层保存/打开：v2 原样往返；v1 文档打开时迁移为 v2 并
     { id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 },
   ])
   assert.equal(migratedDocument.currentLayerId, 'ly-1')
-  assert.deepEqual(migratedDocument.counters, { point: 2, curve: 1, surface: 0, layer: 1 })
+  assert.deepEqual(migratedDocument.counters, { point: 2, curve: 1, surface: 0, mesh: 0, layer: 1 })
   assert.ok(migratedDocument.objects.every((object) => object.layerId === 'ly-1'))
   assert.equal(historyOf(migrated).depth, 0)
 
@@ -1322,7 +1326,7 @@ test('曲面创建：五种 kind 共用 sf- 前缀与 surface 计数器，surfac
   })
   const state = service.state()
   const document = documentOf(state)
-  assert.deepEqual(document.counters, { point: 11, curve: 0, surface: 5, layer: 1 })
+  assert.deepEqual(document.counters, { point: 11, curve: 0, surface: 5, mesh: 0, layer: 1 })
   assert.deepEqual(
     document.objects.filter((object) => object.id.startsWith('sf-')).map((object) => object.kind),
     ['extrude-surface', 'revolve-surface', 'loft-surface', 'sweep-surface', 'patch-surface'],
@@ -1579,7 +1583,7 @@ test('曲面非法创建：字段形状 400、几何约束 422，失败零写入
   // 所有失败请求零写入：只有 11 个点、历史仍停在 11 条。
   const state = service.state()
   assert.equal(documentOf(state).objects.length, 11)
-  assert.deepEqual(documentOf(state).counters, { point: 11, curve: 0, surface: 0, layer: 1 })
+  assert.deepEqual(documentOf(state).counters, { point: 11, curve: 0, surface: 0, mesh: 0, layer: 1 })
   assert.equal(historyOf(state).depth, depthBefore)
 })
 
@@ -1649,6 +1653,7 @@ test('曲面删除保护、保存/打开与 surface-spec 恢复', () => {
     point: 11,
     curve: 0,
     surface: 5,
+    mesh: 0,
     layer: 1,
   })
   const next = reopened.create({
@@ -1687,6 +1692,7 @@ test('曲线链 HTTP：trim/offset 创建、curve-spec 顺序、引用跟随与�
     point: 1,
     curve: 3,
     surface: 0,
+    mesh: 0,
     layer: 1,
   })
   assert.equal(historyOf(offsetResponse).undoLabel, '创建偏移曲线')
@@ -1888,6 +1894,7 @@ test('曲线链删除 409/force 级联与保存/打开恢复', () => {
     point: 1,
     curve: 3,
     surface: 0,
+    mesh: 0,
     layer: 1,
   })
   const restored = service.curveSpec(offset)
@@ -1919,6 +1926,7 @@ test('批量创建 HTTP：objects/batch 顺序分配 id、一条 undo、undo 一
     point: 2,
     curve: 2,
     surface: 0,
+    mesh: 0,
     layer: 1,
   })
   assert.equal(documentOf(batch).objects.length, 4)
@@ -1937,6 +1945,7 @@ test('批量创建 HTTP：objects/batch 顺序分配 id、一条 undo、undo 一
     point: 2,
     curve: 2,
     surface: 0,
+    mesh: 0,
     layer: 1,
   })
 })
@@ -2189,4 +2198,182 @@ test('曲线内核路由：POST 五个动作；非 POST / 未知动作 / 未知�
   // curve-spec 不是内核路由（文档层只读查询），不会误进这里。
   const specRoute = resolveGeoCurveRoute('POST', '/api/geo/curve-spec')
   assert.equal(specRoute.kind, 'response')
+})
+
+// ─────────────────────── 网格文档对象（P176/M5b） ───────────────────────
+
+/** 单位立方体：8 顶点、12 三角，体积 = 1 m³。 */
+function cubeGeometry(): { positions: Float32Array; indices: Uint32Array } {
+  const positions = new Float32Array([
+    0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0,
+    0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1,
+  ])
+  const indices = new Uint32Array([
+    0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7,
+    0, 1, 5, 0, 5, 4, 3, 7, 6, 3, 6, 2,
+    0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5,
+  ])
+  return { positions, indices }
+}
+
+test('网格 HTTP：创建/state/更新；计数由服务端重算、一条 undo', () => {
+  const { service } = makeService()
+  const cube = cubeGeometry()
+  const encoded = encodeMesh(cube.positions, cube.indices)
+
+  // 故意传错计数：服务端应从 base64 重算，而不是信任客户端。
+  const created = service.create({
+    kind: 'mesh',
+    positionsBase64: encoded.positionsBase64,
+    indicesBase64: encoded.indicesBase64,
+    triangleCount: 999,
+    vertexCount: 999,
+  })
+  assert.equal(created.status, 200)
+  const id = createdId(created)
+  assert.equal(id, 'ms-1')
+  const document = documentOf(created)
+  assert.equal(document.counters.mesh, 1)
+  assert.equal(historyOf(created).undoLabel, '创建网格')
+  assert.equal(historyOf(created).depth, 1)
+
+  const def = objectOf(document, id)
+  assert.ok(def.kind === 'mesh')
+  assert.equal(def.vertexCount, 8)
+  assert.equal(def.triangleCount, 12)
+  assert.equal(def.positionsBase64, encoded.positionsBase64)
+
+  // GET state 会带网格（base64 较大，M5b 再优化分页/压缩）。
+  const state = service.state()
+  assert.equal(state.status, 200)
+  const stateMesh = objectOf(documentOf(state), id)
+  assert.ok(stateMesh.kind === 'mesh')
+  assert.equal(meshVolume(stateMesh), 1)
+
+  // 更新：positions 整体替换 + style，服务端重新编码，计数保持。
+  const moved = new Float32Array(cube.positions)
+  for (let index = 0; index < moved.length; index += 1) moved[index] = (moved[index] ?? 0) + 1
+  const movedEncoded = encodeMesh(moved, cube.indices)
+  const updated = service.update({
+    id,
+    patch: { positionsBase64: movedEncoded.positionsBase64, style: { color: '#abcdef' } },
+  })
+  assert.equal(updated.status, 200)
+  assert.equal(historyOf(updated).undoLabel, '更新网格')
+  const updatedMesh = objectOf(documentOf(updated), id)
+  assert.ok(updatedMesh.kind === 'mesh')
+  assert.deepEqual(meshBounds(updatedMesh), { min: [1, 1, 1], max: [2, 2, 2] })
+  assert.deepEqual(updatedMesh.style, { color: '#abcdef' })
+  assert.equal(updatedMesh.triangleCount, 12)
+
+  // 只给 indices 的补丁：与现有 positions 合并后再解码，不会把 positions 抹掉。
+  const indicesOnly = service.update({
+    id,
+    patch: { indicesBase64: encoded.indicesBase64 },
+  })
+  assert.equal(indicesOnly.status, 200)
+  const indicesMesh = objectOf(documentOf(indicesOnly), id)
+  assert.ok(indicesMesh.kind === 'mesh')
+  assert.deepEqual(meshBounds(indicesMesh), { min: [1, 1, 1], max: [2, 2, 2] })
+
+  // 补 normals：长度必须匹配顶点数；随后改顶点数但不再给 normals 时自动丢弃。
+  const normals = new Float32Array(24)
+  const withNormals = service.update({
+    id,
+    patch: { normalsBase64: encodeMesh(normals, new Uint32Array()).positionsBase64 },
+  })
+  assert.equal(withNormals.status, 200)
+  const normalsMesh = objectOf(documentOf(withNormals), id)
+  assert.ok(normalsMesh.kind === 'mesh')
+  assert.ok(normalsMesh.normalsBase64 !== undefined)
+
+  const trianglePositions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0])
+  const triangleIndices = new Uint32Array([0, 1, 2])
+  const triangleEncoded = encodeMesh(trianglePositions, triangleIndices)
+  const shrunk = service.update({
+    id,
+    patch: {
+      positionsBase64: triangleEncoded.positionsBase64,
+      indicesBase64: triangleEncoded.indicesBase64,
+    },
+  })
+  assert.equal(shrunk.status, 200)
+  const shrunkMesh = objectOf(documentOf(shrunk), id)
+  assert.ok(shrunkMesh.kind === 'mesh')
+  assert.equal(shrunkMesh.vertexCount, 3)
+  assert.equal(shrunkMesh.normalsBase64, undefined)
+
+  // 删除网格不涉及引用保护；计数器不回退，undo 可恢复。
+  const deleted = service.remove({ id })
+  assert.equal(deleted.status, 200)
+  assert.equal(documentOf(deleted).objects.length, 0)
+  assert.equal(documentOf(deleted).counters.mesh, 1)
+  const undone = service.undo()
+  assert.equal(objectOf(documentOf(undone), id).kind, 'mesh')
+})
+
+test('网格 HTTP：坏 base64/未知字段 400、索引越界 422 且零写入；保存/打开恢复', () => {
+  const { dir, service } = makeService()
+  const cube = cubeGeometry()
+  const encoded = encodeMesh(cube.positions, cube.indices)
+
+  // 解不开的 base64 是请求形状问题 → 400，且不落任何对象。
+  const badBase64 = service.create({
+    kind: 'mesh',
+    positionsBase64: '!!!!',
+    indicesBase64: encoded.indicesBase64,
+  })
+  assert.equal(badBase64.status, 400)
+  assert.equal(errorOf(badBase64).field, 'positionsBase64')
+
+  const missing = service.create({ kind: 'mesh', positionsBase64: encoded.positionsBase64 })
+  assert.equal(missing.status, 400)
+
+  const unknownField = service.create({
+    kind: 'mesh',
+    positionsBase64: encoded.positionsBase64,
+    indicesBase64: encoded.indicesBase64,
+    bones: [],
+  })
+  assert.equal(unknownField.status, 400)
+  assert.equal(documentOf(service.state()).objects.length, 0)
+
+  // 解码成功但索引越界 → 校验器 422，issues 带 geo-mesh-invalid。
+  const badIndices = new Uint32Array(cube.indices)
+  badIndices[0] = 8
+  const outOfRange = encodeMesh(cube.positions, badIndices)
+  const invalid = service.create({
+    kind: 'mesh',
+    positionsBase64: outOfRange.positionsBase64,
+    indicesBase64: outOfRange.indicesBase64,
+  })
+  assert.equal(invalid.status, 422)
+  const issueCodes = (errorOf(invalid).issues ?? []).map((issue) => issue.code)
+  assert.ok(issueCodes.includes('geo-mesh-invalid'))
+  assert.equal(documentOf(service.state()).objects.length, 0)
+
+  // 合法的保存 → 新实例打开：网格字节、计数与体积都恢复。
+  const created = service.create({
+    kind: 'mesh',
+    positionsBase64: encoded.positionsBase64,
+    indicesBase64: encoded.indicesBase64,
+    style: { name: '立方体' },
+  })
+  assert.equal(created.status, 200)
+  assert.equal(service.save().status, 200)
+
+  const reopened = createGeoService({ dataDir: dir })
+  const opened = reopened.open()
+  assert.equal(opened.status, 200)
+  const mesh = objectOf(documentOf(opened), createdId(created))
+  assert.ok(mesh.kind === 'mesh')
+  assert.deepEqual(meshBounds(mesh), { min: [0, 0, 0], max: [1, 1, 1] })
+  assert.equal(meshVolume(mesh), 1)
+  assert.deepEqual([...decodeMeshDef(mesh).indices], [...cube.indices])
+  assert.deepEqual(mesh.style, { name: '立方体' })
+  assert.deepEqual(documentOf(opened).counters.mesh, 1)
+
+  // patch 不接受 triangleCount/vertexCount（服务端重算，客户端不能改写）。
+  const patchCounts = reopened.update({ id: mesh.id, patch: { triangleCount: 1 } })
+  assert.equal(patchCounts.status, 400)
 })
