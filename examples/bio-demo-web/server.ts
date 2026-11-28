@@ -71,6 +71,11 @@ import {
   meshToJson,
 } from './src/geo-shape-api.ts'
 import type { GeoShapeApiResponse } from './src/geo-shape-api.ts'
+import {
+  createGeoSurfaceService,
+  dispatchGeoSurfaceAction,
+  resolveGeoSurfaceRoute,
+} from './src/geo-surface-api.ts'
 import { aiVerifyResponse } from './src/ai-verify.ts'
 import { createNdjsonWriter, parseChatStreamBody, runChatStream } from './src/ai-chat-stream.ts'
 import { AiSessionError, AiSessionStore, isValidSessionId } from './src/ai-sessions.ts'
@@ -433,6 +438,13 @@ const solidKernel: SolidKernelClient = createSolidKernelClientFromEnv()
  * `src/geo-shape-api.ts`（纯函数，可单测），本文件只做 HTTP 适配。
  */
 const geoShapeService = createGeoShapeService(solidKernel)
+/**
+ * 几何曲面服务（M3）：surface 与实体 body / shape 共用同一个 worker 的串行通道
+ * （三者 id 命名空间独立），所以同样把 `solidKernel` 实例交给它。请求校验、
+ * 错误映射与路由判定在 `src/geo-surface-api.ts`（纯函数，可单测），
+ * 本文件只做读 body / 写帧。
+ */
+const geoSurfaceService = createGeoSurfaceService(solidKernel)
 /** 验收/运维用重启端点，只在显式打开时存在（生产不暴露）。 */
 const SOLID_DEV_ENDPOINTS = process.env['BIO_SOLID_DEV_ENDPOINTS'] === '1'
 /**
@@ -900,6 +912,39 @@ function geoBodyResponse(action: string, body: unknown): GeoApiResponse | undefi
 }
 
 /**
+ * `/api/geo/*` 动作的 JSON body：空 body 视为 `{}`，坏 JSON 回 400。
+ *
+ * shape / surface 两条路由共用同一份读法，避免某天一条接受空 body、另一条报错
+ * 的口径漂移；错误码与 `/api/geo` 的 objects/update/delete 一致。
+ */
+async function readGeoActionBody(
+  request: import('node:http').IncomingMessage,
+): Promise<
+  | { readonly ok: true; readonly body: unknown }
+  | { readonly ok: false; readonly response: GeoShapeApiResponse }
+> {
+  const text = await readBody(request)
+  try {
+    return { ok: true, body: text.trim() === '' ? {} : JSON.parse(text) }
+  } catch {
+    return {
+      ok: false,
+      response: {
+        status: 400,
+        body: {
+          ok: false,
+          error: {
+            code: 'geo-invalid-parameter',
+            message: '请求体不是合法 JSON',
+            field: 'body',
+          },
+        },
+      },
+    }
+  }
+}
+
+/**
  * `/api/geo/shape/*` 的 HTTP 适配：读 body → 交给 `src/geo-shape-api.ts` 的 action 分发。
  *
  * 路径/方法判定留在路由里（这里不碰 URL）；body 的 JSON 解析是传输层的事，失败回
@@ -910,24 +955,24 @@ async function geoShapeResponse(
   request: import('node:http').IncomingMessage,
   action: string,
 ): Promise<GeoShapeApiResponse> {
-  const text = await readBody(request)
-  let body: unknown
-  try {
-    body = text.trim() === '' ? {} : JSON.parse(text)
-  } catch {
-    return {
-      status: 400,
-      body: {
-        ok: false,
-        error: {
-          code: 'geo-invalid-parameter',
-          message: '请求体不是合法 JSON',
-          field: 'body',
-        },
-      },
-    }
-  }
-  return dispatchGeoShapeAction(geoShapeService, action, body)
+  const parsed = await readGeoActionBody(request)
+  if (!parsed.ok) return parsed.response
+  return dispatchGeoShapeAction(geoShapeService, action, parsed.body)
+}
+
+/**
+ * `/api/geo/surface/*` 的 HTTP 适配：读 body → 交给 `src/geo-surface-api.ts` 分发。
+ *
+ * 与 `geoShapeResponse` 同一定位：只做传输层（读 body、写帧），路径/方法判定在
+ * `resolveGeoSurfaceRoute`（纯函数），体校验与内核错误映射在 service 里。
+ */
+async function geoSurfaceResponse(
+  request: import('node:http').IncomingMessage,
+  action: string,
+): Promise<GeoShapeApiResponse> {
+  const parsed = await readGeoActionBody(request)
+  if (!parsed.ok) return parsed.response
+  return dispatchGeoSurfaceAction(geoSurfaceService, action, parsed.body)
 }
 
 /* ─────────────────────────── 三维实体（/api/solid/*） ─────────────────────────── */
@@ -3248,6 +3293,23 @@ async function handleRequest(
           return
         }
         const result = await geoShapeResponse(request, action)
+        json(response, result.status, result.body)
+        return
+      }
+      // 几何曲面（M3）：同样要排在下面的 `/api/geo/*` POST 分发之前，否则
+      // `surface` 会被当成未知 action。路径/方法判定（非 POST、未知子路径 →
+      // 404 `geo-surface-unknown-route`）在 `resolveGeoSurfaceRoute` 里，
+      // 这里只把判定结果写帧，保持与 shape 路由同构。
+      if (
+        url.pathname === '/api/geo/surface' ||
+        url.pathname.startsWith('/api/geo/surface/')
+      ) {
+        const route = resolveGeoSurfaceRoute(request.method ?? 'GET', url.pathname)
+        if (route.kind === 'response') {
+          json(response, route.response.status, route.response.body)
+          return
+        }
+        const result = await geoSurfaceResponse(request, route.action)
         json(response, result.status, result.body)
         return
       }
