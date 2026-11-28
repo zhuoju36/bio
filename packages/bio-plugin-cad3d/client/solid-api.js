@@ -201,18 +201,41 @@ export function normalizeTessellation(payload) {
     indices = Uint32Array.from(mesh.indices)
   }
 
+  const faceCount = finiteNumber(payload.faceCount) ?? null
   const triangleCount =
     finiteNumber(payload.triangleCount) ??
     (indices === null ? mesh.positions.length / 9 : indices.length / 3)
+
+  // faceOfTriangle 是 shell 面选择的唯一依据（P181/M4），但它是可选字段：
+  // 缺了只影响"点面"，不该让整块网格失败。长度/范围不符才判坏响应，
+  // 以免把错位的面号当成用户点中的面。
+  let faceOfTriangle = null
+  if (mesh.faceOfTriangle !== undefined && mesh.faceOfTriangle !== null) {
+    if (
+      !Array.isArray(mesh.faceOfTriangle) ||
+      mesh.faceOfTriangle.length !== triangleCount ||
+      mesh.faceOfTriangle.some(
+        (item) =>
+          !Number.isInteger(item) ||
+          item < 0 ||
+          (faceCount !== null && item >= faceCount),
+      )
+    ) {
+      return invalid('mesh.faceOfTriangle 必须是每个三角形一项的面序号。')
+    }
+    faceOfTriangle = Uint32Array.from(mesh.faceOfTriangle)
+  }
+
   return {
     ok: true,
     mesh: {
       positions: Float32Array.from(mesh.positions),
       normals,
       indices,
+      faceOfTriangle,
       edges: normalizeEdges(mesh.edges),
     },
-    faceCount: finiteNumber(payload.faceCount) ?? null,
+    faceCount,
     triangleCount,
   }
 }
