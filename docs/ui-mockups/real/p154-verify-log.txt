@@ -1,0 +1,87 @@
+演示服务 A PID=3234556（端口 5215，数据 /tmp/p154-plugin-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5215
+  服务启动耗时 769 ms
+PASS GET /api/plugins 返回 200/ok
+PASS 插件清单属于当前 profile（struct）
+PASS 列出 struct 的 7 个插件（按清单顺序）：["bio-plugin-ai","bio-plugin-struct-workbench","bio-plugin-struct-solver-femrs","bio-plugin-struct-multistory","bio-plugin-struct","bio-plugin-struct-tools","bio-plugin-files"]
+PASS 初始状态全部启用
+PASS 初始 disabled 为空
+PASS AI 助手：名称/服务端+客户端类型正确：{"id":"bio-plugin-ai","name":"AI 助手","entry":"@zhuoju36/bio-plugin-ai","trustLevel":"official","requires":[],"provides":["ai"],"client":true,"server":true,"enabled":true}
+PASS femrs 求解器：服务端类型、requires=工作台：{"id":"bio-plugin-struct-solver-femrs","name":"femrs 求解器","entry":"./src/femrs-plugin.ts","trustLevel":"official","requires":["bio-plugin-struct-workbench"],"provides":["structSolvers"],"client":false,"server":true,"enabled":true}
+PASS 文件管理器：纯客户端面板（server=false）：{"id":"bio-plugin-files","name":"文件管理器","entry":"@zhuoju36/bio-plugin-files","trustLevel":"official","requires":[],"provides":[],"client":true,"server":false,"enabled":true}
+PASS 结构工作台：provides 四张表：["structSolvers","structSpecializations","structMetrics","structAnalysis"]
+PASS 初始 clientModules 4 个（AI/工作台/结构/文件）：["bio-plugin-ai","bio-plugin-struct-workbench","bio-plugin-struct","bio-plugin-files"]
+PASS 插件管理表格 7 行：7
+PASS AI 开关初始为开
+PASS 表格显示名称与 id
+PASS 表格显示类型「服务端 + 客户端」
+PASS 表格显示类型「客户端」（文件管理器）
+PASS 表格显示 requires（求解器依赖工作台）
+截图 p154-01-plugin-manager.png
+PASS 禁用前确认框说明「重建运行时 + 关闭项目」：禁用「AI 助手」（bio-plugin-ai）会重建运行时并整页刷新；当前打开的项目会关闭，未保存的修改会丢失。 /  / 确定继续吗？
+PASS 重载后 clientModules 不再含 AI：["bio-plugin-struct-workbench","bio-plugin-struct","bio-plugin-files"]
+PASS 重载后设置页显示 AI 已禁用
+截图 p154-02-ai-disabled.png
+PASS 启用前也弹确认（重建运行时会关闭项目）：启用「AI 助手」（bio-plugin-ai）会重建运行时并整页刷新；当前打开的项目会关闭，未保存的修改会丢失。 /  / 确定继续吗？
+PASS 启用后 clientModules 恢复 4 个：["bio-plugin-ai","bio-plugin-struct-workbench","bio-plugin-struct","bio-plugin-files"]
+PASS 浏览器控制台 0 非预期 error（允许重建期 503）
+PASS 页面无意外 4xx/5xx（允许重建期 503）
+PASS 禁用 AI 返回 200 + reload
+PASS 禁用 AI 后 disabled 只含它：["bio-plugin-ai"]
+PASS 禁用集合写入 DATA_DIR/plugin-overrides.json（按 profile id）：/tmp/p154-plugin-data/plugin-overrides.json
+演示服务 B（重启） PID=3234737（端口 5215，数据 /tmp/p154-plugin-data）
+SERVER [bio-demo] 插件开关：profile struct 禁用 1 个（bio-plugin-ai）；文件 /tmp/p154-plugin-data/plugin-overrides.json
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5215
+  服务启动耗时 751 ms
+PASS 重启后禁用的仍是 AI（持久化生效）：["bio-plugin-ai"]
+PASS 重启后 clientModules 仍不含 AI：["bio-plugin-struct-workbench","bio-plugin-struct","bio-plugin-files"]
+PASS 打开一个文档（用于 confirm 保护）
+PASS 有打开文档且禁用时未带 confirm → 409 plugin-toggle-needs-confirm：{"error":{"code":"plugin-toggle-needs-confirm","message":"禁用「文件管理器」（bio-plugin-files）会重建运行时并重载页面；当前打开的项目会关闭，未保存的修改会丢失。确认请带 confirm: true 重试。"}}
+PASS 409 文案说明关闭项目 / 未保存修改：禁用「文件管理器」（bio-plugin-files）会重建运行时并重载页面；当前打开的项目会关闭，未保存的修改会丢失。确认请带 confirm: true 重试。
+PASS 带 confirm 后禁用文件管理器成功
+PASS 恢复启用文件管理器：HTTP 200
+PASS 启用 AI 成功
+PASS 启用 AI 后 clientModules 恢复 4 个
+PASS 禁用工作台返回 200 + reload
+PASS 禁用工作台级联 3 个依赖（solver/multistory/tools）：["bio-plugin-struct-workbench","bio-plugin-struct-solver-femrs","bio-plugin-struct-multistory","bio-plugin-struct-tools"]
+PASS 响应 dependents 含 solver/multistory/tools：["bio-plugin-struct-solver-femrs","bio-plugin-struct-multistory","bio-plugin-struct-tools"]
+PASS 级联后 clientModules 只剩 AI/结构/文件：["bio-plugin-ai","bio-plugin-struct","bio-plugin-files"]
+PASS 级联后 structAnalysis 能力关闭
+PASS 先启用依赖被禁用的 solver → 409 plugin-toggle-needs-dependency：{"error":{"code":"plugin-toggle-needs-dependency","message":"启用「femrs 求解器」（bio-plugin-struct-solver-femrs）前必须先启用它依赖的插件：结构工作台（bio-plugin-struct-workbench）。按依赖顺序逐个启用后重试。","field":"id"}}
+PASS 409 文案列出先启用工作台：启用「femrs 求解器」（bio-plugin-struct-solver-femrs）前必须先启用它依赖的插件：结构工作台（bio-plugin-struct-workbench）。按依赖顺序逐个启用后重试。
+演示服务 C（级联后重启） PID=3234749（端口 5215，数据 /tmp/p154-plugin-data）
+SERVER [bio-demo] 插件开关：profile struct 禁用 4 个（bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct-tools）；文件 /tmp/p154-plugin-data/plugin-overrides.json
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5215
+  服务启动耗时 752 ms
+PASS 重启后级联禁用集合不变：["bio-plugin-struct-workbench","bio-plugin-struct-solver-femrs","bio-plugin-struct-multistory","bio-plugin-struct-tools"]
+PASS 按依赖顺序启用 bio-plugin-struct-workbench：HTTP 200
+PASS 按依赖顺序启用 bio-plugin-struct-solver-femrs：HTTP 200
+PASS 按依赖顺序启用 bio-plugin-struct-multistory：HTTP 200
+PASS 按依赖顺序启用 bio-plugin-struct-tools：HTTP 200
+PASS 级联恢复后全部启用
+PASS 准备"只剩一个启用"：禁用 bio-plugin-struct-workbench：HTTP 200
+PASS 准备"只剩一个启用"：禁用 bio-plugin-ai：HTTP 200
+PASS 准备"只剩一个启用"：禁用 bio-plugin-struct：HTTP 200
+PASS 此时只剩文件管理器启用：["bio-plugin-files"]
+PASS 禁用最后一个插件 → 409 plugin-last-enabled：{"error":{"code":"plugin-last-enabled","message":"禁用「文件管理器」后没有任何启用插件；至少保留一个启用插件。"}}
+PASS 409 文案说明至少保留一个：禁用「文件管理器」后没有任何启用插件；至少保留一个启用插件。
+PASS 恢复启用 bio-plugin-files：HTTP 200
+PASS 恢复启用 bio-plugin-struct：HTTP 200
+PASS 恢复启用 bio-plugin-ai：HTTP 200
+PASS 恢复启用 bio-plugin-struct-workbench：HTTP 200
+PASS 恢复启用 bio-plugin-struct-solver-femrs：HTTP 200
+PASS 恢复启用 bio-plugin-struct-multistory：HTTP 200
+PASS 恢复启用 bio-plugin-struct-tools：HTTP 200
+PASS 最终全部 7 个插件启用：["bio-plugin-ai","bio-plugin-struct-workbench","bio-plugin-struct-solver-femrs","bio-plugin-struct-multistory","bio-plugin-struct","bio-plugin-struct-tools","bio-plugin-files"]
+PASS 最终 clientModules 恢复 4 个
+PASS 数据目录不可写 → 500 plugin-toggle-persist-failed：{"error":{"code":"plugin-toggle-persist-failed","message":"写入 /tmp/p154-plugin-data/plugin-overrides.json 失败（EACCES: permission denied, open '/tmp/p154-plugin-data/plugin-overrides.json.3234749.tmp'）；插件开关没有保存。请检查数据目录是否可写。 已恢复变更前的插件组合；请修复数据目录写入后重试（否则这次开关在重启后会丢失）。"}}
+PASS 500 文案说明已恢复变更前组合：写入 /tmp/p154-plugin-data/plugin-overrides.json 失败（EACCES: permission denied, open '/tmp/p154-plugin-data/plugin-overrides.json.3234749.tmp'）；插件开关没有保存。请检查数据目录是否可写。 已恢复变更前的插件组合；请修复数据目录写入后重试（否则这次开关在重启后会丢失）。
+PASS 持久化失败后运行时回滚到变更前（AI 仍启用）：["bio-plugin-ai","bio-plugin-struct-workbench","bio-plugin-struct-solver-femrs","bio-plugin-struct-multistory","bio-plugin-struct","bio-plugin-struct-tools","bio-plugin-files"]
+PASS 持久化失败没有把半状态写进 overrides 文件
+插件数=7；clientModules=4；toggle 调用=23 次；总耗时=424 ms；单次最长=39 ms（bio-plugin-ai）
+overrides 文件：/tmp/p154-plugin-data/plugin-overrides.json
+
+合计：67/67 PASS
+
+FAILED:
+（无）

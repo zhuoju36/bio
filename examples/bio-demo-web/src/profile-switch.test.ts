@@ -50,6 +50,7 @@ import {
   STRUCT_PROFILE,
   findProfile,
 } from './profiles.ts'
+import { applyOverrides } from './plugin-overrides.ts'
 import { preflightDraftModule } from './draft-module.ts'
 
 /** 造一份装配报告：默认全部成功。 */
@@ -136,6 +137,8 @@ interface HarnessOptions {
   readonly warn?: (message: string) => void
   /** 装配前预检替身；缺省放行（大多数测试只关心切换状态机本身）。 */
   readonly preflight?: (target: BioProfile) => ProfilePreflightFailure | undefined
+  /** 插件开关替身：把基础 profile 过滤成实际装配版本（缺省不过滤）。 */
+  readonly resolveProfile?: (profile: BioProfile) => BioProfile
   readonly initialProfile?: BioProfile
   readonly initialReport?: ApplyReport
 }
@@ -175,6 +178,7 @@ function harness(options: HarnessOptions = {}) {
       preflightCalls.push(target.id)
       return options.preflight?.(target)
     },
+    ...(options.resolveProfile === undefined ? {} : { resolveProfile: options.resolveProfile }),
     warn: (message) => {
       warnings.push(message)
       options.warn?.(message)
@@ -772,4 +776,183 @@ test('预检先于忙/确认保护：配置缺失时先告诉用户补 DRAFT_MOD
   assert.equal(result.status, 409)
   assert.equal(result.body.error.code, 'draft-module-missing')
   assert.deepEqual(events, [])
+})
+
+/* ── 插件开关：用同一 profile id 的过滤版本重建运行时 ─────────── */
+
+/** 清单里的插件 id（按层顺序），用来断言"实际装配的是哪一个版本"。 */
+function manifestIds(profile: BioProfile): string[] {
+  return profile.layers.flatMap((layer) => layer.manifests.map((item) => item.id))
+}
+
+test('重建成功：同 profile id 的过滤版本真的 dispose/reset/apply，且不写 active-profile.json', async () => {
+  const events: string[] = []
+  const runtime = createRuntime(events, async (profile) => report(manifestIds(profile)))
+  const { controller, store, changes } = harness({ events, runtime })
+  const filtered = applyOverrides(STRUCT_PROFILE, ['bio-plugin-ai']).profile
+
+  const result = await controller.reconfigure(filtered)
+
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  // 顺序与切换专业相同；不能因为 id 相同就短路。
+  assert.deepEqual(events, ['dispose', 'reset-session', 'apply:struct'])
+  assert.deepEqual(store.writes, [], '插件开关不写 active-profile.json（专业没变）')
+  assert.equal(result.body.unchanged, false)
+  assert.equal(result.body.profile.id, 'struct')
+
+  const active = controller.active
+  assert.ok(active)
+  assert.deepEqual(manifestIds(active.active.profile), manifestIds(filtered))
+  assert.equal(active.active.capabilities.ai, false, '被禁用插件的能力不再发布')
+  assert.equal(
+    active.active.clientModules.some((module) => module.id === 'bio-plugin-ai'),
+    false,
+    '被禁用插件不下发客户端模块',
+  )
+  assert.equal(result.body.plugins.includes('bio-plugin-ai'), false)
+  assert.deepEqual(
+    changes.map((environment) => environment?.active.profile.id ?? null),
+    ['struct', null, 'struct'],
+    'onChange 必须看到 struct → null（重建中） → struct（过滤版）',
+  )
+})
+
+test('重建：有打开文档且未 confirm → 409 profile-reconfigure-needs-confirm，不销毁任何服务', async () => {
+  const { controller, events } = harness({ hasActiveDocument: () => true })
+  const result = await controller.reconfigure(
+    applyOverrides(STRUCT_PROFILE, ['bio-plugin-ai']).profile,
+  )
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.status, 409)
+  assert.equal(result.body.error.code, 'profile-reconfigure-needs-confirm')
+  assert.match(result.body.error.message, /关闭当前打开的项目/)
+  assert.deepEqual(events, [], '保护必须在 dispose 之前拒绝')
+  assert.equal(controller.active?.active.profile.id, 'struct')
+})
+
+test('重建：有进行中请求 → 409 profile-reconfigure-busy，不销毁', async () => {
+  const { controller, events } = harness({ isBusy: () => true })
+  const result = await controller.reconfigure(STRUCT_PROFILE)
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.status, 409)
+  assert.equal(result.body.error.code, 'profile-reconfigure-busy')
+  assert.deepEqual(events, [])
+})
+
+test('重建失败：回滚到**变更前实际 profile**（过滤版），不会复活已禁用插件', async () => {
+  const initial = applyOverrides(STRUCT_PROFILE, ['bio-plugin-ai']).profile
+  const target = applyOverrides(STRUCT_PROFILE, ['bio-plugin-ai', 'bio-plugin-files']).profile
+  const events: string[] = []
+  const runtime = createRuntime(events, async (profile) => {
+    if (!manifestIds(profile).includes('bio-plugin-files')) {
+      throw new Error('files 插件构造失败')
+    }
+    return report(manifestIds(profile))
+  })
+  const { controller, store } = harness({
+    events,
+    runtime,
+    initialProfile: initial,
+    initialReport: report(manifestIds(initial)),
+  })
+
+  const result = await controller.reconfigure(target)
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.status, 500)
+  assert.equal(result.body.error.code, 'profile-switch-failed')
+  assert.match(result.body.error.message, /重建 struct 的插件环境失败/)
+  assert.match(result.body.error.message, /已回滚到原 profile/)
+  assert.deepEqual(events, [
+    'dispose',
+    'reset-session',
+    'apply:struct',
+    'dispose',
+    'apply:struct',
+  ])
+  const active = controller.active
+  assert.ok(active)
+  assert.deepEqual(
+    manifestIds(active.active.profile),
+    manifestIds(initial),
+    '回滚目标是变更前的过滤版本，不是基础 profile',
+  )
+  assert.equal(active.active.capabilities.ai, false, '回滚后 AI 仍应禁用')
+  assert.deepEqual(store.writes, [], '失败的重建不写 active-profile.json')
+})
+
+test('重建：串行保护——进行中再来一次 → 409 profile-reconfigure-in-progress', async () => {
+  const events: string[] = []
+  let releaseDispose: (() => void) | undefined
+  const disposeGate = new Promise<void>((resolve) => {
+    releaseDispose = resolve
+  })
+  const runtime = createRuntime(
+    events,
+    async (profile) => report(manifestIds(profile)),
+    async () => await disposeGate,
+  )
+  const { controller } = harness({ events, runtime })
+
+  const first = controller.reconfigure(applyOverrides(STRUCT_PROFILE, ['bio-plugin-ai']).profile)
+  await Promise.resolve()
+  const second = await controller.reconfigure(
+    applyOverrides(STRUCT_PROFILE, ['bio-plugin-files']).profile,
+  )
+  assert.equal(second.ok, false)
+  if (!second.ok) {
+    assert.equal(second.status, 409)
+    assert.equal(second.body.error.code, 'profile-reconfigure-in-progress')
+  }
+  releaseDispose?.()
+  assert.equal((await first).ok, true)
+})
+
+test('重建复用预检：重新启用 CAD 但 DRAFT_MODULE 缺失 → 409，不 dispose', async () => {
+  const { controller, events } = harness({ preflight: draftPreflight({}) })
+  const result = await controller.reconfigure(CAD_ONLY_PROFILE)
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.status, 409)
+  assert.equal(result.body.error.code, 'draft-module-missing')
+  assert.deepEqual(events, [])
+})
+
+test('切换专业按目标 profile 的插件开关过滤：切回被禁用插件的 profile 时不会复活', async () => {
+  const resolveProfile = (profile: BioProfile): BioProfile =>
+    applyOverrides(
+      profile,
+      profile.id === 'struct' ? ['bio-plugin-ai'] : [],
+    ).profile
+  const events: string[] = []
+  const runtime = createRuntime(events, async (profile) => report(manifestIds(profile)))
+  const { controller, store } = harness({
+    events,
+    runtime,
+    initialProfile: CAD_ONLY_PROFILE,
+    initialReport: CAD_REPORT,
+    resolveProfile,
+  })
+
+  const result = await controller.switchTo('struct')
+
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  assert.equal(result.body.profile.id, 'struct')
+  assert.deepEqual(
+    result.body.clientModules.map((module) => module.id),
+    ['bio-plugin-struct-workbench', 'bio-plugin-struct', 'bio-plugin-files'],
+  )
+  const active = controller.active
+  assert.ok(active)
+  assert.deepEqual(manifestIds(active.active.profile), manifestIds(resolveProfile(STRUCT_PROFILE)))
+  assert.equal(active.active.capabilities.ai, false)
+  assert.equal(store.read(), 'struct', '切换仍持久化专业选择')
 })

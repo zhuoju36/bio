@@ -34,6 +34,10 @@
  *    `DRAFT_MODULE`）在 dispose **之前**检查；缺了直接 4xx 并保持原环境，
  *    而不是先卸掉旧 profile 再发现装不上、再回滚。
  *
+ * 插件开关（设置页的"启用/禁用"）复用同一套状态机：`reconfigure(target)` 用
+ * **同一 profile id 的过滤版本**做 dispose/apply，但不写 `active-profile.json`。
+ * 见 {@link ProfileSwitchController.reconfigure}。
+ *
  * 本模块只做状态机与契约，不碰 HTTP（`server.ts` 只做请求体解析与状态码映射）；
  * 所有协作者都可注入，因此可以在 Node 测试里钉住顺序、回滚与持久化语义。
  */
@@ -388,6 +392,28 @@ export interface ProfileSwitchSuccess {
   }
 }
 
+/**
+ * 重建成功响应（200）。
+ *
+ * "重建"= 同一个 profile id、**过滤后的插件组合**（插件开关）重新 dispose/apply；
+ * 与 `switchTo` 的差别是：不写 `active-profile.json`（专业没变）、没有
+ * `availableProfiles`（导航不需要重画）、`unchanged` 恒为 false（同 id 也必须
+ * 真的重建，否则过滤后的清单不会生效）。
+ */
+export interface ProfileReconfigureSuccess {
+  readonly ok: true
+  readonly status: 200
+  readonly body: {
+    readonly ok: true
+    readonly profile: { readonly id: string; readonly name: string; readonly description?: string }
+    readonly plugins: readonly string[]
+    readonly clientModules: readonly ClientModuleRef[]
+    readonly unchanged: false
+  }
+}
+
+export type ProfileReconfigureResult = ProfileReconfigureSuccess | ProfileSwitchFailure
+
 /** 切换失败响应（400 / 409 / 500 / 503）。 */
 export interface ProfileSwitchFailure {
   readonly ok: false
@@ -441,6 +467,16 @@ export interface ProfileSwitchControllerOptions {
    * 返回失败则本次切换在 dispose 之前结束；缺省 = 不预检（测试/无外部资源的装配）。
    */
   readonly preflight?: (target: BioProfile) => ProfilePreflightFailure | undefined
+  /**
+   * 把**基础 profile**（`profiles.ts` 里的命名组合）过滤成实际装配版本。
+   *
+   * 插件开关（看不到的插件）是 profile 之外的实例数据：`switchTo` 按目标
+   * profile id 取它的禁用集合再过滤，**不能**在已过滤的 profile 上再过滤
+   * （重新启用时拿不到被删掉的 manifest）。缺省 = 不过滤（测试/无插件开关）。
+   *
+   * 契约：返回的 profile 必须保留原 `id`（持久化/导航按 id 工作）。
+   */
+  readonly resolveProfile?: (profile: BioProfile) => BioProfile
   readonly profiles?: readonly BioProfile[]
   readonly warn?: (message: string) => void
 }
@@ -518,8 +554,8 @@ export class ProfileSwitchController {
         '已有一个 profile 切换正在进行；请等待它完成（页面会自动重载）。',
       )
     }
-    const target = this.#profiles.find((profile) => profile.id === profileId)
-    if (target === undefined) {
+    const baseTarget = this.#profiles.find((profile) => profile.id === profileId)
+    if (baseTarget === undefined) {
       return failure(
         400,
         'profile-unknown',
@@ -527,6 +563,9 @@ export class ProfileSwitchController {
         'profileId',
       )
     }
+    // 目标也要套用**它自己的**插件开关：从 cad-only 切回 struct 时，struct 上次
+    // 关掉的插件不能因为换了一次专业就悄悄复活（按 profile id 隔离）。
+    const target = this.#options.resolveProfile?.(baseTarget) ?? baseTarget
 
     // 切到同一个 profile 不销毁任何东西：幂等返回，不触发 dispose/apply。
     const previous = this.#active
@@ -606,7 +645,103 @@ export class ProfileSwitchController {
       }
     } catch (error) {
       const targetMessage = error instanceof Error ? error.message : String(error)
-      return await this.#rollback(previous, target, targetMessage, started)
+      return await this.#rollback(previous, target, targetMessage, started, 'switch')
+    } finally {
+      this.#switching = false
+    }
+  }
+
+  /**
+   * 用**同一 profile id 的过滤版本**重建运行时（插件启用/禁用的落地动作）。
+   *
+   * 与 {@link switchTo} 的区别（也是不能复用它做插件开关的原因）：
+   *
+   *  - 目标 profile 的 id 与当前**相同**是正常路径，不能走 same-id 幂等短路，
+   *    否则过滤后的清单永远不会生效；
+   *  - **不写** `active-profile.json`（专业没变，只是插件组合变了）；
+   *  - 不做"目标是否在 `profiles` 清单里"的校验：`target` 是调用方从基础
+   *    profile 过滤出来的版本，不是命名组合；
+   *  - 预检复用 `preflight`：重新启用 CAD 仍可能缺 `DRAFT_MODULE`，在 dispose
+   *    之前拒绝比"先拆掉旧环境再装配失败回滚"体验好得多。
+   *
+   * 失败回滚到**变更前实际装配的 profile**（`previous.active.profile`，可能
+   * 本身就是一个过滤版本），而不是基础 profile——否则一次失败的开关会把用户
+   * 之前关掉的插件全部复活。
+   */
+  async reconfigure(
+    target: BioProfile,
+    options: { readonly confirm?: boolean } = {},
+  ): Promise<ProfileReconfigureResult> {
+    if (this.#switching) {
+      return failure(
+        409,
+        'profile-reconfigure-in-progress',
+        '已有一个环境重建（切换专业或插件开关）正在进行；请等待它完成（页面会自动重载）。',
+      )
+    }
+
+    // 预检在忙/确认之前：缺外部资源是配置问题，再确认/再等也不会变好。
+    const preflightFailure = this.#options.preflight?.(target)
+    if (preflightFailure !== undefined) {
+      return failure(preflightFailure.status, preflightFailure.code, preflightFailure.message)
+    }
+
+    if (this.#options.isBusy()) {
+      return failure(
+        409,
+        'profile-reconfigure-busy',
+        '正在求解或有其它请求进行中；启用/禁用插件会重建运行时，请等它们结束后重试。',
+      )
+    }
+    if (this.#options.hasActiveDocument() && options.confirm !== true) {
+      return failure(
+        409,
+        'profile-reconfigure-needs-confirm',
+        '启用/禁用插件会重建运行时并关闭当前打开的项目，未保存的修改会丢失。' +
+          '确认请带 `confirm: true` 重试；不改插件则保持当前项目。',
+      )
+    }
+
+    const previous = this.#active
+    const started = performance.now()
+    this.#switching = true
+    this.#publish(null)
+    try {
+      await this.#options.runtime.dispose()
+      this.#options.resetSession()
+      const report = await this.#options.runtime.apply(target)
+      const problem = applyProblem(report)
+      if (problem !== undefined) throw new Error(problem)
+
+      const environment = buildProfileEnvironment(
+        target,
+        report,
+        this.#options.resolveClientDir,
+      )
+      this.#publish(environment)
+      this.#logTransition(
+        {
+          from: previous?.active.profile.id ?? '（无）',
+          to: target.id,
+          unchanged: false,
+          elapsedMs: performance.now() - started,
+        },
+        '重建',
+      )
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          ok: true,
+          profile: profileSummary(target),
+          plugins: report.applied.map((entry) => entry.pluginId),
+          clientModules: environment.active.clientModules,
+          unchanged: false,
+        },
+      }
+    } catch (error) {
+      const targetMessage = error instanceof Error ? error.message : String(error)
+      return await this.#rollback(previous, target, targetMessage, started, 'reconfigure')
     } finally {
       this.#switching = false
     }
@@ -617,18 +752,27 @@ export class ProfileSwitchController {
    *
    * "先 dispose 残留再 apply 原 profile"：目标 apply 可能只装了一半就抛错，
    * loader 里仍留着条目；不清理直接 apply 会与残留条目共存，能力表就不可信了。
+   *
+   * `mode` 只影响文案：一次"切换专业"和一次"插件开关导致的重建"失败，给用户
+   * 的下一步不一样，但回滚动作与状态机完全相同。
    */
   async #rollback(
     previous: ProfileEnvironment | null,
     target: BioProfile,
     targetMessage: string,
     started: number,
+    mode: 'switch' | 'reconfigure',
   ): Promise<ProfileSwitchFailure> {
+    const failedText =
+      mode === 'switch'
+        ? `切换到 ${target.id} 失败`
+        : `重建 ${target.id} 的插件环境失败`
+    const beforeText = mode === 'switch' ? '切换前' : '重建前'
     if (previous === null) {
       return failure(
         500,
         'profile-switch-failed',
-        `切换到 ${target.id} 失败：${targetMessage}。切换前没有可用 profile，` +
+        `${failedText}：${targetMessage}。${beforeText}没有可用 profile，` +
           '无法回滚；请重启演示服务。',
       )
     }
@@ -643,16 +787,19 @@ export class ProfileSwitchController {
         this.#options.resolveClientDir,
       )
       this.#publish(restored)
-      this.#logTransition({
-        from: target.id,
-        to: previous.active.profile.id,
-        unchanged: false,
-        elapsedMs: performance.now() - started,
-      })
+      this.#logTransition(
+        {
+          from: target.id,
+          to: previous.active.profile.id,
+          unchanged: false,
+          elapsedMs: performance.now() - started,
+        },
+        mode === 'switch' ? '切换' : '重建',
+      )
       return failure(
         500,
         'profile-switch-failed',
-        `切换到 ${target.id} 失败：${targetMessage}。` +
+        `${failedText}：${targetMessage}。` +
           `已回滚到原 profile（${previous.active.profile.name}）；` +
           '当前界面仍可用，请检查装配失败原因后重试。',
       )
@@ -666,7 +813,7 @@ export class ProfileSwitchController {
       return failure(
         500,
         'profile-switch-rollback-failed',
-        `切换到 ${target.id} 失败（${targetMessage}），回滚到原 profile 也失败` +
+        `${failedText}（${targetMessage}），回滚到原 profile 也失败` +
           `（${rollbackMessage}）。服务当前没有可用 profile；请重启演示服务。`,
       )
     }
@@ -692,10 +839,13 @@ export class ProfileSwitchController {
     this.#options.onChange?.(environment)
   }
 
-  #logTransition(transition: ProfileSwitchTransition): void {
-    const action = transition.unchanged ? '保持' : '切换'
+  #logTransition(
+    transition: ProfileSwitchTransition,
+    action: '切换' | '重建' = '切换',
+  ): void {
+    const done = transition.unchanged ? '保持' : action
     this.#options.warn?.(
-      `profile ${action}：${transition.from} → ${transition.to}（${Math.round(transition.elapsedMs)} ms）`,
+      `profile ${done}：${transition.from} → ${transition.to}（${Math.round(transition.elapsedMs)} ms）`,
     )
   }
 }
