@@ -76,6 +76,18 @@ function readTokenColor(doc, token, fallback) {
   return fallback
 }
 
+/**
+ * ByLayer 颜色：对象/图层给的 `#RRGGBB` 优先，没有时回落到主题色。
+ * 数值解析放在这里，`geo-model` 只负责给出字符串，不知道 three 的颜色口径。
+ */
+function colorFromDefinition(definition, fallback) {
+  const value = definition?.color
+  if (typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value)) {
+    return Number.parseInt(value.slice(1), 16)
+  }
+  return fallback
+}
+
 function pointMaterial(color, size) {
   return new THREE.PointsMaterial({
     color,
@@ -149,6 +161,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   /** 当前覆盖层自己创建、需要在重建/卸载时释放的几何与材质。 */
   let owned = []
   let pickables = []
+  /** 锁定层的对象仍参与射线检测，只用来回答“为什么点不中”，绝不进入选择。 */
+  let lockedIds = new Set()
   let disposed = false
 
   const raycaster = new THREE.Raycaster()
@@ -159,6 +173,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     for (const resource of owned) resource?.dispose?.()
     owned = []
     pickables = []
+    lockedIds = new Set()
   }
 
   function track(geometry, material) {
@@ -170,7 +185,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   function addPoint(definition, selected) {
     const geometry = new THREE.BufferGeometry()
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(definition.position, 3))
-    const material = pointMaterial(selected ? colors.selected : colors.point, selected ? 11 : 7)
+    const base = colorFromDefinition(definition, colors.point)
+    const material = pointMaterial(selected ? colors.selected : base, selected ? 11 : 7)
     const object = new THREE.Points(geometry, material)
     object.renderOrder = 2
     object.userData.geoId = definition.id
@@ -178,6 +194,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     track(geometry, material)
     root.add(object)
     pickables.push(object)
+    if (definition.locked === true) lockedIds.add(definition.id)
   }
 
   function addSegments(definition, segments, selected) {
@@ -190,8 +207,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
     const geometry = new THREE.BufferGeometry()
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+    const base = colorFromDefinition(definition, colors.line)
     const material = new THREE.LineBasicMaterial({
-      color: selected ? colors.selected : colors.line,
+      color: selected ? colors.selected : base,
       transparent: true,
       opacity: selected ? 1 : 0.9,
     })
@@ -202,6 +220,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     track(geometry, material)
     root.add(object)
     pickables.push(object)
+    if (definition.locked === true) lockedIds.add(definition.id)
   }
 
   /**
@@ -217,8 +236,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     for (const vertex of vertices) positions.push(vertex[0], vertex[1], vertex[2])
     const geometry = new THREE.BufferGeometry()
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+    const base = colorFromDefinition(definition, colors.line)
     const material = new THREE.LineBasicMaterial({
-      color: selected ? colors.selected : colors.line,
+      color: selected ? colors.selected : base,
       transparent: true,
       opacity: selected ? 1 : 0.9,
     })
@@ -229,6 +249,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     track(geometry, material)
     root.add(object)
     pickables.push(object)
+    if (definition.locked === true) lockedIds.add(definition.id)
   }
 
   function addSurface(definition, selected) {
@@ -239,8 +260,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     const geometry = new THREE.BufferGeometry()
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
     geometry.computeVertexNormals()
+    const base = colorFromDefinition(definition, colors.surface)
     const material = new THREE.MeshBasicMaterial({
-      color: selected ? colors.selected : colors.surface,
+      color: selected ? colors.selected : base,
       side: THREE.DoubleSide,
       transparent: true,
       opacity: selected ? 0.55 : 0.26,
@@ -253,6 +275,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     track(geometry, material)
     root.add(mesh)
     pickables.push(mesh)
+    if (definition.locked === true) lockedIds.add(definition.id)
 
     // 边界线帮助用户在深色背景上看出面的范围；不参与拾取。
     const edgePositions = []
@@ -265,7 +288,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     const edgeGeometry = new THREE.BufferGeometry()
     edgeGeometry.setAttribute('position', new THREE.Float32BufferAttribute(edgePositions, 3))
     const edgeMaterial = new THREE.LineBasicMaterial({
-      color: selected ? colors.selected : colors.surface,
+      color: selected ? colors.selected : base,
       transparent: true,
       opacity: selected ? 0.95 : 0.55,
     })
@@ -340,13 +363,21 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     raycaster.params.Line.threshold = 7 * unit
 
     const intersections = raycaster.intersectObjects(pickables, false)
-    const hits = []
+    const unlocked = []
+    const locked = []
     for (const intersection of intersections) {
       const { geoId, geoKind } = intersection.object?.userData ?? {}
       if (typeof geoId !== 'string' || typeof geoKind !== 'string') continue
-      hits.push({ id: geoId, kind: geoKind, distance: intersection.distance })
+      const hit = { id: geoId, kind: geoKind, distance: intersection.distance }
+      if (lockedIds.has(geoId)) locked.push(hit)
+      else unlocked.push(hit)
     }
-    return pickByPriority(hits)
+    // 锁定对象不参与选择；但如果鼠标底下只有锁定对象，返回它并带 `locked:true`，
+    // 让命令层给出「图层已锁定」提示，而不是像点到空白一样静默清空选择。
+    const best = pickByPriority(unlocked)
+    if (best !== null) return best
+    const lockedBest = pickByPriority(locked)
+    return lockedBest === null ? null : { ...lockedBest, locked: true }
   }
 
   /** 对象中心投影到**页面 CSS 坐标**（调试钩子/验收脚本用）。 */
