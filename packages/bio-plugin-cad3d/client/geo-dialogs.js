@@ -34,6 +34,11 @@ import {
   layersOf,
 } from './geo-model.js'
 import { SECTION_OFFSET_LIMIT } from './geo-section.js'
+import {
+  SURFACE_TRIM_KEEP_SIDES,
+  SURFACE_TRIM_KEEP_SIDE_LABELS,
+  SURFACE_TRIM_OFFSET_LIMIT,
+} from './geo-surface-commands.js'
 
 /** 点对话框稳定 id（平台按 id 保证单实例）。 */
 export const GEO_POINT_DIALOG_ID = 'bio-plugin-cad3d.geo.point'
@@ -70,6 +75,9 @@ export const GEO_MESH_SIMPLIFY_DIALOG_ID = 'bio-plugin-cad3d.geo.mesh-simplify'
 
 /** 网格导出对话框稳定 id。 */
 export const GEO_MESH_EXPORT_DIALOG_ID = 'bio-plugin-cad3d.geo.mesh-export'
+
+/** 曲面修剪对话框稳定 id（P192/M3 收尾）。 */
+export const GEO_SURFACE_TRIM_DIALOG_ID = 'bio-plugin-cad3d.geo.surface-trim'
 
 /** B-rep 六种编辑的参数对话框稳定 id（P181/M4）。 */
 export const GEO_BREP_DIALOG_IDS = Object.freeze({
@@ -1344,6 +1352,115 @@ export function openBrepSectionDialog(api, options = {}) {
       options.perform({ bodyId: first.id, otherBodyId: second.id }),
     actionText: '截面',
     submitText: '求截面',
+    busyText: '计算中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/* ─────────────────────── 曲面修剪对话框（P192/M3 收尾） ─────────────────────── */
+
+/**
+ * 打开「修剪曲面…」对话框（P192）：只收**平面偏移**与**保留侧**。
+ *
+ * 修剪平面由命令层从当前 CPlane 推导：`origin = CPlane.origin + normal*offset`、
+ * `normal = CPlane.normal`。对话框不提供任意平面输入——M3 的契约就是"按当前
+ * 工作平面修剪"，多一套自由平面输入会让工作平面状态与结果脱节。
+ *
+ * `<form data-geo-dialog="surface-trim">`、`data-geo-param="offset"` /
+ * `"keepSide"` 是验收脚本的稳定定位点。偏移越界/空值内联报错、零请求。
+ *
+ * @param {object} api
+ * @param {{
+ *   surfaceLabel?: string,
+ *   cplaneLabel?: string,
+ *   hintText?: string,
+ *   offsetLimit?: number,
+ *   perform: (values: {offset:number, keepSide:'positive'|'negative'})=>Promise<object>,
+ * }} options
+ */
+export function openSurfaceTrimDialog(api, options = {}) {
+  const limit = Number.isFinite(options.offsetLimit)
+    ? options.offsetLimit
+    : SURFACE_TRIM_OFFSET_LIMIT
+  const surfaceLabel =
+    typeof options.surfaceLabel === 'string' && options.surfaceLabel !== ''
+      ? options.surfaceLabel
+      : '选中曲面'
+  const cplaneLabel =
+    typeof options.cplaneLabel === 'string' && options.cplaneLabel !== ''
+      ? options.cplaneLabel
+      : '当前工作平面'
+  const hintText =
+    typeof options.hintText === 'string' && options.hintText !== ''
+      ? options.hintText
+      : `曲面：${surfaceLabel}。平面 = ${cplaneLabel} 沿法向偏移 offset（米，` +
+        `−${limit}..${limit}）；保留侧决定留法向一侧还是反向一侧。` +
+        '结果作为新的 B-rep 结果，源曲面保留。'
+
+  const shell = openDialogShell(api, {
+    id: GEO_SURFACE_TRIM_DIALOG_ID,
+    title: '修剪曲面',
+    description: `按 ${cplaneLabel} 修剪 ${surfaceLabel}，单位米（m）。`,
+    dialogKind: 'surface-trim',
+    actionText: '修剪曲面',
+    hintText,
+    fields: [
+      {
+        label: `平面偏移（m，−${limit}..${limit}）`,
+        param: 'offset',
+        value: '0',
+      },
+      {
+        label: '保留侧',
+        param: 'keepSide',
+        control: 'select',
+        value: 'positive',
+        options: SURFACE_TRIM_KEEP_SIDES.map((side) => ({
+          value: side,
+          label: SURFACE_TRIM_KEEP_SIDE_LABELS[side] ?? side,
+        })),
+      },
+    ],
+    submitText: '修剪',
+    busyText: '计算中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'offset',
+        label: `平面偏移（m，−${limit}..${limit}）`,
+        // 空值/非数字统一在 validate 里报范围原因，避免通用解析器先给一句
+        // "不是有效数字"把真正可操作的范围提示盖掉。
+        parse: (text) => {
+          if (typeof text !== 'string' || text.trim() === '') return undefined
+          const value = Number(text.trim())
+          return Number.isFinite(value) ? value : undefined
+        },
+        hint: '米制小数',
+      },
+      {
+        key: 'keepSide',
+        label: '保留侧',
+        parse: (text) =>
+          SURFACE_TRIM_KEEP_SIDES.includes(text) ? text : undefined,
+      },
+    ],
+    validate: (values) => {
+      if (typeof values.offset !== 'number' || !Number.isFinite(values.offset)) {
+        return { message: '平面偏移必须是有效数字（米）。', index: 0 }
+      }
+      if (Math.abs(values.offset) > limit) {
+        return { message: `平面偏移必须在 ±${limit} m 以内。`, index: 0 }
+      }
+      return null
+    },
+    perform: (values) =>
+      options.perform({ offset: values.offset, keepSide: values.keepSide }),
+    actionText: '修剪曲面',
+    submitText: '修剪',
     busyText: '计算中…',
   })
   return { ok: true, opened: true }

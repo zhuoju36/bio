@@ -395,6 +395,78 @@ export function createGeoSurfaceSession(options = {}) {
     return sync(lastDocument)
   }
 
+  /**
+   * 保证**指定**文档曲面已有内核面，返回它的 `surface-N`（命令入口用）。
+   *
+   * 与 `sync` 共用串行链和缓存：签名没变时零请求；记录处于错误态时清签名重试
+   * ——用户显式点了命令，不应被上一次瞬时失败一直挡住。失败返回 `{ok:false}`，
+   * `message` 是服务端原文，命令层直接显示，不伪造 surfaceId。
+   *
+   * 传入 `document` 是因为命令可能先于首次 `sync` 到达；没有文档时按未找到处理，
+   * 不缓存在 `lastDocument` 里制造假状态。
+   *
+   * @param {string} objectId 文档曲面对象 id（`sf-N`）
+   * @param {object} [document] 当前文档快照；缺省用最近一次 sync 的文档
+   */
+  function ensure(objectId, document = lastDocument) {
+    const task = chain.then(async () => {
+      if (released) {
+        return { ok: false, code: 'surface-released', message: '曲面内核会话已释放。' }
+      }
+      if (typeof objectId !== 'string' || objectId === '') {
+        return {
+          ok: false,
+          code: 'surface-invalid-parameter',
+          message: '需要非空的曲面对象 id（sf-N）。',
+        }
+      }
+      const snapshot = isArchDocument(document) ? document : null
+      const object = snapshot?.objects.find((candidate) => candidate.id === objectId)
+      if (object === undefined) {
+        return {
+          ok: false,
+          code: 'surface-not-found',
+          message: `未找到曲面对象 ${objectId}（可能已被删除）。`,
+        }
+      }
+      if (!isSurfaceObject(object)) {
+        return {
+          ok: false,
+          code: 'surface-not-found',
+          message: `对象 ${objectId} 不是曲面（kind=${String(object.kind)}），不能送内核。`,
+        }
+      }
+      const existing = records.get(objectId)
+      // 显式 ensure 视为一次重试：上次失败留下的定义签名不应继续命中缓存。
+      if (existing !== undefined && existing.error !== null) existing.definitionHash = null
+      lastDocument = snapshot
+      const record = await ensureSurface(snapshot, object)
+      if (record.error !== null) {
+        return { ok: false, code: 'surface-ensure-failed', message: record.error }
+      }
+      if (typeof record.surfaceId !== 'string' || record.surfaceId === '') {
+        return {
+          ok: false,
+          code: 'surface-ensure-failed',
+          message: `曲面 ${objectId} 尚未在内核就绪。`,
+        }
+      }
+      return {
+        ok: true,
+        objectId,
+        surfaceId: record.surfaceId,
+        area: Number.isFinite(record.area) ? record.area : null,
+        faceCount: Number.isFinite(record.faceCount) ? record.faceCount : null,
+        hasMesh: record.mesh !== null,
+      }
+    })
+    chain = task.then(
+      () => undefined,
+      () => undefined,
+    )
+    return task
+  }
+
   /** 释放全部内核曲面（删除全部对象/插件卸载/新文档）。 */
   async function disposeAll() {
     const pending = [...records.values()]
@@ -421,6 +493,7 @@ export function createGeoSurfaceSession(options = {}) {
     get,
     getInfo,
     sync,
+    ensure,
     retry,
     disposeAll,
     release,

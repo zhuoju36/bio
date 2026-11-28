@@ -1,11 +1,18 @@
 /**
- * B-rep 编辑内核会话（P181/M4）：**body → /api/solid/brep → 结果网格**。
+ * B-rep 编辑内核会话（P181/M4 + P192/M3 收尾）：**body / 曲面 → /api/solid/brep → 结果网格**。
  *
  * ```
  * 源实体（/api/solid） ── POST /api/solid/brep              （圆角/倒角/抽壳/偏移/加厚/截面）
+ * 源曲面（/api/geo）   ── POST /api/solid/brep/sew          （缝合多个 surface-N）
+ *                        POST /api/solid/brep/trim         （按平面修剪一个 surface-N）
  *                        POST /api/solid/brep/tessellate    （取显示网格 + faceOfTriangle/边线）
  *                        POST /api/solid/brep/dispose       （清空结果/卸载）
  * ```
+ *
+ * 曲面级结果与实体 B-rep 结果共用 `brep-N` 命名空间与这一个会话：面板/视口/清空
+ * 命令只有一份实现（`kind` 区分 `sew` / `trim` 与六种实体编辑）。`adopt` 是
+ * "HTTP 以外的调用方（如未来的 AI 工具/脚本）已经有结果对象"时登记结果的入口；
+ * `sew` / `trim` 是同一套登记逻辑 + 对应 POST。
  *
  * 为什么单独成会话（而不是塞进视口或命令）：
  *  - 请求顺序、缓存、错误映射要能在 Node 里用 mock fetch 单测，不加载 three/DOM；
@@ -20,14 +27,16 @@
  * 本文件不 import three、不碰 DOM。
  */
 
-/** B-rep 内核端点（与 `examples/bio-demo-web/src/geo-brep-api.ts` 的 M4 路由一致）。 */
+/** B-rep 内核端点（与 `examples/bio-demo-web/src/geo-brep-api.ts` 的路由一致）。 */
 export const GEO_BREP_ENDPOINTS = Object.freeze({
   apply: '/api/solid/brep',
   tessellate: '/api/solid/brep/tessellate',
   dispose: '/api/solid/brep/dispose',
+  sew: '/api/solid/brep/sew',
+  trim: '/api/solid/brep/trim',
 })
 
-/** 六种 B-rep 编辑（内核 `GeoBrepOp['kind']`）。 */
+/** 六种实体 B-rep 编辑（内核 `GeoBrepOp['kind']`；`apply` 只接受这些）。 */
 export const BREP_KINDS = Object.freeze([
   'fillet',
   'chamfer',
@@ -37,6 +46,17 @@ export const BREP_KINDS = Object.freeze([
   'section',
 ])
 
+/**
+ * 曲面级 B-rep 操作（M3 收尾）。
+ *
+ * 与 {@link BREP_KINDS} 分开：它们不是 `GeoBrepOp`（输入是 surface-N / 修剪平面），
+ * 由独立的 `/sew`、`/trim` 产生，但结果同样进 `brep-N` 并由本会话显示/清空。
+ */
+export const BREP_SURFACE_KINDS = Object.freeze(['sew', 'trim'])
+
+/** 会话能接受的全部结果 kind（实体编辑 + 曲面级操作）。 */
+export const BREP_RESULT_KINDS = Object.freeze([...BREP_KINDS, ...BREP_SURFACE_KINDS])
+
 /** 面板/通知用的中文名；命令标题不从这里取（命令表要稳定）。 */
 export const BREP_KIND_LABELS = Object.freeze({
   fillet: '圆角',
@@ -45,7 +65,12 @@ export const BREP_KIND_LABELS = Object.freeze({
   offset: '偏移体',
   thicken: '加厚',
   section: '截面',
+  sew: '缝合曲面',
+  trim: '修剪曲面',
 })
+
+/** 修剪保留侧（与内核 `GeoTrimKeepSide` 一致）。 */
+export const BREP_KEEP_SIDES = Object.freeze(['positive', 'negative'])
 
 /** 显示模式：只看结果 / 源+结果 / 只看源。 */
 export const BREP_DISPLAY_MODES = Object.freeze(['result', 'both', 'source'])
@@ -207,6 +232,76 @@ export function validateBrepOp(op) {
 }
 
 /**
+ * 校验缝合的 surface id 列表：≥2 个、非空、不重复。
+ *
+ * 与内核 `parseGeoBrepSew` 同一口径，但客户端提前拦下"注定 400"的请求：命令层的
+ * 选择错误应当在发请求前变成可改的原因，而不是让用户等一次往返。语义合法性
+ * （能不能缝成壳）仍归内核，不在这里猜。
+ */
+export function validateSewSurfaceIds(value) {
+  if (!Array.isArray(value)) {
+    return fail('缝合需要 surfaceIds 数组。', 'brep-invalid-parameter', { field: 'surfaceIds' })
+  }
+  const surfaceIds = []
+  for (const current of value) {
+    if (typeof current !== 'string' || current.trim() === '') {
+      return fail('surfaceIds 必须是非空字符串（surface-N）。', 'brep-invalid-parameter', {
+        field: 'surfaceIds',
+      })
+    }
+    if (surfaceIds.includes(current)) {
+      return fail(
+        `surfaceIds 不能重复（${current} 出现了两次）。`,
+        'brep-invalid-parameter',
+        { field: 'surfaceIds' },
+      )
+    }
+    surfaceIds.push(current)
+  }
+  if (surfaceIds.length < 2) {
+    return fail(
+      `缝合至少需要 2 个曲面（当前 ${surfaceIds.length} 个）；单张面直接复用源曲面。`,
+      'brep-invalid-parameter',
+      { field: 'surfaceIds' },
+    )
+  }
+  return { ok: true, surfaceIds }
+}
+
+/** 校验修剪平面：origin/normal 各 3 个有限数，keepSide 是契约枚举。 */
+export function validateTrimPlane(value) {
+  if (!isRecord(value)) {
+    return fail('修剪平面必须是对象（origin/normal/keepSide）。', 'brep-invalid-parameter', {
+      field: 'plane',
+    })
+  }
+  const vector = (raw, field, label) => {
+    if (!Array.isArray(raw) || raw.length !== 3) {
+      return fail(`${label} 必须是 [x,y,z] 三个有限数。`, 'brep-invalid-parameter', { field })
+    }
+    if (!raw.every((item) => typeof item === 'number' && Number.isFinite(item))) {
+      return fail(`${label} 必须是三个有限数。`, 'brep-invalid-parameter', { field })
+    }
+    return { ok: true, value: [raw[0], raw[1], raw[2]] }
+  }
+  const origin = vector(value.origin, 'plane.origin', 'origin')
+  if (!origin.ok) return origin
+  const normal = vector(value.normal, 'plane.normal', 'normal')
+  if (!normal.ok) return normal
+  if (!BREP_KEEP_SIDES.includes(value.keepSide)) {
+    return fail(
+      `keepSide 必须是 ${BREP_KEEP_SIDES.join(' / ')}（当前 ${String(value.keepSide)}）。`,
+      'brep-invalid-parameter',
+      { field: 'plane.keepSide' },
+    )
+  }
+  return {
+    ok: true,
+    plane: { origin: origin.value, normal: normal.value, keepSide: value.keepSide },
+  }
+}
+
+/**
  * 非 2xx / `{ok:false}` → 带原文的失败（与 surface/mesh 会话同一族错误口径）。
  */
 function failureFromResponse(status, body) {
@@ -354,11 +449,16 @@ export function normalizeBrepTessellation(payload) {
   }
 }
 
-/** `GeoBrepResult` 的形态校验：brepId 是后续操作的入口，缺了就当坏响应。 */
+/**
+ * `GeoBrepResult` 的形态校验：brepId 是后续操作的入口，缺了就当坏响应。
+ *
+ * kind 接受实体编辑与曲面级操作两类：同一个 `brep-N` 命名空间共用 tessellate /
+ * dispose，若这里只认六种实体 kind，缝合过的结果会以"无法识别"被丢掉。
+ */
 function normalizeBrepResult(value) {
   if (!isRecord(value)) return null
   if (typeof value.brepId !== 'string' || value.brepId === '') return null
-  if (!BREP_KINDS.includes(value.kind)) return null
+  if (!BREP_RESULT_KINDS.includes(value.kind)) return null
   if (typeof value.area !== 'number' || !Number.isFinite(value.area)) return null
   if (!Number.isInteger(value.faceCount) || value.faceCount < 0) return null
   if (typeof value.valid !== 'boolean') return null
@@ -399,6 +499,8 @@ function publicRecord(record) {
     bounds: record.bounds,
     sourceBodyId: record.sourceBodyId,
     sourceBodyIds: [...record.sourceBodyIds],
+    // 曲面级结果（sew/trim）没有源 body：记录 surface-N 供面板/验收区分来源。
+    sourceSurfaceIds: [...record.sourceSurfaceIds],
     loading: record.loading === true,
     selected: record.selected === true,
     hasMesh: record.mesh !== null,
@@ -515,6 +617,63 @@ export function createGeoBrepSession(options = {}) {
     return runTask
   }
 
+  /** 本地拒绝：与 apply 的口径一致，错误原文进 `lastError` 并广播（面板可显示）。 */
+  function rejectLocal(failure) {
+    setLastError(failure.message)
+    emit()
+    return failure
+  }
+
+  /** 无法识别的内核结果（缺字段/未知 kind）统一文案，避免四处漂移。 */
+  function invalidResult() {
+    const message =
+      'B-rep 内核返回的结果无法识别（缺 brepId/kind/area/faceCount/valid）。'
+    setLastError(message)
+    emit()
+    return fail(message, 'brep-invalid-response')
+  }
+
+  /**
+   * 把一次内核结果登记进会话（apply 与 adopt / sew / trim 共用的唯一入口）。
+   *
+   * 成功后的 UI 口径只有这里一份：选中新结果、切到「结果」显示、播发变更。
+   * `sources` 只用于面板/视口区分来源（实体编辑记 body id，曲面操作记 surface id）。
+   */
+  function registerResult(result, sources = {}) {
+    const previous = records.get(result.brepId)
+    const record = {
+      brepId: result.brepId,
+      kind: result.kind,
+      volume: Number.isFinite(result.volume) ? result.volume : null,
+      area: result.area,
+      bounds: result.bounds,
+      faceCount: result.faceCount,
+      valid: result.valid,
+      sourceBodyId:
+        typeof sources.sourceBodyId === 'string' ? sources.sourceBodyId : null,
+      sourceBodyIds: Array.isArray(sources.sourceBodyIds) ? sources.sourceBodyIds.map(String) : [],
+      sourceSurfaceIds: Array.isArray(sources.sourceSurfaceIds)
+        ? sources.sourceSurfaceIds.map(String)
+        : [],
+      mesh: previous?.mesh ?? null,
+      triangleCount: previous?.triangleCount ?? null,
+      edgeCount: previous?.edgeCount ?? null,
+      meshError: previous?.meshError ?? null,
+      loading: false,
+      selected: ui.selectedBrepId === result.brepId,
+    }
+    if (previous === undefined) order = [...order, result.brepId]
+    records.set(result.brepId, record)
+    setLastError(null)
+    // 刚做完的操作结果就是用户想看的：选中它，并默认切到「结果」，
+    // 源保留为半透明参考。历史结果仍在列表里，但视口只画当前选中的一个
+    // ——多个结果几何叠在同一位置会互相遮挡，看不出是哪次编辑的结果。
+    ui.selectedBrepId = result.brepId
+    ui.displayMode = 'result'
+    emit()
+    return record
+  }
+
   function apply(op) {
     return queue(async () => {
       if (released) return fail('B-rep 会话已释放。', 'brep-released')
@@ -531,43 +690,118 @@ export function createGeoBrepSession(options = {}) {
         return response
       }
       const result = normalizeBrepResult(response.payload.result)
-      if (result === null) {
-        const message = 'B-rep 内核返回的结果无法识别（缺 brepId/kind/area/faceCount/valid）。'
-        setLastError(message)
-        emit()
-        return fail(message, 'brep-invalid-response')
-      }
+      if (result === null) return invalidResult()
 
-      const previous = records.get(result.brepId)
-      const record = {
-        brepId: result.brepId,
-        kind: result.kind,
-        volume: Number.isFinite(result.volume) ? result.volume : null,
-        area: result.area,
-        bounds: result.bounds,
-        faceCount: result.faceCount,
-        valid: result.valid,
+      const record = registerResult(result, {
         sourceBodyId: validated.op.bodyId,
         sourceBodyIds:
           validated.op.kind === 'section'
             ? [validated.op.bodyId, validated.op.otherBodyId]
             : [validated.op.bodyId],
-        mesh: previous?.mesh ?? null,
-        triangleCount: previous?.triangleCount ?? null,
-        edgeCount: previous?.edgeCount ?? null,
-        meshError: previous?.meshError ?? null,
-        loading: false,
-        selected: ui.selectedBrepId === result.brepId,
+      })
+      return { ok: true, brepId: result.brepId, result, record: publicRecord(record) }
+    })
+  }
+
+  /**
+   * 采纳一个**已经由别处产生**的 B-rep 结果（M3 收尾）。
+   *
+   * 用途：缝合/修剪的内核调用与登记解耦——调用方拿到 `GeoBrepResult` 后只需
+   * `adopt(result)`，网格化/显示/清空全部复用本会话；脚本或未来的 AI 工具也能
+   * 用同一条路径登记结果，不必再实现一套结果列表。
+   *
+   * @param {object} result `GeoBrepResult`（kind 属于实体编辑或 sew/trim）
+   * @param {{sourceBodyId?:string|null, sourceBodyIds?:string[], sourceSurfaceIds?:string[]}} [sources]
+   */
+  function adopt(result, sources = {}) {
+    return queue(async () => {
+      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      const normalized = normalizeBrepResult(result)
+      if (normalized === null) return invalidResult()
+      const record = registerResult(normalized, sources)
+      return {
+        ok: true,
+        brepId: normalized.brepId,
+        result: normalized,
+        record: publicRecord(record),
       }
-      if (previous === undefined) order = [...order, result.brepId]
-      records.set(result.brepId, record)
-      setLastError(null)
-      // 刚做完的操作结果就是用户想看的：选中它，并默认切到「结果」，
-      // 源保留为半透明参考。历史结果仍在列表里，但视口只画当前选中的一个
-      // ——多个结果几何叠在同一位置会互相遮挡，看不出是哪次编辑的结果。
-      ui.selectedBrepId = result.brepId
-      ui.displayMode = 'result'
-      emit()
+    })
+  }
+
+  /**
+   * 缝合多个内核曲面：`POST /sew` → 登记结果（不自动 tessellate，调用方按需取）。
+   *
+   * @param {readonly string[]} surfaceIds 内核 `surface-N`（不是文档对象 id）
+   * @param {number} [tolerance] 缝合容差（米）；缺省由内核用 OCCT 的 1e-6
+   */
+  function sew(surfaceIds, tolerance) {
+    return queue(async () => {
+      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      const ids = validateSewSurfaceIds(surfaceIds)
+      if (!ids.ok) return rejectLocal(ids)
+      const payload = { surfaceIds: ids.surfaceIds }
+      if (tolerance !== undefined) {
+        if (typeof tolerance !== 'number' || !Number.isFinite(tolerance) || tolerance <= 0) {
+          return rejectLocal(
+            fail('缝合容差必须是大于 0 的有限数（米）。', 'brep-invalid-parameter', {
+              field: 'tolerance',
+            }),
+          )
+        }
+        payload.tolerance = tolerance
+      }
+      const response = await requestJson(GEO_BREP_ENDPOINTS.sew, payload)
+      if (!response.ok) return rejectLocal(response)
+      const result = normalizeBrepResult(response.payload.result)
+      if (result === null) return invalidResult()
+      // 路由与 kind 必须自洽：/sew 返回别的 kind 说明路由/内核错位，不能当成功显示。
+      if (result.kind !== 'sew') {
+        return rejectLocal(
+          fail(
+            `缝合接口返回了 ${result.kind} 结果（期望 sew），已忽略。`,
+            'brep-invalid-response',
+          ),
+        )
+      }
+      const record = registerResult(result, { sourceSurfaceIds: ids.surfaceIds })
+      return { ok: true, brepId: result.brepId, result, record: publicRecord(record) }
+    })
+  }
+
+  /**
+   * 按平面修剪一个内核曲面：`POST /trim` → 登记结果（不自动 tessellate）。
+   *
+   * @param {string} surfaceId 内核 `surface-N`
+   * @param {{origin:number[], normal:number[], keepSide:'positive'|'negative'}} plane
+   */
+  function trim(surfaceId, plane) {
+    return queue(async () => {
+      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (typeof surfaceId !== 'string' || surfaceId === '') {
+        return rejectLocal(
+          fail('修剪需要非空的 surfaceId（surface-N）。', 'brep-invalid-parameter', {
+            field: 'surfaceId',
+          }),
+        )
+      }
+      const normalizedPlane = validateTrimPlane(plane)
+      if (!normalizedPlane.ok) return rejectLocal(normalizedPlane)
+      const response = await requestJson(GEO_BREP_ENDPOINTS.trim, {
+        surfaceId,
+        plane: normalizedPlane.plane,
+      })
+      if (!response.ok) return rejectLocal(response)
+      const result = normalizeBrepResult(response.payload.result)
+      if (result === null) return invalidResult()
+      if (result.kind !== 'trim') {
+        return rejectLocal(
+          fail(
+            `修剪接口返回了 ${result.kind} 结果（期望 trim），已忽略。`,
+            'brep-invalid-response',
+          ),
+        )
+      }
+      const record = registerResult(result, { sourceSurfaceIds: [surfaceId] })
       return { ok: true, brepId: result.brepId, result, record: publicRecord(record) }
     })
   }
@@ -733,6 +967,9 @@ export function createGeoBrepSession(options = {}) {
     get,
     lastResult,
     apply,
+    adopt,
+    sew,
+    trim,
     tessellate,
     dispose,
     clearAll,

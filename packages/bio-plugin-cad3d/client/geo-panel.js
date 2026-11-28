@@ -597,7 +597,9 @@ function appendBrepResults(doc, root, brepState) {
   add('类型', BREP_KIND_LABELS[latest.kind] ?? latest.kind, 'data-brep-kind')
   add(
     '体积',
-    Number.isFinite(latest.volume) ? formatVolume(latest.volume) : '—（纯边/截面无体积）',
+    Number.isFinite(latest.volume)
+      ? formatVolume(latest.volume)
+      : '—（面/边结果无体积）',
     'data-brep-volume',
   )
   add(
