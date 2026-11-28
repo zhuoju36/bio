@@ -23,6 +23,8 @@ import {
   httpStatusOf,
   isSolidKernelError,
   parseGeoBrepOp,
+  parseGeoBrepSew,
+  parseGeoBrepTrim,
   parseGeoShapeSpec,
 } from '@zhuoju36/bio-solid'
 import type { GeoShapeSpec, GeoSurfaceSpec } from '@zhuoju36/bio-solid'
@@ -31,7 +33,7 @@ import { SolidKernelClient } from './solid-kernel.ts'
 import { SOLID_WORKER_OPS } from './solid-worker-protocol.ts'
 
 describe('worker 协议：body + 几何 shape + 几何曲面 + 精确曲线 + B-rep 编辑', () => {
-  test('操作表包含 body / 5 个 shape / 3 个 surface / 8 个 curve / 3 个 brep 操作，且无重复', () => {
+  test('操作表包含 body / 5 个 shape / 3 个 surface / 8 个 curve / 5 个 brep 操作，且无重复', () => {
     for (const op of [
       'status',
       'create',
@@ -77,11 +79,17 @@ describe('worker 协议：body + 几何 shape + 几何曲面 + 精确曲线 + B-
         `缺 curve op ${op}`,
       )
     }
-    for (const op of ['brep-apply', 'brep-tessellate', 'brep-dispose']) {
+    for (const op of [
+      'brep-apply',
+      'brep-sew',
+      'brep-trim',
+      'brep-tessellate',
+      'brep-dispose',
+    ]) {
       assert.equal((SOLID_WORKER_OPS as readonly string[]).includes(op), true, `缺 brep op ${op}`)
     }
     assert.equal(new Set(SOLID_WORKER_OPS).size, SOLID_WORKER_OPS.length)
-    assert.equal(SOLID_WORKER_OPS.length, 28)
+    assert.equal(SOLID_WORKER_OPS.length, 30)
   })
 
   test('B-rep 操作种类与解析器一致，畸形参数矩阵在 worker 前被判 400', () => {
@@ -144,6 +152,56 @@ describe('worker 协议：body + 几何 shape + 几何曲面 + 精确曲线 + B-
     ])
   })
 
+  test('缝合 / 修剪的畸形参数同样在 worker 前被判 400（含零法向）', () => {
+    const malformedSew: readonly { readonly value: unknown; readonly field: string }[] = [
+      { value: null, field: 'spec' },
+      { value: { surfaceIds: [] }, field: 'surfaceIds' },
+      { value: { surfaceIds: ['surface-1'] }, field: 'surfaceIds' },
+      { value: { surfaceIds: ['surface-1', 'surface-1'] }, field: 'surfaceIds[1]' },
+      { value: { surfaceIds: ['surface-1', 2] }, field: 'surfaceIds[1]' },
+      {
+        value: { surfaceIds: ['surface-1', 'surface-2'], tolerance: 0 },
+        field: 'tolerance',
+      },
+    ]
+    for (const { value, field } of malformedSew) {
+      const parsed = parseGeoBrepSew(value)
+      assert.equal(parsed.ok, false, `应拒绝 ${JSON.stringify(value)}`)
+      if (!parsed.ok) {
+        assert.equal(parsed.error.code, 'solid-invalid-parameter')
+        assert.equal(parsed.error.field, field)
+        assert.equal(httpStatusOf(parsed.error.code), 400)
+      }
+    }
+    const malformedTrim: readonly { readonly value: unknown; readonly field: string }[] = [
+      { value: {}, field: 'surfaceId' },
+      { value: { surfaceId: 'surface-1' }, field: 'plane' },
+      {
+        value: {
+          surfaceId: 'surface-1',
+          plane: { origin: [0, 0, 0], normal: [0, 0, 0], keepSide: 'positive' },
+        },
+        field: 'plane.normal',
+      },
+      {
+        value: {
+          surfaceId: 'surface-1',
+          plane: { origin: [0, 0, 0], normal: [1, 0, 0], keepSide: 'both' },
+        },
+        field: 'plane.keepSide',
+      },
+    ]
+    for (const { value, field } of malformedTrim) {
+      const parsed = parseGeoBrepTrim(value)
+      assert.equal(parsed.ok, false, `应拒绝 ${JSON.stringify(value)}`)
+      if (!parsed.ok) {
+        assert.equal(parsed.error.code, 'solid-invalid-parameter')
+        assert.equal(parsed.error.field, field)
+        assert.equal(httpStatusOf(parsed.error.code), 400)
+      }
+    }
+  })
+
   test('畸形 shape spec 在 worker 前被拒，HTTP 映射 400', () => {
     const malformed: unknown[] = [
       { kind: 'vertex', point: [1, Number.NaN, 3] },
@@ -198,10 +256,17 @@ describe('GeoShapeKernel 客户端通道（禁用 wasm，不 spawn worker）', (
 })
 
 describe('GeoBrepKernel 客户端通道（禁用 wasm，不 spawn worker）', () => {
-  test('三个方法都在懒启动失败时给 kernel-unavailable，而不是 TypeError', async () => {
+  test('五个方法都在懒启动失败时给 kernel-unavailable，而不是 TypeError', async () => {
     const client = new SolidKernelClient({ disabled: true })
     const calls = [
       () => client.applyGeoBrep({ kind: 'fillet', bodyId: 'body-1', radius: 0.1 }),
+      () => client.sewGeoSurfaces(['surface-1', 'surface-2']),
+      () =>
+        client.trimGeoSurface('surface-1', {
+          origin: [2, 0, 0],
+          normal: [1, 0, 0],
+          keepSide: 'positive',
+        }),
       () => client.tessellateGeoBrep('brep-1'),
       () => client.disposeGeoBrep('brep-1'),
     ]

@@ -40,6 +40,8 @@ import {
   lengthVec3,
   normalizeVec3,
   parseGeoBrepOp,
+  parseGeoBrepSew,
+  parseGeoBrepTrim,
   parseGeoCurveOffsetDistance,
   parseGeoCurveSpec,
   parseGeoCurveSplitParameters,
@@ -47,6 +49,7 @@ import {
   parseGeoShapeSpec,
   parseGeoSurfaceSpec,
   resolveTessellationOptions,
+  scaleVec3,
   solidError,
   subtractVec3,
   validateMesh,
@@ -54,8 +57,8 @@ import {
 } from '@zhuoju36/bio-solid'
 import type {
   BooleanOp,
-  GeoBrepOp,
   GeoBrepResult,
+  GeoBrepResultKind,
   GeoCurveInfo,
   GeoCurveIntersection,
   GeoCurveKind,
@@ -73,6 +76,7 @@ import type {
   GeoSurfaceKind,
   GeoSurfaceSpec,
   GeoSurfaceTessellation,
+  GeoTrimPlane,
   ImportFormat,
   IoFormat,
   MassProperties,
@@ -91,6 +95,7 @@ import {
   loadOcct,
 } from './solid-loader.ts'
 import type {
+  OcctAxis2,
   OcctBSplineCurve,
   OcctBounds,
   OcctCurveHandle,
@@ -132,7 +137,7 @@ interface StoredGeoSurface {
 /** B-rep 编辑结果：形状 + 操作种类（tessellate 不需要重算 kind）。 */
 interface StoredBrep {
   readonly shape: OcctShape
-  readonly kind: GeoBrepOp['kind']
+  readonly kind: GeoBrepResultKind
 }
 
 /**
@@ -1959,7 +1964,7 @@ function validOf(oc: OcctModule, shape: OcctShape): boolean {
   }
 }
 
-function registerBrep(shape: OcctShape, kind: GeoBrepOp['kind']): string {
+function registerBrep(shape: OcctShape, kind: GeoBrepResultKind): string {
   if (shape.IsNull()) {
     safeDelete(shape)
     throw solidError('solid-operation-failed', 'B-rep 编辑返回了空形状')
@@ -1999,7 +2004,7 @@ function brepEntry(brepId: string): StoredBrep {
 function brepResultOf(
   oc: OcctModule,
   shape: OcctShape,
-  kind: GeoBrepOp['kind'],
+  kind: GeoBrepResultKind,
   brepId: string,
 ): GeoBrepResult {
   const volume = volumeOf(oc, shape)
@@ -2028,7 +2033,7 @@ function brepResultOf(
 }
 
 /** 登记 + 度量；度量失败时把刚登记的 brep 回收，避免半成品。 */
-function finishBrep(oc: OcctModule, shape: OcctShape, kind: GeoBrepOp['kind']): GeoBrepResult {
+function finishBrep(oc: OcctModule, shape: OcctShape, kind: GeoBrepResultKind): GeoBrepResult {
   const brepId = registerBrep(shape, kind)
   try {
     return brepResultOf(oc, shape, kind, brepId)
@@ -2491,6 +2496,216 @@ function opBrepDispose(payload: unknown): unknown {
   breps.delete(brepId)
   safeDelete(entry.shape)
   return { disposed: true }
+}
+
+/* ─────────────────── 曲面级 B-rep（M3 收尾）：缝合 / 修剪 ─────────────────── */
+
+/**
+ * 缝合默认容差（米）。
+ *
+ * 取 OCCT `BRepBuilderAPI_Sewing` 的默认值 1e-6：建筑构件是米制，1 µm 足够
+ * 合并重合的顶点/边。导入的网格化面片间隙更大时，调用方显式传 `tolerance`。
+ */
+const DEFAULT_SEW_TOLERANCE = 1e-6
+
+/**
+ * 修剪半空间盒的边长系数（相对源包围盒对角线）。
+ *
+ * 2 倍对角线保证盒完全覆盖保留侧的模型：横向以包围盒中心在平面上的投影为
+ * 中心时，任意模型点的平面内偏移 ≤ 对角线/2（< 盒半边长 = 对角线），沿
+ * 保留侧的高度也 ≥ 对角线。盒子只是"无限半空间"的有限替身，做大不影响
+ * 结果（布尔交是精确的），做小会漏几何。
+ */
+const TRIM_BOX_DIAGONAL_FACTOR = 2
+
+/**
+ * 缝合：`Add` 全部形状 → `Perform` → `SewedShape`。
+ *
+ * 输入形状是**借用**（`geoSurfaces` 持有），这里绝不 delete。进度句柄必须
+ * 显式传：本构建 `Perform()` 0 参会抛 BindingError（见 loader 的
+ * {@link OcctSewingMaker} 注释）。
+ */
+function applySew(oc: OcctModule, shapes: readonly OcctShape[], tolerance: number): OcctShape {
+  const sewing = new oc.BRepBuilderAPI_Sewing(tolerance, true, true, true, true)
+  const progress = new oc.Handle_Message_ProgressIndicator_1()
+  try {
+    for (const shape of shapes) sewing.Add(shape)
+    try {
+      sewing.Perform(progress)
+    } catch (error) {
+      if (isSolidKernelError(error)) throw error
+      throw solidError(
+        'solid-operation-failed',
+        `缝合计算失败：OCCT 抛出了未结构化错误（容差 ${tolerance} m 可能过小或输入面退化）`,
+        'tolerance',
+      )
+    }
+    let shape: OcctShape
+    try {
+      shape = sewing.SewedShape()
+    } catch (error) {
+      if (isSolidKernelError(error)) throw error
+      throw solidError(
+        'solid-operation-failed',
+        `缝合没有返回可用形状（容差 ${tolerance} m 下这些面无法接合）`,
+        'surfaceIds',
+      )
+    }
+    if (shape.IsNull()) {
+      safeDelete(shape)
+      throw solidError(
+        'solid-operation-failed',
+        `缝合没有返回可用形状（容差 ${tolerance} m 下这些面无法接合）`,
+        'surfaceIds',
+      )
+    }
+    return shape
+  } finally {
+    safeDelete(progress)
+    safeDelete(sewing)
+  }
+}
+
+/** 构造器结果形状；错误带精确 field（曲面级操作没有 bodyId）。 */
+function brepOperationShape(
+  operation: { Shape(): OcctShape },
+  label: string,
+  field: string,
+): OcctShape {
+  let shape: OcctShape
+  try {
+    shape = operation.Shape()
+  } catch (error) {
+    if (isSolidKernelError(error)) throw error
+    throw solidError(
+      'solid-operation-failed',
+      `${label}没有返回可用形状：OCCT 在该输入上抛出了未结构化错误（形状可能退化）`,
+      field,
+    )
+  }
+  if (shape.IsNull()) {
+    safeDelete(shape)
+    throw solidError('solid-operation-failed', `${label}返回了空形状`, field)
+  }
+  return shape
+}
+
+/**
+ * 修剪用的半空间盒：按平面法向定向、只覆盖保留侧的长方体。
+ *
+ * 盒的局部 z 沿**保留侧**（`normal` 或 `-normal`），z=0 面正好落在修剪平面
+ * 上，所以 `源 ∩ 盒` 就是"留下那一半"。横向以包围盒中心在平面上的投影为
+ * 中心：`origin` 离模型很远但平面仍与模型相交时，盒不会开在模型旁边而漏掉
+ * 几何（实测把 origin 放在 (1000,0,0) 时结果为空——那是保留侧确实没有
+ * 几何，不是放置 bug）。
+ */
+function trimHalfSpaceBox(oc: OcctModule, shape: OcctShape, plane: GeoTrimPlane): OcctShape {
+  const bounds = boundsOf(oc, shape, false)
+  const diagonal = Math.hypot(
+    bounds.max[0] - bounds.min[0],
+    bounds.max[1] - bounds.min[1],
+    bounds.max[2] - bounds.min[2],
+  )
+  if (!Number.isFinite(diagonal) || diagonal <= 0) {
+    throw solidError(
+      'solid-operation-failed',
+      '源曲面的包围盒退化（对角线为 0），无法按平面修剪',
+      'surfaceId',
+    )
+  }
+  const unitNormal = normalizeVec3(plane.normal)
+  if (unitNormal === null) {
+    throw solidError('solid-invalid-parameter', 'plane.normal 不能是零向量', 'plane.normal')
+  }
+  const direction: Vec3 =
+    plane.keepSide === 'positive'
+      ? unitNormal
+      : [-unitNormal[0], -unitNormal[1], -unitNormal[2]]
+  // 平面内 X 轴沿用曲线平面那套参考轴规则（法向接近 ±X 时改用全局 Y）。
+  const xAxis = curvePlaneXDirection(direction, 0)
+  const yAxis = crossVec3(direction, xAxis)
+  const extent = diagonal * TRIM_BOX_DIAGONAL_FACTOR
+  const center: Vec3 = [
+    (bounds.min[0] + bounds.max[0]) / 2,
+    (bounds.min[1] + bounds.max[1]) / 2,
+    (bounds.min[2] + bounds.max[2]) / 2,
+  ]
+  const along = dotVec3(subtractVec3(center, plane.origin), direction)
+  // 包围盒中心投影到平面（沿 dir 退回到 z=0 面）。
+  const base = subtractVec3(center, scaleVec3(direction, along))
+  const origin = subtractVec3(
+    subtractVec3(base, scaleVec3(xAxis, extent / 2)),
+    scaleVec3(yAxis, extent / 2),
+  )
+  const height = Math.max(extent, along + diagonal / 2)
+  const originPoint = new oc.gp_Pnt_3(origin[0], origin[1], origin[2])
+  const zDirection = new oc.gp_Dir_4(direction[0], direction[1], direction[2])
+  const xDirection = new oc.gp_Dir_4(xAxis[0], xAxis[1], xAxis[2])
+  let axis: OcctAxis2 | null = null
+  let maker: { Shape(): OcctShape; delete(): void } | null = null
+  try {
+    axis = new oc.gp_Ax2_2(originPoint, zDirection, xDirection)
+    maker = new oc.BRepPrimAPI_MakeBox_4(axis, extent, extent, height)
+    return brepOperationShape(maker, '修剪半空间盒', 'surfaceId')
+  } finally {
+    safeDelete(maker)
+    safeDelete(axis)
+    safeDelete(xDirection)
+    safeDelete(zDirection)
+    safeDelete(originPoint)
+  }
+}
+
+/**
+ * 按平面修剪：`源 ∩ 半空间盒`（`BRepAlgoAPI_Common`，精确 B-Rep 布尔）。
+ *
+ * 结果为空（面数 0）报 422：平面把对象整块裁掉时回一个 0 面积的成功结果会
+ * 让调用方以为裁出了什么东西。源形状借用，不 delete。
+ */
+function applyTrim(oc: OcctModule, shape: OcctShape, plane: GeoTrimPlane): OcctShape {
+  const box = trimHalfSpaceBox(oc, shape, plane)
+  try {
+    const common = new oc.BRepAlgoAPI_Common_3(shape, box)
+    try {
+      if (common.IsDone !== undefined && !common.IsDone()) {
+        throw solidError(
+          'solid-operation-failed',
+          '按平面修剪的布尔交未完成（源曲面可能与平面退化相交）',
+          'surfaceId',
+        )
+      }
+      const result = brepOperationShape(common, '按平面修剪', 'surfaceId')
+      if (faceCountOf(oc, result) === 0) {
+        safeDelete(result)
+        throw solidError(
+          'solid-operation-failed',
+          '保留侧没有剩余面：平面把曲面全部裁掉了',
+          'plane',
+        )
+      }
+      return result
+    } finally {
+      safeDelete(common)
+    }
+  } finally {
+    safeDelete(box)
+  }
+}
+
+function opBrepSew(oc: OcctModule, payload: unknown): unknown {
+  const parsed = parseGeoBrepSew(payload)
+  if (!parsed.ok) throw parsed.error
+  // 逐个查 surface（404 带 surfaceId）；查完再进 OCCT，避免建到一半才发现缺 id。
+  const shapes = parsed.spec.surfaceIds.map((surfaceId) => geoSurfaceEntry(surfaceId).shape)
+  const tolerance = parsed.spec.tolerance ?? DEFAULT_SEW_TOLERANCE
+  return finishBrep(oc, applySew(oc, shapes, tolerance), 'sew')
+}
+
+function opBrepTrim(oc: OcctModule, payload: unknown): unknown {
+  const parsed = parseGeoBrepTrim(payload)
+  if (!parsed.ok) throw parsed.error
+  const entry = geoSurfaceEntry(parsed.spec.surfaceId)
+  return finishBrep(oc, applyTrim(oc, entry.shape, parsed.spec.plane), 'trim')
 }
 
 /* ─────────────────── 精确曲线（P170/M2b） ─────────────────── */
@@ -3545,6 +3760,10 @@ async function dispatch(request: SolidWorkerRequest): Promise<unknown> {
       return opGeoCurveOffset(oc, request.payload)
     case 'brep-apply':
       return opBrepApply(oc, request.payload)
+    case 'brep-sew':
+      return opBrepSew(oc, request.payload)
+    case 'brep-trim':
+      return opBrepTrim(oc, request.payload)
     case 'brep-tessellate':
       return opBrepTessellate(oc, request.payload)
     case 'brep-dispose':

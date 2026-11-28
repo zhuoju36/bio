@@ -26,6 +26,7 @@ import type {
   GeoBrepKernel,
   GeoBrepOp,
   GeoBrepResult,
+  GeoTrimPlane,
   MeshData,
   SolidBBox,
   SolidKernelError,
@@ -109,6 +110,42 @@ class FakeGeoBrepKernel implements GeoBrepKernel {
     this.#guard()
     this.applied.push(op)
     return resultFor(op, this.applied.length)
+  }
+
+  /**
+   * 曲面级 B-rep 操作（M3 收尾）不在本文件的 HTTP 路由范围
+   * （`/api/solid/brep/*` 只接 apply/tessellate/dispose），但
+   * `GeoBrepKernel` 契约要求它们存在；给出确定性假结果即可，
+   * 不为它们新增 HTTP 断言。
+   */
+  async sewGeoSurfaces(
+    _surfaceIds: readonly string[],
+    _tolerance?: number,
+  ): Promise<GeoBrepResult> {
+    this.#guard()
+    return {
+      brepId: `brep-sew-${this.applied.length}`,
+      kind: 'sew',
+      area: 16,
+      bounds: FAKE_BOUNDS,
+      faceCount: 2,
+      valid: true,
+    }
+  }
+
+  async trimGeoSurface(
+    _surfaceId: string,
+    _plane: GeoTrimPlane,
+  ): Promise<GeoBrepResult> {
+    this.#guard()
+    return {
+      brepId: `brep-trim-${this.applied.length}`,
+      kind: 'trim',
+      area: 8,
+      bounds: FAKE_BOUNDS,
+      faceCount: 1,
+      valid: true,
+    }
   }
 
   async tessellateGeoBrep(
