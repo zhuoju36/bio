@@ -23,6 +23,7 @@ import {
   groupObjects,
   layerNameOf,
   layerRows,
+  selectionSummary,
 } from './geo-model.js'
 import { BREP_DISPLAY_LABELS, BREP_KIND_LABELS } from './geo-brep-session.js'
 
@@ -79,6 +80,20 @@ export const GEO_PANEL_STYLES = `
   margin-left: auto;
   color: var(--bio-muted);
   font-size: var(--bio-font-xs);
+}
+/* 选中数量与类型（M7）：有选择时用强调色，与“对象总数”区分开。 */
+.bio-geo-panel-selection {
+  flex: none;
+  max-width: 55%;
+  overflow: hidden;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bio-geo-panel-selection.is-active {
+  color: var(--bio-accent);
+  font-weight: 600;
 }
 .bio-geo-panel-scroll {
   flex: 1 1 auto;
@@ -712,7 +727,11 @@ export function createGeoObjectsPanel(session, options = {}) {
       setText(title, '几何对象')
       const count = doc.createElement('span')
       count.className = 'bio-geo-panel-count'
-      head.append(title, count)
+      // 选中摘要：数量 + 类型（与状态栏同一份 selectionSummary 统计）。
+      const selection = doc.createElement('span')
+      selection.className = 'bio-geo-panel-selection'
+      selection.setAttribute('data-role', 'geo-selection')
+      head.append(title, selection, count)
       root.append(head)
 
       const scroll = doc.createElement('div')
@@ -923,6 +942,16 @@ export function createGeoObjectsPanel(session, options = {}) {
       function render() {
         const state = session.getState()
         count.textContent = state.loaded ? `${state.objectCount} 个对象` : '未加载'
+        const selectedSummary = selectionSummary(state.document, state.selectedIds)
+        selection.textContent =
+          selectedSummary.count === 0
+            ? '未选中'
+            : `选中 ${selectedSummary.count}（${selectedSummary.text}）`
+        selection.classList.toggle('is-active', selectedSummary.count > 0)
+        selection.title =
+          selectedSummary.count === 0
+            ? '单击选择；Ctrl/⌘ 切换、Shift 追加；空白处左→右窗口选择、右→左交叉选择'
+            : `已选 ${selectedSummary.count} 个：${selectedSummary.text}`
 
         scroll.textContent = ''
         props.textContent = ''

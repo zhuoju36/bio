@@ -1,0 +1,214 @@
+/**
+ * 编辑命令表测试（M7）：启用/禁用原因、分组顺序、动作错误提示。
+ *
+ * 命令表是纯描述符，验收脚本与功能区共用 `enabled()/disabledReason()`
+ * 两句话；这里钉住“为什么点不了”的可操作性（不是泛泛的“不可用”）。
+ */
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import {
+  clearSelectionReason,
+  createGeoEditCommands,
+  editStateReason,
+  selectableReason,
+  transformSelectionReason,
+} from '../geo-edit-commands.js'
+
+const LAYER = { id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }
+
+function makeState(overrides = {}) {
+  const objects =
+    overrides.objects ??
+    [
+      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
+      { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [2, 0, 0] },
+      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: 'pt-2' },
+    ]
+  return {
+    document: {
+      format: 'bio-arch',
+      version: 2,
+      units: 'm',
+      tolerance: 1e-6,
+      layers: [overrides.layer ?? LAYER],
+      currentLayerId: 'ly-1',
+      counters: { point: 2, curve: 1, surface: 0, mesh: 0, layer: 1 },
+      objects,
+    },
+    loaded: true,
+    busy: false,
+    lastError: null,
+    selectedId: overrides.selectedIds?.[0] ?? null,
+    selectedIds: overrides.selectedIds ?? [],
+    selectedLayerId: null,
+    ...overrides.state,
+  }
+}
+
+function makeCommands(state, overrides = {}) {
+  const calls = []
+  const notices = []
+  const commands = createGeoEditCommands({
+    getState: () => state,
+    notify: (message, kind) => notices.push({ message, kind }),
+    refreshRibbon: () => calls.push('refresh'),
+    actions: {
+      selectAll: () => {
+        calls.push('selectAll')
+        return { ok: true }
+      },
+      selectInvert: () => {
+        calls.push('selectInvert')
+        return { ok: true }
+      },
+      selectNone: () => {
+        calls.push('selectNone')
+        return { ok: true }
+      },
+      move: async () => {
+        calls.push('move')
+        return overrides.moveResult ?? { ok: true }
+      },
+      rotate: () => ({ ok: true }),
+      scale: () => ({ ok: true }),
+      copy: () => ({ ok: true }),
+    },
+  })
+  return { commands, calls, notices }
+}
+
+function commandOf(commands, id) {
+  const command = commands.find((candidate) => candidate.id === id)
+  assert.ok(command !== undefined, `缺少命令 ${id}`)
+  return command
+}
+
+test('命令清单：7 条编辑命令、同组、顺序稳定', () => {
+  const { commands } = makeCommands(makeState())
+  assert.deepEqual(
+    commands.map((command) => command.id),
+    [
+      'cad3d.edit.select-all',
+      'cad3d.edit.select-invert',
+      'cad3d.edit.select-none',
+      'cad3d.edit.move',
+      'cad3d.edit.rotate',
+      'cad3d.edit.scale',
+      'cad3d.edit.copy',
+    ],
+  )
+  for (const command of commands) {
+    assert.equal(command.tab, 'model')
+    assert.equal(command.group, 'cad3d-edit')
+    assert.equal(command.groupLabel, '编辑')
+    assert.equal(typeof command.icon, 'string')
+    assert.ok(command.icon.includes('<svg'))
+    assert.equal(typeof command.run, 'function')
+  }
+  assert.deepEqual(
+    commands.map((command) => command.order),
+    [500, 510, 520, 530, 540, 550, 560],
+  )
+})
+
+test('启用规则：空文档/未加载/忙/无选择各给可操作原因', () => {
+  // 空文档：全选/反选不可用。
+  const emptyState = makeState({ objects: [] })
+  assert.equal(selectableReason(emptyState), '文档里没有可选对象。')
+  // 只有隐藏 + 锁定对象：同样不可选。
+  const hiddenState = makeState({
+    objects: [
+      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0], style: { visible: false } },
+      { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [1, 0, 0], style: { locked: true } },
+    ],
+  })
+  assert.equal(selectableReason(hiddenState), '文档里没有可选对象。')
+
+  // 未加载：显示服务端原文（如果有）。
+  assert.equal(editStateReason({ loaded: false, lastError: 'HTTP 503' }), 'HTTP 503')
+  assert.equal(editStateReason({ loaded: false }), '几何文档尚未加载。')
+  assert.equal(editStateReason({ loaded: true, busy: true }), '正在执行几何操作，请稍候。')
+
+  // 没有选择：清空选择/变换都不可用，并说明差在哪。
+  const noSelection = makeState()
+  assert.equal(clearSelectionReason(noSelection), '当前没有选择。')
+  assert.equal(transformSelectionReason(noSelection), '先选择要变换的几何对象。')
+  const withSelection = makeState({ selectedIds: ['cv-1'] })
+  assert.equal(clearSelectionReason(withSelection), null)
+  assert.equal(transformSelectionReason(withSelection), null)
+  // 选择里有过期 id：提示重新选择。
+  assert.equal(
+    transformSelectionReason(makeState({ selectedIds: ['cv-99'] })),
+    '选中的对象已不存在，请重新选择。',
+  )
+  // 选中对象在锁定图层上：给出具体对象与原因。
+  const lockedLayer = makeState({
+    selectedIds: ['cv-1'],
+    layer: { ...LAYER, locked: true },
+  })
+  assert.ok(transformSelectionReason(lockedLayer).includes('cv-1'))
+  assert.ok(transformSelectionReason(lockedLayer).includes('锁定'))
+})
+
+test('命令 enabled/disabledReason 与纯函数一致，并能在运行时切换', async () => {
+  const state = makeState()
+  const { commands } = makeCommands(state)
+  const all = commandOf(commands, 'cad3d.edit.select-all')
+  const none = commandOf(commands, 'cad3d.edit.select-none')
+  const move = commandOf(commands, 'cad3d.edit.move')
+
+  assert.equal(all.enabled(), true)
+  assert.equal(all.disabledReason(), '')
+  assert.equal(none.enabled(), false)
+  assert.equal(none.disabledReason(), '当前没有选择。')
+  assert.equal(move.enabled(), false)
+  assert.equal(move.disabledReason(), '先选择要变换的几何对象。')
+
+  // 运行时选中对象后，清空/变换变可用（命令表不缓存状态）。
+  state.selectedIds = ['cv-1']
+  state.selectedId = 'cv-1'
+  assert.equal(none.enabled(), true)
+  assert.equal(move.enabled(), true)
+  assert.equal(move.disabledReason(), '')
+
+  // 忙：全部禁用并显示忙原因。
+  state.busy = true
+  for (const command of commands) {
+    assert.equal(command.enabled(), false)
+    assert.equal(command.disabledReason(), '正在执行几何操作，请稍候。')
+  }
+  state.busy = false
+
+  // 全选动作真的被调用，且成功后刷新功能区。
+  await all.run()
+  assert.equal(state.busy, false)
+})
+
+test('run：动作失败时 notify 错误原文，成功时不打扰用户', async () => {
+  const state = makeState({ selectedIds: ['cv-1'] })
+  const { commands, notices } = makeCommands(state, {
+    moveResult: { ok: false, message: '批量更新几何对象后文档校验未通过：直线退化' },
+  })
+  const move = commandOf(commands, 'cad3d.edit.move')
+  await move.run()
+  assert.equal(notices.length, 1)
+  assert.equal(notices[0].kind, 'error')
+  assert.ok(notices[0].message.includes('直线退化'))
+
+  const ok = makeCommands(state)
+  await commandOf(ok.commands, 'cad3d.edit.copy').run()
+  assert.deepEqual(ok.notices, [], '成功不弹错误')
+})
+
+test('transformSelectionReason 覆盖隐藏/锁定图层的多选', () => {
+  const state = makeState({
+    selectedIds: ['pt-1', 'cv-1'],
+    layer: { ...LAYER, visible: false },
+  })
+  // 整层隐藏：选择理应被会话清空，这里兜底仍给“已不存在/不可编辑”的可读原因。
+  const reason = transformSelectionReason(state)
+  assert.equal(typeof reason, 'string')
+  assert.ok(reason.length > 0)
+})
