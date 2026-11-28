@@ -17,7 +17,18 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 
-import { lineEndpoints, polylineLength, resolvePoint, surfaceArea } from '@zhuoju36/bio-geo'
+import {
+  arcGeometry,
+  circleCenter,
+  curveLength,
+  ellipseParams,
+  lineEndpoints,
+  polylineLength,
+  resolvePoint,
+  sampleCurve,
+  splineFitPoints,
+  surfaceArea,
+} from '@zhuoju36/bio-geo'
 import type { ArchDocument, GeoObjectDef } from '@zhuoju36/bio-geo'
 
 import { GEO_DOCUMENT_FILENAME, createGeoService } from './geo-api.ts'
@@ -126,9 +137,11 @@ test('创建点/线/折线/面：id 前缀、几何长度面积、计数器各�
   const p1 = createPoint(service, [0, 0, 0])
   const p2 = createPoint(service, [3, 4, 0])
   const p3 = createPoint(service, [0, 0, 2])
+  const p4 = createPoint(service, [3, 0, 0])
   assert.equal(p1, 'pt-1')
   assert.equal(p2, 'pt-2')
   assert.equal(p3, 'pt-3')
+  assert.equal(p4, 'pt-4')
 
   const lineResponse = service.create({ kind: 'line', start: p1, end: p2 })
   assert.equal(lineResponse.status, 200)
@@ -144,7 +157,7 @@ test('创建点/线/折线/面：id 前缀、几何长度面积、计数器各�
 
   const closedResponse = service.create({
     kind: 'polyline',
-    points: [p1, p2],
+    points: [p1, p2, p4],
     closed: true,
   })
   assert.equal(closedResponse.status, 200)
@@ -152,10 +165,10 @@ test('创建点/线/折线/面：id 前缀、几何长度面积、计数器各�
   const polyline = objectOf(documentOf(closedResponse), 'cv-2')
   assert.equal(polyline.kind, 'polyline')
   if (polyline.kind !== 'polyline') throw new Error('unreachable')
-  assert.deepEqual(polyline.points, [p1, p2])
+  assert.deepEqual(polyline.points, [p1, p2, p4])
   assert.equal(polyline.closed, true)
-  // closed 的周长要把回边算进去：2 × 5 = 10。
-  assert.equal(polylineLength(documentOf(closedResponse), polyline), 10)
+  // closed 的周长要把回边算进去：5 + 4 + 3 = 12。
+  assert.equal(polylineLength(documentOf(closedResponse), polyline), 12)
 
   const surfaceResponse = service.create({
     kind: 'planar-surface',
@@ -171,9 +184,9 @@ test('创建点/线/折线/面：id 前缀、几何长度面积、计数器各�
   assert.equal(surfaceArea(documentOf(surfaceResponse), surface), 10)
 
   const document = documentOf(surfaceResponse)
-  assert.equal(document.objects.length, 6)
-  assert.deepEqual(document.counters, { point: 3, curve: 2, surface: 1 })
-  assert.equal(historyOf(surfaceResponse).depth, 6)
+  assert.equal(document.objects.length, 7)
+  assert.deepEqual(document.counters, { point: 4, curve: 2, surface: 1 })
+  assert.equal(historyOf(surfaceResponse).depth, 7)
   assert.equal(historyOf(surfaceResponse).undoLabel, '创建面')
 })
 
@@ -397,7 +410,7 @@ test('保存 → 修改 → 打开：恢复 id/计数器/引用并清历史', ()
   const p2 = createPoint(service, [3, 4, 0])
   const p3 = createPoint(service, [0, 0, 2])
   service.create({ kind: 'line', start: p1, end: p2 })
-  service.create({ kind: 'polyline', points: [p1, p2], closed: true })
+  service.create({ kind: 'polyline', points: [p1, p2, p3], closed: true })
   service.create({ kind: 'planar-surface', origin: p1, u: p2, v: p3 })
 
   const depthBeforeSave = historyOf(service.state()).depth
@@ -515,4 +528,352 @@ test('请求形状兜底：update/delete 非对象 body → 400；force 必须�
   // 这些被拒的请求都不写文档。
   assert.equal(documentOf(service.state()).objects.length, 1)
   assert.equal(historyOf(service.state()).depth, 1)
+})
+
+function closeTo(actual: number, expected: number, tolerance = 1e-6): void {
+  assert.ok(
+    Math.abs(actual - expected) <= tolerance,
+    `期望 ${expected} ± ${tolerance}，实际 ${actual}`,
+  )
+}
+
+test('创建曲线族：圆/三点弧/椭圆/样条，长度从 state 计算', () => {
+  const { service } = makeService()
+  const center = createPoint(service, [0, 0, 0])
+  const start = createPoint(service, [1, 0, 0])
+  const through = createPoint(service, [0, 1, 0])
+  const end = createPoint(service, [-1, 0, 0])
+  const fit1 = createPoint(service, [2, 1, 0])
+  const fit2 = createPoint(service, [3, 1, 0])
+  const fit3 = createPoint(service, [4, 1, 0])
+
+  const circleResponse = service.create({
+    kind: 'circle',
+    center,
+    normal: [0, 0, 2],
+    radius: 2,
+    style: { name: '圆' },
+  })
+  assert.equal(circleResponse.status, 200)
+  assert.equal(createdId(circleResponse), 'cv-1')
+  const circle = objectOf(documentOf(circleResponse), 'cv-1')
+  assert.equal(circle.kind, 'circle')
+  if (circle.kind !== 'circle') throw new Error('unreachable')
+  assert.equal(circle.center, center)
+  // 文档保存原始法向（非单位），读取几何时才归一。
+  assert.deepEqual(circle.normal, [0, 0, 2])
+  assert.equal(circle.radius, 2)
+  assert.deepEqual(circleCenter(documentOf(circleResponse), circle), [0, 0, 0])
+  closeTo(curveLength(documentOf(circleResponse), circle) ?? Number.NaN, 4 * Math.PI)
+  assert.equal(sampleCurve(documentOf(circleResponse), circle).length, 65)
+
+  const arcResponse = service.create({
+    kind: 'arc',
+    start,
+    through,
+    end,
+  })
+  assert.equal(arcResponse.status, 200)
+  assert.equal(createdId(arcResponse), 'cv-2')
+  const arc = objectOf(documentOf(arcResponse), 'cv-2')
+  assert.equal(arc.kind, 'arc')
+  if (arc.kind !== 'arc') throw new Error('unreachable')
+  const geometry = arcGeometry(documentOf(arcResponse), arc)
+  assert.ok(geometry)
+  closeTo(geometry.radius, 1)
+  closeTo(geometry.sweep, Math.PI)
+  assert.deepEqual(geometry.normal, [0, 0, 1])
+  closeTo(curveLength(documentOf(arcResponse), arc) ?? Number.NaN, Math.PI)
+
+  const ellipseResponse = service.create({
+    kind: 'ellipse',
+    center,
+    normal: [0, 0, 1],
+    majorRadius: 4,
+    minorRadius: 2,
+  })
+  assert.equal(ellipseResponse.status, 200)
+  assert.equal(createdId(ellipseResponse), 'cv-3')
+  const ellipse = objectOf(documentOf(ellipseResponse), 'cv-3')
+  assert.equal(ellipse.kind, 'ellipse')
+  if (ellipse.kind !== 'ellipse') throw new Error('unreachable')
+  // rotation 缺省为 0（自动正交基）。
+  assert.equal(ellipse.rotation, 0)
+  const params = ellipseParams(documentOf(ellipseResponse), ellipse)
+  assert.ok(params)
+  assert.deepEqual(params.center, [0, 0, 0])
+  closeTo(curveLength(documentOf(ellipseResponse), ellipse) ?? Number.NaN, 19.37689643226017, 1e-9)
+  assert.equal(sampleCurve(documentOf(ellipseResponse), ellipse).length, 65)
+
+  const splineResponse = service.create({
+    kind: 'spline',
+    fitPoints: [fit1, fit2, fit3],
+  })
+  assert.equal(splineResponse.status, 200)
+  assert.equal(createdId(splineResponse), 'cv-4')
+  const spline = objectOf(documentOf(splineResponse), 'cv-4')
+  assert.equal(spline.kind, 'spline')
+  if (spline.kind !== 'spline') throw new Error('unreachable')
+  assert.equal(spline.closed, false)
+  assert.deepEqual(splineFitPoints(documentOf(splineResponse), spline), [
+    [2, 1, 0],
+    [3, 1, 0],
+    [4, 1, 0],
+  ])
+  assert.ok(sampleCurve(documentOf(splineResponse), spline).length > 9)
+
+  const document = documentOf(splineResponse)
+  assert.equal(document.objects.length, 11)
+  assert.deepEqual(document.counters, { point: 7, curve: 4, surface: 0 })
+  assert.equal(historyOf(splineResponse).depth, 11)
+  assert.equal(historyOf(splineResponse).undoLabel, '创建样条')
+})
+
+test('曲线 patch：按 kind 透传，拒绝 id/kind、未知字段与非本类型字段', () => {
+  const { service } = makeService()
+  const center = createPoint(service, [0, 0, 0])
+  const moved = createPoint(service, [1, 1, 0])
+  const start = createPoint(service, [1, 0, 0])
+  const through = createPoint(service, [0, 1, 0])
+  const end = createPoint(service, [-1, 0, 0])
+  const fit1 = createPoint(service, [2, 1, 0])
+  const fit2 = createPoint(service, [3, 1, 0])
+  const fit3 = createPoint(service, [4, 1, 0])
+  const through2 = createPoint(service, [0, 2, 0])
+  const circle = createdId(service.create({ kind: 'circle', center, normal: [0, 0, 1], radius: 2 }))
+  const arc = createdId(service.create({ kind: 'arc', start, through, end }))
+  const ellipse = createdId(
+    service.create({ kind: 'ellipse', center, normal: [0, 0, 1], majorRadius: 4, minorRadius: 2 }),
+  )
+  const spline = createdId(service.create({ kind: 'spline', fitPoints: [fit1, fit2, fit3] }))
+
+  const circleUpdated = service.update({
+    id: circle,
+    patch: { center: moved, normal: [0, 0, 5], radius: 3 },
+  })
+  assert.equal(circleUpdated.status, 200)
+  assert.equal(historyOf(circleUpdated).undoLabel, '更新圆')
+  const circleDef = objectOf(documentOf(circleUpdated), circle)
+  assert.equal(circleDef.kind, 'circle')
+  if (circleDef.kind !== 'circle') throw new Error('unreachable')
+  assert.equal(circleDef.center, moved)
+  assert.deepEqual(circleDef.normal, [0, 0, 5])
+  assert.equal(circleDef.radius, 3)
+  closeTo(curveLength(documentOf(circleUpdated), circleDef) ?? Number.NaN, 6 * Math.PI)
+
+  // 移动圆心点后圆跟随（引用按 id）。
+  const pointMoved = service.update({ id: moved, patch: { point: [5, 5, 0] } })
+  const followed = objectOf(documentOf(pointMoved), circle)
+  assert.deepEqual(circleCenter(documentOf(pointMoved), followed), [5, 5, 0])
+
+  const arcUpdated = service.update({ id: arc, patch: { through: through2 } })
+  assert.equal(arcUpdated.status, 200)
+  assert.equal(historyOf(arcUpdated).undoLabel, '更新弧')
+  const arcDef = objectOf(documentOf(arcUpdated), arc)
+  const updatedGeometry = arcGeometry(documentOf(arcUpdated), arcDef)
+  assert.ok(updatedGeometry)
+  closeTo(updatedGeometry.center[1], 0.75)
+
+  const ellipseUpdated = service.update({ id: ellipse, patch: { majorRadius: 5, rotation: 0.5 } })
+  assert.equal(ellipseUpdated.status, 200)
+  const ellipseDef = objectOf(documentOf(ellipseUpdated), ellipse)
+  assert.equal(ellipseDef.kind, 'ellipse')
+  if (ellipseDef.kind !== 'ellipse') throw new Error('unreachable')
+  assert.equal(ellipseDef.majorRadius, 5)
+  assert.equal(ellipseDef.rotation, 0.5)
+
+  const splineUpdated = service.update({ id: spline, patch: { fitPoints: [fit3, fit2, fit1] } })
+  assert.equal(splineUpdated.status, 200)
+  const splineDef = objectOf(documentOf(splineUpdated), spline)
+  assert.equal(splineDef.kind, 'spline')
+  if (splineDef.kind !== 'spline') throw new Error('unreachable')
+  assert.deepEqual(splineDef.fitPoints, [fit3, fit2, fit1])
+
+  const closeSpline = service.update({ id: spline, patch: { closed: true } })
+  assert.equal(closeSpline.status, 200)
+
+  // id/kind 一律不允许在 patch 里出现。
+  const tryId = service.update({ id: circle, patch: { id: 'cv-9' } })
+  assert.equal(tryId.status, 400)
+  assert.equal(errorOf(tryId).code, 'geo-invalid-parameter')
+  assert.equal(service.update({ id: circle, patch: { kind: 'arc' } }).status, 400)
+
+  // 未知字段 / 跨类型字段 / 类型错误都是 400，而不是被静默忽略。
+  const unknownField = service.update({ id: circle, patch: { colour: '#fff' } })
+  assert.equal(unknownField.status, 400)
+  assert.equal(errorOf(unknownField).field, 'patch.colour')
+  const crossKindField = service.update({ id: circle, patch: { fitPoints: [fit1] } })
+  assert.equal(crossKindField.status, 400)
+  assert.equal(errorOf(crossKindField).field, 'patch.fitPoints')
+  const badRadius = service.update({ id: circle, patch: { radius: '3' } })
+  assert.equal(badRadius.status, 400)
+  assert.equal(errorOf(badRadius).field, 'patch.radius')
+  const badNormal = service.update({ id: circle, patch: { normal: [0, 0] } })
+  assert.equal(badNormal.status, 400)
+  assert.equal(errorOf(badNormal).field, 'patch.normal')
+  const closedNotBoolean = service.update({ id: spline, patch: { closed: 'yes' } })
+  assert.equal(closedNotBoolean.status, 400)
+  assert.equal(errorOf(closedNotBoolean).field, 'patch.closed')
+
+  const unknownId = service.update({ id: 'cv-99', patch: { radius: 1 } })
+  assert.equal(unknownId.status, 404)
+  assert.equal(errorOf(unknownId).code, 'geo-not-found')
+})
+
+test('曲线删除保护：被圆/样条引用的点 409；force 级联一条撤销', () => {
+  const { service } = makeService()
+  const center = createPoint(service, [0, 0, 0])
+  const fit1 = createPoint(service, [2, 1, 0])
+  const fit2 = createPoint(service, [3, 1, 0])
+  const circle = createdId(service.create({ kind: 'circle', center, normal: [0, 0, 1], radius: 1 }))
+  const spline = createdId(service.create({ kind: 'spline', fitPoints: [center, fit1, fit2] }))
+  // 样条引用 center 但第 1、2 个点也满足 open ≥2；显式确认引用者顺序稳定。
+  const depthBefore = historyOf(service.state()).depth
+
+  const blocked = service.remove({ id: center })
+  assert.equal(blocked.status, 409)
+  const error = errorOf(blocked)
+  assert.equal(error.code, 'geo-in-use')
+  assert.deepEqual(
+    (error.referrers ?? []).map((referrer) => ({ id: referrer.id, kind: referrer.kind })),
+    [
+      { id: circle, kind: 'circle' },
+      { id: spline, kind: 'spline' },
+    ],
+  )
+  assert.equal(documentOf(service.state()).objects.length, 5)
+  assert.equal(historyOf(service.state()).depth, depthBefore)
+
+  const cascaded = service.remove({ id: center, force: true })
+  assert.equal(cascaded.status, 200)
+  assert.deepEqual(new Set(cascaded.body['deleted'] as string[]), new Set([circle, spline, center]))
+  assert.equal(historyOf(cascaded).depth, depthBefore + 1)
+
+  const undone = service.undo()
+  assert.equal(documentOf(undone).objects.length, 5)
+  assert.ok(objectOf(documentOf(undone), circle))
+  assert.ok(objectOf(documentOf(undone), spline))
+})
+
+test('曲线 undo/redo 与 save/open：id、计数器、引用稳定', () => {
+  const { dir, service } = makeService()
+  const center = createPoint(service, [0, 0, 0])
+  const start = createPoint(service, [1, 0, 0])
+  const through = createPoint(service, [0, 1, 0])
+  const end = createPoint(service, [-1, 0, 0])
+  const circle = createdId(service.create({ kind: 'circle', center, normal: [0, 0, 1], radius: 2 }))
+  const arc = createdId(service.create({ kind: 'arc', start, through, end }))
+  const ellipse = createdId(
+    service.create({
+      kind: 'ellipse',
+      center,
+      normal: [0, 0, 1],
+      majorRadius: 4,
+      minorRadius: 2,
+      rotation: 0.25,
+    }),
+  )
+  const spline = createdId(service.create({ kind: 'spline', fitPoints: [start, through, end] }))
+
+  const updated = service.update({ id: circle, patch: { radius: 3 } })
+  assert.equal(updated.status, 200)
+  const undone = service.undo()
+  assert.equal(undone.status, 200)
+  const circleDef = objectOf(documentOf(undone), circle)
+  assert.equal(circleDef.kind, 'circle')
+  if (circleDef.kind === 'circle') assert.equal(circleDef.radius, 2)
+  const redone = service.redo()
+  const redoneCircle = objectOf(documentOf(redone), circle)
+  assert.equal(redoneCircle.kind, 'circle')
+  if (redoneCircle.kind === 'circle') assert.equal(redoneCircle.radius, 3)
+
+  const saved = service.save()
+  assert.equal(saved.status, 200)
+  assert.equal(saved.body['path'], join(dir, GEO_DOCUMENT_FILENAME))
+  const savedDocument = JSON.stringify(documentOf(saved))
+  // 删除曲线后再打开，必须回到保存时的文档。
+  for (const id of [circle, arc, ellipse, spline]) {
+    assert.equal(service.remove({ id }).status, 200)
+  }
+  const opened = service.open()
+  assert.equal(opened.status, 200)
+  assert.equal(JSON.stringify(documentOf(opened)), savedDocument)
+  assert.equal(historyOf(opened).depth, 0)
+
+  // 新实例（模拟重启）打开同一文件，计数器继续往后编。
+  const reopened = createGeoService({ dataDir: dir })
+  const secondOpen = reopened.open()
+  assert.equal(secondOpen.status, 200)
+  assert.equal(JSON.stringify(documentOf(secondOpen)), savedDocument)
+  assert.deepEqual(documentOf(secondOpen).counters, { point: 4, curve: 4, surface: 0 })
+  const next = reopened.create({ kind: 'circle', center, normal: [0, 0, 1], radius: 1 })
+  assert.equal(createdId(next), 'cv-5')
+})
+
+test('曲线创建：缺字段 400、几何不合法 422（闭合折线 2 点也在 422）', () => {
+  const { service } = makeService()
+  const p1 = createPoint(service, [0, 0, 0])
+  const p2 = createPoint(service, [1, 0, 0])
+
+  const missingCenter = service.create({ kind: 'circle', normal: [0, 0, 1], radius: 1 })
+  assert.equal(missingCenter.status, 400)
+  assert.equal(errorOf(missingCenter).field, 'center')
+  const missingNormal = service.create({ kind: 'circle', center: p1, radius: 1 })
+  assert.equal(missingNormal.status, 400)
+  assert.equal(errorOf(missingNormal).field, 'normal')
+  const missingRadius = service.create({ kind: 'circle', center: p1, normal: [0, 0, 1] })
+  assert.equal(missingRadius.status, 400)
+  assert.equal(errorOf(missingRadius).field, 'radius')
+  const radiusWrongType = service.create({ kind: 'circle', center: p1, normal: [0, 0, 1], radius: '1' })
+  assert.equal(radiusWrongType.status, 400)
+  assert.equal(errorOf(radiusWrongType).field, 'radius')
+  const missingThrough = service.create({ kind: 'arc', start: p1, end: p2 })
+  assert.equal(missingThrough.status, 400)
+  assert.equal(errorOf(missingThrough).field, 'through')
+  const missingMajor = service.create({ kind: 'ellipse', center: p1, normal: [0, 0, 1], minorRadius: 1 })
+  assert.equal(missingMajor.status, 400)
+  assert.equal(errorOf(missingMajor).field, 'majorRadius')
+  const missingFitPoints = service.create({ kind: 'spline', closed: false })
+  assert.equal(missingFitPoints.status, 400)
+  assert.equal(errorOf(missingFitPoints).field, 'fitPoints')
+  const badClosed = service.create({ kind: 'spline', fitPoints: [p1, p2], closed: 'yes' })
+  assert.equal(badClosed.status, 400)
+  assert.equal(errorOf(badClosed).field, 'closed')
+
+  // 形状合法但几何不合法 → store 写闸门 422，错误码与 issues 与内核一致。
+  const zeroNormal = service.create({ kind: 'circle', center: p1, normal: [0, 0, 0], radius: 1 })
+  assert.equal(zeroNormal.status, 422)
+  assert.ok((errorOf(zeroNormal).issues ?? []).some((issue) => issue.code === 'geo-circle-invalid'))
+  const zeroRadius = service.create({ kind: 'circle', center: p1, normal: [0, 0, 1], radius: 0 })
+  assert.equal(zeroRadius.status, 422)
+  const collinearArc = service.create({ kind: 'arc', start: p1, through: p2, end: 'pt-4' })
+  // pt-4 不存在时先报引用缺失；这里只验证 422 而不是 400。
+  assert.equal(collinearArc.status, 422)
+  const reversedEllipse = service.create({
+    kind: 'ellipse',
+    center: p1,
+    normal: [0, 0, 1],
+    majorRadius: 1,
+    minorRadius: 2,
+  })
+  assert.equal(reversedEllipse.status, 422)
+  assert.ok(
+    (errorOf(reversedEllipse).issues ?? []).some((issue) => issue.code === 'geo-ellipse-invalid'),
+  )
+  const shortSpline = service.create({ kind: 'spline', fitPoints: [p1] })
+  assert.equal(shortSpline.status, 422)
+  assert.ok((errorOf(shortSpline).issues ?? []).some((issue) => issue.code === 'geo-spline-invalid'))
+
+  // P169 的闭合多段线允许 2 点；M2 收紧后同样走 store 校验 → 422。
+  const closedTwo = service.create({ kind: 'polyline', points: [p1, p2], closed: true })
+  assert.equal(closedTwo.status, 422)
+  assert.equal(errorOf(closedTwo).code, 'geo-invalid-document')
+  assert.ok(
+    (errorOf(closedTwo).issues ?? []).some(
+      (issue) => issue.code === 'geo-polyline-too-short' && issue.message.includes('闭合'),
+    ),
+  )
+
+  // 以上全部零写入：只有两个点。
+  assert.equal(documentOf(service.state()).objects.length, 2)
 })

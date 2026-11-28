@@ -2,11 +2,17 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  arcGeometry,
+  circleCenter,
+  curveLength,
+  ellipseParams,
   emptyArchDocument,
   findGeoObject,
   lineEndpoints,
   parseArchDocument,
+  sampleCurve,
   serializeArchDocument,
+  splineFitPoints,
   validateArchDocument,
 } from '@zhuoju36/bio-geo'
 import type { ArchDocument } from '@zhuoju36/bio-geo'
@@ -291,15 +297,260 @@ test('更新引用与闭合标记，undo 恢复', () => {
     end: [0, 1, 0],
   })
 
-  store.updatePolyline(polyline, { points: [p2, p3], closed: true })
+  store.updatePolyline(polyline, { points: [p2, p3, p1], closed: true })
   def = findGeoObject(store.document, polyline)
   assert.ok(def)
   if (def.kind === 'polyline') {
     assert.equal(def.closed, true)
-    assert.deepEqual(def.points, [p2, p3])
+    assert.deepEqual(def.points, [p2, p3, p1])
   }
   store.undo()
   def = findGeoObject(store.document, polyline)
   assert.ok(def)
-  if (def.kind === 'polyline') assert.equal(def.closed, false)
+  if (def.kind === 'polyline') {
+    assert.equal(def.closed, false)
+    assert.deepEqual(def.points, [p1, p2])
+  }
+})
+
+function closeTo(actual: number, expected: number, tolerance = 1e-6): void {
+  assert.ok(
+    Math.abs(actual - expected) <= tolerance,
+    `期望 ${expected} ± ${tolerance}，实际 ${actual}`,
+  )
+}
+
+test('创建曲线族：共用 curve 计数器，法向按原值保存', () => {
+  const store = new GeoStore()
+  const center = store.createPoint([0, 0, 0])
+  const start = store.createPoint([1, 0, 0])
+  const through = store.createPoint([0, 1, 0])
+  const end = store.createPoint([-1, 0, 0])
+  const fit1 = store.createPoint([2, 1, 0])
+  const fit2 = store.createPoint([3, 1, 0])
+  const fit3 = store.createPoint([4, 1, 0])
+
+  const circle = store.createCircle(center, [0, 0, 2], 2, { name: '圆' })
+  const arc = store.createArc(start, through, end)
+  const ellipse = store.createEllipse(center, [0, 0, 1], 4, 2, 0)
+  const spline = store.createSpline([fit1, fit2, fit3], false)
+  assert.deepEqual([circle, arc, ellipse, spline], ['cv-1', 'cv-2', 'cv-3', 'cv-4'])
+  assert.deepEqual(store.document.counters, { point: 7, curve: 4, surface: 0 })
+
+  const circleDef = findGeoObject(store.document, circle)
+  assert.ok(circleDef && circleDef.kind === 'circle')
+  // 文档存原始法向，不在这里归一：读取几何时再归一，保存不会被悄悄改写。
+  assert.deepEqual(circleDef.normal, [0, 0, 2])
+  assert.deepEqual(circleDef.style, { name: '圆' })
+  const ellipseDef = findGeoObject(store.document, ellipse)
+  assert.ok(ellipseDef && ellipseDef.kind === 'ellipse')
+  assert.equal(ellipseDef.rotation, 0)
+  const splineDef = findGeoObject(store.document, spline)
+  assert.ok(splineDef && splineDef.kind === 'spline')
+  assert.deepEqual(splineDef.fitPoints, [fit1, fit2, fit3])
+  assert.equal(store.history.undoLabel, '创建样条')
+})
+
+test('曲线长度与采样：圆周、弧长、椭圆近似、样条过点', () => {
+  const store = new GeoStore()
+  const center = store.createPoint([0, 0, 0])
+  const start = store.createPoint([1, 0, 0])
+  const through = store.createPoint([0, 1, 0])
+  const end = store.createPoint([-1, 0, 0])
+  const fit1 = store.createPoint([2, 1, 0])
+  const fit2 = store.createPoint([3, 1, 0])
+  const fit3 = store.createPoint([4, 1, 0])
+  const circle = store.createCircle(center, [0, 0, 1], 2)
+  const arc = store.createArc(start, through, end)
+  const ellipse = store.createEllipse(center, [0, 0, 1], 4, 2)
+  const spline = store.createSpline([fit1, fit2, fit3])
+
+  const document = store.document
+  const circleDef = findGeoObject(document, circle)
+  const arcDef = findGeoObject(document, arc)
+  const ellipseDef = findGeoObject(document, ellipse)
+  const splineDef = findGeoObject(document, spline)
+  assert.ok(circleDef && arcDef && ellipseDef && splineDef)
+
+  closeTo(curveLength(document, circleDef) ?? Number.NaN, 4 * Math.PI)
+  closeTo(curveLength(document, arcDef) ?? Number.NaN, Math.PI)
+  closeTo(curveLength(document, ellipseDef) ?? Number.NaN, 19.37689643226017, 1e-9)
+  closeTo(curveLength(document, splineDef) ?? Number.NaN, 2)
+
+  assert.equal(sampleCurve(document, circleDef).length, 65)
+  assert.ok(sampleCurve(document, arcDef).length >= 9)
+  assert.ok(sampleCurve(document, splineDef).length > 9)
+  const geometry = arcGeometry(document, arcDef)
+  assert.ok(geometry)
+  closeTo(geometry.sweep, Math.PI)
+})
+
+test('更新曲线：引用/半径/长短轴/拟合点，undo 全量恢复', () => {
+  const store = new GeoStore()
+  const center = store.createPoint([0, 0, 0])
+  const moved = store.createPoint([1, 1, 0])
+  const start = store.createPoint([1, 0, 0])
+  const through = store.createPoint([0, 1, 0])
+  const end = store.createPoint([-1, 0, 0])
+  const fit1 = store.createPoint([2, 1, 0])
+  const fit2 = store.createPoint([3, 1, 0])
+  const fit3 = store.createPoint([4, 1, 0])
+  const circle = store.createCircle(center, [0, 0, 1], 2)
+  const arc = store.createArc(start, through, end)
+  const ellipse = store.createEllipse(center, [0, 0, 1], 4, 2)
+  const spline = store.createSpline([fit1, fit2, fit3])
+  const before = serializeArchDocument(store.document)
+
+  store.updateCircle(circle, { center: moved, normal: [0, 0, 5], radius: 3 })
+  store.updateArc(arc, { through: moved })
+  store.updateEllipse(ellipse, { majorRadius: 5, rotation: 0.5 })
+  store.updateSpline(spline, { fitPoints: [fit3, fit2, fit1] })
+
+  let circleDef = findGeoObject(store.document, circle)
+  assert.ok(circleDef && circleDef.kind === 'circle')
+  assert.deepEqual(circleCenter(store.document, circleDef), [1, 1, 0])
+  assert.deepEqual(circleDef.normal, [0, 0, 5])
+  assert.equal(circleDef.radius, 3)
+  let ellipseDef = findGeoObject(store.document, ellipse)
+  assert.ok(ellipseDef && ellipseDef.kind === 'ellipse')
+  assert.equal(ellipseDef.majorRadius, 5)
+  closeTo(ellipseParams(store.document, ellipseDef)?.rotation ?? Number.NaN, 0.5)
+  let splineDef = findGeoObject(store.document, spline)
+  assert.ok(splineDef && splineDef.kind === 'spline')
+  assert.deepEqual(splineFitPoints(store.document, splineDef), [
+    [4, 1, 0],
+    [3, 1, 0],
+    [2, 1, 0],
+  ])
+
+  // 四次更新 = 四条 undo；全部撤掉后回到创建前的快照。
+  for (let index = 0; index < 4; index += 1) store.undo()
+  assert.equal(serializeArchDocument(store.document), before)
+
+  // kind 不匹配仍报 geo-not-found，而不是“更新了别的对象”。
+  const line = store.createLine(start, end)
+  expectStoreError(() => store.updateCircle(line, { radius: 1 }), 'geo-not-found')
+  expectStoreError(() => store.updateArc(circle, { through: end }), 'geo-not-found')
+  expectStoreError(() => store.updateEllipse(circle, { majorRadius: 1 }), 'geo-not-found')
+  expectStoreError(() => store.updateSpline(circle, { closed: true }), 'geo-not-found')
+})
+
+test('移动被曲线引用的点：圆/弧/椭圆/样条跟随；删除保护与 force 级联', () => {
+  const store = new GeoStore()
+  const center = store.createPoint([0, 0, 0])
+  const start = store.createPoint([1, 0, 0])
+  const through = store.createPoint([0, 1, 0])
+  const end = store.createPoint([-1, 0, 0])
+  const fit = store.createPoint([2, 1, 0])
+  const circle = store.createCircle(center, [0, 0, 1], 2)
+  const arc = store.createArc(start, through, end)
+  const spline = store.createSpline([center, fit, end])
+
+  store.updatePoint(center, { point: [5, 5, 5] })
+  const circleDef = findGeoObject(store.document, circle)
+  assert.ok(circleDef)
+  assert.deepEqual(circleCenter(store.document, circleDef), [5, 5, 5])
+  store.updatePoint(through, { point: [0, 2, 0] })
+  const arcDef = findGeoObject(store.document, arc)
+  assert.ok(arcDef)
+  const geometry = arcGeometry(store.document, arcDef)
+  assert.ok(geometry)
+  // start(1,0)、through(0,2)、end(-1,0) 的外心：1+y² = (2−y)² → y = 0.75。
+  closeTo(geometry.center[0], 0)
+  closeTo(geometry.center[1], 0.75)
+  closeTo(geometry.center[2], 0)
+
+  // 删除被圆/样条引用的点 → 409 语义（geo-in-use + referrers），零写入。
+  const before = serializeArchDocument(store.document)
+  const historyBefore = store.history
+  const error = expectStoreError(() => store.deleteObject(center), 'geo-in-use')
+  assert.deepEqual(error.referrers?.map((object) => object.id), [circle, spline])
+  assert.equal(serializeArchDocument(store.document), before)
+  assert.deepEqual(store.history, historyBefore)
+
+  const deleted = store.deleteObject(center, { force: true })
+  assert.deepEqual(new Set(deleted.deleted), new Set([circle, spline, center]))
+  assert.equal(findGeoObject(store.document, circle), undefined)
+  assert.equal(findGeoObject(store.document, spline), undefined)
+  assert.equal(findGeoObject(store.document, center), undefined)
+
+  store.undo()
+  assert.ok(findGeoObject(store.document, center))
+  assert.ok(findGeoObject(store.document, circle))
+  assert.ok(findGeoObject(store.document, spline))
+})
+
+test('曲线非法写入零写入：闭合折线 <3、零法向、零半径、共线弧、长短轴写反、样条点数不足', () => {
+  const store = new GeoStore()
+  const p1 = store.createPoint([0, 0, 0])
+  const p2 = store.createPoint([1, 0, 0])
+  const p3 = store.createPoint([2, 0, 0])
+  const before = serializeArchDocument(store.document)
+  const historyBefore = store.history
+
+  const polylineError = expectStoreError(
+    () => store.createPolyline([p1, p2], true),
+    'geo-invalid-document',
+  )
+  assert.ok(polylineError.issues?.some((issue) => issue.code === 'geo-polyline-too-short'))
+
+  const circleError = expectStoreError(
+    () => store.createCircle(p1, [0, 0, 0], 1),
+    'geo-invalid-document',
+  )
+  assert.ok(circleError.issues?.some((issue) => issue.code === 'geo-circle-invalid'))
+  expectStoreError(() => store.createCircle(p1, [0, 0, 1], 0), 'geo-invalid-document')
+
+  const arcError = expectStoreError(() => store.createArc(p1, p2, p3), 'geo-invalid-document')
+  assert.ok(arcError.issues?.some((issue) => issue.code === 'geo-arc-invalid'))
+  expectStoreError(() => store.createArc(p1, p1, p2), 'geo-invalid-document')
+
+  const ellipseError = expectStoreError(
+    () => store.createEllipse(p1, [0, 0, 1], 1, 2),
+    'geo-invalid-document',
+  )
+  assert.ok(ellipseError.issues?.some((issue) => issue.code === 'geo-ellipse-invalid'))
+
+  const splineError = expectStoreError(
+    () => store.createSpline([p1], false),
+    'geo-invalid-document',
+  )
+  assert.ok(splineError.issues?.some((issue) => issue.code === 'geo-spline-invalid'))
+  expectStoreError(() => store.createSpline([p1, p2], true), 'geo-invalid-document')
+
+  assert.equal(serializeArchDocument(store.document), before)
+  assert.deepEqual(store.history, historyBefore)
+})
+
+test('曲线保存/重开：id 稳定、计数器继续、引用不丢', () => {
+  const store = new GeoStore()
+  const center = store.createPoint([0, 0, 0])
+  const start = store.createPoint([1, 0, 0])
+  const through = store.createPoint([0, 1, 0])
+  const end = store.createPoint([-1, 0, 0])
+  const circle = store.createCircle(center, [0, 0, 1], 2)
+  const arc = store.createArc(start, through, end)
+  const ellipse = store.createEllipse(center, [0, 0, 1], 4, 2, 0.25)
+  const spline = store.createSpline([start, through, end])
+
+  const parsed = parseArchDocument(JSON.parse(serializeArchDocument(store.document)))
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+  const reopened = new GeoStore(parsed.document)
+  assert.deepEqual(reopened.document, store.document)
+  assert.equal(reopened.createCircle(center, [0, 0, 1], 1), 'cv-5')
+  assert.deepEqual(findGeoObject(reopened.document, circle)?.kind, 'circle')
+  assert.deepEqual(findGeoObject(reopened.document, arc)?.kind, 'arc')
+  assert.deepEqual(findGeoObject(reopened.document, ellipse)?.kind, 'ellipse')
+  assert.deepEqual(findGeoObject(reopened.document, spline)?.kind, 'spline')
+
+  // 更新后保存再打开，id 仍然稳定。
+  reopened.updateCircle(circle, { radius: 3 })
+  const parsedAgain = parseArchDocument(JSON.parse(serializeArchDocument(reopened.document)))
+  assert.equal(parsedAgain.ok, true)
+  if (!parsedAgain.ok) return
+  const reopenedAgain = new GeoStore(parsedAgain.document)
+  const circleDef = findGeoObject(reopenedAgain.document, circle)
+  assert.ok(circleDef && circleDef.kind === 'circle')
+  assert.equal(circleDef.radius, 3)
 })
