@@ -1293,6 +1293,28 @@ function validateRefs(collection: ObjectCollection, issues: GeoIssue[]): void {
  * 具体曲线码，因为 line/polyline 的修法与“引用写错 id”完全不同（内核没有精确
  * 直线/折线曲线），错误信息必须给出可操作改法。
  */
+/** 沿 trimmed/offset 的 source 链找到最内层 base 曲线 kind；成环/缺失返回 undefined。 */
+function baseCurveKindOf(
+  collection: ObjectCollection,
+  source: GeoObjectId,
+): GeoObjectKind | undefined {
+  let current: GeoObjectId | undefined = source
+  const seen = new Set<GeoObjectId>()
+  while (current !== undefined) {
+    if (seen.has(current)) return undefined
+    seen.add(current)
+    const kind = collection.kinds.get(current)
+    if (kind === undefined) return undefined
+    if (kind === 'trimmed-curve' || kind === 'offset-curve') {
+      const link = collection.curveSourceLinks.get(current)
+      current = link?.source
+      continue
+    }
+    return kind
+  }
+  return undefined
+}
+
 function validateCurveSources(collection: ObjectCollection, issues: GeoIssue[]): void {
   for (const check of collection.curveSourceChecks) {
     const kind = collection.kinds.get(check.source)
@@ -1315,6 +1337,22 @@ function validateCurveSources(collection: ObjectCollection, issues: GeoIssue[]):
         check.path,
         check.objectId,
       )
+      continue
+    }
+    // offset 的内核实现只支持圆/弧/椭圆；样条可以 trim，但 offset 会 422。
+    // 文档层提前拒绝，避免“能保存、一调内核就失败”的假成功。
+    if (check.code === 'geo-offset-curve-invalid') {
+      const baseKind = baseCurveKindOf(collection, check.source)
+      if (baseKind === 'spline' || baseKind === 'line' || baseKind === 'polyline') {
+        pushIssue(
+          issues,
+          'geo-offset-curve-invalid',
+          `offset-curve ${check.objectId} 的 source ${check.source} 基础曲线是 ${baseKind}：` +
+            '内核 offset 只支持圆/弧/椭圆（样条/直线/折线偏移不支持，M2b）；请改用圆/弧/椭圆作为源',
+          check.path,
+          check.objectId,
+        )
+      }
     }
   }
 
