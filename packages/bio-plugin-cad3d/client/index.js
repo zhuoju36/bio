@@ -18,15 +18,21 @@
 
 import { createCad3dCommands } from './commands.js'
 import {
+  buildIntersectionPointPayloads,
   createGeoCommands,
   createGeoLayerCommands,
   createGeoPickController,
+  curveEditUnavailableReason,
+  selectedCurveObjects,
   selectedObject,
 } from './geo-commands.js'
 import {
   GEO_DIALOG_STYLES,
   openAssignLayerDialog,
   openCircleDialog,
+  openCurveOffsetDialog,
+  openCurveSplitDialog,
+  openCurveTrimDialog,
   openDeleteLayerDialog,
   openEllipseDialog,
   openExtrudeSurfaceDialog,
@@ -38,6 +44,7 @@ import {
 } from './geo-dialogs.js'
 import { currentLayer, layerRows } from './geo-model.js'
 import { GEO_PANEL_STYLES, createGeoObjectsPanel } from './geo-panel.js'
+import { createGeoCurveSession } from './geo-curve-session.js'
 import { createGeoSession } from './geo-session.js'
 import { createGeoSurfaceSession } from './geo-surface-session.js'
 import { GEO_VIEWPORT_STYLES, createGeoViewportOverlay } from './geo-viewport.js'
@@ -194,6 +201,11 @@ export default {
      * 视口与面板共享同一份状态；内核 503 只进状态，不伪造几何。
      */
     const surfaceSession = createGeoSurfaceSession()
+    /**
+     * 曲线内核会话（P174/M2b）：文档曲线 → curve-spec → 内核 curveId 的缓存。
+     * 求交按需 ensure；文档变化/删除对象/卸载时 dispose 旧内核曲线。
+     */
+    const curveSession = createGeoCurveSession()
 
     /** 常驻隐藏文件框；面板/插件卸载时移除。见 pickStepFile 注释。 */
     let stepFileInput = null
@@ -390,6 +402,17 @@ export default {
      * "已删除"成功提示。保存成功后同样提示服务端返回的路径（保存失败原文
      * 由命令包装器 notify）。
      */
+    /**
+     * 曲线编辑命令的目标：恰好 required 条可编辑曲线；不可用时返回命令层同一句原因。
+     * 对话框只负责参数，目标对象由命令层在这里定。
+     */
+    function curveEditTargets(required, mode) {
+      const state = geoSession.getState()
+      const reason = curveEditUnavailableReason(state, required, mode)
+      if (reason !== null) return { error: reason }
+      return { objects: selectedCurveObjects(state) }
+    }
+
     const geoCommands = createGeoCommands({
       getState: () => geoSession.getState(),
       notify,
@@ -405,6 +428,50 @@ export default {
         startLoftSurface: () => pickController.startLoftSurface(),
         startSweepSurface: () => pickController.startSweepSurface(),
         startPatchSurface: () => pickController.startPatchSurface(),
+        // 曲线编辑（P174/M2b）：偏移/修剪/分割打开参数对话框；求交直接调内核。
+        curveOffset: () => {
+          const target = curveEditTargets(1, 'offset')
+          if (target.error !== undefined) return { ok: false, message: target.error }
+          return openCurveOffsetDialog(api, {
+            session: geoSession,
+            sourceId: target.objects[0].id,
+          })
+        },
+        curveTrim: () => {
+          const target = curveEditTargets(1, 'trim')
+          if (target.error !== undefined) return { ok: false, message: target.error }
+          return openCurveTrimDialog(api, {
+            session: geoSession,
+            sourceId: target.objects[0].id,
+          })
+        },
+        curveSplit: () => {
+          const target = curveEditTargets(1, 'split')
+          if (target.error !== undefined) return { ok: false, message: target.error }
+          return openCurveSplitDialog(api, {
+            session: geoSession,
+            sourceId: target.objects[0].id,
+          })
+        },
+        curveIntersect: async () => {
+          const target = curveEditTargets(2, 'intersect')
+          if (target.error !== undefined) return { ok: false, message: target.error }
+          const [first, second] = target.objects
+          const intersected = await curveSession.intersectObjects(first.id, second.id)
+          if (!intersected.ok) return intersected
+          const built = buildIntersectionPointPayloads(intersected.intersections)
+          if (!built.ok) return built
+          // 无交点不写文档：不能为了让用户“看到点什么”而创建假点。
+          if (built.payloads.length === 0) {
+            notify('没有交点', 'info')
+            return { ok: true, count: 0 }
+          }
+          const created = await geoSession.createBatch(built.payloads)
+          if (!created.ok) return created
+          geoSession.selectMany(created.ids)
+          notify(`已创建 ${created.ids.length} 个交点。`, 'info')
+          return created
+        },
         startCircle: () => pickController.startCircle(),
         startArc: () => pickController.startArc(),
         startEllipse: () => pickController.startEllipse(),
@@ -557,6 +624,8 @@ export default {
       // P172：文档变化 → 曲面内核对账。签名没变时零请求；删除对象/换文档会
       // dispose 旧内核面，避免 worker 里堆积已删除曲面的网格资源。
       void surfaceSession.sync(geoSession.getState().document)
+      // P174：曲线内核只对“被求交用到”的对象建曲线；这里负责删除/定义变化的清理。
+      void curveSession.sync(geoSession.getState().document)
     })
 
     /**
@@ -582,8 +651,10 @@ export default {
       currentLayer: () => currentLayer(geoSession.getState().document) ?? null,
       selectLayer: (id) => geoSession.selectLayer(typeof id === 'string' ? id : null),
       surfaceState: () => surfaceSession.state(),
+      curveState: () => curveSession.state(),
       session: geoSession,
       surfaceSession,
+      curveSession,
     }
     globalThis.__cad3dGeo = debugHook
 
@@ -599,9 +670,11 @@ export default {
       unsubscribeGeo()
       pickController.dispose()
       detachGeoOverlay()
-      // 退出/切换 profile：把内核里本会话创建的曲面还回去，再结束会话。
+      // 退出/切换 profile：把内核里本会话创建的曲面/曲线还回去，再结束会话。
       void surfaceSession.disposeAll()
       surfaceSession.release()
+      void curveSession.disposeAll()
+      curveSession.release()
       statusHandle?.dispose?.()
       geoStatusHandle?.dispose?.()
       layerStatusHandle?.dispose?.()

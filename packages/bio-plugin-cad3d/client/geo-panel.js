@@ -17,6 +17,7 @@ import {
   formatAngleDegrees,
   formatArea,
   formatLength,
+  formatNumber,
   formatVec3,
   groupObjects,
   layerNameOf,

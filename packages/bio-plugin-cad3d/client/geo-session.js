@@ -33,6 +33,7 @@ import {
 export const GEO_ENDPOINTS = Object.freeze({
   state: '/api/geo/state',
   objects: '/api/geo/objects',
+  objectsBatch: '/api/geo/objects/batch',
   update: '/api/geo/update',
   delete: '/api/geo/delete',
   layers: '/api/geo/layers',
@@ -407,6 +408,38 @@ export function createGeoSession(options = {}) {
     })
   }
 
+  /**
+   * 批量创建（P174）：`POST /api/geo/objects/batch`，服务端把整批写成**一条 undo**。
+   *
+   * 请求体是 `{objects:[spec...]}`，每项与 `create` 的 payload 同形。成功后选中
+   * 第一个新对象（分割曲线选中第一段）；求交需要多选点，由调用方再 `selectMany`。
+   * 任一条非法时服务端整批回滚，这里不维护半批状态。
+   *
+   * @param {object[]} payloads
+   */
+  async function createBatch(payloads) {
+    const blocked = guardWrite()
+    if (blocked !== null) return blocked
+    if (!Array.isArray(payloads) || payloads.length === 0) {
+      return fail('批量创建需要至少一个对象规格。', 'geo-invalid-parameter')
+    }
+    for (const payload of payloads) {
+      if (!isRecord(payload) || typeof payload.kind !== 'string' || payload.kind === '') {
+        return fail('批量创建的每个对象都需要 kind 参数。', 'geo-invalid-parameter')
+      }
+    }
+    return withBusy(async () => {
+      const result = await requestJson(GEO_ENDPOINTS.objectsBatch, { payload: { objects: payloads } })
+      if (!result.ok) return result
+      const ids = Array.isArray(result.payload.ids)
+        ? result.payload.ids.filter((id) => typeof id === 'string' && id !== '')
+        : []
+      const applied = applyDocument(result.payload, { select: ids[0] ?? null })
+      if (!applied.ok) return applied
+      return { ok: true, ids, document: state.document, history: state.history }
+    })
+  }
+
   function findNewObjectId(document, before) {
     if (!isArchDocument(document)) return null
     let found = null
@@ -699,6 +732,7 @@ export function createGeoSession(options = {}) {
     getState,
     load,
     create,
+    createBatch,
     update,
     remove,
     // 图层：新建/改名改色/删除/当前层/改归属（P171）。

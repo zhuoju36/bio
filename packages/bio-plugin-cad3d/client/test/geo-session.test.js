@@ -881,3 +881,88 @@ test('selectLayer：选中图层供 rename/color/delete 使用，无效 id 清�
   session.selectLayer('ly-9')
   assert.equal(session.getState().selectedLayerId, null)
 })
+
+test('createBatch：POST /objects/batch 原样提交，成功后选中第一个新对象', async () => {
+  const twoPoints = {
+    ...EMPTY_DOCUMENT,
+    counters: { point: 2, curve: 0, surface: 0 },
+    objects: [
+      { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
+      { kind: 'point', id: 'pt-2', point: [1, 0, 0] },
+    ],
+  }
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, { ok: true, document: pointDocument(), history: { canUndo: false, canRedo: false, depth: 0 } }),
+    [GEO_ENDPOINTS.objectsBatch]: () =>
+      response(200, {
+        ok: true,
+        ids: ['pt-1', 'pt-2'],
+        document: twoPoints,
+        history: { canUndo: true, canRedo: false, depth: 1, undoLabel: '批量创建几何对象' },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  assert.equal((await session.load()).ok, true)
+
+  const payloads = [
+    { kind: 'point', point: [0, 0, 0] },
+    { kind: 'point', point: [1, 0, 0] },
+  ]
+  const result = await session.createBatch(payloads)
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.ids, ['pt-1', 'pt-2'])
+  const batchCall = calls.find((call) => call.path === GEO_ENDPOINTS.objectsBatch)
+  assert.ok(batchCall !== undefined)
+  assert.equal(batchCall.method, 'POST')
+  assert.deepEqual(batchCall.body, { objects: payloads })
+  const state = session.getState()
+  assert.equal(state.objectCount, 2)
+  assert.deepEqual(state.history, {
+    canUndo: true,
+    canRedo: false,
+    depth: 1,
+    undoLabel: '批量创建几何对象',
+  })
+  // 默认主选择是第一段；求交需要多选时命令层再 selectMany。
+  assert.equal(state.selectedId, 'pt-1')
+  session.selectMany(result.ids)
+  assert.deepEqual(session.getSelectedIds(), ['pt-1', 'pt-2'])
+
+  // 空数组/缺 kind 在客户端先拒绝，不发注定 400 的请求。
+  const before = calls.filter((call) => call.path === GEO_ENDPOINTS.objectsBatch).length
+  const empty = await session.createBatch([])
+  assert.equal(empty.ok, false)
+  assert.equal(empty.code, 'geo-invalid-parameter')
+  const noKind = await session.createBatch([{ point: [0, 0, 0] }])
+  assert.equal(noKind.ok, false)
+  assert.equal(noKind.code, 'geo-invalid-parameter')
+  assert.equal(
+    calls.filter((call) => call.path === GEO_ENDPOINTS.objectsBatch).length,
+    before,
+  )
+})
+
+test('createBatch：服务端 422 原文透出，文档与选择保持原状', async () => {
+  const { fetchImpl } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, { ok: true, document: pointDocument(), history: { canUndo: false, canRedo: false, depth: 0 } }),
+    [GEO_ENDPOINTS.objectsBatch]: () =>
+      response(422, {
+        ok: false,
+        error: { code: 'geo-invalid-document', message: '批量创建几何对象后文档校验未通过：geo-ref-missing' },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  const before = session.getState()
+  const result = await session.createBatch([
+    { kind: 'point', point: [0, 0, 0] },
+    { kind: 'line', start: 'pt-1', end: 'pt-99' },
+  ])
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'geo-invalid-document')
+  assert.match(result.message, /geo-ref-missing/)
+  assert.equal(session.getState().objectCount, before.objectCount)
+  assert.equal(session.getState().history.depth, 0)
+})

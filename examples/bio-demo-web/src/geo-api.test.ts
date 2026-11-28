@@ -31,7 +31,15 @@ import {
 } from '@zhuoju36/bio-geo'
 import type { ArchDocument, GeoObjectDef } from '@zhuoju36/bio-geo'
 
-import { GEO_DOCUMENT_FILENAME, createGeoService } from './geo-api.ts'
+import { solidError } from '@zhuoju36/bio-solid'
+import type { GeoCurveKernel, GeoCurveSpec } from '@zhuoju36/bio-solid'
+
+import {
+  GEO_DOCUMENT_FILENAME,
+  createGeoCurveService,
+  createGeoService,
+  resolveGeoCurveRoute,
+} from './geo-api.ts'
 import type { GeoApiResponse, GeoService } from './geo-api.ts'
 
 interface HistoryView {
@@ -2004,4 +2012,181 @@ test('批量创建 HTTP：分割曲线场景一次建 N+1 段，共享同一条 
   const undone = service.undo()
   assert.equal(documentOf(undone).objects.length, 2)
   assert.equal(historyOf(undone).depth, depthBefore)
+})
+
+/* ─────────────────── 曲线内核桥（P174/M2b） ─────────────────── */
+
+const CURVE_INFO = {
+  curveId: 'curve-1',
+  kind: 'circle' as const,
+  length: 12.5,
+  bounds: { min: [0, 0, 0] as const, max: [1, 1, 0] as const },
+}
+
+/**
+ * 假内核：只记录调用、返回固定几何。
+ *
+ * 真 OCCT 的数值由 worker 集成测试覆盖；这里钉的是 HTTP 契约——body 怎么变成
+ * 内核参数、响应里放哪个字段、内核错误映射成几。
+ */
+function makeCurveKernel(
+  calls: unknown[][],
+  overrides: {
+    createError?: unknown
+    intersectError?: unknown
+    intersections?: readonly object[]
+  } = {},
+): GeoCurveKernel {
+  return {
+    async createGeoCurve(spec: GeoCurveSpec) {
+      calls.push(['create', spec])
+      if (overrides.createError !== undefined) throw overrides.createError
+      return { ...CURVE_INFO, kind: spec.kind }
+    },
+    async disposeGeoCurve(curveId: string) {
+      calls.push(['dispose', curveId])
+      return true
+    },
+    async tessellateGeoCurve() {
+      calls.push(['tessellate'])
+      return { points: [], closed: false, length: 0 }
+    },
+    async projectPointToGeoCurve() {
+      return null
+    },
+    async intersectGeoCurves(a: string, b: string) {
+      calls.push(['intersect', a, b])
+      if (overrides.intersectError !== undefined) throw overrides.intersectError
+      return [...(overrides.intersections ?? [])] as never
+    },
+    async splitGeoCurve(curveId: string, parameters: readonly number[]) {
+      calls.push(['split', curveId, parameters])
+      return []
+    },
+    async trimGeoCurve(curveId: string, start: number, end: number) {
+      calls.push(['trim', curveId, start, end])
+      return { ...CURVE_INFO, curveId: 'curve-2', parameterRange: [start, end] as const }
+    },
+    async offsetGeoCurve(curveId: string, distance: number) {
+      calls.push(['offset', curveId, distance])
+      return { ...CURVE_INFO, curveId: 'curve-3' }
+    },
+  }
+}
+
+test('曲线内核 HTTP：create/trim/offset/intersect/dispose 的参数与响应', async () => {
+  const calls: unknown[][] = []
+  const service = createGeoCurveService(
+    makeCurveKernel(calls, {
+      intersections: [
+        { point: [1, 0, 0], parameterA: 0.25, parameterB: 0.75, separation: 1e-14 },
+      ],
+    }),
+  )
+  const created = await service.create({
+    kind: 'circle',
+    center: [0, 0, 0],
+    normal: [0, 0, 1],
+    radius: 2,
+  })
+  assert.equal(created.status, 200)
+  assert.equal(created.body['ok'], true)
+  assert.equal((created.body['curve'] as { curveId: string }).curveId, 'curve-1')
+  assert.deepEqual(calls[0], [
+    'create',
+    { kind: 'circle', center: [0, 0, 0], normal: [0, 0, 1], radius: 2 },
+  ])
+
+  const trimmed = await service.trim({ curveId: 'curve-1', start: 0.25, end: 0.75 })
+  assert.equal(trimmed.status, 200)
+  assert.deepEqual((trimmed.body['segment'] as { parameterRange: unknown }).parameterRange, [
+    0.25, 0.75,
+  ])
+  assert.deepEqual(calls[1], ['trim', 'curve-1', 0.25, 0.75])
+
+  const offset = await service.offset({ curveId: 'curve-1', distance: -0.5 })
+  assert.equal(offset.status, 200)
+  assert.equal((offset.body['curve'] as { curveId: string }).curveId, 'curve-3')
+  assert.deepEqual(calls[2], ['offset', 'curve-1', -0.5])
+
+  const intersected = await service.intersect({ a: 'curve-1', b: 'curve-3' })
+  assert.equal(intersected.status, 200)
+  assert.equal((intersected.body['intersections'] as unknown[]).length, 1)
+  assert.deepEqual(calls[3], ['intersect', 'curve-1', 'curve-3'])
+
+  const disposed = await service.dispose({ curveId: 'curve-1' })
+  assert.equal(disposed.status, 200)
+  assert.equal(disposed.body['disposed'], true)
+  assert.deepEqual(calls[4], ['dispose', 'curve-1'])
+})
+
+test('曲线内核 HTTP：形状/参数错误 400，内核错误原文与状态码原样透出', async () => {
+  const calls: unknown[][] = []
+  const service = createGeoCurveService(makeCurveKernel(calls))
+
+  // spec 语义由 bio-solid 解析器判（零法向）。
+  const badSpec = await service.create({ kind: 'circle', center: [0, 0, 0], normal: [0, 0, 0], radius: 2 })
+  assert.equal(badSpec.status, 400)
+  assert.equal(errorOf(badSpec).code, 'geo-invalid-parameter')
+  assert.equal(errorOf(badSpec).field, 'normal')
+  // 参数范围（start>=end、distance=0）同样 400，且不调内核。
+  assert.equal((await service.trim({ curveId: 'curve-1', start: 0.5, end: 0.5 })).status, 400)
+  assert.equal((await service.offset({ curveId: 'curve-1', distance: 0 })).status, 400)
+  assert.equal((await service.intersect({ a: 'curve-1' })).status, 400)
+  assert.equal((await service.dispose({ curveId: '' })).status, 400)
+  assert.equal(calls.length, 0)
+
+  // 内核 503（wasm 未就绪）与 422（OCCT 失败）保留 code/message。
+  const disabled = createGeoCurveService(
+    makeCurveKernel([], {
+      createError: solidError('solid-kernel-unavailable', '三维内核未就绪：缺少 OCCT wasm', 'kernel'),
+    }),
+  )
+  const unavailable = await disabled.create({
+    kind: 'circle',
+    center: [0, 0, 0],
+    normal: [0, 0, 1],
+    radius: 2,
+  })
+  assert.equal(unavailable.status, 503)
+  assert.equal(errorOf(unavailable).code, 'solid-kernel-unavailable')
+  assert.match(errorOf(unavailable).message, /缺少 OCCT wasm/)
+
+  const failed = createGeoCurveService(
+    makeCurveKernel([], {
+      intersectError: solidError('solid-operation-failed', 'BRepAlgoAPI_Section 失败', 'a'),
+    }),
+  )
+  const intersectFailure = await failed.intersect({ a: 'curve-1', b: 'curve-2' })
+  assert.equal(intersectFailure.status, 422)
+  assert.equal(errorOf(intersectFailure).code, 'solid-operation-failed')
+  assert.match(errorOf(intersectFailure).message, /BRepAlgoAPI_Section/)
+})
+
+test('曲线内核路由：POST 五个动作；非 POST / 未知动作 / 未知路径 404', () => {
+  assert.deepEqual(resolveGeoCurveRoute('POST', '/api/geo/curve'), {
+    kind: 'action',
+    action: 'create',
+  })
+  for (const action of ['trim', 'offset', 'intersect', 'dispose'] as const) {
+    assert.deepEqual(resolveGeoCurveRoute('POST', `/api/geo/curve/${action}`), {
+      kind: 'action',
+      action,
+    })
+  }
+  const notPost = resolveGeoCurveRoute('GET', '/api/geo/curve')
+  assert.equal(notPost.kind, 'response')
+  if (notPost.kind === 'response') {
+    assert.equal(notPost.response.status, 404)
+    assert.equal(
+      (notPost.response.body['error'] as { code: string }).code,
+      'geo-curve-unknown-route',
+    )
+  }
+  const unknownAction = resolveGeoCurveRoute('POST', '/api/geo/curve/split')
+  assert.equal(unknownAction.kind, 'response')
+  if (unknownAction.kind === 'response') assert.equal(unknownAction.response.status, 404)
+  // curve-spec 不是内核路由（文档层只读查询），不会误进这里。
+  const specRoute = resolveGeoCurveRoute('POST', '/api/geo/curve-spec')
+  assert.equal(specRoute.kind, 'response')
 })

@@ -19,6 +19,10 @@
  */
 
 import {
+  buildSplitPayloads,
+  parseSplitParameters,
+} from './geo-commands.js'
+import {
   buildDeleteLayerPayload,
   findLayer,
   layerDeleteTargets,
@@ -38,6 +42,15 @@ export const GEO_ELLIPSE_DIALOG_ID = 'bio-plugin-cad3d.geo.ellipse'
 
 /** 移动点对话框稳定 id。 */
 export const GEO_MOVE_POINT_DIALOG_ID = 'bio-plugin-cad3d.geo.move-point'
+
+/** 偏移曲线对话框稳定 id（P174）。 */
+export const GEO_CURVE_OFFSET_DIALOG_ID = 'bio-plugin-cad3d.geo.curve-offset'
+
+/** 修剪曲线对话框稳定 id（P174）。 */
+export const GEO_CURVE_TRIM_DIALOG_ID = 'bio-plugin-cad3d.geo.curve-trim'
+
+/** 分割曲线对话框稳定 id（P174）。 */
+export const GEO_CURVE_SPLIT_DIALOG_ID = 'bio-plugin-cad3d.geo.curve-split'
 
 /** 拉伸曲面对话框稳定 id（P172/M3）。 */
 export const GEO_EXTRUDE_SURFACE_DIALOG_ID = 'bio-plugin-cad3d.geo.extrude-surface'
@@ -590,6 +603,203 @@ export function openEllipseDialog(api, options = {}) {
       api.notify?.(`已创建椭圆${created}。`, 'info')
     },
     actionText: '创建椭圆',
+    submitText: '创建',
+    busyText: '创建中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/* ─────────────────────── 曲线编辑对话框（P174/M2b） ─────────────────────── */
+
+/** 曲线编辑对话框的公共前置检查：源 id 必须存在。 */
+function requireCurveSource(api, options, actionText) {
+  const sourceId = typeof options.sourceId === 'string' ? options.sourceId : ''
+  if (sourceId === '') {
+    const message = `${actionText}需要先选中一条曲线。`
+    api?.notify?.(message, 'error')
+    return { failure: { ok: false, message } }
+  }
+  return { sourceId }
+}
+
+/**
+ * 打开「偏移曲线」对话框。
+ *
+ * 距离单位米：正 = 外扩（圆/弧/椭圆半径增大），负 = 内缩；0 是源曲线本身，
+ * 在客户端先拦下（零请求）。样条源由命令层禁用——内核 offset 只支持圆/弧/椭圆。
+ */
+export function openCurveOffsetDialog(api, options = {}) {
+  const source = requireCurveSource(api, options, '偏移曲线')
+  if (source.failure !== undefined) return source.failure
+  const sourceId = source.sourceId
+
+  const shell = openDialogShell(api, {
+    id: GEO_CURVE_OFFSET_DIALOG_ID,
+    title: '偏移曲线',
+    description: `源曲线 ${sourceId}，偏移距离单位米（m）。`,
+    dialogKind: 'curve-offset',
+    actionText: '偏移曲线',
+    hintText: `源曲线：${sourceId}；正 = 外扩、负 = 内缩，单位 m（不能为 0）。`,
+    fields: [{ key: 'distance', label: '距离（m）', param: 'distance', value: '0.5' }],
+    submitText: '创建',
+    busyText: '创建中…',
+    session: options.session,
+    requireMethod: 'create',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [{ key: 'distance', label: '距离（m）', hint: '非零米制小数' }],
+    validate: (values) =>
+      values.distance === 0
+        ? { message: '偏移距离不能为 0（零偏移就是源曲线）；请输入非零距离。', index: 0 }
+        : null,
+    perform: (values) =>
+      options.session.create({
+        kind: 'offset-curve',
+        source: sourceId,
+        distance: values.distance,
+      }),
+    onSuccess: (result) => {
+      const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
+      api.notify?.(`已创建偏移曲线${created}。`, 'info')
+    },
+    actionText: '偏移曲线',
+    submitText: '创建',
+    busyText: '创建中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「修剪曲线」对话框：归一化参数 start/end（0..1，start<end）。
+ *
+ * 与内核 `trimGeoCurve` 同口径；区间外的值在客户端先报错，不发注定 422 的请求。
+ */
+export function openCurveTrimDialog(api, options = {}) {
+  const source = requireCurveSource(api, options, '修剪曲线')
+  if (source.failure !== undefined) return source.failure
+  const sourceId = source.sourceId
+
+  const shell = openDialogShell(api, {
+    id: GEO_CURVE_TRIM_DIALOG_ID,
+    title: '修剪曲线',
+    description: `源曲线 ${sourceId}，区间是归一化参数（0..1）。`,
+    dialogKind: 'curve-trim',
+    actionText: '修剪曲线',
+    hintText: `源曲线：${sourceId}；start/end 是归一化参数，0 与 1 是曲线两端，要求 start < end。`,
+    fields: [
+      { key: 'start', label: 'start（0..1）', param: 'start', value: '0' },
+      { key: 'end', label: 'end（0..1）', param: 'end', value: '0.5' },
+    ],
+    submitText: '创建',
+    busyText: '创建中…',
+    session: options.session,
+    requireMethod: 'create',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      { key: 'start', label: 'start（0..1）', hint: '0 到 1 的小数' },
+      { key: 'end', label: 'end（0..1）', hint: '0 到 1 的小数' },
+    ],
+    validate: (values) => {
+      if (values.start < 0 || values.start > 1) {
+        return { message: 'start 必须落在 0..1（0 是曲线起点）。', index: 0 }
+      }
+      if (values.end < 0 || values.end > 1) {
+        return { message: 'end 必须落在 0..1（1 是曲线终点）。', index: 1 }
+      }
+      if (!(values.end > values.start)) {
+        return { message: 'end 必须大于 start（区间是归一化参数）。', index: 1 }
+      }
+      return null
+    },
+    perform: (values) =>
+      options.session.create({
+        kind: 'trimmed-curve',
+        source: sourceId,
+        start: values.start,
+        end: values.end,
+      }),
+    onSuccess: (result) => {
+      const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
+      api.notify?.(`已创建修剪曲线${created}。`, 'info')
+    },
+    actionText: '修剪曲线',
+    submitText: '创建',
+    busyText: '创建中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「分割曲线」对话框：逗号分隔的内部分割点，如 `0.25,0.5`。
+ *
+ * 生成 N+1 个 trimmed-curve 区间，用**批量端点**一次提交（一条 undo），成功后
+ * 会话选中第一段。参数在客户端先解析（升序、去重、0..1 内部），避免半批失败。
+ */
+export function openCurveSplitDialog(api, options = {}) {
+  const source = requireCurveSource(api, options, '分割曲线')
+  if (source.failure !== undefined) return source.failure
+  const sourceId = source.sourceId
+
+  const shell = openDialogShell(api, {
+    id: GEO_CURVE_SPLIT_DIALOG_ID,
+    title: '分割曲线',
+    description: `源曲线 ${sourceId}，输入内部分割点（逗号分隔）。`,
+    dialogKind: 'curve-split',
+    actionText: '分割曲线',
+    hintText:
+      `源曲线：${sourceId}；内部分割点归一化到 0..1（不含端点），升序、重复值自动去重。` +
+      '例如 0.25,0.5 会切成 3 段。',
+    fields: [
+      {
+        key: 'parameters',
+        label: '分割点（逗号分隔）',
+        param: 'parameters',
+        value: '0.25,0.5',
+        inputMode: 'text',
+      },
+    ],
+    submitText: '创建',
+    busyText: '创建中…',
+    session: options.session,
+    requireMethod: 'createBatch',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'parameters',
+        label: '分割点（逗号分隔）',
+        hint: '逗号分隔的小数（0 与 1 之间）',
+        // 这里只判“非空文本”，具体参数校验交给 parseSplitParameters，
+        // 这样错误文案能指出是哪个值不合法。
+        parse: (text) => (typeof text === 'string' && text.trim() !== '' ? text : undefined),
+      },
+    ],
+    validate: (values) => {
+      const parsed = parseSplitParameters(values.parameters)
+      return parsed.ok ? null : { message: parsed.message, index: 0 }
+    },
+    perform: (values) => {
+      const parsed = parseSplitParameters(values.parameters)
+      if (!parsed.ok) return { ok: false, message: parsed.message }
+      const built = buildSplitPayloads(sourceId, parsed.parameters)
+      if (!built.ok) return { ok: false, message: built.message }
+      return options.session.createBatch(built.payloads)
+    },
+    onSuccess: (result) => {
+      const count = Array.isArray(result.ids) ? result.ids.length : 0
+      api.notify?.(`已创建 ${count} 段修剪曲线（一条撤销）。`, 'info')
+    },
+    actionText: '分割曲线',
     submitText: '创建',
     busyText: '创建中…',
   })
