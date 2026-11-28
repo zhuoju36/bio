@@ -19,6 +19,7 @@ import type {
   GeoCurveTessellationOptions,
   GeoShapeSpec,
   GeoSurfaceSpec,
+  GeoTrimPlane,
   ImportFormat,
   IoFormat,
   PrimitiveKind,
@@ -62,6 +63,9 @@ export const SOLID_WORKER_OPS = [
   'geo-curve-offset',
   // B-rep 编辑（M4）：圆角/倒角/抽壳/偏移/加厚/截面，结果进 `brep-N` 命名空间。
   'brep-apply',
+  // 曲面级 B-rep（M3 收尾）：缝合 / 按平面修剪，结果同样进 `brep-N`。
+  'brep-sew',
+  'brep-trim',
   'brep-tessellate',
   'brep-dispose',
 ] as const
@@ -257,6 +261,18 @@ export interface OffsetGeoCurvePayload {
 export interface ApplyGeoBrepPayload {
   /** 已由主线程按 `GeoBrepOp` 传入；worker 仍用 `parseGeoBrepOp` 复核。 */
   readonly op: GeoBrepOp
+}
+
+/** 曲面缝合（M3 收尾）：worker 用 `parseGeoBrepSew` 复核。 */
+export interface SewGeoSurfacesPayload {
+  readonly surfaceIds: readonly string[]
+  readonly tolerance?: number
+}
+
+/** 按平面修剪（M3 收尾）：worker 用 `parseGeoBrepTrim` 复核。 */
+export interface TrimGeoSurfacePayload {
+  readonly surfaceId: string
+  readonly plane: GeoTrimPlane
 }
 
 export interface TessellateGeoBrepPayload {
