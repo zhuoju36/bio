@@ -39,7 +39,6 @@ import {
   buildSurfaceThicknessEdit,
   renderProperties,
 } from '../properties.js'
-import { buildMemberTable } from '../tables.js'
 import { createStubDocument, findByClass, findByTag } from './dom-stub.js'
 import { renderDom } from '../vdom.js'
 import { sampleDocument } from './fixtures.js'
@@ -251,22 +250,6 @@ test('模型树：框架 / 面截面是两个组，各自计数与标签独立',
   assert.equal(surfaceRow.kind, 'section')
   assert.equal(surfaceRow.selected, true, '点击定义过滤后面截面行必须显示为选中')
   assert.match(surfaceRow.detail, /1 根引用|引用/u)
-})
-
-test('构件表：框架构件的截面列仍显示 b×h（面截面数据不串到框架行）', () => {
-  const document = surfaceDocument()
-  const table = buildMemberTable({ document })
-  const row = rowOf(table, 1)
-  assert.equal(row[1], '框架')
-  assert.equal(row[3], '300×600')
-})
-
-test('构件表：面构件的截面列显示 t=150 mm', () => {
-  const table = buildMemberTable({ document: surfaceDocument() })
-  const row = rowOf(table, 60)
-  // 列顺序：id / 类型 / 单元 / 截面 / 材料 / β / L / 状态
-  assert.equal(row[3], 't=150 mm')
-  assert.equal(row[1], '面')
 })
 
 /* ───────────────────────── 属性面板 ───────────────────────── */

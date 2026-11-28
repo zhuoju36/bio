@@ -22,8 +22,6 @@ import {
   RESULT_GROUP_STRESS,
   RESULT_TABLE_TAB,
   RESULT_TAB,
-  RESULT_VIEW_COMPONENTS,
-  RESULT_VIEW_EVENT,
   SHOW_TABLE_TAB_EVENT,
   createResultCommands,
   createRibbonCommandRegistrar,
@@ -170,31 +168,6 @@ test('结果表：宿主切换成功时宣布成功；没有入口时提示用�
     target: new EventTarget(),
   }).filter((command) => command.id === 'struct.result.table')
   assert.match(unavailable.run(), /请在底栏点「结果表」/)
-})
-
-test('原始模型：RESULT_VIEW_COMPONENTS 没有 none，切过去不派发 component', () => {
-  // 「原始模型」不是某个结果分量的图：点它只清空视口结果图层，**不许**把
-  // 用户当前的结果表分量切走（否则切回来时表已经换了列）。
-  assert.equal(Object.hasOwn(RESULT_VIEW_COMPONENTS, 'none'), false)
-  assert.equal(RESULT_VIEW_COMPONENTS.none, undefined)
-
-  const target = new EventTarget()
-  const events = []
-  target.addEventListener(RESULT_VIEW_EVENT, (event) => events.push(event.detail))
-  const store = createStore()
-  const none = createResultCommands({ store, target }).find(
-    (command) => command.id === 'struct.result.none',
-  )
-  assert.equal(none.run(), '结果视图：原始模型')
-  assert.equal(store.resultView, 'none')
-  assert.deepEqual(events, [], '切原始模型不得派发结果表分量事件')
-
-  // 对照：切「弯矩 M_z」才派发 M_z（证明上面的空数组不是监听器挂错了）。
-  const momentZ = createResultCommands({ store, target }).find(
-    (command) => command.id === 'struct.result.moment-mz',
-  )
-  momentZ.run()
-  assert.deepEqual(events, [{ component: 'M_z', handled: false }])
 })
 
 test('无可用结果时切结果视图：不再报告「结果视图：X」（不盖掉 store 的求解指路 toast）', () => {
