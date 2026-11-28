@@ -43,8 +43,10 @@ import type {
   ExportResult,
   GeoCurveId,
   GeoCurveInfo,
+  GeoCurveIntersection,
   GeoCurveKernel,
   GeoCurveProjection,
+  GeoCurveSegment,
   GeoCurveSpec,
   GeoCurveTessellation,
   GeoCurveTessellationOptions,
@@ -568,6 +570,32 @@ export class SolidKernelClient
       curveId,
     })
     return result.disposed
+  }
+
+  async intersectGeoCurves(
+    a: GeoCurveId,
+    b: GeoCurveId,
+  ): Promise<GeoCurveIntersection[]> {
+    return this.#enqueue<GeoCurveIntersection[]>('geo-curve-intersect', { a, b })
+  }
+
+  async splitGeoCurve(
+    curveId: GeoCurveId,
+    parameters: readonly number[],
+  ): Promise<GeoCurveSegment[]> {
+    return this.#enqueue<GeoCurveSegment[]>('geo-curve-split', { curveId, parameters })
+  }
+
+  async trimGeoCurve(
+    curveId: GeoCurveId,
+    start: number,
+    end: number,
+  ): Promise<GeoCurveSegment> {
+    return this.#enqueue<GeoCurveSegment>('geo-curve-trim', { curveId, start, end })
+  }
+
+  async offsetGeoCurve(curveId: GeoCurveId, distance: number): Promise<GeoCurveInfo> {
+    return this.#enqueue<GeoCurveInfo>('geo-curve-offset', { curveId, distance })
   }
 }
 

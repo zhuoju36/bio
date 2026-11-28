@@ -358,7 +358,9 @@ describe('OCCT 精确曲线内核（真机，P170/M2b）', () => {
         spec: { kind: 'ellipse', center: [0, 0, 0], normal: [0, 0, 1], majorRadius: 3, minorRadius: 1.5, rotation: Number.NaN },
         field: 'spec.rotation',
       },
-      { spec: { kind: 'spline', points: [] }, field: 'spec.kind' },
+      // 未知 kind：spline 已是合法 kind，这里用真正的未知值。
+      { spec: { kind: 'hyperbola', points: [] }, field: 'spec.kind' },
+      { spec: { kind: 'spline', fitPoints: [[0, 0, 0], [1, 0, 0]] }, field: 'spec.closed' },
       { spec: null, field: 'spec' },
     ]
     for (const { spec, field } of cases) {
