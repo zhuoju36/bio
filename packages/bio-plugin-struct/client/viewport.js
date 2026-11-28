@@ -113,7 +113,7 @@ import {
   deletePlanNote,
   deletePlanTitle,
 } from './delete-flow.js'
-import { buildModelDisplay } from './display.js'
+import { buildModelDisplay, buildSurfaceDisplay } from './display.js'
 import { linearRgbCss } from './group-color.js'
 import { modelColorMap } from './model-color.js'
 import { formatCoordinate, formatReadout, isNegligible, zeroText } from './display-number.js'
@@ -201,6 +201,7 @@ import {
 } from './selection-actions.js'
 import { store } from './store.js'
 import { createReusableResultBatch } from './result-reuse.js'
+import { surfaceDisplayPath, surfaceMeshData } from './surface-display.js'
 import { WIRE_NODE_PICK_PIXELS, curveSegments, wirePickThresholds } from './wire.js'
 import { buildScreenPointIndex, buildScreenSegmentIndex } from './spatial-index.js'
 import { createSnapCandidateCache } from './snap-cache.js'
@@ -393,6 +394,18 @@ export const viewportCommands = {
     return activeViewportCommands?.drawState()?.mode ?? null
   },
   /**
+   * 面显示 / 变形填充面的只读诊断快照（P157 真机验收用）。
+   *
+   * 为什么从命令注册表取、而不是 store：**顶点位置与顶点色只存在于视口
+   * 几何里**。验收要证明的是"画面里真的按位移着色了"，不是 store 字段被写
+   * 成了 filled。未挂载视口时返回 `null`。
+   *
+   * @returns {object|null}
+   */
+  surfaceDiagnostics() {
+    return activeViewportCommands?.surfaceDiagnostics?.() ?? null
+  },
+  /**
    * 订阅绘制模式变化。
    *
    * @param {() => void} listener
@@ -411,7 +424,7 @@ export const viewportCommands = {
  * 填充注册表；返回的函数只清**自己填的**那一份（面板重挂时新旧实例交替，
  * 旧实例的卸载不能把新实例的命令抹掉）。
  *
- * @param {{preset: Function, fit: Function, cycleWorkplane: Function, workplaneLabel: Function, prompt: object, toast: (message: string) => boolean}} commands
+ * @param {{preset: Function, fit: Function, cycleWorkplane: Function, workplaneLabel: Function, prompt: object, toast: (message: string) => boolean, surfaceDiagnostics?: () => object|null}} commands
  * @returns {() => void}
  */
 function setViewportCommands(commands) {
@@ -1003,6 +1016,21 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     let wireObjects = { members: null, nodes: null, plates: null }
     /**
+     * 面显示（P157）的独立状态：只重建面时不用重跑 10 万构件的框架线框。
+     *
+     *  - `surfaceVisuals`：上一次整模型重建算出的面视觉行（角点/厚度）；
+     *  - `framePickables` / `surfacePickables`：分开保存，切面模式只替换后者；
+     *  - `surfaceInactiveObjects`：填充面里的未激活幽灵（连同 `groups.inactive`
+     *    里的虚线边），仅面重建时精确移除，不清空整个 inactive 组；
+     *  - `deformedSurfaceMeshes`：变形图当前画出的填充面（诊断/验收读取顶点色）。
+     */
+    let surfaceVisuals = []
+    let framePickables = []
+    let surfacePickables = []
+    let surfaceInactiveObjects = []
+    let surfaceInactiveExtras = []
+    let deformedSurfaceMeshes = []
+    /**
      * 连接线的几何缓存（P7.4）：每次重建模型从 `store.document.links` 读一次。
      *
      * `{ id, from, to }[]`——`updateSelection` 用它建"选中 / 编组高亮"的亮线，
@@ -1530,6 +1558,51 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       paintUtilization(mesh, G.colorScale(value, cloudValues.min, cloudValues.max), palette.cloud)
     }
 
+    /**
+     * 模型图元的构建器：整模型重建与"只切面显示模式"的仅面重建共用。
+     *
+     * 共用一份是 P157 的硬约束——不能让两条路径对"填充面用哪个材质 / 未激活
+     * 面怎么画 / 面轮廓怎么建批次"出现两套答案。
+     */
+    const modelBuilders = {
+      solidMember: (visual) => {
+        const built = buildMemberMesh(visual.member, visual.size, palette.beam)
+        if (built === null) return null
+        const { mesh } = built
+        mesh.userData.kind = visual.kindName
+        mesh.material = baseMaterialFor(mesh)
+        paintCloud(mesh, visual.member.id)
+        return mesh
+      },
+      solidPlate: (visual) => {
+        const mesh = buildPlateMesh(
+          visual.corners,
+          visual.thickness,
+          palette.plate,
+          visual.member.id,
+        )
+        if (mesh === null) return null
+        mesh.userData.plate = true
+        mesh.userData.kind = 'surface'
+        mesh.material = baseMaterialFor(mesh)
+        // 应力视图的板云图是既有行为（实体框架路径）；线框框架路径下的
+        // 填充面保持中性色，不拿构件利用率冒充面的应力。
+        if (store.displayMode === 'solid') paintCloud(mesh, visual.member.id)
+        return mesh
+      },
+      markInactive: (mesh) => {
+        // 施工阶段未激活：半透明幽灵 + 虚线边（不是把构件藏掉）。
+        mesh.material = palette.ghost
+        const line = addDashedEdges(mesh, groups.inactive)
+        // 仅面重建时只清"面自己的"虚线边，不能把未激活框架的边一起清掉。
+        if (mesh.userData?.plate === true) surfaceInactiveExtras.push(line)
+      },
+      wireMembers: (members, options) =>
+        buildWireMembers(members, options, palette.wireMember),
+      wireNodes: (nodes, options) => buildWireNodes(nodes, options, palette.wireNode),
+      wirePlates: (plates, options) => buildWirePlates(plates, options, palette.wirePlate),
+    }
+
     // ── 模型重建 ───────────────────────────────────────────
     /**
      * 构件 id → 端点节点 id（线框模式给它们上高亮色）。
@@ -1591,15 +1664,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
       }
       return nodes
-    }
-
-    /** 线框模式的可拾取 / 可求包围盒对象：只有三个批次。 */
-    const wirePickableObjects = () => {
-      const objects = []
-      if (wireObjects.members !== null) objects.push(wireObjects.members.object)
-      if (wireObjects.nodes !== null) objects.push(wireObjects.nodes.object)
-      if (wireObjects.plates !== null) objects.push(wireObjects.plates.object)
-      return objects
     }
 
     /**
@@ -1782,6 +1846,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       clearGroup(groups.anchors)
       pickables = []
       wireObjects = { members: null, nodes: null, plates: null }
+      surfaceVisuals = []
+      framePickables = []
+      surfacePickables = []
+      surfaceInactiveObjects = []
+      surfaceInactiveExtras = []
       notes.model = []
       cloudValues = cloudWanted() ? readCloudValues() : null
       // 模型着色只在原始模型视图生效；结果视图保留自己的色阶。
@@ -1843,14 +1912,21 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
       }
 
+      // 面视觉行单独留一份：只切面显示模式时用它重建面，不重跑框架。
+      surfaceVisuals = visuals.filter(
+        (visual) => visual !== null && typeof visual === 'object' && visual.kind === 'plate',
+      )
+
       // 第二遍：按显示模式建图元。
       //
-      // `wire` 路径只产出三个批次（构件一个 LineSegments、节点一个 Points、
-      // 板一个带索引 LineSegments），**一次也不建 BoxGeometry**——10 万构件
-      // 能不能打开就取决于这个分支。`solid` 是原来那套实体画法，逐字保留。
+      // `wire` 路径的**框架/节点**只产出两个批次（构件一个 LineSegments、
+      // 节点一个 Points），**一次也不建 BoxGeometry**——10 万构件能不能
+      // 打开就取决于这个分支。面按独立的 `surfaceDisplayMode` 走
+      // `buildSurfaceDisplay`（P157）：`filled` 时才调 `solidPlate`。
       const displayed = buildModelDisplay(
         {
           mode: store.displayMode,
+          surfaceMode: store.surfaceDisplayMode,
           visuals,
           nodes: (geometry.nodes ?? []).filter(
             (node) => node !== null && typeof node === 'object' && Array.isArray(node.coords),
@@ -1867,62 +1943,43 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           cloud: store.displayMode === 'wire' ? cloudValues : null,
           groupColors: modelColoring === null ? null : modelColoring.colors,
         },
-        {
-          solidMember: (visual) => {
-            const built = buildMemberMesh(visual.member, visual.size, palette.beam)
-            if (built === null) return null
-            const { mesh } = built
-            mesh.userData.kind = visual.kindName
-            mesh.material = baseMaterialFor(mesh)
-            paintCloud(mesh, visual.member.id)
-            return mesh
-          },
-          solidPlate: (visual) => {
-            const mesh = buildPlateMesh(
-              visual.corners,
-              visual.thickness,
-              palette.plate,
-              visual.member.id,
-            )
-            if (mesh === null) return null
-            mesh.userData.plate = true
-            mesh.userData.kind = 'surface'
-            mesh.material = baseMaterialFor(mesh)
-            paintCloud(mesh, visual.member.id)
-            return mesh
-          },
-          markInactive: (mesh) => {
-            // 施工阶段未激活：半透明幽灵 + 虚线边（不是把构件藏掉）。
-            mesh.material = palette.ghost
-            addDashedEdges(mesh, groups.inactive)
-          },
-          wireMembers: (members, options) =>
-            buildWireMembers(members, options, palette.wireMember),
-          wireNodes: (nodes, options) => buildWireNodes(nodes, options, palette.wireNode),
-          wirePlates: (plates, options) =>
-            buildWirePlates(plates, options, palette.wirePlate),
-        },
+        modelBuilders,
       )
       invalidMembers += displayed.skipped
 
       wireObjects = displayed.wire
+      framePickables = []
+      surfacePickables = []
       if (displayed.path === 'wire') {
         // 节点挂在 members 组：它和构件一起构成"原构形"，变形视图里应一起隐藏。
-        if (displayed.wire.members !== null) groups.members.add(displayed.wire.members.object)
-        if (displayed.wire.nodes !== null) groups.members.add(displayed.wire.nodes.object)
-        if (displayed.wire.plates !== null) groups.plates.add(displayed.wire.plates.object)
-        pickables = wirePickableObjects()
+        if (displayed.wire.members !== null) {
+          groups.members.add(displayed.wire.members.object)
+          framePickables.push(displayed.wire.members.object)
+        }
+        if (displayed.wire.nodes !== null) {
+          groups.members.add(displayed.wire.nodes.object)
+          framePickables.push(displayed.wire.nodes.object)
+        }
       } else {
         for (const mesh of displayed.memberObjects) {
           groups.members.add(mesh)
-          pickables.push(mesh)
+          framePickables.push(mesh)
         }
-        for (const mesh of displayed.plateObjects) {
-          groups.plates.add(mesh)
-          pickables.push(mesh)
-        }
-        for (const mesh of displayed.inactiveObjects) groups.inactive.add(mesh)
       }
+      // 面：线框轮廓 / 填充面（两种框架路径共用同一份装载逻辑）。
+      if (displayed.wire.plates !== null) {
+        groups.plates.add(displayed.wire.plates.object)
+        surfacePickables.push(displayed.wire.plates.object)
+      }
+      for (const mesh of displayed.plateObjects) {
+        groups.plates.add(mesh)
+        surfacePickables.push(mesh)
+      }
+      for (const mesh of displayed.inactiveObjects) {
+        groups.inactive.add(mesh)
+        if (mesh.userData?.plate === true) surfaceInactiveObjects.push(mesh)
+      }
+      pickables = [...framePickables, ...surfacePickables]
 
       // 包围盒：**由已建网格求**，板/墙自然算进去（任务点名的验收点）。
       const box = boundsOf(pickables)
@@ -1966,6 +2023,74 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
     }
 
+    /**
+     * **只重建面层**（P157）：切换面显示模式时调用。
+     *
+     * 为什么不复用 `rebuildModel`：那会重跑整份框架/节点线框——10 万构件是
+     * 秒级成本，而用户只是把面从线框切到填充。这里只清 `groups.plates`（面
+     * 专用）和"面自己的"未激活幽灵，用上一次算好的 `surfaceVisuals` 重建，
+     * 框架/节点/连接/支座一条都不动。
+     *
+     * 包围盒顺手更新（隐藏面后模型范围会变小）；但**不重新 fit 相机**——
+     * 切显示模式不该把用户当前视角弹走。
+     */
+    const rebuildSurfaces = () => {
+      if (store.geometry === null) return
+      clearGroup(groups.plates)
+      for (const object of surfaceInactiveObjects) {
+        groups.inactive.remove(object)
+        disposeObject(object)
+      }
+      for (const line of surfaceInactiveExtras) {
+        groups.inactive.remove(line)
+        disposeObject(line)
+      }
+      surfaceInactiveObjects = []
+      surfaceInactiveExtras = []
+
+      const surface = buildSurfaceDisplay(
+        {
+          surfaceMode: store.surfaceDisplayMode,
+          visuals: surfaceVisuals,
+          selectedId: store.selection,
+          selectedIds: selectedMemberSet(),
+          inactiveIds: new Set((store.inactiveMemberIds ?? []).map(Number)),
+          hiddenIds: hiddenMemberSet(),
+          groupColors: modelColoring === null ? null : modelColoring.colors,
+        },
+        modelBuilders,
+      )
+
+      surfacePickables = []
+      if (surface.wirePlates !== null) {
+        groups.plates.add(surface.wirePlates.object)
+        surfacePickables.push(surface.wirePlates.object)
+      }
+      for (const mesh of surface.plateObjects) {
+        groups.plates.add(mesh)
+        surfacePickables.push(mesh)
+      }
+      for (const mesh of surface.inactiveObjects) {
+        groups.inactive.add(mesh)
+        if (mesh.userData?.plate === true) surfaceInactiveObjects.push(mesh)
+      }
+      // 面轮廓批次换了对象：线框拾取索引按引用失效（见 `ensureWirePickIndex`）。
+      wireObjects = { ...wireObjects, plates: surface.wirePlates }
+      pickables = [...framePickables, ...surfacePickables]
+
+      const box = boundsOf(pickables)
+      if (box !== null) {
+        sceneBox = box
+        const size = box.getSize(new THREE.Vector3())
+        extent = Math.max(size.x, size.y, size.z, 1)
+      }
+      // 填充面也是选中对象：实体框架走 `updateSelection` 的材质替换，线框
+      // 框架走 `updateWireSelection`（同时重建板轮廓批次的选中色）。放在这里
+      // 统一做，避免"切到填充后面选中高亮消失"。
+      updateVisibility()
+      updateSelection()
+    }
+
     /** 幽灵构件的虚线边。`LineDashedMaterial` 必须 computeLineDistances。 */
     function addDashedEdges(mesh, group) {
       const edges = new THREE.EdgesGeometry(mesh.geometry, 20)
@@ -1974,6 +2099,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       line.quaternion.copy(mesh.quaternion)
       line.computeLineDistances()
       group.add(line)
+      return line
     }
 
     const clearGrid = () => {
@@ -2369,6 +2495,38 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     // ── 结果重建 ───────────────────────────────────────────
     /**
+     * 变形图里的一块**填充面**（P157）。
+     *
+     * 位置与顶点色都由纯函数 `surfaceMeshData` 算好：位置是位移后的角点
+     * （`displacedPoint` 已乘放大倍数），颜色与框架变形线用**同一份**
+     * `range` / `mode` / `vertexColorsForValues`。这里只负责包成 three 几何，
+     * 材质用 `palette.deformedSurface`（无光照、半透明、双面、不写深度）。
+     *
+     * `renderOrder = 5` 让填充先于变形曲线（999/1000、`depthTest:false`）提交：
+     * 曲线与结点永远压在面上，云图颜色不会被半透明面糊掉。
+     *
+     * @param {{positions:Float32Array, colors:Float32Array, indices:Uint32Array}} data
+     * @param {number} memberId 面构件的文档 id（诊断/拾取用）
+     * @returns {THREE.Mesh}
+     */
+    const buildDeformedSurfaceMesh = (data, memberId) => {
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3))
+      geometry.setAttribute('color', new THREE.BufferAttribute(data.colors, 3))
+      geometry.setIndex(new THREE.BufferAttribute(data.indices, 1))
+      geometry.computeBoundingBox()
+      geometry.computeBoundingSphere()
+      const mesh = new THREE.Mesh(geometry, palette.deformedSurface)
+      mesh.userData.memberId = memberId
+      mesh.userData.plate = true
+      mesh.userData.deformedSurface = true
+      mesh.renderOrder = 5
+      // 位移后的面可能超出原几何包围球；关掉视锥剔除避免"切工况后整块消失"。
+      mesh.frustumCulled = false
+      return mesh
+    }
+
+    /**
      * 画"位移后的形状"（变形图 / 振型图共用）。
      *
      * 为什么抽出来：两种图只是**数值来源**不同（静力位移 / 归一化振型），
@@ -2398,6 +2556,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const geometry = store.geometry
       const dofs = store.solution?.dofs ?? 6
       const nodes = geometry?.nodes ?? []
+      // 面的显示模式独立于框架（P157）：`filled` 才画变形后的填充面，
+      // `hidden` 连板/墙的变形轮廓也不画（用户选的是"面隐藏"）。
+      const surfacePath = surfaceDisplayPath(store.surfaceDisplayMode)
+      deformedSurfaceMeshes = []
       // 端位移表只在有释放的模型里下发；坏表整张不用并说明原因（不按坏偏移切段）。
       const endTable = buildEndDisplacementIndex(endDisplacements)
       if (endTable.error !== null) warnOnce(endTable.error)
@@ -2463,6 +2625,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       for (const member of geometry?.members ?? []) {
         if (hidden.has(member.id)) continue
         if (isPlateMember(member)) {
+          // 隐藏模式：面在变形图里也不画（轮廓 + 填充都不画）。拾取表里本来
+          // 就没有变形面，所以"隐藏 = 不可拾取"自然成立。
+          if (surfacePath === 'hidden') continue
           const corners = cornersOf(member)
           const nodeIds = member.nodeIds ?? []
           if (corners === null || nodeIds.length < 4) continue
@@ -2482,11 +2647,29 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             points.push(point)
           }
           if (points.length !== 4) continue
-          // 闭合：最后一段回到第 0 个角点。
+          // 四个角点各自的云图值（与框架结点用同一份 values / range / mode）。
+          const cornerValues =
+            range === null ? null : [0, 1, 2, 3].map((index) => values[nodeIds[index] - 1])
+          // 填充模式：按**位移后的角点**建面，顶点色与框架变形线同源。
+          // 不在这里乘 `scale`——`displacedPoint` 已经乘过，再乘会双重放大。
+          if (surfacePath === 'filled') {
+            const data = surfaceMeshData(points, cornerValues, range, { mode })
+            if (data !== null) {
+              const mesh = buildDeformedSurfaceMesh(data, member.id)
+              groups.deformed.add(mesh)
+              deformedSurfaceMeshes.push({
+                memberId: member.id,
+                cornerValues: cornerValues === null ? null : [...cornerValues],
+                originalCorners: corners.map((corner) => [...corner]),
+                mesh,
+              })
+            }
+          }
+          // 闭合：最后一段回到第 0 个角点。线框与填充都画轮廓——填充模式里
+          // 轮廓是面的边界，也是线框框架下拾取板/墙的唯一入口。
           const loop = [...points, points[0]]
           let colors = null
-          if (range !== null) {
-            const cornerValues = [0, 1, 2, 3].map((index) => values[nodeIds[index] - 1])
+          if (cornerValues !== null) {
             colors = vertexColorsForValues([...cornerValues, cornerValues[0]], range, { mode })
           }
           addDeformedPolyline(loop, colors)
@@ -3182,6 +3365,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const rebuildResults = () => {
       clearGroup(groups.deformed)
       clearGroup(groups.internalForces)
+      // 变形填充面的诊断引用跟着组一起清：切到非变形视图后不能再报告
+      // "上一张图还有 N 块面"（对象已被 dispose）。
+      deformedSurfaceMeshes = []
       // 内力图的汇总提示只在本次结果重建里有效：切到别的视图不能把上一张图的
       // "N 根构件不闭合"留在左下角。
       notes.force = []
@@ -3270,14 +3456,25 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       renderLegend()
     }
 
+    /**
+     * 变形视图是否有**可画的位移结果**（决定原构形是否该让位给变形图）。
+     *
+     * 时程工况的位移独立于 `cases`（见 `rebuildResults`），但 `hasAvailableResult`
+     * 已经把它算进来，所以这里只问 store，不自己再拼一套判据。
+     */
+    const hasDeformationOverlay = () =>
+      store.resultView === 'deformation' &&
+      (typeof store.hasAvailableResult === 'function'
+        ? store.hasAvailableResult('deformation')
+        : store.solution !== null && store.activeCase() !== null)
+
+    /** 振型图是否有数据（模态可能晚于求解结果到达）。 */
+    const hasModeOverlay = () => store.resultView === 'mode' && store.modal !== null
+
     /** 实体构件/板是否可见：变形/振型视图 + 取消显示原构形 + 有对应结果时隐藏。 */
     const updateVisibility = () => {
-      const deformationHidden =
-        store.resultView === 'deformation' &&
-        (typeof store.hasAvailableResult === 'function'
-          ? store.hasAvailableResult('deformation')
-          : store.solution !== null && store.activeCase() !== null)
-      const modeHidden = store.resultView === 'mode' && store.modal !== null
+      const deformationHidden = hasDeformationOverlay()
+      const modeHidden = hasModeOverlay()
       // 框架应力：有可画云图时彩色线就是构件本身，原构形要隐藏（否则两套线
       // 重叠会 z-fighting，颜色被中性线盖住）。只藏框架，板/壳没有框架应力，
       // 留着原样显示；与变形图"两者都藏"不同。
@@ -3328,7 +3525,19 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         )
         wireObjects.plates = rebuilt
         if (rebuilt !== null) groups.plates.add(rebuilt.object)
-        pickables = wirePickableObjects()
+        // 面拾取集合里换掉旧批次对象（填充面也在 `surfacePickables` 里，
+        // 不能因为"线框没有板批次"就把它们从 `pickables` 丢掉）。
+        surfacePickables = surfacePickables.filter((object) => object !== plateBatch.object)
+        if (rebuilt !== null) surfacePickables.unshift(rebuilt.object)
+        pickables = [...framePickables, ...surfacePickables]
+      }
+      // 填充模式没有板轮廓批次，但板仍是可选中对象：直接换网格材质（与实体
+      // 框架路径共用 `baseMaterialFor`，取消选中时恢复板中性色/按组色）。
+      for (const mesh of surfacePickables) {
+        if (!Number.isFinite(mesh.userData?.memberId)) continue
+        mesh.material = selectedIds.has(mesh.userData.memberId)
+          ? palette.selected
+          : baseMaterialFor(mesh)
       }
       // 选中构件的端点 + 显式选中的结点：更大更亮的点。
       const nodes = selectedNodeDescriptors()
@@ -3341,6 +3550,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const glowEntries = []
       if (wireObjects.members !== null) glowEntries.push(...wireObjects.members.descriptors)
       if (wireObjects.plates !== null) glowEntries.push(...wireObjects.plates.descriptors)
+      // 填充面无轮廓批次：用面视觉行的角点补发光线，否则填充模式下选中板
+      // 只剩材质变色（没有外发光，密集模型里很难认出边界）。
+      for (const visual of surfaceVisuals) {
+        glowEntries.push({
+          id: visual.member.id,
+          corners: visual.corners,
+          inactive: visual.inactive === true,
+        })
+      }
       selectionGlowLayer.update(selectedFatLineSegments(glowEntries, selectedIds))
     }
 
@@ -4083,13 +4301,36 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return best
     }
 
+    /**
+     * 线框框架下的**填充面**拾取（P157）。
+     *
+     * 填充面是 `Mesh`，不进线框拾取索引（那里只有线段/点/轮廓）；不补这一步
+     * "线框框架 + 面填充"时点板面什么都选不中。隐藏模式没有面对象，自然
+     * 返回 null——与"隐藏的面不可拾取"一致。
+     */
+    const pickFilledSurface = () => {
+      const visible = surfacePickables.filter(
+        (object) =>
+          Number.isFinite(object.userData?.memberId) &&
+          object.visible &&
+          (object.parent === null || object.parent.visible),
+      )
+      if (visible.length === 0) return null
+      const hits = raycaster.intersectObjects(visible, false)
+      return hits.length > 0 ? hits[0].object.userData.memberId ?? null : null
+    }
+
     const pickAt = (event) => {
       const rect = canvas.getBoundingClientRect()
       if (rect.width <= 0 || rect.height <= 0) return null
       pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1
       pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
       raycaster.setFromCamera(pointer, camera)
-      if (store.displayMode === 'wire') return pickWire()
+      if (store.displayMode === 'wire') {
+        const picked = pickWire()
+        // 轮廓/构件都没命中时再试填充面：板内部没有线，只能靠面本身。
+        return picked !== null ? picked : pickFilledSurface()
+      }
       const visiblePickables = pickables.filter(
         (mesh) => mesh.visible && (mesh.parent === null || mesh.parent.visible),
       )
@@ -6465,6 +6706,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       caseName: undefined,
       scale: undefined,
       deformationScaleMode: undefined,
+      surfaceDisplayMode: undefined,
       selectionKey: undefined,
       showUndeformed: undefined,
       showLoads: undefined,
@@ -6554,6 +6796,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const gravityToggle = store.showGravity !== last.showGravity
       const ghostToggle = store.showUndeformed !== last.showUndeformed
       const modeChanged = store.displayMode !== last.displayMode
+      // 面显示模式（P157）：纯视图状态，只重画面层，不重建框架、不重新求解。
+      const surfaceModeChanged = store.surfaceDisplayMode !== last.surfaceDisplayMode
       const labelsToggle = store.showLabels !== last.showLabels
       const supportsToggle = store.showSupports !== last.showSupports
       const gridToggle = store.showGrid !== last.showGrid
@@ -6570,6 +6814,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         caseName: store.caseName,
         scale: store.scale,
         deformationScaleMode: store.deformationScaleMode,
+        surfaceDisplayMode: store.surfaceDisplayMode,
         selectionKey: selectionKeyOf(),
         showUndeformed: store.showUndeformed,
         showLoads: store.showLoads,
@@ -6637,7 +6882,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           rebuildResults()
           updateSelection()
         } else {
-          if (
+          const resultsRebuilt =
             solutionChanged ||
             caseChanged ||
             // 视图本身切换（原始→变形→内力→框架应力）必须重建结果层：
@@ -6653,8 +6898,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             modeOrderChanged ||
             resultStepChanged ||
             timeHistoriesChanged
-          ) {
-            rebuildResults()
+          if (resultsRebuilt) rebuildResults()
+          if (surfaceModeChanged) {
+            // 面层用上一次整模型重建的视觉行重画：框架/节点/支座一条都不重建
+            // （10 万构件的线框重建是秒级成本，而用户只是切了面模式）。
+            rebuildSurfaces()
+            // 变形/振型图里的面是**位移后重画**的：只重建未变形面层会让填充面
+            // 停在原位置、与变形图脱节（甚至在 showUndeformed=false 时留下一块
+            // 位置错误的面）。这里必须再走一次结果层，才会按同一份 range/mode
+            // 重画位移后的填充面。
+            if (hasDeformationOverlay() && !resultsRebuilt) rebuildResults()
           }
           if ((cloudChanged || needsCloudRepaint) && store.displayMode === 'wire') {
             repaintWireCloud()
@@ -6676,6 +6929,101 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       requestRender()
     }
 
+    /**
+     * P157 验收用的只读快照：面层对象数、填充面顶点位置/颜色、色阶范围、
+     * 第一个面在画布上的投影点（拾取探针用）。
+     *
+     * 为什么需要它：验收要断言"填充面按位移着色且与框架同一色阶"，而顶点色
+     * 只存在于 GPU 几何里；只读 store 字段证明不了画面。这里不写任何状态。
+     */
+    const surfaceDiagnosticsSnapshot = () => {
+      const plates = groups.plates?.children ?? []
+      const surfaces = deformedSurfaceMeshes.slice(0, 6).map((entry) => {
+        const geometry = entry.mesh.geometry
+        const positions = geometry.getAttribute('position')?.array
+        const colors = geometry.getAttribute('color')?.array
+        const indices = geometry.getIndex()?.array
+        return {
+          memberId: entry.memberId,
+          cornerValues: entry.cornerValues,
+          originalCorners: entry.originalCorners,
+          positions: positions === undefined ? [] : Array.from(positions),
+          colors: colors === undefined ? [] : Array.from(colors),
+          indices: indices === undefined ? [] : Array.from(indices),
+        }
+      })
+      const firstSurface = surfaceVisuals.find(
+        (visual) => Array.isArray(visual.corners) && visual.corners.length >= 4,
+      )
+      const screenPoint = (() => {
+        if (firstSurface === undefined) return null
+        const corners = firstSurface.corners.slice(0, 4)
+        const center = [0, 1, 2].map(
+          (axis) => corners.reduce((sum, corner) => sum + corner[axis], 0) / 4,
+        )
+        const projected = vec3(center).project(camera)
+        if (!Number.isFinite(projected.x) || !Number.isFinite(projected.y)) return null
+        return [
+          ((projected.x + 1) / 2) * canvas.clientWidth,
+          ((1 - projected.y) / 2) * canvas.clientHeight,
+        ]
+      })()
+      const legend = deformationLegend
+      return {
+        surfaceDisplayMode: store.surfaceDisplayMode,
+        surfacePath: surfaceDisplayPath(store.surfaceDisplayMode),
+        scale:
+          typeof store.effectiveDeformationScale === 'function'
+            ? store.effectiveDeformationScale()
+            : store.scale,
+        contourMode: store.deformationContour,
+        plateObjects: plates.length,
+        filledPlateObjects: plates.filter(
+          (object) => object.isMesh === true && object.userData?.plate === true,
+        ).length,
+        wirePlateBatch: wireObjects.plates !== null,
+        deformedSurfaceCount: deformedSurfaceMeshes.length,
+        deformedSurfaces: surfaces,
+        deformationLegend:
+          legend === null
+            ? null
+            : {
+                min: legend.range?.min ?? null,
+                max: legend.range?.max ?? null,
+                mode: legend.mode ?? null,
+                degenerate: legend.range?.degenerate === true,
+                symmetric: legend.range?.symmetric === true,
+                nodes: legend.nodes ?? null,
+              },
+        originalPlatesVisible: groups.plates.visible === true,
+        // 原构形面的材质：填充模式下应是中性板色（没有云图顶点色），
+        // 用来证明"结果视图的非变形面不冒充应力云图"。
+        originalPlateMaterials: plates
+          .filter((object) => object.isMesh === true && object.userData?.plate === true)
+          .slice(0, 6)
+          .map((object) => ({
+            vertexColors: object.material?.vertexColors === true,
+            color:
+              object.material?.color !== undefined
+                ? `#${object.material.color.getHexString()}`
+                : null,
+          })),
+        // 框架批次的 uuid：切面显示模式**不能**重建框架（10 万构件是秒级成本）。
+        frameBatchUuid: wireObjects.members?.object.uuid ?? null,
+        nodeBatchUuid: wireObjects.nodes?.object.uuid ?? null,
+        deformedMemberIds: deformedSurfaceMeshes.map((entry) => entry.memberId),
+        pickableSurfaceCount: surfacePickables.length,
+        surfacePickableMemberIds: surfacePickables
+          .filter((object) => Number.isFinite(object.userData?.memberId))
+          .map((object) => object.userData.memberId),
+        firstSurfaceScreenPoint: screenPoint,
+        firstSurfaceMemberId: firstSurface?.member?.id ?? null,
+        surfaceMemberIds: surfaceVisuals
+          .map((visual) => (visual.member === null ? null : visual.member.id))
+          .filter((id) => Number.isFinite(id) && id > 0),
+      }
+    }
+
     // 把当前实例的命令入口交给功能区（见文件顶部的 `viewportCommands`）。
     // 必须在 `sync()` 之前填好：首帧之后就可能有人点功能区命令。
     const detachViewportCommands = setViewportCommands({
@@ -6687,6 +7035,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       toast: (message) => toastView.show(message),
       toggleDraw: (mode) => toggleDraw(mode),
       drawState: () => drawState,
+      surfaceDiagnostics: surfaceDiagnosticsSnapshot,
     })
 
     const unsubscribe = store.subscribe(sync)
