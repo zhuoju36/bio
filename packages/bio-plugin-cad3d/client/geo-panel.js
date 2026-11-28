@@ -19,6 +19,7 @@ import {
   formatLength,
   formatNumber,
   formatVec3,
+  formatVolume,
   groupObjects,
   layerNameOf,
   layerRows,
@@ -41,6 +42,7 @@ const ROW_ICONS = Object.freeze({
   'loft-surface': '▤',
   'sweep-surface': '⌁',
   'patch-surface': '⬠',
+  mesh: '▦',
 })
 
 /** 生成曲面：显示网格与面积来自内核（P172），平面面仍走文档三角化。 */
@@ -484,6 +486,27 @@ function appendProps(doc, root, summary) {
     add('偏移距离', summary.distance === undefined ? '—' : formatLength(summary.distance))
     // 采样近似值：精确长度以内核 offsetGeoCurve 的 B-Rep 结果为准。
     add('长度（近似）', summary.length === undefined ? '—' : formatLength(summary.length))
+  } else if (summary.kind === 'mesh') {
+    // 顶点/三角/体积是文档自带的离散值；体积优先内核 measure（同值），
+    // 未测量时用客户端 meshVolume 兜底，避免属性区一片「—」。
+    add('顶点', `${summary.vertexCount ?? 0} 个`)
+    add('三角', `${summary.triangleCount ?? 0} 个`)
+    add('体积', summary.volume === undefined ? '—' : formatVolume(summary.volume))
+    const bounds = summary.kernelBounds ?? summary.meshBounds
+    if (
+      bounds !== undefined &&
+      Array.isArray(bounds.min) &&
+      Array.isArray(bounds.max)
+    ) {
+      add('包围盒', `(${formatVec3(bounds.min)}) ~ (${formatVec3(bounds.max)}) m`)
+    } else {
+      add('包围盒', '—')
+    }
+    // 内核测量未就绪时如实显示「—」，不拿客户端近似值冒充内核面积/流形。
+    add('面积', Number.isFinite(summary.kernelArea) ? formatArea(summary.kernelArea) : '—')
+    add('流形', typeof summary.manifold === 'boolean' ? (summary.manifold ? '是' : '否') : '—')
+    if (typeof summary.meshId === 'string') add('内核网格', summary.meshId)
+    if (typeof summary.meshError === 'string') add('内核错误', summary.meshError)
   } else if (summary.kind === 'planar-surface') {
     if (Array.isArray(summary.corners)) {
       add('角点', `${summary.corners.length} 个`)
@@ -559,6 +582,11 @@ export function createGeoObjectsPanel(session, options = {}) {
   const surfaceSession =
     options.surfaceSession !== null && typeof options.surfaceSession === 'object'
       ? options.surfaceSession
+      : null
+  /** 网格内核状态（P176/M5b）：measure/area/manifold 由它提供，面板自己不 fetch。 */
+  const meshSession =
+    options.meshSession !== null && typeof options.meshSession === 'object'
+      ? options.meshSession
       : null
 
   /** 对话框型动作的统一入口：缺能力给可读原因，抛错原文进 toast。 */
@@ -842,6 +870,7 @@ export function createGeoObjectsPanel(session, options = {}) {
           ['点', groups.points],
           ['曲线', groups.curves],
           ['面', groups.surfaces],
+          ['网格', groups.meshes],
         ]
         const selectedIds =
           Array.isArray(state.selectedIds) && state.selectedIds.length > 0
@@ -890,7 +919,7 @@ export function createGeoObjectsPanel(session, options = {}) {
         if (rendered === 0) {
           const empty = doc.createElement('p')
           empty.className = 'bio-geo-panel-empty'
-          setText(empty, '文档中还没有几何对象。用「点…」创建第一个点。')
+          setText(empty, '文档中还没有几何对象。用「点…」创建第一个点，或「导入网格…」。')
           scroll.append(empty)
         }
 
@@ -899,10 +928,17 @@ export function createGeoObjectsPanel(session, options = {}) {
           selectedId === null || typeof surfaceSession?.getInfo !== 'function'
             ? undefined
             : surfaceSession.getInfo(selectedId)
+        const meshInfo =
+          selectedId === null || typeof meshSession?.getInfo !== 'function'
+            ? undefined
+            : meshSession.getInfo(selectedId)
         const summary =
           selectedId === null
             ? null
-            : describeObject(state.document, selectedId, { surface: surfaceInfo })
+            : describeObject(state.document, selectedId, {
+                surface: surfaceInfo,
+                mesh: meshInfo,
+              })
         if (summary === null) {
           appendPropsHint(doc, props)
         } else {
@@ -916,11 +952,15 @@ export function createGeoObjectsPanel(session, options = {}) {
         typeof surfaceSession?.subscribe === 'function'
           ? surfaceSession.subscribe(render)
           : () => {}
+      // 网格测量/内核错误异步变化时，属性区自动从「—」变成数字。
+      const unsubscribeMesh =
+        typeof meshSession?.subscribe === 'function' ? meshSession.subscribe(render) : () => {}
       render()
 
       return () => {
         unsubscribe()
         unsubscribeSurface()
+        unsubscribeMesh()
         root.remove()
       }
     },

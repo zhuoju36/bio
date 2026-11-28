@@ -8,11 +8,13 @@
  *  - 圆/弧/椭圆/样条：`THREE.Line` 绘制采样折线，闭合曲线首尾相连，
  *    选中高亮与直线同一套材质逻辑（P170/M2a）；
  *  - 矩形面：两个三角形的 `THREE.Mesh`（DoubleSide、半透明）+ 边界线；
+ *  - 三角网格（P176/M5b）：文档自带 base64 几何，画成 `THREE.Mesh` +
+ *    `MeshStandardMaterial`（token 色、DoubleSide），与点/线/面一样参与拾取；
  *  - 生成曲面（P172/M3）：网格来自 `geo-surface-session.js` 的内核
  *    tessellate（positions/normals/indices + edges），同样半透明 + 边界线，
  *    与平面面共用拾取优先级；内核还没就绪时**不画**，状态由面板显示；
  *  - 拾取：Raycaster 命中后整理成 `{id, kind, distance}`，交给 `pickByPriority`
- *    统一执行「点 > 线 > 面」；阈值按相机距离换算成屏幕像素；
+ *    统一执行「点 > 线 > 面 > 网格」；阈值按相机距离换算成屏幕像素；
  *  - 空白点击：`onPick(null)`，由命令层决定清空选择。
  *
  * 颜色从 `--bio-*` token 读（three 的材质只吃数字，读不到时用同一套缺省色），
@@ -327,6 +329,50 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   }
 
   /**
+   * 三角网格（P176/M5b）：几何直接来自文档（base64 已在 `geo-model` 解码），
+   * 不经过内核，所以和点/线/面同一次 rebuild 画出来。
+   *
+   * 用 `MeshStandardMaterial`（视口本来就有环境光 + 两盏方向光）：实体网格要有
+   * 明暗才读得出形体；`DoubleSide` 让导入网格即使法向朝内也看得见。锁定层仍
+   * 绘制、置灰降透明，并进入 `lockedIds`（点得中但不参与选择）。
+   */
+  function addMesh(definition, selected) {
+    const positions = definition.positions
+    const indices = definition.indices
+    if (!positions || positions.length < 9 || !indices || indices.length === 0) return
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+    if (
+      definition.normals &&
+      definition.normals.length === positions.length
+    ) {
+      geometry.setAttribute('normal', new THREE.BufferAttribute(definition.normals, 3))
+    } else {
+      geometry.computeVertexNormals()
+    }
+    geometry.setIndex(new THREE.BufferAttribute(indices, 1))
+    const locked = definition.locked === true
+    const base = colorFromDefinition(definition, colors.surface)
+    const material = new THREE.MeshStandardMaterial({
+      color: locked ? colors.locked : selected ? colors.selected : base,
+      side: THREE.DoubleSide,
+      roughness: 0.72,
+      metalness: 0.05,
+      transparent: locked,
+      opacity: locked ? 0.4 : 1,
+      depthWrite: locked !== true,
+    })
+    const object = new THREE.Mesh(geometry, material)
+    object.renderOrder = 0
+    object.userData.geoId = definition.id
+    object.userData.geoKind = 'mesh'
+    track(geometry, material)
+    root.add(object)
+    pickables.push(object)
+    if (locked) lockedIds.add(definition.id)
+  }
+
+  /**
    * 生成曲面的内核网格：`positions/normals/indices` 直接进 BufferGeometry，
    * `edges` 单独画一条 LineSegments（可选边界线，不参与拾取）。
    *
@@ -404,6 +450,11 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     const isSelected = (definition) =>
       definition.id === selectedId && definition.locked !== true
 
+    // 网格先画：它是"实体表面"，后画的半透明曲面/线/点仍能叠在上面。
+    for (const mesh of data.meshes) {
+      if (!mesh.visible) continue
+      addMesh(mesh, isSelected(mesh))
+    }
     for (const surface of data.surfaces) {
       if (!surface.visible) continue
       if (surface.kind !== 'planar-surface') {
