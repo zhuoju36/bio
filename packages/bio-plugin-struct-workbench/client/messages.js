@@ -2483,18 +2483,18 @@ export const workbenchMessages = {
     'workbench.assign.group.links': '连接',
     'workbench.assign.group.surfaces': '面',
     'workbench.assign.group.solids': '体块',
-    'workbench.assign.command.node-axes': '节点局部轴…',
-    'workbench.assign.command.node-constraints': '节点约束…',
+    'workbench.assign.command.node-axes': '局部轴…',
+    'workbench.assign.command.node-constraints': '约束…',
     'workbench.assign.command.frame-section': '截面…',
     'workbench.assign.command.material': '材料…',
-    'workbench.assign.command.releases': '端部释放…',
+    'workbench.assign.command.releases': '释放…',
     'workbench.assign.command.orientation': '局部轴…',
     'workbench.assign.command.segments': '细分…',
     'workbench.assign.command.link-stiffness': '刚度…',
-    'workbench.assign.command.surface-section': '面截面…',
+    'workbench.assign.command.surface-section': '截面…',
     'workbench.assign.command.thickness': '厚度…',
-    'workbench.assign.command.surface-behavior': '面行为…',
-    'workbench.assign.command.solid-hint': '单元/分析提示',
+    'workbench.assign.command.surface-behavior': '行为…',
+    'workbench.assign.command.solid-hint': '提示',
     'workbench.assign.kind.frame': '框架',
     'workbench.assign.kind.surface': '面',
     'workbench.assign.kind.solid': '体块',
@@ -5059,11 +5059,11 @@ export const workbenchMessages = {
     'workbench.assign.group.links': 'Links', // needs-review
     'workbench.assign.group.surfaces': 'Areas', // needs-review
     'workbench.assign.group.solids': 'Solids', // needs-review
-    'workbench.assign.command.node-axes': 'Joint local axes…', // needs-review
-    'workbench.assign.command.node-constraints': 'Joint restraints…', // needs-review
+    'workbench.assign.command.node-axes': 'Local axes…', // needs-review
+    'workbench.assign.command.node-constraints': 'Restraints…', // needs-review
     'workbench.assign.command.frame-section': 'Section…', // needs-review
     'workbench.assign.command.material': 'Material…', // needs-review
-    'workbench.assign.command.releases': 'End releases…', // needs-review
+    'workbench.assign.command.releases': 'Releases…', // needs-review
     'workbench.assign.command.orientation': 'Local axes…', // needs-review
     'workbench.assign.command.segments': 'Segments…', // needs-review
     'workbench.assign.command.link-stiffness': 'Stiffness…', // needs-review

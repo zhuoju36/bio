@@ -215,6 +215,10 @@ export function createAssignCommands({ api, source, store }) {
       group: spec.group.id,
       groupLabel: groupLabelOf(spec.groupKey),
       order: spec.order,
+      // 指定页的命令名较长（端部释放/面截面/节点约束…）；small 按钮会把
+      // 标签截成“端部释…”并只剩一个汉字图标（P137 视觉复核）。large 让
+      // 图标+完整标签都可见，14 条命令在 1600px 内仍能排下。
+      size: 'large',
       enabled: enabledFor(store, spec.kind),
       disabledReason: disabledReasonFor(store, spec.kind),
       run: run(spec.kind, spec.open),
