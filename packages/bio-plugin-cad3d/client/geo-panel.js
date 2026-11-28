@@ -533,6 +533,7 @@ function appendPropsHint(doc, root) {
  *     newLayer?: () => object,
  *     renameLayer?: (layerId:string) => object,
  *     colorLayer?: (layerId:string) => object,
+ *     deleteLayer?: (layerId:string) => object,
  *     assignSelected?: () => object,
  *   },
  * }} [options]
@@ -622,26 +623,34 @@ export function createGeoObjectsPanel(session, options = {}) {
           return
         }
         const result = await session.updateLayer(layer.id, patch)
-        if (!result.ok) notify(result.message, 'error')
-      }
-
-      async function removeLayer(layer) {
-        if (typeof session.deleteLayer !== 'function') {
-          notify('几何会话尚未就绪，无法删除图层。', 'error')
-          return
-        }
-        // 不自动 moveTo、也不关按钮：当前层/最后一层/在用层的 409 原文要直接
-        // 给用户看（含 objectIds），“为什么删不掉”比一个灰按钮更有用。
-        const result = await session.deleteLayer(layer.id)
         if (!result.ok) {
           notify(result.message, 'error')
           return
         }
-        const moved =
-          Array.isArray(result.moved) && result.moved.length > 0
-            ? `，已迁移 ${result.moved.length} 个对象`
-            : ''
-        notify(`已删除图层 ${result.deleted ?? layer.id}${moved}。`, 'info')
+        // 先选中再锁定：锁定对象不可编辑，保留选中高亮会让用户以为还能删/移。
+        // 只清掉落在该层上的选择，用户选中的其它层对象不受影响。
+        if (patch.locked === true) clearSelectionOnLayer(layer.id)
+      }
+
+      /** 选择里只要有对象属于 `layerId`，就整体清空（选择是"用户正在操作的集合"）。 */
+      function clearSelectionOnLayer(layerId) {
+        const state = session.getState?.() ?? {}
+        const objects = Array.isArray(state.document?.objects) ? state.document.objects : []
+        const selected = Array.isArray(state.selectedIds)
+          ? state.selectedIds
+          : state.selectedId === null || state.selectedId === undefined
+            ? []
+            : [state.selectedId]
+        const onLayer = selected.some((id) => {
+          const object = objects.find((item) => item?.id === id)
+          return object?.layerId === layerId
+        })
+        if (onLayer && typeof session.select === 'function') session.select(null)
+      }
+
+      function removeLayer(layer) {
+        // 删除统一走对话框：层上有对象时由用户选迁移目标层，409 只是第二道闸门。
+        runAction('deleteLayer', layer.id)
       }
 
       async function makeCurrent(layer) {

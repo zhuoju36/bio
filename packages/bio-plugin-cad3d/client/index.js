@@ -27,6 +27,7 @@ import {
   GEO_DIALOG_STYLES,
   openAssignLayerDialog,
   openCircleDialog,
+  openDeleteLayerDialog,
   openEllipseDialog,
   openExtrudeSurfaceDialog,
   openLayerEditDialog,
@@ -261,17 +262,16 @@ export default {
         if (id === null) return { ok: false, message: '先在图层面板选择一个图层。' }
         return openLayerEditDialog(api, { session: geoSession, layerId: id, mode: 'color' })
       },
-      deleteLayer: async (layerId) => {
+      deleteLayer: (layerId) => {
         const id = resolveLayerId(layerId)
         if (id === null) return { ok: false, message: '先在图层面板选择一个图层。' }
-        const result = await geoSession.deleteLayer(id)
-        if (!result.ok) return result
-        const moved =
-          Array.isArray(result.moved) && result.moved.length > 0
-            ? `，已迁移 ${result.moved.length} 个对象`
-            : ''
-        notify(`已删除图层 ${result.deleted ?? id}${moved}。`, 'info')
-        return result
+        const rows = layerRows(geoSession.getState().document)
+        const layer = rows.find((row) => row.id === id)
+        if (layer === undefined) {
+          return { ok: false, message: `图层 ${id} 不存在，无法删除。` }
+        }
+        // 面板行按钮与功能区命令共用这一条入口：层上有对象时先选迁移目标层。
+        return openDeleteLayerDialog(api, { session: geoSession, layer, layers: rows })
       },
       setCurrentLayer: async () => {
         const id = resolveLayerId()
@@ -314,6 +314,7 @@ export default {
         newLayer: layerActions.newLayer,
         renameLayer: layerActions.renameLayer,
         colorLayer: layerActions.colorLayer,
+        deleteLayer: layerActions.deleteLayer,
         assignSelected: layerActions.assignLayer,
       },
     })

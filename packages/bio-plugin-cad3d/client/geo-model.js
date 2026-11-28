@@ -244,6 +244,56 @@ export function layerRows(document) {
     })
 }
 
+/**
+ * 删除图层时可迁移的目标层：排除被删层自身，按图层面板的顺序返回
+ * `{id, name, count}`。
+ *
+ * 入参就是 {@link layerRows} 的输出（面板行已经数好对象数），这里不再重算，
+ * 避免"对话框里的 N"和"面板上的 N"出现两套口径。返回新对象，调用方可以直接
+ * 当 `<option>` 数据源；非法/缺失字段的条目跳过而不是抛异常。
+ */
+export function layerDeleteTargets(layers, layerId) {
+  if (!Array.isArray(layers)) return []
+  const excluded = typeof layerId === 'string' ? layerId : ''
+  const rows = []
+  for (let index = 0; index < layers.length; index += 1) {
+    const layer = layers[index]
+    if (!isRecord(layer)) continue
+    const id = typeof layer.id === 'string' ? layer.id : ''
+    if (id === '' || id === excluded) continue
+    const count = Number.isFinite(layer.count) && layer.count > 0 ? Math.floor(layer.count) : 0
+    rows.push({
+      id,
+      name: typeof layer.name === 'string' ? layer.name : '',
+      count,
+      order: Number.isFinite(layer.order) ? layer.order : index,
+      index,
+    })
+  }
+  rows.sort((a, b) => (a.order === b.order ? a.index - b.index : a.order - b.order))
+  return rows.map(({ id, name, count }) => ({ id, name, count }))
+}
+
+/**
+ * 删除图层的请求体：空层不带 `moveTo`；有对象时**必须**给出目标层，而且不能
+ * 指向被删层自己。
+ *
+ * 返回 `{ok:true,payload}` 或 `{ok:false,message}`（而不是抛异常），对话框可以
+ * 直接把 message 放进内联错误条；服务端 409 是第二道闸门，不是唯一入口。
+ */
+export function buildDeleteLayerPayload(layer, moveTo) {
+  const id = typeof layer?.id === 'string' ? layer.id.trim() : ''
+  if (id === '') return { ok: false, message: '删除图层需要图层 id。' }
+  const count = Number.isFinite(layer?.count) && layer.count > 0 ? Math.floor(layer.count) : 0
+  if (count === 0) return { ok: true, payload: { id } }
+  const target = typeof moveTo === 'string' ? moveTo.trim() : ''
+  if (target === '') {
+    return { ok: false, message: `图层上有 ${count} 个对象，请选择迁移目标图层后再删除。` }
+  }
+  if (target === id) return { ok: false, message: '迁移目标不能是被删除的图层本身。' }
+  return { ok: true, payload: { id, moveTo: target } }
+}
+
 /** 按图层分组（保持文档顺序）；用于“层级视图”与统计测试。 */
 export function groupObjectsByLayer(document) {
   if (!isArchDocument(document)) return []
