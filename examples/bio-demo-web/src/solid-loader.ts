@@ -50,6 +50,22 @@ export interface OcctShape extends OcctDeletable {
   IsSame(other: OcctShape): boolean
 }
 
+/**
+ * embind 的 `TopoDS_Face` / `TopoDS_Wire` / `TopoDS_Edge` / `TopoDS_Vertex`。
+ *
+ * 运行时有**类型检查**：`BRep_Tool.Triangulation` 只认 `TopoDS_Face` 实例，
+ * `BRepBuilderAPI_MakeFace_15` 只认 `TopoDS_Wire` 实例；传基类 `TopoDS_Shape`
+ * 会抛 BindingError。类型层它们有相同的成员，所以用别名区分"这里是哪种 shape"，
+ * 调用点必须来自对应的 cast 方法（`TopoDS.Face_1` / `MakePolygon.Wire()`）。
+ */
+export type OcctFace = OcctShape
+/** 见 {@link OcctFace}。 */
+export type OcctWire = OcctShape
+/** 见 {@link OcctFace}。 */
+export type OcctEdge = OcctShape
+/** 见 {@link OcctFace}。 */
+export type OcctVertex = OcctShape
+
 /** `gp_Pnt`。 */
 export interface OcctPoint extends OcctDeletable {
   X(): number
@@ -130,6 +146,20 @@ export interface OcctExplorer extends OcctDeletable {
   Next(): void
 }
 
+/**
+ * `TopExp_Explorer` 的构造器。
+ *
+ * 这个绑定只有两个构造重载：`_1` 是无参默认构造（0 参），`_2` 是
+ * `(shape, toFind, toAvoid)` **三参**。按 2 参调用会抛
+ * `BindingError: ... expected (3) parameters`，整个请求失败（p169 spike 实测）。
+ * 所以这里用显式签名而不是可变参数构造器，让漏参/错参在类型检查就暴露。
+ */
+export type OcctExplorerConstructor = new (
+  shape: OcctShape,
+  toFind: OcctEnumValue,
+  toAvoid: OcctEnumValue,
+) => OcctExplorer
+
 /** `BRepAdaptor_Curve`。 */
 export interface OcctCurve extends OcctDeletable {}
 
@@ -181,7 +211,32 @@ export interface OcctAnalyzer extends OcctDeletable {
 }
 
 /** `BRepMesh_IncrementalMesh`。 */
-export interface OcctMesher extends OcctDeletable {}
+export interface OcctMesher extends OcctDeletable {
+  IsDone(): boolean
+  GetStatusFlags(): number
+}
+
+/** `BRepBuilderAPI_MakeVertex`。 */
+export interface OcctVertexMaker extends OcctDeletable {
+  Vertex(): OcctVertex
+}
+
+/** `BRepBuilderAPI_MakeEdge_3(gp_Pnt, gp_Pnt)`。 */
+export interface OcctEdgeMaker extends OcctDeletable {
+  Edge(): OcctEdge
+}
+
+/** `BRepBuilderAPI_MakePolygon_1()`。 */
+export interface OcctPolygonMaker extends OcctDeletable {
+  Add_1(point: OcctPoint): void
+  Close(): void
+  Wire(): OcctWire
+}
+
+/** `BRepBuilderAPI_MakeFace_15(wire, onlyPlane)`。 */
+export interface OcctFaceMaker extends OcctDeletable {
+  Face(): OcctFace
+}
 
 /** `BRep_Builder`。 */
 export interface OcctBuilder extends OcctDeletable {}
@@ -214,8 +269,20 @@ export interface OcctModule {
   readonly BRepAlgoAPI_Common_3: OcctConstructor<{ Shape(): OcctShape; IsDone?(): boolean } & OcctDeletable>
 
   readonly BRepBuilderAPI_Transform_2: OcctConstructor<{ Shape(): OcctShape } & OcctDeletable>
+  /** 几何 shape（P169/M1b）：顶点 / 两点边 / 折线 wire / 平面面。 */
+  readonly BRepBuilderAPI_MakeVertex: new (point: OcctPoint) => OcctVertexMaker
+  readonly BRepBuilderAPI_MakeEdge_3: new (
+    start: OcctPoint,
+    end: OcctPoint,
+  ) => OcctEdgeMaker
+  readonly BRepBuilderAPI_MakePolygon_1: new () => OcctPolygonMaker
+  readonly BRepBuilderAPI_MakeFace_15: new (
+    wire: OcctWire,
+    onlyPlane: boolean,
+  ) => OcctFaceMaker
   readonly BRepMesh_IncrementalMesh_2: OcctConstructor<OcctMesher>
-  readonly TopExp_Explorer_2: OcctConstructor<OcctExplorer>
+  /** `_2` 是三参重载 `(shape, toFind, toAvoid)`；见 {@link OcctExplorerConstructor}。 */
+  readonly TopExp_Explorer_2: OcctExplorerConstructor
   readonly TopLoc_Location_1: OcctConstructor<OcctLocation>
   readonly GProp_GProps_1: OcctConstructor<OcctMassProps>
   readonly Bnd_Box_1: OcctConstructor<OcctBounds>
@@ -253,12 +320,22 @@ export interface OcctModule {
       skipShared: boolean,
       useTriangulation: boolean,
     ): void
+    /** `BRepGProp::LinearProperties`：边/线框长度（米）。 */
+    LinearProperties(
+      shape: OcctShape,
+      props: OcctMassProps,
+      skipShared: boolean,
+      useTriangulation: boolean,
+    ): void
   }
   readonly BRepBndLib: {
     Add(shape: OcctShape, bounds: OcctBounds, useTriangulation: boolean): void
   }
   readonly BRep_Tool: {
-    Triangulation(face: OcctShape, location: OcctLocation): OcctTriangulationHandle
+    /** 只认 `TopoDS_Face` 实例，传基类 shape 会 BindingError。 */
+    Triangulation(face: OcctFace, location: OcctLocation): OcctTriangulationHandle
+    /** 返回顶点坐标（顶点句柄本身不含坐标，坐标在 `TopoDS_Vertex` 的几何点上）。 */
+    Pnt(vertex: OcctVertex): OcctPoint
   }
   readonly BRepTools: {
     Write_2(shape: OcctShape, name: string, progress: OcctProgressHandle): boolean
@@ -270,8 +347,9 @@ export interface OcctModule {
     ): boolean
   }
   readonly TopoDS: {
-    Face_1(shape: OcctShape): OcctShape
-    Edge_1(shape: OcctShape): OcctShape
+    Face_1(shape: OcctShape): OcctFace
+    Edge_1(shape: OcctShape): OcctEdge
+    Vertex_1(shape: OcctShape): OcctVertex
   }
   readonly TopAbs_ShapeEnum: {
     TopAbs_FACE: OcctEnumValue

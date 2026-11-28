@@ -47,6 +47,8 @@ export {
   writeStlAscii,
 } from './mesh.ts'
 export type { MeshIssue, MeshIssueCode, ResolvedTessellation } from './mesh.ts'
+export { GEO_SHAPE_KINDS, parseGeoShapeSpec } from './geo-shape.ts'
+export type { GeoShapeSpecParseResult } from './geo-shape.ts'
 export { base64LengthWithin, decodeBase64, encodeBase64 } from './base64.ts'
 export {
   SOLID_DEFAULT_TIMEOUT_MS,

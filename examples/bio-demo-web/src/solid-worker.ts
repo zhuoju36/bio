@@ -35,6 +35,7 @@ import {
   errorFromUnknown,
   isFiniteNumber,
   normalizeVec3,
+  parseGeoShapeSpec,
   resolveTessellationOptions,
   solidError,
   validateMesh,
@@ -42,6 +43,11 @@ import {
 } from '@zhuoju36/bio-solid'
 import type {
   BooleanOp,
+  GeoShapeInfo,
+  GeoShapeKind,
+  GeoShapeRayHit,
+  GeoShapeSpec,
+  GeoShapeTessellation,
   ImportFormat,
   IoFormat,
   MassProperties,
@@ -64,6 +70,7 @@ import type {
   OcctModule,
   OcctPoint,
   OcctShape,
+  OcctWire,
 } from './solid-loader.ts'
 import type {
   SolidWorkerInitData,
@@ -84,11 +91,23 @@ if (typeof initData.occtDir === 'string' && initData.occtDir.length > 0) {
   process.env.BIO_SOLID_OCCT_DIR = initData.occtDir
 }
 
+interface StoredGeoShape {
+  readonly shape: OcctShape
+  readonly kind: GeoShapeKind
+}
+
 const bodies = new Map<string, OcctShape>()
+/**
+ * 几何 shape 与 body **分开**命名空间：`shape-N` 不会和 `body-N` 撞号，
+ * 调用方把 body 的 id 传进 shape 操作时会得到 `solid-body-not-found`，
+ * 而不是误操作另一个对象。
+ */
+const geoShapes = new Map<string, StoredGeoShape>()
 let loaded: OcctLoadResult | null = null
 let initError: SolidKernelError | null = null
 let initPromise: Promise<OcctLoadResult> | null = null
 let sequence = 0
+let geoSequence = 0
 let fileSequence = 0
 
 /* ─────────────────────────── 初始化 ─────────────────────────── */
@@ -242,10 +261,12 @@ function faceCountOf(oc: OcctModule, shape: OcctShape): number {
   return count
 }
 
-function boundsOf(oc: OcctModule, shape: OcctShape): SolidBBox {
+function boundsOf(oc: OcctModule, shape: OcctShape, useTriangulation = true): SolidBBox {
   const bounds = new oc.Bnd_Box_1()
   try {
-    oc.BRepBndLib.Add(shape, bounds, true)
+    // body 用已有三角化加速；几何 shape 建完还没有网格（或网格是 wire），
+    // 必须让 OCCT 直接按几何算，否则会拿到空盒（spike 结论）。
+    oc.BRepBndLib.Add(shape, bounds, useTriangulation)
     const min: Vec3 = [bounds.GetXmin(), bounds.GetYmin(), bounds.GetZmin()]
     const max: Vec3 = [bounds.GetXmax(), bounds.GetYmax(), bounds.GetZmax()]
     if (min.some((value) => !Number.isFinite(value)) || max.some((value) => !Number.isFinite(value))) {
@@ -547,6 +568,56 @@ function opTransform(oc: OcctModule, payload: unknown): unknown {
 }
 
 /**
+ * 从 B-Rep 边离散出折线（不是网格边界）。
+ *
+ * 实体网格化与几何 shape（edge / polyline）的线框共用这一条路径：直线得到
+ * 两个点，圆弧按 `chord` 折线化；`GCPnts_QuasiUniformDeflection` 的返回点
+ * 是有序的，所以多段线的段顺序天然正确。
+ */
+function collectEdges(oc: OcctModule, shape: OcctShape, chord: number): MeshEdge[] {
+  const edges: MeshEdge[] = []
+  const edgeExplorer = new oc.TopExp_Explorer_2(
+    shape,
+    oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+    oc.TopAbs_ShapeEnum.TopAbs_SHAPE,
+  )
+  try {
+    while (edgeExplorer.More()) {
+      const rawEdge = edgeExplorer.Current()
+      const edge = oc.TopoDS.Edge_1(rawEdge)
+      safeDelete(rawEdge)
+      const curve = new oc.BRepAdaptor_Curve_2(edge)
+      const deflection = new oc.GCPnts_QuasiUniformDeflection_2(curve, chord, 1e-7)
+      try {
+        if (deflection.IsDone() && deflection.NbPoints() >= 2) {
+          const points: number[] = []
+          const count = deflection.NbPoints()
+          for (let index = 1; index <= count; index += 1) {
+            const point = deflection.Value(index)
+            try {
+              points.push(point.X(), point.Y(), point.Z())
+            } finally {
+              safeDelete(point)
+            }
+          }
+          if (points.length % 3 === 0 && points.length > 0) {
+            edges.push({ points: Float32Array.from(points) })
+          }
+        }
+      } finally {
+        safeDelete(deflection)
+        safeDelete(curve)
+        safeDelete(edge)
+      }
+      edgeExplorer.Next()
+    }
+  } finally {
+    safeDelete(edgeExplorer)
+  }
+  return edges
+}
+
+/**
  * 网格化。返回 `MeshData` + 面数；`edges` 从 B-Rep 边离散（不是网格边界），
  * 这样直线/圆弧在低 LOD 下也不会变成锯齿。
  */
@@ -689,45 +760,7 @@ function tessellateShape(
     safeDelete(faceExplorer)
   }
 
-  const edges: MeshEdge[] = []
-  const edgeExplorer = new oc.TopExp_Explorer_2(
-    shape,
-    oc.TopAbs_ShapeEnum.TopAbs_EDGE,
-    oc.TopAbs_ShapeEnum.TopAbs_SHAPE,
-  )
-  try {
-    while (edgeExplorer.More()) {
-      const rawEdge = edgeExplorer.Current()
-      const edge = oc.TopoDS.Edge_1(rawEdge)
-      safeDelete(rawEdge)
-      const curve = new oc.BRepAdaptor_Curve_2(edge)
-      const deflection = new oc.GCPnts_QuasiUniformDeflection_2(curve, chord, 1e-7)
-      try {
-        if (deflection.IsDone() && deflection.NbPoints() >= 2) {
-          const points: number[] = []
-          const count = deflection.NbPoints()
-          for (let index = 1; index <= count; index += 1) {
-            const point = deflection.Value(index)
-            try {
-              points.push(point.X(), point.Y(), point.Z())
-            } finally {
-              safeDelete(point)
-            }
-          }
-          if (points.length % 3 === 0 && points.length > 0) {
-            edges.push({ points: Float32Array.from(points) })
-          }
-        }
-      } finally {
-        safeDelete(deflection)
-        safeDelete(curve)
-        safeDelete(edge)
-      }
-      edgeExplorer.Next()
-    }
-  } finally {
-    safeDelete(edgeExplorer)
-  }
+  const edges = collectEdges(oc, shape, chord)
 
   const faceCount = faceIndex
   const mesh: MeshData = {
@@ -1056,6 +1089,380 @@ function opStatus(oc: OcctModule, payload: unknown): unknown {
   }
 }
 
+/* ─────────────────── 几何 shape（P169/M1b） ─────────────────── */
+
+function makeVertexShape(oc: OcctModule, point: Vec3): OcctShape {
+  const pnt = new oc.gp_Pnt_3(point[0], point[1], point[2])
+  try {
+    const maker = new oc.BRepBuilderAPI_MakeVertex(pnt)
+    try {
+      return maker.Vertex()
+    } finally {
+      safeDelete(maker)
+    }
+  } finally {
+    // 构造器本身抛异常（极端坐标）时也要回收 gp_Pnt。
+    safeDelete(pnt)
+  }
+}
+
+function makeEdgeShape(oc: OcctModule, start: Vec3, end: Vec3): OcctShape {
+  const p1 = new oc.gp_Pnt_3(start[0], start[1], start[2])
+  try {
+    const p2 = new oc.gp_Pnt_3(end[0], end[1], end[2])
+    try {
+      const maker = new oc.BRepBuilderAPI_MakeEdge_3(p1, p2)
+      try {
+        return maker.Edge()
+      } finally {
+        safeDelete(maker)
+      }
+    } finally {
+      safeDelete(p2)
+    }
+  } finally {
+    safeDelete(p1)
+  }
+}
+
+/**
+ * `MakePolygon_1` + `Add_1` + 可选 `Close()`。
+ *
+ * `Wire()` 返回的是 `TopoDS_Wire` 实例；`MakeFace_15` 运行时只认这个类型，
+ * 传 `TopoDS_Shape` 基类会 BindingError（p169 spike）。所以 face 必须复用
+ * 这里的返回值，不能拿 `TopoDS.Shape()` 之类的通用句柄去凑。
+ */
+function makeWireShape(oc: OcctModule, points: readonly Vec3[], closed: boolean): OcctWire {
+  const maker = new oc.BRepBuilderAPI_MakePolygon_1()
+  try {
+    for (const point of points) {
+      const pnt = new oc.gp_Pnt_3(point[0], point[1], point[2])
+      try {
+        maker.Add_1(pnt)
+      } finally {
+        safeDelete(pnt)
+      }
+    }
+    if (closed) maker.Close()
+    return maker.Wire()
+  } finally {
+    safeDelete(maker)
+  }
+}
+
+function makeGeoShape(oc: OcctModule, spec: GeoShapeSpec): OcctShape {
+  switch (spec.kind) {
+    case 'vertex':
+      return makeVertexShape(oc, spec.point)
+    case 'edge':
+      return makeEdgeShape(oc, spec.start, spec.end)
+    case 'polyline':
+      return makeWireShape(oc, spec.points, spec.closed)
+    case 'face': {
+      const wire = makeWireShape(oc, spec.points, true)
+      try {
+        const maker = new oc.BRepBuilderAPI_MakeFace_15(wire, false)
+        try {
+          const face = maker.Face()
+          if (face.IsNull()) {
+            safeDelete(face)
+            throw solidError('solid-operation-failed', 'MakeFace 返回了空面（点可能退化）')
+          }
+          return face
+        } finally {
+          safeDelete(maker)
+        }
+      } finally {
+        safeDelete(wire)
+      }
+    }
+  }
+}
+
+function registerGeoShape(shape: OcctShape, kind: GeoShapeKind): string {
+  if (shape.IsNull()) {
+    safeDelete(shape)
+    throw solidError('solid-operation-failed', '内核返回了空 shape')
+  }
+  if (geoShapes.size >= maxBodies) {
+    safeDelete(shape)
+    throw solidError(
+      'solid-memory-limit',
+      `shape 数已达上限 ${maxBodies}；请 disposeGeoShape 不再需要的对象。`,
+    )
+  }
+  try {
+    guardHeap()
+  } catch (error) {
+    // 预算拒绝时新 shape 还没进 Map，必须在这里回收，否则 wasm 线性内存只增不减。
+    safeDelete(shape)
+    throw error
+  }
+  geoSequence += 1
+  const shapeId = `shape-${geoSequence}`
+  geoShapes.set(shapeId, { shape, kind })
+  return shapeId
+}
+
+function geoShapeEntry(shapeId: string): StoredGeoShape {
+  const entry = geoShapes.get(shapeId)
+  if (entry === undefined) {
+    throw solidError(
+      'solid-body-not-found',
+      `shape 不存在或已 dispose：${shapeId}`,
+      'shapeId',
+    )
+  }
+  return entry
+}
+
+/**
+ * shape 信息。
+ *
+ * 长度/面积用 `GProp` 的精确积分（不读网格），所以 4×2 面正好 8 m²，
+ * 与 UI 端解析面积同口径。faceCount 用拓扑探索器而不是按 kind 猜：
+ * 如果 OCCT 把多边形建成了 0 个面的退化形状，这里能暴露出来。
+ */
+function geoInfoOf(
+  oc: OcctModule,
+  shape: OcctShape,
+  kind: GeoShapeKind,
+  shapeId: string,
+): GeoShapeInfo {
+  const bounds = boundsOf(oc, shape, false)
+  const faceCount = faceCountOf(oc, shape)
+  if (kind === 'edge' || kind === 'polyline') {
+    const props = new oc.GProp_GProps_1()
+    try {
+      oc.BRepGProp.LinearProperties(shape, props, false, false)
+      const length = props.Mass()
+      if (!isFiniteNumber(length) || length < 0) {
+        throw solidError(
+          'solid-operation-failed',
+          `shape ${shapeId} 的长度不是有限非负数：${String(length)}`,
+        )
+      }
+      return { shapeId, kind, bounds, faceCount, length }
+    } finally {
+      safeDelete(props)
+    }
+  }
+  if (kind === 'face') {
+    const props = new oc.GProp_GProps_1()
+    try {
+      oc.BRepGProp.SurfaceProperties_1(shape, props, false, false)
+      const area = props.Mass()
+      if (!isFiniteNumber(area) || area <= 0) {
+        throw solidError(
+          'solid-operation-failed',
+          `shape ${shapeId} 的面积不是有限正数：${String(area)}`,
+        )
+      }
+      return { shapeId, kind, bounds, faceCount, area }
+    } finally {
+      safeDelete(props)
+    }
+  }
+  return { shapeId, kind, bounds, faceCount }
+}
+
+/**
+ * vertex / edge / polyline 的网格化。
+ *
+ * 契约允许 `positions` / `indices` 为空，但"点/边也要能画"：顶点给一个
+ * 位置点，边与折线给 `edges` 折线并同时把折点摊进 `positions`，渲染端两种
+ * 数据都能用。`faceOfTriangle` 没有三角形，长度必须为 0（`validateMesh`）。
+ */
+function wireframeTessellation(
+  oc: OcctModule,
+  shape: OcctShape,
+  kind: Exclude<GeoShapeKind, 'face'>,
+  chord: number,
+): GeoShapeTessellation {
+  if (kind === 'vertex') {
+    const point = oc.BRep_Tool.Pnt(shape)
+    try {
+      const mesh: MeshData = {
+        positions: Float32Array.from([point.X(), point.Y(), point.Z()]),
+        normals: Float32Array.from([0, 0, 1]),
+        indices: new Uint32Array(0),
+        faceOfTriangle: new Uint32Array(0),
+        edges: [],
+      }
+      const issues = validateMesh(mesh, 0)
+      if (issues.length > 0) {
+        const first = issues[0]
+        throw solidError('solid-invalid-mesh', first?.message ?? '单点网格不自洽', first?.field)
+      }
+      return { mesh, faceCount: 0 }
+    } finally {
+      safeDelete(point)
+    }
+  }
+  const edges = collectEdges(oc, shape, chord)
+  const coordinates: number[] = []
+  for (const edge of edges) {
+    for (let index = 0; index < edge.points.length; index += 1) {
+      const value = edge.points[index]
+      if (value !== undefined) coordinates.push(value)
+    }
+  }
+  const mesh: MeshData = {
+    positions: Float32Array.from(coordinates),
+    normals: new Float32Array(coordinates.length),
+    indices: new Uint32Array(0),
+    faceOfTriangle: new Uint32Array(0),
+    edges,
+  }
+  const issues = validateMesh(mesh, 0)
+  if (issues.length > 0) {
+    const first = issues[0]
+    throw solidError('solid-invalid-mesh', first?.message ?? '线框网格不自洽', first?.field)
+  }
+  return { mesh, faceCount: 0 }
+}
+
+/**
+ * 面 shape 的射线拾取。
+ *
+ * 与 body 的 `rayQuery` 分开：`IntCurvesFace` 的 `Face(1)` 是参数最小
+ * （可能落在射线**背后**）的命中，不是"从原点沿方向最近的命中"。
+ * shape 拾取必须过滤 `WParameter < 0` 再取最小，否则从面背后打一条射线
+ * 会得到负距离的"命中"。
+ */
+function raycastFaceShape(
+  oc: OcctModule,
+  shape: OcctShape,
+  ray: { origin: Vec3; direction: Vec3 },
+): GeoShapeRayHit | null {
+  const direction = normalizeVec3(ray.direction)
+  if (direction === null) {
+    throw solidError('solid-invalid-parameter', 'ray.direction 不能是零向量', 'ray.direction')
+  }
+  const origin = new oc.gp_Pnt_3(ray.origin[0], ray.origin[1], ray.origin[2])
+  const dir = new oc.gp_Dir_4(direction[0], direction[1], direction[2])
+  const line = new oc.gp_Lin_3(origin, dir)
+  const intersector = new oc.IntCurvesFace_ShapeIntersector()
+  try {
+    // 范围按 spike 的 ±1e6 m；线参数与米同值（gp_Lin 方向已归一化）。
+    intersector.Load(shape, 1e-6)
+    intersector.Perform_1(line, -1e6, 1e6)
+    if (!intersector.IsDone() || intersector.NbPnt() === 0) return null
+    let bestIndex = 0
+    let bestDistance = Number.POSITIVE_INFINITY
+    const count = intersector.NbPnt()
+    for (let index = 1; index <= count; index += 1) {
+      const parameter = intersector.WParameter(index)
+      if (!isFiniteNumber(parameter) || parameter < 0) continue
+      if (parameter < bestDistance) {
+        bestDistance = parameter
+        bestIndex = index
+      }
+    }
+    if (bestIndex === 0) return null
+    const face = intersector.Face(bestIndex)
+    const point = intersector.Pnt(bestIndex)
+    try {
+      const faceId = findFaceId(oc, shape, face)
+      if (faceId < 0) {
+        throw solidError('solid-operation-failed', '射线命中的面不在该 shape 的面表里')
+      }
+      return {
+        faceId,
+        point: [point.X(), point.Y(), point.Z()],
+        distance: bestDistance,
+      }
+    } finally {
+      safeDelete(point)
+      safeDelete(face)
+    }
+  } finally {
+    safeDelete(intersector)
+    safeDelete(line)
+    safeDelete(dir)
+    safeDelete(origin)
+  }
+}
+
+function opGeoCreate(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const parsed = parseGeoShapeSpec(record.spec)
+  if (!parsed.ok) throw parsed.error
+  const shape = makeGeoShape(oc, parsed.spec)
+  const shapeId = registerGeoShape(shape, parsed.spec.kind)
+  try {
+    return geoInfoOf(oc, shape, parsed.spec.kind, shapeId)
+  } catch (error) {
+    geoShapes.delete(shapeId)
+    safeDelete(shape)
+    throw error
+  }
+}
+
+function opGeoUpdate(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const shapeId = requireString(record, 'shapeId')
+  const existing = geoShapeEntry(shapeId)
+  const parsed = parseGeoShapeSpec(record.spec)
+  if (!parsed.ok) throw parsed.error
+  // 先建新 shape；建失败时旧 shape 原样保留（契约要求 update 失败不破坏旧对象）。
+  const shape = makeGeoShape(oc, parsed.spec)
+  try {
+    const info = geoInfoOf(oc, shape, parsed.spec.kind, shapeId)
+    geoShapes.set(shapeId, { shape, kind: parsed.spec.kind })
+    safeDelete(existing.shape)
+    return info
+  } catch (error) {
+    safeDelete(shape)
+    throw error
+  }
+}
+
+function opGeoTessellate(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const shapeId = requireString(record, 'shapeId')
+  const entry = geoShapeEntry(shapeId)
+  const options = record.options === undefined ? undefined : (record.options as TessellationOptions)
+  if (entry.kind === 'face') {
+    // 面复用实体网格化：BRepMesh + BRep_Tool.Triangulation + 边界折线。
+    const result = tessellateShape(oc, entry.shape, options)
+    return { mesh: result.mesh, faceCount: result.faceCount } satisfies GeoShapeTessellation
+  }
+  // 线框没有三角化参数，但仍校验 options，保证"坏 LOD 一律 400"的口径一致。
+  const resolved = resolveTessellationOptions(options)
+  if (!resolved.ok) throw resolved.error
+  return wireframeTessellation(oc, entry.shape, entry.kind, resolved.value.chord)
+}
+
+function opGeoRaycast(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const shapeId = requireString(record, 'shapeId')
+  const entry = geoShapeEntry(shapeId)
+  const rayRaw = requireRecord(record.ray, 'ray')
+  const ray = {
+    origin: asVec3(rayRaw.origin, 'ray.origin'),
+    direction: asVec3(rayRaw.direction, 'ray.direction'),
+  }
+  // M1b 只做面拾取；线/点返回 null 而不是报错（调用方按"没命中"处理）。
+  if (entry.kind !== 'face') {
+    if (normalizeVec3(ray.direction) === null) {
+      throw solidError('solid-invalid-parameter', 'ray.direction 不能是零向量', 'ray.direction')
+    }
+    return null
+  }
+  return raycastFaceShape(oc, entry.shape, ray)
+}
+
+function opGeoDispose(payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const shapeId = requireString(record, 'shapeId')
+  const entry = geoShapes.get(shapeId)
+  if (entry === undefined) return { disposed: false }
+  geoShapes.delete(shapeId)
+  safeDelete(entry.shape)
+  return { disposed: true }
+}
+
 /* ─────────────────────────── 分发 ─────────────────────────── */
 
 async function dispatch(request: SolidWorkerRequest): Promise<unknown> {
@@ -1080,6 +1487,16 @@ async function dispatch(request: SolidWorkerRequest): Promise<unknown> {
       return opExport(oc, request.payload)
     case 'dispose':
       return opDispose(request.payload)
+    case 'geo-create':
+      return opGeoCreate(oc, request.payload)
+    case 'geo-update':
+      return opGeoUpdate(oc, request.payload)
+    case 'geo-tessellate':
+      return opGeoTessellate(oc, request.payload)
+    case 'geo-raycast':
+      return opGeoRaycast(oc, request.payload)
+    case 'geo-dispose':
+      return opGeoDispose(request.payload)
   }
 }
 

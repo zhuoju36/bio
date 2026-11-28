@@ -14,6 +14,7 @@
 
 import type {
   BooleanOp,
+  GeoShapeSpec,
   ImportFormat,
   IoFormat,
   PrimitiveKind,
@@ -34,6 +35,12 @@ export const SOLID_WORKER_OPS = [
   'import',
   'export',
   'dispose',
+  // 几何 shape（P169/M1b）：与 body 分开的命名空间，但共用同一个 worker。
+  'geo-create',
+  'geo-update',
+  'geo-tessellate',
+  'geo-raycast',
+  'geo-dispose',
 ] as const
 
 /** 操作名。 */
@@ -137,6 +144,31 @@ export interface ExportPayload {
 
 export interface DisposePayload {
   readonly bodyId: string
+}
+
+/* ───────────── 几何 shape（P169/M1b）───────────── */
+
+export interface CreateGeoShapePayload {
+  readonly spec: GeoShapeSpec
+}
+
+export interface UpdateGeoShapePayload {
+  readonly shapeId: string
+  readonly spec: GeoShapeSpec
+}
+
+export interface TessellateGeoShapePayload {
+  readonly shapeId: string
+  readonly options?: TessellationOptions
+}
+
+export interface RaycastGeoShapePayload {
+  readonly shapeId: string
+  readonly ray: SolidRay
+}
+
+export interface DisposeGeoShapePayload {
+  readonly shapeId: string
 }
 
 /** worker 内部失败时携带的稳定错误码（测试断言用）。 */
