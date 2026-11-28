@@ -41,6 +41,7 @@ export const PLATFORM_MESSAGES = {
     'ribbon.tab.file': '文件',
     'ribbon.tab.model': '建模',
     'ribbon.tab.define': '定义',
+    'ribbon.tab.assign': '指定',
     'ribbon.tab.load': '荷载',
     'ribbon.tab.analyze': '分析',
     'ribbon.tab.result': '结果',
@@ -118,6 +119,7 @@ export const PLATFORM_MESSAGES = {
     'ribbon.tab.file': 'File', // needs-review
     'ribbon.tab.model': 'Model', // needs-review
     'ribbon.tab.define': 'Define', // needs-review
+    'ribbon.tab.assign': 'Assign', // needs-review
     'ribbon.tab.load': 'Loads', // needs-review
     'ribbon.tab.analyze': 'Analysis', // needs-review
     'ribbon.tab.result': 'Results', // needs-review

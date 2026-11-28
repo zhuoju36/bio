@@ -2477,7 +2477,176 @@ export const workbenchMessages = {
     'workbench.array.dialog-unavailable': '当前宿主没有提供对话框能力（缺 api.openDialog）。',
     'workbench.array.dialog-failed': '阵列窗口打不开：{message}',
     'workbench.array.document-failed': '读不到当前文档：{message}',
+    // ── 「指定」页（P7.3.2 / docs/ribbon-assign-tab.md）──────────────
+    'workbench.assign.group.nodes': '节点',
+    'workbench.assign.group.frames': '框架',
+    'workbench.assign.group.links': '连接',
+    'workbench.assign.group.surfaces': '面',
+    'workbench.assign.group.solids': '体块',
+    'workbench.assign.command.node-axes': '节点局部轴…',
+    'workbench.assign.command.node-constraints': '节点约束…',
+    'workbench.assign.command.frame-section': '截面…',
+    'workbench.assign.command.material': '材料…',
+    'workbench.assign.command.releases': '端部释放…',
+    'workbench.assign.command.orientation': '局部轴…',
+    'workbench.assign.command.segments': '细分…',
+    'workbench.assign.command.link-stiffness': '刚度…',
+    'workbench.assign.command.surface-section': '面截面…',
+    'workbench.assign.command.thickness': '厚度…',
+    'workbench.assign.command.surface-behavior': '面行为…',
+    'workbench.assign.command.solid-hint': '单元/分析提示',
+    'workbench.assign.kind.frame': '框架',
+    'workbench.assign.kind.surface': '面',
+    'workbench.assign.kind.solid': '体块',
+    'workbench.assign.kind.member': '构件',
+    'workbench.assign.kind.frame-section': '框架截面',
+    'workbench.assign.kind.surface-section': '面截面',
+    'workbench.assign.disabled.frame': '先选择框架构件。',
+    'workbench.assign.disabled.surface': '先选择面构件。',
+    'workbench.assign.disabled.solid': '先选择体块构件。',
+    'workbench.assign.disabled.node': '先选择节点。',
+    'workbench.assign.disabled.node-support':
+      '选中的节点没有支座：先在建模页给节点加支座，再指定局部轴 / 约束。',
+    'workbench.assign.disabled.link': '先选择一条连接。',
+    'workbench.assign.empty-selection': '当前选择里没有可指定的对象。',
+    'workbench.assign.unknown-kind': '未知的指定对象类型。',
+    'workbench.assign.apply': '应用到选中对象',
+    'workbench.assign.lead': '已选 {count} 个{kind}，将{action}。',
+    'workbench.assign.selection-count': '已选 {count} 个{kind}',
+    'workbench.assign.invalid': '输入不完整或非法，请先修正。',
+    'workbench.assign.submitting': '正在写入…',
+    'workbench.assign.failed': '服务端拒绝了本次指定，但没有给出可读原因。',
+    'workbench.assign.failed-with': '指定失败：{message}',
+    'workbench.assign.no-fetch': '当前环境没有 fetch，无法写文档。',
+    'workbench.assign.network-error': '写入失败（网络错误）：{message}',
+    'workbench.assign.http-error': '写入失败（HTTP {status}），服务端没有给出可读原因。',
+    'workbench.assign.dialog-unavailable':
+      '当前宿主没有对话框能力（api.openDialog 缺失），无法打开指定对话框。',
+    'workbench.assign.dialog-failed': '打开指定对话框失败：{message}',
+
+    // 端部释放
+    'workbench.assign.releases.title': '指定端部释放',
+    'workbench.assign.releases.action': '指定两端释放',
+    'workbench.assign.releases.dof': '自由度',
+    'workbench.assign.releases.end-i': 'i 端',
+    'workbench.assign.releases.end-j': 'j 端',
+    'workbench.assign.releases.hinge-both': '两端铰接（ry + rz）',
+    'workbench.assign.releases.clear': '清除全部释放',
+    'workbench.assign.releases.hint':
+      '勾选 = 该端释放该自由度；两端同时释放同名平动 / 扭转会构成机构，确认前会拦下。' +
+      '一次确认对全部选中构件生效，可一步撤销。',
+    'workbench.assign.releases.mechanism':
+      '两端同时释放 {dof} 会构成机构：请只释放一端，或改用 ry / rz（标准铰）。',
+    'workbench.assign.releases.done': '已对 {count} 个框架指定：{value}',
+    'workbench.assign.releases.cleared': '清除释放（两端固接）',
+    'workbench.assign.releases.none': '两端固接（无释放）',
+
+    // 局部轴（β + 端部偏心）
+    'workbench.assign.orientation.title': '指定局部轴',
+    'workbench.assign.orientation.action': '指定 β 与端部偏心',
+    'workbench.assign.orientation.beta': 'β（度）',
+    'workbench.assign.orientation.end.i': 'i 端',
+    'workbench.assign.orientation.end.j': 'j 端',
+    'workbench.assign.orientation.hint':
+      '偏心按局部 x / y / z 输入（mm）；提交时按每根构件自己的局部系换算成文档的全局偏移。',
+    'workbench.assign.orientation.mixed':
+      '已选多个构件：对话框回显第一根的值，确认后全部改为同一组局部值。',
+    'workbench.assign.orientation.done': '已对 {count} 个框架指定 β / 端部偏心。',
+
+    // 细分
+    'workbench.assign.segments.title': '指定细分段数',
+    'workbench.assign.segments.action': '指定细分段数',
+    'workbench.assign.segments.value': '细分段数',
+    'workbench.assign.segments.hint': '1–64 的整数；1 表示不细分。',
+    'workbench.assign.segments.invalid': '细分段数必须是 {min}–{max} 的整数。',
+    'workbench.assign.segments.done': '已对 {count} 个框架指定 {value} 段。',
+
+    // 截面
+    'workbench.assign.frameSection.title': '指定框架截面',
+    'workbench.assign.surfaceSection.title': '指定面截面',
+    'workbench.assign.section.value': '截面',
+    'workbench.assign.section.hint': '只列出该构件种类可用的截面（框架 / 面各一组 id 空间）。',
+    'workbench.assign.section.none': '当前文档没有可用的{kind}；请先在「定义」页新建。',
+    'workbench.assign.section.invalid': '请选择一个截面。',
+    'workbench.assign.section.done': '已对 {count} 个构件指定截面 #{id}。',
+    'workbench.assign.section-option': '#{id} {name} {dimensions}',
+
+    // 材料
+    'workbench.assign.material.title': '指定材料',
+    'workbench.assign.material.action': '指定材料',
+    'workbench.assign.material.value': '材料',
+    'workbench.assign.material.hint': '框架 / 面 / 体块共用同一份材料定义（E / ν / 密度）。',
+    'workbench.assign.material.none': '当前文档没有材料；请先在「定义」页新建。',
+    'workbench.assign.material.invalid': '请选择一种材料。',
+    'workbench.assign.material.done': '已对 {count} 个构件指定材料 #{id}。',
+
+    // 面行为
+    'workbench.assign.surfaceBehavior.title': '指定面行为',
+    'workbench.assign.surfaceBehavior.value': '面行为',
+    'workbench.assign.surfaceBehavior.action': '指定面行为（壳 / 板 / 膜 / 只导荷）',
+    'workbench.assign.surfaceBehavior.triangle-none':
+      '三角面不支持「只导荷」（45° 屈服线按矩形四边推导）；请选壳 / 板 / 膜。',
+    'workbench.assign.surfaceBehavior.done': '已对 {count} 个面指定面行为：{behavior}。',
+
+    // 面厚度
+    'workbench.assign.thickness.title': '指定面厚度',
+    'workbench.assign.thickness.action': '指定面截面厚度',
+    'workbench.assign.thickness.value': '厚度',
+    'workbench.assign.thickness.targets':
+      '覆盖 {sections} 个面截面定义（共 {surfaces} 个面）；{skipped} 个面引用的不是面截面，会跳过。',
+    'workbench.assign.thickness.none':
+      '选中的面都没有可编辑的面截面厚度（引用了框架截面或没有截面）；请先在「定义」页确认截面。',
+    'workbench.assign.thickness.done': '已把 {sections} 个面截面的厚度改为 {value} mm。',
+    'workbench.assign.thickness.history': '指定面厚度（{count} 个截面）',
+
+    // 支座
+    'workbench.assign.support.none': '当前选择没有解析到支座：先在建模页给节点加支座。',
+    'workbench.assign.support.invalid-mask': '约束组合非法（0–63 的整数掩码）。',
+    'workbench.assign.support.preset.fixed': '固定',
+    'workbench.assign.support.preset.pinned': '铰接',
+    'workbench.assign.support.preset.roller': '滚动',
+    'workbench.assign.support.preset.custom': '自定义',
+    'workbench.assign.supportAxes.title': '指定节点局部轴',
+    'workbench.assign.supportAxes.action': '指定支座局部轴',
+    'workbench.assign.supportAxes.clear': '清除局部轴（跟随全局）',
+    'workbench.assign.supportAxes.done': '已对 {count} 个支座指定局部轴。',
+    'workbench.assign.supportAxes.history': '指定支座局部轴（{count} 个）',
+    'workbench.assign.supportConstraints.title': '指定节点约束',
+    'workbench.assign.supportConstraints.action': '指定支座自由度约束',
+    'workbench.assign.supportConstraints.preset': '预设',
+    'workbench.assign.supportConstraints.done': '已对 {count} 个支座指定约束。',
+    'workbench.assign.supportConstraints.history': '指定支座约束（{count} 个）',
+
+    // 连接刚度
+    'workbench.assign.link.title': '指定连接刚度',
+    'workbench.assign.link.action': '指定六个刚度分量',
+    'workbench.assign.link.hint':
+      '6 个分量是全局坐标下的对角刚度；0 表示该方向不连接，不能 6 个全为 0。',
+    'workbench.assign.link.invalid': '刚度必须是 6 个有限非负数，且不能全为 0。',
+    'workbench.assign.link.done': '已更新连接 #{id} 的刚度。',
+    'workbench.assign.link-missing': '当前没有选中连接（或连接已不在文档里）。',
+
+    // 体块分析提示（只读）
+    'workbench.assign.solid.title': '体块单元 / 分析提示',
+    'workbench.assign.solid.headline': '体块单元类型由分析路径决定，不能在这里指定。',
+    'workbench.assign.solid.hint.none': '没有选中体块。',
+    'workbench.assign.solid.hint.body': '已选 {count} 个体块：{types}',
+    'workbench.assign.solid.hint.analysis':
+      'hex8 / tet4 由顶点数决定；几何非线性用 hex8-tl，材料非线性用 hex8-j2。要改单元类型请改分析工况。',
+
+    // 属性面板只读引导（编辑入口在「指定」页）
+    'workbench.properties.goto-assign': '去「指定」修改',
+    'workbench.properties.goto-assign-hint':
+      '属性面板只读；选择对象后到「指定」页修改截面、材料、端部释放、局部轴、细分、面行为、支座与连接刚度。',
+    'workbench.properties.goto-assign-unavailable':
+      '当前宿主没有功能区，无法切换到「指定」页。',
+    'workbench.properties.releases': '端部释放',
+    'workbench.properties.releases.none': '两端固接（无释放）',
+    'workbench.properties.releases.value': 'i：{i}；j：{j}',
+    'workbench.properties.axes': '局部坐标轴',
+    'workbench.properties.axes.none': '跟随全局',
   },
+
   'en-US': {
 
     // ── DXF import (P6.1, ADR-0031) ───────────────────────────────────
@@ -4883,6 +5052,175 @@ export const workbenchMessages = {
     'workbench.array.dialog-unavailable': 'This host provides no dialog capability (api.openDialog missing).', // needs-review
     'workbench.array.dialog-failed': 'Cannot open the array dialog: {message}', // needs-review
     'workbench.array.document-failed': 'Cannot read the current document: {message}', // needs-review
+
+    // ── Assign tab (P7.3.2 / docs/ribbon-assign-tab.md) ──────────────
+    'workbench.assign.group.nodes': 'Nodes', // needs-review
+    'workbench.assign.group.frames': 'Frames', // needs-review
+    'workbench.assign.group.links': 'Links', // needs-review
+    'workbench.assign.group.surfaces': 'Areas', // needs-review
+    'workbench.assign.group.solids': 'Solids', // needs-review
+    'workbench.assign.command.node-axes': 'Joint local axes…', // needs-review
+    'workbench.assign.command.node-constraints': 'Joint restraints…', // needs-review
+    'workbench.assign.command.frame-section': 'Section…', // needs-review
+    'workbench.assign.command.material': 'Material…', // needs-review
+    'workbench.assign.command.releases': 'End releases…', // needs-review
+    'workbench.assign.command.orientation': 'Local axes…', // needs-review
+    'workbench.assign.command.segments': 'Segments…', // needs-review
+    'workbench.assign.command.link-stiffness': 'Stiffness…', // needs-review
+    'workbench.assign.command.surface-section': 'Area section…', // needs-review
+    'workbench.assign.command.thickness': 'Thickness…', // needs-review
+    'workbench.assign.command.surface-behavior': 'Area behaviour…', // needs-review
+    'workbench.assign.command.solid-hint': 'Element / analysis note', // needs-review
+    'workbench.assign.kind.frame': 'frames', // needs-review
+    'workbench.assign.kind.surface': 'areas', // needs-review
+    'workbench.assign.kind.solid': 'solids', // needs-review
+    'workbench.assign.kind.member': 'members', // needs-review
+    'workbench.assign.kind.frame-section': 'frame section', // needs-review
+    'workbench.assign.kind.surface-section': 'area section', // needs-review
+    'workbench.assign.disabled.frame': 'Select frame members (beams / columns / braces) first.', // needs-review
+    'workbench.assign.disabled.surface': 'Select area members (slabs / walls) first.', // needs-review
+    'workbench.assign.disabled.solid': 'Select solid members first.', // needs-review
+    'workbench.assign.disabled.node': 'Select nodes first.', // needs-review
+    'workbench.assign.disabled.node-support':
+      'The selected nodes have no supports: add supports in the Model tab before assigning local axes / restraints.', // needs-review
+    'workbench.assign.disabled.link': 'Select one link first.', // needs-review
+    'workbench.assign.empty-selection': 'The current selection has no assignable object.', // needs-review
+    'workbench.assign.unknown-kind': 'Unknown assignment object type.', // needs-review
+    'workbench.assign.apply': 'Apply to selection', // needs-review
+    'workbench.assign.lead': '{count} {kind} selected; this will {action}.', // needs-review
+    'workbench.assign.selection-count': '{count} {kind} selected', // needs-review
+    'workbench.assign.invalid': 'The input is incomplete or invalid; fix it first.', // needs-review
+    'workbench.assign.submitting': 'Writing…', // needs-review
+    'workbench.assign.failed': 'The server rejected this assignment without a readable reason.', // needs-review
+    'workbench.assign.failed-with': 'Assignment failed: {message}', // needs-review
+    'workbench.assign.no-fetch': 'This host has no fetch; the document cannot be written.', // needs-review
+    'workbench.assign.network-error': 'Write failed (network error): {message}', // needs-review
+    'workbench.assign.http-error': 'Write failed (HTTP {status}) with no readable server reason.', // needs-review
+    'workbench.assign.dialog-unavailable':
+      'This host provides no dialog capability (api.openDialog missing); the assign dialog cannot open.', // needs-review
+    'workbench.assign.dialog-failed': 'Cannot open the assign dialog: {message}', // needs-review
+
+    // End releases
+    'workbench.assign.releases.title': 'Assign end releases', // needs-review
+    'workbench.assign.releases.action': 'assign releases at both ends', // needs-review
+    'workbench.assign.releases.dof': 'DOF', // needs-review
+    'workbench.assign.releases.end-i': 'End i', // needs-review
+    'workbench.assign.releases.end-j': 'End j', // needs-review
+    'workbench.assign.releases.hinge-both': 'Hinge both ends (ry + rz)', // needs-review
+    'workbench.assign.releases.clear': 'Clear all releases', // needs-review
+    'workbench.assign.releases.hint':
+      'Checked = release that DOF at that end. Releasing the same translation / torsion at both ends creates a mechanism and is blocked before submission. One confirmation applies to every selected member and is one undo step.', // needs-review
+    'workbench.assign.releases.mechanism':
+      'Releasing {dof} at both ends creates a mechanism: release only one end, or use ry / rz (a standard hinge).', // needs-review
+    'workbench.assign.releases.done': 'Assigned releases on {count} frames: {value}', // needs-review
+    'workbench.assign.releases.cleared': 'cleared (fixed at both ends)', // needs-review
+    'workbench.assign.releases.none': 'Fixed at both ends (no release)', // needs-review
+
+    // Local axes (beta + end offsets)
+    'workbench.assign.orientation.title': 'Assign local axes', // needs-review
+    'workbench.assign.orientation.action': 'assign beta and end offsets', // needs-review
+    'workbench.assign.orientation.beta': 'Beta (deg)', // needs-review
+    'workbench.assign.orientation.end.i': 'End i', // needs-review
+    'workbench.assign.orientation.end.j': 'End j', // needs-review
+    'workbench.assign.orientation.hint':
+      'Offsets are entered in local x / y / z (mm); on submit each member converts them to global offsets using its own local frame.', // needs-review
+    'workbench.assign.orientation.mixed':
+      'Multiple members selected: the dialog shows the first member values; confirming sets the same local values on all.', // needs-review
+    'workbench.assign.orientation.done': 'Assigned beta / end offsets on {count} frames.', // needs-review
+
+    // Segments
+    'workbench.assign.segments.title': 'Assign segments', // needs-review
+    'workbench.assign.segments.action': 'assign the number of segments', // needs-review
+    'workbench.assign.segments.value': 'Segments', // needs-review
+    'workbench.assign.segments.hint': 'Integer 1–64; 1 means no subdivision.', // needs-review
+    'workbench.assign.segments.invalid': 'Segments must be an integer from {min} to {max}.', // needs-review
+    'workbench.assign.segments.done': 'Assigned {value} segments on {count} frames.', // needs-review
+
+    // Section
+    'workbench.assign.frameSection.title': 'Assign frame section', // needs-review
+    'workbench.assign.surfaceSection.title': 'Assign area section', // needs-review
+    'workbench.assign.section.value': 'Section', // needs-review
+    'workbench.assign.section.hint': 'Only sections usable by this member kind are listed (frame / area have separate id spaces).', // needs-review
+    'workbench.assign.section.none': 'The document has no usable {kind}; create one in the Define tab first.', // needs-review
+    'workbench.assign.section.invalid': 'Select a section.', // needs-review
+    'workbench.assign.section.done': 'Assigned section #{id} to {count} members.', // needs-review
+    'workbench.assign.section-option': '#{id} {name} {dimensions}', // needs-review
+
+    // Material
+    'workbench.assign.material.title': 'Assign material', // needs-review
+    'workbench.assign.material.action': 'assign a material', // needs-review
+    'workbench.assign.material.value': 'Material', // needs-review
+    'workbench.assign.material.hint': 'Frames / areas / solids share the same material definitions (E / nu / density).', // needs-review
+    'workbench.assign.material.none': 'The document has no materials; create one in the Define tab first.', // needs-review
+    'workbench.assign.material.invalid': 'Select a material.', // needs-review
+    'workbench.assign.material.done': 'Assigned material #{id} to {count} members.', // needs-review
+
+    // Area behaviour
+    'workbench.assign.surfaceBehavior.title': 'Assign area behaviour', // needs-review
+    'workbench.assign.surfaceBehavior.value': 'Area behaviour', // needs-review
+    'workbench.assign.surfaceBehavior.action': 'assign area behaviour (shell / plate / membrane / loads only)', // needs-review
+    'workbench.assign.surfaceBehavior.triangle-none':
+      'Triangular areas do not support "loads only" (the 45-degree yield lines assume four edges); choose shell / plate / membrane.', // needs-review
+    'workbench.assign.surfaceBehavior.done': 'Assigned area behaviour {behavior} to {count} areas.', // needs-review
+
+    // Area thickness
+    'workbench.assign.thickness.title': 'Assign area thickness', // needs-review
+    'workbench.assign.thickness.action': 'assign the area-section thickness', // needs-review
+    'workbench.assign.thickness.value': 'Thickness', // needs-review
+    'workbench.assign.thickness.targets':
+      'Covers {sections} area-section definitions ({surfaces} areas); {skipped} areas do not reference an area section and are skipped.', // needs-review
+    'workbench.assign.thickness.none':
+      'None of the selected areas has an editable area-section thickness (no section or a frame section); check the section in the Define tab.', // needs-review
+    'workbench.assign.thickness.done': 'Set the thickness of {sections} area sections to {value} mm.', // needs-review
+    'workbench.assign.thickness.history': 'Assign area thickness ({count} sections)', // needs-review
+
+    // Supports
+    'workbench.assign.support.none': 'The selection resolves to no support: add supports in the Model tab first.', // needs-review
+    'workbench.assign.support.invalid-mask': 'Invalid restraint combination (integer mask 0–63).', // needs-review
+    'workbench.assign.support.preset.fixed': 'Fixed', // needs-review
+    'workbench.assign.support.preset.pinned': 'Pinned', // needs-review
+    'workbench.assign.support.preset.roller': 'Roller', // needs-review
+    'workbench.assign.support.preset.custom': 'Custom', // needs-review
+    'workbench.assign.supportAxes.title': 'Assign joint local axes', // needs-review
+    'workbench.assign.supportAxes.action': 'assign support local axes', // needs-review
+    'workbench.assign.supportAxes.clear': 'Clear local axes (follow global)', // needs-review
+    'workbench.assign.supportAxes.done': 'Assigned local axes on {count} supports.', // needs-review
+    'workbench.assign.supportAxes.history': 'Assign support local axes ({count})', // needs-review
+    'workbench.assign.supportConstraints.title': 'Assign joint restraints', // needs-review
+    'workbench.assign.supportConstraints.action': 'assign support DOF restraints', // needs-review
+    'workbench.assign.supportConstraints.preset': 'Preset', // needs-review
+    'workbench.assign.supportConstraints.done': 'Assigned restraints on {count} supports.', // needs-review
+    'workbench.assign.supportConstraints.history': 'Assign support restraints ({count})', // needs-review
+
+    // Link stiffness
+    'workbench.assign.link.title': 'Assign link stiffness', // needs-review
+    'workbench.assign.link.action': 'assign the six stiffness components', // needs-review
+    'workbench.assign.link.hint':
+      'The six components are diagonal stiffness in global coordinates; 0 means not connected in that direction, and all six cannot be 0.', // needs-review
+    'workbench.assign.link.invalid': 'Stiffness must be six finite non-negative numbers, not all zero.', // needs-review
+    'workbench.assign.link.done': 'Updated the stiffness of link #{id}.', // needs-review
+    'workbench.assign.link-missing': 'No link is selected (or it is no longer in the document).', // needs-review
+
+    // Solid analysis note (read-only)
+    'workbench.assign.solid.title': 'Solid element / analysis note', // needs-review
+    'workbench.assign.solid.headline': 'The solid element type is decided by the analysis path and cannot be assigned here.', // needs-review
+    'workbench.assign.solid.hint.none': 'No solid is selected.', // needs-review
+    'workbench.assign.solid.hint.body': '{count} solids selected: {types}', // needs-review
+    'workbench.assign.solid.hint.analysis':
+      'hex8 / tet4 follow the vertex count; geometric nonlinearity uses hex8-tl, material nonlinearity uses hex8-j2. Change the load case to change the element type.', // needs-review
+
+    // Read-only properties guidance (editing moved to Assign)
+    'workbench.properties.goto-assign': 'Edit in Assign', // needs-review
+    'workbench.properties.goto-assign-hint':
+      'The properties panel is read-only. Select objects and edit sections, materials, end releases, local axes, segments, area behaviour, supports and link stiffness in the Assign tab.', // needs-review
+    'workbench.properties.goto-assign-unavailable':
+      'This host has no ribbon, so the Assign tab cannot be activated.', // needs-review
+    'workbench.properties.releases': 'End releases', // needs-review
+    'workbench.properties.releases.none': 'Fixed at both ends (no release)', // needs-review
+    'workbench.properties.releases.value': 'i: {i}; j: {j}', // needs-review
+    'workbench.properties.axes': 'Local axes', // needs-review
+    'workbench.properties.axes.none': 'Follow global', // needs-review
+
   },
 }
 

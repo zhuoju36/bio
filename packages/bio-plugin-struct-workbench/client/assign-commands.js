@@ -1,0 +1,398 @@
+/**
+ * 「指定」页（Assign）的五组命令：节点 / 框架 / 连接 / 面 / 体块。
+ *
+ * ## 为什么单独一个模块
+ *
+ * 与 `transform-commands.js` 同一理由：命令契约（id / tab / group / enabled /
+ * disabledReason / run 打开哪个对话框）要能在 Node 里直接断言，不需要起完整
+ * 客户端插件。`index.js` 只把它注册到功能区。
+ *
+ * ## 命令默认作用于**当前选择**
+ *
+ * 每条命令读 `store.state.selectionSet`（画布框选 / Shift 追加 / 树/表选择
+ * 都写同一份），按对象种类过滤；选择里没有该类型 → disabled，并且
+ * `disabledReason` 写"先选择框架构件"这类可操作原因（不是"当前不可用"）。
+ *
+ * ## 锁定 / 求解中
+ *
+ * 选择存在但会话不可写时同样 disabled：按钮灰掉 + 原因给出解锁路径。
+ * `run()` 里再次 `guardModelEdit`——按钮状态是渲染时快照，另一个窗口可能刚
+ * 锁定模型（与变换命令同一两层拦截）。
+ */
+
+import { t } from './i18n.js'
+import {
+  openFrameSectionAssignDialog,
+  openLinkStiffnessAssignDialog,
+  openMaterialAssignDialog,
+  openMemberOrientationAssignDialog,
+  openMemberReleasesAssignDialog,
+  openMemberSegmentsAssignDialog,
+  openSolidAnalysisHint,
+  openSupportAxesAssignDialog,
+  openSupportConstraintsAssignDialog,
+  openSurfaceBehaviorAssignDialog,
+  openSurfaceSectionAssignDialog,
+  openSurfaceThicknessAssignDialog,
+  supportsOfNodes,
+} from './assign-dialogs.js'
+import { blockedNotice, blockedSolvingNotice, canEditModel, guardModelEdit } from './model-lock.js'
+import { deriveNodes } from './nodes.js'
+
+/** 「指定」页的选项卡 id（与 `docs/ribbon-assign-tab.md` 一致）。 */
+export const ASSIGN_TAB = 'assign'
+
+/** 组顺序：节点 → 框架 → 连接 → 面 → 体块（按对象由点到体）。 */
+const GROUPS = Object.freeze({
+  nodes: { id: 'assign.nodes', order: 10 },
+  frames: { id: 'assign.frames', order: 20 },
+  links: { id: 'assign.links', order: 30 },
+  surfaces: { id: 'assign.surfaces', order: 40 },
+  solids: { id: 'assign.solids', order: 50 },
+})
+
+function groupLabelOf(group) {
+  return () => t(`workbench.assign.group.${group}`)
+}
+
+/** 写文档的动作名：与其它对话框保存同一口径（锁定 / 求解文案一致）。 */
+const EDIT_ACTION = 'dialog-save'
+
+function positiveIds(values) {
+  const ids = []
+  for (const candidate of Array.isArray(values) ? values : []) {
+    const id = Number(candidate)
+    if (Number.isInteger(id) && id > 0 && !ids.includes(id)) ids.push(id)
+  }
+  return ids
+}
+
+/**
+ * 从 store 读命令用的选择快照。
+ *
+ * 主选中（`selection`）与多选集合（`selectionSet`）可能只有一个存在：点树行
+ * 写主选中，视口框选写集合。两条都收，去重后按文档顺序过滤。
+ */
+export function assignSelectionOf(store) {
+  const state = store?.state ?? {}
+  const document = state.document
+  const selection = state.selection
+  const memberIds = positiveIds(state.selectionSet?.members)
+  const nodeIds = positiveIds(state.selectionSet?.nodes)
+  const primaryId = Number(selection?.id)
+  if (Number.isInteger(primaryId) && primaryId > 0) {
+    if (selection?.kind === 'member' && !memberIds.includes(primaryId)) memberIds.push(primaryId)
+    if (selection?.kind === 'node' && !nodeIds.includes(primaryId)) nodeIds.push(primaryId)
+  }
+  const members = Array.isArray(document?.members) ? document.members : []
+  const link =
+    selection?.kind === 'link'
+      ? (Array.isArray(document?.links) ? document.links : []).find(
+          (candidate) => Number(candidate?.id) === Number(selection.id),
+        )
+      : undefined
+  /**
+   * 派生结点按需计算：构件 / 连接命令与 ribbon 的每次 refresh 都不该为了一张
+   * 节点列表遍历全部几何（10 万构件时那是首屏最贵的一次扫描）。
+   */
+  let derived
+  const nodesOf = () => {
+    if (derived === undefined) derived = deriveNodes(document)
+    return derived.nodes
+  }
+  return {
+    document,
+    memberIds,
+    nodeIds,
+    membersOfKinds(kinds) {
+      const wanted = new Set(memberIds)
+      return members.filter(
+        (member) => wanted.has(Number(member?.id)) && (kinds ?? []).includes(member?.kind),
+      )
+    },
+    supports() {
+      return supportsOfNodes(document, nodeIds, nodesOf())
+    },
+    get nodes() {
+      return nodesOf()
+    },
+    link,
+  }
+}
+
+/**
+ * 命令的禁用原因（`undefined` = 可执行）。
+ *
+ * 顺序：**空选优先**（"先选对象"比"模型锁定"更能告诉用户下一步做什么），
+ * 其次锁定 / 求解中。`enabled()` 与 `disabledReason()` 读同一份判断，
+ * 避免按钮可用但点下去被另一条规则拦住。
+ */
+export function assignDisabledReason(store, kind) {
+  const state = store?.state ?? {}
+  const selection = assignSelectionOf(store)
+  const solving = state.solving === true || state.analysisStatus?.phase === 'solving'
+  if (kind === 'frame') {
+    if (selection.membersOfKinds(['frame']).length === 0) {
+      return t('workbench.assign.disabled.frame')
+    }
+  } else if (kind === 'surface') {
+    if (selection.membersOfKinds(['surface']).length === 0) {
+      return t('workbench.assign.disabled.surface')
+    }
+  } else if (kind === 'solid') {
+    if (selection.membersOfKinds(['solid']).length === 0) {
+      return t('workbench.assign.disabled.solid')
+    }
+  } else if (kind === 'node') {
+    if (selection.nodeIds.length === 0) return t('workbench.assign.disabled.node')
+    if (selection.supports().length === 0) return t('workbench.assign.disabled.node-support')
+  } else if (kind === 'link') {
+    if (selection.link === undefined) return t('workbench.assign.disabled.link')
+  }
+  if (solving) return blockedSolvingNotice(EDIT_ACTION)
+  if (state.locked === true) return blockedNotice(EDIT_ACTION)
+  return undefined
+}
+
+function enabledFor(store, kind) {
+  return () => assignDisabledReason(store, kind) === undefined
+}
+
+function disabledReasonFor(store, kind) {
+  return () => assignDisabledReason(store, kind) ?? ''
+}
+
+/**
+ * 注册「指定」页的全部命令。
+ *
+ * @param {{ api: object, source: object, store: object }} options
+ * @returns {{ commands: object[], dispose: () => void }}
+ */
+export function createAssignCommands({ api, source, store }) {
+  const notify = (message, kind) => api?.notify?.(message, kind)
+  const onChanged = () => {
+    // 写文档的唯一入口在服务端 `edit()`（撤销 / 事件 / 与求解互斥都在那一侧）；
+    // 成功后重拉状态，面板、树、结果失效标记随之更新。
+    if (typeof store?.refresh === 'function') store.refresh()
+    else source?.reload?.()
+  }
+
+  /** 统一的 `run`：再判一次锁，然后把快照交给对话框。 */
+  const run = (kind, open) => (context) => {
+    if (!guardModelEdit(store?.state, EDIT_ACTION, notify)) return
+    const selection = assignSelectionOf(store)
+    const view = store?.state
+    const options = { view, document: selection.document, onChanged }
+    if (kind === 'frame') {
+      open({ ...options, members: selection.membersOfKinds(['frame']) })
+      return
+    }
+    if (kind === 'surface') {
+      open({ ...options, members: selection.membersOfKinds(['surface']) })
+      return
+    }
+    if (kind === 'solid') {
+      open({ ...options, members: selection.membersOfKinds(['solid']) })
+      return
+    }
+    if (kind === 'node') {
+      open({ ...options, supports: selection.supports(), nodes: selection.nodes })
+      return
+    }
+    if (kind === 'link') {
+      open({ ...options, link: selection.link })
+      return
+    }
+    context?.notify?.(t('workbench.assign.unknown-kind'), 'info')
+  }
+
+  const commands = []
+  const add = (spec) => {
+    commands.push({
+      id: spec.id,
+      title: () => t(spec.titleKey),
+      tab: ASSIGN_TAB,
+      group: spec.group.id,
+      groupLabel: groupLabelOf(spec.groupKey),
+      order: spec.order,
+      enabled: enabledFor(store, spec.kind),
+      disabledReason: disabledReasonFor(store, spec.kind),
+      run: run(spec.kind, spec.open),
+    })
+  }
+
+  /* ── 节点 ─────────────────────────────────────────────────────── */
+  add({
+    id: 'struct.assign.node-axes',
+    titleKey: 'workbench.assign.command.node-axes',
+    group: GROUPS.nodes,
+    groupKey: 'nodes',
+    order: 10,
+    kind: 'node',
+    open: (options) => openSupportAxesAssignDialog(api, options),
+  })
+  add({
+    id: 'struct.assign.node-constraints',
+    titleKey: 'workbench.assign.command.node-constraints',
+    group: GROUPS.nodes,
+    groupKey: 'nodes',
+    order: 20,
+    kind: 'node',
+    open: (options) => openSupportConstraintsAssignDialog(api, options),
+  })
+
+  /* ── 框架 ─────────────────────────────────────────────────────── */
+  add({
+    id: 'struct.assign.frame-section',
+    titleKey: 'workbench.assign.command.frame-section',
+    group: GROUPS.frames,
+    groupKey: 'frames',
+    order: 10,
+    kind: 'frame',
+    open: (options) => openFrameSectionAssignDialog(api, options),
+  })
+  add({
+    id: 'struct.assign.frame-material',
+    titleKey: 'workbench.assign.command.material',
+    group: GROUPS.frames,
+    groupKey: 'frames',
+    order: 20,
+    kind: 'frame',
+    open: (options) =>
+      openMaterialAssignDialog(api, { ...options, kindLabel: t('workbench.assign.kind.frame') }),
+  })
+  add({
+    id: 'struct.assign.frame-releases',
+    titleKey: 'workbench.assign.command.releases',
+    group: GROUPS.frames,
+    groupKey: 'frames',
+    order: 30,
+    kind: 'frame',
+    open: (options) => openMemberReleasesAssignDialog(api, options),
+  })
+  add({
+    id: 'struct.assign.frame-orientation',
+    titleKey: 'workbench.assign.command.orientation',
+    group: GROUPS.frames,
+    groupKey: 'frames',
+    order: 40,
+    kind: 'frame',
+    open: (options) => openMemberOrientationAssignDialog(api, options),
+  })
+  add({
+    id: 'struct.assign.frame-segments',
+    titleKey: 'workbench.assign.command.segments',
+    group: GROUPS.frames,
+    groupKey: 'frames',
+    order: 50,
+    kind: 'frame',
+    open: (options) => openMemberSegmentsAssignDialog(api, options),
+  })
+
+  /* ── 连接 ─────────────────────────────────────────────────────── */
+  add({
+    id: 'struct.assign.link-stiffness',
+    titleKey: 'workbench.assign.command.link-stiffness',
+    group: GROUPS.links,
+    groupKey: 'links',
+    order: 10,
+    kind: 'link',
+    open: (options) => openLinkStiffnessAssignDialog(api, options),
+  })
+
+  /* ── 面 ───────────────────────────────────────────────────────── */
+  add({
+    id: 'struct.assign.surface-section',
+    titleKey: 'workbench.assign.command.surface-section',
+    group: GROUPS.surfaces,
+    groupKey: 'surfaces',
+    order: 10,
+    kind: 'surface',
+    open: (options) => openSurfaceSectionAssignDialog(api, options),
+  })
+  add({
+    id: 'struct.assign.surface-thickness',
+    titleKey: 'workbench.assign.command.thickness',
+    group: GROUPS.surfaces,
+    groupKey: 'surfaces',
+    order: 20,
+    kind: 'surface',
+    open: (options) => openSurfaceThicknessAssignDialog(api, options),
+  })
+  add({
+    id: 'struct.assign.surface-behavior',
+    titleKey: 'workbench.assign.command.surface-behavior',
+    group: GROUPS.surfaces,
+    groupKey: 'surfaces',
+    order: 30,
+    kind: 'surface',
+    open: (options) => openSurfaceBehaviorAssignDialog(api, options),
+  })
+  add({
+    id: 'struct.assign.surface-material',
+    titleKey: 'workbench.assign.command.material',
+    group: GROUPS.surfaces,
+    groupKey: 'surfaces',
+    order: 40,
+    kind: 'surface',
+    open: (options) =>
+      openMaterialAssignDialog(api, { ...options, kindLabel: t('workbench.assign.kind.surface') }),
+  })
+
+  /* ── 体块 ─────────────────────────────────────────────────────── */
+  add({
+    id: 'struct.assign.solid-material',
+    titleKey: 'workbench.assign.command.material',
+    group: GROUPS.solids,
+    groupKey: 'solids',
+    order: 10,
+    kind: 'solid',
+    open: (options) =>
+      openMaterialAssignDialog(api, { ...options, kindLabel: t('workbench.assign.kind.solid') }),
+  })
+  add({
+    id: 'struct.assign.solid-analysis-hint',
+    titleKey: 'workbench.assign.command.solid-hint',
+    group: GROUPS.solids,
+    groupKey: 'solids',
+    order: 20,
+    kind: 'solid',
+    open: (options) => {
+      void openSolidAnalysisHint(api, options)
+    },
+  })
+
+  /**
+   * 选择 / 锁定变化 → 重算按钮 enabled。
+   *
+   * 宿主的 `ribbon.refresh()` 只在文档 / 结果事件时调用；选择只是工作台
+   * store 的内部状态。不补这条订阅，"先在画布选中构件、按钮还是灰的"——
+   * 与「变换」命令同一条理由（见 transform-commands.js）。
+   */
+  const selectionSignature = () => {
+    const state = store?.state ?? {}
+    const selection = state.selection
+    const primary =
+      selection === null || selection === undefined ? '' : `${selection.kind}:${selection.id}`
+    const members = (state.selectionSet?.members ?? []).join(',')
+    const nodes = (state.selectionSet?.nodes ?? []).join(',')
+    return `${primary}|${members}|${nodes}|${state.locked === true}|${state.solving === true}`
+  }
+  let lastSignature = selectionSignature()
+  const unsubscribe =
+    typeof store?.subscribe === 'function'
+      ? store.subscribe(() => {
+          const next = selectionSignature()
+          if (next === lastSignature) return
+          lastSignature = next
+          api?.refreshRibbon?.()
+        })
+      : undefined
+
+  return {
+    commands,
+    dispose: () => {
+      if (typeof unsubscribe === 'function') unsubscribe()
+    },
+  }
+}

@@ -18,6 +18,7 @@ const EXPECTED_KEYS = ([
   'panel.ribbon',
   'panel.right',
   'ribbon.tab.analyze',
+  'ribbon.tab.assign',
   'ribbon.tab.define',
   'ribbon.tab.file',
   'ribbon.tab.load',

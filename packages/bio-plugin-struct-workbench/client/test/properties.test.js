@@ -6,7 +6,6 @@ import { t } from '../i18n.js'
 import {
   buildMemberOrientation,
   buildProperties,
-  createPropertiesUi,
   formatOrigin,
   renderProperties,
   sectionDimensions,
@@ -267,7 +266,7 @@ test('属性：快照不含 warning 时不显示告警——即使文档几何�
   assert.deepEqual(buildProperties(view).warnings, [])
   const text = vnodeText(renderProperties(view))
   assert.doesNotMatch(text, /link-dangling-endpoint|MATRIX_SINGULAR/)
-  assert.match(text, /编辑刚度…/, '没有告警不影响编辑按钮')
+  assert.match(text, /去「指定」修改/, '没有告警也保留只读引导入口')
 })
 
 test('属性：warnings 读不到 / 属于别的 Link 时都不显示告警', () => {
@@ -284,65 +283,67 @@ test('属性：warnings 读不到 / 属于别的 Link 时都不显示告警', ()
   }
 })
 
-test('属性：「编辑刚度…」按钮派发 bio:struct-link-edit（打开同一个对话框）', () => {
-  const previous = globalThis.window
-  const events = []
-  globalThis.window = {
-    dispatchEvent(event) {
-      events.push(event)
-      return true
-    },
-  }
-  try {
-    const document = createStubDocument()
-    const view = { document: sampleDocumentWithLink(), selection: { kind: 'link', id: 12 } }
-    const root = renderDom(renderProperties(view), document)
-    const button = collectElements(root, (element) => element.className === 'bio-link-edit')[0]
-    assert.ok(button, '应有「编辑刚度…」按钮')
-    button.dispatch('click')
-    const edits = events.filter((event) => event.type === 'bio:struct-link-edit')
-    assert.equal(edits.length, 1)
-    assert.equal(edits[0].detail.link.id, 12)
-  } finally {
-    if (previous === undefined) delete globalThis.window
-    else globalThis.window = previous
-  }
+test('属性：连接只读——没有「编辑刚度…」按钮，只有「去『指定』修改」', () => {
+  const view = { document: sampleDocumentWithLink(), selection: { kind: 'link', id: 12 } }
+  const root = renderDom(renderProperties(view), createStubDocument())
+  assert.equal(
+    collectElements(root, (element) => element.className === 'bio-link-edit').length,
+    0,
+    '连接刚度编辑已迁到「指定」页，属性面板不得再留按钮',
+  )
+  assert.equal(editControls(root).length, 0, '面板里不得有任何输入控件或保存按钮')
+  assert.ok(
+    collectElements(root, (element) => element.className === 'bio-properties-goto-assign').length === 1,
+    '应有「去『指定』修改」引导',
+  )
 })
 
-/* ───────────── 构件 β / 偏心：局部坐标行内编辑 ───────────── */
+test('属性：「去『指定』修改」切到 assign 选项卡（面板自己不写文档）', () => {
+  const switched = []
+  const view = {
+    document: sampleDocument(),
+    selection: { kind: 'member', id: 1 },
+    api: { shell: { ribbon: { setActiveTab: (tab) => switched.push(tab) } } },
+  }
+  const root = renderDom(renderProperties(view), createStubDocument())
+  const button = collectElements(
+    root,
+    (element) => element.dataset?.action === 'goto-assign',
+  )[0]
+  assert.ok(button, '应有去指定入口')
+  button.dispatch('click')
+  assert.deepEqual(switched, ['assign'])
+  assert.equal(editControls(root).length, 0, '切换选项卡不是写文档：面板仍不得有编辑控件')
+})
+
+/* ───────────── 构件 β / 偏心：只读回显（编辑在「指定」页） ───────────── */
 
 /** 面板里按 `data-field` 找一个元素。 */
 function fieldElement(root, field) {
   return collectElements(root, (element) => element.dataset?.field === field)[0]
 }
 
-function roleElement(root, role) {
-  return collectElements(root, (element) => element.dataset?.role === role)[0]
+/** 面板里所有"会写文档"的控件：输入框 / 下拉 / 文本域 / 保存类按钮。 */
+function editControls(root) {
+  return collectElements(root, (element) => {
+    if (element.tagName === 'INPUT' || element.tagName === 'SELECT' || element.tagName === 'TEXTAREA') {
+      return true
+    }
+    const action = element.dataset?.action
+    if (typeof action !== 'string') return false
+    return /^save-|^apply-|^clear-|^edit-link$/.test(action)
+  })
 }
 
-function flush() {
-  return new Promise((resolve) => setTimeout(resolve, 0))
-}
-
-/** 一份记录请求的 fetch 替身；`respond` 决定每次响应。 */
-function recordingFetch(respond = () => ({ ok: true, status: 200, json: async () => ({ ok: true }) })) {
-  const calls = []
-  const fetch = async (url, init = {}) => {
-    calls.push({ url, init })
-    return respond(url, init)
-  }
-  return { calls, fetch }
-}
-
-test('属性：选中杆件时 β / 偏心两行可编辑，回显的是局部值', () => {
+test('属性：选中杆件时 β / 偏心只读回显局部值，没有输入框', () => {
   const document = sampleDocument()
   // 梁 B1 是水平梁（p1→p2 沿 +X）；给它一个全局偏移 −Z 100 mm。
   document.members[2] = { ...document.members[2], offsets: { i: [0, 0, -0.1] } }
   const properties = buildProperties({ document, selection: { kind: 'member', id: 3 } })
   const betaRow = properties.rows.find((row) => row.label === 'β')
   const offsetRow = properties.rows.find((row) => row.label === t('workbench.offset'))
-  assert.equal(betaRow?.edit, 'beta')
-  assert.equal(offsetRow?.edit, 'offsets')
+  assert.equal(betaRow?.edit, undefined, 'β 行不再带行内编辑标记')
+  assert.equal(offsetRow?.edit, undefined, '偏心行不再带行内编辑标记')
   assert.equal(betaRow?.value, '0°')
   // 局部系：水平梁 v = +Z，所以全局 −Z 就是局部 z = −100 mm（与用户当初填的一致）。
   assert.match(offsetRow?.value ?? '', /i \(0, 0, -100\) mm/)
@@ -352,7 +353,7 @@ test('属性：选中杆件时 β / 偏心两行可编辑，回显的是局部�
     renderProperties({ document, selection: { kind: 'member', id: 3 } }),
     createStubDocument(),
   )
-  assert.ok(fieldElement(root, 'orientation-beta'), 'β 应有输入框')
+  assert.equal(fieldElement(root, 'orientation-beta'), undefined, '不应再有 β 输入框')
   for (const field of [
     'orientation-i-x',
     'orientation-i-y',
@@ -361,186 +362,90 @@ test('属性：选中杆件时 β / 偏心两行可编辑，回显的是局部�
     'orientation-j-y',
     'orientation-j-z',
   ]) {
-    assert.ok(fieldElement(root, field), `应有偏心输入框 ${field}`)
+    assert.equal(fieldElement(root, field), undefined, `不应再有偏心输入框 ${field}`)
   }
-  assert.ok(roleElement(root, 'orientation-global-i'), '应有换算后的全局值预览')
   assert.match(vnodeText(renderProperties({ document, selection: { kind: 'member', id: 3 } })), /mm/)
+  assert.equal(editControls(root).length, 0)
 })
 
 test('属性：板 / 墙不出现 β / 偏心两行（schema 对它们报错）', () => {
-  for (const kind of ['surface', 'surface']) {
-    const document = sampleDocument()
-    document.members[2] = { ...document.members[2], kind }
-    const properties = buildProperties({ document, selection: { kind: 'member', id: 3 } })
-    const labels = properties.rows.map((row) => row.label)
-    assert.equal(labels.includes('β'), false, `${kind} 不应出现 β 行`)
-    assert.equal(labels.includes(t('workbench.offset')), false, `${kind} 不应出现偏心行`)
-    assert.equal(properties.orientationEdit, undefined)
-
-    const root = renderDom(
-      renderProperties({ document, selection: { kind: 'member', id: 3 } }),
-      createStubDocument(),
-    )
-    assert.equal(fieldElement(root, 'orientation-beta'), undefined)
-    assert.equal(fieldElement(root, 'orientation-i-x'), undefined)
-  }
-})
-
-test('属性：β 30° + 局部偏心 i x = 100 mm → 提交体是弧度与全局米', async () => {
   const document = sampleDocument()
-  const { calls, fetch } = recordingFetch()
-  const view = {
-    document,
-    selection: { kind: 'member', id: 3 },
-    api: { fetch },
-    refresh: () => {},
-  }
-  const root = renderDom(renderProperties(view), createStubDocument())
-  fieldElement(root, 'orientation-beta').value = '30'
-  fieldElement(root, 'orientation-i-z').value = '0'
-  fieldElement(root, 'orientation-i-x').value = '100'
-  fieldElement(root, 'orientation-i-y').value = '0'
-  fieldElement(root, 'orientation-j-x').value = '0'
-  fieldElement(root, 'orientation-j-y').value = '0'
-  fieldElement(root, 'orientation-j-z').value = '0'
-  collectElements(root, (element) => element.dataset?.action === 'save-member-orientation')[0].dispatch(
-    'click',
+  document.members[2] = { ...document.members[2], kind: 'surface' }
+  const properties = buildProperties({ document, selection: { kind: 'member', id: 3 } })
+  const labels = properties.rows.map((row) => row.label)
+  assert.equal(labels.includes('β'), false, '面构件不应出现 β 行')
+  assert.equal(labels.includes(t('workbench.offset')), false, '面构件不应出现偏心行')
+  assert.equal(properties.orientationEdit, undefined)
+
+  const root = renderDom(
+    renderProperties({ document, selection: { kind: 'member', id: 3 } }),
+    createStubDocument(),
   )
-  await flush()
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].url, '/api/struct/members')
-  const body = JSON.parse(calls[0].init.body)
-  assert.equal(body.action, 'update')
-  assert.equal(body.id, 3)
-  assert.ok(Math.abs(body.member.beta - Math.PI / 6) < 1e-12, `β 应是弧度：${body.member.beta}`)
-  // 水平梁：局部 x 沿全局 +X，所以 100 mm → (0.1, 0, 0) m（β 不改轴向分量）。
-  assert.ok(Math.abs(body.member.offsets.i[0] - 0.1) < 1e-12, JSON.stringify(body.member.offsets.i))
-  assert.ok(Math.abs(body.member.offsets.i[1]) < 1e-12)
-  assert.ok(Math.abs(body.member.offsets.i[2]) < 1e-12)
-  assert.deepEqual(body.member.offsets.j.map((value) => Math.abs(value) < 1e-12), [true, true, true])
+  assert.equal(fieldElement(root, 'orientation-beta'), undefined)
+  assert.equal(fieldElement(root, 'orientation-i-x'), undefined)
 })
 
-test('属性：只改 β 时不重发 offsets（未动字段不写回）', async () => {
-  const document = sampleDocument()
-  const { calls, fetch } = recordingFetch()
-  const view = { document, selection: { kind: 'member', id: 3 }, api: { fetch }, refresh: () => {} }
-  const root = renderDom(renderProperties(view), createStubDocument())
-  fieldElement(root, 'orientation-beta').value = '90'
-  collectElements(root, (element) => element.dataset?.action === 'save-member-orientation')[0].dispatch(
-    'click',
-  )
-  await flush()
-  assert.equal(calls.length, 1)
-  const body = JSON.parse(calls[0].init.body)
-  assert.ok(Math.abs(body.member.beta - Math.PI / 2) < 1e-12)
-  assert.equal(Object.prototype.hasOwnProperty.call(body.member, 'offsets'), false)
-})
-
-test('属性：保存失败保留用户输入并显示可操作原因（不静默回滚）', async () => {
-  const document = sampleDocument()
-  const reason = '构件 3（beam）在几何非线性分析（nonlinear-static）下给出了 beta=0.5236；请改用 linear 分析。'
-  const { calls, fetch } = recordingFetch(() => ({
-    ok: false,
-    status: 400,
-    json: async () => ({ ok: false, issues: [{ code: 'member-beta-nonlinear', message: reason }] }),
-  }))
-  const view = { document, selection: { kind: 'member', id: 3 }, api: { fetch }, refresh: () => {} }
-  const root = renderDom(renderProperties(view), createStubDocument())
-  const betaInput = fieldElement(root, 'orientation-beta')
-  betaInput.value = '30'
-  collectElements(root, (element) => element.dataset?.action === 'save-member-orientation')[0].dispatch(
-    'click',
-  )
-  await flush()
-  assert.equal(calls.length, 1)
-  assert.equal(betaInput.value, '30', '失败后输入框里的值必须保留')
-  assert.match(roleElement(root, 'orientation-status').textContent, /nonlinear-static/)
-})
-
-test('属性：几何非线性下提前警告并阻止保存（不发请求）', async () => {
-  const document = sampleDocument({ analysisConfig: { ...sampleDocument().analysisConfig, type: 'nonlinear-static' } })
-  const { calls, fetch } = recordingFetch()
-  const view = { document, selection: { kind: 'member', id: 3 }, api: { fetch }, refresh: () => {} }
-  const root = renderDom(renderProperties(view), createStubDocument())
-  assert.ok(roleElement(root, 'orientation-nonlinear'), '应有非线性 warning')
-  fieldElement(root, 'orientation-beta').value = '30'
-  collectElements(root, (element) => element.dataset?.action === 'save-member-orientation')[0].dispatch(
-    'click',
-  )
-  await flush()
-  assert.equal(calls.length, 0, '被阻止的保存不得发请求')
-  assert.match(roleElement(root, 'orientation-status').textContent, /非线性|弧长法/)
-  assert.equal(fieldElement(root, 'orientation-beta').value, '30', '被阻止时输入保留')
-})
-
-test('属性：β 与偏移同一次保存时按**新 β** 换算全局值', async () => {
-  // 旧实现用渲染时的 β 换算：β 30°→90° 同改时，局部 z 会落到 30° 的方向上
-  // （实测 +Y 0.05 而不是 0.1）。这条用例钉住"草稿 β 参与换算"。
-  const document = sampleDocument()
-  const { calls, fetch } = recordingFetch()
-  const view = { document, selection: { kind: 'member', id: 3 }, api: { fetch }, refresh: () => {} }
-  const root = renderDom(renderProperties(view), createStubDocument())
-  fieldElement(root, 'orientation-beta').value = '90'
-  fieldElement(root, 'orientation-i-z').value = '-100'
-  collectElements(root, (element) => element.dataset?.action === 'save-member-orientation')[0].dispatch(
-    'click',
-  )
-  await flush()
-  assert.equal(calls.length, 1)
-  const body = JSON.parse(calls[0].init.body)
-  assert.ok(Math.abs(body.member.beta - Math.PI / 2) < 1e-12)
-  // 水平梁 β=90°：v = −Y，所以局部 z=−100 mm → 全局 +Y 0.1 m。
-  assert.ok(Math.abs(body.member.offsets.i[1] - 0.1) < 1e-12, JSON.stringify(body.member.offsets.i))
-  assert.ok(Math.abs(body.member.offsets.i[0]) < 1e-12)
-  assert.ok(Math.abs(body.member.offsets.i[2]) < 1e-12)
-})
-
-test('属性：几何非线性下非零偏心同样阻止保存（beta=0 也不放行）', async () => {
-  const document = sampleDocument({
-    analysisConfig: { ...sampleDocument().analysisConfig, type: 'nonlinear-static' },
-  })
-  const { calls, fetch } = recordingFetch()
-  const view = { document, selection: { kind: 'member', id: 3 }, api: { fetch }, refresh: () => {} }
-  const root = renderDom(renderProperties(view), createStubDocument())
-  fieldElement(root, 'orientation-i-x').value = '100'
-  collectElements(root, (element) => element.dataset?.action === 'save-member-orientation')[0].dispatch(
-    'click',
-  )
-  await flush()
-  assert.equal(calls.length, 0, '非零偏心在非线性下不得发请求')
-  assert.match(roleElement(root, 'orientation-status').textContent, /几何非线性|弧长法/)
-  assert.equal(fieldElement(root, 'orientation-i-x').value, '100', '被阻止时输入保留')
-})
-
-test('属性：几何 / β 变化后反算按当前局部轴显示并给出说明（不显示 0）', () => {
+test('属性：几何 / β 变化后反算按当前局部轴显示（照实反算，不折成 0）', () => {
   const document = sampleDocument()
   const horizontal = { ...document.members[2], offsets: { i: [0, 0, -0.1] } }
-  const ui = createPropertiesUi(() => {})
-  ui.rememberOrientation(3, { i: [0, 0, -0.1], j: [0, 0, 0] }, 'test-guid')
-  assert.equal(ui.orientationNote(horizontal, 'test-guid'), undefined, '没变时不应编造提示')
-
   // 同一根构件改成竖向：全局 −Z 在当前局部系里是 x = −0.1（照实反算，不是 0）。
   const vertical = { ...horizontal, points: [[0, 0, 0], [0, 0, 4]] }
-  const orientation = buildMemberOrientation({ document, ui }, vertical)
+  const orientation = buildMemberOrientation({ document }, vertical)
   assert.ok(orientation)
   assert.ok(Math.abs(orientation.local.i[0] + 0.1) < 1e-12, JSON.stringify(orientation.local.i))
   assert.ok(Math.abs(orientation.local.i[2]) < 1e-12)
-  assert.match(ui.orientationNote(vertical, 'test-guid') ?? '', /重新解释|unaffected|unchanged/)
 
-  const root = renderDom(
-    renderProperties({
-      document: {
-        ...document,
-        members: document.members.map((member) => (member.id === 3 ? vertical : member)),
-      },
-      selection: { kind: 'member', id: 3 },
-      ui,
-    }),
-    createStubDocument(),
+  const properties = buildProperties({
+    document: {
+      ...document,
+      members: document.members.map((member) => (member.id === 3 ? vertical : member)),
+    },
+    selection: { kind: 'member', id: 3 },
+  })
+  assert.match(
+    properties.rows.find((row) => row.label === t('workbench.offset'))?.value ?? '',
+    /i \(-100, 0, 0\) mm/,
   )
-  const note = roleElement(root, 'orientation-stale')
-  assert.ok(note, '应显示"按当前局部轴重新解释"的说明')
-  assert.ok(note.textContent.length > 0)
-  // 输入框里的值是新反算值（x = −100 mm），不是 0。
-  assert.equal(fieldElement(root, 'orientation-i-x').value, '-100')
+})
+
+/** 一块四角面（复用 sampleDocument 的构件 3）。 */
+function surfaceDocument() {
+  const document = sampleDocument()
+  document.members[2] = {
+    ...document.members[2],
+    kind: 'surface',
+    corners: [
+      [0, 0, 4],
+      [6, 0, 4],
+      [6, 6, 4],
+      [0, 6, 4],
+    ],
+  }
+  return document
+}
+
+/** 一个固定支座（挂在构件 1 的 i 端）。 */
+function supportDocument() {
+  const document = sampleDocument()
+  document.supports = [
+    { id: 8, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
+  ]
+  return document
+}
+
+test('属性：框架 / 面 / 支座 / 连接都只剩只读值与「去指定」引导', () => {
+  const cases = [
+    { document: sampleDocument(), selection: { kind: 'member', id: 3 } },
+    { document: surfaceDocument(), selection: { kind: 'member', id: 3 } },
+    { document: supportDocument(), selection: { kind: 'support', id: 8 } },
+    { document: sampleDocumentWithLink(), selection: { kind: 'link', id: 12 } },
+  ]
+  for (const view of cases) {
+    const root = renderDom(renderProperties(view), createStubDocument())
+    assert.equal(
+      editControls(root).length,
+      0,
+      `${view.selection.kind} 面板不得有输入控件 / 保存按钮`,
+    )
+  }
 })

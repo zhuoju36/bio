@@ -1,0 +1,451 @@
+/**
+ * 「指定」页对话框：一次确认的**请求参数**、批量语义与失败 / 锁定路径。
+ *
+ * 这些用例直接在 Node 里打开真实对话框实现（不依赖浏览器），用 fetch 替身
+ * 记录请求体——锁的是"用户填的值最终写成什么"，尤其是：
+ *
+ *  - 多选构件走 `POST /api/struct/members/batch-update`（一条事务 = 一步撤销）；
+ *  - 局部轴按**每根构件自己的局部系**换算成全局偏移（`updates` 形态）；
+ *  - 截面 / 材料 / 面行为 / 细分写的是文档既有字段；
+ *  - 面厚度写**截面定义**（同一截面下的面一起变）；
+ *  - 支座 / 连接走各自的既有端点；
+ *  - 服务端拒绝时原文显示、不关窗；锁定态零写请求。
+ */
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import {
+  ASSIGN_DIALOG_IDS,
+  openLinkStiffnessAssignDialog,
+  openMemberOrientationAssignDialog,
+  openMemberReleasesAssignDialog,
+  openMemberSegmentsAssignDialog,
+  openSupportAxesAssignDialog,
+  openSupportConstraintsAssignDialog,
+  openSurfaceBehaviorAssignDialog,
+  openSurfaceSectionAssignDialog,
+  openSurfaceThicknessAssignDialog,
+  orientationUpdates,
+  parseStiffnessInputs,
+  releasesOfState,
+} from '../assign-dialogs.js'
+import { collectElements, createStubDocument } from './dom-stub.js'
+import { sampleDocument } from './fixtures.js'
+
+/* ─────────────────────────── 夹具 ─────────────────────────── */
+
+function createDialogHost(doc) {
+  const opened = []
+  function openDialog(options) {
+    const root = doc.createElement('div')
+    const body = doc.createElement('div')
+    const footer = doc.createElement('footer')
+    root.append(body, footer)
+    const state = { closed: false, description: '', error: '' }
+    const handle = {
+      root,
+      body,
+      footer,
+      setTitleSuffix() {},
+      setDescription(text) {
+        state.description = text ?? ''
+      },
+      setError(message) {
+        state.error = message ?? ''
+      },
+      setBusy() {},
+      focusInitial() {},
+      setOnSubmit(handler) {
+        state.onSubmit = handler
+      },
+      close() {
+        if (state.closed) return
+        state.closed = true
+        options.onClose?.()
+      },
+    }
+    opened.push({ options, handle, root, state, isClosed: () => state.closed })
+    return handle
+  }
+  return { openDialog, opened, last: () => opened[opened.length - 1] }
+}
+
+function createApi(doc) {
+  const host = createDialogHost(doc)
+  const notices = []
+  return {
+    api: {
+      openDialog: host.openDialog,
+      notify(message) {
+        notices.push(message)
+      },
+    },
+    host,
+    notices,
+  }
+}
+
+/** 记录请求的 fetch 替身；`respond` 决定响应。 */
+function createFetch(respond = () => ({ ok: true, status: 200, json: async () => ({ ok: true }) })) {
+  const requests = []
+  const fetch = async (url, init = {}) => {
+    requests.push({ url, body: JSON.parse(init.body ?? '{}') })
+    return respond(url, init, requests.length)
+  }
+  return { fetch, requests }
+}
+
+function flush(times = 6) {
+  let chain = Promise.resolve()
+  for (let index = 0; index < times; index += 1) {
+    chain = chain.then(() => new Promise((resolve) => setImmediate(resolve)))
+  }
+  return chain
+}
+
+function viewOf(document, extra = {}) {
+  const { fetch } = extra.fetchBox ?? { fetch: undefined }
+  return {
+    document,
+    selection: { kind: 'member', id: 3 },
+    locked: false,
+    api: { fetch },
+    refresh() {},
+    ...extra,
+  }
+}
+
+/** 文档里加面 / 面截面。 */
+function surfaceDocument(behavior = 'shell') {
+  const document = sampleDocument()
+  document.members = [
+    ...document.members,
+    {
+      id: 5,
+      kind: 'surface',
+      name: 'S1',
+      sectionId: 60,
+      materialId: 20,
+      corners: [
+        [0, 0, 4],
+        [6, 0, 4],
+        [6, 6, 4],
+        [0, 6, 4],
+      ],
+      ...(behavior === 'shell' ? {} : { surface: { behavior } }),
+    },
+  ]
+  document.surfaceSections = [{ id: 60, name: '面 150', params: { thickness: 0.15 } }]
+  return document
+}
+
+function supportDocument() {
+  const document = sampleDocument()
+  document.supports = [
+    { id: 8, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
+  ]
+  return document
+}
+
+function linkDocument() {
+  const document = sampleDocument()
+  document.links = [
+    {
+      id: 12,
+      positions: [
+        [6, 0, 4],
+        [6, 0, 3.999],
+      ],
+      stiffness: [0, 0, 1e6, 0, 0, 0],
+    },
+  ]
+  return document
+}
+
+function findAction(root, action) {
+  return collectElements(root, (element) => element.dataset?.action === action)[0]
+}
+
+function byClass(root, className) {
+  return collectElements(root, (element) =>
+    String(element.className ?? '')
+      .split(/\s+/)
+      .includes(className),
+  )[0]
+}
+
+function typeInto(element, value) {
+  element.value = value
+  element.dispatch?.('input')
+}
+
+function allByClass(root, className) {
+  return collectElements(root, (element) =>
+    String(element.className ?? '')
+      .split(/\s+/)
+      .includes(className),
+  )
+}
+
+async function confirmDialog(host) {
+  const { handle } = host.last()
+  const confirm = findAction(handle.root, 'assign-confirm')
+  assert.ok(confirm, '对话框必须有确认按钮')
+  confirm.dispatch('click')
+  await flush()
+  return handle
+}
+
+/* ─────────────────────────── 端部释放 ─────────────────────────── */
+
+test('端部释放对话框：2 根框架批量设 i 端 rz / j 端 ry → 一条批量命令', async () => {
+  const document = sampleDocument()
+  const members = document.members.filter((member) => member.id === 3 || member.id === 4)
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+
+  const dialog = openMemberReleasesAssignDialog(api, { view, members, onChanged: () => {} })
+  assert.equal(host.last().options.id, ASSIGN_DIALOG_IDS.releases)
+  assert.match(host.last().state.description, /2 个框架/)
+
+  const root = host.last().handle.root
+  byClass(root, 'assign-release-i-rz').checked = true
+  byClass(root, 'assign-release-j-ry').checked = true
+  await confirmDialog(host)
+  await dialog
+
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].url, '/api/struct/members/batch-update')
+  assert.deepEqual(requests[0].body, {
+    ids: [3, 4],
+    member: { releases: { i: ['rz'], j: ['ry'] } },
+  })
+  assert.equal(host.last().isClosed(), true, '成功后关窗')
+})
+
+test('端部释放对话框：两端同名平动构成机构 → 本地拦下，零请求、不关窗', async () => {
+  const document = sampleDocument()
+  const members = [document.members[2]]
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  void openMemberReleasesAssignDialog(api, { view, members })
+
+  const root = host.last().handle.root
+  byClass(root, 'assign-release-i-ux').checked = true
+  byClass(root, 'assign-release-j-ux').checked = true
+  await confirmDialog(host)
+
+  assert.equal(requests.length, 0, '机构规则必须在本地拦下')
+  assert.equal(host.last().isClosed(), false)
+  assert.match(byClass(root, 'assign-dialog-error').textContent, /机构/)
+})
+
+test('端部释放：releasesOfState 空 = null（清除字段，不写空数组）', () => {
+  assert.equal(releasesOfState({ i: [], j: [] }), null)
+  assert.deepEqual(releasesOfState({ i: ['ry'], j: [] }), { i: ['ry'] })
+})
+
+/* ─────────────────────────── 局部轴（β + 偏心） ─────────────────────────── */
+
+test('局部轴对话框：多根不同朝向构件 → updates 逐根换算成全局偏移', async () => {
+  const document = sampleDocument()
+  const members = [document.members[0], document.members[2]] // 竖向柱 + 水平梁
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  const dialog = openMemberOrientationAssignDialog(api, { view, members })
+
+  const root = host.last().handle.root
+  byClass(root, 'assign-orientation-beta').value = '90'
+  byClass(root, 'assign-orientation-i-z').value = '-100'
+  byClass(root, 'assign-orientation-i-x').value = '0'
+  byClass(root, 'assign-orientation-i-y').value = '0'
+  await confirmDialog(host)
+  await dialog
+
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].url, '/api/struct/members/batch-update')
+  const updates = requests[0].body.updates
+  assert.equal(Array.isArray(updates), true)
+  assert.deepEqual(
+    updates.map((entry) => entry.id),
+    [1, 3],
+  )
+  for (const entry of updates) {
+    assert.ok(Math.abs(entry.member.beta - Math.PI / 2) < 1e-12, 'β 是弧度')
+    assert.equal(entry.member.offsets.i.length, 3)
+  }
+  // 同一组局部输入在不同朝向上对应不同的全局偏移（这正是不能用单补丁的原因）。
+  assert.notDeepEqual(updates[0].member.offsets.i, updates[1].member.offsets.i)
+})
+
+test('局部轴：orientationUpdates 纯函数按新 β 换算，零偏心写 null', () => {
+  const document = sampleDocument()
+  const vertical = orientationUpdates([document.members[0]], {
+    betaRadians: 0,
+    local: { i: [0, 0, -0.1], j: [0, 0, 0] },
+  })
+  assert.equal(vertical.ok, true)
+  // 竖向柱：局部 e1 = +Z，局部 z 对应全局 Y；只验证分量有限且非零。
+  assert.ok(vertical.updates[0].member.offsets.i.some((value) => Math.abs(value) > 0))
+
+  const cleared = orientationUpdates([document.members[2]], {
+    betaRadians: 0,
+    local: { i: [0, 0, 0], j: [0, 0, 0] },
+  })
+  assert.equal(cleared.updates[0].member.offsets, null)
+})
+
+/* ─────────────────────────── 细分 / 截面 / 材料 / 面 ─────────────────────────── */
+
+test('细分对话框：2 根框架设 4 段 → 批量命令带 segments', async () => {
+  const document = sampleDocument()
+  const members = document.members.filter((member) => member.id === 3 || member.id === 4)
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  const dialog = openMemberSegmentsAssignDialog(api, { view, members })
+  byClass(host.last().handle.root, 'assign-segments-input').value = '4'
+  await confirmDialog(host)
+  await dialog
+  assert.deepEqual(requests[0].body, { ids: [3, 4], member: { segments: 4 } })
+})
+
+test('面板截面对话框：选 #11 → 批量写 sectionId', async () => {
+  const document = sampleDocument()
+  const members = document.members.filter((member) => member.id === 3 || member.id === 4)
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  const surface = surfaceDocument()
+  const dialog = openSurfaceSectionAssignDialog(api, {
+    view: { ...view, document: surface },
+    document: surface,
+    members: surface.members.filter((member) => member.kind === 'surface'),
+  })
+  // 面截面命令列的是面截面集合（#60），不是框架截面。
+  const select = byClass(host.last().handle.root, 'assign-section-select')
+  assert.equal(select.value, '60')
+  await confirmDialog(host)
+  await dialog
+  assert.deepEqual(requests[0].body, { ids: [5], member: { sectionId: 60 } })
+})
+
+test('面行为对话框：选 plate → 批量写 surface.behavior', async () => {
+  const document = surfaceDocument('shell')
+  const members = document.members.filter((member) => member.kind === 'surface')
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  const dialog = openSurfaceBehaviorAssignDialog(api, { view, members })
+  const select = byClass(host.last().handle.root, 'assign-surface-behavior')
+  select.value = 'plate'
+  await confirmDialog(host)
+  await dialog
+  // 单面沿用属性面板时代的单实体命令（同一端点、同一错误文本）。
+  assert.deepEqual(requests[0].body, { action: 'update', id: 5, member: { surface: { behavior: 'plate' } } })
+})
+
+test('面厚度对话框：改 200 mm → 写截面定义（不是构件字段）', async () => {
+  const document = surfaceDocument('shell')
+  const members = document.members.filter((member) => member.kind === 'surface')
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  const dialog = openSurfaceThicknessAssignDialog(api, { view, document, members })
+  byClass(host.last().handle.root, 'assign-thickness-input').value = '200'
+  await confirmDialog(host)
+  await dialog
+  assert.equal(requests[0].url, '/api/struct/definitions/surface-section')
+  assert.equal(requests[0].body.id, 60)
+  assert.equal(requests[0].body.section.params.thickness, 0.2)
+})
+
+/* ─────────────────────────── 支座 / 连接 ─────────────────────────── */
+
+test('支座局部轴对话框：α = 45° → patch {axes} 写支座', async () => {
+  const document = supportDocument()
+  const supports = document.supports
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  const dialog = openSupportAxesAssignDialog(api, { view, supports })
+  typeInto(byClass(host.last().handle.root, 'assign-axes-alpha'), '45')
+  await confirmDialog(host)
+  await dialog
+  assert.equal(requests[0].url, '/api/struct/restraints')
+  assert.equal(requests[0].body.id, 8)
+  const axes = requests[0].body.patch.axes
+  assert.ok(Math.abs(axes.x[0] - Math.SQRT1_2) < 1e-6)
+  assert.ok(Math.abs(axes.x[1] - Math.SQRT1_2) < 1e-6)
+})
+
+test('支座约束对话框：选「铰接」→ patch {preset:pinned}', async () => {
+  const document = supportDocument()
+  const supports = document.supports
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  const dialog = openSupportConstraintsAssignDialog(api, { view, supports })
+  byClass(host.last().handle.root, 'assign-support-preset').value = 'pinned'
+  await confirmDialog(host)
+  await dialog
+  assert.deepEqual(requests[0].body.patch, { preset: 'pinned' })
+})
+
+test('连接刚度对话框：改 k3 → patch {stiffness} 写连接', async () => {
+  const document = linkDocument()
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  const dialog = openLinkStiffnessAssignDialog(api, { view, link: document.links[0] })
+  byClass(host.last().handle.root, 'assign-link-k3').value = '2000000'
+  await confirmDialog(host)
+  await dialog
+  assert.equal(requests[0].url, '/api/struct/links')
+  assert.deepEqual(requests[0].body, {
+    action: 'update',
+    id: 12,
+    patch: { stiffness: [0, 0, 2000000, 0, 0, 0] },
+  })
+  assert.equal(parseStiffnessInputs(['0', '0', '0', '0', '0', '0']), undefined, '全 0 必须拒绝')
+})
+
+/* ─────────────────────────── 失败 / 锁定 ─────────────────────────── */
+
+test('对话框：服务端拒绝时原文显示、不关窗、不刷新', async () => {
+  const document = sampleDocument()
+  const members = [document.members[2]]
+  const { fetch } = createFetch(
+    () => ({
+      ok: false,
+      status: 400,
+      json: async () => ({ ok: false, issues: [{ message: '构件 3 的细分段数与该构件冲突' }] }),
+    }),
+  )
+  let changed = 0
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  void openMemberSegmentsAssignDialog(api, { view, members, onChanged: () => (changed += 1) })
+  byClass(host.last().handle.root, 'assign-segments-input').value = '4'
+  await confirmDialog(host)
+
+  assert.equal(host.last().isClosed(), false, '失败不关窗')
+  assert.match(byClass(host.last().handle.root, 'assign-dialog-error').textContent, /细分段数/)
+  assert.equal(changed, 0, '失败不得刷新 / 通知成功')
+})
+
+test('对话框：锁定态确认 → 零写请求，给出解锁路径', async () => {
+  const document = sampleDocument()
+  const members = [document.members[2]]
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch }, locked: true })
+  void openMemberSegmentsAssignDialog(api, { view, members })
+  byClass(host.last().handle.root, 'assign-segments-input').value = '4'
+  await confirmDialog(host)
+  assert.equal(requests.length, 0)
+  assert.match(byClass(host.last().handle.root, 'assign-dialog-error').textContent, /锁定/)
+})

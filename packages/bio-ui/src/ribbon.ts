@@ -104,6 +104,14 @@ export const PLATFORM_RIBBON_TABS: readonly RibbonTabSpec[] = [
   { id: 'file', title: () => t('ribbon.tab.file') },
   { id: 'model', title: () => t('ribbon.tab.model') },
   { id: 'define', title: () => t('ribbon.tab.define') },
+  /**
+   * 「指定」（Assign）：按对象分组集中放置**属性指定**命令（节点 / 框架 /
+   * 连接 / 面 / 体块）。放在「定义」与「荷载」之间：定义 = 建"可被引用的东西"
+   * （截面 / 材料 / 工况），指定 = 把已有定义赋给选中对象，荷载 = 施加外因。
+   * 这条顺序与 SAP2000 的 Define → Assign → Loads 一致（见
+   * `docs/ribbon-assign-tab.md`）。
+   */
+  { id: 'assign', title: () => t('ribbon.tab.assign') },
   { id: 'load', title: () => t('ribbon.tab.load') },
   { id: 'analysis', title: () => t('ribbon.tab.analyze') },
   { id: 'result', title: () => t('ribbon.tab.result') },
