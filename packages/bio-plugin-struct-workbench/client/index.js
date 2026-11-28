@@ -603,11 +603,13 @@ export const APPLY_LOAD_ENTRIES = [
     // （都是"面上的压力"），但类型锁定为 face-pressure——它只作用于体块，
     // 在对话框里换成 surface 会把面编号语义丢掉。
     type: 'face-pressure',
-    group: 'surface',
-    groupLabelKey: 'workbench.group.surface',
+    // P5.2：实体面压力只作用于体块，按面编号 1–6/1–4 + q 定方向；它不是
+    // 面（壳）荷载。放进独立「体块荷载」组，避免用户误以为可施加到板上。
+    group: 'solid',
+    groupLabelKey: 'workbench.group.solid',
     id: 'struct.load.apply.face-pressure',
     titleKey: 'workbench.load.apply.face-pressure',
-    order: 41,
+    order: 50,
     size: 'small',
     icon: loadApplyIcon(
       '<path d="M4 4h16v16H4z"/><path d="M12 8v8M8 12l4 4 4-4"/>' +
