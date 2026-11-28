@@ -892,6 +892,8 @@ function geoBodyResponse(action: string, body: unknown): GeoApiResponse | undefi
   switch (action) {
     case 'objects':
       return geoService.create(body)
+    case 'objects/batch':
+      return geoService.createBatch(body)
     case 'update':
       return geoService.update(body)
     case 'delete':
@@ -3382,8 +3384,9 @@ async function handleRequest(
           code: 'geo-unknown-route',
           message:
             `接口不存在：${url.pathname}。` +
-            '/api/geo/* 只提供 state、surface-spec、curve-spec、objects、update、delete、' +
+            '/api/geo/* 只提供 state、surface-spec、curve-spec、objects、objects/batch、update、delete、' +
             'layers、layers/update、layers/delete、layers/current、layers/assign、' +
+            'curve、curve/trim、curve/offset、curve/intersect、curve/dispose、' +
             'undo、redo、save、open、new。',
         },
       })
