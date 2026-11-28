@@ -5,6 +5,7 @@ import {
   arcGeometry,
   circleCenter,
   curveLength,
+  decodeMeshDef,
   ellipseParams,
   effectiveGeoStyle,
   emptyArchDocument,
@@ -13,6 +14,8 @@ import {
   isObjectLocked,
   isObjectVisible,
   lineEndpoints,
+  meshBounds,
+  meshVolume,
   parseArchDocument,
   resolveCurveChain,
   resolveSurfaceGeometry,
@@ -60,7 +63,7 @@ test('创建点/线/折线/面：id 前缀与递增', () => {
   assert.equal(document.format, 'bio-arch')
   assert.equal(document.units, 'm')
   assert.equal(document.objects.length, 7)
-  assert.deepEqual(document.counters, { point: 4, curve: 2, surface: 1, layer: 1 })
+  assert.deepEqual(document.counters, { point: 4, curve: 2, surface: 1, mesh: 0, layer: 1 })
 })
 
 test('更新点后引用它的线端点跟着变', () => {
@@ -95,7 +98,7 @@ test('一次写操作一条 undo，undo/redo 全量恢复', () => {
   assert.equal(store.history.canRedo, true)
   assert.equal(store.history.redoLabel, '创建线')
   assert.equal(findGeoObject(store.document, line), undefined)
-  assert.deepEqual(store.document.counters, { point: 2, curve: 0, surface: 0, layer: 1 })
+  assert.deepEqual(store.document.counters, { point: 2, curve: 0, surface: 0, mesh: 0, layer: 1 })
 
   store.redo()
   assert.equal(store.history.depth, 3)
@@ -175,7 +178,7 @@ test('重复 id 的写入被拒绝且零写入', () => {
     currentLayerId: 'ly-1',
     objects: [{ kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] }],
     // 计数器落后于实际对象：下一次生成的 id 会与已有 pt-1 重复。
-    counters: { point: 0, curve: 0, surface: 0, layer: 1 },
+    counters: { point: 0, curve: 0, surface: 0, mesh: 0, layer: 1 },
   }
   assert.deepEqual(validateArchDocument(document), [])
   const store = new GeoStore(document)
@@ -343,7 +346,7 @@ test('创建曲线族：共用 curve 计数器，法向按原值保存', () => {
   const ellipse = store.createEllipse(center, [0, 0, 1], 4, 2, 0)
   const spline = store.createSpline([fit1, fit2, fit3], false)
   assert.deepEqual([circle, arc, ellipse, spline], ['cv-1', 'cv-2', 'cv-3', 'cv-4'])
-  assert.deepEqual(store.document.counters, { point: 7, curve: 4, surface: 0, layer: 1 })
+  assert.deepEqual(store.document.counters, { point: 7, curve: 4, surface: 0, mesh: 0, layer: 1 })
 
   const circleDef = findGeoObject(store.document, circle)
   assert.ok(circleDef && circleDef.kind === 'circle')
@@ -831,7 +834,7 @@ test('图层保存/重开：v2 原样往返、计数器继续、v1 载入迁移'
   assert.equal(store.document.version, 2)
   assert.equal(store.document.layers.length, 1)
   assert.equal(store.document.currentLayerId, 'ly-1')
-  assert.deepEqual(store.document.counters, { point: 1, curve: 0, surface: 0, layer: 1 })
+  assert.deepEqual(store.document.counters, { point: 1, curve: 0, surface: 0, mesh: 0, layer: 1 })
   assert.equal(findGeoObject(store.document, 'pt-1')?.layerId, 'ly-1')
   assert.equal(store.history.depth, 0)
 })
@@ -917,7 +920,7 @@ test('生成曲面：五种创建共享 surface 计数器、id 前缀 sf-、进�
     'sf-4',
     'sf-5',
   ])
-  assert.deepEqual(store.document.counters, { point: 11, curve: 0, surface: 5, layer: 1 })
+  assert.deepEqual(store.document.counters, { point: 11, curve: 0, surface: 5, mesh: 0, layer: 1 })
   assert.deepEqual(
     store.document.objects
       .filter((object) => object.id.startsWith('sf-'))
@@ -1127,7 +1130,7 @@ test('生成曲面保存/重开：id、计数器、嵌套引用与样式稳定',
 
   const reopened = new GeoStore(parsed.document)
   assert.deepEqual(reopened.document, store.document)
-  assert.deepEqual(reopened.document.counters, { point: 11, curve: 0, surface: 5, layer: 1 })
+  assert.deepEqual(reopened.document.counters, { point: 11, curve: 0, surface: 5, mesh: 0, layer: 1 })
   // 计数器继续往后编：不会复用已删除/已保存的 sf 编号。
   assert.equal(reopened.createExtrudeSurface([p1, p2, p3, p4], [0, 0, 1]), 'sf-6')
   // 更新后再保存/重开，定义与样式都保持。
@@ -1240,7 +1243,7 @@ test('修剪/偏移曲线：创建、更新、链式 spec、引用跟随与撤�
   assert.equal(circle, 'cv-1')
   assert.equal(trimmed, 'cv-2')
   assert.equal(offset, 'cv-3')
-  assert.deepEqual(store.document.counters, { point: 1, curve: 3, surface: 0, layer: 1 })
+  assert.deepEqual(store.document.counters, { point: 1, curve: 3, surface: 0, mesh: 0, layer: 1 })
   assert.equal(store.history.depth, 4)
   assert.equal(store.history.undoLabel, '创建偏移曲线')
 
@@ -1424,7 +1427,7 @@ test('修剪/偏移曲线非法写入：line/polyline/缺失、自引用、参�
     objects: [
       { kind: 'trimmed-curve', id: 'cv-1', layerId: 'ly-1', source: 'cv-1', start: 0, end: 0.5 },
     ],
-    counters: { point: 0, curve: 1, surface: 0, layer: 1 },
+    counters: { point: 0, curve: 1, surface: 0, mesh: 0, layer: 1 },
   }
   const loadError = expectStoreError(() => store.load(selfDocument), 'geo-invalid-document')
   assert.ok(
@@ -1448,7 +1451,7 @@ test('修剪/偏移曲线保存/重开：id、计数器、链与样式稳定', (
 
   const reopened = new GeoStore(parsed.document)
   assert.deepEqual(reopened.document, store.document)
-  assert.deepEqual(reopened.document.counters, { point: 1, curve: 3, surface: 0, layer: 1 })
+  assert.deepEqual(reopened.document.counters, { point: 1, curve: 3, surface: 0, mesh: 0, layer: 1 })
   // 计数器继续往后编：重开不会复用已保存的 cv 编号。
   assert.equal(reopened.createOffsetCurve(offset, 0.25), 'cv-4')
 
@@ -1470,4 +1473,142 @@ test('修剪/偏移曲线保存/重开：id、计数器、链与样式稳定', (
       { type: 'offset', distance: 0.5 },
     ],
   })
+})
+
+// ─────────────────────── 三角网格（P176/M5b） ───────────────────────
+
+/** 单位立方体：8 顶点、12 三角，朝向一致（体积 = 1 m³）。 */
+function cubeGeometry(): { positions: Float32Array; indices: Uint32Array } {
+  const positions = new Float32Array([
+    0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0,
+    0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1,
+  ])
+  const indices = new Uint32Array([
+    0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7,
+    0, 1, 5, 0, 5, 4, 3, 7, 6, 3, 6, 2,
+    0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5,
+  ])
+  return { positions, indices }
+}
+
+test('网格：createMesh 生成 ms-N、一条 undo；undo/redo 恢复 base64 与计数器', () => {
+  const store = new GeoStore()
+  const cube = cubeGeometry()
+  const mesh = store.createMesh(cube, { color: '#123456' })
+  assert.equal(mesh, 'ms-1')
+  assert.equal(store.history.undoLabel, '创建网格')
+  assert.equal(store.history.depth, 1)
+  assert.deepEqual(store.document.counters, { point: 0, curve: 0, surface: 0, mesh: 1, layer: 1 })
+
+  const def = findGeoObject(store.document, mesh)
+  assert.ok(def !== undefined && def.kind === 'mesh')
+  assert.equal(def.vertexCount, 8)
+  assert.equal(def.triangleCount, 12)
+  assert.deepEqual(def.style, { color: '#123456' })
+  assert.deepEqual(meshBounds(def), { min: [0, 0, 0], max: [1, 1, 1] })
+  assert.equal(meshVolume(def), 1)
+  assert.deepEqual([...decodeMeshDef(def).positions], [...cube.positions])
+
+  store.undo()
+  assert.equal(findGeoObject(store.document, mesh), undefined)
+  assert.equal(store.document.counters.mesh, 0)
+  store.redo()
+  assert.equal(findGeoObject(store.document, mesh)?.kind, 'mesh')
+  assert.equal(store.document.counters.mesh, 1)
+
+  // 空网格也是合法对象（0 顶点/0 三角），便于“清空”语义。
+  const empty = store.createMesh({ positions: new Float32Array(0), indices: new Uint32Array(0) })
+  assert.equal(empty, 'ms-2')
+  const emptyDef = findGeoObject(store.document, empty)
+  assert.ok(emptyDef !== undefined && emptyDef.kind === 'mesh')
+  assert.equal(meshBounds(emptyDef), undefined)
+  assert.equal(meshVolume(emptyDef), 0)
+})
+
+test('网格：updateMesh 重新编码/校验，一条 undo；非法索引零写入', () => {
+  const store = new GeoStore()
+  const cube = cubeGeometry()
+  const mesh = store.createMesh(cube)
+  const depthBefore = store.history.depth
+
+  const moved = new Float32Array(cube.positions)
+  for (let index = 0; index < moved.length; index += 1) moved[index] = (moved[index] ?? 0) + 1
+  const normals = new Float32Array(24).fill(0)
+  store.updateMesh(mesh, { positions: moved, normals, style: { name: '立方体' } })
+  assert.equal(store.history.depth, depthBefore + 1)
+  assert.equal(store.history.undoLabel, '更新网格')
+
+  const updated = findGeoObject(store.document, mesh)
+  assert.ok(updated !== undefined && updated.kind === 'mesh')
+  assert.deepEqual(meshBounds(updated), { min: [1, 1, 1], max: [2, 2, 2] })
+  assert.equal(updated.vertexCount, 8)
+  assert.ok(updated.normalsBase64 !== undefined)
+  assert.deepEqual(updated.style, { name: '立方体' })
+
+  // 非法索引：写闸门报 geo-invalid-document，issues 里是 geo-mesh-invalid；零写入。
+  const badIndices = new Uint32Array(cube.indices)
+  badIndices[0] = 99
+  const before = serializeArchDocument(store.document)
+  const error = expectStoreError(
+    () => store.updateMesh(mesh, { indices: badIndices }),
+    'geo-invalid-document',
+  )
+  assert.ok(error.issues?.some((issue) => issue.code === 'geo-mesh-invalid'))
+  assert.equal(serializeArchDocument(store.document), before)
+  assert.equal(store.history.depth, depthBefore + 1)
+
+  // 顶点数变化且未给法向：旧法向长度不匹配，自动丢弃而不是留下坏对象。
+  const triangle = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0])
+  store.updateMesh(mesh, { positions: triangle, indices: new Uint32Array([0, 1, 2]) })
+  const smaller = findGeoObject(store.document, mesh)
+  assert.ok(smaller !== undefined && smaller.kind === 'mesh')
+  assert.equal(smaller.vertexCount, 3)
+  assert.equal(smaller.normalsBase64, undefined)
+})
+
+test('网格：删除/图层/保存重开/批量创建与 v2 文档兼容', () => {
+  const store = new GeoStore()
+  const cube = cubeGeometry()
+  const mesh = store.createMesh(cube)
+
+  const layer = store.createLayer({ name: '网格层' })
+  assert.deepEqual(store.assignLayer([mesh], layer), [mesh])
+  assert.equal(findGeoObject(store.document, mesh)?.layerId, layer)
+
+  // 批量创建同样走 encodeMesh，id 按 counters.mesh 递增。
+  const batch = store.createObjects([
+    { kind: 'mesh', positions: cube.positions, indices: cube.indices },
+  ])
+  assert.deepEqual(batch, ['ms-2'])
+  assert.deepEqual(store.document.counters, { point: 0, curve: 0, surface: 0, mesh: 2, layer: 2 })
+
+  // 保存/重开：网格字节、计数、图层归属都稳定。
+  const parsed = parseArchDocument(JSON.parse(serializeArchDocument(store.document)))
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+  assert.deepEqual(parsed.document, store.document)
+
+  const reopened = new GeoStore(parsed.document)
+  const reopenedMesh = findGeoObject(reopened.document, mesh)
+  assert.ok(reopenedMesh !== undefined && reopenedMesh.kind === 'mesh')
+  assert.deepEqual([...decodeMeshDef(reopenedMesh).indices], [...cube.indices])
+  assert.equal(reopenedMesh.layerId, layer)
+  assert.equal(reopened.createMesh(cube), 'ms-3')
+
+  // 删除网格不涉及引用保护；一条 undo 恢复。
+  const deleted = store.deleteObject(mesh)
+  assert.deepEqual(deleted.deleted, [mesh])
+  assert.equal(findGeoObject(store.document, mesh), undefined)
+  store.undo()
+  assert.equal(findGeoObject(store.document, mesh)?.kind, 'mesh')
+
+  // P176 之前保存的 v2 文档没有 counters.mesh：打开时补 0。
+  const oldV2 = {
+    ...parsed.document,
+    counters: { point: 0, curve: 0, surface: 0, layer: 1 },
+  }
+  const migrated = new GeoStore()
+  migrated.load(oldV2 as unknown as ArchDocument)
+  assert.equal(migrated.document.counters.mesh, 0)
+  assert.equal(migrated.document.version, 2)
 })
