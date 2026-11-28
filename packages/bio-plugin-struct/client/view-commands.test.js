@@ -1,5 +1,5 @@
 /**
- * 「视图」页 17 条真命令的单元测试（node --test，替身 store / 视口 / 宿主 api）。
+ * 「视图」页 16 条 + 「建模」页 3 条工作平面命令的单元测试（node --test，替身 store / 视口 / 宿主 api）。
  *
  * 这里钉住四个决策点：
  *
@@ -150,10 +150,12 @@ function createViewport({
   fit = true,
   workplane = '世界 XZ（立面）',
   label = workplane,
+  axis = 'xy',
 } = {}) {
   const calls = []
   /** 当前平面名；测试可改写它模拟 W / 相机预设 / 换工作区。 */
   let current = label
+  let currentAxis = axis
   return {
     calls,
     get workplane() {
@@ -161,6 +163,17 @@ function createViewport({
     },
     set workplane(next) {
       current = next
+    },
+    workplaneAxis() {
+      return currentAxis
+    },
+    setWorkplane(next) {
+      calls.push(`setWorkplane:${String(next)}`)
+      const labels = { xy: '世界 XY（Z = 0.000）', xz: '世界 XZ（立面）', yz: '世界 YZ（侧立面）' }
+      if (!Object.hasOwn(labels, next)) return null
+      currentAxis = next
+      current = labels[next]
+      return current
     },
     preset(index) {
       calls.push(`preset:${String(index)}`)
@@ -237,6 +250,7 @@ const GROUP_LABEL_KEYS = {
   display: 'struct.group.display',
   view: 'struct.group.view',
   [SURFACE_GROUP]: 'struct.group.surface',
+  workplane: 'struct.group.workplane',
 }
 
 const EXPECTED = [
@@ -255,7 +269,6 @@ const EXPECTED = [
   ['struct.view.elevation', 'view', 21],
   ['struct.view.plan', 'view', 22],
   ['struct.view.zoom-fit', 'view', 23],
-  ['struct.view.work-plane', 'view', 24],
   // 面显示（P157）：独立分组三个互斥模式，默认线框；组序 30 > 视图组 24。
   ['struct.view.surface.wire', 'surface', 30],
   ['struct.view.surface.filled', 'surface', 31],
@@ -269,14 +282,24 @@ const ACTION_COMMAND_IDS = new Set([
   'struct.view.show-all',
 ])
 
-test('17 条视图命令：id / tab / group / order 与视图页布局一致，全部可执行（不是占位）', () => {
+test('16 条视图命令 + 3 条工作平面命令：分组/顺序/执行契约', () => {
   const { commands } = build()
-  assert.equal(commands.length, 17)
+  const viewCommands = commands.filter((command) => command.tab === 'view')
+  assert.equal(viewCommands.length, 16)
   assert.deepEqual(
-    commands.map((command) => [command.id, command.group, command.order]),
+    viewCommands.map((command) => [command.id, command.group, command.order]),
     EXPECTED,
   )
-  for (const command of commands) {
+  const workplaneCommands = commands.filter((command) => command.tab === 'model')
+  assert.deepEqual(
+    workplaneCommands.map((command) => [command.id, command.group, command.order]),
+    [
+      ['struct.model.workplane.xy', 'workplane', 10],
+      ['struct.model.workplane.yz', 'workplane', 20],
+      ['struct.model.workplane.zx', 'workplane', 30],
+    ],
+  )
+  for (const command of viewCommands) {
     assert.equal(command.tab, VIEW_TAB)
     assert.equal(command.tab, 'view')
     // 分组标题是函数：现算出的中文必须等于词条值，而不是测试里再写一遍中文。
@@ -299,6 +322,12 @@ test('17 条视图命令：id / tab / group / order 与视图页布局一致，�
     }
     assert.match(command.icon, /^<svg /)
   }
+  for (const command of workplaneCommands) {
+    assert.equal(command.groupLabel(), zh('struct.group.workplane'))
+    assert.equal(command.size, 'small')
+    assert.equal(command.checked(), command.id === 'struct.model.workplane.xy', '替身视口默认 XY，只有 XY 勾选')
+    assert.equal(typeof command.run, 'function')
+  }
   // 顺序在组内单调递增，bio-ui 按 order 排按钮。
   const orders = EXPECTED.map(([, , order]) => order)
   assert.deepEqual(orders, [...orders].sort((a, b) => a - b))
@@ -320,7 +349,6 @@ test('快捷键只进 tooltip：command.shortcut 有值，但 run 不绑定键�
     'struct.view.elevation': '2',
     'struct.view.plan': '3',
     'struct.view.zoom-fit': 'F',
-    'struct.view.work-plane': 'W',
   })
 })
 
@@ -572,28 +600,31 @@ test('zoom-fit：等价按 F（调用视口 fit），成功后提示"已缩放�
   assert.deepEqual(empty.reports, ['没有可缩放的模型'])
 })
 
-test('work-plane：标题现读当前平面（含标高），点击循环并 echo 新平面', () => {
-  const { viewport, reports, commands } = build(
-    {},
-    { label: '世界 XY（Z = 3.000）', workplane: '世界 XZ（立面）' },
-  )
-  const command = byId(commands, 'struct.view.work-plane')
-  assert.equal(titleOf(command), zh('struct.view.workplane', { label: '世界 XY（Z = 3.000）' }))
-  assert.equal(command.run(), '工作平面：世界 XZ（立面）')
-  assert.deepEqual(viewport.calls, ['cycleWorkplane'])
-  assert.deepEqual(reports, ['工作平面：世界 XZ（立面）'])
+test('workplane：XY/YZ/ZX 三个小按钮，checked 现读视口轴、点击直接切换并 echo', () => {
+  const { viewport, reports, commands } = build({}, { axis: 'xy' })
+  const xy = byId(commands, 'struct.model.workplane.xy')
+  const yz = byId(commands, 'struct.model.workplane.yz')
+  const zx = byId(commands, 'struct.model.workplane.zx')
+  assert.equal(titleOf(xy), 'XY')
+  assert.equal(titleOf(yz), 'YZ')
+  assert.equal(titleOf(zx), 'ZX')
+  assert.equal(xy.checked(), true)
+  assert.equal(yz.checked(), false)
+  assert.equal(zx.checked(), false)
 
-  // 平面变了（W / 相机预设 / 换工作区）：重新生成 = 重注册后才拿到新标题。
-  const next = createViewCommands({ store: createStore(), viewport })
-  assert.equal(
-    titleOf(byId(next, 'struct.view.work-plane')),
-    zh('struct.view.workplane', { label: '世界 XZ（立面）' }),
-  )
+  assert.equal(yz.run(), '工作平面：世界 YZ（侧立面）')
+  assert.deepEqual(viewport.calls, ['setWorkplane:yz'])
+  assert.equal(yz.checked(), true, '切换后当前轴的 checked 立即为真')
+  assert.equal(xy.checked(), false)
+  assert.deepEqual(reports, ['工作平面：世界 YZ（侧立面）'])
 
-  const noViewport = build({}, { workplane: null })
-  const noViewportCommand = byId(noViewport.commands, 'struct.view.work-plane')
-  assert.equal(titleOf(noViewportCommand), zh('struct.view.workplane', { label: '—' }), '无视口时不冒充一个假平面')
-  assert.equal(noViewportCommand.run(), '工作平面未切换（视口尚未挂载）')
+  // ZX 在视口内部是 xz；按钮标签仍按用户要求写 ZX。
+  assert.equal(zx.run(), '工作平面：世界 XZ（立面）')
+  assert.deepEqual(viewport.calls, ['setWorkplane:yz', 'setWorkplane:xz'])
+
+  const noViewport = build({}, { label: null, axis: null })
+  const noCommand = byId(noViewport.commands, 'struct.model.workplane.xy')
+  assert.equal(noCommand.checked(), false, '无视口时不冒充当前平面')
 })
 
 test('createViewCommands：缺 store / 视口直接给出可操作错误（装配错误不该静默）', () => {
@@ -603,7 +634,7 @@ test('createViewCommands：缺 store / 视口直接给出可操作错误（装�
 
 /* ────────────────────────────── 注册器 ────────────────────────────── */
 
-test('注册器：首次 sync 注册 17 条；状态没变时重复 sync 不重建按钮', () => {
+test('注册器：首次 sync 注册 19 条；状态没变时重复 sync 不重建按钮', () => {
   const api = createApi()
   const store = createStore()
   const registrar = createViewCommandRegistrar({
@@ -613,11 +644,11 @@ test('注册器：首次 sync 注册 17 条；状态没变时重复 sync 不重�
     warn: () => assert.fail('正常注册不应告警'),
   })
   registrar.sync()
-  assert.equal(api.registered.size, 17)
-  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 17)
+  assert.equal(api.registered.size, 19)
+  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 19)
 
   registrar.sync()
-  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 17, '不该无谓重注册')
+  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 19, '不该无谓重注册')
 
   registrar.dispose()
   assert.equal(api.registered.size, 0, 'dispose 必须注销所有命令')
@@ -651,16 +682,16 @@ test('注册器：勾选态变化只 refresh（不重注册），标题真变了
   store.setShowLoads(true)
   registrar.sync()
 
-  assert.deepEqual(api.calls.slice(17), [], '勾选态变化不应注销/重注册任何命令')
+  assert.deepEqual(api.calls.slice(19), [], '勾选态变化不应注销/重注册任何命令')
   assert.equal(api.refreshes.length, 1, '勾选态变化应调用一次 ribbon.refresh()')
   assert.equal(api.registered.get('struct.view.loads').checked(), true)
   assert.equal(titleOf(api.registered.get('struct.view.loads')), zh('struct.view.showLoads'))
-  assert.equal(api.registered.size, 17)
+  assert.equal(api.registered.size, 19)
 
   // 标题真的变了（显示模式）：仍然走"注销 + 重注册"，功能区文字才更新。
   store.toggleDisplayMode()
   registrar.sync()
-  assert.deepEqual(api.calls.slice(17), [
+  assert.deepEqual(api.calls.slice(19), [
     'unregister:struct.view.display-mode',
     'register:struct.view.display-mode',
   ])
@@ -683,7 +714,7 @@ test('注册器：可用性（enabled）变化只 refresh（不重注册），�
   // 选中构件：标题没变、也没有勾选态，只有 enabled 从 false → true。
   store.selectMembers([1])
   registrar.sync()
-  assert.deepEqual(api.calls.slice(17), [], '可用性变化不能重建按钮')
+  assert.deepEqual(api.calls.slice(19), [], '可用性变化不能重建按钮')
   assert.equal(api.refreshes.length, 1, '必须让功能区重算 aria-disabled / tooltip')
   assert.equal(hide.enabled(), true)
   assert.equal(titleOf(hide), zh('struct.view.hideSelected'))
@@ -696,31 +727,22 @@ test('注册器：可用性（enabled）变化只 refresh（不重注册），�
   registrar.dispose()
 })
 
-test('注册器：工作平面变化只重注册 work-plane，新标题真的进 Ribbon', () => {
+test('注册器：工作平面变化只 refresh 勾选态，不重建三个按钮', () => {
   const api = createApi()
   const store = createStore()
-  const viewport = createViewport({
-    label: '世界 XY（Z = 0.000）',
-    workplane: '世界 XZ（立面）',
-  })
+  const viewport = createViewport({ axis: 'xy' })
   const registrar = createViewCommandRegistrar({ api, store, viewport })
   registrar.sync()
-  assert.equal(
-    titleOf(api.registered.get('struct.view.work-plane')),
-    zh('struct.view.workplane', { label: '世界 XY（Z = 0.000）' }),
-  )
+  assert.equal(api.registered.get('struct.model.workplane.xy').checked(), true)
+  assert.equal(api.registered.get('struct.model.workplane.yz').checked(), false)
 
-  // 模拟 index.js 收到 onWorkplaneChange 后重跑 sync（实例状态此时已变）。
-  viewport.workplane = '世界 XZ（立面）'
+  // 模拟 W / 相机预设 / 换工作区后 index 重跑 sync：轴变了，checked 变化只 refresh。
+  viewport.setWorkplane('yz')
   registrar.sync()
-  assert.deepEqual(api.calls.slice(17), [
-    'unregister:struct.view.work-plane',
-    'register:struct.view.work-plane',
-  ])
-  assert.equal(
-    titleOf(api.registered.get('struct.view.work-plane')),
-    zh('struct.view.workplane', { label: '世界 XZ（立面）' }),
-  )
+  assert.deepEqual(api.calls.slice(19), [])
+  assert.ok(api.refreshes.length >= 1)
+  assert.equal(api.registered.get('struct.model.workplane.xy').checked(), false)
+  assert.equal(api.registered.get('struct.model.workplane.yz').checked(), true)
   registrar.dispose()
 })
 
@@ -736,17 +758,17 @@ test('注册器：同 id 骨架占位仍在时只告警一次，并点名"合并
   })
 
   registrar.sync()
-  assert.equal(warnings.length, 1, '17 条冲突应合成一条告警，不要刷屏')
-  assert.match(warnings[0], /17 条/)
+  assert.equal(warnings.length, 1, '16 条冲突应合成一条告警，不要刷屏')
+  assert.match(warnings[0], /16 条/)
   assert.match(warnings[0], /ribbon-skeleton\.js/)
   assert.match(warnings[0], /合并/)
-  assert.equal(api.registered.size, 17, '占位按钮原样保留，不冒充已经接好')
+  assert.equal(api.registered.size, 19, '占位按钮原样保留，不冒充已经接好')
   assert.equal(api.registered.get('struct.view.loads').title, '规划中')
 
   registrar.sync()
   assert.equal(warnings.length, 1, '已知占位冲突不重复告警/重试')
   registrar.dispose()
-  assert.equal(api.registered.size, 17, 'dispose 不能误删骨架占位的命令')
+  assert.equal(api.registered.size, 16, 'dispose 不能误删骨架占位的命令')
 })
 
 test('注册器：只冲突一部分时，其余 16 条照常注册（失败不拖垮整体）', () => {
@@ -761,7 +783,7 @@ test('注册器：只冲突一部分时，其余 16 条照常注册（失败不�
   registrar.sync()
   assert.equal(warnings.length, 1)
   assert.match(warnings[0], /1 条/)
-  assert.equal(api.registered.size, 17)
+  assert.equal(api.registered.size, 19)
   assert.equal(api.registered.get('struct.view.display-mode').title, '规划中')
   assert.equal(titleOf(api.registered.get('struct.view.loads')), zh('struct.view.showLoads'))
   registrar.dispose()
