@@ -4,8 +4,13 @@
  * 也不能在畸形输入上中断、更不能静默修复。
  */
 
-import type { GeoObjectId, GeoObjectKind, Vec3 } from './types.ts'
+import type { GeoLayerId, GeoObjectId, GeoObjectKind, Vec3 } from './types.ts'
 
+/**
+ * 错误码词表。前四个 `geo-layer-last/current/in-use/not-found` 只由存储层的写闸门
+ * 产生（校验器看不到“当前层被删”“最后一层”这种操作上下文）；其余图层码由校验器
+ * 产生。两处共用同一套词汇，HTTP 客户端不需要按层翻译错误码。
+ */
 export const GEO_ISSUE_CODES = [
   'geo-document-invalid',
   'geo-format-unsupported',
@@ -14,6 +19,14 @@ export const GEO_ISSUE_CODES = [
   'geo-tolerance-invalid',
   'geo-objects-invalid',
   'geo-counters-invalid',
+  'geo-layer-invalid',
+  'geo-layer-name-duplicate',
+  'geo-layer-ref-missing',
+  'geo-layer-cycle',
+  'geo-layer-last',
+  'geo-layer-current',
+  'geo-layer-in-use',
+  'geo-layer-not-found',
   'geo-object-kind-unknown',
   'geo-duplicate-id',
   'geo-id-invalid',
@@ -42,6 +55,12 @@ export interface GeoIssue {
 }
 
 const ID_PATTERN = /^(pt|cv|sf)-[1-9]\d*$/
+const LAYER_ID_PATTERN = /^ly-[1-9]\d*$/
+/** 图层颜色只接受 `#RRGGBB`（不含 alpha）：主题 alpha 由渲染层决定，不写进文档。 */
+const LAYER_COLOR_PATTERN = /^#[0-9A-Fa-f]{6}$/
+const LAYER_NAME_MAX_LENGTH = 64
+/** 名称里的控制字符（含换行/制表）会破坏面板与导出格式，一律拒绝。 */
+const LAYER_NAME_CONTROL_PATTERN = /[\u0000-\u001F\u007F]/
 
 /** 所有曲线（含圆/弧/椭圆/样条）共用 `cv-` 前缀；面是 `sf-`，点是 `pt-`。 */
 const KIND_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf'> = {
@@ -66,7 +85,7 @@ const GEO_OBJECT_KINDS = [
   'spline',
 ] as const
 
-const COUNTER_KEYS = ['point', 'curve', 'surface'] as const
+const COUNTER_KEYS = ['point', 'curve', 'surface', 'layer'] as const
 
 /** 文档自身容差非法时，退化判定仍需要一个可用值，否则会跟着一起抛错。 */
 const FALLBACK_TOLERANCE = 1e-6
@@ -256,10 +275,166 @@ function readPositiveLength(
   return value
 }
 
+interface LayerCollection {
+  ids: Set<GeoLayerId>
+}
+
+/**
+ * 图层校验：字段形状、名称唯一（不区分大小写）、父引用存在且无环。
+ *
+ * 与对象校验一样**绝不抛异常**：`layers` 可能是任意脏数据，逐条报问题后继续，
+ * 让只读打开坏文档时能看到“哪一层坏了”，而不是 TypeError。
+ */
+function collectLayers(value: unknown, issues: GeoIssue[]): LayerCollection {
+  const ids = new Set<GeoLayerId>()
+  if (value === undefined) {
+    pushIssue(issues, 'geo-document-invalid', '缺少 layers 字段', 'layers')
+    return { ids }
+  }
+  if (!Array.isArray(value)) {
+    pushIssue(issues, 'geo-layer-invalid', 'layers 必须是数组', 'layers')
+    return { ids }
+  }
+  if (value.length === 0) {
+    // 空图层面板没有“新建对象去哪层”的答案，文档必须至少有一层。
+    pushIssue(issues, 'geo-layer-invalid', 'layers 不能为空；文档至少需要一个图层', 'layers')
+    return { ids }
+  }
+
+  const nameOwners = new Map<string, string>()
+  const parentOf = new Map<GeoLayerId, GeoLayerId>()
+  const paths = new Map<GeoLayerId, string>()
+
+  for (let index = 0; index < value.length; index += 1) {
+    const path = `layers[${index}]`
+    const raw: unknown = value[index]
+    if (!isRecord(raw)) {
+      pushIssue(issues, 'geo-layer-invalid', '图层必须是对象', path)
+      continue
+    }
+
+    const idValue = raw['id']
+    let id: GeoLayerId | undefined
+    if (typeof idValue !== 'string' || !LAYER_ID_PATTERN.test(idValue)) {
+      pushIssue(issues, 'geo-layer-invalid', '图层 id 必须形如 ly-1', `${path}.id`)
+    } else {
+      id = idValue
+      if (ids.has(idValue)) {
+        pushIssue(issues, 'geo-layer-invalid', `图层 id ${idValue} 在文档内重复`, `${path}.id`)
+      } else {
+        ids.add(idValue)
+        paths.set(idValue, path)
+      }
+    }
+
+    const nameValue = raw['name']
+    if (typeof nameValue !== 'string' || nameValue.length === 0) {
+      pushIssue(issues, 'geo-layer-invalid', '图层 name 必须是非空字符串', `${path}.name`)
+    } else if (nameValue.length > LAYER_NAME_MAX_LENGTH) {
+      pushIssue(
+        issues,
+        'geo-layer-invalid',
+        `图层 name 最长 ${LAYER_NAME_MAX_LENGTH} 字符，实际 ${nameValue.length}`,
+        `${path}.name`,
+      )
+    } else if (LAYER_NAME_CONTROL_PATTERN.test(nameValue)) {
+      pushIssue(issues, 'geo-layer-invalid', '图层 name 不能包含控制字符（换行/制表等）', `${path}.name`)
+    } else if (nameValue.trim().length === 0) {
+      pushIssue(issues, 'geo-layer-invalid', '图层 name 不能只有空白字符', `${path}.name`)
+    } else {
+      const nameKey = nameValue.toLowerCase()
+      const owner = nameOwners.get(nameKey)
+      if (owner !== undefined) {
+        const detail =
+          owner === nameValue
+            ? `图层名称 ${nameValue} 在文档内重复`
+            : `图层名称 ${nameValue} 与 ${owner} 重复（不区分大小写）`
+        pushIssue(issues, 'geo-layer-name-duplicate', detail, `${path}.name`)
+      } else {
+        nameOwners.set(nameKey, nameValue)
+      }
+    }
+
+    const colorValue = raw['color']
+    if (
+      colorValue !== undefined &&
+      (typeof colorValue !== 'string' || !LAYER_COLOR_PATTERN.test(colorValue))
+    ) {
+      pushIssue(
+        issues,
+        'geo-layer-invalid',
+        `图层 color 必须是 #RRGGBB（6 位十六进制），实际是 ${String(colorValue)}`,
+        `${path}.color`,
+      )
+    }
+
+    for (const key of ['visible', 'locked'] as const) {
+      if (typeof raw[key] !== 'boolean') {
+        pushIssue(issues, 'geo-layer-invalid', `图层 ${key} 必须是布尔值`, `${path}.${key}`)
+      }
+    }
+
+    const orderValue = raw['order']
+    if (typeof orderValue !== 'number' || !Number.isInteger(orderValue)) {
+      pushIssue(issues, 'geo-layer-invalid', '图层 order 必须是有限整数', `${path}.order`)
+    }
+
+    const parentValue = raw['parentId']
+    if (parentValue !== undefined) {
+      if (typeof parentValue !== 'string' || !LAYER_ID_PATTERN.test(parentValue)) {
+        pushIssue(issues, 'geo-layer-invalid', '图层 parentId 必须形如 ly-1', `${path}.parentId`)
+      } else if (id !== undefined) {
+        if (parentValue === id) {
+          pushIssue(issues, 'geo-layer-cycle', `图层 ${id} 不能把自己作为父图层`, `${path}.parentId`)
+        } else {
+          parentOf.set(id, parentValue)
+        }
+      }
+    }
+  }
+
+  // 父引用存在性：不存在就无法得到一棵面板树。
+  for (const [id, parentId] of parentOf) {
+    if (!ids.has(parentId)) {
+      pushIssue(
+        issues,
+        'geo-layer-ref-missing',
+        `图层 ${id} 的父图层 ${parentId} 在文档中不存在`,
+        `${paths.get(id) ?? 'layers'}.parentId`,
+      )
+    }
+  }
+
+  // 环检测：从每层向上走，`checked` 保证同一个环只报一次（而不是每个环内节点各报一条）。
+  const checked = new Set<GeoLayerId>()
+  for (const id of ids) {
+    let current: GeoLayerId | undefined = id
+    const trail = new Set<GeoLayerId>()
+    while (current !== undefined) {
+      if (trail.has(current)) {
+        pushIssue(
+          issues,
+          'geo-layer-cycle',
+          `图层父子关系成环：${[...trail].join(' → ')} → ${current}`,
+          paths.get(current),
+        )
+        break
+      }
+      if (checked.has(current)) break
+      trail.add(current)
+      current = parentOf.get(current)
+    }
+    for (const visited of trail) checked.add(visited)
+  }
+
+  return { ids }
+}
+
 function collectObjects(
   value: readonly unknown[],
   tolerance: number,
   issues: GeoIssue[],
+  layerIds: ReadonlySet<GeoLayerId>,
 ): ObjectCollection {
   const collection = emptyCollection()
   const seenIds = new Set<GeoObjectId>()
@@ -310,6 +485,37 @@ function collectObjects(
     }
 
     validateStyle(raw['style'], `${path}.style`, issues, id)
+
+    /*
+     * 对象归属图层：v2 起必填。缺字段与“引用不存在的层”分开报——前者是写代码/迁移
+     * 漏了字段，后者是删层时没迁对象，修法完全不同。
+     */
+    const layerIdValue = raw['layerId']
+    if (typeof layerIdValue !== 'string' || layerIdValue === '') {
+      pushIssue(
+        issues,
+        'geo-layer-invalid',
+        '对象缺少 layerId（每个对象必须归属一个图层）',
+        `${path}.layerId`,
+        id,
+      )
+    } else if (!LAYER_ID_PATTERN.test(layerIdValue)) {
+      pushIssue(
+        issues,
+        'geo-layer-invalid',
+        `对象 layerId 必须形如 ly-1，实际是 ${layerIdValue}`,
+        `${path}.layerId`,
+        id,
+      )
+    } else if (!layerIds.has(layerIdValue)) {
+      pushIssue(
+        issues,
+        'geo-layer-ref-missing',
+        `对象引用的图层 ${layerIdValue} 在文档中不存在`,
+        `${path}.layerId`,
+        id,
+      )
+    }
 
     if (kind === undefined) continue
 
@@ -674,8 +880,16 @@ function validateDocument(value: unknown): GeoIssue[] {
   const version = value['version']
   if (version === undefined) {
     pushIssue(issues, 'geo-document-invalid', '缺少 version 字段', 'version')
-  } else if (version !== 1) {
-    pushIssue(issues, 'geo-version-unsupported', `不支持的文档版本：${String(version)}（只支持 1）`, 'version')
+  } else if (version !== 2) {
+    pushIssue(
+      issues,
+      'geo-version-unsupported',
+      `不支持的文档版本：${String(version)}（只支持 2；v1 文档请经 parseArchDocument 迁移）`,
+      'version',
+    )
+    // 版本不是 2 时 v2 的图层/对象归属结构都不适用，继续检查只会产生
+    // “缺少 layers / layerId”的噪声，掩盖真正该做的事（迁移或升级客户端）。
+    return issues
   }
 
   const units = value['units']
@@ -699,6 +913,32 @@ function validateDocument(value: unknown): GeoIssue[] {
     tolerance = toleranceValue
   }
 
+  const layers = collectLayers(value['layers'], issues)
+
+  const currentLayerValue = value['currentLayerId']
+  if (typeof currentLayerValue !== 'string' || currentLayerValue === '') {
+    pushIssue(
+      issues,
+      'geo-layer-invalid',
+      '缺少 currentLayerId（新建对象进入的图层，必须是图层 id 字符串）',
+      'currentLayerId',
+    )
+  } else if (!LAYER_ID_PATTERN.test(currentLayerValue)) {
+    pushIssue(
+      issues,
+      'geo-layer-invalid',
+      `currentLayerId 必须形如 ly-1，实际是 ${currentLayerValue}`,
+      'currentLayerId',
+    )
+  } else if (!layers.ids.has(currentLayerValue)) {
+    pushIssue(
+      issues,
+      'geo-layer-ref-missing',
+      `currentLayerId ${currentLayerValue} 在 layers 中不存在`,
+      'currentLayerId',
+    )
+  }
+
   const countersValue = value['counters']
   if (countersValue === undefined) {
     pushIssue(issues, 'geo-document-invalid', '缺少 counters 字段', 'counters')
@@ -715,7 +955,7 @@ function validateDocument(value: unknown): GeoIssue[] {
   } else if (!Array.isArray(objectsValue)) {
     pushIssue(issues, 'geo-objects-invalid', 'objects 必须是数组', 'objects')
   } else {
-    collection = collectObjects(objectsValue, tolerance, issues)
+    collection = collectObjects(objectsValue, tolerance, issues, layers.ids)
   }
 
   validateRefs(collection, issues)

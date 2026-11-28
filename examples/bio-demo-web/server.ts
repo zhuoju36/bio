@@ -871,6 +871,35 @@ function writeGeoApiResponse(
 }
 
 /**
+ * `/api/geo/*` 带 body 的 POST action → 服务方法。
+ *
+ * 判定与响应体都在 `src/geo-api.ts`（可单测）；返回 undefined 表示“不是带 body 的
+ * action”，由路由末尾统一回 404，而不是在这里猜一个 200。
+ */
+function geoBodyResponse(action: string, body: unknown): GeoApiResponse | undefined {
+  switch (action) {
+    case 'objects':
+      return geoService.create(body)
+    case 'update':
+      return geoService.update(body)
+    case 'delete':
+      return geoService.remove(body)
+    case 'layers':
+      return geoService.createLayer(body)
+    case 'layers/update':
+      return geoService.updateLayer(body)
+    case 'layers/delete':
+      return geoService.deleteLayer(body)
+    case 'layers/current':
+      return geoService.setCurrentLayer(body)
+    case 'layers/assign':
+      return geoService.assignLayer(body)
+    default:
+      return undefined
+  }
+}
+
+/**
  * `/api/geo/shape/*` 的 HTTP 适配：读 body → 交给 `src/geo-shape-api.ts` 的 action 分发。
  *
  * 路径/方法判定留在路由里（这里不碰 URL）；body 的 JSON 解析是传输层的事，失败回
@@ -3228,33 +3257,6 @@ async function handleRequest(
         // keep-alive 连接干净复用（与 `/api/struct/undo` 的处理同口径）。
         const text = await readBody(request)
         switch (action) {
-          case 'objects':
-          case 'update':
-          case 'delete': {
-            let body: unknown
-            try {
-              body = text.trim() === '' ? {} : JSON.parse(text)
-            } catch {
-              json(response, 400, {
-                ok: false,
-                error: {
-                  code: 'geo-invalid-parameter',
-                  message: '请求体不是合法 JSON',
-                  field: 'body',
-                },
-              })
-              return
-            }
-            writeGeoApiResponse(
-              response,
-              action === 'objects'
-                ? geoService.create(body)
-                : action === 'update'
-                  ? geoService.update(body)
-                  : geoService.remove(body),
-            )
-            return
-          }
           case 'undo':
             writeGeoApiResponse(response, geoService.undo())
             return
@@ -3271,6 +3273,25 @@ async function handleRequest(
             writeGeoApiResponse(response, geoService.open())
             return
         }
+        let body: unknown
+        try {
+          body = text.trim() === '' ? {} : JSON.parse(text)
+        } catch {
+          json(response, 400, {
+            ok: false,
+            error: {
+              code: 'geo-invalid-parameter',
+              message: '请求体不是合法 JSON',
+              field: 'body',
+            },
+          })
+          return
+        }
+        const result = geoBodyResponse(action, body)
+        if (result !== undefined) {
+          writeGeoApiResponse(response, result)
+          return
+        }
       }
       // 未命中的路径/方法名统一按"没有这个接口"处理：`/api/geo/*` 只登记了
       // 上面这些组合，方法写错也拿不到 200 的空壳响应。
@@ -3280,7 +3301,9 @@ async function handleRequest(
           code: 'geo-unknown-route',
           message:
             `接口不存在：${url.pathname}。` +
-            '/api/geo/* 只提供 state、objects、update、delete、undo、redo、save、open、new。',
+            '/api/geo/* 只提供 state、objects、update、delete、' +
+            'layers、layers/update、layers/delete、layers/current、layers/assign、' +
+            'undo、redo、save、open、new。',
         },
       })
       return

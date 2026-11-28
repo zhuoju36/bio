@@ -1,2 +1,8 @@
 export { GeoStore, GeoStoreError } from './store.ts'
-export type { GeoHistoryState, GeoStoreErrorCode } from './store.ts'
+export type {
+  CreateLayerInput,
+  DeleteLayerOptions,
+  GeoHistoryState,
+  GeoStoreErrorCode,
+  UpdateLayerPatch,
+} from './store.ts'

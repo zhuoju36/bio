@@ -1,5 +1,5 @@
 /**
- * 三维几何对象层的**唯一契约**：文档结构、对象定义、样式与计数器。
+ * 三维几何对象层的**唯一契约**：文档结构、对象定义、图层、样式与计数器。
  *
  * 这一层刻意不依赖 DOM / Node / OCCT / cordis：内核 worker、HTTP 路由和
  * cad3d 客户端都从这里取类型，序列化格式才能保持一致。字段名一旦发布就是
@@ -11,6 +11,9 @@ export type Vec3 = readonly [number, number, number]
 
 /** 形如 `pt-1` / `cv-1` / `sf-1`；前缀由对象类型决定。 */
 export type GeoObjectId = string
+
+/** 形如 `ly-1`；图层编号与对象编号一样只增不减（见 `counters.layer`）。 */
+export type GeoLayerId = string
 
 /**
  * 对象类型。线/折线/圆/弧/椭圆/样条都属于“曲线”，共用 `cv-` 前缀与
@@ -26,17 +29,48 @@ export type GeoObjectKind =
   | 'spline'
   | 'planar-surface'
 
+/**
+ * 对象级样式：**覆盖**图层（ByLayer）而不是替代它。
+ *
+ * `visible` / `locked` / `color` 的语义见 `effectiveGeoStyle`：
+ * 图层隐藏/锁定优先，对象只能进一步关闭可见、进一步锁定、覆盖颜色。
+ *
+ * `group` 已废弃：分组不再承担“图层”职责（P171 起按图层归属），保留字段只为
+ * 不破坏既有文档与客户端序列化；新代码不要写它。
+ */
 export interface GeoStyle {
   name?: string
   color?: string
   visible?: boolean
   locked?: boolean
+  /** @deprecated 用对象归属的 `layerId` 组织图层；该字段不参与任何图层语义。 */
   group?: string
+}
+
+/**
+ * 图层定义。颜色缺省表示“继承主题”，不是默认黑；`visible` / `locked` 是
+ * ByLayer 的权威值，对象级样式只能在其之上收紧。
+ *
+ * `parentId` 是预留的嵌套关系：P171 的面板仍是平级列表，但校验器已经要求
+ * 父引用存在且无环，等 UI 支持树形时不需要再改文档格式。
+ */
+export interface LayerDef {
+  id: GeoLayerId
+  /** 1–64 字符、非空、无控制字符，且在文档内不区分大小写唯一。 */
+  name: string
+  /** `#RRGGBB`；缺省（不写键）= 继承主题。 */
+  color?: string
+  visible: boolean
+  locked: boolean
+  /** 有限整数，面板顺序（不要求连续）。 */
+  order: number
+  parentId?: GeoLayerId
 }
 
 export interface GeoPointDef {
   kind: 'point'
   id: GeoObjectId
+  layerId: GeoLayerId
   point: Vec3
   style?: GeoStyle
 }
@@ -45,6 +79,7 @@ export interface GeoPointDef {
 export interface GeoLineDef {
   kind: 'line'
   id: GeoObjectId
+  layerId: GeoLayerId
   start: GeoObjectId
   end: GeoObjectId
   style?: GeoStyle
@@ -57,6 +92,7 @@ export interface GeoLineDef {
 export interface GeoPolylineDef {
   kind: 'polyline'
   id: GeoObjectId
+  layerId: GeoLayerId
   points: readonly GeoObjectId[]
   closed: boolean
   style?: GeoStyle
@@ -70,6 +106,7 @@ export interface GeoPolylineDef {
 export interface GeoCircleDef {
   kind: 'circle'
   id: GeoObjectId
+  layerId: GeoLayerId
   center: GeoObjectId
   normal: Vec3
   /** 半径（m），必须有限且 > tolerance。 */
@@ -85,6 +122,7 @@ export interface GeoCircleDef {
 export interface GeoArcDef {
   kind: 'arc'
   id: GeoObjectId
+  layerId: GeoLayerId
   start: GeoObjectId
   through: GeoObjectId
   end: GeoObjectId
@@ -98,6 +136,7 @@ export interface GeoArcDef {
 export interface GeoEllipseDef {
   kind: 'ellipse'
   id: GeoObjectId
+  layerId: GeoLayerId
   center: GeoObjectId
   normal: Vec3
   majorRadius: number
@@ -113,6 +152,7 @@ export interface GeoEllipseDef {
 export interface GeoSplineDef {
   kind: 'spline'
   id: GeoObjectId
+  layerId: GeoLayerId
   fitPoints: readonly GeoObjectId[]
   closed: boolean
   style?: GeoStyle
@@ -125,6 +165,7 @@ export interface GeoSplineDef {
 export interface GeoPlanarSurfaceDef {
   kind: 'planar-surface'
   id: GeoObjectId
+  layerId: GeoLayerId
   origin: GeoObjectId
   u: GeoObjectId
   v: GeoObjectId
@@ -143,21 +184,33 @@ export type GeoCurveDef =
 export type GeoObjectDef = GeoPointDef | GeoCurveDef | GeoPlanarSurfaceDef
 
 /**
- * 已用编号（每个类型独立）。删除对象**不回收**编号，保存/重开后 id 必须稳定，
+ * 已用编号（每个类型独立）。删除对象/图层**不回收**编号，保存/重开后 id 必须稳定，
  * 因此计数器随文档持久化。所有曲线共用一个 `curve` 计数器。
  */
 export interface GeoCounters {
   point: number
   curve: number
   surface: number
+  /** 已创建的图层数；删除图层也不回退（`ly-N` 不复用）。 */
+  layer: number
 }
 
+/**
+ * 建筑几何文档（v2 起带图层）。
+ *
+ * `layers` 非空且 `currentLayerId` 必须指向其中一层：新建对象一律进入当前层
+ * （Rhino 语义），对象自身的 `layerId` 必须存在。版本迁移见 `parseArchDocument`：
+ * v1 文档读入时补一个默认图层，写出永远是 v2。
+ */
 export interface ArchDocument {
   readonly format: 'bio-arch'
-  readonly version: 1
+  readonly version: 2
   readonly units: 'm'
   /** 几何容差（m），默认 1e-6；必须有限且 > 0。 */
   readonly tolerance: number
-  readonly objects: readonly GeoObjectDef[]
+  /** 至少一层；默认文档只有 `ly-1`「默认图层」。 */
+  readonly layers: readonly LayerDef[]
+  readonly currentLayerId: GeoLayerId
   readonly counters: GeoCounters
+  readonly objects: readonly GeoObjectDef[]
 }

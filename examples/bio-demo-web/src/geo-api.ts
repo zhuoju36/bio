@@ -23,6 +23,7 @@ import {
 import type {
   ArchDocument,
   GeoIssue,
+  GeoLayerId,
   GeoObjectDef,
   GeoObjectId,
   GeoObjectKind,
@@ -30,6 +31,7 @@ import type {
   Vec3,
 } from '@zhuoju36/bio-geo'
 import { GeoStore, GeoStoreError } from '@zhuoju36/bio-geo-model'
+import type { CreateLayerInput, UpdateLayerPatch } from '@zhuoju36/bio-geo-model'
 
 /** 几何文档在 `DATA_DIR` 下的文件名（保存/打开共用，测试也按它定位）。 */
 export const GEO_DOCUMENT_FILENAME = 'arch-geo.json'
@@ -55,6 +57,12 @@ export interface GeoService {
   create(body: unknown): GeoApiResponse
   update(body: unknown): GeoApiResponse
   remove(body: unknown): GeoApiResponse
+  /** 新建图层（`POST /api/geo/layers`）；对象新建时归属当前层。 */
+  createLayer(body: unknown): GeoApiResponse
+  updateLayer(body: unknown): GeoApiResponse
+  deleteLayer(body: unknown): GeoApiResponse
+  setCurrentLayer(body: unknown): GeoApiResponse
+  assignLayer(body: unknown): GeoApiResponse
   undo(): GeoApiResponse
   redo(): GeoApiResponse
   /** 空文档 + 清历史（`/api/geo/new`）。 */
@@ -92,6 +100,17 @@ const PATCH_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
 const STYLE_FIELDS = ['name', 'color', 'group', 'visible', 'locked'] as const
 const STYLE_STRING_FIELDS = ['name', 'color', 'group'] as const
 const STYLE_BOOLEAN_FIELDS = ['visible', 'locked'] as const
+
+/** 图层请求的字段白名单；多余字段 400，不静默忽略。 */
+const CREATE_LAYER_FIELDS = ['name', 'color', 'visible', 'locked', 'parentId', 'order'] as const
+const UPDATE_LAYER_PATCH_FIELDS = [
+  'name',
+  'color',
+  'visible',
+  'locked',
+  'parentId',
+  'order',
+] as const
 
 const GEO_OBJECT_KINDS = [
   'point',
@@ -261,6 +280,68 @@ function parseIdArray(value: unknown, field: string): ParseResult<readonly GeoOb
   return okay(ids)
 }
 
+function parseLayerId(value: unknown, field: string): ParseResult<GeoLayerId> {
+  if (value === undefined) return fail(`缺少 ${field}（图层 id）`, field)
+  if (typeof value !== 'string' || value === '') {
+    return fail(`${field} 必须是非空字符串 id`, field)
+  }
+  return okay(value)
+}
+
+function parseObjectIdArray(value: unknown, field: string): ParseResult<readonly GeoObjectId[]> {
+  if (value === undefined) return fail(`缺少 ${field}（对象 id 数组）`, field)
+  if (!Array.isArray(value)) return fail(`${field} 必须是对象 id 数组`, field)
+  const items: readonly unknown[] = value
+  const ids: GeoObjectId[] = []
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index]
+    if (typeof item !== 'string' || item === '') {
+      return fail(`${field}[${index}] 必须是非空字符串 id`, `${field}[${index}]`)
+    }
+    ids.push(item)
+  }
+  return okay(ids)
+}
+
+/**
+ * 图层字段的“形状”校验：只判类型，名称规则/颜色格式/order 是否整数交给
+ * `bio-geo` 校验器（失败会映射成 400 的 `geo-layer-invalid`），避免两处规则漂移。
+ */
+function parseLayerName(value: unknown, field: string): ParseResult<string> {
+  if (typeof value !== 'string' || value === '') {
+    return fail(`${field} 必须是非空字符串（1–64 字符）`, field)
+  }
+  return okay(value)
+}
+
+function parseOptionalLayerString(
+  value: unknown,
+  field: string,
+): ParseResult<string | undefined> {
+  if (value === undefined) return okay(undefined)
+  if (typeof value !== 'string' || value === '') {
+    return fail(`${field} 必须是非空字符串`, field)
+  }
+  return okay(value)
+}
+
+function parseOptionalLayerBoolean(
+  value: unknown,
+  field: string,
+): ParseResult<boolean | undefined> {
+  if (value === undefined) return okay(undefined)
+  if (typeof value !== 'boolean') return fail(`${field} 必须是布尔值`, field)
+  return okay(value)
+}
+
+function parseOptionalLayerOrder(value: unknown, field: string): ParseResult<number | undefined> {
+  if (value === undefined) return okay(undefined)
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fail(`${field} 必须是有限整数`, field)
+  }
+  return okay(value)
+}
+
 /**
  * 样式：允许整体缺省；给了就逐字段校验。
  *
@@ -292,6 +373,15 @@ function parseStyle(value: unknown, field: string): ParseResult<GeoStyle | undef
 
 function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
   if (!isRecord(body)) return fail('请求体必须是 JSON 对象', 'body')
+  // 明确拒绝而不是忽略：客户端若传 layerId，说明它期待“直接建到某层”，
+  // 但契约是“新对象进当前层”。静默忽略会让它以为生效了。
+  if (body['layerId'] !== undefined) {
+    return fail(
+      '创建对象一律进入当前图层（currentLayerId），不接受 layerId；' +
+        '改图层归属请用 POST /api/geo/layers/assign',
+      'layerId',
+    )
+  }
   const kindValue = body['kind']
   if (!isGeoObjectKind(kindValue)) {
     return fail(
@@ -574,6 +664,30 @@ function badRequest(message: string, field?: string): GeoApiResponse {
   return { status: 400, body: { ok: false, error } }
 }
 
+/**
+ * 存储层错误 → HTTP 状态。图层码按“客户端能不能自己修”分档：
+ * 404 引用不存在（含 layer-not-found）；400 字段/命名/父环错误（改参数可修）；
+ * 409 与文档状态冲突（最后一层、当前层、层上还有对象）；422 其余文档问题。
+ */
+function statusOfStoreError(code: GeoStoreError['code']): number {
+  switch (code) {
+    case 'geo-not-found':
+    case 'geo-layer-not-found':
+      return 404
+    case 'geo-layer-invalid':
+    case 'geo-layer-name-duplicate':
+    case 'geo-layer-cycle':
+      return 400
+    case 'geo-in-use':
+    case 'geo-layer-last':
+    case 'geo-layer-current':
+    case 'geo-layer-in-use':
+      return 409
+    default:
+      return 422
+  }
+}
+
 function storeErrorResponse(error: unknown): GeoApiResponse {
   if (!(error instanceof GeoStoreError)) throw error
   const detail: Record<string, unknown> = { code: error.code, message: error.message }
@@ -581,9 +695,10 @@ function storeErrorResponse(error: unknown): GeoApiResponse {
   if (error.referrers !== undefined) {
     detail['referrers'] = error.referrers.map(referrerSummary)
   }
-  const status =
-    error.code === 'geo-in-use' ? 409 : error.code === 'geo-not-found' ? 404 : 422
-  return { status, body: { ok: false, error: detail } }
+  // 图层冲突/引用错误要带“是哪一层、有哪些对象”，客户端才能直接给操作入口。
+  if (error.layerId !== undefined) detail['layerId'] = error.layerId
+  if (error.objectIds !== undefined) detail['objectIds'] = error.objectIds
+  return { status: statusOfStoreError(error.code), body: { ok: false, error: detail } }
 }
 
 function openFailed(path: string, message: string, issues?: readonly GeoIssue[]): GeoApiResponse {
@@ -667,6 +782,13 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     // 明确拒绝而不是忽略：客户端若试图改 id/kind，说明它按错误的契约在写入。
     if (patchValue['id'] !== undefined || patchValue['kind'] !== undefined) {
       return badRequest('patch 不允许修改 id 或 kind', 'patch')
+    }
+    // 图层归属是独立写操作（一条 undo），不能混进对象 patch。
+    if (patchValue['layerId'] !== undefined) {
+      return badRequest(
+        'patch 不接受 layerId；改图层归属请用 POST /api/geo/layers/assign',
+        'patch.layerId',
+      )
     }
 
     const document: ArchDocument = store.document
@@ -822,6 +944,150 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     }
   }
 
+  // ─────────────────────────── 图层路由 ───────────────────────────
+
+  function createLayer(body: unknown): GeoApiResponse {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const unknownKey = firstUnknownKey(body, CREATE_LAYER_FIELDS)
+    if (unknownKey !== undefined) {
+      return badRequest(
+        `创建图层不接受字段 ${unknownKey}；只接受 ${CREATE_LAYER_FIELDS.join(', ')}`,
+        unknownKey,
+      )
+    }
+    const name = parseLayerName(body['name'], 'name')
+    if (!name.ok) return badRequest(name.message, name.field)
+    const color = parseOptionalLayerString(body['color'], 'color')
+    if (!color.ok) return badRequest(color.message, color.field)
+    const visible = parseOptionalLayerBoolean(body['visible'], 'visible')
+    if (!visible.ok) return badRequest(visible.message, visible.field)
+    const locked = parseOptionalLayerBoolean(body['locked'], 'locked')
+    if (!locked.ok) return badRequest(locked.message, locked.field)
+    const parentId = parseOptionalLayerString(body['parentId'], 'parentId')
+    if (!parentId.ok) return badRequest(parentId.message, parentId.field)
+    const order = parseOptionalLayerOrder(body['order'], 'order')
+    if (!order.ok) return badRequest(order.message, order.field)
+
+    const input: CreateLayerInput = { name: name.value }
+    if (color.value !== undefined) input.color = color.value
+    if (visible.value !== undefined) input.visible = visible.value
+    if (locked.value !== undefined) input.locked = locked.value
+    if (parentId.value !== undefined) input.parentId = parentId.value
+    if (order.value !== undefined) input.order = order.value
+    try {
+      const id = store.createLayer(input)
+      return { status: 200, body: { ok: true, ...snapshot(), id } }
+    } catch (error) {
+      return storeErrorResponse(error)
+    }
+  }
+
+  function updateLayer(body: unknown): GeoApiResponse {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const unknownKey = firstUnknownKey(body, ['id', 'patch'])
+    if (unknownKey !== undefined) {
+      return badRequest(`更新图层不接受字段 ${unknownKey}；只接受 id, patch`, unknownKey)
+    }
+    const id = parseLayerId(body['id'], 'id')
+    if (!id.ok) return badRequest(id.message, id.field)
+    const patchValue = body['patch']
+    if (!isRecord(patchValue)) return badRequest('patch 必须是对象', 'patch')
+    const unknownPatchKey = firstUnknownKey(patchValue, UPDATE_LAYER_PATCH_FIELDS)
+    if (unknownPatchKey !== undefined) {
+      return badRequest(
+        `图层 patch 不接受字段 ${unknownPatchKey}；只接受 ${UPDATE_LAYER_PATCH_FIELDS.join(', ')}`,
+        `patch.${unknownPatchKey}`,
+      )
+    }
+    const patch: UpdateLayerPatch = {}
+    if (patchValue['name'] !== undefined) {
+      const name = parseLayerName(patchValue['name'], 'patch.name')
+      if (!name.ok) return badRequest(name.message, name.field)
+      patch.name = name.value
+    }
+    for (const field of ['color', 'parentId'] as const) {
+      if (patchValue[field] === undefined) continue
+      const value = parseOptionalLayerString(patchValue[field], `patch.${field}`)
+      if (!value.ok) return badRequest(value.message, value.field)
+      if (value.value !== undefined) patch[field] = value.value
+    }
+    for (const field of ['visible', 'locked'] as const) {
+      if (patchValue[field] === undefined) continue
+      const value = parseOptionalLayerBoolean(patchValue[field], `patch.${field}`)
+      if (!value.ok) return badRequest(value.message, value.field)
+      if (value.value !== undefined) patch[field] = value.value
+    }
+    if (patchValue['order'] !== undefined) {
+      const order = parseOptionalLayerOrder(patchValue['order'], 'patch.order')
+      if (!order.ok) return badRequest(order.message, order.field)
+      if (order.value !== undefined) patch.order = order.value
+    }
+    try {
+      store.updateLayer(id.value, patch)
+      return { status: 200, body: { ok: true, ...snapshot() } }
+    } catch (error) {
+      return storeErrorResponse(error)
+    }
+  }
+
+  function deleteLayer(body: unknown): GeoApiResponse {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const unknownKey = firstUnknownKey(body, ['id', 'moveTo'])
+    if (unknownKey !== undefined) {
+      return badRequest(`删除图层不接受字段 ${unknownKey}；只接受 id, moveTo`, unknownKey)
+    }
+    const id = parseLayerId(body['id'], 'id')
+    if (!id.ok) return badRequest(id.message, id.field)
+    const moveTo = parseOptionalLayerString(body['moveTo'], 'moveTo')
+    if (!moveTo.ok) return badRequest(moveTo.message, moveTo.field)
+    try {
+      const result = store.deleteLayer(
+        id.value,
+        moveTo.value === undefined ? undefined : { moveTo: moveTo.value },
+      )
+      return {
+        status: 200,
+        body: { ok: true, ...snapshot(), deleted: result.deleted, moved: result.moved },
+      }
+    } catch (error) {
+      return storeErrorResponse(error)
+    }
+  }
+
+  function setCurrentLayer(body: unknown): GeoApiResponse {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const unknownKey = firstUnknownKey(body, ['id'])
+    if (unknownKey !== undefined) {
+      return badRequest(`切换当前图层不接受字段 ${unknownKey}；只接受 id`, unknownKey)
+    }
+    const id = parseLayerId(body['id'], 'id')
+    if (!id.ok) return badRequest(id.message, id.field)
+    try {
+      store.setCurrentLayer(id.value)
+      return { status: 200, body: { ok: true, ...snapshot() } }
+    } catch (error) {
+      return storeErrorResponse(error)
+    }
+  }
+
+  function assignLayer(body: unknown): GeoApiResponse {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const unknownKey = firstUnknownKey(body, ['ids', 'layerId'])
+    if (unknownKey !== undefined) {
+      return badRequest(`对象改图层不接受字段 ${unknownKey}；只接受 ids, layerId`, unknownKey)
+    }
+    const ids = parseObjectIdArray(body['ids'], 'ids')
+    if (!ids.ok) return badRequest(ids.message, ids.field)
+    const layerId = parseLayerId(body['layerId'], 'layerId')
+    if (!layerId.ok) return badRequest(layerId.message, layerId.field)
+    try {
+      const assigned = store.assignLayer(ids.value, layerId.value)
+      return { status: 200, body: { ok: true, ...snapshot(), ids: assigned } }
+    } catch (error) {
+      return storeErrorResponse(error)
+    }
+  }
+
   function undo(): GeoApiResponse {
     store.undo()
     return { status: 200, body: { ok: true, ...snapshot() } }
@@ -929,5 +1195,21 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     return { status: 200, body: { ok: true, ...snapshot() } }
   }
 
-  return { store, state, create, update, remove, undo, redo, reset, save, open }
+  return {
+    store,
+    state,
+    create,
+    update,
+    remove,
+    createLayer,
+    updateLayer,
+    deleteLayer,
+    setCurrentLayer,
+    assignLayer,
+    undo,
+    redo,
+    reset,
+    save,
+    open,
+  }
 }
