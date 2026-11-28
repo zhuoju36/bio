@@ -2696,7 +2696,7 @@ function opBrepSew(oc: OcctModule, payload: unknown): unknown {
   const parsed = parseGeoBrepSew(payload)
   if (!parsed.ok) throw parsed.error
   // 逐个查 surface（404 带 surfaceId）；查完再进 OCCT，避免建到一半才发现缺 id。
-  const shapes = parsed.spec.surfaceIds.map((surfaceId) => geoSurfaceEntry(surfaceId).shape)
+  const shapes = parsed.spec.surfaceIds.map((surfaceId: string) => geoSurfaceEntry(surfaceId).shape)
   const tolerance = parsed.spec.tolerance ?? DEFAULT_SEW_TOLERANCE
   return finishBrep(oc, applySew(oc, shapes, tolerance), 'sew')
 }
