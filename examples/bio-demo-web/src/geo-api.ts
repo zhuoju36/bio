@@ -19,10 +19,12 @@ import {
   emptyArchDocument,
   findGeoObject,
   isSurfaceKind,
+  nextGeoObjectId,
   parseArchDocument,
   resolveCurveChain,
   resolveSurfaceGeometry,
   serializeArchDocument,
+  withCounterBumped,
 } from '@zhuoju36/bio-geo'
 import type {
   GeoIssue,
@@ -126,6 +128,223 @@ export interface GeoService {
    * `geo-3dm-export-failed`（文档本身由 store 保证合法，失败只可能是编码层）。
    */
   export3dm(): GeoApiResponse
+  /**
+   * `POST /api/geo/script`：`{actions:[create|update|delete...]}`，原子执行、
+   * 一条 undo；任一动作失败零写入。
+   */
+  script(body: unknown): GeoApiResponse
+  /** `GET /api/geo/ai/tools`：工具表（名称/说明/JSON Schema/影响面）。 */
+  aiTools(): GeoApiResponse
+  /**
+   * `POST /api/geo/ai/call`：`{tool,args,confirm?}`。read 返回状态/对象摘要；
+   * create 走批量创建（一条 undo）；destructive 未传 `confirm:true` 时 409
+   * `geo-confirm-required`（消息列出将删 id/数量）。
+   */
+  aiCall(body: unknown): GeoApiResponse
+}
+
+/**
+ * AI 工具的影响面（ADR-0016 的确认闸门级别）：
+ *  - `read`：只读，不写文档、不产生历史；
+ *  - `create`：写文档，产生一条 undo，可撤销；
+ *  - `destructive`：删除数据，必须由调用方显式 `confirm: true`，否则 409。
+ */
+export type GeoAiToolImpact = 'read' | 'create' | 'destructive'
+
+/** 工具参数的简单 JSON Schema：只用到 type/properties/required。 */
+export interface GeoAiInputSchema {
+  readonly type: 'object'
+  readonly properties: Readonly<Record<string, unknown>>
+  readonly required: readonly string[]
+}
+
+/** 工具表的一项。客户端对话框、LLM 工具声明与验收脚本共用这一份。 */
+export interface GeoAiToolDefinition {
+  readonly name: string
+  readonly description: string
+  readonly impact: GeoAiToolImpact
+  readonly inputSchema: GeoAiInputSchema
+}
+
+const AI_VEC3 = Object.freeze({
+  type: 'array',
+  items: { type: 'number' },
+  minItems: 3,
+  maxItems: 3,
+  description: '[x, y, z]（米）',
+})
+
+const AI_LAYER_ID = Object.freeze({
+  type: 'string',
+  description: '目标图层 id（缺省 = 当前图层，如 ly-1）',
+})
+
+/**
+ * M8 几何 AI 工具表。
+ *
+ * 这些工具是几何编排的**唯一稳定入口**：HTTP 路由、cad3d 对话框与后续 LLM
+ * 调用都从这里取 name/description/inputSchema/impact，避免三处各维护一份清单。
+ * 工具本身只描述“要什么参数”，语义校验在 service 里复用 store 的写闸门。
+ */
+export const GEO_AI_TOOLS: readonly GeoAiToolDefinition[] = [
+  {
+    name: 'cad.get_state',
+    description: '读取当前几何文档摘要：对象数、各类型计数、图层数与撤销历史。',
+    impact: 'read',
+    inputSchema: { type: 'object', properties: {}, required: [] },
+  },
+  {
+    name: 'cad.list_objects',
+    description: '列出几何对象摘要（id/kind/layerId/名称），可按 kind 过滤。',
+    impact: 'read',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', description: '可选的对象类型，如 point/line/circle' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'cad.create_point',
+    description: '按坐标创建一个点对象。',
+    impact: 'create',
+    inputSchema: {
+      type: 'object',
+      properties: { point: AI_VEC3, layerId: AI_LAYER_ID },
+      required: ['point'],
+    },
+  },
+  {
+    name: 'cad.create_line',
+    description:
+      '创建直线：start/end 都传 [x,y,z] 时同时创建两个端点；都传已有点 id 时只建线。',
+    impact: 'create',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        start: {
+          type: ['array', 'string'],
+          items: { type: 'number' },
+          description: '[x,y,z] 坐标或已有点 id（如 pt-1）',
+        },
+        end: {
+          type: ['array', 'string'],
+          items: { type: 'number' },
+          description: '[x,y,z] 坐标或已有点 id（如 pt-2）',
+        },
+        layerId: AI_LAYER_ID,
+      },
+      required: ['start', 'end'],
+    },
+  },
+  {
+    name: 'cad.create_circle',
+    description: '创建圆：圆心坐标 + 半径；planar 法向缺省为 +Z。',
+    impact: 'create',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        center: AI_VEC3,
+        normal: { ...AI_VEC3, description: '平面法向，缺省 [0,0,1]' },
+        radius: { type: 'number', description: '半径（m，必须 > 容差）' },
+        layerId: AI_LAYER_ID,
+      },
+      required: ['center', 'radius'],
+    },
+  },
+  {
+    name: 'cad.create_spline',
+    description: '过拟合点创建样条：fitPoints 是坐标数组，closed 表示首尾闭合。',
+    impact: 'create',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        fitPoints: {
+          type: 'array',
+          items: { type: 'array', items: { type: 'number' } },
+          minItems: 2,
+          description: '拟合点坐标数组 [[x,y,z], ...]',
+        },
+        closed: { type: 'boolean', description: '是否首尾闭合（缺省 false）' },
+        layerId: AI_LAYER_ID,
+      },
+      required: ['fitPoints'],
+    },
+  },
+  {
+    name: 'cad.create_planar_surface',
+    description: '由三个点坐标创建平行四边形面：origin、u 邻点、v 邻点。',
+    impact: 'create',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        origin: AI_VEC3,
+        u: { ...AI_VEC3, description: 'u 方向的邻点坐标（不是向量）' },
+        v: { ...AI_VEC3, description: 'v 方向的邻点坐标（不是向量）' },
+        layerId: AI_LAYER_ID,
+      },
+      required: ['origin', 'u', 'v'],
+    },
+  },
+  {
+    name: 'cad.create_extrude_surface',
+    description: '把闭合轮廓点引用沿 vector 拉伸成曲面。',
+    impact: 'create',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        profile: {
+          type: 'array',
+          items: { type: 'string' },
+          minItems: 3,
+          description: '闭合轮廓的点 id 数组（≥3、互不重复）',
+        },
+        vector: { ...AI_VEC3, description: '拉伸向量（同时表达方向与长度）' },
+        layerId: AI_LAYER_ID,
+      },
+      required: ['profile', 'vector'],
+    },
+  },
+  {
+    name: 'cad.delete_objects',
+    description:
+      '删除多个几何对象；必须传 confirm:true，未确认时服务端 409 并列出将删 id/数量。',
+    impact: 'destructive',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ids: {
+          type: 'array',
+          items: { type: 'string' },
+          minItems: 1,
+          description: '要删除的对象 id 数组',
+        },
+      },
+      required: ['ids'],
+    },
+  },
+  {
+    name: 'cad.run_script',
+    description: '执行一段脚本事务（create/update/delete），原子写入且只产生一条 undo。',
+    impact: 'create',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        actions: {
+          type: 'array',
+          items: { type: 'object' },
+          description: '脚本动作数组，与 POST /api/geo/script 的 actions 同形',
+        },
+      },
+      required: ['actions'],
+    },
+  },
+]
+
+/** 按 name 查工具表；未知名字返回 undefined（HTTP 层据此 404）。 */
+export function geoAiTool(name: string): GeoAiToolDefinition | undefined {
+  return GEO_AI_TOOLS.find((tool) => tool.name === name)
 }
 
 /** 创建请求只接受这些顶层字段；多余字段报 400，不静默忽略。 */
@@ -358,6 +577,22 @@ interface UpdatePatch {
   normalsBase64?: string
   style?: GeoStyle
 }
+
+/**
+ * 脚本事务的动作（`POST /api/geo/script` 的 actions 项）。
+ *
+ * 字段形状与 store 的 `GeoTransactionAction` 一一对应；HTTP 层负责把 JSON
+ * 解析成它，store 负责顺序试算与唯一一次提交。
+ */
+type ScriptAction =
+  | { readonly op: 'create'; readonly objects: readonly CreateSpec[] }
+  | { readonly op: 'update'; readonly patches: readonly GeoObjectUpdate[] }
+  | { readonly op: 'delete'; readonly ids: readonly GeoObjectId[] }
+
+/** 脚本解析失败沿用 HTTP 错误帧，便于把嵌套字段路径原样透出。 */
+type ScriptParseResult =
+  | { readonly ok: true; readonly actions: readonly ScriptAction[] }
+  | { readonly ok: false; readonly response: GeoApiResponse }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -1119,6 +1354,45 @@ function badRequest(message: string, field?: string): GeoApiResponse {
   return { status: 400, body: { ok: false, error } }
 }
 
+/** AI 调用的失败帧：码/状态由调用点决定（400 参数、409 确认、422 语义）。 */
+function aiFailure(
+  status: number,
+  code: string,
+  message: string,
+  extra: Record<string, unknown> = {},
+): GeoApiResponse {
+  return { status, body: { ok: false, error: { code, message, ...extra } } }
+}
+
+/**
+ * 引用语义错误（422）：参数形状合法，但引用的对象不存在/不是点。
+ *
+ * 与 400 分开是因为用户改法不同：400 是“把参数写对”，422 是“先建/先改引用目标”。
+ */
+function aiSemanticError(message: string, field: string): GeoApiResponse {
+  return aiFailure(422, 'geo-invalid-reference', message, { field })
+}
+
+/** AI 工具可选的 target layer：形状错误 400，存在性由 store 的写闸门判（404）。 */
+function readAiLayerId(args: Record<string, unknown>): ParseResult<GeoLayerId | undefined> {
+  if (args['layerId'] === undefined) return okay(undefined)
+  return parseLayerId(args['layerId'], 'args.layerId')
+}
+
+/**
+ * AI 读取工具的对象摘要：id/kind/layerId + 可选名称。
+ * 不回传完整定义：列表工具给 LLM 的是“可引用的 id”，细节读文档本身。
+ */
+function aiObjectSummary(object: GeoObjectDef): Record<string, unknown> {
+  const summary: Record<string, unknown> = {
+    id: object.id,
+    kind: object.kind,
+    layerId: object.layerId,
+  }
+  if (object.style?.name !== undefined) summary['name'] = object.style.name
+  return summary
+}
+
 /**
  * 3dm 交换的硬失败：`geo-3dm-invalid`（400）。
  *
@@ -1644,6 +1918,510 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     }
   }
 
+  // ─────────────────────────── 脚本事务（M8/P185） ───────────────────────────
+
+  /**
+   * 解析 `actions` 数组（`POST /api/geo/script` 与 AI 的 `cad.run_script` 共用）。
+   *
+   * 字段形状在这里判 400；几何/引用合法性仍交给 store 的全量校验（422）。update
+   * 的目标对象按**当前文档**解析——脚本里新建的对象要等事务提交后才有 id，
+   * 因此同一脚本不能 update 本次 create 的对象（先建后改请分两次脚本）。
+   */
+  function parseScriptActions(value: unknown, field: string): ScriptParseResult {
+    if (!Array.isArray(value)) {
+      return { ok: false, response: badRequest(`${field} 必须是动作数组`, field) }
+    }
+    const items: readonly unknown[] = value
+    const actions: ScriptAction[] = []
+    for (let index = 0; index < items.length; index += 1) {
+      const label = `${field}[${index}]`
+      const raw = items[index]
+      if (!isRecord(raw)) {
+        return { ok: false, response: badRequest(`${label} 必须是对象 {op,...}`, label) }
+      }
+      const op = raw['op']
+      if (op !== 'create' && op !== 'update' && op !== 'delete') {
+        return {
+          ok: false,
+          response: badRequest(`${label}.op 必须是 create/update/delete`, `${label}.op`),
+        }
+      }
+      if (op === 'create') {
+        const unknownKey = firstUnknownKey(raw, ['op', 'objects'])
+        if (unknownKey !== undefined) {
+          return {
+            ok: false,
+            response: badRequest(
+              `create 动作不接受字段 ${unknownKey}；只接受 op, objects`,
+              `${label}.${unknownKey}`,
+            ),
+          }
+        }
+        const objectsValue = raw['objects']
+        if (!Array.isArray(objectsValue)) {
+          return {
+            ok: false,
+            response: badRequest(`${label}.objects 必须是对象规格数组`, `${label}.objects`),
+          }
+        }
+        if (objectsValue.length === 0) {
+          return {
+            ok: false,
+            response: badRequest(`${label}.objects 不能是空数组`, `${label}.objects`),
+          }
+        }
+        const objects: CreateSpec[] = []
+        for (let objectIndex = 0; objectIndex < objectsValue.length; objectIndex += 1) {
+          const parsed = parseCreateBody(objectsValue[objectIndex])
+          if (!parsed.ok) {
+            const objectField = `${label}.objects[${objectIndex}]`
+            const nested =
+              parsed.field === undefined ? objectField : `${objectField}.${parsed.field}`
+            return { ok: false, response: badRequest(parsed.message, nested) }
+          }
+          objects.push(parsed.value)
+        }
+        actions.push({ op: 'create', objects })
+        continue
+      }
+      if (op === 'update') {
+        const unknownKey = firstUnknownKey(raw, ['op', 'patches'])
+        if (unknownKey !== undefined) {
+          return {
+            ok: false,
+            response: badRequest(
+              `update 动作不接受字段 ${unknownKey}；只接受 op, patches`,
+              `${label}.${unknownKey}`,
+            ),
+          }
+        }
+        const patchesValue = raw['patches']
+        if (!Array.isArray(patchesValue)) {
+          return {
+            ok: false,
+            response: badRequest(`${label}.patches 必须是 [{id, patch}] 数组`, `${label}.patches`),
+          }
+        }
+        if (patchesValue.length === 0) {
+          return {
+            ok: false,
+            response: badRequest(`${label}.patches 不能是空数组`, `${label}.patches`),
+          }
+        }
+        const patches: GeoObjectUpdate[] = []
+        for (let patchIndex = 0; patchIndex < patchesValue.length; patchIndex += 1) {
+          const parsed = parseUpdateTarget(
+            patchesValue[patchIndex],
+            `${label}.patches[${patchIndex}]`,
+          )
+          if (!parsed.ok) return { ok: false, response: parsed.response }
+          patches.push({ id: parsed.object.id, patch: parsed.patch })
+        }
+        actions.push({ op: 'update', patches })
+        continue
+      }
+      const unknownKey = firstUnknownKey(raw, ['op', 'ids'])
+      if (unknownKey !== undefined) {
+        return {
+          ok: false,
+          response: badRequest(
+            `delete 动作不接受字段 ${unknownKey}；只接受 op, ids`,
+            `${label}.${unknownKey}`,
+          ),
+        }
+      }
+      const ids = parseObjectIdArray(raw['ids'], `${label}.ids`)
+      if (!ids.ok) return { ok: false, response: badRequest(ids.message, ids.field) }
+      if (ids.value.length === 0) {
+        return {
+          ok: false,
+          response: badRequest(`${label}.ids 不能是空数组`, `${label}.ids`),
+        }
+      }
+      actions.push({ op: 'delete', ids: ids.value })
+    }
+    return { ok: true, actions }
+  }
+
+  /** 执行脚本动作并拼响应；脚本路由与 AI `cad.run_script` 共用这一份提交逻辑。 */
+  function runScriptActions(
+    actions: readonly ScriptAction[],
+    tool?: string,
+  ): GeoApiResponse {
+    try {
+      const result = store.runTransaction(actions)
+      const body: Record<string, unknown> = {
+        ok: true,
+        ...snapshot(),
+        ids: result.ids,
+        results: result.results,
+      }
+      if (tool !== undefined) body['tool'] = tool
+      return { status: 200, body }
+    } catch (error) {
+      return storeErrorResponse(error)
+    }
+  }
+
+  function script(body: unknown): GeoApiResponse {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const unknownKey = firstUnknownKey(body, ['actions'])
+    if (unknownKey !== undefined) {
+      return badRequest(`脚本请求不接受字段 ${unknownKey}；只接受 actions`, unknownKey)
+    }
+    const parsed = parseScriptActions(body['actions'], 'actions')
+    if (!parsed.ok) return parsed.response
+    return runScriptActions(parsed.actions)
+  }
+
+  // ─────────────────────────── AI 工具（M8/P185） ───────────────────────────
+
+  function aiTools(): GeoApiResponse {
+    return { status: 200, body: { ok: true, tools: GEO_AI_TOOLS } }
+  }
+
+  function aiGetState(): GeoApiResponse {
+    const document = store.document
+    const byKind: Record<string, number> = {}
+    for (const object of document.objects) {
+      byKind[object.kind] = (byKind[object.kind] ?? 0) + 1
+    }
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        tool: 'cad.get_state',
+        summary: {
+          objectCount: document.objects.length,
+          byKind,
+          counters: document.counters,
+          layerCount: document.layers.length,
+          currentLayerId: document.currentLayerId,
+        },
+        layers: document.layers.map((layer) => ({
+          id: layer.id,
+          name: layer.name,
+          visible: layer.visible,
+          locked: layer.locked,
+        })),
+        history: store.history,
+      },
+    }
+  }
+
+  function aiListObjects(args: Record<string, unknown>): GeoApiResponse {
+    const kindValue = args['kind']
+    let filter: GeoObjectKind | undefined
+    if (kindValue !== undefined) {
+      if (!isGeoObjectKind(kindValue)) {
+        return badRequest(
+          `args.kind 必须是已知对象类型（${GEO_OBJECT_KINDS.join(', ')}）`,
+          'args.kind',
+        )
+      }
+      filter = kindValue
+    }
+    const objects = store.document.objects
+      .filter((object) => filter === undefined || object.kind === filter)
+      .map(aiObjectSummary)
+    return {
+      status: 200,
+      body: { ok: true, tool: 'cad.list_objects', objects, count: objects.length },
+    }
+  }
+
+  /**
+   * AI 创建工具的统一提交：所有对象在**一次** `store.createObjects` 里写入，
+   * 因此只产生一条 undo；`layerId` 也在这同一次提交里生效。
+   */
+  function aiCreate(
+    tool: string,
+    specs: readonly CreateSpec[],
+    layerId: GeoLayerId | undefined,
+  ): GeoApiResponse {
+    try {
+      const ids = store.createObjects(
+        specs,
+        layerId === undefined ? undefined : { layerId },
+      )
+      return {
+        status: 200,
+        body: { ok: true, tool, ids, document: store.document, history: store.history },
+      }
+    } catch (error) {
+      return storeErrorResponse(error)
+    }
+  }
+
+  /**
+   * 创建工具里对“已有点 id”的引用检查：缺对象/不是点 → 422。
+   * 几何退化（重复点、零长向量）仍由 store 的全量校验给 422。
+   */
+  function requirePointRefs(
+    ids: readonly GeoObjectId[],
+    field: string,
+  ): GeoApiResponse | undefined {
+    const document = store.document
+    for (const id of ids) {
+      const object = findGeoObject(document, id)
+      if (object === undefined) {
+        return aiSemanticError(`${field} 引用的对象 ${id} 不存在；请先创建它。`, field)
+      }
+      if (object.kind !== 'point') {
+        return aiSemanticError(`${field} 引用的 ${id} 是 ${object.kind}，不是点对象。`, field)
+      }
+    }
+    return undefined
+  }
+
+  /** 按文档当前计数器试算新建 id（供“先建点、再让曲线引用新点”的创建工具用）。 */
+  function aiIdPlanner(): { reserve: (kind: GeoObjectKind) => GeoObjectId } {
+    let counters = store.document.counters
+    return {
+      reserve(kind) {
+        const id = nextGeoObjectId(kind, counters)
+        counters = withCounterBumped(counters, kind)
+        return id
+      },
+    }
+  }
+
+  function aiCreatePoint(args: Record<string, unknown>): GeoApiResponse {
+    const point = parseVec3(args['point'], 'args.point')
+    if (!point.ok) return badRequest(point.message, point.field)
+    const layerId = readAiLayerId(args)
+    if (!layerId.ok) return badRequest(layerId.message, layerId.field)
+    return aiCreate('cad.create_point', [{ kind: 'point', point: point.value }], layerId.value)
+  }
+
+  function aiCreateLine(args: Record<string, unknown>): GeoApiResponse {
+    const start = args['start']
+    const end = args['end']
+    const layerId = readAiLayerId(args)
+    if (!layerId.ok) return badRequest(layerId.message, layerId.field)
+    if (typeof start === 'string' && typeof end === 'string') {
+      const referenceError = requirePointRefs([start, end], 'args.start')
+      if (referenceError !== undefined) return referenceError
+      return aiCreate('cad.create_line', [{ kind: 'line', start, end }], layerId.value)
+    }
+    if (typeof start !== 'string' && typeof end !== 'string') {
+      const startPoint = parseVec3(start, 'args.start')
+      if (!startPoint.ok) return badRequest(startPoint.message, startPoint.field)
+      const endPoint = parseVec3(end, 'args.end')
+      if (!endPoint.ok) return badRequest(endPoint.message, endPoint.field)
+      const planner = aiIdPlanner()
+      const startId = planner.reserve('point')
+      const endId = planner.reserve('point')
+      return aiCreate(
+        'cad.create_line',
+        [
+          { kind: 'point', point: startPoint.value },
+          { kind: 'point', point: endPoint.value },
+          { kind: 'line', start: startId, end: endId },
+        ],
+        layerId.value,
+      )
+    }
+    return badRequest(
+      'start/end 必须同时是坐标 [x,y,z]，或同时是已有点 id',
+      'args.start',
+    )
+  }
+
+  function aiCreateCircle(args: Record<string, unknown>): GeoApiResponse {
+    const center = parseVec3(args['center'], 'args.center')
+    if (!center.ok) return badRequest(center.message, center.field)
+    const radius = parseNumber(args['radius'], 'args.radius')
+    if (!radius.ok) return badRequest(radius.message, radius.field)
+    let normal: Vec3 = [0, 0, 1]
+    if (args['normal'] !== undefined) {
+      const parsed = parseVec3(args['normal'], 'args.normal')
+      if (!parsed.ok) return badRequest(parsed.message, parsed.field)
+      normal = parsed.value
+    }
+    const layerId = readAiLayerId(args)
+    if (!layerId.ok) return badRequest(layerId.message, layerId.field)
+    const planner = aiIdPlanner()
+    const centerId = planner.reserve('point')
+    return aiCreate(
+      'cad.create_circle',
+      [
+        { kind: 'point', point: center.value },
+        { kind: 'circle', center: centerId, normal, radius: radius.value },
+      ],
+      layerId.value,
+    )
+  }
+
+  function aiCreateSpline(args: Record<string, unknown>): GeoApiResponse {
+    const fitPointsValue = args['fitPoints']
+    if (!Array.isArray(fitPointsValue)) {
+      return badRequest('args.fitPoints 必须是坐标数组 [[x,y,z], ...]', 'args.fitPoints')
+    }
+    const closedValue = args['closed']
+    if (closedValue !== undefined && typeof closedValue !== 'boolean') {
+      return badRequest('args.closed 必须是布尔值', 'args.closed')
+    }
+    const layerId = readAiLayerId(args)
+    if (!layerId.ok) return badRequest(layerId.message, layerId.field)
+    const planner = aiIdPlanner()
+    const specs: CreateSpec[] = []
+    const fitIds: GeoObjectId[] = []
+    for (let index = 0; index < fitPointsValue.length; index += 1) {
+      const parsed = parseVec3(fitPointsValue[index], `args.fitPoints[${index}]`)
+      if (!parsed.ok) return badRequest(parsed.message, parsed.field)
+      const id = planner.reserve('point')
+      fitIds.push(id)
+      specs.push({ kind: 'point', point: parsed.value })
+    }
+    specs.push({ kind: 'spline', fitPoints: fitIds, closed: closedValue === true })
+    return aiCreate('cad.create_spline', specs, layerId.value)
+  }
+
+  function aiCreatePlanarSurface(args: Record<string, unknown>): GeoApiResponse {
+    const origin = parseVec3(args['origin'], 'args.origin')
+    if (!origin.ok) return badRequest(origin.message, origin.field)
+    const u = parseVec3(args['u'], 'args.u')
+    if (!u.ok) return badRequest(u.message, u.field)
+    const v = parseVec3(args['v'], 'args.v')
+    if (!v.ok) return badRequest(v.message, v.field)
+    const layerId = readAiLayerId(args)
+    if (!layerId.ok) return badRequest(layerId.message, layerId.field)
+    const planner = aiIdPlanner()
+    const originId = planner.reserve('point')
+    const uId = planner.reserve('point')
+    const vId = planner.reserve('point')
+    return aiCreate(
+      'cad.create_planar_surface',
+      [
+        { kind: 'point', point: origin.value },
+        { kind: 'point', point: u.value },
+        { kind: 'point', point: v.value },
+        { kind: 'planar-surface', origin: originId, u: uId, v: vId },
+      ],
+      layerId.value,
+    )
+  }
+
+  function aiCreateExtrudeSurface(args: Record<string, unknown>): GeoApiResponse {
+    const profile = parseIdArray(args['profile'], 'args.profile')
+    if (!profile.ok) return badRequest(profile.message, profile.field)
+    if (profile.value.length === 0) {
+      return badRequest('args.profile 不能是空数组', 'args.profile')
+    }
+    const vector = parseVec3(args['vector'], 'args.vector')
+    if (!vector.ok) return badRequest(vector.message, vector.field)
+    const referenceError = requirePointRefs(profile.value, 'args.profile')
+    if (referenceError !== undefined) return referenceError
+    const layerId = readAiLayerId(args)
+    if (!layerId.ok) return badRequest(layerId.message, layerId.field)
+    return aiCreate(
+      'cad.create_extrude_surface',
+      [{ kind: 'extrude-surface', profile: profile.value, vector: vector.value }],
+      layerId.value,
+    )
+  }
+
+  function aiDeleteObjects(
+    args: Record<string, unknown>,
+    confirm: boolean,
+  ): GeoApiResponse {
+    const ids = parseObjectIdArray(args['ids'], 'args.ids')
+    if (!ids.ok) return badRequest(ids.message, ids.field)
+    if (ids.value.length === 0) return badRequest('args.ids 不能是空数组', 'args.ids')
+    if (!confirm) {
+      return aiFailure(
+        409,
+        'geo-confirm-required',
+        `删除 ${ids.value.length} 个对象需要确认：${ids.value.join('、')}。` +
+          '请在调用参数里传 confirm: true 后重试；未确认时不会写入文档。',
+        { ids: ids.value, confirmRequired: true },
+      )
+    }
+    try {
+      const result = store.runTransaction([{ op: 'delete', ids: ids.value }])
+      const deleted = result.results.flatMap((entry) => entry.ids)
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          tool: 'cad.delete_objects',
+          ids: deleted,
+          deleted,
+          document: store.document,
+          history: store.history,
+        },
+      }
+    } catch (error) {
+      return storeErrorResponse(error)
+    }
+  }
+
+  function aiCall(body: unknown): GeoApiResponse {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const unknownKey = firstUnknownKey(body, ['tool', 'args', 'confirm'])
+    if (unknownKey !== undefined) {
+      return badRequest(`AI 调用不接受字段 ${unknownKey}；只接受 tool, args, confirm`, unknownKey)
+    }
+    const name = body['tool']
+    if (typeof name !== 'string' || name === '') {
+      return badRequest('tool 必须是非空字符串', 'tool')
+    }
+    const tool = geoAiTool(name)
+    if (tool === undefined) {
+      return aiFailure(
+        404,
+        'geo-ai-unknown-tool',
+        `未知 AI 工具 ${name}；可用工具：${GEO_AI_TOOLS.map((entry) => entry.name).join('、')}。`,
+        { field: 'tool' },
+      )
+    }
+    const argsValue = body['args'] === undefined ? {} : body['args']
+    if (!isRecord(argsValue)) return badRequest('args 必须是 JSON 对象', 'args')
+    const confirmValue = body['confirm']
+    if (confirmValue !== undefined && typeof confirmValue !== 'boolean') {
+      return badRequest('confirm 必须是布尔值', 'confirm')
+    }
+    const allowed = Object.keys(tool.inputSchema.properties)
+    const unknownArg = firstUnknownKey(argsValue, allowed)
+    if (unknownArg !== undefined) {
+      return badRequest(
+        `工具 ${name} 的参数不接受字段 ${unknownArg}；只接受 ${allowed.join(', ') || '（无参数）'}`,
+        `args.${unknownArg}`,
+      )
+    }
+    switch (tool.name) {
+      case 'cad.get_state':
+        return aiGetState()
+      case 'cad.list_objects':
+        return aiListObjects(argsValue)
+      case 'cad.create_point':
+        return aiCreatePoint(argsValue)
+      case 'cad.create_line':
+        return aiCreateLine(argsValue)
+      case 'cad.create_circle':
+        return aiCreateCircle(argsValue)
+      case 'cad.create_spline':
+        return aiCreateSpline(argsValue)
+      case 'cad.create_planar_surface':
+        return aiCreatePlanarSurface(argsValue)
+      case 'cad.create_extrude_surface':
+        return aiCreateExtrudeSurface(argsValue)
+      case 'cad.delete_objects':
+        return aiDeleteObjects(argsValue, confirmValue === true)
+      case 'cad.run_script': {
+        const actionsValue = argsValue['actions']
+        const parsed = parseScriptActions(actionsValue, 'args.actions')
+        if (!parsed.ok) return parsed.response
+        return runScriptActions(parsed.actions, 'cad.run_script')
+      }
+      default:
+        return aiFailure(404, 'geo-ai-unknown-tool', `未知 AI 工具 ${name}。`, {
+          field: 'tool',
+        })
+    }
+  }
+
   // ─────────────────────────── 图层路由 ───────────────────────────
 
   function createLayer(body: unknown): GeoApiResponse {
@@ -1997,6 +2775,9 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     open,
     import3dm,
     export3dm,
+    script,
+    aiTools,
+    aiCall,
   }
 }
 

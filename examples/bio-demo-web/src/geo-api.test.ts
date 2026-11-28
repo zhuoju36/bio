@@ -2687,3 +2687,525 @@ test('批量更新 HTTP：网格 base64 只给 positions 时与现有 indices �
   assert.deepEqual([...decodedMesh.indices], [...indices])
   assert.equal(historyOf(updated).undoLabel, '批量更新几何对象')
 })
+
+/* ─────────────────── M8/P185：脚本事务 + AI 工具 ─────────────────── */
+
+interface AiToolView {
+  name: string
+  description: string
+  impact: 'read' | 'create' | 'destructive'
+  inputSchema: {
+    type: string
+    properties: Record<string, unknown>
+    required: readonly string[]
+  }
+}
+
+function aiToolsOf(response: GeoApiResponse): readonly AiToolView[] {
+  const tools = response.body['tools']
+  assert.ok(Array.isArray(tools), '工具表响应必须带 tools 数组')
+  return tools as readonly AiToolView[]
+}
+
+test('AI 工具表：10 个工具、impact 分类与简单 JSON Schema', () => {
+  const { service } = makeService()
+  const response = service.aiTools()
+  assert.equal(response.status, 200)
+  assert.equal(response.body['ok'], true)
+  const tools = aiToolsOf(response)
+  assert.equal(tools.length, 10)
+  const byName = new Map(tools.map((tool) => [tool.name, tool]))
+  for (const name of [
+    'cad.get_state',
+    'cad.list_objects',
+    'cad.create_point',
+    'cad.create_line',
+    'cad.create_circle',
+    'cad.create_spline',
+    'cad.create_planar_surface',
+    'cad.create_extrude_surface',
+    'cad.delete_objects',
+    'cad.run_script',
+  ]) {
+    assert.ok(byName.has(name), `工具表应包含 ${name}`)
+  }
+  assert.equal(byName.get('cad.get_state')?.impact, 'read')
+  assert.equal(byName.get('cad.list_objects')?.impact, 'read')
+  assert.equal(byName.get('cad.create_point')?.impact, 'create')
+  assert.equal(byName.get('cad.create_line')?.impact, 'create')
+  assert.equal(byName.get('cad.create_circle')?.impact, 'create')
+  assert.equal(byName.get('cad.create_spline')?.impact, 'create')
+  assert.equal(byName.get('cad.create_planar_surface')?.impact, 'create')
+  assert.equal(byName.get('cad.create_extrude_surface')?.impact, 'create')
+  assert.equal(byName.get('cad.delete_objects')?.impact, 'destructive')
+  assert.equal(byName.get('cad.run_script')?.impact, 'create')
+  // schema 只用 type/properties/required；required 必须标出会写文档的必填参数。
+  const pointSchema = byName.get('cad.create_point')?.inputSchema
+  assert.ok(pointSchema !== undefined)
+  assert.equal(pointSchema.type, 'object')
+  assert.deepEqual(pointSchema.required, ['point'])
+  assert.ok('point' in pointSchema.properties)
+  assert.deepEqual(byName.get('cad.create_line')?.inputSchema.required, ['start', 'end'])
+  assert.deepEqual(byName.get('cad.create_circle')?.inputSchema.required, ['center', 'radius'])
+  assert.deepEqual(byName.get('cad.create_extrude_surface')?.inputSchema.required, [
+    'profile',
+    'vector',
+  ])
+  assert.deepEqual(byName.get('cad.delete_objects')?.inputSchema.required, ['ids'])
+  assert.deepEqual(byName.get('cad.run_script')?.inputSchema.required, ['actions'])
+  assert.ok(tools.every((tool) => tool.description.trim() !== ''))
+  assert.doesNotThrow(() => JSON.stringify(response.body))
+})
+
+test('AI read 工具：get_state 摘要、list_objects 过滤与参数错误', () => {
+  const { service } = makeService()
+  createPoint(service, [0, 0, 0])
+  createPoint(service, [2, 0, 0])
+  assert.equal(service.create({ kind: 'circle', center: 'pt-1', normal: [0, 0, 1], radius: 1 }).status, 200)
+
+  const state = service.aiCall({ tool: 'cad.get_state' })
+  assert.equal(state.status, 200)
+  const summary = state.body['summary'] as Record<string, unknown>
+  assert.equal(summary['objectCount'], 3)
+  assert.deepEqual(summary['byKind'], { point: 2, circle: 1 })
+  assert.equal(summary['layerCount'], 1)
+  assert.equal(summary['currentLayerId'], 'ly-1')
+  assert.equal((state.body['history'] as HistoryView).depth, 3)
+
+  const all = service.aiCall({ tool: 'cad.list_objects', args: {} })
+  assert.equal(all.status, 200)
+  assert.equal(all.body['count'], 3)
+  const points = service.aiCall({ tool: 'cad.list_objects', args: { kind: 'point' } })
+  assert.equal(points.body['count'], 2)
+  const pointSummaries = points.body['objects'] as readonly { id: string; kind: string }[]
+  assert.deepEqual(pointSummaries.map((object) => object.id), ['pt-1', 'pt-2'])
+  assert.ok(pointSummaries.every((object) => object.kind === 'point'))
+
+  const badKind = service.aiCall({ tool: 'cad.list_objects', args: { kind: 'blob' } })
+  assert.equal(badKind.status, 400)
+  assert.equal(errorOf(badKind).code, 'geo-invalid-parameter')
+  const badArgs = service.aiCall({ tool: 'cad.get_state', args: [] })
+  assert.equal(badArgs.status, 400)
+  const unknownArg = service.aiCall({ tool: 'cad.get_state', args: { point: [0, 0, 0] } })
+  assert.equal(unknownArg.status, 400)
+  assert.match(errorOf(unknownArg).message, /不接受字段 point/)
+})
+
+test('AI 创建：线/圆/样条/平面/拉伸面按文档引用建对象，每条 undo 可还原', () => {
+  const { service } = makeService()
+  const line = service.aiCall({
+    tool: 'cad.create_line',
+    args: { start: [0, 0, 0], end: [3, 4, 0] },
+  })
+  assert.equal(line.status, 200)
+  assert.deepEqual(line.body['ids'], ['pt-1', 'pt-2', 'cv-1'])
+  assert.equal(historyOf(line).depth, 1)
+  const lineDocument = documentOf(line)
+  const lineDef = objectOf(lineDocument, 'cv-1')
+  const endpoints = lineEndpoints(lineDocument, lineDef)
+  assert.ok(endpoints !== undefined)
+  assert.equal(
+    Math.hypot(
+      endpoints.end[0] - endpoints.start[0],
+      endpoints.end[1] - endpoints.start[1],
+      endpoints.end[2] - endpoints.start[2],
+    ),
+    5,
+  )
+
+  const circle = service.aiCall({
+    tool: 'cad.create_circle',
+    args: { center: [10, 0, 0], radius: 2 },
+  })
+  assert.equal(circle.status, 200)
+  assert.deepEqual(circle.body['ids'], ['pt-3', 'cv-2'])
+  const circleDocument = documentOf(circle)
+  const circleDef = objectOf(circleDocument, 'cv-2')
+  assert.ok(circleDef.kind === 'circle')
+  assert.equal(circleDef.radius, 2)
+  assert.deepEqual(circleCenter(circleDocument, circleDef), [10, 0, 0])
+  assert.equal(historyOf(circle).depth, 2)
+
+  const spline = service.aiCall({
+    tool: 'cad.create_spline',
+    args: { fitPoints: [[0, 0, 1], [1, 2, 1], [3, 0, 1]], closed: false },
+  })
+  assert.equal(spline.status, 200)
+  assert.deepEqual(spline.body['ids'], ['pt-4', 'pt-5', 'pt-6', 'cv-3'])
+  const splineDef = objectOf(documentOf(spline), 'cv-3')
+  assert.ok(splineDef.kind === 'spline')
+  assert.equal(splineFitPoints(documentOf(spline), splineDef)?.length, 3)
+  assert.equal(historyOf(spline).depth, 3)
+
+  const planar = service.aiCall({
+    tool: 'cad.create_planar_surface',
+    args: { origin: [20, 0, 0], u: [22, 0, 0], v: [20, 3, 0] },
+  })
+  assert.equal(planar.status, 200)
+  assert.deepEqual(planar.body['ids'], ['pt-7', 'pt-8', 'pt-9', 'sf-1'])
+  const planarDocument = documentOf(planar)
+  const planarDef = objectOf(planarDocument, 'sf-1')
+  assert.equal(surfaceArea(planarDocument, planarDef), 6)
+  assert.equal(historyOf(planar).depth, 4)
+
+  const extrude = service.aiCall({
+    tool: 'cad.create_extrude_surface',
+    args: { profile: ['pt-7', 'pt-8', 'pt-9'], vector: [0, 0, 4] },
+  })
+  assert.equal(extrude.status, 200)
+  assert.deepEqual(extrude.body['ids'], ['sf-2'])
+  const extrudeDef = objectOf(documentOf(extrude), 'sf-2')
+  assert.ok(extrudeDef.kind === 'extrude-surface')
+  assert.deepEqual(extrudeDef.profile, ['pt-7', 'pt-8', 'pt-9'])
+  assert.deepEqual(extrudeDef.vector, [0, 0, 4])
+  assert.equal(historyOf(extrude).depth, 5)
+
+  // 一条 undo 只回退拉伸面，前面的对象仍在（每个工具 = 一条历史）。
+  service.undo()
+  const afterUndo = documentOf(service.state())
+  assert.equal(objectOf(afterUndo, 'sf-1').kind, 'planar-surface')
+  assert.equal(
+    afterUndo.objects.some((object) => object.id === 'sf-2'),
+    false,
+  )
+  assert.equal(historyOf(service.state()).depth, 4)
+})
+
+test('AI 创建：layerId 落层；缺参数 400、引用不存在 422、几何非法 422、未知工具 404', () => {
+  const { service } = makeService()
+  const layer = service.createLayer({ name: 'AI 层' })
+  assert.equal(layer.status, 200)
+  const layerId = layer.body['id'] as string
+
+  const created = service.aiCall({
+    tool: 'cad.create_point',
+    args: { point: [1, 2, 3], layerId },
+  })
+  assert.equal(created.status, 200)
+  assert.deepEqual(created.body['ids'], ['pt-1'])
+  const createdPoint = objectOf(documentOf(created), 'pt-1')
+  assert.equal(createdPoint.layerId, layerId)
+
+  const missingLayer = service.aiCall({
+    tool: 'cad.create_point',
+    args: { point: [0, 0, 0], layerId: 'ly-99' },
+  })
+  assert.equal(missingLayer.status, 404)
+  assert.equal(errorOf(missingLayer).code, 'geo-layer-not-found')
+
+  const unknownTool = service.aiCall({ tool: 'cad.drop_database', args: {} })
+  assert.equal(unknownTool.status, 404)
+  assert.equal(errorOf(unknownTool).code, 'geo-ai-unknown-tool')
+  assert.match(errorOf(unknownTool).message, /cad\.create_point/)
+
+  const missingTool = service.aiCall({ args: {} })
+  assert.equal(missingTool.status, 400)
+  const circleWithoutRadius = service.aiCall({
+    tool: 'cad.create_circle',
+    args: { center: [0, 0, 0] },
+  })
+  assert.equal(circleWithoutRadius.status, 400)
+  assert.match(errorOf(circleWithoutRadius).message, /radius/)
+  const zeroRadius = service.aiCall({
+    tool: 'cad.create_circle',
+    args: { center: [0, 0, 0], radius: 0 },
+  })
+  assert.equal(zeroRadius.status, 422)
+  const mixedLine = service.aiCall({
+    tool: 'cad.create_line',
+    args: { start: [0, 0, 0], end: 'pt-1' },
+  })
+  assert.equal(mixedLine.status, 400)
+  const missingRef = service.aiCall({
+    tool: 'cad.create_line',
+    args: { start: 'pt-1', end: 'pt-99' },
+  })
+  assert.equal(missingRef.status, 422)
+  assert.equal(errorOf(missingRef).code, 'geo-invalid-reference')
+  const tooFewProfile = service.aiCall({
+    tool: 'cad.create_extrude_surface',
+    args: { profile: ['pt-1'], vector: [0, 0, 1] },
+  })
+  assert.equal(tooFewProfile.status, 422)
+  // 所有失败调用都零写入：只有“建图层 + 建点”两条成功历史、1 个点。
+  assert.equal(documentOf(service.state()).objects.length, 1)
+  assert.equal(historyOf(service.state()).depth, 2)
+})
+
+test('AI 删除：未确认 409 geo-confirm-required 且对象仍在；确认后一条 undo 可还原', () => {
+  const { service } = makeService()
+  const point = createPoint(service, [0, 0, 0])
+  const baseDepth = historyOf(service.state()).depth
+
+  const unconfirmed = service.aiCall({
+    tool: 'cad.delete_objects',
+    args: { ids: [point] },
+  })
+  assert.equal(unconfirmed.status, 409)
+  const error = errorOf(unconfirmed)
+  assert.equal(error.code, 'geo-confirm-required')
+  assert.match(error.message, new RegExp(point))
+  assert.match(error.message, /1 个对象/)
+  const errorDetail = unconfirmed.body['error'] as Record<string, unknown>
+  assert.equal(errorDetail['confirmRequired'], true)
+  assert.deepEqual(errorDetail['ids'], [point])
+  assert.equal(objectOf(documentOf(service.state()), point).id, point)
+  assert.equal(historyOf(service.state()).depth, baseDepth)
+
+  const explicitFalse = service.aiCall({
+    tool: 'cad.delete_objects',
+    args: { ids: [point] },
+    confirm: false,
+  })
+  assert.equal(explicitFalse.status, 409)
+  assert.equal(errorOf(explicitFalse).code, 'geo-confirm-required')
+
+  const confirmed = service.aiCall({
+    tool: 'cad.delete_objects',
+    args: { ids: [point] },
+    confirm: true,
+  })
+  assert.equal(confirmed.status, 200)
+  assert.deepEqual(confirmed.body['deleted'], [point])
+  assert.equal(
+    documentOf(confirmed).objects.some((object) => object.id === point),
+    false,
+  )
+  assert.equal(historyOf(confirmed).depth, baseDepth + 1)
+  assert.equal(historyOf(confirmed).undoLabel, '运行几何脚本')
+
+  service.undo()
+  assert.equal(objectOf(documentOf(service.state()), point).id, point)
+  assert.equal(historyOf(service.state()).depth, baseDepth)
+})
+
+test('AI 删除：确认后被引用对象 409 geo-in-use；同一次删除线+点可成功', () => {
+  const { service } = makeService()
+  const line = service.aiCall({
+    tool: 'cad.create_line',
+    args: { start: [0, 0, 0], end: [1, 0, 0] },
+  })
+  assert.equal(line.status, 200)
+  const baseDepth = historyOf(service.state()).depth
+
+  const protectedDelete = service.aiCall({
+    tool: 'cad.delete_objects',
+    args: { ids: ['pt-1'] },
+    confirm: true,
+  })
+  assert.equal(protectedDelete.status, 409)
+  assert.equal(errorOf(protectedDelete).code, 'geo-in-use')
+  assert.equal(errorOf(protectedDelete).referrers?.[0]?.id, 'cv-1')
+  assert.equal(historyOf(service.state()).depth, baseDepth)
+
+  const batch = service.aiCall({
+    tool: 'cad.delete_objects',
+    args: { ids: ['pt-1', 'cv-1'] },
+    confirm: true,
+  })
+  assert.equal(batch.status, 200)
+  assert.deepEqual(batch.body['deleted'], ['pt-1', 'cv-1'])
+  const remaining = documentOf(batch).objects.map((object) => object.id)
+  assert.deepEqual(remaining, ['pt-2'])
+
+  const empty = service.aiCall({
+    tool: 'cad.delete_objects',
+    args: { ids: [] },
+    confirm: true,
+  })
+  assert.equal(empty.status, 400)
+})
+
+test('脚本事务：create 3 对象 + update + delete 一次写入一条 undo，undo 全量还原', () => {
+  const { service } = makeService()
+  createPoint(service, [0, 0, 0])
+  createPoint(service, [0, 1, 0])
+  const baseDepth = historyOf(service.state()).depth
+  assert.equal(baseDepth, 2)
+
+  const response = service.script({
+    actions: [
+      {
+        op: 'create',
+        objects: [
+          { kind: 'point', point: [10, 0, 0] },
+          { kind: 'point', point: [11, 0, 0] },
+          { kind: 'point', point: [12, 0, 0] },
+        ],
+      },
+      { op: 'update', patches: [{ id: 'pt-1', patch: { point: [1, 1, 0] } }] },
+      { op: 'delete', ids: ['pt-2'] },
+    ],
+  })
+  assert.equal(response.status, 200)
+  assert.deepEqual(response.body['ids'], ['pt-3', 'pt-4', 'pt-5'])
+  assert.deepEqual(response.body['results'], [
+    { op: 'create', ids: ['pt-3', 'pt-4', 'pt-5'] },
+    { op: 'update', ids: ['pt-1'] },
+    { op: 'delete', ids: ['pt-2'] },
+  ])
+  const document = documentOf(response)
+  assert.deepEqual(
+    document.objects.map((object) => object.id),
+    ['pt-1', 'pt-3', 'pt-4', 'pt-5'],
+  )
+  const movedPoint = objectOf(document, 'pt-1')
+  assert.deepEqual(movedPoint.kind === 'point' ? movedPoint.point : undefined, [1, 1, 0])
+  assert.deepEqual(document.counters, { point: 5, curve: 0, surface: 0, mesh: 0, layer: 1 })
+  const history = historyOf(response)
+  assert.equal(history.depth, baseDepth + 1)
+  assert.equal(history.undoLabel, '运行几何脚本')
+
+  // 一条 undo 把所有三类动作一起还原（id/计数器/坐标回到脚本前）。
+  service.undo()
+  const restored = documentOf(service.state())
+  assert.deepEqual(restored.counters, { point: 2, curve: 0, surface: 0, mesh: 0, layer: 1 })
+  assert.deepEqual(
+    restored.objects.map((object) => object.id),
+    ['pt-1', 'pt-2'],
+  )
+  const restoredPoint = objectOf(restored, 'pt-1')
+  assert.deepEqual(restoredPoint.kind === 'point' ? restoredPoint.point : undefined, [0, 0, 0])
+  assert.equal(historyOf(service.state()).depth, baseDepth)
+})
+
+test('脚本事务：顺序试算（后一动作引用新建 id）、建后删仍一条 undo、空 actions 零历史', () => {
+  const { service } = makeService()
+  createPoint(service, [0, 0, 0])
+  const baseDepth = historyOf(service.state()).depth
+
+  const sequential = service.script({
+    actions: [
+      {
+        op: 'create',
+        objects: [
+          { kind: 'point', point: [1, 0, 0] },
+          { kind: 'point', point: [2, 0, 0] },
+        ],
+      },
+      { op: 'create', objects: [{ kind: 'line', start: 'pt-2', end: 'pt-3' }] },
+    ],
+  })
+  assert.equal(sequential.status, 200)
+  // 两个 create 动作：点 id 由第一个动作分配，线在第二个动作里引用它们。
+  assert.deepEqual(sequential.body['ids'], ['pt-2', 'pt-3', 'cv-1'])
+  const line = objectOf(documentOf(sequential), 'cv-1')
+  assert.ok(line.kind === 'line')
+  assert.equal(line.start, 'pt-2')
+  assert.equal(line.end, 'pt-3')
+
+  const empty = service.script({ actions: [] })
+  assert.equal(empty.status, 200)
+  assert.deepEqual(empty.body['ids'], [])
+  assert.deepEqual(empty.body['results'], [])
+  assert.equal(historyOf(empty).depth, historyOf(service.state()).depth)
+
+  const createThenDelete = service.script({
+    actions: [
+      { op: 'create', objects: [{ kind: 'point', point: [9, 9, 9] }] },
+      { op: 'delete', ids: ['pt-4'] },
+    ],
+  })
+  assert.equal(createThenDelete.status, 200)
+  assert.deepEqual(createThenDelete.body['ids'], ['pt-4'])
+  assert.equal(
+    documentOf(createThenDelete).objects.some((object) => object.id === 'pt-4'),
+    false,
+  )
+  // 计数器不回收：建了又删仍推进到 pt-4；仍只产生一条历史。
+  assert.equal(documentOf(createThenDelete).counters.point, 4)
+  assert.equal(historyOf(createThenDelete).depth, baseDepth + 2)
+})
+
+test('脚本事务：字段 400 / 引用契约 422 / 删除保护 409，全部零写入', () => {
+  const { service } = makeService()
+  createPoint(service, [0, 0, 0])
+  createPoint(service, [1, 0, 0])
+  assert.equal(service.create({ kind: 'line', start: 'pt-1', end: 'pt-2' }).status, 200)
+  const before = documentOf(service.state())
+  const baseDepth = historyOf(service.state()).depth
+
+  const badShape = service.script({ actions: 'create' })
+  assert.equal(badShape.status, 400)
+  const badOp = service.script({ actions: [{ op: 'drop', ids: ['pt-1'] }] })
+  assert.equal(badOp.status, 400)
+  const emptyObjects = service.script({ actions: [{ op: 'create', objects: [] }] })
+  assert.equal(emptyObjects.status, 400)
+  const badField = service.script({
+    actions: [{ op: 'create', objects: [{ kind: 'point', point: [0, 0, 0], layerId: 'ly-1' }] }],
+  })
+  assert.equal(badField.status, 400)
+  assert.match(errorOf(badField).message, /layerId/)
+
+  const missingRef = service.script({
+    actions: [{ op: 'create', objects: [{ kind: 'line', start: 'pt-1', end: 'pt-99' }] }],
+  })
+  assert.equal(missingRef.status, 422)
+  assert.equal(errorOf(missingRef).code, 'geo-invalid-document')
+
+  const protectedDelete = service.script({ actions: [{ op: 'delete', ids: ['pt-1'] }] })
+  assert.equal(protectedDelete.status, 409)
+  assert.equal(errorOf(protectedDelete).code, 'geo-in-use')
+  assert.equal(errorOf(protectedDelete).referrers?.[0]?.id, 'cv-1')
+
+  const missingUpdate = service.script({
+    actions: [{ op: 'update', patches: [{ id: 'pt-99', patch: { point: [0, 0, 0] } }] }],
+  })
+  assert.equal(missingUpdate.status, 404)
+  assert.equal(errorOf(missingUpdate).code, 'geo-not-found')
+
+  // 每一次失败都零写入：对象、计数器与历史深度都不变。
+  const after = documentOf(service.state())
+  assert.deepEqual(after.objects, before.objects)
+  assert.deepEqual(after.counters, before.counters)
+  assert.equal(historyOf(service.state()).depth, baseDepth)
+})
+
+test('脚本事务：同一事务删线+删点成立；AI run_script 复用同一套事务', () => {
+  const { service } = makeService()
+  createPoint(service, [0, 0, 0])
+  createPoint(service, [1, 0, 0])
+  assert.equal(service.create({ kind: 'line', start: 'pt-1', end: 'pt-2' }).status, 200)
+  const baseDepth = historyOf(service.state()).depth
+
+  const removal = service.aiCall({
+    tool: 'cad.run_script',
+    args: {
+      actions: [
+        { op: 'delete', ids: ['cv-1', 'pt-1'] },
+        { op: 'update', patches: [{ id: 'pt-2', patch: { point: [2, 0, 0] } }] },
+      ],
+    },
+  })
+  assert.equal(removal.status, 200)
+  assert.deepEqual(removal.body['ids'], [])
+  const results = removal.body['results'] as readonly { op: string; ids: readonly string[] }[]
+  assert.deepEqual(results, [
+    { op: 'delete', ids: ['cv-1', 'pt-1'] },
+    { op: 'update', ids: ['pt-2'] },
+  ])
+  assert.deepEqual(
+    documentOf(removal).objects.map((object) => object.id),
+    ['pt-2'],
+  )
+  assert.equal(historyOf(removal).depth, baseDepth + 1)
+})
+
+test('脚本事务：AI run_script 的参数错误沿用 400/404/422', () => {
+  const { service } = makeService()
+  const notArray = service.aiCall({ tool: 'cad.run_script', args: { actions: {} } })
+  assert.equal(notArray.status, 400)
+  const unknownKey = service.aiCall({
+    tool: 'cad.run_script',
+    args: { actions: [{ op: 'delete', ids: ['pt-1'], force: true }] },
+  })
+  assert.equal(unknownKey.status, 400)
+  const missingObject = service.aiCall({
+    tool: 'cad.run_script',
+    args: { actions: [{ op: 'delete', ids: ['pt-1'] }] },
+  })
+  assert.equal(missingObject.status, 404)
+  const unknownTool = service.aiCall({ tool: 'cad.run_script', args: { actions: [], extra: 1 } })
+  assert.equal(unknownTool.status, 400)
+  assert.match(errorOf(unknownTool).message, /不接受字段 extra/)
+})
