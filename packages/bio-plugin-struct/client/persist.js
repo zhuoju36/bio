@@ -17,6 +17,7 @@
 /** 结构化模型着色方式的白名单来自纯函数模块，避免设置 / store 各写一份。 */
 import { isColorMode } from './model-color.js'
 import { DEFAULT_POINTER_PROFILE, isPointerProfile } from './pointer-profile.js'
+import { DEFAULT_SURFACE_DISPLAY_MODE, isSurfaceDisplayMode } from './surface-display.js'
 
 /** 偏好键带版本号：字段语义变了就换键，旧值自然失效。 */
 export const DISPLAY_STORAGE_KEY = 'bio-plugin-struct.display.v1'
@@ -24,6 +25,11 @@ export const DISPLAY_STORAGE_KEY = 'bio-plugin-struct.display.v1'
 /** 默认显示偏好（用户裁决：默认点和线，不显示荷载/标签/支座，保留网格）。 */
 export const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
   displayMode: 'wire',
+  /**
+   * 面的独立显示模式（P157）：`wire` 线框（默认，保持原外观）/
+   * `filled` 填充 / `hidden` 隐藏。与 `displayMode` 互不影响。
+   */
+  surfaceDisplayMode: DEFAULT_SURFACE_DISPLAY_MODE,
   showLoads: false,
   showGravity: false,
   showLabels: false,
@@ -57,7 +63,8 @@ const BOOLEAN_KEYS = ['showLoads', 'showGravity', 'showLabels', 'showSupports', 
  * 写回只写 `colorMode`（单一真相源），不再保留布尔字段。
  *
  * @param {unknown} raw `JSON.parse` 的结果或任意对象
- * @returns {{displayMode:'wire'|'solid', showLoads:boolean, showGravity:boolean,
+ * @returns {{displayMode:'wire'|'solid', surfaceDisplayMode:'wire'|'filled'|'hidden',
+ *            showLoads:boolean, showGravity:boolean,
  *            showLabels:boolean, showSupports:boolean, showGrid:boolean,
  *            colorMode:'default'|'material'|'section'|'type'|'group',
  *            pointerProfile:'rhino'|'sap',
@@ -68,6 +75,11 @@ export function normalizeDisplaySettings(raw) {
   const settings = { ...DEFAULT_DISPLAY_SETTINGS }
   if (source.displayMode === 'wire' || source.displayMode === 'solid') {
     settings.displayMode = source.displayMode
+  }
+  // 面显示模式：旧偏好没有这个字段（P157 之前）时按默认 `wire`，保持原外观；
+  // 未知值也回落 wire——坏偏好不能把面"变没"或"变实"。
+  if (isSurfaceDisplayMode(source.surfaceDisplayMode)) {
+    settings.surfaceDisplayMode = source.surfaceDisplayMode
   }
   for (const key of BOOLEAN_KEYS) {
     if (typeof source[key] === 'boolean') settings[key] = source[key]

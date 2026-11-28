@@ -1,5 +1,5 @@
 /**
- * 「视图」页 13 条真命令的单元测试（node --test，替身 store / 视口 / 宿主 api）。
+ * 「视图」页 17 条真命令的单元测试（node --test，替身 store / 视口 / 宿主 api）。
  *
  * 这里钉住四个决策点：
  *
@@ -29,9 +29,12 @@ import {
   VIEW_TAB,
   createResultCommands,
   createViewCommandRegistrar,
+  SURFACE_GROUP,
   createViewCommands,
   displayModeLabel,
   displayModeTitle,
+  surfaceDisplayModeLabel,
+  surfaceDisplayModeTitle,
   workplaneTitle,
 } from './view-commands.js'
 
@@ -51,6 +54,7 @@ const zh = (key, params) => translate('zh-CN', key, params)
 function createStore(initial = {}) {
   const values = {
     displayMode: 'wire',
+    surfaceDisplayMode: 'wire',
     showLoads: false,
     showLabels: false,
     showSupports: false,
@@ -66,6 +70,9 @@ function createStore(initial = {}) {
     calls,
     get displayMode() {
       return values.displayMode
+    },
+    get surfaceDisplayMode() {
+      return values.surfaceDisplayMode
     },
     get showLoads() {
       return values.showLoads
@@ -101,6 +108,13 @@ function createStore(initial = {}) {
     toggleDisplayMode() {
       calls.push('toggleDisplayMode')
       values.displayMode = values.displayMode === 'wire' ? 'solid' : 'wire'
+    },
+    setSurfaceDisplayMode(mode) {
+      calls.push(`setSurfaceDisplayMode:${String(mode)}`)
+      // 与真实 store 一样：三种合法值之外一律忽略（不回写、不 emit）。
+      if (mode === 'wire' || mode === 'filled' || mode === 'hidden') {
+        values.surfaceDisplayMode = mode
+      }
     },
     setShowLoads(value) {
       calls.push(`setShowLoads:${String(value)}`)
@@ -222,6 +236,7 @@ const byId = (commands, id) => {
 const GROUP_LABEL_KEYS = {
   display: 'struct.group.display',
   view: 'struct.group.view',
+  [SURFACE_GROUP]: 'struct.group.surface',
 }
 
 const EXPECTED = [
@@ -241,6 +256,10 @@ const EXPECTED = [
   ['struct.view.plan', 'view', 22],
   ['struct.view.zoom-fit', 'view', 23],
   ['struct.view.work-plane', 'view', 24],
+  // 面显示（P157）：独立分组三个互斥模式，默认线框；组序 30 > 视图组 24。
+  ['struct.view.surface.wire', 'surface', 30],
+  ['struct.view.surface.filled', 'surface', 31],
+  ['struct.view.surface.hidden', 'surface', 32],
 ]
 
 /** 动作命令（用 `enabled` 表达"现在能不能点"，不是勾选态）。 */
@@ -250,9 +269,9 @@ const ACTION_COMMAND_IDS = new Set([
   'struct.view.show-all',
 ])
 
-test('14 条视图命令：id / tab / group / order 与视图页布局一致，全部可执行（不是占位）', () => {
+test('17 条视图命令：id / tab / group / order 与视图页布局一致，全部可执行（不是占位）', () => {
   const { commands } = build()
-  assert.equal(commands.length, 14)
+  assert.equal(commands.length, 17)
   assert.deepEqual(
     commands.map((command) => [command.id, command.group, command.order]),
     EXPECTED,
@@ -311,6 +330,13 @@ test('displayModeTitle / workplaneTitle：文案是本插件唯一来源', () =>
   assert.equal(displayModeLabel('bogus'), '点线')
   assert.equal(displayModeTitle('wire'), '显示模式：点线')
   assert.equal(displayModeTitle('solid'), '显示模式：实体')
+  // 面显示：与框架显示是两套文案（标题写名字，不写勾选态）。
+  assert.equal(surfaceDisplayModeLabel('wire'), '线框')
+  assert.equal(surfaceDisplayModeLabel('filled'), '填充')
+  assert.equal(surfaceDisplayModeLabel('hidden'), '隐藏')
+  assert.equal(surfaceDisplayModeLabel('bogus'), '线框', '坏值回落默认线框')
+  assert.equal(surfaceDisplayModeTitle('filled'), '面显示：填充')
+  assert.equal(surfaceDisplayModeTitle(null), '面显示：线框')
   // 工作平面标题直接写当前平面 + 标高（画布上方的下拉已删除）。
   assert.equal(workplaneTitle('世界 XY（Z = 3.000）'), '工作平面：世界 XY（Z = 3.000）')
   assert.equal(workplaneTitle('世界 XZ（立面）'), '工作平面：世界 XZ（立面）')
@@ -338,6 +364,44 @@ test('display-mode：调 toggleDisplayMode，标题与提示条文案跟着新�
   )
   assert.equal(byId(next, 'struct.view.display-mode').run(), '已切换到点线显示')
   assert.equal(store.displayMode, 'wire')
+})
+
+test('面显示三态：写 surfaceDisplayMode、互斥勾选、不碰框架 displayMode', () => {
+  const { store, reports, commands } = build()
+  const wire = byId(commands, 'struct.view.surface.wire')
+  const filled = byId(commands, 'struct.view.surface.filled')
+  const hidden = byId(commands, 'struct.view.surface.hidden')
+  // 标题是纯名称；当前状态只由勾选槽表达。
+  assert.equal(titleOf(wire), '线框')
+  assert.equal(titleOf(filled), '填充')
+  assert.equal(titleOf(hidden), '隐藏')
+  assert.equal(checkedOf(wire), true, '默认线框')
+  assert.equal(checkedOf(filled), false)
+  assert.equal(checkedOf(hidden), false)
+
+  assert.equal(filled.run(), '面显示：填充')
+  assert.equal(store.surfaceDisplayMode, 'filled')
+  assert.equal(checkedOf(wire), false, '三个模式互斥：勾选态现读 store')
+  assert.equal(checkedOf(filled), true)
+  assert.equal(store.displayMode, 'wire', '切面模式不能顺手改框架显示模式')
+  assert.deepEqual(store.calls, ['setSurfaceDisplayMode:filled'])
+  assert.deepEqual(reports, ['面显示：填充'])
+
+  assert.equal(hidden.run(), '面显示：隐藏')
+  assert.equal(store.surfaceDisplayMode, 'hidden')
+  assert.equal(checkedOf(filled), false)
+  assert.equal(checkedOf(hidden), true)
+
+  assert.equal(wire.run(), '面显示：线框')
+  assert.equal(store.surfaceDisplayMode, 'wire')
+  assert.equal(checkedOf(wire), true)
+  // 旧 store 替身没有这个方法时也不抛（run 用可选调用），回执仍给出。
+  const legacy = createViewCommands({
+    store: { displayMode: 'wire', showLoads: false },
+    viewport: createViewport(),
+    report: () => {},
+  })
+  assert.equal(byId(legacy, 'struct.view.surface.filled').run(), '面显示：填充')
 })
 
 const TOGGLES = [
@@ -539,7 +603,7 @@ test('createViewCommands：缺 store / 视口直接给出可操作错误（装�
 
 /* ────────────────────────────── 注册器 ────────────────────────────── */
 
-test('注册器：首次 sync 注册 14 条；状态没变时重复 sync 不重建按钮', () => {
+test('注册器：首次 sync 注册 17 条；状态没变时重复 sync 不重建按钮', () => {
   const api = createApi()
   const store = createStore()
   const registrar = createViewCommandRegistrar({
@@ -549,11 +613,11 @@ test('注册器：首次 sync 注册 14 条；状态没变时重复 sync 不重�
     warn: () => assert.fail('正常注册不应告警'),
   })
   registrar.sync()
-  assert.equal(api.registered.size, 14)
-  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 14)
+  assert.equal(api.registered.size, 17)
+  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 17)
 
   registrar.sync()
-  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 14, '不该无谓重注册')
+  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 17, '不该无谓重注册')
 
   registrar.dispose()
   assert.equal(api.registered.size, 0, 'dispose 必须注销所有命令')
@@ -587,16 +651,16 @@ test('注册器：勾选态变化只 refresh（不重注册），标题真变了
   store.setShowLoads(true)
   registrar.sync()
 
-  assert.deepEqual(api.calls.slice(14), [], '勾选态变化不应注销/重注册任何命令')
+  assert.deepEqual(api.calls.slice(17), [], '勾选态变化不应注销/重注册任何命令')
   assert.equal(api.refreshes.length, 1, '勾选态变化应调用一次 ribbon.refresh()')
   assert.equal(api.registered.get('struct.view.loads').checked(), true)
   assert.equal(titleOf(api.registered.get('struct.view.loads')), zh('struct.view.showLoads'))
-  assert.equal(api.registered.size, 14)
+  assert.equal(api.registered.size, 17)
 
   // 标题真的变了（显示模式）：仍然走"注销 + 重注册"，功能区文字才更新。
   store.toggleDisplayMode()
   registrar.sync()
-  assert.deepEqual(api.calls.slice(14), [
+  assert.deepEqual(api.calls.slice(17), [
     'unregister:struct.view.display-mode',
     'register:struct.view.display-mode',
   ])
@@ -619,7 +683,7 @@ test('注册器：可用性（enabled）变化只 refresh（不重注册），�
   // 选中构件：标题没变、也没有勾选态，只有 enabled 从 false → true。
   store.selectMembers([1])
   registrar.sync()
-  assert.deepEqual(api.calls.slice(14), [], '可用性变化不能重建按钮')
+  assert.deepEqual(api.calls.slice(17), [], '可用性变化不能重建按钮')
   assert.equal(api.refreshes.length, 1, '必须让功能区重算 aria-disabled / tooltip')
   assert.equal(hide.enabled(), true)
   assert.equal(titleOf(hide), zh('struct.view.hideSelected'))
@@ -649,7 +713,7 @@ test('注册器：工作平面变化只重注册 work-plane，新标题真的进
   // 模拟 index.js 收到 onWorkplaneChange 后重跑 sync（实例状态此时已变）。
   viewport.workplane = '世界 XZ（立面）'
   registrar.sync()
-  assert.deepEqual(api.calls.slice(14), [
+  assert.deepEqual(api.calls.slice(17), [
     'unregister:struct.view.work-plane',
     'register:struct.view.work-plane',
   ])
@@ -672,20 +736,20 @@ test('注册器：同 id 骨架占位仍在时只告警一次，并点名"合并
   })
 
   registrar.sync()
-  assert.equal(warnings.length, 1, '14 条冲突应合成一条告警，不要刷屏')
-  assert.match(warnings[0], /14 条/)
+  assert.equal(warnings.length, 1, '17 条冲突应合成一条告警，不要刷屏')
+  assert.match(warnings[0], /17 条/)
   assert.match(warnings[0], /ribbon-skeleton\.js/)
   assert.match(warnings[0], /合并/)
-  assert.equal(api.registered.size, 14, '占位按钮原样保留，不冒充已经接好')
+  assert.equal(api.registered.size, 17, '占位按钮原样保留，不冒充已经接好')
   assert.equal(api.registered.get('struct.view.loads').title, '规划中')
 
   registrar.sync()
   assert.equal(warnings.length, 1, '已知占位冲突不重复告警/重试')
   registrar.dispose()
-  assert.equal(api.registered.size, 14, 'dispose 不能误删骨架占位的命令')
+  assert.equal(api.registered.size, 17, 'dispose 不能误删骨架占位的命令')
 })
 
-test('注册器：只冲突一部分时，其余 13 条照常注册（失败不拖垮整体）', () => {
+test('注册器：只冲突一部分时，其余 16 条照常注册（失败不拖垮整体）', () => {
   const api = createApi([{ id: 'struct.view.display-mode', title: '规划中' }])
   const warnings = []
   const registrar = createViewCommandRegistrar({
@@ -697,7 +761,7 @@ test('注册器：只冲突一部分时，其余 13 条照常注册（失败不�
   registrar.sync()
   assert.equal(warnings.length, 1)
   assert.match(warnings[0], /1 条/)
-  assert.equal(api.registered.size, 14)
+  assert.equal(api.registered.size, 17)
   assert.equal(api.registered.get('struct.view.display-mode').title, '规划中')
   assert.equal(titleOf(api.registered.get('struct.view.loads')), zh('struct.view.showLoads'))
   registrar.dispose()

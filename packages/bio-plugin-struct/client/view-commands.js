@@ -69,6 +69,7 @@ import { CONTOUR_MODES, isContourMode } from './deformation-contour.js'
 import { formatDeformationScale, openDeformationScaleDialog } from './deformation-scale.js'
 import { t } from './i18n.js'
 import { RESULT_FORCE_VIEWS } from './loads.js'
+import { surfaceDisplayPath } from './surface-display.js'
 import {
   hideMembers,
   normalizeMemberIds,
@@ -79,6 +80,14 @@ import {
 
 /** 视图命令都挂在 `view` 选项卡。 */
 export const VIEW_TAB = 'view'
+
+/**
+ * 面显示命令的分组 id（P157）：与「显示」组邻居但独立成组。
+ *
+ * 用户裁决是"渲染/面显示在视图页有自己的一组"：三个互斥模式放同一组，
+ * 用户一眼看到"面现在是线框 / 填充 / 隐藏"。
+ */
+export const SURFACE_GROUP = 'surface'
 
 /**
  * 点画命令提示条的暂停回执时长（ms）。
@@ -108,6 +117,10 @@ const ICONS = {
   labels: svg('<path d="M4 6h10l6 6-6 6H4z"/><circle cx="8" cy="12" r="1"/>'),
   supports: svg('<path d="M12 4v8M5 20l7-8 7 8M4 20h16"/>'),
   grid: svg('<path d="M4 4h16v16H4zM4 9h16M4 14h16M9 4v16M14 4v16"/>'),
+  // 「面显示」三条：线框 = 空心四边形，填充 = 实心四边形，隐藏 = 划线四边形。
+  surfaceWire: svg('<path d="M4 5h16v14H4zM9 10h6v4H9z"/>'),
+  surfaceFilled: svg('<path d="M4 5h16v14H4z"/><path d="M8 9h8v6H8z" fill="currentColor"/>'),
+  surfaceHidden: svg('<path d="M4 5h16v14H4zM4 20L20 4"/>'),
   // 「按组着色」：三个色块（颜色含义）。纯描边，与其它按钮同形。
   colorByGroup: svg('<path d="M4 5h6v6H4zM14 5h6v6h-6zM9 13h6v6H9z"/>'),
   // 「显示/隐藏构件」：眼睛 = 显示，划线眼睛 = 隐藏，眼睛 + 四角 = 显示全部。
@@ -156,6 +169,22 @@ export function displayModeTitle(mode) {
   // 词条是 `显示模式：{mode}`：英文下变成 `Display: Wireframe`，模式名本身
   // 也走 catalog，不会留下半句中文。
   return t('struct.display.title', { mode: displayModeLabel(mode) })
+}
+
+/**
+ * 面显示模式的界面名（Ribbon / 设置 / 回执共用一份文案）。
+ *
+ * 未知值按默认 `wire` 处理，与 `surface-display.js` 的 `surfaceDisplayPath`
+ * 同一约定——旧 store 替身没有这个字段时标题也不能抛错。
+ */
+export function surfaceDisplayModeLabel(mode) {
+  const path = surfaceDisplayPath(mode)
+  return t(`struct.surface.${path}`)
+}
+
+/** 面显示模式的按钮标题（与 `displayModeTitle` 同一形态，当前状态写进标题）。 */
+export function surfaceDisplayModeTitle(mode) {
+  return t('struct.surface.title', { mode: surfaceDisplayModeLabel(mode) })
 }
 
 /**
@@ -504,6 +533,51 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   }
 
   /**
+   * 面的三种显示模式（P157）：线框 / 填充 / 隐藏，互斥勾选。
+   *
+   * 与 `display-mode` 的区别：那条管**框架与节点**（点线 ⇄ 实体），这三条
+   * 只管**面**。两者独立，所以命令不调用 `toggleDisplayMode`，也不改
+   * `displayMode` 字段——切换面模式时框架一条线都不重建。
+   */
+  const surfaceModeOf = () => surfaceDisplayPath(store.surfaceDisplayMode)
+
+  const surfaceMode = (mode, labelKey, order, icon) => ({
+    id: `struct.view.surface.${mode}`,
+    title: () => t(labelKey),
+    checked: () => surfaceModeOf() === mode,
+    tab: VIEW_TAB,
+    group: SURFACE_GROUP,
+    groupLabel: () => t('struct.group.surface'),
+    order,
+    size: 'small',
+    icon,
+    run() {
+      // 旧 store 替身没有这个方法：不抛，回执仍反映其当前（回落的）状态。
+      store.setSurfaceDisplayMode?.(mode)
+      return say(t('struct.view.surfaceMode.toast', { mode: t(labelKey) }))
+    },
+  })
+
+  const surfaceWire = surfaceMode(
+    'wire',
+    'struct.surface.wire',
+    30,
+    ICONS.surfaceWire,
+  )
+  const surfaceFilled = surfaceMode(
+    'filled',
+    'struct.surface.filled',
+    31,
+    ICONS.surfaceFilled,
+  )
+  const surfaceHidden = surfaceMode(
+    'hidden',
+    'struct.surface.hidden',
+    32,
+    ICONS.surfaceHidden,
+  )
+
+  /**
    * 按组着色（P7.3）：显式编组的 `attributes.color` 决定构件颜色。
    *
    * 与图层开关同一形态（勾选态 = 当前状态），但语义是**显示方案**而不是
@@ -551,6 +625,11 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     plan,
     zoomFit,
     workPlane,
+    // 面显示（P157，组 `surface`，order 30–32）：互斥勾选，独立于框架显示模式。
+    // 放在「视图」组之后：组序由组内最小 order 决定，30 > 24。
+    surfaceWire,
+    surfaceFilled,
+    surfaceHidden,
   ]
 }
 
