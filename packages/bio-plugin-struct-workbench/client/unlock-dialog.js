@@ -26,6 +26,7 @@
  */
 
 import { t } from './i18n.js'
+import { createDialogKit } from './load-editor-dialog.js'
 
 /** 对话框 id：同一窗口只开一个（`openDialog` 的契约）。 */
 export const UNLOCK_DIALOG_ID = 'struct.model.unlock-confirm'
@@ -190,6 +191,7 @@ export function openUnlockDialog(api, run) {
       id: UNLOCK_DIALOG_ID,
       title: t('workbench.lock.unlock'),
       size: 'standard',
+      height: 400,
       modal: false,
       // Esc / 标题栏 ✕ / 取消按钮都走 close；只要没点确认，一律按"取消"。
       onClose: () => finish(false),
@@ -203,78 +205,86 @@ export function openUnlockDialog(api, run) {
     finish(false)
     return done.then((confirmed) => ({ available: true, confirmed }))
   }
+  ensureUnlockStyles(api, doc)
 
-  // `.bio-dialog-body` 是**横向** flex 容器（平台给"左列表 + 右表单"用的），
-  // 这里只有一个内容块，自己再包一层纵向容器，否则说明、列表、按钮会排成一行。
-  const content = doc.createElement('div')
-  content.className = 'bio-unlock-content'
-  content.style.cssText =
-    'flex:1 1 auto;display:flex;flex-direction:column;min-width:0;' +
-    'box-sizing:border-box;padding:12px 14px'
+  // 正文走 `createDialogKit`（有 api.ui 时用 bio-ui 原语），布局类只用 token。
+  const kit = createDialogKit(api, doc)
+  const content = kit.element('div', 'bio-unlock-content')
   handle.body.append(content)
-  content.append(noteParagraph(doc, text.lead))
+  content.append(kit.note('bio-unlock-lead', text.lead))
   if (text.lines.length > 0) {
-    const list = doc.createElement('ul')
-    list.style.cssText =
-      'margin:0 0 10px 18px;padding:0;color:#c7d5e2;font:12px/1.6 system-ui,sans-serif'
+    const list = kit.element('ul', 'bio-unlock-list')
     for (const line of text.lines) {
-      const item = doc.createElement('li')
-      item.textContent = line
+      const item = kit.element('li', 'bio-unlock-item', line)
       list.append(item)
     }
     content.append(list)
   }
-  content.append(warningParagraph(doc, text.warning))
+  content.append(kit.note('bio-unlock-warning', text.warning, 'warn'))
 
-  const actions = actionRow(doc)
-  // 取消在前：openDialog 会把初始焦点给正文第一个可聚焦元素，即"取消"。
-  const cancel = dialogButton(doc, t('dialog.cancel'), { className: 'bio-unlock-cancel' })
-  const confirm = dialogButton(doc, t('workbench.lock.unlock-confirm'), {
-    primary: true,
-    className: 'bio-unlock-confirm',
+  // 页脚：取消在左、danger 主操作在右（全产品一致）。初始焦点给「取消」——
+  // 这是不可逆操作，误按 Enter 必须落在"不删"那一侧。
+  const footer = kit.element('div', 'bio-dialog-footer-actions')
+  const cancel = kit.button({
+    label: t('dialog.cancel'),
+    className: 'bio-unlock-cancel',
+    size: 'sm',
+    variant: 'secondary',
+    onClick: () => finish(false),
   })
-  cancel.addEventListener('click', () => finish(false))
-  confirm.addEventListener('click', () => finish(true))
-  actions.append(cancel, confirm)
-  content.append(actions)
+  const confirm = kit.button({
+    label: t('workbench.lock.unlock-confirm'),
+    className: 'bio-unlock-confirm',
+    size: 'sm',
+    variant: 'danger',
+    onClick: () => finish(true),
+  })
+  footer.append(cancel.element, confirm.element)
+  handle.footer.append(footer)
+  cancel.focus()
 
   return done.then((confirmed) => ({ available: true, confirmed }))
 }
 
-/* ─────────────────────────── 对话框小部件 ─────────────────────────── */
-
-function noteParagraph(doc, text) {
-  const note = doc.createElement('p')
-  note.style.cssText = 'margin:0 0 8px;color:#9fb3c6;font:12px/1.6 system-ui,sans-serif'
-  note.textContent = text
-  return note
+/**
+ * 对话框的布局类（token only）。
+ *
+ * 放在这里而不是 `load-editor-dialog.js` 的共享表：解锁确认只有一个使用点，
+ * 样式跟实现放一起更容易看出"它和别的对话框是一套"。
+ */
+const UNLOCK_STYLES = `
+.bio-unlock-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-2);
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: var(--bio-space-3);
 }
 
-/** 破坏性提示用告警色（与面板的 ALERT_STYLE 同一取舍：可读优先）。 */
-function warningParagraph(doc, text) {
-  const warning = doc.createElement('p')
-  warning.className = 'bio-unlock-warning'
-  warning.style.cssText =
-    'margin:0 0 10px;color:#e8b04b;font:12px/1.6 system-ui,sans-serif'
-  warning.textContent = text
-  return warning
+.bio-unlock-list {
+  margin: 0;
+  padding-left: var(--bio-space-4);
+  color: var(--bio-text-dim);
+  font-size: var(--bio-font-sm);
+  line-height: 1.6;
 }
 
-function actionRow(doc) {
-  const row = doc.createElement('div')
-  row.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;margin-top:auto'
-  return row
+.bio-unlock-warning {
+  margin: 0;
+  color: var(--bio-warn);
+  font-size: var(--bio-font-sm);
+  line-height: 1.6;
 }
+`
 
-function dialogButton(doc, label, { primary = false, className = '' } = {}) {
-  const button = doc.createElement('button')
-  button.type = 'button'
-  button.textContent = label
-  if (className !== '') button.className = className
-  if (primary) button.className = `${button.className} is-primary`.trim()
-  button.style.cssText =
-    'height:26px;padding:0 14px;border:1px solid #1d4a63;border-radius:4px;' +
-    (primary ? 'background:#17384a;color:#d8e2ec;' : 'background:#111a22;color:#c7d5e2;') +
-    'font:12px system-ui,sans-serif;cursor:pointer'
-  return button
+/** 注入解锁确认的布局样式（幂等；宿主没有 injectStylesOnce 时跳过）。 */
+function ensureUnlockStyles(api, doc) {
+  const inject = api?.injectStylesOnce ?? api?.shell?.injectStylesOnce
+  if (typeof inject === 'function') {
+    inject('bio-workbench.unlock-dialog', UNLOCK_STYLES, { doc })
+    return
+  }
+  // 旧宿主没有注入器：样式类仍然渲染，只是缺布局（文本仍可读）。
 }

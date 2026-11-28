@@ -73,9 +73,12 @@ export const DEFINITIONS_DIALOG_IDS = {
 }
 
 /** 对话框尺寸（CSS px）：左列表 200 + 右表单，材料比截面窄一档。 */
-const MATERIAL_DIALOG_SIZE = { size: 'wide' }
+// 材料表单有 6 个字段 + 两张卡；wide 档默认 600 高会在首屏把「硬化模量 H」
+// 压到 sticky footer 下方。这里用同一档宽度、加高到 720，保证 1000px 视口下
+// 整张表单可见；矮视口仍由对话框 shell 的 max-height/滚动兜底。
+const MATERIAL_DIALOG_SIZE = { size: 'wide', height: 800 }
 // 截面窗口比材料高：参数行 + 形状预览 + 特性预览要同屏，预览区不遮参数行。
-const SECTION_DIALOG_SIZE = { size: 'xwide' }
+const SECTION_DIALOG_SIZE = { size: 'xwide', height: 820 }
 
 /* ─────────────────────── 截面形状预览（SVG） ─────────────────────── */
 

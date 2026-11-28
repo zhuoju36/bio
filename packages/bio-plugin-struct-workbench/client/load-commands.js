@@ -45,7 +45,7 @@
 import { t } from './i18n.js'
 import { guardModelEdit } from './model-lock.js'
 
-import { openPatternDialog } from './load-editor-dialog.js'
+import { createDialogKit, openPatternDialog } from './load-editor-dialog.js'
 import { requireConfirm } from './dialog-confirm.js'
 
 /** 定义页：荷载样式与生成组合归到这里（与材料/截面/工况/组合同一页）。 */
@@ -265,11 +265,12 @@ export function createLoadCommands({
       }
       let handle
       try {
+        // P155：与其它对话框同一套外壳（compact 档 + 页脚按钮 + ✕/Esc）。
         handle = api.openDialog({
           id: GENERATE_COMBINATIONS_DIALOG_ID,
           title: t('workbench.load.generate-title'),
-          width: 460,
-          height: 220,
+          size: 'compact',
+          height: 240,
           modal: false,
           onClose: () => finish(undefined),
         })
@@ -278,53 +279,61 @@ export function createLoadCommands({
         finish(undefined)
         return
       }
-      const doc =
-        handle?.body?.ownerDocument ??
-        (typeof globalThis === 'object' ? globalThis.document : undefined)
-      if (doc === undefined) {
+      const doc = handle?.body?.ownerDocument ?? globalThis.document
+      if (handle === null || handle === undefined || doc === null || doc === undefined) {
         finish(undefined)
         return
       }
-      const body = handle.body
+      const kit = createDialogKit(api, doc)
       const label = doc.createElement('label')
+      label.className = 'bio-form-inline-title'
       label.textContent = t('workbench.load.generator-label')
-      label.style.cssText = 'display:block;margin:0 0 6px;font:12px system-ui,sans-serif;color:#9fb3c6'
-      const select = doc.createElement('select')
-      select.className = 'bio-generate-combinations-generator'
-      select.style.cssText = 'width:100%;height:26px;margin-bottom:8px'
-      for (const generator of generators) {
-        const option = doc.createElement('option')
-        option.value = generator.id
-        option.textContent = generator.label
-        select.append(option)
-      }
-      select.value = generators[0].id
-      const note = doc.createElement('p')
-      note.style.cssText = 'margin:0 0 10px;color:#7d8b9a;font:11px/1.5 system-ui,sans-serif'
-      note.textContent = t('workbench.load.generate-note', { count: generators.length })
-      const actions = doc.createElement('div')
-      actions.style.cssText = 'display:flex;justify-content:flex-end;gap:8px'
-      const cancel = doc.createElement('button')
-      cancel.type = 'button'
-      cancel.textContent = t('dialog.cancel')
-      const confirm = doc.createElement('button')
-      confirm.type = 'button'
-      confirm.className = 'bio-generate-combinations-confirm is-primary'
-      confirm.textContent = t('workbench.dialog.generate')
-      confirm.style.cssText =
-        'height:26px;padding:0 14px;border:1px solid #1d4a63;border-radius:4px;' +
-        'background:#17384a;color:#d8e2ec;font:12px system-ui,sans-serif;cursor:pointer'
-      cancel.addEventListener('click', () => {
-        handle.close?.()
-        finish(undefined)
+      const select = kit.select({
+        className: 'bio-generate-combinations-generator',
+        options: generators.map((generator) => ({
+          value: generator.id,
+          label: generator.label,
+        })),
+        value: generators[0].id,
       })
-      confirm.addEventListener('click', () => {
+      const note = kit.note(
+        'bio-generate-combinations-note',
+        t('workbench.load.generate-note', { count: generators.length }),
+      )
+      const content = kit.element('div', 'bio-dialog-form bio-dialog-form--padded')
+      content.append(label, select.element, note)
+      handle.body.append(content)
+
+      const actions = kit.element('div', 'bio-dialog-footer-actions')
+      const cancel = kit.button({
+        label: t('dialog.cancel'),
+        className: 'bio-generate-combinations-cancel',
+        size: 'sm',
+        variant: 'secondary',
+        onClick: () => {
+          handle.close?.()
+          finish(undefined)
+        },
+      })
+      const confirm = kit.button({
+        label: t('workbench.dialog.generate'),
+        className: 'bio-generate-combinations-confirm',
+        size: 'sm',
+        variant: 'primary',
+        onClick: () => {
+          const value = select.value
+          handle.close?.()
+          finish(typeof value === 'string' && value !== '' ? value : undefined)
+        },
+      })
+      actions.append(cancel.element, confirm.element)
+      handle.footer.append(actions)
+      handle.setOnSubmit?.(() => {
         const value = select.value
         handle.close?.()
         finish(typeof value === 'string' && value !== '' ? value : undefined)
       })
-      actions.append(cancel, confirm)
-      body.append(label, select, note, actions)
+      handle.focusInitial?.()
     })
   }
 

@@ -691,6 +691,7 @@ export function openSolveDialog(api, options = {}) {
         ? t('workbench.solve.dialog.title-unnamed')
         : t('workbench.solve.dialog.title', { name: record.projectName }),
       size: 'wide',
+      height: 560,
       modal: true,
       // 求解中永远不放行关闭；完成后正常关闭。按钮虽然已禁用，这里仍兜底
       //（脚本调用 handle.close / 平台 Esc 都走这条）。
@@ -748,9 +749,11 @@ export function openSolveDialog(api, options = {}) {
   list.setAttribute?.('aria-label', t('workbench.solve.dialog.aria-log'))
   content.append(list)
 
+  // P155：动作进平台页脚（sticky）。之前放在正文末尾：日志一长，按钮就被滚出
+  // 视口——"求解中想取消"恰好是最需要按钮在眼前的时刻。
   const footer = doc.createElement('div')
-  footer.className = 'bio-solve-actions'
-  content.append(footer)
+  footer.className = 'bio-solve-actions bio-dialog-footer-actions'
+  handle.footer.append(footer)
 
   const headerClose = handle.root?.querySelector?.('.bio-dialog-close')
   const originalHeaderCloseTitle = headerClose?.title

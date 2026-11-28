@@ -40,7 +40,7 @@ import {
 /** 对话框稳定 id（平台据此保证单实例 + 记忆位置）。 */
 export const RIGID_LINK_DIALOG_ID = 'struct-workbench.model.rigid-link'
 
-const DIALOG_SIZE = { size: 'wide' }
+const DIALOG_SIZE = { size: 'wide', height: 520 }
 
 /** 一个可选锚点：`{ key, label, point, kind }`。 */
 export function rigidLinkAnchors(document) {

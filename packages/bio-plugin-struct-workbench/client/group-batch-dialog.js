@@ -137,6 +137,7 @@ export async function openGroupBatchAssignDialog(api, options = {}) {
       id: GROUP_BATCH_DIALOG_ID,
       title: t('workbench.group.batch-title'),
       size: 'standard',
+      height: 480,
       onClose: () => {
         if (settled) return
         settled = true

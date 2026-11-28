@@ -129,7 +129,7 @@ export function applyDialogIdFor(type) {
 }
 
 /** 施加荷载窗口尺寸（任务书要求 560×420）。 */
-const APPLY_DIALOG_SIZE = { size: 'wide' }
+const APPLY_DIALOG_SIZE = { size: 'wide', height: 560 }
 const SIMPLE_DIALOG_SIZE = { size: 'standard' }
 
 /**
@@ -1175,6 +1175,18 @@ export const DIALOG_FORM_STYLES = `
   justify-content: flex-start;
   min-width: 0;
 }
+/* P155：行式字段里的下拉/输入必须先能收缩，否则 <select> 的 min-content（最长
+   选项文本）会把整行撑出对话框，出现正文横向滚动条。 */
+.bio-form-field--row .bio-ui-form-row-control > .bio-ui-select,
+.bio-form-field--row .bio-form-control > .bio-ui-select,
+.bio-form-field > .bio-ui-field-control > .bio-ui-select {
+  min-width: 0;
+  max-width: 100%;
+}
+.bio-form-field .bio-ui-select,
+.bio-form-field .bio-ui-input {
+  min-width: 0;
+}
 .bio-form-field--row .bio-ui-form-row-control > .bio-ui-select {
   flex: 1 1 180px;
   width: auto;
@@ -1595,6 +1607,10 @@ export const DIALOG_FORM_STYLES = `
   display: flex;
   gap: var(--bio-space-3);
   width: 100%;
+  /* P155：撑满 body 的**高度**，左右两栏各自滚动。
+     之前只给 min-height:0：内容比 body 高时整块被 body 的 overflow 裁掉，
+     最后一个字段（硬化模量 H）藏在页脚底下，用户以为表单只有这么长。 */
+  height: 100%;
   min-height: 0;
   padding: var(--bio-space-2) var(--bio-space-3);
   box-sizing: border-box;
@@ -1606,6 +1622,8 @@ export const DIALOG_FORM_STYLES = `
   flex-direction: column;
   gap: var(--bio-space-1);
   min-height: 0;
+  /* 窄屏（< 560px 内容宽度）先收窄列表，给表单留出可读宽度。 */
+  min-width: 120px;
 }
 .defs-list-title { color: var(--bio-text-dim); font-size: var(--bio-font-sm); font-weight: 600; }
 .defs-list {
@@ -1622,6 +1640,7 @@ export const DIALOG_FORM_STYLES = `
   display: flex;
   flex-direction: column;
   gap: var(--bio-space-1);
+  min-height: 0;
   overflow: auto;
   padding-right: 2px;
 }
@@ -1642,6 +1661,28 @@ export const DIALOG_FORM_STYLES = `
   font-size: var(--bio-font-xs);
   line-height: 1.5;
   margin: 0;
+}
+.defs-list {
+  min-height: 0;
+}
+/* 窄屏（P155）：左列表 + 右表单在 760px 以下改成上下堆叠。
+   固定 200px 侧栏会把表单挤成一条缝，右侧字段和页脚按钮都会被裁掉。 */
+@media (max-width: 760px) {
+  .defs-root {
+    flex-direction: column;
+  }
+  .defs-list-pane {
+    flex: 0 0 auto;
+    width: auto;
+    max-height: 132px;
+    padding-right: 0;
+    padding-bottom: var(--bio-space-1);
+    border-right: none;
+    border-bottom: 1px solid var(--bio-line);
+  }
+  .defs-list {
+    max-height: 96px;
+  }
 }
 .defs-outline {
   border: 1px solid var(--bio-line);
@@ -3468,18 +3509,27 @@ export function openLoadEditorDialog(api, options = {}) {
       const row = spanComponentRowByKey.get(key)
       if (row !== undefined) row.setError(firstByField.get(`load.spanComponents.${key}`) ?? '')
     }
-    const first = errors[0]
-    const mappedFields = new Set([
-      'patternId', 'load.direction', 'load.end',
-      'load.dtUniform', 'load.dtGradient', 'load.alpha', 'load.eps0',
-      'load.face', 'load.q', 'load.components', 'load.q2', 'load.at',
-      'load.spanDistance', 'load.spanComponents',
-      ...DISPLACEMENT_DRAFT_KEYS.map((key) => `load.${key}`),
-      ...SPAN_COMPONENT_KEYS.map((key) => `load.spanComponents.${key}`),
-    ])
-    errorLine.element.hidden =
-      first === undefined || mappedFields.has(first.field)
-    errorLine.update(first?.message ?? '', 'error')
+    // P155：字段错误只就地显示一次。这里按**已经显示出来的文案**去重，而不是
+    // 按 field 名——同一句校验可能落在 `load.components` 也可能是逐分量键，
+    // 按 field 白名单判断会漏掉一种，导致"数值必须是有限数"出现两次。
+    const paintedMessages = new Set(valueError === '' ? [] : [valueError])
+    for (const field of fields.keys()) {
+      const message = firstByField.get(field)
+      if (typeof message === 'string') paintedMessages.add(message)
+    }
+    for (const rowMessage of [
+      styleField === null ? '' : firstByField.get('patternId') ?? '',
+      firstByField.get('load.q') ?? '',
+      firstByField.get('load.components') ?? '',
+      firstByField.get('load.at') ?? '',
+      firstByField.get('load.spanDistance') ?? '',
+    ]) {
+      if (rowMessage !== '') paintedMessages.add(rowMessage)
+    }
+    const summaryError = errors.find((error) => !paintedMessages.has(error.message))
+    errorLine.element.hidden = summaryError === undefined
+    errorLine.update(summaryError?.message ?? '', 'error')
+    errorLine.element.title = errors.map((error) => error.message).join('\n')
     const enabled = !saving && errors.length === 0
     applyButton.setDisabled(!enabled)
     confirmButton.setDisabled(!enabled)

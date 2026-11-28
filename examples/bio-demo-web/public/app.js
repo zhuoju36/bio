@@ -56,6 +56,21 @@ import { NEW_PROJECT_ICON, openNewProjectDialog } from './new-project.js'
 
 const params = new URLSearchParams(location.search)
 
+/**
+ * 验收钩子（**仅演示应用**，P155）。
+ *
+ * `confirm` / `alert` 在工作台里有真实入口（插件开关、专业切换失败），
+ * `prompt` 的入口依赖数据源的 `generateCombinations()`——演示源没有这条能力，
+ * 所以验收脚本无法从界面走到输入对话框。这里把**同一份实现**挂到 window 上，
+ * 让 p155 能用真实对话框截图（视觉复核要求"三种消息对话框都要留图"），
+ * 而不是伪造一个 DOM。框架层不依赖这个钩子。
+ */
+globalThis.__bioMessages = {
+  confirm: confirmDialog,
+  prompt: promptDialog,
+  alert: alertDialog,
+}
+
 const shell = createShell({
   root: document.getElementById('root'),
   title: 'bio',
@@ -681,10 +696,16 @@ function openProfileSwitchDialog({ api, shell, profile }) {
     } catch (error) {
       const message = `切换请求失败：${error instanceof Error ? error.message : String(error)}`
       status.textContent = message
-      api.notify(message, 'error')
       profileSwitchState.switching = false
       setBusy(false)
       shell.ribbon.refresh()
+      // P155：切换失败会让界面停在"看起来切换了、其实没有"的中间态，
+      // 只写状态行容易被忽略；用统一消息对话框把原因与下一步说清楚。
+      await alertDialog({
+        title: '切换专业失败',
+        message,
+        detail: '当前专业与项目保持不变。检查服务端日志或网络后重试。',
+      })
       return
     }
     let payload = null
@@ -704,10 +725,15 @@ function openProfileSwitchDialog({ api, shell, profile }) {
       // 服务端 message 是可操作原文（例如"正在切换/需要确认/装配失败原因"），
       // 原样显示，不在客户端改写成笼统的"切换失败"。
       status.textContent = message
-      api.notify(message, 'error')
       profileSwitchState.switching = false
       setBusy(false)
       shell.ribbon.refresh()
+      // P155：同上——失败要阻断，交给统一消息对话框。
+      await alertDialog({
+        title: '切换专业失败',
+        message,
+        detail: '当前专业与项目保持不变。',
+      })
       return
     }
 

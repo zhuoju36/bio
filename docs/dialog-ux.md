@@ -1,0 +1,54 @@
+# 对话框 UX 规范（P155）
+
+> 工具链：`bio-ui` 的 `openDialog`（窗口壳）与 `confirmDialog` / `promptDialog` / `alertDialog`（消息框）。
+> 验收：`docs/ui-mockups/real/p155-acceptance.mjs`（240/240），截图 `docs/ui-mockups/real/p155-*.png`。
+
+## 尺寸档位
+
+| 档位 | 宽×高（px） | 用途 |
+|---|---|---|
+| `compact` | 400×340 | 消息框、单字段确认、提示 |
+| `standard` | 520×440 | 小型参数表、重命名/克隆 |
+| `wide` | 720×600（可按内容加高） | 表单 + 列表、工况/荷载/生成 |
+| `xwide` | 900×660（可按内容加高） | 宽表格、导入/导出、截面定义 |
+
+- 调用方**不再手写散点宽高**；需要更高时在同一档位上传 `height`（如定义材料 720、截面 820）。
+- 窄屏由 CSS `max-width: 92vw` / `max-height: 88vh` 再夹一次；footer 始终在视口内。
+- 位置/尺寸按窗口 `id` 记忆（与布局 store 同一份），拖动/缩放后保持。
+
+## 窗口结构
+
+```
+header（标题 + 可选 description + 关闭）
+errorStrip（role=alert，默认 hidden）
+statusStrip（role=status，默认 hidden）
+body（flex:1，可滚动；单内容块撑满）
+footer（sticky，44px；取消在左、主操作在右）
+```
+
+- body 独立滚动，footer 不覆盖内容；`body > :only-child` 允许收缩，避免下拉把窗口顶宽。
+- 错误条只放“为什么提交不了”的整体错误；字段错误就地显示，**同一错误不重复**。
+- `setError(null)` 收起；`setBusy(true)` 禁用 ✕/Esc/遮罩关闭并说明原因。
+- `description` 用一句话说明影响/后果，不重复标题。
+
+## 键盘 / 焦点
+
+- `Esc` 关栈顶；`busy` 时拒绝并保持窗口。
+- `initialFocus`：`first-field`（表单）、`primary`（确认）、`none`。
+- 正文简单单列表单支持 Enter 提交；多行文本、按钮、链接、下拉里的 Enter 不拦。
+- 关闭后焦点回到打开它的控件。
+- `role=dialog`、`aria-modal`（模态）、`aria-labelledby`。
+
+## 消息框（替代原生 alert/confirm/prompt）
+
+- `confirmDialog` → `Promise<boolean>`；`tone:'danger'` 红色主操作；正文说对象与后果，`detail` 写可撤销性/下一步。
+- `promptDialog` → `Promise<string|null>`；label 必填、校验失败就地报错且不关窗；说明与字段在**同一纵向流**（不是左右两栏）。
+- `alertDialog` → `Promise<void>`；只放“必须读一眼才能继续”的错误/警告；成功回执用 toast。
+- 三者都是 `modal:true`、固定 window id、关闭（✕/Esc/取消）按否/null 结算、关闭后焦点回原控件。
+- **禁止**在业务代码里调用 `window.alert/confirm/prompt`（含 `globalThis` 兜底）。纯函数层需要注入 `confirm/prompt`；没有注入时明确报错，不静默落原生。
+
+## 页脚与状态
+
+- 一个 footer 最多一个 primary；取消是 secondary/ghost；危险操作用 danger 变体。
+- 提交中：主按钮 disabled + `aria-busy=true`；不要用可点击的“加载中”。
+- 长任务（求解日志）用模态，显示进度/日志/取消；禁止伪造百分比。

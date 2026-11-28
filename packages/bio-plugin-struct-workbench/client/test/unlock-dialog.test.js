@@ -22,12 +22,17 @@ function fakeDialogApi() {
   const dialogs = []
   const api = {
     openDialog(options) {
+      // 与平台 DialogHandle 同形：P155 起动作按钮进 footer。
+      const root = document.createElement('div')
       const body = document.createElement('div')
+      const footer = document.createElement('div')
+      root.append(body, footer)
       let closed = false
       const handle = {
         options,
+        root,
         body,
-        footer: document.createElement('div'),
+        footer,
         setTitleSuffix() {},
         close() {
           if (closed) return
@@ -97,9 +102,9 @@ test('openUnlockDialog：取消按钮 → confirmed false；关闭（Esc/✕）�
   const dialog = dialogs[0]
   assert.equal(dialog.options.title, '解锁模型')
   assert.equal(dialog.options.modal, false)
-  assert.equal(findByClass(dialog.body, 'bio-unlock-confirm').length, 1)
+  assert.equal(findByClass(dialog.root, 'bio-unlock-confirm').length, 1)
 
-  click(findByClass(dialog.body, 'bio-unlock-cancel')[0])
+  click(findByClass(dialog.root, 'bio-unlock-cancel')[0])
   assert.deepEqual(await pending, { available: true, confirmed: false })
 
   // onClose 路径（Esc / 标题栏 ✕）同样 settle 为 false，不会卡住 Promise。
@@ -113,7 +118,7 @@ test('openUnlockDialog：主按钮 → confirmed true（只 settle 一次）', a
   const { api, dialogs } = fakeDialogApi()
   const pending = openUnlockDialog(api, runWith({ cases: { 恒载: {} } }))
   const dialog = dialogs[0]
-  click(findByClass(dialog.body, 'bio-unlock-confirm')[0])
+  click(findByClass(dialog.root, 'bio-unlock-confirm')[0])
   assert.deepEqual(await pending, { available: true, confirmed: true })
   // close() 触发的 onClose 不能把结论翻回 false。
   dialog.close()

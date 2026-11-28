@@ -124,6 +124,7 @@ export {
   closeAllDialogs,
   closeDialog,
   configureDialogs,
+  fitDialogGeometry,
   listDialogs,
   openDialog,
   resolveDialogDocument,

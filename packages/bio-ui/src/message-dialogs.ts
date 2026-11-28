@@ -123,7 +123,11 @@ function restoreFocus(opener: HTMLElement | null): void {
 }
 
 /** 消息正文 + 可选的第二行说明。 */
-function appendMessage(handle: DialogHandle, message: string, detail: string | undefined): void {
+function appendMessage(
+  handle: DialogHandle,
+  message: string,
+  detail: string | undefined,
+): HTMLElement {
   const doc = handle.body.ownerDocument ?? resolveDocument()
   const body = doc.createElement('div')
   body.className = 'bio-message-body'
@@ -141,6 +145,7 @@ function appendMessage(handle: DialogHandle, message: string, detail: string | u
   }
 
   handle.body.append(body)
+  return body
 }
 
 /** 页脚两个按钮（取消在左、主操作在右；全产品一致）。 */
@@ -273,9 +278,10 @@ export function promptDialog(options: PromptDialogOptions): Promise<string | nul
       },
     })
 
-    if (options.message !== undefined && options.message.trim() !== '') {
-      appendMessage(handle, options.message, undefined)
-    }
+    const messageBlock =
+      options.message !== undefined && options.message.trim() !== ''
+        ? appendMessage(handle, options.message, undefined)
+        : null
 
     const input = TextInput(
       {
@@ -293,7 +299,11 @@ export function promptDialog(options: PromptDialogOptions): Promise<string | nul
       },
       { doc },
     )
-    handle.body.append(field.element)
+    // prompt 的 message 与输入框必须同处一个纵向流：`.bio-dialog-body`
+    // 本身是 flex 行容器（两栏对话框用），如果直接把 Field 追加到 body，
+    // 会变成"说明在左、输入框在右"的并排布局（P155 实测）。把 Field 放进
+    // 消息块的纵向容器里，才是"说明在上、字段在下"。
+    ;(messageBlock ?? handle.body).append(field.element)
 
     const submit = (): void => {
       const value = input.input.value

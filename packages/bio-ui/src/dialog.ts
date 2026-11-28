@@ -359,6 +359,20 @@ export const DIALOG_STYLES = `
   overflow: auto;
 }
 
+/* 只有一个内容块时（大多数对话框）让它撑满并**允许收缩**：flex 行容器里
+   一个裸 div 的 min-width 是 auto = 内容的 min-content，<select> 的最长选项
+   会把窗口顶出横向滚动条（P155 实测 572 > 520）。两栏布局（列表+表单）不受影响。 */
+.bio-dialog-body > :only-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* 正文里的下拉/输入永远不许撑破容器。 */
+.bio-dialog-body select,
+.bio-dialog-body input {
+  max-width: 100%;
+}
+
 /**
  * 底部按钮条。
  *
@@ -808,7 +822,9 @@ export function openDialog(options: DialogOptions): DialogHandle {
   // 尺寸变化只在关闭时解绑（这是"销毁时移除 window 监听"的断言对象）
   if (resizeTarget !== null) {
     const onResize = (): void => {
-      const next = clampDialogGeometry(record.geometry, resolveViewport(doc))
+      // 视口变小：把窗口**完整**放回视口（拖动时允许只留 40px 标题栏，
+      // 但"浏览器窗口变小"不是用户意图，露出半个窗口等于内容被裁掉）。
+      const next = fitDialogGeometry(record.geometry, resolveViewport(doc))
       const changed =
         next.left !== record.geometry.left ||
         next.top !== record.geometry.top ||
@@ -863,6 +879,35 @@ export function clampDialogGeometry(
     top: clamp(round(finiteOr(geometry.top, 0)), topMin, topMax),
     width,
     height,
+  }
+}
+
+/**
+ * 把几何**完整**放进视口（窗口尺寸变化时用）。
+ *
+ * 与 {@link clampDialogGeometry} 的差别只有一处：后者按"拖动"口径只保证 40px
+ * 标题栏可见（把窗口拖出屏幕边缘是用户故意的），这里要求整窗可见——视口变小
+ * 不是用户意图，露出半个窗口会让右侧字段和页脚按钮直接被裁掉。
+ */
+export function fitDialogGeometry(
+  geometry: DialogGeometry,
+  viewport: DialogViewport,
+): DialogGeometry {
+  const vw = positiveSize(viewport.width) ?? 1280
+  const vh = positiveSize(viewport.height) ?? 800
+  const width = Math.min(
+    vw,
+    Math.max(DIALOG_MIN_SIZE.width, round(finiteOr(geometry.width, DIALOG_MIN_SIZE.width))),
+  )
+  const height = Math.min(
+    vh,
+    Math.max(DIALOG_MIN_SIZE.height, round(finiteOr(geometry.height, DIALOG_MIN_SIZE.height))),
+  )
+  return {
+    width,
+    height,
+    left: clamp(round(finiteOr(geometry.left, 0)), 0, Math.max(vw - width, 0)),
+    top: clamp(round(finiteOr(geometry.top, 0)), 0, Math.max(vh - height, 0)),
   }
 }
 

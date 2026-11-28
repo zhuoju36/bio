@@ -398,7 +398,10 @@ export function openTransformDialog(api, options = {}) {
       id: TRANSFORM_DIALOG_ID,
       title: t('workbench.transform.title'),
       description: t('workbench.transform.dialog-hint'),
-      size: 'wide',
+      size: 'standard',
+      // 短表单：参数只有三行 + 预览两句。standard 宽 520、高 460 刚好，
+      // 之前 wide 档的 600 高会在预览下面留一大片空白。
+      height: 460,
       onClose: () => {
         settled = true
         if (previewTimer !== null) {

@@ -72,6 +72,7 @@ AI在BiO架构设计中是一等公民，作为常驻的入口，并定义工具
 | 任务 | 内容 | 结果 |
 |---|---|---|
 | [P154](docs/ui-mockups/real/p154-acceptance.mjs) | 设置页「插件管理」：列出当前 profile 的插件（名称/id/类型/requires/启用），勾选启用/禁用；禁用按 `requires` 级联并先确认，启用依赖仍禁用时 409 要求先启用；禁用集合按 profile id 持久化（重启/切换专业不串用）；至少保留一个启用插件；变更 dispose/apply 当前 profile 的过滤版本 + 整页重载，失败回滚且不落盘 | 67/67（`p154-acceptance.mjs`，端口 5215；7 个插件 / 4 个 clientModules / 23 次 toggle 总 424 ms，最长 39 ms） |
+| [P155](docs/ui-mockups/real/p155-acceptance.mjs) | 20 个结构工作台对话框 + 设置/解锁/求解统一 UX：四档尺寸、sticky footer、字段错误去重、Esc/Enter/焦点返回；原生 confirm/prompt 全部替换为 `confirmDialog` / `promptDialog` / `alertDialog`；全量截图含窄屏与三种消息框 | 240/240（`p155-acceptance.mjs`，端口 5216；29 张截图、confirm/prompt/alert、插件管理页） |
 | [P153](docs/ui-mockups/real/p153-acceptance.mjs) | 原始模型五种着色方式（默认 / 按材料 / 按截面 / 按对象类型 / 按分组）：材料 / 截面 / 无色组按 id 生成确定性颜色，分组优先 `attributes.color`；图例标题 / 条目 / 未匹配说明；切换不重算、结果视图色阶优先。演示工程 1 材料 / 2 框架截面 / 1 面截面 / 3 个无色组 | 57/57（`p153-acceptance.mjs`，端口 5214；各模式颜色数 0/4/4/4/4） |
 | [P152](docs/ui-mockups/real/p152-acceptance.mjs) | 右栏堆叠分区拖拽上限只由其它面板**当前实际高度**决定：折叠段按标题行（28px + 边框）计入、grow 段折叠不再扣 120；1600×1400、右栏可用 1251px 时结果段 636 → 1058 → 1150px | 21/21（`p152-acceptance.mjs`，端口 5213） |
 | [P150](docs/ui-mockups/real/p150-acceptance.mjs) | 服务端权威的结果持久化：每工况求解后写 `<DATA_DIR>/struct-results/<guid>/<inputHash>.bin.gz`（gzip + v8，按工况名合并）；重启后只打开项目即恢复 run/两工况/frame-stress；删单工况重写、清空结果=内存+磁盘同删、重启不复活；每 guid 保 3 版 / 全局 512 MiB 配额 | 31/31（`p150-acceptance.mjs`，端口 5212；结果 12.3 KB、保存 0.50–0.58 s、恢复 open 139 ms） |
@@ -123,6 +124,8 @@ bio/
 │   ├── struct-model-layers.md    ← 工程模型 vs 分析模型
 │   ├── analytic-internal-forces.md ← 跨间线荷载解析内力图（P149）
 │   ├── result-persistence.md  ← 求解结果的服务端持久化（P150）
+│   ├── dialog-ux.md           ← 对话框尺寸/页脚/键盘/消息框规范（P155）
+│   ├── dialog-audit.md        ← 20 个对话框的审查结果与边界（P155）
 │   ├── model-color-modes.md   ← 非结果视图的模型着色方式（P153）
 │   ├── plugin-management.md    ← 设置页插件管理：启用/禁用/级联/持久化（P154）
 │   └── adr/                     ← 架构决策记录
