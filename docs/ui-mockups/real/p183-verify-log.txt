@@ -5,7 +5,7 @@
 - 检查项：38/38 PASS；FAIL 0
 - 运行：完成
 
-演示服务 PID=3590408（端口 5250，数据 /tmp/p183-arch-data）
+演示服务 PID=3592512（端口 5250，数据 /tmp/p183-arch-data）
 SERVER(5250) bio 最小 UI 已启动: http://127.0.0.1:5250
 PASS 演示服务已启动且 /api/geo/state 可读：200
 夹具 /tmp/p183-fixture.3dm（8900 B），导出 warnings：无
