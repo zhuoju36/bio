@@ -72,6 +72,7 @@ AI在BiO架构设计中是一等公民，作为常驻的入口，并定义工具
 
 | 任务 | 内容 | 结果 |
 |---|---|---|
+| [P165](docs/ui-mockups/real/p165-acceptance.mjs) | 右栏属性面板三标签（几何 / 物理 / 荷载），默认几何、切换选中保持；内容改为语义表格（属性 / 值）；多选属性取交集、值不同写「多种」、实体独有属性隐藏（荷载页仍是并集并带构件号）；荷载页按文档锚定显示真实荷载（构件 / 结点 / 支座），截面 / 材料 / 分组给明确空态；删除旧「更多属性…」折叠 | 20/20（`p165-acceptance.mjs`，端口 5227；构件 #5 风X/风Y/温度、结点荷载更新、分组空态、多选「多种」；四张截图） |
 | [P161](docs/ui-mockups/real/p161-acceptance.mjs) | AI 助手入口 chip 去掉项目/工作区名（名字仍在上下文抽屉「工作区」行），选中数 / 单位 / 能力提示照旧；状态栏新增常驻「单位：m · kN」（稳定 id `struct-workbench.units`，tooltip 说明文档 SI + 界面工程单位口径，`text`/`title` 是函数随语言切换，求解 / 切工况 / 锁定解锁后仍恰好一条） | 16/16（`p161-acceptance.mjs`，端口 5223；AI chip 只余 `["m·kN"]`，中英切换、两张截图） |
 | [P160](docs/ui-mockups/real/p160-acceptance.mjs) | UI 文案统一：结果视图 `none` / 设置下拉一律「原始」，变形开关「显示原始」；删除三维视图左上角 `.bio-viewport-hud` 图例（模型色/支座/原始圆点/计数全部移除），三维坐标轴 gizmo 从右下移到左上（CSS 14/14，WebGL y=height−14−92）；两条 toast 通道延长并分级：画布 `.bio-vtoast` 3600+250ms、平台 `.bio-toast` 4200+240ms，info 绿 `--bio-ok` / warn 黄 `--bio-warn` / error 红 `--bio-error-text` | 56/56（`p160-acceptance.mjs`，端口 5222；gizmo top=14/left=14 @1034×659，视口/平台各三色在 2.5s 可见、4.5s 消失，3 张截图） |
 | [P159](docs/ui-mockups/real/p159-acceptance.mjs) | 底栏只保留**结果表 / 校验问题 / 消息**三个标签（默认结果表）；结果表只留每工况极值概览，移除构件表 / 荷载表、分量选择器与实体应力视图、结果视图→表格分量联动；历史/未知标签 id 回退结果表 | 34/34（`p159-acceptance.mjs`，端口 5221；恒载 0.933618 mm / 26.7496 kN·m / 990.488 kN，3 张截图） |
@@ -135,6 +136,7 @@ bio/
 │   ├── result-view-switching.md ← 结果视图/工况切换的增量重建与回归（P156）
 │   ├── selected-results-panel.md ← 结果面板只显示唯一选中构件/结点的口径（P158）
 │   ├── bottom-tables.md         ← 底栏 3 标签与结果表仅概览的口径（P159）
+│   ├── properties-tabs.md       ← 属性面板三标签、表格与多选交集口径（P165）
 │   ├── ui-toast-axes.md       ← 原始文案/坐标轴位置/toast 时长与分级（P160）
 │   ├── assign-tab.md          ← 「指定」页与属性面板只读化的实施记录（P7.3.2）
 │   ├── surface-display.md     ← 面显示三模式与变形填充面按位移着色（P157）

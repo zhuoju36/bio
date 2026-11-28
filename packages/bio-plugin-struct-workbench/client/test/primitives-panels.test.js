@@ -339,25 +339,40 @@ function propertyView(overrides = {}) {
 
 /* ── 属性面板 ─────────────────────────────────────────────── */
 
-test('属性（原语路径）：行用 FormRow，值只读，不再有编辑块', () => {
+test('属性（原语路径）：内容用语义表格，表头「属性 / 值」，只读无编辑块', () => {
   const { fakeUi, view } = propertyView()
   const root = renderDom(renderProperties(view), createStubDocument())
 
-  assert.ok(fakeUi.calls.includes('FormRow'), '普通属性行应使用 FormRow')
   assert.ok(fakeUi.calls.includes('Section'), '分区标题应使用 Section')
   assert.equal(fakeUi.calls.includes('Field'), false, '只读面板不再有 Field 编辑块')
   assert.equal(collectElements(root, (element) => element.className === 'bio-kv').length, 0)
-
-  const rows = collectElements(root, (element) =>
-    typeof element.className === 'string' && element.className.includes('bio-ui-form-row'),
-  )
-  assert.ok(rows.length >= 3, `至少应有 3 个属性行，实际 ${rows.length}`)
+  const table = collectElements(
+    root,
+    (element) => typeof element.className === 'string' && element.className.includes('bio-properties-table'),
+  )[0]
+  assert.ok(table, '属性内容应是 table')
+  assert.equal(table.tagName, 'TABLE')
+  assert.match(table.textContent, /属性/)
+  assert.match(table.textContent, /值/)
+  const rows = collectElements(table, (element) => element.tagName === 'TR')
+  assert.ok(rows.length >= 4, `表头 + 至少 3 行，实际 ${rows.length}`)
   assert.match(root.textContent, new RegExp(t('workbench.section')))
   assert.match(root.textContent, /KL-1 300×600 #10/)
-  assert.match(root.textContent, /C30 #20/)
-  // β / 偏心的值仍然可见，但只是文本（没有输入框）。
-  assert.match(root.textContent, /β/)
-  assert.match(root.textContent, /\d+°/)
+  // P165：默认「几何」；材料 / E 归「物理」，切标签后才出现。
+  assert.doesNotMatch(root.textContent, /C30 #20/)
+  const physical = collectElements(
+    root,
+    (element) => element.dataset?.tab === 'physical' && element.tagName === 'BUTTON',
+  )[0]
+  assert.ok(physical, '应有「物理」标签')
+  physical.dispatch('click')
+  const physicalRoot = renderDom(renderProperties(view), createStubDocument())
+  assert.match(physicalRoot.textContent, /C30 #20/)
+  // β / 偏心的值仍然可见，但只是文本（没有输入框）——它们归「几何」。
+  view.ui.setActiveTab('geometry')
+  const geometryRoot = renderDom(renderProperties(view), createStubDocument())
+  assert.match(geometryRoot.textContent, /β/)
+  assert.match(geometryRoot.textContent, /\d+°/)
   assert.equal(collectElements(root, (element) => element.tagName === 'INPUT').length, 0)
   assert.equal(
     collectElements(root, (element) => element.dataset?.action === 'goto-assign').length,
@@ -400,23 +415,23 @@ test('属性（原语路径）：只读——没有任何 TextInput 写入口', 
 })
 
 
-test('属性（原语路径）：行句柄跨重绘复用（update 而不是重建 DOM）', () => {
+test('属性（原语路径）：重绘后表格内容不变，面板头 Section 复用', () => {
   const { view } = propertyView()
   const document = createStubDocument()
   const first = renderDom(renderProperties(view), document)
-  const firstValues = collectElements(first, (element) => element.className === 'bio-properties-value')
-  assert.ok(firstValues.length >= 3)
+  const firstTable = collectElements(
+    first,
+    (element) => typeof element.className === 'string' && element.className.includes('bio-properties-table'),
+  )[0]
+  assert.ok(firstTable)
 
   const second = renderDom(renderProperties(view), document)
-  const secondValues = collectElements(second, (element) => element.className === 'bio-properties-value')
-  assert.equal(secondValues.length, firstValues.length)
-  for (const [index, element] of firstValues.entries()) {
-    assert.equal(
-      secondValues[index],
-      element,
-      `第 ${index} 行的值节点应复用（节点身份稳定才说明走了 update 句柄）`,
-    )
-  }
+  const secondTable = collectElements(
+    second,
+    (element) => typeof element.className === 'string' && element.className.includes('bio-properties-table'),
+  )[0]
+  assert.ok(secondTable)
+  assert.equal(secondTable.textContent, firstTable.textContent)
   const firstHeader = collectElements(first, (element) =>
     typeof element.className === 'string' && element.className.includes('bio-ui-section'),
   )[0]

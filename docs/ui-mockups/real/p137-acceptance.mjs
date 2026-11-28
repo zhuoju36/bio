@@ -413,11 +413,11 @@ try {
     JSON.stringify(releasedMembers.map((member) => member.releases)),
   )
 
-  // 属性面板只读值：展开"更多属性"后能看到端部释放行。
+  // 属性面板只读值：端部释放归「物理」标签（P165 用三标签取代“更多属性…”折叠）。
   await select({ members: [1], nodes: [], links: [], supports: [] })
-  const moreButton = page.locator('.bio-properties-more').first()
-  if ((await moreButton.count()) > 0) {
-    await moreButton.click()
+  const physicalTab = page.locator('.bio-properties [role="tab"][data-tab="physical"]').first()
+  if ((await physicalTab.count()) > 0) {
+    await physicalTab.click()
     await page.waitForTimeout(300)
   }
   const readOnlyText = await propertiesText()
@@ -548,6 +548,12 @@ try {
   await select({ members: [1], nodes: [], links: [], supports: [] })
   await page.waitForTimeout(500)
   const readOnlyPanel = page.locator('.bio-properties').first()
+  // P165 的当前标签跨选中保留：③ 已经停在「物理」，先切回「几何」再核对 β。
+  const geometryTab = readOnlyPanel.locator('[role="tab"][data-tab="geometry"]').first()
+  if ((await geometryTab.count()) > 0) {
+    await geometryTab.click()
+    await page.waitForTimeout(300)
+  }
   const editableControls = await readOnlyPanel
     .locator('input, select, textarea, [data-action="save-member-orientation"]')
     .count()
