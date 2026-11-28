@@ -42,6 +42,11 @@ export const GEO_ISSUE_CODES = [
   'geo-arc-invalid',
   'geo-ellipse-invalid',
   'geo-spline-invalid',
+  'geo-extrude-surface-invalid',
+  'geo-revolve-surface-invalid',
+  'geo-loft-surface-invalid',
+  'geo-sweep-surface-invalid',
+  'geo-patch-surface-invalid',
 ] as const
 
 export type GeoIssueCode = (typeof GEO_ISSUE_CODES)[number]
@@ -72,6 +77,11 @@ const KIND_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf'> = {
   ellipse: 'cv',
   spline: 'cv',
   'planar-surface': 'sf',
+  'extrude-surface': 'sf',
+  'revolve-surface': 'sf',
+  'loft-surface': 'sf',
+  'sweep-surface': 'sf',
+  'patch-surface': 'sf',
 }
 
 const GEO_OBJECT_KINDS = [
@@ -83,6 +93,11 @@ const GEO_OBJECT_KINDS = [
   'arc',
   'ellipse',
   'spline',
+  'extrude-surface',
+  'revolve-surface',
+  'loft-surface',
+  'sweep-surface',
+  'patch-surface',
 ] as const
 
 const COUNTER_KEYS = ['point', 'curve', 'surface', 'layer'] as const
@@ -275,6 +290,117 @@ function readPositiveLength(
   return value
 }
 
+/** 角度上界常量：2π 是整圈旋转的上界（含）。 */
+const TWO_PI = Math.PI * 2
+
+/**
+ * 方向向量（拉伸 `vector` / 旋转 `axisDirection`）：三个有限数字且长度大于容差。
+ *
+ * 与 `readNormal` 分开是因为文案不同（法向说“定不出平面”，向量说“方向无效”），
+ * 且这里的错误码属于具体曲面类型，不能借用 `geo-circle-invalid` 这类曲线码。
+ */
+function readDirectionVector(
+  value: unknown,
+  path: string,
+  code: GeoIssueCode,
+  issues: GeoIssue[],
+  objectId: GeoObjectId | undefined,
+  tolerance: number,
+  label: string,
+): Vec3 | undefined {
+  if (!isVec3(value)) {
+    pushIssue(issues, code, `${label} 必须是三个有限数字组成的向量`, path, objectId)
+    return undefined
+  }
+  const vectorLength = Math.hypot(value[0], value[1], value[2])
+  if (!(vectorLength > tolerance)) {
+    pushIssue(
+      issues,
+      code,
+      `${label} 长度 ${vectorLength} 不大于容差 ${tolerance}，方向无效`,
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  return value
+}
+
+/** 旋转角：有限且落在 (0, 2π]；2π 是整圈，0 与超过整圈都没有建模语义。 */
+function readAngle(
+  value: unknown,
+  path: string,
+  code: GeoIssueCode,
+  issues: GeoIssue[],
+  objectId: GeoObjectId | undefined,
+): number | undefined {
+  if (!isFiniteNumber(value)) {
+    pushIssue(issues, code, 'angle 必须是有限数字（弧度）', path, objectId)
+    return undefined
+  }
+  if (value <= 0 || value > TWO_PI) {
+    pushIssue(
+      issues,
+      code,
+      `angle 必须在 (0, 2π] 内（当前 ${value} rad；整圈是 ${TWO_PI}）`,
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  return value
+}
+
+/**
+ * 曲面的点引用数组：形状、最少点数、逐个引用登记，并保证**同一对象内不重复**。
+ *
+ * `seen` 由调用方在对象级创建：放样跨截面、patch 跨边界共享同一个集合，因为
+ * M3 不做跨截面/跨边界的拓扑合并，同一个点出现两次只会得到零厚度或退化边。
+ * 引用存在性与 point 类型仍在第二轮 `validateRefs` 统一判断（复用 `geo-ref-*`）。
+ */
+function readRefArray(
+  value: unknown,
+  path: string,
+  minimum: number,
+  code: GeoIssueCode,
+  label: string,
+  issues: GeoIssue[],
+  collection: ObjectCollection,
+  objectId: GeoObjectId | undefined,
+  seen: Set<GeoObjectId>,
+): void {
+  if (!Array.isArray(value)) {
+    pushIssue(issues, code, `${label} 必须是点引用数组`, path, objectId)
+    return
+  }
+  if (value.length < minimum) {
+    pushIssue(
+      issues,
+      code,
+      `${label} 至少需要 ${minimum} 个点（当前 ${value.length} 个）`,
+      path,
+      objectId,
+    )
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    const ref = readRef(value[index], `${path}[${index}]`, issues, objectId)
+    if (ref === undefined) continue
+    collection.refChecks.push({ ref, path: `${path}[${index}]`, objectId })
+    if (seen.has(ref)) {
+      pushIssue(
+        issues,
+        code,
+        `${label} 的点 ${ref} 重复；同一曲面对象内一个点只能引用一次` +
+          '（闭合与共享边由曲面语义或内核处理）',
+        `${path}[${index}]`,
+        objectId,
+      )
+    } else {
+      seen.add(ref)
+    }
+  }
+}
+
 interface LayerCollection {
   ids: Set<GeoLayerId>
 }
@@ -453,7 +579,9 @@ function collectObjects(
       pushIssue(
         issues,
         'geo-object-kind-unknown',
-        `未知对象类型：${String(kindValue)}（支持 point / line / polyline / planar-surface / circle / arc / ellipse / spline）`,
+        `未知对象类型：${String(kindValue)}（支持 point / line / polyline / planar-surface / ` +
+          'circle / arc / ellipse / spline / extrude-surface / revolve-surface / ' +
+          'loft-surface / sweep-surface / patch-surface）',
         `${path}.kind`,
       )
     }
@@ -752,6 +880,184 @@ function collectObjects(
         if (v !== undefined) collection.refChecks.push({ ref: v, path: `${path}.v`, objectId: id })
         if (origin !== undefined && u !== undefined && v !== undefined) {
           collection.surfaceChecks.push({ origin, u, v, path, objectId: id })
+        }
+        break
+      }
+      case 'extrude-surface': {
+        const seen = new Set<GeoObjectId>()
+        readRefArray(
+          raw['profile'],
+          `${path}.profile`,
+          3,
+          'geo-extrude-surface-invalid',
+          '拉伸轮廓 profile',
+          issues,
+          collection,
+          id,
+          seen,
+        )
+        readDirectionVector(
+          raw['vector'],
+          `${path}.vector`,
+          'geo-extrude-surface-invalid',
+          issues,
+          id,
+          tolerance,
+          '拉伸向量 vector',
+        )
+        break
+      }
+      case 'revolve-surface': {
+        const seen = new Set<GeoObjectId>()
+        readRefArray(
+          raw['profile'],
+          `${path}.profile`,
+          3,
+          'geo-revolve-surface-invalid',
+          '旋转轮廓 profile',
+          issues,
+          collection,
+          id,
+          seen,
+        )
+        if (!isVec3(raw['axisOrigin'])) {
+          pushIssue(
+            issues,
+            'geo-revolve-surface-invalid',
+            '旋转轴原点 axisOrigin 必须是三个有限数字组成的坐标',
+            `${path}.axisOrigin`,
+            id,
+          )
+        }
+        readDirectionVector(
+          raw['axisDirection'],
+          `${path}.axisDirection`,
+          'geo-revolve-surface-invalid',
+          issues,
+          id,
+          tolerance,
+          '旋转轴方向 axisDirection',
+        )
+        readAngle(raw['angle'], `${path}.angle`, 'geo-revolve-surface-invalid', issues, id)
+        break
+      }
+      case 'loft-surface': {
+        const sectionsValue = raw['sections']
+        const seen = new Set<GeoObjectId>()
+        if (!Array.isArray(sectionsValue)) {
+          pushIssue(
+            issues,
+            'geo-loft-surface-invalid',
+            '放样截面 sections 必须是点引用数组的数组',
+            `${path}.sections`,
+            id,
+          )
+          break
+        }
+        if (sectionsValue.length < 2) {
+          pushIssue(
+            issues,
+            'geo-loft-surface-invalid',
+            `放样至少需要 2 个截面（当前 ${sectionsValue.length} 个）`,
+            `${path}.sections`,
+            id,
+          )
+        }
+        const sectionLengths: (number | undefined)[] = []
+        for (let sectionIndex = 0; sectionIndex < sectionsValue.length; sectionIndex += 1) {
+          const section = sectionsValue[sectionIndex]
+          readRefArray(
+            section,
+            `${path}.sections[${sectionIndex}]`,
+            3,
+            'geo-loft-surface-invalid',
+            `截面 sections[${sectionIndex}]`,
+            issues,
+            collection,
+            id,
+            seen,
+          )
+          sectionLengths.push(Array.isArray(section) ? section.length : undefined)
+        }
+        const expected = sectionLengths[0]
+        if (expected !== undefined) {
+          for (let sectionIndex = 1; sectionIndex < sectionLengths.length; sectionIndex += 1) {
+            const actual = sectionLengths[sectionIndex]
+            if (actual !== undefined && actual !== expected) {
+              pushIssue(
+                issues,
+                'geo-loft-surface-invalid',
+                `放样各截面点数必须一致（第 0 个截面 ${expected} 点，` +
+                  `第 ${sectionIndex} 个截面 ${actual} 点）`,
+                `${path}.sections[${sectionIndex}]`,
+                id,
+              )
+            }
+          }
+        }
+        break
+      }
+      case 'sweep-surface': {
+        // 轮廓与路径是两个独立的点序列：同一个点同时当轮廓点和路径点没有拓扑含义，
+        // 因此各自查重，不跨数组共用 seen。
+        readRefArray(
+          raw['profile'],
+          `${path}.profile`,
+          3,
+          'geo-sweep-surface-invalid',
+          '扫掠轮廓 profile',
+          issues,
+          collection,
+          id,
+          new Set<GeoObjectId>(),
+        )
+        readRefArray(
+          raw['path'],
+          `${path}.path`,
+          2,
+          'geo-sweep-surface-invalid',
+          '扫掠路径 path',
+          issues,
+          collection,
+          id,
+          new Set<GeoObjectId>(),
+        )
+        break
+      }
+      case 'patch-surface': {
+        const boundariesValue = raw['boundaries']
+        const seen = new Set<GeoObjectId>()
+        if (!Array.isArray(boundariesValue)) {
+          pushIssue(
+            issues,
+            'geo-patch-surface-invalid',
+            'patch 边界 boundaries 必须是点引用数组的数组',
+            `${path}.boundaries`,
+            id,
+          )
+          break
+        }
+        if (boundariesValue.length !== 4) {
+          pushIssue(
+            issues,
+            'geo-patch-surface-invalid',
+            `patch 需要恰好 4 条边界折线（当前 ${boundariesValue.length} 条）`,
+            `${path}.boundaries`,
+            id,
+          )
+        }
+        for (let boundaryIndex = 0; boundaryIndex < boundariesValue.length; boundaryIndex += 1) {
+          readRefArray(
+            boundariesValue[boundaryIndex],
+            `${path}.boundaries[${boundaryIndex}]`,
+            2,
+            'geo-patch-surface-invalid',
+            `边界 boundaries[${boundaryIndex}]`,
+            issues,
+            collection,
+            id,
+            seen,
+          )
         }
         break
       }

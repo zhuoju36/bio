@@ -5,19 +5,28 @@ export type {
   GeoCounters,
   GeoCurveDef,
   GeoEllipseDef,
+  GeoExtrudeSurfaceDef,
   GeoLayerId,
   GeoLineDef,
+  GeoLoftSurfaceDef,
   GeoObjectDef,
   GeoObjectId,
   GeoObjectKind,
+  GeoPatchSurfaceDef,
   GeoPlanarSurfaceDef,
   GeoPointDef,
   GeoPolylineDef,
+  GeoRevolveSurfaceDef,
   GeoSplineDef,
   GeoStyle,
+  GeoSurfaceKind,
+  GeoSurfaceObjectDef,
+  GeoSweepSurfaceDef,
   LayerDef,
   Vec3,
 } from './types.ts'
+
+export { isSurfaceKind } from './types.ts'
 
 export { GEO_ISSUE_CODES, hasGeoErrors, validateArchDocument } from './validation.ts'
 export type { GeoIssue, GeoIssueCode } from './validation.ts'
@@ -54,13 +63,20 @@ export {
   referrersOf,
   refsOf,
   resolvePoint,
+  resolveSurfaceGeometry,
   sampleCurve,
   splineFitPoints,
   surfaceArea,
   surfaceCorners,
   surfaceNormal,
+  surfaceProfilePoints,
   visibleDocumentBounds,
   withCounterBumped,
   withLayerCounterBumped,
 } from './query.ts'
-export type { EffectiveGeoStyle, GeoArcGeometry, GeoEllipseParams } from './query.ts'
+export type {
+  EffectiveGeoStyle,
+  GeoArcGeometry,
+  GeoEllipseParams,
+  ResolvedGeoSurfaceSpec,
+} from './query.ts'
