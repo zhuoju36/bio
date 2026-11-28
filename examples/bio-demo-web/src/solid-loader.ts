@@ -91,6 +91,46 @@ export interface OcctDirection extends OcctDeletable {
 /** `gp_Ax1`。 */
 export interface OcctAxis extends OcctDeletable {}
 
+/** `gp_Ax2`：曲线平面（原点 + 法向 + X 方向）。 */
+export interface OcctAxis2 extends OcctDeletable {
+  Location(): OcctPoint
+  Direction(): OcctDirection
+  XDirection(): OcctDirection
+}
+
+/**
+ * `Geom_Curve` 的普通对象面（`Handle_Geom_Curve::get()` 的返回值）。
+ *
+ * embind 把句柄与几何对象分成两个类型：句柄有 `get()`/`IsNull()`，
+ * 几何对象才有 `FirstParameter` / `LastParameter` / `Value`。
+ */
+export interface OcctGeometryCurve extends OcctDeletable {
+  FirstParameter(): number
+  LastParameter(): number
+  Value(parameter: number): OcctPoint
+}
+
+/** `Handle_Geom_Curve`（智能指针包装；`get()` 返回不拥有的裸对象）。 */
+export interface OcctCurveHandle extends OcctDeletable {
+  IsNull(): boolean
+  operator_bool(): boolean
+  get(): OcctGeometryCurve
+}
+
+/** `GC_MakeCircle` 的 `Value()`：返回 `Handle_Geom_Circle`。 */
+export interface OcctCurveMaker extends OcctDeletable {
+  IsDone(): boolean
+  Value(): OcctCurveHandle
+}
+
+/** `GeomAPI_ProjectPointOnCurve`。 */
+export interface OcctProjector extends OcctDeletable {
+  NbPoints(): number
+  LowerDistance(): number
+  LowerDistanceParameter(): number
+  NearestPoint(): OcctPoint
+}
+
 /** `gp_Trsf`。 */
 export interface OcctTrsf extends OcctDeletable {
   SetScaleFactor(factor: number): void
@@ -161,7 +201,11 @@ export type OcctExplorerConstructor = new (
 ) => OcctExplorer
 
 /** `BRepAdaptor_Curve`。 */
-export interface OcctCurve extends OcctDeletable {}
+export interface OcctCurve extends OcctDeletable {
+  FirstParameter(): number
+  LastParameter(): number
+  Value(parameter: number): OcctPoint
+}
 
 /** `GCPnts_QuasiUniformDeflection`。 */
 export interface OcctDeflection extends OcctDeletable {
@@ -299,6 +343,35 @@ export interface OcctModule {
     wire: OcctWire,
     onlyPlane: boolean,
   ) => OcctFaceMaker
+  /**
+   * 精确曲线（P170/M2b）：`_24` 是「整条 Geom_Curve」重载
+   * `MakeEdge(const Handle(Geom_Curve)&)`；曲线句柄由
+   * `Handle_Geom_Curve_2(raw)` 从 `Geom_Circle/Ellipse/TrimmedCurve` 上转。
+   */
+  readonly BRepBuilderAPI_MakeEdge_24: new (curve: OcctCurveHandle) => OcctEdgeMaker
+  /** `GC_MakeCircle_2` = `(gp_Ax2, Standard_Real)`，`Value()` 给 `Handle_Geom_Circle`。 */
+  readonly GC_MakeCircle_2: new (axis: OcctAxis2, radius: number) => OcctCurveMaker
+  /** `GC_MakeEllipse_2` = `(gp_Ax2, major, minor)`，`Value()` 给 `Handle_Geom_Ellipse`。 */
+  readonly GC_MakeEllipse_2: new (
+    axis: OcctAxis2,
+    majorRadius: number,
+    minorRadius: number,
+  ) => OcctCurveMaker
+  /** `GC_MakeArcOfCircle_4` = 三点 `(start, through, end)`，`Value()` 给修剪曲线。 */
+  readonly GC_MakeArcOfCircle_4: new (
+    start: OcctPoint,
+    through: OcctPoint,
+    end: OcctPoint,
+  ) => OcctCurveMaker
+  /** `Handle_Geom_Curve_2(const Geom_Curve&)`：从裸几何对象升成句柄（加引用计数）。 */
+  readonly Handle_Geom_Curve_2: new (curve: OcctGeometryCurve) => OcctCurveHandle
+  /** `GeomAPI_ProjectPointOnCurve_3` = `(P, C, Umin, Umax)`。 */
+  readonly GeomAPI_ProjectPointOnCurve_3: new (
+    point: OcctPoint,
+    curve: OcctCurveHandle,
+    first: number,
+    last: number,
+  ) => OcctProjector
   readonly BRepMesh_IncrementalMesh_2: OcctConstructor<OcctMesher>
   /**
    * 曲面构造（M3）。embind 的重载后缀与 OCCT 头文件顺序**不一致**，
@@ -353,6 +426,13 @@ export interface OcctModule {
   readonly gp_Pnt_3: OcctConstructor<OcctPoint>
   readonly gp_Dir_4: OcctConstructor<OcctDirection>
   readonly gp_Ax1_2: OcctConstructor<OcctAxis>
+  /** `gp_Ax2_3` = `(P, N)`；`gp_Ax2_2` = `(P, N, Vx)`（绕法向的 X 方向）。 */
+  readonly gp_Ax2_3: new (point: OcctPoint, normal: OcctDirection) => OcctAxis2
+  readonly gp_Ax2_2: new (
+    point: OcctPoint,
+    normal: OcctDirection,
+    xDirection: OcctDirection,
+  ) => OcctAxis2
   readonly gp_Lin_3: OcctConstructor<OcctLine>
 
   readonly IntCurvesFace_ShapeIntersector: OcctConstructor<OcctIntersector>
