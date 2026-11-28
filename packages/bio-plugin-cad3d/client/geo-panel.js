@@ -623,7 +623,29 @@ export function createGeoObjectsPanel(session, options = {}) {
           return
         }
         const result = await session.updateLayer(layer.id, patch)
-        if (!result.ok) notify(result.message, 'error')
+        if (!result.ok) {
+          notify(result.message, 'error')
+          return
+        }
+        // 先选中再锁定：锁定对象不可编辑，保留选中高亮会让用户以为还能删/移。
+        // 只清掉落在该层上的选择，用户选中的其它层对象不受影响。
+        if (patch.locked === true) clearSelectionOnLayer(layer.id)
+      }
+
+      /** 选择里只要有对象属于 `layerId`，就整体清空（选择是"用户正在操作的集合"）。 */
+      function clearSelectionOnLayer(layerId) {
+        const state = session.getState?.() ?? {}
+        const objects = Array.isArray(state.document?.objects) ? state.document.objects : []
+        const selected = Array.isArray(state.selectedIds)
+          ? state.selectedIds
+          : state.selectedId === null || state.selectedId === undefined
+            ? []
+            : [state.selectedId]
+        const onLayer = selected.some((id) => {
+          const object = objects.find((item) => item?.id === id)
+          return object?.layerId === layerId
+        })
+        if (onLayer && typeof session.select === 'function') session.select(null)
       }
 
       function removeLayer(layer) {
