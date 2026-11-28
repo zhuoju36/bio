@@ -35,6 +35,8 @@ export const GEO_ENDPOINTS = Object.freeze({
   objects: '/api/geo/objects',
   objectsBatch: '/api/geo/objects/batch',
   update: '/api/geo/update',
+  /** 批量更新（M7）：一次提交多个 patch，服务端写成一条 undo。 */
+  updateBatch: '/api/geo/update/batch',
   delete: '/api/geo/delete',
   layers: '/api/geo/layers',
   layerUpdate: '/api/geo/layers/update',
@@ -602,6 +604,44 @@ export function createGeoSession(options = {}) {
   }
 
   /**
+   * 批量更新（M7）：`POST /api/geo/update/batch`，服务端把整批写成**一条 undo**。
+   *
+   * 这是 Gumball 拖拽、移动/旋转/缩放对话框、复制命令共用的写入口：
+   *  - 空数组/形状不对在客户端就拦下（零请求），避免发一条必然 400 的补丁；
+   *  - 任一 patch 非法时服务端整批回滚，这里不维护半批状态；
+   *  - 成功后保留选择（对象 id 不变，选择仍然有效）——变换完继续拖下一次。
+   *
+   * @param {Array<{id:string, patch:object}>} patches
+   */
+  async function updateBatch(patches) {
+    const blocked = guardWrite()
+    if (blocked !== null) return blocked
+    if (!Array.isArray(patches) || patches.length === 0) {
+      return fail('批量更新需要至少一条 {id, patch}。', 'geo-invalid-parameter')
+    }
+    for (const entry of patches) {
+      if (
+        !isRecord(entry) ||
+        typeof entry.id !== 'string' ||
+        entry.id === '' ||
+        !isRecord(entry.patch)
+      ) {
+        return fail('批量更新的每条都需要 {id, patch}。', 'geo-invalid-parameter')
+      }
+    }
+    return withBusy(async () => {
+      const result = await requestJson(GEO_ENDPOINTS.updateBatch, { payload: { patches } })
+      if (!result.ok) return result
+      const applied = applyDocument(result.payload, { keepSelection: true })
+      if (!applied.ok) return applied
+      const ids = Array.isArray(result.payload.ids)
+        ? result.payload.ids.filter((id) => typeof id === 'string' && id !== '')
+        : patches.map((entry) => entry.id)
+      return { ok: true, ids, document: state.document, history: state.history }
+    })
+  }
+
+  /**
    * 删除对象；被引用时服务端 409（`geo-in-use`），**不自动 force**。
    * 命令据此把引用者列给用户，让用户先删引用者。
    */
@@ -764,6 +804,15 @@ export function createGeoSession(options = {}) {
     )
   }
 
+  /** Shift 点击：追加到选择末尾（已选中则保持不动，不做取消）。 */
+  function appendSelect(id) {
+    if (typeof id !== 'string' || id === '') return state.selectedId
+    if (state.selectedIds.includes(id)) return state.selectedId
+    return commitSelection(
+      normalizeSelection(state.document, [...state.selectedIds, id]),
+    )
+  }
+
   /** Ctrl/⌘ 点击：已选则去掉，否则追加到选择末尾。 */
   function toggleSelect(id) {
     if (typeof id !== 'string' || id === '') return state.selectedId
@@ -811,6 +860,7 @@ export function createGeoSession(options = {}) {
     create,
     createBatch,
     update,
+    updateBatch,
     remove,
     // 图层：新建/改名改色/删除/当前层/改归属（P171）。
     createLayer,
@@ -830,6 +880,7 @@ export function createGeoSession(options = {}) {
     select,
     selectMany,
     toggleSelect,
+    appendSelect,
     selectLayer,
     getSelectedId,
     getSelectedIds,

@@ -25,7 +25,6 @@ import {
   serializeArchDocument,
 } from '@zhuoju36/bio-geo'
 import type {
-  ArchDocument,
   GeoIssue,
   GeoLayerId,
   GeoMeshInput,
@@ -35,8 +34,13 @@ import type {
   GeoStyle,
   Vec3,
 } from '@zhuoju36/bio-geo'
-import { GeoStore, GeoStoreError } from '@zhuoju36/bio-geo-model'
-import type { CreateLayerInput, UpdateLayerPatch, UpdateMeshPatch } from '@zhuoju36/bio-geo-model'
+import { GeoStore, GeoStoreError, UPDATE_LABELS } from '@zhuoju36/bio-geo-model'
+import type {
+  CreateLayerInput,
+  GeoObjectUpdate,
+  GeoObjectUpdatePatch,
+  UpdateLayerPatch,
+} from '@zhuoju36/bio-geo-model'
 import {
   Bio3dmError,
   export3dm as export3dmFile,
@@ -80,6 +84,11 @@ export interface GeoService {
    */
   createBatch(body: unknown): GeoApiResponse
   update(body: unknown): GeoApiResponse
+  /**
+   * `POST /api/geo/update/batch`：`{patches:[{id, patch}]}`，整批一次写入
+   * （一条 undo）；任一条非法时整批回滚（零写入）。
+   */
+  updateBatch(body: unknown): GeoApiResponse
   /**
    * `GET /api/geo/surface-spec?objectId=sf-1`：把文档曲面的点引用解析成与内核
    * `GeoSurfaceSpec` 结构相同的纯对象，供 UI 调 `/api/geo/surface`。
@@ -1274,269 +1283,276 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     }
   }
 
-  function update(body: unknown): GeoApiResponse {
-    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
-    const unknownKey = firstUnknownKey(body, ['id', 'patch'])
-    if (unknownKey !== undefined) {
-      return badRequest(`更新请求不接受字段 ${unknownKey}；只接受 id, patch`, unknownKey)
+  /**
+   * 单条 patch → store 的并集补丁（单条与批量更新共用）。
+   *
+   * 为什么不让两条路由各自写一遍字段映射：批量更新的语义是“先全部校验、再一次
+   * 写入”，如果字段合并规则与单条不同，同一个 patch 在两条路由上会得到不同的
+   * 文档。这里只做字段转写（含网格 base64 的合并/解码），几何合法性仍归 store
+   * 的全量校验。
+   */
+  function buildStorePatch(
+    object: GeoObjectDef,
+    patch: UpdatePatch,
+  ):
+    | { readonly ok: true; readonly patch: GeoObjectUpdatePatch }
+    | { readonly ok: false; readonly response: GeoApiResponse } {
+    const target: GeoObjectUpdatePatch = {}
+    switch (object.kind) {
+      case 'point':
+        if (patch.point !== undefined) target.point = patch.point
+        break
+      case 'line':
+        if (patch.start !== undefined) target.start = patch.start
+        if (patch.end !== undefined) target.end = patch.end
+        break
+      case 'polyline':
+        if (patch.points !== undefined) target.points = patch.points
+        if (patch.closed !== undefined) target.closed = patch.closed
+        break
+      case 'circle':
+        if (patch.center !== undefined) target.center = patch.center
+        if (patch.normal !== undefined) target.normal = patch.normal
+        if (patch.radius !== undefined) target.radius = patch.radius
+        break
+      case 'arc':
+        if (patch.start !== undefined) target.start = patch.start
+        if (patch.through !== undefined) target.through = patch.through
+        if (patch.end !== undefined) target.end = patch.end
+        break
+      case 'ellipse':
+        if (patch.center !== undefined) target.center = patch.center
+        if (patch.normal !== undefined) target.normal = patch.normal
+        if (patch.majorRadius !== undefined) target.majorRadius = patch.majorRadius
+        if (patch.minorRadius !== undefined) target.minorRadius = patch.minorRadius
+        if (patch.rotation !== undefined) target.rotation = patch.rotation
+        break
+      case 'spline':
+        if (patch.fitPoints !== undefined) target.fitPoints = patch.fitPoints
+        if (patch.closed !== undefined) target.closed = patch.closed
+        break
+      case 'trimmed-curve':
+        if (patch.trimStart !== undefined) target.trimStart = patch.trimStart
+        if (patch.trimEnd !== undefined) target.trimEnd = patch.trimEnd
+        break
+      case 'offset-curve':
+        if (patch.offsetDistance !== undefined) target.offsetDistance = patch.offsetDistance
+        break
+      case 'planar-surface':
+        if (patch.origin !== undefined) target.origin = patch.origin
+        if (patch.u !== undefined) target.u = patch.u
+        if (patch.v !== undefined) target.v = patch.v
+        break
+      case 'extrude-surface':
+        if (patch.profile !== undefined) target.profile = patch.profile
+        if (patch.vector !== undefined) target.vector = patch.vector
+        break
+      case 'revolve-surface':
+        if (patch.profile !== undefined) target.profile = patch.profile
+        if (patch.axisOrigin !== undefined) target.axisOrigin = patch.axisOrigin
+        if (patch.axisDirection !== undefined) target.axisDirection = patch.axisDirection
+        if (patch.angle !== undefined) target.angle = patch.angle
+        break
+      case 'loft-surface':
+        if (patch.sections !== undefined) target.sections = patch.sections
+        break
+      case 'sweep-surface':
+        if (patch.profile !== undefined) target.profile = patch.profile
+        if (patch.path !== undefined) target.path = patch.path
+        break
+      case 'patch-surface':
+        if (patch.boundaries !== undefined) target.boundaries = patch.boundaries
+        break
+      case 'mesh': {
+        /*
+         * 补丁可能只给一部分 base64：positions/indices 先与现有文档合并成完整
+         * 两份再解码，交给 store 重编码；这样“只换 indices”也基于原 positions。
+         * normals 只解码补丁显式给出的那份（合并语义交给 store）。
+         */
+        const geometryChanged =
+          patch.positionsBase64 !== undefined ||
+          patch.indicesBase64 !== undefined ||
+          patch.normalsBase64 !== undefined
+        if (geometryChanged) {
+          const positionsBase64 = patch.positionsBase64 ?? object.positionsBase64
+          const indicesBase64 = patch.indicesBase64 ?? object.indicesBase64
+          const decoded =
+            patch.normalsBase64 === undefined
+              ? decodeMeshBase64(positionsBase64, indicesBase64)
+              : decodeMeshBase64(positionsBase64, indicesBase64, patch.normalsBase64)
+          if (decoded === undefined) {
+            return {
+              ok: false,
+              response: badRequest(
+                '网格 base64 无法解码，或解码后字节长度不是 4 的倍数',
+                'patch.positionsBase64',
+              ),
+            }
+          }
+          target.positions = decoded.positions
+          target.indices = decoded.indices
+          if (decoded.normals !== undefined) target.normals = decoded.normals
+        }
+        break
+      }
     }
-    const id = parseId(body['id'], 'id')
-    if (!id.ok) return badRequest(id.message, id.field)
-    const patchValue = body['patch']
-    if (!isRecord(patchValue)) return badRequest('patch 必须是对象', 'patch')
+    if (patch.style !== undefined) target.style = patch.style
+    return { ok: true, patch: target }
+  }
+
+  /** 字段路径前缀：单条更新不带前缀（保持 `patch.colour` 的历史口径），批量带 `patches[i]`。 */
+  function fieldPath(label: string, field: string): string {
+    return label === '' ? field : `${label}.${field}`
+  }
+
+  /**
+   * 校验一条更新载荷 `{id, patch}` 并解析成 store 补丁。
+   *
+   * 单条 `update` 与批量 `updateBatch` 共用：两条路由必须对同一个 patch 给出
+   * 同一份字段白名单/类型判定，否则“先校验再写”的批量语义会被绕过。
+   */
+  function parseUpdateTarget(
+    entry: unknown,
+    label: string,
+  ):
+    | { readonly ok: true; readonly object: GeoObjectDef; readonly patch: GeoObjectUpdatePatch }
+    | { readonly ok: false; readonly response: GeoApiResponse } {
+    if (!isRecord(entry)) {
+      return {
+        ok: false,
+        response: badRequest(
+          `${label === '' ? '请求体' : label}必须是对象 {id, patch}`,
+          label === '' ? 'body' : label,
+        ),
+      }
+    }
+    const unknownKey = firstUnknownKey(entry, ['id', 'patch'])
+    if (unknownKey !== undefined) {
+      return {
+        ok: false,
+        response: badRequest(
+          `更新请求不接受字段 ${unknownKey}；只接受 id, patch`,
+          fieldPath(label, unknownKey),
+        ),
+      }
+    }
+    const id = parseId(entry['id'], fieldPath(label, 'id'))
+    if (!id.ok) return { ok: false, response: badRequest(id.message, id.field) }
+    const patchValue = entry['patch']
+    if (!isRecord(patchValue)) {
+      return {
+        ok: false,
+        response: badRequest('patch 必须是对象', fieldPath(label, 'patch')),
+      }
+    }
     // 明确拒绝而不是忽略：客户端若试图改 id/kind，说明它按错误的契约在写入。
     if (patchValue['id'] !== undefined || patchValue['kind'] !== undefined) {
-      return badRequest('patch 不允许修改 id 或 kind', 'patch')
+      return {
+        ok: false,
+        response: badRequest('patch 不允许修改 id 或 kind', fieldPath(label, 'patch')),
+      }
     }
     // 图层归属是独立写操作（一条 undo），不能混进对象 patch。
     if (patchValue['layerId'] !== undefined) {
-      return badRequest(
-        'patch 不接受 layerId；改图层归属请用 POST /api/geo/layers/assign',
-        'patch.layerId',
-      )
+      return {
+        ok: false,
+        response: badRequest(
+          'patch 不接受 layerId；改图层归属请用 POST /api/geo/layers/assign',
+          fieldPath(label, 'patch.layerId'),
+        ),
+      }
     }
 
-    const document: ArchDocument = store.document
-    const object = findGeoObject(document, id.value)
+    const object = findGeoObject(store.document, id.value)
     if (object === undefined) {
-      return storeErrorResponse(
-        new GeoStoreError('geo-not-found', `未找到几何对象 ${id.value}`),
-      )
+      return {
+        ok: false,
+        response: storeErrorResponse(
+          new GeoStoreError('geo-not-found', `未找到几何对象 ${id.value}`),
+        ),
+      }
     }
     const unknownPatchKey = firstUnknownKey(patchValue, PATCH_FIELDS[object.kind])
     if (unknownPatchKey !== undefined) {
-      return badRequest(
-        `${object.kind} 的 patch 不接受字段 ${unknownPatchKey}；只接受 ${PATCH_FIELDS[object.kind].join(', ')}`,
-        `patch.${unknownPatchKey}`,
-      )
+      return {
+        ok: false,
+        response: badRequest(
+          `${object.kind} 的 patch 不接受字段 ${unknownPatchKey}；只接受 ${PATCH_FIELDS[object.kind].join(', ')}`,
+          fieldPath(label, `patch.${unknownPatchKey}`),
+        ),
+      }
     }
     const parsed = parseUpdatePatchFields(object.kind, patchValue)
-    if (!parsed.ok) return badRequest(parsed.message, parsed.field)
-    const patch = parsed.value
-
-    try {
-      switch (object.kind) {
-        case 'point': {
-          const target: { point?: Vec3; style?: Partial<GeoStyle> } = {}
-          if (patch.point !== undefined) target.point = patch.point
-          if (patch.style !== undefined) target.style = patch.style
-          store.updatePoint(object.id, target)
-          break
-        }
-        case 'line': {
-          const target: {
-            start?: GeoObjectId
-            end?: GeoObjectId
-            style?: Partial<GeoStyle>
-          } = {}
-          if (patch.start !== undefined) target.start = patch.start
-          if (patch.end !== undefined) target.end = patch.end
-          if (patch.style !== undefined) target.style = patch.style
-          store.updateLine(object.id, target)
-          break
-        }
-        case 'polyline': {
-          const target: {
-            points?: readonly GeoObjectId[]
-            closed?: boolean
-            style?: Partial<GeoStyle>
-          } = {}
-          if (patch.points !== undefined) target.points = patch.points
-          if (patch.closed !== undefined) target.closed = patch.closed
-          if (patch.style !== undefined) target.style = patch.style
-          store.updatePolyline(object.id, target)
-          break
-        }
-        case 'circle': {
-          const target: {
-            center?: GeoObjectId
-            normal?: Vec3
-            radius?: number
-            style?: Partial<GeoStyle>
-          } = {}
-          if (patch.center !== undefined) target.center = patch.center
-          if (patch.normal !== undefined) target.normal = patch.normal
-          if (patch.radius !== undefined) target.radius = patch.radius
-          if (patch.style !== undefined) target.style = patch.style
-          store.updateCircle(object.id, target)
-          break
-        }
-        case 'arc': {
-          const target: {
-            start?: GeoObjectId
-            through?: GeoObjectId
-            end?: GeoObjectId
-            style?: Partial<GeoStyle>
-          } = {}
-          if (patch.start !== undefined) target.start = patch.start
-          if (patch.through !== undefined) target.through = patch.through
-          if (patch.end !== undefined) target.end = patch.end
-          if (patch.style !== undefined) target.style = patch.style
-          store.updateArc(object.id, target)
-          break
-        }
-        case 'ellipse': {
-          const target: {
-            center?: GeoObjectId
-            normal?: Vec3
-            majorRadius?: number
-            minorRadius?: number
-            rotation?: number
-            style?: Partial<GeoStyle>
-          } = {}
-          if (patch.center !== undefined) target.center = patch.center
-          if (patch.normal !== undefined) target.normal = patch.normal
-          if (patch.majorRadius !== undefined) target.majorRadius = patch.majorRadius
-          if (patch.minorRadius !== undefined) target.minorRadius = patch.minorRadius
-          if (patch.rotation !== undefined) target.rotation = patch.rotation
-          if (patch.style !== undefined) target.style = patch.style
-          store.updateEllipse(object.id, target)
-          break
-        }
-        case 'spline': {
-          const target: {
-            fitPoints?: readonly GeoObjectId[]
-            closed?: boolean
-            style?: Partial<GeoStyle>
-          } = {}
-          if (patch.fitPoints !== undefined) target.fitPoints = patch.fitPoints
-          if (patch.closed !== undefined) target.closed = patch.closed
-          if (patch.style !== undefined) target.style = patch.style
-          store.updateSpline(object.id, target)
-          break
-        }
-        case 'trimmed-curve': {
-          const target: { start?: number; end?: number; style?: Partial<GeoStyle> } = {}
-          if (patch.trimStart !== undefined) target.start = patch.trimStart
-          if (patch.trimEnd !== undefined) target.end = patch.trimEnd
-          if (patch.style !== undefined) target.style = patch.style
-          store.updateTrimmedCurve(object.id, target)
-          break
-        }
-        case 'offset-curve': {
-          const target: { distance?: number; style?: Partial<GeoStyle> } = {}
-          if (patch.offsetDistance !== undefined) target.distance = patch.offsetDistance
-          if (patch.style !== undefined) target.style = patch.style
-          store.updateOffsetCurve(object.id, target)
-          break
-        }
-        case 'planar-surface': {
-          const target: {
-            origin?: GeoObjectId
-            u?: GeoObjectId
-            v?: GeoObjectId
-            style?: Partial<GeoStyle>
-          } = {}
-          if (patch.origin !== undefined) target.origin = patch.origin
-          if (patch.u !== undefined) target.u = patch.u
-          if (patch.v !== undefined) target.v = patch.v
-          if (patch.style !== undefined) target.style = patch.style
-          store.updatePlanarSurface(object.id, target)
-          break
-        }
-        case 'extrude-surface': {
-          const target: {
-            profile?: readonly GeoObjectId[]
-            vector?: Vec3
-            style?: Partial<GeoStyle>
-          } = {}
-          if (patch.profile !== undefined) target.profile = patch.profile
-          if (patch.vector !== undefined) target.vector = patch.vector
-          if (patch.style !== undefined) target.style = patch.style
-          store.updateExtrudeSurface(object.id, target)
-          break
-        }
-        case 'revolve-surface': {
-          const target: {
-            profile?: readonly GeoObjectId[]
-            axisOrigin?: Vec3
-            axisDirection?: Vec3
-            angle?: number
-            style?: Partial<GeoStyle>
-          } = {}
-          if (patch.profile !== undefined) target.profile = patch.profile
-          if (patch.axisOrigin !== undefined) target.axisOrigin = patch.axisOrigin
-          if (patch.axisDirection !== undefined) target.axisDirection = patch.axisDirection
-          if (patch.angle !== undefined) target.angle = patch.angle
-          if (patch.style !== undefined) target.style = patch.style
-          store.updateRevolveSurface(object.id, target)
-          break
-        }
-        case 'loft-surface': {
-          const target: {
-            sections?: readonly (readonly GeoObjectId[])[]
-            style?: Partial<GeoStyle>
-          } = {}
-          if (patch.sections !== undefined) target.sections = patch.sections
-          if (patch.style !== undefined) target.style = patch.style
-          store.updateLoftSurface(object.id, target)
-          break
-        }
-        case 'sweep-surface': {
-          const target: {
-            profile?: readonly GeoObjectId[]
-            path?: readonly GeoObjectId[]
-            style?: Partial<GeoStyle>
-          } = {}
-          if (patch.profile !== undefined) target.profile = patch.profile
-          if (patch.path !== undefined) target.path = patch.path
-          if (patch.style !== undefined) target.style = patch.style
-          store.updateSweepSurface(object.id, target)
-          break
-        }
-        case 'patch-surface': {
-          const target: {
-            boundaries?: readonly (readonly GeoObjectId[])[]
-            style?: Partial<GeoStyle>
-          } = {}
-          if (patch.boundaries !== undefined) target.boundaries = patch.boundaries
-          if (patch.style !== undefined) target.style = patch.style
-          store.updatePatchSurface(object.id, target)
-          break
-        }
-        case 'mesh': {
-          /*
-           * 补丁可能只给一部分 base64：positions/indices 先与现有文档合并成完整
-           * 两份再解码，交给 store 重编码；这样“只换 indices”也基于原 positions。
-           * normals 只解码补丁显式给出的那份（合并语义交给 store）。
-           */
-          const geometryChanged =
-            patch.positionsBase64 !== undefined ||
-            patch.indicesBase64 !== undefined ||
-            patch.normalsBase64 !== undefined
-          const target: UpdateMeshPatch = {}
-          if (geometryChanged) {
-            const positionsBase64 = patch.positionsBase64 ?? object.positionsBase64
-            const indicesBase64 = patch.indicesBase64 ?? object.indicesBase64
-            /*
-             * 只解码**补丁里显式给了**的 normals：没给就交给 store 的合并语义
-             * （顶点数不变保留原法向、变了自动丢弃）。若在这里把旧 normals 也
-             * 塞进 decoded，store 会以为调用方明确要求保留旧法向，改顶点数时
-             * 反而变成一次 422。
-             */
-            const decoded =
-              patch.normalsBase64 === undefined
-                ? decodeMeshBase64(positionsBase64, indicesBase64)
-                : decodeMeshBase64(positionsBase64, indicesBase64, patch.normalsBase64)
-            if (decoded === undefined) {
-              return badRequest(
-                '网格 base64 无法解码，或解码后字节长度不是 4 的倍数',
-                'patch.positionsBase64',
-              )
-            }
-            target.positions = decoded.positions
-            target.indices = decoded.indices
-            if (decoded.normals !== undefined) target.normals = decoded.normals
-          }
-          if (patch.style !== undefined) target.style = patch.style
-          store.updateMesh(object.id, target)
-          break
-        }
+    if (!parsed.ok) {
+      return {
+        ok: false,
+        response: badRequest(parsed.message, fieldPath(label, parsed.field ?? 'patch')),
       }
+    }
+    const built = buildStorePatch(object, parsed.value)
+    if (!built.ok) return { ok: false, response: built.response }
+    return { ok: true, object, patch: built.patch }
+  }
+
+  function update(body: unknown): GeoApiResponse {
+    const parsed = parseUpdateTarget(body, '')
+    if (!parsed.ok) return parsed.response
+    try {
+      // 单条更新也走 `updateObjects`：字段合并只有一份实现；撤销标签按 kind
+      // 精确到“更新点/更新圆”，与历史版本一致。
+      store.updateObjects(
+        [{ id: parsed.object.id, patch: parsed.patch }],
+        UPDATE_LABELS[parsed.object.kind],
+      )
     } catch (error) {
       return storeErrorResponse(error)
     }
     return { status: 200, body: { ok: true, ...snapshot() } }
+  }
+
+  /**
+   * 批量更新（M7）：`{patches:[{id, patch}]}` → 一条 undo。
+   *
+   * 先整批校验（形状 400 / 对象不存在 404 / 字段不属于该 kind 400），再交给
+   * `GeoStore.updateObjects` 一次性写入；store 再做一次全量校验（几何退化、
+   * 引用缺失 → 422）。任一条失败都**零写入**，不会出现“前几条移了、后几条没移”
+   * 的半批状态——这是“一次变换 = 一条 undo”的写闸门保证。
+   */
+  function updateBatch(body: unknown): GeoApiResponse {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const unknownKey = firstUnknownKey(body, ['patches'])
+    if (unknownKey !== undefined) {
+      return badRequest(`批量更新不接受字段 ${unknownKey}；只接受 patches`, unknownKey)
+    }
+    const patches = body['patches']
+    if (!Array.isArray(patches)) {
+      return badRequest('patches 必须是 [{id, patch}] 数组', 'patches')
+    }
+    if (patches.length === 0) {
+      // 空批不产生“什么都没改”的撤销条目；显式 400 让客户端别把空请求当成功。
+      return badRequest('patches 不能是空数组（没有对象可更新）', 'patches')
+    }
+    const updates: GeoObjectUpdate[] = []
+    const seen = new Set<string>()
+    for (let index = 0; index < patches.length; index += 1) {
+      const label = `patches[${index}]`
+      const parsed = parseUpdateTarget(patches[index], label)
+      if (!parsed.ok) return parsed.response
+      if (seen.has(parsed.object.id)) {
+        return badRequest(
+          `patches 里对象 ${parsed.object.id} 出现了多次；同一对象请合并成一条补丁`,
+          `${label}.id`,
+        )
+      }
+      seen.add(parsed.object.id)
+      updates.push({ id: parsed.object.id, patch: parsed.patch })
+    }
+    try {
+      const ids = store.updateObjects(updates)
+      return { status: 200, body: { ok: true, ...snapshot(), ids } }
+    } catch (error) {
+      return storeErrorResponse(error)
+    }
   }
 
   /**
@@ -1965,6 +1981,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     create,
     createBatch,
     update,
+    updateBatch,
     surfaceSpec,
     curveSpec,
     remove,
