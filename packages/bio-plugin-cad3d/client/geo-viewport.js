@@ -1267,6 +1267,14 @@ export function createGeoViewportOverlay(session, view, options = {}) {
           op: { kind: 'move', delta: [drag.delta.x, drag.delta.y, drag.delta.z] },
           ids: [...selectedIdList],
         })
+      } else {
+        // 点中 Gumball 但没拖动：这是一次普通点击，不能被手柄吞掉。
+        // 选中中心与某个点重合时（如圆心/端点），必须能改选到那个点。
+        const hit = pickAt(event.clientX, event.clientY)
+        options.onPick?.(hit, {
+          additive: event.ctrlKey === true || event.metaKey === true,
+          append: event.shiftKey === true,
+        })
       }
       event.preventDefault?.()
       return
