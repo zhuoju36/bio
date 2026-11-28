@@ -18,6 +18,7 @@ import {
   GEO_CURVE_KINDS,
   GEO_KERNEL_CURVE_KINDS,
   GEO_KIND_LABELS,
+  GEO_GROUPS,
   GEO_PICK_PRIORITY,
   baseCurveKind,
   buildDeleteLayerPayload,
@@ -26,23 +27,33 @@ import {
   collectBounds,
   currentLayer,
   curveLengthObject,
+  decodeBase64Bytes,
+  decodeMeshGeometry,
   describeObject,
   effectiveGeoStyle,
+  encodeBase64Bytes,
+  encodeMeshGeometry,
   findLayer,
   formatAngleDegrees,
   formatArea,
   formatLength,
   formatNumber,
   formatVec3,
+  formatVolume,
   groupObjects,
   groupObjectsByLayer,
   isArchDocument,
+  isMeshObject,
   isObjectLocked,
   isObjectVisible,
   layerDeleteTargets,
   layerObjectCount,
   layerRows,
   layersOf,
+  meshBoundsOf,
+  meshDefinitionSignature,
+  meshStatsOf,
+  meshVolumeOf,
   objectCenter,
   objectCount,
   pickByPriority,
@@ -184,9 +195,15 @@ test('空文档：绘制数据全空、包围盒 null、对象数 0', () => {
   assert.deepEqual(data.polylines, [])
   assert.deepEqual(data.curves, [])
   assert.deepEqual(data.surfaces, [])
+  assert.deepEqual(data.meshes, [])
   assert.equal(collectBounds(EMPTY_DOCUMENT), null)
   assert.equal(objectCount(EMPTY_DOCUMENT), 0)
-  assert.deepEqual(groupObjects(EMPTY_DOCUMENT), { points: [], curves: [], surfaces: [] })
+  assert.deepEqual(groupObjects(EMPTY_DOCUMENT), {
+    points: [],
+    curves: [],
+    surfaces: [],
+    meshes: [],
+  })
   // 非法输入不抛异常，按空文档处理。
   assert.deepEqual(buildDrawData(null), {
     points: [],
@@ -194,6 +211,7 @@ test('空文档：绘制数据全空、包围盒 null、对象数 0', () => {
     polylines: [],
     curves: [],
     surfaces: [],
+    meshes: [],
   })
   assert.equal(objectCount(undefined), 0)
   // 非法采样输入返回空，而不是 NaN 点。
@@ -1312,4 +1330,206 @@ test('曲线编辑 kind：折线拾取优先级、内核白名单与 base 回溯
   const chained = document.objects.find((object) => object.id === 'cv-4')
   assert.equal(baseCurveKind(document, trimmed), 'circle')
   assert.equal(baseCurveKind(document, chained), 'circle', '链式偏移回溯到最内层 base')
+})
+
+
+/* ─────────────────── 三角网格（P176/M5b） ─────────────────── */
+
+/** 单位立方体：8 顶点 12 三角，朝向一致（离散体积 = 1）。 */
+const CUBE_POSITIONS = [
+  0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0,
+  0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1,
+]
+const CUBE_INDICES = [
+  0, 2, 1, 0, 3, 2,
+  4, 5, 6, 4, 6, 7,
+  0, 1, 5, 0, 5, 4,
+  3, 7, 6, 3, 6, 2,
+  0, 4, 7, 0, 7, 3,
+  1, 2, 6, 1, 6, 5,
+]
+const CUBE_NORMALS = Array.from({ length: 24 }, (_, index) => (index % 3 === 2 ? 1 : 0))
+
+function cubeEncoded(offset = 0) {
+  const positions = Float32Array.from(CUBE_POSITIONS, (value) => value + (value === 0 ? 0 : 0))
+  if (offset !== 0) {
+    for (let index = 0; index < positions.length; index += 3) positions[index] += offset
+  }
+  return encodeMeshGeometry(positions, Uint32Array.from(CUBE_INDICES))
+}
+
+function makeMeshDef(id = 'ms-1', offset = 0) {
+  const encoded = cubeEncoded(offset)
+  return {
+    kind: 'mesh',
+    id,
+    layerId: 'ly-1',
+    ...encoded,
+    style: { name: '立方体网格' },
+  }
+}
+
+function makeMeshDocument(objects, layers) {
+  return {
+    format: 'bio-arch',
+    version: 2,
+    units: 'm',
+    tolerance: 1e-6,
+    layers: layers ?? [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
+    currentLayerId: 'ly-1',
+    counters: { point: 0, curve: 0, surface: 0, mesh: objects.length, layer: 1 },
+    objects,
+  }
+}
+
+test('base64 编解码：标准字母表、缺 padding、非法字符不抛异常', () => {
+  const bytes = Uint8Array.from([0, 255, 1, 2, 3])
+  const encoded = encodeBase64Bytes(bytes)
+  assert.equal(encoded, 'AP8BAgM=')
+  assert.deepEqual([...decodeBase64Bytes(encoded)], [...bytes])
+  // 缺 padding 的短写与服务端解码器同口径（aGk → h i）。
+  assert.deepEqual([...decodeBase64Bytes('aGk')], [104, 105])
+  assert.equal(decodeBase64Bytes('!!!!'), undefined)
+  assert.equal(decodeBase64Bytes('A'), undefined, '长度模 4 余 1 不可能由字节序列编码出')
+  assert.equal(decodeBase64Bytes(42), undefined)
+})
+
+test('网格解码：小端 Float32/Uint32、normals 可选、坏 base64 返回 null', () => {
+  const encoded = encodeMeshGeometry(
+    Float32Array.from(CUBE_POSITIONS),
+    Uint32Array.from(CUBE_INDICES),
+    Float32Array.from(CUBE_NORMALS),
+  )
+  assert.equal(encoded.vertexCount, 8)
+  assert.equal(encoded.triangleCount, 12)
+  const decoded = decodeMeshGeometry({
+    kind: 'mesh',
+    positionsBase64: encoded.positionsBase64,
+    indicesBase64: encoded.indicesBase64,
+    normalsBase64: encoded.normalsBase64,
+  })
+  assert.deepEqual([...decoded.positions.slice(0, 3)], [0, 0, 0])
+  assert.deepEqual([...decoded.positions.slice(3, 6)], [1, 0, 0])
+  assert.equal(decoded.indices[0], 0)
+  assert.equal(decoded.indices[2], 1)
+  assert.equal(decoded.normals.length, 24)
+  // 1.0 的 Float32 小端字节是 00 00 80 3f → 'AACAPw=='。
+  const littleEndian = decodeMeshGeometry({
+    positionsBase64: 'AACAPw==',
+    indicesBase64: 'AAAAAA==',
+  })
+  assert.equal(littleEndian.positions[0], 1)
+  assert.equal(
+    decodeMeshGeometry({ positionsBase64: '***', indicesBase64: 'AAAAAA==' }),
+    null,
+  )
+  assert.equal(
+    encodeMeshGeometry(Float32Array.from([0, 0]), Uint32Array.from([0])),
+    null,
+    '长度不是 3 的倍数不静默截断',
+  )
+  assert.equal(
+    encodeMeshGeometry(Float32Array.from([0, 0, 0]), Uint32Array.from([0])),
+    null,
+    '索引不是 3 的倍数不静默截断',
+  )
+})
+
+test('网格几何：包围盒/体积（单位立方体 = 1）/签名随几何变化', () => {
+  const def = makeMeshDef()
+  const bounds = meshBoundsOf(def)
+  assert.deepEqual(bounds.min, [0, 0, 0])
+  assert.deepEqual(bounds.max, [1, 1, 1])
+  assert.ok(Math.abs(meshVolumeOf(def) - 1) < 1e-6)
+  const stats = meshStatsOf(def)
+  assert.equal(stats.vertexCount, 8)
+  assert.equal(stats.triangleCount, 12)
+  assert.ok(Math.abs(stats.volume - 1) < 1e-6)
+  const signature = meshDefinitionSignature(def)
+  assert.equal(typeof signature, 'string')
+  // 改 id/style 不影响缓存键；改几何必须变。
+  assert.equal(meshDefinitionSignature({ ...def, id: 'ms-2', style: { color: '#ff0000' } }), signature)
+  assert.notEqual(meshDefinitionSignature(makeMeshDef('ms-1', 0.5)), signature)
+  assert.equal(formatVolume(1), '1.000 m³')
+  assert.equal(isMeshObject(def), true)
+  assert.equal(isMeshObject({ kind: 'point' }), false)
+})
+
+test('网格绘制/拾取：buildDrawData 输出几何，优先级低于面，隐藏不画', () => {
+  const mesh = makeMeshDef()
+  const document = makeMeshDocument([mesh])
+  const data = buildDrawData(document)
+  assert.equal(data.meshes.length, 1)
+  assert.equal(data.meshes[0].kind, 'mesh')
+  assert.equal(data.meshes[0].positions.length, 24)
+  assert.equal(data.meshes[0].indices.length, 36)
+  assert.equal(data.meshes[0].triangleCount, 12)
+  assert.equal(GEO_PICK_PRIORITY.mesh, 3)
+  assert.equal(
+    pickByPriority([
+      { id: 'ms-1', kind: 'mesh', distance: 0 },
+      { id: 'sf-1', kind: 'planar-surface', distance: 5 },
+    ]).id,
+    'sf-1',
+    '面(2) 压网格(3)',
+  )
+  assert.equal(
+    pickByPriority([{ id: 'ms-1', kind: 'mesh', distance: 0 }]).kind,
+    'mesh',
+  )
+  // 屏幕拾取：正交投影下 (0.5,0.5) 落在立方体投影内 → 命中网格。
+  // 世界 (0.5,0.5) 经 ORTHO 0.1 缩放 → 屏幕 (105,45)。
+  const pointer = { x: 105, y: 45 }
+  assert.equal(pickInScreenSpace(document, ORTHO, WIDTH, HEIGHT, pointer)?.id, 'ms-1')
+
+  // 隐藏层：不画、不拾取、不参与可见包围盒。
+  const hidden = makeMeshDocument([makeMeshDef()], [
+    { id: 'ly-1', name: '隐藏层', visible: false, locked: false, order: 0 },
+  ])
+  assert.equal(buildDrawData(hidden).meshes.length, 1, '数据仍列出，visible=false')
+  assert.equal(buildDrawData(hidden).meshes[0].visible, false)
+  assert.equal(pickInScreenSpace(hidden, ORTHO, WIDTH, HEIGHT, pointer), null)
+  assert.equal(collectBounds(hidden), null)
+})
+
+test('网格属性摘要：顶点/三角/体积/包围盒 + 内核 measure 覆盖', () => {
+  const document = makeMeshDocument([makeMeshDef()])
+  const summary = describeObject(document, 'ms-1')
+  assert.equal(summary.kindLabel, '网格')
+  assert.equal(summary.vertexCount, 8)
+  assert.equal(summary.triangleCount, 12)
+  assert.ok(Math.abs(summary.volume - 1) < 1e-6)
+  assert.deepEqual(summary.meshBounds.min, [0, 0, 0])
+  assert.deepEqual(objectCenter(document, 'ms-1'), [0.5, 0.5, 0.5])
+  assert.equal(groupObjects(document).meshes.length, 1)
+  assert.ok(GEO_GROUPS.some((group) => group.key === 'meshes'))
+  assert.equal(collectBounds(document).max[0], 1)
+
+  const withKernel = describeObject(document, 'ms-1', {
+    mesh: {
+      objectId: 'ms-1',
+      meshId: 'mesh-7',
+      loading: false,
+      error: null,
+      measure: {
+        volume: 1.25,
+        area: 7.5,
+        triangleCount: 12,
+        manifold: false,
+        bounds: { min: [0, 0, 0], max: [2, 1, 1] },
+      },
+    },
+  })
+  assert.equal(withKernel.volume, 1.25)
+  assert.equal(withKernel.volumeSource, 'kernel')
+  assert.equal(withKernel.kernelArea, 7.5)
+  assert.equal(withKernel.manifold, false)
+  assert.equal(withKernel.meshId, 'mesh-7')
+  assert.equal(withKernel.meshStatus, 'ready')
+  assert.deepEqual(withKernel.kernelBounds.max, [2, 1, 1])
+  const errorSummary = describeObject(document, 'ms-1', {
+    mesh: { objectId: 'ms-1', meshId: null, loading: false, error: '内核炸了', measure: null },
+  })
+  assert.equal(errorSummary.meshStatus, 'error')
+  assert.equal(errorSummary.meshError, '内核炸了')
 })
