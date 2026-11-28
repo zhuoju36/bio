@@ -43,6 +43,38 @@ export const DIALOG_DEFAULT_WIDTH = 760
 export const DIALOG_DEFAULT_HEIGHT = 520
 
 /**
+ * 对话框尺寸档位（P155 统一）。
+ *
+ * 为什么会按档位而不是让每个调用方写 px：P155 审查时 20 个结构工作台对话框
+ * 的宽度是 460–1080 的散点（同一种"紧凑参数表"有的 520、有的 680），用户会把
+ * "窗口不一样大"读成"事情不一样重要"。四档覆盖全部既有形态，档位内宽度固定，
+ * 窄屏由 CSS 的 `max-width: 92vw` 再夹一次。
+ */
+export type DialogSize = 'compact' | 'standard' | 'wide' | 'xwide'
+
+/** 档位 → 缺省宽高（CSS px）。`compact` 单列表单、`xwide` 双列表格。 */
+export const DIALOG_SIZES: Readonly<
+  Record<DialogSize, { readonly width: number; readonly height: number }>
+> = {
+  compact: { width: 400, height: 340 },
+  standard: { width: 520, height: 440 },
+  wide: { width: 720, height: 600 },
+  xwide: { width: 900, height: 660 },
+}
+
+/**
+ * 打开时把焦点放在哪里。
+ *
+ * `first-field`：正文里第一个可聚焦控件（表单第一个输入）；
+ * `primary`：页脚主操作（无字段的确认框）；
+ * `none`：不主动聚焦（窗口自己管）。
+ *
+ * 三种都**不会**落到标题栏的 ✕——P155 之前正文为空时焦点默认给关闭按钮，
+ * 用户一按 Enter 就把窗口关了。
+ */
+export type DialogInitialFocus = 'first-field' | 'primary' | 'none'
+
+/**
  * 对话框的 z-index。
  *
  * 层级约定：状态栏 1、视口提示 14–16、AI 抽屉 20、AI 提案卡 30、
@@ -73,13 +105,34 @@ export interface DialogOptions {
   /** 稳定 id：用于"同一窗口只开一个"与记忆位置/尺寸。 */
   readonly id: string
   readonly title: string
+  /**
+   * 标题下的第二行说明（一句"这个窗口做什么"）；缺省不显示。
+   *
+   * 与正文里的 hint 不同：description 属于窗格，不随内容滚动，也不重复业务
+   * 校验文案。有说明就别再在正文第一行重复一遍。
+   */
+  readonly description?: string
+  /** 尺寸档位；给了 `size` 时用档位宽高，给了 `width/height` 时后者优先。 */
+  readonly size?: DialogSize
   /** 缺省 760×520（CSS px）。 */
   readonly width?: number
   readonly height?: number
   /** 缺省 false：非模态（画布仍可交互）。 */
   readonly modal?: boolean
-  /** 关闭前回调：返回 false 可阻止关闭（例如表单有未保存改动）。 */
-  readonly onBeforeClose?: () => boolean
+  /** 缺省 `'first-field'`：正文第一个控件；见 {@link DialogInitialFocus}。 */
+  readonly initialFocus?: DialogInitialFocus
+  /** 缺省 true：Esc 关最上层（`onBeforeClose` 仍可拒绝）。 */
+  readonly closeOnEscape?: boolean
+  /** 缺省 false：模态遮罩点击不关窗（避免误点丢失填了一半的表单）。 */
+  readonly closeOnBackdrop?: boolean
+  /**
+   * 关闭前回调：返回 false 可阻止关闭（例如表单有未保存改动）。
+   *
+   * 允许返回 Promise：P155 起"未保存，确定关闭？"统一走平台确认对话框
+   * （`api.ui.confirm`），它是异步的。返回 Promise 时窗口先保持打开、
+   * 期间拒绝重复关闭请求；resolve true 才真正关闭，resolve false 则什么都不做。
+   */
+  readonly onBeforeClose?: () => boolean | Promise<boolean>
   readonly onClose?: () => void
 }
 
@@ -91,6 +144,30 @@ export interface DialogHandle {
   readonly footer: HTMLElement
   /** 标题右侧的附加区（可放一个"已修改"标记）；传 `null` 清空。 */
   setTitleSuffix(node: HTMLElement | null): void
+  /** 标题下的说明行；传 `null` 清空（整行收起，不占高度）。 */
+  setDescription(text: string | null): void
+  /**
+   * 正文上方的错误条（`role="alert"`）；传 `null`/空串收起。
+   *
+   * 为什么错误条在窗格而不是正文：正文会滚，错误滚出视口后用户只看到"按钮
+   * 灰着"。字段级红框仍归各表单自己，这里只放"为什么提交不了"的一句话。
+   */
+  setError(message: string | null): void
+  /**
+   * 处理中状态：禁用用户发起的关闭（✕ / Esc / 遮罩点击）并说明原因。
+   *
+   * 不拦 `close()`：程序自己在完成回调里关窗是正常路径（那时会先 `setBusy(false)`）。
+   */
+  setBusy(busy: boolean, reason?: string): void
+  /** 按 `initialFocus` 策略聚焦；使用方填完正文后调用。 */
+  focusInitial(): void
+  /**
+   * 正文里按 Enter 提交（简单单列表单用）。
+   *
+   * 只对"纯 Enter"生效：焦点在多行文本、按钮、链接、下拉里不拦——那些
+   * 控件的 Enter 有自己的含义。
+   */
+  setOnSubmit(handler: (() => void) | null): void
   close(): void
 }
 
@@ -159,6 +236,10 @@ export const DIALOG_STYLES = `
   flex-direction: column;
   min-width: 200px;
   min-height: 160px;
+  /* 窄屏兜底：尺寸档位给的是"想要的宽度"，视口不够时封在 92vw / 88vh，
+     否则 900px 的宽表对话框在 1280 屏幕上会顶到画布两侧。 */
+  max-width: 92vw;
+  max-height: 88vh;
   pointer-events: auto;
   background: var(--bio-panel);
   color: var(--bio-text);
@@ -168,6 +249,11 @@ export const DIALOG_STYLES = `
   overflow: hidden;
 }
 
+/* 处理中：窗口继续响应，但光标提示"别点"；✕ 仍可点（点了会说明原因）。 */
+.bio-dialog.is-busy {
+  cursor: progress;
+}
+
 /* 重复 openDialog 同一个 id 时的提示：只闪边框，不改变窗口尺寸 */
 .bio-dialog.is-flash {
   border-color: var(--bio-accent);
@@ -175,16 +261,25 @@ export const DIALOG_STYLES = `
 }
 
 .bio-dialog-header {
-  flex: 0 0 28px;
-  height: 28px;
+  flex: 0 0 auto;
+  min-height: 32px;
   display: flex;
   align-items: center;
   gap: var(--bio-space-2);
-  padding: 0 var(--bio-space-1) 0 10px;
+  padding: var(--bio-space-1) var(--bio-space-1) var(--bio-space-1) 10px;
   background: var(--bio-surface);
   border-bottom: 1px solid var(--bio-line);
   cursor: move;
   user-select: none;
+}
+
+/* 标题 + 说明两行：说明存在时标题栏自然变高，不存在时仍是 32px 单行。 */
+.bio-dialog-title-block {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
 .bio-dialog-title {
@@ -194,6 +289,55 @@ export const DIALOG_STYLES = `
   font-weight: 600;
   letter-spacing: 0.02em;
   white-space: nowrap;
+}
+
+.bio-dialog-description {
+  margin: 0;
+  max-width: 62ch;
+  overflow: hidden;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bio-dialog-description[hidden] {
+  display: none;
+}
+
+/* 错误条：贴在标题栏下面、正文上面，正文滚动时它不动。 */
+.bio-dialog-error {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: var(--bio-space-1) var(--bio-space-3);
+  border-bottom: 1px solid var(--bio-line);
+  border-left: 2px solid var(--bio-error);
+  background: var(--bio-surface);
+  color: var(--bio-error-text);
+  font-size: var(--bio-font-xs);
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.bio-dialog-error[hidden] {
+  display: none;
+}
+
+/* 处理中/提示条（role=status，aria-live=polite）。 */
+.bio-dialog-status {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: var(--bio-space-1) var(--bio-space-3);
+  border-bottom: 1px solid var(--bio-line);
+  background: var(--bio-surface);
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  line-height: 1.5;
+}
+
+.bio-dialog-status[hidden] {
+  display: none;
 }
 
 .bio-dialog-title-suffix {
@@ -345,11 +489,21 @@ interface DialogRecord {
   readonly root: HTMLElement
   readonly backdrop: HTMLElement | null
   readonly titleSuffix: HTMLElement
+  readonly description: HTMLElement
+  readonly errorStrip: HTMLElement
+  readonly statusStrip: HTMLElement
   readonly resizeTarget: DialogResizeTarget | null
   /** 窗口壳自己创建的原语句柄（关闭时释放 DOM/监听/样式引用计数）。 */
   readonly primitives: readonly PrimitiveHandle[]
   onResize: (() => void) | null
   releaseDrag: (() => void) | null
+  onSubmit: (() => void) | null
+  /** 处理中：用户发起的关闭会被拒绝并说明原因。 */
+  busy: boolean
+  /** 异步关闭守卫正在等待答复：期间拒绝重复关闭请求。 */
+  guardPending: boolean
+  /** 处理中时状态条上的说明（缺省为"正在处理…"）。 */
+  busyReason: string
   flashTimer: ReturnType<typeof setTimeout> | null
   geometry: DialogGeometry
 }
@@ -469,8 +623,12 @@ export function openDialog(options: DialogOptions): DialogHandle {
   root.setAttribute('aria-labelledby', titleId)
 
   const header = h('header', 'bio-dialog-header')
+  const titleBlock = h('div', 'bio-dialog-title-block')
   const title = h('h2', 'bio-dialog-title', options.title)
   title.id = titleId
+  const description = h('p', 'bio-dialog-description', options.description ?? '')
+  description.hidden = options.description === undefined || options.description === ''
+  titleBlock.append(title, description)
   const titleSuffix = h('div', 'bio-dialog-title-suffix')
   // 标题栏关闭按钮用原语 IconButton（ghost/sm）：与设置抽屉、属性面板的
   // 图标按钮同一套 token。`bio-dialog-close` 是保留的兼容类名——使用方
@@ -483,19 +641,39 @@ export function openDialog(options: DialogOptions): DialogHandle {
       size: 'sm',
       className: 'bio-dialog-close',
       onClick: () => {
-        closeRecord(record)
+        // 用户点击：处理中拒绝并说明原因（见 closeRecord 的 user 语义）
+        closeRecord(record, { user: true })
       },
     },
     { doc },
   )
-  header.append(title, titleSuffix, closeButton.element)
+  header.append(titleBlock, titleSuffix, closeButton.element)
+
+  // 错误条/状态条的 DOM 常驻、默认 hidden：避免每次报错时插入节点导致布局跳动，
+  // 也让 `setError` 只管文本（使用方可能在异步回调里反复调用）。
+  const errorStrip = h('p', 'bio-dialog-error')
+  errorStrip.setAttribute('role', 'alert')
+  errorStrip.hidden = true
+  const statusStrip = h('p', 'bio-dialog-status')
+  statusStrip.setAttribute('role', 'status')
+  statusStrip.setAttribute('aria-live', 'polite')
+  statusStrip.hidden = true
 
   const body = h('div', 'bio-dialog-body')
   const footer = h('footer', 'bio-dialog-footer')
-  root.append(header, body, footer)
+  root.append(header, errorStrip, statusStrip, body, footer)
 
   const backdrop = modal ? h('div', 'bio-dialog-backdrop') : null
-  if (backdrop !== null) layer.append(backdrop)
+  if (backdrop !== null) {
+    // 遮罩点击默认**不**关窗（表单填一半被误点关掉代价更大）；
+    // 只有显式 `closeOnBackdrop: true` 的确认框才允许。
+    if (options.closeOnBackdrop === true) {
+      backdrop.addEventListener('click', () => {
+        closeRecord(record, { user: true })
+      })
+    }
+    layer.append(backdrop)
+  }
   layer.append(root)
 
   const handle: DialogHandle = {
@@ -507,6 +685,25 @@ export function openDialog(options: DialogOptions): DialogHandle {
       for (const child of [...titleSuffix.childNodes]) child.remove()
       if (node !== null) titleSuffix.append(node)
     },
+    setDescription(text) {
+      const value = typeof text === 'string' ? text : ''
+      description.textContent = value
+      description.hidden = value === ''
+    },
+    setError(message) {
+      const text = typeof message === 'string' ? message : ''
+      errorStrip.textContent = text
+      errorStrip.hidden = text === ''
+    },
+    setBusy(busy, reason) {
+      setDialogBusy(record, busy === true, reason)
+    },
+    focusInitial() {
+      applyInitialFocus(record)
+    },
+    setOnSubmit(handler) {
+      record.onSubmit = typeof handler === 'function' ? handler : null
+    },
     close() {
       if (record !== null) closeRecord(record)
     },
@@ -514,8 +711,19 @@ export function openDialog(options: DialogOptions): DialogHandle {
 
   /* ── 布局：记忆位置 → 夹进视口 ──────────────────────────── */
 
-  const preferredWidth = positiveSize(options.width) ?? stored?.width ?? DIALOG_DEFAULT_WIDTH
-  const preferredHeight = positiveSize(options.height) ?? stored?.height ?? DIALOG_DEFAULT_HEIGHT
+  // 尺寸取值顺序：显式 px > 本 id 记过的几何 > 尺寸档位 > 平台缺省。
+  // 档位排在"记忆"之后：用户手动拖/改过的大小要能覆盖档位，否则每次打开
+  // 都把窗口弹回档位高度，等于没记住。
+  const sizeSpec = options.size !== undefined ? DIALOG_SIZES[options.size] : undefined
+  if (options.size !== undefined) root.classList.add(`bio-dialog--${options.size}`)
+  const preferredWidth =
+    positiveSize(options.width) ??
+    stored?.width ??
+    (sizeSpec !== undefined ? sizeSpec.width : DIALOG_DEFAULT_WIDTH)
+  const preferredHeight =
+    positiveSize(options.height) ??
+    stored?.height ??
+    (sizeSpec !== undefined ? sizeSpec.height : DIALOG_DEFAULT_HEIGHT)
   // 没记过的窗口居中偏上（1/3 处视线最舒服）；多个窗口依次错开，避免完全重叠
   const cascade = dialogs.size * 24
   const preferredLeft =
@@ -555,10 +763,17 @@ export function openDialog(options: DialogOptions): DialogHandle {
     root,
     backdrop,
     titleSuffix,
+    description,
+    errorStrip,
+    statusStrip,
     resizeTarget,
     primitives: [closeButton],
     onResize: null,
     releaseDrag: null,
+    onSubmit: null,
+    busy: false,
+    busyReason: '',
+    guardPending: false,
     flashTimer: null,
     geometry,
   }
@@ -578,6 +793,17 @@ export function openDialog(options: DialogOptions): DialogHandle {
       trapTab(record, event)
     })
   }
+
+  // Enter 提交（简单单列表单）：只接"纯 Enter"，且焦点不在多行文本/按钮/
+  // 链接/下拉里——那些控件的 Enter 有自己的语义（换行、触发按钮、展开选项）。
+  root.addEventListener('keydown', (event) => {
+    const keyboard = event as KeyboardEvent
+    if (keyboard.key !== 'Enter' || keyboard.shiftKey === true) return
+    if (record.onSubmit === null) return
+    if (!acceptsEnterSubmit(keyboard.target)) return
+    if (typeof keyboard.preventDefault === 'function') keyboard.preventDefault()
+    record.onSubmit()
+  })
 
   // 尺寸变化只在关闭时解绑（这是"销毁时移除 window 监听"的断言对象）
   if (resizeTarget !== null) {
@@ -641,6 +867,15 @@ export function clampDialogGeometry(
 }
 
 /* ── 宿主解析 ───────────────────────────────────────────────── */
+
+/**
+ * 解析当前宿主文档（对外暴露给消息对话框一类"先要文档才能记打开者"的调用方）。
+ *
+ * 与 `openDialog` 内部走同一个解析顺序（注入的 doc → `globalThis.document`）。
+ */
+export function resolveDialogDocument(): Document {
+  return resolveDocument()
+}
 
 function resolveDocument(): Document {
   if (host.doc !== undefined) return host.doc
@@ -706,11 +941,21 @@ function ensureLayer(doc: Document, container: HTMLElement): HTMLElement {
     if (topId === undefined) return
     const top = dialogs.get(topId)
     if (top === undefined) return
-    if (!closeRecord(top)) return
-    // 已经关掉一个窗口：在捕获阶段吞掉这次 Esc，别让设置抽屉等下层也关
-    const stop = (keyboard as { stopPropagation?: () => void }).stopPropagation
-    if (typeof stop === 'function') stop.call(keyboard)
-    if (typeof keyboard.preventDefault === 'function') keyboard.preventDefault()
+    // 显式声明 `closeOnEscape: false` 的窗口不吃 Esc（求解日志那种"必须看着
+    // 它跑完"的窗口）；也不能让这次 Esc 落到下层的设置抽屉上——用户按的是
+    // "关当前窗口"，不是"再关一个"。
+    if (top.options.closeOnEscape === false) {
+      swallowEsc(keyboard)
+      return
+    }
+    if (closeRecord(top, { user: true })) {
+      // 已经关掉一个窗口：在捕获阶段吞掉这次 Esc，别让设置抽屉等下层也关
+      swallowEsc(keyboard)
+      return
+    }
+    // 没关成（onBeforeClose 拒绝 / 处理中）：同样吃掉这次 Esc，否则它会顺手
+    // 关掉下层的抽屉，用户看到的是"对话框没关，别的东西没了"。
+    swallowEsc(keyboard)
   }
   doc.addEventListener('keydown', keydown, true)
 
@@ -727,24 +972,80 @@ function teardownLayer(): void {
   activeLayer = null
 }
 
+/** 守卫返回值是否是 Promise（不依赖 `instanceof`：跨 realm 也成立）。 */
+function isPromiseLike(value: unknown): value is Promise<boolean> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { then?: unknown }).then === 'function'
+  )
+}
+
+/**
+ * 等异步守卫的答复。
+ *
+ * 期间窗口保持打开且标 `is-busy`（✕ 仍可点，再点会被告知"正在等待确认"）。
+ * resolve true → 强制关闭（守卫已经问过用户了，不再问第二遍）；resolve false →
+ * 什么都不做。守卫抛错按"允许关闭"处理，与同步路径同一条口径。
+ */
+function awaitCloseGuard(record: DialogRecord, verdict: Promise<boolean>): void {
+  record.guardPending = true
+  record.root.classList.add('is-busy')
+  const settle = (allowed: boolean): void => {
+    record.guardPending = false
+    record.root.classList.remove('is-busy')
+    if (allowed) closeRecord(record, { force: true })
+  }
+  void verdict.then(
+    (allowed) => {
+      settle(allowed === true)
+    },
+    (error: unknown) => {
+      console.error(t('bio-ui.dialog.5'), error)
+      settle(true)
+    },
+  )
+}
+
 /**
  * 关闭一个窗口。
  *
+ * `user` 表示"用户发起的关闭"（✕ / Esc / 遮罩点击）：这类关闭在处理中
+ * （`setBusy(true)`）会被拒绝，并把原因写进状态条。程序自己的 `handle.close()`
+ * 不走这条闸门——完成回调里关窗是正常路径。
+ *
  * @returns 是否真的关了（`onBeforeClose` 阻止或窗口已不在注册表时为 false）。
  */
-function closeRecord(record: DialogRecord, options: { force?: boolean } = {}): boolean {
+function closeRecord(
+  record: DialogRecord,
+  options: { force?: boolean; user?: boolean } = {},
+): boolean {
   const force = options.force === true
+  if (!force && options.user === true && record.busy) {
+    // 拒绝并说明：不静默吞掉，否则用户会以为 ✕ 坏了。
+    record.statusStrip.textContent = t('bio-ui.dialog.8')
+    record.statusStrip.hidden = false
+    return false
+  }
   if (!force) {
     const guard = record.options.onBeforeClose
     if (guard !== undefined) {
-      let allowed = true
+      // 异步守卫还没答复时，再点一次 ✕/Esc 不应该排第二个确认框：
+      // 直接按"拒绝本次"处理（窗口本来也还没关）。
+      if (record.guardPending) return false
+      let verdict: boolean | Promise<boolean> = true
       try {
-        allowed = guard() !== false
+        verdict = guard()
       } catch (error) {
         // 守卫自己坏了不该把窗口锁死：报告后照常关闭
         console.error(t('bio-ui.dialog.5'), error)
+        verdict = true
       }
-      if (!allowed) return false
+      if (isPromiseLike(verdict)) {
+        awaitCloseGuard(record, verdict)
+        return false
+      }
+      if (verdict === false) return false
     }
   }
 
@@ -878,18 +1179,104 @@ function hitsInteractive(target: unknown, stop: HTMLElement): boolean {
 }
 
 /**
- * 打开时的焦点：优先正文里的第一个可聚焦元素（表单的第一个字段），
- * 正文还没内容时退到窗口里的第一个（通常是 ✕），最后退到窗口本身。
+ * 打开时的焦点，按 `initialFocus` 策略：
  *
- * 使用方是同步 `openDialog()` 之后才往 `body` 里填内容的，所以这里聚焦
- * 到的通常是 ✕——这是"有焦点、屏幕阅读器会读出标题"的最低保证，等填完
- * 表单后使用方可以自己 `body.querySelector('input')?.focus()`。
+ *  - `first-field`（缺省）：正文里第一个可聚焦控件。使用方是同步
+ *    `openDialog()` 之后才往 `body` 里填内容，所以打开瞬间正文通常是空的——
+ *    此时**退回窗口本身**，等使用方填完再调 `handle.focusInitial()`。
+ *  - `primary`：页脚的主按钮（无字段的确认框）。
+ *  - `none`：不动焦点。
+ *
+ * 三种都**不会**落到标题栏的 ✕：P155 之前正文为空时焦点给了关闭按钮，
+ * 用户按 Enter（以为在提交）会把窗口关掉。
  */
 function applyInitialFocus(record: DialogRecord): void {
+  const mode = record.options.initialFocus ?? 'first-field'
+  if (mode === 'none') return
+  const target = resolveInitialFocus(record, mode)
+  if (target !== null) target.focus()
+  else record.root.focus()
+}
+
+function resolveInitialFocus(
+  record: DialogRecord,
+  mode: Exclude<DialogInitialFocus, 'none'>,
+): HTMLElement | null {
   const inBody = focusableWithin(record.handle.body)
-  const anywhere = focusableWithin(record.root)
-  const target = inBody[0] ?? anywhere[0] ?? record.root
-  target.focus()
+  if (mode === 'primary') {
+    const primary = firstWithClass(record.handle.footer, [
+      'bio-ui-btn--primary',
+      'is-primary',
+    ])
+    return primary ?? inBody[0] ?? null
+  }
+  return inBody[0] ?? null
+}
+
+/** 子树里第一个带指定类名的元素（按 DOM 顺序）。 */
+function firstWithClass(root: HTMLElement, classNames: readonly string[]): HTMLElement | null {
+  const visit = (node: unknown): HTMLElement | null => {
+    const child = node as {
+      nodeType?: number
+      className?: unknown
+      hidden?: boolean
+      childNodes?: ArrayLike<unknown>
+    }
+    if (child === null || typeof child !== 'object') return null
+    if (child.nodeType === 1) {
+      const tokens = typeof child.className === 'string' ? child.className.split(/\s+/) : []
+      if (child.hidden !== true && classNames.some((name) => tokens.includes(name))) {
+        return child as unknown as HTMLElement
+      }
+      for (const entry of Array.from(child.childNodes ?? [])) {
+        const hit = visit(entry)
+        if (hit !== null) return hit
+      }
+    }
+    return null
+  }
+  for (const child of Array.from(root.childNodes)) {
+    const hit = visit(child)
+    if (hit !== null) return hit
+  }
+  return null
+}
+
+/** 处理中状态：加类、设 aria-busy、状态条说明；解除时收起状态条。 */
+function setDialogBusy(record: DialogRecord, busy: boolean, reason: string | undefined): void {
+  record.busy = busy
+  record.busyReason =
+    typeof reason === 'string' && reason.trim() !== '' ? reason : t('bio-ui.dialog.9')
+  record.root.classList.toggle('is-busy', busy)
+  if (busy) record.root.setAttribute('aria-busy', 'true')
+  else record.root.removeAttribute('aria-busy')
+  record.statusStrip.textContent = busy ? record.busyReason : ''
+  record.statusStrip.hidden = !busy
+}
+
+/**
+ * Enter 是否该被当成"提交"：纯输入控件才算。
+ *
+ * 多行文本的 Enter 是换行；按钮/链接的 Enter 是它自己的动作（再拦一次会
+ * 双触发）；下拉的 Enter 是展开/选中。只有单行输入/复选框/普通容器才换成提交。
+ */
+function acceptsEnterSubmit(target: unknown): boolean {
+  let node = target as { tagName?: unknown; parentNode?: unknown } | null
+  let depth = 0
+  while (node !== null && typeof node === 'object' && depth < 4) {
+    const tag = typeof node.tagName === 'string' ? node.tagName.toUpperCase() : ''
+    if (tag === 'TEXTAREA' || tag === 'BUTTON' || tag === 'A' || tag === 'SELECT') return false
+    node = node.parentNode as { tagName?: unknown; parentNode?: unknown } | null
+    depth += 1
+  }
+  return true
+}
+
+/** 吞掉这次 Esc：不让同一按键继续关下层的抽屉/窗口。 */
+function swallowEsc(event: KeyboardEvent): void {
+  const stop = (event as { stopPropagation?: () => void }).stopPropagation
+  if (typeof stop === 'function') stop.call(event)
+  if (typeof event.preventDefault === 'function') event.preventDefault()
 }
 
 /** 焦点陷阱：只在模态窗口里调用。 */

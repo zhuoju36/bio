@@ -126,11 +126,30 @@ export {
   configureDialogs,
   listDialogs,
   openDialog,
+  resolveDialogDocument,
 } from './dialog.ts'
 export type {
   DialogHandle,
   DialogHostOptions,
+  DialogInitialFocus,
   DialogOptions,
   DialogResizeTarget,
+  DialogSize,
   DialogViewport,
 } from './dialog.ts'
+export { DIALOG_SIZES } from './dialog.ts'
+export {
+  MESSAGE_DIALOG_IDS,
+  MESSAGE_DIALOG_STYLES,
+  alertDialog,
+  confirmDialog,
+  messageDialogApi,
+  promptDialog,
+} from './message-dialogs.ts'
+export type {
+  AlertDialogOptions,
+  ConfirmDialogOptions,
+  MessageDialogApi,
+  MessageTone,
+  PromptDialogOptions,
+} from './message-dialogs.ts'
