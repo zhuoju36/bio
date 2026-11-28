@@ -167,14 +167,30 @@ test('布局：输入条（输入框 + 上下文 chip + / 提示）、提案卡�
   assert.ok(container.textContent.includes(translate('zh-CN', 'ai.slash-hint')))
   assert.equal(input.getAttribute('aria-label'), translate('zh-CN', 'ai.input-aria'))
 
-  // 上下文 chip：工作区 / 选中 N 构件 / 固定单位（+ 无工具时的能力提示）
-  assert.match(container.textContent, /门式刚架/)
+  // 上下文 chip：选中 N 构件 / 单位（+ 无工具时的能力提示）。
+  // P161：入口不复述工作区/项目名——名字是用户自己在下拉里选的，且工作区
+  // 切换由外壳标题栏表达；重复一次只会挤窄真正会变的 chip。
   assert.ok(
     container.textContent.includes(translate('zh-CN', 'ai.selected-members', { count: 1 })),
   )
   assert.match(container.textContent, /m·kN/)
 
   const chipTexts = findByClass(container, 'bio-ai-chip').map((chip) => chip.textContent ?? '')
+  assert.deepEqual(
+    chipTexts,
+    [
+      translate('zh-CN', 'ai.selected-members', { count: 1 }),
+      'm·kN',
+      translate('zh-CN', 'ai.no-tools'),
+    ],
+    '入口 chip 只保留选中数 / 单位 / 能力提示，不复述工作区名',
+  )
+  assert.ok(!chipTexts.includes('门式刚架'), '入口 chip 不得出现项目/工作区名')
+  // 但工作区没有丢：上下文抽屉的「工作区」行仍然给（P161 只要求入口不显示）。
+  const contextPane = findByClass(container, 'bio-ai-ctx')[0]
+  assert.ok(contextPane, '上下文抽屉必须存在')
+  assert.match(contextPane.textContent ?? '', /工作区/)
+  assert.match(contextPane.textContent ?? '', /门式刚架/)
   // 审计条目 ⑥：状态栏已经显示「派生 v27」，底栏 chip 不再复述。
   assert.ok(!chipTexts.some((text) => text.includes('派生')), 'chips 不应再出现派生指纹')
   // 但指纹没有丢：下方「本轮上下文」仍然给（排障要看）。
@@ -211,10 +227,25 @@ test('语言切换：常驻输入条的占位 / 指令 / 能力 chip 跟着变�
     const chipsEn = findByClass(container, 'bio-ai-chip').map((chip) => chip.textContent ?? '')
     assert.ok(chipsEn.includes(translate('en-US', 'ai.no-tools')), '能力 chip 应是英文')
     assert.ok(!chipsEn.includes(translate('zh-CN', 'ai.no-tools')), '能力 chip 不应残留中文')
+    assert.ok(!chipsEn.includes('门式刚架'), '切语言后入口 chip 仍不显示工作区名')
   } finally {
     setLocale('zh-CN')
   }
   assert.equal(input.placeholder, translate('zh-CN', 'ai.input-placeholder'))
+})
+
+test('入口 chip：没有选中、工具可用时只剩单位 chip，不留空白占位', async () => {
+  const { container } = mountPanel({
+    getTools: () => fakeTools([{ name: 'struct.model_info', impact: 'read' }]),
+    getWorkspace: () => ({ id: 'demo', name: '门式刚架' }),
+    getSelection: () => undefined,
+    storage: createMemoryStorage(),
+  })
+  await flush()
+  const chipTexts = findByClass(container, 'bio-ai-chip').map((chip) => chip.textContent ?? '')
+  assert.deepEqual(chipTexts, ['m·kN'], '只该有单位一个 chip（工作区名不会占位）')
+  const chipsRow = findByClass(container, 'bio-ai-chips')[0]
+  assert.equal(chipsRow.childNodes.length, 1, 'chip 容器里只有一个子元素，不留下空 chip')
 })
 
 /* ────────────────────────────── 状态栏 ────────────────────────────── */

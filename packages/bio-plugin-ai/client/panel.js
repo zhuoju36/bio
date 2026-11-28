@@ -123,7 +123,8 @@ function defaultGetSelection() {
  * @param options.session 会话客户端注入（默认 `/api/ai/session` + localStorage）
  * @param options.getTools `() => tools | null`，缺省读 `window.__draftTools`
  * @param options.resolveSource `() => 结构数据源 | undefined`
- * @param options.getWorkspace `() => WorkspaceInfo | null`，放进工作区 chip
+ * @param options.getWorkspace `() => WorkspaceInfo | null`，放进上下文抽屉的「工作区」行
+ *   （输入条 chip 不再显示项目名，见 `renderChips`）
  * @param options.getSelection `() => 当前选择`，放进"选中 N 构件"chip
  * @param options.readStatus `(signal) => Promise<{configured, provider, providerLabel, model} | null>`
  * @param options.storage localStorage 形状的存储（历史命令）
@@ -779,7 +780,9 @@ export function createAssistantPanel(options = {}) {
           const chip = el('span', `bio-chip bio-ai-chip ${className ?? ''}`.trim(), text)
           chips.append(chip)
         }
-        if (context.workspaceName !== undefined) add(context.workspaceName)
+        // 入口 chip 不复述项目/工作区名：用户刚在工作区下拉里选过它，38px 的
+        // 常驻条只为它留位置会把真正会变的「选中 N 构件 / 单位」挤窄。工作区名
+        // 仍在下方「本轮上下文」的「工作区」行（P161 用户裁决）。
         if (context.selectedCount > 0) {
           add(t('ai.selected-members', { count: context.selectedCount }), 'is-accent')
         }
