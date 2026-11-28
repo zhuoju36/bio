@@ -4,7 +4,7 @@
 - 检查项：41/41 PASS；FAIL 0
 - 运行：完成
 
-演示服务 PID=3499626（端口 5231，数据 /tmp/p171-arch-data）
+演示服务 PID=3523071（端口 5231，数据 /tmp/p171-arch-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5231
 PASS 演示服务已启动且 /api/geo/state 可读：true
 PASS 初始文档 version=2：2
@@ -50,14 +50,15 @@ PASS 锁定层拾取给出提示：已创建点 pt-1。 | 已创建图层 ly-2�
 截图 p171-03-locked-layer.png
 PASS pt-1 移到 ly-2
 截图 p171-04-assign-layer.png
-PASS 删除当前层 409 原文：已创建图层 ly-2。 | 已创建点 pt-2。 | 对象 pt-2 所在图层已锁定，无法选择。 | 已把 1 个对象移到图层 承重墙。 | 图层 ly-2 是当前图层，不能删除；请先切换到其它图层
+PASS 删除有对象的层弹出 moveTo 对话框
+PASS 删除当前层 409 原文：图层 ly-2 是当前图层，不能删除；请先切换到其它图层
 PASS 删除当前层失败后图层仍在
 截图 p171-05-delete-current.png
 PASS API 切回当前层 ly-1：200
 PASS 删除在用层 409 geo-layer-in-use：{"code":"geo-layer-in-use","message":"图层 ly-2 上还有 2 个对象（pt-1, pt-2），不能删除；请用 moveTo 指定迁移图层，或先移动这些对象","layerId":"ly-2","objectIds":["pt-1","pt-2"]}
 PASS 409 列出 2 个对象：["pt-1","pt-2"]
-PASS moveTo 删除层 200：200
-PASS ly-2 已删除
+PASS 对象迁移到 ly-1：["ly-1","ly-1"]
+截图 p171-06-move-delete.png
 PASS 保存 v2 = 200：200
 PASS 磁盘文件 v2 含 layers：{"version":2,"layers":1}
 PASS 打开 v1 文件 = 200：200

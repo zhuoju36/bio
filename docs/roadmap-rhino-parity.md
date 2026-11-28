@@ -94,7 +94,7 @@ SubD/QuadRemesh、渲染/出图、插件脚本生态、IFC 交换（P3 另立）
 > 进度（2026-11-28）：M1a（p169 61/61）、M1b 内核 + M2a 曲线（p170 58/58）、
 > P171 图层（41/41）、M2b 曲线编辑内核（样条/求交/分割/修剪/偏移）、
 > M3 曲面第一批（[p172-surfaces.md](p172-surfaces.md)，42/42）已落地。
-> M2b UI、M3 的 loft/sweep/patch UI、M4–M8 未开工。
+> M2b UI、M4–M8 未开工；M3 的 loft/sweep/patch UI 已完成（p172b 65/65）。
 
 ```
 M1 底座 ──┬─ M2 曲线 ── M3 曲面 ── M4 B-rep

@@ -10,10 +10,9 @@
 - **文档对象**：拉伸/旋转/放样/扫掠/四边 patch 五种生成曲面 + 既有平面面；
 - **内核**：planar/extrude/revolve/loft/sweep/patch 构造、面积、包围盒、网格化；
 - **HTTP**：`/api/geo/surface*`（建/网格/释放）、`GET /api/geo/surface-spec?objectId=…`；
-- **UI**：拉伸面/旋转面创建（轮廓拾取 + 参数对话框）、内核网格显示、选择/属性、图层过滤。
+- **UI**：拉伸面/旋转面创建（轮廓拾取 + 参数对话框）、放样/扫掠/四边补面创建（分段拾取）、内核网格显示、选择/属性、图层过滤。
 
-**未做**：loft/sweep/patch 的创建 UI（文档/内核/API 已支持，界面上暂只能由 API 建）、
-曲面修剪/未修剪/缝合/偏移/加厚（M4）、内核曲面射线拾取、曲面参与 body 布尔/IO。
+**未做**：曲面修剪/未修剪/缝合/偏移/加厚（M4）、内核曲面射线拾取、曲面参与 body 布尔/IO。
 
 ## 2. 文档模型（`ArchDocument v2` 扩展）
 
@@ -42,7 +41,11 @@
 ## 4. UI（P172）
 
 - 命令：`cad3d.geo.extrude-surface` 拉伸面…（拾取轮廓 → dx/dy/dz）、
-  `cad3d.geo.revolve-surface` 旋转面…（拾取轮廓 → 轴 origin/direction + 角度°）；
+  `cad3d.geo.revolve-surface` 旋转面…（拾取轮廓 → 轴 origin/direction + 角度°）、
+  `cad3d.geo.loft-surface` 放样面…（两段截面，各 ≥3 点）、
+  `cad3d.geo.sweep-surface` 扫掠面…（轮廓 ≥3 点 + 路径 ≥2 点）、
+  `cad3d.geo.patch-surface` 四边补面…（4 段边界，每条 ≥2 点）；
+  分段拾取 Enter/双击结束本段、Esc 取消整条；角点重合时自动换用同坐标的另一个点（文档层禁止跨边界复用 id）；
 - 内核会话（`geo-surface-session.js`）：对每个曲面对象
   `surface-spec → create → tessellate`，按定义哈希缓存；定义变/删除时 dispose+重建；
   文件断开时错误原文进面板，不伪造网格/面积；
@@ -52,15 +55,17 @@
 
 ## 5. 验收数字
 
-- p172 真机 **42/42**：4 点轮廓 → 拉伸面（面积 **40.000 m²**、网格就绪、面板类型/包围盒/图层）、
-  旋转面 180°（面积 **125.664 m²**）、隐藏/锁定层行为、控制台 0 非预期 error；
+- p172 真机 **42/42**（拉伸/旋转）+ **p172b 65/65**（放样/扫掠/补面）：
+  拉伸 4×2×2 面积 **40.000 m²**、旋转 180° 面积 **125.664 m²**、
+  放样两截面面积 **24.000 m²**、扫掠矩形沿 L 形路径面积 **40.000 m²**（10 面）、
+  四边补面 4×2 面积 **8.000 m²**、隐藏/锁定层行为、控制台 0 非预期 error；
 - 客户端 130 tests、bio-geo/model + geo-api 87 tests、内核 42 tests（四套）全 0 fail；
 - typecheck 0、check:styles 新增 0。
 
 ## 6. 已知偏差 / 后续
 
 - 平面面仍用客户端三角形显示（内核会话也支持，后续统一）；
-- loft/sweep/patch 创建 UI 未做；曲面修剪/缝合/偏移/加厚属 M4；
+- loft/sweep/patch 创建 UI 已完成；曲面修剪/缝合/偏移/加厚属 M4；
 - 曲面内核对象是会话态 `surface-N`，不进文档；文档只存定义，重开重建；
 - 椭圆 offset 长度偏低 0.34%、样条 offset 不支持（M2b 内核已如实报 422）；
 - 下一步：M2b UI（样条/求交/修剪/偏移的文档化）、M4 B-rep、loft/sweep/patch UI。

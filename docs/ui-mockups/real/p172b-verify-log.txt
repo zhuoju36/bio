@@ -1,0 +1,76 @@
+# P172B 真机验收（放样/扫掠/四边补面 UI）
+
+- 端口 5243；数据 /tmp/p172b-arch-data
+- 检查项：65/65 PASS；FAIL 0
+- 运行：完成
+
+演示服务 PID=3523619（端口 5243，数据 /tmp/p172b-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5243
+PASS 演示服务已启动且 /api/geo/state 可读：true
+PASS API 创建点 loft-A (-4,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 loft-A (0,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 loft-A (0,2,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 loft-A (-4,2,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 loft-B (-4,0,2)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 loft-B (0,0,2)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 loft-B (0,2,2)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 loft-B (-4,2,2)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 sweep-profile (2,-1,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 sweep-profile (4,-1,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 sweep-profile (4,1,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 sweep-profile (2,1,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 sweep-path (3,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 sweep-path (3,0,3)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 sweep-path (5,0,3)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 patch-corner (-4,-4,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 patch-corner (0,-4,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 patch-corner (0,-2,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 patch-corner (-4,-2,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 patch-corner (-4,-4,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 patch-corner (0,-4,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 patch-corner (0,-2,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 patch-corner (-4,-2,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS 命令存在：cad3d.geo.loft-surface
+PASS 命令已启用：cad3d.geo.loft-surface
+PASS 命令存在：cad3d.geo.sweep-surface
+PASS 命令已启用：cad3d.geo.sweep-surface
+PASS 命令存在：cad3d.geo.patch-surface
+PASS 命令已启用：cad3d.geo.patch-surface
+PASS 取消前已进入拾取并有进度：第 1/2 段：已选 1 个点（第 1 个截面，≥3 点后 Enter / 双击结束，Esc 取消）。
+PASS Esc 取消整条命令：提示清空
+PASS Esc 取消后不创建对象
+PASS 放样进入第 1 段拾取（视口窄条）：放样面（第 1/2 段）：连续点选第 1 个截面（≥3 点），Enter / 双击结束本段（Esc 取消整条命令）
+PASS 提示「第 1/2 段」：放样面（第 1/2 段）：连续点选第 1 个截面（≥3 点），Enter / 双击结束本段（Esc 取消整条命令）
+PASS 段间提示「第 2/2 段」：放样面（第 2/2 段）：连续点选第 2 个截面（≥3 点），Enter / 双击结束本段（Esc 取消整条命令）
+PASS 放样面 id = sf-1：sf-1
+PASS 放样 sections = 两次拾取的点序列：[["pt-1","pt-2","pt-3","pt-4"],["pt-5","pt-6","pt-7","pt-8"]]
+PASS 成功后自动选中新曲面：sf-1
+PASS 放样 surfaceId 就绪：{"objectId":"sf-1","kind":"loft-surface","definitionHash":"{\"kind\":\"loft-surface\",\"sections\":[[[-4,0,0],[0,0,0],[0,2,0],[-4,2,0]],[[-4,0,2],[0,0,2],[0,2,2],[-4,2,2]]]}","surfaceId":"surface-1","area":24,"info":{"surfaceId":"surface-1","kind":"loft","area":24,"bounds":{"min":[-4,0,0],"max":[0,2,2]},"faceCount":4},"faceCount":4,"loading":false,"error":null,"hasMesh":true}
+PASS 放样内核面积 = 24：24
+PASS 放样内核无错误：{"objectId":"sf-1","kind":"loft-surface","definitionHash":"{\"kind\":\"loft-surface\",\"sections\":[[[-4,0,0],[0,0,0],[0,2,0],[-4,2,0]],[[-4,0,2],[0,0,2],[0,2,2],[-4,2,2]]]}","surfaceId":"surface-1","area":24,"info":{"surfaceId":"surface-1","kind":"loft","area":24,"bounds":{"min":[-4,0,0],"max":[0,2,2]},"faceCount":4},"faceCount":4,"loading":false,"error":null,"hasMesh":true}
+PASS 面板类型「放样面」：选中对象 |  | ID | sf-1 | 类型 | 放样面 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 轮廓点数 | 8 个 | 面积 | 24.000 m² | 内核面数 | 4 | 内核曲面 | surface-1 | 包围盒 | (-4.000, 0.000, 0.000) ~ (0.000, 2.000, 2.000) m
+PASS 面板面积 24.000 m²：选中对象 |  | ID | sf-1 | 类型 | 放样面 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 轮廓点数 | 8 个 | 面积 | 24.000 m² | 内核面数 | 4 | 内核曲面 | surface-1 | 包围盒 | (-4.000, 0.000, 0.000) ~ (0.000, 2.000, 2.000) m
+截图 p172b-01-loft.png
+PASS 扫掠进入第 1 段拾取：扫掠面（第 1/2 段）：连续点选闭合轮廓（≥3 点），Enter / 双击结束本段（Esc 取消整条命令）
+PASS 扫掠段间提示「第 2/2 段」：扫掠面（第 2/2 段）：连续点选路径（≥2 点），Enter / 双击结束本段（Esc 取消整条命令）
+PASS 双击结束扫掠路径段无重复点错误：已创建放样面 sf-1。 | 已创建扫掠面 sf-2。
+PASS 扫掠面 id = sf-2：sf-2
+PASS 扫掠 profile/path 与两次拾取一致：{"profile":["pt-9","pt-10","pt-11","pt-12"],"path":["pt-13","pt-14","pt-15"]}
+PASS 扫掠内核面积 = 40：40
+PASS 扫掠内核无错误：{"objectId":"sf-2","kind":"sweep-surface","definitionHash":"{\"kind\":\"sweep-surface\",\"profile\":[[2,-1,0],[4,-1,0],[4,1,0],[2,1,0]],\"path\":[[3,0,0],[3,0,3],[5,0,3]]}","surfaceId":"surface-2","area":40,"info":{"surfaceId":"surface-2","kind":"sweep","area":40,"bounds":{"min":[2,-1,0],"max":[6,1,3]},"faceCount":10},"faceCount":10,"loading":false,"error":null,"hasMesh":true}
+PASS 面板类型「扫掠面」：选中对象 |  | ID | sf-2 | 类型 | 扫掠面 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 轮廓点数 | 4 个 | 面积 | 40.000 m² | 内核面数 | 10 | 内核曲面 | surface-2 | 包围盒 | (2.000, -1.000, 0.000) ~ (6.000, 1.000, 3.000) m
+截图 p172b-02-sweep.png
+PASS 四边补面进入第 1 段拾取：四边补面（第 1/4 段）：连续点选第 1 条边界（≥2 点），Enter / 双击结束本段（Esc 取消整条命令）
+PASS 段间提示「第 2/4 段」：四边补面（第 2/4 段）：连续点选第 2 条边界（≥2 点），Enter / 双击结束本段（Esc 取消整条命令）
+PASS 段间提示「第 3/4 段」：四边补面（第 3/4 段）：连续点选第 3 条边界（≥2 点），Enter / 双击结束本段（Esc 取消整条命令）
+PASS 段间提示「第 4/4 段」：四边补面（第 4/4 段）：连续点选第 4 条边界（≥2 点），Enter / 双击结束本段（Esc 取消整条命令）
+PASS 补面 id = sf-3：sf-3
+PASS 四条边界使用同坐标的另一个点、互不复用 id：[["pt-16","pt-17"],["pt-21","pt-18"],["pt-22","pt-19"],["pt-23","pt-20"]]
+PASS 补面内核面积 = 8：8.000000000000092
+PASS 补面无内核错误：{"objectId":"sf-3","kind":"patch-surface","definitionHash":"{\"kind\":\"patch-surface\",\"boundaries\":[[[-4,-4,0],[0,-4,0]],[[0,-4,0],[0,-2,0]],[[0,-2,0],[-4,-2,0]],[[-4,-2,0],[-4,-4,0]]]}","surfaceId":"surface-3","area":8.000000000000092,"info":{"surfaceId":"surface-3","kind":"patch","area":8.000000000000092,"bounds":{"min":[-4,-4,0],"max":[0,-2,0]},"faceCount":1},"faceCount":1,"loading":false,"error":null,"hasMesh":true}
+PASS 面板类型「补面」：选中对象 |  | ID | sf-3 | 类型 | 补面 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 轮廓点数 | 8 个 | 面积 | 8.000 m² | 内核面数 | 1 | 内核曲面 | surface-3 | 包围盒 | (-4.000, -4.000, 0.000) ~ (0.000, -2.000, 0.000) m
+PASS 面板轮廓点数 8 个：选中对象 |  | ID | sf-3 | 类型 | 补面 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 轮廓点数 | 8 个 | 面积 | 8.000 m² | 内核面数 | 1 | 内核曲面 | surface-3 | 包围盒 | (-4.000, -4.000, 0.000) ~ (0.000, -2.000, 0.000) m
+截图 p172b-03-patch.png
+PASS 页面无 pageerror：[]
+PASS 控制台无非预期 error：[]
+PASS toast 无错误/重复提示：已创建扫掠面 sf-2。 | 已创建四边补面 sf-3。

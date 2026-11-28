@@ -11,7 +11,7 @@
  *  ② 图层面板：默认层行/当前徽标/对象数、状态栏「图层：…」、6 条图层命令；
  *  ③ 新建图层（名称+颜色）→ 切换当前层 → 新点归属新层；
  *  ④ 隐藏层：对象不渲染/不可拾取；锁定层：可显示不可选并提示；
- *  ⑤ 选中对象「移到图层…」；删除当前层/在用层 409 原文；
+ *  ⑤ 选中对象「移到图层…」；删除层走 moveTo 对话框；当前层 409 内联、在用层迁移后删除；
  *  ⑥ 保存/打开 v2；写入 v1 文件后打开自动迁移为 v2 默认层；
  *  ⑦ 控制台 0 非预期 error。
  *
@@ -279,26 +279,48 @@ try {
   await page.screenshot({ path: resolve(HERE, 'p171-04-assign-layer.png') })
   note('截图 p171-04-assign-layer.png')
 
-  // 删除当前层 → 409
+  // 删除当前层：先出 moveTo 对话框，提交后 409 内联、不关窗
   await layerRow('ly-2').locator('[data-layer-action="delete"]').click()
-  await wait(700)
-  const deleteCurrentToast = await toasts()
-  expect(/当前图层|geo-layer-current/.test(deleteCurrentToast), '删除当前层 409 原文', deleteCurrentToast.slice(0, 200))
+  await page.waitForSelector('[data-geo-dialog="layer-delete"]', { timeout: 15000 })
+  expect(
+    (await page.locator('[data-geo-dialog="layer-delete"] [data-geo-param="moveTo"]').count()) === 1,
+    '删除有对象的层弹出 moveTo 对话框',
+  )
+  await page.locator('.bio-geo-dialog-footer [data-action="submit"]').click()
+  await waitUntil(
+    async () =>
+      (await page.locator('[data-geo-dialog="layer-delete"] .bio-geo-inline-error').isVisible()) === true,
+    '当前层 409 内联',
+  )
+  const deleteCurrentError = await page
+    .locator('[data-geo-dialog="layer-delete"] .bio-geo-inline-error')
+    .innerText()
+  expect(/当前图层/.test(deleteCurrentError), '删除当前层 409 原文', deleteCurrentError.slice(0, 200))
   expect((await layerRows()).some((layer) => layer.id === 'ly-2'), '删除当前层失败后图层仍在')
   await page.screenshot({ path: resolve(HERE, 'p171-05-delete-current.png') })
   note('截图 p171-05-delete-current.png')
+  await page.locator('.bio-geo-dialog-footer [data-action="cancel"]').click()
+  await page.waitForSelector('[data-geo-dialog="layer-delete"]', { state: 'detached', timeout: 15000 })
 
-  // API：删在用层 409 → moveTo 删除
+  // API 切回 ly-1；删在用层 409
   const switchCurrent = await postJson('/api/geo/layers/current', { id: 'ly-1' })
   expect(switchCurrent.status === 200, 'API 切回当前层 ly-1', String(switchCurrent.status))
+  await page.evaluate(() => window.__cad3dGeo.session.load())
+  await waitUntil(async () => (await geoState()).document.currentLayerId === 'ly-1', 'UI 当前层 ly-1')
   const inUse = await postJson('/api/geo/layers/delete', { id: 'ly-2' })
   expect(inUse.status === 409 && inUse.json?.error?.code === 'geo-layer-in-use', '删除在用层 409 geo-layer-in-use', JSON.stringify(inUse.json?.error))
   expect(Array.isArray(inUse.json?.error?.objectIds) && inUse.json.error.objectIds.length === 2, '409 列出 2 个对象', JSON.stringify(inUse.json?.error?.objectIds))
-  const moved = await postJson('/api/geo/layers/delete', { id: 'ly-2', moveTo: 'ly-1' })
-  expect(moved.status === 200, 'moveTo 删除层 200', String(moved.status))
-  await page.evaluate(() => window.__cad3dGeo.session.load())
-  await waitUntil(async () => (await docObjects()).every((object) => object.layerId === 'ly-1'), '对象移到 ly-1')
-  expect((await layerRows()).every((layer) => layer.id !== 'ly-2'), 'ly-2 已删除')
+
+  // UI：走 moveTo 对话框，迁移到 ly-1 后删除 ly-2
+  await layerRow('ly-2').locator('[data-layer-action="delete"]').click()
+  await page.waitForSelector('[data-geo-dialog="layer-delete"]', { timeout: 15000 })
+  await page.locator('[data-geo-dialog="layer-delete"] [data-geo-param="moveTo"]').selectOption('ly-1')
+  await page.locator('.bio-geo-dialog-footer [data-action="submit"]').click()
+  await page.waitForSelector('[data-geo-dialog="layer-delete"]', { state: 'detached', timeout: 15000 })
+  await waitUntil(async () => (await layerRows()).every((layer) => layer.id !== 'ly-2'), 'UI moveTo 删除 ly-2')
+  expect((await docObjects()).every((object) => object.layerId === 'ly-1'), '对象迁移到 ly-1', JSON.stringify((await docObjects()).map((object) => object.layerId)))
+  await page.screenshot({ path: resolve(HERE, 'p171-06-move-delete.png') })
+  note('截图 p171-06-move-delete.png')
 
   // 保存/打开 v2 + v1 迁移
   const saved = await postJson('/api/geo/save')
