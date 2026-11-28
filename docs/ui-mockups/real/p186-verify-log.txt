@@ -1,0 +1,133 @@
+# P186 真机验收（M7 CPlane 工作平面 + 命令行）
+
+- 端口 5255；数据 /tmp/p186-acc-data；工作区 /tmp/p186-acc-workspace；BIO_PROFILE=arch-scheme
+- 检查项：85/85 PASS；FAIL 0
+- 运行：完成
+
+演示服务 PID=3630570（端口 5255，数据 /tmp/p186-acc-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5255
+PASS 演示服务已启动且 /api/geo/state 可读：200
+PASS GET /api/profile = 200：200
+PASS profile = arch-scheme：arch-scheme
+PASS 能力 cad3d = true：true
+PASS 三维视口 + 几何面板 + 调试钩子已挂载
+PASS 初始文档为空（0 对象）：0
+PASS 状态栏显示「工作平面：World XY」：profile arch-scheme · 客户端插件 2 · 能力 cad3d + ai | 三维内核未就绪 | 几何 · 0 对象 | 图层：默认图层 | 选择：无 | 捕捉：开 | 工作平面：World XY | 左栏 | 右栏 | 底栏
+PASS 调试钩子 cplane() = World XY：World XY
+PASS 钩子文案「工作平面：World XY」：工作平面：World XY
+PASS World XY 法向 = 世界 +Z：[0,0,1]
+PASS 视口已按 World XY 重建网格（getCPlane 与其一致）：{"name":"World XY","origin":[0,0,0],"xAxis":[1,0,0],"yAxis":[0,1,0],"normal":[0,0,1]}
+PASS 工作平面命令存在：cad3d.cplane.world
+PASS 工作平面命令存在：cad3d.cplane.top
+PASS 工作平面命令存在：cad3d.cplane.front
+PASS 工作平面命令存在：cad3d.cplane.right
+PASS 工作平面命令存在：cad3d.cplane.reset
+World 画布统计：painted=50859（4.88%），质心=(589.7, 316.3)
+PASS 初始画布已渲染工作平面网格（空文档下画面非空）：网格像素 50859/1042135
+截图 /home/zhuoju36/software-automation/bio-wt/qa186/docs/ui-mockups/real/p186-01-world.png
+PASS 截图 p186-01-world.png 已生成
+PASS API 造 2 个种子点（让多段线命令可用）：200
+PASS 种子点写入 UI 文档：2
+PASS 状态栏显示「工作平面：Front」：profile arch-scheme · 客户端插件 2 · 能力 cad3d + ai | 三维内核未就绪 | 几何 · 2 对象 | 图层：默认图层 | 选择：无 | 捕捉：开 | 工作平面：Front | 左栏 | 右栏 | 底栏
+PASS 调试钩子报告 Front：{"name":"Front","origin":[0,0,0],"xAxis":[1,0,0],"yAxis":[0,0,1],"normal":[0,-1,0],"label":"Front","text":"工作平面：Front","viewport":{"name":"Front","origin":[0,0,0],"xAxis":[1,0,0],"yAxis":[0,0,1],"normal":[0,-1,0]}}
+PASS Front 法向 = −Y：[0,-1,0]
+PASS Front 平面内 X 向右、Z 向上（网格竖立）：{"xAxis":[1,0,0],"yAxis":[0,0,1]}
+PASS 视口按 Front 重建网格（getCPlane 法向 −Y）：{"name":"Front","origin":[0,0,0],"xAxis":[1,0,0],"yAxis":[0,0,1],"normal":[0,-1,0]}
+PASS 切换工作平面不移动相机（画面变化只来自网格）：{"position":[5.500000000000001,-5.5,4.499999999999997],"target":[0,0,0.5],"up":[0,0,1]}
+PASS 切到 Front 后视口画面变化（网格立起，截图可见）：PNG 61170 B vs 51311 B
+PASS Front 网格仍已渲染：网格像素 43485
+PASS Front 网格画面质心较 World 明显移动（方向变化）：cy 379.0 vs 316.3
+PASS 多段线命令进入拾取模式（视口提示含「多段线」）：多段线：连续点选已有点，Enter / 双击结束（Esc 取消）
+PASS 视口提示「已选 2 个点」：已选 2 个点；Enter 或双击结束，Esc 取消。
+Front 折线 cv-1 实测坐标：[[-5,0,-4],[2,0,2]]
+PASS Front 多段线 2 个顶点：["pt-3","pt-4"]
+PASS Front 顶点坐标可解析：[[-5,0,-4],[2,0,2]]
+PASS Front 顶点 1 落在 XZ 工作平面（|y| < 1e-6）：[-5,0,-4]
+PASS Front 顶点 2 落在 XZ 工作平面（|y| < 1e-6）：[2,0,2]
+PASS Front 两个顶点 z 不同（在竖平面内拾取到不同高度）：-4 vs 2
+PASS Front 顶点坐标在合理范围内（|x|、|z| ≤ 30 m）：[[-5,0,-4],[2,0,2]]
+截图 /home/zhuoju36/software-automation/bio-wt/qa186/docs/ui-mockups/real/p186-02-front-polyline.png
+PASS 截图 p186-02-front-polyline.png 已生成
+PASS 状态栏显示「工作平面：Top」：profile arch-scheme · 客户端插件 2 · 能力 cad3d + ai | 三维内核 · 0 体 · 64.0 MB | 几何 · 5 对象 | 图层：默认图层 | 选中 1（1 多段线） | 捕捉：开 | 工作平面：Top | 左栏 | 右栏 | 底栏
+PASS 调试钩子报告 Top（与 World XY 同轴、按名字区分）：Top
+PASS Top 法向 = +Z：[0,0,1]
+PASS 视口按 Top 重建网格（getCPlane 一致）：{"name":"Top","origin":[0,0,0],"xAxis":[1,0,0],"yAxis":[0,1,0],"normal":[0,0,1]}
+Top 画布统计：painted=47444，质心=(645.8, 351.7)
+PASS 切到 Top 后视口画面变化（网格重新躺平）：PNG 51824 B vs 61170 B
+PASS Top 网格仍已渲染：网格像素 47444
+PASS Top 网格画面质心较 Front 明显移动（方向变化）：cy 351.7 vs 379.0
+PASS Top 视口提示「已选 2 个点」：已选 2 个点；Enter 或双击结束，Esc 取消。
+Top 折线 cv-2 实测坐标：[[0,-4,0],[3,-1,0]]
+PASS Top 多段线 2 个顶点：["pt-5","pt-6"]
+PASS Top 顶点坐标可解析：[[0,-4,0],[3,-1,0]]
+PASS Top 顶点 1 落在 XY 工作平面（|z| < 1e-6）：[0,-4,0]
+PASS Top 顶点 2 落在 XY 工作平面（|z| < 1e-6）：[3,-1,0]
+PASS Top 两个顶点 xy 不同（在平面内拾取到不同位置）：[0,-4] vs [3,-1]
+PASS Top 顶点坐标在合理范围内（|x|、|y| ≤ 30 m）：[[0,-4,0],[3,-1,0]]
+截图 /home/zhuoju36/software-automation/bio-wt/qa186/docs/ui-mockups/real/p186-03-top-polyline.png
+PASS 截图 p186-03-top-polyline.png 已生成
+PASS 状态栏显示「工作平面：Right」：profile arch-scheme · 客户端插件 2 · 能力 cad3d + ai | 三维内核 · 0 体 · 64.0 MB | 几何 · 8 对象 | 图层：默认图层 | 选中 1（1 多段线） | 捕捉：开 | 工作平面：Right | 左栏 | 右栏 | 底栏
+PASS 调试钩子报告 Right：{"name":"Right","origin":[0,0,0],"xAxis":[0,1,0],"yAxis":[0,0,1],"normal":[1,0,0],"label":"Right","text":"工作平面：Right","viewport":{"name":"Right","origin":[0,0,0],"xAxis":[0,1,0],"yAxis":[0,0,1],"normal":[1,0,0]}}
+PASS Right 法向 = +X：[1,0,0]
+PASS Right 平面内 Y 向右、Z 向上（网格竖立）：{"xAxis":[0,1,0],"yAxis":[0,0,1]}
+PASS 视口按 Right 重建网格（getCPlane 法向 +X）：{"name":"Right","origin":[0,0,0],"xAxis":[0,1,0],"yAxis":[0,0,1],"normal":[1,0,0]}
+Right 画布统计：painted=41561，质心=(685.2, 439.3)
+PASS 切到 Right 后视口画面变化（网格再转向）：PNG 51265 B vs 51824 B
+PASS Right 网格仍已渲染：网格像素 41561
+截图 /home/zhuoju36/software-automation/bio-wt/qa186/docs/ui-mockups/real/p186-04-right.png
+PASS 截图 p186-04-right.png 已生成
+PASS 初始命令行隐藏：true
+PASS 反引号唤起命令行（[data-role="cad3d-commandline"] 可见）
+PASS 命令行输入框自动获得焦点
+PASS l / line → 直线命令进入拾取（视口提示含「直线」）：直线：点选起点，再点终点（Esc 取消）
+PASS 命令执行成功后命令行自动关闭
+PASS Esc 退出直线拾取（提示条隐藏）
+PASS c / circle → 圆命令提示出现：圆：点选已有点作圆心（Esc 取消）
+PASS Esc 退出圆命令
+PASS ze / zoom → 缩放全图，不报错：已取消几何创建。 | 已取消几何创建。 | 已缩放到全部可见对象。
+PASS ? → 帮助列表出现（带命令总数）：命令（共 17 条，输入别名后回车）：
+PASS 帮助列表含 line / polyline 别名：命令（共 17 条，输入别名后回车）：
+p / point       点
+l / line        直线
+pl / polyline   多段线
+c / circle      圆
+a / arc         弧
+e / ellipse     椭圆
+s / spline      样条
+d / del         删除
+u / undo        撤销
+r / redo   
+PASS 帮助列表含 circle 别名：命令（共 17 条，输入别名后回车）：
+p / point       点
+l / line        直线
+pl / polyline   多段线
+c / circle      圆
+a / arc         弧
+e / ellipse     椭圆
+s / spline      样条
+d / del         删除
+u / undo        撤销
+r / redo   
+PASS 帮助列表在命令行内展开（命令行保持打开）
+截图 /home/zhuoju36/software-automation/bio-wt/qa186/docs/ui-mockups/real/p186-05-commandline.png
+PASS 截图 p186-05-commandline.png 已生成
+PASS zzz → 未注册提示（命令行输出）：未知命令「zzz」。输入 ? 查看命令列表。
+PASS zzz → 警告 toast：未知命令「zzz」。输入 ? 查看命令列表。
+PASS 未知命令后命令行保持打开（可改正）
+PASS 冒号「:」也能唤起命令行
+PASS 历史：执行 l 后 ↑ 出现 l：l
+PASS 命令历史包含已执行的 l：["l","c","ze","?","zzz","l"]
+PASS 收尾文档 8 个对象（2 种子点 + 4 构造点 + 2 折线）：8
+PASS 收尾工作平面保持 Right（命令间互不干扰）：Right
+PASS 页面无 pageerror：[]
+PASS 控制台无非预期 error（允许启动时内核端点的预期 503）：[]
+
+FAILED:
+
+服务端日志末尾：
+[bio-demo] 工作区根 1 个；默认根 /tmp/p186-acc-workspace；配置 /tmp/p186-acc-data/workspace-roots.json
+[bio-demo] 求解运行时：worker（worker_threads，femrs wasm）
+bio 最小 UI 已启动: http://127.0.0.1:5255
+求解结果目录: /tmp/p186-acc-data/struct-results
+profile: arch-scheme（建筑方案）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+装配: bio-plugin-ai, bio-plugin-cad3d
