@@ -14,6 +14,9 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  buildLoftPayload,
+  buildPatchPayload,
+  buildSweepPayload,
   createGeoCommands,
   createGeoLayerCommands,
   createGeoPickController,
@@ -122,7 +125,7 @@ function harness(overrides = {}) {
   }
 }
 
-test('命令表：建模页「几何」组，十七个命令的 id/标题/顺序固定（P172 加拉伸/旋转面）', () => {
+test('命令表：建模页「几何」组，二十个命令的 id/标题/顺序固定（P172 加剩余曲面）', () => {
   const { commands } = harness()
   assert.deepEqual(
     commands.map((command) => [
@@ -143,6 +146,9 @@ test('命令表：建模页「几何」组，十七个命令的 id/标题/顺序
       ['cad3d.geo.surface', '矩形面', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.extrude-surface', '拉伸面…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.revolve-surface', '旋转面…', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.loft-surface', '放样面…', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.sweep-surface', '扫掠面…', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.patch-surface', '四边补面…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.move', '移动点…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.delete', '删除', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.undo', '撤销', 'model', 'cad3d-geo', '几何'],
@@ -154,7 +160,7 @@ test('命令表：建模页「几何」组，十七个命令的 id/标题/顺序
   )
   assert.deepEqual(
     commands.map((command) => command.order),
-    [10, 20, 30, 40, 50, 60, 70, 80, 85, 86, 90, 100, 110, 120, 130, 140, 150],
+    [10, 20, 30, 40, 50, 60, 70, 80, 85, 86, 87, 88, 89, 90, 100, 110, 120, 130, 140, 150],
   )
   assert.ok(
     commands.every((command) => typeof command.icon === 'string' && command.icon.includes('<svg')),
@@ -907,4 +913,457 @@ test('轮廓拾取：点对象不足 3 个时 start 直接拒绝', () => {
   const revolve = controller.startRevolveSurface()
   assert.equal(revolve.ok, false)
   assert.match(revolve.message, /至少需要 3 个点对象/)
+})
+
+/* ─────────── P172/M3 第二批：放样/扫掠/四边补面命令与分段拾取 ─────────── */
+
+test('剩余曲面命令：点数门槛 6/5/8，未加载与忙时同样禁用', () => {
+  const five = harness({ document: makeDocument(5), objectCount: 5 })
+  assert.equal(five.byId('cad3d.geo.loft-surface').enabled(), false)
+  assert.match(five.byId('cad3d.geo.loft-surface').disabledReason(), /6 个点/)
+  assert.equal(five.byId('cad3d.geo.sweep-surface').enabled(), true)
+  assert.equal(five.byId('cad3d.geo.sweep-surface').disabledReason(), '')
+  assert.equal(five.byId('cad3d.geo.patch-surface').enabled(), false)
+  assert.match(five.byId('cad3d.geo.patch-surface').disabledReason(), /8 个点/)
+
+  five.setState({ document: makeDocument(6), objectCount: 6 })
+  assert.equal(five.byId('cad3d.geo.loft-surface').enabled(), true)
+  assert.equal(five.byId('cad3d.geo.patch-surface').enabled(), false)
+
+  five.setState({ document: makeDocument(8), objectCount: 8 })
+  assert.equal(five.byId('cad3d.geo.patch-surface').enabled(), true)
+  assert.equal(five.byId('cad3d.geo.patch-surface').disabledReason(), '')
+
+  const unloaded = harness({ loaded: false, document: null })
+  for (const id of [
+    'cad3d.geo.loft-surface',
+    'cad3d.geo.sweep-surface',
+    'cad3d.geo.patch-surface',
+  ]) {
+    assert.equal(unloaded.byId(id).enabled(), false, id)
+    assert.match(unloaded.byId(id).disabledReason(), /尚未加载/, id)
+  }
+  const busy = harness({ busy: true })
+  for (const id of [
+    'cad3d.geo.loft-surface',
+    'cad3d.geo.sweep-surface',
+    'cad3d.geo.patch-surface',
+  ]) {
+    assert.equal(busy.byId(id).enabled(), false, id)
+    assert.match(busy.byId(id).disabledReason(), /正在执行几何操作/, id)
+  }
+})
+
+test('buildLoftPayload：两截面 ≥3 点、点数一致、跨截面不复用点', () => {
+  assert.deepEqual(
+    buildLoftPayload(['pt-1', 'pt-2', 'pt-3'], ['pt-4', 'pt-5', 'pt-6']),
+    {
+      ok: true,
+      payload: {
+        kind: 'loft-surface',
+        sections: [
+          ['pt-1', 'pt-2', 'pt-3'],
+          ['pt-4', 'pt-5', 'pt-6'],
+        ],
+      },
+    },
+  )
+
+  const tooFew = buildLoftPayload(['pt-1', 'pt-2'], ['pt-3', 'pt-4', 'pt-5'])
+  assert.equal(tooFew.ok, false)
+  assert.match(tooFew.message, /第 1 个截面至少需要 3 个点/)
+
+  const empty = buildLoftPayload([], ['pt-1', 'pt-2', 'pt-3'])
+  assert.equal(empty.ok, false)
+  assert.match(empty.message, /不能为空/)
+
+  const notArray = buildLoftPayload(null, ['pt-1', 'pt-2', 'pt-3'])
+  assert.equal(notArray.ok, false)
+  assert.match(notArray.message, /必须是点引用数组/)
+
+  const badId = buildLoftPayload(['pt-1', 'pt-2', 3], ['pt-4', 'pt-5', 'pt-6'])
+  assert.equal(badId.ok, false)
+  assert.match(badId.message, /无效的点引用/)
+
+  const repeated = buildLoftPayload(['pt-1', 'pt-1', 'pt-2'], ['pt-4', 'pt-5', 'pt-6'])
+  assert.equal(repeated.ok, false)
+  assert.match(repeated.message, /重复/)
+
+  const reused = buildLoftPayload(
+    ['pt-1', 'pt-2', 'pt-3'],
+    ['pt-2', 'pt-4', 'pt-5'],
+  )
+  assert.equal(reused.ok, false)
+  assert.match(reused.message, /不能复用同一个点 pt-2/)
+
+  const uneven = buildLoftPayload(
+    ['pt-1', 'pt-2', 'pt-3'],
+    ['pt-4', 'pt-5', 'pt-6', 'pt-7'],
+  )
+  assert.equal(uneven.ok, false)
+  assert.match(uneven.message, /点数必须一致/)
+})
+
+test('buildSweepPayload：轮廓 ≥3、路径 ≥2，各自去重但允许交叉复用', () => {
+  assert.deepEqual(buildSweepPayload(['pt-1', 'pt-2', 'pt-3'], ['pt-4', 'pt-5']), {
+    ok: true,
+    payload: {
+      kind: 'sweep-surface',
+      profile: ['pt-1', 'pt-2', 'pt-3'],
+      path: ['pt-4', 'pt-5'],
+    },
+  })
+
+  const shortProfile = buildSweepPayload(['pt-1', 'pt-2'], ['pt-3', 'pt-4'])
+  assert.equal(shortProfile.ok, false)
+  assert.match(shortProfile.message, /扫掠轮廓至少需要 3 个点/)
+
+  const shortPath = buildSweepPayload(['pt-1', 'pt-2', 'pt-3'], ['pt-4'])
+  assert.equal(shortPath.ok, false)
+  assert.match(shortPath.message, /扫掠路径至少需要 2 个点/)
+
+  const emptyPath = buildSweepPayload(['pt-1', 'pt-2', 'pt-3'], [])
+  assert.equal(emptyPath.ok, false)
+  assert.match(emptyPath.message, /不能为空/)
+
+  const repeatedProfile = buildSweepPayload(
+    ['pt-1', 'pt-2', 'pt-1'],
+    ['pt-3', 'pt-4'],
+  )
+  assert.equal(repeatedProfile.ok, false)
+  assert.match(repeatedProfile.message, /重复/)
+
+  const repeatedPath = buildSweepPayload(
+    ['pt-1', 'pt-2', 'pt-3'],
+    ['pt-4', 'pt-4'],
+  )
+  assert.equal(repeatedPath.ok, false)
+  assert.match(repeatedPath.message, /重复/)
+
+  // 轮廓与路径允许共用同一个点（服务端语义如此），不应被客户端拦掉。
+  assert.deepEqual(buildSweepPayload(['pt-1', 'pt-2', 'pt-3'], ['pt-1', 'pt-4']), {
+    ok: true,
+    payload: {
+      kind: 'sweep-surface',
+      profile: ['pt-1', 'pt-2', 'pt-3'],
+      path: ['pt-1', 'pt-4'],
+    },
+  })
+
+  const notArray = buildSweepPayload(['pt-1', 'pt-2', 'pt-3'], null)
+  assert.equal(notArray.ok, false)
+  assert.match(notArray.message, /扫掠路径必须是点引用数组/)
+})
+
+test('buildPatchPayload：恰好 4 条边界、每条 ≥2 点、跨边界不复用点', () => {
+  assert.deepEqual(
+    buildPatchPayload([
+      ['pt-1', 'pt-2'],
+      ['pt-3', 'pt-4'],
+      ['pt-5', 'pt-6'],
+      ['pt-7', 'pt-8'],
+    ]),
+    {
+      ok: true,
+      payload: {
+        kind: 'patch-surface',
+        boundaries: [
+          ['pt-1', 'pt-2'],
+          ['pt-3', 'pt-4'],
+          ['pt-5', 'pt-6'],
+          ['pt-7', 'pt-8'],
+        ],
+      },
+    },
+  )
+
+  const three = buildPatchPayload([
+    ['pt-1', 'pt-2'],
+    ['pt-3', 'pt-4'],
+    ['pt-5', 'pt-6'],
+  ])
+  assert.equal(three.ok, false)
+  assert.match(three.message, /恰好 4 条边界（当前 3 条）/)
+
+  const five = buildPatchPayload([
+    ['pt-1', 'pt-2'],
+    ['pt-3', 'pt-4'],
+    ['pt-5', 'pt-6'],
+    ['pt-7', 'pt-8'],
+    ['pt-9', 'pt-10'],
+  ])
+  assert.equal(five.ok, false)
+  assert.match(five.message, /恰好 4 条边界（当前 5 条）/)
+
+  const notArray = buildPatchPayload(null)
+  assert.equal(notArray.ok, false)
+  assert.match(notArray.message, /4 条边界折线/)
+
+  const short = buildPatchPayload([
+    ['pt-1'],
+    ['pt-2', 'pt-3'],
+    ['pt-4', 'pt-5'],
+    ['pt-6', 'pt-7'],
+  ])
+  assert.equal(short.ok, false)
+  assert.match(short.message, /第 1 条边界至少需要 2 个点/)
+
+  const empty = buildPatchPayload([
+    [],
+    ['pt-1', 'pt-2'],
+    ['pt-3', 'pt-4'],
+    ['pt-5', 'pt-6'],
+  ])
+  assert.equal(empty.ok, false)
+  assert.match(empty.message, /不能为空/)
+
+  const repeatedInside = buildPatchPayload([
+    ['pt-1', 'pt-1'],
+    ['pt-2', 'pt-3'],
+    ['pt-4', 'pt-5'],
+    ['pt-6', 'pt-7'],
+  ])
+  assert.equal(repeatedInside.ok, false)
+  assert.match(repeatedInside.message, /重复/)
+
+  const reusedAcross = buildPatchPayload([
+    ['pt-1', 'pt-2'],
+    ['pt-2', 'pt-3'],
+    ['pt-4', 'pt-5'],
+    ['pt-6', 'pt-7'],
+  ])
+  assert.equal(reusedAcross.ok, false)
+  assert.match(reusedAcross.message, /第 2 条边界复用了已使用的点 pt-2/)
+
+  const badId = buildPatchPayload([
+    ['pt-1', false],
+    ['pt-2', 'pt-3'],
+    ['pt-4', 'pt-5'],
+    ['pt-6', 'pt-7'],
+  ])
+  assert.equal(badId.ok, false)
+  assert.match(badId.message, /无效的点引用/)
+})
+
+test('分段拾取：放样两截面 Enter 结束，最后一段组装 sections 并提交', async () => {
+  const state = makeState({ document: makeDocument(8), objectCount: 8 })
+  const created = []
+  const session = {
+    getState: () => state,
+    select: () => null,
+    getSelectedId: () => null,
+    create: async (payload) => {
+      created.push(payload)
+      return { ok: true, id: 'sf-1' }
+    },
+  }
+  const controller = createGeoPickController({ session, notify: () => {} })
+
+  assert.equal(controller.startLoftSurface().ok, true)
+  assert.equal(controller.getMode(), 'loft-surface')
+  for (const id of ['pt-1', 'pt-2', 'pt-3', 'pt-4']) {
+    controller.handlePick({ id, kind: 'point' })
+  }
+  const first = await controller.endSegment()
+  assert.equal(first.ok, true)
+  assert.equal(first.segment, 1)
+  assert.deepEqual(controller.getSegments(), [['pt-1', 'pt-2', 'pt-3', 'pt-4']])
+  assert.equal(controller.isActive(), true, '第 1 段结束仍留在命令里')
+
+  for (const id of ['pt-5', 'pt-6', 'pt-7', 'pt-8']) {
+    controller.handlePick({ id, kind: 'point' })
+  }
+  const done = await controller.endSegment()
+  assert.equal(done.ok, true)
+  assert.deepEqual(created, [
+    {
+      kind: 'loft-surface',
+      sections: [
+        ['pt-1', 'pt-2', 'pt-3', 'pt-4'],
+        ['pt-5', 'pt-6', 'pt-7', 'pt-8'],
+      ],
+    },
+  ])
+  assert.equal(controller.isActive(), false)
+  controller.dispose()
+})
+
+test('分段拾取：扫掠轮廓不足 3 点留在本段；路径齐后提交 profile/path', async () => {
+  const state = makeState({ document: makeDocument(7), objectCount: 7 })
+  const created = []
+  const messages = []
+  const session = {
+    getState: () => state,
+    select: () => null,
+    getSelectedId: () => null,
+    create: async (payload) => {
+      created.push(payload)
+      return { ok: true, id: 'sf-2' }
+    },
+  }
+  const controller = createGeoPickController({
+    session,
+    notify: (message, kind) => messages.push({ message, kind }),
+  })
+
+  assert.equal(controller.startSweepSurface().ok, true)
+  controller.handlePick({ id: 'pt-1', kind: 'point' })
+  controller.handlePick({ id: 'pt-2', kind: 'point' })
+  const short = await controller.endSegment()
+  assert.equal(short.ok, false)
+  assert.match(short.message, /至少需要 3 个点/)
+  assert.equal(controller.isActive(), true, '点数不足不能提前进入下一段')
+  assert.equal(messages[0].kind, 'warn')
+
+  controller.handlePick({ id: 'pt-3', kind: 'point' })
+  assert.equal((await controller.endSegment()).ok, true)
+  for (const id of ['pt-4', 'pt-5', 'pt-6']) {
+    controller.handlePick({ id, kind: 'point' })
+  }
+  const done = await controller.endSegment()
+  assert.equal(done.ok, true)
+  assert.deepEqual(created, [
+    {
+      kind: 'sweep-surface',
+      profile: ['pt-1', 'pt-2', 'pt-3'],
+      path: ['pt-4', 'pt-5', 'pt-6'],
+    },
+  ])
+  assert.equal(controller.isActive(), false)
+  controller.dispose()
+})
+
+test('分段拾取：patch 四段；同坐标的已用点自动换成另一个未用点', async () => {
+  const document = {
+    format: 'bio-arch',
+    version: 1,
+    units: 'm',
+    tolerance: 1e-6,
+    counters: { point: 8, curve: 0, surface: 0 },
+    objects: [
+      { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
+      { kind: 'point', id: 'pt-2', point: [0, 0, 0] },
+      { kind: 'point', id: 'pt-3', point: [4, 0, 0] },
+      { kind: 'point', id: 'pt-4', point: [4, 0, 0] },
+      { kind: 'point', id: 'pt-5', point: [4, 2, 0] },
+      { kind: 'point', id: 'pt-6', point: [4, 2, 0] },
+      { kind: 'point', id: 'pt-7', point: [0, 2, 0] },
+      { kind: 'point', id: 'pt-8', point: [0, 2, 0] },
+    ],
+  }
+  const state = makeState({ document, objectCount: 8 })
+  const created = []
+  const session = {
+    getState: () => state,
+    select: () => null,
+    getSelectedId: () => null,
+    create: async (payload) => {
+      created.push(payload)
+      return { ok: true, id: 'sf-3' }
+    },
+  }
+  const controller = createGeoPickController({ session, notify: () => {} })
+
+  // 视口在重合点上永远返回下标靠前的那个 id；这里按同样的行为模拟拾取。
+  const clickCorner = (id) => controller.handlePick({ id, kind: 'point' })
+  assert.equal(controller.startPatchSurface().ok, true)
+
+  clickCorner('pt-1')
+  clickCorner('pt-3')
+  assert.equal((await controller.endSegment()).ok, true)
+
+  clickCorner('pt-3') // 已用 → 自动换成同坐标的 pt-4
+  clickCorner('pt-5')
+  assert.equal((await controller.endSegment()).ok, true)
+
+  clickCorner('pt-5') // → pt-6
+  clickCorner('pt-7')
+  assert.equal((await controller.endSegment()).ok, true)
+
+  clickCorner('pt-7') // → pt-8
+  clickCorner('pt-1') // → pt-2
+  const done = await controller.endSegment()
+  assert.equal(done.ok, true)
+  assert.deepEqual(created, [
+    {
+      kind: 'patch-surface',
+      boundaries: [
+        ['pt-1', 'pt-3'],
+        ['pt-4', 'pt-5'],
+        ['pt-6', 'pt-7'],
+        ['pt-8', 'pt-2'],
+      ],
+    },
+  ])
+  assert.equal(controller.isActive(), false)
+  controller.dispose()
+})
+
+test('分段拾取：最后一段组装失败时 notify 原文并取消整条命令', async () => {
+  const state = makeState({ document: makeDocument(7), objectCount: 7 })
+  const created = []
+  const messages = []
+  const session = {
+    getState: () => state,
+    select: () => null,
+    getSelectedId: () => null,
+    create: async (payload) => {
+      created.push(payload)
+      return { ok: true, id: 'sf-1' }
+    },
+  }
+  const controller = createGeoPickController({
+    session,
+    notify: (message, kind) => messages.push({ message, kind }),
+  })
+
+  controller.startLoftSurface()
+  for (const id of ['pt-1', 'pt-2', 'pt-3']) controller.handlePick({ id, kind: 'point' })
+  await controller.endSegment()
+  for (const id of ['pt-4', 'pt-5', 'pt-6', 'pt-7']) {
+    controller.handlePick({ id, kind: 'point' })
+  }
+  const failed = await controller.endSegment()
+  assert.equal(failed.ok, false)
+  assert.match(failed.message, /点数必须一致/)
+  assert.deepEqual(created, [], '组装失败不发创建请求')
+  assert.equal(controller.isActive(), false)
+  assert.equal(messages[0].kind, 'error')
+  assert.match(messages[0].message, /点数必须一致/)
+
+  // Esc 取消整条命令：已结束的段也一并清空。
+  controller.startPatchSurface()
+  controller.handlePick({ id: 'pt-1', kind: 'point' })
+  await controller.endSegment()
+  controller.cancel()
+  assert.equal(controller.isActive(), false)
+  assert.deepEqual(controller.getSegments(), [])
+  controller.dispose()
+})
+
+test('分段拾取：跨段点到已用点且没有同坐标替代时立刻报重复', async () => {
+  const state = makeState({ document: makeDocument(8), objectCount: 8 })
+  const messages = []
+  const controller = createGeoPickController({
+    session: {
+      getState: () => state,
+      select: () => null,
+      getSelectedId: () => null,
+      create: async () => ({ ok: true, id: 'sf-1' }),
+    },
+    notify: (message, kind) => messages.push({ message, kind }),
+  })
+
+  controller.startPatchSurface()
+  controller.handlePick({ id: 'pt-1', kind: 'point' })
+  controller.handlePick({ id: 'pt-2', kind: 'point' })
+  await controller.endSegment()
+  const rejected = controller.handlePick({ id: 'pt-1', kind: 'point' })
+  assert.equal(rejected.ok, false)
+  assert.match(rejected.message, /重复点/)
+  assert.match(messages[0].message, /点 pt-1 已被本命令使用/)
+  assert.equal(messages[0].kind, 'error')
+  assert.equal(controller.isActive(), true, '报错后仍留在当前段，可继续换点')
+  controller.cancel()
+  controller.dispose()
 })
