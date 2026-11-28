@@ -1762,6 +1762,21 @@ test('修剪/偏移曲线：合法链零错误、source 白名单、自引用/�
     ),
   )
 
+  // 样条可以 trim，但 offset 内核不支持：文档层提前拒绝，避免“能保存、一调内核就失败”。
+  const splineOffset = validateArchDocument(
+    withObjects([
+      ...pointsOf,
+      { kind: 'spline', id: 'cv-1', layerId: 'ly-1', fitPoints: ['pt-1', 'pt-2'], closed: false },
+      { kind: 'offset-curve', id: 'cv-2', layerId: 'ly-1', source: 'cv-1', distance: 0.5 },
+    ]),
+  )
+  assert.ok(
+    splineOffset.some(
+      (issue) => issue.code === 'geo-offset-curve-invalid' && issue.message.includes('样条'),
+    ),
+    `期望样条 offset 被拒，实际：${splineOffset.map((issue) => issue.message).join(' | ')}`,
+  )
+
   // 引用缺失复用 geo-ref-missing。
   expectCode(
     withObjects([
