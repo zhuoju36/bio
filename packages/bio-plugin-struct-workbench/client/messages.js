@@ -2908,6 +2908,7 @@ export const workbenchMessages = {
     'workbench.group.nodal': 'Nodal loads', // needs-review
     'workbench.group.frame': 'Frame loads', // needs-review
     'workbench.group.surface': 'Surface loads', // needs-review
+    'workbench.group.solid': 'Solid loads', // needs-review
     'workbench.group.unload': 'Unload', // needs-review
     'workbench.group.solve': 'Solve', // needs-review
     'workbench.group.check': 'Check', // needs-review
