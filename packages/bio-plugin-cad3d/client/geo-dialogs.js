@@ -100,6 +100,30 @@ export const GEO_TRANSFORM_DIALOG_IDS = Object.freeze({
 /** 删除图层对话框稳定 id（P171 体验补齐：有对象时先选迁移目标层）。 */
 export const GEO_LAYER_DELETE_DIALOG_ID = 'bio-plugin-cad3d.geo.layer-delete'
 
+/** 脚本事务对话框稳定 id（M8/P185）。 */
+export const GEO_SCRIPT_DIALOG_ID = 'bio-plugin-cad3d.geo.script'
+
+/** AI 工具调用对话框稳定 id（M8/P185）。 */
+export const GEO_AI_TOOLS_DIALOG_ID = 'bio-plugin-cad3d.geo.ai-tools'
+
+/** 脚本对话框的“填入示例”：只建 3 个点，不引用任何既有 id，任何文档都能跑通。 */
+export const GEO_SCRIPT_SAMPLE = JSON.stringify(
+  {
+    actions: [
+      {
+        op: 'create',
+        objects: [
+          { kind: 'point', point: [0, 0, 0] },
+          { kind: 'point', point: [1, 0, 0] },
+          { kind: 'point', point: [2, 0, 0] },
+        ],
+      },
+    ],
+  },
+  null,
+  2,
+)
+
 /** M2a 的圆/椭圆平面固定为 XY（法向 +Z）。 */
 const FIXED_NORMAL = Object.freeze([0, 0, 1])
 
@@ -148,6 +172,42 @@ export const GEO_DIALOG_STYLES = `
 }
 .bio-geo-input[aria-invalid="true"] {
   border-color: var(--bio-error);
+}
+.bio-geo-field-textarea {
+  align-items: start;
+}
+.bio-geo-textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: calc(var(--bio-control-lg) * 4);
+  padding: var(--bio-space-2);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-field);
+  color: var(--bio-text);
+  font: inherit;
+  line-height: 1.45;
+  resize: vertical;
+}
+.bio-geo-textarea:focus {
+  outline: none;
+  border-color: var(--bio-accent-border);
+  box-shadow: 0 0 0 1px var(--bio-focus-ring-soft);
+}
+.bio-geo-textarea[aria-invalid="true"] {
+  border-color: var(--bio-error);
+}
+.bio-geo-checkbox {
+  width: var(--bio-space-4);
+  height: var(--bio-space-4);
+  accent-color: var(--bio-accent);
+}
+.bio-geo-dialog-example {
+  align-self: start;
+  min-width: 0;
+  height: var(--bio-control-sm);
+  padding: 0 var(--bio-space-2);
+  font-size: var(--bio-font-xs);
 }
 .bio-geo-inline-error {
   margin: 0;
@@ -271,7 +331,7 @@ function openDialogShell(api, config) {
       id: config.id,
       title: config.title,
       description: config.description,
-      size: 'compact',
+      size: config.size ?? 'compact',
       initialFocus: 'first-field',
       onClose: () => {
         openDialogIds.delete(config.id)
@@ -323,6 +383,46 @@ function openDialogShell(api, config) {
       })
       inputs.push(select)
       wrapper.append(label, select)
+      form.append(wrapper)
+      continue
+    }
+
+    if (field.control === 'textarea') {
+      // 脚本/参数 JSON 用 textarea：多行、等宽不重要，重要的是可读的换行与
+      // 可滚动高度；错误条仍由 wireForm 统一内联。
+      const textarea = doc.createElement('textarea')
+      textarea.className = 'bio-geo-textarea'
+      textarea.rows = field.rows ?? 8
+      textarea.autocomplete = 'off'
+      textarea.spellcheck = false
+      textarea.value = field.value
+      if (field.placeholder !== undefined) textarea.placeholder = field.placeholder
+      if (field.param !== undefined) textarea.setAttribute('data-geo-param', field.param)
+      textarea.setAttribute('aria-label', field.label)
+      textarea.addEventListener('input', () => {
+        textarea.setAttribute('aria-invalid', 'false')
+        error.hidden = true
+      })
+      wrapper.className = 'bio-geo-field bio-geo-field-textarea'
+      inputs.push(textarea)
+      wrapper.append(label, textarea)
+      form.append(wrapper)
+      continue
+    }
+
+    if (field.control === 'checkbox') {
+      // 布尔字段（AI 的 confirm）：值从 `checked` 读，不写进 value。
+      const checkbox = doc.createElement('input')
+      checkbox.type = 'checkbox'
+      checkbox.className = 'bio-geo-checkbox'
+      checkbox.checked = field.value === true
+      if (field.param !== undefined) checkbox.setAttribute('data-geo-param', field.param)
+      checkbox.setAttribute('aria-label', field.label)
+      checkbox.addEventListener('change', () => {
+        error.hidden = true
+      })
+      inputs.push(checkbox)
+      wrapper.append(label, checkbox)
       form.append(wrapper)
       continue
     }
@@ -417,8 +517,11 @@ function wireForm(api, shell, config) {
     for (let index = 0; index < config.fields.length; index += 1) {
       const field = config.fields[index]
       const input = inputs[index]
-      const parse = field.parse ?? parseCoordinate
-      const value = parse(input?.value ?? '')
+      // checkbox 的值在 checked 上；textarea/select 与数字输入仍从 value 读。
+      const isCheckbox = input?.type === 'checkbox'
+      const raw = isCheckbox ? input.checked === true : (input?.value ?? '')
+      const parse = field.parse ?? (isCheckbox ? (value) => value === true : parseCoordinate)
+      const value = parse(raw)
       if (value === undefined) {
         showInlineError(`${field.label} 不是有效数字，请输入${field.hint ?? '米制小数'}。`, index)
         return
@@ -1960,6 +2063,410 @@ export function openDeleteLayerDialog(api, options = {}) {
     actionText: '删除图层',
     submitText,
     busyText: '删除中…',
+    inlineFailure: true,
+  })
+  return { ok: true, opened: true }
+}
+
+/* ─────────────────────── 脚本事务 / AI 工具（M8/P185） ───────────────────────
+ *
+ * 两个对话框都只做“收集 JSON → 交给会话发请求”，不在这里解释 create/update/
+ * delete 的语义：脚本动作的字段白名单、引用保护与错误码全在服务端；客户端再判
+ * 一遍只会漂移。这里保留的纯函数（parse*）只负责“文本是不是能解析成 JSON 对象/
+ * 动作数组”，可被 Node 单测直接覆盖。
+ */
+
+function isRecordValue(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * 脚本 textarea → actions 数组。
+ *
+ * 接受两种写法（与提示文案一致）：
+ *  - `{"actions":[...]}`：与 `POST /api/geo/script` 的请求体同形；
+ *  - `[...]`：只写动作数组的简写。
+ *
+ * 空文本、坏 JSON、缺少 actions、空 actions 都在这里内联报错（零请求）。
+ *
+ * @param {string} text
+ * @returns {{ok:true, actions:object[]}|{ok:false, message:string}}
+ */
+export function parseScriptText(text) {
+  if (typeof text !== 'string' || text.trim() === '') {
+    return { ok: false, message: '脚本不能为空；请填入 JSON actions 或点击“填入示例”。' }
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(text)
+  } catch (error) {
+    return {
+      ok: false,
+      message: `脚本不是合法 JSON：${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
+  const actions = Array.isArray(parsed)
+    ? parsed
+    : isRecordValue(parsed)
+      ? parsed.actions
+      : undefined
+  if (!Array.isArray(actions)) {
+    return { ok: false, message: '脚本必须是 actions 数组，或带 actions 数组的对象。' }
+  }
+  if (actions.length === 0) {
+    return { ok: false, message: '脚本至少需要一个动作（create/update/delete）。' }
+  }
+  for (let index = 0; index < actions.length; index += 1) {
+    const action = actions[index]
+    if (!isRecordValue(action)) {
+      return { ok: false, message: `actions[${index}] 必须是对象 {op,...}。` }
+    }
+    if (action.op !== 'create' && action.op !== 'update' && action.op !== 'delete') {
+      return {
+        ok: false,
+        message: `actions[${index}].op 必须是 create/update/delete。`,
+      }
+    }
+  }
+  return { ok: true, actions }
+}
+
+/**
+ * AI 参数 textarea → JSON 对象。空文本按 `{}` 处理（read 工具确实没有参数）。
+ *
+ * @param {string} text
+ * @returns {{ok:true, args:object}|{ok:false, message:string}}
+ */
+export function parseAiArgsText(text) {
+  if (typeof text !== 'string' || text.trim() === '') return { ok: true, args: {} }
+  let parsed
+  try {
+    parsed = JSON.parse(text)
+  } catch (error) {
+    return {
+      ok: false,
+      message: `参数不是合法 JSON：${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
+  if (!isRecordValue(parsed)) {
+    return { ok: false, message: '参数必须是 JSON 对象 {...}（不能是数组/null）。' }
+  }
+  return { ok: true, args: parsed }
+}
+
+/**
+ * AI 调用结果 → 一条可读的 toast。
+ *
+ * 顺序按“信息密度”排：ids（新建/删除的具体对象）> count/objects（列表/摘要）
+ * > summary.objectCount（状态）> 兜底。只做展示，不参与任何判定。
+ *
+ * @param {string} tool
+ * @param {object} result
+ */
+export function formatAiCallSummary(tool, result) {
+  const name = typeof tool === 'string' && tool !== '' ? tool : 'AI 工具'
+  if (Array.isArray(result?.ids) && result.ids.length > 0) {
+    return `${name} 完成：${result.ids.length} 个对象（${result.ids.join('、')}）。`
+  }
+  if (typeof result?.count === 'number') {
+    return `${name} 完成：${result.count} 个对象。`
+  }
+  if (Array.isArray(result?.objects)) {
+    return `${name} 完成：${result.objects.length} 个对象。`
+  }
+  if (isRecordValue(result?.summary) && typeof result.summary.objectCount === 'number') {
+    return `${name} 完成：文档共 ${result.summary.objectCount} 个对象。`
+  }
+  if (Array.isArray(result?.results)) {
+    const touched = result.results.reduce(
+      (total, entry) => total + (Array.isArray(entry?.ids) ? entry.ids.length : 0),
+      0,
+    )
+    return `${name} 完成：${result.results.length} 个动作、${touched} 个对象。`
+  }
+  return `${name} 完成。`
+}
+
+/** 影响面中文名（对话框 select 里显示）。 */
+const AI_IMPACT_LABELS = Object.freeze({
+  read: '只读',
+  create: '创建',
+  destructive: '删除（需确认）',
+})
+
+/** 各工具的参数示例：切换工具时只改描述，不覆盖用户已改的参数。 */
+function defaultAiArgs(toolName) {
+  switch (toolName) {
+    case 'cad.create_point':
+      return '{\n  "point": [0, 0, 0]\n}'
+    case 'cad.create_line':
+      return '{\n  "start": [0, 0, 0],\n  "end": [3, 4, 0]\n}'
+    case 'cad.create_circle':
+      return '{\n  "center": [10, 0, 0],\n  "radius": 2\n}'
+    case 'cad.create_spline':
+      return '{\n  "fitPoints": [[0, 0, 0], [1, 2, 0], [3, 0, 0]]\n}'
+    case 'cad.create_planar_surface':
+      return '{\n  "origin": [0, 0, 0],\n  "u": [2, 0, 0],\n  "v": [0, 3, 0]\n}'
+    case 'cad.create_extrude_surface':
+      return '{\n  "profile": ["pt-1", "pt-2", "pt-3"],\n  "vector": [0, 0, 4]\n}'
+    case 'cad.delete_objects':
+      return '{\n  "ids": ["pt-1"]\n}'
+    case 'cad.run_script':
+      return GEO_SCRIPT_SAMPLE
+    default:
+      return '{}'
+  }
+}
+
+/**
+ * 打开「运行脚本」对话框。
+ *
+ * textarea 里是 JSON actions；提交走 `session.script(actions)`，成功后提示新建
+ * ids 与撤销标签，失败原文内联保留（用户改 JSON 可直接重试）。
+ *
+ * @param {object} api
+ * @param {{ session: object }} options
+ */
+export function openGeoScriptDialog(api, options = {}) {
+  const shell = openDialogShell(api, {
+    id: GEO_SCRIPT_DIALOG_ID,
+    title: '运行几何脚本',
+    description:
+      '一次提交 create / update / delete 动作：原子执行，任一失败零写入，整次只产生一条撤销。',
+    dialogKind: 'geo-script',
+    actionText: '运行脚本',
+    hintText:
+      'JSON 形如 {"actions":[{"op":"create","objects":[...]}, {"op":"update","patches":[...]}, {"op":"delete","ids":[...]}]}；' +
+      '同一脚本里的 create 按顺序生效，后一个动作用新 id 时请先确认计数器。',
+    // 脚本动辄多行：wide 档（720×600）比 compact 更适合看 JSON；过低时
+    // 正文仍可滚动，但关键按钮/确认框必须落在首屏。
+    size: 'wide',
+    fields: [
+      {
+        key: 'script',
+        label: '脚本 JSON',
+        control: 'textarea',
+        param: 'script',
+        value: GEO_SCRIPT_SAMPLE,
+        rows: 12,
+        placeholder: GEO_SCRIPT_SAMPLE,
+      },
+    ],
+    submitText: '运行',
+    busyText: '执行中…',
+    session: options.session,
+    requireMethod: 'script',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  // “导入示例占位”：示例已预填；按钮让用户改乱后一键恢复，比 empty state 好排查。
+  const textarea = shell.inputs[0]
+  const exampleButton = shell.doc.createElement('button')
+  exampleButton.type = 'button'
+  exampleButton.className = 'bio-geo-btn bio-geo-dialog-example'
+  exampleButton.textContent = '填入示例'
+  exampleButton.setAttribute('data-geo-action', 'script-example')
+  exampleButton.addEventListener('click', () => {
+    if (textarea !== undefined) {
+      textarea.value = GEO_SCRIPT_SAMPLE
+      textarea.setAttribute('aria-invalid', 'false')
+      textarea.scrollTop = 0
+      textarea.focus?.()
+    }
+    shell.error.hidden = true
+  })
+  shell.form.insertBefore(exampleButton, shell.error)
+
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'script',
+        label: '脚本 JSON',
+        parse: (text) => (typeof text === 'string' ? text : ''),
+      },
+    ],
+    validate: (values) => {
+      const parsed = parseScriptText(values.script)
+      return parsed.ok ? null : { message: parsed.message, index: 0 }
+    },
+    perform: (values) => {
+      const parsed = parseScriptText(values.script)
+      if (!parsed.ok) return { ok: false, message: parsed.message }
+      return options.session.script(parsed.actions)
+    },
+    onSuccess: (result) => {
+      const ids = Array.isArray(result.ids) ? result.ids : []
+      const label =
+        typeof result.history?.undoLabel === 'string' && result.history.undoLabel !== ''
+          ? result.history.undoLabel
+          : '运行几何脚本'
+      if (ids.length === 0) {
+        api.notify?.(`脚本已执行（一条撤销：${label}）。`, 'info')
+        return
+      }
+      api.notify?.(
+        `脚本已执行：新建 ${ids.length} 个对象（${ids.join('、')}）；一条撤销（${label}）。`,
+        'info',
+      )
+    },
+    actionText: '运行脚本',
+    submitText: '运行',
+    busyText: '执行中…',
+    inlineFailure: true,
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「AI 工具」对话框（M8/P185）。
+ *
+ * 工具 select 来自 `GET /api/geo/ai/tools`（服务端唯一事实来源）；args 是 JSON
+ * textarea，confirm 勾选框只在 destructive 工具上必要。删除未勾选时**不在客户端
+ * 拦截**：请求照发，服务端回 409 `geo-confirm-required`，窗口里显示原文——确认
+ * 闸门必须由服务端把住，客户端“看起来禁用了”不算数。
+ *
+ * @param {object} api
+ * @param {{ session: object }} options
+ * @returns {Promise<object>}
+ */
+export async function openGeoAiToolsDialog(api, options = {}) {
+  const session = options.session
+  if (session === null || typeof session !== 'object' || typeof session.aiTools !== 'function') {
+    const message = '当前宿主没有 AI 工具能力，无法打开工具对话框。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const listed = await session.aiTools()
+  if (listed?.ok !== true) {
+    const message =
+      typeof listed?.message === 'string' && listed.message !== ''
+        ? listed.message
+        : '读取 AI 工具表失败。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const tools = Array.isArray(listed.tools) ? listed.tools : []
+  if (tools.length === 0) {
+    const message = 'AI 工具表为空，无法调用。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const toolByName = new Map()
+  for (const tool of tools) {
+    if (isRecordValue(tool) && typeof tool.name === 'string' && tool.name !== '') {
+      toolByName.set(tool.name, tool)
+    }
+  }
+  const names = [...toolByName.keys()]
+  if (names.length === 0) {
+    const message = 'AI 工具表没有可用的工具名。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const shell = openDialogShell(api, {
+    id: GEO_AI_TOOLS_DIALOG_ID,
+    title: 'AI 工具调用',
+    description:
+      '按工具表构造一次调用：read 返回状态/对象摘要，create 走批量创建（一条撤销），destructive 必须勾选确认。',
+    dialogKind: 'geo-ai-tools',
+    actionText: '调用 AI 工具',
+    hintText: '参数是 JSON 对象；删除工具未勾选确认时服务端返回 409 geo-confirm-required。',
+    fields: [
+      {
+        key: 'tool',
+        label: '工具',
+        control: 'select',
+        param: 'tool',
+        value: names[0],
+        options: names.map((name) => {
+          const impact = toolByName.get(name)?.impact
+          const label = AI_IMPACT_LABELS[impact] ?? impact ?? ''
+          return { value: name, label: label === '' ? name : `${name}（${label}）` }
+        }),
+      },
+      {
+        key: 'args',
+        label: '参数 JSON',
+        control: 'textarea',
+        param: 'args',
+        value: defaultAiArgs(names[0]),
+        rows: 6,
+        placeholder: '{}',
+      },
+      {
+        key: 'confirm',
+        label: '确认执行删除（destructive 必勾）',
+        control: 'checkbox',
+        param: 'confirm',
+        value: false,
+      },
+    ],
+    // standard（520×440）：select + 6 行参数 + confirm 勾选都在首屏。
+    size: 'standard',
+    submitText: '调用',
+    busyText: '调用中…',
+    session,
+    requireMethod: 'aiCall',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  const [toolSelect] = shell.inputs
+  const description = shell.doc.createElement('p')
+  description.className = 'bio-geo-dialog-hint'
+  description.setAttribute('data-geo-tool-description', '')
+  const describeTool = () => {
+    const selected = toolByName.get(toolSelect?.value)
+    description.textContent =
+      selected === undefined
+        ? ''
+        : `${selected.impact}：${selected.description ?? ''}`
+  }
+  describeTool()
+  shell.form.insertBefore(description, shell.error)
+  toolSelect?.addEventListener('change', () => {
+    describeTool()
+    shell.error.hidden = true
+  })
+
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'tool',
+        label: '工具',
+        parse: (text) => (typeof text === 'string' && text !== '' ? text : undefined),
+      },
+      { key: 'args', label: '参数 JSON', parse: (text) => (typeof text === 'string' ? text : '') },
+      { key: 'confirm', label: '确认' },
+    ],
+    validate: (values) => {
+      if (!toolByName.has(values.tool)) {
+        return { message: '请选择 AI 工具。', index: 0 }
+      }
+      const parsed = parseAiArgsText(values.args)
+      if (!parsed.ok) return { message: parsed.message, index: 1 }
+      return null
+    },
+    perform: async (values) => {
+      const tool = toolByName.get(values.tool)
+      if (tool === undefined) return { ok: false, message: '请选择 AI 工具。' }
+      const parsed = parseAiArgsText(values.args)
+      if (!parsed.ok) return { ok: false, message: parsed.message }
+      const result = await options.session.aiCall(
+        tool.name,
+        parsed.args,
+        values.confirm === true,
+      )
+      return result.ok ? { ...result, tool: tool.name } : result
+    },
+    onSuccess: (result) => {
+      const tool = typeof result.tool === 'string' ? result.tool : 'AI 工具'
+      api.notify?.(formatAiCallSummary(tool, result), 'info')
+    },
+    actionText: '调用 AI 工具',
+    submitText: '调用',
+    busyText: '调用中…',
     inlineFailure: true,
   })
   return { ok: true, opened: true }

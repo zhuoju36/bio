@@ -50,6 +50,8 @@ import {
   openDeleteLayerDialog,
   openEllipseDialog,
   openExtrudeSurfaceDialog,
+  openGeoAiToolsDialog,
+  openGeoScriptDialog,
   openLayerEditDialog,
   openLayerNewDialog,
   openMeshBooleanDialog,
@@ -785,6 +787,10 @@ export default {
           notifyThreeDmWarnings(result.warnings)
           return result
         },
+        // 脚本/AI 工具（M8/P185）：对话框自己发请求并内联错误；这里只负责把
+        // 会话递进去（与其它对话框同一模式）。
+        scriptDialog: () => openGeoScriptDialog(api, { session: geoSession }),
+        aiToolsDialog: () => openGeoAiToolsDialog(api, { session: geoSession }),
       },
     })
 
