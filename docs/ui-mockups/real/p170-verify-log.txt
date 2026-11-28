@@ -1,0 +1,80 @@
+# P170 验收日志（圆/弧/椭圆/样条 + 移动点 + OCCT shape 内核）
+
+- 端口 5230；数据 /tmp/p170-arch-data；工作区 /tmp/p170-arch-workspace
+- 检查项：58/58 PASS；FAIL 0
+- 运行：完成
+
+演示服务 PID=3483962（端口 5230，数据 /tmp/p170-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5230
+PASS 演示服务已启动且 /api/geo/state 可读：true
+PASS profile = arch-scheme：arch-scheme
+PASS 能力 cad3d = true
+PASS POST /api/geo/shape face = 200：{"shapeId":"shape-1","kind":"face","bounds":{"min":[0,0,0],"max":[4,2,0]},"faceCount":1,"area":8}
+PASS face 面积 8.000：8
+PASS face bbox 4×2：{"min":[0,0,0],"max":[4,2,0]}
+PASS face tessellate faceCount=1：1
+PASS face 网格 4 节点（12 floats）：12
+PASS face 网格 2 三角形（6 indices）：6
+PASS face 边线 4 条：4
+PASS 射线命中 face：{"faceId":0,"point":[2,1,0],"distance":1}
+PASS 射线距离 1.000：1
+PASS 射线命中点 (2,1,0)：[2,1,0]
+PASS edge 长度 5.000：5
+PASS dispose face = true
+PASS 二次 dispose = false
+PASS 不存在 shape → 404：404
+PASS 几何命令 ≥15 条：16
+PASS 命令存在：cad3d.geo.point
+PASS 命令存在：cad3d.geo.line
+PASS 命令存在：cad3d.geo.polyline
+PASS 命令存在：cad3d.geo.circle
+PASS 命令存在：cad3d.geo.arc
+PASS 命令存在：cad3d.geo.ellipse
+PASS 命令存在：cad3d.geo.spline
+PASS 命令存在：cad3d.geo.surface
+PASS 命令存在：cad3d.geo.move
+PASS 命令存在：cad3d.geo.delete
+PASS 命令存在：cad3d.geo.undo
+PASS 命令存在：cad3d.geo.redo
+PASS 命令存在：cad3d.geo.save
+PASS 命令存在：cad3d.geo.open
+PASS 命令存在：cad3d.geo.new
+PASS 无选中点时「移动点…」禁用：true
+PASS 创建点 (0,0,0)：200
+PASS 创建点 (4,0,0)：200
+PASS 创建点 (2,2,0)：200
+PASS 圆 center=pt-1、r=2：{"kind":"circle","id":"cv-1","center":"pt-1","normal":[0,0,1],"radius":2}
+PASS 圆周长 12.566 m：选中对象 |  | ID | cv-1 | 类型 | 圆 | 名称 | — | 可见 | 是 | 中心 | (0.000, 0.000, 0.000) m | 半径 | 2.000 m | 长度 | 12.566 m
+PASS 椭圆 center=pt-2、3/1.5：{"kind":"ellipse","id":"cv-2","center":"pt-2","normal":[0,0,1],"majorRadius":3,"minorRadius":1.5,"rotation":0.5235987755982988}
+PASS 椭圆旋转 30° → π/6：0.5235987755982988
+PASS 椭圆长度 14.533 m：选中对象 |  | ID | cv-2 | 类型 | 椭圆 | 名称 | — | 可见 | 是 | 中心 | (4.000, 0.000, 0.000) m | 长半轴 | 3.000 m | 短半轴 | 1.500 m | 旋转角 | 30.000° | 长度 | 14.533 m
+PASS 弧引用三点：{"kind":"arc","id":"cv-3","start":"pt-1","through":"pt-3","end":"pt-2"}
+PASS 弧长 6.283 m：选中对象 |  | ID | cv-3 | 类型 | 弧 | 名称 | — | 可见 | 是 | 起点 | (0.000, 0.000, 0.000) m | 经过点 | (2.000, 2.000, 0.000) m | 终点 | (4.000, 0.000, 0.000) m | 半径 | 2.000 m | 圆心角 | 180.000° | 弧长 | 6.283 m
+PASS 圆心角 180°：选中对象 |  | ID | cv-3 | 类型 | 弧 | 名称 | — | 可见 | 是 | 起点 | (0.000, 0.000, 0.000) m | 经过点 | (2.000, 2.000, 0.000) m | 终点 | (4.000, 0.000, 0.000) m | 半径 | 2.000 m | 圆心角 | 180.000° | 弧长 | 6.283 m
+PASS 样条 3 个拟合点：["pt-1","pt-2","pt-3"]
+PASS 样条长度与 bio-geo 一致：6.929028016775124 / 选中对象 |  | ID | cv-4 | 类型 | 样条 | 名称 | — | 可见 | 是 | 拟合点 | 3 个 | 闭合 | 否 | 长度 | 6.929 m
+截图 p170-01-curves.png
+PASS 选中 pt-1：pt-1
+PASS 圆中心仍是 pt-1（引用跟随）：{"kind":"circle","id":"cv-1","center":"pt-1","normal":[0,0,1],"radius":2}
+PASS 圆中心坐标更新：选中对象 |  | ID | cv-1 | 类型 | 圆 | 名称 | — | 可见 | 是 | 中心 | (0.500, 0.500, 0.000) m | 半径 | 2.000 m | 长度 | 12.566 m
+PASS 撤销后圆中心恢复：选中对象 |  | ID | cv-1 | 类型 | 圆 | 名称 | — | 可见 | 是 | 中心 | (0.000, 0.000, 0.000) m | 半径 | 2.000 m | 长度 | 12.566 m
+截图 p170-02-circle-moved-undo.png
+PASS 删除被引用中心零写入：7
+PASS 删除提示引用者：几何对象 pt-1 仍被 3 个对象引用，不能删除；请先删除引用它的对象，或使用级联删除（引用者：cv-1 圆、cv-3 弧、cv-4 样条）
+截图 p170-03-delete-guard.png
+PASS 保存对象数正确：7
+PASS 打开后 id 稳定：["pt-1","pt-2","pt-3","cv-1","cv-2","cv-3","cv-4"]
+PASS 打开后计数器稳定：{"point":3,"curve":4,"surface":0}
+截图 p170-04-reopened.png
+PASS 页面无 pageerror：[]
+PASS 控制台无非预期 error：[]
+
+FAILED:
+
+服务端日志末尾：
+[bio-demo] 工作区根 1 个；默认根 /tmp/p170-arch-workspace；配置 /tmp/p170-arch-data/workspace-roots.json
+[bio-demo] 求解运行时：worker（worker_threads，femrs wasm）
+bio 最小 UI 已启动: http://127.0.0.1:5230
+求解结果目录: /tmp/p170-arch-data/struct-results
+profile: arch-scheme（建筑方案）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+装配: bio-plugin-ai, bio-plugin-cad3d
