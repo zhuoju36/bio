@@ -185,7 +185,7 @@ test('原始模型：RESULT_VIEW_COMPONENTS 没有 none，切过去不派发 com
   const none = createResultCommands({ store, target }).find(
     (command) => command.id === 'struct.result.none',
   )
-  assert.equal(none.run(), '结果视图：原始模型')
+  assert.equal(none.run(), '结果视图：原始')
   assert.equal(store.resultView, 'none')
   assert.deepEqual(events, [], '切原始模型不得派发结果表分量事件')
 
@@ -292,13 +292,13 @@ test('原始构形开关：勾选态读 store，点击切换并回执（默认�
     report: (message) => reports.push(message),
   }).find((command) => command.id === 'struct.result.undeformed')
   assert.equal(undeformed.checked(), false, '默认不叠加原始构形')
-  assert.equal(undeformed.run(), '已显示原始构形')
+  assert.equal(undeformed.run(), '已显示原始')
   assert.deepEqual(store.calls, ['undeformed:true'])
   assert.equal(undeformed.checked(), true)
-  assert.equal(undeformed.run(), '已隐藏原始构形，只看变形图')
+  assert.equal(undeformed.run(), '已隐藏原始，只看变形图')
   assert.deepEqual(store.calls, ['undeformed:true', 'undeformed:false'])
   assert.equal(undeformed.checked(), false)
-  assert.deepEqual(reports, ['已显示原始构形', '已隐藏原始构形，只看变形图'])
+  assert.deepEqual(reports, ['已显示原始', '已隐藏原始，只看变形图'])
 })
 
 

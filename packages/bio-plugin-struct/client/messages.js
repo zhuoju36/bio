@@ -101,7 +101,7 @@ export const structMessages = {
     'struct.view.noun.supports': '支座',
     'struct.view.noun.grid': '网格',
     'struct.view.noun.gravity': '自重',
-    'struct.view.noun.undeformed': '原始构形',
+    'struct.view.noun.undeformed': '原始',
     // 显示/隐藏选中构件（瞬态视图状态；命令、HUD、快捷键共用这批文案）
     'struct.view.hideSelected': '隐藏选中',
     'struct.view.showSelected': '显示选中',
@@ -167,7 +167,7 @@ export const structMessages = {
     'struct.link.deleted': '已删除连接 #{id}（Ctrl+Z 撤销）',
 
     // ── 结果页 ────────────────────────────────────────────────────────
-    'struct.result.none': '原始模型',
+    'struct.result.none': '原始',
     'struct.result.deformation': '变形',
     // 切到需要结果的视图但没有结果时的小 toast：不懒求解，只指路。
     'struct.result.need-solve': '暂无结果：请先在「分析」页点求解',
@@ -180,9 +180,9 @@ export const structMessages = {
     'struct.frameStress.component.vonMises': '冯米斯应力',
     'struct.result.order': '阶次',
     // 变形视图的「原始构形」开关（默认关）与步/阶次下拉（用户 2026-11-27 裁决）。
-    'struct.result.undeformed': '原始构形',
-    'struct.result.undeformed.shown': '已显示原始构形',
-    'struct.result.undeformed.hidden': '已隐藏原始构形，只看变形图',
+    'struct.result.undeformed': '显示原始',
+    'struct.result.undeformed.shown': '已显示原始',
+    'struct.result.undeformed.hidden': '已隐藏原始，只看变形图',
     'struct.result.step': '步',
     'struct.result.step.finalTitle': '步（仅末态）',
     'struct.result.stepOption.time': '第 {n} 步 · t = {t} s',
@@ -201,7 +201,7 @@ export const structMessages = {
     'struct.result.axial': '轴力 N',
     'struct.result.torsion': '扭矩 T',
     // 设置分区「结果视图」下拉的选项文案（与功能区按钮不同：多一句解释）
-    'struct.settings.resultView.none': '原始模型（不显示结果）',
+    'struct.settings.resultView.none': '原始（不显示结果）',
     'struct.settings.resultView.frameStress': '框架应力（按截面应力分量着色）',
     // 设置行说明：只解释这一项影响什么，不重复标题
     'struct.settings.modeHelp': '点线更轻；实体按真实截面尺寸绘制。',
@@ -209,18 +209,18 @@ export const structMessages = {
     'struct.settings.surfaceModeHelp': '线框只画轮廓；填充画面（变形图按位移着色）；隐藏不画面，数据与模型树保留。',
     'struct.settings.pointerHelp': '左键拖拽与右键菜单的手感，切换立即生效。',
     'struct.settings.gridHelp': '在工作平面上显示网格，便于点画时捕捉。',
-    'struct.settings.undeformedHelp': '把原始构形叠在变形图上，便于比较。',
+    'struct.settings.undeformedHelp': '把原始叠在变形图上，便于比较。',
     'struct.settings.loadsHelp': '显示集中力 / 均布 / 面荷载的方向箭头。',
     'struct.settings.labelsHelp': '在箭头旁显示集中力数值等信息。',
     'struct.settings.supportsHelp': '在支座节点显示约束符号。',
     'struct.settings.gravityHelp': '按相对重量显示自重箭头（体积力）。',
     'struct.settings.colorByGroupHelp':
-      '用显式编组的显示颜色给构件着色（未分组用默认色）。只在原始模型视图生效；结果视图保留自己的色阶。',
+      '用显式编组的显示颜色给构件着色（未分组用默认色）。只在原始视图生效；结果视图保留自己的色阶。',
     // P153：着色方式下拉。材料 / 截面没有持久颜色字段，按 id 生成；分组优先用
     // 组属性里的颜色，没有时也生成确定性颜色。
     'struct.settings.colorMode': '着色方式',
     'struct.settings.colorModeHelp':
-      '只在原始模型视图生效，切换不重新求解。材料 / 截面按 id 生成确定性颜色（定义上若将来有 color 字段则优先）；分组优先用组属性颜色。结果视图保留自己的色阶。',
+      '只在原始视图生效，切换不重新求解。材料 / 截面按 id 生成确定性颜色（定义上若将来有 color 字段则优先）；分组优先用组属性颜色。结果视图保留自己的色阶。',
     'struct.color.material-fallback': '材料 #{id}',
     'struct.color.frame-section-fallback': '框架截面 #{id}',
     'struct.color.surface-section-fallback': '面截面 #{id}',
@@ -255,7 +255,7 @@ export const structMessages = {
     'struct.viewport.not-mounted': "视口尚未挂载，无法开始绘制",
     'struct.viewport.view.deformation': "变形",
     'struct.viewport.view.stress': "应力 / 利用率",
-    'struct.viewport.view.none': "原始模型",
+    'struct.viewport.view.none': "原始",
     'struct.viewport.view.mode': "振型",
     'struct.viewport.workplane.title': "工作平面上的世界坐标（mm，吸附前）",
     'struct.viewport.workplane.xz': "世界 XZ（立面）",
@@ -423,7 +423,7 @@ export const structMessages = {
     'struct.result.contour.disabled': '着色只作用于变形与振型',
 
     'struct.viewport.loading': "正在加载模型…",
-    'struct.viewport.legend.original': "原始构架",
+    'struct.viewport.legend.original': "原始",
     'struct.viewport.legend.group-title': "按组着色",
     'struct.viewport.legend.group-ungrouped': "未分组按默认色",
     'struct.viewport.legend.group-none': "没有编组设色：在编组的属性里选择颜色",
@@ -503,7 +503,7 @@ export const structMessages = {
     'struct.view.noun.supports': 'supports', // needs-review
     'struct.view.noun.grid': 'grid', // needs-review
     'struct.view.noun.gravity': 'self-weight', // needs-review
-    'struct.view.noun.undeformed': 'undeformed shape', // needs-review
+    'struct.view.noun.undeformed': 'original', // needs-review
     'struct.view.hideSelected': 'Hide selected', // needs-review
     'struct.view.showSelected': 'Show selected', // needs-review
     'struct.view.showAll': 'Show all', // needs-review
@@ -565,7 +565,7 @@ export const structMessages = {
     'struct.link.updated': 'Updated link #{id}', // needs-review
     'struct.link.deleted': 'Deleted link #{id} (Ctrl+Z to undo)', // needs-review
 
-    'struct.result.none': 'Undeformed model', // needs-review
+    'struct.result.none': 'Original', // needs-review
     'struct.result.deformation': 'Deformed', // needs-review
     'struct.result.need-solve': 'No results yet: run the solve from the Analysis tab first', // needs-review
     'struct.result.modeShape': 'Mode shape', // needs-review
@@ -575,9 +575,9 @@ export const structMessages = {
     'struct.frameStress.component.shearZ': 'Shear stress in z', // needs-review
     'struct.frameStress.component.vonMises': 'von Mises stress', // needs-review
     'struct.result.order': 'Mode', // needs-review
-    'struct.result.undeformed': 'Undeformed shape', // needs-review
-    'struct.result.undeformed.shown': 'Undeformed shape shown', // needs-review
-    'struct.result.undeformed.hidden': 'Undeformed shape hidden (deformed only)', // needs-review
+    'struct.result.undeformed': 'Show original', // needs-review
+    'struct.result.undeformed.shown': 'Original shown', // needs-review
+    'struct.result.undeformed.hidden': 'Original hidden (deformed only)', // needs-review
     'struct.result.step': 'Step', // needs-review
     'struct.result.step.finalTitle': 'Step (final state only)', // needs-review
     'struct.result.stepOption.time': 'Step {n} · t = {t} s', // needs-review
@@ -594,21 +594,21 @@ export const structMessages = {
     'struct.result.shearZ': 'Shear V_z', // needs-review
     'struct.result.axial': 'Axial N', // needs-review
     'struct.result.torsion': 'Torsion T', // needs-review
-    'struct.settings.resultView.none': 'Undeformed model (no results)', // needs-review
+    'struct.settings.resultView.none': 'Original (no results)', // needs-review
     'struct.settings.resultView.frameStress': 'Frame stress (coloured by section stress component)', // needs-review
     'struct.settings.modeHelp': 'Wireframe is lighter; solid draws real section sizes.', // needs-review
     'struct.settings.surfaceMode': 'Surface display', // needs-review
     'struct.settings.surfaceModeHelp': 'Wireframe draws outlines only; filled draws faces (displacement-coloured in deformation views); hidden draws nothing while keeping the data and model tree.', // needs-review
     'struct.settings.pointerHelp': 'Left-drag and right-menu feel; applies immediately.', // needs-review
     'struct.settings.gridHelp': 'Show the work-plane grid for picking and snapping.', // needs-review
-    'struct.settings.undeformedHelp': 'Overlay the undeformed shape on the deformation plot.', // needs-review
+    'struct.settings.undeformedHelp': 'Overlay the original on the deformation plot.', // needs-review
     'struct.settings.loadsHelp': 'Show arrows for point, distributed and surface loads.', // needs-review
     'struct.settings.labelsHelp': 'Show load magnitudes beside the arrows.', // needs-review
     'struct.settings.supportsHelp': 'Show restraint symbols at supported nodes.', // needs-review
     'struct.settings.gravityHelp': 'Show self-weight arrows (body force) by relative weight.', // needs-review
-    'struct.settings.colorByGroupHelp': 'Color members by the display color of their explicit group (ungrouped members keep the default color). Only applies to the original-model view; result views keep their own color scales.', // needs-review
+    'struct.settings.colorByGroupHelp': 'Color members by the display color of their explicit group (ungrouped members keep the default color). Only applies to the original view; result views keep their own color scales.', // needs-review
     'struct.settings.colorMode': 'Colouring', // needs-review
-    'struct.settings.colorModeHelp': 'Applies to the original-model view only and never re-solves. Materials and sections get deterministic colours from their ids (a future valid colour field on the definition wins); groups prefer their display colour. Result views keep their own colour scales.', // needs-review
+    'struct.settings.colorModeHelp': 'Applies to the original view only and never re-solves. Materials and sections get deterministic colours from their ids (a future valid colour field on the definition wins); groups prefer their display colour. Result views keep their own colour scales.', // needs-review
     'struct.color.material-fallback': 'Material #{id}', // needs-review
     'struct.color.frame-section-fallback': 'Frame section #{id}', // needs-review
     'struct.color.surface-section-fallback': 'Surface section #{id}', // needs-review
@@ -641,7 +641,7 @@ export const structMessages = {
     'struct.viewport.not-mounted': "The viewport is not mounted; drawing cannot start", // needs-review
     'struct.viewport.view.deformation': "Deformed", // needs-review
     'struct.viewport.view.stress': "Stress / utilization", // needs-review
-    'struct.viewport.view.none': "Undeformed model", // needs-review
+    'struct.viewport.view.none': "Original", // needs-review
     'struct.viewport.view.mode': "Mode shape", // needs-review
     'struct.viewport.workplane.title': "World coordinates on the work plane (mm, before snapping)", // needs-review
     'struct.viewport.workplane.xz': "World XZ (elevation)", // needs-review
@@ -797,7 +797,7 @@ export const structMessages = {
     'struct.result.contour.disabled': 'Colouring applies to deformation and mode shapes only', // needs-review
 
     'struct.viewport.loading': "Loading model…", // needs-review
-    'struct.viewport.legend.original': "Original frame", // needs-review
+    'struct.viewport.legend.original': "Original", // needs-review
     'struct.viewport.legend.group-title': "Color by group", // needs-review
     'struct.viewport.legend.group-ungrouped': "Ungrouped members use the default color", // needs-review
     'struct.viewport.legend.group-none': "No group has a color yet: choose one in the group properties", // needs-review

@@ -224,9 +224,15 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     throw new Error('createViewCommands 需要视口命令（viewportCommands）')
   }
 
-  /** 执行一条命令并把结果写进提示条；同时把文案返回给测试/宿主。 */
-  const say = (message) => {
-    report(message)
+  /**
+   * 执行一条命令并把结果写进画布顶部 toast；同时把文案返回给测试/宿主。
+   *
+   * `tone` 只分三档（info / warn / error），默认 info：把颜色决策留在
+   * 调用点（"没有可缩放的模型"是警告，"已切到变形"是成功回声），
+   * 而不是所有回执一律绿色。
+   */
+  const say = (message, tone = 'info') => {
+    report(message, tone)
     return message
   }
 
@@ -379,6 +385,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
       if (ids.length === 0) {
         return say(
           selected().length === 0 ? t('struct.view.hideShow.no-selection') : t(whyKey),
+          'warn',
         )
       }
       // 写出完整的新集合（不改入参），store 负责"没变就不 emit"。
@@ -427,7 +434,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     disabledReason: () => t('struct.view.showAll.why'),
     run() {
       const count = hidden().size
-      if (count === 0) return say(t('struct.view.showAll.why'))
+      if (count === 0) return say(t('struct.view.showAll.why'), 'warn')
       store.setHiddenMembers?.(new Set())
       return say(t('struct.view.showAll.done', { count }))
     },
@@ -445,9 +452,8 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     icon,
     shortcut: String(index),
     run() {
-      return say(
-        viewport.preset(index) === true ? t(doneKey) : t('struct.view.no-model'),
-      )
+      const done = viewport.preset(index) === true
+      return say(done ? t(doneKey) : t('struct.view.no-model'), done ? 'info' : 'warn')
     },
   })
 
@@ -487,9 +493,8 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     icon: ICONS.zoom,
     shortcut: 'F',
     run() {
-      return say(
-        viewport.fit() === true ? t('struct.view.zoomFit.done') : t('struct.view.no-zoom'),
-      )
+      const done = viewport.fit() === true
+      return say(done ? t('struct.view.zoomFit.done') : t('struct.view.no-zoom'), done ? 'info' : 'warn')
     },
   }
 
@@ -524,10 +529,10 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     shortcut: 'W',
     run() {
       const label = viewport.cycleWorkplane()
+      const mounted = typeof label === 'string' && label !== ''
       return say(
-        typeof label === 'string' && label !== ''
-          ? t('struct.view.workplane', { label })
-          : t('struct.view.workplane.not-mounted'),
+        mounted ? t('struct.view.workplane', { label }) : t('struct.view.workplane.not-mounted'),
+        mounted ? 'info' : 'warn',
       )
     },
   }
@@ -709,7 +714,7 @@ export const RESULT_VIEW_COMMANDS = [
   {
     id: 'struct.result.none',
     view: 'none',
-    label: '原始模型',
+    label: '原始',
     titleKey: 'struct.result.none',
     group: RESULT_GROUP_DEFORMATION,
     groupLabel: () => t('struct.group.deformation'),
@@ -889,8 +894,8 @@ export function createResultCommands({
     throw new Error('createResultCommands 需要结构数据层 store（读/写 resultView）')
   }
 
-  const say = (message) => {
-    report(message)
+  const say = (message, tone = 'info') => {
+    report(message, tone)
     return message
   }
 
@@ -1023,7 +1028,7 @@ export function createResultCommands({
           say(t('struct.result.scaleMode.applied', { scale: formatDeformationScale(scale) }))
         },
       })
-      if (handle === null) return say(t('struct.result.scaleMode.no-dialog'))
+      if (handle === null) return say(t('struct.result.scaleMode.no-dialog'), 'warn')
     },
     // 振型按最大幅值归一化，放大倍数没有物理意义（mode.js 的口径）。
     enabled: () => isDeformationView(),
