@@ -105,6 +105,15 @@ importers:
         specifier: workspace:*
         version: link:../../packages/bio-sdk
 
+  packages/bio-3dm:
+    dependencies:
+      '@zhuoju36/bio-geo':
+        specifier: workspace:*
+        version: link:../bio-geo
+      rhino3dm:
+        specifier: 8.35.0
+        version: 8.35.0
+
   packages/bio-core: {}
 
   packages/bio-draft: {}
@@ -892,6 +901,9 @@ packages:
     resolution: {integrity: sha512-GkMg9uOTpIWWKbSsgwb5fA4EavTR+SG/PMPoAY8hkhHfEEY0/vqljY+XHqtDf2cr2IJtoNRDbrrEpZUiZCkYRw==}
     engines: {node: '>= 14.16.0'}
 
+  rhino3dm@8.35.0:
+    resolution: {integrity: sha512-YcMDgOT7m132Zd/Nw1AAMFkrtpx2SD30V7Mq3P7jfab6ItURXCOdS8dHe+bMGiNQPRJuYEX+Nvos6c9T1xJ6tA==}
+
   semver@7.8.6:
     resolution: {integrity: sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==}
     engines: {node: '>=10'}
@@ -1414,6 +1426,8 @@ snapshots:
 
   readdirp@4.0.1:
     optional: true
+
+  rhino3dm@8.35.0: {}
 
   semver@7.8.6: {}
 
