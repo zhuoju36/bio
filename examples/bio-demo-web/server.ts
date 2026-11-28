@@ -949,6 +949,12 @@ function geoBodyResponse(action: string, body: unknown): GeoApiResponse | undefi
       return geoService.setCurrentLayer(body)
     case 'layers/assign':
       return geoService.assignLayer(body)
+    // 3dm 交换（M6/P183）：导入体是 `{bytesBase64}`；导出没有载荷，空 body
+    // 已被解析成 `{}`，服务方法不读它。两条都在 cad3d 能力门禁之后。
+    case 'import-3dm':
+      return geoService.import3dm(body)
+    case 'export-3dm':
+      return geoService.export3dm()
     default:
       return undefined
   }
@@ -3544,6 +3550,7 @@ async function handleRequest(
             `接口不存在：${url.pathname}。` +
             '/api/geo/* 只提供 state、surface-spec、curve-spec、objects、objects/batch、update、delete、' +
             'layers、layers/update、layers/delete、layers/current、layers/assign、' +
+            'import-3dm、export-3dm、' +
             'curve、curve/trim、curve/offset、curve/intersect、curve/dispose、' +
             'undo、redo、save、open、new。',
         },

@@ -23,6 +23,9 @@ importers:
 
   examples/bio-demo-web:
     dependencies:
+      '@zhuoju36/bio-3dm':
+        specifier: workspace:*
+        version: link:../../packages/bio-3dm
       '@zhuoju36/bio-core':
         specifier: workspace:*
         version: link:../../packages/bio-core

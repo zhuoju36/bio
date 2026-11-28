@@ -30,10 +30,13 @@ import {
   polylineLength,
   resolvePoint,
   sampleCurve,
+  serializeArchDocument,
   splineFitPoints,
   surfaceArea,
 } from '@zhuoju36/bio-geo'
 import type { ArchDocument, GeoObjectDef } from '@zhuoju36/bio-geo'
+
+import { export3dm, import3dm } from '@zhuoju36/bio-3dm'
 
 import { solidError } from '@zhuoju36/bio-solid'
 import type { GeoCurveKernel, GeoCurveSpec } from '@zhuoju36/bio-solid'
@@ -2376,4 +2379,137 @@ test('网格 HTTP：坏 base64/未知字段 400、索引越界 422 且零写入�
   // patch 不接受 triangleCount/vertexCount（服务端重算，客户端不能改写）。
   const patchCounts = reopened.update({ id: mesh.id, patch: { triangleCount: 1 } })
   assert.equal(patchCounts.status, 400)
+})
+
+/* ───────────────────── 3dm 导入/导出（M6/P183） ───────────────────── */
+
+/**
+ * 2 层父子 + 点/圆/椭圆/样条：覆盖“图层树保留 + 圆/椭圆几何 + 不支持的
+ * 表示（样条按 NURBS 落盘）会产生 warning”三类决策点。
+ *
+ * 用 `export3dm` 生成夹具而不是手改字节：夹具本身就是 bio-3dm 的导出产物，
+ * 与真实 3dm 走同一条 rhino3dm wasm 路径。
+ */
+function threeDmFixtureDocument(): ArchDocument {
+  return {
+    format: 'bio-arch',
+    version: 2,
+    units: 'm',
+    tolerance: 1e-6,
+    layers: [
+      { id: 'ly-1', name: '结构', color: '#ff8000', visible: true, locked: false, order: 0 },
+      { id: 'ly-2', name: '梁', visible: true, locked: false, order: 1, parentId: 'ly-1' },
+    ],
+    currentLayerId: 'ly-1',
+    counters: { point: 3, curve: 3, surface: 0, mesh: 0, layer: 2 },
+    objects: [
+      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
+      { kind: 'point', id: 'pt-2', layerId: 'ly-2', point: [2, 0, 0] },
+      { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [1, 1, 0] },
+      { kind: 'circle', id: 'cv-1', layerId: 'ly-1', center: 'pt-1', normal: [0, 0, 1], radius: 0.5 },
+      {
+        kind: 'ellipse',
+        id: 'cv-2',
+        layerId: 'ly-2',
+        center: 'pt-2',
+        normal: [0, 0, 1],
+        majorRadius: 1,
+        minorRadius: 0.4,
+        rotation: 0.2,
+      },
+      {
+        kind: 'spline',
+        id: 'cv-3',
+        layerId: 'ly-2',
+        fitPoints: ['pt-1', 'pt-2', 'pt-3'],
+        closed: false,
+      },
+    ],
+  }
+}
+
+test('3dm HTTP：导入替换文档并清历史；导出往返层数/对象数稳定', () => {
+  const { service } = makeService()
+  // 先制造一条历史：导入后必须连“撤销”一起清掉，不能撤销回导入前的文档。
+  const before = service.create({ kind: 'point', point: [9, 9, 9] })
+  assert.equal(before.status, 200)
+  assert.equal(historyOf(before).depth, 1)
+
+  const exportedFixture = export3dm(threeDmFixtureDocument())
+  const imported = service.import3dm({
+    bytesBase64: Buffer.from(exportedFixture.bytes).toString('base64'),
+  })
+  assert.equal(imported.status, 200)
+  const document = documentOf(imported)
+  assert.equal(document.layers.length, 2)
+  assert.equal(document.layers[1]?.parentId, 'ly-1')
+  assert.equal(document.objects.length, 6, '3 点 + 圆 + 椭圆 + 样条')
+  assert.equal(document.counters.curve, 3)
+  const history = historyOf(imported)
+  assert.equal(history.depth, 0, '导入不是可撤销的编辑')
+  assert.equal(history.canUndo, false)
+  assert.equal(history.canRedo, false)
+  const warnings = imported.body['warnings']
+  assert.ok(Array.isArray(warnings), '导入响应必须带 warnings 数组')
+  assert.ok(
+    warnings.some((warning) => typeof warning === 'string' && warning.includes('样条')),
+    `样条按控制点近似导入应产生 warning：${JSON.stringify(warnings)}`,
+  )
+
+  // 导出当前文档：文件名固定 model.3dm，字节能被 bio-3dm 读回。
+  const exported = service.export3dm()
+  assert.equal(exported.status, 200)
+  assert.equal(exported.body['filename'], 'model.3dm')
+  const exportedWarnings = exported.body['warnings']
+  assert.ok(Array.isArray(exportedWarnings), '导出响应必须带 warnings 数组')
+  assert.ok(
+    exportedWarnings.some((warning) => typeof warning === 'string' && warning.includes('样条')),
+    `样条按控制点写入 3dm 应产生 warning：${JSON.stringify(exportedWarnings)}`,
+  )
+  const base64 = exported.body['bytesBase64']
+  assert.ok(typeof base64 === 'string' && base64.length > 0, '导出响应必须带非空字节')
+  const roundtrip = import3dm(new Uint8Array(Buffer.from(base64, 'base64')))
+  assert.equal(roundtrip.document.layers.length, 2)
+  assert.equal(roundtrip.document.objects.length, 6)
+  assert.deepEqual(
+    roundtrip.document.layers.map((layer) => layer.name),
+    ['结构', '梁'],
+  )
+})
+
+test('3dm HTTP：坏文件 400 geo-3dm-invalid、请求形状 400，均零写入', () => {
+  const { service } = makeService()
+  const seeded = service.create({ kind: 'point', point: [1, 2, 3] })
+  assert.equal(seeded.status, 200)
+  const before = serializeArchDocument(documentOf(service.state()))
+  const historyBefore = historyOf(service.state())
+
+  const notThreeDm = service.import3dm({
+    bytesBase64: Buffer.from('这不是 3dm').toString('base64'),
+  })
+  assert.equal(notThreeDm.status, 400)
+  assert.equal(errorOf(notThreeDm).code, 'geo-3dm-invalid')
+  assert.equal(documentOf(service.state()).objects.length, 1)
+  assert.deepEqual(historyOf(service.state()), historyBefore)
+
+  // 解不出字节的 base64 也走同一出口：最终都是“不是可用的 3dm”。
+  const badBase64 = service.import3dm({ bytesBase64: '!!!!' })
+  assert.equal(badBase64.status, 400)
+  assert.equal(errorOf(badBase64).code, 'geo-3dm-invalid')
+
+  const missing = service.import3dm({})
+  assert.equal(missing.status, 400)
+  assert.equal(errorOf(missing).code, 'geo-invalid-parameter')
+  assert.equal(errorOf(missing).field, 'bytesBase64')
+
+  const unknownField = service.import3dm({
+    bytesBase64: Buffer.from('x').toString('base64'),
+    path: '/tmp/model.3dm',
+  })
+  assert.equal(unknownField.status, 400)
+  assert.equal(errorOf(unknownField).field, 'path')
+
+  // 每次失败都必须零写入：文档与历史保持导入前那一份。
+  assert.equal(serializeArchDocument(documentOf(service.state())), before)
+  assert.deepEqual(historyOf(service.state()), historyBefore)
 })
