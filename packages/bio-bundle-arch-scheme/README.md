@@ -1,0 +1,22 @@
+# @zhuoju36/bio-bundle-arch-scheme
+
+**建筑方案官方 base bundle**：三维 CAD + AI 助手，供宿主组合出
+`arch-scheme` profile。
+
+- `ARCH_SCHEME_BUNDLE`：清单的单一事实来源（`src/manifest.ts`）；
+- `createArchSchemeProfile()`：组合出 `BioProfile`；
+- 根目录 `bundle.json`：对外分发形态，由 `src/manifest.test.ts` 与源码同源校验。
+
+```ts
+import { ARCH_SCHEME_BUNDLE, createArchSchemeProfile } from '@zhuoju36/bio-bundle-arch-scheme'
+import { composeBundles } from '@zhuoju36/bio-bundle'
+
+const composition = composeBundles({ base: ARCH_SCHEME_BUNDLE })
+console.log(composition.lock?.capabilities) // ['ai.chat', 'cad3d']
+const profile = createArchSchemeProfile()
+```
+
+这不是 UI 或安装器：插件业务代码仍各自归属，本包只提供装配数据。
+完整规则见仓库 `docs/bundle.md`。
+
+许可：MIT OR Apache-2.0。
