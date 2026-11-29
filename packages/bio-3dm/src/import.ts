@@ -24,6 +24,8 @@ import {
 } from '@zhuoju36/bio-geo'
 import type {
   ArchDocument,
+  GeoBlockDefinitionDef,
+  GeoBlockInstanceDef,
   GeoCounters,
   GeoLayerId,
   GeoObjectDef,
@@ -38,10 +40,13 @@ import type {
   File3dm,
   File3dmLayerTable,
   GeometryBase,
+  InstanceDefinition,
+  InstanceReference,
   Mesh,
   NurbsCurve,
   ObjectAttributes,
   Polyline,
+  Transform,
 } from 'rhino3dm'
 
 import {
@@ -756,6 +761,372 @@ function importGeometry(
   context.warnings.push(`${description} 的类型 ${typeName} 暂不支持导入 3dm，已跳过`)
 }
 
+
+/* ─────────────────── 块定义 / 块实例（P251/B3） ───────────────────
+ *
+ * 3dm 的 InstanceDefinition / InstanceReference 与 bio 的
+ * block-definition / block-instance 是同构的：定义里存局部几何，实例引用定义
+ * 名 + 4×4 变换。映射规则：
+ *
+ *  - 3dm InstanceDefinition → bio block-definition，局部几何逐个导入；定义内
+ *    的嵌套 InstanceReference → bio 定义内部的 block-instance（局部 id）；
+ *  - 3dm 顶层 InstanceReference → bio block-instance；
+ *  - bio 变换只表达“平移 + 绕世界 Z 旋转 + 三轴缩放”，3dm 矩阵若是剪切/绕
+ *    任意轴旋转/镜像，**明确告警并跳过该实例**，不伪造近似变换；
+ *  - 没有可导入几何、或引用了未成功导入定义的块定义整体跳过，并告警引用它的
+ *    实例——不留下悬空 definitionId。
+ */
+
+/** 3dm 实例定义读取结果（导入过程中的中间态）。 */
+interface ImportedDefinition {
+  readonly index: number
+  readonly guid: string
+  definitionId: GeoObjectId
+  name: string
+  readonly objectIds: readonly string[]
+  objects: GeoObjectDef[]
+  layerId: GeoLayerId
+  failed: boolean
+}
+
+interface ImportedBlocks {
+  readonly definitions: GeoBlockDefinitionDef[]
+  /** 仅包含成功导入的定义：顶层实例只能引用这些。 */
+  readonly definitionIdByGuid: ReadonlyMap<string, GeoObjectId>
+  readonly failedDefinitionIds: ReadonlySet<GeoObjectId>
+}
+
+const BLOCK_NAME_MAX_LENGTH = 64
+
+/** 变换分解容差：相对量，避免大坐标/大缩放下的浮点噪声误判为“不支持”。 */
+const XFORM_EPSILON = 1e-6
+
+/** 归一化角度到 (-π, π]，用于比较“两个旋转是否等价”。 */
+function normalizeAngle(value: number): number {
+  const twoPi = Math.PI * 2
+  let angle = value % twoPi
+  if (angle > Math.PI) angle -= twoPi
+  if (angle <= -Math.PI) angle += twoPi
+  return angle
+}
+
+/** 块名清洗：1–64 字符、无控制字符、文档内不区分大小写唯一（与 bio 校验同口径）。 */
+function sanitizeBlockName(
+  rawName: string,
+  index: number,
+  used: Set<string>,
+  warnings: string[],
+): string {
+  let name = rawName.replace(/\p{Cc}/gu, ' ').trim()
+  if (name.length === 0) {
+    name = `块 ${index + 1}`
+    warnings.push(`块定义 ${index + 1} 名称为空，已改用「${name}」`)
+  }
+  if (name.length > BLOCK_NAME_MAX_LENGTH) {
+    name = name.slice(0, BLOCK_NAME_MAX_LENGTH)
+    warnings.push(`块定义 ${index + 1} 名称超过 ${BLOCK_NAME_MAX_LENGTH} 字符，已截断为「${name}」`)
+  }
+  let candidate = name
+  let suffix = 2
+  while (used.has(candidate.toLowerCase())) {
+    const tail = ` (${suffix})`
+    candidate = `${name.slice(0, BLOCK_NAME_MAX_LENGTH - tail.length)}${tail}`
+    suffix += 1
+  }
+  if (candidate !== rawName) {
+    warnings.push(`块定义 ${index + 1} 名称「${rawName}」已改为「${candidate}」（不能为空/重复/超长）`)
+  }
+  used.add(candidate.toLowerCase())
+  return candidate
+}
+
+/**
+ * 3dm 4×4 矩阵 → bio 的 `{insert, rotation?, scale?}`；不是相似变换时返回
+ * undefined（调用方负责写 warning）。
+ *
+ * bio 的可表达矩阵（行优先）：
+ * ```
+ * sx·cosθ  -sy·sinθ  0  tx
+ * sx·sinθ   sy·cosθ  0  ty
+ *       0         0  sz  tz
+ *       0         0   0   1
+ * ```
+ * 因此 m02/m12/m20/m21 必须为 0、底行为 [0,0,0,1]，两个旋转角必须一致。
+ */
+function decomposeInstanceTransform(
+  xform: Transform,
+  metersPerUnit: number,
+): { insert: Vec3; rotation?: number; scale?: Vec3 } | undefined {
+  const matrix = xform.toFloatArray(true)
+  if (!Array.isArray(matrix) || matrix.length !== 16) return undefined
+  if (!matrix.every((value) => typeof value === 'number' && Number.isFinite(value))) {
+    return undefined
+  }
+  const [m00, m01, m02, m03, m10, m11, m12, m13, m20, m21, m22, m23, m30, m31, m32, m33] =
+    matrix as [
+      number, number, number, number,
+      number, number, number, number,
+      number, number, number, number,
+      number, number, number, number,
+    ]
+  const maxEntry = Math.max(...matrix.map((value) => Math.abs(value)))
+  const tolerance = Math.max(1, maxEntry) * XFORM_EPSILON
+  const nearZero = (value: number): boolean => Math.abs(value) <= tolerance
+  if (!nearZero(m30) || !nearZero(m31) || !nearZero(m32) || Math.abs(m33 - 1) > tolerance) {
+    return undefined
+  }
+  if (!nearZero(m02) || !nearZero(m12) || !nearZero(m20) || !nearZero(m21)) {
+    return undefined
+  }
+  const sx = Math.hypot(m00, m10)
+  const sy = Math.hypot(m01, m11)
+  const sz = m22
+  if (!(sx > XFORM_EPSILON) || !(sy > XFORM_EPSILON) || !(sz > XFORM_EPSILON)) {
+    return undefined
+  }
+  const rotationFromX = Math.atan2(m10, m00)
+  const rotationFromY = Math.atan2(-m01, m11)
+  if (Math.abs(normalizeAngle(rotationFromX - rotationFromY)) > XFORM_EPSILON) {
+    return undefined
+  }
+  const cos = Math.cos(rotationFromX)
+  const sin = Math.sin(rotationFromX)
+  // 逐分量重建：剪切/镜像/绕 X/Y 轴旋转会在这里露馅。
+  const expected = [
+    sx * cos, -sy * sin, 0,
+    sx * sin, sy * cos, 0,
+    0, 0, sz,
+  ] as const
+  const actual = [m00, m01, m02, m10, m11, m12, m20, m21, m22] as const
+  for (let index = 0; index < expected.length; index += 1) {
+    if (Math.abs((expected[index] ?? 0) - (actual[index] ?? 0)) > tolerance) return undefined
+  }
+  const scale: Vec3 = [sx, sy, sz]
+  const result: { insert: Vec3; rotation?: number; scale?: Vec3 } = {
+    insert: [m03 * metersPerUnit, m13 * metersPerUnit, m23 * metersPerUnit],
+  }
+  const rotation = normalizeAngle(rotationFromX)
+  if (Math.abs(rotation) > 1e-12) result.rotation = rotation
+  const uniformScale = Math.abs(sx - 1) > 1e-9 || Math.abs(sy - 1) > 1e-9 || Math.abs(sz - 1) > 1e-9
+  if (uniformScale) result.scale = scale
+  return result
+}
+
+/** 定义局部几何的导入上下文：警告/单位/图层共享，计数器与对象数组独立。 */
+function childImportContext(parent: ImportContext): ImportContext {
+  return {
+    warnings: parent.warnings,
+    metersPerUnit: parent.metersPerUnit,
+    tolerance: parent.tolerance,
+    layerIds: parent.layerIds,
+    defaultLayerId: parent.defaultLayerId,
+    counters: {
+      point: 0,
+      curve: 0,
+      surface: 0,
+      mesh: 0,
+      annotation: 0,
+      block: 0,
+      layer: parent.counters.layer,
+    },
+    objects: [],
+  }
+}
+
+/**
+ * 3dm InstanceReference → bio block-instance（局部或顶层，取决于 context）。
+ *
+ * `definitionIdByGuid` 必须已包含目标定义；目标不存在/变换不可表达时告警跳过。
+ */
+function importInstanceReference(
+  context: ImportContext,
+  reference: InstanceReference,
+  layerId: GeoLayerId,
+  style: GeoStyle | undefined,
+  definitionIdByGuid: ReadonlyMap<string, GeoObjectId>,
+  description: string,
+): void {
+  const definitionId = definitionIdByGuid.get(reference.parentIdefId)
+  if (definitionId === undefined) {
+    context.warnings.push(
+      `${description} 引用的实例定义 ${reference.parentIdefId} 不在本次导入中，已跳过该实例`,
+    )
+    return
+  }
+  const transform = decomposeInstanceTransform(reference.xform, context.metersPerUnit)
+  if (transform === undefined) {
+    context.warnings.push(
+      `${description} 的变换不是“平移 + 绕 Z 旋转 + 三轴缩放”（可能是剪切/绕任意轴旋转/镜像），` +
+        'bio 文档无法精确表达，已跳过该实例',
+    )
+    return
+  }
+  const id = nextObjectId(context, 'block-instance')
+  const base: GeoBlockInstanceDef = {
+    kind: 'block-instance',
+    id,
+    layerId,
+    definitionId,
+    insert: transform.insert,
+  }
+  if (transform.rotation !== undefined) base.rotation = transform.rotation
+  if (transform.scale !== undefined) base.scale = transform.scale
+  context.objects.push(
+    style === undefined ? base : { ...base, style },
+  )
+}
+
+/** 读 3dm 实例定义表：返回原始记录（几何在第二阶段导入）。 */
+function readDefinitionRecords(file: File3dm, warnings: string[]): ImportedDefinition[] {
+  const table = file.instanceDefinitions()
+  const records: ImportedDefinition[] = []
+  const usedNames = new Set<string>()
+  for (let index = 0; index < table.count; index += 1) {
+    let definition: InstanceDefinition
+    try {
+      definition = table.get(index)
+    } catch (error) {
+      warnings.push(`第 ${index + 1} 个块定义读取失败（${messageOf(error)}），已跳过`)
+      continue
+    }
+    const guid = typeof definition.id === 'string' ? definition.id : ''
+    if (guid === '') {
+      warnings.push(`第 ${index + 1} 个块定义没有 guid，已跳过`)
+      continue
+    }
+    let objectIds: string[] = []
+    try {
+      const raw = definition.getObjectIds()
+      if (Array.isArray(raw)) {
+        objectIds = raw.filter((id): id is string => typeof id === 'string' && id !== '')
+      }
+    } catch (error) {
+      warnings.push(`块定义「${definition.name}」的对象 id 读取失败（${messageOf(error)}）`)
+    }
+    const rawName = typeof definition.name === 'string' ? definition.name : ''
+    records.push({
+      index,
+      guid,
+      // 真实 id 在 importBlocks 里按共享 block 计数器分配（见下）。
+      definitionId: '',
+      name: sanitizeBlockName(rawName, index, usedNames, warnings),
+      objectIds,
+      objects: [],
+      layerId: '',
+      failed: false,
+    })
+  }
+  return records
+}
+
+/**
+ * 把读到的实例定义转换成 bio 块定义。
+ *
+ * 不做“边导入边引用”：顶层实例只能引用最终成功的定义。失败定义先标记为
+ * failed，再迭代标记“引用了失败定义”的定义（嵌套传递），保证文档里没有
+ * 悬空 definitionId。
+ */
+function importBlocks(
+  file: File3dm,
+  context: ImportContext,
+  warnings: string[],
+): ImportedBlocks {
+  const records = readDefinitionRecords(file, warnings)
+  const definitionIdByGuid = new Map<string, GeoObjectId>()
+  for (const record of records) {
+    // 定义占用 block 计数器；成功与否都不回收编号（与删除不回收同口径）。
+    record.definitionId = nextObjectId(context, 'block-definition')
+    definitionIdByGuid.set(record.guid, record.definitionId)
+  }
+
+  for (const record of records) {
+    const child = childImportContext(context)
+    const description = `块定义「${record.name}」（${record.guid}）`
+    for (const objectId of record.objectIds) {
+      const found = file.objects().findId(objectId)
+      if (found === undefined) {
+        warnings.push(`${description} 引用的局部对象 ${objectId} 不在对象表中，已跳过`)
+        continue
+      }
+      let geometry: GeometryBase | null = null
+      let attributes: ObjectAttributes
+      try {
+        geometry = found.geometry()
+        attributes = found.attributes()
+      } catch (error) {
+        warnings.push(`${description} 的局部对象 ${objectId} 读取失败（${messageOf(error)}），已跳过`)
+        continue
+      }
+      if (geometry === null || geometry === undefined) {
+        warnings.push(`${description} 的局部对象 ${objectId} 没有几何数据，已跳过`)
+        continue
+      }
+      const layerId = layerFor(child, attributes.layerIndex)
+      const style = readStyle(attributes)
+      if (geometry instanceof rhino.InstanceReference) {
+        importInstanceReference(
+          child,
+          geometry,
+          layerId,
+          style,
+          definitionIdByGuid,
+          `${description} 的嵌套实例 ${objectId}`,
+        )
+        continue
+      }
+      importGeometry(child, geometry, layerId, style, `${description} 的局部对象 ${objectId}`)
+    }
+    record.objects = child.objects
+    const firstLayer = child.objects[0]?.layerId
+    record.layerId = firstLayer ?? context.defaultLayerId
+    if (child.objects.length === 0) {
+      record.failed = true
+      warnings.push(`${description} 没有可导入的局部几何，已跳过该块定义`)
+    }
+  }
+
+  // 引用了失败定义的嵌套定义也失败（迭代到不动点）；这时会连带跳过引用它的实例。
+  let changed = true
+  while (changed) {
+    changed = false
+    const validIds = new Set(
+      records.filter((record) => !record.failed).map((record) => record.definitionId),
+    )
+    for (const record of records) {
+      if (record.failed) continue
+      const missing = record.objects.some(
+        (inner) => inner.kind === 'block-instance' && !validIds.has(inner.definitionId),
+      )
+      if (missing) {
+        record.failed = true
+        changed = true
+        warnings.push(
+          `${`块定义「${record.name}」（${record.guid}）`} 引用了未能导入的嵌套定义，已跳过该块定义`,
+        )
+      }
+    }
+  }
+
+  const definitions: GeoBlockDefinitionDef[] = []
+  const validIdByGuid = new Map<string, GeoObjectId>()
+  const failedDefinitionIds = new Set<GeoObjectId>()
+  for (const record of records) {
+    if (record.failed) {
+      failedDefinitionIds.add(record.definitionId)
+      continue
+    }
+    definitions.push({
+      kind: 'block-definition',
+      id: record.definitionId,
+      layerId: record.layerId,
+      name: record.name,
+      objects: record.objects,
+    })
+    validIdByGuid.set(record.guid, record.definitionId)
+  }
+  return { definitions, definitionIdByGuid: validIdByGuid, failedDefinitionIds }
+}
+
 /** 读取一个 3dm 字节串并转成 ArchDocument v2。 */
 export function import3dm(bytes: Uint8Array): Import3dmResult {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
@@ -792,12 +1163,15 @@ export function import3dm(bytes: Uint8Array): Import3dmResult {
       surface: 0,
       mesh: 0,
       annotation: 0,
-      // 3dm 没有块对象：导入不产生块，计数器从 0 起（P237/B1）。
+      // 块定义/顶层实例共用 block 计数器（P237/B1 口径）；导入时按遇到顺序分配。
       block: 0,
       layer: importedLayers.layers.length,
     },
     objects: [],
   }
+
+  // 块定义先导入：顶层实例要引用它们，嵌套定义也要按 3dm 里的 guid 建映射。
+  const blocks = importBlocks(file, context, warnings)
 
   const table = file.objects()
   interface ReadObject {
@@ -823,6 +1197,9 @@ export function import3dm(bytes: Uint8Array): Import3dmResult {
       warnings.push(`${description} 没有几何数据，已跳过`)
       continue
     }
+    // 实例定义内部的几何已经由 importBlocks 处理：对象表里会同时列出它们
+    // （isInstanceDefinitionObject = true），不能在顶层再导入一遍。
+    if (attributes.isInstanceDefinitionObject === true) continue
     readObjects.push({ index, description, geometry, attributes })
   }
 
@@ -849,13 +1226,19 @@ export function import3dm(bytes: Uint8Array): Import3dmResult {
   for (const record of readObjects) {
     if (record.geometry instanceof rhino.Point) continue
     const layerId = layerFor(context, record.attributes.layerIndex)
-    importGeometry(
-      context,
-      record.geometry,
-      layerId,
-      readStyle(record.attributes),
-      record.description,
-    )
+    const style = readStyle(record.attributes)
+    if (record.geometry instanceof rhino.InstanceReference) {
+      importInstanceReference(
+        context,
+        record.geometry,
+        layerId,
+        style,
+        blocks.definitionIdByGuid,
+        record.description,
+      )
+      continue
+    }
+    importGeometry(context, record.geometry, layerId, style, record.description)
   }
 
   const document: ArchDocument = {
@@ -866,7 +1249,8 @@ export function import3dm(bytes: Uint8Array): Import3dmResult {
     layers: importedLayers.layers,
     currentLayerId: importedLayers.defaultLayerId,
     counters: context.counters,
-    objects: context.objects,
+    // 定义先于模型空间对象：与 bio 文档“定义只是库、实例才在模型空间”一致。
+    objects: [...blocks.definitions, ...context.objects],
   }
   const issues = validateArchDocument(document)
   if (hasGeoErrors(issues)) {

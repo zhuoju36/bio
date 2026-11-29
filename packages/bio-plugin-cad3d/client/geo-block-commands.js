@@ -52,7 +52,19 @@ export const BLOCK_COMMAND_IDS = Object.freeze({
   insert: 'cad3d.block.insert',
   explode: 'cad3d.block.explode',
   edit: 'cad3d.block.edit',
+  // P251/B3 块定义编辑：打开定义（进入临时文档）/保存回定义/取消。
+  editDefinition: 'cad3d.block.editDefinition',
+  saveEdit: 'cad3d.block.saveEdit',
+  cancelEdit: 'cad3d.block.cancelEdit',
 })
+
+/** 块编辑进行中：所有“文档级/块库级”命令统一用这句话解释为什么点不了。 */
+function blockEditActiveReason(state) {
+  const editing = state?.blockEdit
+  if (editing === null || editing === undefined) return null
+  const name = typeof editing.name === 'string' && editing.name !== '' ? editing.name : editing.definitionId
+  return `正在编辑块定义「${name}」；先保存或取消块编辑，再执行该操作。`
+}
 
 function selectedObjects(state) {
   const document = state?.document
@@ -66,6 +78,8 @@ function selectedObjects(state) {
 /** 创建块：至少一个可见/未锁定的模型空间对象，且不能直接选块定义。 */
 export function blockCreateReason(state) {
   if (state?.loaded !== true) return '几何文档尚未加载。'
+  const editing = blockEditActiveReason(state)
+  if (editing !== null) return editing
   if (state?.busy === true) return '正在执行其它几何操作，请稍候。'
   const selected = selectedObjects(state)
   if (selected.length === 0) return '先选择要做成块的对象。'
@@ -78,6 +92,8 @@ export function blockCreateReason(state) {
 /** 插入块：文档里至少有一份块定义。 */
 export function blockInsertReason(state) {
   if (state?.loaded !== true) return '几何文档尚未加载。'
+  const editing = blockEditActiveReason(state)
+  if (editing !== null) return editing
   if (state?.busy === true) return '正在执行其它几何操作，请稍候。'
   if (blockDefinitionsIn(state.document).length === 0) {
     return '文档里还没有块定义；先用「创建块…」建立一个。'
@@ -88,6 +104,8 @@ export function blockInsertReason(state) {
 /** 炸开：恰好选中一个块实例。 */
 export function blockExplodeReason(state) {
   if (state?.loaded !== true) return '几何文档尚未加载。'
+  const editing = blockEditActiveReason(state)
+  if (editing !== null) return editing
   if (state?.busy === true) return '正在执行其它几何操作，请稍候。'
   const selected = selectedObjects(state)
   if (selected.length !== 1) return '炸开块实例需要恰好选中一个块实例。'
@@ -98,6 +116,32 @@ export function blockExplodeReason(state) {
 /** 实例变换：恰好选中一个块实例。 */
 export function blockEditReason(state) {
   return blockExplodeReason(state)
+}
+
+/** 打开块定义编辑：文档里至少有一份定义，且当前不在块编辑中。 */
+export function blockEditDefinitionReason(state) {
+  if (state?.loaded !== true) return '几何文档尚未加载。'
+  if (state?.busy === true) return '正在执行其它几何操作，请稍候。'
+  const editing = blockEditActiveReason(state)
+  if (editing !== null) return editing
+  if (blockDefinitionsIn(state.document).length === 0) {
+    return '文档里还没有块定义；先用「创建块…」建立一个。'
+  }
+  return null
+}
+
+/** 保存块编辑：只在块编辑模式内可用。 */
+export function blockSaveEditReason(state) {
+  if (state?.blockEdit === null || state?.blockEdit === undefined) {
+    return '当前不在块编辑模式；先打开一个块定义。'
+  }
+  if (state?.busy === true) return '正在执行其它几何操作，请稍候。'
+  return null
+}
+
+/** 取消块编辑：只在块编辑模式内可用。 */
+export function blockCancelEditReason(state) {
+  return blockSaveEditReason(state)
 }
 
 /**
@@ -191,6 +235,35 @@ export function createGeoBlockCommands({ getState, notify, refreshRibbon, action
       reason: blockEditReason,
       action: () => actions.edit(),
       hint: '编辑选中块实例的插入点/旋转/缩放；定义内部几何只读。',
+    }),
+    command({
+      id: BLOCK_COMMAND_IDS.editDefinition,
+      title: '编辑块定义…',
+      order: 740,
+      icon: 'transform',
+      reason: blockEditDefinitionReason,
+      action: () => actions.editDefinition(),
+      hint:
+        '打开块定义，把内部几何放成临时文档编辑；保存 = 一条 undo，所有实例随动。' +
+        '嵌套定义只读：含嵌套实例的定义会被明确拒绝。',
+    }),
+    command({
+      id: BLOCK_COMMAND_IDS.saveEdit,
+      title: '保存块编辑',
+      order: 750,
+      icon: 'create',
+      reason: blockSaveEditReason,
+      action: () => actions.saveEdit(),
+      hint: '把编辑中的局部几何（与块名）写回定义；一次保存 = 一条 undo。',
+    }),
+    command({
+      id: BLOCK_COMMAND_IDS.cancelEdit,
+      title: '取消块编辑',
+      order: 760,
+      icon: 'explode',
+      reason: blockCancelEditReason,
+      action: () => actions.cancelEdit(),
+      hint: '丢弃本次块编辑的所有改动，回到真实文档；不产生 undo。',
     }),
   ]
 }
