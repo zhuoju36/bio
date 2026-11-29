@@ -598,7 +598,19 @@ async function createLine(session, args) {
         ])
       }
     }
-    const result = await session.create({ kind: 'line', start: args.start, end: args.end })
+    // P231：曲线自带坐标，客户端先把点 id 解析成坐标再提交，不新建点引用。
+    const startCoordinates = pointCoordinatesOf(document, args.start)
+    const endCoordinates = pointCoordinatesOf(document, args.end)
+    if (startCoordinates === undefined || endCoordinates === undefined) {
+      return fail('端点引用的点坐标非法；请先修复点对象，或直接传坐标。', [
+        'start/end：点坐标非法',
+      ])
+    }
+    const result = await session.create({
+      kind: 'line',
+      start: startCoordinates,
+      end: endCoordinates,
+    })
     if (result?.ok !== true) return passthrough(result ?? {})
     return ok(changeValue(result.document, result.history, result.id === undefined ? [] : [result.id]))
   }
@@ -608,18 +620,14 @@ async function createLine(session, args) {
   const end = parseVec3(args.end)
   if (end.error !== undefined) return fail(`end ${end.error}。`, ['end：应为 [x, y, z]'])
 
-  // 一条批量：两个端点 + 一条线；线引用批内试算的端点 id，服务端一次写入。
-  const planner = createIdPlanner(document)
-  const startId = planner.reserve('point')
-  const endId = planner.reserve('point')
-  planner.reserve('line')
-  const result = await session.createBatch([
-    { kind: 'point', point: start.value },
-    { kind: 'point', point: end.value },
-    { kind: 'line', start: startId, end: endId },
-  ])
+  // v3：直接把两个端点坐标写进直线，不再为端点创建 point 对象。
+  const result = await session.create({
+    kind: 'line',
+    start: start.value,
+    end: end.value,
+  })
   if (result?.ok !== true) return passthrough(result ?? {})
-  return ok(changeValue(result.document, result.history, result.ids ?? []))
+  return ok(changeValue(result.document, result.history, result.id === undefined ? [] : [result.id]))
 }
 
 async function createCircle(session, args) {
@@ -648,15 +656,10 @@ async function createCircle(session, args) {
     normal = parsed.value
   }
 
-  const planner = createIdPlanner(document)
-  const centerId = planner.reserve('point')
-  planner.reserve('circle')
-  const result = await session.createBatch([
-    { kind: 'point', point: center.value },
-    { kind: 'circle', center: centerId, normal, radius },
-  ])
+  // v3：圆心坐标直接写进圆，不再创建圆心 point。
+  const result = await session.create({ kind: 'circle', center: center.value, normal, radius })
   if (result?.ok !== true) return passthrough(result ?? {})
-  return ok(changeValue(result.document, result.history, result.ids ?? []))
+  return ok(changeValue(result.document, result.history, result.id === undefined ? [] : [result.id]))
 }
 
 async function createSpline(session, args) {
@@ -680,14 +683,14 @@ async function createSpline(session, args) {
     return fail('fitPoints 至少需要 2 个坐标，才能定义一条样条。', ['fitPoints：至少 2 个点'])
   }
 
-  const planner = createIdPlanner(document)
-  const fitIds = points.map(() => planner.reserve('point'))
-  planner.reserve('spline')
-  const specs = points.map((point) => ({ kind: 'point', point }))
-  specs.push({ kind: 'spline', fitPoints: fitIds, closed: args.closed === true })
-  const result = await session.createBatch(specs)
+  // v3：拟合点坐标直接写进样条，不再创建控制点对象。
+  const result = await session.create({
+    kind: 'spline',
+    fitPoints: points,
+    closed: args.closed === true,
+  })
   if (result?.ok !== true) return passthrough(result ?? {})
-  return ok(changeValue(result.document, result.history, result.ids ?? []))
+  return ok(changeValue(result.document, result.history, result.id === undefined ? [] : [result.id]))
 }
 
 async function createExtrudeSurface(session, args) {
@@ -799,6 +802,14 @@ function currentHistory(session) {
     : { canUndo: false, canRedo: false, depth: 0 }
 }
 
+/** 曲线点入参（旧点 id 或 Vec3）→ 坐标；解析不到返回 undefined。 */
+function pointCoordinatesOf(document, value) {
+  if (Array.isArray(value)) return parseVec3(value).value
+  const object = findObject(document, value)
+  if (object === undefined || !isPointObject(object)) return undefined
+  return Array.isArray(object.point) ? parseVec3(object.point).value : undefined
+}
+
 /**
  * 把“按 id 点名”的一组对象拼成一次选择快照，交给命令层同一份可用性判定。
  *
@@ -866,11 +877,15 @@ async function createArc(session, args) {
       }
     }
     if (issues.length > 0) return fail(`${issues.join('；')}请先创建这三个点。`, issues)
+    const coordinates = ids.map((id) => pointCoordinatesOf(document, id))
+    if (coordinates.some((point) => point === undefined)) {
+      return fail('三点弧引用的点坐标非法；请先修复点对象，或直接传坐标。', ['start/through/end：点坐标非法'])
+    }
     const result = await session.create({
       kind: 'arc',
-      start: ids[0],
-      through: ids[1],
-      end: ids[2],
+      start: coordinates[0],
+      through: coordinates[1],
+      end: coordinates[2],
     })
     if (result?.ok !== true) return passthrough(result ?? {})
     return ok(
@@ -887,15 +902,15 @@ async function createArc(session, args) {
   })
   if (issues.length > 0) return fail(`三点弧的坐标不合法：${issues.join('；')}。`, issues)
 
-  const planner = createIdPlanner(document)
-  const pointIds = points.map(() => planner.reserve('point'))
-  planner.reserve('arc')
-  const result = await session.createBatch([
-    ...points.map((point) => ({ kind: 'point', point })),
-    { kind: 'arc', start: pointIds[0], through: pointIds[1], end: pointIds[2] },
-  ])
+  // v3：三点坐标直接写进弧，不再创建点对象。
+  const result = await session.create({
+    kind: 'arc',
+    start: points[0],
+    through: points[1],
+    end: points[2],
+  })
   if (result?.ok !== true) return passthrough(result ?? {})
-  return ok(changeValue(result.document, result.history, result.ids ?? []))
+  return ok(changeValue(result.document, result.history, result.id === undefined ? [] : [result.id]))
 }
 
 /** 椭圆：中心坐标会自动建点；rotation 输入用度，文档/服务端存弧度。 */
@@ -951,9 +966,13 @@ async function createEllipse(session, args) {
         'center：不是点',
       ])
     }
+    const centerCoordinates = pointCoordinatesOf(document, args.center)
+    if (centerCoordinates === undefined) {
+      return fail('center 引用的点坐标非法；请先修复点对象，或直接传坐标。', ['center：点坐标非法'])
+    }
     const result = await session.create({
       kind: 'ellipse',
-      center: args.center,
+      center: centerCoordinates,
       normal,
       majorRadius,
       minorRadius,
@@ -967,22 +986,17 @@ async function createEllipse(session, args) {
 
   const center = parseVec3(args.center)
   if (center.error !== undefined) return fail(`center ${center.error}。`, ['center：应为 [x, y, z]'])
-  const planner = createIdPlanner(document)
-  const centerId = planner.reserve('point')
-  planner.reserve('ellipse')
-  const result = await session.createBatch([
-    { kind: 'point', point: center.value },
-    {
-      kind: 'ellipse',
-      center: centerId,
-      normal,
-      majorRadius,
-      minorRadius,
-      rotation,
-    },
-  ])
+  // v3：中心坐标直接写进椭圆，不再创建圆心 point。
+  const result = await session.create({
+    kind: 'ellipse',
+    center: center.value,
+    normal,
+    majorRadius,
+    minorRadius,
+    rotation,
+  })
   if (result?.ok !== true) return passthrough(result ?? {})
-  return ok(changeValue(result.document, result.history, result.ids ?? []))
+  return ok(changeValue(result.document, result.history, result.id === undefined ? [] : [result.id]))
 }
 
 /** 偏移圆/弧/椭圆（含其修剪/偏移结果）；样条/直线/折线不支持。 */
@@ -1104,7 +1118,7 @@ async function joinCurves(session, args) {
     changeValue(result.document, result.history, created, {
       id: created[0] ?? null,
       sourceIds: [...ids.value],
-      pointIds: [...joined.pointIds],
+      pointCount: Array.isArray(joined.points) ? joined.points.length : 0,
       closed: joined.closed === true,
     }),
   )

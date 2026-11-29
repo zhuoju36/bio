@@ -315,6 +315,10 @@ function cloneStyle(style) {
  */
 function remapObjectOf(object, newId, idMap, layerIds, fallbackLayerId) {
   const mapRef = (ref) => idMap.get(ref)
+  // v3 曲线字段是坐标（数组）：原样深拷贝；旧点 id 才按 idMap 重写。
+  const mapPointValue = (value) => (Array.isArray(value) ? [...value] : mapRef(value))
+  const mapPointValues = (values) =>
+    (Array.isArray(values) ? values : []).map((value) => mapPointValue(value))
   const layerId =
     typeof object.layerId === 'string' && layerIds.has(object.layerId)
       ? object.layerId
@@ -326,31 +330,35 @@ function remapObjectOf(object, newId, idMap, layerIds, fallbackLayerId) {
     case 'point':
       return withStyle({ ...base, point: cloneVector(object.point) })
     case 'line':
-      return withStyle({ ...base, start: mapRef(object.start), end: mapRef(object.end) })
+      return withStyle({
+        ...base,
+        start: mapPointValue(object.start),
+        end: mapPointValue(object.end),
+      })
     case 'polyline':
       return withStyle({
         ...base,
-        points: (Array.isArray(object.points) ? object.points : []).map(mapRef),
+        points: mapPointValues(object.points),
         closed: object.closed === true,
       })
     case 'circle':
       return withStyle({
         ...base,
-        center: mapRef(object.center),
+        center: mapPointValue(object.center),
         normal: cloneVector(object.normal),
         radius: object.radius,
       })
     case 'arc':
       return withStyle({
         ...base,
-        start: mapRef(object.start),
-        through: mapRef(object.through),
-        end: mapRef(object.end),
+        start: mapPointValue(object.start),
+        through: mapPointValue(object.through),
+        end: mapPointValue(object.end),
       })
     case 'ellipse':
       return withStyle({
         ...base,
-        center: mapRef(object.center),
+        center: mapPointValue(object.center),
         normal: cloneVector(object.normal),
         majorRadius: object.majorRadius,
         minorRadius: object.minorRadius,
@@ -359,16 +367,14 @@ function remapObjectOf(object, newId, idMap, layerIds, fallbackLayerId) {
     case 'spline':
       return withStyle({
         ...base,
-        fitPoints: (Array.isArray(object.fitPoints) ? object.fitPoints : []).map(mapRef),
+        fitPoints: mapPointValues(object.fitPoints),
         closed: object.closed === true,
       })
     case 'nurbs-curve': {
       const definition = {
         ...base,
         degree: object.degree,
-        controlPoints: (Array.isArray(object.controlPoints) ? object.controlPoints : []).map(
-          mapRef,
-        ),
+        controlPoints: mapPointValues(object.controlPoints),
         knots: cloneVector(object.knots),
         multiplicities: cloneVector(object.multiplicities),
         periodic: object.periodic === true,

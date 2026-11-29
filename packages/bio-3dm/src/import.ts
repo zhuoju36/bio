@@ -1,5 +1,5 @@
 /**
- * 3dm → ArchDocument v2。
+ * 3dm → ArchDocument v3（P231 起曲线自带坐标）。
  *
  * 三条不变量（与 AGENTS“不静默降级”一致）：
  *
@@ -8,8 +8,8 @@
  *  2. **图层**：3dm 的图层树（`parentLayerId` / `fullPath`）落成
  *     `ly-N` + `parentId`；颜色/可见/锁定原样带过来，名称按 ArchDocument
  *     的约束清洗（非空、≤64、不区分大小写唯一）并告警。
- *  3. **点引用**：文档里的曲线/曲面只存点 id，所以每条曲线的控制点/端点都
- *     先生成 `pt-N` 对象；不共用、不去重（同一条折线的连续重复点除外）。
+ *  3. **曲线坐标**：曲线直接写入端点/圆心/拟合点坐标，不再为控制点生成 `pt-N`；
+ *     3dm 里真实存在的点对象仍然导入，但只作为独立 point，不被曲线引用。
  *
  * 不支持的几何类型不会静默消失：跳过时把“第几个对象、什么类型”写进 warnings。
  */
@@ -72,77 +72,6 @@ interface ImportContext {
   readonly defaultLayerId: GeoLayerId
   counters: GeoCounters
   readonly objects: GeoObjectDef[]
-  /**
-   * 3dm 里**本来就是点对象**的空间索引（容差内命中即复用）。
-   *
-   * 曲线端点/控制点与这些点重合时复用同一个点，否则“导出 → 再导入”会为每条
-   * 曲线重新造一批点，对象数持续膨胀。只登记文件里真实存在的点对象，不登记
-   * 曲线隐式生成的点，避免把两条无关曲线硬连成共享点。
-   */
-  readonly pointIndex: PointIndex
-  /**
-   * 3dm 里点对象的原始坐标（含 id），按顺序保留。
-   *
-   * 弧的 `through` 只需要“弧上的任意一点”：导入默认取参数中点，但如果文件里
-   * 本来就有一个点正好落在弧上（典型情况：这条弧就是用它画的），优先复用它，
-   * 这样“导出→再导入”的 `through` 引用与对象数都保持不变。
-   */
-  readonly standalonePoints: { position: Vec3; id: GeoObjectId }[]
-}
-
-interface IndexedPoint {
-  readonly position: Vec3
-  readonly id: GeoObjectId
-}
-
-/**
- * 按文档容差做点去重的空间网格。
- *
- * 3dm 往返时圆弧的 `midPoint` 会带 1e-17 量级的浮点尾差；用字符串键
- * （`toPrecision`）会把同一个点拆成两个，导致对象数在每次往返后增长。
- * 这里按 `tolerance` 划格、查 27 个相邻格，命中用 `samePoint` 精确判定。
- */
-class PointIndex {
-  private readonly cellSize: number
-  private readonly tolerance: number
-  private readonly cells = new Map<string, IndexedPoint[]>()
-
-  constructor(tolerance: number) {
-    this.tolerance = tolerance
-    this.cellSize = tolerance > 0 ? tolerance : 1e-9
-  }
-
-  private cellKey(x: number, y: number, z: number): string {
-    return `${Math.floor(x / this.cellSize)},${Math.floor(y / this.cellSize)},${Math.floor(z / this.cellSize)}`
-  }
-
-  add(position: Vec3, id: GeoObjectId): void {
-    const key = this.cellKey(position[0], position[1], position[2])
-    const bucket = this.cells.get(key)
-    if (bucket === undefined) {
-      this.cells.set(key, [{ position, id }])
-    } else {
-      bucket.push({ position, id })
-    }
-  }
-
-  find(position: Vec3): GeoObjectId | undefined {
-    const cx = Math.floor(position[0] / this.cellSize)
-    const cy = Math.floor(position[1] / this.cellSize)
-    const cz = Math.floor(position[2] / this.cellSize)
-    for (let dx = -1; dx <= 1; dx += 1) {
-      for (let dy = -1; dy <= 1; dy += 1) {
-        for (let dz = -1; dz <= 1; dz += 1) {
-          const bucket = this.cells.get(`${cx + dx},${cy + dy},${cz + dz}`)
-          if (bucket === undefined) continue
-          for (const entry of bucket) {
-            if (samePoint(entry.position, position, this.tolerance)) return entry.id
-          }
-        }
-      }
-    }
-    return undefined
-  }
 }
 
 interface LayerRecord {
@@ -172,78 +101,6 @@ function scaledPoint(context: ImportContext, value: readonly number[]): Vec3 | u
   if (point === undefined) return undefined
   const factor = context.metersPerUnit
   return [point[0] * factor, point[1] * factor, point[2] * factor]
-}
-
-/**
- * 生成一个点对象并返回 id；点与它的宿主曲线同层。
- *
- * 若该坐标在 3dm 里本来就是一个点对象，则复用那个点（见
- * `ImportContext.standalonePoints` 的说明）。
- */
-function createPoint(
-  context: ImportContext,
-  position: Vec3,
-  layerId: GeoLayerId,
-  style: GeoStyle | undefined,
-): GeoObjectId {
-  const id = nextGeoObjectId('point', context.counters)
-  context.counters = withCounterBumped(context.counters, 'point')
-  context.objects.push(
-    style === undefined
-      ? { kind: 'point', id, layerId, point: position }
-      : { kind: 'point', id, layerId, point: position, style },
-  )
-  return id
-}
-
-function pushPoint(
-  context: ImportContext,
-  position: Vec3,
-  layerId: GeoLayerId,
-  style?: GeoStyle,
-): GeoObjectId {
-  const existing = context.pointIndex.find(position)
-  if (existing !== undefined) return existing
-  return createPoint(context, position, layerId, style)
-}
-
-/**
- * 对象内点引用去重：同一个对象里不允许重复引用同一个点
- * （验证器的 `geo-polyline-duplicate-point` / 样条重复点）。
- *
- * 坐标命中已有对象时复用；若该 id 在本对象里已用过，就为同一个坐标再造一个
- * 新点对象，既保住“几何上重复经过这里”，又不产生重复引用。
- */
-function pushUniqueRef(
-  context: ImportContext,
-  position: Vec3,
-  layerId: GeoLayerId,
-  used: Set<GeoObjectId>,
-): GeoObjectId {
-  const existing = context.pointIndex.find(position)
-  if (existing !== undefined && !used.has(existing)) {
-    used.add(existing)
-    return existing
-  }
-  const id = createPoint(context, position, layerId, undefined)
-  used.add(id)
-  return id
-}
-
-/**
- * 登记一个 3dm 点对象：**无条件**创建（文件里两个同坐标点就是两个对象，
- * 不能在这里合并，否则“导出→再导入”会少对象），并把首个同坐标对象登记
- * 给曲线复用。
- */
-function pushStandalonePoint(
-  context: ImportContext,
-  position: Vec3,
-  layerId: GeoLayerId,
-  style: GeoStyle | undefined,
-): void {
-  const id = createPoint(context, position, layerId, style)
-  context.pointIndex.add(position, id)
-  context.standalonePoints.push({ position, id })
 }
 
 /** 分配 curve/mesh 等对象的 id 并推进计数器。 */
@@ -426,13 +283,11 @@ function pushPolyline(
     context.warnings.push(`${description} 的有效点不足 2 个，已跳过`)
     return
   }
-  const used = new Set<GeoObjectId>()
-  const refs = cleaned.map((point) => pushUniqueRef(context, point, layerId, used))
   const id = nextObjectId(context, 'polyline')
   context.objects.push(
     style === undefined
-      ? { kind: 'polyline', id, layerId, points: refs, closed: isClosed }
-      : { kind: 'polyline', id, layerId, points: refs, closed: isClosed, style },
+      ? { kind: 'polyline', id, layerId, points: cleaned, closed: isClosed }
+      : { kind: 'polyline', id, layerId, points: cleaned, closed: isClosed, style },
   )
 }
 
@@ -453,12 +308,11 @@ function pushCircle(
     context.warnings.push(`圆的半径 ${radius} 不大于文档容差，已跳过该圆`)
     return
   }
-  const centerId = pushPoint(context, center, layerId)
   const id = nextObjectId(context, 'circle')
   context.objects.push(
     style === undefined
-      ? { kind: 'circle', id, layerId, center: centerId, normal: unitNormal, radius }
-      : { kind: 'circle', id, layerId, center: centerId, normal: unitNormal, radius, style },
+      ? { kind: 'circle', id, layerId, center, normal: unitNormal, radius }
+      : { kind: 'circle', id, layerId, center, normal: unitNormal, radius, style },
   )
 }
 
@@ -478,14 +332,11 @@ function pushArc(
     context.warnings.push('弧的起点/经过点/终点有重合，已跳过该弧')
     return
   }
-  const startId = pushPoint(context, start, layerId)
-  const throughId = pushPoint(context, through, layerId)
-  const endId = pushPoint(context, end, layerId)
   const id = nextObjectId(context, 'arc')
   context.objects.push(
     style === undefined
-      ? { kind: 'arc', id, layerId, start: startId, through: throughId, end: endId }
-      : { kind: 'arc', id, layerId, start: startId, through: throughId, end: endId, style },
+      ? { kind: 'arc', id, layerId, start, through, end }
+      : { kind: 'arc', id, layerId, start, through, end, style },
   )
 }
 
@@ -505,16 +356,15 @@ function pushEllipse(
     )
     return
   }
-  const centerId = pushPoint(context, center, layerId)
   const id = nextObjectId(context, 'ellipse')
   context.objects.push(
     style === undefined
-      ? { kind: 'ellipse', id, layerId, center: centerId, normal, majorRadius, minorRadius, rotation }
+      ? { kind: 'ellipse', id, layerId, center, normal, majorRadius, minorRadius, rotation }
       : {
           kind: 'ellipse',
           id,
           layerId,
-          center: centerId,
+          center,
           normal,
           majorRadius,
           minorRadius,
@@ -552,7 +402,7 @@ function pushSpline(
   const deduped = dedupeAll(coordinates, context.tolerance)
   if (deduped.removed > 0) {
     context.warnings.push(
-      `${description} 有 ${deduped.removed} 个重复控制点，已去重（ArchDocument 的拟合点不允许重复引用）`,
+      `${description} 有 ${deduped.removed} 个重复控制点，已去重（ArchDocument 的拟合点不允许重复坐标）`,
     )
   }
   const cleaned = dedupeConsecutive(deduped.points, context.tolerance)
@@ -570,13 +420,11 @@ function pushSpline(
     context.warnings.push(`${description} 的有效控制点不足 2 个，已跳过`)
     return
   }
-  const used = new Set<GeoObjectId>()
-  const refs = cleaned.map((point) => pushUniqueRef(context, point, layerId, used))
   const id = nextObjectId(context, 'spline')
   context.objects.push(
     style === undefined
-      ? { kind: 'spline', id, layerId, fitPoints: refs, closed: isClosed }
-      : { kind: 'spline', id, layerId, fitPoints: refs, closed: isClosed, style },
+      ? { kind: 'spline', id, layerId, fitPoints: cleaned, closed: isClosed }
+      : { kind: 'spline', id, layerId, fitPoints: cleaned, closed: isClosed, style },
   )
 }
 
@@ -608,35 +456,6 @@ function pushCircleFromArc(
   return true
 }
 
-/**
- * 在文件自带的点对象里找一个落在弧上的点（用作 `through`）。
- *
- * 三点弧的“经过点”只需要在弧上；参数中点是唯一确定的，但文件里原本的点
- * （通常是画弧时用的那个点）也合法，复用它才能让往返后的引用与对象数稳定。
- */
-function findStandalonePointOnArc(
-  context: ImportContext,
-  arc: Arc,
-  start: Vec3,
-  end: Vec3,
-): Vec3 | undefined {
-  for (const entry of context.standalonePoints) {
-    if (
-      samePoint(entry.position, start, context.tolerance) ||
-      samePoint(entry.position, end, context.tolerance)
-    ) {
-      continue
-    }
-    const closest = toVec3(
-      arc.closestPoint([entry.position[0], entry.position[1], entry.position[2]]),
-    )
-    if (closest !== undefined && samePoint(closest, entry.position, context.tolerance)) {
-      return entry.position
-    }
-  }
-  return undefined
-}
-
 function pushArcFromArc(
   context: ImportContext,
   arc: Arc,
@@ -649,15 +468,8 @@ function pushArcFromArc(
     context.warnings.push(`${description} 的弧参数不是有限数，已跳过`)
     return false
   }
-  const preferredThrough = findStandalonePointOnArc(context, arc, points.start, points.end)
-  pushArc(
-    context,
-    points.start,
-    preferredThrough ?? points.through,
-    points.end,
-    layerId,
-    style,
-  )
+  // v3 曲线自带坐标：through 直接用弧的参数中点，不再去复用文件里的点对象。
+  pushArc(context, points.start, points.through, points.end, layerId, style)
   return true
 }
 
@@ -896,13 +708,11 @@ function importGeometry(
       context.warnings.push(`${description} 的直线两端点重合，已跳过`)
       return
     }
-    const startId = pushPoint(context, start, layerId)
-    const endId = pushPoint(context, end, layerId)
     const id = nextObjectId(context, 'line')
     context.objects.push(
       style === undefined
-        ? { kind: 'line', id, layerId, start: startId, end: endId }
-        : { kind: 'line', id, layerId, start: startId, end: endId, style },
+        ? { kind: 'line', id, layerId, start, end }
+        : { kind: 'line', id, layerId, start, end, style },
     )
     return
   }
@@ -984,8 +794,6 @@ export function import3dm(bytes: Uint8Array): Import3dmResult {
       layer: importedLayers.layers.length,
     },
     objects: [],
-    pointIndex: new PointIndex(DEFAULT_TOLERANCE),
-    standalonePoints: [],
   }
 
   const table = file.objects()
@@ -1016,9 +824,8 @@ export function import3dm(bytes: Uint8Array): Import3dmResult {
   }
 
   /*
-   * 两遍处理：先把文件里真实存在的点对象落成 pt-N 并登记坐标，再导入曲线。
-   * 这样曲线端点/控制点能复用这些点，`export3dm(import3dm(x))` 再导入时
-   * 对象数不会因为“每条曲线又造一遍点”而膨胀。
+   * 两遍处理：先落 3dm 里真实存在的点对象，再导入曲线/曲面。曲线自带坐标，
+   * 不会因为“每条曲线又造一遍点”而膨胀；点对象只作为独立几何保留。
    */
   for (const record of readObjects) {
     if (!(record.geometry instanceof rhino.Point)) continue
@@ -1028,7 +835,13 @@ export function import3dm(bytes: Uint8Array): Import3dmResult {
       warnings.push(`${record.description} 的点坐标不是有限数，已跳过`)
       continue
     }
-    pushStandalonePoint(context, position, layerId, readStyle(record.attributes))
+    const id = nextObjectId(context, 'point')
+    const style = readStyle(record.attributes)
+    context.objects.push(
+      style === undefined
+        ? { kind: 'point', id, layerId, point: position }
+        : { kind: 'point', id, layerId, point: position, style },
+    )
   }
   for (const record of readObjects) {
     if (record.geometry instanceof rhino.Point) continue
@@ -1044,7 +857,7 @@ export function import3dm(bytes: Uint8Array): Import3dmResult {
 
   const document: ArchDocument = {
     format: 'bio-arch',
-    version: 2,
+    version: 3,
     units: 'm',
     tolerance: DEFAULT_TOLERANCE,
     layers: importedLayers.layers,

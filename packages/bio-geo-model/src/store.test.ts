@@ -66,7 +66,7 @@ test('创建点/线/折线/面：id 前缀与递增', () => {
   assert.deepEqual(document.counters, { point: 4, curve: 2, surface: 1, mesh: 0, annotation: 0, layer: 1 })
 })
 
-test('更新点后引用它的线端点跟着变', () => {
+test('更新点不影响自带坐标的曲线（v3：曲线不再引用点）', () => {
   const store = new GeoStore()
   const p1 = store.createPoint([0, 0, 0])
   const p2 = store.createPoint([3, 4, 0])
@@ -76,8 +76,9 @@ test('更新点后引用它的线端点跟着变', () => {
   const def = findGeoObject(store.document, line)
   assert.ok(def)
   assert.equal(def.kind, 'line')
+  // 线在创建时已经把点坐标快照进自身；移动点不会改线。
   assert.deepEqual(lineEndpoints(store.document, def), {
-    start: [0, 0, 5],
+    start: [0, 0, 0],
     end: [3, 4, 0],
   })
   assert.equal(store.history.depth, 4)
@@ -112,33 +113,47 @@ test('一次写操作一条 undo，undo/redo 全量恢复', () => {
   )
 })
 
-test('删除被引用点：geo-in-use 零写入；force 级联删除可一次撤销', () => {
+test('删除点：曲线不再阻塞；曲面/注释仍保护（force 级联可一次撤销）', () => {
   const store = new GeoStore()
   const p1 = store.createPoint([0, 0, 0])
   const p2 = store.createPoint([3, 4, 0])
+  const p3 = store.createPoint([0, 4, 0])
   const line = store.createLine(p1, p2)
+  const surface = store.createPlanarSurface(p1, p2, p3)
+  const dimension = store.createAnnotation({
+    kind: 'linear-dimension',
+    start: p1,
+    end: p2,
+    offset: [0, 0, 1],
+  })
   const before = serializeArchDocument(store.document)
   const historyBefore = store.history
 
+  // 曲线自带坐标：line 不再是 p1 的引用者，但曲面与尺寸仍然是。
   const error = expectStoreError(() => store.deleteObject(p1), 'geo-in-use')
-  assert.equal(error.referrers?.length, 1)
-  assert.equal(error.referrers?.[0]?.id, line)
+  assert.deepEqual(
+    new Set(error.referrers?.map((object) => object.id)),
+    new Set([surface, dimension]),
+  )
   assert.match(error.message, /引用/)
   assert.equal(serializeArchDocument(store.document), before)
   assert.deepEqual(store.history, historyBefore)
-  assert.equal(store.history.depth, 3)
 
+  // line 不引用 p1，force 级联只删真正引用它的曲面与注释。
   const result = store.deleteObject(p1, { force: true })
-  assert.deepEqual(new Set(result.deleted), new Set([line, p1]))
+  assert.deepEqual(new Set(result.deleted), new Set([p1, surface, dimension]))
   assert.equal(findGeoObject(store.document, p1), undefined)
-  assert.equal(findGeoObject(store.document, line), undefined)
+  assert.equal(findGeoObject(store.document, line)?.kind, 'line')
+  assert.equal(findGeoObject(store.document, surface), undefined)
   assert.equal(findGeoObject(store.document, p2) !== undefined, true)
-  assert.equal(store.history.depth, 4)
+  assert.equal(store.history.depth, 7)
 
   store.undo()
   assert.ok(findGeoObject(store.document, p1))
   assert.ok(findGeoObject(store.document, line))
-  assert.equal(store.history.depth, 3)
+  assert.ok(findGeoObject(store.document, surface))
+  assert.ok(findGeoObject(store.document, dimension))
+  assert.equal(store.history.depth, 6)
 })
 
 test('非法写入抛错且文档/历史不变', () => {
@@ -171,7 +186,7 @@ test('非法写入抛错且文档/历史不变', () => {
 test('重复 id 的写入被拒绝且零写入', () => {
   const document: ArchDocument = {
     format: 'bio-arch',
-    version: 2,
+    version: 3,
     units: 'm',
     tolerance: 1e-6,
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
@@ -219,7 +234,7 @@ test('replaceDocument：导入结果整体替换、清历史；非法文档零�
   // 一份“导入结果”：两层父子关系 + 一个对象，计数器与内容一致。
   const imported: ArchDocument = {
     format: 'bio-arch',
-    version: 2,
+    version: 3,
     units: 'm',
     tolerance: 1e-6,
     layers: [
@@ -348,19 +363,27 @@ test('更新引用与闭合标记，undo 恢复', () => {
     end: [0, 1, 0],
   })
 
+  // 旧格式点 id 仍可传入；store 解析成坐标后写入文档。
   store.updatePolyline(polyline, { points: [p2, p3, p1], closed: true })
   def = findGeoObject(store.document, polyline)
   assert.ok(def)
   if (def.kind === 'polyline') {
     assert.equal(def.closed, true)
-    assert.deepEqual(def.points, [p2, p3, p1])
+    assert.deepEqual(def.points, [
+      [1, 0, 0],
+      [0, 1, 0],
+      [0, 0, 0],
+    ])
   }
   store.undo()
   def = findGeoObject(store.document, polyline)
   assert.ok(def)
   if (def.kind === 'polyline') {
     assert.equal(def.closed, false)
-    assert.deepEqual(def.points, [p1, p2])
+    assert.deepEqual(def.points, [
+      [0, 0, 0],
+      [1, 0, 0],
+    ])
   }
 })
 
@@ -398,7 +421,12 @@ test('创建曲线族：共用 curve 计数器，法向按原值保存', () => {
   assert.equal(ellipseDef.rotation, 0)
   const splineDef = findGeoObject(store.document, spline)
   assert.ok(splineDef && splineDef.kind === 'spline')
-  assert.deepEqual(splineDef.fitPoints, [fit1, fit2, fit3])
+  // 入参是点 id（旧格式），落盘是 v3 坐标。
+  assert.deepEqual(splineDef.fitPoints, [
+    [2, 1, 0],
+    [3, 1, 0],
+    [4, 1, 0],
+  ])
   assert.equal(store.history.undoLabel, '创建样条')
 })
 
@@ -486,7 +514,7 @@ test('更新曲线：引用/半径/长短轴/拟合点，undo 全量恢复', () 
   expectStoreError(() => store.updateSpline(circle, { closed: true }), 'geo-not-found')
 })
 
-test('移动被曲线引用的点：圆/弧/椭圆/样条跟随；删除保护与 force 级联', () => {
+test('点与自带坐标曲线解耦：移动点不改曲线，删除点也不被曲线阻塞', () => {
   const store = new GeoStore()
   const center = store.createPoint([0, 0, 0])
   const start = store.createPoint([1, 0, 0])
@@ -497,38 +525,36 @@ test('移动被曲线引用的点：圆/弧/椭圆/样条跟随；删除保护�
   const arc = store.createArc(start, through, end)
   const spline = store.createSpline([center, fit, end])
 
+  // 创建时快照坐标：移动点后圆/弧/样条都不再跟随。
   store.updatePoint(center, { point: [5, 5, 5] })
   const circleDef = findGeoObject(store.document, circle)
   assert.ok(circleDef)
-  assert.deepEqual(circleCenter(store.document, circleDef), [5, 5, 5])
+  assert.deepEqual(circleCenter(store.document, circleDef), [0, 0, 0])
   store.updatePoint(through, { point: [0, 2, 0] })
   const arcDef = findGeoObject(store.document, arc)
   assert.ok(arcDef)
   const geometry = arcGeometry(store.document, arcDef)
   assert.ok(geometry)
-  // start(1,0)、through(0,2)、end(-1,0) 的外心：1+y² = (2−y)² → y = 0.75。
+  // 仍是原始三点 (1,0)、(0,1)、(−1,0) 的外接圆：圆心 (0,0)。
   closeTo(geometry.center[0], 0)
-  closeTo(geometry.center[1], 0.75)
-  closeTo(geometry.center[2], 0)
+  closeTo(geometry.center[1], 0)
 
-  // 删除被圆/样条引用的点 → 409 语义（geo-in-use + referrers），零写入。
-  const before = serializeArchDocument(store.document)
-  const historyBefore = store.history
-  const error = expectStoreError(() => store.deleteObject(center), 'geo-in-use')
-  assert.deepEqual(error.referrers?.map((object) => object.id), [circle, spline])
-  assert.equal(serializeArchDocument(store.document), before)
-  assert.deepEqual(store.history, historyBefore)
+  // 曲线自身改坐标才改变几何（一次写 = 一条 undo）。
+  store.updateArc(arc, { through: [0, 2, 0] })
+  const updatedArc = findGeoObject(store.document, arc)
+  assert.ok(updatedArc)
+  const updatedGeometry = arcGeometry(store.document, updatedArc)
+  assert.ok(updatedGeometry)
+  closeTo(updatedGeometry.center[1], 0.75)
 
-  const deleted = store.deleteObject(center, { force: true })
-  assert.deepEqual(new Set(deleted.deleted), new Set([circle, spline, center]))
-  assert.equal(findGeoObject(store.document, circle), undefined)
-  assert.equal(findGeoObject(store.document, spline), undefined)
-  assert.equal(findGeoObject(store.document, center), undefined)
+  // 删除被曲线“用过”的点：曲线不是引用者，删除直接成立。
+  const deleted = store.deleteObject(center)
+  assert.deepEqual(deleted.deleted, [center])
+  assert.equal(findGeoObject(store.document, circle)?.kind, 'circle')
+  assert.equal(findGeoObject(store.document, spline)?.kind, 'spline')
 
   store.undo()
   assert.ok(findGeoObject(store.document, center))
-  assert.ok(findGeoObject(store.document, circle))
-  assert.ok(findGeoObject(store.document, spline))
 })
 
 test('曲线非法写入零写入：闭合折线 <3、零法向、零半径、共线弧、长短轴写反、样条点数不足', () => {
@@ -609,7 +635,7 @@ test('曲线保存/重开：id 稳定、计数器继续、引用不丢', () => {
 test('图层 CRUD：默认字段、id/计数器、更新与当前层，一次写一条 undo', () => {
   const store = new GeoStore()
   const initial = store.document
-  assert.equal(initial.version, 2)
+  assert.equal(initial.version, 3)
   assert.equal(initial.layers.length, 1)
   assert.deepEqual(initial.layers[0], {
     id: 'ly-1',
@@ -853,7 +879,7 @@ test('图层保存/重开：v2 原样往返、计数器继续、v1 载入迁移'
   assert.equal(parsed.ok, true)
   if (!parsed.ok) return
   assert.deepEqual(parsed.document, store.document)
-  assert.equal(parsed.document.version, 2)
+  assert.equal(parsed.document.version, 3)
   assert.equal(parsed.document.layers.length, 3)
   assert.equal(findGeoObject(parsed.document, p1)?.layerId, 'ly-2')
 
@@ -871,7 +897,7 @@ test('图层保存/重开：v2 原样往返、计数器继续、v1 载入迁移'
   }
   // v1 已不是 ArchDocument 类型；测试故意从旧文件形状载入，断言迁移结果。
   store.load(v1 as unknown as ArchDocument)
-  assert.equal(store.document.version, 2)
+  assert.equal(store.document.version, 3)
   assert.equal(store.document.layers.length, 1)
   assert.equal(store.document.currentLayerId, 'ly-1')
   assert.deepEqual(store.document.counters, { point: 1, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1 })
@@ -1323,8 +1349,8 @@ test('修剪/偏移曲线：创建、更新、链式 spec、引用跟随与撤�
   assert.deepEqual(trimmedDef.style, { name: '上半段' })
   assert.equal(trimmedDef.source, circle)
 
-  // 移动 base 点：链上的 base 坐标立即跟随（引用不是快照）。
-  store.updatePoint(center, { point: [3, 4, 0] })
+  // 改 base 圆心坐标：链上的 base 坐标立即跟随（v3 曲线自带坐标）。
+  store.updateCircle(circle, { center: [3, 4, 0] })
   const moved = resolveCurveChain(store.document, offset)
   assert.ok(moved.ok)
   const movedBase = moved.steps[0]
@@ -1336,7 +1362,7 @@ test('修剪/偏移曲线：创建、更新、链式 spec、引用跟随与撤�
     radius: 2,
   })
 
-  // undo 移动点 → 坐标回到旧值；redo 再跟随。
+  // undo 改圆心 → 坐标回到旧值；redo 再跟随。
   store.undo()
   const reverted = resolveCurveChain(store.document, offset)
   assert.ok(reverted.ok)
@@ -1650,7 +1676,7 @@ test('网格：删除/图层/保存重开/批量创建与 v2 文档兼容', () =
   const migrated = new GeoStore()
   migrated.load(oldV2 as unknown as ArchDocument)
   assert.equal(migrated.document.counters.mesh, 0)
-  assert.equal(migrated.document.version, 2)
+  assert.equal(migrated.document.version, 3)
 })
 
 test('批量更新：一次提交一条 undo，引用跟随，undo 全量还原', () => {
@@ -1666,15 +1692,17 @@ test('批量更新：一次提交一条 undo，引用跟随，undo 全量还原'
     { id: p1, patch: { point: [1, 1, 0] } },
     { id: p2, patch: { point: [4, 5, 0] } },
     { id: p3, patch: { point: [1, 3, 0] } },
+    // 曲线自带坐标：同一批里可以直接把端点改成新坐标。
+    { id: line, patch: { start: [1, 1, 0], end: [4, 5, 0] } },
     { id: circle, patch: { radius: 2.5 } },
   ])
-  assert.deepEqual(updated, [p1, p2, p3, circle])
+  assert.deepEqual(updated, [p1, p2, p3, line, circle])
   // 是一批、不是四条历史。
   assert.equal(store.history.depth, depthBefore + 1)
   assert.equal(store.history.undoLabel, '批量更新几何对象')
   assert.equal(store.history.canRedo, false)
 
-  // 引用跟随：线的端点与新坐标一致；圆半径落到文档。
+  // 坐标补丁落到文档；圆半径同样生效。
   const lineDef = findGeoObject(store.document, line)
   assert.ok(lineDef !== undefined && lineDef.kind === 'line')
   assert.deepEqual(lineEndpoints(store.document, lineDef), {
@@ -1759,8 +1787,8 @@ test('批量更新：未知 id / 字段与 kind 不符 / 几何非法都整批�
     () =>
       store.updateObjects([
         { id: p1, patch: { point: [1, 0, 0] } },
-        { id: arc.through, patch: { point: [1, 0, 0] } },
-        { id: arc.end, patch: { point: [1, 0, 0] } },
+        // 弧的 through/end 是坐标：同一点会让弧退化 → 全量校验拒绝整批。
+        { id: arc.id, patch: { through: [1, 0, 0], end: [1, 0, 0] } },
       ]),
     'geo-invalid-document',
   )
@@ -1795,7 +1823,8 @@ test('批量更新：混合 kind 的补丁按各自规则合并（曲线/曲面/
   ])
   const arcDef = findGeoObject(store.document, arc)
   assert.ok(arcDef !== undefined && arcDef.kind === 'arc')
-  assert.equal(arcDef.start, spare)
+  // 旧格式点 id 入参被解析成坐标落盘（曲面仍保存点引用）。
+  assert.deepEqual(arcDef.start, [0, 3, 0])
   const circleDef = findGeoObject(store.document, circle)
   assert.ok(circleDef !== undefined && circleDef.kind === 'circle')
   assert.deepEqual(circleDef.normal, [0, 0, -1])
@@ -1828,7 +1857,11 @@ test('NURBS 创建：cv- 前缀/共用 curve 计数器，一次写一条 undo �
   assert.equal(store.history.undoLabel, '创建 NURBS 曲线')
   const def = findGeoObject(store.document, nurbs)
   assert.ok(def !== undefined && def.kind === 'nurbs-curve')
-  assert.deepEqual(def.controlPoints, [p1, p2, p3])
+  assert.deepEqual(def.controlPoints, [
+    [0, 0, 0],
+    [1, 1, 0],
+    [2, 0, 0],
+  ])
   assert.deepEqual(def.knots, [0, 1])
   assert.deepEqual(def.multiplicities, [3, 3])
   assert.equal(def.periodic, false)
@@ -1861,8 +1894,14 @@ test('NURBS 更新：权/节点/极点各一条 undo，移动极点后 curve-spe
   store.updateNurbsCurve(nurbs, { controlPoints: [p3, p2, p1] })
   assert.equal(store.history.depth, 7, '创建点×3 + 创建曲线，再加三次更新')
 
-  // 移动极点：曲线保存的是引用，坐标与 spec 都立即跟随。
-  store.updatePoint(p2, { point: [5, 1, 0] })
+  // 改极点坐标：曲线自带坐标，spec 立即跟随（移动 point 不再影响曲线）。
+  store.updateNurbsCurve(nurbs, {
+    controlPoints: [
+      [2, 0, 0],
+      [5, 1, 0],
+      [0, 0, 0],
+    ],
+  })
   const resolution = resolveCurveChain(store.document, nurbs)
   assert.equal(resolution.ok, true)
   if (!resolution.ok) return
@@ -1931,7 +1970,7 @@ test('NURBS 失败零写入：重数和/权重长度/重复极点都不落盘、
   assert.equal(store.history.depth, depth)
 })
 
-test('NURBS 删除保护、force 级联与保存/打开恢复', () => {
+test('NURBS 与点解耦：删除极点不再被曲线阻塞；保存/打开恢复', () => {
   const store = new GeoStore()
   const p1 = store.createPoint([0, 0, 0])
   const p2 = store.createPoint([1, 1, 0])
@@ -1944,20 +1983,23 @@ test('NURBS 删除保护、force 级联与保存/打开恢复', () => {
     periodic: false,
   })
 
-  const blocked = expectStoreError(() => store.deleteObject(p1), 'geo-in-use')
-  assert.deepEqual(
-    (blocked.referrers ?? []).map((object) => object.id),
-    [nurbs],
-  )
-
-  const forced = store.deleteObject(p1, { force: true })
-  assert.deepEqual(new Set(forced.deleted), new Set([nurbs, p1]))
+  // v3：极点自带坐标，点对象只是“创建时的输入”，删除它不产生引用保护。
+  const deleted = store.deleteObject(p1)
+  assert.deepEqual(deleted.deleted, [p1])
+  assert.equal(findGeoObject(store.document, nurbs)?.kind, 'nurbs-curve')
 
   // 保存 → 重新打开：nurbs 的极点数/重数/periodic 与 curve 计数器都恢复。
   const serialized = serializeArchDocument(store.document)
   const parsed = parseArchDocument(JSON.parse(serialized) as unknown)
   assert.equal(parsed.ok, true)
   if (!parsed.ok) return
+  const reopenedDocument = findGeoObject(parsed.document, nurbs)
+  assert.ok(reopenedDocument !== undefined && reopenedDocument.kind === 'nurbs-curve')
+  assert.deepEqual(reopenedDocument.controlPoints, [
+    [0, 0, 0],
+    [1, 1, 0],
+    [2, 0, 0],
+  ])
   const reopened = new GeoStore(parsed.document)
   const reopenedNurbs = reopened.createNurbsCurve({
     degree: 1,
@@ -1966,7 +2008,7 @@ test('NURBS 删除保护、force 级联与保存/打开恢复', () => {
     multiplicities: [2, 2],
     periodic: false,
   })
-  // 删除不回收编号：原 cv-1 已删，新曲线是 cv-2。
+  // 删除不回收编号：原 cv-1 仍在，新曲线是 cv-2。
   assert.equal(reopenedNurbs, 'cv-2')
   assert.deepEqual(reopened.document.counters, {
     point: 3,

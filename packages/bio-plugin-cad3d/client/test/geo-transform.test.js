@@ -660,3 +660,45 @@ test('describeTransform：移动/旋转/缩放的人话摘要', () => {
   const scaled = describeTransform({ kind: 'scale', factor: 2, center: [0, 0, 0] }, { selectedCount: 2 })
   assert.ok(scaled.includes('2'))
 })
+
+test('v3 曲线自带坐标：移动/复制直接变换曲线坐标，不再依赖点对象', () => {
+  const document = makeDocument(
+    [
+      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [3, 4, 0] },
+      {
+        kind: 'polyline',
+        id: 'cv-2',
+        layerId: 'ly-1',
+        points: [
+          [0, 0, 0],
+          [1, 0, 0],
+        ],
+        closed: false,
+      },
+    ],
+    { counters: { point: 0, curve: 2, surface: 0, mesh: 0, layer: 1 } },
+  )
+  const moved = buildTransformPatches(document, ['cv-1'], { kind: 'move', delta: [10, 0, 0] })
+  assert.equal(moved.ok, true)
+  assert.deepEqual(moved.pointIds, [])
+  assert.deepEqual(moved.patches, [
+    { id: 'cv-1', patch: { start: [10, 0, 0], end: [13, 4, 0] } },
+  ])
+
+  // 复制：闭包里没有点对象，新折线直接带平移后的坐标。
+  const copied = buildCopyPayload(document, ['cv-2'], [0, 5, 0])
+  assert.equal(copied.ok, true)
+  assert.deepEqual(copied.payloads, [
+    {
+      kind: 'polyline',
+      points: [
+        [0, 5, 0],
+        [1, 5, 0],
+      ],
+      closed: false,
+    },
+  ])
+  // 坐标曲线没有“可预览的点”，affected 只包含选中对象。
+  const affected = collectAffectedIds(document, ['cv-1', 'cv-2'])
+  assert.deepEqual(affected.ids, ['cv-1', 'cv-2'])
+})

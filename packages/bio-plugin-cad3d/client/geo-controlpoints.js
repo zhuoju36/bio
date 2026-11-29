@@ -98,6 +98,59 @@ function makeGroup(label, pointIds, kind, extra = {}) {
   return group
 }
 
+/** 曲线族 kind：v3 起这些对象的几何点自带坐标。 */
+const COORDINATE_CURVE_KINDS = [
+  'line',
+  'polyline',
+  'circle',
+  'arc',
+  'ellipse',
+  'spline',
+  'nurbs-curve',
+]
+
+/** v3 曲线自带坐标时，控制点编辑（虚拟控制点）下一批接入。 */
+export const CURVE_COORDINATE_CONTROLPOINT_REASON =
+  '曲线已改为自带坐标（schema v3）：控制点编辑（虚拟控制点显示/拖拽）下一批接入；' +
+  '本轮不伪造点引用，也不显示可编辑控制点。'
+
+/**
+ * 曲线对象的几何点是否是 v3 坐标（数组）而不是点 id（字符串）。
+ *
+ * 只用于控制点命令的“可读原因”判断：v3 曲线没有可引用的 point，控制点模式
+ * 不能假装它有一组 pt-N。曲面/注释仍引用点，不受影响。
+ */
+function hasCoordinateCurvePoints(object) {
+  if (!COORDINATE_CURVE_KINDS.includes(object?.kind)) return false
+  switch (object.kind) {
+    case 'line':
+      return Array.isArray(object.start) || Array.isArray(object.end)
+    case 'polyline':
+      return Array.isArray(object.points) && object.points.some((entry) => Array.isArray(entry))
+    case 'circle':
+    case 'ellipse':
+      return Array.isArray(object.center)
+    case 'arc':
+      return (
+        Array.isArray(object.start) ||
+        Array.isArray(object.through) ||
+        Array.isArray(object.end)
+      )
+    case 'spline':
+      return (
+        Array.isArray(object.fitPoints) &&
+        object.fitPoints.some((entry) => Array.isArray(entry))
+      )
+    case 'nurbs-curve':
+      return (
+        Array.isArray(object.controlPoints) &&
+        object.controlPoints.some((entry) => Array.isArray(entry))
+      )
+    default:
+      return false
+  }
+}
+
 /** 单个对象的所有点引用（不含 trimmed/offset 的曲线来源，它不是点）。 */
 function directPointRefs(object) {
   switch (object?.kind) {
@@ -157,6 +210,15 @@ export function controlPointGroups(document, objectId) {
 }
 
 function groupsOfObject(document, object, depth) {
+  if (hasCoordinateCurvePoints(object)) {
+    // P231/v3：曲线自带坐标，控制点模式需要“虚拟控制点”显示；本轮暂缓，
+    // 给出可读原因而不是把坐标数组伪造成 pt-N 引用。
+    return {
+      groups: [],
+      editable: false,
+      reason: CURVE_COORDINATE_CONTROLPOINT_REASON,
+    }
+  }
   switch (object.kind) {
     case 'point':
       return {
@@ -449,7 +511,13 @@ export function controlPointFocus(document, selectedIds) {
   }
   const group = focus.groups[focus.groupIndex]
   if (group === undefined) {
-    return { ok: false, reason: `${kindLabel(focus.object.kind)} ${focus.object.id} 没有控制点组。` }
+    return {
+      ok: false,
+      reason:
+        focus.reason !== undefined && focus.reason !== ''
+          ? focus.reason
+          : `${kindLabel(focus.object.kind)} ${focus.object.id} 没有控制点组。`,
+    }
   }
   return {
     ok: true,

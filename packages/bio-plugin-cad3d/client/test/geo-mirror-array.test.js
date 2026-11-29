@@ -559,3 +559,40 @@ test('命令表：镜像/阵列 id、标题与启用原因复用变换判定', (
   assert.equal(typeof commands[0].run, 'function')
   assert.equal(mirrorCalls + arrayCalls, 0)
 })
+
+test('v3 曲线自带坐标：镜像 patch 与阵列直接反射/变换曲线坐标', () => {
+  const document = makeDocument(
+    [
+      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [1, 0, 0], end: [2, 1, 0] },
+      {
+        kind: 'circle',
+        id: 'cv-2',
+        layerId: 'ly-1',
+        center: [2, 0, 0],
+        normal: [0, 0, 1],
+        radius: 1,
+      },
+    ],
+    { counters: { point: 0, curve: 2, surface: 0, mesh: 0, layer: 1 } },
+  )
+  const mirrored = buildMirrorPatches(document, ['cv-1'], YZ)
+  assert.equal(mirrored.ok, true)
+  assert.deepEqual(mirrored.pointIds, [])
+  assert.deepEqual(mirrored.patches, [
+    { id: 'cv-1', patch: { start: [-1, 0, 0], end: [-2, 1, 0] } },
+  ])
+
+  const copied = buildMirrorCopy(document, ['cv-2'], YZ)
+  assert.equal(copied.ok, true)
+  const circleCopy = copied.objects.find((object) => object.kind === 'circle')
+  assert.ok(circleCopy !== undefined)
+  assert.deepEqual(circleCopy.center, [-2, 0, 0])
+  assert.deepEqual(circleCopy.normal, [0, 0, 1])
+
+  const arrayed = buildArrayCopy(document, ['cv-1'], [{ kind: 'move', delta: [10, 0, 0] }])
+  assert.equal(arrayed.ok, true)
+  const lineCopy = arrayed.objects.find((object) => object.kind === 'line')
+  assert.ok(lineCopy !== undefined)
+  assert.deepEqual(lineCopy.start, [11, 0, 0])
+  assert.deepEqual(lineCopy.end, [12, 1, 0])
+})

@@ -4,7 +4,7 @@
  * 覆盖决策点而不是行数：
  *  - 图层树（父/子、颜色、可见、锁定）与单位换算；
  *  - 点/线/圆/椭圆/弧/折线/样条/网格的导入导出；
- *  - 往返后对象数/关键坐标/层数稳定（点引用复用）；
+ *  - 往返后对象数/关键坐标/层数稳定（v3 曲线自带坐标，不再生成控制点）；
  *  - 无图层、空文档、坏字节、不支持类型（必须告警，不能静默）。
  */
 
@@ -18,7 +18,6 @@ import {
   findGeoObject,
   hasGeoErrors,
   meshVolume,
-  resolvePoint,
   validateArchDocument,
 } from '@zhuoju36/bio-geo'
 import type { ArchDocument, GeoCounters, GeoObjectDef } from '@zhuoju36/bio-geo'
@@ -48,6 +47,16 @@ function requireKind<K extends GeoObjectDef['kind']>(
   )
   assert.ok(found !== undefined, `文档里应存在 ${kind} 对象`)
   return found
+}
+
+/** 3dm 往返的坐标会带 1e-15 量级浮点噪声：按 1e-9 比较。 */
+function assertPointClose(actual: readonly number[], expected: readonly number[]): void {
+  assert.equal(actual.length, expected.length)
+  for (let index = 0; index < actual.length; index += 1) {
+    const a = actual[index] ?? 0
+    const b = expected[index] ?? 0
+    assert.ok(Math.abs(a - b) < 1e-9, `坐标分量 ${index}：期望 ${b}，实际 ${a}`)
+  }
 }
 
 function assertValidDocument(document: ArchDocument): void {
@@ -197,7 +206,7 @@ test('import3dm：图层树/颜色/可见/锁定、单位与对象类型', () =>
   assertValidDocument(document)
 
   // 文档版本/单位
-  assert.equal(document.version, 2)
+  assert.equal(document.version, 3)
   assert.equal(document.units, 'm')
   assert.equal(document.currentLayerId, 'ly-1')
 
@@ -218,11 +227,11 @@ test('import3dm：图层树/颜色/可见/锁定、单位与对象类型', () =>
   assert.equal(child.visible, false)
   assert.equal(child.locked, true)
 
-  // 对象计数：5 点（1 独立 + 线 2 + 圆 1 + 椭圆 1）、3 条曲线
-  assert.equal(document.counters.point, 5)
+  // 对象计数：v3 曲线自带坐标，只为文件里真实存在的点建 point。
+  assert.equal(document.counters.point, 1)
   assert.equal(document.counters.curve, 3)
   assert.equal(document.counters.layer, 2)
-  assert.equal(document.objects.filter((object) => object.kind === 'point').length, 5)
+  assert.equal(document.objects.filter((object) => object.kind === 'point').length, 1)
   assert.equal(document.objects.filter((object) => object.kind !== 'point').length, 3)
 
   // 点坐标
@@ -235,7 +244,7 @@ test('import3dm：图层树/颜色/可见/锁定、单位与对象类型', () =>
   // 圆：半径/圆心/法向
   const circle = requireKind(document, 'circle')
   assert.equal(circle.radius, 5)
-  assert.deepEqual(resolvePoint(document, circle.center), [0, 0, 0])
+  assert.deepEqual(circle.center, [0, 0, 0])
   assert.deepEqual(circle.normal, [0, 0, 1])
   assert.equal(circle.layerId, 'ly-1')
 
@@ -243,21 +252,21 @@ test('import3dm：图层树/颜色/可见/锁定、单位与对象类型', () =>
   const ellipse = requireKind(document, 'ellipse')
   assert.equal(ellipse.majorRadius, 3)
   assert.equal(ellipse.minorRadius, 2)
-  assert.deepEqual(resolvePoint(document, ellipse.center), [1, 2, 0])
+  assert.deepEqual(ellipse.center, [1, 2, 0])
   assert.deepEqual(ellipse.normal, [0, 0, 1])
   assert.ok(Math.abs(ellipse.rotation) < 1e-9, '椭圆的 rotation 应为 0')
 
   // 线：端点坐标 + style（颜色/锁定）
   const line = requireKind(document, 'line')
   assert.equal(line.layerId, 'ly-2')
-  assert.deepEqual(resolvePoint(document, line.start), [0, 0, 0])
-  assert.deepEqual(resolvePoint(document, line.end), [1, 0, 0])
+  assert.deepEqual(line.start, [0, 0, 0])
+  assert.deepEqual(line.end, [1, 0, 0])
   assert.equal(line.style?.color, '#0A141E')
   assert.equal(line.style?.locked, true)
 
   // 没有可预料的告警（几何都能识别）
   assert.deepEqual(result.warnings, [])
-  assert.equal(document.objects.length, 8)
+  assert.equal(document.objects.length, 4)
 })
 
 test('export3dm(import3dm(x)) 再导入：层数/对象数/关键坐标/单位一致', () => {
@@ -291,7 +300,7 @@ test('export3dm(import3dm(x)) 再导入：层数/对象数/关键坐标/单位�
   // 圆/椭圆参数不丢
   const circle = requireKind(second.document, 'circle')
   assert.equal(circle.radius, 5)
-  assert.deepEqual(resolvePoint(second.document, circle.center), [0, 0, 0])
+  assert.deepEqual(circle.center, [0, 0, 0])
   const ellipse = requireKind(second.document, 'ellipse')
   assert.equal(ellipse.majorRadius, 3)
   assert.equal(ellipse.minorRadius, 2)
@@ -400,7 +409,7 @@ test('单位换算：mm 的 3dm 导入为米并告警；导出再导入不重复
   const point = requireKind(imported.document, 'point')
   assert.deepEqual(point.point, [1, 0, 0])
   const line = requireKind(imported.document, 'line')
-  assert.deepEqual(resolvePoint(imported.document, line.end), [0, 2, 0])
+  assert.deepEqual(line.end, [0, 2, 0])
 
   // 文档已是米；再导出/导入不应再出现单位换算告警
   const roundTripped = import3dm(export3dm(imported.document).bytes)
@@ -422,26 +431,40 @@ test('闭合折线/弧/样条/倾斜平面的圆与旋转椭圆都能往返', ()
         kind: 'polyline',
         id: 'cv-1',
         layerId: 'ly-1',
-        points: ['pt-1', 'pt-2', 'pt-3', 'pt-4'],
+        points: [[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0]],
         closed: true,
       },
-      { kind: 'circle', id: 'cv-2', layerId: 'ly-1', center: 'pt-1', normal: [0, 1, 0], radius: 2 },
+      {
+        kind: 'circle',
+        id: 'cv-2',
+        layerId: 'ly-1',
+        center: [0, 0, 0],
+        normal: [0, 1, 0],
+        radius: 2,
+      },
       {
         kind: 'ellipse',
         id: 'cv-3',
         layerId: 'ly-1',
-        center: 'pt-1',
+        center: [0, 0, 0],
         normal: [0, 0, 1],
         majorRadius: 3,
         minorRadius: 1,
         rotation: Math.PI / 4,
       },
-      { kind: 'arc', id: 'cv-4', layerId: 'ly-1', start: 'pt-1', through: 'pt-3', end: 'pt-2' },
+      {
+        kind: 'arc',
+        id: 'cv-4',
+        layerId: 'ly-1',
+        start: [0, 0, 0],
+        through: [2, 2, 0],
+        end: [2, 0, 0],
+      },
       {
         kind: 'spline',
         id: 'cv-5',
         layerId: 'ly-1',
-        fitPoints: ['pt-1', 'pt-2', 'pt-3', 'pt-4'],
+        fitPoints: [[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0]],
         closed: true,
       },
     ],
@@ -461,8 +484,8 @@ test('闭合折线/弧/样条/倾斜平面的圆与旋转椭圆都能往返', ()
   assert.equal(polyline.points.length, 4)
 
   const arc = requireKind(imported.document, 'arc')
-  assert.deepEqual(resolvePoint(imported.document, arc.start), [0, 0, 0])
-  assert.deepEqual(resolvePoint(imported.document, arc.end), [2, 0, 0])
+  assertPointClose(arc.start, [0, 0, 0])
+  assertPointClose(arc.end, [2, 0, 0])
 
   const circle = requireKind(imported.document, 'circle')
   assert.equal(circle.radius, 2)
@@ -492,7 +515,14 @@ test('不支持的类型：导入/导出都告警且不伪造对象', () => {
   const document = documentWith(
     [
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
-      { kind: 'circle', id: 'cv-1', layerId: 'ly-1', center: 'pt-1', normal: [0, 0, 1], radius: 1 },
+      {
+        kind: 'circle',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        center: [0, 0, 0],
+        normal: [0, 0, 1],
+        radius: 1,
+      },
       { kind: 'trimmed-curve', id: 'cv-2', layerId: 'ly-1', source: 'cv-1', start: 0, end: 0.5 },
     ],
     { point: 1, curve: 2 },

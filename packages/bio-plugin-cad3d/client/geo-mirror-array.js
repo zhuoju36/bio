@@ -450,6 +450,73 @@ function mirroredMeshFields(object, plane) {
   return { ok: true, fields }
 }
 
+/** 曲线是否使用 v3 自带坐标（数组）。 */
+function hasCoordinateCurvePoints(object) {
+  switch (object?.kind) {
+    case 'line':
+      return Array.isArray(object.start) || Array.isArray(object.end)
+    case 'polyline':
+      return Array.isArray(object.points) && object.points.some((entry) => Array.isArray(entry))
+    case 'circle':
+    case 'ellipse':
+      return Array.isArray(object.center)
+    case 'arc':
+      return Array.isArray(object.start) || Array.isArray(object.through) || Array.isArray(object.end)
+    case 'spline':
+      return (
+        Array.isArray(object.fitPoints) &&
+        object.fitPoints.some((entry) => Array.isArray(entry))
+      )
+    case 'nurbs-curve':
+      return (
+        Array.isArray(object.controlPoints) &&
+        object.controlPoints.some((entry) => Array.isArray(entry))
+      )
+    default:
+      return false
+  }
+}
+
+/** v3 曲线的全部坐标字段在镜像下的新值（圆心/端点/拟合点/极点 + 法向/主轴）。 */
+function mirroredCoordinateCurveFields(object, plane) {
+  const reflectAll = (values) =>
+    (Array.isArray(values) ? values : []).map((value) => reflectPoint(value, plane))
+  switch (object.kind) {
+    case 'line': {
+      const start = reflectPoint(object.start, plane)
+      const end = reflectPoint(object.end, plane)
+      return start === null || end === null ? null : { start, end }
+    }
+    case 'polyline':
+      return { points: reflectAll(object.points) }
+    case 'circle': {
+      const center = reflectPoint(object.center, plane)
+      const normal = isVec3(object.normal) ? reflectVector(object.normal, plane) : null
+      return center === null || normal === null ? null : { center, normal: roundVector(normal) }
+    }
+    case 'arc': {
+      const start = reflectPoint(object.start, plane)
+      const through = reflectPoint(object.through, plane)
+      const end = reflectPoint(object.end, plane)
+      return start === null || through === null || end === null
+        ? null
+        : { start, through, end }
+    }
+    case 'ellipse': {
+      const center = reflectPoint(object.center, plane)
+      const extra = reflectedEllipseFields(object, plane)
+      if (center === null || extra.ok !== true) return null
+      return { center, ...extra.fields }
+    }
+    case 'spline':
+      return { fitPoints: reflectAll(object.fitPoints) }
+    case 'nurbs-curve':
+      return { controlPoints: reflectAll(object.controlPoints) }
+    default:
+      return null
+  }
+}
+
 /**
  * 对象的**非坐标自身字段**在镜像下的新值（点引用不在这里处理）。
  *
@@ -459,6 +526,12 @@ function mirroredMeshFields(object, plane) {
  * @returns {{ok:true, fields:object}|{ok:false, message:string}}
  */
 function mirroredNonPointFields(object, plane) {
+  if (hasCoordinateCurvePoints(object)) {
+    const fields = mirroredCoordinateCurveFields(object, plane)
+    return fields === null
+      ? fail(`曲线 ${object.id} 的坐标无效，无法镜像。`)
+      : { ok: true, fields }
+  }
   switch (object.kind) {
     case 'point':
       // 点坐标由 buildMirrorPatches / buildMirrorCopy 的点分支处理，这里不重复。
@@ -501,19 +574,24 @@ function mirroredNonPointFields(object, plane) {
 
 /** 对象自身的点引用（不含 trimmed/offset 的来源链）；与 geo-transform 同规则。 */
 function directPointRefs(object) {
+  // v3 曲线自带坐标（数组）；只有字符串才是点引用，数组在这里被过滤掉。
+  const refs = (values) =>
+    (Array.isArray(values) ? values : []).filter(
+      (value) => typeof value === 'string' && value !== '',
+    )
   switch (object?.kind) {
     case 'line':
-      return [object.start, object.end]
+      return refs([object.start, object.end])
     case 'polyline':
-      return Array.isArray(object.points) ? object.points : []
+      return refs(object.points)
     case 'circle':
-      return [object.center]
+      return refs([object.center])
     case 'arc':
-      return [object.start, object.through, object.end]
+      return refs([object.start, object.through, object.end])
     case 'ellipse':
-      return [object.center]
+      return refs([object.center])
     case 'spline':
-      return Array.isArray(object.fitPoints) ? object.fitPoints : []
+      return refs(object.fitPoints)
     case 'planar-surface':
       return [object.origin, object.u, object.v]
     case 'extrude-surface':
@@ -815,8 +893,64 @@ function transformedMeshFields(object, op) {
   return { ok: true, fields }
 }
 
+/** v3 曲线坐标字段在平移/旋转下的新值。 */
+function transformedCoordinateCurveFields(object, op) {
+  const movePoint = (value) => transformPoint(value, op)
+  const movePoints = (values) =>
+    (Array.isArray(values) ? values : []).map((value) => movePoint(value))
+  switch (object.kind) {
+    case 'line': {
+      const start = movePoint(object.start)
+      const end = movePoint(object.end)
+      return start === null || end === null ? null : { start, end }
+    }
+    case 'polyline':
+      return { points: movePoints(object.points) }
+    case 'circle': {
+      const center = movePoint(object.center)
+      if (center === null) return null
+      if (op.kind === 'rotate') {
+        const rotated = isVec3(object.normal) ? transformVector(object.normal, op) : null
+        const normal = rotated === null ? null : unit(rotated)
+        if (normal === null) return null
+        return { center, normal: roundVector(normal) }
+      }
+      return { center }
+    }
+    case 'arc': {
+      const start = movePoint(object.start)
+      const through = movePoint(object.through)
+      const end = movePoint(object.end)
+      return start === null || through === null || end === null
+        ? null
+        : { start, through, end }
+    }
+    case 'ellipse': {
+      const center = movePoint(object.center)
+      if (center === null) return null
+      if (op.kind === 'rotate') {
+        const fields = rotatedEllipseFields(object, op)
+        return fields === null ? null : { center, ...fields }
+      }
+      return { center }
+    }
+    case 'spline':
+      return { fitPoints: movePoints(object.fitPoints) }
+    case 'nurbs-curve':
+      return { controlPoints: movePoints(object.controlPoints) }
+    default:
+      return null
+  }
+}
+
 /** 对象的非坐标自身字段在平移/旋转下的新值（阵列只有这两种变换）。 */
 function transformedNonPointFields(object, op) {
+  if (hasCoordinateCurvePoints(object)) {
+    const fields = transformedCoordinateCurveFields(object, op)
+    return fields === null
+      ? fail(`曲线 ${object.id} 的坐标无法变换。`)
+      : { ok: true, fields }
+  }
   if (op.kind === 'move') {
     // 平移只动坐标：圆/椭圆的法向与转轴、拉伸向量、旋转轴方向都不变。
     // 网格顶点要平移，所以 mesh 仍走下面（不能用“空 patch”绕过去）。

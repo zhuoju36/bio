@@ -34,6 +34,7 @@ import {
   encodeBase64Bytes,
   encodeMeshGeometry,
   findLayer,
+  findObject,
   formatAngleDegrees,
   formatArea,
   formatLength,
@@ -760,13 +761,14 @@ function makeLayerDocument() {
   }
 }
 
-test('文档守卫：v2 需要 layers/currentLayerId，v1 作为旧快照继续可读', () => {
+test('文档守卫：v2/v3 需要 layers/currentLayerId，v1 作为旧快照继续可读', () => {
   const document = makeLayerDocument()
   assert.equal(isArchDocument(document), true)
   assert.equal(isArchDocument(makeDocument()), true, 'v1 旧快照仍可只读打开')
-  assert.equal(isArchDocument({ ...document, layers: [] }), false, 'v2 至少一层')
-  assert.equal(isArchDocument({ ...document, currentLayerId: '' }), false, 'v2 必须有当前层')
-  assert.equal(isArchDocument({ ...document, version: 3 }), false, '未知版本拒绝')
+  assert.equal(isArchDocument({ ...document, version: 3 }), true, 'v3 曲线自带坐标')
+  assert.equal(isArchDocument({ ...document, layers: [] }), false, '至少一层')
+  assert.equal(isArchDocument({ ...document, currentLayerId: '' }), false, '必须有当前层')
+  assert.equal(isArchDocument({ ...document, version: 4 }), false, '未知版本拒绝')
 })
 
 test('图层查询：findLayer / currentLayer / layerObjectCount / layersOf', () => {
@@ -1580,4 +1582,61 @@ test('selectionSummary：按分组顺序统计类型，缺失 id 跳过', () => 
   // 坏输入不抛异常。
   assert.equal(selectionSummary(null, ['pt-1']).count, 0)
   assert.equal(selectionSummary(document, null).count, 0)
+})
+
+test('v3 曲线自带坐标：绘制/采样/包围盒/长度直接读坐标，不依赖点对象', () => {
+  const document = {
+    format: 'bio-arch',
+    version: 3,
+    units: 'm',
+    tolerance: 1e-6,
+    layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
+    currentLayerId: 'ly-1',
+    counters: { point: 0, curve: 4, surface: 0, mesh: 0, layer: 1 },
+    objects: [
+      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [3, 4, 0] },
+      {
+        kind: 'polyline',
+        id: 'cv-2',
+        layerId: 'ly-1',
+        points: [
+          [0, 0, 0],
+          [3, 4, 0],
+          [3, 4, 3],
+        ],
+        closed: false,
+      },
+      {
+        kind: 'circle',
+        id: 'cv-3',
+        layerId: 'ly-1',
+        center: [0, 0, 0],
+        normal: [0, 0, 1],
+        radius: 2,
+      },
+      {
+        kind: 'arc',
+        id: 'cv-4',
+        layerId: 'ly-1',
+        start: [1, 0, 0],
+        through: [0, 1, 0],
+        end: [-1, 0, 0],
+      },
+    ],
+  }
+  assert.equal(isArchDocument(document), true)
+  assert.equal(collectBounds(document).max[2], 3)
+  const line = findObject(document, 'cv-1')
+  assert.deepEqual(objectOutline(document, line).points, [
+    [0, 0, 0],
+    [3, 4, 0],
+  ])
+  closeTo(curveLengthObject(document, line), 5)
+  const circle = findObject(document, 'cv-3')
+  closeTo(curveLengthObject(document, circle), 4 * Math.PI)
+  const arc = findObject(document, 'cv-4')
+  closeTo(curveLengthObject(document, arc), Math.PI)
+  // 坏坐标只让这一个对象画不出来，不抛异常。
+  const broken = { kind: 'line', id: 'cv-9', layerId: 'ly-1', start: [0, 0], end: [1, 0, 0] }
+  assert.equal(curveLengthObject(document, broken), undefined)
 })

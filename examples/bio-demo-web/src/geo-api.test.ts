@@ -147,7 +147,7 @@ test('初始 state：空文档、计数器归零、历史为空、可 JSON 序�
   assert.equal(response.body['ok'], true)
   const document = documentOf(response)
   assert.equal(document.format, 'bio-arch')
-  assert.equal(document.version, 2)
+  assert.equal(document.version, 3)
   assert.equal(document.units, 'm')
   assert.equal(document.objects.length, 0)
   assert.deepEqual(document.layers, [
@@ -178,8 +178,9 @@ test('创建点/线/折线/面：id 前缀、几何长度面积、计数器各�
   const line = objectOf(documentOf(lineResponse), 'cv-1')
   assert.equal(line.kind, 'line')
   if (line.kind !== 'line') throw new Error('unreachable')
-  assert.equal(line.start, p1)
-  assert.equal(line.end, p2)
+  // v3：HTTP 兼容旧点 id 入参，但响应里的曲线自带坐标。
+  assert.deepEqual(line.start, [0, 0, 0])
+  assert.deepEqual(line.end, [3, 4, 0])
   const endpoints = lineEndpoints(documentOf(lineResponse), line)
   assert.ok(endpoints !== undefined)
   assert.equal(Math.hypot(endpoints.end[0] - endpoints.start[0], endpoints.end[1] - endpoints.start[1], endpoints.end[2] - endpoints.start[2]), 5)
@@ -194,7 +195,11 @@ test('创建点/线/折线/面：id 前缀、几何长度面积、计数器各�
   const polyline = objectOf(documentOf(closedResponse), 'cv-2')
   assert.equal(polyline.kind, 'polyline')
   if (polyline.kind !== 'polyline') throw new Error('unreachable')
-  assert.deepEqual(polyline.points, [p1, p2, p4])
+  assert.deepEqual(polyline.points, [
+    [0, 0, 0],
+    [3, 4, 0],
+    [3, 0, 0],
+  ])
   assert.equal(polyline.closed, true)
   // closed 的周长要把回边算进去：5 + 4 + 3 = 12。
   assert.equal(polylineLength(documentOf(closedResponse), polyline), 12)
@@ -285,7 +290,7 @@ test('非法创建 body：非对象 / 未知 kind / 缺字段 / 类型错 / 多�
   assert.equal(historyOf(state).depth, 0)
 })
 
-test('更新点后引用它的线跟随；patch 不允许改 id/kind、不允许未知字段', () => {
+test('更新点不改曲线；曲线 patch 可改端点；patch 不允许改 id/kind、未知字段', () => {
   const { service } = makeService()
   const p1 = createPoint(service, [0, 0, 0])
   const p2 = createPoint(service, [3, 4, 0])
@@ -298,12 +303,18 @@ test('更新点后引用它的线跟随；patch 不允许改 id/kind、不允许
   const line = objectOf(documentOf(moved), 'cv-1')
   const endpoints = lineEndpoints(documentOf(moved), line)
   assert.ok(endpoints !== undefined)
-  // 引用按 id：点坐标变了，线端点自动跟随（长度 5 → 3）。
-  assert.deepEqual(endpoints.end, [3, 0, 0])
-  assert.equal(Math.hypot(endpoints.end[0] - endpoints.start[0], endpoints.end[1] - endpoints.start[1], endpoints.end[2] - endpoints.start[2]), 3)
-  // 引用对象没被重建：id 与类型保持稳定。
+  // v3：曲线自带坐标，移动点不会改线（仍是创建时的快照）。
+  assert.deepEqual(endpoints.end, [3, 4, 0])
+  assert.equal(Math.hypot(endpoints.end[0] - endpoints.start[0], endpoints.end[1] - endpoints.start[1], endpoints.end[2] - endpoints.start[2]), 5)
   assert.equal(line.kind, 'line')
-  if (line.kind === 'line') assert.equal(line.start, p1)
+  if (line.kind === 'line') assert.deepEqual(line.start, [0, 0, 0])
+
+  // 曲线 patch 同时接受坐标与旧点 id；两种都落成 v3 坐标。
+  const updated = service.update({ id: 'cv-1', patch: { start: [0, 0, 0], end: p2 } })
+  assert.equal(updated.status, 200)
+  const updatedLine = objectOf(documentOf(updated), 'cv-1')
+  assert.ok(updatedLine.kind === 'line')
+  assert.deepEqual(updatedLine.end, [3, 0, 0])
 
   const tryId = service.update({ id: p2, patch: { id: 'pt-9' } })
   assert.equal(tryId.status, 400)
@@ -333,14 +344,17 @@ test('更新点后引用它的线跟随；patch 不允许改 id/kind、不允许
   assert.equal(errorOf(unknownDelete).code, 'geo-not-found')
 })
 
-test('删除被引用的点 → 409 带 referrers；先删引用者再删点成功', () => {
+test('删除点：曲线不再阻塞；曲面仍 409 带 referrers', () => {
   const { service } = makeService()
   const p1 = createPoint(service, [0, 0, 0])
   const p2 = createPoint(service, [3, 4, 0])
+  const p3 = createPoint(service, [0, 0, 2])
   service.create({ kind: 'line', start: p1, end: p2, style: { name: '梁线' } })
   service.create({ kind: 'polyline', points: [p1, p2], closed: false })
+  service.create({ kind: 'planar-surface', origin: p1, u: p2, v: p3 })
 
   const depthBefore = historyOf(service.state()).depth
+  // 线/折线自带坐标，不再引用 p1；挡住删除的是平面面。
   const blocked = service.remove({ id: p1 })
   assert.equal(blocked.status, 409)
   const error = errorOf(blocked)
@@ -348,42 +362,41 @@ test('删除被引用的点 → 409 带 referrers；先删引用者再删点成�
   assert.ok(error.message.includes('引用'))
   assert.deepEqual(
     (error.referrers ?? []).map((referrer) => ({ id: referrer.id, kind: referrer.kind })),
-    [
-      { id: 'cv-1', kind: 'line' },
-      { id: 'cv-2', kind: 'polyline' },
-    ],
+    [{ id: 'sf-1', kind: 'planar-surface' }],
   )
-  // 名字来自 style.name：客户端列表据此显示"被梁线引用"。
-  assert.equal(error.referrers?.[0]?.name, '梁线')
   // 409 不写文档、不占撤销栈。
-  assert.equal(documentOf(service.state()).objects.length, 4)
+  assert.equal(documentOf(service.state()).objects.length, 6)
   assert.equal(historyOf(service.state()).depth, depthBefore)
 
-  assert.equal(service.remove({ id: 'cv-1' }).status, 200)
-  assert.equal(service.remove({ id: 'cv-2' }).status, 200)
+  assert.equal(service.remove({ id: 'sf-1' }).status, 200)
   const deleted = service.remove({ id: p1 })
   assert.equal(deleted.status, 200)
   assert.deepEqual(deleted.body['deleted'], [p1])
-  assert.equal(objectOf(documentOf(deleted), p2).id, p2)
-  assert.equal(documentOf(deleted).objects.length, 1)
+  // 曲线对象保留（坐标是自包含的）。
+  assert.equal(objectOf(documentOf(deleted), 'cv-1').kind, 'line')
+  assert.equal(objectOf(documentOf(deleted), 'cv-2').kind, 'polyline')
 })
 
-test('delete force 级联删除：引用者与被引用者一条撤销删除', () => {
+test('delete force 级联删除：曲面引用者与被引用者一条撤销删除', () => {
   const { service } = makeService()
   const p1 = createPoint(service, [0, 0, 0])
   const p2 = createPoint(service, [3, 4, 0])
+  const p3 = createPoint(service, [0, 0, 2])
   service.create({ kind: 'line', start: p1, end: p2 })
+  service.create({ kind: 'planar-surface', origin: p1, u: p2, v: p3 })
   const depthBefore = historyOf(service.state()).depth
 
   const cascaded = service.remove({ id: p1, force: true })
   assert.equal(cascaded.status, 200)
-  assert.deepEqual(cascaded.body['deleted'], ['cv-1', p1])
-  assert.equal(documentOf(cascaded).objects.length, 1)
-  // 级联是一条撤销，不是三条。
+  // 线不引用 p1，只有平面面被级联。
+  assert.deepEqual(cascaded.body['deleted'], ['sf-1', p1])
+  assert.equal(objectOf(documentOf(cascaded), 'cv-1').kind, 'line')
+  assert.equal(documentOf(cascaded).objects.length, 3)
+  // 级联是一条撤销，不是两条。
   assert.equal(historyOf(cascaded).depth, depthBefore + 1)
 
   const undone = service.undo()
-  assert.equal(documentOf(undone).objects.length, 3)
+  assert.equal(documentOf(undone).objects.length, 5)
 })
 
 test('undo / redo：恢复完整坐标与历史标签；再次写入清空 redo', () => {
@@ -588,7 +601,7 @@ test('创建曲线族：圆/三点弧/椭圆/样条，长度从 state 计算', (
   const circle = objectOf(documentOf(circleResponse), 'cv-1')
   assert.equal(circle.kind, 'circle')
   if (circle.kind !== 'circle') throw new Error('unreachable')
-  assert.equal(circle.center, center)
+  assert.deepEqual(circle.center, [0, 0, 0])
   // 文档保存原始法向（非单位），读取几何时才归一。
   assert.deepEqual(circle.normal, [0, 0, 2])
   assert.equal(circle.radius, 2)
@@ -685,15 +698,18 @@ test('曲线 patch：按 kind 透传，拒绝 id/kind、未知字段与非本类
   const circleDef = objectOf(documentOf(circleUpdated), circle)
   assert.equal(circleDef.kind, 'circle')
   if (circleDef.kind !== 'circle') throw new Error('unreachable')
-  assert.equal(circleDef.center, moved)
+  assert.deepEqual(circleDef.center, [1, 1, 0])
   assert.deepEqual(circleDef.normal, [0, 0, 5])
   assert.equal(circleDef.radius, 3)
   closeTo(curveLength(documentOf(circleUpdated), circleDef) ?? Number.NaN, 6 * Math.PI)
 
-  // 移动圆心点后圆跟随（引用按 id）。
+  // 移动点不改曲线（v3 自带坐标）；改圆心的唯一入口是曲线 patch。
   const pointMoved = service.update({ id: moved, patch: { point: [5, 5, 0] } })
   const followed = objectOf(documentOf(pointMoved), circle)
-  assert.deepEqual(circleCenter(documentOf(pointMoved), followed), [5, 5, 0])
+  assert.deepEqual(circleCenter(documentOf(pointMoved), followed), [1, 1, 0])
+  const centerUpdated = service.update({ id: circle, patch: { center: [5, 5, 0] } })
+  const centered = objectOf(documentOf(centerUpdated), circle)
+  assert.deepEqual(circleCenter(documentOf(centerUpdated), centered), [5, 5, 0])
 
   const arcUpdated = service.update({ id: arc, patch: { through: through2 } })
   assert.equal(arcUpdated.status, 200)
@@ -716,7 +732,11 @@ test('曲线 patch：按 kind 透传，拒绝 id/kind、未知字段与非本类
   const splineDef = objectOf(documentOf(splineUpdated), spline)
   assert.equal(splineDef.kind, 'spline')
   if (splineDef.kind !== 'spline') throw new Error('unreachable')
-  assert.deepEqual(splineDef.fitPoints, [fit3, fit2, fit1])
+  assert.deepEqual(splineDef.fitPoints, [
+    [4, 1, 0],
+    [3, 1, 0],
+    [2, 1, 0],
+  ])
 
   const closeSpline = service.update({ id: spline, patch: { closed: true } })
   assert.equal(closeSpline.status, 200)
@@ -749,39 +769,34 @@ test('曲线 patch：按 kind 透传，拒绝 id/kind、未知字段与非本类
   assert.equal(errorOf(unknownId).code, 'geo-not-found')
 })
 
-test('曲线删除保护：被圆/样条引用的点 409；force 级联一条撤销', () => {
+test('曲线与点解耦：删除点不再被曲线阻塞，曲线几何保持', () => {
   const { service } = makeService()
   const center = createPoint(service, [0, 0, 0])
   const fit1 = createPoint(service, [2, 1, 0])
   const fit2 = createPoint(service, [3, 1, 0])
   const circle = createdId(service.create({ kind: 'circle', center, normal: [0, 0, 1], radius: 1 }))
   const spline = createdId(service.create({ kind: 'spline', fitPoints: [center, fit1, fit2] }))
-  // 样条引用 center 但第 1、2 个点也满足 open ≥2；显式确认引用者顺序稳定。
   const depthBefore = historyOf(service.state()).depth
 
-  const blocked = service.remove({ id: center })
-  assert.equal(blocked.status, 409)
-  const error = errorOf(blocked)
-  assert.equal(error.code, 'geo-in-use')
-  assert.deepEqual(
-    (error.referrers ?? []).map((referrer) => ({ id: referrer.id, kind: referrer.kind })),
-    [
-      { id: circle, kind: 'circle' },
-      { id: spline, kind: 'spline' },
-    ],
-  )
-  assert.equal(documentOf(service.state()).objects.length, 5)
-  assert.equal(historyOf(service.state()).depth, depthBefore)
+  // v3：圆/样条自带坐标，center 只是创建时的输入；删除它不产生引用保护。
+  const deleted = service.remove({ id: center })
+  assert.equal(deleted.status, 200)
+  assert.deepEqual(deleted.body['deleted'], [center])
+  assert.equal(historyOf(deleted).depth, depthBefore + 1)
+  const circleDef = objectOf(documentOf(deleted), circle)
+  assert.ok(circleDef.kind === 'circle')
+  assert.deepEqual(circleDef.center, [0, 0, 0])
+  const splineDef = objectOf(documentOf(deleted), spline)
+  assert.ok(splineDef.kind === 'spline')
+  assert.deepEqual(splineDef.fitPoints, [
+    [0, 0, 0],
+    [2, 1, 0],
+    [3, 1, 0],
+  ])
 
-  const cascaded = service.remove({ id: center, force: true })
-  assert.equal(cascaded.status, 200)
-  assert.deepEqual(new Set(cascaded.body['deleted'] as string[]), new Set([circle, spline, center]))
-  assert.equal(historyOf(cascaded).depth, depthBefore + 1)
-
+  // undo 恢复点；曲线与点互不影响。
   const undone = service.undo()
   assert.equal(documentOf(undone).objects.length, 5)
-  assert.ok(objectOf(documentOf(undone), circle))
-  assert.ok(objectOf(documentOf(undone), spline))
 })
 
 test('曲线 undo/redo 与 save/open：id、计数器、引用稳定', () => {
@@ -1159,7 +1174,7 @@ test('对象创建/更新不接受 layerId：显式 400 指向 layers/assign', (
   assert.equal(historyOf(service.state()).depth, 1)
 })
 
-test('图层保存/打开：v2 原样往返；v1 文档打开时迁移为 v2 并只写 v2', () => {
+test('图层保存/打开：v3 原样往返；v1 文档打开时迁移为 v3 并只写 v3', () => {
   const { dir, service } = makeService()
   const wall = createdId(service.createLayer({ name: '墙体', color: '#112233' }))
   service.setCurrentLayer({ id: wall })
@@ -1176,7 +1191,7 @@ test('图层保存/打开：v2 原样往返；v1 文档打开时迁移为 v2 并
     objects: { layerId: string }[]
     counters: Record<string, number>
   }
-  assert.equal(onDisk.version, 2)
+  assert.equal(onDisk.version, 3)
   assert.equal(onDisk.layers.length, 2)
   assert.equal(onDisk.currentLayerId, wall)
   assert.equal(onDisk.objects[0]?.layerId, wall)
@@ -1199,7 +1214,7 @@ test('图层保存/打开：v2 原样往返；v1 文档打开时迁移为 v2 并
   const next = reopened.create({ kind: 'point', point: [9, 9, 9] })
   assert.equal(objectOf(documentOf(next), createdId(next)).layerId, wall)
 
-  // v1 文档：打开时创建默认层、所有对象归 ly-1、保留原计数；保存写回 v2。
+  // v1 文档：打开时创建默认层、曲线坐标化、保留原计数；保存写回 v3。
   const v1Path = join(dir, GEO_DOCUMENT_FILENAME)
   writeFileSync(
     v1Path,
@@ -1220,7 +1235,7 @@ test('图层保存/打开：v2 原样往返；v1 文档打开时迁移为 v2 并
   const migrated = service.open()
   assert.equal(migrated.status, 200)
   const migratedDocument = documentOf(migrated)
-  assert.equal(migratedDocument.version, 2)
+  assert.equal(migratedDocument.version, 3)
   assert.deepEqual(migratedDocument.layers, [
     { id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 },
   ])
@@ -1231,7 +1246,7 @@ test('图层保存/打开：v2 原样往返；v1 文档打开时迁移为 v2 并
 
   assert.equal(service.save().status, 200)
   const rewritten = JSON.parse(readFileSync(v1Path, 'utf8')) as { version: number }
-  assert.equal(rewritten.version, 2)
+  assert.equal(rewritten.version, 3)
 })
 
 // ─────────────────────────── P172 生成曲面 ───────────────────────────
@@ -1726,8 +1741,8 @@ test('曲线链 HTTP：trim/offset 创建、curve-spec 顺序、引用跟随与�
   ])
   assert.doesNotThrow(() => JSON.stringify(spec.body))
 
-  // 移动被引用的 base 点：curve-spec 立即返回新坐标（引用跟随，不是缓存）。
-  assert.equal(service.update({ id: center, patch: { point: [3, 4, 0] } }).status, 200)
+  // 改 base 圆心坐标：curve-spec 立即返回新坐标（v3 曲线自带坐标）。
+  assert.equal(service.update({ id: circle, patch: { center: [3, 4, 0] } }).status, 200)
   const movedSpec = service.curveSpec(offset)
   assert.equal(movedSpec.status, 200)
   const movedSteps = movedSpec.body['steps'] as { type: string; spec?: unknown }[]
@@ -2737,7 +2752,7 @@ test('网格 HTTP：坏 base64/未知字段 400、索引越界 422 且零写入�
 function threeDmFixtureDocument(): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 2,
+    version: 3,
     units: 'm',
     tolerance: 1e-6,
     layers: [
@@ -2750,12 +2765,19 @@ function threeDmFixtureDocument(): ArchDocument {
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', layerId: 'ly-2', point: [2, 0, 0] },
       { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [1, 1, 0] },
-      { kind: 'circle', id: 'cv-1', layerId: 'ly-1', center: 'pt-1', normal: [0, 0, 1], radius: 0.5 },
+      {
+        kind: 'circle',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        center: [0, 0, 0],
+        normal: [0, 0, 1],
+        radius: 0.5,
+      },
       {
         kind: 'ellipse',
         id: 'cv-2',
         layerId: 'ly-2',
-        center: 'pt-2',
+        center: [2, 0, 0],
         normal: [0, 0, 1],
         majorRadius: 1,
         minorRadius: 0.4,
@@ -2765,7 +2787,7 @@ function threeDmFixtureDocument(): ArchDocument {
         kind: 'spline',
         id: 'cv-3',
         layerId: 'ly-2',
-        fitPoints: ['pt-1', 'pt-2', 'pt-3'],
+        fitPoints: [[0, 0, 0], [2, 0, 0], [1, 1, 0]],
         closed: false,
       },
     ],
@@ -2874,13 +2896,14 @@ test('批量更新 HTTP：update/batch 一条 undo，引用跟随，undo 一次�
       { id: p1, patch: { point: [1, 1, 0] } },
       { id: p2, patch: { point: [4, 5, 0] } },
       { id: center, patch: { point: [1, 3, 0] } },
+      { id: line, patch: { start: [1, 1, 0], end: [4, 5, 0] } },
       { id: circle, patch: { radius: 2.5 } },
     ],
   })
   assert.equal(batch.status, 200)
   assert.equal(batch.body['ok'], true)
   // ids 与 patches 顺序一一对应，客户端据此保持选择/定位。
-  assert.deepEqual(batch.body['ids'], [p1, p2, center, circle])
+  assert.deepEqual(batch.body['ids'], [p1, p2, center, line, circle])
   assert.equal(historyOf(batch).depth, depthBefore + 1)
   assert.equal(historyOf(batch).undoLabel, '批量更新几何对象')
   assert.equal(historyOf(batch).canRedo, false)
@@ -2977,10 +3000,7 @@ test('批量更新 HTTP：形状/未知 id/重复 id/未知字段都整批零写
 
   // 几何非法（把线的两端移到同一点）→ 422，整批零写入。
   const degenerate = service.updateBatch({
-    patches: [
-      { id: p1, patch: { point: [1, 0, 0] } },
-      { id: p2, patch: { point: [1, 0, 0] } },
-    ],
+    patches: [{ id: line, patch: { start: [1, 0, 0], end: [1, 0, 0] } }],
   })
   assert.equal(degenerate.status, 422)
   assert.equal(errorOf(degenerate).code, 'geo-invalid-document')
@@ -3142,7 +3162,8 @@ test('AI 创建：线/圆/样条/平面/拉伸面按文档引用建对象，每�
     args: { start: [0, 0, 0], end: [3, 4, 0] },
   })
   assert.equal(line.status, 200)
-  assert.deepEqual(line.body['ids'], ['pt-1', 'pt-2', 'cv-1'])
+  // v3：曲线自带坐标，AI 创建线不再顺带建端点 point。
+  assert.deepEqual(line.body['ids'], ['cv-1'])
   assert.equal(historyOf(line).depth, 1)
   const lineDocument = documentOf(line)
   const lineDef = objectOf(lineDocument, 'cv-1')
@@ -3162,7 +3183,7 @@ test('AI 创建：线/圆/样条/平面/拉伸面按文档引用建对象，每�
     args: { center: [10, 0, 0], radius: 2 },
   })
   assert.equal(circle.status, 200)
-  assert.deepEqual(circle.body['ids'], ['pt-3', 'cv-2'])
+  assert.deepEqual(circle.body['ids'], ['cv-2'])
   const circleDocument = documentOf(circle)
   const circleDef = objectOf(circleDocument, 'cv-2')
   assert.ok(circleDef.kind === 'circle')
@@ -3175,7 +3196,7 @@ test('AI 创建：线/圆/样条/平面/拉伸面按文档引用建对象，每�
     args: { fitPoints: [[0, 0, 1], [1, 2, 1], [3, 0, 1]], closed: false },
   })
   assert.equal(spline.status, 200)
-  assert.deepEqual(spline.body['ids'], ['pt-4', 'pt-5', 'pt-6', 'cv-3'])
+  assert.deepEqual(spline.body['ids'], ['cv-3'])
   const splineDef = objectOf(documentOf(spline), 'cv-3')
   assert.ok(splineDef.kind === 'spline')
   assert.equal(splineFitPoints(documentOf(spline), splineDef)?.length, 3)
@@ -3186,7 +3207,8 @@ test('AI 创建：线/圆/样条/平面/拉伸面按文档引用建对象，每�
     args: { origin: [20, 0, 0], u: [22, 0, 0], v: [20, 3, 0] },
   })
   assert.equal(planar.status, 200)
-  assert.deepEqual(planar.body['ids'], ['pt-7', 'pt-8', 'pt-9', 'sf-1'])
+  // 曲面仍引用 point：平面面继续为三个角点建点。
+  assert.deepEqual(planar.body['ids'], ['pt-1', 'pt-2', 'pt-3', 'sf-1'])
   const planarDocument = documentOf(planar)
   const planarDef = objectOf(planarDocument, 'sf-1')
   assert.equal(surfaceArea(planarDocument, planarDef), 6)
@@ -3194,13 +3216,13 @@ test('AI 创建：线/圆/样条/平面/拉伸面按文档引用建对象，每�
 
   const extrude = service.aiCall({
     tool: 'cad.create_extrude_surface',
-    args: { profile: ['pt-7', 'pt-8', 'pt-9'], vector: [0, 0, 4] },
+    args: { profile: ['pt-1', 'pt-2', 'pt-3'], vector: [0, 0, 4] },
   })
   assert.equal(extrude.status, 200)
   assert.deepEqual(extrude.body['ids'], ['sf-2'])
   const extrudeDef = objectOf(documentOf(extrude), 'sf-2')
   assert.ok(extrudeDef.kind === 'extrude-surface')
-  assert.deepEqual(extrudeDef.profile, ['pt-7', 'pt-8', 'pt-9'])
+  assert.deepEqual(extrudeDef.profile, ['pt-1', 'pt-2', 'pt-3'])
   assert.deepEqual(extrudeDef.vector, [0, 0, 4])
   assert.equal(historyOf(extrude).depth, 5)
 
@@ -3323,15 +3345,21 @@ test('AI 删除：未确认 409 geo-confirm-required 且对象仍在；确认后
   assert.equal(historyOf(service.state()).depth, baseDepth)
 })
 
-test('AI 删除：确认后被引用对象 409 geo-in-use；同一次删除线+点可成功', () => {
+test('AI 删除：点仍被曲面引用时 409；曲线自带坐标不阻塞删除', () => {
   const { service } = makeService()
   const line = service.aiCall({
     tool: 'cad.create_line',
     args: { start: [0, 0, 0], end: [1, 0, 0] },
   })
   assert.equal(line.status, 200)
+  const surface = service.aiCall({
+    tool: 'cad.create_planar_surface',
+    args: { origin: [0, 0, 0], u: [1, 0, 0], v: [0, 1, 0] },
+  })
+  assert.equal(surface.status, 200)
   const baseDepth = historyOf(service.state()).depth
 
+  // 线不引用 pt-1，引用它的是平面面 sf-1。
   const protectedDelete = service.aiCall({
     tool: 'cad.delete_objects',
     args: { ids: ['pt-1'] },
@@ -3339,18 +3367,20 @@ test('AI 删除：确认后被引用对象 409 geo-in-use；同一次删除线+�
   })
   assert.equal(protectedDelete.status, 409)
   assert.equal(errorOf(protectedDelete).code, 'geo-in-use')
-  assert.equal(errorOf(protectedDelete).referrers?.[0]?.id, 'cv-1')
+  assert.equal(errorOf(protectedDelete).referrers?.[0]?.id, 'sf-1')
   assert.equal(historyOf(service.state()).depth, baseDepth)
 
   const batch = service.aiCall({
     tool: 'cad.delete_objects',
-    args: { ids: ['pt-1', 'cv-1'] },
+    args: { ids: ['pt-1', 'sf-1', 'cv-1'] },
     confirm: true,
   })
   assert.equal(batch.status, 200)
-  assert.deepEqual(batch.body['deleted'], ['pt-1', 'cv-1'])
-  const remaining = documentOf(batch).objects.map((object) => object.id)
-  assert.deepEqual(remaining, ['pt-2'])
+  assert.deepEqual(batch.body['deleted'], ['pt-1', 'sf-1', 'cv-1'])
+  assert.deepEqual(
+    documentOf(batch).objects.map((object) => object.id),
+    ['pt-2', 'pt-3'],
+  )
 
   const empty = service.aiCall({
     tool: 'cad.delete_objects',
@@ -3435,8 +3465,8 @@ test('脚本事务：顺序试算（后一动作引用新建 id）、建后删�
   assert.deepEqual(sequential.body['ids'], ['pt-2', 'pt-3', 'cv-1'])
   const line = objectOf(documentOf(sequential), 'cv-1')
   assert.ok(line.kind === 'line')
-  assert.equal(line.start, 'pt-2')
-  assert.equal(line.end, 'pt-3')
+  assert.deepEqual(line.start, [1, 0, 0])
+  assert.deepEqual(line.end, [2, 0, 0])
 
   const empty = service.script({ actions: [] })
   assert.equal(empty.status, 200)
@@ -3465,7 +3495,13 @@ test('脚本事务：字段 400 / 引用契约 422 / 删除保护 409，全部�
   const { service } = makeService()
   createPoint(service, [0, 0, 0])
   createPoint(service, [1, 0, 0])
+  createPoint(service, [0, 1, 0])
   assert.equal(service.create({ kind: 'line', start: 'pt-1', end: 'pt-2' }).status, 200)
+  // 曲线不再阻塞删除点；用平面面作为“仍被引用”的参照物。
+  assert.equal(
+    service.create({ kind: 'planar-surface', origin: 'pt-1', u: 'pt-2', v: 'pt-3' }).status,
+    200,
+  )
   const before = documentOf(service.state())
   const baseDepth = historyOf(service.state()).depth
 
@@ -3490,7 +3526,7 @@ test('脚本事务：字段 400 / 引用契约 422 / 删除保护 409，全部�
   const protectedDelete = service.script({ actions: [{ op: 'delete', ids: ['pt-1'] }] })
   assert.equal(protectedDelete.status, 409)
   assert.equal(errorOf(protectedDelete).code, 'geo-in-use')
-  assert.equal(errorOf(protectedDelete).referrers?.[0]?.id, 'cv-1')
+  assert.equal(errorOf(protectedDelete).referrers?.[0]?.id, 'sf-1')
 
   const missingUpdate = service.script({
     actions: [{ op: 'update', patches: [{ id: 'pt-99', patch: { point: [0, 0, 0] } }] }],
@@ -3557,7 +3593,7 @@ test('脚本事务：AI run_script 的参数错误沿用 400/404/422', () => {
 // ─────────────────────── 真 NURBS 曲线（P206/阶段 B） ───────────────────────
 
 /** 非周期二次 NURBS 的创建规格：3 极点、knots [0,1]、mults [3,3]。 */
-function nurbsCreateBody(controlPoints: readonly string[]): Record<string, unknown> {
+function nurbsCreateBody(controlPoints: readonly unknown[]): Record<string, unknown> {
   return {
     kind: 'nurbs-curve',
     degree: 2,
@@ -3610,13 +3646,22 @@ test('NURBS HTTP：创建、curve-spec 基曲线、更新极点与撤销', () =>
   ])
   assert.doesNotThrow(() => JSON.stringify(spec.body))
 
-  // 极点顺序、权与点坐标都是引用/补丁：更新后 curve-spec 立即变化。
+  // 极点顺序/权/坐标补丁更新后 curve-spec 立即变化。
   const reordered = service.update({ id: nurbs, patch: { controlPoints: [p3, p1, p2] } })
   assert.equal(reordered.status, 200)
   assert.equal(historyOf(reordered).undoLabel, '更新 NURBS 曲线')
   const weighted = service.update({ id: nurbs, patch: { weights: [1, 0.5, 1] } })
   assert.equal(weighted.status, 200)
-  const moved = service.update({ id: p2, patch: { point: [5, 1, 0] } })
+  const moved = service.update({
+    id: nurbs,
+    patch: {
+      controlPoints: [
+        [2, 0, 0],
+        [0, 0, 0],
+        [5, 1, 0],
+      ],
+    },
+  })
   assert.equal(moved.status, 200)
 
   const updatedSteps = service.curveSpec(nurbs).body['steps'] as {
@@ -3803,12 +3848,12 @@ test('NURBS HTTP：trim 可引用、offset 拒绝、删除保护与保存/打开
     ),
   )
 
-  // 极点被引用：删除点 409 带 referrers。
-  const blocked = service.remove({ id: p1 })
-  assert.equal(blocked.status, 409)
-  assert.ok(
-    (errorOf(blocked).referrers ?? []).some((referrer) => referrer.id === nurbs),
-  )
+  // v3：极点自带坐标，删除创建时的点不再被 NURBS/trim 链阻塞。
+  const removedPoint = service.remove({ id: p1 })
+  assert.equal(removedPoint.status, 200)
+  assert.deepEqual(removedPoint.body['deleted'], [p1])
+  assert.equal(objectOf(documentOf(removedPoint), nurbs).kind, 'nurbs-curve')
+  assert.equal(objectOf(documentOf(removedPoint), trimmed).kind, 'trimmed-curve')
 
   // 保存 → 打开：曲线链与计数器恢复，id 不复用。
   assert.equal(service.save().status, 200)
@@ -3844,7 +3889,16 @@ test('NURBS HTTP：trim 可引用、offset 拒绝、删除保护与保存/打开
     },
   ])
   assert.equal(
-    createdId(service.create(nurbsCreateBody([p1, p2, p3]))),
+    // p1 已被删除：用坐标新建，曲线计数器继续往后编。
+    createdId(
+      service.create(
+        nurbsCreateBody([
+          [0, 0, 0],
+          [1, 1, 0],
+          [2, 0, 0],
+        ]),
+      ),
+    ),
     'cv-3',
     '打开后曲线计数器继续往后编',
   )

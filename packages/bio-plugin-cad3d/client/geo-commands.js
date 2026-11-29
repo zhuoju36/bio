@@ -1562,18 +1562,20 @@ export function buildJoinScriptActions(joined, sourceIds) {
   if (!isPlainObject(joined) || joined.ok !== true) {
     return { ok: false, message: '连接结果无效；未写入文档。' }
   }
-  if (!Array.isArray(joined.pointIds) || joined.pointIds.length < 3) {
+  // P231/v3：新折线自带坐标，直接用 joinPolylines 解析好的顶点，不再引用点 id。
+  if (!Array.isArray(joined.points) || joined.points.length < 3) {
     return { ok: false, message: '连接结果至少需要 3 个点；未写入文档。' }
   }
-  const pointIds = []
-  for (const pointId of joined.pointIds) {
-    if (typeof pointId !== 'string' || pointId === '') {
-      return { ok: false, message: '连接结果里的点引用不合法；未写入文档。' }
+  const points = []
+  for (const point of joined.points) {
+    if (
+      !Array.isArray(point) ||
+      point.length !== 3 ||
+      !point.every((entry) => typeof entry === 'number' && Number.isFinite(entry))
+    ) {
+      return { ok: false, message: '连接结果里的点坐标不合法；未写入文档。' }
     }
-    pointIds.push(pointId)
-  }
-  if (new Set(pointIds).size !== pointIds.length) {
-    return { ok: false, message: '连接结果里的点引用重复；未写入文档。' }
+    points.push([point[0], point[1], point[2]])
   }
   if (!Array.isArray(sourceIds) || sourceIds.length < 2) {
     return { ok: false, message: '连接至少需要 2 条源对象；未写入文档。' }
@@ -1593,7 +1595,7 @@ export function buildJoinScriptActions(joined, sourceIds) {
     actions: [
       {
         op: 'create',
-        objects: [{ kind: 'polyline', points: pointIds, closed: joined.closed === true }],
+        objects: [{ kind: 'polyline', points, closed: joined.closed === true }],
       },
       { op: 'delete', ids },
     ],

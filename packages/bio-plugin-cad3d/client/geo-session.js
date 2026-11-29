@@ -68,6 +68,51 @@ function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** 曲线自带坐标的字段表（P231/v3）：客户端提交前把旧点 id 换成坐标。 */
+const CURVE_POINT_FIELDS = Object.freeze({
+  line: ['start', 'end'],
+  polyline: ['points'],
+  circle: ['center'],
+  arc: ['start', 'through', 'end'],
+  ellipse: ['center'],
+  spline: ['fitPoints'],
+  'nurbs-curve': ['controlPoints'],
+})
+
+function pointCoordinates(document, value) {
+  if (typeof value !== 'string' || !Array.isArray(document?.objects)) return undefined
+  const object = document.objects.find((candidate) => candidate?.id === value)
+  if (object?.kind !== 'point' || !Array.isArray(object.point)) return undefined
+  const point = object.point
+  if (point.length !== 3 || !point.every((entry) => Number.isFinite(entry))) return undefined
+  return [point[0], point[1], point[2]]
+}
+
+/**
+ * 曲线创建请求的**兼容归一化**：旧命令/旧对话框给的是点 id（先选点再建曲线），
+ * v3 文档的曲线要自带坐标。这里在发请求前把点 id 解析成当前文档里的坐标；
+ * 新命令直接给坐标时原样透传。解析不到的点保持原样，让服务端返回 422 原文，
+ * 客户端不伪造坐标。
+ */
+function resolveCurvePayload(document, payload) {
+  if (!isRecord(payload)) return payload
+  const fields = CURVE_POINT_FIELDS[payload.kind]
+  if (fields === undefined) return payload
+  const next = { ...payload }
+  for (const field of fields) {
+    const value = payload[field]
+    if (Array.isArray(value)) {
+      if (value.length > 0 && value.every((entry) => Array.isArray(entry))) continue
+      const resolved = value.map((entry) => pointCoordinates(document, entry))
+      if (resolved.every((entry) => entry !== undefined)) next[field] = resolved
+      continue
+    }
+    const coordinates = pointCoordinates(document, value)
+    if (coordinates !== undefined) next[field] = coordinates
+  }
+  return next
+}
+
 function emptyState() {
   return {
     document: null,
@@ -415,9 +460,10 @@ export function createGeoSession(options = {}) {
     if (!isRecord(payload) || typeof payload.kind !== 'string' || payload.kind === '') {
       return fail('创建几何对象需要 kind 参数。', 'geo-invalid-parameter')
     }
+    const normalized = resolveCurvePayload(state.document, payload)
     const before = new Set((state.document?.objects ?? []).map((object) => object?.id))
     return withBusy(async () => {
-      const result = await requestJson(GEO_ENDPOINTS.objects, { payload })
+      const result = await requestJson(GEO_ENDPOINTS.objects, { payload: normalized })
       if (!result.ok) return result
       const responseId =
         typeof result.payload.id === 'string' && result.payload.id !== '' ? result.payload.id : null
@@ -450,8 +496,11 @@ export function createGeoSession(options = {}) {
         return fail('批量创建的每个对象都需要 kind 参数。', 'geo-invalid-parameter')
       }
     }
+    const normalized = payloads.map((payload) => resolveCurvePayload(state.document, payload))
     return withBusy(async () => {
-      const result = await requestJson(GEO_ENDPOINTS.objectsBatch, { payload: { objects: payloads } })
+      const result = await requestJson(GEO_ENDPOINTS.objectsBatch, {
+        payload: { objects: normalized },
+      })
       if (!result.ok) return result
       const ids = Array.isArray(result.payload.ids)
         ? result.payload.ids.filter((id) => typeof id === 'string' && id !== '')

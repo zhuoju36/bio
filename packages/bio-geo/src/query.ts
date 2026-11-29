@@ -153,30 +153,32 @@ export function layerObjectCount(document: ArchDocument, layerId: GeoLayerId): n
   return document.objects.filter((object) => object.layerId === layerId).length
 }
 
+/**
+ * 对象的**对象引用**（只含指向其它文档对象的 id）。
+ *
+ * P231/v3 起曲线自带坐标：line/polyline/circle/arc/ellipse/spline/nurbs-curve
+ * 不引用任何对象，返回空数组——删除一个点不再被曲线阻塞，曲线也不会因为点被
+ * 移动而改变。trimmed/offset 仍引用 source 曲线（不是点），删除保护/级联删除
+ * 继续按这条边走。曲面与注释仍然引用点。
+ */
 export function refsOf(object: GeoObjectDef): GeoObjectId[] {
   switch (object.kind) {
     case 'point':
       return []
     case 'line':
-      return [object.start, object.end]
     case 'polyline':
-      return [...object.points]
     case 'circle':
-      return [object.center]
     case 'arc':
-      return [object.start, object.through, object.end]
     case 'ellipse':
-      return [object.center]
     case 'spline':
-      return [...object.fitPoints]
+    case 'nurbs-curve':
+      // v3：曲线自包含坐标，不引用其它文档对象。
+      return []
     case 'trimmed-curve':
     case 'offset-curve':
       // 文档曲线的“引用”是源曲线而不是点：删除保护、级联删除都要按这条边走，
       // 否则删掉 source 会留下悬空的 trimmed/offset。
       return [object.source]
-    case 'nurbs-curve':
-      // 极点全是点引用：删除/移动极点必须被引用保护与撤销看见，曲线才会跟随。
-      return [...object.controlPoints]
     case 'planar-surface':
       return [object.origin, object.u, object.v]
     case 'extrude-surface':
@@ -282,31 +284,26 @@ export function resolveAnnotation(
   }
 }
 
+/**
+ * 直线端点坐标。v3 曲线自带坐标，`document` 参数只为与其余查询函数保持同形
+ * （调用方仍能按“文档 + 对象”统一分派），不再用于解析引用。
+ */
 export function lineEndpoints(
-  document: ArchDocument,
+  _document: ArchDocument,
   def: GeoObjectDef,
 ): { start: Vec3; end: Vec3 } | undefined {
   if (def.kind !== 'line') return undefined
-  const start = resolvePoint(document, def.start)
-  const end = resolvePoint(document, def.end)
-  if (start === undefined || end === undefined) return undefined
-  return { start, end }
+  return { start: def.start, end: def.end }
 }
 
-export function polylineVertices(document: ArchDocument, def: GeoObjectDef): Vec3[] | undefined {
+export function polylineVertices(_document: ArchDocument, def: GeoObjectDef): Vec3[] | undefined {
   if (def.kind !== 'polyline') return undefined
-  const vertices: Vec3[] = []
-  for (const ref of def.points) {
-    const point = resolvePoint(document, ref)
-    if (point === undefined) return undefined
-    vertices.push(point)
-  }
-  return vertices
+  return [...def.points]
 }
 
-export function circleCenter(document: ArchDocument, def: GeoObjectDef): Vec3 | undefined {
+export function circleCenter(_document: ArchDocument, def: GeoObjectDef): Vec3 | undefined {
   if (def.kind !== 'circle') return undefined
-  return resolvePoint(document, def.center)
+  return def.center
 }
 
 /**
@@ -314,15 +311,11 @@ export function circleCenter(document: ArchDocument, def: GeoObjectDef): Vec3 | 
  * 返回数组而不是对象是为了和 `polylineVertices` 一样直接喂给采样/绘制循环。
  */
 export function arcPoints(
-  document: ArchDocument,
+  _document: ArchDocument,
   def: GeoObjectDef,
 ): readonly [Vec3, Vec3, Vec3] | undefined {
   if (def.kind !== 'arc') return undefined
-  const start = resolvePoint(document, def.start)
-  const through = resolvePoint(document, def.through)
-  const end = resolvePoint(document, def.end)
-  if (start === undefined || through === undefined || end === undefined) return undefined
-  return [start, through, end]
+  return [def.start, def.through, def.end]
 }
 
 export interface GeoEllipseParams {
@@ -335,12 +328,11 @@ export interface GeoEllipseParams {
 }
 
 export function ellipseParams(
-  document: ArchDocument,
+  _document: ArchDocument,
   def: GeoObjectDef,
 ): GeoEllipseParams | undefined {
   if (def.kind !== 'ellipse') return undefined
-  const center = resolvePoint(document, def.center)
-  if (center === undefined) return undefined
+  const center = def.center
   const normal = normalizeVec(def.normal)
   if (normal === undefined) return undefined
   return {
@@ -352,36 +344,24 @@ export function ellipseParams(
   }
 }
 
-/** 样条拟合点坐标（按 `fitPoints` 顺序）；缺失引用时返回 undefined。 */
-export function splineFitPoints(document: ArchDocument, def: GeoObjectDef): Vec3[] | undefined {
+/** 样条拟合点坐标（按 `fitPoints` 顺序，v3 自带坐标）。 */
+export function splineFitPoints(_document: ArchDocument, def: GeoObjectDef): Vec3[] | undefined {
   if (def.kind !== 'spline') return undefined
-  const points: Vec3[] = []
-  for (const ref of def.fitPoints) {
-    const point = resolvePoint(document, ref)
-    if (point === undefined) return undefined
-    points.push(point)
-  }
-  return points
+  return [...def.fitPoints]
 }
 
 /**
- * NURBS 极点坐标（按 `controlPoints` 顺序）；缺失引用时返回 undefined。
+ * NURBS 极点坐标（按 `controlPoints` 顺序，v3 自带坐标）。
  *
  * 这是**控制点**而不是曲线上的点：需要曲线上的点时用 `sampleCurve`/内核
  * `tessellateGeoCurve`。与 `splineFitPoints` 同形，便于 UI 画控制多边形。
  */
 export function nurbsControlPoints(
-  document: ArchDocument,
+  _document: ArchDocument,
   def: GeoObjectDef,
 ): Vec3[] | undefined {
   if (def.kind !== 'nurbs-curve') return undefined
-  const poles: Vec3[] = []
-  for (const ref of def.controlPoints) {
-    const point = resolvePoint(document, ref)
-    if (point === undefined) return undefined
-    poles.push(point)
-  }
-  return poles
+  return [...def.controlPoints]
 }
 
 export interface GeoArcGeometry {
@@ -498,10 +478,9 @@ function sampleCurveAt(
     case 'polyline':
       return polylineVertices(document, def) ?? []
     case 'circle': {
-      const center = resolvePoint(document, def.center)
       const normal = normalizeVec(def.normal)
-      if (center === undefined || normal === undefined || !(def.radius > 0)) return []
-      return sampleEllipse(center, normal, def.radius, def.radius, 0, segmentCount(maxSegments, DEFAULT_CURVE_SEGMENTS))
+      if (normal === undefined || !(def.radius > 0)) return []
+      return sampleEllipse(def.center, normal, def.radius, def.radius, 0, segmentCount(maxSegments, DEFAULT_CURVE_SEGMENTS))
     }
     case 'arc': {
       const geometry = arcGeometry(document, def)
@@ -894,7 +873,7 @@ export type GeoCurveChainResolution =
  * 失败（ok:false）的三种情形都给中文、可操作的 reason：
  * - 链上有 line/polyline：内核没有精确直线/折线曲线（M2b 不做）；
  * - 引用缺失 / 链成环：文档已损坏（校验器会先报 `geo-ref-missing`，这里兜底）；
- * - base 的引用点不完整：解析不出坐标。
+ * - base 的坐标/参数不完整：解析不出 curve spec（v3 曲线自带坐标，不再缺点引用）。
  */
 export function resolveCurveChain(
   document: ArchDocument,
@@ -961,10 +940,9 @@ function baseCurveSpec(
 ): GeoCurveBaseSpec | undefined {
   switch (def.kind) {
     case 'circle': {
-      const center = resolvePoint(document, def.center)
       const normal = normalizeVec(def.normal)
-      if (center === undefined || normal === undefined || !(def.radius > 0)) return undefined
-      return { kind: 'circle', center: copyVec(center), normal, radius: def.radius }
+      if (normal === undefined || !(def.radius > 0)) return undefined
+      return { kind: 'circle', center: copyVec(def.center), normal, radius: def.radius }
     }
     case 'arc': {
       const points = arcPoints(document, def)
