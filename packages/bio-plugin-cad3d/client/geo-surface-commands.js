@@ -47,6 +47,7 @@
 
 import {
   GEO_CURVE_KINDS,
+  GEO_SURFACE_KINDS,
   closedCurvePolygon,
   findObject,
   formatNumber,
@@ -187,6 +188,33 @@ export function surfaceEditReason(geoState, kernelState, mode) {
   return null
 }
 
+/**
+ * 历史编辑命令的**状态**前提（P254/C2）：忙 / 内核 / 文档。
+ *
+ * Join 与按曲线修剪把“选择对不对”交给 `selection` 计划（无选择时命令仍启动，
+ * 进入 awaitSelection），因此按钮可用性只保留这些与选择无关的前提；选择规则
+ * 仍由 {@link surfaceHistoryReason} 在动作/对话框提交时复核。
+ *
+ * @param {object} geoState
+ * @param {object} kernelState
+ * @returns {string|null}
+ */
+export function surfaceHistoryBaseReason(geoState, kernelState) {
+  if (kernelState?.busy === true) return '正在执行三维操作，请稍候。'
+  if (geoState?.busy === true) return '正在执行几何操作，请稍候。'
+  if (kernelState?.kernel?.ready !== true) {
+    const message = kernelState?.kernel?.message
+    return typeof message === 'string' && message !== '' ? message : '三维内核未就绪。'
+  }
+  if (geoState?.loaded !== true) {
+    if (typeof geoState?.lastError === 'string' && geoState.lastError !== '') {
+      return geoState.lastError
+    }
+    return '几何文档尚未加载。'
+  }
+  return null
+}
+
 /** 是否是"可作为修剪边界"的闭合曲线对象（与 v4 闭合曲线 kind 表一致）。 */
 export function isClosedCurveObject(object) {
   if (!isRecord(object)) return false
@@ -194,6 +222,49 @@ export function isClosedCurveObject(object) {
   if (object.kind === 'polyline' || object.kind === 'spline') return object.closed === true
   return false
 }
+
+/** 可作为修剪边界的曲线 kind（闭合性由 `check` 判，不在这里排除开放折线）。 */
+const TRIM_CUTTER_KINDS = Object.freeze(['circle', 'ellipse', 'polyline', 'spline'])
+
+/**
+ * 「连接曲面…」（Join）的选择计划（P254/C2）：只吃 ≥2 个曲面。
+ *
+ * 预选 2 个以上曲面时直接开对话框；无预选时进入 awaitSelection，点选/框选
+ * 多个曲面后 Enter 完成。曲线混入会被选择阶段按类型拒绝（不再靠按钮禁用）。
+ */
+export const SURFACE_JOIN_SELECTION = Object.freeze({
+  label: '曲面',
+  kinds: Object.freeze([...GEO_SURFACE_KINDS]),
+  min: 2,
+  action: '连接',
+})
+
+/**
+ * 「按曲线修剪…」的选择计划（P254/C2）：**两组**有序输入。
+ *
+ * 第一组 = 恰好 1 个被修剪曲面，第二组 = ≥1 条闭合切割曲线。预选已同时
+ * 具备两者时直接开对话框（预选优先）；否则先选曲面、Enter，再选切割曲线、
+ * Enter（Esc 回退上一组）。
+ */
+export const SURFACE_TRIM_CURVE_SELECTION = Object.freeze([
+  Object.freeze({
+    label: '被修剪曲面',
+    kinds: Object.freeze([...GEO_SURFACE_KINDS]),
+    min: 1,
+    max: 1,
+    action: '按曲线修剪',
+  }),
+  Object.freeze({
+    label: '闭合边界曲线',
+    kinds: TRIM_CUTTER_KINDS,
+    min: 1,
+    action: '按曲线修剪',
+    check: (state, object) =>
+      isClosedCurveObject(object)
+        ? null
+        : `选中的 ${object.id} 不是闭合曲线：只接受 circle / ellipse，或 closed:true 的 polyline / spline。`,
+  }),
+])
 
 /**
  * 当前选择拆成"曲面 / 闭合边界 / 其它"三类（按选择顺序；缺失对象单列）。
@@ -533,6 +604,20 @@ export function createGeoSurfaceCommands({
     }
   }
 
+  /**
+   * P254/C2：把选择从可用性拆出来的历史编辑命令。
+   *
+   * 按钮只在忙/内核/文档状态上禁用；“选对没有”由 `selection` 计划在执行阶段
+   * 处理（无选择 → awaitSelection）。动作/对话框提交时仍用
+   * `surfaceHistoryReason` 复核选择，确保对话框非模态改选后不写错。
+   */
+  const adaptiveCommand = (id, title, order, icon, mode, action, hint) => ({
+    ...command(id, title, order, icon, historyReasonFor(mode), action, hint),
+    enabled: () => surfaceHistoryBaseReason(getGeoState(), getKernelState()) === null,
+    disabledReason: () => surfaceHistoryBaseReason(getGeoState(), getKernelState()) ?? '',
+    selection: mode === 'join' ? SURFACE_JOIN_SELECTION : SURFACE_TRIM_CURVE_SELECTION,
+  })
+
   return [
     command(
       'cad3d.surface.sew',
@@ -552,23 +637,23 @@ export function createGeoSurfaceCommands({
       () => actions.trim(),
       '按平面修剪（临时结果）：选中 1 个曲面，按当前工作平面修剪，结果进 B-rep 结果列表',
     ),
-    command(
+    adaptiveCommand(
       'cad3d.surface.join',
       '连接曲面…',
       447,
       'join',
-      historyReasonFor('join'),
+      'join',
       () => actions.join(),
       'Join（保留历史）：选中 ≥2 个曲面写成一个 joined-surface 文档对象；一条 undo，可在项目浏览器里再编辑/删除',
     ),
-    command(
+    adaptiveCommand(
       'cad3d.surface.trim-curve',
       '按曲线修剪…',
       448,
       'trim-curve',
-      historyReasonFor('trim-curve'),
+      'trim-curve',
       () => actions.trimCurve(),
-      '选中 1 个曲面 + ≥1 条闭合边界曲线，按边界修剪成 trimmed-surface 文档对象（保留 source/cutters 历史）；一条 undo',
+      '先选 1 个曲面、再选 ≥1 条闭合切割曲线（或预选两者），按边界修剪成 trimmed-surface 文档对象（保留 source/cutters 历史）；一条 undo',
     ),
     command(
       'cad3d.surface.untrim',
@@ -616,6 +701,74 @@ export const SURFACE_CREATE_LABELS = Object.freeze({
 
 /** 闭合轮廓的 kind 口径（与 bio-geo `GeoClosedCurveKind` 一致）。 */
 const CLOSED_CURVE_KINDS = Object.freeze(['circle', 'ellipse', 'polyline', 'spline'])
+
+/** 已在 C2 接入 awaitSelection 的按曲线创建命令（其余保持旧入口）。 */
+export const MIGRATED_SURFACE_CREATE_KINDS = Object.freeze([
+  'extrude',
+  'revolve',
+  'loft',
+  'sweep',
+])
+
+/**
+ * 按曲线创建命令的选择计划（P254/C2）。
+ *
+ * 只声明**结构性**输入（曲线 kind 与数量），不在这里判“闭合/共面/点数一致”：
+ * 那些是几何合法性，继续由 `resolveSurfaceCreateSelection` 在对话框内联报错
+ * （零写入）。这样 p238 的“预选一条开放曲线 → 打开对话框并内联报错”口径
+ * 不变，同时无选择时命令可以进入 awaitSelection。
+ *
+ * 顺序有语义：loft 的截面顺序、sweep 的轨道/轮廓都按选择先后传给 builder。
+ */
+export const SURFACE_CREATE_SELECTION = Object.freeze({
+  extrude: Object.freeze({
+    label: '闭合轮廓曲线',
+    kinds: Object.freeze([...GEO_CURVE_KINDS]),
+    min: 1,
+    max: 1,
+    action: '拉伸',
+  }),
+  revolve: Object.freeze({
+    label: '闭合轮廓曲线',
+    kinds: Object.freeze([...GEO_CURVE_KINDS]),
+    min: 1,
+    max: 1,
+    action: '旋转',
+  }),
+  loft: Object.freeze({
+    label: '截面曲线',
+    kinds: Object.freeze([...GEO_CURVE_KINDS]),
+    min: 2,
+    action: '放样',
+  }),
+  sweep: Object.freeze({
+    label: '扫掠曲线（1 开放轨道 + 1 闭合轮廓）',
+    kinds: Object.freeze([...GEO_CURVE_KINDS]),
+    min: 2,
+    max: 2,
+    action: '扫掠',
+  }),
+})
+
+/**
+ * 按曲线创建命令的**状态**前提（不含选择）：忙 / 未加载。
+ *
+ * 带 selection 计划的命令用它算 enabled；`surfaceCreateReadyReason` 仍是
+ * 打开对话框时的完整前置（含无选择），也是 planar/patch 的旧口径。
+ *
+ * @param {object} geoState
+ * @returns {string|null}
+ */
+export function surfaceCreateCommandReason(geoState) {
+  if (geoState?.busy === true) return '正在执行几何操作，请稍候。'
+  if (geoState?.loaded !== true) {
+    if (typeof geoState?.lastError === 'string' && geoState.lastError !== '') {
+      return geoState.lastError
+    }
+    return '几何文档尚未加载。'
+  }
+  return null
+}
 
 function createFail(message, code = 'surface-create-invalid') {
   return { ok: false, code, message }
@@ -1232,18 +1385,30 @@ export function createGeoSurfaceCreateCommands({
     }
   }
 
-  return SURFACE_CREATE_KINDS.map((kind, index) => ({
-    id: SURFACE_CREATE_COMMAND_IDS[kind],
-    title: `${SURFACE_CREATE_LABELS[kind]}…`,
-    tab: 'model',
-    group: 'cad3d-surface-create',
-    groupLabel: '创建',
-    order: 430 + index,
-    size: 'small',
-    icon: icons[kind],
-    enabled: () => surfaceCreateReadyReason(getGeoState(), kind) === null,
-    disabledReason: () => surfaceCreateReadyReason(getGeoState(), kind) ?? '',
-    run: () => run(kind),
-    hint: SURFACE_CREATE_HINTS[kind],
-  }))
+  return SURFACE_CREATE_KINDS.map((kind, index) => {
+    const selection = SURFACE_CREATE_SELECTION[kind]
+    return {
+      id: SURFACE_CREATE_COMMAND_IDS[kind],
+      title: `${SURFACE_CREATE_LABELS[kind]}…`,
+      tab: 'model',
+      group: 'cad3d-surface-create',
+      groupLabel: '创建',
+      order: 430 + index,
+      size: 'small',
+      icon: icons[kind],
+      // C2：extrude/revolve/loft/sweep 的选择移到执行阶段（无选择也可启动，
+      // 进入 awaitSelection）；planar/patch 仍保持“先选曲线再点”的旧口径。
+      enabled: () =>
+        selection === undefined
+          ? surfaceCreateReadyReason(getGeoState(), kind) === null
+          : surfaceCreateCommandReason(getGeoState()) === null,
+      disabledReason: () =>
+        selection === undefined
+          ? (surfaceCreateReadyReason(getGeoState(), kind) ?? '')
+          : (surfaceCreateCommandReason(getGeoState()) ?? ''),
+      run: () => run(kind),
+      hint: SURFACE_CREATE_HINTS[kind],
+      ...(selection === undefined ? {} : { selection }),
+    }
+  })
 }

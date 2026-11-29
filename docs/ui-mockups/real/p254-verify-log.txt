@@ -1,0 +1,136 @@
+演示服务 PID=4137732（端口 5303，数据 /tmp/p254-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5303
+PASS 演示服务就绪（arch-scheme）
+PASS API 批量创建曲线/点夹具：200 {"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS 夹具 id 可读：{"profile":"cv-1","loftA":"cv-2","loftB":"cv-3","revolve":"cv-4","rail":"cv-5","sweepProfile":"cv-6","trimBoundary":"cv-7","cutter":"cv-8","joinA":"cv-9","joinB":"cv-10"}
+PASS API 创建 3 个平面面（修剪目标 + Join 来源）：200/200/200
+PASS API 创建两个布尔网格：200/200
+夹具对象数 16
+PASS 页面同步夹具对象数 16：16
+PASS 验收起点：无选择
+PASS 功能区有「网格布尔」按钮：cad3d.geo.mesh-boolean
+PASS 无选择时「网格布尔」可启动选择阶段：false
+PASS 功能区有「拉伸面」按钮：cad3d.surface.extrude
+PASS 无选择时「拉伸面」可启动选择阶段：false
+PASS 功能区有「旋转面」按钮：cad3d.surface.revolve
+PASS 无选择时「旋转面」可启动选择阶段：false
+PASS 功能区有「放样面」按钮：cad3d.surface.loft
+PASS 无选择时「放样面」可启动选择阶段：false
+PASS 功能区有「扫掠面」按钮：cad3d.surface.sweep
+PASS 无选择时「扫掠面」可启动选择阶段：false
+PASS 功能区有「按曲线修剪」按钮：cad3d.surface.trim-curve
+PASS 无选择时「按曲线修剪」可启动选择阶段：false
+PASS 功能区有「连接曲面」按钮：cad3d.surface.join
+PASS 无选择时「连接曲面」可启动选择阶段：false
+PASS planar 保持旧口径（无选择禁用）：先选中 1 条闭合平面曲线（圆/椭圆/闭合多段线/闭合样条）。
+PASS 布尔是多组计划（2 组）：{"step":1,"stepCount":2}
+PASS 布尔提示行标出第一组：网格布尔：请选择网格（第一组）（第 1/2 组；需 1 个，已选 0 个）— 点选/框选，Shift 加选、Ctrl 减选；Enter 确认本组，Esc 回退（第 1 组时取消）
+PASS 进入布尔选择阶段零写入
+PASS 布尔第一组提供完成/取消 chips：["完成 Enter","取消 Esc"]
+PASS 第一组点选 1 个网格：["ms-1"]
+PASS 第一组 Enter 推进到第二组（不执行）：{"active":true,"step":2}
+PASS 第二组候选清空
+PASS 第二组 chips 改为「回退 Esc」：["完成 Enter","回退 Esc"]
+PASS 第二组点选第 2 个网格：["ms-2"]
+PASS 第二组 Enter 后退出选择阶段并打开原有布尔对话框
+PASS 布尔对话框 a = 第一组、b = 第二组（组顺序）：a：ms-1（12 三角）；b：ms-2（12 三角）。并集 union / 差集 difference（a − b）/ 交集 intersection；输入对象保留，结果创建为新网格。
+
+布尔运算
+并集 union
+差集 difference（a − b）
+交集 intersection
+PASS 取消布尔对话框前零写入
+截图 /tmp/p254-01-boolean-groups.png
+PASS 重复组用例处于第二组：2
+PASS 第二组选第一组对象被拒绝并留在选择阶段：{"active":true,"error":"第 1 组已经选中了 ms-1；请为两组选择不同对象。"}
+PASS Esc 回退到第一组
+PASS 再 Esc 取消整个布尔选择
+PASS 取消后恢复进入前的空选择
+PASS 预选 2 个网格时布尔不再进入选择阶段
+PASS 预选顺序保留为 a/b（第二组先选 → a）：a：ms-2（12 三角）；b：ms-1（12 三角）。并集 union / 差集 difference（a − b）/ 交集 intersection；输入对象保留，结果创建为新网格。
+
+布尔运算
+并集 union
+差集 difference（a − b）
+交集 intersection
+PASS 布尔创建一个结果网格
+PASS 布尔结果 = 一条 undo：7
+PASS 布尔保留输入 A
+PASS 布尔保留输入 B
+PASS 撤销布尔后对象数回到夹具值
+PASS 放样选择要求 ≥2 条截面：{"stepCount":1,"min":2}
+PASS 放样点选顺序保留：["cv-2","cv-3"]
+PASS 放样对话框按点选顺序显示截面：截面顺序：1. cv-2（polyline）；2. cv-3（polyline）。各截面顶点数必须一致；顺序 = 当前选择的顺序（第 1 条是第 1 截面）。 生成选项（closed/solid/额外 JSON）先随对象保存，内核按已知键读取。
+
+生成选项：闭合 closed（透传）
+生成选项：实体 solid（透传）
+额外选项（JSON 扁平标量，可留空）
+PASS 放样生成 loft-surface：loft-surface
+PASS 放样 sections 保持点选顺序：["cv-2","cv-3"]
+PASS 放样一条 undo
+PASS 预选 2 条截面时放样直接开对话框
+PASS 预选顺序在放样对话框里保留：截面顺序：1. cv-3（polyline）；2. cv-2（polyline）。各截面顶点数必须一致；顺序 = 当前选择的顺序（第 1 条是第 1 截面）。 生成选项（closed/solid/额外 JSON）先随对象保存，内核按已知键读取。
+
+生成选项：闭合 closed（透传）
+生成选项：实体 solid（透传）
+额外选项（JSON 扁平标量，可留空）
+PASS 预选放样 sections 保持预选顺序：["cv-3","cv-2"]
+PASS 预选放样仍是一条 undo
+截图 /tmp/p254-02-loft-ordered.png
+PASS 拉伸选择恰 1 条轮廓：1
+PASS 拉伸选点被拒绝并留在选择阶段：{"active":true,"error":"选中的 pt-1 是点，不是闭合轮廓曲线；请重新选择闭合轮廓曲线。"}
+PASS 拉伸重选曲线加入候选
+PASS 拉伸生成 extrude-surface：extrude-surface
+PASS 拉伸 profile = 选择阶段选中的轮廓：cv-1
+PASS 拉伸一条 undo
+PASS 预选轮廓时旋转直接开对话框
+PASS 旋转是单组选择
+PASS 旋转 Enter 后打开轴/角度对话框
+PASS 扫掠恰 2 条曲线：{"min":2,"max":2}
+PASS 扫掠点选顺序保留：["cv-5","cv-6"]
+PASS 扫掠生成 sweep-surface：sweep-surface
+PASS 扫掠 rail = 开放轨道：cv-5
+PASS 扫掠 profile = 闭合轮廓：cv-6
+PASS 扫掠一条 undo
+PASS 按曲线修剪是两组计划：{"step":1,"stepCount":2}
+PASS 第一组提示“被修剪曲面”：按曲线修剪：请选择被修剪曲面（第 1/2 组；需 1 个，已选 0 个）— 点选/框选，Shift 加选、Ctrl 减选；Enter 确认本组，Esc 回退（第 1 组时取消）
+PASS 修剪第一组 Enter 推进到切割曲线组：{"step":2,"ids":[]}
+PASS 第二组提示“闭合边界曲线”：按曲线修剪：请选择闭合边界曲线（第 2/2 组；至少 1 个，已选 0 个）— 点选/框选，Shift 加选、Ctrl 减选；Enter 确认本组，Esc 回退（第 1 组时取消）
+PASS 修剪两组 Enter 后打开原有对话框
+PASS 修剪对话框显示第二组切割曲线：曲面：sf-1（planar-surface）；边界：cv-8（circle）。保留侧 inside = 每一条边界圈出的区域内部（多条边界取交集）；outside = 同时避开这些区域。结果写成 trimmed-surface 文档对象（source + cutters 历史，一条 undo）；来源曲面不改动。 内核 wasm：按曲线修剪要求边界闭合且共面（wasm 与 native 同一限制）；surfaceControlNet / trimHistory / untri
+PASS 修剪历史保留 source 曲面
+PASS 修剪历史保留切割曲线
+PASS 修剪保留侧 inside 写入文档
+PASS 按曲线修剪一条 undo
+PASS 预选曲面+切割曲线时修剪直接开对话框（组按类型拆分）
+PASS 修剪回退用例处于第二组
+PASS Esc 回到第一组并保留曲面候选：{"step":1,"ids":["sf-1"]}
+PASS 再 Esc 取消修剪选择
+PASS 取消后恢复进入前的空选择
+截图 /tmp/p254-03-trim-groups.png
+PASS 连接选择要求 ≥2 个曲面：{"stepCount":1,"min":2}
+PASS 连接选择阶段选中 2 个曲面：["sf-2","sf-3"]
+PASS Join 通过 sources 保留两个来源曲面：["sf-2","sf-3"]
+PASS 连接曲面一条 undo
+PASS 夹具：网格边子选择 1 条（拥有网格同时选中）
+PASS 子选择可整理成编辑输入（边）：[{"objectId":"ms-1","edgeIndex":0,"vertexA":0,"vertexB":1}]
+PASS 有第一组预选时布尔从第二组开始：2
+PASS 命令选择阶段读到 1 条子对象选择：1
+PASS 子对象保留用例退出选择阶段
+PASS 选第二组并完成选择后子对象选择仍保留
+PASS 子对象仍可作为命令输入（边）
+PASS 子对象保留 Esc 用例退出选择阶段
+PASS Esc 取消后子对象选择仍保留
+截图 /tmp/p254-04-final.png
+PASS 0 pageerror
+PASS 0 非预期 console error
+PASS 0 原生 dialog
+PASS 整轮验收文档对象数回到夹具值 16：16
+PASS 整轮验收历史深度回到夹具值：6 vs 6
+
+断言：104/104 通过
+
+# P254 验收日志（命令选择双模式 C2）
+- 时间：2026-11-29T21:54:50.982Z
+- 端口：5303（BIO_PROFILE=arch-scheme）
+- 结论：PASS（104/104，失败 0）

@@ -1852,7 +1852,11 @@ test('网格命令启用（C3）：选择移入 selection 元数据，无选择�
     ['mesh-edge'],
     '拆分接受边子对象',
   )
-  assert.equal(one.byId('cad3d.geo.mesh-boolean').selection.min, 2)
+  // P254/C2：布尔是两组计划（第一组/第二组各 1 个网格），不再是单步 min=2。
+  assert.equal(Array.isArray(one.byId('cad3d.geo.mesh-boolean').selection), true)
+  assert.equal(one.byId('cad3d.geo.mesh-boolean').selection.length, 2)
+  assert.match(one.byId('cad3d.geo.mesh-boolean').selection[0].label, /第一组/)
+  assert.match(one.byId('cad3d.geo.mesh-boolean').selection[1].label, /第二组/)
   assert.equal(one.byId('cad3d.geo.mesh-join').selection.max, undefined)
 
   const two = meshHarness(['ms-1', 'ms-2'])

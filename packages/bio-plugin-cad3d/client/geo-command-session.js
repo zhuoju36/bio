@@ -78,7 +78,7 @@ export function normalizeSelectionIds(ids) {
  * @param {unknown} spec
  * @returns {{min:number, max:number, kinds:string[]|null, label:string,
  *   action:string, editable:boolean, check:Function|null,
- *   subObjects:object|null}}
+ *   checkGroup:Function|null, subObjects:object|null}}
  */
 export function normalizeSelectionSpec(spec) {
   const source = isRecord(spec) ? spec : {}
@@ -99,6 +99,7 @@ export function normalizeSelectionSpec(spec) {
     action: isNonEmptyString(source.action) ? source.action : '编辑',
     editable: source.editable !== false,
     check: typeof source.check === 'function' ? source.check : null,
+    checkGroup: typeof source.checkGroup === 'function' ? source.checkGroup : null,
     subObjects: normalizeSubObjectSpec(source.subObjects),
   }
 }
@@ -355,6 +356,202 @@ export function selectionCandidateReason(state, ids, subSelections, spec) {
 }
 
 /**
+ * 规范化“选择计划”（P254/C2）：一条命令可能要求一组对象（旧口径），也可能要求
+ * **多组**有序输入（布尔第一组/第二组、按曲线修剪的曲面+切割曲线）。
+ *
+ * 接受三种写法，全部归一到 `{steps: 规范化 spec[]}`：
+ *  - `selection: {label, kinds, min, subObjects, ...}` —— 单步（C0/C1/C3 旧口径）；
+ *  - `selection: [{...}, {...}]` —— 多步（C2 新口径）；
+ *  - `selection: {steps: [{...}, {...}]}`（`groups` 同义）—— 显式多步。
+ *
+ * 空数组 / 畸形输入回落成“任意对象 ≥1”的单步，保证会话永远不会进入 0 步的
+ * 不可完成状态。C3 的 `subObjects` 仍在每个步骤里保留（单步命令直接生效）。
+ *
+ * @param {unknown} selection
+ * @returns {{steps:object[], grouped:boolean, ordered:boolean, subobjects:string[]}}
+ */
+export function normalizeSelectionPlan(selection) {
+  let source = []
+  if (Array.isArray(selection)) {
+    source = selection
+  } else if (isRecord(selection) && Array.isArray(selection.steps)) {
+    source = selection.steps
+  } else if (isRecord(selection) && Array.isArray(selection.groups)) {
+    source = selection.groups
+  } else if (isRecord(selection)) {
+    source = [selection]
+  }
+  const specs = source.map((entry) => normalizeSelectionSpec(entry))
+  const steps = specs.length === 0 ? [normalizeSelectionSpec(null)] : specs
+  const subobjects =
+    isRecord(selection) && Array.isArray(selection.subobjects)
+      ? [...new Set(selection.subobjects.filter((kind) => isNonEmptyString(kind)))]
+      : []
+  return {
+    steps,
+    grouped: steps.length > 1,
+    // 顺序在所有命令里都保留；`ordered` 是给 UI/测试的显式标记。
+    ordered: true,
+    subobjects,
+  }
+}
+
+/**
+ * 一步对象选择的问题（数量 / 类型 / 可编辑 / 组级属性）。
+ *
+ * `kind` 区分“只是还没选够”（`count`，不打断进入会话）与“选错了”
+ * （`object`，进入会话时优先把用户带到出错的那一步）。这个区分只影响
+ * `start()` 从哪一组开始，不影响完成闸门。
+ *
+ * @param {object} state 几何会话快照
+ * @param {unknown} ids
+ * @param {unknown} spec
+ * @returns {{reason:string, kind:'count'|'object'}|null}
+ */
+export function selectionStepIssue(state, ids, spec) {
+  const normalized = normalizeSelectionSpec(spec)
+  const list = normalizeSelectionIds(ids)
+  if (list.length === 0) {
+    return { reason: `请选择${normalized.label}。`, kind: 'count' }
+  }
+  if (list.length < normalized.min) {
+    return {
+      reason:
+        `至少选择 ${normalized.min} 个${normalized.label}` +
+        `（当前 ${list.length} 个）。`,
+      kind: 'count',
+    }
+  }
+  if (list.length > normalized.max) {
+    return {
+      reason:
+        `最多选择 ${normalized.max} 个${normalized.label}` +
+        `（当前 ${list.length} 个）。`,
+      kind: 'count',
+    }
+  }
+  for (const id of list) {
+    const reason = selectionObjectReason(state, id, normalized)
+    if (reason !== null) return { reason, kind: 'object' }
+  }
+  if (normalized.checkGroup !== null) {
+    let custom = null
+    try {
+      custom = normalized.checkGroup(state, list)
+    } catch {
+      custom = `选中的${normalized.label}无法校验，请重新选择。`
+    }
+    if (typeof custom === 'string' && custom !== '') return { reason: custom, kind: 'object' }
+  }
+  return null
+}
+
+/**
+ * 把一份选择按“选择计划”的顺序拆成各组（P254/C2）。
+ *
+ * 规则（确定性、保序）：
+ *  - 依次看每个 id，放进**第一个**“类型允许且未达上限”的步骤；
+ *  - 组内保持原始顺序（放样截面/扫掠轨道/布尔 a/b 的顺序语义都在这里）；
+ *  - 哪一步都放不进去的 id 进 `unmatched`（类型不对、对象已删除、或所有
+ *    匹配步骤都已满）。`unmatched` 不静默丢弃，完成闸门会报原因。
+ *
+ * 类型闸门只看 `kinds`（不看 `check`/可编辑/子对象）：这样“选了一条开放曲线
+ * 去修剪”会落到“切割曲线”那一步并由 `check` 报错，而不是变成无归属的
+ * 神秘 id。
+ *
+ * @param {object} state
+ * @param {unknown} ids
+ * @param {unknown} selection
+ * @returns {{plan:object, groups:string[][], unmatched:string[]}}
+ */
+export function allocateSelectionGroups(state, ids, selection) {
+  const plan = normalizeSelectionPlan(selection)
+  const list = normalizeSelectionIds(ids)
+  const groups = plan.steps.map(() => [])
+  const unmatched = []
+  for (const id of list) {
+    const object = findObject(state?.document, id)
+    let placed = false
+    if (object !== undefined && object !== null) {
+      for (let index = 0; index < plan.steps.length; index += 1) {
+        const step = plan.steps[index]
+        if (groups[index].length >= step.max) continue
+        if (step.kinds !== null && !step.kinds.includes(object.kind)) continue
+        groups[index].push(id)
+        placed = true
+        break
+      }
+    }
+    if (!placed) unmatched.push(id)
+  }
+  return { plan, groups, unmatched }
+}
+
+function unmatchedPlanReason(state, id) {
+  const object = findObject(state?.document, id)
+  if (object === undefined || object === null) {
+    return `选中的 ${id} 已不存在，请重新选择。`
+  }
+  return `选中的 ${id} 是${kindLabel(object.kind)}，不能用于本命令；请重新选择。`
+}
+
+function planGroupPrefix(index, stepCount) {
+  return stepCount > 1 ? `第 ${index + 1}/${stepCount} 组：` : ''
+}
+
+/**
+ * 多组计划的整体判定：满足返回 null，否则返回带组号的可操作原因。
+ *
+ * 单步计划直接委托 {@link selectionSpecReason}，保证 C0/C1 文案逐字不变。
+ * 组内已有对象但类型/属性不对的原因优先于“还没选够”，这样用户先看到该改的
+ * 哪一个。跨组重复对象由会话在完成闸门另判（拆组本身不会重复）。
+ *
+ * @param {object} state
+ * @param {unknown} ids
+ * @param {unknown} selection
+ * @returns {string|null}
+ */
+export function selectionPlanReason(state, ids, selection) {
+  const plan = normalizeSelectionPlan(selection)
+  if (plan.steps.length === 1) return selectionSpecReason(state, ids, plan.steps[0])
+  const { groups, unmatched } = allocateSelectionGroups(state, ids, plan)
+  for (let index = 0; index < plan.steps.length; index += 1) {
+    const issue = selectionStepIssue(state, groups[index], plan.steps[index])
+    if (issue !== null && issue.kind !== 'count') {
+      return `${planGroupPrefix(index, plan.steps.length)}${issue.reason}`
+    }
+  }
+  if (unmatched.length > 0) {
+    return unmatchedPlanReason(state, unmatched[0])
+  }
+  for (let index = 0; index < plan.steps.length; index += 1) {
+    const issue = selectionStepIssue(state, groups[index], plan.steps[index])
+    if (issue !== null) {
+      return `${planGroupPrefix(index, plan.steps.length)}${issue.reason}`
+    }
+  }
+  return null
+}
+
+/**
+ * C2 + C3 的统一预选判定：单步计划保留子对象通道（C3），多步计划走组判定（C2）。
+ *
+ * 命令包装、Enter 完成、Esc 恢复共用这一份，避免两套口径分叉。
+ *
+ * @param {object} state
+ * @param {unknown} ids 对象候选
+ * @param {unknown} subSelections 子对象候选
+ * @param {unknown} selection 选择元数据（单 spec / 多步计划）
+ */
+export function selectionPlanCandidateReason(state, ids, subSelections, selection) {
+  const plan = normalizeSelectionPlan(selection)
+  if (plan.steps.length === 1) {
+    return selectionCandidateReason(state, ids, subSelections, plan.steps[0])
+  }
+  return selectionPlanReason(state, ids, plan)
+}
+
+/**
  * 子对象通道的 dock 提示行文案：带档位计数与可切换的三档。
  *
  * @param {unknown} spec
@@ -384,9 +581,14 @@ export function subSelectionPromptText(spec, selections, options = {}) {
 /**
  * dock 提示行文案（与视口窄条共用同一句话，避免两处提示漂移）。
  *
+ * 多组时带“第 x/y 组”与“Enter 确认本组，Esc 回退”；单组文案与 C1 逐字一致，
+ * 既有验收不需要改。`subobjectCount` 用于“命令不吃子对象、但用户已有子选择”
+ * 的只读保留提示（C2）。
+ *
  * @param {unknown} spec
  * @param {number} count
- * @param {{title?:string, error?:string}} [options]
+ * @param {{title?:string, error?:string, stepIndex?:number, stepCount?:number,
+ *   subobjectCount?:number}} [options]
  */
 export function selectionPromptText(spec, count, options = {}) {
   const normalized = normalizeSelectionSpec(spec)
@@ -395,10 +597,25 @@ export function selectionPromptText(spec, count, options = {}) {
   const error = typeof options.error === 'string' ? options.error : ''
   if (error !== '') return `${prefix}${error}`
   const total = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0
+  const stepCount =
+    Number.isFinite(options.stepCount) && options.stepCount > 1 ? Math.floor(options.stepCount) : 1
+  const stepIndex = Number.isFinite(options.stepIndex)
+    ? Math.max(0, Math.min(Math.floor(options.stepIndex), stepCount - 1))
+    : 0
+  const stepText = stepCount > 1 ? `第 ${stepIndex + 1}/${stepCount} 组；` : ''
+  const keyHint =
+    stepCount > 1
+      ? '点选/框选，Shift 加选、Ctrl 减选；Enter 确认本组，Esc 回退（第 1 组时取消）'
+      : '点选/框选，Shift 加选、Ctrl 减选；Enter 完成，Esc 取消'
+  const subobjectCount =
+    Number.isFinite(options.subobjectCount) && options.subobjectCount > 0
+      ? Math.floor(options.subobjectCount)
+      : 0
+  const subobjectText = subobjectCount > 0 ? `；保留当前 ${subobjectCount} 个子对象选择` : ''
   return (
     `${prefix}请选择${normalized.label}` +
-    `（${formatSelectionRequirement(normalized)}，已选 ${total} 个）— ` +
-    '点选/框选，Shift 加选、Ctrl 减选；Enter 完成，Esc 取消'
+    `（${stepText}${formatSelectionRequirement(normalized)}，已选 ${total} 个）— ` +
+    `${keyHint}${subobjectText}`
   )
 }
 
@@ -472,7 +689,12 @@ export function createGeoCommandSelection(options = {}) {
   let active = false
   let commandId = null
   let title = ''
+  /** 当前步骤的 selection spec（多组时随 `stepIndex` 切换）。 */
   let spec = normalizeSelectionSpec(null)
+  /** C2：多组/有序选择计划以及已确认的组。 */
+  let plan = normalizeSelectionPlan(null)
+  let stepIndex = 0
+  let groups = []
   /** 完成时调用的原命令动作（删除/隐藏/移动点）。 */
   let executor = null
   /** 进入选择阶段前的选择：Esc 取消时恢复它（只改选择，零写入）。 */
@@ -482,6 +704,8 @@ export function createGeoCommandSelection(options = {}) {
   let subSelections = []
   /** 进入前子对象状态：Esc 恢复（模式/档位/选择都还原）。 */
   let originalSubSelections = []
+  /** C2：不吃子对象的命令也保留子选择快照，提示行/状态可读、清理逻辑不误删。 */
+  let preservedSubSelections = []
   let originalSubMode = 'face'
   let originalSubObjectMode = false
   /** 会话为 `subObjects.required` 临时打开子对象模式：结束时要还回去。 */
@@ -501,6 +725,15 @@ export function createGeoCommandSelection(options = {}) {
 
   function isActive() {
     return active === true
+  }
+
+  function currentStep() {
+    return plan.steps[stepIndex] ?? normalizeSelectionSpec(null)
+  }
+
+  function syncStepSpec() {
+    spec = currentStep()
+    return spec
   }
 
   function subSnapshot() {
@@ -564,20 +797,30 @@ export function createGeoCommandSelection(options = {}) {
         })
       }
     }
-    result.push(
-      {
-        label: '完成 Enter',
+    result.push({
+      label: '完成 Enter',
+      value: '',
+      title:
+        plan.steps.length > 1
+          ? '确认本组选择；最后一组确认后执行命令'
+          : '用当前选择执行命令（至少满足数量要求）',
+      run: () => completeSelection(),
+    })
+    if (stepIndex > 0) {
+      result.push({
+        label: '回退 Esc',
         value: '',
-        title: '用当前选择执行命令（至少满足数量要求）',
-        run: () => completeSelection(),
-      },
-      {
+        title: '回到上一组重新选择（不写文档）',
+        run: () => previousStep(),
+      })
+    } else {
+      result.push({
         label: '取消 Esc',
         value: '',
         title: '取消本次选择，不写文档，恢复进入前的选择',
         run: () => cancel(),
-      },
-    )
+      })
+    }
     return result
   }
 
@@ -590,7 +833,13 @@ export function createGeoCommandSelection(options = {}) {
         subMode: currentSubMode(),
       })
     } else {
-      promptText = selectionPromptText(spec, ids.length, { title, error })
+      promptText = selectionPromptText(spec, ids.length, {
+        title,
+        error,
+        stepIndex,
+        stepCount: plan.steps.length,
+        subobjectCount: spec.subObjects === null ? preservedSubSelections.length : 0,
+      })
     }
     try {
       setDockPrompt({ text: promptText, options: promptOptions() })
@@ -606,10 +855,12 @@ export function createGeoCommandSelection(options = {}) {
               'Shift 加选、Ctrl 减选；Enter 完成 / Esc 取消',
       )
     } else {
+      const stepText = plan.steps.length > 1 ? `（第 ${stepIndex + 1}/${plan.steps.length} 组）` : ''
       setHint(
         error !== ''
           ? error
-          : `已选 ${ids.length} 个${spec.label}；Shift 加选、Ctrl 减选；Enter 完成 / Esc 取消`,
+          : `已选 ${ids.length} 个${spec.label}${stepText}；` +
+              'Shift 加选、Ctrl 减选；Enter 完成 / Esc 取消',
       )
     }
   }
@@ -639,7 +890,8 @@ export function createGeoCommandSelection(options = {}) {
     if (event.key === 'Escape') {
       event.preventDefault?.()
       event.stopPropagation?.()
-      cancel()
+      // C2：多组时 Esc 先回退上一组；第 1 组 / 单组时取消（零写入）。
+      previousStep()
       return
     }
     if (event.key === 'Enter') {
@@ -719,6 +971,31 @@ export function createGeoCommandSelection(options = {}) {
     return { ok: false, active: true, ids: [...ids], message: text }
   }
 
+  /** 该 id 是否已经被前面某一组确认过（C2：不同组不能选同一个对象）。 */
+  function previousGroupOf(id) {
+    for (let index = 0; index < stepIndex; index += 1) {
+      if (groups[index].includes(id)) return index
+    }
+    return -1
+  }
+
+  /** 多组完成前的互斥检查：同一对象不能出现在两组里。 */
+  function duplicateGroupReason(list) {
+    const seen = new Map()
+    for (let index = 0; index < list.length; index += 1) {
+      for (const id of list[index]) {
+        if (seen.has(id)) {
+          return (
+            `第 ${seen.get(id) + 1} 组与第 ${index + 1} 组不能选同一个对象（${id}）；` +
+            '请为两组选择不同对象。'
+          )
+        }
+        seen.set(id, index)
+      }
+    }
+    return null
+  }
+
   /** Esc/取消：恢复进入前的子对象模式、档位与选择（只是客户端状态，不写文档）。 */
   function restoreSubState() {
     try {
@@ -783,12 +1060,14 @@ export function createGeoCommandSelection(options = {}) {
     }
     commandId = request.commandId
     title = isNonEmptyString(request.title) ? request.title : request.commandId
-    spec = normalizeSelectionSpec(request.spec)
+    plan = normalizeSelectionPlan(request.plan ?? request.spec)
+    stepIndex = 0
+    syncStepSpec()
     executor = typeof request.run === 'function' ? request.run : null
     originalIds = normalizeSelectionIds(getSelectedIds())
-    ids = [...originalIds]
     const subState = subSnapshot()
     originalSubSelections = normalizeSubSelectionList(subState.selections)
+    preservedSubSelections = originalSubSelections.map((selection) => ({ ...selection }))
     originalSubMode = normalizeSubMode(subState.subMode) ?? 'face'
     originalSubObjectMode = subState.mode === true
     subSelections =
@@ -796,6 +1075,23 @@ export function createGeoCommandSelection(options = {}) {
         ? originalSubSelections.map((selection) => ({ ...selection }))
         : []
     forcedSubObjectMode = false
+    // C2：先按计划把当前选择拆组；能确认的前几组保留为已确认，从第一个不满足
+    // 的步骤开始，用户不必把已经选好的第一组再选一遍。
+    const allocation = allocateSelectionGroups(state, originalIds, plan)
+    groups = allocation.groups.map((group) => [...group])
+    let startIndex = 0
+    for (let index = 0; index < plan.steps.length; index += 1) {
+      if (selectionStepIssue(state, groups[index], plan.steps[index]) !== null) {
+        startIndex = index
+        break
+      }
+    }
+    stepIndex = startIndex
+    syncStepSpec()
+    ids = [...groups[startIndex]]
+    for (const id of allocation.unmatched) {
+      if (!ids.includes(id)) ids.push(id)
+    }
     // 命令要求子对象、但当前不在子对象模式：临时打开并切到命令允许的第一档，
     // 否则用户进入会话后点网格只会选到整个对象，命令永远无法完成。
     if (spec.subObjects !== null && spec.subObjects.required && originalSubObjectMode !== true) {
@@ -820,7 +1116,10 @@ export function createGeoCommandSelection(options = {}) {
     if (subSelections.length > 0) {
       initialReason = subObjectSpecReason(state, subSelections, spec) ?? ''
     } else if (ids.length > 0 && spec.subObjects?.required !== true) {
-      initialReason = selectionSpecReason(state, ids, spec) ?? ''
+      initialReason =
+        (plan.steps.length > 1
+          ? selectionStepIssue(state, ids, spec)?.reason
+          : selectionSpecReason(state, ids, spec)) ?? ''
     }
     updatePrompt(initialReason)
     refresh()
@@ -835,6 +1134,10 @@ export function createGeoCommandSelection(options = {}) {
       subMode: currentSubMode(),
       channel: subChannelActive() ? 'sub' : 'object',
       prompt: promptText,
+      step: stepIndex + 1,
+      stepCount: plan.steps.length,
+      grouped: plan.grouped,
+      groups: groups.map((group) => [...group]),
     }
   }
 
@@ -884,6 +1187,16 @@ export function createGeoCommandSelection(options = {}) {
       clearSubChannel()
       return applyIds([])
     }
+    // C2：前面组已选过的对象不能在本组重复选择（布尔/修剪的两组是互斥输入）。
+    if (!subtractive) {
+      const duplicate = list.find((id) => previousGroupOf(id) >= 0)
+      if (duplicate !== undefined) {
+        return failPrompt(
+          `第 ${previousGroupOf(duplicate) + 1} 组已经选中了 ${duplicate}；` +
+            '请为两组选择不同对象。',
+        )
+      }
+    }
     const invalid = selectionSpecReason(getState(), list, spec)
     // 数量下限不阻止“先选着”，只拦“类型不对/已不存在/不可编辑”。
     if (invalid !== null && !/^请选择|^至少选择/.test(invalid)) {
@@ -927,6 +1240,21 @@ export function createGeoCommandSelection(options = {}) {
     }
     const subtractive = modifiers?.additive === true
     const additive = modifiers?.append === true
+    // C2：框选不能把前面组的对象再选进本组。
+    if (!subtractive) {
+      const duplicate = kept.find((id) => previousGroupOf(id) >= 0)
+      if (duplicate !== undefined) {
+        return failPrompt(
+          `第 ${previousGroupOf(duplicate) + 1} 组已经选中了 ${duplicate}；` +
+            '请为两组选择不同对象。',
+        )
+      }
+    }
+    // 组级 check 只在数量已够时判：框选到 1 条不应因为“还没选够”被整体拒绝。
+    if (spec.checkGroup !== null && kept.length >= spec.min && kept.length > 0) {
+      const groupReason = selectionSpecReason(state, kept, spec)
+      if (groupReason !== null) return failPrompt(groupReason)
+    }
     // 对象框选同样清掉子对象候选：两个通道互斥。
     clearSubChannel()
     const next = subtractive
@@ -1122,13 +1450,46 @@ export function createGeoCommandSelection(options = {}) {
     if (subSpec !== null && subSpec.required === true) {
       return failPrompt(`请选择${subSpec.label}（可点提示行的「顶点 / 边 / 面」切换档位）。`)
     }
-    const reason = selectionSpecReason(state, ids, spec)
-    if (reason !== null) return failPrompt(reason)
+    // C2：对象通道按“当前组”校验；不是最后一组时只确认并推进，不写文档。
+    const issue = selectionStepIssue(state, ids, spec)
+    if (issue !== null) return failPrompt(issue.reason)
+    groups[stepIndex] = [...ids]
+    if (stepIndex < plan.steps.length - 1) {
+      stepIndex += 1
+      syncStepSpec()
+      ids = [...groups[stepIndex]]
+      setSelection(ids)
+      updatePrompt('')
+      refresh()
+      return {
+        ok: true,
+        active: true,
+        step: stepIndex + 1,
+        stepCount: plan.steps.length,
+        ids: [...ids],
+        count: ids.length,
+        output:
+          `第 ${stepIndex} 组已确认；请选择第 ${stepIndex + 1} 组` +
+          `（${spec.label}）。`,
+        close: false,
+        executed: false,
+      }
+    }
+    const duplicate = duplicateGroupReason(groups)
+    if (duplicate !== null) return failPrompt(duplicate)
+    for (let index = 0; index < plan.steps.length; index += 1) {
+      const groupIssue = selectionStepIssue(state, groups[index], plan.steps[index])
+      if (groupIssue !== null) {
+        return failPrompt(`${planGroupPrefix(index, plan.steps.length)}${groupIssue.reason}`)
+      }
+    }
     busy = true
-    const chosen = [...ids]
+    const chosen = groups.flat()
     const run = executor
     const actionTitle = title
     finish({ restore: false })
+    // 原动作读的是会话选择：多组必须先写回**全部**组，再跑一次动作。
+    setSelection(chosen)
     let result = { ok: true }
     try {
       result = run === null ? result : run()
@@ -1139,7 +1500,10 @@ export function createGeoCommandSelection(options = {}) {
       return { ok: false, active: false, message }
     }
     refresh()
-    const output = `已选择 ${chosen.length} 个${spec.label}，执行「${actionTitle}」。`
+    const output =
+      plan.steps.length > 1
+        ? `已按 ${plan.steps.length} 组选择 ${chosen.length} 个对象，执行「${actionTitle}」。`
+        : `已选择 ${chosen.length} 个${spec.label}，执行「${actionTitle}」。`
     return {
       ok: true,
       active: false,
@@ -1148,6 +1512,37 @@ export function createGeoCommandSelection(options = {}) {
       close: false,
       executed: false,
       pending: thenable(result) ? Promise.resolve(result) : null,
+    }
+  }
+
+  /**
+   * 回退（C2）：多组时把当前候选写回本组、退回上一组（不写文档）；第 1 组时
+   * 等价取消。
+   *
+   * @returns {object|boolean} 回退成功返回会话结果对象；第 1 组返回 cancel()。
+   */
+  function previousStep() {
+    if (!active) return false
+    if (busy) return false
+    if (stepIndex === 0) return cancel()
+    groups[stepIndex] = [...ids]
+    stepIndex -= 1
+    syncStepSpec()
+    ids = [...groups[stepIndex]]
+    setSelection(ids)
+    updatePrompt('')
+    refresh()
+    return {
+      ok: true,
+      active: true,
+      back: true,
+      step: stepIndex + 1,
+      stepCount: plan.steps.length,
+      ids: [...ids],
+      count: ids.length,
+      output: `已回到第 ${stepIndex + 1} 组（${spec.label}）。`,
+      close: false,
+      executed: false,
     }
   }
 
@@ -1191,6 +1586,17 @@ export function createGeoCommandSelection(options = {}) {
         pending: null,
       }
     }
+    if (['b', 'back', '上一组', '回退'].includes(lower)) {
+      const backed = previousStep()
+      if (typeof backed === 'object' && backed !== null) return { ...backed, pending: null }
+      return {
+        ok: true,
+        output: '已取消选择（未写入文档）。',
+        close: false,
+        executed: false,
+        pending: null,
+      }
+    }
     if (['e', 'enter', 'finish', 'ok', '完成', '结束', '确定'].includes(lower)) {
       return completeSelection()
     }
@@ -1199,7 +1605,11 @@ export function createGeoCommandSelection(options = {}) {
   }
 
   function state() {
-    const counts = subObjectCounts(subSelections)
+    // C2：不吃子对象的命令仍把进入前的子选择作为只读快照暴露（验收/提示用）；
+    // C3 子对象通道命令则暴露真正的候选。
+    const visibleSubSelections =
+      spec.subObjects === null ? preservedSubSelections : subSelections
+    const counts = subObjectCounts(visibleSubSelections)
     return {
       active,
       commandId,
@@ -1212,10 +1622,16 @@ export function createGeoCommandSelection(options = {}) {
       min: spec.min,
       max: spec.max === Number.POSITIVE_INFINITY ? null : spec.max,
       editable: spec.editable,
+      step: stepIndex + 1,
+      stepCount: plan.steps.length,
+      grouped: plan.grouped,
+      ordered: plan.ordered,
+      groups: groups.map((group) => [...group]),
       channel: subChannelActive() ? 'sub' : 'object',
-      subSelections: subSelections.map((selection) => ({ ...selection })),
-      subCount: subSelections.length,
+      subSelections: visibleSubSelections.map((selection) => ({ ...selection })),
+      subCount: visibleSubSelections.length,
       subCounts: counts,
+      subobjectCount: visibleSubSelections.length,
       subMode: currentSubMode(),
       subLabel: spec.subObjects?.label ?? null,
       subMin: spec.subObjects?.min ?? null,
@@ -1246,6 +1662,7 @@ export function createGeoCommandSelection(options = {}) {
     handleSubBox,
     switchSubMode,
     complete: completeSelection,
+    previous: previousStep,
     cancel,
     submitInput,
     isActive,
