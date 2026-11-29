@@ -1057,6 +1057,7 @@ export function nurbsWeightTarget(state) {
   if (objects.length !== ids.length) {
     return { ok: false, message: '选中的对象已不存在，请重新选择。' }
   }
+  const controlPointSelection = state.controlPointSelection ?? null
   if (objects.length === 0) {
     return { ok: false, message: '先选中 1 条 NURBS 曲线和它的 1 个极点。' }
   }
@@ -1080,14 +1081,65 @@ export function nurbsWeightTarget(state) {
         '权重编辑需要 1 条 NURBS 曲线 + 1 个极点。',
     }
   }
+  // v3 曲线：控制点是虚拟的，选中态给的是“第几个极点”，不是 point id。
+  if (controlPointSelection !== null && typeof controlPointSelection.curveId === 'string') {
+    const targetCurve =
+      curve !== null && curve.id === controlPointSelection.curveId
+        ? curve
+        : (Array.isArray(state.document?.objects) ? state.document.objects : []).find(
+            (object) => object?.id === controlPointSelection.curveId,
+          )
+    if (targetCurve === undefined || targetCurve.kind !== 'nurbs-curve') {
+      return { ok: false, message: '选中的控制点不属于 NURBS 曲线。' }
+    }
+    if (curve !== null && curve.id !== targetCurve.id) {
+      return { ok: false, message: '权重编辑只支持 1 条 NURBS 曲线。' }
+    }
+    const controlPoints = Array.isArray(targetCurve.controlPoints)
+      ? targetCurve.controlPoints
+      : []
+    const pointIndex = controlPointSelection.pointIndex
+    if (
+      !Number.isInteger(pointIndex) ||
+      pointIndex < 0 ||
+      pointIndex >= controlPoints.length
+    ) {
+      return { ok: false, message: '选中的控制点已不存在，请重新选择。' }
+    }
+    if (!isEditableObject(state, targetCurve)) {
+      return { ok: false, message: '选中的曲线在锁定图层上，不能编辑权重。' }
+    }
+    const weights = nurbsWeightsOf(targetCurve, controlPoints.length)
+    return {
+      ok: true,
+      curve: targetCurve,
+      point: null,
+      pointIndex,
+      controlPointSelection: { ...controlPointSelection },
+      rational: weights !== undefined,
+      weight: weights?.[pointIndex] ?? 1,
+    }
+  }
   if (curve === null) {
     if (point === null) return { ok: false, message: '先选中 1 条 NURBS 曲线和它的 1 个极点。' }
-    // 只选了控制点：反向找引用它的 NURBS 曲线。
+    // 只选了极点：旧文档按点引用反查；v3 曲线按坐标匹配（曲线不再引用点）。
+    const pointCoordinates = Array.isArray(point.point) ? point.point : null
+    const match = (object) => {
+      if (object?.kind !== 'nurbs-curve' || !Array.isArray(object.controlPoints)) return false
+      if (object.controlPoints.includes(point.id)) return true
+      if (pointCoordinates === null) return false
+      return object.controlPoints.some(
+        (entry) =>
+          Array.isArray(entry) &&
+          Math.hypot(
+            entry[0] - pointCoordinates[0],
+            entry[1] - pointCoordinates[1],
+            entry[2] - pointCoordinates[2],
+          ) <= 1e-9,
+      )
+    }
     const candidates = (Array.isArray(state.document?.objects) ? state.document.objects : []).filter(
-      (object) =>
-        object?.kind === 'nurbs-curve' &&
-        Array.isArray(object.controlPoints) &&
-        object.controlPoints.includes(point.id),
+      match,
     )
     if (candidates.length === 0) {
       return { ok: false, message: `点 ${point.id} 不是任何 NURBS 曲线的极点。` }
@@ -1104,7 +1156,18 @@ export function nurbsWeightTarget(state) {
     return { ok: false, message: `已选中 NURBS 曲线 ${curve.id}，还需要选中它的一个极点。` }
   }
   const controlPoints = Array.isArray(curve.controlPoints) ? curve.controlPoints : []
-  const pointIndex = controlPoints.indexOf(point.id)
+  let pointIndex = controlPoints.indexOf(point.id)
+  if (pointIndex < 0 && Array.isArray(point.point)) {
+    pointIndex = controlPoints.findIndex(
+      (entry) =>
+        Array.isArray(entry) &&
+        Math.hypot(
+          entry[0] - point.point[0],
+          entry[1] - point.point[1],
+          entry[2] - point.point[2],
+        ) <= 1e-9,
+    )
+  }
   if (pointIndex < 0) {
     return { ok: false, message: `点 ${point.id} 不是 NURBS 曲线 ${curve.id} 的极点。` }
   }

@@ -59,14 +59,17 @@ import {
 import { createGeoControlPointCommands } from './geo-controlpoint-commands.js'
 import {
   controlNetSegments,
+  controlPointDragSpec,
   controlPointFocus,
   controlPointFocusObjectIds,
   controlPointGroups,
   controlPointPanelInfoFromState,
   createControlPointState,
   deleteControlPointSpec,
+  formatControlPointFocusText,
   formatControlPointState,
   insertControlPointSpec,
+  groupPositions,
 } from './geo-controlpoints.js'
 import {
   CPLANE_PRESETS,
@@ -2270,6 +2273,9 @@ export default {
           // 拾取控制器统一决定"选择"还是"命令拾取"；视口不判断命令语义。
           // P200：pointer 透传给子对象模式（网格面要按页面坐标重新射线取三角形）。
           onPick: (hit, modifiers, pointer) => handleGeoPick(hit, modifiers, pointer),
+          // v3 虚拟控制点：点选只记独立选中态，拖动松手提交一次曲线 update。
+          onPickControlPoint: (point, modifiers) => handleControlPointPick(point, modifiers),
+          onDragControlPoint: (point, position) => commitControlPointDrag(point, position),
           onDoubleClick: () => pickController.handleDoubleClick(),
           // 框选：视口在空白拖拽结束时给出命中的 id 与窗口/交叉模式。
           onBoxSelect: (ids, modifiers, mode) => handleBoxSelect(ids, modifiers, mode),
@@ -2585,6 +2591,13 @@ export default {
       // 删除后选中相邻极点（任务口径），没有剩余极点时回到曲线。
       if (kind === 'insert') {
         geoSession.select(objectId)
+      } else if (plan.virtual === true) {
+        // v3 曲线：删除后选中相邻的虚拟极点（没有 point 对象可点）。
+        geoSession.clearControlPointSelection()
+        geoSession.select(objectId)
+        if (Number.isInteger(plan.neighborPointIndex)) {
+          geoSession.selectControlPoint(objectId, 0, plan.neighborPointIndex)
+        }
       } else if (typeof plan.neighborPointId === 'string' && plan.neighborPointId !== '') {
         geoSession.select(plan.neighborPointId)
       } else {
@@ -4230,7 +4243,55 @@ export default {
       if (controlPoints.get().enabled !== true) {
         return { ok: false, reason: '先打开控制点（命令「打开控制点」）。' }
       }
-      return controlPointFocus(state.document, state.selectedIds)
+      return controlPointFocus(
+        state.document,
+        state.selectedIds,
+        state.controlPointSelection ?? null,
+      )
+    }
+
+    /**
+     * 单击虚拟控制点：只写会话里的独立选中态（不创建 point、不写文档）。
+     *
+     * 曲线同时成为主选择，控制网/面板在会话 emit 后自动重画；状态栏文案由
+     * `formatControlPointFocusText` 统一成 `控制点 i/N`。
+     */
+    function handleControlPointPick(point, modifiers = {}) {
+      if (point === null || point === undefined) return null
+      if (typeof point.curveId !== 'string') return null
+      const selected = geoSession.selectControlPoint(
+        point.curveId,
+        point.groupIndex,
+        point.pointIndex,
+      )
+      if (modifiers.append === true || modifiers.additive === true) {
+        controlPointStatusHandle?.update?.()
+      }
+      return selected
+    }
+
+    /**
+     * 拖动虚拟控制点松手：纯函数算补丁 → 一次 `session.update`（一条 undo）。
+     *
+     * 拖动中视口只改本地预览坐标，这里才是唯一写文档的入口；取消（Esc）根本
+     * 不会调到这里，所以“Esc 取消 = 零写入”。
+     */
+    async function commitControlPointDrag(point, position) {
+      const state = geoSession.getState()
+      const spec = controlPointDragSpec(state.document, point?.curveId, point, position)
+      if (spec.ok !== true) {
+        notify(spec.reason, 'error')
+        return { ok: false, message: spec.reason }
+      }
+      const result = await geoSession.update(spec.curveId, spec.patch)
+      if (!result.ok) return result
+      geoSession.selectControlPoint(spec.curveId, point.groupIndex, point.pointIndex)
+      notify(
+        `已移动控制点：${spec.curveId} ${spec.label} → ` +
+          `(${spec.position.map((value) => value.toFixed(3)).join(', ')})；一条 undo。`,
+        'info',
+      )
+      return { ok: true, curveId: spec.curveId, patch: spec.patch, position: spec.position }
     }
 
     /**
@@ -4254,6 +4315,29 @@ export default {
         afterIndex,
       )
       if (spec.ok !== true) return { ok: false, message: spec.reason }
+      // v3 曲线：插点只更新曲线坐标数组，不创建 point 对象（一次 update = 一条 undo）。
+      if (spec.virtual === true) {
+        const result = await geoSession.update(spec.objectId, spec.patches[0].patch)
+        if (!result.ok) return result
+        const focus = spec.focusPoint
+        if (focus !== null && focus !== undefined) {
+          geoSession.selectControlPoint(focus.curveId, focus.groupIndex, focus.pointIndex)
+        } else {
+          geoSession.select(spec.objectId)
+        }
+        notify(
+          `已插入控制点：${target.object.id} ${target.group.label}（虚拟控制点，曲线自带坐标）；一条 undo。`,
+          'info',
+        )
+        return {
+          ok: true,
+          id: spec.objectId,
+          ids: [],
+          groupIndex: target.groupIndex,
+          insertIndex: spec.insertIndex,
+          virtual: true,
+        }
+      }
       const actions = [
         {
           op: 'create',
@@ -4321,6 +4405,31 @@ export default {
         target.pointIndex,
       )
       if (spec.ok !== true) return { ok: false, message: spec.reason }
+      // v3 曲线：删点只更新曲线坐标数组，不删除 point 对象。
+      if (spec.virtual === true) {
+        const result = await geoSession.update(spec.objectId, spec.patches[0].patch)
+        if (!result.ok) return result
+        const neighbor = spec.neighborPoint
+        if (neighbor !== null && neighbor !== undefined && neighbor.pointIndex !== null) {
+          geoSession.selectControlPoint(neighbor.curveId, neighbor.groupIndex, neighbor.pointIndex)
+        } else {
+          geoSession.select(spec.objectId)
+          geoSession.clearControlPointSelection()
+        }
+        notify(
+          `已删除控制点：${target.object.id} ${target.group.label}（虚拟控制点，曲线自带坐标）；一条 undo。`,
+          'info',
+        )
+        return {
+          ok: true,
+          removed: [],
+          deleteIds: [],
+          selectedId: spec.objectId,
+          groupIndex: target.groupIndex,
+          pointIndex: target.pointIndex,
+          virtual: true,
+        }
+      }
       const actions = [{ op: 'update', patches: spec.patches }]
       if (spec.deleteIds.length > 0) actions.push({ op: 'delete', ids: spec.deleteIds })
       const result = await geoSession.script(actions)
@@ -5171,7 +5280,14 @@ export default {
       controlPointStatusHandle = api.registerStatusItem({
         id: 'bio-plugin-cad3d.geo-controlpoints',
         commandId: 'cad3d.controlpoints.toggle',
-        text: () => formatControlPointState(controlPoints.get().enabled),
+        // 选中具体控制点时显示 `控制点 i/N`；否则只显示模式开关。
+        text: () =>
+          formatControlPointFocusText(
+            controlPointPanelInfoFromState(
+              geoSession.getState(),
+              controlPoints.get().enabled,
+            ),
+          ),
         title: () => {
           const info = controlPointPanelInfoFromState(
             geoSession.getState(),
@@ -5401,10 +5517,19 @@ export default {
         return {
           enabled,
           text: formatControlPointState(enabled),
+          selection: state.controlPointSelection ?? null,
           overlay: geoOverlay?.controlPointInfo?.() ?? null,
           panel: controlPointPanelInfoFromState(state, enabled),
-          focus: controlPointFocus(state.document, state.selectedIds),
-          focusObjectIds: controlPointFocusObjectIds(state.document, state.selectedIds),
+          focus: controlPointFocus(
+            state.document,
+            state.selectedIds,
+            state.controlPointSelection ?? null,
+          ),
+          focusObjectIds: controlPointFocusObjectIds(
+            state.document,
+            state.selectedIds,
+            state.controlPointSelection ?? null,
+          ),
         }
       },
       setControlPoints: (on) => controlPointActions.setMode(on),
@@ -5417,6 +5542,17 @@ export default {
         controlPointGroups(geoSession.getState().document, objectId),
       controlNetSegments: (objectId) =>
         controlNetSegments(geoSession.getState().document, objectId),
+      // 虚拟控制点选中/拖动/屏幕坐标：验收用真实鼠标事件前先拿到标记位置。
+      selectControlPoint: (curveId, groupIndex, pointIndex) =>
+        geoSession.selectControlPoint(curveId, groupIndex, pointIndex),
+      clearControlPointSelection: () => geoSession.clearControlPointSelection(),
+      controlPointSelection: () => geoSession.getControlPointSelection(),
+      controlPointMarkers: () => geoOverlay?.controlPointMarkers?.() ?? [],
+      controlPointDragInfo: () => geoOverlay?.controlPointDragInfo?.() ?? null,
+      dragControlPoint: (curveId, groupIndex, pointIndex, position) => {
+        const point = { curveId, groupIndex, pointIndex }
+        return commitControlPointDrag(point, position)
+      },
       // NURBS（阶段 B）：摘要 + 采样折线 + 控制点组/控制网，验收不必再读内部结构。
       // 实际画出的曲线（非模型数据）：验收确认 NURBS 确实进入绘制层。
       drawnCurves: () => geoOverlay?.curveInfo?.() ?? null,

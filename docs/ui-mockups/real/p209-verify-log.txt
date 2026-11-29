@@ -1,5 +1,5 @@
 # P209 NURBS 曲线 UI（阶段 B）真机验收日志
-时间：2026-11-29T09:53:17.880Z
+时间：2026-11-29T14:50:45.686Z
 端口：5272（BIO_PROFILE=arch-scheme）
 结果：PASS（72 / 72）
 
@@ -18,7 +18,7 @@ PASS 非法次数零写入
 PASS 周期勾选给出“本阶段只支持开放”原文：本阶段只支持开放 NURBS 曲线；周期闭合需要闭合节点与权重编辑，暂不提供。
 PASS 文档 degree=2：2
 PASS 文档 periodic=false：false
-PASS 文档 controlPoints 按点选顺序保存：["pt-1","pt-2","pt-3"]
+PASS v3 文档 controlPoints 保存点选处的坐标（不再存 pt id）：[[0,0,0],[2,3,0],[4,0,0]]
 PASS clamped knots = [0,1]：[0,1]
 PASS clamped mults = [3,3]：[3,3]
 PASS 缺省非有理（无 weights）
@@ -33,7 +33,7 @@ PASS 面板标记开放
 PASS 显示采样 65 点（64 段）：65
 PASS 视口绘制层包含 NURBS 曲线：{"count":1,"ids":["cv-1"],"kinds":["nurbs-curve"]}
 PASS 绘制层曲线 kind=nurbs-curve：["nurbs-curve"]
-PASS 控制点组 = 3 个极点
+PASS 控制点组 = 3 个虚拟极点（坐标来自曲线 controlPoints）
 PASS 控制多边形 2 段：2
 PASS 属性面板显示类型：选中对象
 
@@ -106,6 +106,11 @@ knots
 —（非有理）
 长度（近似）
 5.198 m
+
+只读测量
+
+结果
+—（用「距离 / 角度 /
 PASS 控制网 2 段：2
 PASS 控制点 1 组：1
 PASS 控制点 3 个：3
@@ -114,12 +119,12 @@ PASS 不可增删原因指向节点插入：NURBS 曲线不能在控制点模式
 PASS 面板状态显示 3 点/不可增删：控制点：开 · 1 对象 / 1 组 / 3 点 · 不可增删
 PASS 面板 data-cp-points = 3
 PASS 面板 data-cp-editable = false
-PASS 选中极点后显示 Gumball
-PASS Gumball 轴屏幕长度可拖拽：79.99996624940081
-PASS 拖拽后中间极点坐标改变：0.811
-PASS 拖拽极点后曲线采样随动：0.405
+PASS 控制点标记包含中间极点（可拾取）：[{"curveId":"cv-1","groupIndex":0,"pointIndex":0,"kind":"pole","position":[0,0,0],"x":568.8386856112957,"y":676.3709857914475},{"curveId":"cv-1","groupIndex":0,"pointIndex":1,"kind":"pole","position":[2,3,0],"x":784,"y":353.6290691009899},{"curveId":"cv-1","groupIndex":0,"pointIndex":2,"kind":"pole","position":[4,0,0],"x":999.1613143887043,"y":676.3709857914475}]
+PASS 拖动虚拟极点后曲线 controlPoints 改变：0.957
+PASS 拖动未创建/删除 point 对象
+PASS 拖拽极点后曲线采样随动：0.479
 PASS 拖拽恰好一条 undo
-PASS undo 后极点回到原位：{"beforeDrag":[2,3,0],"restored":[2,3,0]}
+PASS undo 后极点坐标回到原位：{"beforeDrag":[2,3,0],"restored":[2,3,0]}
 PASS 撤 drag 后历史深度回退
 PASS 权重默认当前值 1
 PASS 非法权重给出内联原文：权重 不是有效数字，请输入大于 0 的有限数。
@@ -166,15 +171,12 @@ knots
 1.0000 / 0.5000 / 1.0000
 长度（近似）
 4.654 m
-控制点
-1 组 / 3 点
-状态
-开
-对象
-1 个
-组数
-1
-点数
+
+只读测量
+
+结果
+—（用「距离 / 角度 / 面积」命令点选）
+
 PASS undo 后回到非有理（weights 移除）
 PASS 撤权重后历史深度回退
 PASS undo 后曲线形状回到权重修改前
