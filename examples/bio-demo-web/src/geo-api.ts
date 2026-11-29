@@ -385,6 +385,10 @@ const CREATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
     'vertexCount',
     'style',
   ],
+  'linear-dimension': ['kind', 'start', 'end', 'offset', 'textOverride', 'precision', 'style'],
+  text: ['kind', 'position', 'text', 'height', 'rotation', 'style'],
+  leader: ['kind', 'points', 'text', 'height', 'style'],
+  level: ['kind', 'point', 'textOverride', 'precision', 'style'],
 }
 
 /** 更新 patch 的字段白名单：按 kind 区分，跨类型字段一律报 400。 */
@@ -416,6 +420,11 @@ const PATCH_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   'patch-surface': ['boundaries', 'style'],
   // 计数由服务端从 base64 重算，patch 不接受 triangleCount/vertexCount。
   mesh: ['positionsBase64', 'indicesBase64', 'normalsBase64', 'style'],
+  'linear-dimension': ['start', 'end', 'offset', 'textOverride', 'precision', 'style'],
+  text: ['position', 'text', 'height', 'rotation', 'style'],
+  leader: ['points', 'text', 'height', 'style'],
+  // 标高的锚点线上字段名是 point；到 store 并集补丁里换成 levelPoint。
+  level: ['point', 'textOverride', 'precision', 'style'],
 }
 
 const STYLE_FIELDS = ['name', 'color', 'group', 'visible', 'locked'] as const
@@ -451,6 +460,10 @@ const GEO_OBJECT_KINDS = [
   'sweep-surface',
   'patch-surface',
   'mesh',
+  'linear-dimension',
+  'text',
+  'leader',
+  'level',
 ] as const
 
 type ParseFailure = { readonly ok: false; readonly message: string; readonly field?: string }
@@ -567,6 +580,37 @@ type CreateSpec =
       readonly normals?: Float32Array
       readonly style?: GeoStyle
     }
+  | {
+      readonly kind: 'linear-dimension'
+      readonly start: GeoObjectId
+      readonly end: GeoObjectId
+      readonly offset: Vec3
+      readonly textOverride?: string
+      readonly precision?: number
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'text'
+      readonly position: GeoObjectId
+      readonly text: string
+      readonly height: number
+      readonly rotation?: number
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'leader'
+      readonly points: readonly GeoObjectId[]
+      readonly text: string
+      readonly height: number
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'level'
+      readonly point: GeoObjectId
+      readonly textOverride?: string
+      readonly precision?: number
+      readonly style?: GeoStyle
+    }
 
 /** 更新补丁的中间形态：先按字段类型收齐，再按对象 kind 分派给 store。 */
 interface UpdatePatch {
@@ -613,6 +657,15 @@ interface UpdatePatch {
   positionsBase64?: string
   indicesBase64?: string
   normalsBase64?: string
+  /** 注释对象（P216）：尺寸位移 / 覆盖文字 / 精度 / 文字锚点 / 文本 / 字高。 */
+  offset?: Vec3
+  textOverride?: string
+  precision?: number
+  position?: GeoObjectId
+  text?: string
+  height?: number
+  /** 标高的锚点；线上字段名是 point，这里用别名避免与点坐标冲突。 */
+  levelPoint?: GeoObjectId
   style?: GeoStyle
 }
 
@@ -879,6 +932,35 @@ function parseMeshGeometry(body: Record<string, unknown>): ParseResult<GeoMeshIn
   return okay(decoded)
 }
 
+/**
+ * 注释文本的**形状**校验：只要求字符串，长度 1..512 属于文档契约，交给
+ * `bio-geo` 校验器 → 422；HTTP 层越界报 400 会让同一份错误在两处口径不一。
+ */
+function parseAnnotationString(value: unknown, field: string): ParseResult<string> {
+  if (typeof value !== 'string') return fail(`${field} 必须是字符串`, field)
+  return okay(value)
+}
+
+/** 可选注释文本：缺省合法；给出时必须是字符串（长度仍归文档校验器）。 */
+function parseOptionalAnnotationString(
+  value: unknown,
+  field: string,
+): ParseResult<string | undefined> {
+  if (value === undefined) return okay(undefined)
+  return parseAnnotationString(value, field)
+}
+
+/** 可选注释数字（precision / rotation）：缺省合法；给出时必须是有限数字。 */
+function parseOptionalAnnotationNumber(
+  value: unknown,
+  field: string,
+): ParseResult<number | undefined> {
+  if (value === undefined) return okay(undefined)
+  const number = parseNumber(value, field)
+  if (!number.ok) return number
+  return okay(number.value)
+}
+
 function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
   if (!isRecord(body)) return fail('请求体必须是 JSON 对象', 'body')
   // 明确拒绝而不是忽略：客户端若传 layerId，说明它期待“直接建到某层”，
@@ -895,7 +977,8 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
     return fail(
       `kind 必须是 point / line / polyline / circle / arc / ellipse / spline / ` +
         `trimmed-curve / offset-curve / nurbs-curve / planar-surface / extrude-surface / ` +
-        `revolve-surface / loft-surface / sweep-surface / patch-surface / mesh，实际是 ${String(kindValue)}`,
+        `revolve-surface / loft-surface / sweep-surface / patch-surface / mesh / ` +
+        `linear-dimension / text / leader / level，实际是 ${String(kindValue)}`,
       'kind',
     )
   }
@@ -1162,6 +1245,81 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
           ? { kind, boundaries: boundaries.value }
           : { kind, boundaries: boundaries.value, style },
       )
+    }
+    case 'linear-dimension': {
+      const start = parseId(body['start'], 'start')
+      if (!start.ok) return start
+      const end = parseId(body['end'], 'end')
+      if (!end.ok) return end
+      const offset = parseVec3(body['offset'], 'offset')
+      if (!offset.ok) return offset
+      const textOverride = parseOptionalAnnotationString(body['textOverride'], 'textOverride')
+      if (!textOverride.ok) return textOverride
+      const precision = parseOptionalAnnotationNumber(body['precision'], 'precision')
+      if (!precision.ok) return precision
+      const base = {
+        kind,
+        start: start.value,
+        end: end.value,
+        offset: offset.value,
+      } as const
+      if (style === undefined && textOverride.value === undefined && precision.value === undefined) {
+        return okay(base)
+      }
+      return okay({
+        ...base,
+        ...(textOverride.value === undefined ? {} : { textOverride: textOverride.value }),
+        ...(precision.value === undefined ? {} : { precision: precision.value }),
+        ...(style === undefined ? {} : { style }),
+      })
+    }
+    case 'text': {
+      const position = parseId(body['position'], 'position')
+      if (!position.ok) return position
+      const text = parseAnnotationString(body['text'], 'text')
+      if (!text.ok) return text
+      const height = parseNumber(body['height'], 'height')
+      if (!height.ok) return height
+      const rotation = parseOptionalAnnotationNumber(body['rotation'], 'rotation')
+      if (!rotation.ok) return rotation
+      const base = { kind, position: position.value, text: text.value, height: height.value } as const
+      if (style === undefined && rotation.value === undefined) return okay(base)
+      return okay({
+        ...base,
+        ...(rotation.value === undefined ? {} : { rotation: rotation.value }),
+        ...(style === undefined ? {} : { style }),
+      })
+    }
+    case 'leader': {
+      const points = parseIdArray(body['points'], 'points')
+      if (!points.ok) return points
+      const text = parseAnnotationString(body['text'], 'text')
+      if (!text.ok) return text
+      const height = parseNumber(body['height'], 'height')
+      if (!height.ok) return height
+      return okay(
+        style === undefined
+          ? { kind, points: points.value, text: text.value, height: height.value }
+          : { kind, points: points.value, text: text.value, height: height.value, style },
+      )
+    }
+    case 'level': {
+      const point = parseId(body['point'], 'point')
+      if (!point.ok) return point
+      const textOverride = parseOptionalAnnotationString(body['textOverride'], 'textOverride')
+      if (!textOverride.ok) return textOverride
+      const precision = parseOptionalAnnotationNumber(body['precision'], 'precision')
+      if (!precision.ok) return precision
+      const base = { kind, point: point.value } as const
+      if (style === undefined && textOverride.value === undefined && precision.value === undefined) {
+        return okay(base)
+      }
+      return okay({
+        ...base,
+        ...(textOverride.value === undefined ? {} : { textOverride: textOverride.value }),
+        ...(precision.value === undefined ? {} : { precision: precision.value }),
+        ...(style === undefined ? {} : { style }),
+      })
     }
     case 'mesh': {
       const mesh = parseMeshGeometry(body)
@@ -1437,6 +1595,89 @@ function parseUpdatePatchFields(
       }
       break
     }
+    case 'linear-dimension': {
+      for (const field of ['start', 'end'] as const) {
+        if (value[field] === undefined) continue
+        const ref = parseId(value[field], `patch.${field}`)
+        if (!ref.ok) return ref
+        patch[field] = ref.value
+      }
+      if (value['offset'] !== undefined) {
+        const offset = parseVec3(value['offset'], 'patch.offset')
+        if (!offset.ok) return offset
+        patch.offset = offset.value
+      }
+      if (value['textOverride'] !== undefined) {
+        const textOverride = parseAnnotationString(value['textOverride'], 'patch.textOverride')
+        if (!textOverride.ok) return textOverride
+        patch.textOverride = textOverride.value
+      }
+      if (value['precision'] !== undefined) {
+        const precision = parseNumber(value['precision'], 'patch.precision')
+        if (!precision.ok) return precision
+        patch.precision = precision.value
+      }
+      break
+    }
+    case 'text': {
+      if (value['position'] !== undefined) {
+        const position = parseId(value['position'], 'patch.position')
+        if (!position.ok) return position
+        patch.position = position.value
+      }
+      if (value['text'] !== undefined) {
+        const text = parseAnnotationString(value['text'], 'patch.text')
+        if (!text.ok) return text
+        patch.text = text.value
+      }
+      if (value['height'] !== undefined) {
+        const height = parseNumber(value['height'], 'patch.height')
+        if (!height.ok) return height
+        patch.height = height.value
+      }
+      if (value['rotation'] !== undefined) {
+        const rotation = parseNumber(value['rotation'], 'patch.rotation')
+        if (!rotation.ok) return rotation
+        patch.rotation = rotation.value
+      }
+      break
+    }
+    case 'leader': {
+      if (value['points'] !== undefined) {
+        const points = parseIdArray(value['points'], 'patch.points')
+        if (!points.ok) return points
+        patch.points = points.value
+      }
+      if (value['text'] !== undefined) {
+        const text = parseAnnotationString(value['text'], 'patch.text')
+        if (!text.ok) return text
+        patch.text = text.value
+      }
+      if (value['height'] !== undefined) {
+        const height = parseNumber(value['height'], 'patch.height')
+        if (!height.ok) return height
+        patch.height = height.value
+      }
+      break
+    }
+    case 'level': {
+      if (value['point'] !== undefined) {
+        const point = parseId(value['point'], 'patch.point')
+        if (!point.ok) return point
+        patch.levelPoint = point.value
+      }
+      if (value['textOverride'] !== undefined) {
+        const textOverride = parseAnnotationString(value['textOverride'], 'patch.textOverride')
+        if (!textOverride.ok) return textOverride
+        patch.textOverride = textOverride.value
+      }
+      if (value['precision'] !== undefined) {
+        const precision = parseNumber(value['precision'], 'patch.precision')
+        if (!precision.ok) return precision
+        patch.precision = precision.value
+      }
+      break
+    }
     case 'mesh': {
       for (const field of ['positionsBase64', 'indicesBase64', 'normalsBase64'] as const) {
         if (value[field] === undefined) continue
@@ -1643,6 +1884,11 @@ export function createGeoService(options: GeoApiOptions): GeoService {
         return store.createSweepSurface(spec.profile, spec.path, spec.style)
       case 'patch-surface':
         return store.createPatchSurface(spec.boundaries, spec.style)
+      case 'linear-dimension':
+      case 'text':
+      case 'leader':
+      case 'level':
+        return store.createAnnotation(spec)
       case 'mesh':
         return store.createMesh(
           {
@@ -1771,6 +2017,29 @@ export function createGeoService(options: GeoApiOptions): GeoService {
         break
       case 'patch-surface':
         if (patch.boundaries !== undefined) target.boundaries = patch.boundaries
+        break
+      case 'linear-dimension':
+        if (patch.start !== undefined) target.start = patch.start
+        if (patch.end !== undefined) target.end = patch.end
+        if (patch.offset !== undefined) target.offset = patch.offset
+        if (patch.textOverride !== undefined) target.textOverride = patch.textOverride
+        if (patch.precision !== undefined) target.precision = patch.precision
+        break
+      case 'text':
+        if (patch.position !== undefined) target.position = patch.position
+        if (patch.text !== undefined) target.text = patch.text
+        if (patch.height !== undefined) target.height = patch.height
+        if (patch.rotation !== undefined) target.rotation = patch.rotation
+        break
+      case 'leader':
+        if (patch.points !== undefined) target.points = patch.points
+        if (patch.text !== undefined) target.text = patch.text
+        if (patch.height !== undefined) target.height = patch.height
+        break
+      case 'level':
+        if (patch.levelPoint !== undefined) target.levelPoint = patch.levelPoint
+        if (patch.textOverride !== undefined) target.textOverride = patch.textOverride
+        if (patch.precision !== undefined) target.precision = patch.precision
         break
       case 'mesh': {
         /*
