@@ -33,7 +33,7 @@ import { SolidKernelClient } from './solid-kernel.ts'
 import { SOLID_WORKER_OPS } from './solid-worker-protocol.ts'
 
 describe('worker 协议：body + 几何 shape + 几何曲面 + 精确曲线 + B-rep 编辑', () => {
-  test('操作表包含 body / 5 个 shape / 3 个 surface / 8 个 curve / 5 个 brep 操作，且无重复', () => {
+  test('操作表包含 body / 5 个 shape / 3 个 surface / 12 个 curve / 5 个 brep 操作，且无重复', () => {
     for (const op of [
       'status',
       'create',
@@ -72,6 +72,10 @@ describe('worker 协议：body + 几何 shape + 几何曲面 + 精确曲线 + B-
       'geo-curve-split',
       'geo-curve-trim',
       'geo-curve-offset',
+      'geo-curve-nurbs-create',
+      'geo-curve-control-points',
+      'geo-curve-set-poles',
+      'geo-curve-set-weights',
     ]) {
       assert.equal(
         (SOLID_WORKER_OPS as readonly string[]).includes(op),
@@ -89,7 +93,7 @@ describe('worker 协议：body + 几何 shape + 几何曲面 + 精确曲线 + B-
       assert.equal((SOLID_WORKER_OPS as readonly string[]).includes(op), true, `缺 brep op ${op}`)
     }
     assert.equal(new Set(SOLID_WORKER_OPS).size, SOLID_WORKER_OPS.length)
-    assert.equal(SOLID_WORKER_OPS.length, 30)
+    assert.equal(SOLID_WORKER_OPS.length, 34)
   })
 
   test('B-rep 操作种类与解析器一致，畸形参数矩阵在 worker 前被判 400', () => {
@@ -243,6 +247,37 @@ describe('GeoShapeKernel 客户端通道（禁用 wasm，不 spawn worker）', (
       () => client.tessellateGeoShape('shape-1'),
       () => client.raycastGeoShape('shape-1', { origin: [0, 0, 0], direction: [0, 0, 1] }),
       () => client.disposeGeoShape('shape-1'),
+    ]
+    for (const call of calls) {
+      await assert.rejects(
+        call,
+        (error: unknown) =>
+          isSolidKernelError(error) && error.code === 'solid-kernel-unavailable',
+      )
+    }
+    await client.close()
+  })
+})
+
+describe('GeoCurveKernel 控制点通道（禁用 wasm，不 spawn worker）', () => {
+  test('四个阶段 B 方法都在懒启动失败时给 kernel-unavailable，而不是 TypeError', async () => {
+    const client = new SolidKernelClient({ disabled: true })
+    const calls = [
+      () =>
+        client.createGeoNurbsCurve({
+          degree: 2,
+          poles: [
+            [0, 0, 0],
+            [1, 1, 0],
+            [2, 0, 0],
+          ],
+          knots: [0, 1],
+          multiplicities: [3, 3],
+          periodic: false,
+        }),
+      () => client.readGeoCurveControlPoints('curve-1'),
+      () => client.setGeoCurvePoles('curve-1', [{ index: 0, point: [0, 1, 0] }]),
+      () => client.setGeoCurveWeights('curve-1', [{ index: 0, weight: 0.5 }]),
     ]
     for (const call of calls) {
       await assert.rejects(

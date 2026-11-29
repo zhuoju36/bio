@@ -2058,6 +2058,24 @@ function makeCurveKernel(
       if (overrides.createError !== undefined) throw overrides.createError
       return { ...CURVE_INFO, kind: spec.kind }
     },
+    // 阶段 B 的控制点方法只由 worker 集成测试覆盖；HTTP 层这里给最小替身，
+    // 保证类型上仍是完整 GeoCurveKernel（参数类型由上下文推断）。
+    async createGeoNurbsCurve(spec) {
+      calls.push(['nurbs-create', spec])
+      return { ...CURVE_INFO, kind: 'nurbs' }
+    },
+    async readGeoCurveControlPoints(curveId) {
+      calls.push(['control-points', curveId])
+      return null
+    },
+    async setGeoCurvePoles(curveId, edits) {
+      calls.push(['set-poles', curveId, edits])
+      return { ...CURVE_INFO }
+    },
+    async setGeoCurveWeights(curveId, edits) {
+      calls.push(['set-weights', curveId, edits])
+      return { ...CURVE_INFO }
+    },
     async disposeGeoCurve(curveId: string) {
       calls.push(['dispose', curveId])
       return true

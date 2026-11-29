@@ -43,9 +43,12 @@ import {
   parseGeoBrepSew,
   parseGeoBrepTrim,
   parseGeoCurveOffsetDistance,
+  parseGeoCurvePoleEdits,
   parseGeoCurveSpec,
   parseGeoCurveSplitParameters,
   parseGeoCurveTrimRange,
+  parseGeoCurveWeightEdits,
+  parseGeoNurbsCurveSpec,
   parseGeoShapeSpec,
   parseGeoSurfaceSpec,
   resolveTessellationOptions,
@@ -59,6 +62,7 @@ import type {
   BooleanOp,
   GeoBrepResult,
   GeoBrepResultKind,
+  GeoCurveControlPoints,
   GeoCurveInfo,
   GeoCurveIntersection,
   GeoCurveKind,
@@ -77,6 +81,7 @@ import type {
   GeoSurfaceSpec,
   GeoSurfaceTessellation,
   GeoTrimPlane,
+  GeoNurbsCurveSpec,
   ImportFormat,
   IoFormat,
   MassProperties,
@@ -99,9 +104,12 @@ import type {
   OcctBSplineCurve,
   OcctBounds,
   OcctCurveHandle,
+  OcctIntegerArray,
   OcctLoadResult,
   OcctModule,
   OcctPoint,
+  OcctPntArray,
+  OcctRealArray,
   OcctShape,
   OcctWire,
 } from './solid-loader.ts'
@@ -152,6 +160,15 @@ interface StoredGeoCurve {
   readonly curve: OcctCurveHandle
   readonly edge: OcctShape
   readonly kind: GeoCurveKind
+  /**
+   * 内核对象本身是否就是 `Geom_BSplineCurve`（而不是包了一层的
+   * `Geom_TrimmedCurve` / `Geom_OffsetCurve`，也不是解析二次曲线）。
+   *
+   * 控制点读写只对这个值为 true 的曲线开放：spline / nurbs 直接建出
+   * `Geom_BSplineCurve`；split/trim/offset 的结果只是基曲线的参数区间/偏移，
+   * 不拥有自己的 poles/knots 数组，读出来再重建会把段撑回整条源曲线。
+   */
+  readonly bsplineCurve: boolean
   readonly firstParameter: number
   readonly lastParameter: number
   readonly closed: boolean
@@ -2716,13 +2733,16 @@ const DEFAULT_CURVE_SEGMENTS: Record<GeoCurveKind, number> = {
   ellipse: 64,
   arc: 32,
   spline: 64,
+  // NURBS 与样条同量级：都是三次左右的自由曲线，64 段是显示/拾取够用的缺省。
+  nurbs: 64,
 }
-/** 最少分段：闭合曲线至少 3 段，弧至少 8 段，样条至少 4 段（契约要求）。 */
+/** 最少分段：闭合曲线至少 3 段，弧至少 8 段，样条/NURBS 至少 4 段（契约要求）。 */
 const MIN_CURVE_SEGMENTS: Record<GeoCurveKind, number> = {
   circle: 3,
   ellipse: 3,
   arc: 8,
   spline: 4,
+  nurbs: 4,
 }
 const MAX_CURVE_SEGMENTS = 4096
 /**
@@ -2873,6 +2893,8 @@ function linearLengthOf(oc: OcctModule, edge: OcctShape): number {
 interface FinishGeoCurveOptions {
   /** 平面法向（偏移用）；样条为 null。 */
   readonly normal: Vec3 | null
+  /** 内核对象是否就是 `Geom_BSplineCurve`（见 {@link StoredGeoCurve.bsplineCurve}）。 */
+  readonly bspline: boolean
   /** 椭圆半轴；非椭圆为 null（段长度改用参数积分）。 */
   readonly ellipse?: { readonly majorRadius: number; readonly minorRadius: number }
   /** 覆盖 GProp 积分长度（椭圆整圈/段用参数积分）。 */
@@ -2930,6 +2952,7 @@ function finishGeoCurve(
             curve,
             edge,
             kind,
+            bsplineCurve: options.bspline,
             firstParameter,
             lastParameter,
             closed,
@@ -2972,6 +2995,7 @@ function makeGeoCurve(oc: OcctModule, spec: GeoCurveSpec): StoredGeoCurve {
             }
             return finishGeoCurve(oc, maker.Value(), 'circle', true, spec.radius, {
               normal: spec.normal,
+              bspline: false,
             })
           } finally {
             safeDelete(maker)
@@ -3006,6 +3030,7 @@ function makeGeoCurve(oc: OcctModule, spec: GeoCurveSpec): StoredGeoCurve {
             }
             return finishGeoCurve(oc, maker.Value(), 'ellipse', true, spec.majorRadius, {
               normal: spec.normal,
+              bspline: false,
               ellipse: { majorRadius: spec.majorRadius, minorRadius: spec.minorRadius },
               lengthOverride: ellipseArcLength(
                 spec.majorRadius,
@@ -3046,7 +3071,10 @@ function makeGeoCurve(oc: OcctModule, spec: GeoCurveSpec): StoredGeoCurve {
             'arc',
             false,
             circumradius(spec.start, spec.through, spec.end),
-            { normal: arcPlaneNormal(spec.start, spec.through, spec.end) },
+            {
+              normal: arcPlaneNormal(spec.start, spec.through, spec.end),
+              bspline: false,
+            },
           )
         } finally {
           safeDelete(maker)
@@ -3121,7 +3149,7 @@ function makeGeoCurve(oc: OcctModule, spec: GeoCurveSpec): StoredGeoCurve {
             'spline',
             spec.closed,
             splineFeatureRadius(spec.fitPoints, spec.closed),
-            { normal: null },
+            { normal: null, bspline: true },
           )
         } finally {
           safeDelete(maker)
@@ -3131,6 +3159,377 @@ function makeGeoCurve(oc: OcctModule, spec: GeoCurveSpec): StoredGeoCurve {
       }
     }
   }
+}
+
+/* ─────────────── 真 NURBS 控制点曲线（阶段 B） ─────────────── */
+
+/**
+ * 控制点曲线的特征半径（只给 chord → 分段数换算用）。
+ *
+ * 与 `splineFeatureRadius` 同口径：控制多边形周长 / 2π。控制多边形总是比曲线
+ * 长，所以这个半径偏大、按它换算出的分段数偏少——但 NURBS 的 chord 控制本来
+ * 就是保守近似，精确的偏差要由 `BRepAdaptor_Curve` 采样决定，这里只保证量级
+ * 正确（不会因为半径太小把 4096 段的上限打满）。
+ */
+function controlPolygonFeatureRadius(poles: readonly Vec3[], closed: boolean): number {
+  let total = 0
+  for (let index = 1; index < poles.length; index += 1) {
+    const previous = poles[index - 1]
+    const current = poles[index]
+    if (previous !== undefined && current !== undefined) total += pointDistance(previous, current)
+  }
+  if (closed) {
+    const first = poles[0]
+    const last = poles[poles.length - 1]
+    if (first !== undefined && last !== undefined) total += pointDistance(last, first)
+  }
+  return Math.max(total / (2 * Math.PI), 1e-9)
+}
+
+/** 用 Vec3 列表填 `TColgp_Array1OfPnt`（1 基；调用方负责 delete）。 */
+function makePoleArray(oc: OcctModule, poles: readonly Vec3[]): OcctPntArray {
+  const array = new oc.TColgp_Array1OfPnt_2(1, poles.length)
+  try {
+    for (let index = 0; index < poles.length; index += 1) {
+      const point = poles[index]
+      if (point === undefined) continue
+      const raw = new oc.gp_Pnt_3(point[0], point[1], point[2])
+      try {
+        array.SetValue(index + 1, raw)
+      } finally {
+        safeDelete(raw)
+      }
+    }
+    return array
+  } catch (error) {
+    safeDelete(array)
+    throw error
+  }
+}
+
+/** 用有限数列表填 `TColStd_Array1OfReal`（1 基；调用方负责 delete）。 */
+function makeRealArray(oc: OcctModule, values: readonly number[]): OcctRealArray {
+  const array = new oc.TColStd_Array1OfReal_2(1, values.length)
+  try {
+    for (let index = 0; index < values.length; index += 1) {
+      const value = values[index]
+      if (value === undefined) continue
+      array.SetValue(index + 1, value)
+    }
+    return array
+  } catch (error) {
+    safeDelete(array)
+    throw error
+  }
+}
+
+/** 用整数列表填 `TColStd_Array1OfInteger`（1 基；调用方负责 delete）。 */
+function makeIntegerArray(oc: OcctModule, values: readonly number[]): OcctIntegerArray {
+  const array = new oc.TColStd_Array1OfInteger_2(1, values.length)
+  try {
+    for (let index = 0; index < values.length; index += 1) {
+      const value = values[index]
+      if (value === undefined) continue
+      array.SetValue(index + 1, value)
+    }
+    return array
+  } catch (error) {
+    safeDelete(array)
+    throw error
+  }
+}
+
+/** 构造 NURBS 曲线所需的原始数据（控制点数组的另一种说法）。 */
+interface BsplineCurveData {
+  readonly degree: number
+  readonly poles: readonly Vec3[]
+  readonly weights: readonly number[] | null
+  readonly knots: readonly number[]
+  readonly multiplicities: readonly number[]
+  readonly periodic: boolean
+}
+
+/**
+ * 用控制点数据构造一条新的 `Geom_BSplineCurve`（裸对象，尚未上句柄/建边）。
+ *
+ * 数组全部是本次调用新建的副本：OCCT 构造器会复制它们（`CheckCurveData` 之后
+ * `ChangeArray1() = ...`），所以 `finally` 里可以安全释放。**不在任何共享
+ * curve 上原地修改**——这是 setPoles/setWeights "失败不改旧曲线" 的前提。
+ */
+function buildBsplineCurve(oc: OcctModule, data: BsplineCurveData): OcctBSplineCurve {
+  const poles = makePoleArray(oc, data.poles)
+  const knots = makeRealArray(oc, data.knots)
+  const multiplicities = makeIntegerArray(oc, data.multiplicities)
+  let weights: OcctRealArray | null = null
+  try {
+    if (data.weights === null) {
+      return new oc.Geom_BSplineCurve_1(
+        poles,
+        knots,
+        multiplicities,
+        data.degree,
+        data.periodic,
+      )
+    }
+    weights = makeRealArray(oc, data.weights)
+    // 第 7 参 CheckRational=true：全等权重会被 OCCT 判成非有理（数学定义），
+    // 契约的 `readGeoCurveControlPoints` 也按 `IsRational()` 如实报 null。
+    return new oc.Geom_BSplineCurve_2(
+      poles,
+      weights,
+      knots,
+      multiplicities,
+      data.degree,
+      data.periodic,
+      true,
+    )
+  } finally {
+    safeDelete(weights)
+    safeDelete(multiplicities)
+    safeDelete(knots)
+    safeDelete(poles)
+  }
+}
+
+/** 新建一条 `nurbs` 曲线（已上句柄 + 建边 + 算长度），尚未注册。 */
+function makeNurbsCurve(oc: OcctModule, spec: GeoNurbsCurveSpec): StoredGeoCurve {
+  const raw = buildBsplineCurve(oc, {
+    degree: spec.degree,
+    poles: spec.poles,
+    weights: spec.weights ?? null,
+    knots: spec.knots,
+    multiplicities: spec.multiplicities,
+    periodic: spec.periodic,
+  })
+  const handle = new oc.Handle_Geom_Curve_2(raw)
+  return finishGeoCurve(
+    oc,
+    handle,
+    'nurbs',
+    spec.periodic,
+    controlPolygonFeatureRadius(spec.poles, spec.periodic),
+    { normal: null, bspline: true },
+  )
+}
+
+/**
+ * 读一条 BSpline 曲线的真实控制点数据。
+ *
+ * 四个数组都用 `_1` 输出参数重载读，原因见 `solid-loader.ts` 里
+ * {@link OcctBSplineCurve} 的注释：`Weights_2()` 是内部权值数组的引用包装，
+ * `delete()` 会把曲线一起弄坏（实测长度从 π/2 掉到 ~0）。
+ *
+ * 读操作只读不写：`entry.curve.get()` 借出的裸对象在句柄存活期间有效，
+ * 这里不 delete 它，也不在任何数组上做原地修改。
+ */
+function readBsplineControlPoints(
+  oc: OcctModule,
+  entry: StoredGeoCurve,
+): GeoCurveControlPoints {
+  // kind 为 spline/nurbs 且 bsplineCurve 为 true，运行时对象就是
+  // Geom_BSplineCurve；下转安全（trim/offset 的结果已由 bsplineCurve 排除）。
+  const bspline = entry.curve.get() as OcctBSplineCurve
+  const degree = bspline.Degree()
+  const rational = bspline.IsRational()
+  const periodic = bspline.IsPeriodic()
+  const nbPoles = bspline.NbPoles()
+  const nbKnots = bspline.NbKnots()
+  if (
+    !Number.isInteger(degree) ||
+    !Number.isInteger(nbPoles) ||
+    !Number.isInteger(nbKnots) ||
+    nbPoles <= 0 ||
+    nbKnots < 2
+  ) {
+    throw solidError(
+      'solid-operation-failed',
+      `BSpline 数据非法：degree=${String(degree)}, NbPoles=${String(nbPoles)}, NbKnots=${String(nbKnots)}`,
+    )
+  }
+
+  const poleArray = new oc.TColgp_Array1OfPnt_2(1, nbPoles)
+  const knotArray = new oc.TColStd_Array1OfReal_2(1, nbKnots)
+  const multiplicityArray = new oc.TColStd_Array1OfInteger_2(1, nbKnots)
+  let weightArray: OcctRealArray | null = null
+  try {
+    bspline.Poles_1(poleArray)
+    bspline.Knots_1(knotArray)
+    bspline.Multiplicities_1(multiplicityArray)
+    const poles: Vec3[] = []
+    for (let index = 1; index <= nbPoles; index += 1) {
+      const point = poleArray.Value(index)
+      try {
+        const values: Vec3 = [point.X(), point.Y(), point.Z()]
+        if (!values.every(isFiniteNumber)) {
+          throw solidError('solid-operation-failed', `第 ${index} 个控制点不是有限数`)
+        }
+        poles.push(values)
+      } finally {
+        safeDelete(point)
+      }
+    }
+    const knots: number[] = []
+    for (let index = 1; index <= nbKnots; index += 1) knots.push(knotArray.Value(index))
+    const multiplicities: number[] = []
+    for (let index = 1; index <= nbKnots; index += 1) {
+      multiplicities.push(multiplicityArray.Value(index))
+    }
+    let weights: number[] | null = null
+    if (rational) {
+      weightArray = new oc.TColStd_Array1OfReal_2(1, nbPoles)
+      bspline.Weights_1(weightArray)
+      weights = []
+      for (let index = 1; index <= nbPoles; index += 1) {
+        weights.push(weightArray.Value(index))
+      }
+    }
+    return { degree, rational, periodic, poles, weights, knots, multiplicities }
+  } finally {
+    safeDelete(weightArray)
+    safeDelete(multiplicityArray)
+    safeDelete(knotArray)
+    safeDelete(poleArray)
+  }
+}
+
+/**
+ * 用新数据重建一条曲线并**替换表项**（同一 curveId）。
+ *
+ * 顺序是契约要求的"失败不改 Map"：构造新 curve → 建边 → 算长度/包围盒 →
+ * 堆预算检查，全部成功后才 `set` 覆盖并释放旧 curve/edge。任何一步抛错时
+ * 新对象就地释放，旧表项原样保留。
+ */
+function replaceStoredCurve(
+  oc: OcctModule,
+  curveId: string,
+  entry: StoredGeoCurve,
+  data: GeoCurveControlPoints,
+): GeoCurveInfo {
+  const raw = buildBsplineCurve(oc, {
+    degree: data.degree,
+    poles: data.poles,
+    weights: data.weights,
+    knots: data.knots,
+    multiplicities: data.multiplicities,
+    periodic: data.periodic,
+  })
+  const handle = new oc.Handle_Geom_Curve_2(raw)
+  const replacement = finishGeoCurve(
+    oc,
+    handle,
+    entry.kind,
+    entry.closed,
+    controlPolygonFeatureRadius(data.poles, entry.closed),
+    { normal: entry.normal, bspline: true },
+  )
+  let bounds: SolidBBox
+  try {
+    bounds = curveBoundsOf(oc, replacement.edge)
+    guardHeap()
+  } catch (error) {
+    disposeStoredCurve(replacement)
+    throw error
+  }
+  geoCurves.set(curveId, replacement)
+  disposeStoredCurve(entry)
+  return { curveId, kind: replacement.kind, length: replacement.length, bounds }
+}
+
+function opGeoCurveNurbsCreate(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const parsed = parseGeoNurbsCurveSpec(record.spec)
+  if (!parsed.ok) throw parsed.error
+  const entry = makeNurbsCurve(oc, parsed.spec)
+  const curveId = registerGeoCurve(entry)
+  try {
+    const info: GeoCurveInfo = {
+      curveId,
+      kind: entry.kind,
+      length: entry.length,
+      bounds: curveBoundsOf(oc, entry.edge),
+    }
+    return info
+  } catch (error) {
+    geoCurves.delete(curveId)
+    disposeStoredCurve(entry)
+    throw error
+  }
+}
+
+function opGeoCurveControlPoints(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const curveId = requireString(record, 'curveId')
+  const entry = geoCurveEntry(curveId)
+  // 圆/弧/椭圆是解析曲线；split/trim/offset 的结果不是 BSpline 对象。
+  // 契约允许 null，不猜一个隐式转换。
+  if (!entry.bsplineCurve) return null
+  return readBsplineControlPoints(oc, entry)
+}
+
+function requireEditableCurve(entry: StoredGeoCurve): void {
+  if (entry.bsplineCurve) return
+  throw solidError(
+    'solid-operation-failed',
+    '只有 spline / nurbs 曲线支持控制点编辑：圆/弧/椭圆是解析曲线，' +
+      'split/trim/offset 的结果只是源曲线的参数区间/偏移，没有自己的控制点数组。',
+    'curveId',
+  )
+}
+
+function opGeoCurveSetPoles(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const curveId = requireString(record, 'curveId')
+  const entry = geoCurveEntry(curveId)
+  requireEditableCurve(entry)
+  const parsed = parseGeoCurvePoleEdits(record.edits)
+  if (!parsed.ok) throw parsed.error
+  const data = readBsplineControlPoints(oc, entry)
+  const poles: Vec3[] = [...data.poles]
+  for (let index = 0; index < parsed.value.length; index += 1) {
+    const edit = parsed.value[index]
+    if (edit === undefined) continue
+    if (edit.index >= poles.length) {
+      throw solidError(
+        'solid-invalid-parameter',
+        `edits[${index}].index=${edit.index} 越界（曲线共 ${poles.length} 个极点，下标 0..${poles.length - 1}）`,
+        `edits[${index}].index`,
+      )
+    }
+    poles[edit.index] = edit.point
+  }
+  return replaceStoredCurve(oc, curveId, entry, { ...data, poles })
+}
+
+function opGeoCurveSetWeights(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const curveId = requireString(record, 'curveId')
+  const entry = geoCurveEntry(curveId)
+  requireEditableCurve(entry)
+  const parsed = parseGeoCurveWeightEdits(record.edits)
+  if (!parsed.ok) throw parsed.error
+  const data = readBsplineControlPoints(oc, entry)
+  if (!data.rational || data.weights === null) {
+    throw solidError(
+      'solid-invalid-parameter',
+      '曲线不是有理曲线（IsRational()=false），没有可编辑的权值；' +
+        '要改形状请用 setGeoCurvePoles，或用带 weights 的 createGeoNurbsCurve 重建。',
+      'curveId',
+    )
+  }
+  const weights: number[] = [...data.weights]
+  for (let index = 0; index < parsed.value.length; index += 1) {
+    const edit = parsed.value[index]
+    if (edit === undefined) continue
+    if (edit.index >= weights.length) {
+      throw solidError(
+        'solid-invalid-parameter',
+        `edits[${index}].index=${edit.index} 越界（曲线共 ${weights.length} 个权值，下标 0..${weights.length - 1}）`,
+        `edits[${index}].index`,
+      )
+    }
+    weights[edit.index] = edit.weight
+  }
+  return replaceStoredCurve(oc, curveId, entry, { ...data, weights })
 }
 
 /**
@@ -3430,10 +3829,14 @@ function makeCurveSlice(oc: OcctModule, entry: StoredGeoCurve, slice: CurveSlice
   const handle = new oc.Handle_Geom_Curve_2(trimmed)
   const ellipse = entry.ellipse
   if (ellipse === null) {
-    return finishGeoCurve(oc, handle, entry.kind, false, entry.radius, { normal: entry.normal })
+    return finishGeoCurve(oc, handle, entry.kind, false, entry.radius, {
+      normal: entry.normal,
+      bspline: false,
+    })
   }
   return finishGeoCurve(oc, handle, entry.kind, false, entry.radius, {
     normal: entry.normal,
+    bspline: false,
     ellipse,
     lengthOverride: ellipseArcLength(ellipse.majorRadius, ellipse.minorRadius, u1, u2),
   })
@@ -3659,6 +4062,7 @@ function offsetGeoCurve(oc: OcctModule, entry: StoredGeoCurve, distance: number)
       : Math.max(1e-9, entry.ellipse.majorRadius + Math.abs(distance))
   const offset = finishGeoCurve(oc, handle, entry.kind, entry.closed, characteristicRadius, {
     normal,
+    bspline: false,
   })
   let bounds: SolidBBox
   try {
@@ -3750,6 +4154,14 @@ async function dispatch(request: SolidWorkerRequest): Promise<unknown> {
       return opGeoCurveProject(oc, request.payload)
     case 'geo-curve-dispose':
       return opGeoCurveDispose(request.payload)
+    case 'geo-curve-nurbs-create':
+      return opGeoCurveNurbsCreate(oc, request.payload)
+    case 'geo-curve-control-points':
+      return opGeoCurveControlPoints(oc, request.payload)
+    case 'geo-curve-set-poles':
+      return opGeoCurveSetPoles(oc, request.payload)
+    case 'geo-curve-set-weights':
+      return opGeoCurveSetWeights(oc, request.payload)
     case 'geo-curve-intersect':
       return opGeoCurveIntersect(oc, request.payload)
     case 'geo-curve-split':
