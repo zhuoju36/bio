@@ -1,0 +1,99 @@
+# P203 AI 可调用 CAD 工具（阶段 3：网格 + 3dm 交换）真机验收（2026-11-29T04:42:32.118Z）
+
+端口 5268；DATA_DIR /tmp/p203-acc-data；BIO_PROFILE=arch-scheme
+
+演示服务 PID=3745224（端口 5268，数据 /tmp/p203-acc-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5268
+PASS 演示服务与三维内核就绪：200
+PASS API 创建网格 A（原点立方体）：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"orde
+PASS API 创建网格 B（+0.5 m 重叠立方体）：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"orde
+PASS API 创建网格 D（未焊接立方体，repair 用）：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"orde
+PASS 三个网格 id 可用：ms-1,ms-2,ms-3
+页面已加载：三维视口 + 几何面板 + 3 个网格夹具
+PASS aiTools() 返回数组
+PASS 工具表 52 条（43 + 阶段 3 的 9 条）：52
+PASS 工具表全部以 cad. 命名
+PASS 阶段 3 的 9 条新工具全部在册：all
+PASS mesh_measure impact=read：read
+PASS 网格写工具 / 导出 impact=reversible：{"cad.mesh_measure":"read","cad.mesh_boolean":"reversible","cad.mesh_simplify":"reversible","cad.mesh_repair":"reversible","cad.mesh_remesh":"reversible","cad.mesh_export":"reversible","cad.mesh_import":"reversible","cad.export_3dm":"reversible","cad.import_3dm":"irreversible"}
+PASS import_3dm impact=irreversible（整份替换文档）：irreversible
+PASS 阶段 3 关键工具 required 正确：{"boolean":["idA","idB","op"],"simplify":["objectId","ratio"],"import3dm":["bytesBase64"]}
+PASS mesh_measure → ok：{"ok":true,"value":{"objectId":"ms-1","volume":1,"area":6,"triangleCount":12,"manifold":true,"bounds":{"min":[0,0,0],"max":[1,1,1]}}}
+PASS 测量体积 = 1：1
+PASS 测量面积 = 6：6
+PASS 测量三角数 = 12：12
+PASS 测量流形 = true：true
+PASS mesh_measure 只读（不产生 undo）
+PASS mesh_measure 不写文档
+PASS mesh_measure 不存在的 id 可操作拒绝：objectId 引用的对象 pt-404 不存在；请先用 cad.list_objects（kind=mesh）查看可用网格 id。
+PASS mesh_boolean union → ok：{"ok":true,"value":{"objectId":"ms-4","op":"union","sources":["ms-1","ms-2"],"vertexCount":16,"triangleCount":28,"volume":1.5,"area":8,"manifold":true}}
+PASS 布尔结果是一个新文档网格：ms-4
+PASS 并集体积 = 1.5：1.5
+PASS 并集三角数 > 0：28
+PASS 布尔只新增 1 个对象
+PASS 布尔只产生一条 undo
+PASS 布尔源对象 A/B 保留
+PASS 布尔结果在文档里 kind=mesh：mesh
+PASS mesh_boolean 非法 op 可操作拒绝：op 必须是 union / difference / intersection（收到 "xor"）。
+PASS mesh_remesh → ok：{"ok":true,"value":{"objectId":"ms-1","vertexCount":148,"triangleCount":292,"volume":0.9990234375,"area":6.055143921757058,"manifold":true,"beforeTriangleCount":12,"targetEdgeLength":0.25,"warnings":[]}}
+PASS 重网格三角数增加（12 → >12）：292
+PASS 重网格更新原对象 id：ms-1
+PASS 重网格不新建对象
+PASS 重网格只产生一条 undo
+PASS 文档三角数已更新为重网格结果：292
+PASS mesh_simplify → ok：{"ok":true,"value":{"objectId":"ms-1","ratio":0.5,"vertexCount":75,"triangleCount":146,"volume":0.9990234375,"area":6.008268921757058,"manifold":true,"beforeTriangleCount":292}}
+PASS 减面前三角数 = 重网格结果：292
+PASS 减面后三角数 < 减面前：292 → 146
+PASS 减面只产生一条 undo
+PASS 减面后一次 undo 成功
+PASS undo 后三角数回到重网格结果：292
+PASS mesh_simplify 越界比例可操作拒绝：ratio 必须在 0.05–0.95 之间（当前 0.99）；0.5 表示三角数减半。
+PASS mesh_repair（干净网格）→ ok：{"ok":true,"value":{"objectId":"ms-2","changed":false,"weldedVertices":0,"removedTriangles":0,"flippedTriangles":0,"boundaryEdges":0,"nonManifoldEdges":0,"manifold":true}}
+PASS 干净网格只在 changed=true 时写一条 undo：changed=false
+PASS repair 返回焊接统计：{"objectId":"ms-2","changed":false,"weldedVertices":0,"removedTriangles":0,"flippedTriangles":0,"boundaryEdges":0,"nonManifoldEdges":0,"manifold":true}
+PASS mesh_repair（未焊接网格）→ ok：{"ok":true,"value":{"objectId":"ms-3","changed":true,"weldedVertices":28,"removedTriangles":0,"flippedTriangles":0,"boundaryEdges":0,"nonManifoldEdges":0,"manifold":true}}
+PASS 未焊接网格 changed=true：true
+PASS 未焊接网格焊接顶点数 > 0：28
+PASS 修复不新建对象
+PASS 修复（有变化）只产生一条 undo
+PASS 内核网格已建立（meshState 有 hasMesh 记录）：records=1
+截图 /tmp/p203-01-meshes.png
+PASS mesh_export STL → ok：{"ok":true,"value":{"objectId":"ms-1","format":"stl","filename":"mesh-9.stl","bytes":69084}}
+PASS mesh_export 返回文件名 .stl：mesh-9.stl
+PASS mesh_export 返回 bytes > 0：69084
+PASS mesh_export 返回值不含 base64（字节不进上下文）
+PASS 浏览器下载文件名 .stl：mesh-9.stl
+PASS 下载文件大小 = 返回 bytes：69084 / 69084
+PASS export_3dm → ok：{"ok":true,"value":{"filename":"model.3dm","bytes":12985,"warnings":[]}}
+PASS export_3dm 返回 model.3dm：model.3dm
+PASS 浏览器下载文件名 model.3dm：model.3dm
+PASS export_3dm 返回 bytes > 0：12985
+PASS 3dm 下载文件大小 = 返回 bytes：12985 / 12985
+PASS export_3dm 返回 warnings 数组：[]
+PASS session.export3dm 生成导入用 3dm base64
+PASS 3dm base64 非空：string:17316
+当前文档 4 个对象；3dm base64 17316 字符
+PASS 插入导入前的标记点
+PASS 标记点在当前文档里：pt-1
+PASS 未确认 import_3dm 被拦下：{"ok":false,"error":"cad.import_3dm: 这个操作不可恢复，需要用户确认后才能执行","requiresConfirmation":true,"impact":"irreversible"}
+PASS 未确认调用返回 requiresConfirmation=true：true
+PASS 未确认错误文案说明需要用户确认：cad.import_3dm: 这个操作不可恢复，需要用户确认后才能执行
+PASS 未确认导入不改文档
+PASS 确认后 import_3dm → ok：{"ok":true,"value":{"bytes":12985,"objectCount":4,"layerCount":1,"units":"m","warnings":[],"history":{"canUndo":false,"canRedo":false,"depth":0}}}
+PASS 导入返回对象数 = 导出前对象数：4 / 4
+PASS 导入返回图层数 ≥ 1：1
+PASS 导入单位 = m：m
+PASS 导入返回 warnings 数组
+PASS 导入后撤销历史归零：0
+PASS 导入替换后标记点消失（旧文档不保留）
+PASS 页面文档历史深度 = 0（替换而非合并）：0
+PASS 坏字节 import_3dm 失败：{"ok":false,"error":"不是有效的 3dm 文件（rhino3dm 无法解析这段字节）"}
+PASS 坏字节失败原因来自服务端原文：不是有效的 3dm 文件（rhino3dm 无法解析这段字节）
+PASS 导入失败不碰当前文档
+截图 /tmp/p203-02-after-import3dm.png
+控制台 error 2 条（预期 2）：[{"text":"Failed to load resource: the server responded with a status of 503 (Service Unavailable)","url":"http://127.0.0.1:5268/api/struct/state"},{"text":"Failed to load resource: the server responded with a status of 400 (Bad Request)","url":"http://127.0.0.1:5268/api/geo/import-3dm"}]
+PASS 控制台 0 非预期 error / 0 pageerror：{"console":[],"page":[]}
+PASS 0 原生弹窗（确认闸门在注册表，不靠 window.confirm）：[]
+断言：85 个，PASS 85，FAIL 0
+结果：通过
+服务端日志：6 行

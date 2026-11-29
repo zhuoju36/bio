@@ -816,6 +816,13 @@ export default {
      * 里面，AI 工具只负责按 id 调参。
      */
     const brepSession = createGeoBrepSession()
+    /**
+     * 网格内核会话（P176/M5b）：文档网格 → /api/mesh 的内核对象；
+     * 布尔/减面/修复/测量/导出都经它串行执行，换文档/删除对象时 dispose。
+     *
+     * 先于 AI 工具表创建（P203）：阶段 3 的 7 条网格工具在注册时捕获它。
+     */
+    const meshSession = createGeoMeshSession({ geoSession })
     const aiToolDisposers = []
     if (api.tools !== undefined && api.tools !== null && typeof api.tools.register === 'function') {
       const tools = createCadClientTools({
@@ -823,11 +830,24 @@ export default {
         curveSession,
         surfaceSession,
         brepSession,
+        meshSession,
         // B-rep 工具的 bodyId 来自实体会话（不是文档对象）；list_bodies 读同一快照。
         getBodies: () => session.getState(),
         // 修剪平面 = 当前工作平面 + offset；activeCPlane 在下方声明，handler 调用时已就绪。
         getCPlane: () => activeCPlane,
         getSelection: () => geoSession.getSelectedIds(),
+        /**
+         * 导出下载出口（网格 / 3dm）：工具只回 {filename, bytes}，字节与命令层
+         * 共用同一个 `downloadFile` 落成 Blob + anchor 下载。宿主没有 document
+         * （无头/旧宿主）时抛错，由工具折成可操作中文，不假装写出文件。
+         */
+        download: (result) => {
+          if (doc === null) throw new Error('当前宿主没有 document，无法创建下载链接')
+          downloadFile(doc, result.filename, {
+            dataBase64: result.bytesBase64,
+            mime: typeof result.mime === 'string' ? result.mime : 'application/octet-stream',
+          })
+        },
         notify,
       })
       for (const tool of tools) aiToolDisposers.push(api.tools.register(tool))
@@ -841,11 +861,6 @@ export default {
      * 状态栏、命令与视口共用这一个实例（`geo-snap.js` 的 createSnapSettings）。
      */
     const snapSettings = createSnapSettings()
-    /**
-     * 网格内核会话（P176/M5b）：文档网格 → /api/mesh 的内核对象；
-     * 布尔/减面/修复/测量/导出都经它串行执行，换文档/删除对象时 dispose。
-     */
-    const meshSession = createGeoMeshSession({ geoSession })
 
     /** 常驻隐藏文件框（STEP）；面板/插件卸载时移除。见 pickFile 注释。 */
     let stepFileInput = null
