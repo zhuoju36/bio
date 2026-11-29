@@ -113,6 +113,10 @@ interface SdfMesh {
 错误是**值**（`SdfKernelError { code, message, field? }`），跨 worker 原样传输；
 `isSdfKernelError` 按形状判断，HTTP 层按 `code` 决定 400/422/504/503。
 
+`meshTimeoutMs` 只约束 mesh；`createTree` / `dispose` / `heapBytes` 使用独立的
+`operationTimeoutMs`（默认 10 s）。否则把 mesh 预算调小时，超时后的重启探活会被
+同一个预算误伤，看起来像内核错误。
+
 ## 已知边界
 
 - **无限平面**不能单独出网格：`{op:'plane'}` 直接 mesh 会得到

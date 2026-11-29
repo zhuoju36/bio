@@ -45,6 +45,14 @@ import { isSdfWorkerStartup } from './worker-protocol.ts'
 const DEFAULT_STARTUP_TIMEOUT_MS = 15_000
 /** 单次 mesh 超时：60 s（192 分辨率约 3 s，留足冷启动/CI 余量）。 */
 const DEFAULT_MESH_TIMEOUT_MS = 60_000
+/**
+ * 非 mesh 操作（createTree/dispose/heapBytes）的超时：10 s。
+ *
+ * 这些操作本身是毫秒级，但 worker 刚重启时第一条消息的往返在并行全量测试/
+ * 高负载下可能被拖慢；它们不该跟 mesh 的 60 s（或被测试调小的 meshTimeoutMs）
+ * 共用同一个预算，否则“超时后探活”会把重启探针自己误判成内核异常。
+ */
+const DEFAULT_OPERATION_TIMEOUT_MS = 10_000
 
 /** worker 客户端构造参数。 */
 export interface SdfWorkerKernelOptions {
@@ -60,6 +68,8 @@ export interface SdfWorkerKernelOptions {
   readonly startupTimeoutMs?: number
   /** 单次 mesh 超时，毫秒。 */
   readonly meshTimeoutMs?: number
+  /** 非 mesh 操作（createTree/dispose/heapBytes）超时，毫秒。 */
+  readonly operationTimeoutMs?: number
 }
 
 interface ResolvedOptions {
@@ -69,6 +79,7 @@ interface ResolvedOptions {
   readonly cacheSize: number | undefined
   readonly startupTimeoutMs: number
   readonly meshTimeoutMs: number
+  readonly operationTimeoutMs: number
 }
 
 interface Pending {
@@ -107,6 +118,7 @@ export class SdfWorkerKernel implements SdfKernel {
       cacheSize: options.cacheSize,
       startupTimeoutMs: options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS,
       meshTimeoutMs: options.meshTimeoutMs ?? DEFAULT_MESH_TIMEOUT_MS,
+      operationTimeoutMs: options.operationTimeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS,
     }
   }
 
@@ -124,7 +136,7 @@ export class SdfWorkerKernel implements SdfKernel {
   async createTree(node: SdfNode): Promise<number> {
     const result = await this.#enqueue<unknown>(
       { op: 'create-tree', node },
-      this.#options.meshTimeoutMs,
+      this.#options.operationTimeoutMs,
       'create-tree',
     )
     if (typeof result !== 'number' || !Number.isInteger(result) || result <= 0) {
@@ -162,7 +174,7 @@ export class SdfWorkerKernel implements SdfKernel {
   async dispose(handle: number): Promise<void> {
     await this.#enqueue<unknown>(
       { op: 'dispose', handle },
-      this.#options.meshTimeoutMs,
+      this.#options.operationTimeoutMs,
       'dispose',
     )
   }
@@ -170,7 +182,7 @@ export class SdfWorkerKernel implements SdfKernel {
   async heapBytes(): Promise<number> {
     const result = await this.#enqueue<unknown>(
       { op: 'heap-bytes' },
-      this.#options.meshTimeoutMs,
+      this.#options.operationTimeoutMs,
       'heap-bytes',
     )
     if (typeof result !== 'number' || !Number.isFinite(result)) {

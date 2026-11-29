@@ -74,13 +74,18 @@ describe('worker 实现与队列', () => {
 
 describe('worker 超时与生命周期', () => {
   test('mesh 超时 → sdf-mesh-timeout，随后 heapBytes 自动重启 worker', async () => {
-    const timed = await createSdfKernel({ meshTimeoutMs: 5 })
+    // 只收紧 mesh 预算，且留出足够余量：5 ms 会让“超时”变成对 worker 启动/
+    // 消息往返的竞态（并行全量测试时 heapBytes 探活自己也会超时）。探活操作走
+    // 独立的 operationTimeoutMs（默认 10 s），不再受这个数值影响。
+    const meshTimeoutMs = 50
+    const timed = await createSdfKernel({ meshTimeoutMs })
     try {
       const error = await expectSdfError('sdf-mesh-timeout', () =>
         timed.mesh(SPHERE, boxBounds(1), 64, 0.02),
       )
+      assert.equal(error.code, 'sdf-mesh-timeout')
       assert.equal(error.field, 'mesh')
-      assert.ok(error.message.includes('5 ms'), error.message)
+      assert.ok(error.message.includes(`${meshTimeoutMs} ms`), error.message)
 
       // 超时丢弃了旧 worker；下一条请求应重新装载并成功。
       const heap = await timed.heapBytes()
