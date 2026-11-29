@@ -821,6 +821,115 @@ export const SHELL_STYLES = `${tokensCss()}
   cursor: default;
 }
 
+/* ── 法律声明常驻条 / 对话框（P224）──────────────────────
+ *
+ * 常驻条插在状态栏**上方**（「.bio-status-host」 的第一个子项）：它是通宽的
+ * 一行，不覆盖画布、不拦截点击；收起只是 「hidden」，状态栏的「法律声明」
+ * 入口仍在。高度固定 24px，避免文案换行把工作区挤得忽高忽低。
+ *
+ * 颜色只取 token：这里属于外壳样式，新增色值应先改 「tokens.ts」。
+ */
+.bio-legal-notice {
+  flex: none;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-2);
+  padding: 0 var(--bio-space-3);
+  background: var(--bio-bar);
+  border-top: 1px solid var(--bio-line);
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+/* 「display:flex」 会覆盖 「hidden」 的默认样式：必须显式收掉。 */
+.bio-legal-notice[hidden] {
+  display: none;
+}
+
+.bio-legal-notice-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bio-legal-notice-detail,
+.bio-legal-notice-dismiss {
+  flex: none;
+  padding: 2px var(--bio-space-2);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: transparent;
+  color: var(--bio-accent-text);
+  font: inherit;
+  font-size: var(--bio-font-xs);
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.bio-legal-notice-dismiss {
+  margin-left: auto;
+  color: var(--bio-muted);
+}
+
+.bio-legal-notice-detail:hover,
+.bio-legal-notice-dismiss:hover {
+  border-color: var(--bio-line-hover);
+  color: var(--bio-text);
+}
+
+.bio-legal-notice-detail:focus-visible,
+.bio-legal-notice-dismiss:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--bio-focus-ring);
+}
+
+/* 常驻条占一行时把 toast 抬高，避免导出提示/错误提示盖住免责声明。 */
+.bio-has-legal-notice .bio-toasts {
+  bottom: calc(var(--bio-space-7) + 24px);
+}
+
+/* 对话框正文：分节标题 + 段落 + 版本行；滚动由 「.bio-dialog-body」 负责。 */
+.bio-dialog-body.bio-legal-dialog {
+  flex-direction: column;
+  gap: var(--bio-space-3);
+  padding: var(--bio-space-4);
+  font-size: var(--bio-font-sm);
+  line-height: 1.7;
+}
+
+.bio-legal-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-1);
+}
+
+.bio-legal-heading {
+  margin: 0;
+  color: var(--bio-text);
+  font-size: var(--bio-font-sm);
+  font-weight: 600;
+}
+
+.bio-legal-text {
+  margin: 0;
+  color: var(--bio-text-dim);
+}
+
+.bio-legal-meta {
+  margin: var(--bio-space-2) 0 0;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.bio-legal-close {
+  flex: none;
+}
+
 /* ── 提示 ────────────────────────────────────────────── */
 
 .bio-toasts {
