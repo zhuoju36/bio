@@ -1,0 +1,61 @@
+# P211 三维镜像 + 阵列真机验收日志
+时间：2026-11-29T07:32:17.881Z
+端口：5274（BIO_PROFILE=arch-scheme）
+结果：PASS（56 / 56）
+
+PASS 演示服务就绪
+PASS API 初始化夹具（5 点/线/圆/拉伸面）：200
+PASS 夹具对象数 = 8：8
+PASS 功能区注册 cad3d.edit.mirror
+PASS 功能区注册 cad3d.edit.array
+PASS 镜像命令标题：镜像…
+PASS 阵列命令标题：阵列…
+PASS 未选择时镜像命令禁用
+PASS 镜像禁用原因写明先选择：先选择要变换的几何对象。
+PASS 未选择时阵列命令禁用
+PASS 选中 3 个对象后镜像/阵列可用
+PASS 镜像对话框有平面/模式两个参数
+PASS 镜像平面 4 个选项（当前 CPlane + 世界 XY/YZ/ZX）
+PASS 镜像模式 2 个选项（复制/移动）
+PASS 镜像默认平面 = 当前 CPlane
+PASS 镜像默认模式 = 复制
+PASS 镜像复制恰好一条 undo
+PASS 镜像复制按计数器生成新 id：pt-1,pt-2,pt-3,pt-4,pt-5,cv-1,cv-2,sf-1,pt-6,pt-7,pt-8,pt-9,pt-10,cv-3,cv-4,sf-2
+PASS 镜像复制点坐标 x 取反、y/z 不变：[[0,0,0],[-2,0,0],[-5,0,0],[-2,2,0],[0,2,0]]
+PASS 镜像复制直线引用新点（不是旧点）：{"kind":"line","id":"cv-3","layerId":"ly-1","start":"pt-6","end":"pt-7"}
+PASS 镜像复制圆心引用新点、法向保持 +Z：{"kind":"circle","id":"cv-4","layerId":"ly-1","center":"pt-8","normal":[0,0,1],"radius":1}
+PASS 镜像复制拉伸面引用新轮廓点、拉伸向量不变：{"kind":"extrude-surface","id":"sf-2","layerId":"ly-1","profile":["pt-6","pt-7","pt-9","pt-10"],"vector":[0,0,2]}
+PASS 镜像复制后选中副本：["cv-3","cv-4","sf-2"]
+PASS 镜像复制提示出现：已镜像复制 3 个对象（关于世界 YZ；含依赖共 8 个；一条 undo，源保留、副本已选中并进入当前图层）。
+PASS 镜像复制后源对象仍在
+PASS 切换自定义 CPlane（x=1 平面）
+PASS 自定义 CPlane 镜像移动圆心 −5 → 7
+PASS 镜像移动不新增对象
+PASS 镜像移动恰好一条 undo
+PASS 镜像移动只反射圆心、法向保持 +Z：{"center":[7,0,0],"circle":{"kind":"circle","id":"cv-4","layerId":"ly-1","center":"pt-8","normal":[0,0,1],"radius":1}}
+PASS 镜像移动圆不影响拉伸面的轮廓引用
+PASS 阵列对话框有 13 个参数（模式 + 矩形 6 + 环形 6）
+PASS 阵列总数上限内联原文：阵列总数 2500 超过上限 500；请减少某一方向的数量。
+PASS 超上限时阵列对话框保持打开
+PASS 超上限零写入
+PASS 超上限不产生 undo
+PASS 矩形阵列一次批量创建 = 一条 undo
+PASS 矩形阵列逐份推进 id：pt-11,pt-12,cv-5,pt-13,pt-14,cv-6,pt-15,pt-16,cv-7,pt-17,pt-18,cv-8
+PASS 矩形阵列副本按间距平移：[[1,0,0],[-2,1,0]]
+PASS 矩形阵列选中 4 个副本根对象：["cv-5","cv-6","cv-7","cv-8"]
+PASS 2×2 = 4 个副本（含零位移那份）
+PASS 矩形阵列提示出现：已阵列复制（矩形 4 份；含依赖共 12 个；一条 undo，源保留、副本已选中）。
+PASS 环形数量范围内联原文：环形数量须为 2–200 的整数。
+PASS 环形数量非法零写入
+PASS 环形阵列一次批量创建 = 一条 undo
+PASS 环形阵列 90° 副本把 (2,0,0) 转到 (0,2,0)：[[0,0,0],[0,2,0]]
+PASS 环形阵列选中 4 个副本根对象：["cv-9","cv-10","cv-11","cv-12"]
+PASS 直线总数 = 源 1 + 镜像 1 + 矩形 4 + 环形 4：10
+PASS 四次操作累计 4 条 undo：1 → 5
+PASS 连撤后历史深度回到初始值：1
+PASS 连撤后只剩夹具对象：pt-1,pt-2,pt-3,pt-4,pt-5,cv-1,cv-2,sf-1
+PASS 连撤后原始点坐标还原：[5,0,0]
+PASS 连撤后源直线端点还原
+PASS 0 pageerror
+PASS 0 非预期 console error：[]
+PASS 0 原生 dialog
