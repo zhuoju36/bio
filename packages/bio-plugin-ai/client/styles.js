@@ -6,8 +6,10 @@
  * **必须 `position: fixed`**（见 `packages/bio-ui/src/types.ts` 的槽位约定）——
  * 普通子元素溢出会被裁剪，画不出来。
  *
- * 颜色一律走外壳的 CSS 变量（`--bio-line` / `--bio-accent` / …），
- * 只有少数设计稿里外壳没有对应变量的取值才写死，避免两套主题色。
+ * 颜色一律走外壳的 CSS 变量（`--bio-line` / `--bio-accent` / …）：T2 起
+ * 深色/浅色两套 token 由外壳按 `data-theme` 切换，插件面板只读变量就自动
+ * 跟随。少数 `var(--bio-x, #fallback)` 里的十六进制是**兜底值**（宿主没装
+ * 外壳样式时用），不是第三套主题色。
  *
  * 尺寸：
  *
@@ -63,8 +65,8 @@ export const ASSISTANT_STYLES = `
 }
 
 .bio-ai-chip.is-warn {
-  border-color: #5a4520;
-  color: #ffd9a0;
+  border-color: var(--bio-warn-border);
+  color: var(--bio-warn);
 }
 
 .bio-ai-slash {
@@ -120,7 +122,7 @@ export const ASSISTANT_STYLES = `
 }
 
 .bio-ai-state.is-waiting {
-  color: #ffd9a0;
+  color: var(--bio-warn);
 }
 
 .bio-ai-state.is-unread {
@@ -193,10 +195,10 @@ export const ASSISTANT_STYLES = `
   z-index: 30;
   display: flex;
   flex-direction: column;
-  border: 1px solid #2a6a8c;
+  border: 1px solid var(--bio-accent-border);
   border-radius: 9px;
-  background: #0e1a24;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), inset 0 0 0 1px #12313f;
+  background: var(--bio-panel);
+  box-shadow: 0 10px 30px var(--bio-shadow-strong), inset 0 0 0 1px var(--bio-accent-dim);
   overflow: hidden;
 }
 
@@ -209,13 +211,13 @@ export const ASSISTANT_STYLES = `
   align-items: center;
   justify-content: space-between;
   padding: 7px 11px;
-  background: #12313f;
-  color: #bfe6ff;
+  background: var(--bio-accent-dim);
+  color: var(--bio-accent-text);
   font-size: 12px;
 }
 
 .bio-ai-proposal-count {
-  color: #9fd0ea;
+  color: var(--bio-accent-text);
   font-variant-numeric: tabular-nums;
 }
 
@@ -249,10 +251,10 @@ export const ASSISTANT_STYLES = `
 .bio-ai-proposal-warn {
   margin: 0 11px 8px;
   padding: 6px 9px;
-  border: 1px solid #4a3a1c;
+  border: 1px solid var(--bio-warn-border);
   border-radius: 6px;
-  background: #2a2418;
-  color: #ffd9a0;
+  background: color-mix(in srgb, var(--bio-warn) 14%, transparent);
+  color: var(--bio-warn);
   font-size: 12px;
 }
 
@@ -266,7 +268,7 @@ export const ASSISTANT_STYLES = `
   overflow: auto;
   border: 1px solid var(--bio-line, #26313d);
   border-radius: 6px;
-  background: #0b1118;
+  background: var(--bio-field);
 }
 
 .bio-ai-proposal-evidence.is-hidden {
@@ -276,7 +278,7 @@ export const ASSISTANT_STYLES = `
 .bio-ai-proposal-evidence pre {
   margin: 0;
   padding: 8px 10px;
-  color: #a9b8c6;
+  color: var(--bio-text-dim);
   font: 11.5px/1.55 ui-monospace, Menlo, Consolas, monospace;
   white-space: pre-wrap;
 }
@@ -291,7 +293,7 @@ export const ASSISTANT_STYLES = `
   padding: 5px 12px;
   border: 1px solid var(--bio-line, #26313d);
   border-radius: 6px;
-  background: #141c25;
+  background: var(--bio-control-bg);
   color: var(--bio-text, #d8e2ec);
   font: inherit;
   font-size: 12.5px;
@@ -299,9 +301,9 @@ export const ASSISTANT_STYLES = `
 }
 
 .bio-ai-btn.is-primary {
-  border-color: #2a8fbf;
-  background: #1c5f83;
-  color: #eaf8ff;
+  border-color: var(--bio-accent-border);
+  background: var(--bio-accent-dim);
+  color: var(--bio-accent-text-strong);
   font-weight: 600;
 }
 
@@ -321,9 +323,9 @@ export const ASSISTANT_STYLES = `
   z-index: 20;
   display: flex;
   flex-direction: column;
-  background: #0c1117;
+  background: var(--bio-bg);
   border-top: 1px solid var(--bio-line, #26313d);
-  box-shadow: 0 -12px 28px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 -12px 28px var(--bio-shadow);
 }
 
 .bio-ai-drawer.is-hidden {
@@ -424,14 +426,14 @@ export const ASSISTANT_STYLES = `
 }
 
 .bio-ai-av.is-me {
-  background: #1b2836;
-  color: #a9b8c6;
+  background: var(--bio-chip-bg);
+  color: var(--bio-text-dim);
 }
 
 .bio-ai-av.is-ai {
-  background: #12313f;
+  background: var(--bio-accent-dim);
   color: var(--bio-accent, #4cc2ff);
-  box-shadow: inset 0 0 0 1px #1d4a63;
+  box-shadow: inset 0 0 0 1px var(--bio-accent-border);
 }
 
 .bio-ai-bubble {
@@ -453,8 +455,8 @@ export const ASSISTANT_STYLES = `
   padding: 6px 9px;
   border: 1px solid var(--bio-line, #26313d);
   border-radius: 7px;
-  background: #111923;
-  color: #a9b8c6;
+  background: var(--bio-field);
+  color: var(--bio-text-dim);
   font: 12px/1.6 ui-monospace, Menlo, Consolas, monospace;
 }
 
@@ -485,13 +487,13 @@ export const ASSISTANT_STYLES = `
   flex-direction: column;
   gap: 6px;
   padding: 8px;
-  border: 1px solid rgba(255, 208, 143, 0.45);
+  border: 1px solid var(--bio-warn-border);
   border-radius: 7px;
-  background: #1b1710;
+  background: color-mix(in srgb, var(--bio-warn) 12%, transparent);
 }
 
 .bio-ai-confirm-text {
-  color: #ffd08f;
+  color: var(--bio-warn);
   font-size: 11.5px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -530,7 +532,7 @@ export const ASSISTANT_STYLES = `
   justify-content: space-between;
   gap: 10px;
   padding: 3px 0;
-  border-bottom: 1px dashed #18212b;
+  border-bottom: 1px dashed var(--bio-line);
   font-size: 12px;
 }
 
@@ -555,20 +557,20 @@ export const ASSISTANT_STYLES = `
   padding: 4px 7px;
   border: 1px solid var(--bio-line, #26313d);
   border-radius: 5px;
-  background: #131c26;
-  color: #a9b8c6;
+  background: var(--bio-chip-bg);
+  color: var(--bio-text-dim);
   font: 11.5px/1 ui-monospace, Menlo, Consolas, monospace;
 }
 
 .bio-ai-tool-chip.is-read {
-  border-color: #2a6a8c;
-  color: #bfe6ff;
-  background: #12313f;
+  border-color: var(--bio-accent-border);
+  color: var(--bio-accent-text);
+  background: var(--bio-accent-dim);
 }
 
 .bio-ai-tool-chip.is-warn {
-  border-color: #5a4520;
-  color: #ffd9a0;
+  border-color: var(--bio-warn-border);
+  color: var(--bio-warn);
 }
 
 .bio-ai-ctx-hint {
@@ -580,7 +582,7 @@ export const ASSISTANT_STYLES = `
 
 .bio-ai-ctx-warn {
   margin: 4px 0 0;
-  color: #ffd9a0;
+  color: var(--bio-warn);
   font-size: 11.5px;
   line-height: 1.6;
 }

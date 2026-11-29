@@ -97,6 +97,13 @@ export const PLATFORM_MESSAGES = {
     'settings.language': '界面语言',
     'settings.language.description': '切换后立即生效，并随其它界面设置一起记住。',
     'settings.language.hint': '语言只影响界面文案，不改变文档里的数据与单位。',
+    'settings.theme': '主题',
+    'settings.theme.description': '深色、浅色或跟随系统；只影响界面配色。',
+    'settings.theme.hint': '3D 视口保持原有配色；切换立即生效并记住。',
+    'settings.theme.dark': '深色',
+    'settings.theme.light': '浅色',
+    'settings.theme.system': '跟随系统',
+    'theme.changed': '主题已切换为{name}',
     'settings.empty': '尚无设置项。',
     'workspace.none': '无工作区',
     'status.ready': '就绪',
@@ -170,6 +177,13 @@ export const PLATFORM_MESSAGES = {
     'settings.language': 'Language', // needs-review
     'settings.language.description': 'Applies immediately and is remembered with other interface settings.', // needs-review
     'settings.language.hint': 'Language only changes interface text; document data and units are unchanged.', // needs-review
+    'settings.theme': 'Theme', // needs-review
+    'settings.theme.description': 'Dark, light, or follow the system; affects interface colors only.', // needs-review
+    'settings.theme.hint': 'The 3D viewport keeps its colors; the change applies immediately and is remembered.', // needs-review
+    'settings.theme.dark': 'Dark', // needs-review
+    'settings.theme.light': 'Light', // needs-review
+    'settings.theme.system': 'Follow system', // needs-review
+    'theme.changed': 'Theme switched to {name}', // needs-review
     'settings.empty': 'No settings yet.', // needs-review
     'workspace.none': 'No workspace', // needs-review
     'status.ready': 'Ready', // needs-review

@@ -42,13 +42,17 @@ export * from './i18n.ts'
 export { createShell } from './shell.ts'
 export { SHELL_STYLES } from './styles.ts'
 export {
+  BASE_TOKENS,
   COLOR_TOKEN_NAMES,
   CONTROL_TOKEN_NAMES,
   DURATION_TOKEN_NAMES,
   FONT_TOKEN_NAMES,
   RADIUS_TOKEN_NAMES,
+  RESOLVED_THEMES,
   SPACE_TOKEN_NAMES,
+  THEME_COLORS,
   designTokens,
+  themeCss,
   tokensCss,
 } from './tokens.ts'
 export type {
@@ -58,8 +62,29 @@ export type {
   DurationTokenName,
   FontTokenName,
   RadiusTokenName,
+  ResolvedTheme,
   SpaceTokenName,
+  ThemeCssOptions,
 } from './tokens.ts'
+export {
+  THEME_PREFERENCES,
+  THEME_STORAGE_KEY,
+  applyThemeToDocument,
+  createThemeService,
+  createThemeSettingsSection,
+  isThemePreference,
+  readStoredTheme,
+  resolveTheme,
+  writeStoredTheme,
+} from './theme.ts'
+export type {
+  ThemeListener,
+  ThemePreference,
+  ThemeService,
+  ThemeServiceOptions,
+  ThemeState,
+  ThemeStore,
+} from './theme.ts'
 export { injectStylesOnce } from './inject-styles.ts'
 export type { InjectStylesOptions, StylesDisposer } from './inject-styles.ts'
 export { PRIMITIVES_STYLES } from './primitives-styles.ts'
