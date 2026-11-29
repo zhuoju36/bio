@@ -1,0 +1,19 @@
+{
+  "$comment": "P226 vendor 产物清单：check-wasm.mjs 用它验证 SHA-256 与体积。重编 wasm 后同步更新（步骤见 SOURCE_OFFER.md）。",
+  "libfiveCommit": "918387a9220dbac2f7ab32fb35e274c6794439cf",
+  "wrapperVersion": "bio-sdf-wrapper@1",
+  "emsdk": "4.0.14",
+  "eigen": "3.4.0",
+  "boost": "1.74.0",
+  "libfiveLicense": "MPL-2.0",
+  "artifacts": {
+    "dist/libfive_sdf.mjs": {
+      "bytes": 159261,
+      "sha256": "9dbdf25e786eddcb54019591ecaf9c89c55b75e00e7fb9a809044163dd6d58d8"
+    },
+    "dist/libfive_sdf.wasm": {
+      "bytes": 841166,
+      "sha256": "dbf902d469ab96c7f13fb5a04d6c3bf3ec0b3f9cba45039a3d2a840092dc7ca4"
+    }
+  }
+}

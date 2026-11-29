@@ -1,5 +1,10 @@
 node_modules/
 dist/
+
+# bio-sdf 的 libfive wasm 是随包分发的预编译产物（MPL Source Code Form 义务
+# 需要它可重建/可获取），必须入库；给上面的全局 dist/ 忽略开一个例外。
+!packages/bio-sdf/vendor/libfive/dist/
+!packages/bio-sdf/vendor/libfive/dist/**
 *.tsbuildinfo
 .DS_Store
 *.log
