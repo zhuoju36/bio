@@ -74,9 +74,13 @@ import {
 } from './geo-snap.js'
 import { SECTION_OFFSET_LIMIT } from './geo-section.js'
 import {
+  SURFACE_CREATE_LABELS,
   SURFACE_TRIM_KEEP_SIDES,
   SURFACE_TRIM_KEEP_SIDE_LABELS,
   SURFACE_TRIM_OFFSET_LIMIT,
+  buildExtrudeVector,
+  buildRevolveAxis,
+  surfaceOptionsFromFields,
 } from './geo-surface-commands.js'
 
 /** 点对话框稳定 id（平台按 id 保证单实例）。 */
@@ -140,6 +144,21 @@ export const GEO_MESH_EXPORT_DIALOG_ID = 'bio-plugin-cad3d.geo.mesh-export'
 
 /** 曲面修剪对话框稳定 id（P192/M3 收尾）。 */
 export const GEO_SURFACE_TRIM_DIALOG_ID = 'bio-plugin-cad3d.geo.surface-trim'
+
+/**
+ * 按曲线创建曲面的六个对话框稳定 id（P238）。
+ *
+ * 与旧的点选对话框（`bio-plugin-cad3d.geo.extrude-surface` 等）分开：旧命令
+ * 保留兼容，新命令是主入口；两套窗口不能互相提层。
+ */
+export const GEO_SURFACE_CREATE_DIALOG_IDS = Object.freeze({
+  planar: 'bio-plugin-cad3d.surface.planar',
+  extrude: 'bio-plugin-cad3d.surface.extrude',
+  revolve: 'bio-plugin-cad3d.surface.revolve',
+  loft: 'bio-plugin-cad3d.surface.loft',
+  sweep: 'bio-plugin-cad3d.surface.sweep',
+  patch: 'bio-plugin-cad3d.surface.patch',
+})
 
 /** B-rep 六种编辑的参数对话框稳定 id（P181/M4）。 */
 export const GEO_BREP_DIALOG_IDS = Object.freeze({
@@ -2347,6 +2366,216 @@ export function openRevolveSurfaceDialog(api, options = {}) {
     actionText: '创建旋转面',
     submitText: '创建',
     busyText: '创建中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/* ─────────────────── 按曲线创建曲面对话框（P238） ─────────────────── */
+
+/**
+ * 各 kind 的数值参数（单位：米 / 度）。
+ *
+ * planar/loft/sweep/patch 的参数就是"选中的曲线"，没有额外数值；extrude 用
+ * 方向 + 距离（比直接填 dx/dy/dz 更接近"沿法向拉 3 米"的建模意图），revolve
+ * 用轴原点/方向 + 角度（建筑习惯用度，文档存弧度）。
+ */
+const SURFACE_CREATE_NUMERIC_FIELDS = Object.freeze({
+  planar: [],
+  extrude: [
+    { key: 'dx', label: '方向 X', param: 'dx', value: '0' },
+    { key: 'dy', label: '方向 Y', param: 'dy', value: '0' },
+    { key: 'dz', label: '方向 Z', param: 'dz', value: '1' },
+    { key: 'distance', label: '距离（m）', param: 'distance', value: '1' },
+  ],
+  revolve: [
+    { key: 'ox', label: '轴原点 X（m）', param: 'ox', value: '0' },
+    { key: 'oy', label: '轴原点 Y（m）', param: 'oy', value: '0' },
+    { key: 'oz', label: '轴原点 Z（m）', param: 'oz', value: '0' },
+    { key: 'dx', label: '方向 X', param: 'dx', value: '0' },
+    { key: 'dy', label: '方向 Y', param: 'dy', value: '0' },
+    { key: 'dz', label: '方向 Z', param: 'dz', value: '1' },
+    { key: 'angle', label: '角度（°）', param: 'angle', value: '360' },
+  ],
+  loft: [],
+  sweep: [],
+  patch: [],
+})
+
+/**
+ * 三个通用生成选项（P238 先**透传**）。
+ *
+ * `closed` / `solid` 目前只作为 options 的布尔键保存并随 surface-spec 透出，
+ * 内核还没有对应语义；额外 JSON 给未来的封口/缝合容差留口子。三者都写进
+ * `options`，文档层不解释——避免"UI 上设了、一存就丢"。
+ */
+const SURFACE_CREATE_OPTION_FIELDS = Object.freeze([
+  {
+    key: 'closed',
+    label: '生成选项：闭合 closed（透传）',
+    param: 'closed',
+    control: 'checkbox',
+    value: false,
+  },
+  {
+    key: 'solid',
+    label: '生成选项：实体 solid（透传）',
+    param: 'solid',
+    control: 'checkbox',
+    value: false,
+  },
+  {
+    key: 'extraOptions',
+    label: '额外选项（JSON 扁平标量，可留空）',
+    param: 'extraOptions',
+    control: 'textarea',
+    rows: 2,
+    value: '',
+    placeholder: '{"cap":true}',
+    parse: (text) => (typeof text === 'string' ? text : ''),
+  },
+])
+
+const SURFACE_CREATE_HINTS = Object.freeze({
+  planar:
+    '平面面 = 1 条闭合平面曲线（外边界）。内核 planar 只支持单环；多选会内联报错、零写入。',
+  extrude: '方向向量会先归一化再乘距离；距离必须大于 0。',
+  revolve: '轴方向不能为零；角度在 (0, 360] 度之间，360 表示整圈。',
+  loft: '各截面顶点数必须一致；顺序 = 当前选择的顺序（第 1 条是第 1 截面）。',
+  sweep: '按闭合性自动识别：闭合的那条是轮廓，开放的那条是轨道；顺序不限。',
+  patch: '按环顺序选 4 条边界曲线；2–3 条会内联报错并零写入（v4 只支持四边）。',
+})
+
+function surfaceCreateFieldIndex(fields, key) {
+  const index = fields.findIndex((field) => field.key === key)
+  return index < 0 ? 0 : index
+}
+
+/**
+ * 打开「按曲线创建曲面」对话框（P238）：六种曲面共用一套表单外壳。
+ *
+ * 与旧的点选对话框的分工：轮廓/截面/边界**已经由当前选择给出**，对话框只收
+ * 数值参数与生成选项。提交时 `perform` 会重新读当前选择（对话框非模态，用户
+ * 可能刚改选），选择非法则内联报错、**零请求**；服务端失败原文也留在表单里。
+ *
+ * `<form data-geo-dialog="surface-planar|surface-extrude|…">` 是验收脚本的稳定
+ * 定位点；数值参数带 `data-geo-param`，选项用 `closed`/`solid`/`extraOptions`。
+ *
+ * @param {object} api 客户端插件 facade（需要 openDialog）
+ * @param {{
+ *   kind: 'planar'|'extrude'|'revolve'|'loft'|'sweep'|'patch',
+ *   selectionText?: string,
+ *   initialError?: string|null,
+ *   hintText?: string,
+ *   perform: (values:object)=>Promise<object>,
+ * }} options
+ */
+export function openSurfaceCreateDialog(api, options = {}) {
+  const kind = options.kind
+  const label = SURFACE_CREATE_LABELS[kind]
+  if (label === undefined) {
+    const message = `未知的曲面创建类型：${String(kind)}。`
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const numericFields = (SURFACE_CREATE_NUMERIC_FIELDS[kind] ?? []).map((field) => ({
+    ...field,
+  }))
+  // 平面面的 v4 schema 没有 options 字段：不显示三个生成选项，避免"设了但发不出"。
+  const optionFields = kind === 'planar' ? [] : SURFACE_CREATE_OPTION_FIELDS
+  const fields = [...numericFields, ...optionFields]
+  const selectionText =
+    typeof options.selectionText === 'string' && options.selectionText !== ''
+      ? options.selectionText
+      : '按当前选择创建。'
+  const hintText =
+    typeof options.hintText === 'string' && options.hintText !== ''
+      ? options.hintText
+      : kind === 'planar'
+        ? `${SURFACE_CREATE_HINTS[kind]} 平面面 v4 schema 没有 options 字段，因此不提供生成选项。`
+        : SURFACE_CREATE_HINTS[kind]
+
+  const shell = openDialogShell(api, {
+    id: GEO_SURFACE_CREATE_DIALOG_IDS[kind],
+    title: `创建${label}`,
+    description: `${selectionText}；提交时按当前选择复核，失败不写文档。`,
+    dialogKind: `surface-${kind}`,
+    actionText: `创建${label}`,
+    hintText:
+      `${selectionText}。${hintText}` +
+      (kind === 'planar'
+        ? ''
+        : ' 生成选项（closed/solid/额外 JSON）先随对象保存，内核按已知键读取。'),
+    fields,
+    submitText: '创建',
+    busyText: '创建中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  // 打开时选择已非法：先把原因写在表单里（仍是可修改的窗口，不是假成功）。
+  if (typeof options.initialError === 'string' && options.initialError !== '') {
+    shell.error.textContent = options.initialError
+    shell.error.hidden = false
+  }
+
+  wireForm(api, shell, {
+    fields: [
+      ...numericFields.map((field) => ({ key: field.key, label: field.label })),
+      ...(kind === 'planar'
+        ? []
+        : [
+            { key: 'closed', label: '闭合 closed', parse: (value) => value === true },
+            { key: 'solid', label: '实体 solid', parse: (value) => value === true },
+            {
+              key: 'extraOptions',
+              label: '额外选项',
+              parse: (text) => (typeof text === 'string' ? text : ''),
+            },
+          ]),
+    ],
+    validate: (values) => {
+      const extra = surfaceOptionsFromFields(values)
+      if (!extra.ok) {
+        return { message: extra.message, index: fields.length - 1 }
+      }
+      if (kind === 'extrude') {
+        const vector = buildExtrudeVector(values)
+        if (!vector.ok) {
+          return {
+            message: vector.message,
+            index: surfaceCreateFieldIndex(fields, vector.field ?? 'distance'),
+          }
+        }
+      }
+      if (kind === 'revolve') {
+        const axis = buildRevolveAxis({ ...values, angleDegrees: values.angle })
+        if (!axis.ok) {
+          return {
+            message: axis.message,
+            index: surfaceCreateFieldIndex(fields, axis.field ?? 'angle'),
+          }
+        }
+      }
+      return null
+    },
+    perform: (values) => {
+      const extra = surfaceOptionsFromFields(values)
+      if (!extra.ok) return extra
+      return options.perform({
+        ...values,
+        // revolve 对话框字段叫 angle（度），纯 builder 的契约是 angleDegrees。
+        ...(kind === 'revolve' ? { angleDegrees: values.angle } : {}),
+        options: extra.options,
+      })
+    },
+    onSuccess: (result) => {
+      const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
+      api.notify?.(`已创建${label}${created}。`, 'info')
+    },
+    actionText: `创建${label}`,
+    submitText: '创建',
+    busyText: '创建中…',
+    inlineFailure: true,
   })
   return { ok: true, opened: true }
 }
