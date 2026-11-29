@@ -1,0 +1,149 @@
+演示服务 PID=3886396（端口 5280，数据 /tmp/p227-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5280
+PASS 演示服务就绪（arch-scheme）
+PASS API 造 13 个对象（点/线/圆/拉伸面/网格/四种注释）：200
+PASS 夹具对象数 13：13
+PASS API 建第二图层 ly-2：200
+PASS API 把圆/拉伸面放到 ly-2：200
+PASS API 造组 A（pt-1 / pt-2 / cv-1）：200
+PASS 左栏项目浏览器 + 右栏属性 + 三维视口已挂载
+PASS 左栏 data-role=project-browser
+PASS 左栏顶部显示工作台名称（建筑方案）：建筑方案
+PASS 左栏顶部显示工作区：工作区：未选择工作区
+PASS 5 个页签：模型/图层/组/注释/视图：模型/图层/组/注释/视图
+PASS 左栏默认宽度 280（localStorage）：280
+PASS 左栏实际列宽 = 内容宽 + 3px 分隔条：283
+PASS 模型树显示 13 个对象：13
+PASS 模型树按 2 个图层分组：2
+PASS 模型树含默认图层：▾
+默认图层
+11
+当前
+◉
+🔓
+◎
+✕ | ▾
+墙体
+2
+◉
+🔓
+◎
+✕
+PASS 模型树含墙体图层：▾
+默认图层
+11
+当前
+◉
+🔓
+◎
+✕ | ▾
+墙体
+2
+◉
+🔓
+◎
+✕
+PASS 默认图层对象数 11：11
+PASS 墙体图层对象数 2：2
+PASS 模型树含对象行 pt-1
+PASS 模型树含对象行 cv-1
+PASS 模型树含对象行 sf-1
+PASS 模型树含对象行 ms-1
+PASS 模型树含对象行 an-1
+PASS 模型树含对象行 an-4
+PASS 对象行显示类型（sf-1 拉伸面）：◉
+🔓
+▥
+sf-1
+拉伸面
+截图 p227-01-overview.png
+PASS 右栏 .bio-geo-panel 仍在
+PASS 右栏已移除对象列表
+PASS 右栏已移除图层列表
+PASS 右栏保留属性区 .bio-geo-props
+PASS 右栏保留 P217 只读测量区
+PASS 右栏标题为「属性」
+PASS 搜索 id=an-1 命中 1 行：1
+PASS 搜索类型中文「线性尺寸」命中 1 行：1
+PASS 清空搜索恢复 13 行：13
+PASS 行内可见按钮把 pt-4 写成 style.visible=false（一条 undo）
+PASS 隐藏对象行灰显（is-hidden-row）
+PASS 可见性筛选「仅隐藏」只显示 pt-4
+PASS 行内锁定按钮把 pt-4 写成 style.locked=true
+PASS 锁定筛选「仅锁定」只显示 pt-4
+截图 p227-02-model-filter.png
+PASS 点击对象行选中 pt-1：pt-1
+PASS Shift 范围选择 pt-1…pt-4 共 4 个：4
+PASS Ctrl 点击 pt-2 取消一项，剩 3 个：3
+PASS 点击行选中 cv-1 并双向同步到视口状态
+PASS 右栏属性显示 cv-1：选中对象 |  | ID | cv-1 | 类型 | 直线 | 名称 | — | 图层 | 默认图层 | 组 | 组A | 可见 | 是 | 锁定 | 否 | 起点 | (0.000, 0.000, 0.000) m | 终点 | (3.000, 0.000, 0.000) m | 长度 | 3.000 m |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS 视口/调试选择 sf-1 后左栏行高亮（双向同步）
+PASS 右键打开对象菜单
+PASS 右键菜单七项齐全：重命名…/隐藏/隔离/锁定/移到图层…/编组…/删除
+PASS 重命名弹出平台输入对话框（非原生 prompt）
+PASS 右键重命名写入 style.name=主线（一条 undo）
+PASS 模型树行显示新名称：◉
+🔓
+／
+主线
+直线
+主线
+PASS 右键隐藏 cv-1
+PASS 拖对象到图层行改归属（layers/assign 一条 undo）
+PASS ly-2 对象数变为 3：3
+截图 p227-03-drag-layer.png
+PASS 图层页有旧选择器 data-role=geo-layers
+PASS 图层页 2 行：2
+PASS 默认层显示「当前」徽标
+PASS 点击图层行选中该层对象：pt-3,cv-2,sf-1
+PASS 图层页「设为当前」生效
+PASS 图层颜色改为 #112233
+PASS 删除当前层被保护并给出原文：图层 ly-2 是当前图层，不能删除；请先切换到其它图层
+PASS 删除失败后 ly-2 仍在
+截图 p227-04-layers.png
+PASS 组页有 1 个组：1
+PASS 组行显示名称与成员数：组A | 3 个成员 | ◎ | ◌ | ✂
+PASS 点击组行选中整组 3 个成员：3
+PASS 隔离组 A：其余 10 个对象隐藏：{"active":true,"count":3}
+PASS 组页「取消编组」清空成员 group
+PASS 取消编组后组列表为空
+PASS 组页空态提示
+截图 p227-05-groups.png
+PASS 注释页显示 4 条注释：4
+PASS 线性尺寸测量值 3.00 m：线性尺寸 · 3.00 m
+PASS 标高测量值 2.000 m：标高 · 2.000 m
+PASS 点击注释行选中文字对象
+截图 p227-06-annotations.png
+PASS 视图页命名视图空态
+PASS CPlane 4 个预设：4
+PASS CPlane 命名列表空态
+PASS 点击 CPlane 预设 Top 生效
+PASS 点击 CPlane 预设 World XY 生效
+截图 p227-07-views.png
+PASS 历史列表显示最近多次操作：15
+PASS 历史列表有唯一当前指针
+PASS 当前指针 = 最新操作 depth：18 vs 18
+PASS 历史里有上一步记录可点
+PASS 选中上一步后「撤销到此」可点
+PASS 撤销到此把 pt-5 的锁定回退
+PASS 浏览器历史指针同步回退：{"entries":[{"depth":4,"label":"批量更新几何对象"},{"depth":5,"label":"更新点"},{"depth":6,"label":"更新点"},{"depth":7,"label":"更新点"},{"depth":8,"label":"更新点"},{"depth":9,"label":"更新线"},{"depth":10,"label":"批量更新几何对象"},{"depth":11,"label":"更新线"},{"depth":12,"label":"移动对象到图层"},{"depth":13,"label":"切换当前图层"},{"depth":14,"label":"更新图层"},{"depth":15,"label":"批量更新几何对象"},{"depth":16,"label":"批量更新几何对象"},{"depth":17,"label":"批量更新几何对象"},{"depth":18,"label":"更新点"}],"position":17,"baselineDepth":3,"maxDepth":18,"limit":20}
+PASS 按 [ 收起左栏
+PASS [ 把 collapsed.left=true 写入 localStorage
+PASS 再按 [ 展开左栏
+PASS 按 ] 收起右栏
+PASS 再按 ] 展开右栏
+PASS 拖动分隔条 40px 后左栏宽 320：320
+截图 p227-08-collapsed-history.png
+PASS 刷新后左栏宽度仍为 320：320
+PASS 刷新后实际列宽恢复 320+3：323
+PASS 刷新后左栏仍展开
+PASS 0 pageerror
+PASS 0 非预期 console error
+PASS 0 原生 dialog
+
+断言：97/97 通过
+
+# P227 验收日志（左侧项目浏览器）
+- 时间：2026-11-29T12:25:54.256Z
+- 端口：5280（BIO_PROFILE=arch-scheme）
+- 结论：PASS（97/97，失败 0）

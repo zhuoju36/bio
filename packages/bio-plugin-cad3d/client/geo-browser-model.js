@@ -1,0 +1,434 @@
+/**
+ * 左栏「项目浏览器」的**纯逻辑**：搜索/筛选、按图层分组、注释行、组行、
+ * 以及撤销历史的客户端缓存。
+ *
+ * 为什么单独一层：
+ *  - 浏览器 DOM 逻辑重，Node 里测不了；但“搜索命中哪些对象”“历史第几条是
+ *    当前指针”这些规则必须能直接跑单测；
+ *  - 左栏是**视图**，不另存文档副本：这里所有函数都只读
+ *    `geo-session` 的文档快照，返回派生行，不缓存对象本身。
+ */
+
+import {
+  GEO_CURVE_KINDS,
+  GEO_KIND_LABELS,
+  GEO_SURFACE_KINDS,
+  effectiveGeoStyle,
+  findObject,
+  layerRows,
+} from './geo-model.js'
+
+/** 注释对象的四种 kind（与 `bio-geo` 的 `isAnnotationKind` 同一清单）。 */
+export const ANNOTATION_KINDS = Object.freeze(['linear-dimension', 'text', 'leader', 'level'])
+
+/** 注释类型的中文名；模型树与注释页共用同一份词表。 */
+export const ANNOTATION_LABELS = Object.freeze({
+  'linear-dimension': '线性尺寸',
+  text: '文字',
+  leader: '引线',
+  level: '标高',
+})
+
+/** 左栏五个页签（顺序即渲染顺序）。 */
+export const BROWSER_TABS = Object.freeze([
+  { key: 'model', title: '模型' },
+  { key: 'layers', title: '图层' },
+  { key: 'groups', title: '组' },
+  { key: 'annotations', title: '注释' },
+  { key: 'views', title: '视图' },
+])
+
+/** 模型树一页最多渲染多少行（≥500 对象时用「显示更多」翻页）。 */
+export const MODEL_PAGE_SIZE = 200
+
+/** 历史列表最多保留多少条（需求：最近 20 条）。 */
+export const HISTORY_LIMIT = 20
+
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function styleOf(object) {
+  return isRecord(object?.style) ? object.style : {}
+}
+
+/** 对象名称：`style.name`（服务端可持久化）优先，空串表示未命名。 */
+export function objectNameOf(object) {
+  const name = styleOf(object).name
+  return typeof name === 'string' ? name.trim() : ''
+}
+
+/** 行主标签：有名称显示名称，否则显示 id。 */
+export function objectLabelOf(object) {
+  const name = objectNameOf(object)
+  return name === '' ? String(object?.id ?? '') : name
+}
+
+/** 类型中文名；注释和几何共用一张表。 */
+export function objectKindLabelOf(kind) {
+  return ANNOTATION_LABELS[kind] ?? GEO_KIND_LABELS[kind] ?? String(kind ?? '')
+}
+
+/** 对象是否注释。 */
+export function isAnnotationObject(object) {
+  return ANNOTATION_KINDS.includes(object?.kind)
+}
+
+/**
+ * 模型树的对象分类：点 / 曲线 / 曲面 / 网格 / 注释。
+ *
+ * `groupObjects`（右栏旧实现）不含注释；这里补上，需求明确要求模型树按
+ * “点/曲线/曲面/实体/网格/注释”分类，有则显示。
+ */
+export function modelCategoryOf(kind) {
+  if (kind === 'point') return 'points'
+  if (GEO_CURVE_KINDS.includes(kind)) return 'curves'
+  if (GEO_SURFACE_KINDS.includes(kind)) return 'surfaces'
+  if (kind === 'mesh') return 'meshes'
+  if (ANNOTATION_KINDS.includes(kind)) return 'annotations'
+  return 'other'
+}
+
+/** 搜索文本：id + 名称 + kind + 中文类型名，全部小写。 */
+export function objectSearchText(object) {
+  const kind = typeof object?.kind === 'string' ? object.kind : ''
+  return [String(object?.id ?? ''), objectNameOf(object), kind, objectKindLabelOf(kind)]
+    .join(' ')
+    .toLowerCase()
+}
+
+/**
+ * 浏览器过滤：搜索 + 可见性 + 锁定状态。
+ *
+ * `visibility`：`all` / `visible` / `hidden`；`locked`：`all` / `locked` /
+ * `unlocked`。可见/锁定用 **ByLayer 有效值**（图层隐藏/锁定也算），与视口
+ * 拾取口径一致——否则“列表里亮着、点不中”会让人以为列表坏了。
+ */
+export function filterBrowserObjects(document, options = {}) {
+  if (!isRecord(document) || !Array.isArray(document.objects)) return []
+  const search = typeof options.search === 'string' ? options.search.trim().toLowerCase() : ''
+  const visibility = options.visibility ?? 'all'
+  const locked = options.locked ?? 'all'
+  const result = []
+  for (const object of document.objects) {
+    if (!isRecord(object) || typeof object.id !== 'string') continue
+    if (search !== '' && !objectSearchText(object).includes(search)) continue
+    const effective = effectiveGeoStyle(document, object)
+    if (visibility === 'visible' && effective.visible !== true) continue
+    if (visibility === 'hidden' && effective.visible !== false) continue
+    if (locked === 'locked' && effective.locked !== true) continue
+    if (locked === 'unlocked' && effective.locked === true) continue
+    result.push(object)
+  }
+  return result
+}
+
+/**
+ * 按图层分组（图层顺序取 `layerRows` 的 order，对象保持文档顺序）。
+ *
+ * 只返回**过滤后仍有对象**的图层；空图层留给图层页签，不在模型树里占位置。
+ * 找不到图层的对象（坏文档）归入“未分配”，不丢行。
+ */
+export function groupBrowserObjectsByLayer(document, objects, options = {}) {
+  if (!Array.isArray(objects)) return []
+  const rows = layerRows(document)
+  const byId = new Map()
+  const groups = rows.map((layer) => {
+    const group = {
+      id: layer.id,
+      name: layer.name,
+      current: layer.current === true,
+      visible: layer.visible !== false,
+      locked: layer.locked === true,
+      color: typeof layer.color === 'string' ? layer.color : '',
+      objects: [],
+    }
+    byId.set(layer.id, group)
+    return group
+  })
+  const unassigned = {
+    id: '',
+    name: '未分配图层',
+    current: false,
+    visible: true,
+    locked: false,
+    color: '',
+    objects: [],
+  }
+  for (const object of objects) {
+    const group = byId.get(object?.layerId)
+    if (group === undefined) unassigned.objects.push(object)
+    else group.objects.push(object)
+  }
+  if (options.includeEmpty === true) {
+    const all = [...groups]
+    if (unassigned.objects.length > 0) all.push(unassigned)
+    return all
+  }
+  const nonEmpty = groups.filter((group) => group.objects.length > 0)
+  if (unassigned.objects.length > 0) nonEmpty.push(unassigned)
+  return nonEmpty
+}
+
+/** 某图层上的对象 id（文档顺序）；图层页点击行时用来整层选中。 */
+export function layerObjectIds(document, layerId) {
+  if (!isRecord(document) || !Array.isArray(document.objects)) return []
+  return document.objects
+    .filter((object) => isRecord(object) && object.layerId === layerId && typeof object.id === 'string')
+    .map((object) => object.id)
+}
+
+function pointOf(document, id) {
+  const object = findObject(document, id)
+  return object !== undefined && object.kind === 'point' && Array.isArray(object.point)
+    ? object.point
+    : undefined
+}
+
+function distance(left, right) {
+  if (!Array.isArray(left) || !Array.isArray(right)) return undefined
+  const dx = (left[0] ?? 0) - (right[0] ?? 0)
+  const dy = (left[1] ?? 0) - (right[1] ?? 0)
+  const dz = (left[2] ?? 0) - (right[2] ?? 0)
+  return Math.sqrt(dx * dx + dy * dy + dz * dz)
+}
+
+/**
+ * 注释行：类型 + 显示文字 + 测量值。
+ *
+ * 与 `resolveAnnotation`（bio-geo）同口径，但客户端不 import bio-geo：
+ * 尺寸 = 两端点距离；文字/引线直接取 `text`；标高 = 锚点 Z 或覆盖值。
+ * 引用缺失（坏文档）时测量值为 undefined，行仍显示，不吞掉对象。
+ */
+export function annotationRow(document, object) {
+  if (!isAnnotationObject(object)) return null
+  const kind = object.kind
+  const style = styleOf(object)
+  const precision = Number.isInteger(object.precision) && object.precision >= 0 ? object.precision : 3
+  let measurement
+  let text = ''
+  if (kind === 'linear-dimension') {
+    measurement = distance(pointOf(document, object.start), pointOf(document, object.end))
+    text =
+      typeof object.textOverride === 'string' && object.textOverride !== ''
+        ? object.textOverride
+        : measurement === undefined
+          ? ''
+          : measurement.toFixed(precision)
+  } else if (kind === 'text' || kind === 'leader') {
+    text = typeof object.text === 'string' ? object.text : ''
+  } else if (kind === 'level') {
+    const point = pointOf(document, object.point)
+    measurement = Array.isArray(point) ? point[2] : undefined
+    text =
+      typeof object.textOverride === 'string' && object.textOverride !== ''
+        ? object.textOverride
+        : measurement === undefined
+          ? ''
+          : measurement.toFixed(precision)
+  }
+  return {
+    id: object.id,
+    name: objectNameOf(object),
+    kind,
+    kindLabel: ANNOTATION_LABELS[kind] ?? kind,
+    measurement,
+    measurementText: measurement === undefined ? '' : `${measurement.toFixed(precision)} m`,
+    text,
+    group: typeof style.group === 'string' ? style.group.trim() : '',
+  }
+}
+
+/** 文档里的注释行（模型树与注释页共用）。 */
+export function annotationRows(document) {
+  if (!isRecord(document) || !Array.isArray(document.objects)) return []
+  const rows = []
+  for (const object of document.objects) {
+    const row = annotationRow(document, object)
+    if (row !== null) rows.push(row)
+  }
+  return rows
+}
+
+/**
+ * 组行：名称 + 成员数 + 成员 id。
+ *
+ * 组名沿用 P212 的 `style.group`；空串 = 无组。顺序按组名首次出现的文档顺序。
+ */
+export function groupRows(document) {
+  if (!isRecord(document) || !Array.isArray(document.objects)) return []
+  const order = []
+  const byName = new Map()
+  for (const object of document.objects) {
+    if (!isRecord(object) || typeof object.id !== 'string') continue
+    const name = typeof object.style?.group === 'string' ? object.style.group.trim() : ''
+    if (name === '') continue
+    let row = byName.get(name)
+    if (row === undefined) {
+      row = { name, ids: [] }
+      byName.set(name, row)
+      order.push(name)
+    }
+    row.ids.push(object.id)
+  }
+  return order.map((name) => {
+    const row = byName.get(name)
+    return { name, count: row.ids.length, ids: [...row.ids] }
+  })
+}
+
+/** 当前激活的命名视图/工作平面在左栏列表里显示“当前”徽标。 */
+export function activeNameOf(value) {
+  return typeof value === 'string' && value !== '' ? value : null
+}
+
+/**
+ * 撤销历史的**客户端缓存**。
+ *
+ * 服务端历史只暴露 `depth / canUndo / canRedo / undoLabel`（栈顶一条），
+ * 没有“最近 20 条标签”的接口，也不允许改 `/api/geo`。所以左栏在会话
+ * 事件上缓存标签：
+ *  - 首次观察记录 `baselineDepth`，之前的历史没有标签，不伪造；
+ *  - depth 增加 → 依次补标签（跳变时中间条目用“未命名操作”）；
+ *  - depth 减少（undo）→ 指针回退，标签留在缓存里（redo 还能对上）；
+ *  - 同 depth 但 `undoLabel` 变了 → 覆盖当前条目标签；
+ *  - depth 归 0（新文档/全部撤销）→ 清空，避免把旧文档的标签带过来。
+ *
+ * 返回的 `canUndoTo(depth)` 只在“缓存里确实有这条”且不是当前指针时成立；
+ * 调用方据此决定显示“撤销到此”还是只读。
+ */
+export function createUndoHistoryCache(options = {}) {
+  const limit =
+    Number.isInteger(options.limit) && options.limit > 0 ? options.limit : HISTORY_LIMIT
+  let entries = []
+  let position = 0
+  let baselineDepth = 0
+  let previousDepth = 0
+  let initialized = false
+
+  function snapshot() {
+    return {
+      entries: entries.map((entry) => ({ ...entry })),
+      position,
+      baselineDepth,
+      maxDepth: entries.length > 0 ? entries[entries.length - 1].depth : baselineDepth,
+      limit,
+    }
+  }
+
+  function trim() {
+    if (entries.length <= limit) return
+    entries = entries.slice(entries.length - limit)
+    // 被裁掉的条目不再可点：把 baseline 抬到最早保留条目的前一位。
+    baselineDepth = Math.max(baselineDepth, entries[0].depth - 1)
+  }
+
+  function record(history) {
+    const depth =
+      isRecord(history) && Number.isInteger(history.depth) && history.depth >= 0
+        ? history.depth
+        : 0
+    const rawLabel = isRecord(history) && typeof history.undoLabel === 'string'
+      ? history.undoLabel.trim()
+      : ''
+    if (!initialized) {
+      baselineDepth = depth
+      previousDepth = depth
+      position = depth
+      initialized = true
+      return snapshot()
+    }
+    if (depth === 0) {
+      entries = []
+      baselineDepth = 0
+      position = 0
+      previousDepth = 0
+      return snapshot()
+    }
+    if (depth > previousDepth) {
+      if (depth > previousDepth + 1) {
+        // 一次跨多步（典型是首屏加载：面板先看到 depth=0，文档随后带着
+        // 既有历史回来）。中间步骤没有观察过，不能编造“未命名操作”；
+        // 只保留本次能对上的栈顶标签，并把 baseline 抬到它前一步。
+        entries = []
+        baselineDepth = depth - 1
+        entries.push({ depth, label: rawLabel !== '' ? rawLabel : '未命名操作' })
+        position = depth
+        previousDepth = depth
+        trim()
+        return snapshot()
+      }
+      // 前进（redo 或撤销后的新写）：先丢掉旧指针之后的标签，再按本次
+      // 响应里的栈顶标签重建；这样 redo 与“撤销后新写”都不会留下两套标签。
+      entries = entries.filter((entry) => entry.depth <= previousDepth)
+      for (let level = previousDepth + 1; level <= depth; level += 1) {
+        const label = level === depth && rawLabel !== '' ? rawLabel : '未命名操作'
+        entries.push({ depth: level, label })
+      }
+      entries.sort((left, right) => left.depth - right.depth)
+      position = depth
+    } else if (depth < previousDepth) {
+      // 撤销：指针回退，但保留更晚的标签（redo 还能对上），列表里灰显。
+      if (depth <= baselineDepth) {
+        baselineDepth = depth
+        entries = []
+      }
+      position = depth
+    } else {
+      if (rawLabel !== '' && depth > baselineDepth) {
+        const index = entries.findIndex((entry) => entry.depth === depth)
+        if (index >= 0) entries[index] = { depth, label: rawLabel }
+        else entries.push({ depth, label: rawLabel })
+      }
+      position = depth
+    }
+    previousDepth = depth
+    trim()
+    return snapshot()
+  }
+
+  function canUndoTo(depth) {
+    if (!Number.isInteger(depth)) return false
+    if (depth <= baselineDepth || depth >= position) return false
+    return entries.some((entry) => entry.depth === depth)
+  }
+
+  return {
+    record,
+    snapshot,
+    canUndoTo,
+    reset() {
+      entries = []
+      position = 0
+      baselineDepth = 0
+      previousDepth = 0
+      initialized = false
+      return snapshot()
+    },
+  }
+}
+
+/**
+ * 历史列表的展示行：最近 `limit` 条，倒序（最新在上）。
+ *
+ * 当前指针 = `position` 对应的条目；撤销掉的历史仍保留（可 redo），但
+ * 指针之后的行灰显并标注“已撤销”。
+ */
+export function historyListRows(snapshot, limit = HISTORY_LIMIT) {
+  if (!isRecord(snapshot) || !Array.isArray(snapshot.entries)) {
+    return { rows: [], position: 0, baselineDepth: 0 }
+  }
+  const rows = snapshot.entries
+    .slice(Math.max(0, snapshot.entries.length - limit))
+    .map((entry) => ({
+      ...entry,
+      current: entry.depth === snapshot.position,
+      undone: entry.depth > snapshot.position,
+      canUndoTo: entry.depth > snapshot.baselineDepth && entry.depth < snapshot.position,
+    }))
+  return {
+    rows: rows.reverse(),
+    position: snapshot.position,
+    baselineDepth: snapshot.baselineDepth,
+  }
+}

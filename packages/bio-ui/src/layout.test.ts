@@ -16,15 +16,15 @@ import {
   parseLayoutState,
 } from './layout.ts'
 
-test('布局：默认尺寸与设计稿一致（248 / 312 / 148），默认全部展开', () => {
+test('布局：默认尺寸（左 280 项目浏览器 / 右 312 / 底 148），默认全部展开', () => {
   const layout = createShellLayout()
-  assert.equal(layout.state.left, 248)
+  assert.equal(layout.state.left, 280)
   assert.equal(layout.state.right, 312)
   assert.equal(layout.state.bottom, 148)
   assert.deepEqual(layout.state.collapsed, { left: false, right: false, bottom: false })
 })
 
-test('布局：拖拽范围夹取（左 180–420 / 右 260–460 / 底 90–360）', () => {
+test('布局：拖拽范围夹取（左 240–360 / 右 260–460 / 底 90–360）', () => {
   assert.equal(clampSlotSize('left', 10), SLOT_SIZE_LIMITS.left.min)
   assert.equal(clampSlotSize('left', 9999), SLOT_SIZE_LIMITS.left.max)
   assert.equal(clampSlotSize('right', 1), SLOT_SIZE_LIMITS.right.min)
@@ -93,7 +93,7 @@ test('布局：持久化值损坏时退回默认布局并告警，不抛错', ()
   const warnings: string[] = []
   const broken = parseLayoutState('{不是 JSON', (message) => warnings.push(message))
   assert.deepEqual(broken, {
-    left: 248,
+    left: 280,
     right: 312,
     bottom: 148,
     collapsed: { left: false, right: false, bottom: false },
@@ -309,7 +309,7 @@ test('布局：功能区选项卡/折叠写进同一个持久化对象，刷新�
     ribbon: { tab: string; collapsed: boolean }
   }
   // 同一个 key：功能区状态不能另开一个 storage key（两份状态会互相覆盖）
-  assert.equal(persisted.left, 248, '栏宽不能被功能区状态挤掉')
+  assert.equal(persisted.left, 280, '栏宽不能被功能区状态挤掉')
   assert.deepEqual(persisted.ribbon, { tab: 'load', collapsed: true })
 
   const second = createShellLayout({ store })
