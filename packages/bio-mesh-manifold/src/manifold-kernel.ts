@@ -47,6 +47,7 @@ import {
   remeshMesh,
   removeDegenerateTriangles,
   repairMesh,
+  smoothMesh,
   unweldMeshByAngle,
   unweldMeshEdges,
   validateMeshData,
@@ -70,9 +71,14 @@ import type {
   MeshKernel,
   MeshMeasure,
   MeshNormalMode,
+  MeshRebuildResult,
+  MeshReduceResult,
   MeshRepairResult,
+  MeshSmoothOutcome,
+  MeshSmoothResult,
   RemeshOptions,
   SimplifyOptions,
+  SmoothOptions,
   UnweldOptions,
   WeldOptions,
 } from '@zhuoju36/bio-mesh'
@@ -83,8 +89,15 @@ const KERNEL_VERSION = 'manifold-3d@3.5.5 + meshoptimizer@1.3.0'
 /** 减面缺省目标比例：减半。 */
 const DEFAULT_TARGET_RATIO = 0.5
 
-/** 减面缺省相对误差上界：1%。 */
-const DEFAULT_TARGET_ERROR = 0.01
+/**
+ * 目标驱动的减面（比例或面数）缺省误差上界：1（100%）。
+ *
+ * meshoptimizer 在误差超过 `target_error` 时会**提前停住**：粗网格上沿用 1%
+ * 会得到"要减半却只减掉几个面"的结果（实测 16 段圆柱 half 只从 64 → 60）。
+ * 用户给的是面数目标，误差只是可选的额外约束——只有显式给 `targetError`
+ * 才收紧。实际误差由 `stats.resultError` 如实回报。
+ */
+const TARGET_DRIVEN_ERROR = 1
 
 /**
  * manifold-3d wasm 网格内核。
@@ -145,21 +158,51 @@ export class ManifoldMeshKernel implements MeshKernel {
     }
   }
 
-  async simplify(id: MeshId, options: SimplifyOptions): Promise<MeshInfo> {
+  async simplify(id: MeshId, options: SimplifyOptions): Promise<MeshReduceResult> {
     this.ensureOpen()
     const mesh = this.getMesh(id)
-    const targetRatio = options.targetRatio ?? (options.targetError === undefined ? undefined : DEFAULT_TARGET_RATIO)
-    const targetError = options.targetError ?? DEFAULT_TARGET_ERROR
-    if (targetRatio === undefined) {
+    const hasRatio = options.targetRatio !== undefined
+    const hasCount = options.targetTriangleCount !== undefined
+    if (hasRatio && hasCount) {
       throw meshError(
         'mesh-invalid-parameter',
-        'simplify 至少需要 targetRatio 或 targetError',
+        'targetRatio 与 targetTriangleCount 只能给一个（按百分比或按面数）',
+        'targetTriangleCount',
+      )
+    }
+    // 保留旧语义：只给 targetError 时按默认 50% 减面（"误差优先"仍需要一个比例）。
+    if (!hasRatio && !hasCount && options.targetError === undefined) {
+      throw meshError(
+        'mesh-invalid-parameter',
+        'simplify 至少需要 targetRatio、targetTriangleCount 或 targetError',
         'options',
       )
     }
-    if (!Number.isFinite(targetRatio) || targetRatio <= 0 || targetRatio > 1) {
-      throw meshError('mesh-invalid-parameter', 'targetRatio 必须在 (0,1] 内', 'targetRatio')
+    if (hasRatio) {
+      const targetRatio = options.targetRatio
+      if (typeof targetRatio !== 'number' || !Number.isFinite(targetRatio) || targetRatio <= 0 || targetRatio > 1) {
+        throw meshError('mesh-invalid-parameter', 'targetRatio 必须在 (0,1] 内', 'targetRatio')
+      }
     }
+    if (hasCount) {
+      const targetTriangleCount = options.targetTriangleCount
+      if (
+        typeof targetTriangleCount !== 'number' ||
+        !Number.isInteger(targetTriangleCount) ||
+        targetTriangleCount < 1
+      ) {
+        throw meshError(
+          'mesh-invalid-parameter',
+          `targetTriangleCount 必须是正整数（当前 ${String(targetTriangleCount)}）`,
+          'targetTriangleCount',
+        )
+      }
+    }
+    // 目标面数模式下误差上界默认放到 1（100%）：面数才是用户给的硬约束，
+    // 若沿用 0.01，meshoptimizer 会在误差超限处提前停住（实测圆柱目标 6 却只
+    // 减到 66）。显式给 targetError 时按用户给的误差走——两者冲突时以误差为准，
+    // 实际面数由 stats.afterTriangles 如实报告，不把"目标"冒充成"结果"。
+    const targetError = options.targetError ?? TARGET_DRIVEN_ERROR
     if (!Number.isFinite(targetError) || targetError < 0) {
       throw meshError('mesh-invalid-parameter', 'targetError 必须是有限非负数', 'targetError')
     }
@@ -168,21 +211,27 @@ export class ManifoldMeshKernel implements MeshKernel {
     if (triangleCount === 0) {
       throw meshError('mesh-invalid-parameter', '空网格无法减面', 'meshId')
     }
-    const targetTriangleCount = Math.max(
-      1,
-      Math.min(triangleCount, Math.round(triangleCount * targetRatio)),
-    )
+    // 面数封顶：减面只能减不能加，超过输入的请求按输入数处理（不报错——用户
+    // 往往拿一个通用目标撞到大网格上）。比例四舍五入到最近整数。
+    const targetTriangles = hasCount
+      ? Math.max(1, Math.min(triangleCount, options.targetTriangleCount ?? 1))
+      : Math.max(
+          1,
+          Math.min(triangleCount, Math.round(triangleCount * (options.targetRatio ?? DEFAULT_TARGET_RATIO))),
+        )
     let simplifiedIndices: Uint32Array
+    let resultError = 0
     try {
-      const [result] = MeshoptSimplifier.simplify(
+      const [result, error] = MeshoptSimplifier.simplify(
         normalized.indices,
         normalized.positions,
         3,
-        targetTriangleCount * 3,
+        targetTriangles * 3,
         targetError,
         ['LockBorder'],
       )
       simplifiedIndices = new Uint32Array(result)
+      resultError = Number.isFinite(error) ? error : 0
     } catch (error) {
       throw errorFromUnknown(error, 'mesh-operation-failed', '减面失败', 'meshId')
     }
@@ -190,10 +239,20 @@ export class ManifoldMeshKernel implements MeshKernel {
       throw meshError('mesh-operation-failed', '减面结果为空', 'meshId')
     }
     const simplified = compactMesh(buildMeshData(normalized.positions, simplifiedIndices))
-    return this.storeMesh(simplified)
+    const info = this.storeMesh(simplified)
+    return {
+      meshId: info.meshId,
+      info,
+      stats: {
+        beforeTriangles: triangleCount,
+        afterTriangles: info.triangleCount,
+        targetTriangles,
+        resultError,
+      },
+    }
   }
 
-  async remesh(id: MeshId, options: RemeshOptions): Promise<MeshInfo> {
+  async remesh(id: MeshId, options: RemeshOptions): Promise<MeshRebuildResult> {
     this.ensureOpen()
     const mesh = this.getMesh(id)
     // 先修复：焊接/去退化/统一朝向是重网格的前置条件；remeshMesh 内部会再走一遍
@@ -201,11 +260,43 @@ export class ManifoldMeshKernel implements MeshKernel {
     const repaired = repairMesh(mesh)
     try {
       const result = remeshMesh(repaired.mesh, options)
-      return this.storeMesh(result.mesh)
+      const info = this.storeMesh(result.mesh)
+      return {
+        meshId: info.meshId,
+        info,
+        stats: {
+          beforeTriangles: result.inputTriangles,
+          afterTriangles: result.outputTriangles,
+          targetEdgeLength: result.targetEdgeLength,
+          targetTriangleCount: result.targetTriangleCount,
+          iterations: result.iterations,
+          warnings: result.warnings,
+        },
+      }
     } catch (error) {
       if (isMeshKernelError(error)) throw error
       throw errorFromUnknown(error, 'mesh-operation-failed', '重网格失败', 'meshId')
     }
+  }
+
+  /**
+   * 平滑（M2）：Laplacian / Taubin，只改顶点位置。产生**新** id，输入保留。
+   *
+   * 纯函数负责参数校验与几何决策；这里只存结果并回传统计，异常归一化为
+   * `mesh-operation-failed`（参数错误保持 400 原样）。
+   */
+  async smooth(id: MeshId, options?: SmoothOptions): Promise<MeshSmoothResult> {
+    this.ensureOpen()
+    const source = this.getMesh(id)
+    let outcome: MeshSmoothOutcome
+    try {
+      outcome = smoothMesh(source, options)
+    } catch (error) {
+      if (isMeshKernelError(error)) throw error
+      throw errorFromUnknown(error, 'mesh-operation-failed', '网格平滑失败', 'meshId')
+    }
+    const info = this.storeMesh(outcome.mesh)
+    return { meshId: info.meshId, info, stats: outcome.stats }
   }
 
   async repair(id: MeshId): Promise<MeshRepairResult> {

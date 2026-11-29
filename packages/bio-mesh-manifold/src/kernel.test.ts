@@ -168,10 +168,10 @@ describe('manifold-3d 内核：减面（meshoptimizer）', () => {
     close(source.volume, Math.PI * 0.25, Math.PI * 0.25 * 0.01)
 
     const simplified = await kernel.simplify(source.meshId, { targetRatio: 0.5 })
-    assert.equal(simplified.triangleCount, 128)
-    close(simplified.triangleCount / source.triangleCount, 0.5)
-    assert.equal(simplified.manifold, true)
-    const relativeError = Math.abs(simplified.volume - source.volume) / source.volume
+    assert.equal(simplified.info.triangleCount, 128)
+    close(simplified.info.triangleCount / source.triangleCount, 0.5)
+    assert.equal(simplified.info.manifold, true)
+    const relativeError = Math.abs(simplified.info.volume - source.volume) / source.volume
     assert.ok(relativeError < 0.01, `体积相对误差 ${relativeError} 应 < 1%`)
     // 源网格保留。
     assert.equal((await kernel.measure(source.meshId)).triangleCount, 256)
@@ -180,9 +180,9 @@ describe('manifold-3d 内核：减面（meshoptimizer）', () => {
   test('只给 targetError 时按默认 50% 减面；非法参数显式拒绝', async () => {
     const source = await kernel.createMesh(cylinderMesh(64))
     const simplified = await kernel.simplify(source.meshId, { targetError: 0.005 })
-    assert.ok(simplified.triangleCount < source.triangleCount)
-    assert.ok(simplified.triangleCount > 0)
-    assert.equal(simplified.manifold, true)
+    assert.ok(simplified.info.triangleCount < source.triangleCount)
+    assert.ok(simplified.info.triangleCount > 0)
+    assert.equal(simplified.info.manifold, true)
 
     await expectKernelError('mesh-invalid-parameter', () =>
       kernel.simplify(source.meshId, {}),
@@ -196,6 +196,111 @@ describe('manifold-3d 内核：减面（meshoptimizer）', () => {
     await expectKernelError('mesh-invalid-parameter', () =>
       kernel.simplify(source.meshId, { targetRatio: 0.5, targetError: -0.1 }),
     )
+  })
+
+  test('M2 目标面数：targetTriangleCount 6 命中目标，统计回显 before/target/after', async () => {
+    const source = await kernel.createMesh(cylinderMesh(64))
+    const reduced = await kernel.simplify(source.meshId, { targetTriangleCount: 6 })
+    assert.equal(reduced.stats.beforeTriangles, 256)
+    assert.equal(reduced.stats.targetTriangles, 6)
+    assert.equal(reduced.stats.afterTriangles, reduced.info.triangleCount)
+    assert.ok(reduced.info.triangleCount >= 4, `实际 ${reduced.info.triangleCount}`)
+    assert.ok(reduced.info.triangleCount <= 12, `实际 ${reduced.info.triangleCount}`)
+    assert.equal(reduced.info.manifold, true)
+    assert.ok(Number.isFinite(reduced.stats.resultError))
+    assert.notEqual(reduced.meshId, source.meshId)
+    // 输入保留。
+    assert.equal((await kernel.measure(source.meshId)).triangleCount, 256)
+  })
+
+  test('M2 目标驱动的比例在粗网格上也命中；显式 targetError 才收紧', async () => {
+    const source = await kernel.createMesh(cylinderMesh(16))
+    assert.equal(source.triangleCount, 64)
+    const halved = await kernel.simplify(source.meshId, { targetRatio: 0.5 })
+    assert.equal(halved.info.triangleCount, 32)
+    assert.equal(halved.stats.targetTriangles, 32)
+    // 显式误差 0：meshoptimizer 一步都不减（说明 targetError 仍然作数）。
+    const stopped = await kernel.simplify(source.meshId, { targetRatio: 0.5, targetError: 0 })
+    assert.ok(
+      stopped.info.triangleCount >= 60,
+      `误差 0 应几乎不减，实际 ${stopped.info.triangleCount}`,
+    )
+  })
+
+  test('M2 目标面数：超过输入时封顶；比例与面数互斥、面数必须正整数', async () => {
+    const source = await kernel.createMesh(cylinderMesh(8))
+    assert.equal(source.triangleCount, 32)
+    const capped = await kernel.simplify(source.meshId, { targetTriangleCount: 9999 })
+    assert.equal(capped.stats.targetTriangles, 32)
+
+    const both = await expectKernelError('mesh-invalid-parameter', () =>
+      kernel.simplify(source.meshId, { targetRatio: 0.5, targetTriangleCount: 10 }),
+    )
+    assert.equal(both.field, 'targetTriangleCount')
+    for (const targetTriangleCount of [0, -3, 2.5, Number.NaN]) {
+      const error = await expectKernelError('mesh-invalid-parameter', () =>
+        kernel.simplify(source.meshId, { targetTriangleCount }),
+      )
+      assert.equal(error.field, 'targetTriangleCount')
+    }
+  })
+})
+
+describe('manifold-3d 内核：平滑（M2/P248）', () => {
+  test('立方体保特征平滑：新 id、统计、顶点不动、源保留', async () => {
+    const source = await kernel.createMesh(unitCube())
+    const smoothed = await kernel.smooth(source.meshId, { iterations: 5 })
+    assert.notEqual(smoothed.meshId, source.meshId)
+    assert.equal(smoothed.stats.method, 'laplacian')
+    assert.equal(smoothed.stats.iterations, 5)
+    assert.equal(smoothed.stats.pinnedFeatureVertices, 8, '立方体 8 个顶点都在折痕上')
+    assert.equal(smoothed.stats.movedVertices, 0)
+    assert.equal(smoothed.info.triangleCount, 12)
+    assert.equal(smoothed.info.manifold, true)
+    close(smoothed.info.volume, 1, 1e-9)
+    // 源网格保留。
+    assert.equal((await kernel.readMesh(source.meshId)).positions.length / 3, 8)
+    assert.equal((await kernel.readMesh(smoothed.meshId)).positions.length / 3, 8)
+  })
+
+  test('关掉保特征：Laplacian 收缩、Taubin 更接近原体积；缺省参数可用', async () => {
+    const source = await kernel.createMesh(unitCube())
+    const laplacian = await kernel.smooth(source.meshId, {
+      iterations: 10,
+      preserveFeatures: false,
+    })
+    const taubin = await kernel.smooth(source.meshId, {
+      method: 'taubin',
+      iterations: 10,
+      preserveFeatures: false,
+    })
+    assert.ok(
+      laplacian.stats.volumeAfter < laplacian.stats.volumeBefore,
+      `Laplacian 应收缩：${laplacian.stats.volumeBefore} → ${laplacian.stats.volumeAfter}`,
+    )
+    assert.ok(
+      taubin.stats.volumeAfter > laplacian.stats.volumeAfter,
+      'Taubin 应更接近原体积',
+    )
+    assert.equal(taubin.stats.manifold, true)
+
+    const defaults = await kernel.smooth(source.meshId)
+    assert.equal(defaults.stats.method, 'laplacian')
+    assert.equal(defaults.stats.iterations, 10)
+    assert.equal(defaults.stats.factor, 0.5)
+  })
+
+  test('非法方法/参数与不存在 id 显式拒绝', async () => {
+    const source = await kernel.createMesh(unitCube())
+    const method = await expectKernelError('mesh-invalid-parameter', () =>
+      kernel.smooth(source.meshId, { method: 'bilateral' as never }),
+    )
+    assert.equal(method.field, 'method')
+    const factor = await expectKernelError('mesh-invalid-parameter', () =>
+      kernel.smooth(source.meshId, { factor: 2 }),
+    )
+    assert.equal(factor.field, 'factor')
+    await expectKernelError('mesh-not-found', () => kernel.smooth('mesh-999999', {}))
   })
 })
 

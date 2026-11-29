@@ -5024,6 +5024,10 @@ export default {
       'mesh.cleanup': 'cleanup',
       'mesh.normals': 'normals',
       'mesh.fillholes': 'fillHoles',
+      // M2/P248：减面 / 平滑 / 重建走同一条"预览 → 应用"通道。
+      'mesh.reduce': 'simplify',
+      'mesh.smooth': 'smooth',
+      'mesh.rebuild': 'remesh',
     })
 
     let meshEditPromptActive = false
@@ -5092,6 +5096,12 @@ export default {
           `补 ${stats.filledHoles ?? 0} 洞（+${stats.addedTriangles ?? 0} 三角` +
             `${(stats.skippedHoles ?? 0) > 0 ? `，跳过 ${stats.skippedHoles} 环` : ''}）`,
         )
+      } else if (op === 'simplify') {
+        details.push(formatMeshReduceDetail(result, stats))
+      } else if (op === 'smooth') {
+        details.push(formatMeshSmoothDetail(stats))
+      } else if (op === 'remesh') {
+        details.push(formatMeshRebuildDetail(stats))
       }
       const beforeVertex = Number.isFinite(result.beforeVertexCount)
         ? result.beforeVertexCount
@@ -5107,11 +5117,18 @@ export default {
         beforeTriangle !== undefined
           ? `三角 ${beforeTriangle} → ${result.triangleCount}`
           : `三角 ${result.triangleCount}`
-      const manifoldText = stats.manifold === true ? '流形' : '非流形'
+      // 边界边/流形只在有数据时播报：减面/重建的 stats 不带边界边，硬写 0 会
+      // 把开口网格说成"闭合"；流形优先用 stats，其次用 info（M2 的 ops 带 info）。
+      const manifoldValue =
+        typeof stats.manifold === 'boolean' ? stats.manifold : result.info?.manifold
+      const manifoldText =
+        manifoldValue === true ? '流形' : manifoldValue === false ? '非流形' : '流形未知'
+      const metrics = Number.isFinite(stats.boundaryEdges)
+        ? `边界边 ${stats.boundaryEdges}、${manifoldText}`
+        : manifoldText
       return (
         `网格${label}预览（${details.join('；')}）：${vertexText}，${triangleText}；` +
-        `边界边 ${stats.boundaryEdges ?? 0}、${manifoldText}。` +
-        '点「应用」写入文档（一条 undo），或「取消」。'
+        `${metrics}。点「应用」写入文档（一条 undo），或「取消」。`
       )
     }
 
@@ -5128,9 +5145,15 @@ export default {
       if (result.op === 'fillHoles') {
         details.push(`补 ${stats.filledHoles ?? 0} 洞（+${stats.addedTriangles ?? 0} 三角）`)
       }
+      if (result.op === 'simplify') details.push(formatMeshReduceDetail(result, stats))
+      if (result.op === 'smooth') details.push(formatMeshSmoothDetail(stats))
+      if (result.op === 'remesh') details.push(formatMeshRebuildDetail(stats))
+      const boundaryText = Number.isFinite(stats.boundaryEdges)
+        ? `、边界边 ${stats.boundaryEdges}`
+        : ''
       return (
         `已应用网格${label} ${result.id}：${details.join('；')}；` +
-        `顶点 ${result.vertexCount}、三角 ${result.triangleCount}、边界边 ${stats.boundaryEdges ?? 0}` +
+        `顶点 ${result.vertexCount}、三角 ${result.triangleCount}${boundaryText}` +
         '（一条 undo，可用 u 撤销）。'
       )
     }
@@ -5173,12 +5196,118 @@ export default {
           cancel,
         ]
       }
+      if (op === 'simplify') {
+        return [
+          { label: '比例 25%', value: 'mesh.reduce ratio 0.25' },
+          { label: '比例 50%', value: 'mesh.reduce ratio 0.5' },
+          { label: '目标面数 200', value: 'mesh.reduce faces 200' },
+          apply,
+          cancel,
+        ]
+      }
+      if (op === 'smooth') {
+        return [
+          { label: 'Laplacian', value: 'mesh.smooth laplacian' },
+          { label: 'Taubin（抗收缩）', value: 'mesh.smooth taubin' },
+          { label: '迭代 20', value: 'mesh.smooth iterations 20' },
+          { label: '边界可动', value: 'mesh.smooth boundary off' },
+          apply,
+          cancel,
+        ]
+      }
+      if (op === 'remesh') {
+        return [
+          { label: '按边长 0.25 m', value: 'mesh.rebuild length 0.25' },
+          { label: '按面数 500', value: 'mesh.rebuild faces 500' },
+          { label: '迭代 5', value: 'mesh.rebuild iterations 5' },
+          apply,
+          cancel,
+        ]
+      }
       return [apply, cancel]
     }
 
-    /** 操作名 → 命令族 token（`fillHoles` → `fillholes`）。 */
+    /** 减面摘要：目标面数 + 实际误差（meshoptimizer 的 resultError）。 */
+    function formatMeshReduceDetail(result, stats) {
+      const before = Number.isFinite(result?.beforeTriangleCount)
+        ? result.beforeTriangleCount
+        : undefined
+      const after = Number.isFinite(result?.triangleCount)
+        ? result.triangleCount
+        : Number.isFinite(result?.info?.triangleCount)
+          ? result.info.triangleCount
+          : undefined
+      const target = Number.isFinite(stats?.targetTriangles)
+        ? `目标 ${stats.targetTriangles} 三角`
+        : '目标自动'
+      const error = Number.isFinite(stats?.resultError)
+        ? `，误差 ${formatNumber(stats.resultError * 100, 2)}%`
+        : ''
+      const counts =
+        before !== undefined && after !== undefined
+          ? `三角 ${before} → ${after}`
+          : after !== undefined
+            ? `三角 ${after}`
+            : '完成'
+      return `减面（${target}${error}）：${counts}`
+    }
+
+    /** 平滑摘要：方法/轮数、移动与钉住数、最大位移、体积变化。 */
+    function formatMeshSmoothDetail(stats) {
+      const method = stats?.method === 'taubin' ? 'Taubin' : 'Laplacian'
+      const iterations = Number.isFinite(stats?.iterations) ? stats.iterations : '?'
+      const factor = Number.isFinite(stats?.factor) ? formatNumber(stats.factor, 2) : '0.5'
+      const moved = Number.isFinite(stats?.movedVertices) ? stats.movedVertices : 0
+      const pinnedBoundary = Number.isFinite(stats?.pinnedBoundaryVertices)
+        ? stats.pinnedBoundaryVertices
+        : 0
+      const pinnedFeature = Number.isFinite(stats?.pinnedFeatureVertices)
+        ? stats.pinnedFeatureVertices
+        : 0
+      const displacement = Number.isFinite(stats?.maxDisplacement)
+        ? `${formatNumber(stats.maxDisplacement * 1000, 2)} mm`
+        : '—'
+      const volume =
+        Number.isFinite(stats?.volumeBefore) && Number.isFinite(stats?.volumeAfter)
+          ? `，体积 ${formatVolume(stats.volumeBefore)} → ${formatVolume(stats.volumeAfter)}`
+          : ''
+      return (
+        `${method} ${iterations} 轮（步长 ${factor}）：移动 ${moved} 顶点，` +
+        `钉住边界 ${pinnedBoundary} / 特征 ${pinnedFeature}，最大位移 ${displacement}${volume}`
+      )
+    }
+
+    /** 重建摘要：目标边长/面数、实际三角数、警告首条。 */
+    function formatMeshRebuildDetail(stats) {
+      const targetEdge = Number.isFinite(stats?.targetEdgeLength)
+        ? `目标边长 ${formatNumber(stats.targetEdgeLength, 3)} m`
+        : '目标边长 自动'
+      const targetCount = Number.isFinite(stats?.targetTriangleCount)
+        ? `（目标 ${stats.targetTriangleCount} 三角）`
+        : ''
+      const iterations = Number.isFinite(stats?.iterations) ? `，${stats.iterations} 轮` : ''
+      const before = Number.isFinite(stats?.beforeTriangles)
+        ? stats.beforeTriangles
+        : undefined
+      const after = Number.isFinite(stats?.afterTriangles) ? stats.afterTriangles : undefined
+      const counts =
+        before !== undefined && after !== undefined
+          ? `，三角 ${before} → ${after}`
+          : after !== undefined
+            ? `，三角 ${after}`
+            : ''
+      const warnings = Array.isArray(stats?.warnings) ? stats.warnings : []
+      const warningText =
+        warnings.length === 0 ? '' : `；警告 1/${warnings.length}：${warnings[0]}`
+      return `${targetEdge}${targetCount}${iterations}${counts}${warningText}`
+    }
+
+    /** 操作名 → 命令族 token（`fillHoles` → `fillholes`；M2 的 op 名与族名不同）。 */
     function familyTokenOf(op) {
-      return op === 'fillHoles' ? 'fillholes' : op
+      if (op === 'fillHoles') return 'fillholes'
+      if (op === 'simplify') return 'reduce'
+      if (op === 'remesh') return 'rebuild'
+      return op
     }
 
     function showMeshEditPrompt(op, result, options) {
@@ -5333,6 +5462,20 @@ export default {
       if (parsed.action === 'max') options.maxBoundaryEdges = parsed.values.maxBoundaryEdges
       if (parsed.action === 'unify' || parsed.action === 'flip') options.mode = parsed.action
       if (parsed.action === 'edges') options.mode = 'edges'
+      if (parsed.action === 'ratio') options.targetRatio = parsed.values.targetRatio
+      if (parsed.action === 'faces') options.targetTriangleCount = parsed.values.targetTriangleCount
+      if (parsed.action === 'length') options.targetEdgeLength = parsed.values.targetEdgeLength
+      if (parsed.action === 'iterations') options.iterations = parsed.values.iterations
+      if (parsed.action === 'factor') options.factor = parsed.values.factor
+      if (parsed.action === 'laplacian' || parsed.action === 'taubin') {
+        options.method = parsed.action
+      }
+      if (parsed.action === 'boundary') {
+        options.preserveBoundary = parsed.values.preserveBoundary
+      }
+      if (parsed.action === 'features') {
+        options.preserveFeatures = parsed.values.preserveFeatures
+      }
       return {
         ok: true,
         output: `网格${label}预览…`,

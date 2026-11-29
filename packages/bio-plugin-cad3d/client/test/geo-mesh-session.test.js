@@ -197,7 +197,43 @@ function makeHarness({ document, geoSession, overrides = {} } = {}) {
       })
       return {
         status: 200,
-        body: { ok: true, info: infoOf(meshId, { triangleCount: 6 }) },
+        body: {
+          ok: true,
+          info: infoOf(meshId, { triangleCount: 6 }),
+          stats: {
+            beforeTriangles: 12,
+            afterTriangles: 6,
+            targetTriangles: payload.targetTriangleCount ?? 6,
+            resultError: 0.0123,
+          },
+        },
+      }
+    },
+    [GEO_MESH_ENDPOINTS.smooth]: ({ payload }) => {
+      const meshId = nextMesh({
+        positionsBase64: meshes.get(payload.meshId).positionsBase64,
+        indicesBase64: meshes.get(payload.meshId).indicesBase64,
+      })
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          info: infoOf(meshId),
+          stats: {
+            method: payload.method ?? 'laplacian',
+            iterations: payload.iterations ?? 10,
+            factor: payload.factor ?? 0.5,
+            movedVertices: 9,
+            pinnedBoundaryVertices: payload.preserveBoundary === false ? 0 : 12,
+            pinnedFeatureVertices: 0,
+            maxDisplacement: 0.0123,
+            volumeBefore: 0,
+            volumeAfter: 0,
+            boundaryEdges: 12,
+            nonManifoldEdges: 0,
+            manifold: false,
+          },
+        },
       }
     },
     [GEO_MESH_ENDPOINTS.remesh]: ({ payload }) => {
@@ -211,6 +247,14 @@ function makeHarness({ document, geoSession, overrides = {} } = {}) {
           ok: true,
           info: infoOf(meshId, { triangleCount: 240, volume: 0.998413 }),
           warnings: ['闭合实体体积相对误差 3.17% 超过 1%'],
+          stats: {
+            beforeTriangles: 12,
+            afterTriangles: 240,
+            targetEdgeLength: 0.25,
+            targetTriangleCount: payload.targetTriangleCount ?? null,
+            iterations: 5,
+            warnings: ['闭合实体体积相对误差 3.17% 超过 1%'],
+          },
         },
       }
     },
@@ -709,7 +753,8 @@ test('重网格：remesh → read → update 替换原对象；参数原样提�
     projectToSurface: true,
   })
   assert.equal(auto.ok, true)
-  assert.equal(auto.targetEdgeLength, undefined)
+  // M2：实际目标边长以服务端 stats 回显为准（自动模式下也能看到内核取的平均边长）。
+  assert.equal(auto.targetEdgeLength, 0.25)
   const autoCall = harness.callsTo(GEO_MESH_ENDPOINTS.remesh)[1]
   assert.deepEqual(autoCall.payload, {
     meshId: 'mesh-1',
@@ -805,14 +850,162 @@ test('重网格错误：400 field / 404 / 422 / 503 原文进结果，零写入'
 
 /* ─────────────────── M1/P246：焊接/拆分/清理/法向/补洞/边界 ─────────────────── */
 
-test('M1 端点映射：六种编辑操作都有独立端点', () => {
-  assert.deepEqual([...MESH_EDIT_OPS], ['weld', 'unweld', 'cleanup', 'normals', 'fillHoles', 'boundary'])
+test('编辑端点映射：M1 六种 + M2 减面/平滑/重建都有独立端点', () => {
+  assert.deepEqual([...MESH_EDIT_OPS], [
+    'weld',
+    'unweld',
+    'cleanup',
+    'normals',
+    'fillHoles',
+    'simplify',
+    'smooth',
+    'remesh',
+    'boundary',
+  ])
   assert.equal(GEO_MESH_ENDPOINTS.weld, '/api/mesh/weld')
   assert.equal(GEO_MESH_ENDPOINTS.unweld, '/api/mesh/unweld')
   assert.equal(GEO_MESH_ENDPOINTS.cleanup, '/api/mesh/cleanup')
   assert.equal(GEO_MESH_ENDPOINTS.normals, '/api/mesh/normals')
   assert.equal(GEO_MESH_ENDPOINTS.fillHoles, '/api/mesh/fill-holes')
+  assert.equal(GEO_MESH_ENDPOINTS.simplify, '/api/mesh/simplify')
+  assert.equal(GEO_MESH_ENDPOINTS.smooth, '/api/mesh/smooth')
+  assert.equal(GEO_MESH_ENDPOINTS.remesh, '/api/mesh/remesh')
   assert.equal(GEO_MESH_ENDPOINTS.boundary, '/api/mesh/boundary')
+})
+
+/* ─────────────────── M2/P248：减面 / 平滑 / 重建（预览 → 应用） ─────────────────── */
+
+test('M2 减面预览：无参数默认 0.5；目标面数透传；统计进 pending', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  await harness.session.sync(document)
+
+  const preview = await harness.session.previewEdit('ms-1', 'simplify', {})
+  assert.equal(preview.ok, true)
+  assert.equal(preview.preview, true)
+  assert.equal(preview.stats.targetTriangles, 6)
+  assert.equal(preview.beforeTriangleCount, 12)
+  assert.equal(preview.triangleCount, 6)
+  const payload = harness.callsTo(GEO_MESH_ENDPOINTS.simplify)[0].payload
+  assert.deepEqual(payload, { meshId: 'mesh-1', targetRatio: 0.5 })
+  const pending = harness.session.pendingEdit()
+  assert.equal(pending.op, 'simplify')
+  assert.equal(pending.stats.targetTriangles, 6)
+  assert.equal(geo.calls.filter((call) => call.method === 'update').length, 0, '预览不写文档')
+
+  // 应用：只写一次，一条 undo；结果网格被释放。
+  const applied = await harness.session.applyEdit('ms-1')
+  assert.equal(applied.ok, true)
+  assert.equal(applied.op, 'simplify')
+  assert.equal(geo.calls.filter((call) => call.method === 'update').length, 1)
+  assert.equal(harness.meshes.has('mesh-2'), false)
+  assert.equal(harness.session.pendingEdit(), null)
+
+  const byFaces = await harness.session.previewEdit('ms-1', 'simplify', {
+    targetTriangleCount: 8,
+  })
+  assert.equal(byFaces.ok, true)
+  assert.equal(byFaces.stats.targetTriangles, 8)
+  assert.equal(
+    harness.callsTo(GEO_MESH_ENDPOINTS.simplify).at(-1).payload.targetTriangleCount,
+    8,
+  )
+})
+
+test('M2 减面参数：比例与面数互斥、越界/非整数在客户端拒绝（零请求）', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  await harness.session.sync(document)
+  const before = harness.calls.length
+  for (const options of [
+    { targetRatio: 0.5, targetTriangleCount: 6 },
+    { targetRatio: 0 },
+    { targetRatio: 1.5 },
+    { targetTriangleCount: 0 },
+    { targetTriangleCount: 2.5 },
+    { targetRatio: 0.5, targetError: -1 },
+  ]) {
+    const rejected = await harness.session.previewEdit('ms-1', 'simplify', options)
+    assert.equal(rejected.ok, false, JSON.stringify(options))
+    assert.equal(rejected.code, 'mesh-invalid-parameter')
+  }
+  assert.equal(harness.calls.length, before, '非法参数不发请求')
+})
+
+test('M2 平滑预览：方法/轮数/开关透传，统计与警告归一化', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  await harness.session.sync(document)
+
+  const preview = await harness.session.previewEdit('ms-1', 'smooth', {
+    method: 'taubin',
+    iterations: 20,
+    factor: 0.4,
+    preserveBoundary: false,
+    preserveFeatures: false,
+  })
+  assert.equal(preview.ok, true)
+  assert.equal(preview.stats.method, 'taubin')
+  assert.equal(preview.stats.iterations, 20)
+  assert.equal(preview.stats.pinnedBoundaryVertices, 0)
+  const payload = harness.callsTo(GEO_MESH_ENDPOINTS.smooth)[0].payload
+  assert.deepEqual(payload, {
+    meshId: 'mesh-1',
+    method: 'taubin',
+    iterations: 20,
+    factor: 0.4,
+    preserveBoundary: false,
+    preserveFeatures: false,
+  })
+  assert.equal(harness.session.pendingEdit().op, 'smooth')
+
+  // 非法方法/轮数/步长/开关在客户端拒绝，零请求。
+  const callsBefore = harness.calls.length
+  for (const options of [
+    { method: 'bilateral' },
+    { iterations: 0 },
+    { iterations: 101 },
+    { factor: 2 },
+    { preserveBoundary: 'on' },
+  ]) {
+    const rejected = await harness.session.previewEdit('ms-1', 'smooth', options)
+    assert.equal(rejected.ok, false, JSON.stringify(options))
+  }
+  assert.equal(harness.calls.length, callsBefore)
+})
+
+test('M2 重建预览：目标面数/边长互斥、警告进 pending、应用一条 undo', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  await harness.session.sync(document)
+
+  const preview = await harness.session.previewEdit('ms-1', 'remesh', {
+    targetTriangleCount: 96,
+  })
+  assert.equal(preview.ok, true)
+  assert.equal(preview.stats.afterTriangles, 240)
+  assert.equal(preview.stats.warnings.length, 1)
+  assert.equal(preview.beforeTriangleCount, 12)
+  assert.equal(
+    harness.callsTo(GEO_MESH_ENDPOINTS.remesh)[0].payload.targetTriangleCount,
+    96,
+  )
+
+  const both = await harness.session.previewEdit('ms-1', 'remesh', {
+    targetEdgeLength: 0.25,
+    targetTriangleCount: 96,
+  })
+  assert.equal(both.ok, false)
+  assert.equal(both.code, 'mesh-invalid-parameter')
+
+  const applied = await harness.session.applyEdit('ms-1')
+  assert.equal(applied.ok, true)
+  assert.equal(applied.op, 'remesh')
+  assert.equal(geo.calls.filter((call) => call.method === 'update').length, 1)
 })
 
 test('M1 weldObject：调 weld → read → update 替换原对象，一条 undo、源 id 不变', async () => {
