@@ -1,0 +1,161 @@
+演示服务 PID=4064805（端口 5299，数据 /tmp/p249-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5299
+PASS 演示服务就绪（arch-scheme）
+PASS API 创建 3 个点：200
+PASS 夹具点 id 数量 3：["pt-1","pt-2","pt-3"]
+PASS API 创建直线：200 {"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 创建圆：200
+PASS API 创建线性尺寸（变换的非法类型夹具）：200 {"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"orde
+PASS API 创建第 2 图层：200
+PASS 第 2 图层 id 可读：ly-2
+PASS 夹具对象数 6：6
+PASS 验收起点：无选择
+PASS 功能区有「隔离」按钮：cad3d.edit.isolate
+PASS 无选择时「隔离」不禁用：false
+PASS 功能区有「编组」按钮：cad3d.edit.group
+PASS 无选择时「编组」不禁用：false
+PASS 功能区有「取消编组」按钮：cad3d.edit.ungroup
+PASS 无选择时「取消编组」不禁用：false
+PASS 功能区有「选择同组」按钮：cad3d.edit.select-group
+PASS 无选择时「选择同组」不禁用：false
+PASS 功能区有「移动」按钮：cad3d.edit.move
+PASS 无选择时「移动」不禁用：false
+PASS 功能区有「旋转」按钮：cad3d.edit.rotate
+PASS 无选择时「旋转」不禁用：false
+PASS 功能区有「缩放」按钮：cad3d.edit.scale
+PASS 无选择时「缩放」不禁用：false
+PASS 功能区有「复制」按钮：cad3d.edit.copy
+PASS 无选择时「复制」不禁用：false
+PASS 功能区有「镜像」按钮：cad3d.edit.mirror
+PASS 无选择时「镜像」不禁用：false
+PASS 功能区有「阵列」按钮：cad3d.edit.array
+PASS 无选择时「阵列」不禁用：false
+PASS 功能区有「移到图层」按钮：cad3d.geo.assign-layer
+PASS 无选择时「移到图层」不禁用：false
+PASS 功能区有「新建图层」按钮：cad3d.geo.layer-new
+PASS 无选择时「新建图层」不禁用：false
+PASS 无隐藏时「显示全部」保持禁用：true
+PASS 「显示全部」禁用原因 = 没有隐藏对象：当前没有隐藏的对象。
+PASS 没有隐藏记录时「显示选中」保持禁用：true
+PASS 无选择时「清空选择」保持禁用（看当前选择，不属于 C1 迁移面）：true
+PASS 「cad3d.edit.select-all」保持可用：false
+PASS 「cad3d.edit.select-invert」保持可用：false
+PASS 会话命令 id = 隔离：cad3d.edit.isolate
+PASS 隔离会话 stage = awaitSelection：awaitSelection
+PASS 隔离进入时没有候选
+PASS 隔离 prompt 说明要选择几何对象：隔离：请选择几何对象（至少 1 个，已选 0 个）— 点选/框选，Shift 加选、Ctrl 减选；Enter 完成，Esc 取消
+PASS 隔离提示行提供「完成 / 取消」可点击选项：["完成 Enter","取消 Esc"]
+PASS 进入隔离选择阶段不写文档：5 vs 5
+PASS 隔离点选加入 1 个对象：["pt-1"]
+截图 /tmp/p249-01-isolate-await.png
+PASS 隔离 Enter 后退出选择阶段
+PASS 被隔离选中的对象保持可见
+PASS 隔离只占 1 条 undo：6
+PASS 隔离后「显示选中」可用（显示看隐藏记录，不看选择）：false
+PASS 隔离 → 显示选中往返恢复全部对象
+PASS 两次 undo 回到无隐藏状态
+PASS 撤销后历史深度回到隔离前：5
+PASS 预选满足时隔离不再进入选择阶段
+PASS 预选隔离 = 一条 undo：6
+PASS 撤销预选隔离恢复全部可见
+PASS 会话命令 id = 编组：cad3d.edit.group
+PASS 编组选择元数据要求至少 2 个：2
+PASS 只选 1 个时 Enter 拒绝并留在选择阶段：{"active":true,"error":"至少选择 2 个几何对象（当前 1 个）。"}
+PASS 编组选择不足时零写入
+PASS Shift 加选到 2 个对象：["pt-1","pt-2"]
+PASS 编组 Enter 完成选择后打开原有对话框
+PASS 点选编组写入第 1 个对象
+PASS 编组 2 个对象 = 一条 undo：6
+PASS 撤销后两个对象都无组
+PASS 预选 2 个时编组不再进入选择阶段
+PASS 取消编组对话框零写入
+PASS 预选组员时「选择同组」直接执行
+PASS 选择同组选中组内两个成员：["pt-1","pt-2"]
+PASS 会话命令 id = 选择同组
+PASS 选择同组完成后退出选择阶段
+PASS 会话命令 id = 取消编组
+PASS 预选无组对象时取消编组先报原因：选中的 pt-3 不在任何组里；请重新选择组成员。
+PASS 非法预选不写文档
+PASS 重选到组成员（整组展开）：["pt-1","pt-2"]
+PASS 重选组成员后清掉错误提示
+PASS 取消编组同时清除同组另一个对象
+PASS 取消编组 = 一条 undo：7
+PASS 预选组员时取消编组直接执行
+PASS 预选取消编组 = 一条 undo
+PASS 清理夹具组后两个对象都无组
+PASS 会话命令 id = 移动
+PASS 移动 selection label = 几何对象：几何对象
+PASS 移动选择阶段选到 2 个点：["pt-1","pt-2"]
+PASS 移动 Enter 完成选择后打开原有对话框
+PASS 移动后点 1 的 x = -3
+PASS 移动后点 2 的 x = 0
+PASS 移动 2 个对象 = 一条 undo：8
+PASS 预选移动不再进入选择阶段
+PASS 取消移动对话框零写入
+PASS 保留预选标注作为候选
+PASS 进入时直接说明标注不能移动：选中的 an-1 是标注对象，不能移动；请重新选择几何对象。
+PASS 标注预选 Enter 仍留在选择阶段
+PASS 标注预选 Enter 零写入
+PASS Esc/x 取消标注选择
+PASS 取消恢复进入前的标注选择
+截图 /tmp/p249-02-transform-annotation.png
+PASS 会话命令 id = 旋转：cad3d.edit.rotate
+PASS 旋转无预选进入选择阶段
+PASS 旋转取消后退出选择阶段
+PASS 旋转取消零写入
+PASS 旋转取消后对象数不变
+PASS 会话命令 id = 缩放：cad3d.edit.scale
+PASS 缩放无预选进入选择阶段
+PASS 缩放取消后退出选择阶段
+PASS 缩放取消零写入
+PASS 缩放取消后对象数不变
+PASS 会话命令 id = 复制：cad3d.edit.copy
+PASS 复制无预选进入选择阶段
+PASS 复制取消后退出选择阶段
+PASS 复制取消零写入
+PASS 复制取消后对象数不变
+PASS 会话命令 id = 镜像：cad3d.edit.mirror
+PASS 镜像无预选进入选择阶段
+PASS 镜像取消后退出选择阶段
+PASS 镜像取消零写入
+PASS 镜像取消后对象数不变
+PASS 会话命令 id = 阵列：cad3d.edit.array
+PASS 阵列无预选进入选择阶段
+PASS 阵列取消后退出选择阶段
+PASS 阵列取消零写入
+PASS 阵列取消后对象数不变
+PASS 预选复制不再进入选择阶段
+PASS 取消复制对话框零写入
+PASS 预选镜像不再进入选择阶段
+PASS 取消镜像对话框零写入
+PASS 预选阵列不再进入选择阶段
+PASS 取消阵列对话框零写入
+PASS 会话命令 id = 移到图层
+PASS 移到图层 selection min = 1：1
+PASS 移到图层选择阶段选中 1 个对象
+PASS 移到图层 Enter 完成选择后打开原有对话框
+PASS 移到图层后 layerId = 层B
+PASS 移到图层 = 一条 undo：8
+PASS 预选移到图层不再进入选择阶段
+PASS 取消移到图层对话框零写入
+PASS Esc 前已有候选
+PASS 视口焦点 Esc 退出选择阶段
+PASS 视口焦点 Esc 零写入（无隐藏）
+PASS 视口焦点 Esc 不产生 undo
+PASS 视口焦点 Esc 恢复进入前的空选择
+PASS Esc 后清掉选择提示
+PASS dock 焦点 Esc 退出选择阶段
+PASS dock 焦点 Esc 零写入
+截图 /tmp/p249-03-move-await.png
+截图 /tmp/p249-04-final.png
+PASS 0 pageerror
+PASS 0 非预期 console error
+PASS 0 原生 dialog
+PASS 整轮验收文档对象数回到夹具值：6
+
+断言：148/148 通过
+
+# P249 验收日志（命令选择双模式 C1）
+- 时间：2026-11-29T19:07:59.351Z
+- 端口：5299（BIO_PROFILE=arch-scheme）
+- 结论：PASS（148/148，失败 0）
