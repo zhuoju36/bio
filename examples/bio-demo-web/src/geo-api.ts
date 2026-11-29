@@ -22,7 +22,7 @@ import {
   nextGeoObjectId,
   parseArchDocument,
   resolveCurveChain,
-  resolveSurfaceGeometry,
+  resolveSurfaceChain,
   serializeArchDocument,
   withCounterBumped,
 } from '@zhuoju36/bio-geo'
@@ -34,6 +34,8 @@ import type {
   GeoObjectId,
   GeoObjectKind,
   GeoStyle,
+  GeoSurfaceOptions,
+  GeoTrimKeep,
   Vec3,
 } from '@zhuoju36/bio-geo'
 import { GeoStore, GeoStoreError, UPDATE_LABELS } from '@zhuoju36/bio-geo-model'
@@ -42,6 +44,8 @@ import type {
   GeoObjectUpdate,
   GeoObjectUpdatePatch,
   GeoPointInput,
+  PlanarSurfaceInput,
+  SurfaceCurveInput,
   UpdateLayerPatch,
 } from '@zhuoju36/bio-geo-model'
 import {
@@ -278,31 +282,39 @@ export const GEO_AI_TOOLS: readonly GeoAiToolDefinition[] = [
   },
   {
     name: 'cad.create_planar_surface',
-    description: '由三个点坐标创建平行四边形面：origin、u 邻点、v 邻点。',
+    description:
+      '创建平面面：可给闭合曲线边界（boundaries，曲线 id 数组），或给三个点坐标（origin/u/v，自动生成 4 角闭合折线）。',
     impact: 'create',
     inputSchema: {
       type: 'object',
       properties: {
+        boundaries: {
+          type: 'array',
+          items: { type: 'string' },
+          minItems: 1,
+          description: '闭合平面曲线 id 数组（cv-N；首条是外边界）',
+        },
         origin: AI_VEC3,
-        u: { ...AI_VEC3, description: 'u 方向的邻点坐标（不是向量）' },
-        v: { ...AI_VEC3, description: 'v 方向的邻点坐标（不是向量）' },
+        u: { ...AI_VEC3, description: 'u 方向的邻点坐标（不是向量；旧格式）' },
+        v: { ...AI_VEC3, description: 'v 方向的邻点坐标（不是向量；旧格式）' },
         layerId: AI_LAYER_ID,
       },
-      required: ['origin', 'u', 'v'],
+      required: [],
     },
   },
   {
     name: 'cad.create_extrude_surface',
-    description: '把闭合轮廓点引用沿 vector 拉伸成曲面。',
+    description: '把闭合轮廓曲线（曲线 id）沿 vector 拉伸成曲面；也接受旧点 id 数组（自动转闭合折线）。',
     impact: 'create',
     inputSchema: {
       type: 'object',
       properties: {
         profile: {
-          type: 'array',
-          items: { type: 'string' },
-          minItems: 3,
-          description: '闭合轮廓的点 id 数组（≥3、互不重复）',
+          anyOf: [
+            { type: 'string' },
+            { type: 'array', items: { type: 'string' }, minItems: 3 },
+          ],
+          description: '闭合轮廓曲线 id（cv-N），或旧点 id 数组（≥3、互不重复）',
         },
         vector: { ...AI_VEC3, description: '拉伸向量（同时表达方向与长度）' },
         layerId: AI_LAYER_ID,
@@ -372,12 +384,15 @@ const CREATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
     'periodic',
     'style',
   ],
-  'planar-surface': ['kind', 'origin', 'u', 'v', 'style'],
-  'extrude-surface': ['kind', 'profile', 'vector', 'style'],
-  'revolve-surface': ['kind', 'profile', 'axisOrigin', 'axisDirection', 'angle', 'style'],
-  'loft-surface': ['kind', 'sections', 'style'],
-  'sweep-surface': ['kind', 'profile', 'path', 'style'],
-  'patch-surface': ['kind', 'boundaries', 'style'],
+  'planar-surface': ['kind', 'boundaries', 'origin', 'u', 'v', 'style'],
+  'extrude-surface': ['kind', 'profile', 'vector', 'options', 'style'],
+  'revolve-surface': ['kind', 'profile', 'axisOrigin', 'axisDirection', 'angle', 'options', 'style'],
+  'loft-surface': ['kind', 'sections', 'options', 'style'],
+  // 扫掠同时接受 rail（v4）与 path（旧字段名，同义）。
+  'sweep-surface': ['kind', 'profile', 'rail', 'path', 'options', 'style'],
+  'patch-surface': ['kind', 'boundaries', 'options', 'style'],
+  'trimmed-surface': ['kind', 'source', 'cutters', 'keep', 'style'],
+  'joined-surface': ['kind', 'sources', 'style'],
   // 网格服务端从 base64 推算计数；triangleCount/vertexCount 允许传但**不信任**。
   mesh: [
     'kind',
@@ -415,12 +430,15 @@ const PATCH_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
     'periodic',
     'style',
   ],
-  'planar-surface': ['origin', 'u', 'v', 'style'],
-  'extrude-surface': ['profile', 'vector', 'style'],
-  'revolve-surface': ['profile', 'axisOrigin', 'axisDirection', 'angle', 'style'],
-  'loft-surface': ['sections', 'style'],
-  'sweep-surface': ['profile', 'path', 'style'],
-  'patch-surface': ['boundaries', 'style'],
+  'planar-surface': ['boundaries', 'origin', 'u', 'v', 'style'],
+  'extrude-surface': ['profile', 'vector', 'options', 'style'],
+  'revolve-surface': ['profile', 'axisOrigin', 'axisDirection', 'angle', 'options', 'style'],
+  'loft-surface': ['sections', 'options', 'style'],
+  'sweep-surface': ['profile', 'rail', 'path', 'options', 'style'],
+  'patch-surface': ['boundaries', 'options', 'style'],
+  // 来源不可改（换来源等于换曲面，可能成环）：只改修剪边界/保留侧/样式。
+  'trimmed-surface': ['cutters', 'keep', 'style'],
+  'joined-surface': ['sources', 'style'],
   // 计数由服务端从 base64 重算，patch 不接受 triangleCount/vertexCount。
   mesh: ['positionsBase64', 'indicesBase64', 'normalsBase64', 'style'],
   'linear-dimension': ['start', 'end', 'offset', 'textOverride', 'precision', 'style'],
@@ -462,6 +480,8 @@ const GEO_OBJECT_KINDS = [
   'loft-surface',
   'sweep-surface',
   'patch-surface',
+  'trimmed-surface',
+  'joined-surface',
   'mesh',
   'linear-dimension',
   'text',
@@ -541,39 +561,54 @@ type CreateSpec =
     }
   | {
       readonly kind: 'planar-surface'
-      readonly origin: GeoObjectId
-      readonly u: GeoObjectId
-      readonly v: GeoObjectId
+      readonly boundaries: PlanarSurfaceInput
       readonly style?: GeoStyle
     }
   | {
       readonly kind: 'extrude-surface'
-      readonly profile: readonly GeoObjectId[]
+      readonly profile: SurfaceCurveInput
       readonly vector: Vec3
+      readonly options?: GeoSurfaceOptions
       readonly style?: GeoStyle
     }
   | {
       readonly kind: 'revolve-surface'
-      readonly profile: readonly GeoObjectId[]
+      readonly profile: SurfaceCurveInput
       readonly axisOrigin: Vec3
       readonly axisDirection: Vec3
       readonly angle: number
+      readonly options?: GeoSurfaceOptions
       readonly style?: GeoStyle
     }
   | {
       readonly kind: 'loft-surface'
-      readonly sections: readonly (readonly GeoObjectId[])[]
+      readonly sections: readonly SurfaceCurveInput[]
+      readonly options?: GeoSurfaceOptions
       readonly style?: GeoStyle
     }
   | {
       readonly kind: 'sweep-surface'
-      readonly profile: readonly GeoObjectId[]
-      readonly path: readonly GeoObjectId[]
+      readonly profile: SurfaceCurveInput
+      readonly rail: SurfaceCurveInput
+      readonly options?: GeoSurfaceOptions
       readonly style?: GeoStyle
     }
   | {
       readonly kind: 'patch-surface'
-      readonly boundaries: readonly (readonly GeoObjectId[])[]
+      readonly boundaries: readonly SurfaceCurveInput[]
+      readonly options?: GeoSurfaceOptions
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'trimmed-surface'
+      readonly source: GeoObjectId
+      readonly cutters: readonly SurfaceCurveInput[]
+      readonly keep: GeoTrimKeep
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'joined-surface'
+      readonly sources: readonly GeoObjectId[]
       readonly style?: GeoStyle
     }
   | {
@@ -649,14 +684,19 @@ interface UpdatePatch {
   origin?: GeoObjectId
   u?: GeoObjectId
   v?: GeoObjectId
-  profile?: readonly GeoObjectId[]
+  boundaries?: readonly SurfaceCurveInput[]
+  profile?: SurfaceCurveInput
   vector?: Vec3
   axisOrigin?: Vec3
   axisDirection?: Vec3
   angle?: number
-  sections?: readonly (readonly GeoObjectId[])[]
-  path?: readonly GeoObjectId[]
-  boundaries?: readonly (readonly GeoObjectId[])[]
+  sections?: readonly SurfaceCurveInput[]
+  rail?: SurfaceCurveInput
+  path?: SurfaceCurveInput
+  options?: GeoSurfaceOptions
+  cutters?: readonly SurfaceCurveInput[]
+  keep?: GeoTrimKeep
+  sources?: readonly GeoObjectId[]
   /** 网格的 base64 补丁：省略 = 不改；服务端合并现有字节后交给 store 重编码。 */
   positionsBase64?: string
   indicesBase64?: string
@@ -824,26 +864,80 @@ function parsePointInputArray(
   return okay(points)
 }
 
-/**
- * 二维点引用数组（放样截面 / patch 边界）：外层与每个内层都是 id 数组。
- *
- * 每行的 id 形状与 `parseIdArray` 同一口径；行数/每行点数（≥2 截面、≥3 点、
- * 恰好 4 条边界）属于几何契约，交给 `bio-geo` 校验器 → 422，HTTP 层不重复判断。
- */
-function parseIdMatrix(
+/** 曲面曲线的单条入参：曲线 id（v4）或旧点 id 数组（store 解析成坐标）。 */
+function parseSurfaceCurveInput(
   value: unknown,
   field: string,
-): ParseResult<readonly (readonly GeoObjectId[])[]> {
-  if (value === undefined) return fail(`缺少 ${field}（点引用数组的数组）`, field)
-  if (!Array.isArray(value)) return fail(`${field} 必须是点引用数组的数组`, field)
-  const items: readonly unknown[] = value
-  const rows: GeoObjectId[][] = []
-  for (let index = 0; index < items.length; index += 1) {
-    const row = parseIdArray(items[index], `${field}[${index}]`)
-    if (!row.ok) return row
-    rows.push([...row.value])
+): ParseResult<SurfaceCurveInput> {
+  if (typeof value === 'string' && value !== '') return okay(value)
+  if (Array.isArray(value)) {
+    const ids = parseIdArray(value, field)
+    if (!ids.ok) return ids
+    if (ids.value.length === 0) return fail(`${field} 不能是空数组`, field)
+    return okay(ids.value)
   }
-  return okay(rows)
+  return fail(`${field} 必须是曲线 id（cv-N）或旧点 id 数组`, field)
+}
+
+/** 曲面曲线入参数组（放样截面 / patch 边界 / 修剪边界）。 */
+function parseSurfaceCurveInputArray(
+  value: unknown,
+  field: string,
+): ParseResult<readonly SurfaceCurveInput[]> {
+  if (value === undefined) return fail(`缺少 ${field}（曲线 id 或其数组）`, field)
+  if (!Array.isArray(value)) return fail(`${field} 必须是数组`, field)
+  const items: readonly unknown[] = value
+  const result: SurfaceCurveInput[] = []
+  for (let index = 0; index < items.length; index += 1) {
+    const parsed = parseSurfaceCurveInput(items[index], `${field}[${index}]`)
+    if (!parsed.ok) return parsed
+    result.push(parsed.value)
+  }
+  return okay(result)
+}
+
+/** 平面面入参：v4 边界曲线（id 或 id 数组）。旧 origin/u/v 由调用方另路解析。 */
+function parsePlanarSurfaceBoundaries(
+  value: unknown,
+  field: string,
+): ParseResult<PlanarSurfaceInput> {
+  if (typeof value === 'string' && value !== '') return okay(value)
+  if (Array.isArray(value)) {
+    const ids = parseIdArray(value, field)
+    if (!ids.ok) return ids
+    if (ids.value.length === 0) return fail(`${field} 不能是空数组（平面面至少一条闭合边界）`, field)
+    return okay(ids.value)
+  }
+  return fail(`${field} 必须是闭合曲线 id 或曲线 id 数组`, field)
+}
+
+/**
+ * 曲面 options：形状只判“扁平标量键值袋”；键长/项数上限与数值有限性由
+ * bio-geo 校验器统一判断（避免 HTTP 与写闸门两套判据漂移）。
+ */
+function parseSurfaceOptions(
+  value: unknown,
+  field: string,
+): ParseResult<GeoSurfaceOptions | undefined> {
+  if (value === undefined) return okay(undefined)
+  if (!isRecord(value)) return fail(`${field} 必须是对象（扁平键值袋）`, field)
+  const options: Record<string, string | number | boolean> = {}
+  for (const key of Object.keys(value)) {
+    const entry = value[key]
+    if (typeof entry === 'string' || typeof entry === 'boolean') {
+      options[key] = entry
+      continue
+    }
+    if (typeof entry === 'number' && Number.isFinite(entry)) {
+      options[key] = entry
+      continue
+    }
+    return fail(
+      `${field}.${key} 只能是字符串/布尔/有限数字（嵌套结构等内核契约明确后再支持）`,
+      `${field}.${key}`,
+    )
+  }
+  return okay(options)
 }
 
 function parseLayerId(value: unknown, field: string): ParseResult<GeoLayerId> {
@@ -1202,31 +1296,46 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
       return okay(weights === undefined ? { ...base, style } : { ...base, weights, style })
     }
     case 'planar-surface': {
+      // v4：boundaries 是闭合曲线 id（或数组）；旧 origin/u/v 三点定义继续接受。
+      const boundariesValue = body['boundaries']
+      if (boundariesValue !== undefined) {
+        const boundaries = parsePlanarSurfaceBoundaries(boundariesValue, 'boundaries')
+        if (!boundaries.ok) return boundaries
+        return okay(
+          style === undefined
+            ? { kind, boundaries: boundaries.value }
+            : { kind, boundaries: boundaries.value, style },
+        )
+      }
       const origin = parseId(body['origin'], 'origin')
       if (!origin.ok) return origin
       const u = parseId(body['u'], 'u')
       if (!u.ok) return u
       const v = parseId(body['v'], 'v')
       if (!v.ok) return v
+      const legacy = { origin: origin.value, u: u.value, v: v.value } as const
       return okay(
         style === undefined
-          ? { kind, origin: origin.value, u: u.value, v: v.value }
-          : { kind, origin: origin.value, u: u.value, v: v.value, style },
+          ? { kind, boundaries: legacy }
+          : { kind, boundaries: legacy, style },
       )
     }
     case 'extrude-surface': {
-      const profile = parseIdArray(body['profile'], 'profile')
+      const profile = parseSurfaceCurveInput(body['profile'], 'profile')
       if (!profile.ok) return profile
       const vector = parseVec3(body['vector'], 'vector')
       if (!vector.ok) return vector
-      return okay(
-        style === undefined
-          ? { kind, profile: profile.value, vector: vector.value }
-          : { kind, profile: profile.value, vector: vector.value, style },
-      )
+      const options = parseSurfaceOptions(body['options'], 'options')
+      if (!options.ok) return options
+      const base = { kind, profile: profile.value, vector: vector.value } as const
+      return okay({
+        ...base,
+        ...(options.value === undefined ? {} : { options: options.value }),
+        ...(style === undefined ? {} : { style }),
+      })
     }
     case 'revolve-surface': {
-      const profile = parseIdArray(body['profile'], 'profile')
+      const profile = parseSurfaceCurveInput(body['profile'], 'profile')
       if (!profile.ok) return profile
       const axisOrigin = parseVec3(body['axisOrigin'], 'axisOrigin')
       if (!axisOrigin.ok) return axisOrigin
@@ -1234,53 +1343,81 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
       if (!axisDirection.ok) return axisDirection
       const angle = parseNumber(body['angle'], 'angle')
       if (!angle.ok) return angle
-      return okay(
-        style === undefined
-          ? {
-              kind,
-              profile: profile.value,
-              axisOrigin: axisOrigin.value,
-              axisDirection: axisDirection.value,
-              angle: angle.value,
-            }
-          : {
-              kind,
-              profile: profile.value,
-              axisOrigin: axisOrigin.value,
-              axisDirection: axisDirection.value,
-              angle: angle.value,
-              style,
-            },
-      )
+      const options = parseSurfaceOptions(body['options'], 'options')
+      if (!options.ok) return options
+      const base = {
+        kind,
+        profile: profile.value,
+        axisOrigin: axisOrigin.value,
+        axisDirection: axisDirection.value,
+        angle: angle.value,
+      } as const
+      return okay({
+        ...base,
+        ...(options.value === undefined ? {} : { options: options.value }),
+        ...(style === undefined ? {} : { style }),
+      })
     }
     case 'loft-surface': {
-      const sections = parseIdMatrix(body['sections'], 'sections')
+      const sections = parseSurfaceCurveInputArray(body['sections'], 'sections')
       if (!sections.ok) return sections
-      return okay(
-        style === undefined
-          ? { kind, sections: sections.value }
-          : { kind, sections: sections.value, style },
-      )
+      const options = parseSurfaceOptions(body['options'], 'options')
+      if (!options.ok) return options
+      const base = { kind, sections: sections.value } as const
+      return okay({
+        ...base,
+        ...(options.value === undefined ? {} : { options: options.value }),
+        ...(style === undefined ? {} : { style }),
+      })
     }
     case 'sweep-surface': {
-      const profile = parseIdArray(body['profile'], 'profile')
+      const profile = parseSurfaceCurveInput(body['profile'], 'profile')
       if (!profile.ok) return profile
-      const path = parseIdArray(body['path'], 'path')
-      if (!path.ok) return path
-      return okay(
-        style === undefined
-          ? { kind, profile: profile.value, path: path.value }
-          : { kind, profile: profile.value, path: path.value, style },
-      )
+      // 新字段 rail 与旧字段 path 同义；同时给两个时拒绝，避免静默丢掉一个。
+      if (body['rail'] !== undefined && body['path'] !== undefined) {
+        return fail('扫掠面只接受 rail 或 path 之一（path 是 rail 的旧字段名）', 'path')
+      }
+      const railValue = body['rail'] === undefined ? body['path'] : body['rail']
+      const rail = parseSurfaceCurveInput(railValue, body['rail'] === undefined ? 'path' : 'rail')
+      if (!rail.ok) return rail
+      const options = parseSurfaceOptions(body['options'], 'options')
+      if (!options.ok) return options
+      const base = { kind, profile: profile.value, rail: rail.value } as const
+      return okay({
+        ...base,
+        ...(options.value === undefined ? {} : { options: options.value }),
+        ...(style === undefined ? {} : { style }),
+      })
     }
     case 'patch-surface': {
-      const boundaries = parseIdMatrix(body['boundaries'], 'boundaries')
+      const boundaries = parseSurfaceCurveInputArray(body['boundaries'], 'boundaries')
       if (!boundaries.ok) return boundaries
-      return okay(
-        style === undefined
-          ? { kind, boundaries: boundaries.value }
-          : { kind, boundaries: boundaries.value, style },
-      )
+      const options = parseSurfaceOptions(body['options'], 'options')
+      if (!options.ok) return options
+      const base = { kind, boundaries: boundaries.value } as const
+      return okay({
+        ...base,
+        ...(options.value === undefined ? {} : { options: options.value }),
+        ...(style === undefined ? {} : { style }),
+      })
+    }
+    case 'trimmed-surface': {
+      const source = parseId(body['source'], 'source')
+      if (!source.ok) return source
+      const cutters = parseSurfaceCurveInputArray(body['cutters'], 'cutters')
+      if (!cutters.ok) return cutters
+      const keepValue = body['keep']
+      if (keepValue !== 'inside' && keepValue !== 'outside') {
+        return fail(`keep 必须是 'inside' 或 'outside'（当前 ${String(keepValue)}）`, 'keep')
+      }
+      const base = { kind, source: source.value, cutters: cutters.value, keep: keepValue } as const
+      return okay(style === undefined ? base : { ...base, style })
+    }
+    case 'joined-surface': {
+      const sources = parseObjectIdArray(body['sources'], 'sources')
+      if (!sources.ok) return sources
+      const base = { kind, sources: sources.value } as const
+      return okay(style === undefined ? base : { ...base, style })
     }
     case 'linear-dimension': {
       const start = parseId(body['start'], 'start')
@@ -1566,6 +1703,14 @@ function parseUpdatePatchFields(
       break
     }
     case 'planar-surface': {
+      if (value['boundaries'] !== undefined) {
+        const boundaries = parsePlanarSurfaceBoundaries(value['boundaries'], 'patch.boundaries')
+        if (!boundaries.ok) return boundaries
+        if (typeof boundaries.value === 'string' || Array.isArray(boundaries.value)) {
+          const ids = typeof boundaries.value === 'string' ? [boundaries.value] : boundaries.value
+          patch.boundaries = ids.map((id) => id as SurfaceCurveInput)
+        }
+      }
       for (const field of ['origin', 'u', 'v'] as const) {
         if (value[field] === undefined) continue
         const ref = parseId(value[field], `patch.${field}`)
@@ -1576,7 +1721,7 @@ function parseUpdatePatchFields(
     }
     case 'extrude-surface': {
       if (value['profile'] !== undefined) {
-        const profile = parseIdArray(value['profile'], 'patch.profile')
+        const profile = parseSurfaceCurveInput(value['profile'], 'patch.profile')
         if (!profile.ok) return profile
         patch.profile = profile.value
       }
@@ -1585,11 +1730,16 @@ function parseUpdatePatchFields(
         if (!vector.ok) return vector
         patch.vector = vector.value
       }
+      if (value['options'] !== undefined) {
+        const options = parseSurfaceOptions(value['options'], 'patch.options')
+        if (!options.ok) return options
+        if (options.value !== undefined) patch.options = options.value
+      }
       break
     }
     case 'revolve-surface': {
       if (value['profile'] !== undefined) {
-        const profile = parseIdArray(value['profile'], 'patch.profile')
+        const profile = parseSurfaceCurveInput(value['profile'], 'patch.profile')
         if (!profile.ok) return profile
         patch.profile = profile.value
       }
@@ -1604,30 +1754,73 @@ function parseUpdatePatchFields(
         if (!angle.ok) return angle
         patch.angle = angle.value
       }
+      if (value['options'] !== undefined) {
+        const options = parseSurfaceOptions(value['options'], 'patch.options')
+        if (!options.ok) return options
+        if (options.value !== undefined) patch.options = options.value
+      }
       break
     }
     case 'loft-surface': {
       if (value['sections'] !== undefined) {
-        const sections = parseIdMatrix(value['sections'], 'patch.sections')
+        const sections = parseSurfaceCurveInputArray(value['sections'], 'patch.sections')
         if (!sections.ok) return sections
         patch.sections = sections.value
+      }
+      if (value['options'] !== undefined) {
+        const options = parseSurfaceOptions(value['options'], 'patch.options')
+        if (!options.ok) return options
+        if (options.value !== undefined) patch.options = options.value
       }
       break
     }
     case 'sweep-surface': {
-      for (const field of ['profile', 'path'] as const) {
+      for (const field of ['profile', 'rail', 'path'] as const) {
         if (value[field] === undefined) continue
-        const refs = parseIdArray(value[field], `patch.${field}`)
+        const refs = parseSurfaceCurveInput(value[field], `patch.${field}`)
         if (!refs.ok) return refs
         patch[field] = refs.value
+      }
+      if (value['options'] !== undefined) {
+        const options = parseSurfaceOptions(value['options'], 'patch.options')
+        if (!options.ok) return options
+        if (options.value !== undefined) patch.options = options.value
       }
       break
     }
     case 'patch-surface': {
       if (value['boundaries'] !== undefined) {
-        const boundaries = parseIdMatrix(value['boundaries'], 'patch.boundaries')
+        const boundaries = parseSurfaceCurveInputArray(value['boundaries'], 'patch.boundaries')
         if (!boundaries.ok) return boundaries
         patch.boundaries = boundaries.value
+      }
+      if (value['options'] !== undefined) {
+        const options = parseSurfaceOptions(value['options'], 'patch.options')
+        if (!options.ok) return options
+        if (options.value !== undefined) patch.options = options.value
+      }
+      break
+    }
+    case 'trimmed-surface': {
+      if (value['cutters'] !== undefined) {
+        const cutters = parseSurfaceCurveInputArray(value['cutters'], 'patch.cutters')
+        if (!cutters.ok) return cutters
+        patch.cutters = cutters.value
+      }
+      if (value['keep'] !== undefined) {
+        const keep = value['keep']
+        if (keep !== 'inside' && keep !== 'outside') {
+          return fail(`patch.keep 必须是 'inside' 或 'outside'（当前 ${String(keep)}）`, 'patch.keep')
+        }
+        patch.keep = keep
+      }
+      break
+    }
+    case 'joined-surface': {
+      if (value['sources'] !== undefined) {
+        const sources = parseObjectIdArray(value['sources'], 'patch.sources')
+        if (!sources.ok) return sources
+        patch.sources = sources.value
       }
       break
     }
@@ -1903,9 +2096,14 @@ export function createGeoService(options: GeoApiOptions): GeoService {
           ...(spec.style === undefined ? {} : { style: spec.style }),
         })
       case 'planar-surface':
-        return store.createPlanarSurface(spec.origin, spec.u, spec.v, spec.style)
+        return store.createPlanarSurface(spec.boundaries, spec.style)
       case 'extrude-surface':
-        return store.createExtrudeSurface(spec.profile, spec.vector, spec.style)
+        return store.createExtrudeSurface(
+          spec.profile,
+          spec.vector,
+          spec.style,
+          spec.options,
+        )
       case 'revolve-surface':
         return store.createRevolveSurface(
           spec.profile,
@@ -1913,13 +2111,18 @@ export function createGeoService(options: GeoApiOptions): GeoService {
           spec.axisDirection,
           spec.angle,
           spec.style,
+          spec.options,
         )
       case 'loft-surface':
-        return store.createLoftSurface(spec.sections, spec.style)
+        return store.createLoftSurface(spec.sections, spec.style, spec.options)
       case 'sweep-surface':
-        return store.createSweepSurface(spec.profile, spec.path, spec.style)
+        return store.createSweepSurface(spec.profile, spec.rail, spec.style, spec.options)
       case 'patch-surface':
-        return store.createPatchSurface(spec.boundaries, spec.style)
+        return store.createPatchSurface(spec.boundaries, spec.style, spec.options)
+      case 'trimmed-surface':
+        return store.createTrimmedSurface(spec.source, spec.cutters, spec.keep, spec.style)
+      case 'joined-surface':
+        return store.createJoinedSurface(spec.sources, spec.style)
       case 'linear-dimension':
       case 'text':
       case 'leader':
@@ -2030,6 +2233,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
         if (patch.periodic !== undefined) target.periodic = patch.periodic
         break
       case 'planar-surface':
+        if (patch.boundaries !== undefined) target.boundaries = patch.boundaries
         if (patch.origin !== undefined) target.origin = patch.origin
         if (patch.u !== undefined) target.u = patch.u
         if (patch.v !== undefined) target.v = patch.v
@@ -2037,22 +2241,36 @@ export function createGeoService(options: GeoApiOptions): GeoService {
       case 'extrude-surface':
         if (patch.profile !== undefined) target.profile = patch.profile
         if (patch.vector !== undefined) target.vector = patch.vector
+        if (patch.options !== undefined) target.options = patch.options
         break
       case 'revolve-surface':
         if (patch.profile !== undefined) target.profile = patch.profile
         if (patch.axisOrigin !== undefined) target.axisOrigin = patch.axisOrigin
         if (patch.axisDirection !== undefined) target.axisDirection = patch.axisDirection
         if (patch.angle !== undefined) target.angle = patch.angle
+        if (patch.options !== undefined) target.options = patch.options
         break
       case 'loft-surface':
         if (patch.sections !== undefined) target.sections = patch.sections
+        if (patch.options !== undefined) target.options = patch.options
         break
       case 'sweep-surface':
         if (patch.profile !== undefined) target.profile = patch.profile
-        if (patch.path !== undefined) target.path = patch.path
+        // path 是 rail 的旧字段名；两个都给时只取 rail（HTTP 层已拒绝同时给）。
+        if (patch.rail !== undefined) target.rail = patch.rail
+        else if (patch.path !== undefined) target.rail = patch.path
+        if (patch.options !== undefined) target.options = patch.options
         break
       case 'patch-surface':
         if (patch.boundaries !== undefined) target.boundaries = patch.boundaries
+        if (patch.options !== undefined) target.options = patch.options
+        break
+      case 'trimmed-surface':
+        if (patch.cutters !== undefined) target.cutters = patch.cutters
+        if (patch.keep !== undefined) target.keep = patch.keep
+        break
+      case 'joined-surface':
+        if (patch.sources !== undefined) target.sources = patch.sources
         break
       case 'linear-dimension':
         if (patch.start !== undefined) target.start = patch.start
@@ -2270,11 +2488,16 @@ export function createGeoService(options: GeoApiOptions): GeoService {
   }
 
   /**
-   * 曲面文档对象 → 内核 spec。
+   * 曲面文档对象 → 内核 spec / 重建链。
    *
    * 只做映射，不调内核、不创建曲面：UI 先拿这份 spec 再 `POST /api/geo/surface`，
    * 两条路由的输入形状完全一致。未知对象 404；存在但不是曲面 400（请求参数
    * objectId 指错了类型，客户端改一个 id 就能修）。
+   *
+   * 基础六种曲面返回 `{spec, sourceIds, options?}`（曲线坐标在解析时现算，
+   * 改曲线后同一请求立即得到新 spec）；`trimmed-surface` / `joined-surface`
+   * 没有单一 spec，返回 `{steps, sourceIds}` 供客户端按链重放（当前内核只支持
+   * 按平面修剪/缝合 B-rep，按曲线修剪尚未接线，客户端必须如实提示）。
    */
   function surfaceSpec(objectId: string | null): GeoApiResponse {
     if (objectId === null || objectId === '') {
@@ -2293,20 +2516,36 @@ export function createGeoService(options: GeoApiOptions): GeoService {
         'objectId',
       )
     }
-    const spec = resolveSurfaceGeometry(document, object)
-    if (spec === undefined) {
+    const chain = resolveSurfaceChain(document, objectId)
+    if (!chain.ok) {
       return {
         status: 422,
         body: {
           ok: false,
           error: {
             code: 'geo-invalid-document',
-            message: `曲面 ${objectId} 的引用点不完整，无法解析为内核 spec`,
+            message: `曲面 ${objectId} 无法解析为内核 spec：${chain.reason}`,
           },
         },
       }
     }
-    return { status: 200, body: { ok: true, objectId, spec } }
+    const base = chain.steps[0]
+    if (chain.steps.length === 1 && base !== undefined && base.type === 'surface') {
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          objectId,
+          spec: base.spec,
+          sourceIds: chain.sourceIds,
+          ...(chain.options === undefined ? {} : { options: chain.options }),
+        },
+      }
+    }
+    return {
+      status: 200,
+      body: { ok: true, objectId, steps: chain.steps, sourceIds: chain.sourceIds },
+    }
   }
 
   /**
@@ -2724,32 +2963,39 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     if (!v.ok) return badRequest(v.message, v.field)
     const layerId = readAiLayerId(args)
     if (!layerId.ok) return badRequest(layerId.message, layerId.field)
+    // v4：平面面引用一条 4 角闭合折线（不再建 3 个点再引用它们）。
+    const diagonal: Vec3 = [
+      origin.value[0] + (u.value[0] - origin.value[0]) + (v.value[0] - origin.value[0]),
+      origin.value[1] + (u.value[1] - origin.value[1]) + (v.value[1] - origin.value[1]),
+      origin.value[2] + (u.value[2] - origin.value[2]) + (v.value[2] - origin.value[2]),
+    ]
     const planner = aiIdPlanner()
-    const originId = planner.reserve('point')
-    const uId = planner.reserve('point')
-    const vId = planner.reserve('point')
+    const boundaryId = planner.reserve('polyline')
     return aiCreate(
       'cad.create_planar_surface',
       [
-        { kind: 'point', point: origin.value },
-        { kind: 'point', point: u.value },
-        { kind: 'point', point: v.value },
-        { kind: 'planar-surface', origin: originId, u: uId, v: vId },
+        {
+          kind: 'polyline',
+          points: [origin.value, u.value, diagonal, v.value],
+          closed: true,
+        },
+        { kind: 'planar-surface', boundaries: [boundaryId] },
       ],
       layerId.value,
     )
   }
 
   function aiCreateExtrudeSurface(args: Record<string, unknown>): GeoApiResponse {
-    const profile = parseIdArray(args['profile'], 'args.profile')
+    const profile = parseSurfaceCurveInput(args['profile'], 'args.profile')
     if (!profile.ok) return badRequest(profile.message, profile.field)
-    if (profile.value.length === 0) {
-      return badRequest('args.profile 不能是空数组', 'args.profile')
+    // 旧点数组入参仍先做引用语义检查：缺 id 时给 422 而不是等 store 报错；
+    // 新格式（曲线 id）由 store 的写闸门校验存在性与用途。
+    if (Array.isArray(profile.value)) {
+      const referenceError = requirePointRefs(profile.value, 'args.profile')
+      if (referenceError !== undefined) return referenceError
     }
     const vector = parseVec3(args['vector'], 'args.vector')
     if (!vector.ok) return badRequest(vector.message, vector.field)
-    const referenceError = requirePointRefs(profile.value, 'args.profile')
-    if (referenceError !== undefined) return referenceError
     const layerId = readAiLayerId(args)
     if (!layerId.ok) return badRequest(layerId.message, layerId.field)
     return aiCreate(
