@@ -1,4 +1,4 @@
-演示服务 PID=4023035（端口 5293，数据 /tmp/p243-arch-data）
+演示服务 PID=4032509（端口 5293，数据 /tmp/p243-arch-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5293
 PASS 演示服务就绪（arch-scheme）
 PASS API 创建一个立方体（画布有内容）：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
@@ -67,6 +67,6 @@ PASS 0 原生 dialog
 断言：53/53 通过
 
 # P243 验收日志（主题系统 T0–T3，仅 DOM UI）
-- 时间：2026-11-29T17:16:47.657Z
+- 时间：2026-11-29T17:23:52.385Z
 - 端口：5293（BIO_PROFILE=arch-scheme）
 - 结论：PASS（53/53，失败 0）
