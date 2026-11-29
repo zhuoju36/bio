@@ -365,7 +365,14 @@ export function selectionCandidateReason(state, ids, subSelections, spec) {
  *  - `selection: {steps: [{...}, {...}]}`（`groups` 同义）—— 显式多步。
  *
  * 空数组 / 畸形输入回落成“任意对象 ≥1”的单步，保证会话永远不会进入 0 步的
- * 不可完成状态。C3 的 `subObjects` 仍在每个步骤里保留（单步命令直接生效）。
+ * 不可完成状态。
+ *
+ * **C2 + C3 边界（C4 显式化）**：子对象通道只在**单步计划**生效。多步计划里
+ * 若某一步声明了 `subObjects`，规范化时丢弃这份能力（step 的 `subObjects` 置
+ * null）：多组的“确认本组 → 下一组”与子对象的“有候选就执行”是两套完成语义，
+ * 混在一起会出现“第 1 组选完面就执行命令、第 2 组永远问不到”的半吊子状态。
+ * 需要子对象输入的命令（删除、按边拆分、网格编辑…）都是单步，不受影响；将来
+ * 真要有“多组 + 子对象”的命令，必须先在会话层补 per-group 子对象快照。
  *
  * @param {unknown} selection
  * @returns {{steps:object[], grouped:boolean, ordered:boolean, subobjects:string[]}}
@@ -382,7 +389,13 @@ export function normalizeSelectionPlan(selection) {
     source = [selection]
   }
   const specs = source.map((entry) => normalizeSelectionSpec(entry))
-  const steps = specs.length === 0 ? [normalizeSelectionSpec(null)] : specs
+  const rawSteps = specs.length === 0 ? [normalizeSelectionSpec(null)] : specs
+  const steps =
+    rawSteps.length > 1
+      ? rawSteps.map((step) =>
+          step.subObjects === null ? step : { ...step, subObjects: null },
+        )
+      : rawSteps
   const subobjects =
     isRecord(selection) && Array.isArray(selection.subobjects)
       ? [...new Set(selection.subobjects.filter((kind) => isNonEmptyString(kind)))]
@@ -552,6 +565,44 @@ export function selectionPlanCandidateReason(state, ids, subSelections, selectio
 }
 
 /**
+ * 预选里**逐个非法**的候选（C4）：类型不对 / 不存在 / 不可编辑 / 命令 `check`
+ * 拒绝 / 多组时哪一步都放不进去。返回 `[{id, reason, group}]`，顺序 = 候选顺序。
+ *
+ * 与 {@link selectionPlanReason} 分开：后者只给一句整体原因（用于提示行），这里
+ * 要的是“哪些 id 可以被忽略”，供提示行的「忽略无效项 / Select 重选」做可操作
+ * 处理。组级 `checkGroup` 的属性说不清是哪一个 id 的错，不列进本清单——它仍由
+ * Enter 闸门 / 入会话首报原因呈现，用户可整体重选。
+ *
+ * @param {object} state 几何会话快照
+ * @param {unknown} ids 候选选择（按选择顺序）
+ * @param {unknown} selection 选择元数据（单 spec / 多步计划）
+ * @returns {{id:string, reason:string, group:number|null}[]}
+ */
+export function invalidSelectionEntries(state, ids, selection) {
+  const plan = normalizeSelectionPlan(selection)
+  const list = normalizeSelectionIds(ids)
+  const entries = []
+  if (plan.steps.length === 1) {
+    for (const id of list) {
+      const reason = selectionObjectReason(state, id, plan.steps[0])
+      if (reason !== null) entries.push({ id, reason, group: 0 })
+    }
+    return entries
+  }
+  const { groups, unmatched } = allocateSelectionGroups(state, list, plan)
+  for (let index = 0; index < groups.length; index += 1) {
+    for (const id of groups[index]) {
+      const reason = selectionObjectReason(state, id, plan.steps[index])
+      if (reason !== null) entries.push({ id, reason, group: index })
+    }
+  }
+  for (const id of unmatched) {
+    entries.push({ id, reason: unmatchedPlanReason(state, id), group: null })
+  }
+  return entries
+}
+
+/**
  * 子对象通道的 dock 提示行文案：带档位计数与可切换的三档。
  *
  * @param {unknown} spec
@@ -659,6 +710,8 @@ function thenable(value) {
  *   （客户端临时状态，不写文档；视口高亮随之刷新）
  * @param {(mode:string) => void} [options.setSubMode] 切档（vertex/edge/face）
  * @param {(on:boolean) => void} [options.setSubObjectMode] 开关子对象模式
+ * @param {(kind:string, text:string) => boolean} [options.record] 往命令历史追加
+ *   一条选择阶段记录（C4：进入/推进/回退/忽略/重选/撤回/失败/完成/取消）
  */
 export function createGeoCommandSelection(options = {}) {
   const getState =
@@ -685,6 +738,7 @@ export function createGeoCommandSelection(options = {}) {
     typeof options.setSubMode === 'function' ? options.setSubMode : () => {}
   const setSubObjectMode =
     typeof options.setSubObjectMode === 'function' ? options.setSubObjectMode : () => {}
+  const recordEvent = typeof options.record === 'function' ? options.record : () => false
 
   let active = false
   let commandId = null
@@ -714,6 +768,20 @@ export function createGeoCommandSelection(options = {}) {
   let busy = false
   let listening = false
   let promptText = ''
+  /** C4：上一条写进命令历史的文本（同一句话不重复刷屏）。 */
+  let lastHistoryText = ''
+
+  /** C4：历史记录（dock 命令历史）。record 未注入/抛错都不影响选择本身。 */
+  function noteHistory(kind, text) {
+    const value = typeof text === 'string' ? text.trim() : ''
+    if (value === '' || value === lastHistoryText) return false
+    lastHistoryText = value
+    try {
+      return recordEvent(kind, value) === true
+    } catch {
+      return false
+    }
+  }
 
   function viewport() {
     try {
@@ -806,6 +874,28 @@ export function createGeoCommandSelection(options = {}) {
           : '用当前选择执行命令（至少满足数量要求）',
       run: () => completeSelection(),
     })
+    // C4：预选里有非法项时，给两个可操作出口——「忽略无效项」把这个 id 从
+    // 候选里去掉（其余顺序不变），「Select 重选」清空本组候选重新点选。
+    const invalid = invalidEntries()
+    if (invalid.length > 0) {
+      result.push({
+        label: `忽略无效项（${invalid.length}）`,
+        value: '',
+        title: `从候选里去掉 ${invalid.length} 个不符合要求的预选对象，其余候选顺序不变`,
+        run: () => ignoreInvalid(),
+      })
+    }
+    // C4：命令内 Select 选项（Rhino 口径）：本组已有候选时，一键清空并重选；
+    // 与命令行 `select` / `sel` / `选择` / `重选` 同义。没有候选时没有“再选一次”
+    // 的意义，不显示，避免提示行噪音。
+    if (invalid.length > 0 || ids.length > 0 || subSelections.length > 0) {
+      result.push({
+        label: 'Select 重选',
+        value: '',
+        title: '清空本组候选并重新选择（已确认的上一组保留，不写文档）',
+        run: () => reselect(),
+      })
+    }
     if (stepIndex > 0) {
       result.push({
         label: '回退 Esc',
@@ -822,6 +912,15 @@ export function createGeoCommandSelection(options = {}) {
       })
     }
     return result
+  }
+
+  /** C4：当前候选里的非法预选（按候选顺序）；子对象通道用子对象自己的判定。 */
+  function invalidEntries() {
+    if (!active) return []
+    if (subChannelActive()) return []
+    if (ids.length === 0) return []
+    const state = getState()
+    return invalidSelectionEntries(state, ids, plan)
   }
 
   function updatePrompt(nextError = '') {
@@ -882,7 +981,7 @@ export function createGeoCommandSelection(options = {}) {
     }
   }
 
-  /** 视口里按 Enter/Esc 时焦点通常在 canvas/body，只能靠全局监听收键。 */
+  /** 视口里按 Enter/Esc/Backspace 时焦点通常在 canvas/body，只能靠全局监听收键。 */
   function onGlobalKeyDown(event) {
     if (!active) return
     if (event?.defaultPrevented === true) return
@@ -898,6 +997,13 @@ export function createGeoCommandSelection(options = {}) {
       event.preventDefault?.()
       event.stopPropagation?.()
       completeSelection()
+      return
+    }
+    // C4：Backspace 撤回最后一个候选（只改客户端选择，不写文档）。没有候选时
+    // 不吞键，交回浏览器/绘制会话的默认行为。
+    if (event.key === 'Backspace' && backspace() === true) {
+      event.preventDefault?.()
+      event.stopPropagation?.()
     }
   }
 
@@ -961,6 +1067,7 @@ export function createGeoCommandSelection(options = {}) {
     writeSubSelection([])
     updatePrompt('')
     refresh()
+    noteHistory('info', `已切换到${MESH_SUB_MODE_LABELS[normalized]}子对象选择（候选已清空）。`)
     return { ok: true, active: true, subMode: normalized, subCount: 0 }
   }
 
@@ -968,7 +1075,122 @@ export function createGeoCommandSelection(options = {}) {
     const text = typeof message === 'string' && message !== '' ? message : '当前选择不符合命令要求。'
     updatePrompt(text)
     say(text, 'warn')
+    noteHistory('hint', `「${title}」选择未通过：${text}`)
     return { ok: false, active: true, ids: [...ids], message: text }
+  }
+
+  /**
+   * 非法预选的「忽略无效项」（C4）：把每个非法 id 从候选里去掉（组内顺序不变），
+   * 只改客户端选择、不写文档；剩下的候选是否合格仍由 Enter 闸门判定。
+   *
+   * 这是“可操作处理”的一半：用户不想为了一两个选错的对象把整批重选一遍时，
+   * 一键剔除即可；另一半是 {@link reselect}（Select 选项，整体重选）。
+   *
+   * @param {{history?:boolean}} [actionOptions]
+   * @returns {object}
+   */
+  function ignoreInvalid(actionOptions = {}) {
+    if (!active) return { ok: false, active: false }
+    if (busy) return { ok: false, busy: true }
+    const entries = invalidEntries()
+    if (entries.length === 0) {
+      const message = '当前候选里没有可忽略的无效项。'
+      say(message, 'info')
+      return { ok: false, active: true, ids: [...ids], message }
+    }
+    const drop = new Set(entries.map((entry) => entry.id))
+    ids = ids.filter((id) => !drop.has(id))
+    for (let index = 0; index < groups.length; index += 1) {
+      groups[index] = groups[index].filter((id) => !drop.has(id))
+    }
+    setSelection(ids)
+    updatePrompt('')
+    refresh()
+    const detail = entries.map((entry) => `${entry.id}（${entry.reason}）`).join('；')
+    const output =
+      `已忽略 ${entries.length} 个无效预选：${detail}；` +
+      `剩余 ${ids.length} 个候选（顺序不变）。`
+    if (actionOptions?.history !== false) noteHistory('info', output)
+    return {
+      ok: true,
+      active: true,
+      ignored: entries.map((entry) => entry.id),
+      ids: [...ids],
+      count: ids.length,
+      output,
+      close: false,
+      executed: false,
+    }
+  }
+
+  /**
+   * 命令内 Select 选项（C4）：清空本组候选并重新选择。
+   *
+   * 只清**当前组**：多组计划里已确认的前一组保留（与 Esc 回退不同，重选不
+   * 改变组号）；不写文档，不动进入前的选择快照（Esc 仍能整体恢复）。
+   *
+   * @param {{history?:boolean}} [actionOptions]
+   * @returns {object}
+   */
+  function reselect(actionOptions = {}) {
+    if (!active) return { ok: false, active: false }
+    if (busy) return { ok: false, busy: true }
+    const previous = subSelections.length > 0 ? subSelections.length : ids.length
+    ids = []
+    if (groups[stepIndex] !== undefined) groups[stepIndex] = []
+    setSelection([])
+    if (subSelections.length > 0) writeSubSelection([])
+    updatePrompt('')
+    refresh()
+    const stepText = plan.steps.length > 1 ? `第 ${stepIndex + 1}/${plan.steps.length} 组` : '本组'
+    const output =
+      `已重新选择（Select）：${stepText}候选已清空` +
+      (previous > 0 ? `（原 ${previous} 个）` : '') +
+      '，请重新点选/框选。'
+    if (actionOptions?.history !== false) noteHistory('info', output)
+    return {
+      ok: true,
+      active: true,
+      reselected: true,
+      ids: [],
+      count: 0,
+      step: stepIndex + 1,
+      stepCount: plan.steps.length,
+      output,
+      close: false,
+      executed: false,
+    }
+  }
+
+  /**
+   * 选择阶段 Backspace（C4）：撤回**最后一个**候选（对象或子对象通道，LIFO）。
+   *
+   * 只改会话候选与客户端选择，不写文档；候选为空时返回 false，让调用方把
+   * Backspace 交回默认行为（绘制会话 / 输入框）。
+   *
+   * @returns {boolean}
+   */
+  function backspace() {
+    if (!active || busy) return false
+    if (subSelections.length > 0) {
+      const removed = subSelections[subSelections.length - 1]
+      const rest = subSelections.slice(0, -1)
+      applySubSelections(rest)
+      noteHistory(
+        'info',
+        `已撤回最后一个子对象候选：${subObjectKindLabel(removed.kind)} ` +
+          `${removed.objectId}（剩余 ${rest.length} 个）。`,
+      )
+      return true
+    }
+    if (ids.length > 0) {
+      const removed = ids[ids.length - 1]
+      applyIds(ids.slice(0, -1))
+      noteHistory('info', `已撤回最后一个候选：${removed}（剩余 ${ids.length} 个）。`)
+      return true
+    }
+    if (active) say('选择阶段没有可撤回的候选。', 'info')
+    return false
   }
 
   /** 该 id 是否已经被前面某一组确认过（C2：不同组不能选同一个对象）。 */
@@ -1123,6 +1345,19 @@ export function createGeoCommandSelection(options = {}) {
     }
     updatePrompt(initialReason)
     refresh()
+    // C4：会话一进入就写一条命令历史，用户事后能看出“命令启动后停在选择阶段、
+    // 当时要求什么/预选里哪几个不合格”，而不是只有最后一条执行结果。
+    lastHistoryText = ''
+    const stepText = plan.steps.length > 1 ? `第 ${stepIndex + 1}/${plan.steps.length} 组；` : ''
+    const channelText =
+      subSelections.length > 0
+        ? `${subSelections.length} 个${spec.subObjects?.label ?? '子对象'}`
+        : `预选 ${ids.length} 个`
+    noteHistory(
+      'info',
+      `「${title}」进入选择阶段：${stepText}${channelText}` +
+        (initialReason === '' ? '，请点选/框选。' : `；${initialReason}`),
+    )
     return {
       ok: true,
       awaitSelection: true,
@@ -1399,9 +1634,10 @@ export function createGeoCommandSelection(options = {}) {
    * C3：子对象候选优先。子对象会先写回 `geoSession` 的客户端子选择状态，再把
    * 所属网格写回对象选择；原动作（删除/按边拆分…）仍走原有写入路径。
    */
-  function completeSelection() {
+  function completeSelection(actionOptions = {}) {
     if (!active) return { ok: false, active: false }
     if (busy) return { ok: false, busy: true }
+    const history = actionOptions?.history !== false
     const state = getState()
     const subSpec = spec.subObjects
     if (subSpec !== null && subSelections.length > 0) {
@@ -1434,6 +1670,7 @@ export function createGeoCommandSelection(options = {}) {
       const output =
         `已选择 ${chosen.length} 个${subSpec.label}` +
         `（${formatSubObjectCounts(chosen) || '子对象'}），执行「${actionTitle}」。`
+      if (history) noteHistory('info', output)
       return {
         ok: true,
         active: false,
@@ -1461,6 +1698,10 @@ export function createGeoCommandSelection(options = {}) {
       setSelection(ids)
       updatePrompt('')
       refresh()
+      const output =
+        `第 ${stepIndex} 组已确认；请选择第 ${stepIndex + 1} 组` +
+        `（${spec.label}）。`
+      if (history) noteHistory('info', output)
       return {
         ok: true,
         active: true,
@@ -1468,9 +1709,7 @@ export function createGeoCommandSelection(options = {}) {
         stepCount: plan.steps.length,
         ids: [...ids],
         count: ids.length,
-        output:
-          `第 ${stepIndex} 组已确认；请选择第 ${stepIndex + 1} 组` +
-          `（${spec.label}）。`,
+        output,
         close: false,
         executed: false,
       }
@@ -1504,6 +1743,7 @@ export function createGeoCommandSelection(options = {}) {
       plan.steps.length > 1
         ? `已按 ${plan.steps.length} 组选择 ${chosen.length} 个对象，执行「${actionTitle}」。`
         : `已选择 ${chosen.length} 个${spec.label}，执行「${actionTitle}」。`
+    if (history) noteHistory('info', output)
     return {
       ok: true,
       active: false,
@@ -1521,10 +1761,10 @@ export function createGeoCommandSelection(options = {}) {
    *
    * @returns {object|boolean} 回退成功返回会话结果对象；第 1 组返回 cancel()。
    */
-  function previousStep() {
+  function previousStep(actionOptions = {}) {
     if (!active) return false
     if (busy) return false
-    if (stepIndex === 0) return cancel()
+    if (stepIndex === 0) return cancel(actionOptions)
     groups[stepIndex] = [...ids]
     stepIndex -= 1
     syncStepSpec()
@@ -1532,6 +1772,8 @@ export function createGeoCommandSelection(options = {}) {
     setSelection(ids)
     updatePrompt('')
     refresh()
+    const backOutput = `已回到第 ${stepIndex + 1} 组（${spec.label}）。`
+    if (actionOptions?.history !== false) noteHistory('info', backOutput)
     return {
       ok: true,
       active: true,
@@ -1540,7 +1782,7 @@ export function createGeoCommandSelection(options = {}) {
       stepCount: plan.steps.length,
       ids: [...ids],
       count: ids.length,
-      output: `已回到第 ${stepIndex + 1} 组（${spec.label}）。`,
+      output: backOutput,
       close: false,
       executed: false,
     }
@@ -1549,7 +1791,7 @@ export function createGeoCommandSelection(options = {}) {
   /**
    * 取消：恢复进入前的选择并清提示。**不写文档**——这是“Esc 零写入”的实现点。
    *
-   * @param {{silent?:boolean}} [cancelOptions]
+   * @param {{silent?:boolean, history?:boolean}} [cancelOptions]
    */
   function cancel(cancelOptions = {}) {
     if (!active) return false
@@ -1558,6 +1800,9 @@ export function createGeoCommandSelection(options = {}) {
     refresh()
     if (cancelOptions?.silent !== true) {
       say(`已取消「${label}」选择（未写入文档）。`, 'info')
+    }
+    if (cancelOptions?.history !== false) {
+      noteHistory('info', `已取消「${label}」选择（未写入文档），恢复进入前的选择。`)
     }
     return true
   }
@@ -1574,10 +1819,12 @@ export function createGeoCommandSelection(options = {}) {
   function submitInput(text) {
     if (!active) return null
     const raw = typeof text === 'string' ? text.trim() : ''
-    if (raw === '') return completeSelection()
+    // dock 会把它拿到的 output 也写进历史；这里统一 `history:false`，避免同一条
+    // 记录出现两次（会话自己的 record 负责 chips/键盘路径）。
+    if (raw === '') return completeSelection({ history: false })
     const lower = raw.toLowerCase()
     if (['x', 'esc', 'cancel', '取消', '退出'].includes(lower)) {
-      cancel()
+      cancel({ history: false })
       return {
         ok: true,
         output: '已取消选择（未写入文档）。',
@@ -1587,7 +1834,7 @@ export function createGeoCommandSelection(options = {}) {
       }
     }
     if (['b', 'back', '上一组', '回退'].includes(lower)) {
-      const backed = previousStep()
+      const backed = previousStep({ history: false })
       if (typeof backed === 'object' && backed !== null) return { ...backed, pending: null }
       return {
         ok: true,
@@ -1598,9 +1845,16 @@ export function createGeoCommandSelection(options = {}) {
       }
     }
     if (['e', 'enter', 'finish', 'ok', '完成', '结束', '确定'].includes(lower)) {
-      return completeSelection()
+      return completeSelection({ history: false })
     }
-    cancel({ silent: true })
+    // C4：非法预选的忽略 / 命令内 Select 重选（与提示行 chips 同义）。
+    if (['ignore', '忽略', '忽略无效项', '忽略无效'].includes(lower)) {
+      return { ...ignoreInvalid({ history: false }), pending: null }
+    }
+    if (['select', 'sel', '选择', '重选', '重新选择'].includes(lower)) {
+      return { ...reselect({ history: false }), pending: null }
+    }
+    cancel({ silent: true, history: false })
     return null
   }
 
@@ -1643,6 +1897,10 @@ export function createGeoCommandSelection(options = {}) {
         ? null
         : [...spec.subObjects.kinds],
       subRequired: spec.subObjects?.required === true,
+      // C4：预选里逐个非法/可忽略的候选（提示行 chips 的依据）。
+      invalid: invalidEntries().map((entry) => ({ ...entry })),
+      canIgnore: invalidEntries().length > 0,
+      invalidCount: invalidEntries().length,
       prompt: promptText,
       error,
       busy,
@@ -1665,6 +1923,10 @@ export function createGeoCommandSelection(options = {}) {
     previous: previousStep,
     cancel,
     submitInput,
+    // C4：选择阶段收尾动作（dock/全局键盘/验收直接驱动）。
+    backspace,
+    reselect,
+    ignoreInvalid,
     isActive,
     state,
     dispose,

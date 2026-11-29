@@ -6,7 +6,10 @@
 > C2（[p254-selection-c2.md](p254-selection-c2.md)）把 `selection` 扩成多组/有序
 > 选择计划，接入布尔、放样、拉伸/旋转/扫掠、按曲线修剪与连接；
 > C3（[p255-selection-c3.md](p255-selection-c3.md)）再把网格子对象与选择过滤器
-> 接入选择阶段，并把网格编辑命令的选择移出 `enabled()`。
+> 接入选择阶段，并把网格编辑命令的选择移出 `enabled()`；
+> C4（[p256-selection-c4.md](p256-selection-c4.md)）收尾：Backspace 撤回最后候选
+> （补掉 C0 遗留）、命令内 Select 重选、非法预选忽略/重选、视口 Space 重复上一
+> 命令、状态栏/历史记录选择阶段。
 > 关联：[p200-selection2.md](p200-selection2.md)、[p199-commandline2.md](p199-commandline2.md)、
 > [p236 交互绘制](../ui-mockups/real/p236-acceptance.mjs)、[p235 底栏 dock](../ui-mockups/real/p235-acceptance.mjs)。
 > 验收：`docs/ui-mockups/real/p242-acceptance.mjs`（76/76，0 pageerror / 0 非预期 console error / 0 原生 dialog）。
@@ -111,7 +114,8 @@ dock 提示行走 P235 `setPrompt`：`删除：请选择几何对象（至少 1 
 ## 6. 限制
 
 - C0 只试点三条命令；其它“有选择才可用”的命令仍保持旧口径，等各自任务迁移。
-- 选择阶段暂不支持 Backspace 撤掉最后一个候选（绘制会话有）；需要时再按同一
-  会话接口补。
+- ~~选择阶段暂不支持 Backspace 撤掉最后一个候选（绘制会话有）；需要时再按同一
+  会话接口补。~~ **C4（[p256-selection-c4.md](p256-selection-c4.md)）已补**：
+  视口与 dock 两条键盘路径都能撤回最后一个候选（对象/子对象通道），零写入。
 - 选择阶段不做“点选时预览拾取高亮”；候选只通过 `geoSession` 的选择高亮呈现。
 - 移动点仍是“输入绝对坐标”的原语义，不是 Gumball/拖拽移动。
