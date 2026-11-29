@@ -34,6 +34,22 @@ function setup(overrides = {}) {
       calls.push('reset')
       return { ok: true }
     },
+    set: () => {
+      calls.push('set')
+      return { ok: true, active: true }
+    },
+    save: () => {
+      calls.push('save')
+      return { ok: true, opened: true }
+    },
+    manage: () => {
+      calls.push('manage')
+      return { ok: true, opened: true }
+    },
+    list: () => {
+      calls.push('list')
+      return { ok: true, planes: [] }
+    },
     ...overrides.actions,
   }
   const commands = createGeoCPlaneCommands({
@@ -49,7 +65,7 @@ function commandOf(commands, id) {
   return command
 }
 
-test('命令表：五个命令的 id/组/顺序与提示', () => {
+test('命令表：九个命令的 id/组/顺序与提示', () => {
   const { commands } = setup()
   assert.deepEqual(
     commands.map((command) => command.id),
@@ -59,6 +75,10 @@ test('命令表：五个命令的 id/组/顺序与提示', () => {
       'cad3d.cplane.front',
       'cad3d.cplane.right',
       'cad3d.cplane.reset',
+      'cad3d.cplane.set',
+      'cad3d.cplane.save',
+      'cad3d.cplane.manage',
+      'cad3d.cplane.list',
     ],
   )
   for (const command of commands) {
@@ -75,6 +95,10 @@ test('命令表：五个命令的 id/组/顺序与提示', () => {
   assert.equal(commandOf(commands, 'cad3d.cplane.front').title, 'Front')
   assert.equal(commandOf(commands, 'cad3d.cplane.right').title, 'Right')
   assert.equal(commandOf(commands, 'cad3d.cplane.reset').title, '重置平面')
+  assert.equal(commandOf(commands, 'cad3d.cplane.set').title, '设置工作平面…')
+  assert.equal(commandOf(commands, 'cad3d.cplane.save').title, '保存工作平面…')
+  assert.equal(commandOf(commands, 'cad3d.cplane.manage').title, '管理工作平面…')
+  assert.equal(commandOf(commands, 'cad3d.cplane.list').title, '工作平面列表')
   for (const command of commands) {
     assert.equal(typeof command.run, 'function')
     assert.equal(typeof command.hint, 'string')
@@ -89,7 +113,15 @@ test('命令表：run 调对应动作并透传返回值', async () => {
   const front = await commandOf(commands, 'cad3d.cplane.front').run()
   assert.deepEqual(front, { ok: true })
   await commandOf(commands, 'cad3d.cplane.reset').run()
-  assert.deepEqual(calls, ['world', 'front', 'reset'])
+  const set = await commandOf(commands, 'cad3d.cplane.set').run()
+  assert.deepEqual(set, { ok: true, active: true })
+  const save = await commandOf(commands, 'cad3d.cplane.save').run()
+  assert.deepEqual(save, { ok: true, opened: true })
+  const manage = await commandOf(commands, 'cad3d.cplane.manage').run()
+  assert.deepEqual(manage, { ok: true, opened: true })
+  const list = await commandOf(commands, 'cad3d.cplane.list').run()
+  assert.deepEqual(list, { ok: true, planes: [] })
+  assert.deepEqual(calls, ['world', 'front', 'reset', 'set', 'save', 'manage', 'list'])
 })
 
 test('命令表：失败原文 notify（error），异常也被兜住', async () => {
@@ -99,10 +131,16 @@ test('命令表：失败原文 notify（error），异常也被兜住', async ()
       right: () => {
         throw new Error('视口未就绪')
       },
+      set: () => ({ ok: false, message: '三维视口尚未就绪，无法拾取工作平面三点。' }),
     },
   })
   await commandOf(commands, 'cad3d.cplane.top').run()
   assert.deepEqual(notices[0], { message: '工作平面不可用。', kind: 'error' })
   await commandOf(commands, 'cad3d.cplane.right').run()
   assert.deepEqual(notices[1], { message: '视口未就绪', kind: 'error' })
+  await commandOf(commands, 'cad3d.cplane.set').run()
+  assert.deepEqual(notices[2], {
+    message: '三维视口尚未就绪，无法拾取工作平面三点。',
+    kind: 'error',
+  })
 })

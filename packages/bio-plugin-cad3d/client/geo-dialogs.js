@@ -25,6 +25,8 @@ import {
   parseMeshSimplifyRatio,
   parseSplitParameters,
 } from './geo-commands.js'
+import { cplaneDetailText } from './geo-cplane.js'
+import { isValidCPlaneName } from './geo-cplane-store.js'
 import {
   buildDeleteLayerPayload,
   findLayer,
@@ -126,6 +128,12 @@ export const GEO_VIEW_SECTION_DIALOG_ID = 'bio-plugin-cad3d.view.section'
 
 /** 捕捉设置对话框稳定 id（M7/P197：逐类型开关 + 半径）。 */
 export const GEO_SNAP_SETTINGS_DIALOG_ID = 'bio-plugin-cad3d.geo.snap-settings'
+
+/** 命名工作平面：保存对话框稳定 id（M7/P198）。 */
+export const GEO_CPLANE_SAVE_DIALOG_ID = 'bio-plugin-cad3d.cplane.save'
+
+/** 命名工作平面：管理（加载/删除）对话框稳定 id（M7/P198）。 */
+export const GEO_CPLANE_MANAGE_DIALOG_ID = 'bio-plugin-cad3d.cplane.manage'
 
 /** 脚本对话框的“填入示例”：只建 3 个点，不引用任何既有 id，任何文档都能跑通。 */
 export const GEO_SCRIPT_SAMPLE = JSON.stringify(
@@ -273,6 +281,60 @@ export const GEO_DIALOG_STYLES = `
 }
 .bio-geo-btn-primary:hover {
   background: var(--bio-accent-text);
+}
+/* 命名工作平面：管理列表（行内名称 + 加载/删除）。 */
+.bio-geo-cplane-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-1);
+  max-height: 280px;
+  overflow: auto;
+}
+.bio-geo-cplane-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--bio-space-2);
+  padding: var(--bio-space-1) var(--bio-space-2);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-panel);
+}
+.bio-geo-cplane-row:hover {
+  border-color: var(--bio-line-hover);
+}
+.bio-geo-cplane-name {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-1);
+  min-width: 0;
+  color: var(--bio-text);
+  font-size: var(--bio-font-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bio-geo-cplane-badge {
+  flex: none;
+  padding: 0 var(--bio-space-1);
+  border: 1px solid var(--bio-accent-border);
+  border-radius: var(--bio-radius-sm);
+  color: var(--bio-accent-text);
+  font-size: var(--bio-font-xs);
+}
+.bio-geo-cplane-actions {
+  display: flex;
+  flex: none;
+  gap: var(--bio-space-1);
+}
+.bio-geo-cplane-empty {
+  margin: 0;
+  padding: var(--bio-space-2);
+  border: 1px dashed var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  text-align: center;
 }
 `
 
@@ -2789,5 +2851,273 @@ export function openSnapSettingsDialog(api, options = {}) {
     submitText: '保存',
     busyText: '保存中…',
   })
+  return { ok: true, opened: true }
+}
+
+/* ─────────────────────── 命名工作平面（M7/P198） ─────────────────────── */
+
+/**
+ * 打开「保存工作平面」对话框。
+ *
+ * 名称 1–64 字符；重名**不弹原生 confirm**：第一次提交只把按钮改成「覆盖保存」
+ * 并在表单内联提示，再点一次才真正覆盖——这样一次误点不会丢掉旧平面，也不需要
+ * 让浏览器把焦点抢到 confirm 上。
+ *
+ * 保存动作由 index 注入的 store 完成（localStorage 适配在
+ * `geo-cplane-store.js`，测试可注入内存 storage）。当前平面在提交时现取，
+ * 避免对话框打开后平面又被命令切走时存下旧值。
+ *
+ * @param {object} api 客户端插件 facade（需要 `openDialog`）
+ * @param {{
+ *   plane: object,
+ *   activeName?: string|null,
+ *   store: { find:Function, save:Function },
+ *   getPlane?: () => object,
+ *   onSaved?: (result:object) => void,
+ * }} options
+ * @returns {{ok:boolean, opened?:boolean, focused?:boolean, message?:string}}
+ */
+export function openCPlaneSaveDialog(api, options = {}) {
+  const store = options.store
+  if (
+    store === null ||
+    typeof store !== 'object' ||
+    typeof store.find !== 'function' ||
+    typeof store.save !== 'function'
+  ) {
+    const message = '工作平面存储尚未就绪，无法保存工作平面。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const currentName =
+    typeof options.activeName === 'string' && options.activeName !== ''
+      ? options.activeName
+      : ''
+  const shell = openDialogShell(api, {
+    id: GEO_CPLANE_SAVE_DIALOG_ID,
+    title: '保存工作平面',
+    description:
+      '把当前工作平面保存为命名平面；只写本机浏览器（localStorage），不写模型文档、不上传服务端。',
+    dialogKind: 'cplane-save',
+    actionText: '保存工作平面',
+    hintText: `当前平面：${cplaneDetailText(options.plane)}。名称 1–64 字符；重名会先提示确认覆盖。`,
+    fields: [
+      {
+        key: 'name',
+        label: '名称',
+        param: 'name',
+        value: currentName,
+        inputMode: 'text',
+        placeholder: '例如：斜屋面',
+      },
+    ],
+    submitText: '保存',
+    busyText: '保存中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  let overwriteArmed = false
+  // 改名后必须重新确认：否则用户第一次确认了 A，改成 B 再提交会“顺手”覆盖 B。
+  shell.inputs[0]?.addEventListener('input', () => {
+    overwriteArmed = false
+    shell.submitButton.textContent = '保存'
+  })
+
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'name',
+        label: '名称',
+        parse: (text) => (typeof text === 'string' ? text : ''),
+      },
+    ],
+    validate: (values) => {
+      if (!isValidCPlaneName(values.name)) {
+        return {
+          message: '工作平面名称必须是 1–64 字符、非空且不含控制字符。',
+          index: 0,
+        }
+      }
+      const existing = store.find(values.name)
+      if (existing?.ok === true && existing.found === true && overwriteArmed !== true) {
+        overwriteArmed = true
+        shell.submitButton.textContent = '覆盖保存'
+        return {
+          message: `已存在同名工作平面「${existing.entry.name}」；再点一次「覆盖保存」将覆盖旧平面。`,
+          index: 0,
+        }
+      }
+      return null
+    },
+    perform: (values) => {
+      const plane = typeof options.getPlane === 'function' ? options.getPlane() : options.plane
+      return store.save(values.name, plane)
+    },
+    onSuccess: (result) => {
+      const name = result?.entry?.name ?? ''
+      options.onSaved?.(result)
+      api.notify?.(
+        result?.overwritten === true
+          ? `已覆盖保存工作平面「${name}」。`
+          : `已保存工作平面「${name}」。`,
+        'info',
+      )
+    },
+    actionText: '保存工作平面',
+    submitText: '保存',
+    busyText: '保存中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「管理工作平面」对话框：本机已保存平面列表 + 加载/删除。
+ *
+ * 列表每次操作后**就地重绘**（不关窗），空列表给空状态而不是空白面板。
+ * 加载成功即关闭窗口（用户已经看到状态栏切换）；删除留在窗口里继续管理。
+ *
+ * @param {object} api
+ * @param {{
+ *   store: { list:Function, load:Function, remove:Function },
+ *   activeName?: string|null,
+ *   onLoad?: (name:string) => object,
+ *   onDelete?: (name:string) => object,
+ * }} options
+ * @returns {{ok:boolean, opened?:boolean, focused?:boolean, message?:string}}
+ */
+export function openCPlaneManageDialog(api, options = {}) {
+  const store = options.store
+  if (
+    store === null ||
+    typeof store !== 'object' ||
+    typeof store.list !== 'function' ||
+    typeof store.load !== 'function' ||
+    typeof store.remove !== 'function'
+  ) {
+    const message = '工作平面存储尚未就绪，无法管理工作平面。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const activeName =
+    typeof options.activeName === 'string' && options.activeName !== ''
+      ? options.activeName
+      : null
+  const shell = openDialogShell(api, {
+    id: GEO_CPLANE_MANAGE_DIALOG_ID,
+    title: '管理工作平面',
+    description: '加载或删除本机保存的工作平面（localStorage）。',
+    dialogKind: 'cplane-manage',
+    actionText: '管理工作平面',
+    hintText: '加载会立即切换当前工作平面；删除只影响本机保存，不改变当前视图。',
+    fields: [],
+    submitText: '关闭',
+    busyText: '处理中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  // 这个窗口只有列表与行内按钮，没有表单要提交：去掉主按钮，关闭走取消键。
+  shell.submitButton.remove()
+  shell.cancelButton.textContent = '关闭'
+
+  const list = shell.doc.createElement('div')
+  list.className = 'bio-geo-cplane-list'
+  list.setAttribute('data-role', 'cplane-list')
+  shell.form.insertBefore(list, shell.error)
+
+  function showError(message) {
+    shell.error.textContent = message
+    shell.error.hidden = false
+  }
+
+  function addRow(entry) {
+    const row = shell.doc.createElement('div')
+    row.className = 'bio-geo-cplane-row'
+    row.setAttribute('data-cplane-name', entry.name)
+
+    const name = shell.doc.createElement('span')
+    name.className = 'bio-geo-cplane-name'
+    const nameText = shell.doc.createElement('span')
+    nameText.textContent = entry.name
+    name.append(nameText)
+    if (activeName !== null && entry.name.toLowerCase() === activeName.toLowerCase()) {
+      const badge = shell.doc.createElement('span')
+      badge.className = 'bio-geo-cplane-badge'
+      badge.textContent = '当前'
+      name.append(badge)
+    }
+
+    const actions = shell.doc.createElement('div')
+    actions.className = 'bio-geo-cplane-actions'
+
+    const loadButton = shell.doc.createElement('button')
+    loadButton.type = 'button'
+    loadButton.className = 'bio-geo-btn'
+    loadButton.textContent = '加载'
+    loadButton.setAttribute('data-action', 'cplane-load')
+    loadButton.setAttribute('data-cplane-name', entry.name)
+    loadButton.addEventListener('click', () => {
+      const result = options.onLoad?.(entry.name) ?? store.load(entry.name)
+      if (result?.ok !== true) {
+        showError(
+          typeof result?.message === 'string' && result.message !== ''
+            ? result.message
+            : `加载工作平面「${entry.name}」失败。`,
+        )
+        return
+      }
+      shell.handle.close()
+    })
+
+    const deleteButton = shell.doc.createElement('button')
+    deleteButton.type = 'button'
+    deleteButton.className = 'bio-geo-btn'
+    deleteButton.textContent = '删除'
+    deleteButton.setAttribute('data-action', 'cplane-delete')
+    deleteButton.setAttribute('data-cplane-name', entry.name)
+    deleteButton.addEventListener('click', () => {
+      const result = options.onDelete?.(entry.name) ?? store.remove(entry.name)
+      if (result?.ok !== true) {
+        showError(
+          typeof result?.message === 'string' && result.message !== ''
+            ? result.message
+            : `删除工作平面「${entry.name}」失败。`,
+        )
+        return
+      }
+      render()
+    })
+
+    actions.append(loadButton, deleteButton)
+    row.append(name, actions)
+    list.append(row)
+  }
+
+  function render() {
+    list.textContent = ''
+    shell.error.hidden = true
+    const result = store.list()
+    if (result?.ok !== true) {
+      showError(
+        typeof result?.message === 'string' && result.message !== ''
+          ? result.message
+          : '读取本机工作平面失败。',
+      )
+      return
+    }
+    const planes = Array.isArray(result.planes) ? result.planes : []
+    if (planes.length === 0) {
+      const empty = shell.doc.createElement('p')
+      empty.className = 'bio-geo-cplane-empty'
+      empty.setAttribute('data-role', 'cplane-empty')
+      empty.textContent = '还没有保存的工作平面。用「保存工作平面…」把当前平面存起来。'
+      list.append(empty)
+      return
+    }
+    for (const entry of planes) addRow(entry)
+  }
+
+  render()
   return { ok: true, opened: true }
 }
