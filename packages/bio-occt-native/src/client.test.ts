@@ -1,0 +1,286 @@
+/**
+ * `NativeOcctSidecar` 客户端测试（K2）。
+ *
+ * 用 `test/fake-sidecar.mjs` 这个**不依赖 OCCT** 的协议替身验证传输层：
+ * 启动/握手/调用/超时/崩溃重启/协议错误/关闭。真机 OCCT 数值由
+ * `native.integration.test.ts` 在 `BIO_OCCT_NATIVE_BIN` 存在时覆盖。
+ *
+ * 为什么替身也值得测：这些是**进程边界**语义，真机测试失败时无法区分是
+ * "OCCT 算错"还是"客户端把管道读坏了"；两条测试线各自定位一类问题。
+ */
+
+import assert from 'node:assert/strict'
+import { describe, test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+import { isNativeOcctSidecarError } from './errors.ts'
+import { NativeOcctSidecar, probeNativeSidecar } from './client.ts'
+import type { NativeOcctSidecarOptions } from './client.ts'
+
+const FAKE_SIDECAR = fileURLToPath(new URL('../test/fake-sidecar.mjs', import.meta.url))
+
+function createClient(
+  mode = 'normal',
+  options: Omit<Partial<NativeOcctSidecarOptions>, 'binPath' | 'args'> = {},
+): NativeOcctSidecar {
+  return new NativeOcctSidecar({
+    binPath: process.execPath,
+    args: [FAKE_SIDECAR, mode],
+    timeoutMs: 2_000,
+    startupTimeoutMs: 2_000,
+    closeGraceMs: 500,
+    ...options,
+  })
+}
+
+function codeOf(error: unknown): string | undefined {
+  return isNativeOcctSidecarError(error) ? error.code : undefined
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms)
+  })
+}
+
+describe('启动/握手/关闭', () => {
+  test('start 返回 handshake；pid/能力/上限可读；close 后未启动', async () => {
+    const client = createClient()
+    try {
+      const handshake = await client.start()
+      assert.equal(handshake.protocolVersion, 1)
+      assert.equal(handshake.occtVersion, '7.9.1-test')
+      assert.equal(handshake.capabilities.tessellateBox, true)
+      assert.equal(handshake.capabilities.solidKernel, false)
+      assert.equal(handshake.limits.maxTriangles, 1000)
+      assert.ok((client.pid ?? 0) > 0)
+      assert.equal(client.started, true)
+      assert.equal(client.generation, 1)
+
+      // start 幂等：不重复 spawn。
+      await client.start()
+      assert.equal(client.generation, 1)
+    } finally {
+      await client.close()
+    }
+    assert.equal(client.started, false)
+    assert.equal(client.pid, undefined)
+    // close 幂等。
+    await client.close()
+  })
+
+  test('probe 成功返回版本/能力；探测结束后进程已退出（无泄漏）', async () => {
+    const result = await probeNativeSidecar(process.execPath, {
+      args: [FAKE_SIDECAR, 'normal'],
+      startupTimeoutMs: 2_000,
+      closeGraceMs: 500,
+    })
+    assert.equal(result.ok, true)
+    assert.equal(result.occtVersion, '7.9.1-test')
+    assert.equal(result.protocolVersion, 1)
+    assert.equal(result.capabilities?.readSurfaceControlNet, true)
+  })
+
+  test('probe 路径不存在：ok=false + 可读原因（不抛）', async () => {
+    const result = await probeNativeSidecar('/nonexistent/bio-occt-sidecar')
+    assert.equal(result.ok, false)
+    assert.match(result.reason ?? '', /不存在|找不到/)
+  })
+
+  test('启动即退出：start 以 sidecar-start-failed 拒绝并带 stderr/原因', async () => {
+    const client = createClient('exit-immediately')
+    await assert.rejects(client.start(), (error: unknown) => {
+      assert.equal(codeOf(error), 'sidecar-start-failed')
+      assert.match(String((error as Error).message), /启动|握手/)
+      return true
+    })
+    await client.close()
+  })
+
+  test('协议版本不一致：start 拒绝且消息含双方版本', async () => {
+    const client = createClient('version-mismatch')
+    await assert.rejects(client.start(), (error: unknown) => {
+      assert.equal(codeOf(error), 'sidecar-start-failed')
+      assert.match(String((error as Error).message), /版本/)
+      return true
+    })
+    await client.close()
+  })
+})
+
+describe('session 与最小几何调用', () => {
+  test('createSession → tessellateBox/Sphere → status → dispose', async () => {
+    const client = createClient()
+    try {
+      const sessionId = await client.createSession()
+      assert.equal(sessionId, 'session-1')
+
+      const box = await client.tessellateBox(sessionId, { size: [1, 2, 3] })
+      assert.equal(box.shapeId, 'shape-1')
+      assert.equal(box.triangleCount, 2)
+      assert.equal(box.mesh.indices.length, 6)
+      assert.equal(box.mesh.faceOfTriangle.length, 2)
+      assert.equal(box.area, 1.5)
+      assert.equal(box.volume, 0.16666666666666666)
+
+      const sphere = await client.tessellateSphere(sessionId, { radius: 2, center: [1, 1, 1] })
+      assert.equal(sphere.faceCount, 1)
+
+      const status = await client.status()
+      assert.equal(status.sessions, 1)
+      assert.equal(status.shapes, 2)
+      assert.equal(status.occtVersion, '7.9.1-test')
+
+      const scoped = await client.status(sessionId)
+      assert.equal(scoped.sessions, 1)
+
+      assert.equal(await client.disposeSession(sessionId), true)
+      assert.equal(await client.disposeSession(sessionId), false)
+    } finally {
+      await client.close()
+    }
+  })
+
+  test('控制网：create → read → setPole → rebuildFace', async () => {
+    const client = createClient()
+    try {
+      const sessionId = await client.createSession()
+      const created = await client.createBsplineSurface(sessionId, {
+        poles: [
+          [
+            [0, 0, 0],
+            [0, 1, 0],
+          ],
+          [
+            [1, 0, 0],
+            [1, 1, 1],
+          ],
+        ],
+      })
+      assert.equal(created.surfaceId, 'surface-1')
+      assert.deepEqual(created.controlNet.poles[1]?.[1], [1, 1, 1])
+
+      const net = await client.readSurfaceControlNet(sessionId, created.surfaceId)
+      assert.equal(net.degreeU, 1)
+      assert.equal(net.rational, false)
+
+      const changed = await client.setSurfacePole(sessionId, created.surfaceId, 1, 1, [1, 1, 2])
+      assert.deepEqual(changed.poles[1]?.[1], [1, 1, 2])
+
+      const face = await client.rebuildFace(sessionId, created.surfaceId)
+      assert.equal(face.faceId, 'face-1')
+      assert.equal(face.faceCount, 1)
+      assert.equal(face.triangleCount, 2)
+    } finally {
+      await client.close()
+    }
+  })
+
+  test('客户端参数校验：错误 promise 拒绝（不把 NaN/空 id 写进管道）', async () => {
+    const client = createClient()
+    try {
+      await assert.rejects(
+        client.tessellateBox('s', { size: [0, 1, 1] }),
+        (error: unknown) => codeOf(error) === 'sidecar-invalid-parameter',
+      )
+      await assert.rejects(
+        client.tessellateSphere('s', { radius: Number.NaN }),
+        (error: unknown) => codeOf(error) === 'sidecar-invalid-parameter',
+      )
+      await assert.rejects(
+        client.createBsplineSurface('s', { poles: [[[0, 0, 0]]] }),
+        (error: unknown) => codeOf(error) === 'sidecar-invalid-parameter',
+      )
+      await assert.rejects(
+        client.disposeSession(''),
+        (error: unknown) => codeOf(error) === 'sidecar-invalid-parameter',
+      )
+    } finally {
+      await client.close()
+    }
+  })
+
+  test('session 不存在：sidecar 的 sidecar-session-not-found 原样上抛', async () => {
+    const client = createClient()
+    try {
+      await assert.rejects(
+        client.tessellateBox('session-404', { size: [1, 1, 1] }),
+        (error: unknown) => codeOf(error) === 'sidecar-session-not-found',
+      )
+    } finally {
+      await client.close()
+    }
+  })
+})
+
+describe('超时 / 崩溃 / 协议错误', () => {
+  test('调用超时：进程被终止，下一次调用自动重启（generation +1）', async () => {
+    const client = createClient('hang', { timeoutMs: 120 })
+    try {
+      const sessionId = await client.createSession()
+      await assert.rejects(
+        client.tessellateBox(sessionId, { size: [1, 1, 1] }),
+        (error: unknown) => {
+          assert.equal(codeOf(error), 'sidecar-timeout')
+          assert.match(String((error as Error).message), /120/)
+          return true
+        },
+      )
+      assert.equal(client.started, false)
+      const status = await client.status()
+      assert.equal(status.sessions, 0, '重启后旧 session 必须失效')
+      assert.equal(client.generation, 2)
+    } finally {
+      await client.close()
+    }
+  })
+
+  test('调用中进程被杀：在途请求以 sidecar-crashed 拒绝，下一次调用自动重启', async () => {
+    const client = createClient('hang')
+    try {
+      const sessionId = await client.createSession()
+      const pid = client.pid
+      assert.ok(pid !== undefined)
+      const inFlight = client.tessellateBox(sessionId, { size: [1, 1, 1] })
+      await delay(50)
+      process.kill(pid, 'SIGKILL')
+      await assert.rejects(inFlight, (error: unknown) => codeOf(error) === 'sidecar-crashed')
+
+      const status = await client.status()
+      assert.equal(status.sessions, 0)
+      assert.equal(client.generation, 2)
+      assert.notEqual(client.pid, pid)
+    } finally {
+      await client.close()
+    }
+  })
+
+  test('sidecar 输出非 JSON：以 sidecar-protocol-invalid 拒绝并终止进程', async () => {
+    const client = createClient('bad-line')
+    try {
+      await assert.rejects(
+        client.status(),
+        (error: unknown) => codeOf(error) === 'sidecar-protocol-invalid',
+      )
+      assert.equal(client.started, false)
+    } finally {
+      await client.close()
+    }
+  })
+
+  test('restart：显式重启后 pid 变化、session 清空', async () => {
+    const client = createClient()
+    try {
+      await client.start()
+      const oldPid = client.pid
+      await client.createSession()
+      const handshake = await client.restart()
+      assert.equal(handshake.protocolVersion, 1)
+      assert.notEqual(client.pid, oldPid)
+      const status = await client.status()
+      assert.equal(status.sessions, 0)
+    } finally {
+      await client.close()
+    }
+  })
+})

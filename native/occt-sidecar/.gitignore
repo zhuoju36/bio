@@ -1,0 +1,9 @@
+# 本目录只提交源码/脚本；OCCT 与 sidecar 构建产物都不入库。
+build/
+build-*/
+cmake-build-*/
+*.o
+*.so
+*.so.*
+*.a
+bio-occt-sidecar

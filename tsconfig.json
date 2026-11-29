@@ -44,6 +44,9 @@
       "path": "packages/bio-solid"
     },
     {
+      "path": "packages/bio-occt-native"
+    },
+    {
       "path": "packages/bio-struct-from-draft"
     },
     {
