@@ -536,6 +536,46 @@ test('快捷键：F9 切左栏、F10 切底栏、F11 切右栏；再按展开', 
   assert.equal(isHidden(slotRoot(root, 'right')), true)
 })
 
+test('快捷键：P227 方括号 [ / ] 开关左右栏', () => {
+  const { doc, root, shell } = createHarness()
+  shell.registerPanel(textPanel('plug.tree', 'left', '项目浏览器'))
+  shell.registerPanel(textPanel('plug.props', 'right', '属性'))
+
+  doc.dispatch('keydown', { key: '[' })
+  assert.equal(isHidden(slotRoot(root, 'left')), true)
+  doc.dispatch('keydown', { key: '[' })
+  assert.equal(isHidden(slotRoot(root, 'left')), false)
+
+  doc.dispatch('keydown', { key: ']' })
+  assert.equal(isHidden(slotRoot(root, 'right')), true)
+  doc.dispatch('keydown', { key: ']' })
+  assert.equal(isHidden(slotRoot(root, 'right')), false)
+})
+
+test('快捷键：输入框里的方括号不抢（不折叠侧栏、不 preventDefault）', () => {
+  const { doc, root, shell } = createHarness()
+  shell.registerPanel(textPanel('plug.tree', 'left', '项目浏览器'))
+  const input = doc.createElement('input')
+  doc.dispatch('keydown', { key: '[', target: input })
+  assert.equal(isHidden(slotRoot(root, 'left')), false)
+})
+
+test('响应式：视口 <1200px 时左栏默认收起，按 [ 展开（会话内，不写持久化）', () => {
+  const globals = globalThis as unknown as { innerWidth?: number }
+  const original = globals.innerWidth
+  globals.innerWidth = 1100
+  try {
+    const { doc, root, shell } = createHarness()
+    shell.registerPanel(textPanel('plug.tree', 'left', '项目浏览器'))
+    assert.equal(isHidden(slotRoot(root, 'left')), true, '窄屏默认收起左栏')
+    doc.dispatch('keydown', { key: '[' })
+    assert.equal(isHidden(slotRoot(root, 'left')), false, '第一次按 [ 展开')
+  } finally {
+    if (original === undefined) delete globals.innerWidth
+    else globals.innerWidth = original
+  }
+})
+
 test('快捷键：F5 留给"求解"，外壳不绑定（按键不改变布局）', () => {
   const { doc, root, shell } = createHarness()
   shell.registerPanel(textPanel('plug.tree', 'left', '结构树'))
@@ -1976,13 +2016,13 @@ test('列：拖动左/右分隔条改列宽并写进 bio-ui.layout.v1', () => {
   assert.ok(leftSplitter !== undefined)
   assert.ok(rightSplitter !== undefined)
 
-  // 左分隔条在左列右边缘：向右拖 40px → 左栏 248 + 40 = 288
+  // 左分隔条在左列右边缘：向右拖 40px → 左栏 280 + 40 = 320
   leftSplitter.dispatch('mousedown', { clientX: 300, clientY: 400 })
   doc.dispatch('mousemove', { clientX: 340, clientY: 400 })
   doc.dispatch('mouseup', {})
-  assert.equal(shellEl.style.getPropertyValue('--bio-left-width'), '288px')
+  assert.equal(shellEl.style.getPropertyValue('--bio-left-width'), '320px')
   const persistedLeft = JSON.parse(store.get(LAYOUT_STORAGE_KEY) ?? '{}') as { left: number }
-  assert.equal(persistedLeft.left, 288)
+  assert.equal(persistedLeft.left, 320)
 
   // 右分隔条在右列左边缘：向左拖 40px → 右栏 312 + 40 = 352
   rightSplitter.dispatch('mousedown', { clientX: 1000, clientY: 400 })
