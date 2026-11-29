@@ -300,3 +300,90 @@ describe('manifold-3d 内核：生命周期', () => {
     assert.deepEqual(computeBounds(unitCube()), { min: [0, 0, 0], max: [1, 1, 1] })
   })
 })
+
+describe('manifold-3d 内核：M1 编辑（焊接/拆分/清理/法向/补洞/边界）', () => {
+  test('weld 按角度：180 焊回 8 顶点、30 保住硬边 24 顶点；输入网格保留', async () => {
+    const expanded = await kernel.createMesh(expandedCube())
+    const all = await kernel.weld(expanded.meshId, { angleDeg: 180 })
+    assert.equal(all.info.vertexCount, 8)
+    assert.equal(all.stats.weldedVertices, 28)
+    assert.equal(all.stats.manifold, true)
+    close(all.info.volume, 1)
+
+    const hard = await kernel.weld(expanded.meshId, { angleDeg: 30 })
+    assert.equal(hard.info.vertexCount, 24)
+    assert.equal(hard.stats.weldedVertices, 12)
+    assert.equal((await kernel.readMesh(expanded.meshId)).positions.length / 3, 36)
+    assert.notEqual(all.meshId, hard.meshId)
+  })
+
+  test('unweld：按角度 24 顶点 / 按顶面环边 12 顶点；非法参数 400', async () => {
+    const cube = await kernel.createMesh(unitCube())
+    const byAngle = await kernel.unweld(cube.meshId, { mode: 'angle', angleDeg: 30 })
+    assert.equal(byAngle.info.vertexCount, 24)
+    assert.equal(byAngle.stats.boundaryEdges, 24)
+
+    const byEdges = await kernel.unweld(cube.meshId, {
+      mode: 'edges',
+      edges: [
+        [4, 5],
+        [5, 6],
+        [6, 7],
+        [4, 7],
+      ],
+    })
+    assert.equal(byEdges.info.vertexCount, 12)
+    assert.equal(byEdges.stats.boundaryEdges, 8)
+    assert.equal(byEdges.stats.unweldedVertices, 4)
+
+    await expectKernelError('mesh-invalid-parameter', () =>
+      kernel.unweld(cube.meshId, { mode: 'edges', edges: [] }),
+    )
+    await expectKernelError('mesh-invalid-parameter', () =>
+      kernel.weld(cube.meshId, { angleDeg: 0 }),
+    )
+  })
+
+  test('cleanup 删重复/退化面；normals unify/flip 翻转计数；boundary 只读', async () => {
+    const dirty = expandedCube()
+    const indices = [...dirty.indices, dirty.indices[0] ?? 0, dirty.indices[1] ?? 1, dirty.indices[2] ?? 2]
+    const cleanupSource = await kernel.createMesh({
+      positions: dirty.positions,
+      normals: dirty.normals,
+      indices: new Uint32Array(indices),
+      faceOfTriangle: new Uint32Array(indices.length / 3),
+      edges: [],
+    })
+    const cleaned = await kernel.cleanup(cleanupSource.meshId)
+    // expandedCube 每个面独立：重复面按"顶点集合"判重时不会跨面误伤，
+    // 这里只删掉完全同下标的那一个。
+    assert.equal(cleaned.stats.duplicateTriangles, 1)
+    assert.equal(cleaned.info.triangleCount, 12)
+
+    const cube = await kernel.createMesh(unitCube())
+    const flipped = await kernel.normals(cube.meshId, 'flip')
+    assert.equal(flipped.stats.flippedTriangles, 12)
+    const unified = await kernel.normals(flipped.meshId, 'unify')
+    assert.equal(unified.stats.flippedTriangles, 12)
+    assert.equal(unified.stats.manifold, true)
+
+    const boundary = await kernel.boundary(cube.meshId)
+    assert.equal(boundary.boundaryEdges, 0)
+    assert.equal(boundary.loops.length, 0)
+    await expectKernelError('mesh-invalid-parameter', () =>
+      kernel.normals(cube.meshId, 'twist' as never),
+    )
+  })
+
+  test('fillHoles：缺一个三角形补 1 洞（3 三角），闭合后体积 1', async () => {
+    const open = await kernel.createMesh(openCube())
+    const filled = await kernel.fillHoles(open.meshId)
+    assert.equal(filled.stats.filledHoles, 1)
+    assert.equal(filled.stats.addedTriangles, 3)
+    assert.equal(filled.stats.boundaryEdges, 0)
+    assert.equal(filled.stats.manifold, true)
+    close(filled.info.volume, 1)
+    // 源网格保留：仍是 11 个三角形、3 条边界边。
+    assert.equal((await kernel.measure(open.meshId)).triangleCount, 11)
+  })
+})
