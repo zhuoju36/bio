@@ -436,6 +436,8 @@ const CREATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   'patch-surface': ['kind', 'boundaries', 'options', 'style'],
   'trimmed-surface': ['kind', 'source', 'cutters', 'keep', 'style'],
   'joined-surface': ['kind', 'sources', 'style'],
+  'offset-surface': ['kind', 'source', 'distance', 'options', 'style'],
+  'shell-surface': ['kind', 'source', 'thickness', 'options', 'style'],
   // 网格服务端从 base64 推算计数；triangleCount/vertexCount 允许传但**不信任**。
   mesh: [
     'kind',
@@ -476,7 +478,7 @@ const PATCH_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
     'periodic',
     'style',
   ],
-  'planar-surface': ['boundaries', 'origin', 'u', 'v', 'style'],
+  'planar-surface': ['boundaries', 'origin', 'u', 'v', 'options', 'style'],
   'extrude-surface': ['profile', 'vector', 'options', 'style'],
   'revolve-surface': ['profile', 'axisOrigin', 'axisDirection', 'angle', 'options', 'style'],
   'loft-surface': ['sections', 'options', 'style'],
@@ -485,6 +487,9 @@ const PATCH_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   // 来源不可改（换来源等于换曲面，可能成环）：只改修剪边界/保留侧/样式。
   'trimmed-surface': ['cutters', 'keep', 'style'],
   'joined-surface': ['sources', 'style'],
+  // S4：来源不可改（换来源可能成环）；偏移距离/壳壁厚与翻转选项可改。
+  'offset-surface': ['distance', 'options', 'style'],
+  'shell-surface': ['thickness', 'options', 'style'],
   // 计数由服务端从 base64 重算，patch 不接受 triangleCount/vertexCount。
   mesh: ['positionsBase64', 'indicesBase64', 'normalsBase64', 'style'],
   'linear-dimension': ['start', 'end', 'offset', 'textOverride', 'precision', 'style'],
@@ -532,6 +537,8 @@ const GEO_OBJECT_KINDS = [
   'patch-surface',
   'trimmed-surface',
   'joined-surface',
+  'offset-surface',
+  'shell-surface',
   'mesh',
   'linear-dimension',
   'text',
@@ -664,6 +671,20 @@ type CreateSpec =
       readonly style?: GeoStyle
     }
   | {
+      readonly kind: 'offset-surface'
+      readonly source: GeoObjectId
+      readonly distance: number
+      readonly options?: GeoSurfaceOptions
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'shell-surface'
+      readonly source: GeoObjectId
+      readonly thickness: number
+      readonly options?: GeoSurfaceOptions
+      readonly style?: GeoStyle
+    }
+  | {
       readonly kind: 'mesh'
       readonly positions: Float32Array
       readonly indices: Uint32Array
@@ -763,6 +784,9 @@ interface UpdatePatch {
   cutters?: readonly SurfaceCurveInput[]
   keep?: GeoTrimKeep
   sources?: readonly GeoObjectId[]
+  /** S4 偏移面的距离 / 壳面的壁厚（与曲线 offsetDistance 分开，避免语义串线）。 */
+  distance?: number
+  thickness?: number
   /** 网格的 base64 补丁：省略 = 不改；服务端合并现有字节后交给 store 重编码。 */
   positionsBase64?: string
   indicesBase64?: string
@@ -1514,6 +1538,38 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
       const base = { kind, sources: sources.value } as const
       return okay(style === undefined ? base : { ...base, style })
     }
+    case 'offset-surface': {
+      const source = parseId(body['source'], 'source')
+      if (!source.ok) return source
+      const distance = body['distance']
+      if (typeof distance !== 'number' || !Number.isFinite(distance) || distance === 0) {
+        return fail('distance 必须是非零有限数（正 = 沿源曲面法向）', 'distance')
+      }
+      const options = parseSurfaceOptions(body['options'], 'options')
+      if (!options.ok) return options
+      const base = { kind, source: source.value, distance } as const
+      return okay({
+        ...base,
+        ...(options.value === undefined ? {} : { options: options.value }),
+        ...(style === undefined ? {} : { style }),
+      })
+    }
+    case 'shell-surface': {
+      const source = parseId(body['source'], 'source')
+      if (!source.ok) return source
+      const thickness = body['thickness']
+      if (typeof thickness !== 'number' || !Number.isFinite(thickness) || thickness <= 0) {
+        return fail('thickness 必须是大于 0 的有限数', 'thickness')
+      }
+      const options = parseSurfaceOptions(body['options'], 'options')
+      if (!options.ok) return options
+      const base = { kind, source: source.value, thickness } as const
+      return okay({
+        ...base,
+        ...(options.value === undefined ? {} : { options: options.value }),
+        ...(style === undefined ? {} : { style }),
+      })
+    }
     case 'linear-dimension': {
       const start = parseId(body['start'], 'start')
       if (!start.ok) return start
@@ -1841,6 +1897,11 @@ function parseUpdatePatchFields(
         if (!ref.ok) return ref
         patch[field] = ref.value
       }
+      if (value['options'] !== undefined) {
+        const options = parseSurfaceOptions(value['options'], 'patch.options')
+        if (!options.ok) return options
+        if (options.value !== undefined) patch.options = options.value
+      }
       break
     }
     case 'extrude-surface': {
@@ -1945,6 +2006,36 @@ function parseUpdatePatchFields(
         const sources = parseObjectIdArray(value['sources'], 'patch.sources')
         if (!sources.ok) return sources
         patch.sources = sources.value
+      }
+      break
+    }
+    case 'offset-surface': {
+      if (value['distance'] !== undefined) {
+        const distance = value['distance']
+        if (typeof distance !== 'number' || !Number.isFinite(distance) || distance === 0) {
+          return fail('patch.distance 必须是非零有限数（正 = 沿源曲面法向）', 'patch.distance')
+        }
+        patch.distance = distance
+      }
+      if (value['options'] !== undefined) {
+        const options = parseSurfaceOptions(value['options'], 'patch.options')
+        if (!options.ok) return options
+        if (options.value !== undefined) patch.options = options.value
+      }
+      break
+    }
+    case 'shell-surface': {
+      if (value['thickness'] !== undefined) {
+        const thickness = value['thickness']
+        if (typeof thickness !== 'number' || !Number.isFinite(thickness) || thickness <= 0) {
+          return fail('patch.thickness 必须是大于 0 的有限数', 'patch.thickness')
+        }
+        patch.thickness = thickness
+      }
+      if (value['options'] !== undefined) {
+        const options = parseSurfaceOptions(value['options'], 'patch.options')
+        if (!options.ok) return options
+        if (options.value !== undefined) patch.options = options.value
       }
       break
     }
@@ -2513,6 +2604,10 @@ export function createGeoService(options: GeoApiOptions): GeoService {
         return store.createTrimmedSurface(spec.source, spec.cutters, spec.keep, spec.style)
       case 'joined-surface':
         return store.createJoinedSurface(spec.sources, spec.style)
+      case 'offset-surface':
+        return store.createOffsetSurface(spec.source, spec.distance, spec.style, spec.options)
+      case 'shell-surface':
+        return store.createShellSurface(spec.source, spec.thickness, spec.style, spec.options)
       case 'linear-dimension':
       case 'text':
       case 'leader':
@@ -2640,6 +2735,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
         if (patch.origin !== undefined) target.origin = patch.origin
         if (patch.u !== undefined) target.u = patch.u
         if (patch.v !== undefined) target.v = patch.v
+        if (patch.options !== undefined) target.options = patch.options
         break
       case 'extrude-surface':
         if (patch.profile !== undefined) target.profile = patch.profile
@@ -2674,6 +2770,14 @@ export function createGeoService(options: GeoApiOptions): GeoService {
         break
       case 'joined-surface':
         if (patch.sources !== undefined) target.sources = patch.sources
+        break
+      case 'offset-surface':
+        if (patch.distance !== undefined) target.distance = patch.distance
+        if (patch.options !== undefined) target.options = patch.options
+        break
+      case 'shell-surface':
+        if (patch.thickness !== undefined) target.thickness = patch.thickness
+        if (patch.options !== undefined) target.options = patch.options
         break
       case 'linear-dimension':
         if (patch.start !== undefined) target.start = patch.start
