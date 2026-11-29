@@ -539,6 +539,92 @@ function makeHarness({ document, geoSession, overrides = {} } = {}) {
         },
       },
     }),
+    [GEO_MESH_ENDPOINTS.analyze]: ({ payload }) => {
+      if (payload.kind === 'curvature') {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            analysis: {
+              kind: 'curvature',
+              curvature: payload.curvature ?? 'gaussian',
+              vertexCount: 8,
+              triangleCount: 12,
+              values: [1, 1, 1, 1, 1, 1, 1, 1],
+              min: 0.8,
+              max: 1.2,
+              mean: 1,
+              boundaryVertices: 0,
+              interiorVertices: 8,
+              totalAngleDefect: Math.PI * 4,
+            },
+          },
+        }
+      }
+      if (payload.kind === 'draft') {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            analysis: {
+              kind: 'draft',
+              direction: payload.direction ?? [0, 0, 1],
+              faceCount: 12,
+              values: Array.from({ length: 12 }, (_, index) => (index < 2 ? -90 : index < 4 ? 90 : 0)),
+              min: -90,
+              max: 90,
+              mean: 0,
+              undercutFaces: 2,
+              verticalFaces: 8,
+              horizontalFaces: 4,
+              degenerateFaces: 0,
+              toleranceDeg: payload.toleranceDeg ?? 0.5,
+            },
+          },
+        }
+      }
+      if (payload.kind === 'statistics') {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            analysis: {
+              kind: 'statistics',
+              vertexCount: 8,
+              triangleCount: 12,
+              edgeCount: 18,
+              boundaryEdges: 0,
+              nonManifoldEdges: 0,
+              area: 6,
+              volume: 1,
+              absVolume: 1,
+              bounds: { min: [0, 0, 0], max: [1, 1, 1] },
+              areaCentroid: [0.5, 0.5, 0.5],
+              massProperties: {
+                mass: 1,
+                centroid: [0.5, 0.5, 0.5],
+                inertia: { xx: 1 / 6, yy: 1 / 6, zz: 1 / 6, xy: 0, xz: 0, yz: 0 },
+                watertight: true,
+              },
+              warnings: [],
+            },
+          },
+        }
+      }
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          analysis: {
+            kind: 'edges',
+            boundaryEdges: 3,
+            nonManifoldEdges: 1,
+            boundarySegments: payload.includeSegments === true ? [0, 0, 0, 1, 0, 0] : null,
+            nonManifoldSegments: payload.includeSegments === true ? [0, 0, 0, 0, 1, 0] : null,
+          },
+        },
+      }
+    },
     [GEO_MESH_ENDPOINTS.export]: ({ payload }) => ({
       status: 200,
       body: {
@@ -1683,4 +1769,124 @@ test('M3 切割一侧为空：明确拒绝、释放结果网格、不留 pending
   assert.match(result.message, /没有穿过网格/)
   assert.equal(harness.session.pendingEdit(), null)
   assert.equal(harness.callsTo(GEO_MESH_ENDPOINTS.read).length, 0, '一侧为空不读几何')
+})
+
+/* ───────────────────── M5/P253：只读分析（曲率/拔模/统计/边） ───────────────────── */
+
+test('analyzeObject 曲率：调 /api/mesh/analyze，缓存进 getInfo().analysis，不写文档', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  const session = harness.session
+  await session.sync(document)
+
+  const result = await session.analyzeObject('ms-1', { kind: 'curvature', curvature: 'mean' })
+  assert.equal(result.ok, true)
+  assert.equal(result.analysis.kind, 'curvature')
+  assert.equal(result.analysis.curvature, 'mean')
+  assert.equal(result.analysis.values.length, 8)
+  assert.equal(result.analysis.mean, 1)
+  const call = harness.callsTo(GEO_MESH_ENDPOINTS.analyze)[0]
+  assert.equal(call.payload.meshId, 'mesh-1')
+  assert.equal(call.payload.kind, 'curvature')
+  assert.equal(call.payload.curvature, 'mean')
+  // 只读：不写文档、不产生新网格、不占 undo。
+  assert.equal(geo.calls.length, 0, '分析不能调用文档写接口')
+  assert.equal(harness.callsTo(GEO_MESH_ENDPOINTS.read).length, 0)
+
+  // 结果缓存在会话记录里，面板通过 getInfo().analysis 读到。
+  const info = session.getInfo('ms-1')
+  assert.equal(info.analysis.kind, 'curvature')
+  assert.equal(info.analysis.curvature, 'mean')
+
+  // 第二次分析命中同一个内核网格（零 create），仍发一次 analyze。
+  await session.analyzeObject('ms-1', { kind: 'curvature' })
+  assert.equal(harness.callsTo(GEO_MESH_ENDPOINTS.create).length, 1)
+  assert.equal(harness.callsTo(GEO_MESH_ENDPOINTS.analyze).length, 2)
+})
+
+test('analyzeObject 统计：体积/面积/质心/惯性矩透传；拔模与边请求体正确', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  const session = harness.session
+  await session.sync(document)
+
+  const stats = await session.analyzeObject('ms-1', { kind: 'statistics' })
+  assert.equal(stats.ok, true)
+  assert.equal(stats.analysis.volume, 1)
+  assert.equal(stats.analysis.area, 6)
+  assert.deepEqual(stats.analysis.massProperties.centroid, [0.5, 0.5, 0.5])
+  assert.equal(
+    harness.callsTo(GEO_MESH_ENDPOINTS.analyze)[0].payload.includeInertia,
+    true,
+    '统计默认带惯性矩',
+  )
+
+  const draft = await session.analyzeObject('ms-1', {
+    kind: 'draft',
+    direction: [0, 1, 0],
+    toleranceDeg: 1,
+  })
+  assert.equal(draft.ok, true)
+  assert.deepEqual(draft.analysis.direction, [0, 1, 0])
+  assert.equal(draft.analysis.undercutFaces, 2)
+  const draftCall = harness.callsTo(GEO_MESH_ENDPOINTS.analyze)[1]
+  assert.deepEqual(draftCall.payload.direction, [0, 1, 0])
+  assert.equal(draftCall.payload.toleranceDeg, 1)
+
+  const edges = await session.analyzeObject('ms-1', { kind: 'edges', includeSegments: true })
+  assert.equal(edges.ok, true)
+  assert.equal(edges.analysis.boundaryEdges, 3)
+  assert.equal(edges.analysis.nonManifoldEdges, 1)
+  assert.equal(edges.analysis.boundarySegments.length, 6)
+})
+
+test('analyzeObject 参数错误零请求：未知种类/曲率/零方向/容差/布尔开关', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  const session = harness.session
+  await session.sync(document)
+
+  const cases = [
+    {},
+    { kind: 'both' },
+    { kind: 'curvature', curvature: 'both' },
+    { kind: 'draft', direction: [0, 0, 0] },
+    { kind: 'draft', direction: [0, 0] },
+    { kind: 'draft', toleranceDeg: 91 },
+    { kind: 'statistics', includeInertia: 'yes' },
+    { kind: 'edges', includeSegments: 1 },
+  ]
+  for (const request of cases) {
+    const result = await session.analyzeObject('ms-1', request)
+    assert.equal(result.ok, false, `${JSON.stringify(request)} 应被客户端拒绝`)
+    assert.equal(result.code, 'mesh-invalid-parameter')
+  }
+  assert.equal(harness.callsTo(GEO_MESH_ENDPOINTS.analyze).length, 0, '坏参数不能打内核')
+  // 非网格对象同样拒绝：分析入口与编辑入口共用 meshObjectOf 的报错。
+  const notMesh = await session.analyzeObject('pt-1', { kind: 'edges' })
+  assert.equal(notMesh.ok, false)
+})
+
+test('analyzeObject 坏响应：analysis 不是对象时报 mesh-invalid-response（不缓存）', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({
+    document,
+    geoSession: geo,
+    overrides: {
+      [GEO_MESH_ENDPOINTS.analyze]: () => ({
+        status: 200,
+        body: { ok: true, analysis: null },
+      }),
+    },
+  })
+  const session = harness.session
+  await session.sync(document)
+  const result = await session.analyzeObject('ms-1', { kind: 'edges' })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'mesh-invalid-response')
+  assert.equal(session.getInfo('ms-1').analysis, null)
 })

@@ -1,0 +1,83 @@
+演示服务 PID=4121275（端口 5303，数据 /tmp/p253-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5303
+PASS 演示服务就绪（arch-scheme）：http://127.0.0.1:5303/
+PASS API 创建 ms-cube（1 m 立方体（闭合））：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,
+PASS API 创建 ms-plane（2×2 开口平面）：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,
+PASS API 创建 ms-fan（非流形扇（3 三角共用 1 边））：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,
+PASS API 创建 ms-sphere（UV 球 r=1（16×8））：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,
+PASS API /api/mesh 建 4 个内核网格
+PASS API 曲率：球面总角亏 4π，values 长度=顶点数：{"ok":true,"analysis":{"kind":"curvature","curvature":"gaussian","vertexCount":114,"triangleCount":224,"values":[0.8017549514770508,1.0584046840667725,1.0584044456481934,1.0584050416946411,1.058404445
+PASS API 曲率：球面高斯曲率均值≈1/R²：1.0384555323082103
+PASS API 平均曲率：外向球面≈+1/R、无边界顶点：{"ok":true,"analysis":{"kind":"curvature","curvature":"mean","vertexCount":114,"triangleCount":224,"values":[0.7785025238990784,1.034976840019226,1.0349767208099365,1.0349769592285
+PASS API 拔模角：+Z 立方体竖直 8 / 水平 4 / 倒扣 2：{"ok":true,"analysis":{"kind":"draft","direction":[0,0,1],"faceCount":12,"values":[-90,-90,90,90,0,0,0,0,0,0,0,0],"min":-90,"max":90,"mean":0,"undercutFaces":2,"verticalFaces":8,"horizontalFaces":4,"d
+PASS API 统计：立方体体积 1、面积 6、闭合：{"ok":true,"analysis":{"kind":"statistics","vertexCount":8,"triangleCount":12,"edgeCount":18,"boundaryEdges":0,"nonManifoldEdges":0,"area":6,"volume":1,"absVolume":1,"bounds":{"min":[0,0,0],"max":[1,1
+PASS API 统计：质心 0.5、绕质心惯性矩 1/6（密度 1）：{"mass":1,"centroid":[0.5,0.5,0.5],"inertia":{"xx":0.16666666666666669,"yy":0.16666666666666669,"zz":0.16666666666666669,"xy":0,"xz":0,"yz":0},"watertight":true}
+PASS API 边分析：开口平面边界边 8：{"ok":true,"analysis":{"kind":"edges","boundaryEdges":8,"nonManifoldEdges":0,"boundarySegments":null,"nonManifoldSegments":null}}
+PASS API 边分析：非流形扇 1 条非流形边 + 线段坐标：{"ok":true,"analysis":{"kind":"edges","boundaryEdges":6,"nonManifoldEdges":1,"boundarySegments":[1,0,0,0,1,0,0,0,0,0,1,0,0,0,0,0,-1,0,1,0,0,0,-1,0,1,0,0,0,0,1,0,0,0,0,0,1],"nonMani
+PASS API 统计：includeInertia=false 时惯性矩为 null、质心仍在：{"ok":true,"analysis":{"kind":"statistics","vertexCount":8,"triangleCount":12,"edgeCount":18,"boundaryEdges":0,"nonManifoldEdges":0,"area":6,"volume":1,"absVolu
+PASS API 参数错误：未知 kind → 400 field=kind：{"ok":false,"error":{"code":"mesh-invalid-parameter","message":"kind 必须是 curvature / draft / statistics / edges 之一（实际是 both）","field":"kind"}}
+PASS API 参数错误：零拉拔方向 → 400 field=direction：{"ok":false,"error":{"code":"mesh-invalid-parameter","message":"direction 必须是非零向量（零向量无法定义拉拔方向）","field":"direction"}}
+PASS API 未知 meshId → 404 mesh-not-found：{"ok":false,"error":{"code":"mesh-not-found","message":"网格 mesh-404404 不存在或已 dispose","field":"meshId"}}
+PASS API 分析只读：连跑两次后 measure 不变：{"volume":1,"area":6,"triangleCount":12,"bounds":{"min":[0,0,0],"max":[1,1,1]},"manifold":true}
+PASS ?mesh.curvature 帮助列出高斯/平均/关闭：命令；Enter 执行，空格重复，Ctrl+L 清屏，F2 展开。
+> ?mesh.curvature
+网格曲率（mesh.curvature [gaussian|mean|off]）
+高斯/平均曲率着色（离散近似，只读）；off 关闭覆盖层。
+  gaussian / g / 高斯  高斯曲率（1/m²）
+  mean / m / 平均      平均曲率（1/m）
+  off                关闭曲率覆盖层（文档不变）
+PASS ?mesh.display 帮助列出法向/背面/线框/平滑：esh.display [normals|backface|wireframe|smooth on|off]）
+网格显示开关：法向、背面、线框、平滑/平面着色（只读，仅影响显示）。
+  normals / n    显示顶点法向：normals on|off
+  backface / b   显示背面（关=剔除背面）：backface on|off
+  wireframe / w  网格线框叠加：wireframe on|off
+  smooth / s     平滑着色（关=平面着色）：smooth on|off
+PASS 曲率覆盖层：114 个顶点值真的进了渲染层：{"visible":true,"objectId":"ms-4","mode":"curvature","kind":"gaussian","vertexValueCount":114,"faceValueCount":0,"min":0.8017536997795105,"max":1.058413028717041,"direction":null,"boundaryEdges":0,"nonManifoldEdges":0,"segmentCount":1,"objectCount":1}
+PASS 曲率覆盖层带 min/max（着色映射有区间）：0.8017536997795105..1.058413028717041
+PASS dock 提示行说明高斯曲率与离散近似：网格曲率（高斯，离散近似）：0.8018 … 1.0584 1/m²，均值 1.0385；边界顶点 0/114。只读覆盖层，文档未改动（再次运行同类命令可刷新，mesh.analysis off 关闭）。
+PASS dock 选项行给出切换/统计/边/关闭（≥4 项）：["高斯曲率","平均曲率","网格统计","显示边","关闭分析"]
+PASS 曲率分析不写文档（undo 深度不变）
+PASS 曲率分析不新增对象
+PASS 面板「曲率」行显示高斯数字（分析结果缓存）：高斯：0.8018 … 1.0584 1/m²（均值 1.0385）
+截图 /tmp/p253-01-curvature.png
+PASS 切换到平均曲率（覆盖层 kind=mean，dock 回显）：{"visible":true,"objectId":"ms-4","mode":"curvature","kind":"mean","vertexValueCount":114,"faceValueCount":0,"min":0.7785019278526306,"max":1.034981369972229,"direction":null,"boundaryEdges":0,"nonManifoldEdges":0,"segmentCount":1,"objectCount":1}
+PASS 拔模角覆盖层：+X 方向、12 个面值进渲染层：{"visible":true,"objectId":"ms-1","mode":"draft","kind":"draft","vertexValueCount":0,"faceValueCount":12,"min":-90,"max":90,"direction":[1,0,0],"boundaryEdges":0,"nonManifoldEdges":0,"segmentCount":1,"objectCount":1}
+PASS dock 拔模摘要：倒扣 2 / 竖直 8：拔模角（拉拔 +X）：-90.00° … 90.00°，均值 0.00°；倒扣 2 面、竖直 8 面、水平 4 面。只读覆盖层（红=倒扣、橙=拔模不足、绿=可脱模），文档未改动。
+PASS 切换拉拔 +Z：倒扣 2 / 水平 4：{"kind":"draft","values":[-90,-90,90,90,0,0,0,0,0,0,0,0],"direction":[0,0,1],"faceCount":12,"min":-90,"max":90,"mean":0,"undercutFaces":2,"verticalFaces":8,"horizontalFaces":4,"degenerateFaces":0,"toleranceDeg":0.5}
+截图 /tmp/p253-02-draft.png
+PASS dock 统计摘要含体积/质心/惯性矩：网格统计 ms-1：体积 1.000 m³，面积 6.000 m²，质心 (0.5000, 0.5000, 0.5000) m，惯性矩 Ixx=0.1667、Iyy=0.1667、Izz=0.1667 kg·m²（密度 1）。只读，文档未改动。
+PASS 统计数字：体积 1 / 面积 6 / 质心 0.5 / Ixx=1/6：{"kind":"statistics","vertexCount":8,"triangleCount":12,"edgeCount":18,"boundaryEdges":0,"nonManifoldEdges":0,"area":6,"volume":1,"absVolume":1,"bounds":{"min":[0,0,0],"max":[1,1,1]},"areaCentroid":[0.5,0.5,0.5],"massProperties":{"mass":1,"centroid":[0.5,0.5,0.5],"watertight":true,"inertia":{"xx":0.16666666666666669,"yy":0.16666666666666669,"zz":0.16666666666666669,"xy":0,"xz":0,"yz":0}},"warnings":[],"objectId":"ms-1"}
+PASS 统计不写文档（undo 深度不变）
+PASS 面板显示体积/质心/惯性矩数字：体积 1.000 m³、面积 6.000 m² / (0.500, 0.500, 0.500) m / Ixx 0.1667、Iyy 0.1667、Izz 0.1667 kg·m²
+截图 /tmp/p253-03-stats-panel.png
+PASS 边分析覆盖层：非流形边 1 + 边界边 6（线段已画）：{"visible":true,"objectId":"ms-3","mode":"edges","kind":"edges","vertexValueCount":0,"faceValueCount":0,"min":null,"max":null,"direction":null,"boundaryEdges":6,"nonManifoldEdges":1,"segmentCount":7,"objectCount":1}
+PASS dock 边分析摘要显示非流形边 1：网格边分析 ms-3：边界边 6 条、非流形边 1 条（只读高亮，文档未改动）。
+PASS 边分析不写文档（undo 深度不变）
+PASS 平面边界边 8（只显示边界，非流形 0）：{"visible":true,"objectId":"ms-2","mode":"edges","kind":"edges","vertexValueCount":0,"faceValueCount":0,"min":null,"max":null,"direction":null,"boundaryEdges":8,"nonManifoldEdges":0,"segmentCount":8,"objectCount":1}
+PASS mesh.analysis off 关闭覆盖层
+截图 /tmp/p253-04-edges.png
+PASS 法向开关：8 个顶点法向线进渲染层：{"normals":{"enabled":true,"objectId":"ms-1","segmentCount":8},"overlay":{"visible":true,"objectId":"ms-1","mode":"normals","kind":"normals","vertexValueCount":0,"faceValueCount":0,"min":null,"max":null,"direction":null,"boundaryEdges":0,"nonManifoldEdges":0,"segmentCount":8,"objectCount":1}}
+PASS 线框开关：网格材质 wireframe=true：{"enabled":true,"wireframeMaterialCount":4}
+PASS 平滑着色关：材质 flatShading=true：{"enabled":false,"flatShadingCount":4}
+PASS 平滑着色开：flatShading 全部还原：{"enabled":true,"flatShadingCount":0}
+PASS 背面关：网格材质改为单面（剔除背面）：{"enabled":false,"meshMaterialCount":4,"doubleSideCount":0}
+PASS 背面开：网格材质恢复双面：{"enabled":true,"meshMaterialCount":4,"doubleSideCount":4}
+截图 /tmp/p253-05-display.png
+PASS 法向关：覆盖层与线段清空：{"enabled":false,"objectId":null,"segmentCount":0}
+PASS 面板「曲率」行点击 → 同一只读分析入口：{"visible":true,"objectId":"ms-1","mode":"curvature","kind":"gaussian","vertexValueCount":8,"faceValueCount":0,"min":1.5707963705062866,"max":2.356194496154785,"direction":null,"boundaryEdges":0,"nonManifoldEdges":0,"segmentCount":1,"objectCount":1}
+PASS Esc 关闭分析覆盖层
+PASS Esc 关闭分析零写入（undo 深度仍为 0）
+PASS 立方体网格字节未被分析命令修改
+PASS 分析/显示命令没有新增/删除对象
+PASS 其它夹具仍在文档中
+截图 /tmp/p253-06-final.png
+PASS 0 pageerror
+PASS 0 非预期 console error：[]
+PASS 0 原生 dialog
+
+断言：57/57 通过
+
+# P253 验收日志（网格 M5：只读分析 / 显示）
+- 时间：2026-11-29T20:45:47.527Z
+- 端口：5303（BIO_PROFILE=arch-scheme）
+- 结论：PASS（57/57，失败 0）

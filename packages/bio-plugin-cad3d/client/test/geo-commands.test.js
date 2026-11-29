@@ -1699,6 +1699,11 @@ function meshHarness(selectedIds = []) {
       normalsMesh: action('normalsMesh'),
       fillHolesMesh: action('fillHolesMesh'),
       boundaryMesh: action('boundaryMesh'),
+      analyzeCurvature: action('analyzeCurvature'),
+      analyzeDraft: action('analyzeDraft'),
+      analyzeEdges: action('analyzeEdges'),
+      analyzeStats: action('analyzeStats'),
+      showMeshDisplay: action('showMeshDisplay'),
       measureMesh: action('measureMesh'),
       exportMesh: action('exportMesh'),
     },
@@ -1715,7 +1720,7 @@ function meshHarness(selectedIds = []) {
   }
 }
 
-test('网格命令表：十七个固定 id/标题/组/顺序，未加载/忙一律禁用', () => {
+test('网格命令表：二十二个固定 id/标题/组/顺序，未加载/忙一律禁用', () => {
   const { commands } = meshHarness()
   assert.deepEqual(
     commands.map((command) => [
@@ -1742,12 +1747,17 @@ test('网格命令表：十七个固定 id/标题/组/顺序，未加载/忙一�
       ['cad3d.geo.mesh-boundary', '提取边界', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-extract-edges', '提取边线', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-measure', '测量网格', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-curvature', '曲率分析', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-draft', '拔模角', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-analysis-edges', '边界/非流形边', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-stats', '网格统计', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-display', '网格显示…', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-export', '导出网格…', 'model', 'cad3d-geo-mesh', '网格'],
     ],
   )
   assert.deepEqual(
     commands.map((command) => command.order),
-    [300, 310, 311, 312, 313, 320, 325, 330, 331, 332, 333, 334, 335, 336, 337, 340, 350],
+    [300, 310, 311, 312, 313, 320, 325, 330, 331, 332, 333, 334, 335, 336, 337, 340, 341, 342, 343, 344, 345, 350],
   )
   assert.ok(
     commands.every((command) => typeof command.icon === 'string' && command.icon.includes('<svg')),

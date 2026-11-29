@@ -217,6 +217,14 @@ function measureOf(response: MeshApiResponse): MeshMeasure {
   return value as MeshMeasure
 }
 
+/** 分析响应里的 `analysis` 对象（M5/P253）。 */
+function analysisOf(response: MeshApiResponse): Record<string, unknown> {
+  assert.equal(response.body['ok'], true)
+  const value = response.body['analysis']
+  assert.ok(value !== null && typeof value === 'object', '分析响应必须带 analysis')
+  return value as Record<string, unknown>
+}
+
 function meshOf(response: MeshApiResponse): MeshJson {
   assert.equal(response.body['ok'], true)
   const value = response.body['mesh']
@@ -1268,5 +1276,170 @@ describe('网格：错误矩阵 / 上限 / 路由', () => {
     assert.equal(remeshDispatched.status, 400)
     assert.equal(errorOf(remeshDispatched).field, 'meshId')
     assert.doesNotThrow(() => JSON.stringify(dispatched.body))
+  })
+})
+
+describe('网格：M5/P253 只读分析（曲率 / 拔模 / 统计 / 边）', () => {
+  async function createFrom(mesh: MeshData): Promise<string> {
+    const response = await service.create({
+      positions: Array.from(mesh.positions),
+      indices: Array.from(mesh.indices),
+    })
+    assert.equal(response.status, 200)
+    return infoOf(response).meshId
+  }
+
+  test('curvature 高斯：闭合立方体总角亏 4π，values 是普通数组（长度=顶点数）', async () => {
+    const meshId = await createFrom(unitCube())
+    const response = await service.analyze({ meshId, kind: 'curvature' })
+    assert.equal(response.status, 200)
+    const analysis = analysisOf(response)
+    assert.equal(analysis['kind'], 'curvature')
+    assert.equal(analysis['curvature'], 'gaussian')
+    const values = analysis['values']
+    assert.ok(Array.isArray(values), 'values 必须序列化成普通数组')
+    assert.equal((values as number[]).length, 8)
+    assert.ok((values as number[]).every((value) => Number.isFinite(value)))
+    close(Number(analysis['totalAngleDefect']), Math.PI * 4, 1e-9)
+    assert.equal(analysis['boundaryVertices'], 0)
+    assert.ok(Number(analysis['mean']) > 0)
+    // 路由与 dispatch 都认 analyze。
+    assert.deepEqual(resolveMeshRoute('POST', '/api/mesh/analyze'), {
+      kind: 'action',
+      action: 'analyze',
+    })
+    const dispatched = await dispatchMeshAction(service, 'analyze', { meshId, kind: 'curvature' })
+    assert.equal(dispatched.status, 200)
+    assert.doesNotThrow(() => JSON.stringify(dispatched.body))
+  })
+
+  test('curvature 平均：开口平面 8 个边界顶点 / 1 个内部顶点，值全部有限', async () => {
+    const meshId = await createFrom(gridPlane(2, 2))
+    const response = await service.analyze({ meshId, kind: 'curvature', curvature: 'mean' })
+    assert.equal(response.status, 200)
+    const analysis = analysisOf(response)
+    assert.equal(analysis['curvature'], 'mean')
+    assert.equal(analysis['boundaryVertices'], 8)
+    assert.equal(analysis['interiorVertices'], 1)
+    const values = analysis['values'] as number[]
+    assert.equal(values.length, 9)
+    assert.ok(values.every((value) => Number.isFinite(value)))
+  })
+
+  test('draft：+Z 拉拔的立方体竖直 8 / 水平 4 / 倒扣 2；换方向后计数不变', async () => {
+    const meshId = await createFrom(unitCube())
+    const response = await service.analyze({ meshId, kind: 'draft' })
+    assert.equal(response.status, 200)
+    const analysis = analysisOf(response)
+    assert.equal(analysis['faceCount'], 12)
+    assert.equal(analysis['verticalFaces'], 8)
+    assert.equal(analysis['horizontalFaces'], 4)
+    assert.equal(analysis['undercutFaces'], 2)
+    assert.deepEqual(analysis['direction'], [0, 0, 1])
+    assert.equal(analysis['min'], -90)
+    assert.equal(analysis['max'], 90)
+    assert.equal((analysis['values'] as number[]).length, 12)
+
+    const sideways = await service.analyze({
+      meshId,
+      kind: 'draft',
+      direction: [2, 0, 0],
+      toleranceDeg: 1,
+    })
+    const side = analysisOf(sideways)
+    assert.deepEqual(side['direction'], [1, 0, 0])
+    assert.equal(side['verticalFaces'], 8)
+    assert.equal(side['horizontalFaces'], 4)
+    assert.equal(side['undercutFaces'], 2)
+    assert.equal(side['toleranceDeg'], 1)
+  })
+
+  test('statistics：立方体体积 1 / 面积 6 / 质心 0.5 / 惯性矩 1/6 / 无 warning', async () => {
+    const meshId = await createFrom(unitCube())
+    const response = await service.analyze({ meshId, kind: 'statistics' })
+    assert.equal(response.status, 200)
+    const analysis = analysisOf(response)
+    close(Number(analysis['volume']), 1)
+    close(Number(analysis['absVolume']), 1)
+    close(Number(analysis['area']), 6)
+    assert.equal(analysis['edgeCount'], 18)
+    assert.equal(analysis['boundaryEdges'], 0)
+    assert.equal(analysis['nonManifoldEdges'], 0)
+    assert.deepEqual(analysis['areaCentroid'], [0.5, 0.5, 0.5])
+    const mass = analysis['massProperties'] as Record<string, unknown>
+    assert.equal(mass['watertight'], true)
+    assert.deepEqual(mass['centroid'], [0.5, 0.5, 0.5])
+    const inertia = mass['inertia'] as Record<string, number>
+    close(Number(inertia['xx']), 1 / 6)
+    close(Number(inertia['yy']), 1 / 6)
+    close(Number(inertia['zz']), 1 / 6)
+    assert.deepEqual(analysis['warnings'], [])
+  })
+
+  test('statistics 可关惯性矩；开口平面给 warning 与 null 质心', async () => {
+    const cubeId = await createFrom(unitCube())
+    const withoutInertia = analysisOf(
+      await service.analyze({ meshId: cubeId, kind: 'statistics', includeInertia: false }),
+    )
+    const mass = withoutInertia['massProperties'] as Record<string, unknown>
+    assert.equal(mass['inertia'], null)
+    assert.deepEqual(mass['centroid'], [0.5, 0.5, 0.5])
+
+    const planeId = await createFrom(gridPlane(2, 2))
+    const plane = analysisOf(await service.analyze({ meshId: planeId, kind: 'statistics' }))
+    const planeMass = plane['massProperties'] as Record<string, unknown>
+    assert.equal(planeMass['centroid'], null)
+    assert.equal(planeMass['inertia'], null)
+    assert.ok((plane['warnings'] as string[]).length >= 1)
+    assert.equal(plane['boundaryEdges'], 8)
+    close(Number(plane['volume']), 0, 1e-12)
+  })
+
+  test('edges：开口平面 8 条边界边，请求线段时才返回坐标数组', async () => {
+    const meshId = await createFrom(gridPlane(2, 2))
+    const withoutSegments = analysisOf(await service.analyze({ meshId, kind: 'edges' }))
+    assert.equal(withoutSegments['boundaryEdges'], 8)
+    assert.equal(withoutSegments['nonManifoldEdges'], 0)
+    assert.equal(withoutSegments['boundarySegments'], null)
+
+    const withSegments = analysisOf(
+      await service.analyze({ meshId, kind: 'edges', includeSegments: true }),
+    )
+    const segments = withSegments['boundarySegments'] as number[]
+    assert.equal(segments.length, 8 * 6)
+    assert.ok(segments.every((value) => Number.isFinite(value)))
+  })
+
+  test('分析只读：连跑两次不产生新网格、不改变源网格', async () => {
+    const meshId = await createFrom(unitCube())
+    const before = measureOf(await service.measure({ meshId }))
+    const first = await service.analyze({ meshId, kind: 'statistics' })
+    const second = await service.analyze({ meshId, kind: 'statistics' })
+    assert.equal(first.status, 200)
+    assert.equal(second.status, 200)
+    const after = measureOf(await service.measure({ meshId }))
+    assert.deepEqual(after, before)
+    const read = meshOf(await service.read({ meshId }))
+    assert.equal(read.positions.length, 8 * 3)
+  })
+
+  test('分析参数矩阵 → 400 + 精确 field；未知 meshId → 404', async () => {
+    const meshId = await createFrom(unitCube())
+    const cases: { body: Record<string, unknown>; field: string }[] = [
+      { body: {}, field: 'kind' },
+      { body: { kind: 'both' }, field: 'kind' },
+      { body: { kind: 'curvature', curvature: 'both' }, field: 'curvature' },
+      { body: { kind: 'draft', direction: [0, 0, 0] }, field: 'direction' },
+      { body: { kind: 'draft', toleranceDeg: 91 }, field: 'toleranceDeg' },
+      { body: { kind: 'statistics', includeInertia: 'yes' }, field: 'includeInertia' },
+      { body: { kind: 'edges', includeSegments: 1 }, field: 'includeSegments' },
+    ]
+    for (const item of cases) {
+      const response = await service.analyze({ meshId, ...item.body })
+      assert.equal(response.status, 400, `${item.field} 应回 400`)
+      assert.equal(errorOf(response).code, 'mesh-invalid-parameter')
+      assert.equal(errorOf(response).field, item.field)
+    }
+    assert.equal(errorOf(await service.analyze({ meshId: 'mesh-999999', kind: 'edges' })).code, 'mesh-not-found')
   })
 })

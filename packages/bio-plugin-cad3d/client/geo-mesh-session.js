@@ -57,6 +57,7 @@ export const GEO_MESH_ENDPOINTS = Object.freeze({
   normals: '/api/mesh/normals',
   fillHoles: '/api/mesh/fill-holes',
   boundary: '/api/mesh/boundary',
+  analyze: '/api/mesh/analyze',
   measure: '/api/mesh/measure',
   export: '/api/mesh/export',
   import: '/api/mesh/import',
@@ -107,6 +108,33 @@ export const MESH_EDIT_LABELS = Object.freeze({
   trim: '修剪',
   join: '合并',
   extractEdges: '边线',
+})
+
+/**
+ * M5/P253 只读分析种类（与 `/api/mesh/analyze` 的 `kind` 一致）。
+ *
+ * 分析**不产生新网格**：结果只进会话缓存（面板）与视口覆盖层，不写文档、不占
+ * undo。`statistics` 是纯数字；`curvature`/`draft` 还带逐顶点/逐面值。
+ */
+export const MESH_ANALYSIS_KINDS = Object.freeze([
+  'curvature',
+  'draft',
+  'statistics',
+  'edges',
+])
+
+/** 分析种类 → 中文名（通知/面板共用）。 */
+export const MESH_ANALYSIS_LABELS = Object.freeze({
+  curvature: '曲率',
+  draft: '拔模角',
+  statistics: '统计',
+  edges: '边界/非流形边',
+})
+
+/** 曲率种类 → 中文名。 */
+export const MESH_CURVATURE_LABELS = Object.freeze({
+  gaussian: '高斯',
+  mean: '平均',
 })
 
 /** 编辑操作 → 内核端点。 */
@@ -916,6 +944,202 @@ function normalizeKernelMesh(value) {
   return mesh
 }
 
+/**
+ * 数值数组（分析结果里的逐顶点/逐面值）：非数组返回 `null`，非有限数丢弃并
+ * 重新定长（长度不匹配时调用方按"不可用"处理，不硬凑）。
+ */
+function normalizeNumberArray(value) {
+  if (!Array.isArray(value)) return null
+  const numbers = []
+  for (const entry of value) {
+    if (!Number.isFinite(entry)) return null
+    numbers.push(entry)
+  }
+  return numbers
+}
+
+/** 三维向量（方向/质心）：3 个有限数才认。 */
+function normalizeAnalysisVec3(value) {
+  if (!Array.isArray(value) || value.length !== 3) return null
+  if (!value.every((entry) => Number.isFinite(entry))) return null
+  return [value[0], value[1], value[2]]
+}
+
+/**
+ * 分析响应规范化（M5/P253）：按 kind 收字段，坏字段丢弃而不是抛异常。
+ *
+ * 为什么不让面板直接读原始 JSON：`values` 可能是几十万个数字，面板/调试钩子只
+ * 需要元数据；这里保留完整 `values` 供视口着色，但所有计数/均值都过一遍有限性
+ * 检查，避免 NaN 漏进面板与覆盖层。
+ */
+function normalizeAnalysis(value) {
+  if (!isRecord(value)) return null
+  const kind = value.kind
+  if (kind === 'curvature') {
+    const values = normalizeNumberArray(value.values)
+    const curvature = value.curvature === 'mean' ? 'mean' : 'gaussian'
+    if (values === null) return null
+    const analysis = {
+      kind,
+      curvature,
+      values,
+      vertexCount: Number.isFinite(value.vertexCount) ? value.vertexCount : values.length,
+    }
+    for (const key of [
+      'min',
+      'max',
+      'mean',
+      'boundaryVertices',
+      'interiorVertices',
+      'totalAngleDefect',
+    ]) {
+      if (Number.isFinite(value[key])) analysis[key] = value[key]
+    }
+    return analysis
+  }
+  if (kind === 'draft') {
+    const values = normalizeNumberArray(value.values)
+    const direction = normalizeAnalysisVec3(value.direction)
+    if (values === null || direction === null) return null
+    const analysis = {
+      kind,
+      values,
+      direction,
+      faceCount: Number.isFinite(value.faceCount) ? value.faceCount : values.length,
+    }
+    for (const key of [
+      'min',
+      'max',
+      'mean',
+      'undercutFaces',
+      'verticalFaces',
+      'horizontalFaces',
+      'degenerateFaces',
+      'toleranceDeg',
+    ]) {
+      if (Number.isFinite(value[key])) analysis[key] = value[key]
+    }
+    return analysis
+  }
+  if (kind === 'statistics') {
+    const analysis = { kind }
+    for (const key of [
+      'vertexCount',
+      'triangleCount',
+      'edgeCount',
+      'boundaryEdges',
+      'nonManifoldEdges',
+      'area',
+      'volume',
+      'absVolume',
+    ]) {
+      if (Number.isFinite(value[key])) analysis[key] = value[key]
+    }
+    if (isRecord(value.bounds)) {
+      const min = normalizeAnalysisVec3(value.bounds.min)
+      const max = normalizeAnalysisVec3(value.bounds.max)
+      if (min !== null && max !== null) analysis.bounds = { min, max }
+    }
+    const areaCentroid = normalizeAnalysisVec3(value.areaCentroid)
+    analysis.areaCentroid = areaCentroid
+    if (isRecord(value.massProperties)) {
+      const mass = {}
+      if (Number.isFinite(value.massProperties.mass)) mass.mass = value.massProperties.mass
+      mass.centroid = normalizeAnalysisVec3(value.massProperties.centroid)
+      mass.watertight = value.massProperties.watertight === true
+      if (isRecord(value.massProperties.inertia)) {
+        const inertia = {}
+        for (const key of ['xx', 'yy', 'zz', 'xy', 'xz', 'yz']) {
+          if (Number.isFinite(value.massProperties.inertia[key])) {
+            inertia[key] = value.massProperties.inertia[key]
+          }
+        }
+        mass.inertia = Number.isFinite(inertia.xx) ? inertia : null
+      } else {
+        mass.inertia = null
+      }
+      analysis.massProperties = mass
+    }
+    analysis.warnings = Array.isArray(value.warnings)
+      ? value.warnings.filter((entry) => typeof entry === 'string' && entry.trim() !== '')
+      : []
+    return analysis
+  }
+  if (kind === 'edges') {
+    return {
+      kind,
+      boundaryEdges: Number.isFinite(value.boundaryEdges) ? value.boundaryEdges : 0,
+      nonManifoldEdges: Number.isFinite(value.nonManifoldEdges) ? value.nonManifoldEdges : 0,
+      boundarySegments: normalizeNumberArray(value.boundarySegments),
+      nonManifoldSegments: normalizeNumberArray(value.nonManifoldSegments),
+    }
+  }
+  return null
+}
+
+/**
+ * 分析请求规范化（零请求先拒绝）：kind 白名单、曲率种类、拉拔方向、容差与
+ * 两个布尔开关都在客户端先判一次，坏参数不会先打内核。
+ */
+function normalizeAnalysisRequest(request) {
+  if (!isRecord(request)) {
+    return { ok: false, code: 'mesh-invalid-parameter', message: '分析参数必须是对象。' }
+  }
+  const kind = request.kind
+  if (typeof kind !== 'string' || !MESH_ANALYSIS_KINDS.includes(kind)) {
+    return fail(
+      `未知的分析种类「${String(kind)}」；只支持 ${MESH_ANALYSIS_KINDS.join(' / ')}。`,
+      'mesh-invalid-parameter',
+    )
+  }
+  if (kind === 'curvature') {
+    const curvature = request.curvature ?? 'gaussian'
+    if (curvature !== 'gaussian' && curvature !== 'mean') {
+      return fail('曲率种类只支持 gaussian / mean。', 'mesh-invalid-parameter')
+    }
+    return { ok: true, payload: { kind, curvature } }
+  }
+  if (kind === 'draft') {
+    let direction = [0, 0, 1]
+    if (request.direction !== undefined) {
+      if (Array.isArray(request.direction)) {
+        direction = request.direction
+      } else {
+        return fail('direction 必须是三个有限数字组成的数组。', 'mesh-invalid-parameter')
+      }
+    }
+    if (
+      direction.length !== 3 ||
+      !direction.every((entry) => Number.isFinite(entry)) ||
+      !(Math.hypot(direction[0], direction[1], direction[2]) > 0)
+    ) {
+      return fail('direction 必须是非零向量（三个有限数字）。', 'mesh-invalid-parameter')
+    }
+    const payload = { kind, direction }
+    if (request.toleranceDeg !== undefined) {
+      const tolerance = request.toleranceDeg
+      if (!Number.isFinite(tolerance) || tolerance < 0 || tolerance > 90) {
+        return fail('toleranceDeg 必须是 0..90 的有限数（度）。', 'mesh-invalid-parameter')
+      }
+      payload.toleranceDeg = tolerance
+    }
+    return { ok: true, payload }
+  }
+  if (kind === 'statistics') {
+    if (request.includeInertia !== undefined && typeof request.includeInertia !== 'boolean') {
+      return fail('includeInertia 必须是布尔值。', 'mesh-invalid-parameter')
+    }
+    return {
+      ok: true,
+      payload: { kind, includeInertia: request.includeInertia !== false },
+    }
+  }
+  if (request.includeSegments !== undefined && typeof request.includeSegments !== 'boolean') {
+    return fail('includeSegments 必须是布尔值。', 'mesh-invalid-parameter')
+  }
+  return { ok: true, payload: { kind, includeSegments: request.includeSegments === true } }
+}
+
 /** 对外可见的状态（不含完整几何，避免调试钩子每帧序列化大数组）。 */
 function publicRecord(record) {
   return {
@@ -924,6 +1148,7 @@ function publicRecord(record) {
     definitionHash: record.definitionHash,
     info: record.info,
     measure: record.measure,
+    analysis: record.analysis ?? null,
     loading: record.loading === true,
     error: record.error,
     errorCode: record.errorCode,
@@ -1101,6 +1326,7 @@ export function createGeoMeshSession(options = {}) {
     record.meshId = null
     record.info = null
     record.measure = null
+    record.analysis = null
   }
 
   async function releaseRecord(record) {
@@ -1159,6 +1385,7 @@ export function createGeoMeshSession(options = {}) {
         meshId: null,
         info: null,
         measure: null,
+        analysis: null,
         loading: false,
         error: null,
         errorCode: null,
@@ -2314,6 +2541,40 @@ export function createGeoMeshSession(options = {}) {
     })
   }
 
+  /**
+   * 只读分析（M5/P253）：曲率 / 拔模角 / 统计 / 边界与非流形边。
+   *
+   * 与编辑接口分开（不产新 meshId、不写文档、不占 undo）：结果缓存在记录里，
+   * 面板读 `getInfo(id).analysis`，视口由命令层单独画覆盖层。参数在**零请求**时
+   * 先校验，坏参数不会先打内核。
+   */
+  function analyzeObject(objectId, request) {
+    return queue(async () => {
+      const required = requireDocument()
+      if (required.error !== undefined) return required.error
+      const normalized = normalizeAnalysisRequest(request)
+      if (normalized.ok !== true) return normalized
+      const target = meshObjectOf(required.document, objectId)
+      if (target.error !== undefined) return target.error
+      const kernel = await ensureObjectInDocument(required.document, target.object)
+      if (!kernel.ok) return kernel
+      const response = await requestJson(GEO_MESH_ENDPOINTS.analyze, {
+        payload: { meshId: kernel.meshId, ...normalized.payload },
+      })
+      if (!response.ok) return response
+      const analysis = normalizeAnalysis(response.payload.analysis)
+      if (analysis === null) {
+        return fail('网格内核返回的分析结果无法识别。', 'mesh-invalid-response')
+      }
+      const record = records.get(objectId)
+      if (record !== undefined) {
+        record.analysis = analysis
+        emit()
+      }
+      return { ok: true, objectId, analysis, meshId: kernel.meshId }
+    })
+  }
+
   /** 内核导出：返回 base64 字节与建议文件名；下载/Blob 由调用方做。 */
   function exportObject(objectId, format) {
     return queue(async () => {
@@ -2495,6 +2756,7 @@ export function createGeoMeshSession(options = {}) {
     normalsObject,
     fillHolesObject,
     boundaryObject,
+    analyzeObject,
     pendingEdit: pendingEditState,
     getPreviewMesh,
     getPreviewMeshes,

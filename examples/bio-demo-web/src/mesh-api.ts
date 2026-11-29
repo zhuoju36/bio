@@ -25,6 +25,7 @@
  * | `POST /api/mesh/normals` | `normals(meshId, mode)`（M1 unify / flip） |
  * | `POST /api/mesh/fill-holes` | `fillHoles(meshId, {maxBoundaryEdges})`（M1 补小洞） |
  * | `POST /api/mesh/boundary` | `boundary(meshId)`（M1 边界边/边界环，只读） |
+ * | `POST /api/mesh/analyze` | `analyze` 分析：曲率/拔模/统计/边（M5，只读） |
  * | `POST /api/mesh/measure` | `measure(meshId)` |
  * | `POST /api/mesh/export` | `exportMesh(meshId, format)` → base64 |
  * | `POST /api/mesh/import` | `importMesh(format, bytes)` |
@@ -52,14 +53,20 @@
 
 import { decodeBase64, encodeBase64 } from '@zhuoju36/bio-solid'
 import {
+  DEFAULT_DRAFT_TOLERANCE_DEG,
   MAX_FILL_EDGES,
   MESH_BOOLEAN_OPS,
+  MESH_CURVATURE_KINDS,
   MESH_FORMATS,
   MESH_KEEP_SIDES,
   MESH_NORMAL_MODES,
   MESH_SMOOTH_METHODS,
   MESH_UNWELD_MODES,
+  analyzeMeshCurvature,
+  analyzeMeshDraft,
+  analyzeMeshEdges,
   buildMeshData,
+  computeMeshStatistics,
   errorFromUnknown,
   httpStatusOf,
   messageOf,
@@ -67,6 +74,7 @@ import {
 import type {
   FillHolesOptions,
   MeshBooleanOp,
+  MeshCurvatureKind,
   MeshData,
   MeshEdgeExtractionOptions,
   MeshFormat,
@@ -84,6 +92,7 @@ import type {
   SimplifyOptions,
   SmoothOptions,
   UnweldOptions,
+  Vec3,
   WeldOptions,
 } from '@zhuoju36/bio-mesh'
 import { GEO_MESH_MAX_BYTES, decodeMeshBase64 } from '@zhuoju36/bio-geo'
@@ -120,6 +129,7 @@ export type MeshAction =
   | 'normals'
   | 'fill-holes'
   | 'boundary'
+  | 'analyze'
   | 'measure'
   | 'export'
   | 'import'
@@ -177,6 +187,7 @@ export interface MeshService {
   normals(body: unknown): Promise<MeshApiResponse>
   fillHoles(body: unknown): Promise<MeshApiResponse>
   boundary(body: unknown): Promise<MeshApiResponse>
+  analyze(body: unknown): Promise<MeshApiResponse>
   measure(body: unknown): Promise<MeshApiResponse>
   exportMesh(body: unknown): Promise<MeshApiResponse>
   importMesh(body: unknown): Promise<MeshApiResponse>
@@ -1186,6 +1197,155 @@ function parseNormalMode(body: Record<string, unknown>): Parsed<MeshNormalMode> 
  * `MeshReduceStats` / `MeshSmoothStats` / `MeshRebuildStats`），HTTP 信封一致，
  * 由客户端按 op 解释——这里只透传，不按 op 拆字段。
  */
+/* ─────────────────── M5/P253：只读分析（曲率/拔模/统计/边） ─────────────────── */
+
+/**
+ * 分析请求：`kind` 决定其余字段。与编辑路由不同，分析**只读**——服务只
+ * `readMesh` 后跑 `bio-mesh` 纯函数，不产生新 meshId、不改会话。
+ */
+type MeshAnalysisRequest =
+  | { readonly kind: 'curvature'; readonly curvature: MeshCurvatureKind }
+  | { readonly kind: 'draft'; readonly direction: Vec3; readonly toleranceDeg: number }
+  | { readonly kind: 'statistics'; readonly includeInertia: boolean }
+  | { readonly kind: 'edges'; readonly includeSegments: boolean }
+
+/**
+ * 解析分析请求。
+ *
+ * 缺省值写在这里而不是内核：`curvature` 缺省 `gaussian`、`draft` 缺省 `+Z` 拉拔、
+ * `statistics` 缺省带惯性矩、`edges` 缺省不带线段——客户端与脚本都能只给 kind。
+ * 坏形状在 HTTP 边界 400（不装载 wasm），内核纯函数还会再判一次参数。
+ */
+function parseAnalysisRequest(body: Record<string, unknown>): Parsed<MeshAnalysisRequest> {
+  const kind = body['kind']
+  if (kind === 'curvature') {
+    const value = body['curvature']
+    if (value === undefined) {
+      return { ok: true, value: { kind: 'curvature', curvature: 'gaussian' } }
+    }
+    if (typeof value !== 'string' || !(MESH_CURVATURE_KINDS as readonly string[]).includes(value)) {
+      return {
+        ok: false,
+        response: badRequest(
+          `curvature 必须是 ${MESH_CURVATURE_KINDS.join(' / ')} 之一（实际是 ${String(value)}）`,
+          'curvature',
+        ),
+      }
+    }
+    return { ok: true, value: { kind: 'curvature', curvature: value as MeshCurvatureKind } }
+  }
+  if (kind === 'draft') {
+    let direction: Vec3 = [0, 0, 1]
+    const rawDirection = body['direction']
+    if (rawDirection !== undefined) {
+      const parsed = parseVec3Field(rawDirection, 'direction')
+      if (!parsed.ok) return parsed
+      const [dx, dy, dz] = parsed.value
+      if (!(Math.hypot(dx, dy, dz) > 0)) {
+        return {
+          ok: false,
+          response: badRequest('direction 必须是非零向量（零向量无法定义拉拔方向）', 'direction'),
+        }
+      }
+      direction = [dx, dy, dz]
+    }
+    const rawTolerance = body['toleranceDeg']
+    let toleranceDeg = DEFAULT_DRAFT_TOLERANCE_DEG
+    if (rawTolerance !== undefined) {
+      if (
+        typeof rawTolerance !== 'number' ||
+        !Number.isFinite(rawTolerance) ||
+        rawTolerance < 0 ||
+        rawTolerance > 90
+      ) {
+        return {
+          ok: false,
+          response: badRequest('toleranceDeg 必须是 0..90 的有限数（度）', 'toleranceDeg'),
+        }
+      }
+      toleranceDeg = rawTolerance
+    }
+    return { ok: true, value: { kind: 'draft', direction, toleranceDeg } }
+  }
+  if (kind === 'statistics') {
+    const raw = body['includeInertia']
+    if (raw !== undefined && typeof raw !== 'boolean') {
+      return { ok: false, response: badRequest('includeInertia 必须是布尔值', 'includeInertia') }
+    }
+    return { ok: true, value: { kind: 'statistics', includeInertia: raw !== false } }
+  }
+  if (kind === 'edges') {
+    const raw = body['includeSegments']
+    if (raw !== undefined && typeof raw !== 'boolean') {
+      return { ok: false, response: badRequest('includeSegments 必须是布尔值', 'includeSegments') }
+    }
+    return { ok: true, value: { kind: 'edges', includeSegments: raw === true } }
+  }
+  return {
+    ok: false,
+    response: badRequest(
+      `kind 必须是 curvature / draft / statistics / edges 之一（实际是 ${String(kind)}）`,
+      'kind',
+    ),
+  }
+}
+
+/**
+ * 分析结果 → JSON。
+ *
+ * `values` 是 `Float32Array`：JSON 没有类型化数组，直接序列化会变成 `{"0":…}`
+ * 对象。这里显式转普通数组（客户端按数组画颜色/统计）。
+ */
+function analysisToJson(request: MeshAnalysisRequest, mesh: MeshData): Record<string, unknown> {
+  if (request.kind === 'curvature') {
+    const analysis = analyzeMeshCurvature(mesh, request.curvature)
+    return {
+      kind: 'curvature',
+      curvature: analysis.kind,
+      vertexCount: analysis.vertexCount,
+      triangleCount: analysis.triangleCount,
+      values: Array.from(analysis.values),
+      min: analysis.min,
+      max: analysis.max,
+      mean: analysis.mean,
+      boundaryVertices: analysis.boundaryVertices,
+      interiorVertices: analysis.interiorVertices,
+      totalAngleDefect: analysis.totalAngleDefect,
+    }
+  }
+  if (request.kind === 'draft') {
+    const analysis = analyzeMeshDraft(mesh, request.direction, request.toleranceDeg)
+    return {
+      kind: 'draft',
+      direction: analysis.direction,
+      faceCount: analysis.faceCount,
+      values: Array.from(analysis.values),
+      min: analysis.min,
+      max: analysis.max,
+      mean: analysis.mean,
+      undercutFaces: analysis.undercutFaces,
+      verticalFaces: analysis.verticalFaces,
+      horizontalFaces: analysis.horizontalFaces,
+      degenerateFaces: analysis.degenerateFaces,
+      toleranceDeg: analysis.toleranceDeg,
+    }
+  }
+  if (request.kind === 'statistics') {
+    const analysis = computeMeshStatistics(mesh, { includeInertia: request.includeInertia })
+    return { kind: 'statistics', ...analysis }
+  }
+  const analysis = analyzeMeshEdges(mesh, { includeSegments: request.includeSegments })
+  return {
+    kind: 'edges',
+    boundaryEdges: analysis.boundaryEdges,
+    nonManifoldEdges: analysis.nonManifoldEdges,
+    boundarySegments:
+      analysis.boundarySegments === null ? null : Array.from(analysis.boundarySegments),
+    nonManifoldSegments:
+      analysis.nonManifoldSegments === null ? null : Array.from(analysis.nonManifoldSegments),
+  }
+}
+
 function editSuccess(result: {
   readonly info: unknown
   readonly stats: unknown
@@ -1417,6 +1577,19 @@ export function createMeshService(provider: MeshKernelProvider): MeshService {
     return withKernel(async (kernel) => success({ boundary: await kernel.boundary(meshId.value) }))
   }
 
+  /** 只读分析：读内核网格 → `bio-mesh` 纯函数（不产新网格、不改会话）。 */
+  async function analyze(body: unknown): Promise<MeshApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const meshId = parseMeshId(body)
+    if (!meshId.ok) return meshId.response
+    const request = parseAnalysisRequest(body)
+    if (!request.ok) return request.response
+    return withKernel(async (kernel) => {
+      const mesh = await kernel.readMesh(meshId.value)
+      return success({ analysis: analysisToJson(request.value, mesh) })
+    })
+  }
+
   async function measure(body: unknown): Promise<MeshApiResponse> {
     if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
     const meshId = parseMeshId(body)
@@ -1476,6 +1649,7 @@ export function createMeshService(provider: MeshKernelProvider): MeshService {
     normals,
     fillHoles,
     boundary,
+    analyze,
     measure,
     exportMesh,
     importMesh,
@@ -1513,6 +1687,7 @@ const ROUTES: readonly MeshAction[] = [
   'normals',
   'fill-holes',
   'boundary',
+  'analyze',
   'measure',
   'export',
   'import',
@@ -1523,7 +1698,7 @@ const ROUTES: readonly MeshAction[] = [
 const ROUTES_HINT =
   '只提供 POST /api/mesh、/boolean、/split、/trim、/join、/extract-edges、/simplify、' +
   '/smooth、/remesh、/repair、/weld、/unweld、/cleanup、/normals、/fill-holes、' +
-  '/boundary、/measure、/export、/import、/read、/dispose'
+  '/boundary、/analyze、/measure、/export、/import、/read、/dispose'
 
 /** 判定 `POST /api/mesh[...]`；非 POST 与未知子路径都回 404。 */
 export function resolveMeshRoute(method: string, pathname: string): MeshRoute {
@@ -1590,6 +1765,8 @@ export async function dispatchMeshAction(
       return service.fillHoles(body)
     case 'boundary':
       return service.boundary(body)
+    case 'analyze':
+      return service.analyze(body)
     case 'measure':
       return service.measure(body)
     case 'export':
