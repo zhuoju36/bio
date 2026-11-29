@@ -11,8 +11,9 @@
  * |---|---|
  * | `POST /api/mesh` | `createMesh`（base64 或 positions/indices 数组） |
  * | `POST /api/mesh/boolean` | `boolean(op, a, b)`（`a`/`b` 是 meshId） |
- * | `POST /api/mesh/simplify` | `simplify(meshId, options)` |
- * | `POST /api/mesh/remesh` | `remesh(meshId, options)`（M5c 各向同性，产新 id） |
+ * | `POST /api/mesh/simplify` | `simplify(meshId, options)`（M2 按比例或**目标面数**减面） |
+ * | `POST /api/mesh/smooth` | `smooth(meshId, options)`（M2 Laplacian / Taubin 平滑） |
+ * | `POST /api/mesh/remesh` | `remesh(meshId, options)`（M5c/M2 各向同性，按边长或目标面数） |
  * | `POST /api/mesh/repair` | `repair(meshId)` |
  * | `POST /api/mesh/weld` | `weld(meshId, {tolerance, angleDeg})`（M1 按角度焊接） |
  * | `POST /api/mesh/unweld` | `unweld(meshId, {mode, angleDeg, edges})`（M1 拆分） |
@@ -51,6 +52,7 @@ import {
   MESH_BOOLEAN_OPS,
   MESH_FORMATS,
   MESH_NORMAL_MODES,
+  MESH_SMOOTH_METHODS,
   MESH_UNWELD_MODES,
   buildMeshData,
   errorFromUnknown,
@@ -61,14 +63,15 @@ import type {
   FillHolesOptions,
   MeshBooleanOp,
   MeshData,
-  MeshEditStats,
   MeshFormat,
   MeshKernel,
   MeshKernelError,
   MeshNormalMode,
+  MeshSmoothMethod,
   MeshUnweldMode,
   RemeshOptions,
   SimplifyOptions,
+  SmoothOptions,
   UnweldOptions,
   WeldOptions,
 } from '@zhuoju36/bio-mesh'
@@ -93,6 +96,7 @@ export type MeshAction =
   | 'create'
   | 'boolean'
   | 'simplify'
+  | 'smooth'
   | 'remesh'
   | 'repair'
   | 'weld'
@@ -145,6 +149,7 @@ export interface MeshService {
   create(body: unknown): Promise<MeshApiResponse>
   boolean(body: unknown): Promise<MeshApiResponse>
   simplify(body: unknown): Promise<MeshApiResponse>
+  smooth(body: unknown): Promise<MeshApiResponse>
   remesh(body: unknown): Promise<MeshApiResponse>
   repair(body: unknown): Promise<MeshApiResponse>
   weld(body: unknown): Promise<MeshApiResponse>
@@ -441,20 +446,52 @@ function parseFormat(body: Record<string, unknown>): Parsed<MeshFormat> {
 }
 
 /**
- * 减面参数：`targetRatio` / `targetError` 只做**类型**检查，范围交给内核
- * （`(0,1]` / 非负有限数由 `ManifoldMeshKernel.simplify` 判，HTTP 层不抄）。
+ * 减面参数：`targetRatio` / `targetTriangleCount` / `targetError` 只做**类型**
+ * 检查，范围交给内核（比例 `(0,1]`、面数正整数由 `ManifoldMeshKernel.simplify`
+ * 判，HTTP 层不抄）。
  *
- * 两个都不给时补 `targetRatio=0.5`：HTTP 契约把两个参数都标成可选，最常见的用法
- * 就是"减半"；内核要求至少一个，缺省值放在边界层比让调用方背下来更友好。
+ * 两个目标（比例与面数）同时给会报 400——与 `parseMeshInput` 的"只接受一种
+ * 形态"同一原则：静默取一种会让调用方不知道哪份目标被忽略了。三个都不给时补
+ * `targetRatio=0.5`（HTTP 契约把参数都标成可选，最常见用法就是"减半"）。
  */
 function parseSimplifyOptions(body: Record<string, unknown>): Parsed<SimplifyOptions> {
-  const options: { targetRatio?: number; targetError?: number } = {}
+  const options: {
+    targetRatio?: number
+    targetTriangleCount?: number
+    targetError?: number
+  } = {}
   const ratio = body['targetRatio']
   if (ratio !== undefined) {
     if (typeof ratio !== 'number' || !Number.isFinite(ratio)) {
       return { ok: false, response: badRequest('targetRatio 必须是有限数', 'targetRatio') }
     }
     options.targetRatio = ratio
+  }
+  const targetTriangleCount = body['targetTriangleCount']
+  if (targetTriangleCount !== undefined) {
+    if (
+      typeof targetTriangleCount !== 'number' ||
+      !Number.isInteger(targetTriangleCount) ||
+      targetTriangleCount < 1
+    ) {
+      return {
+        ok: false,
+        response: badRequest(
+          `targetTriangleCount 必须是正整数（实际是 ${String(targetTriangleCount)}）`,
+          'targetTriangleCount',
+        ),
+      }
+    }
+    options.targetTriangleCount = targetTriangleCount
+  }
+  if (options.targetRatio !== undefined && options.targetTriangleCount !== undefined) {
+    return {
+      ok: false,
+      response: badRequest(
+        'targetRatio 与 targetTriangleCount 只能给一个（按百分比或按面数）',
+        'targetTriangleCount',
+      ),
+    }
   }
   const error = body['targetError']
   if (error !== undefined) {
@@ -463,8 +500,105 @@ function parseSimplifyOptions(body: Record<string, unknown>): Parsed<SimplifyOpt
     }
     options.targetError = error
   }
-  if (options.targetRatio === undefined && options.targetError === undefined) {
+  if (
+    options.targetRatio === undefined &&
+    options.targetTriangleCount === undefined &&
+    options.targetError === undefined
+  ) {
     options.targetRatio = 0.5
+  }
+  return { ok: true, value: options }
+}
+
+/* ─────────────────── M2 平滑参数（P248） ─────────────────── */
+
+/**
+ * 平滑参数：与 `bio-mesh` 的 `smoothMesh` 同一口径。
+ *
+ * 在 HTTP 边界先判一次，坏请求连 wasm 都不装载；缺省值不在这里填——内核
+ * `readSettings` 是唯一真源，两处都写一份缺省会漂移。
+ */
+function parseSmoothOptions(body: Record<string, unknown>): Parsed<SmoothOptions> {
+  const options: {
+    method?: MeshSmoothMethod
+    iterations?: number
+    factor?: number
+    preserveBoundary?: boolean
+    preserveFeatures?: boolean
+    featureAngleDeg?: number
+  } = {}
+  const method = body['method']
+  if (method !== undefined) {
+    if (typeof method !== 'string' || !(MESH_SMOOTH_METHODS as readonly string[]).includes(method)) {
+      return {
+        ok: false,
+        response: badRequest(
+          `method 必须是 ${MESH_SMOOTH_METHODS.join(' / ')} 之一（实际是 ${String(method)}）`,
+          'method',
+        ),
+      }
+    }
+    options.method = method as MeshSmoothMethod
+  }
+  const iterations = body['iterations']
+  if (iterations !== undefined) {
+    if (
+      typeof iterations !== 'number' ||
+      !Number.isInteger(iterations) ||
+      iterations < 1 ||
+      iterations > 100
+    ) {
+      return {
+        ok: false,
+        response: badRequest(
+          `iterations 必须是 1..100 的整数（实际是 ${String(iterations)}）`,
+          'iterations',
+        ),
+      }
+    }
+    options.iterations = iterations
+  }
+  const factor = body['factor']
+  if (factor !== undefined) {
+    if (typeof factor !== 'number' || !Number.isFinite(factor) || factor <= 0 || factor > 1) {
+      return {
+        ok: false,
+        response: badRequest(
+          `factor 必须在 (0, 1] 内（实际是 ${String(factor)}）`,
+          'factor',
+        ),
+      }
+    }
+    options.factor = factor
+  }
+  for (const key of ['preserveBoundary', 'preserveFeatures'] as const) {
+    const value = body[key]
+    if (value === undefined) continue
+    if (typeof value !== 'boolean') {
+      return {
+        ok: false,
+        response: badRequest(`${key} 必须是布尔值`, key),
+      }
+    }
+    options[key] = value
+  }
+  const featureAngleDeg = body['featureAngleDeg']
+  if (featureAngleDeg !== undefined) {
+    if (
+      typeof featureAngleDeg !== 'number' ||
+      !Number.isFinite(featureAngleDeg) ||
+      featureAngleDeg <= 0 ||
+      featureAngleDeg > 180
+    ) {
+      return {
+        ok: false,
+        response: badRequest(
+          `featureAngleDeg 必须在 (0, 180] 度内（实际是 ${String(featureAngleDeg)}）`,
+          'featureAngleDeg',
+        ),
+      }
+    }
+    options.featureAngleDeg = featureAngleDeg
   }
   return { ok: true, value: options }
 }
@@ -472,6 +606,7 @@ function parseSimplifyOptions(body: Record<string, unknown>): Parsed<SimplifyOpt
 /** 重网格参数的可变形态（对外的 `RemeshOptions` 是只读的，构造时先攒成可变对象）。 */
 interface MutableRemeshOptions {
   targetEdgeLength?: number
+  targetTriangleCount?: number
   iterations?: number
   preserveBoundary?: boolean
   projectToSurface?: boolean
@@ -505,6 +640,33 @@ function parseRemeshOptions(body: Record<string, unknown>): Parsed<RemeshOptions
       }
     }
     options.targetEdgeLength = targetEdgeLength
+  }
+
+  const targetTriangleCount = body['targetTriangleCount']
+  if (targetTriangleCount !== undefined) {
+    if (
+      typeof targetTriangleCount !== 'number' ||
+      !Number.isInteger(targetTriangleCount) ||
+      targetTriangleCount < 1
+    ) {
+      return {
+        ok: false,
+        response: badRequest(
+          `targetTriangleCount 必须是正整数（实际是 ${String(targetTriangleCount)}）`,
+          'targetTriangleCount',
+        ),
+      }
+    }
+    options.targetTriangleCount = targetTriangleCount
+  }
+  if (options.targetEdgeLength !== undefined && options.targetTriangleCount !== undefined) {
+    return {
+      ok: false,
+      response: badRequest(
+        'targetEdgeLength 与 targetTriangleCount 只能给一个（按边长或按面数）',
+        'targetTriangleCount',
+      ),
+    }
   }
 
   const iterations = body['iterations']
@@ -729,10 +891,16 @@ function parseNormalMode(body: Record<string, unknown>): Parsed<MeshNormalMode> 
   return { ok: true, value: value as MeshNormalMode }
 }
 
-/** 编辑路由的响应：`{ok, info, stats}`；meshId 在 info 里。 */
+/**
+ * 编辑路由的响应：`{ok, info, stats}`；meshId 在 info 里。
+ *
+ * M1 编辑与 M2 减面/平滑/重建的 stats 形状不同（`MeshEditStats` /
+ * `MeshReduceStats` / `MeshSmoothStats` / `MeshRebuildStats`），HTTP 信封一致，
+ * 由客户端按 op 解释——这里只透传，不按 op 拆字段。
+ */
 function editSuccess(result: {
   readonly info: unknown
-  readonly stats: MeshEditStats
+  readonly stats: unknown
 }): MeshApiResponse {
   return success({ info: result.info, stats: result.stats })
 }
@@ -808,7 +976,20 @@ export function createMeshService(provider: MeshKernelProvider): MeshService {
     const options = parseSimplifyOptions(body)
     if (!options.ok) return options.response
     const target = options.value
-    return withKernel(async (kernel) => success({ info: await kernel.simplify(meshId.value, target) }))
+    return withKernel(async (kernel) =>
+      editSuccess(await kernel.simplify(meshId.value, target)),
+    )
+  }
+
+  async function smooth(body: unknown): Promise<MeshApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const meshId = parseMeshId(body)
+    if (!meshId.ok) return meshId.response
+    const options = parseSmoothOptions(body)
+    if (!options.ok) return options.response
+    return withKernel(async (kernel) =>
+      editSuccess(await kernel.smooth(meshId.value, options.value)),
+    )
   }
 
   async function remesh(body: unknown): Promise<MeshApiResponse> {
@@ -819,7 +1000,7 @@ export function createMeshService(provider: MeshKernelProvider): MeshService {
     if (!options.ok) return options.response
     const target = options.value
     return withKernel(async (kernel) =>
-      success({ info: await kernel.remesh(meshId.value, target) }),
+      editSuccess(await kernel.remesh(meshId.value, target)),
     )
   }
 
@@ -934,6 +1115,7 @@ export function createMeshService(provider: MeshKernelProvider): MeshService {
     create,
     boolean,
     simplify,
+    smooth,
     remesh,
     repair,
     weld,
@@ -966,6 +1148,7 @@ export type MeshRoute =
 const ROUTES: readonly MeshAction[] = [
   'boolean',
   'simplify',
+  'smooth',
   'remesh',
   'repair',
   'weld',
@@ -982,8 +1165,9 @@ const ROUTES: readonly MeshAction[] = [
 ]
 
 const ROUTES_HINT =
-  '只提供 POST /api/mesh、/boolean、/simplify、/remesh、/repair、/weld、/unweld、' +
-  '/cleanup、/normals、/fill-holes、/boundary、/measure、/export、/import、/read、/dispose'
+  '只提供 POST /api/mesh、/boolean、/simplify、/smooth、/remesh、/repair、/weld、' +
+  '/unweld、/cleanup、/normals、/fill-holes、/boundary、/measure、/export、/import、' +
+  '/read、/dispose'
 
 /** 判定 `POST /api/mesh[...]`；非 POST 与未知子路径都回 404。 */
 export function resolveMeshRoute(method: string, pathname: string): MeshRoute {
@@ -1024,6 +1208,8 @@ export async function dispatchMeshAction(
       return service.boolean(body)
     case 'simplify':
       return service.simplify(body)
+    case 'smooth':
+      return service.smooth(body)
     case 'remesh':
       return service.remesh(body)
     case 'repair':
