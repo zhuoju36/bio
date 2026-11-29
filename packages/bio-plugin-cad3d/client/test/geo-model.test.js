@@ -196,6 +196,7 @@ test('空文档：绘制数据全空、包围盒 null、对象数 0', () => {
   assert.deepEqual(data.lines, [])
   assert.deepEqual(data.polylines, [])
   assert.deepEqual(data.curves, [])
+  assert.deepEqual(data.annotations, [])
   assert.deepEqual(data.surfaces, [])
   assert.deepEqual(data.meshes, [])
   assert.equal(collectBounds(EMPTY_DOCUMENT), null)
@@ -203,6 +204,7 @@ test('空文档：绘制数据全空、包围盒 null、对象数 0', () => {
   assert.deepEqual(groupObjects(EMPTY_DOCUMENT), {
     points: [],
     curves: [],
+    annotations: [],
     surfaces: [],
     meshes: [],
   })
@@ -212,6 +214,7 @@ test('空文档：绘制数据全空、包围盒 null、对象数 0', () => {
     lines: [],
     polylines: [],
     curves: [],
+    annotations: [],
     surfaces: [],
     meshes: [],
   })
