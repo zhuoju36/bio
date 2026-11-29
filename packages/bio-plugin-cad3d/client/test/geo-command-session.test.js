@@ -273,11 +273,15 @@ test('进入选择阶段：保存原选择、写 dock 提示、选择非空但�
   const prompt = wrong.calls.prompts.at(-1)
   assert.match(prompt.text, /^删除：/)
   assert.match(prompt.text, /不是点/)
+  // C4：非法预选给两个可操作出口（忽略这一项 / Select 重选），不再是只能
+  // “完成/取消”二选一；顺序固定为 完成 → 忽略 → 重选 → 取消。
   assert.deepEqual(
     prompt.options.map((option) => option.label),
-    ['完成 Enter', '取消 Esc'],
+    ['完成 Enter', '忽略无效项（1）', 'Select 重选', '取消 Esc'],
   )
   assert.equal(wrong.calls.prompts.at(-1).options[0].run instanceof Function, true)
+  assert.equal(wrong.controller.state().invalid.length, 1)
+  assert.deepEqual(wrong.controller.state().invalid[0].id, 'cv-1')
 
   const state = wrong.controller.state()
   assert.equal(state.active, true)
