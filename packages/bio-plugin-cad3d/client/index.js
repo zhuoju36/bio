@@ -267,6 +267,16 @@ import { formatNurbsCurveInfo } from './geo-nurbs.js'
 import { nurbsKnotCounts, nurbsKnotSignature, planNurbsKnotEdit } from './geo-knot.js'
 import { createGeoCurveSession } from './geo-curve-session.js'
 import { createGeoMeshSession } from './geo-mesh-session.js'
+import { createGeoSdfCommands } from './geo-sdf-commands.js'
+import {
+  openSdfCombineDialog,
+  openSdfPrimitiveDialog,
+  openSdfResolutionDialog,
+  openSdfSelectDialog,
+  openSdfTransformDialog,
+} from './geo-sdf-dialogs.js'
+import { formatSdfPreviewInfo } from './geo-sdf-model.js'
+import { createGeoSdfSession } from './geo-sdf-session.js'
 import {
   displayModeLabel,
   formatDisplayState,
@@ -971,6 +981,11 @@ export default {
      * 先于 AI 工具表创建（P203）：阶段 3 的 7 条网格工具在注册时捕获它。
      */
     const meshSession = createGeoMeshSession({ geoSession })
+    /**
+     * SDF 客户端会话（P245）：SDF 树只在当前页面里，不写文档 schema。
+     * 预览/转网格走 `/api/sdf/mesh`（服务端 libfive worker），转网格才落文档。
+     */
+    const sdfSession = createGeoSdfSession({ geoSession })
     const aiToolDisposers = []
     if (api.tools !== undefined && api.tools !== null && typeof api.tools.register === 'function') {
       const tools = createCadClientTools({
@@ -2758,6 +2773,8 @@ export default {
         // M7 显示分析：视口重挂时把三份显示状态灌进新覆盖层/视口，重建不丢。
         geoOverlay.setSection?.(sectionState)
         geoOverlay.setDisplayMode?.(displayMode)
+        // P245：视口重挂后把当前 SDF 预览重新挂上（预览在会话里，不在文档里）。
+        geoOverlay.setSdfPreview?.(sdfSession.getState().preview)
         geoOverlay.setZebra?.(zebraEnabled)
         // P200/P240：子对象高亮不存视口里，重挂后按命令层状态重贴。
         geoOverlay.setSubSelection?.(subSelection.snapshot())
@@ -3541,6 +3558,73 @@ export default {
       notify,
       refreshRibbon: () => api.refreshRibbon?.(),
       actions: meshActions,
+    })
+
+    /**
+     * SDF 动作（P245）：创建/组合/变换走客户端会话；预览/转网格才触网。
+     *
+     * 失败原文由命令包装器 `notify`，这里只在成功时补一条可核对的摘要；
+     * 「近似网格、非 B-rep」的说法在提示与通知里都保留，避免用户误解产物。
+     */
+    const sdfActions = {
+      sphere: () => openSdfPrimitiveDialog(api, { kind: 'sphere', session: sdfSession }),
+      box: () => openSdfPrimitiveDialog(api, { kind: 'box', session: sdfSession }),
+      cylinder: () => openSdfPrimitiveDialog(api, { kind: 'cylinder', session: sdfSession }),
+      cone: () => openSdfPrimitiveDialog(api, { kind: 'cone', session: sdfSession }),
+      torus: () => openSdfPrimitiveDialog(api, { kind: 'torus', session: sdfSession }),
+      plane: () => openSdfPrimitiveDialog(api, { kind: 'plane', session: sdfSession }),
+      union: () => openSdfCombineDialog(api, { op: 'union', session: sdfSession }),
+      smoothUnion: () =>
+        openSdfCombineDialog(api, { op: 'smoothUnion', session: sdfSession }),
+      subtract: () => openSdfCombineDialog(api, { op: 'subtract', session: sdfSession }),
+      intersect: () => openSdfCombineDialog(api, { op: 'intersect', session: sdfSession }),
+      translate: () => openSdfTransformDialog(api, { op: 'translate', session: sdfSession }),
+      rotate: () => openSdfTransformDialog(api, { op: 'rotate', session: sdfSession }),
+      scale: () => openSdfTransformDialog(api, { op: 'scale', session: sdfSession }),
+      offset: () => openSdfTransformDialog(api, { op: 'offset', session: sdfSession }),
+      resolution: () => openSdfResolutionDialog(api, { session: sdfSession }),
+      selectObject: () => openSdfSelectDialog(api, { session: sdfSession }),
+      preview: async () => {
+        const result = await sdfSession.preview()
+        if (result.ok === true) {
+          const info = result.preview?.info
+          notify(`SDF 预览：${formatSdfPreviewInfo(info)}（近似网格，非 B-rep）。`, 'info')
+        }
+        return result
+      },
+      toMesh: async () => {
+        const result = await sdfSession.toMesh()
+        if (result.ok === true) {
+          const triangles = Number.isFinite(result.triangleCount)
+            ? `${result.triangleCount} 三角`
+            : '三角数未知'
+          notify(
+            `已创建网格对象 ${String(result.id ?? '')}（${triangles}；SDF 近似网格，非 B-rep）。`,
+            'info',
+          )
+        }
+        return result
+      },
+      deleteObject: () => {
+        const state = sdfSession.getState()
+        const id = state.selectedId
+        if (typeof id !== 'string' || id === '') {
+          return { ok: false, message: '先选中一个 SDF 对象。' }
+        }
+        const result = sdfSession.remove(id)
+        if (result.ok === true) {
+          notify(`已删除 SDF 对象 ${id}（已转换的文档网格保留）。`, 'info')
+        }
+        return result
+      },
+    }
+
+    const sdfCommands = createGeoSdfCommands({
+      getState: () => geoSession.getState(),
+      getSdfState: () => sdfSession.getState(),
+      notify,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      actions: sdfActions,
     })
 
     /**
@@ -5205,6 +5289,7 @@ export default {
       ...namedViewCommands,
       ...layerCommands,
       ...meshCommands,
+      ...sdfCommands,
       ...brepCommands,
       ...surfaceCreateCommands,
       ...surfaceCommands,
@@ -5854,6 +5939,49 @@ export default {
     }
 
     /**
+     * SDF 状态项：「SDF · N 对象」。
+     *
+     * SDF 树不在几何文档里，必须有一个地方让用户看到"当前页面上有树"；点击
+     * 打开对象选择对话框（同一个入口也负责提示"只存在当前会话"）。
+     */
+    let sdfStatusHandle = null
+    if (typeof api.registerStatusItem === 'function') {
+      sdfStatusHandle = api.registerStatusItem({
+        id: 'bio-plugin-cad3d.sdf-status',
+        commandId: 'cad3d.sdf.status',
+        text: () => {
+          const state = sdfSession.getState()
+          const count = Array.isArray(state.objects) ? state.objects.length : 0
+          if (count === 0) return 'SDF · 未创建'
+          const selected = state.objects.find((object) => object.id === state.selectedId)
+          return selected === undefined ? `SDF · ${count} 对象` : `SDF · ${selected.name}`
+        },
+        title: () => {
+          const state = sdfSession.getState()
+          const count = Array.isArray(state.objects) ? state.objects.length : 0
+          const preview = state.preview
+          if (count === 0) {
+            return 'SDF 对象树只存在当前页面会话（未进入文档 schema）；在「SDF」页创建基元后点击这里选择对象。'
+          }
+          return (
+            `SDF 对象 ${count} 个；SDF 树只存在当前页面会话（刷新即丢），` +
+            '转成网格对象后才写入文档。' +
+            (preview === null ? '' : ` 当前预览 ${formatSdfPreviewInfo(preview.info)}。`)
+          )
+        },
+        tone: () => {
+          const state = sdfSession.getState()
+          return Array.isArray(state.objects) && state.objects.length > 0 ? 'ok' : 'muted'
+        },
+        order: 63,
+        enabled: () => sdfSession.getState().previewBusy !== true,
+        onClick: () => {
+          void sdfActions.selectObject()
+        },
+      })
+    }
+
+    /**
      * 选择状态项：「选中 N（2 点 · 1 圆）」。
      *
      * 数量与类型来自 `selectionSummary`（与右栏面板共用一份统计口径）；未选中时
@@ -6128,6 +6256,18 @@ export default {
       api.refreshRibbon?.()
     })
 
+    /**
+     * SDF 会话变化（建树/选对象/预览就绪）：同步视口预览、状态项与功能区。
+     *
+     * SDF 树不在文档里，`geoSession` 的订阅不会触发它，必须单独订阅；预览由
+     * 会话持有，视口只做 three 包装，不反向读 SDF 状态。
+     */
+    const unsubscribeSdf = sdfSession.subscribe((state) => {
+      geoOverlay?.setSdfPreview?.(state.preview ?? null)
+      sdfStatusHandle?.update?.()
+      api.refreshRibbon?.()
+    })
+
     /** 上一次看到的文档引用：只把"文档对象变了"算一次写，选择变化不算。 */
     let lastDocumentRef = null
     const unsubscribeGeo = geoSession.subscribe(() => {
@@ -6295,6 +6435,18 @@ export default {
       surfaceState: () => surfaceSession.state(),
       curveState: () => curveSession.state(),
       meshState: () => meshSession.state(),
+      /** P245：SDF 客户端会话状态（树/选择/预览/错误）与视口预览摘要。 */
+      sdfState: () => sdfSession.getState(),
+      sdfPreviewInfo: () => (geoOverlay === null ? null : geoOverlay.sdfPreviewInfo?.() ?? null),
+      sdfAddPrimitive: (kind, params) => sdfSession.addPrimitive(kind, params),
+      sdfCombine: (op, firstId, secondId, params) =>
+        sdfSession.addCombine(op, firstId, secondId, params),
+      sdfTransform: (op, id, params) => sdfSession.applyTransform(op, id, params),
+      sdfSetResolution: (value) => sdfSession.setResolution(value),
+      sdfSetBounds: (bounds) => sdfSession.setBounds(bounds),
+      sdfSelect: (id) => sdfSession.select(id),
+      sdfPreview: () => sdfSession.preview(),
+      sdfToMesh: () => sdfSession.toMesh(),
       brepState: () => {
         const solid = session.getState()
         return {
@@ -6730,6 +6882,7 @@ export default {
       surfaceSession,
       curveSession,
       meshSession,
+      sdfSession,
       brepSession,
     }
     globalThis.__cad3dGeo = debugHook
@@ -6745,6 +6898,7 @@ export default {
       unsubscribe()
       unsubscribeGeo()
       unsubscribeBrep()
+      unsubscribeSdf()
       unsubscribeSnap()
       unsubscribeFilters()
       unsubscribeSubSelection()
@@ -6781,6 +6935,7 @@ export default {
       brepSession.release()
       statusHandle?.dispose?.()
       geoStatusHandle?.dispose?.()
+      sdfStatusHandle?.dispose?.()
       layerStatusHandle?.dispose?.()
       selectionStatusHandle?.dispose?.()
       snapStatusHandle?.dispose?.()

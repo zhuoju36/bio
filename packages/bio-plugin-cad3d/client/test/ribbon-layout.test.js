@@ -1,10 +1,11 @@
 /**
  * Ribbon 布局测试（Node，不加载 DOM / three）。
  *
- * 钉住 P213 的核心契约：
- *  - 10 个标签页的顺序（文件 → 编辑 → 视图 → 曲线 → 曲面 → 实体 → 网格 →
- *    注释 → 变换 → 工具），「注释」页（P217）有 4 组 7 条命令、不再空态；
- *  - 138 条命令（135 条 CAD + 3 条宿主）全局唯一，每条只出现在一个组；
+ * 钉住 P213/P245 的核心契约：
+ *  - 11 个标签页的顺序（文件 → 编辑 → 视图 → 曲线 → 曲面 → 实体 → 网格 →
+ *    SDF → 注释 → 变换 → 工具），「注释」页（P217）有 4 组 7 条命令、
+ *    「SDF」页（P245）有 5 组 19 条命令；
+ *  - 157 条命令（154 条 CAD + 3 条宿主）全局唯一，每条只出现在一个组；
  *  - 每个页签的分组标题与组顺序；
  *  - 布局覆盖后命令表不再有 `model` 页；
  *  - 漏命令/多命令/宿主命令误注册都会抛错（不会静默丢按钮）。
@@ -30,6 +31,7 @@ import { createGeoEditCommands } from '../geo-edit-commands.js'
 import { createGeoGroupCommands } from '../geo-groups.js'
 import { createGeoMirrorArrayCommands } from '../geo-mirror-array-commands.js'
 import { createGeoSelectCommands } from '../geo-select-commands.js'
+import { createGeoSdfCommands } from '../geo-sdf-commands.js'
 import {
   createGeoSurfaceCommands,
   createGeoSurfaceCreateCommands,
@@ -57,7 +59,7 @@ const getState = () => ({
 })
 const base = { getState, notify: () => {}, refreshRibbon: () => {}, actions }
 
-/** 与 `index.js` 相同的 17 个命令表、同一顺序，用来覆盖"129 条"这个总数。 */
+/** 与 `index.js` 相同的 18 个命令表、同一顺序，用来覆盖"154 条"这个总数。 */
 function cadCommands() {
   return [
     ...createCad3dCommands({
@@ -71,6 +73,7 @@ function cadCommands() {
     ...createGeoNamedViewCommands(base),
     ...createGeoLayerCommands(base),
     ...createGeoMeshCommands(base),
+    ...createGeoSdfCommands({ ...base, getSdfState: () => ({ objects: [] }) }),
     ...createGeoBrepCommands(base),
     ...createGeoSurfaceCreateCommands({ ...base, getGeoState: getState }),
     ...createGeoSurfaceCommands(base),
@@ -109,7 +112,7 @@ function groupsOf(tab) {
   return [...groups.values()].sort((a, b) => a.rank - b.rank)
 }
 
-test('布局：10 个页签，顺序固定，注释页有 4 组 7 命令且无空态', () => {
+test('布局：11 个页签，顺序固定，SDF 在网格之后、注释页 4 组 7 命令且无空态', () => {
   const platform = ['file', 'view', 'tools']
   const cadTabs = CAD_RIBBON_TABS.map((tab) => tab.id)
   assert.deepEqual(cadTabs, [
@@ -118,6 +121,7 @@ test('布局：10 个页签，顺序固定，注释页有 4 组 7 命令且无�
     'surface',
     'solid',
     'mesh',
+    'sdf',
     'annotate',
     'transform',
   ])
@@ -139,11 +143,20 @@ test('布局：10 个页签，顺序固定，注释页有 4 组 7 命令且无�
     'surface',
     'solid',
     'mesh',
+    'sdf',
     'annotate',
     'transform',
     'tools',
   ])
   assert.deepEqual(platform, ['file', 'view', 'tools'])
+
+  const sdf = CAD_RIBBON_TABS.find((tab) => tab.id === 'sdf')
+  assert.equal(sdf?.title, 'SDF')
+  assert.equal(sdf?.order, 88.5)
+  const sdfIndex = CAD_RIBBON_TABS.findIndex((tab) => tab.id === 'sdf')
+  const meshIndex = CAD_RIBBON_TABS.findIndex((tab) => tab.id === 'mesh')
+  const annotateIndex = CAD_RIBBON_TABS.findIndex((tab) => tab.id === 'annotate')
+  assert.ok(meshIndex < sdfIndex && sdfIndex < annotateIndex)
 
   const annotate = CAD_RIBBON_TABS.find((tab) => tab.id === 'annotate')
   assert.equal(annotate?.title, '注释')
@@ -163,24 +176,24 @@ test('布局：10 个页签，顺序固定，注释页有 4 组 7 命令且无�
   )
 })
 
-test('布局：132 条命令全局唯一，每条只属于一个组', () => {
-  assert.equal(RIBBON_COMMAND_COUNT, 138)
+test('布局：157 条命令全局唯一，每条只属于一个组', () => {
+  assert.equal(RIBBON_COMMAND_COUNT, 157)
   const ids = [...RIBBON_LAYOUT.keys()]
-  assert.equal(new Set(ids).size, 138)
+  assert.equal(new Set(ids).size, 157)
   for (const [id, entry] of RIBBON_LAYOUT) {
     assert.equal(typeof entry.tab, 'string', id)
     assert.equal(typeof entry.group, 'string', id)
     assert.equal(typeof entry.groupLabel, 'string', id)
     assert.ok(Number.isFinite(entry.order), id)
   }
-  // CAD 插件实际注册 135 条；其余 3 条是宿主（文件/系统组）命令。
+  // CAD 插件实际注册 154 条；其余 3 条是宿主（文件/系统组）命令。
   const host = ids.filter((id) => RIBBON_LAYOUT.get(id)?.host === true)
   assert.deepEqual(host.sort(), [
     'bio.file.new-project',
     'bio.file.settings',
     'bio.profile.switch',
   ])
-  assert.equal(ids.length - host.length, 135)
+  assert.equal(ids.length - host.length, 154)
 })
 
 test('布局：每页分组标题与顺序符合产品定义', () => {
@@ -226,6 +239,13 @@ test('布局：每页分组标题与顺序符合产品定义', () => {
       ['交换', 'cad3d-mesh-exchange'],
       ['编辑', 'cad3d-mesh-edit'],
       ['查看', 'cad3d-mesh-inspect'],
+    ],
+    sdf: [
+      ['创建', 'cad3d-sdf-create'],
+      ['组合', 'cad3d-sdf-combine'],
+      ['变换', 'cad3d-sdf-transform'],
+      ['网格', 'cad3d-sdf-mesh'],
+      ['设置', 'cad3d-sdf-settings'],
     ],
     annotate: [
       ['尺寸', 'cad3d-annotate-dimension'],
@@ -410,6 +430,32 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
       'cad3d.geo.mesh-repair',
     ],
     'mesh/cad3d-mesh-inspect': ['cad3d.geo.mesh-measure'],
+    'sdf/cad3d-sdf-create': [
+      'cad3d.sdf.sphere',
+      'cad3d.sdf.box',
+      'cad3d.sdf.cylinder',
+      'cad3d.sdf.cone',
+      'cad3d.sdf.torus',
+      'cad3d.sdf.plane',
+    ],
+    'sdf/cad3d-sdf-combine': [
+      'cad3d.sdf.union',
+      'cad3d.sdf.smooth-union',
+      'cad3d.sdf.subtract',
+      'cad3d.sdf.intersect',
+    ],
+    'sdf/cad3d-sdf-transform': [
+      'cad3d.sdf.translate',
+      'cad3d.sdf.rotate',
+      'cad3d.sdf.scale',
+      'cad3d.sdf.offset',
+    ],
+    'sdf/cad3d-sdf-mesh': ['cad3d.sdf.mesh-preview', 'cad3d.sdf.to-mesh'],
+    'sdf/cad3d-sdf-settings': [
+      'cad3d.sdf.resolution',
+      'cad3d.sdf.select-object',
+      'cad3d.sdf.delete-object',
+    ],
     'annotate/cad3d-annotate-dimension': ['cad3d.annotate.dimension'],
     'annotate/cad3d-annotate-text': ['cad3d.annotate.text'],
     'annotate/cad3d-annotate-symbol': ['cad3d.annotate.leader', 'cad3d.annotate.level'],
@@ -444,19 +490,19 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
   }
   assert.deepEqual(Object.fromEntries(actual), expected)
 
-  // 所有命令恰好一次：按组值求和 = 138。
+  // 所有命令恰好一次：按组值求和 = 157。
   const all = Object.values(expected).flat()
-  assert.equal(all.length, 138)
-  assert.equal(new Set(all).size, 138)
+  assert.equal(all.length, 157)
+  assert.equal(new Set(all).size, 157)
 })
 
-test('布局覆盖：135 条 CAD 命令全部换到新页签，model 页不再出现', () => {
+test('布局覆盖：154 条 CAD 命令全部换到新页签，model 页不再出现', () => {
   const commands = cadCommands()
-  assert.equal(commands.length, 135)
-  assert.equal(new Set(commands.map((command) => command.id)).size, 135)
+  assert.equal(commands.length, 154)
+  assert.equal(new Set(commands.map((command) => command.id)).size, 154)
 
   const laidOut = applyCadRibbonLayout(commands)
-  assert.equal(laidOut.length, 135)
+  assert.equal(laidOut.length, 154)
   assert.deepEqual(
     laidOut.map((command) => command.id),
     commands.map((command) => command.id),
@@ -468,6 +514,7 @@ test('布局覆盖：135 条 CAD 命令全部换到新页签，model 页不再�
     'edit',
     'file',
     'mesh',
+    'sdf',
     'solid',
     'surface',
     'tools',
