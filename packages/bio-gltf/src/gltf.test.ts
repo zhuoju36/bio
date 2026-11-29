@@ -20,7 +20,6 @@ import {
   encodeMesh,
   hasGeoErrors,
   meshVolume,
-  resolvePoint,
   validateArchDocument,
 } from '@zhuoju36/bio-geo'
 import type { ArchDocument, GeoObjectDef } from '@zhuoju36/bio-geo'
@@ -50,7 +49,7 @@ function roundTripDocument(): ArchDocument {
   const encoded = encodeMesh(cubeMesh().positions, cubeMesh().indices)
   return {
     format: 'bio-arch',
-    version: 2,
+    version: 3,
     units: 'm',
     tolerance: 1e-5,
     layers: [
@@ -69,7 +68,7 @@ function roundTripDocument(): ArchDocument {
         kind: 'polyline',
         id: 'cv-1',
         layerId: 'ly-2',
-        points: ['pt-3', 'pt-4', 'pt-5'],
+        points: [[3, 0, 0], [3, 1, 0], [3, 0, 1]],
         closed: false,
       },
       { kind: 'mesh', id: 'ms-1', layerId: 'ly-1', ...encoded },
@@ -81,7 +80,7 @@ function roundTripDocument(): ArchDocument {
 function curveDocument(): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 2,
+    version: 3,
     units: 'm',
     tolerance: 1e-6,
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
@@ -91,14 +90,14 @@ function curveDocument(): ArchDocument {
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [1, 1, 0] },
       { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [2, 0, 0] },
-      { kind: 'circle', id: 'cv-1', layerId: 'ly-1', center: 'pt-1', normal: [0, 0, 1], radius: 2 },
+      { kind: 'circle', id: 'cv-1', layerId: 'ly-1', center: [0, 0, 0], normal: [0, 0, 1], radius: 2 },
       {
         kind: 'arc',
         id: 'cv-2',
         layerId: 'ly-1',
-        start: 'pt-1',
-        through: 'pt-2',
-        end: 'pt-3',
+        start: [0, 0, 0],
+        through: [1, 1, 0],
+        end: [2, 0, 0],
       },
     ],
   }
@@ -417,8 +416,7 @@ test('GLB 往返：mesh + 2 点 + 1 折线，对象数/类型/bbox/体积/图层
   assert.equal(polyline.closed, false)
   assert.equal(polyline.layerId, 'ly-2')
   assert.deepEqual(polyline.style, { color: '#ff0000' })
-  const firstPoint = resolvePoint(document, polyline.points[0] ?? '')
-  assert.deepEqual(firstPoint, [3, 0, 0])
+  assert.deepEqual(polyline.points[0], [3, 0, 0])
 
   const mesh = requireMesh(document)
   assert.equal(mesh.vertexCount, 8)
@@ -561,7 +559,7 @@ test('LINES 拓扑：孤立线段还原为 line；分叉告警并拆成独立线
   // 直线：两个端点本身也是 POINTS 对象，导入应复用它们。
   const lineDocument: ArchDocument = {
     format: 'bio-arch',
-    version: 2,
+    version: 3,
     units: 'm',
     tolerance: 1e-6,
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
@@ -570,7 +568,7 @@ test('LINES 拓扑：孤立线段还原为 line；分叉告警并拆成独立线
     objects: [
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [1, 0, 0] },
-      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: 'pt-2' },
+      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [1, 0, 0] },
     ],
   }
   const lineImported = importGltf(exportGltf(lineDocument).bytes)
@@ -583,8 +581,8 @@ test('LINES 拓扑：孤立线段还原为 line；分叉告警并拆成独立线
     (object): object is Extract<GeoObjectDef, { kind: 'line' }> => object.kind === 'line',
   )
   assert.ok(line !== undefined)
-  assert.deepEqual(resolvePoint(lineImported.document, line.start), [0, 0, 0])
-  assert.deepEqual(resolvePoint(lineImported.document, line.end), [1, 0, 0])
+  assert.deepEqual(line.start, [0, 0, 0])
+  assert.deepEqual(line.end, [1, 0, 0])
 
   // 分叉：1 号顶点接出两条线段，无法确定单链顺序。
   const branched = importGltf(
@@ -599,7 +597,8 @@ test('LINES 拓扑：孤立线段还原为 line；分叉告警并拆成独立线
     branched.warnings.join('；'),
   )
   assert.equal(countByKind(branched.document, 'line'), 3)
-  assert.equal(countByKind(branched.document, 'point'), 4)
+  // v3：LINES 自带坐标，不再为线段顶点创建 point 对象。
+  assert.equal(countByKind(branched.document, 'point'), 0)
   assertValid(branched.document)
 })
 
@@ -633,7 +632,7 @@ test('节点 TRS 烘焙 + 交错 bufferView：POINTS 按世界坐标落点', () 
 test('不支持的对象：导出逐条告警并跳过，不伪造几何', () => {
   const document: ArchDocument = {
     format: 'bio-arch',
-    version: 2,
+    version: 3,
     units: 'm',
     tolerance: 1e-6,
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],

@@ -16,7 +16,7 @@
  */
 
 import { decodeMeshDef, sampleCurve, validateArchDocument } from '@zhuoju36/bio-geo'
-import type { ArchDocument, GeoObjectDef, GeoObjectId, LayerDef, Vec3 } from '@zhuoju36/bio-geo'
+import type { ArchDocument, GeoObjectDef, LayerDef, Vec3 } from '@zhuoju36/bio-geo'
 
 import { hexToLinearRgba } from './color.ts'
 import { BioGltfError } from './types.ts'
@@ -264,7 +264,6 @@ interface LineGeometry {
 function sampleLineGeometry(
   document: ArchDocument,
   object: GeoObjectDef,
-  pointById: ReadonlyMap<GeoObjectId, Vec3>,
   warnings: string[],
 ): LineGeometry | undefined {
   switch (object.kind) {
@@ -277,24 +276,10 @@ function sampleLineGeometry(
       return { positions: toFloat32([point]), mode: MODE_POINTS }
     }
     case 'line': {
-      const start = pointById.get(object.start)
-      const end = pointById.get(object.end)
-      if (start === undefined || end === undefined) {
-        warnings.push(`直线 ${object.id} 引用的端点不存在，已跳过`)
-        return undefined
-      }
-      return { positions: toFloat32([start, end]), mode: MODE_LINES }
+      return { positions: toFloat32([object.start, object.end]), mode: MODE_LINES }
     }
     case 'polyline': {
-      const points: Vec3[] = []
-      for (const ref of object.points) {
-        const point = pointById.get(ref)
-        if (point === undefined) {
-          warnings.push(`折线 ${object.id} 引用的点 ${ref} 不存在，已跳过`)
-          return undefined
-        }
-        points.push(point)
-      }
+      const points: Vec3[] = [...object.points]
       if (points.length < 2) {
         warnings.push(`折线 ${object.id} 的有效点不足 2 个，已跳过`)
         return undefined
@@ -390,10 +375,6 @@ export function exportGltf(document: ArchDocument): ExportGltfResult {
   }
 
   const warnings: string[] = []
-  const pointById = new Map<GeoObjectId, Vec3>()
-  for (const object of document.objects) {
-    if (object.kind === 'point') pointById.set(object.id, object.point)
-  }
   const layerById = new Map(document.layers.map((layer) => [layer.id, layer]))
 
   const builder = new BinaryBuilder()
@@ -462,7 +443,7 @@ export function exportGltf(document: ArchDocument): ExportGltfResult {
       if (material !== undefined) primitive.material = material
       meshes.push({ name: object.id, primitives: [primitive] })
     } else {
-      const geometry = sampleLineGeometry(document, object, pointById, warnings)
+      const geometry = sampleLineGeometry(document, object, warnings)
       if (geometry === undefined) continue
       const vertexCount = Math.floor(geometry.positions.length / 3)
       const primitive: GltfPrimitiveDef = {
