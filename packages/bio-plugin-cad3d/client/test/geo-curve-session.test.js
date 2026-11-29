@@ -41,6 +41,29 @@ function makeDocument(point = [0, 0, 0], trimEnd = 0.5) {
   }
 }
 
+const KNOT_EDIT_PAYLOAD = {
+  ok: true,
+  curveId: 'curve-1',
+  controlPoints: {
+    degree: 2,
+    rational: false,
+    periodic: false,
+    poles: [
+      [0, 0, 0],
+      [1, 1, 0],
+      [2, 1, 0],
+      [4, 0, 0],
+    ],
+    weights: null,
+    knots: [0, 0.5, 1],
+    multiplicities: [3, 1, 3],
+  },
+  info: {
+    length: 12.5,
+    bounds: { min: [0, 0, 0], max: [4, 2, 0] },
+  },
+}
+
 function response(status, body) {
   return {
     ok: status >= 200 && status < 300,
@@ -117,6 +140,17 @@ function mockFetch(options = {}) {
           : options.projection
       // null 表示服务端返回了缺字段的坏结果（只有 ok:true，没有投影字段）。
       return response(200, projection === null ? { ok: true } : { ok: true, ...projection })
+    }
+    if (
+      path === GEO_CURVE_ENDPOINTS.insertKnot ||
+      path === GEO_CURVE_ENDPOINTS.removeKnot
+    ) {
+      const error =
+        path === GEO_CURVE_ENDPOINTS.insertKnot ? options.insertKnotError : options.removeKnotError
+      if (error !== undefined) return error
+      const payload =
+        options.knotEdit === undefined ? KNOT_EDIT_PAYLOAD : options.knotEdit
+      return response(200, payload)
     }
     if (path === GEO_CURVE_ENDPOINTS.dispose) {
       return response(200, { ok: true, disposed: true })
@@ -482,4 +516,140 @@ test('NURBS：定义签名包含 degree/极点/权重/节点，ensure 把 kind=n
   ])
   assert.deepEqual(mock.calls[1].body, NURBS_SPEC)
   assert.equal(projected.curveId, 'curve-1')
+})
+
+test('节点编辑：insert/remove 先 ensure 内核曲线，再归一化 controlPoints/info', async () => {
+  const document = makeNurbsDocument()
+  const mock = mockFetch({ steps: [{ type: 'base', spec: NURBS_SPEC }] })
+  const session = createGeoCurveSession({ fetchImpl: mock.fetchImpl })
+  await session.sync(document)
+
+  const inserted = await session.insertKnot('cv-1', 0.5)
+  assert.equal(inserted.ok, true)
+  assert.equal(inserted.curveId, 'curve-1')
+  assert.equal(inserted.controlPoints.degree, 2)
+  assert.equal(inserted.controlPoints.rational, false)
+  assert.equal(inserted.controlPoints.periodic, false)
+  assert.equal(inserted.controlPoints.poles.length, 4)
+  assert.equal(inserted.controlPoints.weights, null)
+  assert.deepEqual(inserted.controlPoints.knots, [0, 0.5, 1])
+  assert.deepEqual(inserted.controlPoints.multiplicities, [3, 1, 3])
+  assert.equal(inserted.info.length, 12.5)
+  // 请求体带的是**内核 curveId**（curve-1），不是文档对象 id（cv-1）。
+  assert.deepEqual(mock.paths(), [
+    `${GEO_CURVE_ENDPOINTS.spec}?objectId=cv-1`,
+    GEO_CURVE_ENDPOINTS.create,
+    GEO_CURVE_ENDPOINTS.insertKnot,
+  ])
+  assert.deepEqual(mock.calls[2].body, { curveId: 'curve-1', u: 0.5 })
+
+  const withTimes = await session.insertKnot('cv-1', 0.25, 2)
+  assert.equal(withTimes.ok, true)
+  assert.deepEqual(mock.calls[3].body, { curveId: 'curve-1', u: 0.25, times: 2 })
+
+  const removed = await session.removeKnot('cv-1', 2, 1)
+  assert.equal(removed.ok, true)
+  assert.deepEqual(mock.calls[4].body, { curveId: 'curve-1', index: 2, times: 1 })
+  assert.equal(removed.controlPoints.poles.length, 4)
+})
+
+test('节点编辑：只接受 NURBS；样条给“先转 NURBS”，非有限参数不发请求', async () => {
+  const mock = mockFetch({ steps: [{ type: 'base', spec: NURBS_SPEC }] })
+  const session = createGeoCurveSession({ fetchImpl: mock.fetchImpl })
+  const document = makeNurbsDocument()
+  document.objects.push({
+    kind: 'spline',
+    id: 'cv-spline',
+    fitPoints: ['pt-1', 'pt-2', 'pt-3'],
+    closed: false,
+  })
+  document.objects.push({ kind: 'line', id: 'cv-line', start: 'pt-1', end: 'pt-2' })
+  document.counters.curve = 3
+  await session.sync(document)
+
+  const spline = await session.insertKnot('cv-spline', 0.5)
+  assert.equal(spline.ok, false)
+  assert.equal(spline.code, 'curve-not-nurbs')
+  assert.match(spline.message, /先转为 NURBS/)
+  const line = await session.removeKnot('cv-line', 2)
+  assert.equal(line.ok, false)
+  assert.equal(line.code, 'curve-not-nurbs')
+  assert.match(line.message, /只支持 NURBS/)
+  // 客户端参数校验同样零请求。
+  const badU = await session.insertKnot('cv-1', Number.NaN)
+  assert.equal(badU.code, 'curve-invalid-parameter')
+  const badTimes = await session.insertKnot('cv-1', 0.5, 1.5)
+  assert.equal(badTimes.code, 'curve-invalid-parameter')
+  const badIndex = await session.removeKnot('cv-1', 0)
+  assert.equal(badIndex.code, 'curve-invalid-parameter')
+  assert.equal(mock.calls.length, 0, '上述失败都不该发请求')
+})
+
+test('节点编辑：内核 400/422 原文透出；坏响应归为 curve-invalid-response', async () => {
+  const rejected = createGeoCurveSession({
+    fetchImpl: mockFetch({
+      steps: [{ type: 'base', spec: NURBS_SPEC }],
+      insertKnotError: response(400, {
+        ok: false,
+        error: { code: 'solid-invalid-parameter', message: 'u 必须在参数区间内部', field: 'u' },
+      }),
+    }).fetchImpl,
+  })
+  await rejected.sync(makeNurbsDocument())
+  const failure = await rejected.insertKnot('cv-1', 0.5)
+  assert.equal(failure.ok, false)
+  assert.equal(failure.code, 'solid-invalid-parameter')
+  assert.equal(failure.message, 'u 必须在参数区间内部')
+  assert.equal(failure.field, 'u')
+
+  const failed = createGeoCurveSession({
+    fetchImpl: mockFetch({
+      steps: [{ type: 'base', spec: NURBS_SPEC }],
+      removeKnotError: response(422, {
+        ok: false,
+        error: { code: 'solid-operation-failed', message: 'RemoveKnot 无法保持曲线几何' },
+      }),
+    }).fetchImpl,
+  })
+  await failed.sync(makeNurbsDocument())
+  const removeFailure = await failed.removeKnot('cv-1', 2)
+  assert.equal(removeFailure.code, 'solid-operation-failed')
+  assert.match(removeFailure.message, /无法保持曲线几何/)
+
+  const broken = createGeoCurveSession({
+    fetchImpl: mockFetch({
+      steps: [{ type: 'base', spec: NURBS_SPEC }],
+      knotEdit: { ok: true, curveId: 'curve-1', controlPoints: { degree: 2 }, info: {} },
+    }).fetchImpl,
+  })
+  await broken.sync(makeNurbsDocument())
+  const malformed = await broken.insertKnot('cv-1', 0.5)
+  assert.equal(malformed.ok, false)
+  assert.equal(malformed.code, 'curve-invalid-response')
+  assert.match(malformed.message, /节点插入结果不完整/)
+})
+
+test('节点编辑失败后 invalidate：释放已编辑的内核曲线，下次操作重建而不是命中旧哈希', async () => {
+  const mock = mockFetch({ steps: [{ type: 'base', spec: NURBS_SPEC }] })
+  const session = createGeoCurveSession({ fetchImpl: mock.fetchImpl })
+  await session.sync(makeNurbsDocument())
+
+  const inserted = await session.insertKnot('cv-1', 0.5)
+  assert.equal(inserted.ok, true)
+  assert.equal(session.state().length, 1)
+  const invalidated = await session.invalidate('cv-1')
+  assert.equal(invalidated.ok, true)
+  assert.equal(invalidated.invalidated, true)
+  assert.equal(session.state().length, 0)
+  // 释放时 dispose 掉已编辑的 curveId。
+  assert.ok(mock.paths().includes(GEO_CURVE_ENDPOINTS.dispose))
+  const noop = await session.invalidate('cv-1')
+  assert.equal(noop.invalidated, false)
+
+  // 再操作会重新 curve-spec + create，而不是复用刚释放的那条曲线。
+  const before = mock.calls.length
+  const projected = await session.projectPointToCurve('cv-1', [1, 1, 0])
+  assert.equal(projected.ok, true)
+  assert.ok(mock.calls.length > before)
+  assert.equal(mock.calls[before].path, `${GEO_CURVE_ENDPOINTS.spec}?objectId=cv-1`)
 })

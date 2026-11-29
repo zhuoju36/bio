@@ -36,6 +36,8 @@ export const GEO_CURVE_ENDPOINTS = Object.freeze({
   offset: '/api/geo/curve/offset',
   intersect: '/api/geo/curve/intersect',
   project: '/api/geo/curve/project',
+  insertKnot: '/api/geo/curve/insert-knot',
+  removeKnot: '/api/geo/curve/remove-knot',
   dispose: '/api/geo/curve/dispose',
 })
 
@@ -250,6 +252,60 @@ function normalizeProjection(payload) {
   if (![x, y, z].every((coordinate) => Number.isFinite(coordinate))) return null
   if (!Number.isFinite(payload.distance) || !Number.isFinite(payload.parameter)) return null
   return { point: [x, y, z], distance: payload.distance, parameter: payload.parameter }
+}
+
+/**
+ * 节点编辑响应 → `{controlPoints, info}`（坏形状返回 null）。
+ *
+ * 与 HTTP 层各校验一份是刻意的：客户端不假设“服务端一定按新契约返回”，
+ * 内核/服务端版本错配时把 NaN 极点或长度不符的 weights 直接写进文档，
+ * 比报一条 `curve-invalid-response` 难诊断得多。
+ */
+function normalizeKnotEditPayload(payload) {
+  if (!isRecord(payload) || !isRecord(payload.controlPoints)) return null
+  const source = payload.controlPoints
+  const degree = source.degree
+  if (!Number.isInteger(degree) || degree < 1) return null
+  if (typeof source.rational !== 'boolean' || typeof source.periodic !== 'boolean') return null
+  if (!Array.isArray(source.poles) || source.poles.length < degree + 1) return null
+  const poles = []
+  for (const pole of source.poles) {
+    if (!Array.isArray(pole) || pole.length < 3) return null
+    if (!pole.slice(0, 3).every((value) => Number.isFinite(value))) return null
+    poles.push([pole[0], pole[1], pole[2]])
+  }
+  if (!Array.isArray(source.knots) || !Array.isArray(source.multiplicities)) return null
+  if (source.knots.length < 2 || source.knots.length !== source.multiplicities.length) return null
+  for (let index = 0; index < source.knots.length; index += 1) {
+    const knot = source.knots[index]
+    const multiplicity = source.multiplicities[index]
+    if (!Number.isFinite(knot)) return null
+    if (index > 0 && !(knot > source.knots[index - 1])) return null
+    if (!Number.isInteger(multiplicity) || multiplicity < 1) return null
+  }
+  let weights = null
+  if (source.weights !== null) {
+    if (!Array.isArray(source.weights) || source.weights.length !== poles.length) return null
+    if (!source.weights.every((weight) => Number.isFinite(weight) && weight > 0)) return null
+    weights = [...source.weights]
+  }
+  const info = isRecord(payload.info) ? payload.info : null
+  if (info === null || !Number.isFinite(info.length)) return null
+  return {
+    controlPoints: {
+      degree,
+      rational: source.rational,
+      periodic: source.periodic,
+      poles,
+      weights,
+      knots: [...source.knots],
+      multiplicities: [...source.multiplicities],
+    },
+    info: {
+      length: info.length,
+      ...(isRecord(info.bounds) ? { bounds: info.bounds } : {}),
+    },
+  }
 }
 
 /** 对外可见的状态（不含 chainIds 等内部字段）。 */
@@ -663,6 +719,106 @@ export function createGeoCurveSession(options = {}) {
     })
   }
 
+  /**
+   * 节点编辑的公共前置：会话未释放、文档已加载、对象存在且是 **NURBS 曲线**。
+   *
+   * 只在 `nurbs-curve` 上开放：内核也接受 spline，但 spline 的文档语义是
+   * **拟合点**，把内核返回的 NURBS 极点写回 `fitPoints` 会悄悄改变曲线定义。
+   * 转换命令目前不存在，所以样条直接给可操作的“先转 NURBS”提示。
+   */
+  async function ensureNurbsForKnotEdit(objectId, actionText) {
+    const document = lastDocument
+    if (released) return fail('曲线内核会话已释放。', 'curve-released')
+    if (!isArchDocument(document)) return fail('几何文档尚未加载。', 'curve-not-loaded')
+    if (typeof objectId !== 'string' || objectId === '') {
+      return fail(`${actionText}需要曲线的对象 id。`, 'curve-invalid-parameter')
+    }
+    const object = findObject(document, objectId)
+    if (object === undefined) return fail(`未找到几何对象 ${objectId}。`, 'curve-not-found')
+    if (object.kind === 'spline') {
+      return fail(
+        `曲线 ${object.id} 是样条曲线（拟合点表示）：节点编辑需要先转为 NURBS 曲线，` +
+          '当前没有转换命令；本期只支持 NURBS 曲线。',
+        'curve-not-nurbs',
+      )
+    }
+    if (object.kind !== 'nurbs-curve') {
+      return fail(
+        `曲线 ${object.id} 是 ${object.kind}：节点编辑只支持 NURBS 曲线。`,
+        'curve-not-nurbs',
+      )
+    }
+    return ensureInDocument(document, object)
+  }
+
+  /**
+   * 插入节点：`POST /api/geo/curve/insert-knot`，内核同一个 curveId 重建曲线。
+   *
+   * 返回 `{ok:true, curveId, controlPoints, info}`；HTTP/内核错误（400/422/503/
+   * 网络）原样作为 `{ok:false, code, message, field?}` 返回，由命令层显示原文。
+   * **不写文档**——极点增删与曲线补丁由 `index.js` 用一条脚本事务提交。
+   *
+   * @param {string} objectId `nurbs-curve` 对象 id
+   * @param {number} u 曲线参数（OCCT 参数空间，不是归一化 0..1）
+   * @param {number} [times] 插入次数（缺省 1）
+   */
+  function insertKnot(objectId, u, times) {
+    return queue(async () => {
+      if (!Number.isFinite(u)) {
+        return fail('插入参数 u 必须是有限数（曲线参数，不是归一化参数）。', 'curve-invalid-parameter')
+      }
+      if (times !== undefined && (!Number.isInteger(times) || times < 1)) {
+        return fail('插入次数 times 必须是正整数。', 'curve-invalid-parameter')
+      }
+      const ensured = await ensureNurbsForKnotEdit(objectId, '插入节点')
+      if (ensured.ok !== true) return ensured
+      if (released) return fail('曲线内核会话已释放。', 'curve-released')
+      const payload = { curveId: ensured.curveId, u }
+      if (times !== undefined) payload.times = times
+      const result = await requestJson(GEO_CURVE_ENDPOINTS.insertKnot, { payload })
+      if (!result.ok) return result
+      const normalized = normalizeKnotEditPayload(result.payload)
+      if (normalized === null) {
+        return fail(
+          '曲线内核返回的节点插入结果不完整（缺控制点/knots/info）。',
+          'curve-invalid-response',
+        )
+      }
+      return { ok: true, curveId: ensured.curveId, ...normalized }
+    })
+  }
+
+  /**
+   * 删除节点：`POST /api/geo/curve/remove-knot`（index 1 基 distinct 节点）。
+   *
+   * 契约与 {@link insertKnot} 相同：只负责内核 + 响应归一化，不写文档。
+   */
+  function removeKnot(objectId, index, times) {
+    return queue(async () => {
+      if (!Number.isInteger(index) || index < 1) {
+        return fail('节点序号 index 必须是 ≥1 的整数（1 基 distinct 节点）。', 'curve-invalid-parameter')
+      }
+      if (times !== undefined && (!Number.isInteger(times) || times < 1)) {
+        return fail('删除次数 times 必须是正整数。', 'curve-invalid-parameter')
+      }
+      const ensured = await ensureNurbsForKnotEdit(objectId, '删除节点')
+      if (ensured.ok !== true) return ensured
+      if (released) return fail('曲线内核会话已释放。', 'curve-released')
+      const payload = { curveId: ensured.curveId, index }
+      if (times !== undefined) payload.times = times
+      const result = await requestJson(GEO_CURVE_ENDPOINTS.removeKnot, { payload })
+      if (!result.ok) return result
+      const normalized = normalizeKnotEditPayload(result.payload)
+      if (normalized === null) {
+        return fail(
+          '曲线内核返回的节点删除结果不完整（缺控制点/knots/info）。',
+          'curve-invalid-response',
+        )
+      }
+      return { ok: true, curveId: ensured.curveId, ...normalized }
+    })
+  }
+
   async function run(document) {
     lastDocument = document
     if (released) return fail('曲线内核会话已释放。', 'curve-released')
@@ -716,6 +872,26 @@ export function createGeoCurveSession(options = {}) {
     })
   }
 
+  /**
+   * 丢弃一个对象的缓存内核曲线（不删文档对象）。
+   *
+   * 节点编辑在 worker 里是**原地重建**：一旦内核调用成功、后续文档事务却失败
+   * （签名过期/服务端拒绝），这条缓存已不再代表旧文档。下次操作若命中旧
+   * `definitionHash` 就会拿编辑过的曲线去投影/求交，因此必须显式释放、迫使
+   * `ensure` 重建。
+   */
+  function invalidate(objectId) {
+    return queue(async () => {
+      if (released) return fail('曲线内核会话已释放。', 'curve-released')
+      const record = records.get(objectId)
+      if (record === undefined) return { ok: true, invalidated: false }
+      records.delete(objectId)
+      emit()
+      await releaseRecord(record)
+      return { ok: true, invalidated: true }
+    })
+  }
+
   /** 释放全部内核曲线（删除全部对象/插件卸载/换文档）。 */
   async function disposeAll() {
     for (const record of records.values()) await releaseRecord(record)
@@ -745,6 +921,9 @@ export function createGeoCurveSession(options = {}) {
     retry,
     intersectObjects,
     projectPointToCurve,
+    insertKnot,
+    removeKnot,
+    invalidate,
     disposeAll,
     release,
     endpoints: GEO_CURVE_ENDPOINTS,

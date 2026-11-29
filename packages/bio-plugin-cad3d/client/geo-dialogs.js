@@ -98,6 +98,12 @@ export const GEO_NURBS_DIALOG_ID = 'bio-plugin-cad3d.geo.nurbs'
 /** 编辑 NURBS 权重对话框稳定 id（阶段 B）。 */
 export const GEO_NURBS_WEIGHT_DIALOG_ID = 'bio-plugin-cad3d.geo.nurbs-weight'
 
+/** 插入 NURBS 节点对话框稳定 id（P221）。 */
+export const GEO_NURBS_KNOT_INSERT_DIALOG_ID = 'bio-plugin-cad3d.nurbs.insert-knot'
+
+/** 删除 NURBS 节点对话框稳定 id（P221）。 */
+export const GEO_NURBS_KNOT_REMOVE_DIALOG_ID = 'bio-plugin-cad3d.nurbs.remove-knot'
+
 /** 拉伸曲面对话框稳定 id（P172/M3）。 */
 export const GEO_EXTRUDE_SURFACE_DIALOG_ID = 'bio-plugin-cad3d.geo.extrude-surface'
 
@@ -1075,6 +1081,243 @@ export function openNurbsWeightDialog(api, options = {}) {
     actionText: '编辑权重',
     submitText: '应用',
     busyText: '应用中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「插入节点」对话框（P221）。
+ *
+ * 参数只有 `u` 与 `times`；`u` 是**内核曲线参数**（OCCT 参数空间），不是归一化
+ * 0..1。范围取自文档的 distinct knots 首尾（clamped 曲线就是实际参数区间），
+ * 并在表单里说清；端点由客户端先拦下（内核也会拒绝，但一条内联错误更可操作）。
+ * 内核与文档写入由 `index.js` 注入的 `perform` 完成——本函数只收参数、显示
+ * 失败原文。
+ *
+ * @param {object} api
+ * @param {{object: object, perform: (values:{u:number, times:number})=>Promise<object>}} options
+ */
+export function openNurbsKnotInsertDialog(api, options = {}) {
+  const object = options.object
+  if (object === null || typeof object !== 'object' || object.kind !== 'nurbs-curve') {
+    const message = '插入节点需要先选中 1 条 NURBS 曲线。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const degree = Number.isInteger(object.degree) ? object.degree : 0
+  const knots = Array.isArray(object.knots) ? object.knots : []
+  const start = knots[0]
+  const end = knots[knots.length - 1]
+  if (degree < 1 || !Number.isFinite(start) || !Number.isFinite(end) || !(end > start)) {
+    const message = `曲线 ${String(object.id)} 的节点数据不完整，无法插入节点。`
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const poleCount = Array.isArray(object.controlPoints) ? object.controlPoints.length : 0
+  const defaultU = start + (end - start) / 2
+
+  const shell = openDialogShell(api, {
+    id: GEO_NURBS_KNOT_INSERT_DIALOG_ID,
+    title: '插入 NURBS 节点',
+    description:
+      `曲线 ${String(object.id)}（次数 ${degree}、极点 ${poleCount} 个），` +
+      `参数范围 [${formatPlainNumber(start)}, ${formatPlainNumber(end)}]。`,
+    dialogKind: 'nurbs-knot-insert',
+    actionText: '插入节点',
+    hintText:
+      `曲线 ${String(object.id)}：u 是 OCCT 曲线参数，不是归一化 0..1；` +
+      `必须严格落在 (${formatPlainNumber(start)}, ${formatPlainNumber(end)}) 内，` +
+      `times 为 1..${degree} 的整数。插入不改变曲线几何，只增加极点与节点重数；提交后一条 undo。`,
+    fields: [
+      {
+        key: 'u',
+        label: `参数 u（${formatPlainNumber(start)}..${formatPlainNumber(end)}，不含端点）`,
+        param: 'u',
+        value: formatPlainNumber(defaultU),
+      },
+      {
+        key: 'times',
+        label: `插入次数 times（1..${degree}）`,
+        param: 'times',
+        value: '1',
+      },
+    ],
+    submitText: '插入',
+    busyText: '插入中…',
+    session: options.session,
+    requireMethod: 'script',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'u',
+        label: '参数 u',
+        parse: (text) => {
+          if (typeof text !== 'string' || text.trim() === '') return undefined
+          const value = Number(text.trim())
+          return Number.isFinite(value) ? value : undefined
+        },
+        hint: `严格在 (${formatPlainNumber(start)}, ${formatPlainNumber(end)}) 内的曲线参数`,
+      },
+      {
+        key: 'times',
+        label: '插入次数',
+        parse: (text) => {
+          if (typeof text !== 'string' || text.trim() === '') return undefined
+          const value = Number(text.trim())
+          return Number.isInteger(value) ? value : undefined
+        },
+        hint: `1..${degree} 的整数`,
+      },
+    ],
+    validate: (values) => {
+      if (!(values.u > start && values.u < end)) {
+        return {
+          message:
+            `u 必须严格落在曲线参数范围 (${formatPlainNumber(start)}, ` +
+            `${formatPlainNumber(end)}) 内；端点不能插入。`,
+          index: 0,
+        }
+      }
+      if (!(values.times >= 1 && values.times <= degree)) {
+        return { message: `插入次数 times 必须在 1..${degree}。`, index: 1 }
+      }
+      return null
+    },
+    perform: (values) => options.perform({ u: values.u, times: values.times }),
+    actionText: '插入节点',
+    submitText: '插入',
+    busyText: '插入中…',
+    inlineFailure: true,
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「删除节点」对话框（P221）。
+ *
+ * `index` 是 **1 基 distinct 节点下标**（与文档 `knots` 数组一致），首尾节点
+ * 不能删除；`times` 上限取该节点重数与次数中的较小者。几何删除是否真的保形
+ * 只有内核知道——不保形时 422 原文显示在表单里，文档零写入。
+ *
+ * @param {object} api
+ * @param {{object: object, perform: (values:{index:number, times:number})=>Promise<object>}} options
+ */
+export function openNurbsKnotRemoveDialog(api, options = {}) {
+  const object = options.object
+  if (object === null || typeof object !== 'object' || object.kind !== 'nurbs-curve') {
+    const message = '删除节点需要先选中 1 条 NURBS 曲线。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const degree = Number.isInteger(object.degree) ? object.degree : 0
+  const knots = Array.isArray(object.knots) ? object.knots : []
+  const multiplicities = Array.isArray(object.multiplicities) ? object.multiplicities : []
+  if (
+    degree < 1 ||
+    knots.length < 2 ||
+    knots.length !== multiplicities.length ||
+    !knots.every((knot) => Number.isFinite(knot)) ||
+    !multiplicities.every((multiplicity) => Number.isInteger(multiplicity) && multiplicity >= 1)
+  ) {
+    const message = `曲线 ${String(object.id)} 的节点数据不完整，无法删除节点。`
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const poleCount = Array.isArray(object.controlPoints) ? object.controlPoints.length : 0
+  const defaultIndex = knots.length > 2 ? 2 : 1
+  const defaultMultiplicity = Math.min(
+    degree,
+    Number.isInteger(multiplicities[defaultIndex - 1]) ? multiplicities[defaultIndex - 1] : 1,
+  )
+
+  const shell = openDialogShell(api, {
+    id: GEO_NURBS_KNOT_REMOVE_DIALOG_ID,
+    title: '删除 NURBS 节点',
+    description:
+      `曲线 ${String(object.id)}（次数 ${degree}、极点 ${poleCount} 个），` +
+      `knots [${knots.map((knot) => formatPlainNumber(knot)).join(',')}]、` +
+      `mults [${multiplicities.join(',')}]。`,
+    dialogKind: 'nurbs-knot-remove',
+    actionText: '删除节点',
+    hintText:
+      `曲线 ${String(object.id)}：序号是 distinct 节点下标（1 基，与 knots 数组一致），` +
+      `首尾节点不能删除；times 不超过该节点的重数与次数。删除必须保持曲线几何，` +
+      `不能保形时内核会拒绝（文档零写入）。`,
+    fields: [
+      {
+        key: 'index',
+        label: `节点序号（1..${knots.length}）`,
+        param: 'index',
+        value: String(defaultIndex),
+      },
+      {
+        key: 'times',
+        label: `删除次数 times（1..min(次数, 重数)）`,
+        param: 'times',
+        value: String(defaultMultiplicity),
+      },
+    ],
+    submitText: '删除',
+    busyText: '删除中…',
+    session: options.session,
+    requireMethod: 'script',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'index',
+        label: '节点序号',
+        parse: (text) => {
+          if (typeof text !== 'string' || text.trim() === '') return undefined
+          const value = Number(text.trim())
+          return Number.isInteger(value) ? value : undefined
+        },
+        hint: `1..${knots.length} 的整数（1 基）`,
+      },
+      {
+        key: 'times',
+        label: '删除次数',
+        parse: (text) => {
+          if (typeof text !== 'string' || text.trim() === '') return undefined
+          const value = Number(text.trim())
+          return Number.isInteger(value) ? value : undefined
+        },
+        hint: '正整数',
+      },
+    ],
+    validate: (values) => {
+      if (!(values.index >= 1 && values.index <= knots.length)) {
+        return { message: `节点序号必须在 1..${knots.length}。`, index: 0 }
+      }
+      if (values.index === 1 || values.index === knots.length) {
+        return {
+          message: `首尾节点（序号 1 与 ${knots.length}）不能删除，请选择内部节点。`,
+          index: 0,
+        }
+      }
+      const multiplicity = multiplicities[values.index - 1]
+      const limit = Math.min(degree, multiplicity)
+      if (!(values.times >= 1 && values.times <= limit)) {
+        return {
+          message:
+            `删除次数 times 必须在 1..${limit}（节点重数 ${multiplicity}、次数 ${degree}）。`,
+          index: 1,
+        }
+      }
+      return null
+    },
+    perform: (values) => options.perform({ index: values.index, times: values.times }),
+    actionText: '删除节点',
+    submitText: '删除',
+    busyText: '删除中…',
+    inlineFailure: true,
   })
   return { ok: true, opened: true }
 }
