@@ -16,6 +16,8 @@
  *     HTTP / 浏览器可以原样传输。
  */
 
+import type { RemeshOptions } from './remesh.ts'
+
 /** 三维点 / 向量：`[x, y, z]`（米）。 */
 export type Vec3 = readonly [number, number, number]
 
@@ -164,8 +166,9 @@ export interface MeshExportResult {
  *
  * 生命周期约定：
  *
- *  - `createMesh` / `importMesh` / `boolean` / `simplify` / `repair` **都产生新 id**，
- *    输入网格保留，调用方自己 `disposeMesh`（与 `bio-solid` 的 body 布尔一致）；
+ *  - `createMesh` / `importMesh` / `boolean` / `simplify` / `repair` / `remesh`
+ *    **都产生新 id**，输入网格保留，调用方自己 `disposeMesh`（与 `bio-solid` 的
+ *    body 布尔一致）；
  *  - `disposeMesh` 幂等，不存在时返回 `false`；
  *  - `close` 之后所有操作为 `mesh-operation-failed`（wasm 内存已释放）。
  */
@@ -182,6 +185,14 @@ export interface MeshKernel {
   createMesh(mesh: MeshData): Promise<MeshInfo>
   boolean(op: MeshBooleanOp, a: MeshId, b: MeshId): Promise<MeshInfo>
   simplify(id: MeshId, options: SimplifyOptions): Promise<MeshInfo>
+  /**
+   * 各向同性三角重网格：先修复（焊接/去退化/统一朝向），再按目标边长细分/塌缩/
+   * 翻边/切向松弛/投影。结果产生**新** id，输入保留（与 `simplify` 同模式）。
+   *
+   * 非流形边（被 3 个及以上三角形使用）会被拒绝为 `mesh-not-manifold`；
+   * 参数与安全上限分别报 `mesh-invalid-parameter` / `mesh-operation-failed`。
+   */
+  remesh(id: MeshId, options: RemeshOptions): Promise<MeshInfo>
   repair(id: MeshId): Promise<MeshRepairResult>
   measure(id: MeshId): Promise<MeshMeasure>
   /**

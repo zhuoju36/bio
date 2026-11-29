@@ -40,6 +40,7 @@ import {
   parseObj,
   parsePly,
   parseStl,
+  remeshMesh,
   removeDegenerateTriangles,
   repairMesh,
   validateMeshData,
@@ -58,6 +59,7 @@ import type {
   MeshKernel,
   MeshMeasure,
   MeshRepairResult,
+  RemeshOptions,
   SimplifyOptions,
 } from '@zhuoju36/bio-mesh'
 
@@ -175,6 +177,21 @@ export class ManifoldMeshKernel implements MeshKernel {
     }
     const simplified = compactMesh(buildMeshData(normalized.positions, simplifiedIndices))
     return this.storeMesh(simplified)
+  }
+
+  async remesh(id: MeshId, options: RemeshOptions): Promise<MeshInfo> {
+    this.ensureOpen()
+    const mesh = this.getMesh(id)
+    // 先修复：焊接/去退化/统一朝向是重网格的前置条件；remeshMesh 内部会再走一遍
+    // （幂等），这里先做是为了让"输入坏在哪"在纯函数抛错前就归一化。
+    const repaired = repairMesh(mesh)
+    try {
+      const result = remeshMesh(repaired.mesh, options)
+      return this.storeMesh(result.mesh)
+    } catch (error) {
+      if (isMeshKernelError(error)) throw error
+      throw errorFromUnknown(error, 'mesh-operation-failed', '重网格失败', 'meshId')
+    }
   }
 
   async repair(id: MeshId): Promise<MeshRepairResult> {
