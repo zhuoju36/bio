@@ -47,6 +47,8 @@ MIT/UIUC 义务随包生效，见 §1 与 §8。除此之外：
 | [`Emscripten runtime`](https://github.com/emscripten-core/emscripten) | 4.0.14 | **MIT/UIUC** | wasm runtime + ESM glue | 编进 wasm / 随包 `.mjs` | 保留版权与 MIT 全文：`packages/bio-sdf/vendor/libfive/LICENSE-emscripten` |
 | [`rhino3dm`](https://github.com/mcneel/rhino3dm) | 8.35.0 | **MIT** | `bio-3dm`（3dm 读写） | npm 依赖 + wasm | 保留 LICENSE；注意它是 McNeel 的商标，见 §7 |
 | [`opencascade.js`](https://github.com/donalffons/opencascade.js)（内含 **OCCT** V7_4_0p1） | 1.1.1 | **LGPL-2.1-only**（上游 OCCT 为 LGPL-2.1 + 附例外条款） | `examples/bio-demo-web`（三维实体内核，`/api/solid/*`） | npm 依赖；运行时从 `dist/` 读取 `opencascade.wasm.js`（330 KB）+ `opencascade.wasm.wasm`（65.8 MB） | **最需要留意的一项**，见 §4 |
+| [`OpenCASCADE Technology (OCCT)`](https://github.com/Open-Cascade-SAS/OCCT) | 7.9.1（K2 实测） | **LGPL-2.1 + exception** | `native/occt-sidecar`（原生后端 sidecar，K2） | 构建脚本下载固定 tag 源码，动态链接共享库；仓库不提交源码/二进制 | 见 §4.4；提供源码获取方式与可替换库 |
+| [`nlohmann/json`](https://github.com/nlohmann/json) | 3.11.3 | **MIT** | `native/occt-sidecar`（sidecar 线协议） | 单头文件 vendored：`native/occt-sidecar/third_party/nlohmann/` | 保留 `LICENSE.MIT`（版权行） |
 
 补充事实：
 
@@ -122,6 +124,23 @@ MIT/UIUC 义务随包生效，见 §1 与 §8。除此之外：
 不要自己猜。两条路：① 保持独立 wasm（推荐，成本最低）；② 走 OCCT 例外条款
 并请法务确认——例外允许到什么程度，直接决定是否需要提供目标文件或
 relink 机制。
+
+---
+
+### 4.4 原生 sidecar（K2）
+
+`native/occt-sidecar` 走**动态链接**而不是把 OCCT 编进单一产物：
+
+- 构建脚本 `scripts/build-occt-minimal.sh` 从 GitHub codeload 下载固定 tag
+  `V7_9_1` 的源码并校验 sha256；仓库不提交源码或二进制；
+- sidecar 以共享库方式链接 OCCT（`BUILD_LIBRARY_TYPE=Shared`），安装 RPATH
+  同时含 `$ORIGIN/../lib` 与构建时 OCCT 路径；部署方可用自己的 OCCT 构建
+  替换 `/opt/occt/lib` 下的库，或用 `-DOpenCASCADE_DIR=…` 重建 sidecar；
+- 分发 sidecar 产物时随附上游 `LICENSE_LGPL_21.txt` / `OCCT_LGPL_EXCEPTION.txt`、
+  版权声明，以及"源码 tag + 下载地址 + 构建脚本"这套完整配方；
+- 未修改 OCCT 源码，因此不触发 §2 的"修改后源码"义务；若将来打补丁，必须
+  记录补丁并公开对应源码；
+- 协议与构建实测见 [`docs/native-occt-sidecar.md`](docs/native-occt-sidecar.md)。
 
 ---
 
