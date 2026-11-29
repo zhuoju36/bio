@@ -13,7 +13,9 @@ import {
   rectFromDrag,
   selectableObjectIds,
   selectInRect,
+  selectMeshSubObjectsInRect,
 } from '../geo-select.js'
+import { encodeMeshGeometry } from '../geo-model.js'
 
 const LAYER = { id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }
 const ORTHO = [0.1, 0, 0, 0, 0, 0.1, 0, 0, 0, 0, 0.1, 0, 0, 0, 0, 1]
@@ -168,4 +170,151 @@ test('selectableObjectIds / invertSelection / firstExistingId', () => {
   assert.deepEqual(invertSelection(null, []), [])
   assert.equal(firstExistingId(document, ['pt-9', 'pt-1']), 'pt-1')
   assert.equal(firstExistingId(document, []), null)
+})
+
+/* ───────── P240：网格子对象框选 ───────── */
+
+const CUBE_POSITIONS = [
+  0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0,
+  0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1,
+]
+const CUBE_INDICES = [
+  0, 2, 1, 0, 3, 2,
+  4, 5, 6, 4, 6, 7,
+  0, 1, 5, 0, 5, 4,
+  1, 2, 6, 1, 6, 5,
+  2, 3, 7, 2, 7, 6,
+  3, 0, 4, 3, 4, 7,
+]
+
+function meshObject(id, style) {
+  const encoded = encodeMeshGeometry(
+    Float32Array.from(CUBE_POSITIONS),
+    Uint32Array.from(CUBE_INDICES),
+  )
+  return {
+    kind: 'mesh',
+    id,
+    layerId: 'ly-1',
+    ...encoded,
+    ...(style === undefined ? {} : { style }),
+  }
+}
+
+const FULL = { start: { x: 0, y: 0 }, end: { x: WIDTH, y: HEIGHT } }
+
+test('网格子对象框选：顶点/边中心/面重心，各自的计数与选择形状', () => {
+  const document = makeDocument([meshObject('ms-1')])
+  const vertices = selectMeshSubObjectsInRect(
+    document,
+    ORTHO,
+    WIDTH,
+    HEIGHT,
+    FULL,
+    'vertex',
+  )
+  assert.equal(vertices.selections.length, 8)
+  assert.deepEqual(vertices.objectIds, ['ms-1'])
+  assert.equal(vertices.mode, 'window')
+  assert.ok(
+    vertices.selections.every(
+      (selection) =>
+        selection.kind === 'mesh-vertex' &&
+        Number.isInteger(selection.vertexIndex) &&
+        selection.objectId === 'ms-1',
+    ),
+  )
+
+  // 边按**边中心**选：18 条唯一边全部落在全屏矩形内。
+  const edges = selectMeshSubObjectsInRect(document, ORTHO, WIDTH, HEIGHT, FULL, 'edge')
+  assert.equal(edges.selections.length, 18)
+  assert.ok(
+    edges.selections.every(
+      (selection) =>
+        selection.kind === 'mesh-edge' &&
+        Number.isInteger(selection.edgeIndex) &&
+        Number.isInteger(selection.vertexA) &&
+        Number.isInteger(selection.vertexB),
+    ),
+  )
+
+  // 面按三角形重心选：单位立方体 12 个三角。
+  const faces = selectMeshSubObjectsInRect(document, ORTHO, WIDTH, HEIGHT, FULL, 'face')
+  assert.equal(faces.selections.length, 12)
+  assert.ok(faces.selections.every((selection) => selection.kind === 'mesh-face'))
+  assert.deepEqual(
+    faces.selections.map((selection) => selection.triangleIndex),
+    Array.from({ length: 12 }, (_, index) => index),
+  )
+
+  // 部分矩形：只含 x=1 的顶点（屏幕上 x 105~110）。
+  const rightHalf = selectMeshSubObjectsInRect(
+    document,
+    ORTHO,
+    WIDTH,
+    HEIGHT,
+    { start: { x: 105, y: 0 }, end: { x: WIDTH, y: HEIGHT } },
+    'vertex',
+  )
+  assert.equal(rightHalf.selections.length, 4)
+  assert.ok(
+    rightHalf.selections.every((selection) => {
+      const position = CUBE_POSITIONS[selection.vertexIndex * 3]
+      return position === 1
+    }),
+  )
+})
+
+test('网格子对象框选：隐藏/锁定网格跳过；坏参数返回空', () => {
+  const hidden = selectMeshSubObjectsInRect(
+    makeDocument([meshObject('ms-1', { visible: false })]),
+    ORTHO,
+    WIDTH,
+    HEIGHT,
+    FULL,
+    'vertex',
+  )
+  assert.deepEqual(hidden.selections, [])
+  assert.deepEqual(hidden.objectIds, [])
+
+  const locked = selectMeshSubObjectsInRect(
+    makeDocument([meshObject('ms-1', { locked: true })]),
+    ORTHO,
+    WIDTH,
+    HEIGHT,
+    FULL,
+    'vertex',
+  )
+  assert.deepEqual(locked.selections, [])
+
+  // 非网格对象不进入子对象框选。
+  const withPoint = makeDocument([
+    point('pt-1', [0, 0, 0]),
+    meshObject('ms-1'),
+  ])
+  const result = selectMeshSubObjectsInRect(
+    withPoint,
+    ORTHO,
+    WIDTH,
+    HEIGHT,
+    { start: { x: 99, y: 49 }, end: { x: 101, y: 51 } },
+    'vertex',
+  )
+  assert.deepEqual(result.objectIds, ['ms-1'])
+  // 正交投影下 z=0 与 z=1 的两个角点落在同一屏幕位置，都应被选中。
+  assert.equal(result.selections.length, 2)
+
+  // 非法 kind / 空文档 / 坏 drag 不抛异常。
+  assert.deepEqual(
+    selectMeshSubObjectsInRect(withPoint, ORTHO, WIDTH, HEIGHT, FULL, 'nope').selections,
+    [],
+  )
+  assert.deepEqual(
+    selectMeshSubObjectsInRect(null, ORTHO, WIDTH, HEIGHT, FULL, 'vertex').selections,
+    [],
+  )
+  assert.deepEqual(
+    selectMeshSubObjectsInRect(withPoint, ORTHO, WIDTH, HEIGHT, null, 'vertex').selections,
+    [],
+  )
 })
