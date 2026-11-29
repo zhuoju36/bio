@@ -158,6 +158,44 @@ export const COMMAND_OPTION_FAMILIES = Object.freeze({
       { name: 'del', aliases: ['delete', 'remove'], hint: '删除一个自定义别名', action: 'del', parse: parseAliasName },
     ],
   },
+  /**
+   * 网格子对象拾取档位（P240）：顶点 / 边 / 面。
+   *
+   * 与 `display` 一样是“同一条命令 + 参数”：不带参数显示当前档位并打开 dock
+   * 提示/选项行；带参数直接切换并打开子对象模式。M1 的 Weld/清理会复用这条
+   * 会话（例如追加 `weld`/`clean` 选项），所以这里不放 Ribbon 按钮。
+   */
+  'mesh.select-mode': {
+    title: '网格子对象模式',
+    usage: 'mesh.select-mode vertex|edge|face',
+    description: '切换网格子对象拾取类型（顶点/边/面），并打开子对象选择。',
+    aliases: ['mesh.select-mode', 'msm'],
+    single: { kind: 'option', action: 'prompt' },
+    options: [
+      {
+        name: 'vertex',
+        aliases: ['v', '顶点'],
+        hint: '拾取最近顶点',
+        action: 'select-mode',
+        parse: () => ({ ok: true, values: { mode: 'vertex' } }),
+      },
+      {
+        name: 'edge',
+        aliases: ['e', '边'],
+        hint: '拾取最近边',
+        action: 'select-mode',
+        parse: () => ({ ok: true, values: { mode: 'edge' } }),
+      },
+      {
+        name: 'face',
+        aliases: ['f', '面'],
+        hint: '拾取三角面（沿用 P200 路径）',
+        action: 'select-mode',
+        parse: () => ({ ok: true, values: { mode: 'face' } }),
+      },
+      { name: 'status', aliases: ['s'], hint: '显示当前档位并打开提示/选项行', action: 'prompt' },
+    ],
+  },
 })
 
 /** 命令族名称（含别名的 token）→ 族名；不是命令族返回 null。 */

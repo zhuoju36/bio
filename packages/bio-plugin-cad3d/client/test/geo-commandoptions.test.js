@@ -234,3 +234,40 @@ test('命令族帮助与选项索引：列出全部 usage，未知族返回空�
   assert.match(section, /flip/)
   assert.equal(formatOptionFamilyHelp('line'), '')
 })
+
+test('mesh.select-mode：顶点/边/面三档解析、别名与非法参数', () => {
+  for (const [input, expected] of [
+    ['mesh.select-mode vertex', 'vertex'],
+    ['mesh.select-mode v', 'vertex'],
+    ['msm edge', 'edge'],
+    ['msm e', 'edge'],
+    ['mesh.select-mode face', 'face'],
+    ['msm f', 'face'],
+    ['mesh.select-mode 顶点', 'vertex'],
+  ]) {
+    const parsed = parse(input)
+    assert.equal(parsed.kind, 'option', input)
+    assert.equal(parsed.family, 'mesh.select-mode', input)
+    assert.equal(parsed.action, 'select-mode', input)
+    assert.deepEqual(parsed.values, { mode: expected }, input)
+  }
+
+  // 不带参数 / status：打开提示/选项行，不切换档位。
+  for (const input of ['mesh.select-mode', 'msm', 'mesh.select-mode status']) {
+    const parsed = parse(input)
+    assert.equal(parsed.kind, 'option', input)
+    assert.equal(parsed.family, 'mesh.select-mode', input)
+    assert.equal(parsed.action, 'prompt', input)
+    assert.deepEqual(parsed.values, {}, input)
+  }
+
+  const unknown = parse('mesh.select-mode box')
+  assert.equal(unknown.kind, 'invalid')
+  assert.match(unknown.message, /没有选项/)
+  assert.match(unknown.hint, /mesh\.select-mode vertex\|edge\|face/)
+
+  assert.equal(commandFamilyOf('mesh.select-mode'), 'mesh.select-mode')
+  assert.equal(commandFamilyOf('msm'), 'mesh.select-mode')
+  assert.match(formatOptionFamilyHelp('msm'), /网格子对象模式/)
+  assert.match(formatOptionsIndex(), /mesh\.select-mode vertex\|edge\|face/)
+})

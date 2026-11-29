@@ -69,12 +69,24 @@ import {
   parseDragNumber,
   scaleFromRay,
 } from './geo-gumball.js'
-import { selectInRect } from './geo-select.js'
+import { selectInRect, selectMeshSubObjectsInRect } from './geo-select.js'
 import {
+  formatSubSelectionState,
+  meshSubModeOfKind,
   meshTriangleVertices,
-  normalizeSubSelection,
-  subSelectionLabel,
+  normalizeSubMode,
+  normalizeSubSelectionList,
 } from './geo-subobject.js'
+import {
+  buildMeshTopology,
+  closestPointOnSegment,
+  meshEdgePositions,
+  meshSubKindLabel,
+  meshVertexPosition,
+  topologyEdgeIndex,
+  nearestMeshEdge,
+  nearestMeshVertex,
+} from './geo-mesh-topology.js'
 import { pickSnapCandidate, snapCandidates, snapLabel, snapRadius } from './geo-snap.js'
 import { collectAffectedIds, selectionCenter } from './geo-transform.js'
 import {
@@ -177,6 +189,10 @@ const FALLBACK_COLORS = Object.freeze({
   control: 0x2fd6a5,
 })
 
+/** 顶点/边子对象拾取的屏幕收口半径（px）：比点/线对象拾取更紧，避免误选。 */
+const MESH_SUB_PICK_RADIUS_PX = 12
+const MESH_SUB_EDGE_PICK_RADIUS_PX = 10
+
 function readTokenColor(doc, token, fallback) {
   try {
     const value = globalThis.getComputedStyle?.(doc?.documentElement)?.getPropertyValue(token)?.trim()
@@ -187,6 +203,11 @@ function readTokenColor(doc, token, fallback) {
     // 无 DOM / 无样式环境：用缺省色。
   }
   return fallback
+}
+
+/** 普通对象（非 null/数组）：子对象状态/拾取参数校验用。 */
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 /**
@@ -765,18 +786,32 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   }
 
   /**
-   * 子对象（网格面）高亮层（P200）：**不挂在 `root` 下**。
+   * 子对象（网格顶点 / 边 / 面）高亮层（P200/P240）：**不挂在 `root` 下**。
    *
-   * `clearOverlay` 每次重建都会清空 root；面高亮是“选择状态”而不是文档内容，
-   * 文档重建后要按当前 `subSelection` 重新贴上去，所以它单独挂在 scene 上，
-   * 由 `renderSubSelection` 重建几何。
+   * `clearOverlay` 每次重建都会清空 root；子对象高亮是“选择状态”而不是文档
+   * 内容，文档重建后要按当前 `subObjectState` 重新贴上去，所以它单独挂在
+   * scene 上，由 `renderSubSelection` 重建几何。
    */
   const subObjectGroup = new THREE.Group()
   subObjectGroup.name = 'bio-geo-subobject'
   scene.add(subObjectGroup)
-  /** 当前子对象选择；命令层通过 `setSubSelection` 写入（Esc 由命令层清空）。 */
-  let subSelectionValue = null
-  /** 文档网格 id → {positions, indices}：面高亮要从三角形序号取三个顶点。 */
+  /**
+   * 网格边高亮层（P240 面板“边界边/非流形边”点击）：同样不挂 root，
+   * 独立于子对象选择，清空/重建文档后由 `renderMeshEdgeHighlight` 重贴。
+   */
+  const meshEdgeHighlightGroup = new THREE.Group()
+  meshEdgeHighlightGroup.name = 'bio-geo-mesh-edges'
+  scene.add(meshEdgeHighlightGroup)
+  /**
+   * 当前子对象状态：`{enabled, subMode, selections}`。
+   *
+   * P200 时这里只有一个面选择；P240 起多选 + 三档。命令层通过
+   * `setSubSelection` 写入，视口只负责画，Esc/换档由命令层状态机处理。
+   */
+  let subObjectState = { enabled: false, subMode: 'face', selections: [] }
+  /** `{objectId, kind:'boundary'|'nonManifold'}`；null = 不高亮。 */
+  let meshEdgeHighlightValue = null
+  /** 文档网格 id → {positions, indices, topology}：子对象高亮/拾取都用它。 */
   let meshGeometryById = new Map()
 
   function disposeSubHighlight() {
@@ -787,92 +822,294 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
   }
 
+  function disposeMeshEdgeHighlight() {
+    for (const child of [...meshEdgeHighlightGroup.children]) {
+      meshEdgeHighlightGroup.remove(child)
+      child.geometry?.dispose?.()
+      child.material?.dispose?.()
+    }
+  }
+
+  /** 规范化视口侧子对象状态（兼容 P200 的单个 selection 入参）。 */
+  function normalizeSubObjectState(next) {
+    if (next === null || next === undefined || next === false) {
+      return { enabled: false, subMode: 'face', selections: [] }
+    }
+    let list = []
+    let enabled = true
+    let subMode = null
+    if (Array.isArray(next)) {
+      list = next
+    } else if (isRecord(next)) {
+      if (Array.isArray(next.selections)) list = next.selections
+      else if (isRecord(next.selection)) list = [next.selection]
+      else if (typeof next.kind === 'string') list = [next]
+      enabled = next.enabled === true || next.mode === true || list.length > 0
+      subMode = normalizeSubMode(next.subMode)
+    }
+    const selections = normalizeSubSelectionList(list)
+    if (subMode === null && selections.length > 0) {
+      subMode = meshSubModeOfKind(selections[selections.length - 1].kind)
+    }
+    return { enabled, subMode: subMode ?? 'face', selections }
+  }
+
+  /** 边选择 → 两个端点坐标；优先用当前拓扑的 edgeIndex，几何被换掉时回落到端点。 */
+  function subSelectionEdgeEnds(record, selection) {
+    if (record === undefined || selection?.kind !== 'mesh-edge') return null
+    if (Number.isInteger(selection.edgeIndex)) {
+      const edge = record.topology?.edges?.[selection.edgeIndex]
+      if (edge !== undefined) {
+        const ends = meshEdgePositions(record.positions, edge)
+        if (ends !== null) return ends
+      }
+    }
+    if (selection.vertexA === undefined || selection.vertexB === undefined) return null
+    const a = meshVertexPosition(record.positions, selection.vertexA)
+    const b = meshVertexPosition(record.positions, selection.vertexB)
+    return a === null || b === null ? null : { a, b }
+  }
+
+  /** 点/边高亮的通用材质：屏幕像素尺寸，穿过实体外壳可见。 */
+  function subObjectPointMaterial() {
+    return new THREE.PointsMaterial({
+      color: colors.selected,
+      size: 10,
+      sizeAttenuation: false,
+      transparent: true,
+      opacity: 0.98,
+      depthTest: false,
+      depthWrite: false,
+    })
+  }
+
+  function subObjectLineMaterial() {
+    return new THREE.LineBasicMaterial({
+      color: colors.selected,
+      transparent: true,
+      opacity: 0.98,
+      depthTest: false,
+    })
+  }
+
   /**
-   * 按当前 `subSelectionValue` 重画面高亮：一块半透明三角形 + 三边轮廓。
+   * 按当前 `subObjectState` 重画子对象高亮。
+   *
+   * - 顶点：一批 `THREE.Points`（屏幕 10 px，不随距离变小）；
+   * - 边：一批 `LineSegments`；
+   * - 面：每个面一块半透明三角形 + 三边轮廓（沿用 P200 的视觉）。
    *
    * `depthTest:false` + 高 renderOrder：高亮要能穿过实体外壳看见（CAD 的
-   * “选中面”惯例），否则闭合网格上的面永远被自己的背面挡住。
+   * “选中子对象”惯例），否则闭合网格上的面永远被自己的背面挡住。
    */
   function renderSubSelection() {
     disposeSubHighlight()
-    if (subSelectionValue === null) {
+    if (subObjectState.enabled !== true || subObjectState.selections.length === 0) {
       view.requestRender?.()
       return
     }
-    const record = meshGeometryById.get(subSelectionValue.objectId)
+    const vertexPositions = []
+    const edgePositions = []
+    for (const selection of subObjectState.selections) {
+      const record = meshGeometryById.get(selection.objectId)
+      if (record === undefined) continue
+      if (selection.kind === 'mesh-vertex') {
+        const point = meshVertexPosition(record.positions, selection.vertexIndex)
+        if (point !== null) vertexPositions.push(...point)
+        continue
+      }
+      if (selection.kind === 'mesh-edge') {
+        const ends = subSelectionEdgeEnds(record, selection)
+        if (ends !== null) {
+          edgePositions.push(...ends.a, ...ends.b)
+        }
+        continue
+      }
+      if (selection.kind !== 'mesh-face') continue
+      const vertices = meshTriangleVertices(
+        record.positions,
+        record.indices,
+        selection.triangleIndex,
+      )
+      if (vertices === null) continue
+      const positions = [...vertices[0], ...vertices[1], ...vertices[2]]
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+      geometry.computeVertexNormals()
+      const material = new THREE.MeshBasicMaterial({
+        color: colors.selected,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.78,
+        depthTest: false,
+        depthWrite: false,
+      })
+      const mesh = new THREE.Mesh(geometry, material)
+      mesh.renderOrder = 5
+      mesh.userData.bioSubObject = true
+      const edgeGeometry = new THREE.BufferGeometry()
+      edgeGeometry.setAttribute(
+        'position',
+        new THREE.Float32BufferAttribute(
+          [
+            ...vertices[0],
+            ...vertices[1],
+            ...vertices[1],
+            ...vertices[2],
+            ...vertices[2],
+            ...vertices[0],
+          ],
+          3,
+        ),
+      )
+      const outline = new THREE.LineSegments(edgeGeometry, subObjectLineMaterial())
+      outline.renderOrder = 6
+      subObjectGroup.add(mesh, outline)
+    }
+    if (vertexPositions.length > 0) {
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute(
+        'position',
+        new THREE.Float32BufferAttribute(vertexPositions, 3),
+      )
+      const points = new THREE.Points(geometry, subObjectPointMaterial())
+      points.renderOrder = 7
+      points.userData.bioSubObject = true
+      subObjectGroup.add(points)
+    }
+    if (edgePositions.length > 0) {
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute(
+        'position',
+        new THREE.Float32BufferAttribute(edgePositions, 3),
+      )
+      const lines = new THREE.LineSegments(geometry, subObjectLineMaterial())
+      lines.renderOrder = 7
+      lines.userData.bioSubObject = true
+      subObjectGroup.add(lines)
+    }
+    view.requestRender?.()
+  }
+
+  /** 设置子对象状态（规范化后重画高亮）；返回状态快照供命令层/验收读。 */
+  function setSubSelection(next) {
+    subObjectState = normalizeSubObjectState(next)
+    renderSubSelection()
+    // 进/出子对象模式会改变 Gumball 是否显示（见 rebuildGumball）。
+    rebuildGumball(session.getState())
+    return subSelectionInfo()
+  }
+
+  /** 子对象高亮状态（验收断言“点网格后亮了顶点/边/面”）。 */
+  function subSelectionInfo() {
+    const counts = { vertex: 0, edge: 0, face: 0 }
+    for (const selection of subObjectState.selections) {
+      const kindMode = meshSubModeOfKind(selection.kind)
+      if (kindMode !== null) counts[kindMode] += 1
+    }
+    const last =
+      subObjectState.selections.length === 0
+        ? null
+        : { ...subObjectState.selections[subObjectState.selections.length - 1] }
+    return {
+      enabled: subObjectState.enabled,
+      mode: subObjectState.enabled,
+      subMode: subObjectState.subMode,
+      selection: last,
+      selections: subObjectState.selections.map((selection) => ({ ...selection })),
+      count: subObjectState.selections.length,
+      counts,
+      kindLabels: Object.keys(counts)
+        .filter((kind) => counts[kind] > 0)
+        .map((kind) => meshSubKindLabel(kind)),
+      text: formatSubSelectionState({
+        mode: subObjectState.enabled,
+        subMode: subObjectState.subMode,
+        selections: subObjectState.selections,
+      }),
+      highlighted: subObjectGroup.children.length > 0,
+      highlightObjectCount: subObjectGroup.children.length,
+    }
+  }
+
+  /** 面板点击「边界边/非流形边」后的高亮：只画线，不改几何/选择。 */
+  function renderMeshEdgeHighlight() {
+    disposeMeshEdgeHighlight()
+    if (meshEdgeHighlightValue === null) {
+      view.requestRender?.()
+      return
+    }
+    const record = meshGeometryById.get(meshEdgeHighlightValue.objectId)
     if (record === undefined) {
       view.requestRender?.()
       return
     }
-    const vertices = meshTriangleVertices(
-      record.positions,
-      record.indices,
-      subSelectionValue.triangleIndex,
-    )
-    if (vertices === null) {
+    const positions = []
+    for (const edge of record.topology?.edges ?? []) {
+      const wanted =
+        meshEdgeHighlightValue.kind === 'boundary' ? edge.count === 1 : edge.count >= 3
+      if (!wanted) continue
+      const ends = meshEdgePositions(record.positions, edge)
+      if (ends === null) continue
+      positions.push(...ends.a, ...ends.b)
+    }
+    if (positions.length === 0) {
       view.requestRender?.()
       return
     }
-    const positions = [...vertices[0], ...vertices[1], ...vertices[2]]
     const geometry = new THREE.BufferGeometry()
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
-    geometry.computeVertexNormals()
-    const material = new THREE.MeshBasicMaterial({
-      color: colors.selected,
-      side: THREE.DoubleSide,
+    const material = new THREE.LineBasicMaterial({
+      color:
+        meshEdgeHighlightValue.kind === 'boundary' ? colors.control : colors.selected,
       transparent: true,
-      opacity: 0.78,
-      depthTest: false,
-      depthWrite: false,
-    })
-    const mesh = new THREE.Mesh(geometry, material)
-    mesh.renderOrder = 5
-    mesh.userData.bioSubObject = true
-    const edgeGeometry = new THREE.BufferGeometry()
-    edgeGeometry.setAttribute(
-      'position',
-      new THREE.Float32BufferAttribute(
-        [
-          ...vertices[0],
-          ...vertices[1],
-          ...vertices[1],
-          ...vertices[2],
-          ...vertices[2],
-          ...vertices[0],
-        ],
-        3,
-      ),
-    )
-    const edgeMaterial = new THREE.LineBasicMaterial({
-      color: colors.selected,
-      transparent: true,
-      opacity: 0.95,
+      opacity: 0.98,
       depthTest: false,
     })
-    const outline = new THREE.LineSegments(edgeGeometry, edgeMaterial)
-    outline.renderOrder = 6
-    subObjectGroup.add(mesh, outline)
+    const lines = new THREE.LineSegments(geometry, material)
+    lines.renderOrder = 4
+    meshEdgeHighlightGroup.add(lines)
     view.requestRender?.()
   }
 
-  /** 设置子对象选择（规范化后重画高亮）；返回状态快照供命令层/验收读。 */
-  function setSubSelection(next) {
-    subSelectionValue = normalizeSubSelection(next)
-    renderSubSelection()
-    return {
-      selection: subSelectionValue === null ? null : { ...subSelectionValue },
-      text: subSelectionLabel(subSelectionValue),
-      highlighted: subObjectGroup.children.length > 0,
+  /**
+   * 设置“边界边/非流形边”高亮。
+   *
+   * @param {{objectId:string, kind:'boundary'|'nonManifold'}|null} next
+   * @returns {{objectId:string|null, kind:string|null, edgeCount:number,
+   *   highlighted:boolean}}
+   */
+  function setMeshEdgeHighlight(next) {
+    if (
+      !isRecord(next) ||
+      typeof next.objectId !== 'string' ||
+      next.objectId === '' ||
+      (next.kind !== 'boundary' && next.kind !== 'nonManifold')
+    ) {
+      meshEdgeHighlightValue = null
+    } else {
+      meshEdgeHighlightValue = { objectId: next.objectId, kind: next.kind }
     }
+    renderMeshEdgeHighlight()
+    return meshEdgeHighlightInfo()
   }
 
-  /** 子对象高亮状态（验收断言“点网格后亮了一片三角形”）。 */
-  function subSelectionInfo() {
+  function meshEdgeHighlightInfo() {
+    if (meshEdgeHighlightValue === null) {
+      return { objectId: null, kind: null, edgeCount: 0, highlighted: false }
+    }
+    const record = meshGeometryById.get(meshEdgeHighlightValue.objectId)
+    let edgeCount = 0
+    for (const edge of record?.topology?.edges ?? []) {
+      const wanted =
+        meshEdgeHighlightValue.kind === 'boundary' ? edge.count === 1 : edge.count >= 3
+      if (wanted) edgeCount += 1
+    }
     return {
-      selection: subSelectionValue === null ? null : { ...subSelectionValue },
-      text: subSelectionLabel(subSelectionValue),
-      highlighted: subObjectGroup.children.length > 0,
-      highlightObjectCount: subObjectGroup.children.length,
+      objectId: meshEdgeHighlightValue.objectId,
+      kind: meshEdgeHighlightValue.kind,
+      edgeCount,
+      highlighted: meshEdgeHighlightGroup.children.length > 0,
     }
   }
 
@@ -1047,7 +1284,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     pickables = []
     lockedIds = new Set()
     objectsById = new Map()
-    /** 网格几何随文档重建失效；子对象面高亮由 rebuild 末尾按 subSelection 重画。 */
+    /** 网格几何随文档重建失效；子对象/边高亮由 rebuild 末尾按状态重画。 */
     meshGeometryById = new Map()
     faceMaterials = []
     pointMaterialCount = 0
@@ -1059,6 +1296,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     annotationRenderInfo = { count: 0, ids: [], labels: [], segments: [] }
     blockRenderInfo = { count: 0, ids: [], primitives: 0, warnings: [] }
     disposeSubHighlight()
+    disposeMeshEdgeHighlight()
     disposeGumball()
   }
 
@@ -1485,8 +1723,15 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     object.userData.geoId = definition.id
     // 块内的网格图元仍归属整个实例：子对象模式不能把它当成可编辑网格。
     object.userData.geoKind = definition.block === true ? 'block-instance' : 'mesh'
-    // 子对象面选择要从三角形序号取顶点：保存解码后的扁平数组（不复制）。
-    if (definition.block !== true) meshGeometryById.set(definition.id, { positions, indices })
+    // 子对象拾取/高亮要按索引取顶点、按去重边取中点：保存解码后的数组与拓扑
+    // （不复制 positions/indices；拓扑只建一次，见 P240）。
+    if (definition.block !== true) {
+      meshGeometryById.set(definition.id, {
+        positions,
+        indices,
+        topology: buildMeshTopology(positions, indices),
+      })
+    }
     track(geometry, material)
     root.add(object)
     pickables.push(object)
@@ -1737,8 +1982,10 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     sizeAnnotationLabels()
     // 控制点覆盖层（阶段 A）：画在几何之后，标记不参与拾取。
     renderControlPoints(document, selectedIdList)
-    // 子对象面高亮不随选择/文档重建消失：按当前 subSelection 重贴（P200）。
+    // 子对象高亮不随选择/文档重建消失：按当前状态重贴（P200/P240）。
     renderSubSelection()
+    // 边界边/非流形边高亮同理：面板点击后文档不变，重建时按记录重贴。
+    renderMeshEdgeHighlight()
     rebuildGumball(snapshot)
     view.requestRender?.()
   }
@@ -1954,6 +2201,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     gumballCenter = null
     gumballPreview.set(0, 0, 0)
     if (disposed || selectedIdList.length === 0) return
+    // 子对象模式（P240）：Gumball 会盖住网格表面、抢走顶点/边的点击，而且本批
+    // 子对象只选择/高亮、不提供子对象变换——先隐藏，退出模式后按选择重建。
+    if (subObjectState.enabled) return
     // 注释没有自己的控制点/可变换几何：选中注释时不显示 Gumball（命令层同时
     // 给出“移动被引用点后自动跟随”的禁用原因）。
     const onlyAnnotations = selectedIdList.every((id) => {
@@ -2564,6 +2814,26 @@ export function createGeoViewportOverlay(session, view, options = {}) {
    * @param {string} [objectId] 只在这个对象上找（再点同一对象换面时用）
    */
   function pickMeshFaceAt(clientX, clientY, objectId) {
+    const hit = intersectMeshAt(clientX, clientY, objectId)
+    if (hit === null) return null
+    return {
+      id: hit.id,
+      kind: 'mesh',
+      triangleIndex: hit.triangleIndex,
+      distance: hit.distance,
+    }
+  }
+
+  /**
+   * 子对象模式的网格射线命中：返回最近一个未锁定网格的三角形与交点。
+   *
+   * 顶点/边拾取都需要“鼠标底下网格表面的点”，面拾取只需要 triangleIndex；
+   * 三档共用这一份 raycast，避免阈值/锁定判断各写一遍。
+   *
+   * @returns {{id:string, triangleIndex:number, point:number[],
+   *   distance:number, rect:object}|null}
+   */
+  function intersectMeshAt(clientX, clientY, objectId) {
     const rect = element.getBoundingClientRect()
     if (rect.width <= 0 || rect.height <= 0) return null
     if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return null
@@ -2573,7 +2843,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     )
     camera.updateMatrixWorld()
     raycaster.setFromCamera(pointerNdc, camera)
-    // 面拾取不借用点/线的屏幕阈值：阈值会把附近的线也算成命中。
+    // 子对象拾取不借用点/线的屏幕阈值：阈值会把附近的线也算成命中。
     raycaster.params.Points.threshold = 0
     raycaster.params.Line.threshold = 0
     const filterId = typeof objectId === 'string' && objectId !== '' ? objectId : null
@@ -2588,14 +2858,216 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         Number.isInteger(intersection.faceIndex) && intersection.faceIndex >= 0
           ? intersection.faceIndex
           : 0
+      const point = intersection.point
       return {
         id: geoId,
-        kind: 'mesh',
         triangleIndex,
+        point: [point.x, point.y, point.z],
         distance: intersection.distance,
+        rect,
       }
     }
     return null
+  }
+
+  /** 世界点 → 画布内 CSS 坐标；相机后方返回 null。 */
+  function screenOfPoint(point) {
+    const rect = element.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return null
+    camera.updateMatrixWorld()
+    camera.matrixWorldInverse.copy(camera.matrixWorld).invert()
+    const matrix = new THREE.Matrix4().multiplyMatrices(
+      camera.projectionMatrix,
+      camera.matrixWorldInverse,
+    )
+    return projectPointToScreen(point, matrix.elements, rect.width, rect.height)
+  }
+
+  /**
+   * 最近顶点拾取（P240）：先取鼠标下网格表面的交点，再找 3D 最近顶点，最后
+   * 用**屏幕像素距离**收口（阈值 12 px）——3D 最近不代表屏幕最近（透视/重叠）。
+   */
+  function pickMeshVertexAt(clientX, clientY, objectId) {
+    const hit = intersectMeshAt(clientX, clientY, objectId)
+    if (hit === null) return null
+    const record = meshGeometryById.get(hit.id)
+    if (record === undefined) return null
+    const pointerX = clientX - hit.rect.left
+    const pointerY = clientY - hit.rect.top
+    const candidates = []
+    // 命中三角形自己的三个顶点优先：鼠标下的可见顶点就在这三个里，
+    // 避免点到被遮挡的背面顶点（3D 最近 ≠ 屏幕最近）。
+    const start = hit.triangleIndex * 3
+    for (let offset = 0; offset < 3; offset += 1) {
+      const vertexIndex = record.indices[start + offset]
+      if (!Number.isInteger(vertexIndex) || vertexIndex < 0) continue
+      const point = meshVertexPosition(record.positions, vertexIndex)
+      if (point !== null) candidates.push({ vertexIndex, point })
+    }
+    if (candidates.length === 0) {
+      const nearest = nearestMeshVertex(record.positions, hit.point)
+      if (nearest !== null) candidates.push(nearest)
+    }
+    let best = null
+    for (const candidate of candidates) {
+      const screen = screenOfPoint(candidate.point)
+      if (screen === null) continue
+      const screenDistance = Math.hypot(screen.x - pointerX, screen.y - pointerY)
+      if (screenDistance > MESH_SUB_PICK_RADIUS_PX) continue
+      if (best === null || screenDistance < best.screenDistance) {
+        best = { ...candidate, screenDistance }
+      }
+    }
+    if (best === null) return null
+    return {
+      id: hit.id,
+      kind: 'mesh',
+      subMode: 'vertex',
+      vertexIndex: best.vertexIndex,
+      point: [...best.point],
+      screenDistance: best.screenDistance,
+      distance: hit.distance,
+    }
+  }
+
+  /**
+   * 最近边拾取（P240）：对全部去重边做点到线段距离，取最近一条，再用最近点
+   * 的**屏幕像素距离**收口（阈值 10 px）。
+   */
+  function pickMeshEdgeAt(clientX, clientY, objectId) {
+    const hit = intersectMeshAt(clientX, clientY, objectId)
+    if (hit === null) return null
+    const record = meshGeometryById.get(hit.id)
+    if (record === undefined) return null
+    const pointerX = clientX - hit.rect.left
+    const pointerY = clientY - hit.rect.top
+    const start = hit.triangleIndex * 3
+    const triangleEdges = []
+    // 命中三角形的三条边优先：它们必然在鼠标附近，且不会被背面边抢走。
+    for (let offset = 0; offset < 3; offset += 1) {
+      const a = record.indices[start + offset]
+      const b = record.indices[start + ((offset + 1) % 3)]
+      if (!Number.isInteger(a) || !Number.isInteger(b)) continue
+      const pa = meshVertexPosition(record.positions, a)
+      const pb = meshVertexPosition(record.positions, b)
+      if (pa === null || pb === null) continue
+      triangleEdges.push({ edgeIndex: undefined, vertexA: a, vertexB: b, pa, pb })
+    }
+    let best = null
+    const consider = (edge) => {
+      const closest = closestPointOnSegment(hit.point, edge.pa, edge.pb)
+      if (closest === null) return
+      const screen = screenOfPoint(closest)
+      if (screen === null) return
+      const screenDistance = Math.hypot(screen.x - pointerX, screen.y - pointerY)
+      if (screenDistance > MESH_SUB_EDGE_PICK_RADIUS_PX) return
+      if (best === null || screenDistance < best.screenDistance) {
+        best = { edge, point: closest, screenDistance }
+      }
+    }
+    for (const edge of triangleEdges) consider(edge)
+    if (best === null) {
+      // 三角形三条边都不在阈值内（例如点在面中心附近但网格很粗）：退回全局
+      // 最近边，仍然用屏幕距离收口。
+      const nearest = nearestMeshEdge(record.positions, record.topology, hit.point)
+      if (nearest === null) return null
+      const ends = meshEdgePositions(record.positions, nearest.edge)
+      if (ends === null) return null
+      consider({
+        edgeIndex: nearest.edgeIndex,
+        vertexA: nearest.edge.a,
+        vertexB: nearest.edge.b,
+        pa: ends.a,
+        pb: ends.b,
+      })
+    }
+    if (best === null) return null
+    // 三角形自带的边没有 edgeIndex：到拓扑里按端点对查稳定索引，M1 清理要它。
+    const edgeIndex =
+      best.edge.edgeIndex ??
+      topologyEdgeIndex(record.topology, best.edge.vertexA, best.edge.vertexB)
+    return {
+      id: hit.id,
+      kind: 'mesh',
+      subMode: 'edge',
+      ...(Number.isInteger(edgeIndex) ? { edgeIndex } : {}),
+      vertexA: best.edge.vertexA,
+      vertexB: best.edge.vertexB,
+      point: [...best.point],
+      screenDistance: best.screenDistance,
+      distance: hit.distance,
+    }
+  }
+
+  /** 统一子对象拾取入口（顶点/边/面）；未知 kind 返回 null。 */
+  function pickMeshSubObjectAt(clientX, clientY, kind, objectId) {
+    if (kind === 'vertex') return pickMeshVertexAt(clientX, clientY, objectId)
+    if (kind === 'edge') return pickMeshEdgeAt(clientX, clientY, objectId)
+    if (kind === 'face') {
+      const hit = intersectMeshAt(clientX, clientY, objectId)
+      if (hit === null) return null
+      return {
+        id: hit.id,
+        kind: 'mesh',
+        subMode: 'face',
+        triangleIndex: hit.triangleIndex,
+        point: [...hit.point],
+        distance: hit.distance,
+      }
+    }
+    return null
+  }
+
+  /**
+   * 子对象框选（P240）：用当前相机跑 `selectMeshSubObjectsInRect`，再交给命令层
+   * 的 `onSubObjectBoxSelect` 写入子对象状态。
+   *
+   * @param {{start:{x:number,y:number}, end:{x:number,y:number}}} drag 页面坐标
+   * @param {'vertex'|'edge'|'face'} kind
+   * @param {{additive?:boolean, append?:boolean}} [modifiers]
+   */
+  function subObjectBoxSelect(drag, kind, modifiers = {}) {
+    const rect = element.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) {
+      return { ok: false, selections: [], mode: 'window', rect: null }
+    }
+    if (drag === null || typeof drag !== 'object') {
+      return { ok: false, selections: [], mode: 'window', rect: null }
+    }
+    camera.updateMatrixWorld()
+    camera.matrixWorldInverse.copy(camera.matrixWorld).invert()
+    const matrix = new THREE.Matrix4().multiplyMatrices(
+      camera.projectionMatrix,
+      camera.matrixWorldInverse,
+    )
+    const local = (point) => ({
+      x: (point?.x ?? 0) - rect.left,
+      y: (point?.y ?? 0) - rect.top,
+    })
+    const result = selectMeshSubObjectsInRect(
+      session.getState().document,
+      matrix.elements,
+      rect.width,
+      rect.height,
+      { start: local(drag.start), end: local(drag.end) },
+      kind,
+    )
+    const handled = options.onSubObjectBoxSelect?.(
+      result.selections,
+      modifiers,
+      result.mode,
+      result,
+    )
+    return {
+      ok: true,
+      ...result,
+      selections: Array.isArray(handled?.selections)
+        ? handled.selections
+        : result.selections,
+      count: Array.isArray(handled?.selections)
+        ? handled.selections.length
+        : result.selections.length,
+    }
   }
 
   /** 对象中心投影到**页面 CSS 坐标**（调试钩子/验收脚本用）。 */
@@ -3380,13 +3852,16 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         additive: event.ctrlKey === true || event.metaKey === true,
         append: event.shiftKey === true,
       }
-      selectByRect(
-        {
-          start: { x: drag.startClientX, y: drag.startClientY },
-          end: { x: event.clientX, y: event.clientY },
-        },
-        modifiers,
-      )
+      const dragRect = {
+        start: { x: drag.startClientX, y: drag.startClientY },
+        end: { x: event.clientX, y: event.clientY },
+      }
+      // P240：子对象模式下的框选落在顶点/边/面，不改变对象选择。
+      if (subObjectState.enabled === true) {
+        subObjectBoxSelect(dragRect, subObjectState.subMode, modifiers)
+      } else {
+        selectByRect(dragRect, modifiers)
+      }
       event.preventDefault?.()
       return
     }
@@ -3597,8 +4072,10 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       disposeSubHighlight()
       disposeDrawPreviewObjects()
       scene.remove(drawPreviewGroup)
+      disposeMeshEdgeHighlight()
       scene.remove(root)
       scene.remove(subObjectGroup)
+      scene.remove(meshEdgeHighlightGroup)
       try {
         hint.remove()
         box.remove()
@@ -3671,10 +4148,17 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       primitives: blockRenderInfo.primitives,
       warnings: [...blockRenderInfo.warnings],
     }),
-    // P200 子对象（网格面）：拾取三角形、贴高亮、读状态（选择状态在命令层）。
+    // P200/P240 子对象（网格顶点/边/面）：拾取、贴高亮、框选与状态（选择状态在命令层）。
     pickMeshFaceAt,
+    pickMeshSubObjectAt,
+    pickMeshVertexAt,
+    pickMeshEdgeAt,
+    subObjectBoxSelect,
     setSubSelection,
     subSelectionInfo,
+    // P240 面板“边界边/非流形边”点击：高亮对应边，不改几何/选择。
+    setMeshEdgeHighlight,
+    meshEdgeHighlightInfo,
     // 供测试/调试读当前优先级表，不参与绘制。
     priority: GEO_PICK_PRIORITY,
   }

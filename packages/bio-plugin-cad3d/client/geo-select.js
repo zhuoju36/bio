@@ -16,12 +16,22 @@
  */
 
 import {
+  decodeMeshGeometry,
   effectiveGeoStyle,
   findObject,
   isArchDocument,
   objectOutline,
   projectPointToScreen,
 } from './geo-model.js'
+import {
+  buildMeshTopology,
+  meshEdgePositions,
+  meshEdgeMidpoint,
+  meshTriangleCentroid,
+  meshTrianglePositions,
+  meshVertexPosition,
+} from './geo-mesh-topology.js'
+import { meshFaceFromTriangle } from './geo-subobject.js'
 
 /** 屏幕坐标容差（px）：矩形边界上的点算命中，避免浮点把擦边对象漏掉。 */
 const RECT_TOLERANCE_PX = 0.5
@@ -168,6 +178,158 @@ export function selectInRect(document, viewProjection, width, height, drag, opti
     }
   }
   return { ids, mode: rect.crossing ? 'crossing' : 'window', rect }
+}
+
+/**
+ * 网格子对象框选（P240）：顶点 / 边中心 / 面重心落在屏幕矩形内。
+ *
+ * 与对象框选共用同一套窗口/交叉语义与“可见未锁定”闸门：
+ *  - 顶点：窗口 = 顶点在矩形内；交叉 = 顶点在矩形内；
+ *  - 边：窗口 = **边中心**在矩形内（题目口径）；交叉 = 任一端点在矩形内或
+ *    线段穿过矩形；
+ *  - 面：窗口 = **面重心**在矩形内；交叉 = 重心或任一顶点在矩形内或任一边
+ *    穿过矩形。
+ *
+ * 只处理网格对象；隐藏/锁定对象整份跳过。面在有 `faceOfTriangle` 映射时按
+ * 面号去重（一个 B-Rep 面只产出一条选择），与单选口径一致。
+ *
+ * @param {object} document
+ * @param {readonly number[]|{elements:number[]}} viewProjection 列主序 4×4
+ * @param {number} width 画布 CSS 宽
+ * @param {number} height 画布 CSS 高
+ * @param {{start:{x:number,y:number}, end:{x:number,y:number}}} drag 画布内 CSS 坐标
+ * @param {'vertex'|'edge'|'face'} kind
+ * @param {{tolerance?:number}} [options]
+ * @returns {{selections:object[], objectIds:string[], mode:'window'|'crossing',
+ *   rect:object|null}}
+ */
+export function selectMeshSubObjectsInRect(
+  document,
+  viewProjection,
+  width,
+  height,
+  drag,
+  kind,
+  options = {},
+) {
+  const rect = rectFromDrag(drag?.start, drag?.end)
+  const mode = kind === 'vertex' || kind === 'edge' || kind === 'face' ? kind : null
+  if (!isArchDocument(document) || rect === null || mode === null) {
+    return { selections: [], objectIds: [], mode: 'window', rect }
+  }
+  const tolerance = Number.isFinite(options.tolerance) ? options.tolerance : RECT_TOLERANCE_PX
+  const selections = []
+  const objectIds = []
+
+  const project = (point) => {
+    if (!Array.isArray(point)) return null
+    return projectPointToScreen(point, viewProjection, width, height)
+  }
+  const projectAll = (points) => {
+    const result = []
+    for (const point of points) {
+      const screen = project(point)
+      // 相机后方的点无法参与判断：整个候选跳过，不猜“应该在里面”。
+      if (screen === null) return null
+      result.push(screen)
+    }
+    return result
+  }
+  const pointHit = (screen) => screen !== null && pointInRect(screen.x, screen.y, rect, tolerance)
+  const anyPointHit = (points) =>
+    points.some((screen) => screen !== null && pointInRect(screen.x, screen.y, rect, tolerance))
+  const anySegmentHit = (points) => {
+    for (let index = 1; index < points.length; index += 1) {
+      if (segmentIntersectsRect(points[index - 1], points[index], rect, tolerance)) return true
+    }
+    return false
+  }
+
+  for (const object of document.objects) {
+    if (!isRecord(object) || typeof object.id !== 'string' || object.kind !== 'mesh') continue
+    const style = effectiveGeoStyle(document, object)
+    if (!style.visible || style.locked) continue
+    const geometry = decodeMeshGeometry(object)
+    if (geometry === null) continue
+    const { positions, indices } = geometry
+    const topology = buildMeshTopology(positions, indices)
+    if (topology === null) continue
+    const objectId = object.id
+    let hit = false
+
+    if (mode === 'vertex') {
+      for (let vertexIndex = 0; vertexIndex < topology.vertexCount; vertexIndex += 1) {
+        const point = meshVertexPosition(positions, vertexIndex)
+        if (point === null) continue
+        const screen = project(point)
+        if (!pointHit(screen)) continue
+        selections.push({ objectId, kind: 'mesh-vertex', vertexIndex })
+        hit = true
+      }
+    } else if (mode === 'edge') {
+      for (const edge of topology.edges) {
+        const midpoint = meshEdgeMidpoint(positions, edge)
+        if (midpoint === null) continue
+        const center = project(midpoint)
+        if (center === null) continue
+        let selected = pointHit(center)
+        if (!selected && rect.crossing) {
+          const ends = meshEdgePositions(positions, edge)
+          const screens = ends === null ? null : projectAll([ends.a, ends.b])
+          selected =
+            screens !== null && (anyPointHit(screens) || anySegmentHit([screens[0], screens[1]]))
+        }
+        if (!selected) continue
+        selections.push({
+          objectId,
+          kind: 'mesh-edge',
+          edgeIndex: edge.index,
+          vertexA: edge.a,
+          vertexB: edge.b,
+        })
+        hit = true
+      }
+    } else {
+      const seenFaces = new Set()
+      for (let triangleIndex = 0; triangleIndex < topology.triangleCount; triangleIndex += 1) {
+        const centroid = meshTriangleCentroid(positions, indices, triangleIndex)
+        if (centroid === null) continue
+        const center = project(centroid)
+        if (center === null) continue
+        let selected = pointHit(center)
+        if (!selected && rect.crossing) {
+          const vertices = meshTrianglePositions(positions, indices, triangleIndex)
+          const screens = vertices === null ? null : projectAll(vertices)
+          selected =
+            screens !== null &&
+            (anyPointHit(screens) || anySegmentHit([...screens, screens[0]]))
+        }
+        if (!selected) continue
+        const mapped = meshFaceFromTriangle(object.faceOfTriangle, triangleIndex)
+        const faceIndex = mapped === null ? triangleIndex : mapped.faceIndex
+        // 有真 B-Rep 面映射时按面号去重：一个面只选一次，高亮用首个三角形。
+        if (mapped?.mapped === true) {
+          if (seenFaces.has(faceIndex)) continue
+          seenFaces.add(faceIndex)
+        }
+        selections.push({
+          objectId,
+          kind: 'mesh-face',
+          faceIndex,
+          triangleIndex,
+        })
+        hit = true
+      }
+    }
+    if (hit) objectIds.push(objectId)
+  }
+
+  return {
+    selections,
+    objectIds,
+    mode: rect.crossing ? 'crossing' : 'window',
+    rect,
+  }
 }
 
 /**

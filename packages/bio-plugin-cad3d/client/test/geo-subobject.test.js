@@ -9,13 +9,19 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  MESH_EDGE_SUB_SELECTION,
   MESH_FACE_SUB_SELECTION,
+  MESH_SUB_MODES,
+  MESH_VERTEX_SUB_SELECTION,
+  collectMeshEditTarget,
   createSubSelection,
   formatSubSelectionState,
   meshFaceFromTriangle,
   meshTriangleVertices,
   normalizeSubSelection,
+  normalizeSubSelectionList,
   sameSubSelection,
+  subSelectionKey,
   subSelectionLabel,
 } from '../geo-subobject.js'
 
@@ -168,4 +174,172 @@ test('clearSelection 只清面、不改模式；set 对非法值等价于清空'
   assert.equal(state.get().selection.objectId, 'ms-2')
   state.set({ objectId: 'ms-2', faceIndex: -1 })
   assert.equal(state.get().selection, null, '非法子选择按清空处理')
+})
+
+/* ───────── P240：顶点 / 边 / 面三档 + 多选 ───────── */
+
+test('normalizeSubSelection：顶点/边/面三种 kind 与坏输入', () => {
+  assert.deepEqual(
+    normalizeSubSelection({ objectId: 'ms-1', kind: MESH_VERTEX_SUB_SELECTION, vertexIndex: 3 }),
+    { objectId: 'ms-1', vertexIndex: 3, kind: MESH_VERTEX_SUB_SELECTION },
+  )
+  assert.equal(normalizeSubSelection({ objectId: 'ms-1', kind: 'mesh-vertex' }), null)
+  assert.equal(
+    normalizeSubSelection({ objectId: 'ms-1', kind: 'mesh-vertex', vertexIndex: -1 }),
+    null,
+  )
+  assert.deepEqual(
+    normalizeSubSelection({
+      objectId: 'ms-1',
+      kind: MESH_EDGE_SUB_SELECTION,
+      edgeIndex: 5,
+      vertexA: 1,
+      vertexB: 4,
+    }),
+    {
+      objectId: 'ms-1',
+      kind: MESH_EDGE_SUB_SELECTION,
+      edgeIndex: 5,
+      vertexA: 1,
+      vertexB: 4,
+    },
+  )
+  // 只有 edgeIndex 也能定位；只有一端/什么都没有则非法。
+  assert.deepEqual(
+    normalizeSubSelection({ objectId: 'ms-1', kind: 'mesh-edge', edgeIndex: 2 }),
+    { objectId: 'ms-1', kind: 'mesh-edge', edgeIndex: 2 },
+  )
+  assert.equal(normalizeSubSelection({ objectId: 'ms-1', kind: 'mesh-edge', vertexA: 1 }), null)
+  assert.equal(normalizeSubSelection({ objectId: 'ms-1', kind: 'mesh-edge' }), null)
+  // 旧形状：kind 缺省=面，不接受未知 kind。
+  assert.equal(normalizeSubSelection({ objectId: 'ms-1', faceIndex: 2, kind: 'edge' }), null)
+})
+
+test('选择键/相等判定/标签：三种 kind 不互相混淆', () => {
+  const vertex = { objectId: 'ms-1', kind: 'mesh-vertex', vertexIndex: 2 }
+  const edge = { objectId: 'ms-1', kind: 'mesh-edge', edgeIndex: 7, vertexA: 2, vertexB: 5 }
+  const face = { objectId: 'ms-1', kind: 'mesh-face', faceIndex: 3, triangleIndex: 3 }
+  assert.notEqual(subSelectionKey(vertex), subSelectionKey(edge))
+  assert.notEqual(subSelectionKey(edge), subSelectionKey(face))
+  assert.equal(sameSubSelection(vertex, { ...vertex }), true)
+  assert.equal(sameSubSelection(edge, { ...edge, edgeIndex: 8, vertexA: 2, vertexB: 5 }), false)
+  // 没有 edgeIndex 时按端点判定（与 edgeIndex 版本不同键，但同类端点相等）。
+  assert.equal(
+    sameSubSelection(
+      { objectId: 'ms-1', kind: 'mesh-edge', vertexA: 2, vertexB: 5 },
+      { objectId: 'ms-1', kind: 'mesh-edge', vertexA: 5, vertexB: 2 },
+    ),
+    true,
+  )
+  assert.equal(subSelectionLabel(vertex), '子对象：ms-1 顶点 2')
+  assert.equal(subSelectionLabel(edge), '子对象：ms-1 边 7（2-5）')
+  assert.equal(subSelectionLabel(face), '子对象：ms-1 面 3')
+  assert.equal(normalizeSubSelectionList([vertex, vertex, face]).length, 2)
+})
+
+test('状态机：三档模式 + 数量文案；换档清空旧选择', () => {
+  const state = createSubSelection()
+  state.setMode(true)
+  assert.equal(state.snapshot().subMode, 'face')
+  assert.equal(state.snapshot().text, '子对象：面 0 个')
+
+  state.setSubMode('vertex')
+  assert.equal(state.snapshot().subMode, 'vertex')
+  state.applySubSelection({ objectId: 'ms-1', kind: 'mesh-vertex', vertexIndex: 1 })
+  state.applySubSelection(
+    { objectId: 'ms-1', kind: 'mesh-vertex', vertexIndex: 2 },
+    { append: true },
+  )
+  const snapshot = state.snapshot()
+  assert.equal(snapshot.count, 2)
+  assert.deepEqual(snapshot.counts, { vertex: 2, edge: 0, face: 0 })
+  assert.equal(snapshot.text, '子对象：ms-1 顶点 2 个')
+  assert.equal(state.get().selection.vertexIndex, 2, '旧口径 selection 是最后加入的子选择')
+
+  // Ctrl 切换掉一个。
+  const toggled = state.applySubSelection(
+    { objectId: 'ms-1', kind: 'mesh-vertex', vertexIndex: 1 },
+    { additive: true },
+  )
+  assert.equal(toggled.toggledOff, true)
+  assert.equal(toggled.count, 1)
+
+  // 换档清空：顶点高亮不能带到边档。
+  state.setSubMode('edge')
+  assert.equal(state.snapshot().count, 0)
+  assert.equal(state.snapshot().text, '子对象：边 0 个')
+  assert.deepEqual(MESH_SUB_MODES, ['vertex', 'edge', 'face'])
+})
+
+test('状态机：框选替换/追加/删除，混合档位给数量明细', () => {
+  const state = createSubSelection({ mode: true, subMode: 'vertex' })
+  state.setSelections([
+    { objectId: 'ms-1', kind: 'mesh-vertex', vertexIndex: 0 },
+    { objectId: 'ms-1', kind: 'mesh-vertex', vertexIndex: 1 },
+  ])
+  assert.equal(state.snapshot().count, 2)
+  state.addSelections([{ objectId: 'ms-1', kind: 'mesh-vertex', vertexIndex: 2 }])
+  assert.equal(state.snapshot().count, 3)
+  // 重复追加不重复计数。
+  state.addSelections([{ objectId: 'ms-1', kind: 'mesh-vertex', vertexIndex: 2 }])
+  assert.equal(state.snapshot().count, 3)
+  // 替换语义：框选 0 命中 = 清空。
+  state.setSelections([])
+  assert.equal(state.snapshot().count, 0)
+
+  // 混合档位（直接构造）：文案给数量明细。
+  const mixed = createSubSelection({
+    mode: true,
+    selections: [
+      { objectId: 'ms-1', kind: 'mesh-vertex', vertexIndex: 0 },
+      { objectId: 'ms-1', kind: 'mesh-vertex', vertexIndex: 1 },
+      { objectId: 'ms-1', kind: 'mesh-edge', edgeIndex: 3, vertexA: 0, vertexB: 2 },
+    ],
+  })
+  assert.equal(mixed.snapshot().text, '子对象：ms-1 3 个（顶点 2、边 1）')
+  mixed.removeSelections([{ objectId: 'ms-1', kind: 'mesh-vertex', vertexIndex: 0 }])
+  assert.equal(mixed.snapshot().count, 2)
+})
+
+test('M1 预留：collectMeshEditTarget 按对象分组顶点/边/三角索引', () => {
+  const target = collectMeshEditTarget([
+    { objectId: 'ms-1', kind: 'mesh-vertex', vertexIndex: 2 },
+    { objectId: 'ms-1', kind: 'mesh-vertex', vertexIndex: 4 },
+    { objectId: 'ms-1', kind: 'mesh-edge', edgeIndex: 7, vertexA: 2, vertexB: 4 },
+    { objectId: 'ms-1', kind: 'mesh-face', faceIndex: 3, triangleIndex: 5 },
+    { objectId: 'ms-2', kind: 'mesh-vertex', vertexIndex: 1 },
+  ])
+  assert.equal(target.ok, true)
+  assert.equal(target.count, 5)
+  assert.deepEqual(target.objectIds, ['ms-1', 'ms-2'])
+  assert.deepEqual(target.byObject[0].vertexIndices, [2, 4])
+  assert.deepEqual(target.byObject[0].edgeIndices, [7])
+  assert.deepEqual(target.byObject[0].triangleIndices, [5])
+  assert.deepEqual(target.byObject[1].vertexIndices, [1])
+  assert.deepEqual(target.edges[0], {
+    objectId: 'ms-1',
+    edgeIndex: 7,
+    vertexA: 2,
+    vertexB: 4,
+  })
+  assert.deepEqual(collectMeshEditTarget(null).count, 0)
+})
+
+test('Shift 命中已选项只加不减（Ctrl 才切换；无修饰点唯一已选项才取消）', () => {
+  const state = createSubSelection({ mode: true, subMode: 'vertex' })
+  const first = { objectId: 'ms-1', kind: 'mesh-vertex', vertexIndex: 1 }
+  state.applySubSelection(first)
+  // Shift 再点同一项：保持 1 个。
+  const kept = state.applySubSelection(first, { append: true })
+  assert.equal(kept.count, 1)
+  assert.equal(kept.toggledOff, false)
+  // Ctrl 再点同一项：切换掉。
+  const toggled = state.applySubSelection(first, { additive: true })
+  assert.equal(toggled.count, 0)
+  assert.equal(toggled.toggledOff, true)
+  // 无修饰点唯一已选项：取消（P200 语义）。
+  state.applySubSelection(first)
+  const cleared = state.applySubSelection(first)
+  assert.equal(cleared.count, 0)
+  assert.equal(cleared.toggledOff, true)
 })
