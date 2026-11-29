@@ -116,15 +116,18 @@ export async function selectGeometryKernel(
 
   const nativeBin = env[NATIVE_BIN_ENV]
   const nativeFactory = new NativeOcctKernelFactory({
-    ...(nativeBin === undefined ? {} : { binPath: nativeBin }),
+    // 显式传空串而不是省略：省略会让工厂回退读 process.env，`env` 注入就失去
+    // 意义（测试/多租户会读到宿主机上的 sidecar 路径）。
+    binPath: nativeBin ?? '',
     ...(options.probe === undefined ? {} : { probe: options.probe }),
     ...(options.exists === undefined ? {} : { exists: options.exists }),
   })
   const probed = await nativeFactory.probe()
 
-  // `native` 显式指定时尊重配置（工厂 create 会就 K3 的契约缺口给出明确错误）；
-  // `auto` 不能选一个还跑不了完整 SolidKernel 的后端：K2 的 sidecar 只报
-  // `contract:'minimal'`，此时继续用 wasm，并把原因写进 reason。
+  // `native` 显式指定时尊重配置（工厂 create 返回 K3 最小内核，未绑定的
+  // SolidKernel 方法会明确拒绝）；`auto` 不能选一个还跑不了完整 SolidKernel
+  // 的后端：sidecar 仍报 `contract:'minimal'`，此时继续用 wasm，并把原因写进
+  // reason。
   if (probed.ok && (runtime === 'native' || probed.contract !== 'minimal')) {
     return {
       runtime,
@@ -133,14 +136,14 @@ export async function selectGeometryKernel(
       reason:
         `${GEOMETRY_RUNTIME_ENV}=${runtime}：原生后端探测通过` +
         (probed.occtVersion === undefined ? '' : `（${probed.occtVersion}）`) +
-        (probed.contract === 'minimal' ? '（K2 最小几何；完整 SolidKernel 在 K3）' : ''),
+        (probed.contract === 'minimal' ? '（K3 最小内核：控制网/未修剪面；完整 SolidKernel 仍未绑定）' : ''),
     }
   }
 
   if (runtime === 'auto') {
     const detail =
       probed.ok
-        ? 'sidecar 可握手，但 K2 只实现最小几何（完整 SolidKernel 在 K3）'
+        ? 'sidecar 可握手，但只绑定控制网/未修剪面（K3 最小内核；完整 SolidKernel 仍未绑定）'
         : `原生后端不可用（${probed.reason ?? '原因未知'}）`
     return {
       runtime,
