@@ -21,6 +21,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { clickCommand as clickRibbonCommand } from './ribbon-helper.mjs'
 import { encodeMesh } from '../../../packages/bio-geo/dist/index.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -245,7 +246,6 @@ try {
   await page.waitForSelector('.bio-cad3d-viewport', { timeout: 120000 })
   await page.waitForSelector('.bio-geo-panel', { timeout: 120000 })
   await page.waitForFunction(() => window.__cad3dGeo !== undefined, null, { timeout: 120000 })
-  await page.locator('.bio-shell-ribbon-tab[data-tab="model"]').first().click()
 
   const geoState = () => page.evaluate(() => window.__cad3dGeo.state())
   const project = (id) => page.evaluate((objectId) => window.__cad3dGeo.project(objectId), id)
@@ -259,7 +259,7 @@ try {
       id,
     )
   const ribbon = (id) => page.locator(`.bio-shell-ribbon-button[data-command="${id}"]`)
-  const clickCommand = (id) => ribbon(id).click()
+  const clickCommand = (id) => clickRibbonCommand(page, id)
   const statusText = async () => (await page.locator('.bio-status').innerText()).replace(/\n/g, ' | ')
   const screenshot = async (name) => {
     // toast 是 4.2 s 自动消失的瞬时反馈；截图前清掉它们，证据图里不遮右栏
@@ -510,7 +510,7 @@ try {
 
   /* ───────── ⑫ 捕捉：端点/中点标记、开关、构造点 ───────── */
   const endpointSnapAt = await project('pt-1')
-  await page.mouse.move(endpointSnapAt.x + 1, endpointSnapAt.y + 1)
+  await page.mouse.move(endpointSnapAt.x, endpointSnapAt.y)
   await waitUntil(async () => (await snapInfo())?.hit?.type === 'endpoint', '捕捉端点')
   const endpointSnap = await snapInfo()
   expect(endpointSnap.hit.label === '端点', '捕捉标记文字「端点」', JSON.stringify(endpointSnap.hit))
@@ -529,12 +529,12 @@ try {
   )
   const midpoint = probe.candidates.find((candidate) => candidate.type === 'midpoint')
   expect(midpoint !== undefined && midpoint.page !== null, '捕捉候选含中点', JSON.stringify(midpoint))
-  await page.mouse.move(midpoint.page.x + 1, midpoint.page.y + 1)
+  await page.mouse.move(midpoint.page.x, midpoint.page.y)
   await waitUntil(async () => (await snapInfo())?.hit?.type === 'midpoint', '捕捉中点')
   expect((await snapInfo()).hit.label === '中点', '捕捉标记文字「中点」')
   // 关闭捕捉：标记消失、状态栏「捕捉：关」。
   await clickCommand('cad3d.snap.toggle')
-  await page.mouse.move(endpointSnapAt.x + 1, endpointSnapAt.y + 1)
+  await page.mouse.move(endpointSnapAt.x, endpointSnapAt.y)
   await waitUntil(async () => (await snapInfo())?.enabled === false, '捕捉关闭')
   expect((await snapInfo()).hit === null, '关闭捕捉后无标记')
   expect(/捕捉：关/.test(await statusText()), '状态栏显示「捕捉：关」')
@@ -542,14 +542,14 @@ try {
   await waitUntil(async () => (await snapInfo())?.enabled === true, '捕捉重新开启')
 
   // 直线命令：端点 + 中点 → 中点自动建构造点，再提交直线（点创建与线各一条 undo）。
-  await page.mouse.move(endpointSnapAt.x + 1, endpointSnapAt.y + 1)
+  await page.mouse.move(endpointSnapAt.x, endpointSnapAt.y)
   await clickCommand('cad3d.geo.line')
   await waitUntil(async () => (await page.locator('.bio-cad3d-geo-hint').innerText()).includes('直线'), '进入直线拾取')
-  await page.mouse.click(endpointSnapAt.x + 1, endpointSnapAt.y + 1)
+  await page.mouse.click(endpointSnapAt.x, endpointSnapAt.y)
   await waitForFunctionText(page, '.bio-cad3d-geo-hint', /终点/, '已选起点，等待终点')
-  await page.mouse.move(midpoint.page.x + 1, midpoint.page.y + 1)
+  await page.mouse.move(midpoint.page.x, midpoint.page.y)
   await waitUntil(async () => (await snapInfo())?.hit?.type === 'midpoint', '终点处捕捉中点')
-  await page.mouse.click(midpoint.page.x + 1, midpoint.page.y + 1)
+  await page.mouse.click(midpoint.page.x, midpoint.page.y)
   await waitUntil(async () => (await geoState()).document.objects.length === 9, '捕捉建点 + 创建直线')
   const constructionState = await geoState()
   expect(constructionState.document.objects.length === 9, '中点自动建构造点并创建直线（7→9）', String(constructionState.document.objects.length))

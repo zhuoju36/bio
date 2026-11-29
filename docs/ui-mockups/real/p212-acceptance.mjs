@@ -29,6 +29,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { activateTabForCommand, clickCommand as clickRibbonCommand } from './ribbon-helper.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -276,9 +277,7 @@ try {
   }
   const openDialog = async (commandId, dialogKind) => {
     await waitUntil(async () => !(await commandDisabled(commandId)), `命令 ${commandId} 可用`, 15000)
-    const button = commandButton(commandId)
-    await button.scrollIntoViewIfNeeded()
-    await button.click()
+    await clickRibbonCommand(page, commandId)
     await page.waitForSelector(`[data-geo-dialog="${dialogKind}"]`, { timeout: 30000 })
   }
   const fillDialog = async (dialogKind, param, value) => {
@@ -315,7 +314,7 @@ try {
     window.__cad3dGeo.zoomExtents()
     window.__cad3dGeo.setView('top')
   })
-  await switchTab('model')
+  await activateTabForCommand(page, 'cad3d.edit.group')
   await wait(400)
 
   /* ───────── ② 命令注册 / 启用规则 ───────── */
@@ -485,9 +484,7 @@ try {
   await clickObject('pt-1')
   await waitUntil(async () => (await selectedIds()).length === 3, '取消编组前选中整组')
   const depthBeforeUngroup = await historyDepth()
-  const ungroupButton = commandButton('cad3d.edit.ungroup')
-  await ungroupButton.scrollIntoViewIfNeeded()
-  await ungroupButton.click()
+  await clickRibbonCommand(page, 'cad3d.edit.ungroup')
   await waitUntil(async () => (await groupOfId('pt-1')) === '', '取消编组写入空串')
   expect(
     (await groupOfId('pt-1')) === '' &&
@@ -528,7 +525,7 @@ try {
     '删除命令对整组选择可用',
   )
   const depthBeforeDelete = await historyDepth()
-  await commandButton('cad3d.geo.delete').click()
+  await clickRibbonCommand(page, 'cad3d.geo.delete')
   await waitUntil(async () => (await objectCount()) === 0, '删除整组后文档为空')
   expect((await objectCount()) === 0, '删除对整组选择生效（3 个对象）')
   expect((await historyDepth()) === depthBeforeDelete + 1, '整组删除只有一条 undo')
@@ -593,8 +590,7 @@ try {
   expect(true, '重名再点一次覆盖保存（条数不增）')
 
   // 预设顶视图不覆盖命名视图；状态栏退回「视图：自由」。
-  await switchTab('model')
-  await commandButton('cad3d.view.top').click()
+  await clickRibbonCommand(page, 'cad3d.view.top')
   await wait(600)
   const afterPreset = await namedView()
   expect(afterPreset.activeName === null, '预设顶视图后状态栏退回「视图：自由」')

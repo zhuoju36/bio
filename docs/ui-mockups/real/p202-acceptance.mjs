@@ -5,7 +5,7 @@
  *   node docs/ui-mockups/real/p202-acceptance.mjs
  *
  * 自起演示服务（端口 5267，隔离 /tmp/p202-*，BIO_PROFILE=arch-scheme）：
- *  ① `__cad3dGeo.aiTools()`：43 条 cad.*（29 → 43），14 条新工具齐全，
+ *  ① `__cad3dGeo.aiTools()`：52 条 cad.*（29 → 43 → 52），14 条阶段 2 工具齐全，
  *    read / reversible 分类正确（B-rep 结果不写文档 = reversible）；
  *  ② 曲面创建 5 种：create_planar_surface（一条批量 3 点 + 面、一条 undo）、
  *    create_revolve_surface（180° → π 弧度）、create_loft_surface（两截面）、
@@ -297,13 +297,13 @@ try {
   await waitUntil(async () => (await countOf()) === BASE_POINTS, 'UI 同步 26 个底稿点')
   note('页面已加载：三维视口 + 几何面板 + 26 个底稿点')
 
-  /* ───────── ① 工具表：43 条、名称/impact ───────── */
+  /* ───────── ① 工具表：52 条、名称/impact ───────── */
   const tools = await aiTools()
   const toolNames = tools.map((tool) => tool.name)
   const impactOf = (name) => tools.find((tool) => tool.name === name)?.impact
   const requiredOf = (name) => tools.find((tool) => tool.name === name)?.required ?? []
   expect(Array.isArray(tools), 'aiTools() 返回数组')
-  expect(tools.length === 43, '工具表 43 条（29 + 阶段 2 的 14 条）', String(tools.length))
+  expect(tools.length === 52, '工具表 52 条（43 + 阶段 3 的 9 条）', String(tools.length))
   expect(
     toolNames.every((name) => typeof name === 'string' && name.startsWith('cad.')),
     '工具表全部以 cad. 命名',

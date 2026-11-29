@@ -22,6 +22,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { clickCommand as clickRibbonCommand } from './ribbon-helper.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -222,7 +223,6 @@ try {
   await page.waitForSelector('canvas.bio-cad3d-canvas', { timeout: 180000 })
   await page.waitForSelector('.bio-geo-panel', { timeout: 180000 })
   await page.waitForFunction(() => window.__cad3dGeo !== undefined, null, { timeout: 180000 })
-  await page.locator('.bio-shell-ribbon-tab[data-tab="model"]').first().click()
 
   const geoState = () => page.evaluate(() => window.__cad3dGeo.state())
   const gumball = () => page.evaluate(() => window.__cad3dGeo.gumball())
@@ -254,7 +254,7 @@ try {
   const historyDepth = async () => (await geoState()).history.depth
   const clickUndo = async () => {
     const before = await historyDepth()
-    await page.locator('[data-command="cad3d.geo.undo"]').first().click()
+    await clickRibbonCommand(page, 'cad3d.geo.undo')
     await waitUntil(async () => (await historyDepth()) === before - 1, `undo ${before} → ${before - 1}`)
     return before - 1
   }
