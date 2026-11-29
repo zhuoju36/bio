@@ -442,3 +442,40 @@ test('parseArchDocument：v3 文档直接接受 NURBS，坐标原样保留', () 
     [2, 0, 0],
   ])
 })
+
+test('v2 → v3 迁移：NURBS 极点引用解析成坐标', () => {
+  const v2: unknown = {
+    format: 'bio-arch',
+    version: 2,
+    units: 'm',
+    tolerance: 1e-6,
+    layers: [DEFAULT_LAYER],
+    currentLayerId: 'ly-1',
+    objects: [
+      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
+      { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [1, 1, 0] },
+      { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [2, 0, 0] },
+      {
+        kind: 'nurbs-curve',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        degree: 2,
+        controlPoints: ['pt-1', 'pt-2', 'pt-3'],
+        knots: [0, 1],
+        multiplicities: [3, 3],
+        periodic: false,
+      },
+    ],
+    counters: { point: 3, curve: 1, surface: 0, mesh: 0, annotation: 0, layer: 1 },
+  }
+  const parsed = parseArchDocument(v2)
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+  const def = findGeoObject(parsed.document, 'cv-1')
+  assert.ok(def !== undefined && def.kind === 'nurbs-curve')
+  assert.deepEqual(def.controlPoints, [
+    [0, 0, 0],
+    [1, 1, 0],
+    [2, 0, 0],
+  ])
+})
