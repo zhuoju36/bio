@@ -103,9 +103,9 @@ AI在BiO架构设计中是一等公民，作为常驻的入口，并定义工具
 
 ```bash
 git clone <repo-url> bio && cd bio
-pnpm install      # 需要 pnpm 11+（仓库用 pnpm workspace，见 pnpm-workspace.yaml）
+pnpm install      # 需要 Node 24 LTS + pnpm 11+（仓库用 pnpm workspace，见 pnpm-workspace.yaml）
 
-pnpm test          # 2260 个测试（契约 + 宿主 + 清单 + 依赖图/命令栈 + 结构 + 图纸 + 界面）
+pnpm test          # 全量测试（契约 + 宿主 + 清单 + 依赖图/命令栈 + 结构 + 图纸 + 界面）
 pnpm run typecheck # 严格模式类型检查
 pnpm run build     # 产出 dist/
 
@@ -115,8 +115,8 @@ pnpm run demo:plugin   # 最小插件演示
 pnpm run demo:web          # → http://127.0.0.1:5199
 ```
 
-零运行时依赖：契约包只用 Web 标准 API，
-Node 18+ 与浏览器均可直接引用。
+零运行时依赖：契约包只用 Web 标准 API；
+运行仓库/演示需要 **Node 24 LTS**，契约包本身可在现代浏览器中直接引用。
 
 ## 仓库结构
 
