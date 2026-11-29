@@ -384,6 +384,19 @@ export const ASSISTANT_STYLES = `
   display: flex;
 }
 
+/* 抽屉底部的合规提示（P224）：常驻一行，不参与对话滚动，也不逐轮追加。 */
+.bio-ai-legal-note {
+  flex: none;
+  padding: 5px 14px;
+  border-top: 1px solid var(--bio-line);
+  color: var(--bio-muted);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .bio-ai-chat {
   flex: 1 1 auto;
   min-width: 0;

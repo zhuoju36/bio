@@ -1,0 +1,94 @@
+# P225 免责声明与合规提示真机验收日志
+
+- 端口 5278；数据 /tmp/p225-legal-data；工作区 /tmp/p225-legal-workspace
+- 检查项：62/62 PASS；FAIL 0
+- 运行：完成
+
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5278
+PASS 演示服务已启动且 /api/geo/state 可读：true
+PASS GET /api/profile = 200：200
+PASS profile = arch-scheme：arch-scheme
+PASS 能力 ai = true（AI 抽屉可验收）：true
+PASS 能力 cad3d = true（导出可验收）：true
+PASS 首屏免责声明含「工程辅助软件」：工程辅助软件 · 不用于施工图审查/签字 · 结果须由注册工程师复核 ·
+详情
+收起
+PASS 首屏免责声明含「不用于施工图审查/签字」：工程辅助软件 · 不用于施工图审查/签字 · 结果须由注册工程师复核 ·
+详情
+收起
+PASS 首屏免责声明含「结果须由注册工程师复核」：工程辅助软件 · 不用于施工图审查/签字 · 结果须由注册工程师复核 ·
+详情
+收起
+PASS 常驻条有「详情」按钮
+PASS 「详情」按钮可见
+PASS 常驻条可收起（有收起按钮）
+PASS 常驻条与状态栏都有可见几何
+PASS 常驻条位于状态栏上方（不覆盖状态栏）：{"bannerBottom":973,"statusTop":973}
+PASS 首屏没有强制打开法律声明模态
+PASS 首屏没有原生 dialog
+PASS 常驻条不覆盖工作区中心（不阻塞正常操作）：free
+截图 p225-01-first-screen.png
+PASS 点「详情」打开法律声明对话框
+PASS 法律声明是模态对话框（打开期间焦点在内）：true
+PASS 对话框写明无担保：法律声明
+
+工程辅助软件的使用边界与责任说明
+
+✕
+无担保
+
+本软件按“现状”提供，不附带任何明示或默示担保，包括但不限于适销性、特定用途适用性与不侵权担保。
+
+计算结果、规范验算与导出文件都可能因模型、参数、版本或环境差异而不准确；请在采
+PASS 对话框写明不用于施工图审查/签字/验收
+PASS 对话框写明需注册工程师复核
+PASS 对话框写明 AI 可能出错
+PASS 对话框写明对话会发送给模型提供方（如 DeepSeek）
+PASS 对话框写明用户对项目数据/上传/导出负责
+PASS 对话框引用 NOTICE 与 DISCLAIMER.md
+PASS 对话框引用 THIRD_PARTY_LICENSES 与双许可口径
+PASS 对话框显示版本号：声明见 DISCLAIMER.md，第三方组件的许可与版权声明见 NOTICE 与 THIRD_PARTY_LICENSES.md。
+
+版本 0.1.0
+
+关闭
+PASS 打开后焦点在对话框内
+PASS 初始焦点落在「关闭」按钮：legal-close
+截图 p225-02-legal-dialog.png
+PASS 关闭按钮可关闭对话框
+PASS 关闭后焦点回到「详情」按钮：legal-detail
+PASS Esc 测试前可再次打开对话框
+PASS Esc 可关闭对话框
+PASS 点「收起」后常驻条隐藏
+PASS 收起状态写入 localStorage：1
+PASS 收起后移除 toast 抬升标记
+PASS 收起后状态栏仍有「法律声明」入口
+PASS 状态栏入口文案为「法律声明」
+PASS 收起后点状态栏入口仍能打开法律声明
+PASS 对话框标题栏关闭按钮可用
+截图 p225-03-collapsed.png
+PASS 刷新后常驻条仍隐藏（localStorage 生效）
+PASS 刷新后状态栏入口仍存在
+PASS 刷新后入口仍可打开法律声明
+PASS 刷新后 Esc 可关闭对话框
+PASS 清掉存储后刷新常驻条恢复
+PASS 恢复后重新启用 toast 抬升标记
+截图 p225-04-restored.png
+PASS AI 抽屉含「AI 输出可能错误」：AI 输出可能错误，需人工复核；对话会发送给模型提供方。
+PASS AI 抽屉含「需人工复核」：AI 输出可能错误，需人工复核；对话会发送给模型提供方。
+PASS AI 抽屉含「对话会发送给模型提供方」：AI 输出可能错误，需人工复核；对话会发送给模型提供方。
+PASS AI 输入框仍可见（不改变发送流程）
+PASS AI 输入框仍可用
+PASS AI 发送按钮仍存在
+截图 p225-05-ai-note.png
+PASS Esc 收起 AI 抽屉
+PASS 导出前几何文档为空
+PASS 常驻条显示时仍能正常创建对象
+PASS 3dm 导出触发下载：model.3dm
+PASS 导出 toast 含「不用于施工」：已导出 3dm：model.3dm。导出文件仅供设计参考，不用于施工；请由注册工程师复核。
+PASS 导出 toast 含「注册工程师复核」：已导出 3dm：model.3dm。导出文件仅供设计参考，不用于施工；请由注册工程师复核。
+截图 p225-06-export-toast.png
+PASS 导出不改变几何文档（只读）
+PASS 0 pageerror
+PASS 0 非预期 console error：[]
+PASS 0 原生 dialog

@@ -465,6 +465,14 @@ function readFileAsBase64(file) {
   })
 }
 
+/**
+ * 导出成功提示的合规后缀（P224）。
+ *
+ * 只往**成功**提示追加：失败提示必须保留服务端/网络原文，不能混进一句
+ * "仅供参考"让用户分不清文件到底有没有生成。导出行为与文件字节不受影响。
+ */
+const EXPORT_LEGAL_NOTICE = '导出文件仅供设计参考，不用于施工；请由注册工程师复核。'
+
 /** 浏览器下载（base64 或纯文本）；调用方负责把失败原文显示出来。 */
 function downloadFile(doc, fileName, { dataBase64, text, mime }) {
   let blob
@@ -921,6 +929,8 @@ export default {
             dataBase64: result.bytesBase64,
             mime: typeof result.mime === 'string' ? result.mime : 'application/octet-stream',
           })
+          // 下载已开始才提示：这里抛错会被工具折成失败，不会走到这一行。
+          notify(EXPORT_LEGAL_NOTICE, 'info')
         },
         notify,
       })
@@ -2305,6 +2315,8 @@ export default {
               message: `下载 STEP 失败：${error instanceof Error ? error.message : String(error)}`,
             }
           }
+          // 下载成功才追加合规提示（P224）：失败路径保留原文，不混入免责声明。
+          notify(`已导出 STEP：${result.fileName}。${EXPORT_LEGAL_NOTICE}`, 'info')
           return result
         },
       },
@@ -2704,7 +2716,7 @@ export default {
               message: `下载 3dm 文件失败：${error instanceof Error ? error.message : String(error)}`,
             }
           }
-          notify(`已导出 3dm：${result.filename}。`, 'info')
+          notify(`已导出 3dm：${result.filename}。${EXPORT_LEGAL_NOTICE}`, 'info')
           notifyThreeDmWarnings(result.warnings)
           return result
         },
@@ -2835,11 +2847,14 @@ export default {
         return openMeshExportDialog(api, {
           meshSession,
           objectId: object.id,
-          download: (result) =>
+          // 下载成功后才追加合规提示（P224）；下载抛错由对话框折成失败原文。
+          download: (result) => {
             downloadFile(doc, result.filename, {
               dataBase64: result.bytesBase64,
               mime: 'application/octet-stream',
-            }),
+            })
+            notify(EXPORT_LEGAL_NOTICE, 'info')
+          },
         })
       },
     }
