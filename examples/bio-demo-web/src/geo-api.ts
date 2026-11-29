@@ -52,12 +52,14 @@ import type { Export3dmResult, Import3dmResult } from '@zhuoju36/bio-3dm'
 import {
   errorFromUnknown,
   httpStatusOf,
+  parseGeoCurveKnotInsert,
+  parseGeoCurveKnotRemoval,
   parseGeoCurveOffsetDistance,
   parseGeoCurveSpec,
   parseGeoCurveTrimRange,
   parseGeoNurbsCurveSpec,
 } from '@zhuoju36/bio-solid'
-import type { GeoCurveKernel } from '@zhuoju36/bio-solid'
+import type { GeoCurveKernel, GeoCurveKnotEditResult } from '@zhuoju36/bio-solid'
 
 /** 几何文档在 `DATA_DIR` 下的文件名（保存/打开共用，测试也按它定位）。 */
 export const GEO_DOCUMENT_FILENAME = 'arch-geo.json'
@@ -2987,6 +2989,130 @@ function normalizeCurveProjection(
   return { point, distance, parameter: Math.min(1, Math.max(0, parameter)) }
 }
 
+/**
+ * 内核节点编辑结果 → 可安全写进文档的控制点结构（否则 null）。
+ *
+ * 内核返回的是完整 `GeoCurveKnotEditResult`，但它是**跨线程/跨版本**的数据：
+ * 缺 degree、poles 里混进 NaN、weights 长度与 poles 不符都会让客户端写下一条
+ * 坏 NURBS。这里按客户端真正要用的字段逐项归一化，坏形状统一报 422；只有
+ * `weights === null` 是合法的“非有理”语义，不能当成坏数据。
+ *
+ * 不在这里校验 `sum(mults) = poles + degree + 1`：周期曲线的压缩表示另有公式，
+ * 重复实现一份只会和内核口径漂移；该不变量由 worker 的 `replaceStoredCurve`
+ * 与内核契约保证。
+ */
+function normalizeCurveKnotEditResult(value: unknown): {
+  readonly controlPoints: {
+    readonly degree: number
+    readonly rational: boolean
+    readonly periodic: boolean
+    readonly poles: readonly Vec3[]
+    readonly weights: readonly number[] | null
+    readonly knots: readonly number[]
+    readonly multiplicities: readonly number[]
+  }
+  readonly info: { readonly length: number; readonly bounds: { min: Vec3; max: Vec3 } }
+} | null {
+  if (!isRecord(value)) return null
+  const degree = value['degree']
+  const rational = value['rational']
+  const periodic = value['periodic']
+  if (typeof degree !== 'number' || !Number.isInteger(degree) || degree < 1) return null
+  if (typeof rational !== 'boolean' || typeof periodic !== 'boolean') return null
+
+  const polesValue = value['poles']
+  if (!Array.isArray(polesValue) || polesValue.length < degree + 1) return null
+  const poles: Vec3[] = []
+  for (const pole of polesValue) {
+    if (!isVec3(pole)) return null
+    poles.push([pole[0], pole[1], pole[2]])
+  }
+
+  const knotsValue = value['knots']
+  const multiplicitiesValue = value['multiplicities']
+  if (!Array.isArray(knotsValue) || !Array.isArray(multiplicitiesValue)) return null
+  if (knotsValue.length < 2 || knotsValue.length !== multiplicitiesValue.length) return null
+  const knots: number[] = []
+  const multiplicities: number[] = []
+  for (let index = 0; index < knotsValue.length; index += 1) {
+    const knot = knotsValue[index]
+    const multiplicity = multiplicitiesValue[index]
+    if (typeof knot !== 'number' || !Number.isFinite(knot)) return null
+    const previous = knots[index - 1]
+    if (previous !== undefined && !(knot > previous)) return null
+    if (typeof multiplicity !== 'number' || !Number.isInteger(multiplicity) || multiplicity < 1) {
+      return null
+    }
+    knots.push(knot)
+    multiplicities.push(multiplicity)
+  }
+
+  const weightsValue = value['weights']
+  let weights: number[] | null = null
+  if (weightsValue !== null) {
+    if (!Array.isArray(weightsValue) || weightsValue.length !== poles.length) return null
+    weights = []
+    for (const weight of weightsValue) {
+      if (typeof weight !== 'number' || !Number.isFinite(weight) || !(weight > 0)) return null
+      weights.push(weight)
+    }
+  }
+
+  const infoValue = value['info']
+  if (!isRecord(infoValue)) return null
+  const length = infoValue['length']
+  const bounds = infoValue['bounds']
+  if (typeof length !== 'number' || !Number.isFinite(length) || length < 0) return null
+  if (!isRecord(bounds)) return null
+  const min = bounds['min']
+  const max = bounds['max']
+  if (!isVec3(min) || !isVec3(max)) return null
+
+  return {
+    controlPoints: {
+      degree,
+      rational,
+      periodic,
+      poles,
+      weights,
+      knots,
+      multiplicities,
+    },
+    info: { length, bounds: { min, max } },
+  }
+}
+
+/**
+ * 节点编辑成功帧：把内核结果摊平成文档同步要的两个块。
+ *
+ * `curveId` 用**请求的 id**：节点编辑是同一 id 的重建（内核契约），结果里没有
+ * 再带一个新 id；返回它让客户端不必假设“我传的就是它”而写进错误的曲线。
+ */
+function knotEditResponse(curveId: string, result: GeoCurveKnotEditResult): GeoApiResponse {
+  const normalized = normalizeCurveKnotEditResult(result)
+  if (normalized === null) {
+    return {
+      status: 422,
+      body: {
+        ok: false,
+        error: {
+          code: 'solid-operation-failed',
+          message: `曲线 ${curveId} 的节点编辑结果不完整（缺控制点/knots/mults/info，或坐标不是有限数）。`,
+        },
+      },
+    }
+  }
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      curveId,
+      controlPoints: normalized.controlPoints,
+      info: normalized.info,
+    },
+  }
+}
+
 /** 曲线内核服务：一个实例 = 一个 `GeoCurveKernel`（与实体/shape/曲面共用 worker）。 */
 export interface GeoCurveService {
   create(body: unknown): Promise<GeoApiResponse>
@@ -3001,6 +3127,20 @@ export interface GeoCurveService {
    * 操作失败映射成 422。请求形状错误仍是 400（与其它曲线路由同一口径）。
    */
   project(body: unknown): Promise<GeoApiResponse>
+  /**
+   * `POST /api/geo/curve/insert-knot`：`{curveId, u, times?}`。
+   *
+   * `u` 是**内核曲线参数**（OCCT 参数空间，不是归一化 0..1）；成功体展开为
+   * `{ok, curveId, controlPoints:{degree,rational,periodic,poles,weights,knots,multiplicities}, info}`
+   * ——文档同步需要一次拿到新极点与节点，不能只回 length/bounds。
+   *
+   * 形状错误（缺 curveId / u 非有限数 / times 非正整数）回 400；
+   * 内核层「不是 spline/NURBS」等 `solid-invalid-parameter` 也是 400，
+   * 不能保形的删除等操作失败是 422，code/message/field 原样透出。
+   */
+  insertKnot(body: unknown): Promise<GeoApiResponse>
+  /** `POST /api/geo/curve/remove-knot`：`{curveId, index, times?}`（index 1 基 distinct 节点）。 */
+  removeKnot(body: unknown): Promise<GeoApiResponse>
   dispose(body: unknown): Promise<GeoApiResponse>
 }
 
@@ -3141,6 +3281,51 @@ export function createGeoCurveService(kernel: GeoCurveKernel): GeoCurveService {
     return { status: 200, body: { ok: true, ...normalized } }
   }
 
+  /**
+   * 插入节点（P221）：形状/参数在进内核前判掉，内核错误原文透出。
+   *
+   * 只接受 `curveId`：文档对象 id 与内核 curve id 是两套命名空间，本层没有
+   * `GeoStore`，不能把 `objectId` 猜成内核 id；客户端必须先 `curve-spec`
+   * 把文档曲线变成内核曲线，再过 `curveId` 调这里。是否允许编辑（只对
+   * `nurbs-curve`）由客户端文档层判定，内核仍会对圆/弧/段报 400。
+   */
+  async function insertKnot(body: unknown): Promise<GeoApiResponse> {
+    if (!isRecord(body)) return curveBadRequest('请求体必须是 JSON 对象', 'body')
+    const curveId = readCurveId(body['curveId'], 'curveId')
+    if (!curveId.ok) return curveBadRequest(curveId.message, curveId.field)
+    const parsed = parseGeoCurveKnotInsert(body['u'], body['times'])
+    if (!parsed.ok) return curveBadRequest(parsed.error.message, parsed.error.field)
+    try {
+      const result = await kernel.insertGeoCurveKnot(
+        curveId.value,
+        parsed.value.u,
+        parsed.value.times,
+      )
+      return knotEditResponse(curveId.value, result)
+    } catch (error) {
+      return curveKernelFailure(error)
+    }
+  }
+
+  /** 删除节点（P221）：`index` 是 1 基 distinct 节点下标，首尾节点由内核拒绝。 */
+  async function removeKnot(body: unknown): Promise<GeoApiResponse> {
+    if (!isRecord(body)) return curveBadRequest('请求体必须是 JSON 对象', 'body')
+    const curveId = readCurveId(body['curveId'], 'curveId')
+    if (!curveId.ok) return curveBadRequest(curveId.message, curveId.field)
+    const parsed = parseGeoCurveKnotRemoval(body['index'], body['times'])
+    if (!parsed.ok) return curveBadRequest(parsed.error.message, parsed.error.field)
+    try {
+      const result = await kernel.removeGeoCurveKnot(
+        curveId.value,
+        parsed.value.index,
+        parsed.value.times,
+      )
+      return knotEditResponse(curveId.value, result)
+    } catch (error) {
+      return curveKernelFailure(error)
+    }
+  }
+
   async function dispose(body: unknown): Promise<GeoApiResponse> {
     if (!isRecord(body)) return curveBadRequest('请求体必须是 JSON 对象', 'body')
     const curveId = readCurveId(body['curveId'], 'curveId')
@@ -3153,7 +3338,7 @@ export function createGeoCurveService(kernel: GeoCurveKernel): GeoCurveService {
     }
   }
 
-  return { create, trim, offset, intersect, project, dispose }
+  return { create, trim, offset, intersect, project, insertKnot, removeKnot, dispose }
 }
 
 /** 曲线内核路由的基础路径。 */
@@ -3172,6 +3357,8 @@ export type GeoCurveAction =
   | 'offset'
   | 'intersect'
   | 'project'
+  | 'insert-knot'
+  | 'remove-knot'
   | 'dispose'
 
 export type GeoCurveRoute =
@@ -3190,7 +3377,7 @@ export function resolveGeoCurveRoute(method: string, pathname: string): GeoCurve
       kind: 'response',
       response: curveUnknownRoute(
         `接口不存在：${method} ${pathname}。` +
-          '曲线内核路由只接受 POST /api/geo/curve、/trim、/offset、/intersect、/project、/dispose。',
+          '曲线内核路由只接受 POST /api/geo/curve、/trim、/offset、/intersect、/project、/insert-knot、/remove-knot、/dispose。',
       ),
     }
   }
@@ -3202,6 +3389,8 @@ export function resolveGeoCurveRoute(method: string, pathname: string): GeoCurve
       action === 'offset' ||
       action === 'intersect' ||
       action === 'project' ||
+      action === 'insert-knot' ||
+      action === 'remove-knot' ||
       action === 'dispose'
     ) {
       return { kind: 'action', action }
@@ -3209,7 +3398,7 @@ export function resolveGeoCurveRoute(method: string, pathname: string): GeoCurve
     return {
       kind: 'response',
       response: curveUnknownRoute(
-        `未知的曲线内核操作：${action}。只提供 POST /api/geo/curve、/trim、/offset、/intersect、/project、/dispose。`,
+        `未知的曲线内核操作：${action}。只提供 POST /api/geo/curve、/trim、/offset、/intersect、/project、/insert-knot、/remove-knot、/dispose。`,
       ),
     }
   }
@@ -3236,11 +3425,15 @@ export async function dispatchGeoCurveAction(
       return service.intersect(body)
     case 'project':
       return service.project(body)
+    case 'insert-knot':
+      return service.insertKnot(body)
+    case 'remove-knot':
+      return service.removeKnot(body)
     case 'dispose':
       return service.dispose(body)
     default:
       return curveUnknownRoute(
-        `未知的曲线内核操作：${action}。只提供 POST /api/geo/curve、/trim、/offset、/intersect、/project、/dispose。`,
+        `未知的曲线内核操作：${action}。只提供 POST /api/geo/curve、/trim、/offset、/intersect、/project、/insert-knot、/remove-knot、/dispose。`,
       )
   }
 }
