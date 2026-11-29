@@ -13,7 +13,7 @@ import { composeBundles } from '@zhuoju36/bio-bundle'
 import { ARCH_SCHEME_BUNDLE, createArchSchemeProfile } from '@zhuoju36/bio-bundle-arch-scheme'
 import type { BioProfile } from '@zhuoju36/bio-core'
 
-import { ARCH_SCHEME_PROFILE, PROFILES, findProfile } from './profiles.ts'
+import { ARCH_SCHEME_PROFILE, MODELING_PROFILE, PROFILES, findProfile } from './profiles.ts'
 
 /** 抽取前（P167）手写的 `ARCH_SCHEME_PROFILE`，逐字段冻结。 */
 const LEGACY_ARCH_SCHEME_PROFILE: BioProfile = {
@@ -76,7 +76,7 @@ test('demo：arch-scheme 的层顺序仍是 AI → 三维 CAD（装配报告顺�
 test('demo：PROFILES 顺序与 findProfile 不变', () => {
   assert.deepEqual(
     PROFILES.map((profile) => profile.id),
-    ['struct', 'cad-only', 'arch-scheme'],
+    ['struct', 'cad-only', 'arch-scheme', 'modeling'],
   )
   assert.equal(findProfile('arch-scheme'), ARCH_SCHEME_PROFILE)
   assert.equal(PROFILES[2], ARCH_SCHEME_PROFILE, 'PROFILES 里仍是同一个归档对象')
@@ -89,4 +89,11 @@ test('demo：arch-scheme 的 capability 集合仍能从 bundle lock 读到', () 
   assert.deepEqual(lock?.bundles, [
     { id: 'arch-scheme', version: '0.1.0', publisherId: 'bio', kind: 'base' },
   ])
+})
+
+test('demo：modeling 与 arch-scheme 插件组合完全一致，仅身份不同', () => {
+  assert.equal(MODELING_PROFILE.id, 'modeling')
+  assert.equal(MODELING_PROFILE.name, '三维建模')
+  assert.deepEqual(MODELING_PROFILE.layers, ARCH_SCHEME_PROFILE.layers)
+  assert.equal(findProfile('modeling'), MODELING_PROFILE)
 })
