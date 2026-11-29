@@ -578,6 +578,129 @@ export interface GeoSurfaceKernel {
   ): Promise<GeoSurfaceTessellation>
 }
 
+/* ─────────────────────── 曲面控制网（K3 native-only） ─────────────────────── */
+
+/**
+ * 一张 B 样条曲面的控制网。
+ *
+ * `poles[u][v]` 的 u/v 是 **0 基**下标（与 OCCT 的 1 基数组不同）。控制网是
+ * 曲面的**唯一真实表示**：不像拟合点样条那样只承诺"经过这些点"，改一个极点
+ * 就精确改变曲面。`weights === null` 表示非有理曲面（不是"空权值表"）。
+ *
+ * 该类型只由 native-only 的 {@link GeoSurfaceControlNetKernel} 返回；wasm
+ * 后端不实现控制网能力（`capabilities.surfaceControlNet === false`）。
+ */
+export interface GeoSurfaceControlNet {
+  readonly surfaceId: GeoSurfaceId
+  readonly degreeU: number
+  readonly degreeV: number
+  /** `poles[u][v]`；行数 >= degreeU+1、列数 >= degreeV+1。 */
+  readonly poles: readonly (readonly Vec3[])[]
+  /** 有理曲面的权值，形状与 poles 一致；非有理为 `null`。 */
+  readonly weights: readonly (readonly number[])[] | null
+  /** OCCT 的 `IsRational()`；全等权重的有理数据会被 OCCT 判为非有理。 */
+  readonly rational: boolean
+  readonly knotsU: readonly number[]
+  readonly knotsV: readonly number[]
+  readonly multiplicitiesU: readonly number[]
+  readonly multiplicitiesV: readonly number[]
+  readonly periodic: boolean
+}
+
+/**
+ * 建 B 样条曲面的参数（clamped 均匀节点由内核生成）。
+ *
+ * 只暴露控制网构造：调用方要的是"读/改极点"这一条路径，不引入第二种曲面
+ * 参数化（拉伸/旋转等仍走 {@link GeoSurfaceKernel} 的 `GeoSurfaceSpec`）。
+ */
+export interface GeoBsplineSurfaceSpec {
+  /** `poles[u][v]`，u 行 / v 列；每边至少 2 个极点，上限由后端声明。 */
+  readonly poles: readonly (readonly Vec3[])[]
+  /** 可选权值，形状与 poles 一致；给出即按有理曲面构造。 */
+  readonly weights?: readonly (readonly number[])[]
+  /** 可选阶数；缺省取 min(3, 行数-1) / min(3, 列数-1)。 */
+  readonly degreeU?: number
+  readonly degreeV?: number
+}
+
+/** 改一个曲面极点（0 基下标）。 */
+export interface GeoSurfacePoleEdit {
+  readonly u: number
+  readonly v: number
+  readonly point: Vec3
+}
+
+/** 未修剪面重建参数。 */
+export interface GeoUntrimOptions {
+  /**
+   * 建面的 B-Rep 容差（米）。缺省由内核决定（native 为 1e-7 m）。
+   *
+   * 容差不是"几何精度"的全局开关：它只影响 `BRepBuilderAPI_MakeFace` 对
+   * 曲面自然边界的判定；改极点后的曲面形状本身不受它影响。
+   */
+  readonly tolerance?: number
+  /** 重建后网格化的容差；缺省 medium。 */
+  readonly tessellation?: TessellationOptions
+}
+
+/**
+ * 从未修剪曲面重建出来的面。
+ *
+ * `faceId` 是**会话内**的面句柄（不是 `GeoSurfaceId`）：它只用于诊断/后续
+ * 扩展，不承诺能再传给别的操作。当前实现重建即网格化，`mesh` 随结果返回。
+ */
+export interface GeoUntrimmedFace {
+  /** 来源曲面（控制网仍可继续读/改）。 */
+  readonly surfaceId: GeoSurfaceId
+  readonly faceId: string
+  readonly faceCount: number
+  readonly triangleCount: number
+  /** 面精确面积（平方米，GProp 积分）。 */
+  readonly area: number
+  readonly bounds: SolidBBox
+  readonly mesh: MeshData
+}
+
+/**
+ * 曲面控制网扩展（native-only：`surfaceControlNet` / `untrim`）。
+ *
+ * 为什么不并进 {@link GeoSurfaceKernel}：wasm 后端不实现这两项，并进去会让
+ * 每个后端都写一遍"抛不支持"的桩，也违反"能力表之外的失败才是异常"。
+ * 调用方必须先查 `capabilities.surfaceControlNet` / `capabilities.untrim`，
+ * 再决定是否拿到本接口。
+ *
+ * K3 的 `untrimGeoSurface` 语义是**从一张未修剪的 B 样条曲面按自然参数域
+ * 重建面**（并网格化）；它不处理"从已修剪的面恢复被裁区域"的历史/区域
+ * 运算——那仍属于未来 `untrim` 的完整语义，调用方不要把它当撤销 trim。
+ */
+export interface GeoSurfaceControlNetKernel {
+  /** 用控制网建 B 样条曲面。 */
+  createGeoBsplineSurface(spec: GeoBsplineSurfaceSpec): Promise<GeoSurfaceControlNet>
+  /** 读控制网；曲面不存在时 `solid-body-not-found`。 */
+  readGeoSurfaceControlNet(surfaceId: GeoSurfaceId): Promise<GeoSurfaceControlNet>
+  /**
+   * 改一个极点并重建曲面（同一 `surfaceId`）。
+   *
+   * 单极点而不是批量：原生 sidecar 的 `setSurfacePole` 是一次调用一个极点，
+   * 批量编辑无法在该协议上做到"全成或全不改"；把非原子语义藏进数组 API
+   * 会让失败后"改了哪几个"变得不可判断。
+   */
+  setGeoSurfacePole(
+    surfaceId: GeoSurfaceId,
+    edit: GeoSurfacePoleEdit,
+  ): Promise<GeoSurfaceControlNet>
+  /**
+   * 从未修剪曲面重建面并网格化。
+   *
+   * 只对 {@link createGeoBsplineSurface} 造出的曲面有效；不存在时
+   * `solid-body-not-found`。曲面保留，结果是一次性的面句柄 + 网格。
+   */
+  untrimGeoSurface(
+    surfaceId: GeoSurfaceId,
+    options?: GeoUntrimOptions,
+  ): Promise<GeoUntrimmedFace>
+}
+
 /* ─────────────────────── 几何曲线（P170/M2b） ─────────────────────── */
 
 /**
