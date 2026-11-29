@@ -77,6 +77,205 @@ const shell = createShell({
   subtitle: 'Building-in-One',
 })
 
+/* ── 免责声明与法律声明入口（P224）────────────────────────────────
+ *
+ * 为什么放在**应用宿主**而不是 `bio-ui` 机制层：免责声明是产品/法务口径
+ * （哪些场景不能签字、AI 数据会发给谁），外壳只提供样式 token 与对话框
+ * 机制；把法务文案写进 UI 机制层会让换宿主的第三方也继承这套声明。
+ *
+ * 交互上刻意**不做首次启动强制模态**：模态会挡住既有验收脚本与首次操作，
+ * 而"用户已经知道"之后仍需要入口可找回——所以做成状态栏上方的一条常驻条，
+ * 可收起，收起状态写 localStorage；同时状态栏永远保留「法律声明」按钮。
+ * 这不是"以后再说"的占位：收起后的入口就是状态栏那一项，不需要 Help 菜单。
+ */
+
+/** 收起状态的持久化 key：只记布尔，不记文案版本（文案改动不影响用户选择）。 */
+const LEGAL_NOTICE_STORAGE_KEY = 'bio.legal-notice.collapsed.v1'
+/** 对话框 id：与 `openDialog` 的"同 id 只开一个"契约一致。 */
+const LEGAL_NOTICE_DIALOG_ID = 'bio.legal-notice'
+/**
+ * 版本号：与根 `package.json` 的 `version` 同步。
+ *
+ * 为什么不从运行时取：客户端模块是服务端原样下发的浏览器模块，没有构建期
+ * 注入点，`/api/profile` 也不带版本；这里不编造构建时间，只显示可核对的版本。
+ */
+const LEGAL_NOTICE_VERSION = '0.1.0'
+/** 根节点上的类：仅当常驻条可见时把 toast 抬高，避免盖住免责声明。 */
+const LEGAL_NOTICE_ROOT_CLASS = 'bio-has-legal-notice'
+
+/** @type {HTMLElement | null} 常驻条节点；宿主没有状态栏时保持 null。 */
+let legalNoticeBanner = null
+
+/** 读取"用户已收起"；隐私模式/配额异常时按未收起处理（宁可多显示一次）。 */
+function readLegalNoticeCollapsed() {
+  try {
+    return globalThis.localStorage?.getItem(LEGAL_NOTICE_STORAGE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+/** 写入收起状态；存储不可用时静默（不能因为记忆失败而让收起操作失效）。 */
+function writeLegalNoticeCollapsed(collapsed) {
+  try {
+    if (collapsed) globalThis.localStorage?.setItem(LEGAL_NOTICE_STORAGE_KEY, '1')
+    else globalThis.localStorage?.removeItem(LEGAL_NOTICE_STORAGE_KEY)
+  } catch {
+    // 见上：存储只是"记住"，不是显示的前提。
+  }
+}
+
+/**
+ * 应用常驻条可见性。
+ *
+ * `persist` 只在用户点「收起」时写：首次打开读到已收起的状态不应该反过来
+ * 覆盖它，否则"清掉 localStorage 后重开"与"用户主动收起"就分不清了。
+ */
+function applyLegalNoticeVisibility(visible, { persist = false } = {}) {
+  if (legalNoticeBanner !== null) legalNoticeBanner.hidden = visible !== true
+  const root = document.getElementById('root')
+  if (root !== null) root.classList.toggle(LEGAL_NOTICE_ROOT_CLASS, visible === true)
+  if (persist) writeLegalNoticeCollapsed(visible !== true)
+}
+
+/** 创建状态栏上方的常驻条；返回 null 表示当前 DOM 没有可插入的位置。 */
+function createLegalNoticeBanner() {
+  const host = document.querySelector('.bio-status-host')
+  if (host === null) return null
+  const banner = document.createElement('div')
+  banner.className = 'bio-legal-notice'
+  banner.dataset.role = 'legal-banner'
+  // `note` 而不是 `alert`：它不打断阅读，也不进 live region 反复播报。
+  banner.setAttribute('role', 'note')
+  banner.setAttribute('aria-label', '免责声明')
+  const text = document.createElement('span')
+  text.className = 'bio-legal-notice-text'
+  // 句末的「·」为后面的「详情」按钮做视觉分隔；按钮文字本身也是验收定位点。
+  text.textContent = '工程辅助软件 · 不用于施工图审查/签字 · 结果须由注册工程师复核 · '
+  const detail = document.createElement('button')
+  detail.type = 'button'
+  detail.className = 'bio-legal-notice-detail'
+  detail.dataset.role = 'legal-detail'
+  detail.textContent = '详情'
+  detail.title = '查看完整法律声明'
+  detail.setAttribute('aria-haspopup', 'dialog')
+  detail.addEventListener('click', () => openLegalNotice(detail))
+  const dismiss = document.createElement('button')
+  dismiss.type = 'button'
+  dismiss.className = 'bio-legal-notice-dismiss'
+  dismiss.dataset.role = 'legal-dismiss'
+  dismiss.textContent = '收起'
+  dismiss.title = '收起底部提示；仍可从状态栏「法律声明」打开'
+  dismiss.setAttribute('aria-label', '收起免责声明')
+  dismiss.addEventListener('click', () => applyLegalNoticeVisibility(false, { persist: true }))
+  banner.append(text, detail, dismiss)
+  host.insertBefore(banner, host.firstChild)
+  return banner
+}
+
+/** 法律声明的一节：标题 + 若干段。用类而不是内联样式，样式归 bio-ui。 */
+function appendLegalSection(doc, body, heading, paragraphs) {
+  const section = doc.createElement('section')
+  section.className = 'bio-legal-section'
+  const title = doc.createElement('h3')
+  title.className = 'bio-legal-heading'
+  title.textContent = heading
+  section.append(title)
+  for (const paragraph of paragraphs) {
+    const node = doc.createElement('p')
+    node.className = 'bio-legal-text'
+    node.textContent = paragraph
+    section.append(node)
+  }
+  body.append(section)
+}
+
+/**
+ * 打开法律声明对话框（`role=dialog` + `data-role="legal-notice"`）。
+ *
+ * 用平台 `openDialog`（非原生 alert）是为了拿到统一的 Esc 关闭、焦点陷阱、
+ * 深色主题与位置记忆；`modal` 只是**打开期间**拦交互，常驻条本身仍是非模态的。
+ *
+ * @param {HTMLElement | null} [trigger] 打开它的按钮：关闭后把焦点还回去。
+ */
+function openLegalNotice(trigger = null) {
+  let handle
+  try {
+    handle = openDialog({
+      id: LEGAL_NOTICE_DIALOG_ID,
+      title: '法律声明',
+      description: '工程辅助软件的使用边界与责任说明',
+      width: 620,
+      height: 560,
+      modal: true,
+      initialFocus: 'primary',
+      onClose: () => {
+        // 关闭后回到打开它的按钮：键盘用户不会"丢了焦点"。
+        if (trigger !== null && trigger.isConnected) trigger.focus()
+      },
+    })
+  } catch (error) {
+    shell.notify(`打开法律声明失败：${error.message}`, 'error')
+    return
+  }
+  // 稳定钩子：验收与样式都按角色定位，不依赖对话框 id。
+  handle.root.dataset.role = 'legal-notice'
+  // 同一 id 重复打开时 openDialog 只把已有窗口提到最上层；正文/页脚已经建好，
+  // 再 append 一遍会叠出两个关闭按钮。
+  if (handle.footer.childNodes.length > 0) return
+  const doc = handle.root.ownerDocument ?? document
+  handle.body.classList.add('bio-legal-dialog')
+
+  appendLegalSection(doc, handle.body, '无担保', [
+    '本软件按“现状”提供，不附带任何明示或默示担保，包括但不限于适销性、特定用途适用性与不侵权担保。',
+    '计算结果、规范验算与导出文件都可能因模型、参数、版本或环境差异而不准确；请在采用前自行验证。',
+  ])
+  appendLegalSection(doc, handle.body, '不用于施工图审查、签字与验收', [
+    '本软件是工程辅助工具，不得用于施工图审查、签字或工程验收，也不替代注册工程师的判断与法定签章。',
+  ])
+  appendLegalSection(doc, handle.body, '结果必须由注册工程师复核', [
+    '结构计算、规范验算、AI 输出与导出文件均可能存在错误或遗漏，必须由具备相应资格的注册工程师独立复核后方可用于工程。',
+  ])
+  appendLegalSection(doc, handle.body, 'AI 助手与数据发送', [
+    'AI 输出可能出错，需人工复核；对话内容会发送给模型提供方（如 DeepSeek 等）用于生成回答。',
+    '请勿在对话中提交依法或依合同不得外传的数据；AI 生成的提案仍需用户在界面上确认后才会写入。',
+  ])
+  appendLegalSection(doc, handle.body, '项目数据与第三方许可', [
+    '用户对项目数据的合法性、准确性以及上传、导出行为负责。',
+    '第三方组件的许可与版权声明见仓库根目录的 NOTICE；若发行包附带 THIRD_PARTY_LICENSES，以该清单为准。',
+  ])
+
+  const meta = doc.createElement('p')
+  meta.className = 'bio-legal-meta'
+  meta.dataset.role = 'legal-version'
+  meta.textContent = `版本 ${LEGAL_NOTICE_VERSION}`
+  handle.body.append(meta)
+
+  const closeButton = doc.createElement('button')
+  closeButton.type = 'button'
+  closeButton.className = 'bio-legal-close is-primary'
+  closeButton.dataset.role = 'legal-close'
+  closeButton.textContent = '关闭'
+  closeButton.addEventListener('click', () => handle.close())
+  handle.footer.append(closeButton)
+  // 正文是 openDialog 返回后才填的：首帧焦点会落在窗口本身，填完再聚焦到关闭按钮。
+  handle.focusInitial()
+}
+
+legalNoticeBanner = createLegalNoticeBanner()
+applyLegalNoticeVisibility(!readLegalNoticeCollapsed())
+// 状态栏入口**不受收起状态影响**：收起后用户仍能打开法律声明（本任务的核心
+// 要求）。放在状态项区（不是 leading），避免挤掉模型锁这类"状态即入口"的项。
+shell.registerStatusItem({
+  id: 'bio.legal.notice',
+  commandId: 'bio.legal.notice',
+  text: () => '法律声明',
+  title: () => '查看法律声明（免责声明、AI 与导出合规提示）',
+  order: 900,
+  // 外壳的 onClick 不带事件对象：按稳定钩子取回按钮，关闭后把焦点还给它。
+  onClick: () => openLegalNotice(document.querySelector('[data-command="bio.legal.notice"]')),
+})
+
 /**
  * 提供给客户端插件的 facade：插件只依赖这些，不依赖应用内部模块。
  *
