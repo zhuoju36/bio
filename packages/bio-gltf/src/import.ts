@@ -1382,7 +1382,16 @@ export function importGltf(bytes: Uint8Array): ImportGltfResult {
   const scene = selectedScene(json)
   const layers = restoreLayers(json, scene, warnings)
 
-  const counters: GeoCounters = { point: 0, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 0 }
+  const counters: GeoCounters = {
+    point: 0,
+    curve: 0,
+    surface: 0,
+    mesh: 0,
+    annotation: 0,
+    // glTF 没有块对象：导入不产生块，计数器从 0 起（P237/B1）。
+    block: 0,
+    layer: 0,
+  }
   // 图层计数器按“已用过的最大编号”推进，保证后续新建层不会与 extras 里的 id 撞车。
   let layerNumber = layers.layers.length
   for (const layer of layers.layers) {
