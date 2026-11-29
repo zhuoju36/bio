@@ -48,6 +48,8 @@ export interface OcctShape extends OcctDeletable {
   ShapeType(): OcctEnumValue
   Orientation_1(): OcctEnumValue
   IsSame(other: OcctShape): boolean
+  /** `TopoDS_Shape.Reverse()`：翻转朝向（不改坐标），用于曲面方向翻转。 */
+  Reverse(): void
 }
 
 /**

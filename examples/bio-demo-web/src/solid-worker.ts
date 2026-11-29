@@ -760,6 +760,62 @@ function collectEdges(oc: OcctModule, shape: OcctShape, chord: number): MeshEdge
 }
 
 /**
+ * 接缝边数量：同一张 face 内出现两次的边（`IsSame`）就是闭合面的接缝。
+ *
+ * `TopExp_Explorer` 从整体形状遍历 EDGE 只给唯一的一条，数不出“被同一张面
+ * 用两次”；这里逐面遍历，面内重复的边才计为接缝。实测整圆旋转面
+ * （r=1..2、h=2）有 2 条接缝（内外两个闭合面各一条），与 Rhino 的 Seam
+ * 概念一致。只做检测，不改几何——调整接缝需要 NURBS 控制网（native-only）。
+ */
+function seamEdgeCount(oc: OcctModule, shape: OcctShape): number {
+  let seams = 0
+  const faceExplorer = new oc.TopExp_Explorer_2(
+    shape,
+    oc.TopAbs_ShapeEnum.TopAbs_FACE,
+    oc.TopAbs_ShapeEnum.TopAbs_SHAPE,
+  )
+  try {
+    while (faceExplorer.More()) {
+      const rawFace = faceExplorer.Current()
+      const face = oc.TopoDS.Face_1(rawFace)
+      safeDelete(rawFace)
+      const edges: OcctShape[] = []
+      const edgeExplorer = new oc.TopExp_Explorer_2(
+        face,
+        oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+        oc.TopAbs_ShapeEnum.TopAbs_SHAPE,
+      )
+      try {
+        while (edgeExplorer.More()) {
+          const rawEdge = edgeExplorer.Current()
+          const edge = oc.TopoDS.Edge_1(rawEdge)
+          safeDelete(rawEdge)
+          let duplicate = false
+          for (const previous of edges) {
+            if (previous.IsSame(edge)) {
+              duplicate = true
+              break
+            }
+          }
+          if (duplicate) seams += 1
+          else edges.push(edge)
+          if (duplicate) safeDelete(edge)
+          edgeExplorer.Next()
+        }
+      } finally {
+        safeDelete(edgeExplorer)
+        for (const edge of edges) safeDelete(edge)
+        safeDelete(face)
+      }
+      faceExplorer.Next()
+    }
+  } finally {
+    safeDelete(faceExplorer)
+  }
+  return seams
+}
+
+/**
  * 网格化。返回 `MeshData` + 面数；`edges` 从 B-Rep 边离散（不是网格边界），
  * 这样直线/圆弧在低 LOD 下也不会变成锯齿。
  */
@@ -767,7 +823,7 @@ function tessellateShape(
   oc: OcctModule,
   shape: OcctShape,
   options: TessellationOptions | undefined,
-): { mesh: MeshData; faceCount: number; triangleCount: number } {
+): { mesh: MeshData; faceCount: number; triangleCount: number; seamCount: number } {
   const resolved = resolveTessellationOptions(options)
   if (!resolved.ok) throw resolved.error
   const { chord, angle } = resolved.value
@@ -917,7 +973,7 @@ function tessellateShape(
     const first = issues[0]
     throw solidError('solid-invalid-mesh', first?.message ?? '网格结构不自洽', first?.field)
   }
-  return { mesh, faceCount, triangleCount: indices.length / 3 }
+  return { mesh, faceCount, triangleCount: indices.length / 3, seamCount: seamEdgeCount(oc, shape) }
 }
 
 function opTessellate(oc: OcctModule, payload: unknown): unknown {
@@ -1730,17 +1786,44 @@ function makeSweepSurface(
   }
 }
 
+/** 两条开放边界 → 直纹面（`BRepOffsetAPI_ThruSections`，非实体、非闭合）。 */
+function makeRuledSurface(
+  oc: OcctModule,
+  boundaries: readonly (readonly Vec3[])[],
+): OcctShape {
+  const maker = new oc.BRepOffsetAPI_ThruSections(false, false, 1e-6)
+  const wires: OcctWire[] = []
+  try {
+    for (const boundary of boundaries) {
+      const wire = makeWireShape(oc, boundary, false)
+      wires.push(wire)
+      maker.AddWire(wire)
+    }
+    maker.CheckCompatibility(true)
+    maker.Build()
+    return shapeOfMaker(maker, '直纹面')
+  } finally {
+    for (const wire of wires) safeDelete(wire)
+    safeDelete(maker)
+  }
+}
+
 /**
- * 四条边界折线 → 一张填充面（`BRepOffsetAPI_MakeFilling`）。
+ * 2–4 条边界折线 → 一张面（Rhino `EdgeSrf` 的 2–4 边语义）。
  *
- * 每条边界按折线逐段建边，全部以 `GeomAbs_C0` 约束加入；折线首尾相接由
- * `parseGeoSurfaceSpec` 之外的 OCCT 容差负责（不相接时 Build 失败 → 422）。
- * 10 个构造参数是 OCCT 默认值的展开（embind 无默认参数，spike 实测）。
+ * - 2 条：`BRepOffsetAPI_ThruSections(false, false, 1e-6)` + 两条开放 wire，
+ *   得到直纹面（实测 4 m × 2 m 两条平行线面积 8、1 面、valid）；
+ * - 3–4 条：`BRepOffsetAPI_MakeFilling` 逐段建边、全部以 `GeomAbs_C0` 约束
+ *   加入；实测三角形边界面积 8、1 面、valid。
+ *
+ * 折线首尾相接由 OCCT 容差负责（不相接时 Build 失败 → 422）。10 个构造参数
+ * 是 OCCT 默认值的展开（embind 无默认参数，spike 实测）。
  */
 function makePatchSurface(
   oc: OcctModule,
   boundaries: readonly (readonly Vec3[])[],
 ): OcctShape {
+  if (boundaries.length === 2) return makeRuledSurface(oc, boundaries)
   const maker = new oc.BRepOffsetAPI_MakeFilling(
     3, // Degree
     15, // NbPtsOnCur
@@ -1893,7 +1976,11 @@ function opSurfaceTessellate(oc: OcctModule, payload: unknown): unknown {
   const entry = geoSurfaceEntry(surfaceId)
   const options = record.options === undefined ? undefined : (record.options as TessellationOptions)
   const result = tessellateShape(oc, entry.shape, options)
-  return { mesh: result.mesh, faceCount: result.faceCount } satisfies GeoSurfaceTessellation
+  return {
+    mesh: result.mesh,
+    faceCount: result.faceCount,
+    seamCount: result.seamCount,
+  } satisfies GeoSurfaceTessellation
 }
 
 function opSurfaceDispose(payload: unknown): unknown {
@@ -2354,6 +2441,19 @@ function applyOffset(oc: OcctModule, shape: OcctShape, distance: number): OcctSh
 }
 
 /**
+ * 翻转朝向：`TopoDS_Shape.Reverse()`。
+ *
+ * 不是镜像（不改坐标、不改面积/体积），只把面/壳的 orientation 反过来；实测
+ * 4×2 平面的 area 仍为 8、orientation 从 0 变 1。网格法向由
+ * `tessellateShape` 按 orientation 交换三角形绕序，所以翻转后显示的法向也反了。
+ * 退化/空形状在 `finishBrep` 统一拒绝。
+ */
+function applyFlip(shape: OcctShape): OcctShape {
+  shape.Reverse()
+  return shape
+}
+
+/**
  * 加厚：面/壳体 → 实体（`MakeThickSolidBySimple`）。
  *
  * 方向按面的法向：先试 `-thickness`（实测 4×2 平面得到 z∈[-0.1,0]、体积
@@ -2510,7 +2610,11 @@ function opBrepTessellate(oc: OcctModule, payload: unknown): unknown {
   const entry = brepEntry(brepId)
   const options = record.options === undefined ? undefined : (record.options as TessellationOptions)
   const result = tessellateShape(oc, entry.shape, options)
-  return { mesh: result.mesh, faceCount: result.faceCount } satisfies GeoSurfaceTessellation
+  return {
+    mesh: result.mesh,
+    faceCount: result.faceCount,
+    seamCount: result.seamCount,
+  } satisfies GeoSurfaceTessellation
 }
 
 function opBrepDispose(payload: unknown): unknown {
@@ -2893,9 +2997,9 @@ function applyTrimByCurves(
 function applySurfaceChain(
   oc: OcctModule,
   steps: readonly GeoBrepChainStep[],
-): { shape: OcctShape; kind: 'trim' | 'sew' } {
+): { shape: OcctShape; kind: 'trim' | 'sew' | 'offset' | 'shell' | 'flip' } {
   const stack: OcctShape[] = []
-  let kind: 'trim' | 'sew' | null = null
+  let kind: 'trim' | 'sew' | 'offset' | 'shell' | 'flip' | null = null
   try {
     for (let index = 0; index < steps.length; index += 1) {
       const step = steps[index]
@@ -2921,6 +3025,57 @@ function applySurfaceChain(
         }
         stack.push(trimmed)
         kind = 'trim'
+        continue
+      }
+      if (step.type === 'offset') {
+        const source = stack.pop()
+        if (source === undefined) {
+          throw solidError(
+            'solid-invalid-parameter',
+            `重建链第 ${index} 步是 offset，但没有可偏移的来源曲面`,
+            'steps',
+          )
+        }
+        let offset: OcctShape
+        try {
+          offset = applyOffset(oc, source, step.distance)
+        } finally {
+          safeDelete(source)
+        }
+        stack.push(offset)
+        kind = 'offset'
+        continue
+      }
+      if (step.type === 'shell') {
+        const source = stack.pop()
+        if (source === undefined) {
+          throw solidError(
+            'solid-invalid-parameter',
+            `重建链第 ${index} 步是 shell，但没有可加厚的来源曲面`,
+            'steps',
+          )
+        }
+        let shell: OcctShape
+        try {
+          shell = applyThicken(oc, source, step.thickness)
+        } finally {
+          safeDelete(source)
+        }
+        stack.push(shell)
+        kind = 'shell'
+        continue
+      }
+      if (step.type === 'flip') {
+        const source = stack.pop()
+        if (source === undefined) {
+          throw solidError(
+            'solid-invalid-parameter',
+            `重建链第 ${index} 步是 flip，但没有可翻转的来源曲面`,
+            'steps',
+          )
+        }
+        stack.push(applyFlip(source))
+        kind = 'flip'
         continue
       }
       const sources = stack.splice(stack.length - step.sourceCount, step.sourceCount)

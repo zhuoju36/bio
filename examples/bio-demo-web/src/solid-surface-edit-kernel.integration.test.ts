@@ -515,4 +515,132 @@ describe('OCCT 曲面缝合 / 按平面修剪内核（真机，M3 收尾）', ()
     aliveBodies.delete(box.bodyId)
     assert.equal(await disposeSurface(square.surfaceId), true)
   })
+
+  test('S4 偏移链：+0.5 平移 0.5 m、面积不变；-0.5 反向；零距离 400', async () => {
+    const base = await createSurface({ kind: 'planar', points: RECT_A })
+    for (const [distance, z] of [
+      [0.5, 0.5],
+      [-0.5, -0.5],
+    ] as const) {
+      const result = await kernel.buildGeoSurfaceChain([
+        { type: 'surface', spec: { kind: 'planar', points: RECT_A } },
+        { type: 'offset', distance },
+      ])
+      aliveBreps.add(result.brepId)
+      assert.equal(result.kind, 'offset')
+      close(result.area, 8, 1e-9, `偏移 ${distance} 面积`)
+      boundsNear(result.bounds, { min: [0, 0, z], max: [4, 2, z] })
+      assert.equal(await disposeBrep(result.brepId), true)
+    }
+    // 基础曲面还是 4×2 平面：偏移不改源曲面。
+    assert.equal(base.kind, 'planar')
+    await assert.rejects(
+      () =>
+        kernel.buildGeoSurfaceChain([
+          { type: 'surface', spec: { kind: 'planar', points: RECT_A } },
+          { type: 'offset', distance: 0 },
+        ]),
+      invalidParameter('steps[1].distance'),
+    )
+    assert.equal(await disposeSurface(base.surfaceId), true)
+  })
+
+  test('S4 壳链：4×2 面 0.1 壁厚 → 体积 0.8、面积 17.2、6 面、valid', async () => {
+    const result = await kernel.buildGeoSurfaceChain([
+      { type: 'surface', spec: { kind: 'planar', points: RECT_A } },
+      { type: 'shell', thickness: 0.1 },
+    ])
+    aliveBreps.add(result.brepId)
+    assert.equal(result.kind, 'shell')
+    close(result.area, 17.2, 1e-9, '壳面积')
+    close(result.volume ?? 0, 0.8, 1e-9, '壳体积')
+    assert.equal(result.faceCount, 6)
+    assert.equal(result.valid, true)
+    await assert.rejects(
+      () =>
+        kernel.buildGeoSurfaceChain([
+          { type: 'surface', spec: { kind: 'planar', points: RECT_A } },
+          { type: 'shell', thickness: -0.1 },
+        ]),
+      invalidParameter('steps[1].thickness'),
+    )
+    assert.equal(await disposeBrep(result.brepId), true)
+  })
+
+  test('S4 翻转链：面积/包围盒不变，法向 z 分量变负', async () => {
+    const result = await kernel.buildGeoSurfaceChain([
+      { type: 'surface', spec: { kind: 'planar', points: RECT_A } },
+      { type: 'flip' },
+    ])
+    aliveBreps.add(result.brepId)
+    assert.equal(result.kind, 'flip')
+    close(result.area, 8, 1e-9, '翻转面积')
+    boundsNear(result.bounds, { min: [0, 0, 0], max: [4, 2, 0] })
+    const mesh = await kernel.tessellateGeoBrep(result.brepId)
+    assert.ok(mesh.mesh.normals.length > 0)
+    // 平面面翻转后所有法向的 z 分量应为 -1（原为 +1）。
+    for (let index = 2; index < mesh.mesh.normals.length; index += 3) {
+      close(mesh.mesh.normals[index] ?? 0, -1, 1e-9, `翻转法向[${index}]`)
+    }
+    assert.equal(await disposeBrep(result.brepId), true)
+  })
+
+  test('S4 EdgeSrf：2 条直纹、3 条三角填充、4 条方形填充，面积均 8', async () => {
+    const edge2 = [
+      [[0, 0, 0], [4, 0, 0]],
+      [[0, 0, 2], [4, 0, 2]],
+    ] as const
+    const edge3 = [
+      [[0, 0, 0], [4, 0, 0]],
+      [[4, 0, 0], [2, 4, 0]],
+      [[2, 4, 0], [0, 0, 0]],
+    ] as const
+    const edge4 = [
+      [[0, 0, 0], [4, 0, 0]],
+      [[4, 0, 0], [4, 2, 0]],
+      [[4, 2, 0], [0, 2, 0]],
+      [[0, 2, 0], [0, 0, 0]],
+    ] as const
+    for (const boundaries of [edge2, edge3, edge4] as const) {
+      const surface = await createSurface({
+        kind: 'patch',
+        boundaries: boundaries.map((boundary) => [...boundary]),
+      })
+      assert.equal(surface.faceCount, 1)
+      close(surface.area, 8, 1e-6, `${boundaries.length} 条边界面积`)
+      await assert.rejects(
+        () =>
+          kernel.createGeoSurface({
+            kind: 'patch',
+            boundaries: [boundaries[0]!],
+          }),
+        invalidParameter('spec.boundaries'),
+      )
+      assert.equal(await disposeSurface(surface.surfaceId), true)
+    }
+  })
+
+  test('S4 接缝检测：整圆旋转面 seamCount = 2，平面为 0', async () => {
+    const revolve = await createSurface({
+      kind: 'revolve',
+      profile: [
+        [1, 0, 0],
+        [2, 0, 0],
+        [2, 0, 2],
+        [1, 0, 2],
+      ],
+      axisOrigin: [0, 0, 0],
+      axisDirection: [0, 0, 1],
+      angle: Math.PI * 2,
+    })
+    close(revolve.area, 56.548667764616276, 1e-6, '旋转面面积')
+    const mesh = await kernel.tessellateGeoSurface(revolve.surfaceId)
+    assert.equal(mesh.seamCount, 2)
+    assert.equal(await disposeSurface(revolve.surfaceId), true)
+
+    const planar = await createSurface({ kind: 'planar', points: RECT_A })
+    const planarMesh = await kernel.tessellateGeoSurface(planar.surfaceId)
+    assert.equal(planarMesh.seamCount, 0)
+    assert.equal(await disposeSurface(planar.surfaceId), true)
+  })
 })
