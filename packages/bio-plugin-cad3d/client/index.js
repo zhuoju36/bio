@@ -36,6 +36,8 @@ import {
   joinPolylines,
   joinUnavailableReason,
   meshSelectionReason,
+  nurbsInfoTarget,
+  nurbsWeightTarget,
   projectToCurveTarget,
   selectedCurveObjects,
   selectedMeshObjects,
@@ -122,6 +124,8 @@ import {
   openMeshRemeshDialog,
   openMeshSimplifyDialog,
   openMovePointDialog,
+  openNurbsDialog,
+  openNurbsWeightDialog,
   openPointDialog,
   openRevolveSurfaceDialog,
   openSectionDialog,
@@ -156,17 +160,20 @@ import {
 import {
   collectBounds,
   currentLayer,
+  describeObject,
   findObject,
   formatArea,
   formatNumber,
   formatVolume,
   layerRows,
   meshAverageEdgeLength,
+  sampleCurveObject,
   selectionSummary,
 } from './geo-model.js'
 import { GEO_PANEL_STYLES, createGeoObjectsPanel } from './geo-panel.js'
 import { threeDmImportSummary, threeDmWarningMessage } from './geo-3dm.js'
 import { createCadClientTools } from './geo-ai-client-tools.js'
+import { formatNurbsCurveInfo } from './geo-nurbs.js'
 import { createGeoCurveSession } from './geo-curve-session.js'
 import { createGeoMeshSession } from './geo-mesh-session.js'
 import {
@@ -1030,6 +1037,8 @@ export default {
           openExtrudeSurfaceDialog(api, { session: geoSession, profile }),
         revolveSurface: (profile) =>
           openRevolveSurfaceDialog(api, { session: geoSession, profile }),
+        // NURBS 极点拾取结束后才输入次数；节点由对话框按 clamped uniform 推导。
+        nurbs: (pointIds) => openNurbsDialog(api, { session: geoSession, pointIds }),
       },
     })
 
@@ -2099,6 +2108,24 @@ export default {
         startArc: () => pickController.startArc(),
         startEllipse: () => pickController.startEllipse(),
         startSpline: () => pickController.startSpline(),
+        startNurbs: () => pickController.startNurbs(),
+        /** 权重编辑：命令层先定“哪条曲线 + 第几个极点”，对话框只收权重。 */
+        nurbsWeight: () => {
+          const target = nurbsWeightTarget(geoSession.getState())
+          if (target.ok !== true) return { ok: false, message: target.message }
+          return openNurbsWeightDialog(api, {
+            session: geoSession,
+            objectId: target.curve.id,
+            pointIndex: target.pointIndex,
+          })
+        },
+        /** 只读信息：不写文档、不入 undo。 */
+        nurbsInfo: () => {
+          const target = nurbsInfoTarget(geoSession.getState())
+          if (target.ok !== true) return { ok: false, message: target.message }
+          notify(formatNurbsCurveInfo(target.curve), 'info')
+          return { ok: true, objectId: target.curve.id }
+        },
         movePoint: () => {
           const state = geoSession.getState()
           const target = selectedObject(state)
@@ -4169,6 +4196,26 @@ export default {
         controlPointGroups(geoSession.getState().document, objectId),
       controlNetSegments: (objectId) =>
         controlNetSegments(geoSession.getState().document, objectId),
+      // NURBS（阶段 B）：摘要 + 采样折线 + 控制点组/控制网，验收不必再读内部结构。
+      // 实际画出的曲线（非模型数据）：验收确认 NURBS 确实进入绘制层。
+      drawnCurves: () => geoOverlay?.curveInfo?.() ?? null,
+      nurbs: (objectId) => {
+        const state = geoSession.getState()
+        const id =
+          typeof objectId === 'string' && objectId !== '' ? objectId : state.selectedId
+        const object = findObject(state.document, id)
+        if (object === undefined || object.kind !== 'nurbs-curve') return null
+        const groupInfo = controlPointGroups(state.document, object.id)
+        return {
+          objectId: object.id,
+          summary: describeObject(state.document, object.id),
+          sample: sampleCurveObject(state.document, object),
+          groups: groupInfo.groups,
+          editable: groupInfo.editable,
+          reason: groupInfo.reason,
+          netSegments: controlNetSegments(state.document, object.id),
+        }
+      },
       pickMeshFaceAt: (x, y, objectId) =>
         geoOverlay === null ? null : geoOverlay.pickMeshFaceAt?.(x, y, objectId) ?? null,
       selectInRect: (drag, modifiers) =>

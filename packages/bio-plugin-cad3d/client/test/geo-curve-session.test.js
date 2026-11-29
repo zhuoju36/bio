@@ -416,3 +416,70 @@ test('投影：内核 422 原文透出；坏响应判 curve-invalid-response', a
   assert.equal(invalid.code, 'curve-invalid-response')
   assert.match(invalid.message, /投影结果不完整/)
 })
+
+/* ─────────────────── 真 NURBS 曲线（阶段 B） ─────────────────── */
+
+/** 非周期二次 NURBS：3 极点、knots [0,1]、mults [3,3]（与内核 spec 同形）。 */
+const NURBS_SPEC = {
+  kind: 'nurbs',
+  degree: 2,
+  poles: [
+    [0, 0, 0],
+    [2, 2, 0],
+    [4, 0, 0],
+  ],
+  knots: [0, 1],
+  multiplicities: [3, 3],
+  periodic: false,
+}
+
+function makeNurbsDocument(weights) {
+  return {
+    format: 'bio-arch',
+    version: 1,
+    units: 'm',
+    tolerance: 1e-6,
+    counters: { point: 3, curve: 1, surface: 0 },
+    objects: [
+      { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
+      { kind: 'point', id: 'pt-2', point: [2, 2, 0] },
+      { kind: 'point', id: 'pt-3', point: [4, 0, 0] },
+      {
+        kind: 'nurbs-curve',
+        id: 'cv-1',
+        degree: 2,
+        controlPoints: ['pt-1', 'pt-2', 'pt-3'],
+        ...(weights === undefined ? {} : { weights }),
+        knots: [0, 1],
+        multiplicities: [3, 3],
+        periodic: false,
+      },
+    ],
+  }
+}
+
+test('NURBS：定义签名包含 degree/极点/权重/节点，ensure 把 kind=nurbs 交给内核', async () => {
+  const plain = makeNurbsDocument()
+  const signature = curveDefinitionSignature(plain, plain.objects[3])
+  assert.match(signature, /^nurbs\|2\|/)
+  assert.match(signature, /\[0,0,0\]/)
+  assert.match(signature, /none\|/)
+  const weighted = makeNurbsDocument([1, 0.5, 1])
+  assert.notEqual(curveDefinitionSignature(weighted, weighted.objects[3]), signature)
+  const moved = makeNurbsDocument()
+  moved.objects[1].point = [2, 5, 0]
+  assert.notEqual(curveDefinitionSignature(moved, moved.objects[3]), signature)
+
+  const mock = mockFetch({ steps: [{ type: 'base', spec: NURBS_SPEC }] })
+  const session = createGeoCurveSession({ fetchImpl: mock.fetchImpl })
+  await session.sync(plain)
+  const projected = await session.projectPointToCurve('cv-1', [1, 1, 0])
+  assert.equal(projected.ok, true)
+  assert.deepEqual(mock.paths(), [
+    `${GEO_CURVE_ENDPOINTS.spec}?objectId=cv-1`,
+    GEO_CURVE_ENDPOINTS.create,
+    GEO_CURVE_ENDPOINTS.project,
+  ])
+  assert.deepEqual(mock.calls[1].body, NURBS_SPEC)
+  assert.equal(projected.curveId, 'curve-1')
+})
