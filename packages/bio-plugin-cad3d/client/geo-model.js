@@ -30,6 +30,7 @@ import {
   isAnnotationKind,
   resolveAnnotation,
 } from './geo-annotation.js'
+import { buildMeshTopology } from './geo-mesh-topology.js'
 import { nurbsPolylineLength, nurbsWeightsOf, sampleNurbsPoints } from './geo-nurbs.js'
 
 /** 对象类型 → 中文名（面板、错误信息、拾取提示共用）。 */
@@ -2076,6 +2077,42 @@ export function meshVolumeOf(def) {
   return Math.abs(total) / 6
 }
 
+/**
+ * 网格表面积（m²）：每个三角形面积和（`|cross(b-a, c-a)| / 2`）。
+ *
+ * 与内核 `/api/mesh/measure` 的 `area` 同口径（三角化后的离散面积）；开放网格
+ * 也有定义，所以面板在 measured 未就绪时用它兜底，并保留 `kernelArea` 优先。
+ */
+export function meshAreaOf(def) {
+  const geometry = decodeMeshGeometry(def)
+  if (geometry === null) return undefined
+  const { positions, indices } = geometry
+  if (positions.length % 3 !== 0 || indices.length % 3 !== 0) return undefined
+  const vertexCount = positions.length / 3
+  let total = 0
+  for (let index = 0; index + 2 < indices.length; index += 3) {
+    const ia = indices[index]
+    const ib = indices[index + 1]
+    const ic = indices[index + 2]
+    if (ia >= vertexCount || ib >= vertexCount || ic >= vertexCount) continue
+    const ax = positions[ia * 3]
+    const ay = positions[ia * 3 + 1]
+    const az = positions[ia * 3 + 2]
+    const abx = positions[ib * 3] - ax
+    const aby = positions[ib * 3 + 1] - ay
+    const abz = positions[ib * 3 + 2] - az
+    const acx = positions[ic * 3] - ax
+    const acy = positions[ic * 3 + 1] - ay
+    const acz = positions[ic * 3 + 2] - az
+    const crossX = aby * acz - abz * acy
+    const crossY = abz * acx - abx * acz
+    const crossZ = abx * acy - aby * acx
+    const area = Math.hypot(crossX, crossY, crossZ) / 2
+    if (Number.isFinite(area)) total += area
+  }
+  return total
+}
+
 /** 网格统计（面板属性）：计数优先用文档字段（合法文档与解码一致）。 */
 export function meshStatsOf(def) {
   const geometry = decodeMeshGeometry(def)
@@ -2086,11 +2123,22 @@ export function meshStatsOf(def) {
   const triangleCount = Number.isFinite(def.triangleCount)
     ? def.triangleCount
     : Math.floor(geometry.indices.length / 3)
+  // P240：边/边界边/非流形边来自客户端拓扑（与 bio-mesh 同口径），面积用
+  // 三角形面积和兜底；内核 measure 就绪时面板优先用内核面积（见 describeObject）。
+  const topology = buildMeshTopology(geometry.positions, geometry.indices)
   return {
     vertexCount,
     triangleCount,
+    ...(topology === null
+      ? {}
+      : {
+          edgeCount: topology.edgeCount,
+          boundaryEdgeCount: topology.boundaryEdgeCount,
+          nonManifoldEdgeCount: topology.nonManifoldEdgeCount,
+        }),
     bounds: meshBoundsOf(def),
     volume: meshVolumeOf(def),
+    area: meshAreaOf(def),
   }
 }
 
@@ -2803,9 +2851,17 @@ export function describeObject(document, id, extras = {}) {
     if (stats !== undefined) {
       summary.vertexCount = stats.vertexCount
       summary.triangleCount = stats.triangleCount
+      if (Number.isFinite(stats.edgeCount)) summary.edgeCount = stats.edgeCount
+      if (Number.isFinite(stats.boundaryEdgeCount)) {
+        summary.boundaryEdgeCount = stats.boundaryEdgeCount
+      }
+      if (Number.isFinite(stats.nonManifoldEdgeCount)) {
+        summary.nonManifoldEdgeCount = stats.nonManifoldEdgeCount
+      }
       if (stats.bounds !== undefined) summary.meshBounds = stats.bounds
-      // 客户端离散体积：闭合网格上与内核 measure 同值，且不依赖内核是否就绪。
+      // 客户端离散体积/面积：闭合网格上与内核 measure 同值，且不依赖内核是否就绪。
       if (stats.volume !== undefined) summary.volume = stats.volume
+      if (stats.area !== undefined) summary.meshArea = stats.area
     }
     // 内核测量（第二参数 `extras.mesh`，来自 geo-mesh-session）：有就覆盖体积/
     // 面积/包围盒/流形；没有时内核专属字段保持缺省，面板显示「—」。
