@@ -209,6 +209,8 @@ import {
   openSelectFilterDialog,
   openSnapSettingsDialog,
   openSurfaceCreateDialog,
+  openSurfaceJoinDialog,
+  openSurfaceTrimCurveDialog,
   openSurfaceTrimDialog,
   openTransformDialog,
   parseCoordinate,
@@ -294,15 +296,20 @@ import { createSnapSettings, snapLabel } from './geo-snap.js'
 import { createGeoSession } from './geo-session.js'
 import {
   SURFACE_EDIT_LABELS,
+  buildJoinPayload,
   buildSewPayload,
   buildSurfaceCreatePayload,
+  buildTrimCurvePayload,
   createGeoSurfaceCommands,
   createGeoSurfaceCreateCommands,
   describeSurfaceCreateSelection,
   resolveSurfaceCreateSelection,
+  resolveTrimCutterPolygons,
   selectedSurfaceObjects,
   surfaceCreateReadyReason,
   surfaceEditReason,
+  surfaceHistoryReason,
+  surfaceHistorySelection,
   trimPlaneOf,
 } from './geo-surface-commands.js'
 import { createGeoSurfaceSession } from './geo-surface-session.js'
@@ -328,7 +335,11 @@ import {
   normalizeTransformOp,
   selectionCenter,
 } from './geo-transform.js'
-import { formatKernelStatusText, kernelStatusTone } from './solid-api.js'
+import {
+  formatKernelStatusText,
+  kernelCapabilitySummary,
+  kernelStatusTone,
+} from './solid-api.js'
 import { createSolidViewportPanel } from './viewport.js'
 
 /** 只使用 token 的样式；经宿主 `api.injectStylesOnce` 注入一次。 */
@@ -3918,6 +3929,27 @@ export default {
       return { ok: true, brepId: adopted.brepId, result, mesh: tessellated.mesh }
     }
 
+    /**
+     * 写文档之前用内核**预览**一条重建链（预览结果立即释放，不登记为 B-rep 结果）。
+     *
+     * S3 的 join / trim-curve 是"文档历史"操作：先把"如果写入会得到什么"在内核
+     * 里跑一遍，失败时零写入（来源曲面原样保留）；这与 p238 创建曲面的
+     * "非法选择零写入"同一口径。
+     */
+    async function previewSurfaceChain(steps, label) {
+      const preview = await brepSession.previewChain(steps)
+      if (preview.ok !== true) {
+        return {
+          ok: false,
+          message:
+            typeof preview.message === 'string' && preview.message !== ''
+              ? `${label}预览失败：${preview.message}`
+              : `${label}预览失败。`,
+        }
+      }
+      return { ok: true, result: preview.result }
+    }
+
     const surfaceActions = {
       sew: async () => {
         const target = requiredSurfaceObjects('sew')
@@ -3965,6 +3997,124 @@ export default {
           },
         })
         return open
+      },
+      join: async () => {
+        const before = surfaceHistorySelection(geoSession.getState())
+        return openSurfaceJoinDialog(api, {
+          sources: before.surfaces.map((object) => ({
+            id: object.id,
+            label: String(object.kind),
+          })),
+          perform: async () => {
+            // 对话框非模态：提交时按当前选择重新复核，不沿用打开窗口时的快照。
+            const current = geoSession.getState()
+            const reason = surfaceHistoryReason(current, session.getState(), 'join')
+            if (reason !== null) return { ok: false, message: reason }
+            const selection = surfaceHistorySelection(current)
+            const sources = selection.surfaces
+            const payload = buildJoinPayload(sources.map((object) => object.id))
+            if (payload.ok !== true) return payload
+
+            const steps = []
+            for (const object of sources) {
+              const chain = await surfaceSession.chainSteps(object.id)
+              if (chain.ok !== true) return chain
+              steps.push(...chain.steps)
+            }
+            steps.push({ type: 'sew', sourceCount: sources.length })
+            const preview = await previewSurfaceChain(steps, SURFACE_EDIT_LABELS.join)
+            if (preview.ok !== true) return preview
+
+            const created = await geoSession.create(payload.payload)
+            if (created.ok !== true) return created
+            if (typeof created.id === 'string' && created.id !== '') geoSession.select(created.id)
+            const result = preview.result ?? {}
+            const detail =
+              Number.isFinite(result.area) && Number.isFinite(result.faceCount)
+                ? `面积 ${formatArea(result.area)}、${result.faceCount} 面`
+                : '结果已写入文档'
+            notify(
+              `已连接 ${sources.length} 个曲面（${detail}）；来源保留，joined-surface ${String(created.id)} 一条 undo。`,
+              'info',
+            )
+            return { ok: true, id: created.id, payload: payload.payload }
+          },
+        })
+      },
+      trimCurve: async () => {
+        const before = surfaceHistorySelection(geoSession.getState())
+        const surface = before.surfaces[0]
+        const polygons = resolveTrimCutterPolygons(geoSession.getState())
+        return openSurfaceTrimCurveDialog(api, {
+          surfaceLabel:
+            surface === undefined ? '选中曲面' : `${surface.id}（${String(surface.kind)}）`,
+          cutterLabels: before.cutters.map((object) => `${object.id}（${String(object.kind)}）`),
+          capabilityText: kernelCapabilitySummary(session.getState().kernel),
+          ...(polygons.ok !== true ? { hintText: polygons.message } : {}),
+          perform: async ({ keep }) => {
+            const current = geoSession.getState()
+            const reason = surfaceHistoryReason(current, session.getState(), 'trim-curve')
+            if (reason !== null) return { ok: false, message: reason }
+            const selection = surfaceHistorySelection(current)
+            const target = selection.surfaces[0]
+            if (target === undefined) {
+              return { ok: false, message: '修剪目标已失效，请重新选择曲面与边界。' }
+            }
+            const cutterPolygons = resolveTrimCutterPolygons(current)
+            if (cutterPolygons.ok !== true) return cutterPolygons
+
+            const chain = await surfaceSession.chainSteps(target.id)
+            if (chain.ok !== true) return chain
+            const steps = [
+              ...chain.steps,
+              {
+                type: 'trim',
+                keep,
+                cutters: cutterPolygons.polygons.map((points) => ({ points })),
+              },
+            ]
+            const preview = await previewSurfaceChain(steps, SURFACE_EDIT_LABELS['trim-curve'])
+            if (preview.ok !== true) return preview
+
+            const payload = buildTrimCurvePayload(target.id, cutterPolygons.cutterIds, keep)
+            if (payload.ok !== true) return payload
+            const created = await geoSession.create(payload.payload)
+            if (created.ok !== true) return created
+            if (typeof created.id === 'string' && created.id !== '') geoSession.select(created.id)
+            const result = preview.result ?? {}
+            const detail = Number.isFinite(result.area)
+              ? `，面积 ${formatArea(result.area)}`
+              : ''
+            notify(
+              `已按曲线修剪 ${target.id} → trimmed-surface ${String(created.id)}${detail}；` +
+                '来源保留，一条 undo（可用「恢复修剪…」回退）。',
+              'info',
+            )
+            return { ok: true, id: created.id, payload: payload.payload }
+          },
+        })
+      },
+      untrim: async () => {
+        const current = geoSession.getState()
+        const reason = surfaceHistoryReason(current, session.getState(), 'untrim')
+        if (reason !== null) return { ok: false, message: reason }
+        const selectedIds = Array.isArray(current.selectedIds) ? current.selectedIds : []
+        const trimmed = (current.document?.objects ?? []).find(
+          (object) => object?.kind === 'trimmed-surface' && selectedIds.includes(object.id),
+        )
+        if (trimmed === undefined) {
+          return { ok: false, message: '选中的对象已不是 trimmed-surface，请重新选择。' }
+        }
+        const source = typeof trimmed.source === 'string' ? trimmed.source : null
+        const removed = await geoSession.remove(trimmed.id)
+        if (removed.ok !== true) return removed
+        // 来源曲面从未被修改；删除修剪历史后把它选回来，用户能看到"恢复"的结果。
+        if (source !== null) geoSession.select(source)
+        notify(
+          `已恢复修剪：删除 ${trimmed.id}，来源 ${source ?? '（未知）'} 保留（一条 undo）。`,
+          'info',
+        )
+        return { ok: true, id: trimmed.id, source }
       },
     }
 

@@ -64,14 +64,20 @@ export { GEO_SURFACE_KINDS, parseGeoSurfaceSpec } from './geo-surface.ts'
 export type { GeoSurfaceSpecParseResult } from './geo-surface.ts'
 export {
   GEO_BREP_KINDS,
+  parseGeoBrepChain,
   parseGeoBrepOp,
   parseGeoBrepSew,
   parseGeoBrepTrim,
+  parseGeoBrepTrimCurves,
 } from './geo-brep.ts'
 export type {
+  GeoBrepChainParseResult,
+  GeoBrepChainSpec,
   GeoBrepOpParseResult,
   GeoBrepSewParseResult,
   GeoBrepSewSpec,
+  GeoBrepTrimCurvesParseResult,
+  GeoBrepTrimCurvesSpec,
   GeoBrepTrimParseResult,
   GeoBrepTrimSpec,
 } from './geo-brep.ts'

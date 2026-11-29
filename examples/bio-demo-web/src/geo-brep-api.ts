@@ -16,14 +16,17 @@
  * | `POST /api/solid/brep/dispose` | `disposeGeoBrep` |
  * | `POST /api/solid/brep/sew` | `sewGeoSurfaces`（`{surfaceIds, tolerance?}`） |
  * | `POST /api/solid/brep/trim` | `trimGeoSurface`（`{surfaceId, plane}`） |
+ * | `POST /api/solid/brep/trim-curves` | `trimGeoSurfaceByCurves`（`{surfaceId, cutters, keep}`） |
+ * | `POST /api/solid/brep/chain` | `buildGeoSurfaceChain`（`{steps}`） |
  *
  * 校验分工：
  *
  *  1. **请求形状**（body 不是对象、缺 `brepId`）由本模块判，400
  *     `solid-invalid-parameter`（与 `/api/solid/*` 同一错误族，客户端按 code 分流）；
  *  2. **操作语义**复用 `bio-solid` 的 `parseGeoBrepOp` / `parseGeoBrepSew` /
- *     `parseGeoBrepTrim`。它们与 worker 用的是**同一个**函数，不存在"HTTP 一套、
- *     worker 一套"的口径漂移；也让坏请求在 spawn 66 MB wasm 之前就被拒掉。解析器为
+ *     `parseGeoBrepTrim` / `parseGeoBrepTrimCurves` / `parseGeoBrepChain`。它们与
+ *     worker 用的是**同一个**函数，不存在"HTTP 一套、worker 一套"的口径漂移；
+ *     也让坏请求在 spawn 66 MB wasm 之前就被拒掉。解析器为
  *     worker 的 payload 写字段路径（`spec` / `spec.kind` / `spec.*`），这里重定基到
  *     请求体里的实际字段（`kind` / `body` / 其余字段本身）；
  *  3. **内核错误**（brep 不存在、wasm 不可用、OCCT 做不出几何）原样保留 `solid-*`
@@ -42,9 +45,11 @@
 import {
   errorFromUnknown,
   httpStatusOf,
+  parseGeoBrepChain,
   parseGeoBrepOp,
   parseGeoBrepSew,
   parseGeoBrepTrim,
+  parseGeoBrepTrimCurves,
 } from '@zhuoju36/bio-solid'
 import type {
   GeoBrepKernel,
@@ -71,7 +76,14 @@ export type GeoBrepApiResponse = GeoShapeApiResponse
  * M3 收尾的曲面级操作——它们不套 `GeoBrepOp`，但结果共用 `brep-N` 与
  * tessellate / dispose，所以放在同一条路由族里。
  */
-export type GeoBrepAction = 'apply' | 'tessellate' | 'dispose' | 'sew' | 'trim'
+export type GeoBrepAction =
+  | 'apply'
+  | 'tessellate'
+  | 'dispose'
+  | 'sew'
+  | 'trim'
+  | 'trim-curves'
+  | 'chain'
 
 /** 本路由的路径前缀（`server.ts` 与路由判定共用，避免两处字符串漂移）。 */
 export const GEO_BREP_PATH = '/api/solid/brep'
@@ -91,6 +103,10 @@ export interface GeoBrepService {
   sew(body: unknown): Promise<GeoBrepApiResponse>
   /** 按平面修剪曲面：`{surfaceId, plane}` → `trimGeoSurface`。 */
   trim(body: unknown): Promise<GeoBrepApiResponse>
+  /** 按闭合边界修剪曲面：`{surfaceId, cutters, keep}` → `trimGeoSurfaceByCurves`。 */
+  trimCurves(body: unknown): Promise<GeoBrepApiResponse>
+  /** 重放曲面重建链：`{steps}` → `buildGeoSurfaceChain`。 */
+  chain(body: unknown): Promise<GeoBrepApiResponse>
 }
 
 type Parsed<T> =
@@ -266,7 +282,44 @@ export function createGeoBrepService(kernel: GeoBrepKernel): GeoBrepService {
     }
   }
 
-  return { apply, tessellate, dispose, sew, trim }
+  /**
+   * 按闭合边界修剪（S3）：`{surfaceId, cutters:[{points}], keep}`。
+   *
+   * 与按平面修剪同一套参数/内核错误口径；边界是否共面、是否与曲面相交由
+   * 内核判（422 原文透出）。
+   */
+  async function trimCurves(body: unknown): Promise<GeoBrepApiResponse> {
+    const parsed = parseGeoBrepTrimCurves(body)
+    if (!parsed.ok) return parseFailure(parsed.error)
+    try {
+      const result = await kernel.trimGeoSurfaceByCurves(
+        parsed.spec.surfaceId,
+        parsed.spec.cutters,
+        parsed.spec.keep,
+      )
+      return success({ result })
+    } catch (error) {
+      return kernelFailure(error)
+    }
+  }
+
+  /**
+   * 重放曲面重建链（S3）：`{steps}` → 一个最终 `brep-N`。
+   *
+   * trimmed/joined 的显示与面积都走这里；中间形状由内核在单次调用内释放，
+   * HTTP 层不持有半成品 id。
+   */
+  async function chain(body: unknown): Promise<GeoBrepApiResponse> {
+    const parsed = parseGeoBrepChain(body)
+    if (!parsed.ok) return parseFailure(parsed.error)
+    try {
+      return success({ result: await kernel.buildGeoSurfaceChain(parsed.spec.steps) })
+    } catch (error) {
+      return kernelFailure(error)
+    }
+  }
+
+  return { apply, tessellate, dispose, sew, trim, trimCurves, chain }
 }
 
 /** 未知路径/操作/方法：统一 404 `geo-brep-unknown-route`。 */
@@ -282,7 +335,8 @@ export type GeoBrepRoute =
   | { readonly kind: 'action'; readonly action: GeoBrepAction }
   | { readonly kind: 'response'; readonly response: GeoBrepApiResponse }
 
-const ROUTES_HINT = '只提供 POST /api/solid/brep、/tessellate、/dispose、/sew、/trim'
+const ROUTES_HINT =
+  '只提供 POST /api/solid/brep、/tessellate、/dispose、/sew、/trim、/trim-curves、/chain'
 
 /**
  * 判定 `POST /api/solid/brep[...]`。
@@ -307,7 +361,9 @@ export function resolveGeoBrepRoute(method: string, pathname: string): GeoBrepRo
       action === 'tessellate' ||
       action === 'dispose' ||
       action === 'sew' ||
-      action === 'trim'
+      action === 'trim' ||
+      action === 'trim-curves' ||
+      action === 'chain'
     ) {
       return { kind: 'action', action }
     }
@@ -344,6 +400,10 @@ export async function dispatchGeoBrepAction(
       return service.sew(body)
     case 'trim':
       return service.trim(body)
+    case 'trim-curves':
+      return service.trimCurves(body)
+    case 'chain':
+      return service.chain(body)
     default:
       return unknownRoute(`未知的 brep 操作：${action}。${ROUTES_HINT}。`)
   }

@@ -75,6 +75,8 @@ import {
 import { SECTION_OFFSET_LIMIT } from './geo-section.js'
 import {
   SURFACE_CREATE_LABELS,
+  SURFACE_TRIM_CURVE_KEEPS,
+  SURFACE_TRIM_CURVE_KEEP_LABELS,
   SURFACE_TRIM_KEEP_SIDES,
   SURFACE_TRIM_KEEP_SIDE_LABELS,
   SURFACE_TRIM_OFFSET_LIMIT,
@@ -149,6 +151,10 @@ export const GEO_MESH_EXPORT_DIALOG_ID = 'bio-plugin-cad3d.geo.mesh-export'
 
 /** 曲面修剪对话框稳定 id（P192/M3 收尾）。 */
 export const GEO_SURFACE_TRIM_DIALOG_ID = 'bio-plugin-cad3d.geo.surface-trim'
+
+/** 按曲线修剪 / 连接曲面（S3）对话框稳定 id。 */
+export const GEO_SURFACE_TRIM_CURVE_DIALOG_ID = 'bio-plugin-cad3d.geo.surface-trim-curve'
+export const GEO_SURFACE_JOIN_DIALOG_ID = 'bio-plugin-cad3d.geo.surface-join'
 
 /**
  * 按曲线创建曲面的六个对话框稳定 id（P238）。
@@ -2216,6 +2222,152 @@ export function openSurfaceTrimDialog(api, options = {}) {
     actionText: '修剪曲面',
     submitText: '修剪',
     busyText: '计算中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/* ─────────────────────── 按曲线修剪 / 连接曲面（S3） ─────────────────────── */
+
+/**
+ * 打开「按曲线修剪…」对话框（S3）：只确认**保留侧**，边界已在命令层选定。
+ *
+ * 结果写**文档对象** `trimmed-surface`（source + cutters + keep，一条 undo），
+ * 不是内核临时结果；来源曲面不改动，`恢复修剪` 可回退。
+ *
+ * `<form data-geo-dialog="surface-trim-curve">`、`data-geo-param="keep"` 是验收
+ * 脚本的稳定定位点。
+ *
+ * 能力明示：内核级 `trimHistory` / `untrim` 是 **native-only**（wasm 后端恒不可用），
+ * 所以"历史/恢复"由文档对象提供；内核按曲线修剪要求边界闭合且共面。
+ *
+ * @param {object} api
+ * @param {{
+ *   surfaceLabel?: string,
+ *   cutterLabels?: string[],
+ *   hintText?: string,
+ *   perform: (values: {keep:'inside'|'outside'})=>Promise<object>,
+ * }} options
+ */
+export function openSurfaceTrimCurveDialog(api, options = {}) {
+  const surfaceLabel =
+    typeof options.surfaceLabel === 'string' && options.surfaceLabel !== ''
+      ? options.surfaceLabel
+      : '选中曲面'
+  const cutters = Array.isArray(options.cutterLabels)
+    ? options.cutterLabels.filter((label) => typeof label === 'string' && label !== '')
+    : []
+  const hintText =
+    typeof options.hintText === 'string' && options.hintText !== ''
+      ? options.hintText
+      : `曲面：${surfaceLabel}；边界：${cutters.length > 0 ? cutters.join('、') : '（未选）'}。` +
+        '保留侧 inside = 每一条边界圈出的区域内部（多条边界取交集）；outside = 同时避开这些区域。' +
+        '结果写成 trimmed-surface 文档对象（source + cutters 历史，一条 undo）；来源曲面不改动。'
+  const capabilityText =
+    typeof options.capabilityText === 'string' && options.capabilityText !== ''
+      ? options.capabilityText
+      : '内核能力：按曲线修剪要求边界闭合且共面（wasm 与 native 同一限制）；' +
+        '内核级 trimHistory / untrim 是 native-only 能力，wasm 恒不可用——' +
+        '本命令的历史与恢复由文档对象提供，不依赖内核反修剪。'
+
+  const shell = openDialogShell(api, {
+    id: GEO_SURFACE_TRIM_CURVE_DIALOG_ID,
+    title: '按曲线修剪',
+    description: `用 ${cutters.length > 0 ? cutters.length : '选中'} 条闭合边界修剪 ${surfaceLabel}。`,
+    dialogKind: 'surface-trim-curve',
+    actionText: '按曲线修剪',
+    hintText: `${hintText} ${capabilityText}`,
+    fields: [
+      {
+        label: '保留侧',
+        param: 'keep',
+        control: 'select',
+        value: 'inside',
+        options: SURFACE_TRIM_CURVE_KEEPS.map((keep) => ({
+          value: keep,
+          label: SURFACE_TRIM_CURVE_KEEP_LABELS[keep] ?? keep,
+        })),
+      },
+    ],
+    submitText: '修剪',
+    busyText: '修剪中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'keep',
+        label: '保留侧',
+        parse: (text) => (SURFACE_TRIM_CURVE_KEEPS.includes(text) ? text : undefined),
+      },
+    ],
+    perform: (values) => options.perform({ keep: values.keep }),
+    actionText: '按曲线修剪',
+    submitText: '修剪',
+    busyText: '修剪中…',
+    // 预览/内核失败留在表单里（零写入）：用户改保留侧/边界可以直接重试。
+    inlineFailure: true,
+    onSuccess: () => {
+      api.notify?.('已按曲线修剪：来源曲面保留，trimmed-surface 已写入（一条 undo）。', 'info')
+    },
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「连接曲面…」对话框（S3 Join）：确认来源集合，不输入数值。
+ *
+ * 与「缝合曲面…」明确区分：Join 写 `joined-surface` 文档对象（`sources` 历史、
+ * 一条 undo、可恢复）；Sew 只产生内核 `brep-N` 结果（用于检查/测量，不写文档）。
+ *
+ * @param {object} api
+ * @param {{
+ *   sources?: Array<{id:string, label?:string}>,
+ *   hintText?: string,
+ *   perform: ()=>Promise<object>,
+ * }} options
+ */
+export function openSurfaceJoinDialog(api, options = {}) {
+  const sources = Array.isArray(options.sources) ? options.sources.filter((entry) => entry?.id) : []
+  if (sources.length < 2) {
+    const message = `连接曲面至少需要 2 个曲面（当前 ${sources.length} 个）。`
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const labelOf = (source) =>
+    typeof source.label === 'string' && source.label !== '' ? `${source.id}（${source.label}）` : source.id
+  const hintText =
+    typeof options.hintText === 'string' && options.hintText !== ''
+      ? options.hintText
+      : `来源：${sources.map(labelOf).join('、')}。` +
+        '结果写成 joined-surface 文档对象（保留 sources 历史，一条 undo）；' +
+        '与「缝合曲面…」不同——缝合只产生内核 B-rep 结果，不写文档。'
+
+  const shell = openDialogShell(api, {
+    id: GEO_SURFACE_JOIN_DIALOG_ID,
+    title: '连接曲面（保留历史）',
+    description: `把 ${sources.length} 个曲面连接成一个文档对象。`,
+    dialogKind: 'surface-join',
+    actionText: '连接曲面',
+    hintText,
+    fields: [],
+    submitText: '连接',
+    busyText: '连接中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [],
+    perform: () => options.perform(),
+    actionText: '连接曲面',
+    submitText: '连接',
+    busyText: '连接中…',
+    inlineFailure: true,
+    onSuccess: () => {
+      api.notify?.('已连接曲面：来源保留，joined-surface 已写入（一条 undo）。', 'info')
+    },
   })
   return { ok: true, opened: true }
 }

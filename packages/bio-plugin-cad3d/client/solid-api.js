@@ -301,6 +301,8 @@ export function normalizeStatus(payload) {
     bodyCount: 0,
     bodyIds: [],
     bodies: [],
+    backend: null,
+    features: [],
   }
   if (!isRecord(payload)) {
     return { ...base, code: 'invalid-status', message: '三维内核状态响应不是对象。' }
@@ -328,7 +330,58 @@ export function normalizeStatus(payload) {
     bodyCount: explicitIds === null ? bodies.count : explicitIds.length,
     bodyIds: explicitIds === null ? bodies.ids : explicitIds,
     bodies: bodies.items,
+    backend: payload.backend === 'wasm' || payload.backend === 'native' ? payload.backend : null,
+    features: normalizeCapabilityFeatures(payload.features),
   }
+}
+
+/**
+ * 能力表视图归一化（`GET /api/solid/status` 的 `features`）。
+ *
+ * 只保留契约字段 `{feature, available, nativeOnly}`；坏项丢弃而不是伪造 true。
+ * UI 用它明确告诉用户"哪些能力是 native-only / 当前后端不可用"，而不是让命令
+ * 静默失败。
+ */
+function normalizeCapabilityFeatures(value) {
+  if (!Array.isArray(value)) return []
+  const features = []
+  for (const entry of value) {
+    if (!isRecord(entry)) continue
+    if (typeof entry.feature !== 'string' || entry.feature === '') continue
+    features.push({
+      feature: entry.feature,
+      available: entry.available === true,
+      nativeOnly: entry.nativeOnly === true,
+    })
+  }
+  return features
+}
+
+/**
+ * 能力表的一句话说明（对话框/通知用）。
+ *
+ * 明确两层限制：
+ *  - **native-only**：`trimHistory` / `untrim` / `surfaceControlNet` / `surfaceBlend`
+ *    在 wasm 后端恒不可用（能力表静态分类，不是"暂未实现"）；
+ *  - **wasm 有限**：按曲线修剪要求闭合且共面的边界（内核用棱柱布尔实现）。
+ *
+ * 文档级 trim/join/untrim 不依赖内核 trimHistory/untrim：历史是文档对象，
+ * 恢复是删除对象，所以这两个能力在 wasm 上仍可用。
+ */
+export function kernelCapabilitySummary(kernel) {
+  const backend = kernel?.backend ?? 'unknown'
+  const features = Array.isArray(kernel?.features) ? kernel.features : []
+  const unavailableNativeOnly = features
+    .filter((entry) => entry.nativeOnly === true && entry.available !== true)
+    .map((entry) => entry.feature)
+  const nativeOnlyText =
+    unavailableNativeOnly.length > 0
+      ? `${unavailableNativeOnly.join(' / ')} 为 native-only，当前 ${backend} 后端不可用`
+      : 'native-only 能力清单不可用'
+  return (
+    `内核 ${backend}：按曲线修剪要求边界闭合且共面（wasm 与 native 同一限制）；` +
+    `${nativeOnlyText}；文档级修剪/连接/恢复不依赖内核 trimHistory/untrim（历史是文档对象）。`
+  )
 }
 
 /** 字节 → `12.3`（MB，一位小数）；未知时用 `—`。 */

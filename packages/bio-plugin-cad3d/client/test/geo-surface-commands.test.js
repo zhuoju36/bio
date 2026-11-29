@@ -12,13 +12,20 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  SURFACE_TRIM_CURVE_KEEPS,
   SURFACE_TRIM_KEEP_SIDES,
   SURFACE_TRIM_OFFSET_LIMIT,
+  buildJoinPayload,
   buildSewPayload,
+  buildTrimCurvePayload,
   createGeoSurfaceCommands,
+  isClosedCurveObject,
   isGeneratedSurfaceObject,
+  resolveTrimCutterPolygons,
   selectedSurfaceObjects,
   surfaceEditReason,
+  surfaceHistoryReason,
+  surfaceHistorySelection,
   trimPlaneOf,
 } from '../geo-surface-commands.js'
 
@@ -42,6 +49,30 @@ const EXTRUDE = {
   id: 'sf-3',
   profile: ['pt-1', 'pt-2', 'pt-3'],
   vector: [0, 0, 2],
+}
+const CLOSED_CIRCLE = {
+  kind: 'circle',
+  id: 'cv-1',
+  center: [2, 2, 0],
+  normal: [0, 0, 1],
+  radius: 1,
+}
+const OPEN_POLYLINE = {
+  kind: 'polyline',
+  id: 'cv-2',
+  points: [
+    [0, 0, 0],
+    [1, 0, 0],
+    [1, 1, 0],
+  ],
+  closed: false,
+}
+const TRIMMED = {
+  kind: 'trimmed-surface',
+  id: 'sf-trim',
+  source: 'sf-1',
+  cutters: ['cv-1'],
+  keep: 'inside',
 }
 
 function makeDocument(objects = [POINT, PLANAR_A, PLANAR_B, EXTRUDE]) {
@@ -86,6 +117,18 @@ function makeHarness({ state = geoState(), kernel = kernelState(), actions = {} 
       calls.push('trim')
       return { ok: true }
     },
+    join: async () => {
+      calls.push('join')
+      return { ok: true }
+    },
+    trimCurve: async () => {
+      calls.push('trimCurve')
+      return { ok: true }
+    },
+    untrim: async () => {
+      calls.push('untrim')
+      return { ok: true }
+    },
   }
   const commands = createGeoSurfaceCommands({
     getGeoState: () => state,
@@ -97,12 +140,23 @@ function makeHarness({ state = geoState(), kernel = kernelState(), actions = {} 
   return { commands, byId, toasts, calls }
 }
 
-test('命令表：两个固定 id + 建模页「曲面编辑」组', () => {
+test('命令表：五条固定 id + 建模页「曲面编辑」组', () => {
   const { commands } = makeHarness()
   assert.deepEqual(
     commands.map((command) => command.id),
-    ['cad3d.surface.sew', 'cad3d.surface.trim'],
+    [
+      'cad3d.surface.sew',
+      'cad3d.surface.trim',
+      'cad3d.surface.join',
+      'cad3d.surface.trim-curve',
+      'cad3d.surface.untrim',
+    ],
   )
+  // Join / trim-curve 的 hint 必须与 Sew/按平面 trim 明确区分（历史 vs 临时）。
+  assert.match(commands[2].hint, /保留历史/)
+  assert.match(commands[2].hint, /一条 undo/)
+  assert.match(commands[3].hint, /trimmed-surface/)
+  assert.match(commands[0].hint, /临时结果/)
   for (const command of commands) {
     assert.equal(command.tab, 'model')
     assert.equal(command.group, 'cad3d-surface')
@@ -284,4 +338,149 @@ test('trimPlaneOf：origin = CPlane.origin + normal*offset，normal = CPlane.nor
   assert.equal(trimPlaneOf(world, Number.NaN, 'positive').ok, false)
   assert.equal(trimPlaneOf(world, 0, 'both').ok, false)
   assert.deepEqual(SURFACE_TRIM_KEEP_SIDES, ['positive', 'negative'])
+})
+
+test('历史命令的选择规则：join ≥2 曲面、trim-curve 1 曲面 + ≥1 闭合边界、untrim 1 个 trimmed-surface', () => {
+  const empty = makeHarness()
+  assert.equal(
+    empty.byId.get('cad3d.surface.join').disabledReason(),
+    '先选中至少 2 个曲面，再连接（保留来源历史）。',
+  )
+  assert.equal(
+    empty.byId.get('cad3d.surface.trim-curve').disabledReason(),
+    '先选中 1 个曲面 + 至少 1 条闭合边界曲线（圆/椭圆/闭合多段线/闭合样条）。',
+  )
+  assert.equal(
+    empty.byId.get('cad3d.surface.untrim').disabledReason(),
+    '先选中 1 个修剪面（trimmed-surface），再恢复修剪。',
+  )
+
+  const one = makeHarness({ state: geoState({ selectedIds: ['sf-1'] }) })
+  assert.match(one.byId.get('cad3d.surface.join').disabledReason(), /至少需要 2 个曲面/)
+
+  const extraCurve = makeHarness({
+    state: geoState({
+      document: makeDocument([POINT, PLANAR_A, PLANAR_B, TRIMMED, CLOSED_CIRCLE]),
+      selectedIds: ['sf-1', 'sf-2', 'cv-1'],
+    }),
+  })
+  assert.match(extraCurve.byId.get('cad3d.surface.join').disabledReason(), /还有 1 条曲线/)
+
+  const document = makeDocument([POINT, PLANAR_A, PLANAR_B, TRIMMED, CLOSED_CIRCLE, OPEN_POLYLINE])
+  const two = makeHarness({
+    state: geoState({ document, selectedIds: ['sf-1', 'sf-2', 'cv-1'] }),
+  })
+  // 两个曲面 + 一条闭合边界：trim-curve 因为曲面多于 1 个而不可用。
+  assert.match(two.byId.get('cad3d.surface.trim-curve').disabledReason(), /恰好 1 个曲面/)
+
+  const trimReady = makeHarness({
+    state: geoState({ document, selectedIds: ['sf-1', 'cv-1'] }),
+  })
+  assert.equal(trimReady.byId.get('cad3d.surface.trim-curve').enabled(), true)
+  assert.equal(trimReady.byId.get('cad3d.surface.trim-curve').disabledReason(), '')
+
+  const openCutter = makeHarness({
+    state: geoState({ document, selectedIds: ['sf-1', 'cv-2'] }),
+  })
+  assert.match(openCutter.byId.get('cad3d.surface.trim-curve').disabledReason(), /只接受曲面或闭合边界曲线/)
+
+  const untrimReady = makeHarness({
+    state: geoState({ document, selectedIds: ['sf-trim'] }),
+  })
+  assert.equal(untrimReady.byId.get('cad3d.surface.untrim').enabled(), true)
+  const wrongKind = makeHarness({ state: geoState({ selectedIds: ['sf-1'] }) })
+  assert.match(wrongKind.byId.get('cad3d.surface.untrim').disabledReason(), /只接受修剪面/)
+})
+
+test('surfaceHistorySelection / isClosedCurveObject：按闭合性拆选择', () => {
+  assert.equal(isClosedCurveObject(CLOSED_CIRCLE), true)
+  assert.equal(isClosedCurveObject({ kind: 'polyline', closed: true }), true)
+  assert.equal(isClosedCurveObject({ kind: 'spline', closed: false }), false)
+  assert.equal(isClosedCurveObject(OPEN_POLYLINE), false)
+  assert.equal(isClosedCurveObject(POINT), false)
+  const document = makeDocument([POINT, PLANAR_A, PLANAR_B, TRIMMED, CLOSED_CIRCLE, OPEN_POLYLINE])
+  const selection = surfaceHistorySelection({
+    document,
+    selectedIds: ['sf-1', 'cv-1', 'cv-2'],
+  })
+  assert.deepEqual(selection.surfaces.map((object) => object.id), ['sf-1'])
+  assert.deepEqual(selection.cutters.map((object) => object.id), ['cv-1'])
+  assert.deepEqual(selection.others.map((object) => object.id), ['cv-2'])
+  assert.deepEqual(selection.missing, [])
+})
+
+test('buildTrimCurvePayload / buildJoinPayload：本地拦注定 422 的形态', () => {
+  assert.deepEqual(buildTrimCurvePayload('sf-1', ['cv-1'], 'inside'), {
+    ok: true,
+    payload: { kind: 'trimmed-surface', source: 'sf-1', cutters: ['cv-1'], keep: 'inside' },
+  })
+  for (const [surfaceId, cutters, keep] of [
+    ['', ['cv-1'], 'inside'],
+    ['sf-1', [], 'inside'],
+    ['sf-1', ['sf-1'], 'inside'],
+    ['sf-1', ['cv-1', 'cv-1'], 'inside'],
+    ['sf-1', ['cv-1'], 'positive'],
+  ]) {
+    assert.equal(buildTrimCurvePayload(surfaceId, cutters, keep).ok, false)
+  }
+  assert.deepEqual(buildJoinPayload(['sf-1', 'sf-2']), {
+    ok: true,
+    payload: { kind: 'joined-surface', sources: ['sf-1', 'sf-2'] },
+  })
+  assert.equal(buildJoinPayload(['sf-1']).ok, false)
+  assert.equal(buildJoinPayload(['sf-1', 'sf-1']).ok, false)
+  assert.equal(buildJoinPayload(['sf-1', '']).ok, false)
+})
+
+test('resolveTrimCutterPolygons：闭合边界采样 + 共面预检（非共面/开放都零请求失败）', () => {
+  const document = makeDocument([POINT, PLANAR_A, PLANAR_B, TRIMMED, CLOSED_CIRCLE])
+  const circle = resolveTrimCutterPolygons({
+    document,
+    selectedIds: ['sf-1', 'cv-1'],
+  })
+  assert.equal(circle.ok, true)
+  assert.equal(circle.cutterIds[0], 'cv-1')
+  assert.ok(circle.polygons[0].length >= 3)
+
+  const skew = {
+    kind: 'polyline',
+    id: 'cv-3',
+    points: [
+      [0, 0, 0],
+      [2, 0, 0],
+      [2, 2, 0.01],
+      [0, 2, 0],
+    ],
+    closed: true,
+  }
+  const skewDocument = makeDocument([POINT, PLANAR_A, PLANAR_B, TRIMMED, skew])
+  const nonPlanar = resolveTrimCutterPolygons({
+    document: skewDocument,
+    selectedIds: ['sf-1', 'cv-3'],
+  })
+  assert.equal(nonPlanar.ok, false)
+  assert.match(nonPlanar.message, /不共面/)
+
+  const openDocument = makeDocument([POINT, PLANAR_A, PLANAR_B, TRIMMED, OPEN_POLYLINE])
+  const open = resolveTrimCutterPolygons({
+    document: openDocument,
+    selectedIds: ['sf-1', 'cv-2'],
+  })
+  assert.equal(open.ok, false)
+})
+
+test('新 action 的 run 会调用对应动作并 finally 刷新功能区', async () => {
+  const document = makeDocument([POINT, PLANAR_A, PLANAR_B, TRIMMED, CLOSED_CIRCLE])
+  const calls = []
+  const { byId } = makeHarness({
+    state: geoState({ document, selectedIds: ['sf-1', 'cv-1'] }),
+    actions: {
+      trimCurve: async () => {
+        calls.push('trimCurve')
+        return { ok: true }
+      },
+    },
+  })
+  await byId.get('cad3d.surface.trim-curve').run()
+  assert.deepEqual(calls, ['trimCurve'])
 })

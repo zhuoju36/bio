@@ -42,6 +42,7 @@ import type {
   CreateBodyResult,
   CreateBodySpec,
   ExportResult,
+  GeoBrepChainStep,
   GeoBrepKernel,
   GeoBrepOp,
   GeoBrepResult,
@@ -70,6 +71,8 @@ import type {
   GeoSurfaceKernel,
   GeoSurfaceSpec,
   GeoSurfaceTessellation,
+  GeoTrimCurveCutter,
+  GeoTrimCurveKeep,
   GeoTrimPlane,
   ImportFormat,
   ImportResult,
@@ -691,6 +694,18 @@ export class SolidKernelClient
     plane: GeoTrimPlane,
   ): Promise<GeoBrepResult> {
     return this.#enqueue<GeoBrepResult>('brep-trim', { surfaceId, plane })
+  }
+
+  async trimGeoSurfaceByCurves(
+    surfaceId: GeoSurfaceId,
+    cutters: readonly GeoTrimCurveCutter[],
+    keep: GeoTrimCurveKeep,
+  ): Promise<GeoBrepResult> {
+    return this.#enqueue<GeoBrepResult>('brep-trim-curves', { surfaceId, cutters, keep })
+  }
+
+  async buildGeoSurfaceChain(steps: readonly GeoBrepChainStep[]): Promise<GeoBrepResult> {
+    return this.#enqueue<GeoBrepResult>('brep-chain', { steps })
   }
 
   async tessellateGeoBrep(

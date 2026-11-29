@@ -290,7 +290,14 @@ const LAYOUT = [
     tab: 'surface',
     group: 'cad3d-surface-edit',
     groupLabel: '编辑',
-    commands: ['cad3d.surface.sew', 'cad3d.surface.trim'],
+    // 前两条只产生内核 B-rep 临时结果；后三条写文档历史（S3：Join / 按曲线修剪 / 恢复）。
+    commands: [
+      'cad3d.surface.sew',
+      'cad3d.surface.trim',
+      'cad3d.surface.join',
+      'cad3d.surface.trim-curve',
+      'cad3d.surface.untrim',
+    ],
   },
 
   /* ── 实体 ─────────────────────────────────────────────────── */
@@ -510,7 +517,7 @@ export const RIBBON_LAYOUT = (() => {
   return layout
 })()
 
-/** 布局覆盖的命令总数（157 = 154 条 CAD + 3 条宿主）。 */
+/** 布局覆盖的命令总数（160 = 157 条 CAD + 3 条宿主）。 */
 export const RIBBON_COMMAND_COUNT = RIBBON_LAYOUT.size
 
 /**
