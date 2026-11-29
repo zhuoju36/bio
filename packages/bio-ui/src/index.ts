@@ -19,6 +19,22 @@ export * from './types.ts'
 export * from './client-plugin.ts'
 export * from './client-tools.ts'
 export * from './layout.ts'
+export {
+  DOCK_COLLAPSED_HEIGHT,
+  DOCK_HEAD_HEIGHT,
+  DOCK_MIN_HEIGHT,
+  DOCK_STORAGE_KEY,
+  DOCK_STYLES,
+  DOCK_TAB_WIDTH_LIMITS,
+  clampDockHeight,
+  clampDockTabWidth,
+  createDock,
+  createLocalStorageDockStore,
+  createMemoryDockStore,
+  defaultDockState,
+  dockBadgeText,
+} from './dock.ts'
+export type { CreateDockOptions, DockHandle, DockPersistedState, DockStore } from './dock.ts'
 export * from './regions.ts'
 export * from './namespace.ts'
 export * from './ribbon.ts'

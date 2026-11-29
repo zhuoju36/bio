@@ -381,6 +381,136 @@ export interface StatusItemHandle {
   dispose(): void
 }
 
+/**
+ * 底部共享 dock 的标签徽标。
+ *
+ * dock 是**平台部件**：命令（CAD 插件）与 AI（AI 插件）共用同一条底栏，
+ * 不再各自实现输入条。徽标由标签自己上报（`DockTab.badge`），外壳只负责
+ * 画在标签上、并汇总成状态栏那一行「命令运行中 / AI 运行中 / 等待确认」。
+ */
+export type DockBadgeKind = 'idle' | 'running' | 'waiting' | 'unread' | 'error'
+
+/** 一个 dock 标签当前要显示的徽标。 */
+export interface DockBadge {
+  readonly kind: DockBadgeKind
+  /** 短文案（缺省按 kind 用平台文案）。 */
+  readonly text?: string
+  /** tooltip：展开写"为什么在跑/等什么"，标签上只放短词。 */
+  readonly title?: string
+}
+
+/** 写进命令标签历史的一条消息（命令回显 / 提示 / 错误 / 结果 / AI 摘要）。 */
+export interface DockCommandMessage {
+  readonly kind: 'echo' | 'result' | 'error' | 'hint' | 'info'
+  readonly text: string
+  /** 毫秒时间戳；缺省由接收方补。 */
+  readonly at?: number
+}
+
+/** dock 活动事件：两个标签共享的并发/写事务/文档版本信号。 */
+export interface DockActivityEvent {
+  readonly type: 'running' | 'write' | 'revision' | 'command-message'
+  /** 发起者标签 key（`command` / `ai`）。 */
+  readonly owner?: string
+  readonly running?: boolean
+  /** 当前是否有写事务占用者；空闲为 null。 */
+  readonly writer?: string | null
+  readonly revision?: number
+  readonly message?: DockCommandMessage
+}
+
+/**
+ * 两个标签共享的活动状态。
+ *
+ * 为什么由 dock 提供而不是两个插件互相引用：客户端插件之间没有依赖图，
+ * facade 是唯一稳定的装配点。共享的只有四件事——谁在跑、谁在写、
+ * 文档版本、给命令历史追加一条 AI 摘要。
+ */
+export interface DockActivity {
+  /** 上报运行态（命令执行 / AI turn）。 */
+  setRunning(owner: string, running: boolean): void
+  /** 某个 owner 是否在跑；不传 owner = 任一标签在跑。 */
+  isRunning(owner?: string): boolean
+  /** 是否有写事务在进行（同一时刻只允许一个）。 */
+  isWriting(): boolean
+  /**
+   * 申请一个独占写事务；已有占用者时返回 null（调用方给出可读提示，不排干）。
+   * 释放函数幂等。
+   */
+  acquireWrite(owner: string): (() => void) | null
+  /** 当前文档版本号：命令/AI 每次成功写后 +1，提案应用前用它做失效校验。 */
+  revision(): number
+  /** 记录一次文档变化（命令会话 / AI 写工具）。 */
+  noteDocumentChange(): void
+  /** 订阅活动事件，返回注销函数。 */
+  subscribe(listener: (event: DockActivityEvent) => void): () => void
+  /** 往命令标签的历史区追加一条消息（AI 结果摘要走这里）。 */
+  appendCommandMessage(message: DockCommandMessage): void
+  /** 订阅命令历史消息（命令标签挂载时订阅）。 */
+  subscribeCommandMessages(listener: (message: DockCommandMessage) => void): () => void
+}
+
+/** dock 标签拿到的上下文。 */
+export interface DockTabContext {
+  readonly doc: Document
+  /** 共享活动/写事务/文档版本。 */
+  readonly activity: DockActivity
+  /** 本标签当前是否激活（AI 用它决定"未读点"要不要点亮）。 */
+  isActive(): boolean
+  /**
+   * 订阅本标签激活/失活（dock 切标签时通知）。
+   *
+   * AI 标签用它把"未读"在用户切回来时清掉；不订阅的话只能靠下一次
+   * `render` 的徽标求值，未读点会一直亮着。返回注销函数。
+   */
+  subscribeActive(listener: (active: boolean) => void): () => void
+  /** 请求外壳切到本标签。 */
+  activate(): void
+  /** 收起 dock（只留下标签条）。 */
+  collapse(): void
+  /** 展开 dock。 */
+  expand(): void
+  isCollapsed(): boolean
+  /** 徽标/状态可能变了：外壳会重画标签徽标与状态栏。 */
+  updateBadge(): void
+  /** 本标签持久化的宽度（右侧栏宽度；无右侧栏的标签可忽略）。 */
+  tabWidth(): number
+  /** 写入本标签宽度（夹取后持久化）。 */
+  setTabWidth(width: number): void
+  /** dock 当前是否被用户最大化（F2）。 */
+  isMaximized(): boolean
+  /** 切换最大化（F2），返回新状态。 */
+  toggleMaximized(): boolean
+}
+
+/**
+ * 底部 dock 的一个标签。
+ *
+ * 面板/命令区的 DOM 完全由标签自己画（外壳只给一个容器），因为命令历史与
+ * AI 会话的结构差异很大；外壳统一的是**外框**：标签、高度拖拽、收起、
+ * 持久化、快捷键、状态栏汇总。
+ */
+export interface DockTab {
+  /** 全局唯一 id：`<plugin-id>.<name>`，与面板同一命名空间约定。 */
+  readonly id: string
+  /** 短期稳定 key（`command` / `ai`）：持久化、徽标选择器用，不随插件名变化。 */
+  readonly key: string
+  readonly title: string
+  readonly icon?: string
+  /** 排序权重，小的在左；缺省 100。 */
+  readonly order?: number
+  /** 视口里敲普通字符时是否自动切到本标签并聚焦（命令标签为 true）。 */
+  readonly focusOnTyping?: boolean
+  /** 挂载到 dock 给的内容容器；返回卸载函数。 */
+  mount(container: HTMLElement, context: DockTabContext): () => void
+  /** 聚焦本标签的输入位置（Ctrl+~ / 自动切标签）。 */
+  focus?(): void
+  /** 把视口里敲下的一个普通字符交给本标签（自动切标签时用）。 */
+  typeText?(text: string): void
+  /** 当前徽标；缺省 idle。 */
+  badge?(): DockBadge
+}
+
 /** 外壳。 */
 export interface Shell {
   /** 当前激活的工作区。 */
@@ -447,6 +577,15 @@ export interface Shell {
    */
   registerStatusItem(item: StatusItem): StatusItemHandle
 
+  /**
+   * 注册一个底部 dock 标签，返回注销函数（重复 id/key 抛错）。
+   *
+   * 外壳不预置标签：命令标签由 CAD 插件注册、AI 标签由 AI 插件注册，
+   * 没有插件的宿主不会出现一条空 dock。默认激活顺序最小的标签（命令）。
+   */
+  registerDockTab(tab: DockTab): () => void
+  /** 切到某个 dock 标签（标签未注册时忽略；会展开被收起的 dock）。 */
+  openDockTab(tabId: string): void
   /** 打开某个槽位里的指定面板（会切换标签、展开被折叠/隐藏的槽位）。 */
   openPanel(panelId: string): void
   /**

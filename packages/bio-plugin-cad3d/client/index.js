@@ -100,6 +100,7 @@ import {
   formatCommandHelp,
   rankCommandCandidates,
 } from './geo-commandline.js'
+import { COMMAND_DOCK_STYLES, createCommandDockTab } from './geo-commandline-dock.js'
 import {
   deleteCommandAlias,
   listCommandAliases,
@@ -2233,8 +2234,24 @@ export default {
      * `submitCommandLine` 在下方（命令注册之后）声明；这里只是把输入回调接上，
      * 用户真正敲命令时注册表已经就绪。
      */
+    /**
+     * P235：新宿主提供 `registerDockTab` 时，命令栏搬到底部共享 dock 的
+     * 「命令」标签；旧宿主没有 dock API，仍退回视口内浮层命令行。
+     */
+    const dockSupported = typeof api.registerDockTab === 'function'
+    const commandDockTab =
+      doc === null || !dockSupported
+        ? null
+        : createCommandDockTab(doc, {
+            run: (text) => submitCommandLine(text),
+            complete: (text) => commandLineCompletion(text),
+            cancel: () => cancelActiveCommand(),
+          })
+    let disposeCommandDock = null
+    if (commandDockTab !== null) disposeCommandDock = api.registerDockTab(commandDockTab)
+
     const commandLine =
-      doc === null
+      doc === null || dockSupported
         ? null
         : createGeoCommandLine(doc, {
             run: (text) => submitCommandLine(text),
@@ -2420,6 +2437,7 @@ export default {
         ['bio-plugin-cad3d.geo-browser', GEO_BROWSER_STYLES],
         ['bio-plugin-cad3d.geo-panel', GEO_PANEL_STYLES],
         ['bio-plugin-cad3d.geo-dialog', GEO_DIALOG_STYLES],
+        ['bio-plugin-cad3d.geo-command-dock', COMMAND_DOCK_STYLES],
       ]
       for (const [id, css] of styles) {
         const offStyles = api.injectStylesOnce(id, css)
@@ -4681,11 +4699,17 @@ export default {
         return { ok: false, output: message, close: false, executed: false }
       }
       const title = commandTitle(commandId) ?? commandId
+      /**
+       * 异步命令的 promise 交给命令标签等它收尾（P235）：dock 的「命令运行中」
+       * 徽标/状态栏要覆盖真正的服务端写入，而不是在同步返回时就清掉。
+       */
+      let pending = null
       try {
         const result = command.run()
         // 命令的 `run` 是 async：失败原文由命令层 notify，这里只兜住未处理的拒绝。
         if (result !== null && typeof result === 'object' && typeof result.then === 'function') {
-          result.catch((error) =>
+          pending = Promise.resolve(result)
+          pending.catch((error) =>
             notify(error instanceof Error ? error.message : String(error), 'error'),
           )
         }
@@ -4694,7 +4718,13 @@ export default {
         notify(message, 'error')
         return { ok: false, output: message, close: false, executed: false }
       }
-      return { ok: true, output: `已执行：${title}`, close: true, executed: true }
+      return {
+        ok: true,
+        output: `已执行：${title}`,
+        close: true,
+        executed: true,
+        ...(pending === null ? {} : { pending }),
+      }
     }
 
     /* ── 选项执行：全部落到既有会话/状态入口 ───────────────── */
@@ -4917,6 +4947,27 @@ export default {
       if (parsed.family === 'layer') return executeLayerOption(parsed)
       if (parsed.family === 'alias') return executeAliasOption(parsed)
       return commandError(`无法识别的命令族「${parsed.family}」。`)
+    }
+
+    /**
+     * Esc 取消当前命令（P235）：拾取控制器与三点工作平面都可能正在等输入。
+     * 返回是否真的取消了什么；命令标签据此显示"已取消当前命令"。
+     */
+    function cancelActiveCommand() {
+      let cancelled = false
+      try {
+        if (pickController.isActive()) {
+          pickController.cancel()
+          cancelled = true
+        }
+      } catch {
+        // 拾取器已释放：Esc 仍要能清空输入
+      }
+      if (cplanePickActive === true) {
+        cancelCPlanePick()
+        cancelled = true
+      }
+      return cancelled
     }
 
     /**
@@ -5309,7 +5360,17 @@ export default {
       api.refreshRibbon?.()
     })
 
+    /** 上一次看到的文档引用：只把"文档对象变了"算一次写，选择变化不算。 */
+    let lastDocumentRef = null
     const unsubscribeGeo = geoSession.subscribe(() => {
+      const nextDocument = geoSession.getState().document
+      if (nextDocument !== lastDocumentRef) {
+        const first = lastDocumentRef === null
+        lastDocumentRef = nextDocument
+        // 首屏加载不算用户写；之后的引用变化（命令 / AI / undo / 外部刷新）
+        // 都让 dock 的共享版本 +1，AI 提案应用前据此发现"文档已被改过"。
+        if (!first && nextDocument !== null) commandDockTab?.noteDocumentChange?.()
+      }
       geoStatusHandle?.update?.()
       layerStatusHandle?.update?.()
       selectionStatusHandle?.update?.()
@@ -5420,6 +5481,33 @@ export default {
      *  - `callAiTool(name, args, options)` 经注册表调用一条工具——确认闸门、
      *    错误折返与 AI 助手走的是同一条路径。
      */
+    /** 命令标签 / 浮层命令行的下拉快照统一形状（P199 验收脚本继续可用）。 */
+    function commandLineDropdownSnapshot() {
+      if (commandDockTab !== null) {
+        const snapshot = commandDockTab.dropdown()
+        const rows = Array.isArray(snapshot?.rows) ? snapshot.rows : []
+        const index = Number.isInteger(snapshot?.index) ? snapshot.index : 0
+        return {
+          open: snapshot?.active === true,
+          active: snapshot?.active === true,
+          count: rows.length,
+          index,
+          selected: rows[index] ?? null,
+          items: rows,
+        }
+      }
+      return (
+        commandLine?.dropdown?.() ?? {
+          open: false,
+          active: false,
+          count: 0,
+          index: 0,
+          selected: null,
+          items: [],
+        }
+      )
+    }
+
     const debugHook = {
       state: () => geoSession.getState(),
       /** P227：左栏项目浏览器的只读快照（页签/筛选/历史缓存）。 */
@@ -5671,23 +5759,21 @@ export default {
       setZebra: (enabled) => setZebraEnabled(enabled === true),
       toggleZebra: () => toggleZebra(),
       commandLine: {
-        open: () => commandLine?.open?.() ?? false,
-        close: () => commandLine?.close?.() ?? false,
-        isOpen: () => commandLine?.isOpen?.() ?? false,
+        open: () => commandLine?.open?.() ?? commandDockTab?.open?.() ?? false,
+        close: () => commandLine?.close?.() ?? commandDockTab?.close?.() ?? false,
+        isOpen: () => commandLine?.isOpen?.() ?? commandDockTab?.isOpen?.() ?? false,
         run: (text) => submitCommandLine(text),
-        history: () => commandLine?.history?.() ?? [],
+        history: () => commandLine?.history?.() ?? commandDockTab?.history?.() ?? [],
         /** 补全下拉快照（P199）：{open,count,index,selected,items}。 */
-        dropdown: () =>
-          commandLine?.dropdown?.() ?? {
-            open: false,
-            active: false,
-            count: 0,
-            index: 0,
-            selected: null,
-            items: [],
-          },
+        dropdown: () => commandLineDropdownSnapshot(),
         /** 上一次成功执行、空 Enter 会重复的命令文本（P199）。 */
-        lastCommand: () => commandLine?.lastCommand?.() ?? null,
+        lastCommand: () => commandLine?.lastCommand?.() ?? commandDockTab?.lastCommand?.() ?? null,
+        /** P236 预留：设置命令标签的当前提示行与可点击选项。 */
+        setPrompt: (prompt) => commandDockTab?.setPrompt?.(prompt) ?? false,
+        clearPrompt: () => commandDockTab?.clearPrompt?.() ?? false,
+        /** 命令历史消息（验收：命令回显/提示/错误/结果，最近 100 条）。 */
+        messages: () => commandDockTab?.messages?.() ?? [],
+        clearMessages: () => commandDockTab?.clearMessages?.() ?? false,
         /**
          * 自定义别名列表（P199）：`[{name, commandId, title}]`，按名称排序。
          * 损坏/不可用存储返回空数组（命令行 `alias list` 会显示可读原因）。
@@ -5848,6 +5934,8 @@ export default {
       viewControlsCleanupView = null
       detachGeoOverlay()
       commandLine?.dispose?.()
+      commandDockTab?.dispose?.()
+      if (typeof disposeCommandDock === 'function') disposeCommandDock()
       // 卸载/热重载：先摘工具，避免注册表里留着指向已释放会话的 handler。
       for (const dispose of aiToolDisposers) dispose()
       // 退出/切换 profile：把内核里本会话创建的曲面/曲线/B-rep 结果还回去，再结束会话。

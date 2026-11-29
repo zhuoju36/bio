@@ -2,6 +2,7 @@ import type { ClientToolRegistry } from './client-tools.ts'
 import type { MessageDialogApi } from './message-dialogs.ts'
 import type { UiPrimitives } from './primitives.ts'
 import type {
+  DockTab,
   PanelDescriptor,
   RegionContribution,
   SettingsSection,
@@ -54,6 +55,14 @@ export interface ClientPluginApi {
    * 贡献的 `id` 必须带命名空间（`<plugin-id>.<name>`），`to` 写宿主面板声明的
    * 区域名；宿主还没声明时可以先生册，声明那一刻立刻挂载。
    */
+  /**
+   * 注册一个底部共享 dock 标签（P235），返回注销函数。
+   *
+   * 旧宿主可以没有这个方法：命令插件退回视口命令行，AI 插件退回 `ai`
+   * 38px 输入条。插件应按 `typeof api.registerDockTab === 'function'`
+   * 选择能力，而不是假设它一定存在。
+   */
+  readonly registerDockTab?: (tab: DockTab) => () => void
   registerRegionContribution(contribution: RegionContribution): () => void
   /** 注册一块设置分区，返回注销函数。 */
   registerSettingsSection(section: SettingsSection): () => void

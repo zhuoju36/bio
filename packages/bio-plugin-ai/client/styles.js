@@ -970,4 +970,85 @@ export const ASSISTANT_STYLES = `
 .bio-ai-msg.is-steer .bio-ai-bubble {
   border-style: dashed;
 }
+
+/* ── dock 模式（P235）：AI 抽屉整体搬进底部共享 dock 的「AI」标签 ──
+ *
+ * 旧模式是"38px 输入条 + fixed 浮层抽屉"；dock 里会话区就是标签内容，
+ * 输入条固定在标签底部。提案/计划卡在标签内绝对定位，不再越出 dock。
+ * 全部使用 token，新样式不引入裸色值。
+ */
+.bio-ai-assistant.is-dock {
+  flex-direction: column;
+  align-items: stretch;
+  height: 100%;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+}
+.bio-ai-assistant.is-dock .bio-ai-drawer {
+  position: static;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  width: auto;
+  height: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  margin: 0;
+  /* flex item 上的 z-index 会建立层叠上下文，把绝对定位的提案卡压到下面；
+   * dock 里抽屉不是浮层，清掉 z-index 让提案/计划卡正常盖在会话上。 */
+  z-index: auto;
+  border-top: none;
+  box-shadow: none;
+  background: var(--bio-field);
+}
+.bio-ai-assistant.is-dock .bio-ai-drawer-body {
+  min-height: 0;
+}
+.bio-ai-assistant.is-dock .bio-ai-form {
+  flex: 0 0 auto;
+  padding: var(--bio-space-1) var(--bio-space-2);
+  border-top: 1px solid var(--bio-line);
+  background: var(--bio-panel);
+}
+.bio-ai-assistant.is-dock .bio-ai-proposal,
+.bio-ai-assistant.is-dock .bio-ai-plan {
+  position: absolute;
+  left: var(--bio-space-2);
+  right: var(--bio-space-2);
+  width: auto;
+  transform: none;
+  bottom: 52px;
+  z-index: 12;
+}
+.bio-ai-assistant.is-dock .bio-ai-plan {
+  bottom: 52px;
+  max-height: 70%;
+  overflow: auto;
+}
+.bio-ai-ctx-splitter {
+  flex: 0 0 3px;
+  cursor: ew-resize;
+  background: var(--bio-line);
+}
+.bio-ai-ctx-splitter:hover {
+  background: var(--bio-accent-border);
+}
+.bio-ai-proposal-conflict {
+  margin: 0 11px;
+  padding: 4px 8px;
+  border: 1px solid var(--bio-accent-border);
+  border-radius: var(--bio-radius-sm);
+  color: var(--bio-accent-text);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.bio-ai-proposal-conflict.is-hidden {
+  display: none;
+}
+.bio-ai-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
 `
