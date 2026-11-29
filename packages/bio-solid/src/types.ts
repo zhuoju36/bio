@@ -58,6 +58,20 @@ export const SOLID_ERROR_CODES = [
   'solid-invalid-mesh',
   /** worker 忙 / 队列请求过多。HTTP 503。 */
   'solid-worker-busy',
+  /**
+   * 请求了只有原生后端才可能提供的能力，而当前后端不是 native。HTTP 503。
+   *
+   * 与 `solid-kernel-unavailable` 分开：调用方能据此区分"内核坏了"与
+   * "这个功能本来就不在 wasm 计划内，要么换后端、要么改需求"。
+   */
+  'geometry-native-required',
+  /**
+   * 指定了 native 运行时，但原生 sidecar 不可用（未配置 / 探测失败 / RPC 未实现）。HTTP 503。
+   *
+   * 这条错误**必须由工厂返回，不允许静默回退到 wasm**：部署方要的是原生
+   * 的内存/并发能力，悄悄换成 wasm 会让"配置生效了吗"无法判断。
+   */
+  'geometry-native-unavailable',
 ] as const
 
 /** 内核错误码。 */
@@ -280,7 +294,92 @@ export interface ExportResult {
   readonly filename: string
 }
 
-/** 内核运行状态（`GET /api/solid/status` 的契约部分）。 */
+/* ─────────────────────── 后端能力协商（K1） ─────────────────────── */
+
+/**
+ * 内核后端。
+ *
+ * `wasm` = `opencascade.js` worker（本期唯一有实现的路径）；
+ * `native` = 原生 OCCT sidecar（同一契约，K1 只落工厂骨架，RPC 在 K2）。
+ */
+export const KERNEL_BACKENDS = ['wasm', 'native'] as const
+export type KernelBackend = (typeof KERNEL_BACKENDS)[number]
+
+/**
+ * 能力项：一个可被独立协商/闸门拦截的功能粒度。
+ *
+ * 为什么用扁平布尔表而不是嵌套结构：能力要跨 HTTP、写进 UI 开关、
+ * 逐项被能力闸门（{@link requireKernelFeature}）查询；嵌套只会让"哪一项
+ * 不满足"在错误信息里丢字段。
+ */
+export const KERNEL_FEATURES = [
+  /** 精确曲线（圆/弧/椭圆/样条/NURBS）。 */
+  'curve',
+  /** 几何曲面构造（拉伸/旋转/放样/扫掠/patch）。 */
+  'surface',
+  /** B-rep 编辑（圆角/倒角/抽壳/偏移/加厚/截面/缝合/修剪）。 */
+  'brep',
+  /** 曲面控制网（NURBS 控制点读/改）。只有原生后端规划该能力。 */
+  'surfaceControlNet',
+  /** 修剪历史（可回滚的 trim 记录）。只有原生后端规划该能力。 */
+  'trimHistory',
+  /** 反修剪（untrim，恢复被裁掉的曲面区域）。只有原生后端规划该能力。 */
+  'untrim',
+  /** 曲面混合（G1/G2 过渡面）。只有原生后端规划该能力。 */
+  'surfaceBlend',
+] as const
+export type KernelFeature = (typeof KERNEL_FEATURES)[number]
+
+/**
+ * 只能在原生后端提供的能力项。
+ *
+ * 这是一份**静态分类**，不属于某个后端的运行时状态：wasm 能力表里这些项
+ * 恒为 false，因此能力闸门遇到它们时可以明确回 `geometry-native-required`，
+ * 而不是"不支持"或静默降级。后端即使未来在 native 侧实现了某项，它仍然
+ * 属于 native-only（wasm 不会补上）。
+ */
+export const NATIVE_ONLY_FEATURES = [
+  'surfaceControlNet',
+  'trimHistory',
+  'untrim',
+  'surfaceBlend',
+] as const satisfies readonly KernelFeature[]
+export type NativeOnlyFeature = (typeof NATIVE_ONLY_FEATURES)[number]
+
+/**
+ * 内核能力表（`SolidKernel.capabilities`，也由 `GET /api/solid/status` 返回）。
+ *
+ * 调用方**先看能力、再决定是否发请求**；能力表之外的失败才是异常。
+ * `occtVersion` 与 `SolidKernelStatus.version` 同口径，用于把结果溯源到
+ * 具体构建（wasm 启动前是 `unknown`，启动后是 `opencascade.js@x.y.z`）。
+ */
+export interface KernelCapabilities {
+  readonly backend: KernelBackend
+  /** OCCT 构建标识，例如 `opencascade.js@1.1.1`；未启动时带 `unknown`。 */
+  readonly occtVersion: string
+  readonly curve: boolean
+  readonly surface: boolean
+  readonly brep: boolean
+  readonly surfaceControlNet: boolean
+  readonly trimHistory: boolean
+  readonly untrim: boolean
+  readonly surfaceBlend: boolean
+  /**
+   * native-only 能力清单（与 {@link NATIVE_ONLY_FEATURES} 同一份分类）。
+   *
+   * 放进能力表而不是让调用方自己 import 常量：HTTP 客户端只拿到 JSON，
+   * 需要它来标注"该功能需要原生后端"以及预检失败时该不该提示换后端。
+   */
+  readonly nativeOnly: readonly NativeOnlyFeature[]
+}
+
+/**
+ * 内核运行状态（`GET /api/solid/status` 的**运行状态**部分）。
+ *
+ * 后端与能力（`backend` / `capabilities` / `features`）不在这里：它们同步来自
+ * {@link SolidKernel.capabilities}，HTTP 层把两者组合成一个响应，避免把
+ * "worker 状态"与"契约能力"混成同一次跨线程往返。
+ */
 export interface SolidKernelStatus {
   /** wasm 构建标识，例如 `opencascade.js@1.1.1`。 */
   readonly version: string
@@ -305,6 +404,11 @@ export interface SolidKernelStatus {
  */
 export interface SolidKernel {
   readonly version: string
+  /**
+   * 后端 + 能力表。**同步可读**（不触发 worker 启动 / sidecar 握手），
+   * 上层在发第一个请求前就能判断"这条路走不走得通"。
+   */
+  readonly capabilities: KernelCapabilities
   status(): Promise<SolidKernelStatus>
   create(spec: CreateBodySpec): Promise<CreateBodyResult>
   boolean(op: BooleanOp, a: BodyId, b: BodyId): Promise<BooleanResult>
