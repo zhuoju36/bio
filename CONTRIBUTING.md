@@ -47,6 +47,13 @@ pnpm run build         # tsc -b 全仓构建
 [`docs/legal/license-decision.md`](docs/legal/license-decision.md) §5.4 的 CLA 草案，
 并提前在 `CONTRIBUTING.md` 里公示——不会追溯变更已合并的贡献。
 
+**历史贡献已核查**（2026-11-29）：本仓库此前的提交全部来自项目负责人本人
+（`zhuoju36 / Zhuoju Huang`，同一邮箱）及其开发代理的自动化提交，**没有外部
+人类贡献者**，因此双许可对历史代码的追溯无需额外确认。依据（含
+`git shortlog -sne --all` 实际输出与复核命令）见
+[`docs/legal/contribution-audit.md`](docs/legal/contribution-audit.md)。
+DCO 面向**未来**贡献者——你提交 PR 时仍需 `Signed-off-by`（§4）。
+
 许可决策与切换日期见 [`docs/legal/license-decision.md`](docs/legal/license-decision.md)：
 **不要**在 PR 里顺手改动许可文件或 `license` 字段（改许可需要负责人决策、
 贡献者授权核对与全套检查一起做，见该文 §3、§5）。
