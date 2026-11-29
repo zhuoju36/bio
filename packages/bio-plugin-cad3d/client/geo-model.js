@@ -53,6 +53,8 @@ export const GEO_KIND_LABELS = Object.freeze({
   'patch-surface': '补面',
   'trimmed-surface': '修剪面',
   'joined-surface': '缝合面',
+  'offset-surface': '偏移面',
+  'shell-surface': '壳面',
   mesh: '网格',
   // 块族（P237/B1 文档层，P241 UI）：定义只在浏览器/属性面板里出现，
   // 实例在视口里展开定义几何显示；两者共用一份中文名。
@@ -109,6 +111,8 @@ export const GEO_SURFACE_KINDS = Object.freeze([
   'patch-surface',
   'trimmed-surface',
   'joined-surface',
+  'offset-surface',
+  'shell-surface',
 ])
 
 /** 拾取优先级：点 > 线/曲线 > 面 > 网格（数字小的先赢）。 */
@@ -136,6 +140,8 @@ export const GEO_PICK_PRIORITY = Object.freeze({
   'patch-surface': 2,
   'trimmed-surface': 2,
   'joined-surface': 2,
+  'offset-surface': 2,
+  'shell-surface': 2,
   // 三角网格是实体表面（比曲面更“厚”）：点 > 线 > 面 > 网格。
   // 一个网格通常包住其它对象，若与面同级会让点中面的用户意外选到外壳。
   mesh: 3,
@@ -938,7 +944,8 @@ function polygonNormal(points) {
  * - sweep：`{profile: Vec3[], path: Vec3[]}`；
  * - patch：`{boundaries: Vec3[][]}`；
  * - trimmed：`{source: geometry, cutters: Vec3[][], keep}`；
- * - joined：`{sources: geometry[]}`。
+ * - joined：`{sources: geometry[]}`；
+ * - offset/shell：`{source: geometry, distance/thickness}`（S4，历史曲线链）。
  */
 export function surfaceGeometryOf(document, object, depth = 0) {
   if (!isRecord(object) || depth > CURVE_CHAIN_MAX_DEPTH) return null
@@ -1055,6 +1062,22 @@ export function surfaceGeometryOf(document, object, depth = 0) {
       }
       return { kind: object.kind, sources }
     }
+    case 'offset-surface': {
+      if (!Number.isFinite(object.distance) || object.distance === 0) return null
+      const source = findObject(document, object.source)
+      if (source === undefined) return null
+      const geometry = surfaceGeometryOf(document, source, depth + 1)
+      if (geometry === null) return null
+      return { kind: object.kind, source: geometry, distance: object.distance }
+    }
+    case 'shell-surface': {
+      if (!Number.isFinite(object.thickness) || object.thickness <= 0) return null
+      const source = findObject(document, object.source)
+      if (source === undefined) return null
+      const geometry = surfaceGeometryOf(document, source, depth + 1)
+      if (geometry === null) return null
+      return { kind: object.kind, source: geometry, thickness: object.thickness }
+    }
     default:
       return null
   }
@@ -1125,6 +1148,11 @@ export function surfaceProfileCount(documentOrObject, maybeObject) {
     }
     case 'joined-surface':
       return Array.isArray(object.sources) ? object.sources.length : 0
+    case 'offset-surface':
+    case 'shell-surface': {
+      const source = document === undefined ? undefined : findObject(document, object.source)
+      return source === undefined ? 0 : surfaceProfileCount(document, source)
+    }
     default:
       return 0
   }
@@ -1140,7 +1168,9 @@ export function surfaceProfileCount(documentOrObject, maybeObject) {
 export function surfaceDefinitionSignature(document, object) {
   const geometry = surfaceGeometryOf(document, object)
   if (geometry === null) return 'incomplete'
-  return JSON.stringify(geometry)
+  // 方向翻转是表示层选项，不改坐标；必须进签名，否则翻转后不会重建内核面。
+  const flipped = isRecord(object?.options) && object.options.flipped === true
+  return JSON.stringify(flipped ? { geometry, flipped } : geometry)
 }
 
 /** 平面多边形 → 三角形（顶扇形；四边面保持 0–2 对角线两三角）。 */
@@ -1173,6 +1203,9 @@ function surfaceGeometryPoints(geometry) {
       return [...surfaceGeometryPoints(geometry.source), ...geometry.cutters.flat()]
     case 'joined-surface':
       return geometry.sources.flatMap((source) => surfaceGeometryPoints(source))
+    case 'offset-surface':
+    case 'shell-surface':
+      return surfaceGeometryPoints(geometry.source)
     default:
       return []
   }

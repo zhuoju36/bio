@@ -151,6 +151,22 @@ export function surfaceChainSteps(payload) {
       steps.push({ type: 'sew', sourceCount: step.sourceCount })
       continue
     }
+    if (step.type === 'offset') {
+      const distance = step.distance
+      if (typeof distance !== 'number' || !Number.isFinite(distance) || distance === 0) return null
+      steps.push({ type: 'offset', distance })
+      continue
+    }
+    if (step.type === 'shell') {
+      const thickness = step.thickness
+      if (typeof thickness !== 'number' || !Number.isFinite(thickness) || thickness <= 0) return null
+      steps.push({ type: 'shell', thickness })
+      continue
+    }
+    if (step.type === 'flip') {
+      steps.push({ type: 'flip' })
+      continue
+    }
     return null
   }
   return steps
@@ -169,6 +185,7 @@ function publicRecord(record) {
     area: Number.isFinite(record.area) ? record.area : null,
     info: record.info,
     faceCount: Number.isFinite(record.faceCount) ? record.faceCount : null,
+    seamCount: Number.isFinite(record.seamCount) ? record.seamCount : null,
     loading: record.loading === true,
     error: record.error,
     hasMesh: record.mesh !== null,
@@ -326,6 +343,7 @@ export function createGeoSurfaceSession(options = {}) {
         area: undefined,
         info: null,
         faceCount: undefined,
+        seamCount: undefined,
         loading: false,
         error: null,
       }
@@ -460,6 +478,9 @@ export function createGeoSurfaceSession(options = {}) {
     if (Number.isFinite(tessellated.payload.faceCount)) {
       record.faceCount = tessellated.payload.faceCount
     }
+    if (Number.isFinite(tessellated.payload.seamCount)) {
+      record.seamCount = tessellated.payload.seamCount
+    }
     record.loading = false
     record.error = null
     record.definitionHash = signature
@@ -582,6 +603,7 @@ export function createGeoSurfaceSession(options = {}) {
         brepId: record.kernelKind === 'brep' ? record.kernelId : null,
         area: Number.isFinite(record.area) ? record.area : null,
         faceCount: Number.isFinite(record.faceCount) ? record.faceCount : null,
+        seamCount: Number.isFinite(record.seamCount) ? record.seamCount : null,
         hasMesh: record.mesh !== null,
       }
     })
@@ -621,6 +643,54 @@ export function createGeoSurfaceSession(options = {}) {
     })()
   }
 
+  /**
+   * 重建选中曲面的内核结果（S4「重建曲面…」）：先释放旧 surface/brep，再按当前
+   * 文档定义重新 ensure + tessellate。
+   *
+   * 这是**维护/显示**命令：不改文档、不写历史。失败只进各自记录的 `error`，
+   * 不清空上一版网格之外的状态；返回成功/失败计数供命令层如实播报。
+   */
+  function rebuild(objectIds, document = lastDocument) {
+    const task = chain.then(async () => {
+      if (released) {
+        return { ok: false, code: 'surface-released', message: '曲面内核会话已释放。' }
+      }
+      const snapshot = isArchDocument(document) ? document : null
+      if (snapshot === null) {
+        return { ok: false, code: 'surface-no-document', message: '几何文档尚未加载。' }
+      }
+      lastDocument = snapshot
+      let rebuilt = 0
+      let failed = 0
+      for (const objectId of Array.isArray(objectIds) ? objectIds : []) {
+        const object = snapshot.objects.find((candidate) => candidate.id === objectId)
+        if (object === undefined || !isSurfaceObject(object)) {
+          failed += 1
+          continue
+        }
+        const existing = records.get(objectId)
+        if (existing !== undefined && typeof existing.kernelId === 'string' && existing.kernelId !== '') {
+          const previousKind = existing.kernelKind
+          const previousId = existing.kernelId
+          resetGeometry(existing)
+          // 签名必须一并清掉：否则 ensureSurface 会把“同一份定义”当成缓存命中，
+          // 重建变成空操作（只释放旧结果、不重建新的）。
+          existing.definitionHash = null
+          await disposeKernelResult(previousKind, previousId)
+        }
+        const record = await ensureSurface(snapshot, object)
+        if (record.error !== null) failed += 1
+        else rebuilt += 1
+      }
+      return { ok: true, rebuilt, failed, states: state() }
+    })
+    chain = task.then(
+      () => undefined,
+      () => undefined,
+    )
+    return task
+  }
+
   /** 释放全部内核曲面（删除全部对象/插件卸载/新文档）。 */
   async function disposeAll() {
     const pending = [...records.values()]
@@ -650,6 +720,7 @@ export function createGeoSurfaceSession(options = {}) {
     ensure,
     chainSteps,
     retry,
+    rebuild,
     disposeAll,
     release,
     endpoints: GEO_SURFACE_ENDPOINTS,

@@ -393,8 +393,8 @@ function surfaceResult(kind, extra = {}) {
   }
 }
 
-test('结果种类：sew/trim 属于结果 kind 且有中文标签，但不进 apply 的 op 白名单', () => {
-  assert.deepEqual(BREP_SURFACE_KINDS, ['sew', 'trim'])
+test('结果种类：sew/trim/offset/shell/flip 属于结果 kind 且有中文标签，但不进 apply 的 op 白名单', () => {
+  assert.deepEqual(BREP_SURFACE_KINDS, ['sew', 'trim', 'offset', 'shell', 'flip'])
   assert.deepEqual(BREP_RESULT_KINDS, [
     'fillet',
     'chamfer',
@@ -404,9 +404,13 @@ test('结果种类：sew/trim 属于结果 kind 且有中文标签，但不进 a
     'section',
     'sew',
     'trim',
+    'offset',
+    'shell',
+    'flip',
   ])
   assert.equal(BREP_KIND_LABELS.sew, '缝合曲面')
   assert.equal(BREP_KIND_LABELS.trim, '修剪曲面')
+  assert.equal(BREP_KIND_LABELS.flip, '翻转方向')
   assert.equal(validateBrepOp({ kind: 'sew', bodyId: 'body-1' }).ok, false)
   assert.equal(validateBrepOp({ kind: 'trim' }).ok, false)
 })

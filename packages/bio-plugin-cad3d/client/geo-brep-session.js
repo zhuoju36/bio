@@ -54,7 +54,7 @@ export const BREP_KINDS = Object.freeze([
  * 与 {@link BREP_KINDS} 分开：它们不是 `GeoBrepOp`（输入是 surface-N / 修剪平面），
  * 由独立的 `/sew`、`/trim` 产生，但结果同样进 `brep-N` 并由本会话显示/清空。
  */
-export const BREP_SURFACE_KINDS = Object.freeze(['sew', 'trim'])
+export const BREP_SURFACE_KINDS = Object.freeze(['sew', 'trim', 'offset', 'shell', 'flip'])
 
 /** 会话能接受的全部结果 kind（实体编辑 + 曲面级操作）。 */
 export const BREP_RESULT_KINDS = Object.freeze([...BREP_KINDS, ...BREP_SURFACE_KINDS])
@@ -63,12 +63,13 @@ export const BREP_RESULT_KINDS = Object.freeze([...BREP_KINDS, ...BREP_SURFACE_K
 export const BREP_KIND_LABELS = Object.freeze({
   fillet: '圆角',
   chamfer: '倒角',
-  shell: '抽壳',
-  offset: '偏移体',
+  shell: '抽壳/壳曲面',
+  offset: '偏移体/偏移曲面',
   thicken: '加厚',
   section: '截面',
   sew: '缝合曲面',
   trim: '修剪曲面',
+  flip: '翻转方向',
 })
 
 /** 修剪保留侧（与内核 `GeoTrimKeepSide` 一致）。 */
@@ -414,17 +415,44 @@ export function validateChainSteps(value) {
       }
       continue
     }
+    if (step.type === 'offset') {
+      if (typeof step.distance !== 'number' || !Number.isFinite(step.distance) || step.distance === 0) {
+        return fail(
+          `steps[${index}].distance 必须是非零有限数。`,
+          'brep-invalid-parameter',
+          { field: `steps[${index}].distance` },
+        )
+      }
+      continue
+    }
+    if (step.type === 'shell') {
+      if (typeof step.thickness !== 'number' || !Number.isFinite(step.thickness) || step.thickness <= 0) {
+        return fail(
+          `steps[${index}].thickness 必须是大于 0 的有限数。`,
+          'brep-invalid-parameter',
+          { field: `steps[${index}].thickness` },
+        )
+      }
+      continue
+    }
+    if (step.type === 'flip') continue
     return fail(
-      `steps[${index}].type 必须是 surface / trim / sew。`,
+      `steps[${index}].type 必须是 surface / trim / sew / offset / shell / flip。`,
       'brep-invalid-parameter',
       { field: `steps[${index}].type` },
     )
   }
   const last = value[value.length - 1]
   const lastType = isRecord(last) ? last.type : undefined
-  if (lastType !== 'trim' && lastType !== 'sew') {
+  if (
+    lastType !== 'trim' &&
+    lastType !== 'sew' &&
+    lastType !== 'offset' &&
+    lastType !== 'shell' &&
+    lastType !== 'flip'
+  ) {
     return fail(
-      '重建链必须以 trim 或 sew 结尾；只有基础曲面的对象请直接建曲面。',
+      '重建链必须以 trim/sew/offset/shell/flip 结尾；只有基础曲面的对象请直接建曲面。',
       'brep-invalid-parameter',
       { field: 'steps' },
     )
@@ -562,8 +590,13 @@ export function normalizeBrepTessellation(payload) {
     return fail('B-rep 结果既没有三角形也没有边线。', 'brep-invalid-response')
   }
 
+  const seamCount =
+    typeof payload.seamCount === 'number' && Number.isFinite(payload.seamCount) && payload.seamCount >= 0
+      ? payload.seamCount
+      : null
   return {
     ok: true,
+    seamCount,
     mesh: {
       positions: Float32Array.from(mesh.positions),
       normals,
@@ -574,6 +607,7 @@ export function normalizeBrepTessellation(payload) {
     faceCount,
     triangleCount,
     edgeCount: edges.edgeCount,
+    seamCount,
   }
 }
 

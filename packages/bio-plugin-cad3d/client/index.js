@@ -218,7 +218,9 @@ import {
   openSelectFilterDialog,
   openSnapSettingsDialog,
   openSurfaceCreateDialog,
+  openSurfaceEdgeDialog,
   openSurfaceJoinDialog,
+  openSurfaceScalarDialog,
   openSurfaceTrimCurveDialog,
   openSurfaceTrimDialog,
   openTransformDialog,
@@ -310,18 +312,27 @@ import { createSnapSettings, snapLabel } from './geo-snap.js'
 import { createGeoSession } from './geo-session.js'
 import {
   SURFACE_EDIT_LABELS,
+  SURFACE_EDGE_MAX,
+  SURFACE_EDGE_MIN,
+  buildEdgeSurfacePayload,
+  buildFlipPatch,
   buildJoinPayload,
+  buildOffsetSurfacePayload,
   buildSewPayload,
+  buildShellSurfacePayload,
   buildSurfaceCreatePayload,
   buildTrimCurvePayload,
   createGeoSurfaceCommands,
   createGeoSurfaceCreateCommands,
   describeSurfaceCreateSelection,
+  resolveEdgeSurfaceSpec,
   resolveSurfaceCreateSelection,
   resolveTrimCutterPolygons,
   selectedSurfaceObjects,
   surfaceCreateReadyReason,
   surfaceEditReason,
+  surfaceEdgeReason,
+  surfaceEdgeSelection,
   surfaceHistoryReason,
   surfaceHistorySelection,
   trimPlaneOf,
@@ -4466,6 +4477,206 @@ export default {
           'info',
         )
         return { ok: true, id: trimmed.id, source }
+      },
+
+      /** OffsetSrf：预览链 → 写 offset-surface 文档对象；失败零写入。 */
+      offsetSrf: async () => {
+        const target = requiredSurfaceObjects('trim')
+        if (target.error !== undefined) return { ok: false, message: target.error }
+        const object = target.objects[0]
+        if (object === undefined) return { ok: false, message: '偏移目标已失效，请重新选择曲面。' }
+        return openSurfaceScalarDialog(api, {
+          kind: 'offset-srf',
+          title: '偏移曲面',
+          description: `曲面 ${object.id}（${String(object.kind)}）：沿法向偏移。`,
+          hintText:
+            `来源：${object.id}。正距离沿源曲面法向、负距离反向；距离不能为 0。` +
+            '结果写成 offset-surface 文档对象（保留 source 历史，一条 undo）；预览失败不写文档。',
+          param: 'distance',
+          paramLabel: '偏移距离（m）',
+          defaultValue: '0.5',
+          allowNegative: true,
+          perform: async (distance) => {
+            const current = geoSession.getState()
+            const reason = surfaceEditReason(current, session.getState(), 'trim')
+            if (reason !== null) return { ok: false, message: reason }
+            const currentObject = selectedSurfaceObjects(current).objects[0]
+            if (currentObject === undefined || currentObject.id !== object.id) {
+              return { ok: false, message: '偏移目标已变化；请关闭对话框后重新选择曲面。' }
+            }
+            const chain = await surfaceSession.chainSteps(currentObject.id)
+            if (chain.ok !== true) return chain
+            const steps = [...chain.steps, { type: 'offset', distance }]
+            const preview = await previewSurfaceChain(steps, SURFACE_EDIT_LABELS['offset-srf'])
+            if (preview.ok !== true) return preview
+            const payload = buildOffsetSurfacePayload(currentObject.id, distance)
+            if (payload.ok !== true) return payload
+            const created = await geoSession.create(payload.payload)
+            if (created.ok !== true) return created
+            if (typeof created.id === 'string' && created.id !== '') geoSession.select(created.id)
+            const result = preview.result ?? {}
+            const detail = Number.isFinite(result.area)
+              ? `，面积 ${formatArea(result.area)}`
+              : ''
+            notify(
+              `已偏移 ${currentObject.id} → offset-surface ${String(created.id)}${detail}；` +
+                '来源保留，一条 undo。',
+              'info',
+            )
+            return { ok: true, id: created.id, payload: payload.payload }
+          },
+        })
+      },
+
+      /** Shell：面/壳按壁厚加厚成实体；预览失败零写入。 */
+      shell: async () => {
+        const target = requiredSurfaceObjects('trim')
+        if (target.error !== undefined) return { ok: false, message: target.error }
+        const object = target.objects[0]
+        if (object === undefined) return { ok: false, message: '壳目标已失效，请重新选择曲面。' }
+        return openSurfaceScalarDialog(api, {
+          kind: 'shell',
+          title: '壳曲面',
+          description: `曲面 ${object.id}（${String(object.kind)}）：按壁厚加厚为实体。`,
+          hintText:
+            `来源：${object.id}。壁厚必须大于 0；结果写成 shell-surface 文档对象` +
+            '（保留 source 历史，一条 undo）；对实体请用「抽壳」。预览失败不写文档。',
+          param: 'thickness',
+          paramLabel: '壁厚（m）',
+          defaultValue: '0.1',
+          perform: async (thickness) => {
+            const current = geoSession.getState()
+            const reason = surfaceEditReason(current, session.getState(), 'trim')
+            if (reason !== null) return { ok: false, message: reason }
+            const currentObject = selectedSurfaceObjects(current).objects[0]
+            if (currentObject === undefined || currentObject.id !== object.id) {
+              return { ok: false, message: '壳目标已变化；请关闭对话框后重新选择曲面。' }
+            }
+            const chain = await surfaceSession.chainSteps(currentObject.id)
+            if (chain.ok !== true) return chain
+            const steps = [...chain.steps, { type: 'shell', thickness }]
+            const preview = await previewSurfaceChain(steps, SURFACE_EDIT_LABELS.shell)
+            if (preview.ok !== true) return preview
+            const payload = buildShellSurfacePayload(currentObject.id, thickness)
+            if (payload.ok !== true) return payload
+            const created = await geoSession.create(payload.payload)
+            if (created.ok !== true) return created
+            if (typeof created.id === 'string' && created.id !== '') geoSession.select(created.id)
+            const result = preview.result ?? {}
+            const volumeText = Number.isFinite(result.volume)
+              ? `，体积 ${formatVolume(result.volume)}`
+              : ''
+            notify(
+              `已加厚 ${currentObject.id} → shell-surface ${String(created.id)}` +
+                `${volumeText}；来源保留，一条 undo。`,
+              'info',
+            )
+            return { ok: true, id: created.id, payload: payload.payload }
+          },
+        })
+      },
+
+      /** EdgeSrf：2–4 条开放边 → patch-surface（2 直纹 / 3–4 填充）。 */
+      edgeSrf: async () => {
+        const state = geoSession.getState()
+        const reason = surfaceEdgeReason(state, session.getState())
+        if (reason !== null) return { ok: false, message: reason }
+        const before = surfaceEdgeSelection(state)
+        const specResult = resolveEdgeSurfaceSpec(state)
+        return openSurfaceEdgeDialog(api, {
+          boundaries: before.curves.map((curve) => `${curve.id}（${String(curve.kind)}）`),
+          ...(specResult.ok !== true ? { hintText: specResult.message } : {}),
+          perform: async () => {
+            const current = geoSession.getState()
+            const currentReason = surfaceEdgeReason(current, session.getState())
+            if (currentReason !== null) return { ok: false, message: currentReason }
+            const currentSpec = resolveEdgeSurfaceSpec(current)
+            if (currentSpec.ok !== true) return currentSpec
+            const payload = buildEdgeSurfacePayload(
+              currentSpec.curves.map((curve) => curve.id),
+            )
+            if (payload.ok !== true) return payload
+            // 用“surface + flip”链预览：flip 只为满足链尾必须产生新结果，
+            // 预览结果立即释放，不写文档；建面可行性由同一内核 spec 验证。
+            const preview = await previewSurfaceChain(
+              [{ type: 'surface', spec: currentSpec.spec }, { type: 'flip' }],
+              SURFACE_EDIT_LABELS['edge-srf'],
+            )
+            if (preview.ok !== true) return preview
+            const created = await geoSession.create(payload.payload)
+            if (created.ok !== true) return created
+            if (typeof created.id === 'string' && created.id !== '') geoSession.select(created.id)
+            const result = preview.result ?? {}
+            const detail = Number.isFinite(result.area)
+              ? `，面积 ${formatArea(result.area)}`
+              : ''
+            notify(
+              `已用 ${currentSpec.curves.length} 条边界建面 → patch-surface ${String(created.id)}` +
+                `${detail}；来源曲线保留，一条 undo。`,
+              'info',
+            )
+            return { ok: true, id: created.id, payload: payload.payload }
+          },
+        })
+      },
+
+      /** Flip：options.flipped 取反，一条 update/undo。 */
+      flip: async () => {
+        const target = requiredSurfaceObjects('trim')
+        if (target.error !== undefined) return { ok: false, message: target.error }
+        const object = target.objects[0]
+        if (object === undefined) return { ok: false, message: '翻转目标已失效，请重新选择曲面。' }
+        const built = buildFlipPatch(object)
+        if (built.ok !== true) return built
+        const updated = await geoSession.update(object.id, built.patch)
+        if (updated.ok !== true) return updated
+        notify(
+          `已${built.nextFlipped ? '翻转' : '恢复'} ${object.id} 的曲面方向（面积/坐标不变，一条 undo）。`,
+          'info',
+        )
+        return { ok: true, id: object.id, flipped: built.nextFlipped }
+      },
+
+      /** Rebuild：重放选中曲面的内核 B-Rep/网格，不改文档。 */
+      rebuild: async () => {
+        const state = geoSession.getState()
+        const { objects, missing } = selectedSurfaceObjects(state)
+        if (missing.length > 0) return { ok: false, message: '选中的对象已不存在，请重新选择。' }
+        if (objects.length === 0) return { ok: false, message: '先选中至少 1 个曲面。' }
+        const result = await surfaceSession.rebuild(objects.map((object) => object.id), state.document)
+        if (result.ok !== true) return result
+        const rebuilt = result.rebuilt ?? 0
+        const failed = result.failed ?? 0
+        notify(
+          failed > 0
+            ? `重建 ${objects.length} 个曲面：成功 ${rebuilt}、失败 ${failed}；失败原因见曲面面板。`
+            : `已重建 ${rebuilt} 个曲面的内核结果（文档与历史未改动）。`,
+          failed > 0 ? 'warn' : 'info',
+        )
+        return result
+      },
+
+      /** Seam：报告接缝边数量（检测，不调整）。 */
+      seam: async () => {
+        const target = requiredSurfaceObjects('trim')
+        if (target.error !== undefined) return { ok: false, message: target.error }
+        const object = target.objects[0]
+        if (object === undefined) return { ok: false, message: '接缝检查目标已失效，请重新选择曲面。' }
+        const ensured = await surfaceSession.ensure(object.id, geoSession.getState().document)
+        if (ensured.ok !== true) return ensured
+        const info = surfaceSession.getInfo(object.id)
+        const seamCount = info?.seamCount
+        if (!Number.isFinite(seamCount)) {
+          return {
+            ok: false,
+            message: `曲面 ${object.id} 的内核结果尚未返回接缝数；请等网格加载完成后重试。`,
+          }
+        }
+        notify(
+          `曲面 ${object.id}：接缝边 ${seamCount} 条（检出口径：同一张面内出现两次的边；调整接缝需要 native 控制网，本版本不伪造）。`,
+          'info',
+        )
+        return { ok: true, id: object.id, seamCount }
       },
     }
 
