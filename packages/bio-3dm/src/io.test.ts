@@ -12,6 +12,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  blockInstanceBounds,
   decodeMeshDef,
   emptyArchDocument,
   encodeMesh,
@@ -559,7 +560,45 @@ test('findGeoObject 能按 id 取回导入对象（公开查询面可用）', ()
   assert.equal(found?.kind, 'line')
 })
 
-test('块对象：3dm 导出逐条 warning 跳过，不报错也不伪造几何（P237/B1 映射后续再做）', () => {
+/* ─────────────────── 块定义/实例 ↔ 3dm 实例定义（P251/B3） ─────────────────── */
+
+/**
+ * `InstanceReference` 的 d.ts 把构造器省成零参；运行时是
+ * `(parentIdefId, xform)`。测试独立构造一份 3dm（不复用导出器），
+ * 验的是“能否读懂标准 3dm 实例语义”。
+ */
+function makeInstanceReference(
+  parentIdefId: string,
+  xform: import('rhino3dm').Transform,
+): import('rhino3dm').InstanceReference {
+  const Ctor = rhino.InstanceReference as unknown as new (
+    parent: string,
+    transform: import('rhino3dm').Transform,
+  ) => import('rhino3dm').InstanceReference
+  return new Ctor(parentIdefId, xform)
+}
+
+function instanceTransform(
+  translation: readonly [number, number, number],
+  options: { rotation?: number; scale?: readonly [number, number, number] } = {},
+): import('rhino3dm').Transform {
+  const rotation = options.rotation ?? 0
+  const [sx, sy, sz] = options.scale ?? [1, 1, 1]
+  const cos = Math.cos(rotation)
+  const sin = Math.sin(rotation)
+  const transform = rhino.Transform.identity()
+  transform.m00 = sx * cos
+  transform.m01 = -sy * sin
+  transform.m10 = sx * sin
+  transform.m11 = sy * cos
+  transform.m22 = sz
+  transform.m03 = translation[0]
+  transform.m13 = translation[1]
+  transform.m23 = translation[2]
+  return transform
+}
+
+test('块对象导出：块定义 → InstanceDefinition、实例 → InstanceReference，往返不丢块', () => {
   const document = documentWith(
     [
       {
@@ -567,7 +606,7 @@ test('块对象：3dm 导出逐条 warning 跳过，不报错也不伪造几何�
         id: 'blk-1',
         layerId: 'ly-1',
         name: '窗',
-        objects: [{ kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [1, 0, 0] }],
+        objects: [{ kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [2, 0, 0] }],
       },
       {
         kind: 'block-instance',
@@ -575,25 +614,204 @@ test('块对象：3dm 导出逐条 warning 跳过，不报错也不伪造几何�
         layerId: 'ly-1',
         definitionId: 'blk-1',
         insert: [10, 0, 0],
+        rotation: Math.PI / 2,
+        scale: [2, 2, 2],
       },
     ],
     { block: 2 },
   )
   assertValidDocument(document)
   const exported = export3dm(document)
+  // 映射成功也要在 warnings 里说明“块被当成什么写入”，而不是静默丢进 3dm。
   assert.ok(
     exported.warnings.some(
-      (warning) => warning.includes('block-definition') && warning.includes('不支持'),
+      (warning) => warning.includes('block-definition') && warning.includes('InstanceDefinition'),
     ),
     exported.warnings.join(' / '),
   )
   assert.ok(
-    exported.warnings.some(
-      (warning) => warning.includes('block-instance') && warning.includes('不支持'),
-    ),
+    exported.warnings.some((warning) => warning.includes('block-instance')),
     exported.warnings.join(' / '),
   )
-  // 导出的文件仍可被读回：块对象被跳过，不产生伪造几何。
+
   const imported = import3dm(exported.bytes)
+  assertValidDocument(imported.document)
+  const definition = requireKind(imported.document, 'block-definition')
+  assert.equal(definition.name, '窗')
+  assert.equal(definition.objects.length, 1)
+  const inner = definition.objects[0]
+  assert.ok(inner?.kind === 'line')
+  assertPointClose(inner.start, [0, 0, 0])
+  assertPointClose(inner.end, [2, 0, 0])
+
+  const instance = requireKind(imported.document, 'block-instance')
+  assert.equal(instance.definitionId, definition.id)
+  assertPointClose(instance.insert, [10, 0, 0])
+  assert.ok(Math.abs((instance.rotation ?? 0) - Math.PI / 2) < 1e-9)
+  assertPointClose(instance.scale ?? [1, 1, 1], [2, 2, 2])
+  // 往返后计数继续：blk-1 / bin-2 各占一个编号。
+  assert.equal(imported.document.counters.block, 2)
+  assert.deepEqual(imported.warnings.filter((warning) => warning.includes('跳过')), [])
+})
+
+test('嵌套块定义往返：内层先导出、外层定义里的嵌套实例仍引用内层', () => {
+  const document = documentWith(
+    [
+      {
+        kind: 'block-definition',
+        id: 'blk-1',
+        layerId: 'ly-1',
+        name: '内层',
+        objects: [{ kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [1, 2, 0] }],
+      },
+      {
+        kind: 'block-definition',
+        id: 'blk-2',
+        layerId: 'ly-1',
+        name: '外层',
+        objects: [
+          {
+            kind: 'block-instance',
+            id: 'bin-1',
+            layerId: 'ly-1',
+            definitionId: 'blk-1',
+            insert: [5, 0, 0],
+          },
+        ],
+      },
+      {
+        kind: 'block-instance',
+        id: 'bin-3',
+        layerId: 'ly-1',
+        definitionId: 'blk-2',
+        insert: [10, 0, 0],
+      },
+    ],
+    { block: 3 },
+  )
+  assertValidDocument(document)
+  const exported = export3dm(document)
+  const imported = import3dm(exported.bytes)
+  assertValidDocument(imported.document)
+  const definitions = imported.document.objects.filter(
+    (object): object is Extract<GeoObjectDef, { kind: 'block-definition' }> =>
+      object.kind === 'block-definition',
+  )
+  assert.deepEqual(definitions.map((definition) => definition.name).sort(), ['内层', '外层'])
+  const outer = definitions.find((definition) => definition.name === '外层')
+  assert.ok(outer !== undefined)
+  const nested = outer.objects[0]
+  assert.ok(nested?.kind === 'block-instance')
+  const inner = definitions.find((definition) => definition.name === '内层')
+  assert.equal(nested.definitionId, inner?.id)
+  assertPointClose(nested.insert, [5, 0, 0])
+  // 顶层实例 → 外层定义。
+  const top = imported.document.objects.find(
+    (object): object is Extract<GeoObjectDef, { kind: 'block-instance' }> =>
+      object.kind === 'block-instance',
+  )
+  assert.equal(top?.definitionId, outer.id)
+})
+
+test('导入外部 3dm：毫米单位 + 实例定义/引用映射成块，变换按米与弧度还原', () => {
+  const file = makeFile('Millimeters')
+  addLayer(file, '块层')
+  const line = new rhino.LineCurve([0, 0, 0], [1000, 0, 0])
+  const index = file.instanceDefinitions().add('窗', '', '', '', [0, 0, 0], [line], [attributes(0)])
+  const definition = file.instanceDefinitions().get(index)
+  file.objects().addInstanceObject(
+    makeInstanceReference(
+      definition.id,
+      instanceTransform([1000, 2000, 0], { rotation: Math.PI / 2, scale: [2, 2, 2] }),
+    ),
+    attributes(0),
+  )
+  const imported = import3dm(file.toByteArray())
+  assertValidDocument(imported.document)
+  const importedDefinition = requireKind(imported.document, 'block-definition')
+  const inner = importedDefinition.objects[0]
+  assert.ok(inner?.kind === 'line')
+  // 1000 mm → 1 m（定义内几何是局部坐标，同样换算）。
+  assertPointClose(inner.end, [1, 0, 0])
+  const instance = requireKind(imported.document, 'block-instance')
+  assert.equal(instance.definitionId, importedDefinition.id)
+  assertPointClose(instance.insert, [1, 2, 0])
+  assert.ok(Math.abs((instance.rotation ?? 0) - Math.PI / 2) < 1e-9)
+  assertPointClose(instance.scale ?? [1, 1, 1], [2, 2, 2])
+  // 变换口径与文档层一致：局部 [0,0]–[1,0] ×2 再转 90° → [0,0]–[0,2]，平移 (1,2)。
+  const bounds = blockInstanceBounds(imported.document, instance)
+  assert.ok(bounds !== undefined)
+  assertPointClose(bounds.max, [1, 4, 0])
+})
+
+test('导入外部 3dm：不可表达的实例变换（绕 X 轴）明确告警并跳过实例，定义仍导入', () => {
+  const file = makeFile('Meters')
+  addLayer(file, '块层')
+  const index = file.instanceDefinitions().add(
+    '旋转体',
+    '',
+    '',
+    '',
+    [0, 0, 0],
+    [new rhino.Point([1, 0, 0])],
+    [attributes(0)],
+  )
+  const definition = file.instanceDefinitions().get(index)
+  const xRotation = instanceTransform([0, 0, 0])
+  // 绕 X 轴 90°：m11=0,m12=-1,m21=1,m22=0；bio 只有绕 Z 旋转，必须拒绝而不是近似。
+  xRotation.m11 = 0
+  xRotation.m12 = -1
+  xRotation.m21 = 1
+  xRotation.m22 = 0
+  file.objects().addInstanceObject(
+    makeInstanceReference(definition.id, xRotation),
+    attributes(0),
+  )
+  const imported = import3dm(file.toByteArray())
+  assertValidDocument(imported.document)
+  assert.equal(requireKind(imported.document, 'block-definition').name, '旋转体')
+  assert.equal(
+    imported.document.objects.some((object) => object.kind === 'block-instance'),
+    false,
+  )
+  assert.ok(
+    imported.warnings.some((warning) => warning.includes('变换') && warning.includes('跳过')),
+    imported.warnings.join(' / '),
+  )
+})
+
+test('导入外部 3dm：引用了不存在定义的实例告警跳过；无可用几何的定义整体跳过', () => {
+  const file = makeFile('Meters')
+  addLayer(file, '块层')
+  // 定义里只有 PointCloud：bio 没有对应几何，等价于“空定义”，必须整体跳过。
+  const emptyIndex = file.instanceDefinitions().add(
+    '空块',
+    '',
+    '',
+    '',
+    [0, 0, 0],
+    [new rhino.PointCloud()],
+    [attributes(0)],
+  )
+  const empty = file.instanceDefinitions().get(emptyIndex)
+  file.objects().addInstanceObject(
+    makeInstanceReference(empty.id, instanceTransform([0, 0, 0])),
+    attributes(0),
+  )
+  // 一个引用不存在 guid 的实例。
+  file.objects().addInstanceObject(
+    makeInstanceReference('00000000-0000-0000-0000-000000000000', instanceTransform([0, 0, 0])),
+    attributes(0),
+  )
+  const imported = import3dm(file.toByteArray())
+  assertValidDocument(imported.document)
   assert.equal(imported.document.objects.length, 0)
+  assert.ok(
+    imported.warnings.some((warning) => warning.includes('没有可导入') && warning.includes('空块')),
+    imported.warnings.join(' / '),
+  )
+  assert.ok(
+    imported.warnings.some((warning) => warning.includes('不在本次导入中')),
+    imported.warnings.join(' / '),
+  )
 })
