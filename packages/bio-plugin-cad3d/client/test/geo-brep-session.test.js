@@ -24,7 +24,10 @@ import {
   normalizeFaceIds,
   trianglesOfFaces,
   validateBrepOp,
+  validateChainSteps,
   validateSewSurfaceIds,
+  validateTrimCurveKeep,
+  validateTrimCutters,
   validateTrimPlane,
   createGeoBrepSession,
 } from '../geo-brep-session.js'
@@ -639,4 +642,61 @@ test('validateSewSurfaceIds / validateTrimPlane：与内核同一口径的本地
     validateTrimPlane({ origin: [0, 0, 0], normal: [0, 0, 1], keepSide: 'both' }).ok,
     false,
   )
+})
+
+test('trimByCurves / previewChain：请求体、结果 kind 自洽、预览结果立即释放', async () => {
+  const trimmed = {
+    ...surfaceResult('trim'),
+    brepId: 'brep-trim-curves-1',
+    area: 3.1365484905,
+    faceCount: 1,
+  }
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_BREP_ENDPOINTS.trimCurves]: () => response(200, { ok: true, result: trimmed }),
+    [GEO_BREP_ENDPOINTS.chain]: () => response(200, { ok: true, result: { ...trimmed, brepId: 'brep-chain-1' } }),
+    [GEO_BREP_ENDPOINTS.dispose]: () => response(200, { ok: true, disposed: true }),
+  })
+  const session = createGeoBrepSession({ fetchImpl })
+  const result = await session.trimByCurves(
+    'surface-1',
+    [{ points: [[0, 0, 0], [1, 0, 0], [1, 1, 0]] }],
+    'inside',
+  )
+  assert.equal(result.ok, true)
+  assert.equal(result.brepId, 'brep-trim-curves-1')
+  assert.deepEqual(calls[0].body, {
+    surfaceId: 'surface-1',
+    cutters: [{ points: [[0, 0, 0], [1, 0, 0], [1, 1, 0]] }],
+    keep: 'inside',
+  })
+
+  const preview = await session.previewChain([
+    { type: 'surface', spec: { kind: 'planar', points: [[0, 0, 0], [1, 0, 0], [1, 1, 0]] } },
+    { type: 'trim', keep: 'inside', cutters: [{ points: [[0, 0, 0], [1, 0, 0], [1, 1, 0]] }] },
+  ])
+  assert.equal(preview.ok, true)
+  assert.equal(preview.result.brepId, 'brep-chain-1')
+  // 预览不登记到结果列表，并立即 dispose 内核结果。
+  assert.equal(session.state().results.some((entry) => entry.brepId === 'brep-chain-1'), false)
+  assert.deepEqual(
+    calls.filter((call) => call.path === GEO_BREP_ENDPOINTS.dispose).map((call) => call.body.brepId),
+    ['brep-chain-1'],
+  )
+})
+
+test('validateTrimCutters / validateTrimCurveKeep / validateChainSteps：本地拦注定 400 的形态', () => {
+  assert.equal(validateTrimCutters([{ points: [[0, 0, 0], [1, 0, 0], [1, 1, 0]] }]).ok, true)
+  assert.equal(validateTrimCutters([]).ok, false)
+  assert.equal(validateTrimCutters('x').ok, false)
+  assert.equal(validateTrimCutters([{ points: [[0, 0, 0], [1, 0, 0]] }]).ok, false)
+  assert.equal(validateTrimCutters([{ points: [[0, 0, 0], [1, 0, 0], [1, Number.NaN, 0]] }]).ok, false)
+  assert.equal(validateTrimCurveKeep('inside').ok, true)
+  assert.equal(validateTrimCurveKeep('outside').ok, true)
+  assert.equal(validateTrimCurveKeep('positive').ok, false)
+
+  const surface = { type: 'surface', spec: { kind: 'planar', points: [[0, 0, 0], [1, 0, 0], [1, 1, 0]] } }
+  assert.equal(validateChainSteps([surface, { type: 'sew', sourceCount: 1 }]).ok, false)
+  assert.equal(validateChainSteps([surface]).ok, false, '链尾必须是 trim/sew')
+  assert.equal(validateChainSteps([surface, { type: 'trim', keep: 'inside', cutters: [] }]).ok, false)
+  assert.equal(validateChainSteps([]).ok, false)
 })
