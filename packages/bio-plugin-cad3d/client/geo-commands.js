@@ -735,23 +735,6 @@ export function isEditableObject(state, object) {
   return style.visible && !style.locked
 }
 
-/** 当前选中的是否是一个可编辑点对象（「移动点」命令的启用条件）。 */
-function hasSelectedPoint(state) {
-  const object = selectedObject(state)
-  return object?.kind === 'point' && isEditableObject(state, object)
-}
-
-/** 当前选中的对象是否可编辑（「删除」命令的启用条件）。 */
-function hasEditableSelection(state) {
-  const id = state?.selectedId
-  if (typeof id !== 'string' || id === '') return false
-  const object = selectedObject(state)
-  // 快照里有 id 但对象数组缺失（旧测试桩/半加载态）时按“有选择”处理：
-  // 真正的合法性由服务端写闸门兜底，命令层不在这里制造第二种判定。
-  if (object === undefined) return true
-  return isEditableObject(state, object)
-}
-
 /**
  * 图层命令的目标层：优先图层面板里选中的层，其次文档当前层。
  * P171 的两条入口共用这一条规则，命令的 disabledReason 也据此解释“为什么点不了”。
@@ -1784,6 +1767,9 @@ export function createGeoCommands({ getState, notify, refreshRibbon, actions }) 
         return ''
       },
       run: () => run(action),
+      // P242：选择元数据只描述“需要什么对象”，不进 enabled；
+      // 无选择时命令仍可执行，由 index 包装进入 awaitSelection。
+      ...(options.selection === undefined ? {} : { selection: options.selection }),
     }
   }
 
@@ -2001,21 +1987,15 @@ export function createGeoCommands({ getState, notify, refreshRibbon, actions }) 
         hint: '分四段依次点选 4 条边界（每条 ≥2 点），每段 Enter / 双击结束',
       },
     ),
+    // P242：移动/删除不再因“没选对象”禁用。命令先启动，再进入选择阶段；
+    // 预选已满足时直接执行（语义不变），因此这里只保留 selection 元数据。
     command('cad3d.geo.move', '移动点…', 90, 'move', () => actions.movePoint(), {
-      extraEnabled: (state) => hasSelectedPoint(state),
-      extraReason: (state) =>
-        selectedObject(state) !== undefined && !isEditableObject(state, selectedObject(state))
-          ? '选中的对象在锁定图层上，不能编辑。'
-          : '先选中一个点对象。',
-      hint: '输入移动后的绝对坐标（m）；引用它的对象自动跟随',
+      selection: { label: '点', kinds: ['point'], min: 1, max: 1, action: '移动' },
+      hint: '选中点后输入移动后的绝对坐标（m）；无选择时进入选择（Enter 完成 / Esc 取消）',
     }),
     command('cad3d.geo.delete', '删除', 100, 'delete', () => actions.deleteSelected(), {
-      extraEnabled: (state) => hasEditableSelection(state),
-      extraReason: (state) =>
-        selectedObject(state) !== undefined && !isEditableObject(state, selectedObject(state))
-          ? '选中的对象在锁定图层上，不能编辑。'
-          : '先选择一个几何对象。',
-      hint: '删除当前选择；被引用时先删引用者',
+      selection: { label: '几何对象', min: 1, action: '删除' },
+      hint: '删除当前选择；无选择时进入选择（Shift 加选、Ctrl 减选）；被引用时先删引用者',
     }),
     command('cad3d.geo.undo', '撤销', 110, 'undo', () => actions.undo(), {
       extraEnabled: (state) => state?.history?.canUndo === true,

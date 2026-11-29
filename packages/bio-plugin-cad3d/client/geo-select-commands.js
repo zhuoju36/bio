@@ -191,6 +191,8 @@ export function createGeoSelectCommands({
       run: () => run(action),
       ...(options.hint === undefined ? {} : { hint: options.hint }),
       ...(options.checked === undefined ? {} : { checked: options.checked }),
+      // P242：选择元数据与 enabled 分离；无选择时命令进入 awaitSelection。
+      ...(options.selection === undefined ? {} : { selection: options.selection }),
     }
   }
 
@@ -224,11 +226,12 @@ export function createGeoSelectCommands({
         hint: '开启后单击网格选中一个面（高亮）；再点同一面取消，Esc 清空；只选择不改几何',
       },
     ),
+    // P242：无选择不再禁用；预选满足直接隐藏，否则进入选择阶段（Enter/Esc）。
     command('cad3d.edit.hide', '隐藏', 640, 'hide', () => actions.hide(), {
       group: 'cad3d-edit-visible',
       groupLabel: '隐藏/隔离',
-      reason: (state) => selectionRequiredReason(state),
-      hint: '隐藏选中对象（对象级 visible=false，一条 undo）；隐藏后不画、不拾取、框选跳过',
+      selection: { label: '几何对象', min: 1, action: '隐藏' },
+      hint: '隐藏选中对象（一条 undo）；无选择时进入选择（Shift 加选、Ctrl 减选）',
     }),
     command('cad3d.edit.isolate', '隔离', 642, 'isolate', () => actions.isolate(), {
       group: 'cad3d-edit-visible',
