@@ -45,6 +45,7 @@ import {
   controlNetSegments,
   controlPointFocusObjectIds,
   controlPointGroups,
+  groupPositions,
 } from './geo-controlpoints.js'
 import { ANNOTATION_LABEL_MIN_PIXELS, isAnnotationKind } from './geo-annotation.js'
 import {
@@ -268,9 +269,13 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         objectCount: 0,
         groupCount: 0,
         pointCount: 0,
+        virtualPointCount: 0,
         segmentCount: 0,
         markerCount: 0,
       }),
+      controlPointMarkers: () => [],
+      controlPointDragInfo: () => null,
+      pickControlPointAt: () => null,
       // 命名视图（P212）：没有视口时相机状态不可读写，接口保持可调用。
       cameraState: () => null,
       setCameraState: () => ({ ok: false, message: '三维视口尚未就绪，无法加载视图。' }),
@@ -315,6 +320,17 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     segmentCount: 0,
     markerCount: 0,
   }
+  /**
+   * 虚拟控制点的屏幕/世界坐标与拾取入口。
+   *
+   * 标记点用两个 `THREE.Points`（普通/选中）批量画；Raycaster 命中 Points 时
+   * 给的 `index` 就是该批次里的序号，所以这里按同一顺序保存描述，拾取只查表。
+   */
+  let controlPointMarkerSets = []
+  /** 拖动中的本地预览（不写文档）；键为 `curveId:groupIndex:pointIndex`。 */
+  let controlPointPreview = null
+  /** 当前控制点拖拽（pointerdown 起、pointerup/取消止）。 */
+  let controlPointDrag = null
 
   /**
    * 注释标签（P217）：文字用 CanvasTexture + Sprite 画。
@@ -481,24 +497,52 @@ export function createGeoViewportOverlay(session, view, options = {}) {
    * 只画可见且未锁定的对象（隐藏/锁定不显示），焦点对象来自
    * `controlPointFocusObjectIds`（选中对象 + 引用选中点的对象）。
    */
+  /** 拖动预览：只替换正在拖的那个控制点坐标，其余仍读文档。 */
+  function controlPointPreviewOverride(entry, position) {
+    if (controlPointPreview === null) return position
+    if (
+      entry.curveId === controlPointPreview.curveId &&
+      entry.groupIndex === controlPointPreview.groupIndex &&
+      entry.pointIndex === controlPointPreview.pointIndex
+    ) {
+      return controlPointPreview.position
+    }
+    return position
+  }
+
   function renderControlPoints(document, selectedIdList) {
+    controlPointMarkerSets = []
     controlPointRenderInfo = {
       enabled: controlPointMode,
       objectIds: [],
       objectCount: 0,
       groupCount: 0,
       pointCount: 0,
+      virtualPointCount: 0,
       segmentCount: 0,
       markerCount: 0,
     }
     if (!controlPointMode || !isArchDocument(document)) return
-    const focusIds = controlPointFocusObjectIds(document, selectedIdList)
+    const selection = session.getState()?.controlPointSelection ?? null
+    const focusIds = controlPointFocusObjectIds(document, selectedIdList, selection)
     if (focusIds.length === 0) return
     const selectedSet = new Set(selectedIdList)
     const segmentPositions = []
     const normalMarkers = []
     const selectedMarkers = []
-    const pointIds = new Set()
+    const normalEntries = []
+    const selectedEntries = []
+    const pointKeys = new Set()
+    /** 虚拟控制点选中判定：会话里的独立选中态只对一条曲线的某一组一点生效。 */
+    const isSelectedEntry = (entry, pointId) => {
+      if (typeof pointId === 'string' && selectedSet.has(pointId)) return true
+      return (
+        selection !== null &&
+        entry.curveId === selection.curveId &&
+        entry.groupIndex === selection.groupIndex &&
+        entry.pointIndex === selection.pointIndex
+      )
+    }
     const groupRows = []
     for (const objectId of focusIds) {
       const object = findObject(document, objectId)
@@ -508,27 +552,50 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       if (info.groups.length === 0) continue
       controlPointRenderInfo.objectIds.push(objectId)
       for (const group of info.groups) groupRows.push(group)
-      for (const segment of controlNetSegments(document, objectId)) {
+      for (const segment of controlNetSegments(document, objectId, controlPointPreviewOverride)) {
         segmentPositions.push(
           segment[0][0], segment[0][1], segment[0][2],
           segment[1][0], segment[1][1], segment[1][2],
         )
         controlPointRenderInfo.segmentCount += 1
       }
-      for (const group of info.groups) {
-        for (const pointId of group.pointIds) {
-          const pointObject = findObject(document, pointId)
-          if (pointObject === undefined || pointObject.kind !== 'point') continue
-          if (!isVec3Point(pointObject.point)) continue
-          pointIds.add(pointId)
-          const target = selectedSet.has(pointId) ? selectedMarkers : normalMarkers
-          target.push(pointObject.point[0], pointObject.point[1], pointObject.point[2])
+      for (let groupIndex = 0; groupIndex < info.groups.length; groupIndex += 1) {
+        const group = info.groups[groupIndex]
+        const positions = groupPositions(document, group, controlPointPreviewOverride)
+        for (let pointIndex = 0; pointIndex < positions.length; pointIndex += 1) {
+          const position = positions[pointIndex]
+          if (!isVec3Point(position)) continue
+          const entry =
+            group.virtual === true
+              ? { ...group.points[pointIndex], position: [...position] }
+              : {
+                  curveId: object.id,
+                  groupIndex,
+                  pointIndex,
+                  position: [...position],
+                  kind: 'point',
+                  pointId: group.pointIds[pointIndex],
+                }
+          const key =
+            group.virtual === true
+              ? `virtual:${entry.curveId}:${groupIndex}:${pointIndex}`
+              : `point:${group.pointIds[pointIndex]}`
+          pointKeys.add(key)
+          const target = isSelectedEntry(entry, entry.pointId)
+            ? selectedMarkers
+            : normalMarkers
+          const entryTarget = target === selectedMarkers ? selectedEntries : normalEntries
+          target.push(position[0], position[1], position[2])
+          entryTarget.push(entry)
         }
       }
     }
     controlPointRenderInfo.objectCount = controlPointRenderInfo.objectIds.length
     controlPointRenderInfo.groupCount = groupRows.length
-    controlPointRenderInfo.pointCount = pointIds.size
+    controlPointRenderInfo.pointCount = pointKeys.size
+    controlPointRenderInfo.virtualPointCount = [...pointKeys].filter((key) =>
+      key.startsWith('virtual:'),
+    ).length
     if (segmentPositions.length > 0) {
       const geometry = new THREE.BufferGeometry()
       geometry.setAttribute('position', new THREE.Float32BufferAttribute(segmentPositions, 3))
@@ -544,7 +611,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       root.add(lines)
     }
     const markerTexture = controlPointMarkerTexture()
-    const addMarkers = (positions, color, size) => {
+    const addMarkers = (positions, entries, color, size) => {
       if (positions.length === 0) return
       const geometry = new THREE.BufferGeometry()
       geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
@@ -560,10 +627,105 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       markers.userData.bioControlPointMarker = true
       track(geometry, material)
       root.add(markers)
+      controlPointMarkerSets.push({ object: markers, entries })
       controlPointRenderInfo.markerCount += positions.length / 3
     }
-    addMarkers(normalMarkers, colors.control, 9)
-    addMarkers(selectedMarkers, colors.selected, 12)
+    addMarkers(normalMarkers, normalEntries, colors.control, 9)
+    addMarkers(selectedMarkers, selectedEntries, colors.selected, 12)
+  }
+
+  /** 控制点标记的拾取：Raycaster 命中 Points 的 index 对应该批次 entries。 */
+  function pickControlPointAt(clientX, clientY) {
+    if (!controlPointMode || controlPointMarkerSets.length === 0) return null
+    const rect = element.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return null
+    pointerNdc.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -(((clientY - rect.top) / rect.height) * 2 - 1),
+    )
+    camera.updateMatrixWorld()
+    raycaster.setFromCamera(pointerNdc, camera)
+    const unit = worldPerPixel()
+    raycaster.params.Points.threshold = 10 * unit
+    raycaster.params.Line.threshold = 0
+    const intersections = raycaster.intersectObjects(
+      controlPointMarkerSets.map((set) => set.object),
+      false,
+    )
+    for (const intersection of intersections) {
+      const set = controlPointMarkerSets.find((candidate) => candidate.object === intersection.object)
+      if (set === undefined) continue
+      const index = intersection.index
+      if (!Number.isInteger(index) || index < 0 || index >= set.entries.length) continue
+      return set.entries[index]
+    }
+    return null
+  }
+
+  /**
+   * 控制点标记的屏幕坐标（验收用真实鼠标拖动前定位）。
+   *
+   * 返回 `{curveId, groupIndex, pointIndex, kind, position, x, y}`，只包含当前
+   * 实际画出的标记（隐藏/锁定曲线不会出现在这里）。
+   */
+  function controlPointMarkers() {
+    if (!controlPointMode) return []
+    const document = session.getState()?.document ?? null
+    if (!isArchDocument(document)) return []
+    const rect = element.getBoundingClientRect()
+    const width = rect.width > 0 ? rect.width : element.clientWidth
+    const height = rect.height > 0 ? rect.height : element.clientHeight
+    if (!(width > 0) || !(height > 0)) return []
+    camera.updateMatrixWorld()
+    camera.matrixWorldInverse.copy(camera.matrixWorld).invert()
+    const matrix = new THREE.Matrix4().multiplyMatrices(
+      camera.projectionMatrix,
+      camera.matrixWorldInverse,
+    )
+    const markers = []
+    for (const set of controlPointMarkerSets) {
+      const attribute = set.object.geometry?.getAttribute?.('position')
+      if (attribute === undefined) continue
+      for (let index = 0; index < set.entries.length; index += 1) {
+        const entry = set.entries[index]
+        const projected = projectPointToScreen(
+          entry.position,
+          matrix.elements,
+          width,
+          height,
+        )
+        if (projected === null) continue
+        markers.push({
+          curveId: entry.curveId,
+          groupIndex: entry.groupIndex,
+          pointIndex: entry.pointIndex,
+          kind: entry.kind,
+          position: [...entry.position],
+          x: rect.left + projected.x,
+          y: rect.top + projected.y,
+        })
+      }
+      if (attribute.count !== set.entries.length) {
+        // 防御：条目与顶点必须一一对应，否则拾取会错位（正常构建不会发生）。
+        controlPointRenderInfo.markerCount = Math.min(
+          controlPointRenderInfo.markerCount,
+          set.entries.length,
+        )
+      }
+    }
+    return markers
+  }
+
+  /** 拖动状态快照（验收断言拖动中/取消状态）。 */
+  function controlPointDragInfo() {
+    if (controlPointDrag === null) return null
+    return {
+      curveId: controlPointDrag.entry.curveId,
+      groupIndex: controlPointDrag.entry.groupIndex,
+      pointIndex: controlPointDrag.entry.pointIndex,
+      moved: controlPointDrag.moved === true,
+      position: [...controlPointDrag.position],
+    }
   }
 
   function isVec3Point(value) {
@@ -2717,13 +2879,131 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
   }
 
+  /* ── 虚拟控制点拖动：按下 → 本地预览 → 松手一次 update / Esc 取消 ── */
+
+  /**
+   * 拖动平面：过控制点、法向为相机视线。控制点不强制落在工作平面上，
+   * 这样任意视图下拖动都不会因为平面近乎平行而“飞掉”。
+   */
+  function beginControlPointDrag(entry, event, ray) {
+    const cameraDirection = new THREE.Vector3()
+    camera.getWorldDirection(cameraDirection)
+    const startPlanePoint = rayPlanePoint(ray, new THREE.Vector3(...entry.position), cameraDirection)
+    if (startPlanePoint === null) return false
+    controlPointDrag = {
+      entry: { ...entry, position: [...entry.position] },
+      pointerId: event.pointerId,
+      startPosition: [...entry.position],
+      startPlanePoint,
+      cameraDirection,
+      lastClientX: event.clientX,
+      lastClientY: event.clientY,
+      position: [...entry.position],
+      moved: false,
+      controlsEnabled: view.controls?.enabled !== false,
+    }
+    if (view.controls !== undefined && view.controls !== null) view.controls.enabled = false
+    element.setPointerCapture?.(event.pointerId)
+    element.focus?.()
+    controlPointPreview = {
+      curveId: entry.curveId,
+      groupIndex: entry.groupIndex,
+      pointIndex: entry.pointIndex,
+      position: [...entry.position],
+    }
+    setHint(
+      `控制点 ${entry.pointIndex + 1}：拖动预览（松开提交，一条撤销；Esc 取消）`,
+    )
+    return true
+  }
+
+  /** Shift 约束到世界坐标里位移最大的那根轴（屏幕轴向锁的简单近似）。 */
+  function lockControlPointAxis(position, start) {
+    const delta = [position[0] - start[0], position[1] - start[1], position[2] - start[2]]
+    const axis = delta.reduce(
+      (best, value, index) => (Math.abs(value) > Math.abs(delta[best]) ? index : best),
+      0,
+    )
+    return start.map((value, index) => (index === axis ? position[index] : value))
+  }
+
+  function updateControlPointDrag(event) {
+    const drag = controlPointDrag
+    if (drag === null || event.pointerId !== drag.pointerId) return false
+    drag.lastClientX = event.clientX
+    drag.lastClientY = event.clientY
+    const ray = pointerRay(event.clientX, event.clientY)
+    if (ray === null) return false
+    const hit = rayPlanePoint(ray, drag.startPlanePoint, drag.cameraDirection)
+    if (hit === null) return false
+    let position = [hit.x, hit.y, hit.z]
+    if (event.shiftKey === true) position = lockControlPointAxis(position, drag.startPosition)
+    drag.position = position
+    drag.moved =
+      Math.hypot(
+        position[0] - drag.startPosition[0],
+        position[1] - drag.startPosition[1],
+        position[2] - drag.startPosition[2],
+      ) > 1e-9
+    controlPointPreview = {
+      curveId: drag.entry.curveId,
+      groupIndex: drag.entry.groupIndex,
+      pointIndex: drag.entry.pointIndex,
+      position: [...position],
+    }
+    setHint(
+      `控制点 ${drag.entry.pointIndex + 1}：` +
+        `(${position.map((value) => value.toFixed(3)).join(', ')}) m` +
+        '（松开提交，一条撤销；Esc 取消）',
+    )
+    rebuild(session.getState())
+    return true
+  }
+
+  /**
+   * 结束拖动：`commit=true` 才回调命令层写文档；取消/无位移只清预览。
+   *
+   * 注意：清理预览后一定要 rebuild，否则取消拖动会把临时坐标留在画面上。
+   */
+  function finishControlPointDrag(commit) {
+    const drag = controlPointDrag
+    if (drag === null) return null
+    controlPointDrag = null
+    controlPointPreview = null
+    restoreControls(drag.controlsEnabled)
+    setHint('')
+    rebuild(session.getState())
+    const committed = commit === true && drag.moved === true
+    if (committed) {
+      void Promise.resolve(
+        options.onDragControlPoint?.(drag.entry, [...drag.position]),
+      ).catch(() => {})
+      return { ...drag, committed: true }
+    }
+    if (commit === true && drag.moved !== true) {
+      options.onPickControlPoint?.(drag.entry, {})
+    }
+    return { ...drag, committed: false }
+  }
+
   const onPointerDown = (event) => {
     if (event.button !== 0) {
       down = null
       return
     }
-    // 拾取命令进行中：点选的是“构造点”，Gumball/框选都不抢指针。
+    // 拾取命令进行中：点选的是“构造点”，控制点/Gumball/框选都不抢指针。
     if (!isPicking()) {
+      // 控制点标记优先于 Gumball：两者可能重叠（曲线中心/端点），而
+      // PointsOn 时用户点的就是控制点。
+      const controlEntry = pickControlPointAt(event.clientX, event.clientY)
+      if (controlEntry !== null) {
+        const ray = pointerRay(event.clientX, event.clientY)
+        if (ray !== null && beginControlPointDrag(controlEntry, event, ray)) {
+          down = null
+          event.preventDefault?.()
+          return
+        }
+      }
       const handle = pickGumballAt(event.clientX, event.clientY)
       if (handle !== null) {
         const ray = pointerRay(event.clientX, event.clientY)
@@ -2755,6 +3035,10 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   }
 
   const onPointerMove = (event) => {
+    if (controlPointDrag !== null) {
+      if (updateControlPointDrag(event)) event.preventDefault?.()
+      return
+    }
     if (gumballDrag !== null) {
       if (event.pointerId !== gumballDrag.pointerId) return
       hideSnap()
@@ -2817,6 +3101,12 @@ export function createGeoViewportOverlay(session, view, options = {}) {
 
   const onPointerUp = (event) => {
     if (event.button !== 0) return
+    if (controlPointDrag !== null) {
+      if (event.pointerId !== controlPointDrag.pointerId) return
+      finishControlPointDrag(true)
+      event.preventDefault?.()
+      return
+    }
     if (gumballDrag !== null) {
       if (event.pointerId !== gumballDrag.pointerId) return
       const drag = gumballDrag
@@ -2901,6 +3191,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
 
   /** 指针被系统取消（切窗口/触控中断）：放弃预览与框选，不留半拖拽状态。 */
   const onPointerCancel = () => {
+    if (controlPointDrag !== null) finishControlPointDrag(false)
     if (gumballDrag !== null) finishGumballDrag(gumballDrag, false)
     if (boxDrag !== null) {
       boxDrag = null
@@ -2973,6 +3264,12 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   }
 
   const onKeyDown = (event) => {
+    if (controlPointDrag !== null && event.key === 'Escape') {
+      event.preventDefault?.()
+      event.stopPropagation?.()
+      finishControlPointDrag(false)
+      return
+    }
     if (gumballDrag !== null && handleGumballKeyDown(event)) return
     options.onKeyDown?.(event)
   }
@@ -3076,9 +3373,12 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     displayInfo,
     setZebra,
     zebraInfo,
-    // 控制点（阶段 A）：模式开关 + 覆盖层计数；标记不参与拾取。
+    // 控制点（v3）：模式开关 + 覆盖层计数 + 虚拟控制点标记/拖动（标记可拾取）。
     setControlPoints,
     controlPointInfo,
+    controlPointMarkers,
+    controlPointDragInfo,
+    pickControlPointAt,
     /** 实际画出的曲线（count/ids/kinds）；验收用来确认某条曲线进入绘制层。 */
     curveInfo: () => ({
       count: curveRenderInfo.count,
