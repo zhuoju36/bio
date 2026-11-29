@@ -42,7 +42,7 @@ K2 的边界原则：**不返回"接口全有但每个方法假成功"的内核*
 | 系统 OCCT 探测 | ❌ 没有：`pkg-config` 无 `occt`、`/usr/include/opencascade` 不存在、无 sudo 可装包 |
 | 下载 OCCT 7.9.1 源码（GitHub codeload） | 34 s / 47 MB（sha256 `de442298…a45df`） |
 | 配置最小构建 | 4 s |
-| 编译（`-j16`，Release 共享库） | **9 min 28 s** |
+| 编译（`-j16`，Release 共享库） | **9 min 28 s**（用仓库脚本在全新 `/tmp/occt-repro` 复现：**594 s**） |
 | 安装体积 | **66 MB**（`lib` 40 MB + `include` 22 MB） |
 | 构建目录 / 源码目录 | 242 MB / 299 MB |
 | sidecar 二进制 | **331 KB**（动态链接 14 个 TK 库（TKBRep/TKBO/TKBool/TKFillet/TKG2d/TKG3d/TKGeomAlgo/TKGeomBase/TKMath/TKMesh/TKPrim/TKShHealing/TKTopAlgo/TKernel）） |
