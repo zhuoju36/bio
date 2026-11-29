@@ -4,7 +4,7 @@
 - 检查项：57/57 PASS；FAIL 0
 - 运行：完成
 
-演示服务 PID=3697589（端口 5262，数据 /tmp/p197-arch-data）
+演示服务 PID=3698672（端口 5262，数据 /tmp/p197-arch-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5262
 PASS 演示服务就绪
 PASS API 创建 17 个点：200/17
