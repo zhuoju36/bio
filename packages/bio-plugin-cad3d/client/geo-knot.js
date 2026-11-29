@@ -40,6 +40,21 @@ function pointPosition(document, pointId) {
   return isVec3(object.point) ? [object.point[0], object.point[1], object.point[2]] : null
 }
 
+/** 极点坐标：v3 曲线自带数组，旧文档是 `pt-N` 点引用。 */
+function polePosition(document, value) {
+  if (isVec3(value)) return [value[0], value[1], value[2]]
+  if (typeof value === 'string' && value !== '') return pointPosition(document, value)
+  return null
+}
+
+/** 曲线是否已用 v3 坐标极点（数组）而不是点引用。 */
+function hasCoordinatePoles(object) {
+  return (
+    Array.isArray(object?.controlPoints) &&
+    object.controlPoints.some((entry) => Array.isArray(entry))
+  )
+}
+
 /** 极点/节点计数：通知与验收共用一份口径（内部节点 = distinct 节点数 - 2）。 */
 export function nurbsKnotCounts(object) {
   const poleCount = Array.isArray(object?.controlPoints) ? object.controlPoints.length : 0
@@ -61,8 +76,8 @@ export function nurbsKnotCounts(object) {
 export function nurbsKnotSignature(document, object) {
   if (!isArchDocument(document) || !isRecord(object) || object.kind !== 'nurbs-curve') return null
   const ids = Array.isArray(object.controlPoints) ? object.controlPoints : []
-  if (!ids.every((id) => typeof id === 'string' && id !== '')) return null
-  const poles = ids.map((id) => pointPosition(document, id))
+  const poles = ids.map((entry) => polePosition(document, entry))
+  if (poles.some((pole) => pole === null)) return null
   return JSON.stringify([
     Number.isInteger(object.degree) ? object.degree : null,
     object.periodic === true,
@@ -135,14 +150,62 @@ export function planNurbsKnotEdit(document, curveId, edit) {
 
   const oldIds = object.controlPoints
   if (!Array.isArray(oldIds) || oldIds.length === 0) {
-    return fail(`NURBS 曲线 ${object.id} 没有极点引用；未写入文档。`)
-  }
-  if (!oldIds.every((id) => typeof id === 'string' && id !== '')) {
-    return fail(`NURBS 曲线 ${object.id} 的极点引用不合法；未写入文档。`)
+    return fail(`NURBS 曲线 ${object.id} 没有极点；未写入文档。`)
   }
 
   const newCount = poles.length
   const oldCount = oldIds.length
+
+  // v3（P231 起）：极点自带坐标，节点编辑只写曲线自身的 controlPoints，
+  // 不创建/删除 point 对象——曲线不再引用点，点数变化与对象数无关。
+  if (hasCoordinatePoles(object)) {
+    let weights
+    if (rational === true) {
+      if (!Array.isArray(controlPoints.weights) || controlPoints.weights.length !== newCount) {
+        return fail('有理曲线的 weights 与极点数量不一致；未写入文档。')
+      }
+      if (
+        !controlPoints.weights.every(
+          (weight) => typeof weight === 'number' && Number.isFinite(weight) && weight > 0,
+        )
+      ) {
+        return fail('有理曲线的 weights 含非法值；未写入文档。')
+      }
+      weights = [...controlPoints.weights]
+    } else if (Array.isArray(object.weights)) {
+      weights = new Array(newCount).fill(1)
+    }
+    const patch = {
+      controlPoints: poles.map((position) => [position[0], position[1], position[2]]),
+      knots: [...knots],
+      multiplicities: [...multiplicities],
+    }
+    if (weights !== undefined) patch.weights = weights
+    return {
+      ok: true,
+      objectId: object.id,
+      virtual: true,
+      createPoints: [],
+      expectedPointIds: [],
+      createCount: 0,
+      patches: [{ id: object.id, patch }],
+      deleteIds: [],
+      poleCountBefore: oldCount,
+      poleCountAfter: newCount,
+      knotCountBefore: Array.isArray(object.knots) ? object.knots.length : 0,
+      knotCountAfter: knots.length,
+      neighborPointId: null,
+      neighborPointIndex: newCount === 0 ? null : newCount - 1,
+      updatedPointIds: [],
+      removedPointIds: [],
+      newPoleCoordinates: poles.map((position) => [position[0], position[1], position[2]]),
+    }
+  }
+
+  if (!oldIds.every((id) => typeof id === 'string' && id !== '')) {
+    return fail(`NURBS 曲线 ${object.id} 的极点引用不合法；未写入文档。`)
+  }
+
   const createdCount = Math.max(0, newCount - oldCount)
   const expectedPointIds = predictCreatedIds(
     document,

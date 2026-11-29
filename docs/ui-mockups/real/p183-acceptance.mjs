@@ -147,7 +147,7 @@ async function waitForServer(base, timeoutMs = 120000) {
  */
 const FIXTURE_DOCUMENT = {
   format: 'bio-arch',
-  version: 2,
+  version: 3,
   units: 'm',
   tolerance: 1e-6,
   layers: [
@@ -155,16 +155,17 @@ const FIXTURE_DOCUMENT = {
     { id: 'ly-2', name: '梁', visible: true, locked: false, order: 1, parentId: 'ly-1' },
   ],
   currentLayerId: 'ly-1',
-  counters: { point: 2, curve: 2, surface: 0, mesh: 0, layer: 2 },
+  counters: { point: 2, curve: 2, surface: 0, mesh: 0, annotation: 0, layer: 2 },
   objects: [
     { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
     { kind: 'point', id: 'pt-2', layerId: 'ly-2', point: [2, 0, 0] },
-    { kind: 'circle', id: 'cv-1', layerId: 'ly-1', center: 'pt-1', normal: [0, 0, 1], radius: 1 },
+    // v3：曲线自带坐标，不再引用 point 对象（点位仍是独立对象，用于稳定 id 断言）。
+    { kind: 'circle', id: 'cv-1', layerId: 'ly-1', center: [0, 0, 0], normal: [0, 0, 1], radius: 1 },
     {
       kind: 'ellipse',
       id: 'cv-2',
       layerId: 'ly-2',
-      center: 'pt-2',
+      center: [2, 0, 0],
       normal: [0, 0, 1],
       majorRadius: 1,
       minorRadius: 0.4,

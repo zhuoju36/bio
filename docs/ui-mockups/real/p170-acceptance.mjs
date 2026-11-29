@@ -262,7 +262,11 @@ try {
   await page.locator('.bio-geo-dialog-footer [data-action="submit"]').click()
   await page.waitForSelector('[data-geo-dialog="circle"]', { state: 'detached', timeout: 15000 })
   const circle = await waitObject('circle')
-  expect(circle?.center === 'pt-1' && Math.abs(circle?.radius - 2) < 1e-9, '圆 center=pt-1、r=2', JSON.stringify(circle))
+  expect(
+    JSON.stringify(circle?.center) === '[0,0,0]' && Math.abs(circle?.radius - 2) < 1e-9,
+    'v3 圆 center=[0,0,0] 坐标、r=2（不再引用 pt id）',
+    JSON.stringify(circle),
+  )
   await selectRow(circle.id)
   expect((await propsText()).includes('12.566 m'), '圆周长 12.566 m', await propsText())
 
@@ -277,7 +281,13 @@ try {
   await page.locator('.bio-geo-dialog-footer [data-action="submit"]').click()
   await page.waitForSelector('[data-geo-dialog="ellipse"]', { state: 'detached', timeout: 15000 })
   const ellipse = await waitObject('ellipse')
-  expect(ellipse?.center === 'pt-2' && Math.abs(ellipse?.majorRadius - 3) < 1e-9 && Math.abs(ellipse?.minorRadius - 1.5) < 1e-9, '椭圆 center=pt-2、3/1.5', JSON.stringify(ellipse))
+  expect(
+    JSON.stringify(ellipse?.center) === '[4,0,0]' &&
+      Math.abs(ellipse?.majorRadius - 3) < 1e-9 &&
+      Math.abs(ellipse?.minorRadius - 1.5) < 1e-9,
+    'v3 椭圆 center=[4,0,0] 坐标、3/1.5',
+    JSON.stringify(ellipse),
+  )
   expect(Math.abs(ellipse?.rotation - Math.PI / 6) < 1e-9, '椭圆旋转 30° → π/6', String(ellipse?.rotation))
   await selectRow(ellipse.id)
   expect((await propsText()).includes('14.533 m'), '椭圆长度 14.533 m', await propsText())
@@ -304,7 +314,16 @@ try {
   await pick('pt-3')
   await pick('pt-2')
   const arc = await waitObject('arc')
-  expect(arc?.start === 'pt-1' && arc?.through === 'pt-3' && arc?.end === 'pt-2', '弧引用三点', JSON.stringify(arc))
+  expect(
+    JSON.stringify([arc?.start, arc?.through, arc?.end]) ===
+      JSON.stringify([
+        [0, 0, 0],
+        [2, 2, 0],
+        [4, 0, 0],
+      ]),
+    'v3 弧保存起点/经过点/终点坐标',
+    JSON.stringify(arc),
+  )
   await selectRow(arc.id)
   const arcProps = await propsText()
   expect(arcProps.includes('6.283 m'), '弧长 6.283 m', arcProps)
@@ -319,7 +338,13 @@ try {
   await page.locator('canvas.bio-cad3d-canvas').focus()
   await page.keyboard.press('Enter')
   const spline = await waitObject('spline')
-  expect(spline?.fitPoints?.length === 3, '样条 3 个拟合点', JSON.stringify(spline?.fitPoints))
+  // 拟合点顺序取决于点选/捕捉命中顺序；这里只断言三条曲线坐标都进了 fitPoints。
+  expect(
+    JSON.stringify((spline?.fitPoints ?? []).map((point) => JSON.stringify(point)).sort()) ===
+      JSON.stringify(['[0,0,0]', '[2,2,0]', '[4,0,0]']),
+    'v3 样条 3 个拟合点坐标',
+    JSON.stringify(spline?.fitPoints),
+  )
   const documentNow = (await geoState()).document
   const expectedSplineLength = curveLength(documentNow, spline)
   await selectRow(spline.id)
@@ -333,43 +358,82 @@ try {
   await page.screenshot({ path: resolve(HERE, 'p170-01-curves.png') })
   note('截图 p170-01-curves.png')
 
-  /* ───────── 移动点（圆/椭圆/弧/样条的中心 pt-1） ───────── */
-  await pick('pt-1')
-  expect((await geoState()).selectedId === 'pt-1', '选中 pt-1', String((await geoState()).selectedId))
-  await clickCommand('cad3d.geo.move')
-  await page.waitForSelector('[data-geo-dialog="move-point"]', { timeout: 15000 })
-  await page.locator('[data-geo-dialog="move-point"] [data-geo-axis="x"]').fill('0.5')
-  await page.locator('[data-geo-dialog="move-point"] [data-geo-axis="y"]').fill('0.5')
-  await page.locator('[data-geo-dialog="move-point"] [data-geo-axis="z"]').fill('0')
-  await page.locator('.bio-geo-dialog-footer [data-action="submit"]').click()
-  await page.waitForSelector('[data-geo-dialog="move-point"]', { state: 'detached', timeout: 15000 })
-  await waitUntil(
-    async () => (await docObjects()).find((object) => object.id === 'pt-1')?.point?.[0] === 0.5,
-    '移动 pt-1',
-  )
-  const movedCircle = (await docObjects()).find((object) => object.id === circle.id)
-  expect(movedCircle?.center === 'pt-1', '圆中心仍是 pt-1（引用跟随）', JSON.stringify(movedCircle))
+  /* ───────── 拖动圆心的虚拟控制点（v3：直接改曲线坐标） ───────── */
   await selectRow(circle.id)
-  expect((await propsText()).includes('(0.500, 0.500, 0.000) m'), '圆中心坐标更新', await propsText())
+  await clickCommand('cad3d.controlpoints.on')
+  const circleMarkers = await waitUntil(async () => {
+    const markers = await page.evaluate(() => window.__cad3dGeo.controlPointMarkers())
+    const centerMarker = markers.find(
+      (marker) => marker.curveId === circle.id && marker.pointIndex === 0,
+    )
+    return centerMarker === undefined ? null : markers
+  }, '控制点模式显示圆心/半径手柄')
+  expect(
+    circleMarkers.filter((marker) => marker.curveId === circle.id).length === 2,
+    '圆显示 2 个虚拟控制点（圆心 + 半径手柄）',
+    JSON.stringify(circleMarkers),
+  )
+  const centerMarker = circleMarkers.find(
+    (marker) => marker.curveId === circle.id && marker.pointIndex === 0,
+  )
+  const depthBeforeDrag = (await geoState()).history.depth
+  await page.mouse.move(centerMarker.x, centerMarker.y)
+  await page.mouse.down()
+  await page.mouse.move(centerMarker.x + 80, centerMarker.y - 50, { steps: 8 })
+  await page.mouse.up()
+  const movedCircle = await waitUntil(async () => {
+    const object = (await docObjects()).find((entry) => entry.id === circle.id)
+    return object?.center?.[0] !== 0 ? object : null
+  }, '拖动圆心后曲线 center 改变')
+  expect(
+    Array.isArray(movedCircle.center) &&
+      (await geoState()).history.depth === depthBeforeDrag + 1,
+    '拖动圆心直接改曲线坐标、恰好一条 undo',
+    JSON.stringify(movedCircle.center),
+  )
+  await selectRow(circle.id)
+  const movedText = `(${movedCircle.center.map((value) => value.toFixed(3)).join(', ')}) m`
+  expect((await propsText()).includes(movedText), '属性面板显示新圆心坐标', await propsText())
   await clickCommand('cad3d.geo.undo')
   await waitUntil(
-    async () => (await docObjects()).find((object) => object.id === 'pt-1')?.point?.[0] === 0,
-    '撤销移动',
+    async () => (await docObjects()).find((entry) => entry.id === circle.id)?.center?.[0] === 0,
+    '撤销拖动',
   )
   await selectRow(circle.id)
-  expect((await propsText()).includes('(0.000, 0.000, 0.000) m'), '撤销后圆中心恢复', await propsText())
+  expect(
+    (await propsText()).includes('(0.000, 0.000, 0.000) m'),
+    '撤销后圆心坐标恢复',
+    await propsText(),
+  )
   await wait(4800)
   await page.screenshot({ path: resolve(HERE, 'p170-02-circle-moved-undo.png') })
   note('截图 p170-02-circle-moved-undo.png')
 
-  /* ───────── 删除保护 ───────── */
+  /* ───────── 删除点不再影响曲线（v3 曲线自包含） ───────── */
+  await clickCommand('cad3d.controlpoints.off')
   await pick('pt-1')
   const beforeDelete = (await docObjects()).length
   await clickCommand('cad3d.geo.delete')
   await wait(800)
-  const deleteToast = (await page.locator('.bio-toast').allInnerTexts()).join(' | ')
-  expect((await docObjects()).length === beforeDelete, '删除被引用中心零写入', String(beforeDelete))
-  expect(/引用/.test(deleteToast), '删除提示引用者', deleteToast.slice(0, 240))
+  const afterDelete = await docObjects()
+  const survivedCircle = afterDelete.find((object) => object.id === circle.id)
+  expect(
+    afterDelete.length === beforeDelete - 1 &&
+      afterDelete.every((object) => object.id !== 'pt-1') &&
+      JSON.stringify(survivedCircle?.center) === '[0,0,0]',
+    'v3 删除点不影响曲线（曲线自带坐标）',
+    `${beforeDelete} → ${afterDelete.length}`,
+  )
+  await clickCommand('cad3d.geo.undo')
+  await waitUntil(
+    async () => (await docObjects()).some((object) => object.id === 'pt-1'),
+    '撤销删除点',
+  )
+  expect(
+    (await docObjects()).some((object) => object.id === 'pt-1'),
+    '撤销后点对象恢复',
+    String((await docObjects()).length),
+  )
   await page.screenshot({ path: resolve(HERE, 'p170-03-delete-guard.png') })
   note('截图 p170-03-delete-guard.png')
 

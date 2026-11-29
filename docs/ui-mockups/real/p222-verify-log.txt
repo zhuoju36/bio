@@ -1,5 +1,5 @@
 # P222 NURBS 节点插入/删除（HTTP + 文档同步 + UI）真机验收日志
-时间：2026-11-29T12:22:20.471Z
+时间：2026-11-29T14:52:30.073Z
 端口：5282（BIO_PROFILE=arch-scheme）
 结果：PASS（97 / 97）
 
@@ -47,14 +47,14 @@ PASS 非法 u 不产生 undo
 PASS 非法 times 给出 1..degree 原文：插入次数 times 必须在 1..2。
 PASS 非法 times 零写入
 PASS 非法 times 不产生 undo
+PASS v3 曲线 controlPoints 是坐标数组（不存 pt id）：[[0,0,0],[1,1,0],[3,1,0],[4,0,0]]
 PASS 插入不改变次数 degree=2：2
 PASS 插入不改变 periodic=false
 PASS 文档 knots [0,0.5,1]：[0,0.5,1]
 PASS 文档 mults [3,1,3]（重数+1）：[3,1,3]
 PASS 非有理曲线不写 weights 字段
-PASS 新增 1 个极点 point 对象
-PASS 新增极点 id 按计数器预测为 pt-6：["pt-1","pt-2","pt-3","pt-4","pt-5","pt-6"]
-PASS 新增极点坐标取内核返回的尾极点 [4,0,0]：[4,0,0]
+PASS v3 插入极点不创建 point 对象（曲线自带坐标）
+PASS 新增极点坐标取内核返回的尾极点 [4,0,0]：[[0,0,0],[1,1,0],[3,1,0],[4,0,0]]
 PASS 插入恰好一条 undo
 PASS 插入后保持曲线选中（控制点网络不消失）
 PASS 属性摘要极点 4：4
@@ -215,18 +215,18 @@ PASS 非法删除 times 零写入
 PASS 非法删除 times 不产生 undo
 PASS 删除后 knots 恢复 [0,1]：[0,1]
 PASS 删除后 mults 恢复 [3,3]：[3,3]
-PASS 删除后多余极点 point 被删除
-PASS pt-6 已从文档删除
-PASS 删除后选中相邻极点 pt-3：["pt-3"]
+PASS v3 删除极点不删除 point 对象（曲线自带坐标）
+PASS 删除后仍选中 NURBS 曲线（控制网不消失）：["cv-1"]
+PASS 删除后选中相邻虚拟极点（第 3 个）：{"curveId":"cv-1","groupIndex":0,"pointIndex":2}
 PASS 删除恰好一条 undo
 PASS 删除后曲线采样长度恢复：4.591059207332456 / 4.591059207332456
 PASS 控制点模式随删除回到 3 个极点
 PASS 删除状态提示极点/节点数变化：已删除节点（序号 2 ×1）：极点 4→3、节点 3→2；一条 undo。
 PASS undo 删除恢复插入后状态
 PASS undo 删除后深度回退
-PASS undo 插入恢复原极点 id
+PASS undo 插入恢复原极点坐标：0
 PASS undo 插入恢复原 knots/mults：[[0,1],[3,3]]
-PASS undo 插入删除新建的点对象
+PASS undo 插入不增删 point 对象（v3）
 PASS undo 插入后深度回到起点
 PASS 圆给出「不是 NURBS 曲线」禁用原因：选中的 cv-2 是圆，不是 NURBS 曲线；节点编辑只支持 NURBS 曲线。
 PASS 样条给出“样条曲线”禁用原因：选中的 cv-3 是样条曲线（拟合点表示）；节点编辑只支持 NURBS 曲线，请先转为 NURBS（当前没有转换命令）。

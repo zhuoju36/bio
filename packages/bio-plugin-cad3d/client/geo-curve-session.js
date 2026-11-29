@@ -87,12 +87,24 @@ function fail(message, code = 'curve-request-failed') {
   return { ok: false, code, message }
 }
 
-function pointOf(document, id) {
-  const object = findObject(document, id)
+/**
+ * 曲线字段坐标：v3 直接是 `[x,y,z]`，旧文档是 `pt-N` 点引用。
+ *
+ * 内核会话的签名/交点/投影都走这个入口；v3 曲线不再引用点对象，但旧文档
+ * 仍能打开，所以两种形态都认，坏坐标返回 null（调用方报不可内核化）。
+ */
+function pointOf(document, value) {
+  if (Array.isArray(value)) {
+    if (value.length < 3) return null
+    if (!value.slice(0, 3).every((entry) => Number.isFinite(entry))) return null
+    return [value[0], value[1], value[2]]
+  }
+  if (typeof value !== 'string' || value === '') return null
+  const object = findObject(document, value)
   if (object === undefined || object.kind !== 'point') return null
   const point = object.point
   if (!Array.isArray(point) || point.length < 3) return null
-  if (!point.slice(0, 3).every((value) => Number.isFinite(value))) return null
+  if (!point.slice(0, 3).every((entry) => Number.isFinite(entry))) return null
   return [point[0], point[1], point[2]]
 }
 

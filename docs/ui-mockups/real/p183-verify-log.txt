@@ -5,12 +5,12 @@
 - 检查项：38/38 PASS；FAIL 0
 - 运行：完成
 
-演示服务 PID=3592512（端口 5250，数据 /tmp/p183-arch-data）
+演示服务 PID=3921359（端口 5250，数据 /tmp/p183-arch-data）
 SERVER(5250) bio 最小 UI 已启动: http://127.0.0.1:5250
 PASS 演示服务已启动且 /api/geo/state 可读：200
 夹具 /tmp/p183-fixture.3dm（8900 B），导出 warnings：无
 PASS bio-3dm 生成夹具 3dm 文件非空：8900 B
-PASS API 预置一个点，历史深度 1：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"orde
+PASS API 预置一个点，历史深度 1：{"ok":true,"document":{"format":"bio-arch","version":3,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"orde
 PASS 命令存在：cad3d.geo.import-3dm
 PASS 命令存在：cad3d.geo.export-3dm
 PASS 隐藏 3dm 文件框存在（data-role=cad3d-3dm-file）
@@ -29,12 +29,12 @@ PASS 对象列表出现 pt-2
 PASS 对象列表出现 cv-1
 PASS 对象列表出现 cv-2
 PASS 圆在视口里可见（可取到投影坐标）
-PASS 属性面板显示类型「圆」：选中对象 |  | ID | cv-1 | 类型 | 圆 | 名称 | — | 图层 | 结构 | 可见 | 是 | 锁定 | 否 | 中心 | (0.000, 0.000, 0.000) m | 半径 | 1.000 m | 长度 | 6.283 m
-PASS 属性面板显示图层「结构」：选中对象 |  | ID | cv-1 | 类型 | 圆 | 名称 | — | 图层 | 结构 | 可见 | 是 | 锁定 | 否 | 中心 | (0.000, 0.000, 0.000) m | 半径 | 1.000 m | 长度 | 6.283 m
+PASS 属性面板显示类型「圆」：选中对象 |  | ID | cv-1 | 类型 | 圆 | 名称 | — | 图层 | 结构 | 组 | — | 可见 | 是 | 锁定 | 否 | 中心 | (0.000, 0.000, 0.000) m | 半径 | 1.000 m | 长度 | 6.283 m |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS 属性面板显示图层「结构」：选中对象 |  | ID | cv-1 | 类型 | 圆 | 名称 | — | 图层 | 结构 | 组 | — | 可见 | 是 | 锁定 | 否 | 中心 | (0.000, 0.000, 0.000) m | 半径 | 1.000 m | 长度 | 6.283 m |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
 截图 /tmp/p183-01-import.png
 PASS 下载文件名为 model.3dm：model.3dm
 PASS 导出的 3dm 文件非空：8900 B
-PASS 导出 toast 报告文件名：已导入 4 个对象 / 图层 2 / 单位 m。 | 已导出 3dm：model.3dm。
+PASS 导出 toast 报告文件名：已导入 4 个对象 / 图层 2 / 单位 m。 | 已导出 3dm：model.3dm。导出文件仅供设计参考，不用于施工；请由注册工程师复核。
 截图 /tmp/p183-02-export.png
 PASS 导出→再导入后对象数不变（4）：4
 PASS 导出→再导入后图层数不变（2）：2

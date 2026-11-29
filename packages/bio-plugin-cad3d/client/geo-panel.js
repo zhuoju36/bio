@@ -695,6 +695,13 @@ function appendControlPointProps(doc, root, info) {
   add('组数', String(info.groupCount))
   add('点数', String(info.pointCount))
   add('可增删', info.editable ? '是' : '否')
+  if (info.selected !== null && info.selected !== undefined) {
+    add('选中控制点', `${info.selected.ordinal} / ${info.selected.total}`)
+    const position = Array.isArray(info.selected.position)
+      ? `(${info.selected.position.map((value) => formatNumber(value, 3)).join(', ')}) m`
+      : '—'
+    add('控制点坐标', position)
+  }
   if (info.editable !== true && info.reason !== '') add('不可增删原因', info.reason)
   if (info.groupRows.length > 0) {
     add(

@@ -50,7 +50,11 @@ export function controlPointEditReason(state, enabled) {
   const base = baseStateReason(state)
   if (base !== '') return base
   if (enabled !== true) return '先打开控制点（命令「打开控制点」）。'
-  const focus = controlPointFocus(state.document, state.selectedIds)
+  const focus = controlPointFocus(
+    state.document,
+    state.selectedIds,
+    state.controlPointSelection ?? null,
+  )
   if (focus.ok !== true) return focus.reason
   if (focus.editable !== true) return focus.reason || `${focus.kind} 不支持增删控制点。`
   if (focus.pointIndex === null) {
@@ -123,7 +127,11 @@ export function createGeoControlPointCommands({
     const base = baseStateReason(state)
     if (base !== '') return base
     if (mode().enabled !== true) return '先打开控制点（命令「打开控制点」）。'
-    const focus = controlPointFocus(state.document, state.selectedIds)
+    const focus = controlPointFocus(
+      state.document,
+      state.selectedIds,
+      state.controlPointSelection ?? null,
+    )
     if (focus.ok !== true) return focus.reason
     if (focus.editable !== true) return focus.reason || '该对象不支持增删控制点。'
     return ''
