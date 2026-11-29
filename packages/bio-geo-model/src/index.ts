@@ -1,5 +1,6 @@
 export { GeoStore, GeoStoreError, UPDATE_LABELS } from './store.ts'
 export type {
+  BlockExplodeResult,
   CreateAnnotationInput,
   CreateLayerInput,
   DeleteLayerOptions,
@@ -10,6 +11,8 @@ export type {
   PlanarSurfaceInput,
   GeoStoreErrorCode,
   UpdateAnnotationPatch,
+  UpdateBlockDefinitionPatch,
+  UpdateBlockInstancePatch,
   UpdateLayerPatch,
   SurfaceCurveInput,
   UpdateMeshPatch,
