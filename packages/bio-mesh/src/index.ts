@@ -140,6 +140,8 @@ export {
   analyzeMeshEdges,
   computeMeshStatistics,
 } from './analysis.ts'
+export { readSectionPlane, sectionMeshByPlane } from './section.ts'
+export type { MeshSectionPlane, MeshSectionResult } from './section.ts'
 export type {
   MeshAnalysisInput,
   MeshCurvatureAnalysis,
