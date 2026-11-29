@@ -31,6 +31,10 @@ meshoptimizer 的网格简化结果都和版本强相关，锁死便于复现验
 - `boolean` / `simplify`：要求输入焊接后仍是流形，否则 `mesh-not-manifold`，
   **不把非流形硬塞给 manifold**。
 - `repair`：焊接 / 去退化 / 统一朝向，统计边界边与非流形边；v1 **不补洞**。
+- `remesh`：先 `repair` 再调用 `@zhuoju36/bio-mesh` 的 `remeshMesh`（各向同性
+  三角重网格：目标边长 / 迭代 / 边界保留 / 投影 / 三角数上限）；结果产生新 id，
+  输入保留；参数、非流形与安全上限分别报 `mesh-invalid-parameter` /
+  `mesh-not-manifold` / `mesh-operation-failed`。
 - `exportMesh` / `importMesh`：OBJ / STL / PLY。
 - `measure`：离散体积/面积/包围盒/流形标记；
 - `readMesh`：返回会话网格的深拷贝，给 UI 渲染/下载用（原 SPI 清单只列了
@@ -38,7 +42,7 @@ meshoptimizer 的网格简化结果都和版本强相关，锁死便于复现验
 
 ## 未实现（M5b / 后续）
 
-- 孔洞自动填补、重网格、SubD、QuadRemesh；
+- 孔洞自动填补、SubD、QuadRemesh；
 - 四边/混合网格、UV、材质分组；
 - glTF / 3MF；
 - 多线程/worker 隔离（当前 wasm 在调用方线程，Node 与浏览器都一样）。
