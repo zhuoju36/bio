@@ -1,17 +1,15 @@
 /**
- * 右栏「几何对象」面板：对象列表 + 选中属性。
+ * 右栏「属性」面板（P227 起）：只保留选中对象的属性/几何/样式/组/可见/锁定。
  *
- * 列表按 **点 / 曲线 / 面** 分组（行是 `[data-geo-object][data-geo-id]`，
- * 验收脚本按这两个属性定位）；点击一行调 `session.select(id)`，视口覆盖层订阅
- * 同一份会话，因此列表与画布的选择天然双向同步。
+ * 对象列表与图层列表已迁到左栏「项目浏览器」（`geo-browser.js`）；本面板不再
+ * 画列表，也不再自己 fetch。选择仍由 `geo-session` 这一份状态驱动——左栏行、
+ * 视口拾取、右栏属性三处天然同步。
  *
- * 面板不自己 fetch、不 import three：没有文档时显示等待/错误原文，
- * 有文档时只从 `describeObject` 取属性。颜色/间距全部来自 `--bio-*` token，
- * 样式由 `index.js` 用 `injectStylesOnce` 注入（本文件只导出字符串）。
+ * 颜色/间距全部来自 `--bio-*` token，样式由 `index.js` 用
+ * `injectStylesOnce` 注入（本文件只导出字符串）。
  */
 
 import {
-  GEO_KIND_LABELS,
   GEO_SURFACE_KINDS,
   describeObject,
   formatAngleDegrees,
@@ -20,9 +18,6 @@ import {
   formatNumber,
   formatVec3,
   formatVolume,
-  groupObjects,
-  layerNameOf,
-  layerRows,
   selectionSummary,
 } from './geo-model.js'
 import {
@@ -34,32 +29,6 @@ import { controlPointPanelInfoFromState } from './geo-controlpoints.js'
 import { formatFilterState, isFilterDefault } from './geo-filter.js'
 import { formatSubSelectionState } from './geo-subobject.js'
 import { formatVisibilityState } from './geo-visibility.js'
-
-/** 列表中每种对象的行图标（纯文本，不引图标库；颜色仍来自 token）。 */
-const ROW_ICONS = Object.freeze({
-  point: '●',
-  line: '／',
-  polyline: '⌇',
-  circle: '○',
-  arc: '◠',
-  ellipse: '⬭',
-  spline: '∿',
-  'nurbs-curve': '⌒',
-  'trimmed-curve': '✂',
-  'offset-curve': '⇥',
-  'planar-surface': '▭',
-  'extrude-surface': '▥',
-  'revolve-surface': '◎',
-  'loft-surface': '▤',
-  'sweep-surface': '⌁',
-  'patch-surface': '⬠',
-  mesh: '▦',
-  // 注释（P217）：尺寸/文字/引线/标高各一个可读文本图标。
-  'linear-dimension': '↔',
-  text: 'T',
-  leader: '↗',
-  level: '⏚',
-})
 
 /** 生成曲面：显示网格与面积来自内核（P172），平面面仍走文档三角化。 */
 function isGeneratedSurfaceKind(kind) {
@@ -212,8 +181,8 @@ export const GEO_PANEL_STYLES = `
   white-space: nowrap;
 }
 .bio-geo-props {
-  flex: none;
-  max-height: 46%;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: auto;
   padding: var(--bio-space-2) var(--bio-space-3) var(--bio-space-3);
   border-top: 1px solid var(--bio-line);
@@ -416,54 +385,6 @@ function surfaceAreaText(summary) {
   if (Number.isFinite(summary.area)) return formatArea(summary.area)
   if (summary.surfaceStatus === 'loading') return '未就绪（加载中…）'
   return '未就绪'
-}
-
-function makeRow(doc, document, definition) {
-  const row = doc.createElement('button')
-  row.type = 'button'
-  row.className = 'bio-geo-row'
-  row.setAttribute('data-geo-object', '')
-  row.setAttribute('data-geo-id', definition.id)
-  row.setAttribute('data-geo-kind', definition.kind)
-  row.title = `${definition.id} · ${GEO_KIND_LABELS[definition.kind] ?? definition.kind}`
-
-  const icon = doc.createElement('span')
-  icon.className = 'bio-geo-row-icon'
-  icon.textContent = ROW_ICONS[definition.kind] ?? '／'
-  icon.setAttribute('aria-hidden', 'true')
-
-  const label = doc.createElement('span')
-  label.className = 'bio-geo-row-label'
-  setText(label, definition.id)
-
-  // 曲线族都叫 cv-N，只有图标不够分辨"圆/弧/椭圆/样条"；类型名同时进 DOM
-  // 属性（脚本可读）与可见文本（人可读）。
-  const kindLabel = GEO_KIND_LABELS[definition.kind] ?? definition.kind
-  row.setAttribute('data-geo-kind-label', kindLabel)
-  const kind = doc.createElement('span')
-  kind.className = 'bio-geo-row-kind'
-  setText(kind, kindLabel)
-
-  row.append(icon, label, kind)
-
-  // 图层归属：列表行直接显示层名，用户不用点进属性才知道对象在哪一层。
-  const layerName = layerNameOf(document, definition)
-  if (layerName !== '') {
-    row.setAttribute('data-geo-layer-name', layerName)
-    const layer = doc.createElement('span')
-    layer.className = 'bio-geo-row-layer'
-    setText(layer, layerName)
-    row.append(layer)
-  }
-
-  const style = definition.style !== null && typeof definition.style === 'object' ? definition.style : {}
-  if (typeof style.name === 'string' && style.name.trim() !== '') {
-    const name = doc.createElement('span')
-    name.className = 'bio-geo-row-name'
-    setText(name, style.name.trim())
-    row.append(name)
-  }
-  return row
 }
 
 function appendProps(doc, root, summary) {
@@ -800,18 +721,14 @@ function appendControlPointProps(doc, root, info) {
 }
 
 /**
- * 造右栏几何对象面板。
+ * 造右栏属性面板（P227 起只保留属性）。
  *
- * P171 起面板顶部是**图层区**（行是 `[data-geo-layer][data-geo-layer-id]`，
- * 眼睛/锁/当前/改名/改色/删除都是带 `data-layer-*` 的按钮），下方仍是按
- * 点/曲线/面分组的对象列表。验收脚本按这些稳定属性定位，不依赖文案。
- *
- * 面板不自己 fetch：图层写操作走同一个 `session`，失败原文交给 `notify`；
- * 对话框型动作（新建/重命名/改色/移到图层）由 `index.js` 注入，测试可以不挂 DOM。
+ * 对象列表/图层列表已迁到左栏项目浏览器；本面板只画选中对象的属性、状态
+ * 摘要与 B-rep 结果。`data-role="geo-objects"` 与 `.bio-geo-panel` 保留，
+ * 既有验收脚本仍按这两个选择器等待面板挂载。
  *
  * @param {object} session `createGeoSession` 返回值
  * @param {{
- *   notify?: (message:string, kind?:string)=>void,
  *   surfaceSession?: {getInfo?: Function, subscribe?: Function},
  *   meshSession?: {getInfo?: Function, subscribe?: Function},
  *   brepSession?: {state?: Function, subscribe?: Function},
@@ -819,18 +736,13 @@ function appendControlPointProps(doc, root, info) {
  *   subSelection?: {get?: Function, subscribe?: Function},
  *   visibility?: {text?: Function, subscribe?: Function},
  *   controlPoints?: {get?: Function, subscribe?: Function},
+ *   measurements?: {get?: Function, subscribe?: Function},
  *   actions?: {
- *     newLayer?: () => object,
- *     renameLayer?: (layerId:string) => object,
- *     colorLayer?: (layerId:string) => object,
- *     deleteLayer?: (layerId:string) => object,
- *     assignSelected?: () => object,
+ *     editAnnotation?: (id:string) => object,
  *   },
  * }} [options]
  */
 export function createGeoObjectsPanel(session, options = {}) {
-  const actions = options.actions !== null && typeof options.actions === 'object' ? options.actions : {}
-  const notify = typeof options.notify === 'function' ? options.notify : () => {}
   /** 曲面内核状态（P172）：面积/包围盒/未就绪由它提供，面板自己不 fetch。 */
   const surfaceSession =
     options.surfaceSession !== null && typeof options.surfaceSession === 'object'
@@ -870,6 +782,9 @@ export function createGeoObjectsPanel(session, options = {}) {
       ? options.measurements
       : null
 
+  const actions = options.actions !== null && typeof options.actions === 'object' ? options.actions : {}
+  const notify = typeof options.notify === 'function' ? options.notify : () => {}
+
   /** 对话框型动作的统一入口：缺能力给可读原因，抛错原文进 toast。 */
   function runAction(name, ...args) {
     const action = actions[name]
@@ -894,7 +809,7 @@ export function createGeoObjectsPanel(session, options = {}) {
 
   return {
     id: GEO_OBJECTS_PANEL_ID,
-    title: '几何对象',
+    title: '属性',
     slot: 'right',
     order: 24,
     icon: '◇',
@@ -909,7 +824,7 @@ export function createGeoObjectsPanel(session, options = {}) {
       head.className = 'bio-geo-panel-head'
       const title = doc.createElement('span')
       title.className = 'bio-geo-panel-title'
-      setText(title, '几何对象')
+      setText(title, '属性')
       const count = doc.createElement('span')
       count.className = 'bio-geo-panel-count'
       // 选中摘要：数量 + 类型（与状态栏同一份 selectionSummary 统计）。
@@ -974,262 +889,11 @@ export function createGeoObjectsPanel(session, options = {}) {
       /** 最近一帧的控制点摘要；属性区与状态 chip 共用同一份纯函数结果。 */
       let lastControlPointInfo = null
 
-      const scroll = doc.createElement('div')
-      scroll.className = 'bio-geo-panel-scroll'
-      root.append(scroll)
-
       const props = doc.createElement('div')
       props.className = 'bio-geo-props'
       root.append(props)
 
       /** 行内小按钮：文本图标 + data-* 属性，样式全部来自 token。 */
-      function iconButton(text, titleText, attributes, onClick) {
-        const button = doc.createElement('button')
-        button.type = 'button'
-        button.className = 'bio-geo-icon-btn'
-        button.textContent = text
-        button.title = titleText
-        button.setAttribute('aria-label', titleText)
-        for (const [name, value] of Object.entries(attributes)) button.setAttribute(name, value)
-        button.addEventListener('click', (event) => {
-          event.stopPropagation()
-          if (button.disabled === true) return
-          onClick()
-        })
-        return button
-      }
-
-      async function applyLayerPatch(layer, patch) {
-        if (typeof session.updateLayer !== 'function') {
-          notify('几何会话尚未就绪，无法修改图层。', 'error')
-          return
-        }
-        const result = await session.updateLayer(layer.id, patch)
-        if (!result.ok) {
-          notify(result.message, 'error')
-          return
-        }
-        // 先选中再锁定：锁定对象不可编辑，保留选中高亮会让用户以为还能删/移。
-        // 只清掉落在该层上的选择，用户选中的其它层对象不受影响。
-        if (patch.locked === true) clearSelectionOnLayer(layer.id)
-      }
-
-      /** 选择里只要有对象属于 `layerId`，就整体清空（选择是"用户正在操作的集合"）。 */
-      function clearSelectionOnLayer(layerId) {
-        const state = session.getState?.() ?? {}
-        const objects = Array.isArray(state.document?.objects) ? state.document.objects : []
-        const selected = Array.isArray(state.selectedIds)
-          ? state.selectedIds
-          : state.selectedId === null || state.selectedId === undefined
-            ? []
-            : [state.selectedId]
-        const onLayer = selected.some((id) => {
-          const object = objects.find((item) => item?.id === id)
-          return object?.layerId === layerId
-        })
-        if (onLayer && typeof session.select === 'function') session.select(null)
-      }
-
-      function removeLayer(layer) {
-        // 删除统一走对话框：层上有对象时由用户选迁移目标层，409 只是第二道闸门。
-        runAction('deleteLayer', layer.id)
-      }
-
-      async function makeCurrent(layer) {
-        if (typeof session.setCurrentLayer !== 'function') {
-          notify('几何会话尚未就绪，无法切换图层。', 'error')
-          return
-        }
-        const result = await session.setCurrentLayer(layer.id)
-        if (!result.ok) notify(result.message, 'error')
-      }
-
-      function makeLayerRow(state, layer) {
-        const rowEl = doc.createElement('div')
-        rowEl.className = 'bio-geo-layer-row'
-        rowEl.setAttribute('data-geo-layer', '')
-        rowEl.setAttribute('data-geo-layer-id', layer.id)
-        rowEl.setAttribute('data-geo-layer-name', layer.name)
-        rowEl.title = `${layer.id} · ${layer.name}（${layer.count} 个对象）`
-        if (layer.current) {
-          rowEl.classList.add('is-current')
-          rowEl.setAttribute('aria-current', 'true')
-        }
-        if (state.selectedLayerId === layer.id) rowEl.classList.add('is-selected')
-        rowEl.addEventListener('click', (event) => {
-          const control = event.target?.closest?.('[data-layer-toggle],[data-layer-action]')
-          if (control !== null && control !== undefined) return
-          if (typeof session.selectLayer === 'function') session.selectLayer(layer.id)
-        })
-        rowEl.addEventListener('dblclick', (event) => {
-          const control = event.target?.closest?.('[data-layer-toggle],[data-layer-action]')
-          if (control !== null && control !== undefined) return
-          runAction('renameLayer', layer.id)
-        })
-
-        const selectButton = doc.createElement('button')
-        selectButton.type = 'button'
-        selectButton.className = 'bio-geo-layer-select'
-        selectButton.title = '选中图层'
-        const swatch = doc.createElement('span')
-        swatch.className = 'bio-geo-layer-swatch'
-        // 层色是用户数据（#RRGGBB），只能经自定义属性交给 CSS；缺省用主题色。
-        if (typeof layer.color === 'string' && layer.color !== '') {
-          swatch.style.setProperty('--bio-layer-color', layer.color)
-        } else {
-          swatch.classList.add('is-theme')
-        }
-        const name = doc.createElement('span')
-        name.className = 'bio-geo-layer-name'
-        setText(name, layer.name)
-        const layerCount = doc.createElement('span')
-        layerCount.className = 'bio-geo-layer-count'
-        layerCount.setAttribute('data-geo-layer-count', '')
-        setText(layerCount, String(layer.count))
-        selectButton.append(swatch, name, layerCount)
-        if (layer.current) {
-          const badge = doc.createElement('span')
-          badge.className = 'bio-geo-layer-badge'
-          badge.setAttribute('data-geo-layer-current', '')
-          setText(badge, '当前')
-          selectButton.append(badge)
-        }
-        rowEl.append(selectButton)
-
-        const controls = doc.createElement('div')
-        controls.className = 'bio-geo-layer-controls'
-
-        const eye = iconButton(
-          layer.visible ? '◉' : '○',
-          layer.visible ? '隐藏图层' : '显示图层',
-          { 'data-layer-toggle': 'visible', 'aria-pressed': layer.visible ? 'true' : 'false' },
-          () => void applyLayerPatch(layer, { visible: !layer.visible }),
-        )
-        const lock = iconButton(
-          layer.locked ? '🔒' : '🔓',
-          layer.locked ? '解锁图层' : '锁定图层',
-          { 'data-layer-toggle': 'lock', 'aria-pressed': layer.locked ? 'true' : 'false' },
-          () => void applyLayerPatch(layer, { locked: !layer.locked }),
-        )
-        const current = iconButton('◎', '设为当前图层', { 'data-layer-action': 'current' }, () =>
-          void makeCurrent(layer),
-        )
-        current.disabled = layer.current
-        const rename = iconButton('✎', '重命名图层', { 'data-layer-action': 'rename' }, () =>
-          runAction('renameLayer', layer.id),
-        )
-        const color = iconButton('◐', '图层颜色', { 'data-layer-action': 'color' }, () =>
-          runAction('colorLayer', layer.id),
-        )
-        const remove = iconButton('✕', '删除图层', { 'data-layer-action': 'delete' }, () =>
-          void removeLayer(layer),
-        )
-        controls.append(eye, lock, current, rename, color, remove)
-        rowEl.append(controls)
-        return rowEl
-      }
-
-      function renderLayers(state) {
-        const section = doc.createElement('section')
-        section.className = 'bio-geo-layers'
-        section.setAttribute('data-role', 'geo-layers')
-        const sectionHead = doc.createElement('div')
-        sectionHead.className = 'bio-geo-layers-head'
-        const sectionTitle = doc.createElement('span')
-        sectionTitle.className = 'bio-geo-layers-title'
-        setText(sectionTitle, '图层')
-        const sectionActions = doc.createElement('div')
-        sectionActions.className = 'bio-geo-layers-actions'
-
-        const selectedCount = Array.isArray(state.selectedIds)
-          ? state.selectedIds.length
-          : state.selectedId === null
-            ? 0
-            : 1
-        const assign = doc.createElement('button')
-        assign.type = 'button'
-        assign.className = 'bio-geo-layer-assign'
-        assign.setAttribute('data-layer-action', 'assign')
-        assign.textContent = '移到图层…'
-        assign.title = selectedCount === 0 ? '先选择要移层的几何对象' : `把 ${selectedCount} 个对象移到其它图层`
-        assign.disabled = selectedCount === 0
-        assign.addEventListener('click', () => runAction('assignSelected'))
-
-        const add = doc.createElement('button')
-        add.type = 'button'
-        add.className = 'bio-geo-layer-add'
-        add.setAttribute('data-layer-action', 'new')
-        add.textContent = '新建'
-        add.title = '新建图层'
-        add.addEventListener('click', () => runAction('newLayer'))
-
-        sectionActions.append(assign, add)
-        sectionHead.append(sectionTitle, sectionActions)
-        section.append(sectionHead)
-
-        const rows = layerRows(state.document)
-        if (rows.length === 0) {
-          const empty = doc.createElement('p')
-          empty.className = 'bio-geo-panel-empty'
-          setText(empty, '当前文档没有图层信息。')
-          section.append(empty)
-          return section
-        }
-        for (const layer of rows) section.append(makeLayerRow(state, layer))
-        return section
-      }
-
-      /** 注释属性区的「编辑标注…」按钮：按 kind 打开同一个参数对话框（预填）。 */
-      function appendAnnotationAction(summary) {
-        if (isAnnotationKind(summary.kind) !== true) return
-        if (typeof actions.editAnnotation !== 'function') return
-        const button = doc.createElement('button')
-        button.type = 'button'
-        button.className = 'bio-geo-btn bio-geo-annotation-edit'
-        button.setAttribute('data-action', 'edit-annotation')
-        button.setAttribute('data-geo-id', summary.id)
-        setText(button, '编辑标注…')
-        button.title = '修改精度/覆盖文字/字高/旋转等标注参数（一条 undo）'
-        button.addEventListener('click', () => {
-          runAction('editAnnotation', summary.id)
-        })
-        props.append(button)
-      }
-
-      /** 只读测量区（P217）：最近一次距离/角度/面积；点选命令后自动刷新。 */
-      function appendMeasurementSection() {
-        const current = measurements?.get?.() ?? null
-        const section = doc.createElement('div')
-        section.className = 'bio-geo-props'
-        section.setAttribute('data-role', 'geo-measurement')
-        const heading = doc.createElement('p')
-        heading.className = 'bio-geo-props-title'
-        setText(heading, '只读测量')
-        section.append(heading)
-        const list = doc.createElement('dl')
-        list.className = 'bio-geo-props-list'
-        const add = (key, value) => {
-          const dt = doc.createElement('dt')
-          setText(dt, key)
-          const dd = doc.createElement('dd')
-          setText(dd, value)
-          list.append(dt, dd)
-        }
-        add(
-          '结果',
-          current === null
-            ? '—（用「距离 / 角度 / 面积」命令点选）'
-            : current.text,
-        )
-        if (current !== null) {
-          add('类型', GEO_MEASUREMENT_LABELS[current.kind] ?? current.kind)
-          add('点数', `${current.points.length} 个`)
-          add('说明', '只读：显示数值+单位，不写入文档')
-        }
-        section.append(list)
-        props.append(section)
-      }
-
       function render() {
         const state = session.getState()
         count.textContent = state.loaded ? `${state.objectCount} 个对象` : '未加载'
@@ -1246,13 +910,13 @@ export function createGeoObjectsPanel(session, options = {}) {
             ? '单击选择；Ctrl/⌘ 切换、Shift 追加；空白处左→右窗口选择、右→左交叉选择'
             : `已选 ${selectedSummary.count} 个：${selectedSummary.text}`
 
-        scroll.textContent = ''
         props.textContent = ''
         // B-rep 结果与几何文档相互独立（实体在 /api/solid 里），未加载文档也照常显示。
         const brepState =
           typeof brepSession?.state === 'function' ? brepSession.state() : null
 
         if (!state.loaded) {
+          appendPropsHint(doc, props)
           const empty = doc.createElement('p')
           empty.className = 'bio-geo-panel-empty'
           setText(
@@ -1263,73 +927,10 @@ export function createGeoObjectsPanel(session, options = {}) {
                 ? state.lastError
                 : '尚未加载几何文档。',
           )
-          scroll.append(empty)
-          appendPropsHint(doc, props)
+          props.append(empty)
           appendMeasurementSection()
           appendBrepResults(doc, props, brepState)
           return
-        }
-
-        // 图层区在对象列表之前：先看/先切层，再看对象归属。
-        scroll.append(renderLayers(state))
-
-        const groups = groupObjects(state.document)
-        const sections = [
-          ['点', groups.points],
-          ['曲线', groups.curves],
-          ['注释', groups.annotations],
-          ['面', groups.surfaces],
-          ['网格', groups.meshes],
-        ]
-        const selectedIds =
-          Array.isArray(state.selectedIds) && state.selectedIds.length > 0
-            ? state.selectedIds
-            : state.selectedId === null
-              ? []
-              : [state.selectedId]
-        let rendered = 0
-        for (const [groupTitle, definitions] of sections) {
-          if (definitions.length === 0) continue
-          rendered += definitions.length
-          const group = doc.createElement('div')
-          group.className = 'bio-geo-group'
-          const heading = doc.createElement('div')
-          heading.className = 'bio-geo-group-title'
-          const name = doc.createElement('span')
-          setText(name, groupTitle)
-          const groupCount = doc.createElement('span')
-          groupCount.className = 'bio-geo-group-count'
-          setText(groupCount, String(definitions.length))
-          heading.append(name, groupCount)
-          group.append(heading)
-
-          for (const definition of definitions) {
-            const row = makeRow(doc, state.document, definition)
-            if (selectedIds.includes(definition.id)) {
-              row.classList.add('is-selected')
-              if (definition.id === state.selectedId) row.setAttribute('aria-current', 'true')
-            }
-            row.addEventListener('click', (event) => {
-              // Ctrl/⌘ 点击多选：批量“移到图层…”用同一份选择。
-              if (
-                (event.ctrlKey === true || event.metaKey === true) &&
-                typeof session.toggleSelect === 'function'
-              ) {
-                session.toggleSelect(definition.id)
-                return
-              }
-              session.select(definition.id)
-            })
-            group.append(row)
-          }
-          scroll.append(group)
-        }
-
-        if (rendered === 0) {
-          const empty = doc.createElement('p')
-          empty.className = 'bio-geo-panel-empty'
-          setText(empty, '文档中还没有几何对象。用「点…」创建第一个点，或「导入网格…」。')
-          scroll.append(empty)
         }
 
         const selectedId = state.selectedId
