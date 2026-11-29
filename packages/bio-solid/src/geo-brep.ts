@@ -498,10 +498,11 @@ export function parseGeoBrepTrimCurves(value: unknown): GeoBrepTrimCurvesParseRe
 /**
  * 解析曲面重建链（`{steps}`）。
  *
- * 除了逐步结构，还在纯函数里**模拟一遍栈**：`surface` 压栈、`trim` 弹 1 压 1、
- * `sew` 弹 `sourceCount` 压 1。这样"sew 之前没建够面""trim 没有来源"之类
- * 注定重放失败的链在 HTTP 400 就被拒掉，而不是 spawn wasm 之后才报内核错误。
- * 链尾必须是 trim/sew（只有基础曲面的对象请走 `/api/geo/surface`）。
+ * 除了逐步结构，还在纯函数里**模拟一遍栈**：`surface` 压栈、`trim`/`offset`/
+ * `shell`/`flip` 弹 1 压 1、`sew` 弹 `sourceCount` 压 1。这样"sew 之前没建够面"
+ * "trim 没有来源"之类注定重放失败的链在 HTTP 400 就被拒掉，而不是 spawn wasm
+ * 之后才报内核错误。链尾必须是 trim/sew/offset/shell/flip（只有基础曲面的
+ * 对象请走 `/api/geo/surface`）。
  */
 export function parseGeoBrepChain(value: unknown): GeoBrepChainParseResult {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
@@ -570,6 +571,68 @@ export function parseGeoBrepChain(value: unknown): GeoBrepChainParseResult {
       lastKind = type
       continue
     }
+    if (type === 'offset') {
+      const distance = step.distance
+      if (typeof distance !== 'number' || !Number.isFinite(distance) || distance === 0) {
+        return fail(
+          solidError(
+            'solid-invalid-parameter',
+            `steps[${index}].distance 必须是非零有限数（正 = 沿源曲面法向）`,
+            `steps[${index}].distance`,
+          ),
+        )
+      }
+      if (depth < 1) {
+        return fail(
+          solidError(
+            'solid-invalid-parameter',
+            `steps[${index}] 是 offset，但链上还没有可偏移的曲面`,
+            `steps[${index}].type`,
+          ),
+        )
+      }
+      steps.push({ type: 'offset', distance })
+      lastKind = type
+      continue
+    }
+    if (type === 'shell') {
+      const thickness = step.thickness
+      if (typeof thickness !== 'number' || !Number.isFinite(thickness) || thickness <= 0) {
+        return fail(
+          solidError(
+            'solid-invalid-parameter',
+            `steps[${index}].thickness 必须是大于 0 的有限数`,
+            `steps[${index}].thickness`,
+          ),
+        )
+      }
+      if (depth < 1) {
+        return fail(
+          solidError(
+            'solid-invalid-parameter',
+            `steps[${index}] 是 shell，但链上还没有可加厚的曲面`,
+            `steps[${index}].type`,
+          ),
+        )
+      }
+      steps.push({ type: 'shell', thickness })
+      lastKind = type
+      continue
+    }
+    if (type === 'flip') {
+      if (depth < 1) {
+        return fail(
+          solidError(
+            'solid-invalid-parameter',
+            `steps[${index}] 是 flip，但链上还没有可翻转的曲面`,
+            `steps[${index}].type`,
+          ),
+        )
+      }
+      steps.push({ type: 'flip' })
+      lastKind = type
+      continue
+    }
     if (type === 'sew') {
       const sourceCount = step.sourceCount
       if (
@@ -602,7 +665,7 @@ export function parseGeoBrepChain(value: unknown): GeoBrepChainParseResult {
     return fail(
       solidError(
         'solid-invalid-parameter',
-        `steps[${index}].type 必须是 surface / trim / sew（当前 ${String(type)}）`,
+        `steps[${index}].type 必须是 surface / trim / sew / offset / shell / flip（当前 ${String(type)}）`,
         `steps[${index}].type`,
       ),
     )
@@ -616,11 +679,17 @@ export function parseGeoBrepChain(value: unknown): GeoBrepChainParseResult {
       ),
     )
   }
-  if (lastKind !== 'trim' && lastKind !== 'sew') {
+  if (
+    lastKind !== 'trim' &&
+    lastKind !== 'sew' &&
+    lastKind !== 'offset' &&
+    lastKind !== 'shell' &&
+    lastKind !== 'flip'
+  ) {
     return fail(
       solidError(
         'solid-invalid-parameter',
-        '重建链必须以 trim 或 sew 结尾；只有基础曲面的对象请用 /api/geo/surface',
+        '重建链必须以 trim/sew/offset/shell/flip 结尾；只有基础曲面的对象请用 /api/geo/surface',
         'steps',
       ),
     )

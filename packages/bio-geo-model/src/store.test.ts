@@ -1366,8 +1366,15 @@ test('生成曲面非法写入（v4）：引用用途/曲线/参数/options 零�
     () => store.createLoftSurface([curves.loftSections[0], curves.planarBoundary]),
     // 扫掠：轮廓不闭合（路径只要求可采样）
     () => store.createSweepSurface(openCurve, curves.sweepRail),
-    // patch：3 条边界、边界重复
-    () => store.createPatchSurface([curves.patchBoundaries[0], curves.patchBoundaries[1], curves.patchBoundaries[2]]),
+    // patch：5 条边界（2–4 之外）、边界重复
+    () =>
+      store.createPatchSurface([
+        curves.patchBoundaries[0],
+        curves.patchBoundaries[1],
+        curves.patchBoundaries[2],
+        curves.patchBoundaries[3],
+        curves.sweepRail,
+      ]),
     () =>
       store.createPatchSurface([
         curves.patchBoundaries[0],
@@ -2305,4 +2312,123 @@ test('NURBS 批量创建/更新：同批前向引用合法，一条 undo 全量�
   const reverted = findGeoObject(store.document, 'cv-1')
   assert.ok(reverted !== undefined && reverted.kind === 'nurbs-curve')
   assert.equal('weights' in reverted, false)
+})
+
+// ─────────────────────── S4 高级曲面编辑（offset/shell/flip） ───────────────────────
+
+test('S4 偏移曲面：source + 非零距离、一条 undo、更新/翻转可逆', () => {
+  const store = new GeoStore()
+  const curves = createSurfaceCurves(store)
+  const planar = store.createPlanarSurface([curves.planarBoundary])
+  const depth = store.history.depth
+
+  const offset = store.createOffsetSurface(planar, 0.5)
+  assert.equal(offset, 'sf-2')
+  const def = surfaceDef(store, offset)
+  assert.equal(def.kind, 'offset-surface')
+  assert.equal(def.id, offset)
+  assert.equal(def.kind === 'offset-surface' ? def.source : null, planar)
+  assert.equal(def.kind === 'offset-surface' ? def.distance : null, 0.5)
+  assert.equal(store.history.depth, depth + 1)
+
+  store.updateOffsetSurface(offset, { distance: -0.25 })
+  const updated = surfaceDef(store, offset)
+  assert.equal(updated.kind === 'offset-surface' ? updated.distance : null, -0.25)
+  store.undo()
+  const reverted = surfaceDef(store, offset)
+  assert.equal(reverted.kind === 'offset-surface' ? reverted.distance : null, 0.5)
+
+  // 方向翻转是 options.flipped：一条 update，链解析会在末尾加 flip。
+  store.updateObjects([{ id: offset, patch: { options: { flipped: true } } }])
+  const flipped = surfaceDef(store, offset)
+  assert.equal(flipped.kind === 'offset-surface' ? flipped.options?.flipped : undefined, true)
+  store.undo()
+  const unflipped = surfaceDef(store, offset)
+  assert.equal(unflipped.kind === 'offset-surface' ? unflipped.options?.flipped : undefined, undefined)
+})
+
+test('S4 壳曲面：正壁厚、创建/更新/undo；非法距离与壁厚零写入', () => {
+  const store = new GeoStore()
+  const curves = createSurfaceCurves(store)
+  const planar = store.createPlanarSurface([curves.planarBoundary])
+  const depth = store.history.depth
+  const shell = store.createShellSurface(planar, 0.1)
+  const def = surfaceDef(store, shell)
+  assert.equal(def.kind, 'shell-surface')
+  assert.equal(def.kind === 'shell-surface' ? def.thickness : null, 0.1)
+  assert.equal(def.kind === 'shell-surface' ? def.source : null, planar)
+  assert.equal(store.history.depth, depth + 1)
+  store.updateShellSurface(shell, { thickness: 0.2 })
+  const updated = surfaceDef(store, shell)
+  assert.equal(updated.kind === 'shell-surface' ? updated.thickness : null, 0.2)
+  store.undo()
+
+  const before = serializeArchDocument(store.document)
+  const historyBefore = store.history.depth
+  for (const action of [
+    () => store.createOffsetSurface(planar, 0),
+    () => store.createShellSurface(planar, 0),
+    () => store.createShellSurface(planar, -0.1),
+    () => store.createOffsetSurface(curves.planarBoundary, 0.5),
+  ]) {
+    expectStoreError(action, 'geo-invalid-document')
+  }
+  assert.equal(serializeArchDocument(store.document), before)
+  assert.equal(store.history.depth, historyBefore)
+})
+
+test('S4 链解析：offset/shell 追加步骤，flipped 追加 flip，来源保留', () => {
+  const store = new GeoStore()
+  const curves = createSurfaceCurves(store)
+  const planar = store.createPlanarSurface([curves.planarBoundary])
+  const offset = store.createOffsetSurface(planar, 0.5)
+  const offsetChain = resolveSurfaceChain(store.document, offset)
+  assert.equal(offsetChain.ok, true)
+  if (offsetChain.ok) {
+    assert.deepEqual(
+      offsetChain.steps.map((step) => step.type),
+      ['surface', 'offset'],
+    )
+    assert.equal(offsetChain.sourceIds[0], planar)
+  }
+
+  store.updateObjects([{ id: offset, patch: { options: { flipped: true } } }])
+  const flippedChain = resolveSurfaceChain(store.document, offset)
+  assert.equal(flippedChain.ok, true)
+  if (flippedChain.ok) {
+    assert.deepEqual(
+      flippedChain.steps.map((step) => step.type),
+      ['surface', 'offset', 'flip'],
+    )
+  }
+
+  const shell = store.createShellSurface(offset, 0.1)
+  const shellChain = resolveSurfaceChain(store.document, shell)
+  assert.equal(shellChain.ok, true)
+  if (shellChain.ok) {
+    assert.deepEqual(
+      shellChain.steps.map((step) => step.type),
+      ['surface', 'offset', 'flip', 'shell'],
+    )
+  }
+
+  // 保存/重开：新 kind、source/distance/thickness、options.flipped 全部保留。
+  const parsed = parseArchDocument(JSON.parse(serializeArchDocument(store.document)))
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+  const reopened = parsed.document
+  assert.equal(reopened.objects.length, store.document.objects.length)
+  const reopenedOffset = findGeoObject(reopened, offset)
+  assert.ok(reopenedOffset !== undefined && reopenedOffset.kind === 'offset-surface')
+  if (reopenedOffset.kind === 'offset-surface') {
+    assert.equal(reopenedOffset.source, planar)
+    assert.equal(reopenedOffset.distance, 0.5)
+    assert.equal(reopenedOffset.options?.flipped, true)
+  }
+  const reopenedShell = findGeoObject(reopened, shell)
+  assert.ok(reopenedShell !== undefined && reopenedShell.kind === 'shell-surface')
+  if (reopenedShell.kind === 'shell-surface') {
+    assert.equal(reopenedShell.source, offset)
+    assert.equal(reopenedShell.thickness, 0.1)
+  }
 })

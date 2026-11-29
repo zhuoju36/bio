@@ -55,11 +55,13 @@ import type {
   GeoObjectId,
   GeoObjectKind,
   GeoOffsetCurveDef,
+  GeoOffsetSurfaceDef,
   GeoPatchSurfaceDef,
   GeoPlanarSurfaceDef,
   GeoPointDef,
   GeoPolylineDef,
   GeoRevolveSurfaceDef,
+  GeoShellSurfaceDef,
   GeoSplineDef,
   GeoStyle,
   GeoSurfaceKind,
@@ -373,6 +375,10 @@ export interface GeoObjectUpdatePatch {
   keep?: GeoTrimKeep
   /** 缝合面的来源曲面。 */
   sources?: readonly GeoObjectId[]
+  /** 偏移面的距离（S4）；正 = 沿源曲面法向。 */
+  distance?: number
+  /** 壳面的壁厚（S4）。 */
+  thickness?: number
   positions?: Float32Array
   indices?: Uint32Array
   /** 显式 `undefined`（键存在）表示删除法向；键不存在表示按顶点数规则保留。 */
@@ -616,6 +622,20 @@ export type GeoObjectCreateInput =
   | {
       readonly kind: 'joined-surface'
       readonly sources: readonly GeoObjectId[]
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'offset-surface'
+      readonly source: GeoObjectId
+      readonly distance: number
+      readonly options?: GeoSurfaceOptions
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'shell-surface'
+      readonly source: GeoObjectId
+      readonly thickness: number
+      readonly options?: GeoSurfaceOptions
       readonly style?: GeoStyle
     }
   | {
@@ -1075,6 +1095,44 @@ function buildCreateDefinition(
         ),
         extraCurves: [],
       }
+    case 'offset-surface': {
+      const base: GeoOffsetSurfaceDef = {
+        kind: 'offset-surface',
+        id,
+        layerId,
+        source: input.source,
+        distance: input.distance,
+      }
+      return {
+        definition:
+          input.options === undefined
+            ? withStyle<GeoOffsetSurfaceDef>(base, style)
+            : withStyle<GeoOffsetSurfaceDef>(
+                { ...base, options: cloneOptions(input.options) },
+                style,
+              ),
+        extraCurves: [],
+      }
+    }
+    case 'shell-surface': {
+      const base: GeoShellSurfaceDef = {
+        kind: 'shell-surface',
+        id,
+        layerId,
+        source: input.source,
+        thickness: input.thickness,
+      }
+      return {
+        definition:
+          input.options === undefined
+            ? withStyle<GeoShellSurfaceDef>(base, style)
+            : withStyle<GeoShellSurfaceDef>(
+                { ...base, options: cloneOptions(input.options) },
+                style,
+              ),
+        extraCurves: [],
+      }
+    }
     default:
       return {
         definition: buildCreateDefinitionSingle(input, id, layerId, document),
@@ -1470,6 +1528,10 @@ function withLayerId(object: GeoObjectDef, layerId: GeoLayerId): GeoObjectDef {
       return { ...object, layerId }
     case 'joined-surface':
       return { ...object, layerId }
+    case 'offset-surface':
+      return { ...object, layerId }
+    case 'shell-surface':
+      return { ...object, layerId }
     case 'mesh':
       return { ...object, layerId }
     case 'linear-dimension':
@@ -1532,6 +1594,10 @@ function withObjectId(object: GeoObjectDef, id: GeoObjectId): GeoObjectDef {
     case 'trimmed-surface':
       return { ...object, id }
     case 'joined-surface':
+      return { ...object, id }
+    case 'offset-surface':
+      return { ...object, id }
+    case 'shell-surface':
       return { ...object, id }
     case 'mesh':
       return { ...object, id }
@@ -1606,6 +1672,9 @@ function withRemappedObjectRefs(
       return { ...object, source: ref(object.source), cutters: object.cutters.map(ref) }
     case 'joined-surface':
       return { ...object, sources: object.sources.map(ref) }
+    case 'offset-surface':
+    case 'shell-surface':
+      return { ...object, source: ref(object.source) }
     case 'linear-dimension':
       return { ...object, start: ref(object.start), end: ref(object.end) }
     case 'text':
@@ -1882,6 +1951,7 @@ function planarSurfaceDefOf(
     origin?: GeoObjectId
     u?: GeoObjectId
     v?: GeoObjectId
+    options?: GeoSurfaceOptions
     style?: Partial<GeoStyle>
   },
   document: ArchDocument,
@@ -1935,7 +2005,10 @@ function planarSurfaceDefOf(
     boundaries: resolution.ids,
   }
   return {
-    definition: withStyle(base, mergeStyle(target.style, patch.style)),
+    definition: withStyle(
+      withSurfaceOptions(base, mergeOptions(target.options, patch.options)),
+      mergeStyle(target.style, patch.style),
+    ),
     extraCurves: resolution.curves,
     removedIds: resolution.removedIds,
   }
@@ -2240,6 +2313,7 @@ function updateSurfaceOf(
           ...(patch.origin === undefined ? {} : { origin: patch.origin }),
           ...(patch.u === undefined ? {} : { u: patch.u }),
           ...(patch.v === undefined ? {} : { v: patch.v }),
+          ...(patch.options === undefined ? {} : { options: patch.options }),
           ...(patch.style === undefined ? {} : { style: patch.style }),
         },
         document,
@@ -2315,6 +2389,42 @@ function updateSurfaceOf(
         ...(patch.sources === undefined ? {} : { sources: patch.sources }),
         ...(patch.style === undefined ? {} : { style: patch.style }),
       })
+    case 'offset-surface':
+      return {
+        definition: withStyle<GeoOffsetSurfaceDef>(
+          withSurfaceOptions<GeoOffsetSurfaceDef>(
+            {
+              kind: 'offset-surface',
+              id: target.id,
+              layerId: target.layerId,
+              source: target.source,
+              distance: patch.distance ?? target.distance,
+            },
+            mergeOptions(target.options, patch.options),
+          ),
+          mergeStyle(target.style, patch.style),
+        ),
+        extraCurves: [],
+        removedIds: [],
+      }
+    case 'shell-surface':
+      return {
+        definition: withStyle<GeoShellSurfaceDef>(
+          withSurfaceOptions<GeoShellSurfaceDef>(
+            {
+              kind: 'shell-surface',
+              id: target.id,
+              layerId: target.layerId,
+              source: target.source,
+              thickness: patch.thickness ?? target.thickness,
+            },
+            mergeOptions(target.options, patch.options),
+          ),
+          mergeStyle(target.style, patch.style),
+        ),
+        extraCurves: [],
+        removedIds: [],
+      }
   }
 }
 
@@ -2498,7 +2608,7 @@ const UPDATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
     'periodic',
     'style',
   ],
-  'planar-surface': ['boundaries', 'origin', 'u', 'v', 'style'],
+  'planar-surface': ['boundaries', 'origin', 'u', 'v', 'options', 'style'],
   'extrude-surface': ['profile', 'vector', 'options', 'style'],
   'revolve-surface': ['profile', 'axisOrigin', 'axisDirection', 'angle', 'options', 'style'],
   'loft-surface': ['sections', 'options', 'style'],
@@ -2506,6 +2616,8 @@ const UPDATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   'patch-surface': ['boundaries', 'options', 'style'],
   'trimmed-surface': ['cutters', 'keep', 'style'],
   'joined-surface': ['sources', 'style'],
+  'offset-surface': ['distance', 'options', 'style'],
+  'shell-surface': ['thickness', 'options', 'style'],
   mesh: ['positions', 'indices', 'normals', 'style'],
   'linear-dimension': ['start', 'end', 'offset', 'textOverride', 'precision', 'style'],
   text: ['position', 'text', 'height', 'rotation', 'style'],
@@ -2591,6 +2703,8 @@ function updateDefOf(
     case 'patch-surface':
     case 'trimmed-surface':
     case 'joined-surface':
+    case 'offset-surface':
+    case 'shell-surface':
       return updateSurfaceOf(target, patch, document)
     case 'mesh':
       return plainUpdate(
@@ -2633,6 +2747,8 @@ export const UPDATE_LABELS: Readonly<Record<GeoObjectKind, string>> = {
   'patch-surface': '更新 patch 曲面',
   'trimmed-surface': '更新修剪曲面',
   'joined-surface': '更新缝合曲面',
+  'offset-surface': '更新偏移曲面',
+  'shell-surface': '更新壳曲面',
   mesh: '更新网格',
   'linear-dimension': '更新线性尺寸',
   text: '更新文字',
@@ -3431,6 +3547,100 @@ export class GeoStore {
     if (target.kind !== 'joined-surface') throw kindMismatch(id, '缝合曲面')
     this.#commitSurfaceUpdate(target, {
       ...(patch.sources === undefined ? {} : { sources: patch.sources }),
+      ...(patch.style === undefined ? {} : { style: patch.style }),
+    })
+  }
+
+  /** 偏移曲面（S4）：源曲面 + 非零距离，一条 undo；失败由校验器拒绝、零写入。 */
+  createOffsetSurface(
+    source: GeoObjectId,
+    distance: number,
+    style?: GeoStyle,
+    options?: GeoSurfaceOptions,
+  ): GeoObjectId {
+    const id = nextGeoObjectId('offset-surface', this.#document.counters)
+    const base: GeoOffsetSurfaceDef = {
+      kind: 'offset-surface',
+      id,
+      layerId: this.#document.currentLayerId,
+      source,
+      distance,
+    }
+    const def =
+      options === undefined
+        ? withStyle<GeoOffsetSurfaceDef>(base, mergeStyle(undefined, style))
+        : withStyle<GeoOffsetSurfaceDef>(
+            { ...base, options: cloneOptions(options) },
+            mergeStyle(undefined, style),
+          )
+    this.#commit('创建偏移曲面', (document) => ({
+      ...document,
+      objects: [...document.objects, def],
+      counters: withCounterBumped(document.counters, 'offset-surface'),
+    }))
+    return id
+  }
+
+  updateOffsetSurface(
+    id: GeoObjectId,
+    patch: {
+      distance?: number
+      options?: GeoSurfaceOptions
+      style?: Partial<GeoStyle>
+    },
+  ): void {
+    const target = this.#require(id)
+    if (target.kind !== 'offset-surface') throw kindMismatch(id, '偏移曲面')
+    this.#commitSurfaceUpdate(target, {
+      ...(patch.distance === undefined ? {} : { distance: patch.distance }),
+      ...(patch.options === undefined ? {} : { options: patch.options }),
+      ...(patch.style === undefined ? {} : { style: patch.style }),
+    })
+  }
+
+  /** 壳曲面（S4）：面/壳 + 正壁厚，一条 undo。 */
+  createShellSurface(
+    source: GeoObjectId,
+    thickness: number,
+    style?: GeoStyle,
+    options?: GeoSurfaceOptions,
+  ): GeoObjectId {
+    const id = nextGeoObjectId('shell-surface', this.#document.counters)
+    const base: GeoShellSurfaceDef = {
+      kind: 'shell-surface',
+      id,
+      layerId: this.#document.currentLayerId,
+      source,
+      thickness,
+    }
+    const def =
+      options === undefined
+        ? withStyle<GeoShellSurfaceDef>(base, mergeStyle(undefined, style))
+        : withStyle<GeoShellSurfaceDef>(
+            { ...base, options: cloneOptions(options) },
+            mergeStyle(undefined, style),
+          )
+    this.#commit('创建壳曲面', (document) => ({
+      ...document,
+      objects: [...document.objects, def],
+      counters: withCounterBumped(document.counters, 'shell-surface'),
+    }))
+    return id
+  }
+
+  updateShellSurface(
+    id: GeoObjectId,
+    patch: {
+      thickness?: number
+      options?: GeoSurfaceOptions
+      style?: Partial<GeoStyle>
+    },
+  ): void {
+    const target = this.#require(id)
+    if (target.kind !== 'shell-surface') throw kindMismatch(id, '壳曲面')
+    this.#commitSurfaceUpdate(target, {
+      ...(patch.thickness === undefined ? {} : { thickness: patch.thickness }),
+      ...(patch.options === undefined ? {} : { options: patch.options }),
       ...(patch.style === undefined ? {} : { style: patch.style }),
     })
   }
