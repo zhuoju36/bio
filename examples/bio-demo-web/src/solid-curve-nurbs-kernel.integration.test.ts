@@ -551,4 +551,336 @@ describe('OCCT 真 NURBS 控制点读写/重建（阶段 B）', () => {
     assert.equal(await disposeCurve(spline.curveId), true)
     assert.equal(await disposeCurve(nurbs.curveId), true)
   })
+
+  /*
+   * ───────────── 节点编辑（P218）：insert / remove ─────────────
+   *
+   * 数字口径（本机 opencascade.js@1.1.1 实测）：
+   * - `InsertKnot` 是 4 参 `(u, m, tol, add)`，`RemoveKnot` 是 3 参
+   *   `(index, m, tol)`，且 `RemoveKnot` 的 `m` 是"删除后的重数"（m=0 才整节点移除）。
+   * - 6 点样条的 OCCT 拟合节点是 [0,0.5,1]：u=0.5 是**已有**节点，插入只把
+   *   重数 2→3（NbKnots 不变、NbPoles+1）；要验证 NbKnots+1 用新节点 u=0.3。
+   * - 插入/删除不改变几何（采样点差 <1e-15），所以返回的 length 沿用编辑前
+   *   的精确积分值；GProp 对 sqrt(多项式) 的数值积分按分段做，若重算会因
+   *   分段变化产生 3e-4 的假跳变（实测）。
+   */
+
+  test('open 样条插入已有节点 0.5（重数 2→3）：NbPoles+1、geometry/length 不变；删除后完全恢复', async () => {
+    const info = await createCurve({ kind: 'spline', fitPoints: FIT6, closed: false })
+    const before = await readControlPoints(info.curveId)
+    assert.deepEqual([...before.knots], [0, 0.5, 1])
+    assert.deepEqual([...before.multiplicities], [4, 2, 4])
+    close(info.length, 7.158061628685107, 1e-9)
+
+    const inserted = await kernel.insertGeoCurveKnot(info.curveId, 0.5, 1)
+    console.log(
+      `[knot] insert 0.5: poles=${inserted.poles.length} knots=${JSON.stringify(inserted.knots)} ` +
+        `mults=${JSON.stringify(inserted.multiplicities)} length=${inserted.info.length}`,
+    )
+    assert.equal(inserted.info.curveId, info.curveId, '节点编辑必须重建同一个 curveId')
+    assert.equal(inserted.info.kind, 'spline')
+    assert.equal(inserted.poles.length, before.poles.length + 1)
+    // 0.5 已是 distinct 节点：它只增重数，distinct 节点数不变。
+    assert.equal(inserted.knots.length, before.knots.length)
+    assert.deepEqual([...inserted.knots], [0, 0.5, 1])
+    assert.deepEqual([...inserted.multiplicities], [4, 3, 4])
+    assert.equal(inserted.periodic, false)
+    assert.equal(inserted.rational, false)
+    assert.equal(inserted.weights, null)
+    // 原有极点保持，新增极点落在第 4 个位置（实测值）。
+    pointNear(at(inserted.poles, 0), at(before.poles, 0), 1e-12)
+    pointNear(at(inserted.poles, 2), at(before.poles, 2), 1e-12)
+    pointNear(at(inserted.poles, 3), [2.5396824529542217, 1.0247234108427778, 0], 1e-12)
+    pointNear(
+      at(inserted.poles, inserted.poles.length - 1),
+      at(before.poles, before.poles.length - 1),
+      1e-12,
+    )
+    // 插入不改变几何：length 变化远小于 1e-6（实测 0），包围盒不变。
+    close(inserted.info.length, info.length, 1e-6)
+    boundsNear(inserted.info.bounds, info.bounds, 1e-6)
+
+    // 删除同一个已有节点（times 用默认 1）：重数 3→2，结构/poles 精确恢复。
+    const removed = await kernel.removeGeoCurveKnot(info.curveId, 2)
+    console.log(
+      `[knot] remove idx2: poles=${removed.poles.length} knots=${JSON.stringify(removed.knots)} ` +
+        `mults=${JSON.stringify(removed.multiplicities)} length=${removed.info.length}`,
+    )
+    assert.equal(removed.info.curveId, info.curveId)
+    assert.equal(removed.poles.length, before.poles.length)
+    assert.deepEqual([...removed.knots], [...before.knots])
+    assert.deepEqual([...removed.multiplicities], [...before.multiplicities])
+    for (let index = 0; index < removed.poles.length; index += 1) {
+      pointNear(at(removed.poles, index), at(before.poles, index), 1e-9)
+    }
+    close(removed.info.length, info.length, 1e-9)
+    assert.equal(await disposeCurve(info.curveId), true)
+  })
+
+  test('open 样条插入新节点 0.3：NbPoles+1、NbKnots+1、length 不变；删除后恢复', async () => {
+    const info = await createCurve({ kind: 'spline', fitPoints: FIT6, closed: false })
+    const before = await readControlPoints(info.curveId)
+
+    const inserted = await kernel.insertGeoCurveKnot(info.curveId, 0.3)
+    console.log(
+      `[knot] insert new 0.3: poles=${inserted.poles.length} ` +
+        `knots=${JSON.stringify(inserted.knots)} mults=${JSON.stringify(inserted.multiplicities)}`,
+    )
+    assert.equal(inserted.poles.length, before.poles.length + 1)
+    assert.equal(inserted.knots.length, before.knots.length + 1)
+    assert.deepEqual([...inserted.knots], [0, 0.3, 0.5, 1])
+    assert.deepEqual([...inserted.multiplicities], [4, 1, 2, 4])
+    // 新节点 u=0.3 落在第一段：前 3 个极点被重新计算（实测值），末极点不变。
+    pointNear(at(inserted.poles, 0), at(before.poles, 0), 1e-12)
+    pointNear(at(inserted.poles, 1), [0.2858683543499655, 1.6689686999176554, 0], 1e-12)
+    pointNear(at(inserted.poles, 2), [1.290496344238245, 0.6623499774550554, 0], 1e-12)
+    pointNear(at(inserted.poles, 3), [2.2570877659980453, 0.3146368315123015, 0], 1e-12)
+    pointNear(
+      at(inserted.poles, inserted.poles.length - 1),
+      at(before.poles, before.poles.length - 1),
+      1e-12,
+    )
+    close(inserted.info.length, info.length, 1e-6)
+
+    // 新节点是第 2 个 distinct 节点：times=1 让它重数 1→0，整个节点移除。
+    const removed = await kernel.removeGeoCurveKnot(info.curveId, 2, 1)
+    assert.equal(removed.poles.length, before.poles.length)
+    assert.deepEqual([...removed.knots], [...before.knots])
+    assert.deepEqual([...removed.multiplicities], [...before.multiplicities])
+    for (let index = 0; index < removed.poles.length; index += 1) {
+      pointNear(at(removed.poles, index), at(before.poles, index), 1e-9)
+    }
+    close(removed.info.length, info.length, 1e-9)
+    assert.equal(await disposeCurve(info.curveId), true)
+  })
+
+  test('有理 1/4 圆插入 0.5：weights/poles 正确、点仍在圆上、length 不变；删除后恢复', async () => {
+    const info = await createNurbsCurve(QUARTER_CIRCLE)
+    close(info.length, Math.PI / 2, 1e-6)
+    const before = await readControlPoints(info.curveId)
+
+    const inserted = await kernel.insertGeoCurveKnot(info.curveId, 0.5, 1)
+    console.log(
+      `[knot] quarter insert 0.5: poles=${JSON.stringify(inserted.poles)} ` +
+        `weights=${JSON.stringify(inserted.weights)} length=${inserted.info.length}`,
+    )
+    assert.equal(inserted.poles.length, 4)
+    assert.equal(inserted.knots.length, 3)
+    assert.deepEqual([...inserted.knots], [0, 0.5, 1])
+    assert.deepEqual([...inserted.multiplicities], [3, 1, 3])
+    assert.equal(inserted.rational, true)
+    assert.equal(inserted.periodic, false)
+    pointNear(at(inserted.poles, 0), [1, 0, 0], 1e-12)
+    // 有理曲线插入节点会按权重重算新极点：中间两点是 (1, √2−1) 与 (√2−1, 1)。
+    pointNear(at(inserted.poles, 1), [1, 0.4142135623730951, 0], 1e-12)
+    pointNear(at(inserted.poles, 2), [0.4142135623730951, 1, 0], 1e-12)
+    pointNear(at(inserted.poles, 3), [0, 1, 0], 1e-12)
+    assert.ok(inserted.weights !== null)
+    if (inserted.weights !== null) {
+      // 实测 [1, 0.8535533905932737, 0.8535533905932737, 1]（= (1+√2/2)/2）；
+      // 用容差比较，避免最后一位的舍入差。
+      assert.equal(inserted.weights.length, 4)
+      close(at(inserted.weights, 0), 1, 1e-12)
+      close(at(inserted.weights, 1), 0.8535533905932737, 1e-12)
+      close(at(inserted.weights, 2), 0.8535533905932737, 1e-12)
+      close(at(inserted.weights, 3), 1, 1e-12)
+    }
+    // 插节点不改变几何：仍是同一条 1/4 圆，长度变化 <1e-6（实测 0）。
+    close(inserted.info.length, info.length, 1e-6)
+    boundsNear(inserted.info.bounds, info.bounds, 1e-6)
+    const tessellated = await kernel.tessellateGeoCurve(info.curveId)
+    for (const point of tessellated.points) {
+      close(Math.hypot(point[0], point[1]), 1, 1e-9)
+    }
+
+    const removed = await kernel.removeGeoCurveKnot(info.curveId, 2, 1)
+    assert.equal(removed.poles.length, before.poles.length)
+    assert.deepEqual([...removed.knots], [...before.knots])
+    assert.deepEqual([...removed.multiplicities], [...before.multiplicities])
+    for (let index = 0; index < removed.poles.length; index += 1) {
+      pointNear(at(removed.poles, index), at(before.poles, index), 1e-9)
+    }
+    // 权重允许最后一位的舍入差（实测恢复到 0.7071067811865475，契约值差 1 ulp）。
+    assert.ok(before.weights !== null && removed.weights !== null)
+    if (before.weights !== null && removed.weights !== null) {
+      assert.equal(removed.weights.length, before.weights.length)
+      for (let index = 0; index < before.weights.length; index += 1) {
+        close(at(removed.weights, index), at(before.weights, index), 1e-12)
+      }
+    }
+    close(removed.info.length, Math.PI / 2, 1e-6)
+    assert.equal(await disposeCurve(info.curveId), true)
+  })
+
+  test('周期 8 极点 NURBS：插入/删除后 IsPeriodic 仍 true、length 不变、结构恢复', async () => {
+    const info = await createNurbsCurve(PERIODIC_NURBS)
+    close(info.length, 5.662296593463224, 1e-9)
+    const before = await readControlPoints(info.curveId)
+
+    const inserted = await kernel.insertGeoCurveKnot(info.curveId, 0.5, 1)
+    console.log(
+      `[knot] periodic insert 0.5: poles=${inserted.poles.length} periodic=${inserted.periodic} ` +
+        `knots=${JSON.stringify(inserted.knots)} mults=${JSON.stringify(inserted.multiplicities)}`,
+    )
+    assert.equal(inserted.periodic, true, '节点插入必须保留周期标志')
+    assert.equal(inserted.poles.length, before.poles.length + 1)
+    assert.equal(inserted.knots.length, before.knots.length + 1)
+    assert.deepEqual([...inserted.knots], [0, 0.5, 1, 2, 3, 4, 5, 6])
+    assert.deepEqual([...inserted.multiplicities], [3, 1, 1, 1, 1, 1, 1, 3])
+    pointNear(at(inserted.poles, 1), [0.8535533905932737, 0.35355339059327373, 0], 1e-12)
+    close(inserted.info.length, info.length, 1e-6)
+
+    const removed = await kernel.removeGeoCurveKnot(info.curveId, 2, 1)
+    console.log(
+      `[knot] periodic remove idx2: poles=${removed.poles.length} periodic=${removed.periodic} ` +
+        `length=${removed.info.length}`,
+    )
+    assert.equal(removed.periodic, true, '节点删除必须保留周期标志')
+    assert.equal(removed.poles.length, before.poles.length)
+    assert.deepEqual([...removed.knots], [...before.knots])
+    assert.deepEqual([...removed.multiplicities], [...before.multiplicities])
+    for (let index = 0; index < removed.poles.length; index += 1) {
+      pointNear(at(removed.poles, index), at(before.poles, index), 1e-9)
+    }
+    close(removed.info.length, info.length, 1e-9)
+    assert.equal(await disposeCurve(info.curveId), true)
+  })
+
+  test('节点编辑错误矩阵：端点/越界/次数/首尾/类型不支持 → field 精确，且失败不改曲线', async () => {
+    const spline = await createCurve({ kind: 'spline', fitPoints: FIT6, closed: false })
+    const before = await readControlPoints(spline.curveId)
+    const originalPoles = [...before.poles]
+
+    // insert：u 端点 / 越界 / 非有限数。
+    await assert.rejects(
+      () => kernel.insertGeoCurveKnot(spline.curveId, 0),
+      invalidParameter('u'),
+    )
+    await assert.rejects(
+      () => kernel.insertGeoCurveKnot(spline.curveId, 1),
+      invalidParameter('u'),
+    )
+    await assert.rejects(
+      () => kernel.insertGeoCurveKnot(spline.curveId, -0.5),
+      invalidParameter('u'),
+    )
+    await assert.rejects(
+      () => kernel.insertGeoCurveKnot(spline.curveId, 1.5),
+      invalidParameter('u'),
+    )
+    await assert.rejects(
+      () => kernel.insertGeoCurveKnot(spline.curveId, Number.NaN),
+      invalidParameter('u'),
+    )
+    // insert：times 非法（0 / 非整数 / degree+1）。
+    await assert.rejects(
+      () => kernel.insertGeoCurveKnot(spline.curveId, 0.3, 0),
+      invalidParameter('times'),
+    )
+    await assert.rejects(
+      () => kernel.insertGeoCurveKnot(spline.curveId, 0.3, 1.5),
+      invalidParameter('times'),
+    )
+    await assert.rejects(
+      () => kernel.insertGeoCurveKnot(spline.curveId, 0.3, before.degree + 1),
+      invalidParameter('times'),
+    )
+    // insert：已有节点重数会超过 degree（0.5 重数 2，degree 3，插 2 次变 4）。
+    await assert.rejects(
+      () => kernel.insertGeoCurveKnot(spline.curveId, 0.5, 2),
+      invalidParameter('times'),
+    )
+    // remove：index 0 / 越界 / 首尾节点。
+    await assert.rejects(
+      () => kernel.removeGeoCurveKnot(spline.curveId, 0),
+      invalidParameter('index'),
+    )
+    await assert.rejects(
+      () => kernel.removeGeoCurveKnot(spline.curveId, before.knots.length + 1),
+      invalidParameter('index'),
+    )
+    await assert.rejects(
+      () => kernel.removeGeoCurveKnot(spline.curveId, 1),
+      invalidParameter('index'),
+    )
+    await assert.rejects(
+      () => kernel.removeGeoCurveKnot(spline.curveId, before.knots.length),
+      invalidParameter('index'),
+    )
+    // remove：times 非法（0 / degree+1 / 超过该节点重数）。
+    await assert.rejects(
+      () => kernel.removeGeoCurveKnot(spline.curveId, 2, 0),
+      invalidParameter('times'),
+    )
+    await assert.rejects(
+      () => kernel.removeGeoCurveKnot(spline.curveId, 2, before.degree + 1),
+      invalidParameter('times'),
+    )
+    await assert.rejects(
+      () => kernel.removeGeoCurveKnot(spline.curveId, 2, 3),
+      invalidParameter('times'),
+    )
+    // 原始样条的中间节点对形状有贡献，OCCT 拒绝保形删除 → 422，不是悄悄改形。
+    await assert.rejects(
+      () => kernel.removeGeoCurveKnot(spline.curveId, 2, 1),
+      operationFailed('index'),
+    )
+    // 失败后曲线必须原样可用（长度/控制点都没变）。
+    const afterFailures = await readControlPoints(spline.curveId)
+    assert.deepEqual([...afterFailures.poles], originalPoles)
+    assert.deepEqual([...afterFailures.knots], [...before.knots])
+    assert.deepEqual([...afterFailures.multiplicities], [...before.multiplicities])
+    const reloaded = await kernel.readGeoCurveControlPoints(spline.curveId)
+    assert.ok(reloaded !== null)
+    if (reloaded !== null) assert.equal(reloaded.degree, before.degree)
+
+    // 非 BSpline 曲线（圆/弧/椭圆/trimmed 段）报参数错误，field 指向 curveId。
+    const unsupported = [
+      await createCurve({ kind: 'circle', center: [0, 0, 0], normal: [0, 0, 1], radius: 2 }),
+      await createCurve({ kind: 'arc', start: [0, 0, 0], through: [1, 1, 0], end: [2, 0, 0] }),
+      await createCurve({
+        kind: 'ellipse',
+        center: [0, 0, 0],
+        normal: [0, 0, 1],
+        majorRadius: 3,
+        minorRadius: 1.5,
+        rotation: 0,
+      }),
+    ]
+    for (const curve of unsupported) {
+      await assert.rejects(
+        () => kernel.insertGeoCurveKnot(curve.curveId, 0.5),
+        invalidParameter('curveId'),
+      )
+      await assert.rejects(
+        () => kernel.removeGeoCurveKnot(curve.curveId, 2),
+        invalidParameter('curveId'),
+      )
+    }
+    const segments = await kernel.splitGeoCurve(spline.curveId, [0.5])
+    assert.equal(segments.length, 2)
+    for (const segment of segments) aliveCurves.add(segment.curveId)
+    for (const segment of segments) {
+      await assert.rejects(
+        () => kernel.insertGeoCurveKnot(segment.curveId, 0.5),
+        invalidParameter('curveId'),
+      )
+      await assert.rejects(
+        () => kernel.removeGeoCurveKnot(segment.curveId, 2),
+        invalidParameter('curveId'),
+      )
+      await disposeCurve(segment.curveId)
+    }
+    // 未知 curveId 仍是 404。
+    await assert.rejects(
+      () => kernel.insertGeoCurveKnot('curve-999999', 0.5),
+      curveNotFound('curve-999999'),
+    )
+    await assert.rejects(
+      () => kernel.removeGeoCurveKnot('curve-999999', 2),
+      curveNotFound('curve-999999'),
+    )
+    for (const curve of unsupported) await disposeCurve(curve.curveId)
+    assert.equal(await disposeCurve(spline.curveId), true)
+  })
 })
