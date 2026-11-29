@@ -1,9 +1,11 @@
 /**
- * `@zhuoju36/bio-occt-native`：原生 OCCT sidecar 的线协议与 Node 客户端（K2）。
+ * `@zhuoju36/bio-occt-native`：原生 OCCT sidecar 的线协议与 Node 客户端（K2/K3）。
  *
  * K2 的边界：只承诺 **handshake + session + 最小几何**（箱/球网格化、B 样条
- * 控制网读写、未修剪面重建、整箱倒圆角）。完整 `SolidKernel` 适配在 K3；
- * 本包不返回"接口全有但假成功"的内核。
+ * 控制网读写、未修剪面重建、整箱倒圆角）。K3 把这些能力适配成
+ * {@link NativeOcctKernel}：它实现 `SolidKernel` 的 status/capabilities/close
+ * 与 `GeoSurfaceControlNetKernel` 的控制网/未修剪面，其余 `SolidKernel` 方法
+ * 明确拒绝——本包不返回"接口全有但假成功"的内核。
  */
 
 export {
@@ -59,3 +61,9 @@ export type {
   TessellateBoxSpec,
   TessellateSphereSpec,
 } from './client.ts'
+
+export { NativeOcctKernel } from './kernel.ts'
+export type {
+  NativeOcctKernelStatus,
+  NativeOcctKernelTransport,
+} from './kernel.ts'

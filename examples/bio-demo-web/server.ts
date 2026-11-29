@@ -475,8 +475,9 @@ const geometrySelection = await selectGeometryKernel().catch((error: unknown) =>
 })
 if (geometrySelection.backend === 'native') {
   console.error(
-    '[bio-demo] 已选中原生 OCCT 后端，但 K2 只实现最小几何、完整 SolidKernel 在 K3；' +
-      '为避免静默回退到 wasm，服务退出。最小几何验证请直接用 @zhuoju36/bio-occt-native。',
+    '[bio-demo] 已选中原生 OCCT 后端，但 K3 的最小内核只绑定 status/控制网/未修剪面，' +
+      '没有 demo 服务层需要的曲线/曲面/B-rep 方法；为避免静默回退到 wasm，服务退出。' +
+      '最小内核验证请直接用 NativeOcctKernelFactory（见 docs/native-occt-k3.md）。',
   )
   process.exit(1)
 }

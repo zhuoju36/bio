@@ -774,11 +774,17 @@ export class NativeOcctSidecar {
     })
   }
 
-  /** 从未修剪的 B 样条曲面重建面并网格化。 */
+  /**
+   * 从未修剪的 B 样条曲面重建面并网格化。
+   *
+   * `deflection` 是网格化弦高（米）；不给时由 sidecar 取默认值。它只影响
+   * 三角形密度，不影响面的 B-Rep 几何（面积来自 GProp 积分）。
+   */
   async rebuildFace(
     sessionId: string,
     surfaceId: string,
     tolerance?: number,
+    deflection?: number,
   ): Promise<NativeFaceResult> {
     const params: Record<string, unknown> = {
       sessionId: assertId(sessionId, 'sessionId'),
@@ -789,6 +795,9 @@ export class NativeOcctSidecar {
         throwInvalid(`tolerance 必须是正有限数（收到 ${String(tolerance)}）。`)
       }
       params['tolerance'] = tolerance
+    }
+    if (deflection !== undefined) {
+      params['deflection'] = assertDeflection(deflection)
     }
     return this.#enqueue(async () => {
       const result = await this.#send('rebuildFace', params, this.#options.timeoutMs)

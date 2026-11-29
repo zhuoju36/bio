@@ -93,14 +93,30 @@ describe('checkCapability（能力闸门）', () => {
     }
   })
 
-  test('native：基础能力放行，K2 前未绑定的 native-only 能力回 503（不谎报）', () => {
-    assert.equal(checkCapability(NATIVE, { feature: 'surface' }).ok, true)
-    for (const feature of NATIVE_ONLY_FEATURES) {
+  test('native 未绑定：所有能力回 503（不把未实现项说成可用）', () => {
+    for (const feature of KERNEL_FEATURES) {
       const result = checkCapability(NATIVE, { feature })
-      assert.equal(result.ok, false)
+      assert.equal(result.ok, false, `${feature} 未绑定不应放行`)
       if (!result.ok) {
         assert.equal(result.error.code, 'solid-kernel-unavailable')
         assert.equal(capabilityStatusOf(result), 503)
+      }
+    }
+  })
+
+  test('native 绑定后：控制网/未修剪面放行，未绑定项仍 503', () => {
+    const bound = nativeKernelCapabilities('occt@7.9.1', {
+      surfaceControlNet: true,
+      untrim: true,
+    })
+    for (const feature of ['surfaceControlNet', 'untrim'] as const) {
+      assert.equal(checkCapability(bound, { feature }).ok, true, `${feature} 已绑定应放行`)
+    }
+    for (const feature of ['curve', 'surface', 'brep', 'trimHistory', 'surfaceBlend'] as const) {
+      const result = checkCapability(bound, { feature })
+      assert.equal(result.ok, false, `${feature} 未绑定不应放行`)
+      if (!result.ok) {
+        assert.equal(result.error.code, 'solid-kernel-unavailable')
       }
     }
   })

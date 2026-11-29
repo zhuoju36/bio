@@ -1,7 +1,8 @@
 # 原生 OCCT sidecar（K2）
 
 > 状态：**K2 最小闭环已在 `/tmp` 真机构建并验证**（OCCT 7.9.1 + GCC 11.4，
-> 本机 16 核）。完整 `SolidKernel` 适配是 K3；本页写清 K2 交付了什么、怎么
+> 本机 16 核）。K3 已在其上接出最小 `SolidKernel`（控制网 / 未修剪面），
+> 见 [native-occt-k3.md](native-occt-k3.md)；本页写清 K2 交付了什么、怎么
 > 复现、协议是什么、许可边界在哪。
 
 - 代码：`native/occt-sidecar/**`（C++ sidecar）+
@@ -26,7 +27,7 @@
 | 未修剪面重建 | ✅ | `BRepBuilderAPI_MakeFace(surface, tol)`，返回面积/包围盒/网格 |
 | 超时 / 崩溃 / 重启 | ✅ | 客户端超时杀进程；崩溃后在途请求拒绝、下一条调用自动 spawn |
 | STEP/IGES/布尔/曲线编辑/修剪面 | ❌ | K3；K2 不谎报（`capabilities.solidKernel=false`） |
-| 完整 `SolidKernel` 后端 | ❌ | K3；`NativeOcctKernelFactory.create()` 在握手后仍以 K3 原因拒绝 |
+| 完整 `SolidKernel` 后端 | ❌ | K3 只接最小内核（status/控制网/未修剪面）；body/布尔/曲线/曲面/B-rep/IO 仍拒绝 |
 
 K2 的边界原则：**不返回"接口全有但每个方法假成功"的内核**。sidecar 的
 `capabilities` 逐项声明；客户端与工厂在能力缺失时明确失败。
@@ -268,19 +269,32 @@ BIO_OCCT_NATIVE_BIN=/tmp/bio-occt-sidecar/bin/bio-occt-sidecar \
 | 真机（有 binary 才跑） | handshake、box、sphere、fillet、控制网读写、未修剪面、崩溃重启、幂等 dispose | 8 |
 | K1 工厂/运行时 | 默认探测、auto 回退、native 不静默回退 | 20 |
 
+K3 另加 **12 条适配替身测试**（`kernel.test.ts`：能力推导、status、控制网、
+未修剪面、未绑定方法拒绝、错误映射、关闭幂等）与 **4 条真机测试**
+（`kernel.integration.test.ts`）；有 binary 时一起跑，无 binary 时真机部分
+明确 skipped。详见 [native-occt-k3.md](native-occt-k3.md)。
+
 无 native 时真机 suite 会打印 **`﹣ … (skipped) # 未设置 BIO_OCCT_NATIVE_BIN…`**
 并在摘要里计为 skipped，**不是**"跳过即通过"。
 
 ---
 
-## 8. K3 待办（明确不在 K2）
+## 8. K3 已做 / K4 待办
+
+K3 已完成（见 [native-occt-k3.md](native-occt-k3.md)）：
+
+- 控制网接入 `GeoSurfaceControlNetKernel`（`surfaceControlNet`），
+  未修剪面重建/网格化接入 `untrimGeoSurface`（限定自然参数域）；
+- `NativeOcctKernelFactory.create()` 返回最小 `SolidKernel`
+  （status/capabilities/close），其余 body/曲线/曲面/B-rep/IO 方法明确拒绝；
+- `nativeKernelCapabilities()` 改为按实际绑定传值，默认 false。
+
+K4 仍需（**当前不在任何后端实现**）：
 
 1. 用 sidecar 补齐 `SolidKernel`：body create/boolean/transform/tessellate/
    query/import/export/dispose，以及 `GeoCurveKernel` / `GeoSurfaceKernel` /
    `GeoBrepKernel`；
 2. 曲面接口扩展：STEP/IGES 导入导出（重新打开 DataExchange 模块）、
-   B-Rep 布尔与倒角、修剪面重建（当前只做自然参数范围的未修剪面）；
-3. 控制网映射到 `GeoSurfaceKernel`（`surfaceControlNet` 能力），并把
-   `nativeKernelCapabilities` 的 native-only 项按实际绑定逐项打开；
-4. 大装配/并行（TBB）与内存预算；
-5. 长驻 sidecar 的 session 持久化/回收（当前进程级生命周期）。
+   B-Rep 布尔与倒角、真正的 trimmed face 重建/untrim 历史；
+3. 大装配/并行（TBB）与内存预算；
+4. 长驻 sidecar 的 session 持久化/回收（当前进程级生命周期）。
