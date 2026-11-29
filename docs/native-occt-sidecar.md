@@ -1,0 +1,286 @@
+# 原生 OCCT sidecar（K2）
+
+> 状态：**K2 最小闭环已在 `/tmp` 真机构建并验证**（OCCT 7.9.1 + GCC 11.4，
+> 本机 16 核）。完整 `SolidKernel` 适配是 K3；本页写清 K2 交付了什么、怎么
+> 复现、协议是什么、许可边界在哪。
+
+- 代码：`native/occt-sidecar/**`（C++ sidecar）+
+  `packages/bio-occt-native/**`（Node 协议/客户端）
+- 构建脚本：`native/occt-sidecar/scripts/build-occt-minimal.sh`、
+  `scripts/build-sidecar.sh`
+- 容器：`native/occt-sidecar/Dockerfile`
+- 关联：ADR-0054（wasm 优先、原生按需）、K1 的
+  `examples/bio-demo-web/src/solid-native.ts` / `solid-runtime.ts`
+
+---
+
+## 1. K2 交付范围（以及明确的非目标）
+
+| 能力 | K2 | 说明 |
+|---|---|---|
+| sidecar 长驻进程 + NDJSON 握手 | ✅ | `handshake` 返回 protocolVersion / occtVersion / capabilities / limits |
+| session 生命周期 | ✅ | `createSession` / `disposeSession`；句柄留在进程内 |
+| 箱 / 球 网格化 | ✅ | 精确面积/体积（GProp）、包围盒（BRepBndLib）、三角形网格 |
+| 整箱倒圆角 | ✅ | `BRepFilletAPI_MakeFillet`（验证 TKFillet 链接） |
+| B 样条控制网读 / 改 | ✅ | `createBsplineSurface` / `readSurfaceControlNet` / `setSurfacePole` |
+| 未修剪面重建 | ✅ | `BRepBuilderAPI_MakeFace(surface, tol)`，返回面积/包围盒/网格 |
+| 超时 / 崩溃 / 重启 | ✅ | 客户端超时杀进程；崩溃后在途请求拒绝、下一条调用自动 spawn |
+| STEP/IGES/布尔/曲线编辑/修剪面 | ❌ | K3；K2 不谎报（`capabilities.solidKernel=false`） |
+| 完整 `SolidKernel` 后端 | ❌ | K3；`NativeOcctKernelFactory.create()` 在握手后仍以 K3 原因拒绝 |
+
+K2 的边界原则：**不返回"接口全有但每个方法假成功"的内核**。sidecar 的
+`capabilities` 逐项声明；客户端与工厂在能力缺失时明确失败。
+
+---
+
+## 2. 实测构建（2026-11-30，本机）
+
+环境：Ubuntu 22.04、GCC 11.4、CMake 3.22、16 核 / 31 GB、仅用 `/tmp`。
+
+| 步骤 | 结果 |
+|---|---|
+| 系统 OCCT 探测 | ❌ 没有：`pkg-config` 无 `occt`、`/usr/include/opencascade` 不存在、无 sudo 可装包 |
+| 下载 OCCT 7.9.1 源码（GitHub codeload） | 34 s / 47 MB（sha256 `de442298…a45df`） |
+| 配置最小构建 | 4 s |
+| 编译（`-j16`，Release 共享库） | **9 min 28 s**（用仓库脚本在全新 `/tmp/occt-repro` 复现：**594 s**） |
+| 安装体积 | **66 MB**（`lib` 40 MB + `include` 22 MB） |
+| 构建目录 / 源码目录 | 242 MB / 299 MB |
+| sidecar 二进制 | **331 KB**（动态链接 14 个 TK 库（TKBRep/TKBO/TKBool/TKFillet/TKG2d/TKG3d/TKGeomAlgo/TKGeomBase/TKMath/TKMesh/TKPrim/TKShHealing/TKTopAlgo/TKernel）） |
+
+构建配置（`scripts/build-occt-minimal.sh`）：
+
+- 构建模块：Foundation、ModelingData、ModelingAlgorithms（含 TKFillet、
+  TKMesh、TKBO、TKOffset）；
+- 关闭：Visualization、DataExchange（STEP/IGES）、ApplicationFramework、
+  Draw、DETools；
+- 关闭可选依赖：Tcl/Tk、FreeType、TBB、Xlib、OpenGL、FFmpeg、FreeImage、
+  RapidJSON。
+
+> 结论：**源码构建可行**，9.5 分钟能拿到可跑的最小 OCCT；不需要系统包。
+> 计划里"如果构建超过代理时间就只交骨架"的分支没有触发。
+
+### 2.1 快速构建
+
+```bash
+# 1) 最小 OCCT（默认 /tmp/occt/install；不写系统目录）
+native/occt-sidecar/scripts/build-occt-minimal.sh
+
+# 2) sidecar（默认安装到 /tmp/bio-occt-sidecar）
+native/occt-sidecar/scripts/build-sidecar.sh
+
+# 3) 真机测试（只有设置了 BIO_OCCT_NATIVE_BIN 才不 skip）
+BIO_OCCT_NATIVE_BIN=/tmp/bio-occt-sidecar/bin/bio-occt-sidecar \
+  node --test packages/bio-occt-native/src/native.integration.test.ts
+```
+
+Docker（构建阶段会下载 OCCT 源码，需要网络）：
+
+```bash
+docker build -f native/occt-sidecar/Dockerfile -t bio-occt-sidecar .
+```
+
+---
+
+## 3. 线协议（NDJSON，protocolVersion = 1）
+
+一个进程长驻；stdin/stdout **一行一条 JSON**。stdout 只走协议，日志/异常
+走 stderr 或 `error` 响应。**不监听任何端口**。
+
+```text
+客户端 ──{"id":1,"method":"handshake","params":{}}──────────────▶ sidecar
+客户端 ◀──{"id":1,"ok":true,"result":{"protocolVersion":1,…}}───── sidecar
+```
+
+响应只有两种：
+
+```json
+{"id": 1, "ok": true,  "result": { }}
+{"id": 1, "ok": false, "error": {"code": "sidecar-session-not-found", "message": "…"}}
+```
+
+### 3.1 方法
+
+| method | params | result |
+|---|---|---|
+| `handshake` | `{}` | `{protocolVersion, occtVersion, pid, build, capabilities, limits}` |
+| `shutdown` | `{}` | `{ok:true}`，随后进程退出 |
+| `createSession` | `{}` | `{sessionId}` |
+| `disposeSession` | `{sessionId}` | `{disposed}`（不存在返回 false） |
+| `status` | `{sessionId?}` | `{occtVersion, uptimeMs, sessions, shapes}` |
+| `tessellateBox` | `{sessionId, size:[x,y,z], origin?, deflection?}` | 网格化结果 |
+| `tessellateSphere` | `{sessionId, radius, center?, deflection?}` | 网格化结果 |
+| `filletBox` | `{sessionId, size, radius, origin?, deflection?}` | 网格化结果 |
+| `createBsplineSurface` | `{sessionId, poles[u][v], weights?[u][v], degreeU?, degreeV?}` | `{surfaceId, controlNet}` |
+| `readSurfaceControlNet` | `{sessionId, surfaceId}` | `controlNet` |
+| `setSurfacePole` | `{sessionId, surfaceId, u, v, point}` | 重建后的 `controlNet` |
+| `rebuildFace` | `{sessionId, surfaceId, tolerance?, deflection?}` | 网格化结果 + `faceId` |
+
+网格化结果：
+
+```json
+{
+  "shapeId": "shape-1",
+  "faceCount": 6,
+  "triangleCount": 12,
+  "mesh": {
+    "positions": [x0,y0,z0, …],
+    "normals": [nx0,ny0,nz0, …],
+    "indices": [i0,i1,i2, …],
+    "faceOfTriangle": [0, 0, …]
+  },
+  "bounds": {"min": [x,y,z], "max": [x,y,z]},
+  "area": 52.0,
+  "volume": 24.0
+}
+```
+
+`controlNet`（0 基 `poles[u][v]`）：
+
+```json
+{
+  "surfaceId": "surface-1",
+  "degreeU": 3, "degreeV": 3,
+  "poles": [[[x,y,z], …], …],
+  "weights": null,
+  "rational": false,
+  "knotsU": [0, 1], "knotsV": [0, 1],
+  "multiplicitiesU": [4, 4], "multiplicitiesV": [4, 4],
+  "periodic": false
+}
+```
+
+### 3.2 错误码
+
+| code | 语义 |
+|---|---|
+| `sidecar-handshake-required` | 未 handshake 就调其它方法 |
+| `sidecar-session-not-found` | session 不存在/已随重启失效 |
+| `sidecar-shape-not-found` | surface/shape 不存在 |
+| `sidecar-invalid-parameter` | 参数类型/范围错 |
+| `sidecar-limit-exceeded` | 超过上限（session/形状/三角形/行长度） |
+| `sidecar-operation-failed` | OCCT 计算失败 |
+| `sidecar-protocol-invalid` | 入站行不是合法协议 |
+| `sidecar-internal-error` | 未预期异常 |
+| `sidecar-missing` / `sidecar-start-failed` / `sidecar-crashed` / `sidecar-timeout` | 客户端侧传输错误（不来自 sidecar 响应） |
+
+### 3.3 资源上限
+
+| 限制 | 值 |
+|---|---|
+| session 数 | 16 |
+| 每个 session 形状 / 曲面 | 256 / 256 |
+| 网格三角形 | 5,000,000 |
+| 极点网格 | 64 × 64 |
+| 单行 | 64 MiB |
+
+---
+
+## 4. Node 客户端
+
+`packages/bio-occt-native`：
+
+```ts
+import { NativeOcctSidecar, probeNativeSidecar } from '@zhuoju36/bio-occt-native'
+
+const probe = await probeNativeSidecar('/opt/bio-occt/bin/bio-occt-sidecar')
+if (!probe.ok) throw new Error(probe.reason)
+
+const client = new NativeOcctSidecar({ binPath: '/opt/bio-occt/bin/bio-occt-sidecar' })
+const handshake = await client.start()
+const sessionId = await client.createSession()
+const box = await client.tessellateBox(sessionId, { size: [2, 3, 4] }) // area=52, volume=24
+const surface = await client.createBsplineSurface(sessionId, { poles })
+const changed = await client.setSurfacePole(sessionId, surface.surfaceId, 1, 2, [1, 2, 3])
+const face = await client.rebuildFace(sessionId, surface.surfaceId)
+await client.close()
+```
+
+语义：
+
+- **串行调用**：一条 Promise 队列，与 wasm 客户端一致（OCCT 非线程安全）；
+- **超时 = 杀进程**：OCCT 同步段无法协作取消；超时后进程终止，**旧 session
+  全部失效**，下一条调用自动 spawn + 重新握手；
+- **崩溃自动重启**：进程退出时在途请求以 `sidecar-crashed` 拒绝；不缓存失败；
+- **`generation`**：每次 spawn +1，测试/诊断用它确认发生过重启。
+
+### 4.1 与 K1 运行时选择对接
+
+`examples/bio-demo-web/src/solid-native.ts` 的默认探测已从"写死 K2 未实现"
+换成真实 `probeNativeSidecar`：
+
+- `BIO_GEOMETRY_RUNTIME=auto`（缺省）：sidecar 只有最小几何
+  （`contract:'minimal'`）时**继续用 wasm**，原因写进启动日志——不把 demo
+  切到一个还跑不了完整 `SolidKernel` 的后端；
+- `BIO_GEOMETRY_RUNTIME=native`：尊重显式配置，选 native 工厂；
+  `create()` 在握手后仍以 `geometry-native-unavailable` 拒绝，并说明
+  "完整 SolidKernel 在 K3"（不返回空壳内核）；
+- `BIO_GEOMETRY_RUNTIME=wasm`：不探测原生。
+
+---
+
+## 5. 安全边界
+
+- 只走 **stdio**，不 bind 端口、不读网络；spawn 不经过 shell
+  （`shell: false`）；
+- 可执行路径只来自部署方控制的 `BIO_OCCT_NATIVE_BIN`，不拼用户输入；
+- 入站行严格校验 + 单行 64 MiB 上限；参数范围、session/形状/三角形/极点
+  上限在进入 OCCT 前判掉；
+- K2 不解析 STEP/IGES/STL 等外部文件（没有文件解析攻击面）；
+- 进程以非 root 用户运行（Dockerfile），崩溃由父进程隔离/重启。
+
+---
+
+## 6. 许可与合规（OCCT LGPL-2.1 + exception）
+
+- **OCCT 7.9.1**：LGPL-2.1 + 上游例外条款；sidecar **动态链接**共享库，
+  不修改 OCCT 源码。构建脚本从 GitHub codeload 下载固定 tag，并校验
+  sha256；仓库**不提交** OCCT 源码或二进制。
+- **可替换库**：部署方可用自己的 OCCT 构建替换 `/opt/occt/lib`
+  （`-DOpenCASCADE_DIR=…` 重新构建 sidecar），无需改 bio 源码；安装
+  RPATH 同时包含 `$ORIGIN/../lib` 与构建时 OCCT 路径。
+- **许可全文**：分发 sidecar 产物时随附 OCCT 的 `LICENSE_LGPL_21.txt` /
+  `OCCT_LGPL_EXCEPTION.txt`（来自上游仓库），并保留版权声明与源码获取
+  方式（tag + 下载 URL + 构建脚本即完整配方）。
+- **nlohmann/json 3.11.3**：MIT，单头文件 vendored 在
+  `native/occt-sidecar/third_party/nlohmann/`（含 LICENSE.MIT）。
+- 本仓库自身许可仍是 `MIT OR Apache-2.0`；不把 OCCT 部分放进更严条款。
+- 第三方清单：`THIRD_PARTY_LICENSES.md` §1 / §4.4。
+
+---
+
+## 7. 测试
+
+```bash
+# 无 native：协议/传输层（fake sidecar），真机 suite 明确 skipped
+node --test packages/bio-occt-native/src/*.test.ts
+
+# 有 native：额外 8 条真机测试
+BIO_OCCT_NATIVE_BIN=/tmp/bio-occt-sidecar/bin/bio-occt-sidecar \
+  node --test packages/bio-occt-native/src/native.integration.test.ts
+```
+
+覆盖：
+
+| 层 | 测试 | 数量 |
+|---|---|---|
+| 协议校验 | 请求/响应/握手/网格/控制网的畸形输入 | 14 |
+| 传输/生命周期 | 启动、握手、session、超时杀进程、崩溃重启、协议错误、关闭 | 13 |
+| 真机（有 binary 才跑） | handshake、box、sphere、fillet、控制网读写、未修剪面、崩溃重启、幂等 dispose | 8 |
+| K1 工厂/运行时 | 默认探测、auto 回退、native 不静默回退 | 20 |
+
+无 native 时真机 suite 会打印 **`﹣ … (skipped) # 未设置 BIO_OCCT_NATIVE_BIN…`**
+并在摘要里计为 skipped，**不是**"跳过即通过"。
+
+---
+
+## 8. K3 待办（明确不在 K2）
+
+1. 用 sidecar 补齐 `SolidKernel`：body create/boolean/transform/tessellate/
+   query/import/export/dispose，以及 `GeoCurveKernel` / `GeoSurfaceKernel` /
+   `GeoBrepKernel`；
+2. 曲面接口扩展：STEP/IGES 导入导出（重新打开 DataExchange 模块）、
+   B-Rep 布尔与倒角、修剪面重建（当前只做自然参数范围的未修剪面）；
+3. 控制网映射到 `GeoSurfaceKernel`（`surfaceControlNet` 能力），并把
+   `nativeKernelCapabilities` 的 native-only 项按实际绑定逐项打开；
+4. 大装配/并行（TBB）与内存预算；
+5. 长驻 sidecar 的 session 持久化/回收（当前进程级生命周期）。
