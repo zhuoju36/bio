@@ -34,6 +34,8 @@ import {
   resolveAnnotation,
 } from './geo-annotation.js'
 import { createGeoCommands } from './geo-commands.js'
+import { createGeoDrawCommands } from './geo-draw-commands.js'
+import { createGeoDrawController } from './geo-draw.js'
 import {
   buildIntersectionPointPayloads,
   buildJoinScriptActions,
@@ -1027,6 +1029,13 @@ export default {
     let view = null
     /** 几何覆盖层（挂在当前视口上；视口重挂时先释放再重建）。 */
     let geoOverlay = null
+    /**
+     * 交互式绘制会话（P236）：命令表、视口与 dock 共用这一个状态机。
+     *
+     * 先声明为 null：面板创建（overlay 回调）与命令行入口都在它赋值之前注册，
+     * 回调只在用户操作时读到它，不会命中暂时性死区。
+     */
+    let drawController = null
     /** 挂了相机漂移监听的那个视口（重挂时先摘掉，避免旧 controls 继续回调）。 */
     let viewControlsCleanupView = null
     /**
@@ -1253,8 +1262,13 @@ export default {
      * 命令层的捕捉参考点（M7/P197）：当前拾取命令最后一个已选点（命令起点/上一
      * 拾取）。视口拿它算垂足/切点；没有命令拾取时返回 null，视口退回“最近一次
      * 点击捕捉到的点”。
+     *
+     * P236 起交互绘制优先：绘制中的“上一点”是**坐标**（文档里没有点对象），
+     * 不把它接进这里的话，垂足/切点会退到最近一次点击，参考点就漂了。
      */
     function commandSnapReference() {
+      const drawPoint = drawController?.getLastPoint?.()
+      if (Array.isArray(drawPoint)) return [...drawPoint]
       const picked = pickController.getPicked()
       if (picked.length === 0) return null
       const point = findObject(geoSession.getState().document, picked[picked.length - 1])
@@ -2253,6 +2267,11 @@ export default {
             run: (text) => submitCommandLine(text),
             complete: (text) => commandLineCompletion(text),
             cancel: () => cancelActiveCommand(),
+            // P236：绘制会话接管坐标输入/空 Enter/Backspace/Esc；未激活时
+            // 这些回调返回 null/false，dock 继续走普通命令语义。
+            beforeSubmit: (text) => drawController?.submitInput?.(text) ?? null,
+            beforeEscape: () => drawController?.cancel?.({ silent: true }) === true,
+            onBackspace: () => drawController?.backspace?.() === true,
           })
     let disposeCommandDock = null
     if (commandDockTab !== null) disposeCommandDock = api.registerDockTab(commandDockTab)
@@ -2301,6 +2320,14 @@ export default {
           onPickControlPoint: (point, modifiers) => handleControlPointPick(point, modifiers),
           onDragControlPoint: (point, position) => commitControlPointDrag(point, position),
           onDoubleClick: () => pickController.handleDoubleClick(),
+          // P236 交互式绘制：视口只负责把“光标点/取点”交上来，预览与状态机
+          // 在命令层（绘制不改变文档选择，也不要求命中已有点对象）。
+          onDrawMove: (move) => drawController?.handleMove?.(move),
+          onDrawPick: (pick) =>
+            drawController?.handlePick?.(pick?.point ?? null, {
+              shiftKey: pick?.shiftKey === true,
+              snap: pick?.snap ?? null,
+            }),
           // 框选：视口在空白拖拽结束时给出命中的 id 与窗口/交叉模式。
           onBoxSelect: (ids, modifiers, mode) => handleBoxSelect(ids, modifiers, mode),
           // Gumball 轴拖拽松手：实时预览已结束，这里提交一次批量更新。
@@ -2314,6 +2341,12 @@ export default {
           // 控制点（阶段 A）：视口订阅开关重画控制网；选中对象/控制点仍看会话。
           controlPoints,
           onKeyDown: (event) => {
+            // P236：绘制中的 Esc 只取消绘制（零写入），不顺手清空选择。
+            if (event.key === 'Escape' && drawController?.isActive?.() === true) {
+              event.preventDefault?.()
+              drawController.cancel()
+              return
+            }
             // 未在拾取模式时，Esc 先清空子对象选择、再清空主选择；拾取模式的 Esc
             // 由控制器取消命令，三点工作平面的 Esc 由 index 的全局监听统一取消。
             if (
@@ -2350,6 +2383,8 @@ export default {
           geoOverlay.setPicking?.(true)
           geoOverlay.setHint?.(cplanePickHint(cplanePointPicker.state().stage))
         }
+        // P236：绘制进行中视口重挂：绘制态、橡皮筋与 dock 提示都要重新挂上。
+        if (drawController?.isActive?.() === true) drawController.refreshPreview()
         // 命令行浮层挂在视口 root 上（视口重挂时重新接上，不重建 DOM）。
         commandLine?.attach?.(next.domElement?.parentElement ?? null)
       },
@@ -2643,6 +2678,36 @@ export default {
         knotCount: plan.knotCountAfter,
       }
     }
+
+    /**
+     * 交互式绘制会话（P236）：不建点对象，结束时一次 `create` = 一条 undo。
+     * dock 提示 / 视口橡皮筋 / 捕捉 / 工作平面都在这个状态机里串起来；
+     * 旧的点选命令（`cad3d.geo.line` / `cad3d.geo.polyline`）保持原样。
+     */
+    drawController = createGeoDrawController({
+      session: geoSession,
+      getViewport: () => geoOverlay,
+      getCPlane: () => activeCPlane,
+      setPrompt: (prompt) => commandDockTab?.setPrompt?.(prompt),
+      clearPrompt: () => commandDockTab?.clearPrompt?.(),
+      notify,
+      refreshRibbon: () => api.refreshRibbon?.(),
+    })
+    const drawCommands = createGeoDrawCommands({
+      getState: () => geoSession.getState(),
+      notify,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      actions: {
+        startDrawLine: () => {
+          if (pickController.isActive()) pickController.cancel()
+          return drawController.start('line')
+        },
+        startDrawPolyline: () => {
+          if (pickController.isActive()) pickController.cancel()
+          return drawController.start('polyline')
+        },
+      },
+    })
 
     const geoCommands = createGeoCommands({
       getState: () => geoSession.getState(),
@@ -4571,6 +4636,7 @@ export default {
     const commands = applyCadRibbonLayout([
       ...solidCommands,
       ...geoCommands,
+      ...drawCommands,
       ...cplaneCommands,
       ...viewCommands,
       ...namedViewCommands,
@@ -5018,6 +5084,15 @@ export default {
     function cancelActiveCommand() {
       let cancelled = false
       try {
+        // P236：绘制会话优先取消（零写入），不能只清选择把橡皮筋留在画面上。
+        if (drawController?.isActive?.() === true) {
+          drawController.cancel()
+          cancelled = true
+        }
+      } catch {
+        // 绘制器已释放：Esc 仍要能清空输入
+      }
+      try {
         if (pickController.isActive()) {
           pickController.cancel()
           cancelled = true
@@ -5041,6 +5116,14 @@ export default {
      * @returns {{ok:boolean, output:string, close:boolean, executed:boolean}}
      */
     function submitCommandLine(raw) {
+      // P236：绘制会话优先解释输入（坐标 / 空 Enter 结束 / C 闭合 / Esc 取消）。
+      // dock 走自己的 beforeSubmit；这里覆盖浮层命令行与调试钩子 `commandLine.run`。
+      if (drawController?.isActive?.() === true) {
+        const intercepted = drawController.submitInput(raw)
+        if (intercepted !== null && intercepted !== undefined) {
+          return { ...intercepted, close: false }
+        }
+      }
       const parsed = parseCommandInput(raw, { aliases: commandLineAliases() })
       if (parsed.kind === 'empty') {
         return { ok: true, output: '', close: false, executed: false }
@@ -5786,6 +5869,16 @@ export default {
         active: pickController.isActive(),
         selectedId: geoSession.getState().selectedId,
       }),
+      /**
+       * P236 交互式绘制：状态机快照 + 直接入口（验收可绕开鼠标，也可配合
+       * `projectPoint` 用真实指针事件断言橡皮筋/捕捉）。
+       */
+      draw: () => drawController?.state?.() ?? null,
+      drawStart: (mode) => drawController?.start?.(mode) ?? null,
+      drawInput: (text) => drawController?.submitInput?.(text) ?? null,
+      drawBackspace: () => drawController?.backspace?.() === true,
+      drawCancel: (options) => drawController?.cancel?.(options) === true,
+      drawPreview: () => geoOverlay?.drawPreviewInfo?.() ?? null,
       cplaneSave: (name) => saveCurrentCPlane(name),
       cplaneLoad: (name) => loadNamedCPlane(name),
       cplaneDelete: (name) => removeNamedCPlane(name),
@@ -5833,6 +5926,8 @@ export default {
         /** P236 预留：设置命令标签的当前提示行与可点击选项。 */
         setPrompt: (prompt) => commandDockTab?.setPrompt?.(prompt) ?? false,
         clearPrompt: () => commandDockTab?.clearPrompt?.() ?? false,
+        /** 当前提示行/选项快照（验收断言 P236 的 dock 提示与 chips）。 */
+        prompt: () => commandDockTab?.prompt?.() ?? null,
         /** 命令历史消息（验收：命令回显/提示/错误/结果，最近 100 条）。 */
         messages: () => commandDockTab?.messages?.() ?? [],
         clearMessages: () => commandDockTab?.clearMessages?.() ?? false,
@@ -5995,6 +6090,7 @@ export default {
       )
       viewControlsCleanupView = null
       detachGeoOverlay()
+      drawController?.dispose?.()
       commandLine?.dispose?.()
       commandDockTab?.dispose?.()
       if (typeof disposeCommandDock === 'function') disposeCommandDock()

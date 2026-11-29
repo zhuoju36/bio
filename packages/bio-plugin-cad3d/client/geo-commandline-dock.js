@@ -297,6 +297,14 @@ export function createCommandDockTab(doc, options = {}) {
   const run = typeof options.run === 'function' ? options.run : () => ({ ok: true, output: '', executed: true })
   const complete = typeof options.complete === 'function' ? options.complete : () => []
   const cancel = typeof options.cancel === 'function' ? options.cancel : () => false
+  /**
+   * 交互命令（P236）的输入接管：绘制中按 Enter 不能走“重复上一命令”，
+   * 空 Enter 是“结束多段线”，Backspace 是“撤上一点”，Esc 是“取消且零写入”。
+   * dock 只转发，不解释命令语义。
+   */
+  const beforeSubmit = typeof options.beforeSubmit === 'function' ? options.beforeSubmit : null
+  const beforeEscape = typeof options.beforeEscape === 'function' ? options.beforeEscape : null
+  const onBackspace = typeof options.onBackspace === 'function' ? options.onBackspace : null
 
   const messages = createCommandMessages()
   const history = createCommandHistory({ limit: 100 })
@@ -579,6 +587,14 @@ export function createCommandDockTab(doc, options = {}) {
     if (completion.isActive() && choicePending) {
       return executeRow(completion.current())
     }
+    // 交互命令（P236）优先接管：坐标输入、空 Enter 结束、C 闭合都由命令
+    // 自己解释；返回 null 才继续走普通命令解析/重复上一命令。
+    if (beforeSubmit !== null) {
+      const intercepted = beforeSubmit(raw)
+      if (intercepted !== null && intercepted !== undefined) {
+        return finish(intercepted, raw)
+      }
+    }
     if (value === '') {
       const last = repeat.resolve('')
       if (last === null) {
@@ -650,12 +666,49 @@ export function createCommandDockTab(doc, options = {}) {
       }
       return
     }
+    if (
+      key === 'Backspace' &&
+      onBackspace !== null &&
+      (typeof input?.value !== 'string' || input.value === '')
+    ) {
+      // 交互绘制（P236）：空输入 Backspace = 撤上一点，不删命令历史。
+      let handled = false
+      try {
+        handled = onBackspace() === true
+      } catch {
+        handled = false
+      }
+      if (handled) {
+        event.preventDefault()
+        event.stopPropagation()
+        clearCompletion()
+        renderPrompt()
+        return
+      }
+    }
     if (key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
       if (completion.isActive()) {
         clearCompletion()
         return
+      }
+      if (beforeEscape !== null) {
+        // 交互绘制（P236）：Esc 取消且零写入；是否真的取消了由命令层判断。
+        let handled = false
+        try {
+          handled = beforeEscape() === true
+        } catch {
+          handled = false
+        }
+        if (handled) {
+          input.value = ''
+          lastError = false
+          clearCompletion()
+          renderPrompt()
+          pushMessage('hint', '已取消当前命令。')
+          return
+        }
       }
       if (running) {
         try {
