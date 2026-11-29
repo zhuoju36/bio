@@ -980,6 +980,7 @@ export function import3dm(bytes: Uint8Array): Import3dmResult {
       curve: 0,
       surface: 0,
       mesh: 0,
+      annotation: 0,
       layer: importedLayers.layers.length,
     },
     objects: [],
