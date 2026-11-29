@@ -206,7 +206,7 @@ test('import3dm：图层树/颜色/可见/锁定、单位与对象类型', () =>
   assertValidDocument(document)
 
   // 文档版本/单位
-  assert.equal(document.version, 3)
+  assert.equal(document.version, 4)
   assert.equal(document.units, 'm')
   assert.equal(document.currentLayerId, 'ly-1')
 

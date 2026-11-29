@@ -6,10 +6,12 @@
 
 import type { GeoLayerId, GeoObjectId, GeoObjectKind, Vec3 } from './types.ts'
 import {
+  ARCH_DOCUMENT_VERSION,
   GEO_ANNOTATION_MAX_PRECISION,
   GEO_ANNOTATION_MAX_TEXT_LENGTH,
   GEO_MESH_MAX_BYTES,
   isKernelCurveKind,
+  isSurfaceKind,
   KERNEL_CURVE_KINDS,
 } from './types.ts'
 import { decodeBase64 } from './base64.ts'
@@ -63,6 +65,14 @@ export const GEO_ISSUE_CODES = [
   'geo-loft-surface-invalid',
   'geo-sweep-surface-invalid',
   'geo-patch-surface-invalid',
+  /** 平面面的边界曲线缺失/不是闭合曲线/多边形退化（v4 曲面引用曲线）。 */
+  'geo-planar-surface-invalid',
+  /** 修剪曲面的来源不是曲面、边界不是曲线、或来源链成环。 */
+  'geo-trimmed-surface-invalid',
+  /** 缝合曲面的来源不足 2 个、不是曲面、重复或成环。 */
+  'geo-joined-surface-invalid',
+  /** 曲面生成选项不是扁平的有限标量键值袋。 */
+  'geo-surface-options-invalid',
   /** 网格 base64/长度/索引/计数不合法（HTTP 422，带 issues）。 */
   'geo-mesh-invalid',
   /** 单个网格解码后超过 16 MB 上限（HTTP 422）。 */
@@ -117,6 +127,8 @@ const KIND_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an'> = {
   'loft-surface': 'sf',
   'sweep-surface': 'sf',
   'patch-surface': 'sf',
+  'trimmed-surface': 'sf',
+  'joined-surface': 'sf',
   mesh: 'ms',
   'linear-dimension': 'an',
   text: 'an',
@@ -141,6 +153,8 @@ const GEO_OBJECT_KINDS = [
   'loft-surface',
   'sweep-surface',
   'patch-surface',
+  'trimmed-surface',
+  'joined-surface',
   'mesh',
   'linear-dimension',
   'text',
@@ -239,12 +253,59 @@ interface ArcCheck {
   objectId: GeoObjectId | undefined
 }
 
-interface SurfaceCheck {
-  origin: GeoObjectId
-  u: GeoObjectId
-  v: GeoObjectId
+/**
+ * 曲线引用检查（v4 曲面引用曲线）。
+ *
+ * `requirement` 区分两种用途：
+ * - `closed`：曲面轮廓/截面/修剪边界必须是闭合曲线（circle/ellipse 或 closed 的
+ *   polyline/spline）；
+ * - `wire`：扫掠路径/patch 边界只要求是曲线（内核能从中采样 ≥2 个顶点）。
+ *
+ * 错误码用**具体曲面 kind** 的码，而不是通用的 `geo-ref-kind-invalid`：修法不同
+ * （换闭合曲线 vs. 换任意曲线），错误信息必须能直接指导改法。
+ */
+interface CurveRefCheck {
+  ref: GeoObjectId
   path: string
   objectId: GeoObjectId | undefined
+  code: GeoIssueCode
+  label: string
+  requirement: 'closed' | 'wire'
+  /** 平面面外边界：解析出来是折线时做面积/共面退化判定。 */
+  planarBoundary?: true
+}
+
+/** 曲面之间的引用（trimmed.source / joined.sources）：必须存在且是曲面。 */
+interface SurfaceRefCheck {
+  ref: GeoObjectId
+  path: string
+  objectId: GeoObjectId | undefined
+  code: GeoIssueCode
+  label: string
+}
+
+/** 放样截面组：等点数是内核硬约束，能在文档层精确判定时先报出来。 */
+interface LoftSectionCheck {
+  sections: readonly GeoObjectId[]
+  path: string
+  objectId: GeoObjectId | undefined
+}
+
+/** 曲面来源链上的一条边（id → 被引用的曲面 id 列表）；成环检测只需要这个映射。 */
+interface SurfaceSourceLink {
+  refs: readonly GeoObjectId[]
+  path: string
+  code: GeoIssueCode
+}
+
+/** 曲线 id → 可精确判定的结构信息（折线/样条的 closed 标志与顶点数）。 */
+interface CurveShapeInfo {
+  kind: GeoObjectKind
+  closed: boolean
+  /** 精确顶点数：polyline 顶点数 / spline 拟合点数；圆/椭圆没有精确值（采样）。 */
+  pointCount?: number
+  /** 折线顶点坐标：平面面退化判定用。 */
+  vertices?: readonly Vec3[]
 }
 
 /**
@@ -275,7 +336,13 @@ interface ObjectCollection {
   refChecks: RefCheck[]
   lineChecks: LineCheck[]
   arcChecks: ArcCheck[]
-  surfaceChecks: SurfaceCheck[]
+  curveRefChecks: CurveRefCheck[]
+  surfaceRefChecks: SurfaceRefCheck[]
+  loftSectionChecks: LoftSectionCheck[]
+  /** trimmed/joined 的 id → 被引用曲面；按第一次出现的定义登记，供环检测向上走。 */
+  surfaceSourceLinks: Map<GeoObjectId, SurfaceSourceLink>
+  /** 曲线 id → closed/顶点信息（引用检查用）。 */
+  curveShapes: Map<GeoObjectId, CurveShapeInfo>
   curveSourceChecks: CurveSourceCheck[]
   /** trimmed/offset 的 id → source；按第一次出现的定义登记，供环检测向上走。 */
   curveSourceLinks: Map<GeoObjectId, CurveSourceLink>
@@ -288,7 +355,11 @@ function emptyCollection(): ObjectCollection {
     refChecks: [],
     lineChecks: [],
     arcChecks: [],
-    surfaceChecks: [],
+    curveRefChecks: [],
+    surfaceRefChecks: [],
+    loftSectionChecks: [],
+    surfaceSourceLinks: new Map(),
+    curveShapes: new Map(),
     curveSourceChecks: [],
     curveSourceLinks: new Map(),
   }
@@ -306,6 +377,193 @@ function readRef(
     return undefined
   }
   return value
+}
+
+/**
+ * 闭合曲线引用（单条）：结构上必须是 id 字符串，存在性/kind/closed 标志由
+ * `validateCurveRefs` 统一判断（那时才见过全部对象）。
+ */
+function readClosedCurveRef(
+  value: unknown,
+  path: string,
+  code: GeoIssueCode,
+  label: string,
+  issues: GeoIssue[],
+  collection: ObjectCollection,
+  objectId: GeoObjectId | undefined,
+  planarBoundary?: boolean,
+): GeoObjectId | undefined {
+  const ref = readRef(value, path, issues, objectId)
+  if (ref === undefined) return undefined
+  const check: CurveRefCheck = { ref, path, objectId, code, label, requirement: 'closed' }
+  if (planarBoundary === true) check.planarBoundary = true
+  collection.curveRefChecks.push(check)
+  return ref
+}
+
+/** 开放曲线引用（扫掠路径 / patch 边界）：存在性与 kind 在第二轮判断。 */
+function readWireCurveRef(
+  value: unknown,
+  path: string,
+  code: GeoIssueCode,
+  label: string,
+  issues: GeoIssue[],
+  collection: ObjectCollection,
+  objectId: GeoObjectId | undefined,
+): GeoObjectId | undefined {
+  const ref = readRef(value, path, issues, objectId)
+  if (ref === undefined) return undefined
+  collection.curveRefChecks.push({ ref, path, objectId, code, label, requirement: 'wire' })
+  return ref
+}
+
+/**
+ * 曲线引用数组：结构 + 数量下限 + 数组内去重。
+ *
+ * 去重放在这里（而不是第二轮）是因为“同一条闭合曲线同时当两个截面/边界”没有
+ * 几何意义（会得到零厚度过渡），能在写闸门直接给出可操作的路径。
+ */
+function readCurveRefArray(
+  value: unknown,
+  path: string,
+  minimum: number,
+  code: GeoIssueCode,
+  label: string,
+  requirement: 'closed' | 'wire',
+  issues: GeoIssue[],
+  collection: ObjectCollection,
+  objectId: GeoObjectId | undefined,
+  planarBoundary?: boolean,
+): GeoObjectId[] {
+  if (!Array.isArray(value)) {
+    pushIssue(
+      issues,
+      code,
+      `${label} 必须是曲线 id 数组（形如 ["cv-1", ...]；v4 曲面引用曲线，不再引用点数组）`,
+      path,
+      objectId,
+    )
+    return []
+  }
+  if (value.length < minimum) {
+    pushIssue(issues, code, `${label} 至少需要 ${minimum} 条曲线（当前 ${value.length} 条）`, path, objectId)
+  }
+  const refs: GeoObjectId[] = []
+  const seen = new Set<GeoObjectId>()
+  for (let index = 0; index < value.length; index += 1) {
+    const itemPath = `${path}[${index}]`
+    const ref =
+      requirement === 'closed'
+        ? readClosedCurveRef(
+            value[index],
+            itemPath,
+            code,
+            `${label}[${index}]`,
+            issues,
+            collection,
+            objectId,
+            planarBoundary,
+          )
+        : readWireCurveRef(value[index], itemPath, code, `${label}[${index}]`, issues, collection, objectId)
+    if (ref === undefined) continue
+    if (seen.has(ref)) {
+      pushIssue(
+        issues,
+        code,
+        `${label} 里 ${ref} 重复；同一条曲线不能同时当两个截面/边界`,
+        itemPath,
+        objectId,
+      )
+      continue
+    }
+    seen.add(ref)
+    refs.push(ref)
+  }
+  return refs
+}
+
+/** 曲面引用（trimmed.source / joined.sources）：存在性/kind 在第二轮判断。 */
+function readSurfaceRef(
+  value: unknown,
+  path: string,
+  code: GeoIssueCode,
+  label: string,
+  issues: GeoIssue[],
+  collection: ObjectCollection,
+  objectId: GeoObjectId | undefined,
+): GeoObjectId | undefined {
+  const ref = readRef(value, path, issues, objectId)
+  if (ref === undefined) return undefined
+  collection.surfaceRefChecks.push({ ref, path, objectId, code, label })
+  return ref
+}
+
+/** 曲面引用数组（joined.sources）：结构 + 数量下限（≥2）+ 数组内去重。 */
+function readSurfaceRefArray(
+  value: unknown,
+  path: string,
+  code: GeoIssueCode,
+  label: string,
+  issues: GeoIssue[],
+  collection: ObjectCollection,
+  objectId: GeoObjectId | undefined,
+): GeoObjectId[] {
+  if (!Array.isArray(value)) {
+    pushIssue(issues, code, `${label} 必须是曲面 id 数组（形如 ["sf-1", ...]）`, path, objectId)
+    return []
+  }
+  if (value.length < 2) {
+    pushIssue(issues, code, `${label} 至少需要 2 个曲面（当前 ${value.length} 个）`, path, objectId)
+  }
+  const refs: GeoObjectId[] = []
+  const seen = new Set<GeoObjectId>()
+  for (let index = 0; index < value.length; index += 1) {
+    const itemPath = `${path}[${index}]`
+    const ref = readSurfaceRef(value[index], itemPath, code, `${label}[${index}]`, issues, collection, objectId)
+    if (ref === undefined) continue
+    if (seen.has(ref)) {
+      pushIssue(issues, code, `${label} 里 ${ref} 重复；同一个曲面只缝合一次`, itemPath, objectId)
+      continue
+    }
+    seen.add(ref)
+    refs.push(ref)
+  }
+  return refs
+}
+
+/** 曲面生成选项：扁平 JSON 标量键值袋（键 1..64 字符、最多 32 项、数值有限）。 */
+function readSurfaceOptions(
+  value: unknown,
+  path: string,
+  issues: GeoIssue[],
+  objectId: GeoObjectId | undefined,
+): void {
+  if (value === undefined) return
+  if (!isRecord(value)) {
+    pushIssue(issues, 'geo-surface-options-invalid', 'options 必须是对象（扁平键值袋）', path, objectId)
+    return
+  }
+  const keys = Object.keys(value)
+  if (keys.length > 32) {
+    pushIssue(issues, 'geo-surface-options-invalid', `options 最多 32 项（当前 ${keys.length} 项）`, path, objectId)
+  }
+  for (const key of keys) {
+    const entryPath = `${path}.${key}`
+    if (key.length === 0 || key.length > 64) {
+      pushIssue(issues, 'geo-surface-options-invalid', 'options 的键长度必须在 1..64 字符之间', entryPath, objectId)
+      continue
+    }
+    const entry = value[key]
+    if (typeof entry === 'string' || typeof entry === 'boolean') continue
+    if (typeof entry === 'number' && Number.isFinite(entry)) continue
+    pushIssue(
+      issues,
+      'geo-surface-options-invalid',
+      'options 的值只能是字符串/布尔/有限数字（嵌套结构等内核契约明确后再支持）',
+      entryPath,
+      objectId,
+    )
+  }
 }
 
 /**
@@ -954,56 +1212,6 @@ function curveSourceKindMessage(
   return `${label} 的 source ${source} 是 ${kind}，不是可内核化的曲线；只能引用 ${allowed}`
 }
 
-/**
- * 曲面的点引用数组：形状、最少点数、逐个引用登记，并保证**同一对象内不重复**。
- *
- * `seen` 由调用方在对象级创建：放样跨截面、patch 跨边界共享同一个集合，因为
- * M3 不做跨截面/跨边界的拓扑合并，同一个点出现两次只会得到零厚度或退化边。
- * 引用存在性与 point 类型仍在第二轮 `validateRefs` 统一判断（复用 `geo-ref-*`）。
- */
-function readRefArray(
-  value: unknown,
-  path: string,
-  minimum: number,
-  code: GeoIssueCode,
-  label: string,
-  issues: GeoIssue[],
-  collection: ObjectCollection,
-  objectId: GeoObjectId | undefined,
-  seen: Set<GeoObjectId>,
-): void {
-  if (!Array.isArray(value)) {
-    pushIssue(issues, code, `${label} 必须是点引用数组`, path, objectId)
-    return
-  }
-  if (value.length < minimum) {
-    pushIssue(
-      issues,
-      code,
-      `${label} 至少需要 ${minimum} 个点（当前 ${value.length} 个）`,
-      path,
-      objectId,
-    )
-  }
-  for (let index = 0; index < value.length; index += 1) {
-    const ref = readRef(value[index], `${path}[${index}]`, issues, objectId)
-    if (ref === undefined) continue
-    collection.refChecks.push({ ref, path: `${path}[${index}]`, objectId })
-    if (seen.has(ref)) {
-      pushIssue(
-        issues,
-        code,
-        `${label} 的点 ${ref} 重复；同一曲面对象内一个点只能引用一次` +
-          '（闭合与共享边由曲面语义或内核处理）',
-        `${path}[${index}]`,
-        objectId,
-      )
-    } else {
-      seen.add(ref)
-    }
-  }
-}
-
 /** 网格计数（vertexCount / triangleCount）：非负整数，否则报 geo-mesh-invalid。 */
 function readMeshCount(
   value: unknown,
@@ -1430,7 +1638,7 @@ function collectObjects(
         `未知对象类型：${String(kindValue)}（支持 point / line / polyline / planar-surface / ` +
           'circle / arc / ellipse / spline / trimmed-curve / offset-curve / nurbs-curve / ' +
           'extrude-surface / revolve-surface / loft-surface / sweep-surface / patch-surface / ' +
-          'mesh / linear-dimension / text / leader / level）',
+          'trimmed-surface / joined-surface / mesh / linear-dimension / text / leader / level）',
         `${path}.kind`,
       )
     }
@@ -1592,6 +1800,14 @@ function collectObjects(
               seen.push(point)
             }
           }
+          if (id !== undefined && !collection.curveShapes.has(id)) {
+            collection.curveShapes.set(id, {
+              kind: 'polyline',
+              closed: closedValue === true,
+              pointCount: pointsValue.length,
+              vertices: seen,
+            })
+          }
         }
         break
       }
@@ -1607,6 +1823,9 @@ function collectObjects(
           tolerance,
           'circle.radius',
         )
+        if (id !== undefined && !collection.curveShapes.has(id)) {
+          collection.curveShapes.set(id, { kind: 'circle', closed: true })
+        }
         break
       }
       case 'arc': {
@@ -1693,6 +1912,9 @@ function collectObjects(
             id,
           )
         }
+        if (id !== undefined && !collection.curveShapes.has(id)) {
+          collection.curveShapes.set(id, { kind: 'ellipse', closed: true })
+        }
         break
       }
       case 'spline': {
@@ -1750,6 +1972,13 @@ function collectObjects(
             } else {
               seen.push(point)
             }
+          }
+          if (id !== undefined && !collection.curveShapes.has(id)) {
+            collection.curveShapes.set(id, {
+              kind: 'spline',
+              closed: closedValue === true,
+              pointCount: fitValue.length,
+            })
           }
         }
         break
@@ -1840,29 +2069,29 @@ function collectObjects(
         break
       }
       case 'planar-surface': {
-        const origin = readRef(raw['origin'], `${path}.origin`, issues, id)
-        const u = readRef(raw['u'], `${path}.u`, issues, id)
-        const v = readRef(raw['v'], `${path}.v`, issues, id)
-        if (origin !== undefined) collection.refChecks.push({ ref: origin, path: `${path}.origin`, objectId: id })
-        if (u !== undefined) collection.refChecks.push({ ref: u, path: `${path}.u`, objectId: id })
-        if (v !== undefined) collection.refChecks.push({ ref: v, path: `${path}.v`, objectId: id })
-        if (origin !== undefined && u !== undefined && v !== undefined) {
-          collection.surfaceChecks.push({ origin, u, v, path, objectId: id })
-        }
+        readCurveRefArray(
+          raw['boundaries'],
+          `${path}.boundaries`,
+          1,
+          'geo-planar-surface-invalid',
+          '平面面的边界 boundaries',
+          'closed',
+          issues,
+          collection,
+          id,
+          true,
+        )
         break
       }
       case 'extrude-surface': {
-        const seen = new Set<GeoObjectId>()
-        readRefArray(
+        readClosedCurveRef(
           raw['profile'],
           `${path}.profile`,
-          3,
           'geo-extrude-surface-invalid',
           '拉伸轮廓 profile',
           issues,
           collection,
           id,
-          seen,
         )
         readDirectionVector(
           raw['vector'],
@@ -1873,20 +2102,18 @@ function collectObjects(
           tolerance,
           '拉伸向量 vector',
         )
+        readSurfaceOptions(raw['options'], `${path}.options`, issues, id)
         break
       }
       case 'revolve-surface': {
-        const seen = new Set<GeoObjectId>()
-        readRefArray(
+        readClosedCurveRef(
           raw['profile'],
           `${path}.profile`,
-          3,
           'geo-revolve-surface-invalid',
           '旋转轮廓 profile',
           issues,
           collection,
           id,
-          seen,
         )
         if (!isVec3(raw['axisOrigin'])) {
           pushIssue(
@@ -1907,125 +2134,152 @@ function collectObjects(
           '旋转轴方向 axisDirection',
         )
         readAngle(raw['angle'], `${path}.angle`, 'geo-revolve-surface-invalid', issues, id)
+        readSurfaceOptions(raw['options'], `${path}.options`, issues, id)
         break
       }
       case 'loft-surface': {
-        const sectionsValue = raw['sections']
-        const seen = new Set<GeoObjectId>()
-        if (!Array.isArray(sectionsValue)) {
-          pushIssue(
-            issues,
-            'geo-loft-surface-invalid',
-            '放样截面 sections 必须是点引用数组的数组',
-            `${path}.sections`,
-            id,
-          )
-          break
+        const sections = readCurveRefArray(
+          raw['sections'],
+          `${path}.sections`,
+          2,
+          'geo-loft-surface-invalid',
+          '放样截面 sections',
+          'closed',
+          issues,
+          collection,
+          id,
+        )
+        // 等点数只能对"精确点数"的曲线判断（polyline 顶点数）；圆/椭圆/样条的
+        // 采样点数由解析器/kernel 判，文档层不猜。
+        if (sections.length >= 2) {
+          collection.loftSectionChecks.push({ sections, path: `${path}.sections`, objectId: id })
         }
-        if (sectionsValue.length < 2) {
-          pushIssue(
-            issues,
-            'geo-loft-surface-invalid',
-            `放样至少需要 2 个截面（当前 ${sectionsValue.length} 个）`,
-            `${path}.sections`,
-            id,
-          )
-        }
-        const sectionLengths: (number | undefined)[] = []
-        for (let sectionIndex = 0; sectionIndex < sectionsValue.length; sectionIndex += 1) {
-          const section = sectionsValue[sectionIndex]
-          readRefArray(
-            section,
-            `${path}.sections[${sectionIndex}]`,
-            3,
-            'geo-loft-surface-invalid',
-            `截面 sections[${sectionIndex}]`,
-            issues,
-            collection,
-            id,
-            seen,
-          )
-          sectionLengths.push(Array.isArray(section) ? section.length : undefined)
-        }
-        const expected = sectionLengths[0]
-        if (expected !== undefined) {
-          for (let sectionIndex = 1; sectionIndex < sectionLengths.length; sectionIndex += 1) {
-            const actual = sectionLengths[sectionIndex]
-            if (actual !== undefined && actual !== expected) {
-              pushIssue(
-                issues,
-                'geo-loft-surface-invalid',
-                `放样各截面点数必须一致（第 0 个截面 ${expected} 点，` +
-                  `第 ${sectionIndex} 个截面 ${actual} 点）`,
-                `${path}.sections[${sectionIndex}]`,
-                id,
-              )
-            }
-          }
-        }
+        readSurfaceOptions(raw['options'], `${path}.options`, issues, id)
         break
       }
       case 'sweep-surface': {
-        // 轮廓与路径是两个独立的点序列：同一个点同时当轮廓点和路径点没有拓扑含义，
-        // 因此各自查重，不跨数组共用 seen。
-        readRefArray(
+        // 轮廓与路径用途不同：轮廓必须闭合，路径只要求可采样；两个字段各自查重。
+        readClosedCurveRef(
           raw['profile'],
           `${path}.profile`,
-          3,
           'geo-sweep-surface-invalid',
           '扫掠轮廓 profile',
           issues,
           collection,
           id,
-          new Set<GeoObjectId>(),
         )
-        readRefArray(
-          raw['path'],
-          `${path}.path`,
-          2,
+        readWireCurveRef(
+          raw['rail'],
+          `${path}.rail`,
           'geo-sweep-surface-invalid',
-          '扫掠路径 path',
+          '扫掠路径 rail',
           issues,
           collection,
           id,
-          new Set<GeoObjectId>(),
         )
+        readSurfaceOptions(raw['options'], `${path}.options`, issues, id)
         break
       }
       case 'patch-surface': {
-        const boundariesValue = raw['boundaries']
-        const seen = new Set<GeoObjectId>()
-        if (!Array.isArray(boundariesValue)) {
+        readCurveRefArray(
+          raw['boundaries'],
+          `${path}.boundaries`,
+          4,
+          'geo-patch-surface-invalid',
+          'patch 边界 boundaries',
+          'wire',
+          issues,
+          collection,
+          id,
+        )
+        if (Array.isArray(raw['boundaries']) && raw['boundaries'].length !== 4) {
           pushIssue(
             issues,
             'geo-patch-surface-invalid',
-            'patch 边界 boundaries 必须是点引用数组的数组',
+            `patch 需要恰好 4 条边界曲线（当前 ${raw['boundaries'].length} 条）`,
             `${path}.boundaries`,
             id,
           )
-          break
         }
-        if (boundariesValue.length !== 4) {
+        readSurfaceOptions(raw['options'], `${path}.options`, issues, id)
+        break
+      }
+      case 'trimmed-surface': {
+        const source = readSurfaceRef(
+          raw['source'],
+          `${path}.source`,
+          'geo-trimmed-surface-invalid',
+          '修剪来源 source',
+          issues,
+          collection,
+          id,
+        )
+        readCurveRefArray(
+          raw['cutters'],
+          `${path}.cutters`,
+          1,
+          'geo-trimmed-surface-invalid',
+          '修剪边界 cutters',
+          'closed',
+          issues,
+          collection,
+          id,
+        )
+        const keepValue = raw['keep']
+        if (keepValue !== 'inside' && keepValue !== 'outside') {
           pushIssue(
             issues,
-            'geo-patch-surface-invalid',
-            `patch 需要恰好 4 条边界折线（当前 ${boundariesValue.length} 条）`,
-            `${path}.boundaries`,
+            'geo-trimmed-surface-invalid',
+            `修剪保留侧 keep 必须是 'inside' 或 'outside'（当前 ${String(keepValue)}）`,
+            `${path}.keep`,
             id,
           )
         }
-        for (let boundaryIndex = 0; boundaryIndex < boundariesValue.length; boundaryIndex += 1) {
-          readRefArray(
-            boundariesValue[boundaryIndex],
-            `${path}.boundaries[${boundaryIndex}]`,
-            2,
-            'geo-patch-surface-invalid',
-            `边界 boundaries[${boundaryIndex}]`,
-            issues,
-            collection,
-            id,
-            seen,
-          )
+        if (source !== undefined && id !== undefined) {
+          if (source === id) {
+            pushIssue(
+              issues,
+              'geo-trimmed-surface-invalid',
+              `修剪面 ${id} 不能把自己作为 source（会形成自引用环）`,
+              `${path}.source`,
+              id,
+            )
+          } else if (!collection.surfaceSourceLinks.has(id)) {
+            collection.surfaceSourceLinks.set(id, {
+              refs: [source],
+              path: `${path}.source`,
+              code: 'geo-trimmed-surface-invalid',
+            })
+          }
+        }
+        break
+      }
+      case 'joined-surface': {
+        const sources = readSurfaceRefArray(
+          raw['sources'],
+          `${path}.sources`,
+          'geo-joined-surface-invalid',
+          '缝合来源 sources',
+          issues,
+          collection,
+          id,
+        )
+        if (id !== undefined && sources.length > 0 && !collection.surfaceSourceLinks.has(id)) {
+          if (sources.includes(id)) {
+            pushIssue(
+              issues,
+              'geo-joined-surface-invalid',
+              `缝合面 ${id} 不能把自己作为 source（会形成自引用环）`,
+              `${path}.sources`,
+              id,
+            )
+          } else {
+            collection.surfaceSourceLinks.set(id, {
+              refs: sources,
+              path: `${path}.sources`,
+              code: 'geo-joined-surface-invalid',
+            })
+          }
         }
         break
       }
@@ -2163,6 +2417,204 @@ function validateRefs(collection: ObjectCollection, issues: GeoIssue[]): void {
         check.objectId,
       )
     }
+  }
+}
+
+/** 内核能从其采样出 wire（≥2 个顶点）的曲线 kind。 */
+function isWireCurveKind(kind: GeoObjectKind): boolean {
+  return (
+    kind === 'line' ||
+    kind === 'polyline' ||
+    kind === 'circle' ||
+    kind === 'arc' ||
+    kind === 'ellipse' ||
+    kind === 'spline' ||
+    kind === 'trimmed-curve' ||
+    kind === 'offset-curve' ||
+    kind === 'nurbs-curve'
+  )
+}
+
+/** Newell 向量的原始值：方向是平面法向，长度 = 2 × 多边形面积。 */
+function newellVectorOf(points: readonly Vec3[]): Vec3 {
+  let x = 0
+  let y = 0
+  let z = 0
+  for (let index = 0; index < points.length; index += 1) {
+    const current = points[index]
+    const next = points[(index + 1) % points.length]
+    if (current === undefined || next === undefined) continue
+    x += (current[1] - next[1]) * (current[2] + next[2])
+    y += (current[2] - next[2]) * (current[0] + next[0])
+    z += (current[0] - next[0]) * (current[1] + next[1])
+  }
+  return [x, y, z]
+}
+
+/**
+ * v4 曲面引用的**曲线**校验：存在、用途匹配（闭合/开放）、平面面不退化。
+ *
+ * 用途不匹配用具体曲面 kind 的错误码：修法完全不同（换成闭合曲线 vs. 换成任意
+ * 曲线），不能借用点的 `geo-ref-kind-invalid`。
+ */
+function validateCurveRefs(
+  collection: ObjectCollection,
+  tolerance: number,
+  issues: GeoIssue[],
+): void {
+  for (const check of collection.curveRefChecks) {
+    const kind = collection.kinds.get(check.ref)
+    if (kind === undefined) {
+      pushIssue(issues, 'geo-ref-missing', `引用 ${check.ref} 在文档中不存在`, check.path, check.objectId)
+      continue
+    }
+    if (check.requirement === 'wire') {
+      if (!isWireCurveKind(kind)) {
+        pushIssue(
+          issues,
+          check.code,
+          `${check.label} 引用的 ${check.ref} 是 ${kind}，不能当曲线使用：` +
+            '只接受 line/polyline/circle/arc/ellipse/spline/trimmed-curve/offset-curve/nurbs-curve',
+          check.path,
+          check.objectId,
+        )
+      }
+      continue
+    }
+    const closedCapable =
+      kind === 'circle' || kind === 'ellipse' || kind === 'polyline' || kind === 'spline'
+    if (!closedCapable) {
+      pushIssue(
+        issues,
+        check.code,
+        `${check.label} 引用的 ${check.ref} 是 ${kind}，不能当闭合轮廓：` +
+          '只接受 circle / ellipse，或 closed:true 的 polyline / spline',
+        check.path,
+        check.objectId,
+      )
+      continue
+    }
+    if (kind === 'polyline' || kind === 'spline') {
+      const shape = collection.curveShapes.get(check.ref)
+      if (shape?.closed !== true) {
+        pushIssue(
+          issues,
+          check.code,
+          `${check.label} 引用的 ${check.ref} 是开放 ${kind}：请把该曲线的 closed 设为 true` +
+            '（闭合由曲线语义完成，不要在顶点里重复首点）',
+          check.path,
+          check.objectId,
+        )
+        continue
+      }
+    }
+    // 平面面：外边界是折线时用 Newell 面积判退化（共线/重复点围不出面）。
+    if (check.planarBoundary === true && kind === 'polyline') {
+      const shape = collection.curveShapes.get(check.ref)
+      const vertices = shape?.vertices
+      if (vertices !== undefined) {
+        const area = Math.hypot(...newellVectorOf(vertices)) / 2
+        if (!(area > tolerance)) {
+          pushIssue(
+            issues,
+            'geo-surface-degenerate',
+            `平面面 ${check.objectId ?? '(无 id)'} 的边界 ${check.ref} 围不出面积` +
+              `（Newell 面积 ${area} ≤ 容差 ${tolerance}）：顶点共线或重合`,
+            check.path,
+            check.objectId,
+          )
+        }
+      }
+    }
+  }
+
+  /*
+   * 放样截面等点数：只对"精确点数"的曲线（polyline 顶点数 / spline 拟合点数）
+   * 判定；圆/椭圆/样条的采样点数由解析器与内核口径决定，文档层不猜。迁移生成的
+   * 截面全是闭合 polyline，所以老文档的等点数约束在这里仍然生效。
+   */
+  for (const group of collection.loftSectionChecks) {
+    const counts: number[] = []
+    let allExact = true
+    for (const ref of group.sections) {
+      const shape = collection.curveShapes.get(ref)
+      const count = shape?.pointCount
+      if (count === undefined) {
+        allExact = false
+        break
+      }
+      counts.push(count)
+    }
+    if (!allExact || counts.length < 2) continue
+    const expected = counts[0]
+    if (expected === undefined) continue
+    for (let index = 1; index < counts.length; index += 1) {
+      const actual = counts[index]
+      if (actual !== undefined && actual !== expected) {
+        pushIssue(
+          issues,
+          'geo-loft-surface-invalid',
+          `放样各截面点数必须一致（第 0 个截面 ${expected} 点，第 ${index} 个截面 ${actual} 点）`,
+          `${group.path}[${index}]`,
+          group.objectId,
+        )
+      }
+    }
+  }
+}
+
+/**
+ * v4 曲面之间的引用校验：trimmed.source / joined.sources 必须存在、是曲面、无环。
+ *
+ * 环检测与曲线来源链同一套做法：来源只能指向"更内层"的曲面，合法文档是一棵
+ * 森林；每个环只报一次，避免环内每个节点各报一条。
+ */
+function validateSurfaceRefs(collection: ObjectCollection, issues: GeoIssue[]): void {
+  for (const check of collection.surfaceRefChecks) {
+    const kind = collection.kinds.get(check.ref)
+    if (kind === undefined) {
+      pushIssue(issues, 'geo-ref-missing', `引用 ${check.ref} 在文档中不存在`, check.path, check.objectId)
+      continue
+    }
+    if (!isSurfaceKind(kind)) {
+      pushIssue(
+        issues,
+        check.code,
+        `${check.label} 引用的 ${check.ref} 是 ${kind}，不是曲面：` +
+          'trimmed/joined 只能引用 planar/extrude/revolve/loft/sweep/patch/trimmed/joined 曲面',
+        check.path,
+        check.objectId,
+      )
+    }
+  }
+
+  const checked = new Set<GeoObjectId>()
+  for (const [id, link] of collection.surfaceSourceLinks) {
+    const trail: GeoObjectId[] = []
+    const inTrail = new Set<GeoObjectId>()
+    let current: GeoObjectId | undefined = id
+    while (current !== undefined) {
+      if (checked.has(current)) break
+      if (inTrail.has(current)) {
+        const cycleStart = trail.indexOf(current)
+        const cycle = [...trail.slice(cycleStart), current]
+        const cycleLink = collection.surfaceSourceLinks.get(current) ?? link
+        pushIssue(
+          issues,
+          cycleLink.code,
+          `曲面来源链成环：${cycle.join(' → ')}；trimmed/joined 只能引用更内层的曲面`,
+          cycleLink.path,
+          current,
+        )
+        break
+      }
+      inTrail.add(current)
+      trail.push(current)
+      const next = collection.surfaceSourceLinks.get(current)
+      // 一条边可能有多个来源（joined）；成环检测只沿第一条走，环仍会被任一路径发现。
+      current = next?.refs[0]
+    }
+    for (const visited of trail) checked.add(visited)
   }
 }
 
@@ -2317,32 +2769,10 @@ function validateGeometry(collection: ObjectCollection, tolerance: number, issue
     }
   }
 
-  for (const check of collection.surfaceChecks) {
-    if (check.origin === check.u || check.origin === check.v) {
-      pushIssue(
-        issues,
-        'geo-surface-degenerate',
-        '面的 u/v 不能与 origin 是同一个点',
-        check.path,
-        check.objectId,
-      )
-      continue
-    }
-    const origin = collection.points.get(check.origin)
-    const uPoint = collection.points.get(check.u)
-    const vPoint = collection.points.get(check.v)
-    if (origin === undefined || uPoint === undefined || vPoint === undefined) continue
-    const area = crossLength(vectorBetween(origin, uPoint), vectorBetween(origin, vPoint))
-    if (!(area > tolerance)) {
-      pushIssue(
-        issues,
-        'geo-surface-degenerate',
-        `面的 u/v 共线或长度不足（|u×v| = ${area} ≤ 容差 ${tolerance}）`,
-        check.path,
-        check.objectId,
-      )
-    }
-  }
+  /*
+   * v4 平面面的退化判定在 `validateCurveRefs` 里做：那里才拿得到边界折线的
+   * 顶点坐标（曲面现在引用曲线，不再有三个点引用可直接做叉积）。
+   */
 }
 
 function validateDocument(value: unknown): GeoIssue[] {
@@ -2362,15 +2792,17 @@ function validateDocument(value: unknown): GeoIssue[] {
   const version = value['version']
   if (version === undefined) {
     pushIssue(issues, 'geo-document-invalid', '缺少 version 字段', 'version')
-  } else if (version !== 3) {
+  } else if (version !== ARCH_DOCUMENT_VERSION) {
     pushIssue(
       issues,
       'geo-version-unsupported',
-      `不支持的文档版本：${String(version)}（只支持 3；v1/v2 文档请经 parseArchDocument 迁移）`,
+      `不支持的文档版本：${String(version)}（只支持 ${ARCH_DOCUMENT_VERSION}；` +
+        'v1/v2/v3 文档请经 parseArchDocument 迁移）',
       'version',
     )
-    // 版本不是 3 时 v2/v3 的图层/对象结构都不适用，继续检查只会产生
-    // “缺少 layers / layerId / 曲线缺坐标”的噪声，掩盖真正该做的事（迁移或升级客户端）。
+    // 版本不是 4 时 v1/v2/v3 的图层/对象结构都不适用，继续检查只会产生
+    // “缺少 layers / layerId / 曲线缺坐标/曲面缺曲线”的噪声，掩盖真正该做的事
+    // （迁移或升级客户端）。
     return issues
   }
 
@@ -2441,6 +2873,8 @@ function validateDocument(value: unknown): GeoIssue[] {
   }
 
   validateRefs(collection, issues)
+  validateCurveRefs(collection, tolerance, issues)
+  validateSurfaceRefs(collection, issues)
   validateCurveSources(collection, issues)
   validateGeometry(collection, tolerance, issues)
   return issues

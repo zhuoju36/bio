@@ -49,7 +49,7 @@ function roundTripDocument(): ArchDocument {
   const encoded = encodeMesh(cubeMesh().positions, cubeMesh().indices)
   return {
     format: 'bio-arch',
-    version: 3,
+    version: 4,
     units: 'm',
     tolerance: 1e-5,
     layers: [
@@ -80,7 +80,7 @@ function roundTripDocument(): ArchDocument {
 function curveDocument(): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 3,
+    version: 4,
     units: 'm',
     tolerance: 1e-6,
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
@@ -559,7 +559,7 @@ test('LINES 拓扑：孤立线段还原为 line；分叉告警并拆成独立线
   // 直线：两个端点本身也是 POINTS 对象，导入应复用它们。
   const lineDocument: ArchDocument = {
     format: 'bio-arch',
-    version: 3,
+    version: 4,
     units: 'm',
     tolerance: 1e-6,
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
@@ -632,23 +632,28 @@ test('节点 TRS 烘焙 + 交错 bufferView：POINTS 按世界坐标落点', () 
 test('不支持的对象：导出逐条告警并跳过，不伪造几何', () => {
   const document: ArchDocument = {
     format: 'bio-arch',
-    version: 3,
+    version: 4,
     units: 'm',
     tolerance: 1e-6,
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
     currentLayerId: 'ly-1',
-    counters: { point: 3, curve: 0, surface: 1, mesh: 0, annotation: 0, layer: 1 },
+    counters: { point: 3, curve: 1, surface: 1, mesh: 0, annotation: 0, layer: 1 },
     objects: [
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [1, 0, 0] },
       { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [0, 1, 0] },
       {
+        kind: 'polyline',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        points: [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+        closed: true,
+      },
+      {
         kind: 'planar-surface',
         id: 'sf-1',
         layerId: 'ly-1',
-        origin: 'pt-1',
-        u: 'pt-2',
-        v: 'pt-3',
+        boundaries: ['cv-1'],
       },
     ],
   }
@@ -658,10 +663,12 @@ test('不支持的对象：导出逐条告警并跳过，不伪造几何', () =>
     exported.warnings.join('；'),
   )
   const { json } = splitGlb(exported.bytes)
-  assert.equal(requireArray(json['nodes'], 'nodes').length, 3, '曲面不应产生 glTF node')
+  // 曲面不产生 node；但它引用的边界曲线是真实几何，会导出一个 node（3 点 + 1 曲线）。
+  assert.equal(requireArray(json['nodes'], 'nodes').length, 4, '曲面不应产生 glTF node')
   const imported = importGltf(exported.bytes)
   assert.equal(countByKind(imported.document, 'planar-surface'), 0)
   assert.equal(countByKind(imported.document, 'point'), 3)
+  assert.equal(countByKind(imported.document, 'polyline'), 1)
 })
 
 test('不合法文档导出直接抛 bio-gltf-invalid（不输出半份文件）', () => {

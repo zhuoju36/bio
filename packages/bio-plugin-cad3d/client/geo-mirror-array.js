@@ -123,6 +123,8 @@ const SUPPORTED_KINDS = Object.freeze([
   'loft-surface',
   'sweep-surface',
   'patch-surface',
+  'trimmed-surface',
+  'joined-surface',
   'mesh',
 ])
 
@@ -572,13 +574,25 @@ function mirroredNonPointFields(object, plane) {
 
 /* ───────────────────────── 选择 / 点引用 ───────────────────────── */
 
-/** 对象自身的点引用（不含 trimmed/offset 的来源链）；与 geo-transform 同规则。 */
-function directPointRefs(object) {
-  // v3 曲线自带坐标（数组）；只有字符串才是点引用，数组在这里被过滤掉。
-  const refs = (values) =>
+const CURVE_KINDS = new Set([
+  'line',
+  'polyline',
+  'circle',
+  'arc',
+  'ellipse',
+  'spline',
+  'nurbs-curve',
+  'trimmed-curve',
+  'offset-curve',
+])
+
+/** 对象自身引用的几何对象 id（v4 曲线引用 + v3 点引用）；与 geo-transform 同规则。 */
+function directGeometryRefs(object) {
+  const strings = (values) =>
     (Array.isArray(values) ? values : []).filter(
       (value) => typeof value === 'string' && value !== '',
     )
+  const refs = (values) => strings(values)
   switch (object?.kind) {
     case 'line':
       return refs([object.start, object.end])
@@ -593,41 +607,70 @@ function directPointRefs(object) {
     case 'spline':
       return refs(object.fitPoints)
     case 'planar-surface':
-      return [object.origin, object.u, object.v]
+      if (Array.isArray(object.boundaries)) return strings(object.boundaries)
+      return refs([object.origin, object.u, object.v])
     case 'extrude-surface':
     case 'revolve-surface':
-      return Array.isArray(object.profile) ? object.profile : []
+      return typeof object.profile === 'string' ? [object.profile] : strings(object.profile)
     case 'loft-surface':
-      return Array.isArray(object.sections) ? object.sections.flat() : []
+      return Array.isArray(object.sections) ? strings(object.sections) : []
     case 'sweep-surface':
-      return [
-        ...(Array.isArray(object.profile) ? object.profile : []),
-        ...(Array.isArray(object.path) ? object.path : []),
-      ]
+      if (typeof object.rail === 'string' || typeof object.profile === 'string') {
+        return strings([object.rail, object.profile])
+      }
+      return strings([...(object.profile ?? []), ...(object.path ?? [])])
     case 'patch-surface':
+      if (Array.isArray(object.boundaries) && object.boundaries.every((id) => typeof id === 'string')) {
+        return [...object.boundaries]
+      }
       return Array.isArray(object.boundaries) ? object.boundaries.flat() : []
+    case 'trimmed-surface':
+      return strings([object.source, ...(Array.isArray(object.cutters) ? object.cutters : [])])
+    case 'joined-surface':
+      return strings(object.sources)
     default:
       return []
   }
 }
 
-/** 收集对象依赖的点 id（trimmed/offset 递归到 source）；断链返回 false。 */
+/**
+ * 收集对象依赖的**可镜像几何对象**（点或 v4 曲线；来源曲面递归）。
+ *
+ * 与 geo-transform 的 collectGeometryTargets 同口径：坐标曲线自己进目标集，
+ * 旧点引用入参仍按点走；trimmed/joined 曲面的来源曲面继续往内。
+ */
 function collectPointTargets(document, object, targets, depth = 0) {
   if (object === undefined || object === null) return false
+  if (depth > MAX_CHAIN_DEPTH) return false
+  if (typeof object.id !== 'string') return false
   if (object.kind === 'point') {
-    if (typeof object.id !== 'string') return false
-    targets.add(object.id)
+    targets.set(object.id, object)
     return true
   }
-  if (object.kind === 'trimmed-curve' || object.kind === 'offset-curve') {
-    if (depth > MAX_CHAIN_DEPTH) return false
-    return collectPointTargets(document, findObject(document, object.source), targets, depth + 1)
+  if (CURVE_KINDS.has(object.kind)) {
+    if (object.kind === 'trimmed-curve' || object.kind === 'offset-curve') {
+      return collectPointTargets(document, findObject(document, object.source), targets, depth + 1)
+    }
+    const legacyRefs = directGeometryRefs(object)
+    if (legacyRefs.length > 0) {
+      for (const ref of legacyRefs) {
+        const point = findObject(document, ref)
+        if (point === undefined || point.kind !== 'point') return false
+        targets.set(point.id, point)
+      }
+      return true
+    }
+    targets.set(object.id, object)
+    return true
   }
-  for (const ref of directPointRefs(object)) {
-    if (typeof ref !== 'string' || ref === '') return false
-    const point = findObject(document, ref)
-    if (point === undefined || point.kind !== 'point') return false
-    targets.add(point.id)
+  for (const ref of directGeometryRefs(object)) {
+    const target = findObject(document, ref)
+    if (target === undefined) return false
+    if (target.kind === 'trimmed-surface' || target.kind === 'joined-surface') {
+      if (!collectPointTargets(document, target, targets, depth + 1)) return false
+      continue
+    }
+    if (!collectPointTargets(document, target, targets, depth + 1)) return false
   }
   return true
 }
@@ -724,33 +767,39 @@ export function buildMirrorPatches(document, ids, plane) {
   const kindIssue = checkMirrorKinds(document, selection.objects)
   if (kindIssue !== null) return fail(kindIssue)
 
-  const targets = new Set()
+  const targets = new Map()
   for (const object of selection.objects) {
     if (!collectPointTargets(document, object, targets)) {
-      return fail(`对象 ${object.id} 的引用链无法解析（缺少点或来源曲线），不能镜像。`)
+      return fail(`对象 ${object.id} 的引用链无法解析（缺少点/曲线或来源曲面），不能镜像。`)
     }
   }
 
   const patches = []
   const pointIds = []
-  for (const pointId of targets) {
-    const point = findObject(document, pointId)
-    if (point === undefined || point.kind !== 'point') {
-      return fail(`点 ${pointId} 已不存在，不能镜像。`)
+  const curveIds = []
+  for (const [targetId, target] of targets) {
+    if (target.kind === 'point') {
+      const reflected = isVec3(target.point) ? reflectPoint(target.point, normalized) : null
+      if (reflected === null) return fail(`点 ${targetId} 的坐标无效，不能镜像。`)
+      patches.push({ id: targetId, patch: { point: reflected } })
+      pointIds.push(targetId)
+      continue
     }
-    const reflected = isVec3(point.point) ? reflectPoint(point.point, normalized) : null
-    if (reflected === null) return fail(`点 ${pointId} 的坐标无效，不能镜像。`)
-    patches.push({ id: pointId, patch: { point: reflected } })
-    pointIds.push(pointId)
+    // v3/v4 曲线的坐标字段直接在补丁里反射（与 geo-transform 同口径）。
+    const coordinate = mirroredCoordinateCurveFields(target, normalized)
+    if (coordinate === null) return fail(`曲线 ${targetId}（${target.kind}）的坐标无效，不能镜像。`)
+    patches.push({ id: targetId, patch: coordinate })
+    curveIds.push(targetId)
   }
 
-  const patchedIds = [...pointIds]
+  const patchedIds = [...pointIds, ...curveIds]
   // 选中对象与 trimmed/offset 来源链都要补自身字段；同一个来源只补一次，
   // 避免选中对象恰好也是另一条修剪曲线的来源时写两条相同 patch。
   for (const object of mirrorPatchTargetsOf(document, selection.objects)) {
     const extra = mirroredNonPointFields(object, normalized)
     if (!extra.ok) return extra
     if (Object.keys(extra.fields).length === 0) continue
+    if (patchedIds.includes(object.id)) continue
     patches.push({ id: object.id, patch: extra.fields })
     patchedIds.push(object.id)
   }

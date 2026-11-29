@@ -115,7 +115,7 @@ function validObjects(): GeoObjectDef[] {
 function createDocument(objects: readonly unknown[]): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 3,
+    version: 4,
     units: 'm',
     tolerance: 1e-6,
     layers: [{ ...DEFAULT_LAYER }],
@@ -452,12 +452,12 @@ test('迁移：老 v2 缺 counters.annotation 打开补 0；直接校验仍报�
   // 直接校验 v2 先报版本错误（迁移只发生在 parseArchDocument）。
   assert.ok(issueCodes(oldV2).includes('geo-version-unsupported'))
   // v3 文档缺 counters.annotation 仍由校验器报计数器错误（写闸门不静默补字段）。
-  const v3MissingCounter = { ...raw, version: 3, counters }
+  const v3MissingCounter = { ...raw, version: 4, counters }
   assert.ok(issueCodes(v3MissingCounter).includes('geo-counters-invalid'))
   const parsed = parseArchDocument(oldV2)
   assert.equal(parsed.ok, true)
   if (!parsed.ok) return
-  assert.equal(parsed.document.version, 3)
+  assert.equal(parsed.document.version, 4)
   assert.equal(parsed.document.counters.annotation, 0)
   // 编号不回收：缺失计数补 0 后，新建注释从 an-1 起（与打开老文件的语义一致）。
   assert.equal(nextGeoObjectId('text', parsed.document.counters), 'an-1')
@@ -473,7 +473,7 @@ test('迁移：老 v2 缺 counters.annotation 打开补 0；直接校验仍报�
   const migrated = parseArchDocument(oldV1)
   assert.equal(migrated.ok, true)
   if (!migrated.ok) return
-  assert.equal(migrated.document.version, 3)
+  assert.equal(migrated.document.version, 4)
   assert.equal(migrated.document.counters.annotation, 0)
   assert.equal(migrated.document.layers.length, 1)
 })

@@ -15,6 +15,7 @@
  */
 
 import {
+  ARCH_DOCUMENT_VERSION,
   encodeMesh,
   hasGeoErrors,
   nextGeoObjectId,
@@ -857,7 +858,7 @@ export function import3dm(bytes: Uint8Array): Import3dmResult {
 
   const document: ArchDocument = {
     format: 'bio-arch',
-    version: 3,
+    version: ARCH_DOCUMENT_VERSION,
     units: 'm',
     tolerance: DEFAULT_TOLERANCE,
     layers: importedLayers.layers,
