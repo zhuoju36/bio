@@ -31,6 +31,12 @@ import {
 import { cplaneDetailText } from './geo-cplane.js'
 import { isValidCPlaneName } from './geo-cplane-store.js'
 import {
+  groupNamesInDocument,
+  isValidGroupName,
+  suggestGroupName,
+} from './geo-groups.js'
+import { isValidViewName } from './geo-view-store.js'
+import {
   NURBS_DEFAULT_DEGREE,
   clampedUniformKnots,
   nurbsDegreeLimit,
@@ -169,6 +175,15 @@ export const GEO_CPLANE_SAVE_DIALOG_ID = 'bio-plugin-cad3d.cplane.save'
 
 /** 命名工作平面：管理（加载/删除）对话框稳定 id（M7/P198）。 */
 export const GEO_CPLANE_MANAGE_DIALOG_ID = 'bio-plugin-cad3d.cplane.manage'
+
+/** 编组对话框稳定 id（P212）。 */
+export const GEO_GROUP_DIALOG_ID = 'bio-plugin-cad3d.geo.group'
+
+/** 命名视图：保存对话框稳定 id（P212）。 */
+export const GEO_VIEW_SAVE_DIALOG_ID = 'bio-plugin-cad3d.view.save'
+
+/** 命名视图：管理（加载/删除）对话框稳定 id（P212）。 */
+export const GEO_VIEW_MANAGE_DIALOG_ID = 'bio-plugin-cad3d.view.manage'
 
 /** 脚本对话框的“填入示例”：只建 3 个点，不引用任何既有 id，任何文档都能跑通。 */
 export const GEO_SCRIPT_SAMPLE = JSON.stringify(
@@ -324,15 +339,17 @@ export const GEO_DIALOG_STYLES = `
 .bio-geo-btn-primary:hover {
   background: var(--bio-accent-text);
 }
-/* 命名工作平面：管理列表（行内名称 + 加载/删除）。 */
-.bio-geo-cplane-list {
+/* 命名工作平面 / 命名视图：管理列表（行内名称 + 加载/删除）。 */
+.bio-geo-cplane-list,
+.bio-geo-view-list {
   display: flex;
   flex-direction: column;
   gap: var(--bio-space-1);
   max-height: 280px;
   overflow: auto;
 }
-.bio-geo-cplane-row {
+.bio-geo-cplane-row,
+.bio-geo-view-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -342,10 +359,12 @@ export const GEO_DIALOG_STYLES = `
   border-radius: var(--bio-radius-sm);
   background: var(--bio-panel);
 }
-.bio-geo-cplane-row:hover {
+.bio-geo-cplane-row:hover,
+.bio-geo-view-row:hover {
   border-color: var(--bio-line-hover);
 }
-.bio-geo-cplane-name {
+.bio-geo-cplane-name,
+.bio-geo-view-name {
   display: flex;
   align-items: center;
   gap: var(--bio-space-1);
@@ -356,7 +375,8 @@ export const GEO_DIALOG_STYLES = `
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.bio-geo-cplane-badge {
+.bio-geo-cplane-badge,
+.bio-geo-view-badge {
   flex: none;
   padding: 0 var(--bio-space-1);
   border: 1px solid var(--bio-accent-border);
@@ -364,12 +384,14 @@ export const GEO_DIALOG_STYLES = `
   color: var(--bio-accent-text);
   font-size: var(--bio-font-xs);
 }
-.bio-geo-cplane-actions {
+.bio-geo-cplane-actions,
+.bio-geo-view-actions {
   display: flex;
   flex: none;
   gap: var(--bio-space-1);
 }
-.bio-geo-cplane-empty {
+.bio-geo-cplane-empty,
+.bio-geo-view-empty {
   margin: 0;
   padding: var(--bio-space-2);
   border: 1px dashed var(--bio-line);
@@ -3783,6 +3805,357 @@ export function openCPlaneManageDialog(api, options = {}) {
       return
     }
     for (const entry of planes) addRow(entry)
+  }
+
+  render()
+  return { ok: true, opened: true }
+}
+
+/* ─────────────────────── 编组（P212） ─────────────────────── */
+
+/**
+ * 打开「编组」对话框：给当前选择命名一个组。
+ *
+ * 名称默认取第一个未占用的「组 N」；与已有组同名时会先提示“并入该组”，
+ * 用户再点一次才提交——避免手快点确定就把两批对象悄悄并成一组。
+ *
+ * @param {object} api
+ * @param {{
+ *   document: object,
+ *   selectionText?: string,
+ *   perform: (name:string) => Promise<object>|object,
+ *   onSaved?: (result:object) => void,
+ * }} options
+ */
+export function openGroupDialog(api, options = {}) {
+  const document = options.document
+  const existingGroups = groupNamesInDocument(document)
+  const shell = openDialogShell(api, {
+    id: GEO_GROUP_DIALOG_ID,
+    title: '编组',
+    description: '把选中的对象命名为一个组；组只是用户命名集合，不改变图层归属。',
+    dialogKind: 'group',
+    actionText: '编组',
+    hintText:
+      `${options.selectionText ?? '当前选择'}。名称 1–64 字符；` +
+      '与已有组同名会并入该组；一次批量更新 = 一条 undo，选择保留。',
+    fields: [
+      {
+        key: 'name',
+        label: '组名',
+        param: 'name',
+        value: suggestGroupName(document),
+        inputMode: 'text',
+        placeholder: '例如：组A',
+      },
+    ],
+    submitText: '编组',
+    busyText: '编组中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  let mergeArmed = false
+  // 改名后必须重新确认：否则确认了 A、再改成 B 提交会“顺手”并进 B。
+  shell.inputs[0]?.addEventListener('input', () => {
+    mergeArmed = false
+    shell.submitButton.textContent = '编组'
+  })
+
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'name',
+        label: '组名',
+        parse: (text) => (typeof text === 'string' ? text : ''),
+      },
+    ],
+    validate: (values) => {
+      if (!isValidGroupName(values.name)) {
+        return { message: '组名必须是 1–64 字符、非空且不含控制字符。', index: 0 }
+      }
+      const normalized = values.name.trim().toLowerCase()
+      const existing = existingGroups.find((name) => name.toLowerCase() === normalized)
+      if (existing !== undefined && mergeArmed !== true) {
+        mergeArmed = true
+        shell.submitButton.textContent = '并入该组'
+        return {
+          message: `已存在同名组「${existing}」；再点一次「并入该组」会把选中对象并进去。`,
+          index: 0,
+        }
+      }
+      return null
+    },
+    perform: (values) => options.perform(values.name.trim()),
+    onSuccess: (result) => {
+      options.onSaved?.(result)
+      const name = result?.name ?? ''
+      api.notify?.(`已编组「${name}」：${result?.count ?? 0} 个对象（一条 undo）。`, 'info')
+    },
+    actionText: '编组',
+    submitText: '编组',
+    busyText: '编组中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/* ─────────────────────── 命名视图（P212） ─────────────────────── */
+
+/**
+ * 打开「保存视图」对话框：把当前相机 + 显示模式存到本机 localStorage。
+ *
+ * @param {object} api
+ * @param {{
+ *   store: {find:Function, save:Function},
+ *   activeName?: string|null,
+ *   getCamera: () => object|null,
+ *   getDisplayMode?: () => string,
+ *   onSaved?: (result:object) => void,
+ * }} options
+ */
+export function openNamedViewSaveDialog(api, options = {}) {
+  const store = options.store
+  if (
+    store === null ||
+    typeof store !== 'object' ||
+    typeof store.find !== 'function' ||
+    typeof store.save !== 'function'
+  ) {
+    const message = '命名视图存储尚未就绪，无法保存视图。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const currentName =
+    typeof options.activeName === 'string' && options.activeName !== ''
+      ? options.activeName
+      : ''
+  const shell = openDialogShell(api, {
+    id: GEO_VIEW_SAVE_DIALOG_ID,
+    title: '保存视图',
+    description:
+      '把当前相机（位置/目标/up/视场角/缩放）与显示模式保存为命名视图；' +
+      '只写本机浏览器（localStorage），不写模型文档、不占 undo。',
+    dialogKind: 'view-save',
+    actionText: '保存视图',
+    hintText:
+      '名称 1–64 字符；重名会先提示覆盖。加载后状态栏显示「视图：<name>」，' +
+      '预设顶/前/右视图不会覆盖命名视图。',
+    fields: [
+      {
+        key: 'name',
+        label: '名称',
+        param: 'name',
+        value: currentName,
+        inputMode: 'text',
+        placeholder: '例如：视角1',
+      },
+    ],
+    submitText: '保存',
+    busyText: '保存中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  let overwriteArmed = false
+  shell.inputs[0]?.addEventListener('input', () => {
+    overwriteArmed = false
+    shell.submitButton.textContent = '保存'
+  })
+
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'name',
+        label: '名称',
+        parse: (text) => (typeof text === 'string' ? text : ''),
+      },
+    ],
+    validate: (values) => {
+      if (!isValidViewName(values.name)) {
+        return { message: '视图名称必须是 1–64 字符、非空且不含控制字符。', index: 0 }
+      }
+      const existing = store.find(values.name)
+      if (existing?.ok === true && existing.found === true && overwriteArmed !== true) {
+        overwriteArmed = true
+        shell.submitButton.textContent = '覆盖保存'
+        return {
+          message: `已存在同名视图「${existing.entry.name}」；再点一次「覆盖保存」将覆盖旧视图。`,
+          index: 0,
+        }
+      }
+      return null
+    },
+    perform: (values) => {
+      const camera = typeof options.getCamera === 'function' ? options.getCamera() : null
+      if (camera === null || camera === undefined) {
+        return { ok: false, message: '三维视口尚未就绪，无法保存视图。' }
+      }
+      const displayMode =
+        typeof options.getDisplayMode === 'function' ? options.getDisplayMode() : undefined
+      return store.save(values.name, camera, displayMode)
+    },
+    onSuccess: (result) => {
+      options.onSaved?.(result)
+      const name = result?.entry?.name ?? ''
+      api.notify?.(
+        result?.overwritten === true
+          ? `已覆盖保存视图「${name}」。`
+          : `已保存视图「${name}」。`,
+        'info',
+      )
+    },
+    actionText: '保存视图',
+    submitText: '保存',
+    busyText: '保存中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「管理视图」对话框：本机已保存视图列表 + 加载/删除。
+ *
+ * 列表每次操作后**就地重绘**（不关窗），空列表给空状态而不是空白面板。
+ * 加载成功即关闭窗口（用户已经看到相机与状态栏变化）；删除留在窗口里继续管理。
+ *
+ * @param {object} api
+ * @param {{
+ *   store: { list:Function, load:Function, remove:Function },
+ *   activeName?: string|null,
+ *   onLoad?: (name:string) => object,
+ *   onDelete?: (name:string) => object,
+ * }} options
+ */
+export function openNamedViewManageDialog(api, options = {}) {
+  const store = options.store
+  if (
+    store === null ||
+    typeof store !== 'object' ||
+    typeof store.list !== 'function' ||
+    typeof store.load !== 'function' ||
+    typeof store.remove !== 'function'
+  ) {
+    const message = '命名视图存储尚未就绪，无法管理视图。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const activeName =
+    typeof options.activeName === 'string' && options.activeName !== ''
+      ? options.activeName
+      : null
+  const shell = openDialogShell(api, {
+    id: GEO_VIEW_MANAGE_DIALOG_ID,
+    title: '管理视图',
+    description: '加载或删除本机保存的命名视图（localStorage）。',
+    dialogKind: 'view-manage',
+    actionText: '管理视图',
+    hintText: '加载会立即恢复相机与显示模式；删除只影响本机保存，不改变当前视图。',
+    fields: [],
+    submitText: '关闭',
+    busyText: '处理中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  // 这个窗口只有列表与行内按钮，没有表单要提交：去掉主按钮，关闭走取消键。
+  shell.submitButton.remove()
+  shell.cancelButton.textContent = '关闭'
+
+  const list = shell.doc.createElement('div')
+  list.className = 'bio-geo-view-list'
+  list.setAttribute('data-role', 'view-list')
+  shell.form.insertBefore(list, shell.error)
+
+  function showError(message) {
+    shell.error.textContent = message
+    shell.error.hidden = false
+  }
+
+  function addRow(entry) {
+    const row = shell.doc.createElement('div')
+    row.className = 'bio-geo-view-row'
+    row.setAttribute('data-view-name', entry.name)
+
+    const name = shell.doc.createElement('span')
+    name.className = 'bio-geo-view-name'
+    const nameText = shell.doc.createElement('span')
+    nameText.textContent = entry.name
+    name.append(nameText)
+    if (activeName !== null && entry.name.toLowerCase() === activeName.toLowerCase()) {
+      const badge = shell.doc.createElement('span')
+      badge.className = 'bio-geo-view-badge'
+      badge.setAttribute('data-role', 'view-current')
+      badge.textContent = '当前'
+      name.append(badge)
+    }
+
+    const actions = shell.doc.createElement('div')
+    actions.className = 'bio-geo-view-actions'
+
+    const loadButton = shell.doc.createElement('button')
+    loadButton.type = 'button'
+    loadButton.className = 'bio-geo-btn'
+    loadButton.textContent = '加载'
+    loadButton.setAttribute('data-action', 'view-load')
+    loadButton.setAttribute('data-view-name', entry.name)
+    loadButton.addEventListener('click', () => {
+      const result = options.onLoad?.(entry.name) ?? store.load(entry.name)
+      if (result?.ok !== true) {
+        showError(
+          typeof result?.message === 'string' && result.message !== ''
+            ? result.message
+            : `加载视图「${entry.name}」失败。`,
+        )
+        return
+      }
+      shell.handle.close()
+    })
+
+    const deleteButton = shell.doc.createElement('button')
+    deleteButton.type = 'button'
+    deleteButton.className = 'bio-geo-btn'
+    deleteButton.textContent = '删除'
+    deleteButton.setAttribute('data-action', 'view-delete')
+    deleteButton.setAttribute('data-view-name', entry.name)
+    deleteButton.addEventListener('click', () => {
+      const result = options.onDelete?.(entry.name) ?? store.remove(entry.name)
+      if (result?.ok !== true) {
+        showError(
+          typeof result?.message === 'string' && result.message !== ''
+            ? result.message
+            : `删除视图「${entry.name}」失败。`,
+        )
+        return
+      }
+      render()
+    })
+
+    actions.append(loadButton, deleteButton)
+    row.append(name, actions)
+    list.append(row)
+  }
+
+  function render() {
+    list.textContent = ''
+    shell.error.hidden = true
+    const result = store.list()
+    if (result?.ok !== true) {
+      showError(
+        typeof result?.message === 'string' && result.message !== ''
+          ? result.message
+          : '读取本机命名视图失败。',
+      )
+      return
+    }
+    const views = Array.isArray(result.views) ? result.views : []
+    if (views.length === 0) {
+      const empty = shell.doc.createElement('p')
+      empty.className = 'bio-geo-view-empty'
+      empty.setAttribute('data-role', 'view-empty')
+      empty.textContent = '还没有保存的命名视图。用「保存视图…」把当前相机存起来。'
+      list.append(empty)
+      return
+    }
+    for (const entry of views) addRow(entry)
   }
 
   render()

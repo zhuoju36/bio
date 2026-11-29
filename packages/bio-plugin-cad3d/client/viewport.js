@@ -831,11 +831,14 @@ export function createSolidViewportPanel(session, options = {}) {
         fit,
         /** 顶/前/右/等轴标准视图；未知名字返回 null。 */
         setView,
-        /** 当前相机状态（验收脚本判断标准视图是否生效）。 */
+        /** 当前相机状态（验收脚本判断标准视图是否生效；P212 起含 fov/zoom/投影）。 */
         cameraState: () => ({
           position: camera.position.toArray(),
           target: controls.target.toArray(),
           up: camera.up.toArray(),
+          fov: camera.fov,
+          zoom: camera.zoom,
+          projection: camera.isOrthographicCamera === true ? 'orthographic' : 'perspective',
         }),
         isMounted: () => true,
         /** 屏幕坐标拾取实体；返回 `{bodyId, faceId, triangleIndex, distance}` 或 null。 */

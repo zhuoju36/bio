@@ -1905,7 +1905,7 @@ function averageOf(points) {
  *
  * @returns {null | {
  *   id: string, kind: string, kindLabel: string, name: string, visible: boolean,
- *   locked: boolean, layerId: string, layerName: string, color?: string,
+ *   locked: boolean, layerId: string, layerName: string, group: string, color?: string,
  *   position?: number[], start?: number[], through?: number[], end?: number[],
  *   center?: number[], normal?: number[]|null, radius?: number, sweep?: number,
  *   majorRadius?: number, minorRadius?: number, rotation?: number,
@@ -1929,6 +1929,8 @@ export function describeObject(document, id, extras = {}) {
     locked: effective.locked,
     layerId: typeof object.layerId === 'string' ? object.layerId : '',
     layerName: typeof layer?.name === 'string' ? layer.name : '',
+    // 用户编组（P212）借 style.group 承载；空串 = 无组。
+    group: typeof style.group === 'string' ? style.group.trim() : '',
   }
   if (effective.color !== undefined) summary.color = effective.color
   if (object.kind === 'point') {
