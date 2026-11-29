@@ -64,6 +64,9 @@ export const SOLID_WORKER_OPS = [
   'geo-curve-control-points',
   'geo-curve-set-poles',
   'geo-curve-set-weights',
+  // 节点编辑（P218）：插入/删除节点，同一 curveId 重建，返回编辑后的控制点。
+  'geo-curve-insert-knot',
+  'geo-curve-remove-knot',
   // 曲线编辑（M2b）：求交 / 分割 / 修剪 / 偏移，都只产生新 id、不动源曲线。
   'geo-curve-intersect',
   'geo-curve-split',
@@ -261,6 +264,25 @@ export interface SetGeoCurvePolesPayload {
 export interface SetGeoCurveWeightsPayload {
   readonly curveId: string
   readonly edits: readonly GeoCurveWeightEdit[]
+}
+
+/**
+ * 插入节点（P218）：`u` 是曲线参数（不是归一化参数），`times` 缺省 1。
+ *
+ * worker 用 `parseGeoCurveKnotInsert` 复核结构，再按曲线数据判 u 区间与
+ * times <= degree。
+ */
+export interface InsertGeoCurveKnotPayload {
+  readonly curveId: string
+  readonly u: number
+  readonly times?: number
+}
+
+/** 删除节点（P218）：`index` 是 1 基 distinct 节点下标，`times` 缺省 1。 */
+export interface RemoveGeoCurveKnotPayload {
+  readonly curveId: string
+  readonly index: number
+  readonly times?: number
 }
 
 export interface IntersectGeoCurvesPayload {

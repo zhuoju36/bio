@@ -49,6 +49,7 @@ import type {
   GeoCurveInfo,
   GeoCurveIntersection,
   GeoCurveKernel,
+  GeoCurveKnotEditResult,
   GeoCurvePoleEdit,
   GeoCurveProjection,
   GeoCurveSegment,
@@ -578,6 +579,30 @@ export class SolidKernelClient
     edits: readonly GeoCurveWeightEdit[],
   ): Promise<GeoCurveInfo> {
     return this.#enqueue<GeoCurveInfo>('geo-curve-set-weights', { curveId, edits })
+  }
+
+  async insertGeoCurveKnot(
+    curveId: GeoCurveId,
+    u: number,
+    times?: number,
+  ): Promise<GeoCurveKnotEditResult> {
+    // 不把 times=undefined 塞进 payload：worker 的解析器按缺省 1 处理，
+    // 显式传 undefined 会让 JSON 序列化后多一个无意义字段。
+    return this.#enqueue<GeoCurveKnotEditResult>(
+      'geo-curve-insert-knot',
+      times === undefined ? { curveId, u } : { curveId, u, times },
+    )
+  }
+
+  async removeGeoCurveKnot(
+    curveId: GeoCurveId,
+    index: number,
+    times?: number,
+  ): Promise<GeoCurveKnotEditResult> {
+    return this.#enqueue<GeoCurveKnotEditResult>(
+      'geo-curve-remove-knot',
+      times === undefined ? { curveId, index } : { curveId, index, times },
+    )
   }
 
   async tessellateGeoCurve(
