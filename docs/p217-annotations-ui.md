@@ -6,8 +6,8 @@
 
 ## 1. 结果
 
-「注释」页从 P213 的空态页变成 **4 组 / 7 条命令**，CAD 命令总数 114 → 121，
-功能区总数 117 → 124（含 3 条宿主命令）。
+「注释」页从 P213 的空态页变成 **4 组 / 7 条命令**，CAD 命令总数 116 → 123，
+功能区总数 119 → 126（含 3 条宿主命令；P221 的两条 NURBS 节点命令保留）。
 
 | 组 | 顺序 | 命令 id | 交互 |
 |---|---|---|---|
@@ -77,15 +77,22 @@
 | 检查 | 结果 |
 |---|---|
 | `pnpm run build` | 0 |
-| `node --test packages/bio-plugin-cad3d/client/test/*.test.js` | **613 pass / 0 fail**（新增 15：注释解析/绘制/测量 11 + 命令表 4；既有 598 条更新布局/过滤器计数后不回归） |
+| `node --test packages/bio-plugin-cad3d/client/test/*.test.js` | **624 pass / 0 fail**（P217 新增 15：注释解析/绘制/测量 11 + 命令表 4；P221 的 11 条与既有 598 条随 rebase 保留） |
 | `pnpm run typecheck` | 0 |
 | `pnpm run check:styles` | 新增违规 **0** |
 | `docs/ui-mockups/real/p217-acceptance.mjs` | **PASS 89 / 89** 断言，0 pageerror / 0 非预期 console error / 0 原生 dialog；截图 `/tmp/p217-01..08-*.png` |
-| `docs/ui-mockups/real/p209-acceptance.mjs` / `p212-acceptance.mjs` | 未通过（在 P213 之后仍点击已删除的 `model` 页签；历史遗留，与本任务无关，见 §5） |
+| `docs/ui-mockups/real/p222-acceptance.mjs` | **PASS 97 / 97**（P221 NURBS 节点编辑，rebase 后回归） |
+| `docs/ui-mockups/real/p225-acceptance.mjs` | **PASS 62 / 62**（P224 免责声明/导出提示，rebase 后回归） |
+| `docs/ui-mockups/real/p212-acceptance.mjs` | **PASS 86 / 86**（main 已迁移 10 标签脚本） |
+| `docs/ui-mockups/real/p209-acceptance.mjs` | **PASS 72 / 72**（main 已迁移 10 标签脚本） |
 
 P217 验收覆盖：点数不足禁用原因、注释页 4 组 7 命令/无空态、尺寸标签/线段/数值、
 精度/覆盖文字编辑、移动引用点跟随、文字/引线/标高、距离/角度/面积数值与零写入、
 隐藏/锁定、保存→新建→打开恢复、删除一条 undo。
+
+> rebase 说明：本分支已变基到 main（含 P221 NURBS 节点命令与 P224 合规提示），
+> 注释页 7 条追加在原有 119 条之后，P221 的 `insert-knot/remove-knot` 与
+> `EXPORT_LEGAL_NOTICE` 均保留；p209/p212 使用 main 的 `ribbon-helper.mjs` 迁移版本。
 
 ## 5. 偏差与限制
 
@@ -99,7 +106,5 @@ P217 验收覆盖：点数不足禁用原因、注释页 4 组 7 命令/无空�
   拾取”）。
 - **覆盖文字清空**：P216 补丁不能删除 `textOverride` 字段，编辑时对话框会阻止“把已有覆盖
   文字清空”，提示保留或输入新值。
-- **p209/p212 验收脚本**：P213 已删除 `model` 页签，但两份脚本仍 `switchTab('model')`，
-  在到达本任务功能前就超时；本次按所有权未改其脚本。
 - **剖切符号**：P213 空态文案里提过“剖切符号”，P217 只实现尺寸/文字/引线/标高与测量，
   剖切符号不在本任务命令清单内。
