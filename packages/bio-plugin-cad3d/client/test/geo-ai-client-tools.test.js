@@ -1,11 +1,15 @@
 /**
- * M8/P189：三维 CAD **客户端 AI 工具表**的契约测试（Node，无 DOM / 无 three）。
+ * M8/P189 + P194：三维 CAD **客户端 AI 工具表**的契约测试（Node，无 DOM / 无 three）。
  *
  * 重点钉住：
- *  - 工具表 ≥10、全部 `cad.*`、impact 分类与必填参数形状；
+ *  - 工具表 29 条（10 条基础 + 阶段 1 的曲线/变换/图层/选择）、全部 `cad.*`、
+ *    impact 分类与必填参数形状；
  *  - 创建类工具走哪个会话 API、请求体长什么样、返回值是不是只有摘要；
- *  - 删除的 `impact` 必须是 `irreversible`（确认由注册表/AI agent 负责）；
+ *  - 删除的 `impact` 必须是 `irreversible`（确认由注册表/AI agent 负责），
+ *    图层删除则是可 undo 的 `reversible`；
  *  - 参数/语义错误返回 `{ ok:false, error }`，不抛异常、不伪造 id；
+ *  - 阶段 1 的曲线编辑/变换/图层/选择：命令层纯函数收到什么参数、曲线内核会话
+ *    被怎么调用（求交/投影）、失败原文是否透传；
  *  - `cad.run_script` 的 actions 原样交给 `session.script()`（即 `/api/geo/script`
  *    的 `{actions}` 请求体）；
  *  - 纯逻辑：在 Node 里没有 `window`/`document` 也能导入并执行。
@@ -43,9 +47,18 @@ function makeDocument(objects = [], counters = {}) {
  * 假会话：记录调用参数，按“成功”返回最小结果。
  *
  * 刻意不实现 `geo-session` 的完整状态机——这里测的是工具表“调了什么”，
- * 服务端语义由 `geo-session.test.js` / 真机验收覆盖。
+ * 服务端语义由 `geo-session.test.js` / 真机验收覆盖。阶段 1（P194）补上
+ * updateBatch / 图层写入口 / selectMany / undo，并允许每个用例指定
+ * createBatch 返回的 id（复制要对账预测 id，分割要拿到 N+1 段）。
  */
-function createMockSession({ document = makeDocument(), loaded = true } = {}) {
+function createMockSession({
+  document = makeDocument(),
+  loaded = true,
+  createBatchIds = ['pt-1', 'pt-2', 'cv-1'],
+  createId = 'cv-1',
+  updateBatchIds,
+  deleteLayerResult,
+} = {}) {
   const calls = []
   let state = {
     document,
@@ -64,21 +77,30 @@ function createMockSession({ document = makeDocument(), loaded = true } = {}) {
       calls.push({ method: 'createBatch', payloads })
       return {
         ok: true,
-        ids: ['pt-1', 'pt-2', 'cv-1'],
+        ids: [...createBatchIds],
         document,
         history: { ...HISTORY },
       }
     },
     async create(payload) {
       calls.push({ method: 'create', payload })
-      return { ok: true, id: 'cv-1', document, history: { ...HISTORY } }
+      return { ok: true, id: createId, document, history: { ...HISTORY } }
+    },
+    async updateBatch(patches) {
+      calls.push({ method: 'updateBatch', patches })
+      return {
+        ok: true,
+        ids: updateBatchIds ?? patches.map((entry) => entry.id),
+        document,
+        history: { ...HISTORY },
+      }
     },
     async script(actions) {
       calls.push({ method: 'script', actions })
       const deleteAction = actions.find((action) => action.op === 'delete')
       return {
         ok: true,
-        ids: [],
+        ids: actions.some((action) => action.op === 'create') ? ['cv-9'] : [],
         results: actions.map((action) => ({
           op: action.op,
           ids: action.op === 'delete' ? [...(deleteAction?.ids ?? [])] : [],
@@ -86,6 +108,42 @@ function createMockSession({ document = makeDocument(), loaded = true } = {}) {
         document,
         history: { ...HISTORY },
       }
+    },
+    async createLayer(input) {
+      calls.push({ method: 'createLayer', input })
+      return { ok: true, id: 'ly-2', document, history: { ...HISTORY } }
+    },
+    async updateLayer(id, patch) {
+      calls.push({ method: 'updateLayer', id, patch })
+      return { ok: true, document, history: { ...HISTORY } }
+    },
+    async deleteLayer(id, options) {
+      calls.push({ method: 'deleteLayer', id, options })
+      if (deleteLayerResult !== undefined) return deleteLayerResult
+      return {
+        ok: true,
+        deleted: id,
+        moved: [],
+        document,
+        history: { ...HISTORY },
+      }
+    },
+    async setCurrentLayer(id) {
+      calls.push({ method: 'setCurrentLayer', id })
+      return { ok: true, document, history: { ...HISTORY } }
+    },
+    async assignLayer(ids, layerId) {
+      calls.push({ method: 'assignLayer', ids, layerId })
+      return { ok: true, ids: [...ids], document, history: { ...HISTORY } }
+    },
+    selectMany(ids) {
+      calls.push({ method: 'selectMany', ids: [...ids] })
+      state = { ...state, selectedIds: [...ids], selectedId: ids[0] ?? null }
+      return state.selectedId
+    },
+    async undo() {
+      calls.push({ method: 'undo' })
+      return { ok: true, document, history: { ...HISTORY } }
     },
   }
   return session
@@ -107,9 +165,9 @@ async function call(byName, name, args) {
 
 /* ───────────────────────── 工具表形状 ───────────────────────── */
 
-test('工具表：≥10 条、全部 cad.*、字段形状符合 ClientToolDescriptor', () => {
+test('工具表：29 条、全部 cad.*、字段形状符合 ClientToolDescriptor', () => {
   const { tools } = table({ session: createMockSession() })
-  assert.ok(tools.length >= 10, `工具数应 ≥10，实际 ${tools.length}`)
+  assert.equal(tools.length, 29, `工具数应为 29（10 + 阶段 1 的 19），实际 ${tools.length}`)
   for (const tool of tools) {
     assert.equal(typeof tool.name, 'string')
     assert.ok(tool.name.startsWith('cad.'), `${tool.name} 应以 cad. 开头`)
@@ -142,9 +200,31 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
       'cad.delete_objects',
       'cad.run_script',
       'cad.get_selection',
+      // 阶段 1（P194）：曲线编辑
+      'cad.create_arc',
+      'cad.create_ellipse',
+      'cad.offset_curve',
+      'cad.trim_curve',
+      'cad.split_curve',
+      'cad.join_curves',
+      'cad.project_point',
+      'cad.intersect_curves',
+      // 阶段 1：变换
+      'cad.move_objects',
+      'cad.rotate_objects',
+      'cad.scale_objects',
+      'cad.copy_objects',
+      // 阶段 1：图层 / 选择
+      'cad.list_layers',
+      'cad.create_layer',
+      'cad.update_layer',
+      'cad.set_current_layer',
+      'cad.assign_layer',
+      'cad.delete_layer',
+      'cad.select_objects',
     ],
   )
-  for (const name of ['cad.get_state', 'cad.list_objects', 'cad.get_selection']) {
+  for (const name of ['cad.get_state', 'cad.list_objects', 'cad.get_selection', 'cad.list_layers']) {
     assert.equal(byName.get(name).impact, 'read', `${name} 应为 read`)
   }
   assert.equal(byName.get('cad.delete_objects').impact, 'irreversible')
@@ -155,6 +235,24 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
     'cad.create_spline',
     'cad.create_extrude_surface',
     'cad.run_script',
+    'cad.create_arc',
+    'cad.create_ellipse',
+    'cad.offset_curve',
+    'cad.trim_curve',
+    'cad.split_curve',
+    'cad.join_curves',
+    'cad.project_point',
+    'cad.intersect_curves',
+    'cad.move_objects',
+    'cad.rotate_objects',
+    'cad.scale_objects',
+    'cad.copy_objects',
+    'cad.create_layer',
+    'cad.update_layer',
+    'cad.set_current_layer',
+    'cad.assign_layer',
+    'cad.delete_layer',
+    'cad.select_objects',
   ]) {
     assert.equal(byName.get(name).impact, 'reversible', `${name} 应为 reversible`)
   }
@@ -177,10 +275,38 @@ test('参数表：必填项按工具语义声明（ParamShape 的 required）', 
   assert.deepEqual(requiredOf('cad.create_extrude_surface'), ['profile', 'vector'])
   assert.deepEqual(requiredOf('cad.delete_objects'), ['ids'])
   assert.deepEqual(requiredOf('cad.run_script'), ['actions'])
+  // 阶段 1（P194）。
+  assert.deepEqual(requiredOf('cad.list_layers'), [])
+  assert.deepEqual(requiredOf('cad.create_arc'), ['end', 'start', 'through'])
+  assert.deepEqual(requiredOf('cad.create_ellipse'), ['center', 'majorRadius', 'minorRadius'])
+  assert.deepEqual(requiredOf('cad.offset_curve'), ['distance', 'id'])
+  assert.deepEqual(requiredOf('cad.trim_curve'), ['end', 'id', 'start'])
+  assert.deepEqual(requiredOf('cad.split_curve'), ['id', 'parameters'])
+  assert.deepEqual(requiredOf('cad.join_curves'), ['ids'])
+  assert.deepEqual(requiredOf('cad.project_point'), ['curveId', 'pointId'])
+  assert.deepEqual(requiredOf('cad.intersect_curves'), ['idA', 'idB'])
+  assert.deepEqual(requiredOf('cad.move_objects'), ['delta', 'ids'])
+  assert.deepEqual(requiredOf('cad.rotate_objects'), ['angle', 'ids'])
+  assert.deepEqual(requiredOf('cad.scale_objects'), ['ids', 'scale'])
+  assert.deepEqual(requiredOf('cad.copy_objects'), ['delta', 'ids'])
+  assert.deepEqual(requiredOf('cad.create_layer'), ['name'])
+  assert.deepEqual(requiredOf('cad.update_layer'), ['id', 'patch'])
+  assert.deepEqual(requiredOf('cad.set_current_layer'), ['id'])
+  assert.deepEqual(requiredOf('cad.assign_layer'), ['ids', 'layerId'])
+  assert.deepEqual(requiredOf('cad.delete_layer'), ['id'])
+  assert.deepEqual(requiredOf('cad.select_objects'), ['ids'])
   // 形状：坐标是 number 数组，不是手写 JSON Schema 的 minItems/maxItems。
   const point = byName.get('cad.create_point').parameters.point
   assert.equal(point.type, 'array')
   assert.deepEqual(point.items, { type: 'number' })
+  // 阶段 1 的坐标参数沿用同一套 vec3 形状；点/坐标二选一靠 acceptsId（union 不支持）。
+  assert.deepEqual(byName.get('cad.create_arc').parameters.start.items, { type: 'number' })
+  assert.equal(byName.get('cad.create_arc').parameters.start.acceptsId, true)
+  assert.equal(byName.get('cad.create_ellipse').parameters.center.acceptsId, true)
+  assert.deepEqual(byName.get('cad.move_objects').parameters.delta.items, { type: 'number' })
+  const patch = byName.get('cad.update_layer').parameters.patch
+  assert.equal(patch.type, 'object')
+  assert.deepEqual(Object.keys(patch.properties).sort(), ['color', 'locked', 'name', 'visible'])
 })
 
 /* ───────────────────────── 读工具 ───────────────────────── */
@@ -565,6 +691,778 @@ test('服务端失败：原文透传（不包装成“操作失败”）', async
   assert.equal(result.error, '线端点重合，不能创建直线。')
 })
 
+/* ─────────────────── 阶段 1：曲线编辑 / 变换 / 图层（P194） ─────────────────── */
+
+/** 点位对象（测试底稿）。 */
+function pt(id, point, layerId = 'ly-1') {
+  return { kind: 'point', id, layerId, point }
+}
+
+/** 圆（引用圆心点）；内核可建曲线，用于偏移/修剪/求交测试。 */
+function circle(id, center, radius = 2, layerId = 'ly-1') {
+  return { kind: 'circle', id, layerId, center, normal: [0, 0, 1], radius }
+}
+
+/** 假曲线内核会话：记录调用，按用例返回投影/交点。 */
+function createMockCurveSession({ projection, intersections, failWith } = {}) {
+  const calls = []
+  return {
+    calls,
+    async projectPointToCurve(curveId, point) {
+      calls.push({ method: 'projectPointToCurve', curveId, point })
+      if (failWith !== undefined) return failWith
+      return { ok: true, projection }
+    },
+    async intersectObjects(idA, idB) {
+      calls.push({ method: 'intersectObjects', idA, idB })
+      if (failWith !== undefined) return failWith
+      return { ok: true, intersections: intersections ?? [] }
+    },
+  }
+}
+
+test('create_arc（坐标）：一条批量建三个点 + 弧，弧引用批内试算 id', async () => {
+  const session = createMockSession({
+    createBatchIds: ['pt-1', 'pt-2', 'pt-3', 'cv-1'],
+  })
+  const { byName } = table({ session })
+  const result = await call(byName, 'cad.create_arc', {
+    start: [0, 0, 0],
+    through: [1, 1, 0],
+    end: [2, 0, 0],
+  })
+  assert.equal(result.ok, true)
+  assert.deepEqual(session.calls, [
+    {
+      method: 'createBatch',
+      payloads: [
+        { kind: 'point', point: [0, 0, 0] },
+        { kind: 'point', point: [1, 1, 0] },
+        { kind: 'point', point: [2, 0, 0] },
+        { kind: 'arc', start: 'pt-1', through: 'pt-2', end: 'pt-3' },
+      ],
+    },
+  ])
+  assert.deepEqual(result.value.ids, ['pt-1', 'pt-2', 'pt-3', 'cv-1'])
+})
+
+test('create_arc（点 id）：只建弧；混合坐标/id 直接拒绝', async () => {
+  const document = makeDocument(
+    [pt('pt-1', [0, 0, 0]), pt('pt-2', [1, 1, 0]), pt('pt-3', [2, 0, 0])],
+    { point: 3 },
+  )
+  const session = createMockSession({ document, createId: 'cv-1' })
+  const { byName } = table({ session })
+  const result = await call(byName, 'cad.create_arc', {
+    start: 'pt-1',
+    through: 'pt-2',
+    end: 'pt-3',
+  })
+  assert.equal(result.ok, true)
+  assert.deepEqual(session.calls, [
+    {
+      method: 'create',
+      payload: { kind: 'arc', start: 'pt-1', through: 'pt-2', end: 'pt-3' },
+    },
+  ])
+
+  const mixed = await call(byName, 'cad.create_arc', {
+    start: [0, 0, 0],
+    through: 'pt-2',
+    end: 'pt-3',
+  })
+  assert.equal(mixed.ok, false)
+  assert.match(mixed.error, /不能混用/)
+
+  const missing = await call(byName, 'cad.create_arc', {
+    start: 'pt-1',
+    through: 'pt-2',
+    end: 'pt-9',
+  })
+  assert.equal(missing.ok, false)
+  assert.match(missing.error, /pt-9/)
+})
+
+test('create_ellipse（坐标）：自动建中心点；rotation 度 → 弧度', async () => {
+  const session = createMockSession({ createBatchIds: ['pt-1', 'cv-1'] })
+  const { byName } = table({ session })
+  const result = await call(byName, 'cad.create_ellipse', {
+    center: [5, 0, 0],
+    majorRadius: 3,
+    minorRadius: 1,
+    rotation: 90,
+  })
+  assert.equal(result.ok, true)
+  assert.deepEqual(session.calls[0].payloads, [
+    { kind: 'point', point: [5, 0, 0] },
+    {
+      kind: 'ellipse',
+      center: 'pt-1',
+      normal: [0, 0, 1],
+      majorRadius: 3,
+      minorRadius: 1,
+      rotation: Math.PI / 2,
+    },
+  ])
+})
+
+test('create_ellipse（点 id）：只建椭圆；长短轴写反/零法向/负半径先拒绝', async () => {
+  const document = makeDocument([pt('pt-9', [0, 0, 0])], { point: 1 })
+  const session = createMockSession({ document, createId: 'cv-1' })
+  const { byName } = table({ session })
+  const result = await call(byName, 'cad.create_ellipse', {
+    center: 'pt-9',
+    normal: [0, 0, 1],
+    majorRadius: 2,
+    minorRadius: 2,
+  })
+  assert.equal(result.ok, true)
+  assert.deepEqual(session.calls, [
+    {
+      method: 'create',
+      payload: {
+        kind: 'ellipse',
+        center: 'pt-9',
+        normal: [0, 0, 1],
+        majorRadius: 2,
+        minorRadius: 2,
+        rotation: 0,
+      },
+    },
+  ])
+
+  const swapped = await call(byName, 'cad.create_ellipse', {
+    center: 'pt-9',
+    majorRadius: 1,
+    minorRadius: 2,
+  })
+  assert.equal(swapped.ok, false)
+  assert.match(swapped.error, /长短轴写反/)
+
+  const zeroNormal = await call(byName, 'cad.create_ellipse', {
+    center: 'pt-9',
+    normal: [0, 0, 0],
+    majorRadius: 2,
+    minorRadius: 1,
+  })
+  assert.equal(zeroNormal.ok, false)
+  assert.match(zeroNormal.error, /零向量/)
+
+  const badRadius = await call(byName, 'cad.create_ellipse', {
+    center: 'pt-9',
+    majorRadius: 0,
+    minorRadius: 1,
+  })
+  assert.equal(badRadius.ok, false)
+  assert.match(badRadius.error, /大于 0/)
+  assert.equal(session.calls.length, 1)
+})
+
+test('offset_curve：圆 → 一条 offset-curve；零距离/样条拒绝（零请求）', async () => {
+  const document = makeDocument([pt('pt-c', [0, 0, 0]), circle('cv-1', 'pt-c')], {
+    point: 1,
+    curve: 1,
+  })
+  const session = createMockSession({ document, createId: 'cv-2' })
+  const { byName } = table({ session })
+  const result = await call(byName, 'cad.offset_curve', { id: 'cv-1', distance: 0.5 })
+  assert.equal(result.ok, true)
+  assert.deepEqual(session.calls, [
+    {
+      method: 'create',
+      payload: { kind: 'offset-curve', source: 'cv-1', distance: 0.5 },
+    },
+  ])
+  assert.deepEqual(result.value.ids, ['cv-2'])
+
+  const zero = await call(byName, 'cad.offset_curve', { id: 'cv-1', distance: 0 })
+  assert.equal(zero.ok, false)
+  assert.match(zero.error, /非零/)
+
+  const splineDocument = makeDocument(
+    [
+      pt('pt-a', [0, 0, 0]),
+      pt('pt-b', [1, 0, 0]),
+      { kind: 'spline', id: 'cv-2', layerId: 'ly-1', fitPoints: ['pt-a', 'pt-b'], closed: false },
+    ],
+    { point: 2, curve: 1 },
+  )
+  const splineSession = createMockSession({ document: splineDocument })
+  const splineTools = table({ session: splineSession }).byName
+  const spline = await call(splineTools, 'cad.offset_curve', { id: 'cv-2', distance: 0.5 })
+  assert.equal(spline.ok, false)
+  assert.match(spline.error, /样条曲线不支持偏移/)
+  assert.equal(splineSession.calls.length, 0)
+})
+
+test('trim_curve：归一化区间建 trimmed-curve；区间非法先拒绝', async () => {
+  const document = makeDocument([pt('pt-c', [0, 0, 0]), circle('cv-1', 'pt-c')], {
+    point: 1,
+    curve: 1,
+  })
+  const session = createMockSession({ document, createId: 'cv-2' })
+  const { byName } = table({ session })
+  const result = await call(byName, 'cad.trim_curve', { id: 'cv-1', start: 0.25, end: 0.75 })
+  assert.equal(result.ok, true)
+  assert.deepEqual(session.calls, [
+    {
+      method: 'create',
+      payload: { kind: 'trimmed-curve', source: 'cv-1', start: 0.25, end: 0.75 },
+    },
+  ])
+  assert.deepEqual(result.value.interval, [0.25, 0.75])
+
+  const reversed = await call(byName, 'cad.trim_curve', { id: 'cv-1', start: 0.8, end: 0.2 })
+  assert.equal(reversed.ok, false)
+  assert.match(reversed.error, /end 必须大于 start/)
+
+  const outOfRange = await call(byName, 'cad.trim_curve', { id: 'cv-1', start: 0, end: 1.2 })
+  assert.equal(outOfRange.ok, false)
+  assert.match(outOfRange.error, /0\.\.1/)
+  assert.equal(session.calls.length, 1)
+})
+
+test('split_curve：乱序分割点 → 升序 3 段，一条批量 undo', async () => {
+  const document = makeDocument([pt('pt-c', [0, 0, 0]), circle('cv-1', 'pt-c')], {
+    point: 1,
+    curve: 1,
+  })
+  const session = createMockSession({
+    document,
+    createBatchIds: ['cv-2', 'cv-3', 'cv-4'],
+  })
+  const { byName } = table({ session })
+  const result = await call(byName, 'cad.split_curve', {
+    id: 'cv-1',
+    parameters: [0.5, 0.25],
+  })
+  assert.equal(result.ok, true)
+  assert.deepEqual(session.calls, [
+    {
+      method: 'createBatch',
+      payloads: [
+        { kind: 'trimmed-curve', source: 'cv-1', start: 0, end: 0.25 },
+        { kind: 'trimmed-curve', source: 'cv-1', start: 0.25, end: 0.5 },
+        { kind: 'trimmed-curve', source: 'cv-1', start: 0.5, end: 1 },
+      ],
+    },
+  ])
+  assert.deepEqual(result.value.ids, ['cv-2', 'cv-3', 'cv-4'])
+  assert.equal(result.value.segments, 3)
+
+  const invalid = await call(byName, 'cad.split_curve', { id: 'cv-1', parameters: [0] })
+  assert.equal(invalid.ok, false)
+  assert.match(invalid.error, /\(0,1\)/)
+
+  const empty = await call(byName, 'cad.split_curve', { id: 'cv-1', parameters: [] })
+  assert.equal(empty.ok, false)
+  assert.match(empty.error, /至少需要 1 个内部分割点/)
+
+  const tooFew = await call(byName, 'cad.split_curve', { id: 'cv-1', parameters: '0.5' })
+  assert.equal(tooFew.ok, false)
+  assert.match(tooFew.error, /应为数组/)
+  assert.equal(session.calls.length, 1)
+})
+
+test('join_curves：先建 polyline 再删源线，同一脚本事务（一条 undo）', async () => {
+  const document = makeDocument(
+    [
+      pt('pt-1', [0, 0, 0]),
+      pt('pt-2', [1, 0, 0]),
+      pt('pt-3', [2, 0, 0]),
+      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: 'pt-2' },
+      { kind: 'line', id: 'cv-2', layerId: 'ly-1', start: 'pt-2', end: 'pt-3' },
+    ],
+    { point: 3, curve: 2 },
+  )
+  const session = createMockSession({ document })
+  const { byName } = table({ session })
+  const result = await call(byName, 'cad.join_curves', { ids: ['cv-1', 'cv-2'] })
+  assert.equal(result.ok, true)
+  assert.deepEqual(session.calls, [
+    {
+      method: 'script',
+      actions: [
+        {
+          op: 'create',
+          objects: [{ kind: 'polyline', points: ['pt-1', 'pt-2', 'pt-3'], closed: false }],
+        },
+        { op: 'delete', ids: ['cv-1', 'cv-2'] },
+      ],
+    },
+  ])
+  assert.equal(result.value.id, 'cv-9')
+  assert.deepEqual(result.value.ids, ['cv-9'])
+  assert.deepEqual(result.value.sourceIds, ['cv-1', 'cv-2'])
+  assert.equal(result.value.closed, false)
+
+  const tooFew = await call(byName, 'cad.join_curves', { ids: ['cv-1'] })
+  assert.equal(tooFew.ok, false)
+  assert.match(tooFew.error, /至少需要 2 条/)
+
+  const circleDocument = makeDocument(
+    [pt('pt-c', [0, 0, 0]), circle('cv-1', 'pt-c'), circle('cv-2', 'pt-c')],
+    { point: 1, curve: 2 },
+  )
+  const circleSession = createMockSession({ document: circleDocument })
+  const circleTools = table({ session: circleSession }).byName
+  const circleResult = await call(circleTools, 'cad.join_curves', {
+    ids: ['cv-1', 'cv-2'],
+  })
+  assert.equal(circleResult.ok, false)
+  assert.match(circleResult.error, /连接只支持直线\/多段线/)
+  assert.equal(circleSession.calls.length, 0)
+})
+
+test('project_point：内核最近点 → 新建点；与已有点重合不新增', async () => {
+  const document = makeDocument(
+    [pt('pt-1', [23, 0, 0]), pt('pt-c', [20, 0, 0]), circle('cv-1', 'pt-c')],
+    { point: 2, curve: 1 },
+  )
+  const curveSession = createMockCurveSession({
+    projection: { point: [22, 0, 0], distance: 1, parameter: 0.5 },
+  })
+  const session = createMockSession({ document, createId: 'pt-9' })
+  const { byName } = table({ session, curveSession })
+  const result = await call(byName, 'cad.project_point', {
+    pointId: 'pt-1',
+    curveId: 'cv-1',
+  })
+  assert.equal(result.ok, true)
+  assert.deepEqual(curveSession.calls, [
+    { method: 'projectPointToCurve', curveId: 'cv-1', point: [23, 0, 0] },
+  ])
+  assert.deepEqual(session.calls, [
+    { method: 'create', payload: { kind: 'point', point: [22, 0, 0] } },
+  ])
+  assert.equal(result.value.id, 'pt-9')
+  assert.equal(result.value.reused, false)
+  assert.equal(result.value.distance, 1)
+  assert.equal(result.value.parameter, 0.5)
+
+  // 已有一个点就在投影位置上：不新增（<1e-6 判重），返回已有点 id。
+  const withExisting = makeDocument(
+    [
+      pt('pt-1', [23, 0, 0]),
+      pt('pt-c', [20, 0, 0]),
+      pt('pt-9', [22, 0, 0]),
+      circle('cv-1', 'pt-c'),
+    ],
+    { point: 3, curve: 1 },
+  )
+  const existingSession = createMockSession({ document: withExisting })
+  const existingTools = table({ session: existingSession, curveSession }).byName
+  const reused = await call(existingTools, 'cad.project_point', {
+    pointId: 'pt-1',
+    curveId: 'cv-1',
+  })
+  assert.equal(reused.ok, true)
+  assert.equal(reused.value.id, 'pt-9')
+  assert.equal(reused.value.reused, true)
+  assert.equal(existingSession.calls.length, 0)
+})
+
+test('project_point：内核会话缺失/点类型错/内核失败都如返回错误', async () => {
+  const document = makeDocument(
+    [pt('pt-1', [23, 0, 0]), pt('pt-c', [20, 0, 0]), circle('cv-1', 'pt-c')],
+    { point: 2, curve: 1 },
+  )
+  const noKernel = table({ session: createMockSession({ document }) }).byName
+  const missing = await call(noKernel, 'cad.project_point', {
+    pointId: 'pt-1',
+    curveId: 'cv-1',
+  })
+  assert.equal(missing.ok, false)
+  assert.match(missing.error, /曲线内核会话尚未就绪/)
+
+  const failing = createMockCurveSession({
+    failWith: { ok: false, code: 'solid-kernel-unavailable', message: '内核暂时不可用（503）。' },
+  })
+  const failingTools = table({ session: createMockSession({ document }), curveSession: failing })
+    .byName
+  const failure = await call(failingTools, 'cad.project_point', {
+    pointId: 'pt-1',
+    curveId: 'cv-1',
+  })
+  assert.equal(failure.ok, false)
+  assert.equal(failure.error, '内核暂时不可用（503）。')
+
+  const wrongPoint = await call(failingTools, 'cad.project_point', {
+    pointId: 'cv-1',
+    curveId: 'cv-1',
+  })
+  assert.equal(wrongPoint.ok, false)
+
+  const same = await call(failingTools, 'cad.project_point', {
+    pointId: 'pt-1',
+    curveId: 'pt-1',
+  })
+  assert.equal(same.ok, false)
+  assert.match(same.error, /不能是同一个对象/)
+})
+
+test('intersect_curves：交点批量建点并按 1e-6 去重；无交点不写文档', async () => {
+  const document = makeDocument(
+    [
+      pt('pt-a', [0, 0, 0]),
+      pt('pt-b', [1, 0, 0]),
+      circle('cv-1', 'pt-a'),
+      circle('cv-2', 'pt-b'),
+    ],
+    { point: 2, curve: 2 },
+  )
+  const curveSession = createMockCurveSession({
+    intersections: [
+      { point: [1, 0, 0] },
+      { point: [0.9999999, 0, 0] },
+      { point: [3, 0, 0] },
+    ],
+  })
+  const session = createMockSession({
+    document,
+    createBatchIds: ['pt-10', 'pt-11'],
+  })
+  const { byName } = table({ session, curveSession })
+  const result = await call(byName, 'cad.intersect_curves', {
+    idA: 'cv-1',
+    idB: 'cv-2',
+  })
+  assert.equal(result.ok, true)
+  assert.deepEqual(curveSession.calls, [
+    { method: 'intersectObjects', idA: 'cv-1', idB: 'cv-2' },
+  ])
+  assert.deepEqual(session.calls, [
+    {
+      method: 'createBatch',
+      payloads: [
+        { kind: 'point', point: [1, 0, 0] },
+        { kind: 'point', point: [3, 0, 0] },
+      ],
+    },
+  ])
+  assert.deepEqual(result.value.ids, ['pt-10', 'pt-11'])
+
+  const noIntersection = createMockCurveSession({ intersections: [] })
+  const noSession = createMockSession({ document, createBatchIds: [] })
+  const noTools = table({ session: noSession, curveSession: noIntersection }).byName
+  const empty = await call(noTools, 'cad.intersect_curves', { idA: 'cv-1', idB: 'cv-2' })
+  assert.equal(empty.ok, true)
+  assert.equal(empty.value.count, 0)
+  assert.equal(empty.value.created, 0)
+  assert.equal(noSession.calls.length, 0)
+
+  const same = await call(noTools, 'cad.intersect_curves', { idA: 'cv-1', idB: 'cv-1' })
+  assert.equal(same.ok, false)
+  assert.match(same.error, /不能对同一条曲线求交/)
+})
+
+test('move_objects：点引用一起移动，一条批量 update', async () => {
+  const document = makeDocument(
+    [
+      pt('pt-1', [0, 0, 0]),
+      pt('pt-2', [2, 0, 0]),
+      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: 'pt-2' },
+    ],
+    { point: 2, curve: 1 },
+  )
+  const session = createMockSession({ document })
+  const { byName } = table({ session })
+  const result = await call(byName, 'cad.move_objects', {
+    ids: ['cv-1'],
+    delta: [0, 1, 0],
+  })
+  assert.equal(result.ok, true)
+  assert.deepEqual(session.calls, [
+    {
+      method: 'updateBatch',
+      patches: [
+        { id: 'pt-1', patch: { point: [0, 1, 0] } },
+        { id: 'pt-2', patch: { point: [2, 1, 0] } },
+      ],
+    },
+  ])
+  assert.equal(result.value.count, 1)
+  assert.deepEqual(result.value.pointIds, ['pt-1', 'pt-2'])
+
+  const badDelta = await call(byName, 'cad.move_objects', { ids: ['cv-1'], delta: [0, 1] })
+  assert.equal(badDelta.ok, false)
+  assert.match(badDelta.error, /三个数字/)
+  assert.equal(session.calls.length, 1)
+})
+
+test('rotate_objects：绕世界 Z 轴（度），center 缺省包围盒中心', async () => {
+  const document = makeDocument(
+    [
+      pt('pt-1', [0, 0, 0]),
+      pt('pt-2', [2, 0, 0]),
+      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: 'pt-2' },
+    ],
+    { point: 2, curve: 1 },
+  )
+  const session = createMockSession({ document })
+  const { byName } = table({ session })
+  const result = await call(byName, 'cad.rotate_objects', {
+    ids: ['cv-1'],
+    angle: 90,
+    center: [0, 0, 0],
+  })
+  assert.equal(result.ok, true)
+  // 旋转的正弦/余弦会把 0 算成 -0：序列化后按 0 比较（与文档落盘口径一致）。
+  const plain = (value) => JSON.parse(JSON.stringify(value))
+  assert.deepEqual(plain(session.calls[0].patches), [
+    { id: 'pt-1', patch: { point: [0, 0, 0] } },
+    { id: 'pt-2', patch: { point: [0, 2, 0] } },
+  ])
+
+  // 不传 center：以包围盒中心 (1,0,0) 旋转 180°，两端点互换。
+  const auto = await call(byName, 'cad.rotate_objects', { ids: ['cv-1'], angle: 180 })
+  assert.equal(auto.ok, true)
+  assert.deepEqual(plain(session.calls[1].patches), [
+    { id: 'pt-1', patch: { point: [2, 0, 0] } },
+    { id: 'pt-2', patch: { point: [0, 0, 0] } },
+  ])
+})
+
+test('scale_objects：以包围盒中心或显式 center 等比缩放', async () => {
+  const document = makeDocument(
+    [pt('pt-1', [0, 0, 0]), pt('pt-2', [2, 0, 0])],
+    { point: 2 },
+  )
+  const session = createMockSession({ document })
+  const { byName } = table({ session })
+  const result = await call(byName, 'cad.scale_objects', {
+    ids: ['pt-2'],
+    scale: 2,
+    center: [0, 0, 0],
+  })
+  assert.equal(result.ok, true)
+  assert.deepEqual(session.calls[0].patches, [
+    { id: 'pt-2', patch: { point: [4, 0, 0] } },
+  ])
+
+  const auto = await call(byName, 'cad.scale_objects', { ids: ['pt-1', 'pt-2'], scale: 0.5 })
+  assert.equal(auto.ok, true)
+  // 包围盒中心 (1,0,0)：两点各向中心收一半。
+  assert.deepEqual(session.calls[1].patches, [
+    { id: 'pt-1', patch: { point: [0.5, 0, 0] } },
+    { id: 'pt-2', patch: { point: [1.5, 0, 0] } },
+  ])
+
+  const badScale = await call(byName, 'cad.scale_objects', { ids: ['pt-1'], scale: 0 })
+  assert.equal(badScale.ok, false)
+  assert.match(badScale.error, /大于 0/)
+})
+
+test('copy_objects：点 + 副本一条批量创建；id 对不上时撤销并报错', async () => {
+  const document = makeDocument(
+    [
+      pt('pt-1', [0, 0, 0]),
+      pt('pt-2', [1, 0, 0]),
+      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: 'pt-2' },
+    ],
+    { point: 2, curve: 1 },
+  )
+  const session = createMockSession({
+    document,
+    createBatchIds: ['pt-3', 'pt-4', 'cv-2'],
+  })
+  const { byName } = table({ session })
+  const result = await call(byName, 'cad.copy_objects', { ids: ['cv-1'], delta: [0, 1, 0] })
+  assert.equal(result.ok, true)
+  assert.deepEqual(session.calls[0].payloads, [
+    { kind: 'point', point: [0, 1, 0] },
+    { kind: 'point', point: [1, 1, 0] },
+    { kind: 'line', start: 'pt-3', end: 'pt-4' },
+  ])
+  assert.deepEqual(result.value.ids, ['cv-2'])
+  assert.equal(result.value.payloadCount, 3)
+
+  const mismatchSession = createMockSession({
+    document,
+    createBatchIds: ['pt-3', 'pt-4', 'cv-9'],
+  })
+  const mismatchTools = table({ session: mismatchSession }).byName
+  const mismatch = await call(mismatchTools, 'cad.copy_objects', {
+    ids: ['cv-1'],
+    delta: [0, 1, 0],
+  })
+  assert.equal(mismatch.ok, false)
+  assert.match(mismatch.error, /已撤销本次复制/)
+  assert.deepEqual(mismatchSession.calls.at(-1), { method: 'undo' })
+})
+
+test('list_layers：图层行带对象数/当前层标记', async () => {
+  const document = makeDocument(
+    [pt('pt-1', [0, 0, 0]), pt('pt-2', [1, 0, 0], 'ly-2')],
+    { point: 2 },
+  )
+  document.layers.push({
+    id: 'ly-2',
+    name: '辅助层',
+    visible: false,
+    locked: true,
+    order: 1,
+  })
+  const { byName } = table({ session: createMockSession({ document }) })
+  const result = await call(byName, 'cad.list_layers')
+  assert.equal(result.ok, true)
+  assert.equal(result.value.count, 2)
+  assert.equal(result.value.currentLayerId, 'ly-1')
+  assert.deepEqual(result.value.layers[0], {
+    id: 'ly-1',
+    name: '默认图层',
+    visible: true,
+    locked: false,
+    order: 0,
+    count: 1,
+    current: true,
+  })
+  assert.deepEqual(result.value.layers[1], {
+    id: 'ly-2',
+    name: '辅助层',
+    visible: false,
+    locked: true,
+    order: 1,
+    count: 1,
+    current: false,
+  })
+})
+
+test('create_layer / update_layer / set_current_layer：参数原样交给会话', async () => {
+  const session = createMockSession()
+  const { byName } = table({ session })
+
+  const created = await call(byName, 'cad.create_layer', {
+    name: '辅助层',
+    color: '#ff8800',
+    visible: false,
+    locked: true,
+  })
+  assert.equal(created.ok, true)
+  assert.deepEqual(session.calls[0], {
+    method: 'createLayer',
+    input: { name: '辅助层', color: '#ff8800', visible: false, locked: true },
+  })
+  assert.equal(created.value.id, 'ly-2')
+
+  const updated = await call(byName, 'cad.update_layer', {
+    id: 'ly-1',
+    patch: { name: '结构层', visible: true },
+  })
+  assert.equal(updated.ok, true)
+  assert.deepEqual(session.calls[1], {
+    method: 'updateLayer',
+    id: 'ly-1',
+    patch: { name: '结构层', visible: true },
+  })
+
+  const current = await call(byName, 'cad.set_current_layer', { id: 'ly-2' })
+  assert.equal(current.ok, true)
+  assert.deepEqual(session.calls[2], { method: 'setCurrentLayer', id: 'ly-2' })
+})
+
+test('update_layer：空 patch / 未知字段客户端先拒绝（零请求）', async () => {
+  const session = createMockSession()
+  const { byName } = table({ session })
+  const empty = await call(byName, 'cad.update_layer', { id: 'ly-1', patch: {} })
+  assert.equal(empty.ok, false)
+  assert.match(empty.error, /至少要改一个字段/)
+
+  const unknown = await call(byName, 'cad.update_layer', {
+    id: 'ly-1',
+    patch: { order: 2 },
+  })
+  assert.equal(unknown.ok, false)
+  assert.match(unknown.error, /不接受字段 order/)
+
+  const shape = await call(byName, 'cad.update_layer', { id: 'ly-1', patch: 'nope' })
+  assert.equal(shape.ok, false)
+  assert.equal(session.calls.length, 0)
+})
+
+test('assign_layer：批量改归属一次提交；空 ids 拒绝', async () => {
+  const session = createMockSession()
+  const { byName } = table({ session })
+  const result = await call(byName, 'cad.assign_layer', {
+    ids: ['pt-1', 'pt-2'],
+    layerId: 'ly-2',
+  })
+  assert.equal(result.ok, true)
+  assert.deepEqual(session.calls, [
+    { method: 'assignLayer', ids: ['pt-1', 'pt-2'], layerId: 'ly-2' },
+  ])
+  assert.deepEqual(result.value.ids, ['pt-1', 'pt-2'])
+  assert.equal(result.value.count, 2)
+
+  const empty = await call(byName, 'cad.assign_layer', { ids: [], layerId: 'ly-2' })
+  assert.equal(empty.ok, false)
+  assert.match(empty.error, /非空/)
+})
+
+test('delete_layer：可撤销；当前层/最后层/在用层错误原文透传', async () => {
+  const session = createMockSession()
+  const { byName } = table({ session })
+  const result = await call(byName, 'cad.delete_layer', { id: 'ly-2', moveTo: 'ly-1' })
+  assert.equal(result.ok, true)
+  assert.deepEqual(session.calls, [
+    { method: 'deleteLayer', id: 'ly-2', options: { moveTo: 'ly-1' } },
+  ])
+  assert.equal(result.value.deleted, 'ly-2')
+
+  const inUse = createMockSession({
+    deleteLayerResult: {
+      ok: false,
+      code: 'geo-layer-in-use',
+      message: '图层 ly-2 上还有 2 个对象，不能删除；请先指定迁移目标图层。',
+    },
+  })
+  const inUseTools = table({ session: inUse }).byName
+  const rejected = await call(inUseTools, 'cad.delete_layer', { id: 'ly-2' })
+  assert.equal(rejected.ok, false)
+  assert.equal(
+    rejected.error,
+    '图层 ly-2 上还有 2 个对象，不能删除；请先指定迁移目标图层。',
+  )
+
+  const emptyLayer = await call(byName, 'cad.delete_layer', { id: 'ly-2' })
+  assert.equal(emptyLayer.ok, true)
+  assert.deepEqual(session.calls.at(-1), {
+    method: 'deleteLayer',
+    id: 'ly-2',
+    options: {},
+  })
+})
+
+test('select_objects：只改选择；隐藏/锁定/不存在的 id 列入 ignored', async () => {
+  const document = makeDocument([pt('pt-1', [0, 0, 0]), pt('pt-2', [1, 0, 0], 'ly-2'), pt('pt-3', [2, 0, 0], 'ly-3')], {
+    point: 3,
+  })
+  document.layers.push(
+    { id: 'ly-2', name: '隐藏层', visible: false, locked: false, order: 1 },
+    { id: 'ly-3', name: '锁定层', visible: true, locked: true, order: 2 },
+  )
+  const session = createMockSession({ document })
+  const { byName } = table({ session })
+  const result = await call(byName, 'cad.select_objects', {
+    ids: ['pt-1', 'pt-2', 'pt-3', 'pt-9'],
+  })
+  assert.equal(result.ok, true)
+  assert.deepEqual(session.calls, [{ method: 'selectMany', ids: ['pt-1'] }])
+  assert.deepEqual(result.value.ids, ['pt-1'])
+  assert.equal(result.value.selectedId, 'pt-1')
+  assert.deepEqual(result.value.ignored, [
+    { id: 'pt-2', reason: '对象已隐藏' },
+    { id: 'pt-3', reason: '对象在锁定图层上' },
+    { id: 'pt-9', reason: '对象不存在' },
+  ])
+
+  const none = await call(byName, 'cad.select_objects', { ids: ['pt-9'] })
+  assert.equal(none.ok, false)
+  assert.match(none.error, /没有可被选中的对象/)
+  assert.match(none.error, /pt-9/)
+  assert.equal(session.calls.length, 1)
+})
+
 /* ───────────────────────── 纯度 ───────────────────────── */
 
 test('纯度：无 window/document 也能导入并执行（不访问 DOM）', async () => {
@@ -572,7 +1470,7 @@ test('纯度：无 window/document 也能导入并执行（不访问 DOM）', as
   assert.equal(typeof globalThis.document, 'undefined')
   const session = createMockSession()
   const { tools, byName } = table({ session })
-  assert.equal(tools.length >= 10, true)
+  assert.equal(tools.length, 29)
   const result = await call(byName, 'cad.get_state')
   assert.equal(result.ok, true)
   assert.equal(result.value.units, 'm')
