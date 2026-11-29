@@ -558,3 +558,42 @@ test('findGeoObject 能按 id 取回导入对象（公开查询面可用）', ()
   const found = findGeoObject(imported.document, line.id)
   assert.equal(found?.kind, 'line')
 })
+
+test('块对象：3dm 导出逐条 warning 跳过，不报错也不伪造几何（P237/B1 映射后续再做）', () => {
+  const document = documentWith(
+    [
+      {
+        kind: 'block-definition',
+        id: 'blk-1',
+        layerId: 'ly-1',
+        name: '窗',
+        objects: [{ kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [1, 0, 0] }],
+      },
+      {
+        kind: 'block-instance',
+        id: 'bin-2',
+        layerId: 'ly-1',
+        definitionId: 'blk-1',
+        insert: [10, 0, 0],
+      },
+    ],
+    { block: 2 },
+  )
+  assertValidDocument(document)
+  const exported = export3dm(document)
+  assert.ok(
+    exported.warnings.some(
+      (warning) => warning.includes('block-definition') && warning.includes('不支持'),
+    ),
+    exported.warnings.join(' / '),
+  )
+  assert.ok(
+    exported.warnings.some(
+      (warning) => warning.includes('block-instance') && warning.includes('不支持'),
+    ),
+    exported.warnings.join(' / '),
+  )
+  // 导出的文件仍可被读回：块对象被跳过，不产生伪造几何。
+  const imported = import3dm(exported.bytes)
+  assert.equal(imported.document.objects.length, 0)
+})

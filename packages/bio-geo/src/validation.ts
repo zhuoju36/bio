@@ -89,6 +89,19 @@ export const GEO_ISSUE_CODES = [
    * 对象与字段，而不是让迁移静默丢几何。
    */
   'geo-migrate-missing-point',
+  /**
+   * 块定义（P237/B1）的 name/objects 不合法：名字空/超长/含控制字符、objects
+   * 不是数组或为空、内嵌对象不能是块定义、内嵌对象缺 id/layerId 等。
+   */
+  'geo-block-definition-invalid',
+  /** 块实例的 insert/rotation/scale 不合法（缺字段、非有限数、缩放非正）。 */
+  'geo-block-instance-invalid',
+  /** 块实例的 definitionId 不存在，或引用到的不是块定义。 */
+  'geo-block-ref-missing',
+  /** 块定义互相嵌套成环（A 里放 B 的实例、B 里又放 A 的实例）。 */
+  'geo-block-cycle',
+  /** 块名在文档内不区分大小写重复。 */
+  'geo-block-name-duplicate',
 ] as const
 
 export type GeoIssueCode = (typeof GEO_ISSUE_CODES)[number]
@@ -101,7 +114,7 @@ export interface GeoIssue {
   objectId?: GeoObjectId
 }
 
-const ID_PATTERN = /^(pt|cv|sf|ms|an)-[1-9]\d*$/
+const ID_PATTERN = /^(pt|cv|sf|ms|an|blk|bin)-[1-9]\d*$/
 const LAYER_ID_PATTERN = /^ly-[1-9]\d*$/
 /** 图层颜色只接受 `#RRGGBB`（不含 alpha）：主题 alpha 由渲染层决定，不写进文档。 */
 const LAYER_COLOR_PATTERN = /^#[0-9A-Fa-f]{6}$/
@@ -109,8 +122,12 @@ const LAYER_NAME_MAX_LENGTH = 64
 /** 名称里的控制字符（含换行/制表）会破坏面板与导出格式，一律拒绝。 */
 const LAYER_NAME_CONTROL_PATTERN = /[\u0000-\u001F\u007F]/
 
+/** 块名长度上限：与图层名同口径，避免面板/导出格式被超长名字撑坏。 */
+const BLOCK_NAME_MAX_LENGTH = 64
+const BLOCK_NAME_CONTROL_PATTERN = /[\u0000-\u001F\u007F]/
+
 /** 所有曲线共用 `cv-`；面是 `sf-`，点是 `pt-`，网格是 `ms-`，注释是 `an-`。 */
-const KIND_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an'> = {
+const KIND_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an' | 'blk' | 'bin'> = {
   point: 'pt',
   line: 'cv',
   polyline: 'cv',
@@ -134,6 +151,8 @@ const KIND_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an'> = {
   text: 'an',
   leader: 'an',
   level: 'an',
+  'block-definition': 'blk',
+  'block-instance': 'bin',
 }
 
 const GEO_OBJECT_KINDS = [
@@ -160,9 +179,11 @@ const GEO_OBJECT_KINDS = [
   'text',
   'leader',
   'level',
+  'block-definition',
+  'block-instance',
 ] as const
 
-const COUNTER_KEYS = ['point', 'curve', 'surface', 'mesh', 'annotation', 'layer'] as const
+const COUNTER_KEYS = ['point', 'curve', 'surface', 'mesh', 'annotation', 'block', 'layer'] as const
 
 /** 文档自身容差非法时，退化判定仍需要一个可用值，否则会跟着一起抛错。 */
 const FALLBACK_TOLERANCE = 1e-6
@@ -329,6 +350,37 @@ interface CurveSourceLink {
   code: 'geo-trimmed-curve-invalid' | 'geo-offset-curve-invalid'
 }
 
+/**
+ * 块实例的 definitionId 引用检查（P237/B1）。
+ *
+ * `ownerDefinitionId` 记录“这个实例写在哪个块定义里”：顶层实例为 undefined；
+ * 嵌套实例的 owner 是外层定义 id，成环检测只沿这些边向上走。存在性/类型统一
+ * 在第二轮判，那时才见过全部对象（定义可能排在实例后面）。
+ */
+interface BlockInstanceCheck {
+  ref: GeoObjectId
+  path: string
+  objectId: GeoObjectId | undefined
+  ownerDefinitionId: GeoObjectId | undefined
+}
+
+/**
+ * collectObjects 的作用域：非空表示正在校验某块定义的 `objects`。
+ *
+ * 块定义的内嵌几何必须自给自足：引用只能落在**同一份定义**内，所以递归调用
+ * 会拿到一份只含内嵌对象的独立 collection，而不是顶层对象表。
+ */
+interface CollectScope {
+  readonly definitionId?: GeoObjectId
+  /** 报错路径前缀：顶层是 `objects`，内嵌几何是 `objects[i].objects`。 */
+  readonly pathPrefix?: string
+}
+
+interface BlockNameEntry {
+  id: GeoObjectId
+  path: string
+}
+
 interface ObjectCollection {
   /** 第一次出现的 id → kind；重复 id 保留首个定义，避免引用解析结果随输入顺序漂移。 */
   kinds: Map<GeoObjectId, GeoObjectKind>
@@ -346,6 +398,10 @@ interface ObjectCollection {
   curveSourceChecks: CurveSourceCheck[]
   /** trimmed/offset 的 id → source；按第一次出现的定义登记，供环检测向上走。 */
   curveSourceLinks: Map<GeoObjectId, CurveSourceLink>
+  /** 块实例的 definitionId 检查（含嵌套实例）；存在性/成环在第二轮统一判。 */
+  blockInstanceChecks: BlockInstanceCheck[]
+  /** 块名（小写）→ 首次出现的定义；用于“不区分大小写唯一”。 */
+  blockNames: Map<string, BlockNameEntry>
 }
 
 function emptyCollection(): ObjectCollection {
@@ -362,6 +418,8 @@ function emptyCollection(): ObjectCollection {
     curveShapes: new Map(),
     curveSourceChecks: [],
     curveSourceLinks: new Map(),
+    blockInstanceChecks: [],
+    blockNames: new Map(),
   }
 }
 
@@ -1612,17 +1670,191 @@ function collectLayers(value: unknown, issues: GeoIssue[]): LayerCollection {
   return { ids }
 }
 
+/** 块名：非空、≤64 字符、无控制字符；返回规范化（小写）后的比较键。 */
+function readBlockName(
+  value: unknown,
+  path: string,
+  issues: GeoIssue[],
+  objectId: GeoObjectId | undefined,
+): string | undefined {
+  if (typeof value !== 'string' || value.length === 0) {
+    pushIssue(
+      issues,
+      'geo-block-definition-invalid',
+      '块名 name 必须是非空字符串（1..64 字符）',
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  if (value.length > BLOCK_NAME_MAX_LENGTH) {
+    pushIssue(
+      issues,
+      'geo-block-definition-invalid',
+      `块名 name 最多 ${BLOCK_NAME_MAX_LENGTH} 字符（当前 ${value.length} 字符）`,
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  if (BLOCK_NAME_CONTROL_PATTERN.test(value)) {
+    pushIssue(
+      issues,
+      'geo-block-definition-invalid',
+      '块名 name 不能包含控制字符（换行/制表等）',
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  return value.toLowerCase()
+}
+
+/**
+ * 块定义：名字唯一性与内嵌几何校验。
+ *
+ * 内嵌几何用一份**独立的** collection 校验：引用只能在定义内部解析（自给自足），
+ * 顶层对象表不参与。内嵌实例的 definitionId 检查合并回外层 collection，由
+ * `validateBlockRefs` 统一按“文档级块定义”判存在/类型/成环。
+ */
+function readBlockDefinition(
+  raw: Record<string, unknown>,
+  path: string,
+  id: GeoObjectId | undefined,
+  issues: GeoIssue[],
+  collection: ObjectCollection,
+  tolerance: number,
+  layerIds: ReadonlySet<GeoLayerId>,
+): void {
+  const nameKey = readBlockName(raw['name'], `${path}.name`, issues, id)
+  if (nameKey !== undefined && id !== undefined) {
+    const existing = collection.blockNames.get(nameKey)
+    if (existing !== undefined) {
+      pushIssue(
+        issues,
+        'geo-block-name-duplicate',
+        `块名「${String(raw['name'])}」与 ${existing.id} 重复（块名不区分大小写）；` +
+          '请改用另一个名字，或先重命名已有定义',
+        `${path}.name`,
+        id,
+      )
+    } else {
+      collection.blockNames.set(nameKey, { id, path: `${path}.name` })
+    }
+  }
+
+  const objectsValue = raw['objects']
+  if (!Array.isArray(objectsValue)) {
+    pushIssue(
+      issues,
+      'geo-block-definition-invalid',
+      '块定义 objects 必须是对象数组（局部坐标几何）',
+      `${path}.objects`,
+      id,
+    )
+    return
+  }
+  if (objectsValue.length === 0) {
+    pushIssue(
+      issues,
+      'geo-block-definition-invalid',
+      '块定义 objects 至少需要 1 个对象（没有几何的块实例化后不可见、也无法炸开）',
+      `${path}.objects`,
+      id,
+    )
+    return
+  }
+
+  const inner = collectObjects(objectsValue, tolerance, issues, layerIds, {
+    ...(id === undefined ? {} : { definitionId: id }),
+    pathPrefix: `${path}.objects`,
+  })
+  validateRefs(inner, issues)
+  validateCurveRefs(inner, tolerance, issues)
+  validateSurfaceRefs(inner, issues)
+  validateCurveSources(inner, issues)
+  validateGeometry(inner, tolerance, issues)
+
+  // 内嵌实例引用的是**文档级**定义：把检查交给外层（它见过全部顶层对象后才判）。
+  collection.blockInstanceChecks.push(...inner.blockInstanceChecks)
+}
+
+/** 块实例：insert/rotation/scale 的形状校验；definitionId 的存在性留到第二轮。 */
+function readBlockInstance(
+  raw: Record<string, unknown>,
+  path: string,
+  id: GeoObjectId | undefined,
+  issues: GeoIssue[],
+  collection: ObjectCollection,
+  ownerDefinitionId: GeoObjectId | undefined,
+): void {
+  const definitionId = readRef(raw['definitionId'], `${path}.definitionId`, issues, id)
+  if (definitionId !== undefined) {
+    collection.blockInstanceChecks.push({
+      ref: definitionId,
+      path: `${path}.definitionId`,
+      objectId: id,
+      ownerDefinitionId,
+    })
+  }
+
+  if (!isVec3(raw['insert'])) {
+    pushIssue(
+      issues,
+      'geo-block-instance-invalid',
+      '块实例 insert 必须是三个有限数字组成的插入点坐标（m）',
+      `${path}.insert`,
+      id,
+    )
+  }
+
+  const rotation = raw['rotation']
+  if (rotation !== undefined && !isFiniteNumber(rotation)) {
+    pushIssue(
+      issues,
+      'geo-block-instance-invalid',
+      '块实例 rotation 必须是有限数字（绕世界 Z 轴的弧度，缺省 0）',
+      `${path}.rotation`,
+      id,
+    )
+  }
+
+  const scaleValue = raw['scale']
+  if (scaleValue !== undefined) {
+    if (!isVec3(scaleValue)) {
+      pushIssue(
+        issues,
+        'geo-block-instance-invalid',
+        '块实例 scale 必须是三个数字组成的缩放向量（缺省 [1,1,1]）',
+        `${path}.scale`,
+        id,
+      )
+    } else if (!scaleValue.every((entry) => entry > 0)) {
+      pushIssue(
+        issues,
+        'geo-block-instance-invalid',
+        `块实例 scale 的每个分量都必须大于 0（当前 [${scaleValue.join(', ')}]）；` +
+          '负缩放等于镜像，请用镜像/复制工具而不是块缩放',
+        `${path}.scale`,
+        id,
+      )
+    }
+  }
+}
+
 function collectObjects(
   value: readonly unknown[],
   tolerance: number,
   issues: GeoIssue[],
   layerIds: ReadonlySet<GeoLayerId>,
+  scope: CollectScope = {},
 ): ObjectCollection {
   const collection = emptyCollection()
   const seenIds = new Set<GeoObjectId>()
+  const rootPath = scope.pathPrefix ?? 'objects'
 
   for (let index = 0; index < value.length; index += 1) {
-    const path = `objects[${index}]`
+    const path = `${rootPath}[${index}]`
     const raw: unknown = value[index]
     if (!isRecord(raw)) {
       pushIssue(issues, 'geo-objects-invalid', '对象必须是对象', path)
@@ -1638,19 +1870,36 @@ function collectObjects(
         `未知对象类型：${String(kindValue)}（支持 point / line / polyline / planar-surface / ` +
           'circle / arc / ellipse / spline / trimmed-curve / offset-curve / nurbs-curve / ' +
           'extrude-surface / revolve-surface / loft-surface / sweep-surface / patch-surface / ' +
-          'trimmed-surface / joined-surface / mesh / linear-dimension / text / leader / level）',
+          'trimmed-surface / joined-surface / mesh / linear-dimension / text / leader / level / ' +
+          'block-definition / block-instance）',
         `${path}.kind`,
+      )
+    } else if (kind === 'block-definition' && scope.definitionId !== undefined) {
+      // 内嵌块定义会让“定义内几何自给自足”的约束失效：内层定义的内部引用落到
+      // 谁的命名空间将无法判定。嵌套请用 block-instance 引用文档级定义。
+      pushIssue(
+        issues,
+        'geo-block-definition-invalid',
+        `块定义 ${scope.definitionId} 的 objects 里不能再放块定义；` +
+          '嵌套块请改用 block-instance 引用文档里的定义（definitionId）',
+        path,
       )
     }
 
     const idValue = raw['id']
     let id: GeoObjectId | undefined
+    const idScope = scope.definitionId === undefined ? '文档内' : `块定义 ${scope.definitionId} 内`
     if (typeof idValue !== 'string' || !ID_PATTERN.test(idValue)) {
-      pushIssue(issues, 'geo-id-invalid', 'id 必须形如 pt-1 / cv-1 / sf-1', `${path}.id`)
+      pushIssue(
+        issues,
+        'geo-id-invalid',
+        'id 必须形如 pt-1 / cv-1 / sf-1 / blk-1 / bin-1',
+        `${path}.id`,
+      )
     } else {
       id = idValue
       if (seenIds.has(idValue)) {
-        pushIssue(issues, 'geo-duplicate-id', `id ${idValue} 在文档内重复`, `${path}.id`, id)
+        pushIssue(issues, 'geo-duplicate-id', `id ${idValue} 在${idScope}重复`, `${path}.id`, id)
       } else {
         seenIds.add(idValue)
       }
@@ -2388,6 +2637,14 @@ function collectObjects(
         readAnnotationPrecision(raw['precision'], `${path}.precision`, issues, id)
         break
       }
+      case 'block-definition': {
+        readBlockDefinition(raw, path, id, issues, collection, tolerance, layerIds)
+        break
+      }
+      case 'block-instance': {
+        readBlockInstance(raw, path, id, issues, collection, scope.definitionId)
+        break
+      }
       case 'mesh': {
         // 网格不引用其它对象：没有 refChecks/sourceChecks，几何字节在本函数里自校验。
         validateMeshObject(raw, path, id, issues)
@@ -2721,6 +2978,89 @@ function validateCurveSources(collection: ObjectCollection, issues: GeoIssue[]):
   }
 }
 
+/**
+ * 块实例的 definitionId 校验（存在、必须是块定义）与**嵌套成环**检测。
+ *
+ * 合法文档里“定义 → 内嵌实例 → 另一个定义”是一条 DAG 的边：定义可以嵌套定义，
+ * 但不能绕回自己（否则实例化会无限递归、包围盒/炸开也没有终止点）。成环只可能
+ * 沿定义内部的实例边发生，因此邻接表只收 `ownerDefinitionId !== undefined` 的
+ * 检查；顶层实例的引用不参与环（它只是文档里的一个叶节点）。
+ *
+ * 一个定义里可以放多个嵌套实例，所以这里用 DFS 而不是像图层父链那样单指针爬；
+ * `visited` 收掉整棵子树，同一个环只报一次。
+ */
+function validateBlockRefs(collection: ObjectCollection, issues: GeoIssue[]): void {
+  for (const check of collection.blockInstanceChecks) {
+    const kind = collection.kinds.get(check.ref)
+    if (kind === undefined) {
+      pushIssue(
+        issues,
+        'geo-block-ref-missing',
+        `块实例引用的定义 ${check.ref} 在文档中不存在；请先创建块定义，或改正 definitionId`,
+        check.path,
+        check.objectId,
+      )
+      continue
+    }
+    if (kind !== 'block-definition') {
+      pushIssue(
+        issues,
+        'geo-block-ref-missing',
+        `块实例引用的 ${check.ref} 是 ${kind}，不是块定义；` +
+          'definitionId 只能指向 block-definition（blk-N）',
+        check.path,
+        check.objectId,
+      )
+    }
+  }
+
+  const edges = new Map<GeoObjectId, { ref: GeoObjectId; path: string; objectId?: GeoObjectId }[]>()
+  for (const check of collection.blockInstanceChecks) {
+    if (check.ownerDefinitionId === undefined) continue
+    if (collection.kinds.get(check.ref) !== 'block-definition') continue
+    const list = edges.get(check.ownerDefinitionId)
+    const edge: { ref: GeoObjectId; path: string; objectId?: GeoObjectId } = {
+      ref: check.ref,
+      path: check.path,
+    }
+    if (check.objectId !== undefined) edge.objectId = check.objectId
+    if (list === undefined) edges.set(check.ownerDefinitionId, [edge])
+    else list.push(edge)
+  }
+
+  const visited = new Set<GeoObjectId>()
+  const stack: GeoObjectId[] = []
+  const inStack = new Set<GeoObjectId>()
+
+  const visit = (node: GeoObjectId): void => {
+    if (visited.has(node)) return
+    if (inStack.has(node)) {
+      const cycleStart = stack.indexOf(node)
+      const cycle = [...stack.slice(cycleStart), node]
+      const tail = stack[stack.length - 1]
+      const closing =
+        tail === undefined ? undefined : edges.get(tail)?.find((edge) => edge.ref === node)
+      pushIssue(
+        issues,
+        'geo-block-cycle',
+        `块定义嵌套成环：${cycle.join(' → ')}；块实例只能引用不回到自身的定义`,
+        closing?.path,
+        // 报在“回边”的实例上：用户要从那条嵌套实例改起。
+        closing?.objectId ?? node,
+      )
+      return
+    }
+    inStack.add(node)
+    stack.push(node)
+    for (const edge of edges.get(node) ?? []) visit(edge.ref)
+    stack.pop()
+    inStack.delete(node)
+    visited.add(node)
+  }
+
+  for (const owner of edges.keys()) visit(owner)
+}
+
 function vectorBetween(from: Vec3, to: Vec3): Vec3 {
   return [to[0] - from[0], to[1] - from[1], to[2] - from[2]]
 }
@@ -2876,6 +3216,7 @@ function validateDocument(value: unknown): GeoIssue[] {
   validateCurveRefs(collection, tolerance, issues)
   validateSurfaceRefs(collection, issues)
   validateCurveSources(collection, issues)
+  validateBlockRefs(collection, issues)
   validateGeometry(collection, tolerance, issues)
   return issues
 }

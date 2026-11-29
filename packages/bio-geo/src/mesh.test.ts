@@ -99,6 +99,7 @@ test('网格校验：合法立方体零错误、ms- 前缀与 counters.mesh', ()
     annotations: 0,
     objects: 1,
     layers: 1,
+    blocks: 0,
   })
 
   const wrongPrefix = documentWith(cubeDef({ id: 'sf-1' }))

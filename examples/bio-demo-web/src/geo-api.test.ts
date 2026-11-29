@@ -154,7 +154,7 @@ test('初始 state：空文档、计数器归零、历史为空、可 JSON 序�
     { id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 },
   ])
   assert.equal(document.currentLayerId, 'ly-1')
-  assert.deepEqual(document.counters, { point: 0, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1 })
+  assert.deepEqual(document.counters, { point: 0, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1, block: 0 })
   const history = historyOf(response)
   assert.deepEqual(history, { canUndo: false, canRedo: false, depth: 0 })
   // 历史随响应下发，必须能直接 JSON.stringify（客户端不做额外转换）。
@@ -220,7 +220,7 @@ test('创建点/线/折线/面：id 前缀、几何长度面积、计数器各�
   const document = documentOf(surfaceResponse)
   // v4：旧 origin/u/v 定义在同一提交里追加 4 角闭合折线（cv-3）。
   assert.equal(document.objects.length, 8)
-  assert.deepEqual(document.counters, { point: 4, curve: 3, surface: 1, mesh: 0, annotation: 0, layer: 1 })
+  assert.deepEqual(document.counters, { point: 4, curve: 3, surface: 1, mesh: 0, annotation: 0, layer: 1, block: 0 })
   const planar = objectOf(document, 'sf-1')
   assert.ok(planar.kind === 'planar-surface')
   const boundary = objectOf(document, planar.boundaries[0] ?? '')
@@ -448,7 +448,7 @@ test('new：空文档 + 清历史；id 计数器重新从 1 开始', () => {
   const reset = service.reset()
   assert.equal(reset.status, 200)
   assert.equal(documentOf(reset).objects.length, 0)
-  assert.deepEqual(documentOf(reset).counters, { point: 0, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1 })
+  assert.deepEqual(documentOf(reset).counters, { point: 0, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1, block: 0 })
   assert.deepEqual(historyOf(reset), { canUndo: false, canRedo: false, depth: 0 })
   assert.equal(createPoint(service, [0, 0, 0]), 'pt-1')
 })
@@ -479,7 +479,7 @@ test('保存 → 修改 → 打开：恢复 id/计数器/引用并清历史', ()
   const parsed = onDisk as ArchDocument
   assert.equal(parsed.format, 'bio-arch')
   assert.equal(parsed.objects.length, 7)
-  assert.deepEqual(parsed.counters, { point: 3, curve: 3, surface: 1, mesh: 0, annotation: 0, layer: 1 })
+  assert.deepEqual(parsed.counters, { point: 3, curve: 3, surface: 1, mesh: 0, annotation: 0, layer: 1, block: 0 })
 
   const savedDocument = JSON.stringify(documentOf(saved))
 
@@ -497,7 +497,7 @@ test('保存 → 修改 → 打开：恢复 id/计数器/引用并清历史', ()
   const secondOpen = reopened.open()
   assert.equal(secondOpen.status, 200)
   assert.equal(JSON.stringify(documentOf(secondOpen)), savedDocument)
-  assert.deepEqual(documentOf(secondOpen).counters, { point: 3, curve: 3, surface: 1, mesh: 0, annotation: 0, layer: 1 })
+  assert.deepEqual(documentOf(secondOpen).counters, { point: 3, curve: 3, surface: 1, mesh: 0, annotation: 0, layer: 1, block: 0 })
   const nextPoint = reopened.create({ kind: 'point', point: [7, 7, 7] })
   assert.equal(createdId(nextPoint), 'pt-4')
 })
@@ -673,7 +673,7 @@ test('创建曲线族：圆/三点弧/椭圆/样条，长度从 state 计算', (
 
   const document = documentOf(splineResponse)
   assert.equal(document.objects.length, 11)
-  assert.deepEqual(document.counters, { point: 7, curve: 4, surface: 0, mesh: 0, annotation: 0, layer: 1 })
+  assert.deepEqual(document.counters, { point: 7, curve: 4, surface: 0, mesh: 0, annotation: 0, layer: 1, block: 0 })
   assert.equal(historyOf(splineResponse).depth, 11)
   assert.equal(historyOf(splineResponse).undoLabel, '创建样条')
 })
@@ -856,7 +856,7 @@ test('曲线 undo/redo 与 save/open：id、计数器、引用稳定', () => {
   const secondOpen = reopened.open()
   assert.equal(secondOpen.status, 200)
   assert.equal(JSON.stringify(documentOf(secondOpen)), savedDocument)
-  assert.deepEqual(documentOf(secondOpen).counters, { point: 4, curve: 4, surface: 0, mesh: 0, annotation: 0, layer: 1 })
+  assert.deepEqual(documentOf(secondOpen).counters, { point: 4, curve: 4, surface: 0, mesh: 0, annotation: 0, layer: 1, block: 0 })
   const next = reopened.create({ kind: 'circle', center, normal: [0, 0, 1], radius: 1 })
   assert.equal(createdId(next), 'cv-5')
 })
@@ -1247,7 +1247,7 @@ test('图层保存/打开：v4 原样往返；v1 文档打开时迁移为 v4 并
     { id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 },
   ])
   assert.equal(migratedDocument.currentLayerId, 'ly-1')
-  assert.deepEqual(migratedDocument.counters, { point: 2, curve: 1, surface: 0, mesh: 0, annotation: 0, layer: 1 })
+  assert.deepEqual(migratedDocument.counters, { point: 2, curve: 1, surface: 0, mesh: 0, annotation: 0, layer: 1, block: 0 })
   assert.ok(migratedDocument.objects.every((object) => object.layerId === 'ly-1'))
   assert.equal(historyOf(migrated).depth, 0)
 
@@ -1435,6 +1435,7 @@ test('曲面创建（v4）：引用曲线、五种 kind 共用 sf- 前缀与 sur
     mesh: 0,
     annotation: 0,
     layer: 1,
+    block: 0,
   })
   assert.deepEqual(
     document.objects.filter((object) => object.id.startsWith('sf-')).map((object) => object.kind),
@@ -1778,6 +1779,7 @@ test('曲面非法创建（v4）：字段形状 400、几何约束 422，失败�
     mesh: 0,
     annotation: 0,
     layer: 1,
+    block: 0,
   })
   assert.equal(historyOf(state).depth, depthBefore)
 })
@@ -1853,6 +1855,7 @@ test('曲面删除保护、保存/打开与 surface-spec（v4）', () => {
     mesh: 0,
     annotation: 0,
     layer: 1,
+    block: 0,
   })
   const nextCurve = createdId(
     reopened.create({
@@ -2022,7 +2025,7 @@ test('打开 v3 文档：旧点引用曲面迁移为曲线引用（保留点、c
           vector: [0, 0, 3],
         },
       ],
-      counters: { point: 4, curve: 0, surface: 2, mesh: 0, annotation: 0, layer: 1 },
+      counters: { point: 4, curve: 0, surface: 2, mesh: 0, annotation: 0, layer: 1, block: 0 },
     }),
     'utf8',
   )
@@ -2093,6 +2096,7 @@ test('曲线链 HTTP：trim/offset 创建、curve-spec 顺序、引用跟随与�
     mesh: 0,
     annotation: 0,
     layer: 1,
+    block: 0,
   })
   assert.equal(historyOf(offsetResponse).undoLabel, '创建偏移曲线')
 
@@ -2296,6 +2300,7 @@ test('曲线链删除 409/force 级联与保存/打开恢复', () => {
     mesh: 0,
     annotation: 0,
     layer: 1,
+    block: 0,
   })
   const restored = service.curveSpec(offset)
   assert.equal(restored.status, 200)
@@ -2329,6 +2334,7 @@ test('批量创建 HTTP：objects/batch 顺序分配 id、一条 undo、undo 一
     mesh: 0,
     annotation: 0,
     layer: 1,
+    block: 0,
   })
   assert.equal(documentOf(batch).objects.length, 4)
   assert.equal(historyOf(batch).depth, 1)
@@ -2349,6 +2355,7 @@ test('批量创建 HTTP：objects/batch 顺序分配 id、一条 undo、undo 一
     mesh: 0,
     annotation: 0,
     layer: 1,
+    block: 0,
   })
 })
 
@@ -3133,7 +3140,7 @@ function threeDmFixtureDocument(): ArchDocument {
       { id: 'ly-2', name: '梁', visible: true, locked: false, order: 1, parentId: 'ly-1' },
     ],
     currentLayerId: 'ly-1',
-    counters: { point: 3, curve: 3, surface: 0, mesh: 0, annotation: 0, layer: 2 },
+    counters: { point: 3, curve: 3, surface: 0, mesh: 0, annotation: 0, layer: 2, block: 0 },
     objects: [
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', layerId: 'ly-2', point: [2, 0, 0] },
@@ -3795,7 +3802,7 @@ test('脚本事务：create 3 对象 + update + delete 一次写入一条 undo�
   )
   const movedPoint = objectOf(document, 'pt-1')
   assert.deepEqual(movedPoint.kind === 'point' ? movedPoint.point : undefined, [1, 1, 0])
-  assert.deepEqual(document.counters, { point: 5, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1 })
+  assert.deepEqual(document.counters, { point: 5, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1, block: 0 })
   const history = historyOf(response)
   assert.equal(history.depth, baseDepth + 1)
   assert.equal(history.undoLabel, '运行几何脚本')
@@ -3803,7 +3810,7 @@ test('脚本事务：create 3 对象 + update + delete 一次写入一条 undo�
   // 一条 undo 把所有三类动作一起还原（id/计数器/坐标回到脚本前）。
   service.undo()
   const restored = documentOf(service.state())
-  assert.deepEqual(restored.counters, { point: 2, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1 })
+  assert.deepEqual(restored.counters, { point: 2, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1, block: 0 })
   assert.deepEqual(
     restored.objects.map((object) => object.id),
     ['pt-1', 'pt-2'],
@@ -3994,6 +4001,7 @@ test('NURBS HTTP：创建、curve-spec 基曲线、更新极点与撤销', () =>
     mesh: 0,
     annotation: 0,
     layer: 1,
+    block: 0,
   })
   assert.equal(historyOf(created).undoLabel, '创建 NURBS 曲线')
 
@@ -4241,6 +4249,7 @@ test('NURBS HTTP：trim 可引用、offset 拒绝、删除保护与保存/打开
     mesh: 0,
     annotation: 0,
     layer: 1,
+    block: 0,
   })
   const restored = service.curveSpec(nurbs)
   assert.equal(restored.status, 200)
@@ -4334,6 +4343,7 @@ test('P216 创建四类注释：an- 前缀共用计数器，每次一条 undo，
     mesh: 0,
     annotation: 4,
     layer: 1,
+    block: 0,
   })
   assert.equal(document.objects.filter((object) => object.kind === 'linear-dimension').length, 1)
   assert.equal(document.objects.filter((object) => object.kind === 'text').length, 1)
