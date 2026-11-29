@@ -153,3 +153,72 @@ export function encodeBinaryPly(mesh: MeshData): Uint8Array {
   }
   return bytes
 }
+
+/**
+ * z=0 平面上的规则网格（`columns × rows` 个方格，2× 三角形）。
+ *
+ * 用于验证重网格的边界处理：矩形边界有 4 个 90° 拐角（应被钉住）和若干
+ * 直边上的点（只沿边界滑动），包围盒不能被松弛"抹圆"。
+ */
+export function gridPlane(columns = 4, rows = 2, spacing = 1): MeshData {
+  const positions: number[] = []
+  for (let row = 0; row <= rows; row += 1) {
+    for (let column = 0; column <= columns; column += 1) {
+      positions.push(column * spacing, row * spacing, 0)
+    }
+  }
+  const indices: number[] = []
+  const stride = columns + 1
+  for (let row = 0; row < rows; row += 1) {
+    for (let column = 0; column < columns; column += 1) {
+      const a = row * stride + column
+      const b = a + 1
+      const d = a + stride
+      const c = d + 1
+      // 逆时针（法向 +Z）：(a,b,c) 与 (a,c,d)。
+      indices.push(a, b, c, a, c, d)
+    }
+  }
+  return buildMeshData(positions, indices)
+}
+
+/**
+ * 闭合圆柱（半径 0.5、高 1、`segments` 边），体积 `π·0.25`。
+ *
+ * 与 `bio-mesh-manifold` 的夹具同源：64 边 = 256 个三角形。这里复制一份是为了
+ * 让 `bio-mesh` 的测试不依赖 wasm 包（本包零运行时依赖的约定）。
+ */
+export function cylinderMesh(segments = 64): MeshData {
+  const radius = 0.5
+  const positions: number[] = []
+  for (let index = 0; index < segments; index += 1) {
+    const angle = (index / segments) * Math.PI * 2
+    positions.push(radius * Math.cos(angle), radius * Math.sin(angle), 0)
+  }
+  for (let index = 0; index < segments; index += 1) {
+    const angle = (index / segments) * Math.PI * 2
+    positions.push(radius * Math.cos(angle), radius * Math.sin(angle), 1)
+  }
+  const bottomCenter = positions.length / 3
+  positions.push(0, 0, 0)
+  const topCenter = positions.length / 3
+  positions.push(0, 0, 1)
+
+  const indices: number[] = []
+  for (let index = 0; index < segments; index += 1) {
+    const next = (index + 1) % segments
+    indices.push(index, next, segments + next)
+    indices.push(index, segments + next, segments + index)
+    indices.push(bottomCenter, next, index)
+    indices.push(topCenter, segments + index, segments + next)
+  }
+  return buildMeshData(positions, indices)
+}
+
+/** 三条三角形共用一条边（非流形边）的畸形网格：重网格必须显式拒绝。 */
+export function nonManifoldFan(): MeshData {
+  return buildMeshData(
+    [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 1],
+    [0, 1, 2, 1, 0, 3, 0, 1, 4],
+  )
+}
