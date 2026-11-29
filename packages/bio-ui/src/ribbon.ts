@@ -53,10 +53,35 @@ export type RibbonTone = 'ok' | 'warn' | 'error' | 'info' | 'muted'
  */
 export type RibbonTabTitle = string | (() => string)
 
+/**
+ * 选项卡的**空态**：没有命令时面板显示说明，而不是一排禁用假按钮。
+ *
+ * 为什么需要它：专业插件的页签是"功能路线图"的一部分——「注释」页现在没有
+ * 标注命令，但用户应该知道"这里将来会有尺寸/文字/引线……"，并且能判断
+ * 当前没有命令是**未接入**而不是**坏了**。禁用假按钮会占位、会误导，
+ * 也会让验收脚本数出并不存在的命令。
+ *
+ * 声明 `empty` 的选项卡即使一条命令都没有也显示（与 `keepEmpty` 同效），
+ * 因此不需要再传 `keepEmpty`。
+ */
+export interface RibbonEmptyState {
+  /** 空态标题（短句，如「暂无标注命令」）。 */
+  readonly title?: RibbonTabTitle
+  /** 空态说明（如「标注功能待接入：尺寸 / 文字 / 引线 …」）。 */
+  readonly hint?: RibbonTabTitle
+}
+
 /** 注册选项卡用的描述。 */
 export interface RibbonTabSpec {
   readonly id: string
   readonly title: RibbonTabTitle
+  /**
+   * 显示顺序（小的在前，缺省 100）。
+   *
+   * 平台页签显式给值，插件页签用页签之间的空隙插入：文件 10 → 编辑 15 →
+   * 模型 20 → … → 视图 80 → 曲线 85 → … → 工具 1000。`file` 另有"永远第一"
+   * 的硬保证（见 `insertTab`）。
+   */
   readonly order?: number
   /**
    * 即使一条命令都没有也显示这个选项卡。
@@ -68,8 +93,13 @@ export interface RibbonTabSpec {
    * 只给平台级"常驻入口"用：目前是「工具」——宿主工具的外层入口，具体命令
    * 由插件陆续补；保留它是为了 cad-only 与 struct 两个 profile 的选项卡条
    * 都有稳定的工具入口，而不是一个随命令数量忽隐忽现的页签。
+   *
+   * 专业插件要让"暂无命令"的页签可见时应声明 {@link RibbonTabSpec.empty}
+   * （它同时表达"为什么没有按钮"），而不是只给 `keepEmpty` 留一个空白页。
    */
   readonly keepEmpty?: boolean
+  /** 空态声明；见 {@link RibbonEmptyState}。 */
+  readonly empty?: RibbonEmptyState
 }
 
 /**
@@ -84,9 +114,14 @@ export type RibbonGroupLabel = string | (() => string)
 /**
  * 平台默认的七个选项卡。
  *
- * 顺序即显示顺序：建模 → 定义 → 荷载 → 分析 → 结果 → 视图 → 工具。
+ * 顺序即显示顺序：文件 → 建模 → 定义 → 指定 → 荷载 → 分析 → 结果 → 视图 → 工具。
  * 这是国内结构软件（SAP2000 中文版 / MIDAS / YJK / PKPM）共同的阅读顺序：
  * 先"画"，再"定义"，再"加荷载"，然后"算"和"看"，工具类放最后。
+ *
+ * 每页的 `order` 是**固定槽位**（10/20/…/80，工具 1000），插件页签用槽位之间的
+ * 空隙插入自己的页签——CAD 的「编辑」在 15、「曲线」在 85…「变换」在 90，
+ * 于是 cad-only / arch-scheme 下的阅读顺序是文件 → 编辑 → 视图 → 曲线 → …
+ * → 工具，而 struct profile 仍只有平台页签、顺序与从前完全一致。
  */
 export const PLATFORM_RIBBON_TABS: readonly RibbonTabSpec[] = [
   /**
@@ -101,9 +136,9 @@ export const PLATFORM_RIBBON_TABS: readonly RibbonTabSpec[] = [
    * （R1 已定的 key 用动词形式）。两处拼写不同是唯一的一处显式映射，就写在
    * 这里——不要在别处再拼一次 key，否则改了 key 忘了 id 会得到"空白选项卡"。
    */
-  { id: 'file', title: () => t('ribbon.tab.file') },
-  { id: 'model', title: () => t('ribbon.tab.model') },
-  { id: 'define', title: () => t('ribbon.tab.define') },
+  { id: 'file', title: () => t('ribbon.tab.file'), order: 10 },
+  { id: 'model', title: () => t('ribbon.tab.model'), order: 20 },
+  { id: 'define', title: () => t('ribbon.tab.define'), order: 30 },
   /**
    * 「指定」（Assign）：按对象分组集中放置**属性指定**命令（节点 / 框架 /
    * 连接 / 面 / 体块）。放在「定义」与「荷载」之间：定义 = 建"可被引用的东西"
@@ -111,19 +146,18 @@ export const PLATFORM_RIBBON_TABS: readonly RibbonTabSpec[] = [
    * 这条顺序与 SAP2000 的 Define → Assign → Loads 一致（见
    * `docs/ribbon-assign-tab.md`）。
    */
-  { id: 'assign', title: () => t('ribbon.tab.assign') },
-  { id: 'load', title: () => t('ribbon.tab.load') },
-  { id: 'analysis', title: () => t('ribbon.tab.analyze') },
-  { id: 'result', title: () => t('ribbon.tab.result') },
-  { id: 'view', title: () => t('ribbon.tab.view') },
+  { id: 'assign', title: () => t('ribbon.tab.assign'), order: 40 },
+  { id: 'load', title: () => t('ribbon.tab.load'), order: 50 },
+  { id: 'analysis', title: () => t('ribbon.tab.analyze'), order: 60 },
+  { id: 'result', title: () => t('ribbon.tab.result'), order: 70 },
+  { id: 'view', title: () => t('ribbon.tab.view'), order: 80 },
   /**
    * 「工具」是平台常驻入口：即使当前 profile 没有插件往里注册命令也保留。
    *
-   * `keepEmpty` 是唯一允许空选项卡渲染的例外（见 {@link RibbonTabSpec.keepEmpty}）。
-   * 其余选项卡按"有没有命令"决定是否显示，cad-only 下结构专业的空页签因此
-   * 不会出现。
+   * `keepEmpty` 是**平台级**空选项卡的例外（见 {@link RibbonTabSpec.keepEmpty}）。
+   * 专业插件要展示"暂无命令"的页签请用 {@link RibbonTabSpec.empty}。
    */
-  { id: 'tools', title: () => t('ribbon.tab.tools'), keepEmpty: true },
+  { id: 'tools', title: () => t('ribbon.tab.tools'), order: 1000, keepEmpty: true },
 ]
 
 /**
@@ -442,9 +476,11 @@ interface TabEntry {
   readonly seq: number
   /** 见 {@link RibbonTabSpec.keepEmpty}：命令清空后仍然显示。 */
   readonly keepEmpty: boolean
+  /** 见 {@link RibbonTabSpec.empty}：无命令时的说明（同时让页签可见）。 */
+  readonly empty: RibbonEmptyState | undefined
   readonly button: HTMLButtonElement
   readonly panel: HTMLElement
-  /** 当前是否显示（有命令，或 keepEmpty）；`syncTabVisibility()` 维护。 */
+  /** 当前是否显示（有命令、keepEmpty 或 empty）；`syncTabVisibility()` 维护。 */
   visible: boolean
 }
 
@@ -798,6 +834,8 @@ export function createRibbon(options: RibbonOptions): Ribbon {
   const renderedGroups: GroupEntry[] = []
   /** 组标题函数的告警去重：同一个组只告警一次，不随每次 refresh 刷屏。 */
   const warnedGroupLabels = new Set<string>()
+  /** 空态标题/说明函数的告警去重（key 形如 `<tab>.empty.title`）。 */
+  const warnedEmptyTexts = new Set<string>()
   let seq = 0
   let activeTab = ''
   /**
@@ -892,7 +930,9 @@ export function createRibbon(options: RibbonOptions): Ribbon {
   const syncTabVisibility = (): void => {
     let changed = false
     for (const tab of tabs) {
-      const visible = tab.keepEmpty || hasCommands(tab.id)
+      // `empty` 与 `keepEmpty` 都会让页签在无命令时保留：前者还要在面板里
+      // 画说明文字（见 renderAll），后者是平台的常驻工具入口。
+      const visible = tab.keepEmpty || tab.empty !== undefined || hasCommands(tab.id)
       if (tab.visible === visible) continue
       tab.visible = visible
       changed = true
@@ -942,6 +982,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     title: RibbonTabTitle
     order: number
     keepEmpty: boolean
+    empty: RibbonEmptyState | undefined
   }): TabEntry => {
     const button = doc.createElement('button')
     button.type = 'button'
@@ -969,6 +1010,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       order: spec.order,
       seq,
       keepEmpty: spec.keepEmpty,
+      empty: spec.empty,
       button,
       panel,
       // 初始一律按不可见登记：命令要等注册后才到，由 syncTabVisibility() 定案。
@@ -997,8 +1039,11 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     const entry = makeTab({
       id,
       title: rawTitle as RibbonTabTitle,
-      order: DEFAULT_ORDER,
+      // 平台页签的固定槽位（文件 10 … 工具 1000）必须在这里生效，
+      // 否则插件页签（编辑 15、曲线 85…）无法插进平台页签之间。
+      order: readOrder(rawTab.order, warn, t('bio-ui.ribbon.62')),
       keepEmpty: rawTab.keepEmpty === true,
+      empty: rawTab.empty,
     })
     initialTabs.set(id, entry)
     tabs.push(entry)
@@ -1651,6 +1696,43 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       .map((group) => groups.get(group) ?? [])
   }
 
+  /**
+   * 画一个空态页的内容：标题 + 说明，角色是 `note`。
+   *
+   * 标题/说明支持函数（切语言后可经 `renderAll()` 重新求值）；求值失败时
+   * `resolveTabTitle` 回退到 key，至少能在 DOM 里定位是哪一页。
+   */
+  const createEmptyState = (tab: TabEntry): HTMLElement => {
+    const empty = tab.empty
+    const container = doc.createElement('div')
+    container.className = 'bio-shell-ribbon-empty'
+    container.dataset['tab'] = tab.id
+    container.setAttribute('role', 'note')
+    if (empty?.title !== undefined) {
+      const title = doc.createElement('div')
+      title.className = 'bio-shell-ribbon-empty-title'
+      title.textContent = resolveTabTitle(
+        empty.title,
+        `${tab.id}.empty.title`,
+        warn,
+        warnedEmptyTexts,
+      )
+      container.append(title)
+    }
+    if (empty?.hint !== undefined) {
+      const hint = doc.createElement('div')
+      hint.className = 'bio-shell-ribbon-empty-hint'
+      hint.textContent = resolveTabTitle(
+        empty.hint,
+        `${tab.id}.empty.hint`,
+        warn,
+        warnedEmptyTexts,
+      )
+      container.append(hint)
+    }
+    return container
+  }
+
   const renderAll = (): void => {
     // 旧按钮/菜单全部作废：重建后 map 里只能指向当前 DOM。
     // 菜单先关闭（摘 document 监听、移出 body），否则重排后它会悬在旧按钮位置。
@@ -1701,6 +1783,11 @@ export function createRibbon(options: RibbonOptions): Ribbon {
           container: group,
           label,
         })
+      }
+      // 空态页：没有一条命令，但声明了 `empty`。这里放**说明文字**，
+      // 不放禁用假按钮——假按钮会让用户以为"已经能点，只是权限不够"。
+      if (entries.length === 0 && tab.empty !== undefined) {
+        tab.panel.append(createEmptyState(tab))
       }
     }
     updateActiveTabUi()
@@ -1976,6 +2063,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       title: titleSource,
       order: readOrder(tab.order, warn, t('bio-ui.ribbon.62')),
       keepEmpty: tab.keepEmpty === true,
+      empty: tab.empty,
     })
     insertTab(entry)
     // 面板不在这里直接挂：新选项卡通常还没有命令，等 syncTabVisibility()
@@ -2259,6 +2347,35 @@ export const RIBBON_STYLES = `
 
 .bio-shell-ribbon-panel[hidden] {
   display: none;
+}
+
+/* 空态页（例如 CAD「注释」）：面板里只有说明，没有按钮。
+ *
+ * 高度与分组内容区一致（70 + 4 + 12），让空态页和普通页切换时功能区不跳；
+ * 最大宽度限制在 720px，长说明在宽屏上也不会横贯整条功能区。 */
+.bio-shell-ribbon-empty {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  box-sizing: border-box;
+  min-height: 86px;
+  max-width: 720px;
+  padding: 0 18px;
+  white-space: normal;
+}
+
+.bio-shell-ribbon-empty-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--bio-ribbon-text);
+}
+
+.bio-shell-ribbon-empty-hint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--bio-ribbon-muted);
 }
 
 .bio-shell-ribbon-group {
