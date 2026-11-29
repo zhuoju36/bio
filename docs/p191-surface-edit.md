@@ -34,5 +34,5 @@ trimGeoSurface(surfaceId, {origin, normal, keepSide:'positive'|'negative'}): Pro
 
 - sew 只接受 `surface-N`；不承诺结果一定是单壳（按 OCCT 实际报告）；
 - trim 语义 = 保留 `dot(p-origin, normal) >= 0` 一侧；平面不与模型相交但保留侧包含全部时返回完整形状；
-- 无“按曲线修剪”（只有平面）；无封口 cap；
+- 按曲线修剪见 S3（[p244-surface-trim.md](p244-surface-trim.md)）；本页的按平面修剪保留；无封口 cap；
 - HTTP/UI 待 p192 接线。

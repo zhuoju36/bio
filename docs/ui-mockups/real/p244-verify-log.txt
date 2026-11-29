@@ -1,0 +1,348 @@
+演示服务 PID=4040874（端口 5295，数据 /tmp/p244-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5295
+PASS 演示服务就绪
+PASS 能力 cad3d = true
+PASS API 创建全部夹具曲线：{"squareA":"cv-1","squareB":"cv-2","cutter":"cv-3","skew":"cv-4","openCurve":"cv-5"}
+PASS API 创建两条方形平面面：200/200
+PASS 文档仍是 v4（未改 schema）
+PASS 页面加载并同步 7 个夹具对象
+PASS 能力表：trimHistory / untrim 标为 native-only 且当前不可用：[{"feature":"surfaceControlNet","available":false,"nativeOnly":true},{"feature":"trimHistory","available":false,"nativeOnly":true},{"feature":"untrim","available":false,"nativeOnly":true},{"feature":"surfaceBlend","available":false,"nativeOnly":true}]
+PASS 能力表：后端 = wasm：wasm
+PASS 功能区显示 cad3d.surface.join
+PASS 功能区显示 cad3d.surface.trim-curve
+PASS 功能区显示 cad3d.surface.untrim
+PASS 无选择时按曲线修剪禁用并给可行动原因：先选中 1 个曲面 + 至少 1 条闭合边界曲线（圆/椭圆/闭合多段线/闭合样条）。
+PASS 开放曲线不能当修剪边界（命令禁用）：只接受曲面或闭合边界曲线；选中的 cv-5 是 polyline。
+PASS 1 曲面 + 1 闭合边界：命令可用
+PASS 对话框提供 inside / outside 保留侧
+PASS 对话框明示 native-only 与 wasm 共面限制
+PASS 创建 trimmed-surface 文档对象：sf-3
+PASS 修剪历史保留 source 引用：sf-1
+PASS 修剪历史保留 cutters 引用
+PASS 保留侧 inside 写入文档：inside
+PASS 按曲线修剪 = 一条 undo：1
+PASS undo 标签 = 创建修剪曲面：创建修剪曲面
+PASS 创建后选中 trimmed-surface
+PASS inside 面积 = 64 边形面积：3.1365484905459393
+PASS 历史面结果进 brep-N：brep-2
+PASS inside 结果 1 张面：1
+PASS 来源曲面未被修改（仍是 planar-surface）
+截图 /tmp/p244-trim-inside.png
+PASS undo 移除 trimmed-surface（一条 undo 回退）
+PASS redo 后面积一致（不存 B-rep，按链重建）
+PASS outside 保留侧写入文档：sf-4
+PASS outside 面积 = 16 − 64 边形面积：12.863451509454064
+PASS 非共面边界在对话框提示原因
+PASS 提交仍内联报错（不关窗）：修剪边界 cv-4 不共面（最大偏差 1.000000 m）；内核按曲线修剪要求边界落在同一平面上。
+PASS 失败零写入（对象数不变）
+PASS 失败零 undo
+PASS 2 曲面时连接命令可用
+PASS Join / Sew 的 title 明确区分历史与临时结果：{"joinHint":"连接曲面…（Join（保留历史）：选中 ≥2 个曲面写成一个 joined-surface 文档对象；一条 undo，可在项目浏览器里再编辑/删除）","sewHint":"缝合曲面…（内核缝合（临时结果）：选中 ≥2 个曲面按容差缝成壳/复合体，进 B-rep 结果列表，不写文档）"}
+PASS 连接对话框说明与 Sew 的区别
+PASS 创建 joined-surface 文档对象：sf-5
+PASS Join 通过 sources 保留来源历史
+PASS Join = 一条 undo
+PASS Join 面积 32（两条 4×4 面）：32
+PASS Join 面数 2：2
+PASS Sew 结果进 brep-N 且 kind=sew：brep-8
+PASS Sew 不写文档对象
+PASS Sew 不产生 undo
+PASS Sew 提示包含面积/面数：已连接 2 个曲面（面积 32.000 m²、2 面）；来源保留，joined-surface sf-5 一条 undo。 | 已连接曲面：来源保留，joined-surface 已写入（一条 undo）。 | 缝合曲面 brep-8：面积 32.000 m²、2 面、有效。
+PASS 选中 trimmed-surface 时恢复可用
+PASS 恢复修剪删除 trimmed-surface 对象
+PASS 恢复后来源曲面仍在
+PASS 恢复后选中来源曲面
+PASS 恢复修剪 = 一条 undo
+截图 /tmp/p244-untrim.png
+PASS 0 pageerror：[]
+PASS 0 非预期 console error：[]
+PASS 0 原生 dialog：[]
+PASS toast 区域可读
+
+P244 验收：56 / 56
+
+{
+  "checks": [
+    {
+      "label": "演示服务就绪",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "能力 cad3d = true",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "API 创建全部夹具曲线",
+      "pass": true,
+      "detail": "{\"squareA\":\"cv-1\",\"squareB\":\"cv-2\",\"cutter\":\"cv-3\",\"skew\":\"cv-4\",\"openCurve\":\"cv-5\"}"
+    },
+    {
+      "label": "API 创建两条方形平面面",
+      "pass": true,
+      "detail": "200/200"
+    },
+    {
+      "label": "文档仍是 v4（未改 schema）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "页面加载并同步 7 个夹具对象",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "能力表：trimHistory / untrim 标为 native-only 且当前不可用",
+      "pass": true,
+      "detail": "[{\"feature\":\"surfaceControlNet\",\"available\":false,\"nativeOnly\":true},{\"feature\":\"trimHistory\",\"available\":false,\"nativeOnly\":true},{\"feature\":\"untrim\",\"available\":false,\"nativeOnly\":true},{\"feature\":\"surfaceBlend\",\"available\":false,\"nativeOnly\":true}]"
+    },
+    {
+      "label": "能力表：后端 = wasm",
+      "pass": true,
+      "detail": "wasm"
+    },
+    {
+      "label": "功能区显示 cad3d.surface.join",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "功能区显示 cad3d.surface.trim-curve",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "功能区显示 cad3d.surface.untrim",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "无选择时按曲线修剪禁用并给可行动原因",
+      "pass": true,
+      "detail": "先选中 1 个曲面 + 至少 1 条闭合边界曲线（圆/椭圆/闭合多段线/闭合样条）。"
+    },
+    {
+      "label": "开放曲线不能当修剪边界（命令禁用）",
+      "pass": true,
+      "detail": "只接受曲面或闭合边界曲线；选中的 cv-5 是 polyline。"
+    },
+    {
+      "label": "1 曲面 + 1 闭合边界：命令可用",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "对话框提供 inside / outside 保留侧",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "对话框明示 native-only 与 wasm 共面限制",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "创建 trimmed-surface 文档对象",
+      "pass": true,
+      "detail": "sf-3"
+    },
+    {
+      "label": "修剪历史保留 source 引用",
+      "pass": true,
+      "detail": "sf-1"
+    },
+    {
+      "label": "修剪历史保留 cutters 引用",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "保留侧 inside 写入文档",
+      "pass": true,
+      "detail": "inside"
+    },
+    {
+      "label": "按曲线修剪 = 一条 undo",
+      "pass": true,
+      "detail": "1"
+    },
+    {
+      "label": "undo 标签 = 创建修剪曲面",
+      "pass": true,
+      "detail": "创建修剪曲面"
+    },
+    {
+      "label": "创建后选中 trimmed-surface",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "inside 面积 = 64 边形面积",
+      "pass": true,
+      "detail": "3.1365484905459393"
+    },
+    {
+      "label": "历史面结果进 brep-N",
+      "pass": true,
+      "detail": "brep-2"
+    },
+    {
+      "label": "inside 结果 1 张面",
+      "pass": true,
+      "detail": "1"
+    },
+    {
+      "label": "来源曲面未被修改（仍是 planar-surface）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "undo 移除 trimmed-surface（一条 undo 回退）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "redo 后面积一致（不存 B-rep，按链重建）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "outside 保留侧写入文档",
+      "pass": true,
+      "detail": "sf-4"
+    },
+    {
+      "label": "outside 面积 = 16 − 64 边形面积",
+      "pass": true,
+      "detail": "12.863451509454064"
+    },
+    {
+      "label": "非共面边界在对话框提示原因",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "提交仍内联报错（不关窗）",
+      "pass": true,
+      "detail": "修剪边界 cv-4 不共面（最大偏差 1.000000 m）；内核按曲线修剪要求边界落在同一平面上。"
+    },
+    {
+      "label": "失败零写入（对象数不变）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "失败零 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "2 曲面时连接命令可用",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "Join / Sew 的 title 明确区分历史与临时结果",
+      "pass": true,
+      "detail": "{\"joinHint\":\"连接曲面…（Join（保留历史）：选中 ≥2 个曲面写成一个 joined-surface 文档对象；一条 undo，可在项目浏览器里再编辑/删除）\",\"sewHint\":\"缝合曲面…（内核缝合（临时结果）：选中 ≥2 个曲面按容差缝成壳/复合体，进 B-rep 结果列表，不写文档）\"}"
+    },
+    {
+      "label": "连接对话框说明与 Sew 的区别",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "创建 joined-surface 文档对象",
+      "pass": true,
+      "detail": "sf-5"
+    },
+    {
+      "label": "Join 通过 sources 保留来源历史",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "Join = 一条 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "Join 面积 32（两条 4×4 面）",
+      "pass": true,
+      "detail": "32"
+    },
+    {
+      "label": "Join 面数 2",
+      "pass": true,
+      "detail": "2"
+    },
+    {
+      "label": "Sew 结果进 brep-N 且 kind=sew",
+      "pass": true,
+      "detail": "brep-8"
+    },
+    {
+      "label": "Sew 不写文档对象",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "Sew 不产生 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "Sew 提示包含面积/面数",
+      "pass": true,
+      "detail": "已连接 2 个曲面（面积 32.000 m²、2 面）；来源保留，joined-surface sf-5 一条 undo。 | 已连接曲面：来源保留，joined-surface 已写入（一条 undo）。 | 缝合曲面 brep-8：面积 32.000 m²、2 面、有效。"
+    },
+    {
+      "label": "选中 trimmed-surface 时恢复可用",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "恢复修剪删除 trimmed-surface 对象",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "恢复后来源曲面仍在",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "恢复后选中来源曲面",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "恢复修剪 = 一条 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "0 pageerror",
+      "pass": true,
+      "detail": "[]"
+    },
+    {
+      "label": "0 非预期 console error",
+      "pass": true,
+      "detail": "[]"
+    },
+    {
+      "label": "0 原生 dialog",
+      "pass": true,
+      "detail": "[]"
+    },
+    {
+      "label": "toast 区域可读",
+      "pass": true,
+      "detail": ""
+    }
+  ],
+  "fatal": null
+}
