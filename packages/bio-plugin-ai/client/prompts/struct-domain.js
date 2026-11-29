@@ -27,6 +27,7 @@
  */
 
 import { ARCH_DOMAIN_PROMPT, ARCH_SCHEME_PROFILE_ID } from './arch-domain.js'
+import { MODELING_DOMAIN_PROMPT } from './modeling-domain.js'
 
 // 兼容既有调用：领域选择逻辑在本文件，静态正文仍可分别从两个模块导入。
 export { ARCH_DOMAIN_PROMPT } from './arch-domain.js'
@@ -257,6 +258,7 @@ export function selectDomainPrompt(input = {}) {
   const capabilities = normalizeCapabilities(source.profileCapabilities)
 
   // 建筑方案是显式 id：即使装配了额外能力，也优先按专业选择。
+  if (profileId === 'modeling') return MODELING_DOMAIN_PROMPT
   if (profileId === ARCH_SCHEME_PROFILE_ID) return ARCH_DOMAIN_PROMPT
 
   const hasStruct = capabilities.some(isStructCapability)

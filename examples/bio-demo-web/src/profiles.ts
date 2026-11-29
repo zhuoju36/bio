@@ -209,11 +209,27 @@ if (archSchemeProfile === null) {
 
 export const ARCH_SCHEME_PROFILE: BioProfile = archSchemeProfile
 
+/**
+ * 三维建模：与 `arch-scheme` **完全相同的插件组合**，只换 profile 身份。
+ *
+ * 为什么单独存在：有些用户只想要三维建模工作台，不需要“建筑方案”这个专业
+ * 语义（AI 身份、文案、未来的建筑专用 addon）。层与 manifest 直接复用
+ * `arch-scheme` 的 base 组合结果，保证插件/能力逐字段一致；仅 id/name/
+ * description 不同。若以后需要独立版本节奏，再抽成 `bio-bundle-modeling`。
+ */
+export const MODELING_PROFILE: BioProfile = {
+  ...ARCH_SCHEME_PROFILE,
+  id: 'modeling',
+  name: '三维建模',
+  description: '纯三维建模：AI + 三维 CAD；插件组合与建筑方案一致，不含建筑专业语义',
+}
+
 /** 全部内置 profile。 */
 export const PROFILES: readonly BioProfile[] = [
   STRUCT_PROFILE,
   CAD_ONLY_PROFILE,
   ARCH_SCHEME_PROFILE,
+  MODELING_PROFILE,
 ]
 
 /** 按 id 找 profile。 */

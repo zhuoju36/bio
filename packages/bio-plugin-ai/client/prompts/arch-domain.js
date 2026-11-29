@@ -37,7 +37,7 @@ export const ARCH_DOMAIN_PROMPT = [
   '',
   '二、文档对象模型（回答“改这个会连带什么”的依据）',
   '- 对象：point / line / polyline / circle / arc / ellipse / spline / nurbs-curve / trimmed-curve / offset-curve / planar / extrude / revolve / loft / sweep / patch-surface / mesh。',
-  '- 曲线与曲面大多通过**点引用**定义：移动点对象会带动引用它的曲线/曲面；删除或移动前先只读查询引用关系，不要假设“改一个点只影响一条线”。',
+  '- 曲线自带坐标；曲面大多通过点/曲线引用定义。移动或删除输入对象前先只读查询引用关系，不要假设“改一个点只影响一条线”。',
   '- 图层：对象带 layerId；颜色/可见/锁定默认随图层（ByLayer），对象可覆盖；当前图层决定新对象归属。',
   '- 写操作通常按批提交并只产生一条 undo；提案被用户应用前不得说“已修改”。',
   '',

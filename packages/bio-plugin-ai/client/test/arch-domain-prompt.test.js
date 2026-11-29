@@ -13,6 +13,7 @@ import { test } from 'node:test'
 
 import { profileContextOf } from '../context.js'
 import { ARCH_DOMAIN_PROMPT, ARCH_SCHEME_PROFILE_ID } from '../prompts/arch-domain.js'
+import { MODELING_DOMAIN_PROMPT } from '../prompts/modeling-domain.js'
 import {
   STRUCT_DOMAIN_PROMPT,
   buildDomainSystemPrompt,
@@ -170,4 +171,16 @@ test('profileContextOf：畸形输入不抛异常，读不到就返回空对象'
     profileCapabilities: ['struct.analysis'],
   })
   assert.deepEqual(profileContextOf({ capabilities: { cad3d: false } }), {})
+})
+
+test('modeling profile：使用三维建模提示词，不冒充建筑方案/结构', () => {
+  assert.match(MODELING_DOMAIN_PROMPT, /三维建模助手/)
+  assert.doesNotMatch(MODELING_DOMAIN_PROMPT, /建筑方案三维设计助手/)
+  assert.doesNotMatch(MODELING_DOMAIN_PROMPT, /结构建模与分析助手/)
+  const prompt = buildDomainSystemPrompt({
+    profile: { id: 'modeling' },
+    profileCapabilities: ['cad3d', 'ai.chat'],
+  })
+  assert.match(prompt, /三维建模助手/)
+  assert.doesNotMatch(prompt, /建筑方案三维设计助手/)
 })
