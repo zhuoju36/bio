@@ -113,8 +113,18 @@ import {
   parseCommandInput,
 } from './geo-commandoptions.js'
 import { createGeoEditCommands, transformSelectionReason } from './geo-edit-commands.js'
+import { createGeoMirrorArrayCommands } from './geo-mirror-array-commands.js'
+import {
+  buildArrayCopy,
+  buildMirrorCopy,
+  buildMirrorPatches,
+  rectangularArrayTransforms,
+  resolveMirrorPlane,
+  ringArrayTransforms,
+} from './geo-mirror-array.js'
 import {
   GEO_DIALOG_STYLES,
+  openArrayDialog,
   openAssignLayerDialog,
   openBrepParamDialog,
   openBrepSectionDialog,
@@ -135,6 +145,7 @@ import {
   openMeshExportDialog,
   openMeshRemeshDialog,
   openMeshSimplifyDialog,
+  openMirrorDialog,
   openMovePointDialog,
   openNurbsDialog,
   openNurbsWeightDialog,
@@ -2774,6 +2785,180 @@ export default {
       return { ok: true, ids: copies, payloadCount: built.payloads.length }
     }
 
+    /* ──────────────── 镜像 / 阵列（P211） ──────────────── */
+
+    const MIRROR_PLANE_LABELS = Object.freeze({
+      cplane: '当前 CPlane',
+      'world-xy': '世界 XY',
+      'world-yz': '世界 YZ',
+      'world-zx': '世界 ZX',
+    })
+
+    function mirrorPlaneLabel(key) {
+      return MIRROR_PLANE_LABELS[key] ?? String(key)
+    }
+
+    /**
+     * 镜像：复制 = 剪贴板克隆 + 反射 + 一次 createBatch；移动 = 反射现有对象
+     * + 一次 updateBatch。两种模式都只有一条 undo，并且都在提交前做完整校验
+     * （平面/选择/可表达性），任何一步失败都是零写入。
+     */
+    async function applyMirror(ids, planeKey, mode) {
+      const state = geoSession.getState()
+      const plane = resolveMirrorPlane(planeKey, activeCPlane)
+      if (plane === null) {
+        return { ok: false, message: '镜像平面无效（需要 origin 与非零 normal）。' }
+      }
+      const label = mirrorPlaneLabel(planeKey)
+      if (mode === 'move') {
+        const built = buildMirrorPatches(state.document, ids, plane)
+        if (!built.ok) return built
+        const result = await geoSession.updateBatch(built.patches)
+        if (!result.ok) return result
+        notify(`已镜像移动 ${built.selectedCount} 个对象（关于${label}；一条 undo）。`, 'info')
+        return {
+          ok: true,
+          mode,
+          plane: label,
+          count: built.selectedCount,
+          patches: built.patches,
+        }
+      }
+      if (mode !== 'copy') {
+        return { ok: false, message: `未知的镜像模式：${String(mode)}；只支持复制/移动。` }
+      }
+      const built = buildMirrorCopy(state.document, ids, plane)
+      if (!built.ok) return built
+      const created = await geoSession.createBatch(built.specs)
+      if (!created.ok) return created
+      const mismatch =
+        created.ids.length !== built.expectedIds.length ||
+        created.ids.some((id, index) => id !== built.expectedIds[index])
+      if (mismatch) {
+        await geoSession.undo()
+        return {
+          ok: false,
+          message:
+            '镜像复制期间文档被其它操作修改（新对象 id 与预测不一致），已撤销本次镜像，请重试。',
+        }
+      }
+      if (built.selectedCopyIds.length > 0) geoSession.selectMany(built.selectedCopyIds)
+      notify(
+        `已镜像复制 ${built.selectedCopyIds.length} 个对象（关于${label}；含依赖共 ${built.specs.length} 个；` +
+          '一条 undo，源保留、副本已选中并进入当前图层）。',
+        'info',
+      )
+      if (built.warnings.length > 0) notify(`镜像告警：${built.warnings.join('；')}`, 'warn')
+      return {
+        ok: true,
+        mode,
+        plane: label,
+        count: built.selectedCopyIds.length,
+        objects: built.specs.length,
+        ids: built.selectedCopyIds,
+      }
+    }
+
+    /** 环形阵列轴：当前 CPlane 法向或世界 X/Y/Z。 */
+    function arrayAxisOf(key) {
+      if (key === 'cplane') {
+        return [activeCPlane.normal[0], activeCPlane.normal[1], activeCPlane.normal[2]]
+      }
+      if (key === 'x') return [1, 0, 0]
+      if (key === 'y') return [0, 1, 0]
+      if (key === 'z') return [0, 0, 1]
+      return null
+    }
+
+    /**
+     * 阵列：先把对话框参数翻译成 N 个平移/绕轴旋转（纯函数校验上限），
+     * 再逐份剪贴板克隆 + 变换，合并成一次 createBatch（一条 undo）。
+     * 提交后同样核对预测 id；不一致立刻 undo，绝不留下引用错对象的副本。
+     */
+    async function applyArray(ids, values) {
+      const state = geoSession.getState()
+      let builtTransforms
+      if (values?.mode === 'ring') {
+        const axis = arrayAxisOf(values.axis)
+        if (axis === null) {
+          return { ok: false, message: `未知的环形阵列轴：${String(values.axis)}。` }
+        }
+        builtTransforms = ringArrayTransforms(
+          values.count,
+          values.angle,
+          [values.centerX, values.centerY, values.centerZ],
+          axis,
+        )
+      } else if (values?.mode === 'rect') {
+        builtTransforms = rectangularArrayTransforms(
+          [values.countX, values.countY, values.countZ],
+          [values.spacingX, values.spacingY, values.spacingZ],
+        )
+      } else {
+        return { ok: false, message: `未知的阵列模式：${String(values?.mode)}。` }
+      }
+      if (builtTransforms.ok !== true) return builtTransforms
+      const built = buildArrayCopy(state.document, ids, builtTransforms.transforms)
+      if (!built.ok) return built
+      const created = await geoSession.createBatch(built.specs)
+      if (!created.ok) return created
+      const mismatch =
+        created.ids.length !== built.expectedIds.length ||
+        created.ids.some((id, index) => id !== built.expectedIds[index])
+      if (mismatch) {
+        await geoSession.undo()
+        return {
+          ok: false,
+          message:
+            '阵列期间文档被其它操作修改（新对象 id 与预测不一致），已撤销本次阵列，请重试。',
+        }
+      }
+      if (built.selectedCopyIds.length > 0) geoSession.selectMany(built.selectedCopyIds)
+      const modeText = values.mode === 'ring' ? `环形 ${built.copies} 份` : `矩形 ${built.copies} 份`
+      notify(
+        `已阵列复制（${modeText}；含依赖共 ${built.specs.length} 个；一条 undo，源保留、副本已选中）。`,
+        'info',
+      )
+      if (built.warnings.length > 0) notify(`阵列告警：${built.warnings.join('；')}`, 'warn')
+      return {
+        ok: true,
+        mode: values.mode,
+        copies: built.copies,
+        objects: built.specs.length,
+        ids: built.selectedCopyIds,
+      }
+    }
+
+    /** 打开镜像对话框：目标在选择时刻固定，提交时由 applyMirror 重新校验。 */
+    function openMirrorDialogFor() {
+      const target = transformTargets()
+      if (target.error !== undefined) return { ok: false, message: target.error }
+      const ids = [...target.ids]
+      return openMirrorDialog(api, {
+        session: geoSession,
+        cplaneLabel: cplaneLabel(activeCPlane, activeCPlaneName),
+        selectionText: selectionText(ids),
+        perform: (values) => applyMirror(ids, values.plane, values.mode),
+      })
+    }
+
+    /** 打开阵列对话框：同样固定选择；矩形/环形参数在提交时才翻译成变换。 */
+    function openArrayDialogFor() {
+      const target = transformTargets()
+      if (target.error !== undefined) return { ok: false, message: target.error }
+      const ids = [...target.ids]
+      return openArrayDialog(api, {
+        session: geoSession,
+        selectionText: selectionText(ids),
+        perform: (values) => applyArray(ids, values),
+      })
+    }
+
+    const mirrorArrayActions = {
+      mirror: () => openMirrorDialogFor(),
+      array: () => openArrayDialogFor(),
+    }
+
     /** 移动/复制的偏移字段（米）。 */
     const DELTA_FIELDS = Object.freeze([
       { key: 'dx', label: 'dx（m）', param: 'dx', value: '0' },
@@ -3340,6 +3525,14 @@ export default {
       actions: clipboardActions,
     })
 
+    // P211：镜像… / 阵列…（与移动/旋转/缩放/复制并列；复制模式走剪贴板克隆）。
+    const mirrorArrayCommands = createGeoMirrorArrayCommands({
+      getState: () => geoSession.getState(),
+      notify,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      actions: mirrorArrayActions,
+    })
+
     // P200：选择过滤器 / 按图层·类型选 / 子对象模式 / 隐藏·隔离·显示。
     const selectCommands = createGeoSelectCommands({
       getState: () => geoSession.getState(),
@@ -3518,6 +3711,7 @@ export default {
       ...surfaceCommands,
       ...editCommands,
       ...clipboardCommands,
+      ...mirrorArrayCommands,
       ...selectCommands,
       ...controlPointCommands,
     ]
@@ -4343,6 +4537,7 @@ export default {
      *    translate/rotate/scale，按缩放 > 平移 > 旋转 > 中心优先级）；
      *  - `gumballDrag()` 拖拽中的状态（轴/锁定/数值输入/角度/比例，P195）；
      *  - `transform(op)` / `copySelection(delta)` 直接跑一次批量变换/复制（一条 undo）；
+     *  - `mirror(plane, mode)` / `array(options)` 直接跑一次镜像/阵列（P211，各一条 undo）；
      *  - `clipboard()` 应用内剪贴板状态（hasContent/size/payload/corrupt，P210）；
      *  - `copyToClipboard()` / `cutToClipboard()` / `pasteFromClipboard()` /
      *    `clearClipboard()` 直接驱动剪贴板命令（与 Ctrl+C/X/V 同一入口，P210）；
@@ -4596,6 +4791,22 @@ export default {
       setView: (name) => (view === null ? null : view.setView?.(name) ?? null),
       transform: (op) => applyTransformOp(geoSession.getSelectedIds(), op),
       copySelection: (delta) => applyCopy(geoSession.getSelectedIds(), delta ?? [1, 0, 0]),
+      // P211：镜像/阵列直接入口（验收/调试用；与功能区命令走同一 apply 函数）。
+      mirror: (plane, mode) =>
+        applyMirror(geoSession.getSelectedIds(), plane ?? 'cplane', mode ?? 'copy'),
+      array: (options) =>
+        applyArray(
+          geoSession.getSelectedIds(),
+          options ?? {
+            mode: 'rect',
+            countX: 2,
+            countY: 2,
+            countZ: 1,
+            spacingX: 1,
+            spacingY: 1,
+            spacingZ: 0,
+          },
+        ),
       // M8/P189 AI 工具注册：注册表是唯一事实来源，这里只读不另存一份工具表。
       aiTools: () => {
         if (
