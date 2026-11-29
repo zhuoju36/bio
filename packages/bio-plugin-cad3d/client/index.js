@@ -3,8 +3,9 @@
  *
  * 三件事：
  *  1. 主屏 one panel（`bio-plugin-cad3d.viewport`）；
- *  2. 三维建模 / 视图 / 交换命令（`commands.js`）+ P169 几何命令
- *     （`geo-commands.js`，建模页「几何」组）；
+ *  2. 功能区的 114 条 CAD 命令（各 `*-commands.js` + `commands.js`）：
+ *     布局（10 个标签页 / 分组 / 顺序）由 `ribbon-layout.js` 统一覆盖，
+ *     「注释」页只声明空态、不放命令；
  *  3. 状态栏常驻项「三维内核 · N 体 · X MB」与「几何 · N 对象」。
  *
  * 另加右栏几何对象面板（`geo-panel.js`）与视口几何覆盖层
@@ -252,6 +253,7 @@ import {
 } from './geo-view-store.js'
 import { GEO_VIEWPORT_STYLES, createGeoViewportOverlay } from './geo-viewport.js'
 import { formatZebraState } from './geo-zebra.js'
+import { CAD_RIBBON_TABS, applyCadRibbonLayout } from './ribbon-layout.js'
 import { createSolidSession } from './session.js'
 import {
   buildCopyPayload,
@@ -4049,7 +4051,11 @@ export default {
       actions: controlPointActions,
     })
 
-    const commands = [
+    /**
+     * 布局覆盖：命令表只负责"命令是什么"，页签/分组/顺序统一由
+     * `ribbon-layout.js` 决定（漏一条/重一条会在这里抛错）。
+     */
+    const commands = applyCadRibbonLayout([
       ...solidCommands,
       ...geoCommands,
       ...cplaneCommands,
@@ -4065,7 +4071,16 @@ export default {
       ...mirrorArrayCommands,
       ...selectCommands,
       ...controlPointCommands,
-    ]
+    ])
+
+    if (typeof api.registerRibbonTab === 'function') {
+      // 新页签必须先于命令注册：命令注册会立刻求值页签可见性。
+      // 文件/视图/工具是平台自带页签，这里只加 CAD 自己的 7 个。
+      for (const tab of CAD_RIBBON_TABS) disposers.push(api.registerRibbonTab(tab))
+    } else {
+      // 老宿主没有页签 API：命令仍会注册，但新页签不会出现。
+      notify('当前宿主没有功能区页签 API（registerRibbonTab），三维命令页签无法显示。', 'error')
+    }
 
     if (typeof api.registerRibbonCommand === 'function') {
       for (const command of commands) disposers.push(api.registerRibbonCommand(command))
