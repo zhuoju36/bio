@@ -268,7 +268,7 @@ import { createCadClientTools } from './geo-ai-client-tools.js'
 import { formatNurbsCurveInfo } from './geo-nurbs.js'
 import { nurbsKnotCounts, nurbsKnotSignature, planNurbsKnotEdit } from './geo-knot.js'
 import { createGeoCurveSession } from './geo-curve-session.js'
-import { createGeoMeshSession } from './geo-mesh-session.js'
+import { MESH_EDIT_LABELS, createGeoMeshSession } from './geo-mesh-session.js'
 import { createGeoSdfCommands } from './geo-sdf-commands.js'
 import {
   openSdfCombineDialog,
@@ -2761,6 +2761,13 @@ export default {
               drawController.cancel()
               return
             }
+            // P246：网格编辑预览也是“等待确认”的会话；Esc 先丢弃预览（零写入）。
+            if (event.key === 'Escape' && meshSession.pendingEdit() !== null) {
+              event.stopPropagation?.()
+              event.preventDefault?.()
+              clearMeshEditPreview()
+              return
+            }
             // 未在拾取模式时，Esc 先清空子对象选择、再清空主选择；拾取模式的 Esc
             // 由控制器取消命令，三点工作平面的 Esc 由 index 的全局监听统一取消。
             if (
@@ -3530,6 +3537,12 @@ export default {
         )
         return result
       },
+      weldMesh: () => runMeshEditPreview('weld', {}),
+      unweldMesh: () => runMeshEditPreview('unweld', {}),
+      cleanupMesh: () => runMeshEditPreview('cleanup', {}),
+      normalsMesh: () => runMeshEditPreview('normals', { mode: 'unify' }),
+      fillHolesMesh: () => runMeshEditPreview('fillHoles', {}),
+      boundaryMesh: () => runMeshBoundary(),
       measureMesh: async () => {
         const target = meshEditTargets(1)
         if (target.error !== undefined) return { ok: false, message: target.error }
@@ -4999,6 +5012,345 @@ export default {
       return { ok: true, ...info }
     }
 
+    /* ────────── P246/M1 网格编辑命令会话：预览 → 应用 / 取消 ────────── */
+
+    /**
+     * 编辑命令族 → 内核操作。`mesh.boundary` 不在表里（只读，单独入口）。
+     */
+    const MESH_EDIT_FAMILY = Object.freeze({
+      'mesh.weld': 'weld',
+      'mesh.unweld': 'unweld',
+      'mesh.cleanup': 'cleanup',
+      'mesh.normals': 'normals',
+      'mesh.fillholes': 'fillHoles',
+    })
+
+    let meshEditPromptActive = false
+
+    /** 找本次编辑的目标网格：优先子对象选择所在的唯一对象，否则唯一选中的网格。 */
+    function meshEditObjectId() {
+      const snapshot = subSelection.snapshot()
+      const selections = Array.isArray(snapshot.selections) ? snapshot.selections : []
+      const ids = []
+      for (const selection of selections) {
+        const objectId = selection?.objectId
+        if (typeof objectId === 'string' && objectId !== '' && !ids.includes(objectId)) {
+          ids.push(objectId)
+        }
+      }
+      if (ids.length > 1) {
+        return { error: '一次只能编辑一个网格对象（当前子选择跨了多个对象）。' }
+      }
+      if (ids.length === 1) return { objectId: ids[0] }
+      const meshes = selectedMeshObjects(geoSession.getState())
+      if (meshes.length === 0) {
+        return { error: '先选中 1 个网格对象（或进入边子对象模式选边）。' }
+      }
+      if (meshes.length > 1) return { error: '一次只能编辑一个网格对象。' }
+      return { objectId: meshes[0].id }
+    }
+
+    /** 当前子选择里属于 `objectId` 的边（顶点下标对），供按选中边拆分。 */
+    function meshEditSelectedEdges(objectId) {
+      const target = collectMeshEditTarget(subSelection.snapshot().selections)
+      const edges = []
+      for (const edge of target.edges) {
+        if (edge.objectId !== objectId) continue
+        if (Number.isInteger(edge.vertexA) && Number.isInteger(edge.vertexB)) {
+          edges.push([edge.vertexA, edge.vertexB])
+        }
+      }
+      return edges
+    }
+
+    function hideMeshEditPrompt() {
+      if (!meshEditPromptActive) return
+      meshEditPromptActive = false
+      commandDockTab?.clearPrompt?.()
+    }
+
+    /** 编辑预览的可读摘要（dock 提示 / 通知共用一份文案）。 */
+    function formatMeshEditPreview(op, result, options) {
+      const label = MESH_EDIT_LABELS[op] ?? op
+      const stats = result.stats ?? {}
+      const details = []
+      if (op === 'weld') {
+        const angle = Number.isFinite(options?.angleDeg) ? `${options.angleDeg}°` : '180°'
+        details.push(`角度 ${angle}，焊接 ${stats.weldedVertices ?? 0} 顶点`)
+      } else if (op === 'unweld') {
+        details.push(`拆分 ${stats.unweldedVertices ?? 0} 顶点`)
+      } else if (op === 'cleanup') {
+        details.push(
+          `删除 ${stats.removedTriangles ?? 0} 三角（重复 ${stats.duplicateTriangles ?? 0}）、` +
+            `孤立顶点 ${stats.removedVertices ?? 0}`,
+        )
+      } else if (op === 'normals') {
+        details.push(`翻转 ${stats.flippedTriangles ?? 0} 三角`)
+      } else if (op === 'fillHoles') {
+        details.push(
+          `补 ${stats.filledHoles ?? 0} 洞（+${stats.addedTriangles ?? 0} 三角` +
+            `${(stats.skippedHoles ?? 0) > 0 ? `，跳过 ${stats.skippedHoles} 环` : ''}）`,
+        )
+      }
+      const beforeVertex = Number.isFinite(result.beforeVertexCount)
+        ? result.beforeVertexCount
+        : undefined
+      const beforeTriangle = Number.isFinite(result.beforeTriangleCount)
+        ? result.beforeTriangleCount
+        : undefined
+      const vertexText =
+        beforeVertex !== undefined
+          ? `顶点 ${beforeVertex} → ${result.vertexCount}`
+          : `顶点 ${result.vertexCount}`
+      const triangleText =
+        beforeTriangle !== undefined
+          ? `三角 ${beforeTriangle} → ${result.triangleCount}`
+          : `三角 ${result.triangleCount}`
+      const manifoldText = stats.manifold === true ? '流形' : '非流形'
+      return (
+        `网格${label}预览（${details.join('；')}）：${vertexText}，${triangleText}；` +
+        `边界边 ${stats.boundaryEdges ?? 0}、${manifoldText}。` +
+        '点「应用」写入文档（一条 undo），或「取消」。'
+      )
+    }
+
+    function formatMeshEditApplied(result) {
+      const label = MESH_EDIT_LABELS[result.op] ?? result.op
+      const stats = result.stats ?? {}
+      const details = []
+      if (result.op === 'weld') details.push(`焊接 ${stats.weldedVertices ?? 0} 顶点`)
+      if (result.op === 'unweld') details.push(`拆分 ${stats.unweldedVertices ?? 0} 顶点`)
+      if (result.op === 'cleanup') {
+        details.push(`删除 ${stats.removedTriangles ?? 0} 三角、孤立顶点 ${stats.removedVertices ?? 0}`)
+      }
+      if (result.op === 'normals') details.push(`翻转 ${stats.flippedTriangles ?? 0} 三角`)
+      if (result.op === 'fillHoles') {
+        details.push(`补 ${stats.filledHoles ?? 0} 洞（+${stats.addedTriangles ?? 0} 三角）`)
+      }
+      return (
+        `已应用网格${label} ${result.id}：${details.join('；')}；` +
+        `顶点 ${result.vertexCount}、三角 ${result.triangleCount}、边界边 ${stats.boundaryEdges ?? 0}` +
+        '（一条 undo，可用 u 撤销）。'
+      )
+    }
+
+    /** dock 提示行的可点击参数：点一项写入对应命令文本，回车执行。 */
+    function meshEditPromptOptions(op) {
+      const apply = { label: '应用', value: `mesh.${familyTokenOf(op)} apply` }
+      const cancel = { label: '取消', value: `mesh.${familyTokenOf(op)} cancel` }
+      if (op === 'weld') {
+        return [
+          { label: '30°（保硬边）', value: 'mesh.weld angle 30' },
+          { label: '90°', value: 'mesh.weld angle 90' },
+          { label: '180°（全部合并）', value: 'mesh.weld angle 180' },
+          apply,
+          cancel,
+        ]
+      }
+      if (op === 'unweld') {
+        return [
+          { label: '按角度 30°', value: 'mesh.unweld angle 30' },
+          { label: '按选中边', value: 'mesh.unweld edges' },
+          apply,
+          cancel,
+        ]
+      }
+      if (op === 'normals') {
+        return [
+          { label: '统一朝向', value: 'mesh.normals unify' },
+          { label: '整体翻转', value: 'mesh.normals flip' },
+          apply,
+          cancel,
+        ]
+      }
+      if (op === 'fillHoles') {
+        return [
+          { label: '上限 8', value: 'mesh.fillholes max 8' },
+          { label: '上限 32', value: 'mesh.fillholes max 32' },
+          { label: '上限 64', value: 'mesh.fillholes max 64' },
+          apply,
+          cancel,
+        ]
+      }
+      return [apply, cancel]
+    }
+
+    /** 操作名 → 命令族 token（`fillHoles` → `fillholes`）。 */
+    function familyTokenOf(op) {
+      return op === 'fillHoles' ? 'fillholes' : op
+    }
+
+    function showMeshEditPrompt(op, result, options) {
+      if (commandDockTab === null) return
+      meshEditPromptActive = true
+      commandDockTab.setPrompt({
+        text: formatMeshEditPreview(op, result, options),
+        options: meshEditPromptOptions(op).map((option) => ({
+          ...option,
+          title: `执行 ${option.value}`,
+        })),
+      })
+    }
+
+    /** 清掉预览（视口 + 会话 + dock），供取消/Esc/应用后使用。 */
+    function clearMeshEditPreview() {
+      geoOverlay?.setMeshEditPreview?.(null)
+      hideMeshEditPrompt()
+      void meshSession.clearEdit()
+    }
+
+    /**
+     * 预览一次编辑：先在内核算一遍（不写文档），把统计写进 dock 提示行，
+     * 结果网格交给视口画半透明预览。失败零写入并保留原对象。
+     */
+    async function runMeshEditPreview(op, options = {}) {
+      const target = meshEditObjectId()
+      if (target.error !== undefined) {
+        notify(target.error, 'warn')
+        return { ok: false, output: target.error, close: false, executed: false }
+      }
+      let request = { ...options }
+      if (op === 'unweld') {
+        const selectedEdges = meshEditSelectedEdges(target.objectId)
+        if (request.mode === 'edges' || (request.mode === undefined && selectedEdges.length > 0)) {
+          if (selectedEdges.length === 0) {
+            const message = '按选中边拆分需要先在边子对象模式里选中至少一条边。'
+            notify(message, 'warn')
+            return { ok: false, output: message, close: false, executed: false }
+          }
+          request = { mode: 'edges', edges: selectedEdges }
+        }
+      }
+      if (op === 'normals' && (request.mode !== 'unify' && request.mode !== 'flip')) {
+        request = { ...request, mode: 'unify' }
+      }
+      geoOverlay?.setMeshEditPreview?.(null)
+      const result = await meshSession.previewEdit(target.objectId, op, request)
+      if (result.ok !== true) {
+        hideMeshEditPrompt()
+        const message = `网格${MESH_EDIT_LABELS[op] ?? op}预览失败：${result.message}`
+        notify(message, 'error')
+        return { ok: false, output: message, close: false, executed: false }
+      }
+      geoOverlay?.setMeshEditPreview?.({
+        objectId: target.objectId,
+        op,
+        mesh: result.mesh,
+      })
+      showMeshEditPrompt(op, result, request)
+      const text = formatMeshEditPreview(op, result, request)
+      notify(text, 'info')
+      return { ok: true, output: text, close: false, executed: true }
+    }
+
+    /** 应用当前预览：只写一次文档（一条 undo）；预览已过期时拒绝。 */
+    async function runMeshEditApply(op) {
+      const pending = meshSession.pendingEdit()
+      if (pending === null) {
+        const message = '没有待应用的网格编辑预览；先运行预览命令（不带参数）。'
+        notify(message, 'warn')
+        return { ok: false, output: message, close: false, executed: false }
+      }
+      const result = await meshSession.applyEdit(pending.objectId)
+      if (result.ok !== true) {
+        const message = `网格${MESH_EDIT_LABELS[op] ?? op}应用失败：${result.message}`
+        notify(message, 'error')
+        return { ok: false, output: message, close: false, executed: false }
+      }
+      geoOverlay?.setMeshEditPreview?.(null)
+      hideMeshEditPrompt()
+      const text = formatMeshEditApplied(result)
+      notify(text, 'info')
+      return { ok: true, output: text, close: false, executed: true }
+    }
+
+    async function runMeshEditCancel() {
+      await meshSession.clearEdit()
+      geoOverlay?.setMeshEditPreview?.(null)
+      hideMeshEditPrompt()
+      const message = '已取消网格编辑预览（文档未改动）。'
+      notify(message, 'info')
+      return { ok: true, output: message, close: false, executed: true }
+    }
+
+    /** 只读提取边界边/边界环并高亮（复用 P240 的边界高亮通道）。 */
+    async function runMeshBoundary() {
+      const target = meshEditObjectId()
+      if (target.error !== undefined) {
+        notify(target.error, 'warn')
+        return { ok: false, output: target.error, close: false, executed: false }
+      }
+      const result = await meshSession.boundaryObject(target.objectId)
+      if (result.ok !== true) {
+        const message = `网格边界提取失败：${result.message}`
+        notify(message, 'error')
+        return { ok: false, output: message, close: false, executed: false }
+      }
+      const boundary = result.boundary
+      const highlight =
+        boundary.boundaryEdges > 0
+          ? geoOverlay?.setMeshEdgeHighlight?.({ objectId: target.objectId, kind: 'boundary' })
+          : null
+      const detail =
+        boundary.boundaryEdges > 0
+          ? highlight?.highlighted === true
+            ? '；已在视口高亮。'
+            : '。'
+          : '（闭合网格没有边界边）。'
+      const text =
+        `网格边界 ${target.objectId}：${boundary.boundaryEdges} 条边界边、` +
+        `${boundary.loops.length} 个边界环${detail}`
+      notify(text, 'info')
+      return { ok: true, output: text, close: false, executed: true }
+    }
+
+    /** 选项族 → 执行：preview/apply/cancel 与参数设置都落回同一组函数。 */
+    function executeMeshEditOption(parsed) {
+      const op = MESH_EDIT_FAMILY[parsed.family]
+      if (typeof op !== 'string') return commandError(`未知网格编辑命令「${parsed.family}」。`)
+      const label = MESH_EDIT_LABELS[op] ?? op
+      if (parsed.action === 'cancel') {
+        return {
+          ok: true,
+          output: '取消网格编辑预览…',
+          close: false,
+          executed: true,
+          pending: runMeshEditCancel(),
+        }
+      }
+      if (parsed.action === 'apply') {
+        return {
+          ok: true,
+          output: `应用网格${label}…`,
+          close: false,
+          executed: true,
+          pending: runMeshEditApply(op),
+        }
+      }
+      const options = {}
+      if (parsed.action === 'angle') options.angleDeg = parsed.values.angleDeg
+      if (parsed.action === 'max') options.maxBoundaryEdges = parsed.values.maxBoundaryEdges
+      if (parsed.action === 'unify' || parsed.action === 'flip') options.mode = parsed.action
+      if (parsed.action === 'edges') options.mode = 'edges'
+      return {
+        ok: true,
+        output: `网格${label}预览…`,
+        close: false,
+        executed: true,
+        pending: runMeshEditPreview(op, options),
+      }
+    }
+
+    function executeMeshBoundaryOption() {
+      return {
+        ok: true,
+        output: '提取网格边界边…',
+        close: false,
+        executed: true,
+        pending: runMeshBoundary(),
+      }
+    }
+
     /** 选择类命令的动作（P200）：命令表只拿这些函数，不直接碰会话/视口。 */
     const selectActions = {
       filterDialog: () =>
@@ -5909,6 +6261,8 @@ export default {
       if (parsed.family === 'layer') return executeLayerOption(parsed)
       if (parsed.family === 'alias') return executeAliasOption(parsed)
       if (parsed.family === 'mesh.select-mode') return executeMeshSelectModeOption(parsed)
+      if (MESH_EDIT_FAMILY[parsed.family] !== undefined) return executeMeshEditOption(parsed)
+      if (parsed.family === 'mesh.boundary') return executeMeshBoundaryOption(parsed)
       return commandError(`无法识别的命令族「${parsed.family}」。`)
     }
 
@@ -5946,6 +6300,11 @@ export default {
       }
       if (cplanePickActive === true) {
         cancelCPlanePick()
+        cancelled = true
+      }
+      // P246：网格编辑预览也属于“等待确认”的会话；Esc 先丢弃预览（零写入）。
+      if (meshEditPromptActive || meshSession.pendingEdit() !== null) {
+        clearMeshEditPreview()
         cancelled = true
       }
       return cancelled
@@ -6469,6 +6828,16 @@ export default {
       subObjectStatusHandle?.update?.()
       api.refreshRibbon?.()
     })
+    /**
+     * P246：预览可能在会话内部被清掉（文档几何变了、对象删了）。此时视口上的
+     * 半透明预览不能再留着，否则用户会以为它还能应用。
+     */
+    const unsubscribeMeshEdit = meshSession.subscribe(() => {
+      if (meshSession.pendingEdit() === null && meshEditPromptActive) {
+        geoOverlay?.setMeshEditPreview?.(null)
+        hideMeshEditPrompt()
+      }
+    })
     // 隐藏/隔离状态（隔离标记 + 最近隐藏集合）变化：状态栏与面板同一帧刷新。
     const unsubscribeVisibility = visibilityState.subscribe(() => {
       visibilityStatusHandle?.update?.()
@@ -6707,6 +7076,9 @@ export default {
       setSubObjectMode: (on) => subSelection.setMode(on === true),
       setSubMode: (mode) => selectActions.meshSelectMode(mode),
       clearSubSelection: () => subSelection.clearSelection(),
+      /** 验收/调试：直接写入子选择（真实交互仍走鼠标拾取/框选）。 */
+      setMeshSubSelections: (selections) =>
+        subSelection.setSelections(Array.isArray(selections) ? selections : []),
       // 子对象拾取/框选/边高亮：验收可以直接驱动，不依赖鼠标；实际交互走同一套函数。
       pickMeshSubObjectAt: (x, y, kind, objectId) =>
         geoOverlay?.pickMeshSubObjectAt?.(x, y, kind, objectId) ?? null,
@@ -6718,6 +7090,45 @@ export default {
       meshEdgeHighlight: () => geoOverlay?.meshEdgeHighlightInfo?.() ?? null,
       /** M1 Weld/清理预留：当前子选择 → 按对象分组的顶点/边/三角索引。 */
       meshEditSelection: () => collectMeshEditTarget(subSelection.snapshot().selections),
+      // P246/M1 网格编辑：预览/应用/取消/边界提取与视口预览状态（验收/调试）。
+      meshEditState: () => ({
+        pending: meshSession.pendingEdit(),
+        promptActive: meshEditPromptActive,
+        preview: geoOverlay?.meshEditPreviewInfo?.() ?? null,
+      }),
+      meshPreviewEdit: (op, options, objectId) => {
+        const run = async () => {
+          if (typeof objectId === 'string' && objectId !== '') {
+            return meshSession.previewEdit(objectId, op, options)
+          }
+          return runMeshEditPreview(op, options)
+        }
+        return run()
+      },
+      meshApplyEdit: (objectId) => {
+        const pending = meshSession.pendingEdit()
+        const id = typeof objectId === 'string' && objectId !== '' ? objectId : pending?.objectId
+        if (typeof id !== 'string' || id === '') {
+          return Promise.resolve({ ok: false, code: 'mesh-no-preview', message: '没有待应用的预览。' })
+        }
+        return meshSession.applyEdit(id).then((result) => {
+          if (result.ok === true) {
+            geoOverlay?.setMeshEditPreview?.(null)
+            hideMeshEditPrompt()
+          }
+          return result
+        })
+      },
+      meshClearEdit: () => meshSession.clearEdit(),
+      meshBoundary: (objectId) => {
+        const run = async () => {
+          if (typeof objectId === 'string' && objectId !== '') {
+            return meshSession.boundaryObject(objectId)
+          }
+          return runMeshBoundary()
+        }
+        return run()
+      },
       // 控制点（阶段 A）：模式/覆盖层计数/面板摘要，以及直接驱动一次增删动作。
       controlPoints: () => {
         const state = geoSession.getState()
@@ -7053,6 +7464,7 @@ export default {
       unsubscribeFilters()
       unsubscribeSubSelection()
       unsubscribeVisibility()
+      unsubscribeMeshEdit()
       unsubscribeControlPoints()
       pickController.dispose()
       if (boxHintTimer !== null) clearTimeout(boxHintTimer)
