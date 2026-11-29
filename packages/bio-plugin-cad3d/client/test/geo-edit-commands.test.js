@@ -14,7 +14,9 @@ import {
   editStateReason,
   selectableReason,
   transformSelectionReason,
+  transformSelectionSpec,
 } from '../geo-edit-commands.js'
+import { selectionSpecReason } from '../geo-command-session.js'
 
 const LAYER = { id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }
 
@@ -233,10 +235,13 @@ test('命令 enabled/disabledReason 与纯函数一致，并能在运行时切�
   assert.equal(all.disabledReason(), '')
   assert.equal(none.enabled(), false)
   assert.equal(none.disabledReason(), '当前没有选择。')
-  assert.equal(move.enabled(), false)
-  assert.equal(move.disabledReason(), '先选择要变换的几何对象。')
+  // C1：变换命令的可用性只看 loaded/busy；“有没有选择”由 selection 元数据描述，
+  // 无选择时命令进入 awaitSelection 而不是禁用。
+  assert.equal(move.enabled(), true)
+  assert.equal(move.disabledReason(), '')
+  assert.equal(typeof move.selection, 'object')
 
-  // 运行时选中对象后，清空/变换变可用（命令表不缓存状态）。
+  // 运行时选中对象后，清空变可用；变换仍可用（命令表不缓存状态）。
   state.selectedIds = ['cv-1']
   state.selectedId = 'cv-1'
   assert.equal(none.enabled(), true)
@@ -272,6 +277,43 @@ test('run：动作失败时 notify 错误原文，成功时不打扰用户', asy
   const ok = makeCommands(state)
   await commandOf(ok.commands, 'cad3d.edit.copy').run()
   assert.deepEqual(ok.notices, [], '成功不弹错误')
+})
+
+test('transformSelectionSpec（C1）：≥1 个可编辑对象、标注对象要求重选', () => {
+  const spec = transformSelectionSpec('移动')
+  assert.equal(spec.label, '几何对象')
+  assert.equal(spec.min, 1)
+  assert.equal(spec.action, '移动')
+  assert.equal(typeof spec.check, 'function')
+
+  const state = makeState({
+    objects: [
+      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
+      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: 'pt-1' },
+      {
+        kind: 'linear-dimension',
+        id: 'an-1',
+        layerId: 'ly-1',
+        start: 'pt-1',
+        end: 'pt-1',
+      },
+    ],
+  })
+  assert.match(selectionSpecReason(state, [], spec), /请选择几何对象/)
+  assert.equal(selectionSpecReason(state, ['pt-1'], spec), null)
+  assert.equal(selectionSpecReason(state, ['cv-1'], spec), null)
+  // 标注对象能选中但不能直接变换：选择阶段就要求重选，与动作层同一口径。
+  assert.match(selectionSpecReason(state, ['an-1'], spec), /标注对象，不能移动；请重新选择/)
+
+  // 动作层仍保留原有（更具体）的标注提示：移动被引用点、注释自动跟随。
+  const annotationState = makeState({
+    selectedIds: ['an-1'],
+    objects: state.document.objects,
+  })
+  assert.match(
+    String(transformSelectionReason(annotationState)),
+    /标注对象，不能直接变换/,
+  )
 })
 
 test('transformSelectionReason 覆盖隐藏/锁定图层的多选', () => {

@@ -14,6 +14,11 @@
  *
  * 本文件不碰 DOM/three/网络：`groupPatch`/`ungroupPatch` 只生成 `updateBatch`
  * 的补丁，启用规则与禁用原因可在 Node 里直接断言。
+ *
+ * C1 起三条命令的**可用性**只看 loaded/busy，选择写在 `selection` 元数据里：
+ * 无选择时命令进入 `awaitSelection`（Enter 完成 / Esc 取消），预选满足则直接
+ * 打开编组对话框或执行。`groupSelectionReason`/`ungroupSelectionReason`/
+ * `selectGroupReason` 保留为动作层的最终闸门（也仍是单测里的规则参考）。
  */
 
 import { findObject, isArchDocument } from './geo-model.js'
@@ -418,6 +423,39 @@ export const GROUP_COMMAND_IDS = Object.freeze({
 })
 
 /**
+ * 「取消编组 / 选择同组」的选择元数据（C1）：选中的对象必须真的在某个组里。
+ *
+ * `check` 让“选中一个没编组的对象”在选择阶段就被拒绝并要求重选，而不是按
+ * Enter 之后才弹一条错误；动作层的 `ungroupSelectionReason` /
+ * `selectGroupReason` 仍是最终闸门（选择在对话框打开后才失效时兜底）。
+ */
+const GROUP_MEMBERSHIP_CHECK = (state, object) =>
+  groupNameOf(object) === ''
+    ? `选中的 ${object?.id} 不在任何组里；请重新选择组成员。`
+    : null
+
+export const UNGROUP_SELECTION = Object.freeze({
+  label: '几何对象',
+  min: 1,
+  action: '取消编组',
+  check: GROUP_MEMBERSHIP_CHECK,
+})
+
+export const SELECT_GROUP_SELECTION = Object.freeze({
+  label: '几何对象',
+  min: 1,
+  action: '选择同组',
+  check: GROUP_MEMBERSHIP_CHECK,
+})
+
+/** 编组命令的选择元数据（C1）：至少 2 个可编辑对象。 */
+export const GROUP_SELECTION = Object.freeze({
+  label: '几何对象',
+  min: 2,
+  action: '编组',
+})
+
+/**
  * 编组命令表（三条，都是纯描述符）。
  *
  * @param {object} options
@@ -448,7 +486,7 @@ export function createGeoGroupCommands({ getState, notify, refreshRibbon, action
     }
   }
 
-  function command({ id, title, order, icon, reason, action, hint }) {
+  function command({ id, title, order, icon, action, hint, selection }) {
     return {
       id,
       title,
@@ -458,13 +496,13 @@ export function createGeoGroupCommands({ getState, notify, refreshRibbon, action
       order,
       size: 'small',
       icon: ICONS[icon],
-      enabled: () => reason(getState()) === null,
-      disabledReason: () => {
-        const value = reason(getState())
-        return value === null ? '' : value
-      },
+      // C1：可用性只看 loaded/busy；选择由 selection 元数据描述，无选择时命令
+      // 进入 awaitSelection，预选满足则直接开对话框/执行（与 P242 同口径）。
+      enabled: () => editStateReason(getState()) === '',
+      disabledReason: () => editStateReason(getState()),
       run: () => run(action),
       ...(hint === undefined ? {} : { hint }),
+      ...(selection === undefined ? {} : { selection }),
     }
   }
 
@@ -474,8 +512,8 @@ export function createGeoGroupCommands({ getState, notify, refreshRibbon, action
       title: '编组…',
       order: 580,
       icon: 'group',
-      reason: groupSelectionReason,
       action: () => actions.dialog(),
+      selection: GROUP_SELECTION,
       hint:
         '把选中的 ≥2 个对象命名为一个组（1–64 字符）；一次批量更新 = 一条 undo，' +
         '选择保留；单击/框选组内任一对象默认选中整组',
@@ -485,8 +523,8 @@ export function createGeoGroupCommands({ getState, notify, refreshRibbon, action
       title: '取消编组',
       order: 582,
       icon: 'ungroup',
-      reason: ungroupSelectionReason,
       action: () => actions.ungroup(),
+      selection: UNGROUP_SELECTION,
       hint: '清除选中对象的组名；没有组的对象不写入，一条 undo',
     }),
     command({
@@ -494,8 +532,8 @@ export function createGeoGroupCommands({ getState, notify, refreshRibbon, action
       title: '选择同组',
       order: 584,
       icon: 'select-group',
-      reason: selectGroupReason,
       action: () => actions.selectGroup(),
+      selection: SELECT_GROUP_SELECTION,
       hint: '选中对象所在组的全部可见、未锁定、且通过选择过滤器的成员',
     }),
   ]

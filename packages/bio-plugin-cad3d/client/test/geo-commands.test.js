@@ -798,10 +798,19 @@ test('重命名/改色：没有图层信息时禁用并提示先选层', () => {
   assert.equal(byId('cad3d.geo.layer-new').enabled(), true, '新建层不依赖已有图层')
 })
 
-test('移到图层：只要有选中对象就可用，支持多选', () => {
+test('移到图层：无选择也不再禁用（C1），执行时走 selection 元数据', () => {
   const { byId, setState } = layerHarness()
-  assert.equal(byId('cad3d.geo.assign-layer').enabled(), false)
-  assert.match(byId('cad3d.geo.assign-layer').disabledReason(), /先选择要移层的几何对象/)
+  const assign = byId('cad3d.geo.assign-layer')
+  // C1：可用性只看 loaded/busy；无选择时命令进入 awaitSelection。
+  assert.equal(assign.enabled(), true)
+  assert.equal(assign.disabledReason(), '')
+  assert.equal(assign.selection.action, '移到图层')
+  assert.equal(assign.selection.min, 1)
+
+  // 新建图层本来就不需要选择：保持可用（同一图层组的对照项）。
+  assert.equal(byId('cad3d.geo.layer-new').enabled(), true)
+  assert.equal(byId('cad3d.geo.layer-new').disabledReason(), '')
+  assert.equal(byId('cad3d.geo.layer-new').selection, undefined)
 
   setState({ selectedId: 'pt-1', selectedIds: ['pt-1'] })
   assert.equal(byId('cad3d.geo.assign-layer').enabled(), true)
