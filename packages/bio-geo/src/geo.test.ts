@@ -75,7 +75,7 @@ function validDocument(): ArchDocument {
       { kind: 'polyline', id: 'cv-2', layerId: 'ly-1', points: ['pt-1', 'pt-2', 'pt-4'], closed: false },
       { kind: 'planar-surface', id: 'sf-1', layerId: 'ly-1', origin: 'pt-1', u: 'pt-5', v: 'pt-6' },
     ],
-    counters: { point: 6, curve: 2, surface: 1, mesh: 0, layer: 1 },
+    counters: { point: 6, curve: 2, surface: 1, mesh: 0, annotation: 0, layer: 1 },
   }
 }
 
@@ -120,7 +120,7 @@ function curveDocument(): ArchDocument {
       },
       { kind: 'spline', id: 'cv-4', layerId: 'ly-1', fitPoints: ['pt-5', 'pt-6', 'pt-7'], closed: false },
     ],
-    counters: { point: 7, curve: 4, surface: 0, mesh: 0, layer: 1 },
+    counters: { point: 7, curve: 4, surface: 0, mesh: 0, annotation: 0, layer: 1 },
   }
 }
 
@@ -152,7 +152,7 @@ test('畸形输入不抛异常且逐条报错', () => {
     units: 'm',
     tolerance: 1e-6,
     objects: [null, 42, { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [Number.NaN, 0, 0] }],
-    counters: { point: 1, curve: 0, surface: 0, mesh: 0, layer: 1 },
+    counters: { point: 1, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1 },
   }
   const issues = validateArchDocument(deepMalformed)
   assert.ok(issues.length >= 3)
@@ -171,10 +171,10 @@ test('文档级字段校验', () => {
   expectCode({ ...validDocument(), tolerance: Number.POSITIVE_INFINITY }, 'geo-tolerance-invalid')
   expectCode({ ...validDocument(), objects: 'x' }, 'geo-objects-invalid')
   expectCode(
-    { ...validDocument(), counters: { point: -1, curve: 0, surface: 0, mesh: 0, layer: 1 } },
+    { ...validDocument(), counters: { point: -1, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1 } },
     'geo-counters-invalid',
   )
-  expectCode({ ...validDocument(), counters: { point: 1.5, curve: 0, surface: 0, mesh: 0, layer: 1 } }, 'geo-counters-invalid')
+  expectCode({ ...validDocument(), counters: { point: 1.5, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1 } }, 'geo-counters-invalid')
   expectCode(
     { ...validDocument(), counters: { point: 1, curve: 0, surface: 0, mesh: 0, layer: -1 } },
     'geo-counters-invalid',
@@ -367,7 +367,7 @@ test('闭合折线周长包含回边', () => {
       { kind: 'point', id: 'pt-4', layerId: 'ly-1', point: [0, 1, 0] },
       { kind: 'polyline', id: 'cv-1', layerId: 'ly-1', points: ['pt-1', 'pt-2', 'pt-3', 'pt-4'], closed: true },
     ],
-    counters: { point: 4, curve: 1, surface: 0, mesh: 0, layer: 1 },
+    counters: { point: 4, curve: 1, surface: 0, mesh: 0, annotation: 0, layer: 1 },
   }
   assert.deepEqual(validateArchDocument(document), [])
   const polyline = findGeoObject(document, 'cv-1')
@@ -389,7 +389,7 @@ test('退化面的法向与面积', () => {
       { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [2, 0, 0] },
       { kind: 'planar-surface', id: 'sf-1', layerId: 'ly-1', origin: 'pt-1', u: 'pt-2', v: 'pt-3' },
     ],
-    counters: { point: 3, curve: 0, surface: 1, mesh: 0, layer: 1 },
+    counters: { point: 3, curve: 0, surface: 1, mesh: 0, annotation: 0, layer: 1 },
   }
   const surface = findGeoObject(document, 'sf-1')
   assert.ok(surface)
@@ -399,17 +399,17 @@ test('退化面的法向与面积', () => {
 })
 
 test('id 生成与计数器', () => {
-  const counters = { point: 6, curve: 2, surface: 1, mesh: 0, layer: 1 }
+  const counters = { point: 6, curve: 2, surface: 1, mesh: 0, annotation: 0, layer: 1 }
   assert.equal(nextGeoObjectId('point', counters), 'pt-7')
   assert.equal(nextGeoObjectId('line', counters), 'cv-3')
   assert.equal(nextGeoObjectId('polyline', counters), 'cv-3')
   assert.equal(nextGeoObjectId('planar-surface', counters), 'sf-2')
-  assert.deepEqual(withCounterBumped(counters, 'point'), { point: 7, curve: 2, surface: 1, mesh: 0, layer: 1 })
-  assert.deepEqual(withCounterBumped(counters, 'polyline'), { point: 6, curve: 3, surface: 1, mesh: 0, layer: 1 })
-  assert.deepEqual(withCounterBumped(counters, 'planar-surface'), { point: 6, curve: 2, surface: 2, mesh: 0, layer: 1 })
+  assert.deepEqual(withCounterBumped(counters, 'point'), { point: 7, curve: 2, surface: 1, mesh: 0, annotation: 0, layer: 1 })
+  assert.deepEqual(withCounterBumped(counters, 'polyline'), { point: 6, curve: 3, surface: 1, mesh: 0, annotation: 0, layer: 1 })
+  assert.deepEqual(withCounterBumped(counters, 'planar-surface'), { point: 6, curve: 2, surface: 2, mesh: 0, annotation: 0, layer: 1 })
   assert.equal(nextLayerId(counters), 'ly-2')
-  assert.deepEqual(withLayerCounterBumped(counters), { point: 6, curve: 2, surface: 1, mesh: 0, layer: 2 })
-  assert.deepEqual(counters, { point: 6, curve: 2, surface: 1, mesh: 0, layer: 1 })
+  assert.deepEqual(withLayerCounterBumped(counters), { point: 6, curve: 2, surface: 1, mesh: 0, annotation: 0, layer: 2 })
+  assert.deepEqual(counters, { point: 6, curve: 2, surface: 1, mesh: 0, annotation: 0, layer: 1 })
 })
 
 test('parse / serialize / clone 往返', () => {
@@ -441,7 +441,7 @@ test('parse / serialize / clone 往返', () => {
     objects: [
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0], style: { name: 'A', visible: false } },
     ],
-    counters: { point: 1, curve: 0, surface: 0, mesh: 0, layer: 1 },
+    counters: { point: 1, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1 },
   }
   const parsedStyled = parseArchDocument(styled)
   assert.equal(parsedStyled.ok, true)
@@ -462,6 +462,7 @@ test('文档统计与空文档', () => {
     curves: 2,
     surfaces: 1,
     meshes: 0,
+    annotations: 0,
     objects: 9,
     layers: 1,
   })
@@ -470,13 +471,14 @@ test('文档统计与空文档', () => {
     curves: 0,
     surfaces: 0,
     meshes: 0,
+    annotations: 0,
     objects: 0,
     layers: 1,
   })
   const empty = emptyArchDocument()
   assert.equal(empty.version, 2)
   assert.equal(empty.tolerance, 1e-6)
-  assert.deepEqual(empty.counters, { point: 0, curve: 0, surface: 0, mesh: 0, layer: 1 })
+  assert.deepEqual(empty.counters, { point: 0, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1 })
   assert.deepEqual(empty.objects, [])
   assert.deepEqual(empty.layers, [DEFAULT_LAYER])
   assert.equal(empty.currentLayerId, 'ly-1')
@@ -485,7 +487,7 @@ test('文档统计与空文档', () => {
 test('曲线族：合法文档零错误、引用与统计', () => {
   const document = curveDocument()
   assert.deepEqual(validateArchDocument(document), [])
-  assert.deepEqual(documentStats(document), { points: 7, curves: 4, surfaces: 0, meshes: 0, objects: 11, layers: 1 })
+  assert.deepEqual(documentStats(document), { points: 7, curves: 4, surfaces: 0, meshes: 0, annotations: 0, objects: 11, layers: 1 })
 
   const circle = findGeoObject(document, 'cv-1')
   const arc = findGeoObject(document, 'cv-2')
@@ -513,7 +515,7 @@ function docOf(objects: readonly unknown[]): unknown {
     units: 'm',
     tolerance: 1e-6,
     objects,
-    counters: { point: 99, curve: 99, surface: 0, mesh: 0, layer: 1 },
+    counters: { point: 99, curve: 99, surface: 0, mesh: 0, annotation: 0, layer: 1 },
   }
 }
 
@@ -794,13 +796,13 @@ test('曲线采样：段数、过点、闭合与包围盒', () => {
 })
 
 test('曲线的 id 生成共享 curve 计数器', () => {
-  const counters = { point: 3, curve: 4, surface: 1, mesh: 0, layer: 1 }
+  const counters = { point: 3, curve: 4, surface: 1, mesh: 0, annotation: 0, layer: 1 }
   assert.equal(nextGeoObjectId('circle', counters), 'cv-5')
   assert.equal(nextGeoObjectId('arc', counters), 'cv-5')
   assert.equal(nextGeoObjectId('ellipse', counters), 'cv-5')
   assert.equal(nextGeoObjectId('spline', counters), 'cv-5')
-  assert.deepEqual(withCounterBumped(counters, 'circle'), { point: 3, curve: 5, surface: 1, mesh: 0, layer: 1 })
-  assert.deepEqual(withCounterBumped(counters, 'spline'), { point: 3, curve: 5, surface: 1, mesh: 0, layer: 1 })
+  assert.deepEqual(withCounterBumped(counters, 'circle'), { point: 3, curve: 5, surface: 1, mesh: 0, annotation: 0, layer: 1 })
+  assert.deepEqual(withCounterBumped(counters, 'spline'), { point: 3, curve: 5, surface: 1, mesh: 0, annotation: 0, layer: 1 })
 })
 
 test('曲线序列化/克隆往返：法向与拟合点数组深拷贝', () => {
@@ -834,7 +836,7 @@ test('三点弧方向：无论 through 在下半圆还是大弧，采样都经�
         { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: end },
         { kind: 'arc', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', through: 'pt-2', end: 'pt-3' },
       ],
-      counters: { point: 3, curve: 1, surface: 0, mesh: 0, layer: 1 },
+      counters: { point: 3, curve: 1, surface: 0, mesh: 0, annotation: 0, layer: 1 },
     }
   }
 
@@ -881,7 +883,7 @@ test('闭合样条：首尾相接且经过全部拟合点', () => {
       { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [1, 1, 0] },
       { kind: 'spline', id: 'cv-1', layerId: 'ly-1', fitPoints: ['pt-1', 'pt-2', 'pt-3'], closed: true },
     ],
-    counters: { point: 3, curve: 1, surface: 0, mesh: 0, layer: 1 },
+    counters: { point: 3, curve: 1, surface: 0, mesh: 0, annotation: 0, layer: 1 },
   }
   assert.deepEqual(validateArchDocument(document), [])
   const spline = findGeoObject(document, 'cv-1')
@@ -994,7 +996,7 @@ test('图层校验：空表、id、重名、颜色、布尔、order、父引用�
         },
       ],
       currentLayerId: 'ly-2',
-      counters: { point: 6, curve: 2, surface: 1, mesh: 0, layer: 2 },
+      counters: { point: 6, curve: 2, surface: 1, mesh: 0, annotation: 0, layer: 2 },
     }),
     [],
   )
@@ -1014,7 +1016,7 @@ test('图层查询与 ByLayer：可见/锁定/颜色覆盖、对象计数、可�
       { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [100, 0, 0], style: { visible: false } },
       { kind: 'point', id: 'pt-4', layerId: 'ly-1', point: [3, 0, 0], style: { locked: true, color: '#ff8800' } },
     ],
-    counters: { point: 4, curve: 0, surface: 0, mesh: 0, layer: 2 },
+    counters: { point: 4, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 2 },
   }
   assert.deepEqual(validateArchDocument(document), [])
   assert.equal(findLayer(document, 'ly-2')?.name, '墙体')
@@ -1075,7 +1077,7 @@ test('v1 → v2 迁移：默认图层、对象归属、计数器保留；写出�
   assert.deepEqual(document.layers, [DEFAULT_LAYER])
   assert.equal(document.currentLayerId, 'ly-1')
   // 保留原 point/curve/surface 计数，补 layer 与 mesh 计数器（P176 扩展）。
-  assert.deepEqual(document.counters, { point: 2, curve: 1, surface: 0, mesh: 0, layer: 1 })
+  assert.deepEqual(document.counters, { point: 2, curve: 1, surface: 0, mesh: 0, annotation: 0, layer: 1 })
   assert.equal(document.objects.length, 3)
   assert.ok(document.objects.every((object) => object.layerId === 'ly-1'))
 
@@ -1187,7 +1189,7 @@ function surfaceDocument(): ArchDocument {
         v: 'pt-4',
       },
     ],
-    counters: { point: 11, curve: 0, surface: 6, mesh: 0, layer: 1 },
+    counters: { point: 11, curve: 0, surface: 6, mesh: 0, annotation: 0, layer: 1 },
   }
 }
 
@@ -1199,6 +1201,7 @@ test('曲面族：合法文档零错误、统计、引用、控制点与内核 s
     curves: 0,
     surfaces: 6,
     meshes: 0,
+    annotations: 0,
     objects: 17,
     layers: 1,
   })
@@ -1718,7 +1721,7 @@ function chainDocument(center: Vec3 = [0, 0, 0]): ArchDocument {
       },
       { kind: 'offset-curve', id: 'cv-3', layerId: 'ly-1', source: 'cv-2', distance: 0.5 },
     ],
-    counters: { point: 1, curve: 3, surface: 0, mesh: 0, layer: 1 },
+    counters: { point: 1, curve: 3, surface: 0, mesh: 0, annotation: 0, layer: 1 },
   }
 }
 
@@ -1730,6 +1733,7 @@ test('修剪/偏移曲线：合法链零错误、source 白名单、自引用/�
     curves: 3,
     surfaces: 0,
     meshes: 0,
+    annotations: 0,
     objects: 4,
     layers: 1,
   })

@@ -1,5 +1,7 @@
 export type {
   ArchDocument,
+  GeoAnnotationDef,
+  GeoAnnotationKind,
   GeoArcDef,
   GeoCircleDef,
   GeoCounters,
@@ -7,7 +9,10 @@ export type {
   GeoEllipseDef,
   GeoExtrudeSurfaceDef,
   GeoLayerId,
+  GeoLeaderDef,
+  GeoLevelDef,
   GeoLineDef,
+  GeoLinearDimensionDef,
   GeoLoftSurfaceDef,
   GeoMeshDef,
   GeoMeshInput,
@@ -24,6 +29,7 @@ export type {
   GeoSplineDef,
   GeoStyle,
   GeoSurfaceKind,
+  GeoTextDef,
   GeoSurfaceObjectDef,
   GeoSweepSurfaceDef,
   GeoTrimmedCurveDef,
@@ -31,7 +37,14 @@ export type {
   Vec3,
 } from './types.ts'
 
-export { GEO_MESH_MAX_BYTES, isSurfaceKind } from './types.ts'
+export {
+  GEO_ANNOTATION_DEFAULT_PRECISION,
+  GEO_ANNOTATION_MAX_PRECISION,
+  GEO_ANNOTATION_MAX_TEXT_LENGTH,
+  GEO_MESH_MAX_BYTES,
+  isAnnotationKind,
+  isSurfaceKind,
+} from './types.ts'
 
 export { GEO_ISSUE_CODES, hasGeoErrors, validateArchDocument } from './validation.ts'
 export type { GeoIssue, GeoIssueCode } from './validation.ts'
@@ -74,6 +87,7 @@ export {
   polylineVertices,
   referrersOf,
   refsOf,
+  resolveAnnotation,
   resolveCurveChain,
   resolvePoint,
   resolveSurfaceGeometry,
@@ -96,5 +110,6 @@ export type {
   GeoCurveChainStep,
   GeoEllipseParams,
   GeoMeshStats,
+  ResolvedGeoAnnotation,
   ResolvedGeoSurfaceSpec,
 } from './query.ts'

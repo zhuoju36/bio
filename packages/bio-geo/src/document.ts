@@ -5,13 +5,16 @@
  * 版本迁移只发生在 `parseArchDocument`：
  *  - v1（无图层）读入时补一个默认图层，返回值一律是 v2；
  *  - P176 之前保存的 v2 文档没有 `counters.mesh`，打开时补 0（纯扩展字段，
- *    不升版本）；
+ *    不升版本）；P216 之前保存的 v2 文档没有 `counters.annotation`，同样补 0；
  * 因此写出（`serializeArchDocument`）永远是完整的 v2。
  */
 
 import type {
   ArchDocument,
   GeoExtrudeSurfaceDef,
+  GeoLeaderDef,
+  GeoLevelDef,
+  GeoLinearDimensionDef,
   GeoLayerId,
   GeoLoftSurfaceDef,
   GeoMeshDef,
@@ -22,11 +25,12 @@ import type {
   GeoRevolveSurfaceDef,
   GeoStyle,
   GeoSweepSurfaceDef,
+  GeoTextDef,
   GeoTrimmedCurveDef,
   LayerDef,
   Vec3,
 } from './types.ts'
-import { isSurfaceKind } from './types.ts'
+import { isAnnotationKind, isSurfaceKind } from './types.ts'
 import { hasGeoErrors, validateArchDocument } from './validation.ts'
 import type { GeoIssue } from './validation.ts'
 
@@ -48,7 +52,7 @@ export function emptyArchDocument(): ArchDocument {
     tolerance: DEFAULT_TOLERANCE,
     layers: [defaultLayer()],
     currentLayerId: DEFAULT_LAYER_ID,
-    counters: { point: 0, curve: 0, surface: 0, mesh: 0, layer: 1 },
+    counters: { point: 0, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1 },
     objects: [],
   }
 }
@@ -81,7 +85,7 @@ function migrateV1Document(value: Record<string, unknown>): unknown {
     : objectsValue
   const countersValue = value['counters']
   const counters = isRecord(countersValue)
-    ? { ...countersValue, layer: 1, mesh: 0 }
+    ? { ...countersValue, layer: 1, mesh: 0, annotation: 0 }
     : countersValue
   return {
     ...value,
@@ -94,16 +98,28 @@ function migrateV1Document(value: Record<string, unknown>): unknown {
 }
 
 /**
- * v2 文档的 `counters.mesh` 兜底（P176 之前保存的 v2 文档没有这个计数）。
+ * v2 文档的新增计数器兜底：`mesh`（P176）与 `annotation`（P216）。
  *
- * 只在**解析/打开**时补 0，不改变校验器的严格性：写闸门看到的仍是完整
- * `GeoCounters`，老文档也能继续打开（网格编号从 1 开始）。
+ * 老 v2 文档缺这两个扩展字段时打开补 0，不升版本、不改校验器：写闸门看到的
+ * 仍是完整 `GeoCounters`，直接调用 `validateArchDocument` 对缺字段报
+ * `geo-counters-invalid`——这样“能打开老文件”与“新代码不能漏写计数器”
+ * 两个目标同时成立。两个字段都齐全时原样返回，不制造副本。
  */
-function withMeshCounterDefault(value: unknown): unknown {
+function withNewCounterDefaults(value: unknown): unknown {
   if (!isRecord(value)) return value
   const counters = value['counters']
-  if (!isRecord(counters) || counters['mesh'] !== undefined) return value
-  return { ...value, counters: { ...counters, mesh: 0 } }
+  if (!isRecord(counters)) return value
+  const missingMesh = counters['mesh'] === undefined
+  const missingAnnotation = counters['annotation'] === undefined
+  if (!missingMesh && !missingAnnotation) return value
+  return {
+    ...value,
+    counters: {
+      ...counters,
+      ...(missingMesh ? { mesh: 0 } : {}),
+      ...(missingAnnotation ? { annotation: 0 } : {}),
+    },
+  }
 }
 
 function versionIssue(version: unknown): GeoIssue {
@@ -128,7 +144,7 @@ export function parseArchDocument(
       return { ok: false, issues: [versionIssue(version)] }
     }
   }
-  const candidate = withMeshCounterDefault(
+  const candidate = withNewCounterDefaults(
     isRecord(value) && value['version'] === 1 ? migrateV1Document(value) : value,
   )
   const issues = validateArchDocument(candidate)
@@ -406,6 +422,54 @@ function cloneObject(object: GeoObjectDef): GeoObjectDef {
       }
       return style === undefined ? base : { ...base, style }
     }
+    case 'linear-dimension': {
+      const base: GeoLinearDimensionDef = {
+        kind: 'linear-dimension',
+        id: object.id,
+        layerId,
+        start: object.start,
+        end: object.end,
+        offset: cloneVec(object.offset),
+      }
+      // 可选字段的“有无”语义要保留：没有 textOverride 就不落键。
+      if (object.textOverride !== undefined) base.textOverride = object.textOverride
+      if (object.precision !== undefined) base.precision = object.precision
+      return style === undefined ? base : { ...base, style }
+    }
+    case 'text': {
+      const base: GeoTextDef = {
+        kind: 'text',
+        id: object.id,
+        layerId,
+        position: object.position,
+        text: object.text,
+        height: object.height,
+      }
+      if (object.rotation !== undefined) base.rotation = object.rotation
+      return style === undefined ? base : { ...base, style }
+    }
+    case 'leader': {
+      const base: GeoLeaderDef = {
+        kind: 'leader',
+        id: object.id,
+        layerId,
+        points: cloneRefs(object.points),
+        text: object.text,
+        height: object.height,
+      }
+      return style === undefined ? base : { ...base, style }
+    }
+    case 'level': {
+      const base: GeoLevelDef = {
+        kind: 'level',
+        id: object.id,
+        layerId,
+        point: object.point,
+      }
+      if (object.textOverride !== undefined) base.textOverride = object.textOverride
+      if (object.precision !== undefined) base.precision = object.precision
+      return style === undefined ? base : { ...base, style }
+    }
     case 'mesh': {
       // base64 是不可变字符串，直接复制引用即可；normals 的“有无”语义要保留。
       const base: GeoMeshDef = {
@@ -441,6 +505,7 @@ export function cloneArchDocument(document: ArchDocument): ArchDocument {
       curve: document.counters.curve,
       surface: document.counters.surface,
       mesh: document.counters.mesh,
+      annotation: document.counters.annotation ?? 0,
       layer: document.counters.layer,
     },
   }
@@ -455,6 +520,8 @@ export function documentStats(document: ArchDocument): {
   curves: number
   surfaces: number
   meshes: number
+  /** 注释对象数（尺寸/文字/引线/标高合计，P216）。 */
+  annotations: number
   objects: number
   layers: number
 } {
@@ -462,9 +529,11 @@ export function documentStats(document: ArchDocument): {
   let curves = 0
   let surfaces = 0
   let meshes = 0
+  let annotations = 0
   for (const object of document.objects) {
     if (object.kind === 'point') points += 1
     else if (object.kind === 'mesh') meshes += 1
+    else if (isAnnotationKind(object.kind)) annotations += 1
     else if (isSurfaceKind(object.kind)) surfaces += 1
     else curves += 1
   }
@@ -473,6 +542,7 @@ export function documentStats(document: ArchDocument): {
     curves,
     surfaces,
     meshes,
+    annotations,
     objects: document.objects.length,
     layers: document.layers.length,
   }
