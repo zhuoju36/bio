@@ -41,6 +41,7 @@ import type {
   CreateLayerInput,
   GeoObjectUpdate,
   GeoObjectUpdatePatch,
+  GeoPointInput,
   UpdateLayerPatch,
 } from '@zhuoju36/bio-geo-model'
 import {
@@ -221,7 +222,7 @@ export const GEO_AI_TOOLS: readonly GeoAiToolDefinition[] = [
   {
     name: 'cad.create_line',
     description:
-      '创建直线：start/end 都传 [x,y,z] 时同时创建两个端点；都传已有点 id 时只建线。',
+      '创建直线：start/end 传 [x,y,z] 坐标（v3 曲线自带坐标），也兼容已有点 id；不会额外创建端点 point。',
     impact: 'create',
     inputSchema: {
       type: 'object',
@@ -243,7 +244,7 @@ export const GEO_AI_TOOLS: readonly GeoAiToolDefinition[] = [
   },
   {
     name: 'cad.create_circle',
-    description: '创建圆：圆心坐标 + 半径；planar 法向缺省为 +Z。',
+    description: '创建圆：圆心坐标 + 半径；planar 法向缺省为 +Z（圆心直接写入曲线，不建 point）。',
     impact: 'create',
     inputSchema: {
       type: 'object',
@@ -258,7 +259,7 @@ export const GEO_AI_TOOLS: readonly GeoAiToolDefinition[] = [
   },
   {
     name: 'cad.create_spline',
-    description: '过拟合点创建样条：fitPoints 是坐标数组，closed 表示首尾闭合。',
+    description: '过拟合点创建样条：fitPoints 是坐标数组，closed 表示首尾闭合（拟合点直接写入曲线）。',
     impact: 'create',
     inputSchema: {
       type: 'object',
@@ -476,33 +477,33 @@ type CreateSpec =
   | { readonly kind: 'point'; readonly point: Vec3; readonly style?: GeoStyle }
   | {
       readonly kind: 'line'
-      readonly start: GeoObjectId
-      readonly end: GeoObjectId
+      readonly start: GeoPointInput
+      readonly end: GeoPointInput
       readonly style?: GeoStyle
     }
   | {
       readonly kind: 'polyline'
-      readonly points: readonly GeoObjectId[]
+      readonly points: readonly GeoPointInput[]
       readonly closed: boolean
       readonly style?: GeoStyle
     }
   | {
       readonly kind: 'circle'
-      readonly center: GeoObjectId
+      readonly center: GeoPointInput
       readonly normal: Vec3
       readonly radius: number
       readonly style?: GeoStyle
     }
   | {
       readonly kind: 'arc'
-      readonly start: GeoObjectId
-      readonly through: GeoObjectId
-      readonly end: GeoObjectId
+      readonly start: GeoPointInput
+      readonly through: GeoPointInput
+      readonly end: GeoPointInput
       readonly style?: GeoStyle
     }
   | {
       readonly kind: 'ellipse'
-      readonly center: GeoObjectId
+      readonly center: GeoPointInput
       readonly normal: Vec3
       readonly majorRadius: number
       readonly minorRadius: number
@@ -511,7 +512,7 @@ type CreateSpec =
     }
   | {
       readonly kind: 'spline'
-      readonly fitPoints: readonly GeoObjectId[]
+      readonly fitPoints: readonly GeoPointInput[]
       readonly closed: boolean
       readonly style?: GeoStyle
     }
@@ -531,7 +532,7 @@ type CreateSpec =
   | {
       readonly kind: 'nurbs-curve'
       readonly degree: number
-      readonly controlPoints: readonly GeoObjectId[]
+      readonly controlPoints: readonly GeoPointInput[]
       readonly weights?: readonly number[]
       readonly knots: readonly number[]
       readonly multiplicities: readonly number[]
@@ -617,18 +618,19 @@ type CreateSpec =
 /** 更新补丁的中间形态：先按字段类型收齐，再按对象 kind 分派给 store。 */
 interface UpdatePatch {
   point?: Vec3
-  start?: GeoObjectId
-  through?: GeoObjectId
-  end?: GeoObjectId
-  points?: readonly GeoObjectId[]
+  /** 曲线字段兼容两种入参：Vec3 坐标（v3）或旧点 id（store 解析）。 */
+  start?: GeoPointInput
+  through?: GeoPointInput
+  end?: GeoPointInput
+  points?: readonly GeoPointInput[]
   closed?: boolean
-  center?: GeoObjectId
+  center?: GeoPointInput
   normal?: Vec3
   radius?: number
   majorRadius?: number
   minorRadius?: number
   rotation?: number
-  fitPoints?: readonly GeoObjectId[]
+  fitPoints?: readonly GeoPointInput[]
   /**
    * trimmed-curve 的区间端点。不能沿用 `start`/`end`：line/arc 的同名字段是
    * 点引用（string），合并进同一个 patch 包会让类型收窄变成运行期猜测。
@@ -639,7 +641,7 @@ interface UpdatePatch {
   offsetDistance?: number
   /** NURBS 曲线：次数/极点/权/节点/重数/周期标志（字段缺省 = 保留原值）。 */
   degree?: number
-  controlPoints?: readonly GeoObjectId[]
+  controlPoints?: readonly GeoPointInput[]
   weights?: readonly number[]
   knots?: readonly number[]
   multiplicities?: readonly number[]
@@ -788,6 +790,38 @@ function parseIdArray(value: unknown, field: string): ParseResult<readonly GeoOb
     ids.push(item)
   }
   return okay(ids)
+}
+
+/**
+ * 曲线点入参：同时接受 `[x, y, z]`（v3 新格式）与 `pt-N` 点 id（旧客户端）。
+ *
+ * 只判形状：坐标必须三个有限数；字符串必须非空。点 id 是否存在/是不是 point
+ * 由 store 解析时报 `geo-ref-*`（HTTP 422），与旧版行为一致。
+ */
+function parsePointInput(value: unknown, field: string): ParseResult<GeoPointInput> {
+  if (isVec3(value)) return okay(value)
+  if (typeof value === 'string' && value !== '') return okay(value)
+  return fail(
+    `${field} 必须是三个有限数字组成的坐标 [x, y, z]，或已有点 id（如 pt-1）`,
+    field,
+  )
+}
+
+/** 曲线点入参数组：折线顶点/样条拟合点/NURBS 极点。 */
+function parsePointInputArray(
+  value: unknown,
+  field: string,
+): ParseResult<readonly GeoPointInput[]> {
+  if (value === undefined) return fail(`缺少 ${field}（坐标或点 id 数组）`, field)
+  if (!Array.isArray(value)) return fail(`${field} 必须是坐标或点 id 数组`, field)
+  const items: readonly unknown[] = value
+  const points: GeoPointInput[] = []
+  for (let index = 0; index < items.length; index += 1) {
+    const parsed = parsePointInput(items[index], `${field}[${index}]`)
+    if (!parsed.ok) return parsed
+    points.push(parsed.value)
+  }
+  return okay(points)
 }
 
 /**
@@ -1007,9 +1041,9 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
       )
     }
     case 'line': {
-      const start = parseId(body['start'], 'start')
+      const start = parsePointInput(body['start'], 'start')
       if (!start.ok) return start
-      const end = parseId(body['end'], 'end')
+      const end = parsePointInput(body['end'], 'end')
       if (!end.ok) return end
       return okay(
         style === undefined
@@ -1018,7 +1052,7 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
       )
     }
     case 'polyline': {
-      const points = parseIdArray(body['points'], 'points')
+      const points = parsePointInputArray(body['points'], 'points')
       if (!points.ok) return points
       const closedValue = body['closed']
       if (closedValue !== undefined && typeof closedValue !== 'boolean') {
@@ -1032,7 +1066,7 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
       )
     }
     case 'circle': {
-      const center = parseId(body['center'], 'center')
+      const center = parsePointInput(body['center'], 'center')
       if (!center.ok) return center
       const normal = parseVec3(body['normal'], 'normal')
       if (!normal.ok) return normal
@@ -1045,11 +1079,11 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
       )
     }
     case 'arc': {
-      const start = parseId(body['start'], 'start')
+      const start = parsePointInput(body['start'], 'start')
       if (!start.ok) return start
-      const through = parseId(body['through'], 'through')
+      const through = parsePointInput(body['through'], 'through')
       if (!through.ok) return through
-      const end = parseId(body['end'], 'end')
+      const end = parsePointInput(body['end'], 'end')
       if (!end.ok) return end
       return okay(
         style === undefined
@@ -1058,7 +1092,7 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
       )
     }
     case 'ellipse': {
-      const center = parseId(body['center'], 'center')
+      const center = parsePointInput(body['center'], 'center')
       if (!center.ok) return center
       const normal = parseVec3(body['normal'], 'normal')
       if (!normal.ok) return normal
@@ -1096,7 +1130,7 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
       )
     }
     case 'spline': {
-      const fitPoints = parseIdArray(body['fitPoints'], 'fitPoints')
+      const fitPoints = parsePointInputArray(body['fitPoints'], 'fitPoints')
       if (!fitPoints.ok) return fitPoints
       const closedValue = body['closed']
       if (closedValue !== undefined && typeof closedValue !== 'boolean') {
@@ -1138,7 +1172,7 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
     case 'nurbs-curve': {
       const degree = parseNumber(body['degree'], 'degree')
       if (!degree.ok) return degree
-      const controlPoints = parseIdArray(body['controlPoints'], 'controlPoints')
+      const controlPoints = parsePointInputArray(body['controlPoints'], 'controlPoints')
       if (!controlPoints.ok) return controlPoints
       const knots = parseNumberArray(body['knots'], 'knots')
       if (!knots.ok) return knots
@@ -1401,12 +1435,12 @@ function parseUpdatePatchFields(
     }
     case 'line': {
       if (value['start'] !== undefined) {
-        const start = parseId(value['start'], 'patch.start')
+        const start = parsePointInput(value['start'], 'patch.start')
         if (!start.ok) return start
         patch.start = start.value
       }
       if (value['end'] !== undefined) {
-        const end = parseId(value['end'], 'patch.end')
+        const end = parsePointInput(value['end'], 'patch.end')
         if (!end.ok) return end
         patch.end = end.value
       }
@@ -1414,7 +1448,7 @@ function parseUpdatePatchFields(
     }
     case 'polyline': {
       if (value['points'] !== undefined) {
-        const points = parseIdArray(value['points'], 'patch.points')
+        const points = parsePointInputArray(value['points'], 'patch.points')
         if (!points.ok) return points
         patch.points = points.value
       }
@@ -1428,7 +1462,7 @@ function parseUpdatePatchFields(
     }
     case 'circle': {
       if (value['center'] !== undefined) {
-        const center = parseId(value['center'], 'patch.center')
+        const center = parsePointInput(value['center'], 'patch.center')
         if (!center.ok) return center
         patch.center = center.value
       }
@@ -1447,7 +1481,7 @@ function parseUpdatePatchFields(
     case 'arc': {
       for (const field of ['start', 'through', 'end'] as const) {
         if (value[field] === undefined) continue
-        const ref = parseId(value[field], `patch.${field}`)
+        const ref = parsePointInput(value[field], `patch.${field}`)
         if (!ref.ok) return ref
         patch[field] = ref.value
       }
@@ -1455,7 +1489,7 @@ function parseUpdatePatchFields(
     }
     case 'ellipse': {
       if (value['center'] !== undefined) {
-        const center = parseId(value['center'], 'patch.center')
+        const center = parsePointInput(value['center'], 'patch.center')
         if (!center.ok) return center
         patch.center = center.value
       }
@@ -1474,7 +1508,7 @@ function parseUpdatePatchFields(
     }
     case 'spline': {
       if (value['fitPoints'] !== undefined) {
-        const fitPoints = parseIdArray(value['fitPoints'], 'patch.fitPoints')
+        const fitPoints = parsePointInputArray(value['fitPoints'], 'patch.fitPoints')
         if (!fitPoints.ok) return fitPoints
         patch.fitPoints = fitPoints.value
       }
@@ -1513,7 +1547,7 @@ function parseUpdatePatchFields(
         patch.degree = degree.value
       }
       if (value['controlPoints'] !== undefined) {
-        const controlPoints = parseIdArray(value['controlPoints'], 'patch.controlPoints')
+        const controlPoints = parsePointInputArray(value['controlPoints'], 'patch.controlPoints')
         if (!controlPoints.ok) return controlPoints
         patch.controlPoints = controlPoints.value
       }
@@ -2605,36 +2639,39 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     const end = args['end']
     const layerId = readAiLayerId(args)
     if (!layerId.ok) return badRequest(layerId.message, layerId.field)
-    if (typeof start === 'string' && typeof end === 'string') {
-      const referenceError = requirePointRefs([start, end], 'args.start')
-      if (referenceError !== undefined) return referenceError
-      return aiCreate('cad.create_line', [{ kind: 'line', start, end }], layerId.value)
-    }
-    if (typeof start !== 'string' && typeof end !== 'string') {
-      const startPoint = parseVec3(start, 'args.start')
-      if (!startPoint.ok) return badRequest(startPoint.message, startPoint.field)
-      const endPoint = parseVec3(end, 'args.end')
-      if (!endPoint.ok) return badRequest(endPoint.message, endPoint.field)
-      const planner = aiIdPlanner()
-      const startId = planner.reserve('point')
-      const endId = planner.reserve('point')
-      return aiCreate(
-        'cad.create_line',
-        [
-          { kind: 'point', point: startPoint.value },
-          { kind: 'point', point: endPoint.value },
-          { kind: 'line', start: startId, end: endId },
-        ],
-        layerId.value,
+
+    // 旧参数（两个点 id）与新参数（两个坐标）都接受；混合形式仍拒绝，避免
+    // “一半引用、一半坐标”的隐式解释。点 id 的解析交给 store（缺对象 → 422）。
+    const startIsId = typeof start === 'string'
+    const endIsId = typeof end === 'string'
+    if (startIsId !== endIsId) {
+      return badRequest(
+        'start/end 必须同时是坐标 [x,y,z]，或同时是已有点 id',
+        'args.start',
       )
     }
-    return badRequest(
-      'start/end 必须同时是坐标 [x,y,z]，或同时是已有点 id',
-      'args.start',
+    // 旧参数是点 id 时先做“存在且是 point”的 422 检查，保持 AI 工具的
+    // geo-invalid-reference 错误码；新坐标形式不引用任何对象。
+    if (startIsId && endIsId) {
+      const referenceError = requirePointRefs(
+        [String(start), String(end)],
+        'args.start',
+      )
+      if (referenceError !== undefined) return referenceError
+    }
+    const startPoint = parsePointInput(start, 'args.start')
+    if (!startPoint.ok) return badRequest(startPoint.message, startPoint.field)
+    const endPoint = parsePointInput(end, 'args.end')
+    if (!endPoint.ok) return badRequest(endPoint.message, endPoint.field)
+    return aiCreate(
+      'cad.create_line',
+      [{ kind: 'line', start: startPoint.value, end: endPoint.value }],
+      layerId.value,
     )
   }
 
   function aiCreateCircle(args: Record<string, unknown>): GeoApiResponse {
+    // 圆心的旧参数一直是坐标；v3 直接把坐标写进曲线，不再顺带建圆心 point。
     const center = parseVec3(args['center'], 'args.center')
     if (!center.ok) return badRequest(center.message, center.field)
     const radius = parseNumber(args['radius'], 'args.radius')
@@ -2647,14 +2684,9 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     }
     const layerId = readAiLayerId(args)
     if (!layerId.ok) return badRequest(layerId.message, layerId.field)
-    const planner = aiIdPlanner()
-    const centerId = planner.reserve('point')
     return aiCreate(
       'cad.create_circle',
-      [
-        { kind: 'point', point: center.value },
-        { kind: 'circle', center: centerId, normal, radius: radius.value },
-      ],
+      [{ kind: 'circle', center: center.value, normal, radius: radius.value }],
       layerId.value,
     )
   }
@@ -2670,18 +2702,17 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     }
     const layerId = readAiLayerId(args)
     if (!layerId.ok) return badRequest(layerId.message, layerId.field)
-    const planner = aiIdPlanner()
-    const specs: CreateSpec[] = []
-    const fitIds: GeoObjectId[] = []
+    const fitPoints: Vec3[] = []
     for (let index = 0; index < fitPointsValue.length; index += 1) {
       const parsed = parseVec3(fitPointsValue[index], `args.fitPoints[${index}]`)
       if (!parsed.ok) return badRequest(parsed.message, parsed.field)
-      const id = planner.reserve('point')
-      fitIds.push(id)
-      specs.push({ kind: 'point', point: parsed.value })
+      fitPoints.push(parsed.value)
     }
-    specs.push({ kind: 'spline', fitPoints: fitIds, closed: closedValue === true })
-    return aiCreate('cad.create_spline', specs, layerId.value)
+    return aiCreate(
+      'cad.create_spline',
+      [{ kind: 'spline', fitPoints, closed: closedValue === true }],
+      layerId.value,
+    )
   }
 
   function aiCreatePlanarSurface(args: Record<string, unknown>): GeoApiResponse {
