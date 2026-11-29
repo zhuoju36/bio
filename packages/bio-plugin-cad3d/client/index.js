@@ -65,11 +65,27 @@ import {
 } from './geo-cplane-store.js'
 import {
   COMMANDLINE_ALIASES,
-  commandCandidates,
+  COMMANDLINE_COMPLETION_LIMIT,
+  COMMANDLINE_REPEAT_EMPTY_HINT,
   createCommandHistory,
+  createCompletionState,
+  createRepeatState,
   formatCommandHelp,
-  parseCommandLine,
+  rankCommandCandidates,
 } from './geo-commandline.js'
+import {
+  deleteCommandAlias,
+  listCommandAliases,
+  mergeCommandAliases,
+  resolveCommandAliasStorage,
+  setCommandAlias,
+} from './geo-commandaliases.js'
+import {
+  commandFamilyOf,
+  formatOptionFamilyHelp,
+  formatOptionsIndex,
+  parseCommandInput,
+} from './geo-commandoptions.js'
 import { createGeoEditCommands, transformSelectionReason } from './geo-edit-commands.js'
 import {
   GEO_DIALOG_STYLES,
@@ -242,6 +258,53 @@ const STYLES = `
   color: var(--bio-text);
   font: var(--bio-font-xs) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
+/* 补全下拉（P199）：绝对定位在输入条**上方**，不参与文档流，视口画布不位移。
+   8 条上限由纯状态机保证，这里只兜底高度；颜色/间距全部走 token。 */
+.bio-cad3d-commandline-completion {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + var(--bio-space-1));
+  z-index: 7;
+  max-height: 40vh;
+  overflow: auto;
+  padding: var(--bio-space-0) 0;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-panel);
+  box-shadow: 0 4px 18px var(--bio-shadow);
+  font: var(--bio-font-xs) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.bio-cad3d-commandline-completion[hidden] {
+  display: none;
+}
+.bio-cad3d-commandline-choice {
+  display: flex;
+  align-items: baseline;
+  gap: var(--bio-space-2);
+  padding: var(--bio-space-0) var(--bio-space-2);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.bio-cad3d-commandline-choice:hover {
+  background: var(--bio-hover);
+}
+.bio-cad3d-commandline-choice[aria-selected="true"] {
+  background: var(--bio-sel);
+}
+.bio-cad3d-commandline-choice-alias {
+  color: var(--bio-accent-text);
+}
+.bio-cad3d-commandline-choice-id {
+  color: var(--bio-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bio-cad3d-commandline-choice-title {
+  color: var(--bio-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 `
 
 /** 读当前已选中的文件；没有文件时返回 null（不弹选择框）。 */
@@ -327,25 +390,42 @@ function downloadFile(doc, fileName, { dataBase64, text, mime }) {
 }
 
 /**
- * 命令行输入条（M7）。
+ * 命令行输入条（M7/P199）。
  *
  * 为什么是视口内的浮层而不是独立面板：命令行的价值是“随时唤出、不抢空间”，
  * 挂在视口 root 里让位置随视口面板走，不需要在宿主布局里加一个 slot。
  *
  * 交互口径与 Rhino 一致：
  *  - 反引号 / 冒号唤起，Esc 关闭，Enter 执行；
- *  - ↑/↓ 翻历史（只翻本次会话，不落盘）；
- *  - `?` 列命令、`?co` 按前缀过滤；
- *  - 执行成功即关闭，把键盘还给视口；未知/禁用留在打开状态让用户改。
+ *  - 输入时在输入框上方显示补全下拉（最多 8 条）：↑/↓ 选择、Tab 补全、
+ *    Enter 执行选中项、鼠标点击执行；Esc 先关下拉、再按一次才关命令行；
+ *  - 输入框为空时 Enter 重复上一次**成功执行**的命令（Rhino 的空格/Enter 习惯）；
+ *  - ↑/↓ 在下拉关闭时翻历史（只翻本次会话，不落盘）；
+ *  - `?` 列命令、`?co` 按前缀过滤；选项解析在 `geo-commandoptions.js`；
+ *  - 执行成功即关闭，把键盘还给视口；未知/禁用/列表留在打开状态让用户改。
  *
- * `run` 由 `index.js` 注入（执行已注册命令描述符），本函数不 import 命令层。
+ * `run` / `complete` 由 `index.js` 注入（执行已注册命令、按注册表算候选），
+ * 本函数不 import 命令层，补全状态机与重复状态都是纯函数。
  *
  * @param {Document} doc
- * @param {{ run?: (text:string) => {ok:boolean, output?:string, close?:boolean} }} [options]
+ * @param {{
+ *   run?: (text:string) => {ok:boolean, output?:string, close?:boolean, executed?:boolean},
+ *   complete?: (text:string) => Array<{id:string, title:string, aliases:string[], label:string}>,
+ * }} [options]
  */
 function createGeoCommandLine(doc, options = {}) {
-  const run = typeof options.run === 'function' ? options.run : () => ({ ok: true, close: true })
+  const run =
+    typeof options.run === 'function'
+      ? options.run
+      : () => ({ ok: true, output: '', close: true, executed: true })
+  const complete = typeof options.complete === 'function' ? options.complete : () => []
   const history = createCommandHistory()
+  const repeat = createRepeatState()
+  const completion = createCompletionState({ limit: COMMANDLINE_COMPLETION_LIMIT })
+  /** 用户是否用 ↑/↓/Tab 明确选过候选：Enter 时优先执行它而不是按文本解析。 */
+  let choicePending = false
+  /** 中文输入法组合期间：不更新下拉、不把 Enter 当成执行。 */
+  let composing = false
 
   const element = doc.createElement('div')
   element.className = 'bio-cad3d-commandline'
@@ -358,6 +438,14 @@ function createGeoCommandLine(doc, options = {}) {
   output.setAttribute('role', 'status')
   output.hidden = true
 
+  // 下拉绝对定位在输入条上方：加/删候选不会让输入框或画布位移。
+  const list = doc.createElement('div')
+  list.className = 'bio-cad3d-commandline-completion'
+  list.setAttribute('data-role', 'cad3d-commandline-completion')
+  list.setAttribute('role', 'listbox')
+  list.setAttribute('aria-label', '命令候选')
+  list.hidden = true
+
   const input = doc.createElement('input')
   input.type = 'text'
   input.className = 'bio-cad3d-commandline-input'
@@ -366,7 +454,7 @@ function createGeoCommandLine(doc, options = {}) {
   input.placeholder = '输入命令，? 查看列表'
   input.autocomplete = 'off'
   input.spellcheck = false
-  element.append(output, input)
+  element.append(output, list, input)
 
   function setOutput(text) {
     const value = typeof text === 'string' ? text : ''
@@ -378,11 +466,88 @@ function createGeoCommandLine(doc, options = {}) {
     return element.hidden !== true
   }
 
+  function dropdownState() {
+    const snapshot = completion.snapshot()
+    return {
+      open: isOpen() && snapshot.active,
+      active: snapshot.active,
+      count: snapshot.rows.length,
+      index: snapshot.index,
+      selected: snapshot.active ? snapshot.rows[snapshot.index] ?? null : null,
+      items: snapshot.rows,
+    }
+  }
+
+  function renderCompletion() {
+    const snapshot = completion.snapshot()
+    list.replaceChildren()
+    if (!snapshot.active) {
+      list.hidden = true
+      list.dataset.count = '0'
+      return
+    }
+    snapshot.rows.forEach((row, index) => {
+      const choice = doc.createElement('div')
+      choice.className = 'bio-cad3d-commandline-choice'
+      choice.setAttribute('data-role', 'cad3d-commandline-choice')
+      choice.setAttribute('data-command-id', row.id)
+      choice.setAttribute('data-alias', row.label)
+      choice.setAttribute('role', 'option')
+      choice.setAttribute('aria-selected', index === snapshot.index ? 'true' : 'false')
+      const alias = doc.createElement('span')
+      alias.className = 'bio-cad3d-commandline-choice-alias'
+      // 没有别名时留一个占位符：三列对齐，用户能一眼看出“这条只能打 id”。
+      alias.textContent = row.aliases.length > 0 ? row.label : '—'
+      const id = doc.createElement('span')
+      id.className = 'bio-cad3d-commandline-choice-id'
+      id.textContent = row.id
+      const title = doc.createElement('span')
+      title.className = 'bio-cad3d-commandline-choice-title'
+      title.textContent = row.title
+      choice.append(alias, id, title)
+      choice.addEventListener('mousedown', (event) => {
+        event.preventDefault()
+        executeRow(row)
+      })
+      list.append(choice)
+    })
+    list.hidden = false
+    list.dataset.count = String(snapshot.rows.length)
+  }
+
+  function clearCompletion() {
+    completion.clear()
+    choicePending = false
+    renderCompletion()
+  }
+
+  /** 按当前输入重算候选；输入为空或已经在写选项（有空格/`?`）时收起下拉。 */
+  function refreshCompletion() {
+    if (composing) return
+    const value = input.value
+    const trimmed = value.trim()
+    if (trimmed === '' || trimmed.startsWith('?')) {
+      clearCompletion()
+      return
+    }
+    let rows = []
+    try {
+      rows = complete(value)
+    } catch {
+      // 候选算错不应该让输入框失效：退化成没有下拉，用户仍可手打命令。
+      rows = []
+    }
+    completion.set(Array.isArray(rows) ? rows : [])
+    choicePending = false
+    renderCompletion()
+  }
+
   function open() {
     element.hidden = false
     setOutput('')
     input.value = ''
     history.reset()
+    clearCompletion()
     try {
       input.focus({ preventScroll: true })
     } catch {
@@ -395,29 +560,81 @@ function createGeoCommandLine(doc, options = {}) {
     element.hidden = true
     setOutput('')
     input.value = ''
+    clearCompletion()
     input.blur()
     return true
   }
 
-  /** 执行当前输入；结果决定是否关闭（未知/禁用/列表保持打开）。 */
-  function submit() {
-    const value = input.value
-    const result = run(value) ?? { ok: true, close: true }
-    // 空白输入不记历史（`run` 会返回 close:false，输入框保持打开）。
-    history.push(value)
+  /**
+   * 执行一条结果并收尾：成功且真正执行过才记入“重复上一命令”，未知/帮助/
+   * 解析失败不覆盖上一条（Rhino 同样不会把失败命令当成上一条）。
+   */
+  function finish(result, text) {
+    const outcome = result ?? { ok: true, output: '', close: true, executed: true }
+    if (outcome.ok === true && outcome.executed === true) repeat.mark(text)
     input.value = ''
-    setOutput(result.output)
-    if (result.close === true) {
+    clearCompletion()
+    setOutput(outcome.output)
+    if (outcome.close === true) {
       close()
     } else {
       input.focus()
     }
-    return result
+    return outcome
+  }
+
+  function executeRow(row) {
+    const text = typeof row.label === 'string' && row.label !== '' ? row.label : row.id
+    const result = run(row.id)
+    history.push(text)
+    return finish(result, text)
+  }
+
+  /** 执行当前输入；空输入重复上一命令，选中的候选优先于文本解析。 */
+  function submit() {
+    const raw = input.value
+    const value = raw.trim()
+    if (value === '') {
+      const last = repeat.resolve('')
+      if (last === null) {
+        setOutput(COMMANDLINE_REPEAT_EMPTY_HINT)
+        input.focus()
+        return {
+          ok: false,
+          output: COMMANDLINE_REPEAT_EMPTY_HINT,
+          close: false,
+          executed: false,
+        }
+      }
+      history.push(last)
+      return finish(run(last), last)
+    }
+    if (choicePending && completion.current() !== null) {
+      return executeRow(completion.current())
+    }
+    history.push(value)
+    return finish(run(value), value)
+  }
+
+  function onInput() {
+    if (composing) return
+    choicePending = false
+    refreshCompletion()
+  }
+
+  function onCompositionStart() {
+    composing = true
+    clearCompletion()
+  }
+
+  function onCompositionEnd() {
+    composing = false
+    refreshCompletion()
   }
 
   function onInputKeyDown(event) {
-    // 中文输入法组合中：Enter 是选词，不是执行。
-    if (event.isComposing === true) return
+    // 中文输入法组合中：Enter 是选词，不是执行；Esc 交给输入法取消候选。
+    if (event.isComposing === true || composing) return
     if (event.key === 'Enter') {
       event.preventDefault()
       event.stopPropagation()
@@ -427,14 +644,45 @@ function createGeoCommandLine(doc, options = {}) {
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
+      // 先关下拉、命令行保持打开；下拉已经收起时 Esc 才关命令行。
+      if (completion.isActive()) {
+        clearCompletion()
+        return
+      }
       close()
+      return
+    }
+    if (event.key === 'Tab') {
+      if (!completion.isActive()) {
+        event.preventDefault()
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      const row = completion.current()
+      if (row === null) return
+      input.value = row.label !== '' ? row.label : row.id
+      refreshCompletion()
+      choicePending = true
+      try {
+        input.setSelectionRange(input.value.length, input.value.length)
+      } catch {
+        // 某些环境不支持 setSelectionRange；光标位置不影响补全。
+      }
       return
     }
     if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
       event.preventDefault()
       event.stopPropagation()
+      if (completion.isActive()) {
+        completion.move(event.key === 'ArrowUp' ? -1 : 1)
+        choicePending = true
+        renderCompletion()
+        return
+      }
       const value = event.key === 'ArrowUp' ? history.previous() : history.next()
       input.value = value ?? ''
+      clearCompletion()
     }
   }
 
@@ -458,6 +706,13 @@ function createGeoCommandLine(doc, options = {}) {
   }
 
   input.addEventListener('keydown', onInputKeyDown)
+  input.addEventListener('input', onInput)
+  input.addEventListener('compositionstart', onCompositionStart)
+  input.addEventListener('compositionend', onCompositionEnd)
+  // 点画布/面板时只收起下拉，命令行本身保持打开（Rhino 也不因失焦关命令栏）。
+  input.addEventListener('blur', () => {
+    if (completion.isActive()) clearCompletion()
+  })
   doc.addEventListener('keydown', onDocumentKeyDown)
 
   return {
@@ -475,9 +730,16 @@ function createGeoCommandLine(doc, options = {}) {
     isOpen,
     submit,
     history: () => history.entries(),
+    /** 验收/调试：当前下拉的行、选中项与显隐（P199）。 */
+    dropdown: dropdownState,
+    /** 验收/调试：上一次成功执行、空 Enter 会重复的命令文本。 */
+    lastCommand: () => repeat.last(),
     dispose() {
       doc.removeEventListener('keydown', onDocumentKeyDown)
       input.removeEventListener('keydown', onInputKeyDown)
+      input.removeEventListener('input', onInput)
+      input.removeEventListener('compositionstart', onCompositionStart)
+      input.removeEventListener('compositionend', onCompositionEnd)
       element.remove()
     },
   }
@@ -622,6 +884,16 @@ export default {
       remove: (name) => deleteCPlane(cplaneStorage, name),
       rename: (oldName, newName) => renameCPlane(cplaneStorage, oldName, newName),
     }
+    /**
+     * 自定义命令别名的本机存储（P199）。
+     *
+     * `aliasStorage` 只解析一次；`customAliases` 是“名称 → 命令 id”的运行期映射，
+     * 在命令注册表建好后用 {@link loadCustomAliases} 填充一次，`alias` 增删后刷新。
+     * 损坏 JSON 不在这里抛：读失败时先按空表跑（补全少几条），`alias list`
+     * 会把可读原因显示出来，重新添加即重建。
+     */
+    const aliasStorage = resolveCommandAliasStorage()
+    let customAliases = {}
     /** 三点拾取状态机（P198）：进度与退化重试规则在纯函数层。 */
     const cplanePointPicker = createCPlanePointPicker()
     let cplanePickActive = false
@@ -1316,7 +1588,10 @@ export default {
     const commandLine =
       doc === null
         ? null
-        : createGeoCommandLine(doc, { run: (text) => submitCommandLine(text) })
+        : createGeoCommandLine(doc, {
+            run: (text) => submitCommandLine(text),
+            complete: (text) => commandLineCompletion(text),
+          })
 
     const panel = createSolidViewportPanel(session, {
       brepSession,
@@ -2475,54 +2750,147 @@ export default {
       notify('当前宿主没有功能区（registerRibbonCommand），三维命令无法注册。', 'error')
     }
 
-    /* ── 命令行执行（M7） ──────────────────────────────────── */
+    /* ── 命令行执行（M7/P199） ─────────────────────────────── */
 
     const commandRegistry = new Map(commands.map((command) => [command.id, command]))
-    /** 有别名（或只读状态）的命令才进 `?` 列表；全部 60+ 条会淹没常用项。 */
-    const COMMANDLINE_CATALOG_IDS = new Set(Object.values(COMMANDLINE_ALIASES))
 
-    function commandLineCatalog() {
-      return [
-        ...commands
-          .filter((command) => COMMANDLINE_CATALOG_IDS.has(command.id))
-          .map((command) => ({ id: command.id, title: command.title })),
-        { id: 'cad3d.cplane.status', title: '工作平面' },
-      ]
+    /** 命令 id 是否真实存在：注册表 + 只读的状态命令（不在功能区注册）。 */
+    function commandExists(commandId) {
+      if (typeof commandId !== 'string' || commandId === '') return false
+      return commandRegistry.has(commandId) || commandId === 'cad3d.cplane.status'
+    }
+
+    function commandTitle(commandId) {
+      if (commandId === 'cad3d.cplane.status') return '工作平面'
+      const command = commandRegistry.get(commandId)
+      if (command === undefined) return null
+      const title = typeof command.title === 'string' ? command.title.replace(/…+$/, '') : ''
+      return title !== '' ? title : commandId
     }
 
     /**
-     * 命令行执行：解析 → 找**已注册命令描述符** → 用它的 `run`。
-     *
-     * 与功能区按钮走同一条路径：`enabled()`/`disabledReason()` 都复用，命令行
-     * 因此不会绕过禁用条件，也不另外实现一套动作（不伪造宿主能力）。
-     *
-     * @returns {{ok:boolean, output:string, close:boolean}}
+     * 从本机存储读自定义别名，并过滤掉“指向未知命令”的旧数据（命令改 id 后
+     * 不会让补全/帮助出现打不出来的别名）。损坏 JSON 只 warn 一次，界面继续跑。
      */
-    function submitCommandLine(raw) {
-      const parsed = parseCommandLine(raw)
-      if (parsed.kind === 'empty') {
-        return { ok: true, output: '', close: false }
+    function loadCustomAliases() {
+      if (aliasStorage === null) return {}
+      const listed = listCommandAliases(aliasStorage)
+      if (listed.ok !== true) {
+        console.warn(`[bio-plugin-cad3d] 自定义别名暂不可用：${listed.message}`)
+        return {}
       }
-      if (parsed.kind === 'help') {
+      const map = {}
+      for (const row of listed.aliases) {
+        if (commandExists(row.commandId)) map[row.name] = row.commandId
+      }
+      return map
+    }
+
+    customAliases = loadCustomAliases()
+
+    /** 内置 + 自定义合并后的别名表；解析/补全/帮助共用同一份。 */
+    function commandLineAliases() {
+      return mergeCommandAliases(customAliases)
+    }
+
+    /** 补全/帮助的候选源：全部已注册命令 id/标题 + 只读状态命令。 */
+    function commandLineCatalog() {
+      const rows = commands.map((command) => ({
+        id: command.id,
+        title:
+          typeof command.title === 'string' && command.title !== ''
+            ? command.title.replace(/…+$/, '')
+            : command.id,
+      }))
+      rows.push({ id: 'cad3d.cplane.status', title: '工作平面' })
+      return rows
+    }
+
+    /** 自动补全候选（最多 8 条）：别名/命令 id/标题按前缀/包含匹配。 */
+    function commandLineCompletion(text) {
+      return rankCommandCandidates(text, commandLineCatalog(), {
+        aliases: commandLineAliases(),
+      }).slice(0, COMMANDLINE_COMPLETION_LIMIT)
+    }
+
+    /** 可操作的失败回执：命令行输出与 toast 同一句，避免两处口径漂移。 */
+    function commandError(message) {
+      const text = typeof message === 'string' && message !== '' ? message : '命令执行失败。'
+      notify(text, 'warn')
+      return { ok: false, output: text, close: false, executed: false }
+    }
+
+    /** 异步图层动作的失败原文必须落地（成功由回调 notify）。 */
+    function notifyAsync(promise, onSuccess) {
+      Promise.resolve(promise)
+        .then((result) => {
+          if (result === null || result === undefined) return
+          if (result.ok === false) {
+            notify(
+              typeof result.message === 'string' && result.message !== ''
+                ? result.message
+                : '几何图层操作失败。',
+              'error',
+            )
+            return
+          }
+          if (typeof onSuccess === 'function') onSuccess(result)
+        })
+        .catch((error) => {
+          notify(error instanceof Error ? error.message : String(error), 'error')
+        })
+    }
+
+    /**
+     * `?` / `?cplane` / `?line` / `?myline` 的输出。
+     *
+     * 无目标：选项索引 + 全部命令表；目标是命令族：族选项说明；目标解析到命令：
+     * 标题 + 命令 id + 别名。自定义别名与内置别名同一口径。
+     */
+    function formatCommandLineHelp(rawTarget) {
+      const target = typeof rawTarget === 'string' ? rawTarget.trim() : ''
+      const aliases = commandLineAliases()
+      if (target === '') {
+        const rows = rankCommandCandidates('', commandLineCatalog(), { aliases })
+        return `${formatOptionsIndex()}\n\n${formatCommandHelp(rows)}`
+      }
+      const family = commandFamilyOf(target)
+      if (family !== null) return formatOptionFamilyHelp(family)
+      const first = target.split(/\s+/)[0].toLowerCase()
+      const commandId = first.startsWith('cad3d.') ? first : aliases[first]
+      if (typeof commandId !== 'string' || commandId === '') {
+        return `没有命令或选项「${target}」。输入 ? 查看全部命令与选项。`
+      }
+      const title = commandTitle(commandId)
+      if (title === null) return `命令「${target}」未注册，当前宿主不可用。`
+      const aliasList = Object.entries(aliases)
+        .filter(([, id]) => id === commandId)
+        .map(([name]) => name)
+      const aliasText = aliasList.length > 0 ? `；别名：${aliasList.join(' / ')}` : ''
+      return `${title}（${commandId}）${aliasText}`
+    }
+
+    /**
+     * 用**已注册命令描述符**执行（功能区同一个 `run`）。
+     *
+     * `enabled()`/`disabledReason()` 都复用，命令行不会绕过禁用条件；异步命令的
+     * 未处理拒绝也兜在这里，失败原文由命令层 notify。
+     */
+    function executeCommandById(commandId, token) {
+      // 只读状态命令：报当前工作平面，不“执行”任何动作。
+      if (commandId === 'cad3d.cplane.status') {
         return {
           ok: true,
-          output: formatCommandHelp(commandCandidates(parsed.query, commandLineCatalog())),
+          output: cplaneStatusText(activeCPlane, activeCPlaneName),
           close: false,
+          executed: true,
         }
       }
-      if (parsed.kind === 'unknown') {
-        notify(parsed.message, 'warn')
-        return { ok: false, output: parsed.message, close: false }
-      }
-      // 只读状态命令：报当前工作平面，不“执行”任何动作。
-      if (parsed.commandId === 'cad3d.cplane.status') {
-        return { ok: true, output: cplaneStatusText(activeCPlane, activeCPlaneName), close: false }
-      }
-      const command = commandRegistry.get(parsed.commandId)
+      const command = commandRegistry.get(commandId)
       if (command === undefined) {
-        const message = `命令「${parsed.token}」未注册，当前宿主不可用。`
+        const message = `命令「${token ?? commandId}」未注册，当前宿主不可用。`
         notify(message, 'warn')
-        return { ok: false, output: message, close: false }
+        return { ok: false, output: message, close: false, executed: false }
       }
       if (typeof command.enabled === 'function' && command.enabled() === false) {
         const reason =
@@ -2532,10 +2900,9 @@ export default {
             ? reason
             : `「${command.title}」当前不可用。`
         notify(message, 'warn')
-        return { ok: false, output: message, close: false }
+        return { ok: false, output: message, close: false, executed: false }
       }
-      const title =
-        typeof command.title === 'string' ? command.title.replace(/…+$/, '') : parsed.token
+      const title = commandTitle(commandId) ?? commandId
       try {
         const result = command.run()
         // 命令的 `run` 是 async：失败原文由命令层 notify，这里只兜住未处理的拒绝。
@@ -2547,9 +2914,261 @@ export default {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         notify(message, 'error')
-        return { ok: false, output: message, close: false }
+        return { ok: false, output: message, close: false, executed: false }
       }
-      return { ok: true, output: `已执行：${title}`, close: true }
+      return { ok: true, output: `已执行：${title}`, close: true, executed: true }
+    }
+
+    /* ── 选项执行：全部落到既有会话/状态入口 ───────────────── */
+
+    function executeSnapOption(parsed) {
+      if (parsed.action === 'on' || parsed.action === 'off') {
+        const enabled = parsed.action === 'on'
+        const state = snapSettings.setEnabled(enabled)
+        const message = `捕捉已${enabled ? '开启' : '关闭'}（半径 ${state.radiusPx} px）。`
+        notify(message, 'info')
+        return { ok: true, output: message, close: true, executed: true }
+      }
+      if (parsed.action === 'radius') {
+        const state = snapSettings.setRadiusPx(parsed.values.radius)
+        const message = `捕捉半径：${state.radiusPx} px。`
+        notify(message, 'info')
+        return { ok: true, output: message, close: true, executed: true }
+      }
+      if (parsed.action === 'status') {
+        return { ok: true, output: snapSettings.get().detail, close: false, executed: true }
+      }
+      return commandError(`不支持的捕捉选项「${parsed.action}」。`)
+    }
+
+    function executeDisplayOption(parsed) {
+      if (parsed.action === 'mode') {
+        // 与功能区「显示：…」循环命令调用同一个 setDisplayMode（材质/状态栏/功能区同步）。
+        setDisplayMode(parsed.values.mode)
+        const message = `显示模式：${displayModeLabel(displayMode)}。`
+        notify(message, 'info')
+        return { ok: true, output: message, close: true, executed: true }
+      }
+      if (parsed.action === 'status') {
+        return {
+          ok: true,
+          output: `显示模式：${displayModeLabel(displayMode)}。`,
+          close: false,
+          executed: true,
+        }
+      }
+      return commandError(`不支持的显示模式选项「${parsed.action}」。`)
+    }
+
+    /** 剖切状态的可读详情（状态栏只报 enabled/offset，这里补 flip）。 */
+    function sectionCommandText() {
+      const offset = Number.isFinite(sectionState.offset)
+        ? sectionState.offset.toFixed(2)
+        : '0.00'
+      const flipped = sectionState.flipped === true ? '；保留侧已翻转' : ''
+      return `${formatSectionState(sectionState)}；offset ${offset} m${flipped}`
+    }
+
+    function executeSectionOption(parsed) {
+      const current = {
+        enabled: sectionState.enabled,
+        offset: sectionState.offset,
+        flip: sectionState.flipped,
+      }
+      if (parsed.action === 'on') {
+        // 复用剖切对话框的 apply 回调（applySectionValues），不另造剖切状态。
+        applySectionValues({ ...current, enabled: true })
+        const message = `剖切已开启：${sectionCommandText()}`
+        notify(message, 'info')
+        return { ok: true, output: message, close: true, executed: true }
+      }
+      if (parsed.action === 'off') {
+        applySectionValues({ ...current, enabled: false })
+        const message = '剖切已关闭（offset/flip 参数保留，section on 可恢复）。'
+        notify(message, 'info')
+        return { ok: true, output: message, close: true, executed: true }
+      }
+      if (parsed.action === 'offset') {
+        applySectionValues({ ...current, offset: parsed.values.offset })
+        const message = `剖切偏移：${Number(parsed.values.offset).toFixed(2)} m（${sectionState.enabled ? '已开启' : '当前关闭'}）。`
+        notify(message, 'info')
+        return { ok: true, output: message, close: true, executed: true }
+      }
+      if (parsed.action === 'flip') {
+        applySectionValues({ ...current, flip: !current.flip })
+        const message = `剖切保留侧：${sectionState.flipped ? '翻转' : '默认'}（offset ${Number(sectionState.offset).toFixed(2)} m）。`
+        notify(message, 'info')
+        return { ok: true, output: message, close: true, executed: true }
+      }
+      if (parsed.action === 'status') {
+        return { ok: true, output: sectionCommandText(), close: false, executed: true }
+      }
+      return commandError(`不支持的剖切选项「${parsed.action}」。`)
+    }
+
+    function formatLayerList() {
+      const state = geoSession.getState()
+      if (state.loaded !== true) return '几何文档尚未加载，暂无图层可列。'
+      const rows = layerRows(state.document)
+      if (rows.length === 0) return '当前文档没有图层。'
+      const lines = rows.map(
+        (row) => `${row.current ? '*' : ' '} ${row.name}（${row.id}，${row.count} 对象）`,
+      )
+      return [`图层（共 ${rows.length} 个，* 为当前层）：`, ...lines].join('\n')
+    }
+
+    function findLayerRow(target) {
+      const wanted = typeof target === 'string' ? target.trim() : ''
+      if (wanted === '') return null
+      const rows = layerRows(geoSession.getState().document)
+      const lower = wanted.toLowerCase()
+      return rows.find((row) => row.id === wanted || row.name.toLowerCase() === lower) ?? null
+    }
+
+    function executeLayerOption(parsed) {
+      const state = geoSession.getState()
+      if (parsed.action === 'list') {
+        return { ok: true, output: formatLayerList(), close: false, executed: true }
+      }
+      if (state.loaded !== true) {
+        return commandError('几何文档尚未加载，无法执行图层操作。')
+      }
+      const values = parsed.values
+      if (parsed.action === 'new') {
+        const name = values.name
+        // 与「新建图层…」对话框同一个会话入口；失败原文由 notifyAsync 落地。
+        notifyAsync(geoSession.createLayer({ name }), (result) => {
+          const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
+          notify(`已创建图层${created}。`, 'info')
+        })
+        return { ok: true, output: `正在新建图层「${name}」…`, close: true, executed: true }
+      }
+      if (parsed.action === 'current') {
+        const row = findLayerRow(values.target)
+        if (row === null) {
+          return commandError(
+            `图层「${values.target}」不存在；用 layer list 查看可选图层 id/名称。`,
+          )
+        }
+        notifyAsync(geoSession.setCurrentLayer(row.id), () =>
+          notify(`当前图层已切换到 ${row.name}。`, 'info'),
+        )
+        return { ok: true, output: `正在切换当前图层：${row.name}…`, close: true, executed: true }
+      }
+      if (parsed.action === 'delete') {
+        const row = findLayerRow(values.target)
+        if (row === null) {
+          return commandError(
+            `图层「${values.target}」不存在；用 layer list 查看可选图层 id/名称。`,
+          )
+        }
+        // 复用图层面板同一个删除入口（有对象时先选迁移目标，错误原文原样返回）。
+        const result = layerActions.deleteLayer(row.id)
+        if (result !== null && typeof result === 'object' && result.ok === false) {
+          return commandError(result.message ?? '删除图层失败。')
+        }
+        return { ok: true, output: `已打开删除图层「${row.name}」确认…`, close: true, executed: true }
+      }
+      return commandError(`不支持的图层选项「${parsed.action}」。`)
+    }
+
+    function executeAliasOption(parsed) {
+      const values = parsed.values ?? {}
+      if (parsed.action === 'list') {
+        const listed = listCommandAliases(aliasStorage)
+        if (listed.ok !== true) {
+          notify(listed.message, 'error')
+          return { ok: false, output: listed.message, close: false, executed: false }
+        }
+        if (listed.aliases.length === 0) {
+          return {
+            ok: true,
+            output:
+              '还没有自定义别名。用 alias <name> <commandId> 添加，例如 alias myline cad3d.geo.line。',
+            close: false,
+            executed: true,
+          }
+        }
+        const lines = listed.aliases.map((row) => {
+          const title = commandTitle(row.commandId) ?? row.commandId
+          return `${row.name} → ${row.commandId}（${title}）`
+        })
+        return {
+          ok: true,
+          output: [`自定义别名（共 ${listed.aliases.length} 个，本机保存）：`, ...lines].join('\n'),
+          close: false,
+          executed: true,
+        }
+      }
+      if (parsed.action === 'set') {
+        const result = setCommandAlias(aliasStorage, values.name, values.commandId, {
+          commandExists,
+        })
+        if (result.ok !== true) return commandError(result.message)
+        customAliases = loadCustomAliases()
+        const title = commandTitle(result.commandId) ?? result.commandId
+        const suffix = result.overwritten ? '，已覆盖旧定义' : ''
+        const recovered = result.recovered ? '；损坏的旧数据已重建' : ''
+        const message = `已保存别名「${result.name}」→ ${result.commandId}（${title}）${suffix}${recovered}。`
+        notify(message, 'info')
+        return { ok: true, output: message, close: true, executed: true }
+      }
+      if (parsed.action === 'del') {
+        const result = deleteCommandAlias(aliasStorage, values.name)
+        if (result.ok !== true) return commandError(result.message)
+        customAliases = loadCustomAliases()
+        const message = result.removed
+          ? `已删除别名「${result.name}」。`
+          : `没有自定义别名「${result.name}」，无需删除。`
+        notify(message, 'info')
+        return { ok: true, output: message, close: true, executed: true }
+      }
+      return commandError(`不支持的别名选项「${parsed.action}」。`)
+    }
+
+    function executeOptionCommand(parsed) {
+      if (parsed.family === 'cplane' || parsed.family === 'zoom') {
+        if (typeof parsed.commandId === 'string') {
+          return executeCommandById(parsed.commandId, `${parsed.family} ${parsed.action}`)
+        }
+        return commandError(`「${parsed.family}」缺少可执行的子命令。`)
+      }
+      if (parsed.family === 'snap') return executeSnapOption(parsed)
+      if (parsed.family === 'display') return executeDisplayOption(parsed)
+      if (parsed.family === 'section') return executeSectionOption(parsed)
+      if (parsed.family === 'layer') return executeLayerOption(parsed)
+      if (parsed.family === 'alias') return executeAliasOption(parsed)
+      return commandError(`无法识别的命令族「${parsed.family}」。`)
+    }
+
+    /**
+     * 命令行执行：解析（选项/别名/帮助）→ 找**已注册命令描述符**或既有会话入口。
+     *
+     * 返回 `executed`：只有真正（尝试）执行了东西才为 true；帮助、未知命令、
+     * 解析失败、空输入都为 false。命令行用它维护“重复上一命令”的状态。
+     *
+     * @returns {{ok:boolean, output:string, close:boolean, executed:boolean}}
+     */
+    function submitCommandLine(raw) {
+      const parsed = parseCommandInput(raw, { aliases: commandLineAliases() })
+      if (parsed.kind === 'empty') {
+        return { ok: true, output: '', close: false, executed: false }
+      }
+      if (parsed.kind === 'help') {
+        return {
+          ok: true,
+          output: formatCommandLineHelp(parsed.target),
+          close: false,
+          executed: false,
+        }
+      }
+      if (parsed.kind === 'unknown' || parsed.kind === 'invalid') {
+        const hint = typeof parsed.hint === 'string' && parsed.hint !== '' ? ` ${parsed.hint}` : ''
+        return commandError(`${parsed.message}${hint}`)
+      }
+      if (parsed.kind === 'command') return executeCommandById(parsed.commandId, parsed.token)
+      if (parsed.kind === 'option') return executeOptionCommand(parsed)
+      return commandError('无法解析该命令；输入 ? 查看帮助。')
     }
 
     /** 状态栏常驻项：文案/颜色是函数，会话变化后只需 handle.update()。 */
@@ -2822,7 +3441,8 @@ export default {
      *  - `geoPick()` 点选控制器状态（命令拾取模式/已选 id，排查拾取被谁打断）；
      *  - `viewState()` / `setSection(values)` / `setDisplayMode(mode)` / `toggleZebra()`
      *    剖切、斑马线、显示模式状态与切换（M7 显示分析）；
-     *  - `commandLine` 命令行控制（open/close/isOpen/run/history，M7）；
+     *  - `commandLine` 命令行控制（open/close/isOpen/run/history，M7；
+     *    P199 增加 `dropdown()` 补全快照、`aliases()` 自定义别名、`lastCommand()`）；
      *  - `zoomExtents()` / `setView(name)` / `cameraState()` 取景与标准视图；
      *  - `aiTools()` 客户端注册表里 `cad.*` 的摘要（M8/P189，验收与调试用）；
      *  - `callAiTool(name, args, options)` 经注册表调用一条工具——确认闸门、
@@ -2953,6 +3573,31 @@ export default {
         isOpen: () => commandLine?.isOpen?.() ?? false,
         run: (text) => submitCommandLine(text),
         history: () => commandLine?.history?.() ?? [],
+        /** 补全下拉快照（P199）：{open,count,index,selected,items}。 */
+        dropdown: () =>
+          commandLine?.dropdown?.() ?? {
+            open: false,
+            active: false,
+            count: 0,
+            index: 0,
+            selected: null,
+            items: [],
+          },
+        /** 上一次成功执行、空 Enter 会重复的命令文本（P199）。 */
+        lastCommand: () => commandLine?.lastCommand?.() ?? null,
+        /**
+         * 自定义别名列表（P199）：`[{name, commandId, title}]`，按名称排序。
+         * 损坏/不可用存储返回空数组（命令行 `alias list` 会显示可读原因）。
+         */
+        aliases: () => {
+          const listed = listCommandAliases(aliasStorage)
+          if (listed.ok !== true) return []
+          return listed.aliases.map((row) => ({
+            name: row.name,
+            commandId: row.commandId,
+            title: commandTitle(row.commandId) ?? row.commandId,
+          }))
+        },
       },
       zoomExtents: () => editActions.zoomExtents(),
       cameraState: () => (view === null ? null : view.cameraState?.() ?? null),
