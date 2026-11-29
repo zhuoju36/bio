@@ -1,12 +1,12 @@
 /**
- * 真 NURBS 曲线文档对象（P206/阶段 B）的契约测试。
+ * 真 NURBS 曲线文档对象（P206/阶段 B；P231/v3 曲线自带坐标）的契约测试。
  *
  * 锁的是决策点而不是行覆盖率：
  *  - 合法口径与内核 `Geom_BSplineCurve_1` 一致（非周期 sum=poles+degree+1；
  *    周期 sum-mults[0]=poles、首尾重数相等且 ≤ degree）；
- *  - 非法矩阵（次数/极点数/权/节点/重数/重复极点）逐条报 `geo-nurbs-curve-invalid`，
- *    引用缺失/非 point 复用 `geo-ref-*`，畸形输入绝不抛异常；
- *  - 查询：refsOf 含极点、`resolveCurveChain` 解出坐标化 spec、移动极点后坐标跟随；
+ *  - `controlPoints` 是**极点坐标**（Vec3[]），非法矩阵（次数/极点数/权/节点/
+ *    重数/重复极点/坐标形状）逐条报 `geo-nurbs-curve-invalid`，畸形输入不抛异常；
+ *  - 查询：refsOf 为空、`resolveCurveChain` 解出坐标化 spec、改极点坐标后坐标跟随；
  *  - trim 接受 nurbs 作 source，offset 不接受（内核无 NURBS 偏移）。
  */
 import assert from 'node:assert/strict'
@@ -47,7 +47,11 @@ const QUADRATIC: GeoNurbsCurveDef = {
   id: 'cv-1',
   layerId: 'ly-1',
   degree: 2,
-  controlPoints: ['pt-1', 'pt-2', 'pt-3'],
+  controlPoints: [
+    [0, 0, 0],
+    [1, 1, 0],
+    [2, 0, 0],
+  ],
   knots: [0, 1],
   multiplicities: [3, 3],
   periodic: false,
@@ -59,12 +63,25 @@ const PERIODIC: GeoNurbsCurveDef = {
   id: 'cv-2',
   layerId: 'ly-1',
   degree: 3,
-  controlPoints: ['pt-1', 'pt-2', 'pt-3', 'pt-4', 'pt-5', 'pt-6', 'pt-7', 'pt-8'],
+  controlPoints: [
+    [0, 0, 0],
+    [1, 1, 0],
+    [2, 0, 0],
+    [3, 1, 0],
+    [4, 0, 0],
+    [5, 1, 0],
+    [6, 0, 0],
+    [7, 1, 0],
+  ],
   knots: [0, 1, 2, 3, 4, 5, 6],
   multiplicities: [3, 1, 1, 1, 1, 1, 3],
   periodic: true,
 }
 
+/**
+ * 点对象夹具：v3 曲线不再引用它们，保留是为了覆盖“点与曲线共存”的文档
+ * （曲面/注释仍引用点，包围盒也要把点算进来）。
+ */
 function points(): GeoObjectDef[] {
   return [
     { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
@@ -81,7 +98,7 @@ function points(): GeoObjectDef[] {
 function documentWith(objects: readonly GeoObjectDef[]): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 2,
+    version: 3,
     layers: [{ ...DEFAULT_LAYER }],
     currentLayerId: 'ly-1',
     units: 'm',
@@ -139,7 +156,7 @@ test('极点数不足 degree+1', () => {
   expectCode(
     dirtyDocument([
       ...points(),
-      { ...QUADRATIC, controlPoints: ['pt-1', 'pt-2'], multiplicities: [3, 2] },
+      { ...QUADRATIC, controlPoints: [[0, 0, 0], [1, 1, 0]], multiplicities: [3, 2] },
     ]),
     'geo-nurbs-curve-invalid',
   )
@@ -180,7 +197,7 @@ test('重数和不匹配：非周期少一、周期把首尾当两个', () => {
     dirtyDocument([...points(), { ...QUADRATIC, multiplicities: [3, 2] }]),
     'geo-nurbs-curve-invalid',
   )
-  // 周期曲线：sum=12，12 - 3 = 9 ≠ 8 极点（首尾节点被当成两个）。
+  // 周期曲线：尾重数改成 4，sum 与首尾相等两条都不再成立。
   expectCode(
     dirtyDocument([
       ...points(),
@@ -209,25 +226,35 @@ test('周期首尾重数不相等或超过 degree', () => {
   )
 })
 
-test('极点重复引用报 nurbs 码；缺失/非 point 复用 geo-ref-*', () => {
+test('极点坐标重复报 nurbs 码；坐标形状错误同样报 nurbs 码', () => {
   expectCode(
-    dirtyDocument([...points(), { ...QUADRATIC, controlPoints: ['pt-1', 'pt-2', 'pt-1'] }]),
+    dirtyDocument([
+      ...points(),
+      {
+        ...QUADRATIC,
+        controlPoints: [
+          [0, 0, 0],
+          [1, 1, 0],
+          [0, 0, 0],
+        ],
+      },
+    ]),
+    'geo-nurbs-curve-invalid',
+  )
+  // 字符串点 id 是 v2 的旧格式；v3 校验器不接受，必须由 store/HTTP 先解析。
+  expectCode(
+    dirtyDocument([...points(), { ...QUADRATIC, controlPoints: ['pt-1', 'pt-2', 'pt-3'] }]),
     'geo-nurbs-curve-invalid',
   )
   expectCode(
     dirtyDocument([
       ...points(),
-      { ...QUADRATIC, controlPoints: ['pt-1', 'pt-2', 'pt-9'] },
+      {
+        ...QUADRATIC,
+        controlPoints: [[0, 0, 0], [1, 1], [2, 0, 0]],
+      },
     ]),
-    'geo-ref-missing',
-  )
-  expectCode(
-    dirtyDocument([
-      ...points(),
-      { kind: 'line', id: 'cv-9', layerId: 'ly-1', start: 'pt-1', end: 'pt-2' },
-      { ...QUADRATIC, controlPoints: ['pt-1', 'cv-9', 'pt-2'] },
-    ]),
-    'geo-ref-kind-invalid',
+    'geo-nurbs-curve-invalid',
   )
 })
 
@@ -249,23 +276,22 @@ test('畸形输入不抛异常：字段类型全错也逐条报 nurbs 码', () =
   assert.ok(issues.filter((issue) => issue.code === 'geo-nurbs-curve-invalid').length >= 6)
 })
 
-test('refsOf/cloneArchDocument：极点参与引用，节点/权数组深拷贝且保留有无', () => {
+test('refsOf/cloneArchDocument：曲线无对象引用，极点/节点/权数组深拷贝且保留有无', () => {
   const document = documentWith([
     ...points(),
     { ...QUADRATIC, weights: [1, 0.5, 1] },
   ])
   const def = findGeoObject(document, 'cv-1')
   assert.ok(def !== undefined && def.kind === 'nurbs-curve')
-  assert.deepEqual(refsOf(def), ['pt-1', 'pt-2', 'pt-3'])
-  assert.deepEqual(
-    referrersOf(document, 'pt-2').map((object) => object.id),
-    ['cv-1'],
-  )
+  // v3：极点自带坐标，曲线不引用 point。
+  assert.deepEqual(refsOf(def), [])
+  assert.deepEqual(referrersOf(document, 'pt-2'), [])
 
   const clone = cloneArchDocument(document)
   const clonedDef = findGeoObject(clone, 'cv-1')
   assert.ok(clonedDef !== undefined && clonedDef.kind === 'nurbs-curve')
   assert.notStrictEqual(clonedDef.controlPoints, def.controlPoints)
+  assert.notStrictEqual(clonedDef.controlPoints[0], def.controlPoints[0])
   assert.notStrictEqual(clonedDef.weights, def.weights)
   assert.notStrictEqual(clonedDef.knots, def.knots)
   assert.notStrictEqual(clonedDef.multiplicities, def.multiplicities)
@@ -279,7 +305,7 @@ test('refsOf/cloneArchDocument：极点参与引用，节点/权数组深拷贝�
   assert.equal('weights' in nonRationalDef, false)
 })
 
-test('resolveCurveChain：nurbs 基曲线返回坐标化 spec（poles 从 controlPoints 解析）', () => {
+test('resolveCurveChain：nurbs 基曲线返回坐标化 spec（poles = controlPoints）', () => {
   const document = documentWith([...points(), QUADRATIC])
   assert.deepEqual(resolveCurveChain(document, 'cv-1'), {
     ok: true,
@@ -314,13 +340,20 @@ test('resolveCurveChain：nurbs 基曲线返回坐标化 spec（poles 从 contro
   assert.deepEqual(base.spec.kind === 'nurbs' ? base.spec.weights : undefined, [1, 0.5, 1])
 })
 
-test('引用跟随：移动极点后 curve-spec 立即返回新坐标', () => {
+test('坐标跟随：改极点坐标后 curve-spec 立即返回新坐标', () => {
   const document = documentWith([...points(), QUADRATIC])
   const moved: ArchDocument = {
     ...document,
     objects: document.objects.map((object) =>
-      object.id === 'pt-2' && object.kind === 'point'
-        ? { ...object, point: [5, 1, 0] as const }
+      object.id === 'cv-1' && object.kind === 'nurbs-curve'
+        ? {
+            ...object,
+            controlPoints: [
+              object.controlPoints[0] ?? [0, 0, 0],
+              [5, 1, 0] as const,
+              object.controlPoints[2] ?? [0, 0, 0],
+            ],
+          }
         : object,
     ),
   }
@@ -388,18 +421,24 @@ test('采样/长度/包围盒：控制多边形近似且把极点纳入取景', 
   ])
   // 控制多边形长度 = 两段 √2（曲线本身落在凸包内，长度以内核为准）。
   assert.ok(Math.abs((curveLength(document, def) ?? 0) - 2 * Math.SQRT2) < 1e-12)
+  // 点对象仍在文档里，包围盒取点与极点的并集。
   assert.deepEqual(documentBounds(document), {
     min: [0, 0, 0],
     max: [7, 1, 0],
   })
 })
 
-test('parseArchDocument：v2 文档直接接受 nurbs 曲线，无需升版', () => {
+test('parseArchDocument：v3 文档直接接受 NURBS，坐标原样保留', () => {
   const document = documentWith([...points(), QUADRATIC])
   const parsed = parseArchDocument(JSON.parse(JSON.stringify(document)) as unknown)
   assert.equal(parsed.ok, true)
   if (!parsed.ok) return
-  assert.equal(parsed.document.version, 2)
+  assert.equal(parsed.document.version, 3)
   const def = findGeoObject(parsed.document, 'cv-1')
   assert.ok(def !== undefined && def.kind === 'nurbs-curve')
+  assert.deepEqual(def.controlPoints, [
+    [0, 0, 0],
+    [1, 1, 0],
+    [2, 0, 0],
+  ])
 })
