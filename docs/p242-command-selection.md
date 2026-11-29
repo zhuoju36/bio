@@ -2,7 +2,9 @@
 
 > 状态：**完成（C0 试点：删除 / 隐藏 / 移动点）**
 > 后续：C1（[p249-selection-c1.md](p249-selection-c1.md)）已把隔离、编组三条、
-> 移到图层与移动/旋转/缩放/复制/镜像/阵列迁到同一套 `awaitSelection`。
+> 移到图层与移动/旋转/缩放/复制/镜像/阵列迁到同一套 `awaitSelection`；
+> C2（[p254-selection-c2.md](p254-selection-c2.md)）把 `selection` 扩成多组/有序
+> 选择计划，接入布尔、放样、拉伸/旋转/扫掠、按曲线修剪与连接。
 > 关联：[p200-selection2.md](p200-selection2.md)、[p199-commandline2.md](p199-commandline2.md)、
 > [p236 交互绘制](../ui-mockups/real/p236-acceptance.mjs)、[p235 底栏 dock](../ui-mockups/real/p235-acceptance.mjs)。
 > 验收：`docs/ui-mockups/real/p242-acceptance.mjs`（76/76，0 pageerror / 0 非预期 console error / 0 原生 dialog）。

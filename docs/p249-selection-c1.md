@@ -134,11 +134,15 @@ C1 用选择双模式打通“预选组员 → 选择同组 → 选中整组”�
 - 编辑：`clipboard.copy` / `cut`（清空选择时禁用）；`block.create`（做成块）。
 - 曲线编辑：插入/删除节点、曲线偏移/修剪/分割/求交，都以“选中的曲线类型与
   数量”作为前置条件，且需要曲线会话配合。
-- 曲面/实体：按曲线修剪、Join、Section 等以 B-Rep/曲线选择为前提；
-  `brep-section` 明确要求 1–2 个实体。
+- 曲面/实体：`surface.sew` / `surface.trim` / `surface.untrim`、Section 等仍以
+  B-Rep/曲线选择为前提；`brep-section` 明确要求 1–2 个实体。
+  **C2（[p254-selection-c2.md](p254-selection-c2.md)）已迁移 `surface.trim-curve`
+  与 `surface.join`。**
 - 网格编辑（P240/P246）：Weld/清理/补洞/边界提取都依赖子对象选择。
+  **C2 已迁移网格布尔；其余网格命令仍按旧口径。**
 - SDF 编辑（P245）：预览/转网格要求先选中 SDF 节点。
 - 子对象模式下的面/边选择：`applySubSelection` 是另一套会话，不在对象选择口径内。
+  C2 只保证命令选择阶段**不清空**已有子选择，不把子对象拾取接进 awaitSelection。
 
 另：P212/P211 的验收脚本里仍有「无选择时命令禁用」的旧断言（行为已被本批
 有意改变），需要各自任务刷新；本批不动它们以免掩盖真实差异。
