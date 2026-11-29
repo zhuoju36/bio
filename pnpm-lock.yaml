@@ -83,6 +83,9 @@ importers:
       '@zhuoju36/bio-plugin-struct-workbench':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-struct-workbench
+      '@zhuoju36/bio-sdf':
+        specifier: workspace:*
+        version: link:../../packages/bio-sdf
       '@zhuoju36/bio-sdk':
         specifier: workspace:*
         version: link:../../packages/bio-sdk

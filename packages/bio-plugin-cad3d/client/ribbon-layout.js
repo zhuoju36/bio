@@ -9,14 +9,14 @@
  *    地方能回答"一张表里到底有多少条命令、每条在哪一页"——漏一条、重复一条
  *    都不会被立刻发现。
  *
- * 所以这里用一张**声明式**表描述整个 CAD 功能区（138 条命令 = 135 条 CAD 命令
+ * 所以这里用一张**声明式**表描述整个 CAD 功能区（157 条命令 = 154 条 CAD 命令
  * + 3 条宿主命令），`index.js` 在注册前用 {@link applyCadRibbonLayout} 覆盖
  * 命令描述符上的布局字段。命令对象本身（enabled / run / hint）不变，旧命令表
  * 的单测也就不受布局调整影响。
  *
  * **不变量**（`test/ribbon-layout.test.js` 钉住）：
- *  1. 138 条命令 id 全局唯一，每条只属于一个组；
- *  2. 页签顺序固定：文件 → 编辑 → 视图 → 曲线 → 曲面 → 实体 → 网格 →
+ *  1. 157 条命令 id 全局唯一，每条只属于一个组；
+ *  2. 页签顺序固定：文件 → 编辑 → 视图 → 曲线 → 曲面 → 实体 → 网格 → SDF →
  *     注释 → 变换 → 工具；
  *  3. 组标题/组顺序按产品定义；组内顺序尽量沿用命令表原有 order。
  *
@@ -30,8 +30,8 @@
  *
  * `order` 与 `bio-ui` 平台页签的 order 一起决定显示顺序：
  * 文件(10) → 编辑(15) → 视图(80) → 曲线(85) → 曲面(86) → 实体(87) →
- * 网格(88) → 注释(89) → 变换(90) → 工具(1000)。数值留出空隙，以后插入
- * 新页签不必重排既有页签。
+ * 网格(88) → SDF(88.5) → 注释(89) → 变换(90) → 工具(1000)。数值留出空隙，
+ * 以后插入新页签不必重排既有页签；SDF 排在网格之后是产品顺序要求。
  *
  * 「注释」页（P217）已有 4 组/7 条命令，不再声明 `empty`；`bio-ui` 的空态
  * 能力仍保留给其它 profile 的页签。
@@ -42,6 +42,7 @@ export const CAD_RIBBON_TABS = [
   { id: 'surface', title: '曲面', order: 86 },
   { id: 'solid', title: '实体', order: 87 },
   { id: 'mesh', title: '网格', order: 88 },
+  { id: 'sdf', title: 'SDF', order: 88.5 },
   { id: 'annotate', title: '注释', order: 89 },
   { id: 'transform', title: '变换', order: 90 },
 ]
@@ -350,6 +351,64 @@ const LAYOUT = [
     commands: ['cad3d.geo.mesh-measure'],
   },
 
+  /* ── SDF（P245）：客户端 SDF 树 + 服务端内核提网格 ─────────── */
+  {
+    tab: 'sdf',
+    group: 'cad3d-sdf-create',
+    groupLabel: '创建',
+    base: 5800,
+    commands: [
+      'cad3d.sdf.sphere',
+      'cad3d.sdf.box',
+      'cad3d.sdf.cylinder',
+      'cad3d.sdf.cone',
+      'cad3d.sdf.torus',
+      'cad3d.sdf.plane',
+    ],
+  },
+  {
+    tab: 'sdf',
+    group: 'cad3d-sdf-combine',
+    groupLabel: '组合',
+    base: 5900,
+    commands: [
+      'cad3d.sdf.union',
+      'cad3d.sdf.smooth-union',
+      'cad3d.sdf.subtract',
+      'cad3d.sdf.intersect',
+    ],
+  },
+  {
+    tab: 'sdf',
+    group: 'cad3d-sdf-transform',
+    groupLabel: '变换',
+    base: 6000,
+    commands: [
+      'cad3d.sdf.translate',
+      'cad3d.sdf.rotate',
+      'cad3d.sdf.scale',
+      'cad3d.sdf.offset',
+    ],
+  },
+  {
+    tab: 'sdf',
+    group: 'cad3d-sdf-mesh',
+    groupLabel: '网格',
+    base: 6100,
+    commands: ['cad3d.sdf.mesh-preview', 'cad3d.sdf.to-mesh'],
+  },
+  {
+    tab: 'sdf',
+    group: 'cad3d-sdf-settings',
+    groupLabel: '设置',
+    base: 6200,
+    commands: [
+      'cad3d.sdf.resolution',
+      'cad3d.sdf.select-object',
+      'cad3d.sdf.delete-object',
+    ],
+  },
+
   /* ── 注释（P217）：尺寸 / 文字 / 符号 / 测量 4 组 7 命令 ───── */
   {
     tab: 'annotate',
@@ -451,7 +510,7 @@ export const RIBBON_LAYOUT = (() => {
   return layout
 })()
 
-/** 布局覆盖的命令总数（138 = 135 条 CAD + 3 条宿主）。 */
+/** 布局覆盖的命令总数（157 = 154 条 CAD + 3 条宿主）。 */
 export const RIBBON_COMMAND_COUNT = RIBBON_LAYOUT.size
 
 /**

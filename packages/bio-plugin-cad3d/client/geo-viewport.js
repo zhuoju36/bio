@@ -282,6 +282,15 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         cursor: null,
         objectCount: 0,
       }),
+      // P245：SDF 预览没有视口时不画，但接口保持可调用（不抛异常）。
+      setSdfPreview: () => null,
+      sdfPreviewInfo: () => ({
+        visible: false,
+        objectId: null,
+        triangleCount: 0,
+        vertexCount: 0,
+        objectCount: 0,
+      }),
       setCPlane: () => normalizeCPlane(options.cplane ?? WORLD_CPLANE),
       getCPlane: () => normalizeCPlane(options.cplane ?? WORLD_CPLANE),
       // P200 子对象：没有视口时拾取/高亮都不可用，但接口保持可调用（不抛异常）。
@@ -376,6 +385,24 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   drawPreviewGroup.name = 'bio-geo-draw-preview'
   scene.add(drawPreviewGroup)
   let drawPreviewState = { visible: false, points: [], closed: false, mode: null, cursor: null }
+
+  /**
+   * SDF 预览（P245）：服务端内核返回的近似网格，只画不拾取。
+   *
+   * 独立 Group、不随文档 `rebuild()` 清理：SDF 树在客户端会话里，文档变化
+   * （例如把预览转成网格对象）不应该把预览闪掉；预览的清理由命令层显式
+   * `setSdfPreview(null)` 负责。材质用主题 success 色 + 半透明，和文档网格
+   * （accent 蓝）区分；不参与 Raycaster，避免抢已有对象的点选。
+   */
+  const sdfPreviewGroup = new THREE.Group()
+  sdfPreviewGroup.name = 'bio-geo-sdf-preview'
+  scene.add(sdfPreviewGroup)
+  let sdfPreviewState = {
+    visible: false,
+    objectId: null,
+    triangleCount: 0,
+    vertexCount: 0,
+  }
 
   /**
    * 注释标签（P217）：文字用 CanvasTexture + Sprite 画。
@@ -3133,6 +3160,119 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
   }
 
+  /** 释放 SDF 预览的几何/材质；不动会话状态。 */
+  function disposeSdfPreviewObjects() {
+    for (const child of [...sdfPreviewGroup.children]) {
+      sdfPreviewGroup.remove(child)
+      child.geometry?.dispose?.()
+      const material = child.material
+      if (Array.isArray(material)) {
+        for (const entry of material) entry?.dispose?.()
+      } else {
+        material?.dispose?.()
+      }
+    }
+  }
+
+  /**
+   * 设置/清除 SDF 网格预览。
+   *
+   * 输入是会话里的 `{mesh:{positions,indices,normals?}, objectId, info}`；这里
+   * 只做 three 的包装，不校验语义（会话已把坏响应挡在 `sdf-invalid-response`）。
+   * 没有法线时 `computeVertexNormals()` 兜底，保证光照下有体积感。
+   *
+   * @param {{objectId?:string, mesh?:{positions:Float32Array|number[], indices:Uint32Array|number[], normals?:Float32Array|number[]}, info?:object}|null} preview
+   */
+  function setSdfPreview(preview) {
+    disposeSdfPreviewObjects()
+    if (preview === null || typeof preview !== 'object') {
+      sdfPreviewState = { visible: false, objectId: null, triangleCount: 0, vertexCount: 0 }
+      view.requestRender?.()
+      return sdfPreviewInfo()
+    }
+    const mesh = preview.mesh
+    if (mesh === null || typeof mesh !== 'object') {
+      sdfPreviewState = { visible: false, objectId: null, triangleCount: 0, vertexCount: 0 }
+      view.requestRender?.()
+      return sdfPreviewInfo()
+    }
+    const positionSource = mesh.positions
+    const indexSource = mesh.indices
+    const positionsOk =
+      positionSource instanceof Float32Array || Array.isArray(positionSource)
+    const indicesOk = indexSource instanceof Uint32Array || Array.isArray(indexSource)
+    if (!positionsOk || !indicesOk) {
+      sdfPreviewState = { visible: false, objectId: null, triangleCount: 0, vertexCount: 0 }
+      view.requestRender?.()
+      return sdfPreviewInfo()
+    }
+    const positions = positionSource instanceof Float32Array ? positionSource : Float32Array.from(positionSource)
+    const indices = indexSource instanceof Uint32Array ? indexSource : Uint32Array.from(indexSource)
+    if (positions.length < 9 || indices.length < 3) {
+      sdfPreviewState = { visible: false, objectId: null, triangleCount: 0, vertexCount: 0 }
+      view.requestRender?.()
+      return sdfPreviewInfo()
+    }
+    try {
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+      const normalSource = mesh.normals
+      if (
+        normalSource !== undefined &&
+        (normalSource instanceof Float32Array ||
+          (Array.isArray(normalSource) && normalSource.length === positions.length))
+      ) {
+        geometry.setAttribute(
+          'normal',
+          new THREE.BufferAttribute(
+            normalSource instanceof Float32Array ? normalSource : Float32Array.from(normalSource),
+            3,
+          ),
+        )
+      } else {
+        geometry.computeVertexNormals()
+      }
+      geometry.setIndex(new THREE.BufferAttribute(indices, 1))
+      const material = new THREE.MeshStandardMaterial({
+        color: colors.control,
+        metalness: 0.05,
+        roughness: 0.65,
+        transparent: true,
+        opacity: 0.55,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+      const meshObject = new THREE.Mesh(geometry, material)
+      meshObject.name = 'bio-sdf-preview-mesh'
+      meshObject.renderOrder = 4
+      meshObject.userData.bioSdfPreview = true
+      sdfPreviewGroup.add(meshObject)
+      sdfPreviewState = {
+        visible: true,
+        objectId: typeof preview.objectId === 'string' ? preview.objectId : null,
+        triangleCount: indices.length / 3,
+        vertexCount: positions.length / 3,
+      }
+    } catch {
+      // 坏几何/WebGL 上下文丢失：清空预览，不让一次渲染问题拖垮视口。
+      disposeSdfPreviewObjects()
+      sdfPreviewState = { visible: false, objectId: null, triangleCount: 0, vertexCount: 0 }
+    }
+    view.requestRender?.()
+    return sdfPreviewInfo()
+  }
+
+  /** 预览状态（验收/调试：证明网格真的进了渲染层，而不只是会话里有数据）。 */
+  function sdfPreviewInfo() {
+    return {
+      visible: sdfPreviewState.visible === true,
+      objectId: sdfPreviewState.objectId,
+      triangleCount: sdfPreviewState.triangleCount,
+      vertexCount: sdfPreviewState.vertexCount,
+      objectCount: sdfPreviewGroup.children.length,
+    }
+  }
+
   /**
    * 设置/清除绘制预览（世界坐标点列）。
    *
@@ -4072,6 +4212,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       disposeSubHighlight()
       disposeDrawPreviewObjects()
       scene.remove(drawPreviewGroup)
+      disposeSdfPreviewObjects()
+      scene.remove(sdfPreviewGroup)
       disposeMeshEdgeHighlight()
       scene.remove(root)
       scene.remove(subObjectGroup)
@@ -4095,6 +4237,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     setDrawActive,
     setDrawPreview,
     drawPreviewInfo,
+    // P245：SDF 预览（服务端网格）的显示/清除与状态。
+    setSdfPreview,
+    sdfPreviewInfo,
     pickAt,
     // 三点设置工作平面：屏幕点 → 当前工作平面交点（不经过捕捉）。
     pickCPlanePoint,
