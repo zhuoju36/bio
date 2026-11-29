@@ -2,14 +2,15 @@
  * 镜像 / 阵列命令表（P211）。
  *
  * 与 `geo-edit-commands.js` 的关系：那边已有移动/旋转/缩放/复制，这里只补
- * 「镜像…」与「阵列…」两条命令，并复用同一个启用判定 `transformSelectionReason`
- * ——选中的对象必须存在、可见、未锁定，否则按钮禁用并给出同一句原因。
+ * 「镜像…」与「阵列…」两条命令，并复用同一份变换选择元数据
+ * `transformSelectionSpec`——选中的对象必须存在、可见、未锁定、且不是标注；
+ * 无选择时命令进入 `awaitSelection`，预选满足则直接开对话框。
  *
  * 本文件仍是**纯描述符**：不碰 DOM、不发请求；对话框、当前 CPlane 解析、
  * 批量 create/update 都由 `index.js` 注入的 actions 完成。
  */
 
-import { transformSelectionReason } from './geo-edit-commands.js'
+import { editStateReason, transformSelectionSpec } from './geo-edit-commands.js'
 
 function svg(body) {
   return (
@@ -75,7 +76,7 @@ export function createGeoMirrorArrayCommands({
     }
   }
 
-  function command({ id, title, order, icon, action, hint }) {
+  function command({ id, title, order, icon, action, hint, selection }) {
     return {
       id,
       title,
@@ -85,13 +86,13 @@ export function createGeoMirrorArrayCommands({
       order,
       size: 'small',
       icon: ICONS[icon],
-      enabled: () => transformSelectionReason(getState()) === null,
-      disabledReason: () => {
-        const reason = transformSelectionReason(getState())
-        return reason === null ? '' : reason
-      },
+      // C1：可用性只看 loaded/busy；选择走 selection 元数据，无选择时进入
+      // awaitSelection，预选满足直接开对话框（与 P242 的删除/隐藏同口径）。
+      enabled: () => editStateReason(getState()) === '',
+      disabledReason: () => editStateReason(getState()),
       run: () => run(action),
       ...(hint === undefined ? {} : { hint }),
+      ...(selection === undefined ? {} : { selection }),
     }
   }
 
@@ -102,6 +103,7 @@ export function createGeoMirrorArrayCommands({
       order: 562,
       icon: 'mirror',
       action: () => actions.mirror(),
+      selection: transformSelectionSpec('镜像'),
       hint:
         '关于当前 CPlane 或世界 XY/YZ/ZX 平面反射；复制保留源对象并选中副本，' +
         '移动直接反射原对象；两种模式都是一条 undo',
@@ -112,6 +114,7 @@ export function createGeoMirrorArrayCommands({
       order: 564,
       icon: 'array',
       action: () => actions.array(),
+      selection: transformSelectionSpec('阵列'),
       hint:
         '矩形（X/Y/Z 数量 1–50、总数 ≤500）或环形（2–200 份、0–360°）复制阵列；' +
         '源保留、副本选中，一次批量创建 = 一条 undo',

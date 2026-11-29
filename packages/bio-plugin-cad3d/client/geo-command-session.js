@@ -1,5 +1,5 @@
 /**
- * 命令选择会话（P242）：`awaitSelection` 交互阶段 + 统一的选择元数据。
+ * 命令选择会话（P242 C0 + P249 C1）：`awaitSelection` 交互阶段 + 统一的选择元数据。
  *
  * 背景：P200 以来「删除 / 隐藏 / 隔离 / 移动点」靠命令表的 `enabled()` 拦无选择。
  * 这符合“按钮不可点”的旧习惯，却不符合 Rhino/AutoCAD 的命令语义——命令本身
@@ -7,13 +7,13 @@
  * 按钮，命令入口与选择入口被强行绑定。
  *
  * 本模块把“选择”从**可用性**里拆出来：
- *  - 命令表用 `selection` 描述“这条命令需要什么对象”（类型 / 数量 / 是否可编辑），
- *    不再把它写进 `enabled`；
+ *  - 命令表用 `selection` 描述“这条命令需要什么对象”（类型 / 数量 / 是否可编辑 /
+ *    可选的对象属性 `check`），不再把它写进 `enabled`；
  *  - 命令执行时若当前选择已满足 → 直接跑原动作（预选直接执行）；
  *  - 否则进入 `awaitSelection` 会话：点选 / 框选 / Shift 加 / Ctrl 减，
  *    Enter 完成、Esc 取消；Esc 只恢复原选择，不写文档（零写入）；
- *  - 完成时把选中 id 写回会话选择，再调用原动作——原动作（删除/隐藏/移动点）
- *    的语义与“一条 undo”都不改，命令层只多了一段选择前置。
+ *  - 完成时把选中 id 写回会话选择，再调用原动作——原动作（删除/隐藏/隔离/
+ *    移动/编组/移层…）的语义与“一条 undo”都不改，命令层只多了一段选择前置。
  *
  * 分工：本文件是**纯状态机 + 纯校验**，不 import three/DOM；视口点击、dock 提示
  * 与 `geoSession` 都通过注入接口拿到，因此可以在 Node 里直接断言决策点。
@@ -51,9 +51,14 @@ export function normalizeSelectionIds(ids) {
  * 对畸形输入（缺字段 / null / NaN / 负数 / max<min）只回落默认值，不抛异常：
  * 命令表是插件自己的常量，但验收脚本/宿主可能传半份对象，选择阶段不该 TypeError。
  *
+ * C1 追加可选的 `check(state, object)`：类型 / 数量 / 可编辑描述不了的**对象属性**
+ * 闸门（编组要求“对象真的有组”、变换要求“不是标注对象”）由命令自己给一句
+ * 可操作原因。非函数一律按“没有 check”处理，选择阶段不会因为半份元数据
+ * 抛 TypeError。
+ *
  * @param {unknown} spec
  * @returns {{min:number, max:number, kinds:string[]|null, label:string,
- *   action:string, editable:boolean}}
+ *   action:string, editable:boolean, check:Function|null}}
  */
 export function normalizeSelectionSpec(spec) {
   const source = isRecord(spec) ? spec : {}
@@ -73,6 +78,7 @@ export function normalizeSelectionSpec(spec) {
     label: isNonEmptyString(source.label) ? source.label : DEFAULT_SELECTION_LABEL,
     action: isNonEmptyString(source.action) ? source.action : '编辑',
     editable: source.editable !== false,
+    check: typeof source.check === 'function' ? source.check : null,
   }
 }
 
@@ -81,7 +87,8 @@ function kindLabel(kind) {
 }
 
 /**
- * 单个候选 id 是否满足元数据（存在 / 类型 / 可编辑），返回可操作原因或 null。
+ * 单个候选 id 是否满足元数据（存在 / 类型 / 可编辑 / 命令自定义属性），返回可操作
+ * 原因或 null。
  *
  * 与 {@link selectionSpecReason} 分开是因为点选/框选要**逐个**筛候选：框选里
  * 混进一个圆，不应该让整次框选失败，只把它排除并报数。
@@ -110,6 +117,16 @@ export function selectionObjectReason(state, id, spec) {
     if (style.locked === true) {
       return `选中的 ${id} 在锁定图层上，不能${normalized.action}。`
     }
+  }
+  if (normalized.check !== null) {
+    let custom = null
+    try {
+      custom = normalized.check(state, object)
+    } catch {
+      // 命令的判断函数坏掉时不能把会话卡死：按“不符合”处理并给可操作原因。
+      custom = `选中的 ${id} 无法校验，请重新选择${normalized.label}。`
+    }
+    if (typeof custom === 'string' && custom !== '') return custom
   }
   return null
 }

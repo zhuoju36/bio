@@ -12,10 +12,14 @@
  * | `cad3d.select.by-layer` | 按当前过滤器的图层选中该层对象 | 已加载且过滤器指定了图层 |
  * | `cad3d.select.by-type` | 按当前过滤器的类型选择（只看类型，不看图层） | 已加载 |
  * | `cad3d.select.subobject` | 子对象模式（网格面）切换 | 已加载且视口就绪 |
- * | `cad3d.edit.hide` | 隐藏选中 | 有选择 |
+ * | `cad3d.edit.hide` | 隐藏选中 | 已加载（选择走 selection 元数据） |
  * | `cad3d.edit.show-all` | 显示全部（恢复对象级 visible） | 有对象级隐藏对象 |
- * | `cad3d.edit.isolate` | 隔离选中（隐藏其它对象） | 有选择 |
+ * | `cad3d.edit.isolate` | 隔离选中（隐藏其它对象） | 已加载（选择走 selection 元数据） |
  * | `cad3d.edit.show-selected` | 显示最近一次隐藏/隔离掉的对象 | 有可恢复的隐藏记录 |
+ *
+ * 隐藏/隔离从 P242/C1 起不再把“有选择”写进 `enabled()`：无选择时命令先启动，
+ * 在命令行里进入 `awaitSelection`（Enter 完成 / Esc 取消）。「显示全部」
+ * 「显示选中」保持原口径——它们的前置条件是**隐藏记录**，不是当前选择。
  *
  * 「显示选中」的语义：被隐藏的对象**不可选中**（ByLayer 可见性同时是选择
  * 闸门），因此它恢复的是“最近一次隐藏/隔离所隐藏的对象集合”，见 index 的
@@ -61,7 +65,13 @@ export function selectStateReason(state) {
   return ''
 }
 
-/** 「有选择」类命令（隐藏/隔离）的前提。 */
+/**
+ * 「有选择」类命令（隐藏/隔离）的旧口径前提。
+ *
+ * C1 起命令表的可用性只看 loaded/busy，选择改由 `selection` 元数据描述；
+ * 这个纯函数保留给单测与旧调用方（隐藏/隔离在“真的没有候选”时给出的
+ * 可读理由仍然以它为准）。
+ */
 export function selectionRequiredReason(state) {
   const base = selectStateReason(state)
   if (base !== '') return base
@@ -226,7 +236,7 @@ export function createGeoSelectCommands({
         hint: '开启后单击网格选中一个面（高亮）；再点同一面取消，Esc 清空；只选择不改几何',
       },
     ),
-    // P242：无选择不再禁用；预选满足直接隐藏，否则进入选择阶段（Enter/Esc）。
+    // P242/C1：无选择不再禁用；预选满足直接隐藏/隔离，否则进入选择阶段。
     command('cad3d.edit.hide', '隐藏', 640, 'hide', () => actions.hide(), {
       group: 'cad3d-edit-visible',
       groupLabel: '隐藏/隔离',
@@ -236,8 +246,8 @@ export function createGeoSelectCommands({
     command('cad3d.edit.isolate', '隔离', 642, 'isolate', () => actions.isolate(), {
       group: 'cad3d-edit-visible',
       groupLabel: '隐藏/隔离',
-      reason: (state) => selectionRequiredReason(state),
-      hint: '只显示选中对象，其它对象对象级隐藏；不改图层可见性；一条 undo',
+      selection: { label: '几何对象', min: 1, action: '隔离' },
+      hint: '只显示选中对象，其它对象对象级隐藏；不改图层可见性；一条 undo；无选择时进入选择',
     }),
     command('cad3d.edit.show-all', '显示全部', 644, 'showAll', () => actions.showAll(), {
       group: 'cad3d-edit-visible',

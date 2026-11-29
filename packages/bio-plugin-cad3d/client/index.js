@@ -152,6 +152,7 @@ import {
   groupPatch,
   groupSelectionReason,
   renameGroupStylesForCopy,
+  selectGroupReason,
   ungroupPatch,
   ungroupSelectionReason,
 } from './geo-groups.js'

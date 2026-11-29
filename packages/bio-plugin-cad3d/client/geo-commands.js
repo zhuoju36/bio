@@ -2101,6 +2101,9 @@ export function createGeoCommands({ getState, notify, refreshRibbon, actions }) 
  *
  * 目标层 = 图层面板里选中的层，缺省用文档当前层。
  *
+ * C1：「移到图层…」的**可用性**只看 loaded/busy，选择写在 `selection` 元数据里
+ * （无选择时进入 awaitSelection）；新建图层本来就不需要选择，保持原样。
+ *
  * @param {object} options
  * @param {() => object} options.getState 几何会话快照
  * @param {(message:string, kind?:string)=>void} options.notify
@@ -2161,6 +2164,9 @@ export function createGeoLayerCommands({ getState, notify, refreshRibbon, action
         return ''
       },
       run: () => run(action),
+      // C1：选择元数据只描述“需要什么对象”，不进 enabled；
+      // 无选择时命令仍可执行，由 index 包装进入 awaitSelection。
+      ...(options.selection === undefined ? {} : { selection: options.selection }),
     }
   }
 
@@ -2210,6 +2216,7 @@ export function createGeoLayerCommands({ getState, notify, refreshRibbon, action
         hint: '新建对象一律进入当前图层',
       },
     ),
+    // C1：移到图层… 无选择不再禁用；预选满足直接开对话框，否则先选对象。
     command(
       'cad3d.geo.assign-layer',
       '移到图层…',
@@ -2217,9 +2224,8 @@ export function createGeoLayerCommands({ getState, notify, refreshRibbon, action
       'assign',
       () => actions.assignLayer(),
       {
-        extraEnabled: (state) => selectedObjectIds(state).length > 0,
-        extraReason: () => '先选择要移层的几何对象。',
-        hint: '把选中对象（支持多选）移到目标图层',
+        selection: { label: '几何对象', min: 1, action: '移到图层' },
+        hint: '把选中对象（支持多选）移到目标图层；无选择时进入选择（Shift 加选、Ctrl 减选）',
       },
     ),
   ]
