@@ -26,6 +26,9 @@ import {
   selectionSummary,
 } from './geo-model.js'
 import { BREP_DISPLAY_LABELS, BREP_KIND_LABELS } from './geo-brep-session.js'
+import { formatFilterState, isFilterDefault } from './geo-filter.js'
+import { formatSubSelectionState } from './geo-subobject.js'
+import { formatVisibilityState } from './geo-visibility.js'
 
 /** 列表中每种对象的行图标（纯文本，不引图标库；颜色仍来自 token）。 */
 const ROW_ICONS = Object.freeze({
@@ -94,6 +97,23 @@ export const GEO_PANEL_STYLES = `
 .bio-geo-panel-selection.is-active {
   color: var(--bio-accent);
   font-weight: 600;
+}
+/* 过滤器 / 隐藏 / 子对象状态（P200）：一行小字，不抢对象列表的空间。 */
+.bio-geo-panel-state {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--bio-space-1) var(--bio-space-3);
+  padding: 0 var(--bio-space-3) var(--bio-space-2);
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+}
+.bio-geo-panel-state-chip {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bio-geo-panel-state-chip.is-active {
+  color: var(--bio-warn);
 }
 .bio-geo-panel-scroll {
   flex: 1 1 auto;
@@ -659,6 +679,9 @@ function appendPropsHint(doc, root) {
  *   surfaceSession?: {getInfo?: Function, subscribe?: Function},
  *   meshSession?: {getInfo?: Function, subscribe?: Function},
  *   brepSession?: {state?: Function, subscribe?: Function},
+ *   filters?: {get?: Function, subscribe?: Function},
+ *   subSelection?: {get?: Function, subscribe?: Function},
+ *   visibility?: {text?: Function, subscribe?: Function},
  *   actions?: {
  *     newLayer?: () => object,
  *     renameLayer?: (layerId:string) => object,
@@ -685,6 +708,19 @@ export function createGeoObjectsPanel(session, options = {}) {
   const brepSession =
     options.brepSession !== null && typeof options.brepSession === 'object'
       ? options.brepSession
+      : null
+  /** 选择过滤器（P200）：面板只读展示，修改入口是命令/对话框。 */
+  const filters =
+    options.filters !== null && typeof options.filters === 'object' ? options.filters : null
+  /** 子对象选择（P200）：面板展示「子对象：ms-1 面 12」并随状态刷新。 */
+  const subSelection =
+    options.subSelection !== null && typeof options.subSelection === 'object'
+      ? options.subSelection
+      : null
+  /** 隐藏/隔离状态（P200）：隔离是命令层临时状态，文案由它提供。 */
+  const visibility =
+    options.visibility !== null && typeof options.visibility === 'object'
+      ? options.visibility
       : null
 
   /** 对话框型动作的统一入口：缺能力给可读原因，抛错原文进 toast。 */
@@ -735,6 +771,46 @@ export function createGeoObjectsPanel(session, options = {}) {
       selection.setAttribute('data-role', 'geo-selection')
       head.append(title, selection, count)
       root.append(head)
+
+      // 过滤器 / 隐藏隔离 / 子对象状态（P200）：常驻一行小字，与状态栏同口径。
+      const stateRow = doc.createElement('div')
+      stateRow.className = 'bio-geo-panel-state'
+      const filterChip = doc.createElement('span')
+      filterChip.className = 'bio-geo-panel-state-chip'
+      filterChip.setAttribute('data-role', 'geo-filter')
+      filterChip.title = '选择过滤器（类型 + 图层）；命令「选择过滤器…」修改，保存立即生效'
+      const visibilityChip = doc.createElement('span')
+      visibilityChip.className = 'bio-geo-panel-state-chip'
+      visibilityChip.setAttribute('data-role', 'geo-visibility')
+      visibilityChip.title = '对象级隐藏/隔离状态；命令「隐藏 / 隔离 / 显示全部 / 显示选中」'
+      const subObjectChip = doc.createElement('span')
+      subObjectChip.className = 'bio-geo-panel-state-chip'
+      subObjectChip.setAttribute('data-role', 'geo-subobject')
+      subObjectChip.title = '子对象模式：单击网格面高亮该面，再点同一面取消，Esc 清空'
+      stateRow.append(filterChip, visibilityChip, subObjectChip)
+      root.append(stateRow)
+
+      /** P200 三块状态与对象列表/选择摘要同一帧刷新，避免“状态栏已变、面板还是旧值”。 */
+      function renderSelectionState(state) {
+        const document = state?.document ?? null
+        const currentFilters = filters?.get?.() ?? null
+        if (currentFilters === null) {
+          setText(filterChip, '过滤器：全部')
+        } else {
+          setText(filterChip, formatFilterState(document, currentFilters))
+          filterChip.classList.toggle('is-active', isFilterDefault(currentFilters) !== true)
+        }
+        const visibilityText =
+          typeof visibility?.text === 'function' ? visibility.text(document) : '可见：全部'
+        setText(visibilityChip, visibilityText)
+        visibilityChip.classList.toggle('is-active', visibilityText.startsWith('隔离'))
+        const subState = subSelection?.get?.() ?? { mode: false, selection: null }
+        setText(subObjectChip, formatSubSelectionState(subState))
+        subObjectChip.classList.toggle(
+          'is-active',
+          subState?.mode === true && subState?.selection !== null,
+        )
+      }
 
       const scroll = doc.createElement('div')
       scroll.className = 'bio-geo-panel-scroll'
@@ -944,6 +1020,8 @@ export function createGeoObjectsPanel(session, options = {}) {
       function render() {
         const state = session.getState()
         count.textContent = state.loaded ? `${state.objectCount} 个对象` : '未加载'
+        // P200：过滤器 / 隐藏隔离 / 子对象三块常驻状态与列表同一帧刷新。
+        renderSelectionState(state)
         const selectedSummary = selectionSummary(state.document, state.selectedIds)
         selection.textContent =
           selectedSummary.count === 0
@@ -1075,6 +1153,16 @@ export function createGeoObjectsPanel(session, options = {}) {
       // B-rep 结果/显示模式变化时属性区跟着更新。
       const unsubscribeBrep =
         typeof brepSession?.subscribe === 'function' ? brepSession.subscribe(render) : () => {}
+      // P200：过滤器/子对象变化不经过几何会话，单独订阅；隐藏隔离文案由
+      // index 在文档变化时一并刷新（renderSelectionState 每次 render 都重算）。
+      const unsubscribeFilters =
+        typeof filters?.subscribe === 'function' ? filters.subscribe(render) : () => {}
+      const unsubscribeSubSelection =
+        typeof subSelection?.subscribe === 'function'
+          ? subSelection.subscribe(render)
+          : () => {}
+      const unsubscribeVisibility =
+        typeof visibility?.subscribe === 'function' ? visibility.subscribe(render) : () => {}
       render()
 
       return () => {
@@ -1082,6 +1170,9 @@ export function createGeoObjectsPanel(session, options = {}) {
         unsubscribeSurface()
         unsubscribeMesh()
         unsubscribeBrep()
+        unsubscribeFilters()
+        unsubscribeSubSelection()
+        unsubscribeVisibility()
         root.remove()
       }
     },
