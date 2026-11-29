@@ -277,7 +277,11 @@ import { createCadClientTools } from './geo-ai-client-tools.js'
 import { formatNurbsCurveInfo } from './geo-nurbs.js'
 import { nurbsKnotCounts, nurbsKnotSignature, planNurbsKnotEdit } from './geo-knot.js'
 import { createGeoCurveSession } from './geo-curve-session.js'
-import { MESH_EDIT_LABELS, createGeoMeshSession } from './geo-mesh-session.js'
+import {
+  MESH_CURVATURE_LABELS,
+  MESH_EDIT_LABELS,
+  createGeoMeshSession,
+} from './geo-mesh-session.js'
 import { createGeoSdfCommands } from './geo-sdf-commands.js'
 import {
   openSdfCombineDialog,
@@ -3066,6 +3070,15 @@ export default {
           selectActions.meshEdgeHighlight(objectId, kind)
           return { ok: true }
         },
+        // P253：面板「曲率 / 拔模角 / 网格统计 / 边分析」点击 → 命令层同一分析函数
+        // （只读；不写文档、不占 undo）。返回 ok 避免 runAction 把“只读分析成功”当失败。
+        meshAnalyze: (objectId, kind) => {
+          if (kind === 'curvature') void runMeshCurvatureAnalysis({ objectId })
+          else if (kind === 'draft') void runMeshDraftAnalysis({ objectId })
+          else if (kind === 'edges') void runMeshEdgeAnalysis({ objectId })
+          else void runMeshStatistics({ objectId })
+          return { ok: true }
+        },
       },
     })
     const disposers = [
@@ -3723,6 +3736,16 @@ export default {
       normalsMesh: () => runMeshEditPreview('normals', { mode: 'unify' }),
       fillHolesMesh: () => runMeshEditPreview('fillHoles', {}),
       boundaryMesh: () => runMeshBoundary(),
+      // P253/M5：只读分析与显示开关。分析不写文档；display 只改材质/覆盖层。
+      analyzeCurvature: () => runMeshCurvatureAnalysis({}),
+      analyzeDraft: () => runMeshDraftAnalysis({}),
+      analyzeEdges: () => runMeshEdgeAnalysis({}),
+      analyzeStats: () => runMeshStatistics({}),
+      showMeshDisplay: () => {
+        const text = showMeshDisplayPrompt()
+        notify(text, 'info')
+        return { ok: true }
+      },
       measureMesh: async () => {
         const target = meshEditTargets(1)
         if (target.error !== undefined) return { ok: false, message: target.error }
@@ -5969,6 +5992,429 @@ export default {
       return { ok: true, output: text, close: false, executed: true }
     }
 
+    /* ─────────── P253/M5 网格只读分析：曲率 / 拔模角 / 统计 / 边 / 显示开关 ─────────── */
+
+    /**
+     * 最近一次分析结果（验收/调试读；也是"同一对象同类分析再跑一次"的判据）。
+     *
+     * 分析**只读**：不进文档、不占 undo、不产生新网格；视口覆盖层与面板缓存
+     * （`meshSession.getInfo(id).analysis`）各自消费同一份内核结果。
+     */
+    let meshAnalysisLast = null
+    let meshAnalysisPromptActive = false
+
+    /** 拉拔方向 token → 世界方向向量。 */
+    const MESH_DRAFT_DIRECTIONS = Object.freeze({
+      z: [0, 0, 1],
+      '-z': [0, 0, -1],
+      x: [1, 0, 0],
+      '-x': [-1, 0, 0],
+      y: [0, 1, 0],
+      '-y': [0, -1, 0],
+    })
+
+    /** 方向向量 → 可读 token（通知里回显）。 */
+    function meshDraftDirectionLabel(direction) {
+      for (const [token, value] of Object.entries(MESH_DRAFT_DIRECTIONS)) {
+        if (value[0] === direction[0] && value[1] === direction[1] && value[2] === direction[2]) {
+          return token === 'z' ? '+Z' : token === 'x' ? '+X' : token === 'y' ? '+Y' : token.toUpperCase()
+        }
+      }
+      return `(${direction.join(', ')})`
+    }
+
+    /** 分析目标：显式 objectId（面板入口）优先，否则沿用"唯一选中网格"规则。 */
+    function meshAnalysisTarget(objectId) {
+      if (typeof objectId === 'string' && objectId !== '') {
+        const document = geoSession.getState().document
+        const object = findObject(document, objectId)
+        if (object === undefined) return { error: `未找到几何对象 ${objectId}。` }
+        if (object.kind !== 'mesh') return { error: `对象 ${objectId} 不是网格。` }
+        return { objectId }
+      }
+      return meshEditObjectId()
+    }
+
+    function hideMeshAnalysisPrompt() {
+      if (!meshAnalysisPromptActive) return
+      meshAnalysisPromptActive = false
+      commandDockTab?.clearPrompt?.()
+    }
+
+    /** dock 提示行：分析摘要 + 可点击的切换项（与编辑预览同一套 dock 契约）。 */
+    function showMeshAnalysisPrompt(text, options) {
+      if (commandDockTab === null) return
+      meshAnalysisPromptActive = true
+      commandDockTab.setPrompt({
+        text,
+        options: (options ?? []).map((option) => ({
+          ...option,
+          title: `执行 ${option.value}`,
+        })),
+      })
+    }
+
+    /** 关闭分析覆盖层（文档/选择均不改动）；面板缓存保留供对照。 */
+    function clearMeshAnalysisOverlay() {
+      geoOverlay?.setMeshAnalysis?.(null)
+      hideMeshAnalysisPrompt()
+    }
+
+    /** 分析摘要（通知/面板共用口径；数字全部来自内核）。 */
+    function formatMeshAnalysisText(analysis) {
+      if (analysis.kind === 'curvature') {
+        const label = MESH_CURVATURE_LABELS[analysis.curvature] ?? analysis.curvature
+        const unit = analysis.curvature === 'mean' ? '1/m' : '1/m²'
+        return (
+          `网格曲率（${label}，离散近似）：${formatNumber(analysis.min, 4)} … ` +
+          `${formatNumber(analysis.max, 4)} ${unit}，均值 ${formatNumber(analysis.mean, 4)}；` +
+          `边界顶点 ${analysis.boundaryVertices ?? 0}/${analysis.vertexCount ?? 0}。` +
+          '只读覆盖层，文档未改动（再次运行同类命令可刷新，mesh.analysis off 关闭）。'
+        )
+      }
+      if (analysis.kind === 'draft') {
+        return (
+          `拔模角（拉拔 ${meshDraftDirectionLabel(analysis.direction)}）：` +
+          `${formatNumber(analysis.min, 2)}° … ${formatNumber(analysis.max, 2)}°，` +
+          `均值 ${formatNumber(analysis.mean, 2)}°；倒扣 ${analysis.undercutFaces ?? 0} 面、` +
+          `竖直 ${analysis.verticalFaces ?? 0} 面、水平 ${analysis.horizontalFaces ?? 0} 面。` +
+          '只读覆盖层（红=倒扣、橙=拔模不足、绿=可脱模），文档未改动。'
+        )
+      }
+      if (analysis.kind === 'edges') {
+        return (
+          `网格边分析 ${analysis.objectId ?? ''}：边界边 ${analysis.boundaryEdges ?? 0} 条、` +
+          `非流形边 ${analysis.nonManifoldEdges ?? 0} 条（只读高亮，文档未改动）。`
+        )
+      }
+      const parts = []
+      parts.push(`体积 ${formatVolume(analysis.absVolume)}`)
+      parts.push(`面积 ${formatArea(analysis.area)}`)
+      if (analysis.volume < 0) parts.push('有向体积为负（朝内）')
+      const centroid = analysis.massProperties?.centroid ?? analysis.areaCentroid
+      if (Array.isArray(centroid)) {
+        parts.push(`质心 (${centroid.map((value) => formatNumber(value, 4)).join(', ')}) m`)
+      }
+      const inertia = analysis.massProperties?.inertia
+      if (inertia !== null && inertia !== undefined) {
+        parts.push(
+          `惯性矩 Ixx=${formatNumber(inertia.xx, 4)}、Iyy=${formatNumber(inertia.yy, 4)}、` +
+            `Izz=${formatNumber(inertia.zz, 4)} kg·m²（密度 1）`,
+        )
+      }
+      const warnings = Array.isArray(analysis.warnings) ? analysis.warnings : []
+      const warningText = warnings.length === 0 ? '' : `；提示：${warnings[0]}`
+      return `网格统计 ${analysis.objectId ?? ''}：${parts.join('，')}${warningText}。只读，文档未改动。`
+    }
+
+    /** 分析族的可点击参数：切换曲率种类 / 统计 / 边显示 / 关闭。 */
+    function meshAnalysisPromptOptions(kind) {
+      const off = { label: '关闭分析', value: 'mesh.analysis off' }
+      if (kind === 'curvature') {
+        return [
+          { label: '高斯曲率', value: 'mesh.curvature gaussian' },
+          { label: '平均曲率', value: 'mesh.curvature mean' },
+          { label: '网格统计', value: 'mesh.stats run' },
+          { label: '显示边', value: 'mesh.analysis edges' },
+          off,
+        ]
+      }
+      if (kind === 'draft') {
+        return [
+          { label: '拉拔 +Z', value: 'mesh.draft z' },
+          { label: '拉拔 +X', value: 'mesh.draft x' },
+          { label: '拉拔 +Y', value: 'mesh.draft y' },
+          { label: '网格统计', value: 'mesh.stats run' },
+          off,
+        ]
+      }
+      if (kind === 'edges') {
+        return [
+          { label: '全部边', value: 'mesh.analysis edges' },
+          { label: '仅边界边', value: 'mesh.analysis boundary' },
+          { label: '仅非流形边', value: 'mesh.analysis nonmanifold' },
+          off,
+        ]
+      }
+      return [
+        { label: '重新统计', value: 'mesh.stats run' },
+        { label: '不含惯性矩', value: 'mesh.stats inertia off' },
+        { label: '曲率分析', value: 'mesh.curvature gaussian' },
+        off,
+      ]
+    }
+
+    function rememberMeshAnalysis(kind, objectId, analysis) {
+      meshAnalysisLast = {
+        kind,
+        objectId,
+        at: Date.now(),
+        analysis,
+      }
+    }
+
+    /** 曲率分析（只读）：高斯/平均；结果进视口覆盖层与面板缓存。 */
+    async function runMeshCurvatureAnalysis(options = {}) {
+      const target = meshAnalysisTarget(options.objectId)
+      if (target.error !== undefined) {
+        notify(target.error, 'warn')
+        return { ok: false, output: target.error, close: false, executed: false }
+      }
+      const curvature = options.curvature === 'mean' ? 'mean' : 'gaussian'
+      const result = await meshSession.analyzeObject(target.objectId, {
+        kind: 'curvature',
+        curvature,
+      })
+      if (result.ok !== true) {
+        const message = `网格曲率分析失败：${result.message}`
+        notify(message, 'error')
+        return { ok: false, output: message, close: false, executed: false }
+      }
+      const analysis = result.analysis
+      geoOverlay?.setMeshAnalysis?.({
+        objectId: target.objectId,
+        mode: 'curvature',
+        curvature: analysis.curvature,
+        values: analysis.values,
+        min: analysis.min,
+        max: analysis.max,
+      })
+      rememberMeshAnalysis('curvature', target.objectId, analysis)
+      const text = formatMeshAnalysisText(analysis)
+      showMeshAnalysisPrompt(text, meshAnalysisPromptOptions('curvature'))
+      notify(text, 'info')
+      return { ok: true, output: text, close: false, executed: true }
+    }
+
+    /** 拔模角分析（只读）：拉拔方向 + 逐面上色。 */
+    async function runMeshDraftAnalysis(options = {}) {
+      const target = meshAnalysisTarget(options.objectId)
+      if (target.error !== undefined) {
+        notify(target.error, 'warn')
+        return { ok: false, output: target.error, close: false, executed: false }
+      }
+      const token = typeof options.direction === 'string' ? options.direction : 'z'
+      const direction = MESH_DRAFT_DIRECTIONS[token] ?? MESH_DRAFT_DIRECTIONS.z
+      const request = { kind: 'draft', direction }
+      if (Number.isFinite(options.toleranceDeg)) request.toleranceDeg = options.toleranceDeg
+      const result = await meshSession.analyzeObject(target.objectId, request)
+      if (result.ok !== true) {
+        const message = `网格拔模角分析失败：${result.message}`
+        notify(message, 'error')
+        return { ok: false, output: message, close: false, executed: false }
+      }
+      const analysis = result.analysis
+      geoOverlay?.setMeshAnalysis?.({
+        objectId: target.objectId,
+        mode: 'draft',
+        direction: analysis.direction,
+        values: analysis.values,
+        min: analysis.min,
+        max: analysis.max,
+      })
+      rememberMeshAnalysis('draft', target.objectId, analysis)
+      const text = formatMeshAnalysisText(analysis)
+      showMeshAnalysisPrompt(text, meshAnalysisPromptOptions('draft'))
+      notify(text, 'info')
+      return { ok: true, output: text, close: false, executed: true }
+    }
+
+    /** 网格统计（只读）：体积/面积/质心/惯性矩，不画覆盖层。 */
+    async function runMeshStatistics(options = {}) {
+      const target = meshAnalysisTarget(options.objectId)
+      if (target.error !== undefined) {
+        notify(target.error, 'warn')
+        return { ok: false, output: target.error, close: false, executed: false }
+      }
+      const includeInertia = options.includeInertia !== false
+      const result = await meshSession.analyzeObject(target.objectId, {
+        kind: 'statistics',
+        includeInertia,
+      })
+      if (result.ok !== true) {
+        const message = `网格统计失败：${result.message}`
+        notify(message, 'error')
+        return { ok: false, output: message, close: false, executed: false }
+      }
+      const analysis = { ...result.analysis, objectId: target.objectId }
+      rememberMeshAnalysis('statistics', target.objectId, analysis)
+      const text = formatMeshAnalysisText(analysis)
+      showMeshAnalysisPrompt(text, meshAnalysisPromptOptions('statistics'))
+      notify(text, 'info')
+      return { ok: true, output: text, close: false, executed: true }
+    }
+
+    /** 边界/非流形边分析（只读）：视口高亮，两者可分开展示。 */
+    async function runMeshEdgeAnalysis(options = {}) {
+      const target = meshAnalysisTarget(options.objectId)
+      if (target.error !== undefined) {
+        notify(target.error, 'warn')
+        return { ok: false, output: target.error, close: false, executed: false }
+      }
+      const result = await meshSession.analyzeObject(target.objectId, { kind: 'edges' })
+      if (result.ok !== true) {
+        const message = `网格边分析失败：${result.message}`
+        notify(message, 'error')
+        return { ok: false, output: message, close: false, executed: false }
+      }
+      const analysis = { ...result.analysis, objectId: target.objectId }
+      const mode = options.mode === 'boundary' || options.mode === 'nonmanifold' ? options.mode : 'edges'
+      geoOverlay?.setMeshAnalysis?.({
+        objectId: target.objectId,
+        mode: 'edges',
+        boundaryEdges: analysis.boundaryEdges,
+        nonManifoldEdges: analysis.nonManifoldEdges,
+        boundary: mode !== 'nonmanifold',
+        nonManifold: mode !== 'boundary',
+      })
+      rememberMeshAnalysis('edges', target.objectId, analysis)
+      const text = formatMeshAnalysisText(analysis)
+      showMeshAnalysisPrompt(text, meshAnalysisPromptOptions('edges'))
+      notify(text, 'info')
+      return { ok: true, output: text, close: false, executed: true }
+    }
+
+    /** 关闭分析覆盖层（只清显示，文档与面板缓存不变）。 */
+    async function runMeshAnalysisOff() {
+      clearMeshAnalysisOverlay()
+      const message = '已关闭网格分析覆盖层（文档未改动）。'
+      notify(message, 'info')
+      return { ok: true, output: message, close: false, executed: true }
+    }
+
+    /**
+     * 网格显示开关（背面/线框/平滑/法向）：只改材质与覆盖层，绝不写文档。
+     *
+     * 法向覆盖层作用于当前选中的网格；其余三项作用于所有文档网格面。
+     */
+    async function runMeshDisplayToggle(option, enabled, objectId) {
+      const target = meshAnalysisTarget(objectId)
+      const targetId = target.error !== undefined ? undefined : target.objectId
+      const patch = {}
+      patch[option] = enabled
+      view?.requestRender?.()
+      const info = geoOverlay?.setMeshDisplayOptions?.(patch, targetId)
+      const label =
+        option === 'normals'
+          ? '法向'
+          : option === 'backface'
+            ? '背面'
+            : option === 'wireframe'
+              ? '线框'
+              : '平滑着色'
+      const state = enabled ? '开' : '关'
+      let detail = ''
+      if (option === 'normals' && info?.normals !== undefined) {
+        detail = `（${info.normals.segmentCount ?? 0} 条法向线）`
+      }
+      const text = `网格显示：${label} ${state}${detail}。只读显示开关，文档未改动。`
+      notify(text, 'info')
+      showMeshDisplayPrompt()
+      return { ok: true, output: text, close: false, executed: true }
+    }
+
+    /** 显示开关的 dock 提示行（一次列全四个开关的当前状态）。 */
+    function showMeshDisplayPrompt() {
+      const info = geoOverlay?.meshDisplayInfo?.() ?? {}
+      const normals = info.normals?.enabled === true ? '开' : '关'
+      const backface = info.backface?.enabled === true ? '开' : '关'
+      const wireframe = info.wireframe?.enabled === true ? '开' : '关'
+      const smooth = info.smooth?.enabled === true ? '开' : '关'
+      const text =
+        `网格显示：法向 ${normals}、背面 ${backface}、线框 ${wireframe}、平滑着色 ${smooth}。` +
+        '点击选项切换；只影响显示，不写文档。'
+      showMeshAnalysisPrompt(text, [
+        { label: `法向 ${normals === '开' ? '关' : '开'}`, value: `mesh.display normals ${normals === '开' ? 'off' : 'on'}` },
+        { label: `背面 ${backface === '开' ? '关' : '开'}`, value: `mesh.display backface ${backface === '开' ? 'off' : 'on'}` },
+        { label: `线框 ${wireframe === '开' ? '关' : '开'}`, value: `mesh.display wireframe ${wireframe === '开' ? 'off' : 'on'}` },
+        { label: `平滑 ${smooth === '开' ? '关' : '开'}`, value: `mesh.display smooth ${smooth === '开' ? 'off' : 'on'}` },
+      ])
+      return text
+    }
+
+    /** 分析族选项 → 执行：只读命令统一走上面几个入口。 */
+    function executeMeshAnalysisOption(parsed) {
+      if (parsed.family === 'mesh.curvature') {
+        if (parsed.action === 'off') {
+          return { ok: true, output: '关闭曲率分析…', close: false, executed: true, pending: runMeshAnalysisOff() }
+        }
+        const curvature = parsed.action === 'mean' ? 'mean' : 'gaussian'
+        return {
+          ok: true,
+          output: `网格曲率分析（${curvature === 'mean' ? '平均' : '高斯'}）…`,
+          close: false,
+          executed: true,
+          pending: runMeshCurvatureAnalysis({ curvature }),
+        }
+      }
+      if (parsed.family === 'mesh.draft') {
+        if (parsed.action === 'off') {
+          return { ok: true, output: '关闭拔模角分析…', close: false, executed: true, pending: runMeshAnalysisOff() }
+        }
+        const direction = MESH_DRAFT_DIRECTIONS[parsed.action] === undefined ? 'z' : parsed.action
+        return {
+          ok: true,
+          output: `网格拔模角分析（拉拔 ${meshDraftDirectionLabel(MESH_DRAFT_DIRECTIONS[direction])}）…`,
+          close: false,
+          executed: true,
+          pending: runMeshDraftAnalysis({ direction }),
+        }
+      }
+      if (parsed.family === 'mesh.stats') {
+        if (parsed.action === 'inertia') {
+          const includeInertia = parsed.values.includeInertia !== false
+          return {
+            ok: true,
+            output: `网格统计（${includeInertia ? '含' : '不含'}惯性矩）…`,
+            close: false,
+            executed: true,
+            pending: runMeshStatistics({ includeInertia }),
+          }
+        }
+        return {
+          ok: true,
+          output: '网格统计…',
+          close: false,
+          executed: true,
+          pending: runMeshStatistics({}),
+        }
+      }
+      if (parsed.family === 'mesh.analysis') {
+        if (parsed.action === 'off') {
+          return { ok: true, output: '关闭边分析…', close: false, executed: true, pending: runMeshAnalysisOff() }
+        }
+        const mode =
+          parsed.action === 'boundary'
+            ? 'boundary'
+            : parsed.action === 'nonmanifold'
+              ? 'nonmanifold'
+              : 'edges'
+        return {
+          ok: true,
+          output: '网格边分析…',
+          close: false,
+          executed: true,
+          pending: runMeshEdgeAnalysis({ mode }),
+        }
+      }
+      // mesh.display
+      if (parsed.action === 'status') {
+        const text = showMeshDisplayPrompt()
+        return { ok: true, output: text, close: false, executed: true }
+      }
+      const option = ['normals', 'backface', 'wireframe', 'smooth'].includes(parsed.action)
+        ? parsed.action
+        : 'normals'
+      const enabled = parsed.values.enabled !== false
+      return {
+        ok: true,
+        output: `网格显示：${option} ${enabled ? 'on' : 'off'}…`,
+        close: false,
+        executed: true,
+        pending: runMeshDisplayToggle(option, enabled),
+      }
+    }
+
     /** 选项族 → 执行：preview/apply/cancel 与参数设置都落回同一组函数。 */
     function executeMeshEditOption(parsed) {
       const op = MESH_EDIT_FAMILY[parsed.family]
@@ -7096,6 +7542,15 @@ export default {
       if (parsed.family === 'mesh.join') return executeMeshJoinOption(parsed)
       if (parsed.family === 'mesh.extractedges') return executeMeshExtractEdgesOption(parsed)
       if (parsed.family === 'mesh.boundary') return executeMeshBoundaryOption(parsed)
+      if (
+        parsed.family === 'mesh.curvature' ||
+        parsed.family === 'mesh.draft' ||
+        parsed.family === 'mesh.stats' ||
+        parsed.family === 'mesh.analysis' ||
+        parsed.family === 'mesh.display'
+      ) {
+        return executeMeshAnalysisOption(parsed)
+      }
       return commandError(`无法识别的命令族「${parsed.family}」。`)
     }
 
@@ -7138,6 +7593,14 @@ export default {
       // P246：网格编辑预览也属于“等待确认”的会话；Esc 先丢弃预览（零写入）。
       if (meshEditPromptActive || meshSession.pendingEdit() !== null) {
         clearMeshEditPreview()
+        cancelled = true
+      }
+      // P253：分析覆盖层/显示提示同样属于「可关闭的预览」，Esc 只清显示、不改文档。
+      if (
+        meshAnalysisPromptActive ||
+        geoOverlay?.meshAnalysisInfo?.()?.visible === true
+      ) {
+        clearMeshAnalysisOverlay()
         cancelled = true
       }
       return cancelled
@@ -8196,6 +8659,13 @@ export default {
           display: geoOverlay?.displayInfo?.() ?? null,
         },
         clipping: view?.clippingInfo?.() ?? null,
+      }),
+      // P253/M5：网格只读分析/显示开关快照（覆盖层、材质计数、最近一次结果）。
+      meshAnalysis: () => ({
+        overlay: geoOverlay?.meshAnalysisInfo?.() ?? null,
+        display: geoOverlay?.meshDisplayInfo?.() ?? null,
+        last: meshAnalysisLast,
+        prompt: commandDockTab?.prompt?.() ?? null,
       }),
       setSection: (values) => applySectionValues(values ?? {}),
       setDisplayMode: (mode) => setDisplayMode(mode),

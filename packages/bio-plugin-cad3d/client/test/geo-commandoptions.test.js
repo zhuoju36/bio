@@ -477,3 +477,77 @@ test('M3 网格切割/修剪/合并/边线命令族：参数解析与非法值',
   assert.match(formatOptionFamilyHelp('mesh.trim'), /按边界修剪/)
   assert.match(formatOptionFamilyHelp('split'), /mesh\.split/)
 })
+
+test('M5/P253 只读分析族：曲率/拔模/统计/边/显示开关解析', () => {
+  for (const [input, family, action, values] of [
+    ['mesh.curvature', 'mesh.curvature', 'gaussian', {}],
+    ['curvature mean', 'mesh.curvature', 'mean', {}],
+    ['mesh.curvature off', 'mesh.curvature', 'off', {}],
+    ['mesh.draft', 'mesh.draft', 'z', {}],
+    ['draft -x', 'mesh.draft', '-x', {}],
+    ['mesh.draft -y', 'mesh.draft', '-y', {}],
+    ['mesh.draft off', 'mesh.draft', 'off', {}],
+    ['mesh.stats', 'mesh.stats', 'run', {}],
+    ['mesh.stats inertia off', 'mesh.stats', 'inertia', { includeInertia: false }],
+    ['mesh.stats inertia on', 'mesh.stats', 'inertia', { includeInertia: true }],
+    ['mesh.analysis', 'mesh.analysis', 'edges', {}],
+    ['mesh.analysis boundary', 'mesh.analysis', 'boundary', {}],
+    ['mesh.analysis nonmanifold', 'mesh.analysis', 'nonmanifold', {}],
+    ['mesh.analysis off', 'mesh.analysis', 'off', {}],
+    ['mesh.display', 'mesh.display', 'status', {}],
+    [
+      'mesh.display normals on',
+      'mesh.display',
+      'normals',
+      { option: 'normals', enabled: true },
+    ],
+    [
+      'mesh.display backface off',
+      'mesh.display',
+      'backface',
+      { option: 'backface', enabled: false },
+    ],
+    [
+      'mesh.display wireframe on',
+      'mesh.display',
+      'wireframe',
+      { option: 'wireframe', enabled: true },
+    ],
+    [
+      'mesh.display smooth off',
+      'mesh.display',
+      'smooth',
+      { option: 'smooth', enabled: false },
+    ],
+  ]) {
+    const parsed = parse(input)
+    assert.equal(parsed.kind, 'option', input)
+    assert.equal(parsed.family, family, input)
+    assert.equal(parsed.action, action, input)
+    assert.deepEqual(parsed.values, values, input)
+  }
+
+  for (const [input, pattern] of [
+    ['mesh.curvature both', /没有选项/],
+    ['mesh.draft tolerance 10', /没有选项/],
+    ['mesh.display normals maybe', /on 或 off/],
+    ['mesh.stats inertia maybe', /on 或 off/],
+  ]) {
+    const parsed = parse(input)
+    assert.equal(parsed.kind, 'invalid', input)
+    assert.match(parsed.message, pattern, input)
+  }
+
+  const index = formatOptionsIndex()
+  for (const usage of [
+    'mesh.curvature [gaussian|mean|off]',
+    'mesh.draft [x|y|z|+x|-x|+y|-y|+z|-z|off]',
+    'mesh.stats [run|inertia on|off]',
+    'mesh.analysis [edges|boundary|nonmanifold|off]',
+    'mesh.display [normals|backface|wireframe|smooth on|off]',
+  ]) {
+    assert.ok(index.includes(usage), usage)
+  }
+  assert.match(formatOptionFamilyHelp('mesh.curvature'), /离散近似/)
+  assert.match(formatOptionFamilyHelp('mesh.display'), /平滑/)
+})

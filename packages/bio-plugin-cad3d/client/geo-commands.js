@@ -164,6 +164,18 @@ const ICONS = {
     svg('<path d="M4 19c4-1 7-6 8-6s4 5 8 6"/><path d="M6 5l5 5M18 5l-5 5"/><path d="M13 13l4 6" stroke-dasharray="2 2"/>'),
   'mesh-join':
     svg('<path d="M3 7h6v10H3zM15 7h6v10h-6z"/><path d="M9 12h6M12 9l3 3-3 3"/>'),
+  // P253/M5 分析/显示：曲率（色带曲面）、拔模（斜面带方向箭头）、边分析
+  // （高亮边界）、统计（表格数字）、显示开关（眼睛+线框）。
+  'mesh-curvature':
+    svg('<path d="M3 15c4-1 6-6 9-6s5 5 9 6"/><path d="M3 19c4-1 6-5 9-5s5 4 9 5"/><path d="M3 11c4-1 6-4 9-4s5 3 9 4"/><circle cx="12" cy="9" r="1.4" fill="currentColor" stroke="none"/>'),
+  'mesh-draft':
+    svg('<path d="M5 19l7-12 7 12"/><path d="M12 3v5M9 6l3 3 3-3"/><path d="M7 17h10" stroke-dasharray="2 2"/>'),
+  'mesh-analysis-edges':
+    svg('<path d="M5 7h14v10H5z"/><path d="M5 7l3 3M19 7l-3 3M5 17l3-3M19 17l-3-3"/><path d="M5 7h14v10H5z" stroke-dasharray="3 2"/>'),
+  'mesh-stats':
+    svg('<path d="M4 4h16v16H4z"/><path d="M8 9h8M8 12h5M8 15h7"/><path d="M16 5v3M8 16v3"/>'),
+  'mesh-display':
+    svg('<path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.5"/><path d="M3 21L21 3" stroke-dasharray="3 2"/>'),
   'mesh-extract-edges':
     svg('<path d="M5 7h14v10H5z" stroke-dasharray="2 2"/><circle cx="5" cy="7" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="7" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="17" r="1.4" fill="currentColor" stroke="none"/><circle cx="5" cy="17" r="1.4" fill="currentColor" stroke="none"/>'),
 }
@@ -848,6 +860,36 @@ export function createGeoMeshCommands({ getState, notify, refreshRibbon, actions
     {
       required: 1,
       hint: '恰选 1 个网格，内核报告体积/面积/三角数/是否流形',
+    }),
+    // P253/M5：只读分析/显示入口。分析不写文档、不占 undo；display 只影响显示。
+    command('cad3d.geo.mesh-curvature', '曲率分析', 341, 'mesh-curvature', () =>
+      actions.analyzeCurvature(),
+    {
+      required: 1,
+      hint: '恰选 1 个网格，按高斯曲率着色（离散近似，只读）；再点一次可切平均曲率',
+    }),
+    command('cad3d.geo.mesh-draft', '拔模角', 342, 'mesh-draft', () =>
+      actions.analyzeDraft(),
+    {
+      required: 1,
+      hint: '恰选 1 个网格，按 +Z 拉拔方向给三角面上色（红=倒扣、绿=可脱模，只读）',
+    }),
+    command('cad3d.geo.mesh-analysis-edges', '边界/非流形边', 343, 'mesh-analysis-edges', () =>
+      actions.analyzeEdges(),
+    {
+      required: 1,
+      hint: '恰选 1 个网格，在视口同时高亮边界边（黄）与非流形边（红），只读',
+    }),
+    command('cad3d.geo.mesh-stats', '网格统计', 344, 'mesh-stats', () =>
+      actions.analyzeStats(),
+    {
+      required: 1,
+      hint: '恰选 1 个网格，报告体积/面积/质心/惯性矩（密度 1），只读不写文档',
+    }),
+    command('cad3d.geo.mesh-display', '网格显示…', 345, 'mesh-display', () =>
+      actions.showMeshDisplay(),
+    {
+      hint: '网格显示开关：法向 / 背面 / 线框 / 平滑着色（只读，不影响文档）',
     }),
     command('cad3d.geo.mesh-export', '导出网格…', 350, 'mesh-export', () =>
       actions.exportMesh(),
