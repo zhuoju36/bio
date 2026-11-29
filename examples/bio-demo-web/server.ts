@@ -223,11 +223,13 @@ import type {
   TessellationOptions,
   TransformSpec,
 } from '@zhuoju36/bio-solid'
-import {
-  asSolidError,
-  createSolidKernelClientFromEnv,
-} from './src/solid-kernel.ts'
+import { asSolidError } from './src/solid-kernel.ts'
 import type { SolidKernelClient } from './src/solid-kernel.ts'
+import {
+  checkCapability,
+  solidStatusBody,
+} from './src/solid-capability-api.ts'
+import { selectGeometryKernel } from './src/solid-runtime.ts'
 import {
   documentJsonResponse,
   documentOpenResponse,
@@ -446,13 +448,40 @@ const DRAFT_FIXTURES = {
 } as const
 
 /**
+ * 几何后端选择（K1，ADR-0054）：`BIO_GEOMETRY_RUNTIME=auto|wasm|native`。
+ *
+ * - `auto`（缺省）：原生探测通过才用 native，否则 wasm（原因写启动日志）；
+ * - `wasm`：显式 wasm，不探测原生；
+ * - `native`：原生不可用时**不回退**，以 `geometry-native-unavailable` 退出。
+ *
+ * 选择放在模块顶层（TLA）而不是放进工厂：服务端只有一份内核实例要交给
+ * shape/surface/curve/brep 四个服务，先定后端再构造，避免"先建 wasm 客户端、
+ * 再发现配置要 native"的两套状态。K1 的原生 RPC 未实现，所以 native 分支
+ * 目前只会以明确错误退出——这正是"不静默回退"。
+ */
+const geometrySelection = await selectGeometryKernel().catch((error: unknown) => {
+  const failure = asSolidError(error)
+  console.error(`[bio-demo] 几何后端不可用（${failure.code}）：${failure.message}`)
+  process.exit(1)
+})
+if (geometrySelection.backend === 'native') {
+  console.error(
+    '[bio-demo] 已选中原生 OCCT 后端，但 K1 尚未接入 RPC（K2）；' +
+      '为避免静默回退到 wasm，服务退出。',
+  )
+  process.exit(1)
+}
+/**
  * 三维实体内核（ADR-0054，P8.0）。
  *
  * 懒启动：构造时不 spawn worker，第一次 `/api/solid/*` 请求才加载 66 MB wasm。
  * 能力缺失（缺包 / wasm 加载失败 / `BIO_SOLID_DISABLE=1`）→ 503，
  * 不拖垮 profile 与其余 demo 功能。
  */
-const solidKernel: SolidKernelClient = createSolidKernelClientFromEnv()
+const solidKernel: SolidKernelClient = await geometrySelection.factory.create()
+console.log(
+  `[bio-demo] 几何后端：${geometrySelection.backend}（${geometrySelection.reason}）`,
+)
 /**
  * 几何 shape 服务（P170/M1b）：shape 与实体 body 共用同一个 worker / 串行队列，
  * 所以这里把同一个 `solidKernel` 实例交给它。请求校验与错误映射在
@@ -1280,10 +1309,21 @@ async function handleSolidOperation(
       }
       return { ok: true }
     }
+    /*
+     * 能力预检（K1）：`{feature}` → 200 或 503 `geometry-native-required`。
+     *
+     * 放在 `/api/solid/*` 的 operation 分发里（而不是另开路由）：它和
+     * status 一样只读能力表、不碰 worker，客户端可在发几何请求前统一预检。
+     */
+    case 'capability': {
+      const checked = checkCapability(solidKernel.capabilities, body)
+      if (!checked.ok) throw checked.error
+      return { ok: true, backend: checked.backend, feature: checked.feature }
+    }
     default:
       throw solidError(
         'solid-invalid-parameter',
-        `未知的 solid 操作：${operation}（可选 create / boolean / transform / tessellate / query / import / export / dispose）`,
+        `未知的 solid 操作：${operation}（可选 create / boolean / transform / tessellate / query / import / export / dispose / capability）`,
         'operation',
       )
   }
@@ -2641,7 +2681,8 @@ async function handleRequest(
     if (url.pathname === '/api/solid/status' && request.method === 'GET') {
       try {
         const status = await solidKernel.status()
-        json(response, 200, { ok: true, ...status })
+        // 响应体带 backend + capabilities + 有序能力表（K1 能力协商）。
+        json(response, 200, solidStatusBody(status, solidKernel.capabilities))
       } catch (error) {
         writeSolidError(response, asSolidError(error))
       }
