@@ -1,8 +1,8 @@
-# P203 AI 可调用 CAD 工具（阶段 3：网格 + 3dm 交换）真机验收（2026-11-29T04:42:32.118Z）
+# P203 AI 可调用 CAD 工具（阶段 3：网格 + 3dm 交换）真机验收（2026-11-29T04:46:15.471Z）
 
 端口 5268；DATA_DIR /tmp/p203-acc-data；BIO_PROFILE=arch-scheme
 
-演示服务 PID=3745224（端口 5268，数据 /tmp/p203-acc-data）
+演示服务 PID=3745890（端口 5268，数据 /tmp/p203-acc-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5268
 PASS 演示服务与三维内核就绪：200
 PASS API 创建网格 A（原点立方体）：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"orde
