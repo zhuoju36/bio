@@ -166,6 +166,35 @@ export const GEO_BROWSER_STYLES = `
   display: flex;
   gap: var(--bio-space-1);
 }
+.bio-browser-block-edit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-1);
+  padding: var(--bio-space-1) var(--bio-space-2);
+  border: 1px solid var(--bio-warn);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-panel);
+}
+.bio-browser-block-edit-head {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-1);
+}
+.bio-browser-block-edit-name {
+  flex: 1;
+  min-width: 0;
+  color: var(--bio-text);
+  font: inherit;
+  background: var(--bio-panel);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  padding: 2px var(--bio-space-1);
+}
+.bio-browser-block-edit-hint {
+  margin: 0;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+}
 .bio-browser-block-badge {
   flex: none;
   padding: 0 var(--bio-space-1);
@@ -1638,11 +1667,106 @@ export function createGeoBrowserPanel(session, options = {}) {
       /**
        * 块定义 + 实例列表。
        *
-       * 定义行只提供导航/插入；实例行提供选择/编辑/炸开。内部几何是定义的
-       * 局部对象，**不在文档里**，所以列表不会列出它们，用户也就没有“直接
-       * 编辑内部”的入口——这是与 AutoCAD“块编辑器”有意的范围差异（后置）。
+       * 定义行提供编辑定义/改名/插入/删除；实例行提供选择/变换/炸开。
+       * 定义内部几何是局部对象、**不在模型空间文档里**：点「编辑定义」后
+       * 由服务端把内部几何提升成临时文档（见 renderBlockEditTab），保存时
+       * 一次性写回定义（一条 undo），所以列表仍不把它们混进模型空间对象里。
        */
+      /**
+       * 块编辑模式（P251/B3）的块页签：块名 + 保存/取消 + 定义内部对象列表。
+       *
+       * 编辑期间文档已经被服务端换成定义内部几何，所以这里不再列“定义/实例”
+       * （它们不在临时文档里），而是把内部对象当普通对象列出，点击即选择。
+       */
+      function renderBlockEditTab(state, editing) {
+        const banner = doc.createElement('div')
+        banner.className = 'bio-browser-block-edit'
+        banner.setAttribute('data-role', 'block-edit-banner')
+        banner.setAttribute('data-block-edit-id', editing.definitionId)
+        banner.setAttribute('data-block-edit-name', editing.name)
+        const head = doc.createElement('div')
+        head.className = 'bio-browser-block-edit-head'
+        const title = doc.createElement('span')
+        title.className = 'bio-browser-section-title'
+        setText(title, `块编辑：${editing.name === '' ? editing.definitionId : editing.name}`)
+        const nameInput = doc.createElement('input')
+        nameInput.type = 'text'
+        nameInput.className = 'bio-browser-block-edit-name'
+        nameInput.setAttribute('data-role', 'block-edit-name')
+        nameInput.setAttribute('aria-label', '块名')
+        nameInput.value = editing.name
+        const saveButton = iconButton(
+          'bio-browser-more',
+          '保存',
+          '保存回定义（一条 undo，实例随动）',
+          { 'data-block-action': 'save-edit' },
+          () => void runAction('saveBlockEdit', nameInput.value),
+        )
+        const cancelButton = iconButton(
+          'bio-browser-more',
+          '取消',
+          '取消块编辑（丢弃改动，不产生 undo）',
+          { 'data-block-action': 'cancel-edit' },
+          () => void runAction('cancelBlockEdit'),
+        )
+        head.append(title, nameInput, saveButton, cancelButton)
+        banner.append(head)
+        const hint = doc.createElement('p')
+        hint.className = 'bio-browser-block-edit-hint'
+        setText(
+          hint,
+          `文档已换成定义内部几何（${editing.objectCount} 个对象）：画线/移动/删除都只改临时文档。` +
+            '保存写回定义（一条 undo）；嵌套定义只读，含嵌套实例的定义不能进入块编辑。',
+        )
+        banner.append(hint)
+        body.append(banner)
+
+        const objects = Array.isArray(state.document?.objects) ? state.document.objects : []
+        if (objects.length === 0) {
+          const empty = doc.createElement('p')
+          empty.className = 'bio-browser-empty'
+          setText(empty, '定义里还没有对象。用「线/点…」等命令画入，保存后生效。')
+          body.append(empty)
+          return
+        }
+        const list = doc.createElement('div')
+        list.className = 'bio-browser-block-list'
+        list.setAttribute('data-role', 'browser-block-edit-objects')
+        const selected = new Set(selectedIdsOf(state))
+        for (const object of objects) {
+          if (typeof object?.id !== 'string') continue
+          const item = doc.createElement('button')
+          item.type = 'button'
+          item.className = 'bio-browser-item'
+          item.setAttribute('data-geo-object', '')
+          item.setAttribute('data-geo-id', object.id)
+          item.setAttribute('data-block-edit-object', '')
+          if (selected.has(object.id)) item.classList.add('is-selected')
+          const kind = objectKindLabelOf(object)
+          item.title = `${object.id} · ${kind}`
+          item.addEventListener('click', () => session.select(object.id))
+          const icon = doc.createElement('span')
+          icon.className = 'bio-browser-object-icon'
+          icon.textContent = ROW_ICONS[object.kind] ?? '·'
+          icon.setAttribute('aria-hidden', 'true')
+          const label = doc.createElement('span')
+          label.className = 'bio-browser-item-label'
+          setText(label, object.id)
+          const meta = doc.createElement('span')
+          meta.className = 'bio-browser-item-meta'
+          setText(meta, kind)
+          item.append(icon, label, meta)
+          list.append(item)
+        }
+        body.append(list)
+      }
+
       function renderBlocksTab(state) {
+        const editing = state.blockEdit
+        if (editing !== null && editing !== undefined) {
+          renderBlockEditTab(state, editing)
+          return
+        }
         const definitions = blockDefinitionRows(state.document)
         const instances = blockInstanceRows(state.document)
         const selected = new Set(selectedIdsOf(state))
@@ -1711,8 +1835,26 @@ export function createGeoBrowserPanel(session, options = {}) {
           const actions = doc.createElement('div')
           actions.className = 'bio-browser-item-actions'
           actions.append(
+            iconButton(
+              'bio-geo-icon-btn',
+              '✎',
+              row.nested
+                ? '含嵌套实例：块编辑器暂不支持（嵌套只读）'
+                : '打开块定义编辑内部几何…',
+              {
+                'data-block-action': 'edit-definition',
+                ...(row.nested ? { disabled: '' } : {}),
+              },
+              () => void runAction('editDefinition', row.id),
+            ),
+            iconButton('bio-geo-icon-btn', 'Aa', '重命名块定义…', { 'data-block-action': 'rename' }, () =>
+              void runAction('renameBlockDefinition', row.id),
+            ),
             iconButton('bio-geo-icon-btn', '＋', '插入块实例…', { 'data-block-action': 'insert' }, () =>
               void runAction('insertBlock', row.id),
+            ),
+            iconButton('bio-geo-icon-btn', '✕', '删除块定义（被引用时受保护）…', { 'data-block-action': 'delete' }, () =>
+              void runAction('deleteBlockDefinition', row.id),
             ),
           )
           item.append(icon, label, meta, actions)

@@ -26,10 +26,13 @@ import {
 } from './geo-brep-commands.js'
 import {
   BLOCK_COMMAND_IDS,
+  blockCancelEditReason,
   blockCreateReason,
+  blockEditDefinitionReason,
   blockEditReason,
   blockExplodeReason,
   blockInsertReason,
+  blockSaveEditReason,
   createGeoBlockCommands,
 } from './geo-block-commands.js'
 import { BREP_DISPLAY_LABELS, createGeoBrepSession } from './geo-brep-session.js'
@@ -174,8 +177,11 @@ import {
   openArrayDialog,
   openAssignLayerDialog,
   openBlockCreateDialog,
+  openBlockDefinitionEditDialog,
+  openBlockDeleteDialog,
   openBlockEditDialog,
   openBlockInsertDialog,
+  openBlockRenameDialog,
   openBrepParamDialog,
   openBrepSectionDialog,
   openCircleDialog,
@@ -2023,11 +2029,158 @@ export default {
       return result
     }
 
+    /** 块名（未命名定义回退 id），用于提示/对话框标题。 */
+    function blockNameOf(definition) {
+      return typeof definition?.name === 'string' && definition.name.trim() !== ''
+        ? definition.name
+        : typeof definition?.id === 'string'
+          ? definition.id
+          : ''
+    }
+
+    /** 当前块编辑会话的提示文案（命令禁用原因与状态栏共用一份）。 */
+    function blockEditActiveMessage() {
+      const editing = geoSession.getState().blockEdit
+      if (editing === null || editing === undefined) return null
+      return `正在编辑块定义「${blockNameOf(editing)}」；先保存或取消块编辑，再执行该操作。`
+    }
+
+    /**
+     * 打开块定义编辑（P251/B3）。
+     *
+     * 行内「✎」带 id 直接进；功能区命令没有目标时弹选择框。进入后会话文档换成
+     * 定义内部几何，后续创建/移动/删除命令都作用在这份临时文档上。
+     */
+    async function editBlockDefinitionAction(explicitId) {
+      const state = geoSession.getState()
+      const active = blockEditActiveMessage()
+      if (active !== null) return { ok: false, message: active }
+      const definitions = blockDefinitionsIn(state.document).map((definition) => ({
+        id: definition.id,
+        name: typeof definition.name === 'string' ? definition.name : '',
+        label:
+          typeof definition.name === 'string' && definition.name !== ''
+            ? `${definition.name}（${definition.id}）`
+            : definition.id,
+      }))
+      if (definitions.length === 0) {
+        return { ok: false, message: '文档里还没有块定义；先用「创建块…」建立一个。' }
+      }
+      const wanted =
+        typeof explicitId === 'string' && explicitId !== ''
+          ? definitions.find((definition) => definition.id === explicitId)
+          : undefined
+      if (wanted === undefined) {
+        return openBlockDefinitionEditDialog(api, {
+          session: geoSession,
+          definitions,
+          perform: (definitionId) => enterBlockEdit(definitionId),
+        })
+      }
+      return enterBlockEdit(wanted.id)
+    }
+
+    /** 真正进入块编辑并刷新 UI；保存/取消入口与浏览器横幅共用这一条路径。 */
+    async function enterBlockEdit(definitionId) {
+      const result = await geoSession.openBlockDefinition(definitionId)
+      if (!result.ok) return result
+      const editing = result.blockEdit
+      notify(
+        `正在编辑块定义「${blockNameOf(editing)}」：${editing?.objectCount ?? 0} 个局部对象。` +
+          '保存写回定义（一条 undo，实例随动）；取消丢弃改动；嵌套定义只读。',
+        'info',
+      )
+      refreshProjectBrowser()
+      api.refreshRibbon?.()
+      return { ok: true, blockEdit: editing }
+    }
+
+    /** 保存块编辑：名称可选；成功后回到真实文档并提示实例已随动。 */
+    async function saveBlockEditAction(name) {
+      const active = geoSession.getState().blockEdit
+      if (active === null) return { ok: false, message: '当前不在块编辑模式。' }
+      const result = await geoSession.saveBlockEdit(name)
+      if (!result.ok) return result
+      notify(
+        `已保存块定义「${result.name === '' ? active.id ?? result.definitionId : result.name}」` +
+          `（${result.objectCount} 个局部对象，一条 undo；实例已随动）。`,
+        'info',
+      )
+      refreshProjectBrowser()
+      api.refreshRibbon?.()
+      return result
+    }
+
+    /** 取消块编辑：丢弃临时文档；真实文档与历史不变。 */
+    async function cancelBlockEditAction() {
+      const active = geoSession.getState().blockEdit
+      if (active === null) return { ok: false, message: '当前不在块编辑模式。' }
+      const result = await geoSession.cancelBlockEdit()
+      if (!result.ok) return result
+      notify(`已取消块编辑${active.name === '' ? '' : `「${active.name}」`}；文档未改动。`, 'info')
+      refreshProjectBrowser()
+      api.refreshRibbon?.()
+      return result
+    }
+
+    /** 重命名块定义：一条 update，实例通过 definitionId 自动跟随新名字。 */
+    function renameBlockDefinitionAction(definitionId) {
+      const document = geoSession.getState().document
+      const definition = findBlockDefinition(document, definitionId)
+      if (definition === undefined) {
+        return { ok: false, message: `块定义 ${definitionId} 不存在。` }
+      }
+      return openBlockRenameDialog(api, {
+        session: geoSession,
+        definition: {
+          id: definition.id,
+          name: typeof definition.name === 'string' ? definition.name : '',
+        },
+        perform: (name) => geoSession.update(definition.id, { name }),
+        onSuccess: () => {
+          refreshProjectBrowser()
+          api.refreshRibbon?.()
+        },
+      })
+    }
+
+    /**
+     * 删除块定义：确认框只负责确认；引用保护是服务端 409（带 referrers），
+     * 对话框会把原文留在错误条里，用户据此先处理实例。
+     */
+    function deleteBlockDefinitionAction(definitionId) {
+      const document = geoSession.getState().document
+      const definition = findBlockDefinition(document, definitionId)
+      if (definition === undefined) {
+        return { ok: false, message: `块定义 ${definitionId} 不存在。` }
+      }
+      const instanceCount = blockDefinitionInstanceCount(document, definition.id)
+      return openBlockDeleteDialog(api, {
+        session: geoSession,
+        definition: {
+          id: definition.id,
+          name: blockNameOf(definition),
+        },
+        instanceCount,
+        perform: () => geoSession.remove(definition.id),
+        onSuccess: () => {
+          refreshProjectBrowser()
+          api.refreshRibbon?.()
+        },
+      })
+    }
+
     const blockActions = {
       create: () => createBlockFromSelectionAction(),
       insert: (definitionId) => insertBlockAction(definitionId),
       explode: (id) => explodeBlockAction(id),
       edit: (id) => editBlockAction(id),
+      // P251/B3：打开定义（编辑内部几何）/保存回定义/取消。
+      editDefinition: (definitionId) => editBlockDefinitionAction(definitionId),
+      saveEdit: (name) => saveBlockEditAction(name),
+      cancelEdit: () => cancelBlockEditAction(),
+      renameDefinition: (definitionId) => renameBlockDefinitionAction(definitionId),
+      deleteDefinition: (definitionId) => deleteBlockDefinitionAction(definitionId),
     }
 
     /* ──────────────── 命名视图（P212） ──────────────── */
@@ -2851,6 +3004,12 @@ export default {
         insertBlock: (definitionId) => blockActions.insert(definitionId),
         explodeBlock: (id) => blockActions.explode(id),
         editBlock: (id) => blockActions.edit(id),
+        // P251/B3：块库管理 + 块定义编辑（打开/保存/取消/改名/删除）。
+        editDefinition: (definitionId) => blockActions.editDefinition(definitionId),
+        saveBlockEdit: (name) => blockActions.saveEdit(name),
+        cancelBlockEdit: () => blockActions.cancelEdit(),
+        renameBlockDefinition: (definitionId) => blockActions.renameDefinition(definitionId),
+        deleteBlockDefinition: (definitionId) => blockActions.deleteDefinition(definitionId),
       },
       namedViews: {
         list: () => viewStore.list(),
@@ -3376,14 +3535,24 @@ export default {
         undo: () => geoSession.undo(),
         redo: () => geoSession.redo(),
         save: async () => {
+          const editing = blockEditActiveMessage()
+          if (editing !== null) return { ok: false, message: editing }
           const result = await geoSession.save()
           if (!result.ok) return result
           const path = result.path === '' ? 'arch-geo.json' : result.path
           notify(`几何文档已保存：${path}`, 'info')
           return result
         },
-        open: () => geoSession.open(),
-        newDocument: () => geoSession.newDocument(),
+        open: () => {
+          const editing = blockEditActiveMessage()
+          if (editing !== null) return { ok: false, message: editing }
+          return geoSession.open()
+        },
+        newDocument: () => {
+          const editing = blockEditActiveMessage()
+          if (editing !== null) return { ok: false, message: editing }
+          return geoSession.newDocument()
+        },
         /**
          * 3dm 导入（P183）：与 STEP/网格导入一样读隐藏 input。
          *
@@ -3392,6 +3561,8 @@ export default {
          * 面板/视口由 `geoSession` 的变更事件刷新；这里只补一条摘要 + 首条告警。
          */
         import3dm: async () => {
+          const editing = blockEditActiveMessage()
+          if (editing !== null) return { ok: false, message: editing }
           const preselected = await readSelectedFile(threeDmFileInput ?? undefined)
           const file = preselected ?? (await pickFile(doc, threeDmFileInput))
           if (file === null) return { ok: true, cancelled: true }
@@ -3416,6 +3587,8 @@ export default {
         },
         /** 3dm 导出（P183）：字节交给 Blob 下载，文件名用服务端返回的 model.3dm。 */
         export3dm: async () => {
+          const editing = blockEditActiveMessage()
+          if (editing !== null) return { ok: false, message: editing }
           const result = await geoSession.export3dm()
           if (!result.ok) return result
           try {
@@ -6522,8 +6695,12 @@ export default {
       })
     }
 
+    /** 块编辑状态项（P251）：进入/保存/取消后随会话刷新。 */
+    let blockEditStatusHandle = null
+
     const unsubscribe = session.subscribe(() => {
       statusHandle?.update?.()
+      blockEditStatusHandle?.update?.()
       api.refreshRibbon?.()
     })
 
@@ -6588,6 +6765,41 @@ export default {
         tone: () => (geoSession.getState().loaded ? 'ok' : 'muted'),
         order: 62,
         enabled: () => true,
+      })
+    }
+
+    /**
+     * 块编辑状态项（P251/B3）：「块编辑 · 未开启」/「块编辑：窗（3 对象）」。
+     *
+     * 块编辑是会话态：没有它，用户切到别的命令时不知道文档已经换成定义内部几何。
+     * 点击打开「编辑块定义」入口（编辑中点击会得到“先保存/取消”的原文）。
+     */
+    if (typeof api.registerStatusItem === 'function') {
+      blockEditStatusHandle = api.registerStatusItem({
+        id: 'bio-plugin-cad3d.geo-block-edit',
+        commandId: 'cad3d.block.editStatus',
+        text: () => {
+          const editing = geoSession.getState().blockEdit
+          if (editing === null || editing === undefined) return '块编辑 · 未开启'
+          const name = editing.name === '' ? editing.definitionId : editing.name
+          return `块编辑：${name}（${editing.objectCount} 对象）`
+        },
+        title: () => {
+          const editing = geoSession.getState().blockEdit
+          if (editing === null || editing === undefined) {
+            return '块编辑器未开启；点击打开「编辑块定义」。'
+          }
+          return (
+            `正在编辑块定义 ${editing.definitionId}（${editing.name}）：` +
+            `文档是定义内部几何，保存写回定义（一条 undo），取消丢弃改动。`
+          )
+        },
+        tone: () => (geoSession.getState().blockEdit === null ? 'muted' : 'warn'),
+        order: 64,
+        enabled: () => geoSession.getState().busy !== true,
+        onClick: () => {
+          void blockActions.editDefinition()
+        },
       })
     }
 
@@ -6934,6 +7146,7 @@ export default {
       }
       geoStatusHandle?.update?.()
       layerStatusHandle?.update?.()
+      blockEditStatusHandle?.update?.()
       selectionStatusHandle?.update?.()
       visibilityStatusHandle?.update?.()
       controlPointStatusHandle?.update?.()
@@ -7170,6 +7383,13 @@ export default {
       },
       blockInfo: () => (geoOverlay === null ? null : geoOverlay.blockInfo?.() ?? null),
       explodeBlock: (id) => blockActions.explode(id),
+      // P251/B3：块定义编辑会话 + 打开/保存/取消（验收/调试）。
+      blockEdit: () => geoSession.getState().blockEdit,
+      openBlockDefinition: (id) => blockActions.editDefinition(id),
+      saveBlockEdit: (name) => blockActions.saveEdit(name),
+      cancelBlockEdit: () => blockActions.cancelEdit(),
+      renameBlockDefinition: (id) => blockActions.renameDefinition(id),
+      deleteBlockDefinition: (id) => blockActions.deleteDefinition(id),
       // P212 编组：组名列表/当前选择的共同组/直接驱动三条命令。
       groupNames: () => groupNamesInDocument(geoSession.getState().document),
       groupOfSelection: () => groupOf(selectedObjects(geoSession.getState())),
