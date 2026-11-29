@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { encodeMeshGeometry } from '../geo-model.js'
+import { encodeMeshGeometry, meshAverageEdgeLength } from '../geo-model.js'
 import {
   GEO_MESH_ENDPOINTS,
   createGeoMeshSession,
@@ -178,6 +178,20 @@ function makeHarness({ document, geoSession, overrides = {} } = {}) {
       return {
         status: 200,
         body: { ok: true, info: infoOf(meshId, { triangleCount: 6 }) },
+      }
+    },
+    [GEO_MESH_ENDPOINTS.remesh]: ({ payload }) => {
+      const meshId = nextMesh({
+        positionsBase64: meshes.get(payload.meshId).positionsBase64,
+        indicesBase64: meshes.get(payload.meshId).indicesBase64,
+      })
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          info: infoOf(meshId, { triangleCount: 240, volume: 0.998413 }),
+          warnings: ['闭合实体体积相对误差 3.17% 超过 1%'],
+        },
       }
     },
     [GEO_MESH_ENDPOINTS.repair]: () => {
@@ -519,4 +533,162 @@ test('对账：删除对象后 dispose 内核网格；两次操作按到达顺�
   const disposed = harness.callsTo(GEO_MESH_ENDPOINTS.dispose).map((call) => call.payload.meshId)
   assert.ok(disposed.includes('mesh-1'), '删除对象的内核网格被释放')
   assert.equal(session.state().some((record) => record.objectId === 'ms-2'), true)
+})
+
+test('重网格：remesh → read → update 替换原对象；参数原样提交、结果网格释放', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  await harness.session.sync(document)
+
+  // 对话框默认目标边长取当前网格平均边长：立方体 12 三角 = 12 条棱 + 6 条面对角线。
+  const averageEdge = meshAverageEdgeLength(document.objects[0])
+  assert.ok(Math.abs(averageEdge - (12 + 6 * Math.SQRT2) / 18) < 1e-6, `平均边长 ${averageEdge}`)
+
+  const result = await harness.session.remeshObject('ms-1', {
+    targetEdgeLength: 0.25,
+    iterations: 7,
+    preserveBoundary: false,
+    projectToSurface: true,
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.id, 'ms-1')
+  assert.equal(result.beforeTriangleCount, 12)
+  assert.equal(result.triangleCount, 240)
+  assert.equal(result.targetEdgeLength, 0.25)
+  assert.equal(result.info.volume, 0.998413)
+  assert.ok(result.mesh.positions instanceof Float32Array, '返回 read 的 positions')
+  assert.ok(result.mesh.indices instanceof Uint32Array, '返回 read 的 indices')
+  assert.deepEqual(result.warnings, ['闭合实体体积相对误差 3.17% 超过 1%'])
+
+  const remeshCall = harness.callsTo(GEO_MESH_ENDPOINTS.remesh)[0]
+  assert.deepEqual(remeshCall.payload, {
+    meshId: 'mesh-1',
+    targetEdgeLength: 0.25,
+    iterations: 7,
+    preserveBoundary: false,
+    projectToSurface: true,
+  })
+  assert.deepEqual(
+    harness.calls.map((call) => call.path),
+    [
+      GEO_MESH_ENDPOINTS.create,
+      GEO_MESH_ENDPOINTS.remesh,
+      GEO_MESH_ENDPOINTS.read,
+      GEO_MESH_ENDPOINTS.dispose,
+    ],
+    '建输入网格 → remesh → read → dispose 结果',
+  )
+  assert.equal(harness.callsTo(GEO_MESH_ENDPOINTS.dispose)[0].payload.meshId, 'mesh-2')
+  assert.equal(harness.meshes.has('mesh-2'), false, '结果网格读完后释放')
+  assert.equal(harness.meshes.has('mesh-1'), true, '输入内核网格保留')
+
+  const update = geo.calls.find((call) => call.method === 'update')
+  assert.equal(update.id, 'ms-1')
+  assert.equal(typeof update.patch.positionsBase64, 'string')
+  assert.equal(typeof update.patch.indicesBase64, 'string')
+  assert.equal(geo.calls.filter((call) => call.method === 'update').length, 1, '一条 update = 一条 undo')
+  assert.equal(geo.selected, 'ms-1', '重网格后选中原对象')
+
+  // 目标边长 0 = 自动：请求体里不带 targetEdgeLength（交给内核取平均边长）。
+  const callsBeforeAuto = harness.calls.length
+  const auto = await harness.session.remeshObject('ms-1', {
+    targetEdgeLength: 0,
+    iterations: 5,
+    preserveBoundary: true,
+    projectToSurface: true,
+  })
+  assert.equal(auto.ok, true)
+  assert.equal(auto.targetEdgeLength, undefined)
+  const autoCall = harness.callsTo(GEO_MESH_ENDPOINTS.remesh)[1]
+  assert.deepEqual(autoCall.payload, {
+    meshId: 'mesh-1',
+    iterations: 5,
+    preserveBoundary: true,
+    projectToSurface: true,
+  })
+  assert.equal(
+    harness.callsTo(GEO_MESH_ENDPOINTS.create).length,
+    1,
+    '同一份文档几何命中内核缓存，自动重网格不再建网格',
+  )
+  assert.ok(harness.calls.length > callsBeforeAuto)
+
+  // 非法参数在客户端先拒绝，零请求。
+  const beforeInvalid = harness.calls.length
+  const negative = await harness.session.remeshObject('ms-1', { targetEdgeLength: -0.25 })
+  assert.equal(negative.ok, false)
+  assert.match(negative.message, /有限正数/)
+  const badIterations = await harness.session.remeshObject('ms-1', { iterations: 0 })
+  assert.equal(badIterations.ok, false)
+  assert.match(badIterations.message, /1–100/)
+  const badBoolean = await harness.session.remeshObject('ms-1', { preserveBoundary: 'yes' })
+  assert.equal(badBoolean.ok, false)
+  assert.match(badBoolean.message, /布尔值/)
+  assert.equal(harness.calls.length, beforeInvalid, '非法参数零请求')
+})
+
+test('重网格错误：400 field / 404 / 422 / 503 原文进结果，零写入', async () => {
+  const cases = [
+    {
+      status: 400,
+      code: 'mesh-invalid-parameter',
+      message: 'targetEdgeLength 必须是有限正数（实际是 -1）',
+      field: 'targetEdgeLength',
+    },
+    { status: 404, code: 'mesh-not-found', message: '网格 mesh-1 不存在或已 dispose' },
+    { status: 422, code: 'mesh-not-manifold', message: '输入网格有 3 条非流形边' },
+    { status: 503, code: 'mesh-unavailable', message: '网格内核不可用：wasm 装载失败' },
+  ]
+  for (const spec of cases) {
+    const document = makeDocument([cubeMesh('ms-1')])
+    const geo = makeFakeGeoSession()
+    const error = {
+      code: spec.code,
+      message: spec.message,
+    }
+    if (spec.field !== undefined) error.field = spec.field
+    const harness = makeHarness({
+      document,
+      geoSession: geo,
+      overrides: {
+        [GEO_MESH_ENDPOINTS.remesh]: () => ({
+          status: spec.status,
+          body: { ok: false, error },
+        }),
+      },
+    })
+    await harness.session.sync(document)
+    const result = await harness.session.remeshObject('ms-1', { targetEdgeLength: 0.25 })
+    assert.equal(result.ok, false, `${spec.status} 失败`)
+    assert.equal(result.status, spec.status)
+    assert.equal(result.code, spec.code)
+    assert.equal(result.message, spec.message, `${spec.status} message 原样`)
+    if (spec.field !== undefined) assert.equal(result.field, spec.field)
+    assert.equal(
+      geo.calls.filter((call) => call.method === 'update').length,
+      0,
+      `${spec.status} 不写文档`,
+    )
+    assert.equal(harness.callsTo(GEO_MESH_ENDPOINTS.read).length, 0, `${spec.status} 不读几何`)
+  }
+
+  // 成功响应缺少 info.meshId：当坏响应处理，不写文档。
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const bad = makeHarness({
+    document,
+    geoSession: geo,
+    overrides: {
+      [GEO_MESH_ENDPOINTS.remesh]: () => ({
+        status: 200,
+        body: { ok: true, info: {} },
+      }),
+    },
+  })
+  await bad.session.sync(document)
+  const rejected = await bad.session.remeshObject('ms-1', { targetEdgeLength: 0.25 })
+  assert.equal(rejected.ok, false)
+  assert.equal(rejected.code, 'mesh-invalid-response')
+  assert.equal(geo.calls.filter((call) => call.method === 'update').length, 0)
 })

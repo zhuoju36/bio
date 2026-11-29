@@ -107,6 +107,7 @@ import {
   openLayerNewDialog,
   openMeshBooleanDialog,
   openMeshExportDialog,
+  openMeshRemeshDialog,
   openMeshSimplifyDialog,
   openMovePointDialog,
   openPointDialog,
@@ -148,6 +149,7 @@ import {
   formatNumber,
   formatVolume,
   layerRows,
+  meshAverageEdgeLength,
   selectionSummary,
 } from './geo-model.js'
 import { GEO_PANEL_STYLES, createGeoObjectsPanel } from './geo-panel.js'
@@ -2193,6 +2195,19 @@ export default {
           meshSession,
           objectId: object.id,
           triangleCount: object.triangleCount,
+        })
+      },
+      remeshMesh: async () => {
+        const target = meshEditTargets(1)
+        if (target.error !== undefined) return { ok: false, message: target.error }
+        const object = target.objects[0]
+        return openMeshRemeshDialog(api, {
+          meshSession,
+          objectId: object.id,
+          triangleCount: object.triangleCount,
+          // 默认目标边长 = 当前网格平均边长（与内核缺省同一口径）；算不出来
+          // 时留空，对话框提示「0/留空=自动」，不猜数。
+          averageEdgeLength: meshAverageEdgeLength(object),
         })
       },
       repairMesh: async () => {

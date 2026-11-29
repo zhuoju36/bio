@@ -26,6 +26,7 @@ import {
   createGeoLayerCommands,
   createGeoMeshCommands,
   createGeoPickController,
+  formatMeshRemeshNotice,
   curveEditUnavailableReason,
   findCoincidentPoint,
   geoPointCount,
@@ -34,6 +35,8 @@ import {
   meshSelectionReason,
   parseMeshBooleanOp,
   parseMeshExportFormat,
+  parseMeshRemeshIterations,
+  parseMeshRemeshTargetEdgeLength,
   parseMeshSimplifyRatio,
   parseSplitParameters,
   projectToCurveTarget,
@@ -1640,6 +1643,7 @@ function meshHarness(selectedIds = []) {
       importMesh: action('importMesh'),
       booleanMeshes: action('booleanMeshes'),
       simplifyMesh: action('simplifyMesh'),
+      remeshMesh: action('remeshMesh'),
       repairMesh: action('repairMesh'),
       measureMesh: action('measureMesh'),
       exportMesh: action('exportMesh'),
@@ -1657,7 +1661,7 @@ function meshHarness(selectedIds = []) {
   }
 }
 
-test('网格命令表：六个固定 id/标题/组/顺序，未加载/忙一律禁用', () => {
+test('网格命令表：七个固定 id/标题/组/顺序，未加载/忙一律禁用', () => {
   const { commands } = meshHarness()
   assert.deepEqual(
     commands.map((command) => [
@@ -1671,6 +1675,7 @@ test('网格命令表：六个固定 id/标题/组/顺序，未加载/忙一律�
       ['cad3d.geo.mesh-import', '导入网格…', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-boolean', '网格布尔…', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-simplify', '减面…', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-remesh', '重网格…', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-repair', '修复网格', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-measure', '测量网格', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-export', '导出网格…', 'model', 'cad3d-geo-mesh', '网格'],
@@ -1678,7 +1683,7 @@ test('网格命令表：六个固定 id/标题/组/顺序，未加载/忙一律�
   )
   assert.deepEqual(
     commands.map((command) => command.order),
-    [300, 310, 320, 330, 340, 350],
+    [300, 310, 320, 325, 330, 340, 350],
   )
   assert.ok(
     commands.every((command) => typeof command.icon === 'string' && command.icon.includes('<svg')),
@@ -1730,6 +1735,17 @@ test('网格选择原因：数量与类型不足都给可改文案', () => {
     ['ms-2', 'ms-1'],
     '选择顺序仍在 selectedMeshObjects 里保留',
   )
+  // 锁定层上的选中网格（快照可能在锁定前建立）：命令层直接给锁定原因。
+  const lockedDocument = makeMeshDocument()
+  lockedDocument.layers[0].locked = true
+  const locked = makeState({
+    document: lockedDocument,
+    selectedId: 'ms-1',
+    selectedIds: ['ms-1'],
+  })
+  assert.match(meshSelectionReason(locked, 1), /在锁定图层上，不能编辑/)
+  const busy = makeState({ document: makeMeshDocument(), busy: true })
+  assert.match(meshSelectionReason(busy, 1), /正在执行几何操作/)
 })
 
 test('网格命令启用：布尔恰 2、其余恰 1；运行转给注入动作', async () => {
@@ -1738,6 +1754,7 @@ test('网格命令启用：布尔恰 2、其余恰 1；运行转给注入动作'
   assert.match(one.byId('cad3d.geo.mesh-boolean').disabledReason(), /需要恰好 2 个网格/)
   for (const id of [
     'cad3d.geo.mesh-simplify',
+    'cad3d.geo.mesh-remesh',
     'cad3d.geo.mesh-repair',
     'cad3d.geo.mesh-measure',
     'cad3d.geo.mesh-export',
@@ -1752,9 +1769,10 @@ test('网格命令启用：布尔恰 2、其余恰 1；运行转给注入动作'
 
   await two.byId('cad3d.geo.mesh-boolean').run()
   await two.byId('cad3d.geo.mesh-simplify').run()
+  await two.byId('cad3d.geo.mesh-remesh').run()
   await two.byId('cad3d.geo.mesh-import').run()
-  assert.deepEqual(two.calls, ['booleanMeshes', 'simplifyMesh', 'importMesh'])
-  assert.equal(two.refreshed.length, 3)
+  assert.deepEqual(two.calls, ['booleanMeshes', 'simplifyMesh', 'remeshMesh', 'importMesh'])
+  assert.equal(two.refreshed.length, 4)
 })
 
 test('网格 payload/参数：布尔 op 白名单、减面 0.05–0.95、导出三格式', () => {
@@ -1782,6 +1800,53 @@ test('网格 payload/参数：布尔 op 白名单、减面 0.05–0.95、导出�
   assert.match(parseMeshSimplifyRatio('0.96').message, /0\.05–0\.95/)
   assert.match(parseMeshSimplifyRatio('').message, /不能为空/)
   assert.match(parseMeshSimplifyRatio('abc').message, /不是有效数字/)
+})
+
+test('重网格参数：目标边长 0/留空=自动；迭代 1–100 整数；越界给可改文案', () => {
+  assert.deepEqual(parseMeshRemeshTargetEdgeLength(''), { ok: true, value: undefined })
+  assert.deepEqual(parseMeshRemeshTargetEdgeLength('   '), { ok: true, value: undefined })
+  assert.deepEqual(parseMeshRemeshTargetEdgeLength('0'), { ok: true, value: undefined })
+  assert.deepEqual(parseMeshRemeshTargetEdgeLength('0.25'), { ok: true, value: 0.25 })
+  assert.deepEqual(parseMeshRemeshTargetEdgeLength('2'), { ok: true, value: 2 })
+  assert.equal(parseMeshRemeshTargetEdgeLength('-0.25').ok, false)
+  assert.match(parseMeshRemeshTargetEdgeLength('-0.25').message, /必须大于 0/)
+  assert.match(parseMeshRemeshTargetEdgeLength('abc').message, /不是有效数字/)
+  assert.match(parseMeshRemeshTargetEdgeLength('Infinity').message, /不是有效数字/)
+
+  assert.deepEqual(parseMeshRemeshIterations('5'), { ok: true, value: 5 })
+  assert.deepEqual(parseMeshRemeshIterations(' 1 '), { ok: true, value: 1 })
+  assert.deepEqual(parseMeshRemeshIterations('100'), { ok: true, value: 100 })
+  assert.match(parseMeshRemeshIterations('').message, /不能为空/)
+  assert.match(parseMeshRemeshIterations('0').message, /1–100 的整数/)
+  assert.match(parseMeshRemeshIterations('101').message, /1–100 的整数/)
+  assert.match(parseMeshRemeshIterations('5.5').message, /1–100 的整数/)
+  assert.match(parseMeshRemeshIterations('abc').message, /不是有效数字/)
+})
+
+test('重网格提示：三角数 → 目标 → 体积；warnings 只带首条与总数', () => {
+  assert.equal(
+    formatMeshRemeshNotice({
+      beforeTriangleCount: 12,
+      triangleCount: 240,
+      targetEdgeLength: 0.25,
+      info: { triangleCount: 240, volume: 0.998413 },
+      warnings: [],
+    }),
+    '重网格 12 → 240 三角，目标 0.25 m，体积 0.998 m³。',
+  )
+  assert.equal(
+    formatMeshRemeshNotice({
+      beforeTriangleCount: 12,
+      triangleCount: 240,
+      info: { triangleCount: 240, volume: 1 },
+      warnings: ['体积误差 3.17% 超过 1%', '第二条不该出现'],
+    }),
+    '重网格 12 → 240 三角，目标 自动，体积 1.000 m³；警告 1/2：体积误差 3.17% 超过 1%。',
+  )
+  assert.equal(
+    formatMeshRemeshNotice({ triangleCount: 8, targetEdgeLength: 0.5 }),
+    '重网格 8 三角，目标 0.5 m。',
+  )
 })
 
 test('3dm 交换命令：导入/导出调用 action；失败原文由命令包装器弹出', async () => {
