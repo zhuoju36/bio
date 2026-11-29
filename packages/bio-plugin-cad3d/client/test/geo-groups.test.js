@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { selectionSpecReason } from '../geo-command-session.js'
 import {
   GROUP_COMMAND_IDS,
   GROUP_COPY_SUFFIX,
@@ -263,10 +264,44 @@ test('编组命令表：三条命令的 id/分组/启用原因与失败上报', 
     ['编组…', '取消编组', '选择同组'],
   )
   assert.equal(commands.every((command) => command.group === 'cad3d-edit'), true)
-  assert.equal(commands[0].enabled(), false)
-  assert.match(commands[0].disabledReason(), /至少 2/)
-  assert.equal(commands[1].enabled(), true)
-  assert.equal(commands[2].enabled(), true)
+  // C1：可用性只看 loaded/busy，选择写在 selection 元数据里；编组只选 1 个
+  // 对象时按钮仍可点，进入选择阶段后会要求至少 2 个。
+  assert.equal(commands.every((command) => command.enabled() === true), true)
+  assert.equal(commands.every((command) => command.disabledReason() === ''), true)
+  assert.equal(commands[0].selection.min, 2)
+  assert.equal(commands[0].selection.action, '编组')
+  assert.equal(commands[1].selection.action, '取消编组')
+  assert.equal(commands[2].selection.action, '选择同组')
+  assert.equal(typeof commands[1].selection.check, 'function')
+  assert.equal(typeof commands[2].selection.check, 'function')
   await commands[2].run()
   assert.deepEqual(reports, ['选择同组失败'])
+})
+
+test('编组选择元数据：无选择也可用，组员 check 在选择阶段拒绝无组对象', () => {
+  const document = fixture()
+  const commands = createGeoGroupCommands({
+    getState: () => selectionState(document, []),
+    notify: () => {},
+    actions: { dialog: () => ({ ok: true }), ungroup: () => ({ ok: true }), selectGroup: () => ({ ok: true }) },
+  })
+  assert.equal(commands.every((command) => command.enabled() === true), true)
+
+  const byId = (id) => commands.find((command) => command.id === id)
+  const ungroup = byId(GROUP_COMMAND_IDS.ungroup)
+  const state = selectionState(document, [])
+  // pt-1 在「组A」里：通过；pt-4 没有组：拒绝并要求重选。
+  assert.equal(selectionSpecReason(state, ['pt-1'], ungroup.selection), null)
+  assert.match(
+    selectionSpecReason(state, ['pt-4'], ungroup.selection),
+    /不在任何组里/,
+  )
+  assert.match(
+    selectionSpecReason(state, [], byId(GROUP_COMMAND_IDS.group).selection),
+    /请选择几何对象/,
+  )
+  assert.match(
+    selectionSpecReason(state, ['pt-1'], byId(GROUP_COMMAND_IDS.group).selection),
+    /至少选择 2 个/,
+  )
 })
