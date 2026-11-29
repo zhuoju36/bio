@@ -353,6 +353,19 @@ const LAYOUT = [
   },
   {
     tab: 'mesh',
+    group: 'cad3d-mesh-cleanup',
+    groupLabel: '清理',
+    commands: [
+      'cad3d.geo.mesh-weld',
+      'cad3d.geo.mesh-unweld',
+      'cad3d.geo.mesh-cleanup',
+      'cad3d.geo.mesh-normals',
+      'cad3d.geo.mesh-fill-holes',
+      'cad3d.geo.mesh-boundary',
+    ],
+  },
+  {
+    tab: 'mesh',
     group: 'cad3d-mesh-inspect',
     groupLabel: '查看',
     commands: ['cad3d.geo.mesh-measure'],

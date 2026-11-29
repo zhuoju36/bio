@@ -14,6 +14,12 @@
  * | `POST /api/mesh/simplify` | `simplify(meshId, options)` |
  * | `POST /api/mesh/remesh` | `remesh(meshId, options)`（M5c 各向同性，产新 id） |
  * | `POST /api/mesh/repair` | `repair(meshId)` |
+ * | `POST /api/mesh/weld` | `weld(meshId, {tolerance, angleDeg})`（M1 按角度焊接） |
+ * | `POST /api/mesh/unweld` | `unweld(meshId, {mode, angleDeg, edges})`（M1 拆分） |
+ * | `POST /api/mesh/cleanup` | `cleanup(meshId)`（M1 删退化/重复面） |
+ * | `POST /api/mesh/normals` | `normals(meshId, mode)`（M1 unify / flip） |
+ * | `POST /api/mesh/fill-holes` | `fillHoles(meshId, {maxBoundaryEdges})`（M1 补小洞） |
+ * | `POST /api/mesh/boundary` | `boundary(meshId)`（M1 边界边/边界环，只读） |
  * | `POST /api/mesh/measure` | `measure(meshId)` |
  * | `POST /api/mesh/export` | `exportMesh(meshId, format)` → base64 |
  * | `POST /api/mesh/import` | `importMesh(format, bytes)` |
@@ -41,21 +47,30 @@
 
 import { decodeBase64, encodeBase64 } from '@zhuoju36/bio-solid'
 import {
+  MAX_FILL_EDGES,
   MESH_BOOLEAN_OPS,
   MESH_FORMATS,
+  MESH_NORMAL_MODES,
+  MESH_UNWELD_MODES,
   buildMeshData,
   errorFromUnknown,
   httpStatusOf,
   messageOf,
 } from '@zhuoju36/bio-mesh'
 import type {
+  FillHolesOptions,
   MeshBooleanOp,
   MeshData,
+  MeshEditStats,
   MeshFormat,
   MeshKernel,
   MeshKernelError,
+  MeshNormalMode,
+  MeshUnweldMode,
   RemeshOptions,
   SimplifyOptions,
+  UnweldOptions,
+  WeldOptions,
 } from '@zhuoju36/bio-mesh'
 import { GEO_MESH_MAX_BYTES, decodeMeshBase64 } from '@zhuoju36/bio-geo'
 
@@ -80,6 +95,12 @@ export type MeshAction =
   | 'simplify'
   | 'remesh'
   | 'repair'
+  | 'weld'
+  | 'unweld'
+  | 'cleanup'
+  | 'normals'
+  | 'fill-holes'
+  | 'boundary'
   | 'measure'
   | 'export'
   | 'import'
@@ -126,6 +147,12 @@ export interface MeshService {
   simplify(body: unknown): Promise<MeshApiResponse>
   remesh(body: unknown): Promise<MeshApiResponse>
   repair(body: unknown): Promise<MeshApiResponse>
+  weld(body: unknown): Promise<MeshApiResponse>
+  unweld(body: unknown): Promise<MeshApiResponse>
+  cleanup(body: unknown): Promise<MeshApiResponse>
+  normals(body: unknown): Promise<MeshApiResponse>
+  fillHoles(body: unknown): Promise<MeshApiResponse>
+  boundary(body: unknown): Promise<MeshApiResponse>
   measure(body: unknown): Promise<MeshApiResponse>
   exportMesh(body: unknown): Promise<MeshApiResponse>
   importMesh(body: unknown): Promise<MeshApiResponse>
@@ -538,6 +565,178 @@ function parseRemeshOptions(body: Record<string, unknown>): Parsed<RemeshOptions
   return { ok: true, value: options }
 }
 
+/* ─────────────────── M1 编辑参数（P246） ─────────────────── */
+
+/**
+ * 焊接参数：`tolerance` 非负有限数、`angleDeg` 在 `(0, 180]`。
+ *
+ * 与 `bio-mesh` 的 `weldMeshByAngle` 同一口径；HTTP 先判一次是为了让坏请求
+ * 连 wasm 都不装载（400 在 `mesh-invalid-parameter` 族里带 field）。
+ */
+function parseWeldOptions(body: Record<string, unknown>): Parsed<WeldOptions> {
+  const options: { tolerance?: number; angleDeg?: number } = {}
+  const tolerance = body['tolerance']
+  if (tolerance !== undefined) {
+    if (typeof tolerance !== 'number' || !Number.isFinite(tolerance) || tolerance < 0) {
+      return {
+        ok: false,
+        response: badRequest(`tolerance 必须是非负有限数（实际是 ${String(tolerance)}）`, 'tolerance'),
+      }
+    }
+    options.tolerance = tolerance
+  }
+  const angleDeg = body['angleDeg']
+  if (angleDeg !== undefined) {
+    if (
+      typeof angleDeg !== 'number' ||
+      !Number.isFinite(angleDeg) ||
+      angleDeg <= 0 ||
+      angleDeg > 180
+    ) {
+      return {
+        ok: false,
+        response: badRequest(
+          `angleDeg 必须在 (0, 180] 度内（实际是 ${String(angleDeg)}）`,
+          'angleDeg',
+        ),
+      }
+    }
+    options.angleDeg = angleDeg
+  }
+  return { ok: true, value: options }
+}
+
+/** 拆分模式白名单收窄；未知模式回 400 而不是让内核做一次无意义调用。 */
+function parseUnweldMode(value: unknown): MeshUnweldMode | null {
+  if (typeof value !== 'string') return null
+  return (MESH_UNWELD_MODES as readonly string[]).includes(value)
+    ? (value as MeshUnweldMode)
+    : null
+}
+
+/**
+ * 拆分参数：`mode` 缺省 angle；angle 模式接受 `angleDeg`；edges 模式必须
+ * 给至少一条合法顶点对。边下标是否越界由内核的纯函数判（那里知道顶点数），
+ * 这里只挡形状问题。
+ */
+function parseUnweldOptions(body: Record<string, unknown>): Parsed<UnweldOptions> {
+  const rawMode = body['mode'] === undefined ? 'angle' : body['mode']
+  const mode = parseUnweldMode(rawMode)
+  if (mode === null) {
+    return {
+      ok: false,
+      response: badRequest(
+        `mode 必须是 ${MESH_UNWELD_MODES.join(' / ')} 之一（实际是 ${String(rawMode)}）`,
+        'mode',
+      ),
+    }
+  }
+  const options: { mode: MeshUnweldMode; angleDeg?: number; edges?: [number, number][] } = { mode }
+  const angleDeg = body['angleDeg']
+  if (angleDeg !== undefined) {
+    if (
+      typeof angleDeg !== 'number' ||
+      !Number.isFinite(angleDeg) ||
+      angleDeg <= 0 ||
+      angleDeg > 180
+    ) {
+      return {
+        ok: false,
+        response: badRequest(
+          `angleDeg 必须在 (0, 180] 度内（实际是 ${String(angleDeg)}）`,
+          'angleDeg',
+        ),
+      }
+    }
+    options.angleDeg = angleDeg
+  }
+  if (mode === 'edges') {
+    const edges = body['edges']
+    if (!Array.isArray(edges) || edges.length === 0) {
+      return {
+        ok: false,
+        response: badRequest('按选中边拆分需要至少一条边（edges 不能为空）', 'edges'),
+      }
+    }
+    const parsedEdges: [number, number][] = []
+    for (let index = 0; index < edges.length; index += 1) {
+      const edge = edges[index]
+      if (!Array.isArray(edge) || edge.length !== 2) {
+        return {
+          ok: false,
+          response: badRequest(
+            `edges[${index}] 必须是 [顶点A, 顶点B] 两个整数`,
+            `edges[${index}]`,
+          ),
+        }
+      }
+      const a = edge[0]
+      const b = edge[1]
+      if (
+        typeof a !== 'number' ||
+        typeof b !== 'number' ||
+        !Number.isInteger(a) ||
+        !Number.isInteger(b) ||
+        a < 0 ||
+        b < 0
+      ) {
+        return {
+          ok: false,
+          response: badRequest(
+            `edges[${index}] 必须是两个非负整数顶点下标`,
+            `edges[${index}]`,
+          ),
+        }
+      }
+      parsedEdges.push([a, b])
+    }
+    options.edges = parsedEdges
+  }
+  return { ok: true, value: options }
+}
+
+/** 补洞参数：`maxBoundaryEdges` 是 3..MAX_FILL_EDGES 的整数。 */
+function parseFillHolesOptions(body: Record<string, unknown>): Parsed<FillHolesOptions> {
+  const options: { maxBoundaryEdges?: number } = {}
+  const max = body['maxBoundaryEdges']
+  if (max !== undefined) {
+    if (typeof max !== 'number' || !Number.isInteger(max) || max < 3 || max > MAX_FILL_EDGES) {
+      return {
+        ok: false,
+        response: badRequest(
+          `maxBoundaryEdges 必须是 3..${MAX_FILL_EDGES} 的整数（实际是 ${String(max)}）`,
+          'maxBoundaryEdges',
+        ),
+      }
+    }
+    options.maxBoundaryEdges = max
+  }
+  return { ok: true, value: options }
+}
+
+/** 法向模式：unify / flip 白名单。 */
+function parseNormalMode(body: Record<string, unknown>): Parsed<MeshNormalMode> {
+  const value = body['mode']
+  if (typeof value !== 'string' || !(MESH_NORMAL_MODES as readonly string[]).includes(value)) {
+    return {
+      ok: false,
+      response: badRequest(
+        `mode 必须是 ${MESH_NORMAL_MODES.join(' / ')} 之一（实际是 ${String(value)}）`,
+        'mode',
+      ),
+    }
+  }
+  return { ok: true, value: value as MeshNormalMode }
+}
+
+/** 编辑路由的响应：`{ok, info, stats}`；meshId 在 info 里。 */
+function editSuccess(result: {
+  readonly info: unknown
+  readonly stats: MeshEditStats
+}): MeshApiResponse {
+  return success({ info: result.info, stats: result.stats })
+}
+
 /** base64 → 字节；坏 base64 在网格族里回 400 `mesh-invalid-parameter`。 */
 function decodeBytes(value: unknown, field: string): Parsed<Uint8Array> {
   if (typeof value !== 'string' || value.length === 0) {
@@ -631,6 +830,64 @@ export function createMeshService(provider: MeshKernelProvider): MeshService {
     return withKernel(async (kernel) => success({ result: await kernel.repair(meshId.value) }))
   }
 
+  async function weld(body: unknown): Promise<MeshApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const meshId = parseMeshId(body)
+    if (!meshId.ok) return meshId.response
+    const options = parseWeldOptions(body)
+    if (!options.ok) return options.response
+    return withKernel(async (kernel) =>
+      editSuccess(await kernel.weld(meshId.value, options.value)),
+    )
+  }
+
+  async function unweld(body: unknown): Promise<MeshApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const meshId = parseMeshId(body)
+    if (!meshId.ok) return meshId.response
+    const options = parseUnweldOptions(body)
+    if (!options.ok) return options.response
+    return withKernel(async (kernel) =>
+      editSuccess(await kernel.unweld(meshId.value, options.value)),
+    )
+  }
+
+  async function cleanup(body: unknown): Promise<MeshApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const meshId = parseMeshId(body)
+    if (!meshId.ok) return meshId.response
+    return withKernel(async (kernel) => editSuccess(await kernel.cleanup(meshId.value)))
+  }
+
+  async function normals(body: unknown): Promise<MeshApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const meshId = parseMeshId(body)
+    if (!meshId.ok) return meshId.response
+    const mode = parseNormalMode(body)
+    if (!mode.ok) return mode.response
+    return withKernel(async (kernel) =>
+      editSuccess(await kernel.normals(meshId.value, mode.value)),
+    )
+  }
+
+  async function fillHoles(body: unknown): Promise<MeshApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const meshId = parseMeshId(body)
+    if (!meshId.ok) return meshId.response
+    const options = parseFillHolesOptions(body)
+    if (!options.ok) return options.response
+    return withKernel(async (kernel) =>
+      editSuccess(await kernel.fillHoles(meshId.value, options.value)),
+    )
+  }
+
+  async function boundary(body: unknown): Promise<MeshApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const meshId = parseMeshId(body)
+    if (!meshId.ok) return meshId.response
+    return withKernel(async (kernel) => success({ boundary: await kernel.boundary(meshId.value) }))
+  }
+
   async function measure(body: unknown): Promise<MeshApiResponse> {
     if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
     const meshId = parseMeshId(body)
@@ -673,7 +930,24 @@ export function createMeshService(provider: MeshKernelProvider): MeshService {
     return withKernel(async (kernel) => success({ disposed: await kernel.disposeMesh(meshId.value) }))
   }
 
-  return { create, boolean, simplify, remesh, repair, measure, exportMesh, importMesh, read, dispose }
+  return {
+    create,
+    boolean,
+    simplify,
+    remesh,
+    repair,
+    weld,
+    unweld,
+    cleanup,
+    normals,
+    fillHoles,
+    boundary,
+    measure,
+    exportMesh,
+    importMesh,
+    read,
+    dispose,
+  }
 }
 
 /** 未知路径/操作/方法：统一 404 `mesh-unknown-route`。 */
@@ -694,6 +968,12 @@ const ROUTES: readonly MeshAction[] = [
   'simplify',
   'remesh',
   'repair',
+  'weld',
+  'unweld',
+  'cleanup',
+  'normals',
+  'fill-holes',
+  'boundary',
   'measure',
   'export',
   'import',
@@ -702,7 +982,8 @@ const ROUTES: readonly MeshAction[] = [
 ]
 
 const ROUTES_HINT =
-  '只提供 POST /api/mesh、/boolean、/simplify、/remesh、/repair、/measure、/export、/import、/read、/dispose'
+  '只提供 POST /api/mesh、/boolean、/simplify、/remesh、/repair、/weld、/unweld、' +
+  '/cleanup、/normals、/fill-holes、/boundary、/measure、/export、/import、/read、/dispose'
 
 /** 判定 `POST /api/mesh[...]`；非 POST 与未知子路径都回 404。 */
 export function resolveMeshRoute(method: string, pathname: string): MeshRoute {
@@ -747,6 +1028,18 @@ export async function dispatchMeshAction(
       return service.remesh(body)
     case 'repair':
       return service.repair(body)
+    case 'weld':
+      return service.weld(body)
+    case 'unweld':
+      return service.unweld(body)
+    case 'cleanup':
+      return service.cleanup(body)
+    case 'normals':
+      return service.normals(body)
+    case 'fill-holes':
+      return service.fillHoles(body)
+    case 'boundary':
+      return service.boundary(body)
     case 'measure':
       return service.measure(body)
     case 'export':

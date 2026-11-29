@@ -142,6 +142,20 @@ const ICONS = {
     svg('<path d="M3 14l11-11 4 4-11 11H3v-4z"/><path d="M7 10l2 2M10 7l2 2M13 4l2 2"/>'),
   'mesh-export':
     svg('<path d="M12 3v12"/><path d="M8 11l4 4 4-4"/><path d="M4 17v3h16v-3"/>'),
+  // P246/M1 编辑：焊接（两点并一）、拆分（一点分多）、清理（扫）、法向（箭头）、
+  // 补洞（破面闭合）、边界（虚线圈）。
+  'mesh-weld':
+    svg('<path d="M4 12h5M15 12h5"/><circle cx="9" cy="12" r="2"/><circle cx="15" cy="12" r="2"/><path d="M11 5h2M11 19h2"/>'),
+  'mesh-unweld':
+    svg('<path d="M4 12h6M14 12h6"/><circle cx="10" cy="12" r="2"/><circle cx="14" cy="12" r="2"/><path d="M12 4v4M12 16v4"/>'),
+  'mesh-cleanup':
+    svg('<path d="M4 18l7-14 9 6"/><path d="M6 21h12"/><path d="M14 3l2 3M10 6l2 3"/>'),
+  'mesh-normals':
+    svg('<path d="M5 19L19 5"/><path d="M19 9V5h-4"/><path d="M9 19h.5M13 19h.5M17 19h.5"/>'),
+  'mesh-fill-holes':
+    svg('<path d="M4 6h16v12H4z"/><path d="M9 11h6v4H9z" stroke-dasharray="2 2"/><path d="M12 8v1M12 17v1"/>'),
+  'mesh-boundary':
+    svg('<path d="M5 7h14v10H5z" stroke-dasharray="3 2"/><path d="M5 17l3-3M19 7l-3 3"/><circle cx="5" cy="7" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="17" r="1.4" fill="currentColor" stroke="none"/>'),
 }
 
 const POINT_COUNT_NEEDED = Object.freeze({
@@ -599,6 +613,12 @@ export function meshSelectionReason(state, required) {
  *   simplifyMesh: () => Promise<object>,
  *   remeshMesh: () => Promise<object>,
  *   repairMesh: () => Promise<object>,
+ *   weldMesh: () => Promise<object>,
+ *   unweldMesh: () => Promise<object>,
+ *   cleanupMesh: () => Promise<object>,
+ *   normalsMesh: () => Promise<object>,
+ *   fillHolesMesh: () => Promise<object>,
+ *   boundaryMesh: () => Promise<object>,
  *   measureMesh: () => Promise<object>,
  *   exportMesh: () => Promise<object>,
  * }} options.actions
@@ -682,6 +702,42 @@ export function createGeoMeshCommands({ getState, notify, refreshRibbon, actions
     {
       required: 1,
       hint: '恰选 1 个网格，内核焊接重复顶点/删退化三角/统一朝向；有变化才更新文档',
+    }),
+    command('cad3d.geo.mesh-weld', '焊接网格…', 331, 'mesh-weld', () =>
+      actions.weldMesh(),
+    {
+      required: 1,
+      hint: '恰选 1 个网格，按角度合并重合顶点（先预览，确认后一条 undo）',
+    }),
+    command('cad3d.geo.mesh-unweld', '拆分网格…', 332, 'mesh-unweld', () =>
+      actions.unweldMesh(),
+    {
+      required: 1,
+      hint: '恰选 1 个网格，按二面角或选中边拆开（先预览，确认后一条 undo）',
+    }),
+    command('cad3d.geo.mesh-cleanup', '清理网格', 333, 'mesh-cleanup', () =>
+      actions.cleanupMesh(),
+    {
+      required: 1,
+      hint: '恰选 1 个网格，删除退化/重复三角形与孤立顶点（先预览，确认后一条 undo）',
+    }),
+    command('cad3d.geo.mesh-normals', '网格法向…', 334, 'mesh-normals', () =>
+      actions.normalsMesh(),
+    {
+      required: 1,
+      hint: '恰选 1 个网格，统一朝向或整体翻转法向（先预览，确认后一条 undo）',
+    }),
+    command('cad3d.geo.mesh-fill-holes', '补洞…', 335, 'mesh-fill-holes', () =>
+      actions.fillHolesMesh(),
+    {
+      required: 1,
+      hint: '恰选 1 个网格，用中心扇形补小边界环（先预览，确认后一条 undo）',
+    }),
+    command('cad3d.geo.mesh-boundary', '提取边界', 336, 'mesh-boundary', () =>
+      actions.boundaryMesh(),
+    {
+      required: 1,
+      hint: '恰选 1 个网格，只读提取边界边/边界环并在视口高亮（不改几何）',
     }),
     command('cad3d.geo.mesh-measure', '测量网格', 340, 'mesh-measure', () =>
       actions.measureMesh(),

@@ -271,3 +271,75 @@ test('mesh.select-mode：顶点/边/面三档解析、别名与非法参数', ()
   assert.match(formatOptionFamilyHelp('msm'), /网格子对象模式/)
   assert.match(formatOptionsIndex(), /mesh\.select-mode vertex\|edge\|face/)
 })
+
+test('M1 网格编辑命令族：预览/应用/取消与角度/边/上限参数', () => {
+  // 六个命令族的单动作（不带参数 = 预览/只读提取）。
+  for (const [input, family, action] of [
+    ['mesh.weld', 'mesh.weld', 'preview'],
+    ['weld', 'mesh.weld', 'preview'],
+    ['mesh.unweld', 'mesh.unweld', 'preview'],
+    ['unweld', 'mesh.unweld', 'preview'],
+    ['mesh.cleanup', 'mesh.cleanup', 'preview'],
+    ['cleanup', 'mesh.cleanup', 'preview'],
+    ['mesh.normals', 'mesh.normals', 'preview'],
+    ['normals', 'mesh.normals', 'preview'],
+    ['mesh.fillholes', 'mesh.fillholes', 'preview'],
+    ['fillholes', 'mesh.fillholes', 'preview'],
+    ['mesh.boundary', 'mesh.boundary', 'boundary'],
+  ]) {
+    const parsed = parse(input)
+    assert.equal(parsed.kind, 'option', input)
+    assert.equal(parsed.family, family, input)
+    assert.equal(parsed.action, action, input)
+  }
+
+  for (const [input, family, action, values] of [
+    ['mesh.weld apply', 'mesh.weld', 'apply', {}],
+    ['weld cancel', 'mesh.weld', 'cancel', {}],
+    ['mesh.weld angle 30', 'mesh.weld', 'angle', { angleDeg: 30 }],
+    ['weld a 180', 'mesh.weld', 'angle', { angleDeg: 180 }],
+    ['mesh.unweld edges', 'mesh.unweld', 'edges', {}],
+    ['unweld angle 60', 'mesh.unweld', 'angle', { angleDeg: 60 }],
+    ['mesh.cleanup apply', 'mesh.cleanup', 'apply', {}],
+    ['mesh.normals unify', 'mesh.normals', 'unify', {}],
+    ['normals flip', 'mesh.normals', 'flip', {}],
+    ['mesh.fillholes max 32', 'mesh.fillholes', 'max', { maxBoundaryEdges: 32 }],
+    ['fillholes m 8', 'mesh.fillholes', 'max', { maxBoundaryEdges: 8 }],
+  ]) {
+    const parsed = parse(input)
+    assert.equal(parsed.kind, 'option', input)
+    assert.equal(parsed.family, family, input)
+    assert.equal(parsed.action, action, input)
+    assert.deepEqual(parsed.values, values, input)
+  }
+
+  // 非法角度/上限/未知选项：invalid + usage，且不执行。
+  for (const [input, pattern] of [
+    ['mesh.weld angle 0', /0–180/],
+    ['mesh.weld angle 181', /0–180/],
+    ['mesh.weld angle abc', /不是有效数字/],
+    ['mesh.fillholes max 2', /3–4096/],
+    ['mesh.fillholes max 3.5', /3–4096/],
+    ['mesh.weld preview extra', /不接受参数/],
+  ]) {
+    const parsed = parse(input)
+    assert.equal(parsed.kind, 'invalid', input)
+    assert.match(parsed.message, pattern, input)
+  }
+
+  // 帮助：?mesh.weld 列出用法与全部选项；? 索引里出现六条命令族。
+  const help = formatOptionFamilyHelp('mesh.weld')
+  assert.match(help, /mesh\.weld \[preview\|apply\|cancel\|angle/)
+  assert.match(help, /焊接角度/)
+  const index = formatOptionsIndex()
+  for (const usage of [
+    'mesh.weld [preview|apply|cancel|angle',
+    'mesh.unweld [preview|apply|cancel|angle',
+    'mesh.cleanup [preview|apply|cancel]',
+    'mesh.normals [preview|apply|cancel|unify|flip]',
+    'mesh.fillholes [preview|apply|cancel|max',
+    'mesh.boundary',
+  ]) {
+    assert.ok(index.includes(usage), usage)
+  }
+})

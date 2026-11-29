@@ -44,6 +44,22 @@ export {
 } from './repair.ts'
 export { remeshMesh } from './remesh.ts'
 export type { RemeshOptions, RemeshResult } from './remesh.ts'
+export {
+  DEFAULT_FILL_MAX_EDGES,
+  DEFAULT_UNWELD_ANGLE,
+  DEFAULT_WELD_ANGLE,
+  MAX_FILL_EDGES,
+  cleanupMesh,
+  editMeshNormals,
+  extractBoundary,
+  fillMeshHoles,
+  flipMeshNormals,
+  unifyMeshNormals,
+  unweldMeshByAngle,
+  unweldMeshEdges,
+  weldMeshByAngle,
+} from './edit.ts'
+export type { CleanupOutcome, FillHolesOutcome, MeshEditOutcome } from './edit.ts'
 export type {
   DegenerateResult,
   OrientResult,

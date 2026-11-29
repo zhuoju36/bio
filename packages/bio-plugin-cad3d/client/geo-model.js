@@ -2134,6 +2134,7 @@ export function meshStatsOf(def) {
       : {
           edgeCount: topology.edgeCount,
           boundaryEdgeCount: topology.boundaryEdgeCount,
+          boundaryLoopCount: topology.boundaryLoopCount,
           nonManifoldEdgeCount: topology.nonManifoldEdgeCount,
         }),
     bounds: meshBoundsOf(def),
@@ -2854,6 +2855,9 @@ export function describeObject(document, id, extras = {}) {
       if (Number.isFinite(stats.edgeCount)) summary.edgeCount = stats.edgeCount
       if (Number.isFinite(stats.boundaryEdgeCount)) {
         summary.boundaryEdgeCount = stats.boundaryEdgeCount
+      }
+      if (Number.isFinite(stats.boundaryLoopCount)) {
+        summary.boundaryLoopCount = stats.boundaryLoopCount
       }
       if (Number.isFinite(stats.nonManifoldEdgeCount)) {
         summary.nonManifoldEdgeCount = stats.nonManifoldEdgeCount

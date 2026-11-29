@@ -74,7 +74,8 @@ export function buildMeshTopology(positions, indices) {
       existing.count += 1
       return
     }
-    const edge = { index: edges.length, a: low, b: high, count: 1 }
+    // `from`/`to` 只在 count===1（边界边）时用于串环；重复出现后不再有向。
+    const edge = { index: edges.length, a: low, b: high, count: 1, from: a, to: b }
     edgeByKey.set(key, edge)
     edges.push(edge)
   }
@@ -113,8 +114,50 @@ export function buildMeshTopology(positions, indices) {
     edgeCount: edges.length,
     boundaryEdgeCount,
     nonManifoldEdgeCount,
+    boundaryLoopCount: countBoundaryLoops(edges),
     edges,
   }
+}
+
+/**
+ * 边界边首尾相连的封闭环数（面板“边界环”一行）。
+ *
+ * 与 `bio-mesh` 的 `extractBoundary` 同一套串环规则：只用只被 1 个三角形使用的
+ * 有向边，沿 `to → from` 找下一条；串不回起点的开链（非流形边界）不计入环数，
+ * 但仍计入 `boundaryEdgeCount`——两个数字合起来告诉用户"边界有多碎"。
+ */
+function countBoundaryLoops(edges) {
+  const outgoing = new Map()
+  const boundary = []
+  for (const edge of edges) {
+    if (edge.count !== 1) continue
+    const index = boundary.length
+    boundary.push({ from: edge.from, to: edge.to })
+    const list = outgoing.get(edge.from)
+    if (list === undefined) outgoing.set(edge.from, [index])
+    else list.push(index)
+  }
+  const used = new Uint8Array(boundary.length)
+  let loops = 0
+  for (let seed = 0; seed < boundary.length; seed += 1) {
+    if (used[seed] === 1) continue
+    const first = boundary[seed]
+    const start = first.from
+    let current = seed
+    let closed = false
+    while (current !== undefined && used[current] === 0) {
+      used[current] = 1
+      const edge = boundary[current]
+      if (edge.to === start) {
+        closed = true
+        break
+      }
+      const candidates = outgoing.get(edge.to) ?? []
+      current = candidates.find((candidate) => used[candidate] === 0)
+    }
+    if (closed) loops += 1
+  }
+  return loops
 }
 
 /** 按顶点对查边索引：三角形边（可能没有 edgeIndex）→ 拓扑稳定索引。 */

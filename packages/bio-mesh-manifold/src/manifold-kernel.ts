@@ -25,14 +25,18 @@ import {
   MESH_BOOLEAN_OPS,
   MESH_FORMATS,
   buildMeshData,
+  cleanupMesh,
   cloneMesh,
   compactMesh,
   computeArea,
   computeBounds,
   computeVolume,
   decodeText,
+  editMeshNormals,
   encodeText,
   errorFromUnknown,
+  extractBoundary,
+  fillMeshHoles,
   isManifold,
   isMeshKernelError,
   meshError,
@@ -43,24 +47,34 @@ import {
   remeshMesh,
   removeDegenerateTriangles,
   repairMesh,
+  unweldMeshByAngle,
+  unweldMeshEdges,
   validateMeshData,
+  weldMeshByAngle,
   weldVertices,
   writeObj,
   writePly,
   writeStlAscii,
 } from '@zhuoju36/bio-mesh'
 import type {
+  FillHolesOptions,
   MeshBooleanOp,
+  MeshBoundary,
   MeshData,
+  MeshEditOutcome,
+  MeshEditResult,
   MeshExportResult,
   MeshFormat,
   MeshId,
   MeshInfo,
   MeshKernel,
   MeshMeasure,
+  MeshNormalMode,
   MeshRepairResult,
   RemeshOptions,
   SimplifyOptions,
+  UnweldOptions,
+  WeldOptions,
 } from '@zhuoju36/bio-mesh'
 
 /** 实现标识（写进溯源；版本与 package.json 的精确锁定一致）。 */
@@ -208,6 +222,57 @@ export class ManifoldMeshKernel implements MeshKernel {
       nonManifoldEdges: repaired.stats.nonManifoldEdges,
       manifold: repaired.stats.manifold,
     }
+  }
+
+  /**
+   * M1 编辑族（P246）：全部产生**新** id，输入网格保留。
+   *
+   * 纯函数已经做完参数校验与几何决策；这里只负责"存结果 + 报 info + 回传统计"，
+   * 并把意外异常归一化成 `mesh-operation-failed`（参数错误保持 400 原样）。
+   */
+  async weld(id: MeshId, options?: WeldOptions): Promise<MeshEditResult> {
+    return this.edit(id, (mesh) => weldMeshByAngle(mesh, options))
+  }
+
+  async unweld(id: MeshId, options?: UnweldOptions): Promise<MeshEditResult> {
+    return this.edit(id, (mesh) => {
+      if (options?.mode === 'edges') {
+        return unweldMeshEdges(mesh, options.edges ?? [])
+      }
+      return unweldMeshByAngle(mesh, options?.angleDeg)
+    })
+  }
+
+  async cleanup(id: MeshId): Promise<MeshEditResult> {
+    return this.edit(id, (mesh) => cleanupMesh(mesh))
+  }
+
+  async fillHoles(id: MeshId, options?: FillHolesOptions): Promise<MeshEditResult> {
+    return this.edit(id, (mesh) => fillMeshHoles(mesh, options))
+  }
+
+  async normals(id: MeshId, mode: MeshNormalMode): Promise<MeshEditResult> {
+    return this.edit(id, (mesh) => editMeshNormals(mesh, mode))
+  }
+
+  async boundary(id: MeshId): Promise<MeshBoundary> {
+    this.ensureOpen()
+    return extractBoundary(this.getMesh(id))
+  }
+
+  /** 编辑公共路径：取输入 → 纯函数 → 存新网格；参数错误原样抛，其余归一化。 */
+  private edit(id: MeshId, run: (mesh: MeshData) => MeshEditOutcome): MeshEditResult {
+    this.ensureOpen()
+    const source = this.getMesh(id)
+    let outcome: MeshEditOutcome
+    try {
+      outcome = run(source)
+    } catch (error) {
+      if (isMeshKernelError(error)) throw error
+      throw errorFromUnknown(error, 'mesh-operation-failed', '网格编辑失败', 'meshId')
+    }
+    const info = this.storeMesh(outcome.mesh)
+    return { meshId: info.meshId, info, stats: outcome.stats }
   }
 
   async measure(id: MeshId): Promise<MeshMeasure> {
