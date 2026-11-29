@@ -200,7 +200,7 @@ function pointMaterial(color, size, opacity = 0.95) {
  * @param {object} session 几何会话（subscribe/getState）
  * @param {object} view `viewport.js` 暴露的 `{scene,camera,renderer,domElement,controls,requestRender,addBoundsProvider}`
  * @param {{
- *   onPick?: (hit: {id:string, kind:string, distance:number}|null) => void,
+ *   onPick?: (hit: {id:string, kind:string, distance:number}|null, modifiers:object, pointer:{clientX:number, clientY:number}) => void,
  *   onDoubleClick?: () => void,
  *   onKeyDown?: (event: KeyboardEvent) => void,
  *   surfaceSession?: {subscribe: Function, get: Function},
@@ -211,6 +211,7 @@ function pointMaterial(color, size, opacity = 0.95) {
  *   project: (id:string) => {x:number, y:number}|null,
  *   setPicking: (on:boolean) => void,
  *   pickAt: (clientX:number, clientY:number) => object|null,
+ *   pickCPlanePoint: (clientX:number, clientY:number) => object|null,
  *   setHint: (text:string) => void,
  *   setCPlane: (plane:object) => object,
  *   getCPlane: () => object,
@@ -229,6 +230,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       project: () => null,
       setPicking() {},
       pickAt: () => null,
+      pickCPlanePoint: () => null,
       setHint() {},
       setCPlane: () => normalizeCPlane(options.cplane ?? WORLD_CPLANE),
       getCPlane: () => normalizeCPlane(options.cplane ?? WORLD_CPLANE),
@@ -1785,6 +1787,29 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     return { x: rect.left + projected.x, y: rect.top + projected.y }
   }
 
+  /**
+   * 屏幕点 → **当前工作平面**交点（三点设置工作平面用）。
+   *
+   * 与捕捉无关：命令层要求“没点中已有点时，用光标射线与本平面求交”，
+   * 不能依赖捕捉开关/类型，否则关掉网格捕捉就没法在空白处点任意点。
+   *
+   * @param {number} clientX
+   * @param {number} clientY
+   * @returns {{point:[number,number,number], u:number, v:number, distance:number}|null}
+   */
+  function pickCPlanePoint(clientX, clientY) {
+    const ray = pointerRay(clientX, clientY)
+    if (ray === null) return null
+    const hit = pickRayToCPlane(cplane, ray)
+    if (hit === null) return null
+    return {
+      point: [...hit.point],
+      u: hit.u,
+      v: hit.v,
+      distance: hit.distance,
+    }
+  }
+
   function setPicking(on) {
     element.classList.toggle('bio-cad3d-picking', on === true)
   }
@@ -2195,10 +2220,14 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         // 点中 Gumball 但没拖动：这是一次普通点击，不能被手柄吞掉。
         // 选中中心与某个点重合时（如圆心/端点），必须能改选到那个点。
         const hit = pickAt(event.clientX, event.clientY)
-        options.onPick?.(hit, {
-          additive: event.ctrlKey === true || event.metaKey === true,
-          append: event.shiftKey === true,
-        })
+        options.onPick?.(
+          hit,
+          {
+            additive: event.ctrlKey === true || event.metaKey === true,
+            append: event.shiftKey === true,
+          },
+          { clientX: event.clientX, clientY: event.clientY },
+        )
       }
       event.preventDefault?.()
       return
@@ -2243,10 +2272,14 @@ export function createGeoViewportOverlay(session, view, options = {}) {
             snap: { type: snapHit.type, point: [...snapHit.point] },
           }
     if (pickHit !== null) hideSnap()
-    options.onPick?.(pickHit, {
-      additive: event.ctrlKey === true || event.metaKey === true,
-      append: event.shiftKey === true,
-    })
+    options.onPick?.(
+      pickHit,
+      {
+        additive: event.ctrlKey === true || event.metaKey === true,
+        append: event.shiftKey === true,
+      },
+      { clientX: event.clientX, clientY: event.clientY },
+    )
   }
 
   /** 指针离开画布：捕捉标记不能留在原地（它代表“当前指针位置”）。 */
@@ -2393,6 +2426,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     projectPoint,
     setPicking,
     pickAt,
+    // 三点设置工作平面：屏幕点 → 当前工作平面交点（不经过捕捉）。
+    pickCPlanePoint,
     setHint,
     // M7/P195：框选（调试验收可绕过真实鼠标）与 Gumball 状态（页面 CSS 坐标）。
     selectByRect,
