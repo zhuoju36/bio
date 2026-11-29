@@ -1616,7 +1616,7 @@ export function openMeshBooleanDialog(api, options = {}) {
   const shell = openDialogShell(api, {
     id: GEO_MESH_BOOLEAN_DIALOG_ID,
     title: '网格布尔',
-    description: `a = ${labelOf(first)}，b = ${labelOf(second)}；顺序按对象列表。`,
+    description: `a = ${labelOf(first)}，b = ${labelOf(second)}；顺序按选择（第一组 = a、第二组 = b）。`,
     dialogKind: 'mesh-boolean',
     actionText: '网格布尔',
     hintText:

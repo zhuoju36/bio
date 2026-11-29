@@ -47,7 +47,7 @@ import {
 import { createGeoCommands } from './geo-commands.js'
 import {
   createGeoCommandSelection,
-  selectionSpecReason,
+  selectionPlanReason,
 } from './geo-command-session.js'
 import { createGeoDrawCommands } from './geo-draw-commands.js'
 import { createGeoDrawController } from './geo-draw.js'
@@ -3319,6 +3319,9 @@ export default {
       setSelection: (ids) => {
         geoSession.selectMany(ids)
       },
+      // C2：子对象（面/边/顶点）选择是另一套会话；命令选择阶段只读快照，
+      // 绝不清空它——否则「选边拆分网格」这类输入会在命令启动时被抹掉。
+      getSubSelection: () => subSelection.snapshot(),
       setPrompt: (prompt) => commandDockTab?.setPrompt?.(prompt),
       clearPrompt: () => commandDockTab?.clearPrompt?.(),
       getViewport: () => geoOverlay,
@@ -3679,7 +3682,10 @@ export default {
       booleanMeshes: async () => {
         const target = meshEditTargets(2)
         if (target.error !== undefined) return { ok: false, message: target.error }
-        const [first, second] = target.ordered
+        // C2：布尔的两组输入按**选择顺序**（第一组 = a、第二组 = b）。多组
+        // awaitSelection 完成时把两组按顺序写回 selectedIds，这里直接用选择
+        // 顺序，命令行的 a/b 仍是文档列表顺序（预览/应用走另一条路径）。
+        const [first, second] = target.objects
         return openMeshBooleanDialog(api, {
           meshSession,
           meshes: [
@@ -7031,7 +7037,9 @@ export default {
             return originalRun()
           }
           const state = geoSession.getState()
-          if (selectionSpecReason(state, selectedObjectIds(state), spec) === null) {
+          // C2：`selection` 可以是单组（旧口径）或多组计划（布尔第一组/第二组、
+          // 按曲线修剪的曲面+切割曲线）。两者共用同一份判定。
+          if (selectionPlanReason(state, selectedObjectIds(state), spec) === null) {
             return originalRun()
           }
           // 同一时刻只允许一个交互会话消费指针/键盘。
@@ -7045,7 +7053,7 @@ export default {
           return selectionController.start({
             commandId: command.id,
             title,
-            spec,
+            plan: spec,
             run: () => originalRun(),
           })
         },
@@ -7562,8 +7570,11 @@ export default {
       let cancelled = false
       try {
         // P242：选择阶段先取消（零写入、恢复进入前选择）。
+        // P254/C2：多组选择时 Esc 先回退上一组，第 1 组再取消；两者都不写文档。
         if (selectionController?.isActive?.() === true) {
-          selectionController.cancel()
+          const handled = selectionController.previous?.()
+          cancelled = handled !== false && handled !== null && handled !== undefined
+          if (cancelled !== true) selectionController.cancel()
           cancelled = true
         }
       } catch {
@@ -8132,17 +8143,23 @@ export default {
       api.refreshRibbon?.()
       // P200/P240：文档/选择变化后，子对象指向的对象若已删除/被过滤掉，就删掉
       // 对应子选择——状态栏不能显示一个点不中的子对象。
-      const state = geoSession.getState()
-      const snapshot = subSelection.snapshot()
-      if (snapshot.selections.length > 0) {
-        const objects = state.document?.objects ?? []
-        const selected = new Set(state.selectedIds)
-        const kept = snapshot.selections.filter((selection) => {
-          const object = objects.find((candidate) => candidate?.id === selection.objectId)
-          return object !== undefined && selected.has(selection.objectId)
-        })
-        if (kept.length !== snapshot.selections.length) {
-          subSelection.setSelections(kept)
+      // P254/C2：命令选择阶段（awaitSelection 多组）会临时改写选择（推进到
+      // 下一组时清空/只留本组），这**不是**用户放弃了子对象。此时保留子选择，
+      // 让面/边/顶点仍可作为正在执行的命令的输入；会话结束/取消后选择恢复，
+      // 下一次真实选择变化仍会走同一套清理。
+      if (selectionController?.isActive?.() !== true) {
+        const state = geoSession.getState()
+        const snapshot = subSelection.snapshot()
+        if (snapshot.selections.length > 0) {
+          const objects = state.document?.objects ?? []
+          const selected = new Set(state.selectedIds)
+          const kept = snapshot.selections.filter((selection) => {
+            const object = objects.find((candidate) => candidate?.id === selection.objectId)
+            return object !== undefined && selected.has(selection.objectId)
+          })
+          if (kept.length !== snapshot.selections.length) {
+            subSelection.setSelections(kept)
+          }
         }
       }
       // P172：文档变化 → 曲面内核对账。签名没变时零请求；删除对象/换文档会
