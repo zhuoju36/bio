@@ -4193,7 +4193,8 @@ export default {
       const target = typeof rawTarget === 'string' ? rawTarget.trim() : ''
       const aliases = commandLineAliases()
       if (target === '') {
-        const rows = rankCommandCandidates('', commandLineCatalog(), { aliases })
+        // 空 needle 默认不弹补全下拉，帮助要的是全量表：显式 all。
+        const rows = rankCommandCandidates('', commandLineCatalog(), { aliases, all: true })
         return `${formatOptionsIndex()}\n\n${formatCommandHelp(rows)}`
       }
       const family = commandFamilyOf(target)
