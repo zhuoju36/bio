@@ -1,8 +1,8 @@
-# P194 AI 可调用 CAD 工具（阶段 1：曲线/变换/图层/选择）真机验收（2026-11-29T01:05:03.264Z）
+# P194 AI 可调用 CAD 工具（阶段 1：曲线/变换/图层/选择）真机验收（2026-11-29T01:11:16.380Z）
 
 端口 5260；DATA_DIR /tmp/p194-acc-data；BIO_PROFILE=arch-scheme
 
-演示服务 PID=3682135（端口 5260，数据 /tmp/p194-acc-data）
+演示服务 PID=3689329（端口 5260，数据 /tmp/p194-acc-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5260
 PASS 演示服务与三维内核就绪：200
 PASS API 建点 pt-1 (0,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
