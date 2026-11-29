@@ -27,6 +27,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { clickCommand as clickRibbonCommand } from './ribbon-helper.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -170,7 +171,6 @@ try {
   await page.waitForSelector('.bio-cad3d-viewport', { timeout: 120000 })
   await page.waitForSelector('.bio-geo-panel', { timeout: 120000 })
   await page.waitForFunction(() => window.__cad3dGeo !== undefined, null, { timeout: 120000 })
-  await page.locator('.bio-shell-ribbon-tab[data-tab="model"]').first().click()
   expect(true, '三维视口 + 几何面板 + 调试钩子已挂载')
 
   const geoState = () => page.evaluate(() => window.__cad3dGeo.state())
@@ -184,7 +184,7 @@ try {
   const commandInput = page.locator('[data-role="cad3d-commandline"]')
   const commandOutput = page.locator('.bio-cad3d-commandline-output')
   const ribbon = (id) => page.locator(`.bio-shell-ribbon-button[data-command="${id}"]`)
-  const clickCommand = (id) => ribbon(id).click()
+  const clickCommand = (id) => clickRibbonCommand(page, id)
   const canvasBox = () =>
     page.evaluate(() => {
       const rect = document.querySelector('canvas.bio-cad3d-canvas').getBoundingClientRect()

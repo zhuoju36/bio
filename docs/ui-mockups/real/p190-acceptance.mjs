@@ -22,6 +22,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { clickCommand as clickRibbonCommand } from './ribbon-helper.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -211,7 +212,6 @@ try {
   await page.waitForSelector('canvas.bio-cad3d-canvas', { timeout: 120000 })
   await page.waitForSelector('.bio-geo-panel', { timeout: 120000 })
   await page.waitForFunction(() => window.__cad3dGeo !== undefined, null, { timeout: 120000 })
-  await page.locator('.bio-shell-ribbon-tab[data-tab="model"]').first().click()
   await waitUntil(
     async () => (await page.evaluate(() => window.__cad3dGeo.state())).loaded === true,
     '几何会话加载',
@@ -230,13 +230,11 @@ try {
     })
   }
   const commandLocator = (id) => page.locator(`[data-command="${id}"]`)
-  /** 切到「视图」页签做一次 zoom-extents，再回建模页签（截图能看见几何）。 */
+  const clickCommand = (id) => clickRibbonCommand(page, id)
+  /** 用「视图 → 适应窗口」把几何框进视口（helper 负责切页签）。 */
   const fitView = async () => {
-    await page.locator('.bio-shell-ribbon-tab[data-tab="view"]').first().click()
-    await commandLocator('cad3d.view.fit').click()
+    await clickRibbonCommand(page, 'cad3d.view.fit')
     await wait(400)
-    await page.locator('.bio-shell-ribbon-tab[data-tab="model"]').first().click()
-    await wait(200)
   }
   const screenshot = async (name) => {
     await fitView()
@@ -267,7 +265,7 @@ try {
   )
   const objectsBeforeJoin = (await docObjects()).length
   const depthBeforeJoin = (await geoState()).history.depth
-  await commandLocator('cad3d.geo.join').click()
+  await clickCommand('cad3d.geo.join')
   await waitUntil(
     async () =>
       (await docObjects()).filter((object) => object.kind === 'polyline').length === 1 &&
@@ -337,7 +335,7 @@ try {
   await waitUntil(async () => (await geoState()).selectedIds.length === 3, '选中三条共端点直线')
   const objectsBeforeBranch = (await docObjects()).length
   const depthBeforeBranch = (await geoState()).history.depth
-  await commandLocator('cad3d.geo.join').click()
+  await clickCommand('cad3d.geo.join')
   await waitUntil(async () => /分叉/.test(await toasts()), '分叉错误提示', 30000)
   const branchToast = await toasts()
   expect(/有 3 条线相连（分叉）/.test(branchToast), '分叉错误说明端点相连条数', branchToast)
@@ -364,7 +362,7 @@ try {
   const objectsBeforeProject = (await docObjects()).length
   const idsBeforeProject = new Set((await docObjects()).map((object) => object.id))
   const depthBeforeProject = (await geoState()).history.depth
-  await commandLocator('cad3d.geo.project-to-curve').click()
+  await clickCommand('cad3d.geo.project-to-curve')
   await waitUntil(
     async () => (await docObjects()).length === objectsBeforeProject + 1,
     '投影创建 1 个点',
@@ -403,7 +401,7 @@ try {
   const depthBeforeRepeat = (await geoState()).history.depth
   await selectMany([ids.points.p5, ids.circle])
   await waitUntil(async () => (await geoState()).selectedIds.length === 2, '重新选中点与圆')
-  await commandLocator('cad3d.geo.project-to-curve').click()
+  await clickCommand('cad3d.geo.project-to-curve')
   await waitUntil(async () => /重合/.test(await toasts()), '重复投影提示已有点重合', 60000)
   expect(
     (await docObjects()).length === afterProject.length,

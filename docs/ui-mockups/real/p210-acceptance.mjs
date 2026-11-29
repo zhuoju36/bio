@@ -22,6 +22,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { activateTabForCommand } from './ribbon-helper.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -325,7 +326,7 @@ try {
   await wait(400)
 
   /* ───────── ② 命令注册 + 快捷键复制 ───────── */
-  await page.locator('.bio-shell-ribbon-tab[data-tab="model"]').first().click()
+  await activateTabForCommand(page, 'cad3d.edit.copy-clipboard')
   await wait(300)
   // 功能区很长：把剪贴板按钮滚进可视区，截图里能直接看到「编辑」组。
   await page

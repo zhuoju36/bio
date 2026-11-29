@@ -10,6 +10,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { clickCommand as clickRibbonCommand } from './ribbon-helper.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -210,13 +211,12 @@ try {
   await page.waitForSelector('canvas.bio-cad3d-canvas', { timeout: 120000 })
   await page.waitForSelector('.bio-geo-panel', { timeout: 120000 })
   await page.waitForFunction(() => window.__cad3dGeo !== undefined, null, { timeout: 120000 })
-  await page.locator('.bio-shell-ribbon-tab[data-tab="model"]').first().click()
 
   const geoState = () => page.evaluate(() => window.__cad3dGeo.state())
   const docObjects = () => page.evaluate(() => window.__cad3dGeo.state().document.objects)
   const surfaceStates = () => page.evaluate(() => window.__cad3dGeo.surfaceState())
   const project = (id) => page.evaluate((objectId) => window.__cad3dGeo.project(objectId), id)
-  const clickCommand = (id) => page.locator(`[data-command="${id}"]`).click()
+  const clickCommand = (id) => clickRibbonCommand(page, id)
   const toasts = async () =>
     (await page.locator('.bio-toast').allInnerTexts().catch(() => [])).join(' | ')
   const propsText = async () =>
@@ -249,11 +249,10 @@ try {
   // 文档同步到 UI
   await page.evaluate(() => window.__cad3dGeo.session.load())
   await waitUntil(async () => (await docObjects()).length === 23, 'UI 同步 23 个点')
-  // 视图命令在「视图」页签：把所有点框进视口，再回建模页签。
+  // 视图命令在「视图」页签：把所有点框进视口（helper 负责切页签）。
   await page.locator('.bio-shell-ribbon-tab[data-tab="view"]').first().click()
   await clickCommand('cad3d.view.fit')
   await wait(400)
-  await page.locator('.bio-shell-ribbon-tab[data-tab="model"]').first().click()
   await wait(200)
 
   // 命令存在且启用（23 个点满足全部门槛）

@@ -22,6 +22,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { clickCommand as clickRibbonCommand } from './ribbon-helper.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -186,7 +187,6 @@ try {
   await page.waitForSelector('canvas.bio-cad3d-canvas', { timeout: 180000 })
   await page.waitForSelector('.bio-geo-panel', { timeout: 180000 })
   await page.waitForFunction(() => window.__cad3dGeo !== undefined, null, { timeout: 180000 })
-  await page.locator('.bio-shell-ribbon-tab[data-tab="model"]').first().click()
 
   const geoState = () => page.evaluate(() => window.__cad3dGeo.state())
   const historyDepth = async () => (await geoState()).history.depth
@@ -219,9 +219,7 @@ try {
     note(`截图 ${resolve(SCREENSHOT_DIR, name)}`)
   }
   const clickCommand = async (commandId) => {
-    const button = page.locator(`.bio-shell-ribbon-button[data-command="${commandId}"]`).first()
-    await button.waitFor({ state: 'visible', timeout: 15000 })
-    await button.click()
+    await clickRibbonCommand(page, commandId)
     await wait(260)
   }
   const waitCommandEnabled = async (commandId, label) => {

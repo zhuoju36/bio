@@ -28,6 +28,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { clickCommand as clickRibbonCommand } from './ribbon-helper.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -228,9 +229,7 @@ try {
   // 状态栏项也带 data-command，必须限定在功能区按钮上（p186 踩过同样的坑）。
   const ribbon = (id) => page.locator(`.bio-shell-ribbon-button[data-command="${id}"]`)
   const clickCommand = async (id) => {
-    // 显示分析命令在「视图」页；先激活该页签再点按钮。
-    await page.locator('.bio-shell-ribbon-tab[data-tab="view"]').first().click()
-    await ribbon(id).click()
+    await clickRibbonCommand(page, id)
   }
   const fillDialog = async (param, value) => {
     await page

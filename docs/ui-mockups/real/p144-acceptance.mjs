@@ -31,6 +31,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { activateTabForCommand, clickCommand as clickRibbonCommand } from './ribbon-helper.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -420,7 +421,6 @@ try {
   const kernelReady = kernel.status === 200 && kernel.json?.ok === true
   note(`内核状态：HTTP ${kernel.status} ${kernel.text.slice(0, 180)}`)
 
-  const modelTab = page.locator('.bio-shell-ribbon-tab[data-tab="model"]').first()
   if (!kernelReady) {
     // ④ 未就绪：UI 必须显示原因、命令禁用、视口仍是空网格；内核断言全部 SKIP。
     expect(
@@ -430,7 +430,7 @@ try {
     )
     const itemText = await statusItemText(page)
     expect(/三维内核未就绪/.test(itemText), '状态栏显示「三维内核未就绪」', itemText)
-    await openTab(page, 'model')
+    await activateTabForCommand(page, 'cad3d.create.box')
     const box = page.locator('[data-command="cad3d.create.box"]')
     await box.waitFor({ state: 'attached', timeout: 30_000 })
     expect(await box.isDisabled(), '内核未就绪时「立方体 1m」禁用')
@@ -458,11 +458,11 @@ try {
     const baselineHash = hash(baseline)
     const beforeIds = bodyIdsOf(kernel.json)
 
-    await openTab(page, 'model')
+    await activateTabForCommand(page, 'cad3d.create.box')
     const boxCommand = page.locator('[data-command="cad3d.create.box"]')
     await boxCommand.waitFor({ state: 'attached', timeout: 30_000 })
     expect(!(await boxCommand.isDisabled()), '内核就绪时「立方体 1m」可用')
-    await boxCommand.click()
+    await clickRibbonCommand(page, 'cad3d.create.box')
     await waitUntil(async () => /1 体/.test(await statusItemText(page)), '状态栏显示 1 体', 30_000)
     expect(/1 体/.test(await statusItemText(page)), '状态栏「三维内核 · 1 体 · X MB」', await statusItemText(page))
     await wait(600)
@@ -487,7 +487,7 @@ try {
     // 圆柱：状态 2 体；体积≈π/4（网格化弦高近似容差 5%）。
     const beforeCylinder = bodyIdsOf((await getJson('/api/solid/status')).json)
     const cylinderCommand = page.locator('[data-command="cad3d.create.cylinder"]')
-    await cylinderCommand.click()
+    await clickRibbonCommand(page, 'cad3d.create.cylinder')
     await waitUntil(async () => /2 体/.test(await statusItemText(page)), '状态栏显示 2 体', 30_000)
     expect(/2 体/.test(await statusItemText(page)), '状态栏显示 2 体', await statusItemText(page))
     const statusAfterCylinder = await getJson('/api/solid/status')
@@ -558,7 +558,7 @@ try {
       const exportCommand = page.locator('[data-command="cad3d.export.step"]')
       expect(!(await exportCommand.isDisabled()), '有模型时「导出 STEP」可用')
       const downloadPromise = page.waitForEvent('download', { timeout: 30_000 }).catch(() => null)
-      await exportCommand.click()
+      await clickRibbonCommand(page, 'cad3d.export.step')
       const download = await downloadPromise
       if (download === null) {
         const toast = page.locator('.bio-toast').last()
@@ -575,10 +575,10 @@ try {
     }
 
     // ⑤ 删除全部：状态 0 体、画布回到空网格（与创建后不同；空场景相机未动）。
-    await openTab(page, 'model')
+    await activateTabForCommand(page, 'cad3d.delete.all')
     const deleteCommand = page.locator('[data-command="cad3d.delete.all"]')
     expect(!(await deleteCommand.isDisabled()), '有模型时「清空三维模型」可用')
-    await deleteCommand.click()
+    await clickRibbonCommand(page, 'cad3d.delete.all')
     await waitUntil(async () => /0 体/.test(await statusItemText(page)), '删除后状态栏 0 体', 30_000)
     expect(/0 体/.test(await statusItemText(page)), '删除后状态栏 0 体', await statusItemText(page))
     await wait(600)
@@ -599,7 +599,7 @@ try {
     const responsePromise = page
       .waitForResponse((response) => response.url().includes('/api/solid/import'), { timeout: 30_000 })
       .catch(() => null)
-    await importCommand.click()
+    await clickRibbonCommand(page, 'cad3d.import.step')
     const importResponse = await responsePromise
     await wait(350)
     const toast = page.locator('.bio-toast').last()

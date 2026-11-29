@@ -7,7 +7,7 @@
  * 自起演示服务（端口 5265，隔离 /tmp/p200-arch-*，BIO_PROFILE=arch-scheme）：
  *  ① API 造夹具：7 点 / 1 直线 / 1 圆 / 1 矩形面 / 1 双三角网格 + 一个「曲线层」
  *     （直线/圆归到该层）；
- *  ② 选择过滤器：对话框（12 类型勾选 + 图层下拉）保存立即生效；状态栏/面板同文案；
+ *  ② 选择过滤器：对话框（13 类型勾选 + 图层下拉）保存立即生效；状态栏/面板同文案；
  *     全选/反选/单击/框选都只选曲线；点被排除的对象「被选择过滤器排除」；
  *     按图层选择 / 按类型选择；恢复默认；
  *  ③ 隐藏/隔离：hide 后不可拾取（真实鼠标点同一位置选不中）、undo 恢复；
@@ -247,7 +247,6 @@ try {
   await page.waitForSelector('canvas.bio-cad3d-canvas', { timeout: 180000 })
   await page.waitForSelector('.bio-geo-panel', { timeout: 180000 })
   await page.waitForFunction(() => window.__cad3dGeo !== undefined, null, { timeout: 180000 })
-  await page.locator('.bio-shell-ribbon-tab[data-tab="model"]').first().click()
   const geoState = () => page.evaluate(() => window.__cad3dGeo.state())
   await waitUntil(async () => (await geoState()).loaded === true, '几何文档加载完成')
   await waitUntil(
@@ -333,16 +332,16 @@ try {
   await filterForm.waitFor({ state: 'visible', timeout: 15000 })
   expect(true, '「选择过滤器」对话框打开（data-geo-dialog="select-filter"）')
   const typeBoxes = filterForm.locator('input[data-geo-param^="type-"]')
-  expect((await typeBoxes.count()) === 12, '对话框有 12 个类型勾选框', String(await typeBoxes.count()))
+  expect((await typeBoxes.count()) === 13, '对话框有 13 个类型勾选框', String(await typeBoxes.count()))
   expect(
     (await filterForm.locator('select[data-geo-param="layer"]').count()) === 1,
     '对话框有图层下拉 data-geo-param="layer"',
   )
   let allChecked = true
-  for (let index = 0; index < 12; index += 1) {
+  for (let index = 0; index < 13; index += 1) {
     if ((await typeBoxes.nth(index).isChecked()) !== true) allChecked = false
   }
-  expect(allChecked, '默认 12 类全部勾选')
+  expect(allChecked, '默认 13 类全部勾选')
   await screenshot('p200-01-filter-dialog.png')
 
   // 只留「直线」「圆」：取消其余 10 个类型。
@@ -352,6 +351,7 @@ try {
     'arc',
     'ellipse',
     'spline',
+    'nurbs-curve',
     'trimmed-curve',
     'offset-curve',
     'planar-surface',
@@ -375,17 +375,17 @@ try {
   )
   expect(curveFilter.layerId === null, '保存后图层仍为全部')
   expect(
-    curveFilter.text === '过滤器：类型 2/12 · 图层 全部',
-    '状态文案变成 类型 2/12',
+    curveFilter.text === '过滤器：类型 2/13 · 图层 全部',
+    '状态文案变成 类型 2/13',
     curveFilter.text,
   )
   expect(
-    (await statusText('cad3d.select.filter')) === '过滤器：类型 2/12 · 图层 全部',
+    (await statusText('cad3d.select.filter')) === '过滤器：类型 2/13 · 图层 全部',
     '状态栏同步过滤器文案',
     await statusText('cad3d.select.filter'),
   )
   expect(
-    (await panelChip('geo-filter')) === '过滤器：类型 2/12 · 图层 全部',
+    (await panelChip('geo-filter')) === '过滤器：类型 2/13 · 图层 全部',
     '面板同步过滤器文案',
     await panelChip('geo-filter'),
   )
@@ -449,7 +449,7 @@ try {
   const layerFilter = await filters()
   expect(layerFilter.layerId === curveLayerId, '过滤器图层 = 曲线层', String(layerFilter.layerId))
   expect(
-    layerFilter.text === '过滤器：类型 2/12 · 图层 曲线层',
+    layerFilter.text === '过滤器：类型 2/13 · 图层 曲线层',
     '状态文案带图层名',
     layerFilter.text,
   )
@@ -707,7 +707,10 @@ const summary = [
 ]
 for (const line of summary) note(line)
 writeVerificationLog()
-process.exitCode = failed.length === 0 && fatal === null ? 0 : 1
+const exitCode = failed.length === 0 && fatal === null ? 0 : 1
+process.exitCode = exitCode
+// 内核 worker 句柄偶尔会让进程在日志写完后仍不退出；显式退出，避免验收挂死。
+process.exit(exitCode)
 
 function writeVerificationLog() {
   const text = log.join('\n') + '\n'

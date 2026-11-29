@@ -181,7 +181,6 @@ try {
     await page.waitForSelector('canvas.bio-cad3d-canvas', { timeout: 180000 })
     await page.waitForSelector('.bio-geo-panel', { timeout: 180000 })
     await page.waitForFunction(() => window.__cad3dGeo !== undefined, null, { timeout: 180000 })
-    await page.locator('.bio-shell-ribbon-tab[data-tab="model"]').first().click()
     await waitUntil(async () => (await geoState()).loaded === true, '几何文档加载完成')
   }
 

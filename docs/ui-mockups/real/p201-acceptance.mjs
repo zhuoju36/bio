@@ -22,6 +22,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { clickCommand as clickRibbonCommand } from './ribbon-helper.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -224,7 +225,6 @@ try {
   await page.waitForSelector('canvas.bio-cad3d-canvas', { timeout: 180000 })
   await page.waitForSelector('.bio-geo-panel', { timeout: 180000 })
   await page.waitForFunction(() => window.__cad3dGeo !== undefined, null, { timeout: 180000 })
-  await page.locator('.bio-shell-ribbon-tab[data-tab="model"]').first().click()
 
   const geoState = () => page.evaluate(() => window.__cad3dGeo.state())
   const docObjects = () => page.evaluate(() => window.__cad3dGeo.state().document.objects)
@@ -326,7 +326,7 @@ try {
   const beforeHash = await screenshot('p201-01-before-remesh.png', true)
 
   /* ───────── ④ 对话框参数与内联错误 ───────── */
-  await ribbon.click()
+  await clickRibbonCommand(page, 'cad3d.geo.mesh-remesh')
   await dialogForm.waitFor({ state: 'visible', timeout: 20000 })
   expect(true, '「重网格…」打开 data-geo-dialog="mesh-remesh"')
   const targetInput = dialogForm.locator('input[data-geo-param="targetEdgeLength"]')
