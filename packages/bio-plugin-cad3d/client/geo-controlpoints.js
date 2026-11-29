@@ -32,6 +32,7 @@ const KIND_LABELS = Object.freeze({
   arc: '弧',
   ellipse: '椭圆',
   spline: '样条',
+  'nurbs-curve': 'NURBS 曲线',
   'trimmed-curve': '修剪曲线',
   'offset-curve': '偏移曲线',
   'planar-surface': '矩形面',
@@ -111,6 +112,8 @@ function directPointRefs(object) {
       return [object.start, object.through, object.end].filter((id) => typeof id === 'string')
     case 'spline':
       return Array.isArray(object.fitPoints) ? object.fitPoints : []
+    case 'nurbs-curve':
+      return Array.isArray(object.controlPoints) ? object.controlPoints : []
     case 'planar-surface':
       return [object.origin, object.u, object.v].filter((id) => typeof id === 'string')
     case 'extrude-surface':
@@ -215,6 +218,21 @@ function groupsOfObject(document, object, depth) {
         ],
         editable: true,
         reason: '',
+      }
+    case 'nurbs-curve':
+      return {
+        groups: [
+          makeGroup('极点', object.controlPoints, 'curve', {
+            closed: object.periodic === true,
+            note:
+              '极点是点引用，拖动极点（点对象）会直接改变曲线；增删极点必须同步节点向量，本阶段不提供。',
+          }),
+        ],
+        // 极点不是独立拓扑：增减一个极点必须重算 knots/mults（节点插入/删除），
+        // 否则曲线形状与节点域都会变。阶段 B 先把“不可增删”如实讲清楚。
+        editable: false,
+        reason:
+          'NURBS 曲线暂不支持增删极点：插入/删除极点需要节点插入并同步 knots/mults，本阶段未实现；可拖拽已有极点或改权重。',
       }
     case 'trimmed-curve':
     case 'offset-curve': {

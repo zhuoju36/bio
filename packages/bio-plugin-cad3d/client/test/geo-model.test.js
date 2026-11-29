@@ -1326,7 +1326,7 @@ test('曲线编辑 kind：折线拾取优先级、内核白名单与 base 回溯
   assert.ok(!GEO_KERNEL_CURVE_KINDS.includes('polyline'))
   assert.deepEqual(
     [...GEO_KERNEL_CURVE_KINDS],
-    ['circle', 'arc', 'ellipse', 'spline', 'trimmed-curve', 'offset-curve'],
+    ['circle', 'arc', 'ellipse', 'spline', 'nurbs-curve', 'trimmed-curve', 'offset-curve'],
   )
   const trimmed = document.objects.find((object) => object.id === 'cv-2')
   const chained = document.objects.find((object) => object.id === 'cv-4')
