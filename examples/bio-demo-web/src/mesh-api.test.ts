@@ -548,6 +548,160 @@ describe('网格：重网格（M5c 各向同性）', () => {
   })
 })
 
+describe('网格：M2 减面目标面数 / 平滑 / 重建目标面数', () => {
+  async function createFrom(mesh: MeshData): Promise<string> {
+    const response = await service.create({
+      positions: Array.from(mesh.positions),
+      indices: Array.from(mesh.indices),
+    })
+    assert.equal(response.status, 200)
+    return infoOf(response).meshId
+  }
+
+  test('simplify targetTriangleCount：256 → 约 64 三角，统计回显 before/target/after', async () => {
+    const meshId = await createFrom(cylinderMesh(64))
+    const response = await service.simplify({ meshId, targetTriangleCount: 64 })
+    assert.equal(response.status, 200)
+    const info = infoOf(response)
+    const stats = response.body['stats'] as {
+      beforeTriangles: number
+      afterTriangles: number
+      targetTriangles: number
+      resultError: number
+    }
+    assert.equal(stats.beforeTriangles, 256)
+    assert.equal(stats.targetTriangles, 64)
+    assert.equal(stats.afterTriangles, info.triangleCount)
+    assert.ok(
+      Math.abs(info.triangleCount - 64) / 64 < 0.25,
+      `实际 ${info.triangleCount} 应接近 64`,
+    )
+    assert.equal(info.manifold, true)
+    assert.ok(Number.isFinite(stats.resultError))
+    // 源网格保留。
+    assert.equal(measureOf(await service.measure({ meshId })).triangleCount, 256)
+  })
+
+  test('simplify 比例与面数互斥；面数非正整数 → 400 + 精确 field', async () => {
+    const meshId = await createCube()
+    const both = await service.simplify({ meshId, targetRatio: 0.5, targetTriangleCount: 6 })
+    assert.equal(both.status, 400)
+    assert.equal(errorOf(both).field, 'targetTriangleCount')
+    for (const targetTriangleCount of [0, -1, 2.5, '8']) {
+      const response = await service.simplify({ meshId, targetTriangleCount })
+      assert.equal(response.status, 400, String(targetTriangleCount))
+      assert.equal(errorOf(response).code, 'mesh-invalid-parameter')
+      assert.equal(errorOf(response).field, 'targetTriangleCount')
+    }
+  })
+
+  test('smooth：拉普拉斯/陶宾、保边界/保特征开关与统计形状', async () => {
+    const planeId = await createFrom(gridPlane(4, 2))
+    const smooth = await service.smooth({ meshId: planeId, iterations: 3, preserveFeatures: false })
+    assert.equal(smooth.status, 200)
+    const info = infoOf(smooth)
+    const stats = smooth.body['stats'] as {
+      method: string
+      iterations: number
+      movedVertices: number
+      pinnedBoundaryVertices: number
+      maxDisplacement: number
+      manifold: boolean
+    }
+    assert.equal(stats.method, 'laplacian')
+    assert.equal(stats.iterations, 3)
+    assert.equal(info.triangleCount, 16, '平滑不改拓扑')
+    assert.equal(stats.pinnedBoundaryVertices, 12, '4×2 平面边界 12 个顶点')
+    assert.equal(stats.manifold, false, '开口平面仍非流形')
+    assert.ok(Number.isFinite(stats.maxDisplacement))
+
+    const taubin = await service.smooth({ meshId: planeId, method: 'taubin', iterations: 2 })
+    assert.equal(taubin.status, 200)
+    assert.equal((taubin.body['stats'] as { method: string }).method, 'taubin')
+
+    // 立方体保特征：8 个顶点全钉住，体积 1。
+    const cubeId = await createCube()
+    const cubeSmooth = await service.smooth({ meshId: cubeId, iterations: 5 })
+    assert.equal(cubeSmooth.status, 200)
+    const cubeStats = cubeSmooth.body['stats'] as {
+      movedVertices: number
+      pinnedFeatureVertices: number
+      volumeBefore: number
+      volumeAfter: number
+    }
+    assert.equal(cubeStats.pinnedFeatureVertices, 8)
+    assert.equal(cubeStats.movedVertices, 0)
+    close(cubeStats.volumeAfter, 1)
+    assert.equal(measureOf(await service.measure({ meshId: cubeId })).triangleCount, 12)
+  })
+
+  test('smooth 参数矩阵 → 400 + 精确 field', async () => {
+    const meshId = await createCube()
+    const invalid: readonly { body: Record<string, unknown>; field: string }[] = [
+      { body: { method: 'bilateral' }, field: 'method' },
+      { body: { iterations: 0 }, field: 'iterations' },
+      { body: { iterations: 101 }, field: 'iterations' },
+      { body: { iterations: 1.5 }, field: 'iterations' },
+      { body: { factor: 0 }, field: 'factor' },
+      { body: { factor: 1.5 }, field: 'factor' },
+      { body: { preserveBoundary: 1 }, field: 'preserveBoundary' },
+      { body: { preserveFeatures: 'on' }, field: 'preserveFeatures' },
+      { body: { featureAngleDeg: 0 }, field: 'featureAngleDeg' },
+    ]
+    for (const { body, field } of invalid) {
+      const response = await service.smooth({ meshId, ...body })
+      assert.equal(response.status, 400, field)
+      assert.equal(errorOf(response).field, field)
+    }
+    const notFound = await service.smooth({ meshId: 'mesh-999999' })
+    assert.equal(notFound.status, 404)
+    assert.equal(errorOf(notFound).code, 'mesh-not-found')
+  })
+
+  test('remesh targetTriangleCount：目标 96 → 实际接近、统计回显目标与换算边长', async () => {
+    const meshId = await createCube()
+    const response = await service.remesh({ meshId, targetTriangleCount: 96 })
+    assert.equal(response.status, 200)
+    const info = infoOf(response)
+    const stats = response.body['stats'] as {
+      beforeTriangles: number
+      afterTriangles: number
+      targetTriangleCount: number | null
+      targetEdgeLength: number
+      iterations: number
+      warnings: string[]
+    }
+    assert.equal(stats.beforeTriangles, 12)
+    assert.equal(stats.targetTriangleCount, 96)
+    assert.equal(stats.afterTriangles, info.triangleCount)
+    assert.ok(
+      Math.abs(stats.targetEdgeLength - Math.sqrt(24 / (Math.sqrt(3) * 96))) < 1e-6,
+      `换算边长 ${stats.targetEdgeLength}`,
+    )
+    assert.ok(
+      Math.abs(info.triangleCount - 96) / 96 < 0.25,
+      `实际 ${info.triangleCount} 应接近 96`,
+    )
+    assert.equal(info.manifold, true)
+    assert.ok(Array.isArray(stats.warnings))
+  })
+
+  test('remesh 目标边长与目标面数互斥；路由包含 /smooth', async () => {
+    const meshId = await createCube()
+    const both = await service.remesh({
+      meshId,
+      targetEdgeLength: 0.25,
+      targetTriangleCount: 96,
+    })
+    assert.equal(both.status, 400)
+    assert.equal(errorOf(both).field, 'targetTriangleCount')
+    assert.deepEqual(resolveMeshRoute('POST', '/api/mesh/smooth'), {
+      kind: 'action',
+      action: 'smooth',
+    })
+  })
+})
+
 describe('网格：M1 编辑（weld / unweld / cleanup / normals / fill-holes / boundary）', () => {
   async function createFrom(mesh: MeshData): Promise<string> {
     const response = await service.create({
