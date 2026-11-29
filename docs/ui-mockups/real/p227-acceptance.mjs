@@ -238,7 +238,8 @@ try {
     JSON.parse((await page.evaluate((key) => localStorage.getItem(key), LAYOUT_KEY)) ?? '{}')
   const leftDisplay = () => page.locator('.bio-col.is-left').evaluate((el) => getComputedStyle(el).display)
   const rightDisplay = () => page.locator('.bio-col.is-right').evaluate((el) => getComputedStyle(el).display)
-  const propsText = async () => (await page.locator('.bio-geo-props').innerText()).replace(/\n/g, ' | ')
+  const propsText = async () =>
+    (await page.locator('.bio-geo-panel .bio-geo-props').first().innerText()).replace(/\n/g, ' | ')
 
   /* ───────── ③ 顶部 / 页签 / 首屏结构 ───────── */
   expect((await page.locator('[data-role="project-browser"]').count()) === 1, '左栏 data-role=project-browser')
@@ -279,7 +280,11 @@ try {
   expect((await page.locator('.bio-geo-panel').count()) === 1, '右栏 .bio-geo-panel 仍在')
   expect((await page.locator('.bio-geo-panel [data-geo-object]').count()) === 0, '右栏已移除对象列表')
   expect((await page.locator('.bio-geo-panel [data-geo-layer]').count()) === 0, '右栏已移除图层列表')
-  expect((await page.locator('.bio-geo-panel .bio-geo-props').count()) === 1, '右栏保留属性区 .bio-geo-props')
+  expect(
+    (await page.locator('.bio-geo-panel .bio-geo-props:not([data-role="geo-measurement"])').count()) === 1,
+    '右栏保留属性区 .bio-geo-props',
+  )
+  expect((await page.locator('[data-role="geo-measurement"]').count()) === 1, '右栏保留 P217 只读测量区')
   expect((await page.locator('.bio-geo-panel .bio-geo-panel-title').innerText()) === '属性', '右栏标题为「属性」')
 
   /* ───────── ⑤ 搜索 / 筛选 ───────── */

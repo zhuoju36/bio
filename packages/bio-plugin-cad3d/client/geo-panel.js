@@ -187,6 +187,11 @@ export const GEO_PANEL_STYLES = `
   padding: var(--bio-space-2) var(--bio-space-3) var(--bio-space-3);
   border-top: 1px solid var(--bio-line);
 }
+.bio-geo-measurement {
+  margin-top: var(--bio-space-2);
+  padding-top: var(--bio-space-2);
+  border-top: 1px solid var(--bio-line);
+}
 .bio-geo-props-title {
   margin: 0 0 var(--bio-space-1);
   color: var(--bio-muted);
@@ -647,7 +652,7 @@ function appendPropsHint(doc, root) {
   root.append(title)
   const hint = doc.createElement('p')
   hint.className = 'bio-geo-props-hint'
-  setText(hint, '点击视口对象或上方列表项查看属性。')
+  setText(hint, '点击视口对象或左栏对象行查看属性。')
   root.append(hint)
 }
 
@@ -893,7 +898,59 @@ export function createGeoObjectsPanel(session, options = {}) {
       props.className = 'bio-geo-props'
       root.append(props)
 
-      /** 行内小按钮：文本图标 + data-* 属性，样式全部来自 token。 */
+      /** 注释属性区的「编辑标注…」按钮：按 kind 打开同一个参数对话框（预填）。 */
+      function appendAnnotationAction(summary) {
+        if (isAnnotationKind(summary.kind) !== true) return
+        if (typeof actions.editAnnotation !== 'function') return
+        const button = doc.createElement('button')
+        button.type = 'button'
+        button.className = 'bio-geo-btn bio-geo-annotation-edit'
+        button.setAttribute('data-action', 'edit-annotation')
+        button.setAttribute('data-geo-id', summary.id)
+        setText(button, '编辑标注…')
+        button.title = '修改精度/覆盖文字/字高/旋转等标注参数（一条 undo）'
+        button.addEventListener('click', () => {
+          runAction('editAnnotation', summary.id)
+        })
+        props.append(button)
+      }
+
+      /** 只读测量区（P217）：最近一次距离/角度/面积；点选命令后自动刷新。 */
+      function appendMeasurementSection() {
+        const current = measurements?.get?.() ?? null
+        const section = doc.createElement('div')
+        // 独立类名：面板里已经有一个 `.bio-geo-props` 属性区，测量区再用同名
+        // 会让验收脚本的 `locator('.bio-geo-props')` 命中两个元素（strict mode）。
+        section.className = 'bio-geo-measurement'
+        section.setAttribute('data-role', 'geo-measurement')
+        const heading = doc.createElement('p')
+        heading.className = 'bio-geo-props-title'
+        setText(heading, '只读测量')
+        section.append(heading)
+        const list = doc.createElement('dl')
+        list.className = 'bio-geo-props-list'
+        const add = (key, value) => {
+          const dt = doc.createElement('dt')
+          setText(dt, key)
+          const dd = doc.createElement('dd')
+          setText(dd, value)
+          list.append(dt, dd)
+        }
+        add(
+          '结果',
+          current === null
+            ? '—（用「距离 / 角度 / 面积」命令点选）'
+            : current.text,
+        )
+        if (current !== null) {
+          add('类型', GEO_MEASUREMENT_LABELS[current.kind] ?? current.kind)
+          add('点数', `${current.points.length} 个`)
+          add('说明', '只读：显示数值+单位，不写入文档')
+        }
+        section.append(list)
+        props.append(section)
+      }
+
       function render() {
         const state = session.getState()
         count.textContent = state.loaded ? `${state.objectCount} 个对象` : '未加载'
