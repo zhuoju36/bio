@@ -536,7 +536,8 @@ test('参数表：必填项按工具语义声明（ParamShape 的 required）', 
   assert.deepEqual(requiredOf('cad.delete_layer'), ['id'])
   assert.deepEqual(requiredOf('cad.select_objects'), ['ids'])
   // 阶段 2（P202）：曲面 + B-rep。
-  assert.deepEqual(requiredOf('cad.create_planar_surface'), ['origin', 'u', 'v'])
+  // v4：boundaries 或旧 origin/u/v 任一路径即可，参数表不再强制三点。
+  assert.deepEqual(requiredOf('cad.create_planar_surface'), [])
   assert.deepEqual(requiredOf('cad.create_revolve_surface'), [
     'angleDeg',
     'axisDirection',
@@ -544,7 +545,8 @@ test('参数表：必填项按工具语义声明（ParamShape 的 required）', 
     'profile',
   ])
   assert.deepEqual(requiredOf('cad.create_loft_surface'), ['sections'])
-  assert.deepEqual(requiredOf('cad.create_sweep_surface'), ['path', 'profile'])
+  // v4：path 与 rail 同义、可省略其一，只强制 profile。
+  assert.deepEqual(requiredOf('cad.create_sweep_surface'), ['profile'])
   assert.deepEqual(requiredOf('cad.create_patch_surface'), ['boundaries'])
   assert.deepEqual(requiredOf('cad.sew_surfaces'), ['objectIds'])
   assert.deepEqual(requiredOf('cad.trim_surface'), ['keepSide', 'objectId', 'offset'])
@@ -579,13 +581,16 @@ test('参数表：必填项按工具语义声明（ParamShape 的 required）', 
   assert.deepEqual(Object.keys(patch.properties).sort(), ['color', 'locked', 'name', 'visible'])
   // 阶段 2：嵌套点引用（sections/boundaries）用数组套数组声明；bodyId 允许数字
   // （ParamShape 没有 union，校验器用 acceptsNumber 放行内核的数字 body id）。
+  // v4：sections/boundaries 的每一项可以是曲线 id（acceptsId）或旧点 id 数组。
   assert.deepEqual(byName.get('cad.create_loft_surface').parameters.sections.items, {
     type: 'array',
     items: { type: 'string' },
+    acceptsId: true,
   })
   assert.deepEqual(byName.get('cad.create_patch_surface').parameters.boundaries.items, {
     type: 'array',
     items: { type: 'string' },
+    acceptsId: true,
   })
   assert.equal(byName.get('cad.fillet_body').parameters.bodyId.acceptsNumber, true)
   assert.equal(byName.get('cad.section_bodies').parameters.otherBodyId.acceptsNumber, true)
@@ -2756,4 +2761,55 @@ test('纯度：无 window/document 也能导入并执行（不访问 DOM）', as
   assert.equal(result.value.units, 'm')
   const measured = await call(byName, 'cad.mesh_measure', { objectId: 'ms-1' })
   assert.equal(measured.ok, true)
+})
+
+test('v4 曲面工具：接受曲线 id（extrude/planar），开放曲线给可操作错误', async () => {
+  const document = makeDocument(
+    [
+      {
+        kind: 'polyline',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        points: [[0, 0, 0], [4, 0, 0], [4, 2, 0], [0, 2, 0]],
+        closed: true,
+      },
+      {
+        kind: 'polyline',
+        id: 'cv-2',
+        layerId: 'ly-1',
+        points: [[0, 0, 0], [4, 0, 0]],
+        closed: false,
+      },
+    ],
+    { curve: 2 },
+  )
+  const session = createMockSession({ document })
+  const { byName } = table({ session })
+
+  const extrude = await call(byName, 'cad.create_extrude_surface', {
+    profile: 'cv-1',
+    vector: [0, 0, 2],
+  })
+  assert.equal(extrude.ok, true)
+  assert.deepEqual(session.calls.at(-1), {
+    method: 'create',
+    payload: { kind: 'extrude-surface', profile: 'cv-1', vector: [0, 0, 2] },
+  })
+
+  const planar = await call(byName, 'cad.create_planar_surface', { boundaries: ['cv-1'] })
+  assert.equal(planar.ok, true)
+  assert.deepEqual(session.calls.at(-1), {
+    method: 'create',
+    payload: { kind: 'planar-surface', boundaries: ['cv-1'] },
+  })
+
+  // 开放曲线不能当闭合轮廓：客户端先拦，不发请求。
+  const callsBefore = session.calls.length
+  const openProfile = await call(byName, 'cad.create_extrude_surface', {
+    profile: 'cv-2',
+    vector: [0, 0, 2],
+  })
+  assert.equal(openProfile.ok, false)
+  assert.match(openProfile.error, /开放曲线|closed/)
+  assert.equal(session.calls.length, callsBefore)
 })

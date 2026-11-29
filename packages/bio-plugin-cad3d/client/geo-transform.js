@@ -271,13 +271,29 @@ export function selectionCenter(document, ids) {
   ]
 }
 
-/** 对象自身的点引用（不含 trimmed/offset 的来源链）；坏字段跳过。 */
-function directPointRefs(object) {
-  // v3 曲线自带坐标（数组）；只有字符串才是点引用，数组在这里被过滤掉。
-  const refs = (values) =>
+const CURVE_KINDS = new Set([
+  'line',
+  'polyline',
+  'circle',
+  'arc',
+  'ellipse',
+  'spline',
+  'nurbs-curve',
+  'trimmed-curve',
+  'offset-curve',
+])
+
+function isCurveKind(kind) {
+  return CURVE_KINDS.has(kind)
+}
+
+/** 对象自身引用的几何对象 id（v4 曲线引用 + v3 点引用）；坏字段跳过。 */
+function directGeometryRefs(object) {
+  const strings = (values) =>
     (Array.isArray(values) ? values : []).filter(
       (value) => typeof value === 'string' && value !== '',
     )
+  const refs = (values) => strings(values)
   switch (object?.kind) {
     case 'line':
       return refs([object.start, object.end])
@@ -292,45 +308,82 @@ function directPointRefs(object) {
     case 'spline':
       return refs(object.fitPoints)
     case 'planar-surface':
-      return [object.origin, object.u, object.v]
+      // v4：boundaries 曲线；v3：origin/u/v 点。
+      if (Array.isArray(object.boundaries)) return strings(object.boundaries)
+      return refs([object.origin, object.u, object.v])
     case 'extrude-surface':
     case 'revolve-surface':
-      return Array.isArray(object.profile) ? object.profile : []
+      return typeof object.profile === 'string' ? [object.profile] : strings(object.profile)
     case 'loft-surface':
-      return Array.isArray(object.sections) ? object.sections.flat() : []
+      return Array.isArray(object.sections) ? strings(object.sections) : []
     case 'sweep-surface':
-      return [
-        ...(Array.isArray(object.profile) ? object.profile : []),
-        ...(Array.isArray(object.path) ? object.path : []),
-      ]
+      if (typeof object.rail === 'string' || typeof object.profile === 'string') {
+        return strings([object.rail, object.profile])
+      }
+      return strings([...(object.profile ?? []), ...(object.path ?? [])])
     case 'patch-surface':
+      if (Array.isArray(object.boundaries) && object.boundaries.every((id) => typeof id === 'string')) {
+        return [...object.boundaries]
+      }
       return Array.isArray(object.boundaries) ? object.boundaries.flat() : []
+    case 'trimmed-surface':
+      return strings([object.source, ...(Array.isArray(object.cutters) ? object.cutters : [])])
+    case 'joined-surface':
+      return strings(object.sources)
     default:
       return []
   }
 }
 
 /**
- * 收集对象依赖的**点对象 id**（trimmed/offset 递归到 source）。
+ * 收集对象依赖的**可变换几何对象**（点或 v4 曲线；trimmed/offset 递归到 source，
+ * trimmed/joined 曲面递归到来源曲面）。
  *
- * @returns {boolean} false 表示来源链断了/太深，调用方整批拒绝
+ * v3 曲线自带坐标：曲线自身就是一个待变换目标；v4 曲面引用曲线，移动曲面
+ * 必须移动它引用的曲线。两个模型都收敛到“一组点/曲线对象”，补丁层再分派。
+ *
+ * @returns {boolean} false 表示引用链断了/太深，调用方整批拒绝
  */
-function collectPointTargets(document, object, targets, depth = 0) {
+function collectGeometryTargets(document, object, targets, depth = 0) {
   if (object === undefined || object === null) return false
+  if (depth > MAX_CHAIN_DEPTH) return false
+  if (typeof object.id !== 'string') return false
   if (object.kind === 'point') {
-    if (typeof object.id !== 'string') return false
-    targets.add(object.id)
+    targets.set(object.id, object)
     return true
   }
-  if (object.kind === 'trimmed-curve' || object.kind === 'offset-curve') {
-    if (depth > MAX_CHAIN_DEPTH) return false
-    return collectPointTargets(document, findObject(document, object.source), targets, depth + 1)
+  if (isCurveKind(object.kind)) {
+    if (object.kind === 'trimmed-curve' || object.kind === 'offset-curve') {
+      return collectGeometryTargets(document, findObject(document, object.source), targets, depth + 1)
+    }
+    // 旧点引用入参（同一 v3 文档里的过渡对象）仍按点移动；自带坐标的曲线
+    // 作为一个整体进目标集，补丁层改它自己的坐标。
+    const legacyRefs = directGeometryRefs(object)
+    if (legacyRefs.length > 0) {
+      for (const ref of legacyRefs) {
+        const point = findObject(document, ref)
+        if (point === undefined || point.kind !== 'point') return false
+        targets.set(point.id, point)
+      }
+      return true
+    }
+    targets.set(object.id, object)
+    return true
   }
-  for (const ref of directPointRefs(object)) {
+  for (const ref of directGeometryRefs(object)) {
     if (typeof ref !== 'string' || ref === '') return false
-    const point = findObject(document, ref)
-    if (point === undefined || point.kind !== 'point') return false
-    targets.add(point.id)
+    const target = findObject(document, ref)
+    if (target === undefined) return false
+    if (target.kind === 'point' || isCurveKind(target.kind)) {
+      if (!collectGeometryTargets(document, target, targets, depth + 1)) return false
+      continue
+    }
+    // trimmed/joined 曲面的来源是另一种曲面：继续往内收集它的曲线。
+    if (target.kind === 'trimmed-surface' || target.kind === 'joined-surface') {
+      if (!collectGeometryTargets(document, target, targets, depth + 1)) return false
+      continue
+    }
+    return false
   }
   return true
 }
@@ -670,36 +723,45 @@ export function buildTransformPatches(document, ids, rawOp) {
     }
   }
 
-  const targets = new Set()
+  const targets = new Map()
   for (const object of selection.objects) {
-    if (!collectPointTargets(document, object, targets)) {
-      return fail(`对象 ${object.id} 的引用链无法解析（缺少点或来源曲线），不能变换。`)
+    if (!collectGeometryTargets(document, object, targets)) {
+      return fail(`对象 ${object.id} 的引用链无法解析（缺少点/曲线或来源曲面），不能变换。`)
     }
   }
 
   const patches = []
   const pointIds = []
-  for (const pointId of targets) {
-    const point = findObject(document, pointId)
-    if (point === undefined || point.kind !== 'point') {
-      return fail(`点 ${pointId} 已不存在，不能变换。`)
+  const curveIds = []
+  for (const [targetId, target] of targets) {
+    if (target.kind === 'point') {
+      if (!isVec3(target.point)) {
+        return fail(`点 ${targetId} 的坐标无效，不能变换。`)
+      }
+      const moved = transformPoint(target.point, op)
+      if (moved === null) return fail(`点 ${targetId} 的坐标无法变换。`)
+      patches.push({ id: targetId, patch: { point: moved } })
+      pointIds.push(targetId)
+      continue
     }
-    if (!isVec3(point.point)) {
-      return fail(`点 ${pointId} 的坐标无效，不能变换。`)
+    // v3 曲线自带坐标：直接改自身坐标字段（不用点对象中转）。
+    const coordinate = coordinateCurvePatch(target, op)
+    if (coordinate === null) {
+      return fail(`曲线 ${targetId}（${target.kind}）的坐标无法变换。`)
     }
-    const moved = transformPoint(point.point, op)
-    if (moved === null) return fail(`点 ${pointId} 的坐标无法变换。`)
-    patches.push({ id: pointId, patch: { point: moved } })
-    pointIds.push(pointId)
+    patches.push({ id: targetId, patch: coordinate })
+    curveIds.push(targetId)
   }
 
-  const patchedIds = [...pointIds]
+  const patchedIds = [...pointIds, ...curveIds]
   for (const object of selection.objects) {
-    // v3 曲线：直接改自身坐标字段（不再有可移动的点对象）。
+    // v3 曲线已在 targets 里生成坐标补丁；这里跳过，避免同一对象两条 patch。
     const coordinate = coordinateCurvePatch(object, op)
     if (coordinate !== null) {
-      patches.push({ id: object.id, patch: coordinate })
-      patchedIds.push(object.id)
+      if (!patchedIds.includes(object.id)) {
+        patches.push({ id: object.id, patch: coordinate })
+        patchedIds.push(object.id)
+      }
       continue
     }
     const extra = extraPatchOf(object, op)
@@ -726,17 +788,21 @@ export function buildTransformPatches(document, ids, rawOp) {
 export function collectAffectedIds(document, ids) {
   const selection = resolveSelection(document, ids)
   if (!selection.ok) return selection
-  const targets = new Set()
+  const targets = new Map()
   for (const object of selection.objects) {
-    if (!collectPointTargets(document, object, targets)) {
+    if (!collectGeometryTargets(document, object, targets)) {
       return fail(`对象 ${object.id} 的引用链无法解析，不能变换。`)
     }
   }
   const affected = [...selection.objects.map((object) => object.id)]
-  for (const pointId of targets) {
-    if (!affected.includes(pointId)) affected.push(pointId)
+  const pointIds = []
+  const curveIds = []
+  for (const [targetId, target] of targets) {
+    if (target.kind === 'point') pointIds.push(targetId)
+    else curveIds.push(targetId)
+    if (!affected.includes(targetId)) affected.push(targetId)
   }
-  return { ok: true, ids: affected, pointIds: [...targets] }
+  return { ok: true, ids: affected, pointIds, curveIds }
 }
 
 /* ─────────────────────────── 复制（批量创建） ─────────────────────────── */
@@ -758,6 +824,8 @@ const ID_PREFIX = Object.freeze({
   'loft-surface': 'sf',
   'sweep-surface': 'sf',
   'patch-surface': 'sf',
+  'trimmed-surface': 'sf',
+  'joined-surface': 'sf',
   mesh: 'ms',
 })
 
@@ -778,6 +846,8 @@ const COUNTER_FIELD = Object.freeze({
   'loft-surface': 'surface',
   'sweep-surface': 'surface',
   'patch-surface': 'surface',
+  'trimmed-surface': 'surface',
+  'joined-surface': 'surface',
   mesh: 'mesh',
 })
 
@@ -847,10 +917,10 @@ function dependencyObjects(document, object) {
     return source === undefined ? null : [source]
   }
   const deps = []
-  for (const ref of directPointRefs(object)) {
-    const point = findObject(document, ref)
-    if (point === undefined || point.kind !== 'point') return null
-    deps.push(point)
+  for (const ref of directGeometryRefs(object)) {
+    const dependency = findObject(document, ref)
+    if (dependency === undefined) return null
+    deps.push(dependency)
   }
   return deps
 }
@@ -998,6 +1068,11 @@ function copySpecOf(object, idMap, delta) {
       return withStyle({ kind: 'offset-curve', source, distance: object.distance })
     }
     case 'planar-surface': {
+      if (Array.isArray(object.boundaries)) {
+        const boundaries = object.boundaries.map(pointOf)
+        if (boundaries.some((id) => id === undefined)) return null
+        return withStyle({ kind: 'planar-surface', boundaries })
+      }
       const origin = pointOf(object.origin)
       const u = pointOf(object.u)
       const v = pointOf(object.v)
@@ -1006,39 +1081,73 @@ function copySpecOf(object, idMap, delta) {
         : withStyle({ kind: 'planar-surface', origin, u, v })
     }
     case 'extrude-surface': {
-      const profile = Array.isArray(object.profile) ? object.profile.map(pointOf) : []
-      if (profile.some((id) => id === undefined) || !isVec3(object.vector)) return null
-      return withStyle({
+      const profile =
+        typeof object.profile === 'string'
+          ? pointOf(object.profile)
+          : (Array.isArray(object.profile) ? object.profile.map(pointOf) : [])
+      if (
+        profile === undefined ||
+        (Array.isArray(profile) && profile.some((id) => id === undefined)) ||
+        !isVec3(object.vector)
+      ) {
+        return null
+      }
+      const spec = {
         kind: 'extrude-surface',
         profile,
         vector: [object.vector[0], object.vector[1], object.vector[2]],
-      })
+      }
+      if (isRecord(object.options)) spec.options = { ...object.options }
+      return withStyle(spec)
     }
     case 'revolve-surface': {
-      const profile = Array.isArray(object.profile) ? object.profile.map(pointOf) : []
-      if (profile.some((id) => id === undefined)) return null
+      const profile =
+        typeof object.profile === 'string'
+          ? pointOf(object.profile)
+          : (Array.isArray(object.profile) ? object.profile.map(pointOf) : [])
+      if (profile === undefined || (Array.isArray(profile) && profile.some((id) => id === undefined))) {
+        return null
+      }
       if (!isVec3(object.axisOrigin) || !isVec3(object.axisDirection) || !Number.isFinite(object.angle)) {
         return null
       }
       const axisOrigin = movePoint(object.axisOrigin)
       if (axisOrigin === null) return null
-      return withStyle({
+      const spec = {
         kind: 'revolve-surface',
         profile,
         axisOrigin,
         axisDirection: [object.axisDirection[0], object.axisDirection[1], object.axisDirection[2]],
         angle: object.angle,
-      })
+      }
+      if (isRecord(object.options)) spec.options = { ...object.options }
+      return withStyle(spec)
     }
     case 'loft-surface': {
       if (!Array.isArray(object.sections)) return null
       const sections = object.sections.map((section) =>
-        Array.isArray(section) ? section.map(pointOf) : [],
+        typeof section === 'string' ? pointOf(section) : Array.isArray(section) ? section.map(pointOf) : [],
       )
-      if (sections.some((section) => section.some((id) => id === undefined))) return null
-      return withStyle({ kind: 'loft-surface', sections })
+      if (
+        sections.some((section) =>
+          section === undefined || (Array.isArray(section) && section.some((id) => id === undefined)),
+        )
+      ) {
+        return null
+      }
+      const spec = { kind: 'loft-surface', sections }
+      if (isRecord(object.options)) spec.options = { ...object.options }
+      return withStyle(spec)
     }
     case 'sweep-surface': {
+      if (typeof object.rail === 'string' || typeof object.profile === 'string') {
+        const rail = pointOf(object.rail)
+        const profile = pointOf(object.profile)
+        if (rail === undefined || profile === undefined) return null
+        const spec = { kind: 'sweep-surface', rail, profile }
+        if (isRecord(object.options)) spec.options = { ...object.options }
+        return withStyle(spec)
+      }
       const profile = Array.isArray(object.profile) ? object.profile.map(pointOf) : []
       const path = Array.isArray(object.path) ? object.path.map(pointOf) : []
       if (profile.some((id) => id === undefined) || path.some((id) => id === undefined)) return null
@@ -1046,11 +1155,30 @@ function copySpecOf(object, idMap, delta) {
     }
     case 'patch-surface': {
       if (!Array.isArray(object.boundaries)) return null
+      if (object.boundaries.every((boundary) => typeof boundary === 'string')) {
+        const boundaries = object.boundaries.map(pointOf)
+        if (boundaries.some((id) => id === undefined)) return null
+        const spec = { kind: 'patch-surface', boundaries }
+        if (isRecord(object.options)) spec.options = { ...object.options }
+        return withStyle(spec)
+      }
       const boundaries = object.boundaries.map((boundary) =>
         Array.isArray(boundary) ? boundary.map(pointOf) : [],
       )
       if (boundaries.some((boundary) => boundary.some((id) => id === undefined))) return null
       return withStyle({ kind: 'patch-surface', boundaries })
+    }
+    case 'trimmed-surface': {
+      const source = pointOf(object.source)
+      const cutters = Array.isArray(object.cutters) ? object.cutters.map(pointOf) : []
+      if (source === undefined || cutters.some((id) => id === undefined)) return null
+      if (object.keep !== 'inside' && object.keep !== 'outside') return null
+      return withStyle({ kind: 'trimmed-surface', source, cutters, keep: object.keep })
+    }
+    case 'joined-surface': {
+      const sources = Array.isArray(object.sources) ? object.sources.map(pointOf) : []
+      if (sources.some((id) => id === undefined)) return null
+      return withStyle({ kind: 'joined-surface', sources })
     }
     case 'mesh': {
       const geometry = decodeMeshGeometry(object)

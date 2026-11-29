@@ -596,3 +596,45 @@ test('v3 曲线自带坐标：镜像 patch 与阵列直接反射/变换曲线坐
   assert.deepEqual(lineCopy.start, [11, 0, 0])
   assert.deepEqual(lineCopy.end, [12, 1, 0])
 })
+
+test('v4 曲面镜像：移动模式反射引用曲线坐标，复制模式带曲线一起镜像', () => {
+  const document = makeDocument(
+    [
+      {
+        kind: 'polyline',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        points: [[1, 0, 0], [4, 0, 0], [4, 2, 0], [1, 2, 0]],
+        closed: true,
+      },
+      { kind: 'extrude-surface', id: 'sf-1', layerId: 'ly-1', profile: 'cv-1', vector: [0, 0, 2] },
+    ],
+    { counters: { point: 0, curve: 1, surface: 1, mesh: 0, layer: 1 } },
+  )
+  const plane = { origin: [0, 0, 0], normal: [1, 0, 0] }
+  const mirrored = buildMirrorPatches(document, ['sf-1'], plane)
+  assert.equal(mirrored.ok, true)
+  assert.deepEqual(mirrored.patches, [
+    {
+      id: 'cv-1',
+      patch: { points: [[-1, 0, 0], [-4, 0, 0], [-4, 2, 0], [-1, 2, 0]] },
+    },
+    // 拉伸向量按镜像平面反射（X 分量为 0，值不变但仍是“自身字段”补丁）。
+    { id: 'sf-1', patch: { vector: [0, 0, 2] } },
+  ])
+  const copied = buildMirrorCopy(document, ['sf-1'], plane)
+  assert.equal(copied.ok, true)
+  if (!copied.ok) return
+  assert.deepEqual(copied.expectedIds, ['cv-2', 'sf-2'])
+  assert.deepEqual(copied.specs[0].points, [
+    [-1, 0, 0],
+    [-4, 0, 0],
+    [-4, 2, 0],
+    [-1, 2, 0],
+  ])
+  assert.deepEqual(copied.specs[1], {
+    kind: 'extrude-surface',
+    profile: 'cv-2',
+    vector: [0, 0, 2],
+  })
+})

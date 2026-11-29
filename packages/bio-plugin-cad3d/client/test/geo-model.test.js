@@ -768,7 +768,8 @@ test('文档守卫：v2/v3 需要 layers/currentLayerId，v1 作为旧快照继�
   assert.equal(isArchDocument({ ...document, version: 3 }), true, 'v3 曲线自带坐标')
   assert.equal(isArchDocument({ ...document, layers: [] }), false, '至少一层')
   assert.equal(isArchDocument({ ...document, currentLayerId: '' }), false, '必须有当前层')
-  assert.equal(isArchDocument({ ...document, version: 4 }), false, '未知版本拒绝')
+  assert.equal(isArchDocument({ ...document, version: 4 }), true, 'v4 曲面引用曲线')
+  assert.equal(isArchDocument({ ...document, version: 5 }), false, '未知版本拒绝')
 })
 
 test('图层查询：findLayer / currentLayer / layerObjectCount / layersOf', () => {
@@ -1639,4 +1640,122 @@ test('v3 曲线自带坐标：绘制/采样/包围盒/长度直接读坐标，�
   // 坏坐标只让这一个对象画不出来，不抛异常。
   const broken = { kind: 'line', id: 'cv-9', layerId: 'ly-1', start: [0, 0], end: [1, 0, 0] }
   assert.equal(curveLengthObject(document, broken), undefined)
+})
+
+test('v4 曲面：曲线引用解析、绘制数据、signature 随曲线变化、修剪/缝合来源链', () => {
+  const document = {
+    format: 'bio-arch',
+    version: 4,
+    units: 'm',
+    tolerance: 1e-6,
+    layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
+    currentLayerId: 'ly-1',
+    counters: { point: 0, curve: 5, surface: 5, mesh: 0, annotation: 0, layer: 1 },
+    objects: [
+      {
+        kind: 'polyline',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        points: [[0, 0, 0], [4, 0, 0], [4, 2, 0], [0, 2, 0]],
+        closed: true,
+      },
+      {
+        kind: 'polyline',
+        id: 'cv-2',
+        layerId: 'ly-1',
+        points: [[0, 0, 2], [4, 0, 2], [4, 2, 2], [0, 2, 2]],
+        closed: true,
+      },
+      {
+        kind: 'polyline',
+        id: 'cv-3',
+        layerId: 'ly-1',
+        points: [[3, 0, 0], [3, 0, 1], [3, 0, 2]],
+        closed: false,
+      },
+      {
+        kind: 'polyline',
+        id: 'cv-4',
+        layerId: 'ly-1',
+        points: [[1, 0.5, 0], [3, 0.5, 0], [3, 1.5, 0], [1, 1.5, 0]],
+        closed: true,
+      },
+      { kind: 'extrude-surface', id: 'sf-1', layerId: 'ly-1', profile: 'cv-1', vector: [0, 0, 2] },
+      {
+        kind: 'loft-surface',
+        id: 'sf-2',
+        layerId: 'ly-1',
+        sections: ['cv-1', 'cv-2'],
+        options: { cap: false },
+      },
+      {
+        kind: 'trimmed-surface',
+        id: 'sf-3',
+        layerId: 'ly-1',
+        source: 'sf-1',
+        cutters: ['cv-4'],
+        keep: 'inside',
+      },
+      { kind: 'joined-surface', id: 'sf-4', layerId: 'ly-1', sources: ['sf-1', 'sf-2'] },
+      { kind: 'planar-surface', id: 'sf-5', layerId: 'ly-1', boundaries: ['cv-1'] },
+    ],
+  }
+  assert.equal(isArchDocument(document), true)
+
+  const draw = buildDrawData(document)
+  const byId = new Map(draw.surfaces.map((surface) => [surface.id, surface]))
+  // 平面面 v4：外边界多边形 → 4 角 + 2 三角形 + Newell 面积 8。
+  assert.deepEqual(byId.get('sf-5').corners, [
+    [0, 0, 0],
+    [4, 0, 0],
+    [4, 2, 0],
+    [0, 2, 0],
+  ])
+  assert.equal(byId.get('sf-5').triangles.length, 2)
+  assert.equal(byId.get('sf-5').area, 8)
+  // 生成曲面：轮廓点数来自曲线；修剪面按 cutter 计数、缝合面按来源计数。
+  assert.equal(byId.get('sf-1').profileCount, 4)
+  assert.equal(byId.get('sf-2').profileCount, 8)
+  assert.equal(byId.get('sf-3').profileCount, 4)
+  assert.equal(byId.get('sf-4').profileCount, 2)
+
+  const extrudeGeometry = surfaceGeometryOf(document, findObject(document, 'sf-1'))
+  assert.deepEqual(extrudeGeometry, {
+    kind: 'extrude-surface',
+    profile: [
+      [0, 0, 0],
+      [4, 0, 0],
+      [4, 2, 0],
+      [0, 2, 0],
+    ],
+    vector: [0, 0, 2],
+  })
+  const trimmedGeometry = surfaceGeometryOf(document, findObject(document, 'sf-3'))
+  assert.equal(trimmedGeometry.kind, 'trimmed-surface')
+  assert.equal(trimmedGeometry.keep, 'inside')
+  assert.equal(trimmedGeometry.cutters.length, 1)
+
+  // 改曲线坐标 → 定义签名变化（曲面会话据此重建内核面）。
+  const before = surfaceDefinitionSignature(document, findObject(document, 'sf-1'))
+  const changed = {
+    ...document,
+    objects: document.objects.map((object) =>
+      object.id === 'cv-1'
+        ? { ...object, points: [[0, 0, 1], [4, 0, 1], [4, 2, 1], [0, 2, 1]] }
+        : object,
+    ),
+  }
+  const after = surfaceDefinitionSignature(changed, findObject(changed, 'sf-1'))
+  assert.notEqual(after, before)
+
+  // 对象中心/轮廓：平面面用边界多边形，不依赖 v3 的 origin/u/v。
+  const planar = findObject(document, 'sf-5')
+  assert.deepEqual(objectCenter(document, 'sf-5'), [2, 1, 0])
+  assert.deepEqual(objectOutline(document, planar).points.length, 4)
+  // 属性摘要：profileCount 走曲线解析；没有内核 info 时不伪造面积。
+  const summary = describeObject(document, 'sf-1')
+  assert.equal(summary.profileCount, 4)
+  assert.equal(summary.area, undefined)
+  assert.deepEqual(summary.bounds, { min: [0, 0, 0], max: [4, 2, 0] })
+  assert.equal(describeObject(document, 'sf-3').profileCount, 4)
 })

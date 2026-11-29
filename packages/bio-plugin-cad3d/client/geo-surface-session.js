@@ -284,6 +284,19 @@ export function createGeoSurfaceSession(options = {}) {
     }
     if (released) return record
 
+    if (!isRecord(spec.payload.spec)) {
+      // trimmed-surface / joined-surface 没有单一 spec，返回 {steps, sourceIds}：
+      // 内核按曲线修剪尚未接线，如实提示而不是伪造网格。
+      const isHistorySurface = Array.isArray(spec.payload.steps)
+      record.loading = false
+      record.error = isHistorySurface
+        ? '该曲面是修剪/缝合历史（trimmed/joined）：内核按曲线修剪尚未接线，暂不能显示网格。'
+        : 'surface-spec 响应缺少 spec，无法建内核面。'
+      record.definitionHash = signature
+      emit()
+      return record
+    }
+
     const created = await requestJson(GEO_SURFACE_ENDPOINTS.create, {
       method: 'POST',
       payload: spec.payload.spec,

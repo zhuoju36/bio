@@ -138,6 +138,7 @@ import {
   projectToCurveTarget,
 } from './geo-commands.js'
 import {
+  GEO_CURVE_KINDS,
   GEO_KIND_LABELS,
   effectiveGeoStyle,
   findObject as findGeoObject,
@@ -698,23 +699,32 @@ async function createExtrudeSurface(session, args) {
   if (loaded.error !== undefined) return fail(loaded.error)
   const { document } = loaded
 
-  const profile = parseIds(args.profile, 'profile', '点 id')
-  if (profile.error !== undefined) return fail(profile.error, ['profile：应为点 id 数组'])
-  if (profile.value.length < 3) {
-    return fail('profile 至少需要 3 个点 id（闭合轮廓），当前只有 ' + `${profile.value.length} 个。`, [
-      'profile：至少 3 个点',
-    ])
+  // v4：profile 可以是闭合曲线 id；旧点 id 数组仍接受（服务端转曲线）。
+  let profileRef
+  if (typeof args.profile === 'string') {
+    const parsed = parseCurveRef(document, args.profile, 'profile', { closed: true })
+    if (parsed.error !== undefined) return fail(parsed.error, parsed.issues)
+    profileRef = parsed.id
+  } else {
+    const profile = parseIds(args.profile, 'profile', '点 id')
+    if (profile.error !== undefined) return fail(profile.error, ['profile：应为曲线 id 或点 id 数组'])
+    if (profile.value.length < 3) {
+      return fail('profile 至少需要 3 个点 id（闭合轮廓），当前只有 ' + `${profile.value.length} 个。`, [
+        'profile：至少 3 个点',
+      ])
+    }
+    if (new Set(profile.value).size !== profile.value.length) {
+      return fail('profile 里的点 id 有重复；闭合轮廓的点必须互不重复。', ['profile：id 重复'])
+    }
+    const issues = []
+    for (const id of profile.value) {
+      const object = findObject(document, id)
+      if (object === undefined) issues.push(`profile：引用的对象 ${id} 不存在`)
+      else if (!isPointObject(object)) issues.push(`profile：${id} 是 ${object.kind}，不是点对象`)
+    }
+    if (issues.length > 0) return fail(`${issues.join('；')}。请先创建这些点，再建拉伸面。`, issues)
+    profileRef = profile.value
   }
-  if (new Set(profile.value).size !== profile.value.length) {
-    return fail('profile 里的点 id 有重复；闭合轮廓的点必须互不重复。', ['profile：id 重复'])
-  }
-  const issues = []
-  for (const id of profile.value) {
-    const object = findObject(document, id)
-    if (object === undefined) issues.push(`profile：引用的对象 ${id} 不存在`)
-    else if (!isPointObject(object)) issues.push(`profile：${id} 是 ${object.kind}，不是点对象`)
-  }
-  if (issues.length > 0) return fail(`${issues.join('；')}。请先创建这些点，再建拉伸面。`, issues)
 
   const vector = parseVec3(args.vector)
   if (vector.error !== undefined) {
@@ -728,7 +738,7 @@ async function createExtrudeSurface(session, args) {
 
   const result = await session.create({
     kind: 'extrude-surface',
-    profile: profile.value,
+    profile: profileRef,
     vector: vector.value,
   })
   if (result?.ok !== true) return passthrough(result ?? {})
@@ -1548,6 +1558,53 @@ function parsePointIdList(document, value, field, minimum) {
   return { ids: ids.value }
 }
 
+/**
+ * 曲面曲线引用校验（v4）：曲线存在、是曲线 kind；闭合轮廓还要求 closed。
+ *
+ * 服务端写闸门会再校验一次；客户端先拦是为了把“这条曲线是开放的”变成一句
+ * 可操作提示，而不是一次 422 + issues 往返。
+ */
+function parseCurveRef(document, value, field, options = {}) {
+  if (typeof value !== 'string' || value === '') {
+    return { error: `${field} 必须是曲线 id 字符串（cv-N），收到 ${JSON.stringify(value)}。`, issues: [`${field}：应为曲线 id`] }
+  }
+  const object = findObject(document, value)
+  if (object === undefined) {
+    return { error: `${field}：引用的曲线 ${value} 不存在。`, issues: [`${field}：${value} 不存在`] }
+  }
+  if (!GEO_CURVE_KINDS.includes(object.kind)) {
+    return { error: `${field}：${value} 是 ${object.kind}，不是曲线。`, issues: [`${field}：${value} 不是曲线`] }
+  }
+  if (
+    options.closed === true &&
+    (object.kind === 'polyline' || object.kind === 'spline') &&
+    object.closed !== true
+  ) {
+    return {
+      error: `${field}：${value} 是开放曲线，闭合轮廓需要先把 closed 设为 true。`,
+      issues: [`${field}：${value} 未闭合`],
+    }
+  }
+  return { id: value }
+}
+
+/** 一组曲线 id（loft 截面 / patch 边界）：全部存在且是曲线。 */
+function parseCurveRefList(document, value, field, options = {}) {
+  if (!Array.isArray(value) || value.length === 0) {
+    return { error: `${field} 必须是非空的曲线 id 数组。`, issues: [`${field}：应为曲线 id 数组`] }
+  }
+  const ids = []
+  for (const item of value) {
+    const parsed = parseCurveRef(document, item, field, options)
+    if (parsed.error !== undefined) return parsed
+    ids.push(parsed.id)
+  }
+  if (new Set(ids).size !== ids.length) {
+    return { error: `${field} 里的曲线 id 有重复。`, issues: [`${field}：id 重复`] }
+  }
+  return { ids }
+}
+
 /** 一组点 id 是否都指向现存的点对象；返回问题清单（不抛）。 */
 function checkPointRefs(document, ids, field) {
   const issues = []
@@ -1590,6 +1647,15 @@ async function createPlanarSurface(session, args) {
   const loaded = requireDocument(session)
   if (loaded.error !== undefined) return fail(loaded.error)
   const { document } = loaded
+  // v4：boundaries 是闭合平面曲线（id 或 id 数组）；旧 origin/u/v 仍接受。
+  if (args.boundaries !== undefined) {
+    const parsed = Array.isArray(args.boundaries)
+      ? parseCurveRefList(document, args.boundaries, 'boundaries', { closed: true })
+      : parseCurveRef(document, args.boundaries, 'boundaries', { closed: true })
+    if (parsed.error !== undefined) return fail(parsed.error, parsed.issues)
+    const ids = Array.isArray(parsed.ids) ? parsed.ids : [parsed.id]
+    return createSurfaceObject(session, { kind: 'planar-surface', boundaries: ids })
+  }
   const origin = parseVec3(args.origin)
   if (origin.error !== undefined) return fail(`origin ${origin.error}。`, ['origin：应为 [x, y, z]'])
   const u = parseVec3(args.u)
@@ -1629,8 +1695,16 @@ async function createRevolveSurface(session, args) {
   const loaded = requireDocument(session)
   if (loaded.error !== undefined) return fail(loaded.error)
   const { document } = loaded
-  const profile = parsePointIdList(document, args.profile, 'profile', 3)
-  if (profile.error !== undefined) return fail(profile.error, profile.issues)
+  let profileRef
+  if (typeof args.profile === 'string') {
+    const parsed = parseCurveRef(document, args.profile, 'profile', { closed: true })
+    if (parsed.error !== undefined) return fail(parsed.error, parsed.issues)
+    profileRef = parsed.id
+  } else {
+    const profile = parsePointIdList(document, args.profile, 'profile', 3)
+    if (profile.error !== undefined) return fail(profile.error, profile.issues)
+    profileRef = profile.ids
+  }
   const axisOrigin = parseVec3(args.axisOrigin)
   if (axisOrigin.error !== undefined) {
     return fail(`axisOrigin ${axisOrigin.error}。`, ['axisOrigin：应为 [x, y, z]'])
@@ -1657,7 +1731,7 @@ async function createRevolveSurface(session, args) {
   }
   return createSurfaceObject(session, {
     kind: 'revolve-surface',
-    profile: profile.ids,
+    profile: profileRef,
     axisOrigin: axisOrigin.value,
     axisDirection: axisDirection.value,
     angle: (angleDeg * Math.PI) / 180,
@@ -1719,6 +1793,15 @@ async function createLoftSurface(session, args) {
   const loaded = requireDocument(session)
   if (loaded.error !== undefined) return fail(loaded.error)
   const { document } = loaded
+  // v4：sections 可以是闭合曲线 id 数组；旧点 id 矩阵仍接受。
+  if (Array.isArray(args.sections) && args.sections.every((item) => typeof item === 'string')) {
+    const curves = parseCurveRefList(document, args.sections, 'sections', { closed: true })
+    if (curves.error !== undefined) return fail(curves.error, curves.issues)
+    if (curves.ids.length < 2) {
+      return fail(`放样至少需要 2 个截面（当前 ${curves.ids.length} 个）。`, ['sections：至少 2 个截面'])
+    }
+    return createSurfaceObject(session, { kind: 'loft-surface', sections: curves.ids })
+  }
   const built = buildLoftSectionsPayload(args.sections)
   if (!built.ok) return fail(built.message, ['sections：至少 2 个等点数截面'])
   const allIds = built.payload.sections.flat()
@@ -1732,7 +1815,20 @@ async function createSweepSurface(session, args) {
   const loaded = requireDocument(session)
   if (loaded.error !== undefined) return fail(loaded.error)
   const { document } = loaded
-  const built = buildSweepPayload(args.profile, args.path)
+  // v4：profile/rail 可以是曲线 id（rail 兼容旧字段名 path）。
+  const railArg = args.rail === undefined ? args.path : args.rail
+  if (typeof args.profile === 'string' || typeof railArg === 'string') {
+    const profile = parseCurveRef(document, args.profile, 'profile', { closed: true })
+    if (profile.error !== undefined) return fail(profile.error, profile.issues)
+    const rail = parseCurveRef(document, railArg, 'rail')
+    if (rail.error !== undefined) return fail(rail.error, rail.issues)
+    return createSurfaceObject(session, {
+      kind: 'sweep-surface',
+      profile: profile.id,
+      rail: rail.id,
+    })
+  }
+  const built = buildSweepPayload(args.profile, railArg)
   if (!built.ok) return fail(built.message, ['profile/path：点引用不合法'])
   const issues = [
     ...checkPointRefs(document, built.payload.profile, 'profile'),
@@ -1747,6 +1843,15 @@ async function createPatchSurface(session, args) {
   const loaded = requireDocument(session)
   if (loaded.error !== undefined) return fail(loaded.error)
   const { document } = loaded
+  // v4：boundaries 可以是曲线 id 数组（恰好 4 条）；旧点 id 矩阵仍接受。
+  if (Array.isArray(args.boundaries) && args.boundaries.every((item) => typeof item === 'string')) {
+    const curves = parseCurveRefList(document, args.boundaries, 'boundaries')
+    if (curves.error !== undefined) return fail(curves.error, curves.issues)
+    if (curves.ids.length !== 4) {
+      return fail(`patch 需要恰好 4 条边界曲线（当前 ${curves.ids.length} 条）。`, ['boundaries：恰好 4 条'])
+    }
+    return createSurfaceObject(session, { kind: 'patch-surface', boundaries: curves.ids })
+  }
   const built = buildPatchPayload(args.boundaries)
   if (!built.ok) return fail(built.message, ['boundaries：4 条边界的点引用不合法'])
   const allIds = built.payload.boundaries.flat()
@@ -2618,13 +2723,14 @@ export function createCadClientTools(options = {}) {
       name: 'cad.create_extrude_surface',
       title: '创建拉伸面',
       description:
-        '把闭合轮廓点引用沿 vector 拉伸成曲面。profile 是 ≥3 个互不重复的点 id，vector 同时表达方向与长度。',
+        '把闭合轮廓曲线沿 vector 拉伸成曲面。profile 是闭合曲线 id（cv-N），也接受旧点 id 数组（自动转闭合折线）；vector 同时表达方向与长度。',
       parameters: {
         profile: {
           type: 'array',
           items: { type: 'string' },
+          acceptsId: true,
           required: true,
-          description: '闭合轮廓的点 id 数组（≥3、互不重复）',
+          description: '闭合轮廓曲线 id（cv-N），或旧点 id 数组（≥3）',
         },
         vector: { ...vec3('拉伸向量 [x, y, z]（米）'), required: true },
       },
@@ -2968,13 +3074,19 @@ export function createCadClientTools(options = {}) {
     /* ── 阶段 2：曲面创建（P202） ── */
     define({
       name: 'cad.create_planar_surface',
-      title: '创建矩形面',
+      title: '创建平面面',
       description:
-        '由三个点坐标创建平行四边形面：origin 与 u/v 邻点（不是方向向量）。自动创建 3 个点再建面，整批只产生一条 undo；三点共线/过近在客户端先拒绝。',
+        '创建平面面：boundaries 给闭合平面曲线 id（首条外边界），或给 origin/u/v 三点坐标（自动生成闭合折线）。两条路径都只产生一条 undo。',
       parameters: {
-        origin: { ...vec3('origin [x, y, z]（米）'), required: true },
-        u: { ...vec3('u 方向邻点 [x, y, z]（米，不是向量）'), required: true },
-        v: { ...vec3('v 方向邻点 [x, y, z]（米，不是向量）'), required: true },
+        boundaries: {
+          type: 'array',
+          items: { type: 'string' },
+          acceptsId: true,
+          description: '闭合平面曲线 id（cv-N）或 id 数组；首条是外边界',
+        },
+        origin: vec3('origin [x, y, z]（米；旧格式）'),
+        u: vec3('u 方向邻点 [x, y, z]（米；旧格式）'),
+        v: vec3('v 方向邻点 [x, y, z]（米；旧格式）'),
       },
       impact: 'reversible',
       execute: (args) => createPlanarSurface(session, args),
@@ -2983,13 +3095,14 @@ export function createCadClientTools(options = {}) {
       name: 'cad.create_revolve_surface',
       title: '创建旋转面',
       description:
-        '把闭合轮廓点引用绕轴旋转成曲面。profile 是 ≥3 个互不重复的点 id；axisOrigin/axisDirection 表达旋转轴（方向不能为零向量）；angleDeg 单位度、范围 (0, 360]，文档存弧度。只建面、一条 undo。',
+        '把闭合轮廓曲线绕轴旋转成曲面。profile 是闭合曲线 id（cv-N）或旧点 id 数组；axisOrigin/axisDirection 表达旋转轴（方向不能为零向量）；angleDeg 单位度、范围 (0, 360]。只建面、一条 undo。',
       parameters: {
         profile: {
           type: 'array',
           items: { type: 'string' },
+          acceptsId: true,
           required: true,
-          description: '闭合轮廓的点 id 数组（≥3、互不重复）',
+          description: '闭合轮廓曲线 id（cv-N），或旧点 id 数组（≥3）',
         },
         axisOrigin: { ...vec3('旋转轴原点 [x, y, z]（米）'), required: true },
         axisDirection: { ...vec3('旋转轴方向 [x, y, z]（不能为零向量）'), required: true },
@@ -3002,13 +3115,13 @@ export function createCadClientTools(options = {}) {
       name: 'cad.create_loft_surface',
       title: '创建放样面',
       description:
-        '由 ≥2 个等点数截面放样成曲面：每个截面 ≥3 个点 id，各截面点数一致，且不能跨截面复用同一个点。只建面、一条 undo。',
+        '由 ≥2 个等点数闭合截面放样成曲面：sections 是闭合曲线 id 数组，或旧点 id 矩阵（每截面 ≥3 点、各截面点数一致）。只建面、一条 undo。',
       parameters: {
         sections: {
           type: 'array',
-          items: { type: 'array', items: { type: 'string' } },
+          items: { type: 'array', items: { type: 'string' }, acceptsId: true },
           required: true,
-          description: '截面点 id 数组的数组（≥2 个截面，每截面 ≥3 点、等点数）',
+          description: '闭合截面曲线 id 数组（≥2），或旧点 id 数组的数组',
         },
       },
       impact: 'reversible',
@@ -3018,19 +3131,26 @@ export function createCadClientTools(options = {}) {
       name: 'cad.create_sweep_surface',
       title: '创建扫掠面',
       description:
-        '闭合轮廓（≥3 点 id）沿路径（≥2 点 id）扫掠成曲面。轮廓与路径各自去重，允许共用同一个点 id（两条独立点序列）。只建面、一条 undo。',
+        '闭合轮廓曲线沿路径曲线扫掠成曲面：profile/rail 给曲线 id（rail 是 v4 字段名，path 是旧别名），也接受旧点 id 数组。只建面、一条 undo。',
       parameters: {
         profile: {
           type: 'array',
           items: { type: 'string' },
+          acceptsId: true,
           required: true,
-          description: '扫掠轮廓的点 id 数组（≥3、互不重复）',
+          description: '闭合轮廓曲线 id（cv-N），或旧点 id 数组',
+        },
+        rail: {
+          type: 'array',
+          items: { type: 'string' },
+          acceptsId: true,
+          description: '扫掠路径曲线 id（cv-N；path 是旧别名）',
         },
         path: {
           type: 'array',
           items: { type: 'string' },
-          required: true,
-          description: '扫掠路径的点 id 数组（≥2、互不重复）',
+          acceptsId: true,
+          description: '旧字段名：与 rail 同义',
         },
       },
       impact: 'reversible',
@@ -3040,13 +3160,13 @@ export function createCadClientTools(options = {}) {
       name: 'cad.create_patch_surface',
       title: '创建四边补面',
       description:
-        '由恰好 4 条边界折线补面：每条边界 ≥2 个点 id，跨边界不能复用同一个点（相邻边界要在同一坐标另建点）。只建面、一条 undo。',
+        '由恰好 4 条边界曲线补面：boundaries 给 4 条曲线 id，也接受旧点 id 矩阵（每条 ≥2 点）。只建面、一条 undo。',
       parameters: {
         boundaries: {
           type: 'array',
-          items: { type: 'array', items: { type: 'string' } },
+          items: { type: 'array', items: { type: 'string' }, acceptsId: true },
           required: true,
-          description: '4 条边界的点 id 数组的数组（每条 ≥2 点、跨边界不重复）',
+          description: '4 条边界曲线 id 数组，或旧点 id 数组的数组',
         },
       },
       impact: 'reversible',

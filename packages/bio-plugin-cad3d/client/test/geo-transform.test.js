@@ -702,3 +702,47 @@ test('v3 曲线自带坐标：移动/复制直接变换曲线坐标，不再依�
   const affected = collectAffectedIds(document, ['cv-1', 'cv-2'])
   assert.deepEqual(affected.ids, ['cv-1', 'cv-2'])
 })
+
+test('v4 曲面变换：移动/复制曲面 = 变换它引用的曲线（一条批量补丁/一次批量创建）', () => {
+  const document = makeDocument(
+    [
+      {
+        kind: 'polyline',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        points: [[0, 0, 0], [4, 0, 0], [4, 2, 0], [0, 2, 0]],
+        closed: true,
+      },
+      { kind: 'extrude-surface', id: 'sf-1', layerId: 'ly-1', profile: 'cv-1', vector: [0, 0, 2] },
+    ],
+    { counters: { point: 0, curve: 1, surface: 1, mesh: 0, layer: 1 } },
+  )
+
+  // 移动曲面：只产生曲线坐标补丁（曲面自身没有坐标字段）。
+  const moved = buildTransformPatches(document, ['sf-1'], { kind: 'move', delta: [10, 0, 0] })
+  assert.equal(moved.ok, true)
+  assert.deepEqual(moved.pointIds, [])
+  assert.deepEqual(moved.patches, [
+    {
+      id: 'cv-1',
+      patch: {
+        points: [[10, 0, 0], [14, 0, 0], [14, 2, 0], [10, 2, 0]],
+      },
+    },
+  ])
+  // 拖拽预览：选中曲面 + 它的曲线一起平移。
+  assert.deepEqual(collectAffectedIds(document, ['sf-1']).ids, ['sf-1', 'cv-1'])
+
+  // 复制曲面：闭包把曲线一起复制，曲面引用预测的新曲线 id。
+  const copied = buildCopyPayload(document, ['sf-1'], [0, 0, 1])
+  assert.equal(copied.ok, true)
+  assert.deepEqual(copied.expectedIds, ['cv-2', 'sf-2'])
+  assert.deepEqual(copied.payloads, [
+    {
+      kind: 'polyline',
+      points: [[0, 0, 1], [4, 0, 1], [4, 2, 1], [0, 2, 1]],
+      closed: true,
+    },
+    { kind: 'extrude-surface', profile: 'cv-2', vector: [0, 0, 2] },
+  ])
+})
