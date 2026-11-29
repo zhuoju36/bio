@@ -1,0 +1,89 @@
+# P199 真机验收（命令行第二版：补全/重复/选项/别名）
+
+- 端口 5264；数据 /tmp/p199-arch-data；工作区 /tmp/p199-arch-workspace
+- 检查项：74/74 PASS；FAIL 0
+- 运行：完成
+
+演示服务 PID=3713268（端口 5264，数据 /tmp/p199-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5264
+PASS 演示服务就绪
+PASS API 创建 3 个点（直线命令前置条件）：200/3
+PASS 初始命令行关闭
+PASS 初始没有自定义别名：[]
+PASS 初始工作平面 World XY：World XY
+PASS 输入 cp 弹出补全下拉：{"open":true}
+PASS 候选条数 1–8：8
+PASS 精确别名 cp 排第一：cad3d.cplane.status
+PASS 候选包含命令 id（cad3d.cplane.world）
+PASS 下拉 DOM 行数与状态一致：8/8
+PASS 下拉行显示别名 + 命令 id + 标题：cp cad3d.cplane.status 工作平面
+截图 /tmp/p199-01-completion.png
+PASS 补全大小写不敏感（CO → copy）
+PASS 补全包含匹配（oly → polyline）
+PASS 候选最多 8 条：8
+PASS Tab 回填当前项（cp）：cp
+PASS 状态类命令执行后命令行保持打开（可读回执）
+PASS cp 执行输出工作平面状态：工作平面：World XY
+PASS ↓ 选中第二项：1
+PASS ↓ 选中 cplane 命令：cad3d.cplane.world
+PASS ↓+Enter 执行选中命令：cad3d.cplane.world → World XY
+PASS 执行成功后命令行关闭
+PASS 鼠标点击候选即执行：工作平面：World XY
+PASS Esc 只关闭下拉，不关命令行
+PASS 第二次 Esc 关闭命令行
+PASS IME 组合期间 Enter 不触发执行
+PASS ze 执行后记为上一命令：ze
+PASS 滚轮放大后相机距离变小：5.821 < 8.819
+PASS 空 Enter 重复命令成功并关闭命令行
+PASS 空 Enter 后重复状态仍是 ze：ze
+PASS 空 Enter 重复 ze：相机距离回到全图：8.819 ≈ 8.819
+PASS 帮助不改变重复状态
+PASS ? 列出命令选项：命令选项（输入 ?<命令> 查看单个命令的选项）：
+  cplane world|top|front|right|set|save|manage|list  工
+PASS cplane top 生效：Top
+PASS snap off 关闭捕捉
+PASS snap radius 21 生效：21
+PASS zoom extents 执行成功并关闭
+PASS display wireframe 生效
+PASS 显示状态文案同步：显示：线框
+PASS section on 开启剖切
+PASS section off 关闭剖切
+PASS section offset 1.5 生效
+PASS section flip 翻转保留侧
+PASS 非法选项后命令行保持打开
+PASS cplane 非法选项给用法提示：工作平面没有选项「foo」。 用法：cplane world|top|front|right|set|save|manage|list。输入 ?cplane 查看全部选项。
+PASS 非法选项不改变工作平面
+PASS snap radius 越界给 5–30 提示：捕捉半径必须在 5–30 px 之间（收到：99）。 用法：snap on|off|oneshot|settings|radius <5-30>。
+PASS 非法半径不写回状态
+PASS ?cplane 显示该命令族的选项与说明：工作平面（cplane world|top|front|right|set|save|manage|list） 切换/设置/保存命名工作平面。 world 回到世界 XY 平面 top 俯视工作平面 front 前视工作平面 right 右
+PASS layer list 输出图层列表：图层（共 1 个，* 为当前层）： * 默认图层（ly-1，3 对象）
+PASS layer new 创建图层
+PASS layer current 切换当前图层
+PASS layer list 含当前图层名：图层（共 2 个，* 为当前层）： 默认图层（ly-1，3 对象） * p199-layer（ly-2，0 对象）
+PASS layer current 未知图层给可操作错误：图层「不存在的层」不存在；用 layer list 查看可选图层 id/名称。
+PASS alias 保存成功后关闭命令行
+PASS commandLine.aliases() 含 myline：[{"name":"myline","commandId":"cad3d.geo.line","title":"直线"}]
+PASS alias 保存有 toast 回执
+PASS localStorage 结构 {version:1, aliases:{myline:...}}：{"version":1,"aliases":{"myline":"cad3d.geo.line"}}
+PASS 自动补全包含自定义别名：["myline"]
+PASS myline 执行后进入直线拾取
+PASS Esc 取消 myline 拾取
+PASS alias list 保持命令行打开
+PASS alias list 列出 myline：自定义别名（共 1 个，本机保存）： myline → cad3d.geo.line（直线）
+PASS ?myline 显示标题与别名：直线（cad3d.geo.line）；别名：l / line / myline
+截图 /tmp/p199-02-commands.png
+PASS 刷新页面后自定义别名仍在：[{"name":"myline","commandId":"cad3d.geo.line","title":"直线"}]
+PASS 刷新后 myline 仍指向直线命令
+PASS 损坏 JSON 时 alias list 报可读原因：已保存的自定义别名数据已损坏（不是合法 JSON）；重新添加别名会重建列表。
+PASS 损坏数据后添加别名成功
+PASS 损坏 JSON 已重建（fixer 可读）
+PASS 重建后的 localStorage 结构正确：{"version":1,"aliases":{"fixer":"cad3d.geo.circle"}}
+PASS alias del 删除自定义别名
+PASS 删除后自定义别名为空
+截图 /tmp/p199-03-final.png
+CONSOLE http://127.0.0.1:5264/api/struct/state Failed to load resource: the server responded with a status of 503 (Service Unavailable)
+CONSOLE http://127.0.0.1:5264/api/struct/state Failed to load resource: the server responded with a status of 503 (Service Unavailable)
+CONSOLE http://127.0.0.1:5264/api/struct/state Failed to load resource: the server responded with a status of 503 (Service Unavailable)
+PASS 0 pageerror
+PASS 0 非预期 console error
+PASS 没有原生 confirm/prompt
