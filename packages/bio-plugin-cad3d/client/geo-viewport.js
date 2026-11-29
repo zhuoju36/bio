@@ -250,6 +250,17 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       pickAt: () => null,
       pickCPlanePoint: () => null,
       setHint() {},
+      // 交互式绘制（P236）：没有视口时状态机仍可跑，但没有可画的橡皮筋。
+      setDrawActive: (on) => on === true,
+      setDrawPreview: () => null,
+      drawPreviewInfo: () => ({
+        visible: false,
+        points: [],
+        closed: false,
+        mode: null,
+        cursor: null,
+        objectCount: 0,
+      }),
       setCPlane: () => normalizeCPlane(options.cplane ?? WORLD_CPLANE),
       getCPlane: () => normalizeCPlane(options.cplane ?? WORLD_CPLANE),
       // P200 子对象：没有视口时拾取/高亮都不可用，但接口保持可调用（不抛异常）。
@@ -331,6 +342,19 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   let controlPointPreview = null
   /** 当前控制点拖拽（pointerdown 起、pointerup/取消止）。 */
   let controlPointDrag = null
+
+  /**
+   * 交互式绘制（P236）：橡皮筋预览 + 光标取点。
+   *
+   * 预览是**纯客户端临时几何**：独立 Group 不进文档、不参与拾取，也不随
+   * `rebuild()` 清理（否则每次文档变化都会把橡皮筋闪掉）。命令层通过
+   * `setDrawPreview` 更新，`setDrawActive` 打开/关闭光标取点通道。
+   */
+  let drawActive = false
+  const drawPreviewGroup = new THREE.Group()
+  drawPreviewGroup.name = 'bio-geo-draw-preview'
+  scene.add(drawPreviewGroup)
+  let drawPreviewState = { visible: false, points: [], closed: false, mode: null, cursor: null }
 
   /**
    * 注释标签（P217）：文字用 CanvasTexture + Sprite 画。
@@ -2531,6 +2555,114 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     element.classList.toggle('bio-cad3d-picking', on === true)
   }
 
+  /* ── 交互式绘制（P236）：橡皮筋预览 + 绘制态 ──────────────────── */
+
+  /** 释放预览组的几何/材质；预览每帧重画，不能把旧 BufferGeometry 留在显存里。 */
+  function disposeDrawPreviewObjects() {
+    for (const child of [...drawPreviewGroup.children]) {
+      drawPreviewGroup.remove(child)
+      child.geometry?.dispose?.()
+      const material = child.material
+      if (Array.isArray(material)) {
+        for (const entry of material) entry?.dispose?.()
+      } else {
+        material?.dispose?.()
+      }
+    }
+  }
+
+  /**
+   * 设置/清除绘制预览（世界坐标点列）。
+   *
+   * 只画 `THREE.Line` + 顶点标记：线宽在 WebGL 里不可靠，用颜色/透明度与文档
+   * 曲线区分；`depthTest:false` 让橡皮筋不会被已有曲面挡住（CAD 里预览必须
+   * 始终可见）。真实几何仍只在提交时写文档。
+   *
+   * @param {{points?:unknown[], closed?:unknown, mode?:unknown, cursor?:unknown}|null} preview
+   */
+  function setDrawPreview(preview) {
+    disposeDrawPreviewObjects()
+    if (preview === null || typeof preview !== 'object') {
+      drawPreviewState = { visible: false, points: [], closed: false, mode: null, cursor: null }
+      view.requestRender?.()
+      return null
+    }
+    const source = Array.isArray(preview.points) ? preview.points : []
+    const points = []
+    for (const point of source) {
+      if (!isPoint3(point)) continue
+      points.push([point[0], point[1], point[2]])
+    }
+    if (points.length === 0) {
+      drawPreviewState = { visible: false, points: [], closed: false, mode: null, cursor: null }
+      view.requestRender?.()
+      return null
+    }
+    const closed = preview.closed === true && points.length >= 2
+    const linePoints = points.map((point) => new THREE.Vector3(point[0], point[1], point[2]))
+    if (closed) linePoints.push(linePoints[0].clone())
+    if (linePoints.length >= 2) {
+      const geometry = new THREE.BufferGeometry().setFromPoints(linePoints)
+      const material = new THREE.LineBasicMaterial({
+        color: colors.selected,
+        transparent: true,
+        opacity: 0.95,
+        depthTest: false,
+        depthWrite: false,
+      })
+      const line = new THREE.Line(geometry, material)
+      line.renderOrder = 20
+      line.userData.bioDrawPreview = true
+      drawPreviewGroup.add(line)
+    }
+    const markerGeometry = new THREE.BufferGeometry().setFromPoints(
+      points.map((point) => new THREE.Vector3(point[0], point[1], point[2])),
+    )
+    const markerMaterial = new THREE.PointsMaterial({
+      color: colors.selected,
+      size: 6,
+      sizeAttenuation: false,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+      depthTest: false,
+    })
+    const markers = new THREE.Points(markerGeometry, markerMaterial)
+    markers.renderOrder = 21
+    markers.userData.bioDrawPreview = true
+    drawPreviewGroup.add(markers)
+    drawPreviewState = {
+      visible: true,
+      points,
+      closed,
+      mode: typeof preview.mode === 'string' ? preview.mode : null,
+      cursor: isPoint3(preview.cursor) ? [...preview.cursor] : null,
+    }
+    view.requestRender?.()
+    return drawPreviewInfo()
+  }
+
+  /** 预览状态（验收/调试：证明橡皮筋真的画出来了，而不只是状态机里有点）。 */
+  function drawPreviewInfo() {
+    return {
+      visible: drawPreviewState.visible === true,
+      points: drawPreviewState.points.map((point) => [...point]),
+      closed: drawPreviewState.closed === true,
+      mode: drawPreviewState.mode,
+      cursor:
+        drawPreviewState.cursor === null ? null : [...drawPreviewState.cursor],
+      objectCount: drawPreviewGroup.children.length,
+    }
+  }
+
+  /** 绘制态开关：打开后 pointermove/pointerup 走 `onDrawMove` / `onDrawPick`。 */
+  function setDrawActive(on) {
+    drawActive = on === true
+    if (!drawActive) hideSnap()
+    view.requestRender?.()
+    return drawActive
+  }
+
   /* ── 对象捕捉（M7/P197）：全类型 + 半径/开关/单次 ────────────── */
 
   function hideSnap() {
@@ -3081,6 +3213,21 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       updateBox(event.clientX, event.clientY)
       return
     }
+    if (drawActive) {
+      // 绘制态：光标移动只更新橡皮筋与捕捉标记，不碰选择/框选/Gumball。
+      // 按下拖拽期间不换点（避免一次误拖把橡皮筋甩到相机另一端）。
+      if (down !== null) return
+      const snapHit = updateSnapIndicator(event.clientX, event.clientY)
+      const planeHit = snapHit === null ? pickCPlanePoint(event.clientX, event.clientY) : null
+      options.onDrawMove?.({
+        point: snapHit?.point ?? planeHit?.point ?? null,
+        snap: snapHit === null ? null : { ...snapHit, point: [...snapHit.point] },
+        clientX: event.clientX,
+        clientY: event.clientY,
+        shiftKey: event.shiftKey === true,
+      })
+      return
+    }
     if (down === null) {
       // 悬停（没有按下/拖拽）：更新捕捉标记，拾取前用户能看到会吸到哪里。
       updateSnapIndicator(event.clientX, event.clientY)
@@ -3157,6 +3304,29 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     down = null
     if (start === null || event.pointerId !== start.pointerId) return
     if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return
+    if (drawActive) {
+      // 绘制取点：捕捉命中优先，否则用光标射线与当前工作平面求交。
+      // 不走 `onPick`——绘制不改变文档选择，也不要求命中已有点对象。
+      const snapHit = updateSnapIndicator(event.clientX, event.clientY)
+      if (snapHit !== null) snapReferencePoint = [...snapHit.point]
+      const planeHit = snapHit === null ? pickCPlanePoint(event.clientX, event.clientY) : null
+      const point = snapHit?.point ?? planeHit?.point ?? null
+      if (point !== null) hideSnap()
+      options.onDrawPick?.(
+        {
+          point: point === null ? null : [...point],
+          snap: snapHit === null ? null : { ...snapHit, point: [...snapHit.point] },
+          clientX: event.clientX,
+          clientY: event.clientY,
+          shiftKey: event.shiftKey === true,
+        },
+        {
+          additive: event.ctrlKey === true || event.metaKey === true,
+          append: event.shiftKey === true,
+        },
+      )
+      return
+    }
     const hit = pickAt(event.clientX, event.clientY)
     // 拾取命令前先捕捉：全部几何类型 + 网格都能作为构造点。命中带对象 id 时
     // 直接用那个点；否则交给命令层在该坐标建一个构造点（文档模型要求点对象）。
@@ -3335,6 +3505,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       disposeCPlaneGrid()
       disposeSectionHelper()
       disposeSubHighlight()
+      disposeDrawPreviewObjects()
+      scene.remove(drawPreviewGroup)
       scene.remove(root)
       scene.remove(subObjectGroup)
       try {
@@ -3352,6 +3524,10 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     cameraState,
     setCameraState,
     setPicking,
+    // P236 交互式绘制：绘制态 + 橡皮筋预览（纯客户端临时几何）。
+    setDrawActive,
+    setDrawPreview,
+    drawPreviewInfo,
     pickAt,
     // 三点设置工作平面：屏幕点 → 当前工作平面交点（不经过捕捉）。
     pickCPlanePoint,
