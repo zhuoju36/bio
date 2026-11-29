@@ -6,6 +6,10 @@
 > 关联：子对象选择（[p240-mesh-subobject.md](p240-mesh-subobject.md)）、选择过滤器
 > （[p200-selection2.md](p200-selection2.md)）、网格编辑 M1/M3
 > （[p246-mesh-weld.md](p246-mesh-weld.md)、[p250-mesh-boolean.md](p250-mesh-boolean.md)）。
+> 后续：C4（[p256-selection-c4.md](p256-selection-c4.md)）收尾选择阶段本身
+> （Backspace / Select / 非法预选 / Space 重复 / 状态栏与历史），并把 C2 多组
+> 与 C3 子对象的边界写死为“多步计划不启用子对象通道”；C3 的单步子对象能力
+> 不变。
 > 验收：`docs/ui-mockups/real/p255-acceptance.mjs`（61/61，0 pageerror /
 > 0 非预期 console error / 0 原生 dialog）。
 
@@ -144,3 +148,6 @@ cad3d 全量 client 测试（0 失败）。
 - 选择过滤器没有“选择阶段临时修改”入口：过滤器仍由状态栏/面板打开，改完重选。
 - P212/P211 的旧验收脚本仍断言“无选择时命令禁用”（网格命令行为已被本批有意
   改变），需要各自任务刷新。
+- 多组计划与子对象通道的边界由 C4 明确：**`subObjects` 只在单步计划生效**，
+  多步计划里的声明会被 `normalizeSelectionPlan` 丢弃（避免“第 1 组选完面就
+  执行”的半吊子状态）；C3 的单步命令不受影响。
