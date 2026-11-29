@@ -27,6 +27,7 @@ import {
 } from './layout.ts'
 import type { ResizableSlotId, ShellLayout } from './layout.ts'
 import { closeAllDialogs, configureDialogs } from './dialog.ts'
+import { DOCK_STYLES, createDock, shouldDockTyping } from './dock.ts'
 import { messageDialogApi } from './message-dialogs.ts'
 import { RegionRegistry } from './regions.ts'
 import { PLATFORM_RIBBON_TABS, createRibbon } from './ribbon.ts'
@@ -303,6 +304,7 @@ export function createShell(options: ShellOptions): Shell {
   // 样式按文档幂等注入：同一页面创建第二个外壳时不重复插 `<style>`。
   // 返回值只在本次真正插入时存在；`destroy()` 只移除自己插的那份。
   const disposeStyles = injectStylesOnce('bio-ui.shell', SHELL_STYLES, { doc })
+  const disposeDockStyles = injectStylesOnce('bio-ui.dock', DOCK_STYLES, { doc })
 
   root.classList.add('bio-root')
   root.textContent = ''
@@ -818,10 +820,53 @@ export function createShell(options: ShellOptions): Shell {
   // 顶部不再是一个匿名 host div，而是**和别的槽位同构的 `top` 槽位**：功能区
   // 作为平台内置面板（`platform.ribbon`）挂在它的 body 里。这样"顶部也是槽位"
   // 的架构统一，但功能区本身仍由 `ribbon.ts` 完整拥有（标签/命令/折叠不变）。
+  // ── 底部共享 dock（P235） ─────────────────────────────────
+  //
+  // 命令与 AI 共用一条底栏：标签条/高度拖拽/收起/快捷键/持久化归外壳，
+  // 标签内容由插件注册（CAD 注册命令标签、AI 注册 AI 标签）。没有标签时
+  // 整条 dock 不出现，旧宿主仍可用原来的 `ai` 38px 输入条。
+  const dock = createDock({
+    doc,
+    onChange: () => {
+      dockStatusHandle?.update()
+    },
+  })
+
+  /**
+   * 状态栏汇总项：命令运行中 / AI 运行中 / 等待确认。
+   *
+   * 空闲时文案为空，CSS 把空按钮隐藏（`.bio-status-item:empty`）——
+   * 不占位置，也不冒充"就绪"（那是 `setStatus` 的一次性回执）。
+   *
+   * **懒注册**：没有任何 dock 标签的宿主（旧宿主/纯结构 profile）不该多出
+   * 一个永远空的状态项，也不该改变既有状态栏的注册顺序。
+   */
+  let dockStatusHandle: StatusItemHandle | null = null
+  const ensureDockStatusItem = (): StatusItemHandle => {
+    if (dockStatusHandle !== null) return dockStatusHandle
+    dockStatusHandle = addStatusItem({
+      id: 'platform.dock',
+      commandId: 'platform.dock',
+      order: 5,
+      text: () => dock.status().text,
+      tone: () => dock.status().tone,
+      title: () => '命令 / AI 共用底栏（Ctrl+1 命令，Ctrl+2 AI，Ctrl+~ 聚焦）',
+      onClick: () => dock.focusActive(),
+    })
+    return dockStatusHandle
+  }
+
   const statusHost = h('div', 'bio-status-host')
   statusHost.append(statusBar)
 
   // 中列顺序即视觉顺序：画布 → 底栏分隔条 → 底栏 → AI 条（状态栏在列外）。
+  // dock 的 DOM 在**第一个标签注册时**才挂进中列：没有 dock 标签的宿主
+  //（旧宿主/纯结构 profile）中列结构与 P232 之前完全一致，不多两个空节点。
+  const attachDock = (): void => {
+    if (dock.element.parentElement === centerColumn) return
+    centerColumn.insertBefore(dock.splitter, aiRoot)
+    centerColumn.insertBefore(dock.element, aiRoot)
+  }
   centerColumn.append(mainRow, bottomSplitter, slots.bottom.root, aiRoot)
 
   const workRow = h('div', 'bio-work-row')
@@ -1036,7 +1081,13 @@ export function createShell(options: ShellOptions): Shell {
 
   const applyVisibility = (): void => {
     for (const slotId of SLOT_IDS) {
-      slots[slotId].root.classList.toggle('is-hidden', !slotVisible(slotId))
+      // dock 有标签时，原来的 38px AI 条整条让位（不只是隐藏内容：
+      // 保留 38px 空条会白占画布高度）。没有 dock 标签时行为不变。
+      const replacedByDock = slotId === 'ai' && dock.hasTabs()
+      slots[slotId].root.classList.toggle(
+        'is-hidden',
+        !slotVisible(slotId) || replacedByDock,
+      )
     }
     setColumnVisible(leftColumn, slotVisible('left'))
     setColumnVisible(rightColumn, slotVisible('right'))
@@ -1051,7 +1102,8 @@ export function createShell(options: ShellOptions): Shell {
     // stack 模式下由各段标题负责切换，活动栏也不需要
     leftActivity.style.display =
       leftSlot.layout === 'stack' || leftSlot.panels.length <= 1 ? 'none' : ''
-    aiPlaceholder.style.display = slotHasPanels('ai') ? 'none' : ''
+    // 两个标签都没注册时（旧宿主/无插件）仍显示 AI 条与占位文案。
+    aiPlaceholder.style.display = dock.hasTabs() || slotHasPanels('ai') ? 'none' : ''
   }
 
   const applyLayout = (): void => {
@@ -1974,22 +2026,73 @@ export function createShell(options: ShellOptions): Shell {
   const onKeyDown = (event: Event): void => {
     const keyboard = event as KeyboardEvent
     if (keyboard.defaultPrevented) return
+    const meta = keyboard.ctrlKey === true || keyboard.metaKey === true
+
+    // ── 底部 dock 快捷键（P235）─────────────────────────────
+    //
+    // Ctrl+1 命令 / Ctrl+2 AI / Ctrl+~ 聚焦。Ctrl 组合不会和输入框里的正文
+    // 冲突，所以不跳过可编辑目标；被栏位/对话框里输入框的普通字符仍然不抢。
+    if (dock.hasTabs() && meta && keyboard.altKey !== true) {
+      if (keyboard.key === '1' || keyboard.key === '2') {
+        if (typeof keyboard.preventDefault === 'function') keyboard.preventDefault()
+        dock.activateNumber(keyboard.key === '1' ? 1 : 2)
+        dockStatusHandle?.update()
+        return
+      }
+      if (keyboard.key === '~' || keyboard.key === '`') {
+        if (typeof keyboard.preventDefault === 'function') keyboard.preventDefault()
+        dock.focusActive()
+        dockStatusHandle?.update()
+        return
+      }
+    }
+
     if (keyboard.key === 'Escape') {
       if (settingsOpen) closeSettings()
       return
     }
+
+    // F2：命令标签最大化/还原（焦点在命令输入框里时由输入框自己处理，
+    // 这里是"焦点不在输入框但命令标签是当前标签"的兜底）。
+    if (keyboard.key === 'F2' && dock.hasTabs() && !isEditableKeyTarget(keyboard.target)) {
+      if (dock.activeTabKey() === 'command') {
+        if (typeof keyboard.preventDefault === 'function') keyboard.preventDefault()
+        dock.toggleMaximized()
+        dockStatusHandle?.update()
+        return
+      }
+    }
+
     const slotId = SHORTCUTS[keyboard.key]
-    if (slotId === undefined) return
-    if (keyboard.ctrlKey || keyboard.metaKey || keyboard.altKey || keyboard.shiftKey) return
-    // 方括号是文本字符：搜索框/命令输入/对话框里的 `[`/`]` 必须原样输入。
-    if (
-      (keyboard.key === '[' || keyboard.key === ']') &&
-      isEditableKeyTarget(keyboard.target)
-    ) {
+    if (slotId !== undefined) {
+      if (keyboard.ctrlKey || keyboard.metaKey || keyboard.altKey || keyboard.shiftKey) {
+        // 修饰键组合交给上面的 dock/功能区处理，不触发栏位折叠。
+        return
+      }
+      // 方括号是文本字符：搜索框/命令输入/对话框里的 `[`/`]` 必须原样输入。
+      if (
+        (keyboard.key === '[' || keyboard.key === ']') &&
+        isEditableKeyTarget(keyboard.target)
+      ) {
+        return
+      }
+      if (typeof keyboard.preventDefault === 'function') keyboard.preventDefault()
+      toggleCollapsed(slotId)
       return
     }
-    if (typeof keyboard.preventDefault === 'function') keyboard.preventDefault()
-    toggleCollapsed(slotId)
+
+    // 视口/空白处敲普通字符：自动切到命令标签并聚焦（输入框/对话框不抢）。
+    // `[`/`]` 已在上面变成栏位快捷键；`/`、反引号、冒号仍保留各自插件的入口。
+    if (
+      dock.hasTabs() &&
+      keyboard.key !== '[' &&
+      keyboard.key !== ']' &&
+      shouldDockTyping(keyboard, doc) &&
+      dock.handleTyping(keyboard.key)
+    ) {
+      if (typeof keyboard.preventDefault === 'function') keyboard.preventDefault()
+      dockStatusHandle?.update()
+    }
   }
   doc.addEventListener('keydown', onKeyDown)
   const unsubscribeLayout = layout.subscribe(applyLayout)
@@ -2081,7 +2184,38 @@ export function createShell(options: ShellOptions): Shell {
       return addStatusItem(item)
     },
 
+    registerDockTab(tab) {
+      attachDock()
+      const dispose = dock.registerTab(tab)
+      // 第一个标签注册/最后一个标签注销时，AI 条与状态项要跟着显隐。
+      ensureDockStatusItem()
+      applyVisibility()
+      dockStatusHandle?.update()
+      return () => {
+        dispose()
+        if (!dock.hasTabs()) {
+          dock.element.remove()
+          dock.splitter.remove()
+        }
+        applyVisibility()
+        dockStatusHandle?.update()
+      }
+    },
+
+    openDockTab(tabId) {
+      if (dock.activate(tabId, { focus: true })) {
+        dock.setCollapsed(false)
+        dockStatusHandle?.update()
+      }
+    },
+
     openPanel(panelId) {
+      // dock 标签优先：AI 面板不再占 `ai` 槽位，`openPanel('bio-plugin-ai.assistant')`
+      // 这类既有入口（tab 查询参数/别名）必须切到 dock 的 AI 标签而不是报错。
+      if (dock.hasTab(panelId)) {
+        shell.openDockTab(panelId)
+        return
+      }
       const panel = findPanel(panelId)
       if (panel === undefined) throw new Error(t('bio-ui.shell.27', { p0: String(panelId) }))
       revealSlot(panel.slot)
@@ -2123,6 +2257,7 @@ export function createShell(options: ShellOptions): Shell {
       doc.removeEventListener('keydown', onKeyDown)
       // 功能区自己解绑 Ctrl+F1/选项卡键盘监听并移除注入的样式
       ribbon.destroy()
+      dock.dispose()
       unsubscribeLayout()
       unsubscribeLocale()
       unsubscribeLocale()
@@ -2147,6 +2282,7 @@ export function createShell(options: ShellOptions): Shell {
       statusItemEntries.clear()
       root.textContent = ''
       disposeStyles?.()
+      disposeDockStyles?.()
     },
   }
 
