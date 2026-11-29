@@ -685,19 +685,6 @@ export function meshJoinSelectionReason(state) {
 }
 
 /**
- * 网格布尔的**两组**选择计划（P254/C2）。
- *
- * 布尔天然是“第一组 −/∩/∪ 第二组”：两组各恰 1 个网格、互斥，顺序就是
- * a/b。预选 2 个网格时直接开对话框（预选优先）；无预选时先选第一组、Enter，
- * 再选第二组、Enter，最后开对话框。两组的顺序在完成时按组写回 selectedIds，
- * `booleanMeshes` 用这份顺序决定 a/b。
- */
-export const MESH_BOOLEAN_SELECTION = Object.freeze([
-  Object.freeze({ label: '网格（第一组）', kinds: Object.freeze(['mesh']), min: 1, max: 1, action: '布尔' }),
-  Object.freeze({ label: '网格（第二组）', kinds: Object.freeze(['mesh']), min: 1, max: 1, action: '布尔' }),
-])
-
-/**
  * 构造**网格命令表**（建模页「网格」组，P176/M5b）。
  *
  * 与几何/图层命令分开：网格命令只认 `kind:'mesh'` 的对象，数量门槛固定（布尔 2 个、
@@ -747,6 +734,10 @@ export function createGeoMeshCommands({ getState, notify, refreshRibbon, actions
   }
 
   function command(id, title, order, icon, action, options = {}) {
+    // C3：声明了 `selection` 的命令把“选几个网格”从 enabled() 移到选择阶段：
+    // 无选择也可先启动，再由 awaitSelection 提示/拾取；动作内部仍会重新校验，
+    // 因此不会把“按钮亮着”当成写入合法性依据。
+    const selectInCommand = options.selection !== undefined
     return {
       id,
       title,
@@ -759,13 +750,7 @@ export function createGeoMeshCommands({ getState, notify, refreshRibbon, actions
       enabled: () => {
         const state = getState()
         if (state?.busy === true || state?.loaded !== true) return false
-        // C2：带 `selection` 元数据的命令把“有没有选对”移到执行阶段，无选择时
-        // 仍可用（启动后进入 awaitSelection），不再写进 enabled。
-        if (options.selection !== undefined) {
-          return typeof options.reason === 'function'
-            ? options.reason(state) === null
-            : true
-        }
+        if (selectInCommand) return true
         if (typeof options.reason === 'function') return options.reason(state) === null
         return options.required === undefined
           ? true
@@ -775,15 +760,51 @@ export function createGeoMeshCommands({ getState, notify, refreshRibbon, actions
         const state = getState()
         const base = meshStateReason(state)
         if (base !== '') return base
-        if (options.selection !== undefined) {
-          return typeof options.reason === 'function' ? (options.reason(state) ?? '') : ''
-        }
+        if (selectInCommand) return ''
         if (typeof options.reason === 'function') return options.reason(state) ?? ''
         if (options.required === undefined) return ''
         return meshSelectionReason(state, options.required) ?? ''
       },
       run: () => run(action),
-      ...(options.selection === undefined ? {} : { selection: options.selection }),
+      ...(selectInCommand ? { selection: options.selection } : {}),
+    }
+  }
+
+  /**
+   * 网格布尔的**两组**选择计划（P254/C2）：第一组/第二组各恰 1 个网格、互斥，
+   * 组顺序就是 a/b。预选 2 个网格时直接开对话框（预选优先）；无预选时先选
+   * 第一组、Enter，再选第二组、Enter。C3 的其余网格命令仍是单步 meshSpec。
+   */
+  const MESH_BOOLEAN_SELECTION = Object.freeze([
+    Object.freeze({
+      label: '网格（第一组）',
+      kinds: Object.freeze(['mesh']),
+      min: 1,
+      max: 1,
+      action: '布尔',
+    }),
+    Object.freeze({
+      label: '网格（第二组）',
+      kinds: Object.freeze(['mesh']),
+      min: 1,
+      max: 1,
+      action: '布尔',
+    }),
+  ])
+
+  /**
+   * 网格对象选择元数据（C3）：`min/max` 个 `kind:'mesh'`。
+   *
+   * `max=0` 表示不限上限（对应 normalizeSelectionSpec 的 Infinity 语义），
+   * 供合并等“至少 2 个”的命令使用。
+   */
+  function meshSpec(action, min = 1, max = 1) {
+    return {
+      label: '网格',
+      kinds: ['mesh'],
+      min,
+      ...(max === 0 ? {} : { max }),
+      action,
     }
   }
 
@@ -796,7 +817,6 @@ export function createGeoMeshCommands({ getState, notify, refreshRibbon, actions
     command('cad3d.geo.mesh-boolean', '网格布尔…', 310, 'mesh-boolean', () =>
       actions.booleanMeshes(),
     {
-      required: 2,
       selection: MESH_BOOLEAN_SELECTION,
       hint:
         '选第一组/第二组各 1 个网格（或预选 2 个），选并集/差集/交集；' +
@@ -805,113 +825,137 @@ export function createGeoMeshCommands({ getState, notify, refreshRibbon, actions
     command('cad3d.geo.mesh-split', '分割网格…', 311, 'mesh-split', () =>
       actions.splitMesh(),
     {
-      required: 1,
-      hint: '恰选 1 个网格，按当前工作平面（+偏移）切成两份；先预览，应用后一条 undo',
+      selection: meshSpec('分割', 1, 1),
+      hint: '恰选 1 个网格（无选择时进入选择），按当前工作平面（+偏移）切成两份；先预览，应用后一条 undo',
     }),
     command('cad3d.geo.mesh-trim', '修剪网格…', 312, 'mesh-trim', () =>
       actions.trimMesh(),
     {
-      reason: meshTrimSelectionReason,
+      selection: {
+        label: '网格或闭合多段线',
+        min: 1,
+        max: 2,
+        action: '修剪',
+        check: (state, object) => {
+          if (object?.kind === 'mesh') return null
+          if (object?.kind === 'polyline' && object.closed === true) return null
+          return (
+            `选中的 ${object?.id ?? '对象'} 不是网格或闭合多段线；` +
+            '修剪只接受 1 个网格，或 1 个网格 + 1 条闭合多段线（边界）。'
+          )
+        },
+      },
       hint:
         '1 个网格：按当前工作平面保留一侧；再加 1 条闭合多段线：按边界修剪。' +
-        '先预览，确认后一条 undo',
+        '无选择时先进入选择；先预览，确认后一条 undo',
     }),
     command('cad3d.geo.mesh-join', '合并网格…', 313, 'mesh-join', () =>
       actions.joinMeshes(),
     {
-      reason: meshJoinSelectionReason,
-      hint: '选中 ≥2 个网格，焊接重合顶点后合成 1 个网格（一条 undo，输入被替换）',
+      selection: meshSpec('合并', 2, 0),
+      hint: '选中 ≥2 个网格（无选择时进入选择），焊接重合顶点后合成 1 个网格（一条 undo，输入被替换）',
     }),
     command('cad3d.geo.mesh-simplify', '减面…', 320, 'mesh-simplify', () =>
       actions.simplifyMesh(),
     {
-      required: 1,
-      hint: '恰选 1 个网格，把三角数减到 5%–95%（一条撤销，替换原对象）',
+      selection: meshSpec('减面', 1, 1),
+      hint: '恰选 1 个网格（无选择时进入选择），把三角数减到 5%–95%（一条撤销，替换原对象）',
     }),
     command('cad3d.geo.mesh-remesh', '重网格…', 325, 'mesh-remesh', () =>
       actions.remeshMesh(),
     {
-      required: 1,
-      hint: '恰选 1 个网格，按目标边长重新均匀三角化（一条撤销，替换原对象）',
+      selection: meshSpec('重网格', 1, 1),
+      hint: '恰选 1 个网格（无选择时进入选择），按目标边长重新均匀三角化（一条撤销，替换原对象）',
     }),
     command('cad3d.geo.mesh-repair', '修复网格', 330, 'mesh-repair', () =>
       actions.repairMesh(),
     {
-      required: 1,
-      hint: '恰选 1 个网格，内核焊接重复顶点/删退化三角/统一朝向；有变化才更新文档',
+      selection: meshSpec('修复', 1, 1),
+      hint: '恰选 1 个网格（无选择时进入选择），内核焊接重复顶点/删退化三角/统一朝向；有变化才更新文档',
     }),
     command('cad3d.geo.mesh-weld', '焊接网格…', 331, 'mesh-weld', () =>
       actions.weldMesh(),
     {
-      required: 1,
-      hint: '恰选 1 个网格，按角度合并重合顶点（先预览，确认后一条 undo）',
+      selection: meshSpec('焊接', 1, 1),
+      hint: '恰选 1 个网格（无选择时进入选择），按角度合并重合顶点（先预览，确认后一条 undo）',
     }),
     command('cad3d.geo.mesh-unweld', '拆分网格…', 332, 'mesh-unweld', () =>
       actions.unweldMesh(),
     {
-      required: 1,
-      hint: '恰选 1 个网格，按二面角或选中边拆开（先预览，确认后一条 undo）',
+      // C3：同时接受“1 个网格”或“网格边子对象”。选边后命令直接按选中边拆分，
+      // 动作层用 `meshEditSelectedEdges()` 读同一份子选择。
+      selection: {
+        ...meshSpec('拆分', 1, 1),
+        subObjects: {
+          kinds: ['mesh-edge'],
+          min: 1,
+          required: true,
+          label: '网格边',
+          action: '拆分',
+        },
+      },
+      hint: '恰选 1 个网格，或点提示行「边」后在网格上选边（按选中边拆分）；先预览，确认后一条 undo',
     }),
     command('cad3d.geo.mesh-cleanup', '清理网格', 333, 'mesh-cleanup', () =>
       actions.cleanupMesh(),
     {
-      required: 1,
-      hint: '恰选 1 个网格，删除退化/重复三角形与孤立顶点（先预览，确认后一条 undo）',
+      selection: meshSpec('清理', 1, 1),
+      hint: '恰选 1 个网格（无选择时进入选择），删除退化/重复三角形与孤立顶点（先预览，确认后一条 undo）',
     }),
     command('cad3d.geo.mesh-normals', '网格法向…', 334, 'mesh-normals', () =>
       actions.normalsMesh(),
     {
-      required: 1,
-      hint: '恰选 1 个网格，统一朝向或整体翻转法向（先预览，确认后一条 undo）',
+      selection: meshSpec('翻转法向', 1, 1),
+      hint: '恰选 1 个网格（无选择时进入选择），统一朝向或整体翻转法向（先预览，确认后一条 undo）',
     }),
     command('cad3d.geo.mesh-fill-holes', '补洞…', 335, 'mesh-fill-holes', () =>
       actions.fillHolesMesh(),
     {
-      required: 1,
-      hint: '恰选 1 个网格，用中心扇形补小边界环（先预览，确认后一条 undo）',
+      selection: meshSpec('补洞', 1, 1),
+      hint: '恰选 1 个网格（无选择时进入选择），用中心扇形补小边界环（先预览，确认后一条 undo）',
     }),
     command('cad3d.geo.mesh-boundary', '提取边界', 336, 'mesh-boundary', () =>
       actions.boundaryMesh(),
     {
-      required: 1,
-      hint: '恰选 1 个网格，只读提取边界边/边界环并在视口高亮（不改几何）',
+      selection: meshSpec('提取边界', 1, 1),
+      hint: '恰选 1 个网格（无选择时进入选择），只读提取边界边/边界环并在视口高亮（不改几何）',
     }),
     command('cad3d.geo.mesh-extract-edges', '提取边线', 337, 'mesh-extract-edges', () =>
       actions.extractMeshEdges(),
     {
-      required: 1,
-      hint: '恰选 1 个网格，提边界环/折痕特征线并创建多段线对象（一条 undo）',
+      selection: meshSpec('提取边线', 1, 1),
+      hint: '恰选 1 个网格（无选择时进入选择），提边界环/折痕特征线并创建多段线对象（一条 undo）',
     }),
     command('cad3d.geo.mesh-measure', '测量网格', 340, 'mesh-measure', () =>
       actions.measureMesh(),
     {
-      required: 1,
-      hint: '恰选 1 个网格，内核报告体积/面积/三角数/是否流形',
+      selection: meshSpec('测量', 1, 1),
+      hint: '恰选 1 个网格（无选择时进入选择），内核报告体积/面积/三角数/是否流形',
     }),
     // P253/M5：只读分析/显示入口。分析不写文档、不占 undo；display 只影响显示。
     command('cad3d.geo.mesh-curvature', '曲率分析', 341, 'mesh-curvature', () =>
       actions.analyzeCurvature(),
     {
-      required: 1,
-      hint: '恰选 1 个网格，按高斯曲率着色（离散近似，只读）；再点一次可切平均曲率',
+      selection: meshSpec('分析', 1, 1),
+      hint: '恰选 1 个网格（无选择时进入选择），按高斯曲率着色（离散近似，只读）；再点一次可切平均曲率',
     }),
     command('cad3d.geo.mesh-draft', '拔模角', 342, 'mesh-draft', () =>
       actions.analyzeDraft(),
     {
-      required: 1,
-      hint: '恰选 1 个网格，按 +Z 拉拔方向给三角面上色（红=倒扣、绿=可脱模，只读）',
+      selection: meshSpec('分析', 1, 1),
+      hint: '恰选 1 个网格（无选择时进入选择），按 +Z 拉拔方向给三角面上色（红=倒扣、绿=可脱模，只读）',
     }),
     command('cad3d.geo.mesh-analysis-edges', '边界/非流形边', 343, 'mesh-analysis-edges', () =>
       actions.analyzeEdges(),
     {
-      required: 1,
-      hint: '恰选 1 个网格，在视口同时高亮边界边（黄）与非流形边（红），只读',
+      selection: meshSpec('分析', 1, 1),
+      hint: '恰选 1 个网格（无选择时进入选择），在视口同时高亮边界边（黄）与非流形边（红），只读',
     }),
     command('cad3d.geo.mesh-stats', '网格统计', 344, 'mesh-stats', () =>
       actions.analyzeStats(),
     {
-      required: 1,
-      hint: '恰选 1 个网格，报告体积/面积/质心/惯性矩（密度 1），只读不写文档',
+      selection: meshSpec('统计', 1, 1),
+      hint: '恰选 1 个网格（无选择时进入选择），报告体积/面积/质心/惯性矩（密度 1），只读不写文档',
     }),
     command('cad3d.geo.mesh-display', '网格显示…', 345, 'mesh-display', () =>
       actions.showMeshDisplay(),
@@ -921,8 +965,8 @@ export function createGeoMeshCommands({ getState, notify, refreshRibbon, actions
     command('cad3d.geo.mesh-export', '导出网格…', 350, 'mesh-export', () =>
       actions.exportMesh(),
     {
-      required: 1,
-      hint: '恰选 1 个网格，导出 OBJ / STL / PLY（文件名用内核返回名）',
+      selection: meshSpec('导出', 1, 1),
+      hint: '恰选 1 个网格（无选择时进入选择），导出 OBJ / STL / PLY（文件名用内核返回名）',
     }),
   ]
 }
@@ -2223,8 +2267,22 @@ export function createGeoCommands({ getState, notify, refreshRibbon, actions }) 
       hint: '选中点后输入移动后的绝对坐标（m）；无选择时进入选择（Enter 完成 / Esc 取消）',
     }),
     command('cad3d.geo.delete', '删除', 100, 'delete', () => actions.deleteSelected(), {
-      selection: { label: '几何对象', min: 1, action: '删除' },
-      hint: '删除当前选择；无选择时进入选择（Shift 加选、Ctrl 减选）；被引用时先删引用者',
+      selection: {
+        label: '几何对象',
+        min: 1,
+        action: '删除',
+        // C3：删除也吃网格子对象（顶点/边/面）。子对象通道与对象通道互斥：
+        // 子对象模式开着就点网格子对象，否则仍选整个对象。
+        subObjects: {
+          kinds: ['mesh-vertex', 'mesh-edge', 'mesh-face'],
+          min: 1,
+          label: '网格子对象',
+          action: '删除',
+        },
+      },
+      hint:
+        '删除当前选择；无选择时进入选择（Shift 加选、Ctrl 减选）；' +
+        '子对象模式下点「顶点/边/面」删除网格子对象；被引用时先删引用者',
     }),
     command('cad3d.geo.undo', '撤销', 110, 'undo', () => actions.undo(), {
       extraEnabled: (state) => state?.history?.canUndo === true,

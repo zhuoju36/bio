@@ -6,6 +6,9 @@
 > 删除/隐藏/移动点试点）、[p212-group-views.md](p212-group-views.md)、
 > [p200-selection2.md](p200-selection2.md)、[p211-mirror-array.md](p211-mirror-array.md)、
 > [p235 底栏 dock](../ui-mockups/real/p235-acceptance.mjs)。
+> 后续：C3（[p255-selection-c3.md](p255-selection-c3.md)）把“网格编辑依赖子对象
+> 选择”一项收口：子对象/过滤器进入 `awaitSelection`，网格编辑/Trim 命令改为
+> 无选择先进入选择阶段。
 > 验收：`docs/ui-mockups/real/p249-acceptance.mjs`（148/148，0 pageerror /
 > 0 非预期 console error / 0 原生 dialog）。
 
@@ -139,10 +142,11 @@ C1 用选择双模式打通“预选组员 → 选择同组 → 选中整组”�
   **C2（[p254-selection-c2.md](p254-selection-c2.md)）已迁移 `surface.trim-curve`
   与 `surface.join`。**
 - 网格编辑（P240/P246）：Weld/清理/补洞/边界提取都依赖子对象选择。
-  **C2 已迁移网格布尔；其余网格命令仍按旧口径。**
+  **C2 已迁移网格布尔；C3（[p255-selection-c3.md](p255-selection-c3.md)）已把
+  其余网格编辑命令的选择与子对象通道接入 awaitSelection。**
 - SDF 编辑（P245）：预览/转网格要求先选中 SDF 节点。
-- 子对象模式下的面/边选择：`applySubSelection` 是另一套会话，不在对象选择口径内。
-  C2 只保证命令选择阶段**不清空**已有子选择，不把子对象拾取接进 awaitSelection。
+- 子对象模式下的面/边选择：C3 已把顶点/边/面拾取接进 `awaitSelection`；
+  C2 只额外保证多组推进时命令选择阶段**不清空**已有子选择。
 
 另：P212/P211 的验收脚本里仍有「无选择时命令禁用」的旧断言（行为已被本批
 有意改变），需要各自任务刷新；本批不动它们以免掩盖真实差异。

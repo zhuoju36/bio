@@ -1,4 +1,4 @@
-演示服务 PID=4129132（端口 5298，数据 /tmp/p242-arch-data）
+演示服务 PID=4137880（端口 5298，数据 /tmp/p242-arch-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5298
 PASS 演示服务就绪（arch-scheme）
 PASS API 创建 3 个点：200
@@ -18,7 +18,7 @@ PASS 会话 stage = awaitSelection：awaitSelection
 PASS 进入选择时没有候选
 PASS prompt 说明要选择几何对象：删除：请选择几何对象（至少 1 个，已选 0 个）— 点选/框选，Shift 加选、Ctrl 减选；Enter 完成，Esc 取消
 PASS P235 prompt API 显示选择操作说明：删除：请选择几何对象（至少 1 个，已选 0 个）— 点选/框选，Shift 加选、Ctrl 减选；Enter 完成，Esc 取消
-PASS 提示行提供「完成 / 取消」可点击选项：["完成 Enter","取消 Esc"]
+PASS 提示行提供「完成 / 取消」可点击选项：["顶点","边","面","完成 Enter","取消 Esc"]
 PASS 进入选择阶段不写文档：3 vs 3
 PASS 点选加入第 1 个点：["pt-1"]
 PASS Shift 点选加选第 2 个点：["pt-1","pt-2"]
@@ -84,6 +84,6 @@ PASS 整轮验收文档对象数回到夹具值
 断言：76/76 通过
 
 # P242 验收日志（命令选择双模式 C0 / awaitSelection）
-- 时间：2026-11-29T21:27:05.778Z
+- 时间：2026-11-29T21:55:14.858Z
 - 端口：5298（BIO_PROFILE=arch-scheme）
 - 结论：PASS（76/76，失败 0）
