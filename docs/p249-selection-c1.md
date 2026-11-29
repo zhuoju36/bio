@@ -8,7 +8,9 @@
 > [p235 底栏 dock](../ui-mockups/real/p235-acceptance.mjs)。
 > 后续：C3（[p255-selection-c3.md](p255-selection-c3.md)）把“网格编辑依赖子对象
 > 选择”一项收口：子对象/过滤器进入 `awaitSelection`，网格编辑/Trim 命令改为
-> 无选择先进入选择阶段。
+> 无选择先进入选择阶段；C4（[p256-selection-c4.md](p256-selection-c4.md)）收尾
+> 选择阶段本身（Backspace 撤回 / Select 重选 / 非法预选忽略 / Space 重复 /
+> 状态栏与历史记录），C1 的“非法预选先报原因”口径不变。
 > 验收：`docs/ui-mockups/real/p249-acceptance.mjs`（148/148，0 pageerror /
 > 0 非预期 console error / 0 原生 dialog）。
 
@@ -153,7 +155,9 @@ C1 用选择双模式打通“预选组员 → 选择同组 → 选中整组”�
 
 ## 8. 限制
 
-- 选择阶段仍不支持 Backspace 撤掉最后一个候选（C0 遗留）。
+- ~~选择阶段仍不支持 Backspace 撤掉最后一个候选（C0 遗留）。~~
+  **C4（[p256-selection-c4.md](p256-selection-c4.md)）已补**：视口 / dock 空输入
+  Backspace 撤回最后一个候选（对象与子对象通道各自 LIFO），零写入。
 - 预选类型非法时进入选择阶段会保留原候选并先报原因；这是有意行为（用户
   可以直接改选，也可以 Esc 回到原选择）。
 - 编组/取消编组的 `check` 只看“有没有组名”，不检查组名是否已被其它对象的
