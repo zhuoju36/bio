@@ -13,7 +13,7 @@
  *     MIT 正文逐字一致；LICENSE-APACHE 是 Apache-2.0 全文且不含 MIT 正文；
  *  3. 治理文档存在：NOTICE、DISCLAIMER.md、SECURITY.md、CONTRIBUTING.md、
  *     CODE_OF_CONDUCT.md、PRIVACY.md、THIRD_PARTY_LICENSES.md、
- *     docs/legal/{license-decision.md,standards-data.md,publish-intent.json}；
+ *     docs/legal/{license-decision.md,standards-data.md,contribution-audit.md,publish-intent.json}；
  *  4. 根与所有 workspace 包的 `license` 字段 === 根 `license`（SPDX 表达式），
  *     且必须是 `MIT OR Apache-2.0`（改许可时同步改这里的期望值）；
  *  5. NOTICE 与 README 都写了双许可；README 链到 LICENSE / NOTICE /
@@ -58,6 +58,7 @@ const REQUIRED_ROOT_FILES = [
   'THIRD_PARTY_LICENSES.md',
   'docs/legal/license-decision.md',
   'docs/legal/standards-data.md',
+  'docs/legal/contribution-audit.md',
   'docs/legal/publish-intent.json',
 ]
 
