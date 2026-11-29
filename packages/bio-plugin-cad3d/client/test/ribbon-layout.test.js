@@ -4,7 +4,7 @@
  * 钉住 P213 的核心契约：
  *  - 10 个标签页的顺序（文件 → 编辑 → 视图 → 曲线 → 曲面 → 实体 → 网格 →
  *    注释 → 变换 → 工具），「注释」页（P217）有 4 组 7 条命令、不再空态；
- *  - 126 条命令（123 条 CAD + 3 条宿主）全局唯一，每条只出现在一个组；
+ *  - 132 条命令（129 条 CAD + 3 条宿主）全局唯一，每条只出现在一个组；
  *  - 每个页签的分组标题与组顺序；
  *  - 布局覆盖后命令表不再有 `model` 页；
  *  - 漏命令/多命令/宿主命令误注册都会抛错（不会静默丢按钮）。
@@ -28,7 +28,10 @@ import { createGeoEditCommands } from '../geo-edit-commands.js'
 import { createGeoGroupCommands } from '../geo-groups.js'
 import { createGeoMirrorArrayCommands } from '../geo-mirror-array-commands.js'
 import { createGeoSelectCommands } from '../geo-select-commands.js'
-import { createGeoSurfaceCommands } from '../geo-surface-commands.js'
+import {
+  createGeoSurfaceCommands,
+  createGeoSurfaceCreateCommands,
+} from '../geo-surface-commands.js'
 import {
   createGeoNamedViewCommands,
   createGeoViewCommands,
@@ -52,7 +55,7 @@ const getState = () => ({
 })
 const base = { getState, notify: () => {}, refreshRibbon: () => {}, actions }
 
-/** 与 `index.js` 相同的 16 个命令表、同一顺序，用来覆盖"123 条"这个总数。 */
+/** 与 `index.js` 相同的 17 个命令表、同一顺序，用来覆盖"129 条"这个总数。 */
 function cadCommands() {
   return [
     ...createCad3dCommands({
@@ -66,6 +69,7 @@ function cadCommands() {
     ...createGeoLayerCommands(base),
     ...createGeoMeshCommands(base),
     ...createGeoBrepCommands(base),
+    ...createGeoSurfaceCreateCommands({ ...base, getGeoState: getState }),
     ...createGeoSurfaceCommands(base),
     ...createGeoEditCommands(base),
     ...createGeoGroupCommands(base),
@@ -155,24 +159,24 @@ test('布局：10 个页签，顺序固定，注释页有 4 组 7 命令且无�
   )
 })
 
-test('布局：126 条命令全局唯一，每条只属于一个组', () => {
-  assert.equal(RIBBON_COMMAND_COUNT, 126)
+test('布局：132 条命令全局唯一，每条只属于一个组', () => {
+  assert.equal(RIBBON_COMMAND_COUNT, 132)
   const ids = [...RIBBON_LAYOUT.keys()]
-  assert.equal(new Set(ids).size, 126)
+  assert.equal(new Set(ids).size, 132)
   for (const [id, entry] of RIBBON_LAYOUT) {
     assert.equal(typeof entry.tab, 'string', id)
     assert.equal(typeof entry.group, 'string', id)
     assert.equal(typeof entry.groupLabel, 'string', id)
     assert.ok(Number.isFinite(entry.order), id)
   }
-  // CAD 插件实际注册 123 条；其余 3 条是宿主（文件/系统组）命令。
+  // CAD 插件实际注册 129 条；其余 3 条是宿主（文件/系统组）命令。
   const host = ids.filter((id) => RIBBON_LAYOUT.get(id)?.host === true)
   assert.deepEqual(host.sort(), [
     'bio.file.new-project',
     'bio.file.settings',
     'bio.profile.switch',
   ])
-  assert.equal(ids.length - host.length, 123)
+  assert.equal(ids.length - host.length, 129)
 })
 
 test('布局：每页分组标题与顺序符合产品定义', () => {
@@ -204,6 +208,7 @@ test('布局：每页分组标题与顺序符合产品定义', () => {
     ],
     surface: [
       ['创建', 'cad3d-surface-create'],
+      ['按点选创建', 'cad3d-surface-legacy'],
       ['编辑', 'cad3d-surface-edit'],
     ],
     solid: [
@@ -357,6 +362,14 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
       'cad3d.nurbs.remove-knot',
     ],
     'surface/cad3d-surface-create': [
+      'cad3d.surface.planar',
+      'cad3d.surface.extrude',
+      'cad3d.surface.revolve',
+      'cad3d.surface.loft',
+      'cad3d.surface.sweep',
+      'cad3d.surface.patch',
+    ],
+    'surface/cad3d-surface-legacy': [
       'cad3d.geo.surface',
       'cad3d.geo.extrude-surface',
       'cad3d.geo.revolve-surface',
@@ -418,19 +431,19 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
   }
   assert.deepEqual(Object.fromEntries(actual), expected)
 
-  // 所有命令恰好一次：按组值求和 = 126。
+  // 所有命令恰好一次：按组值求和 = 132。
   const all = Object.values(expected).flat()
-  assert.equal(all.length, 126)
-  assert.equal(new Set(all).size, 126)
+  assert.equal(all.length, 132)
+  assert.equal(new Set(all).size, 132)
 })
 
-test('布局覆盖：123 条 CAD 命令全部换到新页签，model 页不再出现', () => {
+test('布局覆盖：129 条 CAD 命令全部换到新页签，model 页不再出现', () => {
   const commands = cadCommands()
-  assert.equal(commands.length, 123)
-  assert.equal(new Set(commands.map((command) => command.id)).size, 123)
+  assert.equal(commands.length, 129)
+  assert.equal(new Set(commands.map((command) => command.id)).size, 129)
 
   const laidOut = applyCadRibbonLayout(commands)
-  assert.equal(laidOut.length, 123)
+  assert.equal(laidOut.length, 129)
   assert.deepEqual(
     laidOut.map((command) => command.id),
     commands.map((command) => command.id),

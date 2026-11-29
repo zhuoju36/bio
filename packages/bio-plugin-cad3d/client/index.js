@@ -3,9 +3,10 @@
  *
  * 三件事：
  *  1. 主屏 one panel（`bio-plugin-cad3d.viewport`）；
- *  2. 功能区的 123 条 CAD 命令（各 `*-commands.js` + `commands.js`）：
+ *  2. 功能区的 129 条 CAD 命令（各 `*-commands.js` + `commands.js`）：
  *     布局（10 个标签页 / 分组 / 顺序）由 `ribbon-layout.js` 统一覆盖，
  *     「注释」页（P217）有尺寸/文字/符号/测量 4 组 7 条命令；
+ *     「曲面 → 创建」页（P238）的 6 条按曲线建面命令是主入口；
  *  3. 状态栏常驻项「三维内核 · N 体 · X MB」与「几何 · N 对象」。
  *
  * 另加右栏几何对象面板（`geo-panel.js`）与视口几何覆盖层
@@ -189,6 +190,7 @@ import {
   openSectionDialog,
   openSelectFilterDialog,
   openSnapSettingsDialog,
+  openSurfaceCreateDialog,
   openSurfaceTrimDialog,
   openTransformDialog,
   parseCoordinate,
@@ -254,8 +256,13 @@ import { createGeoSession } from './geo-session.js'
 import {
   SURFACE_EDIT_LABELS,
   buildSewPayload,
+  buildSurfaceCreatePayload,
   createGeoSurfaceCommands,
+  createGeoSurfaceCreateCommands,
+  describeSurfaceCreateSelection,
+  resolveSurfaceCreateSelection,
   selectedSurfaceObjects,
+  surfaceCreateReadyReason,
   surfaceEditReason,
   trimPlaneOf,
 } from './geo-surface-commands.js'
@@ -3380,6 +3387,60 @@ export default {
       actions: surfaceActions,
     })
 
+    /* ──────────────── 按曲线创建曲面（P238） ──────────────── */
+
+    /**
+     * 打开一条按曲线创建命令：输入 = **当前选择**，对话框只收数值参数/选项。
+     *
+     * 为什么在 `perform` 里重新读选择而不是用打开对话框时的快照：对话框非模态，
+     * 用户可以在视口里继续 Ctrl/⌘ 加选、Shift 调整顺序；提交时按"此刻高亮的
+     * 曲线"生成最符合直觉，也避免拿已删除的 id 发请求。非法选择在对话框内联
+     * 报错（零请求），不退回命令层弹 toast 后关窗。
+     *
+     * 成功后 `geoSession.create` 已经选中新对象；这里再显式 select 一次，把
+     * "创建后选中曲面"写成命令契约而不是依赖会话实现细节。
+     */
+    async function openSurfaceCreate(kind) {
+      const state = geoSession.getState()
+      const ready = surfaceCreateReadyReason(state, kind)
+      if (ready !== null) return { ok: false, message: ready }
+      const review = resolveSurfaceCreateSelection(state, kind)
+      return openSurfaceCreateDialog(api, {
+        kind,
+        selectionText: describeSurfaceCreateSelection(state, kind),
+        initialError: review.ok ? null : review.message,
+        perform: async (values) => {
+          const current = geoSession.getState()
+          const currentReady = surfaceCreateReadyReason(current, kind)
+          if (currentReady !== null) return { ok: false, message: currentReady }
+          const currentSelection = resolveSurfaceCreateSelection(current, kind)
+          if (!currentSelection.ok) return currentSelection
+          const built = buildSurfaceCreatePayload(kind, currentSelection.selection, values)
+          if (!built.ok) return built
+          const result = await geoSession.create(built.payload)
+          if (!result.ok) return result
+          if (typeof result.id === 'string' && result.id !== '') geoSession.select(result.id)
+          return { ok: true, id: result.id, payload: built.payload }
+        },
+      })
+    }
+
+    const surfaceCreateActions = {
+      planar: () => openSurfaceCreate('planar'),
+      extrude: () => openSurfaceCreate('extrude'),
+      revolve: () => openSurfaceCreate('revolve'),
+      loft: () => openSurfaceCreate('loft'),
+      sweep: () => openSurfaceCreate('sweep'),
+      patch: () => openSurfaceCreate('patch'),
+    }
+
+    const surfaceCreateCommands = createGeoSurfaceCreateCommands({
+      getGeoState: () => geoSession.getState(),
+      notify,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      actions: surfaceCreateActions,
+    })
+
     /* ──────────────── 选择 / 批量变换 / 复制（M7） ──────────────── */
 
     /**
@@ -4498,6 +4559,7 @@ export default {
       ...layerCommands,
       ...meshCommands,
       ...brepCommands,
+      ...surfaceCreateCommands,
       ...surfaceCommands,
       ...editCommands,
       ...groupCommands,
