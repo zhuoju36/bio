@@ -7,6 +7,7 @@
  *                                  POST /api/mesh/read           （取几何）
  *                                  POST /api/mesh/boolean        （a/b 两个 meshId）
  *                                  POST /api/mesh/simplify       （减面）
+ *                                  POST /api/mesh/remesh         （重网格）
  *                                  POST /api/mesh/repair         （修复）
  *                                  POST /api/mesh/measure        （测量）
  *                                  POST /api/mesh/export         （导出）
@@ -39,6 +40,7 @@ export const GEO_MESH_ENDPOINTS = Object.freeze({
   create: '/api/mesh',
   boolean: '/api/mesh/boolean',
   simplify: '/api/mesh/simplify',
+  remesh: '/api/mesh/remesh',
   repair: '/api/mesh/repair',
   measure: '/api/mesh/measure',
   export: '/api/mesh/export',
@@ -604,6 +606,135 @@ export function createGeoMeshSession(options = {}) {
   }
 
   /**
+   * 重网格参数校验：与 `/api/mesh/remesh` 的 HTTP 契约同一口径。
+   *
+   * `targetEdgeLength` 为 `0` 视同缺省（对话框的「0/留空 = 自动」），负值/
+   * 非有限数在客户端就拒绝；`iterations` 必须是 1–100 的整数；两个开关必须
+   * 是布尔。非法参数在**建内核网格之前**返回，零请求。
+   */
+  function normalizeRemeshRequest(options) {
+    if (options === undefined || options === null) return { ok: true, payload: {} }
+    if (!isRecord(options)) {
+      return fail('重网格参数必须是对象。', 'mesh-invalid-parameter')
+    }
+    const payload = {}
+    const target = options.targetEdgeLength
+    if (target !== undefined && target !== null && target !== 0) {
+      if (typeof target !== 'number' || !Number.isFinite(target) || target <= 0) {
+        return fail(
+          `目标边长必须是有限正数（当前 ${String(target)}）；` +
+            '填 0 或留空表示按当前网格平均边长自动。',
+          'mesh-invalid-parameter',
+        )
+      }
+      payload.targetEdgeLength = target
+    }
+    const iterations = options.iterations
+    if (iterations !== undefined && iterations !== null) {
+      if (
+        typeof iterations !== 'number' ||
+        !Number.isInteger(iterations) ||
+        iterations < 1 ||
+        iterations > 100
+      ) {
+        return fail(
+          `迭代次数必须是 1–100 的整数（当前 ${String(iterations)}）。`,
+          'mesh-invalid-parameter',
+        )
+      }
+      payload.iterations = iterations
+    }
+    for (const [key, label] of [
+      ['preserveBoundary', '保持边界'],
+      ['projectToSurface', '投影回曲面'],
+    ]) {
+      const value = options[key]
+      if (value === undefined || value === null) continue
+      if (typeof value !== 'boolean') {
+        return fail(`${label}必须是布尔值。`, 'mesh-invalid-parameter', { field: key })
+      }
+      payload[key] = value
+    }
+    return { ok: true, payload }
+  }
+
+  /** `warnings` 是可选的可读提示（内核纯函数有，HTTP 目前只回 info）；坏条目丢弃。 */
+  function normalizeRemeshWarnings(value) {
+    if (!Array.isArray(value)) return []
+    const warnings = []
+    for (const entry of value) {
+      if (typeof entry !== 'string') continue
+      const text = entry.trim()
+      if (text !== '') warnings.push(text)
+    }
+    return warnings
+  }
+
+  /**
+   * 重网格：`/api/mesh/remesh` → read → `POST /api/geo/update` 替换原对象。
+   *
+   * 与减面同一模式（一条 undo、对象 id/图层/名称保留），但内核 remesh 产生
+   * **新** meshId 且输入网格保留，所以读完结果立刻 dispose 新网格；输入内核
+   * 网格仍按定义签名缓存，供下一次操作命中。
+   *
+   * 参数非法在客户端先拒绝（零请求）；服务端 400/404/422/503 的 message
+   * 原样返回，命令/对话框层不改写。
+   *
+   * @param {string} objectId 文档网格对象 id
+   * @param {{targetEdgeLength?:number, iterations?:number,
+   *          preserveBoundary?:boolean, projectToSurface?:boolean}} [options]
+   * @returns {Promise<{ok:true, id:string, mesh:object, info:object,
+   *   warnings:string[], measure:object|null, beforeTriangleCount?:number,
+   *   triangleCount:number, targetEdgeLength?:number}|object>}
+   */
+  function remeshObject(objectId, options) {
+    return queue(async () => {
+      const required = requireDocument()
+      if (required.error !== undefined) return required.error
+      const normalized = normalizeRemeshRequest(options)
+      if (!normalized.ok) return normalized
+      const target = meshObjectOf(required.document, objectId)
+      if (target.error !== undefined) return target.error
+      const beforeTriangleCount = Number.isFinite(target.object.triangleCount)
+        ? target.object.triangleCount
+        : undefined
+      const kernel = await ensureObjectInDocument(required.document, target.object)
+      if (!kernel.ok) return kernel
+
+      const result = await requestJson(GEO_MESH_ENDPOINTS.remesh, {
+        payload: { meshId: kernel.meshId, ...normalized.payload },
+      })
+      if (!result.ok) return result
+      const info = normalizeMeshInfo(result.payload.info)
+      if (info === null) {
+        return fail('网格内核返回的重网格结果缺少 meshId。', 'mesh-invalid-response')
+      }
+      const warnings = normalizeRemeshWarnings(result.payload.warnings)
+      const read = await readAndDispose(info.meshId)
+      if (!read.ok) return read
+      const bound = requireGeoSession()
+      if (bound.error !== undefined) return bound.error
+      const updated = await bound.session.update(objectId, encodedPayload(read.encoded))
+      if (!updated.ok) return updated
+      bound.session.select(objectId)
+      const response = {
+        ok: true,
+        id: objectId,
+        mesh: read.mesh,
+        info,
+        warnings,
+        measure: measureFromInfo(info),
+        beforeTriangleCount,
+        triangleCount: info.triangleCount,
+      }
+      if (normalized.payload.targetEdgeLength !== undefined) {
+        response.targetEdgeLength = normalized.payload.targetEdgeLength
+      }
+      return response
+    })
+  }
+
+  /**
    * 修复：内核 repair 产生**新** meshId；只有几何真的变了才更新文档。
    *
    * “变了”= 焊掉重复顶点 / 去掉退化三角 / 翻转朝向。边界边/非流形边只是统计，
@@ -840,6 +971,7 @@ export function createGeoMeshSession(options = {}) {
     booleanMeshes,
     booleanToDocument,
     simplifyToDocument,
+    remeshObject,
     repairToDocument,
     measureObject,
     exportObject,

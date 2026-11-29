@@ -20,8 +20,11 @@
 
 import {
   buildSplitPayloads,
+  formatMeshRemeshNotice,
   parseMeshBooleanOp,
   parseMeshExportFormat,
+  parseMeshRemeshIterations,
+  parseMeshRemeshTargetEdgeLength,
   parseMeshSimplifyRatio,
   parseSplitParameters,
 } from './geo-commands.js'
@@ -86,6 +89,9 @@ export const GEO_MESH_BOOLEAN_DIALOG_ID = 'bio-plugin-cad3d.geo.mesh-boolean'
 
 /** 网格减面对话框稳定 id。 */
 export const GEO_MESH_SIMPLIFY_DIALOG_ID = 'bio-plugin-cad3d.geo.mesh-simplify'
+
+/** 网格重网格对话框稳定 id。 */
+export const GEO_MESH_REMESH_DIALOG_ID = 'bio-plugin-cad3d.geo.mesh-remesh'
 
 /** 网格导出对话框稳定 id。 */
 export const GEO_MESH_EXPORT_DIALOG_ID = 'bio-plugin-cad3d.geo.mesh-export'
@@ -1207,6 +1213,150 @@ export function openMeshSimplifyDialog(api, options = {}) {
     actionText: '减面',
     submitText: '减面',
     busyText: '减面中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「重网格」对话框：目标边长（m，0/留空=自动）、迭代次数 1–100、
+ * 保持边界 / 投影回曲面两个开关。
+ *
+ * 默认目标边长用当前网格的平均边长（`index.js` 从文档几何算好传入）；用户
+ * 填 0 或留空就交给内核的缺省行为（同样取输入平均边长）。参数在客户端先
+ * 校验（零请求），结果替换原对象（一条 undo），成功提示带三角数/目标/体积。
+ *
+ * @param {object} api
+ * @param {{
+ *   meshSession: object,
+ *   objectId: string,
+ *   triangleCount?: number,
+ *   averageEdgeLength?: number,
+ * }} options
+ */
+export function openMeshRemeshDialog(api, options = {}) {
+  const target = requireMeshTarget(api, options, '重网格')
+  if (target.failure !== undefined) return target.failure
+  const objectId = target.objectId
+  const triangleText = Number.isFinite(options.triangleCount)
+    ? `当前 ${options.triangleCount} 个三角。`
+    : ''
+  const averageEdgeLength =
+    Number.isFinite(options.averageEdgeLength) && options.averageEdgeLength > 0
+      ? options.averageEdgeLength
+      : undefined
+  const averageText =
+    averageEdgeLength === undefined
+      ? ''
+      : `当前平均边长 ${Number(averageEdgeLength.toFixed(3))} m。`
+  const defaultTarget =
+    averageEdgeLength === undefined ? '' : String(Number(averageEdgeLength.toFixed(4)))
+  const targetLabel = '目标边长（m，0/留空=自动）'
+
+  const shell = openDialogShell(api, {
+    id: GEO_MESH_REMESH_DIALOG_ID,
+    title: '重网格',
+    description: `对象 ${objectId}：按目标边长重新均匀三角化。${triangleText}${averageText}`,
+    dialogKind: 'mesh-remesh',
+    actionText: '重网格',
+    hintText:
+      `对象：${objectId}。${triangleText}${averageText}` +
+      '目标边长按米输入；填 0 或留空 = 自动（内核取当前网格平均边长）。' +
+      '迭代 1–100；保持边界让边界顶点只沿边界折线滑动；投影回曲面减少形状漂移。' +
+      '结果直接替换原对象，可用一次撤销恢复。',
+    fields: [
+      {
+        key: 'targetEdgeLength',
+        label: targetLabel,
+        param: 'targetEdgeLength',
+        value: defaultTarget,
+        placeholder: '自动（当前网格平均边长）',
+      },
+      {
+        key: 'iterations',
+        label: '迭代次数（1–100）',
+        param: 'iterations',
+        value: '5',
+      },
+      {
+        key: 'preserveBoundary',
+        label: '保持边界',
+        param: 'preserveBoundary',
+        control: 'checkbox',
+        value: true,
+      },
+      {
+        key: 'projectToSurface',
+        label: '投影回曲面',
+        param: 'projectToSurface',
+        control: 'checkbox',
+        value: true,
+      },
+    ],
+    submitText: '重网格',
+    busyText: '重网格中…',
+    session: options.meshSession,
+    requireMethod: 'remeshObject',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'targetEdgeLength',
+        label: targetLabel,
+        // 空白交给 validate 解释成「自动」；非数字在这里返回 undefined 走通用
+        // 提示，负数/0 先解析成数字再让 validate 给范围文案。
+        parse: (text) => {
+          if (typeof text !== 'string') return undefined
+          const trimmed = text.trim()
+          if (trimmed === '') return null
+          const value = Number(trimmed)
+          return Number.isFinite(value) ? value : undefined
+        },
+        hint: '正数（m）；0 或留空 = 自动',
+      },
+      {
+        key: 'iterations',
+        label: '迭代次数（1–100）',
+        parse: (text) => {
+          if (typeof text !== 'string' || text.trim() === '') return undefined
+          const value = Number(text.trim())
+          return Number.isFinite(value) ? value : undefined
+        },
+        hint: '1–100 的整数',
+      },
+      { key: 'preserveBoundary', label: '保持边界' },
+      { key: 'projectToSurface', label: '投影回曲面' },
+    ],
+    validate: (values) => {
+      const edgeText =
+        values.targetEdgeLength === null ? '' : String(values.targetEdgeLength)
+      const edge = parseMeshRemeshTargetEdgeLength(edgeText)
+      if (!edge.ok) return { message: edge.message, index: 0 }
+      const iterations = parseMeshRemeshIterations(String(values.iterations))
+      if (!iterations.ok) return { message: iterations.message, index: 1 }
+      return null
+    },
+    perform: (values) => {
+      const edgeText =
+        values.targetEdgeLength === null ? '' : String(values.targetEdgeLength)
+      const edge = parseMeshRemeshTargetEdgeLength(edgeText)
+      const iterations = parseMeshRemeshIterations(String(values.iterations))
+      return options.meshSession.remeshObject(objectId, {
+        targetEdgeLength: edge.ok ? edge.value : undefined,
+        iterations: iterations.ok ? iterations.value : undefined,
+        preserveBoundary: values.preserveBoundary === true,
+        projectToSurface: values.projectToSurface === true,
+      })
+    },
+    onSuccess: (result) => {
+      api.notify?.(formatMeshRemeshNotice(result), 'info')
+    },
+    inlineFailure: true,
+    actionText: '重网格',
+    submitText: '重网格',
+    busyText: '重网格中…',
   })
   return { ok: true, opened: true }
 }

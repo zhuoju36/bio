@@ -1477,6 +1477,45 @@ export function meshStatsOf(def) {
 }
 
 /**
+ * 网格平均边长（米）：去重后的三角形边长度平均值。
+ *
+ * 重网格对话框用它做 `targetEdgeLength` 的默认值（内核缺省也取输入平均边长，
+ * 两处口径一致）；几何解码失败或没有有效边时返回 `undefined`，对话框留空
+ * 让用户输入，不猜一个数字。
+ */
+export function meshAverageEdgeLength(def) {
+  const geometry = decodeMeshGeometry(def)
+  if (geometry === null) return undefined
+  const { positions, indices } = geometry
+  const vertexCount = positions.length / 3
+  const seen = new Set()
+  let total = 0
+  let count = 0
+  const addEdge = (a, b) => {
+    if (a >= vertexCount || b >= vertexCount) return
+    const key = a < b ? `${a}:${b}` : `${b}:${a}`
+    if (seen.has(key)) return
+    seen.add(key)
+    const dx = positions[a * 3] - positions[b * 3]
+    const dy = positions[a * 3 + 1] - positions[b * 3 + 1]
+    const dz = positions[a * 3 + 2] - positions[b * 3 + 2]
+    const length = Math.hypot(dx, dy, dz)
+    if (!Number.isFinite(length)) return
+    total += length
+    count += 1
+  }
+  for (let index = 0; index + 2 < indices.length; index += 3) {
+    const a = indices[index]
+    const b = indices[index + 1]
+    const c = indices[index + 2]
+    addEdge(a, b)
+    addEdge(b, c)
+    addEdge(c, a)
+  }
+  return count === 0 ? undefined : total / count
+}
+
+/**
  * 文档 → 绘制数据。
  *
  * 返回的每个条目都带 `visible` / `locked` / `layerId`（ByLayer 求值后的结果，
