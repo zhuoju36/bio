@@ -102,6 +102,7 @@ SubD/QuadRemesh、渲染/出图、插件脚本生态、IFC 交换（P3 另立）
 > M5c 各向同性重网格（[p193-remesh.md](p193-remesh.md)、[p201-remesh-ui.md](p201-remesh-ui.md)）与 M8 AI 工具阶段 1/2/3（[p194-ai-tools-phase1.md](p194-ai-tools-phase1.md) 29、[p202-ai-tools-phase2.md](p202-ai-tools-phase2.md) 43、[p203-ai-tools-phase3.md](p203-ai-tools-phase3.md) 52 工具）与**真实模型端到端**（[p204-ai-e2e.md](p204-ai-e2e.md)，DeepSeek 建线/读回填 13/13）已完成。
 > M3 曲面缝合/按平面修剪（[p191-surface-edit.md](p191-surface-edit.md)、[p192-surface-edit-ui.md](p192-surface-edit-ui.md)，69/69）已完成；
 > S3 按曲线修剪 / Join / Untrim（[p244-surface-trim.md](p244-surface-trim.md)，56/56）已完成；M1–M8 主链路全部收口。
+> S4 高级曲面编辑（[p257-surface-advanced.md](p257-surface-advanced.md)）已落地 OffsetSrf / Shell / Flip / EdgeSrf / Rebuild / 接缝检查；NetworkSrf / BlendSrf / FilletSrf / MatchSrf 只登记 native-only 能力契约，未伪造。
 > M2b 连接/投影已完成（[p190-join-project.md](p190-join-project.md)，43/43）。
 > glTF/GLB（[p187-gltf.md](p187-gltf.md)）、M7 分析/显示（[p188-analysis.md](p188-analysis.md)，77/77）、M8 客户端 AI 工具（[p189-ai-client-tools.md](p189-ai-client-tools.md)，67/67）已完成。
 
