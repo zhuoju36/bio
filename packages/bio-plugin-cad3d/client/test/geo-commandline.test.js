@@ -27,10 +27,11 @@ import {
 
 /** 题目点名要求的别名 → 命令 id（顺序无关）。 */
 const REQUIRED_ALIASES = Object.freeze({
-  l: 'cad3d.geo.line',
-  line: 'cad3d.geo.line',
-  pl: 'cad3d.geo.polyline',
-  polyline: 'cad3d.geo.polyline',
+  // P236：line/pl 指向交互式绘制；旧点选命令仍可用完整 id 执行。
+  l: 'cad3d.draw.line',
+  line: 'cad3d.draw.line',
+  pl: 'cad3d.draw.polyline',
+  polyline: 'cad3d.draw.polyline',
   c: 'cad3d.geo.circle',
   circle: 'cad3d.geo.circle',
   a: 'cad3d.geo.arc',
@@ -64,6 +65,8 @@ const REQUIRED_ALIASES = Object.freeze({
 })
 
 const CATALOG = [
+  { id: 'cad3d.draw.line', title: '直线（绘制）' },
+  { id: 'cad3d.draw.polyline', title: '多段线（绘制）' },
   { id: 'cad3d.geo.line', title: '直线' },
   { id: 'cad3d.geo.polyline', title: '多段线' },
   { id: 'cad3d.geo.circle', title: '圆…' },
@@ -97,10 +100,10 @@ test('解析：空输入/`?`/别名/大小写/完整 id/未知', () => {
   assert.deepEqual(line, {
     kind: 'command',
     token: 'l',
-    commandId: 'cad3d.geo.line',
+    commandId: 'cad3d.draw.line',
     viaAlias: true,
   })
-  assert.equal(parseCommandLine('LINE ').commandId, 'cad3d.geo.line')
+  assert.equal(parseCommandLine('LINE ').commandId, 'cad3d.draw.line')
   assert.equal(parseCommandLine(' Co ').commandId, 'cad3d.edit.copy')
 
   const full = parseCommandLine('cad3d.edit.rotate')
@@ -208,6 +211,8 @@ test('候选输出：别名列对齐、去掉标题省略号、空结果显示�
 })
 
 const COMPLETION_CATALOG = [
+  { id: 'cad3d.draw.line', title: '直线（绘制）' },
+  { id: 'cad3d.draw.polyline', title: '多段线（绘制）' },
   { id: 'cad3d.geo.line', title: '直线' },
   { id: 'cad3d.geo.polyline', title: '多段线' },
   { id: 'cad3d.geo.circle', title: '圆…' },
@@ -229,7 +234,7 @@ test('补全候选（P199）：内置/自定义别名 + 全部 id/标题，前�
   assert.ok(cp.some((row) => row.id === 'cad3d.cplane.world'), '含 cp 的命令 id 也要出现')
 
   const upper = rankCommandCandidates('LINE', COMPLETION_CATALOG, { aliases: COMPLETION_ALIASES })
-  assert.equal(upper[0].id, 'cad3d.geo.line')
+  assert.equal(upper[0].id, 'cad3d.draw.line')
 
   const custom = rankCommandCandidates('myl', COMPLETION_CATALOG, { aliases: COMPLETION_ALIASES })
   assert.equal(custom[0].id, 'cad3d.geo.line')
@@ -283,7 +288,7 @@ test('`?` 帮助列表：空输入显式 all 返回全部命令，补全下拉�
   assert.ok(rows.some((row) => row.id === 'cad3d.cplane.world' && row.aliases.length === 0))
 
   const text = formatCommandHelp(rows)
-  assert.match(text.split('\n')[0], /共 6 条/)
+  assert.match(text.split('\n')[0], /共 8 条/)
   assert.ok(text.includes('l / line'))
   assert.ok(text.includes('pl / polyline'))
   assert.ok(text.includes('c / circle'))

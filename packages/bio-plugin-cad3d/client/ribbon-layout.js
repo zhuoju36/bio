@@ -214,6 +214,10 @@ const LAYOUT = [
     groupLabel: '创建',
     commands: [
       'cad3d.geo.point',
+      // P236：交互式绘制（点击/坐标取点，不要求先建点对象）排在旧点选命令前，
+      // 旧命令继续保留，给“先建点再选点”的既有工作流。
+      'cad3d.draw.line',
+      'cad3d.draw.polyline',
       'cad3d.geo.line',
       'cad3d.geo.polyline',
       'cad3d.geo.circle',
@@ -436,7 +440,7 @@ export const RIBBON_LAYOUT = (() => {
   return layout
 })()
 
-/** 布局覆盖的命令总数（132 = 129 条 CAD + 3 条宿主）。 */
+/** 布局覆盖的命令总数（134 = 131 条 CAD + 3 条宿主）。 */
 export const RIBBON_COMMAND_COUNT = RIBBON_LAYOUT.size
 
 /**
