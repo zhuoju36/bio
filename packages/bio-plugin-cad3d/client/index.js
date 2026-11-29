@@ -928,6 +928,23 @@ function createGeoCommandLine(doc, options = {}) {
     dropdown: dropdownState,
     /** 验收/调试：上一次成功执行、空 Enter 会重复的命令文本。 */
     lastCommand: () => repeat.last(),
+    /** C4：功能区按钮不经过命令栏，index 在每个命令 run 前把 id 记成“上一命令”。 */
+    markLastCommand: (text) => repeat.mark(typeof text === 'string' ? text : ''),
+    /** C4：视口 Space 重复上一命令（旧宿主的浮层命令行也能重复）。 */
+    repeatLastCommand() {
+      const last = repeat.last()
+      if (last === null || last === '') {
+        setOutput(COMMANDLINE_REPEAT_EMPTY_HINT)
+        return {
+          ok: false,
+          output: COMMANDLINE_REPEAT_EMPTY_HINT,
+          close: false,
+          executed: false,
+        }
+      }
+      history.push(last)
+      return finish(run(last), last)
+    },
     dispose() {
       doc.removeEventListener('keydown', onDocumentKeyDown)
       input.removeEventListener('keydown', onInputKeyDown)
@@ -2893,7 +2910,11 @@ export default {
             beforeEscape: () =>
               selectionController?.cancel?.({ silent: true }) === true ||
               drawController?.cancel?.({ silent: true }) === true,
-            onBackspace: () => drawController?.backspace?.() === true,
+            // P256/C4：选择阶段空输入 Backspace = 撤回最后一个候选（对象/子对象
+            // 通道各自 LIFO），零写入；没有候选时交回绘制会话的“撤上一点”。
+            onBackspace: () =>
+              selectionController?.backspace?.() === true ||
+              drawController?.backspace?.() === true,
           })
     let disposeCommandDock = null
     if (commandDockTab !== null) disposeCommandDock = api.registerDockTab(commandDockTab)
@@ -3393,7 +3414,13 @@ export default {
       clearPrompt: () => commandDockTab?.clearPrompt?.(),
       getViewport: () => geoOverlay,
       notify,
-      refresh: () => api.refreshRibbon?.(),
+      // P256/C4：选择阶段的推进/回退/忽略/重选/撤回都进命令历史（dock 消息区），
+      // 状态栏的「选择」项同时刷新成「选择中：<命令>（第 x/y 组，已选 n）」。
+      record: (kind, text) => commandDockTab?.appendMessage?.(kind, text) === true,
+      refresh: () => {
+        api.refreshRibbon?.()
+        selectionStatusHandle?.update?.()
+      },
     })
     const drawCommands = createGeoDrawCommands({
       getState: () => geoSession.getState(),
@@ -7132,6 +7159,9 @@ export default {
       return {
         ...command,
         run: () => {
+          // P256/C4：不管从功能区、命令栏还是别名进来，都把这条命令记成
+          // 「上一命令」——视口 Space / 空 Enter 重复的就是它。
+          rememberCommand(command.id)
           if (spec === undefined) {
             if (selectionController?.isActive?.() === true) {
               selectionController.cancel({ silent: true })
@@ -7218,6 +7248,8 @@ export default {
 
     // P210：Ctrl/⌘ + C/X/V 走命令注册表（不绕过 enabled）；输入框/对话框内不抢。
     if (doc !== null) doc.addEventListener('keydown', onClipboardKeyDown)
+    // P256/C4：视口 Space = 重复上一命令（命令栏里由 dock 自己处理，不重复触发）。
+    if (doc !== null) doc.addEventListener('keydown', onViewportRepeatKeyDown)
 
     /** 命令 id 是否真实存在：注册表 + 只读的状态命令（不在功能区注册）。 */
     function commandExists(commandId) {
@@ -7772,6 +7804,84 @@ export default {
       return commandError('无法解析该命令；输入 ? 查看帮助。')
     }
 
+    /* ── P256/C4：Space 重复上一命令（视口焦点也生效） ───────── */
+
+    /**
+     * 把命令 id 记成「上一命令」。
+     *
+     * 记录点放在 `withCommandSelection` 包装的 run 里，而不是命令栏的 submit：
+     * 功能区按钮、状态栏、别名、调试直调都走同一个 `run`，Rhino/AutoCAD 的
+     * “重复上一命令”也不区分入口。dock 与旧宿主浮层命令行各维护一份重复态。
+     */
+    function rememberCommand(commandId) {
+      if (typeof commandId !== 'string' || commandId === '') return
+      commandDockTab?.markLastCommand?.(commandId)
+      commandLine?.markLastCommand?.(commandId)
+    }
+
+    /**
+     * 重复上一命令（视口 Space / 空 Enter）。
+     *
+     * dock 存在时走 `repeatLastCommand()`，让写事务闸门、运行中徽标、命令历史、
+     * 重复态与命令栏 Enter 完全同一条路径；没有 dock 或未挂载时退回浮层命令行 /
+     * 直接 `submitCommandLine`，宿主再老也能重复。
+     */
+    function repeatLastCommand() {
+      const last = commandDockTab?.lastCommand?.() ?? commandLine?.lastCommand?.() ?? null
+      if (typeof last !== 'string' || last === '') {
+        notify(COMMANDLINE_REPEAT_EMPTY_HINT, 'info')
+        return {
+          ok: false,
+          output: COMMANDLINE_REPEAT_EMPTY_HINT,
+          close: false,
+          executed: false,
+        }
+      }
+      const docked = commandDockTab?.repeatLastCommand?.()
+      if (docked !== undefined && docked !== null && docked.ok !== false) return docked
+      const floated = commandLine?.repeatLastCommand?.()
+      if (floated !== undefined && floated !== null && floated.ok !== false) return floated
+      return submitCommandLine(last)
+    }
+
+    /** 焦点在视口/画布/body 上时才吃 Space；按钮/输入框/对话框各自保留原生语义。 */
+    function viewportKeyboardTarget(target) {
+      if (target === null || target === undefined || typeof target !== 'object') return false
+      if (target === doc?.body || target === doc?.documentElement) return true
+      const tag = typeof target.tagName === 'string' ? target.tagName.toLowerCase() : ''
+      if (tag === 'canvas') return true
+      if (typeof target.closest === 'function') {
+        return target.closest('.bio-cad3d-viewport') !== null
+      }
+      return false
+    }
+
+    /** 有交互会话在等输入时，Space 属于该会话，不能被我当成“重复命令”。 */
+    function interactiveSessionBusy() {
+      try {
+        if (selectionController?.isActive?.() === true) return true
+        if (drawController?.isActive?.() === true) return true
+        if (pickController.isActive()) return true
+      } catch {
+        return true
+      }
+      if (cplanePickActive === true) return true
+      if (meshEditPromptActive || meshSession.pendingEdit() !== null) return true
+      return false
+    }
+
+    function onViewportRepeatKeyDown(event) {
+      if (event?.defaultPrevented === true) return
+      if (event?.key !== ' ') return
+      if (event?.ctrlKey === true || event?.metaKey === true || event?.altKey === true) return
+      if (shortcutBlockedReason(event.target) !== null) return
+      if (!viewportKeyboardTarget(event.target)) return
+      if (interactiveSessionBusy()) return
+      event.preventDefault?.()
+      event.stopPropagation?.()
+      repeatLastCommand()
+    }
+
     /** 状态栏常驻项：文案/颜色是函数，会话变化后只需 handle.update()。 */
     let statusHandle = null
     if (typeof api.registerStatusItem === 'function') {
@@ -7946,16 +8056,34 @@ export default {
     }
 
     /**
-     * 选择状态项：「选中 N（2 点 · 1 圆）」。
+     * 选择状态项：「选中 N（2 点 · 1 圆）」；命令选择阶段切到「选择中：<命令>…」。
      *
      * 数量与类型来自 `selectionSummary`（与右栏面板共用一份统计口径）；未选中时
      * 显示 muted 的「选择：无」，title 里给出鼠标操作提示。只读展示，不挂 onClick。
+     *
+     * P256/C4：`awaitSelection` 期间候选只是**命令输入**（还没写进用户选择），
+     * 状态栏如果仍显示「选中 N」会让人以为命令已经执行；这时改成「选择中：
+     * 删除（第 1/2 组，已选 2 个）」并在 title 里复制提示行，Esc/完成后自动回去。
      */
     let selectionStatusHandle = null
     if (typeof api.registerStatusItem === 'function') {
       const summaryNow = () => {
         const state = geoSession.getState()
         return selectionSummary(state.document, state.selectedIds)
+      }
+      /** 当前命令选择会话快照；没有会话返回 null。 */
+      const selectionStageNow = () => {
+        const stage = selectionController?.state?.() ?? null
+        return stage?.active === true ? stage : null
+      }
+      /** 选择阶段的状态栏文案：命令名 + 组号 + 通道计数。 */
+      const selectionStageText = (stage) => {
+        const stepText = stage.stepCount > 1 ? ` 第 ${stage.step}/${stage.stepCount} 组` : ''
+        const countText =
+          stage.channel === 'sub'
+            ? `子对象 ${stage.subCount ?? 0} 个`
+            : `已选 ${stage.ids?.length ?? 0} 个`
+        return `选择中：${stage.title}${stepText} · ${countText}`
       }
       /** 同一个非空组的名字；混合组/无组返回 null（P212）。 */
       const groupNow = () => groupOf(selectedObjects(geoSession.getState()))
@@ -7970,6 +8098,8 @@ export default {
         id: 'bio-plugin-cad3d.geo-selection',
         commandId: 'cad3d.geo.selection-status',
         text: () => {
+          const stage = selectionStageNow()
+          if (stage !== null) return selectionStageText(stage)
           const summary = summaryNow()
           if (summary.count === 0) return '选择：无'
           const annotation = selectedAnnotationNow()
@@ -7983,6 +8113,13 @@ export default {
             : `选中 ${summary.count}（${summary.text} · 组：${group}）`
         },
         title: () => {
+          const stage = selectionStageNow()
+          if (stage !== null) {
+            return (
+              `${stage.prompt === '' ? `「${stage.title}」等待选择` : stage.prompt}` +
+              '；Enter 完成/确认本组，Esc 回退/取消，Backspace 撤回最后一个候选，Select 重选'
+            )
+          }
           const summary = summaryNow()
           if (summary.count === 0) {
             return '单击选择；Ctrl/⌘ 切换、Shift 追加；空白处左→右窗口选择、右→左交叉选择'
@@ -7998,7 +8135,8 @@ export default {
               : `；组「${group}」：Ctrl 点击只选单个成员、单击组内对象选整组`
           return `已选 ${summary.count} 个：${summary.text}${groupText}；Shift 追加、Esc 清空`
         },
-        tone: () => (summaryNow().count > 0 ? 'ok' : 'muted'),
+        tone: () =>
+          selectionStageNow() !== null ? 'info' : summaryNow().count > 0 ? 'ok' : 'muted',
         order: 63,
         enabled: () => true,
       })
@@ -8455,6 +8593,13 @@ export default {
       commandSession: () => selectionController?.state?.() ?? null,
       commandSessionInput: (text) => selectionController?.submitInput?.(text) ?? null,
       commandSessionCancel: (options) => selectionController?.cancel?.(options) === true,
+      // P256/C4：选择阶段收尾动作与「重复上一命令」（验收/调试直接驱动）。
+      commandSessionBackspace: () => selectionController?.backspace?.() === true,
+      commandSessionReselect: (options) => selectionController?.reselect?.(options) ?? null,
+      commandSessionIgnoreInvalid: (options) =>
+        selectionController?.ignoreInvalid?.(options) ?? null,
+      repeatLastCommand: () => repeatLastCommand(),
+      lastCommand: () => commandDockTab?.lastCommand?.() ?? commandLine?.lastCommand?.() ?? null,
       selectAll: () => editActions.selectAll(),
       selectInvert: () => editActions.selectInvert(),
       selectNone: () => editActions.selectNone(),
@@ -8971,6 +9116,7 @@ export default {
       globalThis.removeEventListener?.('keydown', onCPlanePickKeyDown)
       // P210：Ctrl/⌘+C/X/V 的文档级监听同样要摘掉。
       doc?.removeEventListener?.('keydown', onClipboardKeyDown)
+      doc?.removeEventListener?.('keydown', onViewportRepeatKeyDown)
       clearCPlaneDetailHint()
       viewControlsCleanupView?.controls?.removeEventListener?.(
         'change',
