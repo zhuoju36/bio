@@ -1,0 +1,80 @@
+# P245 SDF UI 真机验收日志
+时间：2026-11-29T17:44:35.188Z
+端口：5296（BIO_PROFILE=arch-scheme）
+结果：PASS（75 / 75）
+
+PASS 演示服务就绪
+PASS profile = arch-scheme：arch-scheme
+PASS 能力 cad3d = true
+PASS API /api/sdf/mesh 球体出网格：200 tris=24348
+PASS API 单独平面回 422 sdf-mesh-empty：422 sdf-mesh-empty
+PASS 页面加载并同步空文档
+PASS SDF 页签存在：文件,编辑,视图,曲线,曲面,实体,网格,SDF,注释,变换,工具
+PASS SDF 页签紧跟在「网格」之后：mesh=6 sdf=7
+PASS SDF 在「注释」之前：sdf=7 annotate=8
+PASS SDF 页 19 条命令：19
+PASS SDF 命令 id 唯一
+PASS SDF 命令统一前缀
+PASS SDF 页 5 组且顺序固定：创建,组合,变换,网格,设置
+PASS 状态栏显示「SDF · 未创建」：SDF · 未创建
+PASS 无对象时「预览网格」禁用：true
+PASS 无对象时「转为网格对象」禁用：true
+PASS 球：r=1 进入 SDF 树：{"op":"sphere","r":1}
+PASS 球：id/名称稳定：sdf-1 球 sdf-1
+PASS 状态栏随 SDF 选择更新：SDF · 球 sdf-1
+PASS 盒：全尺寸 2×2×2
+PASS 圆柱：r/h 参数
+PASS 圆锥：r2 可为 0
+PASS 圆环：R/r 参数
+PASS 平面：法向/偏移：{"op":"plane","normal":[0,0,1],"offset":0}
+PASS 六个基元 = 6 个 SDF 对象
+PASS 球 r=0 内联报错：球半径 r 必须是大于 0 的有限数字（米）。
+PASS 非法球零写入
+PASS 对象对话框列出六种基元
+PASS 并集树 = 2 子节点
+PASS 并集保留源对象
+PASS 平滑并集 k=0.2
+PASS 差集树 = 2 子节点
+PASS 交集保留 plane 作为 a
+PASS A=B 并集内联报错：对象 A 与 B 不能是同一个 SDF 对象。
+PASS A=B 零写入
+PASS 平移：by=[3,0,0]：[3,0,0]
+PASS 旋转：90° 转成 π/2 弧度：1.5707963267948966
+PASS 缩放：非均匀 [2,3,4]
+PASS 偏移：amount=0.5
+PASS 分辨率设为 64
+PASS 球预览有三角：33852
+PASS 球预览使用分辨率 64
+PASS 球预览归属当前对象
+PASS 视口预览三角数与结果一致：33852/33852
+PASS 平面预览错误码 sdf-mesh-empty：sdf-mesh-empty
+PASS 平面预览保留服务端原文：libfive returned no mesh (the surface may lie on the region boundary or outside it; pad the bounds by at least one cell)
+PASS 平面预览不产生网格
+PASS 平面预览失败后视口无预览
+PASS plane∩box 预览有三角：21604
+PASS 改分辨率前存在预览
+PASS 改分辨率清掉旧预览
+PASS 改分辨率清掉视口预览
+PASS 转换返回文档对象 id：ms-1
+PASS 转换记录三角数：33852
+PASS 文档新增 1 个网格对象：1
+PASS 转换 id 与文档对象一致
+PASS 转换后选中新网格对象
+PASS 文档网格计数与预览一致：16928/33852
+PASS 文档网格带 positions/indices base64
+PASS 转换后 SDF 树仍保留：10/10
+PASS 转换后清掉预览（文档网格自绘）
+PASS 文档里没有 SDF 树（仅客户端会话）
+PASS 第二次转换生成新对象：ms-2
+PASS 文档累计 2 个网格对象
+PASS 两次转换 = 两条 undo（深度 +2）：2/0
+PASS 撤销不影响 SDF 树
+PASS 重做后 2 个网格对象
+PASS 圆锥从 SDF 树删除
+PASS 删除 SDF 不影响文档网格
+PASS 刷新后 SDF 树清空（仅会话）：0
+PASS 刷新后状态栏回到「SDF · 未创建」：SDF · 未创建
+PASS 刷新后文档网格仍在（服务端文档）：ms-1,ms-2 vs ms-1,ms-2
+PASS 0 pageerror
+PASS 0 非预期 console error：[]
+PASS 0 原生 dialog
