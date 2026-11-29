@@ -13,10 +13,16 @@ import { test } from 'node:test'
 
 import {
   COMMANDLINE_ALIASES,
+  COMMANDLINE_COMPLETION_LIMIT,
+  COMMANDLINE_REPEAT_EMPTY_HINT,
   commandCandidates,
   createCommandHistory,
+  createCompletionState,
+  createRepeatState,
   formatCommandHelp,
   parseCommandLine,
+  pickCompletionLabel,
+  rankCommandCandidates,
 } from '../geo-commandline.js'
 
 /** 题目点名要求的别名 → 命令 id（顺序无关）。 */
@@ -199,4 +205,137 @@ test('候选输出：别名列对齐、去掉标题省略号、空结果显示�
   // 每行都有命令标题；行数 = 表头 + 命令数。
   assert.equal(all.split('\n').length, CATALOG.length + 1)
   assert.equal(formatCommandHelp([]), '没有匹配的命令。')
+})
+
+const COMPLETION_CATALOG = [
+  { id: 'cad3d.geo.line', title: '直线' },
+  { id: 'cad3d.geo.polyline', title: '多段线' },
+  { id: 'cad3d.geo.circle', title: '圆…' },
+  { id: 'cad3d.cplane.status', title: '工作平面' },
+  { id: 'cad3d.cplane.world', title: 'World XY' },
+  { id: 'cad3d.edit.copy', title: '复制…' },
+]
+
+const COMPLETION_ALIASES = Object.freeze({
+  ...COMMANDLINE_ALIASES,
+  myline: 'cad3d.geo.line',
+})
+
+test('补全候选（P199）：内置/自定义别名 + 全部 id/标题，前缀/包含、大小写不敏感', () => {
+  const cp = rankCommandCandidates('cp', COMPLETION_CATALOG, { aliases: COMPLETION_ALIASES })
+  // 精确别名永远第一：cp 不能被更长的 cad3d.cplane.* 挤下去。
+  assert.equal(cp[0].id, 'cad3d.cplane.status')
+  assert.equal(cp[0].label, 'cp')
+  assert.ok(cp.some((row) => row.id === 'cad3d.cplane.world'), '含 cp 的命令 id 也要出现')
+
+  const upper = rankCommandCandidates('LINE', COMPLETION_CATALOG, { aliases: COMPLETION_ALIASES })
+  assert.equal(upper[0].id, 'cad3d.geo.line')
+
+  const custom = rankCommandCandidates('myl', COMPLETION_CATALOG, { aliases: COMPLETION_ALIASES })
+  assert.equal(custom[0].id, 'cad3d.geo.line')
+  assert.equal(custom[0].label, 'myline')
+
+  // 包含匹配（别名中间）：oly → polyline。
+  const contains = rankCommandCandidates('oly', COMPLETION_CATALOG, { aliases: COMPLETION_ALIASES })
+  assert.ok(contains.some((row) => row.id === 'cad3d.geo.polyline'))
+
+  // 标题前缀（中文）也能搜到；标题里的省略号先去掉。
+  const byTitle = rankCommandCandidates('工作', COMPLETION_CATALOG, { aliases: COMPLETION_ALIASES })
+  assert.equal(byTitle[0].id, 'cad3d.cplane.status')
+  assert.equal(byTitle[0].title, '工作平面')
+
+  // 无别名的命令也能按 id 前缀/包含搜到。
+  const byId = rankCommandCandidates('cplane.wor', COMPLETION_CATALOG, { aliases: COMPLETION_ALIASES })
+  assert.equal(byId[0].id, 'cad3d.cplane.world')
+  assert.ok(
+    rankCommandCandidates('geo.cir', COMPLETION_CATALOG, { aliases: COMPLETION_ALIASES }).some(
+      (row) => row.id === 'cad3d.geo.circle',
+    ),
+  )
+
+  // 候选去重：同一 id 在目录里出现两次只保留一条。
+  const duplicated = rankCommandCandidates(
+    'lin',
+    [...COMPLETION_CATALOG, COMPLETION_CATALOG[0]],
+    { aliases: COMPLETION_ALIASES },
+  )
+  assert.equal(duplicated.filter((row) => row.id === 'cad3d.geo.line').length, 1)
+
+  // 空输入/已经在写选项（含空格）时没有下拉，不干扰 cplane top。
+  assert.deepEqual(rankCommandCandidates('', COMPLETION_CATALOG, { aliases: COMPLETION_ALIASES }), [])
+  assert.deepEqual(
+    rankCommandCandidates('cplane ', COMPLETION_CATALOG, { aliases: COMPLETION_ALIASES }),
+    [],
+  )
+  assert.deepEqual(rankCommandCandidates('cp', null, { aliases: COMPLETION_ALIASES }), [])
+})
+
+test('补全回填：优先匹配前缀的最短别名，其次 id 前缀，最后退最短别名', () => {
+  assert.equal(pickCompletionLabel({ id: 'cad3d.geo.line', aliases: ['l', 'line'] }, 'li'), 'line')
+  assert.equal(pickCompletionLabel({ id: 'cad3d.geo.line', aliases: ['l', 'line'] }, 'l'), 'l')
+  assert.equal(
+    pickCompletionLabel({ id: 'cad3d.geo.line', aliases: ['l', 'line'] }, 'cad3d.geo.li'),
+    'cad3d.geo.line',
+  )
+  assert.equal(pickCompletionLabel({ id: 'cad3d.geo.line', aliases: [] }, 'line'), 'cad3d.geo.line')
+  assert.equal(pickCompletionLabel(null, 'x'), '')
+})
+
+test('补全选择状态：上限 8、↑↓ 夹边界、选中项/清空、快照隔离', () => {
+  const rows = Array.from({ length: 12 }, (_, index) => ({
+    id: `cad3d.test.${index}`,
+    title: `命令 ${index}`,
+    aliases: [],
+    label: `cad3d.test.${index}`,
+    score: 0,
+  }))
+  const state = createCompletionState()
+  assert.equal(COMMANDLINE_COMPLETION_LIMIT, 8)
+  const snapshot = state.set(rows)
+  assert.equal(snapshot.rows.length, 8)
+  assert.equal(snapshot.index, 0)
+  assert.equal(state.isActive(), true)
+  assert.equal(state.size, 8)
+
+  assert.equal(state.current().id, 'cad3d.test.0')
+  assert.equal(state.move(1).id, 'cad3d.test.1')
+  assert.equal(state.move(1).id, 'cad3d.test.2')
+  assert.equal(state.move(100).id, 'cad3d.test.7', '越界夹在最后一条')
+  assert.equal(state.move(-100).id, 'cad3d.test.0', '越界夹在第一条')
+  assert.equal(state.select(3).id, 'cad3d.test.3')
+  assert.equal(state.select(99), null)
+  assert.equal(state.select(-1), null)
+
+  const copy = state.snapshot()
+  copy.rows[0].title = '外部改动'
+  assert.equal(state.current().title, '命令 3', '快照必须是副本')
+
+  state.clear()
+  assert.equal(state.isActive(), false)
+  assert.equal(state.current(), null)
+  assert.equal(state.move(1), null)
+  assert.equal(state.set(null).rows.length, 0)
+  assert.equal(state.set([{ id: 'a' }]).rows[0].label, '')
+})
+
+test('重复上一命令状态：只记成功文本、空输入解析、失败不覆盖', () => {
+  const repeat = createRepeatState()
+  assert.equal(repeat.last(), null)
+  assert.equal(repeat.hasLast(), false)
+  assert.equal(repeat.resolve(''), null)
+  assert.match(COMMANDLINE_REPEAT_EMPTY_HINT, /没有可重复的命令/)
+
+  assert.equal(repeat.mark('   '), null, '空白不记录')
+  assert.equal(repeat.hasLast(), false)
+
+  assert.equal(repeat.mark('ze'), 'ze')
+  assert.equal(repeat.resolve(''), 'ze')
+  assert.equal(repeat.resolve('l'), null, '非空输入按普通解析')
+  assert.equal(repeat.mark('cplane top'), 'cplane top')
+  assert.equal(repeat.resolve('   '), 'cplane top', '空输入带空白也重复')
+
+  // 失败命令不调用 mark：ui 层用 ok&&executed 控制；这里明确 clear 的语义。
+  repeat.clear()
+  assert.equal(repeat.last(), null)
+  assert.equal(repeat.resolve(''), null)
 })

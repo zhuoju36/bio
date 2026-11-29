@@ -1,0 +1,236 @@
+/**
+ * 命令行选项解析测试（P199）。
+ *
+ * 钉住的契约：
+ *  - tokenize 支持引号与负号，未闭合引号必须报可操作错误；
+ *  - cplane/snap/zoom/display/section/layer/alias 的合法选项解析成
+ *    `{kind:'option', family, action, values, commandId?}`；
+ *  - 非法选项/越界参数返回 `{kind:'invalid'}` + usage 提示，**不**带 commandId；
+ *  - `?` 目标解析、命令族帮助文本、自定义别名解析。
+ */
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { COMMANDLINE_ALIASES } from '../geo-commandline.js'
+import {
+  COMMAND_OPTION_FAMILIES,
+  commandFamilyOf,
+  formatOptionFamilyHelp,
+  formatOptionsIndex,
+  parseCommandInput,
+  tokenizeCommandLine,
+} from '../geo-commandoptions.js'
+
+const ALIASES = Object.freeze({ ...COMMANDLINE_ALIASES, myline: 'cad3d.geo.line' })
+
+function parse(input) {
+  return parseCommandInput(input, { aliases: ALIASES })
+}
+
+test('tokenize：空白/引号/负号/空串/未闭合引号', () => {
+  assert.deepEqual(tokenizeCommandLine('  cplane   top '), { ok: true, tokens: ['cplane', 'top'] })
+  assert.deepEqual(tokenizeCommandLine('layer new "屋面 层"'), {
+    ok: true,
+    tokens: ['layer', 'new', '屋面 层'],
+  })
+  assert.deepEqual(tokenizeCommandLine("section offset -1.5"), {
+    ok: true,
+    tokens: ['section', 'offset', '-1.5'],
+  })
+  assert.deepEqual(tokenizeCommandLine(''), { ok: true, tokens: [] })
+  assert.deepEqual(tokenizeCommandLine(null), { ok: true, tokens: [] })
+  assert.deepEqual(tokenizeCommandLine("alias 'my line' x"), {
+    ok: true,
+    tokens: ['alias', 'my line', 'x'],
+  })
+
+  const broken = tokenizeCommandLine('layer new "屋面')
+  assert.equal(broken.ok, false)
+  assert.match(broken.message, /引号未闭合/)
+  assert.match(broken.message, /补齐/)
+
+  const empty = parse('alias "" cad3d.geo.line')
+  assert.equal(empty.kind, 'invalid')
+  assert.match(empty.message, /别名/)
+})
+
+test('cplane：8 个子命令映射到已注册命令，未知子命令给用法且不执行', () => {
+  for (const name of ['world', 'top', 'front', 'right', 'set', 'save', 'manage', 'list']) {
+    const parsed = parse(`cplane ${name}`)
+    assert.equal(parsed.kind, 'option', name)
+    assert.equal(parsed.family, 'cplane', name)
+    assert.equal(parsed.commandId, `cad3d.cplane.${name}`, name)
+    assert.deepEqual(parsed.values, {}, name)
+  }
+  assert.equal(parse('cp top').commandId, 'cad3d.cplane.top')
+  assert.equal(parse('cp top').action, 'top')
+
+  // 单命令：保持 M7 的只读状态语义。
+  assert.equal(parse('cplane').kind, 'command')
+  assert.equal(parse('cplane').commandId, 'cad3d.cplane.status')
+  assert.equal(parse('cp').commandId, 'cad3d.cplane.status')
+
+  const bad = parse('cplane foo')
+  assert.equal(bad.kind, 'invalid')
+  assert.equal(bad.family, 'cplane')
+  assert.match(bad.message, /没有选项「foo」/)
+  assert.match(bad.hint, /cplane world\|top\|front\|right\|set\|save\|manage\|list/)
+  assert.equal('commandId' in bad, false, '解析失败不执行命令')
+})
+
+test('snap：on/off/oneshot/settings/radius（5–30 整数）', () => {
+  assert.equal(parse('snap on').action, 'on')
+  assert.equal(parse('snap off').action, 'off')
+  assert.equal(parse('snap oneshot').commandId, 'cad3d.snap.oneshot')
+  assert.equal(parse('snap settings').commandId, 'cad3d.snap.settings')
+  assert.deepEqual(parse('snap radius 12').values, { radius: 12 })
+  assert.equal(parse('snap r 30').values.radius, 30)
+  assert.equal(parse('snap radius 5').values.radius, 5)
+
+  for (const bad of ['snap radius 4', 'snap radius 31', 'snap radius 12.5', 'snap radius abc', 'snap radius']) {
+    const parsed = parse(bad)
+    assert.equal(parsed.kind, 'invalid', bad)
+    assert.match(parsed.message, /5–30/, bad)
+    assert.match(parsed.hint, /snap on\|off\|oneshot\|settings\|radius/, bad)
+  }
+  assert.equal(parse('snap').kind, 'option')
+  assert.equal(parse('snap').action, 'status')
+
+  const unknown = parse('snap flying')
+  assert.equal(unknown.kind, 'invalid')
+  assert.match(unknown.message, /没有选项「flying」/)
+})
+
+test('zoom：extents/e 与无参数（保持 M7 缩放全图）', () => {
+  assert.equal(parse('zoom extents').commandId, 'cad3d.view.zoom-extents')
+  assert.equal(parse('zoom e').commandId, 'cad3d.view.zoom-extents')
+  assert.equal(parse('ze extents').commandId, 'cad3d.view.zoom-extents')
+  assert.equal(parse('zoom').kind, 'command')
+  assert.equal(parse('zoom').commandId, 'cad3d.view.zoom-extents')
+  assert.equal(parse('ze').commandId, 'cad3d.view.zoom-extents')
+
+  const bad = parse('zoom in')
+  assert.equal(bad.kind, 'invalid')
+  assert.match(bad.hint, /zoom extents\|e/)
+})
+
+test('display：shaded/wireframe/ghost 与只读状态', () => {
+  assert.deepEqual(parse('display shaded').values, { mode: 'shaded' })
+  assert.deepEqual(parse('display wireframe').values, { mode: 'wireframe' })
+  assert.deepEqual(parse('display ghost').values, { mode: 'ghost' })
+  assert.equal(parse('display wireframe').action, 'mode')
+  assert.equal(parse('display').action, 'status')
+
+  assert.equal(parse('display magenta').kind, 'invalid')
+  assert.match(parse('display magenta').hint, /display shaded\|wireframe\|ghost/)
+})
+
+test('section：on/off/offset（±50 m）/flip 与只读状态', () => {
+  assert.equal(parse('section on').action, 'on')
+  assert.equal(parse('section off').action, 'off')
+  assert.equal(parse('section flip').action, 'flip')
+  assert.deepEqual(parse('section offset -1.5').values, { offset: -1.5 })
+  assert.deepEqual(parse('section o 50').values, { offset: 50 })
+  assert.equal(parse('section').action, 'status')
+
+  const bad = parse('section offset 51')
+  assert.equal(bad.kind, 'invalid')
+  assert.match(bad.message, /−50…50 m/)
+  assert.equal(parse('section offset nope').kind, 'invalid')
+  assert.equal(parse('section offset').kind, 'invalid')
+  assert.match(parse('section flip 1').message, /不接受参数/)
+})
+
+test('layer：new/current/list/delete，名称/目标参数校验', () => {
+  const created = parse('layer new 屋面层')
+  assert.equal(created.action, 'new')
+  assert.deepEqual(created.values, { name: '屋面层' })
+
+  const quoted = parse('layer new "屋面 层"')
+  assert.deepEqual(quoted.values, { name: '屋面 层' })
+
+  assert.deepEqual(parse('layer current L1').values, { target: 'L1' })
+  assert.deepEqual(parse('layer cur 屋面层').values, { target: '屋面层' })
+  assert.deepEqual(parse('layer delete L2').values, { target: 'L2' })
+  assert.equal(parse('layer list').action, 'list')
+  assert.equal(parse('layer').action, 'list')
+
+  assert.equal(parse('layer new').kind, 'invalid')
+  assert.match(parse('layer new a b').message, /引号/)
+  assert.equal(parse('layer current').kind, 'invalid')
+  assert.equal(parse('layer delete').kind, 'invalid')
+  assert.match(parse('layer nope').hint, /layer new <name>/)
+})
+
+test('alias：add/del/list，参数缺失给用法', () => {
+  const added = parse('alias myline cad3d.geo.line')
+  assert.equal(added.kind, 'option')
+  assert.equal(added.family, 'alias')
+  assert.equal(added.action, 'set')
+  assert.deepEqual(added.values, { name: 'myline', commandId: 'cad3d.geo.line' })
+
+  const upper = parse('alias MyLine cad3d.geo.line')
+  assert.equal(upper.values.name, 'MyLine', '大小写规范化由存储层负责')
+
+  assert.equal(parse('alias set myline cad3d.geo.line').action, 'set')
+  assert.deepEqual(parse('alias del myline').values, { name: 'myline' })
+  assert.deepEqual(parse('alias delete myline').values, { name: 'myline' })
+  assert.equal(parse('alias list').action, 'list')
+  assert.equal(parse('alias').action, 'list')
+
+  const missing = parse('alias myline')
+  assert.equal(missing.kind, 'invalid')
+  assert.match(missing.message, /<name> <commandId>/)
+  assert.match(missing.hint, /alias <name> <commandId>/)
+  assert.equal(parse('alias list extra').kind, 'invalid')
+  assert.equal(parse('alias del').kind, 'invalid')
+})
+
+test('别名解析：内置/自定义/完整 id；未知命令与多余参数给提示', () => {
+  assert.equal(parse('co').commandId, 'cad3d.edit.copy')
+  assert.equal(parse('myline').commandId, 'cad3d.geo.line')
+  assert.equal(parse('myline').viaAlias, true)
+  assert.equal(parse('cad3d.geo.line').viaAlias, false)
+
+  const unknown = parse('qqq')
+  assert.equal(unknown.kind, 'unknown')
+  assert.match(unknown.message, /未知命令「qqq」/)
+  assert.match(unknown.hint, /输入 \?/)
+
+  const extra = parse('l 1 2')
+  assert.equal(extra.kind, 'invalid')
+  assert.match(extra.message, /不接受参数/)
+  assert.match(extra.hint, /用法/)
+})
+
+test('`?` 帮助：目标解析（族/别名/命令/带选项）', () => {
+  assert.deepEqual(parse('?'), { kind: 'help', target: '' })
+  assert.deepEqual(parse('?cplane'), { kind: 'help', target: 'cplane' })
+  assert.deepEqual(parse('? cp'), { kind: 'help', target: 'cp' })
+  assert.deepEqual(parse('?layer new'), { kind: 'help', target: 'layer new' })
+  assert.deepEqual(parse('?line'), { kind: 'help', target: 'line' })
+  assert.deepEqual(parse('?myline'), { kind: 'help', target: 'myline' })
+})
+
+test('命令族帮助与选项索引：列出全部 usage，未知族返回空串', () => {
+  assert.equal(commandFamilyOf('cp'), 'cplane')
+  assert.equal(commandFamilyOf('ze'), 'zoom')
+  assert.equal(commandFamilyOf('layer'), 'layer')
+  assert.equal(commandFamilyOf('line'), null)
+
+  const index = formatOptionsIndex()
+  for (const spec of Object.values(COMMAND_OPTION_FAMILIES)) {
+    assert.ok(index.includes(spec.usage), spec.usage)
+  }
+
+  const cplane = formatOptionFamilyHelp('cp')
+  assert.match(cplane, /工作平面/)
+  assert.match(cplane, /cplane world\|top\|front\|right\|set\|save\|manage\|list/)
+  assert.match(cplane, /世界 XY/)
+
+  const section = formatOptionFamilyHelp('section')
+  assert.match(section, /offset/)
+  assert.match(section, /flip/)
+  assert.equal(formatOptionFamilyHelp('line'), '')
+})

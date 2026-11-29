@@ -1,16 +1,20 @@
 /**
- * 命令行**纯函数层**（M7）：解析、别名、历史、候选。
+ * 命令行**纯函数层**（M7/P199）：解析、别名、历史、候选、补全选择、重复命令。
  *
  * 命令行是 Rhino 式的工作习惯：键盘打短名比在功能区里找按钮快。这里只做
- * 文本 → 命令 id 的映射，不 import 任何客户端模块；真正执行由 `index.js`
+ * 文本 → 命令 id 的映射，不 import 任何客户端 DOM 模块；真正执行由 `index.js`
  * 用**已注册的命令描述符**完成（与功能区按钮同一个 `run`，不伪造入口）。
+ * P199 把补全下拉与“重复上一命令”的状态也收进这一层：DOM 只渲染状态机给出的
+ * 行与选中项，纯测试可以不碰浏览器就把过滤/排序/选择/重复语义钉住。
  *
  * 设计要点：
  *  - 别名表是唯一事实来源，`?` 列表也从它反推，不会出现“能打但列表里没有”；
  *  - 历史去重**只去连续重复**（Rhino 也这样）：用户重复执行同一命令时
  *    按 ↑ 一次就能拿到，但不会把历史刷成同一行；
  *  - 未知命令返回 `{kind:'unknown', message}` 而不是抛异常——输入一半的内容
- *    也可能被回车，提示比崩溃有用。
+ *    也可能被回车，提示比崩溃有用；
+ *  - 补全排序先精确、再前缀、最后包含：输入 `cp` 时 `cp` 别名永远排第一，
+ *    不会因为注册表里恰好有更长的 id 把它挤下去。
  */
 
 /** 帮助/列表的触发字符；`?co` 这种带前缀的写法列出匹配项。 */
@@ -215,4 +219,248 @@ export function formatCommandHelp(candidates) {
     return `${labels[index].padEnd(width)}  ${title}`
   })
   return [`命令（共 ${rows.length} 条，输入别名后回车）：`, ...lines].join('\n')
+}
+
+/** 输入框上方补全下拉的硬上限：再多会把画布挡掉半屏，Rhino 也只显示一小列。 */
+export const COMMANDLINE_COMPLETION_LIMIT = 8
+
+/** 空输入回车且没有成功历史时的提示；保持命令行打开，用户能继续输入。 */
+export const COMMANDLINE_REPEAT_EMPTY_HINT =
+  '没有可重复的命令：先执行一条命令（例如 l / cp / ze），再按 Enter。'
+
+/** 别名表 → 命令 id 的别名列表；`aliases` 由调用方传入（内置 + 自定义合并后）。 */
+function aliasesByCommandIdFrom(aliases) {
+  const map = new Map()
+  if (aliases === null || typeof aliases !== 'object') return map
+  for (const [alias, commandId] of Object.entries(aliases)) {
+    if (typeof alias !== 'string' || alias === '') continue
+    if (typeof commandId !== 'string' || commandId === '') continue
+    const list = map.get(commandId) ?? []
+    list.push(alias.toLowerCase())
+    map.set(commandId, list)
+  }
+  return map
+}
+
+/**
+ * 补全时回填到输入框的文本：优先用**以当前输入开头**的最短别名，其次最短别名，
+ * 最后退回命令 id。`?cp` 回填 `cp` 而不是 `cad3d.cplane.status`。
+ *
+ * @param {{id:string, aliases?:string[]}} row
+ * @param {unknown} input
+ */
+export function pickCompletionLabel(row, input) {
+  if (row === null || typeof row !== 'object' || typeof row.id !== 'string') return ''
+  const needle = typeof input === 'string' ? input.trim().toLowerCase() : ''
+  const aliases = Array.isArray(row.aliases)
+    ? row.aliases.filter((alias) => typeof alias === 'string' && alias !== '')
+    : []
+  const matching = aliases.filter((alias) => alias.startsWith(needle))
+  if (matching.length > 0) {
+    return [...matching].sort(
+      (left, right) => left.length - right.length || left.localeCompare(right),
+    )[0]
+  }
+  // 输入本身在补命令 id（别名都不以它开头）时回填 id，不能退成最短别名，
+  // 否则 `cad3d.geo.poi` + Tab 会被补成 `p`。
+  if (needle !== '' && row.id.toLowerCase().startsWith(needle)) return row.id
+  if (aliases.length > 0) {
+    return [...aliases].sort(
+      (left, right) => left.length - right.length || left.localeCompare(right),
+    )[0]
+  }
+  return row.id
+}
+
+/**
+ * 单条候选的匹配等级：数字越小越靠前。`Infinity` = 不匹配。
+ *
+ * 等级刻意把“精确”与“前缀”“包含”分开：用户输入的越完整，同一命令越靠前；
+ * 同级里带别名的命令优先（键盘用户打别名更快）。
+ */
+function completionScore(id, title, aliases, needle) {
+  const lowerId = id.toLowerCase()
+  const lowerTitle = title.toLowerCase()
+  let best = Infinity
+  for (const alias of aliases) {
+    if (alias === needle) return 0
+    if (alias.startsWith(needle)) best = Math.min(best, 3)
+    else if (alias.includes(needle)) best = Math.min(best, 6)
+  }
+  if (lowerId === needle) best = Math.min(best, 1)
+  else if (lowerId.startsWith(needle)) best = Math.min(best, 4)
+  else if (lowerId.includes(needle)) best = Math.min(best, 7)
+  if (lowerTitle === needle) best = Math.min(best, 2)
+  else if (lowerTitle.startsWith(needle)) best = Math.min(best, 5)
+  else if (lowerTitle.includes(needle)) best = Math.min(best, 8)
+  return best
+}
+
+/**
+ * 自动补全候选：内置别名 + 自定义别名 + 全部已注册命令 id/标题。
+ *
+ * 与 M7 的 {@link commandCandidates} 的区别：
+ *  - 不再只收“有别名”的命令，注册表里每条命令的 id/标题都能被搜到；
+ *  - 匹配从前缀扩展到**包含**（大小写不敏感），排序见 {@link completionScore}；
+ *  - 返回 `label`（Tab 回填文本）与 `score`，DOM 层不需要再算一遍。
+ *
+ * 输入里有空格（已经在写选项）或为空时返回空数组：下拉只在“选命令”阶段出现，
+ * 不干扰 `cplane top` 这种多词输入。
+ *
+ * @param {unknown} input
+ * @param {Array<{id:string, title?:string}>} catalog
+ * @param {{aliases?:Record<string,string>}} [options]
+ * @returns {Array<{id:string, title:string, aliases:string[], label:string, score:number}>}
+ */
+export function rankCommandCandidates(input, catalog, options = {}) {
+  const raw = typeof input === 'string' ? input : ''
+  const needle = raw.trim().toLowerCase()
+  // 任何一个空白（含末尾空格）都表示用户已经在写选项：收起下拉。
+  if (needle === '' || /\s/.test(raw)) return []
+  const aliases =
+    options !== null && typeof options === 'object' && options.aliases !== undefined
+      ? options.aliases
+      : COMMANDLINE_ALIASES
+  const aliasesById = aliasesByCommandIdFrom(aliases)
+  const rows = []
+  const seen = new Set()
+  let order = 0
+  for (const entry of Array.isArray(catalog) ? catalog : []) {
+    if (entry === null || typeof entry !== 'object') continue
+    if (typeof entry.id !== 'string' || entry.id === '' || seen.has(entry.id)) continue
+    seen.add(entry.id)
+    const title =
+      typeof entry.title === 'string' && entry.title !== '' ? entry.title : entry.id
+    const entryAliases = [...(aliasesById.get(entry.id) ?? [])]
+    const score = completionScore(entry.id, title, entryAliases, needle)
+    if (!Number.isFinite(score)) continue
+    rows.push({
+      id: entry.id,
+      title,
+      aliases: entryAliases,
+      label: pickCompletionLabel({ id: entry.id, aliases: entryAliases }, needle),
+      score,
+      order,
+    })
+    order += 1
+  }
+  rows.sort((left, right) => {
+    if (left.score !== right.score) return left.score - right.score
+    const aliasRank = (row) => (row.aliases.length > 0 ? 0 : 1)
+    if (aliasRank(left) !== aliasRank(right)) return aliasRank(left) - aliasRank(right)
+    // 同等级保持注册顺序：`cp` 的第二条是 cplane.world，而不是按 id 长度乱序。
+    return left.order - right.order
+  })
+  return rows.map(({ order: ignored, ...row }) => row)
+}
+
+/**
+ * 补全下拉的纯状态机：行、选中项、显隐。
+ *
+ * 只做状态，不碰 DOM；`index.js` 每帧按 `snapshot()` 重画，
+ * 键盘（↑/↓/Tab/Enter）与鼠标点击都调用同一组方法，行为不会分叉。
+ *
+ * @param {{limit?:number}} [options]
+ */
+export function createCompletionState(options = {}) {
+  const limit =
+    Number.isInteger(options.limit) && options.limit > 0
+      ? options.limit
+      : COMMANDLINE_COMPLETION_LIMIT
+  let rows = []
+  let index = 0
+  let active = false
+
+  function snapshotRows() {
+    return rows.map((row) => ({ ...row, aliases: [...row.aliases] }))
+  }
+
+  function snapshot() {
+    return { active, index, limit, rows: snapshotRows() }
+  }
+
+  return {
+    /** 换一批候选；选中项回到第一条（输入变化后不保留旧高亮）。 */
+    set(nextRows) {
+      const list = Array.isArray(nextRows) ? nextRows : []
+      rows = list.slice(0, limit).map((row) => ({
+        id: typeof row?.id === 'string' ? row.id : '',
+        title: typeof row?.title === 'string' ? row.title : '',
+        aliases: Array.isArray(row?.aliases)
+          ? row.aliases.filter((alias) => typeof alias === 'string')
+          : [],
+        label: typeof row?.label === 'string' ? row.label : '',
+        score: Number.isFinite(row?.score) ? row.score : 0,
+      }))
+      index = 0
+      active = rows.length > 0
+      return snapshot()
+    },
+    /** 关闭下拉（Esc / 输入清空 / 执行后）。 */
+    clear() {
+      rows = []
+      index = 0
+      active = false
+      return snapshot()
+    },
+    /** ↑/↓：在候选中移动，越界夹在两端（不循环，避免按一下跳到底）。 */
+    move(delta) {
+      if (!active) return null
+      const step = Number.isFinite(delta) ? Math.trunc(delta) : 0
+      index = Math.min(rows.length - 1, Math.max(0, index + step))
+      return rows[index] ?? null
+    },
+    /** 直接选中某一行（鼠标悬停/验收脚本）；越界返回 null。 */
+    select(nextIndex) {
+      if (!active || !Number.isInteger(nextIndex)) return null
+      if (nextIndex < 0 || nextIndex >= rows.length) return null
+      index = nextIndex
+      return rows[index] ?? null
+    },
+    /** 当前选中行；下拉关闭时为 null。 */
+    current() {
+      return active ? rows[index] ?? null : null
+    },
+    hasItems() {
+      return rows.length > 0
+    },
+    isActive() {
+      return active
+    },
+    get size() {
+      return rows.length
+    },
+    snapshot,
+  }
+}
+
+/**
+ * “重复上一命令”的纯状态：只记录**成功执行**过的输入。
+ *
+ * 由 `index.js` 在命令返回 `ok && executed` 时 `mark`；空输入回车取 `resolve('')`。
+ * 失败（未知命令/禁用/执行抛错）不写入，Rhino 也不会把失败命令当成“上一条”。
+ */
+export function createRepeatState() {
+  let last = null
+  return {
+    mark(text) {
+      const value = typeof text === 'string' ? text.trim() : ''
+      if (value !== '') last = value
+      return last
+    },
+    last() {
+      return last
+    },
+    hasLast() {
+      return last !== null
+    },
+    clear() {
+      last = null
+    },
+    /** 空输入 → 要重复的命令文本；非空返回 null（调用方按普通输入解析）。 */
+    resolve(input) {
+      const value = typeof input === 'string' ? input.trim() : ''
+      return value === '' ? last : null
+    },
+  }
 }
