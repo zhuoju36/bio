@@ -68,6 +68,14 @@ const EXPECTED_KEYS = ([
   'settings.group.model',
   'settings.group.plugins',
   'settings.group.project',
+  // 主题系统（T0–T3）：设置分区 + 命令入口
+  'settings.theme',
+  'settings.theme.dark',
+  'settings.theme.description',
+  'settings.theme.hint',
+  'settings.theme.light',
+  'settings.theme.system',
+  'theme.changed',
   'workspace.none',
 ] as const).slice().sort()
 
@@ -118,6 +126,8 @@ test('messages：占位符只出现在约定的 key 里，且中英同名', () =
     'status.redo.done',
     'status.undoFailed',
     'status.redoFailed',
+    // 主题系统：`name` 是当前主题的本地化名称（深色/浅色/跟随系统）。
+    'theme.changed',
   ])
   for (const locale of ['zh-CN', 'en-US'] as const) {
     for (const [key, message] of Object.entries(PLATFORM_MESSAGES[locale])) {

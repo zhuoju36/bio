@@ -35,6 +35,7 @@ import type { RibbonCommand, RibbonTabSpec } from './ribbon.ts'
 import { SHELL_STYLES } from './styles.ts'
 import { injectStylesOnce } from './inject-styles.ts'
 import { applyStoredLocale, createLanguageSettingsSection } from './i18n.ts'
+import { createThemeService, createThemeSettingsSection } from './theme.ts'
 import { renderConfigForm } from './config-form.ts'
 import {
   Button,
@@ -288,6 +289,17 @@ export function createShell(options: ShellOptions): Shell {
   // 启动时先恢复持久化语言，再创建任何带文案的元素：功能区选项卡标题是在
   // `createRibbon` 里首次求值的，晚一步就会先闪一下中文再变英文。
   applyStoredLocale(options.localeStore)
+
+  // 主题服务必须在**任何 DOM/样式之前**构造：它先把 `data-theme` 写到 `<html>`
+  // 与外壳根上，随后注入的 `SHELL_STYLES` 一生效就是正确的深浅色，不会先画
+  // 深色再切浅色。重复应用持久化偏好是幂等的，演示页的 `<head>` 预置脚本
+  // 不会与这里冲突。
+  const theme = createThemeService({
+    ...(options.themeStore !== undefined ? { store: options.themeStore } : {}),
+    ...(options.themeKey !== undefined ? { storageKey: options.themeKey } : {}),
+    doc,
+    root,
+  })
 
   /** 极简元素构造器（只吃当前文档，避免依赖全局 document）。 */
   const h = <K extends keyof HTMLElementTagNameMap>(
@@ -991,10 +1003,18 @@ export function createShell(options: ShellOptions): Shell {
   })
   applyStaticTexts()
 
-  // 平台自己的设置分区：每个宿主都该有「界面语言」，不要求应用重复注册。
-  // 应用想换成自定义实现时用同一个 id 注册会得到"id 重复"错误——那是好事，
-  // 两个语言下拉同时存在会互相覆盖持久化值。
+  // 主题变化：功能区里的「主题」下拉显示的是**当前选中值**，必须重算标签；
+  // 主题分区自己订阅了服务回填下拉，所以设置页不重画（重画会在 select 的
+  // change 回调里拆掉它自己，焦点丢失）。
+  const unsubscribeTheme = theme.subscribe(() => {
+    ribbon.refresh()
+  })
+
+  // 平台自己的设置分区：每个宿主都该有「界面语言」与「主题」，不要求应用
+  // 重复注册。应用想换成自定义实现时用同一个 id 注册会得到"id 重复"错误
+  // ——那是好事，两个语言/主题下拉同时存在会互相覆盖持久化值。
   settingsSections.set('bio.locale', createLanguageSettingsSection(options.localeStore))
+  settingsSections.set('bio.theme', createThemeSettingsSection(theme))
 
   // ── 区域注册表（组合点） ─────────────────────────────────────
   const regions = new RegionRegistry({ createContainer: () => doc.createElement('div') })
@@ -2107,6 +2127,10 @@ export function createShell(options: ShellOptions): Shell {
       return ribbon
     },
 
+    get theme() {
+      return theme
+    },
+
     setWorkspaces(next) {
       workspaces = [...next]
       if (!activeWorkspace || !workspaces.some((w) => w.id === activeWorkspace!.id)) {
@@ -2260,7 +2284,9 @@ export function createShell(options: ShellOptions): Shell {
       dock.dispose()
       unsubscribeLayout()
       unsubscribeLocale()
-      unsubscribeLocale()
+      unsubscribeTheme()
+      // 摘掉 matchMedia 监听：外壳销毁后系统主题变化不应再回调已拆除的 DOM。
+      theme.dispose()
       for (const slot of Object.values(slots)) {
         if (slot.layout === 'stack') {
           for (const section of slot.sections) releaseSection(section)
