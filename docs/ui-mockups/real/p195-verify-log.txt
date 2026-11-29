@@ -4,7 +4,7 @@
 - 检查项：55/55 PASS；FAIL 0
 - 运行：完成
 
-演示服务 PID=3690055（端口 5260，数据 /tmp/p195-arch-data）
+演示服务 PID=3691122（端口 5260，数据 /tmp/p195-arch-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5260
 PASS 演示服务与三维内核就绪
 PASS API 批量创建 4 点 + 2 线 + 1 网格：7
