@@ -1,9 +1,10 @@
 /**
- * 原生 OCCT 工厂骨架（K1）的契约测试。
+ * 原生 OCCT 工厂（K2）的契约测试。
  *
  * 锁的是**失败语义**：没有 sidecar、路径不存在、探测失败、探测抛错、探测
- * 通过但 RPC 未实现——五种情况都必须以 `geometry-native-unavailable` 结束，
- * 且 message 能指出下一步。K1 不生产 native 内核，所以这里不测几何结果。
+ * 通过但完整 SolidKernel 未绑定——五种情况都必须以
+ * `geometry-native-unavailable` 结束，且 message 能指出下一步。K2 的真实
+ * 几何在 `@zhuoju36/bio-occt-native` 的测试里，本文件不替代它们。
  */
 
 import assert from 'node:assert/strict'
@@ -15,7 +16,7 @@ import {
   NATIVE_BIN_ENV,
   NATIVE_SETUP_HINT,
   NativeOcctKernelFactory,
-  probeNativeSidecarUnavailable,
+  probeNativeSidecarHandshake,
 } from './solid-native.ts'
 
 function expectNativeUnavailable(promise: Promise<unknown>): Promise<void> {
@@ -27,10 +28,10 @@ function expectNativeUnavailable(promise: Promise<unknown>): Promise<void> {
 }
 
 describe('NativeOcctKernelFactory 骨架', () => {
-  test('缺省探测明确报告"握手未实现"（不把文件存在当可用）', async () => {
-    const probed = await probeNativeSidecarUnavailable()
+  test('默认探测真的 spawn：路径不存在时返回可读原因（不抛）', async () => {
+    const probed = await probeNativeSidecarHandshake('/nonexistent/bio-occt-sidecar')
     assert.equal(probed.ok, false)
-    assert.match(probed.reason ?? '', /K2/)
+    assert.match(probed.reason ?? '', /不存在|找不到/)
   })
 
   test('未配置 BIO_OCCT_NATIVE_BIN：probe 返回原因，create 拒绝且可读', async () => {
@@ -95,18 +96,22 @@ describe('NativeOcctKernelFactory 骨架', () => {
     await expectNativeUnavailable(factory.create())
   })
 
-  test('探测通过但 RPC 未实现（K1）：明确报告 K2，不返回空壳内核', async () => {
+  test('探测通过但完整 SolidKernel 未绑定（K2）：明确报告 K3，不返回空壳内核', async () => {
     const factory = new NativeOcctKernelFactory({
       binPath: '/opt/occt/sidecar',
       exists: () => true,
-      probe: async () => ({ ok: true, occtVersion: 'occt@7.9.0' }),
+      probe: async () => ({
+        ok: true,
+        occtVersion: '7.9.1',
+        contract: 'minimal',
+      }),
     })
     const probed = await factory.probe()
-    assert.deepEqual(probed, { ok: true, occtVersion: 'occt@7.9.0' })
+    assert.deepEqual(probed, { ok: true, occtVersion: '7.9.1', contract: 'minimal' })
     await assert.rejects(factory.create(), (error: unknown) => {
       assert.ok(isSolidKernelError(error))
       assert.equal(error.code, 'geometry-native-unavailable')
-      assert.match(error.message, /K2/)
+      assert.match(error.message, /K3/)
       return true
     })
   })

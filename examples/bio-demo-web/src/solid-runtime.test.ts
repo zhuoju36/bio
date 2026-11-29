@@ -79,7 +79,7 @@ describe('selectGeometryKernel', () => {
     assert.match(selection.reason, /auto/)
   })
 
-  test('auto + 原生探测通过：选 native', async () => {
+  test('auto + 原生探测通过且完整契约：选 native', async () => {
     const selection = await selectGeometryKernel({
       env: WITH_BIN,
       exists: () => true,
@@ -140,6 +140,27 @@ describe('selectGeometryKernel', () => {
         return true
       },
     )
+  })
+
+  test('auto + 只有最小几何（contract=minimal）：继续用 wasm，原因写清 K3', async () => {
+    const selection = await selectGeometryKernel({
+      env: WITH_BIN,
+      exists: () => true,
+      probe: async () => ({ ...PROBE_OK, contract: 'minimal' }),
+    })
+    assert.equal(selection.backend, 'wasm')
+    assert.ok(selection.reason.includes('K3'), selection.reason)
+    assert.ok(selection.reason.includes('非静默降级'), selection.reason)
+  })
+
+  test('native + 只有最小几何：仍按显式配置选 native（create 报 K3 缺口）', async () => {
+    const selection = await selectGeometryKernel({
+      env: { [GEOMETRY_RUNTIME_ENV]: 'native', ...WITH_BIN },
+      exists: () => true,
+      probe: async () => ({ ...PROBE_OK, contract: 'minimal' }),
+    })
+    assert.equal(selection.backend, 'native')
+    assert.ok(selection.reason.includes('K3'), selection.reason)
   })
 
   test('native + 探测通过：选 native（RPC 的失败留给 create 报）', async () => {
