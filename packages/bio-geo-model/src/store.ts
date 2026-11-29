@@ -14,6 +14,7 @@ import {
   emptyArchDocument,
   encodeMesh,
   findGeoObject,
+  isAnnotationKind,
   findLayer,
   hasGeoErrors,
   nextGeoObjectId,
@@ -26,6 +27,7 @@ import {
 } from '@zhuoju36/bio-geo'
 import type {
   ArchDocument,
+  GeoAnnotationDef,
   GeoArcDef,
   GeoCircleDef,
   GeoEllipseDef,
@@ -33,7 +35,10 @@ import type {
   GeoIssue,
   GeoIssueCode,
   GeoLayerId,
+  GeoLeaderDef,
+  GeoLevelDef,
   GeoLineDef,
+  GeoLinearDimensionDef,
   GeoLoftSurfaceDef,
   GeoMeshDef,
   GeoMeshInput,
@@ -50,6 +55,7 @@ import type {
   GeoSplineDef,
   GeoStyle,
   GeoSweepSurfaceDef,
+  GeoTextDef,
   GeoTrimmedCurveDef,
   LayerDef,
   Vec3,
@@ -192,6 +198,46 @@ export interface UpdateNurbsCurvePatch {
 }
 
 /**
+ * 注释对象的新建输入（P216）：按 `kind` 区分字段，与 HTTP 创建规格同形。
+ *
+ * 一次调用建一条注释；`id` 由 `counters.annotation` 分配（`an-N`），进入当前
+ * 图层。四个 kind 共用同一个计数器与同一套引用校验——尺寸/文字/引线/标高的
+ * 引用全部是 point，删除保护与“移动点后跟随”因此不需要分支。
+ */
+export type CreateAnnotationInput =
+  | {
+      readonly kind: 'linear-dimension'
+      readonly start: GeoObjectId
+      readonly end: GeoObjectId
+      readonly offset: Vec3
+      readonly textOverride?: string
+      readonly precision?: number
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'text'
+      readonly position: GeoObjectId
+      readonly text: string
+      readonly height: number
+      readonly rotation?: number
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'leader'
+      readonly points: readonly GeoObjectId[]
+      readonly text: string
+      readonly height: number
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'level'
+      readonly point: GeoObjectId
+      readonly textOverride?: string
+      readonly precision?: number
+      readonly style?: GeoStyle
+    }
+
+/**
  * 网格更新补丁（P176）。
  *
  * 字段省略 = 保留原值；`positions`/`indices` 是**整体替换**，写闸门会重新编码
@@ -259,6 +305,18 @@ export interface GeoObjectUpdatePatch {
   indices?: Uint32Array
   /** 显式 `undefined`（键存在）表示删除法向；键不存在表示按顶点数规则保留。 */
   normals?: Float32Array | undefined
+  /** 注释对象（P216）：尺寸位移 / 覆盖文字 / 精度 / 文字锚点 / 文本 / 字高 / 引线点。 */
+  offset?: Vec3
+  textOverride?: string
+  precision?: number
+  position?: GeoObjectId
+  text?: string
+  height?: number
+  /**
+   * 标高的锚点。文档字段名是 `point`，但并集补丁里的 `point` 已是点的坐标
+   * （Vec3），这里用 `levelPoint` 别名避免同名字段类型冲突；HTTP 仍用 `point`。
+   */
+  levelPoint?: GeoObjectId
   style?: Partial<GeoStyle>
 }
 
@@ -267,6 +325,28 @@ export interface GeoObjectUpdate {
   readonly id: GeoObjectId
   readonly patch: GeoObjectUpdatePatch
 }
+
+/**
+ * 注释对象的更新补丁：只允许改标注参数与样式。
+ *
+ * `kind` / `id` / `layerId` 不在其中（改类型或换层是删除重建/assignLayer 的事）；
+ * 标高的锚点字段在 store 内部叫 `levelPoint`，HTTP 层仍以文档字段名 `point` 收发。
+ */
+export type UpdateAnnotationPatch = Pick<
+  GeoObjectUpdatePatch,
+  | 'start'
+  | 'end'
+  | 'offset'
+  | 'textOverride'
+  | 'precision'
+  | 'position'
+  | 'text'
+  | 'height'
+  | 'rotation'
+  | 'points'
+  | 'levelPoint'
+  | 'style'
+>
 
 /* ─────────────────────────── 脚本事务（M8/P185） ─────────────────────────── */
 
@@ -423,6 +503,37 @@ export type GeoObjectCreateInput =
       readonly normals?: Float32Array
       readonly style?: GeoStyle
     }
+  | {
+      readonly kind: 'linear-dimension'
+      readonly start: GeoObjectId
+      readonly end: GeoObjectId
+      readonly offset: Vec3
+      readonly textOverride?: string
+      readonly precision?: number
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'text'
+      readonly position: GeoObjectId
+      readonly text: string
+      readonly height: number
+      readonly rotation?: number
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'leader'
+      readonly points: readonly GeoObjectId[]
+      readonly text: string
+      readonly height: number
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'level'
+      readonly point: GeoObjectId
+      readonly textOverride?: string
+      readonly precision?: number
+      readonly style?: GeoStyle
+    }
 
 /**
  * 单条创建输入 → 对象定义（批量创建的组装步骤）。
@@ -574,6 +685,49 @@ function buildCreateDefinition(
       const encoded = encodeMesh(input.positions, input.indices, input.normals)
       return withStyle<GeoMeshDef>({ kind: 'mesh', id, layerId, ...encoded }, style)
     }
+    case 'linear-dimension': {
+      const base: GeoLinearDimensionDef = {
+        kind: 'linear-dimension',
+        id,
+        layerId,
+        start: input.start,
+        end: input.end,
+        offset: cloneVec(input.offset),
+      }
+      if (input.textOverride !== undefined) base.textOverride = input.textOverride
+      if (input.precision !== undefined) base.precision = input.precision
+      return withStyle<GeoLinearDimensionDef>(base, style)
+    }
+    case 'text': {
+      const base: GeoTextDef = {
+        kind: 'text',
+        id,
+        layerId,
+        position: input.position,
+        text: input.text,
+        height: input.height,
+      }
+      if (input.rotation !== undefined) base.rotation = input.rotation
+      return withStyle<GeoTextDef>(base, style)
+    }
+    case 'leader':
+      return withStyle<GeoLeaderDef>(
+        {
+          kind: 'leader',
+          id,
+          layerId,
+          points: cloneRefs(input.points),
+          text: input.text,
+          height: input.height,
+        },
+        style,
+      )
+    case 'level': {
+      const base: GeoLevelDef = { kind: 'level', id, layerId, point: input.point }
+      if (input.textOverride !== undefined) base.textOverride = input.textOverride
+      if (input.precision !== undefined) base.precision = input.precision
+      return withStyle<GeoLevelDef>(base, style)
+    }
   }
 }
 
@@ -682,6 +836,14 @@ function withLayerId(object: GeoObjectDef, layerId: GeoLayerId): GeoObjectDef {
     case 'patch-surface':
       return { ...object, layerId }
     case 'mesh':
+      return { ...object, layerId }
+    case 'linear-dimension':
+      return { ...object, layerId }
+    case 'text':
+      return { ...object, layerId }
+    case 'leader':
+      return { ...object, layerId }
+    case 'level':
       return { ...object, layerId }
   }
 }
@@ -1034,6 +1196,73 @@ function meshDefOf(target: GeoMeshDef, patch: UpdateMeshPatch): GeoMeshDef {
 }
 
 /**
+ * 合并注释补丁：字段省略 = 保留原值；数组/向量复制成新数组。
+ *
+ * 覆盖文字（`textOverride`）只支持设置，不支持改回自动文字——这与图层颜色
+ * “不能清空”同一口径：清空需要显式 null 语义，等 UI 有恢复默认的交互再加。
+ */
+function annotationDefOf(
+  target: GeoAnnotationDef,
+  patch: GeoObjectUpdatePatch,
+): GeoAnnotationDef {
+  switch (target.kind) {
+    case 'linear-dimension': {
+      const base: GeoLinearDimensionDef = {
+        kind: 'linear-dimension',
+        id: target.id,
+        layerId: target.layerId,
+        start: patch.start ?? target.start,
+        end: patch.end ?? target.end,
+        offset: patch.offset === undefined ? target.offset : cloneVec(patch.offset),
+      }
+      const textOverride = patch.textOverride ?? target.textOverride
+      if (textOverride !== undefined) base.textOverride = textOverride
+      const precision = patch.precision ?? target.precision
+      if (precision !== undefined) base.precision = precision
+      return withStyle<GeoLinearDimensionDef>(base, mergeStyle(target.style, patch.style))
+    }
+    case 'text': {
+      const base: GeoTextDef = {
+        kind: 'text',
+        id: target.id,
+        layerId: target.layerId,
+        position: patch.position ?? target.position,
+        text: patch.text ?? target.text,
+        height: patch.height ?? target.height,
+      }
+      const rotation = patch.rotation ?? target.rotation
+      if (rotation !== undefined) base.rotation = rotation
+      return withStyle<GeoTextDef>(base, mergeStyle(target.style, patch.style))
+    }
+    case 'leader':
+      return withStyle<GeoLeaderDef>(
+        {
+          kind: 'leader',
+          id: target.id,
+          layerId: target.layerId,
+          points: patch.points === undefined ? target.points : cloneRefs(patch.points),
+          text: patch.text ?? target.text,
+          height: patch.height ?? target.height,
+        },
+        mergeStyle(target.style, patch.style),
+      )
+    case 'level': {
+      const base: GeoLevelDef = {
+        kind: 'level',
+        id: target.id,
+        layerId: target.layerId,
+        point: patch.levelPoint ?? target.point,
+      }
+      const textOverride = patch.textOverride ?? target.textOverride
+      if (textOverride !== undefined) base.textOverride = textOverride
+      const precision = patch.precision ?? target.precision
+      if (precision !== undefined) base.precision = precision
+      return withStyle<GeoLevelDef>(base, mergeStyle(target.style, patch.style))
+    }
+  }
+}
+
+/**
  * 补丁里“属于该 kind”的字段清单（键名与 {@link GeoObjectUpdatePatch} 一致）。
  * 用来拒绝“对线应用 point 字段”这类调用方错误，而不是静默忽略。
  */
@@ -1063,6 +1292,11 @@ const UPDATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   'sweep-surface': ['profile', 'path', 'style'],
   'patch-surface': ['boundaries', 'style'],
   mesh: ['positions', 'indices', 'normals', 'style'],
+  'linear-dimension': ['start', 'end', 'offset', 'textOverride', 'precision', 'style'],
+  text: ['position', 'text', 'height', 'rotation', 'style'],
+  leader: ['points', 'text', 'height', 'style'],
+  // 标高的锚点在 store 内部叫 levelPoint（`point` 已用于点坐标）。
+  level: ['levelPoint', 'textOverride', 'precision', 'style'],
 }
 
 /** 补丁是否至少给出一个该 kind 的字段；`normals` 显式 undefined 也算。 */
@@ -1139,6 +1373,11 @@ function updateDefOf(target: GeoObjectDef, patch: GeoObjectUpdatePatch): GeoObje
         ...('normals' in patch ? { normals: patch.normals } : {}),
         ...(patch.style === undefined ? {} : { style: patch.style }),
       })
+    case 'linear-dimension':
+    case 'text':
+    case 'leader':
+    case 'level':
+      return annotationDefOf(target, patch)
   }
 }
 
@@ -1161,6 +1400,10 @@ export const UPDATE_LABELS: Readonly<Record<GeoObjectKind, string>> = {
   'sweep-surface': '更新扫掠曲面',
   'patch-surface': '更新 patch 曲面',
   mesh: '更新网格',
+  'linear-dimension': '更新线性尺寸',
+  text: '更新文字',
+  leader: '更新引线',
+  level: '更新标高',
 }
 
 /** 面板顺序：追加到当前最大 order 之后；没有图层时从 0 开始。 */
@@ -2108,6 +2351,45 @@ export class GeoStore {
     if (target.kind !== 'mesh') throw kindMismatch(id, '网格')
     this.#commit(UPDATE_LABELS.mesh, (document) =>
       replaceObject(document, id, meshDefOf(target, patch)),
+    )
+  }
+
+  /**
+   * 新建注释对象（P216）：按 `kind` 组装尺寸/文字/引线/标高，id 是 `an-N`，
+   * 共用 `counters.annotation`，进入当前图层。
+   *
+   * 一次调用 = 一条 undo；引用缺失/退化等几何问题由 `#commit` 的全量校验报错，
+   * 失败零写入（与其它 create* 同口径）。
+   */
+  createAnnotation(input: CreateAnnotationInput): GeoObjectId {
+    const id = nextGeoObjectId(input.kind, this.#document.counters)
+    const def = buildCreateDefinition(input, id, this.#document.currentLayerId)
+    this.#commit('创建标注', (document) => ({
+      ...document,
+      objects: [...document.objects, def],
+      counters: withCounterBumped(document.counters, input.kind),
+    }))
+    return id
+  }
+
+  /**
+   * 更新注释参数/样式（字段白名单见 {@link UpdateAnnotationPatch}）。
+   *
+   * 只接受注释对象：对点/曲线调用会得到 `geo-not-found`（不是标注），避免
+   * `updateAnnotation` 变成可以绕过 kind 校验的万能入口。没有可更新字段时
+   * 报 `geo-invalid-patch`，不会产生“什么都没改”的撤销条目。
+   */
+  updateAnnotation(id: GeoObjectId, patch: UpdateAnnotationPatch): void {
+    const target = this.#require(id)
+    if (!isAnnotationKind(target.kind)) throw kindMismatch(id, '标注对象')
+    if (!hasApplicableField(target.kind, patch)) {
+      throw new GeoStoreError(
+        'geo-invalid-patch',
+        `标注对象 ${id}（${target.kind}）的补丁没有任何可更新字段`,
+      )
+    }
+    this.#commit(UPDATE_LABELS[target.kind], (document) =>
+      replaceObject(document, id, updateDefOf(target, patch)),
     )
   }
 
