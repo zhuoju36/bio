@@ -197,6 +197,40 @@ test('选择判定：空 / 数量 / 类型 / 隐藏 / 锁定 / 不存在', () =>
   assert.match(selectionObjectReason(state, null, POINT_SPEC), /空的 id/)
 })
 
+test('自定义 check（C1）：按对象属性拒绝、抛异常回落、非函数按未提供处理', () => {
+  const { state } = fixture()
+  const grouped = {
+    label: '几何对象',
+    min: 1,
+    action: '取消编组',
+    check: (snapshot, object) =>
+      object.id === 'pt-1' ? null : `选中的 ${object.id} 不在任何组里；请重新选择组成员。`,
+  }
+  assert.equal(normalizeSelectionSpec(grouped).check, grouped.check)
+  assert.equal(selectionObjectReason(state, 'pt-1', grouped), null)
+  assert.match(selectionObjectReason(state, 'pt-2', grouped), /不在任何组里/)
+  assert.match(selectionSpecReason(state, ['pt-1', 'pt-2'], grouped), /不在任何组里/)
+
+  // 类型/可编辑闸门先于 check：选到隐藏点仍报隐藏，而不是自定义原因。
+  assert.match(selectionObjectReason(state, 'pt-hidden', grouped), /已隐藏/)
+
+  // check 抛异常时不能卡死会话：给“无法校验 + 重选”的可操作原因。
+  const broken = {
+    label: '几何对象',
+    min: 1,
+    action: '编组',
+    check: () => {
+      throw new Error('fixture')
+    },
+  }
+  assert.match(selectionSpecReason(state, ['pt-1'], broken), /无法校验/)
+
+  // 非函数（null/字符串/对象）一律视为没有 check。
+  assert.equal(normalizeSelectionSpec({ check: 'no' }).check, null)
+  assert.equal(normalizeSelectionSpec({ check: {} }).check, null)
+  assert.equal(selectionSpecReason(state, ['pt-1'], { check: 'no' }), null)
+})
+
 /* ───────────────── 会话状态机 ───────────────── */
 
 test('进入选择阶段：保存原选择、写 dock 提示、选择非空但不合格时先报原因', () => {
@@ -439,6 +473,10 @@ test('命令表：删除/隐藏/移动点声明 selection，且加载后不再�
   assert.equal(del.selection.min, 1)
   assert.equal(hide.selection.action, '隐藏')
 
-  // 隔离仍保持旧口径（本批只试点隐藏），避免顺手改到未审计的命令。
-  assert.match(byId('cad3d.edit.isolate').disabledReason(), /先选择要操作的几何对象/)
+  // C1：隔离也迁到 selection 元数据；无选择时可用，进入选择阶段而不是禁用。
+  const isolate = byId('cad3d.edit.isolate')
+  assert.equal(isolate.enabled(), true)
+  assert.equal(isolate.disabledReason(), '')
+  assert.equal(isolate.selection.action, '隔离')
+  assert.equal(isolate.selection.min, 1)
 })

@@ -522,7 +522,7 @@ test('阵列复制：副本数上限、未知 kind 与非法选择零写入', ()
 })
 
 
-test('命令表：镜像/阵列 id、标题与启用原因复用变换判定', () => {
+test('命令表：镜像/阵列 id、标题与 C1 变换选择元数据', () => {
   const state = {
     busy: false,
     loaded: true,
@@ -551,8 +551,13 @@ test('命令表：镜像/阵列 id、标题与启用原因复用变换判定', (
   ])
   assert.deepEqual(commands.map((command) => command.title), ['镜像…', '阵列…'])
   assert.ok(commands.every((command) => command.group === 'cad3d-edit'))
-  assert.ok(commands.every((command) => command.enabled() === false))
-  assert.match(commands[0].disabledReason(), /先选择/)
+  // C1：可用性只看 loaded/busy；选择走 selection 元数据（与移动/旋转同一份）。
+  assert.ok(commands.every((command) => command.enabled() === true))
+  assert.equal(commands[0].disabledReason(), '')
+  assert.equal(commands[0].selection.action, '镜像')
+  assert.equal(commands[1].selection.action, '阵列')
+  assert.equal(commands[0].selection.min, 1)
+  assert.equal(typeof commands[0].selection.check, 'function')
   state.selectedIds = ['pt-1']
   assert.ok(commands.every((command) => command.enabled() === true))
   assert.equal(commands[0].disabledReason(), '')

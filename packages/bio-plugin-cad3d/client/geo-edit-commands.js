@@ -11,7 +11,7 @@
  * | `cad3d.edit.select-all` | 全选（可见未锁定） | 文档里至少 1 个可选对象 |
  * | `cad3d.edit.select-invert` | 反选 | 同上 |
  * | `cad3d.edit.select-none` | 清空选择 | 有选择 |
- * | `cad3d.edit.move` | 移动…（dx/dy/dz） | 选中 ≥1 个可编辑对象 |
+ * | `cad3d.edit.move` | 移动…（dx/dy/dz） | 几何文档已加载（选择走 selection 元数据） |
  * | `cad3d.edit.rotate` | 旋转…（绕 Z/选中中心） | 同上 |
  * | `cad3d.edit.scale` | 缩放…（选中中心） | 同上 |
  * | `cad3d.edit.copy` | 复制…（偏移 dx/dy/dz） | 同上 |
@@ -21,6 +21,10 @@
  * | `cad3d.snap.grid` | 切换网格间距 1 m ↔ 0.1 m | 同上 |
  * | `cad3d.view.zoom-extents` | 缩放全图 | 视口已挂载 |
  * | `cad3d.view.top/front/right` | 顶/前/右标准视图 | 视口已挂载 |
+ *
+ * C1 起变换命令（移动/旋转/缩放/复制）把“选中 ≥1 个可编辑、且不是标注”写进
+ * `selection` 元数据：无预设时先在命令行里选对象（`awaitSelection`），预选满足
+ * 则和旧行为完全一样直接开对话框。`enabled()` 只看 loaded/busy，不再看选择。
  *
  * “变换后选择规则”：move/rotate/scale 保留选择（对象 id 不变，可以连续操作），
  * copy 选中副本（与原对象区分开）；两边都在成功提示里说明。
@@ -98,6 +102,27 @@ export function transformSelectionReason(state) {
     }
   }
   return null
+}
+
+/**
+ * 变换命令的选择元数据（C1）：≥1 个可编辑几何对象，标注对象不算。
+ *
+ * `enabled()` 不再看选择；元数据负责“在命令行里点什么”以及“点到标注时留在
+ * 选择阶段并要求重选”。`transformSelectionReason` 仍是提交前的最后一道闸门
+ * （对话框打开后对象被锁/被删时兜底），两处规则对标注/锁定/隐藏口径一致。
+ *
+ * @param {string} action 动作名（移动/旋转/缩放/复制/镜像/阵列）
+ */
+export function transformSelectionSpec(action) {
+  return {
+    label: '几何对象',
+    min: 1,
+    action,
+    check: (state, object) =>
+      isAnnotationKind(object?.kind)
+        ? `选中的 ${object?.id} 是标注对象，不能${action}；请重新选择几何对象。`
+        : null,
+  }
 }
 
 /** 全选/反选的启用条件：文档里至少有一个可选对象。 */
@@ -198,6 +223,9 @@ export function createGeoEditCommands({
       },
       run: () => run(action),
       ...(options.hint === undefined ? {} : { hint: options.hint }),
+      // C1：选择元数据只描述“需要什么对象”，不进 enabled；
+      // 无选择时命令仍可执行，由 index 包装进入 awaitSelection。
+      ...(options.selection === undefined ? {} : { selection: options.selection }),
     }
   }
 
@@ -260,24 +288,21 @@ export function createGeoEditCommands({
       (state) => clearSelectionReason(state),
       '清空当前选择（Esc 同效）',
     ),
+    // C1：变换不再因“没选对象”禁用；预选满足直接开对话框，否则先进入选择阶段。
     command('cad3d.edit.move', '移动…', 530, 'move', () => actions.move(), {
-      extraEnabled: (state) => transformSelectionReason(state) === null,
-      extraReason: (state) => transformSelectionReason(state) ?? '',
-      hint: '输入 dx/dy/dz（m），一次批量更新 = 一条 undo；选中对象保留',
+      selection: transformSelectionSpec('移动'),
+      hint: '输入 dx/dy/dz（m），一次批量更新 = 一条 undo；选中对象保留；无选择时进入选择',
     }),
     command('cad3d.edit.rotate', '旋转…', 540, 'rotate', () => actions.rotate(), {
-      extraEnabled: (state) => transformSelectionReason(state) === null,
-      extraReason: (state) => transformSelectionReason(state) ?? '',
-      hint: '绕世界 Z 轴、选中包围盒中心旋转（角度°），一条 undo',
+      selection: transformSelectionSpec('旋转'),
+      hint: '绕世界 Z 轴、选中包围盒中心旋转（角度°），一条 undo；无选择时进入选择',
     }),
     command('cad3d.edit.scale', '缩放…', 550, 'scale', () => actions.scale(), {
-      extraEnabled: (state) => transformSelectionReason(state) === null,
-      extraReason: (state) => transformSelectionReason(state) ?? '',
-      hint: '以选中包围盒中心等比缩放（系数 > 0），一条 undo',
+      selection: transformSelectionSpec('缩放'),
+      hint: '以选中包围盒中心等比缩放（系数 > 0），一条 undo；无选择时进入选择',
     }),
     command('cad3d.edit.copy', '复制…', 560, 'copy', () => actions.copy(), {
-      extraEnabled: (state) => transformSelectionReason(state) === null,
-      extraReason: (state) => transformSelectionReason(state) ?? '',
+      selection: transformSelectionSpec('复制'),
       hint: '复制选中对象并偏移 dx/dy/dz（m），一次批量创建 = 一条 undo；副本被选中',
     }),
     // 捕捉：状态唯一事实来源在 `geo-snap.js` 的 createSnapSettings；命令只切换。
