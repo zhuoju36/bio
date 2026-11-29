@@ -91,13 +91,16 @@ export function defineSolidKernelContract(target: SolidKernelContractTarget): vo
       assert.equal(capabilities.curve, true)
       assert.equal(capabilities.surface, true)
       assert.equal(capabilities.brep, true)
-      // 基础后端把 native-only 项报成 true 会让能力闸门放行不存在的功能。
-      for (const feature of capabilities.nativeOnly) {
-        assert.equal(
-          capabilities[feature],
-          false,
-          `${target.name} 的 ${feature} 与后端能力不一致`,
-        )
+      // wasm 把 native-only 项报成 true 会让能力闸门放行不存在的功能；native
+      // 可以按实际绑定打开（K3 的控制网/未修剪面），所以只对 wasm 断言恒 false。
+      if (capabilities.backend === 'wasm') {
+        for (const feature of capabilities.nativeOnly) {
+          assert.equal(
+            capabilities[feature],
+            false,
+            `${target.name} 的 ${feature} 与后端能力不一致`,
+          )
+        }
       }
     })
 

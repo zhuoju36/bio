@@ -30,9 +30,9 @@ const EXPECTED: ReadonlyArray<{
   readonly wasm: SolidErrorCode | null
   readonly native: SolidErrorCode | null
 }> = [
-  { feature: 'curve', wasm: null, native: null },
-  { feature: 'surface', wasm: null, native: null },
-  { feature: 'brep', wasm: null, native: null },
+  { feature: 'curve', wasm: null, native: 'solid-kernel-unavailable' },
+  { feature: 'surface', wasm: null, native: 'solid-kernel-unavailable' },
+  { feature: 'brep', wasm: null, native: 'solid-kernel-unavailable' },
   { feature: 'surfaceControlNet', wasm: 'geometry-native-required', native: 'solid-kernel-unavailable' },
   { feature: 'trimHistory', wasm: 'geometry-native-required', native: 'solid-kernel-unavailable' },
   { feature: 'untrim', wasm: 'geometry-native-required', native: 'solid-kernel-unavailable' },
@@ -57,16 +57,28 @@ describe('内核能力表', () => {
     assert.deepEqual(capabilities.nativeOnly, [...NATIVE_ONLY_FEATURES])
   })
 
-  test('native 骨架：基础能力与 wasm 一致（同一契约），native-only 在 K2 前为 false', () => {
-    const capabilities = nativeKernelCapabilities('occt@0.0.0-k2')
+  test('native 未声明绑定：所有能力项为 false（能力表只陈述已实现项）', () => {
+    const capabilities = nativeKernelCapabilities('occt@7.9.1')
     assert.equal(capabilities.backend, 'native')
-    assert.equal(capabilities.curve, true)
-    assert.equal(capabilities.surface, true)
-    assert.equal(capabilities.brep, true)
-    for (const feature of NATIVE_ONLY_FEATURES) {
-      assert.equal(capabilities[feature], false, `native 骨架尚未绑定 ${feature}`)
+    for (const feature of KERNEL_FEATURES) {
+      assert.equal(capabilities[feature], false, `未绑定时 ${feature} 不得报 true`)
     }
     assert.deepEqual(capabilities.nativeOnly, [...NATIVE_ONLY_FEATURES])
+  })
+
+  test('native 按绑定打开能力项：K3 只有控制网与未修剪面', () => {
+    const capabilities = nativeKernelCapabilities('occt@7.9.1', {
+      surfaceControlNet: true,
+      untrim: true,
+    })
+    assert.equal(capabilities.surfaceControlNet, true)
+    assert.equal(capabilities.untrim, true)
+    assert.equal(capabilities.trimHistory, false)
+    assert.equal(capabilities.surfaceBlend, false)
+    // 基础三项仍未绑定：K3 最小内核只有 sidecar 的控制网/未修剪面。
+    assert.equal(capabilities.curve, false)
+    assert.equal(capabilities.surface, false)
+    assert.equal(capabilities.brep, false)
   })
 
   test('能力表视图：顺序稳定、available 与布尔一致、nativeOnly 标注正确', () => {
@@ -125,18 +137,28 @@ describe('能力闸门（表驱动）', () => {
     }
   })
 
-  test('native 后端：基础能力放行，未绑定的 native-only 明确不可用（不回退 wasm）', () => {
-    const capabilities = nativeKernelCapabilities('occt@0.0.0-k2')
+  test('native 未绑定：所有能力明确不可用（不回退 wasm）', () => {
+    const capabilities = nativeKernelCapabilities('occt@7.9.1')
     for (const entry of EXPECTED) {
       const error = requireKernelFeature(capabilities, entry.feature)
-      if (entry.native === null) {
-        assert.equal(error, null, `${entry.feature} 应放行`)
-        continue
-      }
       assert.ok(error !== null, `${entry.feature} 应被拦截`)
       assert.equal(error.code, entry.native)
       assert.equal(httpStatusOf(error.code), 503)
       assert.ok(error.message.includes('native'), error.message)
+    }
+  })
+
+  test('native 绑定后：控制网/未修剪面放行，其余 native-only 仍拦截', () => {
+    const capabilities = nativeKernelCapabilities('occt@7.9.1', {
+      surfaceControlNet: true,
+      untrim: true,
+    })
+    assert.equal(requireKernelFeature(capabilities, 'surfaceControlNet'), null)
+    assert.equal(requireKernelFeature(capabilities, 'untrim'), null)
+    for (const feature of ['trimHistory', 'surfaceBlend'] as const) {
+      const error = requireKernelFeature(capabilities, feature)
+      assert.ok(error !== null, `${feature} 应被拦截`)
+      assert.equal(error.code, 'solid-kernel-unavailable')
     }
   })
 
