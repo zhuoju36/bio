@@ -33,11 +33,19 @@ import {
   buildDrawData,
   closedCurveVertices,
   collectBounds,
+  findObject,
   isArchDocument,
+  isObjectLocked,
+  isObjectVisible,
   objectCenter,
   pickByPriority,
   projectPointToScreen,
 } from './geo-model.js'
+import {
+  controlNetSegments,
+  controlPointFocusObjectIds,
+  controlPointGroups,
+} from './geo-controlpoints.js'
 import {
   WORLD_CPLANE,
   cplaneGridSegments,
@@ -162,6 +170,8 @@ const FALLBACK_COLORS = Object.freeze({
   selected: 0xffb454,
   /** 锁定对象的灰：`--bio-text-dim` 读不到时用它，灰度足够低但不至于看不见。 */
   locked: 0x8b929c,
+  /** 控制点/控制网：与普通点（蓝）/选中（橙）都区分开的青绿。 */
+  control: 0x2fd6a5,
 })
 
 function readTokenColor(doc, token, fallback) {
@@ -248,6 +258,17 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         highlighted: false,
         highlightObjectCount: 0,
       }),
+      // 控制点（阶段 A）：没有视口时开关仍可调用，但没有可画的覆盖层。
+      setControlPoints: (enabled) => enabled === true,
+      controlPointInfo: () => ({
+        enabled: false,
+        objectIds: [],
+        objectCount: 0,
+        groupCount: 0,
+        pointCount: 0,
+        segmentCount: 0,
+        markerCount: 0,
+      }),
     }
   }
 
@@ -258,11 +279,165 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     surface: readTokenColor(doc, '--bio-accent', FALLBACK_COLORS.surface),
     selected: readTokenColor(doc, '--bio-warn', FALLBACK_COLORS.selected),
     locked: readTokenColor(doc, '--bio-text-dim', FALLBACK_COLORS.locked),
+    control: readTokenColor(doc, '--bio-success', FALLBACK_COLORS.control),
   }
 
   const root = new THREE.Group()
   root.name = 'bio-geo-overlay'
   scene.add(root)
+
+  /* ── 控制点模式（阶段 A）：只画覆盖层，点对象本身仍是唯一可拖拽真值 ── */
+
+  /**
+   * 控制点模式开关由命令层持有（`geo-controlpoints.js` 的
+   * `createControlPointState`），这里只存一份镜像并订阅重绘：
+   *  - 视口不自己决定“哪些对象该显示控制点”，只用纯函数算焦点对象；
+   *  - 控制点标记**不参与拾取**：底层 `pt-N` 点对象已经可拾取，多点一份
+   *    命中目标只会让点选优先级出现重复；
+   *  - 标记用小方块纹理 + 青绿色，与普通圆点区分；选中控制点用橙色。
+   */
+  let controlPointMode = options.controlPoints?.get?.()?.enabled === true
+  let controlPointTexture = null
+  let controlPointRenderInfo = {
+    enabled: controlPointMode,
+    objectIds: [],
+    objectCount: 0,
+    groupCount: 0,
+    pointCount: 0,
+    segmentCount: 0,
+    markerCount: 0,
+  }
+
+  /** 小方块纹理：无 canvas（纯 Node 测试）时返回 null，退化成圆点。 */
+  function controlPointMarkerTexture() {
+    if (controlPointTexture !== null) return controlPointTexture
+    try {
+      const canvas = doc?.createElement?.('canvas')
+      const context = canvas?.getContext?.('2d')
+      if (canvas === null || canvas === undefined || !context) return null
+      canvas.width = 24
+      canvas.height = 24
+      // 用像素数据画白色小方块：不写任何裸色值（纹理 RGB 会乘材质颜色，
+      // 白色遮罩让青绿/橙色标记都能保持自己的颜色）。
+      const image = context.createImageData(24, 24)
+      for (let y = 5; y < 19; y += 1) {
+        for (let x = 5; x < 19; x += 1) {
+          const at = (y * 24 + x) * 4
+          image.data[at] = 255
+          image.data[at + 1] = 255
+          image.data[at + 2] = 255
+          image.data[at + 3] = 255
+        }
+      }
+      context.putImageData(image, 0, 0)
+      controlPointTexture = new THREE.CanvasTexture(canvas)
+      owned.push(controlPointTexture)
+      return controlPointTexture
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * 重画控制点覆盖层：控制网（细线、低透明度）+ 控制点小方块。
+   *
+   * 只画可见且未锁定的对象（隐藏/锁定不显示），焦点对象来自
+   * `controlPointFocusObjectIds`（选中对象 + 引用选中点的对象）。
+   */
+  function renderControlPoints(document, selectedIdList) {
+    controlPointRenderInfo = {
+      enabled: controlPointMode,
+      objectIds: [],
+      objectCount: 0,
+      groupCount: 0,
+      pointCount: 0,
+      segmentCount: 0,
+      markerCount: 0,
+    }
+    if (!controlPointMode || !isArchDocument(document)) return
+    const focusIds = controlPointFocusObjectIds(document, selectedIdList)
+    if (focusIds.length === 0) return
+    const selectedSet = new Set(selectedIdList)
+    const segmentPositions = []
+    const normalMarkers = []
+    const selectedMarkers = []
+    const pointIds = new Set()
+    const groupRows = []
+    for (const objectId of focusIds) {
+      const object = findObject(document, objectId)
+      if (object === undefined) continue
+      if (!isObjectVisible(document, object) || isObjectLocked(document, object)) continue
+      const info = controlPointGroups(document, object.id)
+      if (info.groups.length === 0) continue
+      controlPointRenderInfo.objectIds.push(objectId)
+      for (const group of info.groups) groupRows.push(group)
+      for (const segment of controlNetSegments(document, objectId)) {
+        segmentPositions.push(
+          segment[0][0], segment[0][1], segment[0][2],
+          segment[1][0], segment[1][1], segment[1][2],
+        )
+        controlPointRenderInfo.segmentCount += 1
+      }
+      for (const group of info.groups) {
+        for (const pointId of group.pointIds) {
+          const pointObject = findObject(document, pointId)
+          if (pointObject === undefined || pointObject.kind !== 'point') continue
+          if (!isVec3Point(pointObject.point)) continue
+          pointIds.add(pointId)
+          const target = selectedSet.has(pointId) ? selectedMarkers : normalMarkers
+          target.push(pointObject.point[0], pointObject.point[1], pointObject.point[2])
+        }
+      }
+    }
+    controlPointRenderInfo.objectCount = controlPointRenderInfo.objectIds.length
+    controlPointRenderInfo.groupCount = groupRows.length
+    controlPointRenderInfo.pointCount = pointIds.size
+    if (segmentPositions.length > 0) {
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(segmentPositions, 3))
+      const material = new THREE.LineBasicMaterial({
+        color: colors.control,
+        transparent: true,
+        opacity: 0.55,
+      })
+      const lines = new THREE.LineSegments(geometry, material)
+      lines.renderOrder = 3
+      lines.userData.bioControlPointNet = true
+      track(geometry, material)
+      root.add(lines)
+    }
+    const markerTexture = controlPointMarkerTexture()
+    const addMarkers = (positions, color, size) => {
+      if (positions.length === 0) return
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+      const material = pointMaterial(color, size, 0.98)
+      if (markerTexture !== null) {
+        material.map = markerTexture
+        material.needsUpdate = true
+      }
+      material.depthTest = false
+      registerPointMaterial(material)
+      const markers = new THREE.Points(geometry, material)
+      markers.renderOrder = 5
+      markers.userData.bioControlPointMarker = true
+      track(geometry, material)
+      root.add(markers)
+      controlPointRenderInfo.markerCount += positions.length / 3
+    }
+    addMarkers(normalMarkers, colors.control, 9)
+    addMarkers(selectedMarkers, colors.selected, 12)
+  }
+
+  function isVec3Point(value) {
+    return (
+      Array.isArray(value) &&
+      value.length >= 3 &&
+      Number.isFinite(value[0]) &&
+      Number.isFinite(value[1]) &&
+      Number.isFinite(value[2])
+    )
+  }
 
   /**
    * 子对象（网格面）高亮层（P200）：**不挂在 `root` 下**。
@@ -552,6 +727,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     faceMaterials = []
     pointMaterialCount = 0
     lineMaterialCount = 0
+    controlPointTexture = null
     disposeSubHighlight()
     disposeGumball()
   }
@@ -1062,6 +1238,15 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       snapDocument = null
       snapCandidateList = []
       snapReferencePoint = null
+      controlPointRenderInfo = {
+        enabled: controlPointMode,
+        objectIds: [],
+        objectCount: 0,
+        groupCount: 0,
+        pointCount: 0,
+        segmentCount: 0,
+        markerCount: 0,
+      }
       hideSnap()
       view.requestRender?.()
       return
@@ -1119,6 +1304,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       if (!point.visible) continue
       addPoint(point, isSelected(point))
     }
+    // 控制点覆盖层（阶段 A）：画在几何之后，标记不参与拾取。
+    renderControlPoints(document, selectedIdList)
     // 子对象面高亮不随选择/文档重建消失：按当前 subSelection 重贴（P200）。
     renderSubSelection()
     rebuildGumball(snapshot)
@@ -1133,6 +1320,22 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     let distance = target ? camera.position.distanceTo(target) : camera.position.length()
     if (!Number.isFinite(distance) || distance <= 0) distance = 1
     return (2 * Math.tan(fov / 2) * distance) / height
+  }
+
+  /** 控制点模式开关：返回生效值；重绘由订阅 `controlPoints` 状态触发。 */
+  function setControlPoints(enabled) {
+    controlPointMode = enabled === true
+    rebuild(session.getState())
+    return controlPointMode
+  }
+
+  /** 控制点覆盖层状态（验收断言“PointsOn 显示、PointsOff 消失”）。 */
+  function controlPointInfo() {
+    return {
+      ...controlPointRenderInfo,
+      objectIds: [...controlPointRenderInfo.objectIds],
+      enabled: controlPointMode,
+    }
   }
 
   /* ── Gumball（M7/P195）：三轴平移箭头 + 旋转环 + 缩放手柄 ────── */
@@ -2576,6 +2779,14 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     typeof surfaceSession?.subscribe === 'function'
       ? surfaceSession.subscribe(() => rebuild(session.getState()))
       : () => {}
+  // 控制点模式开关变化 → 重画覆盖层（开关状态本身不在文档里）。
+  const unsubscribeControlPoints =
+    typeof options.controlPoints?.subscribe === 'function'
+      ? options.controlPoints.subscribe((next) => {
+          controlPointMode = next?.enabled === true
+          rebuild(session.getState())
+        })
+      : () => {}
   rebuild(session.getState())
 
   const removeBoundsProvider = view.addBoundsProvider?.(() =>
@@ -2589,6 +2800,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       disposed = true
       unsubscribe()
       unsubscribeSurface()
+      unsubscribeControlPoints()
       element.removeEventListener('pointerdown', onPointerDown)
       element.removeEventListener('pointermove', onPointerMove)
       element.removeEventListener('pointerup', onPointerUp)
@@ -2638,6 +2850,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     displayInfo,
     setZebra,
     zebraInfo,
+    // 控制点（阶段 A）：模式开关 + 覆盖层计数；标记不参与拾取。
+    setControlPoints,
+    controlPointInfo,
     // P200 子对象（网格面）：拾取三角形、贴高亮、读状态（选择状态在命令层）。
     pickMeshFaceAt,
     setSubSelection,

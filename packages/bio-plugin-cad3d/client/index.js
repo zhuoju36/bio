@@ -23,11 +23,11 @@ import {
   thickenSelectionReason,
 } from './geo-brep-commands.js'
 import { BREP_DISPLAY_LABELS, createGeoBrepSession } from './geo-brep-session.js'
+import { createGeoCommands } from './geo-commands.js'
 import {
   buildIntersectionPointPayloads,
   buildJoinScriptActions,
   buildProjectPointPayload,
-  createGeoCommands,
   createGeoLayerCommands,
   createGeoMeshCommands,
   createGeoPickController,
@@ -44,6 +44,18 @@ import {
   selectedObjectIds,
   selectedObjects,
 } from './geo-commands.js'
+import { createGeoControlPointCommands } from './geo-controlpoint-commands.js'
+import {
+  controlNetSegments,
+  controlPointFocus,
+  controlPointFocusObjectIds,
+  controlPointGroups,
+  controlPointPanelInfoFromState,
+  createControlPointState,
+  deleteControlPointSpec,
+  formatControlPointState,
+  insertControlPointSpec,
+} from './geo-controlpoints.js'
 import {
   CPLANE_PRESETS,
   WORLD_CPLANE,
@@ -994,6 +1006,16 @@ export default {
     let visibilityStatusHandle = null
     let subObjectStatusHandle = null
 
+    /**
+     * 控制点模式（阶段 A）：纯客户端开关，不进文档、不进 undo。
+     *
+     * 视口订阅它重画控制网，状态栏/面板订阅它刷新文案；选中对象与文档仍是
+     * `geoSession` 的唯一事实来源。真 NURBS 控制点/节点/权重留阶段 B。
+     */
+    const controlPoints = createControlPointState()
+    /** 控制点状态栏句柄 + 文档/选择变化后主动刷新。 */
+    let controlPointStatusHandle = null
+
     const pickController = createGeoPickController({
       session: geoSession,
       notify,
@@ -1775,6 +1797,8 @@ export default {
           snapReference: () => commandSnapReference(),
           // 工作平面：带着当前状态创建，视口重挂不丢 CPlane。
           cplane: activeCPlane,
+          // 控制点（阶段 A）：视口订阅开关重画控制网；选中对象/控制点仍看会话。
+          controlPoints,
           onKeyDown: (event) => {
             // 未在拾取模式时，Esc 先清空子对象选择、再清空主选择；拾取模式的 Esc
             // 由控制器取消命令，三点工作平面的 Esc 由 index 的全局监听统一取消。
@@ -1798,6 +1822,8 @@ export default {
         geoOverlay.setZebra?.(zebraEnabled)
         // P200：子对象高亮不存视口里，重挂后按命令层状态重贴。
         geoOverlay.setSubSelection?.(subSelection.get().selection)
+        // 控制点开关在建视口时已由 options.controlPoints 带入，这里只补一次重绘。
+        geoOverlay.setControlPoints?.(controlPoints.get().enabled)
         next.setClippingPlanes?.(
           sectionState.enabled === true
             ? [{ normal: [...sectionState.normal], constant: sectionState.constant }]
@@ -1827,6 +1853,8 @@ export default {
       filters: selectionFilters,
       subSelection,
       visibility: visibilityState,
+      // 控制点（阶段 A）：组数/点数/能否增删与原因（只读，开关在功能区）。
+      controlPoints,
       actions: {
         newLayer: layerActions.newLayer,
         renameLayer: layerActions.renameLayer,
@@ -3048,6 +3076,156 @@ export default {
       actions: cplaneActions,
     })
 
+    /* ──────────────── 控制点（阶段 A）：模式 + 增删动作 ──────────────── */
+
+    /**
+     * 设置控制点模式：只改客户端开关，不写文档；状态栏/面板/视口各自订阅刷新。
+     *
+     * 关掉模式不清选择：用户可能还要继续移动控制点对应的底层点对象。
+     */
+    function setControlPointMode(enabled) {
+      const next = controlPoints.setEnabled(enabled)
+      controlPointStatusHandle?.update?.()
+      api.refreshRibbon?.()
+      return { ok: true, enabled: next.enabled }
+    }
+
+    function controlPointTarget() {
+      const state = geoSession.getState()
+      if (state.loaded !== true) return { ok: false, reason: '几何文档尚未加载。' }
+      if (controlPoints.get().enabled !== true) {
+        return { ok: false, reason: '先打开控制点（命令「打开控制点」）。' }
+      }
+      return controlPointFocus(state.document, state.selectedIds)
+    }
+
+    /**
+     * 插入控制点：纯函数算规格 → 一个脚本事务（create 点 + update 对象）。
+     *
+     * 新点 id 无法由客户端指定，规格按 `counters` 预测；响应回来后逐项核对，
+     * 不一致说明期间有其它写入，立刻 undo 并报错，而不是留下引用错点的对象。
+     * create 在事务里先执行，update 的补丁再引用这些新 id——服务端按动作顺序
+     * 试算，整段仍只有一条 undo。
+     */
+    async function insertControlPoint() {
+      const state = geoSession.getState()
+      const target = controlPointTarget()
+      if (target.ok !== true) return { ok: false, message: target.reason }
+      // 选中了具体控制点就从它后面插；只选对象时默认第 1 组第 1 段。
+      const afterIndex = target.pointIndex === null ? 0 : target.pointIndex
+      const spec = insertControlPointSpec(
+        state.document,
+        target.objectId,
+        target.groupIndex,
+        afterIndex,
+      )
+      if (spec.ok !== true) return { ok: false, message: spec.reason }
+      const actions = [
+        {
+          op: 'create',
+          objects: spec.createPoints.map((point) => ({ kind: 'point', point })),
+        },
+        { op: 'update', patches: spec.patches },
+      ]
+      const result = await geoSession.script(actions)
+      if (!result.ok) return result
+      const created = Array.isArray(result.ids) ? result.ids : []
+      const expected = spec.expectedPointIds
+      const mismatch =
+        created.length !== expected.length ||
+        created.some((id, index) => id !== expected[index])
+      if (mismatch) {
+        await geoSession.undo()
+        return {
+          ok: false,
+          message:
+            '插入控制点期间文档被其它操作修改（新点 id 与预测不一致），已撤销本次插入，请重试。',
+        }
+      }
+      const focusPointId = spec.focusPointId
+      if (typeof focusPointId === 'string' && focusPointId !== '') {
+        geoSession.select(focusPointId)
+      }
+      const sync =
+        target.object.kind === 'loft-surface'
+          ? `（放样 ${spec.createPoints.length} 个截面同序号插点）`
+          : ''
+      notify(
+        `已插入控制点：${target.object.id} ${target.group.label}${sync}；一条 undo。`,
+        'info',
+      )
+      return {
+        ok: true,
+        id: focusPointId,
+        ids: created,
+        groupIndex: target.groupIndex,
+        insertIndex: spec.insertIndex,
+      }
+    }
+
+    /**
+     * 删除控制点：一个脚本事务（update 对象 + 删除不再被引用的点）。
+     *
+     * 删除顺序必须是先 update 再 delete：服务端按动作顺序试算，更新移除引用后
+     * 删除保护才不会把同一个事务里的点判成“仍被引用”。共享点只解除引用、
+     * 不删除点对象（其它对象还在用）。
+     */
+    async function deleteControlPoint() {
+      const state = geoSession.getState()
+      const target = controlPointTarget()
+      if (target.ok !== true) return { ok: false, message: target.reason }
+      if (target.pointIndex === null) {
+        return {
+          ok: false,
+          message: '先选中一个控制点（控制点模式下单击控制点标记），再执行「删除控制点」。',
+        }
+      }
+      const spec = deleteControlPointSpec(
+        state.document,
+        target.objectId,
+        target.groupIndex,
+        target.pointIndex,
+      )
+      if (spec.ok !== true) return { ok: false, message: spec.reason }
+      const actions = [{ op: 'update', patches: spec.patches }]
+      if (spec.deleteIds.length > 0) actions.push({ op: 'delete', ids: spec.deleteIds })
+      const result = await geoSession.script(actions)
+      if (!result.ok) return result
+      const nextId = spec.neighborPointId
+      if (typeof nextId === 'string' && nextId !== '') geoSession.select(nextId)
+      else geoSession.select(null)
+      notify(
+        `已删除控制点 ${target.pointId}${spec.deleteIds.length > 0 ? '（点对象一并删除）' : '（点对象仍被其它对象引用，已保留）'}；一条 undo。`,
+        'info',
+      )
+      return {
+        ok: true,
+        removed: spec.removedPointIds,
+        deleteIds: spec.deleteIds,
+        selectedId: nextId,
+        groupIndex: target.groupIndex,
+        pointIndex: target.pointIndex,
+      }
+    }
+
+    /** 命令表只拿这些函数；视口/面板/状态栏仍读同一份 `controlPoints` 状态。 */
+    const controlPointActions = {
+      pointsOn: () => setControlPointMode(true),
+      pointsOff: () => setControlPointMode(false),
+      toggle: () => setControlPointMode(controlPoints.get().enabled !== true),
+      setMode: (enabled) => setControlPointMode(enabled === true),
+      insert: () => insertControlPoint(),
+      delete: () => deleteControlPoint(),
+    }
+
+    const controlPointCommands = createGeoControlPointCommands({
+      getState: () => geoSession.getState(),
+      getControlPoints: () => controlPoints.get(),
+      notify,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      actions: controlPointActions,
+    })
+
     const commands = [
       ...solidCommands,
       ...geoCommands,
@@ -3059,6 +3237,7 @@ export default {
       ...surfaceCommands,
       ...editCommands,
       ...selectCommands,
+      ...controlPointCommands,
     ]
 
     if (typeof api.registerRibbonCommand === 'function') {
@@ -3761,6 +3940,33 @@ export default {
       })
     }
 
+    /**
+     * 控制点状态项（阶段 A）：「控制点：关 / 开」。
+     *
+     * 点击等同于「切换控制点」；组数/点数/可增删原因在面板与属性区，
+     * 状态栏只保留 Rhino 式的模式开关状态，避免长文案挤爆底栏。
+     */
+    if (typeof api.registerStatusItem === 'function') {
+      controlPointStatusHandle = api.registerStatusItem({
+        id: 'bio-plugin-cad3d.geo-controlpoints',
+        commandId: 'cad3d.controlpoints.toggle',
+        text: () => formatControlPointState(controlPoints.get().enabled),
+        title: () => {
+          const info = controlPointPanelInfoFromState(
+            geoSession.getState(),
+            controlPoints.get().enabled,
+          )
+          return info.detail === '' ? '控制点模式（点击切换）' : `${info.detail}（点击切换）`
+        },
+        tone: () => (controlPoints.get().enabled === true ? 'ok' : 'muted'),
+        order: 72,
+        enabled: () => true,
+        onClick: () => {
+          void controlPointActions.toggle()
+        },
+      })
+    }
+
     /** B-rep 结果变化（新增/清空/显示模式）后功能区要重算 toggle/clear 的启用态。 */
     const unsubscribeBrep = brepSession.subscribe(() => {
       api.refreshRibbon?.()
@@ -3771,6 +3977,7 @@ export default {
       layerStatusHandle?.update?.()
       selectionStatusHandle?.update?.()
       visibilityStatusHandle?.update?.()
+      controlPointStatusHandle?.update?.()
       api.refreshRibbon?.()
       // P200：文档/选择变化后，子对象指向的对象若已删除、被隐藏（隐藏会掉出
       // 选择）或被改选，就清掉面高亮——状态栏不能显示一个点不中的面。
@@ -3806,6 +4013,11 @@ export default {
     // 隐藏/隔离状态（隔离标记 + 最近隐藏集合）变化：状态栏与面板同一帧刷新。
     const unsubscribeVisibility = visibilityState.subscribe(() => {
       visibilityStatusHandle?.update?.()
+      api.refreshRibbon?.()
+    })
+    // 控制点开关是独立客户端状态：状态栏与功能区按钮启用态同步刷新。
+    const unsubscribeControlPoints = controlPoints.subscribe(() => {
+      controlPointStatusHandle?.update?.()
       api.refreshRibbon?.()
     })
 
@@ -3934,6 +4146,29 @@ export default {
       toggleSubObject: () => selectActions.toggleSubObject(),
       setSubObjectMode: (on) => subSelection.setMode(on === true),
       clearSubSelection: () => subSelection.clearSelection(),
+      // 控制点（阶段 A）：模式/覆盖层计数/面板摘要，以及直接驱动一次增删动作。
+      controlPoints: () => {
+        const state = geoSession.getState()
+        const enabled = controlPoints.get().enabled
+        return {
+          enabled,
+          text: formatControlPointState(enabled),
+          overlay: geoOverlay?.controlPointInfo?.() ?? null,
+          panel: controlPointPanelInfoFromState(state, enabled),
+          focus: controlPointFocus(state.document, state.selectedIds),
+          focusObjectIds: controlPointFocusObjectIds(state.document, state.selectedIds),
+        }
+      },
+      setControlPoints: (on) => controlPointActions.setMode(on),
+      pointsOn: () => controlPointActions.pointsOn(),
+      pointsOff: () => controlPointActions.pointsOff(),
+      toggleControlPoints: () => controlPointActions.toggle(),
+      insertControlPoint: () => controlPointActions.insert(),
+      deleteControlPoint: () => controlPointActions.delete(),
+      controlPointGroups: (objectId) =>
+        controlPointGroups(geoSession.getState().document, objectId),
+      controlNetSegments: (objectId) =>
+        controlNetSegments(geoSession.getState().document, objectId),
       pickMeshFaceAt: (x, y, objectId) =>
         geoOverlay === null ? null : geoOverlay.pickMeshFaceAt?.(x, y, objectId) ?? null,
       selectInRect: (drag, modifiers) =>
@@ -4119,6 +4354,7 @@ export default {
       unsubscribeFilters()
       unsubscribeSubSelection()
       unsubscribeVisibility()
+      unsubscribeControlPoints()
       pickController.dispose()
       if (boxHintTimer !== null) clearTimeout(boxHintTimer)
       // 三点拾取可能还挂着全局 Esc 监听（卸载/热重载时必须摘掉）。
