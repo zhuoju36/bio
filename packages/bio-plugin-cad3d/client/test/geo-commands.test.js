@@ -54,6 +54,7 @@ import {
   selectedObjectIds,
   targetLayer,
 } from '../geo-commands.js'
+import { selectionSpecReason } from '../geo-command-session.js'
 
 function makeDocument(pointCount) {
   const objects = []
@@ -279,10 +280,11 @@ test('点数为 0：只能建点/保存/打开/新建/3dm 交换；曲线/面/�
     assert.equal(byId(id).enabled(), false, id)
     assert.match(byId(id).disabledReason(), reason, id)
   }
-  assert.equal(byId('cad3d.geo.move').enabled(), false)
-  assert.match(byId('cad3d.geo.move').disabledReason(), /先选中一个点对象/)
-  assert.equal(byId('cad3d.geo.delete').enabled(), false)
-  assert.match(byId('cad3d.geo.delete').disabledReason(), /先选择一个几何对象/)
+  // P242：移动/删除不再因“无选择”禁用；没有选择时命令进入选择阶段。
+  assert.equal(byId('cad3d.geo.move').enabled(), true)
+  assert.equal(byId('cad3d.geo.move').disabledReason(), '')
+  assert.equal(byId('cad3d.geo.delete').enabled(), true)
+  assert.equal(byId('cad3d.geo.delete').disabledReason(), '')
   assert.equal(byId('cad3d.geo.undo').enabled(), false)
   assert.match(byId('cad3d.geo.undo').disabledReason(), /没有可撤销/)
   assert.equal(byId('cad3d.geo.redo').enabled(), false)
@@ -313,23 +315,29 @@ test('点数门槛：1 点可圆/椭圆，2 点可线/多段线/样条，3 点�
   assert.equal(byId('cad3d.geo.revolve-surface').enabled(), true)
 })
 
-test('移动点：只有选中点对象才启用；选线/面禁用', () => {
+test('移动点：selection 元数据锁定“恰 1 个点”，启用态不再随选择变化（P242）', () => {
   const document = makeMixedDocument()
   const { byId, setState } = harness({ document, objectCount: document.objects.length })
   const move = byId('cad3d.geo.move')
 
-  assert.equal(selectedObject(makeState({ document })), undefined)
-  setState({ selectedId: 'cv-1' })
-  assert.equal(selectedObject(makeState({ document, selectedId: 'cv-1' })).kind, 'line')
-  assert.equal(move.enabled(), false)
-  assert.match(move.disabledReason(), /先选中一个点对象/)
+  assert.deepEqual(move.selection, {
+    label: '点',
+    kinds: ['point'],
+    min: 1,
+    max: 1,
+    action: '移动',
+  })
+  // 空选择、选线、选面、选点都只影响“直接执行还是进入选择阶段”，不影响 enabled。
+  for (const selectedId of [null, 'cv-1', 'sf-1', 'pt-2']) {
+    setState({ selectedId, selectedIds: selectedId === null ? [] : [selectedId] })
+    assert.equal(move.enabled(), true, String(selectedId))
+    assert.equal(move.disabledReason(), '', String(selectedId))
+  }
 
-  setState({ selectedId: 'sf-1' })
-  assert.equal(move.enabled(), false)
-
-  setState({ selectedId: 'pt-2' })
-  assert.equal(move.enabled(), true)
-  assert.equal(move.disabledReason(), '')
+  const state = makeState({ document, selectedId: 'cv-1', selectedIds: ['cv-1'] })
+  assert.match(selectionSpecReason(state, ['cv-1'], move.selection), /不是点/)
+  assert.equal(selectionSpecReason(state, ['pt-2'], move.selection), null)
+  assert.match(selectionSpecReason(state, ['pt-2', 'pt-3'], move.selection), /最多选择 1 个/)
 })
 
 test('选择与历史：决定删除/撤销/重做是否可用', () => {
@@ -338,7 +346,9 @@ test('选择与历史：决定删除/撤销/重做是否可用', () => {
   })
   assert.equal(byId('cad3d.geo.undo').enabled(), true)
   assert.equal(byId('cad3d.geo.redo').enabled(), true)
-  assert.equal(byId('cad3d.geo.delete').enabled(), false)
+  // P242：删除的可用性只看 loaded/busy；选择在命令执行阶段完成。
+  assert.equal(byId('cad3d.geo.delete').enabled(), true)
+  assert.equal(byId('cad3d.geo.delete').disabledReason(), '')
 
   setState({ selectedId: 'pt-1', objectCount: 1 })
   assert.equal(byId('cad3d.geo.delete').enabled(), true)
@@ -824,7 +834,7 @@ test('执行与失败：调用对应动作、失败原文 notify、总是刷新�
   assert.ok(refreshed.length >= 2, '无论成败都刷新功能区')
 })
 
-test('锁定层：点数量不计入、移动/删除命令禁用并给出锁定原因', () => {
+test('锁定层：点数量不计入；移动/删除仍可进入选择，锁定原因在选对象时给出', () => {
   const state = {
     document: layerDocument(),
     selectedId: 'pt-2',
@@ -840,10 +850,17 @@ test('锁定层：点数量不计入、移动/删除命令禁用并给出锁定�
     actions: makeActions([]),
   })
   const byId = (id) => commands.find((command) => command.id === id)
-  assert.equal(byId('cad3d.geo.move').enabled(), false)
-  assert.match(byId('cad3d.geo.move').disabledReason(), /锁定图层/)
-  assert.equal(byId('cad3d.geo.delete').enabled(), false)
-  assert.match(byId('cad3d.geo.delete').disabledReason(), /锁定图层/)
+  // P242：命令本身可用；锁定对象由选择阶段拒绝并说明原因（不会静默写入）。
+  assert.equal(byId('cad3d.geo.move').enabled(), true)
+  assert.equal(byId('cad3d.geo.delete').enabled(), true)
+  assert.match(
+    selectionSpecReason(state, ['pt-2'], byId('cad3d.geo.move').selection),
+    /锁定图层/,
+  )
+  assert.match(
+    selectionSpecReason(state, ['pt-2'], byId('cad3d.geo.delete').selection),
+    /锁定图层/,
+  )
 })
 
 /* ─────────────── P172：拉伸面/旋转面命令与轮廓拾取 ─────────────── */
