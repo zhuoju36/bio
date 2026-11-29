@@ -1,0 +1,884 @@
+/**
+ * `NativeOcctSidecar`：原生 OCCT sidecar 的 Node 客户端（K2）。
+ *
+ * ## 生命周期
+ *
+ * ```text
+ * start() ──spawn──▶ 子进程 ──handshake──▶ 握手结果
+ *   │
+ *   ├─ createSession / tessellateBox / readSurfaceControlNet / …
+ *   └─ close() ──shutdown──▶ stdin EOF ──（宽限）──▶ SIGKILL
+ * ```
+ *
+ * ## 为什么所有调用串行
+ *
+ * OCCT 的 B-Rep 操作不是线程安全的，sidecar 自己也是单线程事件循环。客户端
+ * 用一条 Promise 队列串行发送，与 wasm 客户端的语义一致；并发调用者不会因为
+ * 队列顺序不同而拿到交错的结果。
+ *
+ * ## 超时 = 杀进程
+ *
+ * OCCT 调用是同步的，进程在计算期间不会响应取消消息（与 wasm worker 同理）。
+ * 单次调用超时后没有"部分结果"可言，只能终止 sidecar；下一次调用自动 spawn
+ * 新进程。**旧 session / 句柄随进程一起失效**，这是真实语义，客户端不假装
+ * 它们还在。
+ *
+ * ## 崩溃自动重启
+ *
+ * 进程退出时把所有在途请求以 `sidecar-crashed` 拒绝、清空握手状态；下一条
+ * 调用重新 spawn + handshake。`restart()` 供测试/运维显式触发同一条路径。
+ *
+ * ## 安全边界
+ *
+ * 只通过 stdin/stdout 通信，不监听端口、不解析命令行里的用户输入；spawn 不
+ * 经过 shell（`shell: false`）。sidecar 路径来自 `BIO_OCCT_NATIVE_BIN`，由
+ * 部署方控制。
+ */
+
+import { spawn } from 'node:child_process'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import { accessSync, constants, existsSync } from 'node:fs'
+
+import { messageOf } from '@zhuoju36/bio-solid'
+import type { Vec3 } from '@zhuoju36/bio-solid'
+
+import { NativeOcctSidecarError, isNativeSidecarErrorCode } from './errors.ts'
+import {
+  NATIVE_SIDECAR_DEFAULT_STARTUP_TIMEOUT_MS,
+  NATIVE_SIDECAR_DEFAULT_TIMEOUT_MS,
+  NATIVE_SIDECAR_MAX_LINE_CHARS,
+  encodeRequestLine,
+  parseControlNet,
+  parseDisposedResult,
+  parseFaceResult,
+  parseHandshakeResult,
+  parseResponseLine,
+  parseSessionResult,
+  parseStatusResult,
+  parseSurfaceResult,
+  parseTessellationResult,
+} from './protocol.ts'
+import type {
+  NativeControlNet,
+  NativeFaceResult,
+  NativeSidecarCapabilities,
+  NativeSidecarHandshake,
+  NativeSidecarMethod,
+  NativeSidecarStatus,
+  NativeSurfaceResult,
+  NativeTessellation,
+} from './protocol.ts'
+
+/** 构造参数。 */
+export interface NativeOcctSidecarOptions {
+  /** sidecar 可执行文件路径（部署方通过 `BIO_OCCT_NATIVE_BIN` 提供）。 */
+  readonly binPath: string
+  /** 追加参数；缺省不传（协议只走 stdio）。 */
+  readonly args?: readonly string[]
+  /** 子进程工作目录；缺省继承当前进程。 */
+  readonly cwd?: string
+  /** 追加/覆盖环境变量；缺省完整继承。 */
+  readonly env?: Readonly<Record<string, string | undefined>>
+  /** 单次调用超时（毫秒）。 */
+  readonly timeoutMs?: number
+  /** 启动 + 握手超时（毫秒）。 */
+  readonly startupTimeoutMs?: number
+  /** close 时 SIGTERM 后的宽限期（毫秒），到点 SIGKILL。 */
+  readonly closeGraceMs?: number
+  /** 单行上限；缺省 {@link NATIVE_SIDECAR_MAX_LINE_CHARS}。 */
+  readonly maxLineChars?: number
+}
+
+/** `tessellateBox` 参数。 */
+export interface TessellateBoxSpec {
+  readonly size: Vec3
+  readonly origin?: Vec3
+  readonly deflection?: number
+}
+
+/** `tessellateSphere` 参数。 */
+export interface TessellateSphereSpec {
+  readonly radius: number
+  readonly center?: Vec3
+  readonly deflection?: number
+}
+
+/** `filletBox` 参数（对 12 条棱统一倒圆角）。 */
+export interface FilletBoxSpec {
+  readonly size: Vec3
+  readonly radius: number
+  readonly origin?: Vec3
+  readonly deflection?: number
+}
+
+/** `createBsplineSurface` 参数（clamped 均匀节点由 sidecar 生成）。 */
+export interface CreateBsplineSurfaceSpec {
+  /** `poles[u][v]`，u 行 / v 列，至少 2×2。 */
+  readonly poles: readonly (readonly Vec3[])[]
+  /** 可选权值，形状与 poles 一致；给出即按有理曲面构造。 */
+  readonly weights?: readonly (readonly number[])[]
+  /** 可选阶数；缺省取 min(3, 行数-1) / min(3, 列数-1)。 */
+  readonly degreeU?: number
+  readonly degreeV?: number
+}
+
+/** 探测结果（失败是值，不抛）。 */
+export interface NativeSidecarProbeResult {
+  readonly ok: boolean
+  /** 失败原因（中文）；`ok=true` 时省略。 */
+  readonly reason?: string
+  readonly occtVersion?: string
+  readonly protocolVersion?: number
+  readonly capabilities?: NativeSidecarCapabilities
+}
+
+type ResolvedOptions = {
+  readonly binPath: string
+  readonly args: readonly string[]
+  readonly cwd: string | undefined
+  readonly env: Readonly<Record<string, string | undefined>> | undefined
+  readonly timeoutMs: number
+  readonly startupTimeoutMs: number
+  readonly closeGraceMs: number
+  readonly maxLineChars: number
+}
+
+type Pending = {
+  readonly resolve: (value: unknown) => void
+  readonly reject: (error: NativeOcctSidecarError) => void
+  readonly timer: NodeJS.Timeout
+}
+
+function positiveOption(value: number | undefined, fallback: number, what: string): number {
+  if (value === undefined) return fallback
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new NativeOcctSidecarError(
+      'sidecar-invalid-parameter',
+      `${what} 必须是正有限数（收到 ${String(value)}）。`,
+    )
+  }
+  return value
+}
+
+/** 把任意异常收敛成客户端错误；已经是本类错误时原样返回。 */
+function asSidecarError(
+  error: unknown,
+  fallbackCode: 'sidecar-start-failed' | 'sidecar-operation-failed',
+  fallbackMessage: string,
+): NativeOcctSidecarError {
+  if (error instanceof NativeOcctSidecarError) return error
+  return new NativeOcctSidecarError(fallbackCode, `${fallbackMessage}：${messageOf(error)}`)
+}
+
+/**
+ * 长驻 sidecar 客户端。
+ *
+ * 构造不 spawn；第一次 `start()` / 几何调用才启动子进程。
+ */
+export class NativeOcctSidecar {
+  readonly #options: ResolvedOptions
+  readonly #pending = new Map<number, Pending>()
+  #child: ChildProcessWithoutNullStreams | null = null
+  #exitPromise: Promise<void> | null = null
+  #handshake: NativeSidecarHandshake | null = null
+  #starting: Promise<NativeSidecarHandshake> | null = null
+  #buffer = ''
+  #stderrLines: string[] = []
+  #stderrChars = 0
+  #sequence = 0
+  #generation = 0
+  #closed = false
+  #queue: Promise<unknown> = Promise.resolve()
+
+  constructor(options: NativeOcctSidecarOptions) {
+    if (options.binPath.trim() === '') {
+      throw new NativeOcctSidecarError(
+        'sidecar-missing',
+        'sidecar 路径为空：请把 BIO_OCCT_NATIVE_BIN 指向可执行文件。',
+      )
+    }
+    this.#options = {
+      binPath: options.binPath.trim(),
+      args: options.args ?? [],
+      cwd: options.cwd,
+      env: options.env,
+      timeoutMs: positiveOption(
+        options.timeoutMs,
+        NATIVE_SIDECAR_DEFAULT_TIMEOUT_MS,
+        'timeoutMs',
+      ),
+      startupTimeoutMs: positiveOption(
+        options.startupTimeoutMs,
+        NATIVE_SIDECAR_DEFAULT_STARTUP_TIMEOUT_MS,
+        'startupTimeoutMs',
+      ),
+      closeGraceMs: positiveOption(options.closeGraceMs, 2_000, 'closeGraceMs'),
+      maxLineChars: positiveOption(
+        options.maxLineChars,
+        NATIVE_SIDECAR_MAX_LINE_CHARS,
+        'maxLineChars',
+      ),
+    }
+  }
+
+  /** 当前 sidecar 进程 pid（未启动为 `undefined`）。 */
+  get pid(): number | undefined {
+    return this.#child?.pid
+  }
+
+  /** 握手结果（未握手为 `null`）。 */
+  get handshakeResult(): NativeSidecarHandshake | null {
+    return this.#handshake
+  }
+
+  /** 已启动的进程代数：每次 spawn 递增；旧 session 在重启后失效。 */
+  get generation(): number {
+    return this.#generation
+  }
+
+  /** 是否已握手完成。 */
+  get started(): boolean {
+    return this.#child !== null && this.#handshake !== null
+  }
+
+  /* ─────────────────────────── 生命周期 ─────────────────────────── */
+
+  /**
+   * 启动并握手（幂等）。
+   *
+   * 已经握手时直接返回；上次失败不会缓存（与 wasm 客户端不同：sidecar 的
+   * 启动失败通常是环境问题，运维修好后应能重试）。
+   */
+  async start(): Promise<NativeSidecarHandshake> {
+    if (this.#closed) {
+      throw new NativeOcctSidecarError(
+        'sidecar-start-failed',
+        'sidecar 客户端已关闭；请创建新的 NativeOcctSidecar。',
+      )
+    }
+    if (this.#child !== null && this.#handshake !== null) return this.#handshake
+    if (this.#starting !== null) return this.#starting
+    const starting = this.#spawnAndHandshake()
+    this.#starting = starting
+    try {
+      return await starting
+    } finally {
+      if (this.#starting === starting) this.#starting = null
+    }
+  }
+
+  /** 显式重启：终止当前进程（在途请求以 `sidecar-crashed` 拒绝），再启动新进程。 */
+  async restart(): Promise<NativeSidecarHandshake> {
+    if (this.#closed) {
+      throw new NativeOcctSidecarError(
+        'sidecar-start-failed',
+        'sidecar 客户端已关闭，不能重启；请创建新的 NativeOcctSidecar。',
+      )
+    }
+    const child = this.#child
+    this.#discardProcess(
+      new NativeOcctSidecarError('sidecar-crashed', 'sidecar 被显式重启；在途请求已取消。'),
+    )
+    if (child !== null) {
+      await this.#waitExit(child)
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGKILL')
+        await this.#waitExit(child)
+      }
+    }
+    return this.start()
+  }
+
+  /** 关闭客户端（幂等）。先 `shutdown`，再 stdin EOF，宽限期后 SIGKILL。 */
+  async close(): Promise<void> {
+    if (this.#closed) return
+    this.#closed = true
+    const child = this.#child
+    if (child === null) return
+    try {
+      await this.#send('shutdown', {}, 1_000)
+    } catch {
+      // shutdown 只是礼貌：sidecar 可能已经退出/卡住，下面 EOF + SIGKILL 兜底。
+    }
+    try {
+      child.stdin.end()
+    } catch {
+      // 管道已关闭。
+    }
+    const exited = await Promise.race([
+      this.#waitExit(child).then(() => true),
+      new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => resolve(false), this.#options.closeGraceMs)
+        timer.unref?.()
+      }),
+    ])
+    if (!exited) {
+      child.kill('SIGKILL')
+      await this.#waitExit(child)
+    }
+    this.#discardProcess(
+      new NativeOcctSidecarError('sidecar-crashed', 'sidecar 已关闭；在途请求已取消。'),
+    )
+  }
+
+  async #spawnAndHandshake(): Promise<NativeSidecarHandshake> {
+    const binPath = this.#options.binPath
+    if (!existsSync(binPath)) {
+      throw new NativeOcctSidecarError(
+        'sidecar-missing',
+        `找不到 sidecar 可执行文件：${binPath}。` +
+          '请检查 BIO_OCCT_NATIVE_BIN 是否指向已构建的 bio-occt-sidecar。',
+      )
+    }
+    try {
+      accessSync(binPath, constants.X_OK)
+    } catch {
+      throw new NativeOcctSidecarError(
+        'sidecar-missing',
+        `sidecar 文件不可执行：${binPath}。请 chmod +x 或重新链接。`,
+      )
+    }
+
+    let child: ChildProcessWithoutNullStreams
+    try {
+      child = spawn(binPath, [...this.#options.args], {
+        cwd: this.#options.cwd,
+        env:
+          this.#options.env === undefined
+            ? process.env
+            : { ...process.env, ...this.#options.env },
+        stdio: ['pipe', 'pipe', 'pipe'],
+        // 不经过 shell：路径与参数都是部署方提供的字面量，没有命令注入面。
+        shell: false,
+        windowsHide: true,
+      })
+    } catch (error) {
+      throw new NativeOcctSidecarError(
+        'sidecar-start-failed',
+        `无法启动 sidecar：${messageOf(error)}`,
+      )
+    }
+
+    this.#child = child
+    this.#handshake = null
+    this.#buffer = ''
+    this.#stderrLines = []
+    this.#stderrChars = 0
+    this.#generation += 1
+    this.#exitPromise = new Promise<void>((resolveExit) => {
+      child.once('close', () => resolveExit())
+    })
+
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (chunk: string) => {
+      this.#onStdout(chunk)
+    })
+    child.stderr.setEncoding('utf8')
+    child.stderr.on('data', (chunk: string) => {
+      this.#onStderr(chunk)
+    })
+    child.on('error', (error: Error) => {
+      if (this.#child !== child) return
+      this.#failPending(
+        new NativeOcctSidecarError(
+          'sidecar-start-failed',
+          `sidecar 进程错误：${messageOf(error)}`,
+          this.#stderrTail(),
+        ),
+      )
+      this.#child = null
+      this.#handshake = null
+    })
+    child.on('exit', (code: number | null, signal: NodeJS.Signals | null) => {
+      if (this.#child !== child) return
+      const reason =
+        code === null ? `signal=${String(signal)}` : `code=${String(code)}`
+      this.#child = null
+      this.#handshake = null
+      this.#buffer = ''
+      this.#failPending(
+        new NativeOcctSidecarError(
+          'sidecar-crashed',
+          `sidecar 进程已退出（${reason}）；在途请求没有结果，请重试。`,
+          this.#stderrTail(),
+        ),
+      )
+    })
+
+    try {
+      const result = await this.#send('handshake', {}, this.#options.startupTimeoutMs)
+      const handshake = parseHandshakeResult(result)
+      this.#handshake = handshake
+      return handshake
+    } catch (error) {
+      const failure = asSidecarError(
+        error,
+        'sidecar-start-failed',
+        'sidecar 启动/握手失败',
+      )
+      this.#discardProcess(
+        new NativeOcctSidecarError(
+          'sidecar-start-failed',
+          `sidecar 启动/握手失败：${failure.message}`,
+          failure.detail ?? this.#stderrTail(),
+        ),
+      )
+      throw new NativeOcctSidecarError(
+        'sidecar-start-failed',
+        `sidecar 启动/握手失败：${failure.message}`,
+        failure.detail ?? this.#stderrTail(),
+      )
+    }
+  }
+
+  /** 丢弃当前进程：清状态、拒绝在途请求、SIGKILL。调用方负责结算自己的 Promise。 */
+  #discardProcess(error: NativeOcctSidecarError): void {
+    const child = this.#child
+    this.#child = null
+    this.#handshake = null
+    this.#buffer = ''
+    this.#failPending(error)
+    if (child !== null) {
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // 已经退出。
+      }
+    }
+  }
+
+  #failPending(error: NativeOcctSidecarError): void {
+    for (const [id, pending] of this.#pending) {
+      this.#pending.delete(id)
+      clearTimeout(pending.timer)
+      pending.reject(error)
+    }
+  }
+
+  #waitExit(child: ChildProcessWithoutNullStreams): Promise<void> {
+    if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
+    // `#exitPromise` 属于当前（或刚被丢弃的）进程；restart/close 都只关心
+    // 这一个进程的退出，因此不按 child 身份再判断一次（避免 exit 先于监听）。
+    if (this.#exitPromise !== null) return this.#exitPromise
+    return new Promise<void>((resolveExit) => {
+      child.once('close', () => resolveExit())
+    })
+  }
+
+  /* ─────────────────────────── 进程 I/O ─────────────────────────── */
+
+  #onStdout(chunk: string): void {
+    this.#buffer += chunk
+    let newline = this.#buffer.indexOf('\n')
+    while (newline >= 0) {
+      const line = this.#buffer.slice(0, newline)
+      this.#buffer = this.#buffer.slice(newline + 1)
+      this.#onLine(line)
+      newline = this.#buffer.indexOf('\n')
+    }
+    if (this.#buffer.length > this.#options.maxLineChars) {
+      this.#discardProcess(
+        new NativeOcctSidecarError(
+          'sidecar-protocol-invalid',
+          `sidecar 单行超过 ${this.#options.maxLineChars} 字符上限；进程已终止。`,
+          this.#stderrTail(),
+        ),
+      )
+    }
+  }
+
+  #onLine(line: string): void {
+    let response
+    try {
+      response = parseResponseLine(line, this.#options.maxLineChars)
+    } catch (error) {
+      this.#discardProcess(
+        new NativeOcctSidecarError(
+          'sidecar-protocol-invalid',
+          `sidecar 输出协议错误：${messageOf(error)}`,
+          this.#stderrTail(),
+        ),
+      )
+      return
+    }
+    const pending = this.#pending.get(response.id)
+    if (pending === undefined) return
+    this.#pending.delete(response.id)
+    clearTimeout(pending.timer)
+    if (response.ok) {
+      pending.resolve(response.result)
+      return
+    }
+    pending.reject(sidecarResponseError(response.error.code, response.error.message))
+  }
+
+  #onStderr(chunk: string): void {
+    this.#stderrChars += chunk.length
+    for (const line of chunk.split(/\r?\n/)) {
+      if (line.trim() === '') continue
+      this.#stderrLines.push(line)
+    }
+    while (this.#stderrLines.length > 20 || this.#stderrChars > 8_192) {
+      const removed = this.#stderrLines.shift()
+      if (removed === undefined) break
+      this.#stderrChars -= removed.length
+    }
+  }
+
+  #stderrTail(): string | undefined {
+    if (this.#stderrLines.length === 0) return undefined
+    return this.#stderrLines.join('\n')
+  }
+
+  #send(method: NativeSidecarMethod, params: Record<string, unknown>, timeoutMs: number): Promise<unknown> {
+    const child = this.#child
+    if (child === null) {
+      return Promise.reject(
+        new NativeOcctSidecarError(
+          'sidecar-start-failed',
+          'sidecar 进程不存在（尚未启动或已退出）。',
+        ),
+      )
+    }
+    this.#sequence += 1
+    const id = this.#sequence
+    return new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (!this.#pending.has(id)) return
+        this.#pending.delete(id)
+        reject(
+          new NativeOcctSidecarError(
+            'sidecar-timeout',
+            `sidecar 调用 ${method} 超过 ${timeoutMs} ms；进程已终止（session/句柄随之失效），请重试。`,
+            this.#stderrTail(),
+          ),
+        )
+        this.#discardProcess(
+          new NativeOcctSidecarError(
+            'sidecar-timeout',
+            `sidecar 调用 ${method} 超时 ${timeoutMs} ms；进程已终止。`,
+            this.#stderrTail(),
+          ),
+        )
+      }, timeoutMs)
+      timer.unref?.()
+      this.#pending.set(id, { resolve, reject, timer })
+      try {
+        child.stdin.write(encodeRequestLine(id, method, params))
+      } catch (error) {
+        this.#pending.delete(id)
+        clearTimeout(timer)
+        reject(
+          new NativeOcctSidecarError(
+            'sidecar-crashed',
+            `向 sidecar 写入请求失败：${messageOf(error)}`,
+          ),
+        )
+      }
+    })
+  }
+
+  /** 串行执行一次调用（自动启动/重启）。 */
+  #enqueue<T>(run: () => Promise<T>): Promise<T> {
+    const start = async (): Promise<T> => {
+      await this.start()
+      return run()
+    }
+    const result = this.#queue.then(start, start)
+    this.#queue = result.then(
+      () => undefined,
+      () => undefined,
+    )
+    return result
+  }
+
+  #maxTriangles(): number {
+    return this.#handshake?.limits.maxTriangles ?? 5_000_000
+  }
+
+  /* ─────────────────────────── 操作 ─────────────────────────── */
+
+  /** 建 session，返回进程内句柄 id。 */
+  async createSession(): Promise<string> {
+    return this.#enqueue(async () => {
+      const result = await this.#send('createSession', {}, this.#options.timeoutMs)
+      return parseSessionResult(result)
+    })
+  }
+
+  /** 释放 session（幂等：不存在返回 false）。 */
+  async disposeSession(sessionId: string): Promise<boolean> {
+    assertId(sessionId, 'sessionId')
+    return this.#enqueue(async () => {
+      const result = await this.#send(
+        'disposeSession',
+        { sessionId },
+        this.#options.timeoutMs,
+      )
+      return parseDisposedResult(result, 'disposeSession')
+    })
+  }
+
+  /** 运行状态（可以不传 sessionId，全局状态）。 */
+  async status(sessionId?: string): Promise<NativeSidecarStatus> {
+    const params = sessionId === undefined ? {} : { sessionId: assertId(sessionId, 'sessionId') }
+    return this.#enqueue(async () => {
+      const result = await this.#send('status', params, this.#options.timeoutMs)
+      return parseStatusResult(result)
+    })
+  }
+
+  /** 建长方体并网格化；返回网格、精确面积、包围盒与体积。 */
+  async tessellateBox(sessionId: string, spec: TessellateBoxSpec): Promise<NativeTessellation> {
+    assertVec3(spec.size, 'size')
+    if (spec.size.some((value) => !(value > 0))) {
+      throwInvalid('size 的三个分量都必须 > 0。')
+    }
+    const params: Record<string, unknown> = {
+      sessionId: assertId(sessionId, 'sessionId'),
+      size: [...spec.size],
+    }
+    if (spec.origin !== undefined) params['origin'] = [...assertVec3(spec.origin, 'origin')]
+    if (spec.deflection !== undefined) params['deflection'] = assertDeflection(spec.deflection)
+    return this.#enqueue(async () => {
+      const result = await this.#send('tessellateBox', params, this.#options.timeoutMs)
+      return parseTessellationResult(result, this.#maxTriangles())
+    })
+  }
+
+  /** 建球并网格化。 */
+  async tessellateSphere(
+    sessionId: string,
+    spec: TessellateSphereSpec,
+  ): Promise<NativeTessellation> {
+    if (!Number.isFinite(spec.radius) || spec.radius <= 0) {
+      throwInvalid(`radius 必须是正有限数（收到 ${String(spec.radius)}）。`)
+    }
+    const params: Record<string, unknown> = {
+      sessionId: assertId(sessionId, 'sessionId'),
+      radius: spec.radius,
+    }
+    if (spec.center !== undefined) params['center'] = [...assertVec3(spec.center, 'center')]
+    if (spec.deflection !== undefined) params['deflection'] = assertDeflection(spec.deflection)
+    return this.#enqueue(async () => {
+      const result = await this.#send('tessellateSphere', params, this.#options.timeoutMs)
+      return parseTessellationResult(result, this.#maxTriangles())
+    })
+  }
+
+  /** 建长方体并对所有棱倒圆角，再网格化。 */
+  async filletBox(sessionId: string, spec: FilletBoxSpec): Promise<NativeTessellation> {
+    assertVec3(spec.size, 'size')
+    if (spec.size.some((value) => !(value > 0))) {
+      throwInvalid('size 的三个分量都必须 > 0。')
+    }
+    if (!Number.isFinite(spec.radius) || spec.radius <= 0) {
+      throwInvalid(`radius 必须是正有限数（收到 ${String(spec.radius)}）。`)
+    }
+    const params: Record<string, unknown> = {
+      sessionId: assertId(sessionId, 'sessionId'),
+      size: [...spec.size],
+      radius: spec.radius,
+    }
+    if (spec.origin !== undefined) params['origin'] = [...assertVec3(spec.origin, 'origin')]
+    if (spec.deflection !== undefined) params['deflection'] = assertDeflection(spec.deflection)
+    return this.#enqueue(async () => {
+      const result = await this.#send('filletBox', params, this.#options.timeoutMs)
+      return parseTessellationResult(result, this.#maxTriangles())
+    })
+  }
+
+  /** 用极点网格建 clamped B 样条曲面（K2 的控制网读写入口）。 */
+  async createBsplineSurface(
+    sessionId: string,
+    spec: CreateBsplineSurfaceSpec,
+  ): Promise<NativeSurfaceResult> {
+    const rows = spec.poles.length
+    const columns = spec.poles[0]?.length ?? 0
+    if (rows < 2 || columns < 2) {
+      throwInvalid(`poles 至少 2 行 × 2 列（收到 ${rows} × ${columns}）。`)
+    }
+    if (rows > 64 || columns > 64) {
+      throwInvalid(`poles 行列数不能超过 64（收到 ${rows} × ${columns}）。`)
+    }
+    const poles = spec.poles.map((row, u) => {
+      if (row.length !== columns) {
+        throwInvalid(`poles 第 ${u} 行列数不一致（应为 ${columns}）。`)
+      }
+      return row.map((point, v) => [...assertVec3(point, `poles[${u}][${v}]`)])
+    })
+    const params: Record<string, unknown> = {
+      sessionId: assertId(sessionId, 'sessionId'),
+      poles,
+    }
+    if (spec.weights !== undefined) {
+      if (spec.weights.length !== rows) {
+        throwInvalid('weights 行数必须等于 poles 行数。')
+      }
+      params['weights'] = spec.weights.map((row, u) => {
+        if (row.length !== columns) {
+          throwInvalid(`weights 第 ${u} 行列数不一致（应为 ${columns}）。`)
+        }
+        return row.map((weight, v) => {
+          if (!Number.isFinite(weight) || weight <= 0) {
+            throwInvalid(`weights[${u}][${v}] 必须是正有限数（收到 ${String(weight)}）。`)
+          }
+          return weight
+        })
+      })
+    }
+    if (spec.degreeU !== undefined) params['degreeU'] = assertDegree(spec.degreeU, rows, 'degreeU')
+    if (spec.degreeV !== undefined) {
+      params['degreeV'] = assertDegree(spec.degreeV, columns, 'degreeV')
+    }
+    return this.#enqueue(async () => {
+      const result = await this.#send('createBsplineSurface', params, this.#options.timeoutMs)
+      return parseSurfaceResult(result)
+    })
+  }
+
+  /** 读控制网（poles/weights/degrees/knots）。 */
+  async readSurfaceControlNet(sessionId: string, surfaceId: string): Promise<NativeControlNet> {
+    const params = {
+      sessionId: assertId(sessionId, 'sessionId'),
+      surfaceId: assertId(surfaceId, 'surfaceId'),
+    }
+    return this.#enqueue(async () => {
+      const result = await this.#send(
+        'readSurfaceControlNet',
+        params,
+        this.#options.timeoutMs,
+      )
+      return parseControlNet(result)
+    })
+  }
+
+  /** 改一个极点并返回重建后的控制网（同一 surfaceId）。 */
+  async setSurfacePole(
+    sessionId: string,
+    surfaceId: string,
+    u: number,
+    v: number,
+    point: Vec3,
+  ): Promise<NativeControlNet> {
+    const params = {
+      sessionId: assertId(sessionId, 'sessionId'),
+      surfaceId: assertId(surfaceId, 'surfaceId'),
+      u: assertIndex(u, 'u'),
+      v: assertIndex(v, 'v'),
+      point: [...assertVec3(point, 'point')],
+    }
+    return this.#enqueue(async () => {
+      const result = await this.#send('setSurfacePole', params, this.#options.timeoutMs)
+      return parseControlNet(result)
+    })
+  }
+
+  /** 从未修剪的 B 样条曲面重建面并网格化。 */
+  async rebuildFace(
+    sessionId: string,
+    surfaceId: string,
+    tolerance?: number,
+  ): Promise<NativeFaceResult> {
+    const params: Record<string, unknown> = {
+      sessionId: assertId(sessionId, 'sessionId'),
+      surfaceId: assertId(surfaceId, 'surfaceId'),
+    }
+    if (tolerance !== undefined) {
+      if (!Number.isFinite(tolerance) || tolerance <= 0) {
+        throwInvalid(`tolerance 必须是正有限数（收到 ${String(tolerance)}）。`)
+      }
+      params['tolerance'] = tolerance
+    }
+    return this.#enqueue(async () => {
+      const result = await this.#send('rebuildFace', params, this.#options.timeoutMs)
+      return parseFaceResult(result, this.#maxTriangles())
+    })
+  }
+}
+
+/** sidecar 错误响应 → 客户端错误；未知 code 归到 `sidecar-operation-failed`。 */
+function sidecarResponseError(code: string, message: string): NativeOcctSidecarError {
+  if (isNativeSidecarErrorCode(code)) {
+    return new NativeOcctSidecarError(code, message)
+  }
+  return new NativeOcctSidecarError(
+    'sidecar-operation-failed',
+    `${message}（sidecar code=${code}）`,
+  )
+}
+
+function throwInvalid(message: string): never {
+  throw new NativeOcctSidecarError('sidecar-invalid-parameter', message)
+}
+
+function assertId(value: string, what: string): string {
+  if (typeof value !== 'string' || value.trim() === '') {
+    throwInvalid(`${what} 必须是非空字符串。`)
+  }
+  return value
+}
+
+function assertVec3(value: Readonly<Vec3>, what: string): Vec3 {
+  if (
+    value.length !== 3 ||
+    !Number.isFinite(value[0]) ||
+    !Number.isFinite(value[1]) ||
+    !Number.isFinite(value[2])
+  ) {
+    throwInvalid(`${what} 必须是 3 个有限数值。`)
+  }
+  return value
+}
+
+function assertDeflection(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) {
+    throwInvalid(`deflection 必须是正有限数（收到 ${String(value)}）。`)
+  }
+  return value
+}
+
+function assertDegree(value: number, poles: number, what: string): number {
+  if (!Number.isInteger(value) || value < 1 || value > 25) {
+    throwInvalid(`${what} 必须是 1..25 的整数（收到 ${String(value)}）。`)
+  }
+  if (poles < value + 1) {
+    throwInvalid(`${what}=${value} 需要至少 ${value + 1} 个极点（收到 ${poles}）。`)
+  }
+  return value
+}
+
+function assertIndex(value: number, what: string): number {
+  if (!Number.isInteger(value) || value < 0) {
+    throwInvalid(`${what} 必须是 >= 0 的整数（收到 ${String(value)}）。`)
+  }
+  return value
+}
+
+/**
+ * 探测 sidecar 是否可用（不抛异常）。
+ *
+ * 与 `solid-native.ts` 的 K1 探测接口同形：失败是值，调用方决定"提示换后端"
+ * 还是"记录原因后用 wasm"。探测会真正 spawn + handshake，而不是只看文件存在。
+ */
+export async function probeNativeSidecar(
+  binPath: string,
+  options: Omit<NativeOcctSidecarOptions, 'binPath'> = {},
+): Promise<NativeSidecarProbeResult> {
+  try {
+    const client = new NativeOcctSidecar({ binPath, ...options })
+    try {
+      const handshake = await client.start()
+      return {
+        ok: true,
+        occtVersion: handshake.occtVersion,
+        protocolVersion: handshake.protocolVersion,
+        capabilities: handshake.capabilities,
+      }
+    } finally {
+      await client.close()
+    }
+  } catch (error) {
+    return { ok: false, reason: messageOf(error) }
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "name": "@zhuoju36/bio-occt-native",
+  "version": "0.1.0",
+  "private": true,
+  "description": "原生 OCCT sidecar 的 Node 客户端与线协议（K2）：启动/握手/session/最小几何，与 bio-solid 契约解耦",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "packages/bio-occt-native"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/packages/bio-occt-native",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" }
+  },
+  "files": ["dist", "LICENSE", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test src/*.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  },
+  "dependencies": {
+    "@zhuoju36/bio-solid": "workspace:*"
+  }
+}
