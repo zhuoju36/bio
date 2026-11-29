@@ -48,25 +48,40 @@ export function wasmKernelCapabilities(occtVersion: string): KernelCapabilities 
 }
 
 /**
- * 原生后端能力表（K1 骨架；K2 按 sidecar 实际绑定逐项打开）。
+ * 原生后端已绑定的能力项（K3）。
  *
- * 基础三项先报 true：这是**契约承诺**而不是已实现声明——原生后端必须能跑
- * 同一套 `SolidKernel` 基础 curve/surface 合约测试（见 demo 的
- * `solid-kernel-contract.ts`），否则不能被称为同一契约的后端。
- * native-only 四项在 K2 完成前保持 false，能力闸门会明确回
- * `solid-kernel-unavailable`（已换 native 但该构建还没绑功能），不会假装可用。
+ * 只列**当前构建真的实现了**的项；缺省一律 false。
+ *
+ * 为什么不像 wasm 那样把基础三项写死 true：wasm 后端是完整实现，基础三项是
+ * 契约承诺；native 的 K2/K3 是按需长出来的（K3 只有 sidecar 的控制网与未修剪
+ * 面），把 curve/surface/brep 写成 true 会让能力闸门放行一个没有对应方法的
+ * 后端——正是"接口全有但假成功"。等 native 真正绑上曲线/曲面/B-rep 时，由
+ * 实现方把对应项传 true，能力表与闸门自动一致。
  */
-export function nativeKernelCapabilities(occtVersion: string): KernelCapabilities {
+export type NativeKernelBindings = Partial<Pick<KernelCapabilities, KernelFeature>>
+
+/**
+ * 原生后端能力表。
+ *
+ * `bindings` 是**当前构建已绑定**的能力项（K3 的 native kernel 从 sidecar
+ * 握手 `capabilities` 推导出 `surfaceControlNet` / `untrim`）。未列出的项
+ * 为 false，能力闸门会明确回 `solid-kernel-unavailable`（已换 native 但该
+ * 构建还没绑功能），不会假装可用。
+ */
+export function nativeKernelCapabilities(
+  occtVersion: string,
+  bindings: NativeKernelBindings = {},
+): KernelCapabilities {
   return {
     backend: 'native',
     occtVersion,
-    curve: true,
-    surface: true,
-    brep: true,
-    surfaceControlNet: false,
-    trimHistory: false,
-    untrim: false,
-    surfaceBlend: false,
+    curve: bindings.curve ?? false,
+    surface: bindings.surface ?? false,
+    brep: bindings.brep ?? false,
+    surfaceControlNet: bindings.surfaceControlNet ?? false,
+    trimHistory: bindings.trimHistory ?? false,
+    untrim: bindings.untrim ?? false,
+    surfaceBlend: bindings.surfaceBlend ?? false,
     nativeOnly: [...NATIVE_ONLY_FEATURES],
   }
 }

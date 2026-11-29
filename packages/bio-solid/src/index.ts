@@ -28,7 +28,7 @@ export {
   requireKernelFeature,
   wasmKernelCapabilities,
 } from './capabilities.ts'
-export type { KernelFeatureStatus } from './capabilities.ts'
+export type { KernelFeatureStatus, NativeKernelBindings } from './capabilities.ts'
 export {
   addVec3,
   boundsOfPoints,
