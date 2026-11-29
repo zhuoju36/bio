@@ -5,6 +5,12 @@
       "path": "packages/bio-core"
     },
     {
+      "path": "packages/bio-bundle"
+    },
+    {
+      "path": "packages/bio-bundle-arch-scheme"
+    },
+    {
       "path": "packages/bio-host"
     },
     {

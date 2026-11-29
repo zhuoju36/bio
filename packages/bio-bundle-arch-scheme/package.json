@@ -1,0 +1,42 @@
+{
+  "name": "@zhuoju36/bio-bundle-arch-scheme",
+  "version": "0.1.0",
+  "private": true,
+  "description": "官方 base bundle：建筑方案（三维 CAD + AI 助手）的清单单一事实来源",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "packages/bio-bundle-arch-scheme"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/packages/bio-bundle-arch-scheme#readme",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "bundle.json",
+    "README.md",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
+  ],
+  "dependencies": {
+    "@zhuoju36/bio-bundle": "workspace:*",
+    "@zhuoju36/bio-plugin-ai": "workspace:*",
+    "@zhuoju36/bio-plugin-cad3d": "workspace:*"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test src/*.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  }
+}
