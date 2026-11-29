@@ -153,7 +153,7 @@ describe('selectGeometryKernel', () => {
     assert.ok(selection.reason.includes('非静默降级'), selection.reason)
   })
 
-  test('native + 只有最小几何：仍按显式配置选 native（create 报 K3 缺口）', async () => {
+  test('native + 只有最小几何：仍按显式配置选 native（K3 最小内核由 create 打开）', async () => {
     const selection = await selectGeometryKernel({
       env: { [GEOMETRY_RUNTIME_ENV]: 'native', ...WITH_BIN },
       exists: () => true,
