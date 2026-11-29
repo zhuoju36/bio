@@ -40,6 +40,7 @@ export const GEO_MESH_ENDPOINTS = Object.freeze({
   create: '/api/mesh',
   boolean: '/api/mesh/boolean',
   simplify: '/api/mesh/simplify',
+  smooth: '/api/mesh/smooth',
   remesh: '/api/mesh/remesh',
   repair: '/api/mesh/repair',
   weld: '/api/mesh/weld',
@@ -60,10 +61,13 @@ const EXPORT_FORMATS = Object.freeze(['obj', 'stl', 'ply'])
 const IMPORT_FORMATS = Object.freeze(['obj', 'stl', 'ply'])
 
 /**
- * M1/P246 的六种网格编辑（与 `/api/mesh/*` 路由一一对应）。
+ * 网格编辑族（M1/P246 + M2/P248，与 `/api/mesh/*` 路由一一对应）。
  *
- * `boundary` 只读、不产生新网格；其余五种都产生新 meshId，客户端读完结果后
+ * `boundary` 只读、不产生新网格；其余都产生新 meshId，客户端读完结果后
  * `POST /api/geo/update` 替换原对象——一条 undo，失败零写入。
+ *
+ * M2 的 `simplify` / `smooth` / `remesh` 走同一条"预览 → 应用"通道：
+ * 命令层不带参数先在内核算一遍（不写文档），确认后一次 update。
  */
 export const MESH_EDIT_OPS = Object.freeze([
   'weld',
@@ -71,6 +75,9 @@ export const MESH_EDIT_OPS = Object.freeze([
   'cleanup',
   'normals',
   'fillHoles',
+  'simplify',
+  'smooth',
+  'remesh',
   'boundary',
 ])
 
@@ -81,6 +88,9 @@ export const MESH_EDIT_LABELS = Object.freeze({
   cleanup: '清理',
   normals: '法向',
   fillHoles: '补洞',
+  simplify: '减面',
+  smooth: '平滑',
+  remesh: '重建',
   boundary: '边界',
 })
 
@@ -91,7 +101,13 @@ const EDIT_ENDPOINTS = Object.freeze({
   cleanup: GEO_MESH_ENDPOINTS.cleanup,
   normals: GEO_MESH_ENDPOINTS.normals,
   fillHoles: GEO_MESH_ENDPOINTS.fillHoles,
+  simplify: GEO_MESH_ENDPOINTS.simplify,
+  smooth: GEO_MESH_ENDPOINTS.smooth,
+  remesh: GEO_MESH_ENDPOINTS.remesh,
 })
+
+/** 平滑方法白名单（与 `bio-mesh` 的 `MESH_SMOOTH_METHODS` 同值；浏览器不 import TS）。 */
+export const MESH_SMOOTH_METHODS = Object.freeze(['laplacian', 'taubin'])
 
 /**
  * 补洞边界环上限的硬上界：与 `bio-mesh` 的 `MAX_FILL_EDGES` 同值。
@@ -103,6 +119,7 @@ export const MESH_FILL_MAX_EDGES = 4096
 
 /** 编辑统计字段（缺失/非有限数按 0 处理，布尔单独收）。 */
 const EDIT_STAT_KEYS = Object.freeze([
+  // M1 编辑计数
   'weldedVertices',
   'unweldedVertices',
   'removedVertices',
@@ -114,6 +131,20 @@ const EDIT_STAT_KEYS = Object.freeze([
   'addedTriangles',
   'boundaryEdges',
   'nonManifoldEdges',
+  // M2 减面 / 平滑 / 重建统计（与服务端 stats 同名透传）
+  'beforeTriangles',
+  'afterTriangles',
+  'targetTriangles',
+  'targetTriangleCount',
+  'resultError',
+  'targetEdgeLength',
+  'iterations',
+  'movedVertices',
+  'pinnedBoundaryVertices',
+  'pinnedFeatureVertices',
+  'maxDisplacement',
+  'volumeBefore',
+  'volumeAfter',
 ])
 
 function isRecord(value) {
@@ -210,7 +241,12 @@ function measureFromInfo(info) {
   return Number.isFinite(measure.volume) || Number.isFinite(measure.area) ? measure : null
 }
 
-/** `MeshEditStats`：坏字段丢弃，`manifold` 只认布尔；其余按 0 兜底由调用方做。 */
+/**
+ * 编辑统计：坏字段丢弃，`manifold` 只认布尔，`warnings` 只保留非空字符串。
+ *
+ * M1 与 M2 的统计形状不同（同名透传），客户端按 op 解释；这里是唯一的收口点，
+ * 不认识的字段不会漏进 pending 快照。
+ */
 function normalizeEditStats(value) {
   if (!isRecord(value)) return null
   const stats = {}
@@ -218,6 +254,18 @@ function normalizeEditStats(value) {
     if (Number.isFinite(value[key])) stats[key] = value[key]
   }
   if (typeof value.manifold === 'boolean') stats.manifold = value.manifold
+  // 重建统计的 `targetTriangleCount` 按边长模式为 `null`（不是缺失）：显式保留，
+  // 让"按边长还是按面数"在 pending 快照里可判定。
+  if (value.targetTriangleCount === null) stats.targetTriangleCount = null
+  if (typeof value.method === 'string' && MESH_SMOOTH_METHODS.includes(value.method)) {
+    stats.method = value.method
+  }
+  if (Array.isArray(value.warnings)) {
+    const warnings = value.warnings.filter(
+      (entry) => typeof entry === 'string' && entry.trim() !== '',
+    )
+    if (warnings.length > 0) stats.warnings = warnings
+  }
   return stats
 }
 
@@ -382,6 +430,184 @@ function normalizeEditRequest(op, options) {
         )
       }
       payload.maxBoundaryEdges = max
+    }
+    return { ok: true, payload }
+  }
+  if (op === 'simplify') {
+    const ratio = source.targetRatio
+    const count = source.targetTriangleCount
+    const hasRatio = ratio !== undefined && ratio !== null
+    const hasCount = count !== undefined && count !== null
+    if (hasRatio) {
+      if (typeof ratio !== 'number' || !Number.isFinite(ratio) || ratio <= 0 || ratio > 1) {
+        return fail(
+          `减面比例必须在 (0,1] 内（当前 ${String(ratio)}）。`,
+          'mesh-invalid-parameter',
+          { field: 'targetRatio' },
+        )
+      }
+      payload.targetRatio = ratio
+    }
+    if (hasCount) {
+      if (typeof count !== 'number' || !Number.isInteger(count) || count < 1) {
+        return fail(
+          `目标面数必须是正整数（当前 ${String(count)}）。`,
+          'mesh-invalid-parameter',
+          { field: 'targetTriangleCount' },
+        )
+      }
+      payload.targetTriangleCount = count
+    }
+    if (hasRatio && hasCount) {
+      return fail(
+        '减面比例与目标面数只能给一个（按百分比或按面数）。',
+        'mesh-invalid-parameter',
+        { field: 'targetTriangleCount' },
+      )
+    }
+    const targetError = source.targetError
+    if (targetError !== undefined && targetError !== null) {
+      if (
+        typeof targetError !== 'number' ||
+        !Number.isFinite(targetError) ||
+        targetError < 0
+      ) {
+        return fail(
+          `减面容差必须是非负有限数（当前 ${String(targetError)}）。`,
+          'mesh-invalid-parameter',
+          { field: 'targetError' },
+        )
+      }
+      payload.targetError = targetError
+    }
+    if (!hasRatio && !hasCount && payload.targetError === undefined) {
+      // 命令不带参数 = 减半（与 HTTP 边界同一缺省，用户不用背参数）。
+      payload.targetRatio = 0.5
+    }
+    return { ok: true, payload }
+  }
+  if (op === 'smooth') {
+    const method = source.method === undefined ? 'laplacian' : source.method
+    if (!MESH_SMOOTH_METHODS.includes(method)) {
+      return fail(
+        `平滑方法必须是 ${MESH_SMOOTH_METHODS.join(' / ')}（当前 ${String(method)}）。`,
+        'mesh-invalid-parameter',
+        { field: 'method' },
+      )
+    }
+    payload.method = method
+    const iterations = source.iterations
+    if (iterations !== undefined && iterations !== null) {
+      if (
+        typeof iterations !== 'number' ||
+        !Number.isInteger(iterations) ||
+        iterations < 1 ||
+        iterations > 100
+      ) {
+        return fail(
+          `平滑轮数必须是 1–100 的整数（当前 ${String(iterations)}）。`,
+          'mesh-invalid-parameter',
+          { field: 'iterations' },
+        )
+      }
+      payload.iterations = iterations
+    }
+    const factor = source.factor
+    if (factor !== undefined && factor !== null) {
+      if (typeof factor !== 'number' || !Number.isFinite(factor) || factor <= 0 || factor > 1) {
+        return fail(
+          `平滑步长必须在 (0,1] 内（当前 ${String(factor)}）。`,
+          'mesh-invalid-parameter',
+          { field: 'factor' },
+        )
+      }
+      payload.factor = factor
+    }
+    for (const [key, label] of [
+      ['preserveBoundary', '保持边界'],
+      ['preserveFeatures', '保持特征'],
+    ]) {
+      const value = source[key]
+      if (value === undefined || value === null) continue
+      if (typeof value !== 'boolean') {
+        return fail(`${label}必须是布尔值。`, 'mesh-invalid-parameter', { field: key })
+      }
+      payload[key] = value
+    }
+    const featureAngleDeg = source.featureAngleDeg
+    if (featureAngleDeg !== undefined && featureAngleDeg !== null) {
+      if (
+        typeof featureAngleDeg !== 'number' ||
+        !Number.isFinite(featureAngleDeg) ||
+        featureAngleDeg <= 0 ||
+        featureAngleDeg > 180
+      ) {
+        return fail(
+          `特征角必须在 (0,180] 度内（当前 ${String(featureAngleDeg)}）。`,
+          'mesh-invalid-parameter',
+          { field: 'featureAngleDeg' },
+        )
+      }
+      payload.featureAngleDeg = featureAngleDeg
+    }
+    return { ok: true, payload }
+  }
+  if (op === 'remesh') {
+    const target = source.targetEdgeLength
+    if (target !== undefined && target !== null && target !== 0) {
+      if (typeof target !== 'number' || !Number.isFinite(target) || target <= 0) {
+        return fail(
+          `目标边长必须是有限正数（当前 ${String(target)}）；填 0 或留空表示自动。`,
+          'mesh-invalid-parameter',
+          { field: 'targetEdgeLength' },
+        )
+      }
+      payload.targetEdgeLength = target
+    }
+    const count = source.targetTriangleCount
+    if (count !== undefined && count !== null) {
+      if (typeof count !== 'number' || !Number.isInteger(count) || count < 1) {
+        return fail(
+          `目标面数必须是正整数（当前 ${String(count)}）。`,
+          'mesh-invalid-parameter',
+          { field: 'targetTriangleCount' },
+        )
+      }
+      payload.targetTriangleCount = count
+    }
+    if (payload.targetEdgeLength !== undefined && payload.targetTriangleCount !== undefined) {
+      return fail(
+        '目标边长与目标面数只能给一个（按边长或按面数）。',
+        'mesh-invalid-parameter',
+        { field: 'targetTriangleCount' },
+      )
+    }
+    const iterations = source.iterations
+    if (iterations !== undefined && iterations !== null) {
+      if (
+        typeof iterations !== 'number' ||
+        !Number.isInteger(iterations) ||
+        iterations < 1 ||
+        iterations > 100
+      ) {
+        return fail(
+          `迭代次数必须是 1–100 的整数（当前 ${String(iterations)}）。`,
+          'mesh-invalid-parameter',
+          { field: 'iterations' },
+        )
+      }
+      payload.iterations = iterations
+    }
+    for (const [key, label] of [
+      ['preserveBoundary', '保持边界'],
+      ['projectToSurface', '投影回曲面'],
+    ]) {
+      const value = source[key]
+      if (value === undefined || value === null) continue
+      if (typeof value !== 'boolean') {
+        return fail(`${label}必须是布尔值。`, 'mesh-invalid-parameter', { field: key })
+      }
+      payload[key] = value
     }
     return { ok: true, payload }
   }
@@ -987,7 +1213,10 @@ export function createGeoMeshSession(options = {}) {
       if (info === null) {
         return fail('网格内核返回的重网格结果缺少 meshId。', 'mesh-invalid-response')
       }
-      const warnings = normalizeRemeshWarnings(result.payload.warnings)
+      // M2：内核把实际目标边长/警告放进 stats；旧服务端只在顶层给 warnings，
+      // 两处都读，优先用 stats（按面数重建时顶层没有换算后的边长）。
+      const stats = normalizeEditStats(result.payload.stats)
+      const warnings = normalizeRemeshWarnings(stats?.warnings ?? result.payload.warnings)
       const read = await readAndDispose(info.meshId)
       if (!read.ok) return read
       const bound = requireGeoSession()
@@ -1005,7 +1234,9 @@ export function createGeoMeshSession(options = {}) {
         beforeTriangleCount,
         triangleCount: info.triangleCount,
       }
-      if (normalized.payload.targetEdgeLength !== undefined) {
+      const actualTarget = stats?.targetEdgeLength
+      if (Number.isFinite(actualTarget)) response.targetEdgeLength = actualTarget
+      else if (normalized.payload.targetEdgeLength !== undefined) {
         response.targetEdgeLength = normalized.payload.targetEdgeLength
       }
       return response

@@ -1,0 +1,111 @@
+演示服务 PID=4078684（端口 5298，数据 /tmp/p248-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5298
+PASS 演示服务就绪（arch-scheme）
+PASS API 创建圆柱 ms-cy（128 三角）：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"orde
+PASS API 创建起伏平面 ms-plane（25 顶点 / 32 三角）：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"orde
+PASS API 创建立方体 ms-cube（8 顶点 / 12 三角）：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"orde
+PASS API 创建直线 cv-1（回归：非网格不受影响）：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+网格对象 id：ms-cy=ms-1 ms-plane=ms-2 ms-cube=ms-3
+PASS UI 文档含 3 个网格（ms-cy/ms-plane/ms-cube）
+PASS 面板 ms-plane 顶点 25 个：选中对象 |  | ID | ms-2 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 25 个 | 边 | 56 条 | 三角 | 32 个 | 边界边 | 16 条 | 边界环 | 1 个 | 非流形边 | 0 条 | 平均边长 | 1.122 m | 体积 | 0.080 m³ | 包围盒 | (5.000, 0.000, -0.080) ~ (9.000, 4.000, 0.080) m | 面积 | 16.190 m² | 流形 | 否（客户端） |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS 面板 ms-plane 三角 32 个：选中对象 |  | ID | ms-2 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 25 个 | 边 | 56 条 | 三角 | 32 个 | 边界边 | 16 条 | 边界环 | 1 个 | 非流形边 | 0 条 | 平均边长 | 1.122 m | 体积 | 0.080 m³ | 包围盒 | (5.000, 0.000, -0.080) ~ (9.000, 4.000, 0.080) m | 面积 | 16.190 m² | 流形 | 否（客户端） |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS 面板 ms-plane 边界边 16 条：选中对象 |  | ID | ms-2 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 25 个 | 边 | 56 条 | 三角 | 32 个 | 边界边 | 16 条 | 边界环 | 1 个 | 非流形边 | 0 条 | 平均边长 | 1.122 m | 体积 | 0.080 m³ | 包围盒 | (5.000, 0.000, -0.080) ~ (9.000, 4.000, 0.080) m | 面积 | 16.190 m² | 流形 | 否（客户端） |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS 面板 ms-plane 边界环 1 个：选中对象 |  | ID | ms-2 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 25 个 | 边 | 56 条 | 三角 | 32 个 | 边界边 | 16 条 | 边界环 | 1 个 | 非流形边 | 0 条 | 平均边长 | 1.122 m | 体积 | 0.080 m³ | 包围盒 | (5.000, 0.000, -0.080) ~ (9.000, 4.000, 0.080) m | 面积 | 16.190 m² | 流形 | 否（客户端） |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS 面板新增平均边长统计（M2）：选中对象 |  | ID | ms-2 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 25 个 | 边 | 56 条 | 三角 | 32 个 | 边界边 | 16 条 | 边界环 | 1 个 | 非流形边 | 0 条 | 平均边长 | 1.122 m | 体积 | 0.080 m³ | 包围盒 | (5.000, 0.000, -0.080) ~ (9.000, 4.000, 0.080) m | 面积 | 16.190 m² | 流形 | 否（客户端） |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS ?mesh.reduce 帮助列出用法与参数：y|cancel|ratio <0-1>|faces <n>]）
+按比例或目标面数减面（meshoptimizer）；默认减半，先预览再应用。
+  preview    预览结果（不写文档）
+  apply      应用当前预览（一条 undo）
+  cancel     取消预览
+  ratio / r  目标比例 (0,1]（0.5 = 减半）
+  faces / f  目标三角数（正整数）
+PASS ?mesh.smooth 帮助列出方法与边界/特征开关：acian 平滑（默认）
+  taubin / t      Taubin λ/μ 平滑（抑制收缩）
+  iterations / i  迭代轮数 1–100（默认 10）
+  factor / f      步长 (0,1]（默认 0.5）
+  boundary / b    边界是否钉住：boundary on|off（默认 on）
+  features        折痕/尖角是否钉住：features on|off（默认 on）
+PASS ?mesh.rebuild 帮助列出用法与目标边长/面数：标边长或目标面数各向同性重建（复用重网格）；先预览再应用。
+  preview         预览结果（不写文档）
+  apply           应用当前预览（一条 undo）
+  cancel          取消预览
+  length / l      目标边长（米，正数；留空 = 当前平均边长）
+  faces / f       目标三角数（正整数）
+  iterations / i  迭代次数 1–100（默认 5）
+PASS QuadRemesh 未实现：命令不存在（不冒充）：     目标边长（米，正数；留空 = 当前平均边长）
+  faces / f       目标三角数（正整数）
+  iterations / i  迭代次数 1–100（默认 5）
+> mesh.quadremesh
+✕ 未知命令「mesh.quadremesh」。 输入 ? 查看全部命令与选项；补全下拉里可直接选。
+PASS 减面预览：目标 64 三角（128 的一半）：{"beforeTriangles":128,"afterTriangles":64,"targetTriangles":64,"resultError":0.009105825796723366}
+PASS 预览结果三角 128 → 64：{"objectId":"ms-1","op":"simplify","options":{"targetRatio":0.5},"info":{"meshId":"mesh-1","vertexCount":34,"triangleCount":64,"volume":0.7660036103628775,"area":4.652250369002338,"manifold":true,"bounds":{"min":[-0.49039262533187866,-0.49039262533187866,0],"max":[0.5,0.49039262533187866,1]}},"stats":{"beforeTriangles":128,"afterTriangles":64,"targetTriangles":64,"resultError":0.009105825796723366},"triangleCount":64,"vertexCount":34,"beforeVertexCount":66,"beforeTriangleCount":128}
+PASS 视口画出减面结果半透明预览：{"visible":true,"objectId":"ms-1","op":"simplify","triangleCount":64,"vertexCount":34,"objectCount":1}
+PASS dock 提示行显示减面预览统计："网格减面预览（减面（目标 64 三角，误差 0.91%）：三角 128 → 64）：顶点 66 → 34，三角 128 → 64；流形。点「应用」写入文档（一条 undo），或「取消」。"
+PASS dock 选项行给出比例/面数/应用/取消（≥4 项）：["比例 25%","比例 50%","目标面数 200","应用","取消"]
+PASS 减面预览不写文档（undo 深度不变）：4
+PASS 预览后文档仍是 128 三角：128
+截图 /tmp/p248-01-reduce-preview.png
+PASS 应用只产生一条 undo：4 → 5
+PASS 应用后面板三角更新为 64：选中对象 |  | ID | ms-1 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 34 个 | 边 | 96 条 | 三角 | 64 个 | 边界边 | 0 条 | 边界环 | 0 个 | 非流形边 | 0 条 | 平均边长 | 0.629 m | 体积 | 0.766 m³ | 包围盒 | (-0.490, -0.490, 0.000) ~ (0.500, 0.490, 1.000) m | 面积 | 4.652 m² | 流形 | 是（客户端） |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS 一条 undo 恢复 128 三角：128
+PASS 按目标面数减面：32 三角：{"beforeTriangles":128,"afterTriangles":32,"targetTriangles":32,"resultError":0.02918005920946598}
+PASS 平滑预览：默认 Laplacian 10 轮：{"boundaryEdges":16,"nonManifoldEdges":0,"iterations":10,"movedVertices":9,"pinnedBoundaryVertices":16,"pinnedFeatureVertices":0,"maxDisplacement":0.08041671961443729,"volumeBefore":0,"volumeAfter":0,"manifold":false,"method":"laplacian"}
+PASS 平滑预览：9 个内部顶点移动：{"boundaryEdges":16,"nonManifoldEdges":0,"iterations":10,"movedVertices":9,"pinnedBoundaryVertices":16,"pinnedFeatureVertices":0,"maxDisplacement":0.08041671961443729,"volumeBefore":0,"volumeAfter":0,"manifold":false,"method":"laplacian"}
+PASS 平滑预览：16 个边界顶点钉住：{"boundaryEdges":16,"nonManifoldEdges":0,"iterations":10,"movedVertices":9,"pinnedBoundaryVertices":16,"pinnedFeatureVertices":0,"maxDisplacement":0.08041671961443729,"volumeBefore":0,"volumeAfter":0,"manifold":false,"method":"laplacian"}
+PASS 缓起伏不算特征（0 个特征钉住）：{"boundaryEdges":16,"nonManifoldEdges":0,"iterations":10,"movedVertices":9,"pinnedBoundaryVertices":16,"pinnedFeatureVertices":0,"maxDisplacement":0.08041671961443729,"volumeBefore":0,"volumeAfter":0,"manifold":false,"method":"laplacian"}
+PASS 平滑预览不写文档（起伏未变）
+PASS 平滑应用一条 undo：4 → 5
+PASS 平滑后起伏明显下降：0.7200 → 0.0035
+PASS 平滑后边界顶点仍在 z=0（保边界）
+PASS 平滑不改拓扑（仍 32 三角）：32
+截图 /tmp/p248-02-smooth-applied.png
+PASS 一条 undo 恢复平滑前起伏
+PASS Taubin 预览：方法回显、默认 10 轮：{"boundaryEdges":16,"nonManifoldEdges":0,"iterations":10,"movedVertices":9,"pinnedBoundaryVertices":16,"pinnedFeatureVertices":0,"maxDisplacement":0.08165523069664346,"volumeBefore":0,"volumeAfter":0,"manifold":false,"method":"taubin"}
+PASS 迭代参数预览：20 轮：{"boundaryEdges":16,"nonManifoldEdges":0,"iterations":20,"movedVertices":9,"pinnedBoundaryVertices":16,"pinnedFeatureVertices":0,"maxDisplacement":0.08006152887406129,"volumeBefore":0,"volumeAfter":0,"manifold":false,"method":"laplacian"}
+PASS 立方体保特征：8 个顶点全钉住、0 位移：{"boundaryEdges":0,"nonManifoldEdges":0,"iterations":10,"movedVertices":0,"pinnedBoundaryVertices":0,"pinnedFeatureVertices":8,"maxDisplacement":0,"volumeBefore":1,"volumeAfter":1,"manifold":true,"method":"laplacian"}
+PASS 保特征平滑体积不变：1 → 1
+PASS 关特征 Laplacian：体积收缩：{"boundaryEdges":0,"nonManifoldEdges":0,"iterations":10,"movedVertices":8,"pinnedBoundaryVertices":0,"pinnedFeatureVertices":0,"maxDisplacement":0.863493620283228,"volumeBefore":1,"volumeAfter":1.653269613485081e-7,"manifold":true,"method":"laplacian"}
+PASS 同轮数 Taubin 体积比 Laplacian 更接近原值（抗收缩）：1 / Laplacian 1.653269613485081e-7 / Taubin 0.006588745889596255
+PASS 重建预览：目标面数 96：{"beforeTriangles":12,"afterTriangles":84,"targetTriangleCount":96,"targetEdgeLength":0.37991784282579627,"iterations":5}
+PASS 重建按面数换算目标边长 ≈0.3799 m：0.37991784282579627
+PASS 重建预览实际面数接近 96：84
+PASS dock 提示行显示重建目标边长："网格重建预览（目标边长 0.380 m（目标 96 三角），5 轮，三角 12 → 84）：顶点 8 → 44，三角 12 → 84；流形。点「应用」写入文档（一条 undo），或「取消」。"
+PASS 重建应用一条 undo：4 → 5
+PASS 重建后面板仍有平均边长：选中对象 |  | ID | ms-3 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 44 个 | 边 | 126 条 | 三角 | 84 个 | 边界边 | 0 条 | 边界环 | 0 个 | 非流形边 | 0 条 | 平均边长 | 0.425 m | 体积 | 1.000 m³ | 包围盒 | (12.000, 0.000, 0.000) ~ (13.000, 1.000, 1.000) m | 面积 | 6.000 m² | 流形 | 是（客户端） |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS 重建后平均边长明显变小（网格变细）：1.1380711874576983 → 0.4251216870863127
+截图 /tmp/p248-03-rebuild-applied.png
+PASS 一条 undo 恢复 12 三角：12
+PASS 按目标边长重建：回显 0.25 m、目标面数为 null：{"beforeTriangles":12,"afterTriangles":232,"targetEdgeLength":0.25,"iterations":5,"targetTriangleCount":null}
+PASS 非法减面比例在客户端被拒绝（命令未执行）：ength 0.25
+网格重建预览…
+> mesh.rebuild cancel
+取消网格编辑预览…
+> mesh.reduce ratio 1.5
+✕ 比例必须在 (0,1] 内（当前 1.5）。 用法：mesh.reduce [preview|apply|cancel|ratio <0-1>|faces <n>]。
+PASS 非法平滑步长在客户端被拒绝：h.smooth factor 2
+✕ 步长必须在 (0,1] 内（当前 2）。 用法：mesh.smooth [preview|apply|cancel|laplacian|taubin|iterations <1-100>|factor <0-1>|boundary on|off|features on|off]。
+PASS 非法目标面数在客户端被拒绝：y on|off|features on|off]。
+> mesh.rebuild faces 0
+✕ 目标面数必须是 1–2000000 的整数（当前 0）。 用法：mesh.rebuild [preview|apply|cancel|length <m>|faces <n>|iterations <1-100>]。
+PASS 客户端拒绝零写入：4
+PASS 比例与面数同时给被拒绝（mesh-invalid-parameter）：{"ok":false,"code":"mesh-invalid-parameter","message":"减面比例与目标面数只能给一个（按百分比或按面数）。","field":"targetTriangleCount"}
+PASS 重建目标边长与面数同时给被拒绝：{"ok":false,"code":"mesh-invalid-parameter","message":"目标边长与目标面数只能给一个（按边长或按面数）。","field":"targetTriangleCount"}
+PASS 开口网格减面被内核拒绝并给原文原因（mesh-not-manifold）：{"ok":false,"code":"mesh-not-manifold","message":"网格 mesh-6 不是闭合流形（每条边需恰好 2 个面且朝向一致）","status":422,"field":"meshId"}
+PASS 失败预览不留 pending
+PASS 失败后 ms-plane 三角数不变：32
+PASS 边界可动预览：边界不钉住、移动顶点 >9：{"boundaryEdges":16,"nonManifoldEdges":0,"iterations":10,"movedVertices":25,"pinnedBoundaryVertices":0,"pinnedFeatureVertices":0,"maxDisplacement":2.0701978426372194,"volumeBefore":0,"volumeAfter":0,"manifold":false,"method":"laplacian"}
+PASS Esc 前预览已显示
+PASS Esc 后 pending 清空
+PASS Esc 取消后文档不变
+PASS 直线对象未受网格操作影响
+截图 /tmp/p248-04-panel.png
+PASS 0 pageerror
+PASS 0 非预期 console error：[]
+PASS 0 原生 dialog
+
+断言：68/68 通过
+
+# P248 验收日志（网格 M2：减面 / 平滑 / 重建）
+- 时间：2026-11-29T19:16:35.794Z
+- 端口：5298（BIO_PROFILE=arch-scheme）
+- 结论：PASS（68/68，失败 0）

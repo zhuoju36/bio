@@ -623,6 +623,9 @@ function appendProps(doc, root, summary, options = {}) {
         ? { onClick: () => options.onMeshEdgeHighlight(summary.id, 'nonManifold') }
         : {}),
     })
+    add('平均边长', summary.averageEdgeLength === undefined ? '—' : formatLength(summary.averageEdgeLength), {
+      title: '去重无向边长的平均值（M2/P248）：减面/重建后据此判断网格实际变粗还是变细；重网格对话框的默认目标边长同口径',
+    })
     add('体积', summary.volume === undefined ? '—' : formatVolume(summary.volume))
     const bounds = summary.kernelBounds ?? summary.meshBounds
     if (
