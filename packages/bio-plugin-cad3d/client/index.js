@@ -42,6 +42,10 @@ import {
   resolveAnnotation,
 } from './geo-annotation.js'
 import { createGeoCommands } from './geo-commands.js'
+import {
+  createGeoCommandSelection,
+  selectionSpecReason,
+} from './geo-command-session.js'
 import { createGeoDrawCommands } from './geo-draw-commands.js'
 import { createGeoDrawController } from './geo-draw.js'
 import {
@@ -1058,6 +1062,12 @@ export default {
      * 回调只在用户操作时读到它，不会命中暂时性死区。
      */
     let drawController = null
+    /**
+     * 命令选择会话（P242）：命令进入 `awaitSelection` 后由它接管点选/框选与
+     * dock 提示（P235 prompt API）。与绘制会话一样先声明、后赋值：命令包装与
+     * 视口回调都在赋值前注册，回调只在用户操作时读到它。
+     */
+    let selectionController = null
     /** 挂了相机漂移监听的那个视口（重挂时先摘掉，避免旧 controls 继续回调）。 */
     let viewControlsCleanupView = null
     /**
@@ -2365,11 +2375,46 @@ export default {
       return true
     }
 
+    /**
+     * 命令选择阶段（P242）的单击：与普通选择共用“编组展开 + 过滤器 + 只让
+     * 可见未锁定对象进入候选”的口径，再把候选交给选择会话做类型/数量判定。
+     *
+     * 所有失败都只更新提示行，不改文档、不清空已有候选——用户重选即可。
+     */
+    function handleCommandSelectionPick(hit, modifiers = {}) {
+      if (hit !== null && hit !== undefined && hit.locked === true) {
+        selectionController.handlePick(hit, modifiers, [])
+        return
+      }
+      const state = geoSession.getState()
+      if (hit === null || hit === undefined || typeof hit.id !== 'string') {
+        selectionController.handlePick(hit ?? null, modifiers, [])
+        return
+      }
+      const picked = findObject(state.document, hit.id)
+      if (picked !== undefined && !objectMatchesFilter(picked, selectionFilters.get())) {
+        notify('被选择过滤器排除。', 'warn')
+        return
+      }
+      // Ctrl/⌘ 只对当前命中对象做减选（不展开整组），Shift/无修饰按整组。
+      const selectable = new Set(selectableObjectIds(state.document))
+      const candidates =
+        modifiers.additive === true
+          ? [hit.id].filter((id) => selectable.has(id))
+          : expandedGroupSelection([hit.id]).filter((id) => selectable.has(id))
+      selectionController.handlePick(hit, modifiers, candidates)
+    }
+
     function handleGeoPick(hit, modifiers = {}, pointer = null) {
       // 三点设置工作平面（P198）：有自己的“任意点”规则与 Esc 语义，先于选择/
       // 构造点拾取处理；否则空白处点击会走“建构造点再重放”的旧路径。
       if (cplanePickActive) {
         handleCPlanePick(hit, pointer)
+        return
+      }
+      // P242：命令进入选择阶段后，单击只改会话候选，不直接改文档选择。
+      if (selectionController?.isActive?.() === true) {
+        handleCommandSelectionPick(hit, modifiers)
         return
       }
       // 单次捕捉：这次拾取之后（无论命中与否）自动关闭。视口在 onPointerUp 里
@@ -2427,7 +2472,33 @@ export default {
      */
     /** 框选一次性提示的定时器（视口窄条，不堆 toast）。 */
     let boxHintTimer = null
+    /**
+     * 命令选择阶段（P242）的框选：命中 id 先按普通框选的口径编组展开、过过滤器、
+     * 只留可见未锁定对象，再交给选择会话；类型不符的对象由会话逐个排除并报数。
+     */
+    function handleCommandSelectionBox(ids, modifiers = {}, mode = 'window') {
+      const raw = Array.isArray(ids)
+        ? ids.filter((id) => typeof id === 'string' && id !== '')
+        : []
+      const expandedRaw = expandGroupSelectionRaw(raw)
+      const filtered = applySelectionFilters(expandedRaw)
+      const state = geoSession.getState()
+      const selectable = new Set(selectableObjectIds(state.document))
+      const list = filtered.filter((id) => selectable.has(id))
+      const handled = selectionController.handleBox(list, modifiers, mode)
+      return {
+        ok: handled?.ok !== false,
+        ids: Array.isArray(handled?.ids) ? handled.ids : [],
+        selected: Array.isArray(handled?.ids) ? handled.ids : [],
+        excluded:
+          filtered.length - list.length + (Number.isInteger(handled?.excluded) ? handled.excluded : 0),
+      }
+    }
+
     function handleBoxSelect(ids, modifiers = {}, mode = 'window') {
+      if (selectionController?.isActive?.() === true) {
+        return handleCommandSelectionBox(ids, modifiers, mode)
+      }
       const raw = Array.isArray(ids)
         ? ids.filter((id) => typeof id === 'string' && id !== '')
         : []
@@ -2566,10 +2637,17 @@ export default {
             run: (text) => submitCommandLine(text),
             complete: (text) => commandLineCompletion(text),
             cancel: () => cancelActiveCommand(),
-            // P236：绘制会话接管坐标输入/空 Enter/Backspace/Esc；未激活时
-            // 这些回调返回 null/false，dock 继续走普通命令语义。
-            beforeSubmit: (text) => drawController?.submitInput?.(text) ?? null,
-            beforeEscape: () => drawController?.cancel?.({ silent: true }) === true,
+            // P236/P242：绘制与命令选择会话接管输入/空 Enter/Backspace/Esc；
+            // 都未激活时回调返回 null/false，dock 继续走普通命令语义。
+            // P242 的选择阶段优先：Enter 完成选择、Esc 取消且零写入。
+            beforeSubmit: (text) => {
+              const selected = selectionController?.submitInput?.(text)
+              if (selected !== null && selected !== undefined) return selected
+              return drawController?.submitInput?.(text) ?? null
+            },
+            beforeEscape: () =>
+              selectionController?.cancel?.({ silent: true }) === true ||
+              drawController?.cancel?.({ silent: true }) === true,
             onBackspace: () => drawController?.backspace?.() === true,
           })
     let disposeCommandDock = null
@@ -2643,6 +2721,14 @@ export default {
           // 控制点（阶段 A）：视口订阅开关重画控制网；选中对象/控制点仍看会话。
           controlPoints,
           onKeyDown: (event) => {
+            // P242：选择阶段 Esc = 取消命令（零写入、恢复进入前的选择），
+            // 不能落到底下的“清空选择”。
+            if (event.key === 'Escape' && selectionController?.isActive?.() === true) {
+              event.preventDefault?.()
+              event.stopPropagation?.()
+              selectionController.cancel()
+              return
+            }
             // P236：绘制中的 Esc 只取消绘制（零写入），不顺手清空选择。
             if (event.key === 'Escape' && drawController?.isActive?.() === true) {
               event.preventDefault?.()
@@ -3010,6 +3096,24 @@ export default {
       clearPrompt: () => commandDockTab?.clearPrompt?.(),
       notify,
       refreshRibbon: () => api.refreshRibbon?.(),
+    })
+    /**
+     * 命令选择会话（P242）：命令无预选时进入 `awaitSelection`。
+     *
+     * 只改“选择”这一步：完成时把候选写回会话选择，再调原命令动作，
+     * 因此删除/隐藏/移动点的写入路径与“一条 undo”都不变。
+     */
+    selectionController = createGeoCommandSelection({
+      getState: () => geoSession.getState(),
+      getSelectedIds: () => geoSession.getSelectedIds(),
+      setSelection: (ids) => {
+        geoSession.selectMany(ids)
+      },
+      setPrompt: (prompt) => commandDockTab?.setPrompt?.(prompt),
+      clearPrompt: () => commandDockTab?.clearPrompt?.(),
+      getViewport: () => geoOverlay,
+      notify,
+      refresh: () => api.refreshRibbon?.(),
     })
     const drawCommands = createGeoDrawCommands({
       getState: () => geoSession.getState(),
@@ -5043,6 +5147,52 @@ export default {
     })
 
     /**
+     * 命令包装（P242）：把“选择”从 `enabled()` 移到命令执行阶段。
+     *
+     * - 带 `selection` 元数据的命令：当前选择已满足 → 原动作直接跑（预选直接
+     *   执行）；不满足 → 进入 `awaitSelection` 选择会话，完成后把候选写回
+     *   选择再跑原动作，语义与一条 undo 都不变；
+     * - 不带元数据的命令：先静默结束仍在等待的选择会话，避免同一份指针事件
+     *   被两个会话消费。
+     *
+     * 包装放在布局覆盖之后、注册之前：功能区与命令行走的是同一个 `run`。
+     */
+    function withCommandSelection(command) {
+      const originalRun = command.run
+      if (typeof originalRun !== 'function') return command
+      const spec = command.selection
+      return {
+        ...command,
+        run: () => {
+          if (spec === undefined) {
+            if (selectionController?.isActive?.() === true) {
+              selectionController.cancel({ silent: true })
+            }
+            return originalRun()
+          }
+          const state = geoSession.getState()
+          if (selectionSpecReason(state, selectedObjectIds(state), spec) === null) {
+            return originalRun()
+          }
+          // 同一时刻只允许一个交互会话消费指针/键盘。
+          if (pickController.isActive()) pickController.cancel()
+          if (drawController?.isActive?.() === true) drawController.cancel()
+          if (cplanePickActive === true) cancelCPlanePick()
+          const title =
+            typeof command.title === 'string'
+              ? command.title.replace(/…+$/, '')
+              : String(command.id)
+          return selectionController.start({
+            commandId: command.id,
+            title,
+            spec,
+            run: () => originalRun(),
+          })
+        },
+      }
+    }
+
+    /**
      * 布局覆盖：命令表只负责"命令是什么"，页签/分组/顺序统一由
      * `ribbon-layout.js` 决定（漏一条/重一条会在这里抛错）。
      */
@@ -5066,7 +5216,7 @@ export default {
       ...controlPointCommands,
       ...annotationCommands,
       ...blockCommands,
-    ])
+    ]).map((command) => withCommandSelection(command))
 
     if (typeof api.registerRibbonTab === 'function') {
       // 新页签必须先于命令注册：命令注册会立刻求值页签可见性。
@@ -5246,8 +5396,14 @@ export default {
        * 徽标/状态栏要覆盖真正的服务端写入，而不是在同步返回时就清掉。
        */
       let pending = null
+      let awaitSelection = false
+      let selectionPrompt = ''
       try {
         const result = command.run()
+        if (result !== null && typeof result === 'object' && result.awaitSelection === true) {
+          awaitSelection = true
+          selectionPrompt = typeof result.prompt === 'string' ? result.prompt : ''
+        }
         // 命令的 `run` 是 async：失败原文由命令层 notify，这里只兜住未处理的拒绝。
         if (result !== null && typeof result === 'object' && typeof result.then === 'function') {
           pending = Promise.resolve(result)
@@ -5262,8 +5418,13 @@ export default {
       }
       return {
         ok: true,
-        output: `已执行：${title}`,
-        close: true,
+        output: awaitSelection
+          ? selectionPrompt !== ''
+            ? selectionPrompt
+            : `${title}：等待选择…`
+          : `已执行：${title}`,
+        // 选择阶段还没结束：命令栏保持打开，让 Enter/Esc 落回会话。
+        close: awaitSelection !== true,
         executed: true,
         ...(pending === null ? {} : { pending }),
       }
@@ -5523,6 +5684,15 @@ export default {
     function cancelActiveCommand() {
       let cancelled = false
       try {
+        // P242：选择阶段先取消（零写入、恢复进入前选择）。
+        if (selectionController?.isActive?.() === true) {
+          selectionController.cancel()
+          cancelled = true
+        }
+      } catch {
+        // 选择会话已释放：Esc 仍要能清空输入
+      }
+      try {
         // P236：绘制会话优先取消（零写入），不能只清选择把橡皮筋留在画面上。
         if (drawController?.isActive?.() === true) {
           drawController.cancel()
@@ -5555,6 +5725,14 @@ export default {
      * @returns {{ok:boolean, output:string, close:boolean, executed:boolean}}
      */
     function submitCommandLine(raw) {
+      // P242：选择阶段优先解释输入（空 Enter 完成 / x 取消）；返回 null 表示
+      // 用户输入的是下一条命令，会话已静默取消，继续走普通解析。
+      if (selectionController?.isActive?.() === true) {
+        const intercepted = selectionController.submitInput(raw)
+        if (intercepted !== null && intercepted !== undefined) {
+          return { ...intercepted, close: false }
+        }
+      }
       // P236：绘制会话优先解释输入（坐标 / 空 Enter 结束 / C 闭合 / Esc 取消）。
       // dock 走自己的 beforeSubmit；这里覆盖浮层命令行与调试钩子 `commandLine.run`。
       if (drawController?.isActive?.() === true) {
@@ -6140,6 +6318,10 @@ export default {
         return selectionSummary(state.document, state.selectedIds)
       },
       selectMany: (ids) => geoSession.selectMany(Array.isArray(ids) ? ids : []),
+      // P242：命令选择会话（awaitSelection）状态与直接输入，验收/调试用。
+      commandSession: () => selectionController?.state?.() ?? null,
+      commandSessionInput: (text) => selectionController?.submitInput?.(text) ?? null,
+      commandSessionCancel: (options) => selectionController?.cancel?.(options) === true,
       selectAll: () => editActions.selectAll(),
       selectInvert: () => editActions.selectInvert(),
       selectNone: () => editActions.selectNone(),
@@ -6582,6 +6764,7 @@ export default {
       viewControlsCleanupView = null
       detachGeoOverlay()
       drawController?.dispose?.()
+      selectionController?.dispose?.()
       commandLine?.dispose?.()
       commandDockTab?.dispose?.()
       if (typeof disposeCommandDock === 'function') disposeCommandDock()
