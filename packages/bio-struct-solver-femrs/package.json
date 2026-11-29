@@ -3,7 +3,16 @@
   "version": "0.1.0",
   "private": true,
   "description": "femrs 求解器适配：分析模型 IR → femrs WASM 内核 → 带溯源的结果",
-  "license": "MIT",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "packages/bio-struct-solver-femrs"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/packages/bio-struct-solver-femrs#readme",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
   "type": "module",
   "exports": {
     ".": {
@@ -12,7 +21,11 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
   ],
   "dependencies": {
     "@zhuoju36/bio-sdk": "workspace:*",

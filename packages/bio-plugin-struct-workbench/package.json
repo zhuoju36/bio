@@ -3,7 +3,16 @@
   "version": "0.1.0",
   "private": true,
   "description": "结构工作台：编排（文档打开 / 模型检查 / 派生 / 选求解器 / 求解 / 结果缓存）+ 只读客户端面板",
-  "license": "MIT",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "packages/bio-plugin-struct-workbench"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/packages/bio-plugin-struct-workbench#readme",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
   "type": "module",
   "exports": {
     ".": {
@@ -15,7 +24,11 @@
   },
   "files": [
     "dist",
-    "client"
+    "client",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
