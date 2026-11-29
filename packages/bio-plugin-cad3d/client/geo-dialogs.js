@@ -140,6 +140,12 @@ export const GEO_TRANSFORM_DIALOG_IDS = Object.freeze({
   copy: 'bio-plugin-cad3d.geo.transform-copy',
 })
 
+/** 镜像对话框稳定 id（P211）。 */
+export const GEO_MIRROR_DIALOG_ID = 'bio-plugin-cad3d.geo.mirror'
+
+/** 阵列对话框稳定 id（P211）。 */
+export const GEO_ARRAY_DIALOG_ID = 'bio-plugin-cad3d.geo.array'
+
 /** 删除图层对话框稳定 id（P171 体验补齐：有对象时先选迁移目标层）。 */
 export const GEO_LAYER_DELETE_DIALOG_ID = 'bio-plugin-cad3d.geo.layer-delete'
 
@@ -208,6 +214,11 @@ export const GEO_DIALOG_STYLES = `
   color: var(--bio-text-dim);
   font-size: var(--bio-font-xs);
   white-space: nowrap;
+}
+/* 阵列模式切换时按模式隐藏一组字段；作者样式里的 display:grid 会压过
+   UA 的 [hidden]，必须显式写一条，否则“隐藏”只是视觉上没生效。 */
+.bio-geo-field[hidden] {
+  display: none;
 }
 .bio-geo-input,
 .bio-geo-select {
@@ -2208,6 +2219,295 @@ export function openTransformDialog(api, options = {}) {
     actionText: options.actionText ?? '变换',
     submitText,
     busyText,
+  })
+  return { ok: true, opened: true }
+}
+
+
+/* ─────────────────────────── 镜像 / 阵列对话框（P211） ─────────────────────────── */
+
+/** select 的值本来就是字符串：不要走默认的 `parseCoordinate`。 */
+function parseSelectValue(text) {
+  return typeof text === 'string' ? text : undefined
+}
+
+/** 阵列数量：必须是正整数（2.5 这种要内联报错，不能悄悄取整）。 */
+function parseArrayCount(text) {
+  const value = parseCoordinate(text)
+  if (value === undefined || !Number.isInteger(value)) return undefined
+  return value
+}
+
+const MIRROR_PLANE_OPTIONS = Object.freeze([
+  { value: 'cplane', label: '当前 CPlane' },
+  { value: 'world-xy', label: '世界 XY（法向 +Z）' },
+  { value: 'world-yz', label: '世界 YZ（法向 +X）' },
+  { value: 'world-zx', label: '世界 ZX（法向 +Y）' },
+])
+
+const MIRROR_MODE_OPTIONS = Object.freeze([
+  { value: 'copy', label: '复制（保留源对象）' },
+  { value: 'move', label: '移动（反射原对象）' },
+])
+
+const ARRAY_MODE_OPTIONS = Object.freeze([
+  { value: 'rect', label: '矩形阵列' },
+  { value: 'ring', label: '环形阵列' },
+])
+
+const ARRAY_AXIS_OPTIONS = Object.freeze([
+  { value: 'cplane', label: '当前 CPlane 法向' },
+  { value: 'x', label: '世界 X 轴' },
+  { value: 'y', label: '世界 Y 轴' },
+  { value: 'z', label: '世界 Z 轴' },
+])
+
+/** 阵列矩形/环形两组字段的归属：隐藏时仍参与解析，但只校验当前模式。 */
+const ARRAY_FIELD_MODES = Object.freeze({
+  countX: 'rect',
+  countY: 'rect',
+  countZ: 'rect',
+  spacingX: 'rect',
+  spacingY: 'rect',
+  spacingZ: 'rect',
+  count: 'ring',
+  angle: 'ring',
+  centerX: 'ring',
+  centerY: 'ring',
+  centerZ: 'ring',
+  axis: 'ring',
+})
+
+/**
+ * 打开「镜像」对话框：平面（当前 CPlane / 世界 XY/YZ/ZX）+ 模式（复制/移动）。
+ *
+ * 对话框只收集参数；平面解析、镜像纯函数与批量写入由 `index.js` 注入的
+ * `perform` 完成（它才知道当前 CPlane 与会话）。复制与移动共用同一个窗口，
+ * `data-geo-param="plane"` / `data-geo-param="mode"` 是验收的稳定选择器。
+ *
+ * @param {object} api
+ * @param {{
+ *   session: object,
+ *   cplaneLabel?: string,
+ *   selectionText?: string,
+ *   perform: (values:{plane:string, mode:string})=>Promise<object>,
+ *   onSuccess?: (result:object)=>void,
+ * }} options
+ */
+export function openMirrorDialog(api, options = {}) {
+  if (typeof options.perform !== 'function') {
+    const message = '镜像对话框缺少提交动作。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const cplaneName =
+    typeof options.cplaneLabel === 'string' && options.cplaneLabel !== ''
+      ? options.cplaneLabel
+      : '当前工作平面'
+  const fields = [
+    {
+      key: 'plane',
+      label: '镜像平面',
+      control: 'select',
+      param: 'plane',
+      value: 'cplane',
+      parse: parseSelectValue,
+      options: MIRROR_PLANE_OPTIONS.map((option) =>
+        option.value === 'cplane' ? { ...option, label: `当前 CPlane（${cplaneName}）` } : option,
+      ),
+    },
+    {
+      key: 'mode',
+      label: '模式',
+      control: 'select',
+      param: 'mode',
+      value: 'copy',
+      parse: parseSelectValue,
+      options: MIRROR_MODE_OPTIONS,
+    },
+  ]
+  const shell = openDialogShell(api, {
+    id: GEO_MIRROR_DIALOG_ID,
+    title: '镜像',
+    description: `${options.selectionText ?? '当前选择'}：关于平面反射，复制保留源对象，移动直接反射原对象。`,
+    dialogKind: 'mirror',
+    actionText: '镜像',
+    hintText:
+      '复制 = 用剪贴板克隆选中对象及依赖点后反射（一条 undo，源保留、副本选中）；' +
+      '移动 = 反射点坐标与圆/椭圆法向、拉伸向量、旋转轴、网格顶点（一条 undo）。',
+    fields,
+    submitText: '镜像',
+    busyText: '镜像中…',
+    session: options.session,
+    requireMethod: 'updateBatch',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: fields.map((field) => ({
+      key: field.key,
+      label: field.label,
+      parse: parseSelectValue,
+    })),
+    validate: (values) => {
+      if (!MIRROR_PLANE_OPTIONS.some((option) => option.value === values.plane)) {
+        return { message: '请选择一个镜像平面。', index: 0 }
+      }
+      if (!MIRROR_MODE_OPTIONS.some((option) => option.value === values.mode)) {
+        return { message: '请选择复制或移动模式。', index: 1 }
+      }
+      return null
+    },
+    perform: options.perform,
+    onSuccess: options.onSuccess,
+    actionText: '镜像',
+    submitText: '镜像',
+    busyText: '镜像中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「阵列」对话框：矩形（X/Y/Z 数量 + 间距）或环形（数量/角度/中心/轴）。
+ *
+ * 两组字段同表提交，按 `mode` 只校验/只使用当前模式的一组——隐藏字段仍会
+ * 被 `wireForm` 解析（默认值合法），因此切换模式不会把表单卡死。数量校验在
+ * 客户端就拦住（内联报错、零请求），服务端上限不重复实现。
+ *
+ * @param {object} api
+ * @param {{
+ *   session: object,
+ *   selectionText?: string,
+ *   perform: (values:object)=>Promise<object>,
+ *   onSuccess?: (result:object)=>void,
+ * }} options
+ */
+export function openArrayDialog(api, options = {}) {
+  if (typeof options.perform !== 'function') {
+    const message = '阵列对话框缺少提交动作。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const fields = [
+    {
+      key: 'mode',
+      label: '阵列模式',
+      control: 'select',
+      param: 'mode',
+      value: 'rect',
+      parse: parseSelectValue,
+      options: ARRAY_MODE_OPTIONS,
+    },
+    { key: 'countX', label: 'X 数量', param: 'countX', value: '2', parse: parseArrayCount },
+    { key: 'countY', label: 'Y 数量', param: 'countY', value: '2', parse: parseArrayCount },
+    { key: 'countZ', label: 'Z 数量', param: 'countZ', value: '1', parse: parseArrayCount },
+    { key: 'spacingX', label: 'X 间距（m）', param: 'spacingX', value: '1' },
+    { key: 'spacingY', label: 'Y 间距（m）', param: 'spacingY', value: '1' },
+    { key: 'spacingZ', label: 'Z 间距（m）', param: 'spacingZ', value: '0' },
+    { key: 'count', label: '环形数量', param: 'count', value: '4', parse: parseArrayCount },
+    { key: 'angle', label: '角度（°）', param: 'angle', value: '360' },
+    { key: 'centerX', label: '中心 X（m）', param: 'centerX', value: '0' },
+    { key: 'centerY', label: '中心 Y（m）', param: 'centerY', value: '0' },
+    { key: 'centerZ', label: '中心 Z（m）', param: 'centerZ', value: '0' },
+    {
+      key: 'axis',
+      label: '旋转轴',
+      control: 'select',
+      param: 'axis',
+      value: 'cplane',
+      parse: parseSelectValue,
+      options: ARRAY_AXIS_OPTIONS,
+    },
+  ]
+  const shell = openDialogShell(api, {
+    id: GEO_ARRAY_DIALOG_ID,
+    title: '阵列',
+    description: `${options.selectionText ?? '当前选择'}：复制模式，源对象保留；一次批量创建 = 一条 undo。`,
+    dialogKind: 'array',
+    actionText: '阵列',
+    hintText:
+      '矩形：数量 1–50/向，总数 ≤500；零位移那一份也在副本里。' +
+      '环形：数量 2–200；360° 闭合环步长 360/N，小于 360° 时首尾落在角度边界。' +
+      '所有副本进入当前图层并被选中。',
+    fields,
+    submitText: '阵列',
+    busyText: '阵列中…',
+    session: options.session,
+    requireMethod: 'createBatch',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  const fieldIndexOf = new Map(fields.map((field, index) => [field.key, index]))
+  const modeInputIndex = fieldIndexOf.get('mode')
+  const modeInput = shell.inputs[modeInputIndex]
+  const applyMode = (mode) => {
+    for (const field of fields) {
+      const group = ARRAY_FIELD_MODES[field.key]
+      if (group === undefined) continue
+      const input = shell.inputs[fieldIndexOf.get(field.key)]
+      const wrapper = input?.parentElement
+      if (wrapper !== null && wrapper !== undefined) wrapper.hidden = mode !== group
+    }
+  }
+  applyMode(modeInput?.value ?? 'rect')
+  modeInput?.addEventListener('change', () => {
+    applyMode(modeInput.value)
+    shell.error.hidden = true
+  })
+
+  wireForm(api, shell, {
+    fields: fields.map((field) => ({
+      key: field.key,
+      label: field.label,
+      parse: field.parse ?? parseCoordinate,
+    })),
+    validate: (values) => {
+      if (!ARRAY_MODE_OPTIONS.some((option) => option.value === values.mode)) {
+        return { message: '请选择矩形或环形阵列。', index: fieldIndexOf.get('mode') }
+      }
+      if (values.mode === 'rect') {
+        for (const key of ['countX', 'countY', 'countZ']) {
+          const value = values[key]
+          if (!Number.isInteger(value) || value < 1 || value > 50) {
+            return {
+              message: `${fields[fieldIndexOf.get(key)].label}须为 1–50 的整数。`,
+              index: fieldIndexOf.get(key),
+            }
+          }
+        }
+        const total = values.countX * values.countY * values.countZ
+        if (total > 500) {
+          return {
+            message: `阵列总数 ${total} 超过上限 500；请减少某一方向的数量。`,
+            index: fieldIndexOf.get('countX'),
+          }
+        }
+        return null
+      }
+      if (!Number.isInteger(values.count) || values.count < 2 || values.count > 200) {
+        return {
+          message: '环形数量须为 2–200 的整数。',
+          index: fieldIndexOf.get('count'),
+        }
+      }
+      if (values.angle < 0 || values.angle > 360) {
+        return {
+          message: '环形角度须在 0–360 度之间。',
+          index: fieldIndexOf.get('angle'),
+        }
+      }
+      if (!ARRAY_AXIS_OPTIONS.some((option) => option.value === values.axis)) {
+        return { message: '请选择旋转轴。', index: fieldIndexOf.get('axis') }
+      }
+      return null
+    },
+    perform: options.perform,
+    onSuccess: options.onSuccess,
+    actionText: '阵列',
+    submitText: '阵列',
+    busyText: '阵列中…',
   })
   return { ok: true, opened: true }
 }
