@@ -18,11 +18,13 @@ import {
   RIGHT_CPLANE,
   TOP_CPLANE,
   WORLD_CPLANE,
+  cplaneDetailText,
   cplaneFromPoints,
   cplaneGridSegments,
   cplaneLabel,
   cplaneStatusText,
   cplaneToWorld,
+  isCPlaneLike,
   normalizeCPlane,
   pickRayToCPlane,
   projectPointToCPlane,
@@ -242,4 +244,79 @@ test('cplaneLabel / cplaneStatusText：预设名、Top 与 World 区分、自定
 
   // 名字与轴不一致时以轴为准。
   assert.equal(cplaneLabel({ ...FRONT_CPLANE, name: 'World XY' }), 'Front')
+})
+
+test('isCPlaneLike：只认 origin/xAxis/yAxis 有限的平面描述', () => {
+  assert.equal(isCPlaneLike(WORLD_CPLANE), true)
+  assert.equal(isCPlaneLike({ origin: { x: 0, y: 0, z: 0 }, xAxis: [1, 0, 0], yAxis: [0, 1, 0] }), true)
+  // normal 存坏不影响判断：它永远由右手系重算。
+  assert.equal(isCPlaneLike({ origin: [0, 0, 0], xAxis: [1, 0, 0], yAxis: [0, 1, 0], normal: null }), true)
+
+  assert.equal(isCPlaneLike(null), false)
+  assert.equal(isCPlaneLike(undefined), false)
+  assert.equal(isCPlaneLike('plane'), false)
+  assert.equal(isCPlaneLike({}), false)
+  assert.equal(isCPlaneLike({ origin: [0, 0, 0], xAxis: [1, 0, 0] }), false)
+  assert.equal(isCPlaneLike({ origin: [0, 0, NaN], xAxis: [1, 0, 0], yAxis: [0, 1, 0] }), false)
+  assert.equal(isCPlaneLike({ origin: [0, 0], xAxis: [1, 0, 0], yAxis: [0, 1, 0] }), false)
+})
+
+test('cplaneLabel/cplaneStatusText：命名平面显示保存名，预设优先', () => {
+  const custom = cplaneFromPoints([0, 0, 0], [1, 1, 0], [-1, 1, 0]).cplane
+  assert.equal(cplaneLabel(custom, '斜屋面'), '自定义（斜屋面）')
+  assert.equal(cplaneStatusText(custom, '斜屋面'), '工作平面：自定义（斜屋面）')
+  // 名称首尾空白被 trim；空串/非字符串退回「自定义」。
+  assert.equal(cplaneLabel(custom, '  斜屋面  '), '自定义（斜屋面）')
+  assert.equal(cplaneLabel(custom, ''), '自定义')
+  assert.equal(cplaneLabel(custom, null), '自定义')
+  assert.equal(cplaneLabel(custom, 42), '自定义')
+
+  // 预设方向仍然说预设：保存名不能把 World 冒充成自定义平面。
+  assert.equal(cplaneLabel(WORLD_CPLANE, '基准'), 'World XY')
+  assert.equal(cplaneLabel(TOP_CPLANE, '基准'), 'Top')
+  assert.equal(cplaneLabel(FRONT_CPLANE, '基准'), 'Front')
+  assert.equal(cplaneLabel(RIGHT_CPLANE, '基准'), 'Right')
+  assert.equal(cplaneStatusText(FRONT_CPLANE, '基准'), '工作平面：Front')
+})
+
+test('cplaneDetailText：原点/X/Y/法向数字可读，畸形输入回退 World', () => {
+  const text = cplaneDetailText(WORLD_CPLANE)
+  assert.match(text, /原点 \(0, 0, 0\)/)
+  assert.match(text, /X \(1, 0, 0\)/)
+  assert.match(text, /Y \(0, 1, 0\)/)
+  assert.match(text, /法向 \(0, 0, 1\)/)
+
+  // 斜平面保留 6 位有效显示；-0 归一成 0。
+  const tilted = cplaneFromPoints([1, 2, 3], [2, 2, 3], [1, 3, 4]).cplane
+  const tiltedText = cplaneDetailText(tilted)
+  assert.match(tiltedText, /原点 \(1, 2, 3\)/)
+  assert.match(tiltedText, /法向 \(0, -0\.707107, 0\.707107\)/)
+  // -0 归一成 0：状态栏/提示里不出现 "-0"。
+  const zero = cplaneDetailText({ ...WORLD_CPLANE, origin: [-0, 0, -0] })
+  assert.match(zero, /原点 \(0, 0, 0\)/)
+  assert.equal(cplaneDetailText(null), cplaneDetailText(normalizeCPlane(undefined)))
+})
+
+test('三点构造补强：定义点落面（w=0）、极小夹角判共线', () => {
+  const built = cplaneFromPoints([1, 2, 3], [4, 2, 5], [1, 5, 3])
+  assert.equal(built.ok, true)
+  for (const point of [
+    [1, 2, 3],
+    [4, 2, 5],
+    [1, 5, 3],
+  ]) {
+    const projected = projectPointToCPlane(built.cplane, point)
+    near(projected.w, 0, 1e-9)
+    nearPoint(projected.point, point, 1e-9)
+  }
+
+  // 方向点与原点相距 1e-12（数值退化）必须报重合，不能构造出噪声法向。
+  const tiny = cplaneFromPoints([0, 0, 0], [1e-12, 0, 0], [0, 1, 0])
+  assert.equal(tiny.ok, false)
+  assert.match(tiny.message, /重合/)
+
+  // 第三点几乎在 X 轴上（1e-12 的偏离）仍按共线处理。
+  const almost = cplaneFromPoints([0, 0, 0], [1, 0, 0], [2, 1e-12, 0])
+  assert.equal(almost.ok, false)
+  assert.match(almost.message, /共线/)
 })

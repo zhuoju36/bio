@@ -369,25 +369,81 @@ function samePlane(a, b) {
 }
 
 /**
+ * 平面描述是否具备三点构造所需的最小字段（origin / xAxis / yAxis 都是有限向量）。
+ *
+ * 存储层读 localStorage 时用：坏条目必须**跳过而不让整份列表读不出来**。
+ * `normal` 不参与判断——它永远由右手系重算，存坏了也能修回来。
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function isCPlaneLike(value) {
+  if (value === null || typeof value !== 'object') return false
+  return (
+    readVec(value.origin) !== null &&
+    readVec(value.xAxis) !== null &&
+    readVec(value.yAxis) !== null
+  )
+}
+
+/**
  * 状态栏用的平面名：方向与某个预设一致就用预设名，否则「自定义」。
  *
  * 先比方向再比名字，避免外部把 Front 的轴配上 `name:'World XY'` 时状态栏
  * 撒谎；World XY 与 Top 同轴，只能靠名字区分。
  *
+ * `savedName` 是「命名保存」的名字：只在平面**不是预设方向**时参与显示
+ * （`自定义（斜屋面）`）。预设方向仍然显示 World/Top/Front/Right——用户
+ * 从命名平面加载回来的如果就是预设，状态栏必须说预设，不能拿保存名冒充
+ * 一个自定义平面。
+ *
  * @param {unknown} plane
- * @returns {'World XY' | 'Top' | 'Front' | 'Right' | '自定义'}
+ * @param {unknown} [savedName]
+ * @returns {string}
  */
-export function cplaneLabel(plane) {
+export function cplaneLabel(plane, savedName) {
   const cplane = normalizeCPlane(plane)
   if (samePlane(cplane, FRONT_CPLANE)) return 'Front'
   if (samePlane(cplane, RIGHT_CPLANE)) return 'Right'
   if (samePlane(cplane, WORLD_CPLANE)) {
     return cplane.name === 'Top' ? 'Top' : 'World XY'
   }
-  return '自定义'
+  const name = typeof savedName === 'string' ? savedName.trim() : ''
+  return name === '' ? '自定义' : `自定义（${name}）`
 }
 
-/** 状态栏文案：「工作平面：World XY」；命令/调试钩子共用同一句。 */
-export function cplaneStatusText(plane) {
-  return `工作平面：${cplaneLabel(plane)}`
+/** 状态栏文案：「工作平面：World XY」；命令/调试钩子/保存加载共用同一句。 */
+export function cplaneStatusText(plane, savedName) {
+  return `工作平面：${cplaneLabel(plane, savedName)}`
+}
+
+/** 数值格式化：最多 6 位小数，去掉 -0，供提示/对话框显示。 */
+function formatPlaneNumber(value) {
+  if (!Number.isFinite(value)) return '0'
+  const rounded = Number(value.toFixed(6))
+  return String(Object.is(rounded, -0) ? 0 : rounded)
+}
+
+/** 向量格式化为 `(x, y, z)`。 */
+function formatPlaneVector(vector) {
+  return `(${vector.map(formatPlaneNumber).join(', ')})`
+}
+
+/**
+ * 工作平面的一句话详情：原点 / X / Y / 法向。
+ *
+ * 三点设置成功后 notify 与保存对话框共用这一句——两处各自拼字符串必然漂移，
+ * 所以统一收在纯函数层。
+ *
+ * @param {unknown} plane
+ * @returns {string}
+ */
+export function cplaneDetailText(plane) {
+  const cplane = normalizeCPlane(plane)
+  return (
+    `原点 ${formatPlaneVector(cplane.origin)}；` +
+    `X ${formatPlaneVector(cplane.xAxis)}；` +
+    `Y ${formatPlaneVector(cplane.yAxis)}；` +
+    `法向 ${formatPlaneVector(cplane.normal)}`
+  )
 }
