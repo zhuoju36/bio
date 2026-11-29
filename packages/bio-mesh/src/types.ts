@@ -101,6 +101,60 @@ export type MeshFormat = (typeof MESH_FORMATS)[number]
 export const MESH_BOOLEAN_OPS = ['union', 'difference', 'intersection'] as const
 export type MeshBooleanOp = (typeof MESH_BOOLEAN_OPS)[number]
 
+/**
+ * 切割/修剪平面（M3/P250）：世界坐标（米），`origin` 是平面上一点、`normal` 是
+ * 有向法线（内部单位化）。
+ *
+ * 用「点 + 法线」而不是四点/三点：网格切割只需要把三角形按有符号距离分成两侧，
+ * 法线方向就是 `positive` 侧；用户界面从当前工作平面（CPlane + offset）构造。
+ */
+export interface MeshPlane {
+  readonly origin: Vec3
+  readonly normal: Vec3
+}
+
+/** 平面修剪保留侧：法线正向（positive）或反向（negative）。 */
+export const MESH_KEEP_SIDES = ['positive', 'negative'] as const
+export type MeshKeepSide = (typeof MESH_KEEP_SIDES)[number]
+
+/**
+ * 水密检查（M3/P250）。
+ *
+ * 「水密」比「流形」更严：流形只要求每条边恰好 2 面且朝向一致；水密还要求
+ * **没有边界边**（每条边都有 2 个面），即闭合实体。布尔结果应当是水密的；
+ * 平面切割/修剪默认不封口，会如实报告 `watertight=false` 与边界边数，而不是
+ * 把「切开了」说成「坏了」。
+ */
+export interface MeshWatertightCheck {
+  /** 每条边恰好 2 个面且朝向一致。 */
+  readonly manifold: boolean
+  /** 只被 1 个三角形使用的边数。 */
+  readonly boundaryEdges: number
+  /** 被 3 个及以上三角形使用（或自环）的边数。 */
+  readonly nonManifoldEdges: number
+  /** `manifold && boundaryEdges === 0 && nonManifoldEdges === 0`。 */
+  readonly watertight: boolean
+}
+
+/** 布尔统计（M3/P250）：输入面数、结果面数与结果水密检查。 */
+export interface MeshBooleanStats {
+  readonly op: MeshBooleanOp
+  /** 两个输入的三角数（顺序与 `a` / `b` 一致）。 */
+  readonly beforeTriangles: readonly [number, number]
+  readonly afterTriangles: number
+  readonly watertight: MeshWatertightCheck
+}
+
+/**
+ * 布尔结果（M3/P250）：新 meshId + 概要 + 统计。与 M1/M2 的「产新网格」返回值
+ * 同形，输入网格保留，调用方自己 dispose。
+ */
+export interface MeshBooleanResult {
+  readonly meshId: MeshId
+  readonly info: MeshInfo
+  readonly stats: MeshBooleanStats
+}
+
 /** 网格概要（建网格 / 布尔 / 减面 / 导入时返回）。 */
 export interface MeshInfo {
   readonly meshId: MeshId
@@ -310,6 +364,161 @@ export interface MeshExportResult {
   readonly filename: string
 }
 
+/* ─────────────────────── M3/P250：切割 / 修剪 / 合并 / 边线 ─────────────────────── */
+
+/** 平面切割参数（M3/P250）。 */
+export interface MeshSplitOptions {
+  /**
+   * 是否给切割边封口（两侧各补一个平面盖）。缺省 `false`：与 Rhino 的
+   * MeshSplit 一致，切开就是两个开口壳；用户要水密实体时显式开 `true`。
+   */
+  readonly cap?: boolean
+  /** 顶点焊接容差（米），缺省 0 = 只合并坐标完全相同的点。 */
+  readonly tolerance?: number
+}
+
+/** 一次平面切割的统计。 */
+export interface MeshSplitStats {
+  readonly inputTriangles: number
+  readonly positiveTriangles: number
+  readonly negativeTriangles: number
+  /** 输入中至少有部分落在正/负侧的三角形数（完全在另一侧的才算被切掉）。 */
+  readonly positiveSourceTriangles: number
+  readonly negativeSourceTriangles: number
+  /** 切割平面上的唯一线段数（= 切口边数）。 */
+  readonly cutEdges: number
+  /** 切割平面上的唯一交点（新顶点）数，两侧合计一份。 */
+  readonly cutVertices: number
+  /** 实际封口的边界环数（两侧合计；`cap:false` 时为 0）。 */
+  readonly cappedLoops: number
+  readonly positive: MeshWatertightCheck
+  readonly negative: MeshWatertightCheck
+}
+
+/**
+ * 平面切割的纯函数结果（两个**新**网格）。
+ *
+ * 契约层（`MeshKernel.split`）再把它存进会话并换成两个 `MeshInfo`；纯函数不
+ * 产生 id，测试可以直接对几何断言。
+ */
+export interface MeshSplitOutcome {
+  readonly positive: MeshData
+  readonly negative: MeshData
+  readonly stats: MeshSplitStats
+}
+
+/** 内核切割结果：两个新网格的概要 + 统计。输入网格保留。 */
+export interface MeshSplitResult {
+  readonly positive: MeshInfo
+  readonly negative: MeshInfo
+  readonly stats: MeshSplitStats
+}
+
+/** 平面修剪参数：保留法线正向或反向。 */
+export interface MeshTrimPlaneOptions {
+  /** 保留侧，缺省 `positive`。 */
+  readonly keepSide?: MeshKeepSide
+  /** 是否封口（只封切割平面上的边界环），缺省 `false`。 */
+  readonly cap?: boolean
+  /** 顶点焊接容差（米），缺省 0。 */
+  readonly tolerance?: number
+}
+
+/**
+ * 闭合边界环（M3/P250）：世界坐标折线，`closed:true` 时首尾自动相连。
+ *
+ * 用于「按边界修剪」：把闭合折线沿其最佳拟合平面法向拉伸成棱柱切割体，再用
+ * 实体布尔取交集/差集。折线必须在平面上（三维折线会先投影到最佳拟合平面，
+ * 非平面折线的投影误差在统计里不隐藏——见文档限制）。
+ */
+export interface MeshCurveBoundary {
+  readonly points: readonly Vec3[]
+  readonly closed: boolean
+}
+
+/** 按边界修剪参数：保留边界投影内部或外部。 */
+export interface MeshTrimBoundaryOptions {
+  /** `true`（缺省）= 保留边界棱柱内部；`false` = 保留外部。 */
+  readonly keepInside?: boolean
+}
+
+/** 按平面修剪：`mode` 缺省 `plane`。 */
+export type MeshTrimOptions =
+  | ({ readonly mode?: 'plane'; readonly plane: MeshPlane } & MeshTrimPlaneOptions)
+  | ({ readonly mode: 'boundary'; readonly boundary: MeshCurveBoundary } & MeshTrimBoundaryOptions)
+
+/** 一次修剪的统计（M3/P250）。 */
+export interface MeshTrimStats {
+  readonly mode: 'plane' | 'boundary'
+  /** 平面模式是 `positive` / `negative`；边界模式是 `inside` / `outside`。 */
+  readonly keepSide: MeshKeepSide | 'inside' | 'outside'
+  readonly beforeTriangles: number
+  readonly afterTriangles: number
+  /** 完全落在被丢弃一侧的输入三角形数。 */
+  readonly removedTriangles: number
+  /** 平面模式的切口边数；边界模式为 0（布尔切割由 manifold 负责）。 */
+  readonly cutEdges: number
+  /** 封口补上的边界环数（平面模式 `cap:true` 时可能 >0）。 */
+  readonly cappedLoops: number
+  readonly watertight: MeshWatertightCheck
+}
+
+/** 修剪结果：新 meshId + 概要 + 统计。输入网格保留。 */
+export interface MeshTrimResult {
+  readonly meshId: MeshId
+  readonly info: MeshInfo
+  readonly stats: MeshTrimStats
+}
+
+/** 合并（Join）参数。 */
+export interface MeshJoinOptions {
+  /** 顶点焊接容差（米），缺省 0 = 只合并坐标完全相同的点。 */
+  readonly tolerance?: number
+}
+
+/** 一次合并的统计。 */
+export interface MeshJoinStats {
+  readonly inputMeshes: number
+  readonly inputVertices: number
+  readonly inputTriangles: number
+  readonly outputVertices: number
+  readonly outputTriangles: number
+  /** 因重合而合并掉的顶点数。 */
+  readonly weldedVertices: number
+  readonly watertight: MeshWatertightCheck
+}
+
+/** 合并结果：新 meshId + 概要 + 统计。输入网格全部保留。 */
+export interface MeshJoinResult {
+  readonly meshId: MeshId
+  readonly info: MeshInfo
+  readonly stats: MeshJoinStats
+}
+
+/** 边线提取参数（M3/P250）。 */
+export interface MeshEdgeExtractionOptions {
+  /** 是否提取边界边，缺省 `true`。 */
+  readonly boundary?: boolean
+  /** 是否提取特征边（二面角超过阈值），缺省 `true`。 */
+  readonly feature?: boolean
+  /** 特征角阈值（度），`(0,180]`，缺省 30（与 Unweld 同口径）。 */
+  readonly angleDeg?: number
+}
+
+/** 提取出的一条世界坐标边线。 */
+export interface MeshEdgeLine {
+  readonly kind: 'boundary' | 'feature'
+  readonly points: readonly Vec3[]
+  readonly closed: boolean
+}
+
+/** 边线提取结果（只读，不产生新网格）。 */
+export interface MeshEdgeExtraction {
+  readonly boundaryEdges: number
+  readonly featureEdges: number
+  readonly lines: readonly MeshEdgeLine[]
+}
+
 /**
  * 网格内核（SPI）。
  *
@@ -335,7 +544,37 @@ export interface MeshKernel {
    * 布尔与减面才要求流形。
    */
   createMesh(mesh: MeshData): Promise<MeshInfo>
-  boolean(op: MeshBooleanOp, a: MeshId, b: MeshId): Promise<MeshInfo>
+  /**
+   * 实体布尔（union / difference / intersection）。产生**新** id，两个输入
+   * 网格都保留；结果附带 `MeshBooleanStats`（输入/结果面数 + 水密检查）。
+   */
+  boolean(op: MeshBooleanOp, a: MeshId, b: MeshId): Promise<MeshBooleanResult>
+  /**
+   * 按平面把网格切成两侧（M3/P250）。产生**两个**新 id，输入保留。
+   *
+   * 纯函数切割不要求输入是闭合流形（开放网格也能切）；默认不封口，结果是否
+   * 水密由 `stats.positive/negative` 如实报告。`cap:true` 只封切割平面上的
+   * 边界环，不动输入本身已有的洞。
+   */
+  split(id: MeshId, plane: MeshPlane, options?: MeshSplitOptions): Promise<MeshSplitResult>
+  /**
+   * 修剪（M3/P250）：按平面保留一侧，或按闭合边界环（拉伸成棱柱）取内/外。
+   *
+   * 平面模式走纯函数切割（不要求闭合）；边界模式复用 manifold 实体布尔，
+   * 要求输入与边界棱柱都是闭合流形，否则 `mesh-not-manifold`。产生**新** id，
+   * 输入保留。
+   */
+  trim(id: MeshId, options: MeshTrimOptions): Promise<MeshTrimResult>
+  /**
+   * 合并多个网格（M3/P250 Join/Weld）：按 `tolerance` 焊接重合顶点后串成一个
+   * 网格。产生**新** id，全部输入保留。至少 2 个互不相同的 meshId。
+   */
+  join(ids: readonly MeshId[], options?: MeshJoinOptions): Promise<MeshJoinResult>
+  /**
+   * 只读提取边线（M3/P250 ExtractEdges）：边界环与特征边折线（世界坐标）。
+   * 不产生新网格；回给 UI 建 polyline / 导出。
+   */
+  extractEdges(id: MeshId, options?: MeshEdgeExtractionOptions): Promise<MeshEdgeExtraction>
   /**
    * 减面（meshoptimizer）：按比例或**目标面数**减三角数。源网格保留。
    *

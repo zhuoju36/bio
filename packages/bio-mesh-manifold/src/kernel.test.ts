@@ -117,18 +117,26 @@ describe('manifold-3d 内核：布尔', () => {
     const union = await kernel.boolean('union', a.meshId, b.meshId)
     const intersection = await kernel.boolean('intersection', a.meshId, b.meshId)
 
-    close(difference.volume, 0.5)
-    close(union.volume, 1.5)
-    close(intersection.volume, 0.5)
-    assert.ok(difference.triangleCount > 0)
-    assert.ok(union.triangleCount > 0)
-    assert.ok(intersection.triangleCount > 0)
-    assert.equal(difference.manifold, true)
-    assert.equal(union.manifold, true)
-    assert.equal(intersection.manifold, true)
+    close(difference.info.volume, 0.5)
+    close(union.info.volume, 1.5)
+    close(intersection.info.volume, 0.5)
+    assert.ok(difference.info.triangleCount > 0)
+    assert.ok(union.info.triangleCount > 0)
+    assert.ok(intersection.info.triangleCount > 0)
+    assert.equal(difference.info.manifold, true)
+    assert.equal(union.info.manifold, true)
+    assert.equal(intersection.info.manifold, true)
     // 差集是 0.5×1×1 的长方体：12 个三角形、面积 4。
-    assert.equal(difference.triangleCount, 12)
-    close(difference.area, 4)
+    assert.equal(difference.info.triangleCount, 12)
+    close(difference.info.area, 4)
+    // M3/P250：布尔结果带统计，输入面数与结果水密检查都能直接回显。
+    assert.deepEqual(difference.stats.beforeTriangles, [12, 12])
+    assert.equal(difference.stats.op, 'difference')
+    assert.equal(difference.stats.afterTriangles, difference.info.triangleCount)
+    assert.equal(difference.stats.watertight.watertight, true)
+    assert.equal(difference.stats.watertight.boundaryEdges, 0)
+    assert.equal(union.stats.watertight.watertight, true)
+    assert.equal(intersection.stats.watertight.watertight, true)
     // 输入保留：还能再量。
     close((await kernel.measure(a.meshId)).volume, 1)
     close((await kernel.measure(b.meshId)).volume, 1)
@@ -156,6 +164,195 @@ describe('manifold-3d 内核：布尔', () => {
     )
     await expectKernelError('mesh-not-found', () =>
       kernel.boolean('union', cube.meshId, 'mesh-99999'),
+    )
+  })
+})
+
+describe('manifold-3d 内核：M3 切割 / 修剪 / 合并 / 边线', () => {
+  test('split：立方体 z=0.5 切成两个新 id，输入保留；cap 后两侧水密', async () => {
+    const cube = await kernel.createMesh(unitCube())
+    const result = await kernel.split(cube.meshId, {
+      origin: [0, 0, 0.5],
+      normal: [0, 0, 1],
+    })
+    assert.notEqual(result.positive.meshId, cube.meshId)
+    assert.notEqual(result.negative.meshId, result.positive.meshId)
+    assert.equal(result.stats.inputTriangles, 12)
+    assert.equal(result.stats.positive.watertight, false)
+    const positive = await kernel.readMesh(result.positive.meshId)
+    const negative = await kernel.readMesh(result.negative.meshId)
+    assert.ok(positive.indices.length > 0)
+    assert.ok(negative.indices.length > 0)
+    close((await kernel.measure(cube.meshId)).volume, 1, 1e-9)
+    // 再切一次（cap）得到两个水密半块，体积各 0.5。
+    const capped = await kernel.split(
+      cube.meshId,
+      { origin: [0, 0, 0.5], normal: [0, 0, 1] },
+      { cap: true },
+    )
+    assert.equal(capped.stats.positive.watertight, true)
+    assert.equal(capped.stats.negative.watertight, true)
+    close(capped.positive.volume, 0.5, 1e-6)
+    close(capped.negative.volume, 0.5, 1e-6)
+  })
+
+  test('trim 平面：保留正侧不封口（开放）；封口后是 0.5 m³ 水密实体', async () => {
+    const cube = await kernel.createMesh(unitCube())
+    const open = await kernel.trim(cube.meshId, {
+      plane: { origin: [0, 0, 0.5], normal: [0, 0, 1] },
+    })
+    assert.equal(open.stats.mode, 'plane')
+    assert.equal(open.stats.keepSide, 'positive')
+    assert.equal(open.stats.watertight.watertight, false)
+    assert.equal(open.info.triangleCount, open.stats.afterTriangles)
+    const openMesh = await kernel.readMesh(open.meshId)
+    assert.deepEqual(computeBounds(openMesh)?.min, [0, 0, 0.5])
+    const capped = await kernel.trim(cube.meshId, {
+      plane: { origin: [0, 0, 0.5], normal: [0, 0, 1] },
+      keepSide: 'negative',
+      cap: true,
+    })
+    assert.equal(capped.stats.keepSide, 'negative')
+    assert.equal(capped.stats.cappedLoops, 1)
+    assert.equal(capped.stats.watertight.watertight, true)
+    close(capped.info.volume, 0.5, 1e-6)
+  })
+
+  test('trim 边界：闭合矩形拉伸成棱柱，按内部/外部取半个立方体', async () => {
+    const cube = await kernel.createMesh(unitCube())
+    const boundary = {
+      closed: true,
+      points: [
+        [0, 0, 0],
+        [0.5, 0, 0],
+        [0.5, 1, 0],
+        [0, 1, 0],
+      ] as const,
+    }
+    const inside = await kernel.trim(cube.meshId, {
+      mode: 'boundary',
+      boundary,
+      keepInside: true,
+    })
+    assert.equal(inside.stats.mode, 'boundary')
+    assert.equal(inside.stats.keepSide, 'inside')
+    assert.equal(inside.stats.watertight.watertight, true)
+    close(inside.info.volume, 0.5, 1e-6)
+    const insideMesh = await kernel.readMesh(inside.meshId)
+    close(computeBounds(insideMesh)?.max[0] ?? Number.NaN, 0.5)
+
+    const outside = await kernel.trim(cube.meshId, {
+      mode: 'boundary',
+      boundary,
+      keepInside: false,
+    })
+    assert.equal(outside.stats.keepSide, 'outside')
+    assert.equal(outside.stats.watertight.watertight, true)
+    close(outside.info.volume, 0.5, 1e-6)
+    close((await kernel.measure(cube.meshId)).volume, 1, 1e-9)
+  })
+
+  test('trim 边界：开口网格/非闭合折线显式拒绝', async () => {
+    const open = await kernel.createMesh(openCube())
+    await expectKernelError('mesh-not-manifold', () =>
+      kernel.trim(open.meshId, {
+        mode: 'boundary',
+        boundary: {
+          closed: true,
+          points: [
+            [0, 0, 0],
+            [0.5, 0, 0],
+            [0.5, 1, 0],
+            [0, 1, 0],
+          ],
+        },
+      }),
+    )
+    const cube = await kernel.createMesh(unitCube())
+    const error = await expectKernelError('mesh-invalid-parameter', () =>
+      kernel.trim(cube.meshId, {
+        mode: 'boundary',
+        boundary: {
+          closed: false,
+          points: [
+            [0, 0, 0],
+            [0.5, 0, 0],
+            [0.5, 1, 0],
+          ],
+        },
+      }),
+    )
+    assert.equal(error.field, 'boundary.closed')
+  })
+
+  test('trim 平面参数错误 / 不存在 id 显式拒绝', async () => {
+    const cube = await kernel.createMesh(unitCube())
+    await expectKernelError('mesh-invalid-parameter', () =>
+      kernel.trim(cube.meshId, {
+        plane: { origin: [0, 0, 0], normal: [0, 0, 0] },
+      }),
+    )
+    await expectKernelError('mesh-not-found', () =>
+      kernel.trim('mesh-99999', {
+        plane: { origin: [0, 0, 0.5], normal: [0, 0, 1] },
+      }),
+    )
+  })
+
+  test('join：两个分离立方体合成 24 三角、体积 2、水密；输入保留', async () => {
+    const first = await kernel.createMesh(unitCube())
+    const second = await kernel.createMesh(unitCube([2, 0, 0]))
+    const joined = await kernel.join([first.meshId, second.meshId])
+    assert.equal(joined.stats.inputMeshes, 2)
+    assert.equal(joined.stats.outputTriangles, 24)
+    assert.equal(joined.stats.weldedVertices, 0)
+    assert.equal(joined.stats.watertight.watertight, true)
+    close(joined.info.volume, 2, 1e-6)
+    close((await kernel.measure(first.meshId)).volume, 1, 1e-9)
+    close((await kernel.measure(second.meshId)).volume, 1, 1e-9)
+
+    await expectKernelError('mesh-invalid-parameter', () => kernel.join([first.meshId]))
+    await expectKernelError('mesh-invalid-parameter', () =>
+      kernel.join([first.meshId, first.meshId]),
+    )
+    await expectKernelError('mesh-not-found', () =>
+      kernel.join([first.meshId, 'mesh-99999']),
+    )
+  })
+
+  test('join 容差焊接共享面：非流形如实报告，不假装成功', async () => {
+    const first = await kernel.createMesh(unitCube())
+    const second = await kernel.createMesh(unitCube([1, 0, 0]))
+    const joined = await kernel.join([first.meshId, second.meshId])
+    assert.equal(joined.stats.weldedVertices, 4)
+    assert.equal(joined.stats.outputVertices, 12)
+    assert.equal(joined.stats.watertight.watertight, false)
+    assert.ok(joined.stats.watertight.nonManifoldEdges >= 4)
+  })
+
+  test('extractEdges：立方体 12 条特征边；开口立方体 3 条边界边', async () => {
+    const cube = await kernel.createMesh(unitCube())
+    const edges = await kernel.extractEdges(cube.meshId)
+    assert.equal(edges.boundaryEdges, 0)
+    assert.equal(edges.featureEdges, 12)
+    assert.ok(edges.lines.length > 0)
+    assert.ok(edges.lines.every((line) => line.kind === 'feature'))
+
+    const open = await kernel.createMesh(openCube())
+    const openEdges = await kernel.extractEdges(open.meshId)
+    assert.equal(openEdges.boundaryEdges, 3)
+    assert.ok(openEdges.lines.some((line) => line.kind === 'boundary'))
+    // 只读：不产生新网格、不改输入。
+    assert.equal((await kernel.measure(cube.meshId)).triangleCount, 12)
+  })
+
+  test('边线/切割参数畸形输入不抛 TypeError', async () => {
+    const cube = await kernel.createMesh(unitCube())
+    await expectKernelError('mesh-invalid-parameter', () =>
+      kernel.extractEdges(cube.meshId, { boundary: false, feature: false }),
+    )
+    await expectKernelError('mesh-invalid-parameter', () =>
+      kernel.split(cube.meshId, { origin: [0, 0, 0], normal: [0, 0, 0] }),
     )
   })
 })
