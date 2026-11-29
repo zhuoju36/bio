@@ -456,8 +456,9 @@ const DRAFT_FIXTURES = {
  *
  * 选择放在模块顶层（TLA）而不是放进工厂：服务端只有一份内核实例要交给
  * shape/surface/curve/brep 四个服务，先定后端再构造，避免"先建 wasm 客户端、
- * 再发现配置要 native"的两套状态。K1 的原生 RPC 未实现，所以 native 分支
- * 目前只会以明确错误退出——这正是"不静默回退"。
+ * 再发现配置要 native"的两套状态。K2 已有 sidecar 传输与最小几何，但完整
+ * SolidKernel 适配在 K3，所以 native 分支仍以明确错误退出——这正是"不静默
+ * 回退"。
  */
 const geometrySelection = await selectGeometryKernel().catch((error: unknown) => {
   const failure = asSolidError(error)
@@ -466,8 +467,8 @@ const geometrySelection = await selectGeometryKernel().catch((error: unknown) =>
 })
 if (geometrySelection.backend === 'native') {
   console.error(
-    '[bio-demo] 已选中原生 OCCT 后端，但 K1 尚未接入 RPC（K2）；' +
-      '为避免静默回退到 wasm，服务退出。',
+    '[bio-demo] 已选中原生 OCCT 后端，但 K2 只实现最小几何、完整 SolidKernel 在 K3；' +
+      '为避免静默回退到 wasm，服务退出。最小几何验证请直接用 @zhuoju36/bio-occt-native。',
   )
   process.exit(1)
 }

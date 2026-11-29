@@ -122,24 +122,32 @@ export async function selectGeometryKernel(
   })
   const probed = await nativeFactory.probe()
 
-  if (probed.ok) {
+  // `native` 显式指定时尊重配置（工厂 create 会就 K3 的契约缺口给出明确错误）；
+  // `auto` 不能选一个还跑不了完整 SolidKernel 的后端：K2 的 sidecar 只报
+  // `contract:'minimal'`，此时继续用 wasm，并把原因写进 reason。
+  if (probed.ok && (runtime === 'native' || probed.contract !== 'minimal')) {
     return {
       runtime,
       backend: 'native',
       factory: nativeFactory,
       reason:
         `${GEOMETRY_RUNTIME_ENV}=${runtime}：原生后端探测通过` +
-        (probed.occtVersion === undefined ? '' : `（${probed.occtVersion}）`),
+        (probed.occtVersion === undefined ? '' : `（${probed.occtVersion}）`) +
+        (probed.contract === 'minimal' ? '（K2 最小几何；完整 SolidKernel 在 K3）' : ''),
     }
   }
 
   if (runtime === 'auto') {
+    const detail =
+      probed.ok
+        ? 'sidecar 可握手，但 K2 只实现最小几何（完整 SolidKernel 在 K3）'
+        : `原生后端不可用（${probed.reason ?? '原因未知'}）`
     return {
       runtime,
       backend: 'wasm',
       factory: new SolidKernelClientFactory(wasmOptions),
       reason:
-        `${GEOMETRY_RUNTIME_ENV}=auto：原生后端不可用（${probed.reason ?? '原因未知'}），` +
+        `${GEOMETRY_RUNTIME_ENV}=auto：${detail}，` +
         '按 auto 约定使用 wasm（原因在此记录，非静默降级）',
     }
   }
