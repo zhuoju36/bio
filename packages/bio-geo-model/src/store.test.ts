@@ -1807,3 +1807,201 @@ test('批量更新：混合 kind 的补丁按各自规则合并（曲线/曲面/
   const positions = decodeMeshDef(meshDef).positions
   assert.equal(positions[0], 10, '网格顶点整体平移了 10')
 })
+
+// ─────────────────────── 真 NURBS 曲线（P206/阶段 B） ───────────────────────
+
+test('NURBS 创建：cv- 前缀/共用 curve 计数器，一次写一条 undo 且 redo 恢复', () => {
+  const store = new GeoStore()
+  const p1 = store.createPoint([0, 0, 0])
+  const p2 = store.createPoint([1, 1, 0])
+  const p3 = store.createPoint([2, 0, 0])
+  const nurbs = store.createNurbsCurve({
+    degree: 2,
+    controlPoints: [p1, p2, p3],
+    knots: [0, 1],
+    multiplicities: [3, 3],
+    periodic: false,
+  })
+
+  assert.equal(nurbs, 'cv-1')
+  assert.equal(store.document.counters.curve, 1)
+  assert.equal(store.history.undoLabel, '创建 NURBS 曲线')
+  const def = findGeoObject(store.document, nurbs)
+  assert.ok(def !== undefined && def.kind === 'nurbs-curve')
+  assert.deepEqual(def.controlPoints, [p1, p2, p3])
+  assert.deepEqual(def.knots, [0, 1])
+  assert.deepEqual(def.multiplicities, [3, 3])
+  assert.equal(def.periodic, false)
+  assert.equal('weights' in def, false, '缺省 weights 不落空数组')
+
+  store.undo()
+  assert.equal(findGeoObject(store.document, nurbs), undefined)
+  assert.equal(store.document.counters.curve, 0)
+  store.redo()
+  assert.equal(findGeoObject(store.document, nurbs)?.kind, 'nurbs-curve')
+})
+
+test('NURBS 更新：权/节点/极点各一条 undo，移动极点后 curve-spec 跟随', () => {
+  const store = new GeoStore()
+  const p1 = store.createPoint([0, 0, 0])
+  const p2 = store.createPoint([1, 1, 0])
+  const p3 = store.createPoint([2, 0, 0])
+  const nurbs = store.createNurbsCurve({
+    degree: 2,
+    controlPoints: [p1, p2, p3],
+    knots: [0, 1],
+    multiplicities: [3, 3],
+    periodic: false,
+  })
+  const before = serializeArchDocument(store.document)
+
+  store.updateNurbsCurve(nurbs, { weights: [1, 0.5, 1] })
+  assert.equal(store.history.undoLabel, '更新 NURBS 曲线')
+  store.updateNurbsCurve(nurbs, { knots: [0, 2] })
+  store.updateNurbsCurve(nurbs, { controlPoints: [p3, p2, p1] })
+  assert.equal(store.history.depth, 7, '创建点×3 + 创建曲线，再加三次更新')
+
+  // 移动极点：曲线保存的是引用，坐标与 spec 都立即跟随。
+  store.updatePoint(p2, { point: [5, 1, 0] })
+  const resolution = resolveCurveChain(store.document, nurbs)
+  assert.equal(resolution.ok, true)
+  if (!resolution.ok) return
+  const base = resolution.steps[0]
+  assert.ok(base !== undefined && base.type === 'base' && base.spec.kind === 'nurbs')
+  assert.deepEqual(base.spec.weights, [1, 0.5, 1])
+  assert.deepEqual(base.spec.knots, [0, 2])
+  assert.deepEqual(base.spec.poles, [
+    [2, 0, 0],
+    [5, 1, 0],
+    [0, 0, 0],
+  ])
+
+  // 4 次更新 = 4 条 undo；全部撤掉后回到创建后的快照。
+  for (let index = 0; index < 4; index += 1) store.undo()
+  assert.equal(serializeArchDocument(store.document), before)
+})
+
+test('NURBS 失败零写入：重数和/权重长度/重复极点都不落盘、不进历史', () => {
+  const store = new GeoStore()
+  const p1 = store.createPoint([0, 0, 0])
+  const p2 = store.createPoint([1, 1, 0])
+  const p3 = store.createPoint([2, 0, 0])
+  const nurbs = store.createNurbsCurve({
+    degree: 2,
+    controlPoints: [p1, p2, p3],
+    knots: [0, 1],
+    multiplicities: [3, 3],
+    periodic: false,
+  })
+  const before = serializeArchDocument(store.document)
+  const depth = store.history.depth
+
+  expectStoreError(
+    () => store.updateNurbsCurve(nurbs, { multiplicities: [3, 2] }),
+    'geo-invalid-document',
+  )
+  expectStoreError(
+    () => store.updateNurbsCurve(nurbs, { weights: [1, 0] }),
+    'geo-invalid-document',
+  )
+  expectStoreError(
+    () =>
+      store.createNurbsCurve({
+        degree: 2,
+        controlPoints: [p1, p2, p1],
+        knots: [0, 1],
+        multiplicities: [3, 3],
+        periodic: false,
+      }),
+    'geo-invalid-document',
+  )
+  expectStoreError(
+    () =>
+      store.createNurbsCurve({
+        degree: 2,
+        controlPoints: [p1, p2, p3],
+        weights: [1, 1],
+        knots: [0, 1],
+        multiplicities: [3, 3],
+        periodic: false,
+      }),
+    'geo-invalid-document',
+  )
+  assert.equal(serializeArchDocument(store.document), before)
+  assert.equal(store.history.depth, depth)
+})
+
+test('NURBS 删除保护、force 级联与保存/打开恢复', () => {
+  const store = new GeoStore()
+  const p1 = store.createPoint([0, 0, 0])
+  const p2 = store.createPoint([1, 1, 0])
+  const p3 = store.createPoint([2, 0, 0])
+  const nurbs = store.createNurbsCurve({
+    degree: 2,
+    controlPoints: [p1, p2, p3],
+    knots: [0, 1],
+    multiplicities: [3, 3],
+    periodic: false,
+  })
+
+  const blocked = expectStoreError(() => store.deleteObject(p1), 'geo-in-use')
+  assert.deepEqual(
+    (blocked.referrers ?? []).map((object) => object.id),
+    [nurbs],
+  )
+
+  const forced = store.deleteObject(p1, { force: true })
+  assert.deepEqual(new Set(forced.deleted), new Set([nurbs, p1]))
+
+  // 保存 → 重新打开：nurbs 的极点数/重数/periodic 与 curve 计数器都恢复。
+  const serialized = serializeArchDocument(store.document)
+  const parsed = parseArchDocument(JSON.parse(serialized) as unknown)
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+  const reopened = new GeoStore(parsed.document)
+  const reopenedNurbs = reopened.createNurbsCurve({
+    degree: 1,
+    controlPoints: [p2, p3],
+    knots: [0, 1],
+    multiplicities: [2, 2],
+    periodic: false,
+  })
+  // 删除不回收编号：原 cv-1 已删，新曲线是 cv-2。
+  assert.equal(reopenedNurbs, 'cv-2')
+  assert.deepEqual(reopened.document.counters, {
+    point: 3,
+    curve: 2,
+    surface: 0,
+    mesh: 0,
+    layer: 1,
+  })
+})
+
+test('NURBS 批量创建/更新：同批前向引用合法，一条 undo 全量还原', () => {
+  const store = new GeoStore()
+  const ids = store.createObjects([
+    { kind: 'point', point: [0, 0, 0] },
+    { kind: 'point', point: [1, 1, 0] },
+    { kind: 'point', point: [2, 0, 0] },
+    {
+      kind: 'nurbs-curve',
+      degree: 2,
+      controlPoints: ['pt-1', 'pt-2', 'pt-3'],
+      knots: [0, 1],
+      multiplicities: [3, 3],
+      periodic: false,
+    },
+  ])
+  assert.deepEqual(ids, ['pt-1', 'pt-2', 'pt-3', 'cv-1'])
+  assert.equal(store.history.depth, 1)
+
+  store.updateObjects([{ id: 'cv-1', patch: { weights: [1, 0.5, 1] } }])
+  const def = findGeoObject(store.document, 'cv-1')
+  assert.ok(def !== undefined && def.kind === 'nurbs-curve')
+  assert.deepEqual(def.weights, [1, 0.5, 1])
+
+  store.undo()
+  const reverted = findGeoObject(store.document, 'cv-1')
+  assert.ok(reverted !== undefined && reverted.kind === 'nurbs-curve')
+  assert.equal('weights' in reverted, false)
+})

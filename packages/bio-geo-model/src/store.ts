@@ -37,6 +37,7 @@ import type {
   GeoLoftSurfaceDef,
   GeoMeshDef,
   GeoMeshInput,
+  GeoNurbsCurveDef,
   GeoObjectDef,
   GeoObjectId,
   GeoObjectKind,
@@ -158,6 +159,39 @@ export interface DeleteLayerOptions {
 }
 
 /**
+ * NURBS 曲线的新建输入（P206/阶段 B）。
+ *
+ * 与内核 `GeoNurbsCurveSpec` 同字段，只是把 `poles` 换成**点引用**
+ * `controlPoints`：文档保存引用，坐标由点对象提供，移动极点后曲线自动跟随。
+ * `weights` 缺省 = 非有理；`id` / `layerId` / `style` 的分配与其它对象一致。
+ */
+export interface CreateNurbsCurveInput {
+  degree: number
+  controlPoints: readonly GeoObjectId[]
+  weights?: readonly number[]
+  knots: readonly number[]
+  multiplicities: readonly number[]
+  periodic: boolean
+  style?: GeoStyle
+}
+
+/**
+ * NURBS 曲线的更新补丁。字段省略 = 保留原值；一次更新可以同时改次数、极点、
+ * 权、节点与周期标志（例如插点后必须同时改 controlPoints/knots/multiplicities，
+ * 否则重数之和与新极点数对不上——这个约束交给写闸门统一报 422，不在补丁合并处
+ * 猜调用方意图）。
+ */
+export interface UpdateNurbsCurvePatch {
+  degree?: number
+  controlPoints?: readonly GeoObjectId[]
+  weights?: readonly number[]
+  knots?: readonly number[]
+  multiplicities?: readonly number[]
+  periodic?: boolean
+  style?: Partial<GeoStyle>
+}
+
+/**
  * 网格更新补丁（P176）。
  *
  * 字段省略 = 保留原值；`positions`/`indices` 是**整体替换**，写闸门会重新编码
@@ -203,6 +237,13 @@ export interface GeoObjectUpdatePatch {
   trimStart?: number
   trimEnd?: number
   offsetDistance?: number
+  /** NURBS 曲线：次数/极点/权/节点/重数/周期标志（字段缺省 = 保留原值）。 */
+  degree?: number
+  controlPoints?: readonly GeoObjectId[]
+  weights?: readonly number[]
+  knots?: readonly number[]
+  multiplicities?: readonly number[]
+  periodic?: boolean
   origin?: GeoObjectId
   u?: GeoObjectId
   v?: GeoObjectId
@@ -326,6 +367,16 @@ export type GeoObjectCreateInput =
       readonly kind: 'offset-curve'
       readonly source: GeoObjectId
       readonly distance: number
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'nurbs-curve'
+      readonly degree: number
+      readonly controlPoints: readonly GeoObjectId[]
+      readonly weights?: readonly number[]
+      readonly knots: readonly number[]
+      readonly multiplicities: readonly number[]
+      readonly periodic: boolean
       readonly style?: GeoStyle
     }
   | {
@@ -454,6 +505,20 @@ function buildCreateDefinition(
         { kind: 'offset-curve', id, layerId, source: input.source, distance: input.distance },
         style,
       )
+    case 'nurbs-curve': {
+      const base: GeoNurbsCurveDef = {
+        kind: 'nurbs-curve',
+        id,
+        layerId,
+        degree: input.degree,
+        controlPoints: cloneRefs(input.controlPoints),
+        knots: [...input.knots],
+        multiplicities: [...input.multiplicities],
+        periodic: input.periodic,
+      }
+      if (input.weights !== undefined) base.weights = [...input.weights]
+      return withStyle<GeoNurbsCurveDef>(base, style)
+    }
     case 'planar-surface':
       return withStyle<GeoPlanarSurfaceDef>(
         { kind: 'planar-surface', id, layerId, origin: input.origin, u: input.u, v: input.v },
@@ -601,6 +666,8 @@ function withLayerId(object: GeoObjectDef, layerId: GeoLayerId): GeoObjectDef {
     case 'trimmed-curve':
       return { ...object, layerId }
     case 'offset-curve':
+      return { ...object, layerId }
+    case 'nurbs-curve':
       return { ...object, layerId }
     case 'planar-surface':
       return { ...object, layerId }
@@ -806,6 +873,35 @@ function offsetCurveDefOf(
   )
 }
 
+/**
+ * 合并 NURBS 补丁：只覆盖补丁里出现过的字段。
+ *
+ * `weights` 的“有无”是语义：补丁不给就保留原状态（有理仍有理、非有理仍非有理）；
+ * 想改成非有理曲线请删掉重建，或用全等权值让 OCCT 退化成非有理。`controlPoints`
+ * 换了个数但没同时给 weights/knots/multiplicities 时，这里不自动伸缩（猜错只会
+ * 产生一条“看起来能用”的曲线），交给写闸门的重数/长度校验报错。
+ */
+function nurbsCurveDefOf(
+  target: GeoNurbsCurveDef,
+  patch: UpdateNurbsCurvePatch,
+): GeoNurbsCurveDef {
+  const base: GeoNurbsCurveDef = {
+    kind: 'nurbs-curve',
+    id: target.id,
+    layerId: target.layerId,
+    degree: patch.degree ?? target.degree,
+    controlPoints:
+      patch.controlPoints === undefined ? target.controlPoints : cloneRefs(patch.controlPoints),
+    knots: patch.knots === undefined ? target.knots : [...patch.knots],
+    multiplicities:
+      patch.multiplicities === undefined ? target.multiplicities : [...patch.multiplicities],
+    periodic: patch.periodic ?? target.periodic,
+  }
+  if (patch.weights !== undefined) base.weights = [...patch.weights]
+  else if (target.weights !== undefined) base.weights = [...target.weights]
+  return withStyle<GeoNurbsCurveDef>(base, mergeStyle(target.style, patch.style))
+}
+
 function planarSurfaceDefOf(
   target: GeoPlanarSurfaceDef,
   patch: { origin?: GeoObjectId; u?: GeoObjectId; v?: GeoObjectId; style?: Partial<GeoStyle> },
@@ -951,6 +1047,15 @@ const UPDATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   spline: ['fitPoints', 'closed', 'style'],
   'trimmed-curve': ['trimStart', 'trimEnd', 'style'],
   'offset-curve': ['offsetDistance', 'style'],
+  'nurbs-curve': [
+    'degree',
+    'controlPoints',
+    'weights',
+    'knots',
+    'multiplicities',
+    'periodic',
+    'style',
+  ],
   'planar-surface': ['origin', 'u', 'v', 'style'],
   'extrude-surface': ['profile', 'vector', 'style'],
   'revolve-surface': ['profile', 'axisOrigin', 'axisDirection', 'angle', 'style'],
@@ -1003,6 +1108,18 @@ function updateDefOf(target: GeoObjectDef, patch: GeoObjectUpdatePatch): GeoObje
         ...(patch.offsetDistance === undefined ? {} : { distance: patch.offsetDistance }),
         ...(patch.style === undefined ? {} : { style: patch.style }),
       })
+    case 'nurbs-curve':
+      return nurbsCurveDefOf(target, {
+        ...(patch.degree === undefined ? {} : { degree: patch.degree }),
+        ...(patch.controlPoints === undefined ? {} : { controlPoints: patch.controlPoints }),
+        ...(patch.weights === undefined ? {} : { weights: patch.weights }),
+        ...(patch.knots === undefined ? {} : { knots: patch.knots }),
+        ...(patch.multiplicities === undefined
+          ? {}
+          : { multiplicities: patch.multiplicities }),
+        ...(patch.periodic === undefined ? {} : { periodic: patch.periodic }),
+        ...(patch.style === undefined ? {} : { style: patch.style }),
+      })
     case 'planar-surface':
       return planarSurfaceDefOf(target, patch)
     case 'extrude-surface':
@@ -1036,6 +1153,7 @@ export const UPDATE_LABELS: Readonly<Record<GeoObjectKind, string>> = {
   spline: '更新样条',
   'trimmed-curve': '更新修剪曲线',
   'offset-curve': '更新偏移曲线',
+  'nurbs-curve': '更新 NURBS 曲线',
   'planar-surface': '更新面',
   'extrude-surface': '更新拉伸曲面',
   'revolve-surface': '更新旋转曲面',
@@ -1914,6 +2032,46 @@ export class GeoStore {
     if (target.kind !== 'offset-curve') throw kindMismatch(id, '偏移曲线')
     this.#commit(UPDATE_LABELS['offset-curve'], (document) =>
       replaceObject(document, id, offsetCurveDefOf(target, patch)),
+    )
+  }
+
+  // ─────────────────────── 真 NURBS 曲线（P206/阶段 B） ───────────────────────
+  //
+  // 与内核 `Geom_BSplineCurve_1` 同一份字段口径：degree / 极点引用 / 权 / 节点 /
+  // 重数 / periodic。文档保存**点引用**，所以移动极点、删除保护、撤销快照都与
+  // 其它引用型对象共用一条路径；一次公开写 = 一条 undo，校验失败零写入。
+
+  /** 新建 NURBS 曲线；id 是 `cv-N`，共用 `counters.curve`。 */
+  createNurbsCurve(input: CreateNurbsCurveInput): GeoObjectId {
+    const id = nextGeoObjectId('nurbs-curve', this.#document.counters)
+    const def = withStyle<GeoNurbsCurveDef>(
+      {
+        kind: 'nurbs-curve',
+        id,
+        layerId: this.#document.currentLayerId,
+        degree: input.degree,
+        controlPoints: cloneRefs(input.controlPoints),
+        knots: [...input.knots],
+        multiplicities: [...input.multiplicities],
+        periodic: input.periodic,
+        ...(input.weights === undefined ? {} : { weights: [...input.weights] }),
+      },
+      mergeStyle(undefined, input.style),
+    )
+    this.#commit('创建 NURBS 曲线', (document) => ({
+      ...document,
+      objects: [...document.objects, def],
+      counters: withCounterBumped(document.counters, 'nurbs-curve'),
+    }))
+    return id
+  }
+
+  /** 更新 NURBS 曲线字段；补丁语义见 {@link UpdateNurbsCurvePatch}。 */
+  updateNurbsCurve(id: GeoObjectId, patch: UpdateNurbsCurvePatch): void {
+    const target = this.#require(id)
+    if (target.kind !== 'nurbs-curve') throw kindMismatch(id, 'NURBS 曲线')
+    this.#commit(UPDATE_LABELS['nurbs-curve'], (document) =>
+      replaceObject(document, id, nurbsCurveDefOf(target, patch)),
     )
   }
 
