@@ -59,7 +59,9 @@ import {
   findCoincidentPoint,
   joinPolylines,
   joinUnavailableReason,
+  meshJoinSelectionReason,
   meshSelectionReason,
+  meshTrimSelectionReason,
   nurbsInfoTarget,
   nurbsKnotEditTarget,
   nurbsWeightTarget,
@@ -3500,6 +3502,10 @@ export default {
           ],
         })
       },
+      splitMesh: () => runMeshSplitPreview({}),
+      trimMesh: () => runMeshTrimPreview({}),
+      joinMeshes: () => runMeshJoinPreview({}),
+      extractMeshEdges: () => runMeshExtractEdges({}),
       simplifyMesh: async () => {
         const target = meshEditTargets(1)
         if (target.error !== undefined) return { ok: false, message: target.error }
@@ -5075,7 +5081,74 @@ export default {
     }
 
     /** 编辑预览的可读摘要（dock 提示 / 通知共用一份文案）。 */
+    /** 水密文案：布尔/合并/修剪共用（true = 闭合实体）。 */
+    function watertightText(check) {
+      if (check === null || typeof check !== 'object') return '水密未知'
+      return check.watertight === true
+        ? '水密'
+        : `不水密（边界边 ${check.boundaryEdges ?? 0}、非流形边 ${check.nonManifoldEdges ?? 0}）`
+    }
+
+    function formatMeshBooleanPreview(result, options) {
+      const stats = result.stats ?? {}
+      return (
+        `网格布尔预览（${stats.op ?? options?.op ?? 'union'}）：` +
+        `三角 ${Array.isArray(stats.beforeTriangles) ? stats.beforeTriangles.join(' + ') : '?'} → ` +
+        `${stats.afterTriangles ?? '?'}；${watertightText(stats.watertight)}。` +
+        '点「应用」创建结果网格（输入对象保留，一条 undo），或「取消」。'
+      )
+    }
+
+    function formatMeshSplitPreview(result, options) {
+      const stats = result.stats ?? {}
+      const cap = options?.cap === true ? '封口开' : '封口关'
+      const positive = stats.positive ?? null
+      const negative = stats.negative ?? null
+      return (
+        `网格切割预览（切边 ${stats.cutEdges ?? 0}、${cap}）：` +
+        `正侧 ${stats.positiveTriangles ?? 0} 三角，负侧 ${stats.negativeTriangles ?? 0} 三角；` +
+        `正侧${watertightText(positive)}、负侧${watertightText(negative)}。` +
+        '点「应用」创建两个新网格并删除原对象（一条 undo），或「取消」。'
+      )
+    }
+
+    function formatMeshTrimPreview(result, options) {
+      const stats = result.stats ?? {}
+      const mode = stats.mode === 'boundary' ? '按边界' : '按平面'
+      const keep =
+        stats.keepSide === 'inside'
+          ? '保留内部'
+          : stats.keepSide === 'outside'
+            ? '保留外部'
+            : stats.keepSide === 'negative'
+              ? '保留反向侧'
+              : '保留正向侧'
+      const cap = options?.cap === true ? '、封口' : ''
+      return (
+        `网格修剪预览（${mode}，${keep}${cap}）：` +
+        `三角 ${stats.beforeTriangles ?? '?'} → ${stats.afterTriangles ?? '?'}` +
+        `（丢弃 ${stats.removedTriangles ?? 0}），切口边 ${stats.cutEdges ?? 0}、` +
+        `封口环 ${stats.cappedLoops ?? 0}；${watertightText(stats.watertight)}。` +
+        '点「应用」替换原对象（一条 undo），或「取消」。'
+      )
+    }
+
+    function formatMeshJoinPreview(result, options) {
+      const stats = result.stats ?? {}
+      return (
+        `网格合并预览（${stats.inputMeshes ?? 0} 个网格，容差 ` +
+        `${Number.isFinite(options?.tolerance) ? `${formatNumber(options.tolerance, 3)} m` : '0'}）：` +
+        `三角 ${stats.inputTriangles ?? '?'} → ${stats.outputTriangles ?? '?'}，` +
+        `焊接 ${stats.weldedVertices ?? 0} 顶点；${watertightText(stats.watertight)}。` +
+        '点「应用」创建合并网格并删除输入（一条 undo），或「取消」。'
+      )
+    }
+
     function formatMeshEditPreview(op, result, options) {
+      if (op === 'boolean') return formatMeshBooleanPreview(result, options)
+      if (op === 'split') return formatMeshSplitPreview(result, options)
+      if (op === 'trim') return formatMeshTrimPreview(result, options)
+      if (op === 'join') return formatMeshJoinPreview(result, options)
       const label = MESH_EDIT_LABELS[op] ?? op
       const stats = result.stats ?? {}
       const details = []
@@ -5135,6 +5208,27 @@ export default {
     function formatMeshEditApplied(result) {
       const label = MESH_EDIT_LABELS[result.op] ?? result.op
       const stats = result.stats ?? {}
+      if (result.op === 'boolean') {
+        return (
+          `已创建网格布尔结果 ${Array.isArray(result.ids) ? result.ids[0] ?? result.id : result.id}：` +
+          `三角 ${result.triangleCount ?? 0}；${watertightText(stats.watertight)}；` +
+          '输入对象保留（一条 undo，可用 u 撤销）。'
+        )
+      }
+      if (result.op === 'split' || result.op === 'join') {
+        return (
+          `已应用网格${label}：${Array.isArray(result.ids) ? result.ids.join('、') : result.id}；` +
+          `三角 ${result.triangleCount ?? 0}、顶点 ${result.vertexCount ?? 0}；` +
+          `${watertightText(stats.watertight)}（一条 undo，可用 u 撤销）。`
+        )
+      }
+      if (result.op === 'trim') {
+        return (
+          `已应用网格修剪 ${result.id}：三角 ${result.beforeTriangleCount ?? '?'} → ` +
+          `${result.triangleCount ?? 0}；${watertightText(stats.watertight)}` +
+          '（一条 undo，可用 u 撤销）。'
+        )
+      }
       const details = []
       if (result.op === 'weld') details.push(`焊接 ${stats.weldedVertices ?? 0} 顶点`)
       if (result.op === 'unweld') details.push(`拆分 ${stats.unweldedVertices ?? 0} 顶点`)
@@ -5220,6 +5314,42 @@ export default {
           { label: '按边长 0.25 m', value: 'mesh.rebuild length 0.25' },
           { label: '按面数 500', value: 'mesh.rebuild faces 500' },
           { label: '迭代 5', value: 'mesh.rebuild iterations 5' },
+          apply,
+          cancel,
+        ]
+      }
+      if (op === 'boolean') {
+        return [
+          { label: '并集 union', value: 'mesh.boolean union' },
+          { label: '差集 difference', value: 'mesh.boolean difference' },
+          { label: '交集 intersection', value: 'mesh.boolean intersection' },
+          apply,
+          cancel,
+        ]
+      }
+      if (op === 'split') {
+        return [
+          { label: '封口 on', value: 'mesh.split cap on' },
+          { label: '封口 off', value: 'mesh.split cap off' },
+          { label: '偏移 0.5 m', value: 'mesh.split offset 0.5' },
+          apply,
+          cancel,
+        ]
+      }
+      if (op === 'trim') {
+        return [
+          { label: '保留正向侧', value: 'mesh.trim positive' },
+          { label: '保留反向侧', value: 'mesh.trim negative' },
+          { label: '封口 on', value: 'mesh.trim cap on' },
+          { label: '按边界（内部）', value: 'mesh.trim boundary' },
+          apply,
+          cancel,
+        ]
+      }
+      if (op === 'join') {
+        return [
+          { label: '容差 0.001 m', value: 'mesh.join tolerance 0.001' },
+          { label: '容差 0.01 m', value: 'mesh.join tolerance 0.01' },
           apply,
           cancel,
         ]
@@ -5327,6 +5457,238 @@ export default {
       geoOverlay?.setMeshEditPreview?.(null)
       hideMeshEditPrompt()
       void meshSession.clearEdit()
+    }
+
+    /* ─────────────────── M3/P250：切割 / 修剪 / 合并 / 边线 ─────────────────── */
+
+    /**
+     * 上一次切割/修剪用的工作平面偏移（米）。
+     *
+     * 命令选项一次只能带一个（`mesh.split cap on` 不会同时带 offset），所以记住
+     * 上一次 offset：用户先 `offset 0.5` 再 `cap on` 时仍在同一个平面上切。
+     * 这是纯 UI 记忆，不进文档/undo；换对象不重置（同一工作平面通常连续用）。
+     */
+    let meshCutOffset = 0
+
+    /** 当前选择里唯一一条闭合多段线 → 边界修剪的折线；没有/多于一条时给原因。 */
+    function meshTrimBoundaryOfSelection() {
+      const objects = selectedObjects(geoSession.getState())
+      const boundaries = objects.filter(
+        (object) => object?.kind === 'polyline' && object.closed === true,
+      )
+      if (boundaries.length !== 1) {
+        return {
+          error:
+            boundaries.length === 0
+              ? '按边界修剪需要再选中 1 条闭合多段线（当前选择里没有）。'
+              : `按边界修剪只能选 1 条闭合多段线（当前 ${boundaries.length} 条）。`,
+        }
+      }
+      const polyline = boundaries[0]
+      const points = Array.isArray(polyline.points) ? polyline.points : []
+      const normalized = []
+      for (const point of points) {
+        if (
+          !Array.isArray(point) ||
+          point.length !== 3 ||
+          !point.every((value) => typeof value === 'number' && Number.isFinite(value))
+        ) {
+          return { error: `闭合多段线 ${polyline.id} 的坐标不合法，无法作为修剪边界。` }
+        }
+        normalized.push([point[0], point[1], point[2]])
+      }
+      if (normalized.length < 3) {
+        return { error: `闭合多段线 ${polyline.id} 少于 3 个点，无法作为修剪边界。` }
+      }
+      return { boundary: { points: normalized, closed: true }, polylineId: polyline.id }
+    }
+
+    /** 当前工作平面 + 偏移 → 切割平面（法线正向由 trimPlaneOf 校验）。 */
+    function meshCutPlaneOf(offset) {
+      if (Number.isFinite(offset)) meshCutOffset = offset
+      const plane = trimPlaneOf(activeCPlane, meshCutOffset, 'positive')
+      if (plane.ok !== true) return { error: plane.message }
+      return {
+        plane: { origin: plane.plane.origin, normal: plane.plane.normal },
+      }
+    }
+
+    /** 预览实体布尔：两个网格 → 内核结果；输入保留，应用只创建结果对象。 */
+    async function runMeshBooleanPreview(options = {}) {
+      const target = meshEditTargets(2)
+      if (target.error !== undefined) {
+        notify(target.error, 'warn')
+        return { ok: false, output: target.error, close: false, executed: false }
+      }
+      const [first, second] = target.ordered
+      if (first === undefined || second === undefined) {
+        const message = '网格布尔需要恰好 2 个网格。'
+        notify(message, 'warn')
+        return { ok: false, output: message, close: false, executed: false }
+      }
+      const op = options.op ?? 'union'
+      geoOverlay?.setMeshEditPreview?.(null)
+      const result = await meshSession.previewBoolean(first.id, second.id, op)
+      if (result.ok !== true) {
+        hideMeshEditPrompt()
+        const message = `网格布尔预览失败：${result.message}`
+        notify(message, 'error')
+        return { ok: false, output: message, close: false, executed: false }
+      }
+      geoOverlay?.setMeshEditPreview?.({
+        objectId: first.id,
+        op: 'boolean',
+        meshes: result.parts.map((part) => part.mesh),
+      })
+      showMeshEditPrompt('boolean', result, { op })
+      const text = formatMeshEditPreview('boolean', result, { op })
+      notify(text, 'info')
+      return { ok: true, output: text, close: false, executed: true }
+    }
+
+    /** 预览平面切割：内核切两半，视口画两份半透明结果。 */
+    async function runMeshSplitPreview(options = {}) {
+      const target = meshEditObjectId()
+      if (target.error !== undefined) {
+        notify(target.error, 'warn')
+        return { ok: false, output: target.error, close: false, executed: false }
+      }
+      const cutPlane = meshCutPlaneOf(options.offset)
+      if (cutPlane.error !== undefined) {
+        notify(cutPlane.error, 'warn')
+        return { ok: false, output: cutPlane.error, close: false, executed: false }
+      }
+      const request = { plane: cutPlane.plane }
+      if (options.cap === true) request.cap = true
+      geoOverlay?.setMeshEditPreview?.(null)
+      const result = await meshSession.previewSplit(target.objectId, request)
+      if (result.ok !== true) {
+        hideMeshEditPrompt()
+        const message = `网格切割预览失败：${result.message}`
+        notify(message, 'error')
+        return { ok: false, output: message, close: false, executed: false }
+      }
+      geoOverlay?.setMeshEditPreview?.({
+        objectId: target.objectId,
+        op: 'split',
+        meshes: result.parts.map((part) => part.mesh),
+      })
+      showMeshEditPrompt('split', result, request)
+      const text = formatMeshEditPreview('split', result, request)
+      notify(text, 'info')
+      return { ok: true, output: text, close: false, executed: true }
+    }
+
+    /** 预览修剪：平面模式用工作平面 + keepSide，边界模式用选中闭合多段线。 */
+    async function runMeshTrimPreview(options = {}) {
+      const target = meshEditObjectId()
+      if (target.error !== undefined) {
+        notify(target.error, 'warn')
+        return { ok: false, output: target.error, close: false, executed: false }
+      }
+      const mode = options.mode === 'boundary' ? 'boundary' : 'plane'
+      let request
+      if (mode === 'boundary') {
+        const boundary = meshTrimBoundaryOfSelection()
+        if (boundary.error !== undefined) {
+          notify(boundary.error, 'warn')
+          return { ok: false, output: boundary.error, close: false, executed: false }
+        }
+        request = {
+          mode: 'boundary',
+          boundary: boundary.boundary,
+          keepInside: options.keepInside !== false,
+        }
+      } else {
+        const keepSide = options.keepSide === 'negative' ? 'negative' : 'positive'
+        if (Number.isFinite(options.offset)) meshCutOffset = options.offset
+        const plane = trimPlaneOf(activeCPlane, meshCutOffset, keepSide)
+        if (plane.ok !== true) {
+          notify(plane.message, 'warn')
+          return { ok: false, output: plane.message, close: false, executed: false }
+        }
+        request = {
+          plane: { origin: plane.plane.origin, normal: plane.plane.normal },
+          keepSide,
+        }
+        if (options.cap === true) request.cap = true
+      }
+      geoOverlay?.setMeshEditPreview?.(null)
+      const result = await meshSession.previewTrim(target.objectId, request)
+      if (result.ok !== true) {
+        hideMeshEditPrompt()
+        const message = `网格修剪预览失败：${result.message}`
+        notify(message, 'error')
+        return { ok: false, output: message, close: false, executed: false }
+      }
+      geoOverlay?.setMeshEditPreview?.({
+        objectId: target.objectId,
+        op: 'trim',
+        meshes: result.parts.map((part) => part.mesh),
+      })
+      showMeshEditPrompt('trim', result, request)
+      const text = formatMeshEditPreview('trim', result, request)
+      notify(text, 'info')
+      return { ok: true, output: text, close: false, executed: true }
+    }
+
+    /** 预览合并：≥2 个网格焊接成 1 份；应用时替换全部输入（一条 undo）。 */
+    async function runMeshJoinPreview(options = {}) {
+      const state = geoSession.getState()
+      const reason = meshJoinSelectionReason(state)
+      if (reason !== null) {
+        notify(reason, 'warn')
+        return { ok: false, output: reason, close: false, executed: false }
+      }
+      const meshes = selectedMeshesInDocumentOrder(state)
+      const ids = meshes.map((object) => object.id)
+      const request = {}
+      if (Number.isFinite(options.tolerance)) request.tolerance = options.tolerance
+      geoOverlay?.setMeshEditPreview?.(null)
+      const result = await meshSession.previewJoin(ids, request)
+      if (result.ok !== true) {
+        hideMeshEditPrompt()
+        const message = `网格合并预览失败：${result.message}`
+        notify(message, 'error')
+        return { ok: false, output: message, close: false, executed: false }
+      }
+      geoOverlay?.setMeshEditPreview?.({
+        objectId: ids[0],
+        op: 'join',
+        meshes: result.parts.map((part) => part.mesh),
+      })
+      showMeshEditPrompt('join', result, request)
+      const text = formatMeshEditPreview('join', result, request)
+      notify(text, 'info')
+      return { ok: true, output: text, close: false, executed: true }
+    }
+
+    /** 提取边界/特征线并创建多段线（一条 undo）；只读内核操作本身不写文档。 */
+    async function runMeshExtractEdges(options = {}) {
+      const target = meshEditObjectId()
+      if (target.error !== undefined) {
+        notify(target.error, 'warn')
+        return { ok: false, output: target.error, close: false, executed: false }
+      }
+      const result = await meshSession.extractEdgesToDocument(target.objectId, options)
+      if (result.ok !== true) {
+        const message = `网格边线提取失败：${result.message}`
+        notify(message, 'error')
+        return { ok: false, output: message, close: false, executed: false }
+      }
+      const text =
+        `网格边线 ${target.objectId}：${result.boundaryEdges} 条边界边、` +
+        `${result.featureEdges} 条特征边，已创建 ${result.created} 条多段线` +
+        `（${result.closed} 条闭合；一条 undo）。`
+      notify(text, 'info')
+      return {
+        ok: true,
+        output: text,
+        close: false,
+        executed: true,
+        ids: result.ids,
+        created: result.created,
+      }
     }
 
     /**
@@ -5482,6 +5844,155 @@ export default {
         close: false,
         executed: true,
         pending: runMeshEditPreview(op, options),
+      }
+    }
+
+    function executeMeshBooleanOption(parsed) {
+      if (parsed.action === 'cancel') {
+        return {
+          ok: true,
+          output: '取消网格布尔预览…',
+          close: false,
+          executed: true,
+          pending: runMeshEditCancel(),
+        }
+      }
+      if (parsed.action === 'apply') {
+        return {
+          ok: true,
+          output: '应用网格布尔…',
+          close: false,
+          executed: true,
+          pending: runMeshEditApply('boolean'),
+        }
+      }
+      const op = ['union', 'difference', 'intersection'].includes(parsed.action)
+        ? parsed.action
+        : 'union'
+      return {
+        ok: true,
+        output: '网格布尔预览…',
+        close: false,
+        executed: true,
+        pending: runMeshBooleanPreview({ op }),
+      }
+    }
+
+    function executeMeshSplitOption(parsed) {
+      if (parsed.action === 'cancel') {
+        return {
+          ok: true,
+          output: '取消网格切割预览…',
+          close: false,
+          executed: true,
+          pending: runMeshEditCancel(),
+        }
+      }
+      if (parsed.action === 'apply') {
+        return {
+          ok: true,
+          output: '应用网格切割…',
+          close: false,
+          executed: true,
+          pending: runMeshEditApply('split'),
+        }
+      }
+      const options = {}
+      if (parsed.action === 'offset') options.offset = parsed.values.offset
+      if (parsed.action === 'cap') options.cap = parsed.values.cap
+      return {
+        ok: true,
+        output: '网格切割预览…',
+        close: false,
+        executed: true,
+        pending: runMeshSplitPreview(options),
+      }
+    }
+
+    function executeMeshTrimOption(parsed) {
+      if (parsed.action === 'cancel') {
+        return {
+          ok: true,
+          output: '取消网格修剪预览…',
+          close: false,
+          executed: true,
+          pending: runMeshEditCancel(),
+        }
+      }
+      if (parsed.action === 'apply') {
+        return {
+          ok: true,
+          output: '应用网格修剪…',
+          close: false,
+          executed: true,
+          pending: runMeshEditApply('trim'),
+        }
+      }
+      const options = {}
+      if (parsed.action === 'plane') options.mode = 'plane'
+      if (parsed.action === 'boundary') options.mode = 'boundary'
+      if (parsed.action === 'positive') options.keepSide = 'positive'
+      if (parsed.action === 'negative') options.keepSide = 'negative'
+      if (parsed.action === 'inside') {
+        options.mode = 'boundary'
+        options.keepInside = true
+      }
+      if (parsed.action === 'outside') {
+        options.mode = 'boundary'
+        options.keepInside = false
+      }
+      if (parsed.action === 'offset') options.offset = parsed.values.offset
+      if (parsed.action === 'cap') options.cap = parsed.values.cap
+      return {
+        ok: true,
+        output: '网格修剪预览…',
+        close: false,
+        executed: true,
+        pending: runMeshTrimPreview(options),
+      }
+    }
+
+    function executeMeshJoinOption(parsed) {
+      if (parsed.action === 'cancel') {
+        return {
+          ok: true,
+          output: '取消网格合并预览…',
+          close: false,
+          executed: true,
+          pending: runMeshEditCancel(),
+        }
+      }
+      if (parsed.action === 'apply') {
+        return {
+          ok: true,
+          output: '应用网格合并…',
+          close: false,
+          executed: true,
+          pending: runMeshEditApply('join'),
+        }
+      }
+      const options = {}
+      if (parsed.action === 'tolerance') options.tolerance = parsed.values.tolerance
+      return {
+        ok: true,
+        output: '网格合并预览…',
+        close: false,
+        executed: true,
+        pending: runMeshJoinPreview(options),
+      }
+    }
+
+    function executeMeshExtractEdgesOption(parsed) {
+      const options = {}
+      if (parsed.action === 'boundary') options.boundary = true
+      if (parsed.action === 'feature') options.feature = true
+      if (parsed.action === 'angle') options.angleDeg = parsed.values.angleDeg
+      return {
+        ok: true,
+        output: '提取网格边线…',
+        close: false,
+        executed: true,
+        pending: runMeshExtractEdges(options),
       }
     }
 
@@ -6406,6 +6917,11 @@ export default {
       if (parsed.family === 'alias') return executeAliasOption(parsed)
       if (parsed.family === 'mesh.select-mode') return executeMeshSelectModeOption(parsed)
       if (MESH_EDIT_FAMILY[parsed.family] !== undefined) return executeMeshEditOption(parsed)
+      if (parsed.family === 'mesh.boolean') return executeMeshBooleanOption(parsed)
+      if (parsed.family === 'mesh.split') return executeMeshSplitOption(parsed)
+      if (parsed.family === 'mesh.trim') return executeMeshTrimOption(parsed)
+      if (parsed.family === 'mesh.join') return executeMeshJoinOption(parsed)
+      if (parsed.family === 'mesh.extractedges') return executeMeshExtractEdgesOption(parsed)
       if (parsed.family === 'mesh.boundary') return executeMeshBoundaryOption(parsed)
       return commandError(`无法识别的命令族「${parsed.family}」。`)
     }
@@ -7262,6 +7778,29 @@ export default {
           }
           return result
         })
+      },
+      meshPreviewBoolean: (aId, bId, op) => meshSession.previewBoolean(aId, bId, op),
+      meshPreviewSplit: (options, objectId) => {
+        if (typeof objectId === 'string' && objectId !== '') {
+          return meshSession.previewSplit(objectId, options)
+        }
+        return runMeshSplitPreview(options)
+      },
+      meshPreviewTrim: (options, objectId) => {
+        if (typeof objectId === 'string' && objectId !== '') {
+          return meshSession.previewTrim(objectId, options)
+        }
+        return runMeshTrimPreview(options)
+      },
+      meshPreviewJoin: (objectIds, options) =>
+        Array.isArray(objectIds)
+          ? meshSession.previewJoin(objectIds, options)
+          : runMeshJoinPreview(options),
+      meshExtractEdges: (options, objectId) => {
+        if (typeof objectId === 'string' && objectId !== '') {
+          return meshSession.extractEdgesToDocument(objectId, options)
+        }
+        return runMeshExtractEdges(options)
       },
       meshClearEdit: () => meshSession.clearEdit(),
       meshBoundary: (objectId) => {

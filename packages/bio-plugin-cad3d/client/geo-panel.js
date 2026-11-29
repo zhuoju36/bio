@@ -609,6 +609,15 @@ function appendProps(doc, root, summary, options = {}) {
           ? '边界边首尾相连形成的封闭环数（补洞可一次闭合一个环）'
           : '没有边界环（网格闭合或边界不是封闭环）',
     })
+    const watertight = summary.watertight === true
+    add('水密', watertight ? '是' : '否', {
+      role: 'mesh-watertight',
+      count: watertight ? 1 : 0,
+      title: watertight
+        ? '每条边恰好被 2 个三角形使用且朝向一致（闭合实体）'
+        : '有边界边/非流形边或朝向不一致；布尔与边界修剪通常给出水密结果，' +
+          '平面切割/修剪默认不封口',
+    })
     const nonManifoldCount = Number.isFinite(summary.nonManifoldEdgeCount)
       ? summary.nonManifoldEdgeCount
       : 0

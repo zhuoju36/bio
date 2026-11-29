@@ -5,7 +5,11 @@
  * 文档（/api/geo/state）
  *   └─ 每个需内核操作的网格对象 ── POST /api/mesh                （建内核网格）
  *                                  POST /api/mesh/read           （取几何）
- *                                  POST /api/mesh/boolean        （a/b 两个 meshId）
+ *                                  POST /api/mesh/boolean        （a/b 两个 meshId；M3 带水密 stats）
+ *                                  POST /api/mesh/split          （M3 按平面切成两份）
+ *                                  POST /api/mesh/trim           （M3 平面/边界修剪）
+ *                                  POST /api/mesh/join           （M3 多网格合并）
+ *                                  POST /api/mesh/extract-edges  （M3 边界/特征线，只读）
  *                                  POST /api/mesh/simplify       （减面）
  *                                  POST /api/mesh/remesh         （重网格）
  *                                  POST /api/mesh/repair         （修复）
@@ -39,6 +43,10 @@ import {
 export const GEO_MESH_ENDPOINTS = Object.freeze({
   create: '/api/mesh',
   boolean: '/api/mesh/boolean',
+  split: '/api/mesh/split',
+  trim: '/api/mesh/trim',
+  join: '/api/mesh/join',
+  extractEdges: '/api/mesh/extract-edges',
   simplify: '/api/mesh/simplify',
   smooth: '/api/mesh/smooth',
   remesh: '/api/mesh/remesh',
@@ -92,6 +100,13 @@ export const MESH_EDIT_LABELS = Object.freeze({
   smooth: '平滑',
   remesh: '重建',
   boundary: '边界',
+  // M3/P250：切割 / 修剪 / 合并是「产新网格或替换原对象」的组合操作，
+  // 共享 M1/M2 的预览 → 应用通道，但几何结果可能不止一个。
+  boolean: '布尔',
+  split: '切割',
+  trim: '修剪',
+  join: '合并',
+  extractEdges: '边线',
 })
 
 /** 编辑操作 → 内核端点。 */
@@ -306,6 +321,265 @@ function normalizeBoundary(value) {
     ? value.boundaryEdges
     : edges.length
   return { boundaryEdges, edges, loops }
+}
+
+/* ─────────────────────── M3/P250：切割 / 修剪 / 合并 / 边线 ─────────────────────── */
+
+/** 水密检查快照：字段缺失按 false/0 收，避免 pending 快照里出现 undefined。 */
+function normalizeWatertight(value) {
+  if (!isRecord(value)) return null
+  return {
+    manifold: value.manifold === true,
+    boundaryEdges: Number.isFinite(value.boundaryEdges) ? value.boundaryEdges : 0,
+    nonManifoldEdges: Number.isFinite(value.nonManifoldEdges)
+      ? value.nonManifoldEdges
+      : 0,
+    watertight: value.watertight === true,
+  }
+}
+
+/**
+ * M3 组合操作统计：数字字段按白名单收，`watertight`/`positive`/`negative`
+ * 是嵌套对象，单独规范化；不认识的字段不放进 pending 快照。
+ */
+function normalizeCombineStats(value) {
+  if (!isRecord(value)) return null
+  const stats = {}
+  for (const key of [
+    'beforeTriangles',
+    'afterTriangles',
+    'inputTriangles',
+    'positiveTriangles',
+    'negativeTriangles',
+    'cutEdges',
+    'cutVertices',
+    'cappedLoops',
+    'removedTriangles',
+    'inputMeshes',
+    'inputVertices',
+    'outputVertices',
+    'outputTriangles',
+    'weldedVertices',
+  ]) {
+    if (Number.isFinite(value[key])) stats[key] = value[key]
+  }
+  // 布尔统计的 beforeTriangles 是 [a, b] 数组，不是标量；单独收，面板/dock
+  // 才能显示 "12 + 12 → 28" 而不是 "?"。
+  if (
+    Array.isArray(value.beforeTriangles) &&
+    value.beforeTriangles.length === 2 &&
+    value.beforeTriangles.every((entry) => Number.isFinite(entry))
+  ) {
+    stats.beforeTriangles = [value.beforeTriangles[0], value.beforeTriangles[1]]
+  }
+  if (typeof value.op === 'string') stats.op = value.op
+  if (typeof value.mode === 'string') stats.mode = value.mode
+  if (typeof value.keepSide === 'string') stats.keepSide = value.keepSide
+  const watertight = normalizeWatertight(value.watertight)
+  if (watertight !== null) stats.watertight = watertight
+  const positive = normalizeWatertight(value.positive)
+  if (positive !== null) stats.positive = positive
+  const negative = normalizeWatertight(value.negative)
+  if (negative !== null) stats.negative = negative
+  return stats
+}
+
+/** 边线提取响应：坏点/坏线段丢弃，不把一条坏数据拖垮整次提取。 */
+function normalizeEdgeExtraction(value) {
+  if (!isRecord(value)) return null
+  const lines = []
+  if (Array.isArray(value.lines)) {
+    for (const entry of value.lines) {
+      if (!isRecord(entry)) continue
+      if (entry.kind !== 'boundary' && entry.kind !== 'feature') continue
+      if (!Array.isArray(entry.points) || entry.points.length < 2) continue
+      const points = []
+      for (const point of entry.points) {
+        if (!Array.isArray(point) || point.length !== 3) break
+        if (!point.every((coordinate) => typeof coordinate === 'number' && Number.isFinite(coordinate))) {
+          break
+        }
+        points.push([point[0], point[1], point[2]])
+      }
+      if (points.length < 2) continue
+      lines.push({ kind: entry.kind, closed: entry.closed === true, points })
+    }
+  }
+  return {
+    boundaryEdges: Number.isFinite(value.boundaryEdges) ? value.boundaryEdges : 0,
+    featureEdges: Number.isFinite(value.featureEdges) ? value.featureEdges : 0,
+    lines,
+  }
+}
+
+/** 三个有限数字组成的坐标/向量。 */
+function normalizeVec3(value) {
+  if (!Array.isArray(value) || value.length !== 3) return null
+  if (!value.every((entry) => typeof entry === 'number' && Number.isFinite(entry))) return null
+  return [value[0], value[1], value[2]]
+}
+
+/** 切割/修剪平面：origin + 非零 normal（零法线无法定义保留侧）。 */
+function normalizeMeshPlane(value) {
+  if (!isRecord(value)) {
+    return fail('需要平面 {origin, normal}。', 'mesh-invalid-parameter', { field: 'plane' })
+  }
+  const origin = normalizeVec3(value.origin)
+  if (origin === null) {
+    return fail('平面 origin 必须是三个有限数字。', 'mesh-invalid-parameter', {
+      field: 'plane.origin',
+    })
+  }
+  const normal = normalizeVec3(value.normal)
+  if (normal === null) {
+    return fail('平面 normal 必须是三个有限数字。', 'mesh-invalid-parameter', {
+      field: 'plane.normal',
+    })
+  }
+  if (Math.hypot(normal[0], normal[1], normal[2]) <= 0) {
+    return fail('平面 normal 必须是非零向量。', 'mesh-invalid-parameter', {
+      field: 'plane.normal',
+    })
+  }
+  return { ok: true, value: { origin, normal } }
+}
+
+/** 切割参数：`{plane, cap?, tolerance?}`。 */
+function normalizeSplitRequest(options) {
+  const source = options === undefined || options === null ? {} : options
+  if (!isRecord(source)) {
+    return fail('切割参数必须是对象。', 'mesh-invalid-parameter')
+  }
+  const plane = normalizeMeshPlane(source.plane)
+  if (plane.ok !== true) return plane
+  const payload = { plane: plane.value }
+  const cap = source.cap
+  if (cap !== undefined && cap !== null) {
+    if (typeof cap !== 'boolean') {
+      return fail('cap 必须是布尔值。', 'mesh-invalid-parameter', { field: 'cap' })
+    }
+    payload.cap = cap
+  }
+  const tolerance = source.tolerance
+  if (tolerance !== undefined && tolerance !== null) {
+    if (typeof tolerance !== 'number' || !Number.isFinite(tolerance) || tolerance < 0) {
+      return fail('tolerance 必须是非负有限数（米）。', 'mesh-invalid-parameter', {
+        field: 'tolerance',
+      })
+    }
+    payload.tolerance = tolerance
+  }
+  return { ok: true, payload }
+}
+
+/** 修剪参数：平面模式或闭合边界模式；两种模式的字段互斥。 */
+function normalizeTrimRequest(options) {
+  const source = options === undefined || options === null ? {} : options
+  if (!isRecord(source)) {
+    return fail('修剪参数必须是对象。', 'mesh-invalid-parameter')
+  }
+  const mode = source.mode === undefined ? 'plane' : source.mode
+  if (mode !== 'plane' && mode !== 'boundary') {
+    return fail(
+      `修剪模式必须是 plane / boundary（当前 ${String(mode)}）。`,
+      'mesh-invalid-parameter',
+      { field: 'mode' },
+    )
+  }
+  if (mode === 'plane') {
+    const plane = normalizeMeshPlane(source.plane)
+    if (plane.ok !== true) return plane
+    const payload = { mode: 'plane', plane: plane.value }
+    const keepSide = source.keepSide
+    if (keepSide !== undefined && keepSide !== null) {
+      if (keepSide !== 'positive' && keepSide !== 'negative') {
+        return fail(
+          'keepSide 必须是 positive / negative。',
+          'mesh-invalid-parameter',
+          { field: 'keepSide' },
+        )
+      }
+      payload.keepSide = keepSide
+    }
+    const cap = source.cap
+    if (cap !== undefined && cap !== null) {
+      if (typeof cap !== 'boolean') {
+        return fail('cap 必须是布尔值。', 'mesh-invalid-parameter', { field: 'cap' })
+      }
+      payload.cap = cap
+    }
+    const tolerance = source.tolerance
+    if (tolerance !== undefined && tolerance !== null) {
+      if (typeof tolerance !== 'number' || !Number.isFinite(tolerance) || tolerance < 0) {
+        return fail('tolerance 必须是非负有限数（米）。', 'mesh-invalid-parameter', {
+          field: 'tolerance',
+        })
+      }
+      payload.tolerance = tolerance
+    }
+    return { ok: true, payload }
+  }
+  const raw = source.boundary
+  if (!isRecord(raw) || !Array.isArray(raw.points) || raw.points.length < 3) {
+    return fail('按边界修剪需要 boundary:{points:[≥3], closed:true}。', 'mesh-invalid-parameter', {
+      field: 'boundary.points',
+    })
+  }
+  if (raw.closed !== true) {
+    return fail('按边界修剪需要闭合折线（closed:true）。', 'mesh-invalid-parameter', {
+      field: 'boundary.closed',
+    })
+  }
+  const points = []
+  for (let index = 0; index < raw.points.length; index += 1) {
+    const point = normalizeVec3(raw.points[index])
+    if (point === null) {
+      return fail(
+        `boundary.points[${index}] 必须是三个有限数字。`,
+        'mesh-invalid-parameter',
+        { field: `boundary.points[${index}]` },
+      )
+    }
+    points.push(point)
+  }
+  const keepInside = source.keepInside
+  const payload = { mode: 'boundary', boundary: { points, closed: true } }
+  if (keepInside !== undefined && keepInside !== null) {
+    if (typeof keepInside !== 'boolean') {
+      return fail('keepInside 必须是布尔值。', 'mesh-invalid-parameter', {
+        field: 'keepInside',
+      })
+    }
+    payload.keepInside = keepInside
+  }
+  return { ok: true, payload }
+}
+
+/** 合并目标：至少 2 个互不相同的网格对象 id。 */
+function normalizeJoinIds(objectIds) {
+  if (!Array.isArray(objectIds) || objectIds.length < 2) {
+    return fail(
+      `网格合并至少需要 2 个网格（当前 ${Array.isArray(objectIds) ? objectIds.length : 0} 个）。`,
+      'mesh-invalid-parameter',
+      { field: 'objectIds' },
+    )
+  }
+  const ids = []
+  const seen = new Set()
+  for (let index = 0; index < objectIds.length; index += 1) {
+    const id = objectIds[index]
+    if (typeof id !== 'string' || id === '') {
+      return fail('合并目标必须是非空对象 id。', 'mesh-invalid-parameter', {
+        field: `objectIds[${index}]`,
+      })
+    }
+    if (seen.has(id)) {
+      return fail(`合并目标重复：${id}。`, 'mesh-invalid-parameter', { field: 'objectIds' })
+    }
+    seen.add(id)
+    ids.push(id)
+  }
+  return { ok: true, ids }
 }
 
 /**
@@ -709,16 +983,27 @@ export function createGeoMeshSession(options = {}) {
   /** 当前预览的公开快照（不含完整几何；几何由 `getPreviewMesh` 单独取）。 */
   function pendingEditState() {
     if (pendingEdit === null) return null
+    const parts = Array.isArray(pendingEdit.parts) ? pendingEdit.parts : []
+    const first = parts[0]
+    const info = pendingEdit.info ?? first?.info ?? null
     return {
       objectId: pendingEdit.objectId,
+      objectIds: Array.isArray(pendingEdit.objectIds) ? [...pendingEdit.objectIds] : undefined,
       op: pendingEdit.op,
       options: { ...pendingEdit.options },
-      info: pendingEdit.info,
+      info,
       stats: pendingEdit.stats,
-      triangleCount: pendingEdit.info.triangleCount,
-      vertexCount: pendingEdit.info.vertexCount,
+      triangleCount: info?.triangleCount,
+      vertexCount: info?.vertexCount,
       beforeVertexCount: pendingEdit.beforeVertexCount,
       beforeTriangleCount: pendingEdit.beforeTriangleCount,
+      // M3/P250：切割/合并的结果可能有多个部分；UI 预览层按 parts 逐个画。
+      parts: parts.map((part) => ({
+        info: part.info,
+        triangleCount: part.info?.triangleCount,
+        vertexCount: part.info?.vertexCount,
+      })),
+      partCount: parts.length,
     }
   }
 
@@ -729,9 +1014,17 @@ export function createGeoMeshSession(options = {}) {
     return true
   }
 
-  /** 预览几何（只读；视口预览层用它画半透明结果）。 */
+  /** 预览几何（只读；视口预览层用它画半透明结果）。单结果取第一份。 */
   function getPreviewMesh() {
-    return pendingEdit === null ? null : pendingEdit.mesh
+    return pendingEdit === null ? null : (pendingEdit.parts?.[0]?.mesh ?? pendingEdit.mesh ?? null)
+  }
+
+  /** 多结果预览（切割/合并）：返回全部结果网格，供视口逐个画。 */
+  function getPreviewMeshes() {
+    if (pendingEdit === null) return null
+    const parts = Array.isArray(pendingEdit.parts) ? pendingEdit.parts : []
+    if (parts.length > 0) return parts.map((part) => part.mesh)
+    return pendingEdit.mesh === undefined ? null : [pendingEdit.mesh]
   }
 
   function subscribe(listener) {
@@ -1310,6 +1603,396 @@ export function createGeoMeshSession(options = {}) {
     })
   }
 
+  /* ─────────────────────── M3/P250：切割 / 修剪 / 合并 / 边线 ─────────────────────── */
+
+  /** 一次内核操作返回 info/stats 后，读回几何并登记 pending（不写文档）。 */
+  async function stageSingleResult(objectId, op, options, info, stats, sources) {
+    const read = await readAndDispose(info.meshId)
+    if (!read.ok) return read
+    const record = records.get(objectId)
+    pendingEdit = {
+      objectId,
+      op,
+      options,
+      info,
+      stats,
+      encoded: read.encoded,
+      mesh: read.mesh,
+      parts: [{ info, stats, encoded: read.encoded, mesh: read.mesh }],
+      definitionHash: sources[0]?.signature ?? null,
+      sources,
+      beforeVertexCount: record?.info?.vertexCount,
+      beforeTriangleCount: record?.info?.triangleCount,
+    }
+    emit()
+    return {
+      ok: true,
+      preview: true,
+      objectId,
+      op,
+      info,
+      stats,
+      mesh: read.mesh,
+      parts: pendingEdit.parts,
+      vertexCount: info.vertexCount,
+      triangleCount: info.triangleCount,
+    }
+  }
+
+  /**
+   * 预览实体布尔（M3/P250）：两个文档网格 → 内核布尔 → 读回结果登记 pending。
+   *
+   * 布尔与 M1/M2 一样先预览；应用时只**创建**结果对象（输入对象按契约保留），
+   * 因此不需要删除动作，一条 undo 就是一次 create。
+   */
+  function previewBoolean(aId, bId, op) {
+    return queue(async () => {
+      const required = requireDocument()
+      if (required.error !== undefined) return required.error
+      if (!BOOLEAN_OPS.includes(op)) {
+        return fail(
+          `未知的布尔运算「${String(op)}」；只支持 union / difference / intersection。`,
+          'mesh-invalid-parameter',
+        )
+      }
+      if (aId === bId) {
+        return fail('网格布尔的 a 与 b 不能是同一个对象。', 'mesh-invalid-parameter')
+      }
+      const first = meshObjectOf(required.document, aId)
+      if (first.error !== undefined) return first.error
+      const second = meshObjectOf(required.document, bId)
+      if (second.error !== undefined) return second.error
+      const firstSignature = meshDefinitionSignature(first.object)
+      const secondSignature = meshDefinitionSignature(second.object)
+      if (firstSignature === null || secondSignature === null) {
+        return fail('网格缺少 positionsBase64 / indicesBase64。', 'mesh-invalid-document')
+      }
+      const kernelA = await ensureObjectInDocument(required.document, first.object)
+      if (!kernelA.ok) return kernelA
+      const kernelB = await ensureObjectInDocument(required.document, second.object)
+      if (!kernelB.ok) return kernelB
+      const response = await requestJson(GEO_MESH_ENDPOINTS.boolean, {
+        payload: { op, a: kernelA.meshId, b: kernelB.meshId },
+      })
+      if (!response.ok) return response
+      const info = normalizeMeshInfo(response.payload.info)
+      const stats = normalizeCombineStats(response.payload.stats)
+      if (info === null || stats === null) {
+        if (info !== null) await disposeKernelMesh(info.meshId)
+        return fail('网格内核返回的布尔结果缺少 info/stats。', 'mesh-invalid-response')
+      }
+      const sources = [
+        { objectId: aId, signature: firstSignature },
+        { objectId: bId, signature: secondSignature },
+      ]
+      const staged = await stageSingleResult(aId, 'boolean', { op }, info, stats, sources)
+      if (staged.ok !== true) return staged
+      pendingEdit.objectIds = [aId, bId]
+      const beforeVertexCount =
+        (Number.isFinite(first.object.vertexCount) ? first.object.vertexCount : 0) +
+        (Number.isFinite(second.object.vertexCount) ? second.object.vertexCount : 0)
+      const beforeTriangleCount =
+        (Number.isFinite(first.object.triangleCount) ? first.object.triangleCount : 0) +
+        (Number.isFinite(second.object.triangleCount) ? second.object.triangleCount : 0)
+      pendingEdit.beforeVertexCount = beforeVertexCount
+      pendingEdit.beforeTriangleCount = beforeTriangleCount
+      emit()
+      return {
+        ...staged,
+        objectIds: [aId, bId],
+        beforeVertexCount,
+        beforeTriangleCount,
+      }
+    })
+  }
+
+  /**
+   * 预览平面切割（不写文档）：内核切两半 → 读回两份几何登记 pending。
+   *
+   * 与 M1/M2 的预览同一通道；应用时 `applyEdit` 用一条脚本事务创建两个新对象
+   * 并删除原对象（一条 undo）。
+   */
+  function previewSplit(objectId, options) {
+    return queue(async () => {
+      const required = requireDocument()
+      if (required.error !== undefined) return required.error
+      const normalized = normalizeSplitRequest(options)
+      if (!normalized.ok) return normalized
+      const target = meshObjectOf(required.document, objectId)
+      if (target.error !== undefined) return target.error
+      const signature = meshDefinitionSignature(target.object)
+      if (signature === null) {
+        return fail(`网格 ${objectId} 缺少 positionsBase64 / indicesBase64。`, 'mesh-invalid-document')
+      }
+      const kernel = await ensureObjectInDocument(required.document, target.object)
+      if (!kernel.ok) return kernel
+      const response = await requestJson(GEO_MESH_ENDPOINTS.split, {
+        payload: { meshId: kernel.meshId, ...normalized.payload },
+      })
+      if (!response.ok) return response
+      const positive = normalizeMeshInfo(response.payload.positive)
+      const negative = normalizeMeshInfo(response.payload.negative)
+      const stats = normalizeCombineStats(response.payload.stats)
+      if (positive === null || negative === null || stats === null) {
+        if (positive !== null) await disposeKernelMesh(positive.meshId)
+        if (negative !== null) await disposeKernelMesh(negative.meshId)
+        return fail('网格内核返回的切割结果缺少 positive/negative/stats。', 'mesh-invalid-response')
+      }
+      if (released) {
+        await disposeKernelMesh(positive.meshId)
+        await disposeKernelMesh(negative.meshId)
+        return fail('网格内核会话已释放。', 'mesh-released')
+      }
+      // 平面正好贴着一侧（例如 z=0 切放在地面上的立方体）时一侧为空：
+      // 这不算切割成功，明确拒绝并提示调整 offset，而不是把原对象换成一个壳。
+      if (positive.triangleCount === 0 || negative.triangleCount === 0) {
+        await disposeKernelMesh(positive.meshId)
+        await disposeKernelMesh(negative.meshId)
+        return fail(
+          '切割平面没有穿过网格（一侧为空）；请调整 offset 让平面穿过实体。',
+          'mesh-operation-failed',
+        )
+      }
+      const positiveRead = await readAndDispose(positive.meshId)
+      if (!positiveRead.ok) {
+        await disposeKernelMesh(negative.meshId)
+        return positiveRead
+      }
+      const negativeRead = await readAndDispose(negative.meshId)
+      if (!negativeRead.ok) return negativeRead
+      const record = records.get(objectId)
+      pendingEdit = {
+        objectId,
+        op: 'split',
+        options: normalized.payload,
+        info: positive,
+        stats,
+        encoded: positiveRead.encoded,
+        mesh: positiveRead.mesh,
+        parts: [
+          { info: positive, stats, encoded: positiveRead.encoded, mesh: positiveRead.mesh },
+          { info: negative, stats, encoded: negativeRead.encoded, mesh: negativeRead.mesh },
+        ],
+        definitionHash: signature,
+        sources: [{ objectId, signature }],
+        beforeVertexCount: record?.info?.vertexCount,
+        beforeTriangleCount: record?.info?.triangleCount,
+      }
+      emit()
+      return {
+        ok: true,
+        preview: true,
+        objectId,
+        op: 'split',
+        info: positive,
+        stats,
+        parts: pendingEdit.parts,
+        vertexCount: positive.vertexCount + negative.vertexCount,
+        triangleCount: positive.triangleCount + negative.triangleCount,
+        beforeVertexCount: pendingEdit.beforeVertexCount,
+        beforeTriangleCount: pendingEdit.beforeTriangleCount,
+      }
+    })
+  }
+
+  /** 预览修剪（平面/边界，不写文档）；应用时替换原对象（一条 undo）。 */
+  function previewTrim(objectId, options) {
+    return queue(async () => {
+      const required = requireDocument()
+      if (required.error !== undefined) return required.error
+      const normalized = normalizeTrimRequest(options)
+      if (!normalized.ok) return normalized
+      const target = meshObjectOf(required.document, objectId)
+      if (target.error !== undefined) return target.error
+      const signature = meshDefinitionSignature(target.object)
+      if (signature === null) {
+        return fail(`网格 ${objectId} 缺少 positionsBase64 / indicesBase64。`, 'mesh-invalid-document')
+      }
+      const kernel = await ensureObjectInDocument(required.document, target.object)
+      if (!kernel.ok) return kernel
+      const response = await requestJson(GEO_MESH_ENDPOINTS.trim, {
+        payload: { meshId: kernel.meshId, ...normalized.payload },
+      })
+      if (!response.ok) return response
+      const info = normalizeMeshInfo(response.payload.info)
+      const stats = normalizeCombineStats(response.payload.stats)
+      if (info === null || stats === null) {
+        if (info !== null) await disposeKernelMesh(info.meshId)
+        return fail('网格内核返回的修剪结果缺少 info/stats。', 'mesh-invalid-response')
+      }
+      return stageSingleResult(
+        objectId,
+        'trim',
+        normalized.payload,
+        info,
+        stats,
+        [{ objectId, signature }],
+      )
+    })
+  }
+
+  /** 预览合并（不写文档）；应用时创建一个新对象并删除全部输入（一条 undo）。 */
+  function previewJoin(objectIds, options) {
+    return queue(async () => {
+      const required = requireDocument()
+      if (required.error !== undefined) return required.error
+      const normalized = normalizeJoinIds(objectIds)
+      if (normalized.ok !== true) return normalized
+      const source = options === undefined || options === null ? {} : options
+      if (!isRecord(source)) return fail('合并参数必须是对象。', 'mesh-invalid-parameter')
+      const payload = {}
+      const tolerance = source.tolerance
+      if (tolerance !== undefined && tolerance !== null) {
+        if (typeof tolerance !== 'number' || !Number.isFinite(tolerance) || tolerance < 0) {
+          return fail('tolerance 必须是非负有限数（米）。', 'mesh-invalid-parameter', {
+            field: 'tolerance',
+          })
+        }
+        payload.tolerance = tolerance
+      }
+      const sources = []
+      const kernelIds = []
+      let beforeVertexCount = 0
+      let beforeTriangleCount = 0
+      for (const objectId of normalized.ids) {
+        const target = meshObjectOf(required.document, objectId)
+        if (target.error !== undefined) return target.error
+        const signature = meshDefinitionSignature(target.object)
+        if (signature === null) {
+          return fail(`网格 ${objectId} 缺少 positionsBase64 / indicesBase64。`, 'mesh-invalid-document')
+        }
+        const kernel = await ensureObjectInDocument(required.document, target.object)
+        if (!kernel.ok) return kernel
+        sources.push({ objectId, signature })
+        kernelIds.push(kernel.meshId)
+        if (Number.isFinite(target.object.vertexCount)) beforeVertexCount += target.object.vertexCount
+        if (Number.isFinite(target.object.triangleCount)) {
+          beforeTriangleCount += target.object.triangleCount
+        }
+      }
+      const response = await requestJson(GEO_MESH_ENDPOINTS.join, {
+        payload: { meshIds: kernelIds, ...payload },
+      })
+      if (!response.ok) return response
+      const info = normalizeMeshInfo(response.payload.info)
+      const stats = normalizeCombineStats(response.payload.stats)
+      if (info === null || stats === null) {
+        if (info !== null) await disposeKernelMesh(info.meshId)
+        return fail('网格内核返回的合并结果缺少 info/stats。', 'mesh-invalid-response')
+      }
+      const staged = await stageSingleResult(
+        normalized.ids[0],
+        'join',
+        { ...payload, objectIds: normalized.ids },
+        info,
+        stats,
+        sources,
+      )
+      if (staged.ok !== true) return staged
+      pendingEdit.objectIds = normalized.ids
+      pendingEdit.beforeVertexCount = beforeVertexCount
+      pendingEdit.beforeTriangleCount = beforeTriangleCount
+      emit()
+      return {
+        ...staged,
+        objectIds: normalized.ids,
+        beforeVertexCount,
+        beforeTriangleCount,
+      }
+    })
+  }
+
+  /**
+   * 提取边界/特征线并**创建曲线对象**（M3/P250）。
+   *
+   * 一条 undo：所有折线走 `createBatch` 一次写入；没有可提取的边时零写入并
+   * 报 `mesh-no-edges`，不创建空对象。
+   */
+  function extractEdgesToDocument(objectId, options) {
+    return queue(async () => {
+      const required = requireDocument()
+      if (required.error !== undefined) return required.error
+      const source = options === undefined || options === null ? {} : options
+      if (!isRecord(source)) return fail('边线提取参数必须是对象。', 'mesh-invalid-parameter')
+      const payload = {}
+      for (const key of ['boundary', 'feature']) {
+        const value = source[key]
+        if (value === undefined || value === null) continue
+        if (typeof value !== 'boolean') {
+          return fail(`${key} 必须是布尔值。`, 'mesh-invalid-parameter', { field: key })
+        }
+        payload[key] = value
+      }
+      if (payload.boundary === false && payload.feature === false) {
+        return fail('boundary 与 feature 至少一个为 true。', 'mesh-invalid-parameter', {
+          field: 'boundary',
+        })
+      }
+      const angleDeg = source.angleDeg
+      if (angleDeg !== undefined && angleDeg !== null) {
+        if (
+          typeof angleDeg !== 'number' ||
+          !Number.isFinite(angleDeg) ||
+          angleDeg <= 0 ||
+          angleDeg > 180
+        ) {
+          return fail('angleDeg 必须在 (0,180] 度内。', 'mesh-invalid-parameter', {
+            field: 'angleDeg',
+          })
+        }
+        payload.angleDeg = angleDeg
+      }
+      const target = meshObjectOf(required.document, objectId)
+      if (target.error !== undefined) return target.error
+      const kernel = await ensureObjectInDocument(required.document, target.object)
+      if (!kernel.ok) return kernel
+      const response = await requestJson(GEO_MESH_ENDPOINTS.extractEdges, {
+        payload: { meshId: kernel.meshId, ...payload },
+      })
+      if (!response.ok) return response
+      const extraction = normalizeEdgeExtraction(response.payload.edges)
+      if (extraction === null) {
+        return fail('网格内核返回的边线结果无法识别。', 'mesh-invalid-response')
+      }
+      const lines = extraction.lines.filter(
+        (line) => (line.closed ? line.points.length >= 3 : line.points.length >= 2),
+      )
+      if (lines.length === 0) {
+        return fail(
+          `网格 ${objectId} 没有可提取的边界/特征边（边界边 ${extraction.boundaryEdges}、` +
+            `特征边 ${extraction.featureEdges}）。`,
+          'mesh-no-edges',
+        )
+      }
+      const bound = requireGeoSession()
+      if (bound.error !== undefined) return bound.error
+      const specs = lines.map((line) => ({
+        kind: 'polyline',
+        points: line.points.map((point) => [point[0], point[1], point[2]]),
+        closed: line.closed,
+      }))
+      const created = await bound.session.createBatch(specs)
+      if (!created.ok) return created
+      if (Array.isArray(created.ids) && created.ids.length > 0) {
+        bound.session.select(created.ids[0])
+      }
+      return {
+        ok: true,
+        objectId,
+        ids: created.ids,
+        boundaryEdges: extraction.boundaryEdges,
+        featureEdges: extraction.featureEdges,
+        created: lines.length,
+        closed: lines.filter((line) => line.closed).length,
+        lines: lines.map((line) => ({
+          kind: line.kind,
+          closed: line.closed,
+          pointCount: line.points.length,
+        })),
+      }
+    })
+  }
+
   /**
    * M1 编辑公共路径：参数校验 → 建内核网格 → 调编辑端点 → read/dispose。
    *
@@ -1366,6 +2049,7 @@ export function createGeoMeshSession(options = {}) {
         stats,
         encoded: read.encoded,
         mesh: read.mesh,
+        parts: [{ info, stats, encoded: read.encoded, mesh: read.mesh }],
         definitionHash: signature,
         beforeVertexCount,
         beforeTriangleCount,
@@ -1435,29 +2119,101 @@ export function createGeoMeshSession(options = {}) {
       if (pendingEdit === null) {
         return fail('没有待应用的网格编辑预览；先运行预览命令。', 'mesh-no-preview')
       }
-      if (pendingEdit.objectId !== objectId) {
+      const applied = pendingEdit
+      if (applied.op === 'join') {
+        const targets = Array.isArray(applied.objectIds) ? applied.objectIds : []
+        if (!targets.includes(objectId)) {
+          return fail(
+            `当前预览属于 ${targets.join('、')}，不是 ${objectId}。`,
+            'mesh-preview-mismatch',
+          )
+        }
+      } else if (applied.objectId !== objectId) {
         return fail(
-          `当前预览属于 ${pendingEdit.objectId}，不是 ${objectId}。`,
+          `当前预览属于 ${applied.objectId}，不是 ${objectId}。`,
           'mesh-preview-mismatch',
         )
       }
-      const target = meshObjectOf(required.document, objectId)
-      if (target.error !== undefined) return target.error
-      const signature = meshDefinitionSignature(target.object)
-      if (signature !== pendingEdit.definitionHash) {
-        clearPendingEdit()
-        return fail('网格几何在预览后已变化，请重新预览。', 'mesh-preview-stale')
+      // 预览后任何输入几何被别处改过都拒绝应用：不能把过期结果覆盖到新几何上。
+      const sources = Array.isArray(applied.sources)
+        ? applied.sources
+        : [{ objectId: applied.objectId, signature: applied.definitionHash }]
+      for (const source of sources) {
+        const target = meshObjectOf(required.document, source.objectId)
+        if (target.error !== undefined) {
+          clearPendingEdit()
+          return fail(`预览后网格 ${source.objectId} 已不存在，请重新预览。`, 'mesh-preview-stale')
+        }
+        if (meshDefinitionSignature(target.object) !== source.signature) {
+          clearPendingEdit()
+          return fail('网格几何在预览后已变化，请重新预览。', 'mesh-preview-stale')
+        }
       }
       const bound = requireGeoSession()
       if (bound.error !== undefined) return bound.error
-      const applied = pendingEdit
-      const beforeVertexCount = Number.isFinite(target.object.vertexCount)
-        ? target.object.vertexCount
+      const parts = Array.isArray(applied.parts) ? applied.parts : []
+      const firstPart = parts[0]
+      if (firstPart === undefined) {
+        clearPendingEdit()
+        return fail('预览缺少结果几何，请重新预览。', 'mesh-preview-stale')
+      }
+      const beforeVertexCount = Number.isFinite(applied.beforeVertexCount)
+        ? applied.beforeVertexCount
         : undefined
-      const beforeTriangleCount = Number.isFinite(target.object.triangleCount)
-        ? target.object.triangleCount
+      const beforeTriangleCount = Number.isFinite(applied.beforeTriangleCount)
+        ? applied.beforeTriangleCount
         : undefined
-      const updated = await bound.session.update(objectId, encodedPayload(applied.encoded))
+
+      if (applied.op === 'split' || applied.op === 'join' || applied.op === 'boolean') {
+        // 两个新对象之间没有引用关系；用一条脚本事务 create + delete，保证
+        // 「预览 → 应用」只占一条 undo。
+        const creates = parts.map((part) => ({
+          kind: 'mesh',
+          ...encodedPayload(part.encoded),
+        }))
+        const deleteIds =
+          applied.op === 'join' && Array.isArray(applied.objectIds)
+            ? [...applied.objectIds]
+            : applied.op === 'boolean'
+              ? []
+              : [applied.objectId]
+        const actions =
+          deleteIds.length === 0
+            ? [{ op: 'create', objects: creates }]
+            : [
+                { op: 'create', objects: creates },
+                { op: 'delete', ids: deleteIds },
+              ]
+        const scripted = await bound.session.script(actions)
+        if (!scripted.ok) return scripted
+        const ids = Array.isArray(scripted.ids) ? scripted.ids : []
+        pendingEdit = null
+        emit()
+        if (ids.length > 0) bound.session.select(ids[0])
+        return {
+          ok: true,
+          applied: true,
+          id: ids[0] ?? applied.objectId,
+          ids,
+          op: applied.op,
+          info: firstPart.info,
+          parts: parts.map((part) => part.info),
+          stats: applied.stats,
+          measure: measureFromInfo(firstPart.info),
+          beforeVertexCount,
+          beforeTriangleCount,
+          vertexCount: parts.reduce(
+            (total, part) => total + (part.info?.vertexCount ?? 0),
+            0,
+          ),
+          triangleCount: parts.reduce(
+            (total, part) => total + (part.info?.triangleCount ?? 0),
+            0,
+          ),
+        }
+      }
+
+      const updated = await bound.session.update(objectId, encodedPayload(firstPart.encoded))
       if (!updated.ok) return updated
       pendingEdit = null
       emit()
@@ -1467,13 +2223,13 @@ export function createGeoMeshSession(options = {}) {
         applied: true,
         id: objectId,
         op: applied.op,
-        info: applied.info,
+        info: firstPart.info,
         stats: applied.stats,
-        measure: measureFromInfo(applied.info),
+        measure: measureFromInfo(firstPart.info),
         beforeVertexCount,
         beforeTriangleCount,
-        vertexCount: applied.info.vertexCount,
-        triangleCount: applied.info.triangleCount,
+        vertexCount: firstPart.info.vertexCount,
+        triangleCount: firstPart.info.triangleCount,
       }
     })
   }
@@ -1640,14 +2396,20 @@ export function createGeoMeshSession(options = {}) {
     // 预览只对"当时那份几何"有效：对象被删/几何被改，立刻清掉，避免过期预览
     // 在用户确认时覆盖新几何（applyEdit 还会再校验一次签名，双保险）。
     if (pendingEdit !== null) {
-      const previewed = findObject(document, pendingEdit.objectId)
-      if (
-        previewed === undefined ||
-        previewed.kind !== 'mesh' ||
-        meshDefinitionSignature(previewed) !== pendingEdit.definitionHash
-      ) {
-        pendingEdit = null
-        emit()
+      const sources = Array.isArray(pendingEdit.sources)
+        ? pendingEdit.sources
+        : [{ objectId: pendingEdit.objectId, signature: pendingEdit.definitionHash }]
+      for (const source of sources) {
+        const previewed = findObject(document, source.objectId)
+        if (
+          previewed === undefined ||
+          previewed.kind !== 'mesh' ||
+          meshDefinitionSignature(previewed) !== source.signature
+        ) {
+          pendingEdit = null
+          emit()
+          break
+        }
       }
     }
     if (document === lastSyncedDocument) return { ok: true, states: state() }
@@ -1715,6 +2477,11 @@ export function createGeoMeshSession(options = {}) {
     retry,
     booleanMeshes,
     booleanToDocument,
+    previewBoolean,
+    previewSplit,
+    previewTrim,
+    previewJoin,
+    extractEdgesToDocument,
     simplifyToDocument,
     remeshObject,
     repairToDocument,
@@ -1730,6 +2497,7 @@ export function createGeoMeshSession(options = {}) {
     boundaryObject,
     pendingEdit: pendingEditState,
     getPreviewMesh,
+    getPreviewMeshes,
     measureObject,
     exportObject,
     importFileToDocument,

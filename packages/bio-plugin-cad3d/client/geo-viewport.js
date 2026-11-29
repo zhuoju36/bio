@@ -3327,75 +3327,42 @@ export function createGeoViewportOverlay(session, view, options = {}) {
    * @param {{objectId?:string, op?:string, mesh?:{positions:Float32Array|number[],
    *   indices:Uint32Array|number[]|number[], normals?:Float32Array|number[]}}|null} preview
    */
-  function setMeshEditPreview(preview) {
-    disposeMeshEditPreviewObjects()
-    if (preview === null || typeof preview !== 'object') {
-      meshEditPreviewState = {
-        visible: false,
-        objectId: null,
-        op: null,
-        triangleCount: 0,
-        vertexCount: 0,
-      }
-      view.requestRender?.()
-      return meshEditPreviewInfo()
-    }
-    const mesh = preview.mesh
-    if (mesh === null || typeof mesh !== 'object') {
-      meshEditPreviewState = {
-        visible: false,
-        objectId: null,
-        op: null,
-        triangleCount: 0,
-        vertexCount: 0,
-      }
-      view.requestRender?.()
-      return meshEditPreviewInfo()
-    }
+  /** 预览网格输入规范化：只接受 positions/indices（可选 normals）数组。 */
+  function previewMeshGeometry(mesh) {
+    if (mesh === null || typeof mesh !== 'object') return null
     const positionSource = mesh.positions
     const indexSource = mesh.indices
     if (
       !(positionSource instanceof Float32Array || Array.isArray(positionSource)) ||
       !(indexSource instanceof Uint32Array || Array.isArray(indexSource))
     ) {
-      meshEditPreviewState = {
-        visible: false,
-        objectId: null,
-        op: null,
-        triangleCount: 0,
-        vertexCount: 0,
-      }
-      view.requestRender?.()
-      return meshEditPreviewInfo()
+      return null
     }
     const positions =
       positionSource instanceof Float32Array ? positionSource : Float32Array.from(positionSource)
     const indices =
       indexSource instanceof Uint32Array ? indexSource : Uint32Array.from(indexSource)
-    if (positions.length < 9 || indices.length < 3) {
-      meshEditPreviewState = {
-        visible: false,
-        objectId: null,
-        op: null,
-        triangleCount: 0,
-        vertexCount: 0,
-      }
-      view.requestRender?.()
-      return meshEditPreviewInfo()
-    }
+    if (positions.length < 9 || indices.length < 3) return null
+    return { positions, indices, normals: mesh.normals }
+  }
+
+  /** 把一份预览网格加进预览层；坏几何跳过（不能让一份坏 parts 清空整层）。 */
+  function addMeshEditPreviewObject(mesh) {
+    const geometryData = previewMeshGeometry(mesh)
+    if (geometryData === null) return null
     try {
+      const { positions, indices, normals } = geometryData
       const geometry = new THREE.BufferGeometry()
       geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
-      const normalSource = mesh.normals
       if (
-        normalSource !== undefined &&
-        (normalSource instanceof Float32Array ||
-          (Array.isArray(normalSource) && normalSource.length === positions.length))
+        normals !== undefined &&
+        (normals instanceof Float32Array ||
+          (Array.isArray(normals) && normals.length === positions.length))
       ) {
         geometry.setAttribute(
           'normal',
           new THREE.BufferAttribute(
-            normalSource instanceof Float32Array ? normalSource : Float32Array.from(normalSource),
+            normals instanceof Float32Array ? normals : Float32Array.from(normals),
             3,
           ),
         )
@@ -3417,23 +3384,48 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       meshObject.renderOrder = 4
       meshObject.userData.bioMeshEditPreview = true
       meshEditPreviewGroup.add(meshObject)
-      meshEditPreviewState = {
-        visible: true,
-        objectId: typeof preview.objectId === 'string' ? preview.objectId : null,
-        op: typeof preview.op === 'string' ? preview.op : null,
-        triangleCount: indices.length / 3,
-        vertexCount: positions.length / 3,
-      }
+      return { triangleCount: indices.length / 3, vertexCount: positions.length / 3 }
     } catch {
-      // 坏几何/WebGL 上下文丢失：清空预览，不让一次渲染问题拖垮视口。
-      disposeMeshEditPreviewObjects()
+      return null
+    }
+  }
+
+  function setMeshEditPreview(preview) {
+    disposeMeshEditPreviewObjects()
+    if (preview === null || typeof preview !== 'object') {
       meshEditPreviewState = {
         visible: false,
         objectId: null,
         op: null,
         triangleCount: 0,
         vertexCount: 0,
+        partCount: 0,
       }
+      view.requestRender?.()
+      return meshEditPreviewInfo()
+    }
+    // M3/P250：切割的结果是两份网格（preview.parts → meshes），合并/编辑仍是
+    // 一份。数组形式统一按 parts 逐个画；单份输入保持 mesh 以兼容旧调用。
+    const list = Array.isArray(preview.meshes)
+      ? preview.meshes
+      : [preview.mesh]
+    let triangleCount = 0
+    let vertexCount = 0
+    let partCount = 0
+    for (const mesh of list) {
+      const added = addMeshEditPreviewObject(mesh)
+      if (added === null) continue
+      triangleCount += added.triangleCount
+      vertexCount += added.vertexCount
+      partCount += 1
+    }
+    meshEditPreviewState = {
+      visible: partCount > 0,
+      objectId: typeof preview.objectId === 'string' ? preview.objectId : null,
+      op: typeof preview.op === 'string' ? preview.op : null,
+      triangleCount,
+      vertexCount,
+      partCount,
     }
     view.requestRender?.()
     return meshEditPreviewInfo()
@@ -3447,6 +3439,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       op: meshEditPreviewState.op,
       triangleCount: meshEditPreviewState.triangleCount,
       vertexCount: meshEditPreviewState.vertexCount,
+      partCount: meshEditPreviewState.partCount ?? 0,
       objectCount: meshEditPreviewGroup.children.length,
     }
   }
