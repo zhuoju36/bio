@@ -11,7 +11,7 @@
  *   实体体积；调用方要实体体积时先做 `isManifold` 判断。
  */
 
-import type { MeshBounds, Vec3 } from './types.ts'
+import type { MeshBounds, MeshWatertightCheck, Vec3 } from './types.ts'
 
 /** 判断有限数（排除 NaN / ±Infinity）。 */
 export function isFiniteNumber(value: unknown): value is number {
@@ -301,6 +301,38 @@ export function countNonManifoldEdges(mesh: { readonly indices: ArrayLike<number
     if (key.startsWith('self:') || use.count > 2) count += 1
   }
   return count
+}
+
+/**
+ * 水密检查（M3/P250）：边使用统计 + 流形判定的**一次**扫描快照。
+ *
+ * 与分别调 `isManifold` / `countBoundaryEdges` / `countNonManifoldEdges` 同口径，
+ * 但只遍历一遍边表；布尔/切割/裁剪的结果都要连续报告这组数字，单独跑三遍
+ * 在大网格上没有必要。
+ */
+export function checkWatertight(mesh: {
+  readonly indices: ArrayLike<number>
+}): MeshWatertightCheck {
+  let boundaryEdges = 0
+  let nonManifoldEdges = 0
+  let oriented = true
+  for (const [key, use] of collectEdgeUses(mesh)) {
+    if (key.startsWith('self:')) {
+      nonManifoldEdges += 1
+      continue
+    }
+    if (use.count === 1) boundaryEdges += 1
+    else if (use.count > 2) nonManifoldEdges += 1
+    // 两个面必须朝向相反：同一有向边只出现一次（forward 计数为 1）。
+    if (use.count === 2 && use.forward !== 1) oriented = false
+  }
+  const manifold = oriented && boundaryEdges === 0 && nonManifoldEdges === 0
+  return {
+    manifold,
+    boundaryEdges,
+    nonManifoldEdges,
+    watertight: manifold && boundaryEdges === 0 && nonManifoldEdges === 0,
+  }
 }
 
 /** 读第 `index` 个顶点；越界 / 非有限返回 `null`。 */
