@@ -113,6 +113,19 @@ import {
   parseCommandInput,
 } from './geo-commandoptions.js'
 import { createGeoEditCommands, transformSelectionReason } from './geo-edit-commands.js'
+import {
+  createGeoGroupCommands,
+  expandSelectionByGroup,
+  groupMembers,
+  groupNamesInDocument,
+  groupNamesOf,
+  groupOf,
+  groupPatch,
+  groupSelectionReason,
+  renameGroupStylesForCopy,
+  ungroupPatch,
+  ungroupSelectionReason,
+} from './geo-groups.js'
 import { createGeoMirrorArrayCommands } from './geo-mirror-array-commands.js'
 import {
   buildArrayCopy,
@@ -138,6 +151,7 @@ import {
   openEllipseDialog,
   openExtrudeSurfaceDialog,
   openGeoAiToolsDialog,
+  openGroupDialog,
   openGeoScriptDialog,
   openLayerEditDialog,
   openLayerNewDialog,
@@ -147,6 +161,8 @@ import {
   openMeshSimplifyDialog,
   openMirrorDialog,
   openMovePointDialog,
+  openNamedViewManageDialog,
+  openNamedViewSaveDialog,
   openNurbsDialog,
   openNurbsWeightDialog,
   openPointDialog,
@@ -223,7 +239,17 @@ import {
   trimPlaneOf,
 } from './geo-surface-commands.js'
 import { createGeoSurfaceSession } from './geo-surface-session.js'
-import { createGeoViewCommands } from './geo-view-commands.js'
+import { createGeoNamedViewCommands, createGeoViewCommands } from './geo-view-commands.js'
+import {
+  camerasMatch,
+  deleteView,
+  findView,
+  listViews,
+  loadView,
+  renameView,
+  resolveViewStorage,
+  saveView,
+} from './geo-view-store.js'
 import { GEO_VIEWPORT_STYLES, createGeoViewportOverlay } from './geo-viewport.js'
 import { formatZebraState } from './geo-zebra.js'
 import { createSolidSession } from './session.js'
@@ -947,6 +973,8 @@ export default {
     let view = null
     /** 几何覆盖层（挂在当前视口上；视口重挂时先释放再重建）。 */
     let geoOverlay = null
+    /** 挂了相机漂移监听的那个视口（重挂时先摘掉，避免旧 controls 继续回调）。 */
+    let viewControlsCleanupView = null
     /**
      * 工作平面（M7）：命令/状态栏/视口共用一份状态。
      *
@@ -977,6 +1005,28 @@ export default {
       load: (name) => loadCPlane(cplaneStorage, name),
       remove: (name) => deleteCPlane(cplaneStorage, name),
       rename: (oldName, newName) => renameCPlane(cplaneStorage, oldName, newName),
+    }
+    /**
+     * 命名视图（P212）：相机快照 + 显示模式，存本机 localStorage。
+     *
+     * `activeViewName` 是“当前加载的命名视图”；`activeViewSnapshot` 是加载时的
+     * 相机快照——相机动过（手动旋转/缩放/切标准视图）后两者不再一致，状态栏
+     * 不再显示旧名字，避免把一个自由视角说成已保存的视图。
+     */
+    let activeViewName = null
+    let activeViewSnapshot = null
+    /** 「视图：…」状态项句柄。 */
+    let viewStatusHandle = null
+    /** 比较相机漂移时抑制一次状态栏更新（加载过程中 controls 会触发 change）。 */
+    let applyingNamedView = false
+    const viewStorage = resolveViewStorage()
+    const viewStore = {
+      list: () => listViews(viewStorage),
+      find: (name) => findView(viewStorage, name),
+      save: (name, camera, displayMode) => saveView(viewStorage, name, camera, displayMode),
+      load: (name) => loadView(viewStorage, name),
+      remove: (name) => deleteView(viewStorage, name),
+      rename: (oldName, newName) => renameView(viewStorage, oldName, newName),
     }
     /**
      * 自定义命令别名的本机存储（P199）。
@@ -1486,6 +1536,252 @@ export default {
       actions: viewActions,
     })
 
+    /* ──────────────── 编组（P212） ──────────────── */
+
+    /** 命中组内任一对象 → 整组展开（未过过滤器，框选提示需要原始数量）。 */
+    function expandGroupSelectionRaw(ids) {
+      return expandSelectionByGroup(geoSession.getState().document, ids)
+    }
+
+    /** 单击/框选命中组内任一对象时，把整组并入选择（再过滤类型/图层过滤器）。 */
+    function expandedGroupSelection(ids) {
+      return applySelectionFilters(expandGroupSelectionRaw(ids))
+    }
+
+    /** 编组命令：打开对话框；提交时用“打开时的选择”生成一条批量更新。 */
+    function openGroupDialogFor() {
+      const state = geoSession.getState()
+      const reason = groupSelectionReason(state)
+      if (reason !== null) return { ok: false, message: reason }
+      const ids = [...selectedObjectIds(state)]
+      return openGroupDialog(api, {
+        document: state.document,
+        selectionText: selectionText(ids),
+        perform: async (name) => {
+          // 对话框是非模态的：提交时重读文档，但目标仍是打开时那批 id。
+          const current = geoSession.getState()
+          const built = groupPatch(current.document, ids, name)
+          if (built.ok !== true) return built
+          const result = await geoSession.updateBatch(built.patches)
+          if (result.ok !== true) return result
+          return { ok: true, name: built.name, count: built.count, ids: built.ids }
+        },
+        onSaved: () => {
+          // 文档/选择变化已由会话订阅刷新状态栏；这里只让功能区重算启用态。
+          api.refreshRibbon?.()
+        },
+      })
+    }
+
+    /** 取消编组：只给“确实有组”的对象发补丁；一条 undo。 */
+    async function ungroupSelection() {
+      const state = geoSession.getState()
+      const reason = ungroupSelectionReason(state)
+      if (reason !== null) return { ok: false, message: reason }
+      const built = ungroupPatch(state.document, selectedObjectIds(state))
+      if (built.ok !== true) return built
+      const result = await geoSession.updateBatch(built.patches)
+      if (result.ok !== true) return result
+      notify(
+        `已取消编组：${built.count} 个对象（组 ${built.names.join('、')}；一条 undo）。`,
+        'info',
+      )
+      return {
+        ok: true,
+        count: built.count,
+        ids: built.ids,
+        names: built.names,
+      }
+    }
+
+    /** 选择同组：选中对象涉及的每个组都展开为全体成员（过隐藏/锁定/过滤器）。 */
+    function selectSameGroup() {
+      const state = geoSession.getState()
+      const reason = selectGroupReason(state)
+      if (reason !== null) return { ok: false, message: reason }
+      const names = groupNamesOf(selectedObjects(state))
+      const candidates = []
+      const seen = new Set()
+      for (const name of names) {
+        for (const id of groupMembers(state.document, name)) {
+          if (seen.has(id)) continue
+          seen.add(id)
+          candidates.push(id)
+        }
+      }
+      const filtered = applySelectionFilters(candidates)
+      geoSession.selectMany(filtered)
+      const selected = geoSession.getSelectedIds()
+      const excluded = candidates.length - selected.length
+      notify(
+        `已选择组「${names.join('、')}」：${selected.length} 个对象` +
+          `${excluded > 0 ? `（组内 ${excluded} 个被隐藏/锁定/过滤器排除）` : ''}。`,
+        'info',
+      )
+      return { ok: true, ids: selected, groups: names, excluded }
+    }
+
+    const groupActions = {
+      dialog: () => openGroupDialogFor(),
+      ungroup: () => ungroupSelection(),
+      selectGroup: () => selectSameGroup(),
+    }
+
+    /* ──────────────── 命名视图（P212） ──────────────── */
+
+    /** 当前相机快照：覆盖层是主入口（它拿得到控制器的 target）；视口兜底。 */
+    function currentCameraState() {
+      const overlayState = geoOverlay?.cameraState?.()
+      if (overlayState !== null && overlayState !== undefined) return overlayState
+      return view?.cameraState?.() ?? null
+    }
+
+    function refreshViewStatus() {
+      viewStatusHandle?.update?.()
+      api.refreshRibbon?.()
+    }
+
+    /**
+     * 手动旋转/缩放/切标准视图后，当前相机不再是“已加载的命名视图”：
+     * 清掉名字，状态栏不撒谎。加载过程中的 controls change 由 `applyingNamedView`
+     * 抑制（那时 activeViewName 还没写入，本身也不会误清）。
+     */
+    function handleViewCameraChanged() {
+      if (applyingNamedView) return
+      if (activeViewName === null) return
+      if (camerasMatch(currentCameraState(), activeViewSnapshot)) return
+      activeViewName = null
+      activeViewSnapshot = null
+      refreshViewStatus()
+    }
+
+    /** 保存当前视图：相机缺失时给可操作错误，不写存储。 */
+    function saveCurrentNamedView(name) {
+      const camera = currentCameraState()
+      if (camera === null) {
+        return { ok: false, message: '三维视口尚未就绪，无法保存视图。' }
+      }
+      const result = viewStore.save(name, camera, displayMode)
+      if (result.ok !== true) return result
+      activeViewName = result.entry.name
+      activeViewSnapshot = camera
+      refreshViewStatus()
+      return result
+    }
+
+    /** 按名称加载命名视图：恢复相机（可选显示模式），状态栏显示名字。 */
+    function loadNamedView(name) {
+      const result = viewStore.load(name)
+      if (result.ok !== true) return result
+      const overlay = geoOverlay
+      if (overlay === null || typeof overlay.setCameraState !== 'function') {
+        return { ok: false, message: '三维视口尚未就绪，无法加载视图。' }
+      }
+      let applied
+      applyingNamedView = true
+      try {
+        applied = overlay.setCameraState(result.camera)
+      } finally {
+        applyingNamedView = false
+      }
+      if (applied?.ok !== true) {
+        return {
+          ok: false,
+          message:
+            typeof applied?.message === 'string' && applied.message !== ''
+              ? applied.message
+              : `加载视图「${result.name}」失败。`,
+        }
+      }
+      // 显示模式是视图状态的一部分；老数据没有该字段时保持当前模式。
+      if (result.displayMode !== undefined) setDisplayMode(result.displayMode)
+      activeViewName = result.name
+      activeViewSnapshot = currentCameraState()
+      refreshViewStatus()
+      notify(`已加载视图「${result.name}」。`, 'info')
+      return result
+    }
+
+    /** 删除命名视图；删的是当前视图时状态栏退回「自由」。 */
+    function removeNamedView(name) {
+      const result = viewStore.remove(name)
+      if (result.ok !== true) return result
+      if (
+        activeViewName !== null &&
+        activeViewName.toLowerCase() === result.name.toLowerCase()
+      ) {
+        activeViewName = null
+        activeViewSnapshot = null
+        refreshViewStatus()
+      }
+      notify(`已删除视图「${result.name}」。`, 'info')
+      return result
+    }
+
+    /** 只读列表：有数据/空列表都给一句可读回执。 */
+    function listNamedViews() {
+      const result = viewStore.list()
+      if (result.ok !== true) return result
+      const names = result.views.map((entry) => entry.name)
+      notify(
+        names.length === 0
+          ? '本机还没有保存的命名视图。用「保存视图…」把当前相机存起来。'
+          : `本机已保存 ${names.length} 个命名视图：${names.join('、')}。`,
+        'info',
+      )
+      return result
+    }
+
+    /** 保存对话框：提交时现取相机；重名确认由对话框内联完成。 */
+    function openNamedViewSaveDialogAction() {
+      return openNamedViewSaveDialog(api, {
+        store: viewStore,
+        activeName: activeViewName,
+        getCamera: () => currentCameraState(),
+        getDisplayMode: () => displayMode,
+        onSaved: (result) => {
+          // 保存后当前相机就是该视图：状态栏直接显示名字；手动旋转后由
+          // handleViewCameraChanged 清掉。
+          if (result?.ok === true && result.entry) {
+            activeViewName = result.entry.name
+            activeViewSnapshot = currentCameraState()
+          }
+          refreshViewStatus()
+        },
+      })
+    }
+
+    /** 管理对话框：加载成功即恢复相机并显示名字；删除只动本机存储。 */
+    function openNamedViewManageDialogAction() {
+      return openNamedViewManageDialog(api, {
+        store: viewStore,
+        activeName: activeViewName,
+        onLoad: (name) => loadNamedView(name),
+        onDelete: (name) => removeNamedView(name),
+      })
+    }
+
+    const namedViewActions = {
+      save: () => openNamedViewSaveDialogAction(),
+      manage: () => openNamedViewManageDialogAction(),
+      list: () => listNamedViews(),
+    }
+
+    const groupCommands = createGeoGroupCommands({
+      getState: () => geoSession.getState(),
+      notify,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      actions: groupActions,
+    })
+
+    const namedViewCommands = createGeoNamedViewCommands({
+      canSave: () => view !== null && geoOverlay !== null,
+      storageAvailable: () => viewStorage !== null,
+      notify,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      actions: namedViewActions,
+    })
+
     /**
      * 图层命令/面板共用的动作。目标层 = 面板选中的层，其次当前层：
      * 点名传入 `layerId`（面板行按钮）时优先用它，命令未传参数时走同一套回退。
@@ -1704,14 +2000,24 @@ export default {
         return
       }
       if (modifiers.additive === true) {
+        // Ctrl/⌘ 点击 = 只切换这个成员，不展开整组（用户要单独编辑组内一个对象）。
+        const inGroup = picked !== undefined && groupNamesOf([picked]).length > 0
         geoSession.toggleSelect(hit.id)
+        if (inGroup) {
+          notify(`Ctrl/⌘ 点击：只选择组成员 ${hit.id}；单击空白对象可选整组。`, 'info')
+        }
         return
       }
       if (modifiers.append === true) {
-        geoSession.appendSelect(hit.id)
+        // Shift 追加仍按“默认整组”处理：追加的是一整组，不是单个成员。
+        const groupIds = expandedGroupSelection([hit.id])
+        const current = geoSession.getSelectedIds()
+        geoSession.selectMany([...current, ...groupIds.filter((id) => !current.includes(id))])
         return
       }
-      geoSession.select(hit.id)
+      // 默认单击：命中组内任一对象 → 选中整组（隐藏/锁定/过滤器成员被排除）。
+      const expanded = expandedGroupSelection([hit.id])
+      geoSession.selectMany(expanded)
     }
 
     /**
@@ -1726,18 +2032,22 @@ export default {
       const raw = Array.isArray(ids)
         ? ids.filter((id) => typeof id === 'string' && id !== '')
         : []
-      const list = applySelectionFilters(raw)
-      const excluded = raw.length - list.length
+      // P212：命中组内任一对象就整组选中；展开后再过过滤器。
+      const expandedRaw = expandGroupSelectionRaw(raw)
+      const list = applySelectionFilters(expandedRaw)
+      const excluded = expandedRaw.length - list.length
       const current = geoSession.getSelectedIds()
       const additive = modifiers.additive === true || modifiers.append === true
       const next = additive ? [...current, ...list.filter((id) => !current.includes(id))] : list
       geoSession.selectMany(next)
       const label = mode === 'crossing' ? '交叉选择' : '窗口选择'
+      const groupCount = expandedRaw.length - raw.length
+      const groupText = groupCount > 0 ? `，编组展开 +${groupCount} 个` : ''
       const excludedText = excluded > 0 ? `，过滤器排除 ${excluded} 个` : ''
       // 选择数量已经有状态栏/面板两处常驻显示；框选提示只进视口窄条，避免
       // 每次拖拽都堆一条 toast 把右栏盖住（真人复核时很挡视线）。
       geoOverlay?.setHint?.(
-        `${label}：${list.length} 个对象${excludedText}（当前选中 ${next.length} 个）`,
+        `${label}：${raw.length} 个对象${groupText}${excludedText}（当前选中 ${next.length} 个）`,
       )
       if (boxHintTimer !== null) clearTimeout(boxHintTimer)
       boxHintTimer = setTimeout(() => {
@@ -1824,9 +2134,28 @@ export default {
       brepSession,
       onBodyPick: handleBodyPick,
       onViewChange: (next) => {
+        // 面板换位置/DOM 重建：旧 controls 的 change 监听必须摘掉，否则旧视口
+        // 的相机事件还会来清状态栏的命名视图徽标。
+        if (viewControlsCleanupView !== null) {
+          viewControlsCleanupView.controls?.removeEventListener?.(
+            'change',
+            handleViewCameraChanged,
+          )
+          viewControlsCleanupView = null
+        }
         view = next
         detachGeoOverlay()
         if (next === null) return
+        // 新视口 = 新相机：旧的「视图：<name>」不再成立，清掉徽标（存储不动）。
+        if (activeViewName !== null) {
+          activeViewName = null
+          activeViewSnapshot = null
+          viewStatusHandle?.update?.()
+        }
+        if (typeof next.controls?.addEventListener === 'function') {
+          next.controls.addEventListener('change', handleViewCameraChanged)
+          viewControlsCleanupView = next
+        }
         geoOverlay = createGeoViewportOverlay(geoSession, next, {
           // 内核曲面网格（P172）：视口订阅它的就绪/更新事件重绘。
           surfaceSession,
@@ -2173,8 +2502,18 @@ export default {
           return openMovePointDialog(api, { session: geoSession, id: target.id })
         },
         deleteSelected: async () => {
-          const id = geoSession.getSelectedId()
-          if (id === null) return { ok: false, message: '先选择一个几何对象。' }
+          const ids = selectedObjectIds(geoSession.getState())
+          if (ids.length === 0) return { ok: false, message: '先选择一个几何对象。' }
+          // P212：编组选择会一次选中整组；多对象删除走一个脚本事务，
+          // 组内点/线互相引用不算“仍被引用”，整组删除仍只有一条 undo。
+          if (ids.length > 1) {
+            const result = await geoSession.script([{ op: 'delete', ids }])
+            if (!result.ok) return result
+            geoSession.select(null)
+            notify(`已删除 ${ids.length} 个对象（一条 undo）。`, 'info')
+            return { ok: true, deleted: ids.length, ids }
+          }
+          const id = ids[0]
           const result = await geoSession.remove(id)
           if (!result.ok) return result
           notify(`已删除 ${result.deleted ?? id}。`, 'info')
@@ -2764,7 +3103,9 @@ export default {
       const state = geoSession.getState()
       const built = buildCopyPayload(state.document, ids, delta)
       if (!built.ok) return built
-      const created = await geoSession.createBatch(built.payloads)
+      // P212：副本组名改成「X（副本）」，避免副本悄悄并回原组。
+      const payloads = renameGroupStylesForCopy(state.document, built.payloads)
+      const created = await geoSession.createBatch(payloads)
       if (!created.ok) return created
       const mismatch =
         created.ids.length !== built.expectedIds.length ||
@@ -2829,7 +3170,9 @@ export default {
       }
       const built = buildMirrorCopy(state.document, ids, plane)
       if (!built.ok) return built
-      const created = await geoSession.createBatch(built.specs)
+      // P212：镜像副本同样生成新组名，避免与原组合并。
+      const specs = renameGroupStylesForCopy(state.document, built.specs)
+      const created = await geoSession.createBatch(specs)
       if (!created.ok) return created
       const mismatch =
         created.ids.length !== built.expectedIds.length ||
@@ -2900,7 +3243,9 @@ export default {
       if (builtTransforms.ok !== true) return builtTransforms
       const built = buildArrayCopy(state.document, ids, builtTransforms.transforms)
       if (!built.ok) return built
-      const created = await geoSession.createBatch(built.specs)
+      // P212：阵列的每一份都复用同一张“源组 → 副本组”映射。
+      const specs = renameGroupStylesForCopy(state.document, built.specs)
+      const created = await geoSession.createBatch(specs)
       if (!created.ok) return created
       const mismatch =
         created.ids.length !== built.expectedIds.length ||
@@ -3288,7 +3633,11 @@ export default {
       )
       if (remapped.ok !== true) return remapped
 
-      const specs = clipboardCreateSpecs(remapped.objects)
+      // P212：粘贴到目标文档前重命名组，副本不会与原组合并。
+      const specs = renameGroupStylesForCopy(
+        state.document,
+        clipboardCreateSpecs(remapped.objects),
+      )
       const created = await geoSession.createBatch(specs)
       if (created.ok !== true) return created
 
@@ -3705,11 +4054,13 @@ export default {
       ...geoCommands,
       ...cplaneCommands,
       ...viewCommands,
+      ...namedViewCommands,
       ...layerCommands,
       ...meshCommands,
       ...brepCommands,
       ...surfaceCommands,
       ...editCommands,
+      ...groupCommands,
       ...clipboardCommands,
       ...mirrorArrayCommands,
       ...selectCommands,
@@ -4250,18 +4601,30 @@ export default {
         const state = geoSession.getState()
         return selectionSummary(state.document, state.selectedIds)
       }
+      /** 同一个非空组的名字；混合组/无组返回 null（P212）。 */
+      const groupNow = () => groupOf(selectedObjects(geoSession.getState()))
       selectionStatusHandle = api.registerStatusItem({
         id: 'bio-plugin-cad3d.geo-selection',
         commandId: 'cad3d.geo.selection-status',
         text: () => {
           const summary = summaryNow()
-          return summary.count === 0 ? '选择：无' : `选中 ${summary.count}（${summary.text}）`
+          if (summary.count === 0) return '选择：无'
+          const group = groupNow()
+          return group === null
+            ? `选中 ${summary.count}（${summary.text}）`
+            : `选中 ${summary.count}（${summary.text} · 组：${group}）`
         },
         title: () => {
           const summary = summaryNow()
-          return summary.count === 0
-            ? '单击选择；Ctrl/⌘ 切换、Shift 追加；空白处左→右窗口选择、右→左交叉选择'
-            : `已选 ${summary.count} 个：${summary.text}；Ctrl 切换、Shift 追加、Esc 清空`
+          if (summary.count === 0) {
+            return '单击选择；Ctrl/⌘ 切换、Shift 追加；空白处左→右窗口选择、右→左交叉选择'
+          }
+          const group = groupNow()
+          const groupText =
+            group === null
+              ? '；Ctrl 切换、Shift 追加'
+              : `；组「${group}」：Ctrl 点击只选单个成员、单击组内对象选整组`
+          return `已选 ${summary.count} 个：${summary.text}${groupText}；Shift 追加、Esc 清空`
         },
         tone: () => (summaryNow().count > 0 ? 'ok' : 'muted'),
         order: 63,
@@ -4316,6 +4679,27 @@ export default {
           `${cplaneStatusText(activeCPlane, activeCPlaneName)}；命令「World XY / Top / Front / Right / 重置平面 / 设置 / 保存 / 管理」切换`,
         tone: () => 'muted',
         order: 65,
+        enabled: () => true,
+      })
+    }
+
+    /**
+     * 命名视图状态项：「视图：<name>」/「视图：自由」（P212）。
+     *
+     * 只读展示（切换入口是「命名视图」命令组）。手动旋转/缩放后
+     * `handleViewCameraChanged` 把名字清掉，状态栏不会把自由视角说成已保存视图。
+     */
+    if (typeof api.registerStatusItem === 'function') {
+      viewStatusHandle = api.registerStatusItem({
+        id: 'bio-plugin-cad3d.geo-view',
+        commandId: 'cad3d.view.manage',
+        text: () => (activeViewName === null ? '视图：自由' : `视图：${activeViewName}`),
+        title: () =>
+          activeViewName === null
+            ? '当前视角未对应任何命名视图；用「保存视图…」保存相机，或「管理视图…」加载'
+            : `当前加载的是命名视图「${activeViewName}」；旋转/缩放后会退回「视图：自由」，存储不会被覆盖`,
+        tone: () => (activeViewName === null ? 'muted' : 'ok'),
+        order: 73,
         enabled: () => true,
       })
     }
@@ -4552,7 +4936,12 @@ export default {
      *    剖切、斑马线、显示模式状态与切换（M7 显示分析）；
      *  - `commandLine` 命令行控制（open/close/isOpen/run/history，M7；
      *    P199 增加 `dropdown()` 补全快照、`aliases()` 自定义别名、`lastCommand()`）；
-     *  - `zoomExtents()` / `setView(name)` / `cameraState()` 取景与标准视图；
+     *  - `zoomExtents()` / `setView(name)` / `cameraState()` / `setCameraState(state)`
+     *    取景、标准视图与相机快照（P212）；
+     *  - `groupNames()` / `groupOfSelection()` / `groupMembers(name)` /
+     *    `groupSelection(name)` / `ungroupSelection()` / `selectGroup()` 编组（P212）；
+     *  - `namedView()` / `saveView(name)` / `loadView(name)` / `deleteView(name)` /
+     *    `renameView(from,to)` / `listViews()` 命名视图（P212，本机存储）；
      *  - `aiTools()` 客户端注册表里 `cad.*` 的摘要（M8/P189，验收与调试用）；
      *  - `callAiTool(name, args, options)` 经注册表调用一条工具——确认闸门、
      *    错误折返与 AI 助手走的是同一条路径。
@@ -4596,6 +4985,21 @@ export default {
       selectAll: () => editActions.selectAll(),
       selectInvert: () => editActions.selectInvert(),
       selectNone: () => editActions.selectNone(),
+      // P212 编组：组名列表/当前选择的共同组/直接驱动三条命令。
+      groupNames: () => groupNamesInDocument(geoSession.getState().document),
+      groupOfSelection: () => groupOf(selectedObjects(geoSession.getState())),
+      groupMembers: (name) => groupMembers(geoSession.getState().document, name),
+      /** 直接给当前选择编组（验收/脚本；功能区走对话框同一补丁函数）。 */
+      groupSelection: async (name) => {
+        const state = geoSession.getState()
+        const built = groupPatch(state.document, selectedObjectIds(state), name)
+        if (built.ok !== true) return built
+        const result = await geoSession.updateBatch(built.patches)
+        if (result.ok !== true) return result
+        return { ok: true, name: built.name, count: built.count, ids: built.ids }
+      },
+      ungroupSelection: () => groupActions.ungroup(),
+      selectGroup: () => groupActions.selectGroup(),
       // P200 选择过滤器：状态、直接改值、命令动作与对话框入口。
       filters: () => ({
         ...selectionFilters.get(),
@@ -4787,8 +5191,37 @@ export default {
         },
       },
       zoomExtents: () => editActions.zoomExtents(),
-      cameraState: () => (view === null ? null : view.cameraState?.() ?? null),
+      cameraState: () => currentCameraState(),
+      /** 直接应用一份相机状态（验收里可省掉对话框；与加载视图同一覆盖层方法）。 */
+      setCameraState: (state) =>
+        geoOverlay?.setCameraState?.(state) ?? {
+          ok: false,
+          message: '三维视口尚未就绪。',
+        },
       setView: (name) => (view === null ? null : view.setView?.(name) ?? null),
+      // P212 命名视图：本机存储槽 + 当前加载名；三个入口与命令同一函数。
+      namedView: () => ({
+        activeName: activeViewName,
+        storageAvailable: viewStorage !== null,
+        text: activeViewName === null ? '视图：自由' : `视图：${activeViewName}`,
+        list: viewStore.list(),
+      }),
+      saveView: (name) => saveCurrentNamedView(name),
+      loadView: (name) => loadNamedView(name),
+      deleteView: (name) => removeNamedView(name),
+      renameView: (oldName, newName) => {
+        const result = viewStore.rename(oldName, newName)
+        if (
+          result.ok === true &&
+          activeViewName !== null &&
+          activeViewName.toLowerCase() === String(oldName ?? '').trim().toLowerCase()
+        ) {
+          activeViewName = result.entry.name
+          refreshViewStatus()
+        }
+        return result
+      },
+      listViews: () => listNamedViews(),
       transform: (op) => applyTransformOp(geoSession.getSelectedIds(), op),
       copySelection: (delta) => applyCopy(geoSession.getSelectedIds(), delta ?? [1, 0, 0]),
       // P211：镜像/阵列直接入口（验收/调试用；与功能区命令走同一 apply 函数）。
@@ -4896,6 +5329,11 @@ export default {
       // P210：Ctrl/⌘+C/X/V 的文档级监听同样要摘掉。
       doc?.removeEventListener?.('keydown', onClipboardKeyDown)
       clearCPlaneDetailHint()
+      viewControlsCleanupView?.controls?.removeEventListener?.(
+        'change',
+        handleViewCameraChanged,
+      )
+      viewControlsCleanupView = null
       detachGeoOverlay()
       commandLine?.dispose?.()
       // 卸载/热重载：先摘工具，避免注册表里留着指向已释放会话的 handler。
@@ -4915,6 +5353,7 @@ export default {
       selectionStatusHandle?.dispose?.()
       snapStatusHandle?.dispose?.()
       cplaneStatusHandle?.dispose?.()
+      viewStatusHandle?.dispose?.()
       sectionStatusHandle?.dispose?.()
       zebraStatusHandle?.dispose?.()
       displayStatusHandle?.dispose?.()

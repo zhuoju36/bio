@@ -477,6 +477,8 @@ function appendProps(doc, root, summary) {
   add('类型', summary.kindLabel)
   add('名称', summary.name === '' ? '—' : summary.name)
   add('图层', summary.layerName === '' ? '—' : summary.layerName)
+  // 用户编组（P212）：空串是“无组”，显式显示「—」而不是藏起整行。
+  add('组', typeof summary.group === 'string' && summary.group !== '' ? summary.group : '—')
   add('可见', summary.visible ? '是' : '否')
   add('锁定', summary.locked ? '是' : '否')
 
