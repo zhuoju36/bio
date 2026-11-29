@@ -87,6 +87,33 @@ export {
   weldMeshByAngle,
 } from './edit.ts'
 export type { CleanupOutcome, FillHolesOutcome, MeshEditOutcome } from './edit.ts'
+export {
+  DEFAULT_QUAD_REMESH_MAX_QUADS,
+  QUAD_MESH_ISSUE_CODES,
+  QUAD_MESH_MAX_FACE_SIZE,
+  QUAD_MESH_MIN_FACE_SIZE,
+  QUAD_REMESH_OPTION_ISSUE_CODES,
+  QUAD_REMESH_SYMMETRY_AXES,
+  planQuadRemesh,
+  quadMeshStats,
+  triangulateQuadMesh,
+  validateQuadMesh,
+  validateQuadRemeshOptions,
+} from './quad.ts'
+export type {
+  QuadMeshData,
+  QuadMeshIssue,
+  QuadMeshIssueCode,
+  QuadMeshStats,
+  QuadMeshValenceBucket,
+  QuadRemeshBackend,
+  QuadRemeshOptionIssue,
+  QuadRemeshOptionIssueCode,
+  QuadRemeshOptions,
+  QuadRemeshPlan,
+  QuadRemeshResult,
+  QuadRemeshSymmetryAxis,
+} from './quad.ts'
 export type {
   DegenerateResult,
   OrientResult,
