@@ -112,11 +112,34 @@ import {
   openPointDialog,
   openRevolveSurfaceDialog,
   openSectionDialog,
+  openSelectFilterDialog,
   openSnapSettingsDialog,
   openSurfaceTrimDialog,
   openTransformDialog,
   parseCoordinate,
 } from './geo-dialogs.js'
+import {
+  createSelectionFilters,
+  filterIds,
+  formatFilterDetail,
+  formatFilterState,
+  isFilterDefault,
+  objectMatchesFilter,
+} from './geo-filter.js'
+import { createGeoSelectCommands } from './geo-select-commands.js'
+import {
+  createVisibilityState,
+  hiddenObjectIds,
+  hidePatches,
+  isolatePatches,
+  showAllPatches,
+  showSelectedPatches,
+} from './geo-visibility.js'
+import {
+  createSubSelection,
+  formatSubSelectionState,
+  meshFaceFromTriangle,
+} from './geo-subobject.js'
 import {
   collectBounds,
   currentLayer,
@@ -144,7 +167,7 @@ import {
   sectionOffsetLimits,
   sectionPlaneFromCPlane,
 } from './geo-section.js'
-import { invertSelection, selectableObjectIds } from './geo-select.js'
+import { selectableObjectIds } from './geo-select.js'
 import { createSnapSettings, snapLabel } from './geo-snap.js'
 import { createGeoSession } from './geo-session.js'
 import {
@@ -915,6 +938,33 @@ export default {
     let zebraStatusHandle = null
     let displayStatusHandle = null
 
+    /**
+     * 选择过滤器（P200）：纯客户端偏好，不进 `/api/geo`。
+     *
+     * 单击/框选/全选/反选共用同一个 `filterIds` 闸门；默认全部类型 + 全部图层，
+     * 因此不打开过滤器时行为与引入前完全一致。
+     */
+    const selectionFilters = createSelectionFilters()
+    /**
+     * 子对象选择（P200）：模式 + 当前网格面（`{objectId, faceIndex, kind}`）。
+     *
+     * 高亮由视口 `setSubSelection` 负责；这里只保存“选中哪一面”，
+     * 不写文档、不入 undo（本批只选择/高亮，子对象编辑后续再做）。
+     */
+    const subSelection = createSubSelection()
+    /**
+     * 隐藏/隔离状态（P200）：隔离标记 + 最近一次隐藏集合。
+     *
+     * 文档里只有对象级 `style.visible`，看不出“这些隐藏是隔离造成的”还是手隐藏；
+     * `show-selected` 也需要记住上一次隐藏了哪些对象（隐藏对象不可选中）。
+     * 状态栏/面板/命令/验收钩子共用这一份状态。
+     */
+    const visibilityState = createVisibilityState()
+    /** 三个选择类状态栏句柄（过滤器 / 隐藏隔离 / 子对象）。 */
+    let filterStatusHandle = null
+    let visibilityStatusHandle = null
+    let subObjectStatusHandle = null
+
     const pickController = createGeoPickController({
       session: geoSession,
       notify,
@@ -1459,6 +1509,69 @@ export default {
       }
     }
 
+    /** 当前过滤器闸门：返回通过类型/图层的 id 列表（默认过滤器原样放行）。 */
+    function applySelectionFilters(ids) {
+      return filterIds(geoSession.getState().document, ids, selectionFilters.get())
+    }
+
+    /**
+     * 子对象模式单击（P200）：命中网格面就选面，返回 true 表示这次点击已被消费。
+     *
+     * 规则：
+     *  - 网格：按过滤器/锁定闸门后，视口用 Raycaster 得到三角形序号，再经
+     *    `meshFaceFromTriangle` 映射面号；点同一面由状态机 toggle 掉；
+     *  - 非网格/空白：清空子选择并返回 false，交回普通选择路径（“点其它对象
+     *    退出该子选择”）；
+     *  - 命中被过滤器排除的对象：清空选择 + 提示，不进入子选择。
+     */
+    function handleSubObjectPick(hit, pointer) {
+      const state = geoSession.getState()
+      const clientX = pointer?.clientX ?? Number.NaN
+      const clientY = pointer?.clientY ?? Number.NaN
+      if (hit === null || hit === undefined || hit.kind !== 'mesh' || typeof hit.id !== 'string') {
+        subSelection.clearSelection()
+        return false
+      }
+      const objectId = hit.id
+      const object = findObject(state.document, objectId)
+      if (object === undefined) {
+        subSelection.clearSelection()
+        return false
+      }
+      if (!objectMatchesFilter(object, selectionFilters.get())) {
+        geoSession.select(null)
+        subSelection.clearSelection()
+        notify('被选择过滤器排除。', 'warn')
+        return true
+      }
+      const faceHit = geoOverlay?.pickMeshFaceAt?.(clientX, clientY, objectId) ?? null
+      if (faceHit === null) {
+        // 射线命中了网格却没落在三角面上（面片很薄/指针在边缘）：退化成对象
+        // 选择，并明说“没有点中面”，不伪造一个面号。
+        geoSession.select(objectId)
+        subSelection.clearSelection()
+        notify('没有点中网格面，只选中了对象。', 'warn')
+        return true
+      }
+      const mapped = meshFaceFromTriangle(object.faceOfTriangle, faceHit.triangleIndex)
+      const faceIndex = mapped === null ? faceHit.triangleIndex : mapped.faceIndex
+      const applied = subSelection.applyFace({
+        objectId,
+        faceIndex,
+        triangleIndex: faceHit.triangleIndex,
+        kind: 'mesh-face',
+      })
+      // 对象也在选择里：Gumball/属性面板仍然工作，只是额外高亮一个面。
+      geoSession.select(objectId)
+      if (applied.toggledOff) {
+        notify(`已取消 ${objectId} 的面选择。`, 'info')
+      } else {
+        const suffix = mapped?.mapped === true ? '' : '（三角形序号）'
+        notify(`子对象：${objectId} 面 ${faceIndex}${suffix}。`, 'info')
+      }
+      return true
+    }
+
     function handleGeoPick(hit, modifiers = {}, pointer = null) {
       // 三点设置工作平面（P198）：有自己的“任意点”规则与 Esc 语义，先于选择/
       // 构造点拾取处理；否则空白处点击会走“建构造点再重放”的旧路径。
@@ -1479,8 +1592,17 @@ export default {
         pickController.handlePick(hit)
         return
       }
+      // 子对象模式（P200）：先处理“点在网格面上”，非网格再走普通选择。
+      if (subSelection.get().mode === true && handleSubObjectPick(hit, pointer)) return
       if (hit === null || hit === undefined || typeof hit.id !== 'string') {
         geoSession.select(null)
+        return
+      }
+      // 选择过滤器：被排除的对象不进入选择（提示后清空，和“点空白”一致）。
+      const picked = findObject(geoSession.getState().document, hit.id)
+      if (picked !== undefined && !objectMatchesFilter(picked, selectionFilters.get())) {
+        geoSession.select(null)
+        notify('被选择过滤器排除。', 'warn')
         return
       }
       if (modifiers.additive === true) {
@@ -1497,27 +1619,34 @@ export default {
     /**
      * 框选结果（视口只负责“命中哪些 id”）：无修饰键 = 替换选择；
      * Ctrl/⌘ 或 Shift = 追加到当前选择。提示里带模式与数量（Rhino 命令行的口径）。
+     *
+     * P200 起先过选择过滤器：被排除的对象不进入选择，提示里给出排除数量。
      */
     /** 框选一次性提示的定时器（视口窄条，不堆 toast）。 */
     let boxHintTimer = null
     function handleBoxSelect(ids, modifiers = {}, mode = 'window') {
-      const list = Array.isArray(ids)
+      const raw = Array.isArray(ids)
         ? ids.filter((id) => typeof id === 'string' && id !== '')
         : []
+      const list = applySelectionFilters(raw)
+      const excluded = raw.length - list.length
       const current = geoSession.getSelectedIds()
       const additive = modifiers.additive === true || modifiers.append === true
       const next = additive ? [...current, ...list.filter((id) => !current.includes(id))] : list
       geoSession.selectMany(next)
       const label = mode === 'crossing' ? '交叉选择' : '窗口选择'
+      const excludedText = excluded > 0 ? `，过滤器排除 ${excluded} 个` : ''
       // 选择数量已经有状态栏/面板两处常驻显示；框选提示只进视口窄条，避免
       // 每次拖拽都堆一条 toast 把右栏盖住（真人复核时很挡视线）。
-      geoOverlay?.setHint?.(`${label}：${list.length} 个对象（当前选中 ${next.length} 个）`)
+      geoOverlay?.setHint?.(
+        `${label}：${list.length} 个对象${excludedText}（当前选中 ${next.length} 个）`,
+      )
       if (boxHintTimer !== null) clearTimeout(boxHintTimer)
       boxHintTimer = setTimeout(() => {
         boxHintTimer = null
         geoOverlay?.setHint?.('')
       }, 1600)
-      return { ok: true, ids: list, selected: next }
+      return { ok: true, ids: list, selected: next, excluded }
     }
 
     /**
@@ -1604,7 +1733,8 @@ export default {
           // 内核曲面网格（P172）：视口订阅它的就绪/更新事件重绘。
           surfaceSession,
           // 拾取控制器统一决定"选择"还是"命令拾取"；视口不判断命令语义。
-          onPick: (hit, modifiers) => handleGeoPick(hit, modifiers),
+          // P200：pointer 透传给子对象模式（网格面要按页面坐标重新射线取三角形）。
+          onPick: (hit, modifiers, pointer) => handleGeoPick(hit, modifiers, pointer),
           onDoubleClick: () => pickController.handleDoubleClick(),
           // 框选：视口在空白拖拽结束时给出命中的 id 与窗口/交叉模式。
           onBoxSelect: (ids, modifiers, mode) => handleBoxSelect(ids, modifiers, mode),
@@ -1617,14 +1747,18 @@ export default {
           // 工作平面：带着当前状态创建，视口重挂不丢 CPlane。
           cplane: activeCPlane,
           onKeyDown: (event) => {
-            // 未在拾取模式时，Esc 清空选择；拾取模式的 Esc 由控制器取消命令，
-            // 三点工作平面的 Esc 由 index 的全局监听统一取消（它可能没焦点）。
+            // 未在拾取模式时，Esc 先清空子对象选择、再清空主选择；拾取模式的 Esc
+            // 由控制器取消命令，三点工作平面的 Esc 由 index 的全局监听统一取消。
             if (
               event.key === 'Escape' &&
               !pickController.isActive() &&
               !cplanePickActive
             ) {
               event.preventDefault?.()
+              if (subSelection.get().selection !== null) {
+                subSelection.clearSelection()
+                return
+              }
               geoSession.select(null)
             }
           },
@@ -1633,6 +1767,8 @@ export default {
         geoOverlay.setSection?.(sectionState)
         geoOverlay.setDisplayMode?.(displayMode)
         geoOverlay.setZebra?.(zebraEnabled)
+        // P200：子对象高亮不存视口里，重挂后按命令层状态重贴。
+        geoOverlay.setSubSelection?.(subSelection.get().selection)
         next.setClippingPlanes?.(
           sectionState.enabled === true
             ? [{ normal: [...sectionState.normal], constant: sectionState.constant }]
@@ -1658,6 +1794,10 @@ export default {
       meshSession,
       // B-rep 结果区（kind/volume/area/faceCount/valid，P181/M4）。
       brepSession,
+      // P200：过滤器 / 子对象 / 隐藏隔离状态（面板只读展示，与状态栏同口径）。
+      filters: selectionFilters,
+      subSelection,
+      visibility: visibilityState,
       actions: {
         newLayer: layerActions.newLayer,
         renameLayer: layerActions.renameLayer,
@@ -2645,17 +2785,40 @@ export default {
     const editActions = {
       selectAll: () => {
         const state = geoSession.getState()
-        const ids = selectableObjectIds(state.document)
+        // P200：全选先过选择过滤器；默认过滤器下与旧行为完全一致。
+        const candidates = selectableObjectIds(state.document)
+        const ids = applySelectionFilters(candidates)
         geoSession.selectMany(ids)
-        notify(`已全选 ${ids.length} 个对象。`, 'info')
-        return { ok: true, ids, count: ids.length }
+        const excluded = candidates.length - ids.length
+        notify(
+          excluded > 0
+            ? `已全选 ${ids.length} 个对象（选择过滤器排除 ${excluded} 个）。`
+            : `已全选 ${ids.length} 个对象。`,
+          'info',
+        )
+        return { ok: true, ids, count: ids.length, excluded }
       },
       selectInvert: () => {
         const state = geoSession.getState()
-        const ids = invertSelection(state.document, state.selectedIds)
+        // 反选在**过滤器范围内**进行：先取“可选且通过过滤器”的宇宙，再去掉
+        // 已选。若先反选再过滤，全选后反选会得到空集（被排除对象又被过滤掉），
+        // 用户会以为“反选没反应”。
+        const universe = filterIds(
+          state.document,
+          selectableObjectIds(state.document),
+          selectionFilters.get(),
+        )
+        const selected = new Set(state.selectedIds)
+        const ids = universe.filter((id) => !selected.has(id))
         geoSession.selectMany(ids)
-        notify(`已反选：${ids.length} 个对象。`, 'info')
-        return { ok: true, ids, count: ids.length }
+        const excluded = selectableObjectIds(state.document).length - universe.length
+        notify(
+          excluded > 0
+            ? `已反选：${ids.length} 个对象（选择过滤器排除 ${excluded} 个）。`
+            : `已反选：${ids.length} 个对象。`,
+          'info',
+        )
+        return { ok: true, ids, count: ids.length, excluded }
       },
       selectNone: () => {
         geoSession.select(null)
@@ -2700,6 +2863,106 @@ export default {
       viewRight: () => setStandardView('right'),
     }
 
+    /**
+     * 隐藏 / 隔离 / 显示：一条 `updateBatch` = 一条 undo（P200）。
+     *
+     * `lastHiddenIds` 记录这次真正隐藏掉的对象：`show-selected` 用它恢复。
+     * 隐藏对象会从选择里自动掉出去（会话按 ByLayer 可见性归一化选择），
+     * 所以不能让「显示选中」去读当前选择。
+     */
+    async function applyVisibilityAction(kind) {
+      const state = geoSession.getState()
+      const selected = Array.isArray(state.selectedIds) ? state.selectedIds : []
+      let patches = []
+      if (kind === 'hide') {
+        patches = hidePatches(state.document, selected)
+      } else if (kind === 'isolate') {
+        patches = isolatePatches(state.document, selected)
+      } else if (kind === 'show-all') {
+        patches = showAllPatches(state.document)
+      } else {
+        patches = showSelectedPatches(state.document, visibilityState.get().lastHiddenIds)
+      }
+      if (patches.length === 0) {
+        const message =
+          kind === 'show-selected'
+            ? '最近隐藏的对象已不存在或已经显示。'
+            : kind === 'show-all'
+              ? '当前没有隐藏的对象。'
+              : '没有需要变更可见性的对象。'
+        notify(message, 'info')
+        return { ok: true, count: 0, ids: [], message }
+      }
+      const result = await geoSession.updateBatch(patches)
+      if (!result.ok) return result
+      const hiddenIds = patches
+        .filter((entry) => entry.patch?.style?.visible === false)
+        .map((entry) => entry.id)
+      let message = ''
+      if (kind === 'hide') {
+        visibilityState.set({ isolate: null, lastHiddenIds: hiddenIds })
+        message = `已隐藏 ${hiddenIds.length} 个对象（一条 undo）；「显示选中」可恢复。`
+      } else if (kind === 'isolate') {
+        visibilityState.set({
+          isolate: { active: true, count: selected.length },
+          lastHiddenIds: hiddenIds,
+        })
+        message = `已隔离 ${selected.length} 个对象：其余 ${hiddenIds.length} 个对象已隐藏（一条 undo）。`
+      } else if (kind === 'show-all') {
+        visibilityState.reset()
+        message = `已显示全部 ${patches.length} 个对象（一条 undo）。`
+      } else {
+        visibilityState.reset()
+        message = `已显示最近隐藏的 ${patches.length} 个对象（一条 undo）。`
+      }
+      notify(message, 'info')
+      return { ok: true, count: patches.length, ids: patches.map((entry) => entry.id), message }
+    }
+
+    /** 选择类命令的动作（P200）：命令表只拿这些函数，不直接碰会话/视口。 */
+    const selectActions = {
+      filterDialog: () =>
+        openSelectFilterDialog(api, { session: geoSession, filters: selectionFilters }),
+      byLayer: () => {
+        const layerId = selectionFilters.get().layerId
+        if (layerId === null) {
+          const message = '先在「选择过滤器…」里指定一个图层。'
+          notify(message, 'error')
+          return { ok: false, message }
+        }
+        const state = geoSession.getState()
+        const ids = applySelectionFilters(selectableObjectIds(state.document))
+        geoSession.selectMany(ids)
+        const layer = layerRows(state.document).find((row) => row.id === layerId)
+        notify(`已按图层选择：${layer?.name ?? layerId} 上 ${ids.length} 个对象。`, 'info')
+        return { ok: true, ids, count: ids.length, layerId }
+      },
+      byType: () => {
+        const state = geoSession.getState()
+        // 按类型选择只按“类型”这一维：图层过滤器留空，否则用户设了图层后
+        // 「按类型选择」会悄悄退化成「按图层 + 类型」，与命令名不符。
+        const typeFilters = { types: selectionFilters.get().types, layerId: null }
+        const ids = filterIds(state.document, selectableObjectIds(state.document), typeFilters)
+        geoSession.selectMany(ids)
+        notify(`已按类型选择：${ids.length} 个对象。`, 'info')
+        return { ok: true, ids, count: ids.length, types: typeFilters.types }
+      },
+      toggleSubObject: () => {
+        const next = subSelection.toggleMode()
+        notify(
+          next.mode
+            ? '子对象模式已开启：单击网格面选中一个面，再点同一面取消，Esc 清空。'
+            : '子对象模式已关闭。',
+          'info',
+        )
+        return { ok: true, ...next }
+      },
+      hide: () => applyVisibilityAction('hide'),
+      isolate: () => applyVisibilityAction('isolate'),
+      showAll: () => applyVisibilityAction('show-all'),
+      showSelected: () => applyVisibilityAction('show-selected'),
+    }
+
     /** 标准视图：视口按 target（当前取景中心）换观察方向，距离不变。 */
     function setStandardView(name) {
       if (view === null || typeof view.setView !== 'function') {
@@ -2726,6 +2989,18 @@ export default {
       actions: editActions,
     })
 
+    // P200：选择过滤器 / 按图层·类型选 / 子对象模式 / 隐藏·隔离·显示。
+    const selectCommands = createGeoSelectCommands({
+      getState: () => geoSession.getState(),
+      getFilters: () => selectionFilters.get(),
+      isSubObjectMode: () => subSelection.get().mode === true,
+      getLastHiddenIds: () => visibilityState.get().lastHiddenIds,
+      getView: () => view,
+      notify,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      actions: selectActions,
+    })
+
     const cplaneCommands = createGeoCPlaneCommands({
       notify,
       actions: cplaneActions,
@@ -2741,6 +3016,7 @@ export default {
       ...brepCommands,
       ...surfaceCommands,
       ...editCommands,
+      ...selectCommands,
     ]
 
     if (typeof api.registerRibbonCommand === 'function') {
@@ -3384,6 +3660,65 @@ export default {
       })
     }
 
+    /**
+     * 选择过滤器状态项（P200）：「过滤器：类型 3/12 · 图层 全部」。
+     *
+     * 点击打开过滤器对话框（它是全局偏好，不需要先选对象）；文案与面板
+     * `data-role="geo-filter"` 同一份纯函数。
+     */
+    if (typeof api.registerStatusItem === 'function') {
+      filterStatusHandle = api.registerStatusItem({
+        id: 'bio-plugin-cad3d.select-filter',
+        commandId: 'cad3d.select.filter',
+        text: () => formatFilterState(geoSession.getState().document, selectionFilters.get()),
+        title: () => {
+          const detail = formatFilterDetail(
+            geoSession.getState().document,
+            selectionFilters.get(),
+          )
+          return `${detail}（点击打开「选择过滤器」；单击/框选/全选/反选都遵守过滤器）`
+        },
+        tone: () => (isFilterDefault(selectionFilters.get()) ? 'muted' : 'ok'),
+        order: 69,
+        enabled: () => true,
+        onClick: () => {
+          void selectActions.filterDialog()
+        },
+      })
+    }
+
+    /**
+     * 隐藏/隔离状态项（P200）：「可见：全部 / 隐藏：N 个 / 隔离：N 个（隐藏 M）」。
+     *
+     * 只读展示（入口是「隐藏/隔离」命令组）：隔离是命令层临时状态，文档里只有
+     * 对象级 `style.visible`；这里用 `visibilityState` 区分手隐藏与隔离。
+     */
+    if (typeof api.registerStatusItem === 'function') {
+      visibilityStatusHandle = api.registerStatusItem({
+        id: 'bio-plugin-cad3d.geo-visibility',
+        commandId: 'cad3d.edit.hide',
+        text: () => visibilityState.text(geoSession.getState().document),
+        title: () => visibilityState.detail(geoSession.getState().document),
+        tone: () => (visibilityState.get().isolate !== null ? 'ok' : 'muted'),
+        order: 70,
+        enabled: () => true,
+      })
+    }
+
+    /** 子对象状态项（P200）：「子对象：关 / 开 / ms-1 面 12」。 */
+    if (typeof api.registerStatusItem === 'function') {
+      subObjectStatusHandle = api.registerStatusItem({
+        id: 'bio-plugin-cad3d.geo-subobject',
+        commandId: 'cad3d.select.subobject',
+        text: () => formatSubSelectionState(subSelection.get()),
+        title: () =>
+          '子对象模式：单击网格面高亮该面，再点同一面取消，Esc 清空（本批只选择/高亮）',
+        tone: () => (subSelection.get().mode === true ? 'ok' : 'muted'),
+        order: 71,
+        enabled: () => true,
+      })
+    }
+
     /** B-rep 结果变化（新增/清空/显示模式）后功能区要重算 toggle/clear 的启用态。 */
     const unsubscribeBrep = brepSession.subscribe(() => {
       api.refreshRibbon?.()
@@ -3393,7 +3728,20 @@ export default {
       geoStatusHandle?.update?.()
       layerStatusHandle?.update?.()
       selectionStatusHandle?.update?.()
+      visibilityStatusHandle?.update?.()
       api.refreshRibbon?.()
+      // P200：文档/选择变化后，子对象指向的对象若已删除、被隐藏（隐藏会掉出
+      // 选择）或被改选，就清掉面高亮——状态栏不能显示一个点不中的面。
+      const state = geoSession.getState()
+      const current = subSelection.get().selection
+      if (current !== null) {
+        const exists = (state.document?.objects ?? []).some(
+          (object) => object?.id === current.objectId,
+        )
+        if (!exists || !state.selectedIds.includes(current.objectId)) {
+          subSelection.clearSelection()
+        }
+      }
       // P172：文档变化 → 曲面内核对账。签名没变时零请求；删除对象/换文档会
       // dispose 旧内核面，避免 worker 里堆积已删除曲面的网格资源。
       void surfaceSession.sync(geoSession.getState().document)
@@ -3401,6 +3749,22 @@ export default {
       void curveSession.sync(geoSession.getState().document)
       // P176：网格内核只对“做过布尔/减面/修复/测量/导出”的对象建网格；这里负责清理。
       void meshSession.sync(geoSession.getState().document)
+    })
+
+    // P200：过滤器/子对象是独立的客户端状态，不经过几何会话，单独订阅。
+    const unsubscribeFilters = selectionFilters.subscribe(() => {
+      filterStatusHandle?.update?.()
+      api.refreshRibbon?.()
+    })
+    const unsubscribeSubSelection = subSelection.subscribe((value) => {
+      geoOverlay?.setSubSelection?.(value.selection)
+      subObjectStatusHandle?.update?.()
+      api.refreshRibbon?.()
+    })
+    // 隐藏/隔离状态（隔离标记 + 最近隐藏集合）变化：状态栏与面板同一帧刷新。
+    const unsubscribeVisibility = visibilityState.subscribe(() => {
+      visibilityStatusHandle?.update?.()
+      api.refreshRibbon?.()
     })
 
     /**
@@ -3426,6 +3790,14 @@ export default {
      *  - `selectAll()/selectInvert()/selectNone()/selectMany(ids)` 选择命令（M7）；
      *  - `selectionSummary()` 选中数量与类型（与状态栏/面板同一份统计）；
      *  - `selectInRect(drag, modifiers)` 用当前相机跑一次框选（验收不必算投影）；
+     *  - `filters()/setFilters()/setFilterTypes()/setFilterLayer()/resetFilters()`
+     *    选择过滤器状态与改写（P200；默认全部类型 + 全部图层）；
+     *  - `selectByLayer()/selectByType()` 按当前过滤器选（P200）；
+     *  - `hideSelected()/isolateSelected()/showAll()/showSelected()` 隐藏/隔离/显示
+     *    （P200，全部走一条 `updateBatch` = 一条 undo）；
+     *  - `visibility()` 隐藏集合、隔离状态与状态栏文案（P200）；
+     *  - `subObject()/toggleSubObject()/setSubObjectMode()/clearSubSelection()` /
+     *    `pickMeshFaceAt(x,y,objectId)` 子对象（网格面）模式与拾取（P200）；
      *  - `gumball()` 当前 Gumball 状态（中心/三轴箭头端点/旋转环/缩放手柄的
      *    页面 CSS 坐标与屏幕方向，P195）；
      *  - `gumballHitAt(x,y)` 用页面坐标探测手柄命中（`{axis,kind}`，kind 为
@@ -3487,6 +3859,41 @@ export default {
       selectAll: () => editActions.selectAll(),
       selectInvert: () => editActions.selectInvert(),
       selectNone: () => editActions.selectNone(),
+      // P200 选择过滤器：状态、直接改值、命令动作与对话框入口。
+      filters: () => ({
+        ...selectionFilters.get(),
+        text: formatFilterState(geoSession.getState().document, selectionFilters.get()),
+        detail: formatFilterDetail(geoSession.getState().document, selectionFilters.get()),
+        isDefault: isFilterDefault(selectionFilters.get()),
+      }),
+      setFilters: (next) => selectionFilters.set(next ?? {}),
+      setFilterTypes: (types) => selectionFilters.setTypes(types),
+      setFilterLayer: (layerId) => selectionFilters.setLayer(layerId ?? null),
+      resetFilters: () => selectionFilters.reset(),
+      openSelectFilter: () => selectActions.filterDialog(),
+      selectByLayer: () => selectActions.byLayer(),
+      selectByType: () => selectActions.byType(),
+      // P200 隐藏/隔离：命令动作与状态（隐藏集合决定「显示选中」能恢复什么）。
+      hideSelected: () => selectActions.hide(),
+      isolateSelected: () => selectActions.isolate(),
+      showAll: () => selectActions.showAll(),
+      showSelected: () => selectActions.showSelected(),
+      visibility: () => ({
+        ...visibilityState.get(),
+        hiddenIds: hiddenObjectIds(geoSession.getState().document),
+        text: visibilityState.text(geoSession.getState().document),
+        detail: visibilityState.detail(geoSession.getState().document),
+      }),
+      // P200 子对象：模式/当前面/高亮，以及按页面坐标直接拾取网格面（验收用）。
+      subObject: () => ({
+        ...subSelection.get(),
+        overlay: geoOverlay?.subSelectionInfo?.() ?? null,
+      }),
+      toggleSubObject: () => selectActions.toggleSubObject(),
+      setSubObjectMode: (on) => subSelection.setMode(on === true),
+      clearSubSelection: () => subSelection.clearSelection(),
+      pickMeshFaceAt: (x, y, objectId) =>
+        geoOverlay === null ? null : geoOverlay.pickMeshFaceAt?.(x, y, objectId) ?? null,
       selectInRect: (drag, modifiers) =>
         geoOverlay === null
           ? { ok: false, message: '三维视口尚未就绪。' }
@@ -3667,6 +4074,9 @@ export default {
       unsubscribeGeo()
       unsubscribeBrep()
       unsubscribeSnap()
+      unsubscribeFilters()
+      unsubscribeSubSelection()
+      unsubscribeVisibility()
       pickController.dispose()
       if (boxHintTimer !== null) clearTimeout(boxHintTimer)
       // 三点拾取可能还挂着全局 Esc 监听（卸载/热重载时必须摘掉）。
@@ -3694,6 +4104,9 @@ export default {
       sectionStatusHandle?.dispose?.()
       zebraStatusHandle?.dispose?.()
       displayStatusHandle?.dispose?.()
+      filterStatusHandle?.dispose?.()
+      visibilityStatusHandle?.dispose?.()
+      subObjectStatusHandle?.dispose?.()
       geoSession.release()
       snapSettings.release()
       session.release()
