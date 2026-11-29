@@ -1678,6 +1678,12 @@ function meshHarness(selectedIds = []) {
       simplifyMesh: action('simplifyMesh'),
       remeshMesh: action('remeshMesh'),
       repairMesh: action('repairMesh'),
+      weldMesh: action('weldMesh'),
+      unweldMesh: action('unweldMesh'),
+      cleanupMesh: action('cleanupMesh'),
+      normalsMesh: action('normalsMesh'),
+      fillHolesMesh: action('fillHolesMesh'),
+      boundaryMesh: action('boundaryMesh'),
       measureMesh: action('measureMesh'),
       exportMesh: action('exportMesh'),
     },
@@ -1694,7 +1700,7 @@ function meshHarness(selectedIds = []) {
   }
 }
 
-test('网格命令表：七个固定 id/标题/组/顺序，未加载/忙一律禁用', () => {
+test('网格命令表：十三个固定 id/标题/组/顺序，未加载/忙一律禁用', () => {
   const { commands } = meshHarness()
   assert.deepEqual(
     commands.map((command) => [
@@ -1710,13 +1716,19 @@ test('网格命令表：七个固定 id/标题/组/顺序，未加载/忙一律�
       ['cad3d.geo.mesh-simplify', '减面…', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-remesh', '重网格…', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-repair', '修复网格', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-weld', '焊接网格…', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-unweld', '拆分网格…', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-cleanup', '清理网格', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-normals', '网格法向…', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-fill-holes', '补洞…', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-boundary', '提取边界', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-measure', '测量网格', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-export', '导出网格…', 'model', 'cad3d-geo-mesh', '网格'],
     ],
   )
   assert.deepEqual(
     commands.map((command) => command.order),
-    [300, 310, 320, 325, 330, 340, 350],
+    [300, 310, 320, 325, 330, 331, 332, 333, 334, 335, 336, 340, 350],
   )
   assert.ok(
     commands.every((command) => typeof command.icon === 'string' && command.icon.includes('<svg')),

@@ -598,6 +598,17 @@ function appendProps(doc, root, summary, options = {}) {
         ? { onClick: () => options.onMeshEdgeHighlight(summary.id, 'boundary') }
         : {}),
     })
+    const boundaryLoopCount = Number.isFinite(summary.boundaryLoopCount)
+      ? summary.boundaryLoopCount
+      : 0
+    add('边界环', `${boundaryLoopCount} 个`, {
+      role: 'mesh-boundary-loops',
+      count: boundaryLoopCount,
+      title:
+        boundaryLoopCount > 0
+          ? '边界边首尾相连形成的封闭环数（补洞可一次闭合一个环）'
+          : '没有边界环（网格闭合或边界不是封闭环）',
+    })
     const nonManifoldCount = Number.isFinite(summary.nonManifoldEdgeCount)
       ? summary.nonManifoldEdgeCount
       : 0

@@ -165,6 +165,106 @@ export const COMMAND_OPTION_FAMILIES = Object.freeze({
    * 提示/选项行；带参数直接切换并打开子对象模式。M1 的 Weld/清理会复用这条
    * 会话（例如追加 `weld`/`clean` 选项），所以这里不放 Ribbon 按钮。
    */
+  /**
+   * 网格编辑命令族（P246/M1）：Weld / Unweld / 清理 / 法向 / 补洞 / 边界。
+   *
+   * 统一的心智是 Rhino 的“先看再定”：不带参数（或 `preview`）先在核心里算
+   * 一遍预览，dock 提示行给出统计和可点击参数；`apply` 才写入文档（一条 undo），
+   * `cancel` 丢弃预览。参数用动词选项（`angle 30` / `edges` / `max 8`）而不是
+   * 位置参数，命令行/short alias 都能稳定解析。
+   */
+  'mesh.weld': {
+    title: '网格焊接',
+    usage: 'mesh.weld [preview|apply|cancel|angle <0-180>]',
+    description: '按角度合并重合顶点：默认 180°（全部合并），角度越小越保留硬边。',
+    aliases: ['mesh.weld', 'weld'],
+    single: { kind: 'option', action: 'preview' },
+    options: [
+      { name: 'preview', hint: '预览结果（不写文档）', action: 'preview' },
+      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
+      { name: 'cancel', hint: '取消预览', action: 'cancel' },
+      {
+        name: 'angle',
+        aliases: ['a'],
+        hint: '焊接角度 0–180°（180=合并全部重合点）',
+        action: 'angle',
+        parse: parseMeshAngleDeg,
+      },
+    ],
+  },
+  'mesh.unweld': {
+    title: '网格拆分',
+    usage: 'mesh.unweld [preview|apply|cancel|angle <0-180>|edges]',
+    description: '按二面角拆全部硬边，或按当前选中的边拆开。',
+    aliases: ['mesh.unweld', 'unweld'],
+    single: { kind: 'option', action: 'preview' },
+    options: [
+      { name: 'preview', hint: '预览结果（不写文档）', action: 'preview' },
+      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
+      { name: 'cancel', hint: '取消预览', action: 'cancel' },
+      {
+        name: 'angle',
+        aliases: ['a'],
+        hint: '二面角阈值 0–180°（默认 30°）',
+        action: 'angle',
+        parse: parseMeshAngleDeg,
+      },
+      { name: 'edges', aliases: ['e'], hint: '按当前选中的边拆分', action: 'edges' },
+    ],
+  },
+  'mesh.cleanup': {
+    title: '网格清理',
+    usage: 'mesh.cleanup [preview|apply|cancel]',
+    description: '删除退化/重复三角形与孤立顶点，重算法向。',
+    aliases: ['mesh.cleanup', 'cleanup'],
+    single: { kind: 'option', action: 'preview' },
+    options: [
+      { name: 'preview', hint: '预览结果（不写文档）', action: 'preview' },
+      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
+      { name: 'cancel', hint: '取消预览', action: 'cancel' },
+    ],
+  },
+  'mesh.normals': {
+    title: '网格法向',
+    usage: 'mesh.normals [preview|apply|cancel|unify|flip]',
+    description: '统一朝向（按共享边/体积）或整体翻转法向。',
+    aliases: ['mesh.normals', 'normals'],
+    single: { kind: 'option', action: 'preview' },
+    options: [
+      { name: 'preview', hint: '预览统一朝向的结果（不写文档）', action: 'preview' },
+      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
+      { name: 'cancel', hint: '取消预览', action: 'cancel' },
+      { name: 'unify', hint: '统一朝向', action: 'unify' },
+      { name: 'flip', hint: '整体翻转', action: 'flip' },
+    ],
+  },
+  'mesh.fillholes': {
+    title: '网格补洞',
+    usage: 'mesh.fillholes [preview|apply|cancel|max <3-4096>]',
+    description: '用中心扇形补小边界环；超过上限的洞保持原样并计数。',
+    aliases: ['mesh.fillholes', 'fillholes', 'fill-holes'],
+    single: { kind: 'option', action: 'preview' },
+    options: [
+      { name: 'preview', hint: '预览结果（不写文档）', action: 'preview' },
+      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
+      { name: 'cancel', hint: '取消预览', action: 'cancel' },
+      {
+        name: 'max',
+        aliases: ['m'],
+        hint: '单个边界环最多边数（3–4096，默认 64）',
+        action: 'max',
+        parse: parseMeshFillMax,
+      },
+    ],
+  },
+  'mesh.boundary': {
+    title: '网格边界',
+    usage: 'mesh.boundary',
+    description: '只读提取边界边与边界环，并在视口高亮（不改几何）。',
+    aliases: ['mesh.boundary', 'meshedges'],
+    single: { kind: 'option', action: 'boundary' },
+    options: [{ name: 'boundary', aliases: ['b'], hint: '提取并高亮边界边', action: 'boundary' }],
+  },
   'mesh.select-mode': {
     title: '网格子对象模式',
     usage: 'mesh.select-mode vertex|edge|face',
@@ -494,6 +594,40 @@ export function parseCommandInput(input, options = {}) {
     message: `未知命令「${first}」。`,
     hint: '输入 ? 查看全部命令与选项；补全下拉里可直接选。',
   }
+}
+
+/* ── 网格编辑参数解析（P246/M1） ─────────────────────── */
+
+/** 角度文本 → (0,180] 的有限数；越界/非数字给出可读提示。 */
+function parseMeshAngleDeg(args) {
+  if (args.length !== 1) {
+    return { ok: false, message: '需要角度，例如 mesh.weld angle 30。' }
+  }
+  const text = args[0].trim()
+  const value = Number(text)
+  if (!Number.isFinite(value)) {
+    return { ok: false, message: `角度「${text}」不是有效数字。` }
+  }
+  if (value <= 0 || value > 180) {
+    return { ok: false, message: `角度必须在 0–180° 之间（当前 ${value}）。` }
+  }
+  return { ok: true, values: { angleDeg: value } }
+}
+
+/** 补洞边界环上限文本 → 3..4096 的整数。 */
+function parseMeshFillMax(args) {
+  if (args.length !== 1) {
+    return { ok: false, message: '需要边界环上限，例如 mesh.fillholes max 32。' }
+  }
+  const text = args[0].trim()
+  const value = Number(text)
+  if (!Number.isFinite(value)) {
+    return { ok: false, message: `边界环上限「${text}」不是有效数字。` }
+  }
+  if (!Number.isInteger(value) || value < 3 || value > 4096) {
+    return { ok: false, message: `边界环上限必须是 3–4096 的整数（当前 ${value}）。` }
+  }
+  return { ok: true, values: { maxBoundaryEdges: value } }
 }
 
 /* ── 帮助文本 ───────────────────────────────────────────── */

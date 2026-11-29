@@ -291,6 +291,16 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         vertexCount: 0,
         objectCount: 0,
       }),
+      // P246/M1：网格编辑预览没有视口时不画，但接口保持可调用（不抛异常）。
+      setMeshEditPreview: () => null,
+      meshEditPreviewInfo: () => ({
+        visible: false,
+        objectId: null,
+        op: null,
+        triangleCount: 0,
+        vertexCount: 0,
+        objectCount: 0,
+      }),
       setCPlane: () => normalizeCPlane(options.cplane ?? WORLD_CPLANE),
       getCPlane: () => normalizeCPlane(options.cplane ?? WORLD_CPLANE),
       // P200 子对象：没有视口时拾取/高亮都不可用，但接口保持可调用（不抛异常）。
@@ -400,6 +410,26 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   let sdfPreviewState = {
     visible: false,
     objectId: null,
+    triangleCount: 0,
+    vertexCount: 0,
+  }
+
+  /**
+   * 网格编辑预览（P246/M1）：Weld/Unweld/清理/法向/补洞在**写文档前**被内核
+   * 算过一遍，结果以半透明网格盖在原对象上，让用户先看到"确认后长什么样"。
+   *
+   * 与 SDF 预览同一取舍：独立 Group、不随文档 rebuild() 清理（文档还没变）、
+   * 不参与 Raycaster（不抢已有对象的点选），清理由命令层显式
+   * `setMeshEditPreview(null)` 负责。材质用主题 accent 色，与 SDF 的 success
+   * 色区分；线框叠加顶边，顶点数/三角数由预览状态报告。
+   */
+  const meshEditPreviewGroup = new THREE.Group()
+  meshEditPreviewGroup.name = 'bio-geo-mesh-edit-preview'
+  scene.add(meshEditPreviewGroup)
+  let meshEditPreviewState = {
+    visible: false,
+    objectId: null,
+    op: null,
     triangleCount: 0,
     vertexCount: 0,
   }
@@ -3273,6 +3303,154 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
   }
 
+  /** 释放网格编辑预览的几何/材质；不动会话状态。 */
+  function disposeMeshEditPreviewObjects() {
+    for (const child of [...meshEditPreviewGroup.children]) {
+      meshEditPreviewGroup.remove(child)
+      child.geometry?.dispose?.()
+      const material = child.material
+      if (Array.isArray(material)) {
+        for (const entry of material) entry?.dispose?.()
+      } else {
+        material?.dispose?.()
+      }
+    }
+  }
+
+  /**
+   * 设置/清除网格编辑预览。
+   *
+   * 输入是会话待应用预览的 `{objectId, op, mesh:{positions,indices,normals?}}`；
+   * 这里只做 three 包装，不校验语义（会话已把坏响应挡在 `mesh-invalid-response`）。
+   * 没有法线时 `computeVertexNormals()` 兜底。
+   *
+   * @param {{objectId?:string, op?:string, mesh?:{positions:Float32Array|number[],
+   *   indices:Uint32Array|number[]|number[], normals?:Float32Array|number[]}}|null} preview
+   */
+  function setMeshEditPreview(preview) {
+    disposeMeshEditPreviewObjects()
+    if (preview === null || typeof preview !== 'object') {
+      meshEditPreviewState = {
+        visible: false,
+        objectId: null,
+        op: null,
+        triangleCount: 0,
+        vertexCount: 0,
+      }
+      view.requestRender?.()
+      return meshEditPreviewInfo()
+    }
+    const mesh = preview.mesh
+    if (mesh === null || typeof mesh !== 'object') {
+      meshEditPreviewState = {
+        visible: false,
+        objectId: null,
+        op: null,
+        triangleCount: 0,
+        vertexCount: 0,
+      }
+      view.requestRender?.()
+      return meshEditPreviewInfo()
+    }
+    const positionSource = mesh.positions
+    const indexSource = mesh.indices
+    if (
+      !(positionSource instanceof Float32Array || Array.isArray(positionSource)) ||
+      !(indexSource instanceof Uint32Array || Array.isArray(indexSource))
+    ) {
+      meshEditPreviewState = {
+        visible: false,
+        objectId: null,
+        op: null,
+        triangleCount: 0,
+        vertexCount: 0,
+      }
+      view.requestRender?.()
+      return meshEditPreviewInfo()
+    }
+    const positions =
+      positionSource instanceof Float32Array ? positionSource : Float32Array.from(positionSource)
+    const indices =
+      indexSource instanceof Uint32Array ? indexSource : Uint32Array.from(indexSource)
+    if (positions.length < 9 || indices.length < 3) {
+      meshEditPreviewState = {
+        visible: false,
+        objectId: null,
+        op: null,
+        triangleCount: 0,
+        vertexCount: 0,
+      }
+      view.requestRender?.()
+      return meshEditPreviewInfo()
+    }
+    try {
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+      const normalSource = mesh.normals
+      if (
+        normalSource !== undefined &&
+        (normalSource instanceof Float32Array ||
+          (Array.isArray(normalSource) && normalSource.length === positions.length))
+      ) {
+        geometry.setAttribute(
+          'normal',
+          new THREE.BufferAttribute(
+            normalSource instanceof Float32Array ? normalSource : Float32Array.from(normalSource),
+            3,
+          ),
+        )
+      } else {
+        geometry.computeVertexNormals()
+      }
+      geometry.setIndex(new THREE.BufferAttribute(indices, 1))
+      const material = new THREE.MeshStandardMaterial({
+        color: colors.selected,
+        metalness: 0.05,
+        roughness: 0.6,
+        transparent: true,
+        opacity: 0.5,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+      const meshObject = new THREE.Mesh(geometry, material)
+      meshObject.name = 'bio-mesh-edit-preview-mesh'
+      meshObject.renderOrder = 4
+      meshObject.userData.bioMeshEditPreview = true
+      meshEditPreviewGroup.add(meshObject)
+      meshEditPreviewState = {
+        visible: true,
+        objectId: typeof preview.objectId === 'string' ? preview.objectId : null,
+        op: typeof preview.op === 'string' ? preview.op : null,
+        triangleCount: indices.length / 3,
+        vertexCount: positions.length / 3,
+      }
+    } catch {
+      // 坏几何/WebGL 上下文丢失：清空预览，不让一次渲染问题拖垮视口。
+      disposeMeshEditPreviewObjects()
+      meshEditPreviewState = {
+        visible: false,
+        objectId: null,
+        op: null,
+        triangleCount: 0,
+        vertexCount: 0,
+      }
+    }
+    view.requestRender?.()
+    return meshEditPreviewInfo()
+  }
+
+  /** 网格编辑预览状态（验收/调试：证明结果真的进了渲染层）。 */
+  function meshEditPreviewInfo() {
+    return {
+      visible: meshEditPreviewState.visible === true,
+      objectId: meshEditPreviewState.objectId,
+      op: meshEditPreviewState.op,
+      triangleCount: meshEditPreviewState.triangleCount,
+      vertexCount: meshEditPreviewState.vertexCount,
+      objectCount: meshEditPreviewGroup.children.length,
+    }
+  }
+
   /**
    * 设置/清除绘制预览（世界坐标点列）。
    *
@@ -4218,6 +4396,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       scene.remove(root)
       scene.remove(subObjectGroup)
       scene.remove(meshEdgeHighlightGroup)
+      disposeMeshEditPreviewObjects()
+      scene.remove(meshEditPreviewGroup)
       try {
         hint.remove()
         box.remove()
@@ -4304,6 +4484,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     // P240 面板“边界边/非流形边”点击：高亮对应边，不改几何/选择。
     setMeshEdgeHighlight,
     meshEdgeHighlightInfo,
+    // P246/M1 网格编辑预览（Weld/Unweld/清理/法向/补洞的“确认后长什么样”）。
+    setMeshEditPreview,
+    meshEditPreviewInfo,
     // 供测试/调试读当前优先级表，不参与绘制。
     priority: GEO_PICK_PRIORITY,
   }
