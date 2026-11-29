@@ -26,6 +26,7 @@ import {
   selectionSummary,
 } from './geo-model.js'
 import { BREP_DISPLAY_LABELS, BREP_KIND_LABELS } from './geo-brep-session.js'
+import { controlPointPanelInfoFromState } from './geo-controlpoints.js'
 import { formatFilterState, isFilterDefault } from './geo-filter.js'
 import { formatSubSelectionState } from './geo-subobject.js'
 import { formatVisibilityState } from './geo-visibility.js'
@@ -664,6 +665,75 @@ function appendPropsHint(doc, root) {
 }
 
 /**
+ * 控制点区（阶段 A，只读）：模式 + 组数/点数 + 是否可增删及原因 + 组列表。
+ *
+ * 开关与增删入口都在功能区命令组；面板只把“当前会发生什么”讲清楚，
+ * 不让用户在一个 disabled 的按钮上猜原因。
+ */
+function appendControlPointProps(doc, root, info) {
+  if (info === null || info === undefined || info.enabled !== true) return
+  const section = doc.createElement('section')
+  section.className = 'bio-geo-group'
+  section.setAttribute('data-role', 'geo-controlpoints')
+  section.setAttribute('data-cp-groups', String(info.groupCount))
+  section.setAttribute('data-cp-points', String(info.pointCount))
+  section.setAttribute('data-cp-editable', info.editable ? 'true' : 'false')
+
+  const heading = doc.createElement('div')
+  heading.className = 'bio-geo-group-title'
+  const title = doc.createElement('span')
+  setText(title, '控制点')
+  const count = doc.createElement('span')
+  count.className = 'bio-geo-group-count'
+  setText(count, info.objectCount === 0 ? '—' : `${info.groupCount} 组 / ${info.pointCount} 点`)
+  heading.append(title, count)
+  section.append(heading)
+
+  const list = doc.createElement('dl')
+  list.className = 'bio-geo-props-list'
+  const add = (key, value) => {
+    const dt = doc.createElement('dt')
+    setText(dt, key)
+    const dd = doc.createElement('dd')
+    setText(dd, value)
+    list.append(dt, dd)
+  }
+  add('状态', info.enabled ? '开' : '关')
+  add('对象', info.objectCount === 0 ? '未选中可显示控制点的对象' : `${info.objectCount} 个`)
+  add('组数', String(info.groupCount))
+  add('点数', String(info.pointCount))
+  add('可增删', info.editable ? '是' : '否')
+  if (info.editable !== true && info.reason !== '') add('不可增删原因', info.reason)
+  if (info.groupRows.length > 0) {
+    add(
+      '组',
+      info.groupRows
+        .map(
+          (row) =>
+            `${row.label}（${row.pointCount} 点${row.readOnly ? '，只读' : ''}` +
+            `${row.note === '' ? '' : `；${row.note}`}）`,
+        )
+        .join('；'),
+    )
+  }
+  section.append(list)
+
+  if (info.detail !== '') {
+    const hint = doc.createElement('p')
+    hint.className = 'bio-geo-props-hint'
+    setText(hint, info.detail)
+    section.append(hint)
+  }
+  if (info.modeHint !== '') {
+    const hint = doc.createElement('p')
+    hint.className = 'bio-geo-props-hint'
+    setText(hint, info.modeHint)
+    section.append(hint)
+  }
+  root.append(section)
+}
+
+/**
  * 造右栏几何对象面板。
  *
  * P171 起面板顶部是**图层区**（行是 `[data-geo-layer][data-geo-layer-id]`，
@@ -682,6 +752,7 @@ function appendPropsHint(doc, root) {
  *   filters?: {get?: Function, subscribe?: Function},
  *   subSelection?: {get?: Function, subscribe?: Function},
  *   visibility?: {text?: Function, subscribe?: Function},
+ *   controlPoints?: {get?: Function, subscribe?: Function},
  *   actions?: {
  *     newLayer?: () => object,
  *     renameLayer?: (layerId:string) => object,
@@ -721,6 +792,11 @@ export function createGeoObjectsPanel(session, options = {}) {
   const visibility =
     options.visibility !== null && typeof options.visibility === 'object'
       ? options.visibility
+      : null
+  /** 控制点模式（阶段 A）：只读展示组数/点数/能否增删；开关入口是功能区命令。 */
+  const controlPoints =
+    options.controlPoints !== null && typeof options.controlPoints === 'object'
+      ? options.controlPoints
       : null
 
   /** 对话框型动作的统一入口：缺能力给可读原因，抛错原文进 toast。 */
@@ -787,7 +863,13 @@ export function createGeoObjectsPanel(session, options = {}) {
       subObjectChip.className = 'bio-geo-panel-state-chip'
       subObjectChip.setAttribute('data-role', 'geo-subobject')
       subObjectChip.title = '子对象模式：单击网格面高亮该面，再点同一面取消，Esc 清空'
-      stateRow.append(filterChip, visibilityChip, subObjectChip)
+      // 控制点模式（阶段 A）常驻一行：开关是功能区命令，这里只读摘要。
+      const controlPointChip = doc.createElement('span')
+      controlPointChip.className = 'bio-geo-panel-state-chip'
+      controlPointChip.setAttribute('data-role', 'geo-controlpoints-state')
+      controlPointChip.title =
+        '控制点模式：命令「打开控制点 / 关闭控制点 / 插入控制点 / 删除控制点」'
+      stateRow.append(filterChip, visibilityChip, subObjectChip, controlPointChip)
       root.append(stateRow)
 
       /** P200 三块状态与对象列表/选择摘要同一帧刷新，避免“状态栏已变、面板还是旧值”。 */
@@ -810,7 +892,16 @@ export function createGeoObjectsPanel(session, options = {}) {
           'is-active',
           subState?.mode === true && subState?.selection !== null,
         )
+        // 控制点（阶段 A）：模式 + 对象/组/点计数 + 能否增删（原因进 title/属性区）。
+        const enabled = controlPoints?.get?.()?.enabled === true
+        const info = controlPointPanelInfoFromState(state, enabled)
+        lastControlPointInfo = info
+        setText(controlPointChip, info.text)
+        controlPointChip.title = info.detail === '' ? '控制点模式' : info.detail
+        controlPointChip.classList.toggle('is-active', enabled)
       }
+      /** 最近一帧的控制点摘要；属性区与状态 chip 共用同一份纯函数结果。 */
+      let lastControlPointInfo = null
 
       const scroll = doc.createElement('div')
       scroll.className = 'bio-geo-panel-scroll'
@@ -1138,6 +1229,8 @@ export function createGeoObjectsPanel(session, options = {}) {
         } else {
           appendProps(doc, props, summary)
         }
+        // 控制点区（阶段 A）：与选中属性并列，显示组数/点数/可增删原因。
+        appendControlPointProps(doc, props, lastControlPointInfo)
         appendBrepResults(doc, props, brepState)
       }
 
@@ -1163,6 +1256,11 @@ export function createGeoObjectsPanel(session, options = {}) {
           : () => {}
       const unsubscribeVisibility =
         typeof visibility?.subscribe === 'function' ? visibility.subscribe(render) : () => {}
+      // 控制点开关不经过几何会话，单独订阅（文档/选择变化走 session.subscribe）。
+      const unsubscribeControlPoints =
+        typeof controlPoints?.subscribe === 'function'
+          ? controlPoints.subscribe(render)
+          : () => {}
       render()
 
       return () => {
@@ -1173,6 +1271,7 @@ export function createGeoObjectsPanel(session, options = {}) {
         unsubscribeFilters()
         unsubscribeSubSelection()
         unsubscribeVisibility()
+        unsubscribeControlPoints()
         root.remove()
       }
     },
