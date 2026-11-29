@@ -89,3 +89,11 @@ export function openCube(): MeshData {
     cube.indices.slice(0, cube.indices.length - 3),
   )
 }
+
+/** 三条三角形共用一条边的畸形网格：重网格必须拒绝（非流形）。 */
+export function nonManifoldFan(): MeshData {
+  return buildMeshData(
+    [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 1],
+    [0, 1, 2, 1, 0, 3, 0, 1, 4],
+  )
+}
