@@ -17,9 +17,22 @@ import {
   normalizeVec3,
   subtractVec3,
 } from './geometry.ts'
-import type { GeoCurveSpec, SolidKernelError, Vec3 } from './types.ts'
+import type {
+  GeoCurvePoleEdit,
+  GeoCurveSpec,
+  GeoCurveWeightEdit,
+  GeoNurbsCurveSpec,
+  SolidKernelError,
+  Vec3,
+} from './types.ts'
 
-/** `GeoCurveSpec.kind` 的取值（错误信息与解析共用）。 */
+/**
+ * `GeoCurveSpec.kind` 的取值（错误信息与解析共用）。
+ *
+ * **不含 `nurbs`**：NURBS 不是 `GeoCurveSpec` 的一个分支，而是独立的
+ * `createGeoNurbsCurve(GeoNurbsCurveSpec)`；把它塞进这个列表会让
+ * `parseGeoCurveSpec` 的错误提示引导调用方用错接口。
+ */
 export const GEO_CURVE_KINDS = ['circle', 'arc', 'ellipse', 'spline'] as const
 
 /**
@@ -31,6 +44,15 @@ export const GEO_CURVE_KINDS = ['circle', 'arc', 'ellipse', 'spline'] as const
  */
 export const SPLINE_MAX_FIT_POINTS = 1024
 
+/**
+ * NURBS 曲线的最大次数。
+ *
+ * 这是 OCCT `Geom_BSplineCurve::MaxDegree()` 的值（25），超过它构造器会抛
+ * `Standard_ConstructionError`。提前判掉，避免把"次数太大"报成 422 的
+ * 内核失败，用户也看不出是哪个字段错了。
+ */
+export const NURBS_MAX_DEGREE = 25
+
 /** 解析结果：成功给出规范化后的 spec，失败给出契约错误。 */
 export type GeoCurveSpecParseResult =
   | { readonly ok: true; readonly spec: GeoCurveSpec }
@@ -39,6 +61,11 @@ export type GeoCurveSpecParseResult =
 /** 单个标量/列表参数的解析结果（分割点、修剪区间、偏移距离共用）。 */
 export type GeoCurveParametersParseResult<T> =
   | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly error: SolidKernelError }
+
+/** NURBS spec 的解析结果（与 {@link GeoCurveSpecParseResult} 分开：spec 类型不同）。 */
+export type GeoNurbsCurveSpecParseResult =
+  | { readonly ok: true; readonly spec: GeoNurbsCurveSpec }
   | { readonly ok: false; readonly error: SolidKernelError }
 
 type Parsed<T> =
@@ -402,4 +429,343 @@ export function parseGeoCurveOffsetDistance(
     )
   }
   return { ok: true, value }
+}
+
+/* ─────────────── 真 NURBS 控制点曲线（阶段 B） ─────────────── */
+
+/** 整数下限校验（指数、重数、极点下标共用）。 */
+function parseIntegerAtLeast(
+  value: unknown,
+  field: string,
+  minimum: number,
+  what: string,
+): Parsed<number> {
+  if (!isFiniteNumber(value) || !Number.isInteger(value)) {
+    return invalid(`${field} 必须是整数（${what}，当前 ${String(value)}）`, field)
+  }
+  if (value < minimum) {
+    return invalid(`${field} 至少为 ${minimum}（${what}，当前 ${value}）`, field)
+  }
+  return { ok: true, value }
+}
+
+/** 有限数数组（knots 用；顺序性由调用方按曲线类型判）。 */
+function parseFiniteArray(value: unknown, field: string, minimumLength: number): Parsed<number[]> {
+  if (!Array.isArray(value)) {
+    return invalid(`${field} 必须是有限数数组`, field)
+  }
+  if (value.length < minimumLength) {
+    return invalid(`${field} 至少需要 ${minimumLength} 项（当前 ${value.length}）`, field)
+  }
+  const numbers: number[] = []
+  for (let index = 0; index < value.length; index += 1) {
+    const item = value[index]
+    if (!isFiniteNumber(item)) {
+      return invalid(`${field}[${index}] 必须是有限数`, `${field}[${index}]`)
+    }
+    numbers.push(item)
+  }
+  return { ok: true, value: numbers }
+}
+
+/**
+ * 解析并校验 {@link GeoNurbsCurveSpec}。
+ *
+ * 结构/数值问题全部在这里判成 `solid-invalid-parameter`（HTTP 400），不交给
+ * OCCT 抛裸异常：OCCT 的构造错误只有一句 `Geom_BSplineCurve`，指不出是
+ * degree、poles 还是 mults 错了。与 `parseGeoCurveSpec` 一样，本函数面对
+ * 畸形输入只返回错误，**绝不抛异常**。
+ */
+export function parseGeoNurbsCurveSpec(value: unknown): GeoNurbsCurveSpecParseResult {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return fail(
+      solidError(
+        'solid-invalid-parameter',
+        'NURBS curve spec 必须是对象（degree/poles/knots/multiplicities/periodic）',
+        'spec',
+      ),
+    )
+  }
+  const record = value as Record<string, unknown>
+
+  const degree = parseIntegerAtLeast(record.degree, 'spec.degree', 1, '曲线次数')
+  if (!degree.ok) return fail(degree.error)
+  if (degree.value > NURBS_MAX_DEGREE) {
+    return fail(
+      solidError(
+        'solid-invalid-parameter',
+        `spec.degree 不能超过 ${NURBS_MAX_DEGREE}（OCCT 的 MaxDegree，当前 ${degree.value}）`,
+        'spec.degree',
+      ),
+    )
+  }
+
+  if (!Array.isArray(record.poles)) {
+    return fail(
+      solidError('solid-invalid-parameter', 'spec.poles 必须是 [x,y,z] 数组', 'spec.poles'),
+    )
+  }
+  if (record.poles.length < degree.value + 1) {
+    return fail(
+      solidError(
+        'solid-invalid-parameter',
+        `spec.poles 至少要有 degree + 1 = ${degree.value + 1} 个控制点（当前 ${record.poles.length}）`,
+        'spec.poles',
+      ),
+    )
+  }
+  const poles: Vec3[] = []
+  for (let index = 0; index < record.poles.length; index += 1) {
+    const point = parseVec3(record.poles[index], `spec.poles[${index}]`)
+    if (!point.ok) return fail(point.error)
+    poles.push(point.value)
+  }
+
+  const periodic = record.periodic
+  if (typeof periodic !== 'boolean') {
+    return fail(
+      solidError(
+        'solid-invalid-parameter',
+        'spec.periodic 必须是布尔值（周期曲线写 true；不能猜）',
+        'spec.periodic',
+      ),
+    )
+  }
+
+  const knots = parseFiniteArray(record.knots, 'spec.knots', 2)
+  if (!knots.ok) return fail(knots.error)
+  for (let index = 1; index < knots.value.length; index += 1) {
+    const previous = knots.value[index - 1]
+    const current = knots.value[index]
+    if (previous !== undefined && current !== undefined && !(current > previous)) {
+      return fail(
+        solidError(
+          'solid-invalid-parameter',
+          `spec.knots 必须严格升序：knots[${index}]=${current} 不大于 knots[${index - 1}]=${previous}`,
+          `spec.knots[${index}]`,
+        ),
+      )
+    }
+  }
+
+  if (!Array.isArray(record.multiplicities)) {
+    return fail(
+      solidError(
+        'solid-invalid-parameter',
+        'spec.multiplicities 必须是整数数组（与 knots 等长）',
+        'spec.multiplicities',
+      ),
+    )
+  }
+  if (record.multiplicities.length !== knots.value.length) {
+    return fail(
+      solidError(
+        'solid-invalid-parameter',
+        `spec.multiplicities 必须与 spec.knots 等长（knots ${knots.value.length}，` +
+          `mults ${record.multiplicities.length}）`,
+        'spec.multiplicities',
+      ),
+    )
+  }
+  const multiplicities: number[] = []
+  for (let index = 0; index < record.multiplicities.length; index += 1) {
+    const multiplicity = parseIntegerAtLeast(
+      record.multiplicities[index],
+      `spec.multiplicities[${index}]`,
+      1,
+      '节点重数',
+    )
+    if (!multiplicity.ok) return fail(multiplicity.error)
+    multiplicities.push(multiplicity.value)
+  }
+
+  // 重数上限按 OCCT 的 BSplCLib::NbPoles 口径：
+  // - 周期：首尾必须相等且都 <= degree（内部也 <= degree）；
+  // - 非周期：首尾 <= degree+1，内部 <= degree。内部给 degree+1 时
+  //   OCCT 直接判 NbPoles=0，会抛裸异常，这里先报 400。
+  const lastIndex = multiplicities.length - 1
+  for (let index = 0; index < multiplicities.length; index += 1) {
+    const multiplicity = multiplicities[index]
+    if (multiplicity === undefined) continue
+    const isEnd = index === 0 || index === lastIndex
+    const limit = !periodic && isEnd ? degree.value + 1 : degree.value
+    if (multiplicity > limit) {
+      return fail(
+        solidError(
+          'solid-invalid-parameter',
+          `spec.multiplicities[${index}] = ${multiplicity} 超过上限 ${limit}（` +
+            `${isEnd ? '首尾' : '内部'}节点重数${periodic ? '不得超过 degree' : isEnd ? '不得超过 degree + 1' : '不得超过 degree'}）`,
+          `spec.multiplicities[${index}]`,
+        ),
+      )
+    }
+  }
+
+  let totalMultiplicity = 0
+  for (const multiplicity of multiplicities) totalMultiplicity += multiplicity
+  if (periodic) {
+    const first = multiplicities[0]
+    const last = multiplicities[multiplicities.length - 1]
+    if (first === undefined || last === undefined) {
+      return fail(
+        solidError('solid-invalid-parameter', 'spec.multiplicities 不能为空', 'spec.multiplicities'),
+      )
+    }
+    if (first !== last) {
+      return fail(
+        solidError(
+          'solid-invalid-parameter',
+          `周期曲线的首尾节点重数必须相等（首 ${first}，尾 ${last}）：OCCT 把首尾节点视为同一个`,
+          `spec.multiplicities[${multiplicities.length - 1}]`,
+        ),
+      )
+    }
+    // OCCT 的 BSplCLib::NbPoles(Periodic=true) = sum(mults) - mults[0]。
+    if (totalMultiplicity - first !== poles.length) {
+      return fail(
+        solidError(
+          'solid-invalid-parameter',
+          `周期 NURBS 的极点/重数不匹配：sum(mults) - mults[0] 应等于 poles（${poles.length}），` +
+            `当前 sum=${totalMultiplicity}、mults[0]=${first}（差 ${totalMultiplicity - first - poles.length}）`,
+          'spec.multiplicities',
+        ),
+      )
+    }
+  } else if (totalMultiplicity !== poles.length + degree.value + 1) {
+    return fail(
+      solidError(
+        'solid-invalid-parameter',
+        `非周期 NURBS 的极点/重数不匹配：sum(mults) 应等于 poles + degree + 1 = ` +
+          `${poles.length + degree.value + 1}（当前 ${totalMultiplicity}）`,
+        'spec.multiplicities',
+      ),
+    )
+  }
+
+  let weights: number[] | undefined
+  if (record.weights !== undefined) {
+    if (!Array.isArray(record.weights)) {
+      return fail(
+        solidError(
+          'solid-invalid-parameter',
+          'spec.weights 必须是正数数组（不给 = 非有理曲线）',
+          'spec.weights',
+        ),
+      )
+    }
+    if (record.weights.length !== poles.length) {
+      return fail(
+        solidError(
+          'solid-invalid-parameter',
+          `spec.weights 必须与 spec.poles 等长（poles ${poles.length}，weights ${record.weights.length}）`,
+          'spec.weights',
+        ),
+      )
+    }
+    weights = []
+    for (let index = 0; index < record.weights.length; index += 1) {
+      const weight = parsePositive(
+        record.weights[index],
+        `spec.weights[${index}]`,
+        '权值',
+      )
+      if (!weight.ok) return fail(weight.error)
+      weights.push(weight.value)
+    }
+  }
+
+  const spec: GeoNurbsCurveSpec =
+    weights === undefined
+      ? {
+          degree: degree.value,
+          poles,
+          knots: knots.value,
+          multiplicities,
+          periodic,
+        }
+      : {
+          degree: degree.value,
+          poles,
+          weights,
+          knots: knots.value,
+          multiplicities,
+          periodic,
+        }
+  return { ok: true, spec }
+}
+
+/** 编辑项必须是对象（`edits` 共用的结构检查）。 */
+function parseEditRecord(value: unknown, field: string): Parsed<Record<string, unknown>> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return invalid(`${field} 必须是对象（index + point/weight）`, field)
+  }
+  return { ok: true, value: value as Record<string, unknown> }
+}
+
+/**
+ * 解析 {@link GeoCurveKernel.setGeoCurvePoles} 的 `edits`。
+ *
+ * 只判"结构 + 非负整数下标 + 点合法"；下标上界依赖曲线的实际极点数，
+ * 由 worker 在读到极点表之后判（错误 field 仍是 `edits[i].index`）。
+ * 空数组被拒：没有编辑却重建一条曲线只会白改 id 的几何，不如让调用方知道。
+ */
+export function parseGeoCurvePoleEdits(
+  value: unknown,
+): GeoCurveParametersParseResult<readonly GeoCurvePoleEdit[]> {
+  if (!Array.isArray(value) || value.length === 0) {
+    return fail(
+      solidError(
+        'solid-invalid-parameter',
+        'edits 必须是非空数组（每项 {index, point}；不改任何极点请直接使用原 curveId）',
+        'edits',
+      ),
+    )
+  }
+  const edits: GeoCurvePoleEdit[] = []
+  for (let index = 0; index < value.length; index += 1) {
+    const record = parseEditRecord(value[index], `edits[${index}]`)
+    if (!record.ok) return fail(record.error)
+    const poleIndex = parseIntegerAtLeast(
+      record.value.index,
+      `edits[${index}].index`,
+      0,
+      '极点下标（0 基）',
+    )
+    if (!poleIndex.ok) return fail(poleIndex.error)
+    const point = parseVec3(record.value.point, `edits[${index}].point`)
+    if (!point.ok) return fail(point.error)
+    edits.push({ index: poleIndex.value, point: point.value })
+  }
+  return { ok: true, value: edits }
+}
+
+/** 解析 {@link GeoCurveKernel.setGeoCurveWeights} 的 `edits`（权值必须 > 0）。 */
+export function parseGeoCurveWeightEdits(
+  value: unknown,
+): GeoCurveParametersParseResult<readonly GeoCurveWeightEdit[]> {
+  if (!Array.isArray(value) || value.length === 0) {
+    return fail(
+      solidError(
+        'solid-invalid-parameter',
+        'edits 必须是非空数组（每项 {index, weight}；不改任何权值请直接使用原 curveId）',
+        'edits',
+      ),
+    )
+  }
+  const edits: GeoCurveWeightEdit[] = []
+  for (let index = 0; index < value.length; index += 1) {
+    const record = parseEditRecord(value[index], `edits[${index}]`)
+    if (!record.ok) return fail(record.error)
+    const poleIndex = parseIntegerAtLeast(
+      record.value.index,
+      `edits[${index}].index`,
+      0,
+      '极点下标（0 基）',
+    )
+    if (!poleIndex.ok) return fail(poleIndex.error)
+    const weight = parsePositive(record.value.weight, `edits[${index}].weight`, '权值')
+    if (!weight.ok) return fail(weight.error)
+    edits.push({ index: poleIndex.value, weight: weight.value })
+  }
+  return { ok: true, value: edits }
 }

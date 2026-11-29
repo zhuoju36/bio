@@ -11,9 +11,12 @@ import { describe, test } from 'node:test'
 
 import {
   parseGeoCurveOffsetDistance,
+  parseGeoCurvePoleEdits,
   parseGeoCurveSpec,
   parseGeoCurveSplitParameters,
   parseGeoCurveTrimRange,
+  parseGeoCurveWeightEdits,
+  parseGeoNurbsCurveSpec,
 } from './geo-curve.ts'
 import type { GeoCurveParametersParseResult } from './geo-curve.ts'
 import { isSolidKernelError } from './errors.ts'
@@ -332,5 +335,107 @@ describe('编辑参数校验（split / trim / offset）', () => {
     expectParametersError(parseGeoCurveOffsetDistance(Number.POSITIVE_INFINITY), 'distance')
     expectParametersError(parseGeoCurveOffsetDistance('0.5'), 'distance')
     expectParametersError(parseGeoCurveOffsetDistance(undefined), 'distance')
+  })
+})
+
+describe('parseGeoNurbsCurveSpec / 控制点编辑（阶段 B）', () => {
+  const valid = {
+    degree: 2,
+    poles: [
+      [0, 0, 0],
+      [1, 2, 0],
+      [2, 0, 0],
+    ],
+    knots: [0, 1],
+    multiplicities: [3, 3],
+    periodic: false,
+  }
+
+  function expectNurbsError(value: unknown, field: string): void {
+    const parsed = parseGeoNurbsCurveSpec(value)
+    if (parsed.ok) assert.fail(`应拒绝：${JSON.stringify(value)}`)
+    assert.equal(parsed.error.code, 'solid-invalid-parameter')
+    assert.equal(parsed.error.field, field)
+  }
+
+  test('合法非周期 spec：weights 可省、字段是白名单', () => {
+    const parsed = parseGeoNurbsCurveSpec({ ...valid, extra: 'ignored' })
+    assert.equal(parsed.ok, true)
+    if (!parsed.ok) return
+    assert.equal(parsed.spec.degree, 2)
+    assert.equal(parsed.spec.poles.length, 3)
+    assert.equal(parsed.spec.weights, undefined, '没给 weights 时不应凭空补一个')
+    assert.equal(parsed.spec.periodic, false)
+  })
+
+  test('合法有理 spec：weights 保留', () => {
+    const parsed = parseGeoNurbsCurveSpec({ ...valid, weights: [1, 0.5, 1] })
+    assert.equal(parsed.ok, true)
+    if (!parsed.ok) return
+    assert.deepEqual(parsed.spec.weights, [1, 0.5, 1])
+  })
+
+  test('合法周期 spec：sum(mults) - mults[0] = poles，首尾重数相等', () => {
+    const parsed = parseGeoNurbsCurveSpec({
+      degree: 3,
+      poles: Array.from({ length: 8 }, (_, index) => [Math.cos(index), Math.sin(index), 0]),
+      knots: [0, 1, 2, 3, 4, 5, 6],
+      multiplicities: [3, 1, 1, 1, 1, 1, 3],
+      periodic: true,
+    })
+    assert.equal(parsed.ok, true)
+    if (!parsed.ok) return
+    assert.equal(parsed.spec.periodic, true)
+    assert.equal(parsed.spec.multiplicities.length, 7)
+  })
+
+  test('非法 spec：degree / poles / knots / mults / weights / periodic 的 field 精确', () => {
+    expectNurbsError({ ...valid, degree: 0 }, 'spec.degree')
+    expectNurbsError({ ...valid, degree: 1.5 }, 'spec.degree')
+    expectNurbsError({ ...valid, degree: 26 }, 'spec.degree')
+    expectNurbsError({ ...valid, poles: [[0, 0, 0]] }, 'spec.poles')
+    expectNurbsError({ ...valid, poles: [[0, 0, 0], [1, 1], [2, 0, 0]] }, 'spec.poles[1]')
+    expectNurbsError({ ...valid, periodic: 'true' }, 'spec.periodic')
+    expectNurbsError({ ...valid, knots: [1, 1] }, 'spec.knots[1]')
+    expectNurbsError({ ...valid, multiplicities: [3] }, 'spec.multiplicities')
+    expectNurbsError({ ...valid, multiplicities: [4, 4] }, 'spec.multiplicities[0]')
+    expectNurbsError(
+      { ...valid, knots: [0, 0.5, 1], multiplicities: [1, 4, 1] },
+      'spec.multiplicities[1]',
+    )
+    expectNurbsError({ ...valid, weights: [1, 1] }, 'spec.weights')
+    expectNurbsError({ ...valid, weights: [1, 0, 1] }, 'spec.weights[1]')
+    expectNurbsError(null, 'spec')
+  })
+
+  test('极点编辑：空数组 / 负下标 / 非整数下标 / 畸形点都拒', () => {
+    const failed = (value: unknown, field: string): void => {
+      const parsed = parseGeoCurvePoleEdits(value)
+      if (parsed.ok) assert.fail(`应拒绝：${JSON.stringify(value)}`)
+      assert.equal(parsed.error.code, 'solid-invalid-parameter')
+      assert.equal(parsed.error.field, field)
+    }
+    failed([], 'edits')
+    failed([{ index: -1, point: [0, 0, 0] }], 'edits[0].index')
+    failed([{ index: 1.5, point: [0, 0, 0] }], 'edits[0].index')
+    failed([{ index: 0, point: [0, 0] }], 'edits[0].point')
+    const ok = parseGeoCurvePoleEdits([{ index: 0, point: [1, 2, 3] }])
+    assert.equal(ok.ok, true)
+    if (ok.ok) assert.deepEqual(ok.value, [{ index: 0, point: [1, 2, 3] }])
+  })
+
+  test('权值编辑：空数组 / 非正 / NaN 拒，合法项保留', () => {
+    const failed = (value: unknown, field: string): void => {
+      const parsed = parseGeoCurveWeightEdits(value)
+      if (parsed.ok) assert.fail(`应拒绝：${JSON.stringify(value)}`)
+      assert.equal(parsed.error.code, 'solid-invalid-parameter')
+      assert.equal(parsed.error.field, field)
+    }
+    failed([], 'edits')
+    failed([{ index: 0, weight: 0 }], 'edits[0].weight')
+    failed([{ index: 0, weight: Number.NaN }], 'edits[0].weight')
+    const ok = parseGeoCurveWeightEdits([{ index: 1, weight: 0.5 }])
+    assert.equal(ok.ok, true)
+    if (ok.ok) assert.deepEqual(ok.value, [{ index: 1, weight: 0.5 }])
   })
 })
