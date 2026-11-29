@@ -147,7 +147,7 @@ test('初始 state：空文档、计数器归零、历史为空、可 JSON 序�
   assert.equal(response.body['ok'], true)
   const document = documentOf(response)
   assert.equal(document.format, 'bio-arch')
-  assert.equal(document.version, 3)
+  assert.equal(document.version, 4)
   assert.equal(document.units, 'm')
   assert.equal(document.objects.length, 0)
   assert.deepEqual(document.layers, [
@@ -218,8 +218,14 @@ test('创建点/线/折线/面：id 前缀、几何长度面积、计数器各�
   assert.equal(surfaceArea(documentOf(surfaceResponse), surface), 10)
 
   const document = documentOf(surfaceResponse)
-  assert.equal(document.objects.length, 7)
-  assert.deepEqual(document.counters, { point: 4, curve: 2, surface: 1, mesh: 0, annotation: 0, layer: 1 })
+  // v4：旧 origin/u/v 定义在同一提交里追加 4 角闭合折线（cv-3）。
+  assert.equal(document.objects.length, 8)
+  assert.deepEqual(document.counters, { point: 4, curve: 3, surface: 1, mesh: 0, annotation: 0, layer: 1 })
+  const planar = objectOf(document, 'sf-1')
+  assert.ok(planar.kind === 'planar-surface')
+  const boundary = objectOf(document, planar.boundaries[0] ?? '')
+  assert.ok(boundary.kind === 'polyline')
+  assert.equal(boundary.closed, true)
   assert.equal(historyOf(surfaceResponse).depth, 7)
   assert.equal(historyOf(surfaceResponse).undoLabel, '创建面')
 })
@@ -344,7 +350,7 @@ test('更新点不改曲线；曲线 patch 可改端点；patch 不允许改 id/
   assert.equal(errorOf(unknownDelete).code, 'geo-not-found')
 })
 
-test('删除点：曲线不再阻塞；曲面仍 409 带 referrers', () => {
+test('删除点：曲线/曲面不再阻塞（曲面引用曲线）；边界曲线仍 409 带 referrers', () => {
   const { service } = makeService()
   const p1 = createPoint(service, [0, 0, 0])
   const p2 = createPoint(service, [3, 4, 0])
@@ -354,8 +360,16 @@ test('删除点：曲线不再阻塞；曲面仍 409 带 referrers', () => {
   service.create({ kind: 'planar-surface', origin: p1, u: p2, v: p3 })
 
   const depthBefore = historyOf(service.state()).depth
-  // 线/折线自带坐标，不再引用 p1；挡住删除的是平面面。
-  const blocked = service.remove({ id: p1 })
+  // 曲线自带坐标、曲面引用曲线：p1 不再被任何对象引用，可以直接删。
+  const deletedPoint = service.remove({ id: p1 })
+  assert.equal(deletedPoint.status, 200)
+  assert.deepEqual(deletedPoint.body['deleted'], [p1])
+  // 曲线对象保留（坐标是自包含的）。
+  assert.equal(objectOf(documentOf(deletedPoint), 'cv-1').kind, 'line')
+  assert.equal(objectOf(documentOf(deletedPoint), 'cv-2').kind, 'polyline')
+
+  // 平面面的边界曲线仍受引用保护：409 带 referrers。
+  const blocked = service.remove({ id: 'cv-3' })
   assert.equal(blocked.status, 409)
   const error = errorOf(blocked)
   assert.equal(error.code, 'geo-in-use')
@@ -365,16 +379,9 @@ test('删除点：曲线不再阻塞；曲面仍 409 带 referrers', () => {
     [{ id: 'sf-1', kind: 'planar-surface' }],
   )
   // 409 不写文档、不占撤销栈。
-  assert.equal(documentOf(service.state()).objects.length, 6)
-  assert.equal(historyOf(service.state()).depth, depthBefore)
-
+  assert.equal(historyOf(service.state()).depth, depthBefore + 1)
   assert.equal(service.remove({ id: 'sf-1' }).status, 200)
-  const deleted = service.remove({ id: p1 })
-  assert.equal(deleted.status, 200)
-  assert.deepEqual(deleted.body['deleted'], [p1])
-  // 曲线对象保留（坐标是自包含的）。
-  assert.equal(objectOf(documentOf(deleted), 'cv-1').kind, 'line')
-  assert.equal(objectOf(documentOf(deleted), 'cv-2').kind, 'polyline')
+  assert.equal(service.remove({ id: 'cv-3' }).status, 200)
 })
 
 test('delete force 级联删除：曲面引用者与被引用者一条撤销删除', () => {
@@ -386,17 +393,17 @@ test('delete force 级联删除：曲面引用者与被引用者一条撤销删�
   service.create({ kind: 'planar-surface', origin: p1, u: p2, v: p3 })
   const depthBefore = historyOf(service.state()).depth
 
-  const cascaded = service.remove({ id: p1, force: true })
+  // v4：级联从“被引用的边界曲线”出发，曲面随曲线一起删（线 cv-1，平面边界 cv-2）。
+  const cascaded = service.remove({ id: 'cv-2', force: true })
   assert.equal(cascaded.status, 200)
-  // 线不引用 p1，只有平面面被级联。
-  assert.deepEqual(cascaded.body['deleted'], ['sf-1', p1])
+  assert.deepEqual(cascaded.body['deleted'], ['sf-1', 'cv-2'])
   assert.equal(objectOf(documentOf(cascaded), 'cv-1').kind, 'line')
-  assert.equal(documentOf(cascaded).objects.length, 3)
+  assert.equal(documentOf(cascaded).objects.length, 4)
   // 级联是一条撤销，不是两条。
   assert.equal(historyOf(cascaded).depth, depthBefore + 1)
 
   const undone = service.undo()
-  assert.equal(documentOf(undone).objects.length, 5)
+  assert.equal(documentOf(undone).objects.length, 6)
 })
 
 test('undo / redo：恢复完整坐标与历史标签；再次写入清空 redo', () => {
@@ -465,14 +472,14 @@ test('保存 → 修改 → 打开：恢复 id/计数器/引用并清历史', ()
   // 保存不修改文档、不占撤销栈。
   assert.deepEqual(documentOf(saved), documentOf(service.state()))
   assert.equal(historyOf(service.state()).depth, depthBeforeSave)
-  assert.equal(documentOf(saved).objects.length, 6)
+  assert.equal(documentOf(saved).objects.length, 7)
 
   const onDisk: unknown = JSON.parse(readFileSync(savedPath, 'utf8'))
   assert.doesNotThrow(() => JSON.stringify(onDisk))
   const parsed = onDisk as ArchDocument
   assert.equal(parsed.format, 'bio-arch')
-  assert.equal(parsed.objects.length, 6)
-  assert.deepEqual(parsed.counters, { point: 3, curve: 2, surface: 1, mesh: 0, annotation: 0, layer: 1 })
+  assert.equal(parsed.objects.length, 7)
+  assert.deepEqual(parsed.counters, { point: 3, curve: 3, surface: 1, mesh: 0, annotation: 0, layer: 1 })
 
   const savedDocument = JSON.stringify(documentOf(saved))
 
@@ -490,7 +497,7 @@ test('保存 → 修改 → 打开：恢复 id/计数器/引用并清历史', ()
   const secondOpen = reopened.open()
   assert.equal(secondOpen.status, 200)
   assert.equal(JSON.stringify(documentOf(secondOpen)), savedDocument)
-  assert.deepEqual(documentOf(secondOpen).counters, { point: 3, curve: 2, surface: 1, mesh: 0, annotation: 0, layer: 1 })
+  assert.deepEqual(documentOf(secondOpen).counters, { point: 3, curve: 3, surface: 1, mesh: 0, annotation: 0, layer: 1 })
   const nextPoint = reopened.create({ kind: 'point', point: [7, 7, 7] })
   assert.equal(createdId(nextPoint), 'pt-4')
 })
@@ -1174,7 +1181,7 @@ test('对象创建/更新不接受 layerId：显式 400 指向 layers/assign', (
   assert.equal(historyOf(service.state()).depth, 1)
 })
 
-test('图层保存/打开：v3 原样往返；v1 文档打开时迁移为 v3 并只写 v3', () => {
+test('图层保存/打开：v4 原样往返；v1 文档打开时迁移为 v4 并只写 v4', () => {
   const { dir, service } = makeService()
   const wall = createdId(service.createLayer({ name: '墙体', color: '#112233' }))
   service.setCurrentLayer({ id: wall })
@@ -1191,7 +1198,7 @@ test('图层保存/打开：v3 原样往返；v1 文档打开时迁移为 v3 并
     objects: { layerId: string }[]
     counters: Record<string, number>
   }
-  assert.equal(onDisk.version, 3)
+  assert.equal(onDisk.version, 4)
   assert.equal(onDisk.layers.length, 2)
   assert.equal(onDisk.currentLayerId, wall)
   assert.equal(onDisk.objects[0]?.layerId, wall)
@@ -1235,7 +1242,7 @@ test('图层保存/打开：v3 原样往返；v1 文档打开时迁移为 v3 并
   const migrated = service.open()
   assert.equal(migrated.status, 200)
   const migratedDocument = documentOf(migrated)
-  assert.equal(migratedDocument.version, 3)
+  assert.equal(migratedDocument.version, 4)
   assert.deepEqual(migratedDocument.layers, [
     { id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 },
   ])
@@ -1246,37 +1253,116 @@ test('图层保存/打开：v3 原样往返；v1 文档打开时迁移为 v3 并
 
   assert.equal(service.save().status, 200)
   const rewritten = JSON.parse(readFileSync(v1Path, 'utf8')) as { version: number }
-  assert.equal(rewritten.version, 3)
+  assert.equal(rewritten.version, 4)
 })
 
-// ─────────────────────────── P172 生成曲面 ───────────────────────────
+// ─────────────────────────── P172 生成曲面（v4 引用曲线） ───────────────────────────
 
-/** 11 个点：1–8 两组方框（放样截面 / patch 边界），9–11 是扫掠路径。 */
-function seedSurfacePoints(service: GeoService): {
-  p1: string
-  p2: string
-  p3: string
-  p4: string
-  p5: string
-  p6: string
-  p7: string
-  p8: string
-  p9: string
-  p10: string
-  p11: string
-} {
+/** v4 曲面夹具：显式创建曲线（不依赖旧点数组兼容层），返回曲线 id。 */
+interface SurfaceCurves {
+  extrudeProfile: string
+  revolveProfile: string
+  loftSections: [string, string]
+  sweepProfile: string
+  sweepRail: string
+  patchBoundaries: [string, string, string, string]
+  planarBoundary: string
+}
+
+function createSurfaceCurves(service: GeoService): SurfaceCurves {
+  const curve = (points: readonly (readonly [number, number, number])[], closed: boolean): string =>
+    createdId(service.create({ kind: 'polyline', points, closed }))
   return {
-    p1: createPoint(service, [0, 0, 0]),
-    p2: createPoint(service, [2, 0, 0]),
-    p3: createPoint(service, [2, 2, 0]),
-    p4: createPoint(service, [0, 2, 0]),
-    p5: createPoint(service, [0, 0, 3]),
-    p6: createPoint(service, [2, 0, 3]),
-    p7: createPoint(service, [2, 2, 3]),
-    p8: createPoint(service, [0, 2, 3]),
-    p9: createPoint(service, [3, 0, 0]),
-    p10: createPoint(service, [3, 0, 1]),
-    p11: createPoint(service, [3, 0, 2]),
+    extrudeProfile: curve(
+      [
+        [0, 0, 0],
+        [2, 0, 0],
+        [2, 2, 0],
+        [0, 2, 0],
+      ],
+      true,
+    ),
+    revolveProfile: curve(
+      [
+        [0, 0, 0],
+        [2, 0, 0],
+        [2, 2, 0],
+      ],
+      true,
+    ),
+    loftSections: [
+      curve(
+        [
+          [0, 0, 0],
+          [2, 0, 0],
+          [2, 2, 0],
+        ],
+        true,
+      ),
+      curve(
+        [
+          [0, 0, 3],
+          [2, 0, 3],
+          [2, 2, 3],
+        ],
+        true,
+      ),
+    ],
+    sweepProfile: curve(
+      [
+        [0, 0, 0],
+        [2, 0, 0],
+        [2, 2, 0],
+      ],
+      true,
+    ),
+    sweepRail: curve(
+      [
+        [3, 0, 0],
+        [3, 0, 1],
+        [3, 0, 2],
+      ],
+      false,
+    ),
+    patchBoundaries: [
+      curve(
+        [
+          [0, 0, 0],
+          [2, 0, 0],
+        ],
+        false,
+      ),
+      curve(
+        [
+          [2, 2, 0],
+          [0, 2, 0],
+        ],
+        false,
+      ),
+      curve(
+        [
+          [0, 0, 3],
+          [2, 0, 3],
+        ],
+        false,
+      ),
+      curve(
+        [
+          [2, 2, 3],
+          [0, 2, 3],
+        ],
+        false,
+      ),
+    ],
+    planarBoundary: curve(
+      [
+        [0, 0, 0],
+        [2, 0, 0],
+        [2, 2, 0],
+        [0, 2, 0],
+      ],
+      true,
+    ),
   }
 }
 
@@ -1288,19 +1374,19 @@ interface SurfaceIds {
   patch: string
 }
 
-/** 五种曲面各建一个（共用 seedSurfacePoints 的点），返回 id。 */
-function createFiveSurfaces(
-  service: GeoService,
-  points: ReturnType<typeof seedSurfacePoints>,
-): SurfaceIds {
-  const { p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11 } = points
+/** 五种生成曲面各建一个（引用同一组曲线），返回 id。 */
+function createFiveSurfaces(service: GeoService, curves: SurfaceCurves): SurfaceIds {
   const extrude = createdId(
-    service.create({ kind: 'extrude-surface', profile: [p1, p2, p3, p4], vector: [0, 0, 3] }),
+    service.create({
+      kind: 'extrude-surface',
+      profile: curves.extrudeProfile,
+      vector: [0, 0, 3],
+    }),
   )
   const revolve = createdId(
     service.create({
       kind: 'revolve-surface',
-      profile: [p1, p2, p3],
+      profile: curves.revolveProfile,
       axisOrigin: [0, 0, 0],
       axisDirection: [0, 0, 1],
       angle: Math.PI,
@@ -1309,37 +1395,29 @@ function createFiveSurfaces(
   const loft = createdId(
     service.create({
       kind: 'loft-surface',
-      sections: [
-        [p1, p2, p3],
-        [p5, p6, p7],
-      ],
+      sections: curves.loftSections,
     }),
   )
   const sweep = createdId(
     service.create({
       kind: 'sweep-surface',
-      profile: [p1, p2, p3],
-      path: [p9, p10, p11],
+      profile: curves.sweepProfile,
+      rail: curves.sweepRail,
     }),
   )
   const patch = createdId(
     service.create({
       kind: 'patch-surface',
-      boundaries: [
-        [p1, p2],
-        [p3, p4],
-        [p5, p6],
-        [p7, p8],
-      ],
+      boundaries: curves.patchBoundaries,
     }),
   )
   return { extrude, revolve, loft, sweep, patch }
 }
 
-test('曲面创建：五种 kind 共用 sf- 前缀与 surface 计数器，surface-spec 映射内核口径', () => {
+test('曲面创建（v4）：引用曲线、五种 kind 共用 sf- 前缀与 surface 计数器，surface-spec 映射内核口径', () => {
   const { service } = makeService()
-  const points = seedSurfacePoints(service)
-  const ids = createFiveSurfaces(service, points)
+  const curves = createSurfaceCurves(service)
+  const ids = createFiveSurfaces(service, curves)
 
   assert.deepEqual(ids, {
     extrude: 'sf-1',
@@ -1350,7 +1428,14 @@ test('曲面创建：五种 kind 共用 sf- 前缀与 surface 计数器，surfac
   })
   const state = service.state()
   const document = documentOf(state)
-  assert.deepEqual(document.counters, { point: 11, curve: 0, surface: 5, mesh: 0, annotation: 0, layer: 1 })
+  assert.deepEqual(document.counters, {
+    point: 0,
+    curve: 11,
+    surface: 5,
+    mesh: 0,
+    annotation: 0,
+    layer: 1,
+  })
   assert.deepEqual(
     document.objects.filter((object) => object.id.startsWith('sf-')).map((object) => object.kind),
     ['extrude-surface', 'revolve-surface', 'loft-surface', 'sweep-surface', 'patch-surface'],
@@ -1371,6 +1456,8 @@ test('曲面创建：五种 kind 共用 sf- 前缀与 surface 计数器，surfac
     ],
     vector: [0, 0, 3],
   })
+  // 来源 id 由引用推导，随 spec 一起下发（客户端历史/重建用）。
+  assert.deepEqual(extrudeSpec.body['sourceIds'], [curves.extrudeProfile])
   const revolveSpec = service.surfaceSpec(ids.revolve)
   assert.equal(revolveSpec.status, 200)
   assert.deepEqual(revolveSpec.body['spec'], {
@@ -1397,6 +1484,35 @@ test('曲面创建：五种 kind 共用 sf- 前缀与 surface 计数器，surfac
   const patchSpec = service.surfaceSpec(ids.patch)
   assert.equal(patchSpec.status, 200)
   assert.equal((patchSpec.body['spec'] as { kind: string }).kind, 'patch')
+
+  // 平面面：一条闭合边界曲线 → 内核 planar 点列。
+  const planar = createdId(
+    service.create({ kind: 'planar-surface', boundaries: curves.planarBoundary }),
+  )
+  const planarSpec = service.surfaceSpec(planar)
+  assert.equal(planarSpec.status, 200)
+  assert.deepEqual(planarSpec.body['spec'], {
+    kind: 'planar',
+    points: [
+      [0, 0, 0],
+      [2, 0, 0],
+      [2, 2, 0],
+      [0, 2, 0],
+    ],
+  })
+
+  // options 随 surface-spec 透出（文档层不解释，内核按已知键读取）。
+  const withOptions = createdId(
+    service.create({
+      kind: 'extrude-surface',
+      profile: curves.extrudeProfile,
+      vector: [0, 0, 1],
+      options: { cap: true, tolerance: 1e-3 },
+    }),
+  )
+  const optionsSpec = service.surfaceSpec(withOptions)
+  assert.deepEqual(optionsSpec.body['options'], { cap: true, tolerance: 1e-3 })
+
   // 响应能直接 JSON 化（客户端不做额外转换）。
   assert.doesNotThrow(() => JSON.stringify(service.state().body))
 
@@ -1409,54 +1525,63 @@ test('曲面创建：五种 kind 共用 sf- 前缀与 surface 计数器，surfac
   const unknown = service.surfaceSpec('sf-99')
   assert.equal(unknown.status, 404)
   assert.equal(errorOf(unknown).code, 'geo-not-found')
-  const notSurface = service.surfaceSpec(points.p1)
+  const notSurface = service.surfaceSpec(curves.extrudeProfile)
   assert.equal(notSurface.status, 400)
   assert.equal(errorOf(notSurface).field, 'objectId')
   assert.ok(errorOf(notSurface).message.includes('不是曲面'))
 })
 
-test('曲面 patch：五种字段透传、引用跟随、跨类型字段拒绝', () => {
+test('曲面 patch（v4）：曲线引用替换、改曲线后 spec 变化、跨类型字段拒绝', () => {
   const { service } = makeService()
-  const points = seedSurfacePoints(service)
-  const ids = createFiveSurfaces(service, points)
-  const { p1, p2, p3, p4, p5, p6, p7, p8, p9, p10 } = points
+  const curves = createSurfaceCurves(service)
+  const ids = createFiveSurfaces(service, curves)
 
   const extrudeUpdated = service.update({
     id: ids.extrude,
-    patch: { vector: [0, 0, 5], style: { name: '拉伸体' } },
+    patch: { vector: [0, 0, 5], style: { name: '拉伸体' }, options: { cap: false } },
   })
   assert.equal(extrudeUpdated.status, 200)
   assert.equal(historyOf(extrudeUpdated).undoLabel, '更新拉伸曲面')
   assert.equal(service.update({ id: ids.revolve, patch: { angle: Math.PI / 2 } }).status, 200)
+  // 截面顺序反转（曲线引用替换）。
   assert.equal(
     service.update({
       id: ids.loft,
-      patch: {
-        sections: [
-          [p2, p3, p4],
-          [p6, p7, p8],
-        ],
-      },
+      patch: { sections: [curves.loftSections[1], curves.loftSections[0]] },
     }).status,
     200,
   )
-  assert.equal(service.update({ id: ids.sweep, patch: { path: [p9, p10] } }).status, 200)
+  // path 是 rail 的旧字段名。
+  assert.equal(
+    service.update({ id: ids.sweep, patch: { path: curves.patchBoundaries[0] } }).status,
+    200,
+  )
   const patchUpdated = service.update({
     id: ids.patch,
     patch: {
       boundaries: [
-        [p2, p1],
-        [p4, p3],
-        [p6, p5],
-        [p8, p7],
+        curves.patchBoundaries[1],
+        curves.patchBoundaries[0],
+        curves.patchBoundaries[3],
+        curves.patchBoundaries[2],
       ],
     },
   })
   assert.equal(patchUpdated.status, 200)
   assert.equal(historyOf(patchUpdated).undoLabel, '更新 patch 曲面')
 
-  // 移动被引用的点：surface-spec 立即返回新坐标（引用跟随，不是缓存快照）。
-  const moved = service.update({ id: p1, patch: { point: [9, 9, 9] } })
+  // 改轮廓曲线坐标：surface-spec 立即返回新坐标（引用曲线，不缓存 B-rep）。
+  const moved = service.update({
+    id: curves.extrudeProfile,
+    patch: {
+      points: [
+        [9, 9, 9],
+        [2, 0, 0],
+        [2, 2, 0],
+        [0, 2, 0],
+      ],
+    },
+  })
   assert.equal(moved.status, 200)
   const extrudeSpec = service.surfaceSpec(ids.extrude)
   assert.equal(extrudeSpec.status, 200)
@@ -1466,11 +1591,15 @@ test('曲面 patch：五种字段透传、引用跟随、跨类型字段拒绝',
     [2, 2, 0],
     [0, 2, 0],
   ])
+  assert.deepEqual((extrudeSpec.body['options'] as unknown), { cap: false })
   const revolveSpec = service.surfaceSpec(ids.revolve)
   assert.deepEqual((revolveSpec.body['spec'] as { angle: number }).angle, Math.PI / 2)
 
   // 跨类型字段与未知字段都是 400（白名单按 kind 区分）。
-  const crossKind = service.update({ id: ids.extrude, patch: { sections: [[p1, p2, p3]] } })
+  const crossKind = service.update({
+    id: ids.extrude,
+    patch: { sections: [curves.loftSections[0]] },
+  })
   assert.equal(crossKind.status, 400)
   assert.equal(errorOf(crossKind).field, 'patch.sections')
   const unknownField = service.update({ id: ids.extrude, patch: { colour: '#fff' } })
@@ -1481,52 +1610,78 @@ test('曲面 patch：五种字段透传、引用跟随、跨类型字段拒绝',
   assert.equal(errorOf(badVector).field, 'patch.vector')
   const badBoundaries = service.update({
     id: ids.patch,
-    patch: { boundaries: [[p1, p2], 'pt-3'] },
+    patch: { boundaries: [123] },
   })
   assert.equal(badBoundaries.status, 400)
-  assert.equal(errorOf(badBoundaries).field, 'patch.boundaries[1]')
+  assert.equal(errorOf(badBoundaries).field, 'patch.boundaries[0]')
+  const badOptions = service.update({
+    id: ids.extrude,
+    patch: { options: { nested: { a: 1 } } },
+  })
+  assert.equal(badOptions.status, 400)
+  assert.equal(errorOf(badOptions).field, 'patch.options.nested')
 })
 
-test('曲面非法创建：字段形状 400、几何约束 422，失败零写入', () => {
+test('曲面非法创建（v4）：字段形状 400、几何约束 422，失败零写入', () => {
   const { service } = makeService()
-  const points = seedSurfacePoints(service)
-  const { p1, p2, p3, p4, p5, p6 } = points
+  const curves = createSurfaceCurves(service)
+  const extraPoint = createPoint(service, [0, 0, 0])
+  const openCurve = createdId(
+    service.create({
+      kind: 'polyline',
+      points: [
+        [0, 0, 0],
+        [1, 0, 0],
+      ],
+      closed: false,
+    }),
+  )
   const depthBefore = historyOf(service.state()).depth
 
   // 字段形状（缺字段/类型错/多余字段）→ 400，HTTP 层就停住。
   const badShapes: readonly unknown[] = [
     { kind: 'extrude-surface', vector: [0, 0, 1] },
-    { kind: 'extrude-surface', profile: [p1, p2, p3] },
-    { kind: 'extrude-surface', profile: 'pt-1', vector: [0, 0, 1] },
-    { kind: 'extrude-surface', profile: [p1, p2, p3], vector: [0, 0, 1], radius: 1 },
+    { kind: 'extrude-surface', profile: curves.extrudeProfile },
+    { kind: 'extrude-surface', profile: 42, vector: [0, 0, 1] },
+    {
+      kind: 'extrude-surface',
+      profile: curves.extrudeProfile,
+      vector: [0, 0, 1],
+      radius: 1,
+    },
     {
       kind: 'revolve-surface',
-      profile: [p1, p2, p3],
+      profile: curves.revolveProfile,
       axisOrigin: [0, 0, 0],
       angle: 1,
     },
     {
       kind: 'revolve-surface',
-      profile: [p1, p2, p3],
+      profile: curves.revolveProfile,
       axisOrigin: [0, 0, 0],
       axisDirection: [0, 0, 1],
       angle: '1',
     },
-    { kind: 'loft-surface', sections: 'pt-1' },
-    { kind: 'loft-surface', sections: [['pt-1', 'pt-2', 'pt-3'], 'pt-4'] },
-    { kind: 'sweep-surface', profile: [p1, p2, p3] },
-    { kind: 'patch-surface', boundaries: [['pt-1', 'pt-2'], ['pt-3', 'pt-4'], ['pt-5', 'pt-6'], 'pt-7'] },
+    { kind: 'loft-surface', sections: 'cv-1' },
+    { kind: 'loft-surface', sections: [curves.loftSections[0], 42] },
+    { kind: 'sweep-surface', profile: curves.sweepProfile },
+    { kind: 'sweep-surface', profile: curves.sweepProfile, rail: curves.sweepRail, path: curves.sweepRail },
+    { kind: 'patch-surface', boundaries: 'cv-1' },
+    { kind: 'planar-surface', boundaries: [] },
+    { kind: 'extrude-surface', profile: curves.extrudeProfile, vector: [0, 0, 1], options: { nested: { a: 1 } } },
+    { kind: 'trimmed-surface', source: 'sf-1', cutters: [], keep: 'middle' },
+    { kind: 'joined-surface', sources: 'sf-1' },
   ]
   for (const body of badShapes) {
     const response = service.create(body)
-    assert.equal(response.status, 400)
+    assert.equal(response.status, 400, JSON.stringify(body))
     assert.equal(errorOf(response).code, 'geo-invalid-parameter')
   }
 
-  // 形状合法但几何不合法 → store 写闸门 422 + issues（新错误码），不是 400。
+  // 形状合法但几何/引用不合法 → store 写闸门 422 + issues，不是 400。
   const zeroVector = service.create({
     kind: 'extrude-surface',
-    profile: [p1, p2, p3],
+    profile: curves.extrudeProfile,
     vector: [0, 0, 0],
   })
   assert.equal(zeroVector.status, 422)
@@ -1536,15 +1691,28 @@ test('曲面非法创建：字段形状 400、几何约束 422，失败零写入
       (issue) => issue.code === 'geo-extrude-surface-invalid',
     ),
   )
+  // 旧点数组轮廓里重复同一个点（v4 兼容层仍会建折线，再被校验拒绝）。
   const duplicateProfile = service.create({
     kind: 'extrude-surface',
-    profile: [p1, p2, p1],
+    profile: [extraPoint, extraPoint, extraPoint],
     vector: [0, 0, 1],
   })
   assert.equal(duplicateProfile.status, 422)
+  // 开放曲线不能当闭合轮廓。
+  const openProfile = service.create({
+    kind: 'extrude-surface',
+    profile: openCurve,
+    vector: [0, 0, 1],
+  })
+  assert.equal(openProfile.status, 422)
+  assert.ok(
+    (errorOf(openProfile).issues ?? []).some(
+      (issue) => issue.code === 'geo-extrude-surface-invalid',
+    ),
+  )
   const badAngle = service.create({
     kind: 'revolve-surface',
-    profile: [p1, p2, p3],
+    profile: curves.revolveProfile,
     axisOrigin: [0, 0, 0],
     axisDirection: [0, 0, 1],
     angle: 0,
@@ -1555,7 +1723,7 @@ test('曲面非法创建：字段形状 400、几何约束 422，失败零写入
   )
   const singleSection = service.create({
     kind: 'loft-surface',
-    sections: [[p1, p2, p3]],
+    sections: [curves.loftSections[0]],
   })
   assert.equal(singleSection.status, 422)
   assert.ok(
@@ -1563,30 +1731,20 @@ test('曲面非法创建：字段形状 400、几何约束 422，失败零写入
       (issue) => issue.code === 'geo-loft-surface-invalid',
     ),
   )
+  // 截面点数不一致（3 点 vs 4 点，文档层能精确点数）。
   const varyingSections = service.create({
     kind: 'loft-surface',
-    sections: [
-      [p1, p2, p3],
-      [p4, p5],
-    ],
+    sections: [curves.loftSections[0], curves.planarBoundary],
   })
   assert.equal(varyingSections.status, 422)
-  const shortPath = service.create({
-    kind: 'sweep-surface',
-    profile: [p1, p2, p3],
-    path: [p4],
-  })
-  assert.equal(shortPath.status, 422)
   assert.ok(
-    (errorOf(shortPath).issues ?? []).some((issue) => issue.code === 'geo-sweep-surface-invalid'),
+    (errorOf(varyingSections).issues ?? []).some(
+      (issue) => issue.code === 'geo-loft-surface-invalid',
+    ),
   )
   const threeBoundaries = service.create({
     kind: 'patch-surface',
-    boundaries: [
-      [p1, p2],
-      [p3, p4],
-      [p5, p6],
-    ],
+    boundaries: [curves.patchBoundaries[0], curves.patchBoundaries[1], curves.patchBoundaries[2]],
   })
   assert.equal(threeBoundaries.status, 422)
   assert.ok(
@@ -1596,44 +1754,58 @@ test('曲面非法创建：字段形状 400、几何约束 422，失败零写入
   )
   const missingRef = service.create({
     kind: 'extrude-surface',
-    profile: [p1, p2, 'pt-99'],
+    profile: ['pt-99', 'pt-98', 'pt-97'],
     vector: [0, 0, 1],
   })
   assert.equal(missingRef.status, 422)
   assert.ok(
     (errorOf(missingRef).issues ?? []).some((issue) => issue.code === 'geo-ref-missing'),
   )
+  const missingCurve = service.create({
+    kind: 'extrude-surface',
+    profile: 'cv-99',
+    vector: [0, 0, 1],
+  })
+  assert.equal(missingCurve.status, 422)
 
-  // 所有失败请求零写入：只有 11 个点、历史仍停在 11 条。
+  // 所有失败请求零写入：11 条曲线 + 1 个点 + 1 条开放曲线，历史停在同一深度。
   const state = service.state()
-  assert.equal(documentOf(state).objects.length, 11)
-  assert.deepEqual(documentOf(state).counters, { point: 11, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1 })
+  assert.equal(documentOf(state).objects.length, 13)
+  assert.deepEqual(documentOf(state).counters, {
+    point: 1,
+    curve: 12,
+    surface: 0,
+    mesh: 0,
+    annotation: 0,
+    layer: 1,
+  })
   assert.equal(historyOf(state).depth, depthBefore)
 })
 
-test('曲面删除保护、保存/打开与 surface-spec 恢复', () => {
+test('曲面删除保护、保存/打开与 surface-spec（v4）', () => {
   const { dir, service } = makeService()
-  const points = seedSurfacePoints(service)
-  const ids = createFiveSurfaces(service, points)
+  const curves = createSurfaceCurves(service)
+  const ids = createFiveSurfaces(service, curves)
+  const planar = createdId(
+    service.create({ kind: 'planar-surface', boundaries: curves.planarBoundary }),
+  )
   const depthBefore = historyOf(service.state()).depth
 
-  const blocked = service.remove({ id: points.p1 })
+  // 被曲面引用的曲线 409，referrers 按引用关系列出。
+  const blocked = service.remove({ id: curves.extrudeProfile })
   assert.equal(blocked.status, 409)
   const error = errorOf(blocked)
   assert.equal(error.code, 'geo-in-use')
   assert.deepEqual(
     (error.referrers ?? []).map((referrer) => ({ id: referrer.id, kind: referrer.kind })),
-    [
-      { id: ids.extrude, kind: 'extrude-surface' },
-      { id: ids.revolve, kind: 'revolve-surface' },
-      { id: ids.loft, kind: 'loft-surface' },
-      { id: ids.sweep, kind: 'sweep-surface' },
-      { id: ids.patch, kind: 'patch-surface' },
-    ],
+    [{ id: ids.extrude, kind: 'extrude-surface' }],
   )
   assert.equal(historyOf(service.state()).depth, depthBefore)
-  assert.equal(documentOf(service.state()).objects.length, 16)
+  assert.equal(documentOf(service.state()).objects.length, 17)
 
+  // 平面面边界同样受保护。
+  assert.equal(service.remove({ id: curves.planarBoundary }).status, 409)
+  assert.equal(objectOf(documentOf(service.state()), planar).kind, 'planar-surface')
   // 曲面自身没有被引用：直接删除成功。
   assert.equal(service.remove({ id: ids.sweep }).status, 200)
   const saved = service.save()
@@ -1669,24 +1841,225 @@ test('曲面删除保护、保存/打开与 surface-spec 恢复', () => {
       ],
     ],
   })
+  assert.equal(service.surfaceSpec(ids.sweep).status, 404)
 
   // 新实例（模拟重启）打开同一文件：计数器继续往后编，id 不复用。
   const reopened = createGeoService({ dataDir: dir })
   assert.equal(reopened.open().status, 200)
   assert.deepEqual(documentOf(reopened.state()).counters, {
-    point: 11,
-    curve: 0,
-    surface: 5,
+    point: 0,
+    curve: 11,
+    surface: 6,
     mesh: 0,
     annotation: 0,
     layer: 1,
   })
+  const nextCurve = createdId(
+    reopened.create({
+      kind: 'polyline',
+      points: [
+        [0, 0, 0],
+        [2, 0, 0],
+        [2, 2, 0],
+      ],
+      closed: true,
+    }),
+  )
+  assert.equal(nextCurve, 'cv-12')
   const next = reopened.create({
     kind: 'extrude-surface',
-    profile: [points.p1, points.p2, points.p3, points.p4],
+    profile: nextCurve,
     vector: [0, 0, 1],
   })
-  assert.equal(createdId(next), 'sf-6')
+  assert.equal(createdId(next), 'sf-7')
+})
+
+test('修剪/缝合曲面 HTTP：surface-spec 返回重建链与 sourceIds，来源保护与保存恢复', () => {
+  const { dir, service } = makeService()
+  const curves = createSurfaceCurves(service)
+  const base1 = createdId(
+    service.create({
+      kind: 'extrude-surface',
+      profile: curves.extrudeProfile,
+      vector: [0, 0, 1],
+    }),
+  )
+  const base2 = createdId(
+    service.create({
+      kind: 'extrude-surface',
+      profile: curves.extrudeProfile,
+      vector: [0, 0, 2],
+    }),
+  )
+  // 修剪边界用独立的闭合曲线（外边界本身也可当 cutters）。
+  const cutter = createdId(
+    service.create({
+      kind: 'polyline',
+      points: [
+        [0.2, 0.2, 0],
+        [0.8, 0.2, 0],
+        [0.8, 0.8, 0],
+      ],
+      closed: true,
+    }),
+  )
+  const trimmed = createdId(
+    service.create({
+      kind: 'trimmed-surface',
+      source: base1,
+      cutters: [cutter],
+      keep: 'inside',
+    }),
+  )
+  const joined = createdId(
+    service.create({ kind: 'joined-surface', sources: [base1, base2] }),
+  )
+
+  // 修剪面：来源链 = 基础曲面 + trim（cutter 的闭合多边形随步骤下发）。
+  const trimmedSpec = service.surfaceSpec(trimmed)
+  assert.equal(trimmedSpec.status, 200)
+  assert.equal(trimmedSpec.body['spec'], undefined)
+  assert.deepEqual(trimmedSpec.body['sourceIds'], [base1, cutter])
+  const trimmedSteps = trimmedSpec.body['steps'] as readonly {
+    type: string
+    keep?: string
+    cutters?: readonly { objectId: string; points: readonly unknown[] }[]
+  }[]
+  assert.equal(trimmedSteps[0]?.type, 'surface')
+  assert.equal(trimmedSteps[1]?.type, 'trim')
+  assert.equal(trimmedSteps[1]?.keep, 'inside')
+  assert.equal(trimmedSteps[1]?.cutters?.[0]?.objectId, cutter)
+  assert.equal(trimmedSteps[1]?.cutters?.[0]?.points.length, 3)
+
+  // 缝合面：各来源曲面步骤 + sew。
+  const joinedSpec = service.surfaceSpec(joined)
+  assert.equal(joinedSpec.status, 200)
+  assert.deepEqual(joinedSpec.body['sourceIds'], [base1, base2])
+  const joinedSteps = joinedSpec.body['steps'] as readonly { type: string }[]
+  assert.equal(joinedSteps.filter((step) => step.type === 'surface').length, 2)
+  assert.equal(joinedSteps[joinedSteps.length - 1]?.type, 'sew')
+
+  // 来源保护：被修剪/缝合引用的曲面不能删；cutter 也不能删。
+  const blockedSource = service.remove({ id: base1 })
+  assert.equal(blockedSource.status, 409)
+  assert.deepEqual(
+    (errorOf(blockedSource).referrers ?? []).map((referrer) => referrer.id).sort(),
+    [trimmed, joined].sort(),
+  )
+  assert.equal(service.remove({ id: cutter }).status, 409)
+
+  // 字段形状错误 400；语义错误 422，且零写入。
+  const depthBefore = historyOf(service.state()).depth
+  assert.equal(
+    service.create({ kind: 'trimmed-surface', source: base1, cutters: [cutter], keep: 'middle' })
+      .status,
+    400,
+  )
+  assert.equal(
+    service.create({ kind: 'trimmed-surface', source: base1, cutters: [], keep: 'inside' })
+      .status,
+    422,
+  )
+  assert.equal(
+    service.create({ kind: 'joined-surface', sources: [base1] }).status,
+    422,
+  )
+  assert.equal(historyOf(service.state()).depth, depthBefore)
+
+  // 保存/重开：重建链与 keep 保持，id 不复用。
+  assert.equal(service.save().status, 200)
+  const reopened = createGeoService({ dataDir: dir })
+  assert.equal(reopened.open().status, 200)
+  const reopenedTrimmed = reopened.surfaceSpec(trimmed)
+  assert.equal(reopenedTrimmed.status, 200)
+  const reopenedSteps = reopenedTrimmed.body['steps'] as readonly { type: string; keep?: string }[]
+  assert.equal(reopenedSteps[1]?.type, 'trim')
+  assert.equal(reopenedSteps[1]?.keep, 'inside')
+  const nextCurve = createdId(
+    reopened.create({
+      kind: 'polyline',
+      points: [
+        [0, 0, 0],
+        [1, 0, 0],
+        [1, 1, 0],
+      ],
+      closed: true,
+    }),
+  )
+  assert.equal(nextCurve, 'cv-13')
+})
+
+test('打开 v3 文档：旧点引用曲面迁移为曲线引用（保留点、counters.curve 增加）', () => {
+  const { dir, service } = makeService()
+  const documentPath = join(dir, GEO_DOCUMENT_FILENAME)
+  writeFileSync(
+    documentPath,
+    JSON.stringify({
+      format: 'bio-arch',
+      version: 3,
+      units: 'm',
+      tolerance: 1e-6,
+      layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
+      currentLayerId: 'ly-1',
+      objects: [
+        { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
+        { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [2, 0, 0] },
+        { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [2, 2, 0] },
+        { kind: 'point', id: 'pt-4', layerId: 'ly-1', point: [0, 2, 0] },
+        {
+          kind: 'planar-surface',
+          id: 'sf-1',
+          layerId: 'ly-1',
+          origin: 'pt-1',
+          u: 'pt-2',
+          v: 'pt-4',
+        },
+        {
+          kind: 'extrude-surface',
+          id: 'sf-2',
+          layerId: 'ly-1',
+          profile: ['pt-1', 'pt-2', 'pt-3', 'pt-4'],
+          vector: [0, 0, 3],
+        },
+      ],
+      counters: { point: 4, curve: 0, surface: 2, mesh: 0, annotation: 0, layer: 1 },
+    }),
+    'utf8',
+  )
+  const opened = service.open()
+  assert.equal(opened.status, 200)
+  const document = documentOf(opened)
+  assert.equal(document.version, 4)
+  // 4 个点全部保留；两个曲面各生成 1 条闭合折线。
+  assert.equal(document.objects.filter((object) => object.kind === 'point').length, 4)
+  assert.equal(document.objects.filter((object) => object.kind === 'polyline').length, 2)
+  assert.equal(document.counters.curve, 2)
+  const planar = objectOf(document, 'sf-1')
+  assert.ok(planar.kind === 'planar-surface')
+  const boundary = objectOf(document, planar.boundaries[0] ?? '')
+  assert.ok(boundary.kind === 'polyline')
+  assert.deepEqual(boundary.points, [
+    [0, 0, 0],
+    [2, 0, 0],
+    [2, 2, 0],
+    [0, 2, 0],
+  ])
+  // 迁移结果可直接解析内核 spec，并继续用新曲线编号。
+  const spec = service.surfaceSpec('sf-2')
+  assert.equal(spec.status, 200)
+  assert.equal((spec.body['spec'] as { kind: string }).kind, 'extrude')
+  const nextCurve = createdId(
+    service.create({
+      kind: 'polyline',
+      points: [
+        [0, 0, 0],
+        [1, 0, 0],
+        [1, 1, 0],
+      ],
+      closed: true,
+    }),
+  )
+  assert.equal(nextCurve, 'cv-3')
 })
 
 test('曲线链 HTTP：trim/offset 创建、curve-spec 顺序、引用跟随与更新', () => {
@@ -2752,7 +3125,7 @@ test('网格 HTTP：坏 base64/未知字段 400、索引越界 422 且零写入�
 function threeDmFixtureDocument(): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 3,
+    version: 4,
     units: 'm',
     tolerance: 1e-6,
     layers: [
@@ -3207,8 +3580,8 @@ test('AI 创建：线/圆/样条/平面/拉伸面按文档引用建对象，每�
     args: { origin: [20, 0, 0], u: [22, 0, 0], v: [20, 3, 0] },
   })
   assert.equal(planar.status, 200)
-  // 曲面仍引用 point：平面面继续为三个角点建点。
-  assert.deepEqual(planar.body['ids'], ['pt-1', 'pt-2', 'pt-3', 'sf-1'])
+  // v4：平面面由一条 4 角闭合折线 + 曲面组成（不再建 3 个点）。
+  assert.deepEqual(planar.body['ids'], ['cv-4', 'sf-1'])
   const planarDocument = documentOf(planar)
   const planarDef = objectOf(planarDocument, 'sf-1')
   assert.equal(surfaceArea(planarDocument, planarDef), 6)
@@ -3216,13 +3589,13 @@ test('AI 创建：线/圆/样条/平面/拉伸面按文档引用建对象，每�
 
   const extrude = service.aiCall({
     tool: 'cad.create_extrude_surface',
-    args: { profile: ['pt-1', 'pt-2', 'pt-3'], vector: [0, 0, 4] },
+    args: { profile: 'cv-4', vector: [0, 0, 4] },
   })
   assert.equal(extrude.status, 200)
   assert.deepEqual(extrude.body['ids'], ['sf-2'])
   const extrudeDef = objectOf(documentOf(extrude), 'sf-2')
   assert.ok(extrudeDef.kind === 'extrude-surface')
-  assert.deepEqual(extrudeDef.profile, ['pt-1', 'pt-2', 'pt-3'])
+  assert.equal(extrudeDef.profile, 'cv-4')
   assert.deepEqual(extrudeDef.vector, [0, 0, 4])
   assert.equal(historyOf(extrude).depth, 5)
 
@@ -3359,10 +3732,10 @@ test('AI 删除：点仍被曲面引用时 409；曲线自带坐标不阻塞删�
   assert.equal(surface.status, 200)
   const baseDepth = historyOf(service.state()).depth
 
-  // 线不引用 pt-1，引用它的是平面面 sf-1。
+  // 线不引用任何对象；挡住删除的是平面面的边界曲线 cv-2。
   const protectedDelete = service.aiCall({
     tool: 'cad.delete_objects',
-    args: { ids: ['pt-1'] },
+    args: { ids: ['cv-2'] },
     confirm: true,
   })
   assert.equal(protectedDelete.status, 409)
@@ -3372,15 +3745,12 @@ test('AI 删除：点仍被曲面引用时 409；曲线自带坐标不阻塞删�
 
   const batch = service.aiCall({
     tool: 'cad.delete_objects',
-    args: { ids: ['pt-1', 'sf-1', 'cv-1'] },
+    args: { ids: ['cv-2', 'sf-1', 'cv-1'] },
     confirm: true,
   })
   assert.equal(batch.status, 200)
-  assert.deepEqual(batch.body['deleted'], ['pt-1', 'sf-1', 'cv-1'])
-  assert.deepEqual(
-    documentOf(batch).objects.map((object) => object.id),
-    ['pt-2', 'pt-3'],
-  )
+  assert.deepEqual(batch.body['deleted'], ['cv-2', 'sf-1', 'cv-1'])
+  assert.deepEqual(documentOf(batch).objects, [])
 
   const empty = service.aiCall({
     tool: 'cad.delete_objects',
@@ -3502,9 +3872,6 @@ test('脚本事务：字段 400 / 引用契约 422 / 删除保护 409，全部�
     service.create({ kind: 'planar-surface', origin: 'pt-1', u: 'pt-2', v: 'pt-3' }).status,
     200,
   )
-  const before = documentOf(service.state())
-  const baseDepth = historyOf(service.state()).depth
-
   const badShape = service.script({ actions: 'create' })
   assert.equal(badShape.status, 400)
   const badOp = service.script({ actions: [{ op: 'drop', ids: ['pt-1'] }] })
@@ -3523,7 +3890,13 @@ test('脚本事务：字段 400 / 引用契约 422 / 删除保护 409，全部�
   assert.equal(missingRef.status, 422)
   assert.equal(errorOf(missingRef).code, 'geo-invalid-document')
 
-  const protectedDelete = service.script({ actions: [{ op: 'delete', ids: ['pt-1'] }] })
+  // 曲线/坐标自包含：点可直接删；被曲面引用的是边界曲线 cv-2。
+  const freePoint = service.script({ actions: [{ op: 'delete', ids: ['pt-1'] }] })
+  assert.equal(freePoint.status, 200)
+  // 成功删除后再取失败写的基线。
+  const beforeFailures = documentOf(service.state())
+  const depthAfterFreePoint = historyOf(service.state()).depth
+  const protectedDelete = service.script({ actions: [{ op: 'delete', ids: ['cv-2'] }] })
   assert.equal(protectedDelete.status, 409)
   assert.equal(errorOf(protectedDelete).code, 'geo-in-use')
   assert.equal(errorOf(protectedDelete).referrers?.[0]?.id, 'sf-1')
@@ -3536,9 +3909,9 @@ test('脚本事务：字段 400 / 引用契约 422 / 删除保护 409，全部�
 
   // 每一次失败都零写入：对象、计数器与历史深度都不变。
   const after = documentOf(service.state())
-  assert.deepEqual(after.objects, before.objects)
-  assert.deepEqual(after.counters, before.counters)
-  assert.equal(historyOf(service.state()).depth, baseDepth)
+  assert.deepEqual(after.objects, beforeFailures.objects)
+  assert.deepEqual(after.counters, beforeFailures.counters)
+  assert.equal(historyOf(service.state()).depth, depthAfterFreePoint)
 })
 
 test('脚本事务：同一事务删线+删点成立；AI run_script 复用同一套事务', () => {

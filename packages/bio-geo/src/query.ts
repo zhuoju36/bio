@@ -18,6 +18,8 @@ import type {
   GeoObjectDef,
   GeoObjectId,
   GeoObjectKind,
+  GeoSurfaceOptions,
+  GeoTrimKeep,
   LayerDef,
   Vec3,
 } from './types.ts'
@@ -45,6 +47,8 @@ const COUNTER_FIELD: Record<GeoObjectKind, keyof GeoCounters> = {
   'loft-surface': 'surface',
   'sweep-surface': 'surface',
   'patch-surface': 'surface',
+  'trimmed-surface': 'surface',
+  'joined-surface': 'surface',
   mesh: 'mesh',
   'linear-dimension': 'annotation',
   text: 'annotation',
@@ -69,6 +73,8 @@ const ID_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an'> = {
   'loft-surface': 'sf',
   'sweep-surface': 'sf',
   'patch-surface': 'sf',
+  'trimmed-surface': 'sf',
+  'joined-surface': 'sf',
   mesh: 'ms',
   'linear-dimension': 'an',
   text: 'an',
@@ -159,7 +165,10 @@ export function layerObjectCount(document: ArchDocument, layerId: GeoLayerId): n
  * P231/v3 起曲线自带坐标：line/polyline/circle/arc/ellipse/spline/nurbs-curve
  * 不引用任何对象，返回空数组——删除一个点不再被曲线阻塞，曲线也不会因为点被
  * 移动而改变。trimmed/offset 仍引用 source 曲线（不是点），删除保护/级联删除
- * 继续按这条边走。曲面与注释仍然引用点。
+ * 继续按这条边走。
+ *
+ * P233/v4 起曲面引用曲线：六种生成曲面返回被引用的曲线 id；trimmed-surface
+ * 还引用被修剪曲面与修剪边界曲线，joined-surface 引用被缝合曲面。注释仍然引用点。
  */
 export function refsOf(object: GeoObjectDef): GeoObjectId[] {
   switch (object.kind) {
@@ -180,18 +189,23 @@ export function refsOf(object: GeoObjectDef): GeoObjectId[] {
       // 否则删掉 source 会留下悬空的 trimmed/offset。
       return [object.source]
     case 'planar-surface':
-      return [object.origin, object.u, object.v]
+      return [...object.boundaries]
     case 'extrude-surface':
     case 'revolve-surface':
-      return [...object.profile]
+      return [object.profile]
     case 'loft-surface':
-      return object.sections.flatMap((section) => [...section])
+      return [...object.sections]
     case 'sweep-surface':
-      // 扫掠体由轮廓沿路径生成；路径点是生成参数的来源，仍属于“被引用点”，
-      // 删除保护必须把它算进来，否则删掉路径点后曲面会留下悬空引用。
-      return [...object.profile, ...object.path]
+      // 扫掠体由轮廓沿路径生成；路径曲线是生成参数的来源，仍属于“被引用对象”，
+      // 删除保护必须把它算进来，否则删掉路径后曲面会留下悬空引用。
+      return [object.rail, object.profile]
     case 'patch-surface':
-      return object.boundaries.flatMap((boundary) => [...boundary])
+      return [...object.boundaries]
+    case 'trimmed-surface':
+      // 来源曲面 + 修剪边界都算引用：删除任一方都会让修剪历史失去依据。
+      return [object.source, ...object.cutters]
+    case 'joined-surface':
+      return [...object.sources]
     case 'mesh':
       // 网格是自包含的几何：顶点/索引都在对象内部，不引用其它文档对象。
       return []
@@ -541,6 +555,8 @@ function sampleCurveAt(
     case 'loft-surface':
     case 'sweep-surface':
     case 'patch-surface':
+    case 'trimmed-surface':
+    case 'joined-surface':
     case 'mesh':
     case 'linear-dimension':
     case 'text':
@@ -612,6 +628,8 @@ export function curveLength(document: ArchDocument, def: GeoObjectDef): number |
     case 'loft-surface':
     case 'sweep-surface':
     case 'patch-surface':
+    case 'trimmed-surface':
+    case 'joined-surface':
     case 'mesh':
     case 'linear-dimension':
     case 'text':
@@ -628,30 +646,144 @@ export function curveBounds(
   return boundsOfPoints(sampleCurve(document, def))
 }
 
+/**
+ * 把闭合曲线解析成**多边形顶点**（不重复首点，供内核 profile/section 使用）。
+ *
+ * 文档层只保存曲线引用；内核 `GeoSurfaceSpec` 只接受点列，所以这里是"曲线 →
+ * 顶点"的唯一转换口径：
+ * - polyline：顶点原样（`closed:false` 不是闭合环，返回 undefined）；
+ * - spline：Catmull-Rom 采样（closed 时首尾同点，去掉重复末点）；
+ * - circle / ellipse：64 段采样（去掉重复末点）——内核 planar/extrude 的轮廓是
+ *   多边形，精确圆只能靠采样逼近，这一点在内核接受曲线轮廓前无法避免；
+ * - 其它 kind（line/arc/trimmed/offset/nurbs）不能单独围出有面积的环，返回
+ *   undefined，由校验器/解析器给出可操作原因。
+ */
+export function closedCurvePoints(
+  document: ArchDocument,
+  def: GeoObjectDef,
+): Vec3[] | undefined {
+  switch (def.kind) {
+    case 'polyline':
+      if (!def.closed || def.points.length < 3) return undefined
+      return def.points.map(copyVec)
+    case 'spline':
+      if (!def.closed) return undefined
+      return closeRing(sampleSpline(document, def), document.tolerance)
+    case 'circle': {
+      const normal = normalizeVec(def.normal)
+      if (normal === undefined || !(def.radius > 0)) return undefined
+      return closeRing(
+        sampleEllipse(def.center, normal, def.radius, def.radius, 0, DEFAULT_CURVE_SEGMENTS),
+        document.tolerance,
+      )
+    }
+    case 'ellipse': {
+      const params = ellipseParams(document, def)
+      if (params === undefined) return undefined
+      if (!(params.majorRadius > 0) || !(params.minorRadius > 0)) return undefined
+      return closeRing(
+        sampleEllipse(
+          params.center,
+          params.normal,
+          params.majorRadius,
+          params.minorRadius,
+          params.rotation,
+          DEFAULT_CURVE_SEGMENTS,
+        ),
+        document.tolerance,
+      )
+    }
+    default:
+      return undefined
+  }
+}
+
+/** 闭合曲线的顶点数；无法当闭合环时 undefined（与 `closedCurvePoints` 同口径）。 */
+export function closedCurvePointCount(
+  document: ArchDocument,
+  def: GeoObjectDef,
+): number | undefined {
+  return closedCurvePoints(document, def)?.length
+}
+
+/** 去掉采样环重复的末点；首末距离不超过容差视为同一点。 */
+function closeRing(points: readonly Vec3[], tolerance: number): Vec3[] | undefined {
+  if (points.length < 3) return undefined
+  const first = points[0]
+  const last = points[points.length - 1]
+  if (first === undefined || last === undefined) return undefined
+  return distance(first, last) <= tolerance ? points.slice(0, -1).map(copyVec) : points.map(copyVec)
+}
+
+/**
+ * 开放曲线的**顶点序列**（line/polyline/弧/样条/链式曲线/NURBS 的控制多边形）。
+ *
+ * 供扫掠路径与 patch 边界使用；闭合曲线去掉重复末点（wire 自己闭合）。少于
+ * 2 点返回 undefined——内核建 wire 需要至少两个不同位置。
+ */
+function wirePoints(document: ArchDocument, def: GeoObjectDef): Vec3[] | undefined {
+  const sampled = sampleCurve(document, def)
+  const closed = closedCurvePoints(document, def)
+  const points = closed ?? sampled
+  if (points.length < 2) return undefined
+  return points.map(copyVec)
+}
+
+/**
+ * 平面面的四角：只在边界恰好是 4 个顶点时返回（v3 的矩形面迁移后仍是 4 点
+ * 闭合折线，客户端按它画精确三角形）；其它多边形请用 `surfaceProfilePoints`。
+ */
 export function surfaceCorners(
   document: ArchDocument,
   def: GeoObjectDef,
 ): readonly [Vec3, Vec3, Vec3, Vec3] | undefined {
   if (def.kind !== 'planar-surface') return undefined
-  const origin = resolvePoint(document, def.origin)
-  const uPoint = resolvePoint(document, def.u)
-  const vPoint = resolvePoint(document, def.v)
-  if (origin === undefined || uPoint === undefined || vPoint === undefined) return undefined
-  const diagonal = add(subtract(uPoint, origin), subtract(vPoint, origin))
-  return [origin, uPoint, add(origin, diagonal), vPoint]
+  const points = planarBoundaryPoints(document, def)
+  if (points === undefined || points.length !== 4) return undefined
+  const [a, b, c, d] = points
+  if (a === undefined || b === undefined || c === undefined || d === undefined) return undefined
+  return [a, b, c, d]
 }
 
 export function surfaceNormal(document: ArchDocument, def: GeoObjectDef): Vec3 | undefined {
   if (def.kind !== 'planar-surface') return undefined
-  const origin = resolvePoint(document, def.origin)
-  const uPoint = resolvePoint(document, def.u)
-  const vPoint = resolvePoint(document, def.v)
-  if (origin === undefined || uPoint === undefined || vPoint === undefined) return undefined
-  const normal = cross(subtract(uPoint, origin), subtract(vPoint, origin))
-  const normalLength = length(normal)
-  // 与文档容差一致：叉积长度不超过容差视为退化，避免返回被放大的浮点噪声方向。
-  if (!(normalLength > document.tolerance)) return undefined
-  return [normal[0] / normalLength, normal[1] / normalLength, normal[2] / normalLength]
+  const points = planarBoundaryPoints(document, def)
+  if (points === undefined) return undefined
+  const normal = newellNormal(points)
+  if (normal === undefined) return undefined
+  // 与文档容差一致：多边形面积（Newell 向量长度的一半）不超过容差视为退化。
+  const area = length(newellVector(points)) / 2
+  if (!(area > document.tolerance)) return undefined
+  return normal
+}
+
+/** 平面面外边界的多边形顶点（不重复首点）；缺引用/非闭合曲线返回 undefined。 */
+function planarBoundaryPoints(
+  document: ArchDocument,
+  def: GeoObjectDef,
+): Vec3[] | undefined {
+  if (def.kind !== 'planar-surface') return undefined
+  const first = def.boundaries[0]
+  if (first === undefined) return undefined
+  const boundary = findGeoObject(document, first)
+  if (boundary === undefined) return undefined
+  return closedCurvePoints(document, boundary)
+}
+
+/** Newell 向量的原始值（未归一化）：方向是平面法向，长度 = 2 × 多边形面积。 */
+function newellVector(points: readonly Vec3[]): Vec3 {
+  let x = 0
+  let y = 0
+  let z = 0
+  for (let index = 0; index < points.length; index += 1) {
+    const current = points[index]
+    const next = points[(index + 1) % points.length]
+    if (current === undefined || next === undefined) continue
+    x += (current[1] - next[1]) * (current[2] + next[2])
+    y += (current[2] - next[2]) * (current[0] + next[0])
+    z += (current[0] - next[0]) * (current[1] + next[1])
+  }
+  return [x, y, z]
 }
 
 export function polylineLength(document: ArchDocument, def: GeoObjectDef): number | undefined {
@@ -675,24 +807,24 @@ export function polylineLength(document: ArchDocument, def: GeoObjectDef): numbe
   return total
 }
 
+/** 平面面面积（m²）：外边界多边形的 Newell 面积；多边界（洞）暂不扣减。 */
 export function surfaceArea(document: ArchDocument, def: GeoObjectDef): number | undefined {
   if (def.kind !== 'planar-surface') return undefined
-  const origin = resolvePoint(document, def.origin)
-  const uPoint = resolvePoint(document, def.u)
-  const vPoint = resolvePoint(document, def.v)
-  if (origin === undefined || uPoint === undefined || vPoint === undefined) return undefined
-  return length(cross(subtract(uPoint, origin), subtract(vPoint, origin)))
+  const points = planarBoundaryPoints(document, def)
+  if (points === undefined) return undefined
+  return length(newellVector(points)) / 2
 }
 
 /**
  * 曲面的**控制点坐标**（不是生成后的曲面采样）。
  *
  * 返回形状按 kind 区分：
- * - `planar-surface`：四角（origin、u、origin+u+v、v，与 `surfaceCorners` 同序）；
- * - `extrude-surface` / `revolve-surface` / `sweep-surface`：`profile` 坐标
- *   （扫掠**不含**路径点：路径是生成参数，不是轮廓）；
- * - `loft-surface`：各截面坐标（`Vec3[][]`）；
- * - `patch-surface`：各边界折线坐标（`Vec3[][]`）；
+ * - `planar-surface`：外边界多边形的顶点（四边面就是 4 个角）；
+ * - `extrude-surface` / `revolve-surface` / `sweep-surface`：`profile` 闭合曲线的
+ *   顶点（扫掠**不含**路径：路径是生成参数，不是轮廓）；
+ * - `loft-surface`：各截面闭合曲线的顶点（`Vec3[][]`）；
+ * - `patch-surface`：各边界曲线的顶点（`Vec3[][]`）；
+ * - `trimmed-surface` / `joined-surface`：来源几何由 `resolveSurfaceChain` 给出；
  * - 非曲面 / 引用缺失：`undefined`。
  *
  * 曲面是否需要中间段、网格与精确 B-rep 由内核（M3）决定，文档层只解析引用，
@@ -703,18 +835,38 @@ export function surfaceProfilePoints(
   def: GeoObjectDef,
 ): Vec3[] | Vec3[][] | undefined {
   switch (def.kind) {
-    case 'planar-surface': {
-      const corners = surfaceCorners(document, def)
-      return corners === undefined ? undefined : [...corners]
-    }
+    case 'planar-surface':
+      return planarBoundaryPoints(document, def)
     case 'extrude-surface':
     case 'revolve-surface':
-    case 'sweep-surface':
-      return resolveRefs(document, def.profile)
-    case 'loft-surface':
-      return resolveRefLists(document, def.sections)
-    case 'patch-surface':
-      return resolveRefLists(document, def.boundaries)
+    case 'sweep-surface': {
+      const curve = findGeoObject(document, def.profile)
+      return curve === undefined ? undefined : closedCurvePoints(document, curve)
+    }
+    case 'loft-surface': {
+      const sections: Vec3[][] = []
+      for (const id of def.sections) {
+        const curve = findGeoObject(document, id)
+        if (curve === undefined) return undefined
+        const points = closedCurvePoints(document, curve)
+        if (points === undefined) return undefined
+        sections.push(points)
+      }
+      return sections
+    }
+    case 'patch-surface': {
+      const boundaries: Vec3[][] = []
+      for (const id of def.boundaries) {
+        const curve = findGeoObject(document, id)
+        if (curve === undefined) return undefined
+        const points = wirePoints(document, curve)
+        if (points === undefined) return undefined
+        boundaries.push(points)
+      }
+      return boundaries
+    }
+    case 'trimmed-surface':
+    case 'joined-surface':
     case 'point':
     case 'line':
     case 'polyline':
@@ -749,70 +901,331 @@ export type ResolvedGeoSurfaceSpec =
   | { kind: 'sweep'; profile: readonly Vec3[]; path: readonly Vec3[] }
   | { kind: 'patch'; boundaries: readonly (readonly Vec3[])[] }
 
+type BaseSurfaceResolution =
+  | { readonly ok: true; readonly spec: ResolvedGeoSurfaceSpec }
+  | { readonly ok: false; readonly reason: string }
+
+/** 闭合轮廓引用 → 顶点；缺失/开放/不可闭合时给出可操作原因。 */
+function resolveClosedCurveRef(
+  document: ArchDocument,
+  id: GeoObjectId,
+  label: string,
+): { readonly ok: true; readonly points: Vec3[] } | { readonly ok: false; readonly reason: string } {
+  const curve = findGeoObject(document, id)
+  if (curve === undefined) {
+    return { ok: false, reason: `${label} 引用的曲线 ${id} 在文档中不存在` }
+  }
+  const points = closedCurvePoints(document, curve)
+  if (points === undefined) {
+    return {
+      ok: false,
+      reason:
+        `${label} 引用的 ${id} 是 ${curve.kind}，不能当闭合轮廓：` +
+        '只接受 circle / ellipse，或 closed:true 的 polyline / spline；请先闭合或改用闭合曲线',
+    }
+  }
+  return { ok: true, points }
+}
+
+/** 路径/边界引用 → 顶点（开放曲线口径）。 */
+function resolveWireCurveRef(
+  document: ArchDocument,
+  id: GeoObjectId,
+  label: string,
+): { readonly ok: true; readonly points: Vec3[] } | { readonly ok: false; readonly reason: string } {
+  const curve = findGeoObject(document, id)
+  if (curve === undefined) {
+    return { ok: false, reason: `${label} 引用的曲线 ${id} 在文档中不存在` }
+  }
+  const points = wirePoints(document, curve)
+  if (points === undefined) {
+    return {
+      ok: false,
+      reason: `${label} 引用的 ${id} 是 ${curve.kind}，解析不出至少 2 个顶点`,
+    }
+  }
+  return { ok: true, points }
+}
+
+/**
+ * 六种基础曲面 → 内核 spec（不含 trimmed/joined 的历史包装）。
+ *
+ * 全部几何都从**曲线坐标**现算：改曲线后同一次查询立即得到新 spec，不需要存
+ * B-rep、不需要刷新文档对象。失败时给中文、可操作的 reason（HTTP 422 直接透出）。
+ */
+function resolveBaseSurface(document: ArchDocument, def: GeoObjectDef): BaseSurfaceResolution {
+  switch (def.kind) {
+    case 'planar-surface': {
+      if (def.boundaries.length !== 1) {
+        return {
+          ok: false,
+          reason:
+            `平面面 ${def.id} 有 ${def.boundaries.length} 条边界：内核 planar 只支持单条` +
+            '闭合外边界；带洞面请用 trimmed-surface 表达（内核多边界支持后再放宽）',
+        }
+      }
+      const boundaryId = def.boundaries[0]
+      if (boundaryId === undefined) {
+        return { ok: false, reason: `平面面 ${def.id} 没有边界曲线` }
+      }
+      const boundary = resolveClosedCurveRef(document, boundaryId, `平面面 ${def.id} 的边界`)
+      if (!boundary.ok) return boundary
+      return { ok: true, spec: { kind: 'planar', points: boundary.points } }
+    }
+    case 'extrude-surface': {
+      const profile = resolveClosedCurveRef(document, def.profile, `拉伸面 ${def.id} 的轮廓`)
+      if (!profile.ok) return profile
+      return {
+        ok: true,
+        spec: { kind: 'extrude', profile: profile.points, vector: copyVec(def.vector) },
+      }
+    }
+    case 'revolve-surface': {
+      const profile = resolveClosedCurveRef(document, def.profile, `旋转面 ${def.id} 的轮廓`)
+      if (!profile.ok) return profile
+      return {
+        ok: true,
+        spec: {
+          kind: 'revolve',
+          profile: profile.points,
+          axisOrigin: copyVec(def.axisOrigin),
+          axisDirection: copyVec(def.axisDirection),
+          angle: def.angle,
+        },
+      }
+    }
+    case 'loft-surface': {
+      if (def.sections.length < 2) {
+        return { ok: false, reason: `放样面 ${def.id} 至少需要 2 个截面（当前 ${def.sections.length} 个）` }
+      }
+      const sections: Vec3[][] = []
+      let expected: number | undefined
+      for (let index = 0; index < def.sections.length; index += 1) {
+        const sectionId = def.sections[index]
+        if (sectionId === undefined) {
+          return { ok: false, reason: `放样面 ${def.id} 的第 ${index} 个截面不是曲线 id` }
+        }
+        const section = resolveClosedCurveRef(document, sectionId, `放样面 ${def.id} 的截面 [${index}]`)
+        if (!section.ok) return section
+        if (expected === undefined) expected = section.points.length
+        else if (section.points.length !== expected) {
+          return {
+            ok: false,
+            reason:
+              `放样面 ${def.id} 各截面顶点数必须一致（第 0 个截面 ${expected} 个，` +
+              `第 ${index} 个截面 ${section.points.length} 个）：内核 loft 按序号一一对应`,
+          }
+        }
+        sections.push(section.points)
+      }
+      return { ok: true, spec: { kind: 'loft', sections } }
+    }
+    case 'sweep-surface': {
+      const profile = resolveClosedCurveRef(document, def.profile, `扫掠面 ${def.id} 的轮廓`)
+      if (!profile.ok) return profile
+      const rail = resolveWireCurveRef(document, def.rail, `扫掠面 ${def.id} 的路径`)
+      if (!rail.ok) return rail
+      return {
+        ok: true,
+        spec: { kind: 'sweep', profile: profile.points, path: rail.points },
+      }
+    }
+    case 'patch-surface': {
+      if (def.boundaries.length !== 4) {
+        return {
+          ok: false,
+          reason: `patch 面 ${def.id} 需要恰好 4 条边界曲线（当前 ${def.boundaries.length} 条）`,
+        }
+      }
+      const boundaries: Vec3[][] = []
+      for (let index = 0; index < def.boundaries.length; index += 1) {
+        const boundaryId = def.boundaries[index]
+        if (boundaryId === undefined) {
+          return { ok: false, reason: `patch 面 ${def.id} 的第 ${index} 条边界不是曲线 id` }
+        }
+        const boundary = resolveWireCurveRef(
+          document,
+          boundaryId,
+          `patch 面 ${def.id} 的边界 [${index}]`,
+        )
+        if (!boundary.ok) return boundary
+        boundaries.push(boundary.points)
+      }
+      return { ok: true, spec: { kind: 'patch', boundaries } }
+    }
+    case 'trimmed-surface':
+    case 'joined-surface':
+      return {
+        ok: false,
+        reason: `曲面 ${def.id}（${def.kind}）没有单一内核 spec，请用 resolveSurfaceChain 取来源链`,
+      }
+    default:
+      return { ok: false, reason: `对象 ${def.id} 是 ${def.kind}，不是曲面` }
+  }
+}
+
 /**
  * 文档曲面 → 内核 `GeoSurfaceSpec` 形状的解析结果，供 HTTP 与 UI 直接映射。
  *
  * `bio-geo` 不能 import `bio-solid`（依赖方向是 solid → geo），所以这里定义一份
  * 结构等价类型而不是复用内核类型；两边字段一旦分叉，HTTP 映射测试会先报出来。
  * 返回的数组与元组直接引用文档里的只读数据，调用方需要可写副本时自行复制。
+ *
+ * 只解析六种基础曲面；`trimmed-surface` / `joined-surface` 需要完整来源链，
+ * 用 `resolveSurfaceChain`。失败原因（缺曲线/开放轮廓/截面点数不一致）通过
+ * `resolveSurfaceChain` 或 HTTP 的 422 message 给出，这里只返回 undefined。
  */
 export function resolveSurfaceGeometry(
   document: ArchDocument,
   def: GeoObjectDef,
 ): ResolvedGeoSurfaceSpec | undefined {
-  switch (def.kind) {
-    case 'planar-surface': {
-      const corners = surfaceCorners(document, def)
-      return corners === undefined ? undefined : { kind: 'planar', points: [...corners] }
+  const resolved = resolveBaseSurface(document, def)
+  return resolved.ok ? resolved.spec : undefined
+}
+
+/** 来源链的一步：内核可执行的基础曲面 / 曲线修剪 / 曲面缝合。 */
+export type GeoSurfaceChainStep =
+  | { type: 'surface'; spec: ResolvedGeoSurfaceSpec }
+  | {
+      type: 'trim'
+      keep: GeoTrimKeep
+      cutters: readonly {
+        readonly objectId: GeoObjectId
+        /** 闭合边界多边形（内核按曲线修剪暂未接线时的可靠几何）。 */
+        readonly points: readonly Vec3[]
+        /** 能解出内核曲线链时一并给出；polyline/line 没有精确内核曲线，省略。 */
+        readonly steps?: readonly GeoCurveChainStep[]
+      }[]
     }
-    case 'extrude-surface': {
-      const profile = resolveRefs(document, def.profile)
-      return profile === undefined ? undefined : { kind: 'extrude', profile, vector: def.vector }
+  | { type: 'sew'; sourceCount: number }
+
+export type GeoSurfaceChainResolution =
+  | {
+      readonly ok: true
+      readonly steps: readonly GeoSurfaceChainStep[]
+      /** 由引用推导的来源 id（曲线的/曲面的），供历史、删除保护与重建使用。 */
+      readonly sourceIds: readonly GeoObjectId[]
+      readonly options?: GeoSurfaceOptions
     }
-    case 'revolve-surface': {
-      const profile = resolveRefs(document, def.profile)
-      return profile === undefined
-        ? undefined
-        : {
-            kind: 'revolve',
-            profile,
-            axisOrigin: def.axisOrigin,
-            axisDirection: def.axisDirection,
-            angle: def.angle,
-          }
-    }
-    case 'loft-surface': {
-      const sections = resolveRefLists(document, def.sections)
-      return sections === undefined ? undefined : { kind: 'loft', sections }
-    }
-    case 'sweep-surface': {
-      const profile = resolveRefs(document, def.profile)
-      const path = resolveRefs(document, def.path)
-      return profile === undefined || path === undefined
-        ? undefined
-        : { kind: 'sweep', profile, path }
-    }
-    case 'patch-surface': {
-      const boundaries = resolveRefLists(document, def.boundaries)
-      return boundaries === undefined ? undefined : { kind: 'patch', boundaries }
-    }
-    case 'point':
-    case 'line':
-    case 'polyline':
-    case 'circle':
-    case 'arc':
-    case 'ellipse':
-    case 'spline':
-    case 'trimmed-curve':
-    case 'offset-curve':
-    case 'nurbs-curve':
-    case 'mesh':
-    case 'linear-dimension':
-    case 'text':
-    case 'leader':
-    case 'level':
-      return undefined
+  | { readonly ok: false; readonly reason: string }
+
+/** 曲面引用的来源 id（顺序固定：先来源曲面/路径，再轮廓/边界）。 */
+export function surfaceSourceIds(def: GeoObjectDef): GeoObjectId[] {
+  return refsOf(def)
+}
+
+/**
+ * 曲面 → **完整重建链**：基础 spec 在前，`trim` / `sew` 步骤按从内到外的顺序。
+ *
+ * 这是"不存 B-rep、改曲线即改曲面"的执行面：
+ * - 基础六种曲面只有一步 `surface`；
+ * - `trimmed-surface` = 来源曲面的链 + 一个 `trim` 步骤（cutter 曲线各自的
+ *   `resolveCurveChain` 步骤一起给出，客户端可先建 cutter 曲线）；
+ * - `joined-surface` = 各来源曲面的链 + 一个 `sew` 步骤。
+ *
+ * `options` 原样带回（仅基础曲面有）；文档层不解释选项，内核按已知键读取。
+ * 失败（引用缺失/轮廓不闭合/截面点数不一致/来源成环）返回可操作 reason。
+ */
+export function resolveSurfaceChain(
+  document: ArchDocument,
+  id: GeoObjectId,
+): GeoSurfaceChainResolution {
+  return resolveSurfaceChainAt(document, id, new Set(), 0)
+}
+
+const SURFACE_CHAIN_MAX_DEPTH = 32
+
+function resolveSurfaceChainAt(
+  document: ArchDocument,
+  id: GeoObjectId,
+  visiting: Set<GeoObjectId>,
+  depth: number,
+): GeoSurfaceChainResolution {
+  if (depth > SURFACE_CHAIN_MAX_DEPTH) {
+    return { ok: false, reason: `曲面来源链超过 ${SURFACE_CHAIN_MAX_DEPTH} 层，疑似成环或文档损坏` }
   }
+  if (visiting.has(id)) {
+    return { ok: false, reason: `曲面来源链成环：${[...visiting, id].join(' → ')}；trimmed/joined 只能引用更内层的曲面` }
+  }
+  const object = findGeoObject(document, id)
+  if (object === undefined) {
+    return { ok: false, reason: `曲面 ${id} 在文档中不存在` }
+  }
+  if (!isSurfaceKind(object.kind)) {
+    return { ok: false, reason: `对象 ${id} 是 ${object.kind}，不是曲面` }
+  }
+  const sourceIds = surfaceSourceIds(object)
+
+  if (object.kind === 'trimmed-surface') {
+    const next = new Set(visiting)
+    next.add(id)
+    const source = resolveSurfaceChainAt(document, object.source, next, depth + 1)
+    if (!source.ok) {
+      return {
+        ok: false,
+        reason: `修剪面 ${id} 的来源 ${object.source} 无法解析：${source.reason}`,
+      }
+    }
+    const cutters: {
+      readonly objectId: GeoObjectId
+      readonly points: readonly Vec3[]
+      readonly steps?: readonly GeoCurveChainStep[]
+    }[] = []
+    for (const cutterId of object.cutters) {
+      const cutter = findGeoObject(document, cutterId)
+      if (cutter === undefined) {
+        return { ok: false, reason: `修剪面 ${id} 的边界曲线 ${cutterId} 在文档中不存在` }
+      }
+      const points = closedCurvePoints(document, cutter)
+      if (points === undefined) {
+        return {
+          ok: false,
+          reason: `修剪面 ${id} 的边界 ${cutterId}（${cutter.kind}）不是闭合曲线，无法确定修剪区域`,
+        }
+      }
+      // polyline/line 没有精确内核曲线：trim 的内核实现只吃闭合多边形，曲线链可选。
+      const chain = resolveCurveChain(document, cutterId)
+      cutters.push(
+        chain.ok
+          ? { objectId: cutterId, points, steps: chain.steps }
+          : { objectId: cutterId, points },
+      )
+    }
+    return {
+      ok: true,
+      steps: [...source.steps, { type: 'trim', keep: object.keep, cutters }],
+      sourceIds,
+    }
+  }
+
+  if (object.kind === 'joined-surface') {
+    const next = new Set(visiting)
+    next.add(id)
+    const steps: GeoSurfaceChainStep[] = []
+    for (const sourceId of object.sources) {
+      const source = resolveSurfaceChainAt(document, sourceId, next, depth + 1)
+      if (!source.ok) {
+        return {
+          ok: false,
+          reason: `缝合面 ${id} 的来源 ${sourceId} 无法解析：${source.reason}`,
+        }
+      }
+      steps.push(...source.steps)
+    }
+    steps.push({ type: 'sew', sourceCount: object.sources.length })
+    return { ok: true, steps, sourceIds }
+  }
+
+  const base = resolveBaseSurface(document, object)
+  if (!base.ok) return base
+  const result: {
+    ok: true
+    steps: GeoSurfaceChainStep[]
+    sourceIds: GeoObjectId[]
+    options?: GeoSurfaceOptions
+  } = { ok: true, steps: [{ type: 'surface', spec: base.spec }], sourceIds }
+  if ('options' in object && object.options !== undefined) result.options = object.options
+  return result
 }
 
 /**
@@ -1009,17 +1422,36 @@ function resolveRefs(
   return points
 }
 
-function resolveRefLists(
+/**
+ * 曲面（含 trimmed/joined 的来源链）实际依赖的全部曲线。
+ *
+ * 删除保护已经由 `refsOf` 覆盖直接引用；这里给包围盒/取景用：修剪面的
+ * 来源是另一种曲面，必须继续往内走才能看到它的轮廓曲线。环由 `seen` 兜底
+ * （合法文档校验器已拒环），深度上限防手改坏文档。
+ */
+function surfaceCurveDefs(
   document: ArchDocument,
-  lists: readonly (readonly GeoObjectId[])[],
-): Vec3[][] | undefined {
-  const resolved: Vec3[][] = []
-  for (const list of lists) {
-    const points = resolveRefs(document, list)
-    if (points === undefined) return undefined
-    resolved.push(points)
+  def: GeoObjectDef,
+  seen: Set<GeoObjectId>,
+  depth: number,
+): GeoObjectDef[] {
+  if (depth > SURFACE_CHAIN_MAX_DEPTH) return []
+  const curves: GeoObjectDef[] = []
+  for (const ref of refsOf(def)) {
+    if (seen.has(ref)) continue
+    seen.add(ref)
+    const object = findGeoObject(document, ref)
+    if (object === undefined) continue
+    if (isSurfaceKind(object.kind)) {
+      curves.push(...surfaceCurveDefs(document, object, seen, depth + 1))
+      continue
+    }
+    if (object.kind === 'point' || object.kind === 'mesh' || isAnnotationKind(object.kind)) {
+      continue
+    }
+    curves.push(object)
   }
-  return resolved
+  return curves
 }
 
 function boundsOfObjects(
@@ -1066,12 +1498,12 @@ function boundsOfObjects(
       continue
     }
     if (isSurfaceKind(object.kind)) {
-      // 曲面只纳入引用点（控制点网）：拉伸终点、旋转/扫掠/放样生成的中间段都是
+      // 曲面纳入其**依赖曲线**的采样点：拉伸终点、旋转/扫掠/放样生成的中间段都是
       // 内核几何，文档层不采样。这里是“取景范围”，不是精确 B-rep 包围盒——
-      // 精确值来自 M3 内核返回的 bounds。
-      for (const ref of refsOf(object)) {
-        const point = resolvePoint(document, ref)
-        if (point !== undefined) include(point)
+      // 精确值来自 M3 内核返回的 bounds。trimmed/joined 会递归到来源曲面的曲线。
+      for (const curve of surfaceCurveDefs(document, object, new Set(), 0)) {
+        for (const point of sampleCurve(document, curve)) include(point)
+        // 闭合曲线只在采样点里含端点；圆/椭圆采样已覆盖，样条/折线也覆盖。
       }
       continue
     }
@@ -1098,7 +1530,8 @@ function boundsOfObjects(
  * 曲线用 `sampleCurve` 的顶点（圆/弧/椭圆/样条的极值不在引用点上，只看点会漏）。
  * trimmed/offset 按源链采样近似（切段/沿法向平移），链式曲线的精确长度与包围盒
  * 以内核执行结果为准；这里只是取景范围。
- * 曲面纳入其**引用点**（轮廓/截面/边界/路径），不含拉伸终点与生成曲面的中间段；
+ * 曲面纳入其**依赖曲线**的采样点（轮廓/截面/边界/路径，trimmed/joined 递归到
+ * 来源曲面），不含拉伸终点与生成曲面的中间段；
  * 注释（P216）纳入尺寸端点、文字/标高锚点与引线折线顶点；文字轮廓/箭头是渲染
  * 结果，不参与文档包围盒。
  * 精确曲面包围盒以 M3 内核的 `bounds` 为准。

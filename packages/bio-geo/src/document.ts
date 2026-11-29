@@ -3,10 +3,12 @@
  * 存储层和内核都依赖“拿到的文档一定合法”这个前提，因此这里不做静默修复。
  *
  * 版本迁移只发生在 `parseArchDocument`：
- *  - v1（无图层）读入时补一个默认图层，返回值一律是 v2；
+ *  - v1（无图层）读入时补一个默认图层（不升版本，交给后续步骤）；
  *  - P176 之前保存的 v2 文档没有 `counters.mesh`，打开时补 0（纯扩展字段，
  *    不升版本）；P216 之前保存的 v2 文档没有 `counters.annotation`，同样补 0；
- * 因此写出（`serializeArchDocument`）永远是完整的 v2。
+ *  - v1/v2 → v3：把曲线的点引用解析成坐标（P231）；
+ *  - v3 → v4：把曲面的点引用数组转成闭合/开放折线曲线对象（P233）。
+ * 因此写出（`serializeArchDocument`）永远是完整的 v4。
  */
 
 import type {
@@ -15,6 +17,7 @@ import type {
   GeoCircleDef,
   GeoEllipseDef,
   GeoExtrudeSurfaceDef,
+  GeoJoinedSurfaceDef,
   GeoLineDef,
   GeoLeaderDef,
   GeoLevelDef,
@@ -26,13 +29,16 @@ import type {
   GeoObjectDef,
   GeoOffsetCurveDef,
   GeoPatchSurfaceDef,
+  GeoPlanarSurfaceDef,
   GeoPolylineDef,
   GeoRevolveSurfaceDef,
   GeoSplineDef,
   GeoStyle,
+  GeoSurfaceOptions,
   GeoSweepSurfaceDef,
   GeoTextDef,
   GeoTrimmedCurveDef,
+  GeoTrimmedSurfaceDef,
   LayerDef,
   Vec3,
 } from './types.ts'
@@ -131,7 +137,9 @@ function withNewCounterDefaults(value: unknown): unknown {
 function versionIssue(version: unknown): GeoIssue {
   return {
     code: 'geo-version-unsupported',
-    message: `不支持的文档版本：${String(version)}（只支持 1 / 2 / 3；v1/v2 会迁移为 v3）`,
+    message:
+      `不支持的文档版本：${String(version)}（只支持 1 / 2 / 3 / ${ARCH_DOCUMENT_VERSION}；` +
+      'v1/v2/v3 会迁移为 v4）',
     severity: 'error',
     path: 'version',
   }
@@ -210,7 +218,7 @@ function migrateCurvesToV3(value: Record<string, unknown>): {
           if (typeof entry !== 'string') return entry
           const point = pointById.get(entry)
           if (point !== undefined) return point
-          issues.push(migrateMissingPoint(objectId, entry, kindById.get(entry), `${path}[${entryIndex}]`))
+          issues.push(migrateMissingPoint(objectId, entry, kindById.get(entry), `${path}[${entryIndex}]`, 'curve'))
           return entry
         })
         next[field] = migrated
@@ -222,33 +230,324 @@ function migrateCurvesToV3(value: Record<string, unknown>): {
         next[field] = point
         continue
       }
-      issues.push(migrateMissingPoint(objectId, current, kindById.get(current), path))
+      issues.push(migrateMissingPoint(objectId, current, kindById.get(current), path, 'curve'))
     }
     return next
   })
 
   if (issues.length > 0) return { value, issues }
-  return { value: { ...value, version: ARCH_DOCUMENT_VERSION, objects }, issues }
+  // 只标到 v3：曲面迁移可能随后失败；v4 由 `migrateSurfacesToV4` 统一落定。
+  return { value: { ...value, version: 3, objects }, issues }
 }
 
+/**
+ * 迁移缺点的可读错误：v2→v3（曲线）与 v3→v4（曲面）共用同一错误码。
+ *
+ * `stage` 决定文案例：曲线迁移失败说"曲线需要坐标"，曲面迁移失败说"曲面需要
+ * 曲线"，这样用户不用猜是哪一步没解析出来。
+ */
 function migrateMissingPoint(
   objectId: string | undefined,
   ref: string,
   refKind: string | undefined,
   path: string,
+  stage: 'curve' | 'surface',
 ): GeoIssue {
   const reason =
     refKind === undefined
       ? `引用的点 ${ref} 在文档中不存在`
       : `引用的 ${ref} 是 ${refKind}，不是 point`
+  const subject = stage === 'curve' ? '曲线' : '曲面'
+  const step = stage === 'curve' ? 'v2 → v3' : 'v3 → v4'
+  const need = stage === 'curve' ? 'v3 曲线需要坐标' : 'v4 曲面需要引用曲线'
   return {
     code: 'geo-migrate-missing-point',
     message:
-      `v2 → v3 迁移失败：曲线 ${objectId ?? '(无 id)'} 的 ${path.split('.').slice(1).join('.')} ` +
-      `${reason}；v3 曲线需要坐标，无法解析的引用不能静默丢弃`,
+      `${step} 迁移失败：${subject} ${objectId ?? '(无 id)'} 的 ` +
+      `${path.split('.').slice(1).join('.')} ${reason}；${need}，无法解析的引用不能静默丢弃`,
     severity: 'error',
     path,
     ...(objectId === undefined ? {} : { objectId }),
+  }
+}
+
+
+/** 去掉相邻重合点：v3 允许扫掠路径相邻点重合，而 polyline 校验禁止重复点。 */
+function dropConsecutiveDuplicates(points: readonly Vec3[]): Vec3[] {
+  const result: Vec3[] = []
+  for (const point of points) {
+    const last = result[result.length - 1]
+    if (
+      last !== undefined &&
+      last[0] === point[0] &&
+      last[1] === point[1] &&
+      last[2] === point[2]
+    ) {
+      continue
+    }
+    result.push([point[0], point[1], point[2]])
+  }
+  return result
+}
+
+/** 把旧点 id 数组解析成坐标；任一引用缺失就整条曲面不迁移并报可读错误。 */
+function resolveLegacyPointList(
+  refs: readonly unknown[],
+  objectId: string | undefined,
+  path: string,
+  pointById: ReadonlyMap<string, Vec3>,
+  kindById: ReadonlyMap<string, string>,
+  issues: GeoIssue[],
+): Vec3[] | undefined {
+  const points: Vec3[] = []
+  for (let index = 0; index < refs.length; index += 1) {
+    const ref = refs[index]
+    const entryPath = `${path}[${index}]`
+    if (typeof ref !== 'string' || ref.length === 0) {
+      issues.push({
+        code: 'geo-migrate-missing-point',
+        message:
+          `v3 → v4 迁移失败：曲面 ${objectId ?? '(无 id)'} 的 ${entryPath} 不是点 id 字符串` +
+          `（实际是 ${String(ref)}）；v4 曲面需要引用曲线，无法解析的引用不能静默丢弃`,
+        severity: 'error',
+        path: entryPath,
+        ...(objectId === undefined ? {} : { objectId }),
+      })
+      return undefined
+    }
+    const point = pointById.get(ref)
+    if (point === undefined) {
+      issues.push(migrateMissingPoint(objectId, ref, kindById.get(ref), entryPath, 'surface'))
+      return undefined
+    }
+    points.push([point[0], point[1], point[2]])
+  }
+  return points
+}
+
+/**
+ * v3 → v4：曲面的点引用数组 → 折线曲线对象（P233）。
+ *
+ * 规则（父任务契约）：
+ * - planar 的 `origin/u/v` 生成 4 角闭合 polyline（origin、u、u+v−origin、v）；
+ * - extrude/revolve 的 profile、sweep 的 profile → 闭合 polyline；
+ * - loft 的每个截面、patch 的每条边界 → 各自的 polyline（loft 闭合 / patch 开放）；
+ * - sweep 的 path → 开放 polyline（新字段名 `rail`）。
+ *
+ * **点对象一律保留**（可能被注释或其它对象引用；删除会让撤销/外部引用对不上 id）。
+ * 新曲线沿用曲面所在图层、不带 style：迁移不替用户改颜色/名称，曲线可见性跟随
+ * 图层即可。`counters.curve` 按实际新建数量增加（同时避开已有 `cv-N` 的编号）。
+ *
+ * 已经是 v4 形状（曲线 id 字符串/数组）的曲面原样返回（幂等）。任何点解析失败都
+ * 让整份迁移失败并给出 `geo-migrate-missing-point`（带对象 id 与字段路径）。
+ */
+function migrateSurfacesToV4(value: Record<string, unknown>): {
+  value: unknown
+  issues: GeoIssue[]
+} {
+  const objectsValue = value['objects']
+  if (!Array.isArray(objectsValue)) return { value, issues: [] }
+
+  const pointById = new Map<string, Vec3>()
+  const kindById = new Map<string, string>()
+  let maxCurveNumber = 0
+  for (const raw of objectsValue) {
+    if (!isRecord(raw)) continue
+    const id = raw['id']
+    const kind = raw['kind']
+    if (typeof id !== 'string' || typeof kind !== 'string') continue
+    if (!kindById.has(id)) kindById.set(id, kind)
+    const point = raw['point']
+    if (kind === 'point' && isFinitePoint(point) && !pointById.has(id)) {
+      pointById.set(id, [point[0], point[1], point[2]])
+    }
+    if (id.startsWith('cv-')) {
+      const number = Number(id.slice(3))
+      if (Number.isInteger(number) && number > maxCurveNumber) maxCurveNumber = number
+    }
+  }
+
+  const countersValue = value['counters']
+  const counterCurve =
+    isRecord(countersValue) &&
+    typeof countersValue['curve'] === 'number' &&
+    Number.isInteger(countersValue['curve'])
+      ? countersValue['curve']
+      : 0
+  let curveCounter = Math.max(counterCurve, maxCurveNumber)
+  const created: Record<string, unknown>[] = []
+  const issues: GeoIssue[] = []
+
+  const createCurve = (points: readonly Vec3[], closed: boolean, layerId: GeoLayerId): string => {
+    curveCounter += 1
+    const id = `cv-${curveCounter}`
+    created.push({
+      kind: 'polyline',
+      id,
+      layerId,
+      points: dropConsecutiveDuplicates(points),
+      closed,
+    })
+    return id
+  }
+
+  const objects = objectsValue.map((raw, objectIndex) => {
+    if (!isRecord(raw)) return raw
+    const kind = raw['kind']
+    if (typeof kind !== 'string') return raw
+    const objectId = typeof raw['id'] === 'string' ? raw['id'] : undefined
+    const layerId =
+      typeof raw['layerId'] === 'string' && raw['layerId'] !== ''
+        ? raw['layerId']
+        : DEFAULT_LAYER_ID
+
+    switch (kind) {
+      case 'planar-surface': {
+        if (Array.isArray(raw['boundaries'])) return raw
+        const origin = resolveLegacyPointList(
+          [raw['origin']],
+          objectId,
+          `objects[${objectIndex}].origin`,
+          pointById,
+          kindById,
+          issues,
+        )
+        const u = resolveLegacyPointList(
+          [raw['u']],
+          objectId,
+          `objects[${objectIndex}].u`,
+          pointById,
+          kindById,
+          issues,
+        )
+        const v = resolveLegacyPointList(
+          [raw['v']],
+          objectId,
+          `objects[${objectIndex}].v`,
+          pointById,
+          kindById,
+          issues,
+        )
+        const originPoint = origin?.[0]
+        const uPoint = u?.[0]
+        const vPoint = v?.[0]
+        if (originPoint === undefined || uPoint === undefined || vPoint === undefined) return raw
+        const diagonal: Vec3 = [
+          uPoint[0] + vPoint[0] - originPoint[0],
+          uPoint[1] + vPoint[1] - originPoint[1],
+          uPoint[2] + vPoint[2] - originPoint[2],
+        ]
+        const boundary = createCurve([originPoint, uPoint, diagonal, vPoint], true, layerId)
+        const next: Record<string, unknown> = { ...raw, boundaries: [boundary] }
+        delete next['origin']
+        delete next['u']
+        delete next['v']
+        return next
+      }
+      case 'extrude-surface':
+      case 'revolve-surface': {
+        if (typeof raw['profile'] === 'string') return raw
+        const profileValue = raw['profile']
+        if (!Array.isArray(profileValue)) return raw
+        const points = resolveLegacyPointList(
+          profileValue,
+          objectId,
+          `objects[${objectIndex}].profile`,
+          pointById,
+          kindById,
+          issues,
+        )
+        if (points === undefined) return raw
+        return { ...raw, profile: createCurve(points, true, layerId) }
+      }
+      case 'loft-surface': {
+        const sectionsValue = raw['sections']
+        if (!Array.isArray(sectionsValue) || sectionsValue.length === 0) return raw
+        if (typeof sectionsValue[0] === 'string') return raw
+        const sectionIds: string[] = []
+        for (let index = 0; index < sectionsValue.length; index += 1) {
+          const section = sectionsValue[index]
+          if (!Array.isArray(section)) return raw
+          const points = resolveLegacyPointList(
+            section,
+            objectId,
+            `objects[${objectIndex}].sections[${index}]`,
+            pointById,
+            kindById,
+            issues,
+          )
+          if (points === undefined) return raw
+          sectionIds.push(createCurve(points, true, layerId))
+        }
+        return { ...raw, sections: sectionIds }
+      }
+      case 'sweep-surface': {
+        if (typeof raw['rail'] === 'string' && typeof raw['profile'] === 'string') return raw
+        const profileValue = raw['profile']
+        const pathValue = raw['path']
+        if (!Array.isArray(profileValue) || !Array.isArray(pathValue)) return raw
+        const profilePoints = resolveLegacyPointList(
+          profileValue,
+          objectId,
+          `objects[${objectIndex}].profile`,
+          pointById,
+          kindById,
+          issues,
+        )
+        const railPoints = resolveLegacyPointList(
+          pathValue,
+          objectId,
+          `objects[${objectIndex}].path`,
+          pointById,
+          kindById,
+          issues,
+        )
+        if (profilePoints === undefined || railPoints === undefined) return raw
+        const profile = createCurve(profilePoints, true, layerId)
+        const rail = createCurve(railPoints, false, layerId)
+        const next: Record<string, unknown> = { ...raw, profile, rail }
+        delete next['path']
+        return next
+      }
+      case 'patch-surface': {
+        const boundariesValue = raw['boundaries']
+        if (!Array.isArray(boundariesValue) || boundariesValue.length === 0) return raw
+        if (typeof boundariesValue[0] === 'string') return raw
+        const boundaryIds: string[] = []
+        for (let index = 0; index < boundariesValue.length; index += 1) {
+          const boundary = boundariesValue[index]
+          if (!Array.isArray(boundary)) return raw
+          const points = resolveLegacyPointList(
+            boundary,
+            objectId,
+            `objects[${objectIndex}].boundaries[${index}]`,
+            pointById,
+            kindById,
+            issues,
+          )
+          if (points === undefined) return raw
+          boundaryIds.push(createCurve(points, false, layerId))
+        }
+        return { ...raw, boundaries: boundaryIds }
+      }
+      default:
+        return raw
+    }
+  })
+
+  if (issues.length > 0) return { value, issues }
+  const nextCounters =
+    created.length > 0 && isRecord(countersValue)
+      ? { ...countersValue, curve: curveCounter }
+      : countersValue
+  return {
+    value: {
+      ...value,
+      version: ARCH_DOCUMENT_VERSION,
+      counters: nextCounters,
+      objects: [...objects, ...created],
+    },
+    issues,
   }
 }
 
@@ -256,8 +555,8 @@ export function parseArchDocument(
   value: unknown,
 ): { ok: true; document: ArchDocument } | { ok: false; issues: GeoIssue[] } {
   /*
-   * 版本判断必须先于校验：校验器只认识 v2，若把 v1 直接喂进去，用户拿到的会是
-   * 一串 v2 结构错误，而真正该做的是迁移。除 1/2 以外的版本一律拒绝。
+   * 版本判断必须先于校验：校验器只认识 v4，若把 v1/v2/v3 直接喂进去，用户拿到的
+   * 会是一串结构错误，而真正该做的是迁移。除 1/2/3/4 以外的版本一律拒绝。
    */
   if (isRecord(value)) {
     const version = value['version']
@@ -265,6 +564,7 @@ export function parseArchDocument(
       version !== undefined &&
       version !== 1 &&
       version !== 2 &&
+      version !== 3 &&
       version !== ARCH_DOCUMENT_VERSION
     ) {
       return { ok: false, issues: [versionIssue(version)] }
@@ -278,6 +578,14 @@ export function parseArchDocument(
     (countersPatched['version'] === 1 || countersPatched['version'] === 2)
   ) {
     const migrated = migrateCurvesToV3(countersPatched)
+    if (migrated.issues.length > 0) return { ok: false, issues: migrated.issues }
+    candidate = migrated.value
+  }
+  if (
+    isRecord(candidate) &&
+    (candidate['version'] === 1 || candidate['version'] === 2 || candidate['version'] === 3)
+  ) {
+    const migrated = migrateSurfacesToV4(candidate)
     if (migrated.issues.length > 0) return { ok: false, issues: migrated.issues }
     candidate = migrated.value
   }
@@ -311,18 +619,13 @@ function cloneVec(point: Vec3): Vec3 {
 }
 
 /** 点引用数组（一层）深拷贝：不能与文档共享同一个可变数组。 */
-function cloneRefs(refs: readonly string[]): string[] {
-  return [...refs]
+/** 曲面生成选项：值是标量，浅拷贝即可（缺省不落键，保持“有无”语义）。 */
+function cloneOptions(options: GeoSurfaceOptions): GeoSurfaceOptions {
+  return { ...options }
 }
 
-/**
- * 点引用数组的数组（放样截面 / patch 边界）深拷贝。
- *
- * 外层与每个内层都要新建：只 spread 外层会让内外数组共享引用，撤销快照与
- * 当前文档互相污染，undo 后改一个截面会连历史一起改。
- */
-function cloneRefLists(lists: readonly (readonly string[])[]): string[][] {
-  return lists.map((list) => [...list])
+function cloneRefs(refs: readonly string[]): string[] {
+  return [...refs]
 }
 
 function cloneLayer(layer: LayerDef): LayerDef {
@@ -450,33 +753,24 @@ function cloneObject(object: GeoObjectDef): GeoObjectDef {
       if (object.weights !== undefined) base.weights = [...object.weights]
       return style === undefined ? base : { ...base, style }
     }
-    case 'planar-surface':
-      return style === undefined
-        ? {
-            kind: 'planar-surface',
-            id: object.id,
-            layerId,
-            origin: object.origin,
-            u: object.u,
-            v: object.v,
-          }
-        : {
-            kind: 'planar-surface',
-            id: object.id,
-            layerId,
-            origin: object.origin,
-            u: object.u,
-            v: object.v,
-            style,
-          }
+    case 'planar-surface': {
+      const base: GeoPlanarSurfaceDef = {
+        kind: 'planar-surface',
+        id: object.id,
+        layerId,
+        boundaries: cloneRefs(object.boundaries),
+      }
+      return style === undefined ? base : { ...base, style }
+    }
     case 'extrude-surface': {
       const base: GeoExtrudeSurfaceDef = {
         kind: 'extrude-surface',
         id: object.id,
         layerId,
-        profile: cloneRefs(object.profile),
+        profile: object.profile,
         vector: cloneVec(object.vector),
       }
+      if (object.options !== undefined) base.options = cloneOptions(object.options)
       return style === undefined ? base : { ...base, style }
     }
     case 'revolve-surface': {
@@ -484,11 +778,12 @@ function cloneObject(object: GeoObjectDef): GeoObjectDef {
         kind: 'revolve-surface',
         id: object.id,
         layerId,
-        profile: cloneRefs(object.profile),
+        profile: object.profile,
         axisOrigin: cloneVec(object.axisOrigin),
         axisDirection: cloneVec(object.axisDirection),
         angle: object.angle,
       }
+      if (object.options !== undefined) base.options = cloneOptions(object.options)
       return style === undefined ? base : { ...base, style }
     }
     case 'loft-surface': {
@@ -496,8 +791,9 @@ function cloneObject(object: GeoObjectDef): GeoObjectDef {
         kind: 'loft-surface',
         id: object.id,
         layerId,
-        sections: cloneRefLists(object.sections),
+        sections: cloneRefs(object.sections),
       }
+      if (object.options !== undefined) base.options = cloneOptions(object.options)
       return style === undefined ? base : { ...base, style }
     }
     case 'sweep-surface': {
@@ -505,9 +801,10 @@ function cloneObject(object: GeoObjectDef): GeoObjectDef {
         kind: 'sweep-surface',
         id: object.id,
         layerId,
-        profile: cloneRefs(object.profile),
-        path: cloneRefs(object.path),
+        rail: object.rail,
+        profile: object.profile,
       }
+      if (object.options !== undefined) base.options = cloneOptions(object.options)
       return style === undefined ? base : { ...base, style }
     }
     case 'patch-surface': {
@@ -515,7 +812,28 @@ function cloneObject(object: GeoObjectDef): GeoObjectDef {
         kind: 'patch-surface',
         id: object.id,
         layerId,
-        boundaries: cloneRefLists(object.boundaries),
+        boundaries: cloneRefs(object.boundaries),
+      }
+      if (object.options !== undefined) base.options = cloneOptions(object.options)
+      return style === undefined ? base : { ...base, style }
+    }
+    case 'trimmed-surface': {
+      const base: GeoTrimmedSurfaceDef = {
+        kind: 'trimmed-surface',
+        id: object.id,
+        layerId,
+        source: object.source,
+        cutters: cloneRefs(object.cutters),
+        keep: object.keep,
+      }
+      return style === undefined ? base : { ...base, style }
+    }
+    case 'joined-surface': {
+      const base: GeoJoinedSurfaceDef = {
+        kind: 'joined-surface',
+        id: object.id,
+        layerId,
+        sources: cloneRefs(object.sources),
       }
       return style === undefined ? base : { ...base, style }
     }

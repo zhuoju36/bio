@@ -60,6 +60,8 @@ const CLIPBOARD_KINDS = Object.freeze([
   'loft-surface',
   'sweep-surface',
   'patch-surface',
+  'trimmed-surface',
+  'joined-surface',
   'mesh',
 ])
 
@@ -123,27 +125,46 @@ function dependencyIdsOf(object) {
       sources.push(object.source)
       break
     case 'planar-surface':
-      points.push(object.origin, object.u, object.v)
+      if (Array.isArray(object.boundaries)) {
+        sources.push(...object.boundaries)
+      } else {
+        points.push(object.origin, object.u, object.v)
+      }
       break
     case 'extrude-surface':
     case 'revolve-surface':
-      points.push(...(Array.isArray(object.profile) ? object.profile : []))
+      if (typeof object.profile === 'string') sources.push(object.profile)
+      else points.push(...(Array.isArray(object.profile) ? object.profile : []))
       break
     case 'loft-surface':
-      points.push(
-        ...(Array.isArray(object.sections) ? object.sections.flat() : []),
-      )
+      if (Array.isArray(object.sections) && object.sections.every((id) => typeof id === 'string')) {
+        sources.push(...object.sections)
+      } else {
+        points.push(...(Array.isArray(object.sections) ? object.sections.flat() : []))
+      }
       break
     case 'sweep-surface':
-      points.push(
-        ...(Array.isArray(object.profile) ? object.profile : []),
-        ...(Array.isArray(object.path) ? object.path : []),
-      )
+      if (typeof object.rail === 'string' || typeof object.profile === 'string') {
+        sources.push(object.rail, object.profile)
+      } else {
+        points.push(
+          ...(Array.isArray(object.profile) ? object.profile : []),
+          ...(Array.isArray(object.path) ? object.path : []),
+        )
+      }
       break
     case 'patch-surface':
-      points.push(
-        ...(Array.isArray(object.boundaries) ? object.boundaries.flat() : []),
-      )
+      if (Array.isArray(object.boundaries) && object.boundaries.every((id) => typeof id === 'string')) {
+        sources.push(...object.boundaries)
+      } else {
+        points.push(...(Array.isArray(object.boundaries) ? object.boundaries.flat() : []))
+      }
+      break
+    case 'trimmed-surface':
+      sources.push(object.source, ...(Array.isArray(object.cutters) ? object.cutters : []))
+      break
+    case 'joined-surface':
+      sources.push(...(Array.isArray(object.sources) ? object.sources : []))
       break
     default:
       return null
@@ -392,45 +413,85 @@ function remapObjectOf(object, newId, idMap, layerIds, fallbackLayerId) {
     case 'offset-curve':
       return withStyle({ ...base, source: mapRef(object.source), distance: object.distance })
     case 'planar-surface':
-      return withStyle({
+      if (Array.isArray(object.boundaries)) {
+        return withStyle({ ...base, boundaries: object.boundaries.map(mapRef) })
+      }
+      return withStyle({ ...base, origin: mapRef(object.origin), u: mapRef(object.u), v: mapRef(object.v) })
+    case 'extrude-surface': {
+      const profile =
+        typeof object.profile === 'string'
+          ? mapRef(object.profile)
+          : (Array.isArray(object.profile) ? object.profile : []).map(mapRef)
+      const definition = { ...base, profile, vector: cloneVector(object.vector) }
+      if (isRecord(object.options)) definition.options = { ...object.options }
+      return withStyle(definition)
+    }
+    case 'revolve-surface': {
+      const profile =
+        typeof object.profile === 'string'
+          ? mapRef(object.profile)
+          : (Array.isArray(object.profile) ? object.profile : []).map(mapRef)
+      const definition = {
         ...base,
-        origin: mapRef(object.origin),
-        u: mapRef(object.u),
-        v: mapRef(object.v),
-      })
-    case 'extrude-surface':
-      return withStyle({
-        ...base,
-        profile: (Array.isArray(object.profile) ? object.profile : []).map(mapRef),
-        vector: cloneVector(object.vector),
-      })
-    case 'revolve-surface':
-      return withStyle({
-        ...base,
-        profile: (Array.isArray(object.profile) ? object.profile : []).map(mapRef),
+        profile,
         axisOrigin: cloneVector(object.axisOrigin),
         axisDirection: cloneVector(object.axisDirection),
         angle: object.angle,
-      })
-    case 'loft-surface':
-      return withStyle({
-        ...base,
-        sections: (Array.isArray(object.sections) ? object.sections : []).map((section) =>
-          (Array.isArray(section) ? section : []).map(mapRef),
-        ),
-      })
-    case 'sweep-surface':
+      }
+      if (isRecord(object.options)) definition.options = { ...object.options }
+      return withStyle(definition)
+    }
+    case 'loft-surface': {
+      const sections =
+        Array.isArray(object.sections) && object.sections.every((id) => typeof id === 'string')
+          ? object.sections.map(mapRef)
+          : (Array.isArray(object.sections) ? object.sections : []).map((section) =>
+              (Array.isArray(section) ? section : []).map(mapRef),
+            )
+      const definition = { ...base, sections }
+      if (isRecord(object.options)) definition.options = { ...object.options }
+      return withStyle(definition)
+    }
+    case 'sweep-surface': {
+      if (typeof object.rail === 'string' || typeof object.profile === 'string') {
+        const definition = {
+          ...base,
+          rail: mapRef(object.rail),
+          profile: mapRef(object.profile),
+        }
+        if (isRecord(object.options)) definition.options = { ...object.options }
+        return withStyle(definition)
+      }
       return withStyle({
         ...base,
         profile: (Array.isArray(object.profile) ? object.profile : []).map(mapRef),
         path: (Array.isArray(object.path) ? object.path : []).map(mapRef),
       })
-    case 'patch-surface':
+    }
+    case 'patch-surface': {
+      if (Array.isArray(object.boundaries) && object.boundaries.every((id) => typeof id === 'string')) {
+        const definition = { ...base, boundaries: object.boundaries.map(mapRef) }
+        if (isRecord(object.options)) definition.options = { ...object.options }
+        return withStyle(definition)
+      }
       return withStyle({
         ...base,
         boundaries: (Array.isArray(object.boundaries) ? object.boundaries : []).map((boundary) =>
           (Array.isArray(boundary) ? boundary : []).map(mapRef),
         ),
+      })
+    }
+    case 'trimmed-surface':
+      return withStyle({
+        ...base,
+        source: mapRef(object.source),
+        cutters: (Array.isArray(object.cutters) ? object.cutters : []).map(mapRef),
+        keep: object.keep,
+      })
+    case 'joined-surface':
+      return withStyle({
+        ...base,
+        sources: (Array.isArray(object.sources) ? object.sources : []).map(mapRef),
       })
     case 'mesh': {
       const definition = {

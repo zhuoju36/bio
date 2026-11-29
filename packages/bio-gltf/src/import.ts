@@ -16,6 +16,7 @@
  */
 
 import {
+  ARCH_DOCUMENT_VERSION,
   GEO_MESH_MAX_BYTES,
   encodeMesh,
   validateArchDocument,
@@ -1413,7 +1414,7 @@ export function importGltf(bytes: Uint8Array): ImportGltfResult {
 
   const document: ArchDocument = {
     format: 'bio-arch',
-    version: 3,
+    version: ARCH_DOCUMENT_VERSION,
     units: 'm',
     tolerance,
     layers: layers.layers,
