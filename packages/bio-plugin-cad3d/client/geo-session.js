@@ -404,6 +404,7 @@ export function createGeoSession(options = {}) {
    *  - `{kind:'arc', start, through, end}`；
    *  - `{kind:'ellipse', center, normal, majorRadius, minorRadius, rotation}`（rotation 弧度）；
    *  - `{kind:'spline', fitPoints:[...], closed}`；
+   *  - `{kind:'nurbs-curve', degree, controlPoints, knots, multiplicities, periodic}`；
    *  - `{kind:'planar-surface', origin, u, v}`。
    *
    * 成功后就地选中服务端返回的新 id；响应缺 id 时用"写入前后差集"兜底。

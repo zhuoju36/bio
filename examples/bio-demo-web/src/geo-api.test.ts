@@ -2050,6 +2050,8 @@ function makeCurveKernel(
     /** 投影返回值；`null` 表示内核找不到最近点。缺省给一个固定投影。 */
     projection?: GeoCurveProjection | null
     projectError?: unknown
+    /** 真 NURBS 建曲线失败（422/503）时抛出的错误。 */
+    nurbsCreateError?: unknown
   } = {},
 ): GeoCurveKernel {
   return {
@@ -2062,6 +2064,7 @@ function makeCurveKernel(
     // 保证类型上仍是完整 GeoCurveKernel（参数类型由上下文推断）。
     async createGeoNurbsCurve(spec) {
       calls.push(['nurbs-create', spec])
+      if (overrides.nurbsCreateError !== undefined) throw overrides.nurbsCreateError
       return { ...CURVE_INFO, kind: 'nurbs' }
     },
     async readGeoCurveControlPoints(curveId) {
@@ -2154,6 +2157,79 @@ test('曲线内核 HTTP：create/trim/offset/intersect/dispose 的参数与响�
   assert.equal(disposed.status, 200)
   assert.equal(disposed.body['disposed'], true)
   assert.deepEqual(calls[4], ['dispose', 'curve-1'])
+})
+
+test('曲线内核 HTTP：kind=nurbs 分流到 createGeoNurbsCurve（200/400/422）', async () => {
+  const NURBS_BODY = {
+    kind: 'nurbs',
+    degree: 2,
+    poles: [
+      [0, 0, 0],
+      [2, 2, 0],
+      [4, 0, 0],
+    ],
+    knots: [0, 1],
+    multiplicities: [3, 3],
+    periodic: false,
+  }
+  const calls: unknown[][] = []
+  const service = createGeoCurveService(makeCurveKernel(calls))
+  const created = await service.create(NURBS_BODY)
+  assert.equal(created.status, 200)
+  assert.equal(created.body['ok'], true)
+  assert.equal((created.body['curve'] as { curveId: string }).curveId, 'curve-1')
+  // 内核拿到的是 GeoNurbsCurveSpec（不含 HTTP 的 kind 字段），一次调用。
+  assert.deepEqual(calls[0], ['nurbs-create', {
+    degree: 2,
+    poles: [
+      [0, 0, 0],
+      [2, 2, 0],
+      [4, 0, 0],
+    ],
+    knots: [0, 1],
+    multiplicities: [3, 3],
+    periodic: false,
+  }])
+
+  // 400：字段形状错误在进内核前判掉，零内核调用。
+  const missingPeriodic = await service.create({
+    kind: 'nurbs',
+    degree: 2,
+    poles: [
+      [0, 0, 0],
+      [2, 2, 0],
+      [4, 0, 0],
+    ],
+    knots: [0, 1],
+    multiplicities: [3, 3],
+  })
+  assert.equal(missingPeriodic.status, 400)
+  assert.equal(errorOf(missingPeriodic).code, 'geo-invalid-parameter')
+  assert.equal(errorOf(missingPeriodic).field, 'periodic')
+  const shortMults = await service.create({ ...NURBS_BODY, multiplicities: [3] })
+  assert.equal(shortMults.status, 400)
+  assert.equal(errorOf(shortMults).field, 'multiplicities')
+  const tooFewPoles = await service.create({
+    ...NURBS_BODY,
+    poles: [
+      [0, 0, 0],
+      [1, 1, 0],
+    ],
+  })
+  assert.equal(tooFewPoles.status, 400)
+  assert.equal(errorOf(tooFewPoles).field, 'poles')
+  assert.equal(calls.length, 1, '400 不调用内核')
+
+  // 422：内核构造失败（OCCT）原样保留 code/message。
+  const failed = createGeoCurveService(
+    makeCurveKernel([], {
+      nurbsCreateError: solidError('solid-operation-failed', 'Geom_BSplineCurve 构造失败', 'spec'),
+    }),
+  )
+  const failure = await failed.create(NURBS_BODY)
+  assert.equal(failure.status, 422)
+  assert.equal(errorOf(failure).code, 'solid-operation-failed')
+  assert.match(errorOf(failure).message, /Geom_BSplineCurve 构造失败/)
 })
 
 test('曲线内核 HTTP：形状/参数错误 400，内核错误原文与状态码原样透出', async () => {
