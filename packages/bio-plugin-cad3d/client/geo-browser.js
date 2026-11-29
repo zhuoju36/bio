@@ -1,0 +1,2017 @@
+/**
+ * 左栏「项目浏览器」（P227）：模型 / 图层 / 组 / 注释 / 视图 + 底部历史。
+ *
+ * 定位：**视图层**。选择/图层/可见性全部以 `geo-session` 的文档快照为准，
+ * 这里不另存对象副本；写操作走会话命令，保持“一条操作 = 一条 undo”。
+ *
+ * 与右栏的分工（Revit 式）：
+ *  - 左栏 = 导航（对象树、图层、组、注释、视图、历史）；
+ *  - 右栏 `geo-panel.js` = 只读属性（选中对象的几何/样式/组/可见/锁定）。
+ *
+ * 验收脚本依赖的稳定选择器（P169/P170/P171/P210/P212 继续命中）：
+ *  - 对象行：`[data-geo-object][data-geo-id]`（本文件用 `div` 而不是旧 `button`，
+ *    因为行内要放可见/锁定两个小按钮，button 嵌套 button 是非法 HTML）；
+ *  - 图层行：`[data-geo-layer][data-geo-layer-id]` 及行内 `data-layer-*` 按钮。
+ *
+ * 样式只用 `--bio-*` token；坐标/拖拽等运行时值走 CSS 变量（`style.setProperty`），
+ * 不写裸色值与内联样式属性。
+ */
+
+import {
+  MODEL_PAGE_SIZE,
+  BROWSER_TABS,
+  createUndoHistoryCache,
+  filterBrowserObjects,
+  groupBrowserObjectsByLayer,
+  groupRows,
+  historyListRows,
+  annotationRows,
+  layerObjectIds,
+  objectKindLabelOf,
+  objectLabelOf,
+  objectNameOf,
+} from './geo-browser-model.js'
+import { filterIds } from './geo-filter.js'
+import { effectiveGeoStyle, findObject, layerRows } from './geo-model.js'
+
+/** 对象行图标；注释用打字机/尺寸符号，几何沿用右栏同一套字形。 */
+const ROW_ICONS = Object.freeze({
+  point: '●',
+  line: '／',
+  polyline: '⌇',
+  circle: '○',
+  arc: '◠',
+  ellipse: '⬭',
+  spline: '∿',
+  'nurbs-curve': '⌒',
+  'trimmed-curve': '✂',
+  'offset-curve': '⇥',
+  'planar-surface': '▭',
+  'extrude-surface': '▥',
+  'revolve-surface': '◎',
+  'loft-surface': '▤',
+  'sweep-surface': '⌁',
+  'patch-surface': '⬠',
+  mesh: '▦',
+  'linear-dimension': '↔',
+  text: 'T',
+  leader: '↗',
+  level: '≡',
+})
+
+/** 左栏面板 id。 */
+export const GEO_BROWSER_PANEL_ID = 'bio-plugin-cad3d.project-browser'
+
+/** 面板样式；全部使用 token。 */
+export const GEO_BROWSER_STYLES = `
+.bio-browser {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  color: var(--bio-text);
+  font: 12px/1.5 ui-sans-serif, system-ui, sans-serif;
+}
+.bio-browser-head {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-0);
+  padding: var(--bio-space-2) var(--bio-space-3);
+  border-bottom: 1px solid var(--bio-line);
+}
+.bio-browser-profile {
+  display: flex;
+  align-items: baseline;
+  gap: var(--bio-space-1);
+  min-width: 0;
+}
+.bio-browser-profile-name {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bio-browser-profile-tag {
+  flex: none;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+}
+.bio-browser-workspace {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bio-browser-tabs {
+  flex: none;
+  display: flex;
+  gap: 1px;
+  padding: var(--bio-space-1) var(--bio-space-2);
+  border-bottom: 1px solid var(--bio-line);
+  overflow-x: auto;
+}
+.bio-browser-tab {
+  flex: none;
+  padding: 3px var(--bio-space-2);
+  border: 1px solid transparent;
+  border-radius: var(--bio-radius-sm);
+  background: transparent;
+  color: var(--bio-muted);
+  font: inherit;
+  font-size: var(--bio-font-xs);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.bio-browser-tab:hover {
+  background: var(--bio-control-bg);
+  border-color: var(--bio-line);
+  color: var(--bio-text);
+}
+.bio-browser-tab.is-active {
+  background: var(--bio-accent-dim);
+  border-color: var(--bio-accent-border);
+  color: var(--bio-accent-text-strong);
+}
+.bio-browser-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--bio-space-1) var(--bio-space-2);
+}
+.bio-browser-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--bio-space-1);
+  padding: var(--bio-space-1) 0 var(--bio-space-2);
+}
+.bio-browser-search {
+  flex: 1 1 100%;
+  min-width: 0;
+  height: 24px;
+  padding: 0 var(--bio-space-2);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-control-bg);
+  color: var(--bio-text);
+  font: inherit;
+  font-size: var(--bio-font-xs);
+}
+.bio-browser-search:focus {
+  outline: none;
+  border-color: var(--bio-accent);
+}
+.bio-browser-filter {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 22px;
+  padding: 0 var(--bio-space-1);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-panel);
+  color: var(--bio-text);
+  font: inherit;
+  font-size: var(--bio-font-xs);
+}
+.bio-browser-count {
+  margin-left: auto;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  font-variant-numeric: tabular-nums;
+}
+.bio-browser-section-head {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-1);
+  padding: var(--bio-space-1) 0;
+}
+.bio-browser-section-title {
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.bio-browser-layer-head {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-1);
+  min-height: var(--bio-control-sm);
+  padding: 0 var(--bio-space-1);
+  border-radius: var(--bio-radius-sm);
+  color: var(--bio-muted);
+  cursor: pointer;
+  user-select: none;
+}
+.bio-browser-layer-head:hover {
+  background: var(--bio-hover);
+}
+.bio-browser-layer-head.is-drop-target {
+  box-shadow: inset 0 0 0 1px var(--bio-accent);
+  background: var(--bio-accent-dim);
+}
+.bio-browser-layer-swatch {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--bio-line);
+  border-radius: 2px;
+  background: var(--bio-layer-color, transparent);
+}
+.bio-browser-layer-swatch.is-theme {
+  background: var(--bio-panel);
+}
+.bio-browser-layer-name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--bio-font-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bio-browser-layer-count {
+  flex: none;
+  margin-left: auto;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  font-variant-numeric: tabular-nums;
+}
+.bio-browser-object {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-1);
+  min-height: var(--bio-control-sm);
+  padding: 0 var(--bio-space-1) 0 var(--bio-space-4);
+  border: 0;
+  border-radius: var(--bio-radius-sm);
+  background: transparent;
+  color: var(--bio-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.bio-browser-object:hover {
+  background: var(--bio-hover);
+}
+.bio-browser-object.is-selected {
+  background: var(--bio-sel);
+  color: var(--bio-accent-text-strong);
+}
+.bio-browser-object.is-hidden-row,
+.bio-browser-object.is-locked-row {
+  color: var(--bio-muted);
+}
+.bio-browser-object.is-hidden-row .bio-browser-object-label {
+  text-decoration: line-through;
+}
+.bio-browser-object.is-hidden-row .bio-browser-object-icon,
+.bio-browser-object.is-locked-row .bio-browser-object-icon {
+  opacity: 0.55;
+}
+.bio-browser-object-toggle {
+  flex: none;
+  min-width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--bio-radius-sm);
+  background: transparent;
+  color: var(--bio-muted);
+  font: inherit;
+  font-size: var(--bio-font-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+.bio-browser-object-toggle:hover {
+  background: var(--bio-hover);
+  color: var(--bio-text);
+}
+.bio-browser-object-icon {
+  flex: none;
+  width: 14px;
+  color: var(--bio-muted);
+  text-align: center;
+}
+.bio-browser-object-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bio-browser-object-name {
+  margin-left: auto;
+  max-width: 42%;
+  overflow: hidden;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bio-browser-object-kind {
+  flex: none;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+}
+.bio-browser-more {
+  width: 100%;
+  margin: var(--bio-space-1) 0;
+  padding: 4px var(--bio-space-2);
+  border: 1px dashed var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: transparent;
+  color: var(--bio-muted);
+  font: inherit;
+  font-size: var(--bio-font-xs);
+  cursor: pointer;
+}
+.bio-browser-more:hover {
+  background: var(--bio-hover);
+  color: var(--bio-text);
+}
+.bio-browser-empty {
+  margin: var(--bio-space-2) var(--bio-space-1);
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  line-height: 1.6;
+}
+.bio-browser-group-list,
+.bio-browser-annotation-list,
+.bio-browser-view-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.bio-browser-item {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-2);
+  min-height: var(--bio-control-sm);
+  padding: 0 var(--bio-space-1);
+  border: 1px solid transparent;
+  border-radius: var(--bio-radius-sm);
+  background: transparent;
+  color: var(--bio-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.bio-browser-item:hover {
+  background: var(--bio-hover);
+}
+.bio-browser-item.is-selected {
+  background: var(--bio-sel);
+}
+.bio-browser-item-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bio-browser-item-meta {
+  margin-left: auto;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  white-space: nowrap;
+}
+.bio-browser-item-actions {
+  display: flex;
+  flex: none;
+  gap: 1px;
+}
+.bio-browser-badge {
+  flex: none;
+  padding: 0 var(--bio-space-1);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-accent);
+  color: var(--bio-on-accent);
+  font-size: var(--bio-font-xs);
+}
+.bio-browser-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--bio-space-1);
+  padding: 0 0 var(--bio-space-1);
+}
+.bio-browser-preset {
+  padding: 2px var(--bio-space-2);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-panel);
+  color: var(--bio-text);
+  font: inherit;
+  font-size: var(--bio-font-xs);
+  cursor: pointer;
+}
+.bio-browser-preset:hover {
+  background: var(--bio-hover);
+}
+.bio-browser-preset.is-active {
+  border-color: var(--bio-accent-border);
+  background: var(--bio-accent-dim);
+  color: var(--bio-accent-text-strong);
+}
+.bio-browser-history {
+  flex: none;
+  max-height: 32%;
+  overflow: auto;
+  padding: var(--bio-space-1) var(--bio-space-2);
+  border-top: 1px solid var(--bio-line);
+}
+.bio-browser-history-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--bio-space-1);
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.bio-browser-history-note {
+  margin-left: auto;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.bio-browser-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: var(--bio-space-1) 0;
+}
+.bio-browser-history-row {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-1);
+  min-height: 20px;
+  padding: 0 var(--bio-space-1);
+  border: 1px solid transparent;
+  border-radius: var(--bio-radius-sm);
+  background: transparent;
+  color: var(--bio-text);
+  font: inherit;
+  font-size: var(--bio-font-xs);
+  text-align: left;
+  cursor: pointer;
+}
+.bio-browser-history-row:hover {
+  background: var(--bio-hover);
+}
+.bio-browser-history-row.is-current {
+  border-color: var(--bio-accent-border);
+  color: var(--bio-accent-text-strong);
+}
+.bio-browser-history-row.is-selected {
+  background: var(--bio-sel);
+}
+.bio-browser-history-row.is-undone {
+  color: var(--bio-muted);
+  text-decoration: line-through;
+}
+.bio-browser-history-index {
+  flex: none;
+  color: var(--bio-muted);
+  font-variant-numeric: tabular-nums;
+}
+.bio-browser-history-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bio-browser-history-current {
+  flex: none;
+  margin-left: auto;
+  color: var(--bio-accent);
+}
+.bio-browser-history-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-1);
+}
+.bio-browser-history-undo {
+  padding: 2px var(--bio-space-2);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-panel);
+  color: var(--bio-text);
+  font: inherit;
+  font-size: var(--bio-font-xs);
+  cursor: pointer;
+}
+.bio-browser-history-undo:hover:not([disabled]) {
+  background: var(--bio-hover);
+}
+.bio-browser-history-undo[disabled] {
+  opacity: 0.55;
+  cursor: default;
+}
+.bio-browser-menu {
+  position: fixed;
+  z-index: 20;
+  min-width: 140px;
+  padding: var(--bio-space-1);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-panel);
+  color: var(--bio-text);
+  box-shadow: 0 4px 18px var(--bio-shadow);
+}
+.bio-browser-menu-item {
+  display: block;
+  width: 100%;
+  padding: 3px var(--bio-space-2);
+  border: 0;
+  border-radius: var(--bio-radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--bio-font-xs);
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.bio-browser-menu-item:hover {
+  background: var(--bio-hover);
+}
+.bio-browser-menu-item.is-danger {
+  color: var(--bio-danger);
+}
+`
+
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isEditableTarget(target) {
+  const element = target
+  if (element === null || element === undefined || typeof element !== 'object') return false
+  const tagName = typeof element.tagName === 'string' ? element.tagName.toLowerCase() : ''
+  if (tagName === 'input' || tagName === 'textarea' || tagName === 'select') return true
+  if (element.isContentEditable === true) return true
+  return element.closest?.('[contenteditable="true"]') !== null
+}
+
+/**
+ * 造左栏项目浏览器面板。
+ *
+ * @param {object} session `createGeoSession` 返回值
+ * @param {{
+ *   notify?: (message:string, kind?:string)=>void,
+ *   prompt?: (options:object)=>Promise<string|null>,
+ *   profileName?: string,
+ *   workspaceName?: string,
+ *   filters?: {get?: Function, subscribe?: Function},
+ *   visibility?: {get?: Function, subscribe?: Function},
+ *   actions?: {
+ *     newLayer?: Function,
+ *     renameLayer?: (id:string)=>void,
+ *     colorLayer?: (id:string)=>void,
+ *     deleteLayer?: (id:string)=>void,
+ *     assignSelected?: ()=>void,
+ *     groupSelected?: ()=>void,
+ *     hideObjects?: (ids:string[])=>Promise<object>|object,
+ *     isolateObjects?: (ids:string[])=>Promise<object>|object,
+ *   },
+ *   namedViews?: {list?:Function, load?:Function, remove?:Function, active?:Function},
+ *   namedCPlanes?: {list?:Function, load?:Function, remove?:Function, active?:Function},
+ *   cplanePresets?: {list?:Function, load?:Function},
+ *   subscribeRefresh?: (handler:()=>void)=>()=>void,
+ * }} [options]
+ */
+export function createGeoBrowserPanel(session, options = {}) {
+  const actions = isRecord(options.actions) ? options.actions : {}
+  const notify = typeof options.notify === 'function' ? options.notify : () => {}
+  const prompt = typeof options.prompt === 'function' ? options.prompt : null
+  const filters = isRecord(options.filters) ? options.filters : null
+  const visibility = isRecord(options.visibility) ? options.visibility : null
+  const namedViews = isRecord(options.namedViews) ? options.namedViews : null
+  const namedCPlanes = isRecord(options.namedCPlanes) ? options.namedCPlanes : null
+  const cplanePresets = isRecord(options.cplanePresets) ? options.cplanePresets : null
+
+  /** 当前页签、搜索/筛选与分页；这些是**视图状态**，不写文档。 */
+  let activeTab = 'model'
+  let search = ''
+  let visibilityFilter = 'all'
+  let lockedFilter = 'all'
+  let modelLimit = MODEL_PAGE_SIZE
+  let searchFocused = false
+  let searchCaret = 0
+  let anchorId = null
+  let draggedId = null
+  let activeMenu = null
+  let historyBusy = false
+  let historySelectedDepth = null
+  const collapsedLayers = new Set()
+
+  /** 撤销历史缓存：只在浏览器会话里保留最近 20 条标签（见纯逻辑模块）。 */
+  const historyCache = createUndoHistoryCache()
+
+  return {
+    id: GEO_BROWSER_PANEL_ID,
+    title: '项目浏览器',
+    slot: 'left',
+    order: 10,
+    icon: '▤',
+    /** 验收/调试只读快照：页签、筛选与历史缓存（不暴露 DOM）。 */
+    getState() {
+      return {
+        tab: activeTab,
+        search,
+        visibility: visibilityFilter,
+        locked: lockedFilter,
+        modelLimit,
+        history: historyCache.snapshot(),
+      }
+    },
+    mount(container, context) {
+      const doc = container.ownerDocument ?? globalThis.document
+      const root = doc.createElement('div')
+      root.className = 'bio-browser'
+      root.setAttribute('data-role', 'project-browser')
+      container.append(root)
+
+      const profileName =
+        typeof options.profileName === 'string' && options.profileName !== ''
+          ? options.profileName
+          : '当前工作台'
+      const workspaceName =
+        typeof options.workspaceName === 'string' && options.workspaceName !== ''
+          ? options.workspaceName
+          : typeof context?.workspaceId === 'string' && context.workspaceId !== ''
+            ? context.workspaceId
+            : '未选择工作区'
+
+      /* ── 顶部：工作台 / 工作区（折叠按钮在平台顶行） ─────────── */
+      const head = doc.createElement('div')
+      head.className = 'bio-browser-head'
+      const profileRow = doc.createElement('div')
+      profileRow.className = 'bio-browser-profile'
+      profileRow.setAttribute('data-role', 'browser-profile')
+      profileRow.setAttribute('data-profile-name', profileName)
+      profileRow.title = `当前工作台：${profileName}`
+      const profileTag = doc.createElement('span')
+      profileTag.className = 'bio-browser-profile-tag'
+      profileTag.textContent = '工作台'
+      const profileLabel = doc.createElement('span')
+      profileLabel.className = 'bio-browser-profile-name'
+      profileLabel.textContent = profileName
+      profileRow.append(profileTag, profileLabel)
+      const workspaceRow = doc.createElement('div')
+      workspaceRow.className = 'bio-browser-workspace'
+      workspaceRow.setAttribute('data-role', 'browser-workspace')
+      workspaceRow.textContent = `工作区：${workspaceName}`
+      workspaceRow.title = workspaceName
+      head.append(profileRow, workspaceRow)
+      root.append(head)
+
+      /* ── 中部页签 ─────────────────────────────────────────── */
+      const tabs = doc.createElement('nav')
+      tabs.className = 'bio-browser-tabs'
+      tabs.setAttribute('role', 'tablist')
+      tabs.setAttribute('aria-label', '项目浏览器')
+      const tabButtons = new Map()
+      for (const tab of BROWSER_TABS) {
+        const button = doc.createElement('button')
+        button.type = 'button'
+        button.className = 'bio-browser-tab'
+        button.setAttribute('role', 'tab')
+        button.setAttribute('data-browser-tab', tab.key)
+        button.textContent = tab.title
+        button.addEventListener('click', () => {
+          activeTab = tab.key
+          render()
+        })
+        tabButtons.set(tab.key, button)
+        tabs.append(button)
+      }
+      root.append(tabs)
+
+      const body = doc.createElement('div')
+      body.className = 'bio-browser-body'
+      root.append(body)
+
+      /* ── 底部历史 ─────────────────────────────────────────── */
+      const historyRoot = doc.createElement('footer')
+      historyRoot.className = 'bio-browser-history'
+      historyRoot.setAttribute('data-role', 'browser-history')
+      root.append(historyRoot)
+
+      /* ── 样式/交互辅助 ────────────────────────────────────── */
+
+      function setText(element, text) {
+        element.textContent = text
+      }
+
+      function iconButton(className, text, titleText, attributes, onClick) {
+        const button = doc.createElement('button')
+        button.type = 'button'
+        button.className = className
+        button.textContent = text
+        button.title = titleText
+        button.setAttribute('aria-label', titleText)
+        for (const [name, value] of Object.entries(attributes ?? {})) {
+          button.setAttribute(name, value)
+        }
+        button.addEventListener('click', (event) => {
+          event.stopPropagation()
+          if (button.disabled === true) return
+          onClick()
+        })
+        return button
+      }
+
+      function selectedIdsOf(state) {
+        if (Array.isArray(state.selectedIds) && state.selectedIds.length > 0) {
+          return state.selectedIds
+        }
+        return state.selectedId === null || state.selectedId === undefined
+          ? []
+          : [state.selectedId]
+      }
+
+      async function runAction(name, ...args) {
+        const action = actions[name]
+        if (typeof action !== 'function') {
+          notify('当前宿主缺少该操作的面板能力。', 'error')
+          return null
+        }
+        try {
+          const result = await action(...args)
+          if (isRecord(result) && result.ok === false) {
+            notify(
+              typeof result.message === 'string' && result.message !== ''
+                ? result.message
+                : '操作失败。',
+              'error',
+            )
+          }
+          return result
+        } catch (error) {
+          notify(error instanceof Error ? error.message : String(error), 'error')
+          return null
+        }
+      }
+
+      async function setObjectVisible(object, next) {
+        const result = await session.update(object.id, { style: { visible: next } })
+        if (!result.ok) notify(result.message, 'error')
+      }
+
+      async function setObjectLocked(object, next) {
+        const result = await session.update(object.id, { style: { locked: next } })
+        if (!result.ok) notify(result.message, 'error')
+        if (next === true) clearSelectionOnLayer(null, object.id)
+      }
+
+      /** 锁定后清掉落在锁定对象上的选择（与右栏旧行为一致）。 */
+      function clearSelectionOnLayer(layerId, objectId) {
+        const state = session.getState()
+        const selected = selectedIdsOf(state)
+        if (selected.length === 0) return
+        const objects = Array.isArray(state.document?.objects) ? state.document.objects : []
+        const hit = selected.some((id) => {
+          if (objectId !== null && id === objectId) return true
+          if (layerId === null) return false
+          const object = objects.find((candidate) => candidate?.id === id)
+          return object?.layerId === layerId
+        })
+        if (hit) session.select(null)
+      }
+
+      async function renameObject(object) {
+        if (prompt === null) {
+          notify('当前宿主没有重命名对话框能力。', 'error')
+          return
+        }
+        const currentName = objectNameOf(object)
+        const value = await prompt({
+          title: '重命名对象',
+          label: '名称',
+          message: `对象 ${object.id} 的显示名称；id 不变，留空可清除名称。`,
+          value: currentName,
+          confirmLabel: '重命名',
+          validate: (text) => {
+            const trimmed = String(text ?? '').trim()
+            if (trimmed.length > 64) return '名称最长 64 个字符'
+            if (/[\u0000-\u001f]/.test(trimmed)) return '名称不能包含控制字符'
+            return null
+          },
+        })
+        if (value === null || value === undefined) return
+        const name = String(value).trim()
+        const result = await session.update(object.id, { style: { name } })
+        if (!result.ok) {
+          notify(result.message, 'error')
+          return
+        }
+        notify(name === '' ? `已清除对象 ${object.id} 的名称。` : `已重命名：${name}。`, 'info')
+      }
+
+      async function deleteObject(object) {
+        const result = await session.remove(object.id)
+        if (!result.ok) notify(result.message, 'error')
+        else notify(`已删除 ${object.id}。`, 'info')
+      }
+
+      function ensureSelected(id) {
+        const state = session.getState()
+        if (selectedIdsOf(state).includes(id)) return
+        session.select(id)
+      }
+
+      /* ── 右键菜单 ─────────────────────────────────────────── */
+      function closeMenu() {
+        if (activeMenu === null) return
+        activeMenu.remove()
+        activeMenu = null
+        doc.removeEventListener('mousedown', onMenuOutside, true)
+        doc.removeEventListener('keydown', onMenuKeyDown, true)
+      }
+
+      function onMenuOutside(event) {
+        if (activeMenu === null) return
+        if (event.target instanceof Node && activeMenu.contains(event.target)) return
+        closeMenu()
+      }
+
+      function onMenuKeyDown(event) {
+        if (event.key === 'Escape') {
+          event.preventDefault?.()
+          closeMenu()
+        }
+      }
+
+      function openMenu(event, object) {
+        closeMenu()
+        ensureSelected(object.id)
+        const menu = doc.createElement('div')
+        menu.className = 'bio-browser-menu'
+        menu.setAttribute('data-role', 'browser-context-menu')
+        menu.style.setProperty('left', `${event.clientX}px`)
+        menu.style.setProperty('top', `${event.clientY}px`)
+        const effective = effectiveGeoStyle(session.getState().document, object)
+        const items = [
+          ['rename', '重命名…'],
+          ['hide', '隐藏'],
+          ['isolate', '隔离'],
+          ['lock', effective.locked ? '解锁' : '锁定'],
+          ['move-layer', '移到图层…'],
+          ['group', '编组…'],
+          ['delete', '删除'],
+        ]
+        for (const [key, label] of items) {
+          const item = doc.createElement('button')
+          item.type = 'button'
+          item.className = 'bio-browser-menu-item'
+          if (key === 'delete') item.classList.add('is-danger')
+          item.setAttribute('data-browser-menu-action', key)
+          item.textContent = label
+          item.addEventListener('click', () => {
+            closeMenu()
+            void handleMenuAction(key, object)
+          })
+          menu.append(item)
+        }
+        doc.body.append(menu)
+        activeMenu = menu
+        doc.addEventListener('mousedown', onMenuOutside, true)
+        doc.addEventListener('keydown', onMenuKeyDown, true)
+        // 贴边时避免菜单出界：读到实际尺寸后用视口夹取（不写内联属性）。
+        const rect = menu.getBoundingClientRect?.()
+        if (rect !== undefined && rect !== null) {
+          const maxX = Math.max(0, (globalThis.innerWidth ?? rect.right) - rect.width - 4)
+          const maxY = Math.max(0, (globalThis.innerHeight ?? rect.bottom) - rect.height - 4)
+          menu.style.setProperty('left', `${Math.min(event.clientX, maxX)}px`)
+          menu.style.setProperty('top', `${Math.min(event.clientY, maxY)}px`)
+        }
+      }
+
+      async function handleMenuAction(key, object) {
+        if (key === 'rename') return renameObject(object)
+        if (key === 'hide') return runAction('hideObjects', [object.id])
+        if (key === 'isolate') return runAction('isolateObjects', [object.id])
+        if (key === 'lock') {
+          const effective = effectiveGeoStyle(session.getState().document, object)
+          return setObjectLocked(object, !effective.locked)
+        }
+        if (key === 'move-layer') {
+          ensureSelected(object.id)
+          return runAction('assignSelected')
+        }
+        if (key === 'group') {
+          ensureSelected(object.id)
+          return runAction('groupSelected')
+        }
+        if (key === 'delete') return deleteObject(object)
+      }
+
+      /* ── 模型页签 ─────────────────────────────────────────── */
+
+      function makeObjectRow(state, object, visibleIds) {
+        const effective = effectiveGeoStyle(state.document, object)
+        const objectStyle = isRecord(object.style) ? object.style : {}
+        const objectLevelVisible = objectStyle.visible !== false
+        const objectLevelLocked = objectStyle.locked === true
+        const hidden = effective.visible !== true
+        const locked = effective.locked === true
+        const kindLabel = objectKindLabelOf(object.kind)
+
+        const row = doc.createElement('div')
+        row.className = 'bio-browser-object'
+        row.setAttribute('role', 'button')
+        row.setAttribute('tabindex', '0')
+        row.setAttribute('data-geo-object', '')
+        row.setAttribute('data-geo-id', object.id)
+        row.setAttribute('data-geo-kind', object.kind)
+        row.setAttribute('data-geo-kind-label', kindLabel)
+        row.setAttribute('data-browser-object', '')
+        row.draggable = true
+        row.title = `${object.id} · ${kindLabel}${hidden ? ' · 已隐藏' : ''}${locked ? ' · 已锁定' : ''}`
+        if (hidden) row.classList.add('is-hidden-row')
+        if (locked) row.classList.add('is-locked-row')
+        if (visibleIds.includes(object.id)) {
+          row.classList.add('is-selected')
+          if (state.selectedId === object.id) row.setAttribute('aria-current', 'true')
+        }
+
+        const eye = iconButton(
+          'bio-browser-object-toggle',
+          objectLevelVisible ? '◉' : '○',
+          objectLevelVisible ? '隐藏对象' : '显示对象',
+          {
+            'data-object-toggle': 'visible',
+            'data-object-id': object.id,
+            'aria-pressed': objectLevelVisible ? 'true' : 'false',
+          },
+          () => void setObjectVisible(object, !objectLevelVisible),
+        )
+        const lock = iconButton(
+          'bio-browser-object-toggle',
+          objectLevelLocked ? '🔒' : '🔓',
+          objectLevelLocked ? '解锁对象' : '锁定对象',
+          {
+            'data-object-toggle': 'lock',
+            'data-object-id': object.id,
+            'aria-pressed': objectLevelLocked ? 'true' : 'false',
+          },
+          () => void setObjectLocked(object, !objectLevelLocked),
+        )
+        const icon = doc.createElement('span')
+        icon.className = 'bio-browser-object-icon'
+        icon.textContent = ROW_ICONS[object.kind] ?? '◇'
+        icon.setAttribute('aria-hidden', 'true')
+        const label = doc.createElement('span')
+        label.className = 'bio-browser-object-label'
+        setText(label, objectLabelOf(object))
+        const kind = doc.createElement('span')
+        kind.className = 'bio-browser-object-kind'
+        setText(kind, kindLabel)
+        row.append(eye, lock, icon, label, kind)
+        const name = objectNameOf(object)
+        if (name !== '') {
+          const nameEl = doc.createElement('span')
+          nameEl.className = 'bio-browser-object-name'
+          setText(nameEl, name)
+          row.append(nameEl)
+        }
+
+        row.addEventListener('click', (event) => {
+          const control = event.target?.closest?.('[data-object-toggle]')
+          if (control !== null && control !== undefined) return
+          handleRowSelect(event, object.id, visibleIds)
+        })
+        row.addEventListener('dblclick', () => void renameObject(object))
+        row.addEventListener('contextmenu', (event) => {
+          event.preventDefault()
+          openMenu(event, object)
+        })
+        row.addEventListener('dragstart', (event) => {
+          draggedId = object.id
+          event.dataTransfer?.setData?.('text/plain', object.id)
+          if (event.dataTransfer !== null && event.dataTransfer !== undefined) {
+            event.dataTransfer.effectAllowed = 'move'
+          }
+          row.classList.add('is-dragging')
+        })
+        row.addEventListener('dragend', () => {
+          draggedId = null
+          row.classList.remove('is-dragging')
+        })
+        return row
+      }
+
+      function handleRowSelect(event, id, visibleIds) {
+        const state = session.getState()
+        if (event.ctrlKey === true || event.metaKey === true) {
+          if (typeof session.toggleSelect === 'function') session.toggleSelect(id)
+          else session.select(id)
+          anchorId = id
+          return
+        }
+        if (event.shiftKey === true && anchorId !== null) {
+          const from = visibleIds.indexOf(anchorId)
+          const to = visibleIds.indexOf(id)
+          if (from >= 0 && to >= 0) {
+            const start = Math.min(from, to)
+            const end = Math.max(from, to)
+            session.selectMany(visibleIds.slice(start, end + 1))
+            return
+          }
+        }
+        session.select(id)
+        anchorId = id
+      }
+
+      function makeLayerHead(group) {
+        const headRow = doc.createElement('div')
+        headRow.className = 'bio-browser-layer-head'
+        headRow.setAttribute('data-browser-layer-group', group.id)
+        headRow.setAttribute('data-geo-layer', '')
+        headRow.setAttribute('data-geo-layer-id', group.id)
+        headRow.setAttribute('data-geo-layer-name', group.name)
+        headRow.setAttribute('data-geo-layer-drop', group.id)
+        headRow.title = '拖对象到此处改图层；点击展开/收起'
+        if (group.current) {
+          headRow.classList.add('is-current')
+          headRow.setAttribute('aria-current', 'true')
+        }
+        const collapsed = collapsedLayers.has(group.id)
+        const swatch = doc.createElement('span')
+        swatch.className = 'bio-browser-layer-swatch'
+        if (group.color !== '') swatch.style.setProperty('--bio-layer-color', group.color)
+        else swatch.classList.add('is-theme')
+        const arrow = doc.createElement('span')
+        arrow.className = 'bio-browser-layer-count'
+        setText(arrow, collapsed ? '▸' : '▾')
+        const name = doc.createElement('span')
+        name.className = 'bio-browser-layer-name'
+        setText(name, group.name)
+        const count = doc.createElement('span')
+        count.className = 'bio-browser-layer-count'
+        count.setAttribute('data-geo-layer-count', '')
+        setText(count, `${group.objects.length}`)
+        headRow.append(arrow, swatch, name, count)
+        if (group.current) {
+          const badge = doc.createElement('span')
+          badge.className = 'bio-geo-layer-badge'
+          badge.setAttribute('data-geo-layer-current', '')
+          setText(badge, '当前')
+          headRow.append(badge)
+        }
+        const layerLike = {
+          id: group.id,
+          name: group.name,
+          visible: group.visible,
+          locked: group.locked,
+          current: group.current,
+          color: group.color,
+          count: group.objects.length,
+        }
+        headRow.append(makeLayerControls(layerLike, true))
+        headRow.addEventListener('click', (event) => {
+          const control = event.target?.closest?.('[data-layer-toggle],[data-layer-action]')
+          if (control !== null && control !== undefined) return
+          if (collapsedLayers.has(group.id)) collapsedLayers.delete(group.id)
+          else collapsedLayers.add(group.id)
+          render()
+        })
+        headRow.addEventListener('dragover', (event) => {
+          if (draggedId === null) return
+          event.preventDefault()
+          if (event.dataTransfer !== null && event.dataTransfer !== undefined) {
+            event.dataTransfer.dropEffect = 'move'
+          }
+          headRow.classList.add('is-drop-target')
+        })
+        headRow.addEventListener('dragleave', () => {
+          headRow.classList.remove('is-drop-target')
+        })
+        headRow.addEventListener('drop', (event) => {
+          event.preventDefault()
+          headRow.classList.remove('is-drop-target')
+          const id = draggedId ?? event.dataTransfer?.getData?.('text/plain') ?? ''
+          draggedId = null
+          if (typeof id !== 'string' || id === '') return
+          void assignObjectLayer(id, group.id, group.name)
+        })
+        return headRow
+      }
+
+      async function assignObjectLayer(objectId, layerId, layerName) {
+        if (typeof session.assignLayer !== 'function') {
+          notify('几何会话尚未就绪，无法移动对象。', 'error')
+          return
+        }
+        const result = await session.assignLayer([objectId], layerId)
+        if (!result.ok) notify(result.message, 'error')
+        else notify(`已把 ${objectId} 移到图层「${layerName}」。`, 'info')
+      }
+
+      function renderModelTab(state) {
+        const toolbar = doc.createElement('div')
+        toolbar.className = 'bio-browser-toolbar'
+        const searchInput = doc.createElement('input')
+        searchInput.type = 'search'
+        searchInput.className = 'bio-browser-search'
+        searchInput.placeholder = '搜索 id / 名称 / 类型'
+        searchInput.value = search
+        searchInput.setAttribute('data-role', 'browser-search')
+        searchInput.setAttribute('aria-label', '搜索对象')
+        searchInput.addEventListener('input', () => {
+          search = searchInput.value
+          searchCaret = searchInput.selectionStart ?? search.length
+          modelLimit = MODEL_PAGE_SIZE
+          anchorId = null
+          render()
+        })
+        searchInput.addEventListener('focus', () => {
+          searchFocused = true
+        })
+        searchInput.addEventListener('blur', () => {
+          searchFocused = false
+        })
+        const visibilitySelect = doc.createElement('select')
+        visibilitySelect.className = 'bio-browser-filter'
+        visibilitySelect.setAttribute('data-browser-filter', 'visibility')
+        visibilitySelect.title = '按可见性过滤（含图层可见性）'
+        for (const [value, label] of [
+          ['all', '可见性：全部'],
+          ['visible', '仅可见'],
+          ['hidden', '仅隐藏'],
+        ]) {
+          const option = doc.createElement('option')
+          option.value = value
+          option.textContent = label
+          option.selected = visibilityFilter === value
+          visibilitySelect.append(option)
+        }
+        visibilitySelect.addEventListener('change', () => {
+          visibilityFilter = visibilitySelect.value
+          modelLimit = MODEL_PAGE_SIZE
+          anchorId = null
+          render()
+        })
+        const lockedSelect = doc.createElement('select')
+        lockedSelect.className = 'bio-browser-filter'
+        lockedSelect.setAttribute('data-browser-filter', 'locked')
+        lockedSelect.title = '按锁定状态过滤（含图层锁定）'
+        for (const [value, label] of [
+          ['all', '锁定：全部'],
+          ['locked', '仅锁定'],
+          ['unlocked', '仅解锁'],
+        ]) {
+          const option = doc.createElement('option')
+          option.value = value
+          option.textContent = label
+          option.selected = lockedFilter === value
+          lockedSelect.append(option)
+        }
+        lockedSelect.addEventListener('change', () => {
+          lockedFilter = lockedSelect.value
+          modelLimit = MODEL_PAGE_SIZE
+          anchorId = null
+          render()
+        })
+        const countEl = doc.createElement('span')
+        countEl.className = 'bio-browser-count'
+        countEl.setAttribute('data-role', 'browser-count')
+        toolbar.append(searchInput, visibilitySelect, lockedSelect, countEl)
+
+        const objects = filterBrowserObjects(state.document, {
+          search,
+          visibility: visibilityFilter,
+          locked: lockedFilter,
+        })
+        const filtering =
+          search !== '' || visibilityFilter !== 'all' || lockedFilter !== 'all'
+        // 默认（无搜索/筛选）把空图层也画出来：模型树就是“按图层分组的对象
+        // 树”，空图层也是一层；验收脚本按 `[data-geo-layer-id]` 找行（P171）。
+        const groups = groupBrowserObjectsByLayer(state.document, objects, {
+          includeEmpty: !filtering,
+        })
+        const visibleIds = objects.map((object) => object.id)
+        countEl.textContent = `${objects.length} 个对象`
+        body.append(toolbar)
+
+        let rendered = 0
+        for (const group of groups) {
+          if (rendered >= modelLimit) break
+          body.append(makeLayerHead(group))
+          if (collapsedLayers.has(group.id)) continue
+          for (const object of group.objects) {
+            if (rendered >= modelLimit) break
+            body.append(makeObjectRow(state, object, visibleIds))
+            rendered += 1
+          }
+        }
+
+        if (objects.length === 0) {
+          const empty = doc.createElement('p')
+          empty.className = 'bio-browser-empty'
+          setText(
+            empty,
+            filtering
+              ? '没有匹配的对象。清空搜索或放宽筛选后再看。'
+              : '文档中还没有几何对象。用「点…」创建第一个点，或「导入网格…」。',
+          )
+          body.append(empty)
+        }
+        if (rendered < objects.length) {
+          const more = doc.createElement('button')
+          more.type = 'button'
+          more.className = 'bio-browser-more'
+          more.setAttribute('data-role', 'browser-more')
+          setText(more, `显示更多（已显示 ${rendered} / ${objects.length}，点击加载下一页）`)
+          more.addEventListener('click', () => {
+            modelLimit += MODEL_PAGE_SIZE
+            render()
+          })
+          body.append(more)
+        }
+        if (searchFocused) {
+          searchInput.focus()
+          searchInput.setSelectionRange(searchCaret, searchCaret)
+        }
+      }
+
+      /* ── 图层页签 ─────────────────────────────────────────── */
+
+      function renderLayersTab(state) {
+        if (!state.loaded) {
+          const empty = doc.createElement('p')
+          empty.className = 'bio-browser-empty'
+          setText(empty, '尚未加载几何文档。')
+          body.append(empty)
+          return
+        }
+        const section = doc.createElement('section')
+        section.className = 'bio-geo-layers'
+        section.setAttribute('data-role', 'geo-layers')
+        const sectionHead = doc.createElement('div')
+        sectionHead.className = 'bio-geo-layers-head'
+        const sectionTitle = doc.createElement('span')
+        sectionTitle.className = 'bio-geo-layers-title'
+        setText(sectionTitle, '图层')
+        const sectionActions = doc.createElement('div')
+        sectionActions.className = 'bio-geo-layers-actions'
+
+        const selectedCount = selectedIdsOf(state).length
+        const assign = doc.createElement('button')
+        assign.type = 'button'
+        assign.className = 'bio-geo-layer-assign'
+        assign.setAttribute('data-layer-action', 'assign')
+        assign.textContent = '移到图层…'
+        assign.title =
+          selectedCount === 0 ? '先选择要移层的几何对象' : `把 ${selectedCount} 个对象移到其它图层`
+        assign.disabled = selectedCount === 0
+        assign.addEventListener('click', () => void runAction('assignSelected'))
+
+        const add = doc.createElement('button')
+        add.type = 'button'
+        add.className = 'bio-geo-layer-add'
+        add.setAttribute('data-layer-action', 'new')
+        add.textContent = '新建'
+        add.title = '新建图层'
+        add.addEventListener('click', () => void runAction('newLayer'))
+
+        sectionActions.append(assign, add)
+        sectionHead.append(sectionTitle, sectionActions)
+        section.append(sectionHead)
+
+        const rows = layerRows(state.document)
+        if (rows.length === 0) {
+          const empty = doc.createElement('p')
+          empty.className = 'bio-browser-empty'
+          setText(empty, '当前文档没有图层信息。')
+          section.append(empty)
+          body.append(section)
+          return
+        }
+        for (const layer of rows) {
+          section.append(makeLayerRow(state, layer))
+        }
+        body.append(section)
+      }
+
+      async function applyLayerPatch(layer, patch) {
+        if (typeof session.updateLayer !== 'function') {
+          notify('几何会话尚未就绪，无法修改图层。', 'error')
+          return
+        }
+        const result = await session.updateLayer(layer.id, patch)
+        if (!result.ok) {
+          notify(result.message, 'error')
+          return
+        }
+        if (patch.locked === true) clearSelectionOnLayer(layer.id, null)
+      }
+
+      async function makeCurrent(layer) {
+        if (typeof session.setCurrentLayer !== 'function') {
+          notify('几何会话尚未就绪，无法切换图层。', 'error')
+          return
+        }
+        const result = await session.setCurrentLayer(layer.id)
+        if (!result.ok) notify(result.message, 'error')
+      }
+
+      function makeLayerRow(state, layer) {
+        const rowEl = doc.createElement('div')
+        rowEl.className = 'bio-geo-layer-row'
+        rowEl.setAttribute('data-geo-layer', '')
+        rowEl.setAttribute('data-geo-layer-id', layer.id)
+        rowEl.setAttribute('data-geo-layer-name', layer.name)
+        rowEl.title = `${layer.id} · ${layer.name}（${layer.count} 个对象）`
+        if (layer.current) {
+          rowEl.classList.add('is-current')
+          rowEl.setAttribute('aria-current', 'true')
+        }
+        if (state.selectedLayerId === layer.id) rowEl.classList.add('is-selected')
+        rowEl.addEventListener('click', (event) => {
+          const control = event.target?.closest?.('[data-layer-toggle],[data-layer-action]')
+          if (control !== null && control !== undefined) return
+          if (typeof session.selectLayer === 'function') session.selectLayer(layer.id)
+          // 需求：点图层 = 选中该层对象（仍按当前选择过滤器规则）。
+          const ids = layerObjectIds(state.document, layer.id)
+          const allowed = filters !== null && typeof filters.get === 'function'
+            ? filterIds(state.document, ids, filters.get())
+            : ids
+          session.selectMany(allowed)
+        })
+        rowEl.addEventListener('dblclick', (event) => {
+          const control = event.target?.closest?.('[data-layer-toggle],[data-layer-action]')
+          if (control !== null && control !== undefined) return
+          void runAction('renameLayer', layer.id)
+        })
+
+        const selectButton = doc.createElement('button')
+        selectButton.type = 'button'
+        selectButton.className = 'bio-geo-layer-select'
+        selectButton.title = '选中图层及其对象'
+        const swatch = doc.createElement('span')
+        swatch.className = 'bio-geo-layer-swatch'
+        if (typeof layer.color === 'string' && layer.color !== '') {
+          swatch.style.setProperty('--bio-layer-color', layer.color)
+        } else {
+          swatch.classList.add('is-theme')
+        }
+        const name = doc.createElement('span')
+        name.className = 'bio-geo-layer-name'
+        setText(name, layer.name)
+        const layerCount = doc.createElement('span')
+        layerCount.className = 'bio-geo-layer-count'
+        layerCount.setAttribute('data-geo-layer-count', '')
+        setText(layerCount, String(layer.count))
+        selectButton.append(swatch, name, layerCount)
+        if (layer.current) {
+          const badge = doc.createElement('span')
+          badge.className = 'bio-geo-layer-badge'
+          badge.setAttribute('data-geo-layer-current', '')
+          setText(badge, '当前')
+          selectButton.append(badge)
+        }
+        rowEl.append(selectButton)
+
+        rowEl.append(makeLayerControls(layer, false))
+        return rowEl
+      }
+
+      /**
+       * 图层行/树头的行内按钮。
+       *
+       * `compact` 只保留模型树里最常用的四个（可见/锁定/当前/删除）：
+       * 280px 左栏放不下重命名/改色两个额外按钮，完整操作在「图层」页签。
+       */
+      function makeLayerControls(layer, compact) {
+        const controls = doc.createElement('div')
+        controls.className = 'bio-geo-layer-controls'
+        const eye = iconButton(
+          'bio-geo-icon-btn',
+          layer.visible ? '◉' : '○',
+          layer.visible ? '隐藏图层' : '显示图层',
+          { 'data-layer-toggle': 'visible', 'aria-pressed': layer.visible ? 'true' : 'false' },
+          () => void applyLayerPatch(layer, { visible: !layer.visible }),
+        )
+        const lock = iconButton(
+          'bio-geo-icon-btn',
+          layer.locked ? '🔒' : '🔓',
+          layer.locked ? '解锁图层' : '锁定图层',
+          { 'data-layer-toggle': 'lock', 'aria-pressed': layer.locked ? 'true' : 'false' },
+          () => void applyLayerPatch(layer, { locked: !layer.locked }),
+        )
+        const current = iconButton('bio-geo-icon-btn', '◎', '设为当前图层', { 'data-layer-action': 'current' }, () =>
+          void makeCurrent(layer),
+        )
+        current.disabled = layer.current === true
+        controls.append(eye, lock, current)
+        if (compact !== true) {
+          const rename = iconButton('bio-geo-icon-btn', '✎', '重命名图层', { 'data-layer-action': 'rename' }, () =>
+            void runAction('renameLayer', layer.id),
+          )
+          const color = iconButton('bio-geo-icon-btn', '◐', '图层颜色', { 'data-layer-action': 'color' }, () =>
+            void runAction('colorLayer', layer.id),
+          )
+          controls.append(rename, color)
+        }
+        const remove = iconButton('bio-geo-icon-btn', '✕', '删除图层', { 'data-layer-action': 'delete' }, () =>
+          void runAction('deleteLayer', layer.id),
+        )
+        controls.append(remove)
+        return controls
+      }
+
+      /* ── 组页签 ───────────────────────────────────────────── */
+
+      function renderGroupsTab(state) {
+        const rows = groupRows(state.document)
+        const sectionHead = doc.createElement('div')
+        sectionHead.className = 'bio-browser-section-head'
+        const title = doc.createElement('span')
+        title.className = 'bio-browser-section-title'
+        setText(title, '编组')
+        const countEl = doc.createElement('span')
+        countEl.className = 'bio-browser-count'
+        setText(countEl, `${rows.length} 个组`)
+        sectionHead.append(title, countEl)
+        body.append(sectionHead)
+        if (rows.length === 0) {
+          const empty = doc.createElement('p')
+          empty.className = 'bio-browser-empty'
+          setText(empty, '当前文档没有编组。选中至少 2 个对象后用「编组…」命令创建。')
+          body.append(empty)
+          return
+        }
+        const list = doc.createElement('div')
+        list.className = 'bio-browser-group-list'
+        const selectedNames = new Set(
+          selectedIdsOf(state)
+            .map((id) => findObject(state.document, id))
+            .map((object) => {
+              const group = typeof object?.style?.group === 'string' ? object.style.group.trim() : ''
+              return group
+            })
+            .filter((name) => name !== ''),
+        )
+        for (const row of rows) {
+          const item = doc.createElement('div')
+          item.className = 'bio-browser-item'
+          item.setAttribute('data-browser-group', '')
+          item.setAttribute('data-group-name', row.name)
+          item.setAttribute('data-group-count', String(row.count))
+          if (selectedNames.has(row.name)) item.classList.add('is-selected')
+          item.tabIndex = 0
+          item.setAttribute('role', 'button')
+          item.title = `组「${row.name}」：${row.count} 个成员`
+          item.addEventListener('click', (event) => {
+            const control = event.target?.closest?.('[data-group-action]')
+            if (control !== null && control !== undefined) return
+            void selectGroup(row.name)
+          })
+          const label = doc.createElement('span')
+          label.className = 'bio-browser-item-label'
+          setText(label, row.name)
+          const meta = doc.createElement('span')
+          meta.className = 'bio-browser-item-meta'
+          setText(meta, `${row.count} 个成员`)
+          const actionsEl = doc.createElement('div')
+          actionsEl.className = 'bio-browser-item-actions'
+          actionsEl.append(
+            iconButton('bio-geo-icon-btn', '◎', '选中整组', { 'data-group-action': 'select' }, () =>
+              void selectGroup(row.name),
+            ),
+            iconButton('bio-geo-icon-btn', '◌', '隔离该组', { 'data-group-action': 'isolate' }, () =>
+              void isolateGroup(row.name),
+            ),
+            iconButton('bio-geo-icon-btn', '✂', '取消编组', { 'data-group-action': 'ungroup' }, () =>
+              void ungroupGroup(row.name),
+            ),
+          )
+          item.append(label, meta, actionsEl)
+          list.append(item)
+        }
+        body.append(list)
+      }
+
+      async function selectGroup(name) {
+        const state = session.getState()
+        const rows = groupRows(state.document)
+        const row = rows.find((candidate) => candidate.name === name)
+        if (row === undefined) {
+          notify(`组「${name}」不存在。`, 'error')
+          return
+        }
+        const allowed =
+          filters !== null && typeof filters.get === 'function'
+            ? filterIds(state.document, row.ids, filters.get())
+            : row.ids
+        session.selectMany(allowed)
+      }
+
+      async function isolateGroup(name) {
+        const state = session.getState()
+        const row = groupRows(state.document).find((candidate) => candidate.name === name)
+        if (row === undefined) {
+          notify(`组「${name}」不存在。`, 'error')
+          return
+        }
+        await runAction('isolateObjects', row.ids)
+      }
+
+      async function ungroupGroup(name) {
+        const state = session.getState()
+        const row = groupRows(state.document).find((candidate) => candidate.name === name)
+        if (row === undefined) {
+          notify(`组「${name}」不存在。`, 'error')
+          return
+        }
+        const patches = row.ids.map((id) => ({ id, patch: { style: { group: '' } } }))
+        const result = await session.updateBatch(patches)
+        if (!result.ok) {
+          notify(result.message, 'error')
+          return
+        }
+        notify(`已取消编组「${name}」（${patches.length} 个对象；一条 undo）。`, 'info')
+      }
+
+      /* ── 注释页签 ─────────────────────────────────────────── */
+
+      function renderAnnotationsTab(state) {
+        const rows = annotationRows(state.document)
+        const selected = new Set(selectedIdsOf(state))
+        const sectionHead = doc.createElement('div')
+        sectionHead.className = 'bio-browser-section-head'
+        const title = doc.createElement('span')
+        title.className = 'bio-browser-section-title'
+        setText(title, '注释')
+        const countEl = doc.createElement('span')
+        countEl.className = 'bio-browser-count'
+        setText(countEl, `${rows.length} 条`)
+        sectionHead.append(title, countEl)
+        body.append(sectionHead)
+        if (rows.length === 0) {
+          const empty = doc.createElement('p')
+          empty.className = 'bio-browser-empty'
+          empty.setAttribute('data-role', 'browser-annotation-empty')
+          setText(empty, '注释 UI 接入后在此列出尺寸/文字/引线/标高')
+          body.append(empty)
+          return
+        }
+        const list = doc.createElement('div')
+        list.className = 'bio-browser-annotation-list'
+        for (const row of rows) {
+          const item = doc.createElement('button')
+          item.type = 'button'
+          item.className = 'bio-browser-item'
+          item.setAttribute('data-browser-annotation', '')
+          item.setAttribute('data-annotation-id', row.id)
+          item.setAttribute('data-annotation-kind', row.kind)
+          if (selected.has(row.id)) item.classList.add('is-selected')
+          item.title = `${row.id} · ${row.kindLabel}${row.text === '' ? '' : ` · ${row.text}`}`
+          item.addEventListener('click', () => session.select(row.id))
+          const icon = doc.createElement('span')
+          icon.className = 'bio-browser-object-icon'
+          icon.textContent = ROW_ICONS[row.kind] ?? 'T'
+          icon.setAttribute('aria-hidden', 'true')
+          const label = doc.createElement('span')
+          label.className = 'bio-browser-item-label'
+          setText(label, row.name === '' ? row.id : `${row.id} · ${row.name}`)
+          const meta = doc.createElement('span')
+          meta.className = 'bio-browser-item-meta'
+          meta.setAttribute('data-annotation-measurement', row.measurementText)
+          const parts = [row.kindLabel]
+          if (row.measurementText !== '') parts.push(row.measurementText)
+          if (row.text !== '' && row.measurementText === '') parts.push(row.text)
+          setText(meta, parts.join(' · '))
+          item.append(icon, label, meta)
+          list.append(item)
+        }
+        body.append(list)
+      }
+
+      /* ── 视图页签（命名视图 + 工作平面） ──────────────────── */
+
+      function renderViewsTab() {
+        const viewResult =
+          namedViews !== null && typeof namedViews.list === 'function'
+            ? namedViews.list()
+            : { ok: false, message: '当前宿主没有命名视图能力。' }
+        const activeView =
+          namedViews !== null && typeof namedViews.active === 'function'
+            ? namedViews.active()
+            : null
+        const viewHead = doc.createElement('div')
+        viewHead.className = 'bio-browser-section-head'
+        const viewTitle = doc.createElement('span')
+        viewTitle.className = 'bio-browser-section-title'
+        setText(viewTitle, '命名视图')
+        const viewCount = doc.createElement('span')
+        viewCount.className = 'bio-browser-count'
+        const viewRows = viewResult?.ok === true && Array.isArray(viewResult.views) ? viewResult.views : []
+        setText(viewCount, `${viewRows.length} 个`)
+        viewHead.append(viewTitle, viewCount)
+        body.append(viewHead)
+        if (viewResult?.ok !== true) {
+          const empty = doc.createElement('p')
+          empty.className = 'bio-browser-empty'
+          setText(empty, typeof viewResult?.message === 'string' ? viewResult.message : '命名视图不可用。')
+          body.append(empty)
+        } else if (viewRows.length === 0) {
+          const empty = doc.createElement('p')
+          empty.className = 'bio-browser-empty'
+          setText(empty, '本机还没有保存的命名视图。用「保存视图…」命令保存当前相机。')
+          body.append(empty)
+        } else {
+          const list = doc.createElement('div')
+          list.className = 'bio-browser-view-list'
+          for (const row of viewRows) {
+            list.append(makeViewRow(row.name, activeView))
+          }
+          body.append(list)
+        }
+
+        const presetResult =
+          cplanePresets !== null && typeof cplanePresets.list === 'function'
+            ? cplanePresets.list()
+            : []
+        const presetActive =
+          cplanePresets !== null && typeof cplanePresets.activeLabel === 'function'
+            ? cplanePresets.activeLabel()
+            : null
+        const cplaneHead = doc.createElement('div')
+        cplaneHead.className = 'bio-browser-section-head'
+        const cplaneTitle = doc.createElement('span')
+        cplaneTitle.className = 'bio-browser-section-title'
+        setText(cplaneTitle, '工作平面')
+        const cplaneCount = doc.createElement('span')
+        cplaneCount.className = 'bio-browser-count'
+        setText(cplaneCount, '预设 + 本机命名')
+        cplaneHead.append(cplaneTitle, cplaneCount)
+        body.append(cplaneHead)
+
+        const presetRow = doc.createElement('div')
+        presetRow.className = 'bio-browser-preset-row'
+        for (const preset of Array.isArray(presetResult) ? presetResult : []) {
+          const button = doc.createElement('button')
+          button.type = 'button'
+          button.className = 'bio-browser-preset'
+          button.setAttribute('data-browser-cplane-preset', preset.key)
+          setText(button, preset.label)
+          if (presetActive === preset.label) button.classList.add('is-active')
+          button.addEventListener('click', async () => {
+            const result =
+              cplanePresets !== null && typeof cplanePresets.load === 'function'
+                ? await cplanePresets.load(preset.key)
+                : null
+            if (isRecord(result) && result.ok === false) notify(result.message, 'error')
+            render()
+          })
+          presetRow.append(button)
+        }
+        body.append(presetRow)
+
+        const cplaneResult =
+          namedCPlanes !== null && typeof namedCPlanes.list === 'function'
+            ? namedCPlanes.list()
+            : { ok: false, message: '当前宿主没有命名工作平面能力。' }
+        const cplaneRows =
+          cplaneResult?.ok === true && Array.isArray(cplaneResult.planes) ? cplaneResult.planes : []
+        if (cplaneResult?.ok !== true) {
+          const empty = doc.createElement('p')
+          empty.className = 'bio-browser-empty'
+          setText(
+            empty,
+            typeof cplaneResult?.message === 'string'
+              ? cplaneResult.message
+              : '命名工作平面不可用。',
+          )
+          body.append(empty)
+        } else if (cplaneRows.length === 0) {
+          const empty = doc.createElement('p')
+          empty.className = 'bio-browser-empty'
+          setText(empty, '本机还没有保存的工作平面。用「保存工作平面…」命令保存当前平面。')
+          body.append(empty)
+        } else {
+          const list = doc.createElement('div')
+          list.className = 'bio-browser-view-list'
+          const savedCPlaneActive =
+            namedCPlanes !== null && typeof namedCPlanes.active === 'function'
+              ? namedCPlanes.active()
+              : null
+          for (const row of cplaneRows) {
+            list.append(makeCPlaneRow(row.name, savedCPlaneActive))
+          }
+          body.append(list)
+        }
+      }
+
+      function makeViewRow(name, activeView) {
+        const item = doc.createElement('div')
+        item.className = 'bio-browser-item'
+        item.setAttribute('data-browser-view', '')
+        item.setAttribute('data-view-name', name)
+        item.tabIndex = 0
+        item.setAttribute('role', 'button')
+        item.title = `命名视图「${name}」`
+        item.addEventListener('click', (event) => {
+          const control = event.target?.closest?.('[data-view-action]')
+          if (control !== null && control !== undefined) return
+          void loadView(name)
+        })
+        const label = doc.createElement('span')
+        label.className = 'bio-browser-item-label'
+        setText(label, name)
+        const actionsEl = doc.createElement('div')
+        actionsEl.className = 'bio-browser-item-actions'
+        actionsEl.append(
+          iconButton('bio-geo-icon-btn', '▷', '加载视图', { 'data-view-action': 'load' }, () =>
+            void loadView(name),
+          ),
+          iconButton('bio-geo-icon-btn', '✕', '删除视图', { 'data-view-action': 'delete' }, () =>
+            void removeView(name),
+          ),
+        )
+        item.append(label)
+        if (typeof activeView === 'string' && activeView.toLowerCase() === name.toLowerCase()) {
+          const badge = doc.createElement('span')
+          badge.className = 'bio-browser-badge'
+          badge.setAttribute('data-view-current', '')
+          setText(badge, '当前')
+          item.append(badge)
+        }
+        item.append(actionsEl)
+        return item
+      }
+
+      function makeCPlaneRow(name, activeName) {
+        const item = doc.createElement('div')
+        item.className = 'bio-browser-item'
+        item.setAttribute('data-browser-cplane', '')
+        item.setAttribute('data-cplane-name', name)
+        item.tabIndex = 0
+        item.setAttribute('role', 'button')
+        item.title = `命名工作平面「${name}」`
+        item.addEventListener('click', (event) => {
+          const control = event.target?.closest?.('[data-cplane-action]')
+          if (control !== null && control !== undefined) return
+          void loadCPlane(name)
+        })
+        const label = doc.createElement('span')
+        label.className = 'bio-browser-item-label'
+        setText(label, name)
+        const actionsEl = doc.createElement('div')
+        actionsEl.className = 'bio-browser-item-actions'
+        actionsEl.append(
+          iconButton('bio-geo-icon-btn', '▷', '加载工作平面', { 'data-cplane-action': 'load' }, () =>
+            void loadCPlane(name),
+          ),
+          iconButton('bio-geo-icon-btn', '✕', '删除工作平面', { 'data-cplane-action': 'delete' }, () =>
+            void removeCPlane(name),
+          ),
+        )
+        item.append(label)
+        if (typeof activeName === 'string' && activeName === name) {
+          const badge = doc.createElement('span')
+          badge.className = 'bio-browser-badge'
+          badge.setAttribute('data-cplane-current', '')
+          setText(badge, '当前')
+          item.append(badge)
+        }
+        item.append(actionsEl)
+        return item
+      }
+
+      async function loadView(name) {
+        const result =
+          namedViews !== null && typeof namedViews.load === 'function'
+            ? await namedViews.load(name)
+            : null
+        if (isRecord(result) && result.ok === false) notify(result.message, 'error')
+        render()
+      }
+
+      async function removeView(name) {
+        const result =
+          namedViews !== null && typeof namedViews.remove === 'function'
+            ? await namedViews.remove(name)
+            : null
+        if (isRecord(result) && result.ok === false) notify(result.message, 'error')
+        render()
+      }
+
+      async function loadCPlane(name) {
+        const result =
+          namedCPlanes !== null && typeof namedCPlanes.load === 'function'
+            ? await namedCPlanes.load(name)
+            : null
+        if (isRecord(result) && result.ok === false) notify(result.message, 'error')
+        render()
+      }
+
+      async function removeCPlane(name) {
+        const result =
+          namedCPlanes !== null && typeof namedCPlanes.remove === 'function'
+            ? await namedCPlanes.remove(name)
+            : null
+        if (isRecord(result) && result.ok === false) notify(result.message, 'error')
+        render()
+      }
+
+      /* ── 历史（底部） ─────────────────────────────────────── */
+
+      function renderHistory(snapshot) {
+        historyRoot.textContent = ''
+        const { rows, position } = historyListRows(snapshot)
+        const headEl = doc.createElement('div')
+        headEl.className = 'bio-browser-history-head'
+        const title = doc.createElement('span')
+        setText(title, '历史')
+        const note = doc.createElement('span')
+        note.className = 'bio-browser-history-note'
+        setText(note, `最近 ${snapshot.limit} 条 · 仅本次会话`)
+        headEl.append(title, note)
+        historyRoot.append(headEl)
+
+        if (rows.length === 0) {
+          const empty = doc.createElement('p')
+          empty.className = 'bio-browser-empty'
+          empty.setAttribute('data-role', 'browser-history-empty')
+          setText(empty, '本会话还没有可撤销的操作。')
+          historyRoot.append(empty)
+          return
+        }
+
+        const list = doc.createElement('div')
+        list.className = 'bio-browser-history-list'
+        for (const row of rows) {
+          const item = doc.createElement('button')
+          item.type = 'button'
+          item.className = 'bio-browser-history-row'
+          item.setAttribute('data-history-entry', '')
+          item.setAttribute('data-history-depth', String(row.depth))
+          if (row.current) {
+            item.classList.add('is-current')
+            item.setAttribute('data-history-current', '')
+            item.setAttribute('aria-current', 'true')
+          }
+          if (row.undone) item.classList.add('is-undone')
+          item.title = `第 ${row.depth} 步：${row.label}${row.current ? '（当前）' : ''}`
+          item.addEventListener('click', () => {
+            historySelectedDepth = row.depth
+            renderHistory(historyCache.snapshot())
+          })
+          const index = doc.createElement('span')
+          index.className = 'bio-browser-history-index'
+          setText(index, `${row.depth}`)
+          const label = doc.createElement('span')
+          label.className = 'bio-browser-history-label'
+          setText(label, row.label)
+          item.append(index, label)
+          if (row.current) {
+            const marker = doc.createElement('span')
+            marker.className = 'bio-browser-history-current'
+            setText(marker, '当前')
+            item.append(marker)
+          }
+          if (historySelectedDepth === row.depth) item.classList.add('is-selected')
+          list.append(item)
+        }
+        historyRoot.append(list)
+
+        const actionsEl = doc.createElement('div')
+        actionsEl.className = 'bio-browser-history-actions'
+        const selectedRow = rows.find((row) => row.depth === historySelectedDepth)
+        const canUndo =
+          selectedRow !== undefined && historyCache.canUndoTo(selectedRow.depth)
+        const undo = doc.createElement('button')
+        undo.type = 'button'
+        undo.className = 'bio-browser-history-undo'
+        undo.setAttribute('data-history-action', 'undo-to')
+        undo.disabled = !canUndo || historyBusy
+        const steps = canUndo ? position - selectedRow.depth : 0
+        setText(undo, historyBusy ? '撤销中…' : canUndo ? `撤销到此（${steps} 步）` : '撤销到此')
+        undo.title = canUndo
+          ? `撤销 ${steps} 步，回到第 ${selectedRow.depth} 步之后`
+          : historySelectedDepth === null
+            ? '先在列表里点一条更早的记录'
+            : '该记录不可撤销（早于本会话的缓存或已是当前指针）'
+        undo.addEventListener('click', () => {
+          if (selectedRow === undefined || !historyCache.canUndoTo(selectedRow.depth)) return
+          void undoTo(selectedRow.depth)
+        })
+        const hint = doc.createElement('span')
+        hint.className = 'bio-browser-count'
+        setText(hint, '只读列表；可撤销到本会话内任一步')
+        actionsEl.append(undo, hint)
+        historyRoot.append(actionsEl)
+      }
+
+      async function undoTo(targetDepth) {
+        if (historyBusy) return
+        historyBusy = true
+        historySelectedDepth = null
+        render()
+        try {
+          let guard = 0
+          while (
+            session.getState().history.depth > targetDepth &&
+            session.getState().history.canUndo === true &&
+            guard < 80
+          ) {
+            guard += 1
+            const result = await session.undo()
+            if (!result.ok) {
+              notify(result.message, 'error')
+              break
+            }
+          }
+          if (session.getState().history.depth === targetDepth) {
+            notify(`已撤销到第 ${targetDepth} 步之后。`, 'info')
+          }
+        } finally {
+          historyBusy = false
+          render()
+        }
+      }
+
+      /* ── 总渲染 ───────────────────────────────────────────── */
+
+      function render() {
+        const state = session.getState()
+        const historySnapshot = historyCache.record(state.history)
+        for (const [key, button] of tabButtons) {
+          button.classList.toggle('is-active', key === activeTab)
+          button.setAttribute('aria-selected', key === activeTab ? 'true' : 'false')
+        }
+        body.textContent = ''
+        if (activeTab === 'model') renderModelTab(state)
+        else if (activeTab === 'layers') renderLayersTab(state)
+        else if (activeTab === 'groups') renderGroupsTab(state)
+        else if (activeTab === 'annotations') renderAnnotationsTab(state)
+        else renderViewsTab()
+        renderHistory(historySnapshot)
+      }
+
+      /* ── 键盘：Esc 清选择 / F2 重命名 ─────────────────────── */
+      function onDocumentKeyDown(event) {
+        if (event.defaultPrevented) return
+        if (event.key === 'Escape') {
+          if (activeMenu !== null) {
+            event.preventDefault?.()
+            closeMenu()
+            return
+          }
+          if (isEditableTarget(event.target)) return
+          if (typeof event.target?.closest === 'function' && event.target.closest('[role="dialog"]') !== null) {
+            return
+          }
+          if (selectedIdsOf(session.getState()).length > 0) {
+            event.preventDefault?.()
+            session.select(null)
+          }
+          return
+        }
+      }
+
+      function onRootKeyDown(event) {
+        if (event.key !== 'F2') return
+        if (isEditableTarget(event.target)) return
+        const ids = selectedIdsOf(session.getState())
+        if (ids.length !== 1) return
+        const object = findObject(session.getState().document, ids[0])
+        if (object === undefined) return
+        event.preventDefault?.()
+        void renameObject(object)
+      }
+
+      /* ── 订阅与卸载 ────────────────────────────────────────── */
+      const unsubscribe = session.subscribe(render)
+      const unsubscribeFilters =
+        filters !== null && typeof filters.subscribe === 'function'
+          ? filters.subscribe(render)
+          : () => {}
+      const unsubscribeVisibility =
+        visibility !== null && typeof visibility.subscribe === 'function'
+          ? visibility.subscribe(render)
+          : () => {}
+      const unsubscribeRefresh =
+        typeof options.subscribeRefresh === 'function'
+          ? options.subscribeRefresh(render)
+          : () => {}
+      doc.addEventListener('keydown', onDocumentKeyDown)
+      root.addEventListener('keydown', onRootKeyDown)
+      render()
+
+      return () => {
+        unsubscribe()
+        unsubscribeFilters()
+        unsubscribeVisibility()
+        unsubscribeRefresh()
+        doc.removeEventListener('keydown', onDocumentKeyDown)
+        root.removeEventListener('keydown', onRootKeyDown)
+        closeMenu()
+        root.remove()
+      }
+    },
+  }
+}

@@ -83,8 +83,8 @@ export const SHELL_STYLES = `${tokensCss()}
 }
 
 .bio-col.is-left {
-  flex: 0 0 calc(var(--bio-left-width, 248px) + 3px);
-  width: calc(var(--bio-left-width, 248px) + 3px);
+  flex: 0 0 calc(var(--bio-left-width, 280px) + 3px);
+  width: calc(var(--bio-left-width, 280px) + 3px);
 }
 
 .bio-col.is-right {

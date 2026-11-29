@@ -225,6 +225,7 @@ import {
   sampleCurveObject,
   selectionSummary,
 } from './geo-model.js'
+import { GEO_BROWSER_STYLES, createGeoBrowserPanel } from './geo-browser.js'
 import { GEO_PANEL_STYLES, createGeoObjectsPanel } from './geo-panel.js'
 import { threeDmImportSummary, threeDmWarningMessage } from './geo-3dm.js'
 import { createCadClientTools } from './geo-ai-client-tools.js'
@@ -876,6 +877,20 @@ export default {
     /** 几何文档会话：/api/geo/* 的客户端状态 + 选择（面板/视口/命令共享）。 */
     const geoSession = createGeoSession({ notify })
     /**
+     * 左栏项目浏览器的外部刷新钩子：命名视图/工作平面不在几何文档里，
+     * 加载/删除后不会触发 `geoSession` 的订阅；这里给浏览器一个显式刷新入口。
+     */
+    const browserRefreshHandlers = new Set()
+    function refreshProjectBrowser() {
+      for (const handler of [...browserRefreshHandlers]) {
+        try {
+          handler()
+        } catch (error) {
+          console.warn('[bio-plugin-cad3d] 项目浏览器刷新失败', error)
+        }
+      }
+    }
+    /**
      * 客户端 AI 工具注册（M8/P189）。
      *
      * 几何文档的读写入口登记进应用级注册表 `api.tools`，AI 助手
@@ -1263,6 +1278,7 @@ export default {
       }
       cplaneStatusHandle?.update?.()
       api.refreshRibbon?.()
+      refreshProjectBrowser()
       return {
         ok: true,
         cplane: { ...normalized, label: cplaneLabel(normalized, activeCPlaneName) },
@@ -1438,6 +1454,7 @@ export default {
       // 三点拾取进行中加载另一平面：旧点已无意义，先结束拾取再切换。
       if (cplanePickActive) stopCPlanePick()
       const applied = applyCPlane(result.plane, result.name)
+      refreshProjectBrowser()
       notify(`已加载工作平面「${result.name}」。`, 'info')
       return { ...result, cplane: applied.cplane }
     }
@@ -1453,6 +1470,7 @@ export default {
         activeCPlaneName = null
         cplaneStatusHandle?.update?.()
         api.refreshRibbon?.()
+        refreshProjectBrowser()
       }
       notify(`已删除工作平面「${result.name}」。`, 'info')
       return result
@@ -1465,6 +1483,7 @@ export default {
       activeCPlaneName = result.entry.name
       cplaneStatusHandle?.update?.()
       api.refreshRibbon?.()
+      refreshProjectBrowser()
       return result
     }
 
@@ -1727,6 +1746,7 @@ export default {
     function refreshViewStatus() {
       viewStatusHandle?.update?.()
       api.refreshRibbon?.()
+      refreshProjectBrowser()
     }
 
     /**
@@ -2305,6 +2325,62 @@ export default {
       },
     })
 
+    /**
+     * 左栏项目浏览器（P227）：模型/图层/组/注释/视图 + 历史。
+     *
+     * 它只拿 `geoSession` 这一份文档/选择状态；图层对话框、编组对话框与命名
+     * 视图/工作平面的存取仍由本文件的既有动作实现（同一套命令语义）。
+     */
+    const profileName =
+      typeof api.profile?.profile?.name === 'string' && api.profile.profile.name !== ''
+        ? api.profile.profile.name
+        : typeof api.profile?.profile?.id === 'string' && api.profile.profile.id !== ''
+          ? api.profile.profile.id
+          : '当前工作台'
+    const projectBrowser = createGeoBrowserPanel(geoSession, {
+      notify,
+      prompt: (promptOptions) => api.ui.prompt(promptOptions),
+      profileName,
+      workspaceName: api.shell?.activeWorkspace?.name ?? '',
+      filters: selectionFilters,
+      visibility: visibilityState,
+      actions: {
+        newLayer: layerActions.newLayer,
+        renameLayer: layerActions.renameLayer,
+        colorLayer: layerActions.colorLayer,
+        deleteLayer: layerActions.deleteLayer,
+        assignSelected: layerActions.assignLayer,
+        groupSelected: groupActions.dialog,
+        hideObjects: (ids) => applyVisibilityTo('hide', ids),
+        isolateObjects: (ids) => applyVisibilityTo('isolate', ids),
+      },
+      namedViews: {
+        list: () => viewStore.list(),
+        load: (name) => loadNamedView(name),
+        remove: (name) => removeNamedView(name),
+        active: () => activeViewName,
+      },
+      namedCPlanes: {
+        list: () => cplaneStore.list(),
+        load: (name) => loadNamedCPlane(name),
+        remove: (name) => removeNamedCPlane(name),
+        active: () => activeCPlaneName,
+      },
+      cplanePresets: {
+        list: () =>
+          Object.keys(CPLANE_PRESETS).map((key) => ({
+            key,
+            label: cplaneLabel(CPLANE_PRESETS[key], null),
+          })),
+        activeLabel: () => cplaneLabel(activeCPlane, null),
+        load: (key) => setCPlanePreset(key),
+      },
+      subscribeRefresh: (handler) => {
+        browserRefreshHandlers.add(handler)
+        return () => browserRefreshHandlers.delete(handler)
+      },
+    })
+
     const geoPanel = createGeoObjectsPanel(geoSession, {
       notify,
       // 曲面属性区的面积/包围盒/未就绪状态（P172）。
@@ -2322,20 +2398,20 @@ export default {
       // 只读测量（P217）：面板显示最近一次距离/角度/面积。
       measurements: annotationMeasurements,
       actions: {
-        newLayer: layerActions.newLayer,
-        renameLayer: layerActions.renameLayer,
-        colorLayer: layerActions.colorLayer,
-        deleteLayer: layerActions.deleteLayer,
-        assignSelected: layerActions.assignLayer,
         // 注释属性区的「编辑标注…」：按 kind 打开创建时同一个对话框（预填）。
         editAnnotation: (id) => openAnnotationEditor(id),
       },
     })
-    const disposers = [api.registerPanel(panel), api.registerPanel(geoPanel)]
+    const disposers = [
+      api.registerPanel(panel),
+      api.registerPanel(projectBrowser),
+      api.registerPanel(geoPanel),
+    ]
     if (typeof api.injectStylesOnce === 'function') {
       const styles = [
         ['bio-plugin-cad3d.viewport', STYLES],
         ['bio-plugin-cad3d.geo-viewport', GEO_VIEWPORT_STYLES],
+        ['bio-plugin-cad3d.geo-browser', GEO_BROWSER_STYLES],
         ['bio-plugin-cad3d.geo-panel', GEO_PANEL_STYLES],
         ['bio-plugin-cad3d.geo-dialog', GEO_DIALOG_STYLES],
       ]
@@ -3966,14 +4042,23 @@ export default {
      * 隐藏对象会从选择里自动掉出去（会话按 ByLayer 可见性归一化选择），
      * 所以不能让「显示选中」去读当前选择。
      */
-    async function applyVisibilityAction(kind) {
+    /**
+     * 对**显式 id** 执行隐藏/隔离/显示（左栏右键菜单用）。
+     *
+     * 与命令层 `applyVisibilityAction` 共用同一套补丁与状态更新；差别只在
+     * “操作对象”来自传入的 id，而不是当前选择——右键一个未选中的对象时，
+     * 不应先改选择再执行（那会污染用户的多选集合）。
+     */
+    async function applyVisibilityTo(kind, ids) {
       const state = geoSession.getState()
-      const selected = Array.isArray(state.selectedIds) ? state.selectedIds : []
+      const targets = Array.isArray(ids)
+        ? ids.filter((id) => typeof id === 'string' && id !== '')
+        : []
       let patches = []
       if (kind === 'hide') {
-        patches = hidePatches(state.document, selected)
+        patches = hidePatches(state.document, targets)
       } else if (kind === 'isolate') {
-        patches = isolatePatches(state.document, selected)
+        patches = isolatePatches(state.document, targets)
       } else if (kind === 'show-all') {
         patches = showAllPatches(state.document)
       } else {
@@ -4000,10 +4085,10 @@ export default {
         message = `已隐藏 ${hiddenIds.length} 个对象（一条 undo）；「显示选中」可恢复。`
       } else if (kind === 'isolate') {
         visibilityState.set({
-          isolate: { active: true, count: selected.length },
+          isolate: { active: true, count: targets.length },
           lastHiddenIds: hiddenIds,
         })
-        message = `已隔离 ${selected.length} 个对象：其余 ${hiddenIds.length} 个对象已隐藏（一条 undo）。`
+        message = `已隔离 ${targets.length} 个对象：其余 ${hiddenIds.length} 个对象已隐藏（一条 undo）。`
       } else if (kind === 'show-all') {
         visibilityState.reset()
         message = `已显示全部 ${patches.length} 个对象（一条 undo）。`
@@ -4013,6 +4098,12 @@ export default {
       }
       notify(message, 'info')
       return { ok: true, count: patches.length, ids: patches.map((entry) => entry.id), message }
+    }
+
+    async function applyVisibilityAction(kind) {
+      const state = geoSession.getState()
+      const selected = Array.isArray(state.selectedIds) ? state.selectedIds : []
+      return applyVisibilityTo(kind, selected)
     }
 
     /** 选择类命令的动作（P200）：命令表只拿这些函数，不直接碰会话/视口。 */
@@ -5215,6 +5306,9 @@ export default {
      */
     const debugHook = {
       state: () => geoSession.getState(),
+      /** P227：左栏项目浏览器的只读快照（页签/筛选/历史缓存）。 */
+      projectBrowser: () =>
+        typeof projectBrowser.getState === 'function' ? projectBrowser.getState() : null,
       select: (id) => {
         geoSession.select(typeof id === 'string' ? id : null)
         return geoSession.getState().selectedId

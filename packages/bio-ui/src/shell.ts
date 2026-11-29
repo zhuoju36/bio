@@ -67,18 +67,34 @@ const SLOT_IDS = ['top', 'left', 'main', 'right', 'bottom', 'ai'] as const satis
 /** 可以折叠/拖拽的槽位。 */
 const COLLAPSIBLE_SLOTS = ['left', 'right', 'bottom'] as const satisfies readonly ResizableSlotId[]
 
-/** 折叠快捷键：F9 左、F10 底、F11 右（F5 留给"求解"，外壳不绑定）。 */
+/**
+ * 折叠快捷键：`[` 左、`]` 右（P227），并保留 F9/F11 兼容旧肌肉记忆；
+ * F10 底栏（F5 留给"求解"，外壳不绑定）。
+ *
+ * `[`/`]` 只在非输入控件里生效：用户在搜索框/对话框里打字时按到方括号
+ * 不能把侧栏收起来。
+ */
 const SHORTCUTS: Readonly<Record<string, ResizableSlotId>> = {
+  '[': 'left',
+  ']': 'right',
   F9: 'left',
   F10: 'bottom',
   F11: 'right',
 }
 
 const SHORTCUT_LABELS: Readonly<Record<ResizableSlotId, string>> = {
-  left: 'F9',
-  right: 'F11',
+  left: '[',
+  right: ']',
   bottom: 'F10',
 }
+
+/**
+ * 窄屏阈值（CSS px）：低于它左栏默认收起，把宽度让给画布。
+ *
+ * 收起是**本次会话的运行时状态**，不写 localStorage：用户下次在大屏打开
+ * 仍按自己保存的展开状态显示；在窄屏点一次 `[` 也能展开。
+ */
+const NARROW_LEFT_MAX_WIDTH = 1200
 
 /**
  * 设置导航的语义分组（渲染顺序即数组顺序）。
@@ -856,6 +872,9 @@ export function createShell(options: ShellOptions): Shell {
   // ── 状态 ────────────────────────────────────────────────────
   let workspaces: WorkspaceInfo[] = [...(options.workspaces ?? [])]
   let activeWorkspace: WorkspaceInfo | null = null
+  /** 窄屏下左栏的临时收起（不写持久化；见 `NARROW_LEFT_MAX_WIDTH`）。 */
+  let narrowLeftCollapsed =
+    typeof globalThis.innerWidth === 'number' && globalThis.innerWidth < NARROW_LEFT_MAX_WIDTH
   const panels = new Map<string, PanelDescriptor>()
   const settingsSections = new Map<string, SettingsSection>()
   let settingsUnmounts: (() => void)[] = []
@@ -994,6 +1013,8 @@ export function createShell(options: ShellOptions): Shell {
     if (slotId === 'top') return slotHasPanels(slotId)
     if (slotId === 'main' || slotId === 'ai') return true
     if (!slotHasPanels(slotId)) return false
+    // 窄屏默认收起左栏（会话内）；按 `[` 后 `narrowLeftCollapsed` 置 false。
+    if (slotId === 'left' && narrowLeftCollapsed) return false
     return !layout.state.collapsed[slotId]
   }
 
@@ -1055,6 +1076,15 @@ export function createShell(options: ShellOptions): Shell {
   /** 折叠/展开一个可折叠槽位（没有面板时不动作，避免展开一条空栏）。 */
   const toggleCollapsed = (slotId: ResizableSlotId): void => {
     if (!slotHasPanels(slotId)) return
+    // 窄屏默认收起时，第一次按 `[` / 状态栏开关是“展开”，而不是把已折叠的
+    // 持久化状态再折一次（否则窄屏用户按一下没反应）。
+    if (slotId === 'left' && narrowLeftCollapsed) {
+      narrowLeftCollapsed = false
+      layout.setCollapsed('left', false)
+      ensureActive(slots.left)
+      applyVisibility()
+      return
+    }
     const collapsed = layout.toggle(slotId)
     if (!collapsed) ensureActive(slots[slotId])
   }
@@ -1931,7 +1961,16 @@ export function createShell(options: ShellOptions): Shell {
     settingsDrawer.classList.remove('is-open')
   }
 
-  // ── 快捷键（F9/F10/F11；F5 留给"求解"，这里不碰） ─────────────
+  // ── 快捷键（[ / ] / F9/F10/F11；F5 留给"求解"，这里不碰） ──────
+  /** 焦点在输入控件/可编辑区时，`[`/`]` 属于文本输入，不能抢。 */
+  const isEditableKeyTarget = (target: EventTarget | null): boolean => {
+    const element = target as HTMLElement | null
+    if (element === null || element === undefined) return false
+    const tagName = typeof element.tagName === 'string' ? element.tagName.toLowerCase() : ''
+    if (tagName === 'input' || tagName === 'textarea' || tagName === 'select') return true
+    return element.isContentEditable === true
+  }
+
   const onKeyDown = (event: Event): void => {
     const keyboard = event as KeyboardEvent
     if (keyboard.defaultPrevented) return
@@ -1942,6 +1981,13 @@ export function createShell(options: ShellOptions): Shell {
     const slotId = SHORTCUTS[keyboard.key]
     if (slotId === undefined) return
     if (keyboard.ctrlKey || keyboard.metaKey || keyboard.altKey || keyboard.shiftKey) return
+    // 方括号是文本字符：搜索框/命令输入/对话框里的 `[`/`]` 必须原样输入。
+    if (
+      (keyboard.key === '[' || keyboard.key === ']') &&
+      isEditableKeyTarget(keyboard.target)
+    ) {
+      return
+    }
     if (typeof keyboard.preventDefault === 'function') keyboard.preventDefault()
     toggleCollapsed(slotId)
   }
@@ -2050,6 +2096,7 @@ export function createShell(options: ShellOptions): Shell {
       // 临时隐藏——否则命令入口会凭空消失，用户无处可点。
       if (slotId === 'top') return
       if (slotId === 'left' || slotId === 'right' || slotId === 'bottom') {
+        if (slotId === 'left') narrowLeftCollapsed = false
         layout.setCollapsed(slotId, !visible)
         if (visible) ensureActive(slots[slotId])
       } else {
