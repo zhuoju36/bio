@@ -28,6 +28,11 @@ import {
 import { cplaneDetailText } from './geo-cplane.js'
 import { isValidCPlaneName } from './geo-cplane-store.js'
 import {
+  GEO_FILTER_TYPES,
+  filterIds,
+  filterTypeLabel,
+} from './geo-filter.js'
+import {
   buildDeleteLayerPayload,
   findLayer,
   layerDeleteTargets,
@@ -35,6 +40,7 @@ import {
   layerRows,
   layersOf,
 } from './geo-model.js'
+import { selectableObjectIds } from './geo-select.js'
 import {
   SNAP_RADIUS_MAX,
   SNAP_RADIUS_MIN,
@@ -128,6 +134,9 @@ export const GEO_VIEW_SECTION_DIALOG_ID = 'bio-plugin-cad3d.view.section'
 
 /** 捕捉设置对话框稳定 id（M7/P197：逐类型开关 + 半径）。 */
 export const GEO_SNAP_SETTINGS_DIALOG_ID = 'bio-plugin-cad3d.geo.snap-settings'
+
+/** 选择过滤器对话框稳定 id（P200：12 类对象 + 图层）。 */
+export const GEO_SELECT_FILTER_DIALOG_ID = 'bio-plugin-cad3d.select-filter'
 
 /** 命名工作平面：保存对话框稳定 id（M7/P198）。 */
 export const GEO_CPLANE_SAVE_DIALOG_ID = 'bio-plugin-cad3d.cplane.save'
@@ -3119,5 +3128,126 @@ export function openCPlaneManageDialog(api, options = {}) {
   }
 
   render()
+  return { ok: true, opened: true }
+}
+
+/* ─────────────────────── 选择过滤器（P200） ─────────────────────── */
+
+/**
+ * 打开「选择过滤器」对话框：12 类对象勾选框 + 图层下拉。
+ *
+ * 保存**立即生效**（写 `createSelectionFilters` 实例，状态栏/面板订阅同一份
+ * 状态），不需要再跑第二条命令。至少保留一个类型：全不勾的过滤器语义上
+ * “什么都选不中”，与其让用户以为界面坏了，不如内联提示。
+ *
+ * 图层下拉的“全部”用空字符串作值——`wireForm` 的默认数字解析会把 '' 当成
+ * 非法数字，所以这里显式给 `layer` 一个字符串 parse。
+ *
+ * @param {object} api 客户端插件 facade（需要 `openDialog`）
+ * @param {{ filters: object, session?: object, document?: object }} options
+ *   filters = `createSelectionFilters()` 实例（命令层注入）
+ */
+export function openSelectFilterDialog(api, options = {}) {
+  const filters = options.filters
+  if (
+    filters === null ||
+    typeof filters !== 'object' ||
+    typeof filters.get !== 'function' ||
+    typeof filters.set !== 'function'
+  ) {
+    const message = '选择过滤器状态尚未就绪，无法打开过滤器。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const document = options.session?.getState?.()?.document ?? options.document ?? null
+  const current = filters.get()
+  const rows = layerRows(document)
+  const formFields = [
+    ...GEO_FILTER_TYPES.map((type) => ({
+      key: `type-${type.key}`,
+      label: type.label,
+      param: `type-${type.key}`,
+      control: 'checkbox',
+      value: current.types.includes(type.key),
+    })),
+    {
+      key: 'layer',
+      label: '图层',
+      param: 'layer',
+      control: 'select',
+      value: current.layerId ?? '',
+      options: [
+        { value: '', label: `全部图层（${rows.length} 层）` },
+        ...rows.map((row) => ({
+          value: row.id,
+          label: `${row.name}（${row.count} 个对象）`,
+        })),
+      ],
+    },
+  ]
+  const layerIndex = GEO_FILTER_TYPES.length
+
+  const shell = openDialogShell(api, {
+    id: GEO_SELECT_FILTER_DIALOG_ID,
+    title: '选择过滤器',
+    description: '只让匹配类型与图层的对象参与选择；保存后立即生效。',
+    dialogKind: 'select-filter',
+    actionText: '保存选择过滤器',
+    // 12 个类型 + 图层下拉比 compact 高：用 wide 档，避免用户以为只有 8 类。
+    size: 'wide',
+    hintText:
+      '单击/框选/全选/反选都遵守过滤器；被排除的对象仍会显示，只是选不中。' +
+      '「生成曲面」覆盖拉伸/旋转/放样/扫掠/补面五种。',
+    fields: formFields,
+    submitText: '保存',
+    busyText: '保存中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      ...GEO_FILTER_TYPES.map((type) => ({ key: `type-${type.key}`, label: type.label })),
+      {
+        key: 'layer',
+        label: '图层',
+        parse: (text) => (typeof text === 'string' ? text : ''),
+      },
+    ],
+    validate: (values) => {
+      const enabled = GEO_FILTER_TYPES.filter((type) => values[`type-${type.key}`] === true)
+      if (enabled.length === 0) {
+        return { message: '至少勾选一种类型（全不勾 = 什么都选不中）。', index: 0 }
+      }
+      if (values.layer !== '' && findLayer(document, values.layer) === undefined) {
+        return { message: '所选图层已不存在，请重新打开过滤器。', index: layerIndex }
+      }
+      return null
+    },
+    perform: (values) => {
+      const types = GEO_FILTER_TYPES.filter((type) => values[`type-${type.key}`] === true).map(
+        (type) => type.key,
+      )
+      const layerId = values.layer === '' ? null : values.layer
+      const next = filters.set({ types, layerId })
+      const matched = filterIds(document, selectableObjectIds(document), next).length
+      const layerName =
+        next.layerId === null
+          ? '全部'
+          : `${findLayer(document, next.layerId)?.name ?? next.layerId}`
+      const typeText =
+        next.types.length === GEO_FILTER_TYPES.length
+          ? '全部'
+          : next.types.map((key) => filterTypeLabel(key)).join('、')
+      api.notify?.(
+        `选择过滤器已生效：类型 ${typeText} · 图层 ${layerName}（可选 ${matched} 个对象）。`,
+        'info',
+      )
+      return { ok: true, types: next.types, layerId: next.layerId, matched }
+    },
+    actionText: '保存选择过滤器',
+    submitText: '保存',
+    busyText: '保存中…',
+  })
   return { ok: true, opened: true }
 }

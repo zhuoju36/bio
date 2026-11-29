@@ -232,7 +232,7 @@ export function createGeoEditCommands({
       () => actions.selectAll(),
       (state) => selectableReason(state) === null,
       (state) => selectableReason(state),
-      '选中全部可见、未锁定的几何对象（隐藏/锁定对象不参与）',
+      '选中全部可见、未锁定、且通过选择过滤器的几何对象（隐藏/锁定对象不参与）',
     ),
     selectionCommand(
       'cad3d.edit.select-invert',
@@ -242,7 +242,7 @@ export function createGeoEditCommands({
       () => actions.selectInvert(),
       (state) => selectableReason(state) === null,
       (state) => selectableReason(state),
-      '在可见、未锁定的对象里反转当前选择',
+      '在可见、未锁定、且通过选择过滤器的对象里反转当前选择',
     ),
     selectionCommand(
       'cad3d.edit.select-none',

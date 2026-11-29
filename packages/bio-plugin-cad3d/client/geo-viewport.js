@@ -60,6 +60,11 @@ import {
   scaleFromRay,
 } from './geo-gumball.js'
 import { selectInRect } from './geo-select.js'
+import {
+  meshTriangleVertices,
+  normalizeSubSelection,
+  subSelectionLabel,
+} from './geo-subobject.js'
 import { pickSnapCandidate, snapCandidates, snapLabel, snapRadius } from './geo-snap.js'
 import { collectAffectedIds, selectionCenter } from './geo-transform.js'
 import {
@@ -234,6 +239,15 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       setHint() {},
       setCPlane: () => normalizeCPlane(options.cplane ?? WORLD_CPLANE),
       getCPlane: () => normalizeCPlane(options.cplane ?? WORLD_CPLANE),
+      // P200 子对象：没有视口时拾取/高亮都不可用，但接口保持可调用（不抛异常）。
+      pickMeshFaceAt: () => null,
+      setSubSelection: () => ({ selection: null, text: '子对象：无', highlighted: false }),
+      subSelectionInfo: () => ({
+        selection: null,
+        text: '子对象：无',
+        highlighted: false,
+        highlightObjectCount: 0,
+      }),
     }
   }
 
@@ -249,6 +263,119 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   const root = new THREE.Group()
   root.name = 'bio-geo-overlay'
   scene.add(root)
+
+  /**
+   * 子对象（网格面）高亮层（P200）：**不挂在 `root` 下**。
+   *
+   * `clearOverlay` 每次重建都会清空 root；面高亮是“选择状态”而不是文档内容，
+   * 文档重建后要按当前 `subSelection` 重新贴上去，所以它单独挂在 scene 上，
+   * 由 `renderSubSelection` 重建几何。
+   */
+  const subObjectGroup = new THREE.Group()
+  subObjectGroup.name = 'bio-geo-subobject'
+  scene.add(subObjectGroup)
+  /** 当前子对象选择；命令层通过 `setSubSelection` 写入（Esc 由命令层清空）。 */
+  let subSelectionValue = null
+  /** 文档网格 id → {positions, indices}：面高亮要从三角形序号取三个顶点。 */
+  let meshGeometryById = new Map()
+
+  function disposeSubHighlight() {
+    for (const child of [...subObjectGroup.children]) {
+      subObjectGroup.remove(child)
+      child.geometry?.dispose?.()
+      child.material?.dispose?.()
+    }
+  }
+
+  /**
+   * 按当前 `subSelectionValue` 重画面高亮：一块半透明三角形 + 三边轮廓。
+   *
+   * `depthTest:false` + 高 renderOrder：高亮要能穿过实体外壳看见（CAD 的
+   * “选中面”惯例），否则闭合网格上的面永远被自己的背面挡住。
+   */
+  function renderSubSelection() {
+    disposeSubHighlight()
+    if (subSelectionValue === null) {
+      view.requestRender?.()
+      return
+    }
+    const record = meshGeometryById.get(subSelectionValue.objectId)
+    if (record === undefined) {
+      view.requestRender?.()
+      return
+    }
+    const vertices = meshTriangleVertices(
+      record.positions,
+      record.indices,
+      subSelectionValue.triangleIndex,
+    )
+    if (vertices === null) {
+      view.requestRender?.()
+      return
+    }
+    const positions = [...vertices[0], ...vertices[1], ...vertices[2]]
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+    geometry.computeVertexNormals()
+    const material = new THREE.MeshBasicMaterial({
+      color: colors.selected,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.78,
+      depthTest: false,
+      depthWrite: false,
+    })
+    const mesh = new THREE.Mesh(geometry, material)
+    mesh.renderOrder = 5
+    mesh.userData.bioSubObject = true
+    const edgeGeometry = new THREE.BufferGeometry()
+    edgeGeometry.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute(
+        [
+          ...vertices[0],
+          ...vertices[1],
+          ...vertices[1],
+          ...vertices[2],
+          ...vertices[2],
+          ...vertices[0],
+        ],
+        3,
+      ),
+    )
+    const edgeMaterial = new THREE.LineBasicMaterial({
+      color: colors.selected,
+      transparent: true,
+      opacity: 0.95,
+      depthTest: false,
+    })
+    const outline = new THREE.LineSegments(edgeGeometry, edgeMaterial)
+    outline.renderOrder = 6
+    subObjectGroup.add(mesh, outline)
+    view.requestRender?.()
+  }
+
+  /** 设置子对象选择（规范化后重画高亮）；返回状态快照供命令层/验收读。 */
+  function setSubSelection(next) {
+    subSelectionValue = normalizeSubSelection(next)
+    renderSubSelection()
+    return {
+      selection: subSelectionValue === null ? null : { ...subSelectionValue },
+      text: subSelectionLabel(subSelectionValue),
+      highlighted: subObjectGroup.children.length > 0,
+    }
+  }
+
+  /** 子对象高亮状态（验收断言“点网格后亮了一片三角形”）。 */
+  function subSelectionInfo() {
+    return {
+      selection: subSelectionValue === null ? null : { ...subSelectionValue },
+      text: subSelectionLabel(subSelectionValue),
+      highlighted: subObjectGroup.children.length > 0,
+      highlightObjectCount: subObjectGroup.children.length,
+    }
+  }
+
 
   /* ── 工作平面（M7）：CPlane 网格 ─────────────────────────── */
 
@@ -420,9 +547,12 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     pickables = []
     lockedIds = new Set()
     objectsById = new Map()
+    /** 网格几何随文档重建失效；子对象面高亮由 rebuild 末尾按 subSelection 重画。 */
+    meshGeometryById = new Map()
     faceMaterials = []
     pointMaterialCount = 0
     lineMaterialCount = 0
+    disposeSubHighlight()
     disposeGumball()
   }
 
@@ -848,6 +978,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     object.renderOrder = 0
     object.userData.geoId = definition.id
     object.userData.geoKind = 'mesh'
+    // 子对象面选择要从三角形序号取顶点：保存解码后的扁平数组（不复制）。
+    meshGeometryById.set(definition.id, { positions, indices })
     track(geometry, material)
     root.add(object)
     pickables.push(object)
@@ -987,6 +1119,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       if (!point.visible) continue
       addPoint(point, isSelected(point))
     }
+    // 子对象面高亮不随选择/文档重建消失：按当前 subSelection 重贴（P200）。
+    renderSubSelection()
     rebuildGumball(snapshot)
     view.requestRender?.()
   }
@@ -1730,8 +1864,15 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       rect.height,
       { start: local(drag.start), end: local(drag.end) },
     )
-    options.onBoxSelect?.(result.ids, modifiers, result.mode)
-    return { ok: true, ...result }
+    // 命令层（index）在 onBoxSelect 里过选择过滤器；把**生效后**的 id 返回给
+    // 调试钩子，验收读到的就是“真正进入选择的对象”，而不是过滤前的原始命中。
+    const handled = options.onBoxSelect?.(result.ids, modifiers, result.mode)
+    return {
+      ok: true,
+      ...result,
+      ids: Array.isArray(handled?.ids) ? handled.ids : result.ids,
+      excluded: Number.isInteger(handled?.excluded) ? handled.excluded : 0,
+    }
   }
 
   /** 屏幕坐标拾取；返回 `{id, kind, distance}` 或 null。 */
@@ -1765,6 +1906,55 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     if (best !== null) return best
     const lockedBest = pickByPriority(locked)
     return lockedBest === null ? null : { ...lockedBest, locked: true }
+  }
+
+  /**
+   * 网格面拾取（P200 子对象模式）：返回 `{id, kind:'mesh', triangleIndex}`。
+   *
+   * 与 `pickAt` 分开是刻意的：`pickAt` 按「点 > 线 > 面 > 网格」优先级回答
+   * “用户点到哪个对象”，而子对象模式只关心**网格三角面**——鼠标底下同时有
+   * 一条曲线和网格时，子对象模式仍应命中网格面。
+   *
+   * `triangleIndex` 是 three Raycaster 在 indexed BufferGeometry 上返回的
+   * `faceIndex`（三角形序号）；命令层再用 `meshFaceFromTriangle` 映射面号。
+   *
+   * @param {number} clientX
+   * @param {number} clientY
+   * @param {string} [objectId] 只在这个对象上找（再点同一对象换面时用）
+   */
+  function pickMeshFaceAt(clientX, clientY, objectId) {
+    const rect = element.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return null
+    if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return null
+    pointerNdc.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -(((clientY - rect.top) / rect.height) * 2 - 1),
+    )
+    camera.updateMatrixWorld()
+    raycaster.setFromCamera(pointerNdc, camera)
+    // 面拾取不借用点/线的屏幕阈值：阈值会把附近的线也算成命中。
+    raycaster.params.Points.threshold = 0
+    raycaster.params.Line.threshold = 0
+    const filterId = typeof objectId === 'string' && objectId !== '' ? objectId : null
+    const intersections = raycaster.intersectObjects(pickables, false)
+    for (const intersection of intersections) {
+      const { geoId, geoKind } = intersection.object?.userData ?? {}
+      if (geoKind !== 'mesh' || typeof geoId !== 'string') continue
+      // 锁定/隐藏对象不参与子对象选择（隐藏对象不会出现在 pickables 里）。
+      if (lockedIds.has(geoId)) continue
+      if (filterId !== null && geoId !== filterId) continue
+      const triangleIndex =
+        Number.isInteger(intersection.faceIndex) && intersection.faceIndex >= 0
+          ? intersection.faceIndex
+          : 0
+      return {
+        id: geoId,
+        kind: 'mesh',
+        triangleIndex,
+        distance: intersection.distance,
+      }
+    }
+    return null
   }
 
   /** 对象中心投影到**页面 CSS 坐标**（调试钩子/验收脚本用）。 */
@@ -2412,7 +2602,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       clearOverlay()
       disposeCPlaneGrid()
       disposeSectionHelper()
+      disposeSubHighlight()
       scene.remove(root)
+      scene.remove(subObjectGroup)
       try {
         hint.remove()
         box.remove()
@@ -2446,6 +2638,10 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     displayInfo,
     setZebra,
     zebraInfo,
+    // P200 子对象（网格面）：拾取三角形、贴高亮、读状态（选择状态在命令层）。
+    pickMeshFaceAt,
+    setSubSelection,
+    subSelectionInfo,
     // 供测试/调试读当前优先级表，不参与绘制。
     priority: GEO_PICK_PRIORITY,
   }
