@@ -348,6 +348,150 @@ test('非法参数/隐藏/锁定/未知 id：给可读原因且不产生补丁',
   assert.equal(raw.axis[2], 2, '不改入参')
 })
 
+test('轴向缩放：只缩放指定轴分量，法向按逆转置重算；不可表达的曲线整批拒绝', () => {
+  // normalizeTransformOp：axis 单位化并保留；零轴给可读原因。
+  const normalized = normalizeTransformOp({
+    kind: 'scale',
+    factor: 2,
+    center: [0, 0, 0],
+    axis: [3, 0, 0],
+  })
+  assert.equal(normalized.ok, true)
+  assert.deepEqual(normalized.op.axis, [1, 0, 0])
+  assert.equal(normalized.op.factor, 2)
+  // Gumball 请求契约里的 `scale` 别名收成 factor（两种写法等价）。
+  const alias = normalizeTransformOp({ kind: 'scale', scale: 3, center: [0, 0, 0] })
+  assert.equal(alias.ok, true)
+  assert.equal(alias.op.factor, 3)
+  const badAxis = normalizeTransformOp({
+    kind: 'scale',
+    factor: 2,
+    center: [0, 0, 0],
+    axis: [0, 0, 0],
+  })
+  assert.equal(badAxis.ok, false)
+  assert.ok(badAxis.message.includes('缩放轴'))
+
+  // 点/向量的轴向缩放：X 分量乘 2，Y/Z 不变。
+  assert.deepEqual(
+    transformPoint([1, 2, 3], { kind: 'scale', factor: 2, center: [0, 0, 0], axis: [1, 0, 0] }),
+    [2, 2, 3],
+  )
+  assert.deepEqual(
+    transformVector([1, 2, 3], { kind: 'scale', factor: 2, axis: [0, 0, 1] }),
+    [1, 2, 6],
+  )
+  // 绕中心 (1,0,0) 沿 X 缩放 0.5：点 3 → 2，点 1 不动。
+  assert.deepEqual(
+    transformPoint([3, 0, 0], { kind: 'scale', factor: 0.5, center: [1, 0, 0], axis: [1, 0, 0] }),
+    [2, 0, 0],
+  )
+  // 等比缩放（无 axis）保持旧口径。
+  assert.deepEqual(transformPoint([1, 2, 3], { kind: 'scale', factor: 2, center: [0, 0, 0] }), [
+    2, 4, 6,
+  ])
+
+  const document = makeDocument(
+    [
+      point('pt-1', [1, 0, 0]),
+      point('pt-2', [3, 0, 0]),
+      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: 'pt-2' },
+      point('pt-3', [1, 1, 0]),
+      {
+        kind: 'extrude-surface',
+        id: 'sf-1',
+        layerId: 'ly-1',
+        profile: ['pt-1', 'pt-2', 'pt-3'],
+        vector: [0, 0, 2],
+      },
+      meshDef('ms-1', CUBE_POSITIONS, CUBE_INDICES, [
+        ...Array.from({ length: 8 }, () => [1, 0, 1]).flat(),
+      ]),
+      {
+        kind: 'circle',
+        id: 'cv-2',
+        layerId: 'ly-1',
+        center: 'pt-1',
+        normal: [0, 0, 1],
+        radius: 2,
+      },
+    ],
+    { counters: { point: 3, curve: 2, surface: 1, mesh: 1, layer: 1 } },
+  )
+
+  // 点在 X 方向翻倍（中心 0）；线的两个端点跟着走，线自身无补丁。
+  const scaled = buildTransformPatches(document, ['cv-1'], {
+    kind: 'scale',
+    factor: 2,
+    center: [0, 0, 0],
+    axis: [1, 0, 0],
+  })
+  assert.equal(scaled.ok, true)
+  assert.deepEqual(patchOf(scaled, 'pt-1').patch, { point: [2, 0, 0] })
+  assert.deepEqual(patchOf(scaled, 'pt-2').patch, { point: [6, 0, 0] })
+  assert.equal(patchOf(scaled, 'cv-1'), undefined)
+  assert.deepEqual(scaled.pointIds.sort(), ['pt-1', 'pt-2'])
+
+  // 拉伸面的自由向量：Z 分量在 X 轴缩放下不变。
+  const extrude = buildTransformPatches(document, ['sf-1'], {
+    kind: 'scale',
+    factor: 2,
+    center: [0, 0, 0],
+    axis: [1, 0, 0],
+  })
+  assert.equal(extrude.ok, true)
+  assert.deepEqual(patchOf(extrude, 'pt-3').patch, { point: [2, 1, 0] })
+  assert.deepEqual(patchOf(extrude, 'sf-1').patch, { vector: [0, 0, 2] })
+
+  // 网格：x=1 顶点 → 2；法向 [1,0,1] 按逆转置 → [0.5,0,1] 归一化。
+  const mesh = buildTransformPatches(document, ['ms-1'], {
+    kind: 'scale',
+    factor: 2,
+    center: [0, 0, 0],
+    axis: [1, 0, 0],
+  })
+  assert.equal(mesh.ok, true)
+  const meshPatch = patchOf(mesh, 'ms-1').patch
+  const meshAfter = decodeMeshGeometry(meshPatch)
+  assert.equal(meshAfter.positions[3], 2, 'x=1 的顶点缩放到 2')
+  assert.equal(meshAfter.positions[4], 0, 'y 分量不变')
+  assert.ok(Math.abs(meshAfter.normals[0] - 1 / Math.sqrt(5)) < 1e-6)
+  assert.ok(Math.abs(meshAfter.normals[2] - 2 / Math.sqrt(5)) < 1e-6)
+
+  // 圆/椭圆/圆弧/旋转面在轴向非等比缩放下无法用现有字段表达：整批拒绝。
+  const circle = buildTransformPatches(document, ['cv-2'], {
+    kind: 'scale',
+    factor: 2,
+    center: [0, 0, 0],
+    axis: [1, 0, 0],
+  })
+  assert.equal(circle.ok, false)
+  assert.ok(circle.message.includes('cv-2'))
+  assert.ok(circle.message.includes('等比缩放'))
+  const arc = makeDocument([
+    point('pt-1', [0, 0, 0]),
+    point('pt-2', [1, 0, 0]),
+    point('pt-3', [0, 1, 0]),
+    { kind: 'arc', id: 'cv-3', layerId: 'ly-1', start: 'pt-1', through: 'pt-2', end: 'pt-3' },
+  ])
+  const arcResult = buildTransformPatches(arc, ['cv-3'], {
+    kind: 'scale',
+    factor: 2,
+    center: [0, 0, 0],
+    axis: [1, 0, 0],
+  })
+  assert.equal(arcResult.ok, false)
+  assert.ok(arcResult.message.includes('圆弧'))
+  // 等比缩放圆仍然正常（旧口径不回归）。
+  const uniformCircle = buildTransformPatches(document, ['cv-2'], {
+    kind: 'scale',
+    factor: 2,
+    center: [0, 0, 0],
+  })
+  assert.equal(uniformCircle.ok, true)
+  assert.deepEqual(patchOf(uniformCircle, 'cv-2').patch, { radius: 4 })
+})
+
 test('selectionBounds/selectionCenter：点/曲线/面混选，空选择 null', () => {
   const document = makeDocument([
     point('pt-1', [0, 0, 0]),

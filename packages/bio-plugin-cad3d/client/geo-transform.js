@@ -17,7 +17,8 @@
  *    转轴角、缩放后的半径）；移动不产生额外补丁；
  * 3. 拉伸面的 `vector`、旋转面的 `axisOrigin/axisDirection` 是自由向量/坐标，
  *    不在点引用里，按旋转/缩放单独变换；
- * 4. 网格没有点引用，直接重编码顶点（法向随旋转，缩放/平移保持方向）；
+ * 4. 网格没有点引用，直接重编码顶点（法向随旋转；等比缩放/平移保持方向，
+ *    轴向非等比缩放按逆转置矩阵重算法向）；
  * 5. trimmed/offset 曲线没有自身几何，只通过 `source` 链的点移动——因此
  *    “移动修剪曲线”会连带移动源曲线（文档模型没有独立的 trim 几何，宁可
  *    如实移动源，也不伪造一个不存在的偏移量）。这是本实现的明确取舍。
@@ -157,20 +158,36 @@ export function normalizeTransformOp(op) {
     }
   }
   if (op.kind === 'scale') {
-    if (!Number.isFinite(op.factor) || !(op.factor > 0)) {
+    // 契约字段是 factor；Gumball 请求里也可能写成 scale，两种都收，避免
+    // 调用方为了一个别名在客户端多包一层。
+    const factor = Number.isFinite(op.factor) ? op.factor : op.scale
+    if (!Number.isFinite(factor) || !(factor > 0)) {
       return fail('缩放系数必须是大于 0 的有限数字。')
     }
     if (!isVec3(op.center)) return fail('缩放需要有限数字组成的中心点 [x, y, z]。')
-    return {
-      ok: true,
-      op: { kind: 'scale', factor: op.factor, center: [op.center[0], op.center[1], op.center[2]] },
+    // axis 缺省 = 等比缩放（对话框/旧调用口径）；给了就必须是非零有限向量。
+    // Gumball 第二版的轴向缩放手柄走这条可选路径。
+    let axis
+    if (op.axis !== undefined) {
+      axis = isVec3(op.axis) ? normalize(op.axis) : undefined
+      if (axis === undefined) return fail('缩放轴必须是三个有限数字组成的非零向量。')
     }
+    const normalized = {
+      kind: 'scale',
+      factor,
+      center: [op.center[0], op.center[1], op.center[2]],
+    }
+    if (axis !== undefined) normalized.axis = axis
+    return { ok: true, op: normalized }
   }
   return fail(`未知的变换类型：${String(op.kind)}；只支持 move / rotate / scale。`)
 }
 
 /**
  * 变换一个世界坐标点（米）。
+ *
+ * 缩放的 `axis` 可选：缺省是等比缩放；给了轴就只缩放该轴分量（轴向缩放），
+ * 其余分量保持——Gumball 拖单轴缩放手柄的语义。
  *
  * @param {readonly number[]} point
  * @param {object} op 已归一化的 op（见 {@link normalizeTransformOp}）
@@ -183,19 +200,33 @@ export function transformPoint(point, op) {
     return roundPoint(add(op.center, rotateAboutAxis(subtract(point, op.center), op.axis, op.angle)))
   }
   if (op.kind === 'scale' && isVec3(op.center)) {
-    return roundPoint(add(op.center, multiply(subtract(point, op.center), op.factor)))
+    const offset = subtract(point, op.center)
+    if (isVec3(op.axis)) {
+      const parallel = dot(offset, op.axis)
+      const scaledParallel = multiply(op.axis, parallel * op.factor)
+      const perpendicular = subtract(offset, multiply(op.axis, parallel))
+      return roundPoint(add(op.center, add(scaledParallel, perpendicular)))
+    }
+    return roundPoint(add(op.center, multiply(offset, op.factor)))
   }
   return null
 }
 
-/** 变换一个方向/自由向量（不平移；旋转用单位轴，缩放按系数）。 */
+/** 变换一个方向/自由向量（不平移；旋转用单位轴，缩放按系数/轴向）。 */
 export function transformVector(vector, op) {
   if (!isVec3(vector) || !isRecord(op)) return null
   if (op.kind === 'move') return [vector[0], vector[1], vector[2]]
   if (op.kind === 'rotate' && isVec3(op.axis)) {
     return rotateAboutAxis(vector, op.axis, op.angle)
   }
-  if (op.kind === 'scale') return multiply(vector, op.factor)
+  if (op.kind === 'scale') {
+    if (!isVec3(op.axis)) return multiply(vector, op.factor)
+    const parallel = dot(vector, op.axis)
+    return add(
+      multiply(op.axis, parallel * op.factor),
+      subtract(vector, multiply(op.axis, parallel)),
+    )
+  }
   return null
 }
 
@@ -344,9 +375,17 @@ function meshTransformPatch(object, op) {
         sourceNormals[index + 1] ?? 0,
         sourceNormals[index + 2] ?? 0,
       ]
-      // 平移/等比缩放不改变法向方向；旋转要跟着转，并重新单位化去掉浮点漂移。
-      const transformed = op.kind === 'rotate' ? transformVector(vector, op) : vector
-      const unit = transformed === null ? undefined : normalize(transformed)
+      // 平移/等比缩放不改变法向方向；旋转要跟着转；轴向非等比缩放要用
+      // 逆转置矩阵（S = I + (f−1)aaᵀ → S⁻ᵀ = I + (1/f−1)aaᵀ），否则斜切面上
+      // 的法向会错。最后重新单位化去掉浮点漂移。
+      let transformed = vector
+      if (op.kind === 'rotate') {
+        transformed = transformVector(vector, op) ?? vector
+      } else if (op.kind === 'scale' && isVec3(op.axis)) {
+        const parallel = dot(vector, op.axis)
+        transformed = add(vector, multiply(op.axis, (1 / op.factor - 1) * parallel))
+      }
+      const unit = normalize(transformed)
       normals[index] = unit?.[0] ?? vector[0]
       normals[index + 1] = unit?.[1] ?? vector[1]
       normals[index + 2] = unit?.[2] ?? vector[2]
@@ -425,14 +464,17 @@ function extraPatchOf(object, op) {
       return { ok: true, patch: vector === null ? null : { vector } }
     }
     case 'revolve-surface': {
-      // 轴位置是坐标（不是点引用），三种变换都要跟着走；轴方向只随旋转改变
-      // （等比缩放不改变方向，平移更不改变）。
+      // 轴位置是坐标（不是点引用），三种变换都要跟着走；轴方向只随旋转
+      // （轴向缩放也线性变换方向，等比缩放/平移不改变方向）。
       const patch = {}
       if (isVec3(object.axisOrigin)) {
         const moved = transformPoint(object.axisOrigin, op)
         if (moved !== null) patch.axisOrigin = moved
       }
-      if (op.kind === 'rotate' && isVec3(object.axisDirection)) {
+      if (
+        (op.kind === 'rotate' || (op.kind === 'scale' && isVec3(op.axis))) &&
+        isVec3(object.axisDirection)
+      ) {
         const rotated = normalize(transformVector(object.axisDirection, op))
         if (rotated !== undefined) patch.axisDirection = rotated
       }
@@ -443,6 +485,39 @@ function extraPatchOf(object, op) {
     default:
       return { ok: true, patch: null }
   }
+}
+
+/** 递归收集 trimmed/offset 的来源链对象（去重；环/断链直接停）。 */
+function collectSourceChain(document, object, result, seen, depth = 0) {
+  if (object === null || object === undefined) return
+  if (seen.has(object.id)) return
+  seen.add(object.id)
+  result.push(object)
+  if (depth > MAX_CHAIN_DEPTH) return
+  if (object.kind === 'trimmed-curve' || object.kind === 'offset-curve') {
+    collectSourceChain(document, findObject(document, object.source), result, seen, depth + 1)
+  }
+}
+
+/**
+ * 轴向非等比缩放为什么不能作用于该对象；可以返回 null。
+ *
+ * 点引用对象（线/多段线/样条/平面/拉伸/放样/扫掠/补面）与网格的变换是仿射的，
+ * 直接改坐标就能精确表达；圆/椭圆/圆弧/旋转面在非等比缩放下会“椭圆化”，
+ * 文档模型没有对应字段（圆弧只有三个点、圆只有半径），宁可整批拒绝也不提交
+ * 一个看起来动了、实际形状是伪造的结果。等比缩放仍走原来的字段补丁。
+ */
+function nonUniformScaleIssue(object) {
+  if (object.kind === 'circle' || object.kind === 'ellipse') {
+    return `对象 ${object.id}（${object.kind}）不支持轴向非等比缩放：圆/椭圆需要改写 kind/主轴角，批量补丁没有这个通道；请改等比缩放。`
+  }
+  if (object.kind === 'arc') {
+    return `对象 ${object.id}（arc）不支持轴向非等比缩放：三个点的圆弧无法表示椭圆弧；请改等比缩放。`
+  }
+  if (object.kind === 'revolve-surface') {
+    return `对象 ${object.id}（revolve-surface）不支持轴向非等比缩放：回转截面的圆在斜向缩放下无法用旋转面精确表达；请改等比缩放。`
+  }
+  return null
 }
 
 /**
@@ -461,6 +536,22 @@ export function buildTransformPatches(document, ids, rawOp) {
   const op = normalized.op
   const selection = resolveSelection(document, ids)
   if (!selection.ok) return selection
+
+  // 轴向缩放：先对“选择 + trimmed/offset 来源链”做可表达性检查，再动补丁。
+  // 任何一条不可表达都整批拒绝，避免半批写入后才发现形状不对。
+  if (op.kind === 'scale' && isVec3(op.axis)) {
+    const checked = new Set()
+    for (const object of selection.objects) {
+      const chain = []
+      collectSourceChain(document, object, chain, new Set())
+      for (const item of chain) {
+        if (checked.has(item.id)) continue
+        checked.add(item.id)
+        const issue = nonUniformScaleIssue(item)
+        if (issue !== null) return fail(issue)
+      }
+    }
+  }
 
   const targets = new Set()
   for (const object of selection.objects) {
@@ -895,7 +986,17 @@ export function describeTransform(op, result = {}) {
   if (op.kind === 'rotate') {
     return `已旋转 ${count} 个对象（${formatDegrees(op.angle)}°）。`
   }
-  return `已缩放 ${count} 个对象（系数 ${op.factor}）。`
+  const axis = isVec3(op.axis) ? `沿 ${formatAxis(op.axis)} 轴，` : ''
+  return `已缩放 ${count} 个对象（${axis}系数 ${op.factor}）。`
+}
+
+/** 轴向量 → X/Y/Z 标签（补丁摘要用；非坐标轴时退回分量）。 */
+function formatAxis(axis) {
+  const abs = [Math.abs(axis[0]), Math.abs(axis[1]), Math.abs(axis[2])]
+  if (abs[0] > 1 - 1e-9) return 'X'
+  if (abs[1] > 1 - 1e-9) return 'Y'
+  if (abs[2] > 1 - 1e-9) return 'Z'
+  return `[${axis.map((value) => formatMeters(value)).join(', ')}]`
 }
 
 function formatMeters(value) {
