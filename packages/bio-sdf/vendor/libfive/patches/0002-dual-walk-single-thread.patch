@@ -1,0 +1,29 @@
+--- a/libfive/include/libfive/render/brep/dual.hpp
++++ b/libfive/include/libfive/render/brep/dual.hpp
+@@ -268,9 +268,17 @@
+         settings.progress_handler->nextPhase(t.size() + 1);
+     }
+ 
++    std::atomic_bool done(false);
++#ifdef LIBFIVE_SINGLE_THREADED
++    // No pthreads in this build: march on the calling thread.
++    // Callers must set settings.workers == 1.
++    {
++        auto m = MesherFactory(breps[0], 0);
++        Dual<N>::run(m, tasks, settings, done);
++    }
++#else
+     std::vector<std::future<void>> futures;
+     futures.resize(settings.workers);
+-    std::atomic_bool done(false);
+     for (unsigned i=0; i < settings.workers; ++i) {
+         futures[i] = std::async(std::launch::async,
+             [&breps, &tasks, &MesherFactory, &settings, &done, i]()
+@@ -284,6 +292,7 @@
+     for (auto& f : futures) {
+         f.get();
+     }
++#endif
+ 
+     assert(done.load() || settings.cancel.load());
+ 

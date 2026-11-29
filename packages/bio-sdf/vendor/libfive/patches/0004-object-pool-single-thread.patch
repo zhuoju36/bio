@@ -1,0 +1,77 @@
+--- a/libfive/src/render/brep/object_pool.inl
++++ b/libfive/src/render/brep/object_pool.inl
+@@ -132,41 +132,51 @@
+         workers = workers_needed;
+     }
+ 
++    auto delete_range = [this, &progress_watcher](unsigned i, unsigned stride) {
++        for (unsigned j=i; j < allocated_blocks.size(); j += stride)
++        {
++            for (unsigned k=0; k < N; ++k) {
++                allocated_blocks[j][k].~T();
++            }
++            if (progress_watcher) {
++                progress_watcher->tick();
++            }
++            T::operator delete[](allocated_blocks[j]);
++        }
++
++        for (unsigned j=i; j < fresh_blocks.size(); j += stride) {
++            for (unsigned k=0; k < fresh_blocks[j].second; ++k) {
++                fresh_blocks[j].first[k].~T();
++            }
++            if (progress_watcher) {
++                progress_watcher->tick();
++            }
++            T::operator delete [](fresh_blocks[j].first);
++        }
++    };
++
++#ifdef LIBFIVE_SINGLE_THREADED
++    // No pthreads in this build: delete on the calling thread.
++    if (workers > 0) {
++        delete_range(0, 1);
++    }
++#else
+     std::vector<std::future<void>> futures;
+     futures.resize(workers);
+ 
+     // Delete all of the blocks, using multiple threads for speed
+     for (unsigned i=0; i < workers; ++i) {
+         futures[i] = std::async(std::launch::async,
+-                [i, this, workers, &progress_watcher]() {
+-                for (unsigned j=i; j < allocated_blocks.size();
+-                                   j += workers)
+-                {
+-                    for (unsigned k=0; k < N; ++k) {
+-                        allocated_blocks[j][k].~T();
+-                    }
+-                    if (progress_watcher) {
+-                        progress_watcher->tick();
+-                    }
+-                    T::operator delete[](allocated_blocks[j]);
+-                }
+-
+-            for (unsigned j=i; j < fresh_blocks.size(); j += workers) {
+-                for (unsigned k=0; k < fresh_blocks[j].second; ++k) {
+-                    fresh_blocks[j].first[k].~T();
+-                }
+-                if (progress_watcher) {
+-                    progress_watcher->tick();
+-                }
+-                T::operator delete [](fresh_blocks[j].first);
+-            }
+-        });
++                [i, workers, &delete_range]() {
++                    delete_range(i, workers);
++                });
+     }
+ 
+     // Wait on all of the futures
+     for (auto& f : futures) {
+         f.get();
+     }
++#endif
+ 
+     allocated_blocks.clear();
+     fresh_blocks.clear();

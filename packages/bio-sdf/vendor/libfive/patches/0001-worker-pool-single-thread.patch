@@ -1,0 +1,22 @@
+--- a/libfive/src/render/brep/worker_pool.inl
++++ b/libfive/src/render/brep/worker_pool.inl
+@@ -63,6 +63,11 @@
+     }
+ 
+     std::atomic_bool done(false);
++#ifdef LIBFIVE_SINGLE_THREADED
++    // No pthreads in this build: run the single worker on the calling thread.
++    // Callers must set settings.workers == 1.
++    run(eval, tasks, out, root_lock, settings, done);
++#else
+     for (unsigned i=0; i < settings.workers; ++i)
+     {
+         futures[i] = std::async(std::launch::async,
+@@ -76,6 +81,7 @@
+     {
+         f.get();
+     }
++#endif
+ 
+     assert(done.load() || settings.cancel.load());
+ 

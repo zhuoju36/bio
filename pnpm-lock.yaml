@@ -345,6 +345,12 @@ importers:
         specifier: workspace:*
         version: link:../bio-struct-solver-femrs
 
+  packages/bio-sdf:
+    dependencies:
+      '@zhuoju36/bio-mesh':
+        specifier: workspace:*
+        version: link:../bio-mesh
+
   packages/bio-sdk:
     dependencies:
       '@zhuoju36/bio-core':
