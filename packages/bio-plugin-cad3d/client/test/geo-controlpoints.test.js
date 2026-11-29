@@ -11,12 +11,14 @@ import { test } from 'node:test'
 
 import {
   controlNetSegments,
+  controlPointDragSpec,
   controlPointFocus,
   controlPointFocusObjectIds,
   controlPointGroups,
   controlPointPanelInfo,
   createControlPointState,
   deleteControlPointSpec,
+  formatControlPointFocusText,
   formatControlPointState,
   insertControlPointSpec,
 } from '../geo-controlpoints.js'
@@ -806,33 +808,388 @@ test('formatControlPointState 与 createControlPointState：开关/切换/订阅
   assert.equal(state.get().enabled, true)
 })
 
-test('v3 曲线自带坐标：控制点模式给“下一批接入”可读原因，不伪造点引用', () => {
-  const document = makeDocument(
+/* ─────────────── v3 曲线：虚拟控制点（曲线自带坐标） ─────────────── */
+
+/** v3 夹具：一条曲线族对象，无 point 对象。 */
+function coordinateDocument(objects) {
+  return makeDocument(objects, {
+    counters: {
+      point: 0,
+      curve: objects.filter((object) => object.id.startsWith('cv-')).length,
+      surface: 0,
+      mesh: 0,
+      layer: 1,
+    },
+  })
+}
+
+const v3line = {
+  kind: 'line',
+  id: 'cv-1',
+  layerId: 'ly-1',
+  start: [0, 0, 0],
+  end: [3, 4, 0],
+}
+
+test('v3 line：虚拟端点带 curveId/groupIndex/pointIndex/position/kind，控制网 1 段', () => {
+  const document = coordinateDocument([v3line])
+  const info = controlPointGroups(document, 'cv-1')
+  assert.equal(info.groups.length, 1)
+  assert.equal(info.groups[0].virtual, true)
+  assert.deepEqual(info.groups[0].pointIds, [])
+  assert.equal(info.groups[0].points.length, 2)
+  assert.deepEqual(
+    info.groups[0].points.map((point) => ({
+      curveId: point.curveId,
+      groupIndex: point.groupIndex,
+      pointIndex: point.pointIndex,
+      position: point.position,
+      kind: point.kind,
+    })),
     [
-      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [3, 4, 0] },
-      {
-        kind: 'polyline',
-        id: 'cv-2',
-        layerId: 'ly-1',
-        points: [
-          [0, 0, 0],
-          [1, 0, 0],
-        ],
-        closed: false,
-      },
-      { kind: 'spline', id: 'cv-3', layerId: 'ly-1', fitPoints: [[0, 0, 0], [1, 1, 0]], closed: false },
+      { curveId: 'cv-1', groupIndex: 0, pointIndex: 0, position: [0, 0, 0], kind: 'start' },
+      { curveId: 'cv-1', groupIndex: 0, pointIndex: 1, position: [3, 4, 0], kind: 'end' },
     ],
-    { counters: { point: 0, curve: 3, surface: 0, mesh: 0, layer: 1 } },
   )
+  assert.equal(info.editable, false)
+  assert.match(info.reason, /直线/)
+  assert.equal(controlNetSegments(document, 'cv-1').length, 1)
+})
 
-  for (const id of ['cv-1', 'cv-2', 'cv-3']) {
-    const groups = controlPointGroups(document, id)
-    assert.deepEqual(groups.groups, [], `${id} 不应伪造控制点组`)
-    assert.equal(groups.editable, false)
-    assert.match(groups.reason, /下一批接入/)
+test('v3 polyline：顶点虚拟、闭合补首点标记；可插入/删除且不改 point 对象', () => {
+  const document = coordinateDocument([
+    {
+      kind: 'polyline',
+      id: 'cv-1',
+      layerId: 'ly-1',
+      points: [
+        [0, 0, 0],
+        [2, 0, 0],
+        [2, 2, 0],
+      ],
+      closed: true,
+    },
+  ])
+  const info = controlPointGroups(document, 'cv-1')
+  assert.equal(info.groups[0].closed, true)
+  assert.equal(info.groups[0].points[0].closedAnchor, true)
+  assert.equal(info.groups[0].points.length, 3)
+  assert.equal(info.editable, true)
+  // 闭合三点：2 段 + 回边 1 段。
+  assert.equal(controlNetSegments(document, 'cv-1').length, 3)
 
-    const focus = controlPointFocus(document, [id])
-    assert.equal(focus.ok, false)
-    assert.match(focus.reason, /下一批接入/)
-  }
+  const insert = insertControlPointSpec(document, 'cv-1', 0, 0)
+  assert.equal(insert.ok, true)
+  assert.equal(insert.virtual, true)
+  assert.deepEqual(insert.createPoints, [])
+  assert.deepEqual(insert.patches[0].patch.points, [
+    [0, 0, 0],
+    [1, 0, 0],
+    [2, 0, 0],
+    [2, 2, 0],
+  ])
+
+  // 闭合折线最少 3 点：删到 2 点必须拒绝。
+  assert.match(deleteControlPointSpec(document, 'cv-1', 0, 1).reason, /闭合轮廓至少 3 点/)
+
+  const open = coordinateDocument([
+    {
+      kind: 'polyline',
+      id: 'cv-1',
+      layerId: 'ly-1',
+      points: [
+        [0, 0, 0],
+        [2, 0, 0],
+        [2, 2, 0],
+      ],
+      closed: false,
+    },
+  ])
+  const remove = deleteControlPointSpec(open, 'cv-1', 0, 1)
+  assert.equal(remove.ok, true)
+  assert.equal(remove.virtual, true)
+  assert.deepEqual(remove.patches[0].patch.points, [
+    [0, 0, 0],
+    [2, 2, 0],
+  ])
+  assert.deepEqual(remove.deleteIds, [])
+  assert.deepEqual(remove.neighborPoint, { curveId: 'cv-1', groupIndex: 0, pointIndex: 1 })
+
+  const two = coordinateDocument([
+    {
+      kind: 'polyline',
+      id: 'cv-1',
+      layerId: 'ly-1',
+      points: [
+        [0, 0, 0],
+        [2, 0, 0],
+      ],
+      closed: false,
+    },
+  ])
+  assert.match(deleteControlPointSpec(two, 'cv-1', 0, 0).reason, /至少 2 点/)
+})
+
+test('v3 circle：圆心 + 半径手柄（虚拟点）；拖半径改 radius，拖圆心改 center', () => {
+  const document = coordinateDocument([
+    {
+      kind: 'circle',
+      id: 'cv-1',
+      layerId: 'ly-1',
+      center: [1, 2, 0],
+      normal: [0, 0, 1],
+      radius: 2,
+    },
+  ])
+  const info = controlPointGroups(document, 'cv-1')
+  assert.equal(info.groups[0].points.length, 2)
+  assert.equal(info.groups[0].points[0].kind, 'center')
+  assert.equal(info.groups[0].points[1].kind, 'radius')
+  assert.equal(info.groups[0].connect, false)
+  assert.equal(info.editable, false)
+  assert.match(info.reason, /真 NURBS|半径/)
+  assert.equal(controlNetSegments(document, 'cv-1').length, 0)
+
+  const radiusDrag = controlPointDragSpec(
+    document,
+    'cv-1',
+    { groupIndex: 0, pointIndex: 1 },
+    [4, 2, 0],
+  )
+  assert.equal(radiusDrag.ok, true)
+  assert.equal(radiusDrag.patch.radius, 3)
+  assert.deepEqual(radiusDrag.position, [4, 2, 0])
+
+  const centerDrag = controlPointDragSpec(
+    document,
+    'cv-1',
+    { groupIndex: 0, pointIndex: 0 },
+    [5, 6, 0],
+  )
+  assert.equal(centerDrag.ok, true)
+  assert.deepEqual(centerDrag.patch, { center: [5, 6, 0] })
+
+  // 半径手柄拖到圆心：钳到正的最小值，不能把 radius 写成 0。
+  const collapsed = controlPointDragSpec(
+    document,
+    'cv-1',
+    { groupIndex: 0, pointIndex: 1 },
+    [1, 2, 0],
+  )
+  assert.equal(collapsed.ok, true)
+  assert.equal(collapsed.patch.radius > 0, true)
+
+  assert.match(insertControlPointSpec(document, 'cv-1', 0, 0).reason, /真 NURBS|半径/)
+  assert.match(deleteControlPointSpec(document, 'cv-1', 0, 0).reason, /真 NURBS|半径/)
+})
+
+test('v3 arc：起点/经过点/终点虚拟；拖动经过点只改 through', () => {
+  const document = coordinateDocument([
+    {
+      kind: 'arc',
+      id: 'cv-1',
+      layerId: 'ly-1',
+      start: [0, 0, 0],
+      through: [1, 1, 0],
+      end: [2, 0, 0],
+    },
+  ])
+  const info = controlPointGroups(document, 'cv-1')
+  assert.deepEqual(
+    info.groups[0].points.map((point) => point.kind),
+    ['start', 'through', 'end'],
+  )
+  assert.equal(info.editable, false)
+  assert.match(info.reason, /三点弧/)
+  const drag = controlPointDragSpec(
+    document,
+    'cv-1',
+    { groupIndex: 0, pointIndex: 1 },
+    [1, 3, 0],
+  )
+  assert.equal(drag.ok, true)
+  assert.deepEqual(drag.patch, { through: [1, 3, 0] })
+  assert.match(insertControlPointSpec(document, 'cv-1', 0, 0).reason, /三点弧/)
+})
+
+test('v3 ellipse：圆心 + 长短轴手柄；拖动保持 majorRadius ≥ minorRadius', () => {
+  const document = coordinateDocument([
+    {
+      kind: 'ellipse',
+      id: 'cv-1',
+      layerId: 'ly-1',
+      center: [0, 0, 0],
+      normal: [0, 0, 1],
+      majorRadius: 3,
+      minorRadius: 1,
+      rotation: 0,
+    },
+  ])
+  const info = controlPointGroups(document, 'cv-1')
+  assert.deepEqual(
+    info.groups[0].points.map((point) => point.kind),
+    ['center', 'major', 'minor'],
+  )
+  assert.equal(info.editable, false)
+
+  const major = controlPointDragSpec(
+    document,
+    'cv-1',
+    { groupIndex: 0, pointIndex: 1 },
+    [1.5, 0, 0],
+  )
+  assert.equal(major.ok, true)
+  // 长轴拖到 1.5 < 短轴 1？不，1.5 > 1，仍是合法长轴 1.5。
+  assert.equal(major.patch.majorRadius, 1.5)
+  assert.equal(major.patch.minorRadius, 1)
+
+  const minor = controlPointDragSpec(
+    document,
+    'cv-1',
+    { groupIndex: 0, pointIndex: 2 },
+    [0, 9, 0],
+  )
+  assert.equal(minor.ok, true)
+  assert.equal(minor.patch.minorRadius, 3, '短轴不允许超过长轴 3')
+  assert.match(insertControlPointSpec(document, 'cv-1', 0, 0).reason, /椭圆/)
+})
+
+test('v3 spline：拟合点虚拟、可插入/删除；NURBS 极点可拖但增删走节点命令', () => {
+  const document = coordinateDocument([
+    {
+      kind: 'spline',
+      id: 'cv-1',
+      layerId: 'ly-1',
+      fitPoints: [
+        [0, 0, 0],
+        [1, 1, 0],
+        [2, 0, 0],
+      ],
+      closed: false,
+    },
+    {
+      kind: 'nurbs-curve',
+      id: 'cv-2',
+      layerId: 'ly-1',
+      degree: 2,
+      controlPoints: [
+        [0, 0, 0],
+        [1, 1, 0],
+        [2, 0, 0],
+      ],
+      knots: [0, 1],
+      multiplicities: [3, 3],
+      periodic: false,
+    },
+  ])
+  const spline = controlPointGroups(document, 'cv-1')
+  assert.equal(spline.groups[0].points.length, 3)
+  assert.equal(spline.editable, true)
+  const insert = insertControlPointSpec(document, 'cv-1', 0, 0)
+  assert.equal(insert.ok, true)
+  assert.deepEqual(insert.patches[0].patch.fitPoints[1], [0.5, 0.5, 0])
+  const remove = deleteControlPointSpec(document, 'cv-1', 0, 1)
+  assert.equal(remove.ok, true)
+  assert.deepEqual(remove.patches[0].patch.fitPoints, [
+    [0, 0, 0],
+    [2, 0, 0],
+  ])
+
+  const nurbs = controlPointGroups(document, 'cv-2')
+  assert.equal(nurbs.groups[0].points.length, 3)
+  assert.equal(nurbs.groups[0].points[0].kind, 'pole')
+  assert.equal(nurbs.editable, false)
+  assert.match(nurbs.reason, /节点插入/)
+  const poleDrag = controlPointDragSpec(
+    document,
+    'cv-2',
+    { groupIndex: 0, pointIndex: 1 },
+    [1, 5, 0],
+  )
+  assert.equal(poleDrag.ok, true)
+  assert.deepEqual(poleDrag.patch.controlPoints, [
+    [0, 0, 0],
+    [1, 5, 0],
+    [2, 0, 0],
+  ])
+  assert.match(insertControlPointSpec(document, 'cv-2', 0, 0).reason, /节点插入/)
+})
+
+test('v3 trimmed/offset：显示源链虚拟控制点且只读，拖动拒绝', () => {
+  const document = coordinateDocument([
+    {
+      kind: 'circle',
+      id: 'cv-1',
+      layerId: 'ly-1',
+      center: [0, 0, 0],
+      normal: [0, 0, 1],
+      radius: 2,
+    },
+    { kind: 'trimmed-curve', id: 'cv-2', layerId: 'ly-1', source: 'cv-1', start: 0, end: 0.5 },
+    { kind: 'offset-curve', id: 'cv-3', layerId: 'ly-1', source: 'cv-2', distance: 0.5 },
+  ])
+  const trimmed = controlPointGroups(document, 'cv-2')
+  assert.equal(trimmed.groups.length, 1)
+  assert.equal(trimmed.groups[0].virtual, true)
+  assert.equal(trimmed.groups[0].readOnly, true)
+  assert.equal(trimmed.groups[0].sourceId, 'cv-1')
+  assert.equal(trimmed.groups[0].points.length, 2)
+  assert.match(trimmed.groups[0].label, /源 cv-1/)
+  assert.equal(trimmed.editable, false)
+
+  const offset = controlPointGroups(document, 'cv-3')
+  assert.equal(offset.groups[0].readOnly, true)
+  assert.match(offset.reason, /只读/)
+  assert.match(
+    controlPointDragSpec(document, 'cv-2', { groupIndex: 0, pointIndex: 0 }, [9, 9, 9]).reason,
+    /只读/,
+  )
+})
+
+test('v3 焦点/面板：独立选中态显示控制点 i/N 与坐标，不伪造 point 对象', () => {
+  const document = coordinateDocument([
+    {
+      kind: 'polyline',
+      id: 'cv-1',
+      layerId: 'ly-1',
+      points: [
+        [0, 0, 0],
+        [2, 0, 0],
+        [4, 0, 0],
+      ],
+      closed: false,
+    },
+  ])
+  const selection = { curveId: 'cv-1', groupIndex: 0, pointIndex: 1 }
+  const focus = controlPointFocus(document, ['cv-1'], selection)
+  assert.equal(focus.ok, true)
+  assert.equal(focus.virtual, true)
+  assert.equal(focus.pointIndex, 1)
+  assert.equal(focus.pointId, null)
+  assert.deepEqual(focus.point.position, [2, 0, 0])
+
+  assert.deepEqual(controlPointFocusObjectIds(document, ['cv-1'], selection), ['cv-1'])
+
+  const panel = controlPointPanelInfo(document, ['cv-1'], true, selection)
+  assert.equal(panel.pointCount, 3)
+  assert.equal(panel.selected.ordinal, 2)
+  assert.equal(panel.selected.total, 3)
+  assert.deepEqual(panel.selected.position, [2, 0, 0])
+  assert.equal(formatControlPointFocusText(panel), '控制点 2/3')
+  assert.match(panel.detail, /选中控制点 2\/3/)
+
+  // 只选对象、没选控制点：状态栏仍显示模式文案。
+  const objectOnly = controlPointPanelInfo(document, ['cv-1'], true)
+  assert.equal(objectOnly.selected, null)
+  assert.equal(formatControlPointFocusText(objectOnly), '控制点：开')
+
+  // 失效选中态不能把焦点带到别的曲线：回落到“只选对象”的焦点。
+  const stale = controlPointFocus(document, ['cv-1'], {
+    curveId: 'cv-404',
+    groupIndex: 0,
+    pointIndex: 0,
+  })
+  assert.equal(stale.ok, true)
+  assert.equal(stale.pointIndex, null)
+  assert.equal(stale.objectId, 'cv-1')
 })
