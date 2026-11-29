@@ -59,6 +59,8 @@ export const COMMANDLINE_ALIASES = Object.freeze({
   zoom: 'cad3d.view.zoom-extents',
   sa: 'cad3d.edit.select-all',
   selectall: 'cad3d.edit.select-all',
+  subo: 'cad3d.select.subobject',
+  subobject: 'cad3d.select.subobject',
   cp: 'cad3d.cplane.status',
   cplane: 'cad3d.cplane.status',
 })

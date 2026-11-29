@@ -212,9 +212,13 @@ import {
   showSelectedPatches,
 } from './geo-visibility.js'
 import {
+  MESH_SUB_MODES,
+  MESH_SUB_MODE_LABELS,
+  collectMeshEditTarget,
   createSubSelection,
   formatSubSelectionState,
   meshFaceFromTriangle,
+  normalizeSubMode,
 } from './geo-subobject.js'
 import {
   collectBounds,
@@ -2021,21 +2025,26 @@ export default {
     }
 
     /**
-     * 子对象模式单击（P200）：命中网格面就选面，返回 true 表示这次点击已被消费。
+     * 子对象模式单击（P200/P240）：按当前档位命中顶点/边/三角面，返回 true
+     * 表示这次点击已被消费。
      *
      * 规则：
-     *  - 网格：按过滤器/锁定闸门后，视口用 Raycaster 得到三角形序号，再经
-     *    `meshFaceFromTriangle` 映射面号；点同一面由状态机 toggle 掉；
+     *  - 网格：按过滤器/锁定闸门后，视口用 Raycaster + 几何最近点拾取；面再经
+     *    `meshFaceFromTriangle` 映射面号；
+     *  - 无修饰点击替换选择；Ctrl/⌘ 切换该子对象；Shift 追加；
      *  - 非网格/空白：清空子选择并返回 false，交回普通选择路径（“点其它对象
-     *    退出该子选择”）；
+     *    退出该子选择”——曲线/曲面选择不受子对象模式影响）；
      *  - 命中被过滤器排除的对象：清空选择 + 提示，不进入子选择。
      */
-    function handleSubObjectPick(hit, pointer) {
+    function handleSubObjectPick(hit, modifiers = {}, pointer = null) {
       const state = geoSession.getState()
       const clientX = pointer?.clientX ?? Number.NaN
       const clientY = pointer?.clientY ?? Number.NaN
+      const additive = modifiers.additive === true
+      const append = modifiers.append === true
       if (hit === null || hit === undefined || hit.kind !== 'mesh' || typeof hit.id !== 'string') {
-        subSelection.clearSelection()
+        // Ctrl/Shift 点空白不应把已有子选择清掉（与对象选择一致）。
+        if (!additive && !append) subSelection.clearSelection()
         return false
       }
       const objectId = hit.id
@@ -2050,30 +2059,57 @@ export default {
         notify('被选择过滤器排除。', 'warn')
         return true
       }
-      const faceHit = geoOverlay?.pickMeshFaceAt?.(clientX, clientY, objectId) ?? null
-      if (faceHit === null) {
-        // 射线命中了网格却没落在三角面上（面片很薄/指针在边缘）：退化成对象
-        // 选择，并明说“没有点中面”，不伪造一个面号。
+      const subMode = subSelection.snapshot().subMode
+      const label = MESH_SUB_MODE_LABELS[subMode] ?? '子对象'
+      const pick = geoOverlay?.pickMeshSubObjectAt?.(clientX, clientY, subMode, objectId) ?? null
+      if (pick === null) {
+        // 射线命中了网格却没落在可拾取的子对象上（面片很薄/指针在内部）：
+        // 退化成对象选择，并明说“没有点中”，不伪造一个子对象。
         geoSession.select(objectId)
         subSelection.clearSelection()
-        notify('没有点中网格面，只选中了对象。', 'warn')
+        notify(`没有点中${label}，只选中了对象。`, 'warn')
         return true
       }
-      const mapped = meshFaceFromTriangle(object.faceOfTriangle, faceHit.triangleIndex)
-      const faceIndex = mapped === null ? faceHit.triangleIndex : mapped.faceIndex
-      const applied = subSelection.applyFace({
-        objectId,
-        faceIndex,
-        triangleIndex: faceHit.triangleIndex,
-        kind: 'mesh-face',
-      })
-      // 对象也在选择里：Gumball/属性面板仍然工作，只是额外高亮一个面。
+      let selection
+      if (subMode === 'vertex') {
+        selection = {
+          objectId,
+          kind: 'mesh-vertex',
+          vertexIndex: pick.vertexIndex,
+        }
+      } else if (subMode === 'edge') {
+        selection = {
+          objectId,
+          kind: 'mesh-edge',
+          edgeIndex: pick.edgeIndex,
+          vertexA: pick.vertexA,
+          vertexB: pick.vertexB,
+        }
+      } else {
+        const mapped = meshFaceFromTriangle(object.faceOfTriangle, pick.triangleIndex)
+        const faceIndex = mapped === null ? pick.triangleIndex : mapped.faceIndex
+        selection = {
+          objectId,
+          kind: 'mesh-face',
+          faceIndex,
+          triangleIndex: pick.triangleIndex,
+        }
+      }
+      const applied = subSelection.applySubSelection(selection, modifiers)
+      // 对象也在选择里：Gumball/属性面板仍然工作，只是额外高亮子对象。
       geoSession.select(objectId)
       if (applied.toggledOff) {
-        notify(`已取消 ${objectId} 的面选择。`, 'info')
+        notify(`已取消 ${objectId} 的${label}选择（剩余 ${applied.count} 个）。`, 'info')
       } else {
-        const suffix = mapped?.mapped === true ? '' : '（三角形序号）'
-        notify(`子对象：${objectId} 面 ${faceIndex}${suffix}。`, 'info')
+        const suffix =
+          subMode === 'face' && meshFaceFromTriangle(object.faceOfTriangle, pick.triangleIndex)?.mapped !== true
+            ? '（三角形序号）'
+            : ''
+        notify(
+          `子对象：${objectId} ${label}${suffix}；当前 ${applied.count} 个` +
+            '（Ctrl/⌘ 切换、Shift 追加，Esc 清空）。',
+          'info',
+        )
       }
       return true
     }
@@ -2098,8 +2134,8 @@ export default {
         pickController.handlePick(hit)
         return
       }
-      // 子对象模式（P200）：先处理“点在网格面上”，非网格再走普通选择。
-      if (subSelection.get().mode === true && handleSubObjectPick(hit, pointer)) return
+      // 子对象模式（P200/P240）：先处理“点在网格子对象上”，非网格再走普通选择。
+      if (subSelection.get().mode === true && handleSubObjectPick(hit, modifiers, pointer)) return
       if (hit === null || hit === undefined || typeof hit.id !== 'string') {
         geoSession.select(null)
         return
@@ -2167,6 +2203,39 @@ export default {
         geoOverlay?.setHint?.('')
       }, 1600)
       return { ok: true, ids: list, selected: next, excluded }
+    }
+
+    /**
+     * 子对象框选（P240）：视口给出屏幕矩形内命中的顶点/边/面；这里只负责
+     * 写入子对象状态（替换/追加），**不改对象选择**。
+     *
+     * - 无修饰键 = 替换当前子选择；Ctrl/⌘ 或 Shift = 追加；
+     * - 0 命中：替换语义下清空（与对象框选一致），追加语义下保持原选择；
+     * - 返回生效后的选择列表给视口调试钩子/验收读。
+     */
+    function handleSubObjectBoxSelect(selections, modifiers = {}, mode = 'window') {
+      const raw = Array.isArray(selections) ? selections : []
+      const additive = modifiers.additive === true || modifiers.append === true
+      const next = subSelection.setSelections(raw, { append: additive })
+      // 子对象模式也把“拥有这些子对象的网格”放进对象选择：属性面板/Gumball/
+      // 状态栏与单击路径一致；曲线/曲面仍在非子对象模式下正常选择。
+      const objectIds = [...new Set(next.selections.map((selection) => selection.objectId))]
+      const current = geoSession.getSelectedIds()
+      geoSession.selectMany(
+        additive ? [...new Set([...current, ...objectIds])] : objectIds,
+      )
+      const subMode = next.subMode
+      const label = MESH_SUB_MODE_LABELS[subMode] ?? '子对象'
+      const modeLabel = mode === 'crossing' ? '交叉选择' : '窗口选择'
+      geoOverlay?.setHint?.(
+        `${modeLabel}：${raw.length} 个网格${label}（当前 ${next.count} 个）`,
+      )
+      if (boxHintTimer !== null) clearTimeout(boxHintTimer)
+      boxHintTimer = setTimeout(() => {
+        boxHintTimer = null
+        geoOverlay?.setHint?.('')
+      }, 1600)
+      return { ok: true, selections: next.selections, count: next.count, subMode }
     }
 
     /**
@@ -2296,6 +2365,9 @@ export default {
           onDoubleClick: () => pickController.handleDoubleClick(),
           // 框选：视口在空白拖拽结束时给出命中的 id 与窗口/交叉模式。
           onBoxSelect: (ids, modifiers, mode) => handleBoxSelect(ids, modifiers, mode),
+          // 子对象框选（P240）：子对象模式下命中顶点/边/面，不改对象选择。
+          onSubObjectBoxSelect: (selections, modifiers, mode) =>
+            handleSubObjectBoxSelect(selections, modifiers, mode),
           // Gumball 轴拖拽松手：实时预览已结束，这里提交一次批量更新。
           onTransformCommit: (request) => handleGumballCommit(request),
           // 捕捉状态：视口只读（开关/类型/半径由命令切换）。
@@ -2314,8 +2386,12 @@ export default {
               !pickController.isActive() &&
               !cplanePickActive
             ) {
+              // 视口已经消费了这次 Esc：不要再冒泡到 AI 面板的“Esc 收起 dock”
+              // 监听，否则清空子对象会把整条底栏收起来（P240 实测）。
+              event.stopPropagation?.()
               event.preventDefault?.()
-              if (subSelection.get().selection !== null) {
+              const snapshot = subSelection.snapshot()
+              if (snapshot.selections.length > 0) {
                 subSelection.clearSelection()
                 return
               }
@@ -2327,8 +2403,8 @@ export default {
         geoOverlay.setSection?.(sectionState)
         geoOverlay.setDisplayMode?.(displayMode)
         geoOverlay.setZebra?.(zebraEnabled)
-        // P200：子对象高亮不存视口里，重挂后按命令层状态重贴。
-        geoOverlay.setSubSelection?.(subSelection.get().selection)
+        // P200/P240：子对象高亮不存视口里，重挂后按命令层状态重贴。
+        geoOverlay.setSubSelection?.(subSelection.snapshot())
         // 控制点开关在建视口时已由 options.controlPoints 带入，这里只补一次重绘。
         geoOverlay.setControlPoints?.(controlPoints.get().enabled)
         next.setClippingPlanes?.(
@@ -2423,6 +2499,13 @@ export default {
       actions: {
         // 注释属性区的「编辑标注…」：按 kind 打开创建时同一个对话框（预填）。
         editAnnotation: (id) => openAnnotationEditor(id),
+        // P240：面板「边界边 / 非流形边」点击 → 视口高亮（只读）。
+        // 高亮动作自己给 toast；这里返回 ok 避免 runAction 把“没有边界边”
+        // 再报一次错（那是正常状态，不是图层操作失败）。
+        meshEdgeHighlight: (objectId, kind) => {
+          selectActions.meshEdgeHighlight(objectId, kind)
+          return { ok: true }
+        },
       },
     })
     const disposers = [
@@ -4137,6 +4220,86 @@ export default {
       return applyVisibilityTo(kind, selected)
     }
 
+    /**
+     * 网格子对象命令会话（P240）：在 dock 里给「顶点/边/面」可点击选项。
+     *
+     * 为什么用 `setPrompt` 而不是每条档位一个 Ribbon 按钮：三档是**同一条命令**
+     * 的参数（`mesh.select-mode vertex|edge|face`），命令会话把当前模式和可选项
+     * 放在提示行里，用户点选项 → 写入命令 → 回车执行，与 P199 的
+     * `cplane top` 同一套心智；M1 Weld/清理可以继续往这条会话里加参数。
+     */
+    let meshSelectModePromptActive = false
+
+    function hideMeshSelectModePrompt() {
+      if (!meshSelectModePromptActive) return
+      meshSelectModePromptActive = false
+      commandDockTab?.clearPrompt?.()
+    }
+
+    function showMeshSelectModePrompt() {
+      if (commandDockTab === null) return null
+      const snapshot = subSelection.snapshot()
+      const current = MESH_SUB_MODE_LABELS[snapshot.subMode] ?? '面'
+      meshSelectModePromptActive = true
+      commandDockTab.setPrompt({
+        text: `网格子对象模式：${current}（v / e / f 或点选项，Enter 执行；Esc 清空选择）`,
+        options: MESH_SUB_MODES.map((mode) => ({
+          label: MESH_SUB_MODE_LABELS[mode],
+          value: `mesh.select-mode ${mode}`,
+          title: `切换到${MESH_SUB_MODE_LABELS[mode]}子对象（单击拾取，Ctrl/⌘ 切换，Shift 追加）`,
+          active: snapshot.subMode === mode,
+        })),
+      })
+      return commandDockTab.prompt()
+    }
+
+    /**
+     * 设置网格子对象档位：同时打开子对象模式（命令语义是“进入该档位”）。
+     * 切档会清空旧档位的子选择（三种高亮混在一起没有意义）。
+     */
+    function setMeshSubMode(mode) {
+      const normalized = normalizeSubMode(mode)
+      if (normalized === null) {
+        const message = `未知的网格子对象模式：${String(mode)}；可选 vertex / edge / face。`
+        notify(message, 'warn')
+        return { ok: false, message, subMode: subSelection.snapshot().subMode }
+      }
+      subSelection.setMode(true)
+      const next = subSelection.setSubMode(normalized)
+      showMeshSelectModePrompt()
+      const label = MESH_SUB_MODE_LABELS[normalized]
+      notify(
+        `网格子对象模式：${label}。单击网格拾取${label}；Ctrl/⌘ 切换、Shift 追加、` +
+          '框选批量选择，Esc 清空。',
+        'info',
+      )
+      return { ok: true, subMode: normalized, ...next }
+    }
+
+    /**
+     * 面板点击「边界边 / 非流形边」：让视口高亮这些边（只读，不改几何/选择）。
+     *
+     * 没有对应边时给出可读提示（闭合网格没有边界边、正常网格没有非流形边），
+     * 不把一次“无高亮”伪装成成功。
+     */
+    function highlightMeshEdges(objectId, kind) {
+      const edgeKind = kind === 'nonManifold' ? 'nonManifold' : 'boundary'
+      const label = edgeKind === 'nonManifold' ? '非流形边' : '边界边'
+      if (geoOverlay === null || typeof geoOverlay.setMeshEdgeHighlight !== 'function') {
+        return { ok: false, message: '三维视口尚未就绪，无法高亮网格边。' }
+      }
+      const info = geoOverlay.setMeshEdgeHighlight({ objectId, kind: edgeKind })
+      if (!info.highlighted) {
+        const message =
+          `网格 ${String(objectId)} 没有${label}可高亮` +
+          (edgeKind === 'boundary' ? '（闭合网格没有边界边）。' : '。')
+        notify(message, 'warn')
+        return { ok: false, message, ...info }
+      }
+      notify(`已高亮网格 ${objectId} 的 ${info.edgeCount} 条${label}（只读）。`, 'info')
+      return { ok: true, ...info }
+    }
+
     /** 选择类命令的动作（P200）：命令表只拿这些函数，不直接碰会话/视口。 */
     const selectActions = {
       filterDialog: () =>
@@ -4167,14 +4330,21 @@ export default {
       },
       toggleSubObject: () => {
         const next = subSelection.toggleMode()
-        notify(
-          next.mode
-            ? '子对象模式已开启：单击网格面选中一个面，再点同一面取消，Esc 清空。'
-            : '子对象模式已关闭。',
-          'info',
-        )
+        if (next.mode) {
+          showMeshSelectModePrompt()
+          notify(
+            `子对象模式已开启（${MESH_SUB_MODE_LABELS[next.subMode] ?? '面'}）：` +
+              '单击网格拾取子对象；Ctrl/⌘ 切换、Shift 追加、框选批量选择，Esc 清空。',
+            'info',
+          )
+        } else {
+          hideMeshSelectModePrompt()
+          notify('子对象模式已关闭。', 'info')
+        }
         return { ok: true, ...next }
       },
+      meshSelectMode: (mode) => setMeshSubMode(mode),
+      meshEdgeHighlight: (objectId, kind) => highlightMeshEdges(objectId, kind),
       hide: () => applyVisibilityAction('hide'),
       isolate: () => applyVisibilityAction('isolate'),
       showAll: () => applyVisibilityAction('show-all'),
@@ -4934,6 +5104,30 @@ export default {
       return commandError(`不支持的别名选项「${parsed.action}」。`)
     }
 
+    /** 网格子对象命令会话（P240）：`mesh.select-mode vertex|edge|face`。 */
+    function executeMeshSelectModeOption(parsed) {
+      if (parsed.action === 'select-mode') {
+        const result = setMeshSubMode(parsed.values.mode)
+        const label = MESH_SUB_MODE_LABELS[String(parsed.values.mode)] ?? ''
+        return {
+          ok: result.ok === true,
+          output: result.ok === true ? `网格子对象模式：${label}。` : result.message,
+          close: false,
+          executed: result.ok === true,
+        }
+      }
+      // 不带参数 = 只显示当前档位并打开提示/选项行。
+      const snapshot = subSelection.snapshot()
+      showMeshSelectModePrompt()
+      const label = MESH_SUB_MODE_LABELS[snapshot.subMode] ?? '面'
+      return {
+        ok: true,
+        output: `网格子对象模式：${label}（可选 vertex / edge / face）。`,
+        close: false,
+        executed: true,
+      }
+    }
+
     function executeOptionCommand(parsed) {
       if (parsed.family === 'cplane' || parsed.family === 'zoom') {
         if (typeof parsed.commandId === 'string') {
@@ -4946,6 +5140,7 @@ export default {
       if (parsed.family === 'section') return executeSectionOption(parsed)
       if (parsed.family === 'layer') return executeLayerOption(parsed)
       if (parsed.family === 'alias') return executeAliasOption(parsed)
+      if (parsed.family === 'mesh.select-mode') return executeMeshSelectModeOption(parsed)
       return commandError(`无法识别的命令族「${parsed.family}」。`)
     }
 
@@ -5312,9 +5507,15 @@ export default {
       subObjectStatusHandle = api.registerStatusItem({
         id: 'bio-plugin-cad3d.geo-subobject',
         commandId: 'cad3d.select.subobject',
-        text: () => formatSubSelectionState(subSelection.get()),
-        title: () =>
-          '子对象模式：单击网格面高亮该面，再点同一面取消，Esc 清空（本批只选择/高亮）',
+        text: () => formatSubSelectionState(subSelection.snapshot()),
+        title: () => {
+          const snapshot = subSelection.snapshot()
+          const label = MESH_SUB_MODE_LABELS[snapshot.subMode] ?? '子对象'
+          return (
+            `子对象模式（${label}）：单击网格拾取${label}；Ctrl/⌘ 切换、Shift 追加、` +
+            '框选批量选择，Esc 清空（只选择/高亮，不改几何）'
+          )
+        },
         tone: () => (subSelection.get().mode === true ? 'ok' : 'muted'),
         order: 71,
         enabled: () => true,
@@ -5377,16 +5578,19 @@ export default {
       visibilityStatusHandle?.update?.()
       controlPointStatusHandle?.update?.()
       api.refreshRibbon?.()
-      // P200：文档/选择变化后，子对象指向的对象若已删除、被隐藏（隐藏会掉出
-      // 选择）或被改选，就清掉面高亮——状态栏不能显示一个点不中的面。
+      // P200/P240：文档/选择变化后，子对象指向的对象若已删除/被过滤掉，就删掉
+      // 对应子选择——状态栏不能显示一个点不中的子对象。
       const state = geoSession.getState()
-      const current = subSelection.get().selection
-      if (current !== null) {
-        const exists = (state.document?.objects ?? []).some(
-          (object) => object?.id === current.objectId,
-        )
-        if (!exists || !state.selectedIds.includes(current.objectId)) {
-          subSelection.clearSelection()
+      const snapshot = subSelection.snapshot()
+      if (snapshot.selections.length > 0) {
+        const objects = state.document?.objects ?? []
+        const selected = new Set(state.selectedIds)
+        const kept = snapshot.selections.filter((selection) => {
+          const object = objects.find((candidate) => candidate?.id === selection.objectId)
+          return object !== undefined && selected.has(selection.objectId)
+        })
+        if (kept.length !== snapshot.selections.length) {
+          subSelection.setSelections(kept)
         }
       }
       // P172：文档变化 → 曲面内核对账。签名没变时零请求；删除对象/换文档会
@@ -5404,7 +5608,7 @@ export default {
       api.refreshRibbon?.()
     })
     const unsubscribeSubSelection = subSelection.subscribe((value) => {
-      geoOverlay?.setSubSelection?.(value.selection)
+      geoOverlay?.setSubSelection?.(value)
       subObjectStatusHandle?.update?.()
       api.refreshRibbon?.()
     })
@@ -5592,12 +5796,25 @@ export default {
       }),
       // P200 子对象：模式/当前面/高亮，以及按页面坐标直接拾取网格面（验收用）。
       subObject: () => ({
-        ...subSelection.get(),
+        ...subSelection.snapshot(),
         overlay: geoOverlay?.subSelectionInfo?.() ?? null,
+        meshEdgeHighlight: geoOverlay?.meshEdgeHighlightInfo?.() ?? null,
       }),
       toggleSubObject: () => selectActions.toggleSubObject(),
       setSubObjectMode: (on) => subSelection.setMode(on === true),
+      setSubMode: (mode) => selectActions.meshSelectMode(mode),
       clearSubSelection: () => subSelection.clearSelection(),
+      // 子对象拾取/框选/边高亮：验收可以直接驱动，不依赖鼠标；实际交互走同一套函数。
+      pickMeshSubObjectAt: (x, y, kind, objectId) =>
+        geoOverlay?.pickMeshSubObjectAt?.(x, y, kind, objectId) ?? null,
+      /** 普通对象拾取（诊断用）：返回 {id,kind,distance,locked?}。 */
+      pickAt: (x, y) => geoOverlay?.pickAt?.(x, y) ?? null,
+      subObjectBoxSelect: (drag, kind, modifiers) =>
+        geoOverlay?.subObjectBoxSelect?.(drag, kind, modifiers) ?? null,
+      highlightMeshEdges: (objectId, kind) => selectActions.meshEdgeHighlight(objectId, kind),
+      meshEdgeHighlight: () => geoOverlay?.meshEdgeHighlightInfo?.() ?? null,
+      /** M1 Weld/清理预留：当前子选择 → 按对象分组的顶点/边/三角索引。 */
+      meshEditSelection: () => collectMeshEditTarget(subSelection.snapshot().selections),
       // 控制点（阶段 A）：模式/覆盖层计数/面板摘要，以及直接驱动一次增删动作。
       controlPoints: () => {
         const state = geoSession.getState()
@@ -5771,6 +5988,8 @@ export default {
         /** P236 预留：设置命令标签的当前提示行与可点击选项。 */
         setPrompt: (prompt) => commandDockTab?.setPrompt?.(prompt) ?? false,
         clearPrompt: () => commandDockTab?.clearPrompt?.() ?? false,
+        /** 当前提示行/选项快照（P240 命令会话验收：{custom,text,options}）。 */
+        prompt: () => commandDockTab?.prompt?.() ?? null,
         /** 命令历史消息（验收：命令回显/提示/错误/结果，最近 100 条）。 */
         messages: () => commandDockTab?.messages?.() ?? [],
         clearMessages: () => commandDockTab?.clearMessages?.() ?? false,
