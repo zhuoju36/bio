@@ -1,0 +1,71 @@
+# P195 真机冒烟（Rhino 式 Gumball 第二版：旋转环 / 缩放手柄 / 数值输入 / Tab 锁定）
+
+- 端口 5260；数据 /tmp/p195-arch-data；工作区 /tmp/p195-arch-workspace
+- 检查项：55/55 PASS；FAIL 0
+- 运行：完成
+
+演示服务 PID=3690055（端口 5260，数据 /tmp/p195-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5260
+PASS 演示服务与三维内核就绪
+PASS API 批量创建 4 点 + 2 线 + 1 网格：7
+PASS 两条线 id 为 cv-1/cv-2：cv-1,cv-2
+PASS 网格 id 为 ms-1：ms-1
+PASS 选中线段时显示 Gumball
+PASS 三轴平移箭头端点可取
+PASS 三个旋转环锚点可取
+PASS 三个缩放手柄锚点可取
+PASS 旋转切向/缩放方向为屏幕单位向量
+PASS 平移箭杆命中 translate/x：{"axis":"x","kind":"translate"}
+PASS 缩放手柄命中 scale/x：{"axis":"x","kind":"scale"}
+PASS 旋转环命中 rotate/z：{"axis":"z","kind":"rotate"}
+PASS 轴尖命中 translate/x（不被缩放手柄抢走）：{"axis":"x","kind":"translate"}
+截图 /tmp/p195-01-handles.png
+PASS 点中手柄未拖动不写历史：1/1
+PASS 点中手柄未拖动不残留拖拽状态
+PASS 拖旋转环 HUD 显示「旋转」：绕 Z 旋转 76.9°（松开提交，一条撤销）
+PASS 拖拽状态为 rotate/z：{"kind":"rotate","handleAxis":"z","axis":"z","lockAxis":null,"numeric":false,"numericText":"","numericError":"","delta":[0,0,0],"angleDeg":76.87544263241747,"factor":1,"selectedIds":["cv-1"]}
+PASS 拖拽产生非零旋转角：76.87544263241747
+截图 /tmp/p195-02-rotate-drag.png
+PASS 拖旋转环后线端点离开 Y=0（朝向变化）：[[1.545862521,-1.947757467,0],[2.454137479,1.947757467,0]]
+PASS 旋转撤销标签为批量更新：批量更新几何对象
+PASS 一条 undo 还原旋转
+PASS 数值输入 HUD 提示 Enter 提交：绕 Z 旋转 90.0°｜输入角度：90°（Enter 提交 / Esc 取消）
+PASS 拖拽状态记录数值输入 90：{"kind":"rotate","handleAxis":"z","axis":"z","lockAxis":null,"numeric":true,"numericText":"90","numericError":"","delta":[0,0,0],"angleDeg":90,"factor":1,"selectedIds":["cv-1"]}
+截图 /tmp/p195-03-rotate-numeric.png
+PASS 90° 后 pt-1 到 (2,-2)：[2,-2,0]
+PASS 90° 后 pt-2 到 (2,2)：[2,2,0]
+PASS 一条 undo 还原精确旋转
+PASS 拖缩放手柄 HUD 显示「缩放」：缩放 X 1.913（松开提交，一条撤销）
+PASS 拖拽状态为 scale/x：{"kind":"scale","handleAxis":"x","axis":"x","lockAxis":null,"numeric":false,"numericText":"","numericError":"","delta":[0,0,0],"angleDeg":0,"factor":1.9127285822223512,"selectedIds":["cv-2"]}
+PASS 向外拖动比例 >1：1.9127285822223512
+截图 /tmp/p195-04-scale-drag.png
+PASS 缩放后中心仍在 x=2：[[0.087271418,6,0],[3.912728582,6,0]]
+PASS 沿线 X 向外按比例缩放：[[0.087271418,6,0],[3.912728582,6,0]]
+PASS 轴向缩放不改变 Y：[[0.087271418,6,0],[3.912728582,6,0]]
+PASS 一条 undo 还原缩放
+PASS 2 倍后 pt-3 到 (0,6)：[0,6,0]
+PASS 2 倍后 pt-4 到 (4,6)：[4,6,0]
+PASS 一条 undo 还原精确缩放
+PASS 平移 1.5 m 后 pt-1 到 (1.5,0)：[1.5,0,0]
+PASS 平移 1.5 m 后 pt-2 到 (5.5,0)：[5.5,0,0]
+PASS 一条 undo 还原精确平移
+PASS 第一次 Tab 锁定当前轴 X：移动 X 0.000 m（松开提交，一条撤销）｜轴向锁定：X
+PASS 第二次 Tab 循环到 Y：移动 Y 0.000 m（松开提交，一条撤销）｜轴向锁定：Y
+PASS 锁定后拖拽状态轴为 Y：{"kind":"translate","handleAxis":"x","axis":"y","lockAxis":"y","numeric":false,"numericText":"","numericError":"","delta":[0,2.740488538237675,0],"angleDeg":0,"factor":1,"selectedIds":["cv-1"]}
+PASS 锁定 Y 后仅 Y 分量有位移：[0,2.740488538237675,0]
+PASS 锁定 Y 后 X/Z 分量保持 0：[0,2.740488538237675,0]
+截图 /tmp/p195-05-tab-lock.png
+PASS Tab 锁定后 X 坐标未变：[[0,2.740488538,0],[4,2.740488538,0]]
+PASS Tab 锁定后只沿 Y 平移：[[0,2.740488538,0],[4,2.740488538,0]]
+PASS 两点的 pt-1 坐标随旋转变化：[1.404515003,-1.909292439,0]
+PASS 两点的 pt-2 坐标随旋转变化：[2.595484997,1.909292439,0]
+PASS 网格拖拽状态为 rotate/z：{"kind":"rotate","handleAxis":"z","axis":"z","lockAxis":null,"numeric":true,"numericText":"90","numericError":"","delta":[0,0,0],"angleDeg":90,"factor":1,"selectedIds":["ms-1"]}
+PASS 网格数值输入记录 90°：90
+PASS 网格旋转前包围盒 2×1：[2,1,1]
+PASS 网格 90° 旋转后包围盒变为 1×2（朝向变化）：[1,2,1]
+截图 /tmp/p195-06-mesh-rotate.png
+PASS 所有操作 undo 后历史深度回到基线：1/1
+CONSOLE http://127.0.0.1:5260/api/struct/state Failed to load resource: the server responded with a status of 503 (Service Unavailable)
+PASS 0 pageerror
+PASS 0 非预期 console error
+截图 /tmp/p195-07-final.png
