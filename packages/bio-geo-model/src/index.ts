@@ -7,8 +7,10 @@ export type {
   GeoObjectUpdate,
   GeoObjectUpdatePatch,
   GeoPointInput,
+  PlanarSurfaceInput,
   GeoStoreErrorCode,
   UpdateAnnotationPatch,
   UpdateLayerPatch,
+  SurfaceCurveInput,
   UpdateMeshPatch,
 } from './store.ts'

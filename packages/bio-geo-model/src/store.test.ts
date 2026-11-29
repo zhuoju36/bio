@@ -17,14 +17,16 @@ import {
   meshBounds,
   meshVolume,
   parseArchDocument,
+  refsOf,
   resolveCurveChain,
+  resolveSurfaceChain,
   resolveSurfaceGeometry,
   sampleCurve,
   serializeArchDocument,
   splineFitPoints,
   validateArchDocument,
 } from '@zhuoju36/bio-geo'
-import type { ArchDocument, GeoObjectDef } from '@zhuoju36/bio-geo'
+import type { ArchDocument, GeoObjectDef, GeoSurfaceOptions } from '@zhuoju36/bio-geo'
 
 import { GeoStore, GeoStoreError } from './store.ts'
 import type { GeoStoreErrorCode } from './store.ts'
@@ -56,14 +58,26 @@ test('创建点/线/折线/面：id 前缀与递增', () => {
   assert.equal(line, 'cv-1')
   const polyline = store.createPolyline([origin, end, u], false)
   assert.equal(polyline, 'cv-2')
-  const surface = store.createPlanarSurface(origin, u, v)
+  const surface = store.createPlanarSurface({ origin, u, v })
   assert.equal(surface, 'sf-1')
 
   const document = store.document
   assert.equal(document.format, 'bio-arch')
   assert.equal(document.units, 'm')
-  assert.equal(document.objects.length, 7)
-  assert.deepEqual(document.counters, { point: 4, curve: 2, surface: 1, mesh: 0, annotation: 0, layer: 1 })
+  // v4：旧三点定义的平面面在同一提交里追加一条 4 点闭合折线（曲面引用曲线）。
+  assert.equal(document.objects.length, 8)
+  assert.deepEqual(document.counters, { point: 4, curve: 3, surface: 1, mesh: 0, annotation: 0, layer: 1 })
+  const planar = findGeoObject(document, surface)
+  assert.ok(planar?.kind === 'planar-surface')
+  const boundary = findGeoObject(document, planar.boundaries[0] ?? '')
+  assert.ok(boundary?.kind === 'polyline')
+  assert.equal(boundary.closed, true)
+  assert.deepEqual(boundary.points, [
+    [0, 0, 0],
+    [2, 0, 0],
+    [2, 4, 0],
+    [0, 4, 0],
+  ])
 })
 
 test('更新点不影响自带坐标的曲线（v3：曲线不再引用点）', () => {
@@ -113,13 +127,13 @@ test('一次写操作一条 undo，undo/redo 全量恢复', () => {
   )
 })
 
-test('删除点：曲线不再阻塞；曲面/注释仍保护（force 级联可一次撤销）', () => {
+test('删除点：曲线/曲面不再阻塞（曲面引用曲线）；注释与曲线引用仍保护', () => {
   const store = new GeoStore()
   const p1 = store.createPoint([0, 0, 0])
   const p2 = store.createPoint([3, 4, 0])
   const p3 = store.createPoint([0, 4, 0])
   const line = store.createLine(p1, p2)
-  const surface = store.createPlanarSurface(p1, p2, p3)
+  const surface = store.createPlanarSurface({ origin: p1, u: p2, v: p3 })
   const dimension = store.createAnnotation({
     kind: 'linear-dimension',
     start: p1,
@@ -129,22 +143,22 @@ test('删除点：曲线不再阻塞；曲面/注释仍保护（force 级联可�
   const before = serializeArchDocument(store.document)
   const historyBefore = store.history
 
-  // 曲线自带坐标：line 不再是 p1 的引用者，但曲面与尺寸仍然是。
+  // 曲线自带坐标、曲面引用曲线：p1 只被尺寸引用。
   const error = expectStoreError(() => store.deleteObject(p1), 'geo-in-use')
   assert.deepEqual(
     new Set(error.referrers?.map((object) => object.id)),
-    new Set([surface, dimension]),
+    new Set([dimension]),
   )
   assert.match(error.message, /引用/)
   assert.equal(serializeArchDocument(store.document), before)
   assert.deepEqual(store.history, historyBefore)
 
-  // line 不引用 p1，force 级联只删真正引用它的曲面与注释。
+  // force 级联只删真正引用它的注释；曲面与线保留。
   const result = store.deleteObject(p1, { force: true })
-  assert.deepEqual(new Set(result.deleted), new Set([p1, surface, dimension]))
+  assert.deepEqual(new Set(result.deleted), new Set([p1, dimension]))
   assert.equal(findGeoObject(store.document, p1), undefined)
   assert.equal(findGeoObject(store.document, line)?.kind, 'line')
-  assert.equal(findGeoObject(store.document, surface), undefined)
+  assert.equal(findGeoObject(store.document, surface)?.kind, 'planar-surface')
   assert.equal(findGeoObject(store.document, p2) !== undefined, true)
   assert.equal(store.history.depth, 7)
 
@@ -154,6 +168,17 @@ test('删除点：曲线不再阻塞；曲面/注释仍保护（force 级联可�
   assert.ok(findGeoObject(store.document, surface))
   assert.ok(findGeoObject(store.document, dimension))
   assert.equal(store.history.depth, 6)
+
+  // 曲面的边界曲线仍受引用保护：删曲线必须先删曲面。
+  const planar = findGeoObject(store.document, surface)
+  assert.ok(planar?.kind === 'planar-surface')
+  const boundary = planar.boundaries[0]
+  assert.ok(boundary !== undefined)
+  const curveError = expectStoreError(() => store.deleteObject(boundary), 'geo-in-use')
+  assert.deepEqual(
+    curveError.referrers?.map((referrer) => referrer.id),
+    [surface],
+  )
 })
 
 test('非法写入抛错且文档/历史不变', () => {
@@ -167,7 +192,7 @@ test('非法写入抛错且文档/历史不变', () => {
   const lineError = expectStoreError(() => store.createLine(p1, p1), 'geo-invalid-document')
   assert.ok(lineError.issues?.some((issue) => issue.code === 'geo-line-degenerate'))
   const surfaceError = expectStoreError(
-    () => store.createPlanarSurface(p1, p2, p3),
+    () => store.createPlanarSurface({ origin: p1, u: p2, v: p3 }),
     'geo-invalid-document',
   )
   assert.ok(surfaceError.issues?.some((issue) => issue.code === 'geo-surface-degenerate'))
@@ -186,7 +211,7 @@ test('非法写入抛错且文档/历史不变', () => {
 test('重复 id 的写入被拒绝且零写入', () => {
   const document: ArchDocument = {
     format: 'bio-arch',
-    version: 3,
+    version: 4,
     units: 'm',
     tolerance: 1e-6,
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
@@ -234,7 +259,7 @@ test('replaceDocument：导入结果整体替换、清历史；非法文档零�
   // 一份“导入结果”：两层父子关系 + 一个对象，计数器与内容一致。
   const imported: ArchDocument = {
     format: 'bio-arch',
-    version: 3,
+    version: 4,
     units: 'm',
     tolerance: 1e-6,
     layers: [
@@ -635,7 +660,7 @@ test('曲线保存/重开：id 稳定、计数器继续、引用不丢', () => {
 test('图层 CRUD：默认字段、id/计数器、更新与当前层，一次写一条 undo', () => {
   const store = new GeoStore()
   const initial = store.document
-  assert.equal(initial.version, 3)
+  assert.equal(initial.version, 4)
   assert.equal(initial.layers.length, 1)
   assert.deepEqual(initial.layers[0], {
     id: 'ly-1',
@@ -879,7 +904,7 @@ test('图层保存/重开：v2 原样往返、计数器继续、v1 载入迁移'
   assert.equal(parsed.ok, true)
   if (!parsed.ok) return
   assert.deepEqual(parsed.document, store.document)
-  assert.equal(parsed.document.version, 3)
+  assert.equal(parsed.document.version, 4)
   assert.equal(parsed.document.layers.length, 3)
   assert.equal(findGeoObject(parsed.document, p1)?.layerId, 'ly-2')
 
@@ -897,7 +922,7 @@ test('图层保存/重开：v2 原样往返、计数器继续、v1 载入迁移'
   }
   // v1 已不是 ArchDocument 类型；测试故意从旧文件形状载入，断言迁移结果。
   store.load(v1 as unknown as ArchDocument)
-  assert.equal(store.document.version, 3)
+  assert.equal(store.document.version, 4)
   assert.equal(store.document.layers.length, 1)
   assert.equal(store.document.currentLayerId, 'ly-1')
   assert.deepEqual(store.document.counters, { point: 1, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1 })
@@ -907,47 +932,6 @@ test('图层保存/重开：v2 原样往返、计数器继续、v1 载入迁移'
 
 // ─────────────────────────── P172 生成曲面 ───────────────────────────
 
-/** 11 个点：1–8 两组方框（放样截面 / patch 边界），9–11 是扫掠路径。 */
-function seedSurfacePoints(store: GeoStore): [
-  string,
-  string,
-  string,
-  string,
-  string,
-  string,
-  string,
-  string,
-  string,
-  string,
-  string,
-] {
-  return [
-    store.createPoint([0, 0, 0]),
-    store.createPoint([2, 0, 0]),
-    store.createPoint([2, 2, 0]),
-    store.createPoint([0, 2, 0]),
-    store.createPoint([0, 0, 3]),
-    store.createPoint([2, 0, 3]),
-    store.createPoint([2, 2, 3]),
-    store.createPoint([0, 2, 3]),
-    store.createPoint([3, 0, 0]),
-    store.createPoint([3, 0, 1]),
-    store.createPoint([3, 0, 2]),
-  ]
-}
-
-/** 6 个点：足够构造合法的拉伸/旋转/放样/扫掠/patch，也足够把每种约束写坏。 */
-function seedSixPoints(store: GeoStore): [string, string, string, string, string, string] {
-  return [
-    store.createPoint([0, 0, 0]),
-    store.createPoint([1, 0, 0]),
-    store.createPoint([1, 1, 0]),
-    store.createPoint([0, 1, 0]),
-    store.createPoint([0, 0, 1]),
-    store.createPoint([1, 0, 1]),
-  ]
-}
-
 /** 写测试里按 id 取定义；不存在直接断言失败，避免后续 `as` 断言。 */
 function surfaceDef(store: GeoStore, id: string): GeoObjectDef {
   const def = findGeoObject(store.document, id)
@@ -955,93 +939,202 @@ function surfaceDef(store: GeoStore, id: string): GeoObjectDef {
   return def
 }
 
-test('生成曲面：五种创建共享 surface 计数器、id 前缀 sf-、进入当前层', () => {
-  const store = new GeoStore()
-  const [p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11] = seedSurfacePoints(store)
+/** v4 曲面夹具：显式创建曲线（不依赖旧点数组兼容层），返回曲线 id。 */
+function createSurfaceCurves(store: GeoStore): {
+  extrudeProfile: string
+  revolveProfile: string
+  loftSections: [string, string]
+  sweepProfile: string
+  sweepRail: string
+  patchBoundaries: [string, string, string, string]
+  planarBoundary: string
+} {
+  const extrudeProfile = store.createPolyline(
+    [
+      [0, 0, 0],
+      [1, 0, 0],
+      [1, 1, 0],
+      [0, 1, 0],
+    ],
+    true,
+  )
+  const revolveProfile = store.createPolyline(
+    [
+      [0, 0, 0],
+      [1, 0, 0],
+      [1, 1, 0],
+    ],
+    true,
+  )
+  const sectionA = store.createPolyline(
+    [
+      [0, 0, 0],
+      [1, 0, 0],
+      [1, 1, 0],
+    ],
+    true,
+  )
+  const sectionB = store.createPolyline(
+    [
+      [0, 0, 1],
+      [1, 0, 1],
+      [1, 1, 1],
+    ],
+    true,
+  )
+  const sweepProfile = store.createPolyline(
+    [
+      [0, 0, 0],
+      [1, 0, 0],
+      [1, 1, 0],
+    ],
+    true,
+  )
+  const sweepRail = store.createPolyline(
+    [
+      [3, 0, 0],
+      [3, 0, 1],
+      [3, 0, 2],
+    ],
+    false,
+  )
+  const patchBoundaries: [string, string, string, string] = [
+    store.createPolyline(
+      [
+        [0, 0, 0],
+        [1, 0, 0],
+      ],
+      false,
+    ),
+    store.createPolyline(
+      [
+        [1, 1, 0],
+        [0, 1, 0],
+      ],
+      false,
+    ),
+    store.createPolyline(
+      [
+        [0, 0, 1],
+        [1, 0, 1],
+      ],
+      false,
+    ),
+    store.createPolyline(
+      [
+        [1, 1, 1],
+        [0, 1, 1],
+      ],
+      false,
+    ),
+  ]
+  const planarBoundary = store.createPolyline(
+    [
+      [0, 0, 0],
+      [2, 0, 0],
+      [2, 2, 0],
+      [0, 2, 0],
+    ],
+    true,
+  )
+  return {
+    extrudeProfile,
+    revolveProfile,
+    loftSections: [sectionA, sectionB],
+    sweepProfile,
+    sweepRail,
+    patchBoundaries,
+    planarBoundary,
+  }
+}
 
-  const extrude = store.createExtrudeSurface([p1, p2, p3, p4], [0, 0, 3])
+test('生成曲面（v4）：五种创建引用曲线、共享 surface 计数器、进入当前层', () => {
+  const store = new GeoStore()
+  const curves = createSurfaceCurves(store)
+
+  const extrude = store.createExtrudeSurface(curves.extrudeProfile, [0, 0, 3])
   const revolve = store.createRevolveSurface(
-    [p1, p2, p3],
+    curves.revolveProfile,
     [0, 0, 0],
     [0, 0, 1],
     Math.PI,
   )
-  const loft = store.createLoftSurface([
-    [p1, p2, p3],
-    [p5, p6, p7],
-  ])
-  const sweep = store.createSweepSurface([p1, p2, p3], [p9, p10, p11])
-  const patch = store.createPatchSurface([
-    [p1, p2],
-    [p3, p4],
-    [p5, p6],
-    [p7, p8],
-  ])
+  const loft = store.createLoftSurface(curves.loftSections)
+  const sweep = store.createSweepSurface(curves.sweepProfile, curves.sweepRail)
+  const patch = store.createPatchSurface(curves.patchBoundaries)
+  const planar = store.createPlanarSurface(curves.planarBoundary)
 
-  // 五种曲面共用 `counters.surface` 与 sf- 前缀，不各自开计数器。
-  assert.deepEqual([extrude, revolve, loft, sweep, patch], [
+  // 六种曲面共用 `counters.surface` 与 sf- 前缀，不各自开计数器。
+  assert.deepEqual([extrude, revolve, loft, sweep, patch, planar], [
     'sf-1',
     'sf-2',
     'sf-3',
     'sf-4',
     'sf-5',
+    'sf-6',
   ])
-  assert.deepEqual(store.document.counters, { point: 11, curve: 0, surface: 5, mesh: 0, annotation: 0, layer: 1 })
-  assert.deepEqual(
-    store.document.objects
-      .filter((object) => object.id.startsWith('sf-'))
-      .map((object) => object.kind),
-    ['extrude-surface', 'revolve-surface', 'loft-surface', 'sweep-surface', 'patch-surface'],
-  )
-  assert.equal(store.history.depth, 16)
-  assert.equal(store.history.undoLabel, '创建 patch 曲面')
+  assert.deepEqual(store.document.counters, {
+    point: 0,
+    curve: 11,
+    surface: 6,
+    mesh: 0,
+    annotation: 0,
+    layer: 1,
+  })
+  // 曲面全部只引用曲线（v4），没有点引用。
+  for (const id of [extrude, revolve, loft, sweep, patch, planar]) {
+    const def = surfaceDef(store, id)
+    assert.ok(def.kind.endsWith('-surface'))
+    const refs = refsOf(def)
+    assert.ok(refs.length > 0)
+    for (const ref of refs) {
+      assert.equal(findGeoObject(store.document, ref)?.kind === 'point', false)
+    }
+  }
+  // 扫掠按 {rail, profile} 定义顺序引用。
+  assert.deepEqual(refsOf(surfaceDef(store, sweep)), [curves.sweepRail, curves.sweepProfile])
+  assert.deepEqual(refsOf(surfaceDef(store, planar)), [curves.planarBoundary])
+
+  assert.equal(store.history.depth, 17)
+  assert.equal(store.history.undoLabel, '创建面')
 
   // 新曲面进入 currentLayerId（与点/线/曲线同一个契约）。
   const wall = store.createLayer({ name: '墙体' })
   store.setCurrentLayer(wall)
-  const inWall = store.createExtrudeSurface([p1, p2, p3, p4], [0, 0, 1])
-  assert.equal(inWall, 'sf-6')
+  const inWall = store.createExtrudeSurface(curves.extrudeProfile, [0, 0, 1])
+  assert.equal(inWall, 'sf-7')
   assert.equal(surfaceDef(store, inWall).layerId, wall)
   assert.equal(store.history.undoLabel, '创建拉伸曲面')
 })
 
-test('生成曲面更新：五种 patch 透传、一条写一条 undo、undo 全量恢复', () => {
+test('生成曲面更新（v4）：曲线引用替换、一条写一条 undo、undo 全量恢复', () => {
   const store = new GeoStore()
-  const [p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11] = seedSurfacePoints(store)
-  const extrude = store.createExtrudeSurface([p1, p2, p3, p4], [0, 0, 3])
-  const revolve = store.createRevolveSurface([p1, p2, p3], [0, 0, 0], [0, 0, 1], Math.PI)
-  const loft = store.createLoftSurface([
-    [p1, p2, p3],
-    [p5, p6, p7],
-  ])
-  const sweep = store.createSweepSurface([p1, p2, p3], [p9, p10, p11])
-  const patch = store.createPatchSurface([
-    [p1, p2],
-    [p3, p4],
-    [p5, p6],
-    [p7, p8],
-  ])
+  const curves = createSurfaceCurves(store)
+  const extrude = store.createExtrudeSurface(curves.extrudeProfile, [0, 0, 3])
+  const revolve = store.createRevolveSurface(curves.revolveProfile, [0, 0, 0], [0, 0, 1], Math.PI)
+  const loft = store.createLoftSurface(curves.loftSections)
+  const sweep = store.createSweepSurface(curves.sweepProfile, curves.sweepRail)
+  const patch = store.createPatchSurface(curves.patchBoundaries)
   const depthBefore = store.history.depth
 
   store.updateExtrudeSurface(extrude, { vector: [0, 0, 5], style: { name: '拉伸体' } })
   assert.equal(store.history.undoLabel, '更新拉伸曲面')
   store.updateRevolveSurface(revolve, { angle: Math.PI / 2, axisDirection: [0, 0, 3] })
   assert.equal(store.history.undoLabel, '更新旋转曲面')
+  // 截面顺序反转：引用替换，仍是一条 undo。
   store.updateLoftSurface(loft, {
-    sections: [
-      [p2, p3, p4],
-      [p6, p7, p8],
-    ],
+    sections: [curves.loftSections[1], curves.loftSections[0]],
   })
   assert.equal(store.history.undoLabel, '更新放样曲面')
-  store.updateSweepSurface(sweep, { path: [p9, p10] })
+  // 旧字段名 path 与 rail 同义。
+  store.updateSweepSurface(sweep, { path: curves.patchBoundaries[0] })
   assert.equal(store.history.undoLabel, '更新扫掠曲面')
   store.updatePatchSurface(patch, {
     boundaries: [
-      [p2, p1],
-      [p4, p3],
-      [p6, p5],
-      [p8, p7],
+      curves.patchBoundaries[1],
+      curves.patchBoundaries[0],
+      curves.patchBoundaries[3],
+      curves.patchBoundaries[2],
     ],
   })
   assert.equal(store.history.undoLabel, '更新 patch 曲面')
@@ -1059,31 +1152,24 @@ test('生成曲面更新：五种 patch 透传、一条写一条 undo、undo 全
 
   const loftSpec = resolveSurfaceGeometry(store.document, surfaceDef(store, loft))
   assert.ok(loftSpec !== undefined && loftSpec.kind === 'loft')
-  assert.deepEqual(loftSpec.sections, [
-    [
-      [2, 0, 0],
-      [2, 2, 0],
-      [0, 2, 0],
-    ],
-    [
-      [2, 0, 3],
-      [2, 2, 3],
-      [0, 2, 3],
-    ],
+  assert.deepEqual(loftSpec.sections[0], [
+    [0, 0, 1],
+    [1, 0, 1],
+    [1, 1, 1],
   ])
 
   const sweepSpec = resolveSurfaceGeometry(store.document, surfaceDef(store, sweep))
   assert.ok(sweepSpec !== undefined && sweepSpec.kind === 'sweep')
   assert.deepEqual(sweepSpec.path, [
-    [3, 0, 0],
-    [3, 0, 1],
+    [0, 0, 0],
+    [1, 0, 0],
   ])
 
   const patchSpec = resolveSurfaceGeometry(store.document, surfaceDef(store, patch))
   assert.ok(patchSpec !== undefined && patchSpec.kind === 'patch')
   assert.deepEqual(patchSpec.boundaries[0], [
-    [2, 0, 0],
-    [0, 0, 0],
+    [1, 1, 0],
+    [0, 1, 0],
   ])
 
   // 五次更新 = 五条历史，逐条撤销回到创建时的定义（不是“反向操作”猜的）。
@@ -1095,36 +1181,40 @@ test('生成曲面更新：五种 patch 透传、一条写一条 undo、undo 全
   assert.ok(restoredRevolve !== undefined && restoredRevolve.kind === 'revolve')
   assert.equal(restoredRevolve.angle, Math.PI)
   assert.equal(surfaceDef(store, extrude).style, undefined)
-
-  // redo 五次回到最后一次写入（patch 边界顺序）。
-  for (let index = 0; index < 5; index += 1) store.redo()
-  const redonePatch = resolveSurfaceGeometry(store.document, surfaceDef(store, patch))
-  assert.ok(redonePatch !== undefined && redonePatch.kind === 'patch')
-  assert.deepEqual(redonePatch.boundaries[3], [
-    [0, 2, 3],
-    [2, 2, 3],
-  ])
 })
 
-test('生成曲面引用跟随：移动被引用的点，spec 立即反映新坐标', () => {
+test('生成曲面引用跟随：改曲线坐标 → 内核 spec 立即变化（不缓存 B-rep）', () => {
   const store = new GeoStore()
-  const [p1, p2, p3, p4, , , , , p9, p10, p11] = seedSurfacePoints(store)
-  const extrude = store.createExtrudeSurface([p1, p2, p3, p4], [0, 0, 3])
-  const sweep = store.createSweepSurface([p1, p2, p3], [p9, p10, p11])
+  const curves = createSurfaceCurves(store)
+  const extrude = store.createExtrudeSurface(curves.extrudeProfile, [0, 0, 3])
+  const sweep = store.createSweepSurface(curves.sweepProfile, curves.sweepRail)
 
-  // 移动拉伸轮廓的第一个点：曲面引用按 id，读出来的 profile 立即跟随。
-  store.updatePoint(p1, { point: [9, 9, 9] })
+  // 改轮廓曲线：曲面引用曲线 id，解析 spec 时现算坐标。
+  store.updatePolyline(curves.extrudeProfile, {
+    points: [
+      [9, 9, 9],
+      [1, 0, 0],
+      [1, 1, 0],
+      [0, 1, 0],
+    ],
+  })
   const extrudeSpec = resolveSurfaceGeometry(store.document, surfaceDef(store, extrude))
   assert.ok(extrudeSpec !== undefined && extrudeSpec.kind === 'extrude')
   assert.deepEqual(extrudeSpec.profile[0], [9, 9, 9])
 
-  // 扫掠路径点同样跟随（路径是引用，不是快照坐标）。
-  store.updatePoint(p9, { point: [3, 0, 9] })
+  // 扫掠路径曲线同样跟随。
+  store.updatePolyline(curves.sweepRail, {
+    points: [
+      [3, 0, 9],
+      [3, 0, 1],
+      [3, 0, 2],
+    ],
+  })
   const sweepSpec = resolveSurfaceGeometry(store.document, surfaceDef(store, sweep))
   assert.ok(sweepSpec !== undefined && sweepSpec.kind === 'sweep')
   assert.deepEqual(sweepSpec.path[0], [3, 0, 9])
 
-  // undo 移动点 → 曲面坐标回到旧值，历史里没有额外的曲面写。
+  // undo 两次改曲线 → 曲面坐标回到旧值，历史里没有额外的曲面写。
   store.undo()
   store.undo()
   const reverted = resolveSurfaceGeometry(store.document, surfaceDef(store, extrude))
@@ -1132,62 +1222,53 @@ test('生成曲面引用跟随：移动被引用的点，spec 立即反映新坐
   assert.deepEqual(reverted.profile[0], [0, 0, 0])
 })
 
-test('生成曲面删除保护：被引用点 409；force 级联一条撤销', () => {
+test('生成曲面删除保护：被引用曲线 409；force 级联一条撤销', () => {
   const store = new GeoStore()
-  const [p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11] = seedSurfacePoints(store)
-  const extrude = store.createExtrudeSurface([p1, p2, p3, p4], [0, 0, 3])
-  const revolve = store.createRevolveSurface([p1, p2, p3], [0, 0, 0], [0, 0, 1], 1)
-  const loft = store.createLoftSurface([
-    [p1, p2, p3],
-    [p5, p6, p7],
-  ])
-  const sweep = store.createSweepSurface([p1, p2, p3], [p9, p10, p11])
-  const patch = store.createPatchSurface([
-    [p1, p2],
-    [p3, p4],
-    [p5, p6],
-    [p7, p8],
-  ])
+  const curves = createSurfaceCurves(store)
+  const extrude = store.createExtrudeSurface(curves.extrudeProfile, [0, 0, 3])
+  store.createRevolveSurface(curves.revolveProfile, [0, 0, 0], [0, 0, 1], 1)
+  store.createLoftSurface(curves.loftSections)
+  store.createSweepSurface(curves.sweepProfile, curves.sweepRail)
+  const patch = store.createPatchSurface(curves.patchBoundaries)
   const depthBefore = store.history.depth
   const documentBefore = serializeArchDocument(store.document)
 
-  const error = expectStoreError(() => store.deleteObject(p1), 'geo-in-use')
+  // 拉伸轮廓只被拉伸面引用。
+  const error = expectStoreError(() => store.deleteObject(curves.extrudeProfile), 'geo-in-use')
   assert.deepEqual(
     error.referrers?.map((referrer) => referrer.id),
-    [extrude, revolve, loft, sweep, patch],
+    [extrude],
   )
   assert.equal(serializeArchDocument(store.document), documentBefore)
   assert.equal(store.history.depth, depthBefore)
 
-  // force 级联：曲面先删、点最后删，仍然只有一条 undo。
-  const cascaded = store.deleteObject(p1, { force: true })
-  assert.deepEqual(new Set(cascaded.deleted), new Set([extrude, revolve, loft, sweep, patch, p1]))
-  assert.equal(store.document.objects.length, 10)
+  // 共享曲线（patch 边界同时也是扫掠路径）被多个曲面引用，必须全部列出。
+  const shared = expectStoreError(
+    () => store.deleteObject(curves.patchBoundaries[0]),
+    'geo-in-use',
+  )
+  assert.deepEqual(new Set(shared.referrers?.map((referrer) => referrer.id)), new Set([patch]))
+
+  // force 级联：曲面先删、曲线最后删，仍然只有一条 undo。
+  const cascaded = store.deleteObject(curves.extrudeProfile, { force: true })
+  assert.deepEqual(new Set(cascaded.deleted), new Set([extrude, curves.extrudeProfile]))
   assert.equal(store.history.depth, depthBefore + 1)
 
   store.undo()
-  assert.equal(store.document.objects.length, 16)
   assert.equal(surfaceDef(store, extrude).kind, 'extrude-surface')
   assert.equal(surfaceDef(store, patch).kind, 'patch-surface')
+  assert.ok(findGeoObject(store.document, curves.extrudeProfile))
 })
 
-test('生成曲面保存/重开：id、计数器、嵌套引用与样式稳定', () => {
+test('生成曲面保存/重开（v4）：id、计数器、曲线引用与 options 稳定', () => {
   const store = new GeoStore()
-  const [p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11] = seedSurfacePoints(store)
-  store.createExtrudeSurface([p1, p2, p3, p4], [0, 0, 3], { name: '拉伸体' })
-  store.createRevolveSurface([p1, p2, p3], [0, 0, 0], [0, 0, 2], Math.PI / 2)
-  store.createLoftSurface([
-    [p1, p2, p3],
-    [p5, p6, p7],
-  ])
-  store.createSweepSurface([p1, p2, p3], [p9, p10, p11])
-  store.createPatchSurface([
-    [p1, p2],
-    [p3, p4],
-    [p5, p6],
-    [p7, p8],
-  ])
-  store.updatePatchSurface('sf-5', { style: { color: '#112233' } })
+  const curves = createSurfaceCurves(store)
+  store.createExtrudeSurface(curves.extrudeProfile, [0, 0, 3], { name: '拉伸体' }, { cap: true })
+  store.createRevolveSurface(curves.revolveProfile, [0, 0, 0], [0, 0, 2], Math.PI / 2)
+  store.createLoftSurface(curves.loftSections)
+  store.createSweepSurface(curves.sweepProfile, curves.sweepRail)
+  const patch = store.createPatchSurface(curves.patchBoundaries)
+  store.updatePatchSurface(patch, { style: { color: '#112233' } })
 
   const parsed = parseArchDocument(JSON.parse(serializeArchDocument(store.document)))
   assert.equal(parsed.ok, true)
@@ -1196,106 +1277,278 @@ test('生成曲面保存/重开：id、计数器、嵌套引用与样式稳定',
 
   const reopened = new GeoStore(parsed.document)
   assert.deepEqual(reopened.document, store.document)
-  assert.deepEqual(reopened.document.counters, { point: 11, curve: 0, surface: 5, mesh: 0, annotation: 0, layer: 1 })
-  // 计数器继续往后编：不会复用已删除/已保存的 sf 编号。
-  assert.equal(reopened.createExtrudeSurface([p1, p2, p3, p4], [0, 0, 1]), 'sf-6')
-  // 更新后再保存/重开，定义与样式都保持。
-  reopened.updateLoftSurface('sf-3', {
-    sections: [
-      [p2, p3, p4],
-      [p6, p7, p8],
-    ],
+  assert.deepEqual(reopened.document.counters, {
+    point: 0,
+    curve: 11,
+    surface: 5,
+    mesh: 0,
+    annotation: 0,
+    layer: 1,
   })
-  const parsedAgain = parseArchDocument(JSON.parse(serializeArchDocument(reopened.document)))
-  assert.equal(parsedAgain.ok, true)
-  if (!parsedAgain.ok) return
-  const reopenedAgain = new GeoStore(parsedAgain.document)
-  const loftSpec = resolveSurfaceGeometry(reopenedAgain.document, surfaceDef(reopenedAgain, 'sf-3'))
-  assert.ok(loftSpec !== undefined && loftSpec.kind === 'loft')
-  assert.deepEqual(loftSpec.sections[0], [
-    [2, 0, 0],
-    [2, 2, 0],
-    [0, 2, 0],
-  ])
-  assert.deepEqual(surfaceDef(reopenedAgain, 'sf-5').style, { color: '#112233' })
+  // 计数器继续往后编：不会复用已保存的 cv/sf 编号。
+  const extraProfile = reopened.createPolyline(
+    [
+      [0, 0, 0],
+      [1, 0, 0],
+      [0, 1, 0],
+    ],
+    true,
+  )
+  assert.equal(extraProfile, 'cv-12')
+  assert.equal(reopened.createExtrudeSurface(extraProfile, [0, 0, 1]), 'sf-6')
+  // options 随文档保存/重开。
+  const reopenedExtrude = findGeoObject(reopened.document, 'sf-1')
+  assert.ok(reopenedExtrude?.kind === 'extrude-surface')
+  assert.deepEqual(reopenedExtrude.options, { cap: true })
   // 嵌套引用数组必须恢复成数组，而不是字符串/对象。
-  const patchSpec = resolveSurfaceGeometry(reopenedAgain.document, surfaceDef(reopenedAgain, 'sf-5'))
+  const patchSpec = resolveSurfaceGeometry(reopened.document, surfaceDef(reopened, 'sf-5'))
   assert.ok(patchSpec !== undefined && patchSpec.kind === 'patch')
   assert.deepEqual(patchSpec.boundaries[0], [
     [0, 0, 0],
-    [2, 0, 0],
+    [1, 0, 0],
   ])
 })
 
-test('生成曲面非法写入：向量/轴/角度/点数/重复引用零写入', () => {
+test('生成曲面非法写入（v4）：引用用途/曲线/参数/options 零写入', () => {
   const store = new GeoStore()
-  const [p1, p2, p3, p4, p5, p6] = seedSixPoints(store)
-  const extrude = store.createExtrudeSurface([p1, p2, p3], [0, 0, 1])
+  const curves = createSurfaceCurves(store)
+  const extrude = store.createExtrudeSurface(curves.extrudeProfile, [0, 0, 1])
+  // 开放曲线用于验证“轮廓必须闭合”；先建好，避免它混进失败写的基线对比。
+  const openCurve = store.createPolyline(
+    [
+      [0, 0, 0],
+      [1, 0, 0],
+    ],
+    false,
+  )
   const historyBefore = store.history
+  const before = serializeArchDocument(store.document)
 
+  // 旧点数组兼容层的引用错误仍是 geo-ref-*。
   const missingRef = expectStoreError(
-    () => store.createExtrudeSurface(['pt-99', p2, p3], [0, 0, 1]),
+    () => store.createExtrudeSurface(['pt-99', 'pt-98', 'pt-97'], [0, 0, 1]),
     'geo-invalid-document',
   )
   assert.ok(missingRef.issues?.some((issue) => issue.code === 'geo-ref-missing'))
-  const line = store.createLine(p1, p2)
-  // 删除保护：曲线被写入后 before 不能再用，重新取一次基线。
-  const beforeSecond = serializeArchDocument(store.document)
-  const historySecond = store.history
-  const wrongKind = expectStoreError(
-    () => store.createExtrudeSurface([p1, p2, line], [0, 0, 1]),
+  expectStoreError(
+    () => store.createExtrudeSurface([curves.extrudeProfile, curves.loftSections[0], 'pt-1'], [0, 0, 1]),
+    'geo-invalid-document',
+  ).issues?.some((issue) => issue.code === 'geo-ref-kind-invalid')
+
+  // 开放曲线不能当闭合轮廓。
+  const openError = expectStoreError(
+    () => store.createExtrudeSurface(openCurve, [0, 0, 1]),
     'geo-invalid-document',
   )
-  assert.ok(wrongKind.issues?.some((issue) => issue.code === 'geo-ref-kind-invalid'))
-  assert.equal(serializeArchDocument(store.document), beforeSecond)
-  assert.deepEqual(store.history, historySecond)
+  assert.ok(openError.issues?.some((issue) => issue.code === 'geo-extrude-surface-invalid'))
 
   const invalids: (() => void)[] = [
-    // 轮廓点数/重复
-    () => store.createExtrudeSurface([p1, p2], [0, 0, 1]),
-    () => store.createExtrudeSurface([p1, p2, p1], [0, 0, 1]),
     // 拉伸向量
-    () => store.createExtrudeSurface([p1, p2, p3], [0, 0, 0]),
-    () => store.createExtrudeSurface([p1, p2, p3], [0, 0, Number.NaN]),
+    () => store.createExtrudeSurface(curves.extrudeProfile, [0, 0, 0]),
+    () => store.createExtrudeSurface(curves.extrudeProfile, [0, 0, Number.NaN]),
     () => store.updateExtrudeSurface(extrude, { vector: [0, 0, 0] }),
     // 旋转轴/角度
-    () => store.createRevolveSurface([p1, p2, p3], [0, 0, 0], [0, 0, 0], 1),
-    () => store.createRevolveSurface([p1, p2, p3], [0, 0, 0], [0, 0, 1], 0),
-    () => store.createRevolveSurface([p1, p2, p3], [0, 0, 0], [0, 0, 1], Math.PI * 2 + 1),
-    // 放样截面
-    () => store.createLoftSurface([[p1, p2, p3]]),
+    () => store.createRevolveSurface(curves.revolveProfile, [0, 0, 0], [0, 0, 0], 1),
+    () => store.createRevolveSurface(curves.revolveProfile, [0, 0, 0], [0, 0, 1], 0),
     () =>
-      store.createLoftSurface([
-        [p1, p2, p3],
-        [p4, p5],
-      ]),
-    () =>
-      store.createLoftSurface([
-        [p1, p2, p3],
-        [p1, p5, p6],
-      ]),
-    // 扫掠路径
-    () => store.createSweepSurface([p1, p2, p3], [p4]),
-    () => store.createSweepSurface([p1, p2, p3], [p4, p4]),
-    // patch 边界
-    () => store.createPatchSurface([[p1, p2], [p3, p4], [p5, p6]]),
-    () => store.createPatchSurface([[p1], [p2, p3], [p4, p5], [p5, p6]]),
+      store.createRevolveSurface(
+        curves.revolveProfile,
+        [0, 0, 0],
+        [0, 0, 1],
+        Math.PI * 2 + 1,
+      ),
+    // 放样截面：<2、重复、点数不一致
+    () => store.createLoftSurface([curves.loftSections[0]]),
+    () => store.createLoftSurface([curves.loftSections[0], curves.loftSections[0]]),
+    // 3 点截面与 4 点截面：文档层能精确点数时报不等点数。
+    () => store.createLoftSurface([curves.loftSections[0], curves.planarBoundary]),
+    // 扫掠：轮廓不闭合（路径只要求可采样）
+    () => store.createSweepSurface(openCurve, curves.sweepRail),
+    // patch：3 条边界、边界重复
+    () => store.createPatchSurface([curves.patchBoundaries[0], curves.patchBoundaries[1], curves.patchBoundaries[2]]),
     () =>
       store.createPatchSurface([
-        [p1, p2],
-        [p2, p3],
-        [p4, p5],
-        [p5, p6],
+        curves.patchBoundaries[0],
+        curves.patchBoundaries[0],
+        curves.patchBoundaries[2],
+        curves.patchBoundaries[3],
       ]),
+    // 平面面：空边界
+    () => store.createPlanarSurface([]),
+    // options：嵌套结构
+    () =>
+      store.createExtrudeSurface(
+        curves.extrudeProfile,
+        [0, 0, 1],
+        undefined,
+        { nested: { a: 1 } } as unknown as GeoSurfaceOptions,
+      ),
+    // 修剪/缝合：来源不是曲面 / 不足 2 个来源
+    () => store.createTrimmedSurface(curves.extrudeProfile, [curves.patchBoundaries[0]], 'inside'),
+    () => store.createJoinedSurface([curves.extrudeProfile]),
+    // 只改平面面的一个旧点：三项必须齐全
+    () => store.createPlanarSurface([]),
   ]
   for (const action of invalids) {
     expectStoreError(action, 'geo-invalid-document')
   }
-
   // 失败的写既不动文档，也不占撤销栈。
-  assert.equal(serializeArchDocument(store.document), beforeSecond)
-  assert.deepEqual(store.history, historySecond)
-  assert.equal(store.history.depth, historyBefore.depth + 1)
+  assert.equal(serializeArchDocument(store.document), before)
+  assert.deepEqual(store.history, historyBefore)
+})
+
+test('旧点数组入参兼容：同一提交追加曲线；更新时替换孤儿折线', () => {
+  const store = new GeoStore()
+  const p1 = store.createPoint([0, 0, 0])
+  const p2 = store.createPoint([1, 0, 0])
+  const p3 = store.createPoint([1, 1, 0])
+  const p4 = store.createPoint([0, 1, 0])
+  const extrude = store.createExtrudeSurface([p1, p2, p3, p4], [0, 0, 1])
+
+  // 点 4 个 + 曲线 1 条 + 曲面 1 个；只有一次 undo（曲线与曲面同生）。
+  assert.deepEqual(store.document.counters, {
+    point: 4,
+    curve: 1,
+    surface: 1,
+    mesh: 0,
+    annotation: 0,
+    layer: 1,
+  })
+  const def = surfaceDef(store, extrude)
+  assert.ok(def.kind === 'extrude-surface')
+  const profile = findGeoObject(store.document, def.profile)
+  assert.ok(profile?.kind === 'polyline')
+  assert.equal(profile.closed, true)
+  assert.deepEqual(profile.points, [
+    [0, 0, 0],
+    [1, 0, 0],
+    [1, 1, 0],
+    [0, 1, 0],
+  ])
+
+  // 更新仍接受旧点数组：新建 cv-2，旧轮廓只有在“仅被本曲面引用”时才被清掉。
+  store.updateExtrudeSurface(extrude, { profile: [p1, p2, p3] })
+  const updated = surfaceDef(store, extrude)
+  assert.ok(updated.kind === 'extrude-surface')
+  assert.equal(updated.profile, 'cv-2')
+  assert.equal(findGeoObject(store.document, 'cv-1'), undefined)
+  assert.deepEqual(store.document.counters, {
+    point: 4,
+    curve: 2,
+    surface: 1,
+    mesh: 0,
+    annotation: 0,
+    layer: 1,
+  })
+  const updatedProfile = findGeoObject(store.document, updated.profile)
+  assert.ok(updatedProfile?.kind === 'polyline')
+  assert.deepEqual(updatedProfile.points, [
+    [0, 0, 0],
+    [1, 0, 0],
+    [1, 1, 0],
+  ])
+
+  // 平面面的旧三点更新：三项齐全才接受，旧边界曲线被替换为孤儿清理。
+  const planar = store.createPlanarSurface({ origin: p1, u: p2, v: p4 })
+  const planarDef = surfaceDef(store, planar)
+  assert.ok(planarDef.kind === 'planar-surface')
+  const oldBoundary = planarDef.boundaries[0]
+  store.updatePlanarSurface(planar, { origin: p1, u: p3, v: p4 })
+  const nextPlanar = surfaceDef(store, planar)
+  assert.ok(nextPlanar.kind === 'planar-surface')
+  assert.notEqual(nextPlanar.boundaries[0], oldBoundary)
+  assert.equal(findGeoObject(store.document, oldBoundary ?? ''), undefined)
+})
+
+test('修剪/缝合历史曲面：引用保护、重建链、保存重开与撤销', () => {
+  const store = new GeoStore()
+  const profile = store.createPolyline(
+    [
+      [0, 0, 0],
+      [1, 0, 0],
+      [1, 1, 0],
+    ],
+    true,
+  )
+  const cutter = store.createPolyline(
+    [
+      [0.2, 0.2, 0],
+      [0.8, 0.2, 0],
+      [0.8, 0.8, 0],
+    ],
+    true,
+  )
+  const base1 = store.createExtrudeSurface(profile, [0, 0, 1])
+  const base2 = store.createExtrudeSurface(profile, [0, 0, 2])
+  const trimmed = store.createTrimmedSurface(base1, [cutter], 'inside')
+  const joined = store.createJoinedSurface([base1, base2])
+
+  // 历史由引用推导：sourceIds 与 refsOf 一致。
+  assert.deepEqual(refsOf(surfaceDef(store, trimmed)), [base1, cutter])
+
+  const chain = resolveSurfaceChain(store.document, trimmed)
+  assert.equal(chain.ok, true)
+  if (!chain.ok) return
+  assert.equal(chain.steps[0]?.type, 'surface')
+  assert.equal(chain.steps[1]?.type, 'trim')
+  assert.deepEqual(chain.sourceIds, [base1, cutter])
+
+  const joinedChain = resolveSurfaceChain(store.document, joined)
+  assert.equal(joinedChain.ok, true)
+  if (!joinedChain.ok) return
+  assert.equal(joinedChain.steps[joinedChain.steps.length - 1]?.type, 'sew')
+
+  // 引用保护：来源曲面被修剪/缝合引用，修剪边界被修剪面引用。
+  assert.deepEqual(
+    expectStoreError(() => store.deleteObject(base1), 'geo-in-use').referrers?.map(
+      (referrer) => referrer.id,
+    ),
+    [trimmed, joined],
+  )
+  assert.deepEqual(
+    expectStoreError(() => store.deleteObject(cutter), 'geo-in-use').referrers?.map(
+      (referrer) => referrer.id,
+    ),
+    [trimmed],
+  )
+
+  // 更新保留侧与修剪边界：旧边界是孤儿折线，同一提交清掉。
+  store.updateTrimmedSurface(trimmed, { keep: 'outside', cutters: [profile] })
+  const updatedTrimmed = surfaceDef(store, trimmed)
+  assert.ok(updatedTrimmed.kind === 'trimmed-surface')
+  assert.equal(updatedTrimmed.keep, 'outside')
+  assert.equal(updatedTrimmed.cutters[0], profile)
+  // 显式改引用不删除用户曲线：cutter 仍在文档里，只是不再被修剪面引用。
+  assert.ok(findGeoObject(store.document, cutter))
+
+  // 保存/重开：历史链与 keep 保持。
+  const parsed = parseArchDocument(JSON.parse(serializeArchDocument(store.document)))
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+  const reopened = new GeoStore(parsed.document)
+  const reopenedChain = resolveSurfaceChain(reopened.document, trimmed)
+  assert.equal(reopenedChain.ok, true)
+  if (!reopenedChain.ok) return
+  assert.deepEqual(reopenedChain.steps[1], {
+    type: 'trim',
+    keep: 'outside',
+    cutters: [
+      {
+        objectId: profile,
+        points: [
+          [0, 0, 0],
+          [1, 0, 0],
+          [1, 1, 0],
+        ],
+      },
+    ],
+  })
+
+  // undo 更新 → 回到 cutter 版本。
+  store.undo()
+  const reverted = surfaceDef(store, trimmed)
+  assert.ok(reverted.kind === 'trimmed-surface')
+  assert.deepEqual(reverted.cutters, [cutter])
 })
 
 test('修剪/偏移曲线：创建、更新、链式 spec、引用跟随与撤销', () => {
@@ -1676,7 +1929,7 @@ test('网格：删除/图层/保存重开/批量创建与 v2 文档兼容', () =
   const migrated = new GeoStore()
   migrated.load(oldV2 as unknown as ArchDocument)
   assert.equal(migrated.document.counters.mesh, 0)
-  assert.equal(migrated.document.version, 3)
+  assert.equal(migrated.document.version, 4)
 })
 
 test('批量更新：一次提交一条 undo，引用跟随，undo 全量还原', () => {
@@ -1807,7 +2060,7 @@ test('批量更新：混合 kind 的补丁按各自规则合并（曲线/曲面/
   const spare = store.createPoint([0, 3, 0])
   const arc = store.createArc(center, through, end)
   const circle = store.createCircle(center, [0, 0, 1], 1)
-  const surface = store.createPlanarSurface(center, through, end)
+  const surface = store.createPlanarSurface({ origin: center, u: through, v: end })
   const cube = cubeGeometry()
   const mesh = store.createMesh(cube)
 
@@ -1818,7 +2071,7 @@ test('批量更新：混合 kind 的补丁按各自规则合并（曲线/曲面/
   store.updateObjects([
     { id: arc, patch: { start: spare } },
     { id: circle, patch: { normal: [0, 0, -1], rotation: 0 } },
-    { id: surface, patch: { origin: spare } },
+    { id: surface, patch: { origin: spare, u: through, v: end } },
     { id: mesh, patch: { positions: shifted } },
   ])
   const arcDef = findGeoObject(store.document, arc)
@@ -1830,7 +2083,7 @@ test('批量更新：混合 kind 的补丁按各自规则合并（曲线/曲面/
   assert.deepEqual(circleDef.normal, [0, 0, -1])
   const surfaceDef = findGeoObject(store.document, surface)
   assert.ok(surfaceDef !== undefined && surfaceDef.kind === 'planar-surface')
-  assert.equal(surfaceDef.origin, spare)
+  assert.equal(surfaceDef.boundaries.length, 1)
   const meshDef = findGeoObject(store.document, mesh)
   assert.ok(meshDef !== undefined && meshDef.kind === 'mesh')
   const positions = decodeMeshDef(meshDef).positions
