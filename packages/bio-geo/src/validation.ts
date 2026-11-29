@@ -42,7 +42,11 @@ export const GEO_ISSUE_CODES = [
   'geo-style-invalid',
   'geo-ref-missing',
   'geo-ref-kind-invalid',
+  /** 直线端点不是合法 Vec3（字段形状错误，v3 曲线自带坐标）。 */
+  'geo-line-invalid',
   'geo-line-degenerate',
+  /** 折线的坐标数组/closed 形状错误（v3 曲线自带坐标）。 */
+  'geo-polyline-invalid',
   'geo-polyline-too-short',
   'geo-polyline-duplicate-point',
   'geo-surface-degenerate',
@@ -69,6 +73,12 @@ export const GEO_ISSUE_CODES = [
    * 引用缺失/类型不符仍复用 `geo-ref-missing` / `geo-ref-kind-invalid`。
    */
   'geo-annotation-invalid',
+  /**
+   * v1/v2 → v3 迁移失败：曲线引用的点对象不存在/不是 point（P231）。
+   * 只由 `parseArchDocument` 产生——源文档可能本身就是坏的，必须报出可定位的
+   * 对象与字段，而不是让迁移静默丢几何。
+   */
+  'geo-migrate-missing-point',
 ] as const
 
 export type GeoIssueCode = (typeof GEO_ISSUE_CODES)[number]
@@ -212,17 +222,19 @@ interface RefCheck {
   objectId: GeoObjectId | undefined
 }
 
+/** v3 曲线自带坐标：直线退化判定直接用两个 Vec3 的距离。 */
 interface LineCheck {
-  start: GeoObjectId
-  end: GeoObjectId
+  start: Vec3
+  end: Vec3
   path: string
   objectId: GeoObjectId | undefined
 }
 
+/** v3 三点弧自带坐标：共线判定直接在三元组上做。 */
 interface ArcCheck {
-  start: GeoObjectId
-  through: GeoObjectId
-  end: GeoObjectId
+  start: Vec3
+  through: Vec3
+  end: Vec3
   path: string
   objectId: GeoObjectId | undefined
 }
@@ -294,6 +306,38 @@ function readRef(
     return undefined
   }
   return value
+}
+
+/**
+ * 曲线自带的点坐标（P231/v3）：必须是三个有限数字组成的 `Vec3`。
+ *
+ * 与点引用不同，这里不再允许字符串 id：内部存储的曲线一律是坐标；旧客户端的
+ * 点 id 输入由 store/HTTP 层先解析成坐标，校验器只认识最终格式。
+ */
+function readCurvePoint(
+  value: unknown,
+  path: string,
+  code: GeoIssueCode,
+  issues: GeoIssue[],
+  objectId: GeoObjectId | undefined,
+  label: string,
+): Vec3 | undefined {
+  if (!isVec3(value)) {
+    pushIssue(
+      issues,
+      code,
+      `${label} 必须是三个有限数字组成的坐标 [x, y, z]（v3 曲线自带坐标，不再引用点对象）`,
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  return value
+}
+
+/** 容差内两点重合：曲线内部不允许连续/任意重复坐标（与旧“重复点引用”同口径）。 */
+function samePoint(a: Vec3, b: Vec3, tolerance: number): boolean {
+  return distance(a, b) <= tolerance
 }
 
 /**
@@ -664,8 +708,8 @@ function validateNurbsCurveObject(
   raw: Record<string, unknown>,
   path: string,
   objectId: GeoObjectId | undefined,
-  collection: ObjectCollection,
   issues: GeoIssue[],
+  tolerance: number,
 ): void {
   const code: GeoIssueCode = 'geo-nurbs-curve-invalid'
   const degree = readNurbsDegree(raw['degree'], `${path}.degree`, objectId, issues)
@@ -676,7 +720,7 @@ function validateNurbsCurveObject(
     pushIssue(
       issues,
       code,
-      'nurbs-curve.controlPoints 必须是极点引用数组（controlPoints[i] = point id）',
+      'nurbs-curve.controlPoints 必须是极点坐标数组（Vec3[]；v3 曲线自带坐标）',
       `${path}.controlPoints`,
       objectId,
     )
@@ -691,25 +735,29 @@ function validateNurbsCurveObject(
         objectId,
       )
     }
-    const seenPoles = new Set<GeoObjectId>()
+    const seenPoles: Vec3[] = []
     for (let index = 0; index < controlValue.length; index += 1) {
-      const ref = readRef(controlValue[index], `${path}.controlPoints[${index}]`, issues, objectId)
-      if (ref === undefined) continue
-      collection.refChecks.push({
-        ref,
-        path: `${path}.controlPoints[${index}]`,
+      const pole = readCurvePoint(
+        controlValue[index],
+        `${path}.controlPoints[${index}]`,
+        code,
+        issues,
         objectId,
-      })
-      if (seenPoles.has(ref)) {
+        `nurbs-curve.controlPoints[${index}]`,
+      )
+      if (pole === undefined) continue
+      const duplicate = seenPoles.find((candidate) => samePoint(candidate, pole, tolerance))
+      if (duplicate !== undefined) {
         pushIssue(
           issues,
           code,
-          `NURBS 极点 ${ref} 重复引用；同一极点只能出现一次（周期/闭合由 periodic + 首尾重数表达，不是复制首点）`,
+          `NURBS 极点 [${duplicate.join(', ')}] 重复；同一极点只能出现一次` +
+            '（周期/闭合由 periodic + 首尾重数表达，不是复制首点）',
           `${path}.controlPoints[${index}]`,
           objectId,
         )
       } else {
-        seenPoles.add(ref)
+        seenPoles.push(pole)
       }
     }
   }
@@ -1465,10 +1513,23 @@ function collectObjects(
         break
       }
       case 'line': {
-        const start = readRef(raw['start'], `${path}.start`, issues, id)
-        const end = readRef(raw['end'], `${path}.end`, issues, id)
-        if (start !== undefined) collection.refChecks.push({ ref: start, path: `${path}.start`, objectId: id })
-        if (end !== undefined) collection.refChecks.push({ ref: end, path: `${path}.end`, objectId: id })
+        // v3：端点自带坐标；形状错误逐项报，退化判定在 validateGeometry 里做。
+        const start = readCurvePoint(
+          raw['start'],
+          `${path}.start`,
+          'geo-line-invalid',
+          issues,
+          id,
+          'line.start',
+        )
+        const end = readCurvePoint(
+          raw['end'],
+          `${path}.end`,
+          'geo-line-invalid',
+          issues,
+          id,
+          'line.end',
+        )
         if (start !== undefined && end !== undefined) {
           collection.lineChecks.push({ start, end, path, objectId: id })
         }
@@ -1478,10 +1539,16 @@ function collectObjects(
         const pointsValue = raw['points']
         const closedValue = raw['closed']
         if (typeof closedValue !== 'boolean') {
-          pushIssue(issues, 'geo-objects-invalid', 'polyline.closed 必须是布尔值', `${path}.closed`, id)
+          pushIssue(issues, 'geo-polyline-invalid', 'polyline.closed 必须是布尔值', `${path}.closed`, id)
         }
         if (!Array.isArray(pointsValue)) {
-          pushIssue(issues, 'geo-objects-invalid', 'polyline.points 必须是点引用数组', `${path}.points`, id)
+          pushIssue(
+            issues,
+            'geo-polyline-invalid',
+            'polyline.points 必须是坐标数组（Vec3[]；v3 折线自带坐标）',
+            `${path}.points`,
+            id,
+          )
         } else {
           if (pointsValue.length < 2) {
             pushIssue(
@@ -1492,8 +1559,7 @@ function collectObjects(
               id,
             )
           } else if (closedValue === true && pointsValue.length < 3) {
-            // M1a 允许 2 点闭合折线，但“闭合”意味着首尾相接，2 点只会原路折返，
-            // 没有周长之外的面/边界语义，M2 起收紧为至少 3 点。
+            // “闭合”意味着首尾相接，2 点只会原路折返，没有周长之外的面/边界语义。
             pushIssue(
               issues,
               'geo-polyline-too-short',
@@ -1502,40 +1568,35 @@ function collectObjects(
               id,
             )
           }
-          const seenRefs = new Set<GeoObjectId>()
+          const seen: Vec3[] = []
           for (let pointIndex = 0; pointIndex < pointsValue.length; pointIndex += 1) {
-            const ref = readRef(
+            const point = readCurvePoint(
               pointsValue[pointIndex],
               `${path}.points[${pointIndex}]`,
+              'geo-polyline-invalid',
               issues,
               id,
+              `polyline.points[${pointIndex}]`,
             )
-            if (ref === undefined) continue
-            collection.refChecks.push({
-              ref,
-              path: `${path}.points[${pointIndex}]`,
-              objectId: id,
-            })
-            if (seenRefs.has(ref)) {
+            if (point === undefined) continue
+            const duplicate = seen.find((candidate) => samePoint(candidate, point, tolerance))
+            if (duplicate !== undefined) {
               pushIssue(
                 issues,
                 'geo-polyline-duplicate-point',
-                `折线点 ${ref} 重复（closed 时首尾自动闭合，不要在 points 里重复第一个点）`,
+                `折线点 [${duplicate.join(', ')}] 重复（closed 时首尾自动闭合，不要在 points 里重复第一个点）`,
                 `${path}.points[${pointIndex}]`,
                 id,
               )
             } else {
-              seenRefs.add(ref)
+              seen.push(point)
             }
           }
         }
         break
       }
       case 'circle': {
-        const center = readRef(raw['center'], `${path}.center`, issues, id)
-        if (center !== undefined) {
-          collection.refChecks.push({ ref: center, path: `${path}.center`, objectId: id })
-        }
+        readCurvePoint(raw['center'], `${path}.center`, 'geo-circle-invalid', issues, id, 'circle.center')
         readNormal(raw['normal'], `${path}.normal`, 'geo-circle-invalid', issues, id, tolerance, 'circle')
         readPositiveLength(
           raw['radius'],
@@ -1549,35 +1610,52 @@ function collectObjects(
         break
       }
       case 'arc': {
-        const start = readRef(raw['start'], `${path}.start`, issues, id)
-        const through = readRef(raw['through'], `${path}.through`, issues, id)
-        const end = readRef(raw['end'], `${path}.end`, issues, id)
-        if (start !== undefined) collection.refChecks.push({ ref: start, path: `${path}.start`, objectId: id })
-        if (through !== undefined) {
-          collection.refChecks.push({ ref: through, path: `${path}.through`, objectId: id })
-        }
-        if (end !== undefined) collection.refChecks.push({ ref: end, path: `${path}.end`, objectId: id })
+        const start = readCurvePoint(
+          raw['start'],
+          `${path}.start`,
+          'geo-arc-invalid',
+          issues,
+          id,
+          'arc.start',
+        )
+        const through = readCurvePoint(
+          raw['through'],
+          `${path}.through`,
+          'geo-arc-invalid',
+          issues,
+          id,
+          'arc.through',
+        )
+        const end = readCurvePoint(
+          raw['end'],
+          `${path}.end`,
+          'geo-arc-invalid',
+          issues,
+          id,
+          'arc.end',
+        )
         if (start !== undefined && through !== undefined && end !== undefined) {
-          if (start === through || start === end || through === end) {
+          if (
+            samePoint(start, through, tolerance) ||
+            samePoint(start, end, tolerance) ||
+            samePoint(through, end, tolerance)
+          ) {
             pushIssue(
               issues,
               'geo-arc-invalid',
-              '三点弧的 start / through / end 不能引用同一个点',
+              '三点弧的 start / through / end 在容差内重合，定不出圆弧',
               `${path}`,
               id,
             )
           } else {
-            // 共线判定需要坐标，留到第二轮；这里只收齐引用。
+            // 共线判定在 validateGeometry 里做（需要完整三元组）。
             collection.arcChecks.push({ start, through, end, path, objectId: id })
           }
         }
         break
       }
       case 'ellipse': {
-        const center = readRef(raw['center'], `${path}.center`, issues, id)
-        if (center !== undefined) {
-          collection.refChecks.push({ ref: center, path: `${path}.center`, objectId: id })
-        }
+        readCurvePoint(raw['center'], `${path}.center`, 'geo-ellipse-invalid', issues, id, 'ellipse.center')
         readNormal(raw['normal'], `${path}.normal`, 'geo-ellipse-invalid', issues, id, tolerance, 'ellipse')
         const major = readPositiveLength(
           raw['majorRadius'],
@@ -1624,7 +1702,13 @@ function collectObjects(
           pushIssue(issues, 'geo-spline-invalid', 'spline.closed 必须是布尔值', `${path}.closed`, id)
         }
         if (!Array.isArray(fitValue)) {
-          pushIssue(issues, 'geo-spline-invalid', 'spline.fitPoints 必须是点引用数组', `${path}.fitPoints`, id)
+          pushIssue(
+            issues,
+            'geo-spline-invalid',
+            'spline.fitPoints 必须是坐标数组（Vec3[]；v3 样条自带坐标）',
+            `${path}.fitPoints`,
+            id,
+          )
         } else {
           if (fitValue.length < 2) {
             pushIssue(
@@ -1643,30 +1727,28 @@ function collectObjects(
               id,
             )
           }
-          const seenRefs = new Set<GeoObjectId>()
+          const seen: Vec3[] = []
           for (let pointIndex = 0; pointIndex < fitValue.length; pointIndex += 1) {
-            const ref = readRef(
+            const point = readCurvePoint(
               fitValue[pointIndex],
               `${path}.fitPoints[${pointIndex}]`,
+              'geo-spline-invalid',
               issues,
               id,
+              `spline.fitPoints[${pointIndex}]`,
             )
-            if (ref === undefined) continue
-            collection.refChecks.push({
-              ref,
-              path: `${path}.fitPoints[${pointIndex}]`,
-              objectId: id,
-            })
-            if (seenRefs.has(ref)) {
+            if (point === undefined) continue
+            const duplicate = seen.find((candidate) => samePoint(candidate, point, tolerance))
+            if (duplicate !== undefined) {
               pushIssue(
                 issues,
                 'geo-spline-invalid',
-                `样条拟合点 ${ref} 重复（closed 时首尾自动相接，不要在 fitPoints 里重复第一个点）`,
+                `样条拟合点 [${duplicate.join(', ')}] 重复（closed 时首尾自动相接，不要在 fitPoints 里重复第一个点）`,
                 `${path}.fitPoints[${pointIndex}]`,
                 id,
               )
             } else {
-              seenRefs.add(ref)
+              seen.push(point)
             }
           }
         }
@@ -2058,7 +2140,7 @@ function collectObjects(
         break
       }
       case 'nurbs-curve': {
-        validateNurbsCurveObject(raw, path, id, collection, issues)
+        validateNurbsCurveObject(raw, path, id, issues, tolerance)
         break
       }
     }
@@ -2205,14 +2287,8 @@ function distance(a: Vec3, b: Vec3): number {
 
 function validateGeometry(collection: ObjectCollection, tolerance: number, issues: GeoIssue[]): void {
   for (const check of collection.lineChecks) {
-    if (check.start === check.end) {
-      pushIssue(issues, 'geo-line-degenerate', '线的起点和终点不能是同一个点', check.path, check.objectId)
-      continue
-    }
-    const start = collection.points.get(check.start)
-    const end = collection.points.get(check.end)
-    if (start === undefined || end === undefined) continue
-    const length = distance(start, end)
+    // v3：两端点坐标直接可用，不再依赖 point 对象是否存在。
+    const length = distance(check.start, check.end)
     if (length <= tolerance) {
       pushIssue(
         issues,
@@ -2225,10 +2301,7 @@ function validateGeometry(collection: ObjectCollection, tolerance: number, issue
   }
 
   for (const check of collection.arcChecks) {
-    const start = collection.points.get(check.start)
-    const through = collection.points.get(check.through)
-    const end = collection.points.get(check.end)
-    if (start === undefined || through === undefined || end === undefined) continue
+    const { start, through, end } = check
     const cross = crossLength(vectorBetween(start, through), vectorBetween(start, end))
     // 边长做尺度化：1 μm 的弧与 100 m 的弧不能用同一个绝对面积阈值判退化。
     const scale = Math.max(distance(start, through), distance(through, end), distance(start, end), 1)
@@ -2289,15 +2362,15 @@ function validateDocument(value: unknown): GeoIssue[] {
   const version = value['version']
   if (version === undefined) {
     pushIssue(issues, 'geo-document-invalid', '缺少 version 字段', 'version')
-  } else if (version !== 2) {
+  } else if (version !== 3) {
     pushIssue(
       issues,
       'geo-version-unsupported',
-      `不支持的文档版本：${String(version)}（只支持 2；v1 文档请经 parseArchDocument 迁移）`,
+      `不支持的文档版本：${String(version)}（只支持 3；v1/v2 文档请经 parseArchDocument 迁移）`,
       'version',
     )
-    // 版本不是 2 时 v2 的图层/对象归属结构都不适用，继续检查只会产生
-    // “缺少 layers / layerId”的噪声，掩盖真正该做的事（迁移或升级客户端）。
+    // 版本不是 3 时 v2/v3 的图层/对象结构都不适用，继续检查只会产生
+    // “缺少 layers / layerId / 曲线缺坐标”的噪声，掩盖真正该做的事（迁移或升级客户端）。
     return issues
   }
 

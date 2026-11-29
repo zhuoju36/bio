@@ -59,7 +59,7 @@ const DEFAULT_LAYER: LayerDef = {
 function validDocument(): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 2,
+    version: 3,
     layers: [{ ...DEFAULT_LAYER }],
     currentLayerId: 'ly-1',
     units: 'm',
@@ -71,8 +71,15 @@ function validDocument(): ArchDocument {
       { kind: 'point', id: 'pt-4', layerId: 'ly-1', point: [3, 4, 3] },
       { kind: 'point', id: 'pt-5', layerId: 'ly-1', point: [2, 0, 0] },
       { kind: 'point', id: 'pt-6', layerId: 'ly-1', point: [0, 4, 0] },
-      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: 'pt-2' },
-      { kind: 'polyline', id: 'cv-2', layerId: 'ly-1', points: ['pt-1', 'pt-2', 'pt-4'], closed: false },
+      // P231/v3：曲线自带坐标，不再引用上面的点对象（点保留给曲面/注释）。
+      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [3, 4, 0] },
+      {
+        kind: 'polyline',
+        id: 'cv-2',
+        layerId: 'ly-1',
+        points: [[0, 0, 0], [3, 4, 0], [3, 4, 3]],
+        closed: false,
+      },
       { kind: 'planar-surface', id: 'sf-1', layerId: 'ly-1', origin: 'pt-1', u: 'pt-5', v: 'pt-6' },
     ],
     counters: { point: 6, curve: 2, surface: 1, mesh: 0, annotation: 0, layer: 1 },
@@ -94,7 +101,7 @@ function withObjects(objects: readonly unknown[]): unknown {
 function curveDocument(): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 2,
+    version: 3,
     layers: [{ ...DEFAULT_LAYER }],
     currentLayerId: 'ly-1',
     units: 'm',
@@ -107,18 +114,31 @@ function curveDocument(): ArchDocument {
       { kind: 'point', id: 'pt-5', layerId: 'ly-1', point: [2, 1, 0] },
       { kind: 'point', id: 'pt-6', layerId: 'ly-1', point: [3, 1, 0] },
       { kind: 'point', id: 'pt-7', layerId: 'ly-1', point: [4, 1, 0] },
-      { kind: 'circle', id: 'cv-1', layerId: 'ly-1', center: 'pt-1', normal: [0, 0, 2], radius: 2 },
-      { kind: 'arc', id: 'cv-2', layerId: 'ly-1', start: 'pt-2', through: 'pt-3', end: 'pt-4' },
+      { kind: 'circle', id: 'cv-1', layerId: 'ly-1', center: [0, 0, 0], normal: [0, 0, 2], radius: 2 },
+      {
+        kind: 'arc',
+        id: 'cv-2',
+        layerId: 'ly-1',
+        start: [1, 0, 0],
+        through: [0, 1, 0],
+        end: [-1, 0, 0],
+      },
       {
         kind: 'ellipse',
         id: 'cv-3', layerId: 'ly-1',
-        center: 'pt-1',
+        center: [0, 0, 0],
         normal: [0, 0, 1],
         majorRadius: 4,
         minorRadius: 2,
         rotation: 0,
       },
-      { kind: 'spline', id: 'cv-4', layerId: 'ly-1', fitPoints: ['pt-5', 'pt-6', 'pt-7'], closed: false },
+      {
+        kind: 'spline',
+        id: 'cv-4',
+        layerId: 'ly-1',
+        fitPoints: [[2, 1, 0], [3, 1, 0], [4, 1, 0]],
+        closed: false,
+      },
     ],
     counters: { point: 7, curve: 4, surface: 0, mesh: 0, annotation: 0, layer: 1 },
   }
@@ -146,7 +166,7 @@ test('畸形输入不抛异常且逐条报错', () => {
 
   const deepMalformed: unknown = {
     format: 'bio-arch',
-    version: 2,
+    version: 3,
     layers: [{ ...DEFAULT_LAYER }],
     currentLayerId: 'ly-1',
     units: 'm',
@@ -164,7 +184,7 @@ test('文档级字段校验', () => {
   expectCode({ ...validDocument(), format: 'bio-arch2' }, 'geo-format-unsupported')
   // 校验器只认识 v2；v1 由 parseArchDocument 迁移（见迁移测试），直接校验要报版本。
   expectCode({ ...validDocument(), version: 1 }, 'geo-version-unsupported')
-  expectCode({ ...validDocument(), version: 3 }, 'geo-version-unsupported')
+  expectCode({ ...validDocument(), version: 4 }, 'geo-version-unsupported')
   expectCode({ ...validDocument(), units: 'mm' }, 'geo-units-unsupported')
   expectCode({ ...validDocument(), tolerance: 0 }, 'geo-tolerance-invalid')
   expectCode({ ...validDocument(), tolerance: Number.NaN }, 'geo-tolerance-invalid')
@@ -179,7 +199,7 @@ test('文档级字段校验', () => {
     { ...validDocument(), counters: { point: 1, curve: 0, surface: 0, mesh: 0, layer: -1 } },
     'geo-counters-invalid',
   )
-  expectCode({ format: 'bio-arch', version: 2, units: 'm', tolerance: 1e-6 }, 'geo-document-invalid')
+  expectCode({ format: 'bio-arch', version: 4, units: 'm', tolerance: 1e-6 }, 'geo-version-unsupported')
 })
 
 test('对象类型、id、点与样式校验', () => {
@@ -211,33 +231,32 @@ test('对象类型、id、点与样式校验', () => {
   expectCode(withObjects([null]), 'geo-objects-invalid')
   expectCode(
     withObjects([{ kind: 'polyline', id: 'cv-1', layerId: 'ly-1', points: ['pt-1', 'pt-1'], closed: 'no' }]),
-    'geo-objects-invalid',
+    'geo-polyline-invalid',
   )
 })
 
-test('引用校验：缺失、类型不符', () => {
+test('引用校验：曲线不再引用点；曲面/注释仍报缺失与类型不符', () => {
+  // v3 曲线自带坐标：即使没有任何点对象也合法，删除点不会留下悬空引用。
+  assert.deepEqual(
+    validateArchDocument(
+      docOf([{ kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [1, 0, 0] }]),
+    ),
+    [],
+  )
+
+  // 曲面的点引用仍然校验存在性与类型。
   expectCode(
     withObjects([
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
-      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: 'pt-9' },
+      { kind: 'planar-surface', id: 'sf-1', layerId: 'ly-1', origin: 'pt-1', u: 'pt-9', v: 'pt-1' },
     ]),
     'geo-ref-missing',
   )
   expectCode(
     withObjects([
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
-      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: 'pt-2' },
-      { kind: 'line', id: 'cv-2', layerId: 'ly-1', start: 'pt-1', end: 'cv-1' },
-    ]),
-    'geo-ref-kind-invalid',
-  )
-  expectCode(withObjects([{ kind: 'line', id: 'cv-1', layerId: 'ly-1' }]), 'geo-ref-missing')
-  expectCode(
-    withObjects([
-      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
-      { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [1, 0, 0] },
-      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: 'pt-2' },
-      { kind: 'planar-surface', id: 'sf-1', layerId: 'ly-1', origin: 'pt-1', u: 'cv-1', v: 'pt-2' },
+      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [1, 0, 0] },
+      { kind: 'planar-surface', id: 'sf-1', layerId: 'ly-1', origin: 'pt-1', u: 'cv-1', v: 'pt-1' },
     ]),
     'geo-ref-kind-invalid',
   )
@@ -245,32 +264,28 @@ test('引用校验：缺失、类型不符', () => {
 
 test('退化几何：线、折线、面', () => {
   expectCode(
-    withObjects([
-      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
-      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: 'pt-1' },
+    docOf([{ kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [0, 0, 0] }]),
+    'geo-line-degenerate',
+  )
+  expectCode(
+    docOf([
+      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [0.0000005, 0, 0] },
     ]),
     'geo-line-degenerate',
   )
   expectCode(
-    withObjects([
-      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
-      { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [0, 0, 0] },
-      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: 'pt-2' },
-    ]),
-    'geo-line-degenerate',
-  )
-  expectCode(
-    withObjects([
-      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
-      { kind: 'polyline', id: 'cv-1', layerId: 'ly-1', points: ['pt-1'], closed: false },
-    ]),
+    docOf([{ kind: 'polyline', id: 'cv-1', layerId: 'ly-1', points: [[0, 0, 0]], closed: false }]),
     'geo-polyline-too-short',
   )
   expectCode(
-    withObjects([
-      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
-      { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [1, 0, 0] },
-      { kind: 'polyline', id: 'cv-1', layerId: 'ly-1', points: ['pt-1', 'pt-2', 'pt-1'], closed: true },
+    docOf([
+      {
+        kind: 'polyline',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        points: [[0, 0, 0], [1, 0, 0], [0, 0, 0]],
+        closed: true,
+      },
     ]),
     'geo-polyline-duplicate-point',
   )
@@ -302,7 +317,8 @@ test('查询与几何数字', () => {
 
   const line = findGeoObject(document, 'cv-1')
   assert.ok(line)
-  assert.deepEqual(refsOf(line), ['pt-1', 'pt-2'])
+  // v3：曲线自带坐标，没有任何对象引用。
+  assert.deepEqual(refsOf(line), [])
   const endpoints = lineEndpoints(document, line)
   assert.ok(endpoints)
   assert.deepEqual(endpoints, { start: [0, 0, 0], end: [3, 4, 0] })
@@ -326,7 +342,7 @@ test('查询与几何数字', () => {
 
   assert.deepEqual(
     referrersOf(document, 'pt-1').map((object) => object.id),
-    ['cv-1', 'cv-2', 'sf-1'],
+    ['sf-1'],
   )
   assert.deepEqual(
     referrersOf(document, 'pt-5').map((object) => object.id),
@@ -355,19 +371,21 @@ test('查询与几何数字', () => {
 test('闭合折线周长包含回边', () => {
   const document: ArchDocument = {
     format: 'bio-arch',
-    version: 2,
+    version: 3,
     layers: [{ ...DEFAULT_LAYER }],
     currentLayerId: 'ly-1',
     units: 'm',
     tolerance: 1e-6,
     objects: [
-      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
-      { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [1, 0, 0] },
-      { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [1, 1, 0] },
-      { kind: 'point', id: 'pt-4', layerId: 'ly-1', point: [0, 1, 0] },
-      { kind: 'polyline', id: 'cv-1', layerId: 'ly-1', points: ['pt-1', 'pt-2', 'pt-3', 'pt-4'], closed: true },
+      {
+        kind: 'polyline',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        points: [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]],
+        closed: true,
+      },
     ],
-    counters: { point: 4, curve: 1, surface: 0, mesh: 0, annotation: 0, layer: 1 },
+    counters: { point: 0, curve: 1, surface: 0, mesh: 0, annotation: 0, layer: 1 },
   }
   assert.deepEqual(validateArchDocument(document), [])
   const polyline = findGeoObject(document, 'cv-1')
@@ -378,7 +396,7 @@ test('闭合折线周长包含回边', () => {
 test('退化面的法向与面积', () => {
   const document: ArchDocument = {
     format: 'bio-arch',
-    version: 2,
+    version: 3,
     layers: [{ ...DEFAULT_LAYER }],
     currentLayerId: 'ly-1',
     units: 'm',
@@ -476,7 +494,7 @@ test('文档统计与空文档', () => {
     layers: 1,
   })
   const empty = emptyArchDocument()
-  assert.equal(empty.version, 2)
+  assert.equal(empty.version, 3)
   assert.equal(empty.tolerance, 1e-6)
   assert.deepEqual(empty.counters, { point: 0, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1 })
   assert.deepEqual(empty.objects, [])
@@ -494,22 +512,20 @@ test('曲线族：合法文档零错误、引用与统计', () => {
   const ellipse = findGeoObject(document, 'cv-3')
   const spline = findGeoObject(document, 'cv-4')
   assert.ok(circle && arc && ellipse && spline)
-  assert.deepEqual(refsOf(circle), ['pt-1'])
-  assert.deepEqual(refsOf(arc), ['pt-2', 'pt-3', 'pt-4'])
-  assert.deepEqual(refsOf(ellipse), ['pt-1'])
-  assert.deepEqual(refsOf(spline), ['pt-5', 'pt-6', 'pt-7'])
-  assert.deepEqual(
-    referrersOf(document, 'pt-1').map((object) => object.id),
-    ['cv-1', 'cv-3'],
-  )
-  assert.deepEqual(referrersOf(document, 'pt-6').map((object) => object.id), ['cv-4'])
+  // v3：四种曲线都自带坐标，refsOf 为空；点对象不再被曲线引用。
+  assert.deepEqual(refsOf(circle), [])
+  assert.deepEqual(refsOf(arc), [])
+  assert.deepEqual(refsOf(ellipse), [])
+  assert.deepEqual(refsOf(spline), [])
+  assert.deepEqual(referrersOf(document, 'pt-1'), [])
+  assert.deepEqual(referrersOf(document, 'pt-6'), [])
 })
 
 /** 极简文档：计数器故意与对象数不一致也没关系，校验只看对象自身。 */
 function docOf(objects: readonly unknown[]): unknown {
   return {
     format: 'bio-arch',
-    version: 2,
+    version: 3,
     layers: [{ ...DEFAULT_LAYER }],
     currentLayerId: 'ly-1',
     units: 'm',
@@ -519,68 +535,140 @@ function docOf(objects: readonly unknown[]): unknown {
   }
 }
 
-test('圆/弧/椭圆/样条的字段与引用校验', () => {
-  const center = { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] }
-  const other = { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [1, 0, 0] }
-
-  // 引用：缺失 / 非 point。
+test('曲线坐标字段校验：line/polyline/circle/arc/ellipse/spline', () => {
+  // v3 曲线字段必须是三个有限数字；字符串点 id 一律按“形状错误”拒绝。
   expectCode(
-    docOf([{ kind: 'circle', id: 'cv-1', layerId: 'ly-1', center: 'pt-9', normal: [0, 0, 1], radius: 1 }]),
-    'geo-ref-missing',
+    docOf([{ kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: [1, 0, 0] }]),
+    'geo-line-invalid',
+  )
+  expectCode(
+    docOf([{ kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0], end: [1, 0, 0] }]),
+    'geo-line-invalid',
+  )
+  expectCode(
+    docOf([{ kind: 'line', id: 'cv-1', layerId: 'ly-1' }]),
+    'geo-line-invalid',
   )
   expectCode(
     docOf([
-      center,
-      other,
-      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: 'pt-2' },
-      { kind: 'circle', id: 'cv-2', layerId: 'ly-1', center: 'cv-1', normal: [0, 0, 1], radius: 1 },
+      {
+        kind: 'polyline',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        points: [[0, 0, 0], [1, 0, 0]],
+        closed: 'no',
+      },
     ]),
-    'geo-ref-kind-invalid',
+    'geo-polyline-invalid',
+  )
+  expectCode(
+    docOf([
+      {
+        kind: 'polyline',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        points: [[0, 0, 0], ['pt-2']],
+        closed: false,
+      },
+    ]),
+    'geo-polyline-invalid',
   )
 
-  // 圆：零法向、非有限半径、半径不大于容差。
+  // 圆：坐标非法、零法向、非有限半径、半径不大于容差。
   expectCode(
-    docOf([center, { kind: 'circle', id: 'cv-1', layerId: 'ly-1', center: 'pt-1', normal: [0, 0, 0], radius: 1 }]),
+    docOf([{ kind: 'circle', id: 'cv-1', layerId: 'ly-1', center: [0, 0], normal: [0, 0, 1], radius: 1 }]),
     'geo-circle-invalid',
   )
   expectCode(
     docOf([
-      center,
-      { kind: 'circle', id: 'cv-1', layerId: 'ly-1', center: 'pt-1', normal: [0, 0, 1], radius: Number.NaN },
+      { kind: 'circle', id: 'cv-1', layerId: 'ly-1', center: [0, 0, 0], normal: [0, 0, 0], radius: 1 },
     ]),
     'geo-circle-invalid',
   )
   expectCode(
-    docOf([center, { kind: 'circle', id: 'cv-1', layerId: 'ly-1', center: 'pt-1', normal: [0, 0, 1], radius: 0 }]),
+    docOf([
+      {
+        kind: 'circle',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        center: [0, 0, 0],
+        normal: [0, 0, 1],
+        radius: Number.NaN,
+      },
+    ]),
+    'geo-circle-invalid',
+  )
+  expectCode(
+    docOf([
+      { kind: 'circle', id: 'cv-1', layerId: 'ly-1', center: [0, 0, 0], normal: [0, 0, 1], radius: 0 },
+    ]),
     'geo-circle-invalid',
   )
 
-  // 弧：三点重复 / 三点共线。
+  // 弧：三点重合 / 三点共线。
   expectCode(
     docOf([
-      center,
-      { kind: 'arc', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', through: 'pt-1', end: 'pt-1' },
+      {
+        kind: 'arc',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        start: [0, 0, 0],
+        through: [0, 0, 0],
+        end: [0, 0, 0],
+      },
     ]),
     'geo-arc-invalid',
   )
   expectCode(
     docOf([
-      center,
-      other,
-      { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [2, 0, 0] },
-      { kind: 'arc', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', through: 'pt-2', end: 'pt-3' },
+      {
+        kind: 'arc',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        start: [0, 0, 0],
+        through: [1, 0, 0],
+        end: [2, 0, 0],
+      },
+    ]),
+    'geo-arc-invalid',
+  )
+  expectCode(
+    docOf([
+      {
+        kind: 'arc',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        start: [0, 0, 0],
+        through: [1, 0, 0],
+        end: 'pt-3',
+      },
     ]),
     'geo-arc-invalid',
   )
 
-  // 椭圆：零法向 / 长短轴写反 / rotation 非有限。
+  // 椭圆：坐标非法 / 零法向 / 长短轴写反 / rotation 非有限。
   expectCode(
     docOf([
-      center,
       {
         kind: 'ellipse',
-        id: 'cv-1', layerId: 'ly-1',
-        center: 'pt-1',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        center: ['pt-1'],
+        normal: [0, 0, 1],
+        majorRadius: 2,
+        minorRadius: 1,
+        rotation: 0,
+      },
+    ]),
+    'geo-ellipse-invalid',
+  )
+  expectCode(
+    docOf([
+      {
+        kind: 'ellipse',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        center: [0, 0, 0],
         normal: [0, 0, 0],
         majorRadius: 2,
         minorRadius: 1,
@@ -591,11 +679,11 @@ test('圆/弧/椭圆/样条的字段与引用校验', () => {
   )
   expectCode(
     docOf([
-      center,
       {
         kind: 'ellipse',
-        id: 'cv-1', layerId: 'ly-1',
-        center: 'pt-1',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        center: [0, 0, 0],
         normal: [0, 0, 1],
         majorRadius: 1,
         minorRadius: 2,
@@ -606,11 +694,11 @@ test('圆/弧/椭圆/样条的字段与引用校验', () => {
   )
   expectCode(
     docOf([
-      center,
       {
         kind: 'ellipse',
-        id: 'cv-1', layerId: 'ly-1',
-        center: 'pt-1',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        center: [0, 0, 0],
         normal: [0, 0, 1],
         majorRadius: 2,
         minorRadius: 1,
@@ -620,41 +708,50 @@ test('圆/弧/椭圆/样条的字段与引用校验', () => {
     'geo-ellipse-invalid',
   )
 
-  // 样条：非数组 / 点数不足 / 闭合 2 点 / 拟合点重复。
+  // 样条：非数组 / 点数不足 / 闭合 2 点 / 拟合点坐标重复。
   expectCode(
-    docOf([center, { kind: 'spline', id: 'cv-1', layerId: 'ly-1', fitPoints: 'pt-1', closed: false }]),
+    docOf([{ kind: 'spline', id: 'cv-1', layerId: 'ly-1', fitPoints: 'pt-1', closed: false }]),
     'geo-spline-invalid',
   )
   expectCode(
-    docOf([center, { kind: 'spline', id: 'cv-1', layerId: 'ly-1', fitPoints: ['pt-1'], closed: false }]),
+    docOf([{ kind: 'spline', id: 'cv-1', layerId: 'ly-1', fitPoints: [[0, 0, 0]], closed: false }]),
     'geo-spline-invalid',
   )
   expectCode(
     docOf([
-      center,
-      other,
-      { kind: 'spline', id: 'cv-1', layerId: 'ly-1', fitPoints: ['pt-1', 'pt-2'], closed: true },
+      {
+        kind: 'spline',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        fitPoints: [[0, 0, 0], [1, 0, 0]],
+        closed: true,
+      },
     ]),
     'geo-spline-invalid',
   )
   expectCode(
     docOf([
-      center,
-      other,
-      { kind: 'spline', id: 'cv-1', layerId: 'ly-1', fitPoints: ['pt-1', 'pt-2', 'pt-1'], closed: true },
+      {
+        kind: 'spline',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        fitPoints: [[0, 0, 0], [1, 0, 0], [0, 0, 0]],
+        closed: true,
+      },
     ]),
     'geo-spline-invalid',
   )
 })
 
 test('闭合折线收紧为至少 3 点', () => {
-  const points = [
-    { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
-    { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [1, 0, 0] },
-  ]
   const closedTwo = docOf([
-    ...points,
-    { kind: 'polyline', id: 'cv-1', layerId: 'ly-1', points: ['pt-1', 'pt-2'], closed: true },
+    {
+      kind: 'polyline',
+      id: 'cv-1',
+      layerId: 'ly-1',
+      points: [[0, 0, 0], [1, 0, 0]],
+      closed: true,
+    },
   ])
   const issues = validateArchDocument(closedTwo)
   assert.ok(issues.some((issue) => issue.code === 'geo-polyline-too-short'))
@@ -667,8 +764,13 @@ test('闭合折线收紧为至少 3 点', () => {
   assert.deepEqual(
     validateArchDocument(
       docOf([
-        ...points,
-        { kind: 'polyline', id: 'cv-1', layerId: 'ly-1', points: ['pt-1', 'pt-2'], closed: false },
+        {
+          kind: 'polyline',
+          id: 'cv-1',
+          layerId: 'ly-1',
+          points: [[0, 0, 0], [1, 0, 0]],
+          closed: false,
+        },
       ]),
     ),
     [],
@@ -676,9 +778,13 @@ test('闭合折线收紧为至少 3 点', () => {
   assert.deepEqual(
     validateArchDocument(
       docOf([
-        ...points,
-        { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [1, 1, 0] },
-        { kind: 'polyline', id: 'cv-1', layerId: 'ly-1', points: ['pt-1', 'pt-2', 'pt-3'], closed: true },
+        {
+          kind: 'polyline',
+          id: 'cv-1',
+          layerId: 'ly-1',
+          points: [[0, 0, 0], [1, 0, 0], [1, 1, 0]],
+          closed: true,
+        },
       ]),
     ),
     [],
@@ -825,18 +931,15 @@ test('三点弧方向：无论 through 在下半圆还是大弧，采样都经�
   function arcDocument(through: Vec3, end: Vec3): ArchDocument {
     return {
       format: 'bio-arch',
-      version: 2,
+      version: 3,
       layers: [{ ...DEFAULT_LAYER }],
       currentLayerId: 'ly-1',
       units: 'm',
       tolerance: 1e-6,
       objects: [
-        { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [1, 0, 0] },
-        { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: through },
-        { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: end },
-        { kind: 'arc', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', through: 'pt-2', end: 'pt-3' },
+        { kind: 'arc', id: 'cv-1', layerId: 'ly-1', start: [1, 0, 0], through, end },
       ],
-      counters: { point: 3, curve: 1, surface: 0, mesh: 0, annotation: 0, layer: 1 },
+      counters: { point: 0, curve: 1, surface: 0, mesh: 0, annotation: 0, layer: 1 },
     }
   }
 
@@ -872,18 +975,21 @@ test('三点弧方向：无论 through 在下半圆还是大弧，采样都经�
 test('闭合样条：首尾相接且经过全部拟合点', () => {
   const document: ArchDocument = {
     format: 'bio-arch',
-    version: 2,
+    version: 3,
     layers: [{ ...DEFAULT_LAYER }],
     currentLayerId: 'ly-1',
     units: 'm',
     tolerance: 1e-6,
     objects: [
-      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
-      { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [1, 0, 0] },
-      { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [1, 1, 0] },
-      { kind: 'spline', id: 'cv-1', layerId: 'ly-1', fitPoints: ['pt-1', 'pt-2', 'pt-3'], closed: true },
+      {
+        kind: 'spline',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        fitPoints: [[0, 0, 0], [1, 0, 0], [1, 1, 0]],
+        closed: true,
+      },
     ],
-    counters: { point: 3, curve: 1, surface: 0, mesh: 0, annotation: 0, layer: 1 },
+    counters: { point: 0, curve: 1, surface: 0, mesh: 0, annotation: 0, layer: 1 },
   }
   assert.deepEqual(validateArchDocument(document), [])
   const spline = findGeoObject(document, 'cv-1')
@@ -1056,7 +1162,92 @@ test('图层查询与 ByLayer：可见/锁定/颜色覆盖、对象计数、可�
   assert.equal(visibleDocumentBounds(emptyArchDocument()), undefined)
 })
 
-test('v1 → v2 迁移：默认图层、对象归属、计数器保留；写出只写 v2', () => {
+test('v2 → v3 迁移：点+曲线解析成坐标，点对象保留', () => {
+  const v2: unknown = {
+    format: 'bio-arch',
+    version: 2,
+    units: 'm',
+    tolerance: 1e-6,
+    layers: [DEFAULT_LAYER],
+    currentLayerId: 'ly-1',
+    objects: [
+      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
+      { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [3, 4, 0] },
+      { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [1, 0, 0] },
+      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: 'pt-2' },
+      {
+        kind: 'polyline',
+        id: 'cv-2',
+        layerId: 'ly-1',
+        points: ['pt-1', 'pt-2', 'pt-3'],
+        closed: false,
+      },
+      { kind: 'circle', id: 'cv-3', layerId: 'ly-1', center: 'pt-1', normal: [0, 0, 1], radius: 2 },
+    ],
+    counters: { point: 3, curve: 3, surface: 0, mesh: 0, annotation: 0, layer: 1 },
+  }
+  // 直接校验 v2 仍是版本错误（迁移只发生在 parseArchDocument）。
+  assert.ok(
+    validateArchDocument(v2).some((issue) => issue.code === 'geo-version-unsupported'),
+  )
+
+  const parsed = parseArchDocument(v2)
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+  const document = parsed.document
+  assert.equal(document.version, 3)
+  const line = document.objects.find((object) => object.id === 'cv-1')
+  assert.ok(line?.kind === 'line')
+  assert.deepEqual(line.start, [0, 0, 0])
+  assert.deepEqual(line.end, [3, 4, 0])
+  const polyline = document.objects.find((object) => object.id === 'cv-2')
+  assert.ok(polyline?.kind === 'polyline')
+  assert.deepEqual(polyline.points, [[0, 0, 0], [3, 4, 0], [1, 0, 0]])
+  const circle = document.objects.find((object) => object.id === 'cv-3')
+  assert.ok(circle?.kind === 'circle')
+  assert.deepEqual(circle.center, [0, 0, 0])
+  // 点对象保留（可能被曲面/注释引用，也不能破坏 undo/外部引用）。
+  assert.deepEqual(
+    document.objects.filter((object) => object.kind === 'point').map((object) => object.id),
+    ['pt-1', 'pt-2', 'pt-3'],
+  )
+  // 迁移结果可直接保存为 v3。
+  const written: unknown = JSON.parse(serializeArchDocument(document))
+  assert.equal((written as { version: unknown }).version, 3)
+
+  // 缺失点 → 迁移失败，错误码可读；不会静默丢几何。
+  const missing = parseArchDocument({
+    ...(v2 as Record<string, unknown>),
+    objects: [
+      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
+      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: 'pt-9' },
+    ],
+  })
+  assert.equal(missing.ok, false)
+  if (!missing.ok) {
+    const issue = missing.issues.find((candidate) => candidate.code === 'geo-migrate-missing-point')
+    assert.ok(issue, `期望 geo-migrate-missing-point，实际：${missing.issues.map((i) => i.code).join(', ')}`)
+    assert.ok(issue.message.includes('pt-9'))
+    assert.equal(issue.objectId, 'cv-1')
+  }
+
+  // 引用的是非 point（例如曲线 id）同样迁移失败。
+  const wrongKind = parseArchDocument({
+    ...(v2 as Record<string, unknown>),
+    objects: [
+      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
+      { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [1, 0, 0] },
+      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: 'pt-2' },
+      { kind: 'circle', id: 'cv-2', layerId: 'ly-1', center: 'cv-1', normal: [0, 0, 1], radius: 1 },
+    ],
+  })
+  assert.equal(wrongKind.ok, false)
+  if (!wrongKind.ok) {
+    assert.ok(wrongKind.issues.some((issue) => issue.code === 'geo-migrate-missing-point'))
+  }
+})
+
+test('v1 → v3 迁移：默认图层、对象归属、曲线坐标化；写出只写 v3', () => {
   const v1: unknown = {
     format: 'bio-arch',
     version: 1,
@@ -1073,17 +1264,23 @@ test('v1 → v2 迁移：默认图层、对象归属、计数器保留；写出�
   assert.equal(parsed.ok, true)
   if (!parsed.ok) return
   const document = parsed.document
-  assert.equal(document.version, 2)
+  assert.equal(document.version, 3)
   assert.deepEqual(document.layers, [DEFAULT_LAYER])
   assert.equal(document.currentLayerId, 'ly-1')
   // 保留原 point/curve/surface 计数，补 layer 与 mesh 计数器（P176 扩展）。
   assert.deepEqual(document.counters, { point: 2, curve: 1, surface: 0, mesh: 0, annotation: 0, layer: 1 })
   assert.equal(document.objects.length, 3)
   assert.ok(document.objects.every((object) => object.layerId === 'ly-1'))
+  // v1 曲线也迁移成坐标；点对象保留。
+  const migratedLine = document.objects.find((object) => object.id === 'cv-1')
+  assert.ok(migratedLine?.kind === 'line')
+  assert.deepEqual(migratedLine.start, [0, 0, 0])
+  assert.deepEqual(migratedLine.end, [3, 4, 0])
+  assert.ok(document.objects.some((object) => object.kind === 'point'))
 
-  // 写出（保存）永远是 v2：v1 的 version 1 不会回到磁盘。
+  // 写出（保存）永远是 v3：v1 的 version 1 不会回到磁盘。
   const written: unknown = JSON.parse(serializeArchDocument(document))
-  assert.equal((written as { version: unknown }).version, 2)
+  assert.equal((written as { version: unknown }).version, 3)
   assert.deepEqual((written as { layers: unknown }).layers, [DEFAULT_LAYER])
 
   // 迁移后的文档能继续用：新对象进默认层，id 接着编。
@@ -1091,7 +1288,7 @@ test('v1 → v2 迁移：默认图层、对象归属、计数器保留；写出�
   assert.deepEqual(storeReady, ['pt-1', 'pt-2', 'cv-1'])
 
   // 1/2 以外的版本直接拒绝，而不是误当 v2。
-  const unsupported = parseArchDocument({ ...(v1 as Record<string, unknown>), version: 3 })
+  const unsupported = parseArchDocument({ ...(v1 as Record<string, unknown>), version: 4 })
   assert.equal(unsupported.ok, false)
   if (!unsupported.ok) {
     assert.ok(unsupported.issues.some((issue) => issue.code === 'geo-version-unsupported'))
@@ -1120,7 +1317,7 @@ test('v1 → v2 迁移：默认图层、对象归属、计数器保留；写出�
 function surfaceDocument(): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 2,
+    version: 3,
     units: 'm',
     tolerance: 1e-6,
     layers: [{ ...DEFAULT_LAYER }],
@@ -1414,7 +1611,7 @@ test('曲面校验：引用缺失/非 point、点数不足、对象内点重复'
     { kind: 'point', id: 'pt-4', layerId: 'ly-1', point: [0, 1, 0] },
     { kind: 'point', id: 'pt-5', layerId: 'ly-1', point: [0, 0, 1] },
     { kind: 'point', id: 'pt-6', layerId: 'ly-1', point: [1, 0, 1] },
-    { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: 'pt-2' },
+    { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [1, 0, 0] },
   ]
 
   // 引用缺失与非 point 复用 geo-ref-*，错误码不新增一套“曲面专用引用码”。
@@ -1694,23 +1891,23 @@ test('曲面校验：向量/轴/角度/结构约束；畸形输入不抛异常',
 /**
  * 修剪/偏移链夹具：`offset(trim(circle))`。
  *
- * - cv-1：圆心 (0,0,0)、半径 2 的圆，法向 +Z；
+ * - cv-1：圆心 (0,0,0)、半径 2 的圆，法向 +Z（v3：圆心自带坐标）；
  * - cv-2：取圆的上半段 [0,0.5]（采样从 +X 轴按法向逆时针，故是 y ≥ 0 的半圆）；
  * - cv-3：在 cv-2 基础上离心偏移 0.5（半径变 2.5）。
  *
- * `center` 可换，用来验证“移动 base 点后链上的 base 坐标跟随”。
+ * `center` 可换，用来验证“改 base 圆心坐标后链上的 base 坐标跟随”。
  */
 function chainDocument(center: Vec3 = [0, 0, 0]): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 2,
+    version: 3,
     layers: [{ ...DEFAULT_LAYER }],
     currentLayerId: 'ly-1',
     units: 'm',
     tolerance: 1e-6,
     objects: [
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: center },
-      { kind: 'circle', id: 'cv-1', layerId: 'ly-1', center: 'pt-1', normal: [0, 0, 1], radius: 2 },
+      { kind: 'circle', id: 'cv-1', layerId: 'ly-1', center, normal: [0, 0, 1], radius: 2 },
       {
         kind: 'trimmed-curve',
         id: 'cv-2',
@@ -1747,7 +1944,7 @@ test('修剪/偏移曲线：合法链零错误、source 白名单、自引用/�
   const lineSource = validateArchDocument(
     withObjects([
       ...pointsOf,
-      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: 'pt-2' },
+      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [1, 0, 0] },
       { kind: 'trimmed-curve', id: 'cv-2', layerId: 'ly-1', source: 'cv-1', start: 0, end: 0.5 },
     ]),
   )
@@ -1760,7 +1957,13 @@ test('修剪/偏移曲线：合法链零错误、source 白名单、自引用/�
   const polylineSource = validateArchDocument(
     withObjects([
       ...pointsOf,
-      { kind: 'polyline', id: 'cv-1', layerId: 'ly-1', points: ['pt-1', 'pt-2'], closed: false },
+      {
+        kind: 'polyline',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        points: [[0, 0, 0], [1, 0, 0]],
+        closed: false,
+      },
       { kind: 'offset-curve', id: 'cv-2', layerId: 'ly-1', source: 'cv-1', distance: 0.5 },
     ]),
   )
@@ -1774,7 +1977,13 @@ test('修剪/偏移曲线：合法链零错误、source 白名单、自引用/�
   const splineOffset = validateArchDocument(
     withObjects([
       ...pointsOf,
-      { kind: 'spline', id: 'cv-1', layerId: 'ly-1', fitPoints: ['pt-1', 'pt-2'], closed: false },
+      {
+        kind: 'spline',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        fitPoints: [[0, 0, 0], [1, 0, 0]],
+        closed: false,
+      },
       { kind: 'offset-curve', id: 'cv-2', layerId: 'ly-1', source: 'cv-1', distance: 0.5 },
     ]),
   )
@@ -1884,7 +2093,7 @@ test('曲线链 spec：base 坐标 + 从内到外的 trim/offset，引用跟随'
     ],
   })
 
-  // 移动 base 点：链上的 base 坐标立即跟随（引用不是快照）。
+  // 改 base 圆心坐标：链上的 base 坐标立即跟随（曲线自带坐标，不是点引用）。
   const moved = resolveCurveChain(chainDocument([3, 4, 0]), 'cv-3')
   assert.ok(moved.ok)
   const movedBase = moved.steps[0]

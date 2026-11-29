@@ -9,6 +9,15 @@
 /** 米制坐标（右手系，单位 m）。 */
 export type Vec3 = readonly [number, number, number]
 
+/**
+ * 建筑几何文档版本（P231 起为 3）。
+ *
+ * v3 的核心变化：**曲线自带坐标**。line/polyline/circle/arc/ellipse/spline/
+ * nurbs-curve 不再引用 `point` 对象，端点/圆心/拟合点/极点直接存 `Vec3`；
+ * 曲面与注释仍然引用点。`parseArchDocument` 负责把 v1/v2 迁移成 v3。
+ */
+export const ARCH_DOCUMENT_VERSION = 3
+
 /** 形如 `pt-1` / `cv-1` / `sf-1` / `ms-1`；前缀由对象类型决定。 */
 export type GeoObjectId = string
 
@@ -90,39 +99,45 @@ export interface GeoPointDef {
   style?: GeoStyle
 }
 
-/** 引用两个点；端点不得是同一个点，也不得在容差内重合。 */
+/**
+ * 直线：两端点自带坐标（P231/v3）。
+ *
+ * 端点不得在容差内重合。曲线不再引用 point 对象，因此移动/删除点是纯粹的
+ * 点操作，不会让直线跟着变，也不会被引用保护挡住。
+ */
 export interface GeoLineDef {
   kind: 'line'
   id: GeoObjectId
   layerId: GeoLayerId
-  start: GeoObjectId
-  end: GeoObjectId
+  start: Vec3
+  end: Vec3
   style?: GeoStyle
 }
 
 /**
- * 引用一串点。`closed` 表示首尾自动闭合，**不要**在 `points` 里重复第一个点，
- * 否则会被校验判为重复点。闭合折线至少 3 点（2 点闭合等于原路折返，没有面积语义）。
+ * 折线：顶点自带坐标（P231/v3）。`closed` 表示首尾自动闭合，**不要**在 `points`
+ * 里重复第一个点（首尾坐标重合会被校验判为重复点）。闭合折线至少 3 点
+ * （2 点闭合等于原路折返，没有面积语义）。
  */
 export interface GeoPolylineDef {
   kind: 'polyline'
   id: GeoObjectId
   layerId: GeoLayerId
-  points: readonly GeoObjectId[]
+  points: readonly Vec3[]
   closed: boolean
   style?: GeoStyle
 }
 
 /**
- * 圆：圆心是**点引用**，法向决定圆所在平面。`normal` 在文档里可以不是单位向量，
- * 校验只要求非零且长度 > tolerance；读取几何时一律归一化，这样客户端不必
- * 为“保存的向量被缩放”写兼容分支。
+ * 圆：圆心自带坐标（P231/v3），法向决定圆所在平面。`normal` 在文档里可以不是
+ * 单位向量，校验只要求非零且长度 > tolerance；读取几何时一律归一化，这样
+ * 客户端不必为“保存的向量被缩放”写兼容分支。
  */
 export interface GeoCircleDef {
   kind: 'circle'
   id: GeoObjectId
   layerId: GeoLayerId
-  center: GeoObjectId
+  center: Vec3
   normal: Vec3
   /** 半径（m），必须有限且 > tolerance。 */
   radius: number
@@ -130,7 +145,7 @@ export interface GeoCircleDef {
 }
 
 /**
- * 三点弧：起点、经过点、终点都是点引用，三点不得共线。
+ * 三点弧：起点、经过点、终点自带坐标（P231/v3），三点不得共线/重合。
  * 弧的平面/圆心/半径由三点唯一确定，不需要另存；方向由 `through` 决定
  * （从 start 到 end 的弧必须经过 through）。
  */
@@ -138,21 +153,22 @@ export interface GeoArcDef {
   kind: 'arc'
   id: GeoObjectId
   layerId: GeoLayerId
-  start: GeoObjectId
-  through: GeoObjectId
-  end: GeoObjectId
+  start: Vec3
+  through: Vec3
+  end: Vec3
   style?: GeoStyle
 }
 
 /**
- * 椭圆：圆心点引用 + 平面法向 + 长短半轴。`rotation` 是绕法向的弧度，
- * 0 表示使用自动正交基（与圆/椭圆的采样基一致）。文档约束 `majorRadius ≥ minorRadius`。
+ * 椭圆：圆心自带坐标（P231/v3）+ 平面法向 + 长短半轴。`rotation` 是绕法向的
+ * 弧度，0 表示使用自动正交基（与圆/椭圆的采样基一致）。文档约束
+ * `majorRadius ≥ minorRadius`。
  */
 export interface GeoEllipseDef {
   kind: 'ellipse'
   id: GeoObjectId
   layerId: GeoLayerId
-  center: GeoObjectId
+  center: Vec3
   normal: Vec3
   majorRadius: number
   minorRadius: number
@@ -161,14 +177,14 @@ export interface GeoEllipseDef {
 }
 
 /**
- * 过拟合点的样条：`fitPoints` 是点引用序列，曲线必须经过每个点。
- * `closed` 时首尾自动相接，不要在数组里重复第一个点。
+ * 过拟合点的样条：`fitPoints` 是自带坐标的拟合点序列（P231/v3），曲线必须经过
+ * 每个点。`closed` 时首尾自动相接，不要在数组里重复第一个点。
  */
 export interface GeoSplineDef {
   kind: 'spline'
   id: GeoObjectId
   layerId: GeoLayerId
-  fitPoints: readonly GeoObjectId[]
+  fitPoints: readonly Vec3[]
   closed: boolean
   style?: GeoStyle
 }
@@ -219,8 +235,8 @@ export interface GeoOffsetCurveDef {
  * 与 {@link GeoSplineDef} 的分工：样条只保存“必须经过的拟合点”，曲线是内核逼近
  * 的结果；这里保存**极点 + 权 + 节点**，曲线由这四者唯一确定，读回即可精确重建。
  *
- * `controlPoints` 是点引用而不是坐标：移动极点（改 point）后曲线自动跟随，与
- * 其余引用型几何同一套撤销/删除保护语义。`weights` 缺省 = 非有理曲线；给出时
+ * `controlPoints` 是**极点坐标**（P231/v3 起自带坐标）：曲线是自包含几何，移动
+ * 极点不再通过 point 对象、而是改这个数组。`weights` 缺省 = 非有理曲线；给出时
  * 长度必须等于极点数，全部为正有限数（全相等时 OCCT 会退化成非有理，这是数学
  * 定义而非数据丢失）。
  *
@@ -234,8 +250,8 @@ export interface GeoNurbsCurveDef {
   layerId: GeoLayerId
   /** 曲线次数；1..25（OCCT 的 `MaxDegree()`）。 */
   degree: number
-  /** 极点引用（按顺序，不重复）；至少 degree+1 个。 */
-  controlPoints: readonly GeoObjectId[]
+  /** 极点坐标（按顺序，不重复）；至少 degree+1 个。 */
+  controlPoints: readonly Vec3[]
   /** 有理权值；缺省 = 非有理。长度 = controlPoints。 */
   weights?: readonly number[]
   /** 节点值：长度 ≥ 2、有限且严格升序。 */
@@ -614,15 +630,15 @@ export interface GeoCounters {
 }
 
 /**
- * 建筑几何文档（v2 起带图层）。
+ * 建筑几何文档（v3：曲线自带坐标）。
  *
  * `layers` 非空且 `currentLayerId` 必须指向其中一层：新建对象一律进入当前层
  * （Rhino 语义），对象自身的 `layerId` 必须存在。版本迁移见 `parseArchDocument`：
- * v1 文档读入时补一个默认图层，写出永远是 v2。
+ * v1 补默认图层、v2 把曲线点引用解析成坐标，写出永远是 v3。
  */
 export interface ArchDocument {
   readonly format: 'bio-arch'
-  readonly version: 2
+  readonly version: typeof ARCH_DOCUMENT_VERSION
   readonly units: 'm'
   /** 几何容差（m），默认 1e-6；必须有限且 > 0。 */
   readonly tolerance: number
