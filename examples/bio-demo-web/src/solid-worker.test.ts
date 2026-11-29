@@ -33,7 +33,7 @@ import { SolidKernelClient } from './solid-kernel.ts'
 import { SOLID_WORKER_OPS } from './solid-worker-protocol.ts'
 
 describe('worker 协议：body + 几何 shape + 几何曲面 + 精确曲线 + B-rep 编辑', () => {
-  test('操作表包含 body / 5 个 shape / 3 个 surface / 12 个 curve / 5 个 brep 操作，且无重复', () => {
+  test('操作表包含 body / 5 个 shape / 3 个 surface / 14 个 curve / 5 个 brep 操作，且无重复', () => {
     for (const op of [
       'status',
       'create',
@@ -76,6 +76,8 @@ describe('worker 协议：body + 几何 shape + 几何曲面 + 精确曲线 + B-
       'geo-curve-control-points',
       'geo-curve-set-poles',
       'geo-curve-set-weights',
+      'geo-curve-insert-knot',
+      'geo-curve-remove-knot',
     ]) {
       assert.equal(
         (SOLID_WORKER_OPS as readonly string[]).includes(op),
@@ -93,7 +95,7 @@ describe('worker 协议：body + 几何 shape + 几何曲面 + 精确曲线 + B-
       assert.equal((SOLID_WORKER_OPS as readonly string[]).includes(op), true, `缺 brep op ${op}`)
     }
     assert.equal(new Set(SOLID_WORKER_OPS).size, SOLID_WORKER_OPS.length)
-    assert.equal(SOLID_WORKER_OPS.length, 34)
+    assert.equal(SOLID_WORKER_OPS.length, 36)
   })
 
   test('B-rep 操作种类与解析器一致，畸形参数矩阵在 worker 前被判 400', () => {
@@ -260,7 +262,7 @@ describe('GeoShapeKernel 客户端通道（禁用 wasm，不 spawn worker）', (
 })
 
 describe('GeoCurveKernel 控制点通道（禁用 wasm，不 spawn worker）', () => {
-  test('四个阶段 B 方法都在懒启动失败时给 kernel-unavailable，而不是 TypeError', async () => {
+  test('六个控制点/节点方法都在懒启动失败时给 kernel-unavailable，而不是 TypeError', async () => {
     const client = new SolidKernelClient({ disabled: true })
     const calls = [
       () =>
@@ -278,6 +280,9 @@ describe('GeoCurveKernel 控制点通道（禁用 wasm，不 spawn worker）', (
       () => client.readGeoCurveControlPoints('curve-1'),
       () => client.setGeoCurvePoles('curve-1', [{ index: 0, point: [0, 1, 0] }]),
       () => client.setGeoCurveWeights('curve-1', [{ index: 0, weight: 0.5 }]),
+      // P218：两个节点编辑方法也走同一条懒启动/错误通道。
+      () => client.insertGeoCurveKnot('curve-1', 0.5),
+      () => client.removeGeoCurveKnot('curve-1', 2, 1),
     ]
     for (const call of calls) {
       await assert.rejects(

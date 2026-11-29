@@ -43,6 +43,8 @@ import {
   parseGeoBrepSew,
   parseGeoBrepTrim,
   parseGeoCurveOffsetDistance,
+  parseGeoCurveKnotInsert,
+  parseGeoCurveKnotRemoval,
   parseGeoCurvePoleEdits,
   parseGeoCurveSpec,
   parseGeoCurveSplitParameters,
@@ -66,6 +68,7 @@ import type {
   GeoCurveInfo,
   GeoCurveIntersection,
   GeoCurveKind,
+  GeoCurveKnotEditResult,
   GeoCurveProjection,
   GeoCurveSegment,
   GeoCurveSpec,
@@ -2760,6 +2763,16 @@ const SPLINE_FIT_TOLERANCE = 1e-3
 const SECTION_OVERLAP_TOLERANCE = 1e-7
 /** 交点去重距离（米）：OCCT 对同一点可能给出两枚重合顶点（圆-圆相切实测）。 */
 const INTERSECTION_DEDUPE_TOLERANCE = 1e-9
+/**
+ * 节点编辑的容差（P218）。
+ *
+ * `InsertKnot` 用它判断 `u` 是否落在已有节点上（落在已有节点上 = 增加该节点
+ * 重数）；`RemoveKnot` 用它判断删除后的曲线与原曲线是否仍在容差内。取 1e-9
+ * 而不是 OCCT 默认的 `Precision::Confusion()`（1e-7）：节点编辑的语义是
+ * "只换表示、不改几何"，容差放宽会让不符合预期的几何改动被悄悄接受。插入
+ * 再删除的往返在 1e-12 下实测也能精确还原，1e-9 留了足够数值余量。
+ */
+const CURVE_KNOT_TOLERANCE = 1e-9
 
 /**
  * 曲线平面的 X 方向（`gp_Ax2` 的第三参）。
@@ -3328,7 +3341,19 @@ function readBsplineControlPoints(
 ): GeoCurveControlPoints {
   // kind 为 spline/nurbs 且 bsplineCurve 为 true，运行时对象就是
   // Geom_BSplineCurve；下转安全（trim/offset 的结果已由 bsplineCurve 排除）。
-  const bspline = entry.curve.get() as OcctBSplineCurve
+  return readRawBsplineControlPoints(oc, entry.curve.get() as OcctBSplineCurve)
+}
+
+/**
+ * 从任意 `Geom_BSplineCurve` 裸对象读控制点（表项曲线与节点编辑的临时副本共用）。
+ *
+ * 只读不写：四个 `_1` 重载把数据复制到调用方数组，裸对象在调用方管理生命周期
+ * 期间保持有效；这里不 delete 它，也不在任何数组上做原地修改。
+ */
+function readRawBsplineControlPoints(
+  oc: OcctModule,
+  bspline: OcctBSplineCurve,
+): GeoCurveControlPoints {
   const degree = bspline.Degree()
   const rational = bspline.IsRational()
   const periodic = bspline.IsPeriodic()
@@ -3398,12 +3423,18 @@ function readBsplineControlPoints(
  * 顺序是契约要求的"失败不改 Map"：构造新 curve → 建边 → 算长度/包围盒 →
  * 堆预算检查，全部成功后才 `set` 覆盖并释放旧 curve/edge。任何一步抛错时
  * 新对象就地释放，旧表项原样保留。
+ *
+ * `lengthOverride` 只给"几何不变、只换表示"的编辑（节点插入/删除）用：同一条
+ * 曲线的弧长是几何属性，不随节点分段变化；但 `BRepGProp` 对 sqrt(多项式) 的
+ * 数值积分**按分段做**，插入/删除节点后实测会有 3e-4 量级的跳变（几何采样
+ * 差 <1e-15）。节点编辑传编辑前的精确长度，避免把积分误差误报成曲线变长/变短。
  */
 function replaceStoredCurve(
   oc: OcctModule,
   curveId: string,
   entry: StoredGeoCurve,
   data: GeoCurveControlPoints,
+  lengthOverride?: number,
 ): GeoCurveInfo {
   const raw = buildBsplineCurve(oc, {
     degree: data.degree,
@@ -3420,7 +3451,11 @@ function replaceStoredCurve(
     entry.kind,
     entry.closed,
     controlPolygonFeatureRadius(data.poles, entry.closed),
-    { normal: entry.normal, bspline: true },
+    {
+      normal: entry.normal,
+      bspline: true,
+      ...(lengthOverride === undefined ? {} : { lengthOverride }),
+    },
   )
   let bounds: SolidBBox
   try {
@@ -3530,6 +3565,254 @@ function opGeoCurveSetWeights(oc: OcctModule, payload: unknown): unknown {
     weights[edit.index] = edit.weight
   }
   return replaceStoredCurve(oc, curveId, entry, { ...data, weights })
+}
+
+/* ─────────────── 节点插入/删除（P218） ─────────────── */
+
+/**
+ * 节点编辑只对真正拥有节点向量的 BSpline 开放。
+ *
+ * 与 `requireEditableCurve`（控制点编辑，422）分开：新契约把"曲线种类不支持"
+ * 归为参数错误（400），field 指向 curveId，调用方据此提示"换一条样条/NURBS"，
+ * 而不是误以为内核执行失败。
+ */
+function requireKnotEditableCurve(entry: StoredGeoCurve): void {
+  if (entry.bsplineCurve) return
+  throw solidError(
+    'solid-invalid-parameter',
+    '节点编辑只支持 spline / nurbs 曲线：圆/弧/椭圆是解析二次曲线，' +
+      'split/trim/offset 的段只是源曲线的参数区间/偏移，都没有自己的节点向量。',
+    'curveId',
+  )
+}
+
+/** 找与 `u` 相差不超过节点编辑容差的节点下标（0 基）；没有返回 -1。 */
+function knotIndexNear(knots: readonly number[], u: number): number {
+  for (let index = 0; index < knots.length; index += 1) {
+    const knot = knots[index]
+    if (knot !== undefined && Math.abs(knot - u) <= CURVE_KNOT_TOLERANCE) return index
+  }
+  return -1
+}
+
+/**
+ * 在控制点数据的一份**临时副本**上做节点编辑并读回结果。
+ *
+ * 副本先上 `Handle_Geom_Curve`（与 `makeNurbsCurve` 同一所有权模型：句柄释放
+ * 裸对象，不能直接 delete 裸对象），编辑/读取完成后在 finally 释放。表里的
+ * 曲线从头到尾没被碰过——失败时 Map 原样保留，这是契约"失败不改旧曲线"的
+ * 实现基础。
+ */
+function editBsplineCopy(
+  oc: OcctModule,
+  data: GeoCurveControlPoints,
+  edit: (copy: OcctBSplineCurve) => void,
+): GeoCurveControlPoints {
+  const raw = buildBsplineCurve(oc, {
+    degree: data.degree,
+    poles: data.poles,
+    weights: data.weights,
+    knots: data.knots,
+    multiplicities: data.multiplicities,
+    periodic: data.periodic,
+  })
+  const handle = new oc.Handle_Geom_Curve_2(raw)
+  try {
+    const copy = handle.get() as OcctBSplineCurve
+    edit(copy)
+    return readRawBsplineControlPoints(oc, copy)
+  } finally {
+    safeDelete(handle)
+  }
+}
+
+/**
+ * 用节点编辑后的数据替换表项，返回"存储曲线的控制点 + info"。
+ *
+ * 控制点从替换后的表项重新读，而不是直接回传编辑前的临时数据：两者理论上
+ * 一致，但重建走了一次 OCCT 构造/读取，读存储值能保证响应与调用方随后
+ * `readGeoCurveControlPoints` 拿到的永远相同（包括浮点最后一位）。
+ */
+function replaceKnotEditedCurve(
+  oc: OcctModule,
+  curveId: string,
+  entry: StoredGeoCurve,
+  edited: GeoCurveControlPoints,
+): GeoCurveKnotEditResult {
+  // 节点编辑不改变曲线几何（RemoveKnot 也只在容差内保形时才成功），所以弧长
+  // 直接沿用编辑前的精确值；理由见 `replaceStoredCurve` 的 lengthOverride。
+  const info = replaceStoredCurve(oc, curveId, entry, edited, entry.length)
+  const stored = geoCurveEntry(curveId)
+  return { ...readBsplineControlPoints(oc, stored), info }
+}
+
+/** 编辑后结构必须仍然同族（degree/周期/有理标志不能被节点编辑改变）。 */
+function requireSameBsplineFamily(
+  before: GeoCurveControlPoints,
+  after: GeoCurveControlPoints,
+  operation: string,
+): void {
+  if (
+    after.degree !== before.degree ||
+    after.periodic !== before.periodic ||
+    after.rational !== before.rational
+  ) {
+    throw solidError(
+      'solid-operation-failed',
+      `${operation} 改变了曲线结构（degree ${before.degree}->${after.degree}，` +
+        `periodic ${before.periodic}->${after.periodic}，` +
+        `rational ${before.rational}->${after.rational}）`,
+    )
+  }
+}
+
+function opGeoCurveInsertKnot(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const curveId = requireString(record, 'curveId')
+  const entry = geoCurveEntry(curveId)
+  requireKnotEditableCurve(entry)
+  const parsed = parseGeoCurveKnotInsert(record.u, record.times)
+  if (!parsed.ok) throw parsed.error
+  const { u, times } = parsed.value
+  const data = readBsplineControlPoints(oc, entry)
+  const firstKnot = data.knots[0]
+  const lastKnot = data.knots[data.knots.length - 1]
+  if (firstKnot === undefined || lastKnot === undefined) {
+    throw solidError('solid-operation-failed', 'BSpline 曲线没有节点数组')
+  }
+  // 契约口径：u 必须严格落在 (knots[0], knots[last]) 内，且不能是端点。
+  if (!(u > firstKnot && u < lastKnot)) {
+    throw solidError(
+      'solid-invalid-parameter',
+      `u=${u} 必须严格落在节点区间 (${firstKnot}, ${lastKnot}) 内（不能是端点）`,
+      'u',
+    )
+  }
+  // 非 clamped 曲线在 knots[0]/knots[last] 附近还有辅助节点，真正的参数区间是
+  // [FirstParameter, LastParameter]；落在辅助区间的 u 交给 OCCT 会抛裸异常。
+  if (!(u > entry.firstParameter && u < entry.lastParameter)) {
+    throw solidError(
+      'solid-invalid-parameter',
+      `u=${u} 必须严格落在曲线参数区间 (${entry.firstParameter}, ${entry.lastParameter}) 内`,
+      'u',
+    )
+  }
+  if (times > data.degree) {
+    throw solidError(
+      'solid-invalid-parameter',
+      `times=${times} 超过曲线次数 degree=${data.degree}（一次最多插入 degree 重）`,
+      'times',
+    )
+  }
+  const existing = knotIndexNear(data.knots, u)
+  if (existing === 0 || existing === data.knots.length - 1) {
+    throw solidError(
+      'solid-invalid-parameter',
+      `u=${u} 与${existing === 0 ? '首' : '尾'}节点相差不到 ${CURVE_KNOT_TOLERANCE}：` +
+        '节点编辑不接受端点（OCCT 会把它当成端点重数处理）。',
+      'u',
+    )
+  }
+  if (existing > 0) {
+    const multiplicity = data.multiplicities[existing]
+    if (multiplicity !== undefined && multiplicity + times > data.degree) {
+      throw solidError(
+        'solid-invalid-parameter',
+        `u=${u} 是已有节点（重数 ${multiplicity}），再插入 ${times} 次后重数会变成 ` +
+          `${multiplicity + times}，超过 degree=${data.degree}；请减小 times。`,
+        'times',
+      )
+    }
+  }
+  const edited = editBsplineCopy(oc, data, (copy) => {
+    copy.InsertKnot(u, times, CURVE_KNOT_TOLERANCE, true)
+  })
+  requireSameBsplineFamily(data, edited, 'InsertKnot')
+  const expectedKnots = existing >= 0 ? data.knots.length : data.knots.length + 1
+  if (edited.poles.length !== data.poles.length + times || edited.knots.length !== expectedKnots) {
+    throw solidError(
+      'solid-operation-failed',
+      `InsertKnot 未按预期改变结构（极点 ${data.poles.length}->${edited.poles.length}，` +
+        `节点 ${data.knots.length}->${edited.knots.length}，times=${times}）`,
+    )
+  }
+  return replaceKnotEditedCurve(oc, curveId, entry, edited)
+}
+
+function opGeoCurveRemoveKnot(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const curveId = requireString(record, 'curveId')
+  const entry = geoCurveEntry(curveId)
+  requireKnotEditableCurve(entry)
+  const parsed = parseGeoCurveKnotRemoval(record.index, record.times)
+  if (!parsed.ok) throw parsed.error
+  const { index, times } = parsed.value
+  const data = readBsplineControlPoints(oc, entry)
+  const nbKnots = data.knots.length
+  if (index > nbKnots) {
+    throw solidError(
+      'solid-invalid-parameter',
+      `index=${index} 越界（曲线共 ${nbKnots} 个 distinct 节点，index 1..${nbKnots}）`,
+      'index',
+    )
+  }
+  const bspline = entry.curve.get() as OcctBSplineCurve
+  const firstUnique = bspline.FirstUKnotIndex()
+  const lastUnique = bspline.LastUKnotIndex()
+  if (index <= firstUnique || index >= lastUnique) {
+    const endpoint = index === 1 || index === nbKnots
+    throw solidError(
+      'solid-invalid-parameter',
+      endpoint
+        ? `index=${index} 是${index === 1 ? '首' : '尾'}节点，不能删除（端点是曲线边界，不是内部节点）`
+        : `index=${index} 不是参数区间内部的节点（可删除范围 ${firstUnique + 1}..${lastUnique - 1}；` +
+            '非 clamped 曲线两端的辅助节点也不能删）',
+      'index',
+    )
+  }
+  if (times > data.degree) {
+    throw solidError(
+      'solid-invalid-parameter',
+      `times=${times} 超过曲线次数 degree=${data.degree}（一次最多减 degree 重）`,
+      'times',
+    )
+  }
+  const multiplicity = data.multiplicities[index - 1]
+  if (multiplicity === undefined) {
+    throw solidError('solid-operation-failed', `读不到第 ${index} 个节点的重数`)
+  }
+  if (times > multiplicity) {
+    throw solidError(
+      'solid-invalid-parameter',
+      `第 ${index} 个节点的重数是 ${multiplicity}，times=${times} 超过它；` +
+        `要整个删除该节点请用 times=${multiplicity}。`,
+      'times',
+    )
+  }
+  // OCCT 的 RemoveKnot 第三参不是"删几次"，而是"删除后保留的重数"：重数减 1
+  // 要传 mults[index]-1，传原重数会直接 return true 但不改曲线（spike 实测）。
+  const newMultiplicity = multiplicity - times
+  const edited = editBsplineCopy(oc, data, (copy) => {
+    if (!copy.RemoveKnot(index, newMultiplicity, CURVE_KNOT_TOLERANCE)) {
+      throw solidError(
+        'solid-operation-failed',
+        `不能在不改变曲线的前提下删除第 ${index} 个节点的 ${times} 重（原重数 ${multiplicity}）：` +
+          '该节点对曲线形状有贡献；只有由节点插入产生的节点才能无损删除。',
+        'index',
+      )
+    }
+  })
+  requireSameBsplineFamily(data, edited, 'RemoveKnot')
+  const expectedKnots = data.knots.length - (newMultiplicity === 0 ? 1 : 0)
+  if (data.poles.length - edited.poles.length !== times || edited.knots.length !== expectedKnots) {
+    throw solidError(
+      'solid-operation-failed',
+      `RemoveKnot 未按预期改变结构（极点 ${data.poles.length}->${edited.poles.length}，` +
+        `节点 ${data.knots.length}->${edited.knots.length}，times=${times}，` +
+        `新重数 ${newMultiplicity}）`,
+    )
+  }
+  return replaceKnotEditedCurve(oc, curveId, entry, edited)
 }
 
 /**
@@ -4162,6 +4445,10 @@ async function dispatch(request: SolidWorkerRequest): Promise<unknown> {
       return opGeoCurveSetPoles(oc, request.payload)
     case 'geo-curve-set-weights':
       return opGeoCurveSetWeights(oc, request.payload)
+    case 'geo-curve-insert-knot':
+      return opGeoCurveInsertKnot(oc, request.payload)
+    case 'geo-curve-remove-knot':
+      return opGeoCurveRemoveKnot(oc, request.payload)
     case 'geo-curve-intersect':
       return opGeoCurveIntersect(oc, request.payload)
     case 'geo-curve-split':
