@@ -210,6 +210,46 @@ export function readContext(source, options = {}) {
 }
 
 /**
+ * 从宿主 facade 的 `api.profile`（`/api/profile` 的响应）提取提示词需要的两个字段。
+ *
+ * 为什么要归一化而不是把响应原样塞进动态上下文：
+ *  - `/api/profile` 是**界面视角**的形状（`profile.name`、`capabilities` 布尔表），
+ *    而 `buildDynamicContext` / `selectDomainPrompt` 只认 profile id 与能力数组；
+ *  - 能力表可能来自 `/api/profile.capabilities`（对象）或调用方直接给数组，两种都接；
+ *  - 读不到 / 字段畸形时返回空对象，让上游按“没有上下文”回退，不抛异常。
+ *
+ * @param {unknown} profileInfo 宿主 facade 上的 profile 快照
+ * @returns {{profile?:string, profileCapabilities?:readonly string[]}}
+ */
+export function profileContextOf(profileInfo) {
+  if (typeof profileInfo === 'string') {
+    const id = profileInfo.trim()
+    return id === '' ? {} : { profile: id }
+  }
+  if (!isRecord(profileInfo)) return {}
+
+  const nested = isRecord(profileInfo.profile) ? profileInfo.profile : undefined
+  const rawId = nested !== undefined ? nested.id : profileInfo.id
+  const id = typeof rawId === 'string' ? rawId.trim() : ''
+
+  const rawCapabilities = profileInfo.profileCapabilities ?? profileInfo.capabilities
+  let capabilities = []
+  if (Array.isArray(rawCapabilities)) {
+    capabilities = rawCapabilities
+      .filter((item) => typeof item === 'string' && item.trim() !== '')
+      .map((item) => item.trim())
+  } else if (isRecord(rawCapabilities)) {
+    // 只认显式 true：`{cad3d:false}` 不能被当成“有该能力”。
+    capabilities = Object.keys(rawCapabilities).filter((key) => rawCapabilities[key] === true)
+  }
+
+  return {
+    ...(id === '' ? {} : { profile: id }),
+    ...(capabilities.length === 0 ? {} : { profileCapabilities: capabilities }),
+  }
+}
+
+/**
  * 工具表 → 面板上的工具清单。
  *
  * 优先 `tools.list()`（带 `impact` 的原始描述符），退化到 `functions()`

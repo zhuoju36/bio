@@ -19,7 +19,7 @@
  */
 
 import { NO_TOOLS_TEXT } from './agent.js'
-import { buildToolCatalog, readContext, readToolStatus, resolveContextSource } from './context.js'
+import { buildToolCatalog, profileContextOf, readContext, readToolStatus, resolveContextSource } from './context.js'
 import { subscribeLocale, t } from './i18n.js'
 import { IMPACT_LABELS, summarizeProposal } from './proposal.js'
 import { ROLE_LABELS } from './roles.js'
@@ -147,6 +147,14 @@ export function createAssistantPanel(options = {}) {
       ? options.resolveSource
       : () => resolveContextSource(undefined)
   const getWorkspace = typeof options.getWorkspace === 'function' ? options.getWorkspace : () => null
+  /**
+   * 当前 profile 快照（宿主 facade 的 `api.profile`）。
+   *
+   * 只读；面板把它归一化成 `profile` / `profileCapabilities` 塞进动态上下文，
+   * 运行时据此选择领域提示词。没有 profile（旧宿主 / 单测）时返回 null，
+   * 运行时回退结构领域段，与改造前一致。
+   */
+  const getProfile = typeof options.getProfile === 'function' ? options.getProfile : () => null
   const getSelection =
     typeof options.getSelection === 'function' ? options.getSelection : defaultGetSelection
   const readStatus =
@@ -469,6 +477,9 @@ export function createAssistantPanel(options = {}) {
           const members = Array.isArray(document?.members) ? document.members.length : undefined
           return {
             ...(lastContext ?? {}),
+            // profile 来自宿主 facade 的 `/api/profile` 快照；缺省时不放字段，
+            // 运行时按“未知 profile”回退结构领域段（兼容旧宿主与单测）。
+            ...profileContextOf(safeRead(getProfile, null)),
             ...(document === null
               ? {}
               : {

@@ -50,6 +50,9 @@ export default {
       resolveSource: () => resolveContextSource(api),
       getWorkspace: () => api?.shell?.activeWorkspace ?? null,
       getTools: () => mergedTools,
+      // 当前专业 profile（宿主在 `/api/profile` 之后挂到 facade）。提示词按它
+      // 选择建筑方案 / 结构领域段；旧宿主没有该字段时面板回退默认行为。
+      getProfile: () => api?.profile ?? null,
       // 样式注入走宿主 facade（P0 统一注入器）。宿主不提供时面板退回
       // 自己的 `<style>` 挂载，单独使用面板（测试/旧宿主）仍能工作。
       injectStylesOnce:

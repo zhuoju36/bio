@@ -1,5 +1,5 @@
 /**
- * **结构专业系统提示词**（P7.5）。
+ * **领域系统提示词**：结构（P7.5）与建筑方案（P215）。
  *
  * 为什么单独一份、而不塞进 `agent.js` 的通用规则：
  *
@@ -14,7 +14,7 @@
  *
  * ```
  * DEFAULT_SYSTEM_PROMPT（通用规则）
- *   + STRUCT_DOMAIN_PROMPT（本文件，静态）
+ *   + 领域提示（本文件 STRUCT_DOMAIN_PROMPT；建筑方案用 arch-domain.js 的 ARCH_DOMAIN_PROMPT）
  *   + 角色提示（roles.js：planner / modeler / reviewer）
  *   + 动态上下文（buildDynamicContext：文档摘要 / 选择 / issues / 结果 / 工具 / 锁）
  * ```
@@ -25,6 +25,11 @@
  * 文本保持"≤ 2k tokens 量级"：更长的提示会挤掉真实文档摘要与工具结果，而
  * 模型真正缺的是对象关系与边界，不是形容词。
  */
+
+import { ARCH_DOMAIN_PROMPT, ARCH_SCHEME_PROFILE_ID } from './arch-domain.js'
+
+// 兼容既有调用：领域选择逻辑在本文件，静态正文仍可分别从两个模块导入。
+export { ARCH_DOMAIN_PROMPT } from './arch-domain.js'
 
 /** 结构领域静态提示词（中文；角色段与动态上下文由调用方拼接）。 */
 export const STRUCT_DOMAIN_PROMPT = [
@@ -180,9 +185,13 @@ export function buildDynamicContext(input = {}) {
   }
   const profile = text(source.profile)
   if (profile !== undefined) {
-    const capabilities = Array.isArray(source.profileCapabilities)
-      ? source.profileCapabilities.filter((item) => typeof item === 'string' && item !== '')
-      : []
+    // 能力表可能是数组（运行时快照）或布尔表（`/api/profile.capabilities`）。
+    const rawCapabilities = source.profileCapabilities
+    const capabilities = Array.isArray(rawCapabilities)
+      ? rawCapabilities.filter((item) => typeof item === 'string' && item !== '')
+      : rawCapabilities !== null && typeof rawCapabilities === 'object'
+        ? Object.keys(rawCapabilities).filter((key) => rawCapabilities[key] === true)
+        : []
     lines.push(`当前 profile：${profile}${capabilities.length === 0 ? '' : `（能力：${capabilities.join('、')}）`}`)
   }
 
@@ -230,10 +239,98 @@ export function buildDynamicContext(input = {}) {
 }
 
 /**
- * 按层级拼出**最终系统提示**：通用规则 → 结构领域段 → 角色段 → 动态上下文。
+ * 领域段选择：arch-scheme（或“有三维 CAD、无结构分析能力”）→ 建筑方案；
+ * 结构 profile / 结构分析能力 → 结构；未知或没有上下文 → 结构（保持原行为）。
  *
- * 空段自动省略，顺序固定；planner / modeler / reviewer 都经过这里，因此领域段
- * 不会某一个角色漏掉（此前每个角色的系统提示只拼了角色段）。
+ * 为什么把选择放在客户端而不是服务端：`getContext()` 每轮读取当前 profile 与
+ * 能力，客户端模块在切专业时会整页重装；这里选只影响一段静态文本，不引入新的
+ * 服务依赖。
+ *
+ * @param {object} [input]
+ * @param {string|{id?:string,profile?:{id?:string}}} [input.profile] profile id 或 `/api/profile` 片段
+ * @param {readonly string[]|Record<string, boolean>} [input.profileCapabilities]
+ * @returns {string} 选中的领域提示词
+ */
+export function selectDomainPrompt(input = {}) {
+  const source = input !== null && typeof input === 'object' ? input : {}
+  const profileId = profileIdOf(source.profile)
+  const capabilities = normalizeCapabilities(source.profileCapabilities)
+
+  // 建筑方案是显式 id：即使装配了额外能力，也优先按专业选择。
+  if (profileId === ARCH_SCHEME_PROFILE_ID) return ARCH_DOMAIN_PROMPT
+
+  const hasStruct = capabilities.some(isStructCapability)
+  if (profileId === 'struct' || hasStruct) return STRUCT_DOMAIN_PROMPT
+
+  // 三维 CAD 且没有结构分析能力 = 建筑方案；`cad-only` 没有 cad3d，保持兼容默认。
+  if (capabilities.some(isCad3dCapability)) return ARCH_DOMAIN_PROMPT
+  return STRUCT_DOMAIN_PROMPT
+}
+
+/** 从字符串 / 对象里读 profile id；读不到就是空串（由调用方回退）。 */
+function profileIdOf(profile) {
+  if (typeof profile === 'string') return profile.trim()
+  if (profile === null || typeof profile !== 'object') return ''
+  const nested = profile.profile
+  if (nested !== null && typeof nested === 'object' && typeof nested.id === 'string') {
+    return nested.id.trim()
+  }
+  return typeof profile.id === 'string' ? profile.id.trim() : ''
+}
+
+/**
+ * 能力表的两种来源：
+ *  - `buildDynamicContext` 的数组（`['cad3d', 'ai']`）；
+ *  - `/api/profile.capabilities` 的布尔表（`{cad3d: true, structAnalysis: true}`）。
+ */
+function normalizeCapabilities(input) {
+  if (Array.isArray(input)) {
+    return input
+      .filter((item) => typeof item === 'string' && item.trim() !== '')
+      .map((item) => item.trim())
+  }
+  if (input === null || typeof input !== 'object') return []
+  return Object.keys(input).filter((key) => input[key] === true)
+}
+
+function isStructCapability(capability) {
+  return (
+    capability === 'struct' ||
+    capability === 'struct.analysis' ||
+    capability === 'structAnalysis' ||
+    capability === 'struct.solve' ||
+    capability === 'structSolve'
+  )
+}
+
+function isCad3dCapability(capability) {
+  return capability === 'cad3d' || capability.startsWith('cad3d.')
+}
+
+/**
+ * 按层级拼出**最终系统提示**：通用规则 → 领域段 → 角色段 → 动态上下文。
+ *
+ * 领域段由 `selectDomainPrompt` 按 profile / 能力选择；空段自动省略，顺序固定。
+ * planner / modeler / reviewer 共用本函数，因此换专业不会在某个角色漏掉。
+ *
+ * @param {object} parts
+ * @param {string|{id?:string,profile?:{id?:string}}} [parts.profile] 当前 profile
+ * @param {readonly string[]|Record<string, boolean>} [parts.profileCapabilities]
+ * @param {string} [parts.basePrompt] 通用规则（DEFAULT_SYSTEM_PROMPT）
+ * @param {string} [parts.rolePrompt] 角色提示（roles.js）
+ * @param {string} [parts.dynamicContext] buildDynamicContext 的输出
+ * @returns {string}
+ */
+export function buildDomainSystemPrompt(parts = {}) {
+  const source = parts !== null && typeof parts === 'object' ? parts : {}
+  return assembleSystemPrompt(selectDomainPrompt(source), source)
+}
+
+/**
+ * 结构领域专用拼装（保留给既有测试 / 外部调用）。
+ *
+ * 刻意不按 profile 改变：直接显式调用本函数的调用方要的就是结构领域段；
+ * 运行时走 `buildDomainSystemPrompt`。
  *
  * @param {object} parts
  * @param {string} [parts.basePrompt] 通用规则（DEFAULT_SYSTEM_PROMPT）
@@ -243,11 +340,16 @@ export function buildDynamicContext(input = {}) {
  */
 export function buildStructSystemPrompt(parts = {}) {
   const source = parts !== null && typeof parts === 'object' ? parts : {}
+  return assembleSystemPrompt(STRUCT_DOMAIN_PROMPT, source)
+}
+
+/** 空段自动省略、顺序固定；buildStructSystemPrompt 与 buildDomainSystemPrompt 共用。 */
+function assembleSystemPrompt(domainPrompt, source) {
   const text = (value) => (typeof value === 'string' && value.trim() !== '' ? value.trim() : '')
   const dynamic = text(source.dynamicContext)
   return [
     text(source.basePrompt),
-    STRUCT_DOMAIN_PROMPT,
+    domainPrompt,
     text(source.rolePrompt),
     dynamic === '' ? '' : `【动态上下文】\n${dynamic}`,
   ]

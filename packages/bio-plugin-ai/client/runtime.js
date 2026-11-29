@@ -55,7 +55,7 @@ import {
   toolCatalog,
 } from './roles.js'
 import { t } from './i18n.js'
-import { buildDynamicContext, buildStructSystemPrompt } from './prompts/struct-domain.js'
+import { buildDomainSystemPrompt, buildDynamicContext } from './prompts/struct-domain.js'
 
 /** 单轮默认 step 上限（与 agent 默认一致）。 */
 const DEFAULT_MAX_STEPS = 8
@@ -212,27 +212,38 @@ export function createSessionRuntime(options = {}) {
   const toolNamesHint = () => t('ai.prompt.tool-names')
 
   /**
-   * 拼动态上下文：调用方给的快照 + 当前**实际可调用**的工具目录。
+   * 拼动态上下文并按 profile 选领域段：一次 turn 只读一次 `getContext()`。
    *
-   * 工具目录必须按角色过滤后的视图取（planner / reviewer 只有只读工具）：
-   * 告诉 planner 它"可以调用写工具"会让它产出越权计划，接着被校验退回。
+   * 领域选择与动态上下文必须来自**同一份**快照：分两次调用会读到不同状态
+   * （例如用户恰好在两次调用之间切了专业），系统提示就会出现“建筑方案身份 +
+   * 结构 profile 能力”的自相矛盾。快照里的 `profile` / `profileCapabilities`
+   * 原样交给 `buildDomainSystemPrompt`；读不到时由它回退结构领域段。
+   *
+   * @param tools 本角色实际可调用的工具表（planner / reviewer 已过滤）
+   * @returns {{dynamicContext:string, profile?:unknown, profileCapabilities?:unknown}}
    */
-  const dynamicContextFor = (tools) => {
+  const contextSnapshotFor = (tools) => {
     let provided
     try {
       provided = getContext === undefined ? undefined : getContext()
     } catch {
       provided = undefined
     }
-    if (typeof provided === 'string') return provided
+    if (typeof provided === 'string') return { dynamicContext: provided }
     const base =
       provided !== null && typeof provided === 'object' && !Array.isArray(provided)
         ? { ...provided }
         : {}
+    let dynamicContext = ''
     try {
-      return buildDynamicContext({ ...base, tools: toolCatalog(tools) })
+      dynamicContext = buildDynamicContext({ ...base, tools: toolCatalog(tools) })
     } catch {
-      return ''
+      dynamicContext = ''
+    }
+    return {
+      dynamicContext,
+      profile: base.profile,
+      profileCapabilities: base.profileCapabilities,
     }
   }
 
@@ -252,6 +263,7 @@ export function createSessionRuntime(options = {}) {
    */
   const runRoleTurn = async ({ role, userMessage, taskId, autoApplyWrites = false, history = [] }) => {
     const roleTools = createRoleTools(role, toolsNow())
+    const context = contextSnapshotFor(roleTools)
     const agent = createAgent({
       chat: (request, chatOptions) =>
         streamChat(request, {
@@ -260,9 +272,11 @@ export function createSessionRuntime(options = {}) {
         }),
       getTools: () => roleTools,
       ...(onConfirm === undefined ? {} : { onConfirm }),
-      systemPrompt: buildStructSystemPrompt({
+      systemPrompt: buildDomainSystemPrompt({
         rolePrompt: roleSystemPrompt(role, toolNamesHint()),
-        dynamicContext: dynamicContextFor(roleTools),
+        dynamicContext: context.dynamicContext,
+        profile: context.profile,
+        profileCapabilities: context.profileCapabilities,
       }),
       maxSteps: roleMaxSteps,
     })
@@ -290,6 +304,7 @@ export function createSessionRuntime(options = {}) {
 
   /** 主会话（队长）的一轮：保留交互式提案与 steer。 */
   const runCaptainTurn = async (text) => {
+    const context = contextSnapshotFor(toolsNow())
     const agent = createAgent({
       chat: (request, chatOptions) =>
         streamChat(request, {
@@ -298,9 +313,11 @@ export function createSessionRuntime(options = {}) {
         }),
       getTools: toolsNow,
       ...(onConfirm === undefined ? {} : { onConfirm }),
-      systemPrompt: buildStructSystemPrompt({
+      systemPrompt: buildDomainSystemPrompt({
         basePrompt: DEFAULT_SYSTEM_PROMPT,
-        dynamicContext: dynamicContextFor(toolsNow()),
+        dynamicContext: context.dynamicContext,
+        profile: context.profile,
+        profileCapabilities: context.profileCapabilities,
       }),
       maxSteps,
     })
