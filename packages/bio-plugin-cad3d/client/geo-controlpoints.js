@@ -225,14 +225,14 @@ function groupsOfObject(document, object, depth) {
           makeGroup('极点', object.controlPoints, 'curve', {
             closed: object.periodic === true,
             note:
-              '极点是点引用，拖动极点（点对象）会直接改变曲线；增删极点必须同步节点向量，本阶段不提供。',
+              '极点是点引用，拖动极点（点对象）会直接改变曲线；增删极点必须走「节点插入/删除」命令并同步重算 knots/mults。',
           }),
         ],
         // 极点不是独立拓扑：增减一个极点必须重算 knots/mults（节点插入/删除），
-        // 否则曲线形状与节点域都会变。阶段 B 先把“不可增删”如实讲清楚。
+        // 否则曲线形状与节点域都会变。控制点模式只拖拽/选点，增删走曲线页命令。
         editable: false,
         reason:
-          'NURBS 曲线暂不支持增删极点：插入/删除极点需要节点插入并同步 knots/mults，本阶段未实现；可拖拽已有极点或改权重。',
+          'NURBS 曲线不能在控制点模式直接增删极点：极点增删由「节点插入/删除」命令完成（同步重算 knots/mults）；这里可拖拽已有极点或改权重。',
       }
     case 'trimmed-curve':
     case 'offset-curve': {
@@ -668,8 +668,13 @@ function removeAt(items, index) {
   return next
 }
 
-/** 删除后仍被其它对象引用吗（目标对象自身的补丁已去掉这条引用）。 */
-function referencedElsewhere(document, targetId, pointId) {
+/**
+ * 删除后仍被其它对象引用吗（目标对象自身的补丁已去掉这条引用）。
+ *
+ * NURBS 节点删除也用它判断“被删极点是否还被别的对象共享”：共享点只解除本曲线
+ * 的引用、保留点对象，绝不能在同一条事务里删掉别人的控制点。
+ */
+export function referencedElsewhere(document, targetId, pointId) {
   for (const object of document.objects) {
     if (object.id === targetId) continue
     if (object.kind === 'point') continue

@@ -72,6 +72,8 @@ const ICONS = {
   nurbs: svg('<path d="M3 18c3-10 6-10 9-6s6 4 9-6"/><circle cx="3" cy="18" r="1.4" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none"/><circle cx="14" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="21" cy="6" r="1.4" fill="currentColor" stroke="none"/>'),
   'nurbs-weight': svg('<path d="M3 17c4-1 6-8 9-8s5 7 9 8"/><path d="M12 4v6M9 7l3 3 3-3"/><circle cx="12" cy="13" r="2" fill="currentColor" stroke="none"/>'),
   'nurbs-info': svg('<circle cx="12" cy="12" r="8"/><path d="M12 11v6M12 7.5v.5"/>'),
+  'nurbs-knot-insert': svg('<path d="M3 18c3-9 6-9 9-5s6 4 9-6"/><path d="M12 2v6M9 5h6"/><circle cx="12" cy="13" r="1.6" fill="currentColor" stroke="none"/>'),
+  'nurbs-knot-remove': svg('<path d="M3 18c3-9 6-9 9-5s6 4 9-6"/><path d="M9 5h6"/><circle cx="12" cy="13" r="1.6" fill="currentColor" stroke="none"/>'),
   move: svg('<path d="M12 3v18M3 12h18"/><path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/>'),
   surface: svg('<path d="M4 16l4-9 12 3-4 9-12-3z"/><path d="M8 7l12 3M4 16l12 3"/>'),
   extrude: svg('<path d="M4 15l4-8h9l-4 8H4z"/><path d="M8 7v8M17 7v8M4 15l3-2M17 7l-3 2"/>'),
@@ -1136,6 +1138,69 @@ export function nurbsInfoUnavailableReason(state) {
 }
 
 /**
+ * 节点插入/删除的目标：**恰好 1 条可编辑的 `nurbs-curve`**。
+ *
+ * `operation` 只影响“能不能删”的提示：插入要求曲线有完整节点数据；删除还要
+ * 至少有一个内部节点。spline 单独给一句可操作的提示（它的文档语义是拟合点，
+ * 内核返回的 NURBS 极点不能直接写回，转换命令本期不存在），其它曲线族明确
+ * 说明只支持 NURBS——禁用原因与动作共用这一份判定。
+ *
+ * @param {object} state 几何会话快照
+ * @param {'insert'|'remove'} operation
+ * @returns {{ok:true, curve:object}|{ok:false, message:string}}
+ */
+export function nurbsKnotEditTarget(state, operation = 'insert') {
+  if (state?.loaded !== true) return { ok: false, message: '几何文档尚未加载。' }
+  const ids = selectedObjectIds(state)
+  const objects = selectedObjects(state)
+  if (ids.length !== 1) {
+    return {
+      ok: false,
+      message: `节点编辑需要恰好选中 1 条 NURBS 曲线（当前选中 ${ids.length} 个对象）。`,
+    }
+  }
+  if (objects.length !== 1) return { ok: false, message: '选中的对象已不存在，请重新选择。' }
+  const object = objects[0]
+  if (object.kind === 'spline') {
+    return {
+      ok: false,
+      message:
+        `选中的 ${object.id} 是样条曲线（拟合点表示）；节点编辑只支持 NURBS 曲线，` +
+        '请先转为 NURBS（当前没有转换命令）。',
+    }
+  }
+  if (object.kind !== 'nurbs-curve') {
+    return {
+      ok: false,
+      message:
+        `选中的 ${object.id} 是${GEO_KIND_LABELS[object.kind] ?? object.kind}，` +
+        '不是 NURBS 曲线；节点编辑只支持 NURBS 曲线。',
+    }
+  }
+  if (!isEditableObject(state, object)) {
+    return { ok: false, message: `选中的 ${object.id} 在锁定图层上，不能编辑节点。` }
+  }
+  const knots = Array.isArray(object.knots) ? object.knots : null
+  const multiplicities = Array.isArray(object.multiplicities) ? object.multiplicities : null
+  if (knots === null || multiplicities === null || knots.length < 2) {
+    return { ok: false, message: `曲线 ${object.id} 的节点数据不完整，无法编辑节点。` }
+  }
+  if (operation === 'remove' && knots.length <= 2) {
+    return {
+      ok: false,
+      message: `曲线 ${object.id} 只有首尾节点，没有可删除的内部节点。`,
+    }
+  }
+  return { ok: true, curve: object }
+}
+
+/** 节点编辑命令为什么不可用；可用时 null（文案直接进 disabledReason）。 */
+export function nurbsKnotEditUnavailableReason(state, operation = 'insert') {
+  const target = nurbsKnotEditTarget(state, operation)
+  return target.ok ? null : target.message
+}
+
+/**
  * 内核投影结果 → 批量 point 创建 spec。
  *
  * `point` 原样保留内核坐标（不 round）：去重由 {@link findCoincidentPoint} 按
@@ -1575,6 +1640,8 @@ export function joinUnavailableReason(state) {
  *   startNurbs: () => object,
  *   nurbsWeight: () => Promise<object>,
  *   nurbsInfo: () => object,
+ *   nurbsInsertKnot: () => Promise<object>,
+ *   nurbsRemoveKnot: () => Promise<object>,
  *   join: () => Promise<object>,
  *   projectToCurve: () => Promise<object>,
  *   movePoint: () => Promise<object>,
@@ -1758,6 +1825,32 @@ export function createGeoCommands({ getState, notify, refreshRibbon, actions }) 
       extraReason: (state) => nurbsInfoTarget(state).message ?? '',
       hint: '选中 1 条 NURBS 曲线，只读显示次数/节点/重数/权重',
     }),
+    // 节点插入/删除（P221）：只对文档里的 nurbs-curve 开放；内核在同一个
+    // curveId 上重建，客户端再把新极点/节点同步成一条脚本事务（一条 undo）。
+    command(
+      'cad3d.nurbs.insert-knot',
+      '插入节点…',
+      79,
+      'nurbs-knot-insert',
+      () => actions.nurbsInsertKnot(),
+      {
+        extraEnabled: (state) => nurbsKnotEditTarget(state, 'insert').ok === true,
+        extraReason: (state) => nurbsKnotEditTarget(state, 'insert').message ?? '',
+        hint: '选中 1 条 NURBS 曲线，输入曲线参数 u（不是归一化 0..1）与插入次数 times（1..次数）',
+      },
+    ),
+    command(
+      'cad3d.nurbs.remove-knot',
+      '删除节点…',
+      79.5,
+      'nurbs-knot-remove',
+      () => actions.nurbsRemoveKnot(),
+      {
+        extraEnabled: (state) => nurbsKnotEditTarget(state, 'remove').ok === true,
+        extraReason: (state) => nurbsKnotEditTarget(state, 'remove').message ?? '',
+        hint: '选中 1 条 NURBS 曲线，输入 1 基节点序号（首尾节点不可删）与次数 times',
+      },
+    ),
     command('cad3d.geo.surface', '矩形面', 80, 'surface', () => actions.startSurface(), {
       extraEnabled: (state) => geoPointCount(state) >= 3,
       extraReason: () => '至少需要 3 个点对象才能创建矩形面。',
