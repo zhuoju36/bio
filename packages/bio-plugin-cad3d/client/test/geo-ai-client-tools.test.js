@@ -165,9 +165,13 @@ async function call(byName, name, args) {
 
 /* ───────────────────────── 工具表形状 ───────────────────────── */
 
-test('工具表：29 条、全部 cad.*、字段形状符合 ClientToolDescriptor', () => {
+test('工具表：43 条、全部 cad.*、字段形状符合 ClientToolDescriptor', () => {
   const { tools } = table({ session: createMockSession() })
-  assert.equal(tools.length, 29, `工具数应为 29（10 + 阶段 1 的 19），实际 ${tools.length}`)
+  assert.equal(
+    tools.length,
+    43,
+    `工具数应为 43（10 基础 + 阶段 1 的 19 + 阶段 2 的 14），实际 ${tools.length}`,
+  )
   for (const tool of tools) {
     assert.equal(typeof tool.name, 'string')
     assert.ok(tool.name.startsWith('cad.'), `${tool.name} 应以 cad. 开头`)
@@ -222,9 +226,32 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
       'cad.assign_layer',
       'cad.delete_layer',
       'cad.select_objects',
+      // 阶段 2（P202）：曲面创建
+      'cad.create_planar_surface',
+      'cad.create_revolve_surface',
+      'cad.create_loft_surface',
+      'cad.create_sweep_surface',
+      'cad.create_patch_surface',
+      // 阶段 2：曲面编辑
+      'cad.sew_surfaces',
+      'cad.trim_surface',
+      // 阶段 2：B-rep 编辑 / 实体列表
+      'cad.fillet_body',
+      'cad.chamfer_body',
+      'cad.shell_body',
+      'cad.offset_body',
+      'cad.thicken_body',
+      'cad.section_bodies',
+      'cad.list_bodies',
     ],
   )
-  for (const name of ['cad.get_state', 'cad.list_objects', 'cad.get_selection', 'cad.list_layers']) {
+  for (const name of [
+    'cad.get_state',
+    'cad.list_objects',
+    'cad.get_selection',
+    'cad.list_layers',
+    'cad.list_bodies',
+  ]) {
     assert.equal(byName.get(name).impact, 'read', `${name} 应为 read`)
   }
   assert.equal(byName.get('cad.delete_objects').impact, 'irreversible')
@@ -253,9 +280,27 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
     'cad.assign_layer',
     'cad.delete_layer',
     'cad.select_objects',
+    // 阶段 2：曲面创建的 5 条是一条 undo；曲面编辑/B-rep 结果是 brep 会话
+    // 对象（不写文档），可通过 dispose/clearAll 释放，因此也是 reversible。
+    'cad.create_planar_surface',
+    'cad.create_revolve_surface',
+    'cad.create_loft_surface',
+    'cad.create_sweep_surface',
+    'cad.create_patch_surface',
+    'cad.sew_surfaces',
+    'cad.trim_surface',
+    'cad.fillet_body',
+    'cad.chamfer_body',
+    'cad.shell_body',
+    'cad.offset_body',
+    'cad.thicken_body',
+    'cad.section_bodies',
   ]) {
     assert.equal(byName.get(name).impact, 'reversible', `${name} 应为 reversible`)
   }
+  // B-rep 结果不是文档对象：没有“删除文档对象”的不可恢复性。
+  assert.equal(byName.get('cad.sew_surfaces').impact, 'reversible')
+  assert.equal(byName.get('cad.fillet_body').impact, 'reversible')
 })
 
 test('参数表：必填项按工具语义声明（ParamShape 的 required）', () => {
@@ -295,6 +340,26 @@ test('参数表：必填项按工具语义声明（ParamShape 的 required）', 
   assert.deepEqual(requiredOf('cad.assign_layer'), ['ids', 'layerId'])
   assert.deepEqual(requiredOf('cad.delete_layer'), ['id'])
   assert.deepEqual(requiredOf('cad.select_objects'), ['ids'])
+  // 阶段 2（P202）：曲面 + B-rep。
+  assert.deepEqual(requiredOf('cad.create_planar_surface'), ['origin', 'u', 'v'])
+  assert.deepEqual(requiredOf('cad.create_revolve_surface'), [
+    'angleDeg',
+    'axisDirection',
+    'axisOrigin',
+    'profile',
+  ])
+  assert.deepEqual(requiredOf('cad.create_loft_surface'), ['sections'])
+  assert.deepEqual(requiredOf('cad.create_sweep_surface'), ['path', 'profile'])
+  assert.deepEqual(requiredOf('cad.create_patch_surface'), ['boundaries'])
+  assert.deepEqual(requiredOf('cad.sew_surfaces'), ['objectIds'])
+  assert.deepEqual(requiredOf('cad.trim_surface'), ['keepSide', 'objectId', 'offset'])
+  assert.deepEqual(requiredOf('cad.fillet_body'), ['bodyId', 'radius'])
+  assert.deepEqual(requiredOf('cad.chamfer_body'), ['bodyId', 'distance'])
+  assert.deepEqual(requiredOf('cad.shell_body'), ['bodyId', 'thickness'])
+  assert.deepEqual(requiredOf('cad.offset_body'), ['bodyId', 'distance'])
+  assert.deepEqual(requiredOf('cad.thicken_body'), ['bodyId', 'thickness'])
+  assert.deepEqual(requiredOf('cad.section_bodies'), ['bodyId', 'otherBodyId'])
+  assert.deepEqual(requiredOf('cad.list_bodies'), [])
   // 形状：坐标是 number 数组，不是手写 JSON Schema 的 minItems/maxItems。
   const point = byName.get('cad.create_point').parameters.point
   assert.equal(point.type, 'array')
@@ -307,6 +372,18 @@ test('参数表：必填项按工具语义声明（ParamShape 的 required）', 
   const patch = byName.get('cad.update_layer').parameters.patch
   assert.equal(patch.type, 'object')
   assert.deepEqual(Object.keys(patch.properties).sort(), ['color', 'locked', 'name', 'visible'])
+  // 阶段 2：嵌套点引用（sections/boundaries）用数组套数组声明；bodyId 允许数字
+  // （ParamShape 没有 union，校验器用 acceptsNumber 放行内核的数字 body id）。
+  assert.deepEqual(byName.get('cad.create_loft_surface').parameters.sections.items, {
+    type: 'array',
+    items: { type: 'string' },
+  })
+  assert.deepEqual(byName.get('cad.create_patch_surface').parameters.boundaries.items, {
+    type: 'array',
+    items: { type: 'string' },
+  })
+  assert.equal(byName.get('cad.fillet_body').parameters.bodyId.acceptsNumber, true)
+  assert.equal(byName.get('cad.section_bodies').parameters.otherBodyId.acceptsNumber, true)
 })
 
 /* ───────────────────────── 读工具 ───────────────────────── */
@@ -1463,6 +1540,618 @@ test('select_objects：只改选择；隐藏/锁定/不存在的 id 列入 ignor
   assert.equal(session.calls.length, 1)
 })
 
+/* ───────────────────── 阶段 2：曲面 / B-rep（P202） ───────────────────── */
+
+/** 假曲面会话：记录 ensure 调用，按 surfaceId 映射模拟内核 id。 */
+function createMockSurfaceSession({ failFor = {} } = {}) {
+  const calls = []
+  return {
+    calls,
+    async ensure(objectId, document) {
+      calls.push({ method: 'ensure', objectId, document })
+      if (failFor[objectId] !== undefined) return failFor[objectId]
+      const surfaceId = `surface-${objectId.replace(/^sf-/, '')}`
+      return { ok: true, objectId, surfaceId, area: null, faceCount: null, hasMesh: true }
+    },
+  }
+}
+
+/** 假 B-rep 会话：记录 apply/sew/trim/tessellate，按 kind 返回最小结果。 */
+function createMockBrepSession({
+  applyResults = {},
+  failApply = {},
+  sewResult,
+  trimResult,
+  tessellateFailure,
+} = {}) {
+  const calls = []
+  let counter = 0
+  const next = (kind) => {
+    counter += 1
+    const brepId = `brep-${counter}`
+    return {
+      ok: true,
+      brepId,
+      result: {
+        brepId,
+        kind,
+        area: 6,
+        volume: 0.975587,
+        bounds: { min: [0, 0, 0], max: [1, 1, 1] },
+        faceCount: 26,
+        valid: true,
+        ...(applyResults[kind] ?? {}),
+      },
+      record: {},
+    }
+  }
+  return {
+    calls,
+    async apply(op) {
+      calls.push({ method: 'apply', op })
+      if (failApply[op.kind] !== undefined) return failApply[op.kind]
+      return next(op.kind)
+    },
+    async sew(surfaceIds, tolerance) {
+      calls.push({ method: 'sew', surfaceIds, tolerance })
+      return sewResult ?? next('sew')
+    },
+    async trim(surfaceId, plane) {
+      calls.push({ method: 'trim', surfaceId, plane })
+      return trimResult ?? next('trim')
+    },
+    async tessellate(brepId) {
+      calls.push({ method: 'tessellate', brepId })
+      if (tessellateFailure !== undefined) return tessellateFailure
+      return { ok: true, brepId, mesh: {}, triangleCount: 12, edgeCount: 0 }
+    },
+  }
+}
+
+/** 就绪的实体会话快照（B-rep 工具注入的 getBodies 返回值）。 */
+function readySolidState(overrides = {}) {
+  return {
+    kernel: {
+      ready: true,
+      message: '',
+      code: '',
+      version: 'occt',
+      heapBytes: null,
+      bodyCount: 2,
+      bodyIds: ['body-1', 'body-2'],
+      bodies: [],
+    },
+    bodies: [
+      { bodyId: 'body-1', mass: 1000, faceCount: 6, triangleCount: 12 },
+      { bodyId: 'body-2', mass: 1000, faceCount: 6, triangleCount: 12 },
+    ],
+    busy: false,
+    lastError: null,
+    selectedBodyIds: [],
+    selectedBodyId: null,
+    selectedFaceIds: [],
+    ...overrides,
+  }
+}
+
+test('create_planar_surface：一条批量建 3 点 + 面；退化三点零请求拒绝', async () => {
+  const session = createMockSession({
+    createBatchIds: ['pt-1', 'pt-2', 'pt-3', 'sf-1'],
+  })
+  const { byName } = table({ session })
+  const result = await call(byName, 'cad.create_planar_surface', {
+    origin: [0, 0, 0],
+    u: [2, 0, 0],
+    v: [0, 3, 0],
+  })
+  assert.equal(result.ok, true)
+  assert.deepEqual(session.calls, [
+    {
+      method: 'createBatch',
+      payloads: [
+        { kind: 'point', point: [0, 0, 0] },
+        { kind: 'point', point: [2, 0, 0] },
+        { kind: 'point', point: [0, 3, 0] },
+        { kind: 'planar-surface', origin: 'pt-1', u: 'pt-2', v: 'pt-3' },
+      ],
+    },
+  ])
+  assert.equal(result.value.surfaceId, 'sf-1')
+  assert.equal(result.value.created, 4)
+  assert.equal(result.value.createdPoints, 3)
+
+  const degenerate = await call(byName, 'cad.create_planar_surface', {
+    origin: [0, 0, 0],
+    u: [1, 0, 0],
+    v: [2, 0, 0],
+  })
+  assert.equal(degenerate.ok, false)
+  assert.match(degenerate.error, /共线|长度不足/)
+  assert.equal(session.calls.length, 1)
+})
+
+test('create_revolve_surface：轮廓/轴/角度校验；度转弧度后只建面', async () => {
+  const document = makeDocument(
+    [pt('pt-1', [0, 0, 0]), pt('pt-2', [4, 0, 0]), pt('pt-3', [4, 2, 0])],
+    { point: 3 },
+  )
+  const session = createMockSession({ document, createId: 'sf-1' })
+  const { byName } = table({ session })
+  const result = await call(byName, 'cad.create_revolve_surface', {
+    profile: ['pt-1', 'pt-2', 'pt-3'],
+    axisOrigin: [0, 0, 0],
+    axisDirection: [0, 0, 1],
+    angleDeg: 180,
+  })
+  assert.equal(result.ok, true)
+  assert.deepEqual(session.calls, [
+    {
+      method: 'create',
+      payload: {
+        kind: 'revolve-surface',
+        profile: ['pt-1', 'pt-2', 'pt-3'],
+        axisOrigin: [0, 0, 0],
+        axisDirection: [0, 0, 1],
+        angle: Math.PI,
+      },
+    },
+  ])
+  assert.equal(result.value.surfaceId, 'sf-1')
+
+  const zeroAxis = await call(byName, 'cad.create_revolve_surface', {
+    profile: ['pt-1', 'pt-2', 'pt-3'],
+    axisOrigin: [0, 0, 0],
+    axisDirection: [0, 0, 0],
+    angleDeg: 180,
+  })
+  assert.equal(zeroAxis.ok, false)
+  assert.match(zeroAxis.error, /零向量/)
+  const badAngle = await call(byName, 'cad.create_revolve_surface', {
+    profile: ['pt-1', 'pt-2', 'pt-3'],
+    axisOrigin: [0, 0, 0],
+    axisDirection: [0, 0, 1],
+    angleDeg: 361,
+  })
+  assert.equal(badAngle.ok, false)
+  assert.match(badAngle.error, /\(0, 360\]/)
+  const missing = await call(byName, 'cad.create_revolve_surface', {
+    profile: ['pt-1', 'pt-2', 'pt-9'],
+    axisOrigin: [0, 0, 0],
+    axisDirection: [0, 0, 1],
+    angleDeg: 90,
+  })
+  assert.equal(missing.ok, false)
+  assert.match(missing.error, /pt-9 不存在/)
+  assert.equal(session.calls.length, 1)
+})
+
+test('create_loft_surface：两截面复用 buildLoftPayload；多截面等点数/不复用点', async () => {
+  const points = []
+  for (let index = 1; index <= 12; index += 1) {
+    points.push(pt(`pt-${index}`, [index, 0, 0]))
+  }
+  const document = makeDocument(points, { point: 12 })
+  const session = createMockSession({ document, createId: 'sf-5' })
+  const { byName } = table({ session })
+
+  const two = await call(byName, 'cad.create_loft_surface', {
+    sections: [
+      ['pt-1', 'pt-2', 'pt-3', 'pt-4'],
+      ['pt-5', 'pt-6', 'pt-7', 'pt-8'],
+    ],
+  })
+  assert.equal(two.ok, true)
+  assert.deepEqual(session.calls[0], {
+    method: 'create',
+    payload: {
+      kind: 'loft-surface',
+      sections: [
+        ['pt-1', 'pt-2', 'pt-3', 'pt-4'],
+        ['pt-5', 'pt-6', 'pt-7', 'pt-8'],
+      ],
+    },
+  })
+
+  const three = await call(byName, 'cad.create_loft_surface', {
+    sections: [
+      ['pt-1', 'pt-2', 'pt-3'],
+      ['pt-4', 'pt-5', 'pt-6'],
+      ['pt-7', 'pt-8', 'pt-9'],
+    ],
+  })
+  assert.equal(three.ok, true)
+  assert.deepEqual(session.calls[1].payload.sections.length, 3)
+
+  const mismatch = await call(byName, 'cad.create_loft_surface', {
+    sections: [
+      ['pt-1', 'pt-2', 'pt-3'],
+      ['pt-4', 'pt-5', 'pt-6'],
+      ['pt-7', 'pt-8'],
+    ],
+  })
+  assert.equal(mismatch.ok, false)
+  assert.match(mismatch.error, /点数必须一致|至少需要 3 个点/)
+
+  const reused = await call(byName, 'cad.create_loft_surface', {
+    sections: [
+      ['pt-1', 'pt-2', 'pt-3'],
+      ['pt-3', 'pt-4', 'pt-5'],
+    ],
+  })
+  assert.equal(reused.ok, false)
+  assert.match(reused.error, /复用|重复/)
+  assert.equal(session.calls.length, 2)
+})
+
+test('create_sweep_surface / create_patch_surface：复用命令层 builder 的请求体', async () => {
+  const points = []
+  for (let index = 1; index <= 15; index += 1) {
+    points.push(pt(`pt-${index}`, [index, 0, 0]))
+  }
+  const document = makeDocument(points, { point: 15 })
+  const session = createMockSession({ document, createId: 'sf-6' })
+  const { byName } = table({ session })
+
+  const sweep = await call(byName, 'cad.create_sweep_surface', {
+    profile: ['pt-1', 'pt-2', 'pt-3'],
+    path: ['pt-1', 'pt-4'],
+  })
+  assert.equal(sweep.ok, true)
+  assert.deepEqual(session.calls[0], {
+    method: 'create',
+    payload: {
+      kind: 'sweep-surface',
+      profile: ['pt-1', 'pt-2', 'pt-3'],
+      path: ['pt-1', 'pt-4'],
+    },
+  })
+  // 轮廓可以同时是路径点（两条独立序列），但路径至少 2 点。
+  const badPath = await call(byName, 'cad.create_sweep_surface', {
+    profile: ['pt-1', 'pt-2', 'pt-3'],
+    path: ['pt-1'],
+  })
+  assert.equal(badPath.ok, false)
+  assert.match(badPath.error, /路径|至少需要 2 个点/)
+
+  const patch = await call(byName, 'cad.create_patch_surface', {
+    boundaries: [
+      ['pt-5', 'pt-6'],
+      ['pt-7', 'pt-8'],
+      ['pt-9', 'pt-10'],
+      ['pt-11', 'pt-12'],
+    ],
+  })
+  assert.equal(patch.ok, true)
+  assert.deepEqual(session.calls[1], {
+    method: 'create',
+    payload: {
+      kind: 'patch-surface',
+      boundaries: [
+        ['pt-5', 'pt-6'],
+        ['pt-7', 'pt-8'],
+        ['pt-9', 'pt-10'],
+        ['pt-11', 'pt-12'],
+      ],
+    },
+  })
+  const threeBoundaries = await call(byName, 'cad.create_patch_surface', {
+    boundaries: [
+      ['pt-5', 'pt-6'],
+      ['pt-7', 'pt-8'],
+      ['pt-9', 'pt-10'],
+    ],
+  })
+  assert.equal(threeBoundaries.ok, false)
+  assert.match(threeBoundaries.error, /恰好 4 条边界/)
+  assert.equal(session.calls.length, 2)
+})
+
+test('sew_surfaces：ensure 内核曲面 → brep.sew → 展示；错误/失败原文透传', async () => {
+  const document = makeDocument(
+    [
+      pt('pt-1', [0, 0, 0]),
+      { kind: 'planar-surface', id: 'sf-1', layerId: 'ly-1', origin: 'pt-1', u: 'pt-1', v: 'pt-1' },
+      { kind: 'planar-surface', id: 'sf-2', layerId: 'ly-1', origin: 'pt-1', u: 'pt-1', v: 'pt-1' },
+    ],
+    { point: 1, surface: 2 },
+  )
+  const session = createMockSession({ document })
+  const surfaceSession = createMockSurfaceSession()
+  const brepSession = createMockBrepSession()
+  const { byName } = table({ session, surfaceSession, brepSession })
+
+  const result = await call(byName, 'cad.sew_surfaces', { objectIds: ['sf-1', 'sf-2'] })
+  assert.equal(result.ok, true)
+  assert.deepEqual(
+    surfaceSession.calls.map((entry) => entry.objectId),
+    ['sf-1', 'sf-2'],
+  )
+  assert.deepEqual(brepSession.calls, [
+    { method: 'sew', surfaceIds: ['surface-1', 'surface-2'], tolerance: undefined },
+    { method: 'tessellate', brepId: 'brep-1' },
+  ])
+  assert.equal(result.value.brepId, 'brep-1')
+  assert.equal(result.value.area, 6)
+  assert.equal(result.value.faceCount, 26)
+  assert.equal(result.value.valid, true)
+
+  const tooFew = await call(byName, 'cad.sew_surfaces', { objectIds: ['sf-1'] })
+  assert.equal(tooFew.ok, false)
+  assert.match(tooFew.error, /至少需要 2 个曲面/)
+  const notSurface = await call(byName, 'cad.sew_surfaces', { objectIds: ['sf-1', 'pt-1'] })
+  assert.equal(notSurface.ok, false)
+  assert.match(notSurface.error, /不是曲面/)
+
+  const failingSurface = createMockSurfaceSession({
+    failFor: { 'sf-1': { ok: false, code: 'surface-ensure-failed', message: '曲面内核暂时不可用（HTTP 503）。' } },
+  })
+  const failingTools = table({ session, surfaceSession: failingSurface, brepSession }).byName
+  const ensureFailure = await call(failingTools, 'cad.sew_surfaces', { objectIds: ['sf-1', 'sf-2'] })
+  assert.equal(ensureFailure.ok, false)
+  assert.equal(ensureFailure.error, '曲面内核暂时不可用（HTTP 503）。')
+
+  const sewFailure = createMockBrepSession({
+    sewResult: { ok: false, code: 'solid-brep-sew-failed', message: '缝合失败：边不重合。' },
+  })
+  const sewTools = table({ session, surfaceSession, brepSession: sewFailure }).byName
+  const failed = await call(sewTools, 'cad.sew_surfaces', { objectIds: ['sf-1', 'sf-2'] })
+  assert.equal(failed.ok, false)
+  assert.equal(failed.error, '缝合失败：边不重合。')
+})
+
+test('trim_surface：当前 CPlane 法向/原点 + offset 构造修剪平面', async () => {
+  const document = makeDocument(
+    [
+      pt('pt-1', [0, 0, 0]),
+      { kind: 'planar-surface', id: 'sf-1', layerId: 'ly-1', origin: 'pt-1', u: 'pt-1', v: 'pt-1' },
+    ],
+    { point: 1, surface: 1 },
+  )
+  const session = createMockSession({ document })
+  const surfaceSession = createMockSurfaceSession()
+  const brepSession = createMockBrepSession()
+  const cplane = { origin: [2, 0, 0], xAxis: [0, 1, 0], yAxis: [0, 0, 1] }
+  const { byName } = table({ session, surfaceSession, brepSession, getCPlane: () => cplane })
+
+  const result = await call(byName, 'cad.trim_surface', {
+    objectId: 'sf-1',
+    offset: 0.5,
+    keepSide: 'negative',
+  })
+  assert.equal(result.ok, true)
+  assert.deepEqual(brepSession.calls, [
+    {
+      method: 'trim',
+      surfaceId: 'surface-1',
+      plane: { origin: [2.5, 0, 0], normal: [1, 0, 0], keepSide: 'negative' },
+    },
+    { method: 'tessellate', brepId: 'brep-1' },
+  ])
+
+  const badSide = await call(byName, 'cad.trim_surface', {
+    objectId: 'sf-1',
+    offset: 0,
+    keepSide: 'middle',
+  })
+  assert.equal(badSide.ok, false)
+  assert.match(badSide.error, /保留侧/)
+  const badOffset = await call(byName, 'cad.trim_surface', {
+    objectId: 'sf-1',
+    offset: 51,
+    keepSide: 'positive',
+  })
+  assert.equal(badOffset.ok, false)
+  assert.match(badOffset.error, /±50/)
+  assert.equal(brepSession.calls.length, 2)
+
+  const noPlane = table({ session, surfaceSession, brepSession }).byName
+  const missing = await call(noPlane, 'cad.trim_surface', {
+    objectId: 'sf-1',
+    offset: 0,
+    keepSide: 'positive',
+  })
+  assert.equal(missing.ok, false)
+  assert.match(missing.error, /工作平面不可用/)
+})
+
+test('B-rep 编辑：apply 参数/返回值；圆角/倒角/抽壳/偏移', async () => {
+  const brepSession = createMockBrepSession()
+  const { byName } = table({ brepSession, getBodies: () => readySolidState() })
+
+  const fillet = await call(byName, 'cad.fillet_body', { bodyId: 'body-1', radius: 0.1 })
+  assert.equal(fillet.ok, true)
+  assert.deepEqual(brepSession.calls[0], {
+    method: 'apply',
+    op: { kind: 'fillet', bodyId: 'body-1', radius: 0.1 },
+  })
+  assert.deepEqual(brepSession.calls[1], { method: 'tessellate', brepId: 'brep-1' })
+  assert.deepEqual(fillet.value, {
+    brepId: 'brep-1',
+    area: 6,
+    volume: 0.975587,
+    faceCount: 26,
+    valid: true,
+  })
+
+  const chamfer = await call(byName, 'cad.chamfer_body', { bodyId: 'body-1', distance: 0.1 })
+  assert.equal(chamfer.ok, true)
+  assert.deepEqual(brepSession.calls[2].op, { kind: 'chamfer', bodyId: 'body-1', distance: 0.1 })
+
+  const shell = await call(byName, 'cad.shell_body', {
+    bodyId: 'body-1',
+    thickness: 0.05,
+    faceIds: [3, 1, 3],
+  })
+  assert.equal(shell.ok, true)
+  assert.deepEqual(brepSession.calls[4].op, {
+    kind: 'shell',
+    bodyId: 'body-1',
+    thickness: 0.05,
+    faceIds: [1, 3],
+  })
+  const closedShell = await call(byName, 'cad.shell_body', {
+    bodyId: 'body-1',
+    thickness: 0.05,
+    faceIds: [],
+  })
+  assert.equal(closedShell.ok, true)
+  assert.deepEqual(brepSession.calls[6].op, {
+    kind: 'shell',
+    bodyId: 'body-1',
+    thickness: 0.05,
+  })
+
+  const offset = await call(byName, 'cad.offset_body', { bodyId: 'body-1', distance: -0.1 })
+  assert.equal(offset.ok, true)
+  assert.deepEqual(brepSession.calls[8].op, {
+    kind: 'offset',
+    bodyId: 'body-1',
+    distance: -0.1,
+  })
+
+  const badRadius = await call(byName, 'cad.fillet_body', { bodyId: 'body-1', radius: 0 })
+  assert.equal(badRadius.ok, false)
+  assert.match(badRadius.error, /大于 0/)
+  const zeroOffset = await call(byName, 'cad.offset_body', { bodyId: 'body-1', distance: 0 })
+  assert.equal(zeroOffset.ok, false)
+  assert.match(zeroOffset.error, /非零/)
+})
+
+test('B-rep 编辑：截面、thicken 422 原文、数字 bodyId 与目标校验', async () => {
+  const sectionResults = { section: { volume: null, faceCount: 0, area: 0 } }
+  const brepSession = createMockBrepSession({ applyResults: sectionResults })
+  const { byName } = table({ brepSession, getBodies: () => readySolidState() })
+
+  const section = await call(byName, 'cad.section_bodies', {
+    bodyId: 'body-1',
+    otherBodyId: 'body-2',
+  })
+  assert.equal(section.ok, true)
+  assert.deepEqual(brepSession.calls[0].op, {
+    kind: 'section',
+    bodyId: 'body-1',
+    otherBodyId: 'body-2',
+  })
+  // 截面没有体积：不补 0（字段干脆不出现）。
+  assert.deepEqual(section.value, {
+    brepId: 'brep-1',
+    area: 0,
+    faceCount: 0,
+    valid: true,
+  })
+  assert.equal(Object.hasOwn(section.value, 'volume'), false)
+
+  const same = await call(byName, 'cad.section_bodies', {
+    bodyId: 'body-1',
+    otherBodyId: 'body-1',
+  })
+  assert.equal(same.ok, false)
+  assert.match(same.error, /不能是同一个/)
+
+  // thicken 对实体：内核 422 原文透传，且不 tessellate（结果根本没生成）。
+  const thickenFailure = createMockBrepSession({
+    failApply: {
+      thicken: {
+        ok: false,
+        code: 'solid-brep-op-failed',
+        message: 'thicken 需要面/壳体；当前输入是实体。',
+      },
+    },
+  })
+  const thickenTools = table({ brepSession: thickenFailure, getBodies: () => readySolidState() })
+    .byName
+  const thicken = await call(thickenTools, 'cad.thicken_body', {
+    bodyId: 'body-1',
+    thickness: 0.1,
+  })
+  assert.equal(thicken.ok, false)
+  assert.equal(thicken.error, 'thicken 需要面/壳体；当前输入是实体。')
+  assert.equal(
+    thickenFailure.calls.some((entry) => entry.method === 'tessellate'),
+    false,
+  )
+
+  // 数字 bodyId（ParamShape 无 union，校验器用 acceptsNumber 放行）。
+  const numericState = readySolidState({
+    kernel: { ...readySolidState().kernel, bodyIds: [7], bodyCount: 1 },
+    bodies: [{ bodyId: 7, mass: 1000, faceCount: 6, triangleCount: 12 }],
+  })
+  const numericBrep = createMockBrepSession()
+  const numericTools = table({ brepSession: numericBrep, getBodies: () => numericState }).byName
+  const numeric = await call(numericTools, 'cad.fillet_body', { bodyId: 7, radius: 0.1 })
+  assert.equal(numeric.ok, true)
+  assert.deepEqual(numericBrep.calls[0].op, { kind: 'fillet', bodyId: 7, radius: 0.1 })
+
+  const missingBody = await call(byName, 'cad.fillet_body', { bodyId: 'body-9', radius: 0.1 })
+  assert.equal(missingBody.ok, false)
+  assert.match(missingBody.error, /不存在/)
+  const notReady = table({
+    brepSession: createMockBrepSession(),
+    getBodies: () =>
+      readySolidState({
+        kernel: { ...readySolidState().kernel, ready: false, message: '三维内核加载失败（wasm 缺失）。' },
+      }),
+  }).byName
+  const kernelFailure = await call(notReady, 'cad.fillet_body', { bodyId: 'body-1', radius: 0.1 })
+  assert.equal(kernelFailure.ok, false)
+  assert.equal(kernelFailure.error, '三维内核加载失败（wasm 缺失）。')
+})
+
+test('B-rep 会话缺失/网格化失败：可操作错误，不伪造结果', async () => {
+  const noBrep = table({ getBodies: () => readySolidState() }).byName
+  const missing = await call(noBrep, 'cad.fillet_body', { bodyId: 'body-1', radius: 0.1 })
+  assert.equal(missing.ok, false)
+  assert.match(missing.error, /B-rep 会话尚未就绪/)
+
+  const noBodies = table({ brepSession: createMockBrepSession() }).byName
+  const noSolid = await call(noBodies, 'cad.fillet_body', { bodyId: 'body-1', radius: 0.1 })
+  assert.equal(noSolid.ok, false)
+  assert.match(noSolid.error, /实体会话尚未就绪/)
+
+  const failingMesh = createMockBrepSession({
+    tessellateFailure: { ok: false, code: 'brep-invalid-response', message: 'B-rep 网格响应缺少 mesh。' },
+  })
+  const meshTools = table({
+    brepSession: failingMesh,
+    getBodies: () => readySolidState(),
+  }).byName
+  const meshFailure = await call(meshTools, 'cad.fillet_body', { bodyId: 'body-1', radius: 0.1 })
+  assert.equal(meshFailure.ok, false)
+  assert.match(meshFailure.error, /网格化失败/)
+  assert.match(meshFailure.error, /brep-1/)
+  assert.equal(Object.hasOwn(meshFailure, 'value'), false)
+})
+
+test('list_bodies：列出实体会话的 bodyId/体积/面数（read，不入文档）', async () => {
+  const state = readySolidState({
+    kernel: {
+      ...readySolidState().kernel,
+      bodies: [
+        { bodyId: 'body-1', volume: 1, mass: 1000 },
+        { bodyId: 'body-2', volume: 2, mass: 2000 },
+      ],
+    },
+    selectedBodyIds: ['body-2'],
+  })
+  const { byName } = table({ getBodies: () => state })
+  const result = await call(byName, 'cad.list_bodies')
+  assert.equal(result.ok, true)
+  assert.equal(result.value.count, 2)
+  assert.deepEqual(result.value.selectedBodyIds, ['body-2'])
+  assert.deepEqual(result.value.bodies[0], {
+    bodyId: 'body-1',
+    volume: 1,
+    mass: 1000,
+    faceCount: 6,
+    triangleCount: 12,
+  })
+  assert.deepEqual(result.value.kernel, { ready: true, version: 'occt' })
+
+  const missing = await call(table({}).byName, 'cad.list_bodies')
+  assert.equal(missing.ok, false)
+  assert.match(missing.error, /实体会话尚未就绪/)
+})
+
 /* ───────────────────────── 纯度 ───────────────────────── */
 
 test('纯度：无 window/document 也能导入并执行（不访问 DOM）', async () => {
@@ -1470,7 +2159,7 @@ test('纯度：无 window/document 也能导入并执行（不访问 DOM）', as
   assert.equal(typeof globalThis.document, 'undefined')
   const session = createMockSession()
   const { tools, byName } = table({ session })
-  assert.equal(tools.length, 29)
+  assert.equal(tools.length, 43)
   const result = await call(byName, 'cad.get_state')
   assert.equal(result.ok, true)
   assert.equal(result.value.units, 'm')
