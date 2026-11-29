@@ -9,19 +9,19 @@
  *    地方能回答"一张表里到底有多少条命令、每条在哪一页"——漏一条、重复一条
  *    都不会被立刻发现。
  *
- * 所以这里用一张**声明式**表描述整个 CAD 功能区（126 条命令 = 123 条 CAD 命令
+ * 所以这里用一张**声明式**表描述整个 CAD 功能区（132 条命令 = 129 条 CAD 命令
  * + 3 条宿主命令），`index.js` 在注册前用 {@link applyCadRibbonLayout} 覆盖
  * 命令描述符上的布局字段。命令对象本身（enabled / run / hint）不变，旧命令表
  * 的单测也就不受布局调整影响。
  *
  * **不变量**（`test/ribbon-layout.test.js` 钉住）：
- *  1. 126 条命令 id 全局唯一，每条只属于一个组；
+ *  1. 132 条命令 id 全局唯一，每条只属于一个组；
  *  2. 页签顺序固定：文件 → 编辑 → 视图 → 曲线 → 曲面 → 实体 → 网格 →
  *     注释 → 变换 → 工具；
  *  3. 组标题/组顺序按产品定义；组内顺序尽量沿用命令表原有 order。
  *
  * 宿主命令（`bio.*`）由 `examples/bio-demo-web/public/app.js` 注册，不经过
- * CAD 插件；它们列在这里是为了让"126"这个总数可核对，`host: true` 的条目
+ * CAD 插件；它们列在这里是为了让"132"这个总数可核对，`host: true` 的条目
  * 只参与校验，不会被 {@link applyCadRibbonLayout} 覆盖。
  */
 
@@ -246,6 +246,21 @@ const LAYOUT = [
     tab: 'surface',
     group: 'cad3d-surface-create',
     groupLabel: '创建',
+    // P238：按曲线创建是主入口（选择 1..N 条曲线后从对话框给参数）。
+    commands: [
+      'cad3d.surface.planar',
+      'cad3d.surface.extrude',
+      'cad3d.surface.revolve',
+      'cad3d.surface.loft',
+      'cad3d.surface.sweep',
+      'cad3d.surface.patch',
+    ],
+  },
+  {
+    tab: 'surface',
+    group: 'cad3d-surface-legacy',
+    groupLabel: '按点选创建',
+    // 旧的点选建面命令保留兼容（命令行/旧工作流仍可用），但排在主入口之后。
     commands: [
       'cad3d.geo.surface',
       'cad3d.geo.extrude-surface',
@@ -421,7 +436,7 @@ export const RIBBON_LAYOUT = (() => {
   return layout
 })()
 
-/** 布局覆盖的命令总数（126 = 123 条 CAD + 3 条宿主）。 */
+/** 布局覆盖的命令总数（132 = 129 条 CAD + 3 条宿主）。 */
 export const RIBBON_COMMAND_COUNT = RIBBON_LAYOUT.size
 
 /**
