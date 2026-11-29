@@ -120,7 +120,7 @@ function createDocument(objects: readonly unknown[]): ArchDocument {
     tolerance: 1e-6,
     layers: [{ ...DEFAULT_LAYER }],
     currentLayerId: 'ly-1',
-    counters: { point: 4, curve: 0, surface: 0, mesh: 0, annotation: 4, layer: 1 },
+    counters: { point: 4, curve: 0, surface: 0, mesh: 0, annotation: 4, layer: 1, block: 0 },
     objects: objects as readonly GeoObjectDef[],
   }
 }
@@ -144,6 +144,7 @@ test('四类注释合法文档零错误；统计把注释单列，不再混进�
     annotations: 4,
     objects: 8,
     layers: 1,
+    blocks: 0,
   })
   assert.deepEqual(documentStats(emptyArchDocument()), {
     points: 0,
@@ -153,6 +154,7 @@ test('四类注释合法文档零错误；统计把注释单列，不再混进�
     annotations: 0,
     objects: 0,
     layers: 1,
+    blocks: 0,
   })
 })
 
@@ -479,7 +481,7 @@ test('迁移：老 v2 缺 counters.annotation 打开补 0；直接校验仍报�
 })
 
 test('计数器：四类注释共用 annotation，nextGeoObjectId 与 withCounterBumped 同口径', () => {
-  const counters = { point: 0, curve: 0, surface: 0, mesh: 0, annotation: 2, layer: 1 }
+  const counters = { point: 0, curve: 0, surface: 0, mesh: 0, annotation: 2, layer: 1, block: 0 }
   assert.equal(nextGeoObjectId('linear-dimension', counters), 'an-3')
   assert.equal(nextGeoObjectId('text', counters), 'an-3')
   assert.equal(nextGeoObjectId('leader', counters), 'an-3')
@@ -494,6 +496,7 @@ test('计数器：四类注释共用 annotation，nextGeoObjectId 与 withCounte
       mesh: 0,
       annotation: 3,
       layer: 1,
+      block: 0,
     })
   }
   assert.equal(counters.annotation, 2)
@@ -504,10 +507,11 @@ test('计数器：四类注释共用 annotation，nextGeoObjectId 与 withCounte
     mesh: 0,
     annotation: 2,
     layer: 2,
+    block: 0,
   })
 
   // 老文档计数器缺 annotation：编号按 0 起算，不产生 NaN / undefined。
-  const legacy = { point: 0, curve: 0, surface: 0, mesh: 0, layer: 1 }
+  const legacy = { point: 0, curve: 0, surface: 0, mesh: 0, block: 0, layer: 1 }
   assert.equal(nextGeoObjectId('text', legacy), 'an-1')
   assert.equal(withCounterBumped(legacy, 'text').annotation, 1)
 })
@@ -530,5 +534,6 @@ test('样条/曲线不受影响：注释 kind 不被误判为曲线或曲面', (
     annotations: 1,
     objects: 6,
     layers: 1,
+    blocks: 0,
   })
 })

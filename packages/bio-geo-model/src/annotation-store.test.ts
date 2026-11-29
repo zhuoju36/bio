@@ -95,6 +95,7 @@ test('createAnnotation 四类：共用 an-N 计数器，一次一条 undo，进�
     mesh: 0,
     annotation: 4,
     layer: 1,
+    block: 0,
   })
   assert.equal(documentStats(document).annotations, 4)
 

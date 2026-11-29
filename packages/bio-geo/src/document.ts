@@ -14,6 +14,8 @@
 import type {
   ArchDocument,
   GeoArcDef,
+  GeoBlockDefinitionDef,
+  GeoBlockInstanceDef,
   GeoCircleDef,
   GeoEllipseDef,
   GeoExtrudeSurfaceDef,
@@ -42,7 +44,7 @@ import type {
   LayerDef,
   Vec3,
 } from './types.ts'
-import { ARCH_DOCUMENT_VERSION, isAnnotationKind, isSurfaceKind } from './types.ts'
+import { ARCH_DOCUMENT_VERSION, isAnnotationKind, isBlockKind, isSurfaceKind } from './types.ts'
 import { hasGeoErrors, validateArchDocument } from './validation.ts'
 import type { GeoIssue } from './validation.ts'
 
@@ -64,7 +66,7 @@ export function emptyArchDocument(): ArchDocument {
     tolerance: DEFAULT_TOLERANCE,
     layers: [defaultLayer()],
     currentLayerId: DEFAULT_LAYER_ID,
-    counters: { point: 0, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1 },
+    counters: { point: 0, curve: 0, surface: 0, mesh: 0, annotation: 0, block: 0, layer: 1 },
     objects: [],
   }
 }
@@ -97,7 +99,7 @@ function migrateV1Document(value: Record<string, unknown>): unknown {
     : objectsValue
   const countersValue = value['counters']
   const counters = isRecord(countersValue)
-    ? { ...countersValue, layer: 1, mesh: 0, annotation: 0 }
+    ? { ...countersValue, layer: 1, mesh: 0, annotation: 0, block: 0 }
     : countersValue
   return {
     ...value,
@@ -110,12 +112,12 @@ function migrateV1Document(value: Record<string, unknown>): unknown {
 }
 
 /**
- * v2 文档的新增计数器兜底：`mesh`（P176）与 `annotation`（P216）。
+ * 新文档缺失的计数器兜底：`mesh`（P176）、`annotation`（P216）、`block`（P237）。
  *
- * 老 v2 文档缺这两个扩展字段时打开补 0，不升版本、不改校验器：写闸门看到的
- * 仍是完整 `GeoCounters`，直接调用 `validateArchDocument` 对缺字段报
- * `geo-counters-invalid`——这样“能打开老文件”与“新代码不能漏写计数器”
- * 两个目标同时成立。两个字段都齐全时原样返回，不制造副本。
+ * 老文档缺这些扩展字段时打开补 0，不升版本、不改校验器：写闸门看到的仍是完整
+ * `GeoCounters`，直接调用 `validateArchDocument` 对缺字段报 `geo-counters-invalid`
+ * ——这样“能打开老文件”与“新代码不能漏写计数器”两个目标同时成立。三个字段都
+ * 齐全时原样返回，不制造副本。
  */
 function withNewCounterDefaults(value: unknown): unknown {
   if (!isRecord(value)) return value
@@ -123,13 +125,15 @@ function withNewCounterDefaults(value: unknown): unknown {
   if (!isRecord(counters)) return value
   const missingMesh = counters['mesh'] === undefined
   const missingAnnotation = counters['annotation'] === undefined
-  if (!missingMesh && !missingAnnotation) return value
+  const missingBlock = counters['block'] === undefined
+  if (!missingMesh && !missingAnnotation && !missingBlock) return value
   return {
     ...value,
     counters: {
       ...counters,
       ...(missingMesh ? { mesh: 0 } : {}),
       ...(missingAnnotation ? { annotation: 0 } : {}),
+      ...(missingBlock ? { block: 0 } : {}),
     },
   }
 }
@@ -641,7 +645,12 @@ function cloneLayer(layer: LayerDef): LayerDef {
   return cloned
 }
 
-function cloneObject(object: GeoObjectDef): GeoObjectDef {
+/**
+ * 单个对象定义的深拷贝。存储层造块定义、炸开块实例、复制几何都会用到；
+ * 单独导出而不是让调用方走整份文档的 `cloneArchDocument`，避免“为了复制一条
+ * 线先复制整份文档”的浪费。
+ */
+export function cloneGeoObject(object: GeoObjectDef): GeoObjectDef {
   const style = object.style === undefined ? undefined : cloneStyle(object.style)
   const layerId = object.layerId
   switch (object.kind) {
@@ -899,6 +908,30 @@ function cloneObject(object: GeoObjectDef): GeoObjectDef {
       if (object.normalsBase64 !== undefined) base.normalsBase64 = object.normalsBase64
       return style === undefined ? base : { ...base, style }
     }
+    case 'block-definition': {
+      // 内嵌几何必须逐层深拷贝：文档对象不可变，历史快照之间不能共享可变数组。
+      const base: GeoBlockDefinitionDef = {
+        kind: 'block-definition',
+        id: object.id,
+        layerId,
+        name: object.name,
+        objects: object.objects.map(cloneGeoObject),
+      }
+      return style === undefined ? base : { ...base, style }
+    }
+    case 'block-instance': {
+      const base: GeoBlockInstanceDef = {
+        kind: 'block-instance',
+        id: object.id,
+        layerId,
+        definitionId: object.definitionId,
+        insert: cloneVec(object.insert),
+      }
+      // 可选字段的“有无”语义要保留：缺省 = 0 旋转 / 1 缩放，不能补成显式值。
+      if (object.rotation !== undefined) base.rotation = object.rotation
+      if (object.scale !== undefined) base.scale = cloneVec(object.scale)
+      return style === undefined ? base : { ...base, style }
+    }
   }
 }
 
@@ -914,13 +947,14 @@ export function cloneArchDocument(document: ArchDocument): ArchDocument {
     tolerance: document.tolerance,
     layers: document.layers.map(cloneLayer),
     currentLayerId: document.currentLayerId,
-    objects: document.objects.map(cloneObject),
+    objects: document.objects.map(cloneGeoObject),
     counters: {
       point: document.counters.point,
       curve: document.counters.curve,
       surface: document.counters.surface,
       mesh: document.counters.mesh,
       annotation: document.counters.annotation ?? 0,
+      block: document.counters.block,
       layer: document.counters.layer,
     },
   }
@@ -937,6 +971,8 @@ export function documentStats(document: ArchDocument): {
   meshes: number
   /** 注释对象数（尺寸/文字/引线/标高合计，P216）。 */
   annotations: number
+  /** 块定义 + 块实例数（P237/B1）。 */
+  blocks: number
   objects: number
   layers: number
 } {
@@ -945,9 +981,11 @@ export function documentStats(document: ArchDocument): {
   let surfaces = 0
   let meshes = 0
   let annotations = 0
+  let blocks = 0
   for (const object of document.objects) {
     if (object.kind === 'point') points += 1
     else if (object.kind === 'mesh') meshes += 1
+    else if (isBlockKind(object.kind)) blocks += 1
     else if (isAnnotationKind(object.kind)) annotations += 1
     else if (isSurfaceKind(object.kind)) surfaces += 1
     else curves += 1
@@ -958,6 +996,7 @@ export function documentStats(document: ArchDocument): {
     surfaces,
     meshes,
     annotations,
+    blocks,
     objects: document.objects.length,
     layers: document.layers.length,
   }

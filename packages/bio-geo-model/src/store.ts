@@ -10,9 +10,11 @@
 
 import {
   cloneArchDocument,
+  cloneGeoObject,
   decodeMeshDef,
   emptyArchDocument,
   encodeMesh,
+  expandBlockInstance,
   findGeoObject,
   isAnnotationKind,
   findLayer,
@@ -21,14 +23,18 @@ import {
   nextLayerId,
   parseArchDocument,
   referrersOf,
+  refsOf,
   validateArchDocument,
   withCounterBumped,
   withLayerCounterBumped,
 } from '@zhuoju36/bio-geo'
 import type {
   ArchDocument,
+  BlockExpansion,
   GeoAnnotationDef,
   GeoArcDef,
+  GeoBlockDefinitionDef,
+  GeoBlockInstanceDef,
   GeoCircleDef,
   GeoEllipseDef,
   GeoExtrudeSurfaceDef,
@@ -124,6 +130,11 @@ export type GeoStoreErrorCode =
   | 'geo-layer-name-duplicate'
   | 'geo-layer-ref-missing'
   | 'geo-layer-cycle'
+  /**
+   * 炸开块实例失败（P237/B1）：缺定义 / 嵌套成环 / 非等比缩放。请求本身形状
+   * 合法，是文档内容不支持这次炸开；HTTP 归 422，消息给出具体改法。
+   */
+  | 'geo-block-explode-failed'
 
 /** 由文档校验器产生、但语义上属于“图层参数错误”的码。 */
 const LAYER_CONTRACT_CODES = [
@@ -378,6 +389,13 @@ export interface GeoObjectUpdatePatch {
    * （Vec3），这里用 `levelPoint` 别名避免同名字段类型冲突；HTTP 仍用 `point`。
    */
   levelPoint?: GeoObjectId
+  /** 块定义（P237/B1）：块名与内嵌几何（`objects` 是文档对象 id 数组）。 */
+  name?: string
+  objects?: readonly GeoObjectId[]
+  /** 块实例：被引用的定义、插入点、缩放（旋转复用 `rotation`）。 */
+  definitionId?: GeoObjectId
+  insert?: Vec3
+  scale?: Vec3
   style?: Partial<GeoStyle>
 }
 
@@ -408,6 +426,34 @@ export type UpdateAnnotationPatch = Pick<
   | 'levelPoint'
   | 'style'
 >
+
+/**
+ * 块定义的更新补丁（P237/B1）：改块名 / 重取内嵌几何 / 样式。
+ *
+ * `objects` 是**现有文档对象 id**（与创建同口径，store 负责取依赖闭包）；
+ * `layerId` 不在其中——换层走 `assignLayer`，保持“对象写与图层写各一条 undo”。
+ */
+export interface UpdateBlockDefinitionPatch {
+  name?: string
+  objects?: readonly GeoObjectId[]
+  style?: Partial<GeoStyle>
+}
+
+/** 块实例的更新补丁：换定义 / 移动插入点 / 旋转 / 缩放 / 样式。 */
+export interface UpdateBlockInstancePatch {
+  definitionId?: GeoObjectId
+  insert?: Vec3
+  rotation?: number
+  scale?: Vec3
+  style?: Partial<GeoStyle>
+}
+
+/** 炸开块实例的结果：新建对象 id、被删实例 id 与展开警告。 */
+export interface BlockExplodeResult {
+  readonly created: readonly GeoObjectId[]
+  readonly deleted: GeoObjectId
+  readonly warnings: readonly string[]
+}
 
 /* ─────────────────────────── 脚本事务（M8/P185） ─────────────────────────── */
 
@@ -610,6 +656,26 @@ export type GeoObjectCreateInput =
       readonly precision?: number
       readonly style?: GeoStyle
     }
+  | {
+      /**
+       * 块定义（P237/B1）：`objects` 是**现有文档对象**的 id 数组，store 把它们
+       * （连同它们引用的依赖，如曲面的轮廓曲线）复制成局部坐标几何。选择现有
+       * 对象而不是让调用方手写内嵌定义，是因为 UI 的“创建块”就是从选区发起；
+       * 文档里存的是自给自足的 `GeoObjectDef[]`（见 `GeoBlockDefinitionDef`）。
+       */
+      readonly kind: 'block-definition'
+      readonly name: string
+      readonly objects: readonly GeoObjectId[]
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'block-instance'
+      readonly definitionId: GeoObjectId
+      readonly insert: Vec3
+      readonly rotation?: number
+      readonly scale?: Vec3
+      readonly style?: GeoStyle
+    }
 
 /**
  * 单条创建输入 → 对象定义（批量创建的组装步骤）。
@@ -796,6 +862,29 @@ function buildCreateDefinitionSingle(
       if (input.textOverride !== undefined) base.textOverride = input.textOverride
       if (input.precision !== undefined) base.precision = input.precision
       return withStyle<GeoLevelDef>(base, style)
+    }
+    case 'block-definition':
+      return withStyle<GeoBlockDefinitionDef>(
+        {
+          kind: 'block-definition',
+          id,
+          layerId,
+          name: input.name,
+          objects: collectBlockDefinitionObjects(document, input.objects),
+        },
+        style,
+      )
+    case 'block-instance': {
+      const base: GeoBlockInstanceDef = {
+        kind: 'block-instance',
+        id,
+        layerId,
+        definitionId: input.definitionId,
+        insert: cloneVec(input.insert),
+      }
+      if (input.rotation !== undefined) base.rotation = input.rotation
+      if (input.scale !== undefined) base.scale = cloneVec(input.scale)
+      return withStyle<GeoBlockInstanceDef>(base, style)
     }
   }
 }
@@ -1065,6 +1154,57 @@ function resolvePointInputs(
   path: string,
 ): Vec3[] {
   return values.map((value, index) => resolvePointInput(document, value, `${path}[${index}]`))
+}
+
+/**
+ * 块定义的内嵌几何：选中对象 + 依赖闭包 → 自给自足的局部对象数组（P237/B1）。
+ *
+ * 为什么带上依赖：块定义内部引用必须在**定义内**能解析（校验器按独立作用域查
+ * `geo-ref-missing`）。用户选中一个拉伸曲面时，意图显然是“把这块几何做成块”，
+ * 而不是保存一份引用外部曲线的半成品；这里沿 `refsOf` 把轮廓/截面/边界/注释
+ * 锚点等依赖一起复制进来。
+ *
+ * 块**定义**本身不作为内嵌几何：嵌套块的正确表达是块实例（实例的 definitionId
+ * 继续指向文档级定义），复制一份定义会产生“复制里的定义”这种第二份真相。
+ * 直接选中定义会报错；作为依赖被带出来时跳过。
+ */
+function collectBlockDefinitionObjects(
+  document: ArchDocument,
+  objectIds: readonly GeoObjectId[],
+): GeoObjectDef[] {
+  const objects: GeoObjectDef[] = []
+  const seen = new Set<GeoObjectId>()
+  const queue: { readonly id: GeoObjectId; readonly direct: boolean }[] = objectIds.map((id) => ({
+    id,
+    direct: true,
+  }))
+  while (queue.length > 0) {
+    const entry = queue.shift()
+    if (entry === undefined) break
+    if (seen.has(entry.id)) continue
+    seen.add(entry.id)
+    const object = findGeoObject(document, entry.id)
+    if (object === undefined) {
+      throw new GeoStoreError(
+        'geo-not-found',
+        `块定义引用的对象 ${entry.id} 在文档中不存在；请先创建它，或从 objects 里去掉`,
+      )
+    }
+    if (object.kind === 'block-definition') {
+      if (entry.direct) {
+        throw new GeoStoreError(
+          'geo-invalid-patch',
+          `块定义的 objects 不能直接包含另一个块定义 ${entry.id}；` +
+            '嵌套块请先创建该定义的块实例，再选中实例',
+        )
+      }
+      // 嵌套实例的 definitionId 继续指向文档级定义，不复制进局部几何。
+      continue
+    }
+    objects.push(cloneGeoObject(object))
+    for (const ref of refsOf(object)) queue.push({ id: ref, direct: false })
+  }
+  return objects
 }
 
 /** 曲面生成选项：值是标量，浅拷贝即可（缺省不落键，保持“有无”语义）。 */
@@ -1340,12 +1480,145 @@ function withLayerId(object: GeoObjectDef, layerId: GeoLayerId): GeoObjectDef {
       return { ...object, layerId }
     case 'level':
       return { ...object, layerId }
+    case 'block-definition':
+      // 定义本身不渲染，换图层只改归属统计；内嵌几何的 layerId 保留原样。
+      return { ...object, layerId }
+    case 'block-instance':
+      // 实例的图层决定显示/可见性；炸开后新对象进入同一个图层。
+      return { ...object, layerId }
+  }
+}
+
+/**
+ * 换对象 id（炸开时把展开器的 `exp-N` 占位 id 换成文档 id）。
+ *
+ * 与 `withLayerId` 同一写法：联合类型的每个分支都重建一次，避免展开后
+ * `kind` 与其它字段的收窄关系丢失。
+ */
+function withObjectId(object: GeoObjectDef, id: GeoObjectId): GeoObjectDef {
+  switch (object.kind) {
+    case 'point':
+      return { ...object, id }
+    case 'line':
+      return { ...object, id }
+    case 'polyline':
+      return { ...object, id }
+    case 'circle':
+      return { ...object, id }
+    case 'arc':
+      return { ...object, id }
+    case 'ellipse':
+      return { ...object, id }
+    case 'spline':
+      return { ...object, id }
+    case 'trimmed-curve':
+      return { ...object, id }
+    case 'offset-curve':
+      return { ...object, id }
+    case 'nurbs-curve':
+      return { ...object, id }
+    case 'planar-surface':
+      return { ...object, id }
+    case 'extrude-surface':
+      return { ...object, id }
+    case 'revolve-surface':
+      return { ...object, id }
+    case 'loft-surface':
+      return { ...object, id }
+    case 'sweep-surface':
+      return { ...object, id }
+    case 'patch-surface':
+      return { ...object, id }
+    case 'trimmed-surface':
+      return { ...object, id }
+    case 'joined-surface':
+      return { ...object, id }
+    case 'mesh':
+      return { ...object, id }
+    case 'linear-dimension':
+      return { ...object, id }
+    case 'text':
+      return { ...object, id }
+    case 'leader':
+      return { ...object, id }
+    case 'level':
+      return { ...object, id }
+    case 'block-definition':
+      return { ...object, id }
+    case 'block-instance':
+      return { ...object, id }
+  }
+}
+
+/**
+ * 把展开对象的**占位引用**换成真正的文档 id（P237/B1 炸开）。
+ *
+ * 展开器（bio-geo `expandBlockInstance`）不碰计数器，只产出 `exp-N` 占位 id；
+ * 真正的 id 由 store 按 kind 计数器分配。这一步必须覆盖所有引用字段——漏掉
+ * 一个字段就会留下指向占位 id 的悬空引用，写闸门会以 422 拒绝（而不是静默
+ * 写坏文档），但用户看到的是难懂的 `geo-ref-missing`，所以这里逐 kind 列全。
+ */
+function withRemappedObjectRefs(
+  object: GeoObjectDef,
+  ids: ReadonlyMap<GeoObjectId, GeoObjectId>,
+): GeoObjectDef {
+  const ref = (id: GeoObjectId): GeoObjectId => {
+    const mapped = ids.get(id)
+    if (mapped === undefined) {
+      throw new GeoStoreError(
+        'geo-block-explode-failed',
+        `炸开结果里的对象 ${object.id} 引用了 ${id}，但它不在本次展开的对象集合里；` +
+          '块定义必须自给自足（内嵌几何只能引用同一份定义内的对象）',
+      )
+    }
+    return mapped
+  }
+  switch (object.kind) {
+    case 'point':
+    case 'line':
+    case 'polyline':
+    case 'circle':
+    case 'arc':
+    case 'ellipse':
+    case 'spline':
+    case 'nurbs-curve':
+    case 'mesh':
+    case 'block-definition':
+    case 'block-instance':
+      return object
+    case 'trimmed-curve':
+      return { ...object, source: ref(object.source) }
+    case 'offset-curve':
+      return { ...object, source: ref(object.source) }
+    case 'planar-surface':
+      return { ...object, boundaries: object.boundaries.map(ref) }
+    case 'extrude-surface':
+      return { ...object, profile: ref(object.profile) }
+    case 'revolve-surface':
+      return { ...object, profile: ref(object.profile) }
+    case 'loft-surface':
+      return { ...object, sections: object.sections.map(ref) }
+    case 'sweep-surface':
+      return { ...object, rail: ref(object.rail), profile: ref(object.profile) }
+    case 'patch-surface':
+      return { ...object, boundaries: object.boundaries.map(ref) }
+    case 'trimmed-surface':
+      return { ...object, source: ref(object.source), cutters: object.cutters.map(ref) }
+    case 'joined-surface':
+      return { ...object, sources: object.sources.map(ref) }
+    case 'linear-dimension':
+      return { ...object, start: ref(object.start), end: ref(object.end) }
+    case 'text':
+      return { ...object, position: ref(object.position) }
+    case 'leader':
+      return { ...object, points: object.points.map(ref) }
+    case 'level':
+      return { ...object, point: ref(object.point) }
   }
 }
 
 /** 重建图层定义（只改父引用），同样保持可选字段“不落键”。 */
-function withParentId(layer: LayerDef, parentId: GeoLayerId | undefined): LayerDef {
-  const next: LayerDef = {
+function withParentId(layer: LayerDef, parentId: GeoLayerId | undefined): LayerDef {  const next: LayerDef = {
     id: layer.id,
     name: layer.name,
     visible: layer.visible,
@@ -2160,6 +2433,49 @@ function annotationDefOf(
 }
 
 /**
+ * 块定义补丁 → 新定义。`objects` 缺省保留原几何（深拷贝）；给出时按文档对象 id
+ * 重新取依赖闭包，语义与创建时一致（选中哪些几何 = 复制哪些几何）。
+ */
+function blockDefinitionDefOf(
+  target: GeoBlockDefinitionDef,
+  patch: GeoObjectUpdatePatch,
+  document: ArchDocument,
+): GeoBlockDefinitionDef {
+  return withStyle<GeoBlockDefinitionDef>(
+    {
+      kind: 'block-definition',
+      id: target.id,
+      layerId: target.layerId,
+      name: patch.name ?? target.name,
+      objects:
+        patch.objects === undefined
+          ? target.objects.map(cloneGeoObject)
+          : collectBlockDefinitionObjects(document, patch.objects),
+    },
+    mergeStyle(target.style, patch.style),
+  )
+}
+
+/** 块实例补丁 → 新实例；可选字段的“有无”语义保留（缺省仍是 0 旋转/1 缩放）。 */
+function blockInstanceDefOf(
+  target: GeoBlockInstanceDef,
+  patch: GeoObjectUpdatePatch,
+): GeoBlockInstanceDef {
+  const base: GeoBlockInstanceDef = {
+    kind: 'block-instance',
+    id: target.id,
+    layerId: target.layerId,
+    definitionId: patch.definitionId ?? target.definitionId,
+    insert: patch.insert === undefined ? cloneVec(target.insert) : cloneVec(patch.insert),
+  }
+  const rotation = patch.rotation ?? target.rotation
+  if (rotation !== undefined) base.rotation = rotation
+  const scale = patch.scale ?? target.scale
+  if (scale !== undefined) base.scale = cloneVec(scale)
+  return withStyle<GeoBlockInstanceDef>(base, mergeStyle(target.style, patch.style))
+}
+
+/**
  * 补丁里“属于该 kind”的字段清单（键名与 {@link GeoObjectUpdatePatch} 一致）。
  * 用来拒绝“对线应用 point 字段”这类调用方错误，而不是静默忽略。
  */
@@ -2196,6 +2512,10 @@ const UPDATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   leader: ['points', 'text', 'height', 'style'],
   // 标高的锚点在 store 内部叫 levelPoint（`point` 已用于点坐标）。
   level: ['levelPoint', 'textOverride', 'precision', 'style'],
+  // 块定义：改块名 / 重取内嵌几何 / 样式；id 与图层归属不走 patch。
+  'block-definition': ['name', 'objects', 'style'],
+  // 块实例：换定义、移动插入点、旋转、缩放、样式。
+  'block-instance': ['definitionId', 'insert', 'rotation', 'scale', 'style'],
 }
 
 /** 补丁是否至少给出一个该 kind 的字段；`normals` 显式 undefined 也算。 */
@@ -2286,6 +2606,10 @@ function updateDefOf(
     case 'leader':
     case 'level':
       return plainUpdate(annotationDefOf(target, patch))
+    case 'block-definition':
+      return plainUpdate(blockDefinitionDefOf(target, patch, document))
+    case 'block-instance':
+      return plainUpdate(blockInstanceDefOf(target, patch))
   }
 }
 
@@ -2314,6 +2638,8 @@ export const UPDATE_LABELS: Readonly<Record<GeoObjectKind, string>> = {
   text: '更新文字',
   leader: '更新引线',
   level: '更新标高',
+  'block-definition': '更新块定义',
+  'block-instance': '更新块实例',
 }
 
 /** 面板顺序：追加到当前最大 order 之后；没有图层时从 0 开始。 */
@@ -3476,6 +3802,145 @@ export class GeoStore {
     }))
   }
 
+  // ─────────────────────────── 块定义 / 块实例（P237/B1） ───────────────────────────
+
+  /**
+   * 创建块定义：`objectIds` 是现有文档对象，store 取依赖闭包复制成局部几何。
+   *
+   * 定义占用 `counters.block`（`blk-N`），与实例共用同一个计数器；创建后原对象
+   * **保留在模型空间**（“创建块”不等于“替换成实例”，替换是 UI 的另一条命令，
+   * 需要用户确认是否删除原对象）。名字重复/objects 空/依赖缺失在 `#commit`
+   * 的全量校验里报出，零写入。
+   */
+  createBlockDefinition(
+    name: string,
+    objectIds: readonly GeoObjectId[],
+    style?: GeoStyle,
+  ): GeoObjectId {
+    const id = nextGeoObjectId('block-definition', this.#document.counters)
+    const styleValue = mergeStyle(undefined, style)
+    const definition: GeoBlockDefinitionDef = {
+      kind: 'block-definition',
+      id,
+      layerId: this.#document.currentLayerId,
+      name,
+      objects: collectBlockDefinitionObjects(this.#document, objectIds),
+    }
+    this.#commit('创建块定义', (document) => ({
+      ...document,
+      objects: [...document.objects, withStyle(definition, styleValue)],
+      counters: withCounterBumped(document.counters, 'block-definition'),
+    }))
+    return id
+  }
+
+  /** 更新块定义：块名 / 重取内嵌几何 / 样式；`objects` 与创建同口径（现有对象 id）。 */
+  updateBlockDefinition(id: GeoObjectId, patch: UpdateBlockDefinitionPatch): void {
+    const target = this.#require(id)
+    if (target.kind !== 'block-definition') throw kindMismatch(id, '块定义')
+    if (!hasApplicableField(target.kind, patch)) {
+      throw new GeoStoreError(
+        'geo-invalid-patch',
+        `块定义 ${id} 的补丁没有任何可更新字段（name / objects / style）`,
+      )
+    }
+    this.updateObjects([{ id, patch }], UPDATE_LABELS['block-definition'])
+  }
+
+  /**
+   * 创建块实例：引用一份块定义，按 `insert/rotation/scale` 放到模型空间。
+   *
+   * 先查定义（不存在/不是定义 → `geo-not-found` 404），再交给 `#commit` 做形状
+   * 与缩放校验；实例占用 `counters.block`（`bin-N`），删除不回收编号。
+   */
+  createBlockInstance(
+    definitionId: GeoObjectId,
+    insert: Vec3,
+    options?: { rotation?: number; scale?: Vec3; style?: GeoStyle },
+  ): GeoObjectId {
+    const definition = this.#requireBlockDefinition(definitionId)
+    const id = nextGeoObjectId('block-instance', this.#document.counters)
+    const base: GeoBlockInstanceDef = {
+      kind: 'block-instance',
+      id,
+      layerId: this.#document.currentLayerId,
+      definitionId: definition.id,
+      insert: cloneVec(insert),
+    }
+    if (options?.rotation !== undefined) base.rotation = options.rotation
+    if (options?.scale !== undefined) base.scale = cloneVec(options.scale)
+    const definitionWithStyle = withStyle(base, mergeStyle(undefined, options?.style))
+    this.#commit('创建块实例', (document) => ({
+      ...document,
+      objects: [...document.objects, definitionWithStyle],
+      counters: withCounterBumped(document.counters, 'block-instance'),
+    }))
+    return id
+  }
+
+  /** 更新块实例：换定义 / 移动插入点 / 旋转 / 缩放 / 样式。 */
+  updateBlockInstance(id: GeoObjectId, patch: UpdateBlockInstancePatch): void {
+    const target = this.#require(id)
+    if (target.kind !== 'block-instance') throw kindMismatch(id, '块实例')
+    if (!hasApplicableField(target.kind, patch)) {
+      throw new GeoStoreError(
+        'geo-invalid-patch',
+        `块实例 ${id} 的补丁没有任何可更新字段（definitionId / insert / rotation / scale / style）`,
+      )
+    }
+    this.updateObjects([{ id, patch }], UPDATE_LABELS['block-instance'])
+  }
+
+  /**
+   * 炸开块实例（P237/B1）：把定义几何变换到模型空间，替换实例为普通对象。
+   *
+   * 语义（一次 `#commit` = 一条 undo）：
+   *  - 嵌套块**递归展平**，结果里不再有 block-instance/block-definition；
+   *  - 新对象进入**实例所在图层**（炸开后显示与炸开前一致），保留定义内样式；
+   *  - 新对象按各自 kind 计数器分配 id；实例本身删除但 `counters.block` 不回退；
+   *  - 非等比缩放/缺定义/嵌套成环时抛 `geo-block-explode-failed`（HTTP 422），
+   *    文档与历史零写入。
+   */
+  explodeBlockInstance(id: GeoObjectId): BlockExplodeResult {
+    const target = this.#require(id)
+    if (target.kind !== 'block-instance') throw kindMismatch(id, '块实例')
+    const expansion: BlockExpansion = expandBlockInstance(this.#document, target)
+    if (!expansion.ok) {
+      throw new GeoStoreError('geo-block-explode-failed', expansion.message)
+    }
+    let counters = this.#document.counters
+    const idMap = new Map<GeoObjectId, GeoObjectId>()
+    for (const expanded of expansion.objects) {
+      const newId = nextGeoObjectId(expanded.object.kind, counters)
+      counters = withCounterBumped(counters, expanded.object.kind)
+      idMap.set(expanded.object.id, newId)
+    }
+    const created = [...idMap.values()]
+    const objects = expansion.objects.map((expanded) => {
+      const newId = idMap.get(expanded.object.id)
+      if (newId === undefined) {
+        // 展开器为每个叶子分配了占位 id；缺一个说明内部契约被破坏，宁可 422 也不写坏文档。
+        throw new GeoStoreError(
+          'geo-block-explode-failed',
+          `炸开结果里的对象 ${expanded.sourceId} 没有分配文档 id`,
+        )
+      }
+      return withLayerId(
+        withObjectId(withRemappedObjectRefs(expanded.object, idMap), newId),
+        target.layerId,
+      )
+    })
+    this.#commit('炸开块实例', (document) => ({
+      ...document,
+      objects: [
+        ...document.objects.filter((object) => object.id !== target.id),
+        ...objects,
+      ],
+      counters,
+    }))
+    return { created, deleted: target.id, warnings: [...expansion.warnings] }
+  }
+
   /**
    * 批量更新（M7）：所有补丁在**一次** `#commit` 里写入，因此一次变换 =
    * 一条 undo（与批量创建同一口径）。
@@ -3784,6 +4249,24 @@ export class GeoStore {
       throw new GeoStoreError('geo-layer-not-found', `未找到图层 ${id}`, { layerId: id })
     }
     return layer
+  }
+
+  /** 块实例必须引用**块定义**：不存在或引用到别的 kind 都按 404 处理。 */
+  #requireBlockDefinition(id: GeoObjectId): GeoBlockDefinitionDef {
+    const object = findGeoObject(this.#document, id)
+    if (object === undefined) {
+      throw new GeoStoreError(
+        'geo-not-found',
+        `未找到块定义 ${id}；请先创建块定义（blk-N）再插入实例`,
+      )
+    }
+    if (object.kind !== 'block-definition') {
+      throw new GeoStoreError(
+        'geo-not-found',
+        `几何对象 ${id} 是 ${object.kind}，不是块定义；definitionId 只能指向 block-definition`,
+      )
+    }
+    return object
   }
 
   /** 级联收集：引用者先删、被引用者后删；M1 引用图无环，但仍用 seen 防御。 */
