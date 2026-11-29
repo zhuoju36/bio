@@ -18,11 +18,17 @@ import { test } from 'node:test'
 import {
   createGeoCommandSelection,
   formatSelectionRequirement,
+  formatSubObjectRequirement,
   normalizeSelectionIds,
   normalizeSelectionSpec,
+  normalizeSubObjectSpec,
   selectionObjectReason,
+  selectionCandidateReason,
   selectionPromptText,
   selectionSpecReason,
+  subObjectCounts,
+  subObjectSpecReason,
+  subSelectionPromptText,
 } from '../geo-command-session.js'
 import { createGeoCommands } from '../geo-commands.js'
 import { createGeoSelectCommands } from '../geo-select-commands.js'
@@ -77,10 +83,14 @@ function harness(initialSelection = []) {
     cleared: 0,
     hints: [],
     selection: [],
+    subSelections: [],
+    subModes: [],
+    subObjectModes: [],
     runs: [],
     notified: [],
     refreshed: 0,
   }
+  box.subState = { mode: false, subMode: 'face', selections: [] }
   box.state.selectedIds = [...initialSelection]
   box.state.selectedId = initialSelection[0] ?? null
   const controller = createGeoCommandSelection({
@@ -90,6 +100,25 @@ function harness(initialSelection = []) {
       calls.selection.push([...ids])
       box.state.selectedIds = [...ids]
       box.state.selectedId = ids[0] ?? null
+    },
+    getSubSelection: () => ({
+      ...box.subState,
+      selections: box.subState.selections.map((selection) => ({ ...selection })),
+    }),
+    setSubSelection: (selections) => {
+      calls.subSelections.push(selections.map((selection) => ({ ...selection })))
+      box.subState.selections = selections.map((selection) => ({ ...selection }))
+    },
+    setSubMode: (mode) => {
+      calls.subModes.push(mode)
+      box.subState.mode = true
+      box.subState.subMode = mode
+      box.subState.selections = []
+    },
+    setSubObjectMode: (on) => {
+      calls.subObjectModes.push(on === true)
+      box.subState.mode = on === true
+      if (on !== true) box.subState.selections = []
     },
     setPrompt: (prompt) => calls.prompts.push(prompt),
     clearPrompt: () => {
@@ -479,4 +508,343 @@ test('命令表：删除/隐藏/移动点声明 selection，且加载后不再�
   assert.equal(isolate.disabledReason(), '')
   assert.equal(isolate.selection.action, '隔离')
   assert.equal(isolate.selection.min, 1)
+})
+
+/* ───────────────── C3：子对象通道与过滤器 ───────────────── */
+
+function meshFixture() {
+  const objects = [
+    {
+      kind: 'mesh',
+      id: 'ms-1',
+      layerId: 'ly-1',
+      positionsBase64: '',
+      indicesBase64: '',
+      vertexCount: 8,
+      triangleCount: 12,
+    },
+    {
+      kind: 'mesh',
+      id: 'ms-locked',
+      layerId: 'ly-lock',
+      positionsBase64: '',
+      indicesBase64: '',
+      vertexCount: 4,
+      triangleCount: 2,
+    },
+    {
+      kind: 'mesh',
+      id: 'ms-hidden',
+      layerId: 'ly-1',
+      style: { visible: false },
+      positionsBase64: '',
+      indicesBase64: '',
+      vertexCount: 4,
+      triangleCount: 2,
+    },
+    { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [1, 0, 0] },
+  ]
+  return {
+    document: makeDocument(objects),
+    loaded: true,
+    busy: false,
+    selectedId: null,
+    selectedIds: [],
+    history: { canUndo: false, canRedo: false, depth: 0 },
+  }
+}
+
+const SUB_DELETE_SPEC = {
+  label: '几何对象',
+  min: 1,
+  action: '删除',
+  subObjects: {
+    kinds: ['mesh-vertex', 'mesh-edge', 'mesh-face'],
+    min: 1,
+    label: '网格子对象',
+    action: '删除',
+  },
+}
+
+function subHarness(initial = {}) {
+  const state = meshFixture()
+  const subState = {
+    mode: initial.mode === true,
+    subMode: initial.subMode ?? 'face',
+    selections: initial.selections ?? [],
+  }
+  const calls = {
+    prompts: [],
+    selection: [],
+    subSelections: [],
+    subModes: [],
+    subObjectModes: [],
+    runs: 0,
+    notified: [],
+  }
+  const controller = createGeoCommandSelection({
+    getState: () => state,
+    getSelectedIds: () => [...state.selectedIds],
+    setSelection: (ids) => {
+      state.selectedIds = [...ids]
+      calls.selection.push([...ids])
+    },
+    getSubSelection: () => ({
+      ...subState,
+      selections: subState.selections.map((selection) => ({ ...selection })),
+    }),
+    setSubSelection: (selections) => {
+      subState.selections = selections.map((selection) => ({ ...selection }))
+      calls.subSelections.push(selections.map((selection) => ({ ...selection })))
+    },
+    setSubMode: (mode) => {
+      calls.subModes.push(mode)
+      subState.mode = true
+      subState.subMode = mode
+      subState.selections = []
+    },
+    setSubObjectMode: (on) => {
+      calls.subObjectModes.push(on === true)
+      subState.mode = on === true
+      if (on !== true) subState.selections = []
+    },
+    setPrompt: (prompt) => calls.prompts.push(prompt),
+    clearPrompt: () => {},
+    getViewport: () => ({ setHint: () => {} }),
+    notify: (message, kind) => calls.notified.push({ message, kind }),
+    refresh: () => {},
+  })
+  return { state, subState, calls, controller }
+}
+
+test('C3 子对象元数据：规范化、数量文案、非法输入不抛异常', () => {
+  const spec = normalizeSubObjectSpec({
+    kinds: ['mesh-vertex', 'mesh-edge', 'bogus', 42],
+    min: 2,
+    max: 3,
+    label: '边',
+    required: true,
+  })
+  assert.deepEqual(spec.kinds, ['mesh-vertex', 'mesh-edge'])
+  assert.equal(spec.min, 2)
+  assert.equal(spec.max, 3)
+  assert.equal(spec.label, '边')
+  assert.equal(spec.required, true)
+  assert.equal(formatSubObjectRequirement(spec), '需 2–3 个')
+
+  assert.equal(normalizeSubObjectSpec(null), null)
+  assert.equal(normalizeSubObjectSpec('x'), null)
+  const fallback = normalizeSubObjectSpec({ min: Number.NaN, max: -2 })
+  assert.equal(fallback.min, 1)
+  assert.equal(fallback.max, Number.POSITIVE_INFINITY)
+  assert.equal(fallback.kinds, null, '空/非法 kinds 按三档全允许')
+  assert.equal(normalizeSelectionSpec({ subObjects: { min: 1 } }).subObjects.label, '子对象')
+})
+
+test('C3 子对象判定：所属网格存在/可见/未锁定/档位允许，全部给可操作原因', () => {
+  const state = meshFixture()
+  const spec = SUB_DELETE_SPEC
+  assert.equal(
+    subObjectSpecReason(state, [{ objectId: 'ms-1', kind: 'mesh-vertex', vertexIndex: 0 }], spec),
+    null,
+  )
+  assert.match(
+    subObjectSpecReason(state, [{ objectId: 'ms-locked', kind: 'mesh-vertex', vertexIndex: 0 }], spec),
+    /锁定图层/,
+  )
+  assert.match(
+    subObjectSpecReason(state, [{ objectId: 'ms-hidden', kind: 'mesh-vertex', vertexIndex: 0 }], spec),
+    /已隐藏/,
+  )
+  assert.match(
+    subObjectSpecReason(state, [{ objectId: 'cv-1', kind: 'mesh-vertex', vertexIndex: 0 }], spec),
+    /不是网格/,
+  )
+  assert.match(
+    subObjectSpecReason(
+      state,
+      [{ objectId: 'ms-1', kind: 'mesh-edge', edgeIndex: 0 }],
+      { ...SUB_DELETE_SPEC, subObjects: { kinds: ['mesh-vertex'], min: 1 } },
+    ),
+    /只接受顶点/,
+  )
+  assert.match(subObjectSpecReason(state, [], spec), /请选择/)
+  assert.match(
+    subObjectSpecReason(state, [{ objectId: 'ms-1', kind: 'mesh-vertex', vertexIndex: 0 }], {
+      ...SUB_DELETE_SPEC,
+      subObjects: { kinds: null, min: 2, label: '子对象' },
+    }),
+    /至少选择 2 个/,
+  )
+  assert.deepEqual(
+    subObjectCounts([
+      { objectId: 'ms-1', kind: 'mesh-vertex', vertexIndex: 0 },
+      { objectId: 'ms-1', kind: 'mesh-edge', edgeIndex: 0, vertexA: 0, vertexB: 1 },
+      { objectId: 'ms-1', kind: 'mesh-edge', edgeIndex: 1, vertexA: 1, vertexB: 2 },
+    ]),
+    { vertex: 1, edge: 2, face: 0, total: 3 },
+  )
+  const prompt = subSelectionPromptText(SUB_DELETE_SPEC, [
+    { objectId: 'ms-1', kind: 'mesh-vertex', vertexIndex: 0 },
+  ], { title: '删除', subMode: 'vertex' })
+  assert.match(prompt, /请选择网格子对象/)
+  assert.match(prompt, /顶点 1/)
+  assert.match(prompt, /Enter 完成，Esc 取消/)
+})
+
+test('C3 选择阶段：档位 chips 切换子对象通道，点选计数并写回，Enter 调原动作一次', () => {
+  const { state, subState, calls, controller } = subHarness()
+  const started = controller.start({
+    commandId: 'cad3d.geo.delete',
+    title: '删除',
+    spec: SUB_DELETE_SPEC,
+    run: () => {
+      calls.runs += 1
+      return { ok: true }
+    },
+  })
+  assert.equal(started.ok, true)
+  assert.equal(started.stage, 'awaitSelection')
+  const prompt = calls.prompts.at(-1)
+  const labels = prompt.options.map((option) => option.label)
+  assert.ok(labels.includes('顶点') && labels.includes('边') && labels.includes('面'))
+  assert.ok(labels.includes('完成 Enter') && labels.includes('取消 Esc'))
+
+  const switched = controller.switchSubMode('vertex')
+  assert.equal(switched.ok, true)
+  assert.equal(state.selectedIds.length, 0)
+  assert.equal(subState.mode, true)
+  assert.equal(subState.subMode, 'vertex')
+
+  const picked = controller.handleSubPick({
+    objectId: 'ms-1',
+    kind: 'mesh-vertex',
+    vertexIndex: 3,
+  })
+  assert.equal(picked.ok, true)
+  assert.equal(picked.subCount, 1)
+  assert.deepEqual(state.selectedIds, ['ms-1'], '所属网格同步进对象选择')
+  assert.equal(controller.state().channel, 'sub')
+  assert.match(controller.state().prompt, /顶点 1/)
+
+  // Shift 追加；Ctrl 减选。
+  controller.handleSubPick({ objectId: 'ms-1', kind: 'mesh-vertex', vertexIndex: 4 }, { append: false })
+  assert.equal(controller.state().subCount, 1, '无修饰点选替换')
+  controller.handleSubPick({ objectId: 'ms-1', kind: 'mesh-vertex', vertexIndex: 5 }, { append: true })
+  assert.equal(controller.state().subCount, 2, 'Shift 追加')
+  controller.handleSubPick({ objectId: 'ms-1', kind: 'mesh-vertex', vertexIndex: 5 }, { additive: true })
+  assert.equal(controller.state().subCount, 1, 'Ctrl 减选')
+
+  // 切档会清空旧档位选择，并允许按新档位继续选。
+  const edgeMode = controller.switchSubMode('edge')
+  assert.equal(edgeMode.ok, true)
+  assert.equal(controller.state().subCount, 0)
+  const edgePicked = controller.handleSubPick({
+    objectId: 'ms-1',
+    kind: 'mesh-edge',
+    edgeIndex: 0,
+    vertexA: 0,
+    vertexB: 1,
+  })
+  assert.equal(edgePicked.ok, true)
+  assert.equal(controller.state().subCount, 1)
+
+  const completed = controller.submitInput('')
+  assert.equal(completed.ok, true)
+  assert.equal(calls.runs, 1)
+  assert.equal(controller.isActive(), false)
+  assert.equal(subState.selections.length, 1, '完成后子选择写回客户端状态')
+})
+
+test('C3 Esc：恢复进入前的子对象模式/档位/选择，零写入且不调原动作', () => {
+  const original = {
+    mode: true,
+    subMode: 'face',
+    selections: [{ objectId: 'ms-1', kind: 'mesh-face', faceIndex: 2, triangleIndex: 2 }],
+  }
+  const { state, subState, calls, controller } = subHarness(original)
+  state.selectedIds = ['ms-1']
+  const started = controller.start({
+    commandId: 'cad3d.geo.delete',
+    title: '删除',
+    spec: SUB_DELETE_SPEC,
+    run: () => {
+      calls.runs += 1
+      return { ok: true }
+    },
+  })
+  assert.equal(started.subCount, 1, '进入时把已有子选择作为候选')
+  controller.switchSubMode('vertex')
+  controller.handleSubPick({ objectId: 'ms-1', kind: 'mesh-vertex', vertexIndex: 1 })
+  assert.equal(controller.cancel(), true)
+  assert.equal(calls.runs, 0)
+  assert.equal(subState.mode, true)
+  assert.equal(subState.subMode, 'face')
+  assert.deepEqual(subState.selections, original.selections)
+  assert.deepEqual(state.selectedIds, ['ms-1'])
+  assert.equal(controller.isActive(), false)
+})
+
+test('C3 required 子对象：进入时自动开子对象模式并切档，对象点选被拒绝', () => {
+  const { subState, calls, controller } = subHarness()
+  const started = controller.start({
+    commandId: 'cad3d.geo.mesh-unweld',
+    title: '拆分',
+    spec: {
+      label: '网格',
+      kinds: ['mesh'],
+      min: 1,
+      max: 1,
+      action: '拆分',
+      subObjects: { kinds: ['mesh-edge'], min: 1, required: true, label: '网格边', action: '拆分' },
+    },
+    run: () => {
+      calls.runs += 1
+      return { ok: true }
+    },
+  })
+  assert.equal(started.channel, 'sub')
+  assert.equal(subState.mode, true, '命令要求子对象时进入即打开子对象模式')
+  assert.equal(subState.subMode, 'edge', '自动切到命令允许的档位')
+  assert.match(started.prompt, /网格边/)
+  const rejected = controller.handlePick({ id: 'ms-1', kind: 'mesh' }, {}, ['ms-1'])
+  assert.equal(rejected.ok, false)
+  assert.match(rejected.message, /只接受网格边/)
+  const picked = controller.handleSubPick({
+    objectId: 'ms-1',
+    kind: 'mesh-edge',
+    edgeIndex: 2,
+    vertexA: 0,
+    vertexB: 1,
+  })
+  assert.equal(picked.ok, true)
+  const completed = controller.submitInput('enter')
+  assert.equal(completed.ok, true)
+  assert.equal(calls.runs, 1)
+  assert.equal(subState.selections.length, 1)
+})
+
+test('C3 required 子对象：预选一个网格也不能直接执行（必须走边/面子对象）', () => {
+  const state = meshFixture()
+  state.selectedIds = ['ms-1']
+  assert.match(
+    selectionCandidateReason(
+      state,
+      ['ms-1'],
+      [],
+      {
+        label: '网格',
+        kinds: ['mesh'],
+        min: 1,
+        max: 1,
+        subObjects: { kinds: ['mesh-edge'], min: 1, required: true, label: '网格边' },
+      },
+    ),
+    /请选择网格边/,
+  )
+  // 非 required 命令仍允许“预选一个网格直接执行”。
+  assert.equal(
+    selectionCandidateReason(state, ['ms-1'], [], { label: '网格', kinds: ['mesh'], min: 1 }),
+    null,
+  )
 })

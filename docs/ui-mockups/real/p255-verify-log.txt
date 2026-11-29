@@ -1,0 +1,75 @@
+# P255 验收日志（命令选择 C3：子对象 / 过滤器）
+
+- 时间：2026-11-29T21:28:55.845Z
+- 结果：61/61 通过
+- 致命错误：无
+
+演示服务 PID=4132762（端口 5304，数据 /tmp/p255-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5304
+PASS 演示服务就绪（arch-scheme）
+PASS API 创建立方体网格 ms-1：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"orde
+PASS API 创建偏移立方体网格 ms-2：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"orde
+PASS API 创建点 pt-1：200
+PASS API 创建直线 cv-1：200
+PASS 夹具对象数 4：4
+PASS 验收起点：无选择
+PASS 无选择时「删除」不禁用
+PASS 删除进入 awaitSelection 且无候选
+PASS 对象提示说明要选择几何对象：删除：请选择几何对象（至少 1 个，已选 0 个）— 点选/框选，Shift 加选、Ctrl 减选；Enter 完成，Esc 取消
+PASS 提示行提供顶点/边/面 + 完成/取消 chips：["顶点","边","面","完成 Enter","取消 Esc"]
+PASS 进入选择阶段零写入
+PASS 「顶点」chip 切入子对象通道
+PASS 子对象模式随命令选择打开
+PASS 点选加入 1 个顶点：[{"objectId":"ms-1","vertexIndex":0,"kind":"mesh-vertex"}]
+PASS 子对象所属网格同步进对象选择
+PASS 视口子对象高亮 1 个
+PASS 点选阶段不改几何
+截图 /tmp/p255-01-subobject-await.png
+PASS Shift 点选加选第 2 个顶点：2
+PASS Ctrl 点选减选第 2 个顶点：1
+PASS 「边」chip 切档并清空候选
+PASS 点选加入 1 条边：[{"objectId":"ms-1","kind":"mesh-edge","edgeIndex":10,"vertexA":5,"vertexB":1}]
+PASS Esc 退出选择阶段
+PASS Esc 恢复进入前的子对象模式（关）
+PASS Esc 恢复进入前的对象选择
+PASS Esc 零写入
+PASS Esc 不改几何
+PASS 真实鼠标框选到 ≥4 个顶点：8
+PASS 点选加入 1 个三角面：[{"objectId":"ms-1","faceIndex":7,"triangleIndex":7,"kind":"mesh-face"}]
+PASS 删除子对象不删网格对象
+PASS 网格三角数 12 → 11
+PASS 完成后退出选择阶段
+PASS 完成后清空子对象选择
+PASS 删除子对象只占 1 条 undo
+截图 /tmp/p255-02-subobject-delete.png
+PASS 一条 undo 恢复三角面
+PASS 过滤器排除网格类型
+PASS 被过滤器排除的网格不能选子对象
+PASS 过滤器拒绝有可读提示：被选择过滤器排除。
+PASS 复位选择过滤器
+PASS 隐藏网格不能选子对象
+PASS 隐藏网格点选后仍留在选择阶段
+PASS 锁定网格不能选子对象
+PASS 锁定网格提示可读：对象 ms-1 所在图层已锁定，不能删除。
+PASS 预选满足时不再进入选择阶段
+PASS 预选子对象删除一条 undo
+PASS 网格修剪无选择进入 awaitSelection
+PASS 修剪提示说明选择网格/闭合多段线：修剪网格：请选择网格或闭合多段线（需 1–2 个，已选 0 个）— 点选/框选，Shift 加选、Ctrl 减选；Enter 完成，Esc 取消
+PASS 修剪选择阶段点选 1 个网格
+PASS 修剪 Esc 退出选择阶段
+PASS 修剪 Esc 零写入
+PASS 拆分自动进入边子对象通道：{"channel":"sub","subMode":"edge"}
+PASS 拆分提示说明选择网格边：拆分网格：请选择网格边（至少 1 个，边·已选 0 个）— 点选/框选，Shift 加选、Ctrl 减选；Enter 完成，Esc 取消
+PASS 拆分选择到 1 条边：1
+PASS 拆分命令消费边子对象并生成预览
+PASS 拆分预览不写文档
+PASS 拆分预览零写入
+截图 /tmp/p255-03-unweld-preview.png
+PASS 拆分预览可取消（零写入）
+PASS 收尾对象数回到夹具值
+PASS 0 pageerror：[]
+PASS 0 非预期 console error：[]
+PASS 0 原生 dialog：[]
+截图 /tmp/p255-04-final.png
+
+结果：61/61 通过；无致命错误
