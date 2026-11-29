@@ -4,7 +4,7 @@
 - 检查项：58/58 PASS；FAIL 0
 - 运行：完成
 
-演示服务 PID=3885234（端口 5230，数据 /tmp/p170-arch-data）
+演示服务 PID=3888305（端口 5230，数据 /tmp/p170-arch-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5230
 PASS 演示服务已启动且 /api/geo/state 可读：true
 PASS profile = arch-scheme：arch-scheme

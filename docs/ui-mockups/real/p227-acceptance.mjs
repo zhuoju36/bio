@@ -143,6 +143,11 @@ function startServer() {
   return { child, lines }
 }
 
+async function fetchText(path) {
+  const response = await fetch(`${BASE}${String(path).replace(/^\//, '')}`)
+  return response.ok ? response.text() : ''
+}
+
 async function waitForServer(timeoutMs = 180000) {
   const started = Date.now()
   while (Date.now() - started < timeoutMs) {
@@ -173,6 +178,17 @@ try {
   const ready = await waitForServer()
   if (ready === null) throw new Error('演示服务未就绪')
   expect(true, '演示服务就绪（arch-scheme）')
+  // 服务端静态托管的是 packages/bio-ui/dist（git 忽略）。合并后若没有重新
+  // build，这里会拿到旧外壳：左栏 248px、没有 [ ] 快捷键，p227 会以一堆
+  // “宽度/快捷键”失败告终。先做一个可读的快速失败，避免把构建问题误判成
+  // UI 回归（断言数量不变）。
+  const uiBundle = await fetchText('/vendor/bio-ui/shell.js')
+  if (!uiBundle.includes('NARROW_LEFT_MAX_WIDTH')) {
+    throw new Error(
+      'bio-ui 构建产物过旧（缺少 P227 的窄屏/快捷键逻辑）：请先运行 `pnpm run build` 再跑 p227 验收。',
+    )
+  }
+  note('bio-ui dist 含 P227 左栏/快捷键逻辑')
 
   /* ───────── ① API 夹具 ───────── */
   const fixture = await postJson('/api/geo/objects/batch', {

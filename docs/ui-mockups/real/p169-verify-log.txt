@@ -4,7 +4,7 @@
 - 检查项：61/61 PASS；FAIL 0
 - 运行：完成
 
-演示服务 PID=3885087（端口 5229，数据 /tmp/p169-arch-data）
+演示服务 PID=3888158（端口 5229，数据 /tmp/p169-arch-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5229
 PASS 演示服务已启动且 /api/geo/state 可读：true
 PASS GET /api/profile = 200：200
