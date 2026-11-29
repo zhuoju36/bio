@@ -1,4 +1,4 @@
-演示服务 PID=4032150（端口 5298，数据 /tmp/p242-arch-data）
+演示服务 PID=4066002（端口 5298，数据 /tmp/p242-arch-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5298
 PASS 演示服务就绪（arch-scheme）
 PASS API 创建 3 个点：200
@@ -84,6 +84,6 @@ PASS 整轮验收文档对象数回到夹具值
 断言：76/76 通过
 
 # P242 验收日志（命令选择双模式 C0 / awaitSelection）
-- 时间：2026-11-29T17:23:03.901Z
+- 时间：2026-11-29T19:09:39.902Z
 - 端口：5298（BIO_PROFILE=arch-scheme）
 - 结论：PASS（76/76，失败 0）
