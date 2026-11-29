@@ -1,7 +1,8 @@
 /**
- * 子对象选择（P200）：网格**面**的映射、标签与状态机，不 import three。
+ * 子对象选择（P200/P240）：网格**顶点 / 边 / 三角面**的映射、标签与状态机，
+ * 不 import three。
  *
- * 为什么是三角形序号而不是直接拿 `faceIndex` 当“面号”：文档网格
+ * 为什么面是三角形序号而不是直接拿 `faceIndex` 当“面号”：文档网格
  * （`GeoMeshDef`）目前只有 `positionsBase64/indicesBase64`，没有 B-Rep 面的
  * 划分；一份三角网格的“面”只能有两种含义——内核返回的 `faceOfTriangle`
  * 映射（真 B-Rep 面），或退化成“一个三角形就是一张面”。这里把两种口径都
@@ -11,13 +12,52 @@
  *   `{faceIndex, mapped}`；没有映射表时 `faceIndex === triangleIndex` 且
  *   `mapped === false`，UI/验收能明确知道这个面号是“三角形序号”。
  *
- * 视口用 Raycaster 的 `faceIndex`（three 对 indexed BufferGeometry 返回三角形
- * 序号）调用它；高亮只需要三角形顶点（`meshTriangleVertices`），本文件同样
- * 可以在 Node 里断言。
+ * P240 把选择从“单个面”扩展到“顶点 / 边 / 面三档 + 多选”：
+ *  - 单个选择仍带 `kind:'mesh-face'`，旧的 `get()/selection` 形状保持不变，
+ *    既有 P200 命令/测试无需改口径；
+ *  - 多选存在 `selections` 数组里（`snapshot()` 暴露），`selection` 是最后加入
+ *    的那个（主选择），状态栏用它 + 数量给用户读；
+ *  - `collectMeshEditTarget()` 是给 M1 Weld/清理预留的**只读**入口：把当前
+ *    子对象选择整理成按对象分组的顶点/边/三角索引，后续编辑会话直接消费。
  */
 
-/** 子选择 kind（文档/状态栏只出现这一种）。 */
+/** 面选择 kind（P200 兼容）。 */
 export const MESH_FACE_SUB_SELECTION = 'mesh-face'
+/** 顶点选择 kind（P240）。 */
+export const MESH_VERTEX_SUB_SELECTION = 'mesh-vertex'
+/** 边选择 kind（P240）。 */
+export const MESH_EDGE_SUB_SELECTION = 'mesh-edge'
+
+/** 子对象模式的三档（顺序即命令/状态栏展示顺序）。 */
+export const MESH_SUB_MODES = Object.freeze(['vertex', 'edge', 'face'])
+
+/** 模式 → 中文名。 */
+export const MESH_SUB_MODE_LABELS = Object.freeze({
+  vertex: '顶点',
+  edge: '边',
+  face: '面',
+})
+
+/** 选择 kind → 模式；未知返回 null。 */
+export function meshSubModeOfKind(kind) {
+  if (kind === MESH_VERTEX_SUB_SELECTION) return 'vertex'
+  if (kind === MESH_EDGE_SUB_SELECTION) return 'edge'
+  if (kind === MESH_FACE_SUB_SELECTION) return 'face'
+  return null
+}
+
+/** 模式 → 选择 kind；未知返回 null。 */
+export function meshSubSelectionKindOfMode(mode) {
+  if (mode === 'vertex') return MESH_VERTEX_SUB_SELECTION
+  if (mode === 'edge') return MESH_EDGE_SUB_SELECTION
+  if (mode === 'face') return MESH_FACE_SUB_SELECTION
+  return null
+}
+
+/** 规范化模式：只接受 'vertex'/'edge'/'face'，其余退回 null。 */
+export function normalizeSubMode(value) {
+  return MESH_SUB_MODES.includes(value) ? value : null
+}
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -87,17 +127,40 @@ export function meshTriangleVertices(positions, indices, triangleIndex) {
 }
 
 /**
- * 规范化子选择：`{objectId, faceIndex, triangleIndex, kind:'mesh-face'}`。
+ * 规范化子选择：
+ *  - 面：`{objectId, faceIndex, triangleIndex, kind:'mesh-face'}`（kind 缺省按面）；
+ *  - 顶点：`{objectId, vertexIndex, kind:'mesh-vertex'}`；
+ *  - 边：`{objectId, edgeIndex?, vertexA, vertexB, kind:'mesh-edge'}`，索引或端点
+ *    至少给一组。
  *
- * `triangleIndex` 可缺省（等于 `faceIndex`）——高亮时优先用它，因为面号在
- * 有 `faceOfTriangle` 映射时不是三角形位置。非法输入返回 null（调用方据此
- * 清空/跳过，而不是把半截对象塞进状态）。
+ * 非法输入返回 null（调用方据此清空/跳过，而不是把半截对象塞进状态）。
  */
 export function normalizeSubSelection(value) {
   if (!isRecord(value)) return null
-  if (value.kind !== undefined && value.kind !== MESH_FACE_SUB_SELECTION) return null
   const objectId = typeof value.objectId === 'string' ? value.objectId : ''
   if (objectId === '') return null
+  const kind = value.kind === undefined ? MESH_FACE_SUB_SELECTION : value.kind
+  if (kind === MESH_VERTEX_SUB_SELECTION) {
+    if (!isNonNegativeInteger(value.vertexIndex)) return null
+    return { objectId, vertexIndex: value.vertexIndex, kind: MESH_VERTEX_SUB_SELECTION }
+  }
+  if (kind === MESH_EDGE_SUB_SELECTION) {
+    const edgeIndex = isNonNegativeInteger(value.edgeIndex) ? value.edgeIndex : undefined
+    const vertexA = isNonNegativeInteger(value.vertexA) ? value.vertexA : undefined
+    const vertexB = isNonNegativeInteger(value.vertexB) ? value.vertexB : undefined
+    // 边至少要能定位：没有 edgeIndex 就必须有端点；只有一端也不能算一条边。
+    if (edgeIndex === undefined && (vertexA === undefined || vertexB === undefined)) {
+      return null
+    }
+    const normalized = { objectId, kind: MESH_EDGE_SUB_SELECTION }
+    if (edgeIndex !== undefined) normalized.edgeIndex = edgeIndex
+    if (vertexA !== undefined && vertexB !== undefined) {
+      normalized.vertexA = vertexA
+      normalized.vertexB = vertexB
+    }
+    return normalized
+  }
+  if (kind !== MESH_FACE_SUB_SELECTION) return null
   if (!isNonNegativeInteger(value.faceIndex)) return null
   const triangleIndex = isNonNegativeInteger(value.triangleIndex)
     ? value.triangleIndex
@@ -110,57 +173,228 @@ export function normalizeSubSelection(value) {
   }
 }
 
-/** 两个子选择是否指向同一面（再点同一面取消用）。 */
+/** 规范化一组子选择：丢弃非法项、按选择键去重、保持首次出现顺序。 */
+export function normalizeSubSelectionList(value) {
+  if (!Array.isArray(value)) return []
+  const result = []
+  const seen = new Set()
+  for (const entry of value) {
+    const normalized = normalizeSubSelection(entry)
+    if (normalized === null) continue
+    const key = subSelectionKey(normalized)
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(normalized)
+  }
+  return result
+}
+
+/** 选择键（多选去重/同面取消用）：kind + 对象 + 该 kind 的身份。 */
+export function subSelectionKey(selection) {
+  const normalized = normalizeSubSelection(selection)
+  if (normalized === null) return ''
+  if (normalized.kind === MESH_VERTEX_SUB_SELECTION) {
+    return `${normalized.objectId}|vertex|${normalized.vertexIndex}`
+  }
+  if (normalized.kind === MESH_EDGE_SUB_SELECTION) {
+    if (Number.isInteger(normalized.edgeIndex)) {
+      return `${normalized.objectId}|edge|${normalized.edgeIndex}`
+    }
+    const low = Math.min(normalized.vertexA, normalized.vertexB)
+    const high = Math.max(normalized.vertexA, normalized.vertexB)
+    return `${normalized.objectId}|edge|${low}-${high}`
+  }
+  return `${normalized.objectId}|face|${normalized.faceIndex}|${normalized.triangleIndex}`
+}
+
+/** 两个子选择是否指向同一子对象。 */
 export function sameSubSelection(a, b) {
   const left = normalizeSubSelection(a)
   const right = normalizeSubSelection(b)
   if (left === null || right === null) return false
-  return (
-    left.objectId === right.objectId &&
-    left.faceIndex === right.faceIndex &&
-    left.triangleIndex === right.triangleIndex
-  )
+  return subSelectionKey(left) === subSelectionKey(right)
 }
 
 /** 状态栏/面板文案：「子对象：ms-1 面 12」；无选择时「子对象：无」。 */
 export function subSelectionLabel(selection) {
   const normalized = normalizeSubSelection(selection)
   if (normalized === null) return '子对象：无'
+  if (normalized.kind === MESH_VERTEX_SUB_SELECTION) {
+    return `子对象：${normalized.objectId} 顶点 ${normalized.vertexIndex}`
+  }
+  if (normalized.kind === MESH_EDGE_SUB_SELECTION) {
+    const identity =
+      Number.isInteger(normalized.edgeIndex) && normalized.vertexA !== undefined
+        ? `${normalized.edgeIndex}（${normalized.vertexA}-${normalized.vertexB}）`
+        : Number.isInteger(normalized.edgeIndex)
+          ? String(normalized.edgeIndex)
+          : `${normalized.vertexA}-${normalized.vertexB}`
+    return `子对象：${normalized.objectId} 边 ${identity}`
+  }
   return `子对象：${normalized.objectId} 面 ${normalized.faceIndex}`
 }
 
+/** 多选文案：同对象同类给「ms-1 顶点 3 个」，混合给「3 个（顶点 2、边 1）」。 */
+function formatSelectionList(selections) {
+  const list = normalizeSubSelectionList(selections)
+  if (list.length === 0) return ''
+  if (list.length === 1) return subSelectionLabel(list[0])
+  const counts = new Map()
+  for (const selection of list) {
+    const mode = meshSubModeOfKind(selection.kind)
+    counts.set(mode, (counts.get(mode) ?? 0) + 1)
+  }
+  const sameObject = list.every((selection) => selection.objectId === list[0].objectId)
+  const prefix = sameObject ? `${list[0].objectId} ` : ''
+  if (counts.size === 1) {
+    const [mode, count] = [...counts.entries()][0]
+    return `子对象：${prefix}${MESH_SUB_MODE_LABELS[mode]} ${count} 个`
+  }
+  const detail = [...counts.entries()]
+    .map(([mode, count]) => `${MESH_SUB_MODE_LABELS[mode]} ${count}`)
+    .join('、')
+  return `子对象：${prefix}${list.length} 个（${detail}）`
+}
+
 /**
- * 子对象状态总览：`{mode, selection}` → 状态栏文案。
+ * 子对象状态总览：`{mode, subMode?, selection?, selections?}` → 状态栏文案。
  *
  * - 模式关：「子对象：关」（此时残留的子选择不应该显示）；
- * - 模式开、还没点面：「子对象：开」；
- * - 已点面：与 `subSelectionLabel` 相同的「子对象：ms-1 面 12」。
+ * - 模式开、没有子选择：有 `subMode` 时显示「子对象：顶点 0 个」，旧形状
+ *   （没有 `subMode`）保持 P200 的「子对象：开」；
+ * - 已选：单个与 `subSelectionLabel` 相同；多个带数量。
  */
 export function formatSubSelectionState(state) {
   if (state?.mode !== true) return '子对象：关'
-  const selection = normalizeSubSelection(state?.selection)
-  return selection === null ? '子对象：开' : subSelectionLabel(selection)
+  const list =
+    Array.isArray(state?.selections) && state.selections.length > 0
+      ? normalizeSubSelectionList(state.selections)
+      : normalizeSubSelectionList(state?.selection === undefined ? [] : [state.selection])
+  if (list.length > 0) return formatSelectionList(list)
+  const subMode = normalizeSubMode(state?.subMode)
+  return subMode === null ? '子对象：开' : `子对象：${MESH_SUB_MODE_LABELS[subMode]} 0 个`
+}
+
+/**
+ * 给 M1 Weld/清理预留的只读入口：把当前子选择按对象整理成索引。
+ *
+ * 输出形状刻意保持“纯数据 + 可继续扩展”：
+ *   `{ok:true, count, objectIds, vertices, edges, faces, byObject}`
+ *  - `vertices`: `[{objectId, vertexIndex}]`
+ *  - `edges`: `[{objectId, edgeIndex?, vertexA?, vertexB?}]`
+ *  - `faces`: `[{objectId, faceIndex, triangleIndex}]`
+ *  - `byObject`: `[{objectId, vertexIndices, edgeIndices, triangleIndices}]`
+ *
+ * 后续 Weld 会话可以直接把 `byObject` 传给内核；本文件只负责“选择 → 索引”，
+ * 不判断哪些顶点能焊、也不修改文档。
+ */
+export function collectMeshEditTarget(selections) {
+  const list = normalizeSubSelectionList(selections)
+  const byObject = new Map()
+  const vertices = []
+  const edges = []
+  const faces = []
+  for (const selection of list) {
+    let record = byObject.get(selection.objectId)
+    if (record === undefined) {
+      record = {
+        objectId: selection.objectId,
+        vertexIndices: [],
+        edgeIndices: [],
+        triangleIndices: [],
+      }
+      byObject.set(selection.objectId, record)
+    }
+    if (selection.kind === MESH_VERTEX_SUB_SELECTION) {
+      record.vertexIndices.push(selection.vertexIndex)
+      vertices.push({ objectId: selection.objectId, vertexIndex: selection.vertexIndex })
+    } else if (selection.kind === MESH_EDGE_SUB_SELECTION) {
+      if (Number.isInteger(selection.edgeIndex)) record.edgeIndices.push(selection.edgeIndex)
+      const edge = { objectId: selection.objectId }
+      if (Number.isInteger(selection.edgeIndex)) edge.edgeIndex = selection.edgeIndex
+      if (selection.vertexA !== undefined) {
+        edge.vertexA = selection.vertexA
+        edge.vertexB = selection.vertexB
+      }
+      edges.push(edge)
+    } else {
+      record.triangleIndices.push(selection.triangleIndex)
+      faces.push({
+        objectId: selection.objectId,
+        faceIndex: selection.faceIndex,
+        triangleIndex: selection.triangleIndex,
+      })
+    }
+  }
+  return {
+    ok: true,
+    count: list.length,
+    objectIds: [...byObject.keys()],
+    vertices,
+    edges,
+    faces,
+    byObject: [...byObject.values()],
+  }
 }
 
 /**
  * 子对象选择状态机（客户端临时状态，不进文档、不入 undo）。
  *
- * 命令层与视口共享这一份状态：切模式不选面、Repeat 点同一面取消、点其它
- * 对象/空白由命令层显式 `clearSelection`。所有变更都走 subscribe，状态栏、
- * 面板与视口高亮因此天然同步。
+ * P240 起支持顶点/边/面三档与多选：
+ *  - 无修饰点击：选中该子对象；点已选中的唯一子对象 = 取消（P200 语义保留）；
+ *  - Ctrl/⌘：切换该子对象是否在集合里；
+ *  - Shift：只加不减；
+ *  - 框选：`setSelections` 替换、`addSelections` 追加（Ctrl/Shift）。
  *
- * @param {{mode?:boolean, selection?:object|null}} [options]
+ * 命令层与视口共享这一份状态：切换模式/换档清空子选择，Esc 清空；所有变更都走
+ * subscribe，状态栏、面板与视口高亮因此天然同步。
+ *
+ * @param {{mode?:boolean, subMode?:string, selection?:object|null,
+ *   selections?:object[]}} [options]
  */
 export function createSubSelection(options = {}) {
   let mode = options.mode === true
-  let selection = normalizeSubSelection(options.selection)
+  let subMode = normalizeSubMode(options.subMode) ?? 'face'
+  let selections = normalizeSubSelectionList(
+    Array.isArray(options.selections)
+      ? options.selections
+      : options.selection === undefined || options.selection === null
+        ? []
+        : [options.selection],
+  )
+  if (selections.length > 0) {
+    subMode = meshSubModeOfKind(selections[selections.length - 1].kind) ?? subMode
+  }
   const listeners = new Set()
 
-  function snapshot() {
+  function primarySelection() {
+    return selections.length === 0 ? null : { ...selections[selections.length - 1] }
+  }
+
+  /** 旧口径快照：`{mode, selection, text}`（P200 测试/命令继续可用）。 */
+  function legacySnapshot() {
     return {
       mode,
-      selection: selection === null ? null : { ...selection },
-      text: formatSubSelectionState({ mode, selection }),
+      selection: primarySelection(),
+      text: formatSubSelectionState({ mode, subMode, selections }),
+    }
+  }
+
+  /** P240 扩展快照：多选 + 模式 + 数量。 */
+  function snapshot() {
+    const counts = { vertex: 0, edge: 0, face: 0 }
+    for (const selection of selections) {
+      const kindMode = meshSubModeOfKind(selection.kind)
+      if (kindMode !== null) counts[kindMode] += 1
+    }
+    return {
+      mode,
+      subMode,
+      selection: primarySelection(),
+      selections: selections.map((selection) => ({ ...selection })),
+      count: selections.length,
+      counts,
+      text: formatSubSelectionState({ mode, subMode, selections }),
     }
   }
 
@@ -175,12 +409,17 @@ export function createSubSelection(options = {}) {
     }
   }
 
+  function sameList(next) {
+    if (next.length !== selections.length) return false
+    return next.every((selection, index) => sameSubSelection(selection, selections[index]))
+  }
+
   function setMode(on) {
     const next = on === true
     if (next === mode) return snapshot()
     mode = next
-    // 关模式必须同时清空子选择：否则状态栏关着、视口还亮着一片面。
-    if (!mode) selection = null
+    // 关模式必须同时清空子选择：否则状态栏关着、视口还亮着一片子对象。
+    if (!mode) selections = []
     emit()
     return snapshot()
   }
@@ -189,41 +428,143 @@ export function createSubSelection(options = {}) {
     return setMode(!mode)
   }
 
-  function set(next) {
-    const normalized = normalizeSubSelection(next)
-    if (sameSubSelection(selection, normalized)) return snapshot()
-    if (selection === null && normalized === null) return snapshot()
-    selection = normalized
+  function setSubMode(next) {
+    const normalized = normalizeSubMode(next)
+    if (normalized === null || normalized === subMode) return snapshot()
+    subMode = normalized
+    // 换档会改变“点一下选什么”，旧选择保留会同时亮三种颜色；清空最不意外。
+    if (selections.length > 0) selections = []
     emit()
     return snapshot()
   }
 
-  /** 点同一面取消、点新面替换；返回 `{selection, toggledOff}`。 */
+  function set(next) {
+    const normalized = normalizeSubSelection(next)
+    const list = normalized === null ? [] : [normalized]
+    if (sameList(list)) return snapshot()
+    selections = list
+    if (normalized !== null) {
+      subMode = meshSubModeOfKind(normalized.kind) ?? subMode
+    }
+    emit()
+    return snapshot()
+  }
+
+  /**
+   * P200 兼容入口：点同一面取消、点新面替换。
+   *
+   * @returns {object} 扩展快照 + `toggledOff`
+   */
   function applyFace(next) {
     const normalized = normalizeSubSelection(next)
-    if (normalized === null) return { ...snapshot(), toggledOff: false }
-    if (sameSubSelection(selection, normalized)) {
-      selection = null
-      emit()
-      return { ...snapshot(), toggledOff: true }
+    // P200 兼容：这个入口的返回值保持旧文案（未选面时「子对象：开」），
+    // 新 UI 用 `snapshot()` 的「面 0 个」；两者共存但不互相污染。
+    const legacyText = () =>
+      formatSubSelectionState({ mode, selection: primarySelection() })
+    if (normalized === null) {
+      return { ...snapshot(), text: legacyText(), toggledOff: false }
     }
-    selection = normalized
+    if (selections.length === 1 && sameSubSelection(selections[0], normalized)) {
+      selections = []
+      emit()
+      return { ...snapshot(), text: legacyText(), toggledOff: true }
+    }
+    selections = [normalized]
+    subMode = meshSubModeOfKind(normalized.kind) ?? subMode
     emit()
-    return { ...snapshot(), toggledOff: false }
+    return { ...snapshot(), text: legacyText(), toggledOff: false }
+  }
+
+  /**
+   * 单击一个子对象。
+   *
+   * @param {object} next 子选择
+   * @param {{additive?:boolean, append?:boolean}} [modifiers] Ctrl/⌘ = 切换，
+   *   Shift = 只加
+   * @returns {object} 扩展快照 + `{toggledOff, added}`
+   */
+  function applySubSelection(next, modifiers = {}) {
+    const normalized = normalizeSubSelection(next)
+    if (normalized === null) return { ...snapshot(), toggledOff: false, added: false }
+    const key = subSelectionKey(normalized)
+    const exists = selections.some((selection) => subSelectionKey(selection) === key)
+    const additive = modifiers.additive === true
+    const append = modifiers.append === true
+    if (exists) {
+      // Ctrl/⌘ = 切换；无修饰点唯一已选项 = P200 的“再点同一面取消”；
+      // Shift = 只加不减，命中已选项保持不动。
+      if (additive || (selections.length === 1 && !append)) {
+        selections = selections.filter((selection) => subSelectionKey(selection) !== key)
+        emit()
+        return { ...snapshot(), toggledOff: true, added: false }
+      }
+      if (append) return { ...snapshot(), toggledOff: false, added: false }
+      selections = [normalized]
+      emit()
+      return { ...snapshot(), toggledOff: false, added: false }
+    }
+    if (additive || append) {
+      selections = [...selections, normalized]
+    } else {
+      selections = [normalized]
+    }
+    subMode = meshSubModeOfKind(normalized.kind) ?? subMode
+    emit()
+    return { ...snapshot(), toggledOff: false, added: true }
+  }
+
+  /** 框选替换/追加（视口给出规范化前的候选，这里统一去重）。 */
+  function setSelections(next, options = {}) {
+    const list = normalizeSubSelectionList(next)
+    let combined = list
+    if (options.append === true || options.additive === true) {
+      const merged = [...selections]
+      const keys = new Set(merged.map((selection) => subSelectionKey(selection)))
+      for (const selection of list) {
+        const key = subSelectionKey(selection)
+        if (keys.has(key)) continue
+        keys.add(key)
+        merged.push(selection)
+      }
+      combined = merged
+    }
+    if (sameList(combined)) return snapshot()
+    selections = combined
+    if (combined.length > 0) {
+      subMode = meshSubModeOfKind(combined[combined.length - 1].kind) ?? subMode
+    }
+    emit()
+    return snapshot()
+  }
+
+  function addSelections(next) {
+    return setSelections(next, { append: true })
+  }
+
+  function removeSelections(next) {
+    const keys = new Set(
+      normalizeSubSelectionList(next).map((selection) => subSelectionKey(selection)),
+    )
+    if (keys.size === 0) return snapshot()
+    const remaining = selections.filter((selection) => !keys.has(subSelectionKey(selection)))
+    if (remaining.length === selections.length) return snapshot()
+    selections = remaining
+    emit()
+    return snapshot()
   }
 
   function clearSelection() {
-    if (selection === null) return snapshot()
-    selection = null
+    if (selections.length === 0) return snapshot()
+    selections = []
     emit()
     return snapshot()
   }
 
   /** Esc/关模式/换文档：模式与子选择一起清掉。 */
   function reset() {
-    if (!mode && selection === null) return snapshot()
+    if (!mode && selections.length === 0) return snapshot()
     mode = false
-    selection = null
+    selections = []
     emit()
     return snapshot()
   }
@@ -237,11 +578,20 @@ export function createSubSelection(options = {}) {
   }
 
   return {
-    get: snapshot,
+    /** 旧口径快照（P200 兼容）。 */
+    get: legacySnapshot,
+    /** P240 扩展快照（多选/模式/数量）。 */
+    snapshot,
     setMode,
     toggleMode,
+    setSubMode,
+    getSubMode: () => subMode,
     set,
     applyFace,
+    applySubSelection,
+    setSelections,
+    addSelections,
+    removeSelections,
     clearSelection,
     reset,
     subscribe,
