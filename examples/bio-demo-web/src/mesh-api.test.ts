@@ -12,6 +12,10 @@
  *  - `boolean` 的 union / difference / intersection 体积 1.5 / 0.5 / 0.5（两个单位
  *    立方体错位 0.5）；
  *  - `simplify` 减到 50%（256 → 128 三角形）、源网格保留；两个参数都不给时默认 50%；
+ *  - `remesh` 立方体 target 0.25 → 明显加密、体积 1±1%、流形、源网格保留；
+ *  - `remesh` 开口平面 preserveBoundary=true → 边界仍在 z=0、包围盒不收缩；
+ *  - `remesh` 参数矩阵 400 + 精确 field、未知 id 404、超出 maxTriangles / 非流形 422、
+ *    新网格可 measure/read/dispose 且不影响源网格；
  *  - `repair` 焊接按面展开的立方体（36 → 8 顶点、体积 1）；
  *  - `export` → `import` 的 OBJ / STL / PLY 往返（体积仍是 1）；
  *  - `dispose` 幂等（true / false 都是 200）；
@@ -26,7 +30,12 @@ import assert from 'node:assert/strict'
 import { after, describe, test } from 'node:test'
 
 import { encodeBase64 } from '@zhuoju36/bio-solid'
-import { buildMeshData } from '@zhuoju36/bio-mesh'
+import {
+  buildMeshData,
+  collectEdgeUses,
+  computeBounds,
+  countBoundaryEdges,
+} from '@zhuoju36/bio-mesh'
 import type {
   MeshData,
   MeshInfo,
@@ -98,6 +107,33 @@ function openCube(): MeshData {
   return buildMeshData(cube.positions, cube.indices.slice(0, cube.indices.length - 3))
 }
 
+/** `columns × rows` 的开口平面（z=0，边界长 4×2）：验证 preserveBoundary。 */
+function gridPlane(columns = 4, rows = 2, spacing = 1): MeshData {
+  const positions: number[] = []
+  for (let row = 0; row <= rows; row += 1) {
+    for (let column = 0; column <= columns; column += 1) {
+      positions.push(column * spacing, row * spacing, 0)
+    }
+  }
+  const indices: number[] = []
+  const stride = columns + 1
+  for (let row = 0; row < rows; row += 1) {
+    for (let column = 0; column < columns; column += 1) {
+      const a = row * stride + column
+      indices.push(a, a + 1, a + stride + 1, a, a + stride + 1, a + stride)
+    }
+  }
+  return buildMeshData(positions, indices)
+}
+
+/** 三条三角形共用一条边的畸形网格：重网格必须拒绝（非流形）。 */
+function nonManifoldFan(): MeshData {
+  return buildMeshData(
+    [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 1],
+    [0, 1, 2, 1, 0, 3, 0, 1, 4],
+  )
+}
+
 /** 闭合圆柱（半径 0.5、高 1、64 边、256 三角形）：给减面留出"减半"空间。 */
 function cylinderMesh(segments = 64): MeshData {
   const radius = 0.5
@@ -148,6 +184,20 @@ function close(actual: number, expected: number, tolerance = 1e-9): void {
     Math.abs(actual - expected) <= tolerance,
     `期望 ${expected}，实际 ${actual}（容差 ${tolerance}）`,
   )
+}
+
+/** 开口网格边界边两端点的 z 坐标（去重）；用于断言"边界仍在 z=0"。 */
+function boundaryZValues(mesh: MeshJson): number[] {
+  const values = new Set<number>()
+  for (const [key, use] of collectEdgeUses(mesh)) {
+    if (key.startsWith('self:') || use.count !== 1) continue
+    const separator = key.indexOf(':')
+    const a = Number.parseInt(key.slice(0, separator), 10)
+    const b = Number.parseInt(key.slice(separator + 1), 10)
+    values.add(mesh.positions[a * 3 + 2] ?? Number.NaN)
+    values.add(mesh.positions[b * 3 + 2] ?? Number.NaN)
+  }
+  return [...values]
 }
 
 function infoOf(response: MeshApiResponse): MeshInfo {
@@ -345,6 +395,140 @@ describe('网格：减面 / 修复', () => {
   })
 })
 
+describe('网格：重网格（M5c 各向同性）', () => {
+  test('立方体 target 0.25：明显加密、体积 1±1%、流形、源网格保留', async () => {
+    const meshId = await createCube()
+
+    const response = await service.remesh({ meshId, targetEdgeLength: 0.25 })
+    assert.equal(response.status, 200)
+    const info = infoOf(response)
+    // 契约：remesh 产生新 id，不就地改源网格。
+    assert.notEqual(info.meshId, meshId)
+    assert.ok(info.triangleCount > 100, `应明显加密，实际 ${info.triangleCount}`)
+    assert.ok(info.triangleCount > 12 * 5, `应至少加密到 5 倍，实际 ${info.triangleCount}`)
+    assert.equal(info.manifold, true)
+    close(info.volume, 1, 0.01)
+    assert.deepEqual(info.bounds, { min: [0, 0, 0], max: [1, 1, 1] })
+
+    // 源网格仍在会话里，仍是原始的 12 个三角形、体积 1。
+    const source = measureOf(await service.measure({ meshId }))
+    assert.equal(source.triangleCount, 12)
+    close(source.volume, 1)
+
+    // 新网格可 read，且 positions/indices 与 info 对得上。
+    const mesh = meshOf(await service.read({ meshId: info.meshId }))
+    assert.equal(mesh.indices.length / 3, info.triangleCount)
+    assert.equal(mesh.positions.length / 3, info.vertexCount)
+    assert.doesNotThrow(() => JSON.stringify(mesh))
+  })
+
+  test('开口平面 preserveBoundary=true：边界仍在 z=0、包围盒不收缩、保持开口', async () => {
+    const plane = gridPlane(4, 2)
+    const created = await service.create({
+      positions: Array.from(plane.positions),
+      indices: Array.from(plane.indices),
+    })
+    assert.equal(created.status, 200)
+    const source = infoOf(created)
+    assert.equal(source.triangleCount, 16)
+    assert.equal(source.manifold, false)
+
+    const response = await service.remesh({
+      meshId: source.meshId,
+      targetEdgeLength: 0.5,
+      preserveBoundary: true,
+    })
+    assert.equal(response.status, 200)
+    const info = infoOf(response)
+    assert.ok(info.triangleCount > 16, `应加密，实际 ${info.triangleCount}`)
+    // 开口网格不能被"补洞"：仍是流形 false，但有边界。
+    assert.equal(info.manifold, false)
+    assert.ok(countBoundaryEdges(meshOf(await service.read({ meshId: info.meshId }))) > 0)
+
+    const mesh = meshOf(await service.read({ meshId: info.meshId }))
+    const zValues = boundaryZValues(mesh)
+    assert.ok(zValues.length > 0, '开口平面应保留边界边')
+    for (const z of zValues) close(z, 0)
+    assert.deepEqual(computeBounds(mesh), { min: [0, 0, 0], max: [4, 2, 0] })
+  })
+
+  test('参数矩阵 → 400 + 精确 field；未知 id 404；超上限 / 非流形 422', async () => {
+    const meshId = await createCube()
+    const invalid: readonly { body: Record<string, unknown>; field: string }[] = [
+      { body: { meshId, targetEdgeLength: 0 }, field: 'targetEdgeLength' },
+      { body: { meshId, targetEdgeLength: -1 }, field: 'targetEdgeLength' },
+      { body: { meshId, targetEdgeLength: '0.25' }, field: 'targetEdgeLength' },
+      { body: { meshId, iterations: 0 }, field: 'iterations' },
+      { body: { meshId, iterations: 101 }, field: 'iterations' },
+      { body: { meshId, iterations: 2.5 }, field: 'iterations' },
+      { body: { meshId, preserveBoundary: 1 }, field: 'preserveBoundary' },
+      { body: { meshId, projectToSurface: 'true' }, field: 'projectToSurface' },
+      { body: { meshId, maxTriangles: 0 }, field: 'maxTriangles' },
+      { body: { meshId, maxTriangles: 1.5 }, field: 'maxTriangles' },
+    ]
+    for (const { body, field } of invalid) {
+      const response = await service.remesh(body)
+      assert.equal(response.status, 400, `${field} 应回 400`)
+      assert.equal(errorOf(response).code, 'mesh-invalid-parameter')
+      assert.equal(errorOf(response).field, field)
+    }
+
+    const missing = await service.remesh({ targetEdgeLength: 0.25 })
+    assert.equal(missing.status, 400)
+    assert.equal(errorOf(missing).field, 'meshId')
+
+    const notFound = await service.remesh({ meshId: 'mesh-999999', targetEdgeLength: 0.25 })
+    assert.equal(notFound.status, 404)
+    assert.equal(errorOf(notFound).code, 'mesh-not-found')
+
+    // 输入 12 个三角形 > maxTriangles 5：请求合法但内核做不了 → 422。
+    const limited = await service.remesh({ meshId, targetEdgeLength: 0.25, maxTriangles: 5 })
+    assert.equal(limited.status, 422)
+    assert.equal(errorOf(limited).code, 'mesh-operation-failed')
+
+    // 非流形输入（三条三角形共用一条边）→ 422 mesh-not-manifold。
+    const fan = nonManifoldFan()
+    const fanCreated = await service.create({
+      positions: Array.from(fan.positions),
+      indices: Array.from(fan.indices),
+    })
+    assert.equal(fanCreated.status, 200)
+    const fanRemesh = await service.remesh({
+      meshId: infoOf(fanCreated).meshId,
+      targetEdgeLength: 0.25,
+    })
+    assert.equal(fanRemesh.status, 422)
+    assert.equal(errorOf(fanRemesh).code, 'mesh-not-manifold')
+  })
+
+  test('新 mesh 可 measure/read/dispose；dispose 后源网格不受影响', async () => {
+    const sourceId = await createCube()
+    const remeshed = await service.remesh({ meshId: sourceId, targetEdgeLength: 0.3 })
+    assert.equal(remeshed.status, 200)
+    const info = infoOf(remeshed)
+    const newId = info.meshId
+    assert.notEqual(newId, sourceId)
+
+    const measured = measureOf(await service.measure({ meshId: newId }))
+    assert.equal(measured.triangleCount, info.triangleCount)
+    assert.equal(measured.manifold, true)
+    close(measured.volume, 1, 0.01)
+
+    const disposed = await service.dispose({ meshId: newId })
+    assert.equal(disposed.status, 200)
+    assert.equal(disposed.body['disposed'], true)
+
+    const gone = await service.measure({ meshId: newId })
+    assert.equal(gone.status, 404)
+    assert.equal(errorOf(gone).code, 'mesh-not-found')
+
+    // 源网格仍在，且未被重网格就地修改。
+    const source = measureOf(await service.measure({ meshId: sourceId }))
+    assert.equal(source.triangleCount, 12)
+    close(source.volume, 1)
+  })
+})
+
 describe('网格：导出 / 导入（OBJ / STL / PLY 往返）', () => {
   test('三种格式都能 export → import 回体积 1、12 三角形', async () => {
     const meshId = await createCube()
@@ -440,6 +624,10 @@ describe('网格：错误矩阵 / 上限 / 路由', () => {
       kind: 'action',
       action: 'read',
     })
+    assert.deepEqual(resolveMeshRoute('POST', '/api/mesh/remesh'), {
+      kind: 'action',
+      action: 'remesh',
+    })
 
     const cases = [
       resolveMeshRoute('GET', '/api/mesh'),
@@ -457,6 +645,11 @@ describe('网格：错误矩阵 / 上限 / 路由', () => {
     const dispatched = await dispatchMeshAction(service, 'weld', {})
     assert.equal(dispatched.status, 404)
     assert.equal(errorOf(dispatched).code, 'mesh-unknown-route')
+
+    // dispatch 直达 remesh：缺 meshId 仍走字段校验 → 400（与路由表一致）。
+    const remeshDispatched = await dispatchMeshAction(service, 'remesh', { targetEdgeLength: 0.25 })
+    assert.equal(remeshDispatched.status, 400)
+    assert.equal(errorOf(remeshDispatched).field, 'meshId')
     assert.doesNotThrow(() => JSON.stringify(dispatched.body))
   })
 })
