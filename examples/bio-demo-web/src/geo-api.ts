@@ -55,6 +55,7 @@ import {
   parseGeoCurveOffsetDistance,
   parseGeoCurveSpec,
   parseGeoCurveTrimRange,
+  parseGeoNurbsCurveSpec,
 } from '@zhuoju36/bio-solid'
 import type { GeoCurveKernel } from '@zhuoju36/bio-solid'
 
@@ -3013,6 +3014,23 @@ export interface GeoCurveService {
 export function createGeoCurveService(kernel: GeoCurveKernel): GeoCurveService {
   async function create(body: unknown): Promise<GeoApiResponse> {
     if (!isRecord(body)) return curveBadRequest('请求体必须是 JSON 对象（GeoCurveSpec）', 'body')
+    // 同一个 `POST /api/geo/curve` 承载两种 spec：圆/弧/椭圆/样条用
+    // `createGeoCurve`，真 NURBS 用 `createGeoNurbsCurve`。按 kind 分流而不是
+    // 让解析器互相“兼容”，否则 NURBS 的 poles/weights 会落进拟合点语义。
+    if (body['kind'] === 'nurbs') {
+      const nurbs = parseGeoNurbsCurveSpec(body)
+      if (!nurbs.ok) {
+        return curveBadRequest(nurbs.error.message, rebaseCurveSpecField(nurbs.error.field))
+      }
+      try {
+        return {
+          status: 200,
+          body: { ok: true, curve: await kernel.createGeoNurbsCurve(nurbs.spec) },
+        }
+      } catch (error) {
+        return curveKernelFailure(error)
+      }
+    }
     const parsed = parseGeoCurveSpec(body)
     if (!parsed.ok) {
       return curveBadRequest(parsed.error.message, rebaseCurveSpecField(parsed.error.field))

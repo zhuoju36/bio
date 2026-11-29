@@ -33,6 +33,10 @@ import {
   joinPolylines,
   joinUnavailableReason,
   meshSelectionReason,
+  nurbsInfoTarget,
+  nurbsInfoUnavailableReason,
+  nurbsWeightTarget,
+  nurbsWeightUnavailableReason,
   parseMeshBooleanOp,
   parseMeshExportFormat,
   parseMeshRemeshIterations,
@@ -113,6 +117,9 @@ function makeActions(calls, overrides = {}) {
     startArc: action('startArc'),
     startEllipse: action('startEllipse'),
     startSpline: action('startSpline'),
+    startNurbs: action('startNurbs'),
+    nurbsWeight: action('nurbsWeight'),
+    nurbsInfo: action('nurbsInfo'),
     curveOffset: action('curveOffset'),
     curveTrim: action('curveTrim'),
     curveSplit: action('curveSplit'),
@@ -158,7 +165,7 @@ function harness(overrides = {}) {
   }
 }
 
-test('命令表：建模页「几何」组，三十个命令的 id/标题/顺序固定（P190 加连接/投影）', () => {
+test('命令表：建模页「几何」组，三十三个命令的 id/标题/顺序固定（P190 加连接/投影，阶段 B 加 NURBS）', () => {
   const { commands } = harness()
   assert.deepEqual(
     commands.map((command) => [
@@ -175,6 +182,7 @@ test('命令表：建模页「几何」组，三十个命令的 id/标题/顺序
       ['cad3d.geo.circle', '圆…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.arc', '弧', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.ellipse', '椭圆…', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.nurbs', '控制点曲线…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.spline', '样条', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.curve-offset', '偏移曲线…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.curve-trim', '修剪曲线…', 'model', 'cad3d-geo', '几何'],
@@ -182,6 +190,8 @@ test('命令表：建模页「几何」组，三十个命令的 id/标题/顺序
       ['cad3d.geo.curve-intersect', '求交…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.join', '连接', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.project-to-curve', '投影到曲线…', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.nurbs-weight', '编辑权重…', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.nurbs-info', 'NURBS 信息', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.surface', '矩形面', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.extrude-surface', '拉伸面…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.revolve-surface', '旋转面…', 'model', 'cad3d-geo', '几何'],
@@ -204,8 +214,8 @@ test('命令表：建模页「几何」组，三十个命令的 id/标题/顺序
   assert.deepEqual(
     commands.map((command) => command.order),
     [
-      10, 20, 30, 40, 50, 60, 70, 71, 72, 73, 74, 75, 76, 80, 85, 86, 87, 88, 89, 90, 100,
-      110, 120, 130, 140, 150, 160, 170, 175, 180,
+      10, 20, 30, 40, 50, 60, 65, 70, 71, 72, 73, 74, 75, 76, 77, 78, 80, 85, 86, 87, 88, 89,
+      90, 100, 110, 120, 130, 140, 150, 160, 170, 175, 180,
     ],
   )
   assert.ok(
@@ -2255,4 +2265,120 @@ test('投影/连接命令：启用条件与注入动作一致（不弹对话框�
 
   assert.equal(joinUnavailableReason(makeP190State(['ln-1'], document)), '连接至少需要 2 条直线/多段线（当前选中 1 个对象）。')
   assert.equal(joinUnavailableReason(makeP190State([])), '先选中至少 2 条直线/多段线。')
+})
+
+/* ─────────────────── NURBS 曲线（阶段 B） ─────────────────── */
+
+function makeNurbsState(selectedIds = []) {
+  const document = {
+    format: 'bio-arch',
+    version: 1,
+    units: 'm',
+    tolerance: 1e-6,
+    counters: { point: 3, curve: 1, surface: 0 },
+    objects: [
+      { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
+      { kind: 'point', id: 'pt-2', point: [2, 2, 0] },
+      { kind: 'point', id: 'pt-3', point: [4, 0, 0] },
+      {
+        kind: 'nurbs-curve',
+        id: 'cv-1',
+        degree: 2,
+        controlPoints: ['pt-1', 'pt-2', 'pt-3'],
+        knots: [0, 1],
+        multiplicities: [3, 3],
+        periodic: false,
+      },
+    ],
+  }
+  return makeState({
+    document,
+    objectCount: 4,
+    selectedIds,
+    selectedId: selectedIds[0] ?? null,
+  })
+}
+
+test('拾取控制器：NURBS 连续拾取极点，Enter/双击后交给参数对话框', async () => {
+  const state = makeNurbsState()
+  const opened = []
+  const controller = createGeoPickController({
+    session: {
+      getState: () => state,
+      select: () => null,
+      getSelectedId: () => null,
+      create: async () => {
+        throw new Error('控制器不应自己 create')
+      },
+    },
+    notify: () => {},
+    dialogs: {
+      nurbs: (pointIds) => {
+        opened.push(pointIds)
+        return { ok: true, opened: true }
+      },
+    },
+  })
+
+  assert.equal(controller.startNurbs().ok, true)
+  assert.equal(controller.getMode(), 'nurbs')
+  controller.handlePick({ id: 'pt-1', kind: 'point' })
+  controller.handlePick({ id: 'pt-2', kind: 'point' })
+  controller.handlePick({ id: 'pt-3', kind: 'point' })
+  const ended = await controller.endNurbs()
+  assert.equal(ended.ok, true)
+  assert.deepEqual(opened[0], ['pt-1', 'pt-2', 'pt-3'])
+  assert.equal(controller.isActive(), false)
+
+  // 少于 2 点：留在拾取模式并给出同一句门槛文案。
+  controller.startNurbs()
+  controller.handlePick({ id: 'pt-1', kind: 'point' })
+  const short = await controller.endNurbs()
+  assert.equal(short.ok, false)
+  assert.match(short.message, /至少需要 2 个极点/)
+  assert.equal(controller.getMode(), 'nurbs')
+  controller.cancel()
+  controller.dispose()
+})
+
+test('NURBS 权重目标：曲线 + 极点、单极点反查、非法组合各有原因', () => {
+  const both = nurbsWeightTarget(makeNurbsState(['cv-1', 'pt-2']))
+  assert.equal(both.ok, true)
+  assert.equal(both.curve.id, 'cv-1')
+  assert.equal(both.pointIndex, 1)
+  assert.equal(both.weight, 1)
+  assert.equal(both.rational, false)
+
+  const onlyPoint = nurbsWeightTarget(makeNurbsState(['pt-3']))
+  assert.equal(onlyPoint.ok, true)
+  assert.equal(onlyPoint.curve.id, 'cv-1')
+  assert.equal(onlyPoint.pointIndex, 2)
+
+  const onlyCurve = nurbsWeightTarget(makeNurbsState(['cv-1']))
+  assert.equal(onlyCurve.ok, false)
+  assert.match(onlyCurve.message, /极点/)
+
+  const foreignDocument = makeNurbsState(['cv-1', 'pt-9'])
+  foreignDocument.document.objects = [
+    ...foreignDocument.document.objects,
+    { kind: 'point', id: 'pt-9', point: [9, 9, 0] },
+  ]
+  const foreign = nurbsWeightTarget(foreignDocument)
+  assert.equal(foreign.ok, false)
+  assert.match(foreign.message, /不是 NURBS 曲线 cv-1 的极点/)
+
+  const wrongKind = makeNurbsState(['cv-1', 'sf-1'])
+  wrongKind.document.objects = [
+    ...wrongKind.document.objects,
+    { kind: 'planar-surface', id: 'sf-1' },
+  ]
+  const wrong = nurbsWeightTarget(wrongKind)
+  assert.equal(wrong.ok, false)
+  assert.match(wrong.message, /矩形面|NURBS 曲线 \+ 1 个极点/)
+
+  const info = nurbsInfoTarget(makeNurbsState(['cv-1']))
+  assert.equal(info.ok, true)
+  assert.equal(info.curve.id, 'cv-1')
+  assert.match(nurbsInfoUnavailableReason(makeNurbsState(['pt-1'])), /不是 NURBS 曲线/)
+  assert.equal(nurbsWeightUnavailableReason(makeNurbsState(['cv-1', 'pt-2'])), null)
 })

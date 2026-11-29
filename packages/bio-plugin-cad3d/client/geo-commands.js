@@ -34,6 +34,7 @@ import {
   formatVolume,
   layersOf,
 } from './geo-model.js'
+import { nurbsWeightsOf } from './geo-nurbs.js'
 
 /** 拾取模式 → 中文名（点数不足时拼进同一句话）。 */
 const MODE_LABELS = Object.freeze({
@@ -49,6 +50,7 @@ const MODE_LABELS = Object.freeze({
   arc: '弧',
   ellipse: '椭圆',
   spline: '样条',
+  nurbs: 'NURBS 曲线',
 })
 
 function svg(body) {
@@ -67,6 +69,9 @@ const ICONS = {
   arc: svg('<path d="M4 17a9 9 0 0 1 16 0"/><circle cx="4" cy="17" r="1.8"/><circle cx="20" cy="17" r="1.8"/>'),
   ellipse: svg('<ellipse cx="12" cy="12" rx="8" ry="5"/>'),
   spline: svg('<path d="M3 17c3-9 5 3 9-3s5 4 9-1"/>'),
+  nurbs: svg('<path d="M3 18c3-10 6-10 9-6s6 4 9-6"/><circle cx="3" cy="18" r="1.4" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none"/><circle cx="14" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="21" cy="6" r="1.4" fill="currentColor" stroke="none"/>'),
+  'nurbs-weight': svg('<path d="M3 17c4-1 6-8 9-8s5 7 9 8"/><path d="M12 4v6M9 7l3 3 3-3"/><circle cx="12" cy="13" r="2" fill="currentColor" stroke="none"/>'),
+  'nurbs-info': svg('<circle cx="12" cy="12" r="8"/><path d="M12 11v6M12 7.5v.5"/>'),
   move: svg('<path d="M12 3v18M3 12h18"/><path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/>'),
   surface: svg('<path d="M4 16l4-9 12 3-4 9-12-3z"/><path d="M8 7l12 3M4 16l12 3"/>'),
   extrude: svg('<path d="M4 15l4-8h9l-4 8H4z"/><path d="M8 7v8M17 7v8M4 15l3-2M17 7l-3 2"/>'),
@@ -144,6 +149,7 @@ const POINT_COUNT_NEEDED = Object.freeze({
   arc: 3,
   ellipse: 1,
   spline: 2,
+  nurbs: 2,
 })
 
 /**
@@ -791,6 +797,9 @@ export function curveEditUnavailableReason(state, required, mode) {
       if (baseKind === 'spline') {
         return '样条曲线不支持偏移（内核 offset 只支持圆/弧/椭圆）。'
       }
+      if (baseKind === 'nurbs-curve') {
+        return 'NURBS 曲线不支持偏移（没有平面法向；内核 offset 只支持圆/弧/椭圆）。'
+      }
       if (baseKind !== 'circle' && baseKind !== 'arc' && baseKind !== 'ellipse') {
         return `曲线 ${object.id} 的基础曲线不是圆/弧/椭圆，不能偏移。`
       }
@@ -1002,7 +1011,7 @@ export function projectToCurveTarget(state) {
       message:
         `选中的 ${curve.id} 是${GEO_KIND_LABELS[curve.kind] ?? curve.kind}：` +
         'M2b 内核没有精确直线/折线曲线，不能投影；' +
-        '请改用圆/弧/椭圆/样条（或它们的修剪/偏移结果）。',
+        '请改用圆/弧/椭圆/样条/NURBS 曲线（或它们的修剪/偏移结果）。',
     }
   }
   return { ok: true, point, curve }
@@ -1011,6 +1020,118 @@ export function projectToCurveTarget(state) {
 /** 投影命令为什么不可用；可用时返回 null（文案直接进 disabledReason）。 */
 export function projectToCurveUnavailableReason(state) {
   const target = projectToCurveTarget(state)
+  return target.ok ? null : target.message
+}
+
+/**
+ * 权重编辑的目标：**恰好 1 条 NURBS 曲线 + 1 个该曲线的极点**。
+ *
+ * 也接受“只选中一个极点”的路径：在文档里反向找引用它的 NURBS 曲线，恰好
+ * 1 条时直接可用；属于多条曲线时必须同时选中目标曲线（否则不知道该改谁）。
+ *
+ * 返回 `{ok:true, curve, point, pointIndex, weight, rational}` 或
+ * `{ok:false, message}`；命令的 enabled 与动作共用同一份判定。
+ */
+export function nurbsWeightTarget(state) {
+  if (state?.loaded !== true) return { ok: false, message: '几何文档尚未加载。' }
+  const ids = selectedObjectIds(state)
+  const objects = selectedObjects(state)
+  if (objects.length !== ids.length) {
+    return { ok: false, message: '选中的对象已不存在，请重新选择。' }
+  }
+  if (objects.length === 0) {
+    return { ok: false, message: '先选中 1 条 NURBS 曲线和它的 1 个极点。' }
+  }
+  let curve = null
+  let point = null
+  for (const object of objects) {
+    if (object.kind === 'nurbs-curve') {
+      if (curve !== null) return { ok: false, message: '权重编辑只支持 1 条 NURBS 曲线。' }
+      curve = object
+      continue
+    }
+    if (object.kind === 'point') {
+      if (point !== null) return { ok: false, message: '权重编辑只支持 1 个极点。' }
+      point = object
+      continue
+    }
+    return {
+      ok: false,
+      message:
+        `选中的 ${object.id} 是${GEO_KIND_LABELS[object.kind] ?? object.kind}；` +
+        '权重编辑需要 1 条 NURBS 曲线 + 1 个极点。',
+    }
+  }
+  if (curve === null) {
+    if (point === null) return { ok: false, message: '先选中 1 条 NURBS 曲线和它的 1 个极点。' }
+    // 只选了控制点：反向找引用它的 NURBS 曲线。
+    const candidates = (Array.isArray(state.document?.objects) ? state.document.objects : []).filter(
+      (object) =>
+        object?.kind === 'nurbs-curve' &&
+        Array.isArray(object.controlPoints) &&
+        object.controlPoints.includes(point.id),
+    )
+    if (candidates.length === 0) {
+      return { ok: false, message: `点 ${point.id} 不是任何 NURBS 曲线的极点。` }
+    }
+    if (candidates.length > 1) {
+      return {
+        ok: false,
+        message: `点 ${point.id} 同时属于多条 NURBS 曲线，请同时选中目标曲线。`,
+      }
+    }
+    curve = candidates[0]
+  }
+  if (point === null) {
+    return { ok: false, message: `已选中 NURBS 曲线 ${curve.id}，还需要选中它的一个极点。` }
+  }
+  const controlPoints = Array.isArray(curve.controlPoints) ? curve.controlPoints : []
+  const pointIndex = controlPoints.indexOf(point.id)
+  if (pointIndex < 0) {
+    return { ok: false, message: `点 ${point.id} 不是 NURBS 曲线 ${curve.id} 的极点。` }
+  }
+  if (!isEditableObject(state, curve) || !isEditableObject(state, point)) {
+    return { ok: false, message: '选中的曲线或极点在锁定图层上，不能编辑权重。' }
+  }
+  const weights = nurbsWeightsOf(curve, controlPoints.length)
+  return {
+    ok: true,
+    curve,
+    point,
+    pointIndex,
+    rational: weights !== undefined,
+    weight: weights?.[pointIndex] ?? 1,
+  }
+}
+
+/** 权重命令为什么不可用；可用时 null（文案直接进 disabledReason）。 */
+export function nurbsWeightUnavailableReason(state) {
+  const target = nurbsWeightTarget(state)
+  return target.ok ? null : target.message
+}
+
+/** 只读信息命令的目标：恰好 1 条 NURBS 曲线（不要求可编辑）。 */
+export function nurbsInfoTarget(state) {
+  if (state?.loaded !== true) return { ok: false, message: '几何文档尚未加载。' }
+  const ids = selectedObjectIds(state)
+  const objects = selectedObjects(state)
+  if (ids.length !== 1) {
+    return { ok: false, message: `NURBS 信息需要恰好选中 1 条 NURBS 曲线（当前 ${ids.length} 个对象）。` }
+  }
+  if (objects.length !== 1) return { ok: false, message: '选中的对象已不存在，请重新选择。' }
+  const object = objects[0]
+  if (object.kind !== 'nurbs-curve') {
+    return {
+      ok: false,
+      message: `选中的 ${object.id} 是${GEO_KIND_LABELS[object.kind] ?? object.kind}，不是 NURBS 曲线。`,
+    }
+  }
+  return { ok: true, curve: object }
+}
+
+/** 信息命令为什么不可用；可用时 null。 */
+export function nurbsInfoUnavailableReason(state) {
+  const target = nurbsInfoTarget(state)
   return target.ok ? null : target.message
 }
 
@@ -1451,6 +1572,9 @@ export function joinUnavailableReason(state) {
  *   startArc: () => object,
  *   startEllipse: () => object,
  *   startSpline: () => object,
+ *   startNurbs: () => object,
+ *   nurbsWeight: () => Promise<object>,
+ *   nurbsInfo: () => object,
  *   join: () => Promise<object>,
  *   projectToCurve: () => Promise<object>,
  *   movePoint: () => Promise<object>,
@@ -1545,6 +1669,12 @@ export function createGeoCommands({ getState, notify, refreshRibbon, actions }) 
       extraReason: () => '至少需要 1 个点对象才能创建椭圆（中心必须是已有点）。',
       hint: '点选中心后输入长/短半轴（m）与旋转角（°）',
     }),
+    // NURBS 控制点曲线（阶段 B）：极点是点引用，节点由次数推导成 clamped uniform。
+    command('cad3d.geo.nurbs', '控制点曲线…', 65, 'nurbs', () => actions.startNurbs(), {
+      extraEnabled: (state) => geoPointCount(state) >= 2,
+      extraReason: () => '至少需要 2 个点对象才能创建 NURBS 曲线。',
+      hint: '连续点选极点，Enter / 双击结束（≥2 点）后输入次数（1..3）',
+    }),
     command('cad3d.geo.spline', '样条', 70, 'spline', () => actions.startSpline(), {
       extraEnabled: (state) => geoPointCount(state) >= 2,
       extraReason: () => '至少需要 2 个点对象才能创建样条。',
@@ -1618,6 +1748,16 @@ export function createGeoCommands({ getState, notify, refreshRibbon, actions }) 
         hint: '选中 1 个点 + 1 条圆/弧/椭圆/样条，按最近点投影并创建点（一条撤销）',
       },
     ),
+    command('cad3d.geo.nurbs-weight', '编辑权重…', 77, 'nurbs-weight', () => actions.nurbsWeight(), {
+      extraEnabled: (state) => nurbsWeightTarget(state).ok === true,
+      extraReason: (state) => nurbsWeightTarget(state).message ?? '',
+      hint: '选中 1 条 NURBS 曲线 + 1 个极点（或单独选中极点），修改该极点权重（>0）',
+    }),
+    command('cad3d.geo.nurbs-info', 'NURBS 信息', 78, 'nurbs-info', () => actions.nurbsInfo(), {
+      extraEnabled: (state) => nurbsInfoTarget(state).ok === true,
+      extraReason: (state) => nurbsInfoTarget(state).message ?? '',
+      hint: '选中 1 条 NURBS 曲线，只读显示次数/节点/重数/权重',
+    }),
     command('cad3d.geo.surface', '矩形面', 80, 'surface', () => actions.startSurface(), {
       extraEnabled: (state) => geoPointCount(state) >= 3,
       extraReason: () => '至少需要 3 个点对象才能创建矩形面。',
@@ -2020,6 +2160,8 @@ export function createGeoPickController({
       hint('椭圆：点选已有点作中心（Esc 取消）')
     } else if (nextMode === 'arc') {
       hint('弧：依次点选起点、经过点、终点（Esc 取消）')
+    } else if (nextMode === 'nurbs') {
+      hint('NURBS 曲线：连续点选极点，Enter / 双击结束（Esc 取消）')
     } else {
       hint('样条：连续点选已有点，Enter / 双击结束（Esc 取消）')
     }
@@ -2073,6 +2215,10 @@ export function createGeoPickController({
 
   function startSpline() {
     return begin('spline')
+  }
+
+  function startNurbs() {
+    return begin('nurbs')
   }
 
   async function commit(payload, label) {
@@ -2156,6 +2302,7 @@ export function createGeoPickController({
     return (
       mode === 'polyline' ||
       mode === 'spline' ||
+      mode === 'nurbs' ||
       mode === 'extrude-surface' ||
       mode === 'revolve-surface' ||
       isSegmentedMode()
@@ -2327,6 +2474,7 @@ export function createGeoPickController({
     if (isSegmentedMode()) return endSegment()
     if (mode === 'polyline') return endPolyline()
     if (mode === 'spline') return endSpline()
+    if (mode === 'nurbs') return endNurbs()
     if (mode === 'extrude-surface' || mode === 'revolve-surface') return endSurfaceProfile()
     return { ok: false }
   }
@@ -2348,6 +2496,38 @@ export function createGeoPickController({
     }
     // 命令只创建开放样条；闭合样条留给后续 UI（契约为 closed:false）。
     return commit({ kind: 'spline', fitPoints: [...picked], closed: false }, '样条')
+  }
+
+  /**
+   * 结束 NURBS 极点拾取（Enter / 双击）：≥2 点后打开次数/周期对话框。
+   *
+   * 节点不在这里生成——对话框按用户填的次数用 clamped uniform 推导 knots/mults；
+   * 次数不足/极点重复由服务端写闸门最终兜底。
+   */
+  function endNurbs() {
+    if (mode !== 'nurbs') return { ok: false, message: '当前不在 NURBS 极点拾取模式。' }
+    if (picked.length < 2) {
+      say('NURBS 曲线至少需要 2 个极点。', 'warn')
+      return { ok: false, message: 'NURBS 曲线至少需要 2 个极点。' }
+    }
+    const opener = dialogActions.nurbs
+    // finish() 会清空 picked：先摘出极点 id 再结束拾取，顺序反了就会把空数组交给对话框。
+    const pointIds = [...picked]
+    if (typeof opener !== 'function') {
+      const message = '当前环境没有 NURBS 参数对话框。'
+      say(message, 'error')
+      finish()
+      return { ok: false, message }
+    }
+    finish()
+    try {
+      return Promise.resolve(opener(pointIds)).catch((error) => ({
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+      }))
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) }
+    }
   }
 
   /**
@@ -2386,7 +2566,9 @@ export function createGeoPickController({
           ? endPolyline()
           : mode === 'spline'
             ? endSpline()
-            : endSurfaceProfile())
+            : mode === 'nurbs'
+              ? endNurbs()
+              : endSurfaceProfile())
     }
   }
 
@@ -2413,10 +2595,12 @@ export function createGeoPickController({
     startArc,
     startEllipse,
     startSpline,
+    startNurbs,
     handlePick,
     handleDoubleClick,
     endPolyline,
     endSpline,
+    endNurbs,
     endSurfaceProfile,
     endSegment,
     cancel,
