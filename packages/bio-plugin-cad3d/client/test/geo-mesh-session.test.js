@@ -16,6 +16,7 @@ import { test } from 'node:test'
 import { encodeMeshGeometry, meshAverageEdgeLength } from '../geo-model.js'
 import {
   GEO_MESH_ENDPOINTS,
+  MESH_EDIT_OPS,
   createGeoMeshSession,
   meshFormatFromFilename,
 } from '../geo-mesh-session.js'
@@ -77,6 +78,25 @@ function infoOf(meshId, extra = {}) {
     area: 6,
     manifold: true,
     bounds: { min: [0, 0, 0], max: [1, 1, 1] },
+    ...extra,
+  }
+}
+
+/** M1 编辑统计的默认形态（测试按需覆盖单项）。 */
+function editStats(extra = {}) {
+  return {
+    weldedVertices: 0,
+    unweldedVertices: 0,
+    removedVertices: 0,
+    removedTriangles: 0,
+    duplicateTriangles: 0,
+    flippedTriangles: 0,
+    filledHoles: 0,
+    skippedHoles: 0,
+    addedTriangles: 0,
+    boundaryEdges: 0,
+    nonManifoldEdges: 0,
+    manifold: true,
     ...extra,
   }
 }
@@ -204,6 +224,96 @@ function makeHarness({ document, geoSession, overrides = {} } = {}) {
         },
       }
     },
+    [GEO_MESH_ENDPOINTS.weld]: ({ payload }) => {
+      const source = meshes.get(payload.meshId)
+      const meshId = nextMesh({
+        positionsBase64: source.positionsBase64,
+        indicesBase64: source.indicesBase64,
+      })
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          info: infoOf(meshId, { vertexCount: 8 }),
+          stats: editStats({ weldedVertices: 28 }),
+        },
+      }
+    },
+    [GEO_MESH_ENDPOINTS.unweld]: ({ payload }) => {
+      const source = meshes.get(payload.meshId)
+      const meshId = nextMesh({
+        positionsBase64: source.positionsBase64,
+        indicesBase64: source.indicesBase64,
+      })
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          info: infoOf(meshId, { vertexCount: 24, manifold: false }),
+          stats: editStats({ unweldedVertices: 16, boundaryEdges: 24, manifold: false }),
+        },
+      }
+    },
+    [GEO_MESH_ENDPOINTS.cleanup]: ({ payload }) => {
+      const source = meshes.get(payload.meshId)
+      const meshId = nextMesh({
+        positionsBase64: source.positionsBase64,
+        indicesBase64: source.indicesBase64,
+      })
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          info: infoOf(meshId, { triangleCount: 12 }),
+          stats: editStats({ removedTriangles: 2, duplicateTriangles: 1 }),
+        },
+      }
+    },
+    [GEO_MESH_ENDPOINTS.normals]: ({ payload }) => {
+      const source = meshes.get(payload.meshId)
+      const meshId = nextMesh({
+        positionsBase64: source.positionsBase64,
+        indicesBase64: source.indicesBase64,
+      })
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          info: infoOf(meshId),
+          stats: editStats({ flippedTriangles: 12 }),
+        },
+      }
+    },
+    [GEO_MESH_ENDPOINTS.fillHoles]: ({ payload }) => {
+      const source = meshes.get(payload.meshId)
+      const meshId = nextMesh({
+        positionsBase64: source.positionsBase64,
+        indicesBase64: source.indicesBase64,
+      })
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          info: infoOf(meshId, { triangleCount: 14 }),
+          stats: editStats({ filledHoles: 1, addedTriangles: 3, boundaryEdges: 0 }),
+        },
+      }
+    },
+    [GEO_MESH_ENDPOINTS.boundary]: () => ({
+      status: 200,
+      body: {
+        ok: true,
+        boundary: {
+          boundaryEdges: 3,
+          edges: [
+            [0, 1],
+            [1, 2],
+            [2, 0],
+          ],
+          loops: [[0, 1, 2]],
+        },
+      },
+    }),
     [GEO_MESH_ENDPOINTS.measure]: ({ payload }) => ({
       status: 200,
       body: {
@@ -691,4 +801,189 @@ test('重网格错误：400 field / 404 / 422 / 503 原文进结果，零写入'
   assert.equal(rejected.ok, false)
   assert.equal(rejected.code, 'mesh-invalid-response')
   assert.equal(geo.calls.filter((call) => call.method === 'update').length, 0)
+})
+
+/* ─────────────────── M1/P246：焊接/拆分/清理/法向/补洞/边界 ─────────────────── */
+
+test('M1 端点映射：六种编辑操作都有独立端点', () => {
+  assert.deepEqual([...MESH_EDIT_OPS], ['weld', 'unweld', 'cleanup', 'normals', 'fillHoles', 'boundary'])
+  assert.equal(GEO_MESH_ENDPOINTS.weld, '/api/mesh/weld')
+  assert.equal(GEO_MESH_ENDPOINTS.unweld, '/api/mesh/unweld')
+  assert.equal(GEO_MESH_ENDPOINTS.cleanup, '/api/mesh/cleanup')
+  assert.equal(GEO_MESH_ENDPOINTS.normals, '/api/mesh/normals')
+  assert.equal(GEO_MESH_ENDPOINTS.fillHoles, '/api/mesh/fill-holes')
+  assert.equal(GEO_MESH_ENDPOINTS.boundary, '/api/mesh/boundary')
+})
+
+test('M1 weldObject：调 weld → read → update 替换原对象，一条 undo、源 id 不变', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  await harness.session.sync(document)
+
+  const result = await harness.session.weldObject('ms-1', { angleDeg: 180 })
+  assert.equal(result.ok, true)
+  assert.equal(result.id, 'ms-1')
+  assert.equal(result.op, 'weld')
+  assert.equal(result.stats.weldedVertices, 28)
+  assert.equal(result.beforeVertexCount, 8)
+  assert.equal(result.vertexCount, 8)
+  const weldCall = harness.callsTo(GEO_MESH_ENDPOINTS.weld)[0]
+  assert.deepEqual(weldCall.payload, { meshId: 'mesh-1', angleDeg: 180 })
+  assert.equal(harness.callsTo(GEO_MESH_ENDPOINTS.dispose)[0].payload.meshId, 'mesh-2')
+  const update = geo.calls.find((call) => call.method === 'update')
+  assert.equal(update.id, 'ms-1')
+  assert.equal(typeof update.patch.positionsBase64, 'string')
+  assert.equal(geo.selected, 'ms-1')
+  assert.equal(harness.session.pendingEdit(), null, '直接执行不留下待应用预览')
+})
+
+test('M1 预览/应用：预览不写文档，applyEdit 只写一次；重复应用报 mesh-no-preview', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  await harness.session.sync(document)
+
+  const preview = await harness.session.previewEdit('ms-1', 'fillHoles', { maxBoundaryEdges: 8 })
+  assert.equal(preview.ok, true)
+  assert.equal(preview.preview, true)
+  assert.equal(preview.stats.filledHoles, 1)
+  assert.equal(geo.calls.filter((call) => call.method === 'update').length, 0, '预览零写入')
+  const pending = harness.session.pendingEdit()
+  assert.equal(pending.op, 'fillHoles')
+  assert.equal(pending.objectId, 'ms-1')
+  assert.equal(pending.options.maxBoundaryEdges, 8)
+  assert.ok(harness.session.getPreviewMesh() !== null, '预览几何可给视口画半透明结果')
+
+  const applied = await harness.session.applyEdit('ms-1')
+  assert.equal(applied.ok, true)
+  assert.equal(applied.applied, true)
+  assert.equal(applied.op, 'fillHoles')
+  assert.equal(geo.calls.filter((call) => call.method === 'update').length, 1, '应用只有一次 update')
+  assert.equal(harness.session.pendingEdit(), null)
+  assert.equal(geo.selected, 'ms-1')
+
+  const again = await harness.session.applyEdit('ms-1')
+  assert.equal(again.ok, false)
+  assert.equal(again.code, 'mesh-no-preview')
+})
+
+test('M1 预览失败：不写文档、不留 pending（失败保留原对象）', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({
+    document,
+    geoSession: geo,
+    overrides: {
+      [GEO_MESH_ENDPOINTS.weld]: () => ({
+        status: 422,
+        body: {
+          ok: false,
+          error: { code: 'mesh-not-manifold', message: '内核拒绝：网格非流形' },
+        },
+      }),
+    },
+  })
+  await harness.session.sync(document)
+  const result = await harness.session.previewEdit('ms-1', 'weld', { angleDeg: 30 })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'mesh-not-manifold')
+  assert.equal(result.message, '内核拒绝：网格非流形')
+  assert.equal(geo.calls.filter((call) => call.method === 'update').length, 0)
+  assert.equal(harness.session.pendingEdit(), null)
+})
+
+test('M1 预览后几何变化：sync 清掉 pending，应用被拒绝（不覆盖新几何）', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  await harness.session.sync(document)
+  const preview = await harness.session.previewEdit('ms-1', 'cleanup', {})
+  assert.equal(preview.ok, true)
+  assert.ok(harness.session.pendingEdit() !== null)
+
+  // 模拟别处改了同一对象的几何：新文档签名不同 → 对账时清 pending。
+  const changed = makeDocument([cubeMesh('ms-1', 0.25)])
+  await harness.session.sync(changed)
+  assert.equal(harness.session.pendingEdit(), null)
+  const applied = await harness.session.applyEdit('ms-1')
+  assert.equal(applied.ok, false)
+  assert.equal(applied.code, 'mesh-no-preview')
+})
+
+test('M1 参数错误零请求：角度越界/空边集/未知法向模式/补洞上限', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  await harness.session.sync(document)
+  await harness.session.measureObject('ms-1')
+  const callsBefore = harness.calls.length
+
+  const cases = [
+    () => harness.session.weldObject('ms-1', { angleDeg: 0 }),
+    () => harness.session.weldObject('ms-1', { tolerance: -1 }),
+    () => harness.session.unweldObject('ms-1', { mode: 'edges', edges: [] }),
+    () => harness.session.unweldObject('ms-1', { mode: 'faces' }),
+    () => harness.session.normalsObject('ms-1', 'twist'),
+    () => harness.session.fillHolesObject('ms-1', { maxBoundaryEdges: 2 }),
+  ]
+  for (const run of cases) {
+    const result = await run()
+    assert.equal(result.ok, false)
+    assert.equal(result.code, 'mesh-invalid-parameter')
+  }
+  assert.equal(harness.calls.length, callsBefore, '非法参数不发任何请求')
+  assert.equal(geo.calls.filter((call) => call.method === 'update').length, 0)
+})
+
+test('M1 boundaryObject：只读提取边界环，不产生新网格/不写文档', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  await harness.session.sync(document)
+
+  const result = await harness.session.boundaryObject('ms-1')
+  assert.equal(result.ok, true)
+  assert.equal(result.objectId, 'ms-1')
+  assert.equal(result.boundary.boundaryEdges, 3)
+  assert.deepEqual(result.boundary.edges, [
+    [0, 1],
+    [1, 2],
+    [2, 0],
+  ])
+  assert.deepEqual(result.boundary.loops, [[0, 1, 2]])
+  assert.equal(harness.callsTo(GEO_MESH_ENDPOINTS.boundary).length, 1)
+  assert.equal(geo.calls.filter((call) => call.method === 'update').length, 0)
+  assert.equal(harness.session.pendingEdit(), null)
+})
+
+test('M1 unweld/normals/cleanup 请求体：模式与边集原样透传', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  await harness.session.sync(document)
+
+  await harness.session.unweldObject('ms-1', {
+    mode: 'edges',
+    edges: [
+      [4, 5],
+      [5, 6],
+    ],
+  })
+  assert.deepEqual(harness.callsTo(GEO_MESH_ENDPOINTS.unweld)[0].payload, {
+    meshId: 'mesh-1',
+    mode: 'edges',
+    edges: [
+      [4, 5],
+      [5, 6],
+    ],
+  })
+  await harness.session.normalsObject('ms-1', 'flip')
+  assert.deepEqual(harness.callsTo(GEO_MESH_ENDPOINTS.normals)[0].payload, {
+    meshId: 'mesh-1',
+    mode: 'flip',
+  })
+  const cleaned = await harness.session.cleanupObject('ms-1')
+  assert.equal(cleaned.ok, true)
+  assert.deepEqual(harness.callsTo(GEO_MESH_ENDPOINTS.cleanup)[0].payload, { meshId: 'mesh-1' })
 })

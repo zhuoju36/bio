@@ -49,6 +49,7 @@ test('立方体：8 顶点 / 12 三角 / 18 边，没有边界边与非流形边
   assert.equal(topology.triangleCount, 12)
   assert.equal(topology.edgeCount, 18)
   assert.equal(topology.boundaryEdgeCount, 0)
+  assert.equal(topology.boundaryLoopCount, 0)
   assert.equal(topology.nonManifoldEdgeCount, 0)
   // 每条边恰好被 2 个三角形使用（闭合）。
   assert.ok(topology.edges.every((edge) => edge.count === 2))
@@ -67,6 +68,7 @@ test('开口四边形：4 条边界边 + 1 条内部边；非流形网格统计�
   const quad = buildMeshTopology(QUAD_POSITIONS, QUAD_INDICES)
   assert.equal(quad.edgeCount, 5)
   assert.equal(quad.boundaryEdgeCount, 4)
+  assert.equal(quad.boundaryLoopCount, 1, '四边形边界首尾相连成 1 个环')
   assert.equal(quad.nonManifoldEdgeCount, 0)
   // 0-2 被两个三角形共享，不是边界边。
   const diagonal = quad.edges.find((edge) => edge.a === 0 && edge.b === 2)
@@ -78,6 +80,8 @@ test('开口四边形：4 条边界边 + 1 条内部边；非流形网格统计�
   )
   assert.equal(nonManifold.edgeCount, 7)
   assert.equal(nonManifold.boundaryEdgeCount, 6)
+  // 一个顶点有 3 条出边：串不回起点的开链不计入环数。
+  assert.equal(nonManifold.boundaryLoopCount, 0)
   assert.equal(nonManifold.nonManifoldEdgeCount, 1)
   const shared = nonManifold.edges.find((edge) => edge.a === 0 && edge.b === 1)
   assert.equal(shared?.count, 3)

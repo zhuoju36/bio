@@ -42,6 +42,12 @@ export const GEO_MESH_ENDPOINTS = Object.freeze({
   simplify: '/api/mesh/simplify',
   remesh: '/api/mesh/remesh',
   repair: '/api/mesh/repair',
+  weld: '/api/mesh/weld',
+  unweld: '/api/mesh/unweld',
+  cleanup: '/api/mesh/cleanup',
+  normals: '/api/mesh/normals',
+  fillHoles: '/api/mesh/fill-holes',
+  boundary: '/api/mesh/boundary',
   measure: '/api/mesh/measure',
   export: '/api/mesh/export',
   import: '/api/mesh/import',
@@ -52,6 +58,63 @@ export const GEO_MESH_ENDPOINTS = Object.freeze({
 const BOOLEAN_OPS = Object.freeze(['union', 'difference', 'intersection'])
 const EXPORT_FORMATS = Object.freeze(['obj', 'stl', 'ply'])
 const IMPORT_FORMATS = Object.freeze(['obj', 'stl', 'ply'])
+
+/**
+ * M1/P246 的六种网格编辑（与 `/api/mesh/*` 路由一一对应）。
+ *
+ * `boundary` 只读、不产生新网格；其余五种都产生新 meshId，客户端读完结果后
+ * `POST /api/geo/update` 替换原对象——一条 undo，失败零写入。
+ */
+export const MESH_EDIT_OPS = Object.freeze([
+  'weld',
+  'unweld',
+  'cleanup',
+  'normals',
+  'fillHoles',
+  'boundary',
+])
+
+/** 编辑操作 → 中文名（通知/提示共用）。 */
+export const MESH_EDIT_LABELS = Object.freeze({
+  weld: '焊接',
+  unweld: '拆分',
+  cleanup: '清理',
+  normals: '法向',
+  fillHoles: '补洞',
+  boundary: '边界',
+})
+
+/** 编辑操作 → 内核端点。 */
+const EDIT_ENDPOINTS = Object.freeze({
+  weld: GEO_MESH_ENDPOINTS.weld,
+  unweld: GEO_MESH_ENDPOINTS.unweld,
+  cleanup: GEO_MESH_ENDPOINTS.cleanup,
+  normals: GEO_MESH_ENDPOINTS.normals,
+  fillHoles: GEO_MESH_ENDPOINTS.fillHoles,
+})
+
+/**
+ * 补洞边界环上限的硬上界：与 `bio-mesh` 的 `MAX_FILL_EDGES` 同值。
+ *
+ * 客户端不 import TS 源码（浏览器直接加载 client/*.js），所以这里复制常量；
+ * HTTP 边界与内核纯函数都会再判一次，三处不一致时会以更严格的一侧为准。
+ */
+export const MESH_FILL_MAX_EDGES = 4096
+
+/** 编辑统计字段（缺失/非有限数按 0 处理，布尔单独收）。 */
+const EDIT_STAT_KEYS = Object.freeze([
+  'weldedVertices',
+  'unweldedVertices',
+  'removedVertices',
+  'removedTriangles',
+  'duplicateTriangles',
+  'flippedTriangles',
+  'filledHoles',
+  'skippedHoles',
+  'addedTriangles',
+  'boundaryEdges',
+  'nonManifoldEdges',
+])
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -147,8 +210,186 @@ function measureFromInfo(info) {
   return Number.isFinite(measure.volume) || Number.isFinite(measure.area) ? measure : null
 }
 
+/** `MeshEditStats`：坏字段丢弃，`manifold` 只认布尔；其余按 0 兜底由调用方做。 */
+function normalizeEditStats(value) {
+  if (!isRecord(value)) return null
+  const stats = {}
+  for (const key of EDIT_STAT_KEYS) {
+    if (Number.isFinite(value[key])) stats[key] = value[key]
+  }
+  if (typeof value.manifold === 'boolean') stats.manifold = value.manifold
+  return stats
+}
+
 /**
- * `/api/mesh/read` 的网格 JSON → 可写文档的 TypedArray。
+ * 边界提取响应：`{boundaryEdges, edges:[[a,b]], loops:[[...]]}`。
+ *
+ * 只保留形状合法的条目（边是 2 个非负整数、环是非负整数数组），坏条目丢弃；
+ * 整份响应不是对象时返回 null。计数优先用服务端 `boundaryEdges`，缺失时用
+ * 合法边数兜底——面板/高亮都以这份数据为准。
+ */
+function normalizeBoundary(value) {
+  if (!isRecord(value)) return null
+  const edges = []
+  if (Array.isArray(value.edges)) {
+    for (const entry of value.edges) {
+      if (
+        !Array.isArray(entry) ||
+        entry.length !== 2 ||
+        !Number.isInteger(entry[0]) ||
+        !Number.isInteger(entry[1]) ||
+        entry[0] < 0 ||
+        entry[1] < 0
+      ) {
+        continue
+      }
+      edges.push([entry[0], entry[1]])
+    }
+  }
+  const loops = []
+  if (Array.isArray(value.loops)) {
+    for (const entry of value.loops) {
+      if (!Array.isArray(entry) || entry.length < 3) continue
+      if (!entry.every((vertex) => Number.isInteger(vertex) && vertex >= 0)) continue
+      loops.push([...entry])
+    }
+  }
+  const boundaryEdges = Number.isFinite(value.boundaryEdges)
+    ? value.boundaryEdges
+    : edges.length
+  return { boundaryEdges, edges, loops }
+}
+
+/**
+ * 编辑请求参数校验：与 `/api/mesh/*` 同一口径，非法参数在**零请求**时拒绝。
+ *
+ * 返回 `{ok:true, payload}` 或 `{ok:false, code, message, field?}`。边下标是否
+ * 越界由内核判（客户端不知道内核网格的顶点数，用文档字段猜会漂移）。
+ */
+function normalizeEditRequest(op, options) {
+  const source = options === undefined || options === null ? {} : options
+  if (!isRecord(source)) {
+    return fail('网格编辑参数必须是对象。', 'mesh-invalid-parameter')
+  }
+  const payload = {}
+  if (op === 'weld') {
+    const tolerance = source.tolerance
+    if (tolerance !== undefined) {
+      if (typeof tolerance !== 'number' || !Number.isFinite(tolerance) || tolerance < 0) {
+        return fail(
+          `焊接容差必须是非负有限数（当前 ${String(tolerance)}）。`,
+          'mesh-invalid-parameter',
+          { field: 'tolerance' },
+        )
+      }
+      payload.tolerance = tolerance
+    }
+    const angleDeg = source.angleDeg
+    if (angleDeg !== undefined) {
+      if (
+        typeof angleDeg !== 'number' ||
+        !Number.isFinite(angleDeg) ||
+        angleDeg <= 0 ||
+        angleDeg > 180
+      ) {
+        return fail(
+          `焊接角度必须在 (0, 180] 度内（当前 ${String(angleDeg)}）。`,
+          'mesh-invalid-parameter',
+          { field: 'angleDeg' },
+        )
+      }
+      payload.angleDeg = angleDeg
+    }
+    return { ok: true, payload }
+  }
+  if (op === 'unweld') {
+    const mode = source.mode === undefined ? 'angle' : source.mode
+    if (mode !== 'angle' && mode !== 'edges') {
+      return fail(
+        `拆分模式必须是 angle / edges（当前 ${String(mode)}）。`,
+        'mesh-invalid-parameter',
+        { field: 'mode' },
+      )
+    }
+    payload.mode = mode
+    const angleDeg = source.angleDeg
+    if (angleDeg !== undefined) {
+      if (
+        typeof angleDeg !== 'number' ||
+        !Number.isFinite(angleDeg) ||
+        angleDeg <= 0 ||
+        angleDeg > 180
+      ) {
+        return fail(
+          `拆分角度必须在 (0, 180] 度内（当前 ${String(angleDeg)}）。`,
+          'mesh-invalid-parameter',
+          { field: 'angleDeg' },
+        )
+      }
+      payload.angleDeg = angleDeg
+    }
+    if (mode === 'edges') {
+      const edges = source.edges
+      if (!Array.isArray(edges) || edges.length === 0) {
+        return fail('按选中边拆分需要至少一条边。', 'mesh-invalid-parameter', {
+          field: 'edges',
+        })
+      }
+      const parsed = []
+      for (let index = 0; index < edges.length; index += 1) {
+        const edge = edges[index]
+        if (
+          !Array.isArray(edge) ||
+          edge.length !== 2 ||
+          !Number.isInteger(edge[0]) ||
+          !Number.isInteger(edge[1]) ||
+          edge[0] < 0 ||
+          edge[1] < 0
+        ) {
+          return fail(
+            `edges[${index}] 必须是两个非负整数顶点下标。`,
+            'mesh-invalid-parameter',
+            { field: `edges[${index}]` },
+          )
+        }
+        parsed.push([edge[0], edge[1]])
+      }
+      payload.edges = parsed
+    }
+    return { ok: true, payload }
+  }
+  if (op === 'cleanup') return { ok: true, payload }
+  if (op === 'normals') {
+    const mode = source.mode
+    if (mode !== 'unify' && mode !== 'flip') {
+      return fail(
+        `法向模式必须是 unify / flip（当前 ${String(mode)}）。`,
+        'mesh-invalid-parameter',
+        { field: 'mode' },
+      )
+    }
+    payload.mode = mode
+    return { ok: true, payload }
+  }
+  if (op === 'fillHoles') {
+    const max = source.maxBoundaryEdges
+    if (max !== undefined) {
+      if (!Number.isInteger(max) || max < 3 || max > MESH_FILL_MAX_EDGES) {
+        return fail(
+          `边界环上限必须是 3..${MESH_FILL_MAX_EDGES} 的整数（当前 ${String(max)}）。`,
+          'mesh-invalid-parameter',
+          { field: 'maxBoundaryEdges' },
+        )
+      }
+      payload.maxBoundaryEdges = max
+    }
+    return { ok: true, payload }
+  }
+  if (op === 'boundary') return { ok: true, payload }
+  return fail(`未知网格编辑操作「${String(op)}」。`, 'mesh-invalid-parameter')
+}
+
+/** `/api/mesh/read` 的网格 JSON → 可写文档的 TypedArray。
  *
  * 只接受 positions/indices 两个数组；normals 长度不匹配时丢弃（由客户端重算），
  * 不让一条坏法线数组拖垮整个导入/布尔结果。
@@ -216,6 +457,15 @@ export function createGeoMeshSession(options = {}) {
   /** 上一次成功对账的文档引用：同一份文档（只有选择变化）不重复算签名。 */
   let lastSyncedDocument = null
   let released = false
+  /**
+   * M1 待应用的编辑预览（一次只允许一个）。
+   *
+   * `{objectId, op, options, info, stats, encoded, mesh, definitionHash}`：
+   * 预览在核心里算完并读回几何，但**不写文档**；用户确认后 `applyEdit` 直接把
+   * 这份编码写进文档（一条 undo）。`definitionHash` 用来发现"预览后文档被别人
+   * 改了"，此时拒绝应用并要求重新预览，避免把过期预览覆盖到新几何上。
+   */
+  let pendingEdit = null
 
   function emit() {
     const states = state()
@@ -228,6 +478,34 @@ export function createGeoMeshSession(options = {}) {
       }
     }
     options.onChange?.(states)
+  }
+
+  /** 当前预览的公开快照（不含完整几何；几何由 `getPreviewMesh` 单独取）。 */
+  function pendingEditState() {
+    if (pendingEdit === null) return null
+    return {
+      objectId: pendingEdit.objectId,
+      op: pendingEdit.op,
+      options: { ...pendingEdit.options },
+      info: pendingEdit.info,
+      stats: pendingEdit.stats,
+      triangleCount: pendingEdit.info.triangleCount,
+      vertexCount: pendingEdit.info.vertexCount,
+      beforeVertexCount: pendingEdit.beforeVertexCount,
+      beforeTriangleCount: pendingEdit.beforeTriangleCount,
+    }
+  }
+
+  function clearPendingEdit() {
+    if (pendingEdit === null) return false
+    pendingEdit = null
+    emit()
+    return true
+  }
+
+  /** 预览几何（只读；视口预览层用它画半透明结果）。 */
+  function getPreviewMesh() {
+    return pendingEdit === null ? null : pendingEdit.mesh
   }
 
   function subscribe(listener) {
@@ -801,7 +1079,229 @@ export function createGeoMeshSession(options = {}) {
     })
   }
 
-  /** 内核测量：结果缓存在记录里（面板读 measure，命令发通知）。 */
+  /**
+   * M1 编辑公共路径：参数校验 → 建内核网格 → 调编辑端点 → read/dispose。
+   *
+   * `preview=true` 只把结果读回内存并登记为待应用预览，**不写文档**；否则直接
+   * `POST /api/geo/update` 替换原对象（一条 undo）。两种情况失败都零写入：
+   * 预览失败不产生 pending，写入失败服务端整批回滚。
+   */
+  async function editCore(document, objectId, op, options, preview) {
+    if (!MESH_EDIT_OPS.includes(op) || op === 'boundary') {
+      return fail(`未知网格编辑操作「${String(op)}」。`, 'mesh-invalid-parameter')
+    }
+    const normalized = normalizeEditRequest(op, options)
+    if (!normalized.ok) return normalized
+    const target = meshObjectOf(document, objectId)
+    if (target.error !== undefined) return target.error
+    const signature = meshDefinitionSignature(target.object)
+    if (signature === null) {
+      return fail(`网格 ${objectId} 缺少 positionsBase64 / indicesBase64。`, 'mesh-invalid-document')
+    }
+    const beforeVertexCount = Number.isFinite(target.object.vertexCount)
+      ? target.object.vertexCount
+      : undefined
+    const beforeTriangleCount = Number.isFinite(target.object.triangleCount)
+      ? target.object.triangleCount
+      : undefined
+    const kernel = await ensureObjectInDocument(document, target.object)
+    if (!kernel.ok) return kernel
+
+    const response = await requestJson(EDIT_ENDPOINTS[op], {
+      payload: { meshId: kernel.meshId, ...normalized.payload },
+    })
+    if (!response.ok) return response
+    const info = normalizeMeshInfo(response.payload.info)
+    const stats = normalizeEditStats(response.payload.stats)
+    if (info === null || stats === null) {
+      if (info !== null) await disposeKernelMesh(info.meshId)
+      return fail('网格内核返回的编辑结果缺少 info/stats。', 'mesh-invalid-response')
+    }
+    const read = await readAndDispose(info.meshId)
+    if (!read.ok) return read
+
+    const counts = {
+      beforeVertexCount,
+      beforeTriangleCount,
+      vertexCount: info.vertexCount,
+      triangleCount: info.triangleCount,
+    }
+    if (preview) {
+      pendingEdit = {
+        objectId,
+        op,
+        options: normalized.payload,
+        info,
+        stats,
+        encoded: read.encoded,
+        mesh: read.mesh,
+        definitionHash: signature,
+        beforeVertexCount,
+        beforeTriangleCount,
+      }
+      emit()
+      return {
+        ok: true,
+        preview: true,
+        objectId,
+        op,
+        info,
+        stats,
+        mesh: read.mesh,
+        ...counts,
+      }
+    }
+
+    const bound = requireGeoSession()
+    if (bound.error !== undefined) return bound.error
+    const updated = await bound.session.update(objectId, encodedPayload(read.encoded))
+    if (!updated.ok) return updated
+    bound.session.select(objectId)
+    return {
+      ok: true,
+      id: objectId,
+      op,
+      info,
+      stats,
+      measure: measureFromInfo(info),
+      ...counts,
+    }
+  }
+
+  /**
+   * 预览一次编辑（不写文档）。
+   *
+   * 命令层先预览、把统计与结果几何给视口/提示行看，用户确认后 `applyEdit`。
+   * 同一时刻只保留一个预览；新预览覆盖旧的。
+   */
+  function previewEdit(objectId, op, options) {
+    return queue(async () => {
+      const required = requireDocument()
+      if (required.error !== undefined) return required.error
+      return editCore(required.document, objectId, op, options, true)
+    })
+  }
+
+  /** 直接执行一次编辑并写文档（预览确认外的程序化入口：AI/验收/脚本）。 */
+  function editObject(objectId, op, options) {
+    return queue(async () => {
+      const required = requireDocument()
+      if (required.error !== undefined) return required.error
+      return editCore(required.document, objectId, op, options, false)
+    })
+  }
+
+  /**
+   * 应用待确认的预览：把预览时读回的编码直接写进文档（不再请求内核）。
+   *
+   * 写前复核 `definitionHash`：预览后文档几何若被别的入口改过，拒绝应用并清空
+   * pending，提示重新预览——不能把过期预览覆盖到新几何上。
+   */
+  function applyEdit(objectId) {
+    return queue(async () => {
+      const required = requireDocument()
+      if (required.error !== undefined) return required.error
+      if (pendingEdit === null) {
+        return fail('没有待应用的网格编辑预览；先运行预览命令。', 'mesh-no-preview')
+      }
+      if (pendingEdit.objectId !== objectId) {
+        return fail(
+          `当前预览属于 ${pendingEdit.objectId}，不是 ${objectId}。`,
+          'mesh-preview-mismatch',
+        )
+      }
+      const target = meshObjectOf(required.document, objectId)
+      if (target.error !== undefined) return target.error
+      const signature = meshDefinitionSignature(target.object)
+      if (signature !== pendingEdit.definitionHash) {
+        clearPendingEdit()
+        return fail('网格几何在预览后已变化，请重新预览。', 'mesh-preview-stale')
+      }
+      const bound = requireGeoSession()
+      if (bound.error !== undefined) return bound.error
+      const applied = pendingEdit
+      const beforeVertexCount = Number.isFinite(target.object.vertexCount)
+        ? target.object.vertexCount
+        : undefined
+      const beforeTriangleCount = Number.isFinite(target.object.triangleCount)
+        ? target.object.triangleCount
+        : undefined
+      const updated = await bound.session.update(objectId, encodedPayload(applied.encoded))
+      if (!updated.ok) return updated
+      pendingEdit = null
+      emit()
+      bound.session.select(objectId)
+      return {
+        ok: true,
+        applied: true,
+        id: objectId,
+        op: applied.op,
+        info: applied.info,
+        stats: applied.stats,
+        measure: measureFromInfo(applied.info),
+        beforeVertexCount,
+        beforeTriangleCount,
+        vertexCount: applied.info.vertexCount,
+        triangleCount: applied.info.triangleCount,
+      }
+    })
+  }
+
+  /** 清空待应用预览（命令取消 / Esc / 换文档）。 */
+  function clearEdit() {
+    return queue(async () => ({ ok: true, cleared: clearPendingEdit() }))
+  }
+
+  /**
+   * 只读提取边界边/边界环（M1）。
+   *
+   * 不产生新网格、不写文档；命令层用它高亮边界并报告环数，面板的
+   * “边界边/非流形边”点击仍走客户端拓扑（零请求）。
+   */
+  function boundaryObject(objectId) {
+    return queue(async () => {
+      const required = requireDocument()
+      if (required.error !== undefined) return required.error
+      const target = meshObjectOf(required.document, objectId)
+      if (target.error !== undefined) return target.error
+      const kernel = await ensureObjectInDocument(required.document, target.object)
+      if (!kernel.ok) return kernel
+      const response = await requestJson(GEO_MESH_ENDPOINTS.boundary, {
+        payload: { meshId: kernel.meshId },
+      })
+      if (!response.ok) return response
+      const boundary = normalizeBoundary(response.payload.boundary)
+      if (boundary === null) {
+        return fail('网格内核返回的边界结果无法识别。', 'mesh-invalid-response')
+      }
+      return { ok: true, objectId, boundary, meshId: kernel.meshId }
+    })
+  }
+
+  /** 便捷入口：一次直接应用，不经过预览（测试/脚本/AI 工具使用）。 */
+  function weldObject(objectId, options) {
+    return editObject(objectId, 'weld', options)
+  }
+
+  function unweldObject(objectId, options) {
+    return editObject(objectId, 'unweld', options)
+  }
+
+  function cleanupObject(objectId) {
+    return editObject(objectId, 'cleanup', {})
+  }
+
+  function normalsObject(objectId, mode) {
+    return editObject(objectId, 'normals', { mode })
+  }
+
+  function fillHolesObject(objectId, options) {
+    return editObject(objectId, 'fillHoles', options)
+  }
+
+  /**
+   * 内核测量：结果缓存在记录里（面板读 measure，命令发通知）。
+   */
   function measureObject(objectId) {
     return queue(async () => {
       const required = requireDocument()
@@ -906,6 +1406,19 @@ export function createGeoMeshSession(options = {}) {
   async function run(document) {
     lastDocument = document
     if (released) return fail('网格内核会话已释放。', 'mesh-released')
+    // 预览只对"当时那份几何"有效：对象被删/几何被改，立刻清掉，避免过期预览
+    // 在用户确认时覆盖新几何（applyEdit 还会再校验一次签名，双保险）。
+    if (pendingEdit !== null) {
+      const previewed = findObject(document, pendingEdit.objectId)
+      if (
+        previewed === undefined ||
+        previewed.kind !== 'mesh' ||
+        meshDefinitionSignature(previewed) !== pendingEdit.definitionHash
+      ) {
+        pendingEdit = null
+        emit()
+      }
+    }
     if (document === lastSyncedDocument) return { ok: true, states: state() }
     lastSyncedDocument = document
     const objects = isArchDocument(document)
@@ -955,6 +1468,7 @@ export function createGeoMeshSession(options = {}) {
   /** 结束会话：不再接受操作；监听者清空（内核网格由 disposeAll 先行释放）。 */
   function release() {
     released = true
+    pendingEdit = null
     listeners.clear()
     records.clear()
     lastSyncedDocument = null
@@ -973,6 +1487,18 @@ export function createGeoMeshSession(options = {}) {
     simplifyToDocument,
     remeshObject,
     repairToDocument,
+    previewEdit,
+    applyEdit,
+    clearEdit,
+    editObject,
+    weldObject,
+    unweldObject,
+    cleanupObject,
+    normalsObject,
+    fillHolesObject,
+    boundaryObject,
+    pendingEdit: pendingEditState,
+    getPreviewMesh,
     measureObject,
     exportObject,
     importFileToDocument,
