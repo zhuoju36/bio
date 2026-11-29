@@ -47,7 +47,7 @@ import {
 import { createGeoCommands } from './geo-commands.js'
 import {
   createGeoCommandSelection,
-  selectionSpecReason,
+  selectionCandidateReason,
 } from './geo-command-session.js'
 import { createGeoDrawCommands } from './geo-draw-commands.js'
 import { createGeoDrawController } from './geo-draw.js'
@@ -282,6 +282,7 @@ import {
   MESH_EDIT_LABELS,
   createGeoMeshSession,
 } from './geo-mesh-session.js'
+import { meshSubObjectDeletionPlan } from './geo-mesh-subobject-edit.js'
 import { createGeoSdfCommands } from './geo-sdf-commands.js'
 import {
   openSdfCombineDialog,
@@ -2472,6 +2473,45 @@ export default {
     }
 
     /**
+     * 网格子对象拾取（P200/P240/P255）：屏幕坐标 → 当前档位的子选择。
+     *
+     * 对象选择与命令选择阶段共用这一份解析，避免两处对“顶点/边/面怎么命中”
+     * 出现第二套口径。`object` 只用于面的 `faceOfTriangle` 映射。
+     */
+    function meshSubSelectionForHit(hit, pointer, subMode, object) {
+      if (hit === null || hit === undefined || hit.kind !== 'mesh' || typeof hit.id !== 'string') {
+        return null
+      }
+      const pick =
+        geoOverlay?.pickMeshSubObjectAt?.(
+          pointer?.clientX ?? Number.NaN,
+          pointer?.clientY ?? Number.NaN,
+          subMode,
+          hit.id,
+        ) ?? null
+      if (pick === null) return null
+      if (subMode === 'vertex') {
+        return { objectId: hit.id, kind: 'mesh-vertex', vertexIndex: pick.vertexIndex }
+      }
+      if (subMode === 'edge') {
+        return {
+          objectId: hit.id,
+          kind: 'mesh-edge',
+          edgeIndex: pick.edgeIndex,
+          vertexA: pick.vertexA,
+          vertexB: pick.vertexB,
+        }
+      }
+      const mapped = meshFaceFromTriangle(object?.faceOfTriangle, pick.triangleIndex)
+      return {
+        objectId: hit.id,
+        kind: 'mesh-face',
+        faceIndex: mapped === null ? pick.triangleIndex : mapped.faceIndex,
+        triangleIndex: pick.triangleIndex,
+      }
+    }
+
+    /**
      * 子对象模式单击（P200/P240）：按当前档位命中顶点/边/三角面，返回 true
      * 表示这次点击已被消费。
      *
@@ -2485,8 +2525,6 @@ export default {
      */
     function handleSubObjectPick(hit, modifiers = {}, pointer = null) {
       const state = geoSession.getState()
-      const clientX = pointer?.clientX ?? Number.NaN
-      const clientY = pointer?.clientY ?? Number.NaN
       const additive = modifiers.additive === true
       const append = modifiers.append === true
       if (hit === null || hit === undefined || hit.kind !== 'mesh' || typeof hit.id !== 'string') {
@@ -2508,8 +2546,8 @@ export default {
       }
       const subMode = subSelection.snapshot().subMode
       const label = MESH_SUB_MODE_LABELS[subMode] ?? '子对象'
-      const pick = geoOverlay?.pickMeshSubObjectAt?.(clientX, clientY, subMode, objectId) ?? null
-      if (pick === null) {
+      const selection = meshSubSelectionForHit(hit, pointer, subMode, object)
+      if (selection === null) {
         // 射线命中了网格却没落在可拾取的子对象上（面片很薄/指针在内部）：
         // 退化成对象选择，并明说“没有点中”，不伪造一个子对象。
         geoSession.select(objectId)
@@ -2517,31 +2555,7 @@ export default {
         notify(`没有点中${label}，只选中了对象。`, 'warn')
         return true
       }
-      let selection
-      if (subMode === 'vertex') {
-        selection = {
-          objectId,
-          kind: 'mesh-vertex',
-          vertexIndex: pick.vertexIndex,
-        }
-      } else if (subMode === 'edge') {
-        selection = {
-          objectId,
-          kind: 'mesh-edge',
-          edgeIndex: pick.edgeIndex,
-          vertexA: pick.vertexA,
-          vertexB: pick.vertexB,
-        }
-      } else {
-        const mapped = meshFaceFromTriangle(object.faceOfTriangle, pick.triangleIndex)
-        const faceIndex = mapped === null ? pick.triangleIndex : mapped.faceIndex
-        selection = {
-          objectId,
-          kind: 'mesh-face',
-          faceIndex,
-          triangleIndex: pick.triangleIndex,
-        }
-      }
+      const pick = { triangleIndex: selection.triangleIndex }
       const applied = subSelection.applySubSelection(selection, modifiers)
       // 对象也在选择里：Gumball/属性面板仍然工作，只是额外高亮子对象。
       geoSession.select(objectId)
@@ -2562,12 +2576,13 @@ export default {
     }
 
     /**
-     * 命令选择阶段（P242）的单击：与普通选择共用“编组展开 + 过滤器 + 只让
-     * 可见未锁定对象进入候选”的口径，再把候选交给选择会话做类型/数量判定。
+     * 命令选择阶段（P242/C3）的单击：与普通选择共用“编组展开 + 过滤器 + 只让
+     * 可见未锁定对象进入候选”的口径；命令声明了子对象能力且当前在子对象模式时，
+     * 网格命中先走子对象通道（顶点/边/面），否则仍按对象候选。
      *
      * 所有失败都只更新提示行，不改文档、不清空已有候选——用户重选即可。
      */
-    function handleCommandSelectionPick(hit, modifiers = {}) {
+    function handleCommandSelectionPick(hit, modifiers = {}, pointer = null) {
       if (hit !== null && hit !== undefined && hit.locked === true) {
         selectionController.handlePick(hit, modifiers, [])
         return
@@ -2578,8 +2593,21 @@ export default {
         return
       }
       const picked = findObject(state.document, hit.id)
+      const sessionState = selectionController.state()
+      const subEnabled = sessionState?.active === true && sessionState.subLabel !== null
+      const subModeState = subSelection.snapshot()
       if (picked !== undefined && !objectMatchesFilter(picked, selectionFilters.get())) {
         notify('被选择过滤器排除。', 'warn')
+        return
+      }
+      if (subEnabled && subModeState.mode === true && hit.kind === 'mesh') {
+        const label = MESH_SUB_MODE_LABELS[subModeState.subMode] ?? '子对象'
+        const selection = meshSubSelectionForHit(hit, pointer, subModeState.subMode, picked)
+        if (selection === null) {
+          notify(`没有点中${label}，请再点一次网格表面。`, 'warn')
+          return
+        }
+        selectionController.handleSubPick(selection, modifiers)
         return
       }
       // Ctrl/⌘ 只对当前命中对象做减选（不展开整组），Shift/无修饰按整组。
@@ -2600,7 +2628,7 @@ export default {
       }
       // P242：命令进入选择阶段后，单击只改会话候选，不直接改文档选择。
       if (selectionController?.isActive?.() === true) {
-        handleCommandSelectionPick(hit, modifiers)
+        handleCommandSelectionPick(hit, modifiers, pointer)
         return
       }
       // 单次捕捉：这次拾取之后（无论命中与否）自动关闭。视口在 onPointerUp 里
@@ -2724,6 +2752,37 @@ export default {
     function handleSubObjectBoxSelect(selections, modifiers = {}, mode = 'window') {
       const raw = Array.isArray(selections) ? selections : []
       const additive = modifiers.additive === true || modifiers.append === true
+      // C3：命令选择阶段且命令声明了子对象能力 → 框选结果交给选择会话，由它
+      // 按命令的档位/数量/可见性闸门逐个筛，并在提示行报“已选 N 个”。
+      const sessionState = selectionController?.state?.()
+      if (sessionState?.active === true && sessionState.subLabel !== null) {
+        const state = geoSession.getState()
+        const filtered = raw.filter((selection) => {
+          const object = findObject(state.document, selection?.objectId)
+          return object !== undefined && objectMatchesFilter(object, selectionFilters.get())
+        })
+        if (filtered.length < raw.length) {
+          notify(`框选排除 ${raw.length - filtered.length} 个被过滤器排除的网格。`, 'warn')
+        }
+        const handled = selectionController.handleSubBox(filtered, modifiers, mode)
+        const applied = Array.isArray(handled?.subSelections) ? handled.subSelections : []
+        const label = MESH_SUB_MODE_LABELS[sessionState.subMode] ?? '子对象'
+        const modeLabel = mode === 'crossing' ? '交叉选择' : '窗口选择'
+        geoOverlay?.setHint?.(
+          `${modeLabel}：${raw.length} 个网格${label}（当前 ${applied.length} 个）`,
+        )
+        if (boxHintTimer !== null) clearTimeout(boxHintTimer)
+        boxHintTimer = setTimeout(() => {
+          boxHintTimer = null
+          geoOverlay?.setHint?.('')
+        }, 1600)
+        return {
+          ok: handled?.ok !== false,
+          selections: applied,
+          count: applied.length,
+          subMode: sessionState.subMode,
+        }
+      }
       const next = subSelection.setSelections(raw, { append: additive })
       // 子对象模式也把“拥有这些子对象的网格”放进对象选择：属性面板/Gumball/
       // 状态栏与单击路径一致；曲线/曲面仍在非子对象模式下正常选择。
@@ -3319,6 +3378,17 @@ export default {
       setSelection: (ids) => {
         geoSession.selectMany(ids)
       },
+      // C3：子对象通道。写回的是客户端临时状态（子对象选择/高亮），不是文档；
+      // Esc 取消时由会话按进入前的快照恢复。
+      getSubSelection: () => subSelection.snapshot(),
+      setSubSelection: (selections) => {
+        subSelection.setSelections(Array.isArray(selections) ? selections : [])
+      },
+      setSubMode: (mode) => {
+        subSelection.setMode(true)
+        subSelection.setSubMode(mode)
+      },
+      setSubObjectMode: (on) => subSelection.setMode(on === true),
       setPrompt: (prompt) => commandDockTab?.setPrompt?.(prompt),
       clearPrompt: () => commandDockTab?.clearPrompt?.(),
       getViewport: () => geoOverlay,
@@ -3530,6 +3600,41 @@ export default {
           return openMovePointDialog(api, { session: geoSession, id: target.id })
         },
         deleteSelected: async () => {
+          // C3：有网格子对象选择时，删除的是子对象（删相邻三角），不是整个网格。
+          // 走 `updateBatch`：多对象也只有一个 undo；任一对象校验失败零写入。
+          const subSnapshot = subSelection.snapshot()
+          if (subSnapshot.mode === true && subSnapshot.selections.length > 0) {
+            const plan = meshSubObjectDeletionPlan(
+              geoSession.getState().document,
+              subSnapshot.selections,
+            )
+            if (plan.ok !== true) {
+              notify(plan.message, 'error')
+              return plan
+            }
+            const result = await geoSession.updateBatch(plan.patches)
+            if (result.ok !== true) return result
+            subSelection.clearSelection()
+            geoSession.select(null)
+            const detail = plan.details
+              .map(
+                (row) =>
+                  `${row.objectId} 删 ${row.removedTriangles} 三角` +
+                  (row.removedVertices > 0 ? `、${row.removedVertices} 孤立顶点` : ''),
+              )
+              .join('；')
+            notify(
+              `已删除网格子对象：${detail}（一条 undo，可用 u 撤销）。`,
+              'info',
+            )
+            return {
+              ok: true,
+              deletedSubObjects: subSnapshot.selections.length,
+              removedTriangles: plan.removedTriangles,
+              removedVertices: plan.removedVertices,
+              objectIds: plan.objectIds,
+            }
+          }
           const ids = selectedObjectIds(geoSession.getState())
           if (ids.length === 0) return { ok: false, message: '先选择一个几何对象。' }
           // P212：编组选择会一次选中整组；多对象删除走一个脚本事务，
@@ -7031,7 +7136,15 @@ export default {
             return originalRun()
           }
           const state = geoSession.getState()
-          if (selectionSpecReason(state, selectedObjectIds(state), spec) === null) {
+          const subSelections = subSelection.snapshot().selections
+          if (
+            selectionCandidateReason(
+              state,
+              selectedObjectIds(state),
+              subSelections,
+              spec,
+            ) === null
+          ) {
             return originalRun()
           }
           // 同一时刻只允许一个交互会话消费指针/键盘。
