@@ -187,6 +187,32 @@ export interface OcctBSplineCurve extends OcctGeometryCurve {
   IsPeriodic(): boolean
   NbPoles(): number
   NbKnots(): number
+  /**
+   * 在参数 `u` 处插入节点（P218）。**spike 实测 4 参，没有默认值**：
+   * `(u, m, parametricTolerance, add)`（对应 OCCT 头文件的
+   * `(U, M=1, ParametricTolerance=0.0, Add=true)`，本构建必须给全 4 个）。
+   * `add=true` 时落在已有节点上会增加该节点重数；插入不改变曲线几何。
+   */
+  InsertKnot(u: number, m: number, parametricTolerance: number, add: boolean): void
+  /**
+   * 删除节点的重数（P218）。**spike 实测 3 参**：`(index, m, tolerance)`。
+   *
+   * 关键语义（OCCT 7.6 `Geom_BSplineCurve::RemoveKnot`，与直觉不同）：
+   * `m` 是**删除后保留的重数**，不是删除次数；`m=0` 表示整个节点移除。
+   * 因此"重数减 1"要传 `mults[index]-1`，传 `mults[index]` 会让 OCCT 直接
+   * 返回 `true` 但不改曲线（spike 实测的坑）。返回 `false` 表示无法在
+   * tolerance 内保形删除。
+   */
+  RemoveKnot(index: number, m: number, tolerance: number): boolean
+  /**
+   * 参数区间内第一个/最后一个 distinct 节点的下标（1 基）。
+   *
+   * 非 clamped 曲线在节点数组两端还有辅助节点（`knots[0]` / `knots[last]`
+   * 之外的部分不在 `[FirstParameter, LastParameter]` 上）；这两个方法给出
+   * 合法节点编辑范围，不能只按 `NbKnots` 判断首尾。
+   */
+  FirstUKnotIndex(): number
+  LastUKnotIndex(): number
   /** 输出参数重载：用曲线的极点填 `poles`（长度必须 = NbPoles）。 */
   Poles_1(poles: OcctPntArray): void
   /** 输出参数重载：用曲线的节点填 `knots`（长度必须 = NbKnots）。 */

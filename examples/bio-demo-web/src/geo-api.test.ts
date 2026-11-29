@@ -2079,6 +2079,36 @@ function makeCurveKernel(
       calls.push(['set-weights', curveId, edits])
       return { ...CURVE_INFO }
     },
+    // P218 节点编辑目前只在内核/worker 层交付，HTTP 路由不在本次范围；这里给
+    // 最小替身保证类型上是完整 GeoCurveKernel（也不会被本文件的 HTTP 用例调到）。
+    async insertGeoCurveKnot(curveId, u, times) {
+      calls.push(['insert-knot', curveId, u, times])
+      return {
+        ...CURVE_INFO,
+        degree: 1,
+        rational: false,
+        periodic: false,
+        poles: [],
+        weights: null,
+        knots: [],
+        multiplicities: [],
+        info: { ...CURVE_INFO },
+      }
+    },
+    async removeGeoCurveKnot(curveId, index, times) {
+      calls.push(['remove-knot', curveId, index, times])
+      return {
+        ...CURVE_INFO,
+        degree: 1,
+        rational: false,
+        periodic: false,
+        poles: [],
+        weights: null,
+        knots: [],
+        multiplicities: [],
+        info: { ...CURVE_INFO },
+      }
+    },
     async disposeGeoCurve(curveId: string) {
       calls.push(['dispose', curveId])
       return true
