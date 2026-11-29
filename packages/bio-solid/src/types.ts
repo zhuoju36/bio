@@ -663,6 +663,19 @@ export interface GeoCurveControlPoints {
   readonly multiplicities: readonly number[]
 }
 
+/**
+ * 节点插入/删除的结果：编辑后的完整控制点 + 曲线信息。
+ *
+ * 比 `setGeoCurvePoles` / `setGeoCurveWeights` 多返回控制点，因为节点编辑会
+ * 改变极点与节点的数量：调用方（下一步的极点增删 / 周期曲线 UI）必须拿到
+ * 新结构才能继续算下标、画控制多边形。节点编辑不改变几何，所以 `info.length`
+ * 沿用编辑前的精确弧长（避免 GProp 因分段变化产生的数值跳变），`info.bounds`
+ * 按新表示重算；`curveId` 不变。
+ */
+export interface GeoCurveKnotEditResult extends GeoCurveControlPoints {
+  readonly info: GeoCurveInfo
+}
+
 /** 改一个控制点：`index` 是 0 基极点下标。 */
 export interface GeoCurvePoleEdit {
   readonly index: number
@@ -686,6 +699,9 @@ export interface GeoCurveWeightEdit {
  * - 编辑类方法（求交/分割/修剪/偏移）**不改变源曲线**，只产生新 id；
  * - 控制点编辑（`setGeoCurvePoles` / `setGeoCurveWeights`）是**同一 id 的重建**：
  *   先建新曲线、算好长度/包围盒，成功后才替换表项，失败时旧曲线保持可用。
+ * - 节点编辑（`insertGeoCurveKnot` / `removeGeoCurveKnot`）同样是同一 id 的重建，
+ *   并且返回编辑后的控制点；圆/弧/椭圆/段（trimmed/offset）一律报
+ *   `solid-invalid-parameter`（它们没有自己的节点向量）。
  */
 export interface GeoCurveKernel {
   createGeoCurve(spec: GeoCurveSpec): Promise<GeoCurveInfo>
@@ -726,6 +742,44 @@ export interface GeoCurveKernel {
     curveId: GeoCurveId,
     edits: readonly GeoCurveWeightEdit[],
   ): Promise<GeoCurveInfo>
+  /**
+   * 在参数 `u` 处插入节点 `times` 次（默认 1），返回编辑后的控制点 + info。
+   *
+   * 只对 `spline` / `nurbs`（内核对象是 `Geom_BSplineCurve`）有效；圆 / 弧 /
+   * 椭圆 / split-trim-offset 的段报 `solid-invalid-parameter`。
+   *
+   * 参数口径：
+   * - `u` 是**曲线参数**（OCCT 参数空间，不是归一化 [0,1]），必须严格落在
+   *   `(knots[0], knots[last])` 与曲线实际参数区间内部，不能是端点；
+   * - `times` 是正整数且不超过 `degree`；`u` 落在已有节点上时会把该节点重数
+   *   增加 `times`（内部节点重数不得超过 `degree`）；
+   * - 插入不改变曲线几何，只改变极点/节点表示（length 在容差内不变）。
+   *
+   * 实现用当前数据的副本调用 OCCT `InsertKnot(u, times, tol, true)`，成功后
+   * 同一 curveId 重建 curve + edge；失败不改 Map。周期标志原样保留。
+   */
+  insertGeoCurveKnot(
+    curveId: GeoCurveId,
+    u: number,
+    times?: number,
+  ): Promise<GeoCurveKnotEditResult>
+  /**
+   * 删除第 `index` 个 **distinct** 节点（1 基）`times` 次（默认 1）。
+   *
+   * 只对 `spline` / `nurbs` 有效（错误码同 `insertGeoCurveKnot`）。约束：
+   * - `index` 在 `1..NbKnots`，且必须是参数区间内部的节点——首尾节点（以及
+   *   非 clamped 曲线的辅助端点节点）不能删除；
+   * - `times` 是正整数且不超过该节点的重数；重数递减到 0 时整个节点移除；
+   * - 删除必须保持曲线几何（OCCT 容差内），不能保形时报
+   *   `solid-operation-failed`，原曲线不变。
+   *
+   * 返回编辑后的完整控制点 + 重算后的 info（同一 curveId）。
+   */
+  removeGeoCurveKnot(
+    curveId: GeoCurveId,
+    index: number,
+    times?: number,
+  ): Promise<GeoCurveKnotEditResult>
   disposeGeoCurve(curveId: GeoCurveId): Promise<boolean>
   tessellateGeoCurve(
     curveId: GeoCurveId,

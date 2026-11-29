@@ -10,6 +10,8 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
 import {
+  parseGeoCurveKnotInsert,
+  parseGeoCurveKnotRemoval,
   parseGeoCurveOffsetDistance,
   parseGeoCurvePoleEdits,
   parseGeoCurveSpec,
@@ -437,5 +439,35 @@ describe('parseGeoNurbsCurveSpec / 控制点编辑（阶段 B）', () => {
     const ok = parseGeoCurveWeightEdits([{ index: 1, weight: 0.5 }])
     assert.equal(ok.ok, true)
     if (ok.ok) assert.deepEqual(ok.value, [{ index: 1, weight: 0.5 }])
+  })
+
+  test('节点插入/删除参数：u 有限数、times 缺省 1、index 1 基正整数', () => {
+    const failed = (
+      parse: () => { ok: boolean; error?: SolidKernelError },
+      field: string,
+    ): void => {
+      const parsed = parse()
+      if (parsed.ok) assert.fail('应拒绝')
+      assert.ok(parsed.error !== undefined)
+      assert.equal(parsed.error.code, 'solid-invalid-parameter')
+      assert.equal(parsed.error.field, field)
+    }
+
+    failed(() => parseGeoCurveKnotInsert(Number.NaN, undefined), 'u')
+    failed(() => parseGeoCurveKnotInsert(Number.POSITIVE_INFINITY, undefined), 'u')
+    failed(() => parseGeoCurveKnotInsert('0.5', undefined), 'u')
+    failed(() => parseGeoCurveKnotInsert(0.5, 0), 'times')
+    failed(() => parseGeoCurveKnotInsert(0.5, -1), 'times')
+    failed(() => parseGeoCurveKnotInsert(0.5, 1.5), 'times')
+    const inserted = parseGeoCurveKnotInsert(0.5, undefined)
+    assert.equal(inserted.ok, true)
+    if (inserted.ok) assert.deepEqual(inserted.value, { u: 0.5, times: 1 })
+
+    failed(() => parseGeoCurveKnotRemoval(0, undefined), 'index')
+    failed(() => parseGeoCurveKnotRemoval(2.5, undefined), 'index')
+    failed(() => parseGeoCurveKnotRemoval(2, 0), 'times')
+    const removed = parseGeoCurveKnotRemoval(2, 3)
+    assert.equal(removed.ok, true)
+    if (removed.ok) assert.deepEqual(removed.value, { index: 2, times: 3 })
   })
 })

@@ -69,6 +69,8 @@ export {
   NURBS_MAX_DEGREE,
   SPLINE_MAX_FIT_POINTS,
   parseGeoCurveOffsetDistance,
+  parseGeoCurveKnotInsert,
+  parseGeoCurveKnotRemoval,
   parseGeoCurvePoleEdits,
   parseGeoCurveSpec,
   parseGeoCurveSplitParameters,
@@ -77,6 +79,8 @@ export {
   parseGeoNurbsCurveSpec,
 } from './geo-curve.ts'
 export type {
+  GeoCurveKnotInsertParameters,
+  GeoCurveKnotRemovalParameters,
   GeoCurveParametersParseResult,
   GeoCurveSpecParseResult,
   GeoNurbsCurveSpecParseResult,

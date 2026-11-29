@@ -769,3 +769,79 @@ export function parseGeoCurveWeightEdits(
   }
   return { ok: true, value: edits }
 }
+
+/* ─────────────── 节点插入/删除（P218） ─────────────── */
+
+/** 插入节点的解析结果：`u` 是曲线参数（不是归一化参数），`times` 已补默认 1。 */
+export interface GeoCurveKnotInsertParameters {
+  readonly u: number
+  readonly times: number
+}
+
+/** 删除节点的解析结果：`index` 是 1 基 distinct 节点下标，`times` 已补默认 1。 */
+export interface GeoCurveKnotRemovalParameters {
+  readonly index: number
+  readonly times: number
+}
+
+/**
+ * `times` 的通用校验：缺省 = 1，给了就必须是正整数。
+ *
+ * 上限是曲线的 `degree`（OCCT 的节点重数结构），依赖实际曲线数据，由 worker
+ * 读到 degree 之后再判——这里拿不到，也不该凭空猜一个 25 当上限。
+ */
+function parseKnotEditTimes(value: unknown): Parsed<number> {
+  if (value === undefined) return { ok: true, value: 1 }
+  if (!isFiniteNumber(value) || !Number.isInteger(value)) {
+    return invalid('times 必须是整数（1..degree；缺省 1）', 'times')
+  }
+  if (value < 1) return invalid(`times 至少为 1（当前 ${value}）`, 'times')
+  return { ok: true, value }
+}
+
+/**
+ * 解析 {@link GeoCurveKernel.insertGeoCurveKnot} 的 `(u, times)`。
+ *
+ * 这里只判"有限数 / 正整数"；`u` 是否落在节点区间内、`times` 是否超过 degree
+ * 都依赖曲线的实际 knots/degree，由 worker 读到控制点之后再判（错误仍归到
+ * `u` / `times`，不把可定位的字段错误混成内核失败）。
+ */
+export function parseGeoCurveKnotInsert(
+  u: unknown,
+  times: unknown,
+): GeoCurveParametersParseResult<GeoCurveKnotInsertParameters> {
+  if (!isFiniteNumber(u)) {
+    return fail(
+      solidError(
+        'solid-invalid-parameter',
+        'u 必须是有限数（曲线参数，不是归一化参数）',
+        'u',
+      ),
+    )
+  }
+  const parsedTimes = parseKnotEditTimes(times)
+  if (!parsedTimes.ok) return fail(parsedTimes.error)
+  return { ok: true, value: { u, times: parsedTimes.value } }
+}
+
+/**
+ * 解析 {@link GeoCurveKernel.removeGeoCurveKnot} 的 `(index, times)`。
+ *
+ * `index` 的上界（`1..NbKnots`）与"是不是首尾节点"同样依赖实际曲线数据，
+ * 由 worker 判；这里只保证 1 基正整数下标，以及 `times` 是正整数。
+ */
+export function parseGeoCurveKnotRemoval(
+  index: unknown,
+  times: unknown,
+): GeoCurveParametersParseResult<GeoCurveKnotRemovalParameters> {
+  const parsedIndex = parseIntegerAtLeast(
+    index,
+    'index',
+    1,
+    '节点下标（1 基，按 distinct 节点计）',
+  )
+  if (!parsedIndex.ok) return fail(parsedIndex.error)
+  const parsedTimes = parseKnotEditTimes(times)
+  if (!parsedTimes.ok) return fail(parsedTimes.error)
+  return { ok: true, value: { index: parsedIndex.value, times: parsedTimes.value } }
+}
