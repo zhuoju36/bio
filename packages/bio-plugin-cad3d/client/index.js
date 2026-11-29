@@ -47,11 +47,22 @@ import {
 import {
   CPLANE_PRESETS,
   WORLD_CPLANE,
+  cplaneDetailText,
   cplaneLabel,
   cplaneStatusText,
   normalizeCPlane,
 } from './geo-cplane.js'
 import { createGeoCPlaneCommands } from './geo-cplane-commands.js'
+import { createCPlanePointPicker, cplanePickHint } from './geo-cplane-pick.js'
+import {
+  deleteCPlane,
+  findCPlane,
+  listCPlanes,
+  loadCPlane,
+  renameCPlane,
+  resolveCPlaneStorage,
+  saveCPlane,
+} from './geo-cplane-store.js'
 import {
   COMMANDLINE_ALIASES,
   commandCandidates,
@@ -66,6 +77,8 @@ import {
   openBrepParamDialog,
   openBrepSectionDialog,
   openCircleDialog,
+  openCPlaneManageDialog,
+  openCPlaneSaveDialog,
   openCurveOffsetDialog,
   openCurveSplitDialog,
   openCurveTrimDialog,
@@ -585,8 +598,35 @@ export default {
      * overlay 里——先用 `activeCPlane` 记住，创建时再传进去。
      */
     let activeCPlane = normalizeCPlane(WORLD_CPLANE)
+    /**
+     * 当前平面来自哪个「命名保存」（P198）。
+     *
+     * 与 `activeCPlane` 分开存：平面的 `name` 字段是几何层缺省名（自定义），
+     * 而状态栏要显示用户保存的名字；预设/三点切换时清空，加载命名平面时写入。
+     */
+    let activeCPlaneName = null
     /** 「工作平面：…」状态项句柄（只读展示）。 */
     let cplaneStatusHandle = null
+    /**
+     * 命名工作平面的本机存储（P198）。
+     *
+     * 只注入一次、命令/对话框共用；浏览器禁用 localStorage 时为 null，
+     * 保存/管理会给出可读错误而不是抛异常。
+     */
+    const cplaneStorage = resolveCPlaneStorage()
+    const cplaneStore = {
+      list: () => listCPlanes(cplaneStorage),
+      find: (name) => findCPlane(cplaneStorage, name),
+      save: (name, plane) => saveCPlane(cplaneStorage, name, plane),
+      load: (name) => loadCPlane(cplaneStorage, name),
+      remove: (name) => deleteCPlane(cplaneStorage, name),
+      rename: (oldName, newName) => renameCPlane(cplaneStorage, oldName, newName),
+    }
+    /** 三点拾取状态机（P198）：进度与退化重试规则在纯函数层。 */
+    const cplanePointPicker = createCPlanePointPicker()
+    let cplanePickActive = false
+    /** 三点设置成功后的详情提示定时器（视口窄条，几秒后清掉）。 */
+    let cplaneHintTimer = null
 
     /**
      * 显示分析（M7）：剖切 / 斑马线 / 显示模式。
@@ -644,12 +684,16 @@ export default {
     /**
      * 应用工作平面：状态先落 `activeCPlane`，再交给已挂载的视口重建网格。
      *
+     * `savedName` 只在“加载命名平面”时传入：状态栏用它显示
+     * `自定义（斜屋面）`；预设/三点切换传 null，避免旧名字跟着新平面跑。
      * 视口未就绪时仍返回 ok——平面是客户端状态，面板重挂后创建 overlay 会带着
      * `activeCPlane` 一起生效；这里不把“暂时没有视口”说成失败。
      */
-    function applyCPlane(plane) {
+    function applyCPlane(plane, savedName = null) {
       const normalized = normalizeCPlane(plane)
       activeCPlane = normalized
+      activeCPlaneName =
+        typeof savedName === 'string' && savedName.trim() !== '' ? savedName.trim() : null
       geoOverlay?.setCPlane?.(normalized)
       // 剖切面来自工作平面：切平面时同一次动作里把切口也移到新平面上，
       // 否则状态栏说 Front、裁切却还停在旧朝向（两处口径漂移）。
@@ -663,8 +707,221 @@ export default {
       api.refreshRibbon?.()
       return {
         ok: true,
-        cplane: { ...normalized, label: cplaneLabel(normalized) },
+        cplane: { ...normalized, label: cplaneLabel(normalized, activeCPlaneName) },
       }
+    }
+
+    /** 三点设置成功后：在视口窄条留几秒 origin/X/Y/法向，随后清掉。 */
+    function showCPlaneDetailHint(text) {
+      if (cplaneHintTimer !== null) clearTimeout(cplaneHintTimer)
+      geoOverlay?.setHint?.(text)
+      cplaneHintTimer = setTimeout(() => {
+        cplaneHintTimer = null
+        geoOverlay?.setHint?.('')
+      }, 5000)
+    }
+
+    function clearCPlaneDetailHint() {
+      if (cplaneHintTimer !== null) {
+        clearTimeout(cplaneHintTimer)
+        cplaneHintTimer = null
+      }
+    }
+
+    /** 全局 Esc：拾取模式可能不持有画布焦点（点完对话框回来），必须监听 window。 */
+    function onCPlanePickKeyDown(event) {
+      if (cplanePickActive !== true) return
+      if (event?.defaultPrevented === true) return
+      const target = event?.target
+      const tag = typeof target?.tagName === 'string' ? target.tagName.toLowerCase() : ''
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return
+      if (target?.isContentEditable === true) return
+      if (event.key !== 'Escape') return
+      event.preventDefault?.()
+      event.stopPropagation?.()
+      cancelCPlanePick()
+    }
+
+    /** 结束三点拾取（成功/取消共用）：恢复指针、清提示、摘 Esc。 */
+    function stopCPlanePick() {
+      cplanePickActive = false
+      cplanePointPicker.reset()
+      globalThis.removeEventListener?.('keydown', onCPlanePickKeyDown)
+      geoOverlay?.setPicking?.(false)
+      geoOverlay?.setHint?.('')
+    }
+
+    function cancelCPlanePick() {
+      if (cplanePickActive !== true) return { ok: true, cancelled: false }
+      stopCPlanePick()
+      clearCPlaneDetailHint()
+      notify('已取消三点工作平面拾取。', 'info')
+      return { ok: true, cancelled: true }
+    }
+
+    /**
+     * 命令「设置工作平面…」：进入三点拾取。
+     *
+     * 与已有的「点选对象」拾取控制器互斥：两者都会改 `setPicking` 与 Esc 语义，
+     * 同时开会让点击归属不清，这里直接拒绝并让用户先结束当前命令。
+     */
+    function beginCPlaneSet() {
+      if (geoOverlay === null) {
+        return { ok: false, message: '三维视口尚未就绪，无法拾取工作平面三点。' }
+      }
+      if (pickController.isActive()) {
+        return { ok: false, message: '正在拾取点对象，请先按 Esc 取消当前命令。' }
+      }
+      const restart = cplanePickActive === true
+      cplanePointPicker.reset()
+      cplanePickActive = true
+      clearCPlaneDetailHint()
+      geoOverlay.setPicking?.(true)
+      // 重复执行命令时监听器已在，不重复挂（否则 Esc 会被取消两次）。
+      if (!restart) globalThis.addEventListener?.('keydown', onCPlanePickKeyDown)
+      const hint = cplanePickHint(0)
+      geoOverlay.setHint?.(hint)
+      notify(
+        restart
+          ? '已重新开始三点设置工作平面；Esc 取消。'
+          : '三点设置工作平面：依次点选原点、X 方向点、Y 方向点；空白处取当前工作平面交点（不创建构造点）。Esc 取消。',
+        'info',
+      )
+      return { ok: true, active: true, stage: 0, hint }
+    }
+
+    /** 命中已有“点对象”时取其坐标；点对象缺失/类型不符返回 null。 */
+    function cplanePickObjectPoint(id) {
+      const object = findObject(geoSession.getState().document, id)
+      if (
+        object === undefined ||
+        object === null ||
+        object.kind !== 'point' ||
+        !Array.isArray(object.point) ||
+        object.point.length < 3
+      ) {
+        return null
+      }
+      return [...object.point]
+    }
+
+    /**
+     * 视口一次点击 → 工作平面拾取点。
+     *
+     * 优先级按任务契约：命中已有点对象用它的坐标；否则用光标射线与**当前**
+     * 工作平面的交点（任意点，不建构造点）。线/面/网格上的普通命中不参与，
+     * 避免用户以为“点到了曲线端点”其实平面用的是一个屏幕投影近似。
+     */
+    function resolveCPlanePickPoint(hit, pointer) {
+      if (
+        hit !== null &&
+        typeof hit === 'object' &&
+        hit.kind === 'point' &&
+        typeof hit.id === 'string'
+      ) {
+        const point = cplanePickObjectPoint(hit.id)
+        if (point !== null) return point
+      }
+      if (
+        pointer !== null &&
+        typeof pointer === 'object' &&
+        Number.isFinite(pointer.clientX) &&
+        Number.isFinite(pointer.clientY)
+      ) {
+        const planeHit = geoOverlay?.pickCPlanePoint?.(pointer.clientX, pointer.clientY)
+        if (planeHit !== null && planeHit !== undefined && Array.isArray(planeHit.point)) {
+          return [...planeHit.point]
+        }
+      }
+      return null
+    }
+
+    /**
+     * 三点拾取中的点击处理。
+     *
+     * 退化点（重合/共线）时状态机不收下这个点，这里只提示并重发对应步骤的
+     * hint——用户已经点过的原点/X 点保留，不用从头再点。
+     */
+    function handleCPlanePick(hit, pointer) {
+      if (hit !== null && hit !== undefined && hit.locked === true) {
+        const message = `对象 ${hit.id} 所在图层已锁定，无法取坐标。`
+        notify(message, 'warn')
+        return { ok: false, locked: true, message }
+      }
+      const point = resolveCPlanePickPoint(hit, pointer)
+      if (point === null) {
+        const message =
+          '无法在该位置取点：光标射线与当前工作平面平行或在相机后方。请换一个位置。'
+        notify(message, 'error')
+        return { ok: false, message }
+      }
+      const result = cplanePointPicker.add(point)
+      if (result.ok !== true) {
+        notify(result.message, 'error')
+        geoOverlay?.setHint?.(result.hint)
+        return result
+      }
+      if (result.complete === true) {
+        const applied = applyCPlane(result.cplane, null)
+        stopCPlanePick()
+        const detail = cplaneDetailText(result.cplane)
+        showCPlaneDetailHint(`工作平面：自定义；${detail}`)
+        notify(`已设置自定义工作平面：${detail}。`, 'info')
+        return { ok: true, complete: true, cplane: result.cplane, applied }
+      }
+      geoOverlay?.setHint?.(result.hint)
+      return result
+    }
+
+    /** 按名称加载命名平面（对话框/调试钩子共用）：失败原文原样返回。 */
+    function loadNamedCPlane(name) {
+      const result = cplaneStore.load(name)
+      if (result.ok !== true) return result
+      // 三点拾取进行中加载另一平面：旧点已无意义，先结束拾取再切换。
+      if (cplanePickActive) stopCPlanePick()
+      const applied = applyCPlane(result.plane, result.name)
+      notify(`已加载工作平面「${result.name}」。`, 'info')
+      return { ...result, cplane: applied.cplane }
+    }
+
+    /** 删除命名平面；删的是当前平面对应名字时，状态栏退回「自定义」。 */
+    function removeNamedCPlane(name) {
+      const result = cplaneStore.remove(name)
+      if (result.ok !== true) return result
+      if (
+        activeCPlaneName !== null &&
+        activeCPlaneName.toLowerCase() === result.name.toLowerCase()
+      ) {
+        activeCPlaneName = null
+        cplaneStatusHandle?.update?.()
+        api.refreshRibbon?.()
+      }
+      notify(`已删除工作平面「${result.name}」。`, 'info')
+      return result
+    }
+
+    /** 保存当前平面并把它记为“当前命名平面”（调试钩子/命令共用）。 */
+    function saveCurrentCPlane(name) {
+      const result = cplaneStore.save(name, activeCPlane)
+      if (result.ok !== true) return result
+      activeCPlaneName = result.entry.name
+      cplaneStatusHandle?.update?.()
+      api.refreshRibbon?.()
+      return result
+    }
+
+    /** 只读列表命令：有数据/空列表都给一句可读回执。 */
+    function listNamedCPlanes() {
+      const result = cplaneStore.list()
+      if (result.ok !== true) return result
+      const names = result.planes.map((entry) => entry.name)
+      notify(
+        names.length === 0
+          ? '本机还没有保存的工作平面。用「保存工作平面…」把当前平面存起来。'
+          : `本机已保存 ${names.length} 个工作平面：${names.join('、')}。`,
+        'info',
+      )
+      return result
     }
 
     /* ── 显示分析（M7）：剖切 / 斑马线 / 显示模式 ─────────────── */
@@ -737,7 +994,7 @@ export default {
       const limits = sectionOffsetLimits(collectBounds(geoSession.getState().document))
       return openSectionDialog(api, {
         section: sectionState,
-        cplaneLabel: cplaneLabel(activeCPlane),
+        cplaneLabel: cplaneLabel(activeCPlane, activeCPlaneName),
         limits,
         apply: applySectionValues,
       })
@@ -749,9 +1006,37 @@ export default {
       if (preset === undefined) {
         return { ok: false, message: `未知的工作平面：${key}。` }
       }
-      const applied = applyCPlane(preset)
+      // 预设切换清空命名：从「斜屋面」点回 World 后，状态栏不能还带着旧名字。
+      const applied = applyCPlane(preset, null)
       notify(`工作平面已切换：${cplaneLabel(activeCPlane)}。`, 'info')
       return applied
+    }
+
+    /** 保存对话框：当前平面提交时现取；重名确认由对话框内联完成。 */
+    function openCPlaneSaveDialogAction() {
+      return openCPlaneSaveDialog(api, {
+        plane: activeCPlane,
+        activeName: activeCPlaneName,
+        store: cplaneStore,
+        getPlane: () => activeCPlane,
+        // 保存成功才把当前平面记成“有名字”；失败时对话框留窗显示原文。
+        onSaved: (result) => {
+          if (result?.ok !== true || !result.entry) return
+          activeCPlaneName = result.entry.name
+          cplaneStatusHandle?.update?.()
+          api.refreshRibbon?.()
+        },
+      })
+    }
+
+    /** 管理对话框：加载成功即切换并在状态栏显示保存名；删除只动本机存储。 */
+    function openCPlaneManageDialogAction() {
+      return openCPlaneManageDialog(api, {
+        store: cplaneStore,
+        activeName: activeCPlaneName,
+        onLoad: (name) => loadNamedCPlane(name),
+        onDelete: (name) => removeNamedCPlane(name),
+      })
     }
 
     const cplaneActions = {
@@ -761,6 +1046,10 @@ export default {
       right: () => setCPlanePreset('right'),
       // 重置 = 回到默认 World XY（与 Rhino 的「重设工作平面」同一语义）。
       reset: () => setCPlanePreset('world'),
+      set: () => beginCPlaneSet(),
+      save: () => openCPlaneSaveDialogAction(),
+      manage: () => openCPlaneManageDialogAction(),
+      list: () => listNamedCPlanes(),
     }
 
     /** 显示分析命令的动作（M7）：对话框/开关/循环，全部落到上面的状态函数。 */
@@ -898,7 +1187,13 @@ export default {
       }
     }
 
-    function handleGeoPick(hit, modifiers = {}) {
+    function handleGeoPick(hit, modifiers = {}, pointer = null) {
+      // 三点设置工作平面（P198）：有自己的“任意点”规则与 Esc 语义，先于选择/
+      // 构造点拾取处理；否则空白处点击会走“建构造点再重放”的旧路径。
+      if (cplanePickActive) {
+        handleCPlanePick(hit, pointer)
+        return
+      }
       // 单次捕捉：这次拾取之后（无论命中与否）自动关闭。视口在 onPointerUp 里
       // 已经用“单次”状态算过捕捉命中，这里只负责消费状态。
       if (snapSettings.get().oneShot === true) snapSettings.consumeOneShot()
@@ -1047,8 +1342,13 @@ export default {
           // 工作平面：带着当前状态创建，视口重挂不丢 CPlane。
           cplane: activeCPlane,
           onKeyDown: (event) => {
-            // 未在拾取模式时，Esc 清空选择；拾取模式的 Esc 由控制器取消命令。
-            if (event.key === 'Escape' && !pickController.isActive()) {
+            // 未在拾取模式时，Esc 清空选择；拾取模式的 Esc 由控制器取消命令，
+            // 三点工作平面的 Esc 由 index 的全局监听统一取消（它可能没焦点）。
+            if (
+              event.key === 'Escape' &&
+              !pickController.isActive() &&
+              !cplanePickActive
+            ) {
               event.preventDefault?.()
               geoSession.select(null)
             }
@@ -1064,6 +1364,12 @@ export default {
             : [],
         )
         next.setDisplayMode?.(displayMode)
+        // 三点拾取进行中视口重挂（面板换位置/热重载）：十字光标与步骤提示也
+        // 要回到新覆盖层，否则拾取逻辑还在等点击、画面却看不到命令状态。
+        if (cplanePickActive) {
+          geoOverlay.setPicking?.(true)
+          geoOverlay.setHint?.(cplanePickHint(cplanePointPicker.state().stage))
+        }
         // 命令行浮层挂在视口 root 上（视口重挂时重新接上，不重建 DOM）。
         commandLine?.attach?.(next.domElement?.parentElement ?? null)
       },
@@ -1842,7 +2148,7 @@ export default {
         if (ensured.ok !== true) return ensured
         const open = openSurfaceTrimDialog(api, {
           surfaceLabel: `${object.id}（${String(object.kind)}）`,
-          cplaneLabel: cplaneLabel(activeCPlane),
+          cplaneLabel: cplaneLabel(activeCPlane, activeCPlaneName),
           perform: async ({ offset, keepSide }) => {
             // 提交时重读选择与工作平面：对话框是非模态的，用户可能刚改选/切平面。
             const current = requiredSurfaceObjects('trim')
@@ -2210,7 +2516,7 @@ export default {
       }
       // 只读状态命令：报当前工作平面，不“执行”任何动作。
       if (parsed.commandId === 'cad3d.cplane.status') {
-        return { ok: true, output: cplaneStatusText(activeCPlane), close: false }
+        return { ok: true, output: cplaneStatusText(activeCPlane, activeCPlaneName), close: false }
       }
       const command = commandRegistry.get(parsed.commandId)
       if (command === undefined) {
@@ -2410,9 +2716,9 @@ export default {
       cplaneStatusHandle = api.registerStatusItem({
         id: 'bio-plugin-cad3d.geo-cplane',
         commandId: 'cad3d.cplane.status',
-        text: () => cplaneStatusText(activeCPlane),
+        text: () => cplaneStatusText(activeCPlane, activeCPlaneName),
         title: () =>
-          `${cplaneStatusText(activeCPlane)}；命令「World XY / Top / Front / Right / 重置平面」切换`,
+          `${cplaneStatusText(activeCPlane, activeCPlaneName)}；命令「World XY / Top / Front / Right / 重置平面 / 设置 / 保存 / 管理」切换`,
         tone: () => 'muted',
         order: 65,
         enabled: () => true,
@@ -2433,7 +2739,7 @@ export default {
         text: () => formatSectionState(sectionState),
         title: () =>
           sectionState.enabled
-            ? `剖切开：工作平面 ${cplaneLabel(activeCPlane)}，offset ${sectionState.offset.toFixed(2)} m${sectionState.flipped ? '，已翻转' : ''}（点击「剖切…」修改）`
+            ? `剖切开：工作平面 ${cplaneLabel(activeCPlane, activeCPlaneName)}，offset ${sectionState.offset.toFixed(2)} m${sectionState.flipped ? '，已翻转' : ''}（点击「剖切…」修改）`
             : '剖切关（点击「剖切…」启用）',
         tone: () => (sectionState.enabled ? 'ok' : 'muted'),
         order: 66,
@@ -2511,6 +2817,9 @@ export default {
      *  - `setSnapRadius(px)` / `setSnapType(type, on)` / `armSnapOneShot()` 捕捉设置（P197）；
      *  - `projectPoint([x,y,z])` 世界坐标 → 页面 CSS 坐标（验收定位候选点，P197）；
      *  - `cplane()` / `setCPlane(plane)` / `cplanePreset(name)` 工作平面状态与切换（M7）；
+     *  - `cplanePick()` / `cplaneSaved()` / `cplaneSave(name)` / `cplaneLoad(name)` /
+     *    `cplaneDelete(name)` / `cplaneRename(from,to)` 三点拾取进度与命名存储（P198）；
+     *  - `geoPick()` 点选控制器状态（命令拾取模式/已选 id，排查拾取被谁打断）；
      *  - `viewState()` / `setSection(values)` / `setDisplayMode(mode)` / `toggleZebra()`
      *    剖切、斑马线、显示模式状态与切换（M7 显示分析）；
      *  - `commandLine` 命令行控制（open/close/isOpen/run/history，M7）；
@@ -2583,17 +2892,46 @@ export default {
       projectPoint: (point) =>
         geoOverlay === null ? null : geoOverlay.projectPoint?.(point) ?? null,
       // M7 工作平面：验收脚本可读当前平面，或直接切预设/自定义平面。
+      // P198 起带命名状态与本机存储入口（保存/加载/删除/重命名都走真实函数）。
       cplane: () => ({
         ...activeCPlane,
-        label: cplaneLabel(activeCPlane),
-        text: cplaneStatusText(activeCPlane),
+        label: cplaneLabel(activeCPlane, activeCPlaneName),
+        text: cplaneStatusText(activeCPlane, activeCPlaneName),
+        savedName: activeCPlaneName,
+        storageAvailable: cplaneStorage !== null,
         viewport: geoOverlay?.getCPlane?.() ?? null,
       }),
-      setCPlane: (plane) => applyCPlane(plane),
+      setCPlane: (plane, name) => applyCPlane(plane, name ?? null),
       cplanePreset: (name) => setCPlanePreset(name),
+      /** 三点拾取状态（active/stage/points/hint），验收断言 Esc 与退化重拾用。 */
+      cplanePick: () => ({ ...cplanePointPicker.state(), active: cplanePickActive }),
+      cplaneSaved: () => cplaneStore.list(),
+      /** 点选控制器状态（命令拾取模式/已选 id），验收定位拾取被打断的原因用。 */
+      geoPick: () => ({
+        mode: pickController.getMode(),
+        picked: pickController.getPicked(),
+        active: pickController.isActive(),
+        selectedId: geoSession.getState().selectedId,
+      }),
+      cplaneSave: (name) => saveCurrentCPlane(name),
+      cplaneLoad: (name) => loadNamedCPlane(name),
+      cplaneDelete: (name) => removeNamedCPlane(name),
+      cplaneRename: (oldName, newName) => {
+        const result = cplaneStore.rename(oldName, newName)
+        if (
+          result.ok === true &&
+          activeCPlaneName !== null &&
+          activeCPlaneName.toLowerCase() === String(oldName ?? '').trim().toLowerCase()
+        ) {
+          activeCPlaneName = result.entry.name
+          cplaneStatusHandle?.update?.()
+          api.refreshRibbon?.()
+        }
+        return result
+      },
       // M7 显示分析：验收脚本读三份状态（含覆盖层/视口材质计数），也可直接驱动。
       viewState: () => ({
-        cplane: cplaneLabel(activeCPlane),
+        cplane: cplaneLabel(activeCPlane, activeCPlaneName),
         section: { ...sectionState, text: formatSectionState(sectionState) },
         zebra: { enabled: zebraEnabled, text: formatZebraState(zebraEnabled) },
         display: { mode: displayMode, text: formatDisplayState(displayMode) },
@@ -2686,6 +3024,9 @@ export default {
       unsubscribeSnap()
       pickController.dispose()
       if (boxHintTimer !== null) clearTimeout(boxHintTimer)
+      // 三点拾取可能还挂着全局 Esc 监听（卸载/热重载时必须摘掉）。
+      globalThis.removeEventListener?.('keydown', onCPlanePickKeyDown)
+      clearCPlaneDetailHint()
       detachGeoOverlay()
       commandLine?.dispose?.()
       // 卸载/热重载：先摘工具，避免注册表里留着指向已释放会话的 handler。
