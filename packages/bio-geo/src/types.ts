@@ -60,6 +60,8 @@ export type GeoObjectKind =
   | 'patch-surface'
   | 'trimmed-surface'
   | 'joined-surface'
+  | 'offset-surface'
+  | 'shell-surface'
   | 'mesh'
   | 'linear-dimension'
   | 'text'
@@ -335,6 +337,11 @@ export interface GeoPlanarSurfaceDef {
   layerId: GeoLayerId
   /** 闭合平面曲线 id（`cv-N`）；首条是外边界，其余是洞。 */
   boundaries: readonly GeoObjectId[]
+  /**
+   * 生成/显示选项。平面面原本没有 options；S4 起用于方向翻转
+   * （`flipped: true`），与其它曲面共用同一条“options → 重建链”的口径。
+   */
+  options?: GeoSurfaceOptions
   style?: GeoStyle
 }
 
@@ -459,6 +466,50 @@ export interface GeoJoinedSurfaceDef {
   layerId: GeoLayerId
   /** 被缝合的曲面 id（≥2，不得重复、不得成环）。 */
   sources: readonly GeoObjectId[]
+  style?: GeoStyle
+}
+
+/**
+ * 偏移曲面（S4 `OffsetSrf`）：源曲面沿法向平移 `distance`。
+ *
+ * `distance` 带符号（正 = 沿源曲面法向），非零有限数。历史由引用推导：
+ * `[source]`；执行面是重建链上的 `offset` 步骤（OCCT `BRepOffsetAPI_
+ * MakeOffsetShape.PerformByJoin`），结果进 `brep-N`，不存 B-rep。
+ *
+ * 源曲面保留；删除本对象不影响源。与「偏移体」（B-rep 临时结果）的区别：
+ * 本 kind 是**文档历史对象**，一条 undo、保存/重开可重放。
+ */
+export interface GeoOffsetSurfaceDef {
+  kind: 'offset-surface'
+  id: GeoObjectId
+  layerId: GeoLayerId
+  /** 被偏移的曲面 id（可以是另一种历史曲面，链上不得成环）。 */
+  source: GeoObjectId
+  /** 偏移距离（米）；正 = 沿源曲面法向，负 = 反向。 */
+  distance: number
+  options?: GeoSurfaceOptions
+  style?: GeoStyle
+}
+
+/**
+ * 壳曲面（S4 `Shell`）：把一张面/壳按 `thickness` 加厚成实体。
+ *
+ * 严格说结果有体积、是实体，但它由一张曲面派生而来，仍归曲面族（`sf-`、
+ * `counters.surface`），显示/面积/体积走同一条 `brep-N` 链。`thickness`
+ * 必须 > 0；OCCT `MakeThickSolidBySimple` 会按面的实际朝向选正负。
+ *
+ * 与「抽壳」（实体挖空）的区别：Shell 对**面/壳**加厚；对闭合实体请用
+ * `cad3d.brep.shell`。不承诺结果一定是单壳，按内核返回的 faceCount/valid 报告。
+ */
+export interface GeoShellSurfaceDef {
+  kind: 'shell-surface'
+  id: GeoObjectId
+  layerId: GeoLayerId
+  /** 被加厚的曲面 id（链上不得成环）。 */
+  source: GeoObjectId
+  /** 壁厚（米），必须 > 0。 */
+  thickness: number
+  options?: GeoSurfaceOptions
   style?: GeoStyle
 }
 
@@ -688,6 +739,8 @@ export type GeoSurfaceObjectDef =
   | GeoPatchSurfaceDef
   | GeoTrimmedSurfaceDef
   | GeoJoinedSurfaceDef
+  | GeoOffsetSurfaceDef
+  | GeoShellSurfaceDef
 
 export type GeoSurfaceKind = GeoSurfaceObjectDef['kind']
 
@@ -701,6 +754,8 @@ const GEO_SURFACE_KINDS: readonly GeoSurfaceKind[] = [
   'patch-surface',
   'trimmed-surface',
   'joined-surface',
+  'offset-surface',
+  'shell-surface',
 ]
 
 /** 全部曲面 kind 的只读清单；客户端标签/过滤器与服务端共用一份顺序。 */

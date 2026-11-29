@@ -43,6 +43,9 @@ export function wasmKernelCapabilities(occtVersion: string): KernelCapabilities 
     trimHistory: false,
     untrim: false,
     surfaceBlend: false,
+    surfaceFillet: false,
+    surfaceMatch: false,
+    surfaceNetwork: false,
     nativeOnly: [...NATIVE_ONLY_FEATURES],
   }
 }
@@ -82,6 +85,9 @@ export function nativeKernelCapabilities(
     trimHistory: bindings.trimHistory ?? false,
     untrim: bindings.untrim ?? false,
     surfaceBlend: bindings.surfaceBlend ?? false,
+    surfaceFillet: bindings.surfaceFillet ?? false,
+    surfaceMatch: bindings.surfaceMatch ?? false,
+    surfaceNetwork: bindings.surfaceNetwork ?? false,
     nativeOnly: [...NATIVE_ONLY_FEATURES],
   }
 }
@@ -179,6 +185,12 @@ export function kernelFeatureLabel(feature: KernelFeature): string {
     case 'untrim':
       return '反修剪'
     case 'surfaceBlend':
-      return '曲面混合'
+      return '曲面混接'
+    case 'surfaceFillet':
+      return '曲面圆角'
+    case 'surfaceMatch':
+      return '曲面匹配'
+    case 'surfaceNetwork':
+      return '曲面网格'
   }
 }
