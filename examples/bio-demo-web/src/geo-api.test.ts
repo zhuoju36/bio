@@ -28,6 +28,7 @@ import {
   meshBounds,
   meshVolume,
   polylineLength,
+  resolveAnnotation,
   resolvePoint,
   sampleCurve,
   serializeArchDocument,
@@ -148,7 +149,7 @@ test('初始 state：空文档、计数器归零、历史为空、可 JSON 序�
     { id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 },
   ])
   assert.equal(document.currentLayerId, 'ly-1')
-  assert.deepEqual(document.counters, { point: 0, curve: 0, surface: 0, mesh: 0, layer: 1 })
+  assert.deepEqual(document.counters, { point: 0, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1 })
   const history = historyOf(response)
   assert.deepEqual(history, { canUndo: false, canRedo: false, depth: 0 })
   // 历史随响应下发，必须能直接 JSON.stringify（客户端不做额外转换）。
@@ -208,7 +209,7 @@ test('创建点/线/折线/面：id 前缀、几何长度面积、计数器各�
 
   const document = documentOf(surfaceResponse)
   assert.equal(document.objects.length, 7)
-  assert.deepEqual(document.counters, { point: 4, curve: 2, surface: 1, mesh: 0, layer: 1 })
+  assert.deepEqual(document.counters, { point: 4, curve: 2, surface: 1, mesh: 0, annotation: 0, layer: 1 })
   assert.equal(historyOf(surfaceResponse).depth, 7)
   assert.equal(historyOf(surfaceResponse).undoLabel, '创建面')
 })
@@ -422,7 +423,7 @@ test('new：空文档 + 清历史；id 计数器重新从 1 开始', () => {
   const reset = service.reset()
   assert.equal(reset.status, 200)
   assert.equal(documentOf(reset).objects.length, 0)
-  assert.deepEqual(documentOf(reset).counters, { point: 0, curve: 0, surface: 0, mesh: 0, layer: 1 })
+  assert.deepEqual(documentOf(reset).counters, { point: 0, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1 })
   assert.deepEqual(historyOf(reset), { canUndo: false, canRedo: false, depth: 0 })
   assert.equal(createPoint(service, [0, 0, 0]), 'pt-1')
 })
@@ -453,7 +454,7 @@ test('保存 → 修改 → 打开：恢复 id/计数器/引用并清历史', ()
   const parsed = onDisk as ArchDocument
   assert.equal(parsed.format, 'bio-arch')
   assert.equal(parsed.objects.length, 6)
-  assert.deepEqual(parsed.counters, { point: 3, curve: 2, surface: 1, mesh: 0, layer: 1 })
+  assert.deepEqual(parsed.counters, { point: 3, curve: 2, surface: 1, mesh: 0, annotation: 0, layer: 1 })
 
   const savedDocument = JSON.stringify(documentOf(saved))
 
@@ -471,7 +472,7 @@ test('保存 → 修改 → 打开：恢复 id/计数器/引用并清历史', ()
   const secondOpen = reopened.open()
   assert.equal(secondOpen.status, 200)
   assert.equal(JSON.stringify(documentOf(secondOpen)), savedDocument)
-  assert.deepEqual(documentOf(secondOpen).counters, { point: 3, curve: 2, surface: 1, mesh: 0, layer: 1 })
+  assert.deepEqual(documentOf(secondOpen).counters, { point: 3, curve: 2, surface: 1, mesh: 0, annotation: 0, layer: 1 })
   const nextPoint = reopened.create({ kind: 'point', point: [7, 7, 7] })
   assert.equal(createdId(nextPoint), 'pt-4')
 })
@@ -647,7 +648,7 @@ test('创建曲线族：圆/三点弧/椭圆/样条，长度从 state 计算', (
 
   const document = documentOf(splineResponse)
   assert.equal(document.objects.length, 11)
-  assert.deepEqual(document.counters, { point: 7, curve: 4, surface: 0, mesh: 0, layer: 1 })
+  assert.deepEqual(document.counters, { point: 7, curve: 4, surface: 0, mesh: 0, annotation: 0, layer: 1 })
   assert.equal(historyOf(splineResponse).depth, 11)
   assert.equal(historyOf(splineResponse).undoLabel, '创建样条')
 })
@@ -828,7 +829,7 @@ test('曲线 undo/redo 与 save/open：id、计数器、引用稳定', () => {
   const secondOpen = reopened.open()
   assert.equal(secondOpen.status, 200)
   assert.equal(JSON.stringify(documentOf(secondOpen)), savedDocument)
-  assert.deepEqual(documentOf(secondOpen).counters, { point: 4, curve: 4, surface: 0, mesh: 0, layer: 1 })
+  assert.deepEqual(documentOf(secondOpen).counters, { point: 4, curve: 4, surface: 0, mesh: 0, annotation: 0, layer: 1 })
   const next = reopened.create({ kind: 'circle', center, normal: [0, 0, 1], radius: 1 })
   assert.equal(createdId(next), 'cv-5')
 })
@@ -1219,7 +1220,7 @@ test('图层保存/打开：v2 原样往返；v1 文档打开时迁移为 v2 并
     { id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 },
   ])
   assert.equal(migratedDocument.currentLayerId, 'ly-1')
-  assert.deepEqual(migratedDocument.counters, { point: 2, curve: 1, surface: 0, mesh: 0, layer: 1 })
+  assert.deepEqual(migratedDocument.counters, { point: 2, curve: 1, surface: 0, mesh: 0, annotation: 0, layer: 1 })
   assert.ok(migratedDocument.objects.every((object) => object.layerId === 'ly-1'))
   assert.equal(historyOf(migrated).depth, 0)
 
@@ -1329,7 +1330,7 @@ test('曲面创建：五种 kind 共用 sf- 前缀与 surface 计数器，surfac
   })
   const state = service.state()
   const document = documentOf(state)
-  assert.deepEqual(document.counters, { point: 11, curve: 0, surface: 5, mesh: 0, layer: 1 })
+  assert.deepEqual(document.counters, { point: 11, curve: 0, surface: 5, mesh: 0, annotation: 0, layer: 1 })
   assert.deepEqual(
     document.objects.filter((object) => object.id.startsWith('sf-')).map((object) => object.kind),
     ['extrude-surface', 'revolve-surface', 'loft-surface', 'sweep-surface', 'patch-surface'],
@@ -1586,7 +1587,7 @@ test('曲面非法创建：字段形状 400、几何约束 422，失败零写入
   // 所有失败请求零写入：只有 11 个点、历史仍停在 11 条。
   const state = service.state()
   assert.equal(documentOf(state).objects.length, 11)
-  assert.deepEqual(documentOf(state).counters, { point: 11, curve: 0, surface: 0, mesh: 0, layer: 1 })
+  assert.deepEqual(documentOf(state).counters, { point: 11, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1 })
   assert.equal(historyOf(state).depth, depthBefore)
 })
 
@@ -1657,6 +1658,7 @@ test('曲面删除保护、保存/打开与 surface-spec 恢复', () => {
     curve: 0,
     surface: 5,
     mesh: 0,
+    annotation: 0,
     layer: 1,
   })
   const next = reopened.create({
@@ -1696,6 +1698,7 @@ test('曲线链 HTTP：trim/offset 创建、curve-spec 顺序、引用跟随与�
     curve: 3,
     surface: 0,
     mesh: 0,
+    annotation: 0,
     layer: 1,
   })
   assert.equal(historyOf(offsetResponse).undoLabel, '创建偏移曲线')
@@ -1898,6 +1901,7 @@ test('曲线链删除 409/force 级联与保存/打开恢复', () => {
     curve: 3,
     surface: 0,
     mesh: 0,
+    annotation: 0,
     layer: 1,
   })
   const restored = service.curveSpec(offset)
@@ -1930,6 +1934,7 @@ test('批量创建 HTTP：objects/batch 顺序分配 id、一条 undo、undo 一
     curve: 2,
     surface: 0,
     mesh: 0,
+    annotation: 0,
     layer: 1,
   })
   assert.equal(documentOf(batch).objects.length, 4)
@@ -1949,6 +1954,7 @@ test('批量创建 HTTP：objects/batch 顺序分配 id、一条 undo、undo 一
     curve: 2,
     surface: 0,
     mesh: 0,
+    annotation: 0,
     layer: 1,
   })
 })
@@ -2569,7 +2575,7 @@ function threeDmFixtureDocument(): ArchDocument {
       { id: 'ly-2', name: '梁', visible: true, locked: false, order: 1, parentId: 'ly-1' },
     ],
     currentLayerId: 'ly-1',
-    counters: { point: 3, curve: 3, surface: 0, mesh: 0, layer: 2 },
+    counters: { point: 3, curve: 3, surface: 0, mesh: 0, annotation: 0, layer: 2 },
     objects: [
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', layerId: 'ly-2', point: [2, 0, 0] },
@@ -3219,7 +3225,7 @@ test('脚本事务：create 3 对象 + update + delete 一次写入一条 undo�
   )
   const movedPoint = objectOf(document, 'pt-1')
   assert.deepEqual(movedPoint.kind === 'point' ? movedPoint.point : undefined, [1, 1, 0])
-  assert.deepEqual(document.counters, { point: 5, curve: 0, surface: 0, mesh: 0, layer: 1 })
+  assert.deepEqual(document.counters, { point: 5, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1 })
   const history = historyOf(response)
   assert.equal(history.depth, baseDepth + 1)
   assert.equal(history.undoLabel, '运行几何脚本')
@@ -3227,7 +3233,7 @@ test('脚本事务：create 3 对象 + update + delete 一次写入一条 undo�
   // 一条 undo 把所有三类动作一起还原（id/计数器/坐标回到脚本前）。
   service.undo()
   const restored = documentOf(service.state())
-  assert.deepEqual(restored.counters, { point: 2, curve: 0, surface: 0, mesh: 0, layer: 1 })
+  assert.deepEqual(restored.counters, { point: 2, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1 })
   assert.deepEqual(
     restored.objects.map((object) => object.id),
     ['pt-1', 'pt-2'],
@@ -3407,6 +3413,7 @@ test('NURBS HTTP：创建、curve-spec 基曲线、更新极点与撤销', () =>
     curve: 1,
     surface: 0,
     mesh: 0,
+    annotation: 0,
     layer: 1,
   })
   assert.equal(historyOf(created).undoLabel, '创建 NURBS 曲线')
@@ -3644,6 +3651,7 @@ test('NURBS HTTP：trim 可引用、offset 拒绝、删除保护与保存/打开
     curve: 2,
     surface: 0,
     mesh: 0,
+    annotation: 0,
     layer: 1,
   })
   const restored = service.curveSpec(nurbs)
@@ -3670,4 +3678,387 @@ test('NURBS HTTP：trim 可引用、offset 拒绝、删除保护与保存/打开
     'cv-3',
     '打开后曲线计数器继续往后编',
   )
+})
+
+
+// ---------------------------------------------------------------------------
+// P216 注释对象：线性尺寸 / 文字 / 引线 / 标高
+// ---------------------------------------------------------------------------
+
+test('P216 创建四类注释：an- 前缀共用计数器，每次一条 undo，进入当前图层', () => {
+  const { service } = makeService()
+  const p1 = createPoint(service, [0, 0, 0])
+  const p2 = createPoint(service, [3, 4, 0])
+  const p3 = createPoint(service, [0, 0, 3])
+
+  const dimension = service.create({
+    kind: 'linear-dimension',
+    start: p1,
+    end: p2,
+    offset: [0, 0, 1],
+    precision: 2,
+  })
+  assert.equal(dimension.status, 200)
+  assert.equal(createdId(dimension), 'an-1')
+
+  const label = service.create({
+    kind: 'text',
+    position: p3,
+    text: '入口',
+    height: 0.5,
+    rotation: 0.3,
+  })
+  assert.equal(label.status, 200)
+  assert.equal(createdId(label), 'an-2')
+
+  const leader = service.create({
+    kind: 'leader',
+    points: [p1, p2, p3],
+    text: '详图 A',
+    height: 0.25,
+  })
+  assert.equal(leader.status, 200)
+  assert.equal(createdId(leader), 'an-3')
+
+  const level = service.create({
+    kind: 'level',
+    point: p3,
+    textOverride: '±0.000',
+    precision: 1,
+  })
+  assert.equal(level.status, 200)
+  assert.equal(createdId(level), 'an-4')
+
+  const document = documentOf(level)
+  assert.deepEqual(document.counters, {
+    point: 3,
+    curve: 0,
+    surface: 0,
+    mesh: 0,
+    annotation: 4,
+    layer: 1,
+  })
+  assert.equal(document.objects.filter((object) => object.kind === 'linear-dimension').length, 1)
+  assert.equal(document.objects.filter((object) => object.kind === 'text').length, 1)
+  assert.equal(document.objects.filter((object) => object.kind === 'leader').length, 1)
+  assert.equal(document.objects.filter((object) => object.kind === 'level').length, 1)
+
+  const dimensionDef = objectOf(document, 'an-1')
+  if (dimensionDef.kind !== 'linear-dimension') throw new Error('unreachable')
+  assert.deepEqual(dimensionDef.offset, [0, 0, 1])
+  assert.equal(dimensionDef.precision, 2)
+  assert.equal(dimensionDef.layerId, 'ly-1')
+  assert.equal(resolveAnnotation(document, dimensionDef)?.text, '5.00')
+
+  const history = historyOf(level)
+  assert.equal(history.depth, 7)
+  assert.equal(history.undoLabel, '创建标注')
+})
+
+test('P216 创建 400：缺字段/类型错/多余字段/未知 kind 都是形状错误且零写入', () => {
+  const { service } = makeService()
+  const p1 = createPoint(service, [0, 0, 0])
+  const before = service.state()
+
+  const cases: readonly [Record<string, unknown>, string][] = [
+    [{ kind: 'linear-dimension', start: p1, offset: [0, 0, 1] }, 'end'],
+    [{ kind: 'text', position: p1, height: 0.5 }, 'text'],
+    [{ kind: 'text', position: p1, text: 42, height: 0.5 }, 'text'],
+    [{ kind: 'text', position: p1, text: 'A', height: '0.5' }, 'height'],
+    [{ kind: 'leader', points: 'pt-1', text: 'A', height: 0.5 }, 'points'],
+    [{ kind: 'level', point: p1, precision: 'x' }, 'precision'],
+    [{ kind: 'linear-dimension', start: p1, end: p1, offset: [0, 0], }, 'offset'],
+    [{ kind: 'linear-dimension', start: p1, end: p1, offset: [0, 0, 1], radius: 1 }, 'radius'],
+  ]
+  for (const [body, field] of cases) {
+    const response = service.create(body)
+    assert.equal(response.status, 400, JSON.stringify(body))
+    assert.equal(errorOf(response).code, 'geo-invalid-parameter')
+    assert.equal(errorOf(response).field, field)
+  }
+
+  const unknownKind = service.create({ kind: 'dimension', start: p1, end: p1 })
+  assert.equal(unknownKind.status, 400)
+  assert.equal(errorOf(unknownKind).field, 'kind')
+
+  assert.deepEqual(documentOf(service.state()).objects, documentOf(before).objects)
+  assert.equal(historyOf(service.state()).depth, 1)
+})
+
+test('P216 创建 422：引用缺失/尺寸自测/文本越界/字高非正/精度越界由写闸门报 issue', () => {
+  const { service } = makeService()
+  const p1 = createPoint(service, [0, 0, 0])
+  const before = service.state()
+
+  const cases: readonly [Record<string, unknown>, string][] = [
+    [
+      { kind: 'linear-dimension', start: p1, end: 'pt-9', offset: [0, 0, 1] },
+      'geo-ref-missing',
+    ],
+    [
+      { kind: 'linear-dimension', start: p1, end: p1, offset: [0, 0, 1] },
+      'geo-annotation-invalid',
+    ],
+    [{ kind: 'text', position: p1, text: '', height: 0.5 }, 'geo-annotation-invalid'],
+    [{ kind: 'text', position: p1, text: 'A', height: 0 }, 'geo-annotation-invalid'],
+    [{ kind: 'level', point: p1, precision: 7 }, 'geo-annotation-invalid'],
+    [{ kind: 'leader', points: [p1, p1], text: 'A', height: 0.5 }, 'geo-annotation-invalid'],
+  ]
+  for (const [body, code] of cases) {
+    const response = service.create(body)
+    assert.equal(response.status, 422, JSON.stringify(body))
+    assert.equal(errorOf(response).code, 'geo-invalid-document')
+    assert.ok(
+      errorOf(response).issues?.some((issue) => issue.code === code),
+      `${JSON.stringify(body)} 应带 ${code}`,
+    )
+  }
+
+  assert.deepEqual(documentOf(service.state()).objects, documentOf(before).objects)
+  assert.equal(historyOf(service.state()).depth, 1)
+})
+
+test('P216 更新四类注释：字段白名单内生效，尺寸/标高引用跟随，各一条 undo', () => {
+  const { service } = makeService()
+  const p1 = createPoint(service, [0, 0, 0])
+  const p2 = createPoint(service, [3, 4, 0])
+  const p3 = createPoint(service, [0, 0, 3])
+  const p4 = createPoint(service, [10, 10, 4])
+
+  service.create({ kind: 'linear-dimension', start: p1, end: p2, offset: [0, 0, 1] })
+  service.create({ kind: 'text', position: p3, text: '入口', height: 0.5 })
+  service.create({ kind: 'leader', points: [p1, p2], text: '详图', height: 0.25 })
+  service.create({ kind: 'level', point: p1 })
+
+  const dimension = service.update({
+    id: 'an-1',
+    patch: { end: p4, offset: [0, 0, 2], precision: 1 },
+  })
+  assert.equal(dimension.status, 200)
+  const dimensionDef = objectOf(documentOf(dimension), 'an-1')
+  if (dimensionDef.kind !== 'linear-dimension') throw new Error('unreachable')
+  assert.equal(dimensionDef.end, p4)
+  assert.deepEqual(dimensionDef.offset, [0, 0, 2])
+  assert.equal(dimensionDef.precision, 1)
+  assert.equal(resolveAnnotation(documentOf(dimension), dimensionDef)?.text, '14.7')
+  assert.equal(historyOf(dimension).undoLabel, '更新线性尺寸')
+
+  const label = service.update({
+    id: 'an-2',
+    patch: { position: p4, text: '主入口', height: 0.8, rotation: 0 },
+  })
+  assert.equal(label.status, 200)
+  const labelDef = objectOf(documentOf(label), 'an-2')
+  if (labelDef.kind !== 'text') throw new Error('unreachable')
+  assert.equal(labelDef.position, p4)
+  assert.equal(labelDef.text, '主入口')
+  assert.equal(labelDef.height, 0.8)
+  assert.equal(labelDef.rotation, 0)
+  assert.equal(historyOf(label).undoLabel, '更新文字')
+
+  const leader = service.update({
+    id: 'an-3',
+    patch: { points: [p1, p3, p4], text: '详图 B', height: 0.3 },
+  })
+  assert.equal(leader.status, 200)
+  const leaderDef = objectOf(documentOf(leader), 'an-3')
+  if (leaderDef.kind !== 'leader') throw new Error('unreachable')
+  assert.deepEqual(leaderDef.points, [p1, p3, p4])
+  assert.equal(leaderDef.text, '详图 B')
+  assert.equal(historyOf(leader).undoLabel, '更新引线')
+
+  const level = service.update({
+    id: 'an-4',
+    patch: { point: p3, textOverride: 'EL+3.000', precision: 0 },
+  })
+  assert.equal(level.status, 200)
+  const levelDef = objectOf(documentOf(level), 'an-4')
+  if (levelDef.kind !== 'level') throw new Error('unreachable')
+  assert.equal(levelDef.point, p3)
+  assert.equal(levelDef.textOverride, 'EL+3.000')
+  assert.equal(levelDef.precision, 0)
+  assert.equal(historyOf(level).undoLabel, '更新标高')
+})
+
+test('P216 更新 400/404/422：跨 kind 字段、未知 id、几何非法分别分档', () => {
+  const { service } = makeService()
+  const p1 = createPoint(service, [0, 0, 0])
+  const p2 = createPoint(service, [3, 4, 0])
+  service.create({ kind: 'linear-dimension', start: p1, end: p2, offset: [0, 0, 1] })
+  service.create({ kind: 'text', position: p1, text: 'A', height: 0.2 })
+  const before = service.state()
+
+  const crossKind = service.update({ id: 'an-1', patch: { position: p2 } })
+  assert.equal(crossKind.status, 400)
+  assert.equal(errorOf(crossKind).field, 'patch.position')
+
+  // 空补丁是语义错误（没有可更新字段），不是字段形状错误 → 422。
+  const emptyPatch = service.update({ id: 'an-1', patch: {} })
+  assert.equal(emptyPatch.status, 422)
+  assert.equal(errorOf(emptyPatch).code, 'geo-invalid-patch')
+
+  const unknown = service.update({ id: 'an-9', patch: { offset: [0, 0, 1] } })
+  assert.equal(unknown.status, 404)
+  assert.equal(errorOf(unknown).code, 'geo-not-found')
+
+  // 点对象的 patch 白名单里没有注释字段：HTTP 层按 400 拒绝，不会进入 store。
+  const wrongKindField = service.update({ id: p1, patch: { text: 'A' } })
+  assert.equal(wrongKindField.status, 400)
+  assert.equal(errorOf(wrongKindField).field, 'patch.text')
+
+  // offset 的 NaN/长度错是 HTTP 形状错误（400），不是文档校验。
+  const badOffsetShape = service.update({ id: 'an-1', patch: { offset: [0, 0, Number.NaN] } })
+  assert.equal(badOffsetShape.status, 400)
+
+  for (const [id, patch, code] of [
+    ['an-1', { start: p1, end: p1 }, 'geo-annotation-invalid'],
+    ['an-1', { precision: 8 }, 'geo-annotation-invalid'],
+    ['an-2', { height: 0 }, 'geo-annotation-invalid'],
+    ['an-2', { text: '' }, 'geo-annotation-invalid'],
+  ] as const) {
+    const response = service.update({ id, patch })
+    assert.equal(response.status, 422, `${id} ${JSON.stringify(patch)}`)
+    assert.equal(errorOf(response).code, 'geo-invalid-document')
+    assert.ok(errorOf(response).issues?.some((issue) => issue.code === code))
+  }
+
+  assert.deepEqual(documentOf(service.state()).objects, documentOf(before).objects)
+  assert.equal(historyOf(service.state()).depth, 4)
+})
+
+test('P216 删除：被注释引用的点 409 带 referrers；force 级联一次 undo', () => {
+  const { service } = makeService()
+  const p1 = createPoint(service, [0, 0, 0])
+  const p2 = createPoint(service, [3, 4, 0])
+  service.create({ kind: 'linear-dimension', start: p1, end: p2, offset: [0, 0, 1] })
+  service.create({ kind: 'leader', points: [p1, p2], text: 'A', height: 0.2 })
+
+  const blocked = service.remove({ id: p1 })
+  assert.equal(blocked.status, 409)
+  assert.equal(errorOf(blocked).code, 'geo-in-use')
+  assert.deepEqual(
+    errorOf(blocked).referrers?.map((referrer) => referrer.id).sort(),
+    ['an-1', 'an-2'],
+  )
+
+  const deleted = service.remove({ id: p1, force: true })
+  assert.equal(deleted.status, 200)
+  assert.deepEqual(
+    (deleted.body['deleted'] as readonly string[]).slice().sort(),
+    ['an-1', 'an-2', p1].sort(),
+  )
+  const remaining = documentOf(deleted).objects.map((object) => object.id)
+  assert.deepEqual(remaining, [p2])
+})
+
+test('P216 批量创建/更新注释：各只有一条 undo，任一条非法整批零写入', () => {
+  const { service } = makeService()
+  const p1 = createPoint(service, [0, 0, 0])
+  const p2 = createPoint(service, [3, 4, 0])
+
+  const batch = service.createBatch({
+    objects: [
+      { kind: 'linear-dimension', start: p1, end: p2, offset: [0, 0, 1] },
+      { kind: 'text', position: p2, text: '入口', height: 0.5 },
+    ],
+  })
+  assert.equal(batch.status, 200)
+  assert.deepEqual(batch.body['ids'], ['an-1', 'an-2'])
+  const batchHistory = historyOf(batch)
+  assert.equal(batchHistory.depth, 3)
+  assert.equal(batchHistory.undoLabel, '批量创建几何对象')
+
+  const updates = service.updateBatch({
+    patches: [
+      { id: 'an-1', patch: { offset: [0, 0, 2] } },
+      { id: 'an-2', patch: { text: '主入口' } },
+    ],
+  })
+  assert.equal(updates.status, 200)
+  assert.equal(historyOf(updates).depth, 4)
+  const dimensionDef = objectOf(documentOf(updates), 'an-1')
+  if (dimensionDef.kind !== 'linear-dimension') throw new Error('unreachable')
+  assert.deepEqual(dimensionDef.offset, [0, 0, 2])
+
+  const before = JSON.stringify(documentOf(updates))
+  const depth = historyOf(updates).depth
+  const badBatch = service.updateBatch({
+    patches: [
+      { id: 'an-1', patch: { offset: [0, 0, 3] } },
+      { id: 'an-2', patch: { height: 0 } },
+    ],
+  })
+  assert.equal(badBatch.status, 422)
+  assert.equal(JSON.stringify(documentOf(service.state())), before)
+  assert.equal(historyOf(service.state()).depth, depth)
+})
+
+test('P216 脚本事务：一次 create 注释 + update 已有注释，一条 undo', () => {
+  const { service } = makeService()
+  const p1 = createPoint(service, [0, 0, 0])
+  const p2 = createPoint(service, [3, 4, 0])
+  service.create({ kind: 'linear-dimension', start: p1, end: p2, offset: [0, 0, 1] })
+
+  const result = service.script({
+    actions: [
+      { op: 'create', objects: [{ kind: 'text', position: p1, text: 'A', height: 0.5 }] },
+      {
+        op: 'update',
+        patches: [{ id: 'an-1', patch: { precision: 1, offset: [0, 0, 2] } }],
+      },
+    ],
+  })
+  assert.equal(result.status, 200)
+  assert.deepEqual(result.body['ids'], ['an-2'])
+  assert.equal(historyOf(result).depth, 4)
+  assert.equal(historyOf(result).undoLabel, '运行几何脚本')
+  const dimensionDef = objectOf(documentOf(result), 'an-1')
+  if (dimensionDef.kind !== 'linear-dimension') throw new Error('unreachable')
+  assert.equal(dimensionDef.precision, 1)
+  assert.deepEqual(dimensionDef.offset, [0, 0, 2])
+})
+
+test('P216 保存/打开与老文档：注释与计数器往返稳定，缺计数打开补 0', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'p169-geo-api-'))
+  tempDirs.push(dir)
+  const service = createGeoService({ dataDir: dir })
+  const p1 = createPoint(service, [0, 0, 0])
+  const p2 = createPoint(service, [3, 4, 0])
+  service.create({ kind: 'linear-dimension', start: p1, end: p2, offset: [0, 0, 1] })
+  service.create({ kind: 'text', position: p2, text: '入口', height: 0.5 })
+
+  const saved = service.save()
+  assert.equal(saved.status, 200)
+  const path = join(dir, GEO_DOCUMENT_FILENAME)
+  const reopened = createGeoService({ dataDir: dir }).open()
+  assert.equal(reopened.status, 200)
+  assert.equal(historyOf(reopened).depth, 0)
+  assert.equal(documentOf(reopened).counters.annotation, 2)
+
+  // 模拟 P216 之前的 v2 文档（不可能有注释对象）：删掉注释与 counters.annotation，
+  // 打开时计数补 0，新建注释从 an-1 起编。
+  const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
+  const counters = { ...(raw['counters'] as Record<string, number>) }
+  delete counters['annotation']
+  const oldObjects = (raw['objects'] as readonly Record<string, unknown>[]).filter((object) =>
+    String(object['id']).startsWith('pt-'),
+  )
+  writeFileSync(
+    path,
+    JSON.stringify({ ...raw, counters, objects: oldObjects }),
+    'utf8',
+  )
+
+  const oldService = createGeoService({ dataDir: dir })
+  const opened = oldService.open()
+  assert.equal(opened.status, 200)
+  assert.equal(documentOf(opened).counters.annotation, 0)
+  const created = oldService.create({
+    kind: 'text',
+    position: p1,
+    text: '新注释',
+    height: 0.2,
+  })
+  assert.equal(created.status, 200)
+  assert.equal(createdId(created), 'an-1')
 })
