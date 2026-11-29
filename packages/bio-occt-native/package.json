@@ -2,7 +2,7 @@
   "name": "@zhuoju36/bio-occt-native",
   "version": "0.1.0",
   "private": true,
-  "description": "原生 OCCT sidecar 的 Node 客户端与线协议（K2）：启动/握手/session/最小几何，与 bio-solid 契约解耦",
+  "description": "原生 OCCT sidecar 的 Node 客户端与线协议（K2/K3）：启动/握手/session/最小几何，以及控制网/未修剪面的最小 SolidKernel 适配",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
