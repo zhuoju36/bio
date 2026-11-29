@@ -13,37 +13,62 @@ Copyright (c) 2026 bio contributors
 第三方组件
 --------------------------------------------------------------------------------
 
-本仓库的**代码**不包含任何第三方源码；下列组件在运行时作为独立依赖使用，
-其著作权归各自作者所有。
+本仓库的**代码**不包含任何第三方源码，也不包含任何第三方二进制：
+下列组件在运行时作为独立依赖使用（装在 node_modules，不入库），
+其著作权归各自作者所有。版本以 pnpm-lock.yaml 为准；逐项分发义务与注意
+事项见 THIRD_PARTY_LICENSES.md。
 
-  web-ifc                 MPL-2.0        https://github.com/ThatOpen/engine_web-ifc
-  ifcopenshell            LGPL-3.0-or-later   https://github.com/IfcOpenShell/IfcOpenShell
-  three                   MIT            https://github.com/mrdoob/three.js
-  @thatopen/components     MIT            https://github.com/ThatOpen/engine_components
-  @thatopen/fragments      MIT            https://github.com/ThatOpen/engine_fragment
-  @babylonjs/core          Apache-2.0     https://github.com/BabylonJS/Babylon.js
-  manifold-3d              Apache-2.0     https://github.com/elalish/manifold
-  meshoptimizer            MIT            https://github.com/zeux/meshoptimizer
-  earcut                   ISC            https://github.com/mapbox/earcut
+  组件                     版本          许可证          上游
+  cordis                   4.0.0-rc.13   MIT            https://github.com/cordiverse/cordis
+  @cordisjs/plugin-loader  1.0.0-rc.9    MIT            https://github.com/cordiverse/cordis
+  three                    0.187.0        MIT            https://github.com/mrdoob/three.js
+  manifold-3d              3.5.5          Apache-2.0     https://github.com/elalish/manifold
+  meshoptimizer            1.3.0          MIT            https://github.com/zeux/meshoptimizer
+  rhino3dm                 8.35.0         MIT            https://github.com/mcneel/rhino3dm
+  opencascade.js           1.1.1          LGPL-2.1-only  https://github.com/donalffons/opencascade.js
+  （含 OpenCascade Technology OCCT V7_4_0p1，LGPL-2.1 + 上游附例外条款）
 
-插件运行时：
+  用法与位置：
 
-  cordis                  MIT            https://github.com/cordiverse/cordis
-  @cordisjs/plugin-loader MIT            https://github.com/cordiverse/cordis
+  cordis / @cordisjs/plugin-loader  插件运行时：bio-host、bio-sdk 的直接依赖，
+                                    各 bio-plugin-* 的 peerDependency
+  three                             examples/bio-demo-web 的三维视口
+  manifold-3d / meshoptimizer       bio-mesh-manifold：wasm 网格布尔与减面
+  rhino3dm                          bio-3dm：3dm 读写（wasm）
+  opencascade.js                    examples/bio-demo-web：OCCT wasm 实体内核
 
 > cordis 尚处 4.0.0-rc 阶段，上游明示 API 可能变动。
 > 本平台以适配层隔离该风险，详见 docs/adr/0002-cordis-adapter-layer.md。
 
-有限元内核 femrs 为本组织维护的独立项目，
-依据 MIT 分发（见 ../femrs/LICENSE），与 OpenSees 无代码继承关系。
+> **LGPL 提醒**：opencascade.js / OCCT 是 LGPL-2.1（附 OCCT 例外条款），
+> 不是 MIT。本仓库不分发其二进制；一旦分发含它的产物（例如打包
+> examples/bio-demo-web），必须随附许可证全文、保持 wasm 可替换并指明源码
+> 获取方式——见 THIRD_PARTY_LICENSES.md §4。
+
+**审计确认未使用**（旧清单误列，已移除；详见 THIRD_PARTY_LICENSES.md §2）：
+web-ifc、ifcopenshell、@thatopen/components、@thatopen/fragments、
+@babylonjs/core、earcut。清单以 package.json 与 pnpm-lock.yaml 的实际内容为
+唯一依据。
+
+**计划中、尚未接入**：libfive（MPL-2.0）在架构讨论中被列为未来的几何内核
+候选，当前仓库没有任何代码或依赖引用它。接入时必须补进本清单，并履行
+MPL-2.0 的文件级义务（见 THIRD_PARTY_LICENSES.md §8）。
+
+有限元内核 femrs 与图纸内核 draft-rs 为本组织维护的**独立仓库**（../femrs、
+../draft-rs），均依据 MIT 分发（见各自仓库的 LICENSE），与本平台无第三方
+代码继承关系，也不随本仓库发布；运行时按独立产物引入。
 
 --------------------------------------------------------------------------------
 标准化内容
 --------------------------------------------------------------------------------
 
 本仓库**不包含**任何标准、规范或技术法规的文本。
-规范性文件（如 GB、GB/T、JGJ、CJJ）可能受著作权保护，
-其内容由用户自行获取与使用，详见 docs/ids-profile-guide.md。
+
+规范插件（bio-plugin-norm-cn / bio-plugin-library-cn）里只有验算所需的
+**数值与判据口径**（限值分母、材料强度设计值、常用弹性模量、名义截面尺寸），
+并标注了出处条文号与版本；没有条文正文、表头、前言或表格版式。规范性文件
+（如 GB、GB/T、JGJ、CJJ）可能受著作权保护，其全文由用户自行获取与使用，
+详见 docs/ids-profile-guide.md 与 docs/legal/standards-data.md。
 
 --------------------------------------------------------------------------------
 第三方商标
