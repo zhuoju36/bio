@@ -200,6 +200,7 @@ test('空文档：绘制数据全空、包围盒 null、对象数 0', () => {
   assert.deepEqual(data.annotations, [])
   assert.deepEqual(data.surfaces, [])
   assert.deepEqual(data.meshes, [])
+  assert.deepEqual(data.blocks, [])
   assert.equal(collectBounds(EMPTY_DOCUMENT), null)
   assert.equal(objectCount(EMPTY_DOCUMENT), 0)
   assert.deepEqual(groupObjects(EMPTY_DOCUMENT), {
@@ -218,6 +219,7 @@ test('空文档：绘制数据全空、包围盒 null、对象数 0', () => {
     annotations: [],
     surfaces: [],
     meshes: [],
+    blocks: [],
   })
   assert.equal(objectCount(undefined), 0)
   // 非法采样输入返回空，而不是 NaN 点。

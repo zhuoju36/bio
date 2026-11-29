@@ -4,7 +4,7 @@
  * 钉住 P213 的核心契约：
  *  - 10 个标签页的顺序（文件 → 编辑 → 视图 → 曲线 → 曲面 → 实体 → 网格 →
  *    注释 → 变换 → 工具），「注释」页（P217）有 4 组 7 条命令、不再空态；
- *  - 134 条命令（131 条 CAD + 3 条宿主）全局唯一，每条只出现在一个组；
+ *  - 138 条命令（135 条 CAD + 3 条宿主）全局唯一，每条只出现在一个组；
  *  - 每个页签的分组标题与组顺序；
  *  - 布局覆盖后命令表不再有 `model` 页；
  *  - 漏命令/多命令/宿主命令误注册都会抛错（不会静默丢按钮）。
@@ -15,6 +15,7 @@ import { test } from 'node:test'
 
 import { createCad3dCommands } from '../commands.js'
 import { createGeoAnnotationCommands } from '../geo-annotation-commands.js'
+import { createGeoBlockCommands } from '../geo-block-commands.js'
 import {
   createGeoCommands,
   createGeoLayerCommands,
@@ -83,6 +84,7 @@ function cadCommands() {
       getControlPoints: () => ({}),
     }),
     ...createGeoAnnotationCommands(base),
+    ...createGeoBlockCommands(base),
   ]
 }
 
@@ -162,23 +164,23 @@ test('布局：10 个页签，顺序固定，注释页有 4 组 7 命令且无�
 })
 
 test('布局：132 条命令全局唯一，每条只属于一个组', () => {
-  assert.equal(RIBBON_COMMAND_COUNT, 134)
+  assert.equal(RIBBON_COMMAND_COUNT, 138)
   const ids = [...RIBBON_LAYOUT.keys()]
-  assert.equal(new Set(ids).size, 134)
+  assert.equal(new Set(ids).size, 138)
   for (const [id, entry] of RIBBON_LAYOUT) {
     assert.equal(typeof entry.tab, 'string', id)
     assert.equal(typeof entry.group, 'string', id)
     assert.equal(typeof entry.groupLabel, 'string', id)
     assert.ok(Number.isFinite(entry.order), id)
   }
-  // CAD 插件实际注册 131 条；其余 3 条是宿主（文件/系统组）命令。
+  // CAD 插件实际注册 135 条；其余 3 条是宿主（文件/系统组）命令。
   const host = ids.filter((id) => RIBBON_LAYOUT.get(id)?.host === true)
   assert.deepEqual(host.sort(), [
     'bio.file.new-project',
     'bio.file.settings',
     'bio.profile.switch',
   ])
-  assert.equal(ids.length - host.length, 131)
+  assert.equal(ids.length - host.length, 135)
 })
 
 test('布局：每页分组标题与顺序符合产品定义', () => {
@@ -193,6 +195,7 @@ test('布局：每页分组标题与顺序符合产品定义', () => {
       ['剪贴板', 'cad3d-clipboard'],
       ['修改', 'cad3d-modify'],
       ['编组', 'cad3d-group'],
+      ['块', 'cad3d-block'],
       ['历史', 'cad3d-history'],
       ['控制点', 'cad3d-controlpoints'],
       ['捕捉', 'cad3d-snap'],
@@ -290,6 +293,12 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
       'cad3d.edit.group',
       'cad3d.edit.ungroup',
       'cad3d.edit.select-group',
+    ],
+    'edit/cad3d-block': [
+      'cad3d.block.create',
+      'cad3d.block.insert',
+      'cad3d.block.explode',
+      'cad3d.block.edit',
     ],
     'edit/cad3d-history': ['cad3d.geo.undo', 'cad3d.geo.redo'],
     'edit/cad3d-controlpoints': [
@@ -435,19 +444,19 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
   }
   assert.deepEqual(Object.fromEntries(actual), expected)
 
-  // 所有命令恰好一次：按组值求和 = 134。
+  // 所有命令恰好一次：按组值求和 = 138。
   const all = Object.values(expected).flat()
-  assert.equal(all.length, 134)
-  assert.equal(new Set(all).size, 134)
+  assert.equal(all.length, 138)
+  assert.equal(new Set(all).size, 138)
 })
 
-test('布局覆盖：131 条 CAD 命令全部换到新页签，model 页不再出现', () => {
+test('布局覆盖：135 条 CAD 命令全部换到新页签，model 页不再出现', () => {
   const commands = cadCommands()
-  assert.equal(commands.length, 131)
-  assert.equal(new Set(commands.map((command) => command.id)).size, 131)
+  assert.equal(commands.length, 135)
+  assert.equal(new Set(commands.map((command) => command.id)).size, 135)
 
   const laidOut = applyCadRibbonLayout(commands)
-  assert.equal(laidOut.length, 131)
+  assert.equal(laidOut.length, 135)
   assert.deepEqual(
     laidOut.map((command) => command.id),
     commands.map((command) => command.id),

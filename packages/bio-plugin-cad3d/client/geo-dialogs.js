@@ -93,6 +93,11 @@ export const GEO_CIRCLE_DIALOG_ID = 'bio-plugin-cad3d.geo.circle'
 export const GEO_ELLIPSE_DIALOG_ID = 'bio-plugin-cad3d.geo.ellipse'
 
 /** 注释四个对话框的稳定 id（P217；创建与编辑共用一个窗口）。 */
+/** 块（P241）：创建定义 / 插入实例 / 编辑实例变换。 */
+export const GEO_BLOCK_CREATE_DIALOG_ID = 'bio-plugin-cad3d.block.create'
+export const GEO_BLOCK_INSERT_DIALOG_ID = 'bio-plugin-cad3d.block.insert'
+export const GEO_BLOCK_EDIT_DIALOG_ID = 'bio-plugin-cad3d.block.edit'
+
 export const GEO_ANNOTATION_DIALOG_IDS = Object.freeze({
   dimension: 'bio-plugin-cad3d.geo.annotation-dimension',
   text: 'bio-plugin-cad3d.geo.annotation-text',
@@ -5172,6 +5177,325 @@ export function openAnnotationLevelDialog(api, options = {}) {
     actionText: editing ? '更新标高' : '创建标高',
     submitText: editing ? '保存' : '创建',
     busyText: editing ? '保存中…' : '创建中…',
+  })
+  return { ok: true, opened: true }
+}
+
+
+/* ─────────────────────────── 块（P241） ─────────────────────────── */
+
+/** 块名：与文档契约一致（1–64 字符、无控制字符）。 */
+function isValidBlockName(name) {
+  return (
+    typeof name === 'string' &&
+    name.trim().length > 0 &&
+    name.trim().length <= 64 &&
+    !/[\u0000-\u001f\u007f]/.test(name)
+  )
+}
+
+/** 弧度 ← 角度；对话框给工程角度，文档层统一存弧度。 */
+function degreesToRadians(degrees) {
+  return (degrees * Math.PI) / 180
+}
+
+/** 角度 → 弧度字符串（预填用，避免 90 变成 1.570796…）。 */
+function radiansToDegreesText(radians) {
+  const degrees = (radians * 180) / Math.PI
+  return String(Number(degrees.toFixed(6)))
+}
+
+/** 单选下拉：值本身就是字符串，不要走数字解析。 */
+function parseBlockSelect(text) {
+  return typeof text === 'string' && text !== '' ? text : undefined
+}
+
+/**
+ * 打开「创建块」对话框：选中几何 → 命名 → 保留原对象 / 替换为实例。
+ *
+ * 替换语义：同一脚本事务里创建定义 + 实例并删除原对象（一条 undo），
+ * 实例插入点取 [0,0,0]、局部坐标与模型坐标重合，因此替换前后画面不跳。
+ *
+ * @param {object} api
+ * @param {{
+ *   session: object,
+ *   objectCount: number,
+ *   selectionText?: string,
+ *   suggestedName?: string,
+ *   perform: (values:{name:string, replace:boolean}) => Promise<object>,
+ *   onSuccess?: (result:object) => void,
+ * }} options
+ */
+export function openBlockCreateDialog(api, options = {}) {
+  if (typeof options.perform !== 'function') {
+    const message = '创建块对话框缺少提交动作。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const objectCount = Number.isFinite(options.objectCount) ? options.objectCount : 0
+  if (objectCount <= 0) {
+    const message = '先选择要做成块的几何对象。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const suggestedName =
+    typeof options.suggestedName === 'string' && options.suggestedName.trim() !== ''
+      ? options.suggestedName.trim()
+      : '块1'
+  const shell = openDialogShell(api, {
+    id: GEO_BLOCK_CREATE_DIALOG_ID,
+    title: '创建块',
+    description: `把选中的 ${objectCount} 个对象复制成块定义；定义不占模型空间，插入实例后才显示。`,
+    dialogKind: 'block-create',
+    actionText: '创建块',
+    hintText: `${options.selectionText ?? `当前选择 ${objectCount} 个对象`}。名称 1–64 字符；替换会删除原对象但保留当前画面。`,
+    fields: [
+      { key: 'name', label: '块名', param: 'name', value: suggestedName, inputMode: 'text' },
+      {
+        key: 'mode',
+        label: '原对象',
+        param: 'mode',
+        control: 'select',
+        value: 'keep',
+        options: [
+          { value: 'keep', label: '保留原对象' },
+          { value: 'replace', label: '替换为块实例（删除原对象）' },
+        ],
+      },
+    ],
+    submitText: '创建',
+    busyText: '创建中…',
+    session: options.session,
+    requireMethod: 'script',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'name',
+        label: '块名',
+        parse: (text) => (typeof text === 'string' ? text.trim() : ''),
+        hint: '1–64 字符',
+      },
+      { key: 'mode', label: '原对象', parse: parseBlockSelect },
+    ],
+    validate: (values) => {
+      if (!isValidBlockName(values.name)) {
+        return { message: '块名必须是 1–64 字符、非空且不含控制字符。', index: 0 }
+      }
+      if (values.mode !== 'keep' && values.mode !== 'replace') {
+        return { message: '请选择保留原对象或替换为块实例。', index: 1 }
+      }
+      return null
+    },
+    perform: (values) =>
+      options.perform({
+        name: values.name.trim(),
+        replace: values.mode === 'replace',
+      }),
+    onSuccess: (result) => {
+      options.onSuccess?.(result)
+      const name = result?.name ?? ''
+      api.notify?.(
+        result?.replaced === true
+          ? `已创建块「${name}」并替换为实例 ${result?.instanceId ?? ''}（一条 undo）。`
+          : `已创建块「${name}」${result?.definitionId === undefined ? '' : `（${result.definitionId}）`}，原对象保留。`,
+        'info',
+      )
+    },
+    actionText: '创建块',
+    submitText: '创建',
+    busyText: '创建中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「插入块」对话框：选定义、插入点、旋转角（度）、等比缩放。
+ *
+ * @param {object} api
+ * @param {{
+ *   session: object,
+ *   definitions: Array<{id:string,name:string,label?:string}>,
+ *   initialDefinitionId?: string,
+ *   insert?: number[],
+ *   perform: (values:{definitionId:string,insert:number[],rotation:number,scale:number[]}) => Promise<object>,
+ *   onSuccess?: (result:object) => void,
+ * }} options
+ */
+export function openBlockInsertDialog(api, options = {}) {
+  if (typeof options.perform !== 'function') {
+    const message = '插入块对话框缺少提交动作。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const definitions = Array.isArray(options.definitions) ? options.definitions : []
+  if (definitions.length === 0) {
+    const message = '文档里还没有块定义；先用「创建块…」建立一个。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const wanted = typeof options.initialDefinitionId === 'string' ? options.initialDefinitionId : ''
+  const initial = definitions.find((definition) => definition.id === wanted) ?? definitions[0]
+  const insert = Array.isArray(options.insert) ? options.insert : [0, 0, 0]
+  const shell = openDialogShell(api, {
+    id: GEO_BLOCK_INSERT_DIALOG_ID,
+    title: '插入块',
+    description: '选择块定义并给出插入点/旋转角/缩放；一次插入 = 一条 undo。',
+    dialogKind: 'block-insert',
+    actionText: '插入块',
+    hintText: '插入点单位 m；旋转角单位为度（文档存弧度）；缩放必须 > 0，等比缩放才能炸开。',
+    fields: [
+      {
+        key: 'definitionId',
+        label: '块定义',
+        param: 'definitionId',
+        control: 'select',
+        value: initial?.id,
+        options: definitions.map((definition) => ({
+          value: definition.id,
+          label: definition.label ?? `${definition.name}（${definition.id}）`,
+        })),
+      },
+      { key: 'x', label: '插入点 X', param: 'insertX', value: formatPlainNumber(insert[0]) },
+      { key: 'y', label: '插入点 Y', param: 'insertY', value: formatPlainNumber(insert[1]) },
+      { key: 'z', label: '插入点 Z', param: 'insertZ', value: formatPlainNumber(insert[2]) },
+      { key: 'rotation', label: '旋转角（°）', param: 'rotation', value: '0' },
+      { key: 'scale', label: '缩放', param: 'scale', value: '1' },
+    ],
+    submitText: '插入',
+    busyText: '插入中…',
+    session: options.session,
+    requireMethod: 'create',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      { key: 'definitionId', label: '块定义', parse: parseBlockSelect },
+      { key: 'x', label: '插入点 X', parse: parseCoordinate, hint: '米' },
+      { key: 'y', label: '插入点 Y', parse: parseCoordinate, hint: '米' },
+      { key: 'z', label: '插入点 Z', parse: parseCoordinate, hint: '米' },
+      { key: 'rotation', label: '旋转角', parse: parseCoordinate, hint: '度' },
+      { key: 'scale', label: '缩放', parse: parsePositiveLength, hint: '> 0' },
+    ],
+    validate: (values) => {
+      if (!definitions.some((definition) => definition.id === values.definitionId)) {
+        return { message: '请选择一个存在的块定义。', index: 0 }
+      }
+      if (!(values.scale > 0)) {
+        return { message: '缩放必须是大于 0 的有限数。', index: 5 }
+      }
+      return null
+    },
+    perform: (values) =>
+      options.perform({
+        definitionId: values.definitionId,
+        insert: [values.x, values.y, values.z],
+        rotation: degreesToRadians(values.rotation),
+        scale: [values.scale, values.scale, values.scale],
+      }),
+    onSuccess: (result) => {
+      options.onSuccess?.(result)
+      api.notify?.(`已插入块实例 ${result?.id ?? ''}。`, 'info')
+    },
+    actionText: '插入块',
+    submitText: '插入',
+    busyText: '插入中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「块实例变换」对话框：编辑插入点 / 旋转角 / 局部三轴缩放。
+ *
+ * 内部几何只读：这里只写实例的 `insert/rotation/scale`，一条 update = 一条 undo。
+ *
+ * @param {object} api
+ * @param {{
+ *   session: object,
+ *   instance: object,
+ *   definitionName?: string,
+ *   perform: (values:{insert:number[],rotation:number,scale:number[]}) => Promise<object>,
+ *   onSuccess?: (result:object)=>void,
+ * }} options
+ */
+export function openBlockEditDialog(api, options = {}) {
+  if (typeof options.perform !== 'function') {
+    const message = '块实例变换对话框缺少提交动作。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const instance = options.instance
+  if (instance === null || typeof instance !== 'object') {
+    const message = '先选择一个块实例。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const insert = Array.isArray(instance.insert) ? instance.insert : [0, 0, 0]
+  const scale = Array.isArray(instance.scale) ? instance.scale : [1, 1, 1]
+  const rotation = Number.isFinite(instance.rotation) ? instance.rotation : 0
+  const shell = openDialogShell(api, {
+    id: GEO_BLOCK_EDIT_DIALOG_ID,
+    title: '块实例变换',
+    description: `编辑 ${instance.id}${options.definitionName === undefined ? '' : `（${options.definitionName}）`} 的插入点/旋转/缩放。`,
+    dialogKind: 'block-edit',
+    actionText: '变换块实例',
+    hintText: '只改实例变换，定义内部几何不变；旋转绕世界 Z 轴，倾斜/剪切没有文档字段。',
+    fields: [
+      { key: 'x', label: '插入点 X', param: 'insertX', value: formatPlainNumber(insert[0]) },
+      { key: 'y', label: '插入点 Y', param: 'insertY', value: formatPlainNumber(insert[1]) },
+      { key: 'z', label: '插入点 Z', param: 'insertZ', value: formatPlainNumber(insert[2]) },
+      {
+        key: 'rotation',
+        label: '旋转角（°）',
+        param: 'rotation',
+        value: radiansToDegreesText(rotation),
+      },
+      { key: 'scaleX', label: '缩放 X', param: 'scaleX', value: formatPlainNumber(scale[0]) },
+      { key: 'scaleY', label: '缩放 Y', param: 'scaleY', value: formatPlainNumber(scale[1]) },
+      { key: 'scaleZ', label: '缩放 Z', param: 'scaleZ', value: formatPlainNumber(scale[2]) },
+    ],
+    submitText: '保存',
+    busyText: '保存中…',
+    session: options.session,
+    requireMethod: 'update',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      { key: 'x', label: '插入点 X', parse: parseCoordinate, hint: '米' },
+      { key: 'y', label: '插入点 Y', parse: parseCoordinate, hint: '米' },
+      { key: 'z', label: '插入点 Z', parse: parseCoordinate, hint: '米' },
+      { key: 'rotation', label: '旋转角', parse: parseCoordinate, hint: '度' },
+      { key: 'scaleX', label: '缩放 X', parse: parsePositiveLength, hint: '> 0' },
+      { key: 'scaleY', label: '缩放 Y', parse: parsePositiveLength, hint: '> 0' },
+      { key: 'scaleZ', label: '缩放 Z', parse: parsePositiveLength, hint: '> 0' },
+    ],
+    validate: (values) => {
+      if (!(values.scaleX > 0 && values.scaleY > 0 && values.scaleZ > 0)) {
+        return { message: '缩放三个分量都必须大于 0。', index: 4 }
+      }
+      return null
+    },
+    perform: (values) =>
+      options.perform({
+        insert: [values.x, values.y, values.z],
+        rotation: degreesToRadians(values.rotation),
+        scale: [values.scaleX, values.scaleY, values.scaleZ],
+      }),
+    onSuccess: (result) => {
+      options.onSuccess?.(result)
+      api.notify?.(`已更新块实例 ${instance.id} 的变换。`, 'info')
+    },
+    actionText: '变换块实例',
+    submitText: '保存',
+    busyText: '保存中…',
   })
   return { ok: true, opened: true }
 }

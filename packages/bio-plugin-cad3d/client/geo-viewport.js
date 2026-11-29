@@ -371,6 +371,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   /** 世界字高的标签：缩放时只做 10 px 下限兜底。 */
   let worldLabels = []
   let annotationRenderInfo = { count: 0, ids: [], labels: [], segments: [] }
+  /** 块实例渲染摘要（P241）：实例数/图元数；验收确认块几何真的进了绘制层。 */
+  let blockRenderInfo = { count: 0, ids: [], primitives: 0, warnings: [] }
 
   /** 取/建一张白色文字纹理（材质 color 负责着色，纹理只画白字）。 */
   function annotationLabelTexture(text) {
@@ -1055,6 +1057,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     autoLabels = []
     worldLabels = []
     annotationRenderInfo = { count: 0, ids: [], labels: [], segments: [] }
+    blockRenderInfo = { count: 0, ids: [], primitives: 0, warnings: [] }
     disposeSubHighlight()
     disposeGumball()
   }
@@ -1480,9 +1483,10 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     const object = new THREE.Mesh(geometry, material)
     object.renderOrder = 0
     object.userData.geoId = definition.id
-    object.userData.geoKind = 'mesh'
+    // 块内的网格图元仍归属整个实例：子对象模式不能把它当成可编辑网格。
+    object.userData.geoKind = definition.block === true ? 'block-instance' : 'mesh'
     // 子对象面选择要从三角形序号取顶点：保存解码后的扁平数组（不复制）。
-    meshGeometryById.set(definition.id, { positions, indices })
+    if (definition.block !== true) meshGeometryById.set(definition.id, { positions, indices })
     track(geometry, material)
     root.add(object)
     pickables.push(object)
@@ -1556,6 +1560,89 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     registerObject(definition.id, outline)
   }
 
+  /**
+   * 块实例的一个展开图元 → 覆盖层对象。
+   *
+   * 所有图元都注册在**实例 id** 上：点选/框选/高亮只认整块，内部局部对象
+   * 没有独立 id，也就没有“直接编辑内部”的入口。图元的 `kind` 保留原类型，
+   * 以便拾取优先级与射线阈值（点/线/面/网格）按真实几何工作。
+   */
+  function addBlockPrimitive(block, primitive, selected) {
+    const base = {
+      id: block.id,
+      kind: primitive.kind,
+      locked: block.locked === true,
+      ...(block.color === undefined ? {} : { color: block.color }),
+    }
+    if (primitive.kind === 'point') {
+      addPoint({ ...base, position: primitive.position }, selected)
+      return
+    }
+    if (primitive.kind === 'mesh') {
+      addMesh(
+        {
+          ...base,
+          block: true,
+          positions: primitive.positions,
+          indices: primitive.indices,
+          vertexCount: primitive.vertexCount,
+          triangleCount: primitive.triangleCount,
+        },
+        selected,
+      )
+      return
+    }
+    if (primitive.kind === 'planar-surface') {
+      addSurface(
+        { ...base, corners: primitive.corners, triangles: primitive.triangles, area: primitive.area },
+        selected,
+      )
+      return
+    }
+    if (primitive.kind === 'block-instance') return
+    if (primitive.segments !== undefined && primitive.kind !== 'point') {
+      if (primitive.label !== undefined) {
+        // 块内注释：线段 + 标签都画；标签用屏幕像素字高，不随块缩放失真。
+        addAnnotation(
+          { ...base, segments: primitive.segments, label: primitive.label, name: block.name },
+          selected,
+        )
+        return
+      }
+      addCurve(
+        {
+          ...base,
+          segments: primitive.segments,
+          closed: primitive.closed === true,
+          length: primitive.length,
+        },
+        selected,
+      )
+    }
+  }
+
+  /** 块实例图元按“面/网格先画、线/点/注释后画”的顺序进覆盖层。 */
+  function renderBlocks(blocks, isSelected) {
+    for (const block of blocks) {
+      if (!block.visible) continue
+      blockRenderInfo.count += 1
+      blockRenderInfo.ids.push(block.id)
+      if (Array.isArray(block.warnings)) blockRenderInfo.warnings.push(...block.warnings)
+      const ordered = [
+        ...block.primitives.filter(
+          (primitive) => primitive.kind === 'mesh' || primitive.kind === 'planar-surface',
+        ),
+        ...block.primitives.filter(
+          (primitive) => primitive.kind !== 'mesh' && primitive.kind !== 'planar-surface',
+        ),
+      ]
+      for (const primitive of ordered) {
+        addBlockPrimitive(block, primitive, isSelected(block))
+        blockRenderInfo.primitives += 1
+      }
+    }
+  }
+
   /** 把会话快照同步成覆盖层对象；M1a 对象数量小，整层重建最简单也最稳。 */
   function rebuild(snapshot) {
     if (disposed) return
@@ -1567,6 +1654,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       snapReferencePoint = null
       curveRenderInfo = { count: 0, ids: [], kinds: [] }
       annotationRenderInfo = { count: 0, ids: [], labels: [], segments: [] }
+      blockRenderInfo = { count: 0, ids: [], primitives: 0, warnings: [] }
       controlPointRenderInfo = {
         enabled: controlPointMode,
         objectIds: [],
@@ -1614,6 +1702,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       }
       addSurface(surface, isSelected(surface))
     }
+    // 块实例：定义几何已展开成世界坐标图元，整块注册在实例 id 上。
+    renderBlocks(data.blocks, isSelected)
     for (const line of data.lines) {
       if (!line.visible) continue
       addSegments(line, line.vertices, isSelected(line))
@@ -3573,6 +3663,13 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         anchor: [...label.anchor],
       })),
       segments: annotationRenderInfo.segments.map((entry) => ({ ...entry })),
+    }),
+    /** 块实例渲染摘要（P241）：实例 id / 图元数 / 展开 warning。 */
+    blockInfo: () => ({
+      count: blockRenderInfo.count,
+      ids: [...blockRenderInfo.ids],
+      primitives: blockRenderInfo.primitives,
+      warnings: [...blockRenderInfo.warnings],
     }),
     // P200 子对象（网格面）：拾取三角形、贴高亮、读状态（选择状态在命令层）。
     pickMeshFaceAt,
