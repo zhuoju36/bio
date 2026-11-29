@@ -1,0 +1,249 @@
+# P222 NURBS 节点插入/删除（HTTP + 文档同步 + UI）真机验收日志
+时间：2026-11-29T09:50:27.501Z
+端口：5282（BIO_PROFILE=arch-scheme）
+结果：PASS（97 / 97）
+
+PASS 演示服务就绪
+PASS API 批量创建 5 个点：200
+PASS 点位对象数量 = 5：5
+PASS API 创建 3 极点二次 NURBS：200
+PASS NURBS 文档 id 可用：cv-1
+PASS API 创建圆（非 NURBS 禁用原因用）
+PASS API 创建样条（先转 NURBS 提示用）
+PASS HTTP curve-spec 200：200
+PASS curve-spec 基曲线为 kind=nurbs：{"type":"base","spec":{"kind":"nurbs","degree":2,"poles":[[0,0,0],[2,2,0],[4,0,0]],"knots":[0,1],"multiplicities":[3,3],"periodic":false}}
+PASS HTTP 内核创建 NURBS 曲线 200：200
+PASS 内核 curveId 为 curve-N：curve-1
+PASS 内核返回精确长度：4.591141062453515
+PASS HTTP insert-knot 200：200
+PASS HTTP 插入后极点 3→4：4
+PASS HTTP 插入后 knots [0,0.5,1]：[0,0.5,1]
+PASS HTTP 插入后 mults [3,1,3]：[3,1,3]
+PASS HTTP 结果非有理（weights=null）：null
+PASS HTTP 插入不改变精确长度：4.591141062453515 / 4.591141062453515
+PASS HTTP remove-knot 200：200
+PASS HTTP 删除后极点 4→3：3
+PASS HTTP 删除恢复 knots/mults：[[0,1],[3,3]]
+PASS HTTP 圆上插入节点 → 400：400
+PASS HTTP 非 NURBS 错误码 solid-invalid-parameter：{"code":"solid-invalid-parameter","message":"节点编辑只支持 spline / nurbs 曲线：圆/弧/椭圆是解析二次曲线，split/trim/offset 的段只是源曲线的参数区间/偏移，都没有自己的节点向量。","field":"curveId"}
+PASS HTTP 非 NURBS 保留内核原文：节点编辑只支持 spline / nurbs 曲线：圆/弧/椭圆是解析二次曲线，split/trim/offset 的段只是源曲线的参数区间/偏移，都没有自己的节点向量。
+PASS HTTP u=端点 → 400 field=u：{"ok":false,"error":{"code":"solid-invalid-parameter","message":"u=1 必须严格落在节点区间 (0, 1) 内（不能是端点）","field":"u"}}
+PASS HTTP times 超次数 → 400 field=times：{"ok":false,"error":{"code":"solid-invalid-parameter","message":"times=9 超过曲线次数 degree=2（一次最多插入 degree 重）","field":"times"}}
+PASS HTTP 首节点 → 400 field=index：{"ok":false,"error":{"code":"solid-invalid-parameter","message":"index=1 是首节点，不能删除（端点是曲线边界，不是内部节点）","field":"index"}}
+PASS 页面加载并同步夹具（5 点 + NURBS + 圆 + 样条）
+PASS 曲线页可定位「插入节点…」
+PASS 选中 1 条 NURBS 时「插入节点…」启用
+PASS 启用时 tooltip 是标题 + 用法提示：插入节点…
+PASS 控制点模式初始 3 个极点
+PASS NURBS 极点仍不可在控制点模式增删
+PASS 「插入节点…」打开 data-geo-dialog="nurbs-knot-insert"
+PASS u 默认取参数范围中点 0.5
+PASS times 默认 1
+PASS 提示说明 u 是真实曲线参数：曲线 cv-1：u 是 OCCT 曲线参数，不是归一化 0..1；必须严格落在 (0, 1) 内，times 为 1..2 的整数。插入不改变曲线几何，只增加极点与节点重数；提交后一条 undo。
+PASS 非法 u 给出内联原文：u 必须严格落在曲线参数范围 (0, 1) 内；端点不能插入。
+PASS 非法 u 时对话框保持打开
+PASS 非法 u 零写入（极点仍 3）
+PASS 非法 u 不产生 undo
+PASS 非法 times 给出 1..degree 原文：插入次数 times 必须在 1..2。
+PASS 非法 times 零写入
+PASS 非法 times 不产生 undo
+PASS 插入不改变次数 degree=2：2
+PASS 插入不改变 periodic=false
+PASS 文档 knots [0,0.5,1]：[0,0.5,1]
+PASS 文档 mults [3,1,3]（重数+1）：[3,1,3]
+PASS 非有理曲线不写 weights 字段
+PASS 新增 1 个极点 point 对象
+PASS 新增极点 id 按计数器预测为 pt-6：["pt-1","pt-2","pt-3","pt-4","pt-5","pt-6"]
+PASS 新增极点坐标取内核返回的尾极点 [4,0,0]：[4,0,0]
+PASS 插入恰好一条 undo
+PASS 插入后保持曲线选中（控制点网络不消失）
+PASS 属性摘要极点 4：4
+PASS 属性摘要 knots 更新：[0,0.5,1]
+PASS 属性摘要 mults 更新：[3,1,3]
+PASS 插入不改变曲线采样长度：4.591059207332456 → 4.591059207332456
+PASS 控制点模式随插入显示 4 个极点
+PASS 控制网随插入变 3 段：3
+PASS 视口绘制层仍包含 NURBS 曲线
+PASS 属性面板显示 knots：选中对象
+
+ID
+cv-1
+类型
+NURBS 曲线
+名称
+—
+图层
+默认图层
+组
+—
+可见
+是
+锁定
+否
+次数
+2
+极点
+4 个
+节点
+3 个（内部 1 个）
+knots
+[0.0000, 0.5000, 1.0000]
+重数
+[3, 1, 3]
+有理
+否（权重默认 1）
+周期
+否
+控制点组
+4 个极点（1 组，不可增删）
+权重
+—（非有理）
+长度（近似）
+4.591 m
+控制点
+1 组 / 4 点
+状态
+开
+对象
+1 个
+组数
+1
+点数
+4
+可增删
+否
+不可增删原因
+NUR
+PASS 属性面板显示重数：选中对象
+
+ID
+cv-1
+类型
+NURBS 曲线
+名称
+—
+图层
+默认图层
+组
+—
+可见
+是
+锁定
+否
+次数
+2
+极点
+4 个
+节点
+3 个（内部 1 个）
+knots
+[0.0000, 0.5000, 1.0000]
+重数
+[3, 1, 3]
+有理
+否（权重默认 1）
+周期
+否
+控制点组
+4 个极点（1 组，不可增删）
+权重
+—（非有理）
+长度（近似）
+4.591 m
+控制点
+1 组 / 4 点
+状态
+开
+对象
+1 个
+组数
+1
+点数
+4
+可增删
+否
+不可增删原因
+NUR
+PASS 属性面板极点数量 4：选中对象
+
+ID
+cv-1
+类型
+NURBS 曲线
+名称
+—
+图层
+默认图层
+组
+—
+可见
+是
+锁定
+否
+次数
+2
+极点
+4 个
+节点
+3 个（内部 1 个）
+knots
+[0.0000, 0.5000, 1.0000]
+重数
+[3, 1, 3]
+有理
+否（权重默认 1）
+周期
+否
+控制点组
+4 个极点（1 组，不可增删）
+权重
+—（非有理）
+长度（近似）
+4.591 m
+控制点
+1 组 / 4 点
+状态
+开
+对象
+1 个
+组数
+1
+点数
+4
+可增删
+否
+不可增删原因
+NUR
+PASS 状态提示极点/节点数变化：已插入节点（u=0.5000 ×1）：极点 3→4、节点 2→3；一条 undo。
+PASS 「删除节点…」打开 data-geo-dialog="nurbs-knot-remove"
+PASS 删除序号默认第一个内部节点 2
+PASS 删除 times 默认 1
+PASS 删除提示说明首尾节点不可删：曲线 cv-1：序号是 distinct 节点下标（1 基，与 knots 数组一致），首尾节点不能删除；times 不超过该节点的重数与次数。删除必须保持曲线几何，不能保形时内核会拒绝（文档零写入）。
+PASS 非法 index 给出内联原文：首尾节点（序号 1 与 3）不能删除，请选择内部节点。
+PASS 非法 index 零写入
+PASS 非法 index 不产生 undo
+PASS 非法删除 times 给出上限原文：删除次数 times 必须在 1..1（节点重数 1、次数 2）。
+PASS 非法删除 times 零写入
+PASS 非法删除 times 不产生 undo
+PASS 删除后 knots 恢复 [0,1]：[0,1]
+PASS 删除后 mults 恢复 [3,3]：[3,3]
+PASS 删除后多余极点 point 被删除
+PASS pt-6 已从文档删除
+PASS 删除后选中相邻极点 pt-3：["pt-3"]
+PASS 删除恰好一条 undo
+PASS 删除后曲线采样长度恢复：4.591059207332456 / 4.591059207332456
+PASS 控制点模式随删除回到 3 个极点
+PASS 删除状态提示极点/节点数变化：已删除节点（序号 2 ×1）：极点 4→3、节点 3→2；一条 undo。
+PASS undo 删除恢复插入后状态
+PASS undo 删除后深度回退
+PASS undo 插入恢复原极点 id
+PASS undo 插入恢复原 knots/mults：[[0,1],[3,3]]
+PASS undo 插入删除新建的点对象
+PASS undo 插入后深度回到起点
+PASS 圆给出「不是 NURBS 曲线」禁用原因：选中的 cv-2 是圆，不是 NURBS 曲线；节点编辑只支持 NURBS 曲线。
+PASS 样条给出“样条曲线”禁用原因：选中的 cv-3 是样条曲线（拟合点表示）；节点编辑只支持 NURBS 曲线，请先转为 NURBS（当前没有转换命令）。
+PASS 样条提示先转为 NURBS：选中的 cv-3 是样条曲线（拟合点表示）；节点编辑只支持 NURBS 曲线，请先转为 NURBS（当前没有转换命令）。
+PASS 样条明确当前没有转换命令：选中的 cv-3 是样条曲线（拟合点表示）；节点编辑只支持 NURBS 曲线，请先转为 NURBS（当前没有转换命令）。
+PASS 0 pageerror
+PASS 0 非预期 console error：[]
+PASS 0 原生 dialog
