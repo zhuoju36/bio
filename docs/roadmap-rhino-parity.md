@@ -97,7 +97,8 @@ SubD/QuadRemesh、渲染/出图、插件脚本生态、IFC 交换（P3 另立）
 > M3 曲面第一批（[p172-surfaces.md](p172-surfaces.md)，42/42）已落地。
 > M2b UI（偏移/修剪/分割/求交）已完成（p174 54/54）；M5a 网格基础已完成（[p175-mesh-foundation.md](p175-mesh-foundation.md)，46 tests）；
 > M4 B-rep 内核（[p178-brep.md](p178-brep.md)）与 M5b 网格文档层（[p179-mesh-document.md](p179-mesh-document.md)）已完成内核/文档层；M4/M5 的 HTTP 路由已完成（[p180-solid-mesh-api.md](p180-solid-mesh-api.md)）；M4 内核+UI（[p181-brep-ui.md](p181-brep-ui.md)）、M5b 网格 UI、M6 3dm 库（[p182-3dm.md](p182-3dm.md)）已完成；M6 3dm（[p182-3dm.md](p182-3dm.md)）、M7 交互（[p184-interaction.md](p184-interaction.md)，79/79）、M8 AI 工具/脚本（[p185-ai-script.md](p185-ai-script.md)，63/63）、M7 CPlane/命令行（[p186-cplane.md](p186-cplane.md)，85/85）已完成。
-> **剩余明确缺口**：M6 的 DWG 3D（无许可库）/3MF、M5 重网格/SubD（均为可选/外部阻塞）。
+> **剩余明确缺口**：M6 的 DWG 3D（无许可库）/3MF；M5c 重网格 UI、SubD（可选）。
+> M5c 各向同性重网格（[p193-remesh.md](p193-remesh.md)）与 M8 AI 工具阶段 1（[p194-ai-tools-phase1.md](p194-ai-tools-phase1.md)，29 工具）已完成。
 > M3 曲面缝合/按平面修剪（[p191-surface-edit.md](p191-surface-edit.md)、[p192-surface-edit-ui.md](p192-surface-edit-ui.md)，69/69）已完成；M1–M8 主链路全部收口。
 > M2b 连接/投影已完成（[p190-join-project.md](p190-join-project.md)，43/43）。
 > glTF/GLB（[p187-gltf.md](p187-gltf.md)）、M7 分析/显示（[p188-analysis.md](p188-analysis.md)，77/77）、M8 客户端 AI 工具（[p189-ai-client-tools.md](p189-ai-client-tools.md)，67/67）已完成。
