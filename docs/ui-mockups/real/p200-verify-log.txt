@@ -1,0 +1,105 @@
+演示服务 PID=3722288（端口 5265，数据 /tmp/p200-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5265
+PASS 演示服务就绪
+PASS API 创建 7 个点：200
+PASS API 创建直线：200
+PASS API 创建圆：200
+PASS API 创建矩形面：200
+PASS API 创建双三角网格（平面片）：200
+PASS API 新建图层「曲线层」：200
+PASS 直线/圆移到「曲线层」：200
+PASS 夹具对象总数 11：11
+PASS 页面加载并同步夹具
+PASS 初始过滤器为默认（全部类型/全部图层）：过滤器：类型 全部 · 图层 全部
+PASS 初始过滤器 isDefault
+PASS 状态栏显示默认过滤器文案：过滤器：类型 全部 · 图层 全部
+PASS 面板显示默认过滤器文案：过滤器：类型 全部 · 图层 全部
+PASS 「选择过滤器」对话框打开（data-geo-dialog="select-filter"）
+PASS 对话框有 12 个类型勾选框：12
+PASS 对话框有图层下拉 data-geo-param="layer"
+PASS 默认 12 类全部勾选
+截图 /tmp/p200-01-filter-dialog.png
+PASS 保存后过滤器只剩直线/圆：["line","circle"]
+PASS 保存后图层仍为全部
+PASS 状态文案变成 类型 2/12：过滤器：类型 2/12 · 图层 全部
+PASS 状态栏同步过滤器文案：过滤器：类型 2/12 · 图层 全部
+PASS 面板同步过滤器文案：过滤器：类型 2/12 · 图层 全部
+PASS 全选只选中 2 个曲线对象（过滤器生效）：2
+PASS 全选结果就是直线 + 圆：["cv-1","cv-2"]
+PASS 全选后反选为空（反选在过滤器范围内进行）
+PASS 空选择反选 = 过滤器范围内全部曲线：["cv-1","cv-2"]
+PASS 先选中直线作为前置
+PASS 点击被过滤的点：选择被清空
+PASS 提示「被选择过滤器排除」：被选择过滤器排除。
+PASS 框选调用成功
+PASS 框选只返回直线 + 圆（过滤器排除其它 9 个）：["cv-1","cv-2"]
+PASS 过滤器图层 = 曲线层：ly-2
+PASS 状态文案带图层名：过滤器：类型 2/12 · 图层 曲线层
+PASS 按图层选择：曲线层上 2 个对象：["cv-1","cv-2"]
+PASS 按类型选择：7 个点：7
+PASS resetFilters 恢复默认过滤器
+PASS 状态栏恢复默认过滤器文案：过滤器：类型 全部 · 图层 全部
+PASS hide：直线 style.visible=false：{"visible":false}
+PASS hide 后被隐藏对象自动掉出选择
+PASS 状态栏显示「隐藏：1 个」：隐藏：1 个
+PASS 面板显示「隐藏：1 个」：隐藏：1 个
+截图 /tmp/p200-02-hidden.png
+PASS hide 后同一位置点击选不中（不可拾取）
+PASS undo 隐藏成功：{"ok":true,"document":true}
+PASS undo 后直线恢复对象级可见
+PASS undo 后同一位置点击重新选中直线（可拾取）：["cv-1"]
+PASS isolate：隔离状态 active：{"active":true,"count":1}
+PASS isolate：隔离 1 个对象：1
+PASS isolate：其余 10 个对象被隐藏：10
+PASS 状态文案「隔离：1 个（隐藏 10）」：隔离：1 个（隐藏 10）
+PASS 状态栏显示隔离状态：隔离：1 个（隐藏 10）
+PASS 面板显示隔离状态：隔离：1 个（隐藏 10）
+PASS isolate：选中网格保持可见
+PASS isolate 后隐藏的直线点不中
+截图 /tmp/p200-03-isolate.png
+PASS show-all：不再有对象级隐藏对象：0
+PASS 状态栏恢复「可见：全部」：可见：全部
+PASS show-all 后直线重新可拾取
+PASS hide → show-selected 恢复圆
+PASS show-selected 后最近隐藏集合清空
+PASS 子对象模式已开启
+PASS 状态栏「子对象：开」：子对象：开
+PASS 面板「子对象：开」
+PASS 单击网格选中一个面：{"objectId":"ms-1","faceIndex":1,"triangleIndex":1,"kind":"mesh-face"}
+PASS 子对象 objectId = 网格 id
+PASS 面号是非负整数（无 faceOfTriangle 时=三角形序号）：1
+PASS 视口高亮了一片三角形：{"selection":{"objectId":"ms-1","faceIndex":1,"triangleIndex":1,"kind":"mesh-face"},"text":"子对象：ms-1 面 1","highlighted":true,"highlightObjectCount":2}
+PASS 标签「子对象：ms-1 面 N」：子对象：ms-1 面 1
+PASS 状态栏显示子对象面号：子对象：ms-1 面 1
+PASS 面板显示子对象面号
+PASS 子对象模式同时选中网格对象
+截图 /tmp/p200-04-subobject.png
+PASS 再点同一面取消子选择
+PASS 取消面选择后仍处于子对象模式
+PASS 状态栏回到「子对象：开」
+PASS 重新选中网格面
+PASS 点其它（非网格）对象退出子选择
+PASS 此时普通选择选中被点的点
+PASS 退出子选择不影响子对象模式开关
+PASS Esc 前置：已选中一个面
+PASS Esc 清空子选择
+PASS Esc 后状态栏「子对象：开」
+PASS 过滤器排除网格时点网格不进入子选择
+PASS 过滤器排除时主选择也被清空
+PASS 子对象模式同样提示「被选择过滤器排除」：被选择过滤器排除。
+PASS 隐藏网格后点原位置不产生子选择
+PASS 隐藏网格点不中（主选择为空）
+PASS 把网格设为锁定（客户端会话）：{"ok":true,"locked":true}
+PASS 锁定网格点不中、不产生子选择
+PASS 锁定网格给出锁定提示：对象 ms-1 所在图层已锁定，无法选择。
+PASS 关闭子对象模式
+PASS 状态栏「子对象：关」
+截图 /tmp/p200-05-final.png
+PASS 0 pageerror
+CONSOLE http://127.0.0.1:5265/api/struct/state Failed to load resource: the server responded with a status of 503 (Service Unavailable)
+PASS 0 非预期 console error（内核 503 已按环境降级白名单）
+PASS 0 原生 dialog
+
+P200 真机验收：93/93 通过
+无致命异常
+
