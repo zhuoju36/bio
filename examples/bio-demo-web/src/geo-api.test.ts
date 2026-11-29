@@ -3301,3 +3301,297 @@ test('脚本事务：AI run_script 的参数错误沿用 400/404/422', () => {
   assert.equal(unknownTool.status, 400)
   assert.match(errorOf(unknownTool).message, /不接受字段 extra/)
 })
+
+// ─────────────────────── 真 NURBS 曲线（P206/阶段 B） ───────────────────────
+
+/** 非周期二次 NURBS 的创建规格：3 极点、knots [0,1]、mults [3,3]。 */
+function nurbsCreateBody(controlPoints: readonly string[]): Record<string, unknown> {
+  return {
+    kind: 'nurbs-curve',
+    degree: 2,
+    controlPoints,
+    knots: [0, 1],
+    multiplicities: [3, 3],
+    periodic: false,
+  }
+}
+
+test('NURBS HTTP：创建、curve-spec 基曲线、更新极点与撤销', () => {
+  const { service } = makeService()
+  const p1 = createPoint(service, [0, 0, 0])
+  const p2 = createPoint(service, [1, 1, 0])
+  const p3 = createPoint(service, [2, 0, 0])
+
+  const created = service.create(nurbsCreateBody([p1, p2, p3]))
+  assert.equal(created.status, 200)
+  const nurbs = createdId(created)
+  assert.equal(nurbs, 'cv-1')
+  assert.deepEqual(documentOf(created).counters, {
+    point: 3,
+    curve: 1,
+    surface: 0,
+    mesh: 0,
+    layer: 1,
+  })
+  assert.equal(historyOf(created).undoLabel, '创建 NURBS 曲线')
+
+  // curve-spec 的 base 与内核 GeoNurbsCurveSpec 同字段（poles 从 controlPoints 解析）。
+  const spec = service.curveSpec(nurbs)
+  assert.equal(spec.status, 200)
+  assert.deepEqual(spec.body['steps'], [
+    {
+      type: 'base',
+      spec: {
+        kind: 'nurbs',
+        degree: 2,
+        poles: [
+          [0, 0, 0],
+          [1, 1, 0],
+          [2, 0, 0],
+        ],
+        knots: [0, 1],
+        multiplicities: [3, 3],
+        periodic: false,
+      },
+    },
+  ])
+  assert.doesNotThrow(() => JSON.stringify(spec.body))
+
+  // 极点顺序、权与点坐标都是引用/补丁：更新后 curve-spec 立即变化。
+  const reordered = service.update({ id: nurbs, patch: { controlPoints: [p3, p1, p2] } })
+  assert.equal(reordered.status, 200)
+  assert.equal(historyOf(reordered).undoLabel, '更新 NURBS 曲线')
+  const weighted = service.update({ id: nurbs, patch: { weights: [1, 0.5, 1] } })
+  assert.equal(weighted.status, 200)
+  const moved = service.update({ id: p2, patch: { point: [5, 1, 0] } })
+  assert.equal(moved.status, 200)
+
+  const updatedSteps = service.curveSpec(nurbs).body['steps'] as {
+    type: string
+    spec?: { kind: string; poles: unknown; weights?: unknown }
+  }[]
+  assert.equal(updatedSteps[0]?.spec?.kind, 'nurbs')
+  assert.deepEqual(updatedSteps[0]?.spec?.poles, [
+    [2, 0, 0],
+    [0, 0, 0],
+    [5, 1, 0],
+  ])
+  assert.deepEqual(updatedSteps[0]?.spec?.weights, [1, 0.5, 1])
+
+  // undo 一次：坐标回到移动前，权重补丁仍在。
+  assert.equal(service.undo().status, 200)
+  const undoneSteps = service.curveSpec(nurbs).body['steps'] as {
+    spec?: { poles: unknown }
+  }[]
+  assert.deepEqual(undoneSteps[0]?.spec?.poles, [
+    [2, 0, 0],
+    [0, 0, 0],
+    [1, 1, 0],
+  ])
+})
+
+test('NURBS HTTP：周期 8 极点曲线与批量创建（同批前向引用）', () => {
+  const { service } = makeService()
+  const points = Array.from({ length: 8 }, (_, index) => {
+    const angle = (2 * Math.PI * index) / 8
+    return { kind: 'point', point: [Math.cos(angle), Math.sin(angle), 0] }
+  })
+  const batch = service.createBatch({
+    objects: [
+      ...points,
+      {
+        kind: 'nurbs-curve',
+        degree: 3,
+        controlPoints: ['pt-1', 'pt-2', 'pt-3', 'pt-4', 'pt-5', 'pt-6', 'pt-7', 'pt-8'],
+        knots: [0, 1, 2, 3, 4, 5, 6],
+        multiplicities: [3, 1, 1, 1, 1, 1, 3],
+        periodic: true,
+      },
+    ],
+  })
+  assert.equal(batch.status, 200)
+  assert.deepEqual((batch.body['ids'] as string[]).slice(-1), ['cv-1'])
+  assert.equal(historyOf(batch).depth, 1, '整批只有一条 undo')
+
+  const steps = service.curveSpec('cv-1').body['steps'] as {
+    spec?: { kind: string; periodic: boolean; poles: unknown[] }
+  }[]
+  assert.equal(steps[0]?.spec?.kind, 'nurbs')
+  assert.equal(steps[0]?.spec?.periodic, true)
+  assert.equal(steps[0]?.spec?.poles.length, 8)
+})
+
+test('NURBS HTTP：字段形状 400、几何/引用约束 422，失败零写入', () => {
+  const { service } = makeService()
+  const p1 = createPoint(service, [0, 0, 0])
+  const p2 = createPoint(service, [1, 1, 0])
+  const p3 = createPoint(service, [2, 0, 0])
+  const nurbs = createdId(service.create(nurbsCreateBody([p1, p2, p3])))
+  const line = createdId(service.create({ kind: 'line', start: p1, end: p2 }))
+  const objectsBefore = documentOf(service.state()).objects.length
+  const depthBefore = historyOf(service.state()).depth
+
+  // 400：字段形状/白名单。
+  const missingPeriodic = service.create({
+    kind: 'nurbs-curve',
+    degree: 2,
+    controlPoints: [p1, p2, p3],
+    knots: [0, 1],
+    multiplicities: [3, 3],
+  })
+  assert.equal(missingPeriodic.status, 400)
+  assert.equal(errorOf(missingPeriodic).field, 'periodic')
+
+  const missingDegree = service.create({
+    kind: 'nurbs-curve',
+    controlPoints: [p1, p2, p3],
+    knots: [0, 1],
+    multiplicities: [3, 3],
+    periodic: false,
+  })
+  assert.equal(missingDegree.status, 400)
+  assert.equal(errorOf(missingDegree).field, 'degree')
+
+  const badControlPoints = service.create({
+    ...nurbsCreateBody([p1, p2, p3]),
+    controlPoints: p1,
+  })
+  assert.equal(badControlPoints.status, 400)
+  assert.equal(errorOf(badControlPoints).field, 'controlPoints')
+
+  const badWeights = service.create({
+    ...nurbsCreateBody([p1, p2, p3]),
+    weights: [1, 'x', 1],
+  })
+  assert.equal(badWeights.status, 400)
+  assert.equal(errorOf(badWeights).field, 'weights[1]')
+
+  const extraField = service.create({ ...nurbsCreateBody([p1, p2, p3]), radius: 1 })
+  assert.equal(extraField.status, 400)
+  assert.equal(errorOf(extraField).field, 'radius')
+
+  const badPatch = service.update({ id: nurbs, patch: { source: 'cv-9' } })
+  assert.equal(badPatch.status, 400)
+  assert.equal(errorOf(badPatch).field, 'patch.source')
+
+  // 422：几何/引用契约（错误码来自 bio-geo 校验器）。
+  const tooFewPoles = service.create({
+    ...nurbsCreateBody([p1, p2]),
+    multiplicities: [3, 2],
+  })
+  assert.equal(tooFewPoles.status, 422)
+  assert.ok(
+    (errorOf(tooFewPoles).issues ?? []).some(
+      (issue) => issue.code === 'geo-nurbs-curve-invalid',
+    ),
+  )
+
+  const badSum = service.create({ ...nurbsCreateBody([p1, p2, p3]), multiplicities: [3, 2] })
+  assert.equal(badSum.status, 422)
+  assert.ok(
+    (errorOf(badSum).issues ?? []).some((issue) => issue.code === 'geo-nurbs-curve-invalid'),
+  )
+
+  const duplicatePole = service.create(nurbsCreateBody([p1, p2, p1]))
+  assert.equal(duplicatePole.status, 422)
+  assert.ok(
+    (errorOf(duplicatePole).issues ?? []).some(
+      (issue) => issue.code === 'geo-nurbs-curve-invalid',
+    ),
+  )
+
+  const missingRef = service.create(nurbsCreateBody([p1, p2, 'pt-99']))
+  assert.equal(missingRef.status, 422)
+  assert.ok(
+    (errorOf(missingRef).issues ?? []).some((issue) => issue.code === 'geo-ref-missing'),
+  )
+
+  const nonPointPole = service.create(nurbsCreateBody([p1, line, p3]))
+  assert.equal(nonPointPole.status, 422)
+  assert.ok(
+    (errorOf(nonPointPole).issues ?? []).some(
+      (issue) => issue.code === 'geo-ref-kind-invalid',
+    ),
+  )
+
+  const badUpdate = service.update({ id: nurbs, patch: { weights: [1, 0] } })
+  assert.equal(badUpdate.status, 422)
+  assert.ok(
+    (errorOf(badUpdate).issues ?? []).some(
+      (issue) => issue.code === 'geo-nurbs-curve-invalid',
+    ),
+  )
+
+  assert.equal(documentOf(service.state()).objects.length, objectsBefore)
+  assert.equal(historyOf(service.state()).depth, depthBefore)
+})
+
+test('NURBS HTTP：trim 可引用、offset 拒绝、删除保护与保存/打开恢复', () => {
+  const { dir, service } = makeService()
+  const p1 = createPoint(service, [0, 0, 0])
+  const p2 = createPoint(service, [1, 1, 0])
+  const p3 = createPoint(service, [2, 0, 0])
+  const nurbs = createdId(service.create(nurbsCreateBody([p1, p2, p3])))
+
+  // 内核 trim 对 Geom_BSplineCurve 可用：trimmed 的 source 可以是 nurbs。
+  const trimmed = createdId(
+    service.create({ kind: 'trimmed-curve', source: nurbs, start: 0.2, end: 0.8 }),
+  )
+  const trimmedSteps = service.curveSpec(trimmed).body['steps'] as unknown[]
+  assert.equal(trimmedSteps.length, 2)
+  assert.deepEqual(trimmedSteps[1], { type: 'trim', start: 0.2, end: 0.8 })
+
+  // 内核没有 NURBS 偏移：文档层提前 422，零写入。
+  const offset = service.create({ kind: 'offset-curve', source: nurbs, distance: 0.5 })
+  assert.equal(offset.status, 422)
+  assert.ok(
+    (errorOf(offset).issues ?? []).some(
+      (issue) => issue.code === 'geo-offset-curve-invalid',
+    ),
+  )
+
+  // 极点被引用：删除点 409 带 referrers。
+  const blocked = service.remove({ id: p1 })
+  assert.equal(blocked.status, 409)
+  assert.ok(
+    (errorOf(blocked).referrers ?? []).some((referrer) => referrer.id === nurbs),
+  )
+
+  // 保存 → 打开：曲线链与计数器恢复，id 不复用。
+  assert.equal(service.save().status, 200)
+  assert.equal(service.save().body['path'], join(dir, GEO_DOCUMENT_FILENAME))
+  const opened = service.open()
+  assert.equal(opened.status, 200)
+  assert.equal(historyOf(opened).depth, 0)
+  assert.deepEqual(documentOf(opened).counters, {
+    point: 3,
+    curve: 2,
+    surface: 0,
+    mesh: 0,
+    layer: 1,
+  })
+  const restored = service.curveSpec(nurbs)
+  assert.equal(restored.status, 200)
+  assert.deepEqual(restored.body['steps'], [
+    {
+      type: 'base',
+      spec: {
+        kind: 'nurbs',
+        degree: 2,
+        poles: [
+          [0, 0, 0],
+          [1, 1, 0],
+          [2, 0, 0],
+        ],
+        knots: [0, 1],
+        multiplicities: [3, 3],
+        periodic: false,
+      },
+    },
+  ])
+  assert.equal(
+    createdId(service.create(nurbsCreateBody([p1, p2, p3]))),
+    'cv-3',
+    '打开后曲线计数器继续往后编',
+  )
+})
