@@ -17,6 +17,19 @@
  * `packages/bio-geo/src/query.ts` 逐行对齐；M2b 内核接入后这里仍是快速路径。
  */
 
+import {
+  ANNOTATION_LABEL_PIXELS,
+  GEO_ANNOTATION_KINDS,
+  GEO_ANNOTATION_LABELS,
+  annotationLabelAnchor,
+  annotationLabelRotation,
+  annotationLabelText,
+  annotationLabelWorldHeight,
+  annotationPrecision,
+  annotationSegments,
+  isAnnotationKind,
+  resolveAnnotation,
+} from './geo-annotation.js'
 import { nurbsPolylineLength, nurbsWeightsOf, sampleNurbsPoints } from './geo-nurbs.js'
 
 /** 对象类型 → 中文名（面板、错误信息、拾取提示共用）。 */
@@ -38,6 +51,8 @@ export const GEO_KIND_LABELS = Object.freeze({
   'sweep-surface': '扫掠面',
   'patch-surface': '补面',
   mesh: '网格',
+  // 注释族（P216 文档层，P217 UI）：列表/属性面板/状态栏共用一份中文名。
+  ...GEO_ANNOTATION_LABELS,
 })
 
 /**
@@ -99,6 +114,11 @@ export const GEO_PICK_PRIORITY = Object.freeze({
   'nurbs-curve': 1,
   'trimmed-curve': 1,
   'offset-curve': 1,
+  // 注释的线与标签与曲线同优先级；点仍然压过它（引用点不能因为叠着标注就选不中）。
+  'linear-dimension': 1,
+  text: 1,
+  leader: 1,
+  level: 1,
   'planar-surface': 2,
   'extrude-surface': 2,
   'revolve-surface': 2,
@@ -110,10 +130,11 @@ export const GEO_PICK_PRIORITY = Object.freeze({
   mesh: 3,
 })
 
-/** 面板分组：点 / 曲线（九种）/ 面（六种曲面）/ 网格（三角网格）。 */
+/** 面板分组：点 / 曲线（九种）/ 注释（四种）/ 面（六种曲面）/ 网格。 */
 export const GEO_GROUPS = Object.freeze([
   { key: 'points', title: '点', kinds: ['point'] },
   { key: 'curves', title: '曲线', kinds: [...GEO_CURVE_KINDS] },
+  { key: 'annotations', title: '注释', kinds: [...GEO_ANNOTATION_KINDS] },
   { key: 'surfaces', title: '面', kinds: [...GEO_SURFACE_KINDS] },
   { key: 'meshes', title: '网格', kinds: ['mesh'] },
 ])
@@ -1578,11 +1599,20 @@ export function meshAverageEdgeLength(def) {
  *   lines: Array<object>,
  *   polylines: Array<object>,
  *   curves: Array<object>,
+ *   annotations: Array<object>,
  *   surfaces: Array<object>,
  * }}
  */
 export function buildDrawData(document) {
-  const data = { points: [], lines: [], polylines: [], curves: [], surfaces: [], meshes: [] }
+  const data = {
+    points: [],
+    lines: [],
+    polylines: [],
+    curves: [],
+    annotations: [],
+    surfaces: [],
+    meshes: [],
+  }
   if (!isArchDocument(document)) return data
 
   for (const object of document.objects) {
@@ -1639,6 +1669,32 @@ export function buildDrawData(document) {
           ...common,
         })
       }
+      continue
+    }
+
+    // 注释族（P216/P217）：文档只存引用与参数，绘制线段/标签锚点/显示文字
+    // 都在这里按当前点坐标重算；引用缺失的坏对象跳过而不是整片空白。
+    if (isAnnotationKind(object.kind)) {
+      const resolved = resolveAnnotation(document, object)
+      const anchor = annotationLabelAnchor(document, object)
+      if (resolved === undefined || anchor === undefined) continue
+      const worldHeight = annotationLabelWorldHeight(object)
+      data.annotations.push({
+        id: object.id,
+        kind: object.kind,
+        segments: annotationSegments(document, object),
+        label: {
+          text: annotationLabelText(object, resolved),
+          anchor,
+          // 文字/引线用文档字高（世界米），尺寸/标高没有 height 字段 → 屏幕像素。
+          worldHeight,
+          pixels: worldHeight === null ? ANNOTATION_LABEL_PIXELS : null,
+          rotation: annotationLabelRotation(object),
+        },
+        resolved,
+        precision: annotationPrecision(object),
+        ...common,
+      })
       continue
     }
 
@@ -1736,6 +1792,16 @@ export function collectBounds(document) {
       for (const point of sampleCurveObject(document, object).points) include(point)
       continue
     }
+    if (isRecord(object) && isAnnotationKind(object.kind)) {
+      // 注释没有独立几何：取尺寸线两端/引线拐点/文字与标高锚点即可覆盖可见范围。
+      for (const segment of annotationSegments(document, object)) {
+        include(segment[0])
+        include(segment[1])
+      }
+      const anchor = annotationLabelAnchor(document, object)
+      if (anchor !== undefined) include(anchor)
+      continue
+    }
     if (object?.kind === 'mesh') {
       const bounds = meshBoundsOf(object)
       if (bounds === undefined) continue
@@ -1771,6 +1837,17 @@ export function objectOutline(document, object) {
     const sampled = sampleCurveObject(document, object)
     if (sampled.points.length === 0) return null
     return { points: sampled.points, closed: sampled.closed === true }
+  }
+  if (isAnnotationKind(object.kind)) {
+    // 注释用“线段端点 + 标签锚点”作为折线轮廓：框选/包围盒/捕捉都够用，
+    // 不把屏幕精灵的尺寸算进世界包围盒（精灵尺寸依赖相机）。
+    const points = []
+    for (const segment of annotationSegments(document, object)) {
+      points.push(segment[0], segment[1])
+    }
+    const anchor = annotationLabelAnchor(document, object)
+    if (anchor !== undefined) points.push(anchor)
+    return points.length === 0 ? null : { points, closed: false }
   }
   if (object.kind === 'planar-surface') {
     const origin = resolvePoint(document, object.origin)
@@ -1827,6 +1904,11 @@ export function objectCenter(document, id) {
   const object = findObject(document, id)
   if (object === undefined) return null
   if (object.kind === 'point') return vec(object.point) ?? null
+  if (isAnnotationKind(object.kind)) {
+    // 注释的“中心”就是标签锚点：`project(id)` 定位到文字附近，验收点击标签
+    // 与框选/包围盒都得到直观结果。
+    return annotationLabelAnchor(document, object) ?? null
+  }
   if (object.kind === 'line') {
     const start = resolvePoint(document, object.start)
     const end = resolvePoint(document, object.end)
@@ -1936,6 +2018,37 @@ export function describeObject(document, id, extras = {}) {
   if (object.kind === 'point') {
     const position = vec(object.point)
     if (position !== undefined) summary.position = position
+    return summary
+  }
+  if (isAnnotationKind(object.kind)) {
+    const resolved = resolveAnnotation(document, object)
+    if (resolved !== undefined) {
+      summary.annotation = resolved
+      summary.measurement = resolved.measurement
+      summary.annotationText = annotationLabelText(object, resolved)
+      summary.points = resolved.points
+      summary.pointCount = resolved.points.length
+    }
+    summary.precision = annotationPrecision(object)
+    if (typeof object.textOverride === 'string') summary.textOverride = object.textOverride
+    if (typeof object.text === 'string') summary.text = object.text
+    if (typeof object.offset === 'object' && object.offset !== null) {
+      summary.offset = [object.offset[0], object.offset[1], object.offset[2]]
+    }
+    if (object.kind === 'text' || object.kind === 'leader') {
+      if (Number.isFinite(object.height)) summary.height = object.height
+      if (Number.isFinite(object.rotation)) summary.rotation = object.rotation
+    }
+    if (object.kind === 'linear-dimension') {
+      summary.startRef = object.start
+      summary.endRef = object.end
+    } else if (object.kind === 'text') {
+      summary.positionRef = object.position
+    } else if (object.kind === 'leader') {
+      summary.pointRefs = Array.isArray(object.points) ? [...object.points] : []
+    } else if (object.kind === 'level') {
+      summary.positionRef = object.point
+    }
     return summary
   }
   if (object.kind === 'line') {
@@ -2184,14 +2297,15 @@ export function selectionSummary(document, ids) {
   return { count, parts, text }
 }
 
-/** 按点 / 曲线 / 面分组（对象列表用），保持文档内顺序。 */
+/** 按点 / 曲线 / 注释 / 面 / 网格分组（对象列表用），保持文档内顺序。 */
 export function groupObjects(document) {
-  const groups = { points: [], curves: [], surfaces: [], meshes: [] }
+  const groups = { points: [], curves: [], annotations: [], surfaces: [], meshes: [] }
   if (!isArchDocument(document)) return groups
   for (const object of document.objects) {
     if (!isRecord(object) || typeof object.id !== 'string') continue
     if (object.kind === 'point') groups.points.push(object)
     else if (GEO_CURVE_KINDS.includes(object.kind)) groups.curves.push(object)
+    else if (isAnnotationKind(object.kind)) groups.annotations.push(object)
     else if (isSurfaceObject(object)) groups.surfaces.push(object)
     else if (object.kind === 'mesh') groups.meshes.push(object)
   }
@@ -2300,6 +2414,22 @@ export function pickInScreenSpace(document, viewProjection, width, height, point
   for (const curve of data.curves) {
     if (!curve.visible || curve.locked) continue
     considerSegments(curve.id, curve.kind, closedCurveVertices(curve.segments, curve.closed))
+  }
+  // 注释（P217）：线段按屏幕距离命中；文字/引线/标高的标签再按锚点距离兜底
+  // （text 注释没有线段，只能靠标签选中）。
+  for (const annotation of data.annotations) {
+    if (!annotation.visible || annotation.locked) continue
+    // 每段独立判定，不能把 `[[a,b],[c,d]]` 摊平成 a,b,c,d（会多出 b→c）。
+    for (const segment of annotation.segments) {
+      considerSegments(annotation.id, annotation.kind, segment)
+    }
+    const anchor = project(annotation.label.anchor)
+    if (anchor !== null) {
+      const d = Math.hypot(pointer.x - anchor.x, pointer.y - anchor.y)
+      if (d <= Math.max(lineTolerance, 12)) {
+        hits.push({ id: annotation.id, kind: annotation.kind, distance: d })
+      }
+    }
   }
   for (const surface of data.surfaces) {
     if (!surface.visible || surface.locked) continue

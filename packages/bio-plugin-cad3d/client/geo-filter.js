@@ -2,10 +2,10 @@
  * 选择过滤器（P200）：**纯状态 + 纯函数层**，不 import three、不碰 DOM。
  *
  * 过滤器只回答两件事：
- *  - **类型**：12 类里启用哪些（点/直线/多段线/圆/弧/椭圆/样条/修剪曲线/
- *    偏移曲线/矩形面/生成曲面/网格）；「生成曲面」是拉伸/旋转/放样/扫掠/补面
- *    五种曲面的合并桶——用户在过滤器里只想区分“面是不是规则的矩形面”，
- *    不该被迫勾五个独立项；
+ *  - **类型**：14 类里启用哪些（点/直线/多段线/圆/弧/椭圆/样条/NURBS/修剪曲线/
+ *    偏移曲线/注释/矩形面/生成曲面/网格）；「注释」是尺寸/文字/引线/标高四种
+ *    标注的合并桶——过滤器只需要回答“能不能选标注”，不必在勾选框里拆四个；
+ *    「生成曲面」是拉伸/旋转/放样/扫掠/补面五种曲面的合并桶；
  *  - **图层**：空 = 全部图层；有值 = 只允许该层对象。
  *
  * 语义上过滤器是**选择闸门**，不是绘制闸门：被排除的对象照常画出来，
@@ -16,6 +16,7 @@
  * 不改变既有选择行为。
  */
 
+import { GEO_ANNOTATION_KINDS } from './geo-annotation.js'
 import { GEO_CURVE_KINDS, GEO_SURFACE_KINDS, findLayer, isArchDocument } from './geo-model.js'
 
 /** 「生成曲面」过滤桶覆盖的五种曲面（`planar-surface` 单独一项）。 */
@@ -37,6 +38,7 @@ export const GEO_FILTER_TYPES = Object.freeze([
   { key: 'nurbs-curve', label: 'NURBS 曲线', kinds: Object.freeze(['nurbs-curve']) },
   { key: 'trimmed-curve', label: '修剪曲线', kinds: Object.freeze(['trimmed-curve']) },
   { key: 'offset-curve', label: '偏移曲线', kinds: Object.freeze(['offset-curve']) },
+  { key: 'annotation', label: '注释', kinds: Object.freeze([...GEO_ANNOTATION_KINDS]) },
   { key: 'planar-surface', label: '矩形面', kinds: Object.freeze(['planar-surface']) },
   { key: 'generated-surface', label: '生成曲面', kinds: Object.freeze(GENERATED_SURFACE_KINDS) },
   { key: 'mesh', label: '网格', kinds: Object.freeze(['mesh']) },

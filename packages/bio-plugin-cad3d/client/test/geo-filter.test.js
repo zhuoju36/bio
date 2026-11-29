@@ -79,10 +79,10 @@ function fixture() {
 
 const ALL_IDS = ['pt-1', 'cv-1', 'pt-2', 'cv-2', 'sf-1', 'sf-2', 'ms-1']
 
-test('类型表：13 类唯一 key，覆盖曲线族与五种生成曲面', () => {
+test('类型表：14 类唯一 key，覆盖曲线族/注释与五种生成曲面', () => {
   const keys = GEO_FILTER_TYPES.map((type) => type.key)
-  assert.equal(keys.length, 13)
-  assert.equal(new Set(keys).size, 13)
+  assert.equal(keys.length, 14)
+  assert.equal(new Set(keys).size, 14)
   assert.deepEqual(GEO_FILTER_TYPE_KEYS, keys)
   assert.equal(filterTypeOf('point'), 'point')
   assert.equal(filterTypeOf('nurbs-curve'), 'nurbs-curve')
@@ -94,10 +94,14 @@ test('类型表：13 类唯一 key，覆盖曲线族与五种生成曲面', () =
     assert.equal(filterTypeOf(kind), 'generated-surface', kind)
   }
   assert.equal(filterTypeOf('mesh'), 'mesh')
+  // 四种注释折进同一个「注释」桶（P217）。
+  for (const kind of ['linear-dimension', 'text', 'leader', 'level']) {
+    assert.equal(filterTypeOf(kind), 'annotation', kind)
+  }
   assert.equal(filterTypeOf('unknown-kind'), null)
   assert.equal(filterTypeOf(''), null)
   assert.deepEqual(unfilteredCurveKinds(), [], '曲线族每一种都有过滤器类型')
-  // 文档出现的每一种 kind 都必须在 13 类里有归属，否则默认过滤器会静默漏掉对象。
+  // 文档出现的每一种 kind 都必须在 14 类里有归属，否则默认过滤器会静默漏掉对象。
   for (const kind of Object.keys(GEO_KIND_LABELS)) {
     assert.notEqual(filterTypeOf(kind), null, kind)
   }
@@ -106,7 +110,7 @@ test('类型表：13 类唯一 key，覆盖曲线族与五种生成曲面', () =
 test('规范化：缺字段=全选、未知 key 丢弃、空数组保持空（全不勾就不能选）', () => {
   assert.deepEqual(normalizeFilterTypes(undefined), defaultFilterTypes())
   assert.deepEqual(normalizeFilterTypes(null), defaultFilterTypes())
-  assert.equal(defaultFilterTypes().length, 13)
+  assert.equal(defaultFilterTypes().length, 14)
   assert.deepEqual(normalizeFilterTypes(['mesh', 'point', 'mesh', '??']), ['point', 'mesh'])
   assert.deepEqual(normalizeFilterTypes([]), [], '空数组不回落成全选')
   assert.equal(isFilterDefault({}), true)
@@ -146,18 +150,18 @@ test('objectMatchesFilter 与图层文案：全部 / 具体层 / 层已删退回
   assert.equal(filterLayerLabel(document, { layerId: 'ly-9' }), 'ly-9')
 })
 
-test('文案：默认「类型 全部 · 图层 全部」；部分显示 N/13；具体层名', () => {
+test('文案：默认「类型 全部 · 图层 全部」；部分显示 N/14；具体层名', () => {
   const document = fixture()
   assert.equal(formatFilterState(document, {}), '过滤器：类型 全部 · 图层 全部')
   assert.equal(
     formatFilterState(document, { types: ['point', 'line', 'circle'], layerId: 'ly-2' }),
-    '过滤器：类型 3/13 · 图层 曲线层',
+    '过滤器：类型 3/14 · 图层 曲线层',
   )
   assert.match(
     formatFilterDetail(document, { types: ['point', 'line'] }),
     /类型 点、直线；图层 全部$/,
   )
-  assert.match(formatFilterDetail(document, {}), /类型 全部 13 类/)
+  assert.match(formatFilterDetail(document, {}), /类型 全部 14 类/)
 })
 
 test('状态机：set/setTypes/setLayer/toggleType/reset 只在真变化时通知', () => {
@@ -183,7 +187,7 @@ test('状态机：set/setTypes/setLayer/toggleType/reset 只在真变化时通�
   assert.deepEqual(filters.get().types, ['point', 'mesh'])
   filters.toggleType('not-a-type')
   assert.equal(events, 4, '未知类型不产生状态变化')
-  assert.equal(filters.text(fixture()), '过滤器：类型 2/13 · 图层 全部')
+  assert.equal(filters.text(fixture()), '过滤器：类型 2/14 · 图层 全部')
   filters.setLayer('ly-2')
   filters.reset()
   assert.deepEqual(filters.get(), { types: defaultFilterTypes(), layerId: null })
