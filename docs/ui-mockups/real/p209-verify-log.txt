@@ -1,0 +1,172 @@
+# P209 NURBS 曲线 UI（阶段 B）真机验收日志
+时间：2026-11-29T06:34:21.758Z
+端口：5272（BIO_PROFILE=arch-scheme）
+结果：PASS（72 / 72）
+
+PASS 演示服务就绪
+PASS API 批量创建 3 个点：200
+PASS 点位对象数量 = 3：3
+PASS 页面加载并同步夹具（3 个点）
+PASS 进入 NURBS 极点拾取模式：{"mode":"nurbs","picked":[],"active":true,"selectedId":null}
+PASS 真实鼠标点选 3 个极点：["pt-1","pt-2","pt-3"]
+PASS 次数默认 2
+PASS 周期默认关闭
+PASS 对话框暴露 periodic 选项
+PASS 非法次数给出内联原文：次数必须在 1..2（极点 3 个）。
+PASS 非法次数时对话框保持打开
+PASS 非法次数零写入
+PASS 周期勾选给出“本阶段只支持开放”原文：本阶段只支持开放 NURBS 曲线；周期闭合需要闭合节点与权重编辑，暂不提供。
+PASS 文档 degree=2：2
+PASS 文档 periodic=false：false
+PASS 文档 controlPoints 按点选顺序保存：["pt-1","pt-2","pt-3"]
+PASS clamped knots = [0,1]：[0,1]
+PASS clamped mults = [3,3]：[3,3]
+PASS 缺省非有理（无 weights）
+PASS 创建恰好一条 undo
+PASS 创建后选中新曲线：["cv-1"]
+PASS 调试钩子可读到 NURBS 曲线
+PASS 类型「NURBS 曲线」：NURBS 曲线
+PASS 面板次数 2：2
+PASS 面板极点 3：3
+PASS 面板标记非有理
+PASS 面板标记开放
+PASS 显示采样 65 点（64 段）：65
+PASS 视口绘制层包含 NURBS 曲线：{"count":1,"ids":["cv-1"],"kinds":["nurbs-curve"]}
+PASS 绘制层曲线 kind=nurbs-curve：["nurbs-curve"]
+PASS 控制点组 = 3 个极点
+PASS 控制多边形 2 段：2
+PASS 属性面板显示类型：选中对象
+
+ID
+cv-1
+类型
+NURBS 曲线
+名称
+—
+图层
+默认图层
+可见
+是
+锁定
+否
+次数
+2
+极点
+3 个
+有理
+否（权重默认 1）
+周期
+否
+控制点组
+3 个极点（1 组，不可增删）
+权重
+—（非有理）
+长度（近似）
+5.198 m
+PASS 属性面板显示次数/极点/有理
+PASS 属性面板显示极点数量：选中对象
+
+ID
+cv-1
+类型
+NURBS 曲线
+名称
+—
+图层
+默认图层
+可见
+是
+锁定
+否
+次数
+2
+极点
+3 个
+有理
+否（权重默认 1）
+周期
+否
+控制点组
+3 个极点（1 组，不可增删）
+权重
+—（非有理）
+长度（近似）
+5.198 m
+PASS 控制网 2 段：2
+PASS 控制点 1 组：1
+PASS 控制点 3 个：3
+PASS NURBS 极点标记不可增删
+PASS 不可增删原因指向节点插入：NURBS 曲线暂不支持增删极点：插入/删除极点需要节点插入并同步 knots/mults，本阶段未实现；可拖拽已有极点或改权重。
+PASS 面板状态显示 3 点/不可增删：控制点：开 · 1 对象 / 1 组 / 3 点 · 不可增删
+PASS 面板 data-cp-points = 3
+PASS 面板 data-cp-editable = false
+PASS 选中极点后显示 Gumball
+PASS Gumball 轴屏幕长度可拖拽：79.99996624940081
+PASS 拖拽后中间极点坐标改变：0.811
+PASS 拖拽极点后曲线采样随动：0.405
+PASS 拖拽恰好一条 undo
+PASS undo 后极点回到原位：{"beforeDrag":[2,3,0],"restored":[2,3,0]}
+PASS 撤 drag 后历史深度回退
+PASS 权重默认当前值 1
+PASS 非法权重给出内联原文：权重 不是有效数字，请输入大于 0 的有限数。
+PASS 非法权重零写入
+PASS 非法权重不产生 undo
+PASS 非有理曲线转有理后 weights=[1,0.5,1]：[1,0.5,1]
+PASS 权重更新恰好一条 undo
+PASS 面板转为有理
+PASS 属性摘要带权重数组：[1,0.5,1]
+PASS 权重改变后曲线采样变化：0.500
+PASS 属性面板显示权重 0.5：选中对象
+
+ID
+cv-1
+类型
+NURBS 曲线
+名称
+—
+图层
+默认图层
+可见
+是
+锁定
+否
+次数
+2
+极点
+3 个
+有理
+是
+周期
+否
+控制点组
+3 个极点（1 组，不可增删）
+权重
+1.0000 / 0.5000 / 1.0000
+长度（近似）
+4.654 m
+控制点
+1 组 / 3 点
+状态
+开
+对象
+1 个
+组数
+1
+点数
+3
+可增删
+否
+不可增删原因
+NURBS 曲线暂不支持增删极点：插入/删除极点需要节点插入并同步 kn
+PASS undo 后回到非有理（weights 移除）
+PASS 撤权重后历史深度回退
+PASS undo 后曲线形状回到权重修改前
+PASS NURBS 信息命令执行成功：{"ok":true,"output":"已执行：NURBS 信息","close":true,"executed":true}
+PASS 信息提示显示次数/节点/重数：NURBS 曲线 cv-1：次数 2、极点 3 个、knots [0,1]、mults [3,3]、非有理、开放
+PASS NURBS 曲线 ensure 到内核并投影成功：{"ok":true,"projection":{"point":[0.9383951778544535,1.077373200598996,0],"distance":0.09890281230843183,"parameter":0.23459879446361337},"curveId":"curve-1"}
+PASS 内核投影返回有限坐标
+PASS 内核投影返回曲线参数：0.23459879446361337
+PASS 内核曲线 id 为 curve-N：curve-1
+PASS 0 pageerror
+PASS 0 非预期 console error：[]
+PASS 0 原生 dialog
