@@ -761,3 +761,64 @@ test('系统提示分层：planner / modeler / reviewer 都带结构领域段与
   assert.match(modeler.messages[0].content, /建模者/)
   assert.match(modeler.messages[0].content, /struct\.update_member（reversible）/)
 })
+
+test('系统提示按 profile 选择：arch-scheme 队长用建筑方案段，一轮只读一次 getContext', async () => {
+  let reads = 0
+  const { runtime, requests } = harness({
+    handler: () => textReply('我是建筑方案三维设计助手。'),
+    runtimeOptions: {
+      getContext: () => {
+        reads += 1
+        return {
+          workspaceName: 'arch-studio',
+          profile: 'arch-scheme',
+          profileCapabilities: ['cad3d', 'ai'],
+          tools: [{ name: 'cad.get_state', impact: 'read' }],
+        }
+      },
+    },
+  })
+  await runtime.submit('你是谁？能做什么？')
+
+  assert.equal(reads, 1, '一轮只应读一次 getContext（领域选择与动态上下文共用快照）')
+  const system = requests[0].request.messages[0].content
+  assert.match(system, /建筑方案三维设计助手/)
+  assert.doesNotMatch(system, /结构建模与分析助手/)
+  assert.match(system, /当前 profile：arch-scheme（能力：cad3d、ai）/)
+  assert.match(system, /struct\.get_document（read）/, '动态上下文列出运行时真实工具')
+  assert.match(system, /【动态上下文】/)
+})
+
+test('系统提示按 profile 选择：arch-scheme 计划里 planner / modeler / reviewer 都带建筑方案段', async () => {
+  const { handler } = planHandler()
+  const { runtime, requests } = harness({
+    handler,
+    runtimeOptions: {
+      getContext: () => ({
+        workspaceName: 'arch-studio',
+        profile: 'arch-scheme',
+        profileCapabilities: ['cad3d', 'ai'],
+        tools: [{ name: 'cad.get_state', impact: 'read' }],
+      }),
+    },
+  })
+  runtime.setPlanMode(true)
+  const planned = await runtime.submit('计划模式：做建筑方案')
+  assert.equal(planned.status, 'done')
+  await runtime.approvePlan(runtime.planCopy())
+  assert.equal(runtime.planStatus, 'done')
+
+  const calls = requests.map((entry) => entry.request)
+  const systems = calls.map((request) => request.messages?.[0]?.content ?? '')
+  assert.ok(systems.length >= 3, '至少 planner / reviewer / modeler 各一次')
+  for (const system of systems) {
+    assert.match(system, /建筑方案三维设计助手/, '每个角色都要有建筑方案领域段')
+    assert.doesNotMatch(system, /结构建模与分析助手/)
+    assert.match(system, /当前 profile：arch-scheme/)
+    assert.match(system, /【动态上下文】/)
+  }
+  const plannerSystem = calls.find((request) => request.role === 'planner')?.messages[0].content ?? ''
+  assert.match(plannerSystem, /规划者/)
+  const modelerSystem = calls.find((request) => request.role === 'modeler')?.messages[0].content ?? ''
+  assert.match(modelerSystem, /建模者/)
+})
