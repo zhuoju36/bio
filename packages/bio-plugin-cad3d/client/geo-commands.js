@@ -31,6 +31,7 @@ import {
   effectiveGeoStyle,
   findLayer,
   formatNumber,
+  formatVolume,
   layersOf,
 } from './geo-model.js'
 
@@ -118,6 +119,8 @@ const ICONS = {
     svg('<circle cx="9" cy="12" r="5"/><circle cx="15" cy="12" r="5"/><path d="M12 8.2v7.6"/><path d="M3 20h18"/>'),
   'mesh-simplify':
     svg('<path d="M4 18L20 6M4 6l16 12"/><circle cx="4" cy="6" r="1.6"/><circle cx="20" cy="6" r="1.6"/><circle cx="4" cy="18" r="1.6"/><circle cx="20" cy="18" r="1.6"/><path d="M10 12h4"/>'),
+  'mesh-remesh':
+    svg('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/><path d="M8 4.8l8 9M16 4.8l-8 9"/>'),
   'mesh-repair':
     svg('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M8 13l3 3 5-6"/>'),
   'mesh-measure':
@@ -386,6 +389,95 @@ export function parseMeshSimplifyRatio(text) {
 }
 
 /**
+ * 重网格目标边长文本 → 数字或 `undefined`（自动）。
+ *
+ * 对话框约定：**0 或留空 = 自动**（内核缺省取输入网格的平均边长）；负值/
+ * 非数字在客户端先拦下（零请求），错误文案说明怎么改。返回的数字单位是米。
+ */
+export function parseMeshRemeshTargetEdgeLength(text) {
+  if (text === undefined || text === null) return { ok: true, value: undefined }
+  if (typeof text !== 'string') {
+    return { ok: false, message: `目标边长「${String(text)}」必须是数字（单位 m）。` }
+  }
+  const trimmed = text.trim()
+  if (trimmed === '') return { ok: true, value: undefined }
+  const value = Number(trimmed)
+  if (!Number.isFinite(value)) {
+    return { ok: false, message: `目标边长「${trimmed}」不是有效数字。` }
+  }
+  if (value === 0) return { ok: true, value: undefined }
+  if (value < 0) {
+    return {
+      ok: false,
+      message: `目标边长必须大于 0（当前 ${value}）；填 0 或留空表示按当前网格平均边长自动。`,
+    }
+  }
+  return { ok: true, value }
+}
+
+/**
+ * 重网格迭代次数文本 → 1–100 的整数。
+ *
+ * 与 `/api/mesh/remesh` 的 HTTP 校验同一范围；空值/小数/越界都在客户端先拦下。
+ */
+export function parseMeshRemeshIterations(text) {
+  if (typeof text !== 'string' || text.trim() === '') {
+    return { ok: false, message: '迭代次数不能为空；请输入 1–100 的整数。' }
+  }
+  const trimmed = text.trim()
+  const value = Number(trimmed)
+  if (!Number.isFinite(value)) {
+    return { ok: false, message: `迭代次数「${trimmed}」不是有效数字。` }
+  }
+  if (!Number.isInteger(value) || value < 1 || value > 100) {
+    return { ok: false, message: `迭代次数必须是 1–100 的整数（当前 ${value}）。` }
+  }
+  return { ok: true, value }
+}
+
+/** 目标边长文案：0.250 → `0.25 m`（去掉无意义的尾零，与验收文案一致）。 */
+function formatRemeshTarget(value) {
+  return `${Number(value.toFixed(4))} m`
+}
+
+/**
+ * 重网格成功提示（对话框 onSuccess 与测试共用一份文案）。
+ *
+ * 形如 `重网格 12 → 240 三角，目标 0.25 m，体积 0.998 m³`；有 warnings 时追加
+ * `；警告 1/2：首条`。内核 HTTP 响应目前不带 warnings（只有纯函数有），所以
+ * 这里按可选字段处理：没有就不编一条。
+ */
+export function formatMeshRemeshNotice(result) {
+  const before = Number.isFinite(result?.beforeTriangleCount)
+    ? result.beforeTriangleCount
+    : undefined
+  const after = Number.isFinite(result?.triangleCount)
+    ? result.triangleCount
+    : Number.isFinite(result?.info?.triangleCount)
+      ? result.info.triangleCount
+      : undefined
+  const triangleText =
+    before !== undefined && after !== undefined
+      ? `${before} → ${after} 三角`
+      : after !== undefined
+        ? `${after} 三角`
+        : '完成'
+  const target =
+    Number.isFinite(result?.targetEdgeLength) && result.targetEdgeLength > 0
+      ? `目标 ${formatRemeshTarget(result.targetEdgeLength)}`
+      : '目标 自动'
+  const volume = Number.isFinite(result?.info?.volume)
+    ? `，体积 ${formatVolume(result.info.volume)}`
+    : ''
+  const warnings = Array.isArray(result?.warnings)
+    ? result.warnings.filter((entry) => typeof entry === 'string' && entry.trim() !== '')
+    : []
+  const warningText =
+    warnings.length === 0 ? '' : `；警告 1/${warnings.length}：${warnings[0].trim()}`
+  return `重网格 ${triangleText}，${target}${volume}${warningText}。`
+}
+
+/**
  * 网格布尔请求的文档对象校验：恰两个不同的网格对象。
  *
  * 内核布尔用的是 kernel meshId，不是文档 id；这里只校验**文档侧**的前置条件，
@@ -481,6 +573,7 @@ export function meshSelectionReason(state, required) {
  *   importMesh: () => Promise<object>,
  *   booleanMeshes: () => Promise<object>,
  *   simplifyMesh: () => Promise<object>,
+ *   remeshMesh: () => Promise<object>,
  *   repairMesh: () => Promise<object>,
  *   measureMesh: () => Promise<object>,
  *   exportMesh: () => Promise<object>,
@@ -553,6 +646,12 @@ export function createGeoMeshCommands({ getState, notify, refreshRibbon, actions
     {
       required: 1,
       hint: '恰选 1 个网格，把三角数减到 5%–95%（一条撤销，替换原对象）',
+    }),
+    command('cad3d.geo.mesh-remesh', '重网格…', 325, 'mesh-remesh', () =>
+      actions.remeshMesh(),
+    {
+      required: 1,
+      hint: '恰选 1 个网格，按目标边长重新均匀三角化（一条撤销，替换原对象）',
     }),
     command('cad3d.geo.mesh-repair', '修复网格', 330, 'mesh-repair', () =>
       actions.repairMesh(),

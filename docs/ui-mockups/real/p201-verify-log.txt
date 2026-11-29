@@ -1,0 +1,60 @@
+演示服务 PID=3728760（端口 5266，数据 /tmp/p201-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5266
+PASS 演示服务就绪
+PASS API 创建 12 三角立方体网格：200
+PASS 立方体三角数 12：12
+PASS API 创建点对象：200
+PASS 页面加载并同步夹具
+PASS 功能区存在「重网格…」命令 cad3d.geo.mesh-remesh
+PASS 未选：给「先选中 1 个网格」原因：先选中 1 个网格。
+PASS 非网格：给「是点，不是网格」原因：选中的 pt-1 是点，不是网格；请只选网格。
+PASS 多选：给「需要恰好 1 个网格」原因：需要恰好 1 个网格（当前选中 2 个对象）。
+PASS 锁定立方体所在图层（客户端会话）
+PASS 锁定：选中为空、命令禁用
+PASS 解除图层锁定
+PASS 启用后 title 带命令 hint：重网格…
+截图 /tmp/p201-01-before-remesh.png
+PASS 「重网格…」打开 data-geo-dialog="mesh-remesh"
+PASS 对话框有目标边长 data-geo-param="targetEdgeLength"
+PASS 对话框有迭代次数 data-geo-param="iterations"
+PASS 对话框有保持边界 data-geo-param="preserveBoundary"
+PASS 对话框有投影回曲面 data-geo-param="projectToSurface"
+PASS 默认目标边长 = 当前网格平均边长（12 三角立方体 ≈1.138 m）：1.1381
+PASS 迭代次数默认 5：5
+PASS 保持边界默认开
+PASS 投影回曲面默认开
+截图 /tmp/p201-02-remesh-dialog.png
+PASS 非法目标边长给内联错误：目标边长必须大于 0（当前 -0.25）；填 0 或留空表示按当前网格平均边长自动。
+PASS 内联错误后对话框不关闭（可改值重试）
+PASS 非法目标边长零 /api/mesh/remesh 请求：0
+截图 /tmp/p201-03-invalid-target.png
+PASS 合法参数提交后对话框关闭
+PASS 重网格：12 → 约 240 三角：240
+PASS 重网格后三角数确实变化：240
+PASS 重网格后文档 positions 被替换
+PASS 重网格后选中原对象 ms-1：ms-1
+PASS 合法提交只发一次 /api/mesh/remesh：1
+PASS 请求体 target 0.25 / iterations 5：{"meshId":"mesh-0","targetEdgeLength":0.25,"iterations":5,"preserveBoundary":true,"projectToSurface":true}
+PASS 请求体两个开关默认 true：{"meshId":"mesh-0","targetEdgeLength":0.25,"iterations":5,"preserveBoundary":true,"projectToSurface":true}
+PASS notify 三角数 12 → 240：重网格 12 → 240 三角，目标 0.25 m，体积 0.998 m³。
+PASS notify 目标 0.25 m：重网格 12 → 240 三角，目标 0.25 m，体积 0.998 m³。
+PASS notify 体积 ~0.998 m³：重网格 12 → 240 三角，目标 0.25 m，体积 0.998 m³。
+PASS 面板三角数刷新为 240：选中对象 |  | ID | ms-1 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 顶点 | 122 个 | 三角 | 240 个 | 体积 | 0.998 m³ | 包围盒 | (0.000, 0.000, 0.000) ~ (1.000, 1.000, 1.000) m | 面积 | — | 流形 | —
+PASS 面板体积刷新为 ~0.998 m³：选中对象 |  | ID | ms-1 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 顶点 | 122 个 | 三角 | 240 个 | 体积 | 0.998 m³ | 包围盒 | (0.000, 0.000, 0.000) ~ (1.000, 1.000, 1.000) m | 面积 | — | 流形 | —
+截图 /tmp/p201-04-after-remesh.png
+截图 /tmp/p201-05-viewport-wireframe.png
+PASS 线框视口截图哈希变化（视口按新几何重建）：939164e1edbd → b707e6fbd9dd
+PASS 重网格后对象仍可投影/拾取
+PASS 一次 undo 成功：{"ok":true,"message":""}
+PASS 一次 undo 恢复 12 三角：12
+PASS undo 恢复原始 positionsBase64
+PASS undo 后面板三角数恢复 12：选中对象 |  | ID | ms-1 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 顶点 | 8 个 | 三角 | 12 个 | 体积 | 1.000 m³ | 包围盒 | (0.000, 0.000, 0.000) ~ (1.000, 1.000, 1.000) m | 面积 | — | 流形 | —
+截图 /tmp/p201-06-undo.png
+PASS 0 pageerror
+CONSOLE http://127.0.0.1:5266/api/struct/state Failed to load resource: the server responded with a status of 503 (Service Unavailable)
+PASS 0 非预期 console error（内核 503 已按环境降级白名单）
+PASS 0 原生 dialog
+
+P201 真机验收：47/47 通过
+无致命异常
+
