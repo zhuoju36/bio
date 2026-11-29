@@ -28,6 +28,7 @@ import {
   createShell,
   createClientToolRegistry,
   injectStylesOnce,
+  isThemePreference,
   listDialogs,
   closeDialog,
   loadClientPlugins,
@@ -410,6 +411,53 @@ api.registerRibbonCommand({
   size: 'large',
   icon: SETTINGS_ICON,
   run: () => shell.openSettings(),
+})
+
+/** 24×24 太阳/月亮图标：主题下拉的图标，颜色跟随按钮态。 */
+const THEME_ICON =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" ' +
+  'stroke="currentColor" stroke-width="1.6" stroke-linecap="round" ' +
+  'stroke-linejoin="round" aria-hidden="true">' +
+  '<circle cx="12" cy="12" r="4"/>' +
+  '<path d="M12 2v2M12 20v2M2 12h2M20 12h2' +
+  'M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></svg>'
+
+/**
+ * 「主题」：文件 → 系统里的下拉入口（与「设置」同一组）。
+ *
+ * 设置页里也有同一个下拉（`bio.theme` 分区，外壳自带）；这里再给一个
+ * 免开设置的一步入口，因为"白天/晚上"是高频切换。选中值显示在按钮文字上：
+ * 下拉命令的 `title` 只是没有选中时的兜底，实际显示的是 `options` 里匹配
+ * `selected()` 的 label，所以切换后要 `shell.ribbon.refresh()` 重算。
+ */
+api.registerRibbonCommand({
+  id: 'bio.file.theme',
+  kind: 'dropdown',
+  title: () => t('settings.theme'),
+  tab: 'file',
+  group: 'system',
+  groupLabel: '系统',
+  order: 101,
+  size: 'large',
+  icon: THEME_ICON,
+  options: () => [
+    { value: 'dark', label: t('settings.theme.dark') },
+    { value: 'light', label: t('settings.theme.light') },
+    { value: 'system', label: t('settings.theme.system') },
+  ],
+  selected: () => shell.theme.preference,
+  select: (value) => {
+    if (!isThemePreference(value)) return
+    const name =
+      value === 'dark'
+        ? t('settings.theme.dark')
+        : value === 'light'
+          ? t('settings.theme.light')
+          : t('settings.theme.system')
+    shell.theme.set(value)
+    shell.ribbon.refresh()
+    shell.notify(t('theme.changed', { name }))
+  },
 })
 
 /**

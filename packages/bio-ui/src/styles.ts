@@ -13,13 +13,13 @@
  * 尺寸不是写死的：左/右栏宽度、底栏高度由 `createShell` 写到 `.bio-shell`
  * 的 CSS 变量上（`--bio-left-width` 等），拖拽/持久化只改状态，不改样式表。
  *
- * **色值不在本文件**：`.bio-root` 的 `--bio-*` 变量由 `tokens.ts` 的
- * `tokensCss()` 生成后拼在字符串开头；下面的规则只写 `var(--bio-*)`，
- * 不再手写 hex/rgba。新增颜色请改 `tokens.ts`，不要在这里加。
+ * **色值不在本文件**：`--bio-*` 变量由 `tokens.ts` 的 `themeCss()` 生成后
+ * 拼在字符串开头；下面的规则只写 `var(--bio-*)`，不再手写 hex/rgba。
+ * 新增颜色请改 `tokens.ts`，不要在这里加。
  */
-import { tokensCss } from './tokens.ts'
+import { themeCss } from './tokens.ts'
 
-export const SHELL_STYLES = `${tokensCss()}
+export const SHELL_STYLES = `${themeCss()}
 
 .bio-root {
   height: 100%;
@@ -30,8 +30,12 @@ export const SHELL_STYLES = `${tokensCss()}
    * 决定配色，**CSS 改不到弹层内部**：不声明时 Chromium 用浅色主题渲染选项，
    * 于是深色面板上弹出一块白底黑字的列表（实测 case-type 的 select 背景是
    * rgb(239,239,239)）。
+   *
+   * color-scheme 由 themeCss() 在 :root 与 .bio-root[data-theme] 上按当前
+   * 主题声明；这里不再写死 dark，否则浅色主题下原生弹层仍是深色。没有主题
+   * 服务的老宿主仍由 themeCss() 的 .bio-root { color-scheme: dark } 兜底，
+   * 行为与 P0 一致。
    */
-  color-scheme: dark;
   font: 12.5px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Microsoft YaHei", sans-serif;
   -webkit-font-smoothing: antialiased;

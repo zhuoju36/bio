@@ -130,12 +130,13 @@ export const DURATION_TOKEN_NAMES = ['fast', 'base'] as const
 export type DurationTokenName = (typeof DURATION_TOKEN_NAMES)[number]
 
 /**
- * 色值表。
+ * 深色色值表（默认主题）。
  *
  * 前 15 个是 P0 之前就存在的 `--bio-*`，**值不允许改**：插件的样式字符串和
- * 用户已经看惯的深色主题都依赖它们。
+ * 用户已经看惯的深色主题都依赖它们。主题系统不改任何旧值，只把同一组变量
+ * 在浅色主题下换成另一套。
  */
-const COLORS: Readonly<Record<ColorTokenName, string>> = Object.freeze({
+const DARK_COLORS: Readonly<Record<ColorTokenName, string>> = Object.freeze({
   bg: '#10151c',
   panel: '#161d26',
   line: '#26313d',
@@ -178,6 +179,79 @@ const COLORS: Readonly<Record<ColorTokenName, string>> = Object.freeze({
   statusBg: '#0c1117',
   shadow: 'rgba(0, 0, 0, 0.35)',
   shadowStrong: 'rgba(0, 0, 0, 0.5)',
+})
+
+/**
+ * 浅色色值表。
+ *
+ * 语义与深色一一对应：同一个 token 在浅色下承担同一职责，不新增"只有浅色
+ * 才有"的变量。取舍原则：
+ *
+ *  - `accent` 同时用作实心按钮底与强调文字：浅色下必须够深，才能配
+ *    `onAccent = #ffffff` 达到 4.5:1；强调文字另用更深的 `accentText`；
+ *  - `warn` / `error` / `ok` 在浅色面板上要当**文字**用，取深一档而不是
+ *    深色主题的高亮值；
+ *  - 投影/遮罩降低不透明度：浅色下 50% 的纯黑会糊成一块；
+ *  - `field` / `row` / `controlBg` 取白色，`panel` / `surface` 取浅灰，
+ *    这样"面板 > 卡片 > 输入框"的层次在浅色下仍然成立。
+ */
+const LIGHT_COLORS: Readonly<Record<ColorTokenName, string>> = Object.freeze({
+  bg: '#eef2f6',
+  panel: '#f7f9fb',
+  line: '#c8d3dd',
+  text: '#1c2733',
+  muted: '#5d6f80',
+  accent: '#0b6ea8',
+  accentDim: '#cfe6f5',
+  warn: '#a96400',
+  error: '#c7352a',
+  ok: '#147a4b',
+  row: '#ffffff',
+  rowAlt: '#f5f8fa',
+  sel: '#d8ebf8',
+  field: '#ffffff',
+  bar: '#e9eff5',
+
+  hover: '#eef4f9',
+  active: '#d8ebf8',
+  focusRing: 'rgba(11, 110, 168, 0.35)',
+  focusRingSoft: 'rgba(11, 110, 168, 0.22)',
+  overlay: 'rgba(18, 28, 38, 0.36)',
+  disabled: '#9aa7b4',
+
+  accentBorder: '#8ac2e0',
+  onAccent: '#ffffff',
+  accentText: '#0b5f8f',
+  accentTextStrong: '#084a70',
+  surface: '#f2f6fa',
+  card: '#ffffff',
+  controlBg: '#ffffff',
+  textDim: '#405264',
+  errorText: '#9e1f17',
+  warnBorder: '#e5c18c',
+  lineHover: '#95a6b6',
+  tableLine: '#e3e9ef',
+  toastBg: '#ffffff',
+  rowHover: '#eaf2f9',
+  panelHover: '#f0f5f9',
+  chipBg: '#edf3f8',
+  statusBg: '#e6edf4',
+  shadow: 'rgba(15, 23, 32, 0.14)',
+  shadowStrong: 'rgba(15, 23, 32, 0.26)',
+})
+
+/** 已解析的主题名（`system` 在服务层解析成这两个之一）。 */
+export const RESOLVED_THEMES = ['dark', 'light'] as const
+
+/** 已解析的主题名。 */
+export type ResolvedTheme = (typeof RESOLVED_THEMES)[number]
+
+/** 两套色板：`THEME_COLORS[theme]` 是 `ColorTokenName → CSS 值`。 */
+export const THEME_COLORS: Readonly<
+  Record<ResolvedTheme, Readonly<Record<ColorTokenName, string>>>
+> = Object.freeze({
+  dark: DARK_COLORS,
+  light: LIGHT_COLORS,
 })
 
 /**
@@ -246,18 +320,35 @@ export interface DesignTokens {
 }
 
 /**
+ * 与主题无关的基础 token（尺寸/字号/圆角/动效）。
+ *
+ * 主题拆分的"base"一层：它们只有一套，不随深色/浅色变化。颜色在
+ * {@link THEME_COLORS} 里另有 dark/light 两套。
+ */
+export const BASE_TOKENS = Object.freeze({
+  space: SPACE,
+  font: FONT,
+  control: CONTROL,
+  radius: RADIUS,
+  duration: DURATION,
+})
+
+/**
  * 返回结构化 token（纯函数、无 DOM）。
  *
  * 测试用：不需要解析 CSS 字符串就能断言"某个 token 存在且等于某值"；
  * 后续 P1 原语也可以用 `designTokens().space['3']` 直接生成内联尺寸，
  * 而不是在组件里写魔法数字。
  *
+ * `theme` 缺省 `dark`：旧调用方（P0 测试、插件里读色值的地方）拿到的仍是
+ * 原来的深色值。要读浅色值传 `'light'`。
+ *
  * 返回值已冻结：token 是常量，调用方不应改。对象本身每次新建（浅层），
  * 这样即使有人误改外层属性也不会污染模块级常量。
  */
-export function designTokens(): DesignTokens {
+export function designTokens(theme: ResolvedTheme = 'dark'): DesignTokens {
   return {
-    colors: COLORS,
+    colors: THEME_COLORS[theme],
     space: SPACE,
     font: FONT,
     control: CONTROL,
@@ -281,26 +372,104 @@ function declarations(
   )
 }
 
+/** 基础 token 的声明行（不含颜色）。 */
+function baseDeclarations(): string[] {
+  return [
+    '  /* spacing (4/8 grid; 0 = none) */',
+    ...declarations('space-', SPACE),
+    '  /* font sizes */',
+    ...declarations('font-', FONT),
+    '  /* control heights */',
+    ...declarations('control-', CONTROL),
+    '  /* radii */',
+    ...declarations('radius-', RADIUS),
+    '  /* durations */',
+    ...declarations('dur-', DURATION),
+  ]
+}
+
 /**
- * 生成 `.bio-root` 的 token 声明块。
+ * 生成 `.bio-root` 的 token 声明块（深色，P0 兼容）。
  *
  * 只输出变量声明，不输出任何使用变量的规则——那些属于 `styles.ts`。
  * 选择器可覆盖：P0 只在 `.bio-root` 上挂；测试或未来多主题宿主可以把
  * 同一套 token 挂到别的根节点上，而值仍来自这一张表。
+ *
+ * 这是**单主题**入口，保持 P0 的 `.bio-root { ... }` 输出不变；主题系统
+ * 用 {@link themeCss}，它额外输出 dark/light 两套覆盖与 `color-scheme`。
  */
-export function tokensCss(selector = '.bio-root'): string {
-  const lines: string[] = [`${selector} {`, '  /* colors (legacy palette) */']
-  lines.push(...declarations('', COLORS))
-  lines.push('  /* spacing (4/8 grid; 0 = none) */')
-  lines.push(...declarations('space-', SPACE))
-  lines.push('  /* font sizes */')
-  lines.push(...declarations('font-', FONT))
-  lines.push('  /* control heights */')
-  lines.push(...declarations('control-', CONTROL))
-  lines.push('  /* radii */')
-  lines.push(...declarations('radius-', RADIUS))
-  lines.push('  /* durations */')
-  lines.push(...declarations('dur-', DURATION))
+export function tokensCss(selector = '.bio-root', theme: ResolvedTheme = 'dark'): string {
+  const lines: string[] = [
+    `${selector} {`,
+    `  /* colors (${theme} palette) */`,
+  ]
+  lines.push(...declarations('', THEME_COLORS[theme]))
+  lines.push(...baseDeclarations())
   lines.push('}')
   return lines.join('\n')
+}
+
+/** {@link themeCss} 的选项。 */
+export interface ThemeCssOptions {
+  /** 外壳根节点的选择器（主题服务会把 `data-theme` 写在这个节点上）。 */
+  readonly rootSelector?: string
+}
+
+/**
+ * 生成主题系统的完整 CSS：`:root` 上的全局变量 + 根节点上的覆盖。
+ *
+ * 为什么变量要同时挂在 `:root` 与 `.bio-root`：
+ *
+ *  1. 外壳根节点拿到 `data-theme`，`.bio-root[data-theme="light"]` 用更高的
+ *     优先级把整套色板换成浅色；
+ *  2. 功能区下拉菜单、toast 等**挂在 `<body>` 上**的浮层不是 `.bio-root`
+ *     的后代，只能从 `:root` 继承变量。`:root[data-theme="light"]` 保证它们
+ *     跟着变色，而不是在浅色界面上留一块深色菜单；
+ *  3. 没有主题服务的老宿主（只注入 `tokensCss()` 或旧版本 `SHELL_STYLES`）
+ *     仍得到 `.bio-root { 深色 }`，行为不变。
+ *
+ * `color-scheme` 也在这里声明：原生 select 弹层/日期选择器/滚动条按它取色，
+ * CSS 改不到弹层内部，所以必须与 `data-theme` 同步，而不能只有一个固定的
+ * `dark`。
+ */
+export function themeCss(options: ThemeCssOptions = {}): string {
+  const root = options.rootSelector ?? '.bio-root'
+  const blocks: string[] = []
+
+  blocks.push(
+    [
+      ':root {',
+      '  /* resolved theme (JS 在首屏前写入 data-theme) */',
+      '  color-scheme: dark;',
+      ...declarations('', DARK_COLORS),
+      ...baseDeclarations(),
+      '}',
+    ].join('\n'),
+  )
+  blocks.push(
+    [
+      ':root[data-theme="light"] {',
+      '  color-scheme: light;',
+      ...declarations('', LIGHT_COLORS),
+      '}',
+    ].join('\n'),
+  )
+  blocks.push(
+    [
+      `${root} {`,
+      '  color-scheme: dark;',
+      ...declarations('', DARK_COLORS),
+      ...baseDeclarations(),
+      '}',
+    ].join('\n'),
+  )
+  blocks.push(
+    [
+      `${root}[data-theme="light"] {`,
+      '  color-scheme: light;',
+      ...declarations('', LIGHT_COLORS),
+      '}',
+    ].join('\n'),
+  )
+  return blocks.join('\n\n')
 }
