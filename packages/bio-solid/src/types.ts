@@ -480,14 +480,15 @@ export interface GeoSurfaceKernel {
  * 曲线种类。
  *
  * 与草图层 `GeoShapeSpec` 的折线不同：这里的曲线是**精确曲线**
- * （圆 / 三点弧 / 椭圆 / 拟合点样条），由 OCCT 的 `Geom_Circle`、
- * `Geom_TrimmedCurve`、`Geom_Ellipse`、`Geom_BSplineCurve` 承载，
- * 长度来自精确积分而不是折线近似。
+ * （圆 / 三点弧 / 椭圆 / 拟合点样条 / NURBS 控制点曲线），由 OCCT 的
+ * `Geom_Circle`、`Geom_TrimmedCurve`、`Geom_Ellipse`、`Geom_BSplineCurve`
+ * 承载，长度来自精确积分而不是折线近似。
  *
  * 样条是**拟合点**（fit points）而不是 NURBS 控制点：契约只承诺曲线经过
- * 这些点（逼近容差内），不暴露极点/权值/节点向量。
+ * 这些点（逼近容差内），不暴露极点/权值/节点向量。需要真正控制点表示时用
+ * `GeoCurveKernel.createGeoNurbsCurve`（kind 为 `nurbs`）。
  */
-export type GeoCurveKind = 'circle' | 'arc' | 'ellipse' | 'spline'
+export type GeoCurveKind = 'circle' | 'arc' | 'ellipse' | 'spline' | 'nurbs'
 
 /**
  * 建曲线参数（判别联合）。
@@ -615,6 +616,66 @@ export interface GeoCurveProjection {
 }
 
 /**
+ * 真 NURBS 曲线规格（控制点表示）。
+ *
+ * 与 {@link GeoCurveSpec} 的 `spline` 区别：`spline` 给**拟合点**，曲线只承诺
+ * 在这些点附近；这里的 `poles` 是控制点，曲线由控制点 + 权 + 节点向量唯一
+ * 确定。构造直接走 OCCT 的 `Geom_BSplineCurve`，不做逼近。
+ *
+ * 校验口径（worker 进 OCCT 前判掉，错误码 `solid-invalid-parameter`）：
+ * - `degree` 为 1..25 的整数（OCCT 的 `MaxDegree()`），且 `poles.length >= degree + 1`；
+ * - `weights` 可选。给出即按有理曲线构造，长度必须等于 `poles.length`，每项有限且 > 0；
+ *   所有权重都相等时 OCCT 会退化成非有理（`IsRational()` 为 false），这是数学定义，
+ *   不是数据丢失；
+ * - `knots` 与 `multiplicities` 等长（>= 2），`knots` 严格升序、有限；
+ * - 非周期：`sum(multiplicities) === poles.length + degree + 1`，每个重数 1..degree+1；
+ * - 周期：首尾重数必须相等且 1..degree，`sum(multiplicities) - multiplicities[0]
+ *   === poles.length`（OCCT 的周期曲线把首尾节点视为同一个，所以首/尾只计一次）；
+ *   取首尾重数 = degree 时就是常见的 `sum = poles.length + degree`；
+ * - `periodic` 必须原样传给 OCCT：把周期数据按非周期构造、或反过来，OCCT 会
+ *   抛裸异常（契约层不能替调用方改写曲线性质）。
+ */
+export interface GeoNurbsCurveSpec {
+  readonly degree: number
+  readonly poles: readonly Vec3[]
+  /** 可选权值（有理曲线）；长度 = poles。 */
+  readonly weights?: readonly number[]
+  readonly knots: readonly number[]
+  readonly multiplicities: readonly number[]
+  readonly periodic: boolean
+}
+
+/**
+ * 一条 spline / NURBS 曲线的真实控制点数据（{@link GeoCurveKernel.readGeoCurveControlPoints}）。
+ *
+ * `rational` / `weights` 以 OCCT 的 `IsRational()` 为准：非有理曲线
+ * `weights` 为 `null`（不是空数组）；全等权重的曲线也会被判为非有理。
+ * `poles` / `knots` / `multiplicities` 是 OCCT **存储的**数组（周期曲线是
+ * 压缩后的周期表示，不是展开成 `poles + degree + 1` 的节点序列）。
+ */
+export interface GeoCurveControlPoints {
+  readonly degree: number
+  readonly rational: boolean
+  readonly periodic: boolean
+  readonly poles: readonly Vec3[]
+  readonly weights: readonly number[] | null
+  readonly knots: readonly number[]
+  readonly multiplicities: readonly number[]
+}
+
+/** 改一个控制点：`index` 是 0 基极点下标。 */
+export interface GeoCurvePoleEdit {
+  readonly index: number
+  readonly point: Vec3
+}
+
+/** 改一个权值：`index` 是 0 基极点下标（只有有理曲线有可改的权）。 */
+export interface GeoCurveWeightEdit {
+  readonly index: number
+  readonly weight: number
+}
+
+/**
  * 几何曲线内核（SPI）。
  *
  * 独立于 {@link SolidKernel} / {@link GeoShapeKernel}：曲线路径不碰实体布尔，
@@ -622,10 +683,49 @@ export interface GeoCurveProjection {
  * - `dispose` 幂等，不存在时返回 `false`；
  * - 不存在（或已释放）的曲线一律 `solid-body-not-found`，message 带 curveId；
  * - 非法 spec / 非法参数一律 `solid-invalid-parameter` 且不破坏 worker；
- * - 编辑类方法（求交/分割/修剪/偏移）**不改变源曲线**，只产生新 id。
+ * - 编辑类方法（求交/分割/修剪/偏移）**不改变源曲线**，只产生新 id；
+ * - 控制点编辑（`setGeoCurvePoles` / `setGeoCurveWeights`）是**同一 id 的重建**：
+ *   先建新曲线、算好长度/包围盒，成功后才替换表项，失败时旧曲线保持可用。
  */
 export interface GeoCurveKernel {
   createGeoCurve(spec: GeoCurveSpec): Promise<GeoCurveInfo>
+  /**
+   * 用真 NURBS 控制点建曲线（{@link GeoNurbsCurveSpec}）。
+   *
+   * 结果 kind 为 `nurbs`，进同一个 `curve-N` 命名空间，可 tessellate /
+   * project / dispose / split / trim（偏移不支持：NURBS 没有平面法向）。
+   */
+  createGeoNurbsCurve(spec: GeoNurbsCurveSpec): Promise<GeoCurveInfo>
+  /**
+   * 读一条曲线的真实控制点数据。
+   *
+   * 只对 `spline` / `nurbs` 有效（内核对象确实是 `Geom_BSplineCurve`）；
+   * 圆 / 弧 / 椭圆返回 `null`——它们是解析二次曲线，没有"唯一"的 NURBS 控制点
+   * 表示，不做隐式转换。`split` / `trim` 出来的段（`Geom_TrimmedCurve`）也返回
+   * `null`：段只是源曲线上的参数区间，不拥有自己的控制点数组。
+   */
+  readGeoCurveControlPoints(curveId: GeoCurveId): Promise<GeoCurveControlPoints | null>
+  /**
+   * 改一个/多个 pole 后重建 curve + edge（**同一 curveId**），返回新 length/bounds。
+   *
+   * 实现用当前 poles/weights/knots/mults 的副本构造新 `Geom_BSplineCurve`
+   * （不在共享 curve 上原地修改），构造 + 建边 + 长度/包围盒全部成功后才替换
+   * 表项；任何一步失败都不改 Map，旧曲线继续可用。`periodic` 原样保留。
+   */
+  setGeoCurvePoles(
+    curveId: GeoCurveId,
+    edits: readonly GeoCurvePoleEdit[],
+  ): Promise<GeoCurveInfo>
+  /**
+   * 改一个/多个权值后重建（只有 `rational` 曲线可改）。
+   *
+   * 非有理曲线没有权值表，报 `solid-invalid-parameter`；重建语义与
+   * `setGeoCurvePoles` 相同（失败不改旧曲线）。
+   */
+  setGeoCurveWeights(
+    curveId: GeoCurveId,
+    edits: readonly GeoCurveWeightEdit[],
+  ): Promise<GeoCurveInfo>
   disposeGeoCurve(curveId: GeoCurveId): Promise<boolean>
   tessellateGeoCurve(
     curveId: GeoCurveId,

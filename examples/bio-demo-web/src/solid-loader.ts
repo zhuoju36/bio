@@ -123,9 +123,28 @@ export interface OcctCurveMaker extends OcctDeletable {
   Value(): OcctCurveHandle
 }
 
-/** `TColgp_Array1OfPnt`（拟合点数组；`_2` = `(Lower, Upper)`）。 */
+/** `TColgp_Array1OfPnt`（拟合点/控制点数组；`_2` = `(Lower, Upper)`）。 */
 export interface OcctPntArray extends OcctDeletable {
   SetValue(index: number, point: OcctPoint): void
+  Value(index: number): OcctPoint
+  Length(): number
+  Upper(): number
+}
+
+/** `TColStd_Array1OfReal`（knots / weights；`_2` = `(Lower, Upper)`）。 */
+export interface OcctRealArray extends OcctDeletable {
+  SetValue(index: number, value: number): void
+  Value(index: number): number
+  Length(): number
+  Upper(): number
+}
+
+/** `TColStd_Array1OfInteger`（节点重数；`_2` = `(Lower, Upper)`）。 */
+export interface OcctIntegerArray extends OcctDeletable {
+  SetValue(index: number, value: number): void
+  Value(index: number): number
+  Length(): number
+  Upper(): number
 }
 
 /**
@@ -141,13 +160,41 @@ export interface OcctSplineMaker extends OcctDeletable {
 }
 
 /**
- * `Geom_BSplineCurve` 独有的周期化方法。
+ * `Geom_BSplineCurve` 独有的周期化与控制点读取方法。
  *
  * 只有 B 样条有 `SetPeriodic()`；在圆/椭圆裸对象上调会抛 BindingError，
  * 所以单独用这个子类型而不是塞进 {@link OcctGeometryCurve}。
+ *
+ * ## 读控制点必须用 `_1`（输出参数）重载
+ *
+ * spike 实测（opencascade.js@1.1.1，1/4 圆有理二次）：
+ * - `Poles_2()` / `Knots_2()` / `Multiplicities_2()` 是**副本**：
+ *   在返回的数组上 `SetValue` 不影响曲线，`delete()` 后长度也不变；
+ * - `Weights_2()` 是 `const TColStd_Array1OfReal&` 的**引用包装**：
+ *   对它 `SetValue` 会抛 `BindingError`，`delete()` 之后同一条曲线的长度
+ *   实测从 π/2（1.5707966）掉到 ~0——内部权值表被释放了。所以**绝不能删**
+ *   `Weights_2()`；
+ * - 四个 `_1` 重载都是"填调用方数组"的形式，没有别名/所有权问题，
+ *   读控制点一律走 `_1`（数组由调用方按 `NbPoles/NbKnots` 分配，负责 delete）。
+ *
+ * 即便 `Poles_2()` 是副本也不能拿它原地改曲线（改副本不影响曲线），
+ * 重建必须像 `solid-worker.ts` 那样用副本数组构造新 `Geom_BSplineCurve`。
  */
 export interface OcctBSplineCurve extends OcctGeometryCurve {
   SetPeriodic(): void
+  Degree(): number
+  IsRational(): boolean
+  IsPeriodic(): boolean
+  NbPoles(): number
+  NbKnots(): number
+  /** 输出参数重载：用曲线的极点填 `poles`（长度必须 = NbPoles）。 */
+  Poles_1(poles: OcctPntArray): void
+  /** 输出参数重载：用曲线的节点填 `knots`（长度必须 = NbKnots）。 */
+  Knots_1(knots: OcctRealArray): void
+  /** 输出参数重载：用曲线的节点重数填 `multiplicities`（长度必须 = NbKnots）。 */
+  Multiplicities_1(multiplicities: OcctIntegerArray): void
+  /** 输出参数重载：用曲线的权值填 `weights`（长度必须 = NbPoles，且曲线有理）。 */
+  Weights_1(weights: OcctRealArray): void
 }
 
 /** `GeomAPI_ProjectPointOnCurve`。 */
@@ -521,6 +568,36 @@ export interface OcctModule {
    * 对象 `delete()`，否则句柄悬空、wasm 崩（实测 `table index out of bounds`）。
    */
   readonly TColgp_Array1OfPnt_2: new (lower: number, upper: number) => OcctPntArray
+  readonly TColStd_Array1OfReal_2: new (lower: number, upper: number) => OcctRealArray
+  readonly TColStd_Array1OfInteger_2: new (lower: number, upper: number) => OcctIntegerArray
+  /**
+   * 真 NURBS 曲线（阶段 B）。embind 按头文件顺序给重载编号：
+   * - `_1(Poles, Knots, Mults, Degree, Periodic)`：非有理；
+   * - `_2(Poles, Weights, Knots, Mults, Degree, Periodic, CheckRational)`：有理。
+   *
+   * 本构建**没有默认参数**，5/7 个参数必须给全（传 4 个会抛
+   * `BindingError: expected (5) parameters`，spike 实测）。`Periodic` 原样
+   * 传入：周期数据用 false 构造、或非周期数据用 true 构造，OCCT 会抛裸值。
+   *
+   * 周期数据的重数口径见 `packages/bio-solid/src/geo-curve.ts` 的
+   * `parseGeoNurbsCurveSpec`：`sum(mults) - mults[0] == NbPoles`。
+   */
+  readonly Geom_BSplineCurve_1: new (
+    poles: OcctPntArray,
+    knots: OcctRealArray,
+    multiplicities: OcctIntegerArray,
+    degree: number,
+    periodic: boolean,
+  ) => OcctBSplineCurve
+  readonly Geom_BSplineCurve_2: new (
+    poles: OcctPntArray,
+    weights: OcctRealArray,
+    knots: OcctRealArray,
+    multiplicities: OcctIntegerArray,
+    degree: number,
+    periodic: boolean,
+    checkRational: boolean,
+  ) => OcctBSplineCurve
   readonly GeomAPI_PointsToBSpline_2: new (
     points: OcctPntArray,
     degreeMin: number,
