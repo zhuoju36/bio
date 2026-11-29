@@ -2205,3 +2205,61 @@ test('修剪/偏移曲线克隆与序列化往返：链、参数与样式保持'
   assert.ok(originalTrim !== undefined && originalTrim.kind === 'trimmed-curve')
   assert.equal(originalTrim.start, 0)
 })
+
+test('v2 → v3 迁移：圆/弧/椭圆/样条的点引用都解析成坐标', () => {
+  const v2: unknown = {
+    format: 'bio-arch',
+    version: 2,
+    units: 'm',
+    tolerance: 1e-6,
+    layers: [DEFAULT_LAYER],
+    currentLayerId: 'ly-1',
+    objects: [
+      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
+      { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [1, 0, 0] },
+      { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [0, 1, 0] },
+      { kind: 'point', id: 'pt-4', layerId: 'ly-1', point: [-1, 0, 0] },
+      { kind: 'circle', id: 'cv-1', layerId: 'ly-1', center: 'pt-1', normal: [0, 0, 1], radius: 2 },
+      { kind: 'arc', id: 'cv-2', layerId: 'ly-1', start: 'pt-2', through: 'pt-3', end: 'pt-4' },
+      {
+        kind: 'ellipse',
+        id: 'cv-3',
+        layerId: 'ly-1',
+        center: 'pt-1',
+        normal: [0, 0, 1],
+        majorRadius: 3,
+        minorRadius: 1,
+        rotation: 0,
+      },
+      {
+        kind: 'spline',
+        id: 'cv-4',
+        layerId: 'ly-1',
+        fitPoints: ['pt-2', 'pt-3'],
+        closed: false,
+      },
+    ],
+    counters: { point: 4, curve: 4, surface: 0, mesh: 0, annotation: 0, layer: 1 },
+  }
+  const parsed = parseArchDocument(v2)
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+  assert.equal(parsed.document.version, 3)
+  const circle = parsed.document.objects.find((object) => object.id === 'cv-1')
+  assert.ok(circle?.kind === 'circle')
+  assert.deepEqual(circle.center, [0, 0, 0])
+  const arc = parsed.document.objects.find((object) => object.id === 'cv-2')
+  assert.ok(arc?.kind === 'arc')
+  assert.deepEqual(arc.start, [1, 0, 0])
+  assert.deepEqual(arc.through, [0, 1, 0])
+  assert.deepEqual(arc.end, [-1, 0, 0])
+  const ellipse = parsed.document.objects.find((object) => object.id === 'cv-3')
+  assert.ok(ellipse?.kind === 'ellipse')
+  assert.deepEqual(ellipse.center, [0, 0, 0])
+  const spline = parsed.document.objects.find((object) => object.id === 'cv-4')
+  assert.ok(spline?.kind === 'spline')
+  assert.deepEqual(spline.fitPoints, [
+    [1, 0, 0],
+    [0, 1, 0],
+  ])
+})
