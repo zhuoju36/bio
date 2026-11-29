@@ -805,3 +805,34 @@ test('formatControlPointState 与 createControlPointState：开关/切换/订阅
   assert.deepEqual(seen, [true, false])
   assert.equal(state.get().enabled, true)
 })
+
+test('v3 曲线自带坐标：控制点模式给“下一批接入”可读原因，不伪造点引用', () => {
+  const document = makeDocument(
+    [
+      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [3, 4, 0] },
+      {
+        kind: 'polyline',
+        id: 'cv-2',
+        layerId: 'ly-1',
+        points: [
+          [0, 0, 0],
+          [1, 0, 0],
+        ],
+        closed: false,
+      },
+      { kind: 'spline', id: 'cv-3', layerId: 'ly-1', fitPoints: [[0, 0, 0], [1, 1, 0]], closed: false },
+    ],
+    { counters: { point: 0, curve: 3, surface: 0, mesh: 0, layer: 1 } },
+  )
+
+  for (const id of ['cv-1', 'cv-2', 'cv-3']) {
+    const groups = controlPointGroups(document, id)
+    assert.deepEqual(groups.groups, [], `${id} 不应伪造控制点组`)
+    assert.equal(groups.editable, false)
+    assert.match(groups.reason, /下一批接入/)
+
+    const focus = controlPointFocus(document, [id])
+    assert.equal(focus.ok, false)
+    assert.match(focus.reason, /下一批接入/)
+  }
+})
