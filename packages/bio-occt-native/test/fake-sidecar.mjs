@@ -1,0 +1,267 @@
+#!/usr/bin/env node
+/**
+ * 测试替身：一个**不依赖 OCCT** 的 sidecar，按 K2 NDJSON 协议应答。
+ *
+ * 用途：客户端测试必须能在没有原生库的机器上跑（CI / 开发机）。真机几何由
+ * `native.integration.test.ts` 在 `BIO_OCCT_NATIVE_BIN` 存在时验证——两者不
+ * 互相替代：这里锁传输/超时/崩溃语义，真机锁 OCCT 数值。
+ *
+ * 用法：node fake-sidecar.mjs [normal|hang|bad-line|version-mismatch|exit-immediately|crash-on-op]
+ */
+
+import { createInterface } from 'node:readline'
+
+const mode = process.argv[2] ?? 'normal'
+const startedAt = Date.now()
+
+/** @type {Map<string, {shapes: Set<string>, surfaces: Map<string, object>}>} */
+const sessions = new Map()
+let surfaceSequence = 0
+
+function send(message) {
+  process.stdout.write(`${JSON.stringify(message)}\n`)
+}
+
+function ok(id, result) {
+  send({ id, ok: true, result })
+}
+
+function fail(id, code, message) {
+  send({ id, ok: false, error: { code, message } })
+}
+
+function handshake(id) {
+  ok(id, {
+    protocolVersion: 1,
+    occtVersion: '7.9.1-test',
+    pid: process.pid,
+    build: 'fake-sidecar',
+    capabilities: {
+      status: true,
+      tessellateBox: true,
+      tessellateSphere: true,
+      filletBox: false,
+      createBsplineSurface: true,
+      readSurfaceControlNet: true,
+      setSurfacePole: true,
+      rebuildFace: true,
+      brepImport: false,
+      solidKernel: false,
+    },
+    limits: {
+      maxSessions: 4,
+      maxShapesPerSession: 64,
+      maxLineChars: 1024 * 1024,
+      maxTriangles: 1000,
+    },
+  })
+}
+
+/** 一个最小的四面体网格（2 个三角形），字段与真实 sidecar 同形。 */
+function tessellation(shapeId, extra = {}) {
+  return {
+    shapeId,
+    faceCount: 1,
+    triangleCount: 2,
+    mesh: {
+      positions: [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1],
+      normals: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      indices: [0, 1, 2, 0, 1, 3],
+      faceOfTriangle: [0, 0],
+    },
+    bounds: { min: [0, 0, 0], max: [1, 1, 1] },
+    area: 1.5,
+    volume: 0.16666666666666666,
+    ...extra,
+  }
+}
+
+function controlNet(surfaceId, flipped = false) {
+  return {
+    surfaceId,
+    degreeU: 1,
+    degreeV: 1,
+    poles: [
+      [
+        [0, 0, 0],
+        [0, 1, 0],
+      ],
+      [
+        [1, 0, 0],
+        flipped ? [1, 1, 2] : [1, 1, 1],
+      ],
+    ],
+    weights: null,
+    rational: false,
+    knotsU: [0, 1],
+    knotsV: [0, 1],
+    multiplicitiesU: [2, 2],
+    multiplicitiesV: [2, 2],
+    periodic: false,
+  }
+}
+
+function sessionOf(id, params) {
+  const session = sessions.get(params['sessionId'])
+  if (session === undefined) {
+    fail(id, 'sidecar-session-not-found', `session ${String(params['sessionId'])} 不存在。`)
+    return undefined
+  }
+  return session
+}
+
+const lines = createInterface({ input: process.stdin, crlfDelay: Number.POSITIVE_INFINITY })
+
+lines.on('line', (line) => {
+  if (line.trim() === '') return
+  if (mode === 'exit-immediately') {
+    process.exit(3)
+  }
+  let request
+  try {
+    request = JSON.parse(line)
+  } catch {
+    fail(0, 'sidecar-protocol-invalid', '请求不是合法 JSON')
+    return
+  }
+  const { id, method, params = {} } = request
+
+  if (method === 'handshake') {
+    if (mode === 'slow-start') {
+      setTimeout(() => handshake(id), 400)
+      return
+    }
+    if (mode === 'version-mismatch') {
+      const original = {
+        protocolVersion: 2,
+        occtVersion: '7.9.1-test',
+        pid: process.pid,
+        capabilities: {
+          status: true,
+          tessellateBox: true,
+          tessellateSphere: true,
+          filletBox: false,
+          createBsplineSurface: true,
+          readSurfaceControlNet: true,
+          setSurfacePole: true,
+          rebuildFace: true,
+          brepImport: false,
+          solidKernel: false,
+        },
+        limits: {
+          maxSessions: 4,
+          maxShapesPerSession: 64,
+          maxLineChars: 1024 * 1024,
+          maxTriangles: 1000,
+        },
+      }
+      ok(id, original)
+      return
+    }
+    handshake(id)
+    return
+  }
+
+  switch (method) {
+    case 'shutdown':
+      ok(id, { ok: true })
+      process.exit(0)
+      return
+    case 'createSession': {
+      if (sessions.size >= 4) {
+        fail(id, 'sidecar-limit-exceeded', 'session 数达到上限 4。')
+        return
+      }
+      const sessionId = `session-${sessions.size + 1}`
+      sessions.set(sessionId, { shapes: new Set(), surfaces: new Map() })
+      ok(id, { sessionId })
+      return
+    }
+    case 'disposeSession': {
+      const disposed = sessions.delete(params['sessionId'])
+      ok(id, { disposed })
+      return
+    }
+    case 'status': {
+      if (mode === 'bad-line') {
+        process.stdout.write('this is not json\n')
+        return
+      }
+      if (mode === 'crash-on-op') {
+        process.exit(9)
+      }
+      let shapes = 0
+      for (const session of sessions.values()) shapes += session.shapes.size
+      ok(id, {
+        occtVersion: '7.9.1-test',
+        uptimeMs: Date.now() - startedAt,
+        sessions: sessions.size,
+        shapes,
+      })
+      return
+    }
+    case 'tessellateBox':
+    case 'tessellateSphere':
+    case 'filletBox': {
+      if (mode === 'hang') return
+      if (mode === 'crash-on-op') {
+        process.exit(9)
+      }
+      const session = sessionOf(id, params)
+      if (session === undefined) return
+      const shapeId = `shape-${session.shapes.size + 1}`
+      session.shapes.add(shapeId)
+      ok(id, tessellation(shapeId))
+      return
+    }
+    case 'createBsplineSurface': {
+      const session = sessionOf(id, params)
+      if (session === undefined) return
+      surfaceSequence += 1
+      const surfaceId = `surface-${surfaceSequence}`
+      session.surfaces.set(surfaceId, controlNet(surfaceId))
+      ok(id, { surfaceId, controlNet: controlNet(surfaceId) })
+      return
+    }
+    case 'readSurfaceControlNet': {
+      const session = sessionOf(id, params)
+      if (session === undefined) return
+      const net = session.surfaces.get(params['surfaceId'])
+      if (net === undefined) {
+        fail(id, 'sidecar-shape-not-found', `曲面 ${String(params['surfaceId'])} 不存在。`)
+        return
+      }
+      ok(id, net)
+      return
+    }
+    case 'setSurfacePole': {
+      const session = sessionOf(id, params)
+      if (session === undefined) return
+      const net = session.surfaces.get(params['surfaceId'])
+      if (net === undefined) {
+        fail(id, 'sidecar-shape-not-found', `曲面 ${String(params['surfaceId'])} 不存在。`)
+        return
+      }
+      const updated = controlNet(net.surfaceId, true)
+      session.surfaces.set(net.surfaceId, updated)
+      ok(id, updated)
+      return
+    }
+    case 'rebuildFace': {
+      const session = sessionOf(id, params)
+      if (session === undefined) return
+      if (!session.surfaces.has(params['surfaceId'])) {
+        fail(id, 'sidecar-shape-not-found', `曲面 ${String(params['surfaceId'])} 不存在。`)
+        return
+      }
+      ok(id, tessellation('shape-face-1', { faceId: 'face-1' }))
+      return
+    }
+    default:
+      fail(id, 'sidecar-invalid-parameter', `未知方法 ${String(method)}。`)
+  }
+})
+
+lines.on('close', () => {
+  process.exit(0)
+})
