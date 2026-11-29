@@ -33,6 +33,7 @@ import {
   errorFromUnknown,
   isSolidKernelError,
   solidError,
+  wasmKernelCapabilities,
 } from '@zhuoju36/bio-solid'
 import type {
   BodyId,
@@ -73,6 +74,7 @@ import type {
   ImportFormat,
   ImportResult,
   IoFormat,
+  KernelCapabilities,
   SolidKernel,
   SolidKernelError,
   SolidKernelFactory,
@@ -181,6 +183,16 @@ export class SolidKernelClient
 
   get version(): string {
     return this.#version ?? 'opencascade.js@unknown'
+  }
+
+  /**
+   * 能力表（同步可读，不触发 worker 启动）。
+   *
+   * 未启动时 `occtVersion` 是 `opencascade.js@unknown`；`status()` 成功一次后
+   * 自动变成真实版本——能力表因此永远是"当前会话"的快照，而不是构造时缓存。
+   */
+  get capabilities(): KernelCapabilities {
+    return wasmKernelCapabilities(this.version)
   }
 
   /* ─────────────────────────── 生命周期 ─────────────────────────── */
@@ -711,43 +723,53 @@ export class SolidKernelClientFactory implements SolidKernelFactory {
     this.#options = options
   }
 
-  async create(): Promise<SolidKernel> {
+  /**
+   * 返回具体类型而不是契约的 `SolidKernel`：demo 的 geo 服务需要
+   * `GeoShapeKernel` 等同一实例上的扩展接口（协变返回，仍满足 SPI）。
+   */
+  async create(): Promise<SolidKernelClient> {
     return new SolidKernelClient(this.#options)
   }
 }
 
 /**
- * 从环境变量构造客户端（服务端用）。
+ * 从环境变量解析 wasm 客户端选项（服务端与运行时选择共用）。
+ *
+ * 抽出来是为了让 `BIO_SOLID_*` 只有一处解析：工厂选择（`solid-runtime.ts`）
+ * 与直接构造客户端不能对同一组变量有不同理解。
  *
  * - `BIO_SOLID_DISABLE=1`：503 能力缺失；
  * - `BIO_SOLID_OCCT_DIR`：自定义 dist；
  * - `BIO_SOLID_TIMEOUT_MS` / `BIO_SOLID_STARTUP_TIMEOUT_MS`；
  * - `BIO_SOLID_MAX_HEAP_BYTES` / `BIO_SOLID_MAX_BODIES`。
  */
-export function createSolidKernelClientFromEnv(): SolidKernelClient {
+export function solidKernelClientOptionsFromEnv(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): SolidKernelClientOptions {
   const numberFromEnv = (name: string): number | undefined => {
-    const raw = process.env[name]
+    const raw = env[name]
     if (raw === undefined || raw.length === 0) return undefined
     const value = Number(raw)
     return Number.isFinite(value) && value > 0 ? value : undefined
   }
-  const occtDir = process.env.BIO_SOLID_OCCT_DIR
-  return new SolidKernelClient({
-    disabled: process.env.BIO_SOLID_DISABLE === '1',
-    ...(numberFromEnv('BIO_SOLID_TIMEOUT_MS') === undefined
-      ? {}
-      : { timeoutMs: numberFromEnv('BIO_SOLID_TIMEOUT_MS') as number }),
-    ...(numberFromEnv('BIO_SOLID_STARTUP_TIMEOUT_MS') === undefined
-      ? {}
-      : { startupTimeoutMs: numberFromEnv('BIO_SOLID_STARTUP_TIMEOUT_MS') as number }),
-    ...(numberFromEnv('BIO_SOLID_MAX_HEAP_BYTES') === undefined
-      ? {}
-      : { maxHeapBytes: numberFromEnv('BIO_SOLID_MAX_HEAP_BYTES') as number }),
-    ...(numberFromEnv('BIO_SOLID_MAX_BODIES') === undefined
-      ? {}
-      : { maxBodies: numberFromEnv('BIO_SOLID_MAX_BODIES') as number }),
+  const timeoutMs = numberFromEnv('BIO_SOLID_TIMEOUT_MS')
+  const startupTimeoutMs = numberFromEnv('BIO_SOLID_STARTUP_TIMEOUT_MS')
+  const maxHeapBytes = numberFromEnv('BIO_SOLID_MAX_HEAP_BYTES')
+  const maxBodies = numberFromEnv('BIO_SOLID_MAX_BODIES')
+  const occtDir = env['BIO_SOLID_OCCT_DIR']
+  return {
+    disabled: env['BIO_SOLID_DISABLE'] === '1',
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    ...(startupTimeoutMs === undefined ? {} : { startupTimeoutMs }),
+    ...(maxHeapBytes === undefined ? {} : { maxHeapBytes }),
+    ...(maxBodies === undefined ? {} : { maxBodies }),
     ...(occtDir === undefined || occtDir.length === 0 ? {} : { occtDir }),
-  })
+  }
+}
+
+/** 从环境变量构造客户端（单测/工具直接使用；服务端走运行时选择）。 */
+export function createSolidKernelClientFromEnv(): SolidKernelClient {
+  return new SolidKernelClient(solidKernelClientOptionsFromEnv())
 }
 
 /** 把任意异常收敛成契约错误（HTTP 层用）。 */
