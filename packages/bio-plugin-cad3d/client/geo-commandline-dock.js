@@ -1017,6 +1017,47 @@ export function createCommandDockTab(doc, options = {}) {
       return repeat.last()
     },
 
+    /**
+     * 记录“上一命令”（C4）：功能区的按钮不经过命令栏的 submit，但 Rhino/AutoCAD
+     * 的 Space/空 Enter 重复的是“上一条命令”，不分入口。index.js 在每个命令
+     * run 前调用它，视口 Space 才有可重复的对象。
+     */
+    markLastCommand(text) {
+      return repeat.mark(typeof text === 'string' ? text : '')
+    },
+
+    /** 重复上一命令（C4 视口 Space）：走同一条 submit 路径（写事务闸门/历史/徽标）。 */
+    repeatLastCommand() {
+      if (input === null) {
+        return { ok: false, output: '命令栏尚未挂载。', close: false, executed: false }
+      }
+      const last = repeat.last()
+      if (last === null || last === '') {
+        pushMessage('hint', COMMANDLINE_REPEAT_EMPTY_HINT)
+        renderPrompt()
+        return {
+          ok: false,
+          output: COMMANDLINE_REPEAT_EMPTY_HINT,
+          close: false,
+          executed: false,
+        }
+      }
+      input.value = last
+      return submit()
+    },
+
+    /**
+     * 往命令历史追加一条消息（C4：选择阶段进入/推进/忽略/重选/撤回/完成/取消）。
+     * 与 AI 结果摘要共用同一份历史区，入口不同但记录一条不漏。
+     */
+    appendMessage(kind, text) {
+      const value = typeof text === 'string' ? text.trim() : ''
+      if (value === '') return false
+      pushMessage(typeof kind === 'string' && kind !== '' ? kind : 'hint', value)
+      renderPrompt()
+      return true
+    },
+
     dropdown() {
       return completion.snapshot()
     },
