@@ -17,7 +17,7 @@
  * 四个 NURBS 控制点、修剪曲线的独立控制点、网格控制点都不在本阶段范围内。
  */
 
-import { findObject, isObjectLocked, isObjectVisible } from './geo-model.js'
+import { findObject, isObjectLocked, isObjectVisible, planeBasis } from './geo-model.js'
 import { predictCreatedIds } from './geo-transform.js'
 
 /** 源链递归深度上限：合法文档无环，这里只兜底手改坏的文档。 */
@@ -83,14 +83,40 @@ function resolvePointPosition(document, id) {
 
 /** 组对象：`connect` 缺省 true；`closed` 表组内折线是否首尾相接。 */
 function makeGroup(label, pointIds, kind, extra = {}) {
+  const ids = Array.isArray(pointIds)
+    ? pointIds.filter((id) => typeof id === 'string' && id !== '')
+    : []
   const group = {
     label,
-    pointIds: Array.isArray(pointIds)
-      ? pointIds.filter((id) => typeof id === 'string' && id !== '')
-      : [],
+    pointIds: ids,
     kind,
     connect: extra.connect !== false,
     closed: extra.closed === true,
+    pointCount: ids.length,
+    virtual: false,
+  }
+  if (typeof extra.note === 'string' && extra.note !== '') group.note = extra.note
+  if (extra.readOnly === true) group.readOnly = true
+  if (typeof extra.sourceId === 'string' && extra.sourceId !== '') group.sourceId = extra.sourceId
+  return group
+}
+
+/**
+ * 虚拟控制点组：`points` 是坐标描述，`pointIds` 永远为空。
+ *
+ * 与点引用组共用同一套 label/connect/closed/readOnly 语义，视口与面板不需要
+ * 为 v3 曲线再写一份分支；只多一个 `virtual:true` 让增删/拖动走坐标补丁。
+ */
+function makeVirtualGroup(label, points, kind, extra = {}) {
+  const group = {
+    label,
+    pointIds: [],
+    points,
+    kind,
+    connect: extra.connect !== false,
+    closed: extra.closed === true,
+    pointCount: points.length,
+    virtual: true,
   }
   if (typeof extra.note === 'string' && extra.note !== '') group.note = extra.note
   if (extra.readOnly === true) group.readOnly = true
@@ -109,16 +135,12 @@ const COORDINATE_CURVE_KINDS = [
   'nurbs-curve',
 ]
 
-/** v3 曲线自带坐标时，控制点编辑（虚拟控制点）下一批接入。 */
-export const CURVE_COORDINATE_CONTROLPOINT_REASON =
-  '曲线已改为自带坐标（schema v3）：控制点编辑（虚拟控制点显示/拖拽）下一批接入；' +
-  '本轮不伪造点引用，也不显示可编辑控制点。'
-
 /**
  * 曲线对象的几何点是否是 v3 坐标（数组）而不是点 id（字符串）。
  *
- * 只用于控制点命令的“可读原因”判断：v3 曲线没有可引用的 point，控制点模式
- * 不能假装它有一组 pt-N。曲面/注释仍引用点，不受影响。
+ * v3 曲线没有可引用的 point，控制点必须是**虚拟控制点**：坐标由纯函数从曲线
+ * 字段直接算出来，拖动也只提交曲线字段的 update，不创建/不依赖 point 对象。
+ * 这里保留 v1/v2 的字符串分支，让旧文档（服务端迁移前）仍能读出控制网。
  */
 function hasCoordinateCurvePoints(object) {
   if (!COORDINATE_CURVE_KINDS.includes(object?.kind)) return false
@@ -149,6 +171,84 @@ function hasCoordinateCurvePoints(object) {
     default:
       return false
   }
+}
+
+/** 数组坐标 → 有限三元组；不是合法坐标返回 undefined。 */
+function vec3(value) {
+  if (!Array.isArray(value) || value.length < 3) return undefined
+  const result = [value[0], value[1], value[2]]
+  if (!result.every((entry) => typeof entry === 'number' && Number.isFinite(entry))) {
+    return undefined
+  }
+  return result
+}
+
+/** 曲线字段的坐标读取：v3 直接是数组，旧文档是 `pt-N` 点 id。 */
+function curvePoint(document, value) {
+  const direct = vec3(value)
+  if (direct !== undefined) return direct
+  if (typeof value !== 'string') return undefined
+  return resolvePointPosition(document, value)
+}
+
+/** 一组曲线坐标字段（points/fitPoints/controlPoints）→ 三元组数组。 */
+function curvePointsOf(document, values) {
+  if (!Array.isArray(values)) return undefined
+  const points = []
+  for (const value of values) {
+    const point = curvePoint(document, value)
+    if (point === undefined) return undefined
+    points.push(point)
+  }
+  return points
+}
+
+/** 距离（控制点手柄/半径用）。 */
+function distance(a, b) {
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+}
+
+/** 单位化；零向量返回 undefined（文档校验保证法向非零，这里只兜底坏文档）。 */
+function unit(value) {
+  const length = Math.hypot(value[0], value[1], value[2])
+  if (!(length > 0)) return undefined
+  return [value[0] / length, value[1] / length, value[2] / length]
+}
+
+/** 叉积。 */
+function cross(a, b) {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ]
+}
+
+/** 沿方向按长度偏移一个点。 */
+function offsetPoint(origin, direction, length) {
+  return [
+    origin[0] + direction[0] * length,
+    origin[1] + direction[1] * length,
+    origin[2] + direction[2] * length,
+  ]
+}
+
+/**
+ * 构造一个**虚拟控制点**：`curveId/groupIndex/pointIndex/position/kind` 是 UI、
+ * 拖动补丁与验收共用的最小描述。`field/index` 只给拖动规格用来定位曲线字段。
+ */
+function makeVirtualPoint(curveId, groupIndex, pointIndex, position, kind, field, index, extra = {}) {
+  const point = {
+    curveId,
+    groupIndex,
+    pointIndex,
+    position: [...position],
+    kind,
+    field,
+  }
+  if (Number.isInteger(index)) point.index = index
+  if (extra.closedAnchor === true) point.closedAnchor = true
+  return point
 }
 
 /** 单个对象的所有点引用（不含 trimmed/offset 的曲线来源，它不是点）。 */
@@ -209,16 +309,206 @@ export function controlPointGroups(document, objectId) {
   return groupsOfObject(document, object, 0)
 }
 
-function groupsOfObject(document, object, depth) {
-  if (hasCoordinateCurvePoints(object)) {
-    // P231/v3：曲线自带坐标，控制点模式需要“虚拟控制点”显示；本轮暂缓，
-    // 给出可读原因而不是把坐标数组伪造成 pt-N 引用。
-    return {
-      groups: [],
-      editable: false,
-      reason: CURVE_COORDINATE_CONTROLPOINT_REASON,
+/**
+ * v3 曲线（自带坐标）的**虚拟控制点**分组。
+ *
+ * 返回 null 表示“不是可识别的坐标曲线”，调用方回落到点引用分支。这里不生成
+ * 任何 point 对象：控制点坐标直接从曲线字段算，拖动也只改曲线字段。
+ */
+function coordinateCurveGroups(document, object) {
+  if (!hasCoordinateCurvePoints(object)) return null
+  const curveId = object.id
+  switch (object.kind) {
+    case 'line': {
+      const start = curvePoint(document, object.start)
+      const end = curvePoint(document, object.end)
+      if (start === undefined || end === undefined) return null
+      const points = [
+        makeVirtualPoint(curveId, 0, 0, start, 'start', 'start'),
+        makeVirtualPoint(curveId, 0, 1, end, 'end', 'end'),
+      ]
+      return {
+        groups: [
+          makeVirtualGroup('端点', points, 'curve', {
+            note: '起点/终点直接存曲线坐标；拖动即改曲线字段。',
+          }),
+        ],
+        editable: false,
+        reason: '直线只有起点/终点两个端点，不能增删控制点。',
+      }
     }
+    case 'polyline': {
+      const positions = curvePointsOf(document, object.points)
+      if (positions === undefined) return null
+      const closed = object.closed === true
+      const points = positions.map((position, index) =>
+        makeVirtualPoint(curveId, 0, index, position, 'vertex', 'points', index, {
+          closedAnchor: closed && index === 0,
+        }),
+      )
+      return {
+        groups: [
+          makeVirtualGroup('顶点', points, 'curve', {
+            closed,
+            note: closed ? '闭合折线：首点是闭合锚点，末点回到首点。' : undefined,
+          }),
+        ],
+        editable: true,
+        reason: '',
+      }
+    }
+    case 'circle': {
+      const center = curvePoint(document, object.center)
+      const normal = unit(vec3(object.normal) ?? [0, 0, 1])
+      const radius = object.radius
+      if (center === undefined || normal === undefined || !(radius > 0)) return null
+      const basis = planeBasis(normal)
+      const points = [
+        makeVirtualPoint(curveId, 0, 0, center, 'center', 'center'),
+        makeVirtualPoint(
+          curveId,
+          0,
+          1,
+          offsetPoint(center, basis.u, radius),
+          'radius',
+          'radius',
+        ),
+      ]
+      return {
+        groups: [
+          makeVirtualGroup('圆心 / 半径手柄', points, 'curve', {
+            connect: false,
+            note: '半径手柄是虚拟点：拖动改 radius，不生成 point。',
+          }),
+        ],
+        editable: false,
+        reason: '圆只有圆心和半径手柄，不能增删控制点；增删需要真 NURBS。',
+      }
+    }
+    case 'arc': {
+      const start = curvePoint(document, object.start)
+      const through = curvePoint(document, object.through)
+      const end = curvePoint(document, object.end)
+      if (start === undefined || through === undefined || end === undefined) return null
+      const points = [
+        makeVirtualPoint(curveId, 0, 0, start, 'start', 'start'),
+        makeVirtualPoint(curveId, 0, 1, through, 'through', 'through'),
+        makeVirtualPoint(curveId, 0, 2, end, 'end', 'end'),
+      ]
+      return {
+        groups: [
+          makeVirtualGroup('起点 / 经过点 / 终点', points, 'curve', {
+            connect: false,
+            note: '三点弧由起点/经过点/终点定义；拖动直接改对应坐标。',
+          }),
+        ],
+        editable: false,
+        reason: '三点弧由起点/经过点/终点定义，没有可增删的控制点；增删需要真 NURBS。',
+      }
+    }
+    case 'ellipse': {
+      const center = curvePoint(document, object.center)
+      const normal = unit(vec3(object.normal) ?? [0, 0, 1])
+      const majorRadius = object.majorRadius
+      const minorRadius = object.minorRadius
+      if (
+        center === undefined ||
+        normal === undefined ||
+        !(majorRadius > 0) ||
+        !(minorRadius > 0)
+      ) {
+        return null
+      }
+      const basis = planeBasis(normal)
+      const rotation = Number.isFinite(object.rotation) ? object.rotation : 0
+      const cos = Math.cos(rotation)
+      const sin = Math.sin(rotation)
+      const majorDirection = unit([
+        basis.u[0] * cos + basis.v[0] * sin,
+        basis.u[1] * cos + basis.v[1] * sin,
+        basis.u[2] * cos + basis.v[2] * sin,
+      ])
+      if (majorDirection === undefined) return null
+      const minorDirection = unit(cross(normal, majorDirection))
+      if (minorDirection === undefined) return null
+      const points = [
+        makeVirtualPoint(curveId, 0, 0, center, 'center', 'center'),
+        makeVirtualPoint(
+          curveId,
+          0,
+          1,
+          offsetPoint(center, majorDirection, majorRadius),
+          'major',
+          'majorRadius',
+        ),
+        makeVirtualPoint(
+          curveId,
+          0,
+          2,
+          offsetPoint(center, minorDirection, minorRadius),
+          'minor',
+          'minorRadius',
+        ),
+      ]
+      return {
+        groups: [
+          makeVirtualGroup('圆心 / 长轴 / 短轴手柄', points, 'curve', {
+            connect: false,
+            note: '长短轴手柄是虚拟点：拖动改半轴，并保持 majorRadius ≥ minorRadius。',
+          }),
+        ],
+        editable: false,
+        reason: '椭圆只有圆心和长短轴手柄，不能增删控制点；增删需要真 NURBS。',
+      }
+    }
+    case 'spline': {
+      const positions = curvePointsOf(document, object.fitPoints)
+      if (positions === undefined) return null
+      const closed = object.closed === true
+      const points = positions.map((position, index) =>
+        makeVirtualPoint(curveId, 0, index, position, 'fit', 'fitPoints', index, {
+          closedAnchor: closed && index === 0,
+        }),
+      )
+      return {
+        groups: [
+          makeVirtualGroup('拟合点', points, 'curve', {
+            closed,
+            note: closed ? '闭合样条：首点是闭合锚点。' : undefined,
+          }),
+        ],
+        editable: true,
+        reason: '',
+      }
+    }
+    case 'nurbs-curve': {
+      const positions = curvePointsOf(document, object.controlPoints)
+      if (positions === undefined) return null
+      const periodic = object.periodic === true
+      const points = positions.map((position, index) =>
+        makeVirtualPoint(curveId, 0, index, position, 'pole', 'controlPoints', index),
+      )
+      return {
+        groups: [
+          makeVirtualGroup('极点', points, 'curve', {
+            closed: periodic,
+            note:
+              '极点是曲线自带坐标：拖动极点直接改 controlPoints；增删极点必须走「节点插入/删除」并同步 knots/mults。',
+          }),
+        ],
+        editable: false,
+        reason:
+          'NURBS 曲线不能在控制点模式直接增删极点：极点增删由「节点插入/删除」命令完成（同步重算 knots/mults）；这里可拖拽已有极点或改权重。',
+      }
+    }
+    default:
+      return null
   }
+}
+
+function groupsOfObject(document, object, depth) {
+  const coordinateCurve = coordinateCurveGroups(document, object)
+  if (coordinateCurve !== null) return coordinateCurve
   switch (object.kind) {
     case 'point':
       return {
@@ -314,16 +604,31 @@ function groupsOfObject(document, object, depth) {
         }
       }
       const sourceInfo = groupsOfObject(document, source, depth + 1)
+      const extra = {
+        connect: true,
+        closed: false,
+        readOnly: true,
+        sourceId: source.id,
+      }
       return {
-        groups: sourceInfo.groups.map((group) =>
-          makeGroup(`${group.label}（源 ${source.id}）`, group.pointIds, group.kind, {
+        groups: sourceInfo.groups.map((group) => {
+          const label = `${group.label}（源 ${source.id}）`
+          const note = group.note
+          if (group.virtual === true) {
+            return makeVirtualGroup(label, group.points, group.kind, {
+              ...extra,
+              connect: group.connect,
+              closed: group.closed,
+              note,
+            })
+          }
+          return makeGroup(label, group.pointIds, group.kind, {
+            ...extra,
             connect: group.connect,
             closed: group.closed,
-            note: group.note,
-            readOnly: true,
-            sourceId: source.id,
-          }),
-        ),
+            note,
+          })
+        }),
         editable: false,
         reason: `${kindLabel(object.kind)} 只显示源链控制点（只读）；增删请直接编辑源曲线 ${source.id}。`,
       }
@@ -393,6 +698,24 @@ function groupsOfObject(document, object, depth) {
 }
 
 /**
+ * 组内控制点坐标：虚拟组直接读描述里的 `position`，点引用组解析点对象。
+ *
+ * 供控制网、视口标记与面板共用；两边口径必须一致，否则会出现“标记在这里、
+ * 连线在那里”的错位。
+ */
+export function groupPositions(document, group, positionOverride = null) {
+  if (Array.isArray(group?.points)) {
+    return group.points.map((point) =>
+      typeof positionOverride === 'function'
+        ? positionOverride(point, point.position)
+        : point.position,
+    )
+  }
+  const ids = Array.isArray(group?.pointIds) ? group.pointIds : []
+  return ids.map((id) => resolvePointPosition(document, id))
+}
+
+/**
  * 控制网线段：曲线是控制多边形；曲面先画各组的组内折线，再在**等点数**时
  * 把相邻组的对应点连起来（放样截面之间、patch 边界之间的“网”）。
  *
@@ -400,10 +723,10 @@ function groupsOfObject(document, object, depth) {
  * @param {string} objectId
  * @returns {Array<[[number,number,number],[number,number,number]]>}
  */
-export function controlNetSegments(document, objectId) {
+export function controlNetSegments(document, objectId, positionOverride = null) {
   const info = controlPointGroups(document, objectId)
   const coords = info.groups.map((group) =>
-    group.pointIds.map((id) => resolvePointPosition(document, id)),
+    groupPositions(document, group, positionOverride),
   )
   const segments = []
   const push = (a, b) => {
@@ -423,9 +746,10 @@ export function controlNetSegments(document, objectId) {
     }
   }
   if (info.groups.length > 1) {
-    const length = info.groups[0].pointIds.length
+    const length = info.groups[0].pointCount ?? info.groups[0].pointIds.length
     const equalCounts =
-      length > 0 && info.groups.every((group) => group.pointIds.length === length)
+      length > 0 &&
+      info.groups.every((group) => (group.pointCount ?? group.pointIds.length) === length)
     if (equalCounts) {
       for (let groupIndex = 0; groupIndex + 1 < info.groups.length; groupIndex += 1) {
         for (let index = 0; index < length; index += 1) {
@@ -444,11 +768,52 @@ export function controlNetSegments(document, objectId) {
  * 非点对象（默认第 1 组）。
  *
  * 返回 `pointIndex` 为 `null` 表示只选了对象、没有选具体控制点。
+ *
+ * @param {object} document
+ * @param {string[]} selectedIds
+ * @param {{curveId:string, groupIndex:number, pointIndex:number}|null} [controlPointSelection]
+ *   v3 曲线的虚拟控制点选中态（没有 point 对象，不能塞进 selectedIds 冒充对象）。
  */
-export function controlPointFocus(document, selectedIds) {
+function focusVirtualSelection(document, selection) {
+  if (!isRecord(selection)) return null
+  const curveId = selection.curveId
+  if (typeof curveId !== 'string' || curveId === '') return null
+  const object = findObject(document, curveId)
+  if (object === undefined) return null
+  const info = groupsOfObject(document, object, 0)
+  const groupIndex = Number.isInteger(selection.groupIndex) ? selection.groupIndex : 0
+  const group = info.groups[groupIndex]
+  if (group === undefined) return null
+  const pointIndex = Number.isInteger(selection.pointIndex) ? selection.pointIndex : null
+  const point =
+    pointIndex === null || pointIndex < 0 || pointIndex >= group.pointCount
+      ? null
+      : group.points?.[pointIndex] ?? null
+  return {
+    ok: true,
+    object,
+    objectId: object.id,
+    kind: object.kind,
+    groups: info.groups,
+    editable: info.editable === true,
+    reason: info.reason ?? '',
+    groupIndex,
+    group,
+    pointIndex: point === null ? null : pointIndex,
+    pointId: null,
+    point,
+    virtual: group.virtual === true,
+  }
+}
+
+export function controlPointFocus(document, selectedIds, controlPointSelection = null) {
   if (!isRecord(document) || !Array.isArray(document.objects)) {
     return { ok: false, reason: '几何文档尚未加载。' }
   }
+  // v3 曲线的虚拟控制点没有对象 id，靠会话里的独立选中态定位；它优先于
+  // 对象选择，因为“单击控制点”不改变曲线 id，只是把焦点移到某个控制点。
+  const virtualFocus = focusVirtualSelection(document, controlPointSelection)
+  if (virtualFocus !== null) return virtualFocus
   const ids = Array.isArray(selectedIds)
     ? selectedIds.filter((id) => typeof id === 'string' && id !== '')
     : []
@@ -519,6 +884,10 @@ export function controlPointFocus(document, selectedIds) {
           : `${kindLabel(focus.object.kind)} ${focus.object.id} 没有控制点组。`,
     }
   }
+  const point =
+    focus.pointIndex !== null && focus.pointIndex !== undefined
+      ? group.points?.[focus.pointIndex] ?? null
+      : null
   return {
     ok: true,
     object: focus.object,
@@ -529,8 +898,10 @@ export function controlPointFocus(document, selectedIds) {
     reason: focus.reason ?? '',
     groupIndex: focus.groupIndex,
     group,
-    pointIndex: focus.pointIndex,
-    pointId: focus.pointId,
+    pointIndex: focus.pointIndex === undefined ? null : focus.pointIndex,
+    pointId: focus.pointId ?? null,
+    point,
+    virtual: group.virtual === true,
   }
 }
 
@@ -540,13 +911,17 @@ export function controlPointFocus(document, selectedIds) {
  * 后者是“单击控制点后曲线仍显示控制网”的关键：单击控制点会把选择换成
  * 底层点对象，曲线本身不在选择里了，但它仍引用这个点，控制网不能消失。
  */
-export function controlPointFocusObjectIds(document, selectedIds) {
+export function controlPointFocusObjectIds(document, selectedIds, controlPointSelection = null) {
   if (!isRecord(document) || !Array.isArray(document.objects)) return []
   const ids = Array.isArray(selectedIds)
     ? selectedIds.filter((id) => typeof id === 'string' && id !== '')
     : []
   const found = new Set()
   const selectedPoints = new Set()
+  if (isRecord(controlPointSelection)) {
+    const curve = findObject(document, controlPointSelection.curveId)
+    if (curve !== undefined) found.add(curve.id)
+  }
   for (const id of ids) {
     const object = findObject(document, id)
     if (object === undefined) continue
@@ -607,7 +982,7 @@ export function insertControlPointSpec(document, objectId, groupIndex, afterInde
   const group = info.groups[groupIndex]
   if (group.readOnly === true) return fail('源曲线控制点只读，请直接编辑源曲线。')
   if (!Number.isInteger(afterIndex)) return fail('相邻控制点序号必须是整数。')
-  const length = group.pointIds.length
+  const length = group.pointCount ?? group.pointIds.length
   if (length < 2) return fail('控制点不足 2 个，无法插入。')
   if (afterIndex < 0 || afterIndex >= length) {
     return fail(`相邻控制点序号 ${afterIndex} 超出范围（0..${length - 1}）。`)
@@ -617,6 +992,37 @@ export function insertControlPointSpec(document, objectId, groupIndex, afterInde
     return fail('所选的相邻点是最后一个点，后面没有可插入的线段；请选择它前面的点。')
   }
   const nextIndex = (afterIndex + 1) % length
+
+  // v3 曲线：插点只是往曲线坐标数组里塞一个中点，**不创建 point 对象**。
+  if (group.virtual === true) {
+    if (object.kind !== 'polyline' && object.kind !== 'spline') {
+      return fail(`${kindLabel(object.kind)} 不能在控制点模式插入控制点（增删需要真 NURBS 或专用命令）。`)
+    }
+    const positions = groupPositions(document, group)
+    const a = positions[afterIndex]
+    const b = positions[nextIndex]
+    if (a === undefined || b === undefined) {
+      return fail('控制点坐标不完整，无法计算插入位置。')
+    }
+    const insertIndex = afterIndex + 1
+    const field = object.kind === 'polyline' ? 'points' : 'fitPoints'
+    const source = Array.isArray(object[field]) ? object[field] : []
+    const patch = { [field]: insertAt(source, insertIndex, midpoint(a, b)) }
+    return {
+      ok: true,
+      objectId,
+      kind: object.kind,
+      groupIndex,
+      insertIndex,
+      createPoints: [],
+      expectedPointIds: [],
+      newPointIds: [],
+      focusPointId: null,
+      focusPoint: { curveId: object.id, groupIndex, pointIndex: insertIndex },
+      patches: [{ id: object.id, patch }],
+      virtual: true,
+    }
+  }
 
   /** 需要插点的组：放样是全部截面，其它只动目标组。 */
   const targets =
@@ -781,10 +1187,47 @@ export function deleteControlPointSpec(document, objectId, groupIndex, pointInde
   }
   const group = info.groups[groupIndex]
   if (group.readOnly === true) return fail('源曲线控制点只读，请直接编辑源曲线。')
-  if (!Number.isInteger(pointIndex) || pointIndex < 0 || pointIndex >= group.pointIds.length) {
+  const pointCount = group.pointCount ?? group.pointIds.length
+  if (!Number.isInteger(pointIndex) || pointIndex < 0 || pointIndex >= pointCount) {
     return fail(
-      `控制点序号 ${String(pointIndex)} 超出范围（0..${Math.max(group.pointIds.length - 1, 0)}）。`,
+      `控制点序号 ${String(pointIndex)} 超出范围（0..${Math.max(pointCount - 1, 0)}）。`,
     )
+  }
+
+  if (group.virtual === true) {
+    if (object.kind !== 'polyline' && object.kind !== 'spline') {
+      return fail(`${kindLabel(object.kind)} 不能在控制点模式删除控制点（增删需要真 NURBS 或专用命令）。`)
+    }
+    const minimum = minimumPointCount(object, group)
+    if (pointCount - 1 < minimum) {
+      return fail(
+        `${group.label} 删除后只剩 ${pointCount - 1} 个控制点，` +
+          `低于最小值 ${minimum}（${group.closed === true ? '闭合轮廓至少 3 点' : '至少 2 点'}）。`,
+      )
+    }
+    const field = object.kind === 'polyline' ? 'points' : 'fitPoints'
+    const source = Array.isArray(object[field]) ? object[field] : []
+    const remainingCount = pointCount - 1
+    return {
+      ok: true,
+      objectId,
+      kind: object.kind,
+      groupIndex,
+      pointIndex,
+      createPoints: [],
+      expectedPointIds: [],
+      newPointIds: [],
+      patches: [{ id: object.id, patch: { [field]: removeAt(source, pointIndex) } }],
+      deleteIds: [],
+      removedPointIds: [],
+      neighborPointId: null,
+      neighborPoint: {
+        curveId: object.id,
+        groupIndex,
+        pointIndex: remainingCount === 0 ? null : Math.min(pointIndex, remainingCount - 1),
+      },
+      virtual: true,
+    }
   }
 
   const affectedGroups =
@@ -876,6 +1319,142 @@ export function deleteControlPointSpec(document, objectId, groupIndex, pointInde
   }
 }
 
+/* ─────────────────────────── 拖动控制点 ─────────────────────────── */
+
+/** 半径/半轴的最小值：必须严格大于文档容差，这里留一个稳定余量。 */
+function minimumRadius(document) {
+  const tolerance = Number.isFinite(document?.tolerance) ? document.tolerance : 1e-6
+  return Math.max(tolerance * 2, 1e-9)
+}
+
+/**
+ * 拖动一个虚拟控制点 → 一次 `session.update(curveId, patch)` 的补丁。
+ *
+ * 只做**纯计算**：不改本地文档、不发请求；视口在拖动中只预览，松手才把这里
+ * 的结果提交一次（服务端一条 undo）。半径/半轴手柄有最小值和
+ * majorRadius ≥ minorRadius 约束，拖动越界时把预览位置钳回合法半径。
+ *
+ * @param {object} document
+ * @param {string} curveId
+ * @param {{groupIndex:number, pointIndex:number}|null} selection
+ * @param {number[]} position 拖动后的世界坐标
+ * @returns {{ok:true, curveId:string, patch:object, position:number[], label:string,
+ *   field:string, index?:number}|{ok:false, reason:string}}
+ */
+export function controlPointDragSpec(document, curveId, selection, position) {
+  if (!isRecord(document) || !Array.isArray(document.objects)) {
+    return fail('几何文档尚未加载。')
+  }
+  const object = findObject(document, curveId)
+  if (object === undefined) return fail(`未找到几何对象 ${String(curveId)}。`)
+  if (!isRecord(selection)) return fail('没有选中控制点。')
+  const info = groupsOfObject(document, object, 0)
+  const groupIndex = Number.isInteger(selection.groupIndex) ? selection.groupIndex : -1
+  const group = info.groups[groupIndex]
+  if (group === undefined) return fail(`控制点组序号 ${String(groupIndex)} 超出范围。`)
+  if (group.readOnly === true) return fail('源曲线控制点只读，请直接编辑源曲线。')
+  if (group.virtual !== true) return fail('点引用控制点请拖动点对象，不在这里改曲线坐标。')
+  const pointIndex = Number.isInteger(selection.pointIndex) ? selection.pointIndex : -1
+  const point = group.points?.[pointIndex]
+  if (point === undefined) return fail(`控制点序号 ${String(pointIndex)} 超出范围。`)
+  const next = vec3(position)
+  if (next === undefined) return fail('拖动后的控制点坐标不合法。')
+
+  const label = point.label ?? group.label
+  const field = point.field
+  switch (field) {
+    case 'start':
+    case 'end':
+    case 'through':
+    case 'center':
+      return {
+        ok: true,
+        curveId: object.id,
+        patch: { [field]: next },
+        position: next,
+        label,
+        field,
+      }
+    case 'points':
+    case 'fitPoints':
+    case 'controlPoints': {
+      const source = Array.isArray(object[field]) ? object[field] : []
+      if (!Number.isInteger(point.index) || point.index < 0 || point.index >= source.length) {
+        return fail(`${label} 序号超出曲线坐标数组范围。`)
+      }
+      const coordinates = source.map((entry) => vec3(entry) ?? entry)
+      coordinates[point.index] = next
+      return {
+        ok: true,
+        curveId: object.id,
+        patch: { [field]: coordinates },
+        position: next,
+        label,
+        field,
+        index: point.index,
+      }
+    }
+    case 'radius': {
+      const center = curvePoint(document, object.center)
+      const normal = unit(vec3(object.normal) ?? [0, 0, 1])
+      if (center === undefined || normal === undefined) return fail('圆缺少圆心/法向，无法改半径。')
+      const radius = Math.max(distance(center, next), minimumRadius(document))
+      const basis = planeBasis(normal)
+      const snapped = offsetPoint(center, basis.u, radius)
+      return {
+        ok: true,
+        curveId: object.id,
+        patch: { radius },
+        position: snapped,
+        label,
+        field,
+        radius,
+      }
+    }
+    case 'majorRadius':
+    case 'minorRadius': {
+      const center = curvePoint(document, object.center)
+      const normal = unit(vec3(object.normal) ?? [0, 0, 1])
+      if (center === undefined || normal === undefined) return fail('椭圆缺少圆心/法向，无法改半轴。')
+      const minimum = minimumRadius(document)
+      const major = Number.isFinite(object.majorRadius) ? object.majorRadius : minimum
+      const minor = Number.isFinite(object.minorRadius) ? object.minorRadius : minimum
+      let majorRadius = major
+      let minorRadius = minor
+      if (field === 'majorRadius') {
+        majorRadius = Math.max(distance(center, next), minor, minimum)
+      } else {
+        minorRadius = Math.min(Math.max(distance(center, next), minimum), major)
+      }
+      const basis = planeBasis(normal)
+      const rotation = Number.isFinite(object.rotation) ? object.rotation : 0
+      const cos = Math.cos(rotation)
+      const sin = Math.sin(rotation)
+      const majorDirection =
+        unit([
+          basis.u[0] * cos + basis.v[0] * sin,
+          basis.u[1] * cos + basis.v[1] * sin,
+          basis.u[2] * cos + basis.v[2] * sin,
+        ]) ?? basis.u
+      const minorDirection = unit(cross(normal, majorDirection)) ?? basis.v
+      const snapped =
+        field === 'majorRadius'
+          ? offsetPoint(center, majorDirection, majorRadius)
+          : offsetPoint(center, minorDirection, minorRadius)
+      return {
+        ok: true,
+        curveId: object.id,
+        patch: { majorRadius, minorRadius },
+        position: snapped,
+        label,
+        field,
+      }
+    }
+    default:
+      return fail(`${label} 不是可拖动的曲线控制点。`)
+  }
+}
+
 /* ─────────────────────────── 状态 / 面板文案 ─────────────────────────── */
 
 /** 状态栏文案（唯一口径）：`控制点：开` / `控制点：关`。 */
@@ -900,8 +1479,14 @@ function selectionIdsOf(state) {
  * @param {object} document
  * @param {string[]} selectedIds
  * @param {boolean} enabled
+ * @param {{curveId:string, groupIndex:number, pointIndex:number}|null} [controlPointSelection]
  */
-export function controlPointPanelInfo(document, selectedIds, enabled) {
+export function controlPointPanelInfo(
+  document,
+  selectedIds,
+  enabled,
+  controlPointSelection = null,
+) {
   const base = {
     enabled: enabled === true,
     text: formatControlPointState(enabled === true),
@@ -914,6 +1499,7 @@ export function controlPointPanelInfo(document, selectedIds, enabled) {
     reason: '',
     groupRows: [],
     focus: null,
+    selected: null,
     modeHint: '',
   }
   if (enabled !== true) {
@@ -923,11 +1509,12 @@ export function controlPointPanelInfo(document, selectedIds, enabled) {
       modeHint: '命令「打开控制点 / 关闭控制点」切换；插入/删除需先选中对象或控制点。',
     }
   }
-  const focus = controlPointFocus(document, selectedIds)
-  const ids = controlPointFocusObjectIds(document, selectedIds)
+  const focus = controlPointFocus(document, selectedIds, controlPointSelection)
+  const ids = controlPointFocusObjectIds(document, selectedIds, controlPointSelection)
   const objectIds = []
   const groupRows = []
   const pointIdSet = new Set()
+  let virtualPointCount = 0
   let editable = true
   const reasons = []
   for (const objectId of ids) {
@@ -945,10 +1532,12 @@ export function controlPointPanelInfo(document, selectedIds, enabled) {
         objectId,
         label: group.label,
         kind: group.kind,
-        pointCount: group.pointIds.length,
+        pointCount: group.pointCount ?? group.pointIds.length,
         readOnly: group.readOnly === true,
         note: group.note ?? '',
+        virtual: group.virtual === true,
       })
+      if (group.virtual === true) virtualPointCount += group.pointCount ?? 0
       for (const pointId of group.pointIds) pointIdSet.add(pointId)
     }
   }
@@ -961,7 +1550,7 @@ export function controlPointPanelInfo(document, selectedIds, enabled) {
     }
   }
   const groupCount = groupRows.length
-  const pointCount = pointIdSet.size
+  const pointCount = pointIdSet.size + virtualPointCount
   const reason = reasons.join('；')
   const text =
     `控制点：开 · ${objectIds.length} 对象 / ${groupCount} 组 / ${pointCount} 点 · ` +
@@ -970,12 +1559,14 @@ export function controlPointPanelInfo(document, selectedIds, enabled) {
     focus.ok === true && focus.groups.length > 0
       ? `当前组：${focus.group.label}（第 ${focus.groupIndex + 1} / ${focus.groups.length} 组）`
       : ''
+  const selected = controlPointSelectionInfo(focus, document)
   return {
     ...base,
     text,
     detail:
       `${text}${reason === '' ? '' : `；不可增删原因：${reason}`}` +
-      `${focusText === '' ? '' : `；${focusText}`}`,
+      `${focusText === '' ? '' : `；${focusText}`}` +
+      `${selected === null ? '' : `；选中控制点 ${selected.ordinal}/${selected.total}`}`,
     objectIds,
     objectCount: objectIds.length,
     groupCount,
@@ -984,13 +1575,63 @@ export function controlPointPanelInfo(document, selectedIds, enabled) {
     reason,
     groupRows,
     focus: focus.ok === true ? { objectId: focus.objectId, groupIndex: focus.groupIndex } : null,
+    selected,
     modeHint: '',
   }
 }
 
+/**
+ * 选中控制点的序号/坐标：状态栏显示 `控制点 i/N`、面板显示坐标。
+ *
+ * i 是**整条曲线**的扁平序号（跨组累加），N 是该曲线全部控制点数；只选对象
+ * 没选具体控制点时返回 null。
+ */
+function controlPointSelectionInfo(focus, document) {
+  if (focus?.ok !== true || focus.pointIndex === null || focus.pointIndex === undefined) {
+    return null
+  }
+  let ordinal = 0
+  let total = 0
+  for (let groupIndex = 0; groupIndex < focus.groups.length; groupIndex += 1) {
+    const count = focus.groups[groupIndex].pointCount ?? 0
+    if (groupIndex < focus.groupIndex) ordinal += count
+    total += count
+  }
+  if (focus.groupIndex >= 0) ordinal += focus.pointIndex + 1
+  const position =
+    focus.point !== null && focus.point !== undefined
+      ? [...focus.point.position]
+      : focus.pointId !== null && focus.pointId !== undefined
+        ? resolvePointPosition(document, focus.pointId) ?? null
+        : null
+  return {
+    curveId: focus.objectId,
+    groupIndex: focus.groupIndex,
+    pointIndex: focus.pointIndex,
+    ordinal,
+    total,
+    position,
+    label: focus.point?.label ?? focus.group.label,
+    kind: focus.point?.kind ?? 'point',
+  }
+}
+
+/** 状态栏文案：选中具体控制点时显示 `控制点 i/N`，否则沿用开关状态。 */
+export function formatControlPointFocusText(panelInfo) {
+  if (panelInfo?.selected !== null && panelInfo?.selected !== undefined) {
+    return `控制点 ${panelInfo.selected.ordinal}/${panelInfo.selected.total}`
+  }
+  return formatControlPointState(panelInfo?.enabled === true)
+}
+
 /** 从会话 state 直接读面板摘要（面板/验收同一入口）。 */
 export function controlPointPanelInfoFromState(state, enabled) {
-  return controlPointPanelInfo(state?.document ?? null, selectionIdsOf(state), enabled === true)
+  return controlPointPanelInfo(
+    state?.document ?? null,
+    selectionIdsOf(state),
+    enabled === true,
+    state?.controlPointSelection ?? null,
+  )
 }
 
 /**
