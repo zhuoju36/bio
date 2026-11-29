@@ -46,6 +46,8 @@ export const GEO_ISSUE_CODES = [
   'geo-spline-invalid',
   'geo-trimmed-curve-invalid',
   'geo-offset-curve-invalid',
+  /** 真 NURBS 曲线的次数/极点/权/节点/重数不满足 `Geom_BSplineCurve_1` 的口径。 */
+  'geo-nurbs-curve-invalid',
   'geo-extrude-surface-invalid',
   'geo-revolve-surface-invalid',
   'geo-loft-surface-invalid',
@@ -86,6 +88,7 @@ const KIND_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms'> = {
   spline: 'cv',
   'trimmed-curve': 'cv',
   'offset-curve': 'cv',
+  'nurbs-curve': 'cv',
   'planar-surface': 'sf',
   'extrude-surface': 'sf',
   'revolve-surface': 'sf',
@@ -106,6 +109,7 @@ const GEO_OBJECT_KINDS = [
   'spline',
   'trimmed-curve',
   'offset-curve',
+  'nurbs-curve',
   'extrude-surface',
   'revolve-surface',
   'loft-surface',
@@ -458,7 +462,343 @@ function readOffsetDistance(
   return value
 }
 
-/** source 类型不符时的可操作文案：line/polyline 要明确说“内核没有这种精确曲线”。 */
+/** OCCT `Geom_BSplineCurve` 的次数上限（`MaxDegree()`）；超限的 spec 内核会 400。 */
+const NURBS_MAX_DEGREE = 25
+
+/** 读一个整数次数：非整数/越界都报一条，坏值不参与后续重数求和。 */
+function readNurbsDegree(
+  value: unknown,
+  path: string,
+  objectId: GeoObjectId | undefined,
+  issues: GeoIssue[],
+): number | undefined {
+  if (typeof value !== 'number' || !Number.isInteger(value)) {
+    pushIssue(
+      issues,
+      'geo-nurbs-curve-invalid',
+      `nurbs-curve.degree 必须是整数次数（1..${NURBS_MAX_DEGREE}），实际是 ${String(value)}`,
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  if (value < 1 || value > NURBS_MAX_DEGREE) {
+    pushIssue(
+      issues,
+      'geo-nurbs-curve-invalid',
+      `nurbs-curve.degree 必须在 1..${NURBS_MAX_DEGREE} 内（当前 ${value}；` +
+        `${NURBS_MAX_DEGREE} 是 OCCT 的 MaxDegree，超过后 Geom_BSplineCurve 构造不了）`,
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  return value
+}
+
+/** 有限数字数组（knots 用）；`strictlyIncreasing` 时检查严格升序。 */
+function readNurbsNumberArray(
+  value: unknown,
+  path: string,
+  field: string,
+  minimum: number,
+  strictlyIncreasing: boolean,
+  objectId: GeoObjectId | undefined,
+  issues: GeoIssue[],
+): number[] | undefined {
+  if (!Array.isArray(value)) {
+    pushIssue(
+      issues,
+      'geo-nurbs-curve-invalid',
+      `nurbs-curve.${field} 必须是数字数组`,
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  if (value.length < minimum) {
+    pushIssue(
+      issues,
+      'geo-nurbs-curve-invalid',
+      `nurbs-curve.${field} 至少需要 ${minimum} 项（当前 ${value.length} 项）`,
+      path,
+      objectId,
+    )
+    // 长度不足的数组不能拿去求和：否则“少写节点”可能碰巧凑出正确重数和。
+    return undefined
+  }
+  const numbers: number[] = []
+  let allValid = true
+  for (let index = 0; index < value.length; index += 1) {
+    const entry: unknown = value[index]
+    if (!isFiniteNumber(entry)) {
+      pushIssue(
+        issues,
+        'geo-nurbs-curve-invalid',
+        `nurbs-curve.${field}[${index}] 必须是有限数字，实际是 ${String(entry)}`,
+        `${path}[${index}]`,
+        objectId,
+      )
+      allValid = false
+      continue
+    }
+    const previous = numbers[numbers.length - 1]
+    if (strictlyIncreasing && previous !== undefined && !(entry > previous)) {
+      pushIssue(
+        issues,
+        'geo-nurbs-curve-invalid',
+        `nurbs-curve.${field} 必须严格升序：${field}[${index}]=${entry} 不大于前一个节点 ${previous}`,
+        `${path}[${index}]`,
+        objectId,
+      )
+      allValid = false
+    }
+    numbers.push(entry)
+  }
+  return allValid ? numbers : undefined
+}
+
+/**
+ * NURBS 曲线对象校验：字段形状 + 与内核 `Geom_BSplineCurve_1` **同口径**。
+ *
+ * 逐项检查：degree 1..25 整数、极点数 ≥ degree+1、极点引用不重复、weights 长度
+ * 匹配且全为正有限数、knots ≥2 且严格升序、multiplicities 与 knots 等长且为正
+ * 整数、重数上限（非周期首尾 ≤ degree+1、内部 ≤ degree；周期首尾相等且 ≤ degree）、
+ * 以及重数之和公式（非周期 = poles+degree+1；周期 = poles+mults[0]）。
+ *
+ * 极点是否存在/是否为 point 由第二轮 `validateRefs` 统一判断（复用 `geo-ref-*`），
+ * 与其余引用型对象同一条路径。函数对畸形输入**只报问题、不抛异常**。
+ */
+function validateNurbsCurveObject(
+  raw: Record<string, unknown>,
+  path: string,
+  objectId: GeoObjectId | undefined,
+  collection: ObjectCollection,
+  issues: GeoIssue[],
+): void {
+  const code: GeoIssueCode = 'geo-nurbs-curve-invalid'
+  const degree = readNurbsDegree(raw['degree'], `${path}.degree`, objectId, issues)
+
+  let poleCount: number | undefined
+  const controlValue = raw['controlPoints']
+  if (!Array.isArray(controlValue)) {
+    pushIssue(
+      issues,
+      code,
+      'nurbs-curve.controlPoints 必须是极点引用数组（controlPoints[i] = point id）',
+      `${path}.controlPoints`,
+      objectId,
+    )
+  } else {
+    poleCount = controlValue.length
+    if (degree !== undefined && controlValue.length < degree + 1) {
+      pushIssue(
+        issues,
+        code,
+        `NURBS 曲线至少需要 degree+1 = ${degree + 1} 个极点（当前 ${controlValue.length} 个）`,
+        `${path}.controlPoints`,
+        objectId,
+      )
+    }
+    const seenPoles = new Set<GeoObjectId>()
+    for (let index = 0; index < controlValue.length; index += 1) {
+      const ref = readRef(controlValue[index], `${path}.controlPoints[${index}]`, issues, objectId)
+      if (ref === undefined) continue
+      collection.refChecks.push({
+        ref,
+        path: `${path}.controlPoints[${index}]`,
+        objectId,
+      })
+      if (seenPoles.has(ref)) {
+        pushIssue(
+          issues,
+          code,
+          `NURBS 极点 ${ref} 重复引用；同一极点只能出现一次（周期/闭合由 periodic + 首尾重数表达，不是复制首点）`,
+          `${path}.controlPoints[${index}]`,
+          objectId,
+        )
+      } else {
+        seenPoles.add(ref)
+      }
+    }
+  }
+
+  const weightsValue = raw['weights']
+  if (weightsValue !== undefined) {
+    if (!Array.isArray(weightsValue)) {
+      pushIssue(
+        issues,
+        code,
+        'nurbs-curve.weights 必须是正数数组（不给键 = 非有理曲线）',
+        `${path}.weights`,
+        objectId,
+      )
+    } else {
+      if (poleCount !== undefined && weightsValue.length !== poleCount) {
+        pushIssue(
+          issues,
+          code,
+          `nurbs-curve.weights 必须与极点等长（极点 ${poleCount} 个，weights ${weightsValue.length} 个）`,
+          `${path}.weights`,
+          objectId,
+        )
+      }
+      for (let index = 0; index < weightsValue.length; index += 1) {
+        const weight: unknown = weightsValue[index]
+        if (!isFiniteNumber(weight) || !(weight > 0)) {
+          pushIssue(
+            issues,
+            code,
+            `nurbs-curve.weights[${index}] 必须是正有限数，实际是 ${String(weight)}；` +
+              '0/负数/NaN 会让 OCCT 的有理曲线构造失败',
+            `${path}.weights[${index}]`,
+            objectId,
+          )
+        }
+      }
+    }
+  }
+
+  const periodicValue = raw['periodic']
+  let periodic: boolean | undefined
+  if (typeof periodicValue !== 'boolean') {
+    pushIssue(
+      issues,
+      code,
+      'nurbs-curve.periodic 必须是布尔值（周期曲线写 true；不能按数据猜）',
+      `${path}.periodic`,
+      objectId,
+    )
+  } else {
+    periodic = periodicValue
+  }
+
+  const knots = readNurbsNumberArray(
+    raw['knots'],
+    `${path}.knots`,
+    'knots',
+    2,
+    true,
+    objectId,
+    issues,
+  )
+
+  const multiplicitiesValue = raw['multiplicities']
+  let multiplicities: number[] | undefined
+  if (!Array.isArray(multiplicitiesValue)) {
+    pushIssue(
+      issues,
+      code,
+      'nurbs-curve.multiplicities 必须是正整数数组（与 knots 等长）',
+      `${path}.multiplicities`,
+      objectId,
+    )
+  } else {
+    if (knots !== undefined && multiplicitiesValue.length !== knots.length) {
+      pushIssue(
+        issues,
+        code,
+        `nurbs-curve.multiplicities 必须与 knots 等长（knots ${knots.length} 项，` +
+          `multiplicities ${multiplicitiesValue.length} 项）`,
+        `${path}.multiplicities`,
+        objectId,
+      )
+    }
+    const parsed: number[] = []
+    let allValid = true
+    for (let index = 0; index < multiplicitiesValue.length; index += 1) {
+      const entry: unknown = multiplicitiesValue[index]
+      if (typeof entry !== 'number' || !Number.isInteger(entry) || entry < 1) {
+        pushIssue(
+          issues,
+          code,
+          `nurbs-curve.multiplicities[${index}] 必须是正整数，实际是 ${String(entry)}`,
+          `${path}.multiplicities[${index}]`,
+          objectId,
+        )
+        allValid = false
+        continue
+      }
+      parsed.push(entry)
+    }
+    if (allValid) multiplicities = parsed
+    else multiplicities = undefined
+  }
+
+  if (
+    degree === undefined ||
+    poleCount === undefined ||
+    periodic === undefined ||
+    knots === undefined ||
+    multiplicities === undefined ||
+    multiplicities.length !== knots.length ||
+    multiplicities.length === 0
+  ) {
+    return
+  }
+
+  // 重数上限：周期首尾 ≤ degree；非周期首尾 ≤ degree+1、内部 ≤ degree（OCCT NbPoles 口径）。
+  const lastIndex = multiplicities.length - 1
+  for (let index = 0; index < multiplicities.length; index += 1) {
+    const multiplicity = multiplicities[index]
+    if (multiplicity === undefined) continue
+    const isEnd = index === 0 || index === lastIndex
+    const limit = periodic ? degree : isEnd ? degree + 1 : degree
+    if (multiplicity > limit) {
+      pushIssue(
+        issues,
+        code,
+        `nurbs-curve.multiplicities[${index}] = ${multiplicity} 超过上限 ${limit}` +
+          `（${isEnd ? '首尾' : '内部'}节点重数：周期曲线不得超过 degree，` +
+          `非周期首尾不得超过 degree+1、内部不得超过 degree）`,
+        `${path}.multiplicities[${index}]`,
+        objectId,
+      )
+    }
+  }
+
+  let total = 0
+  for (const multiplicity of multiplicities) total += multiplicity
+  if (periodic) {
+    const first = multiplicities[0]
+    const last = multiplicities[lastIndex]
+    if (first !== undefined && last !== undefined && first !== last) {
+      pushIssue(
+        issues,
+        code,
+        `周期 NURBS 的首尾节点重数必须相等（首 ${first}，尾 ${last}）：` +
+          'OCCT 把周期曲线的首尾节点视为同一个',
+        `${path}.multiplicities[${lastIndex}]`,
+        objectId,
+      )
+    }
+    if (first !== undefined && total - first !== poleCount) {
+      pushIssue(
+        issues,
+        code,
+        `周期 NURBS 的极点/重数不匹配：sum(multiplicities) - multiplicities[0] 应等于极点数 ` +
+          `${poleCount}，当前 sum=${total}、multiplicities[0]=${first}` +
+          `（差 ${total - first - poleCount}）；请检查是否漏写/多写了节点`,
+        `${path}.multiplicities`,
+        objectId,
+      )
+    }
+  } else if (total !== poleCount + degree + 1) {
+    pushIssue(
+      issues,
+      code,
+      `非周期 NURBS 的极点/重数不匹配：sum(multiplicities) 应等于 poles + degree + 1 = ` +
+        `${poleCount + degree + 1}，当前 ${total}` +
+        `（差 ${total - (poleCount + degree + 1)}）；请检查是否漏写/多写了节点`,
+      `${path}.multiplicities`,
+      objectId,
+    )
+  }
+}
+
+/**
+ * source 类型不符时的可操作文案：line/polyline 要明确说“内核没有这种精确曲线”。
+ */
 function curveSourceKindMessage(
   label: string,
   source: GeoObjectId,
@@ -949,7 +1289,7 @@ function collectObjects(
         issues,
         'geo-object-kind-unknown',
         `未知对象类型：${String(kindValue)}（支持 point / line / polyline / planar-surface / ` +
-          'circle / arc / ellipse / spline / trimmed-curve / offset-curve / ' +
+          'circle / arc / ellipse / spline / trimmed-curve / offset-curve / nurbs-curve / ' +
           'extrude-surface / revolve-surface / loft-surface / sweep-surface / patch-surface / mesh）',
         `${path}.kind`,
       )
@@ -1520,6 +1860,10 @@ function collectObjects(
         validateMeshObject(raw, path, id, issues)
         break
       }
+      case 'nurbs-curve': {
+        validateNurbsCurveObject(raw, path, id, collection, issues)
+        break
+      }
     }
   }
 
@@ -1596,16 +1940,16 @@ function validateCurveSources(collection: ObjectCollection, issues: GeoIssue[]):
       )
       continue
     }
-    // offset 的内核实现只支持圆/弧/椭圆；样条可以 trim，但 offset 会 422。
+    // offset 的内核实现只支持圆/弧/椭圆；样条/NURBS 可以 trim，但 offset 会 422。
     // 文档层提前拒绝，避免“能保存、一调内核就失败”的假成功。
     if (check.code === 'geo-offset-curve-invalid') {
       const baseKind = baseCurveKindOf(collection, check.source)
-      if (baseKind === 'spline' || baseKind === 'line' || baseKind === 'polyline') {
+      if (baseKind === 'spline' || baseKind === 'nurbs-curve') {
         pushIssue(
           issues,
           'geo-offset-curve-invalid',
           `offset-curve ${check.objectId} 的 source ${check.source} 基础曲线是 ${baseKind}：` +
-            '内核 offset 只支持圆/弧/椭圆（样条/直线/折线偏移不支持，M2b）；请改用圆/弧/椭圆作为源',
+            '内核 offset 只支持圆/弧/椭圆（样条/NURBS 偏移不支持，M2b）；请改用圆/弧/椭圆作为源',
           check.path,
           check.objectId,
         )

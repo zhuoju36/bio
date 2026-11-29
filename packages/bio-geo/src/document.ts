@@ -15,6 +15,7 @@ import type {
   GeoLayerId,
   GeoLoftSurfaceDef,
   GeoMeshDef,
+  GeoNurbsCurveDef,
   GeoObjectDef,
   GeoOffsetCurveDef,
   GeoPatchSurfaceDef,
@@ -319,6 +320,21 @@ function cloneObject(object: GeoObjectDef): GeoObjectDef {
         source: object.source,
         distance: object.distance,
       }
+      return style === undefined ? base : { ...base, style }
+    }
+    case 'nurbs-curve': {
+      const base: GeoNurbsCurveDef = {
+        kind: 'nurbs-curve',
+        id: object.id,
+        layerId,
+        degree: object.degree,
+        controlPoints: cloneRefs(object.controlPoints),
+        knots: [...object.knots],
+        multiplicities: [...object.multiplicities],
+        periodic: object.periodic,
+      }
+      // weights 的“有无”是语义（缺省 = 非有理），不能补成空数组。
+      if (object.weights !== undefined) base.weights = [...object.weights]
       return style === undefined ? base : { ...base, style }
     }
     case 'planar-surface':
