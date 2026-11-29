@@ -330,6 +330,9 @@ function directGeometryRefs(object) {
       return strings([object.source, ...(Array.isArray(object.cutters) ? object.cutters : [])])
     case 'joined-surface':
       return strings(object.sources)
+    case 'offset-surface':
+    case 'shell-surface':
+      return strings([object.source])
     default:
       return []
   }
@@ -379,7 +382,12 @@ function collectGeometryTargets(document, object, targets, depth = 0) {
       continue
     }
     // trimmed/joined 曲面的来源是另一种曲面：继续往内收集它的曲线。
-    if (target.kind === 'trimmed-surface' || target.kind === 'joined-surface') {
+    if (
+      target.kind === 'trimmed-surface' ||
+      target.kind === 'joined-surface' ||
+      target.kind === 'offset-surface' ||
+      target.kind === 'shell-surface'
+    ) {
       if (!collectGeometryTargets(document, target, targets, depth + 1)) return false
       continue
     }
@@ -879,6 +887,8 @@ const ID_PREFIX = Object.freeze({
   'patch-surface': 'sf',
   'trimmed-surface': 'sf',
   'joined-surface': 'sf',
+  'offset-surface': 'sf',
+  'shell-surface': 'sf',
   mesh: 'ms',
 })
 
@@ -901,6 +911,8 @@ const COUNTER_FIELD = Object.freeze({
   'patch-surface': 'surface',
   'trimmed-surface': 'surface',
   'joined-surface': 'surface',
+  'offset-surface': 'surface',
+  'shell-surface': 'surface',
   mesh: 'mesh',
 })
 
@@ -1232,6 +1244,24 @@ function copySpecOf(object, idMap, delta) {
       const sources = Array.isArray(object.sources) ? object.sources.map(pointOf) : []
       if (sources.some((id) => id === undefined)) return null
       return withStyle({ kind: 'joined-surface', sources })
+    }
+    case 'offset-surface': {
+      const source = pointOf(object.source)
+      if (source === undefined || !Number.isFinite(object.distance) || object.distance === 0) {
+        return null
+      }
+      const spec = { kind: 'offset-surface', source, distance: object.distance }
+      if (isRecord(object.options)) spec.options = { ...object.options }
+      return withStyle(spec)
+    }
+    case 'shell-surface': {
+      const source = pointOf(object.source)
+      if (source === undefined || !Number.isFinite(object.thickness) || object.thickness <= 0) {
+        return null
+      }
+      const spec = { kind: 'shell-surface', source, thickness: object.thickness }
+      if (isRecord(object.options)) spec.options = { ...object.options }
+      return withStyle(spec)
     }
     case 'mesh': {
       const geometry = decodeMeshGeometry(object)

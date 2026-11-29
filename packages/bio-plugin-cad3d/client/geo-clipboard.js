@@ -62,6 +62,8 @@ const CLIPBOARD_KINDS = Object.freeze([
   'patch-surface',
   'trimmed-surface',
   'joined-surface',
+  'offset-surface',
+  'shell-surface',
   'mesh',
 ])
 
@@ -165,6 +167,10 @@ function dependencyIdsOf(object) {
       break
     case 'joined-surface':
       sources.push(...(Array.isArray(object.sources) ? object.sources : []))
+      break
+    case 'offset-surface':
+    case 'shell-surface':
+      sources.push(object.source)
       break
     default:
       return null
@@ -493,6 +499,16 @@ function remapObjectOf(object, newId, idMap, layerIds, fallbackLayerId) {
         ...base,
         sources: (Array.isArray(object.sources) ? object.sources : []).map(mapRef),
       })
+    case 'offset-surface': {
+      const definition = { ...base, source: mapRef(object.source), distance: object.distance }
+      if (isRecord(object.options)) definition.options = { ...object.options }
+      return withStyle(definition)
+    }
+    case 'shell-surface': {
+      const definition = { ...base, source: mapRef(object.source), thickness: object.thickness }
+      if (isRecord(object.options)) definition.options = { ...object.options }
+      return withStyle(definition)
+    }
     case 'mesh': {
       const definition = {
         ...base,

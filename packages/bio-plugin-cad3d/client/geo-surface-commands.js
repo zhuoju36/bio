@@ -67,6 +67,9 @@ export const SURFACE_EDIT_LABELS = Object.freeze({
   join: '连接曲面',
   'trim-curve': '按曲线修剪',
   untrim: '恢复修剪',
+  'offset-srf': '偏移曲面',
+  shell: '壳曲面',
+  'edge-srf': '边缘曲面',
 })
 
 /** 历史编辑操作（写文档、一条 undo、可恢复）。 */
@@ -115,6 +118,16 @@ const ICONS = {
   join: svg('<path d="M3 8h7v8H3z"/><path d="M14 8h7v8h-7z"/><path d="M10 12h4"/><path d="M11 9v6M13 9v6"/>'),
   'trim-curve': svg('<path d="M3 18C7 17 7 7 12 7s5 10 9 9"/><path d="M6 4l12 16M18 4L6 20"/>'),
   untrim: svg('<path d="M4 5h16v14H4z"/><path d="M12 3v18" opacity="0.4"/><path d="M9 12h6M12 9v6"/>'),
+  'offset-srf': svg('<path d="M3 17c4-6 8-6 12 0"/><path d="M3 12c4-6 8-6 12 0" opacity="0.55"/><path d="M18 7v6M15 10h6"/>'),
+  shell: svg('<path d="M4 5h16v14H4z"/><path d="M8 9h8v6H8z"/><path d="M12 2v2M12 20v2"/>'),
+  'edge-srf': svg('<path d="M3 19C7 14 7 6 12 6s5 8 9 3"/><path d="M3 5h4M17 19h4"/><path d="M6 12h12" opacity="0.5"/>'),
+  flip: svg('<path d="M12 3v18"/><path d="M4 8l4-4 4 4M4 16l4 4 4-4"/><path d="M16 7h4v10h-4" opacity="0.55"/>'),
+  rebuild: svg('<path d="M4 12a8 8 0 0 1 13-6"/><path d="M20 12a8 8 0 0 1-13 6"/><path d="M17 3v4h-4M7 21v-4h4"/>'),
+  seam: svg('<path d="M5 5v14M19 5v14"/><path d="M5 7c4 2 10 2 14 0M5 17c4-2 10-2 14 0"/><path d="M9 12h6" opacity="0.55"/>'),
+  blend: svg('<path d="M4 19V7c8 0 8 10 16 10" opacity="0.55"/><path d="M4 19c8 0 8-10 16-10"/>'),
+  'fillet-srf': svg('<path d="M4 20V10a6 6 0 0 1 6-6h10"/><path d="M8 20v-8a2 2 0 0 1 2-2h8" opacity="0.55"/>'),
+  'match-srf': svg('<path d="M4 5h16M4 19h16"/><path d="M4 5c6 4 10 6 16 8" opacity="0.55"/><path d="M7 9l-3-4 5-1M17 15l3 4-5 1"/>'),
+  'network-srf': svg('<path d="M3 7h18M3 12h18M3 17h18"/><path d="M7 3v18M12 3v18M17 3v18" opacity="0.55"/>'),
 }
 
 function fail(message, code = 'surface-edit-unavailable') {
@@ -565,6 +578,176 @@ function runAction(action, report, refresh) {
 }
 
 /**
+ * S4 高级曲面编辑：选择规则与 payload（纯函数，命令/测试共用）。
+ *
+ * 与 S3 的 trim/join 共用“状态 → 选择 → payload”的层次：命令层只判
+ * 忙/内核/文档/选择数量；几何可行性（能不能偏移/加厚/2 边建面）交给内核
+ * 预览，失败时零写入。
+ */
+export const SURFACE_OFFSET_SRF_COMMAND_ID = 'cad3d.surface.offset-srf'
+export const SURFACE_SHELL_COMMAND_ID = 'cad3d.surface.shell'
+export const SURFACE_EDGE_SRF_COMMAND_ID = 'cad3d.surface.edge-srf'
+export const SURFACE_FLIP_COMMAND_ID = 'cad3d.surface.flip'
+export const SURFACE_REBUILD_COMMAND_ID = 'cad3d.surface.rebuild'
+export const SURFACE_SEAM_COMMAND_ID = 'cad3d.surface.seam'
+
+/** EdgeSrf 的边界数量：内核 `patch` spec 支持 2–4 条。 */
+export const SURFACE_EDGE_MIN = 2
+export const SURFACE_EDGE_MAX = 4
+
+/** 阻塞能力的稳定原因（能力表 false 时 UI 只显示它，不发请求）。 */
+export function surfaceNativeBlockedReason(feature, label) {
+  return (
+    `${label}需要原生 OCCT 能力 ${feature}（当前 wasm 后端为 false）；` +
+    '本版本只登记能力表/API 契约，不伪造结果。切到 native 并绑定该功能后再启用。'
+  )
+}
+
+/** EdgeSrf 选择：2–4 条曲线（开放/闭合都行；闭合边界按首尾相接建面）。 */
+export function surfaceEdgeSelection(geoState) {
+  const document = geoState?.document
+  const ids = Array.isArray(geoState?.selectedIds)
+    ? geoState.selectedIds
+    : typeof geoState?.selectedId === 'string'
+      ? [geoState.selectedId]
+      : []
+  const curves = []
+  const others = []
+  const missing = []
+  for (const id of ids) {
+    const object = findObject(document, id)
+    if (object === undefined) missing.push(String(id))
+    else if (GEO_CURVE_KINDS.includes(object.kind)) curves.push(object)
+    else others.push(object)
+  }
+  return { curves, others, missing }
+}
+
+/** EdgeSrf 为什么不可用；可用时返回 null。 */
+export function surfaceEdgeReason(geoState, kernelState) {
+  const base = surfaceHistoryBaseReason(geoState, kernelState)
+  if (base !== null) return base
+  const { curves, others, missing } = surfaceEdgeSelection(geoState)
+  if (missing.length > 0) return '选中的对象已不存在，请重新选择。'
+  if (others.length > 0) {
+    return `边缘曲面只接受曲线边界；选中的 ${String(others[0].id)} 是 ${String(others[0].kind)}。`
+  }
+  if (curves.length < SURFACE_EDGE_MIN) {
+    return `边缘曲面需要 2–4 条边界曲线（当前 ${curves.length} 条）。`
+  }
+  if (curves.length > SURFACE_EDGE_MAX) {
+    return `边缘曲面最多 4 条边界曲线（当前 ${curves.length} 条）。`
+  }
+  return null
+}
+
+/** `{kind:'offset-surface', source, distance}`。 */
+export function buildOffsetSurfacePayload(sourceId, distance) {
+  if (typeof sourceId !== 'string' || sourceId === '') {
+    return fail('偏移曲面需要来源曲面 id（sf-N）。', 'surface-edit-invalid')
+  }
+  if (typeof distance !== 'number' || !Number.isFinite(distance) || distance === 0) {
+    return fail('偏移距离必须是非零有限数（正 = 沿源曲面法向）。', 'surface-edit-invalid')
+  }
+  return { ok: true, payload: { kind: 'offset-surface', source: sourceId, distance } }
+}
+
+/** `{kind:'shell-surface', source, thickness}`。 */
+export function buildShellSurfacePayload(sourceId, thickness) {
+  if (typeof sourceId !== 'string' || sourceId === '') {
+    return fail('壳曲面需要来源曲面 id（sf-N）。', 'surface-edit-invalid')
+  }
+  if (typeof thickness !== 'number' || !Number.isFinite(thickness) || thickness <= 0) {
+    return fail('壳壁厚必须是大于 0 的有限数。', 'surface-edit-invalid')
+  }
+  return { ok: true, payload: { kind: 'shell-surface', source: sourceId, thickness } }
+}
+
+/**
+ * 当前选择 → 内核 `patch` spec（EdgeSrf 预览/写文档共用）。
+ *
+ * 边界必须是**开放曲线**：2 条建直纹面，3–4 条建填充面。闭合曲线（圆/闭合
+ * 折线）自己围出区域，和 Rhino EdgeSrf 的“边”语义不同；本版本显式拒绝，
+ * 让用户改用「平面面」或「按曲线修剪」，而不是猜一个建面方向。
+ */
+export function resolveEdgeSurfaceSpec(geoState) {
+  const { curves, others, missing } = surfaceEdgeSelection(geoState)
+  if (missing.length > 0) return fail('选中的对象已不存在，请重新选择。', 'surface-edit-invalid')
+  if (others.length > 0) {
+    return fail(
+      `边缘曲面只接受曲线边界；选中的 ${String(others[0].id)} 是 ${String(others[0].kind)}。`,
+      'surface-edit-invalid',
+    )
+  }
+  if (curves.length < SURFACE_EDGE_MIN || curves.length > SURFACE_EDGE_MAX) {
+    return fail(
+      `边缘曲面需要 2–4 条边界曲线（当前 ${curves.length} 条）。`,
+      'surface-edit-invalid',
+    )
+  }
+  const document = geoState?.document
+  const boundaries = []
+  for (const curve of curves) {
+    const sampled = sampleCurveObject(document, curve)
+    if (!Array.isArray(sampled?.points) || sampled.points.length < 2) {
+      return fail(`边界 ${curve.id} 采样不足 2 点，无法建面。`, 'surface-edit-invalid')
+    }
+    if (sampled.closed === true) {
+      return fail(
+        `边界 ${curve.id} 是闭合曲线；EdgeSrf 只接受开放边（圆/闭合折线请改用「平面面」）。`,
+        'surface-edit-invalid',
+      )
+    }
+    boundaries.push(sampled.points)
+  }
+  return { ok: true, spec: { kind: 'patch', boundaries }, curves }
+}
+
+/** `{kind:'patch-surface', boundaries}`（2–4 条边界；内核按 2 直纹 / 3–4 填充）。 */
+export function buildEdgeSurfacePayload(boundaryIds) {
+  if (!Array.isArray(boundaryIds)) {
+    return fail('边缘曲面需要边界曲线 id 数组。', 'surface-edit-invalid')
+  }
+  const boundaries = []
+  for (const id of boundaryIds) {
+    if (typeof id !== 'string' || id === '') {
+      return fail('边界必须是非空曲线 id（cv-N）。', 'surface-edit-invalid')
+    }
+    if (boundaries.includes(id)) {
+      return fail(`边界不能重复（${id} 出现了两次）。`, 'surface-edit-invalid')
+    }
+    boundaries.push(id)
+  }
+  if (boundaries.length < SURFACE_EDGE_MIN || boundaries.length > SURFACE_EDGE_MAX) {
+    return fail(
+      `边缘曲面需要 2–4 条边界曲线（当前 ${boundaries.length} 条）。`,
+      'surface-edit-invalid',
+    )
+  }
+  return { ok: true, payload: { kind: 'patch-surface', boundaries } }
+}
+
+/**
+ * 方向翻转的 update 补丁：把 `options.flipped` 取反，其余 options 原样保留。
+ *
+ * 用 update 而不是新对象：翻转是**表示层**属性（面积/坐标不变），一次 undo；
+ * 来源曲面/历史链不变。平面面自 S4 起也允许 options，因此六个基础曲面与
+ * 偏移/壳历史面都能翻转。
+ */
+export function buildFlipPatch(object) {
+  if (!isRecord(object) || typeof object.id !== 'string') {
+    return fail('翻转方向需要恰好 1 个曲面。', 'surface-edit-invalid')
+  }
+  const options = isRecord(object.options) ? object.options : {}
+  const flipped = options.flipped === true
+  return {
+    ok: true,
+    patch: { options: { ...options, flipped: !flipped } },
+    nextFlipped: !flipped,
+  }
+}
+
+/**
  * 构造曲面编辑命令表。
  *
  * @param {object} options
@@ -585,6 +768,22 @@ export function createGeoSurfaceCommands({
   const refresh = typeof refreshRibbon === 'function' ? refreshRibbon : () => {}
   const reasonFor = (mode) => () => surfaceEditReason(getGeoState(), getKernelState(), mode)
   const historyReasonFor = (mode) => () => surfaceHistoryReason(getGeoState(), getKernelState(), mode)
+
+  /** 能力阻塞命令：始终禁用，disabledReason 就是能力表结论，不发请求。 */
+  const blockedCommand = (id, title, order, icon, reason, hint) => ({
+    id,
+    title,
+    tab: 'model',
+    group: 'cad3d-surface',
+    groupLabel: '曲面编辑',
+    order,
+    size: 'small',
+    icon: ICONS[icon],
+    enabled: () => false,
+    disabledReason: () => reason,
+    run: () => report(reason, 'error'),
+    ...(hint === undefined ? {} : { hint }),
+  })
 
   const command = (id, title, order, icon, reason, action, hint) => {
     return {
@@ -663,6 +862,101 @@ export function createGeoSurfaceCommands({
       historyReasonFor('untrim'),
       () => actions.untrim(),
       '选中 1 个 trimmed-surface：删除修剪历史并恢复来源曲面；一条 undo',
+    ),
+    command(
+      SURFACE_OFFSET_SRF_COMMAND_ID,
+      '偏移曲面…',
+      450,
+      'offset-srf',
+      reasonFor('trim'),
+      () => actions.offsetSrf(),
+      'OffsetSrf：选中 1 个曲面，沿法向偏移成新的 offset-surface 文档对象；预览失败零写入，一条 undo',
+    ),
+    command(
+      SURFACE_SHELL_COMMAND_ID,
+      '壳曲面…',
+      451,
+      'shell',
+      reasonFor('trim'),
+      () => actions.shell(),
+      'Shell：选中 1 张面/壳，按壁厚加厚成实体（shell-surface 文档对象）；一条 undo，失败保留来源',
+    ),
+    command(
+      SURFACE_EDGE_SRF_COMMAND_ID,
+      '边缘曲面…',
+      452,
+      'edge-srf',
+      () => surfaceEdgeReason(getGeoState(), getKernelState()),
+      () => actions.edgeSrf(),
+      'EdgeSrf：按顺序选 2–4 条边界曲线建 patch-surface（2 条直纹、3–4 条填充）；一条 undo',
+    ),
+    command(
+      SURFACE_FLIP_COMMAND_ID,
+      '翻转方向…',
+      453,
+      'flip',
+      reasonFor('trim'),
+      () => actions.flip(),
+      '把选中曲面的法向取反（options.flipped，面积/坐标不变）；一条 undo，可再次翻转恢复',
+    ),
+    command(
+      SURFACE_REBUILD_COMMAND_ID,
+      '重建曲面…',
+      454,
+      'rebuild',
+      () => {
+        const state = getGeoState()
+        if (state?.busy === true) return '正在执行几何操作，请稍候。'
+        if (getKernelState()?.kernel?.ready !== true) return '三维内核未就绪。'
+        if (state?.selectedIds?.length > 0 || state?.selectedId) {
+          const { objects } = selectedSurfaceObjects(state)
+          if (objects.length > 0) return null
+        }
+        return '先选中至少 1 个曲面，再重建它的内核结果。'
+      },
+      () => actions.rebuild(),
+      '按当前文档定义重放选中曲面的内核 B-Rep/网格（不清空文档、不写历史）；失败只进面板错误',
+    ),
+    command(
+      SURFACE_SEAM_COMMAND_ID,
+      '接缝检查…',
+      455,
+      'seam',
+      reasonFor('trim'),
+      () => actions.seam(),
+      '检查选中曲面的接缝边数量（闭合/旋转面）；只报告事实，不改几何',
+    ),
+    blockedCommand(
+      'cad3d.surface.blend',
+      '混接曲面…',
+      456,
+      'blend',
+      surfaceNativeBlockedReason('surfaceBlend', '混接曲面（BlendSrf）'),
+      'BlendSrf：能力表 surfaceBlend 为 native-only；wasm 未实现，本版本不伪造',
+    ),
+    blockedCommand(
+      'cad3d.surface.fillet-srf',
+      '曲面圆角…',
+      457,
+      'fillet-srf',
+      surfaceNativeBlockedReason('surfaceFillet', '曲面圆角（FilletSrf）'),
+      'FilletSrf：能力表 surfaceFillet 为 native-only；wasm 未实现，本版本不伪造',
+    ),
+    blockedCommand(
+      'cad3d.surface.match-srf',
+      '匹配曲面…',
+      458,
+      'match-srf',
+      surfaceNativeBlockedReason('surfaceMatch', '匹配曲面（MatchSrf）'),
+      'MatchSrf：能力表 surfaceMatch 为 native-only；wasm 未实现，本版本不伪造',
+    ),
+    blockedCommand(
+      'cad3d.surface.network-srf',
+      '网格曲面…',
+      459,
+      'network-srf',
+      surfaceNativeBlockedReason('surfaceNetwork', '网格曲面（NetworkSrf）'),
+      'NetworkSrf：能力表 surfaceNetwork 为 native-only；wasm 未实现，本版本不伪造',
     ),
   ]
 }
