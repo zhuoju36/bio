@@ -1,3 +1,27 @@
+bio —— 依据 MIT OR Apache-2.0 双许可分发
+Copyright (c) 2026 bio contributors
+
+你可以任选其一接受本软件的授权：
+
+  * MIT 许可 —— 全文见本文件下半部分；逐字副本另存为 LICENSE-MIT。
+  * Apache License 2.0 —— 全文见 LICENSE-APACHE。
+
+选择其一即视为接受该许可的全部条款。两份许可都不提供任何担保，并都限制
+作者与贡献者的责任；各自的条款以全文为准。
+
+分发要求（两条都要做）：
+
+  1. 随附你所选许可的全文（MIT 或 Apache-2.0），并保留版权与许可声明；
+  2. 保留本仓库的 NOTICE（Apache-2.0 §4(d) 要求传递归属声明；MIT 要求保留
+     版权声明。NOTICE 同时列了第三方组件与标准化内容的声明）。
+
+许可证的 SPDX 表达式为：MIT OR Apache-2.0。各 package.json 的 license
+字段使用同一表达式；许可决策与切换记录见 docs/legal/license-decision.md。
+
+================================================================================
+MIT License（全文）
+================================================================================
+
 MIT License
 
 Copyright (c) 2026 bio contributors

@@ -3,12 +3,21 @@
   "version": "0.1.0",
   "private": true,
   "description": "图纸契约（L2 基础专业）：扁平图元、只读文档、读取后端 SPI",
-  "license": "MIT",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "packages/bio-draft"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/packages/bio-draft#readme",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
   "type": "module",
   "exports": {
     ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" }
   },
-  "files": ["dist"],
+  "files": ["dist", "LICENSE", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "node --test src/*.test.ts",

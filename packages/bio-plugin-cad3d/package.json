@@ -3,7 +3,16 @@
   "version": "0.1.0",
   "private": true,
   "description": "三维 CAD 插件：主屏 three.js 视口 + 三维建模命令；内核 HTTP 由宿主/P8.0 提供",
-  "license": "MIT",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "packages/bio-plugin-cad3d"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/packages/bio-plugin-cad3d#readme",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
   "type": "module",
   "exports": {
     ".": {
@@ -15,7 +24,11 @@
   },
   "files": [
     "dist",
-    "client"
+    "client",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",

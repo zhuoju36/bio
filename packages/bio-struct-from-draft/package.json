@@ -3,12 +3,21 @@
   "version": "0.1.0",
   "private": true,
   "description": "结构专业：从图纸提取构件（二维图纸 → 结构模型）",
-  "license": "MIT",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "packages/bio-struct-from-draft"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/packages/bio-struct-from-draft#readme",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
   "type": "module",
   "exports": {
     ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" }
   },
-  "files": ["dist"],
+  "files": ["dist", "LICENSE", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "node --test src/*.test.ts",

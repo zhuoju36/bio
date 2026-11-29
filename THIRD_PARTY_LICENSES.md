@@ -104,7 +104,7 @@
 | 允许替换库（§6） | 保持 wasm 为**独立、可替换文件**；不要与自研 JS 静态合并成一个不可拆的产物 | ✅ 现有结构就是独立文件 + 运行时读取 |
 | 若修改了库，须以 LGPL 提供修改后的源码（§2） | 自建 wasm 构建时，记录构建配置并公开对应源码 | ✅ 未修改；用 `BIO_SOLID_OCCT_DIR` 指向自建构建时才算"修改" |
 | 提供源码获取方式 | 在交付物里写明 OCCT / opencascade.js 上游地址与所用版本 | ⬜ 分发时补 |
-| 不得追加限制 | 不要把 OCCT 部分放进比 LGPL 更严的条款里 | ✅ 我们对外是 MIT，对 OCCT 部分不追加限制 |
+| 不得追加限制 | 不要把 OCCT 部分放进比 LGPL 更严的条款里 | ✅ 我们对外是 MIT OR Apache-2.0，对 OCCT 部分不追加限制（两种选择的义务都不加到 OCCT 上） |
 
 **结论**：现有架构（独立 wasm 文件 + 运行时加载 + 不修改）在 LGPL 下是
 "可替换的独立库"这一最省事的情形；真正的风险点是**打包**——把 65.8 MB wasm
@@ -141,9 +141,11 @@ relink 机制。
 | [`draft-rs`](../draft-rs)（DXF/DWG 读取内核） | **MIT**（`../draft-rs/LICENSE`） | 独立仓库；目前只在 `bio-draft` 的集成测试里从 `../draft-rs/pkg/draft_io.js` 读取产物，产品运行时不依赖 |
 
 两者与 OpenSees / AutoCAD 等无代码继承关系（本仓库不使用其源码）。
-注意：这两个仓库的 `NOTICE` 目前也写着 "MIT OR Apache-2.0"，而它们的
-`LICENSE` 是 MIT —— 与本仓库本轮修掉的是同一个问题，属于**其他仓库的文件
-所有权**，需各自单开任务处理（见 `docs/legal/license-decision.md` §7）。
+注意：这两个仓库的 `NOTICE` 目前也写着 "MIT OR Apache-2.0"，但仓库里只有 MIT
+全文、没有 `LICENSE-APACHE` 与 SPDX 表达式——属于"声明先于文本"的同一类
+缺口。它们要么补齐 Apache-2.0 全文与元数据，要么把 `NOTICE` 收敛为 MIT。
+这是**其他仓库的文件所有权**，需各自单开任务处理（口径参考本仓库的
+`docs/legal/license-decision.md`）。
 
 ---
 
@@ -151,12 +153,14 @@ relink 机制。
 
 | 文件 | 作用 |
 |---|---|
-| [`LICENSE`](LICENSE) | 本仓库 MIT 全文（唯一有效的授权文本） |
+| [`LICENSE`](LICENSE) | 双许可说明（任选其一）+ MIT 全文 |
+| [`LICENSE-MIT`](LICENSE-MIT) | MIT 逐字副本（供工具/打包识别） |
+| [`LICENSE-APACHE`](LICENSE-APACHE) | Apache License 2.0 全文（逐字） |
 | [`NOTICE`](NOTICE) | 版权人、第三方组件清单、标准化内容与商标声明 |
 | [`DISCLAIMER.md`](DISCLAIMER.md) | 工程用途与 AI 输出的免责声明（不能替代许可条款，但约束使用预期） |
 | [`PRIVACY.md`](PRIVACY.md) | 数据落盘位置、AI 外发内容、无遥测的核实结论 |
 | [`docs/legal/standards-data.md`](docs/legal/standards-data.md) | 规范数值的来源与版权风险评估 |
-| `docs/legal/license-decision.md` | 为什么是 MIT、将来怎么切 Apache-2.0 |
+| `docs/legal/license-decision.md` | 双许可的决策记录、贡献者授权与发布前清单 |
 
 ---
 

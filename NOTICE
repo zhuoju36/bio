@@ -1,13 +1,15 @@
 bio
 Copyright (c) 2026 bio contributors
 
-本产品依据 MIT 许可分发，许可全文见仓库根 LICENSE。
+本产品依据 **MIT OR Apache-2.0** 双许可分发，您可以任选其一。
 
-（历史说明：本文件此前写作 "MIT OR Apache-2.0"，与 LICENSE、README 与各
- package.json 声明的 MIT 不一致；仓库内也没有 Apache-2.0 的许可全文与相应
- 声明。为了不凭一份说明文件单方面扩大授权，已按既有事实收敛为 MIT。
- 若将来确实需要专利授权条款，应整体切换许可证而不是只改这句话——步骤与
- 影响见 docs/legal/license-decision.md。）
+  SPDX 表达式：MIT OR Apache-2.0
+  MIT 许可全文：LICENSE（另有逐字副本 LICENSE-MIT）
+  Apache-2.0 全文：LICENSE-APACHE
+
+分发时请随附您所选许可的全文，并保留本 NOTICE。许可决策、切换日期与
+贡献者授权（DCO）注意见 docs/legal/license-decision.md；第三方组件逐项的
+分发义务见 THIRD_PARTY_LICENSES.md。
 
 --------------------------------------------------------------------------------
 第三方组件
@@ -41,9 +43,10 @@ Copyright (c) 2026 bio contributors
 > 本平台以适配层隔离该风险，详见 docs/adr/0002-cordis-adapter-layer.md。
 
 > **LGPL 提醒**：opencascade.js / OCCT 是 LGPL-2.1（附 OCCT 例外条款），
-> 不是 MIT。本仓库不分发其二进制；一旦分发含它的产物（例如打包
-> examples/bio-demo-web），必须随附许可证全文、保持 wasm 可替换并指明源码
-> 获取方式——见 THIRD_PARTY_LICENSES.md §4。
+> 不是本仓库的 MIT/Apache-2.0。本仓库不分发其二进制；一旦分发含它的产物
+> （例如打包 examples/bio-demo-web），必须随附 LGPL 全文、保持 wasm 可替换并
+> 指明源码获取方式——见 THIRD_PARTY_LICENSES.md §4。这一条与双许可无关，
+> 不会因为本项目选了 Apache-2.0 而消失。
 
 **审计确认未使用**（旧清单误列，已移除；详见 THIRD_PARTY_LICENSES.md §2）：
 web-ifc、ifcopenshell、@thatopen/components、@thatopen/fragments、
