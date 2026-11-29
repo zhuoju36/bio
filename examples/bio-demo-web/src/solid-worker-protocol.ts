@@ -74,9 +74,12 @@ export const SOLID_WORKER_OPS = [
   'geo-curve-offset',
   // B-rep 编辑（M4）：圆角/倒角/抽壳/偏移/加厚/截面，结果进 `brep-N` 命名空间。
   'brep-apply',
-  // 曲面级 B-rep（M3 收尾）：缝合 / 按平面修剪，结果同样进 `brep-N`。
+  // 曲面级 B-rep（M3 收尾）：缝合 / 按平面修剪 / 按闭合边界修剪，结果同样进 `brep-N`。
   'brep-sew',
   'brep-trim',
+  // 曲面历史（S3）：按闭合边界修剪 + 重建链重放（trimmed/joined 显示）。
+  'brep-trim-curves',
+  'brep-chain',
   'brep-tessellate',
   'brep-dispose',
 ] as const

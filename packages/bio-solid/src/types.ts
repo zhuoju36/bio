@@ -980,10 +980,48 @@ export interface GeoTrimPlane {
 }
 
 /**
- * 曲面级 B-rep 操作种类（M3 收尾）：缝合与按平面修剪。
+ * 按闭合曲线修剪的保留侧。
  *
- * 与 {@link GeoBrepOp} 分开：这两个操作不是"给 applyGeoBrep 传一个 op"，
- * 而是独立方法（输入是 surface 数组 / 修剪平面），结果同样进 `brep-N`。
+ * `inside` = 保留闭合边界围出的区域；`outside` = 保留区域之外。
+ * 与平面修剪的 `positive/negative` 是两套口径：那套相对"平面法向"，这套相对
+ * "闭合边界的内部/外部"，不要把两者互相翻译。
+ */
+export const GEO_TRIM_CURVE_KEEPS = ['inside', 'outside'] as const
+export type GeoTrimCurveKeep = (typeof GEO_TRIM_CURVE_KEEPS)[number]
+
+/**
+ * 闭合修剪边界：一个**闭合多边形**的点列（按环顺序，不重复首点、≥3 点）。
+ *
+ * 用点列而不是精确曲线 id：内核按边界围出的平面区域切成棱柱，再与源曲面做
+ * 精确布尔。曲线（圆/椭圆/样条）在文档层已采样成同一口径的闭合多边形
+ * （`closedCurvePoints`），内核不需要再维护第三套"曲线 → 区域"的解释。
+ */
+export interface GeoTrimCurveCutter {
+  readonly points: readonly Vec3[]
+}
+
+/**
+ * 曲面重建链的一步（trimmed/joined 的执行面）。
+ *
+ * 与 `bio-geo` 的 `GeoSurfaceChainStep` 结构对齐，但这里只保留内核需要的字段：
+ * 来源 id/历史属于文档层，内核只按点列与 spec 重放几何。顺序是**从内到外**：
+ * 基础曲面在前，`trim`/`sew` 在后；`sew.sourceCount` 表示弹出最近 N 个结果缝合。
+ */
+export type GeoBrepChainStep =
+  | { readonly type: 'surface'; readonly spec: GeoSurfaceSpec }
+  | {
+      readonly type: 'trim'
+      readonly keep: GeoTrimCurveKeep
+      readonly cutters: readonly GeoTrimCurveCutter[]
+    }
+  | { readonly type: 'sew'; readonly sourceCount: number }
+
+/**
+ * 曲面级 B-rep 操作种类（M3 收尾）：缝合 / 按平面修剪 / 按曲线修剪。
+ *
+ * 与 {@link GeoBrepOp} 分开：这些操作不是"给 applyGeoBrep 传一个 op"，
+ * 而是独立方法（输入是 surface 数组、修剪平面或闭合边界），结果同样进
+ * `brep-N`。
  */
 export type GeoBrepSurfaceOpKind = 'sew' | 'trim'
 
@@ -1058,6 +1096,34 @@ export interface GeoBrepKernel {
     surfaceId: GeoSurfaceId,
     plane: GeoTrimPlane,
   ): Promise<GeoBrepResult>
+  /**
+   * 按闭合边界修剪一个曲面体，保留 `keep` 一侧（inside = 边界围出的区域）。
+   *
+   * 实现是**精确 B-Rep 布尔**：每条闭合边界按点列建平面面，沿其法向拉成穿过
+   * 源曲面的棱柱，`inside` 取交集、`outside` 取差集。因此边界必须**闭合且
+   * 共面**（非共面在 `cutters` 上回 422，不替调用方猜一个投影方向）。
+   *
+   * 多条边界按顺序依次应用：`inside` 求交、`outside` 求差——语义是"同时保留
+   * 每条边界圈住的区域 / 同时避开每条边界圈住的区域"。
+   *
+   * 源曲面保留；结果是新 `brep-N`。整个结果被裁空时回 422，不返回 0 面积成功。
+   */
+  trimGeoSurfaceByCurves(
+    surfaceId: GeoSurfaceId,
+    cutters: readonly GeoTrimCurveCutter[],
+    keep: GeoTrimCurveKeep,
+  ): Promise<GeoBrepResult>
+  /**
+   * 重放一条曲面重建链（`trimmed-surface` / `joined-surface` 的显示与面积来源）。
+   *
+   * 语义与 `bio-geo` 的 `resolveSurfaceChain` 一致：基础曲面 → `trim` → `sew`，
+   * 从内到外。中间形状只在本次调用内存在（实现负责释放），只有最终结果进
+   * `brep-N`；失败时不留半成品，也不注册空结果。
+   *
+   * `kind` 取链上**最后一个 trim/sew 步骤**（`trimmed-surface` 是 `trim`，
+   * `joined-surface` 是 `sew`）；空的/只含 surface 的链是参数错误（400）。
+   */
+  buildGeoSurfaceChain(steps: readonly GeoBrepChainStep[]): Promise<GeoBrepResult>
   tessellateGeoBrep(
     brepId: string,
     options?: TessellationOptions,

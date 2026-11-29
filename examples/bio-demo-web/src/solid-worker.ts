@@ -39,9 +39,11 @@ import {
   isSolidKernelError,
   lengthVec3,
   normalizeVec3,
+  parseGeoBrepChain,
   parseGeoBrepOp,
   parseGeoBrepSew,
   parseGeoBrepTrim,
+  parseGeoBrepTrimCurves,
   parseGeoCurveOffsetDistance,
   parseGeoCurveKnotInsert,
   parseGeoCurveKnotRemoval,
@@ -62,6 +64,7 @@ import {
 } from '@zhuoju36/bio-solid'
 import type {
   BooleanOp,
+  GeoBrepChainStep,
   GeoBrepResult,
   GeoBrepResultKind,
   GeoCurveControlPoints,
@@ -83,6 +86,8 @@ import type {
   GeoSurfaceKind,
   GeoSurfaceSpec,
   GeoSurfaceTessellation,
+  GeoTrimCurveCutter,
+  GeoTrimCurveKeep,
   GeoTrimPlane,
   GeoNurbsCurveSpec,
   ImportFormat,
@@ -2712,6 +2717,247 @@ function applyTrim(oc: OcctModule, shape: OcctShape, plane: GeoTrimPlane): OcctS
   }
 }
 
+/**
+ * 修剪边界"共面"的判定容差（米）。
+ *
+ * 文档层的闭合曲线（圆/椭圆/样条）采样点本来就在一个平面上，数值误差是
+ * 1e-15 量级；1 µm 给手工输入的闭合折线留一点余量，同时明确拒绝真正非共面
+ * 的边界——那种边界围出的"区域"没有唯一解释，替调用方挑一个投影方向会静默
+ * 剪错地方。
+ */
+const TRIM_CUTTER_PLANAR_TOLERANCE = 1e-6
+
+/** Newell 法向（未归一化）；退化边界返回 null。 */
+function polygonNormal(points: readonly Vec3[]): Vec3 | null {
+  let nx = 0
+  let ny = 0
+  let nz = 0
+  for (let index = 0; index < points.length; index += 1) {
+    const current = points[index]
+    const next = points[(index + 1) % points.length]
+    if (current === undefined || next === undefined) return null
+    nx += (current[1] - next[1]) * (current[2] + next[2])
+    ny += (current[2] - next[2]) * (current[0] + next[0])
+    nz += (current[0] - next[0]) * (current[1] + next[1])
+  }
+  const unit = normalizeVec3([nx, ny, nz])
+  return unit
+}
+
+/**
+ * 把闭合边界拉成"切片棱柱"：沿边界平面法向贯穿源曲面。
+ *
+ * 边界先投影到它自己的最佳拟合平面（只吸收数值误差，不改变几何意图）；
+ * 投影后仍有超过容差的点面距就报 422，错误字段指向 `cutters`。
+ */
+function makeCutterPrism(
+  oc: OcctModule,
+  source: OcctShape,
+  points: readonly Vec3[],
+  cuttersField: string,
+): OcctShape {
+  const normal = polygonNormal(points)
+  const origin = points[0]
+  if (normal === null || origin === undefined) {
+    throw solidError(
+      'solid-operation-failed',
+      '修剪边界退化（围不出有面积的区域），无法确定保留侧',
+      cuttersField,
+    )
+  }
+  let deviation = 0
+  for (const point of points) {
+    const distance = Math.abs(dotVec3(subtractVec3(point, origin), normal))
+    if (distance > deviation) deviation = distance
+  }
+  if (deviation > TRIM_CUTTER_PLANAR_TOLERANCE) {
+    throw solidError(
+      'solid-operation-failed',
+      `修剪边界不共面（最大点面距 ${deviation.toExponential(3)} m）；` +
+        '按曲线修剪要求闭合边界落在同一平面上',
+      cuttersField,
+    )
+  }
+  const projected = points.map((point) =>
+    subtractVec3(point, scaleVec3(normal, dotVec3(subtractVec3(point, origin), normal))),
+  )
+
+  const bounds = boundsOf(oc, source, false)
+  const diagonal = Math.hypot(
+    bounds.max[0] - bounds.min[0],
+    bounds.max[1] - bounds.min[1],
+    bounds.max[2] - bounds.min[2],
+  )
+  if (!Number.isFinite(diagonal) || diagonal <= 0) {
+    throw solidError(
+      'solid-operation-failed',
+      '源曲面的包围盒退化（对角线为 0），无法按曲线修剪',
+      'surfaceId',
+    )
+  }
+  const center: Vec3 = [
+    (bounds.min[0] + bounds.max[0]) / 2,
+    (bounds.min[1] + bounds.max[1]) / 2,
+    (bounds.min[2] + bounds.max[2]) / 2,
+  ]
+  const along = dotVec3(subtractVec3(center, origin), normal)
+  // 边长覆盖"边界平面到源包围盒中心的距离 + 2 倍对角线"，两个方向都够穿。
+  const half = diagonal * TRIM_BOX_DIAGONAL_FACTOR + Math.abs(along)
+  const basePoints = projected.map((point) => subtractVec3(point, scaleVec3(normal, half)))
+  const cutterFace = makeProfileFace(oc, basePoints)
+  const vec = new oc.gp_Vec_4(normal[0] * 2 * half, normal[1] * 2 * half, normal[2] * 2 * half)
+  const maker = new oc.BRepPrimAPI_MakePrism_1(cutterFace, vec, false, true)
+  try {
+    return shapeOfMaker(maker, '修剪边界棱柱')
+  } finally {
+    safeDelete(maker)
+    safeDelete(vec)
+    safeDelete(cutterFace)
+  }
+}
+
+/**
+ * 按闭合边界修剪：`inside` = 源 ∩ 每条边界的棱柱；`outside` = 源 − 每条边界。
+ *
+ * 多条边界依次应用：inside 连续求交、outside 连续求差——与"同时保留每条边界
+ * 内部/同时避开每条边界"是同一语义。源形状借用（调用方持有），中间结果在
+ * 下一次布尔后释放；最终结果为空报 422。
+ */
+function applyTrimByCurves(
+  oc: OcctModule,
+  shape: OcctShape,
+  cutters: readonly GeoTrimCurveCutter[],
+  keep: GeoTrimCurveKeep,
+): OcctShape {
+  let current: OcctShape | null = null
+  for (let index = 0; index < cutters.length; index += 1) {
+    const cutter = cutters[index]
+    if (cutter === undefined) continue
+    const prism = makeCutterPrism(oc, shape, cutter.points, `cutters[${index}].points`)
+    let operation: { Shape(): OcctShape; IsDone?(): boolean; delete(): void } | null = null
+    try {
+      const input = current ?? shape
+      let made: { Shape(): OcctShape; IsDone?(): boolean; delete(): void }
+      try {
+        made =
+          keep === 'inside'
+            ? new oc.BRepAlgoAPI_Common_3(input, prism)
+            : new oc.BRepAlgoAPI_Cut_3(input, prism)
+      } catch (error) {
+        if (isSolidKernelError(error)) throw error
+        throw solidError(
+          'solid-operation-failed',
+          `按曲线修剪的布尔运算未执行：OCCT 抛出了未结构化错误（${messageOfError(error)}）`,
+          'cutters',
+        )
+      }
+      operation = made
+      if (made.IsDone !== undefined && !made.IsDone()) {
+        throw solidError(
+          'solid-operation-failed',
+          '按曲线修剪的布尔运算未完成（边界棱柱可能没有穿过曲面，或边界退化）',
+          'cutters',
+        )
+      }
+      const result = brepOperationShape(made, '按曲线修剪', 'cutters')
+      if (faceCountOf(oc, result) === 0) {
+        safeDelete(result)
+        throw solidError(
+          'solid-operation-failed',
+          keep === 'inside'
+            ? '保留侧没有剩余面：边界圈出的区域与曲面没有交集'
+            : '保留侧没有剩余面：边界把曲面全部裁掉了',
+          'cutters',
+        )
+      }
+      if (current !== null) safeDelete(current)
+      current = result
+    } finally {
+      safeDelete(operation)
+      safeDelete(prism)
+    }
+  }
+  if (current === null) {
+    throw solidError('solid-invalid-parameter', '按曲线修剪至少需要 1 条闭合边界', 'cutters')
+  }
+  return current
+}
+
+/**
+ * 重放曲面重建链（基础曲面 → trim/sew），只注册最终结果。
+ *
+ * 中间形状全部在本函数内释放：joined-surface 的来源链可能很深，若中间结果
+ * 都留在内核里，浏览一张历史曲面就会永久占住 N 张面。失败时同样清空栈，
+ * 不留半成品。
+ */
+function applySurfaceChain(
+  oc: OcctModule,
+  steps: readonly GeoBrepChainStep[],
+): { shape: OcctShape; kind: 'trim' | 'sew' } {
+  const stack: OcctShape[] = []
+  let kind: 'trim' | 'sew' | null = null
+  try {
+    for (let index = 0; index < steps.length; index += 1) {
+      const step = steps[index]
+      if (step === undefined) continue
+      if (step.type === 'surface') {
+        stack.push(makeGeoSurface(oc, step.spec))
+        continue
+      }
+      if (step.type === 'trim') {
+        const source = stack.pop()
+        if (source === undefined) {
+          throw solidError(
+            'solid-invalid-parameter',
+            `重建链第 ${index} 步是 trim，但没有可修剪的来源曲面`,
+            'steps',
+          )
+        }
+        let trimmed: OcctShape
+        try {
+          trimmed = applyTrimByCurves(oc, source, step.cutters, step.keep)
+        } finally {
+          safeDelete(source)
+        }
+        stack.push(trimmed)
+        kind = 'trim'
+        continue
+      }
+      const sources = stack.splice(stack.length - step.sourceCount, step.sourceCount)
+      let sewn: OcctShape
+      try {
+        sewn = applySew(oc, sources, DEFAULT_SEW_TOLERANCE)
+      } finally {
+        for (const source of sources) safeDelete(source)
+      }
+      stack.push(sewn)
+      kind = 'sew'
+    }
+    if (stack.length !== 1 || kind === null) {
+      throw solidError(
+        'solid-invalid-parameter',
+        `重建链必须只留下 1 个结果（当前 ${stack.length} 个）`,
+        'steps',
+      )
+    }
+    const [shape] = stack
+    stack.length = 0
+    if (shape === undefined) {
+      throw solidError('solid-operation-failed', '重建链没有产生结果', 'steps')
+    }
+    return { shape, kind }
+  } catch (error) {
+    for (const shape of stack) safeDelete(shape)
+    throw error
+  }
+}
+
+function messageOfError(error: unknown): string {
+  if (error instanceof Error) return error.message
+  if (typeof error === 'string') return error
+  return String(error)
+}
+
 function opBrepSew(oc: OcctModule, payload: unknown): unknown {
   const parsed = parseGeoBrepSew(payload)
   if (!parsed.ok) throw parsed.error
@@ -2726,6 +2972,24 @@ function opBrepTrim(oc: OcctModule, payload: unknown): unknown {
   if (!parsed.ok) throw parsed.error
   const entry = geoSurfaceEntry(parsed.spec.surfaceId)
   return finishBrep(oc, applyTrim(oc, entry.shape, parsed.spec.plane), 'trim')
+}
+
+function opBrepTrimCurves(oc: OcctModule, payload: unknown): unknown {
+  const parsed = parseGeoBrepTrimCurves(payload)
+  if (!parsed.ok) throw parsed.error
+  const entry = geoSurfaceEntry(parsed.spec.surfaceId)
+  return finishBrep(
+    oc,
+    applyTrimByCurves(oc, entry.shape, parsed.spec.cutters, parsed.spec.keep),
+    'trim',
+  )
+}
+
+function opBrepChain(oc: OcctModule, payload: unknown): unknown {
+  const parsed = parseGeoBrepChain(payload)
+  if (!parsed.ok) throw parsed.error
+  const { shape, kind } = applySurfaceChain(oc, parsed.spec.steps)
+  return finishBrep(oc, shape, kind)
 }
 
 /* ─────────────────── 精确曲线（P170/M2b） ─────────────────── */
@@ -4463,6 +4727,10 @@ async function dispatch(request: SolidWorkerRequest): Promise<unknown> {
       return opBrepSew(oc, request.payload)
     case 'brep-trim':
       return opBrepTrim(oc, request.payload)
+    case 'brep-trim-curves':
+      return opBrepTrimCurves(oc, request.payload)
+    case 'brep-chain':
+      return opBrepChain(oc, request.payload)
     case 'brep-tessellate':
       return opBrepTessellate(oc, request.payload)
     case 'brep-dispose':
