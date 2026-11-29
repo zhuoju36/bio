@@ -322,6 +322,33 @@ const LAYOUT = [
       'cad3d.surface.network-srf',
     ],
   },
+  {
+    tab: 'surface',
+    group: 'cad3d-surface-net',
+    groupLabel: '控制网',
+    // S5：原生 sidecar 的 B 样条控制网（读/显示/拖极点/SetPole/重建未修剪面）。
+    // 能力不可用（无 BIO_OCCT_NATIVE_BIN / 握手失败 / 构建未声明）时四条始终禁用，
+    // disabledReason 显示可读原因，不发请求、不伪造控制网。
+    commands: [
+      'cad3d.surface.control-net',
+      'cad3d.surface.control-pole',
+      'cad3d.surface.control-net-rebuild',
+      'cad3d.surface.control-net-off',
+    ],
+  },
+  {
+    tab: 'surface',
+    group: 'cad3d-surface-analysis',
+    groupLabel: '分析',
+    // S5：只读分析（曲率/拔模角/断面/面积体积）+ 关闭覆盖层；不写文档、不占 undo。
+    commands: [
+      'cad3d.surface.analysis-curvature',
+      'cad3d.surface.analysis-draft',
+      'cad3d.surface.analysis-section',
+      'cad3d.surface.analysis-stats',
+      'cad3d.surface.analysis-off',
+    ],
+  },
 
   /* ── 实体 ─────────────────────────────────────────────────── */
   {

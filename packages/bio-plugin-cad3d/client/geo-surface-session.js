@@ -27,6 +27,11 @@ import {
   surfaceDefinitionSignature,
 } from './geo-model.js'
 import { GEO_BREP_ENDPOINTS } from './geo-brep-session.js'
+import {
+  SURFACE_ANALYSIS_ENDPOINT,
+  normalizeSurfaceAnalysis,
+  surfaceAnalysisMesh,
+} from './geo-surface-analysis.js'
 
 /** 曲面内核端点（与 `examples/bio-demo-web/server.ts` 的 P172 路由一致）。 */
 export const GEO_SURFACE_ENDPOINTS = Object.freeze({
@@ -189,6 +194,10 @@ function publicRecord(record) {
     loading: record.loading === true,
     error: record.error,
     hasMesh: record.mesh !== null,
+    // S5/P258：最近一次只读分析（曲率/拔模/断面/统计）。分析不产生新内核结果，
+    // 只是对当前网格的读数；网格重建（定义变化）时一并清空，避免面板显示
+    // 上一版几何的结论。
+    analysis: record.analysis ?? null,
   }
 }
 
@@ -312,6 +321,7 @@ export function createGeoSurfaceSession(options = {}) {
     record.area = undefined
     record.info = null
     record.faceCount = undefined
+    record.analysis = null
   }
 
   /**
@@ -346,6 +356,7 @@ export function createGeoSurfaceSession(options = {}) {
         seamCount: undefined,
         loading: false,
         error: null,
+        analysis: null,
       }
     record.kind = object.kind
     record.loading = true
@@ -691,6 +702,79 @@ export function createGeoSurfaceSession(options = {}) {
     return task
   }
 
+  /**
+   * 只读分析（S5/P258）：把当前网格交给 `/api/geo/surface/analyze` 算纯几何。
+   *
+   * 统一在这里做三件事，命令层/面板不再各写一遍：
+   *  1. 从**会话缓存**取网格（与视口画的是同一份 tessellate 结果）；
+   *  2. 网格未就绪时直接失败——分析空网格会得到看起来像结论的 0；
+   *  3. 结果按请求 kind 归一化后写进 `record.analysis` 并 emit（面板自动刷新）。
+   *
+   * 分析**只读**：不 dispose/重建内核结果、不写文档、不占 undo。失败保留服务端
+   * 原文，且不把上一次结果冒充成本次结果（`record.analysis` 不变）。
+   *
+   * @param {string} objectId 文档曲面对象 id（`sf-N`）
+   * @param {object} request `{kind, ...}`（不含 mesh；mesh 由本方法附加）
+   */
+  function analyze(objectId, request) {
+    const task = chain.then(async () => {
+      if (released) {
+        return { ok: false, code: 'surface-released', message: '曲面内核会话已释放。' }
+      }
+      if (typeof objectId !== 'string' || objectId === '') {
+        return {
+          ok: false,
+          code: 'surface-invalid-parameter',
+          message: '需要非空的曲面对象 id（sf-N）。',
+        }
+      }
+      const record = records.get(objectId)
+      const mesh = surfaceAnalysisMesh(record)
+      if (mesh.ok !== true) {
+        return { ok: false, code: 'surface-analysis-not-ready', message: mesh.message }
+      }
+      const kind = request !== null && typeof request === 'object' ? request.kind : undefined
+      const response = await fetchImpl(SURFACE_ANALYSIS_ENDPOINT, {
+        method: 'POST',
+        headers: { accept: 'application/json', 'content-type': 'application/json' },
+        body: JSON.stringify({ ...request, mesh: mesh.mesh }),
+      }).catch((error) => {
+        return { failure: `曲面分析请求失败：${messageOf(error)}` }
+      })
+      if (response !== null && typeof response.json === 'function') {
+        let body = null
+        try {
+          body = await response.json()
+        } catch {
+          body = null
+        }
+        if (!response.ok) return failureFromResponse(response.status, body)
+        if (!isRecord(body) || body.ok !== true) return failureFromResponse(response.status, body)
+        const analysis = normalizeSurfaceAnalysis(kind, body.analysis)
+        if (analysis === null) {
+          return {
+            ok: false,
+            code: 'surface-analysis-invalid',
+            message: '曲面分析响应无法识别（kind 不匹配或缺关键数字）。',
+          }
+        }
+        record.analysis = analysis
+        emit()
+        return { ok: true, analysis }
+      }
+      return {
+        ok: false,
+        code: 'surface-network-error',
+        message: response?.failure ?? '曲面分析请求失败。',
+      }
+    })
+    chain = task.then(
+      () => undefined,
+      () => undefined,
+    )
+    return task
+  }
+
   /** 释放全部内核曲面（删除全部对象/插件卸载/新文档）。 */
   async function disposeAll() {
     const pending = [...records.values()]
@@ -721,6 +805,7 @@ export function createGeoSurfaceSession(options = {}) {
     chainSteps,
     retry,
     rebuild,
+    analyze,
     disposeAll,
     release,
     endpoints: GEO_SURFACE_ENDPOINTS,

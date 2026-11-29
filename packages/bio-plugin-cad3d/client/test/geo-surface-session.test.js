@@ -18,6 +18,9 @@ import {
   GEO_SURFACE_ENDPOINTS,
   surfaceChainSteps,
 } from '../geo-surface-session.js'
+import {
+  SURFACE_ANALYSIS_ENDPOINT,
+} from '../geo-surface-analysis.js'
 
 const POINTS = [
   { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
@@ -652,4 +655,107 @@ test('S4 chain 映射：offset/shell/flip 原样进内核步骤，坏参数不�
   assert.equal(surfaceChainSteps({ steps: [{ type: 'offset', distance: 0 }] }), null)
   assert.equal(surfaceChainSteps({ steps: [{ type: 'shell', thickness: -1 }] }), null)
   assert.equal(surfaceChainSteps({ steps: [{ type: 'flip' }] }).length, 1)
+})
+
+/* ─────────── S5/P258：曲面只读分析（会话层） ─────────── */
+
+/** 曲率分析响应：values 是普通数组（JSON 没有 TypedArray）。 */
+const CURVATURE_ANALYSIS = {
+  ok: true,
+  analysis: {
+    kind: 'curvature',
+    curvature: 'gaussian',
+    vertexCount: 4,
+    triangleCount: 2,
+    values: [0, 0, 0, 0],
+    min: 0,
+    max: 0,
+    mean: 0,
+    boundaryVertices: 4,
+    interiorVertices: 0,
+    totalAngleDefect: 6.283185307179586,
+  },
+}
+
+test('analyze：把会话缓存的网格带上，结果写进记录（state 带 analysis）', async () => {
+  const harness = makeHarness(makeDocument([EXTRUDE]), {
+    [SURFACE_ANALYSIS_ENDPOINT]: () => response(200, CURVATURE_ANALYSIS),
+  })
+  await harness.session.sync(harness.getDocument())
+  harness.setDocumentCalls()
+  const result = await harness.session.analyze('sf-1', { kind: 'curvature' })
+  assert.equal(result.ok, true)
+  assert.equal(result.analysis.kind, 'curvature')
+  assert.deepEqual(harness.sequence(), [`POST ${SURFACE_ANALYSIS_ENDPOINT}`])
+  const request = harness.calls[0].body
+  assert.equal(request.kind, 'curvature')
+  // 网格来自会话缓存（同一份 tessellate 结果），不是重新请求内核。
+  assert.deepEqual(request.mesh.positions, MESH.positions)
+  assert.deepEqual(request.mesh.indices, MESH.indices)
+  // 只读：不产生 dispose/create/tessellate。
+  assert.ok(!harness.sequence().some((line) => line.includes('dispose')))
+  const info = harness.session.getInfo('sf-1')
+  assert.equal(info.analysis.kind, 'curvature')
+  assert.equal(info.analysis.max, 0)
+})
+
+test('analyze：网格未就绪时失败，不发请求（不能分析空网格）', async () => {
+  const harness = makeHarness(makeDocument([EXTRUDE]), {
+    [SURFACE_ANALYSIS_ENDPOINT]: () => response(200, CURVATURE_ANALYSIS),
+  })
+  // 没有 sync：记录不存在。
+  const missing = await harness.session.analyze('sf-1', { kind: 'curvature' })
+  assert.equal(missing.ok, false)
+  assert.match(missing.message, /未就绪/)
+  assert.equal(harness.calls.length, 0)
+})
+
+test('analyze：服务端错误原文透出，且不写 analysis（不冒充本次结果）', async () => {
+  const harness = makeHarness(makeDocument([EXTRUDE]), {
+    [SURFACE_ANALYSIS_ENDPOINT]: () =>
+      response(400, {
+        ok: false,
+        error: { code: 'geo-invalid-parameter', message: 'mesh.indices 越界', field: 'mesh.indices' },
+      }),
+  })
+  await harness.session.sync(harness.getDocument())
+  const result = await harness.session.analyze('sf-1', { kind: 'curvature' })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'geo-invalid-parameter')
+  assert.match(result.message, /越界/)
+  assert.equal(harness.session.getInfo('sf-1').analysis, null)
+})
+
+test('analyze：kind 不匹配的响应被拒绝（坏响应不上面板）', async () => {
+  const harness = makeHarness(makeDocument([EXTRUDE]), {
+    [SURFACE_ANALYSIS_ENDPOINT]: () =>
+      response(200, {
+        ok: true,
+        analysis: { ...CURVATURE_ANALYSIS.analysis, kind: 'draft' },
+      }),
+  })
+  await harness.session.sync(harness.getDocument())
+  const result = await harness.session.analyze('sf-1', { kind: 'curvature' })
+  assert.equal(result.ok, false)
+  assert.match(result.message, /无法识别/)
+})
+
+test('analyze：网格重建（定义变化）会清空上一版分析缓存', async () => {
+  const harness = makeHarness(makeDocument([EXTRUDE]), {
+    [SURFACE_ANALYSIS_ENDPOINT]: () => response(200, CURVATURE_ANALYSIS),
+  })
+  await harness.session.sync(harness.getDocument())
+  await harness.session.analyze('sf-1', { kind: 'curvature' })
+  assert.equal(harness.session.getInfo('sf-1').analysis.kind, 'curvature')
+  // 改定义（vector 变化）→ 签名变化 → dispose 旧面 + 重建。
+  const document = harness.getDocument()
+  const moved = {
+    ...document,
+    objects: document.objects.map((object) =>
+      object.id === 'sf-1' ? { ...object, vector: [0, 0, 3] } : object,
+    ),
+  }
+  harness.setDocument(moved)
+  await harness.session.sync(moved)
+  assert.equal(harness.session.getInfo('sf-1').analysis, null, '旧网格的结论不能留在新几何上')
 })
