@@ -1,0 +1,84 @@
+演示服务 PID=4002802（端口 5292，数据 /tmp/p236-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5292
+PASS 演示服务就绪（arch-scheme）
+PASS bio-ui dist 含 P235 dock 模块
+PASS 功能区有交互式直线命令按钮
+PASS 功能区有交互式多段线命令按钮
+PASS 直线命令位于「曲线」创建组
+PASS ?line 帮助列出新命令 id：直线（绘制）（cad3d.draw.line）；别名：l / line
+PASS line/l 别名指向交互式绘制：直线（绘制）（cad3d.draw.line）；别名：l / line
+PASS 验收起点：空文档
+PASS 验收起点：没有预建点对象
+PASS dock 提示「起点」：直线：指定起点（点击视口或输入 x,y,z / @dx,dy；Esc 取消）
+PASS 绘制器进入 line 模式
+PASS 视口进入取点态（十字光标类）
+PASS dock 提供命令专属选项 chips：["取消 Esc"]
+PASS 启动绘制没有偷偷建点对象
+PASS 视口点击取到起点：[[0,0,0]]
+PASS 点击点按工作平面投影落在原点：[0,0,0]
+PASS 取起点后 dock 提示「终点」：直线：指定终点（点击视口或输入坐标；Esc 取消）
+PASS 点击取点仍不建点对象
+PASS 鼠标移动出现橡皮筋预览
+PASS 橡皮筋是「起点 + 光标点」两点：[[0,0,0],[2,2,0]]
+PASS 橡皮筋终点跟随光标（网格捕捉口径）：[2,2,0]
+截图 /tmp/p236-01-line-rubberband.png
+PASS 坐标终点后生成 1 条直线
+PASS 曲线是 v4 坐标直写（start/end 为坐标数组）：{"start":[0,0,0],"end":[4,0,0]}
+PASS 终点坐标来自输入 x,y,z：{"start":[0,0,0],"end":[4,0,0]}
+PASS 曲线不引用 pt-N 点对象
+PASS 创建后选中新曲线：cv-1
+PASS 直线在第二点后自动结束
+PASS 结束后橡皮筋清掉
+PASS 创建直线只占 1 条 undo：1
+PASS 全程没有点对象（不预建点）
+PASS 一条 undo 就撤销整条直线：0
+PASS 结束后 dock 恢复默认提示
+PASS Esc 前已取一个点
+PASS Esc 结束绘制会话
+PASS Esc 取消零写入（对象数不变）
+PASS Esc 取消不产生 undo 记录
+PASS Esc 取消在命令历史留提示
+PASS Esc 后橡皮筋清掉
+PASS 多段线 dock 提示「起点」：多段线：指定起点（点击视口或输入 x,y,z / @dx,dy；Esc 取消）
+PASS 多段线连续取 3 点：[[0,0,0],[2,0,0],[2,2,0]]
+PASS 多段线提示 Enter 结束 / Backspace / C 闭合：多段线：已取 3 点，指定下一点（Enter 结束 / Backspace 撤上一点 / C 闭合 / Esc 取消）
+截图 /tmp/p236-02-polyline-input.png
+PASS 焦点在视口时 Enter 也能结束多段线（全局键盘）
+PASS 多段线 3 点且开放：{"n":3,"closed":false}
+PASS 多段线坐标直写（points 为坐标数组）
+PASS 多段线只占 1 条 undo：1
+PASS Backspace 前有 2 点
+PASS Backspace 撤掉最近取点：[[0,0,0]]
+PASS Backspace 后 dock 提示点数更新：多段线：已取 1 点，指定下一点（Enter 结束 / Backspace 撤上一点 / C 闭合 / Esc 取消）
+PASS 撤销后重新取的点进入曲线（不是被撤掉的旧点）：[[0,0,0],[5,5,0]]
+PASS C 选项生成闭合多段线：true
+PASS 闭合多段线保留 3 个顶点
+截图 /tmp/p236-03-polyline-closed.png
+PASS 终点支持 @dx,dy 相对上一点：[3,5,0]
+PASS dock 历史显示无效坐标原因
+PASS 无效坐标不结束绘制、不取点
+PASS 无效坐标零写入
+PASS 直线空 Enter 给出需要起终点的错误
+PASS 靠近线端点出现端点捕捉标记：{"type":"endpoint","label":"端点","point":[0,0,0],"page":{"x":704,"y":417}}
+截图 /tmp/p236-04-snap-marker.png
+PASS 点击取到捕捉点（端点坐标）：[0,0,0]
+PASS 取消捕捉测试不写文档
+PASS 切到 Front 工作平面：{"name":"Front","origin":[0,0,0],"xAxis":[1,0,0],"yAxis":[0,0,1],"normal":[0,-1,0],"label":"Front","text":"工作平面：Front","savedName":null,"storageAvailable":true,"viewport":{"name":"Front","origin":[0,0,0],"xAxis":[1,0,0],"yAxis":[0,0,1],"normal":[0,-1,0]}}
+PASS 点击点落在 Front 平面上（y=0）：[1,0,2]
+PASS Front 平面上点击按工作平面坐标取点：[1,0,2]
+PASS 恢复 World XY 工作平面：World XY
+PASS Shift 把光标锁到位移最大的轴（x=3, y=0）：[3,0,0]
+PASS 提示行有「结束 / 闭合」可点击选项：["结束 Enter","闭合 C","撤上一点 ⌫","取消 Esc"]
+PASS 点击「结束」chip 创建多段线
+截图 /tmp/p236-05-final.png
+PASS 0 pageerror
+PASS 0 非预期 console error
+PASS 0 原生 dialog
+PASS 整轮验收没有留下点对象：0
+
+断言：70/70 通过
+
+# P236 验收日志（交互式绘制 Line / Polyline）
+- 时间：2026-11-29T16:36:49.668Z
+- 端口：5292（BIO_PROFILE=arch-scheme）
+- 结论：PASS（70/70，失败 0）
