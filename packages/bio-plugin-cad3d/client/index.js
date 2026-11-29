@@ -95,6 +95,18 @@ import {
   setCommandAlias,
 } from './geo-commandaliases.js'
 import {
+  CLIPBOARD_SHORTCUT_COMMAND_IDS,
+  clipboardShortcutAction,
+  createGeoClipboardCommands,
+  shortcutBlockedReason,
+} from './geo-clipboard-commands.js'
+import {
+  clipboardCreateSpecs,
+  collectClipboard,
+  createClipboardStore,
+  remapClipboard,
+} from './geo-clipboard.js'
+import {
   commandFamilyOf,
   formatOptionFamilyHelp,
   formatOptionsIndex,
@@ -965,6 +977,21 @@ export default {
      */
     const aliasStorage = resolveCommandAliasStorage()
     let customAliases = {}
+    /**
+     * 应用内剪贴板（P210）：localStorage 单 key，跨文档/跨刷新保留。
+     *
+     * `hasClipboard` 是命令启用态用的**运行期缓存**：功能区刷新很频繁，不能每次
+     * 都把 4 MB 的 JSON 读一遍。启动时读一次（损坏就 warn 一次并按空处理），
+     * 之后只在复制/剪切/清空/粘贴成功时更新。
+     */
+    const clipboardStore = createClipboardStore()
+    let clipboardHasContent = false
+    const initialClipboard = clipboardStore.read()
+    if (initialClipboard.ok) {
+      clipboardHasContent = initialClipboard.payload !== null
+    } else {
+      console.warn(`[bio-plugin-cad3d] 应用内剪贴板不可用：${initialClipboard.message}`)
+    }
     /** 三点拾取状态机（P198）：进度与退化重试规则在纯函数层。 */
     const cplanePointPicker = createCPlanePointPicker()
     let cplanePickActive = false
@@ -2960,6 +2987,224 @@ export default {
       viewRight: () => setStandardView('right'),
     }
 
+    /* ──────────────── 应用内剪贴板（P210）：复制/剪切/粘贴 ──────────────── */
+
+    /** 剪贴板体积的人话显示（命令提示用）；未知大小不伪造成 0。 */
+    function formatClipboardSize(chars) {
+      if (!Number.isFinite(chars)) return '未知大小'
+      if (chars < 1024) return `${chars} 字符`
+      if (chars < 1024 * 1024) return `${(chars / 1024).toFixed(1)} KB`
+      return `${(chars / (1024 * 1024)).toFixed(2)} MB`
+    }
+
+    /**
+     * 把当前选择写进剪贴板（不改文档）。复制/剪切共用的第一步。
+     *
+     * 失败一律返回 `{ok:false, message}`：闭包不完整（缺依赖点/来源）或超 4 MB
+     * 时宁可不写，也不要留下一份粘贴必然失败的半成品。
+     */
+    function writeSelectionToClipboard() {
+      const state = geoSession.getState()
+      const collected = collectClipboard(state.document, state.selectedIds)
+      if (collected.ok !== true) return collected
+      const written = clipboardStore.write(collected.payload)
+      if (written.ok !== true) return written
+      clipboardHasContent = true
+      return {
+        ok: true,
+        payload: collected.payload,
+        size: written.size,
+        warnings: collected.warnings,
+      }
+    }
+
+    /**
+     * 复制到剪贴板：只写剪贴板、不碰文档，因此**不产生 undo**。
+     *
+     * 提示里同时给根对象数与“含依赖点/来源链”的总数：用户只选中 1 条线时，
+     * 剪贴板里其实还躺着它的端点，粘贴后端点会成为新对象——这个数量必须说清。
+     */
+    function copyToClipboard() {
+      const stored = writeSelectionToClipboard()
+      if (stored.ok !== true) return stored
+      api.refreshRibbon?.()
+      const roots = stored.payload.rootIds.length
+      const total = stored.payload.objects.length
+      notify(
+        `已复制到剪贴板：${roots} 个对象（含依赖共 ${total} 个，约 ${formatClipboardSize(stored.size)}）；` +
+          'Ctrl+V 粘贴；文档未改动。',
+        'info',
+      )
+      return { ok: true, count: roots, objects: total, size: stored.size }
+    }
+
+    /**
+     * 剪切：先复制成功，再删选区（一次 `script` = 一条 undo）。
+     *
+     * 删除失败时**文档零写入、剪贴板保留**——服务端的 `geo-in-use` 原文直接
+     * 透出（可能因为有选区外的对象引用被删点），用户可以先删引用者再重试。
+     */
+    async function cutToClipboard() {
+      const stored = writeSelectionToClipboard()
+      if (stored.ok !== true) return stored
+      const ids = stored.payload.rootIds
+      const deleted = await geoSession.script([{ op: 'delete', ids }])
+      api.refreshRibbon?.()
+      if (deleted.ok !== true) {
+        return {
+          ok: false,
+          message:
+            `剪切未完成：${deleted.message}` +
+            '（剪贴板已保留，文档未改动；可先处理引用者后重试，或直接粘贴）。',
+        }
+      }
+      notify(
+        `已剪切 ${ids.length} 个对象（含依赖共 ${stored.payload.objects.length} 个已写入剪贴板；一条 undo）。` +
+          'Ctrl+V 可粘贴为新 id。',
+        'info',
+      )
+      return { ok: true, count: ids.length, objects: stored.payload.objects.length }
+    }
+
+    /**
+     * 粘贴：读剪贴板 → 重映射 id/图层 → 一次批量创建（一条 undo）→ 选中新根。
+     *
+     * 三个必须核对/回滚的点：
+     *  1. 服务端分配的新 id 必须与本地预测逐项一致；否则说明文档被并发写入，
+     *     立即 undo 本次创建，绝不留下“引用错对象”的副本；
+     *  2. `create` 契约只进当前图层，源层与当前层不同时用一次 `assignLayer`
+     *     归位（每次归层 = 一条 undo；同层粘贴仍是一条 undo）；
+     *  3. 归层失败要回滚（归层 + 创建），保持“粘贴失败零写入”的语义。
+     */
+    async function pasteFromClipboard() {
+      const state = geoSession.getState()
+      if (state.loaded !== true) return { ok: false, message: '几何文档尚未加载。' }
+      if (state.busy === true) {
+        return { ok: false, message: '正在执行其它几何操作，请稍候。' }
+      }
+      const stored = clipboardStore.read()
+      if (stored.ok !== true) {
+        // 损坏/不可用：命令启用态改为“空”，避免按钮一直亮着却永远失败。
+        clipboardHasContent = false
+        api.refreshRibbon?.()
+        return { ok: false, message: stored.message }
+      }
+      if (stored.payload === null) {
+        clipboardHasContent = false
+        api.refreshRibbon?.()
+        return { ok: false, message: '剪贴板为空：先复制或剪切对象（Ctrl+C / Ctrl+X）。' }
+      }
+
+      const remapped = remapClipboard(
+        stored.payload,
+        state.document.counters,
+        state.document.layers,
+        state.document.currentLayerId,
+      )
+      if (remapped.ok !== true) return remapped
+
+      const specs = clipboardCreateSpecs(remapped.objects)
+      const created = await geoSession.createBatch(specs)
+      if (created.ok !== true) return created
+
+      const expectedIds = remapped.objects.map((object) => object.id)
+      const mismatch =
+        created.ids.length !== expectedIds.length ||
+        created.ids.some((id, index) => id !== expectedIds[index])
+      if (mismatch) {
+        await geoSession.undo()
+        return {
+          ok: false,
+          message:
+            '粘贴期间文档被其它操作修改（新对象 id 与预测不一致），已撤销本次粘贴，请重试。',
+        }
+      }
+
+      // 源层存在且不是当前层 → 追加一次 assignLayer 归位（每次一条 undo）。
+      const layerGroups = new Map()
+      for (const object of remapped.objects) {
+        const layerId = object.layerId
+        if (typeof layerId !== 'string' || layerId === '') continue
+        if (layerId === state.document.currentLayerId) continue
+        const list = layerGroups.get(layerId) ?? []
+        list.push(object.id)
+        layerGroups.set(layerId, list)
+      }
+      const assignedLayers = []
+      for (const [layerId, ids] of layerGroups) {
+        const assigned = await geoSession.assignLayer(ids, layerId)
+        if (assigned.ok !== true) {
+          // 先撤已完成的归层，再撤本次创建：失败时文档回到粘贴前。
+          for (let index = 0; index < assignedLayers.length; index += 1) {
+            await geoSession.undo()
+          }
+          await geoSession.undo()
+          return {
+            ok: false,
+            message: `粘贴失败：创建后归层失败（${assigned.message}），已回滚本次粘贴。`,
+          }
+        }
+        assignedLayers.push(layerId)
+      }
+
+      if (remapped.rootIds.length > 0) geoSession.selectMany(remapped.rootIds)
+      const layerNote =
+        assignedLayers.length === 0
+          ? '一条 undo'
+          : `另为保留源图层执行了 ${assignedLayers.length} 次「移动对象到图层」（共 ${assignedLayers.length + 1} 条 undo）`
+      notify(
+        `已粘贴 ${remapped.rootIds.length} 个对象（含依赖共 ${remapped.objects.length} 个；` +
+          `${layerNote}，保持原坐标；需要挪位置再用「移动…」）。`,
+        'info',
+      )
+      if (remapped.warnings.length > 0) {
+        notify(`粘贴告警：${remapped.warnings.join('；')}`, 'warn')
+      }
+      api.refreshRibbon?.()
+      return {
+        ok: true,
+        count: remapped.rootIds.length,
+        objects: remapped.objects.length,
+        ids: remapped.rootIds,
+        layerWrites: assignedLayers.length,
+      }
+    }
+
+    /** 清空剪贴板：只清本机存储，不改文档、不清选择。 */
+    function clearClipboard() {
+      const cleared = clipboardStore.clear()
+      if (cleared.ok !== true) return cleared
+      clipboardHasContent = false
+      api.refreshRibbon?.()
+      notify('剪贴板已清空（文档与选择未变）。', 'info')
+      return { ok: true }
+    }
+
+    const clipboardActions = {
+      copy: () => copyToClipboard(),
+      cut: () => cutToClipboard(),
+      paste: () => pasteFromClipboard(),
+      clear: () => clearClipboard(),
+    }
+
+    /**
+     * Ctrl/⌘ + C/X/V：与命令表走**同一个** `executeCommandById`。
+     *
+     * 不直接调 actions，是为了让快捷键也受 `enabled()/disabledReason()` 约束
+     * （例如剪贴板为空时按 Ctrl+V 只提示“剪贴板为空”，不会偷偷发请求）。
+     * 焦点在输入框/对话框时不抢：不 preventDefault，浏览器照常处理自己的复制粘贴。
+     */
+    function onClipboardKeyDown(event) {
+      const action = clipboardShortcutAction(event)
+      if (action === null) return
+      if (shortcutBlockedReason(event.target) !== null) return
+      const commandId = CLIPBOARD_SHORTCUT_COMMAND_IDS[action]
+      if (typeof commandId !== 'string' || commandId === '') return
+      event.preventDefault?.()
+      event.stopPropagation?.()
+      executeCommandById(commandId, event.key)
+    }
+
     /**
      * 隐藏 / 隔离 / 显示：一条 `updateBatch` = 一条 undo（P200）。
      *
@@ -3084,6 +3329,15 @@ export default {
       notify,
       refreshRibbon: () => api.refreshRibbon?.(),
       actions: editActions,
+    })
+
+    // P210：复制到剪贴板 / 剪切 / 粘贴 / 清空（与「复制…」偏移复制并列，命令 id 不同）。
+    const clipboardCommands = createGeoClipboardCommands({
+      getState: () => geoSession.getState(),
+      hasClipboard: () => clipboardHasContent,
+      notify,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      actions: clipboardActions,
     })
 
     // P200：选择过滤器 / 按图层·类型选 / 子对象模式 / 隐藏·隔离·显示。
@@ -3263,6 +3517,7 @@ export default {
       ...brepCommands,
       ...surfaceCommands,
       ...editCommands,
+      ...clipboardCommands,
       ...selectCommands,
       ...controlPointCommands,
     ]
@@ -3277,6 +3532,9 @@ export default {
     /* ── 命令行执行（M7/P199） ─────────────────────────────── */
 
     const commandRegistry = new Map(commands.map((command) => [command.id, command]))
+
+    // P210：Ctrl/⌘ + C/X/V 走命令注册表（不绕过 enabled）；输入框/对话框内不抢。
+    if (doc !== null) doc.addEventListener('keydown', onClipboardKeyDown)
 
     /** 命令 id 是否真实存在：注册表 + 只读的状态命令（不在功能区注册）。 */
     function commandExists(commandId) {
@@ -4085,6 +4343,9 @@ export default {
      *    translate/rotate/scale，按缩放 > 平移 > 旋转 > 中心优先级）；
      *  - `gumballDrag()` 拖拽中的状态（轴/锁定/数值输入/角度/比例，P195）；
      *  - `transform(op)` / `copySelection(delta)` 直接跑一次批量变换/复制（一条 undo）；
+     *  - `clipboard()` 应用内剪贴板状态（hasContent/size/payload/corrupt，P210）；
+     *  - `copyToClipboard()` / `cutToClipboard()` / `pasteFromClipboard()` /
+     *    `clearClipboard()` 直接驱动剪贴板命令（与 Ctrl+C/X/V 同一入口，P210）；
      *  - `snapState()` / `snapInfo()` / `snapProbe(x,y)` 捕捉开关、当前标记与候选屏幕位置；
      *  - `setSnapRadius(px)` / `setSnapType(type, on)` / `armSnapOneShot()` 捕捉设置（P197）；
      *  - `projectPoint([x,y,z])` 世界坐标 → 页面 CSS 坐标（验收定位候选点，P197）；
@@ -4376,6 +4637,21 @@ export default {
         }
         return api.tools.call(name, args, options)
       },
+      // P210：应用内剪贴板（验收可直接读快照/驱动命令，不必反复按快捷键）。
+      clipboard: () => {
+        const stored = clipboardStore.read()
+        return {
+          available: clipboardStore.available,
+          hasContent: clipboardHasContent,
+          corrupt: stored.ok === true ? false : stored.message,
+          size: stored.ok === true ? (stored.size ?? 0) : 0,
+          payload: stored.ok === true ? stored.payload : null,
+        }
+      },
+      copyToClipboard: () => clipboardActions.copy(),
+      cutToClipboard: () => clipboardActions.cut(),
+      pasteFromClipboard: () => clipboardActions.paste(),
+      clearClipboard: () => clipboardActions.clear(),
       solidState: () => session.getState(),
       session: geoSession,
       solidSession: session,
@@ -4406,6 +4682,8 @@ export default {
       if (boxHintTimer !== null) clearTimeout(boxHintTimer)
       // 三点拾取可能还挂着全局 Esc 监听（卸载/热重载时必须摘掉）。
       globalThis.removeEventListener?.('keydown', onCPlanePickKeyDown)
+      // P210：Ctrl/⌘+C/X/V 的文档级监听同样要摘掉。
+      doc?.removeEventListener?.('keydown', onClipboardKeyDown)
       clearCPlaneDetailHint()
       detachGeoOverlay()
       commandLine?.dispose?.()

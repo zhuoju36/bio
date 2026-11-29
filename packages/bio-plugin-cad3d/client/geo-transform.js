@@ -671,15 +671,33 @@ const COUNTER_FIELD = Object.freeze({
  * @returns {string[]}
  */
 export function predictCreatedIds(document, kinds) {
-  const counters = isRecord(document?.counters) ? document.counters : {}
+  return predictCreatedIdsFromCounters(
+    isRecord(document?.counters) ? document.counters : {},
+    kinds,
+  )
+}
+
+/**
+ * 从**一份计数器**预测批量创建后的 id 序列。
+ *
+ * 剪贴板粘贴面对的是“另一份文档的计数器”（跨文档 / 文档重建），拿不到
+ * document 对象，所以把“前缀 + 计数器推进”这条规则单独暴露；`predictCreatedIds`
+ * 只是薄包装，复制与粘贴共用同一份前缀表，不会出现两套编号。
+ *
+ * @param {object|null|undefined} counters `{point, curve, surface, mesh}`
+ * @param {string[]} kinds 按提交顺序
+ * @returns {string[]} 无法识别的 kind 返回空数组（调用方据此拒绝整批）
+ */
+export function predictCreatedIdsFromCounters(counters, kinds) {
+  const source = isRecord(counters) ? counters : {}
   const values = {
-    point: Number.isFinite(counters.point) ? counters.point : 0,
-    curve: Number.isFinite(counters.curve) ? counters.curve : 0,
-    surface: Number.isFinite(counters.surface) ? counters.surface : 0,
-    mesh: Number.isFinite(counters.mesh) ? counters.mesh : 0,
+    point: Number.isFinite(source.point) ? source.point : 0,
+    curve: Number.isFinite(source.curve) ? source.curve : 0,
+    surface: Number.isFinite(source.surface) ? source.surface : 0,
+    mesh: Number.isFinite(source.mesh) ? source.mesh : 0,
   }
   const ids = []
-  for (const kind of kinds) {
+  for (const kind of Array.isArray(kinds) ? kinds : []) {
     const field = COUNTER_FIELD[kind]
     const prefix = ID_PREFIX[kind]
     if (field === undefined || prefix === undefined) return []
