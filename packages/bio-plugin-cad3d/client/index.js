@@ -3,9 +3,9 @@
  *
  * 三件事：
  *  1. 主屏 one panel（`bio-plugin-cad3d.viewport`）；
- *  2. 功能区的 116 条 CAD 命令（各 `*-commands.js` + `commands.js`）：
+ *  2. 功能区的 123 条 CAD 命令（各 `*-commands.js` + `commands.js`）：
  *     布局（10 个标签页 / 分组 / 顺序）由 `ribbon-layout.js` 统一覆盖，
- *     「注释」页只声明空态、不放命令；
+ *     「注释」页（P217）有尺寸/文字/符号/测量 4 组 7 条命令；
  *  3. 状态栏常驻项「三维内核 · N 体 · X MB」与「几何 · N 对象」。
  *
  * 另加右栏几何对象面板（`geo-panel.js`）与视口几何覆盖层
@@ -24,6 +24,14 @@ import {
   thickenSelectionReason,
 } from './geo-brep-commands.js'
 import { BREP_DISPLAY_LABELS, createGeoBrepSession } from './geo-brep-session.js'
+import { createGeoAnnotationCommands } from './geo-annotation-commands.js'
+import {
+  annotationStatusText,
+  createAnnotationMeasurementState,
+  isAnnotationKind,
+  measurementFromPointRefs,
+  resolveAnnotation,
+} from './geo-annotation.js'
 import { createGeoCommands } from './geo-commands.js'
 import {
   buildIntersectionPointPayloads,
@@ -139,6 +147,10 @@ import {
 } from './geo-mirror-array.js'
 import {
   GEO_DIALOG_STYLES,
+  openAnnotationDimensionDialog,
+  openAnnotationLeaderDialog,
+  openAnnotationLevelDialog,
+  openAnnotationTextDialog,
   openArrayDialog,
   openAssignLayerDialog,
   openBrepParamDialog,
@@ -1127,6 +1139,12 @@ export default {
     /** 控制点状态栏句柄 + 文档/选择变化后主动刷新。 */
     let controlPointStatusHandle = null
 
+    /**
+     * 只读测量状态（P217）：距离/角度/面积命令完成后写一份结果；面板与视口
+     * 提示显示“最近一次测量”。纯客户端状态，不写文档、不进 undo。
+     */
+    const annotationMeasurements = createAnnotationMeasurementState()
+
     const pickController = createGeoPickController({
       session: geoSession,
       notify,
@@ -1143,8 +1161,62 @@ export default {
           openRevolveSurfaceDialog(api, { session: geoSession, profile }),
         // NURBS 极点拾取结束后才输入次数；节点由对话框按 clamped uniform 推导。
         nurbs: (pointIds) => openNurbsDialog(api, { session: geoSession, pointIds }),
+        // 注释创建（P217）：点选完成后打开对应参数对话框；创建/编辑共用窗口。
+        annotationDimension: (pointIds) =>
+          openAnnotationDimensionDialog(api, {
+            session: geoSession,
+            startId: pointIds[0],
+            endId: pointIds[1],
+          }),
+        annotationText: (pointIds) =>
+          openAnnotationTextDialog(api, { session: geoSession, pointId: pointIds[0] }),
+        annotationLeader: (pointIds) =>
+          openAnnotationLeaderDialog(api, { session: geoSession, pointIds }),
+        annotationLevel: (pointIds) =>
+          openAnnotationLevelDialog(api, { session: geoSession, pointId: pointIds[0] }),
+        // 只读测量（P217）：点选完成后直接计算并写客户端测量状态。
+        measureDistance: (pointIds) => finishAnnotationMeasurement('distance', pointIds),
+        measureAngle: (pointIds) => finishAnnotationMeasurement('angle', pointIds),
+        measureArea: (pointIds) => finishAnnotationMeasurement('area', pointIds),
       },
     })
+
+    /**
+     * 只读测量完成：解析点坐标 → 计算 → 写测量状态 + 视口提示 + toast。
+     *
+     * 不做任何 `geoSession` 写入；失败（重合点/点被删）原文交给命令层显示。
+     */
+    function finishAnnotationMeasurement(kind, pointIds) {
+      const state = geoSession.getState()
+      const result = measurementFromPointRefs(state.document, kind, pointIds)
+      if (result.ok !== true) return result
+      annotationMeasurements.set(result)
+      geoOverlay?.setHint?.(result.text)
+      notify(result.text, 'info')
+      return result
+    }
+
+    /**
+     * 编辑选中注释：面板「编辑标注…」按 kind 打开对应对话框（预填文档值，
+     * 提交走 `session.update` = 一条 undo）。注释类型不匹配时给可读原因。
+     */
+    function openAnnotationEditor(id) {
+      const object = findObject(geoSession.getState().document, id)
+      if (object === undefined || !isAnnotationKind(object.kind)) {
+        notify(`对象 ${String(id)} 不是标注对象，无法编辑。`, 'error')
+        return { ok: false, message: `对象 ${String(id)} 不是标注对象。` }
+      }
+      if (object.kind === 'linear-dimension') {
+        return openAnnotationDimensionDialog(api, { session: geoSession, annotation: object })
+      }
+      if (object.kind === 'text') {
+        return openAnnotationTextDialog(api, { session: geoSession, annotation: object })
+      }
+      if (object.kind === 'leader') {
+        return openAnnotationLeaderDialog(api, { session: geoSession, annotation: object })
+      }
+      return openAnnotationLevelDialog(api, { session: geoSession, annotation: object })
+    }
 
     function detachGeoOverlay() {
       geoOverlay?.dispose()
@@ -2247,12 +2319,16 @@ export default {
       visibility: visibilityState,
       // 控制点（阶段 A）：组数/点数/能否增删与原因（只读，开关在功能区）。
       controlPoints,
+      // 只读测量（P217）：面板显示最近一次距离/角度/面积。
+      measurements: annotationMeasurements,
       actions: {
         newLayer: layerActions.newLayer,
         renameLayer: layerActions.renameLayer,
         colorLayer: layerActions.colorLayer,
         deleteLayer: layerActions.deleteLayer,
         assignSelected: layerActions.assignLayer,
+        // 注释属性区的「编辑标注…」：按 kind 打开创建时同一个对话框（预填）。
+        editAnnotation: (id) => openAnnotationEditor(id),
       },
     })
     const disposers = [api.registerPanel(panel), api.registerPanel(geoPanel)]
@@ -4193,6 +4269,22 @@ export default {
       actions: controlPointActions,
     })
 
+    /** 注释页 7 条命令（P217）：动作全部复用同一个点选控制器。 */
+    const annotationCommands = createGeoAnnotationCommands({
+      getState: () => geoSession.getState(),
+      notify,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      actions: {
+        startDimension: () => pickController.startAnnotationDimension(),
+        startText: () => pickController.startAnnotationText(),
+        startLeader: () => pickController.startAnnotationLeader(),
+        startLevel: () => pickController.startAnnotationLevel(),
+        measureDistance: () => pickController.startMeasureDistance(),
+        measureAngle: () => pickController.startMeasureAngle(),
+        measureArea: () => pickController.startMeasureArea(),
+      },
+    })
+
     /**
      * 布局覆盖：命令表只负责"命令是什么"，页签/分组/顺序统一由
      * `ribbon-layout.js` 决定（漏一条/重一条会在这里抛错）。
@@ -4213,6 +4305,7 @@ export default {
       ...mirrorArrayCommands,
       ...selectCommands,
       ...controlPointCommands,
+      ...annotationCommands,
     ])
 
     if (typeof api.registerRibbonTab === 'function') {
@@ -4761,12 +4854,24 @@ export default {
       }
       /** 同一个非空组的名字；混合组/无组返回 null（P212）。 */
       const groupNow = () => groupOf(selectedObjects(geoSession.getState()))
+      /** 当前唯一选中的注释对象（P217）；不是注释/多选时 null。 */
+      const selectedAnnotationNow = () => {
+        const state = geoSession.getState()
+        if (state.selectedIds.length !== 1) return null
+        const object = findObject(state.document, state.selectedIds[0])
+        return object !== undefined && isAnnotationKind(object.kind) ? object : null
+      }
       selectionStatusHandle = api.registerStatusItem({
         id: 'bio-plugin-cad3d.geo-selection',
         commandId: 'cad3d.geo.selection-status',
         text: () => {
           const summary = summaryNow()
           if (summary.count === 0) return '选择：无'
+          const annotation = selectedAnnotationNow()
+          if (annotation !== null) {
+            // 注释选中时状态栏显示类型与值（尺寸/标高带单位），与属性面板同口径。
+            return `选中 1（${annotationStatusText(geoSession.getState().document, annotation)}）`
+          }
           const group = groupNow()
           return group === null
             ? `选中 ${summary.count}（${summary.text}）`
@@ -4776,6 +4881,10 @@ export default {
           const summary = summaryNow()
           if (summary.count === 0) {
             return '单击选择；Ctrl/⌘ 切换、Shift 追加；空白处左→右窗口选择、右→左交叉选择'
+          }
+          const annotation = selectedAnnotationNow()
+          if (annotation !== null) {
+            return `${annotationStatusText(geoSession.getState().document, annotation)}；移动被引用点后标注自动跟随，属性面板「编辑标注…」改参数`
           }
           const group = groupNow()
           const groupText =
@@ -5217,6 +5326,21 @@ export default {
       // NURBS（阶段 B）：摘要 + 采样折线 + 控制点组/控制网，验收不必再读内部结构。
       // 实际画出的曲线（非模型数据）：验收确认 NURBS 确实进入绘制层。
       drawnCurves: () => geoOverlay?.curveInfo?.() ?? null,
+      // 注释（P217）：实际画出的标签/线段 + 文档摘要 + 只读测量结果。
+      annotations: () => geoOverlay?.annotationInfo?.() ?? null,
+      annotation: (objectId) => {
+        const state = geoSession.getState()
+        const id =
+          typeof objectId === 'string' && objectId !== '' ? objectId : state.selectedId
+        const summary = describeObject(state.document, id)
+        if (summary === null || isAnnotationKind(summary.kind) !== true) return null
+        return {
+          summary,
+          resolved: resolveAnnotation(state.document, findObject(state.document, id)),
+        }
+      },
+      annotationMeasurement: () => annotationMeasurements.get(),
+      clearAnnotationMeasurement: () => annotationMeasurements.clear(),
       nurbs: (objectId) => {
         const state = geoSession.getState()
         const id =

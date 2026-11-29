@@ -9,19 +9,19 @@
  *    地方能回答"一张表里到底有多少条命令、每条在哪一页"——漏一条、重复一条
  *    都不会被立刻发现。
  *
- * 所以这里用一张**声明式**表描述整个 CAD 功能区（119 条命令 = 116 条 CAD 命令
+ * 所以这里用一张**声明式**表描述整个 CAD 功能区（126 条命令 = 123 条 CAD 命令
  * + 3 条宿主命令），`index.js` 在注册前用 {@link applyCadRibbonLayout} 覆盖
  * 命令描述符上的布局字段。命令对象本身（enabled / run / hint）不变，旧命令表
  * 的单测也就不受布局调整影响。
  *
  * **不变量**（`test/ribbon-layout.test.js` 钉住）：
- *  1. 119 条命令 id 全局唯一，每条只属于一个组；
+ *  1. 126 条命令 id 全局唯一，每条只属于一个组；
  *  2. 页签顺序固定：文件 → 编辑 → 视图 → 曲线 → 曲面 → 实体 → 网格 →
  *     注释 → 变换 → 工具；
  *  3. 组标题/组顺序按产品定义；组内顺序尽量沿用命令表原有 order。
  *
  * 宿主命令（`bio.*`）由 `examples/bio-demo-web/public/app.js` 注册，不经过
- * CAD 插件；它们列在这里是为了让"117"这个总数可核对，`host: true` 的条目
+ * CAD 插件；它们列在这里是为了让"126"这个总数可核对，`host: true` 的条目
  * 只参与校验，不会被 {@link applyCadRibbonLayout} 覆盖。
  */
 
@@ -33,8 +33,8 @@
  * 网格(88) → 注释(89) → 变换(90) → 工具(1000)。数值留出空隙，以后插入
  * 新页签不必重排既有页签。
  *
- * 「注释」没有命令：`empty` 声明空态，面板显示说明而不是一排灰色假按钮。
- * 这也是`bio-ui` 空态能力（`RibbonTabSpec.empty`）在 CAD 侧的唯一用法。
+ * 「注释」页（P217）已有 4 组/7 条命令，不再声明 `empty`；`bio-ui` 的空态
+ * 能力仍保留给其它 profile 的页签。
  */
 export const CAD_RIBBON_TABS = [
   { id: 'edit', title: '编辑', order: 15 },
@@ -42,15 +42,7 @@ export const CAD_RIBBON_TABS = [
   { id: 'surface', title: '曲面', order: 86 },
   { id: 'solid', title: '实体', order: 87 },
   { id: 'mesh', title: '网格', order: 88 },
-  {
-    id: 'annotate',
-    title: '注释',
-    order: 89,
-    empty: {
-      title: '暂无标注命令',
-      hint: '标注功能待接入：尺寸 / 文字 / 引线 / 标高 / 剖切符号 / 测量',
-    },
-  },
+  { id: 'annotate', title: '注释', order: 89 },
   { id: 'transform', title: '变换', order: 90 },
 ]
 
@@ -328,7 +320,35 @@ const LAYOUT = [
     commands: ['cad3d.geo.mesh-measure'],
   },
 
-  /* ── 注释：空态页，没有命令（见 CAD_RIBBON_TABS 的 empty） ── */
+  /* ── 注释（P217）：尺寸 / 文字 / 符号 / 测量 4 组 7 命令 ───── */
+  {
+    tab: 'annotate',
+    group: 'cad3d-annotate-dimension',
+    groupLabel: '尺寸',
+    commands: ['cad3d.annotate.dimension'],
+  },
+  {
+    tab: 'annotate',
+    group: 'cad3d-annotate-text',
+    groupLabel: '文字',
+    commands: ['cad3d.annotate.text'],
+  },
+  {
+    tab: 'annotate',
+    group: 'cad3d-annotate-symbol',
+    groupLabel: '符号',
+    commands: ['cad3d.annotate.leader', 'cad3d.annotate.level'],
+  },
+  {
+    tab: 'annotate',
+    group: 'cad3d-annotate-measure',
+    groupLabel: '测量',
+    commands: [
+      'cad3d.annotate.measure-distance',
+      'cad3d.annotate.measure-angle',
+      'cad3d.annotate.measure-area',
+    ],
+  },
 
   /* ── 变换 ─────────────────────────────────────────────────── */
   {
@@ -401,7 +421,7 @@ export const RIBBON_LAYOUT = (() => {
   return layout
 })()
 
-/** 布局覆盖的命令总数（119 = 116 条 CAD + 3 条宿主）。 */
+/** 布局覆盖的命令总数（126 = 123 条 CAD + 3 条宿主）。 */
 export const RIBBON_COMMAND_COUNT = RIBBON_LAYOUT.size
 
 /**

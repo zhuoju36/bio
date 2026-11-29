@@ -1,0 +1,139 @@
+演示服务 PID=3870807（端口 5278，数据 /tmp/p217-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5278
+PASS 演示服务就绪
+PASS API 初始化 2 个点：200
+PASS 夹具对象数 = 2：2
+PASS 注释页签存在
+PASS 注释页 7 条命令：7
+PASS 注释页命令顺序：cad3d.annotate.dimension,cad3d.annotate.text,cad3d.annotate.leader,cad3d.annotate.level,cad3d.annotate.measure-distance,cad3d.annotate.measure-angle,cad3d.annotate.measure-area
+PASS 注释页 4 组顺序：尺寸/文字/符号/测量：尺寸,文字,符号,测量
+PASS 注释页无空态
+PASS 2 个点时线性尺寸可用
+PASS 1 个点即可用文字
+PASS 点数不足时角度测量禁用
+PASS 角度禁用原因写明需要 3 个点：测量角度至少需要 3 个点对象，当前只有 2 个；先用「点…」创建点。
+PASS 点数不足时面积测量禁用
+截图 /tmp/p217-01-ribbon.png
+PASS API 补 2 个点
+PASS 几何对象 4 个点
+PASS 4 个点时角度测量可用
+PASS 线性尺寸对话框已打开
+PASS 尺寸偏移 dx 默认 0
+PASS 尺寸偏移 dy 默认 0
+PASS 尺寸偏移 dz 默认 0.5
+PASS 尺寸精度默认 3
+PASS 覆盖文字默认为空
+PASS 创建线性尺寸 = 一条 undo
+PASS 文档新对象 an-1 是线性尺寸
+PASS 注释默认进入当前图层
+PASS 尺寸引用 pt-1 → pt-2
+PASS 尺寸 offset 落文档为 0/0/0.5
+PASS 尺寸 precision=3
+PASS 新注释自动选中
+PASS 视口画出 1 条注释
+PASS 尺寸标签显示 4.000：4.000
+PASS 尺寸线段 = 尺寸界线×2 + 尺寸线 + 斜线×2
+PASS 选中注释高亮
+PASS 状态栏显示注释类型与值：三维内核 · 0 体 · 64.0 MB | 几何 · 5 对象 | 图层：默认图层 | 选中 1（线性尺寸 · 4.000 m） | 捕捉：开（半径 10 px） | 工作平面：World XY | 剖切：关 | 斑马线：关 | 显示：着色 | 过滤器：类型 全部 · 图层 全部 | 可见：全部 | 子对象：关 | 控制点：关 | 视图：自由 | 法律声明
+PASS 属性面板显示测量值 4.000 m：选中对象
+
+ID
+an-1
+类型
+线性尺寸
+名称
+—
+图层
+默认图层
+组
+—
+可见
+是
+锁定
+否
+参考点
+2 个
+测量值
+4.000 m
+显示文字
+4.000
+精度
+3
+尺寸线偏移
+(0.000, 0.000, 0.500) m
+测量点
+pt-1 → pt-2
+变换
+不适用：移动被引用点后注释自动跟随
+控制点
+不适用：注释由引用点与参数生成
+编辑标注…
+
+只读测量
+
+结果
+—（用「距离 / 角度 / 面积」命令点选）
+PASS 属性面板显示精度 3
+PASS 属性面板给出变换不适用原因
+PASS 选中注释时移动命令禁用并说明移动引用点：选中的 an-1 是标注对象，不能直接变换；请移动被引用的点（注释自动跟随）。
+截图 /tmp/p217-02-dimension.png
+PASS 编辑对话框预填精度 3
+PASS 编辑对话框预填偏移 dz 0.5
+PASS 改精度 = 一条 undo
+PASS 精度 2 后标签 4.00
+PASS 移动被引用点 pt-2 → (5,0,0)
+PASS 移动点 = 一条 undo
+PASS 移动引用点后标签自动更新为 5.00
+PASS 尺寸解析点跟随到 (5,0,0)
+PASS 覆盖文字写入文档
+PASS 标签显示覆盖文字
+截图 /tmp/p217-03-edit.png
+PASS 文字字高默认 0.25
+PASS 文字旋转默认 0°
+PASS 创建文字 = 一条 undo
+PASS 文字内容/字高落文档
+PASS 文字旋转角存弧度 30°：0.5235987755982988
+PASS 文字标签显示 A1
+PASS 文字标签按世界字高 0.3 m
+PASS 文字标签带旋转
+PASS 文字字高更新为 0.4
+PASS 标签随编辑更新
+PASS 引线保存 2 个点/字高/文字
+PASS 引线末端显示文字 L1
+PASS 标高精度默认 3
+PASS 标高精度 2
+PASS 标高标签 Z=2.50 m：Z=2.50 m
+截图 /tmp/p217-04-text-leader-level.png
+PASS 距离测量 5.000 m：距离 5.000 m
+PASS 面板显示距离数值
+PASS 角度测量 90.000°：角度 90.000°
+PASS 面积测量 10.000 m²：面积 10.000 m²
+PASS 面板显示面积数值
+PASS 只读测量不写历史
+PASS 只读测量不创建对象
+截图 /tmp/p217-05-measure.png
+PASS 隐藏线性尺寸（style.visible=false）
+PASS 隐藏后视口画 3 条注释
+PASS 显示后恢复 4 条注释
+PASS 锁定注释不可选中
+PASS 锁定注释仍可见但标记为锁定
+PASS 解锁后点标签可选注释
+截图 /tmp/p217-06-visibility.png
+PASS 保存文档
+PASS 新建后文档为空
+PASS 保存/重开恢复 4 点 + 4 注释
+PASS 重开后视口恢复 4 条注释
+PASS 重开后尺寸覆盖文字恢复
+PASS 重开后标高恢复
+截图 /tmp/p217-07-reopen.png
+PASS 删除注释后对象数 7
+PASS 删除一条 = 一条 undo
+PASS 撤销后对象数恢复 8
+PASS 撤销后 an-2 恢复并重绘
+截图 /tmp/p217-08-undo.png
+PASS 0 pageerror
+PASS 0 非预期 console error：[]
+PASS 0 原生 dialog
+
+端口：5278（BIO_PROFILE=arch-scheme） · 断言：89 / 89 · 失败：0
+截图目录：/tmp

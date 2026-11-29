@@ -27,6 +27,7 @@
  */
 
 import { selectedObjectIds, selectedObjects, isEditableObject } from './geo-commands.js'
+import { isAnnotationKind } from './geo-annotation.js'
 import { selectableObjectIds } from './geo-select.js'
 
 function svg(body) {
@@ -89,6 +90,11 @@ export function transformSelectionReason(state) {
   for (const object of objects) {
     if (!isEditableObject(state, object)) {
       return `选中的 ${object.id} 在锁定图层上，不能变换。`
+    }
+    // 注释没有自己的可变换几何：移引用点后自动跟随，直接移动标注会让人
+    // 误以为“标注被搬走了、测量值还指向原点”。
+    if (isAnnotationKind(object.kind)) {
+      return `选中的 ${object.id} 是标注对象，不能直接变换；请移动被引用的点（注释自动跟随）。`
     }
   }
   return null

@@ -50,8 +50,16 @@ import {
   filterTypeLabel,
 } from './geo-filter.js'
 import {
+  GEO_ANNOTATION_MAX_PRECISION,
+  GEO_ANNOTATION_MAX_TEXT_LENGTH,
+  annotationPrecision,
+  isAnnotationKind,
+  resolveAnnotation,
+} from './geo-annotation.js'
+import {
   buildDeleteLayerPayload,
   findLayer,
+  findObject,
   layerDeleteTargets,
   layerObjectCount,
   layerRows,
@@ -79,6 +87,14 @@ export const GEO_CIRCLE_DIALOG_ID = 'bio-plugin-cad3d.geo.circle'
 
 /** 椭圆对话框稳定 id。 */
 export const GEO_ELLIPSE_DIALOG_ID = 'bio-plugin-cad3d.geo.ellipse'
+
+/** 注释四个对话框的稳定 id（P217；创建与编辑共用一个窗口）。 */
+export const GEO_ANNOTATION_DIALOG_IDS = Object.freeze({
+  dimension: 'bio-plugin-cad3d.geo.annotation-dimension',
+  text: 'bio-plugin-cad3d.geo.annotation-text',
+  leader: 'bio-plugin-cad3d.geo.annotation-leader',
+  level: 'bio-plugin-cad3d.geo.annotation-level',
+})
 
 /** 移动点对话框稳定 id。 */
 export const GEO_MOVE_POINT_DIALOG_ID = 'bio-plugin-cad3d.geo.move-point'
@@ -4522,6 +4538,411 @@ export function openSelectFilterDialog(api, options = {}) {
     actionText: '保存选择过滤器',
     submitText: '保存',
     busyText: '保存中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/* ────────────────── 标注对话框（P217：创建 + 编辑） ────────────────── */
+
+/** 点击注释对话框的“编辑”模式目标：必须是同 kind 的注释对象。 */
+function annotationTarget(api, session, id, kind, actionText) {
+  const object = findObject(session?.getState?.().document, id)
+  if (object === undefined || object.kind !== kind || !isAnnotationKind(object.kind)) {
+    const message = `找不到要编辑的${kind === 'linear-dimension' ? '线性尺寸' : actionText}对象（${String(id)}）。`
+    api?.notify?.(message, 'error')
+    return null
+  }
+  return object
+}
+
+/** 文本输入解析：标题/引线文字允许首尾空格被裁掉，内部空格保留。 */
+function parseAnnotationText(text) {
+  return typeof text === 'string' ? text.trim() : ''
+}
+
+/** 精度输入解析：先收有限数，整数/范围交给 validate 给逐字段原因。 */
+function parsePrecisionInput(text) {
+  return parseCoordinate(text)
+}
+
+const MAX_TEXT = GEO_ANNOTATION_MAX_TEXT_LENGTH
+const MAX_PRECISION = GEO_ANNOTATION_MAX_PRECISION
+
+/** 维度字段的公共校验：覆盖文字长度 + 精度整数/范围。 */
+function annotationTextValidation(values, textKey, precisionKey, textIndex, precisionIndex) {
+  const text = values[textKey]
+  if (typeof text === 'string' && text.length > MAX_TEXT) {
+    return { message: `文字不能超过 ${MAX_TEXT} 个字符（当前 ${text.length} 个）。`, index: textIndex }
+  }
+  if (precisionKey !== undefined) {
+    const precision = values[precisionKey]
+    if (!Number.isInteger(precision) || precision < 0 || precision > MAX_PRECISION) {
+      return { message: `精度必须是 0..${MAX_PRECISION} 的整数。`, index: precisionIndex }
+    }
+  }
+  return null
+}
+
+/**
+ * 打开「线性尺寸」对话框：创建时由命令层先点选两个点；编辑时从文档读取
+ * 当前 offset/precision/textOverride 预填。
+ *
+ * 创建请求由本对话框发一次（`session.create`），编辑走 `session.update`
+ * ——两者都是服务端一次公开写 = 一条 undo，失败原文留在窗口错误条，零写入。
+ */
+export function openAnnotationDimensionDialog(api, options = {}) {
+  const session = options.session
+  const editing = options.annotation !== undefined && options.annotation !== null
+  const target = editing ? options.annotation : null
+  if (editing) {
+    const checked = annotationTarget(api, session, target.id, 'linear-dimension', '线性尺寸')
+    if (checked === null) return { ok: false, message: '找不到要编辑的线性尺寸。' }
+  }
+  const startId = editing ? String(target.start) : String(options.startId ?? '')
+  const endId = editing ? String(target.end) : String(options.endId ?? '')
+  if (startId === '' || endId === '') {
+    const message = '标注线性尺寸需要先点选两个点。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const offset = editing && Array.isArray(target.offset) ? target.offset : [0, 0, 0.5]
+  const precision = editing ? annotationPrecision(target) : 3
+  const override =
+    editing && typeof target.textOverride === 'string' ? target.textOverride : ''
+  const shell = openDialogShell(api, {
+    id: GEO_ANNOTATION_DIALOG_IDS.dimension,
+    title: editing ? '编辑线性尺寸' : '标注线性尺寸',
+    description: `测量点 ${startId} → ${endId}；偏移是尺寸线的米制位移向量。`,
+    dialogKind: 'annotation-dimension',
+    actionText: editing ? '更新线性尺寸' : '创建线性尺寸',
+    hintText:
+      '偏移单位 m（尺寸线相对测量线平移）；精度 0..6；覆盖文字留空 = 自动显示测量值。',
+    fields: [
+      { key: 'dx', label: '偏移 dx（m）', param: 'dx', value: String(offset[0] ?? 0) },
+      { key: 'dy', label: '偏移 dy（m）', param: 'dy', value: String(offset[1] ?? 0) },
+      { key: 'dz', label: '偏移 dz（m）', param: 'dz', value: String(offset[2] ?? 0.5) },
+      { key: 'precision', label: '精度（0..6）', param: 'precision', value: String(precision) },
+      {
+        key: 'textOverride',
+        label: '覆盖文字（可选）',
+        param: 'textOverride',
+        value: override,
+        inputMode: 'text',
+      },
+    ],
+    submitText: editing ? '保存' : '创建',
+    busyText: editing ? '保存中…' : '创建中…',
+    session,
+    requireMethod: editing ? 'update' : 'create',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      { key: 'dx', label: '偏移 dx（m）' },
+      { key: 'dy', label: '偏移 dy（m）' },
+      { key: 'dz', label: '偏移 dz（m）' },
+      { key: 'precision', label: '精度（0..6）', parse: parsePrecisionInput },
+      { key: 'textOverride', label: '覆盖文字（可选）', parse: parseAnnotationText },
+    ],
+    validate: (values) => {
+      const common = annotationTextValidation(
+        values,
+        'textOverride',
+        'precision',
+        4,
+        3,
+      )
+      if (common !== null) return common
+      if (!editing && startId === endId) {
+        return { message: '尺寸的两个测量点不能是同一个点。', index: 0 }
+      }
+      if (
+        editing &&
+        typeof target.textOverride === 'string' &&
+        target.textOverride !== '' &&
+        values.textOverride === ''
+      ) {
+        return {
+          message: '编辑时不能清空覆盖文字（补丁不支持删除字段）；请保留或输入新值。',
+          index: 4,
+        }
+      }
+      return null
+    },
+    perform: (values) => {
+      const patch = {
+        offset: [values.dx, values.dy, values.dz],
+        precision: values.precision,
+      }
+      if (values.textOverride !== '') patch.textOverride = values.textOverride
+      if (editing) return session.update(target.id, patch)
+      return session.create({
+        kind: 'linear-dimension',
+        start: startId,
+        end: endId,
+        ...patch,
+      })
+    },
+    onSuccess: (result) => {
+      const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
+      api.notify?.(`${editing ? '已更新' : '已创建'}线性尺寸${created}。`, 'info')
+    },
+    actionText: editing ? '更新线性尺寸' : '创建线性尺寸',
+    submitText: editing ? '保存' : '创建',
+    busyText: editing ? '保存中…' : '创建中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「文字」对话框：锚点由命令层点选（创建）或文档读取（编辑）。
+ * 旋转角以度输入、文档里存弧度（与椭圆对话框同一口径）。
+ */
+export function openAnnotationTextDialog(api, options = {}) {
+  const session = options.session
+  const editing = options.annotation !== undefined && options.annotation !== null
+  const target = editing ? options.annotation : null
+  if (editing) {
+    const checked = annotationTarget(api, session, target.id, 'text', '文字')
+    if (checked === null) return { ok: false, message: '找不到要编辑的文字。' }
+  }
+  const positionId = editing ? String(target.position) : String(options.pointId ?? '')
+  if (positionId === '') {
+    const message = '创建文字需要先点选一个点作为锚点。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const height = editing && Number.isFinite(target.height) ? target.height : 0.25
+  const rotation = editing && Number.isFinite(target.rotation) ? target.rotation : 0
+  const text = editing && typeof target.text === 'string' ? target.text : ''
+  const shell = openDialogShell(api, {
+    id: GEO_ANNOTATION_DIALOG_IDS.text,
+    title: editing ? '编辑文字' : '创建文字',
+    description: `锚点 ${positionId}；字高单位 m，旋转角单位度（°）。`,
+    dialogKind: 'annotation-text',
+    actionText: editing ? '更新文字' : '创建文字',
+    hintText: '文字 1..512 字符；字高 > 0 m；旋转角按度输入，文档存弧度。',
+    fields: [
+      { key: 'text', label: '文字', param: 'text', value: text, inputMode: 'text' },
+      { key: 'height', label: '字高（m）', param: 'height', value: String(height) },
+      {
+        key: 'rotation',
+        label: '旋转角（°）',
+        param: 'rotation',
+        value: String((rotation * 180) / Math.PI),
+      },
+    ],
+    submitText: editing ? '保存' : '创建',
+    busyText: editing ? '保存中…' : '创建中…',
+    session,
+    requireMethod: editing ? 'update' : 'create',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      { key: 'text', label: '文字', parse: parseAnnotationText },
+      { key: 'height', label: '字高（m）', parse: parsePositiveLength, hint: '大于 0 的米制小数' },
+      { key: 'rotation', label: '旋转角（°）' },
+    ],
+    validate: (values) => {
+      if (values.text === '') {
+        return { message: '文字不能为空（1..512 字符）。', index: 0 }
+      }
+      if (values.text.length > MAX_TEXT) {
+        return { message: `文字不能超过 ${MAX_TEXT} 个字符。`, index: 0 }
+      }
+      return null
+    },
+    perform: (values) => {
+      const rotationRadians = (values.rotation * Math.PI) / 180
+      const patch = {
+        text: values.text,
+        height: values.height,
+        rotation: rotationRadians,
+      }
+      if (editing) return session.update(target.id, patch)
+      return session.create({
+        kind: 'text',
+        position: positionId,
+        ...patch,
+      })
+    },
+    onSuccess: (result) => {
+      const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
+      api.notify?.(`${editing ? '已更新' : '已创建'}文字${created}。`, 'info')
+    },
+    actionText: editing ? '更新文字' : '创建文字',
+    submitText: editing ? '保存' : '创建',
+    busyText: editing ? '保存中…' : '创建中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「引线」对话框：创建时由命令层连续点选 ≥2 个点；编辑时只改文字/字高
+ * （折线顶点要重新点选才能改，P217 不做“编辑时重新拾取”）。
+ */
+export function openAnnotationLeaderDialog(api, options = {}) {
+  const session = options.session
+  const editing = options.annotation !== undefined && options.annotation !== null
+  const target = editing ? options.annotation : null
+  if (editing) {
+    const checked = annotationTarget(api, session, target.id, 'leader', '引线')
+    if (checked === null) return { ok: false, message: '找不到要编辑的引线。' }
+  }
+  const pointIds = editing
+    ? Array.isArray(target.points)
+      ? [...target.points]
+      : []
+    : Array.isArray(options.pointIds)
+      ? [...options.pointIds]
+      : []
+  if (pointIds.length < 2) {
+    const message = '创建引线至少需要点选 2 个点。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const text = editing && typeof target.text === 'string' ? target.text : ''
+  const height = editing && Number.isFinite(target.height) ? target.height : 0.25
+  const shell = openDialogShell(api, {
+    id: GEO_ANNOTATION_DIALOG_IDS.leader,
+    title: editing ? '编辑引线' : '创建引线',
+    description: `引线 ${pointIds.length} 个顶点；文字显示在末端，字高单位 m。`,
+    dialogKind: 'annotation-leader',
+    actionText: editing ? '更新引线' : '创建引线',
+    hintText: '文字 1..512 字符；字高 > 0 m；折线顶点已由点选确定，编辑这里只改文字/字高。',
+    fields: [
+      { key: 'text', label: '文字', param: 'text', value: text, inputMode: 'text' },
+      { key: 'height', label: '字高（m）', param: 'height', value: String(height) },
+    ],
+    submitText: editing ? '保存' : '创建',
+    busyText: editing ? '保存中…' : '创建中…',
+    session,
+    requireMethod: editing ? 'update' : 'create',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      { key: 'text', label: '文字', parse: parseAnnotationText },
+      { key: 'height', label: '字高（m）', parse: parsePositiveLength, hint: '大于 0 的米制小数' },
+    ],
+    validate: (values) => {
+      if (values.text === '') return { message: '引线文字不能为空（1..512 字符）。', index: 0 }
+      if (values.text.length > MAX_TEXT) {
+        return { message: `文字不能超过 ${MAX_TEXT} 个字符。`, index: 0 }
+      }
+      return null
+    },
+    perform: (values) => {
+      if (editing) return session.update(target.id, { text: values.text, height: values.height })
+      return session.create({
+        kind: 'leader',
+        points: pointIds,
+        text: values.text,
+        height: values.height,
+      })
+    },
+    onSuccess: (result) => {
+      const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
+      api.notify?.(`${editing ? '已更新' : '已创建'}引线${created}。`, 'info')
+    },
+    actionText: editing ? '更新引线' : '创建引线',
+    submitText: editing ? '保存' : '创建',
+    busyText: editing ? '保存中…' : '创建中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「标高」对话框：锚点由命令层点选；标高值自动取该点 Z 坐标，精度/覆盖
+ * 文字可改。创建与编辑共用同一个窗口。
+ */
+export function openAnnotationLevelDialog(api, options = {}) {
+  const session = options.session
+  const editing = options.annotation !== undefined && options.annotation !== null
+  const target = editing ? options.annotation : null
+  if (editing) {
+    const checked = annotationTarget(api, session, target.id, 'level', '标高')
+    if (checked === null) return { ok: false, message: '找不到要编辑的标高。' }
+  }
+  const pointId = editing ? String(target.point) : String(options.pointId ?? '')
+  if (pointId === '') {
+    const message = '创建标高需要先点选一个点。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const precision = editing ? annotationPrecision(target) : 3
+  const override =
+    editing && typeof target.textOverride === 'string' ? target.textOverride : ''
+  const shell = openDialogShell(api, {
+    id: GEO_ANNOTATION_DIALOG_IDS.level,
+    title: editing ? '编辑标高' : '创建标高',
+    description: `锚点 ${pointId}；标高值自动取该点 Z 坐标，精度 0..6。`,
+    dialogKind: 'annotation-level',
+    actionText: editing ? '更新标高' : '创建标高',
+    hintText: '覆盖文字留空 = 自动显示 Z=... m；覆盖文字用于 ±0.000 这类本地写法。',
+    fields: [
+      {
+        key: 'textOverride',
+        label: '覆盖文字（可选）',
+        param: 'textOverride',
+        value: override,
+        inputMode: 'text',
+      },
+      { key: 'precision', label: '精度（0..6）', param: 'precision', value: String(precision) },
+    ],
+    submitText: editing ? '保存' : '创建',
+    busyText: editing ? '保存中…' : '创建中…',
+    session,
+    requireMethod: editing ? 'update' : 'create',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      { key: 'textOverride', label: '覆盖文字（可选）', parse: parseAnnotationText },
+      { key: 'precision', label: '精度（0..6）', parse: parsePrecisionInput },
+    ],
+    validate: (values) => {
+      const common = annotationTextValidation(values, 'textOverride', 'precision', 0, 1)
+      if (common !== null) return common
+      if (
+        editing &&
+        typeof target.textOverride === 'string' &&
+        target.textOverride !== '' &&
+        values.textOverride === ''
+      ) {
+        return {
+          message: '编辑时不能清空覆盖文字（补丁不支持删除字段）；请保留或输入新值。',
+          index: 0,
+        }
+      }
+      return null
+    },
+    perform: (values) => {
+      const patch = { precision: values.precision }
+      if (values.textOverride !== '') patch.textOverride = values.textOverride
+      if (editing) return session.update(target.id, patch)
+      return session.create({
+        kind: 'level',
+        point: pointId,
+        ...patch,
+      })
+    },
+    onSuccess: (result) => {
+      const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
+      api.notify?.(`${editing ? '已更新' : '已创建'}标高${created}。`, 'info')
+    },
+    actionText: editing ? '更新标高' : '创建标高',
+    submitText: editing ? '保存' : '创建',
+    busyText: editing ? '保存中…' : '创建中…',
   })
   return { ok: true, opened: true }
 }

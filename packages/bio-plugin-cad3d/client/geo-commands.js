@@ -51,6 +51,14 @@ const MODE_LABELS = Object.freeze({
   ellipse: '椭圆',
   spline: '样条',
   nurbs: 'NURBS 曲线',
+  // 注释/测量（P217）：都属于“按点引用创建/计算”，复用同一个拾取控制器。
+  'annotation-dimension': '线性尺寸',
+  'annotation-text': '文字',
+  'annotation-leader': '引线',
+  'annotation-level': '标高',
+  'measure-distance': '距离',
+  'measure-angle': '角度',
+  'measure-area': '面积',
 })
 
 function svg(body) {
@@ -152,6 +160,14 @@ const POINT_COUNT_NEEDED = Object.freeze({
   ellipse: 1,
   spline: 2,
   nurbs: 2,
+  // 注释与只读测量：全部按点引用，点数门槛与功能区命令共用同一口径。
+  'annotation-dimension': 2,
+  'annotation-text': 1,
+  'annotation-leader': 2,
+  'annotation-level': 1,
+  'measure-distance': 2,
+  'measure-angle': 3,
+  'measure-area': 3,
 })
 
 /**
@@ -2220,9 +2236,10 @@ export function createGeoPickController({
     const available = geoPointCount(state)
     if (available < needed) {
       const label = MODE_LABELS[nextMode] ?? '几何对象'
+      const verb = nextMode.startsWith('measure-') ? '测量' : '创建'
       return {
         ok: false,
-        message: `创建${label}至少需要 ${needed} 个点对象，当前只有 ${available} 个。`,
+        message: `${verb}${label}至少需要 ${needed} 个点对象，当前只有 ${available} 个。`,
       }
     }
     finish()
@@ -2255,6 +2272,20 @@ export function createGeoPickController({
       hint('弧：依次点选起点、经过点、终点（Esc 取消）')
     } else if (nextMode === 'nurbs') {
       hint('NURBS 曲线：连续点选极点，Enter / 双击结束（Esc 取消）')
+    } else if (nextMode === 'annotation-dimension') {
+      hint('线性尺寸：点选两个已有点作测量端点（Esc 取消）')
+    } else if (nextMode === 'annotation-text') {
+      hint('文字：点选已有点作锚点（Esc 取消）')
+    } else if (nextMode === 'annotation-leader') {
+      hint('引线：连续点选 ≥2 个点，Enter / 双击结束（Esc 取消）')
+    } else if (nextMode === 'annotation-level') {
+      hint('标高：点选已有点，自动取该点 Z 坐标（Esc 取消）')
+    } else if (nextMode === 'measure-distance') {
+      hint('测量距离：点选两个点（只读，不写文档；Esc 取消）')
+    } else if (nextMode === 'measure-angle') {
+      hint('测量角度：依次点选第一边点、顶点、第二边点（只读；Esc 取消）')
+    } else if (nextMode === 'measure-area') {
+      hint('测量面积：连续点选 ≥3 个点，Enter / 双击结束（只读；Esc 取消）')
     } else {
       hint('样条：连续点选已有点，Enter / 双击结束（Esc 取消）')
     }
@@ -2312,6 +2343,35 @@ export function createGeoPickController({
 
   function startNurbs() {
     return begin('nurbs')
+  }
+
+  // 注释/测量（P217）：与其它创建命令共用 begin/handlePick，布局由功能区决定。
+  function startAnnotationDimension() {
+    return begin('annotation-dimension')
+  }
+
+  function startAnnotationText() {
+    return begin('annotation-text')
+  }
+
+  function startAnnotationLeader() {
+    return begin('annotation-leader')
+  }
+
+  function startAnnotationLevel() {
+    return begin('annotation-level')
+  }
+
+  function startMeasureDistance() {
+    return begin('measure-distance')
+  }
+
+  function startMeasureAngle() {
+    return begin('measure-angle')
+  }
+
+  function startMeasureArea() {
+    return begin('measure-area')
   }
 
   async function commit(payload, label) {
@@ -2390,7 +2450,57 @@ export function createGeoPickController({
     return result ?? { ok: true }
   }
 
-  /** 连续点选、Enter/双击结束的模式（多段线/样条/曲面轮廓）。 */
+  /**
+   * 注释创建：点选够了就结束拾取，把点 id 交给参数对话框。
+   *
+   * 与圆/椭圆同一分工：控制器只负责拾取与提示，`session.create` 由对话框
+   * 提交一次；失败原文由对话框内联显示，控制器不重复报错。
+   */
+  async function openAnnotationDialog(actionName, pointIds) {
+    const opener = dialogActions[actionName]
+    finish()
+    if (typeof opener !== 'function') {
+      const message = '当前环境没有标注参数对话框。'
+      say(message, 'error')
+      refresh()
+      return { ok: false, message }
+    }
+    let result
+    try {
+      result = await opener([...pointIds])
+    } catch (error) {
+      result = { ok: false, message: error instanceof Error ? error.message : String(error) }
+    }
+    if (result?.ok === false) say(result.message ?? '无法打开标注对话框。', 'error')
+    refresh()
+    return result ?? { ok: true }
+  }
+
+  /**
+   * 只读测量完成：点 id 交给命令层的测量函数（解析点 → 计算 → 写客户端状态
+   * + 视口提示），不产生文档写入。
+   */
+  async function finishMeasurement(actionName, pointIds) {
+    const action = dialogActions[actionName]
+    finish()
+    if (typeof action !== 'function') {
+      const message = '当前环境没有测量能力。'
+      say(message, 'error')
+      refresh()
+      return { ok: false, message }
+    }
+    let result
+    try {
+      result = await action([...pointIds])
+    } catch (error) {
+      result = { ok: false, message: error instanceof Error ? error.message : String(error) }
+    }
+    if (result?.ok === false) say(result.message ?? '测量失败。', 'error')
+    refresh()
+    return result ?? { ok: true }
+  }
+
+  /** 连续点选、Enter/双击结束的模式（多段线/样条/曲面轮廓/引线/面积）。 */
   function isContinuousMode() {
     return (
       mode === 'polyline' ||
@@ -2398,6 +2508,8 @@ export function createGeoPickController({
       mode === 'nurbs' ||
       mode === 'extrude-surface' ||
       mode === 'revolve-surface' ||
+      mode === 'annotation-leader' ||
+      mode === 'measure-area' ||
       isSegmentedMode()
     )
   }
@@ -2477,6 +2589,32 @@ export function createGeoPickController({
     }
     if (mode === 'circle') return '请点选已有点作圆心（Esc 取消）。'
     if (mode === 'ellipse') return '请点选已有点作中心（Esc 取消）。'
+    if (mode === 'annotation-dimension') {
+      return picked.length === 1
+        ? `已选起点 ${picked[0]}，请点选终点（Esc 取消）。`
+        : '请点选线性尺寸的两个测量端点。'
+    }
+    if (mode === 'annotation-text' || mode === 'annotation-level') {
+      return '请点选一个已有点作锚点（Esc 取消）。'
+    }
+    if (mode === 'annotation-leader') {
+      return `已选 ${picked.length} 个引线点；≥2 点后 Enter / 双击结束，Esc 取消。`
+    }
+    if (mode === 'measure-distance') {
+      return picked.length === 1
+        ? `已选第一个点 ${picked[0]}，请点选第二个点（只读测量）。`
+        : '请点选两个点测量距离。'
+    }
+    if (mode === 'measure-angle') {
+      if (picked.length === 1) return `已选第一个点 ${picked[0]}，请点选顶点（第二点）。`
+      if (picked.length === 2) {
+        return `已选第一点 ${picked[0]}、顶点 ${picked[1]}，请点选第三点。`
+      }
+      return '请依次点选第一边点、顶点、第二边点。'
+    }
+    if (mode === 'measure-area') {
+      return `已选 ${picked.length} 个点；≥3 点后 Enter / 双击结束（只读测量），Esc 取消。`
+    }
     return `已选 ${picked.length} 个点；Enter 或双击结束，Esc 取消。`
   }
 
@@ -2557,6 +2695,23 @@ export function createGeoPickController({
     if (mode === 'ellipse' && picked.length === 1) {
       return openCenterDialog('ellipse', picked[0])
     }
+    // 注释创建（P217）：点数够了就交给对应参数对话框。
+    if (mode === 'annotation-dimension' && picked.length === 2) {
+      return openAnnotationDialog('annotationDimension', picked)
+    }
+    if (mode === 'annotation-text' && picked.length === 1) {
+      return openAnnotationDialog('annotationText', picked)
+    }
+    if (mode === 'annotation-level' && picked.length === 1) {
+      return openAnnotationDialog('annotationLevel', picked)
+    }
+    // 只读测量：不写文档，完成后把点 id 交给测量函数。
+    if (mode === 'measure-distance' && picked.length === 2) {
+      return finishMeasurement('measureDistance', picked)
+    }
+    if (mode === 'measure-angle' && picked.length === 3) {
+      return finishMeasurement('measureAngle', picked)
+    }
     hint(progressText())
     return { ok: true, picked: [...picked] }
   }
@@ -2568,6 +2723,8 @@ export function createGeoPickController({
     if (mode === 'polyline') return endPolyline()
     if (mode === 'spline') return endSpline()
     if (mode === 'nurbs') return endNurbs()
+    if (mode === 'annotation-leader') return endAnnotationLeader()
+    if (mode === 'measure-area') return endMeasureArea()
     if (mode === 'extrude-surface' || mode === 'revolve-surface') return endSurfaceProfile()
     return { ok: false }
   }
@@ -2640,6 +2797,32 @@ export function createGeoPickController({
     return openProfileDialog(mode, [...picked])
   }
 
+  /** 引线结束（Enter/双击）：≥2 点后打开文字/字高对话框；不足留在拾取模式。 */
+  function endAnnotationLeader() {
+    if (mode !== 'annotation-leader') {
+      return { ok: false, message: '当前不在引线拾取模式。' }
+    }
+    if (picked.length < 2) {
+      const message = `引线至少需要 2 个点（当前 ${picked.length} 个）。`
+      say(message, 'warn')
+      return { ok: false, message }
+    }
+    return openAnnotationDialog('annotationLeader', [...picked])
+  }
+
+  /** 面积测量结束（Enter/双击）：≥3 点后计算并显示，不写文档。 */
+  function endMeasureArea() {
+    if (mode !== 'measure-area') {
+      return { ok: false, message: '当前不在面积测量模式。' }
+    }
+    if (picked.length < 3) {
+      const message = `面积测量至少需要 3 个点（当前 ${picked.length} 个）。`
+      say(message, 'warn')
+      return { ok: false, message }
+    }
+    return finishMeasurement('measureArea', [...picked])
+  }
+
   function onKeyDown(event) {
     if (mode === null) return
     if (event?.defaultPrevented === true) return
@@ -2661,7 +2844,11 @@ export function createGeoPickController({
             ? endSpline()
             : mode === 'nurbs'
               ? endNurbs()
-              : endSurfaceProfile())
+              : mode === 'annotation-leader'
+                ? endAnnotationLeader()
+                : mode === 'measure-area'
+                  ? endMeasureArea()
+                  : endSurfaceProfile())
     }
   }
 
@@ -2689,11 +2876,21 @@ export function createGeoPickController({
     startEllipse,
     startSpline,
     startNurbs,
+    // 注释/只读测量（P217）。
+    startAnnotationDimension,
+    startAnnotationText,
+    startAnnotationLeader,
+    startAnnotationLevel,
+    startMeasureDistance,
+    startMeasureAngle,
+    startMeasureArea,
     handlePick,
     handleDoubleClick,
     endPolyline,
     endSpline,
     endNurbs,
+    endAnnotationLeader,
+    endMeasureArea,
     endSurfaceProfile,
     endSegment,
     cancel,
