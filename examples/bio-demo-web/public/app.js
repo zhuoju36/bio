@@ -242,7 +242,7 @@ function openLegalNotice(trigger = null) {
   ])
   appendLegalSection(doc, handle.body, '项目数据与第三方许可', [
     '用户对项目数据的合法性、准确性以及上传、导出行为负责。',
-    '第三方组件的许可与版权声明见仓库根目录的 NOTICE；若发行包附带 THIRD_PARTY_LICENSES，以该清单为准。',
+    '本软件以 MIT OR Apache-2.0 双许可分发；完整免责声明见 DISCLAIMER.md，第三方组件的许可与版权声明见 NOTICE 与 THIRD_PARTY_LICENSES.md。',
   ])
 
   const meta = doc.createElement('p')

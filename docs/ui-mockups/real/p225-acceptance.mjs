@@ -253,8 +253,14 @@ try {
     expect(dialogText.includes('AI 输出可能出错'), '对话框写明 AI 可能出错')
     expect(dialogText.includes('DeepSeek'), '对话框写明对话会发送给模型提供方（如 DeepSeek）')
     expect(dialogText.includes('项目数据'), '对话框写明用户对项目数据/上传/导出负责')
-    expect(dialogText.includes('NOTICE'), '对话框引用 NOTICE')
-    expect(dialogText.includes('THIRD_PARTY_LICENSES'), '对话框引用 THIRD_PARTY_LICENSES')
+    expect(
+      dialogText.includes('NOTICE') && dialogText.includes('DISCLAIMER.md'),
+      '对话框引用 NOTICE 与 DISCLAIMER.md',
+    )
+    expect(
+      dialogText.includes('THIRD_PARTY_LICENSES') && dialogText.includes('MIT OR Apache-2.0'),
+      '对话框引用 THIRD_PARTY_LICENSES 与双许可口径',
+    )
     expect(/版本\s+0\.1\.0/.test(dialogText), '对话框显示版本号', dialogText.slice(-80))
     const focusState = await page.evaluate(() => {
       const root = document.querySelector('[data-role="legal-notice"]')
