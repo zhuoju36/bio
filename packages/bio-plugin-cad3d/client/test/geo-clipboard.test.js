@@ -654,3 +654,42 @@ test('快捷键：Ctrl/⌘ + C/X/V，输入框/对话框/带修饰键不抢', ()
   }
   assert.match(shortcutBlockedReason(dialogNode), /对话框/)
 })
+
+test('v3 曲线自带坐标：剪贴板快照与跨文档粘贴保留/深拷贝坐标', () => {
+  const document = makeDocument(
+    [
+      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [3, 4, 0] },
+      {
+        kind: 'polyline',
+        id: 'cv-2',
+        layerId: 'ly-1',
+        points: [
+          [0, 0, 0],
+          [1, 0, 0],
+        ],
+        closed: false,
+      },
+    ],
+    { counters: { point: 0, curve: 2, surface: 0, mesh: 0, layer: 1 } },
+  )
+  const collected = collectClipboard(document, ['cv-1', 'cv-2'])
+  assert.equal(collected.ok, true)
+  assert.deepEqual(collected.payload.objects.map((object) => object.id), ['cv-1', 'cv-2'])
+
+  const remapped = remapClipboard(
+    collected.payload,
+    { point: 0, curve: 2, surface: 0, mesh: 0 },
+    [LAYER],
+    'ly-1',
+  )
+  assert.equal(remapped.ok, true)
+  assert.deepEqual(remapped.objects.map((object) => object.id), ['cv-3', 'cv-4'])
+  const line = remapped.objects.find((object) => object.kind === 'line')
+  assert.ok(line !== undefined)
+  assert.deepEqual(line.start, [0, 0, 0])
+  assert.deepEqual(line.end, [3, 4, 0])
+  // 深拷贝：改粘贴结果不影响快照。
+  if (Array.isArray(line.start)) line.start[0] = 99
+  const snapshotLine = collected.payload.objects.find((object) => object.kind === 'line')
+  assert.deepEqual(snapshotLine.start, [0, 0, 0])
+})

@@ -700,7 +700,7 @@ test('create_point：一次 createBatch，返回新 id 摘要（不带整份文�
   assert.equal(Object.hasOwn(result.value, 'document'), false)
 })
 
-test('create_line（坐标）：一条批量建两个端点 + 线，线引用试算的端点 id', async () => {
+test('create_line（坐标）：直接以坐标建线，不创建端点 point', async () => {
   const session = createMockSession({ document: makeDocument() })
   const { byName } = table({ session })
   const result = await call(byName, 'cad.create_line', {
@@ -708,18 +708,14 @@ test('create_line（坐标）：一条批量建两个端点 + 线，线引用试
     end: [3, 4, 0],
   })
   assert.equal(result.ok, true)
-  assert.equal(session.calls.length, 1)
-  const batch = session.calls[0]
-  assert.equal(batch.method, 'createBatch')
-  assert.deepEqual(batch.payloads, [
-    { kind: 'point', point: [0, 0, 0] },
-    { kind: 'point', point: [3, 4, 0] },
-    { kind: 'line', start: 'pt-1', end: 'pt-2' },
+  assert.deepEqual(session.calls, [
+    { method: 'create', payload: { kind: 'line', start: [0, 0, 0], end: [3, 4, 0] } },
   ])
-  assert.deepEqual(result.value.ids, ['pt-1', 'pt-2', 'cv-1'])
+  assert.deepEqual(result.value.ids, ['cv-1'])
+  assert.equal(result.value.created, 1)
 })
 
-test('create_line（点 id）：只建线，引用已有点', async () => {
+test('create_line（点 id）：客户端把点 id 解析成坐标后只建线', async () => {
   const document = makeDocument(
     [
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
@@ -732,12 +728,12 @@ test('create_line（点 id）：只建线，引用已有点', async () => {
   const result = await call(byName, 'cad.create_line', { start: 'pt-1', end: 'pt-2' })
   assert.equal(result.ok, true)
   assert.deepEqual(session.calls, [
-    { method: 'create', payload: { kind: 'line', start: 'pt-1', end: 'pt-2' } },
+    { method: 'create', payload: { kind: 'line', start: [0, 0, 0], end: [1, 0, 0] } },
   ])
   assert.deepEqual(result.value.ids, ['cv-1'])
 })
 
-test('create_circle：自动建圆心点 + 圆，normal 缺省 [0,0,1]', async () => {
+test('create_circle：圆心坐标直接写进圆，normal 缺省 [0,0,1]', async () => {
   const session = createMockSession()
   const { byName } = table({ session })
   const result = await call(byName, 'cad.create_circle', {
@@ -745,14 +741,16 @@ test('create_circle：自动建圆心点 + 圆，normal 缺省 [0,0,1]', async (
     radius: 2,
   })
   assert.equal(result.ok, true)
-  assert.deepEqual(session.calls[0].payloads, [
-    { kind: 'point', point: [10, 0, 0] },
-    { kind: 'circle', center: 'pt-1', normal: [0, 0, 1], radius: 2 },
+  assert.deepEqual(session.calls, [
+    {
+      method: 'create',
+      payload: { kind: 'circle', center: [10, 0, 0], normal: [0, 0, 1], radius: 2 },
+    },
   ])
-  assert.deepEqual(result.value.ids, ['pt-1', 'pt-2', 'cv-1'])
+  assert.deepEqual(result.value.ids, ['cv-1'])
 })
 
-test('create_spline：拟合点坐标全部变成点，再引用它们建样条', async () => {
+test('create_spline：拟合点坐标直接写进样条，不创建控制点', async () => {
   const session = createMockSession()
   const { byName } = table({ session })
   const result = await call(byName, 'cad.create_spline', {
@@ -764,11 +762,19 @@ test('create_spline：拟合点坐标全部变成点，再引用它们建样条'
     closed: true,
   })
   assert.equal(result.ok, true)
-  assert.deepEqual(session.calls[0].payloads, [
-    { kind: 'point', point: [0, 0, 0] },
-    { kind: 'point', point: [1, 1, 0] },
-    { kind: 'point', point: [2, 0, 0] },
-    { kind: 'spline', fitPoints: ['pt-1', 'pt-2', 'pt-3'], closed: true },
+  assert.deepEqual(session.calls, [
+    {
+      method: 'create',
+      payload: {
+        kind: 'spline',
+        fitPoints: [
+          [0, 0, 0],
+          [1, 1, 0],
+          [2, 0, 0],
+        ],
+        closed: true,
+      },
+    },
   ])
 })
 
@@ -963,8 +969,8 @@ test('layerId：只能点名当前图层；不存在/非当前层给可操作错
 
 test('服务端失败：原文透传（不包装成“操作失败”）', async () => {
   const session = createMockSession()
-  session.createBatch = async (payloads) => {
-    session.calls.push({ method: 'createBatch', payloads })
+  session.create = async (payload) => {
+    session.calls.push({ method: 'create', payload })
     return { ok: false, code: 'geo-invalid-document', message: '线端点重合，不能创建直线。' }
   }
   const { byName } = table({ session })
@@ -1003,7 +1009,7 @@ function createMockCurveSession({ projection, intersections, failWith } = {}) {
   }
 }
 
-test('create_arc（坐标）：一条批量建三个点 + 弧，弧引用批内试算 id', async () => {
+test('create_arc（坐标）：三点坐标直接写进弧，不创建点', async () => {
   const session = createMockSession({
     createBatchIds: ['pt-1', 'pt-2', 'pt-3', 'cv-1'],
   })
@@ -1016,16 +1022,16 @@ test('create_arc（坐标）：一条批量建三个点 + 弧，弧引用批内�
   assert.equal(result.ok, true)
   assert.deepEqual(session.calls, [
     {
-      method: 'createBatch',
-      payloads: [
-        { kind: 'point', point: [0, 0, 0] },
-        { kind: 'point', point: [1, 1, 0] },
-        { kind: 'point', point: [2, 0, 0] },
-        { kind: 'arc', start: 'pt-1', through: 'pt-2', end: 'pt-3' },
-      ],
+      method: 'create',
+      payload: {
+        kind: 'arc',
+        start: [0, 0, 0],
+        through: [1, 1, 0],
+        end: [2, 0, 0],
+      },
     },
   ])
-  assert.deepEqual(result.value.ids, ['pt-1', 'pt-2', 'pt-3', 'cv-1'])
+  assert.deepEqual(result.value.ids, ['cv-1'])
 })
 
 test('create_arc（点 id）：只建弧；混合坐标/id 直接拒绝', async () => {
@@ -1044,7 +1050,12 @@ test('create_arc（点 id）：只建弧；混合坐标/id 直接拒绝', async 
   assert.deepEqual(session.calls, [
     {
       method: 'create',
-      payload: { kind: 'arc', start: 'pt-1', through: 'pt-2', end: 'pt-3' },
+      payload: {
+        kind: 'arc',
+        start: [0, 0, 0],
+        through: [1, 1, 0],
+        end: [2, 0, 0],
+      },
     },
   ])
 
@@ -1065,7 +1076,7 @@ test('create_arc（点 id）：只建弧；混合坐标/id 直接拒绝', async 
   assert.match(missing.error, /pt-9/)
 })
 
-test('create_ellipse（坐标）：自动建中心点；rotation 度 → 弧度', async () => {
+test('create_ellipse（坐标）：中心坐标直接写进椭圆；rotation 度 → 弧度', async () => {
   const session = createMockSession({ createBatchIds: ['pt-1', 'cv-1'] })
   const { byName } = table({ session })
   const result = await call(byName, 'cad.create_ellipse', {
@@ -1075,15 +1086,17 @@ test('create_ellipse（坐标）：自动建中心点；rotation 度 → 弧度'
     rotation: 90,
   })
   assert.equal(result.ok, true)
-  assert.deepEqual(session.calls[0].payloads, [
-    { kind: 'point', point: [5, 0, 0] },
+  assert.deepEqual(session.calls, [
     {
-      kind: 'ellipse',
-      center: 'pt-1',
-      normal: [0, 0, 1],
-      majorRadius: 3,
-      minorRadius: 1,
-      rotation: Math.PI / 2,
+      method: 'create',
+      payload: {
+        kind: 'ellipse',
+        center: [5, 0, 0],
+        normal: [0, 0, 1],
+        majorRadius: 3,
+        minorRadius: 1,
+        rotation: Math.PI / 2,
+      },
     },
   ])
 })
@@ -1104,7 +1117,7 @@ test('create_ellipse（点 id）：只建椭圆；长短轴写反/零法向/负�
       method: 'create',
       payload: {
         kind: 'ellipse',
-        center: 'pt-9',
+        center: [0, 0, 0],
         normal: [0, 0, 1],
         majorRadius: 2,
         minorRadius: 2,
@@ -1267,7 +1280,17 @@ test('join_curves：先建 polyline 再删源线，同一脚本事务（一条 u
       actions: [
         {
           op: 'create',
-          objects: [{ kind: 'polyline', points: ['pt-1', 'pt-2', 'pt-3'], closed: false }],
+          objects: [
+            {
+              kind: 'polyline',
+              points: [
+                [0, 0, 0],
+                [1, 0, 0],
+                [2, 0, 0],
+              ],
+              closed: false,
+            },
+          ],
         },
         { op: 'delete', ids: ['cv-1', 'cv-2'] },
       ],

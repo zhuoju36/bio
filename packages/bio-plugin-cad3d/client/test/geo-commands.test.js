@@ -2219,7 +2219,17 @@ test('连接事务：先 create polyline 再 delete 源线，一条 undo 的动�
   assert.deepEqual(built.actions, [
     {
       op: 'create',
-      objects: [{ kind: 'polyline', points: ['pt-1', 'pt-2', 'pt-3'], closed: false }],
+      objects: [
+        {
+          kind: 'polyline',
+          points: [
+            [0, 0, 0],
+            [5, 0, 0],
+            [5, 5, 0],
+          ],
+          closed: false,
+        },
+      ],
     },
     { op: 'delete', ids: ['ln-1', 'ln-2'] },
   ])
@@ -2241,7 +2251,10 @@ test('连接事务：先 create polyline 再 delete 源线，一条 undo 的动�
   // 失败输入：无效 joined / 少于 2 条源对象 / 点不足，一律不返回动作。
   assert.equal(buildJoinScriptActions({ ok: false }, ['ln-1', 'ln-2']).ok, false)
   assert.equal(buildJoinScriptActions(joined, ['ln-1']).ok, false)
-  assert.equal(buildJoinScriptActions({ ok: true, pointIds: ['pt-1', 'pt-2'] }, ['a', 'b']).ok, false)
+  assert.equal(
+    buildJoinScriptActions({ ok: true, points: [[0, 0, 0], [1, 0, 0]] }, ['a', 'b']).ok,
+    false,
+  )
 })
 
 test('投影/连接命令：启用条件与注入动作一致（不弹对话框）', async () => {
