@@ -1,0 +1,450 @@
+/**
+ * 三维 CAD 的 **Ribbon 布局**（P213）：标签页 / 分组 / 组内顺序的**唯一权威**。
+ *
+ * 为什么把布局从各命令表里抽出来：
+ *
+ *  - 命令表（`commands.js` / `geo-*-commands.js`）关心的是"这条命令做什么、
+ *    什么时候能点"，它们最初都挂在「建模 → 几何」一页里，布局只是顺带的字段；
+ *  - 页面重排一次就要改十几个文件里的 `tab`/`group`/`order`，而且没有任何
+ *    地方能回答"一张表里到底有多少条命令、每条在哪一页"——漏一条、重复一条
+ *    都不会被立刻发现。
+ *
+ * 所以这里用一张**声明式**表描述整个 CAD 功能区（117 条命令 = 114 条 CAD 命令
+ * + 3 条宿主命令），`index.js` 在注册前用 {@link applyCadRibbonLayout} 覆盖
+ * 命令描述符上的布局字段。命令对象本身（enabled / run / hint）不变，旧命令表
+ * 的单测也就不受布局调整影响。
+ *
+ * **不变量**（`test/ribbon-layout.test.js` 钉住）：
+ *  1. 117 条命令 id 全局唯一，每条只属于一个组；
+ *  2. 页签顺序固定：文件 → 编辑 → 视图 → 曲线 → 曲面 → 实体 → 网格 →
+ *     注释 → 变换 → 工具；
+ *  3. 组标题/组顺序按产品定义；组内顺序尽量沿用命令表原有 order。
+ *
+ * 宿主命令（`bio.*`）由 `examples/bio-demo-web/public/app.js` 注册，不经过
+ * CAD 插件；它们列在这里是为了让"117"这个总数可核对，`host: true` 的条目
+ * 只参与校验，不会被 {@link applyCadRibbonLayout} 覆盖。
+ */
+
+/**
+ * 新页签（平台自带 文件/视图/工具，其余由 CAD 插件注册）。
+ *
+ * `order` 与 `bio-ui` 平台页签的 order 一起决定显示顺序：
+ * 文件(10) → 编辑(15) → 视图(80) → 曲线(85) → 曲面(86) → 实体(87) →
+ * 网格(88) → 注释(89) → 变换(90) → 工具(1000)。数值留出空隙，以后插入
+ * 新页签不必重排既有页签。
+ *
+ * 「注释」没有命令：`empty` 声明空态，面板显示说明而不是一排灰色假按钮。
+ * 这也是`bio-ui` 空态能力（`RibbonTabSpec.empty`）在 CAD 侧的唯一用法。
+ */
+export const CAD_RIBBON_TABS = [
+  { id: 'edit', title: '编辑', order: 15 },
+  { id: 'curve', title: '曲线', order: 85 },
+  { id: 'surface', title: '曲面', order: 86 },
+  { id: 'solid', title: '实体', order: 87 },
+  { id: 'mesh', title: '网格', order: 88 },
+  {
+    id: 'annotate',
+    title: '注释',
+    order: 89,
+    empty: {
+      title: '暂无标注命令',
+      hint: '标注功能待接入：尺寸 / 文字 / 引线 / 标高 / 剖切符号 / 测量',
+    },
+  },
+  { id: 'transform', title: '变换', order: 90 },
+]
+
+/**
+ * 布局表：按**页签 → 组 → 命令**的阅读顺序声明，`order` 在组内递增。
+ *
+ * 组顺序由 `bio-ui` 的"组内最小 order"决定，因此每组给一个 100 起步的
+ * 基址、组内每命令 +10，就能同时表达"组顺序"和"组内顺序"。
+ * 文件页与宿主共用组：`file` 组的「新建」是宿主命令（order 5），
+ * `system` 组是宿主的两条系统命令（order 90/100），这里只列 CAD 命令。
+ */
+const LAYOUT = [
+  /* ── 文件 ─────────────────────────────────────────────────── */
+  {
+    tab: 'file',
+    group: 'file',
+    groupLabel: '文件',
+    // 与宿主「新建」(order 5) 同组：CAD 的新建/打开/保存排在它后面。
+    base: 0,
+    commands: ['cad3d.geo.new', 'cad3d.geo.open', 'cad3d.geo.save'],
+  },
+  {
+    tab: 'file',
+    group: 'cad3d-exchange',
+    groupLabel: '三维交换',
+    // 宿主「系统」组固定 order 90/100，所以交换组必须落在 90 之前。
+    base: 40,
+    commands: [
+      'cad3d.import.step',
+      'cad3d.export.step',
+      'cad3d.geo.import-3dm',
+      'cad3d.geo.export-3dm',
+    ],
+  },
+
+  /* ── 编辑 ─────────────────────────────────────────────────── */
+  {
+    tab: 'edit',
+    group: 'cad3d-select',
+    groupLabel: '选择',
+    commands: [
+      'cad3d.edit.select-all',
+      'cad3d.edit.select-invert',
+      'cad3d.edit.select-none',
+      'cad3d.select.filter',
+      'cad3d.select.by-layer',
+      'cad3d.select.by-type',
+      'cad3d.select.subobject',
+    ],
+  },
+  {
+    tab: 'edit',
+    group: 'cad3d-clipboard',
+    groupLabel: '剪贴板',
+    commands: [
+      'cad3d.edit.copy-clipboard',
+      'cad3d.edit.cut-clipboard',
+      'cad3d.edit.paste-clipboard',
+      'cad3d.edit.clipboard-clear',
+    ],
+  },
+  {
+    tab: 'edit',
+    group: 'cad3d-modify',
+    groupLabel: '修改',
+    commands: [
+      'cad3d.geo.delete',
+      'cad3d.edit.hide',
+      'cad3d.edit.isolate',
+      'cad3d.edit.show-all',
+      'cad3d.edit.show-selected',
+    ],
+  },
+  {
+    tab: 'edit',
+    group: 'cad3d-group',
+    groupLabel: '编组',
+    commands: ['cad3d.edit.group', 'cad3d.edit.ungroup', 'cad3d.edit.select-group'],
+  },
+  {
+    tab: 'edit',
+    group: 'cad3d-history',
+    groupLabel: '历史',
+    commands: ['cad3d.geo.undo', 'cad3d.geo.redo'],
+  },
+  {
+    tab: 'edit',
+    group: 'cad3d-controlpoints',
+    groupLabel: '控制点',
+    commands: [
+      'cad3d.controlpoints.on',
+      'cad3d.controlpoints.off',
+      'cad3d.controlpoints.toggle',
+      'cad3d.controlpoints.insert',
+      'cad3d.controlpoints.delete',
+    ],
+  },
+  {
+    tab: 'edit',
+    group: 'cad3d-snap',
+    groupLabel: '捕捉',
+    commands: [
+      'cad3d.snap.toggle',
+      'cad3d.snap.settings',
+      'cad3d.snap.oneshot',
+      'cad3d.snap.grid',
+    ],
+  },
+  {
+    tab: 'edit',
+    group: 'cad3d-layer',
+    groupLabel: '图层',
+    commands: [
+      'cad3d.geo.layer-new',
+      'cad3d.geo.layer-rename',
+      'cad3d.geo.layer-color',
+      'cad3d.geo.layer-current',
+      'cad3d.geo.layer-delete',
+      'cad3d.geo.assign-layer',
+    ],
+  },
+
+  /* ── 视图 ─────────────────────────────────────────────────── */
+  {
+    tab: 'view',
+    group: 'cad3d-view',
+    groupLabel: '视图',
+    commands: [
+      'cad3d.view.zoom-extents',
+      'cad3d.view.fit',
+      'cad3d.view.top',
+      'cad3d.view.front',
+      'cad3d.view.right',
+    ],
+  },
+  {
+    tab: 'view',
+    group: 'cad3d-view-named',
+    groupLabel: '命名视图',
+    commands: ['cad3d.view.save', 'cad3d.view.manage', 'cad3d.view.list'],
+  },
+  {
+    tab: 'view',
+    group: 'cad3d-view-display',
+    groupLabel: '显示分析',
+    commands: ['cad3d.view.display', 'cad3d.view.section', 'cad3d.view.zebra'],
+  },
+  {
+    tab: 'view',
+    group: 'cad3d-cplane',
+    groupLabel: '工作平面',
+    commands: [
+      'cad3d.cplane.world',
+      'cad3d.cplane.top',
+      'cad3d.cplane.front',
+      'cad3d.cplane.right',
+      'cad3d.cplane.reset',
+      'cad3d.cplane.set',
+      'cad3d.cplane.save',
+      'cad3d.cplane.manage',
+      'cad3d.cplane.list',
+    ],
+  },
+
+  /* ── 曲线 ─────────────────────────────────────────────────── */
+  {
+    tab: 'curve',
+    group: 'cad3d-curve-create',
+    groupLabel: '创建',
+    commands: [
+      'cad3d.geo.point',
+      'cad3d.geo.line',
+      'cad3d.geo.polyline',
+      'cad3d.geo.circle',
+      'cad3d.geo.arc',
+      'cad3d.geo.ellipse',
+      'cad3d.geo.nurbs',
+      'cad3d.geo.spline',
+    ],
+  },
+  {
+    tab: 'curve',
+    group: 'cad3d-curve-edit',
+    groupLabel: '编辑',
+    commands: [
+      'cad3d.geo.curve-offset',
+      'cad3d.geo.curve-trim',
+      'cad3d.geo.curve-split',
+      'cad3d.geo.curve-intersect',
+      'cad3d.geo.join',
+      'cad3d.geo.project-to-curve',
+      'cad3d.geo.nurbs-weight',
+      'cad3d.geo.nurbs-info',
+    ],
+  },
+
+  /* ── 曲面 ─────────────────────────────────────────────────── */
+  {
+    tab: 'surface',
+    group: 'cad3d-surface-create',
+    groupLabel: '创建',
+    commands: [
+      'cad3d.geo.surface',
+      'cad3d.geo.extrude-surface',
+      'cad3d.geo.revolve-surface',
+      'cad3d.geo.loft-surface',
+      'cad3d.geo.sweep-surface',
+      'cad3d.geo.patch-surface',
+    ],
+  },
+  {
+    tab: 'surface',
+    group: 'cad3d-surface-edit',
+    groupLabel: '编辑',
+    commands: ['cad3d.surface.sew', 'cad3d.surface.trim'],
+  },
+
+  /* ── 实体 ─────────────────────────────────────────────────── */
+  {
+    tab: 'solid',
+    group: 'cad3d-solid-create',
+    groupLabel: '创建',
+    commands: ['cad3d.create.box', 'cad3d.create.cylinder'],
+  },
+  {
+    tab: 'solid',
+    group: 'cad3d-brep',
+    groupLabel: 'B-rep 编辑',
+    commands: [
+      'cad3d.brep.fillet',
+      'cad3d.brep.chamfer',
+      'cad3d.brep.shell',
+      'cad3d.brep.offset',
+      'cad3d.brep.thicken',
+      'cad3d.brep.section',
+    ],
+  },
+  {
+    tab: 'solid',
+    group: 'cad3d-brep-result',
+    groupLabel: '结果',
+    commands: ['cad3d.brep.toggle', 'cad3d.brep.clear'],
+  },
+  {
+    tab: 'solid',
+    group: 'cad3d-solid-cleanup',
+    groupLabel: '清理',
+    commands: ['cad3d.delete.all'],
+  },
+
+  /* ── 网格 ─────────────────────────────────────────────────── */
+  {
+    tab: 'mesh',
+    group: 'cad3d-mesh-exchange',
+    groupLabel: '交换',
+    commands: ['cad3d.geo.mesh-import', 'cad3d.geo.mesh-export'],
+  },
+  {
+    tab: 'mesh',
+    group: 'cad3d-mesh-edit',
+    groupLabel: '编辑',
+    commands: [
+      'cad3d.geo.mesh-boolean',
+      'cad3d.geo.mesh-simplify',
+      'cad3d.geo.mesh-remesh',
+      'cad3d.geo.mesh-repair',
+    ],
+  },
+  {
+    tab: 'mesh',
+    group: 'cad3d-mesh-inspect',
+    groupLabel: '查看',
+    commands: ['cad3d.geo.mesh-measure'],
+  },
+
+  /* ── 注释：空态页，没有命令（见 CAD_RIBBON_TABS 的 empty） ── */
+
+  /* ── 变换 ─────────────────────────────────────────────────── */
+  {
+    tab: 'transform',
+    group: 'cad3d-transform',
+    groupLabel: '变换',
+    commands: [
+      'cad3d.edit.move',
+      'cad3d.edit.rotate',
+      'cad3d.edit.scale',
+      'cad3d.edit.copy',
+    ],
+  },
+  {
+    tab: 'transform',
+    group: 'cad3d-mirror-array',
+    groupLabel: '镜像/阵列',
+    commands: ['cad3d.edit.mirror', 'cad3d.edit.array'],
+  },
+  {
+    tab: 'transform',
+    group: 'cad3d-point',
+    groupLabel: '点',
+    commands: ['cad3d.geo.move'],
+  },
+
+  /* ── 工具 ─────────────────────────────────────────────────── */
+  {
+    tab: 'tools',
+    group: 'cad3d-automation',
+    groupLabel: '自动化',
+    commands: ['cad3d.geo.script', 'cad3d.geo.ai-tools'],
+  },
+]
+
+/** 宿主（演示应用 `app.js`）注册的三条命令：只参与总量/归属校验。 */
+const HOST_COMMANDS = [
+  { id: 'bio.file.new-project', tab: 'file', group: 'file', groupLabel: '文件', order: 5 },
+  { id: 'bio.profile.switch', tab: 'file', group: 'system', groupLabel: '系统', order: 90 },
+  { id: 'bio.file.settings', tab: 'file', group: 'system', groupLabel: '系统', order: 100 },
+]
+
+/**
+ * 每条命令的布局：`id → { tab, group, groupLabel, order, host? }`。
+ *
+ * @type {Map<string, {tab:string, group:string, groupLabel:string, order:number, host?:boolean}>}
+ */
+export const RIBBON_LAYOUT = (() => {
+  const layout = new Map()
+  // 组基址默认按声明顺序递推（每组 100，组内 +10）：同一页里声明靠前的组
+  // 最小 order 更小，`bio-ui` 的 orderedGroups() 因此按声明顺序排列。
+  // 与宿主共用组/与宿主 order 相邻的页（文件页）用 `base` 显式给出基址。
+  LAYOUT.forEach((group, groupIndex) => {
+    const base = group.base ?? (groupIndex + 1) * 100
+    group.commands.forEach((id, index) => {
+      if (layout.has(id)) {
+        throw new Error(`Ribbon 布局重复声明命令：${id}`)
+      }
+      layout.set(id, {
+        tab: group.tab,
+        group: group.group,
+        groupLabel: group.groupLabel,
+        order: base + (index + 1) * 10,
+      })
+    })
+  })
+  for (const command of HOST_COMMANDS) {
+    layout.set(command.id, { ...command, host: true })
+  }
+  return layout
+})()
+
+/** 布局覆盖的命令总数（117 = 114 条 CAD + 3 条宿主）。 */
+export const RIBBON_COMMAND_COUNT = RIBBON_LAYOUT.size
+
+/**
+ * 把布局覆盖到命令描述符上，返回**新数组**（不修改入参）。
+ *
+ * 校验比覆盖更重要：漏一条、多一条、把宿主命令交给插件注册都会直接抛错，
+ * 让问题在单测/启动时暴露，而不是变成"某个按钮凭空消失"。
+ *
+ * @param {readonly object[]} commands 命令表（`id` 必填）
+ * @returns {object[]} 带 `tab`/`group`/`groupLabel`/`order` 的新描述符
+ */
+export function applyCadRibbonLayout(commands) {
+  if (!Array.isArray(commands)) {
+    throw new Error('Ribbon 布局：命令表必须是数组。')
+  }
+  const seen = new Set()
+  const mapped = commands.map((command) => {
+    const id = command?.id
+    if (typeof id !== 'string' || id === '') {
+      throw new Error('Ribbon 布局：命令缺少 id。')
+    }
+    const entry = RIBBON_LAYOUT.get(id)
+    if (entry === undefined) {
+      throw new Error(`Ribbon 布局缺少命令：${id}`)
+    }
+    if (entry.host === true) {
+      throw new Error(`宿主命令不能由 CAD 插件注册：${id}`)
+    }
+    if (seen.has(id)) {
+      throw new Error(`Ribbon 命令重复注册：${id}`)
+    }
+    seen.add(id)
+    return {
+      ...command,
+      tab: entry.tab,
+      group: entry.group,
+      groupLabel: entry.groupLabel,
+      order: entry.order,
+    }
+  })
+  for (const [id, entry] of RIBBON_LAYOUT) {
+    if (entry.host === true) continue
+    if (!seen.has(id)) {
+      throw new Error(`Ribbon 布局声明了命令但未注册：${id}`)
+    }
+  }
+  return mapped
+}

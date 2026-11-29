@@ -345,7 +345,13 @@ interface Harness {
 }
 
 interface HarnessOptions {
-  readonly tabs?: readonly { id: string; title: string }[]
+  readonly tabs?: readonly {
+    id: string
+    title: string
+    order?: number
+    keepEmpty?: boolean
+    empty?: { title?: string; hint?: string }
+  }[]
   readonly defaultTab?: string
   readonly collapsed?: boolean
   readonly brand?: { readonly label: string; readonly title?: string }
@@ -1011,6 +1017,87 @@ test('功能区：平台默认选项卡顺序 —— 指定（assign）在定义
   const assign = PLATFORM_RIBBON_TABS.find((tab) => tab.id === 'assign')
   const title = typeof assign?.title === 'function' ? assign.title() : assign?.title
   assert.equal(title, '指定')
+})
+
+test('功能区：平台页签 order 是固定槽位，插件页签插进空隙', () => {
+  // CAD 的「编辑」在 15、「曲线」85…「变换」90，平台槽位必须可预期，
+  // 否则插件页签会整体落到「工具」之后。
+  assert.deepEqual(
+    PLATFORM_RIBBON_TABS.map((tab) => [tab.id, tab.order]),
+    [
+      ['file', 10],
+      ['model', 20],
+      ['define', 30],
+      ['assign', 40],
+      ['load', 50],
+      ['analysis', 60],
+      ['result', 70],
+      ['view', 80],
+      ['tools', 1000],
+    ],
+  )
+})
+
+test('功能区：empty 页无命令也显示说明；keepEmpty 页不画空态', () => {
+  const harness = createHarness({
+    tabs: [
+      { id: 'file', title: '文件', order: 10 },
+      { id: 'view', title: '视图', order: 80 },
+      { id: 'tools', title: '工具', order: 1000, keepEmpty: true },
+    ],
+  })
+  const { root, ribbon } = harness
+  ribbon.registerCommand(
+    command({ id: 'host.file.open', tab: 'file', group: '文件', planned: '打开' }),
+  )
+  ribbon.registerCommand(
+    command({ id: 'cad.view.fit', tab: 'view', group: '视图', planned: '适应' }),
+  )
+  ribbon.registerTab({ id: 'edit', title: '编辑', order: 15 })
+  ribbon.registerCommand(
+    command({ id: 'cad.edit.undo', tab: 'edit', group: '历史', planned: '撤销' }),
+  )
+  ribbon.registerTab({ id: 'curve', title: '曲线', order: 85 })
+  ribbon.registerCommand(
+    command({ id: 'cad.curve.line', tab: 'curve', group: '创建', planned: '线' }),
+  )
+  // 注释：零命令 + empty：页签保留，面板是说明而不是禁用假按钮。
+  ribbon.registerTab({
+    id: 'annotate',
+    title: '注释',
+    order: 89,
+    empty: {
+      title: '暂无标注命令',
+      hint: '标注功能待接入：尺寸 / 文字 / 引线 / 标高 / 剖切符号 / 测量',
+    },
+  })
+
+  assert.deepEqual(
+    byClass(root, 'bio-shell-ribbon-tab').map((element) => element.dataset['tab']),
+    ['file', 'edit', 'view', 'curve', 'annotate', 'tools'],
+    '插件 order 决定页签插在平台槽位的哪个空隙',
+  )
+
+  const annotate = tabPanel(root, 'annotate')
+  assert.equal(byClass(annotate, 'bio-shell-ribbon-button').length, 0, '空态页不能有假按钮')
+  const empty = byClassOne(annotate, 'bio-shell-ribbon-empty')
+  assert.ok(empty !== undefined, '空态页要渲染说明节点')
+  assert.equal(empty.dataset['tab'], 'annotate')
+  assert.equal(empty.getAttribute('role'), 'note')
+  assert.equal(
+    byClassOne(empty, 'bio-shell-ribbon-empty-title')?.textContent,
+    '暂无标注命令',
+  )
+  assert.match(
+    byClassOne(empty, 'bio-shell-ribbon-empty-hint')?.textContent ?? '',
+    /标注功能待接入：尺寸 \/ 文字 \/ 引线/,
+  )
+
+  // 只声明 keepEmpty 的工具页仍是"空面板"，说明文字只属于声明了 empty 的页。
+  assert.equal(
+    byClassOne(tabPanel(root, 'tools'), 'bio-shell-ribbon-empty'),
+    undefined,
+  )
 })
 
 test('功能区：「文件」永远排第一，插件用更小的 order 也不能插到它前面', () => {
