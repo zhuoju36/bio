@@ -1759,3 +1759,34 @@ test('v4 曲面：曲线引用解析、绘制数据、signature 随曲线变化�
   assert.deepEqual(summary.bounds, { min: [0, 0, 0], max: [4, 2, 0] })
   assert.equal(describeObject(document, 'sf-3').profileCount, 4)
 })
+
+test('网格统计（P240）：边/边界边/非流形边/表面积进入面板摘要', () => {
+  const unitCube = meshStatsOf(makeMeshDef())
+  assert.equal(unitCube.edgeCount, 18)
+  assert.equal(unitCube.boundaryEdgeCount, 0)
+  assert.equal(unitCube.nonManifoldEdgeCount, 0)
+  assert.ok(Math.abs(unitCube.area - 6) < 1e-6, '单位立方体表面积 6 m²')
+
+  // 开口四边形：5 条边、4 条边界边；面积 = 单位正方形 1 m²。
+  const quad = {
+    kind: 'mesh',
+    id: 'ms-2',
+    layerId: 'ly-1',
+    ...encodeMeshGeometry(
+      Float32Array.from([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]),
+      Uint32Array.from([0, 1, 2, 0, 2, 3]),
+    ),
+  }
+  const quadStats = meshStatsOf(quad)
+  assert.equal(quadStats.edgeCount, 5)
+  assert.equal(quadStats.boundaryEdgeCount, 4)
+  assert.equal(quadStats.nonManifoldEdgeCount, 0)
+  assert.ok(Math.abs(quadStats.area - 1) < 1e-6)
+
+  const summary = describeObject(makeMeshDocument([makeMeshDef()]), 'ms-1')
+  assert.equal(summary.edgeCount, 18)
+  assert.equal(summary.boundaryEdgeCount, 0)
+  assert.equal(summary.nonManifoldEdgeCount, 0)
+  assert.ok(Math.abs(summary.meshArea - 6) < 1e-6)
+  assert.equal(summary.kindLabel, '网格')
+})

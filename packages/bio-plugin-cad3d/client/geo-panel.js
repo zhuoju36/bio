@@ -213,6 +213,20 @@ export const GEO_PANEL_STYLES = `
   margin: 0;
   overflow-wrap: anywhere;
 }
+/* P240：可点击的统计值（边界边/非流形边 → 视口高亮）。只在真的有边时给动作样式。 */
+.bio-geo-props-list dd.is-action {
+  cursor: pointer;
+  color: var(--bio-accent-text);
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+.bio-geo-props-list dd.is-action:hover {
+  text-decoration-style: solid;
+}
+.bio-geo-props-list dd.is-action:focus-visible {
+  outline: 1px solid var(--bio-accent);
+  outline-offset: 1px;
+}
 .bio-geo-props-hint {
   margin: 0;
   color: var(--bio-muted);
@@ -392,7 +406,7 @@ function surfaceAreaText(summary) {
   return '未就绪'
 }
 
-function appendProps(doc, root, summary) {
+function appendProps(doc, root, summary, options = {}) {
   const title = doc.createElement('p')
   title.className = 'bio-geo-props-title'
   setText(title, '选中对象')
@@ -400,11 +414,32 @@ function appendProps(doc, root, summary) {
 
   const list = doc.createElement('dl')
   list.className = 'bio-geo-props-list'
-  const add = (key, value) => {
+  /**
+   * 一行属性。`kind`/`count`/`onClick` 只给 P240 的网格统计用：
+   * 有内容的计数行渲染成可点击值（键盘 Enter/Space 同效），点击后由 index
+   * 让视口高亮对应边；0 条时保留纯文本与解释 title，不给假按钮。
+   */
+  const add = (key, value, options = {}) => {
     const dt = doc.createElement('dt')
     setText(dt, key)
     const dd = doc.createElement('dd')
     setText(dd, value)
+    if (typeof options.role === 'string' && options.role !== '') {
+      dd.setAttribute('data-role', options.role)
+    }
+    if (Number.isFinite(options.count)) dd.setAttribute('data-count', String(options.count))
+    if (typeof options.title === 'string' && options.title !== '') dd.title = options.title
+    if (typeof options.onClick === 'function') {
+      dd.classList.add('is-action')
+      dd.setAttribute('role', 'button')
+      dd.tabIndex = 0
+      dd.addEventListener('click', () => options.onClick())
+      dd.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return
+        event.preventDefault()
+        options.onClick()
+      })
+    }
     list.append(dt, dd)
   }
 
@@ -516,10 +551,39 @@ function appendProps(doc, root, summary) {
     // 采样近似值：精确长度以内核 offsetGeoCurve 的 B-Rep 结果为准。
     add('长度（近似）', summary.length === undefined ? '—' : formatLength(summary.length))
   } else if (summary.kind === 'mesh') {
-    // 顶点/三角/体积是文档自带的离散值；体积优先内核 measure（同值），
-    // 未测量时用客户端 meshVolume 兜底，避免属性区一片「—」。
+    // 顶点/边/三角/边界边/非流形边是文档几何的离散统计（P240）；体积/面积
+    // 优先内核 measure（同口径），未测量时用客户端离散值兜底，避免一片「—」。
     add('顶点', `${summary.vertexCount ?? 0} 个`)
+    add('边', `${summary.edgeCount ?? 0} 条`)
     add('三角', `${summary.triangleCount ?? 0} 个`)
+    const boundaryCount = Number.isFinite(summary.boundaryEdgeCount)
+      ? summary.boundaryEdgeCount
+      : 0
+    add('边界边', `${boundaryCount} 条`, {
+      role: 'mesh-boundary-edges',
+      count: boundaryCount,
+      title:
+        boundaryCount > 0
+          ? '单击在视口高亮全部边界边（只高亮，不改几何）'
+          : '没有边界边（每条边都恰好被 2 个三角形使用）',
+      ...(boundaryCount > 0 && typeof options.onMeshEdgeHighlight === 'function'
+        ? { onClick: () => options.onMeshEdgeHighlight(summary.id, 'boundary') }
+        : {}),
+    })
+    const nonManifoldCount = Number.isFinite(summary.nonManifoldEdgeCount)
+      ? summary.nonManifoldEdgeCount
+      : 0
+    add('非流形边', `${nonManifoldCount} 条`, {
+      role: 'mesh-non-manifold-edges',
+      count: nonManifoldCount,
+      title:
+        nonManifoldCount > 0
+          ? '单击在视口高亮全部非流形边（被 3 个及以上三角形使用）'
+          : '没有非流形边',
+      ...(nonManifoldCount > 0 && typeof options.onMeshEdgeHighlight === 'function'
+        ? { onClick: () => options.onMeshEdgeHighlight(summary.id, 'nonManifold') }
+        : {}),
+    })
     add('体积', summary.volume === undefined ? '—' : formatVolume(summary.volume))
     const bounds = summary.kernelBounds ?? summary.meshBounds
     if (
@@ -531,9 +595,25 @@ function appendProps(doc, root, summary) {
     } else {
       add('包围盒', '—')
     }
-    // 内核测量未就绪时如实显示「—」，不拿客户端近似值冒充内核面积/流形。
-    add('面积', Number.isFinite(summary.kernelArea) ? formatArea(summary.kernelArea) : '—')
-    add('流形', typeof summary.manifold === 'boolean' ? (summary.manifold ? '是' : '否') : '—')
+    const area = Number.isFinite(summary.kernelArea)
+      ? summary.kernelArea
+      : Number.isFinite(summary.meshArea)
+        ? summary.meshArea
+        : undefined
+    add('面积', area === undefined ? '—' : formatArea(area))
+    // 流形优先用内核判定；内核未测量时用客户端边界边/非流形边推导（不冒充内核）。
+    const manifold =
+      typeof summary.manifold === 'boolean'
+        ? summary.manifold
+          ? '是'
+          : '否'
+        : Number.isFinite(summary.boundaryEdgeCount) &&
+            Number.isFinite(summary.nonManifoldEdgeCount)
+          ? boundaryCount === 0 && nonManifoldCount === 0
+            ? '是（客户端）'
+            : '否（客户端）'
+          : '—'
+    add('流形', manifold)
     if (typeof summary.meshId === 'string') add('内核网格', summary.meshId)
     if (typeof summary.meshError === 'string') add('内核错误', summary.meshError)
   } else if (summary.kind === 'planar-surface') {
@@ -860,7 +940,8 @@ export function createGeoObjectsPanel(session, options = {}) {
       const subObjectChip = doc.createElement('span')
       subObjectChip.className = 'bio-geo-panel-state-chip'
       subObjectChip.setAttribute('data-role', 'geo-subobject')
-      subObjectChip.title = '子对象模式：单击网格面高亮该面，再点同一面取消，Esc 清空'
+      subObjectChip.title =
+        '子对象模式（顶点/边/面）：单击网格高亮子对象，Ctrl/⌘ 切换、Shift 追加，Esc 清空'
       // 控制点模式（阶段 A）常驻一行：开关是功能区命令，这里只读摘要。
       const controlPointChip = doc.createElement('span')
       controlPointChip.className = 'bio-geo-panel-state-chip'
@@ -884,11 +965,13 @@ export function createGeoObjectsPanel(session, options = {}) {
           typeof visibility?.text === 'function' ? visibility.text(document) : '可见：全部'
         setText(visibilityChip, visibilityText)
         visibilityChip.classList.toggle('is-active', visibilityText.startsWith('隔离'))
-        const subState = subSelection?.get?.() ?? { mode: false, selection: null }
+        const subState =
+          subSelection?.snapshot?.() ?? subSelection?.get?.() ?? { mode: false, selection: null }
         setText(subObjectChip, formatSubSelectionState(subState))
         subObjectChip.classList.toggle(
           'is-active',
-          subState?.mode === true && subState?.selection !== null,
+          subState?.mode === true &&
+            (subState?.selections?.length > 0 || subState?.selection !== null),
         )
         // 控制点（阶段 A）：模式 + 对象/组/点计数 + 能否增删（原因进 title/属性区）。
         const enabled = controlPoints?.get?.()?.enabled === true
@@ -1016,7 +1099,10 @@ export function createGeoObjectsPanel(session, options = {}) {
         if (summary === null) {
           appendPropsHint(doc, props)
         } else {
-          appendProps(doc, props, summary)
+          appendProps(doc, props, summary, {
+            onMeshEdgeHighlight: (objectId, kind) =>
+              runAction('meshEdgeHighlight', objectId, kind),
+          })
           appendAnnotationAction(summary)
         }
         appendMeasurementSection()
