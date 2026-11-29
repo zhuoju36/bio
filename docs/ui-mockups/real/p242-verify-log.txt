@@ -1,0 +1,89 @@
+演示服务 PID=4027573（端口 5298，数据 /tmp/p242-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5298
+PASS 演示服务就绪（arch-scheme）
+PASS API 创建 3 个点：200
+PASS 夹具点 id 数量 3：["pt-1","pt-2","pt-3"]
+PASS API 创建直线（Move 的非法类型夹具）：200 {"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 创建圆：200
+PASS 夹具对象数 5：5
+PASS 验收起点：无选择
+PASS 功能区有「删除」按钮：cad3d.geo.delete
+PASS 无选择时「删除」不禁用：false
+PASS 功能区有「隐藏」按钮：cad3d.edit.hide
+PASS 无选择时「隐藏」不禁用：false
+PASS 功能区有「移动点」按钮：cad3d.geo.move
+PASS 无选择时「移动点」不禁用：false
+PASS 会话命令 id = 删除：cad3d.geo.delete
+PASS 会话 stage = awaitSelection：awaitSelection
+PASS 进入选择时没有候选
+PASS prompt 说明要选择几何对象：删除：请选择几何对象（至少 1 个，已选 0 个）— 点选/框选，Shift 加选、Ctrl 减选；Enter 完成，Esc 取消
+PASS P235 prompt API 显示选择操作说明：删除：请选择几何对象（至少 1 个，已选 0 个）— 点选/框选，Shift 加选、Ctrl 减选；Enter 完成，Esc 取消
+PASS 提示行提供「完成 / 取消」可点击选项：["完成 Enter","取消 Esc"]
+PASS 进入选择阶段不写文档：3 vs 3
+PASS 点选加入第 1 个点：["pt-1"]
+PASS Shift 点选加选第 2 个点：["pt-1","pt-2"]
+PASS Ctrl 点选减掉第 2 个点：["pt-1"]
+PASS 点选阶段不写文档
+截图 /tmp/p242-01-delete-await-selection.png
+PASS 空白点击清空候选但仍在选择阶段
+PASS 空白点击不结束选择阶段
+PASS 真实鼠标框选选中 2 个点：["pt-1","pt-2"]
+PASS Enter 完成删除 2 个对象
+PASS 完成后退出选择阶段
+PASS 删除 2 个对象只占 1 条 undo：4
+PASS 完成后清掉选择提示
+PASS 一条 undo 恢复删除的 2 个对象
+PASS 预选满足时不再进入选择阶段
+PASS 预选删除同样只占 1 条 undo
+PASS 移动点 selection 元数据 = 恰 1 个点：{"label":"点","max":1}
+PASS 点到直线仍留在选择阶段
+PASS 非法类型不进入候选：[]
+PASS 提示「直线不是点」并要求重选：选中的 cv-1 是直线，不是点；请重新选择点。
+截图 /tmp/p242-02-move-invalid-type.png
+PASS Enter 时选择仍非法 → 留在选择阶段：{"active":true,"error":"请选择点。"}
+PASS 非法 Enter 零写入
+PASS 重选到点对象：["pt-3"]
+PASS 重选成功后清掉错误提示
+PASS Enter 完成选择后打开原有「移动点」对话框
+PASS 打开对话框前已退出选择阶段
+PASS 移动点 = 一条 undo
+PASS 预选点执行移动点不进入选择阶段
+PASS 取消移动对话框零写入
+PASS 保留预选对象作为候选
+PASS 进入时直接说明预选类型非法：选中的 cv-1 是直线，不是点；请重新选择点。
+PASS 预选非法时 Enter 仍留在选择阶段
+PASS dock 输入 x 取消选择
+PASS Esc/取消恢复进入前的选择
+PASS 会话命令 id = 隐藏
+PASS 隐藏前没有对象级隐藏
+PASS 隐藏选择阶段框选 2 个点：["pt-1","pt-2"]
+PASS 第 1 个点对象级 visible=false
+PASS 隐藏 2 个对象只占 1 条 undo
+PASS 预选满足时隐藏不再进入选择阶段
+PASS 预选隐藏 = 一条 undo
+PASS Esc 前已有候选
+PASS 视口焦点 Esc 退出选择阶段
+PASS 视口焦点 Esc 零写入（对象数不变）
+PASS 视口焦点 Esc 不产生 undo
+PASS 视口焦点 Esc 恢复进入前的空选择
+PASS Esc 后清掉选择提示
+PASS dock 焦点 Esc 退出选择阶段
+PASS dock 焦点 Esc 零写入
+PASS dock 焦点 Esc 不产生 undo
+PASS 命令行 d 可执行：{"ok":true,"output":"删除：请选择几何对象（至少 1 个，已选 0 个）— 点选/框选，Shift 加选、Ctrl 减选；Enter 完成，Esc 取消","close":false,"executed":true}
+PASS 命令行 d 解析到删除命令
+PASS 选择阶段输入 x 取消
+PASS 取消后退出选择阶段
+截图 /tmp/p242-03-hide-box-done.png
+截图 /tmp/p242-04-final.png
+PASS 0 pageerror
+PASS 0 非预期 console error
+PASS 0 原生 dialog
+PASS 整轮验收文档对象数回到夹具值
+
+断言：76/76 通过
+
+# P242 验收日志（命令选择双模式 C0 / awaitSelection）
+- 时间：2026-11-29T17:21:29.437Z
+- 端口：5298（BIO_PROFILE=arch-scheme）
+- 结论：PASS（76/76，失败 0）
