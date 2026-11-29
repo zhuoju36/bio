@@ -38,6 +38,7 @@ import type { UiPrimitives } from './primitives.ts'
 import type { MessageDialogApi } from './message-dialogs.ts'
 import type { ShellLayoutStore } from './layout.ts'
 import type { Ribbon, RibbonCommand, RibbonTabSpec } from './ribbon.ts'
+import type { ThemeService, ThemeStore } from './theme.ts'
 
 /**
  * 面板可以放进哪个槽位。
@@ -303,6 +304,20 @@ export interface ShellOptions {
    */
   readonly localeStore?: LocaleStore
   /**
+   * 主题偏好持久化替身；缺省用 `localStorage`，不可用时每次启动回到深色。
+   *
+   * 外壳创建时通过 `createThemeService()` 读取并立即应用。演示页还会在
+   * `<head>` 里提前写一次 `data-theme`，避免模块加载前的首屏闪烁；宿主
+   * 不接那段脚本也不会错，只是深色偏好下可能闪一下浏览器默认底色。
+   */
+  readonly themeStore?: ThemeStore
+  /**
+   * 主题持久化 key 覆盖（默认 `bio-ui.theme.v1`）。
+   *
+   * 与 `layoutKey` 同一个用途：同一浏览器里跑多个互不干扰的演示/测试。
+   */
+  readonly themeKey?: string
+  /**
    * 每个槽位的布局模式。
    *
    * 缺省：`right` 为 `stack`（属性/分析/结果三段常驻），其余为 `tabs`。
@@ -536,6 +551,14 @@ export interface Shell {
    * 选项卡级切换/刷新（例如求解开始/结束时 `ribbon.refresh()`）。
    */
   readonly ribbon: Ribbon
+  /**
+   * 主题服务（深色 / 浅色 / 跟随系统）。
+   *
+   * 外壳创建时已经按持久化偏好应用过一次；暴露它是给宿主注册命令入口
+   * （例如功能区「主题」下拉调用 `shell.theme.set()` / `shell.theme.cycle()`），
+   * 设置分区由外壳自己注册，不需要宿主重复接。
+   */
+  readonly theme: ThemeService
   /**
    * 注册一条功能区命令，返回注销函数（重复 id 抛错）。
    *

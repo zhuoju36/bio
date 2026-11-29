@@ -8,6 +8,8 @@ import type { LocaleStore } from './i18n.ts'
 import { LAYOUT_STORAGE_KEY, createMemoryLayoutStore } from './layout.ts'
 import type { ShellLayoutStore } from './layout.ts'
 import { createShell } from './shell.ts'
+import { THEME_STORAGE_KEY } from './theme.ts'
+import type { ThemeStore } from './theme.ts'
 import { SHELL_STYLES } from './styles.ts'
 import type { PanelContext, Shell, SlotId, SlotLayout } from './types.ts'
 
@@ -333,6 +335,7 @@ function createHarness(
   options: {
     store?: ShellLayoutStore
     localeStore?: LocaleStore
+    themeStore?: ThemeStore
     title?: string
     subtitle?: string
     slotLayout?: Partial<Record<SlotId, SlotLayout>>
@@ -348,6 +351,7 @@ function createHarness(
     root: root as unknown as HTMLElement,
     layoutStore: store,
     ...(options.localeStore !== undefined ? { localeStore: options.localeStore } : {}),
+    ...(options.themeStore !== undefined ? { themeStore: options.themeStore } : {}),
     title: options.title ?? 'bio',
     ...(options.subtitle !== undefined ? { subtitle: options.subtitle } : {}),
     ...(options.slotLayout !== undefined ? { slotLayout: options.slotLayout } : {}),
@@ -2223,6 +2227,18 @@ function tabLabels(root: StubElement): (string | undefined)[] {
   return byClass(root, 'bio-shell-ribbon-tab').map((tab) => tab.textContent)
 }
 
+function themeStore(initial?: string): ThemeStore & { values: Map<string, string> } {
+  const values = new Map<string, string>()
+  if (initial !== undefined) values.set(THEME_STORAGE_KEY, initial)
+  return {
+    values,
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => {
+      values.set(key, value)
+    },
+  }
+}
+
 test('语言：切换到 en-US 后选项卡/栏位开关变英文，切回中文恢复', () => {
   const { root, shell } = createHarness({ localeStore: localeStore() })
   seedPlatformTabs(shell)
@@ -2390,6 +2406,39 @@ test('语言：启动读持久化值（en-US）后首屏就是英文，且不覆
     assert.equal(store.values.get(LOCALE_STORAGE_KEY), 'en-US')
   } finally {
     setLocale('zh-CN')
+    shell.destroy()
+  }
+})
+
+test('主题：启动读持久化偏好并写 data-theme；设置分区可切换并持久化', () => {
+  const store = themeStore('light')
+  const { root, shell } = createHarness({ themeStore: store })
+  try {
+    // 启动即生效：不是"先深色、再切浅色"。
+    assert.equal(root.dataset['theme'], 'light')
+    assert.equal(shell.theme.preference, 'light')
+    assert.equal(shell.theme.resolved, 'light')
+
+    // 平台自带的设置分区：不要求应用重复注册，打开即可看到三种模式。
+    shell.openSettings()
+    const navItem = byClass(root, 'bio-settings-nav-item').find(
+      (item) => item.dataset['section'] === 'bio.theme',
+    )
+    assert.ok(navItem !== undefined, '设置导航里必须有主题分区')
+    navItem.dispatch('click')
+    assert.match(root.textContent, /主题/)
+    assert.match(root.textContent, /跟随系统/)
+
+    // 从设置/命令入口切换都会写持久化并立即改 data-theme。
+    shell.theme.set('system')
+    assert.equal(store.values.get(THEME_STORAGE_KEY), 'system')
+    // 替身没有 matchMedia，prefersDark 缺省 true → system 解析为 dark。
+    assert.equal(root.dataset['theme'], 'dark')
+
+    shell.theme.set('dark')
+    assert.equal(store.values.get(THEME_STORAGE_KEY), 'dark')
+    assert.equal(root.dataset['theme'], 'dark')
+  } finally {
     shell.destroy()
   }
 })
