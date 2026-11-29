@@ -97,6 +97,7 @@ export {
   expandBlockInstance,
   findGeoObject,
   findLayer,
+  geoCounterFieldOf,
   isObjectLocked,
   isObjectVisible,
   layerObjectCount,

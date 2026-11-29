@@ -132,6 +132,10 @@ const LAYOUT = [
       'cad3d.block.insert',
       'cad3d.block.explode',
       'cad3d.block.edit',
+      // P251/B3：块定义编辑（打开临时文档/保存回定义/取消）。
+      'cad3d.block.editDefinition',
+      'cad3d.block.saveEdit',
+      'cad3d.block.cancelEdit',
     ],
   },
   {
