@@ -28,6 +28,7 @@ import {
   isArchDocument,
   objectCount,
 } from './geo-model.js'
+import { controlPointGroups } from './geo-controlpoints.js'
 
 /** `/api/geo/*` 端点（与 docs/p169-geo-foundation.md §4、P171 图层路由一致）。 */
 export const GEO_ENDPOINTS = Object.freeze({
@@ -113,12 +114,43 @@ function resolveCurvePayload(document, payload) {
   return next
 }
 
+/**
+ * 虚拟控制点选中态归一化：曲线/组/序号必须在当前文档里仍存在。
+ *
+ * v3 曲线的控制点没有对象 id，不能放进 `selectedIds` 冒充可选对象；这个
+ * 独立选中态只描述“哪条曲线的第几组第几个控制点”，文档变化/undo 后按同一
+ * 规则重新校验，失效就清空。
+ */
+export function normalizeControlPointSelection(document, selection) {
+  if (!isRecord(selection)) return null
+  const curveId = selection.curveId
+  if (typeof curveId !== 'string' || curveId === '') return null
+  const info = controlPointGroups(document, curveId)
+  const groupIndex = Number.isInteger(selection.groupIndex) ? selection.groupIndex : 0
+  const group = info.groups[groupIndex]
+  if (group === undefined) return null
+  const pointIndex = Number.isInteger(selection.pointIndex) ? selection.pointIndex : null
+  if (pointIndex === null || pointIndex < 0 || pointIndex >= (group.pointCount ?? 0)) {
+    return null
+  }
+  return { curveId, groupIndex, pointIndex }
+}
+
+/** 两个控制点选中态是否相同（避免无意义 emit）。 */
+function sameControlPointSelection(a, b) {
+  if (a === null || b === null) return a === b
+  return (
+    a.curveId === b.curveId && a.groupIndex === b.groupIndex && a.pointIndex === b.pointIndex
+  )
+}
+
 function emptyState() {
   return {
     document: null,
     history: { ...EMPTY_HISTORY },
     selectedId: null,
     selectedIds: [],
+    controlPointSelection: null,
     selectedLayerId: null,
     loaded: false,
     busy: false,
@@ -190,6 +222,8 @@ export function createGeoSession(options = {}) {
       history: { ...state.history },
       selectedId: state.selectedId,
       selectedIds: [...state.selectedIds],
+      controlPointSelection:
+        state.controlPointSelection === null ? null : { ...state.controlPointSelection },
       selectedLayerId: state.selectedLayerId,
       loaded: state.loaded,
       busy: state.busy,
@@ -350,9 +384,18 @@ export function createGeoSession(options = {}) {
   /** 把选择写进状态；只有真的变化才 emit（避免面板无意义重绘）。 */
   function commitSelection(next) {
     const previous = state.selectedIds
+    // 选择换成别的对象时，虚拟控制点选中态必须跟着失效；否则面板会拿旧曲线
+    // 的控制点坐标配新对象的属性。
+    const selectionCurve = state.controlPointSelection?.curveId ?? null
+    const cleared =
+      selectionCurve !== null && (next.length !== 1 || next[0] !== selectionCurve)
+    if (cleared) state.controlPointSelection = null
     const changed =
       previous.length !== next.length || previous.some((id, index) => id !== next[index])
-    if (!changed) return state.selectedId
+    if (!changed) {
+      if (cleared) emit()
+      return state.selectedId
+    }
     state.selectedIds = next
     state.selectedId = next[0] ?? null
     emit()
@@ -385,6 +428,11 @@ export function createGeoSession(options = {}) {
     }
     state.selectedIds = normalizeSelection(payload.document, nextSelection)
     state.selectedId = state.selectedIds[0] ?? null
+    // 控制点可能因 undo/换文档/节点编辑消失；失效就清空，避免指向幽灵控制点。
+    state.controlPointSelection = normalizeControlPointSelection(
+      payload.document,
+      state.controlPointSelection,
+    )
     // 选中的图层被删/被换文档时也要清掉，避免“选中层”指向一个不存在的 id。
     state.selectedLayerId =
       state.selectedLayerId !== null && findLayer(payload.document, state.selectedLayerId)
@@ -949,6 +997,43 @@ export function createGeoSession(options = {}) {
     )
   }
 
+  /**
+   * 选中一个**虚拟控制点**（v3 曲线）：不创建 point 对象，只记
+   * `{curveId, groupIndex, pointIndex}` 并把曲线设为主选择。
+   *
+   * 返回生效的选中态；曲线/组/序号不存在时返回 null（面板与视口都按空处理）。
+   */
+  function selectControlPoint(curveId, groupIndex, pointIndex) {
+    const next = normalizeControlPointSelection(state.document, {
+      curveId,
+      groupIndex,
+      pointIndex,
+    })
+    if (next === null) {
+      clearControlPointSelection()
+      return null
+    }
+    const changed = !sameControlPointSelection(state.controlPointSelection, next)
+    state.controlPointSelection = next
+    state.selectedIds = [next.curveId]
+    state.selectedId = next.curveId
+    if (changed) emit()
+    return { ...next }
+  }
+
+  /** 清空虚拟控制点选中态；不动对象选择。 */
+  function clearControlPointSelection() {
+    if (state.controlPointSelection === null) return false
+    state.controlPointSelection = null
+    emit()
+    return true
+  }
+
+  /** 当前虚拟控制点选中态（副本）；没有时为 null。 */
+  function getControlPointSelection() {
+    return state.controlPointSelection === null ? null : { ...state.controlPointSelection }
+  }
+
   /** Shift 点击：追加到选择末尾（已选中则保持不动，不做取消）。 */
   function appendSelect(id) {
     if (typeof id !== 'string' || id === '') return state.selectedId
@@ -1030,6 +1115,10 @@ export function createGeoSession(options = {}) {
     selectMany,
     toggleSelect,
     appendSelect,
+    // v3 虚拟控制点：独立选中态（不创建 point 对象）。
+    selectControlPoint,
+    clearControlPointSelection,
+    getControlPointSelection,
     selectLayer,
     getSelectedId,
     getSelectedIds,
