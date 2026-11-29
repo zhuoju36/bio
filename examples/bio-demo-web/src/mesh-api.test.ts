@@ -34,10 +34,13 @@ import {
   buildMeshData,
   collectEdgeUses,
   computeBounds,
+  computeVolume,
   countBoundaryEdges,
 } from '@zhuoju36/bio-mesh'
 import type {
+  MeshBoundary,
   MeshData,
+  MeshEditStats,
   MeshInfo,
   MeshMeasure,
   MeshRepairResult,
@@ -219,6 +222,22 @@ function meshOf(response: MeshApiResponse): MeshJson {
   const value = response.body['mesh']
   assert.ok(value !== undefined, '成功响应必须带 mesh')
   return value as MeshJson
+}
+
+function editOf(response: MeshApiResponse): { info: MeshInfo; stats: MeshEditStats } {
+  assert.equal(response.body['ok'], true)
+  const info = response.body['info']
+  const stats = response.body['stats']
+  assert.ok(info !== undefined, '编辑成功响应必须带 info')
+  assert.ok(stats !== undefined, '编辑成功响应必须带 stats')
+  return { info: info as MeshInfo, stats: stats as MeshEditStats }
+}
+
+function boundaryOf(response: MeshApiResponse): MeshBoundary {
+  assert.equal(response.body['ok'], true)
+  const value = response.body['boundary']
+  assert.ok(value !== undefined, '边界响应必须带 boundary')
+  return value as MeshBoundary
 }
 
 function repairOf(response: MeshApiResponse): MeshRepairResult {
@@ -529,6 +548,191 @@ describe('网格：重网格（M5c 各向同性）', () => {
   })
 })
 
+describe('网格：M1 编辑（weld / unweld / cleanup / normals / fill-holes / boundary）', () => {
+  async function createFrom(mesh: MeshData): Promise<string> {
+    const response = await service.create({
+      positions: Array.from(mesh.positions),
+      indices: Array.from(mesh.indices),
+    })
+    assert.equal(response.status, 200)
+    return infoOf(response).meshId
+  }
+
+  test('weld：angle 180 焊回 8 顶点 / angle 30 保住硬边 24 顶点；源网格保留', async () => {
+    const expanded = expandedCube()
+    const sourceId = await createFrom(expanded)
+    assert.equal(measureOf(await service.measure({ meshId: sourceId })).triangleCount, 12)
+
+    const all = await service.weld({ meshId: sourceId, angleDeg: 180 })
+    assert.equal(all.status, 200)
+    const welded = editOf(all)
+    assert.equal(welded.info.vertexCount, 8)
+    assert.equal(welded.stats.weldedVertices, 28)
+    assert.equal(welded.stats.manifold, true)
+    assert.equal(welded.stats.boundaryEdges, 0)
+    close(welded.info.volume, 1)
+
+    const hard = await service.weld({ meshId: sourceId, angleDeg: 30 })
+    assert.equal(hard.status, 200)
+    const kept = editOf(hard)
+    assert.equal(kept.info.vertexCount, 24)
+    assert.equal(kept.stats.weldedVertices, 12)
+    assert.ok(kept.stats.boundaryEdges > 0)
+    assert.notEqual(kept.info.meshId, welded.info.meshId)
+
+    // 输入网格保留：仍是 36 顶点。
+    const sourceMesh = meshOf(await service.read({ meshId: sourceId }))
+    assert.equal(sourceMesh.positions.length, 36 * 3)
+  })
+
+  test('weld 参数矩阵：负容差 / 0 度 / 181 度都 400 + 精确 field', async () => {
+    const meshId = await createCube()
+    for (const [body, field] of [
+      [{ meshId, tolerance: -0.001 }, 'tolerance'],
+      [{ meshId, angleDeg: 0 }, 'angleDeg'],
+      [{ meshId, angleDeg: 181 }, 'angleDeg'],
+    ] as const) {
+      const response = await service.weld(body)
+      assert.equal(response.status, 400, `${field} 应回 400`)
+      assert.equal(errorOf(response).code, 'mesh-invalid-parameter')
+      assert.equal(errorOf(response).field, field)
+    }
+    assert.equal(errorOf(await service.weld({ meshId: 'mesh-999999' })).code, 'mesh-not-found')
+  })
+
+  test('unweld：角度拆 24 顶点 / 选中顶面环边拆 12 顶点、8 条边界边', async () => {
+    const meshId = await createCube()
+    const byAngle = await service.unweld({ meshId, mode: 'angle', angleDeg: 30 })
+    assert.equal(byAngle.status, 200)
+    const angleEdit = editOf(byAngle)
+    assert.equal(angleEdit.info.vertexCount, 24)
+    assert.equal(angleEdit.info.triangleCount, 12)
+    assert.equal(angleEdit.stats.unweldedVertices, 16)
+    assert.equal(angleEdit.stats.boundaryEdges, 24)
+    assert.equal(angleEdit.stats.manifold, false)
+
+    const byEdges = await service.unweld({
+      meshId,
+      mode: 'edges',
+      edges: [
+        [4, 5],
+        [5, 6],
+        [6, 7],
+        [4, 7],
+      ],
+    })
+    assert.equal(byEdges.status, 200)
+    const edgeEdit = editOf(byEdges)
+    assert.equal(edgeEdit.info.vertexCount, 12)
+    assert.equal(edgeEdit.stats.boundaryEdges, 8)
+    assert.equal(edgeEdit.stats.unweldedVertices, 4)
+  })
+
+  test('unweld 参数矩阵：未知 mode / 空 edges / 越界 field 400', async () => {
+    const meshId = await createCube()
+    const badMode = await service.unweld({ meshId, mode: 'faces' })
+    assert.equal(badMode.status, 400)
+    assert.equal(errorOf(badMode).field, 'mode')
+    const emptyEdges = await service.unweld({ meshId, mode: 'edges', edges: [] })
+    assert.equal(emptyEdges.status, 400)
+    assert.equal(errorOf(emptyEdges).field, 'edges')
+    const badShape = await service.unweld({ meshId, mode: 'edges', edges: [[0]] })
+    assert.equal(badShape.status, 400)
+    assert.equal(errorOf(badShape).field, 'edges[0]')
+    const outOfRange = await service.unweld({ meshId, mode: 'edges', edges: [[0, 99]] })
+    assert.equal(outOfRange.status, 400)
+    assert.equal(errorOf(outOfRange).code, 'mesh-invalid-parameter')
+  })
+
+  test('cleanup：删 1 个重复面 + 1 个退化面 + 1 个孤立顶点', async () => {
+    const cube = unitCube()
+    const indices = [...cube.indices, cube.indices[2] ?? 2, cube.indices[1] ?? 1, cube.indices[0] ?? 0]
+    indices.push(0, 0, 1)
+    const positions = [...cube.positions, 9, 9, 9]
+    const dirty = buildMeshData(positions, indices)
+    const meshId = await createFrom(dirty)
+
+    const response = await service.cleanup({ meshId })
+    assert.equal(response.status, 200)
+    const edited = editOf(response)
+    assert.equal(edited.info.triangleCount, 12)
+    assert.equal(edited.info.vertexCount, 8)
+    assert.equal(edited.stats.removedTriangles, 2)
+    assert.equal(edited.stats.duplicateTriangles, 1)
+    assert.equal(edited.stats.removedVertices, 1)
+    close(edited.info.volume, 1)
+  })
+
+  test('normals：flip 后 read 的有向体积变负，unify 再翻回正', async () => {
+    const meshId = await createCube()
+    const flipped = await service.normals({ meshId, mode: 'flip' })
+    assert.equal(flipped.status, 200)
+    const flipEdit = editOf(flipped)
+    assert.equal(flipEdit.stats.flippedTriangles, 12)
+    const flippedMesh = meshOf(await service.read({ meshId: flipEdit.info.meshId }))
+    close(computeVolume(flippedMesh), -1)
+
+    const unified = await service.normals({ meshId: flipEdit.info.meshId, mode: 'unify' })
+    assert.equal(unified.status, 200)
+    const unifyEdit = editOf(unified)
+    assert.equal(unifyEdit.stats.flippedTriangles, 12)
+    const unifiedMesh = meshOf(await service.read({ meshId: unifyEdit.info.meshId }))
+    close(computeVolume(unifiedMesh), 1)
+
+    const badMode = await service.normals({ meshId, mode: 'twist' })
+    assert.equal(badMode.status, 400)
+    assert.equal(errorOf(badMode).field, 'mode')
+  })
+
+  test('fill-holes：缺一个三角形 → 补 1 洞、边界归零、体积 1', async () => {
+    const open = openCube()
+    const meshId = await createFrom(open)
+    const response = await service.fillHoles({ meshId })
+    assert.equal(response.status, 200)
+    const edited = editOf(response)
+    assert.equal(edited.stats.filledHoles, 1)
+    assert.equal(edited.stats.addedTriangles, 3)
+    assert.equal(edited.stats.boundaryEdges, 0)
+    assert.equal(edited.stats.manifold, true)
+    assert.equal(edited.info.triangleCount, 14)
+    close(edited.info.volume, 1)
+    // 源网格保留：仍是 11 个三角形、3 条边界边。
+    const sourceBoundary = boundaryOf(await service.boundary({ meshId }))
+    assert.equal(sourceBoundary.boundaryEdges, 3)
+  })
+
+  test('fill-holes：边界环超过 maxBoundaryEdges 时跳过并计数', async () => {
+    const cube = unitCube()
+    const open = buildMeshData(cube.positions, cube.indices.slice(0, cube.indices.length - 6))
+    const meshId = await createFrom(open)
+    const response = await service.fillHoles({ meshId, maxBoundaryEdges: 3 })
+    assert.equal(response.status, 200)
+    const edited = editOf(response)
+    assert.equal(edited.stats.filledHoles, 0)
+    assert.equal(edited.stats.skippedHoles, 1)
+    assert.equal(edited.stats.boundaryEdges, 4)
+    const tooSmall = await service.fillHoles({ meshId, maxBoundaryEdges: 2 })
+    assert.equal(tooSmall.status, 400)
+    assert.equal(errorOf(tooSmall).field, 'maxBoundaryEdges')
+  })
+
+  test('boundary：开口网格 3 条边 1 个环；闭合立方体 0 边 0 环（只读）', async () => {
+    const openId = await createFrom(openCube())
+    const openBoundary = boundaryOf(await service.boundary({ meshId: openId }))
+    assert.equal(openBoundary.boundaryEdges, 3)
+    assert.equal(openBoundary.edges.length, 3)
+    assert.equal(openBoundary.loops.length, 1)
+    assert.equal(openBoundary.loops[0]?.length, 3)
+
+    const cubeId = await createCube()
+    const cubeBoundary = boundaryOf(await service.boundary({ meshId: cubeId }))
+    assert.equal(cubeBoundary.boundaryEdges, 0)
+    assert.equal(cubeBoundary.loops.length, 0)
+    // 只读：不产生新网格、源网格 id 仍可 measure。
+    assert.equal(measureOf(await service.measure({ meshId: cubeId })).triangleCount, 12)
+  })
+})
+
 describe('网格：导出 / 导入（OBJ / STL / PLY 往返）', () => {
   test('三种格式都能 export → import 回体积 1、12 三角形', async () => {
     const meshId = await createCube()
@@ -632,7 +836,7 @@ describe('网格：错误矩阵 / 上限 / 路由', () => {
     const cases = [
       resolveMeshRoute('GET', '/api/mesh'),
       resolveMeshRoute('DELETE', '/api/mesh/dispose'),
-      resolveMeshRoute('POST', '/api/mesh/weld'),
+      resolveMeshRoute('POST', '/api/mesh/explode'),
       resolveMeshRoute('POST', '/api/mesh/boolean/extra'),
     ]
     for (const route of cases) {
@@ -642,7 +846,7 @@ describe('网格：错误矩阵 / 上限 / 路由', () => {
       assert.equal(errorOf(route.response).code, 'mesh-unknown-route')
     }
 
-    const dispatched = await dispatchMeshAction(service, 'weld', {})
+    const dispatched = await dispatchMeshAction(service, 'explode', {})
     assert.equal(dispatched.status, 404)
     assert.equal(errorOf(dispatched).code, 'mesh-unknown-route')
 
