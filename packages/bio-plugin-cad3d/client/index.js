@@ -23,6 +23,14 @@ import {
   createGeoBrepCommands,
   thickenSelectionReason,
 } from './geo-brep-commands.js'
+import {
+  BLOCK_COMMAND_IDS,
+  blockCreateReason,
+  blockEditReason,
+  blockExplodeReason,
+  blockInsertReason,
+  createGeoBlockCommands,
+} from './geo-block-commands.js'
 import { BREP_DISPLAY_LABELS, createGeoBrepSession } from './geo-brep-session.js'
 import { createGeoAnnotationCommands } from './geo-annotation-commands.js'
 import {
@@ -157,6 +165,9 @@ import {
   openAnnotationTextDialog,
   openArrayDialog,
   openAssignLayerDialog,
+  openBlockCreateDialog,
+  openBlockEditDialog,
+  openBlockInsertDialog,
   openBrepParamDialog,
   openBrepSectionDialog,
   openCircleDialog,
@@ -217,13 +228,20 @@ import {
   meshFaceFromTriangle,
 } from './geo-subobject.js'
 import {
+  blockDefinitionInstanceCount,
+  blockDefinitionsIn,
+  blockInstanceTransform,
+  blockInstancesIn,
   collectBounds,
   currentLayer,
   describeObject,
+  findBlockDefinition,
   findObject,
   formatArea,
   formatNumber,
   formatVolume,
+  isBlockDefinition,
+  isBlockInstance,
   layerRows,
   meshAverageEdgeLength,
   sampleCurveObject,
@@ -1738,6 +1756,218 @@ export default {
       selectGroup: () => selectSameGroup(),
     }
 
+    /* ──────────────── 块（P241） ──────────────── */
+
+    function selectedBlockObjects(state) {
+      const document = state?.document
+      const objects = Array.isArray(document?.objects) ? document.objects : []
+      return (Array.isArray(state?.selectedIds) ? state.selectedIds : [])
+        .map((id) => objects.find((object) => object?.id === id))
+        .filter((object) => object !== undefined)
+    }
+
+    /** 建议块名：避开已有定义（不区分大小写），给「块1、块2…」。 */
+    function suggestBlockName(document) {
+      const used = new Set(
+        blockDefinitionsIn(document).map((definition) =>
+          typeof definition.name === 'string' ? definition.name.trim().toLowerCase() : '',
+        ),
+      )
+      for (let index = 1; index < 10000; index += 1) {
+        const candidate = `块${index}`
+        if (!used.has(candidate.toLowerCase())) return candidate
+      }
+      return `块${Date.now()}`
+    }
+
+    /**
+     * 创建块：选中对象 → 命名 → 保留 / 替换。
+     *
+     * 保留：`session.create` 只建定义，一条 undo。
+     * 替换：同一脚本事务里 create（定义 + 实例）再 delete 原对象，一条 undo；
+     * 定义与实例 id 按共享的 `counters.block` 预测，响应回来逐项核对，不一致
+     * 说明期间有并发写入——undo 并报错，而不是留下引用错定义的实例。
+     */
+    async function createBlockFromSelectionAction() {
+      const state = geoSession.getState()
+      const reason = blockCreateReason(state)
+      if (reason !== null) return { ok: false, message: reason }
+      const selected = selectedBlockObjects(state)
+      const ids = selected.map((object) => object.id)
+      const selectionText = `当前选择 ${ids.length} 个对象（${selected
+        .map((object) => (object.id === undefined ? '' : object.id))
+        .join('、')}）`
+      return openBlockCreateDialog(api, {
+        session: geoSession,
+        objectCount: ids.length,
+        selectionText,
+        suggestedName: suggestBlockName(state.document),
+        perform: async (values) => {
+          if (values.replace !== true) {
+            const result = await geoSession.create({
+              kind: 'block-definition',
+              name: values.name,
+              objects: ids,
+            })
+            if (!result.ok) return result
+            // 保留模式下原对象还在模型空间，选择回到它们；定义只在左栏可见。
+            geoSession.selectMany(ids)
+            return {
+              ok: true,
+              name: values.name,
+              definitionId: result.id,
+              instanceId: null,
+              replaced: false,
+            }
+          }
+          const counters = state.document?.counters ?? {}
+          const base = Number.isFinite(counters.block) ? counters.block : 0
+          const definitionId = `blk-${base + 1}`
+          const instanceId = `bin-${base + 2}`
+          const result = await geoSession.script([
+            {
+              op: 'create',
+              objects: [
+                { kind: 'block-definition', name: values.name, objects: ids },
+                { kind: 'block-instance', definitionId, insert: [0, 0, 0] },
+              ],
+            },
+            { op: 'delete', ids },
+          ])
+          if (!result.ok) return result
+          const created = Array.isArray(result.ids) ? result.ids : []
+          if (!created.includes(definitionId) || !created.includes(instanceId)) {
+            await geoSession.undo()
+            return {
+              ok: false,
+              message: `创建块时文档被其它操作改动（预测 ${definitionId}/${instanceId}，实际 ${created.join('、') || '无'}）；已撤销，请重试。`,
+            }
+          }
+          geoSession.select(instanceId)
+          return {
+            ok: true,
+            name: values.name,
+            definitionId,
+            instanceId,
+            replaced: true,
+          }
+        },
+        onSuccess: () => {
+          refreshProjectBrowser()
+          api.refreshRibbon?.()
+        },
+      })
+    }
+
+    /** 插入块：选定义 / 插入点 / 旋转（度）/ 等比缩放；写入一条 create。 */
+    function insertBlockAction(initialDefinitionId) {
+      const state = geoSession.getState()
+      const reason = blockInsertReason(state)
+      if (reason !== null) return { ok: false, message: reason }
+      const definitions = blockDefinitionsIn(state.document).map((definition) => ({
+        id: definition.id,
+        name: typeof definition.name === 'string' ? definition.name : '',
+        label:
+          typeof definition.name === 'string' && definition.name !== ''
+            ? `${definition.name}（${definition.id}）`
+            : definition.id,
+      }))
+      const selected = selectedBlockObjects(state)
+      const preferred =
+        typeof initialDefinitionId === 'string' && initialDefinitionId !== ''
+          ? initialDefinitionId
+          : selected.length === 1 && isBlockDefinition(selected[0])
+            ? selected[0].id
+            : undefined
+      return openBlockInsertDialog(api, {
+        session: geoSession,
+        definitions,
+        ...(preferred === undefined ? {} : { initialDefinitionId: preferred }),
+        perform: (values) =>
+          geoSession.create({
+            kind: 'block-instance',
+            definitionId: values.definitionId,
+            insert: values.insert,
+            rotation: values.rotation,
+            scale: values.scale,
+          }),
+        onSuccess: () => {
+          refreshProjectBrowser()
+          api.refreshRibbon?.()
+        },
+      })
+    }
+
+    /** 编辑块实例变换：只写 insert/rotation/scale，一条 update。 */
+    function editBlockAction(explicitId) {
+      const state = geoSession.getState()
+      const id =
+        typeof explicitId === 'string' && explicitId !== ''
+          ? explicitId
+          : state.selectedIds.length === 1
+            ? state.selectedIds[0]
+            : ''
+      const instance = id === '' ? undefined : findObject(state.document, id)
+      if (!isBlockInstance(instance)) {
+        return { ok: false, message: '块实例变换需要恰好选中一个块实例。' }
+      }
+      const reason = blockEditReason(state)
+      if (reason !== null && !(state.selectedIds.length === 1 && state.selectedIds[0] === id)) {
+        return { ok: false, message: reason }
+      }
+      // 左栏行内「✎」可能直接点未选中的实例：先把它设为主选择，命令层与
+      // 行内按钮因此共用同一条变换入口（面板/视口高亮也跟着切）。
+      if (geoSession.getState().selectedIds.length !== 1 || geoSession.getState().selectedIds[0] !== instance.id) {
+        geoSession.select(instance.id)
+      }
+      const definition = findBlockDefinition(state.document, instance.definitionId)
+      return openBlockEditDialog(api, {
+        session: geoSession,
+        instance,
+        ...(typeof definition?.name === 'string' ? { definitionName: definition.name } : {}),
+        perform: (values) =>
+          geoSession.update(instance.id, {
+            insert: values.insert,
+            rotation: values.rotation,
+            scale: values.scale,
+          }),
+        onSuccess: () => {
+          refreshProjectBrowser()
+          api.refreshRibbon?.()
+        },
+      })
+    }
+
+    /** 炸开选中/指定的块实例；成功后选择集切到展开出的普通对象。 */
+    async function explodeBlockAction(explicitId) {
+      const state = geoSession.getState()
+      const id =
+        typeof explicitId === 'string' && explicitId !== ''
+          ? explicitId
+          : state.selectedIds.length === 1
+            ? state.selectedIds[0]
+            : ''
+      const object = id === '' ? undefined : findObject(state.document, id)
+      if (!isBlockInstance(object)) {
+        return { ok: false, message: '炸开块实例需要恰好选中一个块实例。' }
+      }
+      const result = await geoSession.explodeBlock(id)
+      if (!result.ok) return result
+      const warning =
+        result.warnings.length > 0 ? `（${result.warnings.length} 条告警：${result.warnings.join('；')}）` : ''
+      notify(`已炸开块实例 ${id}：生成 ${result.created.length} 个对象${warning}。`, 'info')
+      refreshProjectBrowser()
+      api.refreshRibbon?.()
+      return result
+    }
+
+    const blockActions = {
+      create: () => createBlockFromSelectionAction(),
+      insert: (definitionId) => insertBlockAction(definitionId),
+      explode: (id) => explodeBlockAction(id),
+      edit: (id) => editBlockAction(id),
+    }
+
     /* ──────────────── 命名视图（P212） ──────────────── */
 
     /** 当前相机快照：覆盖层是主入口（它拿得到控制器的 target）；视口兜底。 */
@@ -2376,6 +2606,11 @@ export default {
         groupSelected: groupActions.dialog,
         hideObjects: (ids) => applyVisibilityTo('hide', ids),
         isolateObjects: (ids) => applyVisibilityTo('isolate', ids),
+        // P241：左栏「块」页签：创建/插入/炸开/实例变换。
+        createBlock: () => blockActions.create(),
+        insertBlock: (definitionId) => blockActions.insert(definitionId),
+        explodeBlock: (id) => blockActions.explode(id),
+        editBlock: (id) => blockActions.edit(id),
       },
       namedViews: {
         list: () => viewStore.list(),
@@ -4503,6 +4738,14 @@ export default {
       },
     })
 
+    // P241：块命令（创建/插入/炸开/实例变换）。
+    const blockCommands = createGeoBlockCommands({
+      getState: () => geoSession.getState(),
+      notify,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      actions: blockActions,
+    })
+
     /**
      * 布局覆盖：命令表只负责"命令是什么"，页签/分组/顺序统一由
      * `ribbon-layout.js` 决定（漏一条/重一条会在这里抛错）。
@@ -4524,6 +4767,7 @@ export default {
       ...selectCommands,
       ...controlPointCommands,
       ...annotationCommands,
+      ...blockCommands,
     ])
 
     if (typeof api.registerRibbonTab === 'function') {
@@ -5550,6 +5794,36 @@ export default {
       selectAll: () => editActions.selectAll(),
       selectInvert: () => editActions.selectInvert(),
       selectNone: () => editActions.selectNone(),
+      // P241 块：定义/实例快照 + 覆盖层渲染摘要 + 直接驱动炸开（验收/调试）。
+      blockDefinitions: () => {
+        const document = geoSession.getState().document
+        return blockDefinitionsIn(document).map((definition) => ({
+          id: definition.id,
+          name: typeof definition.name === 'string' ? definition.name : '',
+          objectCount: Array.isArray(definition.objects) ? definition.objects.length : 0,
+          instanceCount: blockDefinitionInstanceCount(document, definition.id),
+          nested:
+            Array.isArray(definition.objects) &&
+            definition.objects.some((inner) => inner?.kind === 'block-instance'),
+        }))
+      },
+      blockInstances: () => {
+        const document = geoSession.getState().document
+        return blockInstancesIn(document).map((instance) => {
+          const definition = findBlockDefinition(document, instance.definitionId)
+          const transform = blockInstanceTransform(instance)
+          return {
+            id: instance.id,
+            definitionId: instance.definitionId,
+            definitionName: typeof definition?.name === 'string' ? definition.name : '',
+            insert: [...transform.insert],
+            rotation: transform.rotation,
+            scale: [...transform.scale],
+          }
+        })
+      },
+      blockInfo: () => (geoOverlay === null ? null : geoOverlay.blockInfo?.() ?? null),
+      explodeBlock: (id) => blockActions.explode(id),
       // P212 编组：组名列表/当前选择的共同组/直接驱动三条命令。
       groupNames: () => groupNamesInDocument(geoSession.getState().document),
       groupOfSelection: () => groupOf(selectedObjects(geoSession.getState())),
