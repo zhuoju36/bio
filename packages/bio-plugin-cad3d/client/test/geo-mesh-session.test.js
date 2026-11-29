@@ -150,6 +150,28 @@ function makeFakeGeoSession() {
       calls.push({ method: 'update', id, patch })
       return { ok: true, id }
     },
+    async script(actions) {
+      calls.push({ method: 'script', actions })
+      const ids = []
+      for (const action of actions) {
+        if (action.op !== 'create') continue
+        for (const spec of action.objects) {
+          counter += 1
+          ids.push(`ms-${9 + counter}`)
+        }
+      }
+      if (ids.length > 0) selected = ids[0]
+      return { ok: true, ids, results: [] }
+    },
+    async createBatch(specs) {
+      calls.push({ method: 'createBatch', specs })
+      const ids = specs.map(() => {
+        counter += 1
+        return `ms-${9 + counter}`
+      })
+      if (ids.length > 0) selected = ids[0]
+      return { ok: true, ids }
+    },
     select(id) {
       selected = id
       return id
@@ -188,8 +210,154 @@ function makeHarness({ document, geoSession, overrides = {} } = {}) {
         positionsBase64: meshes.get(payload.a).positionsBase64,
         indicesBase64: meshes.get(payload.a).indicesBase64,
       })
-      return { status: 200, body: { ok: true, info: infoOf(meshId, { volume: 1.5, area: 8 }) } }
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          info: infoOf(meshId, { volume: 1.5, area: 8 }),
+          stats: {
+            op: payload.op,
+            beforeTriangles: [12, 12],
+            afterTriangles: 12,
+            watertight: {
+              manifold: true,
+              boundaryEdges: 0,
+              nonManifoldEdges: 0,
+              watertight: true,
+            },
+          },
+        },
+      }
     },
+    [GEO_MESH_ENDPOINTS.split]: ({ payload }) => {
+      const source = meshes.get(payload.meshId)
+      const positiveId = nextMesh({
+        positionsBase64: source.positionsBase64,
+        indicesBase64: source.indicesBase64,
+      })
+      const negativeId = nextMesh({
+        positionsBase64: source.positionsBase64,
+        indicesBase64: source.indicesBase64,
+      })
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          positive: infoOf(positiveId, {
+            triangleCount: 8,
+            volume: 0.5,
+            bounds: { min: [0, 0, 0.5], max: [1, 1, 1] },
+          }),
+          negative: infoOf(negativeId, {
+            triangleCount: 7,
+            volume: 0.5,
+            bounds: { min: [0, 0, 0], max: [1, 1, 0.5] },
+          }),
+          stats: {
+            inputTriangles: 12,
+            positiveTriangles: 8,
+            negativeTriangles: 7,
+            positiveSourceTriangles: 10,
+            negativeSourceTriangles: 9,
+            cutEdges: 8,
+            cutVertices: 8,
+            cappedLoops: payload.cap === true ? 2 : 0,
+            positive: { manifold: false, boundaryEdges: 8, nonManifoldEdges: 0, watertight: false },
+            negative: { manifold: false, boundaryEdges: 8, nonManifoldEdges: 0, watertight: false },
+          },
+        },
+      }
+    },
+    [GEO_MESH_ENDPOINTS.trim]: ({ payload }) => {
+      const source = meshes.get(payload.meshId)
+      const meshId = nextMesh({
+        positionsBase64: source.positionsBase64,
+        indicesBase64: source.indicesBase64,
+      })
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          info: infoOf(meshId, {
+            triangleCount: 8,
+            volume: 0.5,
+            bounds: { min: [0, 0, 0.5], max: [1, 1, 1] },
+          }),
+          stats: {
+            mode: payload.mode ?? 'plane',
+            keepSide: payload.mode === 'boundary'
+              ? payload.keepInside === false
+                ? 'outside'
+                : 'inside'
+              : payload.keepSide ?? 'positive',
+            beforeTriangles: 12,
+            afterTriangles: 8,
+            removedTriangles: 2,
+            cutEdges: 8,
+            cappedLoops: payload.cap === true ? 1 : 0,
+            watertight: {
+              manifold: payload.cap === true || payload.mode === 'boundary',
+              boundaryEdges: payload.cap === true || payload.mode === 'boundary' ? 0 : 8,
+              nonManifoldEdges: 0,
+              watertight: payload.cap === true || payload.mode === 'boundary',
+            },
+          },
+        },
+      }
+    },
+    [GEO_MESH_ENDPOINTS.join]: ({ payload }) => {
+      const source = meshes.get(payload.meshIds[0])
+      const meshId = nextMesh({
+        positionsBase64: source.positionsBase64,
+        indicesBase64: source.indicesBase64,
+      })
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          info: infoOf(meshId, { vertexCount: 16, triangleCount: 24, volume: 2 }),
+          stats: {
+            inputMeshes: payload.meshIds.length,
+            inputVertices: 16,
+            inputTriangles: 24,
+            outputVertices: 16,
+            outputTriangles: 24,
+            weldedVertices: 0,
+            watertight: { manifold: true, boundaryEdges: 0, nonManifoldEdges: 0, watertight: true },
+          },
+        },
+      }
+    },
+    [GEO_MESH_ENDPOINTS.extractEdges]: () => ({
+      status: 200,
+      body: {
+        ok: true,
+        edges: {
+          boundaryEdges: 8,
+          featureEdges: 12,
+          lines: [
+            {
+              kind: 'boundary',
+              closed: true,
+              points: [
+                [0, 0, 0],
+                [1, 0, 0],
+                [1, 1, 0],
+                [0, 1, 0],
+              ],
+            },
+            {
+              kind: 'feature',
+              closed: false,
+              points: [
+                [0, 0, 0],
+                [0, 0, 1],
+              ],
+            },
+          ],
+        },
+      },
+    }),
     [GEO_MESH_ENDPOINTS.simplify]: ({ payload }) => {
       const meshId = nextMesh({
         positionsBase64: meshes.get(payload.meshId).positionsBase64,
@@ -1179,4 +1347,340 @@ test('M1 unweld/normals/cleanup 请求体：模式与边集原样透传', async 
   const cleaned = await harness.session.cleanupObject('ms-1')
   assert.equal(cleaned.ok, true)
   assert.deepEqual(harness.callsTo(GEO_MESH_ENDPOINTS.cleanup)[0].payload, { meshId: 'mesh-1' })
+})
+
+/* ─────────────────────── M3/P250：切割 / 修剪 / 合并 / 边线 ─────────────────────── */
+
+test('M3 端点映射：split / trim / join / extract-edges 各有独立端点', () => {
+  assert.equal(GEO_MESH_ENDPOINTS.split, '/api/mesh/split')
+  assert.equal(GEO_MESH_ENDPOINTS.trim, '/api/mesh/trim')
+  assert.equal(GEO_MESH_ENDPOINTS.join, '/api/mesh/join')
+  assert.equal(GEO_MESH_ENDPOINTS.extractEdges, '/api/mesh/extract-edges')
+})
+
+test('M3 切割预览：两半都读回 pending.parts，不写文档；apply 一条脚本事务', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  await harness.session.sync(document)
+
+  const preview = await harness.session.previewSplit('ms-1', {
+    plane: { origin: [0, 0, 0.5], normal: [0, 0, 1] },
+    cap: true,
+  })
+  assert.equal(preview.ok, true)
+  assert.equal(preview.preview, true)
+  assert.equal(preview.parts.length, 2)
+  const pending = harness.session.pendingEdit()
+  assert.equal(pending.op, 'split')
+  assert.equal(pending.partCount, 2)
+  assert.equal(pending.parts[0].triangleCount, 8)
+  assert.equal(pending.parts[1].triangleCount, 7)
+  assert.equal(pending.stats.cappedLoops, 2)
+  assert.equal(harness.session.getPreviewMeshes().length, 2)
+  const request = harness.callsTo(GEO_MESH_ENDPOINTS.split)[0].payload
+  assert.deepEqual(request, {
+    meshId: 'mesh-1',
+    plane: { origin: [0, 0, 0.5], normal: [0, 0, 1] },
+    cap: true,
+  })
+  assert.equal(geo.calls.filter((call) => call.method === 'update').length, 0, '预览不写文档')
+
+  const applied = await harness.session.applyEdit('ms-1')
+  assert.equal(applied.ok, true)
+  assert.equal(applied.op, 'split')
+  assert.equal(applied.ids.length, 2)
+  const script = geo.calls.filter((call) => call.method === 'script')
+  assert.equal(script.length, 1, '一条脚本事务 = 一条 undo')
+  assert.deepEqual(
+    script[0].actions.map((action) => action.op),
+    ['create', 'delete'],
+  )
+  assert.deepEqual(script[0].actions[1].ids, ['ms-1'])
+  assert.equal(harness.session.pendingEdit(), null)
+  // 两个结果内核网格已释放，不留在 wasm 会话里。
+  assert.equal(harness.meshes.size, 1)
+})
+
+test('M3 切割参数：零法线/缺平面在客户端拒绝（零请求）', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  await harness.session.sync(document)
+  const before = harness.calls.length
+  const zero = await harness.session.previewSplit('ms-1', {
+    plane: { origin: [0, 0, 0], normal: [0, 0, 0] },
+  })
+  assert.equal(zero.ok, false)
+  assert.equal(zero.code, 'mesh-invalid-parameter')
+  assert.equal(zero.field, 'plane.normal')
+  const missing = await harness.session.previewSplit('ms-1', {})
+  assert.equal(missing.ok, false)
+  assert.equal(missing.field, 'plane')
+  assert.equal(harness.calls.length, before, '非法参数不发请求')
+})
+
+test('M3 平面修剪：请求带 keepSide；apply 只写一次 update 替换原对象', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  await harness.session.sync(document)
+
+  const preview = await harness.session.previewTrim('ms-1', {
+    plane: { origin: [0, 0, 0.5], normal: [0, 0, 1] },
+    keepSide: 'negative',
+    cap: true,
+  })
+  assert.equal(preview.ok, true)
+  assert.equal(preview.stats.mode, 'plane')
+  assert.equal(preview.stats.keepSide, 'negative')
+  assert.equal(preview.stats.watertight.watertight, true)
+  const request = harness.callsTo(GEO_MESH_ENDPOINTS.trim)[0].payload
+  assert.equal(request.keepSide, 'negative')
+  assert.equal(request.cap, true)
+
+  const applied = await harness.session.applyEdit('ms-1')
+  assert.equal(applied.ok, true)
+  assert.equal(applied.op, 'trim')
+  assert.equal(applied.id, 'ms-1')
+  assert.equal(geo.calls.filter((call) => call.method === 'update').length, 1)
+  assert.equal(harness.session.pendingEdit(), null)
+})
+
+test('M3 边界修剪：闭合折线原样进请求；未闭合折线客户端拒绝', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  await harness.session.sync(document)
+
+  const boundary = {
+    points: [
+      [0, 0, 0],
+      [0.5, 0, 0],
+      [0.5, 1, 0],
+      [0, 1, 0],
+    ],
+    closed: true,
+  }
+  const preview = await harness.session.previewTrim('ms-1', {
+    mode: 'boundary',
+    boundary,
+    keepInside: false,
+  })
+  assert.equal(preview.ok, true)
+  assert.equal(preview.stats.mode, 'boundary')
+  assert.equal(preview.stats.keepSide, 'outside')
+  const request = harness.callsTo(GEO_MESH_ENDPOINTS.trim)[0].payload
+  assert.deepEqual(request.boundary, boundary)
+  assert.equal(request.keepInside, false)
+
+  const before = harness.calls.length
+  const rejected = await harness.session.previewTrim('ms-1', {
+    mode: 'boundary',
+    boundary: { points: boundary.points, closed: false },
+  })
+  assert.equal(rejected.ok, false)
+  assert.equal(rejected.code, 'mesh-invalid-parameter')
+  assert.equal(rejected.field, 'boundary.closed')
+  assert.equal(harness.calls.length, before)
+})
+
+test('M3 合并预览：多个 meshId 透传；apply 创建 1 个新对象并删除全部输入', async () => {
+  const document = makeDocument([cubeMesh('ms-1'), cubeMesh('ms-2', 2)])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  await harness.session.sync(document)
+
+  const preview = await harness.session.previewJoin(['ms-1', 'ms-2'], { tolerance: 0.01 })
+  assert.equal(preview.ok, true)
+  assert.equal(preview.parts.length, 1)
+  assert.equal(preview.beforeTriangleCount, 24)
+  assert.equal(preview.stats.inputMeshes, 2)
+  assert.equal(preview.stats.weldedVertices, 0)
+  const request = harness.callsTo(GEO_MESH_ENDPOINTS.join)[0].payload
+  assert.deepEqual(request.meshIds, ['mesh-1', 'mesh-2'])
+  assert.equal(request.tolerance, 0.01)
+  assert.equal(harness.session.pendingEdit().objectIds.length, 2)
+
+  const applied = await harness.session.applyEdit('ms-1')
+  assert.equal(applied.ok, true)
+  assert.equal(applied.op, 'join')
+  const script = geo.calls.filter((call) => call.method === 'script')
+  assert.equal(script.length, 1)
+  assert.deepEqual(script[0].actions[1].ids, ['ms-1', 'ms-2'])
+  assert.equal(harness.session.pendingEdit(), null)
+})
+
+test('M3 合并参数：少于 2 个/重复 id 在客户端拒绝（零请求）', async () => {
+  const document = makeDocument([cubeMesh('ms-1'), cubeMesh('ms-2', 2)])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  await harness.session.sync(document)
+  const before = harness.calls.length
+  const few = await harness.session.previewJoin(['ms-1'])
+  assert.equal(few.ok, false)
+  assert.equal(few.code, 'mesh-invalid-parameter')
+  const duplicate = await harness.session.previewJoin(['ms-1', 'ms-1'])
+  assert.equal(duplicate.ok, false)
+  assert.equal(duplicate.code, 'mesh-invalid-parameter')
+  assert.equal(harness.calls.length, before)
+})
+
+test('M3 预览后输入几何变化：sync 清 pending，apply 被拒绝（不覆盖新几何）', async () => {
+  const document = makeDocument([cubeMesh('ms-1'), cubeMesh('ms-2', 2)])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  await harness.session.sync(document)
+  const preview = await harness.session.previewJoin(['ms-1', 'ms-2'])
+  assert.equal(preview.ok, true)
+  const changed = makeDocument([
+    { ...cubeMesh('ms-1'), ...cubeEncoded(5) },
+    cubeMesh('ms-2', 2),
+  ])
+  await harness.session.sync(changed)
+  assert.equal(harness.session.pendingEdit(), null, '输入变化清空 pending')
+  const applied = await harness.session.applyEdit('ms-1')
+  assert.equal(applied.ok, false)
+  assert.equal(applied.code, 'mesh-no-preview')
+  assert.equal(geo.calls.filter((call) => call.method === 'script').length, 0)
+})
+
+test('M3 提取边线：创建多段线（闭合/开放）一条 undo；无边界时零写入', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  await harness.session.sync(document)
+
+  const result = await harness.session.extractEdgesToDocument('ms-1', {})
+  assert.equal(result.ok, true)
+  assert.equal(result.boundaryEdges, 8)
+  assert.equal(result.featureEdges, 12)
+  assert.equal(result.created, 2)
+  assert.equal(result.closed, 1)
+  const batch = geo.calls.filter((call) => call.method === 'createBatch')
+  assert.equal(batch.length, 1, '一次 createBatch = 一条 undo')
+  assert.equal(batch[0].specs[0].kind, 'polyline')
+  assert.equal(batch[0].specs[0].closed, true)
+  assert.deepEqual(batch[0].specs[0].points[0], [0, 0, 0])
+  assert.equal(batch[0].specs[1].closed, false)
+
+  const before = harness.calls.length
+  const rejected = await harness.session.extractEdgesToDocument('ms-1', {
+    boundary: false,
+    feature: false,
+  })
+  assert.equal(rejected.ok, false)
+  assert.equal(rejected.code, 'mesh-invalid-parameter')
+  assert.equal(harness.calls.length, before)
+})
+
+test('M3 提取边线：内核没有边界/特征边时零写入并报 mesh-no-edges', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({
+    document,
+    geoSession: geo,
+    overrides: {
+      [GEO_MESH_ENDPOINTS.extractEdges]: () => ({
+        status: 200,
+        body: {
+          ok: true,
+          edges: { boundaryEdges: 0, featureEdges: 0, lines: [] },
+        },
+      }),
+    },
+  })
+  await harness.session.sync(document)
+  const result = await harness.session.extractEdgesToDocument('ms-1', {})
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'mesh-no-edges')
+  assert.equal(geo.calls.filter((call) => call.method === 'createBatch').length, 0)
+})
+
+test('M3 布尔预览：输入保留；apply 只创建结果（没有 delete 动作）', async () => {
+  const document = makeDocument([cubeMesh('ms-1'), cubeMesh('ms-2', 0.5)])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  await harness.session.sync(document)
+
+  const preview = await harness.session.previewBoolean('ms-1', 'ms-2', 'union')
+  assert.equal(preview.ok, true)
+  assert.equal(preview.op, 'boolean')
+  assert.equal(preview.stats.op, 'union')
+  assert.deepEqual(preview.stats.beforeTriangles, [12, 12])
+  const pending = harness.session.pendingEdit()
+  assert.deepEqual(pending.objectIds, ['ms-1', 'ms-2'])
+  assert.equal(pending.partCount, 1)
+  assert.equal(geo.calls.filter((call) => call.method === 'script').length, 0, '预览不写文档')
+
+  const applied = await harness.session.applyEdit('ms-1')
+  assert.equal(applied.ok, true)
+  assert.equal(applied.op, 'boolean')
+  const script = geo.calls.filter((call) => call.method === 'script')
+  assert.equal(script.length, 1)
+  assert.deepEqual(script[0].actions.map((action) => action.op), ['create'])
+  assert.equal(harness.session.pendingEdit(), null)
+})
+
+test('M3 布尔参数：同 id / 未知 op 在客户端拒绝（零请求）', async () => {
+  const document = makeDocument([cubeMesh('ms-1'), cubeMesh('ms-2', 0.5)])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  await harness.session.sync(document)
+  const before = harness.calls.length
+  const same = await harness.session.previewBoolean('ms-1', 'ms-1', 'union')
+  assert.equal(same.ok, false)
+  const unknown = await harness.session.previewBoolean('ms-1', 'ms-2', 'xor')
+  assert.equal(unknown.ok, false)
+  assert.equal(unknown.code, 'mesh-invalid-parameter')
+  assert.equal(harness.calls.length, before)
+})
+
+test('M3 切割一侧为空：明确拒绝、释放结果网格、不留 pending', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({
+    document,
+    geoSession: geo,
+    overrides: {
+      [GEO_MESH_ENDPOINTS.split]: () => {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            positive: infoOf('mesh-90', {
+              triangleCount: 0,
+              vertexCount: 0,
+              manifold: false,
+              bounds: null,
+            }),
+            negative: infoOf('mesh-91', {
+              triangleCount: 12,
+              vertexCount: 8,
+              volume: 1,
+            }),
+            stats: {
+              inputTriangles: 12,
+              positiveTriangles: 0,
+              negativeTriangles: 12,
+              cutEdges: 0,
+              cutVertices: 0,
+              cappedLoops: 0,
+              positive: { manifold: false, boundaryEdges: 0, nonManifoldEdges: 0, watertight: false },
+              negative: { manifold: true, boundaryEdges: 0, nonManifoldEdges: 0, watertight: true },
+            },
+          },
+        }
+      },
+    },
+  })
+  await harness.session.sync(document)
+  const result = await harness.session.previewSplit('ms-1', {
+    plane: { origin: [0, 0, 1], normal: [0, 0, 1] },
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'mesh-operation-failed')
+  assert.match(result.message, /没有穿过网格/)
+  assert.equal(harness.session.pendingEdit(), null)
+  assert.equal(harness.callsTo(GEO_MESH_ENDPOINTS.read).length, 0, '一侧为空不读几何')
 })

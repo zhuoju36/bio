@@ -346,6 +346,11 @@ const LAYOUT = [
     groupLabel: '编辑',
     commands: [
       'cad3d.geo.mesh-boolean',
+      // M3/P250：切割 / 修剪 / 合并与布尔同属「编辑」组，参数走命令行的
+      // 动词选项（先预览再应用），所以只占一个按钮位。
+      'cad3d.geo.mesh-split',
+      'cad3d.geo.mesh-trim',
+      'cad3d.geo.mesh-join',
       'cad3d.geo.mesh-simplify',
       'cad3d.geo.mesh-remesh',
       'cad3d.geo.mesh-repair',
@@ -362,6 +367,7 @@ const LAYOUT = [
       'cad3d.geo.mesh-normals',
       'cad3d.geo.mesh-fill-holes',
       'cad3d.geo.mesh-boundary',
+      'cad3d.geo.mesh-extract-edges',
     ],
   },
   {
