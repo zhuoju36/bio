@@ -87,7 +87,8 @@ export function errorFromUnknown(
  * - **404**：body 不存在；
  * - **413**：导入字节超限（HTTP 层在解码前就能判定）；
  * - **422**：请求合法但内核做不了（布尔失败、文件损坏、网格不自洽）；
- * - **503**：能力缺失或 worker 不可用（缺 wasm、崩溃、超时、内存预算）。
+ * - **503**：能力缺失或 worker 不可用（缺 wasm、崩溃、超时、内存预算、
+ *   请求了 native-only 能力、指定 native 但 sidecar 不可用）。
  */
 export function httpStatusOf(code: SolidErrorCode): 400 | 404 | 413 | 422 | 503 {
   switch (code) {
@@ -108,6 +109,9 @@ export function httpStatusOf(code: SolidErrorCode): 400 | 404 | 413 | 422 | 503 
     case 'solid-timeout':
     case 'solid-memory-limit':
     case 'solid-worker-busy':
+    // 能力缺失也是 503：请求本身没错，是当前后端/部署不具备该能力。
+    case 'geometry-native-required':
+    case 'geometry-native-unavailable':
       return 503
   }
 }
