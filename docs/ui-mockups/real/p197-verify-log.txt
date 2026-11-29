@@ -1,0 +1,72 @@
+# P197 真机验收（Rhino 式 Osnap 全类型 + 单次捕捉 + 半径/类型设置）
+
+- 端口 5262；数据 /tmp/p197-arch-data；工作区 /tmp/p197-arch-workspace
+- 检查项：57/57 PASS；FAIL 0
+- 运行：完成
+
+演示服务 PID=3697589（端口 5262，数据 /tmp/p197-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5262
+PASS 演示服务就绪
+PASS API 创建 17 个点：200/17
+PASS API 创建 2 线 + 圆 + 椭圆 + 样条 + 多段线 + 线 + 网格：200/8
+PASS 文档共 25 个对象（17 点 + 8 曲线/网格）：25
+对象：pt-1, pt-2, pt-3, pt-4, pt-5, pt-6, pt-7, pt-8, pt-9, pt-10, pt-11, pt-12, pt-13, pt-14, pt-15, pt-16, pt-17, cv-1, cv-2, cv-3, cv-4, cv-5, cv-6, cv-7, ms-1
+PASS 捕捉默认开、半径 10 px：{"enabled":true,"radiusPx":10}
+PASS 12 类捕捉默认全部开启：{"endpoint":true,"intersection":true,"point":true,"vertex":true,"knot":true,"quadrant":true,"center":true,"midpoint":true,"perpendicular":true,"tangent":true,"nearest":true,"grid":true}
+PASS 端点 (10,0)：命中 endpoint：{"type":"endpoint","label":"端点","point":[10,0,0],"objectId":"pt-2","page":{"x":700.6909083419479,"y":570.847524558819}}
+PASS 标记文字显示「端点」：端点
+PASS 端点坐标 (10,0,0)：[10,0,0]
+PASS 交点 (4,0)：命中 intersection：{"type":"intersection","label":"交点","point":[4,0,0],"page":{"x":654.3059421878744,"y":602.0498295965458}}
+PASS 交点坐标近似 (4,0,0)（屏幕线段求交）：[4,0,0]
+PASS 独立点 (-10,10)：命中 point：{"type":"point","label":"点","point":[-10,10,0],"objectId":"pt-12","page":{"x":565.4163325989596,"y":578.770440740414}}
+PASS 多段线顶点 (-6,4)：命中 vertex：{"type":"vertex","label":"顶点","point":[-6,4,0],"objectId":"pt-10","page":{"x":586.8742827792591,"y":611.990830546873}}
+PASS 样条节点 (2,23)：命中 knot：{"type":"knot","label":"节点","point":[2,23,0],"objectId":"pt-7","page":{"x":640.1208048550565,"y":421.6961055031709}}
+PASS 圆象限 (4,10)：命中 quadrant：{"type":"quadrant","label":"象限","point":[4,10,0],"page":{"x":653.50698401947,"y":511.6427592591209}}
+PASS 象限点坐标 (4,10,0)：[4,10,0]
+PASS 椭圆象限 (24,10)：命中 quadrant：{"type":"quadrant","label":"象限","point":[24,10,0],"page":{"x":812.8390622840495,"y":390.2270037047597}}
+PASS 椭圆象限点坐标 (24,10,0)：[24,10,0]
+PASS 圆心 (0,10)：命中 center：{"type":"center","label":"中心","point":[0,10,0],"page":{"x":626.6798418913487,"y":532.0858349180053}}
+PASS 线 A 中点 (5,0)：命中 midpoint：{"type":"midpoint","label":"中点","point":[5,0,0],"page":{"x":661.7541416164598,"y":597.0395642062338}}
+PASS 线 A 最近点 (2,0)：命中 nearest：{"type":"nearest","label":"最近点","point":[2.000001746,0,0],"page":{"x":639.7292972187951,"y":611.8552678767225}}
+PASS 网格顶点 (16,20)：命中 vertex：{"type":"vertex","label":"顶点","point":[16,20,0],"page":{"x":736.5460500185987,"y":362.3437893363582}}
+截图 /tmp/p197-01-hover-endpoint.png
+PASS 点击 (-15.5,10) 作为垂足基准：null
+PASS 垂足 (-15.5,-6)：命中 perpendicular：{"type":"perpendicular","label":"垂足","point":[-15.5,-6,0],"page":{"x":523.456622195407,"y":743.3738839664913}}
+PASS 垂足坐标 (-15.5,-6,0)：[-15.5,-6,0]
+PASS 点击 (10,20) 作为切点基准：null
+PASS 切点（参考点 (10,20) 到圆）：命中 tangent：{"type":"tangent","label":"切点","point":[-1.912931993,13.512931993,0],"page":{"x":614.9730784211172,"y":512.9847255565085}}
+PASS 切点坐标 (-1.913, 13.513, 0.000)：[-1.912931993,13.512931993,0]
+PASS 切点在圆上（到圆心距离 = 半径 4）：3.999999999660738
+截图 /tmp/p197-02-tangent.png
+PASS 设置对话框有 12 个类型勾选框：12
+PASS 设置对话框有半径输入框 data-geo-param="radius"：1
+PASS 切点勾选框默认勾选
+截图 /tmp/p197-03-settings.png
+PASS 保存后半径立即生效为 20 px：20
+PASS 状态栏同步显示半径 20 px：捕捉：开（半径 20 px）
+PASS 保存后切点类型立即关闭：{"endpoint":true,"intersection":true,"point":true,"vertex":true,"knot":true,"quadrant":true,"center":true,"midpoint":true,"perpendicular":true,"tangent":false,"nearest":true,"grid":true}
+PASS 关闭切点类型后不再命中切点：{"type":"nearest","label":"最近点","point":[-1.91198016,13.511865575,0],"page":{"x":614.9788218077705,"y":512.9884958654729}}
+PASS 关闭切点后同一位置退化为最近点（距离优先、同距才看类型）：{"type":"nearest","label":"最近点","point":[-1.91198016,13.511865575,0],"page":{"x":614.9788218077705,"y":512.9884958654729}}
+PASS 半径 20 px：偏移 15 px 仍命中中点/最近点：{"type":"midpoint","label":"中点","point":[-13,-6,0],"page":{"x":538.3762304668178,"y":734.233508029558}}
+截图 /tmp/p197-04-radius20.png
+PASS 半径改为 5 px：5
+PASS 状态栏同步显示半径 5 px：捕捉：开（半径 5 px）
+PASS 半径 5 px：同一偏移位置落空（命中范围变小）：null
+PASS 恢复半径 10 px、切点/网格开启：{"radiusPx":10,"tangent":true,"grid":true}
+PASS 恢复后切点再次命中：命中 tangent：{"type":"tangent","label":"切点","point":[-1.912931993,13.512931993,0],"page":{"x":614.9730784211172,"y":512.9847255565085}}
+PASS 恢复切点类型后命中切点：{"type":"tangent","label":"切点","point":[-1.912931993,13.512931993,0],"page":{"x":614.9730784211172,"y":512.9847255565085}}
+PASS 拾取命令中 hover 命中中点：{"type":"midpoint","label":"中点","point":[5,0,0],"page":{"x":661.7541416164598,"y":597.0395642062338}}
+PASS 拾取后坐标断言：在 (5,0,0) 建构造点：[5,0,0]
+PASS Esc 取消直线拾取模式
+PASS 单次捕捉已开启（全局同步开启）：{"enabled":true,"oneShot":true}
+PASS 状态栏文案「捕捉：开（单次）」+ 半径：捕捉：开（单次，半径 10 px）
+PASS 单次捕捉 hover 命中端点：{"type":"endpoint","label":"端点","point":[10,0,0],"objectId":"pt-2","page":{"x":700.6909083419479,"y":570.847524558819}}
+PASS 单次捕捉消费后自动关闭：{"enabled":false,"oneShot":false}
+PASS 状态栏回到「捕捉：关」：捕捉：关
+PASS 点击端点选中点 pt-2（objectId 直取）：pt-2
+PASS 点击后捕捉标记隐藏：null
+PASS 重新开启全局捕捉：true
+CONSOLE http://127.0.0.1:5262/api/struct/state Failed to load resource: the server responded with a status of 503 (Service Unavailable)
+PASS 0 pageerror
+PASS 0 非预期 console error
+截图 /tmp/p197-05-final.png
