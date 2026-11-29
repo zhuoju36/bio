@@ -1,0 +1,84 @@
+演示服务 PID=4154797（端口 5397，数据 /tmp/p257-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5397
+PASS 演示服务就绪
+PASS 能力 cad3d = true
+PASS API 创建全部夹具曲线：{"square":"cv-1","lineA":"cv-2","lineB":"cv-3","triA":"cv-4","triB":"cv-5","triC":"cv-6","quadA":"cv-7","quadB":"cv-8","quadC":"cv-9","quadD":"cv-10","fifth":"cv-11","revolveProfile":"cv-12"}
+PASS API 创建方形平面面：200
+PASS API 创建整圆旋转面：200
+PASS wasm 内核预热成功：200
+PASS 页面加载并同步 ≥14 个夹具对象：14
+PASS 能力表 surfaceBlend = native-only 且当前不可用：{"feature":"surfaceBlend","available":false,"nativeOnly":true}
+PASS 能力表 surfaceFillet = native-only 且当前不可用：{"feature":"surfaceFillet","available":false,"nativeOnly":true}
+PASS 能力表 surfaceMatch = native-only 且当前不可用：{"feature":"surfaceMatch","available":false,"nativeOnly":true}
+PASS 能力表 surfaceNetwork = native-only 且当前不可用：{"feature":"surfaceNetwork","available":false,"nativeOnly":true}
+PASS 能力表后端 = wasm：wasm
+PASS 功能区显示 cad3d.surface.offset-srf
+PASS 功能区显示 cad3d.surface.shell
+PASS 功能区显示 cad3d.surface.edge-srf
+PASS 功能区显示 cad3d.surface.flip
+PASS 功能区显示 cad3d.surface.rebuild
+PASS 功能区显示 cad3d.surface.seam
+PASS cad3d.surface.blend 始终禁用（native-only）
+PASS cad3d.surface.blend title 明示 native 阻塞：混接曲面（BlendSrf）需要原生 OCCT 能力 surfaceBlend（当前 wasm 后端为 false）；本版本只登记能力表/API 契约，不伪造结果。切到 native 并绑定该功能后再启用。
+PASS cad3d.surface.fillet-srf 始终禁用（native-only）
+PASS cad3d.surface.fillet-srf title 明示 native 阻塞：曲面圆角（FilletSrf）需要原生 OCCT 能力 surfaceFillet（当前 wasm 后端为 false）；本版本只登记能力表/API 契约，不伪造结果。切到 native 并绑定该功能后再启用。
+PASS cad3d.surface.match-srf 始终禁用（native-only）
+PASS cad3d.surface.match-srf title 明示 native 阻塞：匹配曲面（MatchSrf）需要原生 OCCT 能力 surfaceMatch（当前 wasm 后端为 false）；本版本只登记能力表/API 契约，不伪造结果。切到 native 并绑定该功能后再启用。
+PASS cad3d.surface.network-srf 始终禁用（native-only）
+PASS cad3d.surface.network-srf title 明示 native 阻塞：网格曲面（NetworkSrf）需要原生 OCCT 能力 surfaceNetwork（当前 wasm 后端为 false）；本版本只登记能力表/API 契约，不伪造结果。切到 native 并绑定该功能后再启用。
+PASS 1 个曲面：偏移曲面命令可用
+PASS 偏移对话框说明写文档历史与 undo
+PASS 创建 offset-surface 文档对象：sf-3
+PASS 偏移历史 source = 来源曲面：sf-1
+PASS 偏移历史 distance = 0.5：0.5
+PASS 偏移曲面 = 一条 undo
+PASS undo 标签 = 创建偏移曲面
+PASS 创建后选中 offset-surface
+PASS 偏移面内核面积 = 8：8
+PASS 偏移结果进 brep-N：brep-2
+PASS 偏移 +0.5 后包围盒 z = 0.5：{"min":[0,0,0.5],"max":[4,2,0.5]}
+PASS 来源平面面未被修改
+截图 /tmp/p257-offset.png
+PASS 偏移距离 0 内联报错：偏移距离（m）不能为 0。
+PASS 非法偏移零写入（历史不变）
+PASS 非法偏移零写入（对象数不变）
+PASS undo 移除 offset-surface（一条 undo 回退）
+PASS redo 恢复 offset-surface
+PASS 壳对话框说明写文档历史与 undo
+PASS 壳历史 source/thickness 正确：{"kind":"shell-surface","id":"sf-4","layerId":"ly-1","source":"sf-1","thickness":0.1}
+PASS 壳曲面 = 一条 undo
+PASS 壳体积 = 0.8：0.7999999999999999
+PASS 壳面积 = 17.2：17.199999999999996
+PASS 壳结果 6 张面：6
+截图 /tmp/p257-shell.png
+PASS 翻转方向写入 options.flipped = true
+PASS 翻转 = 一条 update/undo
+PASS 翻转后面积不变 = 8：8
+PASS undo 恢复未翻转
+PASS EdgeSrf 2 条边界命令可用
+PASS EdgeSrf 2 边 = 一条 undo
+PASS 2 边 patch 引用正确：["cv-2","cv-3"]
+PASS 2 边直纹面面积 = 8：8
+PASS EdgeSrf 3 条边界命令可用
+PASS EdgeSrf 3 边 = 一条 undo
+PASS 3 边 patch 引用 3 条边界：3
+PASS 3 边填充面面积 = 8：7.999999999999916
+PASS EdgeSrf 4 条边界命令可用
+PASS EdgeSrf 4 边 = 一条 undo
+PASS 4 边 patch 引用 4 条边界：4
+PASS 4 边填充面面积 = 8：7.999999999999201
+截图 /tmp/p257-edgesrf.png
+PASS EdgeSrf 1 条边界命令禁用
+PASS EdgeSrf 1 条边界给出可操作原因：边缘曲面需要 2–4 条边界曲线（当前 1 条）。
+PASS EdgeSrf 5 条边界命令禁用
+PASS EdgeSrf 5 条边界给出可操作原因：边缘曲面最多 4 条边界曲线（当前 5 条）。
+PASS 重建曲面不写文档历史
+PASS 重建命令给出结果播报
+截图 /tmp/p257-rebuild.png
+PASS 整圆旋转面接缝边 = 2：2
+PASS 接缝检查播报 2 条接缝：曲面 sf-2：接缝边 2 条（检出口径：同一张面内出现两次的边；调整接缝需要 native 控制网，本版本不伪造）。
+PASS 平面接缝边 = 0：0
+PASS 0 pageerror
+PASS 0 非预期 console error
+PASS 0 原生 dialog
+SUMMARY 77/77 PASS
