@@ -307,16 +307,22 @@ function completionScore(id, title, aliases, needle) {
  * 输入里有空格（已经在写选项）或为空时返回空数组：下拉只在“选命令”阶段出现，
  * 不干扰 `cplane top` 这种多词输入。
  *
+ * `options.all: true` 只给 `?` 帮助用：空输入也返回**全部**已注册命令（等价于
+ * “列表模式”）。补全下拉不传它，所以空输入仍然不弹下拉；有输入时过滤/排序
+ * 完全不变。
+ *
  * @param {unknown} input
  * @param {Array<{id:string, title?:string}>} catalog
- * @param {{aliases?:Record<string,string>}} [options]
+ * @param {{aliases?:Record<string,string>, all?:boolean}} [options]
  * @returns {Array<{id:string, title:string, aliases:string[], label:string, score:number}>}
  */
 export function rankCommandCandidates(input, catalog, options = {}) {
   const raw = typeof input === 'string' ? input : ''
   const needle = raw.trim().toLowerCase()
-  // 任何一个空白（含末尾空格）都表示用户已经在写选项：收起下拉。
-  if (needle === '' || /\s/.test(raw)) return []
+  const all = options !== null && typeof options === 'object' && options.all === true
+  // 任何一个空白（含末尾空格）都表示用户已经在写选项：收起下拉（帮助也一样）。
+  if (/\s/.test(raw)) return []
+  if (!all && needle === '') return []
   const aliases =
     options !== null && typeof options === 'object' && options.aliases !== undefined
       ? options.aliases
@@ -332,7 +338,8 @@ export function rankCommandCandidates(input, catalog, options = {}) {
     const title =
       typeof entry.title === 'string' && entry.title !== '' ? entry.title : entry.id
     const entryAliases = [...(aliasesById.get(entry.id) ?? [])]
-    const score = completionScore(entry.id, title, entryAliases, needle)
+    // 列表模式（空 needle）不参与匹配评分：帮助表就是注册表全量。
+    const score = needle === '' ? 0 : completionScore(entry.id, title, entryAliases, needle)
     if (!Number.isFinite(score)) continue
     rows.push({
       id: entry.id,
@@ -346,6 +353,8 @@ export function rankCommandCandidates(input, catalog, options = {}) {
   }
   rows.sort((left, right) => {
     if (left.score !== right.score) return left.score - right.score
+    // `?` 帮助（空 needle）保持注册顺序，与功能区命令表对照时顺序稳定。
+    if (needle === '') return left.order - right.order
     const aliasRank = (row) => (row.aliases.length > 0 ? 0 : 1)
     if (aliasRank(left) !== aliasRank(right)) return aliasRank(left) - aliasRank(right)
     // 同等级保持注册顺序：`cp` 的第二条是 cplane.world，而不是按 id 长度乱序。
