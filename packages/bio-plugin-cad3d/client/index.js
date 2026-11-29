@@ -800,11 +800,33 @@ export default {
      * 在注册时就捕获这个实例（注册表只保存描述符，不支持事后补依赖）。
      */
     const curveSession = createGeoCurveSession()
+    /**
+     * 曲面内核会话（P172/M3）：文档曲面 → /api/geo/surface* 的 mesh/面积缓存。
+     * 视口与面板共享同一份状态；内核 503 只进状态，不伪造几何。
+     *
+     * 先于 AI 工具表创建：`cad.sew_surfaces` / `cad.trim_surface` 的 handler 在
+     * 注册时捕获这个实例，把文档 `sf-N` ensure 成内核 `surface-N`。
+     */
+    const surfaceSession = createGeoSurfaceSession()
+    /**
+     * B-rep 编辑会话（P181/M4）：实体 → /api/solid/brep 的圆角/倒角/抽壳/偏移/
+     * 加厚/截面结果。结果独立于源 body（不替换），视口按显示模式叠加。
+     *
+     * 同样先于 AI 工具表创建：B-rep 结果（含阶段 2 的缝合/修剪）都登记在它
+     * 里面，AI 工具只负责按 id 调参。
+     */
+    const brepSession = createGeoBrepSession()
     const aiToolDisposers = []
     if (api.tools !== undefined && api.tools !== null && typeof api.tools.register === 'function') {
       const tools = createCadClientTools({
         session: geoSession,
         curveSession,
+        surfaceSession,
+        brepSession,
+        // B-rep 工具的 bodyId 来自实体会话（不是文档对象）；list_bodies 读同一快照。
+        getBodies: () => session.getState(),
+        // 修剪平面 = 当前工作平面 + offset；activeCPlane 在下方声明，handler 调用时已就绪。
+        getCPlane: () => activeCPlane,
         getSelection: () => geoSession.getSelectedIds(),
         notify,
       })
@@ -820,20 +842,10 @@ export default {
      */
     const snapSettings = createSnapSettings()
     /**
-     * 曲面内核会话（P172/M3）：文档曲面 → /api/geo/surface* 的 mesh/面积缓存。
-     * 视口与面板共享同一份状态；内核 503 只进状态，不伪造几何。
-     */
-    const surfaceSession = createGeoSurfaceSession()
-    /**
      * 网格内核会话（P176/M5b）：文档网格 → /api/mesh 的内核对象；
      * 布尔/减面/修复/测量/导出都经它串行执行，换文档/删除对象时 dispose。
      */
     const meshSession = createGeoMeshSession({ geoSession })
-    /**
-     * B-rep 编辑会话（P181/M4）：实体 → /api/solid/brep 的圆角/倒角/抽壳/偏移/
-     * 加厚/截面结果。结果独立于源 body（不替换），视口按显示模式叠加。
-     */
-    const brepSession = createGeoBrepSession()
 
     /** 常驻隐藏文件框（STEP）；面板/插件卸载时移除。见 pickFile 注释。 */
     let stepFileInput = null

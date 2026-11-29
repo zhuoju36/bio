@@ -1,0 +1,149 @@
+# P202 AI 可调用 CAD 工具（阶段 2：曲面 + B-rep）真机验收（2026-11-29T04:33:55.449Z）
+
+端口 5267；DATA_DIR /tmp/p202-acc-data；BIO_PROFILE=arch-scheme
+
+演示服务 PID=3738017（端口 5267，数据 /tmp/p202-acc-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5267
+PASS 演示服务与三维内核就绪：200
+PASS API 建点 revolve-profile (0,10,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 revolve-profile (4,10,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 revolve-profile (4,12,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 loft-A (-4,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 loft-A (0,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 loft-A (0,2,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 loft-A (-4,2,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 loft-B (-4,0,2)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 loft-B (0,0,2)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 loft-B (0,2,2)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 loft-B (-4,2,2)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 sweep-profile (2,-1,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 sweep-profile (4,-1,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 sweep-profile (4,1,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 sweep-profile (2,1,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 sweep-path (3,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 sweep-path (3,0,3)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 sweep-path (5,0,3)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 patch-corner (-4,-4,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 patch-corner (0,-4,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 patch-corner (0,-2,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 patch-corner (-4,-2,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 patch-corner (-4,-4,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 patch-corner (0,-4,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 patch-corner (0,-2,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 patch-corner (-4,-2,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+底稿点：旋转 pt-1,pt-2,pt-3；放样 A pt-4,pt-5,pt-6,pt-7；放样 B pt-8,pt-9,pt-10,pt-11
+页面已加载：三维视口 + 几何面板 + 26 个底稿点
+PASS aiTools() 返回数组
+PASS 工具表 43 条（29 + 阶段 2 的 14 条）：43
+PASS 工具表全部以 cad. 命名
+PASS 阶段 2 的 14 条新工具全部在册：all
+PASS 阶段 2 写工具 impact=reversible（B-rep 结果不写文档）：{"cad.create_planar_surface":"reversible","cad.create_revolve_surface":"reversible","cad.create_loft_surface":"reversible","cad.create_sweep_surface":"reversible","cad.create_patch_surface":"reversible","cad.sew_surfaces":"reversible","cad.trim_surface":"reversible","cad.fillet_body":"reversible","cad.chamfer_body":"reversible","cad.shell_body":"reversible","cad.offset_body":"reversible","cad.thicken_body":"reversible","cad.section_bodies":"reversible","cad.list_bodies":"read"}
+PASS list_bodies impact=read
+PASS delete_objects 仍为 irreversible
+PASS 阶段 2 关键工具 required 正确
+PASS create_planar_surface → ok：{"ok":true,"value":{"ids":["pt-27","pt-28","pt-29","sf-1"],"created":4,"history":{"canUndo":true,"canRedo":false,"depth":27,"undoLabel":"批量创建几何对象"},"surfaceId":"sf-1","createdPoints":3,"version":2}}
+PASS 建出矩形面 sf-1：planar-surface
+PASS create_planar_surface 增加 3 点 + 1 面
+PASS create_planar_surface 只产生一条 undo
+PASS create_planar_surface 后一条 undo 可还原
+PASS undo 后对象数回到创建前
+PASS undo 后历史深度回到创建前
+PASS create_planar_surface（重建）→ ok
+PASS 矩形面有内核 surfaceId：surface-2
+PASS 矩形面内核面积 = 8：8
+PASS 矩形面内核网格就绪
+PASS create_revolve_surface → ok：{"ok":true,"value":{"ids":["sf-2"],"created":1,"history":{"canUndo":true,"canRedo":false,"depth":28,"undoLabel":"创建旋转曲面"},"surfaceId":"sf-2","version":2}}
+PASS 建出旋转面 sf-2：revolve-surface
+PASS 旋转面角度 180° 存为 π 弧度：3.141592653589793
+PASS 旋转面只新增 1 个文档对象
+PASS 旋转面只产生一条 undo
+PASS 旋转面无内核错误：{"objectId":"sf-2","kind":"revolve-surface","definitionHash":"{\"kind\":\"revolve-surface\",\"profile\":[[0,10,0],[4,10,0],[4,12,0]],\"axisOrigin\":[0,10,0],\"axisDirection\":[0,0,1],\"angle\":3.141592653589793}","surfaceId":"surface-3","area":125.66370614359175,"info":{"surfaceId":"surface-3","kind":"revolve","area":125.66370614359175,"bounds":{"min":[-4.4721359549995805,5.52786404500042,0],"max":[4.47213595499958,14.47213595499958,0]},"faceCount":3},"faceCount":3,"loading":false,"error":null,"hasMesh":true}
+PASS create_loft_surface → ok：{"ok":true,"value":{"ids":["sf-3"],"created":1,"history":{"canUndo":true,"canRedo":false,"depth":29,"undoLabel":"创建放样曲面"},"surfaceId":"sf-3","version":2}}
+PASS 建出放样面 sf-3：loft-surface
+PASS 放样面写入 2 个 4 点截面：[["pt-4","pt-5","pt-6","pt-7"],["pt-8","pt-9","pt-10","pt-11"]]
+PASS 放样面只新增 1 个文档对象
+PASS 放样面只产生一条 undo
+PASS 放样面无内核错误：{"objectId":"sf-3","kind":"loft-surface","definitionHash":"{\"kind\":\"loft-surface\",\"sections\":[[[-4,0,0],[0,0,0],[0,2,0],[-4,2,0]],[[-4,0,2],[0,0,2],[0,2,2],[-4,2,2]]]}","surfaceId":"surface-4","area":24,"info":{"surfaceId":"surface-4","kind":"loft","area":24,"bounds":{"min":[-4,0,0],"max":[0,2,2]},"faceCount":4},"faceCount":4,"loading":false,"error":null,"hasMesh":true}
+PASS create_sweep_surface → ok：{"ok":true,"value":{"ids":["sf-4"],"created":1,"history":{"canUndo":true,"canRedo":false,"depth":30,"undoLabel":"创建扫掠曲面"},"surfaceId":"sf-4","version":2}}
+PASS 建出扫掠面 sf-4：sweep-surface
+PASS 扫掠面只新增 1 个文档对象
+PASS 扫掠面只产生一条 undo
+PASS 扫掠面无内核错误：{"objectId":"sf-4","kind":"sweep-surface","definitionHash":"{\"kind\":\"sweep-surface\",\"profile\":[[2,-1,0],[4,-1,0],[4,1,0],[2,1,0]],\"path\":[[3,0,0],[3,0,3],[5,0,3]]}","surfaceId":"surface-5","area":40,"info":{"surfaceId":"surface-5","kind":"sweep","area":40,"bounds":{"min":[2,-1,0],"max":[6,1,3]},"faceCount":10},"faceCount":10,"loading":false,"error":null,"hasMesh":true}
+PASS create_patch_surface → ok：{"ok":true,"value":{"ids":["sf-5"],"created":1,"history":{"canUndo":true,"canRedo":false,"depth":31,"undoLabel":"创建 patch 曲面"},"surfaceId":"sf-5","version":2}}
+PASS 建出补面 sf-5：patch-surface
+PASS 补面写入 4 条边界：[["pt-19","pt-20"],["pt-24","pt-21"],["pt-25","pt-22"],["pt-26","pt-23"]]
+PASS 补面只新增 1 个文档对象
+PASS 补面只产生一条 undo
+PASS 补面无内核错误：{"objectId":"sf-5","kind":"patch-surface","definitionHash":"{\"kind\":\"patch-surface\",\"boundaries\":[[[-4,-4,0],[0,-4,0]],[[0,-4,0],[0,-2,0]],[[0,-2,0],[-4,-2,0]],[[-4,-2,0],[-4,-4,0]]]}","surfaceId":"surface-6","area":8.000000000000092,"info":{"surfaceId":"surface-6","kind":"patch","area":8.000000000000092,"bounds":{"min":[-4,-4,0],"max":[0,-2,0]},"faceCount":1},"faceCount":1,"loading":false,"error":null,"hasMesh":true}
+PASS create_planar_surface 共线三点可操作拒绝：origin/u/v 共线或长度不足：三点必须构成非退化平行四边形。
+PASS 共线三点不写文档
+截图 /tmp/p202-01-surfaces.png
+PASS 创建缝合曲面 A → ok
+PASS 创建缝合曲面 B → ok
+PASS 两个缝合曲面文档 id 可用：sf-6,sf-7
+PASS sew_surfaces → ok：{"ok":true,"value":{"brepId":"brep-1","area":16,"faceCount":2,"valid":true}}
+PASS 缝合返回 brepId：brep-1
+PASS 缝合结果面积 = 16：16
+PASS 缝合结果 2 面：2
+PASS 缝合结果 valid：true
+PASS 缝合结果 kind=sew：sew
+PASS 缝合结果记录 2 个源曲面：["surface-7","surface-8"]
+PASS 缝合结果有显示网格：true
+PASS 缝合后默认显示「结果」
+PASS 缝合结果被选中
+PASS 缝合不产生三维实体（结果只在 brep 会话）
+PASS 创建待修剪曲面 → ok
+PASS CPlane 法向切到 +X：[1,0,0]
+PASS trim_surface → ok：{"ok":true,"value":{"brepId":"brep-2","area":8,"faceCount":1,"valid":true}}
+PASS 修剪结果面积 = 8：8
+PASS 修剪结果 1 面：1
+PASS 修剪结果 valid：true
+PASS 修剪结果 kind=trim：trim
+PASS 修剪结果有显示网格
+PASS 修剪不修改源曲面（仍在文档里）
+PASS trim_surface 非法 keepSide 可操作拒绝：保留侧必须是 positive / negative（当前 middle）。
+PASS trim_surface 越界 offset 可操作拒绝：修剪平面偏移必须在 ±50 m 以内（当前 60）。
+截图 /tmp/p202-02-sew-trim.png
+PASS API 创建实体 1（原点）：{"ok":true,"bodyId":"body-1","mass":{"volume":0.9999999999999998,"area":6,"centroid":[0.5,0.5,0.5],"bounds":{"min":[0,0,0],"max":[1,1,1]},"bbox":{"min":[0,0,0],
+PASS API 创建实体 2（x=0.5）：{"ok":true,"bodyId":"body-2","mass":{"volume":0.9999999999999998,"area":6,"centroid":[1,0.5,0.5],"bounds":{"min":[0.5,0,0],"max":[1.5,1,1]},"bbox":{"min":[0.5,0
+PASS 两个 bodyId 可用：body-1,body-2
+PASS list_bodies → ok：{"ok":true,"value":{"count":2,"bodies":[{"bodyId":"body-1","faceCount":6,"triangleCount":12},{"bodyId":"body-2","faceCount":6,"triangleCount":12}],"selectedBodyIds":[],"kernel":{"ready":true,"version"
+PASS list_bodies 列出 2 个实体：2
+PASS list_bodies 的 bodyId 与内核一致：[{"bodyId":"body-1","faceCount":6,"triangleCount":12},{"bodyId":"body-2","faceCount":6,"triangleCount":12}]
+PASS fillet_body → ok：{"ok":true,"value":{"brepId":"brep-3","area":5.473628179866694,"faceCount":26,"valid":true,"volume":0.9755870138909416}}
+PASS 圆角体积 0.975587：0.9755870138909416
+PASS 圆角 26 面：26
+PASS 圆角结果 valid
+PASS 圆角结果有面积：5.473628179866694
+PASS 圆角结果记录源实体：body-1
+PASS 圆角结果有显示网格
+PASS chamfer_body → ok：{"ok":true,"value":{"brepId":"brep-4","area":5.2669270521809235,"faceCount":26,"valid":true,"volume":0.9453333333333331}}
+PASS 倒角体积 0.945333：0.9453333333333331
+PASS 倒角 26 面：26
+PASS 倒角结果 valid
+PASS shell_body（开口面）→ ok：{"ok":true,"value":{"brepId":"brep-5","area":9.42,"faceCount":11,"valid":true,"volume":0.2305}}
+PASS 开口抽壳 11 面：11
+PASS 抽壳结果 valid
+PASS 抽壳体积为正数：0.2305
+PASS offset_body → ok：{"ok":true,"value":{"brepId":"brep-6","area":8.010619313350222,"faceCount":26,"valid":true,"volume":1.698436573732036}}
+PASS 偏移体体积 1.6984：1.698436573732036
+PASS 偏移体 26 面：26
+PASS 偏移体结果 valid
+PASS thicken_body 对实体失败（内核 422）：{"ok":false,"error":"thicken 需要面/壳体；该 id 是实体 body，请用 offset 加料"}
+PASS thicken 失败原文透传：thicken 需要面/壳体；该 id 是实体 body，请用 offset 加料
+PASS thicken 失败不产生假结果
+PASS section_bodies → ok：{"ok":true,"value":{"brepId":"brep-7","area":0,"faceCount":0,"valid":true}}
+PASS 截面 0 面（纯边）：0
+PASS 截面结果 valid
+PASS 截面没有体积（不补 0）：{"brepId":"brep-7","area":0,"faceCount":0,"valid":true}
+PASS 截面 12 条交线：12
+PASS 截面结果有显示网格
+PASS fillet_body 不存在的 bodyId 可操作拒绝：选中的三维实体已不存在，请重新选择。
+PASS B-rep 结果不替换源实体（仍是 2 个）
+PASS 视口只画当前选中的 1 个 B-rep 结果
+截图 /tmp/p202-03-brep.png
+控制台 error 2 条（预期 2）：[{"text":"Failed to load resource: the server responded with a status of 503 (Service Unavailable)","url":"http://127.0.0.1:5267/api/struct/state"},{"text":"Failed to load resource: the server responded with a status of 422 (Unprocessable Entity)","url":"http://127.0.0.1:5267/api/solid/brep"}]
+PASS 控制台 0 非预期 error / 0 pageerror：{"console":[],"page":[]}
+断言：134 个，PASS 134，FAIL 0
+结果：通过
+服务端日志：6 行

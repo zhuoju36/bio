@@ -69,13 +69,39 @@
  * 图层删除标 `reversible`：服务端删除图层也是可 undo 的写事务（与删除对象不同），
  * 因此不能借用 `cad.delete_objects` 的 `irreversible`。当前层/最后层/在用层的
  * 拒绝文案由服务端给出，这里**原文透传**，不改写成泛泛的“删除失败”。
+ *
+ * ## 阶段 2（P202）：曲面 + B-rep
+ *
+ * 工具表从 29 条扩到 43 条，新增三组，仍然只复用现有会话与纯函数：
+ *  - 曲面创建（5 条）：复用 `buildLoftPayload` / `buildSweepPayload` /
+ *    `buildPatchPayload` 的点引用校验，平面面按服务端同规则在一条批量里建
+ *    3 点 + 1 面（试算 id），全部一条 undo；
+ *  - 曲面编辑（2 条）：`surfaceSession.ensure` 把文档 `sf-N` 换成内核
+ *    `surface-N`，再 `brepSession.sew/trim`；修剪平面由
+ *    `trimPlaneOf(当前 CPlane, offset, keepSide)` 构造，与「修剪曲面」对话框
+ *    同一份规则（±50 m、保留侧枚举）；
+ *  - B-rep（7 条，含 `list_bodies`）：`bodyId` 来自**实体会话**（`session.getState()`
+ *    的 `bodies/bodyIds`），不是文档对象 id；`brepSession.apply` 生成 `brep-N`
+ *    结果后统一 `tessellate` 以便视口显示。
+ *
+ * **impact 口径**：`brep-N` 结果不写文档（源 body/曲面都保留，结果只活在
+ * `brepSession`），因此 6 条 B-rep 编辑与 2 条曲面编辑都是 `reversible`
+ * ——可 `dispose/clearAll` 释放；创建曲面的 5 条与其它创建工具一样是一条 undo
+ * 的 `reversible`。`list_bodies` 只读。
+ *
+ * **不伪造数字**：`{brepId, area?, volume?, faceCount, valid}` 全部来自内核
+ * 结果的原文；截面没有体积时就不写 `volume`，不补 0；失败把内核 `message`
+ * 原文透传（例如对实体加厚的 422 “thicken 需要面/壳体”）。
  */
 
 import {
   buildIntersectionPointPayloads,
   buildJoinScriptActions,
+  buildLoftPayload,
+  buildPatchPayload,
   buildProjectPointPayload,
   buildSplitPayloads,
+  buildSweepPayload,
   curveEditUnavailableReason,
   findCoincidentPoint,
   joinPolylines,
@@ -86,8 +112,13 @@ import {
   GEO_KIND_LABELS,
   effectiveGeoStyle,
   findObject as findGeoObject,
+  isSurfaceObject,
   layerRows,
+  surfaceArea,
 } from './geo-model.js'
+import { brepSelectionReason } from './geo-brep-commands.js'
+import { normalizeFaceIds } from './geo-brep-session.js'
+import { buildSewPayload, trimPlaneOf } from './geo-surface-commands.js'
 import {
   buildCopyPayload,
   buildTransformPatches,
@@ -116,6 +147,19 @@ const pointRef = (description) => ({
   type: 'array',
   items: { type: 'number' },
   acceptsId: true,
+  description,
+})
+
+/**
+ * 实体 id（B-rep 工具用）。
+ *
+ * 内核 body id 可能是字符串（`body-1`）或数字（导入 STEP 后的序号），而
+ * ParamShape 没有 union：这里按 `string` 声明、用 `acceptsNumber` 让本文件的
+ * 校验器放行有限数字（与 `pointRef` 的 `acceptsId` 同一处理思路）。
+ */
+const bodyRef = (description) => ({
+  type: 'string',
+  acceptsNumber: true,
   description,
 })
 
@@ -164,6 +208,10 @@ function validateSpec(path, value, spec, issues) {
       }
       return
     case 'string':
+      // `acceptsNumber`：body id 可能是数字（ParamShape 无 union，见 bodyRef）。
+      if (spec.acceptsNumber === true && typeof value === 'number' && Number.isFinite(value)) {
+        return
+      }
       if (typeof value !== 'string' || value.trim() === '') {
         issues.push(`${path}：应为非空字符串`)
       }
@@ -344,7 +392,12 @@ const ID_RULES = Object.freeze({
   arc: { prefix: 'cv', field: 'curve' },
   ellipse: { prefix: 'cv', field: 'curve' },
   spline: { prefix: 'cv', field: 'curve' },
+  'planar-surface': { prefix: 'sf', field: 'surface' },
   'extrude-surface': { prefix: 'sf', field: 'surface' },
+  'revolve-surface': { prefix: 'sf', field: 'surface' },
+  'loft-surface': { prefix: 'sf', field: 'surface' },
+  'sweep-surface': { prefix: 'sf', field: 'surface' },
+  'patch-surface': { prefix: 'sf', field: 'surface' },
 })
 
 /** 文档计数器副本；缺字段按 0（坏文档也不让试算崩）。 */
@@ -1424,6 +1477,587 @@ async function selectObjects(session, args) {
   })
 }
 
+/* ───────────────── 阶段 2：曲面创建 / 曲面编辑 / B-rep（P202） ───────────────── */
+
+/** 失败结果里的可读原文；拿不到就返回空串（调用方再给兜底文案）。 */
+function resultMessage(result) {
+  return isRecord(result) && typeof result.message === 'string' && result.message !== ''
+    ? result.message
+    : ''
+}
+
+/** 点引用数组的本地校验：非空 id、数量下限、数组内不重复、对象存在且是点。 */
+function parsePointIdList(document, value, field, minimum) {
+  const ids = parseIds(value, field, '点 id')
+  if (ids.error !== undefined) return { error: ids.error, issues: [`${field}：应为点 id 数组`] }
+  if (ids.value.length < minimum) {
+    return {
+      error: `${field} 至少需要 ${minimum} 个点（当前 ${ids.value.length} 个）。`,
+      issues: [`${field}：至少 ${minimum} 个点`],
+    }
+  }
+  if (new Set(ids.value).size !== ids.value.length) {
+    return { error: `${field} 里的点 id 有重复；轮廓点必须互不重复。`, issues: [`${field}：id 重复`] }
+  }
+  const issues = checkPointRefs(document, ids.value, field)
+  if (issues.length > 0) return { error: `${issues.join('；')}。请先创建这些点。`, issues }
+  return { ids: ids.value }
+}
+
+/** 一组点 id 是否都指向现存的点对象；返回问题清单（不抛）。 */
+function checkPointRefs(document, ids, field) {
+  const issues = []
+  for (const id of ids) {
+    const object = findObject(document, id)
+    if (object === undefined) issues.push(`${field}：引用的对象 ${id} 不存在`)
+    else if (!isPointObject(object)) issues.push(`${field}：${id} 是 ${object.kind}，不是点对象`)
+  }
+  return issues
+}
+
+/** 曲面创建结果摘要：新 id 列表 + 文档曲面 id（最后一个新建对象）。 */
+function surfaceCreateValue(result, surfaceId, extra) {
+  return ok(
+    changeValue(result.document, result.history, Array.isArray(result.ids) ? result.ids : [], {
+      surfaceId,
+      ...(extra ?? {}),
+    }),
+  )
+}
+
+/** 单对象曲面创建（旋转/放样/扫掠/补面）：只建面，引用已有点。 */
+async function createSurfaceObject(session, payload) {
+  const result = await session.create(payload)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const id = typeof result.id === 'string' && result.id !== '' ? result.id : null
+  return surfaceCreateValue(
+    { document: result.document, history: result.history, ids: id === null ? [] : [id] },
+    id,
+  )
+}
+
+/**
+ * 平面面：一条批量里建 3 个引用点 + 1 个 `planar-surface`（一条 undo）。
+ *
+ * 退化（origin/u/v 共线或过近）在客户端先拦：服务端 `geo-surface-degenerate`
+ * 会整批回滚，但错误里没有“哪三点”的上下文；这里用文档容差同一口径判断。
+ */
+async function createPlanarSurface(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const origin = parseVec3(args.origin)
+  if (origin.error !== undefined) return fail(`origin ${origin.error}。`, ['origin：应为 [x, y, z]'])
+  const u = parseVec3(args.u)
+  if (u.error !== undefined) return fail(`u ${u.error}。`, ['u：应为 [x, y, z]'])
+  const v = parseVec3(args.v)
+  if (v.error !== undefined) return fail(`v ${v.error}。`, ['v：应为 [x, y, z]'])
+  const tolerance =
+    Number.isFinite(document.tolerance) && document.tolerance > 0 ? document.tolerance : 1e-6
+  if (!(surfaceArea(origin.value, u.value, v.value) > tolerance)) {
+    return fail('origin/u/v 共线或长度不足：三点必须构成非退化平行四边形。', [
+      'origin/u/v：三点共线或过近',
+    ])
+  }
+  const planner = createIdPlanner(document)
+  const originId = planner.reserve('point')
+  const uId = planner.reserve('point')
+  const vId = planner.reserve('point')
+  const surfaceId = planner.reserve('planar-surface')
+  const result = await session.createBatch([
+    { kind: 'point', point: origin.value },
+    { kind: 'point', point: u.value },
+    { kind: 'point', point: v.value },
+    { kind: 'planar-surface', origin: originId, u: uId, v: vId },
+  ])
+  if (result?.ok !== true) return passthrough(result ?? {})
+  // 服务端按提交顺序返回 id：最后一个就是新建的曲面；缺 id 时从试算值兜底。
+  const ids = Array.isArray(result.ids) ? result.ids : []
+  return surfaceCreateValue(
+    result,
+    typeof ids.at(-1) === 'string' ? ids.at(-1) : surfaceId,
+    { createdPoints: 3 },
+  )
+}
+
+/** 旋转面：轮廓点引用 + 旋转轴 + 角度（度 → 弧度）。 */
+async function createRevolveSurface(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const profile = parsePointIdList(document, args.profile, 'profile', 3)
+  if (profile.error !== undefined) return fail(profile.error, profile.issues)
+  const axisOrigin = parseVec3(args.axisOrigin)
+  if (axisOrigin.error !== undefined) {
+    return fail(`axisOrigin ${axisOrigin.error}。`, ['axisOrigin：应为 [x, y, z]'])
+  }
+  const axisDirection = parseVec3(args.axisDirection)
+  if (axisDirection.error !== undefined) {
+    return fail(`axisDirection ${axisDirection.error}。`, ['axisDirection：应为 [x, y, z]'])
+  }
+  if (axisDirection.value.every((item) => item === 0)) {
+    return fail('axisDirection 不能是零向量 [0, 0, 0]；旋转轴必须有方向。', [
+      'axisDirection：不能为零向量',
+    ])
+  }
+  const angleDeg = args.angleDeg
+  if (
+    typeof angleDeg !== 'number' ||
+    !Number.isFinite(angleDeg) ||
+    !(angleDeg > 0) ||
+    angleDeg > 360
+  ) {
+    return fail(`angleDeg 必须在 (0, 360] 度内（360 表示整圈），收到 ${JSON.stringify(angleDeg)}。`, [
+      'angleDeg：应在 (0, 360]',
+    ])
+  }
+  return createSurfaceObject(session, {
+    kind: 'revolve-surface',
+    profile: profile.ids,
+    axisOrigin: axisOrigin.value,
+    axisDirection: axisDirection.value,
+    angle: (angleDeg * Math.PI) / 180,
+  })
+}
+
+/**
+ * 放样面：`sections` 是 ≥2 个等点数截面。
+ *
+ * 两截面直接复用命令层 `buildLoftPayload`（与「放样面」同一份规则）；更多截面
+ * 按服务端 `bio-geo` 的同一口径补一条通用校验（每截面 ≥3、跨截面不复用点、
+ * 各截面点数一致），不复制两截面那份文案。
+ */
+function buildLoftSectionsPayload(sections) {
+  if (!Array.isArray(sections) || sections.length < 2) {
+    const count = Array.isArray(sections) ? sections.length : 0
+    return { ok: false, message: `放样至少需要 2 个截面（当前 ${count} 个）。` }
+  }
+  if (sections.length === 2) return buildLoftPayload(sections[0], sections[1])
+  const used = new Set()
+  const result = []
+  for (let index = 0; index < sections.length; index += 1) {
+    const section = sections[index]
+    if (!Array.isArray(section)) {
+      return { ok: false, message: `第 ${index + 1} 个截面必须是点引用数组。` }
+    }
+    if (section.length < 3) {
+      return {
+        ok: false,
+        message: `第 ${index + 1} 个截面至少需要 3 个点（当前 ${section.length} 个）。`,
+      }
+    }
+    const ids = []
+    for (const id of section) {
+      if (typeof id !== 'string' || id === '') {
+        return { ok: false, message: `第 ${index + 1} 个截面包含无效的点引用。` }
+      }
+      if (used.has(id)) {
+        return { ok: false, message: `截面之间不能复用同一个点 ${id}；请为后续截面另建点。` }
+      }
+      used.add(id)
+      ids.push(id)
+    }
+    result.push(ids)
+  }
+  const expected = result[0].length
+  const mismatch = result.findIndex((ids) => ids.length !== expected)
+  if (mismatch > 0) {
+    return {
+      ok: false,
+      message: `各截面点数必须一致（第 1 个截面 ${expected} 点，第 ${mismatch + 1} 个 ${result[mismatch].length} 点）。`,
+    }
+  }
+  return { ok: true, payload: { kind: 'loft-surface', sections: result } }
+}
+
+/** 放样面：点引用校验后只建面。 */
+async function createLoftSurface(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const built = buildLoftSectionsPayload(args.sections)
+  if (!built.ok) return fail(built.message, ['sections：至少 2 个等点数截面'])
+  const allIds = built.payload.sections.flat()
+  const issues = checkPointRefs(document, allIds, 'sections')
+  if (issues.length > 0) return fail(`${issues.join('；')}。请先创建这些点。`, issues)
+  return createSurfaceObject(session, built.payload)
+}
+
+/** 扫掠面：闭合轮廓（≥3）沿路径（≥2）；两条序列各自去重、允许交叉复用点。 */
+async function createSweepSurface(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const built = buildSweepPayload(args.profile, args.path)
+  if (!built.ok) return fail(built.message, ['profile/path：点引用不合法'])
+  const issues = [
+    ...checkPointRefs(document, built.payload.profile, 'profile'),
+    ...checkPointRefs(document, built.payload.path, 'path'),
+  ]
+  if (issues.length > 0) return fail(`${issues.join('；')}。请先创建这些点。`, issues)
+  return createSurfaceObject(session, built.payload)
+}
+
+/** 四边补面：恰好 4 条边界折线、每条 ≥2 点、跨边界不复用点 id。 */
+async function createPatchSurface(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const built = buildPatchPayload(args.boundaries)
+  if (!built.ok) return fail(built.message, ['boundaries：4 条边界的点引用不合法'])
+  const allIds = built.payload.boundaries.flat()
+  const issues = checkPointRefs(document, allIds, 'boundaries')
+  if (issues.length > 0) return fail(`${issues.join('；')}。请先创建这些点。`, issues)
+  return createSurfaceObject(session, built.payload)
+}
+
+/** 按 id 找**曲面**对象；非曲面给出可操作错误。 */
+function requireSurfaceObject(document, id, field) {
+  const object = findObject(document, id)
+  if (object === undefined) {
+    return { error: `${field} 引用的对象 ${id} 不存在；请先用 cad.list_objects 查看可用 id。` }
+  }
+  if (!isSurfaceObject(object)) {
+    return { error: `${field} 引用的 ${id} 是 ${object.kind}，不是曲面对象（sf-* 曲面才可编辑）。` }
+  }
+  return { object }
+}
+
+/**
+ * 确保文档曲面在内核有 `surface-N`（复用 `surfaceSession.ensure`）。
+ *
+ * 与命令层同一取舍：没有内核会话/ensure 失败都返回可操作错误，不伪造 surfaceId；
+ * 服务端原文（例如内核 503）原样透传。
+ */
+async function ensureKernelSurfaceId(surfaceSession, document, object) {
+  if (surfaceSession === null || typeof surfaceSession.ensure !== 'function') {
+    return { error: '曲面内核会话尚未就绪：三维视口还在加载，请稍后重试。' }
+  }
+  const ensured = await surfaceSession.ensure(object.id, document)
+  if (ensured?.ok !== true) {
+    return { error: resultMessage(ensured) || `曲面 ${object.id} 尚未在内核就绪。` }
+  }
+  if (typeof ensured.surfaceId !== 'string' || ensured.surfaceId === '') {
+    return { error: `曲面 ${object.id} 尚未在内核就绪（没有 surfaceId）。` }
+  }
+  return { surfaceId: ensured.surfaceId }
+}
+
+/** B-rep 结果摘要：只回内核给的字段；没有体积时不补 0。 */
+function brepOutcomeValue(outcome) {
+  const result = isRecord(outcome.result) ? outcome.result : {}
+  const value = {
+    brepId: outcome.brepId,
+    area: result.area,
+    faceCount: result.faceCount,
+    valid: result.valid,
+  }
+  if (Number.isFinite(result.volume)) value.volume = result.volume
+  return ok(value)
+}
+
+/**
+ * 结果已登记进 `brepSession` 后补一次网格化（视口只画有 mesh 的结果），
+ * 再按统一契约返回。网格化失败时结果仍在会话里，错误里带 brepId，不丢来源。
+ */
+async function completeBrepOutcome(brepSession, outcome) {
+  const tessellated = await brepSession.tessellate(outcome.brepId)
+  if (tessellated?.ok !== true) {
+    return fail(
+      `B-rep 结果 ${outcome.brepId} 已生成，但网格化失败：` +
+        `${resultMessage(tessellated) || '未知原因'}。`,
+    )
+  }
+  return brepOutcomeValue(outcome)
+}
+
+/** 缝合：≥2 个文档曲面 → ensure surfaceId → `brepSession.sew` → 展示。 */
+async function sewSurfaces(session, surfaceSession, brepSession, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const ids = parseIds(args.objectIds, 'objectIds', '曲面对象 id')
+  if (ids.error !== undefined) return fail(ids.error, ['objectIds：应为曲面对象 id 数组'])
+  if (ids.value.length < 2) {
+    return fail(`缝合至少需要 2 个曲面（当前 ${ids.value.length} 个）。`, [
+      'objectIds：至少 2 个',
+    ])
+  }
+  if (new Set(ids.value).size !== ids.value.length) {
+    return fail('objectIds 不能重复：每个曲面只缝合一次。', ['objectIds：id 重复'])
+  }
+  const objects = []
+  const issues = []
+  for (const id of ids.value) {
+    const found = requireSurfaceObject(document, id, 'objectIds')
+    if (found.error !== undefined) issues.push(found.error)
+    else objects.push(found.object)
+  }
+  if (issues.length > 0) return fail(`${issues.join('；')}`, issues)
+  if (brepSession === null || typeof brepSession.sew !== 'function') {
+    return fail('B-rep 会话尚未就绪：三维视口还在加载，请稍后重试。')
+  }
+
+  const surfaceIds = []
+  for (const object of objects) {
+    const ensured = await ensureKernelSurfaceId(surfaceSession, document, object)
+    if (ensured.error !== undefined) return fail(ensured.error)
+    surfaceIds.push(ensured.surfaceId)
+  }
+  const built = buildSewPayload(surfaceIds)
+  if (!built.ok) return fail(built.message)
+  const outcome = await brepSession.sew(built.payload.surfaceIds, built.payload.tolerance)
+  if (outcome?.ok !== true) return fail(resultMessage(outcome) || '缝合曲面失败。')
+  return completeBrepOutcome(brepSession, outcome)
+}
+
+/** 修剪：当前 CPlane（法向/原点）+ offset → 平面 → `brepSession.trim` → 展示。 */
+async function trimSurface(session, surfaceSession, brepSession, getCPlane, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const found = requireSurfaceObject(document, args.objectId, 'objectId')
+  if (found.error !== undefined) return fail(found.error, [`objectId：${args.objectId} 不是曲面`])
+
+  if (typeof getCPlane !== 'function') {
+    return fail('当前工作平面不可用：请先设置工作平面，再修剪曲面。')
+  }
+  let cplane
+  try {
+    cplane = getCPlane()
+  } catch {
+    return fail('读取当前工作平面失败：请重新设置工作平面后再修剪。')
+  }
+  const plane = trimPlaneOf(cplane, args.offset, args.keepSide)
+  if (!plane.ok) return fail(plane.message)
+
+  if (brepSession === null || typeof brepSession.trim !== 'function') {
+    return fail('B-rep 会话尚未就绪：三维视口还在加载，请稍后重试。')
+  }
+  const ensured = await ensureKernelSurfaceId(surfaceSession, document, found.object)
+  if (ensured.error !== undefined) return fail(ensured.error)
+  const outcome = await brepSession.trim(ensured.surfaceId, plane.plane)
+  if (outcome?.ok !== true) return fail(resultMessage(outcome) || '修剪曲面失败。')
+  return completeBrepOutcome(brepSession, outcome)
+}
+
+/** 实体会话快照；没有注入/读失败都按“未就绪”处理，不抛给模型循环。 */
+function bodyStateOf(getBodies) {
+  if (typeof getBodies !== 'function') return null
+  try {
+    const state = getBodies()
+    return isRecord(state) ? state : null
+  } catch {
+    return null
+  }
+}
+
+/** B-rep 编辑前置检查：内核就绪 + 目标 body 存在（借用命令层同一份规则）。 */
+function prepareBrepTarget(getBodies, bodyIds, required) {
+  const state = bodyStateOf(getBodies)
+  if (state === null) {
+    return { error: '实体会话尚未就绪：三维视口还在加载，请稍后重试。' }
+  }
+  const reason = brepSelectionReason(state, { bodyIds }, required)
+  if (reason !== null) return { error: reason }
+  return { state }
+}
+
+/** 六种实体 B-rep 编辑的公共执行体：apply → tessellate → 摘要。 */
+async function runBrepOperation(brepSession, getBodies, op, bodyIds) {
+  if (brepSession === null || typeof brepSession.apply !== 'function') {
+    return fail('B-rep 会话尚未就绪：三维视口还在加载，请稍后重试。')
+  }
+  const target = prepareBrepTarget(getBodies, bodyIds, bodyIds.length)
+  if (target.error !== undefined) return fail(target.error)
+  const outcome = await brepSession.apply(op)
+  if (outcome?.ok !== true) return fail(resultMessage(outcome) || 'B-rep 操作失败。')
+  return completeBrepOutcome(brepSession, outcome)
+}
+
+/** bodyId 允许字符串或数字（内核 body id 两种形态都有；ParamShape 无 union）。 */
+function normalizeBodyId(value) {
+  if (typeof value === 'string' && value.trim() !== '') return value
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  return null
+}
+
+/** 正数参数（半径/壁厚/距离）；失败时给可操作中文。 */
+function requirePositiveNumber(value, field, label) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || !(value > 0)) {
+    return { error: `${label}必须是大于 0 的有限数字，收到 ${JSON.stringify(value)}。`, issues: [`${field}：应 > 0`] }
+  }
+  return { value }
+}
+
+async function filletBody(brepSession, getBodies, args) {
+  const bodyId = normalizeBodyId(args.bodyId)
+  if (bodyId === null) return fail('bodyId 必须是非空字符串或数字（见 cad.list_bodies）。', ['bodyId：无效'])
+  const radius = requirePositiveNumber(args.radius, 'radius', '圆角半径')
+  if (radius.error !== undefined) return fail(radius.error, radius.issues)
+  return runBrepOperation(
+    brepSession,
+    getBodies,
+    { kind: 'fillet', bodyId, radius: radius.value },
+    [bodyId],
+  )
+}
+
+async function chamferBody(brepSession, getBodies, args) {
+  const bodyId = normalizeBodyId(args.bodyId)
+  if (bodyId === null) return fail('bodyId 必须是非空字符串或数字（见 cad.list_bodies）。', ['bodyId：无效'])
+  const distance = requirePositiveNumber(args.distance, 'distance', '倒角距离')
+  if (distance.error !== undefined) return fail(distance.error, distance.issues)
+  return runBrepOperation(
+    brepSession,
+    getBodies,
+    { kind: 'chamfer', bodyId, distance: distance.value },
+    [bodyId],
+  )
+}
+
+async function shellBody(brepSession, getBodies, args) {
+  const bodyId = normalizeBodyId(args.bodyId)
+  if (bodyId === null) return fail('bodyId 必须是非空字符串或数字（见 cad.list_bodies）。', ['bodyId：无效'])
+  const thickness = requirePositiveNumber(args.thickness, 'thickness', '抽壳壁厚')
+  if (thickness.error !== undefined) return fail(thickness.error, thickness.issues)
+  const faceIds = normalizeFaceIds(args.faceIds)
+  if (!faceIds.ok) return fail(faceIds.message, ['faceIds：应为非负整数数组'])
+  const op = { kind: 'shell', bodyId, thickness: thickness.value }
+  // 空数组＝封闭空腔：与命令层同口径，连 faceIds 字段都不发。
+  if (faceIds.faceIds !== null) op.faceIds = faceIds.faceIds
+  return runBrepOperation(brepSession, getBodies, op, [bodyId])
+}
+
+async function offsetBody(brepSession, getBodies, args) {
+  const bodyId = normalizeBodyId(args.bodyId)
+  if (bodyId === null) return fail('bodyId 必须是非空字符串或数字（见 cad.list_bodies）。', ['bodyId：无效'])
+  if (
+    typeof args.distance !== 'number' ||
+    !Number.isFinite(args.distance) ||
+    args.distance === 0
+  ) {
+    return fail(`偏移距离必须是非零有限数字，收到 ${JSON.stringify(args.distance)}。`, [
+      'distance：应非零',
+    ])
+  }
+  return runBrepOperation(
+    brepSession,
+    getBodies,
+    { kind: 'offset', bodyId, distance: args.distance },
+    [bodyId],
+  )
+}
+
+async function thickenBody(brepSession, getBodies, args) {
+  const bodyId = normalizeBodyId(args.bodyId)
+  if (bodyId === null) return fail('bodyId 必须是非空字符串或数字（见 cad.list_bodies）。', ['bodyId：无效'])
+  const thickness = requirePositiveNumber(args.thickness, 'thickness', '加厚厚度')
+  if (thickness.error !== undefined) return fail(thickness.error, thickness.issues)
+  // 对实体加厚可能被内核以 422 拒绝：这是明确错误，原文透传，不提前伪造结果。
+  return runBrepOperation(
+    brepSession,
+    getBodies,
+    { kind: 'thicken', bodyId, thickness: thickness.value },
+    [bodyId],
+  )
+}
+
+async function sectionBodies(brepSession, getBodies, args) {
+  const bodyId = normalizeBodyId(args.bodyId)
+  if (bodyId === null) return fail('bodyId 必须是非空字符串或数字（见 cad.list_bodies）。', ['bodyId：无效'])
+  const otherBodyId = normalizeBodyId(args.otherBodyId)
+  if (otherBodyId === null) {
+    return fail('otherBodyId 必须是非空字符串或数字（见 cad.list_bodies）。', [
+      'otherBodyId：无效',
+    ])
+  }
+  if (String(bodyId) === String(otherBodyId)) {
+    return fail('截面的两个实体不能是同一个：bodyId 与 otherBodyId 必须不同。', [
+      'otherBodyId：不能与 bodyId 相同',
+    ])
+  }
+  return runBrepOperation(
+    brepSession,
+    getBodies,
+    { kind: 'section', bodyId, otherBodyId },
+    [bodyId, otherBodyId],
+  )
+}
+
+/** 列出实体会话里的 bodyId（B-rep 工具的输入来源），带体积/质量/面数摘要。 */
+function listBodies(getBodies) {
+  const state = bodyStateOf(getBodies)
+  if (state === null) {
+    return fail('实体会话尚未就绪：三维视口还在加载，请稍后重试。')
+  }
+  const order = []
+  const byKey = new Map()
+  const add = (bodyId) => {
+    if (typeof bodyId !== 'string' && typeof bodyId !== 'number') return
+    if (String(bodyId) === '') return
+    const key = String(bodyId)
+    if (byKey.has(key)) return
+    byKey.set(key, { bodyId })
+    order.push(key)
+  }
+  const patch = (bodyId, extra) => {
+    const key = String(bodyId)
+    if (!byKey.has(key)) return
+    const entry = byKey.get(key)
+    for (const [field, value] of Object.entries(extra)) {
+      if (value !== undefined && value !== null && !(field in entry)) entry[field] = value
+    }
+  }
+  for (const body of Array.isArray(state.bodies) ? state.bodies : []) {
+    if (!isRecord(body)) continue
+    add(body.bodyId)
+    patch(body.bodyId, {
+      mass: Number.isFinite(body.mass) ? body.mass : undefined,
+      faceCount: Number.isInteger(body.faceCount) ? body.faceCount : undefined,
+      triangleCount: Number.isInteger(body.triangleCount) ? body.triangleCount : undefined,
+    })
+  }
+  const kernel = isRecord(state.kernel) ? state.kernel : {}
+  for (const body of Array.isArray(kernel.bodies) ? kernel.bodies : []) {
+    if (!isRecord(body)) continue
+    add(body.bodyId)
+    patch(body.bodyId, {
+      volume: Number.isFinite(body.volume) ? body.volume : undefined,
+      mass: Number.isFinite(body.mass) ? body.mass : undefined,
+    })
+  }
+  for (const bodyId of Array.isArray(kernel.bodyIds) ? kernel.bodyIds : []) {
+    add(bodyId)
+  }
+  const bodies = order.map((key) => {
+    const entry = byKey.get(key)
+    const summary = { bodyId: entry.bodyId }
+    for (const field of ['volume', 'mass']) {
+      if (Number.isFinite(entry[field])) summary[field] = entry[field]
+    }
+    for (const field of ['faceCount', 'triangleCount']) {
+      if (Number.isInteger(entry[field])) summary[field] = entry[field]
+    }
+    return summary
+  })
+  const value = {
+    count: bodies.length,
+    bodies,
+    selectedBodyIds: Array.isArray(state.selectedBodyIds)
+      ? state.selectedBodyIds.filter((id) => typeof id === 'string' || typeof id === 'number')
+      : [],
+    kernel: {
+      ready: kernel.ready === true,
+      ...(typeof kernel.message === 'string' && kernel.message !== ''
+        ? { message: kernel.message }
+        : {}),
+      ...(typeof kernel.version === 'string' ? { version: kernel.version } : {}),
+    },
+  }
+  return ok(value)
+}
+
 /* ───────────────────────────── 工具表定义 ───────────────────────────── */
 
 /**
@@ -1434,6 +2068,14 @@ async function selectObjects(session, args) {
  *   script/图层写入口/getState）
  * @param {object} [options.curveSession] `createGeoCurveSession()` 实例；求交/投影经它
  *   访问曲线内核（缺省时这两条工具给“内核会话未就绪”，不会伪造结果）
+ * @param {object} [options.surfaceSession] `createGeoSurfaceSession()` 实例；曲面编辑
+ *   经它把文档 `sf-N` 换成内核 `surface-N`（缺省时 sew/trim 给“内核会话未就绪”）
+ * @param {object} [options.brepSession] `createGeoBrepSession()` 实例；缝合/修剪与六种
+ *   实体编辑的结果（`brep-N`）都登记在它里面，并经它 `tessellate` 以便视口显示
+ * @param {() => object} [options.getBodies] 实体会话快照（`getState()`）；B-rep 工具的
+ *   bodyId 来源，`cad.list_bodies` 读它。缺省时 B-rep 工具给“实体会话未就绪”
+ * @param {() => object} [options.getCPlane] 当前工作平面（`activeCPlane`）；修剪平面
+ *   用它 + offset 构造。缺省时 `cad.trim_surface` 拒绝执行
  * @param {() => string[]} [options.getSelection] 当前选中 id（缺省读会话快照）
  * @param {(message: string, kind?: string) => void} [options.notify] 成功提示出口（删除用）
  * @returns {object[]} `ClientToolDescriptor[]`，按本数组顺序稳定登记
@@ -1441,6 +2083,10 @@ async function selectObjects(session, args) {
 export function createCadClientTools(options = {}) {
   const session = options.session ?? null
   const curveSession = options.curveSession ?? null
+  const surfaceSession = options.surfaceSession ?? null
+  const brepSession = options.brepSession ?? null
+  const getBodies = typeof options.getBodies === 'function' ? options.getBodies : null
+  const getCPlane = typeof options.getCPlane === 'function' ? options.getCPlane : null
   const selectionOf =
     typeof options.getSelection === 'function' ? options.getSelection : undefined
   const notify = typeof options.notify === 'function' ? options.notify : undefined
@@ -1897,6 +2543,214 @@ export function createCadClientTools(options = {}) {
       },
       impact: 'reversible',
       execute: (args) => selectObjects(session, args),
+    }),
+    /* ── 阶段 2：曲面创建（P202） ── */
+    define({
+      name: 'cad.create_planar_surface',
+      title: '创建矩形面',
+      description:
+        '由三个点坐标创建平行四边形面：origin 与 u/v 邻点（不是方向向量）。自动创建 3 个点再建面，整批只产生一条 undo；三点共线/过近在客户端先拒绝。',
+      parameters: {
+        origin: { ...vec3('origin [x, y, z]（米）'), required: true },
+        u: { ...vec3('u 方向邻点 [x, y, z]（米，不是向量）'), required: true },
+        v: { ...vec3('v 方向邻点 [x, y, z]（米，不是向量）'), required: true },
+      },
+      impact: 'reversible',
+      execute: (args) => createPlanarSurface(session, args),
+    }),
+    define({
+      name: 'cad.create_revolve_surface',
+      title: '创建旋转面',
+      description:
+        '把闭合轮廓点引用绕轴旋转成曲面。profile 是 ≥3 个互不重复的点 id；axisOrigin/axisDirection 表达旋转轴（方向不能为零向量）；angleDeg 单位度、范围 (0, 360]，文档存弧度。只建面、一条 undo。',
+      parameters: {
+        profile: {
+          type: 'array',
+          items: { type: 'string' },
+          required: true,
+          description: '闭合轮廓的点 id 数组（≥3、互不重复）',
+        },
+        axisOrigin: { ...vec3('旋转轴原点 [x, y, z]（米）'), required: true },
+        axisDirection: { ...vec3('旋转轴方向 [x, y, z]（不能为零向量）'), required: true },
+        angleDeg: { type: 'number', required: true, description: '旋转角（度，(0, 360]；360 = 整圈）' },
+      },
+      impact: 'reversible',
+      execute: (args) => createRevolveSurface(session, args),
+    }),
+    define({
+      name: 'cad.create_loft_surface',
+      title: '创建放样面',
+      description:
+        '由 ≥2 个等点数截面放样成曲面：每个截面 ≥3 个点 id，各截面点数一致，且不能跨截面复用同一个点。只建面、一条 undo。',
+      parameters: {
+        sections: {
+          type: 'array',
+          items: { type: 'array', items: { type: 'string' } },
+          required: true,
+          description: '截面点 id 数组的数组（≥2 个截面，每截面 ≥3 点、等点数）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => createLoftSurface(session, args),
+    }),
+    define({
+      name: 'cad.create_sweep_surface',
+      title: '创建扫掠面',
+      description:
+        '闭合轮廓（≥3 点 id）沿路径（≥2 点 id）扫掠成曲面。轮廓与路径各自去重，允许共用同一个点 id（两条独立点序列）。只建面、一条 undo。',
+      parameters: {
+        profile: {
+          type: 'array',
+          items: { type: 'string' },
+          required: true,
+          description: '扫掠轮廓的点 id 数组（≥3、互不重复）',
+        },
+        path: {
+          type: 'array',
+          items: { type: 'string' },
+          required: true,
+          description: '扫掠路径的点 id 数组（≥2、互不重复）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => createSweepSurface(session, args),
+    }),
+    define({
+      name: 'cad.create_patch_surface',
+      title: '创建四边补面',
+      description:
+        '由恰好 4 条边界折线补面：每条边界 ≥2 个点 id，跨边界不能复用同一个点（相邻边界要在同一坐标另建点）。只建面、一条 undo。',
+      parameters: {
+        boundaries: {
+          type: 'array',
+          items: { type: 'array', items: { type: 'string' } },
+          required: true,
+          description: '4 条边界的点 id 数组的数组（每条 ≥2 点、跨边界不重复）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => createPatchSurface(session, args),
+    }),
+    /* ── 阶段 2：曲面编辑（P202） ── */
+    define({
+      name: 'cad.sew_surfaces',
+      title: '缝合曲面',
+      description:
+        '把 ≥2 个文档曲面缝成 B-rep 结果：先把每个曲面 ensure 成内核 surface-N，再 POST /brep/sew，结果登记进 B-rep 结果列表（brep-N）并在视口显示。结果不是文档对象、源曲面保留；返回 brepId/area/faceCount/valid（缝合结果没有体积就不写 volume）。可释放（reversible）。',
+      parameters: {
+        objectIds: {
+          type: 'array',
+          items: { type: 'string' },
+          required: true,
+          description: '要缝合的曲面对象 id 数组（≥2 个 sf-* 曲面）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => sewSurfaces(session, surfaceSession, brepSession, args),
+    }),
+    define({
+      name: 'cad.trim_surface',
+      title: '修剪曲面',
+      description:
+        '按当前工作平面（法向/原点）沿法向偏移 offset 后修剪一个曲面，keepSide 选择保留正/反一侧；结果登记进 B-rep 结果列表（brep-N）并在视口显示。源曲面保留；offset 必须在 ±50 m 内。可释放（reversible）。',
+      parameters: {
+        objectId: { type: 'string', required: true, description: '要修剪的单个曲面对象 id（sf-*）' },
+        offset: { type: 'number', required: true, description: '沿当前工作平面法向的偏移（米，±50 内）' },
+        keepSide: {
+          type: 'string',
+          required: true,
+          description: "保留侧：'positive'（法向一侧）或 'negative'（反向一侧）",
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => trimSurface(session, surfaceSession, brepSession, getCPlane, args),
+    }),
+    /* ── 阶段 2：B-rep 编辑（P202） ── */
+    define({
+      name: 'cad.fillet_body',
+      title: '实体倒圆角',
+      description:
+        '对实体全部边倒圆角（内核 v1 不支持单边选择）。bodyId 来自 3D 实体会话（见 cad.list_bodies），不是文档对象 id；radius 单位米、必须 > 0。结果进 B-rep 结果列表并在视口显示，源实体保留；可释放（reversible）。',
+      parameters: {
+        bodyId: { ...bodyRef('实体 id（bodyId，见 cad.list_bodies）'), required: true },
+        radius: { type: 'number', required: true, description: '圆角半径（米，> 0）' },
+      },
+      impact: 'reversible',
+      execute: (args) => filletBody(brepSession, getBodies, args),
+    }),
+    define({
+      name: 'cad.chamfer_body',
+      title: '实体倒角',
+      description:
+        '对实体全部边倒角（内核 v1 不支持单边选择）。bodyId 来自 3D 实体会话；distance 单位米、必须 > 0。结果进 B-rep 结果列表，源实体保留；可释放（reversible）。',
+      parameters: {
+        bodyId: { ...bodyRef('实体 id（bodyId，见 cad.list_bodies）'), required: true },
+        distance: { type: 'number', required: true, description: '倒角距离（米，> 0）' },
+      },
+      impact: 'reversible',
+      execute: (args) => chamferBody(brepSession, getBodies, args),
+    }),
+    define({
+      name: 'cad.shell_body',
+      title: '实体抽壳',
+      description:
+        '按壁厚抽壳。bodyId 来自 3D 实体会话；faceIds 可选（开口面号，缺省/空数组 = 封闭空腔）。结果进 B-rep 结果列表，源实体保留；可释放（reversible）。',
+      parameters: {
+        bodyId: { ...bodyRef('实体 id（bodyId，见 cad.list_bodies）'), required: true },
+        thickness: { type: 'number', required: true, description: '壁厚（米，> 0）' },
+        faceIds: {
+          type: 'array',
+          items: { type: 'number' },
+          description: '开口面号数组（非负整数；缺省或空 = 封闭空腔）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => shellBody(brepSession, getBodies, args),
+    }),
+    define({
+      name: 'cad.offset_body',
+      title: '实体偏移',
+      description:
+        '把实体表面沿法向偏移出新的 B-rep 结果。bodyId 来自 3D 实体会话；distance 非零（正向外、负向内）。结果进 B-rep 结果列表，源实体保留；可释放（reversible）。',
+      parameters: {
+        bodyId: { ...bodyRef('实体 id（bodyId，见 cad.list_bodies）'), required: true },
+        distance: { type: 'number', required: true, description: '偏移距离（米，非零；正=向外）' },
+      },
+      impact: 'reversible',
+      execute: (args) => offsetBody(brepSession, getBodies, args),
+    }),
+    define({
+      name: 'cad.thicken_body',
+      title: '实体加厚',
+      description:
+        '按厚度把实体加厚为 B-rep 结果。内核 v1 的加厚面向面/壳，对实体可能返回明确的 422（如“thicken 需要面/壳体”），该错误原文返回、不伪造结果。bodyId 来自 3D 实体会话；thickness 单位米、必须 > 0。可释放（reversible）。',
+      parameters: {
+        bodyId: { ...bodyRef('实体 id（bodyId，见 cad.list_bodies）'), required: true },
+        thickness: { type: 'number', required: true, description: '加厚厚度（米，> 0）' },
+      },
+      impact: 'reversible',
+      execute: (args) => thickenBody(brepSession, getBodies, args),
+    }),
+    define({
+      name: 'cad.section_bodies',
+      title: '两实体截面',
+      description:
+        '求两个实体的截面/交线（纯边结果）。bodyId 与 otherBodyId 都来自 3D 实体会话且必须不同；结果进 B-rep 结果列表并在视口显示，源实体保留；可释放（reversible）。',
+      parameters: {
+        bodyId: { ...bodyRef('第一个实体 id（见 cad.list_bodies）'), required: true },
+        otherBodyId: { ...bodyRef('第二个实体 id（不能与 bodyId 相同）'), required: true },
+      },
+      impact: 'reversible',
+      execute: (args) => sectionBodies(brepSession, getBodies, args),
+    }),
+    define({
+      name: 'cad.list_bodies',
+      title: '列出三维实体',
+      description:
+        '列出 3D 实体会话里的实体（bodyId、体积/质量/面数/三角形数）与当前选中实体。B-rep 工具的 bodyId 来自这张表；bodyId 不是几何文档对象 id。',
+      parameters: {},
+      impact: 'read',
+      execute: () => listBodies(getBodies),
     }),
   ]
 }
