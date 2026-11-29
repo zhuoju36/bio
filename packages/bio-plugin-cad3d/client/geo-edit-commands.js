@@ -16,6 +16,8 @@
  * | `cad3d.edit.scale` | 缩放…（选中中心） | 同上 |
  * | `cad3d.edit.copy` | 复制…（偏移 dx/dy/dz） | 同上 |
  * | `cad3d.snap.toggle` | 捕捉开关 | 几何文档已加载（没有对象就没有几何候选） |
+ * | `cad3d.snap.settings` | 捕捉设置…（类型开关 + 半径） | 同上 |
+ * | `cad3d.snap.oneshot` | 单次捕捉（下一次拾取后自动关闭） | 同上 |
  * | `cad3d.snap.grid` | 切换网格间距 1 m ↔ 0.1 m | 同上 |
  * | `cad3d.view.zoom-extents` | 缩放全图 | 视口已挂载 |
  * | `cad3d.view.top/front/right` | 顶/前/右标准视图 | 视口已挂载 |
@@ -51,6 +53,11 @@ const ICONS = {
     svg('<rect x="4" y="4" width="11" height="11"/><path d="M9 20h11V9"/><path d="M13 15h4M15 13v4"/>'),
   snapshot:
     svg('<path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4"/><circle cx="12" cy="12" r="4"/>'),
+  // 捕捉设置：方框 + 十字准星表示“吸附点”；单次捕捉：方框 + 数字 1。
+  'snap-settings':
+    svg('<rect x="5" y="5" width="14" height="14" rx="2"/><path d="M12 2v6M12 16v6M2 12h6M16 12h6"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/>'),
+  'snap-oneshot':
+    svg('<rect x="4" y="4" width="13" height="13" rx="2"/><path d="M14 14l6 6M17 11h4v4"/><path d="M8 9h2l-1 6"/>'),
   'view-top': svg('<path d="M4 8l8-4 8 4-8 4-8-4z"/><path d="M4 8v8l8 4 8-4V8"/><path d="M12 12v8"/>'),
   'view-front': svg('<path d="M4 6h16v12H4z"/><path d="M4 6l4-2h12l-4 2M20 6v12l-4 2M4 18l4 2"/>'),
   'view-right': svg('<path d="M8 5l8-2 4 3-8 2-4-3z"/><path d="M8 5v14l8 2V7M20 6v14l-8 2"/>'),
@@ -119,6 +126,8 @@ export function clearSelectionReason(state) {
  *   scale: () => Promise<object>|object,
  *   copy: () => Promise<object>|object,
  *   toggleSnap: () => object,
+ *   snapSettings: () => object,
+ *   snapOneShot: () => object,
  *   cycleGridSize: () => object,
  *   zoomExtents: () => object,
  *   viewTop: () => object,
@@ -267,8 +276,28 @@ export function createGeoEditCommands({
     }),
     // 捕捉：状态唯一事实来源在 `geo-snap.js` 的 createSnapSettings；命令只切换。
     command('cad3d.snap.toggle', '捕捉开关', 570, 'snapshot', () => actions.toggleSnap(), {
-      hint: '端点/中点/中心捕捉 + 网格吸附；状态栏显示「捕捉：开/关」',
+      hint: '端点/交点/点/顶点/节点/象限/中心/中点/垂足/切点/最近点 + 网格吸附；状态栏显示「捕捉：开/关」',
     }),
+    command(
+      'cad3d.snap.settings',
+      '捕捉设置…',
+      572,
+      'snap-settings',
+      () => actions.snapSettings(),
+      {
+        hint: '逐类型开关 + 捕捉半径（5–30 px）；保存后立即生效',
+      },
+    ),
+    command(
+      'cad3d.snap.oneshot',
+      '单次捕捉',
+      574,
+      'snap-oneshot',
+      () => actions.snapOneShot(),
+      {
+        hint: '下一次拾取只捕捉一次，命中与否都自动关闭；状态栏显示「捕捉：开（单次）」',
+      },
+    ),
     command('cad3d.snap.grid', '网格间距', 575, 'snapshot', () => actions.cycleGridSize(), {
       hint: '网格捕捉间距在 1 m 与 0.1 m 之间切换（状态栏提示当前值）',
     }),
