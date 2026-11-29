@@ -15,8 +15,11 @@
 import type {
   BooleanOp,
   GeoBrepOp,
+  GeoCurvePoleEdit,
   GeoCurveSpec,
   GeoCurveTessellationOptions,
+  GeoCurveWeightEdit,
+  GeoNurbsCurveSpec,
   GeoShapeSpec,
   GeoSurfaceSpec,
   GeoTrimPlane,
@@ -56,6 +59,11 @@ export const SOLID_WORKER_OPS = [
   'geo-curve-tessellate',
   'geo-curve-project',
   'geo-curve-dispose',
+  // 真 NURBS 控制点曲线（阶段 B）：建/读/改极点/改权值，同一 `curve-N` 命名空间。
+  'geo-curve-nurbs-create',
+  'geo-curve-control-points',
+  'geo-curve-set-poles',
+  'geo-curve-set-weights',
   // 曲线编辑（M2b）：求交 / 分割 / 修剪 / 偏移，都只产生新 id、不动源曲线。
   'geo-curve-intersect',
   'geo-curve-split',
@@ -231,6 +239,28 @@ export interface ProjectGeoCurvePayload {
 
 export interface DisposeGeoCurvePayload {
   readonly curveId: string
+}
+
+/** 真 NURBS 建曲线：worker 用 `parseGeoNurbsCurveSpec` 复核。 */
+export interface CreateGeoNurbsCurvePayload {
+  readonly spec: GeoNurbsCurveSpec
+}
+
+/** 读真实控制点；圆/弧/椭圆/段返回 null。 */
+export interface ReadGeoCurveControlPointsPayload {
+  readonly curveId: string
+}
+
+/** 改极点（同一 curveId 重建）：worker 用 `parseGeoCurvePoleEdits` 复核。 */
+export interface SetGeoCurvePolesPayload {
+  readonly curveId: string
+  readonly edits: readonly GeoCurvePoleEdit[]
+}
+
+/** 改权值（只有有理曲线）：worker 用 `parseGeoCurveWeightEdits` 复核。 */
+export interface SetGeoCurveWeightsPayload {
+  readonly curveId: string
+  readonly edits: readonly GeoCurveWeightEdit[]
 }
 
 export interface IntersectGeoCurvesPayload {
