@@ -10,14 +10,31 @@
  *    `Ellipse` 构造器不可用，`Circle` 只能构造世界 XY 平面的圆）；
  *  - arc 用 `Arc.createFromPoints`（文档存的是三点弧）；
  *  - spline 用控制点样条（3dm 没有“过拟合点”的直存形式，显式告警）；
- *  - mesh 按三角面写入，normals 有就一并带上。
+ *  - mesh 按三角面写入，normals 有就一并带上；
+ *  - 块定义 → 3dm `InstanceDefinition`，块实例 → `InstanceReference`（P251/B3）。
+ *    嵌套定义按“内层先写”的拓扑顺序落盘，所以外层定义里的嵌套实例能引用到
+ *    已存在的 3dm 定义 guid；实例变换写成 3dm 4×4 矩阵（bio 的
+ *    `insert + Rz(rotation)·(scale⊙p)` 是它的子集）。
  *
  * trimmed/offset/surface 等 M6 未覆盖的类型**不伪造几何**，逐条写 warning。
  */
 
 import { decodeMeshDef, hasGeoErrors, validateArchDocument } from '@zhuoju36/bio-geo'
-import type { ArchDocument, GeoLayerId, GeoObjectDef, Vec3 } from '@zhuoju36/bio-geo'
-import type { File3dm, ObjectAttributes } from 'rhino3dm'
+import type {
+  ArchDocument,
+  GeoBlockDefinitionDef,
+  GeoBlockInstanceDef,
+  GeoLayerId,
+  GeoObjectDef,
+  Vec3,
+} from '@zhuoju36/bio-geo'
+import type {
+  File3dm,
+  GeometryBase,
+  InstanceReference,
+  ObjectAttributes,
+  Transform,
+} from 'rhino3dm'
 
 import { colorFromHex } from './basis.ts'
 import { buildConicNurbs } from './conic.ts'
@@ -112,82 +129,322 @@ function writeLayers(
   return layerIndexById
 }
 
-function writeSpline(
-  file: File3dm,
-  object: Extract<GeoObjectDef, { kind: 'spline' }>,
-  attributes: ObjectAttributes,
-  warnings: string[],
-): void {
-  const coordinates = object.fitPoints
-  if (coordinates.length < 2) {
-    warnings.push(`样条 ${object.id} 的有效点不足 2 个，已跳过`)
-    return
-  }
-  const degree = Math.min(3, coordinates.length - 1)
-  const curve = rhino.NurbsCurve.create(
-    object.closed,
-    degree,
-    coordinates.map((point) => toArray(point)),
-  )
-  if (curve === null) {
-    warnings.push(`样条 ${object.id} 无法构造 NURBS 曲线，已跳过`)
-    return
-  }
-  file.objects().addCurve(curve, attributes)
-  warnings.push(
-    `样条 ${object.id} 以控制点写入 3dm（3dm 没有“过拟合点”的直存形式，曲线形状由控制点决定）`,
-  )
+/**
+ * bio 块实例变换 → 3dm 4×4 矩阵。
+ *
+ * 口径与 `blockInstanceTransform` 相同：p_world = insert + Rz(θ)·(scale⊙p)。
+ * 矩阵按行优先写入（`m03/m13/m23` 是平移列），不做额外的轴向/尺寸换算——
+ * 几何坐标已经是米，缩放是单位无关的纯比例。
+ */
+function transformOfInstance(instance: GeoBlockInstanceDef): Transform {
+  const transform = rhino.Transform.identity()
+  const rotation = instance.rotation ?? 0
+  const scale = instance.scale ?? [1, 1, 1]
+  const cos = Math.cos(rotation)
+  const sin = Math.sin(rotation)
+  transform.m00 = scale[0] * cos
+  transform.m01 = -scale[1] * sin
+  transform.m02 = 0
+  transform.m03 = instance.insert[0]
+  transform.m10 = scale[0] * sin
+  transform.m11 = scale[1] * cos
+  transform.m12 = 0
+  transform.m13 = instance.insert[1]
+  transform.m20 = 0
+  transform.m21 = 0
+  transform.m22 = scale[2]
+  transform.m23 = instance.insert[2]
+  transform.m30 = 0
+  transform.m31 = 0
+  transform.m32 = 0
+  transform.m33 = 1
+  return transform
 }
 
-function writeMesh(
-  file: File3dm,
-  object: Extract<GeoObjectDef, { kind: 'mesh' }>,
-  attributes: ObjectAttributes,
+/**
+ * `InstanceReference` 的 d.ts 把构造器省成了零参；运行时签名是
+ * `(parentIdefId, xform)`（见 rhino3dm 8.35 的 embind 绑定）。这里集中一处
+ * 断言，避免在业务分支里散落 `as any`。
+ */
+function instanceReference(
+  parentIdefId: string,
+  transform: Transform,
+): InstanceReference {
+  const Ctor = rhino.InstanceReference as unknown as new (
+    parentIdefId: string,
+    xform: Transform,
+  ) => InstanceReference
+  return new Ctor(parentIdefId, transform)
+}
+
+/**
+ * 单条几何对象 → 3dm 几何。不支持的 kind 返回 undefined 并写 warning；
+ * 调用方负责“顶层写入”或“收进实例定义”。
+ */
+function geometryFor(
+  object: GeoObjectDef,
   warnings: string[],
-): void {
-  const decoded = decodeMeshDef(object)
-  const vertexCount = Math.floor(decoded.positions.length / 3)
-  const triangleCount = Math.floor(decoded.indices.length / 3)
-  if (vertexCount < 3 || triangleCount < 1) {
-    warnings.push(`网格 ${object.id} 没有有效顶点/三角形，已跳过`)
-    return
+  description: string,
+): GeometryBase | undefined {
+  switch (object.kind) {
+    case 'point':
+      return new rhino.Point(toArray(object.point))
+    case 'line':
+      return new rhino.LineCurve(toArray(object.start), toArray(object.end))
+    case 'polyline': {
+      const coordinates: Vec3[] = [...object.points]
+      if (coordinates.length < 2) {
+        warnings.push(`${description} 的有效点不足 2 个，已跳过`)
+        return undefined
+      }
+      const first = coordinates[0]
+      if (object.closed && first !== undefined) coordinates.push(first)
+      return new rhino.PolylineCurve(coordinates.map((point) => toArray(point)))
+    }
+    case 'circle': {
+      const curve = buildConicNurbs(
+        rhino,
+        object.center,
+        object.normal,
+        object.radius,
+        object.radius,
+        0,
+      )
+      if (curve === undefined) {
+        warnings.push(`${description} 的法向/半径无效，已跳过`)
+        return undefined
+      }
+      return curve
+    }
+    case 'arc': {
+      const arc = rhino.Arc.createFromPoints(
+        toArray(object.start),
+        toArray(object.through),
+        toArray(object.end),
+      )
+      if (!arc.isValid) {
+        warnings.push(`${description} 的三点无法构造有效圆弧（可能共线/重合），已跳过`)
+        return undefined
+      }
+      return rhino.ArcCurve.createFromArc(arc)
+    }
+    case 'ellipse': {
+      const curve = buildConicNurbs(
+        rhino,
+        object.center,
+        object.normal,
+        object.majorRadius,
+        object.minorRadius,
+        object.rotation,
+      )
+      if (curve === undefined) {
+        warnings.push(`${description} 的法向/半径无效，已跳过`)
+        return undefined
+      }
+      return curve
+    }
+    case 'spline': {
+      const coordinates = object.fitPoints
+      if (coordinates.length < 2) {
+        warnings.push(`${description} 的有效点不足 2 个，已跳过`)
+        return undefined
+      }
+      const degree = Math.min(3, coordinates.length - 1)
+      const curve = rhino.NurbsCurve.create(
+        object.closed,
+        degree,
+        coordinates.map((point) => toArray(point)),
+      )
+      if (curve === null) {
+        warnings.push(`${description} 无法构造 NURBS 曲线，已跳过`)
+        return undefined
+      }
+      warnings.push(
+        `样条 ${object.id} 以控制点写入 3dm（3dm 没有“过拟合点”的直存形式，曲线形状由控制点决定）`,
+      )
+      return curve
+    }
+    case 'mesh': {
+      const decoded = decodeMeshDef(object)
+      const vertexCount = Math.floor(decoded.positions.length / 3)
+      const triangleCount = Math.floor(decoded.indices.length / 3)
+      if (vertexCount < 3 || triangleCount < 1) {
+        warnings.push(`${description} 没有有效顶点/三角形，已跳过`)
+        return undefined
+      }
+      const mesh = new rhino.Mesh()
+      const vertices = mesh.vertices()
+      for (let index = 0; index < vertexCount; index += 1) {
+        vertices.addPoint3d(
+          decoded.positions[index * 3] ?? 0,
+          decoded.positions[index * 3 + 1] ?? 0,
+          decoded.positions[index * 3 + 2] ?? 0,
+        )
+      }
+      const faces = mesh.faces()
+      for (let index = 0; index < triangleCount; index += 1) {
+        const a = decoded.indices[index * 3]
+        const b = decoded.indices[index * 3 + 1]
+        const c = decoded.indices[index * 3 + 2]
+        if (a === undefined || b === undefined || c === undefined) {
+          warnings.push(`${description} 的三角形索引不完整，已跳过该三角形`)
+          continue
+        }
+        if (a >= vertexCount || b >= vertexCount || c >= vertexCount) {
+          warnings.push(`${description} 的三角形引用了越界顶点，已跳过该三角形`)
+          continue
+        }
+        faces.addTriFace(a, b, c)
+      }
+      const normals = decoded.normals
+      if (normals !== undefined && normals.length === vertexCount * 3) {
+        const normalList = mesh.normals()
+        for (let index = 0; index < vertexCount; index += 1) {
+          normalList.add(
+            normals[index * 3] ?? 0,
+            normals[index * 3 + 1] ?? 0,
+            normals[index * 3 + 2] ?? 0,
+          )
+        }
+      }
+      return mesh
+    }
+    default:
+      // 明确不伪造：M6 只覆盖点/线/折线/圆/弧/椭圆/样条/网格；
+      // 块定义/块实例由 writeBlockDefinitions / 顶层实例分支单独处理。
+      warnings.push(`对象 ${object.id}（${object.kind}）暂不支持导出为 3dm，已跳过`)
+      return undefined
   }
-  const mesh = new rhino.Mesh()
-  const vertices = mesh.vertices()
-  for (let index = 0; index < vertexCount; index += 1) {
-    vertices.addPoint3d(
-      decoded.positions[index * 3] ?? 0,
-      decoded.positions[index * 3 + 1] ?? 0,
-      decoded.positions[index * 3 + 2] ?? 0,
+}
+
+/**
+ * 块定义导出顺序：被嵌套的定义先写（3dm 的 `InstanceReference.parentIdefId`
+ * 必须指向已存在的 guid）。合法文档已由校验器保证无环，这里仍用 visiting
+ * 集合防御手改坏文档，避免无限递归。
+ */
+function orderedDefinitions(document: ArchDocument): GeoBlockDefinitionDef[] {
+  const definitions = new Map<string, GeoBlockDefinitionDef>()
+  for (const object of document.objects) {
+    if (object.kind === 'block-definition') definitions.set(object.id, object)
+  }
+  const ordered: GeoBlockDefinitionDef[] = []
+  const visited = new Set<string>()
+  const visiting = new Set<string>()
+  const visit = (definition: GeoBlockDefinitionDef): void => {
+    if (visited.has(definition.id)) return
+    if (visiting.has(definition.id)) return
+    visiting.add(definition.id)
+    for (const inner of definition.objects) {
+      if (inner.kind !== 'block-instance') continue
+      const dependency = definitions.get(inner.definitionId)
+      if (dependency !== undefined) visit(dependency)
+    }
+    visiting.delete(definition.id)
+    visited.add(definition.id)
+    ordered.push(definition)
+  }
+  for (const definition of definitions.values()) visit(definition)
+  return ordered
+}
+
+/**
+ * 写块定义 + 顶层块实例（P251/B3）。
+ *
+ * 返回 bio 定义 id → 3dm 定义 guid；顶层实例只引用写成功的定义，失败的定义
+ * 与其引用实例逐条 warning（不静默丢块）。定义名/图层/样式沿用文档值。
+ */
+function writeBlockObjects(
+  file: File3dm,
+  document: ArchDocument,
+  layerIndexById: ReadonlyMap<GeoLayerId, number>,
+  warnings: string[],
+): Map<string, string> {
+  const guidByDefinition = new Map<string, string>()
+  for (const definition of orderedDefinitions(document)) {
+    const geometries: GeometryBase[] = []
+    const attributes: ObjectAttributes[] = []
+    for (const inner of definition.objects) {
+      if (inner.kind === 'block-instance') {
+        const parentGuid = guidByDefinition.get(inner.definitionId)
+        if (parentGuid === undefined) {
+          warnings.push(
+            `块定义 ${definition.id}（${definition.name}）的嵌套实例 ${inner.id} 引用的定义 ` +
+              `${inner.definitionId} 未能先导出，已跳过该嵌套实例`,
+          )
+          continue
+        }
+        geometries.push(instanceReference(parentGuid, transformOfInstance(inner)))
+        attributes.push(attributesFor(inner, layerIndexById))
+        continue
+      }
+      const geometry = geometryFor(
+        inner,
+        warnings,
+        `块定义 ${definition.id} 的局部对象 ${inner.id}`,
+      )
+      if (geometry === undefined) continue
+      geometries.push(geometry)
+      attributes.push(attributesFor(inner, layerIndexById))
+    }
+    if (geometries.length === 0) {
+      warnings.push(
+        `块定义 ${definition.id}（${definition.name}）没有可导出的局部几何，已跳过；` +
+          '引用它的实例也不会导出',
+      )
+      continue
+    }
+    let index: number
+    try {
+      index = Number(
+        file.instanceDefinitions().add(
+          definition.name,
+          '',
+          '',
+          '',
+          [0, 0, 0],
+          geometries,
+          attributes,
+        ),
+      )
+    } catch (error) {
+      warnings.push(
+        `块定义 ${definition.id}（${definition.name}）写入 3dm 实例定义失败：${messageOf(error)}`,
+      )
+      continue
+    }
+    if (!Number.isInteger(index) || index < 0) {
+      warnings.push(`块定义 ${definition.id}（${definition.name}）写入 3dm 实例定义失败，已跳过`)
+      continue
+    }
+    const guid = file.instanceDefinitions().get(index).id
+    if (typeof guid !== 'string' || guid === '') {
+      warnings.push(`块定义 ${definition.id}（${definition.name}）的 3dm 定义 guid 无法读取，已跳过`)
+      continue
+    }
+    guidByDefinition.set(definition.id, guid)
+    warnings.push(
+      `块定义 ${definition.id}（block-definition）已映射为 3dm 实例定义（InstanceDefinition）「${definition.name}」`,
     )
   }
-  const faces = mesh.faces()
-  for (let index = 0; index < triangleCount; index += 1) {
-    const a = decoded.indices[index * 3]
-    const b = decoded.indices[index * 3 + 1]
-    const c = decoded.indices[index * 3 + 2]
-    if (a === undefined || b === undefined || c === undefined) {
-      warnings.push(`网格 ${object.id} 的三角形索引不完整，已跳过该三角形`)
-      continue
-    }
-    if (a >= vertexCount || b >= vertexCount || c >= vertexCount) {
-      warnings.push(`网格 ${object.id} 的三角形引用了越界顶点，已跳过该三角形`)
-      continue
-    }
-    faces.addTriFace(a, b, c)
-  }
-  const normals = decoded.normals
-  if (normals !== undefined && normals.length === vertexCount * 3) {
-    const normalList = mesh.normals()
-    for (let index = 0; index < vertexCount; index += 1) {
-      normalList.add(
-        normals[index * 3] ?? 0,
-        normals[index * 3 + 1] ?? 0,
-        normals[index * 3 + 2] ?? 0,
+
+  for (const object of document.objects) {
+    if (object.kind !== 'block-instance') continue
+    const parentGuid = guidByDefinition.get(object.definitionId)
+    if (parentGuid === undefined) {
+      warnings.push(
+        `块实例 ${object.id} 引用的定义 ${object.definitionId} 没有导出为 3dm 实例定义，已跳过`,
       )
+      continue
     }
+    file.objects().addInstanceObject(
+      instanceReference(parentGuid, transformOfInstance(object)),
+      attributesFor(object, layerIndexById),
+    )
+    warnings.push(
+      `块实例 ${object.id}（block-instance）已映射为 3dm 实例引用（定义 ${object.definitionId}）`,
+    )
   }
-  file.objects().addMesh(mesh, attributes)
+  return guidByDefinition
 }
 
 /** 把文档写成一个 3dm 字节串（模型单位固定米）。 */
@@ -211,92 +468,15 @@ export function export3dm(document: ArchDocument): Export3dmResult {
   }
 
   const layerIndexById = writeLayers(file, document, warnings)
+  // 块定义必须先写：顶层实例与嵌套实例都依赖定义 guid。
+  writeBlockObjects(file, document, layerIndexById, warnings)
 
   for (const object of document.objects) {
-    const attributes = attributesFor(object, layerIndexById)
-    switch (object.kind) {
-      case 'point': {
-        file.objects().addPoint(toArray(object.point), attributes)
-        break
-      }
-      case 'line': {
-        file.objects().addCurve(
-          new rhino.LineCurve(toArray(object.start), toArray(object.end)),
-          attributes,
-        )
-        break
-      }
-      case 'polyline': {
-        const coordinates: Vec3[] = [...object.points]
-        if (coordinates.length < 2) {
-          warnings.push(`折线 ${object.id} 的有效点不足 2 个，已跳过`)
-          break
-        }
-        const first = coordinates[0]
-        if (object.closed && first !== undefined) coordinates.push(first)
-        const curve = new rhino.PolylineCurve(coordinates.map((point) => toArray(point)))
-        file.objects().addCurve(curve, attributes)
-        break
-      }
-      case 'circle': {
-        const curve = buildConicNurbs(
-          rhino,
-          object.center,
-          object.normal,
-          object.radius,
-          object.radius,
-          0,
-        )
-        if (curve === undefined) {
-          warnings.push(`圆 ${object.id} 的法向/半径无效，已跳过`)
-          break
-        }
-        file.objects().addCurve(curve, attributes)
-        break
-      }
-      case 'arc': {
-        const arc = rhino.Arc.createFromPoints(
-          toArray(object.start),
-          toArray(object.through),
-          toArray(object.end),
-        )
-        if (!arc.isValid) {
-          warnings.push(`弧 ${object.id} 的三点无法构造有效圆弧（可能共线/重合），已跳过`)
-          break
-        }
-        file.objects().addArc(arc, attributes)
-        break
-      }
-      case 'ellipse': {
-        const curve = buildConicNurbs(
-          rhino,
-          object.center,
-          object.normal,
-          object.majorRadius,
-          object.minorRadius,
-          object.rotation,
-        )
-        if (curve === undefined) {
-          warnings.push(`椭圆 ${object.id} 的法向/半径无效，已跳过`)
-          break
-        }
-        file.objects().addCurve(curve, attributes)
-        break
-      }
-      case 'spline': {
-        writeSpline(file, object, attributes, warnings)
-        break
-      }
-      case 'mesh': {
-        writeMesh(file, object, attributes, warnings)
-        break
-      }
-      default: {
-        // 明确不伪造：M6 只覆盖点/线/折线/圆/弧/椭圆/样条/网格。
-        warnings.push(`对象 ${object.id}（${object.kind}）暂不支持导出为 3dm，已跳过`)
-        break
-      }
-    }
+    // 块定义/实例已在 writeBlockObjects 里处理；不能再按普通几何写一遍。
+    if (object.kind === 'block-definition' || object.kind === 'block-instance') continue
+    const geometry = geometryFor(object, warnings, `对象 ${object.id}`)
+    if (geometry === undefined) continue
+    file.objects().add(geometry, attributesFor(object, layerIndexById))
   }
 
   return { bytes: file.toByteArray(), warnings }

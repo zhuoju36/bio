@@ -1,0 +1,80 @@
+演示服务 PID=4098712（端口 5311，数据 /tmp/p251-block-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5311
+PASS 演示服务就绪
+PASS profile = arch-scheme：arch-scheme
+PASS 能力 cad3d = true
+PASS API 创建两条直线：200/200
+PASS 创建块定义 blk-1「窗」：blk-1
+PASS 插入实例 bin-2：bin-2
+PASS 嵌套夹具（内层/实例/外层/顶层实例）创建成功
+PASS 嵌套外层定义 id = blk-5：blk-5
+PASS 普通模式下 state.blockEdit = null：null
+PASS 打开块定义 blk-1：200：200
+PASS blockEdit 会话 = blk-1 / 2 个内部对象：{"definitionId":"blk-1","name":"窗","layerId":"ly-1","objectCount":2}
+PASS 块编辑文档只含定义内部几何：["cv-1","cv-2"]
+PASS 进入块编辑后历史 depth = 0：0
+PASS 块编辑内新建线 id = cv-3（局部续号）：cv-3
+PASS 块编辑内更新 cv-1 端点：200
+PASS 块编辑中保存文档被拒 409：409
+PASS 保存块编辑：200 且退出编辑态：200
+PASS 保存后定义 =「门」/ 3 个内部对象："门"/3
+PASS 保存 = 真实文档的一条 undo：10
+PASS undo 标签 = 编辑块定义：编辑块定义
+PASS 实例 bin-2 仍在文档里
+PASS 一条 undo 整体还原定义（名字/几何都回去）："窗"/2
+PASS redo 再次得到「门」/ 3 个对象
+PASS 取消块编辑：200 且退出编辑态
+PASS 取消块编辑不产生 undo
+PASS 取消后定义仍是保存时的 3 个对象
+PASS 嵌套定义打开被拒 422 geo-block-edit-nested：422
+PASS 嵌套拒绝原文说明原因：块定义「嵌套组」（blk-5）含 1 个嵌套实例（blk-3）；块编辑器暂不支持嵌套定义（嵌套实例只读）。请先编辑内层定义，或炸开嵌套实例后重建外层定义。
+PASS 嵌套被拒后未进入块编辑
+PASS 3dm 导出：200
+PASS 3dm 导出 warning 说明块定义映射：["块定义 blk-1（block-definition）已映射为 3dm 实例定义（InstanceDefinition）「门」","块定义 blk-3（block-definition）已映射为 3dm 实例定义（InstanceDefinition）「内层」","块定义 blk-5（block-definition）已映射为 3dm 实例定义（InstanceDefinition）「嵌套组」","块实例 bin-2（block-instance）已映射为 3dm 实例引用（定义 blk-1）","块实例 bin-4（block-instance）已映射为 3dm 实例引用（定义 blk-3）","块实例 bin-6（block-instance）已映射为 3dm 实例引用（定义 blk-5）"]
+PASS 3dm 导出 warning 说明块实例映射：["块定义 blk-1（block-definition）已映射为 3dm 实例定义（InstanceDefinition）「门」","块定义 blk-3（block-definition）已映射为 3dm 实例定义（InstanceDefinition）「内层」","块定义 blk-5（block-definition）已映射为 3dm 实例定义（InstanceDefinition）「嵌套组」","块实例 bin-2（block-instance）已映射为 3dm 实例引用（定义 blk-1）","块实例 bin-4（block-instance）已映射为 3dm 实例引用（定义 blk-3）","块实例 bin-6（block-instance）已映射为 3dm 实例引用（定义 blk-5）"]
+PASS 页面加载并同步块夹具
+PASS 左栏「块」页签列出 3 个定义：["blk-1","blk-3","blk-5"]
+PASS 定义行有「编辑定义」按钮
+PASS 定义行有「重命名」按钮
+PASS 定义行有「删除」按钮
+PASS 嵌套定义行的编辑按钮禁用并说明嵌套只读：含嵌套实例：块编辑器暂不支持（嵌套只读）
+截图 /tmp/p251-01-block-library.png
+PASS UI 进入块编辑 blk-1：{"definitionId":"blk-1","name":"门","layerId":"ly-1","objectCount":3}
+PASS 横幅显示「块编辑」：块编辑：门
+保存
+取消
+
+文档已换成定义内部几何（3 个对象）：画线/移动/删除都只改临时文档。保存写回定义（一条 undo）；嵌套定义只读，含嵌套实例的定义不能进入块编辑。
+PASS 块页签把定义内部对象列成 3 行：3
+PASS 状态栏显示块编辑会话： | 三维内核未就绪 | 几何 · 3 对象 | 图层：— | SDF · 未创建 | 选择：无 | 块编辑：门（3 对象） | 捕捉：开（半径 10 px） | 工作平面：World XY | 剖切：关 | 斑马线：关 | 显示：着色 | 过滤器：类型 全部 · 图层 全部 | 可见：全部 | 子对象：关 | 控制点：关 | 视图：自由 | 法律声明
+PASS LINE 绘制会话在块编辑内可启动：{"ok":true,"mode":"line","prompt":"直线：指定起点（点击视口或输入 x,y,z / @dx,dy；Esc 取消）"}
+PASS LINE 终点坐标被接受：{"ok":true,"output":"已取终点 (0.000, 4.000, 0.000) m，正在创建直线…","close":false,"executed":false}
+PASS 块编辑内画线：临时文档 4 个对象
+截图 /tmp/p251-02-block-edit.png
+PASS UI 保存后定义改名「门板」："门板"
+PASS UI 保存后定义含 4 个内部对象：4
+PASS UI 保存 = 一条 undo：11
+PASS 保存后实例 bin-2 仍在
+PASS 保存 toast 提示定义已保存：已保存块定义「门板」（4 个局部对象，一条 undo；实例已随动）。
+PASS UI 一条 undo 整体还原定义（名字/几何）
+PASS UI redo 恢复「门板」/ 4 个对象："已执行：撤销"
+PASS UI 重命名后定义名 = 门窗
+PASS 删除被引用定义被 409 拒绝并显示原文：几何对象 blk-1 仍被 1 个对象引用，不能删除；请先删除引用它的对象，或使用级联删除（引用者：bin-2 块实例）
+PASS 删除失败后定义仍在
+PASS UI 取消块编辑不产生 undo：12
+PASS UI 取消后定义仍是 4 个对象：4
+截图 /tmp/p251-03-block-cancelled.png
+PASS 3dm 导出字节可读回
+PASS 3dm 导入：200：200
+PASS 3dm 往返后 3 个块定义都还在：["门窗","内层","嵌套组"]
+PASS 3dm 往返后 3 个块实例都还在：["bin-4","bin-5","bin-6"]
+PASS 块名在 3dm 往返后保留
+PASS 窗实例插入点 10m 在 3dm 往返后保留：[10,0,0]
+PASS 嵌套实例在 3dm 往返后仍是块实例（未炸平）
+截图 /tmp/p251-04-3dm-roundtrip.png
+PASS 0 pageerror
+PASS 0 非预期 console error：[]
+PASS 0 原生 dialog
+
+断言：67/67 通过
+- 结论：PASS（67/67，失败 0）
