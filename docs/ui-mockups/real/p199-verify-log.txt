@@ -4,7 +4,7 @@
 - 检查项：74/74 PASS；FAIL 0
 - 运行：完成
 
-演示服务 PID=3713268（端口 5264，数据 /tmp/p199-arch-data）
+演示服务 PID=3713520（端口 5264，数据 /tmp/p199-arch-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5264
 PASS 演示服务就绪
 PASS API 创建 3 个点（直线命令前置条件）：200/3
