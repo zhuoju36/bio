@@ -693,3 +693,41 @@ test('v3 曲线自带坐标：剪贴板快照与跨文档粘贴保留/深拷贝�
   const snapshotLine = collected.payload.objects.find((object) => object.kind === 'line')
   assert.deepEqual(snapshotLine.start, [0, 0, 0])
 })
+
+test('v4 曲面剪贴板：依赖曲线一起收集，粘贴时引用全部指向新 id', () => {
+  const document = makeDocument([
+    {
+      kind: 'polyline',
+      id: 'cv-1',
+      layerId: 'ly-1',
+      points: [[0, 0, 0], [4, 0, 0], [4, 2, 0], [0, 2, 0]],
+      closed: true,
+    },
+    { kind: 'extrude-surface', id: 'sf-1', layerId: 'ly-1', profile: 'cv-1', vector: [0, 0, 2] },
+  ])
+  const collected = collectClipboard(document, ['sf-1'])
+  assert.equal(collected.ok, true)
+  if (!collected.ok) return
+  // 闭包必须包含被引用的曲线，否则粘贴后曲面悬空。
+  assert.deepEqual(
+    collected.payload.objects.map((object) => object.id),
+    ['cv-1', 'sf-1'],
+  )
+
+  const remapped = remapClipboard(
+    collected.payload,
+    { point: 0, curve: 1, surface: 1, mesh: 0, annotation: 0, layer: 1 },
+    [LAYER],
+    'ly-1',
+  )
+  assert.equal(remapped.ok, true)
+  if (!remapped.ok) return
+  const surface = remapped.objects.find((object) => object.kind === 'extrude-surface')
+  assert.ok(surface !== undefined)
+  assert.equal(surface.id, 'sf-2')
+  assert.equal(surface.profile, 'cv-2')
+  const curve = remapped.objects.find((object) => object.kind === 'polyline')
+  assert.ok(curve !== undefined)
+  assert.equal(curve.id, 'cv-2')
+  assert.deepEqual(curve.points, [[0, 0, 0], [4, 0, 0], [4, 2, 0], [0, 2, 0]])
+})

@@ -50,6 +50,8 @@ export const GEO_KIND_LABELS = Object.freeze({
   'loft-surface': '放样面',
   'sweep-surface': '扫掠面',
   'patch-surface': '补面',
+  'trimmed-surface': '修剪面',
+  'joined-surface': '缝合面',
   mesh: '网格',
   // 注释族（P216 文档层，P217 UI）：列表/属性面板/状态栏共用一份中文名。
   ...GEO_ANNOTATION_LABELS,
@@ -89,8 +91,8 @@ export const GEO_KERNEL_CURVE_KINDS = Object.freeze([
 /**
  * 曲面族：`sf-` 前缀的六种对象。
  *
- * 平面面（`planar-surface`）由三个点引用精确三角化；五种生成曲面
- * （拉伸/旋转/放样/扫掠/patch）的显示网格来自 M3 内核
+ * v4 起曲面引用曲线（闭合轮廓/截面/边界、扫掠路径），trimmed/joined 还引用
+ * 其它曲面。平面面由边界多边形精确三角化；生成曲面的显示网格来自内核
  * （`geo-surface-session.js`），这里只负责文档侧的类型/引用/属性。
  */
 export const GEO_SURFACE_KINDS = Object.freeze([
@@ -100,6 +102,8 @@ export const GEO_SURFACE_KINDS = Object.freeze([
   'loft-surface',
   'sweep-surface',
   'patch-surface',
+  'trimmed-surface',
+  'joined-surface',
 ])
 
 /** 拾取优先级：点 > 线/曲线 > 面 > 网格（数字小的先赢）。 */
@@ -125,6 +129,8 @@ export const GEO_PICK_PRIORITY = Object.freeze({
   'loft-surface': 2,
   'sweep-surface': 2,
   'patch-surface': 2,
+  'trimmed-surface': 2,
+  'joined-surface': 2,
   // 三角网格是实体表面（比曲面更“厚”）：点 > 线 > 面 > 网格。
   // 一个网格通常包住其它对象，若与面同级会让点中面的用户意外选到外壳。
   mesh: 3,
@@ -173,9 +179,9 @@ function isRecord(value) {
 /**
  * 是否是一份可绘制的几何文档（字段与 bio-geo 的 `ArchDocument` 一致）。
  *
- * 服务端 P231 起发 **v3**（曲线自带坐标）；v2（曲线引用点）与 v1（无图层）
- * 仍接受：旧快照/旧脚本按兼容读取坐标，图层相关查询在 v1 上退化，不需要升级
- * 数据才能只读打开。
+ * 服务端 P233 起发 **v4**（曲面引用曲线）；v3（曲线自带坐标）、v2（曲线引用点）
+ * 与 v1（无图层）仍接受：旧快照/旧脚本按兼容读取，图层相关查询在 v1 上退化，
+ * 不需要升级数据才能只读打开。
  */
 export function isArchDocument(value) {
   if (!isRecord(value)) return false
@@ -183,7 +189,7 @@ export function isArchDocument(value) {
     return false
   }
   if (value.version === 1) return true
-  if (value.version !== 2 && value.version !== 3) return false
+  if (value.version !== 2 && value.version !== 3 && value.version !== 4) return false
   return (
     Array.isArray(value.layers) &&
     value.layers.length > 0 &&
@@ -478,71 +484,180 @@ function resolvePointRefs(document, ids) {
   return points
 }
 
+/* ── 曲面引用曲线（v4）：曲线 → 闭合多边形 / 开放折线 ─────────────── */
+
+function findCurveObject(document, id) {
+  const object = findObject(document, id)
+  if (object === undefined) return undefined
+  return GEO_CURVE_KINDS.includes(object.kind) ? object : undefined
+}
+
+/** 闭合曲线 → 多边形顶点（不重复首点）；开放/不可闭合曲线返回 null。 */
+export function closedCurvePolygon(document, def) {
+  if (!isRecord(def)) return null
+  if (def.kind === 'polyline') {
+    if (def.closed !== true || !Array.isArray(def.points)) return null
+    const points = def.points.map((point) => vec(point))
+    if (points.some((point) => point === undefined) || points.length < 3) return null
+    return points
+  }
+  if (def.kind === 'circle' || def.kind === 'ellipse') {
+    const sampled = sampleCurveObject(document, def)
+    return stripClosingDuplicate(sampled.points)
+  }
+  if (def.kind === 'spline') {
+    if (def.closed !== true) return null
+    const sampled = sampleCurveObject(document, def)
+    return stripClosingDuplicate(sampled.points)
+  }
+  return null
+}
+
+/** 去掉采样环重复的末点；首末距离可忽略时视为同一点。 */
+function stripClosingDuplicate(points) {
+  if (!Array.isArray(points) || points.length < 3) return null
+  const first = points[0]
+  const last = points[points.length - 1]
+  if (first === undefined || last === undefined) return null
+  const closed = distance(first, last) <= 1e-6
+  return closed ? points.slice(0, -1) : points
+}
+
+export function closedPolygonById(document, id) {
+  const object = findCurveObject(document, id)
+  return object === undefined ? null : closedCurvePolygon(document, object)
+}
+
+/** 路径/边界曲线 → 折线顶点（闭合曲线去掉重复末点；≥2 点）。 */
+function wirePointsById(document, id) {
+  const object = findCurveObject(document, id)
+  if (object === undefined) return null
+  const sampled = sampleCurveObject(document, object)
+  const points =
+    sampled.closed === true ? stripClosingDuplicate(sampled.points) : sampled.points
+  if (points === null || points.length < 2) return null
+  return points
+}
+
+/** 多边形面积（Newell，任意 3D 平面多边形）；顶点不足 3 返回 0。 */
+export function polygonArea(points) {
+  if (!Array.isArray(points) || points.length < 3) return 0
+  let x = 0
+  let y = 0
+  let z = 0
+  for (let index = 0; index < points.length; index += 1) {
+    const current = points[index]
+    const next = points[(index + 1) % points.length]
+    if (current === undefined || next === undefined) continue
+    x += (current[1] - next[1]) * (current[2] + next[2])
+    y += (current[2] - next[2]) * (current[0] + next[0])
+    z += (current[0] - next[0]) * (current[1] + next[1])
+  }
+  return Math.hypot(x, y, z) / 2
+}
+
+/** 多边形法向（单位向量；退化返回 null）。 */
+function polygonNormal(points) {
+  if (!Array.isArray(points) || points.length < 3) return null
+  let x = 0
+  let y = 0
+  let z = 0
+  for (let index = 0; index < points.length; index += 1) {
+    const current = points[index]
+    const next = points[(index + 1) % points.length]
+    if (current === undefined || next === undefined) continue
+    x += (current[1] - next[1]) * (current[2] + next[2])
+    y += (current[2] - next[2]) * (current[0] + next[0])
+    z += (current[0] - next[0]) * (current[1] + next[1])
+  }
+  return normalizeVector([x, y, z])
+}
+
 /**
- * 曲面对象的**几何引用解析**：把 `pt-` 引用换成坐标，覆盖六种曲面 kind。
+ * 曲面对象的**几何引用解析**：v4 曲线引用与 v3 点引用都认。
  *
- * 返回结构与 `GET /api/geo/surface-spec` 的内核 spec 同源（只是文档层先解析），
- * 供定义签名、对象中心与属性摘要共用；任何引用点缺失/坐标非法返回 null——
+ * 返回结构给定义签名/对象中心/属性摘要共用；任何引用缺失/坐标非法返回 null——
  * 坏文档不能让面板或视口抛异常，由服务端 `surface-spec` 报可读错误。
  *
- * @param {object} document
- * @param {object} object
- * @returns {null | {
- *   kind: 'planar-surface', origin: number[], u: number[], v: number[]
- * } | {
- *   kind: 'extrude-surface', profile: number[][], vector: number[]
- * } | {
- *   kind: 'revolve-surface', profile: number[][], axisOrigin: number[],
- *   axisDirection: number[], angle: number
- * } | {
- *   kind: 'loft-surface', sections: number[][][]
- * } | {
- *   kind: 'sweep-surface', profile: number[][], path: number[][]
- * } | {
- *   kind: 'patch-surface', boundaries: number[][][]
- * }}
+ * v4 形状：
+ * - planar：`{boundaries: Vec3[][], corners: Vec3[]}`（外边界 + 洞）；
+ * - extrude/revolve：`{profile: Vec3[], ...}`；
+ * - loft：`{sections: Vec3[][]}`；
+ * - sweep：`{profile: Vec3[], path: Vec3[]}`；
+ * - patch：`{boundaries: Vec3[][]}`；
+ * - trimmed：`{source: geometry, cutters: Vec3[][], keep}`；
+ * - joined：`{sources: geometry[]}`。
  */
-export function surfaceGeometryOf(document, object) {
-  if (!isRecord(object)) return null
+export function surfaceGeometryOf(document, object, depth = 0) {
+  if (!isRecord(object) || depth > CURVE_CHAIN_MAX_DEPTH) return null
   switch (object.kind) {
     case 'planar-surface': {
+      if (Array.isArray(object.boundaries)) {
+        if (object.boundaries.length === 0) return null
+        const boundaries = []
+        for (const id of object.boundaries) {
+          const polygon = closedPolygonById(document, id)
+          if (polygon === null) return null
+          boundaries.push(polygon)
+        }
+        return { kind: object.kind, boundaries, corners: boundaries[0] }
+      }
       const origin = resolvePoint(document, object.origin)
       const u = resolvePoint(document, object.u)
       const v = resolvePoint(document, object.v)
       if (origin === undefined || u === undefined || v === undefined) return null
-      return { kind: object.kind, origin, u, v }
+      const diagonal = add(subtract(u, origin), subtract(v, origin))
+      return {
+        kind: object.kind,
+        origin,
+        u,
+        v,
+        corners: [origin, u, add(origin, diagonal), v],
+      }
     }
     case 'extrude-surface': {
+      if (typeof object.profile === 'string') {
+        const profile = closedPolygonById(document, object.profile)
+        const vector = vec(object.vector)
+        if (profile === null || vector === undefined) return null
+        return { kind: object.kind, profile, vector }
+      }
       const profile = resolvePointRefs(document, object.profile)
       const vector = vec(object.vector)
       if (profile === null || vector === undefined) return null
       return { kind: object.kind, profile, vector }
     }
     case 'revolve-surface': {
-      const profile = resolvePointRefs(document, object.profile)
+      const profile =
+        typeof object.profile === 'string'
+          ? closedPolygonById(document, object.profile)
+          : resolvePointRefs(document, object.profile)
       const axisOrigin = vec(object.axisOrigin)
       const axisDirection = vec(object.axisDirection)
       if (profile === null || axisOrigin === undefined || axisDirection === undefined) return null
       if (!Number.isFinite(object.angle)) return null
-      return {
-        kind: object.kind,
-        profile,
-        axisOrigin,
-        axisDirection,
-        angle: object.angle,
-      }
+      return { kind: object.kind, profile, axisOrigin, axisDirection, angle: object.angle }
     }
     case 'loft-surface': {
       if (!Array.isArray(object.sections)) return null
       const sections = []
       for (const section of object.sections) {
-        const points = resolvePointRefs(document, section)
+        const points =
+          typeof section === 'string'
+            ? closedPolygonById(document, section)
+            : resolvePointRefs(document, section)
         if (points === null) return null
         sections.push(points)
       }
       return { kind: object.kind, sections }
     }
     case 'sweep-surface': {
+      if (typeof object.rail === 'string' || typeof object.profile === 'string') {
+        const profile = closedPolygonById(document, object.profile)
+        const path = wirePointsById(document, object.rail)
+        if (profile === null || path === null) return null
+        return { kind: object.kind, profile, path }
+      }
       const profile = resolvePointRefs(document, object.profile)
       const path = resolvePointRefs(document, object.path)
       if (profile === null || path === null) return null
@@ -552,52 +667,119 @@ export function surfaceGeometryOf(document, object) {
       if (!Array.isArray(object.boundaries)) return null
       const boundaries = []
       for (const boundary of object.boundaries) {
-        const points = resolvePointRefs(document, boundary)
+        const points =
+          typeof boundary === 'string'
+            ? wirePointsById(document, boundary)
+            : resolvePointRefs(document, boundary)
         if (points === null) return null
         boundaries.push(points)
       }
       return { kind: object.kind, boundaries }
+    }
+    case 'trimmed-surface': {
+      if (object.keep !== 'inside' && object.keep !== 'outside') return null
+      const source = findObject(document, object.source)
+      if (source === undefined) return null
+      const sourceGeometry = surfaceGeometryOf(document, source, depth + 1)
+      if (sourceGeometry === null) return null
+      if (!Array.isArray(object.cutters) || object.cutters.length === 0) return null
+      const cutters = []
+      for (const id of object.cutters) {
+        const polygon = closedPolygonById(document, id)
+        if (polygon === null) return null
+        cutters.push(polygon)
+      }
+      return { kind: object.kind, keep: object.keep, source: sourceGeometry, cutters }
+    }
+    case 'joined-surface': {
+      if (!Array.isArray(object.sources) || object.sources.length < 2) return null
+      const sources = []
+      for (const id of object.sources) {
+        const source = findObject(document, id)
+        if (source === undefined) return null
+        const geometry = surfaceGeometryOf(document, source, depth + 1)
+        if (geometry === null) return null
+        sources.push(geometry)
+      }
+      return { kind: object.kind, sources }
     }
     default:
       return null
   }
 }
 
+/** 曲线引用解析出的闭合多边形点数；解析不出返回 0。 */
+function closedPolygonCount(document, id) {
+  const polygon = document === undefined ? null : closedPolygonById(document, id)
+  return polygon === null ? 0 : polygon.length
+}
+
 /**
- * 曲面对象的轮廓点数（面板「轮廓点数」；平面面按 3 个引用点算）。
- * 放样/patch 有多个环，按所有环的点数求和——面板同时显示环数才完整，
- * 这里只负责可数的总数。
+ * 曲面对象的轮廓点数（面板「轮廓点数」）。
+ *
+ * 兼容两种调用：旧代码 `surfaceProfileCount(object)`（只能读点引用数组长度）；
+ * 新代码 `surfaceProfileCount(document, object)`（能解析曲线引用并给出真实点数）。
+ * 放样/patch 有多个环，按所有环的点数求和——面板同时显示环数才完整。
  */
-export function surfaceProfileCount(object) {
+export function surfaceProfileCount(documentOrObject, maybeObject) {
+  const document = maybeObject === undefined ? undefined : documentOrObject
+  const object = maybeObject === undefined ? documentOrObject : maybeObject
   if (!isRecord(object)) return 0
   switch (object.kind) {
     case 'planar-surface':
+      if (Array.isArray(object.boundaries)) {
+        let total = 0
+        for (const id of object.boundaries) total += closedPolygonCount(document, id)
+        return total
+      }
       return 3
     case 'extrude-surface':
     case 'revolve-surface':
     case 'sweep-surface':
+      if (typeof object.profile === 'string') return closedPolygonCount(document, object.profile)
       return Array.isArray(object.profile) ? object.profile.length : 0
-    case 'loft-surface':
-      return Array.isArray(object.sections)
-        ? object.sections.reduce(
-            (total, section) => total + (Array.isArray(section) ? section.length : 0),
-            0,
-          )
-        : 0
-    case 'patch-surface':
-      return Array.isArray(object.boundaries)
-        ? object.boundaries.reduce(
-            (total, boundary) => total + (Array.isArray(boundary) ? boundary.length : 0),
-            0,
-          )
-        : 0
+    case 'loft-surface': {
+      if (!Array.isArray(object.sections)) return 0
+      let total = 0
+      for (const section of object.sections) {
+        total +=
+          typeof section === 'string'
+            ? closedPolygonCount(document, section)
+            : Array.isArray(section)
+              ? section.length
+              : 0
+      }
+      return total
+    }
+    case 'patch-surface': {
+      if (!Array.isArray(object.boundaries)) return 0
+      let total = 0
+      for (const boundary of object.boundaries) {
+        if (typeof boundary === 'string') {
+          const object2 = document === undefined ? undefined : findCurveObject(document, boundary)
+          const wire = object2 === undefined ? null : wirePointsById(document, boundary)
+          total += wire === null ? 0 : wire.length
+        } else if (Array.isArray(boundary)) {
+          total += boundary.length
+        }
+      }
+      return total
+    }
+    case 'trimmed-surface': {
+      if (!Array.isArray(object.cutters)) return 0
+      let total = 0
+      for (const id of object.cutters) total += closedPolygonCount(document, id)
+      return total
+    }
+    case 'joined-surface':
+      return Array.isArray(object.sources) ? object.sources.length : 0
     default:
       return 0
   }
 }
 
 /**
- * 曲面定义签名：引用点移动/参数变化都会改变它。
+ * 曲面定义签名：引用曲线坐标/生成参数/来源链变化都会改变它。
  *
  * `geo-surface-session` 用它判断"只重建变化的曲面"，避免每个会话事件都
  * 重新 POST create/tessellate；签名只看几何（不含 style/name/layer），
@@ -609,11 +791,23 @@ export function surfaceDefinitionSignature(document, object) {
   return JSON.stringify(geometry)
 }
 
-/** 曲面几何引用扁平成点数组（对象中心/包围盒用）。 */
+/** 平面多边形 → 三角形（顶扇形；四边面保持 0–2 对角线两三角）。 */
+function polygonTriangles(points) {
+  if (!Array.isArray(points) || points.length < 3) return []
+  const triangles = []
+  for (let index = 1; index + 1 < points.length; index += 1) {
+    triangles.push([points[0], points[index], points[index + 1]])
+  }
+  return triangles
+}
+
+/** 曲面几何引用扁平成点数组（对象中心/包围盒用）；来源链递归展开。 */
 function surfaceGeometryPoints(geometry) {
   switch (geometry.kind) {
     case 'planar-surface':
-      return [geometry.origin, geometry.u, geometry.v]
+      // v4 有 boundaries（外边界+洞）；v3 只有 corners。
+      if (Array.isArray(geometry.boundaries)) return geometry.boundaries.flat()
+      return Array.isArray(geometry.corners) ? geometry.corners : []
     case 'extrude-surface':
     case 'revolve-surface':
       return geometry.profile
@@ -623,6 +817,10 @@ function surfaceGeometryPoints(geometry) {
       return [...geometry.profile, ...geometry.path]
     case 'patch-surface':
       return geometry.boundaries.flat()
+    case 'trimmed-surface':
+      return [...surfaceGeometryPoints(geometry.source), ...geometry.cutters.flat()]
+    case 'joined-surface':
+      return geometry.sources.flatMap((source) => surfaceGeometryPoints(source))
     default:
       return []
   }
@@ -1702,35 +1900,29 @@ export function buildDrawData(document) {
     }
 
     if (object.kind === 'planar-surface') {
-      const origin = resolvePoint(document, object.origin)
-      const uPoint = resolvePoint(document, object.u)
-      const vPoint = resolvePoint(document, object.v)
-      if (origin === undefined || uPoint === undefined || vPoint === undefined) continue
-      // 平行四边形四角：origin、origin+u、origin+u+v、origin+v。
-      const diagonal = add(subtract(uPoint, origin), subtract(vPoint, origin))
-      const corners = [origin, uPoint, add(origin, diagonal), vPoint]
+      const geometry = surfaceGeometryOf(document, object)
+      if (geometry === null) continue
+      // v4：外边界多边形（v3 迁移后也是 4 点闭合折线）；多于 4 点时按扇形三角化。
+      const corners = geometry.corners
+      if (!Array.isArray(corners) || corners.length < 3) continue
       data.surfaces.push({
         id: object.id,
         kind: 'planar-surface',
         corners,
-        // 精确三角化：两个三角形共用 0–2 对角线，与 M1b 的平面网格一致。
-        triangles: [
-          [corners[0], corners[1], corners[2]],
-          [corners[0], corners[2], corners[3]],
-        ],
-        area: surfaceArea(origin, uPoint, vPoint),
+        triangles: polygonTriangles(corners),
+        area: polygonArea(corners),
         ...common,
       })
       continue
     }
 
-    // 五种生成曲面：显示网格来自内核（P172），文档层只给元数据；
+    // 生成曲面（含修剪/缝合历史）：显示网格来自内核（P172），文档层只给元数据；
     // 视口按 `kind` 区分"平面三角形"与"内核 mesh"两条绘制路径。
     if (isSurfaceObject(object)) {
       data.surfaces.push({
         id: object.id,
         kind: object.kind,
-        profileCount: surfaceProfileCount(object),
+        profileCount: surfaceProfileCount(document, object),
         ...common,
       })
       continue
@@ -1853,12 +2045,10 @@ export function objectOutline(document, object) {
     return points.length === 0 ? null : { points, closed: false }
   }
   if (object.kind === 'planar-surface') {
-    const origin = resolvePoint(document, object.origin)
-    const uPoint = resolvePoint(document, object.u)
-    const vPoint = resolvePoint(document, object.v)
-    if (origin === undefined || uPoint === undefined || vPoint === undefined) return null
-    const diagonal = add(subtract(uPoint, origin), subtract(vPoint, origin))
-    return { points: [origin, uPoint, add(origin, diagonal), vPoint], closed: true }
+    const geometry = surfaceGeometryOf(document, object)
+    const corners = geometry === null ? null : geometry.corners
+    if (!Array.isArray(corners) || corners.length < 3) return null
+    return { points: corners, closed: true }
   }
   if (isSurfaceObject(object)) {
     const geometry = surfaceGeometryOf(document, object)
@@ -1935,12 +2125,10 @@ export function objectCenter(document, id) {
     return sampledCenter(sampleCurveObject(document, object).points)
   }
   if (object.kind === 'planar-surface') {
-    const origin = resolvePoint(document, object.origin)
-    const uPoint = resolvePoint(document, object.u)
-    const vPoint = resolvePoint(document, object.v)
-    if (origin === undefined || uPoint === undefined || vPoint === undefined) return null
-    const diagonal = add(subtract(uPoint, origin), subtract(vPoint, origin))
-    return averageOf([origin, uPoint, add(origin, diagonal), vPoint])
+    const geometry = surfaceGeometryOf(document, object)
+    const corners = geometry === null ? null : geometry.corners
+    if (!Array.isArray(corners) || corners.length === 0) return null
+    return averageOf(corners)
   }
   if (isSurfaceObject(object)) {
     // 生成曲面没有单一"自身坐标"：用引用点（轮廓/截面/路径/边界）的平均中心，
@@ -2205,18 +2393,17 @@ export function describeObject(document, id, extras = {}) {
     return summary
   }
   if (object.kind === 'planar-surface') {
-    const origin = resolvePoint(document, object.origin)
-    const uPoint = resolvePoint(document, object.u)
-    const vPoint = resolvePoint(document, object.v)
-    if (origin !== undefined && uPoint !== undefined && vPoint !== undefined) {
-      const diagonal = add(subtract(uPoint, origin), subtract(vPoint, origin))
-      summary.corners = [origin, uPoint, add(origin, diagonal), vPoint]
-      summary.normal = surfaceNormalFrom(origin, uPoint, vPoint)
-      summary.area = surfaceArea(origin, uPoint, vPoint)
+    const geometry = surfaceGeometryOf(document, object)
+    const corners = geometry === null ? null : geometry.corners
+    if (Array.isArray(corners) && corners.length >= 3) {
+      // 四边面给四角；其它多边形给整条边界，客户端/面板按数组渲染。
+      summary.corners = corners
+      summary.normal = polygonNormal(corners)
+      summary.area = polygonArea(corners)
     }
   }
   if (isSurfaceObject(object)) {
-    summary.profileCount = surfaceProfileCount(object)
+    summary.profileCount = surfaceProfileCount(document, object)
     const geometry = surfaceGeometryOf(document, object)
     if (geometry !== null) {
       const localBounds = boundsOfPoints(surfaceGeometryPoints(geometry))
