@@ -33,6 +33,7 @@ import {
   buildDrawData,
   closedCurveVertices,
   collectBounds,
+  isArchDocument,
   objectCenter,
   pickByPriority,
   projectPointToScreen,
@@ -59,7 +60,7 @@ import {
   scaleFromRay,
 } from './geo-gumball.js'
 import { selectInRect } from './geo-select.js'
-import { pickSnapCandidate, snapCandidates, snapLabel } from './geo-snap.js'
+import { pickSnapCandidate, snapCandidates, snapLabel, snapRadius } from './geo-snap.js'
 import { collectAffectedIds, selectionCenter } from './geo-transform.js'
 import {
   ZEBRA_STRIPE_FREQUENCY,
@@ -366,10 +367,17 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   let disposed = false
   /** 当前选择（来自会话快照）；Gumball、框选与预览共用。 */
   let selectedIdList = []
-  /** 文档捕捉候选（端点/中点/中心）；文档变化时重建。 */
+  /** 捕捉用的几何文档（文档变化时整体替换；候选按当前指针/半径按需重算）。 */
+  let snapDocument = null
+  /** 最近一次 `updateSnapIndicator` 的候选（调试/状态栏读数量）。 */
   let snapCandidateList = []
   /** 最近一次捕捉命中（指针位置变化时更新；拾取时优先于射线命中）。 */
   let lastSnap = null
+  /**
+   * 垂足/切点的参考点：最近一次点击捕捉到的世界坐标（Rhino 的“上一次拾取点”）。
+   * 命令模式下优先用命令层给的点（命令起点/上一拾取，见 `options.snapReference`）。
+   */
+  let snapReferencePoint = null
 
   /* ── 显示分析（M7）：剖切 / 斑马线 / 显示模式 ───────────────── */
 
@@ -917,12 +925,17 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     clearOverlay()
     const document = snapshot?.document
     if (document === null || document === undefined) {
+      snapDocument = null
+      snapCandidateList = []
+      snapReferencePoint = null
+      hideSnap()
       view.requestRender?.()
       return
     }
     const data = buildDrawData(document)
     // 捕捉候选随文档变化重建；旧标记立即失效（对象可能已被移动/删除）。
-    snapCandidateList = snapCandidates(document)
+    snapDocument = isArchDocument(document) ? document : null
+    snapCandidateList = snapCandidates(snapDocument)
     hideSnap()
     // 多选（M7）：selectedIds 是唯一事实来源，旧快照只有 selectedId 时退化成单选。
     selectedIdList = Array.isArray(snapshot?.selectedIds)
@@ -1776,14 +1789,14 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     element.classList.toggle('bio-cad3d-picking', on === true)
   }
 
-  /* ── 对象捕捉（M7）：端点/中点/中心 + 网格吸附 ─────────────── */
+  /* ── 对象捕捉（M7/P197）：全类型 + 半径/开关/单次 ────────────── */
 
   function hideSnap() {
     snapMarker.hidden = true
     lastSnap = null
   }
 
-  /** 把捕捉标记画在页面坐标处；`label` 是“端点/中点/中心/网格”。 */
+  /** 把捕捉标记画在页面坐标处；`label` 是具体类型（端点/交点/垂足/切点…）。 */
   function showSnap(pageX, pageY, label) {
     const parent = element.parentElement
     if (parent === null) return
@@ -1808,16 +1821,43 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     return { rect, width, height, matrix }
   }
 
+  function isPoint3(value) {
+    return (
+      Array.isArray(value) &&
+      value.length >= 3 &&
+      Number.isFinite(value[0]) &&
+      Number.isFinite(value[1]) &&
+      Number.isFinite(value[2])
+    )
+  }
+
+  /**
+   * 垂足/切点的参考点：显式参数 → 命令层（命令起点/上一拾取）→ 视口最近一次
+   * 点击捕捉到的点。没有参考点时只算不需要参考的类型。
+   */
+  function referencePointOf(explicit) {
+    if (isPoint3(explicit)) return [...explicit]
+    const fromCommand = options.snapReference?.()
+    if (isPoint3(fromCommand)) return [...fromCommand]
+    return snapReferencePoint === null ? null : [...snapReferencePoint]
+  }
+
   /**
    * 更新捕捉标记并返回命中（`{type, point, objectId?, screen, distance}`）。
    *
-   * 顺序：几何候选（端点/中点/中心，屏幕 10 px 内最近的）→ 网格吸附（屏幕射线
-   * 与**当前工作平面**求交后按 1 m / 0.1 m 在平面内取整）→ 无。捕捉关闭时直接隐藏。
+   * 顺序：几何候选（当前类型开关 + 半径内，距离优先、0.5 px 内按类型优先级）→
+   * 网格吸附（屏幕射线与**当前工作平面**求交后按 1 m / 0.1 m 取整）→ 无。
+   * 捕捉关闭时直接隐藏；`reference` 是垂足/切点的参考点（命令起点/上一拾取）。
    */
-  function updateSnapIndicator(clientX, clientY) {
+  function updateSnapIndicator(clientX, clientY, reference) {
     const settings = options.snap?.get?.() ?? null
     const projection = snapViewProjection()
-    if (settings === null || settings.enabled !== true || projection === null) {
+    if (
+      settings === null ||
+      settings.enabled !== true ||
+      projection === null ||
+      snapDocument === null
+    ) {
       hideSnap()
       return null
     }
@@ -1825,12 +1865,31 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       x: clientX - projection.rect.left,
       y: clientY - projection.rect.top,
     }
+    if (!Number.isFinite(local.x) || !Number.isFinite(local.y)) {
+      hideSnap()
+      return null
+    }
+    const radius = snapRadius(settings.radiusPx)
+    // 候选按当前指针/半径/类型/参考点重算：只对屏幕包围盒在半径内的对象算。
+    snapCandidateList = snapCandidates(
+      snapDocument,
+      projection.matrix.elements,
+      projection.width,
+      projection.height,
+      local,
+      {
+        radiusPx: radius,
+        types: settings.types,
+        reference: referencePointOf(reference),
+      },
+    )
     const hit = pickSnapCandidate(
       snapCandidateList,
       projection.matrix.elements,
       projection.width,
       projection.height,
       local,
+      radius,
     )
     if (hit !== null) {
       lastSnap = { ...hit, label: snapLabel(hit.type) }
@@ -1843,7 +1902,11 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
     // 网格吸附：光标射线落到**当前工作平面**，按 1 m / 0.1 m 在 (u,v) 上取整
     // 再映射回世界——切到 Front/Right 时吸附点也落在竖起来的平面上，而不是
-    // 永远吸世界 Z=0。
+    // 永远吸世界 Z=0。网格类型被关闭时不再兜底。
+    if (settings.types?.grid === false) {
+      hideSnap()
+      return null
+    }
     const ray = pointerRay(clientX, clientY)
     const planeHit = ray === null ? null : pickRayToCPlane(cplane, ray)
     if (planeHit !== null) {
@@ -1890,11 +1953,26 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   /** 捕捉调试：候选在屏幕上的位置与到指针的距离（验收/排查用）。 */
   function snapProbe(clientX, clientY) {
     const projection = snapViewProjection()
-    if (projection === null) return null
+    if (projection === null || snapDocument === null) return null
     const local = { x: clientX - projection.rect.left, y: clientY - projection.rect.top }
+    const settings = options.snap?.get?.() ?? null
+    const radius = snapRadius(settings?.radiusPx)
+    const candidates = snapCandidates(
+      snapDocument,
+      projection.matrix.elements,
+      projection.width,
+      projection.height,
+      local,
+      {
+        radiusPx: radius,
+        types: settings?.types,
+        reference: referencePointOf(),
+      },
+    )
     return {
       local,
-      candidates: snapCandidateList.map((candidate) => {
+      radiusPx: radius,
+      candidates: candidates.map((candidate) => {
         const screen = projectPointToScreen(
           candidate.point,
           projection.matrix.elements,
@@ -1919,13 +1997,17 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
   }
 
-  /** 捕捉状态（验收脚本断言开关与标记类型）。 */
+  /** 捕捉状态（验收脚本断言开关/半径/类型/标记）。 */
   function snapInfo() {
     const settings = options.snap?.get?.() ?? null
     const rect = element.getBoundingClientRect()
     return {
       enabled: settings?.enabled === true,
       gridSize: settings?.gridSize ?? null,
+      radiusPx: settings?.radiusPx ?? null,
+      oneShot: settings?.oneShot === true,
+      types: settings?.types ?? null,
+      text: settings?.text ?? '捕捉：关',
       candidateCount: snapCandidateList.length,
       hit:
         lastSnap === null
@@ -1941,6 +2023,21 @@ export function createGeoViewportOverlay(session, view, options = {}) {
               },
             },
     }
+  }
+
+  /** 世界坐标 → 页面 CSS 坐标（验收脚本定位候选点用，不依赖对象中心）。 */
+  function projectPoint(point) {
+    if (!isPoint3(point)) return null
+    const projection = snapViewProjection()
+    if (projection === null) return null
+    const projected = projectPointToScreen(
+      point,
+      projection.matrix.elements,
+      projection.width,
+      projection.height,
+    )
+    if (projected === null) return null
+    return { x: projection.rect.left + projected.x, y: projection.rect.top + projected.y }
   }
 
   /* ── 指针 / 键盘 ─────────────────────────────────────────── */
@@ -2130,11 +2227,13 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     if (start === null || event.pointerId !== start.pointerId) return
     if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return
     const hit = pickAt(event.clientX, event.clientY)
-    // 拾取命令前先捕捉：端点/中点/中心/网格都能作为构造点。命中带对象 id 时
+    // 拾取命令前先捕捉：全部几何类型 + 网格都能作为构造点。命中带对象 id 时
     // 直接用那个点；否则交给命令层在该坐标建一个构造点（文档模型要求点对象）。
-    const snapHit = isPicking() ? updateSnapIndicator(event.clientX, event.clientY) : null
+    // 即使不在拾取模式也算一次捕捉：它是垂足/切点的“上一次拾取点”参考。
+    const snapHit = updateSnapIndicator(event.clientX, event.clientY)
+    if (snapHit !== null) snapReferencePoint = [...snapHit.point]
     const pickHit =
-      snapHit === null
+      !isPicking() || snapHit === null
         ? hit
         : {
             ...(typeof snapHit.objectId === 'string'
@@ -2291,6 +2390,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       view.requestRender?.()
     },
     project,
+    projectPoint,
     setPicking,
     pickAt,
     setHint,
