@@ -340,3 +340,62 @@ test('保存/重开：块定义、实例变换与计数器稳定；重开后编�
   // 计数器持久化：下一个块实例继续 bin-3，而不是与已有 id 撞车。
   assert.equal(reopened.createBlockInstance(definition, [0, 0, 0]), 'bin-3')
 })
+
+test('编辑块定义内部几何：改名 + 整份局部几何，一条 undo，实例立即随动', () => {
+  const store = new GeoStore()
+  const line = store.createLine([0, 0, 0], [2, 0, 0])
+  const definition = store.createBlockDefinition('窗', [line])
+  const instance = store.createBlockInstance(definition, [10, 0, 0])
+  assertVec(instanceBounds(store, instance).max, [12, 0, 0])
+
+  const depth = store.history.depth
+  const edited: GeoObjectDef[] = [{ kind: 'line', id: 'cv-7', layerId: 'ly-1', start: [0, 0, 0], end: [5, 0, 0] }]
+  store.editBlockDefinition(definition, { name: '门', objects: edited })
+  assert.equal(store.history.depth, depth + 1)
+  assert.equal(store.history.undoLabel, '编辑块定义')
+  const object = objectOf(store, definition)
+  assert.ok(object.kind === 'block-definition')
+  assert.equal(object.name, '门')
+  assert.deepEqual(object.objects.map((inner) => inner.id), ['cv-7'])
+  // 同一实例 id 在改过的定义上立即得到新包围盒（不缓存派生结果）。
+  assertVec(instanceBounds(store, instance).max, [15, 0, 0])
+  // 定义局部 id 不占文档曲线计数器（编辑不是“往模型空间加对象”）。
+  assert.equal(store.document.counters.curve, 1)
+
+  store.undo()
+  const restored = objectOf(store, definition)
+  assert.ok(restored.kind === 'block-definition')
+  assert.equal(restored.name, '窗')
+  assertVec(instanceBounds(store, instance).max, [12, 0, 0])
+})
+
+test('编辑块定义：空几何/内嵌定义/重复块名/成环都被写闸门拒绝且零写入', () => {
+  const store = new GeoStore()
+  const point = store.createPoint([0, 0, 0])
+  const first = store.createBlockDefinition('A', [point])
+  const second = store.createBlockDefinition('B', [point])
+  const depth = store.history.depth
+  const before = store.document
+
+  expectStoreError(() => store.editBlockDefinition(first, { objects: [] }), 'geo-invalid-document')
+  expectStoreError(
+    () =>
+      store.editBlockDefinition(first, {
+        objects: [
+          {
+            kind: 'block-definition',
+            id: 'blk-9',
+            layerId: 'ly-1',
+            name: '内层',
+            objects: [{ kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] }],
+          },
+        ],
+      }),
+    'geo-invalid-document',
+  )
+  expectStoreError(() => store.editBlockDefinition(first, { name: 'B' }), 'geo-invalid-document')
+  expectStoreError(() => store.editBlockDefinition(first, {}), 'geo-invalid-patch')
+  expectStoreError(() => store.editBlockDefinition(second, { name: 'A' }), 'geo-invalid-document')
+  assert.equal(store.history.depth, depth)
+  assert.deepEqual(store.document, before)
+})

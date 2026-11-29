@@ -15,18 +15,24 @@ import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from '
 import { join } from 'node:path'
 
 import {
+  cloneArchDocument,
+  cloneGeoObject,
   decodeMeshBase64,
   emptyArchDocument,
   findGeoObject,
+  geoCounterFieldOf,
+  hasGeoErrors,
   isSurfaceKind,
   nextGeoObjectId,
   parseArchDocument,
   resolveCurveChain,
   resolveSurfaceChain,
   serializeArchDocument,
+  validateArchDocument,
   withCounterBumped,
 } from '@zhuoju36/bio-geo'
 import type {
+  GeoCounters,
   GeoIssue,
   GeoLayerId,
   GeoMeshInput,
@@ -78,6 +84,14 @@ export interface GeoApiOptions {
   readonly dataDir: string
 }
 
+/** 块编辑会话的只读视图（随状态响应下发；`objectCount` 是定义内部对象数）。 */
+export interface BlockEditView {
+  readonly definitionId: GeoObjectId
+  readonly name: string
+  readonly layerId: GeoLayerId
+  readonly objectCount: number
+}
+
 /**
  * `createGeoService` 的返回类型。
  *
@@ -85,8 +99,32 @@ export interface GeoApiOptions {
  * 而不是每个请求各自 new 一个 store——撤销历史属于会话，必须跨请求累积。
  */
 export interface GeoService {
+  /** 当前活动 store：块编辑模式下是“定义局部几何”的临时 store（P251）。 */
   readonly store: GeoStore
+  /**
+   * 当前块编辑模式；`null` = 普通文档模式。
+   *
+   * 块编辑是**会话态**而不是文档字段：进入时服务把活动文档换成定义内部几何，
+   * 保存/取消后换回原文档。状态随每份响应下发，客户端不需要自己记。
+   */
+  readonly blockEdit: BlockEditView | null
   state(): GeoApiResponse
+  /**
+   * `POST /api/geo/block/edit/open`：`{id}`，进入块定义编辑模式。
+   *
+   * 定义含嵌套实例时明确拒绝（422 `geo-block-edit-nested`）：嵌套定义在块编辑器
+   * 里只读/不可编辑是 B2 的明确范围限制，不做半吊子支持。
+   */
+  beginBlockEdit(body: unknown): GeoApiResponse
+  /**
+   * `POST /api/geo/block/edit/save`：`{name?}`，把编辑中的局部几何写回定义。
+   *
+   * 一次保存 = 真实文档的一条 undo（标签「编辑块定义」）；实例通过文档层查询
+   * 立即随动。校验失败留在编辑模式（改动不丢），返回服务端原文。
+   */
+  saveBlockEdit(body: unknown): GeoApiResponse
+  /** `POST /api/geo/block/edit/cancel`：丢弃编辑改动，回到真实文档（不产生 undo）。 */
+  cancelBlockEdit(): GeoApiResponse
   create(body: unknown): GeoApiResponse
   /**
    * `POST /api/geo/objects/batch`：一次提交多个创建 spec，**只产生一条 undo**；
@@ -2168,12 +2206,242 @@ function openFailed(path: string, message: string, issues?: readonly GeoIssue[])
  * 引入轮询等待。
  */
 export function createGeoService(options: GeoApiOptions): GeoService {
-  const store = new GeoStore()
+  /**
+   * 活动 store。块编辑模式下换成定义内部几何的临时 store；`realStore` 保存
+   * 进入编辑前的真实文档与会话历史，保存/取消时原样换回。
+   */
+  let store = new GeoStore()
+  let realStore: GeoStore | null = null
+  let blockEdit: BlockEditView | null = null
   const documentPath = join(options.dataDir, GEO_DOCUMENT_FILENAME)
+
+  /** 块编辑视图：`objectCount` 随编辑实时变化，不缓存成进入时的快照。 */
+  function blockEditView(): BlockEditView | null {
+    if (blockEdit === null) return null
+    return { ...blockEdit, objectCount: store.document.objects.length }
+  }
 
   /** 成功响应统一携带文档与历史：客户端据一份响应就能重画，不需要二次 GET。 */
   function snapshot(): Record<string, unknown> {
-    return { document: store.document, history: store.history }
+    return { document: store.document, history: store.history, blockEdit: blockEditView() }
+  }
+
+  /** 块编辑进行中：除“保存/取消/编辑内部几何”外的文档级动作一律拒绝。 */
+  function blockEditActive(): GeoApiResponse | undefined {
+    if (blockEdit === null) return undefined
+    return {
+      status: 409,
+      body: {
+        ok: false,
+        error: {
+          code: 'geo-block-edit-active',
+          message:
+            `正在编辑块定义「${blockEdit.name}」（${blockEdit.definitionId}）；` +
+            '请先保存或取消块编辑，再执行该操作。',
+        },
+      },
+    }
+  }
+
+  /** 编辑会话的局部计数器：从定义内已有 id 的最大编号继续，避免新建对象撞 id。 */
+  function editCountersFor(objects: readonly GeoObjectDef[], layerCount: number): GeoCounters {
+    const counters: GeoCounters = {
+      point: 0,
+      curve: 0,
+      surface: 0,
+      mesh: 0,
+      annotation: 0,
+      block: 0,
+      layer: layerCount,
+    }
+    for (const object of objects) {
+      const match = /-(\d+)$/.exec(object.id)
+      const number = match === null ? 0 : Number(match[1] ?? 0)
+      if (!Number.isFinite(number)) continue
+      const field = geoCounterFieldOf(object.kind)
+      if (number > (counters[field] ?? 0)) counters[field] = number
+    }
+    return counters
+  }
+
+  /** 块编辑中不允许再创建块定义/实例（定义内嵌定义本来就不合法，实例没有定义可引）。 */
+  function specCreatesBlock(spec: CreateSpec): boolean {
+    return spec.kind === 'block-definition' || spec.kind === 'block-instance'
+  }
+
+  /**
+   * 进入块编辑模式（`POST /api/geo/block/edit/open`）。
+   *
+   * 临时文档 = 真实文档的图层 + 定义内部几何提升为顶层对象；定义里的相关 id
+   * 原样保留（它们只在定义内唯一），计数器从最大编号继续。嵌套实例明确拒绝：
+   * 临时文档里没有它的目标定义，硬放进去只会得到一个悬空引用。
+   */
+  function beginBlockEdit(body: unknown): GeoApiResponse {
+    const blocked = blockEditActive()
+    if (blocked !== undefined) return blocked
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const unknownKey = firstUnknownKey(body, ['id'])
+    if (unknownKey !== undefined) {
+      return badRequest(`打开块定义不接受字段 ${unknownKey}；只接受 id`, unknownKey)
+    }
+    const id = parseId(body['id'], 'id')
+    if (!id.ok) return badRequest(id.message, id.field)
+    try {
+      const object = findGeoObject(store.document, id.value)
+      if (object === undefined) {
+        return {
+          status: 404,
+          body: {
+            ok: false,
+            error: {
+              code: 'geo-not-found',
+              message: `未找到块定义 ${id.value}；请先在左栏「块」页签选择定义。`,
+            },
+          },
+        }
+      }
+      if (object.kind !== 'block-definition') {
+        return {
+          status: 404,
+          body: {
+            ok: false,
+            error: {
+              code: 'geo-not-found',
+              message: `几何对象 ${id.value} 是 ${object.kind}，不是块定义；块编辑器只能打开 block-definition。`,
+            },
+          },
+        }
+      }
+      const nested = object.objects.filter((inner) => inner.kind === 'block-instance')
+      if (nested.length > 0) {
+        const names = nested
+          .map((inner) => (inner.kind === 'block-instance' ? inner.definitionId : ''))
+          .filter((name) => name !== '')
+        return {
+          status: 422,
+          body: {
+            ok: false,
+            error: {
+              code: 'geo-block-edit-nested',
+              message:
+                `块定义「${object.name}」（${object.id}）含 ${nested.length} 个嵌套实例` +
+                `${names.length === 0 ? '' : `（${names.join('、')}）`}；` +
+                '块编辑器暂不支持嵌套定义（嵌套实例只读）。请先编辑内层定义，' +
+                '或炸开嵌套实例后重建外层定义。',
+            },
+          },
+        }
+      }
+      const base = store.document
+      const objects = object.objects.map(cloneGeoObject)
+      const editDocument = {
+        ...cloneArchDocument(base),
+        objects,
+        counters: editCountersFor(objects, base.layers.length),
+        currentLayerId: object.layerId,
+      }
+      const issues = validateArchDocument(editDocument)
+      if (hasGeoErrors(issues)) {
+        return {
+          status: 422,
+          body: {
+            ok: false,
+            error: {
+              code: 'geo-block-edit-failed',
+              message: `块定义「${object.name}」的内部几何无法作为独立文档编辑（校验失败），未进入块编辑模式。`,
+              issues,
+            },
+          },
+        }
+      }
+      realStore = store
+      store = new GeoStore(editDocument)
+      blockEdit = {
+        definitionId: object.id,
+        name: object.name,
+        layerId: object.layerId,
+        objectCount: objects.length,
+      }
+      return { status: 200, body: { ok: true, ...snapshot() } }
+    } catch (error) {
+      return storeErrorResponse(error)
+    }
+  }
+
+  /** 保存块编辑（`POST /api/geo/block/edit/save`）：写回定义 = 真实文档的一条 undo。 */
+  function saveBlockEdit(body: unknown): GeoApiResponse {
+    if (blockEdit === null || realStore === null) {
+      return {
+        status: 409,
+        body: {
+          ok: false,
+          error: {
+            code: 'geo-block-edit-inactive',
+            message: '当前不在块编辑模式；先打开一个块定义。',
+          },
+        },
+      }
+    }
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const unknownKey = firstUnknownKey(body, ['name'])
+    if (unknownKey !== undefined) {
+      return badRequest(`保存块定义不接受字段 ${unknownKey}；只接受 name`, unknownKey)
+    }
+    const nameValue = body['name']
+    if (nameValue !== undefined && (typeof nameValue !== 'string' || nameValue.trim() === '')) {
+      return badRequest('name 必须是非空字符串', 'name')
+    }
+    const state = blockEdit
+    const edited = store.document.objects.map(cloneGeoObject)
+    try {
+      realStore.editBlockDefinition(state.definitionId, {
+        ...(nameValue === undefined ? {} : { name: nameValue.trim() }),
+        objects: edited,
+      })
+    } catch (error) {
+      // 校验失败留在编辑模式：用户刚画的几何不能因为一次非法改名被丢掉。
+      // 失败响应也带 snapshot，客户端据此继续显示编辑中的文档（不换回真实文档）。
+      const response = storeErrorResponse(error)
+      return { status: response.status, body: { ...response.body, ...snapshot() } }
+    }
+    const saved = realStore
+    store = saved
+    realStore = null
+    blockEdit = null
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        ...snapshot(),
+        definitionId: state.definitionId,
+        name: nameValue === undefined ? state.name : nameValue.trim(),
+        objectCount: edited.length,
+      },
+    }
+  }
+
+  /** 取消块编辑（`POST /api/geo/block/edit/cancel`）：丢弃临时 store，不产生 undo。 */
+  function cancelBlockEdit(): GeoApiResponse {
+    if (blockEdit === null || realStore === null) {
+      return {
+        status: 409,
+        body: {
+          ok: false,
+          error: {
+            code: 'geo-block-edit-inactive',
+            message: '当前不在块编辑模式；没有可取消的块编辑。',
+          },
+        },
+      }
+    }
+    const cancelled = blockEdit
+    store = realStore
+    realStore = null
+    blockEdit = null
+    return {
+      status: 200,
+      body: { ok: true, ...snapshot(), cancelledDefinitionId: cancelled.definitionId },
+    }
   }
 
   function state(): GeoApiResponse {
@@ -2274,6 +2542,8 @@ export function createGeoService(options: GeoApiOptions): GeoService {
   function create(body: unknown): GeoApiResponse {
     const parsed = parseCreateBody(body)
     if (!parsed.ok) return badRequest(parsed.message, parsed.field)
+    const blocked = blockEditActive()
+    if (blocked !== undefined && specCreatesBlock(parsed.value)) return blocked
     try {
       const id = createFromSpec(parsed.value)
       return { status: 200, body: { ok: true, ...snapshot(), id } }
@@ -2292,6 +2562,8 @@ export function createGeoService(options: GeoApiOptions): GeoService {
   function createBatch(body: unknown): GeoApiResponse {
     const parsed = parseBatchBody(body)
     if (!parsed.ok) return badRequest(parsed.message, parsed.field)
+    const blocked = blockEditActive()
+    if (blocked !== undefined && parsed.value.some(specCreatesBlock)) return blocked
     try {
       const ids = store.createObjects(parsed.value)
       return { status: 200, body: { ok: true, ...snapshot(), ids } }
@@ -2891,6 +3163,15 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     }
     const parsed = parseScriptActions(body['actions'], 'actions')
     if (!parsed.ok) return parsed.response
+    const blocked = blockEditActive()
+    if (
+      blocked !== undefined &&
+      parsed.actions.some(
+        (action) => action.op === 'create' && action.objects.some(specCreatesBlock),
+      )
+    ) {
+      return blocked
+    }
     return runScriptActions(parsed.actions)
   }
 
@@ -3249,6 +3530,8 @@ export function createGeoService(options: GeoApiOptions): GeoService {
   // ─────────────────────────── 图层路由 ───────────────────────────
 
   function createLayer(body: unknown): GeoApiResponse {
+    const blocked = blockEditActive()
+    if (blocked !== undefined) return blocked
     if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
     const unknownKey = firstUnknownKey(body, CREATE_LAYER_FIELDS)
     if (unknownKey !== undefined) {
@@ -3285,6 +3568,8 @@ export function createGeoService(options: GeoApiOptions): GeoService {
   }
 
   function updateLayer(body: unknown): GeoApiResponse {
+    const blocked = blockEditActive()
+    if (blocked !== undefined) return blocked
     if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
     const unknownKey = firstUnknownKey(body, ['id', 'patch'])
     if (unknownKey !== undefined) {
@@ -3333,6 +3618,8 @@ export function createGeoService(options: GeoApiOptions): GeoService {
   }
 
   function deleteLayer(body: unknown): GeoApiResponse {
+    const blocked = blockEditActive()
+    if (blocked !== undefined) return blocked
     if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
     const unknownKey = firstUnknownKey(body, ['id', 'moveTo'])
     if (unknownKey !== undefined) {
@@ -3401,6 +3688,8 @@ export function createGeoService(options: GeoApiOptions): GeoService {
   }
 
   function reset(): GeoApiResponse {
+    const blocked = blockEditActive()
+    if (blocked !== undefined) return blocked
     try {
       // `load` 校验后替换并清空两个历史栈；空文档必然合法，因此这里不会失败。
       store.load(emptyArchDocument())
@@ -3411,6 +3700,8 @@ export function createGeoService(options: GeoApiOptions): GeoService {
   }
 
   function save(): GeoApiResponse {
+    const blocked = blockEditActive()
+    if (blocked !== undefined) return blocked
     const tempPath =
       `${documentPath}.${process.pid}-${Date.now()}-` +
       `${Math.floor(Math.random() * 1_000_000)}.tmp`
@@ -3449,6 +3740,8 @@ export function createGeoService(options: GeoApiOptions): GeoService {
   }
 
   function open(): GeoApiResponse {
+    const blocked = blockEditActive()
+    if (blocked !== undefined) return blocked
     let text: string
     try {
       text = readFileSync(documentPath, 'utf8')
@@ -3510,6 +3803,8 @@ export function createGeoService(options: GeoApiOptions): GeoService {
    * 这里不考虑插件装配。
    */
   function import3dm(body: unknown): GeoApiResponse {
+    const blocked = blockEditActive()
+    if (blocked !== undefined) return blocked
     if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
     const unknownKey = firstUnknownKey(body, ['bytesBase64'])
     if (unknownKey !== undefined) {
@@ -3548,6 +3843,8 @@ export function createGeoService(options: GeoApiOptions): GeoService {
    * 失败不是客户端的参数问题，用 422 `geo-3dm-export-failed` 而不是 400。
    */
   function export3dm(): GeoApiResponse {
+    const blocked = blockEditActive()
+    if (blocked !== undefined) return blocked
     let exported: Export3dmResult
     try {
       exported = export3dmFile(store.document)
@@ -3610,8 +3907,16 @@ export function createGeoService(options: GeoApiOptions): GeoService {
   }
 
   return {
-    store,
+    get store() {
+      return store
+    },
+    get blockEdit() {
+      return blockEditView()
+    },
     state,
+    beginBlockEdit,
+    saveBlockEdit,
+    cancelBlockEdit,
     create,
     createBatch,
     update,
