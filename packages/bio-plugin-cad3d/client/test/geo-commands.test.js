@@ -1822,41 +1822,47 @@ test('网格选择原因：数量与类型不足都给可改文案', () => {
   assert.match(meshSelectionReason(busy, 1), /正在执行几何操作/)
 })
 
-test('网格命令启用：布尔恰 2、其余恰 1；运行转给注入动作', async () => {
+test('网格命令启用（C3）：选择移入 selection 元数据，无选择也可先启动；运行转给注入动作', async () => {
   const one = meshHarness(['ms-1'])
-  // C2：布尔把“两组各 1 个网格”移到执行阶段；无预选/只选 1 个时按钮仍可用，
-  // 启动后进入 awaitSelection（第一组/第二组）。动作层仍要求恰好 2 个网格。
-  assert.equal(one.byId('cad3d.geo.mesh-boolean').enabled(), true)
-  assert.equal(one.byId('cad3d.geo.mesh-boolean').disabledReason(), '')
-  assert.equal(Array.isArray(one.byId('cad3d.geo.mesh-boolean').selection), true)
-  assert.equal(one.byId('cad3d.geo.mesh-boolean').selection.length, 2)
-  assert.match(one.byId('cad3d.geo.mesh-boolean').selection[0].label, /第一组/)
-  assert.match(one.byId('cad3d.geo.mesh-boolean').selection[1].label, /第二组/)
-  const none = meshHarness([])
-  assert.equal(none.byId('cad3d.geo.mesh-boolean').enabled(), true, '无选择时布尔仍可启动选择阶段')
+  // C3：数量门槛不再写进 enabled()，而是 selection 元数据在 awaitSelection 里执行。
   for (const id of [
+    'cad3d.geo.mesh-boolean',
     'cad3d.geo.mesh-simplify',
     'cad3d.geo.mesh-remesh',
     'cad3d.geo.mesh-repair',
     'cad3d.geo.mesh-split',
     'cad3d.geo.mesh-trim',
+    'cad3d.geo.mesh-join',
     'cad3d.geo.mesh-extract-edges',
     'cad3d.geo.mesh-measure',
     'cad3d.geo.mesh-export',
   ]) {
     assert.equal(one.byId(id).enabled(), true, id)
+    assert.equal(one.byId(id).disabledReason(), '', id)
+    assert.ok(one.byId(id).selection !== undefined, `${id} 带 selection 元数据`)
   }
   assert.equal(one.byId('cad3d.geo.mesh-import').enabled(), true)
-  // M3：合并需要 ≥2 个网格，单个网格时给出可改文案。
-  assert.equal(one.byId('cad3d.geo.mesh-join').enabled(), false)
-  assert.match(one.byId('cad3d.geo.mesh-join').disabledReason(), /至少 2 个网格/)
+  assert.equal(
+    one.byId('cad3d.geo.mesh-weld').selection.subObjects,
+    undefined,
+    '焊接只接受整个网格',
+  )
+  assert.deepEqual(
+    one.byId('cad3d.geo.mesh-unweld').selection.subObjects.kinds,
+    ['mesh-edge'],
+    '拆分接受边子对象',
+  )
+  // P254/C2：布尔是两组计划（第一组/第二组各 1 个网格），不再是单步 min=2。
+  assert.equal(Array.isArray(one.byId('cad3d.geo.mesh-boolean').selection), true)
+  assert.equal(one.byId('cad3d.geo.mesh-boolean').selection.length, 2)
+  assert.match(one.byId('cad3d.geo.mesh-boolean').selection[0].label, /第一组/)
+  assert.match(one.byId('cad3d.geo.mesh-boolean').selection[1].label, /第二组/)
+  assert.equal(one.byId('cad3d.geo.mesh-join').selection.max, undefined)
 
   const two = meshHarness(['ms-1', 'ms-2'])
   assert.equal(two.byId('cad3d.geo.mesh-boolean').enabled(), true)
   assert.equal(two.byId('cad3d.geo.mesh-join').enabled(), true)
-  assert.match(two.byId('cad3d.geo.mesh-simplify').disabledReason(), /需要恰好 1 个网格/)
-  assert.match(two.byId('cad3d.geo.mesh-split').disabledReason(), /需要恰好 1 个网格/)
-  assert.match(two.byId('cad3d.geo.mesh-trim').disabledReason(), /只处理 1 个网格/)
+  assert.equal(two.byId('cad3d.geo.mesh-simplify').enabled(), true)
 
   await two.byId('cad3d.geo.mesh-boolean').run()
   await two.byId('cad3d.geo.mesh-join').run()

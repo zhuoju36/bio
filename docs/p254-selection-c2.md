@@ -8,6 +8,11 @@
 > [p244-surface-trim.md](p244-surface-trim.md)、[p250-mesh-boolean.md](p250-mesh-boolean.md)。
 > 验收：`docs/ui-mockups/real/p254-acceptance.mjs`（**104/104**，0 pageerror /
 > 0 非预期 console error / 0 原生 dialog）。
+>
+> **C3 合并（P255 `7dfb16e6`）**：C2 的 `selectionPlan` 多组/有序能力与 C3 的
+> `subObjects` 子对象通道、选择过滤器、`selectInCommand` 同时保留。单步计划
+> 仍走 C3 的子对象/对象统一判定，多组计划走 C2 的组判定；网格布尔使用 C2 的
+> 两组计划，其余网格编辑命令使用 C3 的单步 `selection`。
 
 ## 1. 本批目标
 
@@ -148,14 +153,14 @@ check`），并新增可选的 `checkGroup(state, ids)`：类型/数量/可编�
 
 回归（均 0 失败）：
 
-- p242 76/76、p249 148/148、p238 91/91、p244 **56/56**。
+- p242 76/76、p249 148/148、p255（C3）61/61、p238 91/91、p244 **56/56**。
 - p244 的两条断言按 C2 的有意行为更新：按曲线修剪无选择时按钮不再禁用
   （启动进入 awaitSelection）；开放切割曲线不再让按钮灰掉，由选择计划/对话框
   给原因。其余 p244 断言（对话框、source/cutters/keep、Join、Sew、untrim、
   一条 undo、失败零写入）不变。
 - 单测：`geo-command-session`（C0/C1 15 条不变）+ 新增
   `geo-command-session-c2` 12 条 + `geo-commands` / `geo-surface-commands` /
-  `geo-surface-create` 更新；cad3d 全量 client 测试 799/799。
+  `geo-surface-create` 更新；合并 C3 后 cad3d 全量 client 测试 810/810。
 
 ## 7. 未迁移项（仍保持旧 `enabled()` 口径）
 
@@ -166,21 +171,22 @@ check`），并新增可选的 `checkGroup(state, ids)`：类型/数量/可编�
   “无选择禁用”断言因此保持不变。
 - **曲面临时结果**：`surface.sew` / `surface.trim`（内核 B-rep 结果，不写文档）、
   `surface.untrim`（要求 1 个 trimmed-surface）仍按选择禁用。
-- **网格编辑**：`mesh.split` / `mesh.trim` / `mesh.join` / `mesh.simplify` /
-  `mesh.remesh` / `mesh.repair` / `mesh.weld` / `mesh.unweld` / `mesh.cleanup` /
-  `mesh.normals` / `mesh.fill-holes` / `mesh.boundary` / `mesh.extract-edges` /
-  `mesh.measure` / 分析与显示命令仍按 `required`/`reason` 禁用。C2 只迁移了
-  网格布尔。
+- **网格编辑**：C3 已把 `mesh.split/trim/join/simplify/remesh/repair/weld/
+  unweld/cleanup/normals/fill-holes/boundary/extract-edges/measure/分析/显示`
+  等命令的选择移出 `enabled()`；C2 只额外把**网格布尔**改成两组计划。两者在
+  同一条 `withCommandSelection` 链上共存。
+- **删除子对象**：C3 让「删除」在子对象模式有候选时删网格顶点/边/面；C2 的
+  `selectionPlan` 不改这条路径，只保留“命令阶段不清子选择”的兼容。
 - **曲线编辑**：偏移/修剪/分割/求交/连接/投影/权重/节点编辑仍以“选中的曲线
   类型与数量”为前置条件。
 - **剪贴板 / 块**：`clipboard.copy/cut`、`block.create` 等仍按选择禁用。
 - **B-rep 实体命令**：`brep.fillet/chamfer/shell/offset/thicken/section` 使用
-  实体会话的 `bodyIds`/`faceIds`，不是 `geoSession.selectedIds`；C2 不改这套
-  选择口径（`brep.shell` 的 Alt 拾取面仍可用）。
+  实体会话的 `bodyIds`/`faceIds`，不是 `geoSession.selectedIds`；C3/C2 都不改
+  这套选择口径（`brep.shell` 的 Alt 拾取面仍可用）。
 - **SDF**：预览/转网格仍要求先选中 SDF 节点。
-- **子对象作为“选择阶段的拾取目标”**：C2 只保证已有子选择不被清空；没有把
-  面/边/顶点拾取接进 `awaitSelection`（点选仍按对象选择口径）。网格编辑若要
-  “命令里直接选边”，需要另一批会话接线。
+- **子对象拾取**：C3 已把顶点/边/面拾取接进 `awaitSelection`；C2 只需保证
+  多组推进时不把子选择清掉（合并后由 C3 子对象通道 + C2 的会话期清理豁免
+  共同保证）。
 - 选择阶段仍不支持 Backspace 撤掉最后一个候选（C0 遗留）。
 
 ## 8. 限制

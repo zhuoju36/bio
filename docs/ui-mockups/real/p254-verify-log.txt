@@ -1,4 +1,4 @@
-演示服务 PID=4134970（端口 5303，数据 /tmp/p254-arch-data）
+演示服务 PID=4137732（端口 5303，数据 /tmp/p254-arch-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5303
 PASS 演示服务就绪（arch-scheme）
 PASS API 批量创建曲线/点夹具：200 {"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
@@ -131,6 +131,6 @@ PASS 整轮验收历史深度回到夹具值：6 vs 6
 断言：104/104 通过
 
 # P254 验收日志（命令选择双模式 C2）
-- 时间：2026-11-29T21:46:53.713Z
+- 时间：2026-11-29T21:54:50.982Z
 - 端口：5303（BIO_PROFILE=arch-scheme）
 - 结论：PASS（104/104，失败 0）
