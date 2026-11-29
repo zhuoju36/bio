@@ -1,8 +1,8 @@
-# P202 AI 可调用 CAD 工具（阶段 2：曲面 + B-rep）真机验收（2026-11-29T04:33:55.449Z）
+# P202 AI 可调用 CAD 工具（阶段 2：曲面 + B-rep）真机验收（2026-11-29T04:35:14.084Z）
 
 端口 5267；DATA_DIR /tmp/p202-acc-data；BIO_PROFILE=arch-scheme
 
-演示服务 PID=3738017（端口 5267，数据 /tmp/p202-acc-data）
+演示服务 PID=3739025（端口 5267，数据 /tmp/p202-acc-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5267
 PASS 演示服务与三维内核就绪：200
 PASS API 建点 revolve-profile (0,10,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
@@ -125,8 +125,8 @@ PASS shell_body（开口面）→ ok：{"ok":true,"value":{"brepId":"brep-5","ar
 PASS 开口抽壳 11 面：11
 PASS 抽壳结果 valid
 PASS 抽壳体积为正数：0.2305
-PASS offset_body → ok：{"ok":true,"value":{"brepId":"brep-6","area":8.010619313350222,"faceCount":26,"valid":true,"volume":1.698436573732036}}
-PASS 偏移体体积 1.6984：1.698436573732036
+PASS offset_body → ok：{"ok":true,"value":{"brepId":"brep-6","area":8.01061931335022,"faceCount":26,"valid":true,"volume":1.6984365737320357}}
+PASS 偏移体体积 1.6984：1.6984365737320357
 PASS 偏移体 26 面：26
 PASS 偏移体结果 valid
 PASS thicken_body 对实体失败（内核 422）：{"ok":false,"error":"thicken 需要面/壳体；该 id 是实体 body，请用 offset 加料"}
