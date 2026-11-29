@@ -1,0 +1,114 @@
+演示服务 PID=3959540（端口 5291，数据 /tmp/p235-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5291
+PASS 演示服务就绪（arch-scheme）
+PASS bio-ui dist 含 P235 dock 模块
+PASS 底部只有两个共享标签：[">命令","✦AI"]
+PASS 标签依次为命令 / AI：[">命令","✦AI"]
+PASS 默认激活命令标签
+PASS AI 面板整体在 dock 的 AI 标签里
+PASS 命令标签有自己的内容区
+PASS 底栏默认展开且高度 > 100px：{"top":717,"bottom":948,"height":231}
+PASS 状态栏在 dock 下方：948 / 973
+PASS 法律声明仍在最底部区域（dock 下方）：948
+PASS 原来的 38px AI 条不再占高（让位给 dock）
+PASS 命令标签有可输入的命令栏
+PASS 提示/选项行有可点击 chips：5
+PASS 命令回显进历史区：> cp | 工作平面：World XY
+PASS 命令结果进历史区：> cp | 工作平面：World XY
+PASS ? 帮助列出全部命令
+PASS 未知命令的错误进历史区
+PASS 错误徽标显示在命令标签
+PASS 输入 cp 弹出补全候选：8
+PASS cp 精确别名排第一
+PASS Tab 回填当前候选
+PASS ↑ 从历史召回上一条命令
+PASS 空格重复上一命令（历史区新增回显）
+PASS 提示/选项 chip 可点击并写入输入框
+PASS setPrompt 改写当前提示行
+PASS setPrompt 选项成为可点击 chips
+PASS 点击 P236 选项 chip 写入输入框
+PASS 历史区可折叠
+PASS 历史区可重新展开
+PASS Ctrl+L 清屏并留下提示：· 命令历史已清空（Ctrl+L）。
+PASS Ctrl+L 后只剩提示行
+PASS 命令运行中徽标可见：运行中
+PASS 命令运行中可切到 AI 标签
+PASS 切到 AI 后命令仍在运行（徽标未消失）
+PASS 状态栏显示「命令运行中」：命令运行中
+PASS 切换标签没有取消命令（undo 已生效）
+PASS 拖动底栏分隔条写入每标签高度：{"command":292}
+PASS 拖动 AI 上下文分隔条写入每标签宽度：{"ai":257}
+PASS 切到 AI 后 persisted active=ai：ai
+PASS 收起后内容区隐藏
+PASS 收起状态写 localStorage
+PASS 刷新后仍展开（收起状态已恢复为展开）
+PASS 刷新后恢复上次激活的 AI 标签
+PASS AI 标签高度使用自己的默认/持久化值（360）：360
+PASS AI 上下文栏宽度刷新后恢复：257 vs 257
+PASS AI 提案等待确认徽标
+PASS 状态栏显示「等待确认」：等待确认
+PASS 提案卡显示工具/参数摘要：待确认变更 1 项 point → [1,2,0] 影响 inputHash 变化 · 现有结果将标记过期 应用（Enter） 取消（Esc） 查看证据
+PASS AI 标签保留合规提示
+PASS 提案应用写入共享文档（1 个点）
+PASS AI 结果摘要写进命令历史：✦ AI 已完成 1 项修改；可用 undo 撤销。
+PASS AI 摘要提示可撤销
+PASS 命令运行中显示冲突提示
+PASS 冲突提示说明命令运行中
+PASS 命令运行中应用按钮禁用
+PASS 状态栏同时显示命令运行中 + 等待确认：命令运行中 · 等待确认
+PASS 命令结束后冲突提示消失
+PASS 命令结束后应用按钮恢复可点
+PASS 冲突解除后提案可应用
+PASS 第三个提案等待确认
+PASS 命令改文档后应用前拒绝旧提案：个点。
+cad.create_point
+→ 已完成
+ok
+✦
+好的。
+我
+再创建一个点
+✦
+我创建一个点。
+cad.create_point
+→ 已取消，没有修改模型
+已取消
+✦
+好的。
+✦
+文档已被命令修改，提案已失效；请重新生成提案。
+PASS 失效提示要求重新生成提案
+PASS 失效提案已被清掉
+PASS 失效提案没有写入文档
+PASS AI 标签 Esc 关闭提案
+PASS Esc 取消提案没有写入文档
+PASS 切走再回来 AI 输入内容不丢失
+PASS AI 回复中有运行中徽标
+PASS 切走后 AI 结果标记未读：未读
+PASS 切回 AI 后未读清除
+PASS Ctrl+1 切到命令
+PASS Ctrl+2 切到 AI
+PASS Ctrl+3 无对应标签时不切走
+PASS Ctrl+~ 展开并聚焦 dock
+PASS 视口输入普通字符切到命令
+PASS 普通字符被写进命令输入框
+PASS AI 输入框里的普通字符不切命令
+PASS AI 输入框收到普通字符
+截图 /tmp/p235-01-dock-command.png
+截图 /tmp/p235-02-command-history.png
+截图 /tmp/p235-03-ai-tab.png
+截图 /tmp/p235-04-ai-proposal.png
+截图 /tmp/p235-05-history-collapsed.png
+截图 /tmp/p235-06-dock-collapsed.png
+截图 /tmp/p235-07-dock-expanded.png
+截图 p235-01…07
+PASS 0 pageerror
+PASS 0 非预期 console error
+PASS 0 原生 dialog
+
+断言：81/81 通过
+
+# P235 验收日志（底部双标签 dock：命令 / AI）
+- 时间：2026-11-29T16:07:37.609Z
+- 端口：5291（BIO_PROFILE=arch-scheme，假模型）
+- 结论：PASS（81/81，失败 0）
