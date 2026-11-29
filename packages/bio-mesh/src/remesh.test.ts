@@ -292,6 +292,50 @@ describe('重网格：错误与安全上限（不静默）', () => {
   })
 })
 
+describe('重网格：目标面数（M2/P248）', () => {
+  test('立方体按面数 96：换算目标边长、实际面数接近目标、源网格不被就地修改', () => {
+    const input = weldedCube()
+    const result = remeshMesh(input, { targetTriangleCount: 96 })
+    assert.equal(result.targetTriangleCount, 96)
+    // 面积 6、目标 96 → L = √(24/(√3·96)) ≈ 0.3799。
+    assertClose(result.targetEdgeLength, Math.sqrt(24 / (Math.sqrt(3) * 96)), 1e-9, '换算边长')
+    assert.ok(
+      Math.abs(result.outputTriangles - 96) / 96 < 0.25,
+      `实际面数 ${result.outputTriangles} 应接近 96`,
+    )
+    assert.ok(result.outputTriangles !== input.indices.length / 3, '面数应变化')
+    assert.equal(isManifold(result.mesh), true)
+    assert.deepEqual(validateMeshData(result.mesh), [])
+    // 输入没被改：仍是 12 三角。
+    assert.equal(input.indices.length / 3, 12)
+    assert.equal(result.inputTriangles, 12)
+  })
+
+  test('平面按面数 64：正好落在目标上；边界仍在 z=0', () => {
+    const result = remeshMesh(gridPlane(4, 2), { targetTriangleCount: 64 })
+    assert.equal(result.targetTriangleCount, 64)
+    assert.ok(
+      Math.abs(result.outputTriangles - 64) / 64 < 0.25,
+      `实际面数 ${result.outputTriangles} 应接近 64`,
+    )
+    assert.deepEqual(computeBounds(result.mesh), { min: [0, 0, 0], max: [4, 2, 0] })
+    assert.ok(result.warnings.length === 0)
+  })
+
+  test('目标面数与目标边长互斥；面数必须是正整数', () => {
+    const both = expectMeshError('mesh-invalid-parameter', () =>
+      remeshMesh(weldedCube(), { targetTriangleCount: 100, targetEdgeLength: 0.25 }),
+    )
+    assert.equal(both.field, 'targetTriangleCount')
+    for (const targetTriangleCount of [0, -1, 1.5, Number.NaN]) {
+      const error = expectMeshError('mesh-invalid-parameter', () =>
+        remeshMesh(weldedCube(), { targetTriangleCount }),
+      )
+      assert.equal(error.field, 'targetTriangleCount')
+    }
+  })
+})
+
 describe('重网格：性能（≤5000 三角形输入）', () => {
   test('50×50 平面（5000 三角形）在合理时间内完成并记录 ms', () => {
     const input = gridPlane(50, 50)

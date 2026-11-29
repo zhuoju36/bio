@@ -35,6 +35,7 @@
 import { meshError } from './errors.ts'
 import {
   collectEdgeUses,
+  computeArea,
   computeBounds,
   computeVertexNormals,
   computeVolume,
@@ -48,8 +49,18 @@ import type { MeshData, Vec3 } from './types.ts'
 
 /** 重网格参数。 */
 export interface RemeshOptions {
-  /** 目标边长（米）。缺省 = 当前输入的平均边长。 */
+  /**
+   * 目标边长（米）。缺省 = 当前输入的平均边长；与 `targetTriangleCount` 互斥。
+   */
   readonly targetEdgeLength?: number
+  /**
+   * 目标三角数（绝对数量，≥1）。与 `targetEdgeLength` 互斥。
+   *
+   * 按各向同性三角化的面积关系换算目标边长：
+   * `面积 ≈ N·(√3/4)·L²` → `L = √(4·面积/(√3·N))`。三角形不会正好等边，
+   * 所以这是**目标**不是保证：实际面数偏差超过 20% 会写进 `warnings`。
+   */
+  readonly targetTriangleCount?: number
   /** 迭代轮数（1..100）；缺省 5。 */
   readonly iterations?: number
   /**
@@ -71,6 +82,8 @@ export interface RemeshResult {
   readonly mesh: MeshData
   /** 实际使用的目标边长（未指定时等于输入平均边长）。 */
   readonly targetEdgeLength: number
+  /** 请求的目标面数；按边长重网格时为 `null`。 */
+  readonly targetTriangleCount: number | null
   /** 输入网格的三角形数（修复之前，便于对比）。 */
   readonly inputTriangles: number
   readonly outputTriangles: number
@@ -120,6 +133,9 @@ const CORNER_VERTEX = 2
 /** 体积相对误差超过该值时给出警告（不是错误：粗分辨率下离散体积必然偏小）。 */
 const VOLUME_WARNING_THRESHOLD = 0.01
 
+/** 目标面数偏差超过该值时给出警告（20%：换算公式不是精确的等边剖分）。 */
+const FACE_COUNT_WARNING_THRESHOLD = 0.2
+
 /** 单个三角形在网格索引里最多跨多少格（每轴），防止超长三角形撑爆索引。 */
 const MAX_CELLS_PER_TRIANGLE_AXIS = 32
 
@@ -129,6 +145,7 @@ const MAX_PROJECTION_RINGS = 64
 /** 解析后的参数（targetEdgeLength 仍可能缺省，需要先算平均边长）。 */
 interface ResolvedSettings {
   readonly targetEdgeLength: number | undefined
+  readonly targetTriangleCount: number | undefined
   readonly iterations: number
   readonly preserveBoundary: boolean
   readonly projectToSurface: boolean
@@ -186,7 +203,13 @@ export function remeshMesh(mesh: MeshData, options?: RemeshOptions): RemeshResul
   const topology = new RemeshTopology(repaired.mesh)
   const initialEdges = topology.edges()
   const averageEdgeLength = averageOf(initialEdges)
-  const targetEdgeLength = settings.targetEdgeLength ?? averageEdgeLength
+  // 目标面数 → 目标边长：各向同性三角化下 面积 ≈ N·(√3/4)·L²。
+  // 换算用的是**修复后**网格的面积，因为修复会扔掉退化三角形（面积本来就不计）。
+  const targetEdgeLength =
+    settings.targetEdgeLength ??
+    (settings.targetTriangleCount === undefined
+      ? averageEdgeLength
+      : edgeLengthForTriangleCount(repaired.mesh, settings.targetTriangleCount))
   if (targetEdgeLength === undefined || !Number.isFinite(targetEdgeLength) || targetEdgeLength <= 0) {
     throw meshError(
       'mesh-invalid-parameter',
@@ -253,12 +276,24 @@ export function remeshMesh(mesh: MeshData, options?: RemeshOptions): RemeshResul
       )
     }
   }
+  const outputTriangles = finalMesh.indices.length / 3
+  if (settings.targetTriangleCount !== undefined) {
+    const relative = Math.abs(outputTriangles - settings.targetTriangleCount) / settings.targetTriangleCount
+    if (relative > FACE_COUNT_WARNING_THRESHOLD) {
+      warnings.push(
+        `目标面数 ${settings.targetTriangleCount}，实际 ${outputTriangles}（偏差 ${(relative * 100).toFixed(1)}%）：` +
+          `目标面数按各向同性三角化的面积关系换算成边长 ${formatNumber(targetEdgeLength)} m，` +
+          '弯曲表面/边界处无法正好等边；需要精确面数请改用 ReduceMesh。',
+      )
+    }
+  }
 
   return {
     mesh: finalMesh,
     targetEdgeLength,
+    targetTriangleCount: settings.targetTriangleCount ?? null,
     inputTriangles,
-    outputTriangles: finalMesh.indices.length / 3,
+    outputTriangles,
     iterations: settings.iterations,
     warnings,
   }
@@ -278,6 +313,26 @@ function resolveSettings(options: RemeshOptions | undefined): ResolvedSettings {
       'mesh-invalid-parameter',
       `targetEdgeLength 必须是有限正数（当前 ${String(targetEdgeLength)}）`,
       'targetEdgeLength',
+    )
+  }
+  const targetTriangleCount = raw.targetTriangleCount
+  if (
+    targetTriangleCount !== undefined &&
+    (typeof targetTriangleCount !== 'number' ||
+      !Number.isInteger(targetTriangleCount) ||
+      targetTriangleCount < 1)
+  ) {
+    throw meshError(
+      'mesh-invalid-parameter',
+      `targetTriangleCount 必须是正整数（当前 ${String(targetTriangleCount)}）`,
+      'targetTriangleCount',
+    )
+  }
+  if (targetEdgeLength !== undefined && targetTriangleCount !== undefined) {
+    throw meshError(
+      'mesh-invalid-parameter',
+      'targetEdgeLength 与 targetTriangleCount 只能给一个（按边长或按面数）',
+      'targetTriangleCount',
     )
   }
   const iterations = raw.iterations ?? DEFAULT_ITERATIONS
@@ -315,6 +370,8 @@ function resolveSettings(options: RemeshOptions | undefined): ResolvedSettings {
   }
   return {
     targetEdgeLength: typeof targetEdgeLength === 'number' ? targetEdgeLength : undefined,
+    targetTriangleCount:
+      typeof targetTriangleCount === 'number' ? targetTriangleCount : undefined,
     iterations,
     preserveBoundary,
     projectToSurface,
@@ -328,6 +385,18 @@ function averageOf(edges: readonly RemeshEdge[]): number | undefined {
   let total = 0
   for (const edge of edges) total += edge.length
   return total / edges.length
+}
+
+/**
+ * 目标面数 → 目标边长：`L = √(4·面积/(√3·N))`。
+ *
+ * 零面积网格（所有三角形退化）无法换算，返回 `undefined`，由调用方按
+ * "无法确定目标边长"报 400——不拿一个拍出来的数字继续跑。
+ */
+function edgeLengthForTriangleCount(mesh: MeshData, triangleCount: number): number | undefined {
+  const area = computeArea(mesh)
+  if (!(area > 0) || !Number.isFinite(area)) return undefined
+  return Math.sqrt((4 * area) / (Math.sqrt(3) * triangleCount))
 }
 
 /* ───────────────────────────── 拓扑 ───────────────────────────── */
