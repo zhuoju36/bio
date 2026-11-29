@@ -116,6 +116,11 @@ export interface GeoService {
   deleteLayer(body: unknown): GeoApiResponse
   setCurrentLayer(body: unknown): GeoApiResponse
   assignLayer(body: unknown): GeoApiResponse
+  /**
+   * `POST /api/geo/block/explode`：`{id}`，把块实例炸开成普通几何。
+   * 一次写入 = 一条 undo；非等比缩放/缺定义/成环 → 422 `geo-block-explode-failed`。
+   */
+  explodeBlock(body: unknown): GeoApiResponse
   undo(): GeoApiResponse
   redo(): GeoApiResponse
   /** 空文档 + 清历史（`/api/geo/new`）。 */
@@ -407,6 +412,9 @@ const CREATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   text: ['kind', 'position', 'text', 'height', 'rotation', 'style'],
   leader: ['kind', 'points', 'text', 'height', 'style'],
   level: ['kind', 'point', 'textOverride', 'precision', 'style'],
+  // 块定义（P237/B1）：objects 是现有文档对象 id；内嵌几何由 store 取依赖闭包复制。
+  'block-definition': ['kind', 'name', 'objects', 'style'],
+  'block-instance': ['kind', 'definitionId', 'insert', 'rotation', 'scale', 'style'],
 }
 
 /** 更新 patch 的字段白名单：按 kind 区分，跨类型字段一律报 400。 */
@@ -446,6 +454,10 @@ const PATCH_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   leader: ['points', 'text', 'height', 'style'],
   // 标高的锚点线上字段名是 point；到 store 并集补丁里换成 levelPoint。
   level: ['point', 'textOverride', 'precision', 'style'],
+  // 块定义：改名字 / 重取内嵌几何（现有对象 id）/ 样式；id、图层走独立入口。
+  'block-definition': ['name', 'objects', 'style'],
+  // 块实例：换定义 / 移动插入点 / 旋转 / 缩放 / 样式。
+  'block-instance': ['definitionId', 'insert', 'rotation', 'scale', 'style'],
 }
 
 const STYLE_FIELDS = ['name', 'color', 'group', 'visible', 'locked'] as const
@@ -487,6 +499,8 @@ const GEO_OBJECT_KINDS = [
   'text',
   'leader',
   'level',
+  'block-definition',
+  'block-instance',
 ] as const
 
 type ParseFailure = { readonly ok: false; readonly message: string; readonly field?: string }
@@ -649,6 +663,20 @@ type CreateSpec =
       readonly precision?: number
       readonly style?: GeoStyle
     }
+  | {
+      readonly kind: 'block-definition'
+      readonly name: string
+      readonly objects: readonly GeoObjectId[]
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'block-instance'
+      readonly definitionId: GeoObjectId
+      readonly insert: Vec3
+      readonly rotation?: number
+      readonly scale?: Vec3
+      readonly style?: GeoStyle
+    }
 
 /** 更新补丁的中间形态：先按字段类型收齐，再按对象 kind 分派给 store。 */
 interface UpdatePatch {
@@ -710,6 +738,13 @@ interface UpdatePatch {
   height?: number
   /** 标高的锚点；线上字段名是 point，这里用别名避免与点坐标冲突。 */
   levelPoint?: GeoObjectId
+  /** 块定义（P237/B1）：块名与内嵌几何（现有文档对象 id）。 */
+  name?: string
+  objects?: readonly GeoObjectId[]
+  /** 块实例：被引用定义、插入点、缩放（旋转复用 rotation）。 */
+  definitionId?: GeoObjectId
+  insert?: Vec3
+  scale?: Vec3
   style?: GeoStyle
 }
 
@@ -974,6 +1009,27 @@ function parseLayerName(value: unknown, field: string): ParseResult<string> {
   return okay(value)
 }
 
+/**
+ * 块名：这里只判“非空字符串”，长度/控制字符/重复交给 bio-geo 校验器（422）。
+ * 与图层名同口径，避免 HTTP 与校验器两套命名规则漂移。
+ */
+function parseBlockName(value: unknown, field: string): ParseResult<string> {
+  if (typeof value !== 'string' || value === '') {
+    return fail(`${field} 必须是非空字符串（块名，1–64 字符）`, field)
+  }
+  return okay(value)
+}
+
+/** 块实例的可选缩放：形状只判 Vec3；分量 > 0 属于文档语义（校验器 422）。 */
+function parseOptionalBlockScale(
+  value: unknown,
+  field: string,
+): ParseResult<Vec3 | undefined> {
+  if (value === undefined) return okay(undefined)
+  if (value === null) return fail(`${field} 必须是三个数字组成的缩放向量`, field)
+  return parseVec3(value, field)
+}
+
 function parseOptionalLayerString(
   value: unknown,
   field: string,
@@ -1108,7 +1164,8 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
       `kind 必须是 point / line / polyline / circle / arc / ellipse / spline / ` +
         `trimmed-curve / offset-curve / nurbs-curve / planar-surface / extrude-surface / ` +
         `revolve-surface / loft-surface / sweep-surface / patch-surface / mesh / ` +
-        `linear-dimension / text / leader / level，实际是 ${String(kindValue)}`,
+        `linear-dimension / text / leader / level / block-definition / block-instance，` +
+        `实际是 ${String(kindValue)}`,
       'kind',
     )
   }
@@ -1491,6 +1548,35 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
         ...base,
         ...(textOverride.value === undefined ? {} : { textOverride: textOverride.value }),
         ...(precision.value === undefined ? {} : { precision: precision.value }),
+        ...(style === undefined ? {} : { style }),
+      })
+    }
+    case 'block-definition': {
+      const name = parseBlockName(body['name'], 'name')
+      if (!name.ok) return name
+      // objects 只收现有对象 id：内嵌几何由 store 复制（与“创建块”从选区发起一致）。
+      const objects = parseObjectIdArray(body['objects'], 'objects')
+      if (!objects.ok) return objects
+      const base = { kind, name: name.value, objects: objects.value } as const
+      return okay(style === undefined ? base : { ...base, style })
+    }
+    case 'block-instance': {
+      const definitionId = parseId(body['definitionId'], 'definitionId')
+      if (!definitionId.ok) return definitionId
+      const insert = parseVec3(body['insert'], 'insert')
+      if (!insert.ok) return insert
+      const base = { kind, definitionId: definitionId.value, insert: insert.value } as const
+      const rotation = parseOptionalAnnotationNumber(body['rotation'], 'rotation')
+      if (!rotation.ok) return rotation
+      const scale = parseOptionalBlockScale(body['scale'], 'scale')
+      if (!scale.ok) return scale
+      if (style === undefined && rotation.value === undefined && scale.value === undefined) {
+        return okay(base)
+      }
+      return okay({
+        ...base,
+        ...(rotation.value === undefined ? {} : { rotation: rotation.value }),
+        ...(scale.value === undefined ? {} : { scale: scale.value }),
         ...(style === undefined ? {} : { style }),
       })
     }
@@ -1907,6 +1993,42 @@ function parseUpdatePatchFields(
       }
       break
     }
+    case 'block-definition': {
+      if (value['name'] !== undefined) {
+        const name = parseBlockName(value['name'], 'patch.name')
+        if (!name.ok) return name
+        patch.name = name.value
+      }
+      if (value['objects'] !== undefined) {
+        const objects = parseObjectIdArray(value['objects'], 'patch.objects')
+        if (!objects.ok) return objects
+        patch.objects = objects.value
+      }
+      break
+    }
+    case 'block-instance': {
+      if (value['definitionId'] !== undefined) {
+        const definitionId = parseId(value['definitionId'], 'patch.definitionId')
+        if (!definitionId.ok) return definitionId
+        patch.definitionId = definitionId.value
+      }
+      if (value['insert'] !== undefined) {
+        const insert = parseVec3(value['insert'], 'patch.insert')
+        if (!insert.ok) return insert
+        patch.insert = insert.value
+      }
+      if (value['rotation'] !== undefined) {
+        const rotation = parseNumber(value['rotation'], 'patch.rotation')
+        if (!rotation.ok) return rotation
+        patch.rotation = rotation.value
+      }
+      if (value['scale'] !== undefined) {
+        const scale = parseOptionalBlockScale(value['scale'], 'patch.scale')
+        if (!scale.ok) return scale
+        if (scale.value !== undefined) patch.scale = scale.value
+      }
+      break
+    }
     case 'mesh': {
       for (const field of ['positionsBase64', 'indicesBase64', 'normalsBase64'] as const) {
         if (value[field] === undefined) continue
@@ -2128,6 +2250,15 @@ export function createGeoService(options: GeoApiOptions): GeoService {
       case 'leader':
       case 'level':
         return store.createAnnotation(spec)
+      case 'block-definition':
+        return store.createBlockDefinition(spec.name, spec.objects, spec.style)
+      case 'block-instance': {
+        const options: { rotation?: number; scale?: Vec3; style?: GeoStyle } = {}
+        if (spec.rotation !== undefined) options.rotation = spec.rotation
+        if (spec.scale !== undefined) options.scale = spec.scale
+        if (spec.style !== undefined) options.style = spec.style
+        return store.createBlockInstance(spec.definitionId, spec.insert, options)
+      }
       case 'mesh':
         return store.createMesh(
           {
@@ -2294,6 +2425,16 @@ export function createGeoService(options: GeoApiOptions): GeoService {
         if (patch.levelPoint !== undefined) target.levelPoint = patch.levelPoint
         if (patch.textOverride !== undefined) target.textOverride = patch.textOverride
         if (patch.precision !== undefined) target.precision = patch.precision
+        break
+      case 'block-definition':
+        if (patch.name !== undefined) target.name = patch.name
+        if (patch.objects !== undefined) target.objects = patch.objects
+        break
+      case 'block-instance':
+        if (patch.definitionId !== undefined) target.definitionId = patch.definitionId
+        if (patch.insert !== undefined) target.insert = patch.insert
+        if (patch.rotation !== undefined) target.rotation = patch.rotation
+        if (patch.scale !== undefined) target.scale = patch.scale
         break
       case 'mesh': {
         /*
@@ -3436,6 +3577,38 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     }
   }
 
+  /**
+   * `POST /api/geo/block/explode`（P237/B1）：`{id}` → 展开成普通几何。
+   *
+   * 展开/变换/引用重写都在 store 的一次 `#commit` 里完成，因此成功时只有**一条**
+   * undo、失败时零写入。响应体带 `created`（新对象 id，按展开顺序）与 `deleted`
+   * （被替换的实例 id），客户端据此更新选择集。
+   */
+  function explodeBlock(body: unknown): GeoApiResponse {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const unknownKey = firstUnknownKey(body, ['id'])
+    if (unknownKey !== undefined) {
+      return badRequest(`炸开请求不接受字段 ${unknownKey}；只接受 id`, unknownKey)
+    }
+    const id = parseId(body['id'], 'id')
+    if (!id.ok) return badRequest(id.message, id.field)
+    try {
+      const result = store.explodeBlockInstance(id.value)
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          created: result.created,
+          deleted: result.deleted,
+          warnings: result.warnings,
+          ...snapshot(),
+        },
+      }
+    } catch (error) {
+      return storeErrorResponse(error)
+    }
+  }
+
   return {
     store,
     state,
@@ -3451,6 +3624,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     deleteLayer,
     setCurrentLayer,
     assignLayer,
+    explodeBlock,
     undo,
     redo,
     reset,

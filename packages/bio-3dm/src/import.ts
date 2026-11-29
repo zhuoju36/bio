@@ -792,6 +792,8 @@ export function import3dm(bytes: Uint8Array): Import3dmResult {
       surface: 0,
       mesh: 0,
       annotation: 0,
+      // 3dm 没有块对象：导入不产生块，计数器从 0 起（P237/B1）。
+      block: 0,
       layer: importedLayers.layers.length,
     },
     objects: [],

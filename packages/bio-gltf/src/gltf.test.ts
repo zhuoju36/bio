@@ -57,7 +57,7 @@ function roundTripDocument(): ArchDocument {
       { id: 'ly-2', name: '结构', color: '#ff0000', visible: true, locked: false, order: 1 },
     ],
     currentLayerId: 'ly-2',
-    counters: { point: 5, curve: 1, surface: 0, mesh: 1, annotation: 0, layer: 2 },
+    counters: { point: 5, curve: 1, surface: 0, mesh: 1, annotation: 0, layer: 2, block: 0 },
     objects: [
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [2, 0, 0] },
       { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [2, 1, 0] },
@@ -85,7 +85,7 @@ function curveDocument(): ArchDocument {
     tolerance: 1e-6,
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
     currentLayerId: 'ly-1',
-    counters: { point: 4, curve: 2, surface: 0, mesh: 0, annotation: 0, layer: 1 },
+    counters: { point: 4, curve: 2, surface: 0, mesh: 0, annotation: 0, layer: 1, block: 0 },
     objects: [
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [1, 1, 0] },
@@ -454,7 +454,7 @@ test('空文档：GLB 无 BIN chunk，导入后仍只有 1 个默认图层', () 
     order: 0,
   })
   assert.equal(imported.document.currentLayerId, 'ly-1')
-  assert.deepEqual(imported.document.counters, { point: 0, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1 })
+  assert.deepEqual(imported.document.counters, { point: 0, curve: 0, surface: 0, mesh: 0, annotation: 0, layer: 1, block: 0 })
   assertValid(imported.document)
 })
 
@@ -564,7 +564,7 @@ test('LINES 拓扑：孤立线段还原为 line；分叉告警并拆成独立线
     tolerance: 1e-6,
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
     currentLayerId: 'ly-1',
-    counters: { point: 2, curve: 1, surface: 0, mesh: 0, annotation: 0, layer: 1 },
+    counters: { point: 2, curve: 1, surface: 0, mesh: 0, annotation: 0, layer: 1, block: 0 },
     objects: [
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [1, 0, 0] },
@@ -637,7 +637,7 @@ test('不支持的对象：导出逐条告警并跳过，不伪造几何', () =>
     tolerance: 1e-6,
     layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
     currentLayerId: 'ly-1',
-    counters: { point: 3, curve: 1, surface: 1, mesh: 0, annotation: 0, layer: 1 },
+    counters: { point: 3, curve: 1, surface: 1, mesh: 0, annotation: 0, layer: 1, block: 0 },
     objects: [
       { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
       { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [1, 0, 0] },
@@ -677,4 +677,48 @@ test('不合法文档导出直接抛 bio-gltf-invalid（不输出半份文件）
     () => exportGltf(broken),
     (error: unknown) => error instanceof BioGltfError && error.code === 'bio-gltf-invalid',
   )
+})
+
+test('块对象：导出逐条 warning 跳过，不报错也不伪造几何（P237/B1 映射后续再做）', () => {
+  const document: ArchDocument = {
+    format: 'bio-arch',
+    version: 4,
+    units: 'm',
+    tolerance: 1e-6,
+    layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
+    currentLayerId: 'ly-1',
+    counters: { point: 0, curve: 1, surface: 0, mesh: 0, annotation: 0, block: 2, layer: 1 },
+    objects: [
+      {
+        kind: 'block-definition',
+        id: 'blk-1',
+        layerId: 'ly-1',
+        name: '窗',
+        objects: [{ kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [1, 0, 0] }],
+      },
+      {
+        kind: 'block-instance',
+        id: 'bin-2',
+        layerId: 'ly-1',
+        definitionId: 'blk-1',
+        insert: [10, 0, 0],
+      },
+    ],
+  }
+  assert.equal(hasGeoErrors(validateArchDocument(document)), false)
+  const exported = exportGltf(document)
+  assert.ok(
+    exported.warnings.some(
+      (warning) => warning.includes('block-definition') && warning.includes('不支持'),
+    ),
+    exported.warnings.join('；'),
+  )
+  assert.ok(
+    exported.warnings.some(
+      (warning) => warning.includes('block-instance') && warning.includes('不支持'),
+    ),
+    exported.warnings.join('；'),
+  )
+  const imported = importGltf(exported.bytes)
+  assert.equal(imported.document.objects.length, 0)
 })

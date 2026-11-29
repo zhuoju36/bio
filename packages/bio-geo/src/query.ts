@@ -11,20 +11,46 @@
 import type {
   ArchDocument,
   GeoAnnotationKind,
+  GeoArcDef,
+  GeoBlockDefinitionDef,
+  GeoBlockInstanceDef,
+  GeoCircleDef,
   GeoCounters,
+  GeoEllipseDef,
+  GeoExtrudeSurfaceDef,
+  GeoJoinedSurfaceDef,
   GeoLayerId,
+  GeoLeaderDef,
+  GeoLevelDef,
+  GeoLineDef,
+  GeoLinearDimensionDef,
+  GeoLoftSurfaceDef,
   GeoMeshDef,
   GeoMeshInput,
+  GeoNurbsCurveDef,
   GeoObjectDef,
   GeoObjectId,
   GeoObjectKind,
+  GeoOffsetCurveDef,
+  GeoPatchSurfaceDef,
+  GeoPlanarSurfaceDef,
+  GeoPointDef,
+  GeoPolylineDef,
+  GeoRevolveSurfaceDef,
+  GeoSplineDef,
+  GeoStyle,
   GeoSurfaceOptions,
+  GeoSweepSurfaceDef,
+  GeoTextDef,
   GeoTrimKeep,
+  GeoTrimmedCurveDef,
+  GeoTrimmedSurfaceDef,
   LayerDef,
   Vec3,
 } from './types.ts'
 import {
   GEO_ANNOTATION_DEFAULT_PRECISION,
+  GEO_BLOCK_DEFAULT_SCALE,
   isAnnotationKind,
   isSurfaceKind,
 } from './types.ts'
@@ -54,9 +80,12 @@ const COUNTER_FIELD: Record<GeoObjectKind, keyof GeoCounters> = {
   text: 'annotation',
   leader: 'annotation',
   level: 'annotation',
+  // 块定义与块实例共用 block 计数器（P237/B1）：一次插入占一个编号。
+  'block-definition': 'block',
+  'block-instance': 'block',
 }
 
-const ID_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an'> = {
+const ID_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an' | 'blk' | 'bin'> = {
   point: 'pt',
   line: 'cv',
   polyline: 'cv',
@@ -80,6 +109,8 @@ const ID_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an'> = {
   text: 'an',
   leader: 'an',
   level: 'an',
+  'block-definition': 'blk',
+  'block-instance': 'bin',
 }
 
 const TWO_PI = Math.PI * 2
@@ -98,6 +129,15 @@ const SPLINE_SUBDIVISIONS = 8
  * 这里只防御手改坏文档：超过 32 层仍解不开就放弃采样，绝不递归到栈溢出。
  */
 const CURVE_CHAIN_MAX_DEPTH = 32
+
+/**
+ * 块嵌套递归深度上限。合法文档的“定义 → 嵌套实例 → 定义”图为 DAG（校验器查环），
+ * 这里只防御手改坏文档：超过 32 层仍解不开就放弃，绝不递归到栈溢出。
+ */
+const BLOCK_CHAIN_MAX_DEPTH = 32
+
+/** 块缩放是否等比（炸开要求）：分量差异按相对量判定，避免 1e-15 浮点噪声误判。 */
+const BLOCK_SCALE_EPSILON = 1e-9
 
 export function findGeoObject(document: ArchDocument, id: GeoObjectId): GeoObjectDef | undefined {
   return document.objects.find((object) => object.id === id)
@@ -218,6 +258,19 @@ export function refsOf(object: GeoObjectDef): GeoObjectId[] {
       return [...object.points]
     case 'level':
       return [object.point]
+    case 'block-definition':
+      /*
+       * 块定义的“对象引用”只有嵌套块实例的 definitionId：定义内部几何是**局部**
+       * 对象（id 只在定义内有意义），它们互相引用不构成文档级依赖，否则内嵌
+       * `cv-1` 会误锁住同 id 的顶层曲线。嵌套实例引用的定义是文档级对象，
+       * 删除保护必须沿这条边走（删定义会连带外层定义失去依据）。
+       */
+      return object.objects
+        .filter((inner): inner is GeoBlockInstanceDef => inner.kind === 'block-instance')
+        .map((inner) => inner.definitionId)
+    case 'block-instance':
+      // 实例依赖定义：删定义前必须没有实例（含嵌套在其它定义里的实例）在用它。
+      return [object.definitionId]
   }
 }
 
@@ -562,7 +615,9 @@ function sampleCurveAt(
     case 'text':
     case 'leader':
     case 'level':
-      // 曲面/网格/注释不是曲线：生成曲面的采样/网格化由内核（M3）负责，文档层不近似。
+    case 'block-definition':
+    case 'block-instance':
+      // 曲面/网格/注释/块不是曲线：生成曲面的采样/网格化由内核（M3）负责，文档层不近似。
       return []
   }
 }
@@ -635,6 +690,8 @@ export function curveLength(document: ArchDocument, def: GeoObjectDef): number |
     case 'text':
     case 'leader':
     case 'level':
+    case 'block-definition':
+    case 'block-instance':
       return undefined
   }
 }
@@ -882,6 +939,8 @@ export function surfaceProfilePoints(
     case 'text':
     case 'leader':
     case 'level':
+    case 'block-definition':
+    case 'block-instance':
       return undefined
   }
 }
@@ -1454,10 +1513,14 @@ function surfaceCurveDefs(
   return curves
 }
 
-function boundsOfObjects(
-  document: ArchDocument,
-  includeObject: (object: GeoObjectDef) => boolean,
-): { min: Vec3; max: Vec3 } | undefined {
+/** 包围盒累加器：抽出来是为了让“单对象包围盒”与“整份文档包围盒”共用同一口径。 */
+interface BoundsAccumulator {
+  readonly include: (point: Vec3) => void
+  readonly found: () => boolean
+  readonly result: () => { min: Vec3; max: Vec3 } | undefined
+}
+
+function createBoundsAccumulator(): BoundsAccumulator {
   let minX = Infinity
   let minY = Infinity
   let minZ = Infinity
@@ -1474,55 +1537,89 @@ function boundsOfObjects(
     if (point[1] > maxY) maxY = point[1]
     if (point[2] > maxZ) maxZ = point[2]
   }
+  return {
+    include,
+    found: () => found,
+    result: () => (found ? { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] } : undefined),
+  }
+}
+
+/** 把单个对象贡献的坐标点喂给累加器；块定义不贡献（它不是模型空间实体）。 */
+function includeObjectBounds(
+  document: ArchDocument,
+  object: GeoObjectDef,
+  include: (point: Vec3) => void,
+): void {
+  if (object.kind === 'point') {
+    include(object.point)
+    return
+  }
+  if (object.kind === 'mesh') {
+    /*
+     * 网格纳入**全部顶点**（不抽样）：16 MB 上限下最多约 133 万顶点，一次线性
+     * 扫描即可；抽样会让“缩放到全部内容”漏掉极值顶点，而网格顶点本来就是
+     * 离散几何的唯一真值。精确网格包围盒以内核返回的 `bounds` 为准，这里只
+     * 是文档层的取景范围。
+     */
+    const { positions } = decodeMeshDef(object)
+    for (let index = 0; index + 2 < positions.length; index += 3) {
+      const x = positions[index]
+      const y = positions[index + 1]
+      const z = positions[index + 2]
+      if (x === undefined || y === undefined || z === undefined) continue
+      include([x, y, z])
+    }
+    return
+  }
+  if (isSurfaceKind(object.kind)) {
+    // 曲面纳入其**依赖曲线**的采样点：拉伸终点、旋转/扫掠/放样生成的中间段都是
+    // 内核几何，文档层不采样。这里是“取景范围”，不是精确 B-rep 包围盒——
+    // 精确值来自 M3 内核返回的 bounds。trimmed/joined 会递归到来源曲面的曲线。
+    for (const curve of surfaceCurveDefs(document, object, new Set(), 0)) {
+      for (const point of sampleCurve(document, curve)) include(point)
+      // 闭合曲线只在采样点里含端点；圆/椭圆采样已覆盖，样条/折线也覆盖。
+    }
+    return
+  }
+  if (isAnnotationKind(object.kind)) {
+    /*
+     * 注释纳入其**引用点**：尺寸端点、文字/标高锚点、引线折线顶点。注释的
+     * 文字轮廓与箭头是客户端绘制结果，不属于文档几何；这里保证“缩放到全部
+     * 内容”能看到注释锚点，且移动被引用点后包围盒自动跟随。
+     */
+    for (const ref of refsOf(object)) {
+      const point = resolvePoint(document, ref)
+      if (point !== undefined) include(point)
+    }
+    return
+  }
+  if (object.kind === 'block-definition') {
+    // 定义是局部坐标的模板，没有“放在模型空间”的位置：不算进文档包围盒。
+    return
+  }
+  if (object.kind === 'block-instance') {
+    // 实例的包围盒是定义局部 AABB 变换后的结果；旋转时是保守上界（见
+    // `blockInstanceBounds`）。把 AABB 的两个角点喂进去即可让外层的 AABB 扩到它。
+    const bounds = blockInstanceBounds(document, object)
+    if (bounds !== undefined) {
+      include(bounds.min)
+      include(bounds.max)
+    }
+    return
+  }
+  for (const point of sampleCurve(document, object)) include(point)
+}
+
+function boundsOfObjects(
+  document: ArchDocument,
+  includeObject: (object: GeoObjectDef) => boolean,
+): { min: Vec3; max: Vec3 } | undefined {
+  const accumulator = createBoundsAccumulator()
   for (const object of document.objects) {
     if (!includeObject(object)) continue
-    if (object.kind === 'point') {
-      include(object.point)
-      continue
-    }
-    if (object.kind === 'mesh') {
-      /*
-       * 网格纳入**全部顶点**（不抽样）：16 MB 上限下最多约 133 万顶点，一次线性
-       * 扫描即可；抽样会让“缩放到全部内容”漏掉极值顶点，而网格顶点本来就是
-       * 离散几何的唯一真值。精确网格包围盒以内核返回的 `bounds` 为准，这里只
-       * 是文档层的取景范围。
-       */
-      const { positions } = decodeMeshDef(object)
-      for (let index = 0; index + 2 < positions.length; index += 3) {
-        const x = positions[index]
-        const y = positions[index + 1]
-        const z = positions[index + 2]
-        if (x === undefined || y === undefined || z === undefined) continue
-        include([x, y, z])
-      }
-      continue
-    }
-    if (isSurfaceKind(object.kind)) {
-      // 曲面纳入其**依赖曲线**的采样点：拉伸终点、旋转/扫掠/放样生成的中间段都是
-      // 内核几何，文档层不采样。这里是“取景范围”，不是精确 B-rep 包围盒——
-      // 精确值来自 M3 内核返回的 bounds。trimmed/joined 会递归到来源曲面的曲线。
-      for (const curve of surfaceCurveDefs(document, object, new Set(), 0)) {
-        for (const point of sampleCurve(document, curve)) include(point)
-        // 闭合曲线只在采样点里含端点；圆/椭圆采样已覆盖，样条/折线也覆盖。
-      }
-      continue
-    }
-    if (isAnnotationKind(object.kind)) {
-      /*
-       * 注释纳入其**引用点**：尺寸端点、文字/标高锚点、引线折线顶点。注释的
-       * 文字轮廓与箭头是客户端绘制结果，不属于文档几何；这里保证“缩放到全部
-       * 内容”能看到注释锚点，且移动被引用点后包围盒自动跟随。
-       */
-      for (const ref of refsOf(object)) {
-        const point = resolvePoint(document, ref)
-        if (point !== undefined) include(point)
-      }
-      continue
-    }
-    for (const point of sampleCurve(document, object)) include(point)
+    includeObjectBounds(document, object, accumulator.include)
   }
-  if (!found) return undefined
-  return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] }
+  return accumulator.result()
 }
 
 /**
@@ -1552,6 +1649,785 @@ export function visibleDocumentBounds(
   return boundsOfObjects(document, (object) => isObjectVisible(document, object))
 }
 
+// ---------------------------------------------------------------------------
+// 块定义 / 块实例（P237/B1）：相似变换、包围盒、展开（炸开）。
+//
+// 口径固定为 p_world = insert + Rz(rotation) · (scale ⊙ p_local)：旋转只绕世界
+// Z 轴、过插入点；缩放为正。文档层只做这一种相似变换——比它更一般的仿射变换
+// 会把圆变成椭圆、把弧变成另一条弧，而文档层没有“精确重映射”的实现，宁可
+// 显式不支持也不产出错误几何。
+// ---------------------------------------------------------------------------
+
+/** 块实例的相似变换（已补缺省值）。 */
+export interface BlockTransform {
+  /** 局部三轴缩放（每个分量 > 0）。 */
+  readonly scale: Vec3
+  /** 绕世界 Z 轴的旋转（弧度）。 */
+  readonly rotation: number
+  /** 插入点（世界坐标，m）。 */
+  readonly insert: Vec3
+}
+
+/** 块实例 → 变换；`rotation` 缺省 0、`scale` 缺省 [1,1,1]。 */
+export function blockInstanceTransform(instance: GeoBlockInstanceDef): BlockTransform {
+  return {
+    scale: instance.scale === undefined ? copyVec(GEO_BLOCK_DEFAULT_SCALE) : copyVec(instance.scale),
+    rotation: instance.rotation ?? 0,
+    insert: copyVec(instance.insert),
+  }
+}
+
+/** 缩放是否等比；等比时返回缩放系数，否则 undefined。 */
+function uniformBlockScale(transform: BlockTransform): number | undefined {
+  const [sx, sy, sz] = transform.scale
+  const max = Math.max(sx, sy, sz)
+  if (!(max > 0)) return undefined
+  const min = Math.min(sx, sy, sz)
+  return max - min <= max * BLOCK_SCALE_EPSILON ? max : undefined
+}
+
+/** 局部点 → 世界点（缩放 → 绕 Z 旋转 → 平移）。 */
+export function transformBlockPoint(transform: BlockTransform, point: Vec3): Vec3 {
+  const scaledX = transform.scale[0] * point[0]
+  const scaledY = transform.scale[1] * point[1]
+  const scaledZ = transform.scale[2] * point[2]
+  const cos = Math.cos(transform.rotation)
+  const sin = Math.sin(transform.rotation)
+  return [
+    transform.insert[0] + cos * scaledX - sin * scaledY,
+    transform.insert[1] + sin * scaledX + cos * scaledY,
+    transform.insert[2] + scaledZ,
+  ]
+}
+
+/** 方向/向量 → 世界方向（不做平移）：缩放后再旋转。 */
+export function transformBlockVector(transform: BlockTransform, vector: Vec3): Vec3 {
+  const scaledX = transform.scale[0] * vector[0]
+  const scaledY = transform.scale[1] * vector[1]
+  const scaledZ = transform.scale[2] * vector[2]
+  const cos = Math.cos(transform.rotation)
+  const sin = Math.sin(transform.rotation)
+  return [cos * scaledX - sin * scaledY, sin * scaledX + cos * scaledY, scaledZ]
+}
+
+/**
+ * 组合变换 outer ∘ inner（先 inner 再 outer）。
+ *
+ * **只在外层缩放等比时精确**：非等比外层与内层旋转不对易，组合结果不是
+ * `insert/rotation/scale` 形式。炸开在进入递归前已要求路径上每个实例都等比，
+ * 所以这里不会踩到该前提之外的情况；包围盒则用“递归变换 AABB”而不是组合
+ * 变换，避免依赖这条限制。
+ */
+export function composeBlockTransforms(
+  outer: BlockTransform,
+  inner: BlockTransform,
+): BlockTransform {
+  return {
+    scale: [
+      outer.scale[0] * inner.scale[0],
+      outer.scale[1] * inner.scale[1],
+      outer.scale[2] * inner.scale[2],
+    ],
+    rotation: outer.rotation + inner.rotation,
+    insert: transformBlockPoint(outer, inner.insert),
+  }
+}
+
+/** 按 id 找块定义；不是定义（或不存在）返回 undefined。 */
+export function blockDefinitionOf(
+  document: ArchDocument,
+  definitionId: GeoObjectId,
+): GeoBlockDefinitionDef | undefined {
+  const object = findGeoObject(document, definitionId)
+  return object !== undefined && object.kind === 'block-definition' ? object : undefined
+}
+
+/**
+ * 定义内部几何的**局部**包围盒（不是模型空间范围）。
+ *
+ * 嵌套实例按它自己的变换把子定义的局部 AABB 变换后再并进来；旋转时 AABB 会
+ * 变大（保守上界），但保证“缩放到全部内容”不会漏掉几何。精确 B-rep 包围盒
+ * 仍以内核为准。定义缺失/成环（坏文档）时返回 undefined，绝不递归爆栈。
+ */
+export function blockDefinitionBounds(
+  document: ArchDocument,
+  definitionId: GeoObjectId,
+): { min: Vec3; max: Vec3 } | undefined {
+  return blockDefinitionLocalBounds(document, definitionId, new Set(), 0)
+}
+
+function blockDefinitionLocalBounds(
+  document: ArchDocument,
+  definitionId: GeoObjectId,
+  path: ReadonlySet<GeoObjectId>,
+  depth: number,
+): { min: Vec3; max: Vec3 } | undefined {
+  if (depth > BLOCK_CHAIN_MAX_DEPTH || path.has(definitionId)) return undefined
+  const definition = blockDefinitionOf(document, definitionId)
+  if (definition === undefined) return undefined
+  const nextPath = new Set(path)
+  nextPath.add(definitionId)
+  const localDocument = blockLocalDocument(document, definition)
+  const accumulator = createBoundsAccumulator()
+  for (const inner of definition.objects) {
+    if (inner.kind === 'block-definition') continue
+    if (inner.kind === 'block-instance') {
+      const bounds = blockInstanceBoundsAt(localDocument, inner, nextPath, depth + 1)
+      if (bounds !== undefined) {
+        accumulator.include(bounds.min)
+        accumulator.include(bounds.max)
+      }
+      continue
+    }
+    includeObjectBounds(localDocument, inner, accumulator.include)
+  }
+  return accumulator.result()
+}
+
+/**
+ * 定义内部引用解析用的临时文档：内嵌对象**遮蔽**同 id 的顶层对象。
+ *
+ * 内嵌对象的 id 只在定义内唯一，可能与文档里的对象重号；把局部对象排在前面，
+ * 引用解析（`findGeoObject` 取第一个）就会优先命中定义内部的那份，且不会把
+ * 顶层几何误算进局部包围盒——包围盒只对 `definition.objects` 逐个累加。
+ */
+function blockLocalDocument(
+  document: ArchDocument,
+  definition: GeoBlockDefinitionDef,
+): ArchDocument {
+  const localIds = new Set(definition.objects.map((inner) => inner.id))
+  return {
+    ...document,
+    objects: [...definition.objects, ...document.objects.filter((object) => !localIds.has(object.id))],
+  }
+}
+
+/** 变换一个轴对齐包围盒：变换 8 个角点后取新 AABB（旋转时是保守上界）。 */
+function transformBlockBounds(
+  transform: BlockTransform,
+  bounds: { min: Vec3; max: Vec3 },
+): { min: Vec3; max: Vec3 } {
+  const accumulator = createBoundsAccumulator()
+  const { min, max } = bounds
+  for (const x of [min[0], max[0]]) {
+    for (const y of [min[1], max[1]]) {
+      for (const z of [min[2], max[2]]) {
+        accumulator.include(transformBlockPoint(transform, [x, y, z]))
+      }
+    }
+  }
+  // 8 个角点必然至少有一个，result 不会为 undefined。
+  return accumulator.result() ?? { min: copyVec(min), max: copyVec(max) }
+}
+
+/**
+ * 块实例在**模型空间**的包围盒：定义局部 AABB 经实例变换后的 AABB。
+ *
+ * 实例缺省/缺失定义（坏文档）时返回 undefined。与 `documentBounds` 同口径，
+ * 只用于取景/保存范围，不是精确 B-rep 包围盒。
+ */
+export function blockInstanceBounds(
+  document: ArchDocument,
+  instance: GeoBlockInstanceDef,
+): { min: Vec3; max: Vec3 } | undefined {
+  return blockInstanceBoundsAt(document, instance, new Set(), 0)
+}
+
+function blockInstanceBoundsAt(
+  document: ArchDocument,
+  instance: GeoBlockInstanceDef,
+  path: ReadonlySet<GeoObjectId>,
+  depth: number,
+): { min: Vec3; max: Vec3 } | undefined {
+  const local = blockDefinitionLocalBounds(document, instance.definitionId, path, depth)
+  if (local === undefined) return undefined
+  return transformBlockBounds(blockInstanceTransform(instance), local)
+}
+
+/** 炸开失败的机器可读原因（store/HTTP 据此给 422）。 */
+export type BlockExpansionFailureCode =
+  | 'geo-block-ref-missing'
+  | 'geo-block-cycle'
+  | 'geo-block-definition-invalid'
+  | 'geo-block-scale-unsupported'
+
+/** 炸开产生的一个顶层对象：`object` 的 id 是占位 id，引用也已改成占位 id。 */
+export interface ExpandedBlockObject {
+  /** 这个对象来自哪份块定义。 */
+  readonly definitionId: GeoObjectId
+  /** 在定义里的局部 id（诊断用）。 */
+  readonly sourceId: GeoObjectId
+  /** 世界坐标下的对象；`id` 是 `exp-N` 占位 id，由调用方换成文档 id。 */
+  readonly object: GeoObjectDef
+}
+
+export type BlockExpansion =
+  | {
+      readonly ok: true
+      readonly objects: readonly ExpandedBlockObject[]
+      readonly warnings: readonly string[]
+    }
+  | {
+      readonly ok: false
+      readonly code: BlockExpansionFailureCode
+      readonly message: string
+    }
+
+/** 内部失败信号：纯函数 API 仍返回结果对象，不在公开边界抛异常。 */
+class BlockExpandError extends Error {
+  readonly code: BlockExpansionFailureCode
+
+  constructor(code: BlockExpansionFailureCode, message: string) {
+    super(message)
+    this.name = 'BlockExpandError'
+    this.code = code
+  }
+}
+
+interface BlockExpansionState {
+  nextPlaceholder: number
+  objects: ExpandedBlockObject[]
+  warnings: string[]
+}
+
+function blockStyle(style: GeoStyle | undefined): GeoStyle | undefined {
+  return style === undefined ? undefined : { ...style }
+}
+
+function withBlockStyle<T extends { style?: GeoStyle }>(def: T, style: GeoStyle | undefined): T {
+  return style === undefined ? def : { ...def, style }
+}
+
+function blockExpandFailure(code: BlockExpansionFailureCode, message: string): never {
+  throw new BlockExpandError(code, message)
+}
+
+/** 局部引用 → 占位 id；引用不在本次展开范围内时明确失败，绝不留下悬空 id。 */
+function blockRef(map: ReadonlyMap<GeoObjectId, GeoObjectId>, ref: GeoObjectId): GeoObjectId {
+  const mapped = map.get(ref)
+  if (mapped === undefined) {
+    blockExpandFailure(
+      'geo-block-ref-missing',
+      `块内对象引用的 ${ref} 不在这份定义的 objects 里；` +
+        '块定义必须自给自足（内嵌几何只能引用同一份定义内的对象）',
+    )
+  }
+  return mapped
+}
+
+function blockRefs(
+  map: ReadonlyMap<GeoObjectId, GeoObjectId>,
+  refs: readonly GeoObjectId[],
+): GeoObjectId[] {
+  return refs.map((ref) => blockRef(map, ref))
+}
+
+/** 等比缩放下把局部方向旋到世界方向（用于法向/轴方向）。 */
+function blockDirection(transform: BlockTransform, direction: Vec3): Vec3 {
+  const rotated = normalizeVec(transformBlockVector(transform, direction))
+  if (rotated === undefined) {
+    blockExpandFailure(
+      'geo-block-scale-unsupported',
+      '块实例的 scale 让某个方向退化为零向量，无法展开；请把缩放改成正的有限数',
+    )
+  }
+  return rotated
+}
+
+/**
+ * 把一个内嵌对象变换到世界坐标，并把引用改写成占位 id。
+ *
+ * 只处理“叶子”几何；块实例由展开器递归处理（不产出一层块实例）。
+ */
+function transformBlockObject(
+  object: GeoObjectDef,
+  placeholderId: GeoObjectId,
+  transform: BlockTransform,
+  refs: ReadonlyMap<GeoObjectId, GeoObjectId>,
+): GeoObjectDef {
+  const style = blockStyle(object.style)
+  const layerId = object.layerId
+  const uniform = uniformBlockScale(transform)
+  /** 圆/弧/椭圆/圆柱类几何只有在相似变换下才能保持类型。 */
+  const requireSimilarity = (): number => {
+    if (uniform === undefined) {
+      blockExpandFailure(
+        'geo-block-scale-unsupported',
+        `对象 ${object.id}（${object.kind}）无法在非等比缩放下精确展开：` +
+          '非等比缩放会把圆/弧/椭圆映射成椭圆，文档层没有精确的“圆 → 椭圆”实现；' +
+          '请把实例 scale 改成等比后再炸开',
+      )
+    }
+    return uniform
+  }
+  const point = (value: Vec3): Vec3 => transformBlockPoint(transform, value)
+  const vector = (value: Vec3): Vec3 => transformBlockVector(transform, value)
+  switch (object.kind) {
+    case 'point':
+      return withBlockStyle<GeoPointDef>({ kind: 'point', id: placeholderId, layerId, point: point(object.point) }, style)
+    case 'line':
+      return withBlockStyle<GeoLineDef>(
+        { kind: 'line', id: placeholderId, layerId, start: point(object.start), end: point(object.end) },
+        style,
+      )
+    case 'polyline':
+      return withBlockStyle<GeoPolylineDef>(
+        {
+          kind: 'polyline',
+          id: placeholderId,
+          layerId,
+          points: object.points.map(point),
+          closed: object.closed,
+        },
+        style,
+      )
+    case 'circle': {
+      const factor = requireSimilarity()
+      return withBlockStyle<GeoCircleDef>(
+        {
+          kind: 'circle',
+          id: placeholderId,
+          layerId,
+          center: point(object.center),
+          normal: blockDirection(transform, object.normal),
+          radius: object.radius * factor,
+        },
+        style,
+      )
+    }
+    case 'arc': {
+      requireSimilarity()
+      return withBlockStyle<GeoArcDef>(
+        {
+          kind: 'arc',
+          id: placeholderId,
+          layerId,
+          start: point(object.start),
+          through: point(object.through),
+          end: point(object.end),
+        },
+        style,
+      )
+    }
+    case 'ellipse': {
+      const factor = requireSimilarity()
+      // 相似变换后仍是椭圆；只需把主轴方向在新法向的自动基里重新取角度。
+      const normal = blockDirection(transform, object.normal)
+      const oldNormal = normalizeVec(object.normal)
+      const oldBasis =
+        oldNormal === undefined ? undefined : planeBasis(oldNormal)
+      let rotation = 0
+      if (oldBasis !== undefined) {
+        const cos = Math.cos(object.rotation)
+        const sin = Math.sin(object.rotation)
+        const majorDirection: Vec3 = [
+          oldBasis.u[0] * cos + oldBasis.v[0] * sin,
+          oldBasis.u[1] * cos + oldBasis.v[1] * sin,
+          oldBasis.u[2] * cos + oldBasis.v[2] * sin,
+        ]
+        const rotated = normalizeVec(vector(majorDirection))
+        if (rotated === undefined) {
+          blockExpandFailure(
+            'geo-block-scale-unsupported',
+            `椭圆 ${object.id} 的主轴方向在实例变换后退化为零向量`,
+          )
+        }
+        const basis = planeBasis(normal)
+        rotation = Math.atan2(dot(rotated, basis.v), dot(rotated, basis.u))
+      }
+      return withBlockStyle<GeoEllipseDef>(
+        {
+          kind: 'ellipse',
+          id: placeholderId,
+          layerId,
+          center: point(object.center),
+          normal,
+          majorRadius: object.majorRadius * factor,
+          minorRadius: object.minorRadius * factor,
+          rotation,
+        },
+        style,
+      )
+    }
+    case 'spline':
+      return withBlockStyle<GeoSplineDef>(
+        {
+          kind: 'spline',
+          id: placeholderId,
+          layerId,
+          fitPoints: object.fitPoints.map(point),
+          closed: object.closed,
+        },
+        style,
+      )
+    case 'trimmed-curve':
+      return withBlockStyle<GeoTrimmedCurveDef>(
+        {
+          kind: 'trimmed-curve',
+          id: placeholderId,
+          layerId,
+          source: blockRef(refs, object.source),
+          start: object.start,
+          end: object.end,
+        },
+        style,
+      )
+    case 'offset-curve': {
+      const factor = requireSimilarity()
+      return withBlockStyle<GeoOffsetCurveDef>(
+        {
+          kind: 'offset-curve',
+          id: placeholderId,
+          layerId,
+          source: blockRef(refs, object.source),
+          distance: object.distance * factor,
+        },
+        style,
+      )
+    }
+    case 'nurbs-curve': {
+      const base: GeoNurbsCurveDef = {
+        kind: 'nurbs-curve',
+        id: placeholderId,
+        layerId,
+        degree: object.degree,
+        controlPoints: object.controlPoints.map(point),
+        knots: [...object.knots],
+        multiplicities: [...object.multiplicities],
+        periodic: object.periodic,
+      }
+      if (object.weights !== undefined) base.weights = [...object.weights]
+      return withBlockStyle<GeoNurbsCurveDef>(base, style)
+    }
+    case 'planar-surface':
+      return withBlockStyle<GeoPlanarSurfaceDef>(
+        {
+          kind: 'planar-surface',
+          id: placeholderId,
+          layerId,
+          boundaries: blockRefs(refs, object.boundaries),
+        },
+        style,
+      )
+    case 'extrude-surface': {
+      const base: GeoExtrudeSurfaceDef = {
+        kind: 'extrude-surface',
+        id: placeholderId,
+        layerId,
+        profile: blockRef(refs, object.profile),
+        vector: vector(object.vector),
+      }
+      if (object.options !== undefined) base.options = { ...object.options }
+      return withBlockStyle<GeoExtrudeSurfaceDef>(base, style)
+    }
+    case 'revolve-surface': {
+      const base: GeoRevolveSurfaceDef = {
+        kind: 'revolve-surface',
+        id: placeholderId,
+        layerId,
+        profile: blockRef(refs, object.profile),
+        axisOrigin: point(object.axisOrigin),
+        axisDirection: vector(object.axisDirection),
+        angle: object.angle,
+      }
+      if (object.options !== undefined) base.options = { ...object.options }
+      return withBlockStyle<GeoRevolveSurfaceDef>(base, style)
+    }
+    case 'loft-surface': {
+      const base: GeoLoftSurfaceDef = {
+        kind: 'loft-surface',
+        id: placeholderId,
+        layerId,
+        sections: blockRefs(refs, object.sections),
+      }
+      if (object.options !== undefined) base.options = { ...object.options }
+      return withBlockStyle<GeoLoftSurfaceDef>(base, style)
+    }
+    case 'sweep-surface': {
+      const base: GeoSweepSurfaceDef = {
+        kind: 'sweep-surface',
+        id: placeholderId,
+        layerId,
+        rail: blockRef(refs, object.rail),
+        profile: blockRef(refs, object.profile),
+      }
+      if (object.options !== undefined) base.options = { ...object.options }
+      return withBlockStyle<GeoSweepSurfaceDef>(base, style)
+    }
+    case 'patch-surface': {
+      const base: GeoPatchSurfaceDef = {
+        kind: 'patch-surface',
+        id: placeholderId,
+        layerId,
+        boundaries: blockRefs(refs, object.boundaries),
+      }
+      if (object.options !== undefined) base.options = { ...object.options }
+      return withBlockStyle<GeoPatchSurfaceDef>(base, style)
+    }
+    case 'trimmed-surface':
+      return withBlockStyle<GeoTrimmedSurfaceDef>(
+        {
+          kind: 'trimmed-surface',
+          id: placeholderId,
+          layerId,
+          source: blockRef(refs, object.source),
+          cutters: blockRefs(refs, object.cutters),
+          keep: object.keep,
+        },
+        style,
+      )
+    case 'joined-surface':
+      return withBlockStyle<GeoJoinedSurfaceDef>(
+        {
+          kind: 'joined-surface',
+          id: placeholderId,
+          layerId,
+          sources: blockRefs(refs, object.sources),
+        },
+        style,
+      )
+    case 'mesh': {
+      const decoded = decodeMeshDef(object)
+      const positions = new Float32Array(decoded.positions.length)
+      for (let index = 0; index + 2 < decoded.positions.length; index += 3) {
+        const transformed = point([
+          decoded.positions[index] ?? 0,
+          decoded.positions[index + 1] ?? 0,
+          decoded.positions[index + 2] ?? 0,
+        ])
+        positions[index] = transformed[0]
+        positions[index + 1] = transformed[1]
+        positions[index + 2] = transformed[2]
+      }
+      let normals: Float32Array | undefined
+      if (decoded.normals !== undefined && decoded.normals.length === decoded.positions.length) {
+        normals = new Float32Array(decoded.normals.length)
+        for (let index = 0; index + 2 < decoded.normals.length; index += 3) {
+          const rotated = normalizeVec(
+            vector([
+              decoded.normals[index] ?? 0,
+              decoded.normals[index + 1] ?? 0,
+              decoded.normals[index + 2] ?? 0,
+            ]),
+          )
+          if (rotated === undefined) {
+            normals = undefined
+            break
+          }
+          normals[index] = rotated[0]
+          normals[index + 1] = rotated[1]
+          normals[index + 2] = rotated[2]
+        }
+      }
+      const encoded = encodeMesh(positions, decoded.indices, normals)
+      const base: GeoMeshDef = {
+        kind: 'mesh',
+        id: placeholderId,
+        layerId,
+        positionsBase64: encoded.positionsBase64,
+        indicesBase64: encoded.indicesBase64,
+        triangleCount: encoded.triangleCount,
+        vertexCount: encoded.vertexCount,
+      }
+      if (encoded.normalsBase64 !== undefined) base.normalsBase64 = encoded.normalsBase64
+      return withBlockStyle<GeoMeshDef>(base, style)
+    }
+    case 'linear-dimension': {
+      const base: GeoLinearDimensionDef = {
+        kind: 'linear-dimension',
+        id: placeholderId,
+        layerId,
+        start: blockRef(refs, object.start),
+        end: blockRef(refs, object.end),
+        offset: vector(object.offset),
+      }
+      if (object.textOverride !== undefined) base.textOverride = object.textOverride
+      if (object.precision !== undefined) base.precision = object.precision
+      return withBlockStyle<GeoLinearDimensionDef>(base, style)
+    }
+    case 'text': {
+      const factor = uniform ?? 1
+      const base: GeoTextDef = {
+        kind: 'text',
+        id: placeholderId,
+        layerId,
+        position: blockRef(refs, object.position),
+        text: object.text,
+        height: object.height * factor,
+      }
+      // 文字在平面视图里绕世界 Z 轴旋转；块变换的旋转与该口径一致。
+      const rotation = (object.rotation ?? 0) + transform.rotation
+      if (rotation !== 0 || object.rotation !== undefined) base.rotation = rotation
+      return withBlockStyle<GeoTextDef>(base, style)
+    }
+    case 'leader': {
+      const factor = uniform ?? 1
+      return withBlockStyle<GeoLeaderDef>(
+        {
+          kind: 'leader',
+          id: placeholderId,
+          layerId,
+          points: blockRefs(refs, object.points),
+          text: object.text,
+          height: object.height * factor,
+        },
+        style,
+      )
+    }
+    case 'level': {
+      const base: GeoLevelDef = {
+        kind: 'level',
+        id: placeholderId,
+        layerId,
+        point: blockRef(refs, object.point),
+      }
+      if (object.textOverride !== undefined) base.textOverride = object.textOverride
+      if (object.precision !== undefined) base.precision = object.precision
+      return withBlockStyle<GeoLevelDef>(base, style)
+    }
+    case 'block-definition':
+    case 'block-instance':
+      // 调用方已经过滤：块实例递归展开、内嵌块定义在文档校验阶段就被拒绝。
+      blockExpandFailure(
+        'geo-block-definition-invalid',
+        `对象 ${object.id}（${object.kind}）不能作为块内叶子几何展开`,
+      )
+  }
+}
+
+function expandBlockDefinition(
+  document: ArchDocument,
+  definition: GeoBlockDefinitionDef,
+  transform: BlockTransform,
+  depth: number,
+  path: ReadonlySet<GeoObjectId>,
+  state: BlockExpansionState,
+): void {
+  if (depth > BLOCK_CHAIN_MAX_DEPTH || path.has(definition.id)) {
+    blockExpandFailure(
+      'geo-block-cycle',
+      `块定义 ${definition.id} 嵌套过深或成环（${[...path].join(' → ')} → ${definition.id}）；` +
+        '块实例只能引用不回到自身的定义',
+    )
+  }
+  const nextPath = new Set(path)
+  nextPath.add(definition.id)
+
+  /*
+   * 两遍：先给本定义的叶子对象分配占位 id（引用可能指向数组里排在后面的对象），
+   * 再把引用改写进占位 id 并做几何变换。拍号（placeholder）是临时的，store 随后
+   * 换成文档 id；这样同一份定义被炸开两次也不会共用任何 id。
+   */
+  const placeholders = new Map<GeoObjectId, GeoObjectId>()
+  for (const inner of definition.objects) {
+    if (inner.kind === 'block-instance' || inner.kind === 'block-definition') continue
+    state.nextPlaceholder += 1
+    placeholders.set(inner.id, `exp-${state.nextPlaceholder}`)
+  }
+
+  for (const inner of definition.objects) {
+    if (inner.kind === 'block-definition') {
+      state.warnings.push(
+        `块定义 ${definition.id} 内嵌了块定义 ${inner.id}，已跳过；嵌套块请用 block-instance`,
+      )
+      continue
+    }
+    if (inner.kind === 'block-instance') {
+      const nestedUniform = uniformBlockScale(blockInstanceTransform(inner))
+      if (nestedUniform === undefined) {
+        blockExpandFailure(
+          'geo-block-scale-unsupported',
+          `嵌套块实例 ${inner.id}（定义 ${inner.definitionId}）的 scale 不是等比；` +
+            '炸开要求路径上所有实例都等比缩放',
+        )
+      }
+      const nested = blockDefinitionOf(document, inner.definitionId)
+      if (nested === undefined) {
+        blockExpandFailure(
+          'geo-block-ref-missing',
+          `嵌套块实例 ${inner.id} 引用的定义 ${inner.definitionId} 在文档中不存在`,
+        )
+      }
+      expandBlockDefinition(
+        document,
+        nested,
+        composeBlockTransforms(transform, blockInstanceTransform(inner)),
+        depth + 1,
+        nextPath,
+        state,
+      )
+      continue
+    }
+    const placeholderId = placeholders.get(inner.id)
+    if (placeholderId === undefined) {
+      blockExpandFailure(
+        'geo-block-definition-invalid',
+        `块定义 ${definition.id} 的内嵌对象 ${inner.id} 缺少占位 id`,
+      )
+    }
+    state.objects.push({
+      definitionId: definition.id,
+      sourceId: inner.id,
+      object: transformBlockObject(inner, placeholderId, transform, placeholders),
+    })
+  }
+}
+
+/**
+ * 把块实例展开成世界坐标的顶层对象（炸开的纯函数部分，不写文档）。
+ *
+ * 展开是**递归展平**的：嵌套块实例会被继续展开成几何，结果里不再有
+ * block-instance / block-definition。这是“炸开”在文档层的语义——若保留嵌套实例，
+ * 用户还得再炸一次，且一次事务里“炸到底”更符合工程预期。
+ *
+ * 失败原因（缺定义/成环/非等比缩放）以 `{ok:false, code, message}` 返回，不抛异常；
+ * 调用方（store）据此翻译成带可操作信息的写错误。成功时对象的 `id` 是 `exp-N`
+ * 占位 id、引用也已改成占位 id，由 store 换成新的文档 id（见 `GeoStore.explodeBlockInstance`）。
+ */
+export function expandBlockInstance(
+  document: ArchDocument,
+  instance: GeoBlockInstanceDef,
+): BlockExpansion {
+  const rootUniform = uniformBlockScale(blockInstanceTransform(instance))
+  if (rootUniform === undefined) {
+    return {
+      ok: false,
+      code: 'geo-block-scale-unsupported',
+      message:
+        `块实例 ${instance.id} 的 scale 不是等比缩放（当前 ` +
+        `[${(instance.scale ?? [1, 1, 1]).join(', ')}]）；` +
+        '炸开要求等比缩放：非等比会把圆/弧/椭圆变成椭圆，文档层没有精确展开实现',
+    }
+  }
+  const definition = blockDefinitionOf(document, instance.definitionId)
+  if (definition === undefined) {
+    return {
+      ok: false,
+      code: 'geo-block-ref-missing',
+      message:
+        `块实例 ${instance.id} 引用的定义 ${instance.definitionId} 在文档中不存在；` +
+        '请先恢复块定义或删除该实例',
+    }
+  }
+  const state: BlockExpansionState = { nextPlaceholder: 0, objects: [], warnings: [] }
+  try {
+    expandBlockDefinition(
+      document,
+      definition,
+      blockInstanceTransform(instance),
+      0,
+      new Set(),
+      state,
+    )
+    return { ok: true, objects: state.objects, warnings: state.warnings }
+  } catch (error) {
+    if (error instanceof BlockExpandError) {
+      return { ok: false, code: error.code, message: error.message }
+    }
+    throw error
+  }
+}
+
 export function nextGeoObjectId(kind: GeoObjectKind, counters: GeoCounters): GeoObjectId {
   const field = COUNTER_FIELD[kind]
   // `annotation` 在类型上可缺省（老 v2 文档），编号一律按 0 起算。
@@ -1566,6 +2442,7 @@ export function withCounterBumped(counters: GeoCounters, kind: GeoObjectKind): G
     surface: counters.surface,
     mesh: counters.mesh,
     annotation: counters.annotation ?? 0,
+    block: counters.block,
     layer: counters.layer,
   }
   next[field] = (next[field] ?? 0) + 1
@@ -1584,6 +2461,7 @@ export function withLayerCounterBumped(counters: GeoCounters): GeoCounters {
     surface: counters.surface,
     mesh: counters.mesh,
     annotation: counters.annotation ?? 0,
+    block: counters.block,
     layer: counters.layer + 1,
   }
 }

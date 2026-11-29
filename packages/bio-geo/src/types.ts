@@ -19,6 +19,10 @@ export type Vec3 = readonly [number, number, number]
  * 引用点数组，而是引用曲线 id（`cv-N`）；曲面几何由曲线坐标在查询时解析，不存
  * B-rep。新增 `trimmed-surface` / `joined-surface` 保存修剪/缝合的来源历史。
  * 注释仍然引用点。`parseArchDocument` 负责把 v1/v2/v3 迁移成 v4。
+ *
+ * P237/B1 的块对象（`block-definition` / `block-instance`）是 v4 的**纯增量扩展**：
+ * 不改变任何既有 kind 的字段语义，旧 v4 文档缺 `counters.block` 时由
+ * `parseArchDocument` 补 0；因此不升 `version`（新 kind 只在客户端读到时才出现）。
  */
 export const ARCH_DOCUMENT_VERSION = 4
 
@@ -33,6 +37,9 @@ export type GeoLayerId = string
  * `counters.curve` 计数器；面（平面 + 拉伸/旋转/放样/扫掠/patch）都是 `sf-`，
  * 共用 `counters.surface` 计数器；点是 `pt-`；三角网格是 `ms-`；注释对象
  * （尺寸/文字/引线/标高）共用 `an-` 前缀与 `counters.annotation` 计数器。
+ *
+ * P237/B1 起新增块族：块定义是 `blk-`、块实例是 `bin-`，两者共用
+ * `counters.block` 计数器（见 {@link GeoBlockDefinitionDef} / {@link GeoBlockInstanceDef}）。
  */
 export type GeoObjectKind =
   | 'point'
@@ -58,6 +65,8 @@ export type GeoObjectKind =
   | 'text'
   | 'leader'
   | 'level'
+  | 'block-definition'
+  | 'block-instance'
 
 /**
  * 对象级样式：**覆盖**图层（ByLayer）而不是替代它。
@@ -707,12 +716,86 @@ export function isSurfaceKind(kind: GeoObjectKind): kind is GeoSurfaceKind {
   return GEO_SURFACE_KINDS.some((candidate) => candidate === kind)
 }
 
+/**
+ * 块定义：一段**局部坐标**几何，实例化时按 `insert/rotation/scale` 变换后显示。
+ *
+ * 定义本身不是放样到模型空间的实体：它只被 `block-instance` 引用，`documentBounds`
+ * 不把定义内部几何算进模型包围盒，视口也不会直接画它。`layerId` 仍必填，是为了
+ * 保持“文档对象一律归属图层”的统一契约（P171）：图层面板能统计到定义、删除图层
+ * 时不会留下没有归属的对象；显示上的可见性/颜色由**实例**的 ByLayer 求值决定。
+ *
+ * `objects` 里的对象只允许引用**同一份定义内**的对象（自给自足，见校验器的
+ * `geo-block-definition-invalid`）；唯一的外向引用是通过 `block-instance` 的
+ * `definitionId` 引用**文档级**的其它块定义（嵌套块）。因此定义可以搬家、复制、
+ * 删掉再建，不必担心内部引用被外部对象删掉。
+ *
+ * 内嵌对象的 id 只需在**这份定义内**唯一：它们是局部编号，不是文档级对象，
+ * `findGeoObject` 找不到、也不会占用 `counters.*`。id 前缀仍按 kind 校验，
+ * 这样同一份内嵌几何从定义里拿出来就是合法的文档对象。
+ */
+export interface GeoBlockDefinitionDef {
+  kind: 'block-definition'
+  id: GeoObjectId
+  layerId: GeoLayerId
+  /** 块名，1..64 字符、无控制字符，在文档内不区分大小写唯一。 */
+  name: string
+  /** 局部坐标几何；可包含 block-instance 以嵌套引用其它定义，但不能内嵌块定义。 */
+  objects: readonly GeoObjectDef[]
+  style?: GeoStyle
+}
+
+/** 块实例的缺省缩放（局部三轴都按 1 缩放）。 */
+export const GEO_BLOCK_DEFAULT_SCALE: Vec3 = [1, 1, 1]
+
+/**
+ * 块实例：把一份块定义按相似变换放到模型空间。
+ *
+ * 变换口径（与 `blockInstanceBounds` / `expandBlockInstance` 一致）：
+ * `p_world = insert + Rz(rotation) · (scale ⊙ p_local)`。`rotation` 是绕**世界 Z 轴**
+ * 的弧度（缺省 0），`scale` 是局部三轴缩放（缺省 [1,1,1]）。
+ *
+ * 只允许**正**缩放（每个分量 > 0）：负缩放等于镜像，会让圆的法向翻转、炸开后的
+ * 圆弧方向反转，而文档层当前没有“镜像变换”的统一口径（P210 的镜像走的是
+ * 独立的复制工具），所以先在写闸门拒掉，而不是静默产出方向错误的几何。
+ *
+ * 允许非等比缩放（与 AutoCAD 的块插入一致），包围盒按“局部 AABB 的 8 个角点
+ * 变换后取 AABB”计算（旋转时是保守上界）；但 `explode` 只接受等比缩放：非等比
+ * 会把圆/弧/椭圆映射成椭圆，而文档层没有“圆 → 椭圆”的精确展开实现，与其静默
+ * 产出错误几何，不如显式报 `geo-block-explode-failed`。
+ */
+export interface GeoBlockInstanceDef {
+  kind: 'block-instance'
+  id: GeoObjectId
+  layerId: GeoLayerId
+  /** 被实例化的块定义 id（`blk-N`）。 */
+  definitionId: GeoObjectId
+  /** 插入点（世界坐标，m）。 */
+  insert: Vec3
+  /** 绕世界 Z 轴、过插入点的旋转（弧度，缺省 0）。 */
+  rotation?: number
+  /** 局部三轴缩放（缺省 [1,1,1]；分量必须是大于 0 的有限数）。 */
+  scale?: Vec3
+  style?: GeoStyle
+}
+
+export type GeoBlockKind = 'block-definition' | 'block-instance'
+
+export type GeoBlockDef = GeoBlockDefinitionDef | GeoBlockInstanceDef
+
+const GEO_BLOCK_KINDS: readonly GeoBlockKind[] = ['block-definition', 'block-instance']
+
+/** kind 是否属于块族（定义/实例）。 */
+export function isBlockKind(kind: GeoObjectKind): kind is GeoBlockKind {
+  return GEO_BLOCK_KINDS.some((candidate) => candidate === kind)
+}
+
 export type GeoObjectDef =
   | GeoPointDef
   | GeoCurveDef
   | GeoSurfaceObjectDef
   | GeoMeshDef
   | GeoAnnotationDef
+  | GeoBlockDef
 
 /**
  * 已用编号（每个类型独立）。删除对象/图层**不回收**编号，保存/重开后 id 必须稳定，
@@ -733,6 +816,16 @@ export interface GeoCounters {
    * 这样老文档能打开、新代码却不会误以为可以漏写计数器。
    */
   annotation?: number
+  /**
+   * 块编号（P237/B1）。块定义（`blk-N`）与块实例（`bin-N`）**共用一个计数器**：
+   * 两者同属一块“块表”，一次插入占一个编号，保存/重开后编号顺序可复现；
+   * 删除块定义或实例都不回收编号。
+   *
+   * 与 `mesh` 不同，`block` 是必填：块是新的文档对象类型，写出的文档必须带这个
+   * 计数器；`parseArchDocument` 对 P237 之前保存的 v4 文档补 0（见
+   * `withNewCounterDefaults`），旧文件仍能打开。
+   */
+  block: number
   /** 已创建的图层数；删除图层也不回退（`ly-N` 不复用）。 */
   layer: number
 }

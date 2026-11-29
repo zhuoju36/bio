@@ -104,7 +104,7 @@ function documentWith(objects: readonly GeoObjectDef[]): ArchDocument {
     units: 'm',
     tolerance: 1e-6,
     objects,
-    counters: { point: 8, curve: 2, surface: 0, mesh: 0, annotation: 0, layer: 1 },
+    counters: { point: 8, curve: 2, surface: 0, mesh: 0, annotation: 0, layer: 1, block: 0 },
   }
 }
 
@@ -466,7 +466,7 @@ test('v2 → v3 迁移：NURBS 极点引用解析成坐标', () => {
         periodic: false,
       },
     ],
-    counters: { point: 3, curve: 1, surface: 0, mesh: 0, annotation: 0, layer: 1 },
+    counters: { point: 3, curve: 1, surface: 0, mesh: 0, annotation: 0, layer: 1, block: 0 },
   }
   const parsed = parseArchDocument(v2)
   assert.equal(parsed.ok, true)
