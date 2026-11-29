@@ -19,6 +19,19 @@
  * | `cad3d.surface.sew` | 缝合曲面… | ≥2 个生成曲面文档对象（拉伸/旋转/放样/扫掠/补面/矩形面） |
  * | `cad3d.surface.trim` | 修剪曲面… | 恰好 1 个生成曲面文档对象 |
  *
+ * 历史编辑（S3，写入文档、一条 undo、可恢复）：
+ *
+ * | 命令 id | 作用 | 选择要求 |
+ * |---|---|---|
+ * | `cad3d.surface.join` | 连接曲面…（Join） | ≥2 个曲面 → `joined-surface`（保留来源历史） |
+ * | `cad3d.surface.trim-curve` | 按曲线修剪… | 1 个曲面 + ≥1 条闭合边界曲线 → `trimmed-surface` |
+ * | `cad3d.surface.untrim` | 恢复修剪… | 恰好 1 个 `trimmed-surface` → 删除修剪历史、恢复来源 |
+ *
+ * 与 `sew` / `trim`（按平面）的区别：后两者只产生**内核 B-rep 结果**（`brep-N`，
+ * 不进文档、不能撤销）；`join` / `trim-curve` 写**文档对象**（保留 `sources` /
+ * `source+cutters` 历史），一条 undo，`untrim` 可恢复。两条路径都保留，命令标题
+ * 与 hint 明确区分，避免"缝合/连接"被当成同一件事。
+ *
  * 本文件是**纯描述符 + 纯 builder**：不碰 DOM、不发请求。命令层判断
  * "为什么点不了"；真正的选择复核、`session.create` 与结果选中由 `index.js`
  * 注入的 actions 完成。失败原文由 `notify` 原样显示（不加工服务端 message）。
@@ -50,7 +63,25 @@ export const SURFACE_EDIT_KINDS = Object.freeze(['sew', 'trim'])
 export const SURFACE_EDIT_LABELS = Object.freeze({
   sew: '缝合曲面',
   trim: '修剪曲面',
+  join: '连接曲面',
+  'trim-curve': '按曲线修剪',
+  untrim: '恢复修剪',
 })
+
+/** 历史编辑操作（写文档、一条 undo、可恢复）。 */
+export const SURFACE_HISTORY_KINDS = Object.freeze(['join', 'trim-curve', 'untrim'])
+
+/** 按曲线修剪的保留侧（与内核 `GeoTrimCurveKeep` 一致）。 */
+export const SURFACE_TRIM_CURVE_KEEPS = Object.freeze(['inside', 'outside'])
+
+/** 按曲线修剪保留侧的中文标签（对话框 select 用；值仍是契约枚举）。 */
+export const SURFACE_TRIM_CURVE_KEEP_LABELS = Object.freeze({
+  inside: '保留边界内部',
+  outside: '保留边界外部',
+})
+
+/** 恢复修剪的命令 id（index.js 与验收脚本共用）。 */
+export const SURFACE_UNTRIM_COMMAND_ID = 'cad3d.surface.untrim'
 
 /**
  * 修剪平面沿当前工作平面法向的偏移范围（米）。
@@ -80,6 +111,9 @@ function svg(body) {
 const ICONS = {
   sew: svg('<path d="M3 7h8v10H3z"/><path d="M13 7h8v10h-8z"/><path d="M11 9v6"/><path d="M9 11h4M9 13h4"/>'),
   trim: svg('<path d="M4 5h16v14H4z"/><path d="M12 3v18"/><path d="M8 9l4 3-4 3"/>'),
+  join: svg('<path d="M3 8h7v8H3z"/><path d="M14 8h7v8h-7z"/><path d="M10 12h4"/><path d="M11 9v6M13 9v6"/>'),
+  'trim-curve': svg('<path d="M3 18C7 17 7 7 12 7s5 10 9 9"/><path d="M6 4l12 16M18 4L6 20"/>'),
+  untrim: svg('<path d="M4 5h16v14H4z"/><path d="M12 3v18" opacity="0.4"/><path d="M9 12h6M12 9v6"/>'),
 }
 
 function fail(message, code = 'surface-edit-unavailable') {
@@ -151,6 +185,216 @@ export function surfaceEditReason(geoState, kernelState, mode) {
     return `修剪需要恰好 1 个曲面（当前选中 ${objects.length} 个）。`
   }
   return null
+}
+
+/** 是否是"可作为修剪边界"的闭合曲线对象（与 v4 闭合曲线 kind 表一致）。 */
+export function isClosedCurveObject(object) {
+  if (!isRecord(object)) return false
+  if (object.kind === 'circle' || object.kind === 'ellipse') return true
+  if (object.kind === 'polyline' || object.kind === 'spline') return object.closed === true
+  return false
+}
+
+/**
+ * 当前选择拆成"曲面 / 闭合边界 / 其它"三类（按选择顺序；缺失对象单列）。
+ *
+ * trim-curve 是唯一的混合选择命令：1 个曲面 + N 条闭合曲线。拆开后再判数量，
+ * 用户能看到"哪一类选错了"而不是一句"选择无效"。
+ */
+export function surfaceHistorySelection(geoState) {
+  const document = geoState?.document
+  const ids = Array.isArray(geoState?.selectedIds)
+    ? geoState.selectedIds
+    : typeof geoState?.selectedId === 'string'
+      ? [geoState.selectedId]
+      : []
+  const surfaces = []
+  const cutters = []
+  const others = []
+  const missing = []
+  for (const id of ids) {
+    const object = findObject(document, id)
+    if (object === undefined) {
+      missing.push(String(id))
+    } else if (isGeneratedSurfaceObject(object)) {
+      surfaces.push(object)
+    } else if (isClosedCurveObject(object)) {
+      cutters.push(object)
+    } else {
+      others.push(object)
+    }
+  }
+  return { surfaces, cutters, others, missing }
+}
+
+/**
+ * 历史编辑命令为什么不可用；可用时返回 null。
+ *
+ * - `join`：≥2 个曲面（写 joined-surface，保留来源历史）；
+ * - `trim-curve`：恰好 1 个曲面 + ≥1 条闭合曲线（写 trimmed-surface）；
+ * - `untrim`：恰好 1 个 trimmed-surface（删除修剪历史，恢复来源）。
+ *
+ * 与 `surfaceEditReason` 共用前半段状态检查（忙/内核/文档），但选择规则不同：
+ * 那两条命令只吃曲面，这里的 trim-curve 是混合选择。
+ */
+export function surfaceHistoryReason(geoState, kernelState, mode) {
+  if (kernelState?.busy === true) return '正在执行三维操作，请稍候。'
+  if (geoState?.busy === true) return '正在执行几何操作，请稍候。'
+  if (kernelState?.kernel?.ready !== true) {
+    const message = kernelState?.kernel?.message
+    return typeof message === 'string' && message !== '' ? message : '三维内核未就绪。'
+  }
+  if (geoState?.loaded !== true) {
+    if (typeof geoState?.lastError === 'string' && geoState.lastError !== '') {
+      return geoState.lastError
+    }
+    return '几何文档尚未加载。'
+  }
+  const { surfaces, cutters, others, missing } = surfaceHistorySelection(geoState)
+  if (missing.length > 0) return '选中的对象已不存在，请重新选择。'
+  if (mode === 'untrim') {
+    const all = [...surfaces, ...cutters, ...others]
+    if (all.length === 0) return '先选中 1 个修剪面（trimmed-surface），再恢复修剪。'
+    if (all.length !== 1) {
+      return `恢复修剪需要恰好 1 个修剪面（当前选中 ${all.length} 个对象）。`
+    }
+    const [target] = all
+    if (target.kind !== 'trimmed-surface') {
+      return `恢复修剪只接受修剪面（trimmed-surface）；选中的 ${String(target.id)} 是 ${String(target.kind)}。`
+    }
+    return null
+  }
+  if (others.length > 0) {
+    return `只接受曲面或闭合边界曲线；选中的 ${String(others[0].id)} 是 ${String(others[0].kind)}。`
+  }
+  if (mode === 'join') {
+    if (surfaces.length === 0) return '先选中至少 2 个曲面，再连接（保留来源历史）。'
+    if (surfaces.length < 2) {
+      return `连接至少需要 2 个曲面（当前选中 ${surfaces.length} 个）；单张面请直接使用原曲面。`
+    }
+    if (cutters.length > 0) {
+      return `连接只接受曲面；当前选择里还有 ${cutters.length} 条曲线，请取消选择曲线后重试。`
+    }
+    return null
+  }
+  // trim-curve
+  if (surfaces.length === 0 && cutters.length === 0) {
+    return '先选中 1 个曲面 + 至少 1 条闭合边界曲线（圆/椭圆/闭合多段线/闭合样条）。'
+  }
+  if (surfaces.length === 0) {
+    return '按曲线修剪需要 1 个被修剪的曲面；当前只选中了边界曲线。'
+  }
+  if (surfaces.length > 1) {
+    return `按曲线修剪需要恰好 1 个曲面（当前选中 ${surfaces.length} 个）。`
+  }
+  if (cutters.length === 0) {
+    return '按曲线修剪需要至少 1 条闭合边界曲线（圆/椭圆/闭合多段线/闭合样条）。'
+  }
+  return null
+}
+
+/**
+ * 当前选择里的闭合边界 → 多边形顶点（按选择顺序），并做客户端可判的预检。
+ *
+ * 内核按曲线修剪要求边界**闭合且共面**；这里提前把"非共面/退化"变成可操作
+ * 原因（零请求零写入），而不是先写文档再让显示失败。平面判定与平面面命令同
+ * 一口径（`boundaryPlanarity` + 文档容差）。
+ */
+export function resolveTrimCutterPolygons(geoState) {
+  const document = geoState?.document
+  const { cutters } = surfaceHistorySelection(geoState)
+  if (cutters.length === 0) {
+    return fail('按曲线修剪需要至少 1 条闭合边界曲线。', 'surface-edit-invalid')
+  }
+  const tolerance =
+    Number.isFinite(document?.tolerance) && document.tolerance > 0 ? document.tolerance : 1e-6
+  const limit = Math.max(tolerance, 1e-9)
+  const polygons = []
+  for (let index = 0; index < cutters.length; index += 1) {
+    const cutter = cutters[index]
+    const polygon = closedPolygonOf(document, cutter)
+    if (polygon === null) {
+      return fail(
+        `修剪边界 ${String(cutter.id)} 不是闭合曲线：只接受 circle / ellipse，或 closed:true 的 polyline / spline。`,
+        'surface-edit-invalid',
+      )
+    }
+    if (!(polygonArea(polygon) > 1e-12)) {
+      return fail(`修剪边界 ${String(cutter.id)} 面积退化，围不出可修剪的区域。`, 'surface-edit-invalid')
+    }
+    const planarity = boundaryPlanarity(polygon)
+    if (planarity.planar !== true || planarity.deviation > limit) {
+      return fail(
+        `修剪边界 ${String(cutter.id)} 不共面（最大偏差 ${formatNumber(planarity.deviation, 6)} m）；` +
+          '内核按曲线修剪要求边界落在同一平面上。',
+        'surface-edit-invalid',
+      )
+    }
+    polygons.push(polygon)
+  }
+  return { ok: true, polygons, cutterIds: cutters.map((cutter) => cutter.id) }
+}
+
+/**
+ * `{kind:'trimmed-surface', source, cutters, keep}`（`POST /api/geo/objects`）。
+ *
+ * 本地拦注定 422 的形态（空 id、重复边界、把曲面自己当边界、保留侧拼错）；
+ * 边界是否共面、是否与曲面相交由内核判，错误原文由命令层原样显示。
+ */
+export function buildTrimCurvePayload(surfaceId, cutterIds, keep) {
+  if (typeof surfaceId !== 'string' || surfaceId === '') {
+    return fail('按曲线修剪需要被修剪曲面的 id（sf-N）。', 'surface-edit-invalid')
+  }
+  if (!Array.isArray(cutterIds) || cutterIds.length === 0) {
+    return fail('按曲线修剪至少需要 1 条闭合边界曲线。', 'surface-edit-invalid')
+  }
+  const cutters = []
+  for (const id of cutterIds) {
+    if (typeof id !== 'string' || id === '') {
+      return fail('修剪边界必须是非空曲线 id。', 'surface-edit-invalid')
+    }
+    if (id === surfaceId) {
+      return fail('修剪边界不能是被修剪曲面自己。', 'surface-edit-invalid')
+    }
+    if (cutters.includes(id)) {
+      return fail(`修剪边界不能重复（${id} 出现了两次）。`, 'surface-edit-invalid')
+    }
+    cutters.push(id)
+  }
+  if (!SURFACE_TRIM_CURVE_KEEPS.includes(keep)) {
+    return fail(
+      `保留侧必须是 ${SURFACE_TRIM_CURVE_KEEPS.join(' / ')}（当前 ${String(keep)}）。`,
+      'surface-edit-invalid',
+    )
+  }
+  return { ok: true, payload: { kind: 'trimmed-surface', source: surfaceId, cutters, keep } }
+}
+
+/**
+ * `{kind:'joined-surface', sources}`（`POST /api/geo/objects`）。
+ *
+ * Join 与 Sew 的区别：Join 写文档对象、保留 `sources` 历史、一条 undo；Sew
+ * 只产生内核 `brep-N` 结果。这里只校验"≥2、不重复、非空"，能否接合由内核在
+ * 显示/预览时如实报告（不承诺单壳）。
+ */
+export function buildJoinPayload(sourceIds) {
+  if (!Array.isArray(sourceIds) || sourceIds.length === 0) {
+    return fail('连接至少需要 2 个曲面。', 'surface-edit-invalid')
+  }
+  const sources = []
+  for (const id of sourceIds) {
+    if (typeof id !== 'string' || id === '') {
+      return fail('连接来源必须是非空曲面 id。', 'surface-edit-invalid')
+    }
+    if (sources.includes(id)) {
+      return fail(`连接来源不能重复（${id} 出现了两次）。`, 'surface-edit-invalid')
+    }
+    sources.push(id)
+  }
+  if (sources.length < 2) {
+    return fail(`连接至少需要 2 个曲面（当前 ${sources.length} 个）。`, 'surface-edit-invalid')
+  }
+  return { ok: true, payload: { kind: 'joined-surface', sources } }
 }
 
 /**
@@ -269,9 +513,9 @@ export function createGeoSurfaceCommands({
   const report = typeof notify === 'function' ? notify : () => {}
   const refresh = typeof refreshRibbon === 'function' ? refreshRibbon : () => {}
   const reasonFor = (mode) => () => surfaceEditReason(getGeoState(), getKernelState(), mode)
+  const historyReasonFor = (mode) => () => surfaceHistoryReason(getGeoState(), getKernelState(), mode)
 
-  const command = (id, title, order, icon, mode, action, hint) => {
-    const reason = reasonFor(mode)
+  const command = (id, title, order, icon, reason, action, hint) => {
     return {
       id,
       title,
@@ -295,18 +539,45 @@ export function createGeoSurfaceCommands({
       '缝合曲面…',
       445,
       'sew',
-      'sew',
+      reasonFor('sew'),
       () => actions.sew(),
-      '选中 ≥2 个曲面，按内核容差缝成壳/复合体；结果进 B-rep 结果列表',
+      '内核缝合（临时结果）：选中 ≥2 个曲面按容差缝成壳/复合体，进 B-rep 结果列表，不写文档',
     ),
     command(
       'cad3d.surface.trim',
       '修剪曲面…',
       446,
       'trim',
-      'trim',
+      reasonFor('trim'),
       () => actions.trim(),
-      '选中 1 个曲面，按当前工作平面（可沿法向偏移）修剪；结果进 B-rep 结果列表',
+      '按平面修剪（临时结果）：选中 1 个曲面，按当前工作平面修剪，结果进 B-rep 结果列表',
+    ),
+    command(
+      'cad3d.surface.join',
+      '连接曲面…',
+      447,
+      'join',
+      historyReasonFor('join'),
+      () => actions.join(),
+      'Join（保留历史）：选中 ≥2 个曲面写成一个 joined-surface 文档对象；一条 undo，可在项目浏览器里再编辑/删除',
+    ),
+    command(
+      'cad3d.surface.trim-curve',
+      '按曲线修剪…',
+      448,
+      'trim-curve',
+      historyReasonFor('trim-curve'),
+      () => actions.trimCurve(),
+      '选中 1 个曲面 + ≥1 条闭合边界曲线，按边界修剪成 trimmed-surface 文档对象（保留 source/cutters 历史）；一条 undo',
+    ),
+    command(
+      'cad3d.surface.untrim',
+      '恢复修剪…',
+      449,
+      'untrim',
+      historyReasonFor('untrim'),
+      () => actions.untrim(),
+      '选中 1 个 trimmed-surface：删除修剪历史并恢复来源曲面；一条 undo',
     ),
   ]
 }

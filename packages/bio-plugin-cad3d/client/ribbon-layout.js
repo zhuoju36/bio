@@ -9,13 +9,13 @@
  *    地方能回答"一张表里到底有多少条命令、每条在哪一页"——漏一条、重复一条
  *    都不会被立刻发现。
  *
- * 所以这里用一张**声明式**表描述整个 CAD 功能区（138 条命令 = 135 条 CAD 命令
+ * 所以这里用一张**声明式**表描述整个 CAD 功能区（141 条命令 = 138 条 CAD 命令
  * + 3 条宿主命令），`index.js` 在注册前用 {@link applyCadRibbonLayout} 覆盖
  * 命令描述符上的布局字段。命令对象本身（enabled / run / hint）不变，旧命令表
  * 的单测也就不受布局调整影响。
  *
  * **不变量**（`test/ribbon-layout.test.js` 钉住）：
- *  1. 138 条命令 id 全局唯一，每条只属于一个组；
+ *  1. 141 条命令 id 全局唯一，每条只属于一个组；
  *  2. 页签顺序固定：文件 → 编辑 → 视图 → 曲线 → 曲面 → 实体 → 网格 →
  *     注释 → 变换 → 工具；
  *  3. 组标题/组顺序按产品定义；组内顺序尽量沿用命令表原有 order。
@@ -289,7 +289,14 @@ const LAYOUT = [
     tab: 'surface',
     group: 'cad3d-surface-edit',
     groupLabel: '编辑',
-    commands: ['cad3d.surface.sew', 'cad3d.surface.trim'],
+    // 前两条只产生内核 B-rep 临时结果；后三条写文档历史（S3：Join / 按曲线修剪 / 恢复）。
+    commands: [
+      'cad3d.surface.sew',
+      'cad3d.surface.trim',
+      'cad3d.surface.join',
+      'cad3d.surface.trim-curve',
+      'cad3d.surface.untrim',
+    ],
   },
 
   /* ── 实体 ─────────────────────────────────────────────────── */
@@ -451,7 +458,7 @@ export const RIBBON_LAYOUT = (() => {
   return layout
 })()
 
-/** 布局覆盖的命令总数（138 = 135 条 CAD + 3 条宿主）。 */
+/** 布局覆盖的命令总数（141 = 138 条 CAD + 3 条宿主）。 */
 export const RIBBON_COMMAND_COUNT = RIBBON_LAYOUT.size
 
 /**

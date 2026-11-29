@@ -1887,6 +1887,15 @@ async function ensureKernelSurfaceId(surfaceSession, document, object) {
     return { error: resultMessage(ensured) || `曲面 ${object.id} 尚未在内核就绪。` }
   }
   if (typeof ensured.surfaceId !== 'string' || ensured.surfaceId === '') {
+    // trimmed/joined 的显示结果是 brep-N（重建链重放），不是 surface-N：
+    // 内核 sew/按平面 trim 只接受 surface-N，明确让 AI 改用文档命令而不是拿 null。
+    if (ensured.kernelKind === 'brep') {
+      return {
+        error:
+          `曲面 ${object.id} 是修剪/缝合历史（trimmed/joined），内核结果是 brep-N；` +
+          '内核 sew / 按平面 trim 只接受 surface-N，请改用按曲线修剪 / 连接曲面 / 恢复修剪的命令或文档 API。',
+      }
+    }
     return { error: `曲面 ${object.id} 尚未在内核就绪（没有 surfaceId）。` }
   }
   return { surfaceId: ensured.surfaceId }

@@ -22,6 +22,7 @@ import {
   formatMegabytes,
   kernelStatusTone,
   normalizeEdges,
+  kernelCapabilitySummary,
   normalizeStatus,
   normalizeTessellation,
   positionForIndex,
@@ -222,4 +223,36 @@ test('状态文案：未就绪不显示 0 体；就绪显示体数与内存', ()
   assert.equal(formatMegabytes(-1), '—')
   assert.equal(kernelStatusTone({ ready: true }), undefined)
   assert.equal(kernelStatusTone({ ready: false }), 'muted')
+})
+
+test('能力表：normalizeStatus 保留 backend/features；kernelCapabilitySummary 明示 native-only 与 wasm 限制', () => {
+  const normalized = normalizeStatus({
+    ok: true,
+    backend: 'wasm',
+    version: 'opencascade.js@1.1.1',
+    features: [
+      { feature: 'curve', available: true, nativeOnly: false },
+      { feature: 'trimHistory', available: false, nativeOnly: true },
+      { feature: 'untrim', available: false, nativeOnly: true },
+      { feature: 'bogus', available: true, nativeOnly: false },
+      { feature: 'bad' },
+      null,
+    ],
+  })
+  assert.equal(normalized.backend, 'wasm')
+  assert.deepEqual(normalized.features, [
+    { feature: 'curve', available: true, nativeOnly: false },
+    { feature: 'trimHistory', available: false, nativeOnly: true },
+    { feature: 'untrim', available: false, nativeOnly: true },
+    { feature: 'bogus', available: true, nativeOnly: false },
+    // 缺 available/nativeOnly 的项按 false 保留，不伪造可用；null 项丢弃。
+    { feature: 'bad', available: false, nativeOnly: false },
+  ])
+  const summary = kernelCapabilitySummary(normalized)
+  assert.match(summary, /wasm/)
+  assert.match(summary, /共面/)
+  assert.match(summary, /trimHistory \/ untrim 为 native-only/)
+  assert.match(summary, /文档级修剪\/连接\/恢复不依赖内核 trimHistory\/untrim/)
+  // 未就绪/缺字段时不抛：给可读兜底。
+  assert.match(kernelCapabilitySummary(normalized.__none__), /native-only 能力清单不可用/)
 })
