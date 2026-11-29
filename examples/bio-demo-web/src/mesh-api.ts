@@ -12,6 +12,7 @@
  * | `POST /api/mesh` | `createMesh`（base64 或 positions/indices 数组） |
  * | `POST /api/mesh/boolean` | `boolean(op, a, b)`（`a`/`b` 是 meshId） |
  * | `POST /api/mesh/simplify` | `simplify(meshId, options)` |
+ * | `POST /api/mesh/remesh` | `remesh(meshId, options)`（M5c 各向同性，产新 id） |
  * | `POST /api/mesh/repair` | `repair(meshId)` |
  * | `POST /api/mesh/measure` | `measure(meshId)` |
  * | `POST /api/mesh/export` | `exportMesh(meshId, format)` → base64 |
@@ -53,6 +54,7 @@ import type {
   MeshFormat,
   MeshKernel,
   MeshKernelError,
+  RemeshOptions,
   SimplifyOptions,
 } from '@zhuoju36/bio-mesh'
 import { GEO_MESH_MAX_BYTES, decodeMeshBase64 } from '@zhuoju36/bio-geo'
@@ -76,6 +78,7 @@ export type MeshAction =
   | 'create'
   | 'boolean'
   | 'simplify'
+  | 'remesh'
   | 'repair'
   | 'measure'
   | 'export'
@@ -121,6 +124,7 @@ export interface MeshService {
   create(body: unknown): Promise<MeshApiResponse>
   boolean(body: unknown): Promise<MeshApiResponse>
   simplify(body: unknown): Promise<MeshApiResponse>
+  remesh(body: unknown): Promise<MeshApiResponse>
   repair(body: unknown): Promise<MeshApiResponse>
   measure(body: unknown): Promise<MeshApiResponse>
   exportMesh(body: unknown): Promise<MeshApiResponse>
@@ -438,6 +442,102 @@ function parseSimplifyOptions(body: Record<string, unknown>): Parsed<SimplifyOpt
   return { ok: true, value: options }
 }
 
+/** 重网格参数的可变形态（对外的 `RemeshOptions` 是只读的，构造时先攒成可变对象）。 */
+interface MutableRemeshOptions {
+  targetEdgeLength?: number
+  iterations?: number
+  preserveBoundary?: boolean
+  projectToSurface?: boolean
+  maxTriangles?: number
+}
+
+/**
+ * 重网格参数：在 HTTP 边界把**全部**约束判完（有限正数 / 1..100 整数 / 布尔 /
+ * 正整数），不合法直接 400，连 wasm 都不装载。
+ *
+ * 内核 `remeshMesh` 会再判一遍（它也要服务非 HTTP 调用方）；这里再判不是重复
+ * 实现，而是把"请求参数"的外部契约钉在入口：错误消息里直接带上限，客户端不必
+ * 先请求内核才知道 `iterations` 最大是 100。两处口径必须一致，改契约时一起改。
+ */
+function parseRemeshOptions(body: Record<string, unknown>): Parsed<RemeshOptions> {
+  const options: MutableRemeshOptions = {}
+
+  const targetEdgeLength = body['targetEdgeLength']
+  if (targetEdgeLength !== undefined) {
+    if (
+      typeof targetEdgeLength !== 'number' ||
+      !Number.isFinite(targetEdgeLength) ||
+      targetEdgeLength <= 0
+    ) {
+      return {
+        ok: false,
+        response: badRequest(
+          `targetEdgeLength 必须是有限正数（实际是 ${String(targetEdgeLength)}）`,
+          'targetEdgeLength',
+        ),
+      }
+    }
+    options.targetEdgeLength = targetEdgeLength
+  }
+
+  const iterations = body['iterations']
+  if (iterations !== undefined) {
+    if (
+      typeof iterations !== 'number' ||
+      !Number.isInteger(iterations) ||
+      iterations < 1 ||
+      iterations > 100
+    ) {
+      return {
+        ok: false,
+        response: badRequest(
+          `iterations 必须是 1..100 的整数（实际是 ${String(iterations)}）`,
+          'iterations',
+        ),
+      }
+    }
+    options.iterations = iterations
+  }
+
+  const preserveBoundary = body['preserveBoundary']
+  if (preserveBoundary !== undefined) {
+    if (typeof preserveBoundary !== 'boolean') {
+      return {
+        ok: false,
+        response: badRequest('preserveBoundary 必须是布尔值', 'preserveBoundary'),
+      }
+    }
+    options.preserveBoundary = preserveBoundary
+  }
+
+  const projectToSurface = body['projectToSurface']
+  if (projectToSurface !== undefined) {
+    if (typeof projectToSurface !== 'boolean') {
+      return {
+        ok: false,
+        response: badRequest('projectToSurface 必须是布尔值', 'projectToSurface'),
+      }
+    }
+    options.projectToSurface = projectToSurface
+  }
+
+  const maxTriangles = body['maxTriangles']
+  if (maxTriangles !== undefined) {
+    if (typeof maxTriangles !== 'number' || !Number.isInteger(maxTriangles) || maxTriangles < 1) {
+      return {
+        ok: false,
+        response: badRequest(
+          `maxTriangles 必须是正整数（实际是 ${String(maxTriangles)}）`,
+          'maxTriangles',
+        ),
+      }
+    }
+    options.maxTriangles = maxTriangles
+  }
+
+  return { ok: true, value: options }
+}
+
 /** base64 → 字节；坏 base64 在网格族里回 400 `mesh-invalid-parameter`。 */
 function decodeBytes(value: unknown, field: string): Parsed<Uint8Array> {
   if (typeof value !== 'string' || value.length === 0) {
@@ -512,6 +612,18 @@ export function createMeshService(provider: MeshKernelProvider): MeshService {
     return withKernel(async (kernel) => success({ info: await kernel.simplify(meshId.value, target) }))
   }
 
+  async function remesh(body: unknown): Promise<MeshApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const meshId = parseMeshId(body)
+    if (!meshId.ok) return meshId.response
+    const options = parseRemeshOptions(body)
+    if (!options.ok) return options.response
+    const target = options.value
+    return withKernel(async (kernel) =>
+      success({ info: await kernel.remesh(meshId.value, target) }),
+    )
+  }
+
   async function repair(body: unknown): Promise<MeshApiResponse> {
     if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
     const meshId = parseMeshId(body)
@@ -561,7 +673,7 @@ export function createMeshService(provider: MeshKernelProvider): MeshService {
     return withKernel(async (kernel) => success({ disposed: await kernel.disposeMesh(meshId.value) }))
   }
 
-  return { create, boolean, simplify, repair, measure, exportMesh, importMesh, read, dispose }
+  return { create, boolean, simplify, remesh, repair, measure, exportMesh, importMesh, read, dispose }
 }
 
 /** 未知路径/操作/方法：统一 404 `mesh-unknown-route`。 */
@@ -580,6 +692,7 @@ export type MeshRoute =
 const ROUTES: readonly MeshAction[] = [
   'boolean',
   'simplify',
+  'remesh',
   'repair',
   'measure',
   'export',
@@ -589,7 +702,7 @@ const ROUTES: readonly MeshAction[] = [
 ]
 
 const ROUTES_HINT =
-  '只提供 POST /api/mesh、/boolean、/simplify、/repair、/measure、/export、/import、/read、/dispose'
+  '只提供 POST /api/mesh、/boolean、/simplify、/remesh、/repair、/measure、/export、/import、/read、/dispose'
 
 /** 判定 `POST /api/mesh[...]`；非 POST 与未知子路径都回 404。 */
 export function resolveMeshRoute(method: string, pathname: string): MeshRoute {
@@ -630,6 +743,8 @@ export async function dispatchMeshAction(
       return service.boolean(body)
     case 'simplify':
       return service.simplify(body)
+    case 'remesh':
+      return service.remesh(body)
     case 'repair':
       return service.repair(body)
     case 'measure':
