@@ -54,6 +54,10 @@ export const GEO_ENDPOINTS = Object.freeze({
   export3dm: '/api/geo/export-3dm',
   /** 块实例炸开（P237/B1）：{id} → {created, deleted, warnings, document, history}。 */
   blockExplode: '/api/geo/block/explode',
+  /** 块定义编辑（P251/B3）：打开/保存/取消；保存 = 真实文档的一条 undo。 */
+  blockEditOpen: '/api/geo/block/edit/open',
+  blockEditSave: '/api/geo/block/edit/save',
+  blockEditCancel: '/api/geo/block/edit/cancel',
   /** 脚本事务（M8/P185）：{actions} 原子执行、一条 undo。 */
   script: '/api/geo/script',
   /** AI 工具表 / 调用（M8/P185）。 */
@@ -154,10 +158,24 @@ function emptyState() {
     selectedIds: [],
     controlPointSelection: null,
     selectedLayerId: null,
+    /** 块定义编辑会话（P251）：`null` = 普通文档模式。 */
+    blockEdit: null,
     loaded: false,
     busy: false,
     status: 'idle',
     lastError: null,
+  }
+}
+
+/** 服务端 `blockEdit` → 客户端视图；形状不合法一律当“不在块编辑”。 */
+function normalizeBlockEdit(value) {
+  if (!isRecord(value)) return null
+  if (typeof value.definitionId !== 'string' || value.definitionId === '') return null
+  return {
+    definitionId: value.definitionId,
+    name: typeof value.name === 'string' ? value.name : '',
+    layerId: typeof value.layerId === 'string' ? value.layerId : '',
+    objectCount: Number.isInteger(value.objectCount) && value.objectCount >= 0 ? value.objectCount : 0,
   }
 }
 
@@ -227,6 +245,7 @@ export function createGeoSession(options = {}) {
       controlPointSelection:
         state.controlPointSelection === null ? null : { ...state.controlPointSelection },
       selectedLayerId: state.selectedLayerId,
+      blockEdit: state.blockEdit === null ? null : { ...state.blockEdit },
       loaded: state.loaded,
       busy: state.busy,
       status: state.status,
@@ -440,6 +459,8 @@ export function createGeoSession(options = {}) {
       state.selectedLayerId !== null && findLayer(payload.document, state.selectedLayerId)
         ? state.selectedLayerId
         : null
+    // 块编辑是会话态：打开/保存/取消都会在响应里带回，客户端不自己推断。
+    state.blockEdit = normalizeBlockEdit(payload.blockEdit)
     emit()
     return { ok: true, document: state.document, history: state.history }
   }
@@ -927,6 +948,75 @@ export function createGeoSession(options = {}) {
   }
 
   /**
+   * 打开块定义编辑（P251/B3）：`POST /api/geo/block/edit/open`，`{id}`。
+   *
+   * 成功后响应里的 document 是**定义内部几何**（提升为顶层对象），
+   * `blockEdit` 非空、历史 depth=0——客户端后续所有编辑命令都落在临时文档上，
+   * 真实文档不受影响。定义含嵌套实例时服务端 422，原文透出。
+   */
+  async function openBlockDefinition(id) {
+    const blocked = guardWrite()
+    if (blocked !== null) return blocked
+    if (typeof id !== 'string' || id === '') {
+      return fail('打开块定义需要 id。', 'geo-invalid-parameter')
+    }
+    return withBusy(async () => {
+      const result = await requestJson(GEO_ENDPOINTS.blockEditOpen, { payload: { id } })
+      if (!result.ok) return result
+      const applied = applyDocument(result.payload, { select: null })
+      if (!applied.ok) return applied
+      return {
+        ok: true,
+        blockEdit: state.blockEdit,
+        document: state.document,
+        history: state.history,
+      }
+    })
+  }
+
+  /**
+   * 保存块定义编辑：`POST /api/geo/block/edit/save`，`{name?}`。
+   *
+   * 写回定义属于真实文档的一次 undo（标签「编辑块定义」）；成功后响应回到真实
+   * 文档、`blockEdit` 为 null。校验失败时响应仍带编辑中的 document/blockEdit，
+   * 本方法保持编辑态并把原文透出。
+   */
+  async function saveBlockEdit(name) {
+    if (state.blockEdit === null) return fail('当前不在块编辑模式。', 'geo-block-edit-inactive')
+    if (state.busy) return fail('正在执行其它几何操作，请稍候。', 'geo-busy')
+    const payload = {}
+    if (typeof name === 'string' && name.trim() !== '') payload.name = name.trim()
+    return withBusy(async () => {
+      const result = await requestJson(GEO_ENDPOINTS.blockEditSave, { payload })
+      if (!result.ok) return result
+      const applied = applyDocument(result.payload, { select: null })
+      if (!applied.ok) return applied
+      return {
+        ok: true,
+        definitionId:
+          typeof result.payload.definitionId === 'string' ? result.payload.definitionId : '',
+        name: typeof result.payload.name === 'string' ? result.payload.name : '',
+        objectCount: Number.isInteger(result.payload.objectCount) ? result.payload.objectCount : 0,
+        document: state.document,
+        history: state.history,
+      }
+    })
+  }
+
+  /** 取消块编辑：`POST /api/geo/block/edit/cancel`，丢弃临时文档，不产生 undo。 */
+  async function cancelBlockEdit() {
+    if (state.blockEdit === null) return fail('当前不在块编辑模式。', 'geo-block-edit-inactive')
+    if (state.busy) return fail('正在执行其它几何操作，请稍候。', 'geo-busy')
+    return withBusy(async () => {
+      const result = await requestJson(GEO_ENDPOINTS.blockEditCancel)
+      if (!result.ok) return result
+      const applied = applyDocument(result.payload, { select: null })
+      if (!applied.ok) return applied
+      return { ok: true, document: state.document, history: state.history }
+    })
+  }
+
+  /**
    * 脚本事务（M8/P185）：`POST /api/geo/script`，`{actions}` 整段原子执行。
    *
    * 成功响应带 `ids`（本次新建对象）与 `results`（逐动作触及的 id）；文档与
@@ -1145,6 +1235,10 @@ export function createGeoSession(options = {}) {
     export3dm,
     // 块实例炸开（P237/B1；P241 UI 入口）。
     explodeBlock,
+    // 块定义编辑（P251/B3）：打开/保存/取消。
+    openBlockDefinition,
+    saveBlockEdit,
+    cancelBlockEdit,
     // 脚本事务 + AI 工具（M8/P185）。
     script,
     aiTools,

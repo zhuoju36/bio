@@ -95,10 +95,13 @@ export const GEO_CIRCLE_DIALOG_ID = 'bio-plugin-cad3d.geo.circle'
 export const GEO_ELLIPSE_DIALOG_ID = 'bio-plugin-cad3d.geo.ellipse'
 
 /** 注释四个对话框的稳定 id（P217；创建与编辑共用一个窗口）。 */
-/** 块（P241）：创建定义 / 插入实例 / 编辑实例变换。 */
+/** 块（P241）：创建定义 / 插入实例 / 编辑实例变换；P251：打开定义 / 改名 / 删除。 */
 export const GEO_BLOCK_CREATE_DIALOG_ID = 'bio-plugin-cad3d.block.create'
 export const GEO_BLOCK_INSERT_DIALOG_ID = 'bio-plugin-cad3d.block.insert'
 export const GEO_BLOCK_EDIT_DIALOG_ID = 'bio-plugin-cad3d.block.edit'
+export const GEO_BLOCK_OPEN_DIALOG_ID = 'bio-plugin-cad3d.block.open'
+export const GEO_BLOCK_RENAME_DIALOG_ID = 'bio-plugin-cad3d.block.rename'
+export const GEO_BLOCK_DELETE_DIALOG_ID = 'bio-plugin-cad3d.block.delete'
 
 export const GEO_ANNOTATION_DIALOG_IDS = Object.freeze({
   dimension: 'bio-plugin-cad3d.geo.annotation-dimension',
@@ -5648,6 +5651,186 @@ export function openBlockEditDialog(api, options = {}) {
     actionText: '变换块实例',
     submitText: '保存',
     busyText: '保存中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「编辑块定义」对话框：选定义 → 进入块编辑模式（P251/B3）。
+ *
+ * 定义行内「✎」直接带 id 进入；功能区命令没有选中定义时用这个选择框。
+ * 含嵌套实例的定义在服务端会被 422 拒绝，错误原文内联显示，不做前端猜测。
+ */
+export function openBlockDefinitionEditDialog(api, options = {}) {
+  if (typeof options.perform !== 'function') {
+    const message = '编辑块定义对话框缺少提交动作。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const definitions = Array.isArray(options.definitions) ? options.definitions : []
+  if (definitions.length === 0) {
+    const message = '文档里还没有块定义；先用「创建块…」建立一个。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const wanted = typeof options.initialDefinitionId === 'string' ? options.initialDefinitionId : ''
+  const initial = definitions.find((definition) => definition.id === wanted) ?? definitions[0]
+  const shell = openDialogShell(api, {
+    id: GEO_BLOCK_OPEN_DIALOG_ID,
+    title: '编辑块定义',
+    description: '打开定义后，内部几何会成为临时文档；保存写回定义（一条 undo），取消丢弃改动。',
+    dialogKind: 'block-open',
+    actionText: '编辑块定义',
+    hintText:
+      '嵌套定义只读：含嵌套实例的定义暂不支持在块编辑器中编辑，请先编辑内层或炸开嵌套实例。',
+    fields: [
+      {
+        key: 'definitionId',
+        label: '块定义',
+        param: 'definitionId',
+        control: 'select',
+        value: initial?.id,
+        options: definitions.map((definition) => ({
+          value: definition.id,
+          label: definition.label ?? `${definition.name}（${definition.id}）`,
+        })),
+      },
+    ],
+    submitText: '打开编辑',
+    busyText: '打开中…',
+    session: options.session,
+    requireMethod: 'openBlockDefinition',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+  wireForm(api, shell, {
+    fields: [{ key: 'definitionId', label: '块定义', parse: parseBlockSelect }],
+    validate: (values) => {
+      if (!definitions.some((definition) => definition.id === values.definitionId)) {
+        return { message: '请选择一个存在的块定义。', index: 0 }
+      }
+      return null
+    },
+    perform: (values) => options.perform(values.definitionId),
+    onSuccess: (result) => {
+      options.onSuccess?.(result)
+      const name = result?.blockEdit?.name ?? ''
+      api.notify?.(
+        `已进入块编辑${name === '' ? '' : `「${name}」`}；保存后所有实例随动（一条 undo）。`,
+        'info',
+      )
+    },
+    actionText: '编辑块定义',
+    submitText: '打开编辑',
+    busyText: '打开中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「重命名块定义」对话框：走既有 `update`（一条 undo），重名由服务端 422 拒绝。
+ */
+export function openBlockRenameDialog(api, options = {}) {
+  const session = options.session
+  const definition = options.definition
+  if (definition === null || typeof definition !== 'object') {
+    const message = '先选择一个块定义。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const shell = openDialogShell(api, {
+    id: GEO_BLOCK_RENAME_DIALOG_ID,
+    title: '重命名块定义',
+    description: `块定义 ${definition.id}：修改显示名称（不改变内部几何与实例）。`,
+    dialogKind: 'block-rename',
+    actionText: '重命名块定义',
+    hintText: `当前名称：${definition.name}。名称 1–64 字符、文档内不区分大小写唯一。`,
+    fields: [
+      { key: 'name', label: '块名', param: 'name', value: definition.name, inputMode: 'text' },
+    ],
+    submitText: '保存',
+    busyText: '保存中…',
+    session,
+    requireMethod: 'update',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'name',
+        label: '块名',
+        parse: (text) => (typeof text === 'string' ? text.trim() : ''),
+        hint: '1–64 字符',
+      },
+    ],
+    validate: (values) => {
+      if (!isValidBlockName(values.name)) {
+        return { message: '块名必须是 1–64 字符、非空且不含控制字符。', index: 0 }
+      }
+      return null
+    },
+    perform: (values) =>
+      values.name === definition.name
+        ? { ok: true, unchanged: true }
+        : options.perform(values.name),
+    onSuccess: (result) => {
+      if (result?.unchanged === true) {
+        api.notify?.('块名没有改动，未发送请求。', 'info')
+        return
+      }
+      options.onSuccess?.(result)
+      api.notify?.(`已重命名块定义 ${definition.id}。`, 'info')
+    },
+    actionText: '重命名块定义',
+    submitText: '保存',
+    busyText: '保存中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「删除块定义」确认框。
+ *
+ * 删除保护仍是服务端闸门：定义被实例/外层定义引用时返回 409 `geo-in-use`
+ * （带 referrers），对话框留开并显示原文，不提供“强制删除”这个绕过口。
+ */
+export function openBlockDeleteDialog(api, options = {}) {
+  const definition = options.definition
+  if (definition === null || typeof definition !== 'object') {
+    const message = '先选择一个块定义。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const instanceCount = Number.isFinite(options.instanceCount) ? options.instanceCount : 0
+  const shell = openDialogShell(api, {
+    id: GEO_BLOCK_DELETE_DIALOG_ID,
+    title: '删除块定义',
+    description: `删除块定义「${definition.name}」（${definition.id}）。`,
+    dialogKind: 'block-delete',
+    actionText: '删除块定义',
+    hintText:
+      instanceCount > 0
+        ? `该定义被 ${instanceCount} 个实例引用：服务端会拒绝删除并列出引用者。先炸开/删除实例后再删定义。`
+        : '定义没有被任何实例引用，可以删除；一次删除 = 一条 undo。',
+    fields: [],
+    submitText: '删除',
+    busyText: '删除中…',
+    session: options.session,
+    requireMethod: 'remove',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+  wireForm(api, shell, {
+    fields: [],
+    perform: () => options.perform(),
+    onSuccess: (result) => {
+      options.onSuccess?.(result)
+      api.notify?.(`已删除块定义 ${definition.id}（一条 undo）。`, 'info')
+    },
+    actionText: '删除块定义',
+    submitText: '删除',
+    busyText: '删除中…',
   })
   return { ok: true, opened: true }
 }
