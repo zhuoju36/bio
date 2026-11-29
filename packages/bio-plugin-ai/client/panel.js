@@ -374,7 +374,21 @@ export function createAssistantPanel(options = {}) {
       const chatLog = el('div', 'bio-ai-chat')
       const contextPane = el('aside', 'bio-ai-ctx')
       drawerBody.append(chatLog, contextPane)
-      drawer.append(drawerHead, queueBar, drawerBody)
+      /*
+       * AI 合规提示（P224）：固定在抽屉底部，**不随每一轮对话追加**。
+       *
+       * 为什么不是逐条系统消息：那会把提示混进对话记录，用户会误以为
+       * 是模型说的话，也会让"清空会话"之后提示消失。抽屉底部常驻一句，
+       * 打开抽屉即可看到，且不改变发送/提案流程。
+       */
+      const legalNote = el(
+        'div',
+        'bio-ai-legal-note',
+        'AI 输出可能错误，需人工复核；对话会发送给模型提供方。',
+      )
+      legalNote.dataset['role'] = 'ai-legal-note'
+      legalNote.setAttribute('role', 'note')
+      drawer.append(drawerHead, queueBar, drawerBody, legalNote)
 
       /* ────────────────────── 2.5 计划面板 ────────────────────── */
       //
