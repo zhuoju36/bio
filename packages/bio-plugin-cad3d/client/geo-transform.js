@@ -652,6 +652,59 @@ function extraPatchOf(object, op) {
     }
     case 'mesh':
       return meshTransformPatch(object, op)
+    case 'block-definition': {
+      return {
+        ok: false,
+        message: `块定义 ${object.id} 不占模型空间，不能移动/旋转/缩放；请变换它的实例。`,
+      }
+    }
+    case 'block-instance': {
+      // 块实例只存 insert/rotation/scale：移动改插入点；绕世界 Z 旋转把角度
+      // 加到 rotation；等比缩放同时放大 scale；插入点按“绕中心缩放”移动。
+      // 绕其它轴旋转/轴向非等比缩放会倾斜或剪切整块，文档层没有对应字段，
+      // 整批拒绝并给出可操作原因（而不是看起来动了、实际形状是错的）。
+      const insert = isVec3(object.insert) ? object.insert : [0, 0, 0]
+      const patch = {}
+      if (op.kind === 'move') {
+        const moved = transformPoint(insert, op)
+        if (moved === null) return { ok: false, message: `块实例 ${object.id} 的插入点无法移动。` }
+        patch.insert = moved
+        return { ok: true, patch }
+      }
+      if (op.kind === 'rotate') {
+        const axis = isVec3(op.axis) ? op.axis : [0, 0, 1]
+        const isZ =
+          Math.abs(axis[0]) < 1e-9 &&
+          Math.abs(axis[1]) < 1e-9 &&
+          Math.abs(Math.abs(axis[2]) - 1) < 1e-9
+        if (!isZ) {
+          return {
+            ok: false,
+            message: `块实例 ${object.id} 只支持绕世界 Z 轴旋转：其它轴会把块倾斜，文档层没有三维姿态字段。`,
+          }
+        }
+        const moved = transformPoint(insert, op)
+        if (moved === null) return { ok: false, message: `块实例 ${object.id} 的插入点无法旋转。` }
+        patch.insert = moved
+        patch.rotation = (Number.isFinite(object.rotation) ? object.rotation : 0) + op.angle
+        return { ok: true, patch }
+      }
+      if (op.kind === 'scale') {
+        if (isVec3(op.axis)) {
+          return {
+            ok: false,
+            message: `块实例 ${object.id} 只支持等比缩放：局部三轴缩放字段无法表达“绕某个轴单独缩放”后的剪切。`,
+          }
+        }
+        const moved = transformPoint(insert, op)
+        if (moved === null) return { ok: false, message: `块实例 ${object.id} 的插入点无法缩放。` }
+        const scale = isVec3(object.scale) ? object.scale : [1, 1, 1]
+        patch.insert = moved
+        patch.scale = [scale[0] * op.factor, scale[1] * op.factor, scale[2] * op.factor]
+        return { ok: true, patch }
+      }
+      return { ok: true, patch: null }
+    }
     default:
       return { ok: true, patch: null }
   }
