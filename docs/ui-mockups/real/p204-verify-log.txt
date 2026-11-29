@@ -1,6 +1,6 @@
 # P204 真实模型端到端验收（DeepSeek → cad.create_line → 读回填）
 
-- 服务：http://127.0.0.1:5269/
+- 服务：http://127.0.0.1:5199/
 - 断言：13/13 PASS；FAIL 0
 PASS AI 已配置 Key
 PASS provider=deepseek
