@@ -1,5 +1,5 @@
 # P238 按曲线创建曲面真机验收日志
-时间：2026-11-29T17:54:35.402Z
+时间：2026-11-29T21:28:30.209Z
 端口：5292（BIO_PROFILE=arch-scheme）
 结果：PASS（91 / 91）
 
@@ -12,7 +12,7 @@ PASS circle 使用 cv- 前缀：cv-3
 PASS 文档仍是 v4（未改 schema）：4
 PASS 只有显式创建的点对象（曲线不生成 point）
 PASS 页面加载并同步 14 个夹具对象
-PASS 曲面页有「创建」组：5
+PASS 曲面页有「创建」组：6
 PASS 曲面页显示 6 条新创建命令
 PASS 旧点选建面命令保留在功能区（兼容）
 PASS 新命令排在旧点选命令之前（主入口）：["cad3d.surface.planar","cad3d.surface.extrude","cad3d.surface.revolve","cad3d.surface.loft","cad3d.surface.sweep","cad3d.surface.patch","cad3d.geo.surface","cad3d.geo.extrude-surface","cad3d.geo.revolve-surface","cad3d.geo.loft-surface","cad3d.geo.sweep-surface","cad3d.geo.patch-surface","cad3d.surface.sew","cad3d.surface.trim","cad3d.surface.join","cad3d.surface.trim-curve","cad3d.surface.untrim"]
