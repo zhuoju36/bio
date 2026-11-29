@@ -1,0 +1,76 @@
+--- a/libfive/include/libfive/render/brep/brep.hpp
++++ b/libfive/include/libfive/render/brep/brep.hpp
+@@ -69,34 +69,42 @@
+         verts.resize(num_verts);
+         branes.resize(num_branes);
+ 
++        auto merge_range = [this, &children](unsigned i, unsigned stride) {
++            for (unsigned j=i; j < children.size(); j += stride) {
++                const auto& c = children[j];
++
++                // Unpack vertices, which all have unique indexes into
++                // our collecting vertex array.
++                for (unsigned k=0; k < c.indices.size(); ++k) {
++                    verts.at(c.indices.at(k)) = c.verts.at(k);
++                }
++
++                // Figure out where to position the branes in the
++                // collecting branes array, using a simple offset
++                // from the start.
++                size_t offset = 0;
++                for (unsigned k=0; k < j; ++k) {
++                    offset += children[k].branes.size();
++                }
++
++                // Then save all of the branes
++                for (unsigned k=0; k < c.branes.size(); ++k) {
++                    branes[offset + k] = c.branes[k];
++                }
++            }
++        };
++
++#ifdef LIBFIVE_SINGLE_THREADED
++        // No pthreads in this build: merge on the calling thread.
++        merge_range(0, 1);
++#else
+         std::vector<std::future<void>> futures;
+         futures.resize(workers);
+ 
+         for (unsigned i=0; i < workers; ++i) {
+             futures[i] = std::async(std::launch::async,
+-                [i, workers, this, &children]() {
+-                    for (unsigned j=i; j < children.size(); j += workers) {
+-                        const auto& c = children[j];
+-
+-                        // Unpack vertices, which all have unique indexes into
+-                        // our collecting vertex array.
+-                        for (unsigned k=0; k < c.indices.size(); ++k) {
+-                            verts.at(c.indices.at(k)) = c.verts.at(k);
+-                        }
+-
+-                        // Figure out where to position the branes in the
+-                        // collecting branes array, using a simple offset
+-                        // from the start.
+-                        size_t offset = 0;
+-                        for (unsigned k=0; k < j; ++k) {
+-                            offset += children[k].branes.size();
+-                        }
+-
+-                        // Then save all of the branes
+-                        for (unsigned k=0; k < c.branes.size(); ++k) {
+-                            branes[offset + k] = c.branes[k];
+-                        }
+-                    }
++                [i, workers, &merge_range]() {
++                    merge_range(i, workers);
+                 }
+             );
+         }
+@@ -104,6 +112,7 @@
+         for (auto& f : futures) {
+             f.wait();
+         }
++#endif
+     }
+ };
+ 

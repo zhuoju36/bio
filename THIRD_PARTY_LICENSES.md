@@ -10,13 +10,17 @@
 
 ## 0. 先明确"分发"的边界
 
-本仓库**不包含**任何第三方源码或二进制：
+本仓库只入库**一份**第三方二进制：`packages/bio-sdf/vendor/libfive/dist/`
+下的预编译 wasm 与 Emscripten glue（P226）。它入库是因为消费方不应被要求装
+emsdk；代价是 libfive/Eigen 的 MPL-2.0、Boost 的 BSL-1.0 与 Emscripten 的
+MIT/UIUC 义务随包生效，见 §1 与 §8。除此之外：
 
-- 第三方组件都装在 `node_modules/`（不入库，见 `.gitignore`）；
-- 仓库里没有任何 `.wasm` 文件（`git ls-files` 可验证），OCCT 的 65.8 MB wasm
-  只在 `node_modules/opencascade.js/dist/`；
-- 因此**只是克隆、构建、自己用**，不触发任何再分发义务（MIT/Apache/LGPL 的
-  随附义务都针对"向他人提供副本"）。
+- 其余第三方组件都装在 `node_modules/`（不入库，见 `.gitignore`）；
+- 除 `bio-sdf/vendor/libfive/dist/` 外，仓库里没有 `.wasm` 文件
+  （`git ls-files` 可验证），OCCT 的 65.8 MB wasm 只在
+  `node_modules/opencascade.js/dist/`；
+- 因此除 bio-sdf 的 vendor wasm 外，**只是克隆、构建、自己用**不触发再分发
+  义务（MIT/Apache/LGPL 的随附义务都针对"向他人提供副本"）。
 
 一旦你**把产物交给别人**（打包 `examples/bio-demo-web` 的静态产物、做交付镜像、
 发布 npm 包、把 wasm 复制进自己的发布目录），下表"分发注意"一列就生效。
@@ -37,6 +41,10 @@
 | [`three`](https://github.com/mrdoob/three.js) | 0.187.0 | **MIT** | `examples/bio-demo-web`（三维视口） | npm 依赖，打进前端 bundle | 保留 LICENSE 与版权行（bundle 里通常被 minify 掉，需要在产物中单独放一份许可声明） |
 | [`manifold-3d`](https://github.com/elalish/manifold) | 3.5.5 | **Apache-2.0** | `bio-mesh-manifold`（wasm 网格布尔 / 测量） | npm 依赖 + 运行时加载 wasm | 随附 Apache-2.0 全文；标明修改（本仓库不改其源码）；见 §5 |
 | [`meshoptimizer`](https://github.com/zeux/meshoptimizer) | 1.3.0 | **MIT** | `bio-mesh-manifold`（减面） | npm 依赖 + wasm | 保留 LICENSE.md |
+| [`libfive`](https://github.com/libfive/libfive) | `918387a9220dbac2f7ab32fb35e274c6794439cf` | **MPL-2.0** | `bio-sdf`（f-rep + Dual Contouring 内核） | **预编译 wasm 入库随包分发**（`packages/bio-sdf/vendor/libfive/`） | 随附 MPL 全文（`LICENSE-libfive`）、5 个单线程补丁、源码获取与重建说明；见 §8 |
+| [`Eigen`](https://gitlab.com/libeigen/eigen) | 3.4.0 | **MPL-2.0** | libfive 的 header-only 依赖，编进 `bio-sdf` 的 wasm | 同上（无独立文件） | 同 libfive；`LICENSE-libfive` 已覆盖 MPL 全文 |
+| [`Boost`](https://www.boost.org) | 1.74.0（headers） | **BSL-1.0** | libfive 的 header-only 依赖（`-idirafter`） | 编进 wasm | 保留版权与 BSL-1.0 全文：`packages/bio-sdf/vendor/libfive/LICENSE-boost` |
+| [`Emscripten runtime`](https://github.com/emscripten-core/emscripten) | 4.0.14 | **MIT/UIUC** | wasm runtime + ESM glue | 编进 wasm / 随包 `.mjs` | 保留版权与 MIT 全文：`packages/bio-sdf/vendor/libfive/LICENSE-emscripten` |
 | [`rhino3dm`](https://github.com/mcneel/rhino3dm) | 8.35.0 | **MIT** | `bio-3dm`（3dm 读写） | npm 依赖 + wasm | 保留 LICENSE；注意它是 McNeel 的商标，见 §7 |
 | [`opencascade.js`](https://github.com/donalffons/opencascade.js)（内含 **OCCT** V7_4_0p1） | 1.1.1 | **LGPL-2.1-only**（上游 OCCT 为 LGPL-2.1 + 附例外条款） | `examples/bio-demo-web`（三维实体内核，`/api/solid/*`） | npm 依赖；运行时从 `dist/` 读取 `opencascade.wasm.js`（330 KB）+ `opencascade.wasm.wasm`（65.8 MB） | **最需要留意的一项**，见 §4 |
 
@@ -68,13 +76,12 @@
 
 ## 3. 计划中、**尚未接入**的组件
 
-| 组件 | 许可证 | 状态 | 接入时必须做的事 |
-|---|---|---|---|
-| [`libfive`](https://github.com/libfive/libfive) | **MPL-2.0** | 架构讨论中的几何内核候选，**零代码、零依赖引用**（`grep -r libfive` 无命中） | ① 加入 §1 表并写清版本；② 履行 MPL-2.0 的**文件级** copyleft（见 §8）；③ 在 `NOTICE` 与 `README` 的许可段说明；④ 若以 wasm 形式引入，评估 wasm 产物与"源文件"的对应关系（MPL 要求 Cover+Modifications 以源码形式提供） |
+当前为空。libfive 已于 P226 接入并移入 §1/§8；旧清单里"libfive 是候选、
+零依赖引用"的说法已过期。
 
-在它真正进入 `package.json` 之前，不要在 `NOTICE` 里暗示它是已使用的组件
-——旧清单的把戏（列一堆没接入的东西显得"考虑周全"）会让下游做无谓的许可
-排查，也会在真正审计时失去可信度。
+保留本节是给后续接入新组件留位置。新组件真正进入 `package.json` 之前，
+不要在 `NOTICE` 里暗示它已使用——旧清单的把戏（列一堆没接入的东西显得
+"考虑周全"）会让下游做无谓的许可排查，也会在真正审计时失去可信度。
 
 ---
 
@@ -164,20 +171,34 @@ relink 机制。
 
 ---
 
-## 8. MPL-2.0 要点（为 libfive 预备，当前未触发）
+## 8. MPL-2.0 义务：libfive / Eigen（P226 已触发）
 
-MPL-2.0 是**文件级** copyleft，比 LGPL 简单也不比 MIT 松：
+`bio-sdf` 随包分发的 `libfive_sdf.wasm` 静态链接了 libfive（5 个单线程补丁后的
+源码）与 Eigen，两者都是 MPL-2.0。MPL 是**文件级** copyleft，不是 LGPL 那种
+链接传染，也不比 MIT 松：
 
-- 修改过的 MPL 文件（"Covered Software"）必须以 MPL-2.0 提供源码；
-- 更大的作品（larger work）可以整体按其他许可分发，但 MPL 文件必须保持可替换、
-  且接收方要能拿到那些文件的源码；
-- 分发时必须告知接收方如何获取源码（"Source Code Form"）；
-- 专利授权与专利报复条款与 Apache-2.0 类似。
+| 义务 | 本仓库的做法 | 位置 |
+|---|---|---|
+| 随附 MPL-2.0 全文 | 逐字全文随包 | `packages/bio-sdf/vendor/libfive/LICENSE-libfive` |
+| 标明对 libfive 的修改 | 5 个补丁原文件 + 说明与 SHA-256 | `packages/bio-sdf/vendor/libfive/patches/`、`SOURCE_OFFER.md` §3 |
+| 提供 Source Code Form 获取方式 | commit URL + 补丁 + 完整重建脚本 | `packages/bio-sdf/vendor/libfive/SOURCE_OFFER.md` |
+| 不追加限制 | libfive/Eigen 保持 MPL-2.0；bio 的 TS/wrapper 按 MIT OR Apache-2.0 | `packages/bio-sdf/README.md`、`NOTICE` |
+| 更大作品可整体分发 | wasm 与 bio 代码作为 larger work；MPL 文件仍可替换/重建 | `SOURCE_OFFER.md` §7 |
 
-对本仓库的含义：**如果只是 import 未修改的 libfive wasm，义务很轻**（保留许可、
-提供源码获取方式）；一旦 patch 它的某个源文件，那个文件就必须按 MPL 公开。
+要点：
 
----
+- **修改过的 MPL 文件必须按 MPL 提供源码**。本仓库 patch 了 libfive 的
+  `worker_pool.inl` / `dual.hpp` / `brep.hpp` / `object_pool.inl` /
+  `simplex_tree.inl`，所以这 5 个文件的修改版以补丁形式随包公开，任何人可对
+  上游 commit 打补丁得到同一棵树。
+- **wasm 与源码的对应关系**：`wasm-manifest.json` 记录 wasm 的 SHA-256 与体积；
+  `sources.txt` 是 69 个 `.cpp` 的完整清单；`wrapper.cpp` 是 embind 绑定层。
+  三者 + 固定版本工具链足以重建同一产物。
+- **不要删除** `LICENSE-libfive`、`patches/`、`SOURCE_OFFER.md`。发布 npm 包时
+  它们是 `files` 的一部分（`vendor` 目录）。
+- Boost（BSL-1.0）与 Emscripten runtime（MIT/UIUC）不是 copyleft，但分发时
+  同样要保留版权与许可声明：见 `LICENSE-boost` / `LICENSE-emscripten`。
+- **没有链接** Guile（GPL）、Python、libpng、Qt，避免额外许可复杂度。
 
 ## 9. 维护方式（升级依赖时照做）
 
@@ -187,4 +208,7 @@ MPL-2.0 是**文件级** copyleft，比 LGPL 简单也不比 MIT 松：
 3. 改本节 §1/§2/§3 的表与根 [`NOTICE`](NOTICE) 的清单（两处必须一致）；
 4. 新依赖若是 copyleft（LGPL/MPL/GPL/EPL…），先补专章再合入——不要先合再补；
 5. `node scripts/check-legal.mjs` 只校验**根许可口径与文档存在性**，不校验
-   第三方版本，所以这一步只能靠人（脚本的局限已写在脚本头注释里）。
+   第三方版本，所以这一步只能靠人（脚本的局限已写在脚本头注释里）；
+6. 改动 `bio-sdf/vendor/libfive` 的 wasm、补丁或构建 flags 时，同步更新
+   `wasm-manifest.json`、`SOURCE_OFFER.md` 与 `WRAPPER_VERSION`（缓存键），并
+   跑 `pnpm --filter @zhuoju36/bio-sdf run check:wasm`。
