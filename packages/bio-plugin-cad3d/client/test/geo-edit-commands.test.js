@@ -81,6 +81,14 @@ function makeCommands(state, overrides = {}) {
         calls.push('toggleSnap')
         return { ok: true, enabled: false }
       },
+      snapSettings: () => {
+        calls.push('snapSettings')
+        return { ok: true, opened: true }
+      },
+      snapOneShot: () => {
+        calls.push('snapOneShot')
+        return { ok: true, oneShot: true }
+      },
       cycleGridSize: () => {
         calls.push('cycleGridSize')
         return { ok: true, gridSize: 0.1 }
@@ -106,7 +114,7 @@ function commandOf(commands, id) {
   return command
 }
 
-test('命令清单：编辑 7 条 + 捕捉 2 条 + 视图 4 条，分组与顺序稳定', () => {
+test('命令清单：编辑 7 条 + 捕捉 4 条 + 视图 4 条，分组与顺序稳定', () => {
   const { commands } = makeCommands(makeState())
   assert.deepEqual(
     commands.map((command) => command.id),
@@ -119,6 +127,8 @@ test('命令清单：编辑 7 条 + 捕捉 2 条 + 视图 4 条，分组与顺�
       'cad3d.edit.scale',
       'cad3d.edit.copy',
       'cad3d.snap.toggle',
+      'cad3d.snap.settings',
+      'cad3d.snap.oneshot',
       'cad3d.snap.grid',
       'cad3d.view.zoom-extents',
       'cad3d.view.top',
@@ -134,7 +144,7 @@ test('命令清单：编辑 7 条 + 捕捉 2 条 + 视图 4 条，分组与顺�
   }
   assert.deepEqual(
     commands.map((command) => command.order),
-    [500, 510, 520, 530, 540, 550, 560, 570, 575, 600, 610, 620, 630],
+    [500, 510, 520, 530, 540, 550, 560, 570, 572, 574, 575, 600, 610, 620, 630],
   )
   assert.deepEqual(
     commands.filter((command) => command.group === 'cad3d-view').map((command) => command.id),
@@ -154,6 +164,10 @@ test('捕捉/视图命令：开关动作被调用、视口未挂载时视图命�
   await toggle.run()
   await grid.run()
   assert.ok(calls.includes('toggleSnap') && calls.includes('cycleGridSize'))
+  // P197：设置对话框与单次捕捉命令各自调用注入的动作。
+  await commandOf(commands, 'cad3d.snap.settings').run()
+  await commandOf(commands, 'cad3d.snap.oneshot').run()
+  assert.ok(calls.includes('snapSettings') && calls.includes('snapOneShot'))
 
   // 视口未挂载：四条视图命令都禁用，并说明原因。
   const noView = makeCommands(state, { view: null })
