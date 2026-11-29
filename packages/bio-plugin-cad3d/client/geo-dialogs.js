@@ -31,6 +31,14 @@ import {
 import { cplaneDetailText } from './geo-cplane.js'
 import { isValidCPlaneName } from './geo-cplane-store.js'
 import {
+  NURBS_DEFAULT_DEGREE,
+  clampedUniformKnots,
+  nurbsDegreeLimit,
+  nurbsWeightsOf,
+  parseNurbsWeight,
+  weightsWithEdit,
+} from './geo-nurbs.js'
+import {
   GEO_FILTER_TYPES,
   filterIds,
   filterTypeLabel,
@@ -77,6 +85,12 @@ export const GEO_CURVE_TRIM_DIALOG_ID = 'bio-plugin-cad3d.geo.curve-trim'
 
 /** 分割曲线对话框稳定 id（P174）。 */
 export const GEO_CURVE_SPLIT_DIALOG_ID = 'bio-plugin-cad3d.geo.curve-split'
+
+/** 创建 NURBS 控制点曲线对话框稳定 id（阶段 B）。 */
+export const GEO_NURBS_DIALOG_ID = 'bio-plugin-cad3d.geo.nurbs'
+
+/** 编辑 NURBS 权重对话框稳定 id（阶段 B）。 */
+export const GEO_NURBS_WEIGHT_DIALOG_ID = 'bio-plugin-cad3d.geo.nurbs-weight'
 
 /** 拉伸曲面对话框稳定 id（P172/M3）。 */
 export const GEO_EXTRUDE_SURFACE_DIALOG_ID = 'bio-plugin-cad3d.geo.extrude-surface'
@@ -845,6 +859,198 @@ export function openEllipseDialog(api, options = {}) {
     busyText: '创建中…',
   })
   return { ok: true, opened: true }
+}
+
+/* ─────────────────────── NURBS 曲线对话框（阶段 B） ─────────────────────── */
+
+/**
+ * 打开「创建 NURBS 控制点曲线」对话框（极点已在命令层拾取）。
+ *
+ * 节点是**推导值**：用户只填次数，knots/mults 按 clamped uniform 生成，避免
+ * 让人手填一组不满足 `sum(mults)=poles+degree+1` 的数字。周期选项保留在
+ * 表单里（文档/内核都支持），但本阶段只接开放曲线，勾选会在发请求前内联报错。
+ *
+ * @param {object} api
+ * @param {{ session: object, pointIds: string[] }} options
+ */
+export function openNurbsDialog(api, options = {}) {
+  const pointIds = Array.isArray(options.pointIds)
+    ? options.pointIds.filter((id) => typeof id === 'string' && id !== '')
+    : []
+  if (pointIds.length < 2) {
+    const message = '创建 NURBS 曲线至少需要 2 个点对象。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const limit = nurbsDegreeLimit(pointIds.length)
+  const defaultDegree = Math.min(NURBS_DEFAULT_DEGREE, limit)
+  const shell = openDialogShell(api, {
+    id: GEO_NURBS_DIALOG_ID,
+    title: '创建 NURBS 曲线',
+    description: `极点：${pointIds.join('、')}（${pointIds.length} 个），次数 1..${limit}。`,
+    dialogKind: 'nurbs',
+    actionText: '创建 NURBS 曲线',
+    hintText:
+      `极点：${pointIds.join('、')}；次数范围 1..${limit}（默认 ${defaultDegree}）。` +
+      'knots/mults 自动按 clamped uniform 生成；本阶段只支持开放曲线。',
+    fields: [
+      { key: 'degree', label: `次数（1..${limit}）`, param: 'degree', value: String(defaultDegree) },
+      { key: 'periodic', label: '周期闭合（暂不支持）', param: 'periodic', control: 'checkbox', value: false },
+    ],
+    submitText: '创建',
+    busyText: '创建中…',
+    session: options.session,
+    requireMethod: 'create',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'degree',
+        label: '次数',
+        parse: (text) => {
+          const value = parseCoordinate(text)
+          return value !== undefined && Number.isInteger(value) ? value : undefined
+        },
+        hint: `1..${limit} 的整数`,
+      },
+      { key: 'periodic', label: '周期闭合', parse: (value) => value === true },
+    ],
+    validate: (values) => {
+      if (!(values.degree >= 1 && values.degree <= limit)) {
+        return { message: `次数必须在 1..${limit}（极点 ${pointIds.length} 个）。`, index: 0 }
+      }
+      if (values.periodic === true) {
+        return {
+          message: '本阶段只支持开放 NURBS 曲线；周期闭合需要闭合节点与权重编辑，暂不提供。',
+          index: 1,
+        }
+      }
+      return null
+    },
+    perform: (values) => {
+      const knots = clampedUniformKnots(values.degree, pointIds.length)
+      if (knots === null) {
+        return Promise.resolve({
+          ok: false,
+          message: `无法为次数 ${values.degree}、极点 ${pointIds.length} 生成 clamped 节点。`,
+        })
+      }
+      return options.session.create({
+        kind: 'nurbs-curve',
+        degree: values.degree,
+        controlPoints: [...pointIds],
+        knots: knots.knots,
+        multiplicities: knots.multiplicities,
+        periodic: false,
+      })
+    },
+    onSuccess: (result) => {
+      const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
+      api.notify?.(`已创建 NURBS 曲线${created}。`, 'info')
+    },
+    actionText: '创建 NURBS 曲线',
+    submitText: '创建',
+    busyText: '创建中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「编辑权重」对话框：恰一条 NURBS + 一个极点，把该极点权重改成 >0 的值。
+ *
+ * 非有理曲线先补成全 1 权重再改目标项（提交后文档带 weights；全 1 在 OCCT 里
+ * 仍按非有理处理，是正确的数学语义）。一次提交 = 服务端一条 undo。
+ *
+ * @param {object} api
+ * @param {{ session: object, objectId: string, pointIndex: number }} options
+ */
+export function openNurbsWeightDialog(api, options = {}) {
+  const objectId = typeof options.objectId === 'string' ? options.objectId : ''
+  const pointIndex = Number.isInteger(options.pointIndex) ? options.pointIndex : -1
+  const document = options.session?.getState?.()?.document ?? null
+  const object = findObjectInDocument(document, objectId)
+  if (object === null || object.kind !== 'nurbs-curve') {
+    const message = `权重编辑需要一条 NURBS 曲线（当前 ${objectId === '' ? '未选择' : objectId}）。`
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const poleCount = Array.isArray(object.controlPoints) ? object.controlPoints.length : 0
+  if (pointIndex < 0 || pointIndex >= poleCount) {
+    const message = `权重编辑需要指定一个极点（0..${Math.max(poleCount - 1, 0)}）。`
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const weights = nurbsWeightsOf(object, poleCount)
+  const currentWeight = weights?.[pointIndex] ?? 1
+  const poleId = object.controlPoints[pointIndex]
+  const shell = openDialogShell(api, {
+    id: GEO_NURBS_WEIGHT_DIALOG_ID,
+    title: '编辑 NURBS 权重',
+    description:
+      `曲线 ${objectId} 的第 ${pointIndex + 1} 个极点 ${poleId}，当前权重 ` +
+      `${formatPlainNumber(currentWeight)}（${weights === undefined ? '非有理' : '有理'}）。`,
+    dialogKind: 'nurbs-weight',
+    actionText: '编辑权重',
+    hintText:
+      `曲线 ${objectId} · 极点 ${pointIndex + 1}/${poleCount}（${poleId}）；` +
+      `权重必须 > 0。${weights === undefined ? '非有理曲线提交后转为有理（其余权重补 1）。' : ''}`,
+    fields: [
+      {
+        key: 'weight',
+        label: '权重（> 0）',
+        param: 'weight',
+        value: formatPlainNumber(currentWeight),
+      },
+    ],
+    submitText: '应用',
+    busyText: '应用中…',
+    session: options.session,
+    requireMethod: 'update',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      { key: 'weight', label: '权重', parse: parseNurbsWeight, hint: '大于 0 的有限数' },
+    ],
+    perform: (values) => {
+      const state = options.session?.getState?.() ?? {}
+      const current = findObjectInDocument(state.document, objectId)
+      if (current === null || current.kind !== 'nurbs-curve') {
+        return Promise.resolve({ ok: false, message: `NURBS 曲线 ${objectId} 已不存在。` })
+      }
+      const next = weightsWithEdit(current, pointIndex, values.weight)
+      if (next === null) {
+        return Promise.resolve({ ok: false, message: '权重或极点序号无效；未写入文档。' })
+      }
+      return options.session.update(objectId, { weights: next })
+    },
+    onSuccess: (result) => {
+      const saved = findObjectInDocument(result?.document, objectId)
+      const savedWeights =
+        saved === null ? undefined : nurbsWeightsOf(saved, saved.controlPoints?.length ?? 0)
+      api.notify?.(
+        `已更新 ${objectId} 第 ${pointIndex + 1} 个极点的权重为 ` +
+          `${formatPlainNumber(savedWeights?.[pointIndex] ?? currentWeight)}。`,
+        'info',
+      )
+    },
+    actionText: '编辑权重',
+    submitText: '应用',
+    busyText: '应用中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/** 在文档里按 id 找对象；缺文档/坏数组时返回 null（对话框不抛异常）。 */
+function findObjectInDocument(document, objectId) {
+  if (document === null || typeof document !== 'object') return null
+  if (!Array.isArray(document.objects)) return null
+  return document.objects.find((object) => object?.id === objectId && object !== null) ?? null
 }
 
 /* ─────────────────────── 曲线编辑对话框（P174/M2b） ─────────────────────── */

@@ -17,6 +17,8 @@
  * `packages/bio-geo/src/query.ts` 逐行对齐；M2b 内核接入后这里仍是快速路径。
  */
 
+import { nurbsPolylineLength, nurbsWeightsOf, sampleNurbsPoints } from './geo-nurbs.js'
+
 /** 对象类型 → 中文名（面板、错误信息、拾取提示共用）。 */
 export const GEO_KIND_LABELS = Object.freeze({
   point: '点',
@@ -26,6 +28,7 @@ export const GEO_KIND_LABELS = Object.freeze({
   arc: '弧',
   ellipse: '椭圆',
   spline: '样条',
+  'nurbs-curve': 'NURBS 曲线',
   'trimmed-curve': '修剪曲线',
   'offset-curve': '偏移曲线',
   'planar-surface': '矩形面',
@@ -48,6 +51,7 @@ export const GEO_CURVE_KINDS = Object.freeze([
   'arc',
   'ellipse',
   'spline',
+  'nurbs-curve',
   'trimmed-curve',
   'offset-curve',
 ])
@@ -62,6 +66,7 @@ export const GEO_KERNEL_CURVE_KINDS = Object.freeze([
   'arc',
   'ellipse',
   'spline',
+  'nurbs-curve',
   'trimmed-curve',
   'offset-curve',
 ])
@@ -91,6 +96,7 @@ export const GEO_PICK_PRIORITY = Object.freeze({
   arc: 1,
   ellipse: 1,
   spline: 1,
+  'nurbs-curve': 1,
   'trimmed-curve': 1,
   'offset-curve': 1,
   'planar-surface': 2,
@@ -104,7 +110,7 @@ export const GEO_PICK_PRIORITY = Object.freeze({
   mesh: 3,
 })
 
-/** 面板分组：点 / 曲线（八种）/ 面（六种曲面）/ 网格（三角网格）。 */
+/** 面板分组：点 / 曲线（九种）/ 面（六种曲面）/ 网格（三角网格）。 */
 export const GEO_GROUPS = Object.freeze([
   { key: 'points', title: '点', kinds: ['point'] },
   { key: 'curves', title: '曲线', kinds: [...GEO_CURVE_KINDS] },
@@ -730,6 +736,22 @@ function splineFitPointsOf(document, def) {
   return points
 }
 
+/**
+ * NURBS 极点：`controlPoints` 是点引用，解析失败（缺引用/坏坐标）时 undefined。
+ *
+ * 与样条拟合点同一规则：坏文档只让这一条曲线不画，不能让整片视口空白。
+ */
+function nurbsPolesOf(document, def) {
+  if (!Array.isArray(def.controlPoints)) return undefined
+  const poles = []
+  for (const ref of def.controlPoints) {
+    const point = resolvePoint(document, ref)
+    if (point === undefined) return undefined
+    poles.push(point)
+  }
+  return poles
+}
+
 function sampleSplinePoints(document, def) {
   const fits = splineFitPointsOf(document, def)
   if (fits === undefined || fits.length < 2) return []
@@ -1097,6 +1119,23 @@ function sampleCurveObjectAt(document, def, maxSegments, depth) {
       if (points.length === 0) return empty
       return { points, closed: def.closed === true }
     }
+    case 'nurbs-curve': {
+      // 极点仍是点引用：拖动底层 pt 对象后这里重新解析，曲线随动。
+      const poles = nurbsPolesOf(document, def)
+      if (poles === undefined) return empty
+      const weights = nurbsWeightsOf(def, poles.length)
+      return sampleNurbsPoints(
+        {
+          degree: def.degree,
+          poles,
+          ...(weights === undefined ? {} : { weights }),
+          knots: def.knots,
+          multiplicities: def.multiplicities,
+          periodic: def.periodic === true,
+        },
+        maxSegments,
+      )
+    }
     case 'trimmed-curve': {
       const source = findObject(document, def.source)
       if (source === undefined) return empty
@@ -1171,6 +1210,12 @@ export function curveLengthObject(document, def) {
       const sampled = sampleCurveObject(document, def)
       if (sampled.points.length < 2) return undefined
       return polylineLength(sampled.points, false)
+    }
+    case 'nurbs-curve': {
+      // 显示/面板用采样折线近似；精确长度以内核 createGeoNurbsCurve 返回的 B-Rep 为准。
+      const sampled = sampleCurveObject(document, def)
+      if (sampled.points.length < 2) return undefined
+      return nurbsPolylineLength(sampled.points)
     }
     case 'trimmed-curve':
     case 'offset-curve': {
@@ -1853,6 +1898,8 @@ function averageOf(points) {
  *  - arc：`start` / `through` / `end` / `radius` / `sweep`（弧度）/ `length`；
  *  - ellipse：`center` / `majorRadius` / `minorRadius` / `rotation`（弧度）/ `length`；
  *  - spline：`fitPoints` / `fitPointCount` / `closed` / `length`；
+ *  - nurbs-curve：`poles` / `poleCount` / `degree` / `periodic` / `rational` /
+ *    `weights`（非有理时缺省）/ `length`（采样近似）；
  *  - trimmed-curve：`source` / `start` / `end` / `length`（近似）；
  *  - offset-curve：`source` / `distance` / `length`（近似）。
  *
@@ -1951,6 +1998,23 @@ export function describeObject(document, id, extras = {}) {
     summary.fitPoints = fitPoints
     summary.fitPointCount = Array.isArray(object.fitPoints) ? object.fitPoints.length : 0
     summary.closed = object.closed === true
+    summary.length = curveLengthObject(document, object)
+    return summary
+  }
+  if (object.kind === 'nurbs-curve') {
+    const poleCount = Array.isArray(object.controlPoints) ? object.controlPoints.length : 0
+    const poles = nurbsPolesOf(document, object) ?? []
+    // 极点坐标只读摘要：面板显示数量，调试/验收需要时能拿到点的实际位置。
+    summary.poles = poles
+    summary.poleCount = poleCount
+    if (Number.isInteger(object.degree)) summary.degree = object.degree
+    summary.periodic = object.periodic === true
+    const weights = nurbsWeightsOf(object, poleCount)
+    summary.rational = weights !== undefined
+    if (weights !== undefined) summary.weights = weights
+    summary.controlPointGroups = [
+      { label: '极点', pointCount: poleCount, readOnly: false, kind: 'curve' },
+    ]
     summary.length = curveLengthObject(document, object)
     return summary
   }

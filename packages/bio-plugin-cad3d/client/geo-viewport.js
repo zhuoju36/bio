@@ -87,6 +87,7 @@ const SAMPLED_CURVE_KINDS = Object.freeze([
   'arc',
   'ellipse',
   'spline',
+  'nurbs-curve',
   'trimmed-curve',
   'offset-curve',
 ])
@@ -298,6 +299,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
    */
   let controlPointMode = options.controlPoints?.get?.()?.enabled === true
   let controlPointTexture = null
+  /** 本次重建实际画出的曲线（调试/验收读；证明样式开关没有漏掉某个 kind）。 */
+  let curveRenderInfo = { count: 0, ids: [], kinds: [] }
   let controlPointRenderInfo = {
     enabled: controlPointMode,
     objectIds: [],
@@ -1238,6 +1241,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       snapDocument = null
       snapCandidateList = []
       snapReferencePoint = null
+      curveRenderInfo = { count: 0, ids: [], kinds: [] }
       controlPointRenderInfo = {
         enabled: controlPointMode,
         objectIds: [],
@@ -1252,6 +1256,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       return
     }
     const data = buildDrawData(document)
+    curveRenderInfo = { count: 0, ids: [], kinds: [] }
     // 捕捉候选随文档变化重建；旧标记立即失效（对象可能已被移动/删除）。
     snapDocument = isArchDocument(document) ? document : null
     snapCandidateList = snapCandidates(snapDocument)
@@ -1299,6 +1304,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       if (!SAMPLED_CURVE_KINDS.includes(curve.kind)) continue
       if (!curve.visible) continue
       addCurve(curve, isSelected(curve))
+      curveRenderInfo.count += 1
+      curveRenderInfo.ids.push(curve.id)
+      curveRenderInfo.kinds.push(curve.kind)
     }
     for (const point of data.points) {
       if (!point.visible) continue
@@ -2853,6 +2861,12 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     // 控制点（阶段 A）：模式开关 + 覆盖层计数；标记不参与拾取。
     setControlPoints,
     controlPointInfo,
+    /** 实际画出的曲线（count/ids/kinds）；验收用来确认某条曲线进入绘制层。 */
+    curveInfo: () => ({
+      count: curveRenderInfo.count,
+      ids: [...curveRenderInfo.ids],
+      kinds: [...curveRenderInfo.kinds],
+    }),
     // P200 子对象（网格面）：拾取三角形、贴高亮、读状态（选择状态在命令层）。
     pickMeshFaceAt,
     setSubSelection,

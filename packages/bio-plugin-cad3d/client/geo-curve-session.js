@@ -138,6 +138,22 @@ function baseSignatureOf(document, object) {
       }
       return `spline|${points.join(',')}|${object.closed === true}`
     }
+    case 'nurbs-curve': {
+      // 极点坐标 + 权 + 节点/重数 + 周期全进签名：任一变化都要重建内核曲线。
+      if (!Array.isArray(object.controlPoints)) return null
+      const points = []
+      for (const id of object.controlPoints) {
+        const point = pointOf(document, id)
+        if (point === null) return null
+        points.push(formatVector(point))
+      }
+      const weights = Array.isArray(object.weights) ? object.weights.join(',') : 'none'
+      return (
+        `nurbs|${object.degree}|${points.join(',')}|${weights}|` +
+        `${formatVector(object.knots)}|${formatVector(object.multiplicities)}|` +
+        `${object.periodic === true}`
+      )
+    }
     default:
       // line/polyline/点/曲面：M2b 没有可用的精确曲线，不能进内核链。
       return null
