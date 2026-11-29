@@ -934,13 +934,63 @@ export default {
       return { ok: true, ids: list, selected: next }
     }
 
-    /** Gumball 松手：一次平移 = 一次批量 update（一条 undo）。 */
-    function handleGumballCommit(request) {
+    /**
+     * Gumball 松手：移动/旋转/缩放都翻译成一次批量 update（一条 undo）。
+     *
+     * 视口传来的 op 可能省略 center（用当前选中包围盒中心兜底）、
+     * axis 也可能是 'x'/'y'/'z' 字符串；这里统一成 geo-transform 的契约。
+     * 提交失败把原文 notify，纯函数在校验阶段就拒绝，文档零写入。
+     */
+    function gumballAxisValue(axis) {
+      if (axis === 'x') return [1, 0, 0]
+      if (axis === 'y') return [0, 1, 0]
+      if (axis === 'z') return [0, 0, 1]
+      return undefined
+    }
+
+    function normalizeGumballOp(op, ids) {
+      if (op === null || typeof op !== 'object') return op
+      const next = { ...op }
+      if (next.kind === 'scale') {
+        if (!Number.isFinite(next.factor) && Number.isFinite(next.scale)) {
+          next.factor = next.scale
+        }
+        delete next.scale
+      }
+      if (next.kind === 'rotate' || next.kind === 'scale') {
+        const axis = gumballAxisValue(next.axis)
+        if (axis !== undefined) next.axis = axis
+        else if (next.axis !== undefined && !Array.isArray(next.axis)) {
+          return { ok: false, message: '变换轴需要 x/y/z 或三维向量 [x, y, z]。' }
+        }
+        if (
+          !Array.isArray(next.center) ||
+          next.center.length < 3 ||
+          next.center.some((value) => !Number.isFinite(value))
+        ) {
+          const center = selectionCenter(geoSession.getState().document, ids)
+          if (center === null) {
+            return { ok: false, message: '选中的对象已不存在，无法确定变换中心。' }
+          }
+          next.center = center
+        }
+      }
+      return next
+    }
+
+    async function handleGumballCommit(request) {
       const ids =
         request !== null && typeof request === 'object' && Array.isArray(request.ids) && request.ids.length > 0
           ? request.ids
           : geoSession.getSelectedIds()
-      return applyTransformOp(ids, request?.op)
+      const normalized = normalizeGumballOp(request?.op, ids)
+      if (normalized?.ok === false) {
+        notify(normalized.message, 'error')
+        return normalized
+      }
+      const result = await applyTransformOp(ids, normalized)
+      if (result.ok !== true) notify(result.message, 'error')
+      return result
     }
 
     /**
@@ -2418,8 +2468,11 @@ export default {
      *  - `selectAll()/selectInvert()/selectNone()/selectMany(ids)` 选择命令（M7）；
      *  - `selectionSummary()` 选中数量与类型（与状态栏/面板同一份统计）；
      *  - `selectInRect(drag, modifiers)` 用当前相机跑一次框选（验收不必算投影）；
-     *  - `gumball()` 当前 Gumball 状态（中心/三轴屏幕端点/尺寸，页面 CSS 坐标）；
-     *  - `gumballHitAt(x,y)` 用页面坐标探测 Gumball 手柄命中（'x'/'y'/'z'/'screen'）；
+     *  - `gumball()` 当前 Gumball 状态（中心/三轴箭头端点/旋转环/缩放手柄的
+     *    页面 CSS 坐标与屏幕方向，P195）；
+     *  - `gumballHitAt(x,y)` 用页面坐标探测手柄命中（`{axis,kind}`，kind 为
+     *    translate/rotate/scale，按缩放 > 平移 > 旋转 > 中心优先级）；
+     *  - `gumballDrag()` 拖拽中的状态（轴/锁定/数值输入/角度/比例，P195）；
      *  - `transform(op)` / `copySelection(delta)` 直接跑一次批量变换/复制（一条 undo）；
      *  - `snapState()` / `snapInfo()` / `snapProbe(x,y)` 捕捉开关、当前标记与候选屏幕位置；
      *  - `cplane()` / `setCPlane(plane)` / `cplanePreset(name)` 工作平面状态与切换（M7）；
@@ -2480,6 +2533,7 @@ export default {
       gumball: () => (geoOverlay === null ? null : geoOverlay.gumballInfo?.() ?? null),
       gumballHitAt: (x, y) =>
         geoOverlay === null ? null : geoOverlay.gumballHitAt?.(x, y) ?? null,
+      gumballDrag: () => (geoOverlay === null ? null : geoOverlay.gumballDragInfo?.() ?? null),
       // M7 捕捉/视图：验收脚本读标记、开关与相机姿态。
       snapState: () => snapSettings.get(),
       snapInfo: () => (geoOverlay === null ? null : geoOverlay.snapInfo?.() ?? null),
