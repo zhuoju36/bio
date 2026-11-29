@@ -1,0 +1,477 @@
+/**
+ * Ribbon 布局测试（Node，不加载 DOM / three）。
+ *
+ * 钉住 P213 的核心契约：
+ *  - 10 个标签页的顺序（文件 → 编辑 → 视图 → 曲线 → 曲面 → 实体 → 网格 →
+ *    注释 → 变换 → 工具），「注释」是空态页；
+ *  - 117 条命令（114 条 CAD + 3 条宿主）全局唯一，每条只出现在一个组；
+ *  - 每个页签的分组标题与组顺序；
+ *  - 布局覆盖后命令表不再有 `model` 页；
+ *  - 漏命令/多命令/宿主命令误注册都会抛错（不会静默丢按钮）。
+ */
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { createCad3dCommands } from '../commands.js'
+import {
+  createGeoCommands,
+  createGeoLayerCommands,
+  createGeoMeshCommands,
+} from '../geo-commands.js'
+import { createGeoBrepCommands } from '../geo-brep-commands.js'
+import { createGeoClipboardCommands } from '../geo-clipboard-commands.js'
+import { createGeoControlPointCommands } from '../geo-controlpoint-commands.js'
+import { createGeoCPlaneCommands } from '../geo-cplane-commands.js'
+import { createGeoEditCommands } from '../geo-edit-commands.js'
+import { createGeoGroupCommands } from '../geo-groups.js'
+import { createGeoMirrorArrayCommands } from '../geo-mirror-array-commands.js'
+import { createGeoSelectCommands } from '../geo-select-commands.js'
+import { createGeoSurfaceCommands } from '../geo-surface-commands.js'
+import {
+  createGeoNamedViewCommands,
+  createGeoViewCommands,
+} from '../geo-view-commands.js'
+import {
+  CAD_RIBBON_TABS,
+  RIBBON_COMMAND_COUNT,
+  RIBBON_LAYOUT,
+  applyCadRibbonLayout,
+} from '../ribbon-layout.js'
+
+/** 命令工厂只读元数据，不执行动作；给一组最小桩即可。 */
+const actions = new Proxy({}, { get: () => () => ({ ok: true }) })
+const getState = () => ({
+  loaded: true,
+  busy: false,
+  document: { objects: [], layers: [] },
+  history: {},
+  selection: null,
+  selectedIds: [],
+})
+const base = { getState, notify: () => {}, refreshRibbon: () => {}, actions }
+
+/** 与 `index.js` 相同的 15 个命令表、同一顺序，用来覆盖"114 条"这个总数。 */
+function cadCommands() {
+  return [
+    ...createCad3dCommands({
+      ...base,
+      getState: () => ({ kernel: { ready: true }, busy: false, bodies: [] }),
+    }),
+    ...createGeoCommands(base),
+    ...createGeoCPlaneCommands({ notify: () => {}, actions }),
+    ...createGeoViewCommands(base),
+    ...createGeoNamedViewCommands(base),
+    ...createGeoLayerCommands(base),
+    ...createGeoMeshCommands(base),
+    ...createGeoBrepCommands(base),
+    ...createGeoSurfaceCommands(base),
+    ...createGeoEditCommands(base),
+    ...createGeoGroupCommands(base),
+    ...createGeoClipboardCommands(base),
+    ...createGeoMirrorArrayCommands(base),
+    ...createGeoSelectCommands(base),
+    ...createGeoControlPointCommands({
+      ...base,
+      getControlPoints: () => ({}),
+    }),
+  ]
+}
+
+/** 布局里某页的组（按组内最小 order 排序，与 `bio-ui` 的 orderedGroups 同口径）。 */
+function groupsOf(tab) {
+  const groups = new Map()
+  for (const entry of RIBBON_LAYOUT.values()) {
+    if (entry.tab !== tab) continue
+    const group = groups.get(entry.group)
+    if (group === undefined) {
+      groups.set(entry.group, {
+        id: entry.group,
+        label: entry.groupLabel,
+        rank: entry.order,
+        ids: [entry.id],
+      })
+      continue
+    }
+    group.rank = Math.min(group.rank, entry.order)
+    group.ids.push(entry.id)
+  }
+  return [...groups.values()].sort((a, b) => a.rank - b.rank)
+}
+
+test('布局：10 个页签，顺序固定，注释页只有空态没有命令', () => {
+  const platform = ['file', 'view', 'tools']
+  const cadTabs = CAD_RIBBON_TABS.map((tab) => tab.id)
+  assert.deepEqual(cadTabs, [
+    'edit',
+    'curve',
+    'surface',
+    'solid',
+    'mesh',
+    'annotate',
+    'transform',
+  ])
+
+  // 页签顺序由 order 决定；平台页签的 order 在 bio-ui（文件 10 / 视图 80 /
+  // 工具 1000），插件页签在空隙里插入。
+  const orderById = new Map([
+    ['file', 10],
+    ['view', 80],
+    ['tools', 1000],
+    ...CAD_RIBBON_TABS.map((tab) => [tab.id, tab.order]),
+  ])
+  const ordered = [...orderById.entries()].sort((a, b) => a[1] - b[1]).map(([id]) => id)
+  assert.deepEqual(ordered, [
+    'file',
+    'edit',
+    'view',
+    'curve',
+    'surface',
+    'solid',
+    'mesh',
+    'annotate',
+    'transform',
+    'tools',
+  ])
+  assert.deepEqual(platform, ['file', 'view', 'tools'])
+
+  const annotate = CAD_RIBBON_TABS.find((tab) => tab.id === 'annotate')
+  assert.equal(annotate?.title, '注释')
+  assert.equal(annotate?.empty?.title, '暂无标注命令')
+  assert.match(annotate?.empty?.hint ?? '', /标注功能待接入：尺寸 \/ 文字 \/ 引线 \/ 标高 \/ 剖切符号 \/ 测量/)
+  assert.equal(
+    [...RIBBON_LAYOUT.values()].filter((entry) => entry.tab === 'annotate').length,
+    0,
+  )
+})
+
+test('布局：117 条命令全局唯一，每条只属于一个组', () => {
+  assert.equal(RIBBON_COMMAND_COUNT, 117)
+  const ids = [...RIBBON_LAYOUT.keys()]
+  assert.equal(new Set(ids).size, 117)
+  for (const [id, entry] of RIBBON_LAYOUT) {
+    assert.equal(typeof entry.tab, 'string', id)
+    assert.equal(typeof entry.group, 'string', id)
+    assert.equal(typeof entry.groupLabel, 'string', id)
+    assert.ok(Number.isFinite(entry.order), id)
+  }
+  // CAD 插件实际注册 114 条；其余 3 条是宿主（文件/系统组）命令。
+  const host = ids.filter((id) => RIBBON_LAYOUT.get(id)?.host === true)
+  assert.deepEqual(host.sort(), [
+    'bio.file.new-project',
+    'bio.file.settings',
+    'bio.profile.switch',
+  ])
+  assert.equal(ids.length - host.length, 114)
+})
+
+test('布局：每页分组标题与顺序符合产品定义', () => {
+  const expected = {
+    file: [
+      ['文件', 'file'],
+      ['三维交换', 'cad3d-exchange'],
+      ['系统', 'system'],
+    ],
+    edit: [
+      ['选择', 'cad3d-select'],
+      ['剪贴板', 'cad3d-clipboard'],
+      ['修改', 'cad3d-modify'],
+      ['编组', 'cad3d-group'],
+      ['历史', 'cad3d-history'],
+      ['控制点', 'cad3d-controlpoints'],
+      ['捕捉', 'cad3d-snap'],
+      ['图层', 'cad3d-layer'],
+    ],
+    view: [
+      ['视图', 'cad3d-view'],
+      ['命名视图', 'cad3d-view-named'],
+      ['显示分析', 'cad3d-view-display'],
+      ['工作平面', 'cad3d-cplane'],
+    ],
+    curve: [
+      ['创建', 'cad3d-curve-create'],
+      ['编辑', 'cad3d-curve-edit'],
+    ],
+    surface: [
+      ['创建', 'cad3d-surface-create'],
+      ['编辑', 'cad3d-surface-edit'],
+    ],
+    solid: [
+      ['创建', 'cad3d-solid-create'],
+      ['B-rep 编辑', 'cad3d-brep'],
+      ['结果', 'cad3d-brep-result'],
+      ['清理', 'cad3d-solid-cleanup'],
+    ],
+    mesh: [
+      ['交换', 'cad3d-mesh-exchange'],
+      ['编辑', 'cad3d-mesh-edit'],
+      ['查看', 'cad3d-mesh-inspect'],
+    ],
+    annotate: [],
+    transform: [
+      ['变换', 'cad3d-transform'],
+      ['镜像/阵列', 'cad3d-mirror-array'],
+      ['点', 'cad3d-point'],
+    ],
+    tools: [['自动化', 'cad3d-automation']],
+  }
+  for (const [tab, groups] of Object.entries(expected)) {
+    // groupsOf 的顺序 = bio-ui orderedGroups 的组顺序；每项同时核对
+    // 稳定组 id（切语言不变）与显示标题。
+    assert.deepEqual(
+      groupsOf(tab).map((group) => [group.id, group.label]),
+      groups.map(([label, id]) => [id, label]),
+      tab,
+    )
+  }
+})
+
+test('布局：每组命令集合精确、无重复、无遗漏', () => {
+  // 页签 → 组 id → 命令 id（组内顺序即显示顺序）。
+  const expected = {
+    'file/file': [
+      'bio.file.new-project',
+      'cad3d.geo.new',
+      'cad3d.geo.open',
+      'cad3d.geo.save',
+    ],
+    'file/cad3d-exchange': [
+      'cad3d.import.step',
+      'cad3d.export.step',
+      'cad3d.geo.import-3dm',
+      'cad3d.geo.export-3dm',
+    ],
+    'file/system': ['bio.profile.switch', 'bio.file.settings'],
+    'edit/cad3d-select': [
+      'cad3d.edit.select-all',
+      'cad3d.edit.select-invert',
+      'cad3d.edit.select-none',
+      'cad3d.select.filter',
+      'cad3d.select.by-layer',
+      'cad3d.select.by-type',
+      'cad3d.select.subobject',
+    ],
+    'edit/cad3d-clipboard': [
+      'cad3d.edit.copy-clipboard',
+      'cad3d.edit.cut-clipboard',
+      'cad3d.edit.paste-clipboard',
+      'cad3d.edit.clipboard-clear',
+    ],
+    'edit/cad3d-modify': [
+      'cad3d.geo.delete',
+      'cad3d.edit.hide',
+      'cad3d.edit.isolate',
+      'cad3d.edit.show-all',
+      'cad3d.edit.show-selected',
+    ],
+    'edit/cad3d-group': [
+      'cad3d.edit.group',
+      'cad3d.edit.ungroup',
+      'cad3d.edit.select-group',
+    ],
+    'edit/cad3d-history': ['cad3d.geo.undo', 'cad3d.geo.redo'],
+    'edit/cad3d-controlpoints': [
+      'cad3d.controlpoints.on',
+      'cad3d.controlpoints.off',
+      'cad3d.controlpoints.toggle',
+      'cad3d.controlpoints.insert',
+      'cad3d.controlpoints.delete',
+    ],
+    'edit/cad3d-snap': [
+      'cad3d.snap.toggle',
+      'cad3d.snap.settings',
+      'cad3d.snap.oneshot',
+      'cad3d.snap.grid',
+    ],
+    'edit/cad3d-layer': [
+      'cad3d.geo.layer-new',
+      'cad3d.geo.layer-rename',
+      'cad3d.geo.layer-color',
+      'cad3d.geo.layer-current',
+      'cad3d.geo.layer-delete',
+      'cad3d.geo.assign-layer',
+    ],
+    'view/cad3d-view': [
+      'cad3d.view.zoom-extents',
+      'cad3d.view.fit',
+      'cad3d.view.top',
+      'cad3d.view.front',
+      'cad3d.view.right',
+    ],
+    'view/cad3d-view-named': [
+      'cad3d.view.save',
+      'cad3d.view.manage',
+      'cad3d.view.list',
+    ],
+    'view/cad3d-view-display': [
+      'cad3d.view.display',
+      'cad3d.view.section',
+      'cad3d.view.zebra',
+    ],
+    'view/cad3d-cplane': [
+      'cad3d.cplane.world',
+      'cad3d.cplane.top',
+      'cad3d.cplane.front',
+      'cad3d.cplane.right',
+      'cad3d.cplane.reset',
+      'cad3d.cplane.set',
+      'cad3d.cplane.save',
+      'cad3d.cplane.manage',
+      'cad3d.cplane.list',
+    ],
+    'curve/cad3d-curve-create': [
+      'cad3d.geo.point',
+      'cad3d.geo.line',
+      'cad3d.geo.polyline',
+      'cad3d.geo.circle',
+      'cad3d.geo.arc',
+      'cad3d.geo.ellipse',
+      'cad3d.geo.nurbs',
+      'cad3d.geo.spline',
+    ],
+    'curve/cad3d-curve-edit': [
+      'cad3d.geo.curve-offset',
+      'cad3d.geo.curve-trim',
+      'cad3d.geo.curve-split',
+      'cad3d.geo.curve-intersect',
+      'cad3d.geo.join',
+      'cad3d.geo.project-to-curve',
+      'cad3d.geo.nurbs-weight',
+      'cad3d.geo.nurbs-info',
+    ],
+    'surface/cad3d-surface-create': [
+      'cad3d.geo.surface',
+      'cad3d.geo.extrude-surface',
+      'cad3d.geo.revolve-surface',
+      'cad3d.geo.loft-surface',
+      'cad3d.geo.sweep-surface',
+      'cad3d.geo.patch-surface',
+    ],
+    'surface/cad3d-surface-edit': ['cad3d.surface.sew', 'cad3d.surface.trim'],
+    'solid/cad3d-solid-create': ['cad3d.create.box', 'cad3d.create.cylinder'],
+    'solid/cad3d-brep': [
+      'cad3d.brep.fillet',
+      'cad3d.brep.chamfer',
+      'cad3d.brep.shell',
+      'cad3d.brep.offset',
+      'cad3d.brep.thicken',
+      'cad3d.brep.section',
+    ],
+    'solid/cad3d-brep-result': ['cad3d.brep.toggle', 'cad3d.brep.clear'],
+    'solid/cad3d-solid-cleanup': ['cad3d.delete.all'],
+    'mesh/cad3d-mesh-exchange': ['cad3d.geo.mesh-import', 'cad3d.geo.mesh-export'],
+    'mesh/cad3d-mesh-edit': [
+      'cad3d.geo.mesh-boolean',
+      'cad3d.geo.mesh-simplify',
+      'cad3d.geo.mesh-remesh',
+      'cad3d.geo.mesh-repair',
+    ],
+    'mesh/cad3d-mesh-inspect': ['cad3d.geo.mesh-measure'],
+    'transform/cad3d-transform': [
+      'cad3d.edit.move',
+      'cad3d.edit.rotate',
+      'cad3d.edit.scale',
+      'cad3d.edit.copy',
+    ],
+    'transform/cad3d-mirror-array': ['cad3d.edit.mirror', 'cad3d.edit.array'],
+    'transform/cad3d-point': ['cad3d.geo.move'],
+    'tools/cad3d-automation': ['cad3d.geo.script', 'cad3d.geo.ai-tools'],
+  }
+  const actual = new Map()
+  for (const [id, entry] of RIBBON_LAYOUT) {
+    const key = `${entry.tab}/${entry.group}`
+    const list = actual.get(key)
+    if (list === undefined) actual.set(key, [{ id, order: entry.order }])
+    else list.push({ id, order: entry.order })
+  }
+  for (const [key, list] of actual) {
+    list.sort((a, b) => a.order - b.order)
+    actual.set(
+      key,
+      list.map((item) => item.id),
+    )
+  }
+  assert.deepEqual(Object.fromEntries(actual), expected)
+
+  // 所有命令恰好一次：按组值求和 = 117。
+  const all = Object.values(expected).flat()
+  assert.equal(all.length, 117)
+  assert.equal(new Set(all).size, 117)
+})
+
+test('布局覆盖：114 条 CAD 命令全部换到新页签，model 页不再出现', () => {
+  const commands = cadCommands()
+  assert.equal(commands.length, 114)
+  assert.equal(new Set(commands.map((command) => command.id)).size, 114)
+
+  const laidOut = applyCadRibbonLayout(commands)
+  assert.equal(laidOut.length, 114)
+  assert.deepEqual(
+    laidOut.map((command) => command.id),
+    commands.map((command) => command.id),
+  )
+  assert.ok(laidOut.every((command) => command.tab !== 'model'))
+  assert.deepEqual([...new Set(laidOut.map((command) => command.tab))].sort(), [
+    'curve',
+    'edit',
+    'file',
+    'mesh',
+    'solid',
+    'surface',
+    'tools',
+    'transform',
+    'view',
+  ])
+
+  // 覆盖只改布局字段，命令行为字段原样保留。
+  for (let index = 0; index < commands.length; index += 1) {
+    const before = commands[index]
+    const after = laidOut[index]
+    assert.equal(after.title, before.title)
+    assert.equal(after.icon, before.icon)
+    assert.equal(after.run, before.run)
+    assert.equal(after.enabled, before.enabled)
+    assert.equal(after.hint, before.hint)
+  }
+
+  // 每条命令的页签/分组/order 与布局表一致。
+  for (const command of laidOut) {
+    const entry = RIBBON_LAYOUT.get(command.id)
+    assert.equal(command.tab, entry?.tab, command.id)
+    assert.equal(command.group, entry?.group, command.id)
+    assert.equal(command.groupLabel, entry?.groupLabel, command.id)
+    assert.equal(command.order, entry?.order, command.id)
+  }
+  // 同一组内的 order 互不相同（否则组内顺序会退化成注册顺序）。
+  const perGroupOrders = new Map()
+  for (const command of laidOut) {
+    const key = `${command.tab}/${command.group}`
+    const bucket = perGroupOrders.get(key) ?? { count: 0, orders: new Set() }
+    bucket.count += 1
+    bucket.orders.add(command.order)
+    perGroupOrders.set(key, bucket)
+  }
+  for (const [key, bucket] of perGroupOrders) {
+    assert.equal(bucket.orders.size, bucket.count, `${key} 的组内 order 重复`)
+  }
+})
+
+test('布局覆盖：漏命令 / 多命令 / 宿主命令 / 重复 id 都抛错', () => {
+  const commands = cadCommands()
+  assert.throws(
+    () => applyCadRibbonLayout(commands.filter((command) => command.id !== 'cad3d.geo.point')),
+    /Ribbon 布局声明了命令但未注册：cad3d.geo.point/,
+  )
+  assert.throws(
+    () => applyCadRibbonLayout([...commands, { id: 'cad3d.geo.unknown', title: '未知' }]),
+    /Ribbon 布局缺少命令：cad3d.geo.unknown/,
+  )
+  assert.throws(
+    () => applyCadRibbonLayout([...commands, commands[0]]),
+    /Ribbon 命令重复注册/,
+  )
+  assert.throws(
+    () => applyCadRibbonLayout([...commands, { id: 'bio.file.settings', title: '设置' }]),
+    /宿主命令不能由 CAD 插件注册：bio.file.settings/,
+  )
+})
