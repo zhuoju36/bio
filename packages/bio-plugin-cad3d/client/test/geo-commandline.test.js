@@ -270,6 +270,48 @@ test('补全候选（P199）：内置/自定义别名 + 全部 id/标题，前�
   assert.deepEqual(rankCommandCandidates('cp', null, { aliases: COMPLETION_ALIASES }), [])
 })
 
+test('`?` 帮助列表：空输入显式 all 返回全部命令，补全下拉仍不下拉', () => {
+  const rows = rankCommandCandidates('', COMPLETION_CATALOG, {
+    aliases: COMPLETION_ALIASES,
+    all: true,
+  })
+  // 列表模式 = 注册表全量（去重、保持注册顺序），无别名的命令也在表里。
+  assert.deepEqual(
+    rows.map((row) => row.id),
+    COMPLETION_CATALOG.map((entry) => entry.id),
+  )
+  assert.ok(rows.some((row) => row.id === 'cad3d.cplane.world' && row.aliases.length === 0))
+
+  const text = formatCommandHelp(rows)
+  assert.match(text.split('\n')[0], /共 6 条/)
+  assert.ok(text.includes('l / line'))
+  assert.ok(text.includes('pl / polyline'))
+  assert.ok(text.includes('c / circle'))
+
+  // 补全下拉不传 all：空输入仍然没有候选（回归点）。
+  assert.deepEqual(rankCommandCandidates('', COMPLETION_CATALOG, { aliases: COMPLETION_ALIASES }), [])
+  // 有输入时 all 不改变过滤/排序结果。
+  assert.deepEqual(
+    rankCommandCandidates('co', COMPLETION_CATALOG, { aliases: COMPLETION_ALIASES, all: true }),
+    rankCommandCandidates('co', COMPLETION_CATALOG, { aliases: COMPLETION_ALIASES }),
+  )
+  // 列表模式也不越过“已在写选项（有空格）”的闭嘴规则。
+  assert.deepEqual(
+    rankCommandCandidates('cplane ', COMPLETION_CATALOG, {
+      aliases: COMPLETION_ALIASES,
+      all: true,
+    }),
+    [],
+  )
+  // 目录重复时只列一次。
+  const duplicated = rankCommandCandidates(
+    '',
+    [...COMPLETION_CATALOG, COMPLETION_CATALOG[0]],
+    { aliases: COMPLETION_ALIASES, all: true },
+  )
+  assert.equal(duplicated.filter((row) => row.id === 'cad3d.geo.line').length, 1)
+})
+
 test('补全回填：优先匹配前缀的最短别名，其次 id 前缀，最后退最短别名', () => {
   assert.equal(pickCompletionLabel({ id: 'cad3d.geo.line', aliases: ['l', 'line'] }, 'li'), 'line')
   assert.equal(pickCompletionLabel({ id: 'cad3d.geo.line', aliases: ['l', 'line'] }, 'l'), 'l')
