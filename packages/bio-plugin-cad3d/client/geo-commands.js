@@ -685,6 +685,19 @@ export function meshJoinSelectionReason(state) {
 }
 
 /**
+ * 网格布尔的**两组**选择计划（P254/C2）。
+ *
+ * 布尔天然是“第一组 −/∩/∪ 第二组”：两组各恰 1 个网格、互斥，顺序就是
+ * a/b。预选 2 个网格时直接开对话框（预选优先）；无预选时先选第一组、Enter，
+ * 再选第二组、Enter，最后开对话框。两组的顺序在完成时按组写回 selectedIds，
+ * `booleanMeshes` 用这份顺序决定 a/b。
+ */
+export const MESH_BOOLEAN_SELECTION = Object.freeze([
+  Object.freeze({ label: '网格（第一组）', kinds: Object.freeze(['mesh']), min: 1, max: 1, action: '布尔' }),
+  Object.freeze({ label: '网格（第二组）', kinds: Object.freeze(['mesh']), min: 1, max: 1, action: '布尔' }),
+])
+
+/**
  * 构造**网格命令表**（建模页「网格」组，P176/M5b）。
  *
  * 与几何/图层命令分开：网格命令只认 `kind:'mesh'` 的对象，数量门槛固定（布尔 2 个、
@@ -746,6 +759,13 @@ export function createGeoMeshCommands({ getState, notify, refreshRibbon, actions
       enabled: () => {
         const state = getState()
         if (state?.busy === true || state?.loaded !== true) return false
+        // C2：带 `selection` 元数据的命令把“有没有选对”移到执行阶段，无选择时
+        // 仍可用（启动后进入 awaitSelection），不再写进 enabled。
+        if (options.selection !== undefined) {
+          return typeof options.reason === 'function'
+            ? options.reason(state) === null
+            : true
+        }
         if (typeof options.reason === 'function') return options.reason(state) === null
         return options.required === undefined
           ? true
@@ -755,11 +775,15 @@ export function createGeoMeshCommands({ getState, notify, refreshRibbon, actions
         const state = getState()
         const base = meshStateReason(state)
         if (base !== '') return base
+        if (options.selection !== undefined) {
+          return typeof options.reason === 'function' ? (options.reason(state) ?? '') : ''
+        }
         if (typeof options.reason === 'function') return options.reason(state) ?? ''
         if (options.required === undefined) return ''
         return meshSelectionReason(state, options.required) ?? ''
       },
       run: () => run(action),
+      ...(options.selection === undefined ? {} : { selection: options.selection }),
     }
   }
 
@@ -773,7 +797,10 @@ export function createGeoMeshCommands({ getState, notify, refreshRibbon, actions
       actions.booleanMeshes(),
     {
       required: 2,
-      hint: '恰选 2 个网格，选并集/差集/交集；a=对象列表第一个、b=第二个，输入对象保留',
+      selection: MESH_BOOLEAN_SELECTION,
+      hint:
+        '选第一组/第二组各 1 个网格（或预选 2 个），选并集/差集/交集；' +
+        'a = 第一组、b = 第二组，输入对象保留',
     }),
     command('cad3d.geo.mesh-split', '分割网格…', 311, 'mesh-split', () =>
       actions.splitMesh(),
