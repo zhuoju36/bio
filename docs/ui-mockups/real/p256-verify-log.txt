@@ -1,0 +1,113 @@
+# P256 验收日志（命令选择 C4：收尾）
+
+- 时间：2026-11-29T22:25:15.273Z
+- 结果：79/79 通过
+- 致命错误：无
+
+演示服务 PID=4142032（端口 5305，数据 /tmp/p256-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5305
+PASS 演示服务就绪（arch-scheme）
+PASS API 批量创建放样截面与点：200 {"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS 夹具 id 可读：{"loftA":"cv-1","loftB":"cv-2","loftC":"cv-3","pointA":"pt-1","pointB":"pt-2"}
+PASS API 创建两个布尔网格：200/200
+夹具对象数 7
+PASS 夹具对象数 7：7
+PASS 验收起点：无选择
+PASS 状态栏起点：选择：无
+PASS 命令 d 进入删除选择阶段："cad3d.geo.delete"
+PASS 上一命令记录为 d（命令栏入口）：d
+PASS Esc 取消删除选择
+PASS 视口 Space 重复上一命令（d → 删除选择阶段）：{"commandId":"cad3d.geo.delete"}
+PASS 重复命令只进入选择阶段，零写入
+PASS 重复执行在命令历史里再次回显 d：["「删除」进入选择阶段：预选 0 个，请点选/框选。","删除：请选择几何对象（至少 1 个，已选 0 个）— 点选/框选，Shift 加选、Ctrl 减选；Enter 完成，Esc 取消","已取消「删除」选择（未写入文档），恢复进入前的选择。","d","「删除」进入选择阶段：预选 0 个，请点选/框选。","删除：请选择几何对象（至少 1 个，已选 0 个）— 点选/框选，Shift 加选、Ctrl 减选；Enter 完成，Esc 取消"]
+PASS 选择阶段按 Space 不重复命令、候选不变：["pt-1"]
+PASS 功能区按钮也记成上一命令（完整 id）：cad3d.geo.delete
+PASS 功能区命令也能被 Space 重复（历史回显完整 id）：{"commandId":"cad3d.geo.delete"}
+截图 /tmp/p256-01-space-repeat.png
+PASS 真实鼠标 Shift 选到 2 个点：["pt-1","pt-2"]
+PASS 视口 Backspace 撤回最后一个候选（顺序保留）：["pt-1"]
+PASS 撤回不结束选择阶段
+PASS 撤回零写入
+PASS 撤回写进命令历史：["删除：请选择几何对象（至少 1 个，已选 0 个）— 点选/框选，Shift 加选、Ctrl 减选；Enter 完成，Esc 取消","已取消「删除」选择（未写入文档），恢复进入前的选择。","「删除」进入选择阶段：预选 0 个，请点选/框选。","已撤回最后一个候选：pt-2（剩余 1 个）。"]
+PASS dock 空输入 Backspace 也能撤回：[]
+PASS 候选为空时 Backspace 不吞掉选择阶段
+PASS 空撤回同样零写入
+PASS Enter 只删除剩下的 1 个候选
+PASS 删除一条 undo
+PASS 完成后退出选择阶段
+PASS 撤销后对象数回到夹具值
+PASS 第一组 Enter 推进到第二组
+PASS 第二组点选 1 个网格：["ms-2"]
+PASS 第二组 Backspace 撤回候选且不换组：{"ids":[],"step":2}
+PASS 已确认的第一组不受影响：[["ms-1"],[]]
+PASS 布尔 a = 第一组、b = 第二组（组顺序）：a：ms-1（12 三角）；b：ms-2（12 三角）。并集 union / 差集 difference（a − b）/ 交集 intersection；输入对象保留，结果创建为新网格。
+
+布尔运算
+并集 union
+差集 difference（a − b）
+交集 intersection
+PASS 有候选时提示行提供「Select 重选」：["顶点","边","面","完成 Enter","Select 重选","取消 Esc"]
+PASS Select chip 清空本组候选且不结束命令：[]
+PASS Select 重选写进命令历史
+PASS 命令行 select 与 chip 同义（不退出命令）：{"active":true,"ids":[]}
+PASS 重选后的删除仍是一条 undo
+截图 /tmp/p256-02-backspace-select.png
+PASS 预选里的点被逐个列成非法项：{"step":2,"invalid":[{"id":"pt-1","reason":"选中的 pt-1 是点，不能用于本命令；请重新选择。","group":null}]}
+PASS 非法预选先给可读原因：网格布尔：选中的 pt-1 是点，不是网格（第二组）；请重新选择网格（第二组）。
+PASS 提示行提供「忽略无效项 / Select 重选」两个出口：["完成 Enter","忽略无效项（1）","Select 重选","回退 Esc"]
+PASS 忽略非法预选后候选清空、会话继续：{"invalid":0,"ids":[]}
+PASS 忽略动作写进命令历史
+PASS 忽略非法项后 a = 预选网格（顺序不变）：a：ms-1（12 三角）；b：ms-2（12 三角）。并集 union / 差集 difference（a − b）/ 交集 intersection；输入对象保留，结果创建为新网格。
+
+布尔运算
+并集 union
+差集 difference（a − b）
+交集 intersection
+截图 /tmp/p256-03-invalid-preselection.png
+PASS 第 1 组由预选确认，从第 2 组开始：{"step":2,"groups":[["ms-2"],[]]}
+PASS 布尔 a/b = 预选在前、补选在后（顺序保留）：a：ms-2（12 三角）；b：ms-1（12 三角）。并集 union / 差集 difference（a − b）/ 交集 intersection；输入对象保留，结果创建为新网格。
+
+布尔运算
+并集 union
+差集 difference（a − b）
+交集 intersection
+PASS 预选截面进入选择阶段：["cv-1"]
+PASS 放样截面按点选先后累积：["cv-1","cv-2","cv-3"]
+PASS Backspace 撤回最后一条截面，前面顺序不变：["cv-1","cv-2"]
+PASS 放样对话框按选择顺序显示 3 个截面：截面顺序：1. cv-1（polyline）；2. cv-2（polyline）；3. cv-3（polyline）。各截面顶点数必须一致；顺序 = 当前选择的顺序（第 1 条是第 1 截面）。 生成选项（closed/solid/额外 JSON）先随对象保存，内核按已知键读取。
+
+生成选项：闭合 closed（透传）
+生成选项：实体 solid（透传）
+额外选项（JSON 扁平标量，可留空）
+PASS 状态栏显示「选择中：<命令> 第 1/2 组」：选择中：网格布尔 第 1/2 组 · 已选 0 个
+PASS 状态栏随候选更新已选数量：选择中：网格布尔 第 1/2 组 · 已选 1 个
+PASS 推进到第二组后状态栏同步组号/数量：选择中：网格布尔 第 2/2 组 · 已选 0 个
+PASS 两下 Esc 取消布尔选择
+PASS 取消后状态栏回到「选择：无」：选择：无
+PASS 命令历史记录“进入选择阶段”
+PASS 命令历史记录“第 1 组已确认”
+PASS 命令历史记录 Backspace 撤回
+PASS 命令历史记录 Select 重选
+PASS 命令历史记录非法预选忽略
+PASS 命令历史记录取消且零写入
+PASS 前置：边子对象选择 1 条：[{"objectId":"ms-1","kind":"mesh-edge","edgeIndex":0,"vertexA":0,"vertexB":1}]
+PASS 多组计划（布尔）不启用子对象通道：{"subLabel":null,"channel":"object"}
+PASS 多组计划只读保留已有子选择：1
+PASS 多组提示行没有顶点/边/面档位 chips：["完成 Enter","取消 Esc"]
+PASS 子对象模式下点网格仍走对象通道（整网格进候选）：{"ids":["ms-1"],"channel":"object"}
+PASS 多组推进不清空已有子选择（C2 兼容）
+PASS 多组命令结束后子选择仍保留（C3 只读保留）
+PASS 单步删除仍提供顶点/边/面 chips（C3 能力保留）：["顶点","边","面","完成 Enter","取消 Esc"]
+PASS 「顶点」chip 切入子对象通道：{"channel":"sub","subMode":"vertex"}
+PASS 删除选择阶段真实点选到网格子对象：{"subCount":1}
+PASS Esc 退出子对象选择阶段
+PASS 子对象选择阶段零写入
+PASS 收尾对象数回到夹具值：7
+PASS 整轮验收历史深度回到夹具值：3 vs 3
+PASS 收尾状态栏回到「选择：无」
+PASS 0 pageerror：[]
+PASS 0 非预期 console error：[]
+PASS 0 原生 dialog：[]
+截图 /tmp/p256-04-final.png
+
+结果：79/79 通过；无致命错误
