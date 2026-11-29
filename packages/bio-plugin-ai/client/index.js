@@ -46,7 +46,14 @@ export default {
       signal: abort.signal,
     })
 
+    /**
+     * P235：宿主有 `registerDockTab` 时，AI 面板整体搬进底部共享 dock 的
+     * 「AI」标签（会话/提案/计划/输入都还在同一个面板里）。旧宿主继续走
+     * `ai` 槽位的 38px 输入条，行为不变。
+     */
+    const dockSupported = typeof api?.registerDockTab === 'function'
     const panel = createAssistantPanel({
+      dock: dockSupported,
       resolveSource: () => resolveContextSource(api),
       getWorkspace: () => api?.shell?.activeWorkspace ?? null,
       getTools: () => mergedTools,
@@ -74,7 +81,7 @@ export default {
         }
       })(),
     })
-    const disposePanel = api.registerPanel(panel)
+    const disposePanel = dockSupported ? api.registerDockTab(panel) : api.registerPanel(panel)
     return () => {
       try {
         abort.abort()

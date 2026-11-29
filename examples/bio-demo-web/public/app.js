@@ -358,6 +358,9 @@ const api = {
   //  - `registerRibbonCommand`：往页签里加按钮；
   //  - `registerStatusItem`：状态栏常驻状态项（P7.14：求解状态 / 模型锁）；
   //  - `refreshRibbon`：插件状态变化后让外壳重算按钮的 enabled/checked。
+  // 底部共享 dock（P235）：命令（CAD）与 AI 各注册一个标签，共用一条底栏。
+  // 旧宿主没有这个方法时，插件分别退回视口命令行 / 38px AI 条。
+  registerDockTab: (tab) => shell.registerDockTab(tab),
   registerRibbonTab: (tab) => shell.registerRibbonTab(tab),
   registerRibbonCommand: (command) => shell.registerRibbonCommand(command),
   registerStatusItem: (item) => shell.registerStatusItem(item),
