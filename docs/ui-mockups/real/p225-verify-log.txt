@@ -45,11 +45,9 @@ PASS 对话框写明需注册工程师复核
 PASS 对话框写明 AI 可能出错
 PASS 对话框写明对话会发送给模型提供方（如 DeepSeek）
 PASS 对话框写明用户对项目数据/上传/导出负责
-PASS 对话框引用 NOTICE
-PASS 对话框引用 THIRD_PARTY_LICENSES
-PASS 对话框显示版本号：。
-
-第三方组件的许可与版权声明见仓库根目录的 NOTICE；若发行包附带 THIRD_PARTY_LICENSES，以该清单为准。
+PASS 对话框引用 NOTICE 与 DISCLAIMER.md
+PASS 对话框引用 THIRD_PARTY_LICENSES 与双许可口径
+PASS 对话框显示版本号：声明见 DISCLAIMER.md，第三方组件的许可与版权声明见 NOTICE 与 THIRD_PARTY_LICENSES.md。
 
 版本 0.1.0
 
