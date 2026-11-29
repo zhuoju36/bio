@@ -4,11 +4,16 @@
 > 核心只提供运行时、共享契约与协调层；各专业模型由插件各自提供；以BIM（IFC）作为交换视图。
 
 [![status](https://img.shields.io/badge/status-v0.1%20draft-orange)]()
-[![license](https://img.shields.io/badge/license-MIT-blue)]()
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](LICENSE)
 [![test](https://img.shields.io/badge/tests-3515%20passing-brightgreen)]()
 [![coverage](https://img.shields.io/badge/coverage-90.3%25-yellowgreen)](docs/coverage.md)
 
 ---
+
+> ⚠️ **本软件是设计辅助工具，不用于施工图审查、执业签字，也不作为竣工/验收依据。**
+> 结构计算、规范验算、AI 输出与导出文件**必须由注册工程师复核**；不提供任何
+> 明示或默示担保，使用风险自担；AI 可能出错或幻觉，不可逆操作需人工确认。
+> 全文见 **[DISCLAIMER.md](DISCLAIMER.md)**（[English summary](DISCLAIMER.md#english-summary-non-binding)）。
 
 ## 这是什么
 
@@ -117,7 +122,14 @@ Node 18+ 与浏览器均可直接引用。
 
 ```
 bio/
+├── LICENSE / LICENSE-MIT / LICENSE-APACHE  ← 双许可：任选 MIT 或 Apache-2.0
+├── NOTICE                       ← 版权人 / 第三方组件 / 标准化内容声明
+├── DISCLAIMER.md                ← 工程用途免责（施工审图、签字、验收不适用）
+├── THIRD_PARTY_LICENSES.md      ← 第三方组件清单与分发义务（含 LGPL 的 OCCT）
+├── SECURITY.md / PRIVACY.md     ← 漏洞披露 / 数据流向（本地优先、无遥测）
+├── CONTRIBUTING.md / CODE_OF_CONDUCT.md
 ├── docs/
+│   ├── legal/                   ← 许可决策记录、规范数据版权核查、发布意图清单
 │   ├── ARCHITECTURE.md          ← 锚定文档，先读这个
 │   ├── coordination-spi.md      ← 协调服务契约
 │   ├── identity-and-spatial.md  ← 标识与空间契约
@@ -193,3 +205,32 @@ bio/
 
 - [`femrs`](../femrs) —— Rust 结构有限元内核 → WASM → TS，为本项目开发的Rust结构有限元求解器内核
 - [`draft-rs`](../draft-rs) —— DXF/DWG 读取内核 → WASM，本项目的二维图纸操作 I/O
+
+## License
+
+本项目以 **MIT OR Apache-2.0 双许可**分发，您可以**任选其一**（SPDX：
+`MIT OR Apache-2.0`）：
+
+| 文件 | 内容 |
+|---|---|
+| [LICENSE](LICENSE) | 双许可说明（选择方式与分发要求）+ MIT 全文 |
+| [LICENSE-MIT](LICENSE-MIT) | MIT 逐字副本（供工具/打包识别） |
+| [LICENSE-APACHE](LICENSE-APACHE) | Apache License 2.0 全文（逐字） |
+| [NOTICE](NOTICE) | 版权人、第三方组件、标准化内容与商标声明 |
+
+选 **MIT**：保留版权与许可声明即可。选 **Apache-2.0**：随附其全文、保留
+`NOTICE` 中的归属声明，并对修改过的文件标注"已修改"。两种许可都**不提供担保**，
+使用风险自担（见 [DISCLAIMER.md](DISCLAIMER.md)）。
+
+第三方组件（含 **LGPL-2.1** 的 OCCT / opencascade.js wasm、Apache-2.0 的
+manifold-3d、MIT 的 three / rhino3dm / meshoptimizer / cordis）的清单与分发
+义务见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)；双许可的决策过程、
+贡献者授权（DCO）与发布前清单见 [docs/legal/license-decision.md](docs/legal/license-decision.md)。
+本仓库**不包含**任何规范全文，规范数据的版权核查见
+[docs/legal/standards-data.md](docs/legal/standards-data.md)。
+
+其他相关文档：[DISCLAIMER.md](DISCLAIMER.md)（工程用途边界）、
+[PRIVACY.md](PRIVACY.md)（数据流向）、[SECURITY.md](SECURITY.md)（漏洞披露）、
+[CONTRIBUTING.md](CONTRIBUTING.md)（含 DCO）、[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
+
+> 回归检查：`pnpm check:legal`（`node scripts/check-legal.mjs`）。

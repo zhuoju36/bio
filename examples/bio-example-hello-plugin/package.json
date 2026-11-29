@@ -3,7 +3,16 @@
   "version": "0.1.0",
   "private": true,
   "description": "最小插件示例：声明依赖、注册服务、响应平台事件",
-  "license": "MIT",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "examples/bio-example-hello-plugin"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/examples/bio-example-hello-plugin#readme",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
   "type": "module",
   "exports": {
     ".": {
