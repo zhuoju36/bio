@@ -45,6 +45,19 @@ import {
   pickRayToCPlane,
 } from './geo-cplane.js'
 import { DISPLAY_GHOST_OPACITY, normalizeDisplayMode } from './geo-display.js'
+import {
+  GUMBALL_SCALE_MAX,
+  GUMBALL_SCALE_MIN,
+  angleFromRay,
+  axisFromTabCycle,
+  axisParameterFromRay,
+  axisUnitVector,
+  chooseGumballHandle,
+  intersectRayPlane,
+  nearestAxisToDirection,
+  parseDragNumber,
+  scaleFromRay,
+} from './geo-gumball.js'
 import { selectInRect } from './geo-select.js'
 import { pickSnapCandidate, snapCandidates, snapLabel } from './geo-snap.js'
 import { collectAffectedIds, selectionCenter } from './geo-transform.js'
@@ -973,23 +986,40 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     return (2 * Math.tan(fov / 2) * distance) / height
   }
 
-  /* ── Gumball（M7）：选中包围盒中心的三轴平移手柄 ──────────── */
+  /* ── Gumball（M7/P195）：三轴平移箭头 + 旋转环 + 缩放手柄 ────── */
 
   /** Gumball 的世界中心（选中包围盒中心）；无选择时 null。 */
   let gumballCenter = null
-  /** 拖拽预览的偏移（世界米），松手提交后清零。 */
+  /** 平移拖拽预览的偏移（世界米），松手提交后清零。 */
   const gumballPreview = new THREE.Vector3()
-  /** Gumball 组 + 可拾取手柄（轴/中心方块）。 */
+  /** Gumball 组 + 可拾取手柄（每条记录带 axis/kind，拾取按 kind 定优先级）。 */
   let gumballGroup = null
   let gumballHandles = []
   /** 常量屏幕尺寸：80 px 的箭头长度，随相机距离换算成世界单位。 */
   const GUMBALL_SIZE_PX = 80
+  /** 旋转环半径（局部单位，乘 80 px）；放在箭头内侧，不与缩放方块抢空间。 */
+  const GUMBALL_RING_RADIUS = 0.62
+  /** 缩放手柄离中心距离（局部单位）；在箭头尖（1.0）外留 0.28，避免与轴尖误触。 */
+  const GUMBALL_SCALE_DISTANCE = 1.28
   /** 三轴单位方向（Gumball 几何与拖拽共用）。 */
   const AXIS_VECTORS = Object.freeze({
     x: new THREE.Vector3(1, 0, 0),
     y: new THREE.Vector3(0, 1, 0),
     z: new THREE.Vector3(0, 0, 1),
   })
+  /**
+   * 每个旋转环上用于验收/按下定位的径向点（与该轴垂直）。
+   *
+   * 取**对角方向**而不是 +X/+Y/+Z：环平面必然包含另外两根轴，若取正轴方向，
+   * 环上的定位点会正好落在另一根平移箭杆上，按优先级会选中箭头而不是环。
+   */
+  const RING_RADIALS = Object.freeze({
+    x: new THREE.Vector3(0, 1, 1).normalize(),
+    y: new THREE.Vector3(1, 0, 1).normalize(),
+    z: new THREE.Vector3(1, 1, 0).normalize(),
+  })
+  /** 当前 Gumball 拖拽（无拖拽时 null）。 */
+  let gumballDrag = null
 
   /** 释放 Gumball 的几何/材质（整层重建时调用）。 */
   function disposeGumball() {
@@ -1011,11 +1041,15 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   }
 
   /**
-   * 造 Gumball：三根轴箭头 + 中心方块。
+   * 造 Gumball：三根轴箭头 + 三个旋转环 + 三个缩放手柄 + 中心方块。
    *
    * 轴色用行业惯例的红/绿/蓝（X/Y/Z）而不是主题色：变换手柄的颜色本身是
    * 语义（哪根轴），配色不能随主题漂移。材质关闭深度测试，保证手柄永远在
    * 几何表面之前可点（Rhino 的 Gumball 也总是可见）。
+   *
+   * 每个手柄都带 `gumballAxis` + `gumballKind` 两个 userData：拾取时按 kind
+   * 定优先级（缩放 > 平移 > 旋转 > 中心），而不是让射线距离决定——屏幕常量
+   * 尺寸下环与箭头必然在视觉上交叠，距离排序会让“点箭头却选中环”。
    */
   function buildGumballGeometry() {
     const colors = { x: 0xff6b6b, y: 0x7ee787, z: 0x6fb8ff }
@@ -1030,11 +1064,21 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         transparent: true,
         opacity: 0.95,
       })
+    const hitMaterial = (color) =>
+      new THREE.MeshBasicMaterial({
+        color,
+        depthTest: false,
+        depthWrite: false,
+        transparent: true,
+        opacity: 0,
+      })
     for (const [axis, direction] of Object.entries(AXIS_VECTORS)) {
       // 轴尖正好落在局部 y=1：gumballInfo 的 axes 端点取 center+size，验收脚本
       // 按它按下指针必须真的命中箭头（差 6% 就会点空）。
-      const shaftGeometry = new THREE.CylinderGeometry(0.035, 0.035, 0.74, 8)
-      shaftGeometry.translate(0, 0.37, 0)
+      // 箭杆从 0.12 开始而不是圆心：中心方块（半宽 0.09）与箭杆根部不再重叠，
+      // 中心点击才能稳定命中中心方块（优先级最低，不能被箭杆先吃掉）。
+      const shaftGeometry = new THREE.CylinderGeometry(0.035, 0.035, 0.62, 8)
+      shaftGeometry.translate(0, 0.43, 0)
       const shaft = new THREE.Mesh(shaftGeometry, material(colors[axis]))
       const headGeometry = new THREE.ConeGeometry(0.085, 0.26, 12)
       headGeometry.translate(0, 0.87, 0)
@@ -1044,27 +1088,66 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       // 用户按箭头尖端拖拽才能稳定命中。
       const tipGeometry = new THREE.SphereGeometry(0.13, 10, 8)
       tipGeometry.translate(0, 1, 0)
-      const tipHit = new THREE.Mesh(tipGeometry, material(colors[axis]))
+      const tipHit = new THREE.Mesh(tipGeometry, hitMaterial(colors[axis]))
       tipHit.visible = false
       // 圆柱/圆锥默认沿 +Y；四元数把 +Y 转到目标轴。
-      const quaternion = new THREE.Quaternion().setFromUnitVectors(
+      const axisQuaternion = new THREE.Quaternion().setFromUnitVectors(
         new THREE.Vector3(0, 1, 0),
         direction,
       )
       for (const object of [shaft, head, tipHit]) {
-        object.quaternion.copy(quaternion)
+        object.quaternion.copy(axisQuaternion)
         object.renderOrder = 20
         object.userData.gumballAxis = axis
+        object.userData.gumballKind = 'translate'
         group.add(object)
-        handles.push({ axis, object })
+        handles.push({ axis, kind: 'translate', object })
+      }
+
+      // 旋转环：Torus 默认法向 +Z；把 +Z 转到目标轴。可见环很细（~1.5 px），
+      // 另加一个不可见的粗环做拾取目标，避免用户必须精确点到 2 px 的线。
+      const ringGeometry = new THREE.TorusGeometry(GUMBALL_RING_RADIUS, 0.018, 8, 64)
+      const ring = new THREE.Mesh(ringGeometry, material(colors[axis]))
+      const ringHitGeometry = new THREE.TorusGeometry(GUMBALL_RING_RADIUS, 0.075, 6, 40)
+      const ringHit = new THREE.Mesh(ringHitGeometry, hitMaterial(colors[axis]))
+      ringHit.visible = false
+      const ringQuaternion = new THREE.Quaternion().setFromUnitVectors(
+        new THREE.Vector3(0, 0, 1),
+        direction,
+      )
+      for (const object of [ring, ringHit]) {
+        object.quaternion.copy(ringQuaternion)
+        object.renderOrder = 20
+        object.userData.gumballAxis = axis
+        object.userData.gumballKind = 'rotate'
+        group.add(object)
+        handles.push({ axis, kind: 'rotate', object })
+      }
+
+      // 缩放手柄：箭头尖（1.0）外 0.28 的小方块；命中球比方块略大。
+      const scaleGeometry = new THREE.BoxGeometry(0.12, 0.12, 0.12)
+      scaleGeometry.translate(0, GUMBALL_SCALE_DISTANCE, 0)
+      const scaleCube = new THREE.Mesh(scaleGeometry, material(colors[axis]))
+      const scaleHitGeometry = new THREE.SphereGeometry(0.15, 10, 8)
+      scaleHitGeometry.translate(0, GUMBALL_SCALE_DISTANCE, 0)
+      const scaleHit = new THREE.Mesh(scaleHitGeometry, hitMaterial(colors[axis]))
+      scaleHit.visible = false
+      for (const object of [scaleCube, scaleHit]) {
+        object.quaternion.copy(axisQuaternion)
+        object.renderOrder = 20
+        object.userData.gumballAxis = axis
+        object.userData.gumballKind = 'scale'
+        group.add(object)
+        handles.push({ axis, kind: 'scale', object })
       }
     }
     const centerGeometry = new THREE.BoxGeometry(0.18, 0.18, 0.18)
     const centerCube = new THREE.Mesh(centerGeometry, material(0xffb454))
     centerCube.renderOrder = 20
     centerCube.userData.gumballAxis = 'screen'
+    centerCube.userData.gumballKind = 'translate'
     group.add(centerCube)
-    handles.push({ axis: 'screen', object: centerCube })
+    handles.push({ axis: 'screen', kind: 'translate', object: centerCube })
     return { group, handles }
   }
 
@@ -1114,32 +1197,32 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     return gumballRaycaster.ray
   }
 
+  /** three 的 Ray → 纯数组；纯函数层（geo-gumball）不 import three。 */
+  function toPlainRay(ray) {
+    return {
+      origin: [ray.origin.x, ray.origin.y, ray.origin.z],
+      direction: [ray.direction.x, ray.direction.y, ray.direction.z],
+    }
+  }
+
   /** 射线与过 `point`、法向 `normal` 的平面的交点；平行时 null。 */
   function rayPlanePoint(ray, point, normal) {
-    const denominator = ray.direction.dot(normal)
-    if (Math.abs(denominator) < 1e-6) return null
-    const distance = point.clone().sub(ray.origin).dot(normal) / denominator
-    if (!Number.isFinite(distance)) return null
-    return ray.origin.clone().addScaledVector(ray.direction, distance)
+    const hit = intersectRayPlane(toPlainRay(ray), point.toArray(), normal.toArray())
+    return hit === null ? null : new THREE.Vector3(hit[0], hit[1], hit[2])
+  }
+
+  /** 射线与轴直线的最近点参数（包装纯函数，保留 three 入参的手感）。 */
+  function axisParameterAtRay(ray, center, axis) {
+    return axisParameterFromRay(toPlainRay(ray), center.toArray(), axis.toArray())
   }
 
   /**
-   * 射线与“过 center、方向 axis”的直线的最近点参数 t（axis 为单位向量）。
+   * Gumball 命中：返回 `{axis, kind}`（axis 为 x/y/z/screen，kind 为
+   * translate/rotate/scale）；没点中 null。
    *
-   * 解 min |center + t·axis − (origin + s·dir)|² 的二元二次方程；轴与视线平行
-   * （B²≈1）时无唯一解，返回 null（拖拽停住而不是乱飞）。
+   * 不按射线距离直接返回：先把所有交点整理成“手柄语义”，交给
+   * `chooseGumballHandle` 按缩放 > 平移 > 旋转 > 中心的优先级裁决。
    */
-  function axisParameterAtRay(ray, center, axis) {
-    const w0 = center.clone().sub(ray.origin)
-    const b = axis.dot(ray.direction)
-    const d = axis.dot(w0)
-    const e = ray.direction.dot(w0)
-    const denominator = 1 - b * b
-    if (Math.abs(denominator) < 1e-6) return null
-    return (b * e - d) / denominator
-  }
-
-  /** Gumball 命中：返回 'x'|'y'|'z'|'screen'；没点中 null。 */
   function pickGumballAt(clientX, clientY) {
     if (gumballGroup === null || gumballGroup.visible !== true) return null
     const ray = pointerRay(clientX, clientY)
@@ -1148,20 +1231,67 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       gumballHandles.map((handle) => handle.object),
       false,
     )
+    const hits = []
     for (const intersection of intersections) {
       const axis = intersection.object?.userData?.gumballAxis
-      if (typeof axis === 'string') return axis
+      const kind = intersection.object?.userData?.gumballKind
+      if (typeof axis === 'string' && typeof kind === 'string') {
+        hits.push({ axis, kind, distance: intersection.distance })
+      }
     }
-    return null
+    return chooseGumballHandle(hits)
   }
 
-  /** 拖拽预览：按受影响的绘制对象平移（不改文档、不发请求）。 */
-  function applyPreview(delta, affectedIds) {
-    gumballPreview.set(delta.x, delta.y, delta.z)
+  /** 平移预览：整体平移受影响的绘制对象（不改文档、不发请求）。 */
+  function applyTranslatePreview(delta, affectedIds) {
+    gumballPreview.copy(delta)
     for (const id of affectedIds) {
       const objects = objectsById.get(id)
       if (objects === undefined) continue
-      for (const object of objects) object.position.set(delta.x, delta.y, delta.z)
+      for (const object of objects) {
+        object.position.copy(delta)
+        object.quaternion.identity()
+        object.scale.set(1, 1, 1)
+      }
+    }
+    sizeGumball()
+    view.requestRender?.()
+  }
+
+  /**
+   * 旋转预览：覆盖层的几何都烘焙在世界坐标、对象自身位于原点，因此对
+   * `Object3D` 施加 `world' = R·(world − center) + center` 就能整组绕中心转：
+   * 四元数 = R，位置 = center − R·center。松手后重建覆盖层，不留累计变换。
+   */
+  function applyRotatePreview(center, axis, angle, affectedIds) {
+    gumballPreview.set(0, 0, 0)
+    const quaternion = new THREE.Quaternion().setFromAxisAngle(axis, angle)
+    const offset = center.clone().sub(center.clone().applyQuaternion(quaternion))
+    for (const id of affectedIds) {
+      const objects = objectsById.get(id)
+      if (objects === undefined) continue
+      for (const object of objects) {
+        object.quaternion.copy(quaternion)
+        object.position.copy(offset)
+        object.scale.set(1, 1, 1)
+      }
+    }
+    sizeGumball()
+    view.requestRender?.()
+  }
+
+  /** 缩放预览：`world' = center + factor·(world − center)`（轴向比例只给一个数）。 */
+  function applyScalePreview(center, factor, affectedIds) {
+    gumballPreview.set(0, 0, 0)
+    const offset = center.clone().multiplyScalar(1 - factor)
+    for (const id of affectedIds) {
+      const objects = objectsById.get(id)
+      if (objects === undefined) continue
+      for (const object of objects) {
+        object.quaternion.identity()
+        object.position.copy(offset)
+        object.scale.setScalar(factor)
+      }
     }
     sizeGumball()
     view.requestRender?.()
@@ -1172,13 +1302,325 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     for (const id of affectedIds) {
       const objects = objectsById.get(id)
       if (objects === undefined) continue
-      for (const object of objects) object.position.set(0, 0, 0)
+      for (const object of objects) {
+        object.position.set(0, 0, 0)
+        object.quaternion.identity()
+        object.scale.set(1, 1, 1)
+      }
     }
     sizeGumball()
     view.requestRender?.()
   }
 
-  /** Gumball 当前状态投影到页面 CSS 坐标（验收脚本用来定位三轴端点）。 */
+  function gumballAxisName(axis) {
+    return axis === 'x' ? 'X' : axis === 'y' ? 'Y' : axis === 'z' ? 'Z' : '屏幕'
+  }
+
+  function formatDeltaText(delta) {
+    const text = [delta.x, delta.y, delta.z]
+      .map((value) => (Math.abs(value) < 5e-4 ? 0 : value).toFixed(3))
+      .join(', ')
+    return `(${text}) m`
+  }
+
+  /** 拖拽 HUD：操作值 +（数值输入态）+（Tab 轴向锁定）。 */
+  function formatGumballHint(drag) {
+    let line
+    if (drag.kind === 'translate') {
+      line =
+        drag.axis === null
+          ? `移动 ${formatDeltaText(drag.delta)}`
+          : `移动 ${gumballAxisName(drag.axis)} ${drag.delta.dot(AXIS_VECTORS[drag.axis]).toFixed(3)} m`
+    } else if (drag.kind === 'rotate') {
+      line = `绕 ${gumballAxisName(drag.axis)} 旋转 ${((drag.angle * 180) / Math.PI).toFixed(1)}°`
+    } else {
+      line = `缩放 ${gumballAxisName(drag.axis)} ${drag.factor.toFixed(3)}`
+    }
+    if (drag.numeric === null) {
+      line += '（松开提交，一条撤销）'
+    } else {
+      const prompt =
+        drag.kind === 'rotate' ? '角度' : drag.kind === 'scale' ? '比例' : '距离'
+      const unit = drag.kind === 'rotate' ? '°' : drag.kind === 'scale' ? '' : ' m'
+      const text = drag.numeric.text === '' ? '…' : drag.numeric.text
+      line += `｜输入${prompt}：${text}${unit}`
+      if (drag.numericError !== '') line += `（${drag.numericError}）`
+      line += '（Enter 提交 / Esc 取消）'
+    }
+    if (drag.lockAxis !== null) line += `｜轴向锁定：${gumballAxisName(drag.lockAxis)}`
+    return line
+  }
+
+  /** 缩放手柄起始距离兜底：点到轴上（t≈0）时用一个屏幕常量长度，拖拽仍可算比例。 */
+  function gumballScaleDistanceFallback() {
+    const size = gumballGroup === null ? 1 : gumballGroup.scale.x
+    return Math.max(size * GUMBALL_SCALE_DISTANCE, 1e-9)
+  }
+
+  /** 按当前手柄 + 按下射线创建拖拽状态；几何/中心不可用时返回 null。 */
+  function createGumballDrag(handle, event, ray, center) {
+    const cameraDirection = new THREE.Vector3()
+    camera.getWorldDirection(cameraDirection)
+    const affected = collectAffectedIds(session.getState().document, selectedIdList)
+    const drag = {
+      axis: handle.axis === 'screen' ? null : handle.axis,
+      kind: handle.kind,
+      handleAxis: handle.axis,
+      lockAxis: null,
+      pointerId: event.pointerId,
+      startCenter: center.clone(),
+      cameraDirection,
+      lastRay: toPlainRay(ray),
+      lastClientX: event.clientX,
+      lastClientY: event.clientY,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      baseDelta: new THREE.Vector3(),
+      delta: new THREE.Vector3(),
+      baseAngle: 0,
+      angle: 0,
+      startReference: null,
+      baseFactor: 1,
+      factor: 1,
+      startDistance: 0,
+      startAxisT: null,
+      startPlanePoint: null,
+      numeric: null,
+      numericError: '',
+      affectedIds: affected.ok ? affected.ids : [...selectedIdList],
+      controlsEnabled: view.controls?.enabled !== false,
+    }
+    if (drag.kind === 'translate') {
+      if (drag.axis !== null) {
+        drag.startAxisT = axisParameterAtRay(ray, center, AXIS_VECTORS[drag.axis])
+      } else {
+        drag.startPlanePoint = rayPlanePoint(ray, center, cameraDirection)
+      }
+    } else if (drag.kind === 'rotate') {
+      // 按下点相对中心的方向就是 0° 参考；拖动时同一参考下的有符号角即增量。
+      const point = rayPlanePoint(ray, center, AXIS_VECTORS[drag.axis])
+      drag.startReference = point === null ? null : point.sub(center)
+    } else {
+      const parameter = axisParameterAtRay(ray, center, AXIS_VECTORS[drag.axis])
+      drag.startDistance =
+        parameter === null
+          ? gumballScaleDistanceFallback()
+          : Math.max(Math.abs(parameter), 1e-9)
+    }
+    return drag
+  }
+
+  /** 用新射线刷新拖拽值；返回是否有有效增量（轴平行/平面平行时保持原值）。 */
+  function updateGumballDrag(drag, plainRay) {
+    drag.lastRay = plainRay
+    const center = drag.startCenter.toArray()
+    if (drag.kind === 'translate') {
+      if (drag.axis !== null) {
+        const axis = axisUnitVector(drag.axis)
+        const parameter = axisParameterFromRay(plainRay, center, axis)
+        if (parameter === null || drag.startAxisT === null) return false
+        drag.delta.copy(drag.baseDelta).addScaledVector(AXIS_VECTORS[drag.axis], parameter - drag.startAxisT)
+        return true
+      }
+      const point = intersectRayPlane(plainRay, center, drag.cameraDirection.toArray())
+      if (point === null || drag.startPlanePoint === null) return false
+      drag.delta
+        .copy(drag.baseDelta)
+        .add(new THREE.Vector3(point[0], point[1], point[2]).sub(drag.startPlanePoint))
+      return true
+    }
+    if (drag.kind === 'rotate') {
+      const axis = axisUnitVector(drag.axis)
+      if (drag.startReference === null) {
+        const point = intersectRayPlane(plainRay, center, axis)
+        if (point === null) return false
+        drag.startReference = new THREE.Vector3(point[0], point[1], point[2]).sub(drag.startCenter)
+        return true
+      }
+      const angle = angleFromRay(plainRay, center, axis, drag.startReference.toArray())
+      if (angle === null) return false
+      drag.angle = drag.baseAngle + angle
+      return true
+    }
+    const factor = scaleFromRay(plainRay, center, axisUnitVector(drag.axis), drag.startDistance, {
+      base: drag.baseFactor,
+      min: GUMBALL_SCALE_MIN,
+      max: GUMBALL_SCALE_MAX,
+    })
+    if (factor === null) return false
+    drag.factor = factor
+    return true
+  }
+
+  function applyGumballDragPreview(drag) {
+    if (drag.kind === 'translate') {
+      applyTranslatePreview(drag.delta, drag.affectedIds)
+    } else if (drag.kind === 'rotate') {
+      applyRotatePreview(drag.startCenter, AXIS_VECTORS[drag.axis], drag.angle, drag.affectedIds)
+    } else {
+      applyScalePreview(drag.startCenter, drag.factor, drag.affectedIds)
+    }
+  }
+
+  /** 拖拽是否产生了一个可提交的变化（0 旋转/1 倍缩放不写历史）。 */
+  function gumballDragChanged(drag) {
+    if (drag.kind === 'translate') return drag.delta.length() > 1e-9
+    if (drag.kind === 'rotate') return Math.abs(drag.angle) > 1e-9
+    return Math.abs(drag.factor - 1) > 1e-9
+  }
+
+  /** 拖拽状态 → 变换 op（rotate/scale 带轴，index 负责补默认中心/批量提交）。 */
+  function gumballCommitOp(drag) {
+    const center = drag.startCenter.toArray()
+    if (drag.kind === 'translate') {
+      return { kind: 'move', delta: [drag.delta.x, drag.delta.y, drag.delta.z] }
+    }
+    const axis = axisUnitVector(drag.axis)
+    if (drag.kind === 'rotate') {
+      return { kind: 'rotate', angle: drag.angle, axis, center }
+    }
+    return { kind: 'scale', factor: drag.factor, axis, center }
+  }
+
+  /** Tab 锁定：第一次锁当前轴，之后 X→Y→Z→取消；切换时保留已拖出的增量。 */
+  function toggleGumballAxisLock(drag) {
+    const current = drag.lockAxis
+    let next
+    if (current === null) {
+      next =
+        drag.handleAxis === 'screen'
+          ? nearestAxisToDirection(drag.lastRay === null ? [] : drag.lastRay.direction)
+          : drag.handleAxis
+    } else {
+      next = axisFromTabCycle(current)
+    }
+    // 切换参考系前把当前预览值冻结成 base，避免锁定瞬间跳回中心。
+    drag.baseDelta.copy(drag.delta)
+    drag.baseAngle = drag.angle
+    drag.baseFactor = drag.factor
+    drag.lockAxis = next
+    drag.axis = next === null ? (drag.handleAxis === 'screen' ? null : drag.handleAxis) : next
+
+    const plainRay = drag.lastRay
+    if (plainRay !== null) {
+      const center = drag.startCenter.toArray()
+      if (drag.kind === 'translate') {
+        if (drag.axis !== null) {
+          drag.startAxisT = axisParameterFromRay(plainRay, center, axisUnitVector(drag.axis))
+          drag.startPlanePoint = null
+        } else {
+          drag.startAxisT = null
+          const point = intersectRayPlane(plainRay, center, drag.cameraDirection.toArray())
+          drag.startPlanePoint =
+            point === null ? null : new THREE.Vector3(point[0], point[1], point[2])
+        }
+      } else if (drag.kind === 'rotate') {
+        const point = intersectRayPlane(plainRay, center, axisUnitVector(drag.axis))
+        drag.startReference =
+          point === null ? null : new THREE.Vector3(point[0], point[1], point[2]).sub(drag.startCenter)
+      } else {
+        const parameter = axisParameterFromRay(plainRay, center, axisUnitVector(drag.axis))
+        drag.startDistance =
+          parameter === null
+            ? gumballScaleDistanceFallback()
+            : Math.max(Math.abs(parameter), 1e-9)
+      }
+    }
+    setHint(formatGumballHint(drag))
+  }
+
+  /** 解析数值输入：数字是否合法 + 缩放比例的范围校验。 */
+  function gumballNumericValue(drag) {
+    const value = parseDragNumber(drag.numeric?.text ?? '')
+    if (value === null) return { ok: false, message: '请输入有效数字。' }
+    if (drag.kind === 'scale' && (value < GUMBALL_SCALE_MIN || value > GUMBALL_SCALE_MAX)) {
+      return {
+        ok: false,
+        message: `缩放比例需在 ${GUMBALL_SCALE_MIN}–${GUMBALL_SCALE_MAX} 之间。`,
+      }
+    }
+    return { ok: true, value }
+  }
+
+  /** 把已解析的精确值写进拖拽状态并实时预览。 */
+  function applyGumballNumericValue(drag, value) {
+    if (drag.kind === 'translate') {
+      if (drag.axis === null) return
+      drag.delta.copy(AXIS_VECTORS[drag.axis]).multiplyScalar(value)
+    } else if (drag.kind === 'rotate') {
+      drag.angle = (value * Math.PI) / 180
+    } else {
+      drag.factor = value
+    }
+    applyGumballDragPreview(drag)
+    setHint(formatGumballHint(drag))
+  }
+
+  /** 数值输入字符：只接受数字/`.`/`-`，非法组合忽略而不是清空已输入内容。 */
+  function appendGumballNumericChar(drag, char) {
+    if (drag.numeric === null) {
+      if (drag.kind === 'translate' && drag.axis === null) return false
+      drag.numeric = { text: '' }
+    }
+    const text = drag.numeric.text
+    if (char === '-') {
+      if (text.includes('-')) return true
+      drag.numeric.text = `-${text}`
+    } else if (char === '.') {
+      if (text.includes('.')) return true
+      drag.numeric.text = `${text}.`
+    } else {
+      drag.numeric.text = `${text}${char}`
+    }
+    drag.numericError = ''
+    const parsed = gumballNumericValue(drag)
+    if (parsed.ok) applyGumballNumericValue(drag, parsed.value)
+    else setHint(formatGumballHint(drag))
+    return true
+  }
+
+  function backspaceGumballNumeric(drag) {
+    if (drag.numeric === null) return
+    drag.numeric.text = drag.numeric.text.slice(0, -1)
+    drag.numericError = ''
+    const parsed = gumballNumericValue(drag)
+    if (parsed.ok) applyGumballNumericValue(drag, parsed.value)
+    else setHint(formatGumballHint(drag))
+  }
+
+  /** 结束拖拽：清预览/恢复相机；commit=true 时提交一次批量变换。 */
+  function finishGumballDrag(drag, commit) {
+    if (gumballDrag === drag) gumballDrag = null
+    clearPreview(drag.affectedIds)
+    restoreControls(drag.controlsEnabled)
+    setHint('')
+    if (!commit || !gumballDragChanged(drag)) return false
+    options.onTransformCommit?.({
+      op: gumballCommitOp(drag),
+      ids: [...selectedIdList],
+    })
+    return true
+  }
+
+  /** 给验收/调试用的拖拽状态（HUD 之外的可断言口径）。 */
+  function gumballDragInfo() {
+    if (gumballDrag === null) return null
+    return {
+      kind: gumballDrag.kind,
+      handleAxis: gumballDrag.handleAxis,
+      axis: gumballDrag.axis,
+      lockAxis: gumballDrag.lockAxis,
+      numeric: gumballDrag.numeric !== null,
+      numericText: gumballDrag.numeric?.text ?? '',
+      numericError: gumballDrag.numericError,
+      delta: [gumballDrag.delta.x, gumballDrag.delta.y, gumballDrag.delta.z],
+      angleDeg: (gumballDrag.angle * 180) / Math.PI,
+      factor: gumballDrag.factor,
+      selectedIds: [...selectedIdList],
+    }
+  }
+
+  /** Gumball 当前状态投影到页面 CSS 坐标（验收脚本用来定位手柄）。 */
   function gumballInfo() {
     if (gumballGroup === null || gumballCenter === null) return null
     const rect = element.getBoundingClientRect()
@@ -1196,12 +1638,45 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       if (projected === null) return null
       return { x: rect.left + projected.x, y: rect.top + projected.y }
     }
+    gumballGroup.updateMatrixWorld(true)
     const center = gumballGroup.position.clone()
     const size = gumballGroup.scale.x
     // 轴端点取实际局部坐标 (0,1,0) 的世界位置（scale/rotation 都算进去），而不是
     // 手算 center+size：Gumball 的箭头几何改了长度时这里能自动跟上。
     const axisTip = (axis) =>
       toPage(gumballGroup.localToWorld(AXIS_VECTORS[axis].clone()))
+    const pageDirection = (fromPage, toPageValue) => {
+      if (fromPage === null || toPageValue === null) return null
+      const dx = toPageValue.x - fromPage.x
+      const dy = toPageValue.y - fromPage.y
+      const length = Math.hypot(dx, dy)
+      if (!(length > 0)) return null
+      return { x: dx / length, y: dy / length }
+    }
+    const rotate = {}
+    const scale = {}
+    for (const axis of ['x', 'y', 'z']) {
+      const radial = RING_RADIALS[axis]
+      const tangent = new THREE.Vector3().crossVectors(AXIS_VECTORS[axis], radial)
+      const localRing = radial.clone().multiplyScalar(GUMBALL_RING_RADIUS)
+      const localTangent = localRing.clone().add(tangent.clone().multiplyScalar(0.18))
+      const ringPage = toPage(gumballGroup.localToWorld(localRing))
+      const tangentPage = toPage(gumballGroup.localToWorld(localTangent))
+      rotate[axis] = {
+        point: ringPage,
+        tangent: pageDirection(ringPage, tangentPage),
+      }
+      const localScale = AXIS_VECTORS[axis].clone().multiplyScalar(GUMBALL_SCALE_DISTANCE)
+      const localOut = AXIS_VECTORS[axis]
+        .clone()
+        .multiplyScalar(GUMBALL_SCALE_DISTANCE + 0.18)
+      const scalePage = toPage(gumballGroup.localToWorld(localScale))
+      const outPage = toPage(gumballGroup.localToWorld(localOut))
+      scale[axis] = {
+        point: scalePage,
+        direction: pageDirection(scalePage, outPage),
+      }
+    }
     return {
       visible: gumballGroup.visible,
       center: toPage(center.toArray()),
@@ -1210,6 +1685,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         y: axisTip('y'),
         z: axisTip('z'),
       },
+      rotate,
+      scale,
       sizePx: GUMBALL_SIZE_PX,
       sizeWorld: size,
       selectedIds: [...selectedIdList],
@@ -1472,8 +1949,6 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   let down = null
   /** 框选拖拽状态（client 坐标；松开时按窗口/交叉模式计算命中的 id）。 */
   let boxDrag = null
-  /** Gumball 拖拽状态（轴/中心方块、起算参数、受影响对象）。 */
-  let gumballDrag = null
 
   function isPicking() {
     return element.classList.contains('bio-cad3d-picking')
@@ -1502,14 +1977,6 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     box.classList.remove('is-crossing')
   }
 
-  /** 拖拽预览提示：`X 1.234 m` / `(1.000, 0.000, 0.500) m`。 */
-  function formatDeltaText(delta) {
-    const text = [delta.x, delta.y, delta.z]
-      .map((value) => (Math.abs(value) < 5e-4 ? 0 : value).toFixed(3))
-      .join(', ')
-    return `(${text}) m`
-  }
-
   function restoreControls(enabled) {
     if (view.controls !== undefined && view.controls !== null && enabled === true) {
       view.controls.enabled = true
@@ -1523,31 +1990,19 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
     // 拾取命令进行中：点选的是“构造点”，Gumball/框选都不抢指针。
     if (!isPicking()) {
-      const axis = pickGumballAt(event.clientX, event.clientY)
-      if (axis !== null) {
+      const handle = pickGumballAt(event.clientX, event.clientY)
+      if (handle !== null) {
         const ray = pointerRay(event.clientX, event.clientY)
         const center = gumballGroup === null ? null : gumballGroup.position.clone()
         if (ray !== null && center !== null) {
-          const cameraDirection = new THREE.Vector3()
-          camera.getWorldDirection(cameraDirection)
-          const affected = collectAffectedIds(session.getState().document, selectedIdList)
-          gumballDrag = {
-            axis,
-            pointerId: event.pointerId,
-            startAxisT:
-              axis === 'screen' ? null : axisParameterAtRay(ray, center, AXIS_VECTORS[axis]),
-            startPlanePoint:
-              axis === 'screen' ? rayPlanePoint(ray, center, cameraDirection) : null,
-            startCenter: center,
-            startClientX: event.clientX,
-            startClientY: event.clientY,
-            cameraDirection,
-            affectedIds: affected.ok ? affected.ids : [...selectedIdList],
-            delta: new THREE.Vector3(),
-            controlsEnabled: view.controls?.enabled !== false,
-          }
+          const drag = createGumballDrag(handle, event, ray, center)
+          gumballDrag = drag
           if (view.controls !== undefined && view.controls !== null) view.controls.enabled = false
           element.setPointerCapture?.(event.pointerId)
+          // 拖拽中要接收数字/Tab 键：画布虽然有 tabIndex，但 pointerdown 的
+          // preventDefault 会取消默认聚焦，这里显式聚焦（否则键盘事件落到 body）。
+          element.focus?.()
+          setHint(formatGumballHint(drag))
           down = null
           event.preventDefault?.()
           return
@@ -1570,34 +2025,35 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       if (event.pointerId !== gumballDrag.pointerId) return
       hideSnap()
       const drag = gumballDrag
-      let delta = null
-      if (drag.axis === 'screen') {
-        // 中心方块：在“垂直于相机的平面”上自由平移；Shift 约束水平/垂直。
-        let clientX = event.clientX
-        let clientY = event.clientY
-        if (event.shiftKey === true) {
-          const dx = clientX - drag.startClientX
-          const dy = clientY - drag.startClientY
-          if (Math.abs(dx) >= Math.abs(dy)) clientY = drag.startClientY
-          else clientX = drag.startClientX
-        }
-        const ray = pointerRay(clientX, clientY)
-        const current = ray === null ? null : rayPlanePoint(ray, drag.startCenter, drag.cameraDirection)
-        if (current !== null && drag.startPlanePoint !== null) {
-          delta = current.clone().sub(drag.startPlanePoint)
-        }
-      } else {
-        const axis = AXIS_VECTORS[drag.axis]
-        const ray = pointerRay(event.clientX, event.clientY)
-        const t = ray === null ? null : axisParameterAtRay(ray, drag.startCenter, axis)
-        if (t !== null && drag.startAxisT !== null) {
-          delta = axis.clone().multiplyScalar(t - drag.startAxisT)
-        }
+      drag.lastClientX = event.clientX
+      drag.lastClientY = event.clientY
+      // 数值输入态以键盘为准：指针继续移动只更新最近射线（Tab 切换轴要用），
+      // 不覆盖用户已经键入的数字。
+      let clientX = event.clientX
+      let clientY = event.clientY
+      if (
+        drag.numeric === null &&
+        drag.kind === 'translate' &&
+        drag.axis === null &&
+        event.shiftKey === true
+      ) {
+        // 中心方块自由平移：Shift 约束屏幕水平/垂直（与旧版一致）。
+        const dx = clientX - drag.startClientX
+        const dy = clientY - drag.startClientY
+        if (Math.abs(dx) >= Math.abs(dy)) clientY = drag.startClientY
+        else clientX = drag.startClientX
       }
-      if (delta === null) return
-      drag.delta.copy(delta)
-      applyPreview(delta, drag.affectedIds)
-      setHint(`移动 ${formatDeltaText(delta)}（松开提交，一条撤销）`)
+      const ray = pointerRay(clientX, clientY)
+      if (ray === null) return
+      drag.lastRay = toPlainRay(ray)
+      if (drag.numeric === null) {
+        if (!updateGumballDrag(drag, drag.lastRay)) {
+          event.preventDefault?.()
+          return
+        }
+        applyGumballDragPreview(drag)
+        setHint(formatGumballHint(drag))
+      }
       event.preventDefault?.()
       return
     }
@@ -1630,18 +2086,15 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     if (gumballDrag !== null) {
       if (event.pointerId !== gumballDrag.pointerId) return
       const drag = gumballDrag
-      gumballDrag = null
-      clearPreview(drag.affectedIds)
-      restoreControls(drag.controlsEnabled)
-      setHint('')
-      const moved = drag.delta.length() > 1e-9
-      if (moved) {
-        // 实时预览结束，提交一次批量 update（服务端保证一条 undo）。
-        options.onTransformCommit?.({
-          op: { kind: 'move', delta: [drag.delta.x, drag.delta.y, drag.delta.z] },
-          ids: [...selectedIdList],
-        })
-      } else {
+      // 数值输入态下松开鼠标：能解析就按键入值提交；不能解析就放弃这段文本、
+      // 按当前拖拽值提交（不能让一次无意的字符把拖拽卡住）。
+      if (drag.numeric !== null) {
+        const parsed = gumballNumericValue(drag)
+        if (parsed.ok) applyGumballNumericValue(drag, parsed.value)
+        else drag.numeric = null
+      }
+      const committed = finishGumballDrag(drag, true)
+      if (!committed) {
         // 点中 Gumball 但没拖动：这是一次普通点击，不能被手柄吞掉。
         // 选中中心与某个点重合时（如圆心/端点），必须能改选到那个点。
         const hit = pickAt(event.clientX, event.clientY)
@@ -1704,12 +2157,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
 
   /** 指针被系统取消（切窗口/触控中断）：放弃预览与框选，不留半拖拽状态。 */
   const onPointerCancel = () => {
-    if (gumballDrag !== null) {
-      clearPreview(gumballDrag.affectedIds)
-      restoreControls(gumballDrag.controlsEnabled)
-      gumballDrag = null
-      setHint('')
-    }
+    if (gumballDrag !== null) finishGumballDrag(gumballDrag, false)
     if (boxDrag !== null) {
       boxDrag = null
       hideBox()
@@ -1722,7 +2170,66 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     options.onDoubleClick?.()
   }
 
+  /**
+   * 拖拽中的键盘：Tab 轴锁定、数字输入、Enter 精确提交、Esc 取消。
+   *
+   * 返回 true = 已消费，不再交给命令层（Esc 清空选择 / 快捷键）。数字输入态
+   * 还额外吞掉所有单字符键，防止 `e`/`r` 这类命令快捷键在键入数字时触发。
+   */
+  function handleGumballKeyDown(event) {
+    const drag = gumballDrag
+    if (drag === null) return false
+    const consume = () => {
+      event.preventDefault?.()
+      event.stopPropagation?.()
+      return true
+    }
+    if (event.key === 'Tab') {
+      consume()
+      if (event.repeat !== true) toggleGumballAxisLock(drag)
+      return true
+    }
+    if (event.key === 'Escape') {
+      consume()
+      finishGumballDrag(drag, false)
+      return true
+    }
+    if (event.key === 'Enter') {
+      consume()
+      if (drag.numeric !== null) {
+        const parsed = gumballNumericValue(drag)
+        if (!parsed.ok) {
+          drag.numericError = parsed.message
+          setHint(formatGumballHint(drag))
+          return true
+        }
+        applyGumballNumericValue(drag, parsed.value)
+      }
+      finishGumballDrag(drag, true)
+      return true
+    }
+    if (event.key === 'Backspace') {
+      if (drag.numeric === null) return false
+      consume()
+      backspaceGumballNumeric(drag)
+      return true
+    }
+    if (event.key.length === 1 && /[0-9.-]/.test(event.key)) {
+      // 中心方块自由平移没有单一轴，数值无意义；先 Tab 锁轴再输入。
+      if (drag.kind === 'translate' && drag.axis === null) return false
+      consume()
+      appendGumballNumericChar(drag, event.key)
+      return true
+    }
+    if (drag.numeric !== null && event.key.length === 1) {
+      consume()
+      return true
+    }
+    return false
+  }
+
   const onKeyDown = (event) => {
+    if (gumballDrag !== null && handleGumballKeyDown(event)) return
     options.onKeyDown?.(event)
   }
 
@@ -1787,10 +2294,11 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     setPicking,
     pickAt,
     setHint,
-    // M7：框选（调试验收可绕过真实鼠标）与 Gumball 状态（页面 CSS 坐标）。
+    // M7/P195：框选（调试验收可绕过真实鼠标）与 Gumball 状态（页面 CSS 坐标）。
     selectByRect,
     gumballInfo,
     gumballHitAt: (clientX, clientY) => pickGumballAt(clientX, clientY),
+    gumballDragInfo,
     snapInfo,
     snapProbe,
     // M7 工作平面：命令层切换后重建网格，拾取/捕捉都按新平面计算。
