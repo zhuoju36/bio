@@ -15,6 +15,7 @@ import { test } from 'node:test'
 
 import { setLocale, translate } from '../i18n.js'
 import { createAssistantPanel } from '../panel.js'
+import { ARCH_DOMAIN_PROMPT } from '../prompts/arch-domain.js'
 import {
   click,
   collectElements,
@@ -513,6 +514,30 @@ test('工具成功：工具行带 ok/只读标签；助手回复同屏可见', a
   assert.match(toolRow.textContent, /只读，未修改模型/, '只读工具也要成功反馈')
   assert.ok(container.textContent.includes('文档读取完成：4 个构件、3 个荷载样式。'))
   assert.doesNotMatch(findByClass(container, 'bio-ai-drawer')[0].className, /is-hidden/)
+})
+
+test('profile：面板把宿主 api.profile 带进系统提示，arch-scheme 选建筑方案段', async () => {
+  const tools = fakeTools([{ name: 'cad.get_state', impact: 'read' }])
+  const scripted = scriptedChat([textReply('我是建筑方案三维设计助手。')])
+  const { container } = mountPanel({
+    chat: scripted.chat,
+    getTools: () => tools,
+    // 宿主 `/api/profile` 的形状：profile.id 嵌套在 profile 下，能力是布尔表。
+    getProfile: () => ({
+      profile: { id: 'arch-scheme', name: '建筑方案' },
+      capabilities: { cad: false, cad3d: true, struct: false, structAnalysis: false, ai: true },
+    }),
+    readStatus: async () => ({ configured: true }),
+    storage: createMemoryStorage(),
+  })
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  await sendCommand(form, input, '你是谁？能做什么？')
+
+  const system = scripted.requests[0].messages[0].content
+  assert.ok(system.includes(ARCH_DOMAIN_PROMPT), 'arch-scheme 必须注入建筑方案领域段')
+  assert.doesNotMatch(system, /结构建模与分析助手/)
+  assert.match(system, /当前 profile：arch-scheme（能力：cad3d、ai）/)
 })
 
 test('失败：错误原文进红色气泡，折叠条显示 ✕ 失败（不吞错误）', async () => {
