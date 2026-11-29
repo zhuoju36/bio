@@ -1,4 +1,4 @@
-演示服务 PID=3922008（端口 5280，数据 /tmp/p227-arch-data）
+演示服务 PID=3966571（端口 5280，数据 /tmp/p227-arch-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5280
 PASS 演示服务就绪（arch-scheme）
 bio-ui dist 含 P227 左栏/快捷键逻辑
@@ -145,6 +145,6 @@ PASS 0 原生 dialog
 断言：97/97 通过
 
 # P227 验收日志（左侧项目浏览器）
-- 时间：2026-11-29T14:53:26.511Z
+- 时间：2026-11-29T16:12:36.491Z
 - 端口：5280（BIO_PROFILE=arch-scheme）
 - 结论：PASS（97/97，失败 0）
