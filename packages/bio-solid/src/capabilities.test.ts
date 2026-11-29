@@ -37,6 +37,9 @@ const EXPECTED: ReadonlyArray<{
   { feature: 'trimHistory', wasm: 'geometry-native-required', native: 'solid-kernel-unavailable' },
   { feature: 'untrim', wasm: 'geometry-native-required', native: 'solid-kernel-unavailable' },
   { feature: 'surfaceBlend', wasm: 'geometry-native-required', native: 'solid-kernel-unavailable' },
+  { feature: 'surfaceFillet', wasm: 'geometry-native-required', native: 'solid-kernel-unavailable' },
+  { feature: 'surfaceMatch', wasm: 'geometry-native-required', native: 'solid-kernel-unavailable' },
+  { feature: 'surfaceNetwork', wasm: 'geometry-native-required', native: 'solid-kernel-unavailable' },
 ]
 
 describe('内核能力表', () => {
@@ -49,7 +52,7 @@ describe('内核能力表', () => {
     assert.equal(capabilities.brep, true)
   })
 
-  test('wasm：native-only 四项全部 false，且 nativeOnly 清单完整', () => {
+  test('wasm：native-only 全部 false，且 nativeOnly 清单完整', () => {
     const capabilities = wasmKernelCapabilities('opencascade.js@1.1.1')
     for (const feature of NATIVE_ONLY_FEATURES) {
       assert.equal(capabilities[feature], false, `wasm 不应支持 ${feature}`)
@@ -155,7 +158,13 @@ describe('能力闸门（表驱动）', () => {
     })
     assert.equal(requireKernelFeature(capabilities, 'surfaceControlNet'), null)
     assert.equal(requireKernelFeature(capabilities, 'untrim'), null)
-    for (const feature of ['trimHistory', 'surfaceBlend'] as const) {
+    for (const feature of [
+      'trimHistory',
+      'surfaceBlend',
+      'surfaceFillet',
+      'surfaceMatch',
+      'surfaceNetwork',
+    ] as const) {
       const error = requireKernelFeature(capabilities, feature)
       assert.ok(error !== null, `${feature} 应被拦截`)
       assert.equal(error.code, 'solid-kernel-unavailable')

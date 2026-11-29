@@ -24,6 +24,7 @@ import {
   decodeMeshDef,
   ellipseParams,
   encodeMesh,
+  findGeoObject,
   lineEndpoints,
   meshBounds,
   meshVolume,
@@ -1743,13 +1744,19 @@ test('曲面非法创建（v4）：字段形状 400、几何约束 422，失败�
       (issue) => issue.code === 'geo-loft-surface-invalid',
     ),
   )
-  const threeBoundaries = service.create({
+  const fiveBoundaries = service.create({
     kind: 'patch-surface',
-    boundaries: [curves.patchBoundaries[0], curves.patchBoundaries[1], curves.patchBoundaries[2]],
+    boundaries: [
+      curves.patchBoundaries[0],
+      curves.patchBoundaries[1],
+      curves.patchBoundaries[2],
+      curves.patchBoundaries[3],
+      openCurve,
+    ],
   })
-  assert.equal(threeBoundaries.status, 422)
+  assert.equal(fiveBoundaries.status, 422)
   assert.ok(
-    (errorOf(threeBoundaries).issues ?? []).some(
+    (errorOf(fiveBoundaries).issues ?? []).some(
       (issue) => issue.code === 'geo-patch-surface-invalid',
     ),
   )
@@ -4668,4 +4675,92 @@ test('P216 保存/打开与老文档：注释与计数器往返稳定，缺计�
   })
   assert.equal(created.status, 200)
   assert.equal(createdId(created), 'an-1')
+})
+
+test('S4 偏移/壳曲面：文档创建、surface-spec 返回重建链、翻转选项进链、undo 与非法零写入', () => {
+  const { service } = makeService()
+  const curves = createSurfaceCurves(service)
+  const planar = createdId(
+    service.create({ kind: 'planar-surface', boundaries: [curves.planarBoundary] }),
+  )
+
+  const offset = service.create({
+    kind: 'offset-surface',
+    source: planar,
+    distance: 0.5,
+  })
+  assert.equal(offset.status, 200)
+  const offsetId = createdId(offset)
+  assert.equal(offsetId.startsWith('sf-'), true)
+  const offsetDef = findGeoObject(documentOf(service.state()), offsetId)
+  assert.ok(offsetDef !== undefined && offsetDef.kind === 'offset-surface')
+  if (offsetDef.kind === 'offset-surface') {
+    assert.equal(offsetDef.source, planar)
+    assert.equal(offsetDef.distance, 0.5)
+  }
+  const offsetSpec = service.surfaceSpec(offsetId)
+  assert.equal(offsetSpec.status, 200)
+  assert.deepEqual(
+    (offsetSpec.body as { steps?: Array<{ type: string }> }).steps?.map((step) => step.type),
+    ['surface', 'offset'],
+  )
+
+  // 翻转选项：surface-spec 在链尾追加 flip（面积/坐标不变，显示朝向改变）。
+  const flipResponse = service.update({ id: offsetId, patch: { options: { flipped: true } } })
+  assert.equal(flipResponse.status, 200, JSON.stringify(flipResponse.body))
+  const flippedSpec = service.surfaceSpec(offsetId)
+  assert.deepEqual(
+    (flippedSpec.body as { steps?: Array<{ type: string }> }).steps?.map((step) => step.type),
+    ['surface', 'offset', 'flip'],
+  )
+  assert.equal(service.undo().status, 200)
+  const revertedSpec = service.surfaceSpec(offsetId)
+  assert.deepEqual(
+    (revertedSpec.body as { steps?: Array<{ type: string }> }).steps?.map((step) => step.type),
+    ['surface', 'offset'],
+  )
+
+  const shell = service.create({
+    kind: 'shell-surface',
+    source: planar,
+    thickness: 0.1,
+  })
+  assert.equal(shell.status, 200)
+  const shellId = createdId(shell)
+  const shellDef = findGeoObject(documentOf(service.state()), shellId)
+  assert.ok(shellDef !== undefined && shellDef.kind === 'shell-surface')
+  const shellSpec = service.surfaceSpec(shellId)
+  assert.deepEqual(
+    (shellSpec.body as { steps?: Array<{ type: string }> }).steps?.map((step) => step.type),
+    ['surface', 'shell'],
+  )
+
+  // 非法：零距离、零壁厚、来源是曲线、来源不存在 → 422 且零写入。
+  const depth = historyOf(service.state()).depth
+  const objectCount = documentOf(service.state()).objects.length
+  // 零/负参数是请求形状错误（400）；来源不是曲面/不存在是文档校验错误（422）。
+  for (const body of [
+    { kind: 'offset-surface', source: planar, distance: 0 },
+    { kind: 'shell-surface', source: planar, thickness: 0 },
+    { kind: 'shell-surface', source: planar, thickness: -0.1 },
+  ]) {
+    const response = service.create(body)
+    assert.equal(response.status, 400, JSON.stringify(body))
+    assert.equal(errorOf(response).code, 'geo-invalid-parameter')
+  }
+  for (const body of [
+    { kind: 'offset-surface', source: curves.planarBoundary, distance: 0.5 },
+    { kind: 'offset-surface', source: 'sf-99', distance: 0.5 },
+  ]) {
+    const response = service.create(body)
+    assert.equal(response.status, 422, JSON.stringify(body))
+    assert.equal(errorOf(response).code, 'geo-invalid-document')
+  }
+  assert.equal(historyOf(service.state()).depth, depth)
+  assert.equal(documentOf(service.state()).objects.length, objectCount)
+
+  // 来源保护：删除 planar 被 offset/shell 引用 → 409，不级联。
+  const removed = service.remove({ id: planar })
+  assert.equal(removed.status, 409)
+  assert.equal(errorOf(removed).code, 'geo-in-use')
 })

@@ -325,8 +325,14 @@ export const KERNEL_FEATURES = [
   'trimHistory',
   /** 反修剪（untrim，恢复被裁掉的曲面区域）。只有原生后端规划该能力。 */
   'untrim',
-  /** 曲面混合（G1/G2 过渡面）。只有原生后端规划该能力。 */
+  /** 曲面混合 / 混接（BlendSrf，G1/G2 过渡面）。只有原生后端规划该能力。 */
   'surfaceBlend',
+  /** 曲面圆角（FilletSrf，两张面之间的定半径过渡）。只有原生后端规划。 */
+  'surfaceFillet',
+  /** 曲面匹配（MatchSrf，G0/G1/G2 边界匹配）。只有原生后端规划。 */
+  'surfaceMatch',
+  /** 曲面网格（NetworkSrf，U×V 曲线网络建面）。只有原生后端规划。 */
+  'surfaceNetwork',
 ] as const
 export type KernelFeature = (typeof KERNEL_FEATURES)[number]
 
@@ -343,6 +349,9 @@ export const NATIVE_ONLY_FEATURES = [
   'trimHistory',
   'untrim',
   'surfaceBlend',
+  'surfaceFillet',
+  'surfaceMatch',
+  'surfaceNetwork',
 ] as const satisfies readonly KernelFeature[]
 export type NativeOnlyFeature = (typeof NATIVE_ONLY_FEATURES)[number]
 
@@ -364,6 +373,9 @@ export interface KernelCapabilities {
   readonly trimHistory: boolean
   readonly untrim: boolean
   readonly surfaceBlend: boolean
+  readonly surfaceFillet: boolean
+  readonly surfaceMatch: boolean
+  readonly surfaceNetwork: boolean
   /**
    * native-only 能力清单（与 {@link NATIVE_ONLY_FEATURES} 同一份分类）。
    *
@@ -516,7 +528,11 @@ export type GeoSurfaceKind = 'planar' | 'extrude' | 'revolve' | 'loft' | 'sweep'
  *
  * 全部坐标/单位是 SI 米，角度是弧度。多边形按顺序给点、**不重复首点**
  * （内核自动补闭合段）；`loft` 的每个截面点数必须一致（内核对齐边数）；
- * `patch` 的 4 条边界折线按环顺序给出、首尾相接，每条至少 2 点。
+ * `patch` 的 2–4 条边界折线按环顺序给出、首尾相接，每条至少 2 点。
+ *
+ * `patch` 的 2 条边界走 `BRepOffsetAPI_ThruSections`（直纹面），3–4 条走
+ * `BRepOffsetAPI_MakeFilling`（边界约束填充面）。这就是 Rhino `EdgeSrf`
+ * 的“2–4 边建面”语义；4 条的既有四边补面行为不变。
  *
  * 拉伸/旋转/扫掠的轮廓用闭合多边形（内部先建平面面再扫），所以结果通常是
  * 带端盖的实体；`loft` 的结果是壳体（是否封口由 spec 表达力之外的实现决定）。
@@ -558,6 +574,11 @@ export interface GeoSurfaceInfo {
 export interface GeoSurfaceTessellation {
   mesh: MeshData
   faceCount: number
+  /**
+   * 接缝边数量（同一张 face 内出现两次的边）；缺省/0 表示没有闭合接缝。
+   * 这是**检测**结果，不改变几何；调整接缝需要 NURBS 控制网（native-only）。
+   */
+  seamCount?: number
 }
 
 /**
@@ -1124,11 +1145,20 @@ export interface GeoTrimCurveCutter {
 }
 
 /**
- * 曲面重建链的一步（trimmed/joined 的执行面）。
+ * 曲面重建链的一步（trimmed/joined/offset/shell/flip 的执行面）。
  *
  * 与 `bio-geo` 的 `GeoSurfaceChainStep` 结构对齐，但这里只保留内核需要的字段：
  * 来源 id/历史属于文档层，内核只按点列与 spec 重放几何。顺序是**从内到外**：
- * 基础曲面在前，`trim`/`sew` 在后；`sew.sourceCount` 表示弹出最近 N 个结果缝合。
+ * 基础曲面在前，`trim`/`sew`/`offset`/`shell`/`flip` 在后。
+ *
+ * 栈语义：`surface`/`offset`/`shell`/`flip` 都是弹 1 压 1（深度不变）；
+ * `trim` 也是弹 1 压 1；`sew.sourceCount` 表示弹出最近 N 个结果缝合。
+ * 链尾必须是产生**新结果种类**的步骤（trim/sew/offset/shell/flip），
+ * 只有基础曲面的对象直接走 `/api/geo/surface`，不套链。
+ *
+ * `offset` 的距离带符号（正 = 沿源曲面法向）；`shell` 的厚度必须 > 0，
+ * 语义是把面/壳加厚为实体（= Rhino `Shell` 对单面的行为）；`flip` 只翻转
+ * 结果朝向（`TopoDS_Shape.Reverse`），不镜像、不改坐标。
  */
 export type GeoBrepChainStep =
   | { readonly type: 'surface'; readonly spec: GeoSurfaceSpec }
@@ -1138,15 +1168,18 @@ export type GeoBrepChainStep =
       readonly cutters: readonly GeoTrimCurveCutter[]
     }
   | { readonly type: 'sew'; readonly sourceCount: number }
+  | { readonly type: 'offset'; readonly distance: number }
+  | { readonly type: 'shell'; readonly thickness: number }
+  | { readonly type: 'flip' }
 
 /**
- * 曲面级 B-rep 操作种类（M3 收尾）：缝合 / 按平面修剪 / 按曲线修剪。
+ * 曲面级 B-rep 操作种类：缝合 / 修剪 / 偏移 / 壳 / 翻转。
  *
  * 与 {@link GeoBrepOp} 分开：这些操作不是"给 applyGeoBrep 传一个 op"，
- * 而是独立方法（输入是 surface 数组、修剪平面或闭合边界），结果同样进
- * `brep-N`。
+ * 而是独立方法（输入是 surface 数组、修剪平面或闭合边界）或重建链步骤，
+ * 结果同样进 `brep-N`。
  */
-export type GeoBrepSurfaceOpKind = 'sew' | 'trim'
+export type GeoBrepSurfaceOpKind = 'sew' | 'trim' | 'offset' | 'shell' | 'flip'
 
 /**
  * B-rep 结果种类。

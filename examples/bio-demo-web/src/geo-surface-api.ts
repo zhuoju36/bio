@@ -185,7 +185,11 @@ export function createGeoSurfaceService(kernel: GeoSurfaceKernel): GeoSurfaceSer
         surfaceId.value,
         tessellationOptions(body),
       )
-      return success({ mesh: meshToJson(result.mesh), faceCount: result.faceCount })
+      return success({
+        mesh: meshToJson(result.mesh),
+        faceCount: result.faceCount,
+        seamCount: result.seamCount ?? 0,
+      })
     } catch (error) {
       return kernelFailure(error)
     }

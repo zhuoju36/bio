@@ -125,6 +125,8 @@ const SUPPORTED_KINDS = Object.freeze([
   'patch-surface',
   'trimmed-surface',
   'joined-surface',
+  'offset-surface',
+  'shell-surface',
   'mesh',
 ])
 
@@ -628,6 +630,9 @@ function directGeometryRefs(object) {
       return strings([object.source, ...(Array.isArray(object.cutters) ? object.cutters : [])])
     case 'joined-surface':
       return strings(object.sources)
+    case 'offset-surface':
+    case 'shell-surface':
+      return strings([object.source])
     default:
       return []
   }
@@ -666,7 +671,12 @@ function collectPointTargets(document, object, targets, depth = 0) {
   for (const ref of directGeometryRefs(object)) {
     const target = findObject(document, ref)
     if (target === undefined) return false
-    if (target.kind === 'trimmed-surface' || target.kind === 'joined-surface') {
+    if (
+      target.kind === 'trimmed-surface' ||
+      target.kind === 'joined-surface' ||
+      target.kind === 'offset-surface' ||
+      target.kind === 'shell-surface'
+    ) {
       if (!collectPointTargets(document, target, targets, depth + 1)) return false
       continue
     }

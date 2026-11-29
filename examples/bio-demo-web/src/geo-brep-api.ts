@@ -226,7 +226,11 @@ export function createGeoBrepService(kernel: GeoBrepKernel): GeoBrepService {
     if (!options.ok) return options.response
     try {
       const result = await kernel.tessellateGeoBrep(brepId.value, options.value)
-      return success({ mesh: meshToJson(result.mesh), faceCount: result.faceCount })
+      return success({
+        mesh: meshToJson(result.mesh),
+        faceCount: result.faceCount,
+        seamCount: result.seamCount ?? 0,
+      })
     } catch (error) {
       return kernelFailure(error)
     }

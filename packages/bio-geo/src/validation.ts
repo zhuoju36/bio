@@ -71,6 +71,10 @@ export const GEO_ISSUE_CODES = [
   'geo-trimmed-surface-invalid',
   /** 缝合曲面的来源不足 2 个、不是曲面、重复或成环。 */
   'geo-joined-surface-invalid',
+  /** 偏移曲面的来源不是曲面、距离为零/非有限或成环（S4）。 */
+  'geo-offset-surface-invalid',
+  /** 壳曲面的来源不是曲面、壁厚非正/非有限或成环（S4）。 */
+  'geo-shell-surface-invalid',
   /** 曲面生成选项不是扁平的有限标量键值袋。 */
   'geo-surface-options-invalid',
   /** 网格 base64/长度/索引/计数不合法（HTTP 422，带 issues）。 */
@@ -146,6 +150,8 @@ const KIND_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an' | 'blk
   'patch-surface': 'sf',
   'trimmed-surface': 'sf',
   'joined-surface': 'sf',
+  'offset-surface': 'sf',
+  'shell-surface': 'sf',
   mesh: 'ms',
   'linear-dimension': 'an',
   text: 'an',
@@ -174,6 +180,8 @@ const GEO_OBJECT_KINDS = [
   'patch-surface',
   'trimmed-surface',
   'joined-surface',
+  'offset-surface',
+  'shell-surface',
   'mesh',
   'linear-dimension',
   'text',
@@ -2330,6 +2338,7 @@ function collectObjects(
           id,
           true,
         )
+        readSurfaceOptions(raw['options'], `${path}.options`, issues, id)
         break
       }
       case 'extrude-surface': {
@@ -2433,7 +2442,7 @@ function collectObjects(
         readCurveRefArray(
           raw['boundaries'],
           `${path}.boundaries`,
-          4,
+          2,
           'geo-patch-surface-invalid',
           'patch 边界 boundaries',
           'wire',
@@ -2441,11 +2450,14 @@ function collectObjects(
           collection,
           id,
         )
-        if (Array.isArray(raw['boundaries']) && raw['boundaries'].length !== 4) {
+        if (
+          Array.isArray(raw['boundaries']) &&
+          (raw['boundaries'].length < 2 || raw['boundaries'].length > 4)
+        ) {
           pushIssue(
             issues,
             'geo-patch-surface-invalid',
-            `patch 需要恰好 4 条边界曲线（当前 ${raw['boundaries'].length} 条）`,
+            `patch 需要 2–4 条边界曲线（当前 ${raw['boundaries'].length} 条）；2 条建直纹面，3–4 条建填充面`,
             `${path}.boundaries`,
             id,
           )
@@ -2527,6 +2539,86 @@ function collectObjects(
               refs: sources,
               path: `${path}.sources`,
               code: 'geo-joined-surface-invalid',
+            })
+          }
+        }
+        break
+      }
+      case 'offset-surface': {
+        const source = readSurfaceRef(
+          raw['source'],
+          `${path}.source`,
+          'geo-offset-surface-invalid',
+          '偏移来源 source',
+          issues,
+          collection,
+          id,
+        )
+        const distance = raw['distance']
+        if (!isFiniteNumber(distance) || distance === 0) {
+          pushIssue(
+            issues,
+            'geo-offset-surface-invalid',
+            `偏移距离 distance 必须是非零有限数（正 = 沿源曲面法向，当前 ${String(distance)}）`,
+            `${path}.distance`,
+            id,
+          )
+        }
+        readSurfaceOptions(raw['options'], `${path}.options`, issues, id)
+        if (source !== undefined && id !== undefined) {
+          if (source === id) {
+            pushIssue(
+              issues,
+              'geo-offset-surface-invalid',
+              `偏移面 ${id} 不能把自己作为 source（会形成自引用环）`,
+              `${path}.source`,
+              id,
+            )
+          } else if (!collection.surfaceSourceLinks.has(id)) {
+            collection.surfaceSourceLinks.set(id, {
+              refs: [source],
+              path: `${path}.source`,
+              code: 'geo-offset-surface-invalid',
+            })
+          }
+        }
+        break
+      }
+      case 'shell-surface': {
+        const source = readSurfaceRef(
+          raw['source'],
+          `${path}.source`,
+          'geo-shell-surface-invalid',
+          '壳来源 source',
+          issues,
+          collection,
+          id,
+        )
+        const thickness = raw['thickness']
+        if (!isFiniteNumber(thickness) || thickness <= 0) {
+          pushIssue(
+            issues,
+            'geo-shell-surface-invalid',
+            `壳壁厚 thickness 必须是大于 0 的有限数（当前 ${String(thickness)}）`,
+            `${path}.thickness`,
+            id,
+          )
+        }
+        readSurfaceOptions(raw['options'], `${path}.options`, issues, id)
+        if (source !== undefined && id !== undefined) {
+          if (source === id) {
+            pushIssue(
+              issues,
+              'geo-shell-surface-invalid',
+              `壳面 ${id} 不能把自己作为 source（会形成自引用环）`,
+              `${path}.source`,
+              id,
+            )
+          } else if (!collection.surfaceSourceLinks.has(id)) {
+            collection.surfaceSourceLinks.set(id, {
+              refs: [source],
+              path: `${path}.source`,
+              code: 'geo-shell-surface-invalid',
             })
           }
         }

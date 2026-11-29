@@ -391,6 +391,59 @@ describe('parseGeoBrepChain（曲面重建链）', () => {
       }
     }
   })
+
+  test('S4：offset / shell / flip 是弹 1 压 1 的链尾步骤', () => {
+    assert.deepEqual(
+      parseGeoBrepChain({ steps: [{ type: 'surface', spec }, { type: 'offset', distance: -0.5 }] }),
+      {
+        ok: true,
+        spec: { steps: [{ type: 'surface', spec }, { type: 'offset', distance: -0.5 }] },
+      },
+    )
+    assert.deepEqual(
+      parseGeoBrepChain({ steps: [{ type: 'surface', spec }, { type: 'shell', thickness: 0.1 }] }),
+      {
+        ok: true,
+        spec: { steps: [{ type: 'surface', spec }, { type: 'shell', thickness: 0.1 }] },
+      },
+    )
+    assert.deepEqual(
+      parseGeoBrepChain({ steps: [{ type: 'surface', spec }, { type: 'flip' }] }),
+      { ok: true, spec: { steps: [{ type: 'surface', spec }, { type: 'flip' }] } },
+    )
+    // flip 之后还可以继续 offset/shell（一次链可以翻转后再偏移）。
+    assert.deepEqual(
+      parseGeoBrepChain({
+        steps: [{ type: 'surface', spec }, { type: 'flip' }, { type: 'offset', distance: 0.2 }],
+      }),
+      {
+        ok: true,
+        spec: {
+          steps: [{ type: 'surface', spec }, { type: 'flip' }, { type: 'offset', distance: 0.2 }],
+        },
+      },
+    )
+  })
+
+  test('S4：offset 距离非零、shell 厚度为正、且必须有来源曲面', () => {
+    const malformed: readonly { readonly value: unknown; readonly field: string }[] = [
+      { value: { steps: [{ type: 'surface', spec }, { type: 'offset', distance: 0 }] }, field: 'steps[1].distance' },
+      { value: { steps: [{ type: 'surface', spec }, { type: 'offset', distance: Number.NaN }] }, field: 'steps[1].distance' },
+      { value: { steps: [{ type: 'surface', spec }, { type: 'shell', thickness: 0 }] }, field: 'steps[1].thickness' },
+      { value: { steps: [{ type: 'surface', spec }, { type: 'shell', thickness: -1 }] }, field: 'steps[1].thickness' },
+      { value: { steps: [{ type: 'offset', distance: 0.5 }] }, field: 'steps[0].type' },
+      { value: { steps: [{ type: 'shell', thickness: 0.1 }] }, field: 'steps[0].type' },
+      { value: { steps: [{ type: 'flip' }] }, field: 'steps[0].type' },
+    ]
+    for (const { value, field } of malformed) {
+      const parsed = parseGeoBrepChain(value)
+      assert.equal(parsed.ok, false, `应拒绝 ${JSON.stringify(value)}`)
+      if (!parsed.ok) {
+        assert.equal(parsed.error.code, 'solid-invalid-parameter')
+        assert.equal(parsed.error.field, field)
+      }
+    }
+  })
 })
 
 /** 一个合法的闭合修剪边界（不与上面共享可变数组）。 */

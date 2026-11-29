@@ -30,10 +30,12 @@ import type {
   GeoNurbsCurveDef,
   GeoObjectDef,
   GeoOffsetCurveDef,
+  GeoOffsetSurfaceDef,
   GeoPatchSurfaceDef,
   GeoPlanarSurfaceDef,
   GeoPolylineDef,
   GeoRevolveSurfaceDef,
+  GeoShellSurfaceDef,
   GeoSplineDef,
   GeoStyle,
   GeoSurfaceOptions,
@@ -769,6 +771,7 @@ export function cloneGeoObject(object: GeoObjectDef): GeoObjectDef {
         layerId,
         boundaries: cloneRefs(object.boundaries),
       }
+      if (object.options !== undefined) base.options = cloneOptions(object.options)
       return style === undefined ? base : { ...base, style }
     }
     case 'extrude-surface': {
@@ -844,6 +847,28 @@ export function cloneGeoObject(object: GeoObjectDef): GeoObjectDef {
         layerId,
         sources: cloneRefs(object.sources),
       }
+      return style === undefined ? base : { ...base, style }
+    }
+    case 'offset-surface': {
+      const base: GeoOffsetSurfaceDef = {
+        kind: 'offset-surface',
+        id: object.id,
+        layerId,
+        source: object.source,
+        distance: object.distance,
+      }
+      if (object.options !== undefined) base.options = cloneOptions(object.options)
+      return style === undefined ? base : { ...base, style }
+    }
+    case 'shell-surface': {
+      const base: GeoShellSurfaceDef = {
+        kind: 'shell-surface',
+        id: object.id,
+        layerId,
+        source: object.source,
+        thickness: object.thickness,
+      }
+      if (object.options !== undefined) base.options = cloneOptions(object.options)
       return style === undefined ? base : { ...base, style }
     }
     case 'linear-dimension': {

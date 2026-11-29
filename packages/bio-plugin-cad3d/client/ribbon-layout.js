@@ -303,6 +303,25 @@ const LAYOUT = [
       'cad3d.surface.untrim',
     ],
   },
+  {
+    tab: 'surface',
+    group: 'cad3d-surface-advanced',
+    groupLabel: '高级编辑',
+    // S4：前六条能落地（偏移/壳/边缘/翻转/重建/接缝检查）；后四条只登记能力表，
+    // 在 wasm 后端始终禁用（native-only），不伪造结果。
+    commands: [
+      'cad3d.surface.offset-srf',
+      'cad3d.surface.shell',
+      'cad3d.surface.edge-srf',
+      'cad3d.surface.flip',
+      'cad3d.surface.rebuild',
+      'cad3d.surface.seam',
+      'cad3d.surface.blend',
+      'cad3d.surface.fillet-srf',
+      'cad3d.surface.match-srf',
+      'cad3d.surface.network-srf',
+    ],
+  },
 
   /* ── 实体 ─────────────────────────────────────────────────── */
   {
