@@ -3,7 +3,16 @@
   "version": "0.1.0",
   "private": true,
   "description": "多高层特化：storey 分组种类与层指标（ADR-0017 §三§四）",
-  "license": "MIT",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "packages/bio-plugin-struct-multistory"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/packages/bio-plugin-struct-multistory#readme",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
   "type": "module",
   "exports": {
     ".": {
@@ -12,7 +21,11 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",

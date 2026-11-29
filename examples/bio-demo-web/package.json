@@ -3,7 +3,16 @@
   "version": "0.1.0",
   "private": true,
   "description": "\u6700\u5c0f\u53ef\u4ea4\u4e92 UI\uff08P3.5\uff09\uff1a3D \u89c6\u53e3 + \u6784\u4ef6\u5217\u8868 + \u9009\u62e9\u6001 + \u6c42\u89e3\u7ed3\u679c",
-  "license": "MIT",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "examples/bio-demo-web"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/examples/bio-demo-web#readme",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
   "type": "module",
   "dependencies": {
     "@zhuoju36/bio-3dm": "workspace:*",

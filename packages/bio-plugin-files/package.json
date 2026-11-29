@@ -3,7 +3,16 @@
   "version": "0.1.0",
   "private": true,
   "description": "文件管理器（只读）：右栏展示工作区目录与文件，不做任何写操作",
-  "license": "MIT",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "packages/bio-plugin-files"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/packages/bio-plugin-files#readme",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
   "type": "module",
   "exports": {
     ".": {
@@ -13,7 +22,11 @@
   },
   "files": [
     "dist",
-    "client"
+    "client",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
