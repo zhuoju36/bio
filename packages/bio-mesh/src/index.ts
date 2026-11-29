@@ -45,6 +45,22 @@ export {
 export { remeshMesh } from './remesh.ts'
 export type { RemeshOptions, RemeshResult } from './remesh.ts'
 export {
+  DEFAULT_SMOOTH_FACTOR,
+  DEFAULT_SMOOTH_FEATURE_ANGLE,
+  DEFAULT_SMOOTH_ITERATIONS,
+  DEFAULT_SMOOTH_METHOD,
+  MAX_SMOOTH_ITERATIONS,
+  MESH_SMOOTH_METHODS,
+  smoothMesh,
+} from './smooth.ts'
+export type {
+  MeshSmoothMethod,
+  MeshSmoothOutcome,
+  MeshSmoothResult,
+  MeshSmoothStats,
+  SmoothOptions,
+} from './smooth.ts'
+export {
   DEFAULT_FILL_MAX_EDGES,
   DEFAULT_UNWELD_ANGLE,
   DEFAULT_WELD_ANGLE,

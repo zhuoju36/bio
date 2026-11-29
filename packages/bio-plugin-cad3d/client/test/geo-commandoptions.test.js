@@ -343,3 +343,66 @@ test('M1 网格编辑命令族：预览/应用/取消与角度/边/上限参数'
     assert.ok(index.includes(usage), usage)
   }
 })
+
+test('M2 网格减面/平滑/重建命令族：参数解析、互斥与非法值', () => {
+  for (const [input, family, action, values] of [
+    ['mesh.reduce', 'mesh.reduce', 'preview', {}],
+    ['reduce', 'mesh.reduce', 'preview', {}],
+    ['mesh.reduce ratio 0.5', 'mesh.reduce', 'ratio', { targetRatio: 0.5 }],
+    ['mesh.reduce r 0.25', 'mesh.reduce', 'ratio', { targetRatio: 0.25 }],
+    ['mesh.reduce faces 200', 'mesh.reduce', 'faces', { targetTriangleCount: 200 }],
+    ['mesh.reduce apply', 'mesh.reduce', 'apply', {}],
+    ['mesh.smooth', 'mesh.smooth', 'preview', {}],
+    ['smooth', 'mesh.smooth', 'preview', {}],
+    ['mesh.smooth taubin', 'mesh.smooth', 'taubin', {}],
+    ['smooth t', 'mesh.smooth', 'taubin', {}],
+    ['mesh.smooth laplacian', 'mesh.smooth', 'laplacian', {}],
+    ['mesh.smooth iterations 20', 'mesh.smooth', 'iterations', { iterations: 20 }],
+    ['mesh.smooth factor 0.4', 'mesh.smooth', 'factor', { factor: 0.4 }],
+    ['mesh.smooth boundary off', 'mesh.smooth', 'boundary', { preserveBoundary: false }],
+    ['mesh.smooth features off', 'mesh.smooth', 'features', { preserveFeatures: false }],
+    ['mesh.rebuild', 'mesh.rebuild', 'preview', {}],
+    ['rebuild', 'mesh.rebuild', 'preview', {}],
+    ['mesh.rebuild length 0.25', 'mesh.rebuild', 'length', { targetEdgeLength: 0.25 }],
+    ['mesh.rebuild faces 500', 'mesh.rebuild', 'faces', { targetTriangleCount: 500 }],
+    ['mesh.rebuild iterations 5', 'mesh.rebuild', 'iterations', { iterations: 5 }],
+  ]) {
+    const parsed = parse(input)
+    assert.equal(parsed.kind, 'option', input)
+    assert.equal(parsed.family, family, input)
+    assert.equal(parsed.action, action, input)
+    assert.deepEqual(parsed.values, values, input)
+  }
+
+  for (const [input, pattern] of [
+    ['mesh.reduce ratio 0', /0,1/],
+    ['mesh.reduce ratio 1.5', /0,1/],
+    ['mesh.reduce ratio abc', /不是有效数字/],
+    ['mesh.reduce faces 0', /目标面数/],
+    ['mesh.reduce faces 2.5', /目标面数/],
+    ['mesh.smooth iterations 0', /1–100/],
+    ['mesh.smooth iterations 101', /1–100/],
+    ['mesh.smooth factor 2', /0,1/],
+    ['mesh.smooth boundary maybe', /on 或 off/],
+    ['mesh.smooth features maybe', /on 或 off/],
+    ['mesh.rebuild length 0', /大于 0/],
+    ['mesh.rebuild length abc', /不是有效数字/],
+    ['mesh.rebuild faces -1', /目标面数/],
+  ]) {
+    const parsed = parse(input)
+    assert.equal(parsed.kind, 'invalid', input)
+    assert.match(parsed.message, pattern, input)
+  }
+
+  // 帮助：新族出现在索引与单独帮助里。
+  const index = formatOptionsIndex()
+  for (const usage of [
+    'mesh.reduce [preview|apply|cancel|ratio',
+    'mesh.smooth [preview|apply|cancel|laplacian',
+    'mesh.rebuild [preview|apply|cancel|length',
+  ]) {
+    assert.ok(index.includes(usage), usage)
+  }
+  assert.match(formatOptionFamilyHelp('mesh.smooth'), /Taubin/)
+  assert.match(formatOptionFamilyHelp('reduce'), /mesh\.reduce/)
+})

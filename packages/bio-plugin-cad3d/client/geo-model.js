@@ -2136,11 +2136,34 @@ export function meshStatsOf(def) {
           boundaryEdgeCount: topology.boundaryEdgeCount,
           boundaryLoopCount: topology.boundaryLoopCount,
           nonManifoldEdgeCount: topology.nonManifoldEdgeCount,
+          // M2/P248：平均边长是减面/重建"实际变成多细"的直观指标；与重网格
+          // 对话框的默认目标边长同一口径（去重无向边长取平均）。
+          averageEdgeLength: averageEdgeLengthFromTopology(geometry.positions, topology),
         }),
     bounds: meshBoundsOf(def),
     volume: meshVolumeOf(def),
     area: meshAreaOf(def),
   }
+}
+
+/** 去重无向边的平均长度（米）；没有有效边/坐标坏时返回 `undefined`。 */
+function averageEdgeLengthFromTopology(positions, topology) {
+  if (topology === null || !Array.isArray(topology.edges) || topology.edges.length === 0) {
+    return undefined
+  }
+  let total = 0
+  for (const edge of topology.edges) {
+    const ax = positions[edge.a * 3]
+    const ay = positions[edge.a * 3 + 1]
+    const az = positions[edge.a * 3 + 2]
+    const bx = positions[edge.b * 3]
+    const by = positions[edge.b * 3 + 1]
+    const bz = positions[edge.b * 3 + 2]
+    const length = Math.hypot(bx - ax, by - ay, bz - az)
+    if (!Number.isFinite(length)) return undefined
+    total += length
+  }
+  return total / topology.edges.length
 }
 
 /**
@@ -2861,6 +2884,9 @@ export function describeObject(document, id, extras = {}) {
       }
       if (Number.isFinite(stats.nonManifoldEdgeCount)) {
         summary.nonManifoldEdgeCount = stats.nonManifoldEdgeCount
+      }
+      if (Number.isFinite(stats.averageEdgeLength)) {
+        summary.averageEdgeLength = stats.averageEdgeLength
       }
       if (stats.bounds !== undefined) summary.meshBounds = stats.bounds
       // 客户端离散体积/面积：闭合网格上与内核 measure 同值，且不依赖内核是否就绪。

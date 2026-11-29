@@ -17,6 +17,7 @@
  */
 
 import type { RemeshOptions } from './remesh.ts'
+import type { MeshSmoothResult, SmoothOptions } from './smooth.ts'
 
 /** 三维点 / 向量：`[x, y, z]`（米）。 */
 export type Vec3 = readonly [number, number, number]
@@ -125,12 +126,68 @@ export interface MeshMeasure {
   readonly manifold: boolean
 }
 
-/** 减面参数。`targetRatio` 与 `targetError` 至少给一个。 */
+/** 减面参数。`targetRatio` 与 `targetTriangleCount` 至多给一个；一个都不给时默认 50%。 */
 export interface SimplifyOptions {
-  /** 目标三角数比例，`(0, 1]`；0.5 = 减到一半。 */
+  /** 目标三角数比例，`(0, 1]`；0.5 = 减到一半。与 `targetTriangleCount` 互斥。 */
   readonly targetRatio?: number
+  /**
+   * 目标三角数（绝对数量，≥1）。与 `targetRatio` 互斥。
+   *
+   * 超过输入三角数时按输入三角数封顶（减面只能减、不能加）；实际结果以
+   * `MeshReduceStats.targetTriangles` / `info.triangleCount` 为准。
+   */
+  readonly targetTriangleCount?: number
   /** 允许的**相对**几何误差上界（`0.01` = 边界偏差约 1% 网格尺寸）。 */
   readonly targetError?: number
+}
+
+/**
+ * 减面（ReduceMesh）统计（M2/P248）。
+ *
+ * 全量快照：调用方不必再 measure 一次就能把"减到多少、误差多大"显示出来。
+ */
+export interface MeshReduceStats {
+  /** 减面前的三角数。 */
+  readonly beforeTriangles: number
+  /** 减面后的三角数。 */
+  readonly afterTriangles: number
+  /** 实际生效的目标三角数（比例换算/面数封顶后）。 */
+  readonly targetTriangles: number
+  /** meshoptimizer 返回的相对几何误差（0.01 = 1%）。 */
+  readonly resultError: number
+}
+
+/** 一次减面的结果：新 meshId + 概要 + 统计。源网格保留。 */
+export interface MeshReduceResult {
+  readonly meshId: MeshId
+  readonly info: MeshInfo
+  readonly stats: MeshReduceStats
+}
+
+/**
+ * 重网格/重建（Rebuild）统计（M2/P248）。
+ *
+ * 目标可以按**边长**或按**面数**给：按面数时由表面积换算目标边长（各向同性
+ * 三角化下 `面积 ≈ N·(√3/4)·L²`），实际面数以 `afterTriangles` 为准，偏差
+ * 超过 20% 会出现在 `warnings` 里——不把"目标"冒充成"结果"。
+ */
+export interface MeshRebuildStats {
+  readonly beforeTriangles: number
+  readonly afterTriangles: number
+  /** 实际使用的目标边长（米）；按面数给时是换算值。 */
+  readonly targetEdgeLength: number
+  /** 请求的目标面数；按边长重网格时为 `null`。 */
+  readonly targetTriangleCount: number | null
+  readonly iterations: number
+  /** 非致命提示（自动修复、体积误差、面数偏差等）。 */
+  readonly warnings: readonly string[]
+}
+
+/** 一次重建的结果：新 meshId + 概要 + 统计。源网格保留。 */
+export interface MeshRebuildResult {
+  readonly meshId: MeshId
+  readonly info: MeshInfo
+  readonly stats: MeshRebuildStats
 }
 
 /**
@@ -261,9 +318,9 @@ export interface MeshExportResult {
  *
  * 生命周期约定：
  *
- *  - `createMesh` / `importMesh` / `boolean` / `simplify` / `repair` / `remesh`
- *    **都产生新 id**，输入网格保留，调用方自己 `disposeMesh`（与 `bio-solid` 的
- *    body 布尔一致）；
+ *  - `createMesh` / `importMesh` / `boolean` / `simplify` / `repair` / `remesh` /
+ *    `smooth` **都产生新 id**，输入网格保留，调用方自己 `disposeMesh`（与
+ *    `bio-solid` 的 body 布尔一致）；
  *  - `disposeMesh` 幂等，不存在时返回 `false`；
  *  - `close` 之后所有操作为 `mesh-operation-failed`（wasm 内存已释放）。
  */
@@ -279,15 +336,27 @@ export interface MeshKernel {
    */
   createMesh(mesh: MeshData): Promise<MeshInfo>
   boolean(op: MeshBooleanOp, a: MeshId, b: MeshId): Promise<MeshInfo>
-  simplify(id: MeshId, options: SimplifyOptions): Promise<MeshInfo>
+  /**
+   * 减面（meshoptimizer）：按比例或**目标面数**减三角数。源网格保留。
+   *
+   * 非流形输入报 `mesh-not-manifold`；参数错误报 `mesh-invalid-parameter`
+   * （比例与面数互斥、比例不在 (0,1]、面数不是正整数）。
+   */
+  simplify(id: MeshId, options: SimplifyOptions): Promise<MeshReduceResult>
   /**
    * 各向同性三角重网格：先修复（焊接/去退化/统一朝向），再按目标边长细分/塌缩/
    * 翻边/切向松弛/投影。结果产生**新** id，输入保留（与 `simplify` 同模式）。
    *
+   * 目标可按边长或面数给（面数由表面积换算边长，见 `MeshRebuildStats`）。
    * 非流形边（被 3 个及以上三角形使用）会被拒绝为 `mesh-not-manifold`；
    * 参数与安全上限分别报 `mesh-invalid-parameter` / `mesh-operation-failed`。
    */
-  remesh(id: MeshId, options: RemeshOptions): Promise<MeshInfo>
+  remesh(id: MeshId, options: RemeshOptions): Promise<MeshRebuildResult>
+  /**
+   * 平滑（Laplacian / Taubin）：只移动顶点、不改拓扑与三角形数。产生**新** id，
+   * 输入保留。`preserveBoundary` / `preserveFeatures` 分别钉住边界与折痕顶点。
+   */
+  smooth(id: MeshId, options?: SmoothOptions): Promise<MeshSmoothResult>
   repair(id: MeshId): Promise<MeshRepairResult>
   /**
    * 按角度焊接重合顶点（M1/P246）。只合并位置在容差内、顶点法向夹角在
