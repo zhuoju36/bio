@@ -1,0 +1,72 @@
+演示服务 PID=4023035（端口 5293，数据 /tmp/p243-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5293
+PASS 演示服务就绪（arch-scheme）
+PASS API 创建一个立方体（画布有内容）：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+深色采样：{"theme":"dark","left":"rgb(22, 29, 38)","top":"rgb(15, 22, 32)","bottom":"rgb(22, 29, 38)","status":"rgb(12, 17, 23)","stored":null}
+PASS 新会话没有持久化主题（走默认）：null
+PASS <html data-theme="dark">：dark
+PASS #root data-theme="dark"：dark
+PASS html color-scheme 含 dark：dark
+PASS #root color-scheme 含 dark：dark
+PASS 深色：左栏是深色面板：rgb(22, 29, 38)
+PASS 深色：右栏是深色面板：rgb(22, 29, 38)
+PASS 深色：功能区（顶栏）是深色：rgb(15, 22, 32)
+PASS 深色：底栏是深色面板：rgb(22, 29, 38)
+PASS 深色：状态栏是深色：rgb(12, 17, 23)
+截图 p243-01-dark.png
+PASS 设置 → 界面分组里有「主题」分区
+PASS 主题下拉三个选项（深色/浅色/跟随系统）：深色|浅色|跟随系统
+PASS 主题下拉回填当前偏好 dark：dark
+PASS 深色：设置抽屉面板是深色
+浅色采样：{"theme":"light","left":"rgb(247, 249, 251)","top":"rgb(233, 239, 245)","bottom":"rgb(247, 249, 251)","status":"rgb(230, 237, 244)","stored":"light"}
+PASS <html data-theme="light">：light
+PASS #root data-theme="light"：light
+PASS html color-scheme 含 light：light
+PASS #root color-scheme 含 light：light
+PASS 切换后写 localStorage：light
+PASS 浅色：左栏变浅：rgb(247, 249, 251)
+PASS 浅色：右栏变浅：rgb(247, 249, 251)
+PASS 浅色：功能区（顶栏）变浅：rgb(233, 239, 245)
+PASS 浅色：底栏变浅：rgb(247, 249, 251)
+PASS 浅色：状态栏变浅：rgb(230, 237, 244)
+PASS 浅色：设置抽屉变浅：rgb(247, 249, 251)
+PASS 左栏亮度变化显著（不是只改 attribute）：27.933 → 248.62999999999997
+PASS 功能区亮度变化显著：21.047 → 237.89
+截图 p243-02-light-settings.png
+PASS 浅色：法律声明对话框已打开
+PASS 浅色：对话框面板是浅色：rgb(247, 249, 251)
+截图 p243-03-dialog-light.png
+画布均值：深色主题 rgb(20.2, 27.1, 35.4) / 浅色主题 rgb(19.1, 25.7, 32.0)
+PASS 3D 视口在深色主题下仍是深色场景：26.0
+PASS 3D 视口在浅色主题下仍是深色场景（canvas 不变）：24.4
+PASS 切换主题对 3D 画布平均亮度影响很小：26.0 vs 24.4
+PASS 命令入口下拉三项：深色|浅色|跟随系统
+PASS 命令入口回显当前选中「深色」
+PASS 命令入口切浅色后按钮文字跟上
+PASS 命令入口切换同样持久化：light
+截图 p243-04-light-command.png
+PASS 浅色：AI 会话抽屉是浅色（插件面板走 token）：rgb(255, 255, 255)
+截图 p243-05-ai-light.png
+PASS index.html 有主题预置脚本
+PASS 预置脚本在样式与 body 之前（首屏不闪）：1217/1772/2240
+PASS 刷新后仍是浅色（持久化生效）：light
+PASS 刷新后 localStorage 仍是 light：light
+PASS 刷新后左栏仍是浅色：rgb(247, 249, 251)
+PASS 刷新后页面底色（body）是浅色（没有深色闪烁背景）：rgb(255, 255, 255)
+截图 p243-06-reloaded-light.png
+PASS 跟随系统：系统浅色时解析为 light
+PASS 跟随系统：运行时系统切深色，matchMedia 监听立即生效
+PASS 跟随系统偏好写入 localStorage
+PASS 跟随系统（深色）时左栏是深色：rgb(22, 29, 38)
+截图 p243-07-system-light.png
+PASS 刷新后仍跟随系统（system + 系统浅色 = light）
+PASS 0 pageerror
+PASS 0 非预期 console error
+PASS 0 原生 dialog
+
+断言：53/53 通过
+
+# P243 验收日志（主题系统 T0–T3，仅 DOM UI）
+- 时间：2026-11-29T17:16:47.657Z
+- 端口：5293（BIO_PROFILE=arch-scheme）
+- 结论：PASS（53/53，失败 0）
