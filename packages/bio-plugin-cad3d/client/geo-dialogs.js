@@ -197,6 +197,7 @@ export const GEO_DIALOG_STYLES = `
 }
 .bio-geo-input,
 .bio-geo-select {
+  box-sizing: border-box;
   width: 100%;
   min-width: 0;
   height: var(--bio-control-lg);
@@ -221,6 +222,7 @@ export const GEO_DIALOG_STYLES = `
   align-items: start;
 }
 .bio-geo-textarea {
+  box-sizing: border-box;
   width: 100%;
   min-width: 0;
   min-height: calc(var(--bio-control-lg) * 4);
@@ -1255,7 +1257,7 @@ export function openMeshRemeshDialog(api, options = {}) {
   const shell = openDialogShell(api, {
     id: GEO_MESH_REMESH_DIALOG_ID,
     title: '重网格',
-    description: `对象 ${objectId}：按目标边长重新均匀三角化。${triangleText}${averageText}`,
+    description: `对象 ${objectId}：按目标边长重新均匀三角化。`,
     dialogKind: 'mesh-remesh',
     actionText: '重网格',
     hintText:

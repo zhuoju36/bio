@@ -471,6 +471,11 @@ try {
   if (server !== null) {
     server.child.kill('SIGTERM')
     await wait(400)
+    // 演示服务带 worker_threads；个别环境 SIGTERM 后进程还挂着，补一次 SIGKILL
+    // 避免验收脚本自己结束在僵尸子进程上。
+    if (server.child.exitCode === null && server.child.signalCode === null) {
+      server.child.kill('SIGKILL')
+    }
   }
 }
 
@@ -485,7 +490,8 @@ const summary = [
 ]
 for (const line of summary) note(line)
 writeVerificationLog()
-process.exitCode = failed.length === 0 && fatal === null ? 0 : 1
+// 显式退出：浏览器/子进程的句柄偶尔让事件循环不空，验收结论已落盘就不该再等。
+process.exit(failed.length === 0 && fatal === null ? 0 : 1)
 
 function writeVerificationLog() {
   const text = log.join('\n') + '\n'
