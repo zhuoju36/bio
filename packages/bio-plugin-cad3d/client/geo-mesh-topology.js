@@ -72,10 +72,21 @@ export function buildMeshTopology(positions, indices) {
     const existing = edgeByKey.get(key)
     if (existing !== undefined) {
       existing.count += 1
+      // 朝向一致：同一条无向边在两个三角形里方向必须相反；按 `low→high`
+      // 出现一次为 forward=1，两次或 0 次都说明朝向不一致（M3 水密判定用）。
+      if (a === low) existing.forward += 1
       return
     }
     // `from`/`to` 只在 count===1（边界边）时用于串环；重复出现后不再有向。
-    const edge = { index: edges.length, a: low, b: high, count: 1, from: a, to: b }
+    const edge = {
+      index: edges.length,
+      a: low,
+      b: high,
+      count: 1,
+      forward: a === low ? 1 : 0,
+      from: a,
+      to: b,
+    }
     edgeByKey.set(key, edge)
     edges.push(edge)
   }
@@ -103,10 +114,14 @@ export function buildMeshTopology(positions, indices) {
 
   let boundaryEdgeCount = 0
   let nonManifoldEdgeCount = 0
+  let oriented = true
   for (const edge of edges) {
     if (edge.count === 1) boundaryEdgeCount += 1
     else if (edge.count >= 3) nonManifoldEdgeCount += 1
+    if (edge.count === 2 && edge.forward !== 1) oriented = false
   }
+  const manifold = oriented && boundaryEdgeCount === 0 && nonManifoldEdgeCount === 0
+  const watertight = manifold && edges.length > 0
 
   return {
     vertexCount,
@@ -115,6 +130,9 @@ export function buildMeshTopology(positions, indices) {
     boundaryEdgeCount,
     nonManifoldEdgeCount,
     boundaryLoopCount: countBoundaryLoops(edges),
+    // M3/P250：面板“水密”一行 = 每条边恰好 2 面、朝向一致、没有边界边。
+    manifold,
+    watertight,
     edges,
   }
 }

@@ -32,7 +32,9 @@ import {
   geoPointCount,
   joinPolylines,
   joinUnavailableReason,
+  meshJoinSelectionReason,
   meshSelectionReason,
+  meshTrimSelectionReason,
   nurbsInfoTarget,
   nurbsInfoUnavailableReason,
   nurbsKnotEditTarget,
@@ -1684,6 +1686,10 @@ function meshHarness(selectedIds = []) {
     actions: {
       importMesh: action('importMesh'),
       booleanMeshes: action('booleanMeshes'),
+      splitMesh: action('splitMesh'),
+      trimMesh: action('trimMesh'),
+      joinMeshes: action('joinMeshes'),
+      extractMeshEdges: action('extractMeshEdges'),
       simplifyMesh: action('simplifyMesh'),
       remeshMesh: action('remeshMesh'),
       repairMesh: action('repairMesh'),
@@ -1709,7 +1715,7 @@ function meshHarness(selectedIds = []) {
   }
 }
 
-test('网格命令表：十三个固定 id/标题/组/顺序，未加载/忙一律禁用', () => {
+test('网格命令表：十七个固定 id/标题/组/顺序，未加载/忙一律禁用', () => {
   const { commands } = meshHarness()
   assert.deepEqual(
     commands.map((command) => [
@@ -1722,6 +1728,9 @@ test('网格命令表：十三个固定 id/标题/组/顺序，未加载/忙一�
     [
       ['cad3d.geo.mesh-import', '导入网格…', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-boolean', '网格布尔…', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-split', '分割网格…', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-trim', '修剪网格…', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-join', '合并网格…', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-simplify', '减面…', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-remesh', '重网格…', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-repair', '修复网格', 'model', 'cad3d-geo-mesh', '网格'],
@@ -1731,13 +1740,14 @@ test('网格命令表：十三个固定 id/标题/组/顺序，未加载/忙一�
       ['cad3d.geo.mesh-normals', '网格法向…', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-fill-holes', '补洞…', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-boundary', '提取边界', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-extract-edges', '提取边线', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-measure', '测量网格', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-export', '导出网格…', 'model', 'cad3d-geo-mesh', '网格'],
     ],
   )
   assert.deepEqual(
     commands.map((command) => command.order),
-    [300, 310, 320, 325, 330, 331, 332, 333, 334, 335, 336, 340, 350],
+    [300, 310, 311, 312, 313, 320, 325, 330, 331, 332, 333, 334, 335, 336, 337, 340, 350],
   )
   assert.ok(
     commands.every((command) => typeof command.icon === 'string' && command.icon.includes('<svg')),
@@ -1810,23 +1820,88 @@ test('网格命令启用：布尔恰 2、其余恰 1；运行转给注入动作'
     'cad3d.geo.mesh-simplify',
     'cad3d.geo.mesh-remesh',
     'cad3d.geo.mesh-repair',
+    'cad3d.geo.mesh-split',
+    'cad3d.geo.mesh-trim',
+    'cad3d.geo.mesh-extract-edges',
     'cad3d.geo.mesh-measure',
     'cad3d.geo.mesh-export',
   ]) {
     assert.equal(one.byId(id).enabled(), true, id)
   }
   assert.equal(one.byId('cad3d.geo.mesh-import').enabled(), true)
+  // M3：合并需要 ≥2 个网格，单个网格时给出可改文案。
+  assert.equal(one.byId('cad3d.geo.mesh-join').enabled(), false)
+  assert.match(one.byId('cad3d.geo.mesh-join').disabledReason(), /至少 2 个网格/)
 
   const two = meshHarness(['ms-1', 'ms-2'])
   assert.equal(two.byId('cad3d.geo.mesh-boolean').enabled(), true)
+  assert.equal(two.byId('cad3d.geo.mesh-join').enabled(), true)
   assert.match(two.byId('cad3d.geo.mesh-simplify').disabledReason(), /需要恰好 1 个网格/)
+  assert.match(two.byId('cad3d.geo.mesh-split').disabledReason(), /需要恰好 1 个网格/)
+  assert.match(two.byId('cad3d.geo.mesh-trim').disabledReason(), /只处理 1 个网格/)
 
   await two.byId('cad3d.geo.mesh-boolean').run()
+  await two.byId('cad3d.geo.mesh-join').run()
   await two.byId('cad3d.geo.mesh-simplify').run()
   await two.byId('cad3d.geo.mesh-remesh').run()
+  await two.byId('cad3d.geo.mesh-split').run()
+  await two.byId('cad3d.geo.mesh-trim').run()
+  await two.byId('cad3d.geo.mesh-extract-edges').run()
   await two.byId('cad3d.geo.mesh-import').run()
-  assert.deepEqual(two.calls, ['booleanMeshes', 'simplifyMesh', 'remeshMesh', 'importMesh'])
-  assert.equal(two.refreshed.length, 4)
+  assert.deepEqual(two.calls, [
+    'booleanMeshes',
+    'joinMeshes',
+    'simplifyMesh',
+    'remeshMesh',
+    'splitMesh',
+    'trimMesh',
+    'extractMeshEdges',
+    'importMesh',
+  ])
+  assert.equal(two.refreshed.length, 8)
+})
+
+test('M3 修剪/合并选择门槛：网格+闭合多段线可修剪，混入非网格拒绝合并', () => {
+  const document = makeMeshDocument()
+  document.objects.push({
+    kind: 'polyline',
+    id: 'cv-1',
+    layerId: 'ly-1',
+    points: [
+      [0, 0, 0],
+      [1, 0, 0],
+      [1, 1, 0],
+      [0, 1, 0],
+    ],
+    closed: true,
+  })
+  const meshAndBoundary = makeState({
+    document,
+    selectedId: 'ms-1',
+    selectedIds: ['ms-1', 'cv-1'],
+  })
+  assert.equal(meshTrimSelectionReason(meshAndBoundary), null)
+  const boundaryOnly = makeState({
+    document,
+    selectedId: 'cv-1',
+    selectedIds: ['cv-1'],
+  })
+  assert.match(meshTrimSelectionReason(boundaryOnly), /1 个网格/)
+  const meshAndPoint = makeState({
+    document,
+    selectedId: 'ms-1',
+    selectedIds: ['ms-1', 'pt-1'],
+  })
+  assert.match(meshTrimSelectionReason(meshAndPoint), /修剪只接受 1 个网格/)
+  assert.match(meshJoinSelectionReason(meshAndPoint), /不是网格；合并只接受网格/)
+  const twoMeshes = makeState({
+    document,
+    selectedId: 'ms-1',
+    selectedIds: ['ms-1', 'ms-2'],
+  })
+  assert.equal(meshJoinSelectionReason(twoMeshes), null)
+  const emptySelection = makeState({ document })
+  assert.match(meshJoinSelectionReason(emptySelection), /至少 2 个网格/)
 })
 
 test('网格 payload/参数：布尔 op 白名单、减面 0.05–0.95、导出三格式', () => {

@@ -24,7 +24,9 @@ import { MeshoptSimplifier } from 'meshoptimizer'
 import {
   MESH_BOOLEAN_OPS,
   MESH_FORMATS,
+  buildBoundaryCutter,
   buildMeshData,
+  checkWatertight,
   cleanupMesh,
   cloneMesh,
   compactMesh,
@@ -36,9 +38,11 @@ import {
   encodeText,
   errorFromUnknown,
   extractBoundary,
+  extractEdgeLines,
   fillMeshHoles,
   isManifold,
   isMeshKernelError,
+  joinMeshes,
   meshError,
   orientTriangles,
   parseObj,
@@ -48,6 +52,8 @@ import {
   removeDegenerateTriangles,
   repairMesh,
   smoothMesh,
+  splitMeshByPlane,
+  trimMeshByPlane,
   unweldMeshByAngle,
   unweldMeshEdges,
   validateMeshData,
@@ -60,22 +66,32 @@ import {
 import type {
   FillHolesOptions,
   MeshBooleanOp,
+  MeshBooleanResult,
   MeshBoundary,
   MeshData,
+  MeshEdgeExtraction,
+  MeshEdgeExtractionOptions,
   MeshEditOutcome,
   MeshEditResult,
   MeshExportResult,
   MeshFormat,
   MeshId,
   MeshInfo,
+  MeshJoinOptions,
+  MeshJoinResult,
   MeshKernel,
   MeshMeasure,
   MeshNormalMode,
+  MeshPlane,
   MeshRebuildResult,
   MeshReduceResult,
   MeshRepairResult,
   MeshSmoothOutcome,
   MeshSmoothResult,
+  MeshSplitOptions,
+  MeshSplitResult,
+  MeshTrimOptions,
+  MeshTrimResult,
   RemeshOptions,
   SimplifyOptions,
   SmoothOptions,
@@ -131,13 +147,17 @@ export class ManifoldMeshKernel implements MeshKernel {
     return this.storeMesh(cloneMesh(mesh))
   }
 
-  async boolean(op: MeshBooleanOp, a: MeshId, b: MeshId): Promise<MeshInfo> {
+  async boolean(op: MeshBooleanOp, a: MeshId, b: MeshId): Promise<MeshBooleanResult> {
     this.ensureOpen()
     if (!(MESH_BOOLEAN_OPS as readonly string[]).includes(op)) {
       throw meshError('mesh-invalid-parameter', `未知布尔运算：${String(op)}`, 'op')
     }
     const sourceA = this.getMesh(a)
     const sourceB = this.getMesh(b)
+    const beforeTriangles: [number, number] = [
+      Math.floor(sourceA.indices.length / 3),
+      Math.floor(sourceB.indices.length / 3),
+    ]
     const left = this.toManifold(sourceA, a)
     try {
       const right = this.toManifold(sourceB, b)
@@ -149,13 +169,181 @@ export class ManifoldMeshKernel implements MeshKernel {
         } finally {
           result.delete()
         }
-        return this.storeMesh(mesh)
+        const info = this.storeMesh(mesh)
+        return {
+          meshId: info.meshId,
+          info,
+          stats: {
+            op,
+            beforeTriangles,
+            afterTriangles: info.triangleCount,
+            watertight: checkWatertight(mesh),
+          },
+        }
       } finally {
         right.delete()
       }
     } finally {
       left.delete()
     }
+  }
+
+  /**
+   * 平面切割（M3/P250）：纯函数切两半，各自存成新 id；输入保留。
+   *
+   * 不要求输入闭合流形——开放网格也能切；这一步完全不碰 wasm，所以非流形
+   * 输入不会在这里被拒绝。是否水密由 `stats` 如实报告。
+   */
+  async split(
+    id: MeshId,
+    plane: MeshPlane,
+    options?: MeshSplitOptions,
+  ): Promise<MeshSplitResult> {
+    this.ensureOpen()
+    const source = this.getMesh(id)
+    let outcome: ReturnType<typeof splitMeshByPlane>
+    try {
+      outcome = splitMeshByPlane(source, plane, options)
+    } catch (error) {
+      if (isMeshKernelError(error)) throw error
+      throw errorFromUnknown(error, 'mesh-operation-failed', '平面切割失败', 'meshId')
+    }
+    const positive = this.storeMesh(outcome.positive)
+    const negative = this.storeMesh(outcome.negative)
+    return { positive, negative, stats: outcome.stats }
+  }
+
+  /**
+   * 修剪（M3/P250）：平面模式走纯函数切割；边界模式把闭合折线拉伸成棱柱，
+   * 再用 manifold 实体布尔取交集/差集。
+   *
+   * 边界模式要求输入与切割体都是闭合流形（实体布尔的前提）；开口网格会以
+   * `mesh-not-manifold` 拒绝，并说明是哪一侧——不把开放壳硬塞给 manifold。
+   */
+  async trim(id: MeshId, options: MeshTrimOptions): Promise<MeshTrimResult> {
+    this.ensureOpen()
+    const source = this.getMesh(id)
+    if (options === null || typeof options !== 'object') {
+      throw meshError('mesh-invalid-parameter', 'trim 需要参数对象', 'options')
+    }
+    if (options.mode === 'boundary') {
+      return this.trimByBoundary(id, source, options.boundary, options.keepInside !== false)
+    }
+    let outcome: ReturnType<typeof trimMeshByPlane>
+    try {
+      outcome = trimMeshByPlane(source, options.plane, {
+        ...(options.keepSide === undefined ? {} : { keepSide: options.keepSide }),
+        ...(options.cap === undefined ? {} : { cap: options.cap }),
+        ...(options.tolerance === undefined ? {} : { tolerance: options.tolerance }),
+      })
+    } catch (error) {
+      if (isMeshKernelError(error)) throw error
+      throw errorFromUnknown(error, 'mesh-operation-failed', '平面修剪失败', 'meshId')
+    }
+    const info = this.storeMesh(outcome.mesh)
+    return { meshId: info.meshId, info, stats: outcome.stats }
+  }
+
+  private trimByBoundary(
+    id: MeshId,
+    source: MeshData,
+    boundary: Extract<MeshTrimOptions, { mode: 'boundary' }>['boundary'],
+    keepInside: boolean,
+  ): MeshTrimResult {
+    let cutter: MeshData
+    try {
+      cutter = buildBoundaryCutter(boundary, source).cutter
+    } catch (error) {
+      if (isMeshKernelError(error)) throw error
+      throw errorFromUnknown(error, 'mesh-invalid-parameter', '边界折线无法构造切割体', 'boundary')
+    }
+    const beforeTriangles = Math.floor(source.indices.length / 3)
+    const left = this.toManifold(source, id)
+    try {
+      const right = this.toManifold(cutter, 'boundary')
+      try {
+        const op: MeshBooleanOp = keepInside ? 'intersection' : 'difference'
+        const result = this.applyBoolean(op, left, right)
+        let mesh: MeshData
+        try {
+          mesh = this.fromManifold(result)
+        } finally {
+          result.delete()
+        }
+        const info = this.storeMesh(mesh)
+        return {
+          meshId: info.meshId,
+          info,
+          stats: {
+            mode: 'boundary',
+            keepSide: keepInside ? 'inside' : 'outside',
+            beforeTriangles,
+            afterTriangles: info.triangleCount,
+            // 边界模式丢弃多少输入面由布尔内部决定，没有可靠口径；不编一个
+            // 看起来精确的数字，平面模式才给 removedTriangles。
+            removedTriangles: 0,
+            cutEdges: 0,
+            cappedLoops: 0,
+            watertight: checkWatertight(mesh),
+          },
+        }
+      } finally {
+        right.delete()
+      }
+    } finally {
+      left.delete()
+    }
+  }
+
+  /** 合并多个网格（M3/P250）：至少 2 个互不相同的会话 id；输入全部保留。 */
+  async join(ids: readonly MeshId[], options?: MeshJoinOptions): Promise<MeshJoinResult> {
+    this.ensureOpen()
+    if (!Array.isArray(ids) || ids.length < 2) {
+      throw meshError(
+        'mesh-invalid-parameter',
+        `join 至少需要 2 个 meshId（当前 ${Array.isArray(ids) ? ids.length : 0} 个）`,
+        'meshIds',
+      )
+    }
+    const seen = new Set<string>()
+    const meshes: MeshData[] = []
+    for (let index = 0; index < ids.length; index += 1) {
+      const meshId = ids[index]
+      if (typeof meshId !== 'string' || meshId === '') {
+        throw meshError(
+          'mesh-invalid-parameter',
+          `meshIds[${index}] 必须是非空字符串`,
+          `meshIds[${index}]`,
+        )
+      }
+      if (seen.has(meshId)) {
+        throw meshError(
+          'mesh-invalid-parameter',
+          `meshIds 里重复出现 ${meshId}（同一个网格只能合并一次）`,
+          'meshIds',
+        )
+      }
+      seen.add(meshId)
+      meshes.push(this.getMesh(meshId))
+    }
+    let outcome: ReturnType<typeof joinMeshes>
+    try {
+      outcome = joinMeshes(meshes, options)
+    } catch (error) {
+      if (isMeshKernelError(error)) throw error
+      throw errorFromUnknown(error, 'mesh-operation-failed', '网格合并失败', 'meshIds')
+    }
+    const info = this.storeMesh(outcome.mesh)
+    return { meshId: info.meshId, info, stats: outcome.stats }
+  }
+
+  /** 只读提取边界/特征边线（M3/P250）；不产生新网格。 */
+  async extractEdges(
+    id: MeshId,
+    options?: MeshEdgeExtractionOptions,
+  ): Promise<MeshEdgeExtraction> {
+    this.ensureOpen()
+    return extractEdgeLines(this.getMesh(id), options)
   }
 
   async simplify(id: MeshId, options: SimplifyOptions): Promise<MeshReduceResult> {

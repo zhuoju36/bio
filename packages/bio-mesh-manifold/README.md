@@ -29,7 +29,11 @@ meshoptimizer 的网格简化结果都和版本强相关，锁死便于复现验
   `mesh-invalid-parameter`）；**非流形网格允许进入会话**，由 `info.manifold`
   如实报告，方便先修复再布尔。
 - `boolean` / `simplify`：要求输入焊接后仍是流形，否则 `mesh-not-manifold`，
-  **不把非流形硬塞给 manifold**。
+  **不把非流形硬塞给 manifold**。`boolean` 结果带 `{info, stats}`（水密检查）。
+- `split` / `trim`：平面切割走 `bio-mesh` 纯函数（不碰 wasm，开放网格也能切）；
+  `trim` 的边界模式把闭合折线拉伸成棱柱后走实体布尔，因此要求闭合流形。
+- `join`：多网格拼接（不是布尔），按容差焊接；共享面会暴露成非流形边。
+- `extractEdges`：只读提取边界/特征边线，不产生新网格。
 - `repair`：焊接 / 去退化 / 统一朝向，统计边界边与非流形边；v1 **不补洞**。
 - `remesh`：先 `repair` 再调用 `@zhuoju36/bio-mesh` 的 `remeshMesh`（各向同性
   三角重网格：目标边长 / 迭代 / 边界保留 / 投影 / 三角数上限）；结果产生新 id，
@@ -39,6 +43,11 @@ meshoptimizer 的网格简化结果都和版本强相关，锁死便于复现验
 - `measure`：离散体积/面积/包围盒/流形标记；
 - `readMesh`：返回会话网格的深拷贝，给 UI 渲染/下载用（原 SPI 清单只列了
   概要方法，但渲染拿不到 positions/indices 就无法工作）。
+
+## M3/P250 新增
+
+`split` / `trim` / `join` / `extractEdges` 四个 SPI 方法；`boolean` 返回值从
+`MeshInfo` 升级为 `{meshId, info, stats}`（与 M1/M2 的产新网格返回值同形）。
 
 ## 未实现（M5b / 后续）
 

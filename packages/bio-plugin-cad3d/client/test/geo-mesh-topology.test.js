@@ -51,6 +51,8 @@ test('立方体：8 顶点 / 12 三角 / 18 边，没有边界边与非流形边
   assert.equal(topology.boundaryEdgeCount, 0)
   assert.equal(topology.boundaryLoopCount, 0)
   assert.equal(topology.nonManifoldEdgeCount, 0)
+  assert.equal(topology.manifold, true)
+  assert.equal(topology.watertight, true, 'M3：闭合立方体水密')
   // 每条边恰好被 2 个三角形使用（闭合）。
   assert.ok(topology.edges.every((edge) => edge.count === 2))
   // 边索引是稳定的首次出现顺序。
@@ -70,6 +72,7 @@ test('开口四边形：4 条边界边 + 1 条内部边；非流形网格统计�
   assert.equal(quad.boundaryEdgeCount, 4)
   assert.equal(quad.boundaryLoopCount, 1, '四边形边界首尾相连成 1 个环')
   assert.equal(quad.nonManifoldEdgeCount, 0)
+  assert.equal(quad.watertight, false, 'M3：开口四边形不水密')
   // 0-2 被两个三角形共享，不是边界边。
   const diagonal = quad.edges.find((edge) => edge.a === 0 && edge.b === 2)
   assert.equal(diagonal?.count, 2)

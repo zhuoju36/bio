@@ -2136,6 +2136,10 @@ export function meshStatsOf(def) {
           boundaryEdgeCount: topology.boundaryEdgeCount,
           boundaryLoopCount: topology.boundaryLoopCount,
           nonManifoldEdgeCount: topology.nonManifoldEdgeCount,
+          // M3/P250：水密 = 闭合 + 朝向一致；布尔/边界修剪的结果应当为 true，
+          // 平面切开的开口壳为 false（面板如实显示，不把“切开了”当“坏了”）。
+          manifold: topology.manifold === true,
+          watertight: topology.watertight === true,
           // M2/P248：平均边长是减面/重建"实际变成多细"的直观指标；与重网格
           // 对话框的默认目标边长同一口径（去重无向边长取平均）。
           averageEdgeLength: averageEdgeLengthFromTopology(geometry.positions, topology),
@@ -2885,6 +2889,9 @@ export function describeObject(document, id, extras = {}) {
       if (Number.isFinite(stats.nonManifoldEdgeCount)) {
         summary.nonManifoldEdgeCount = stats.nonManifoldEdgeCount
       }
+      // M3/P250：水密/流形来自客户端拓扑；面板「水密」行直接读这两个字段。
+      if (typeof stats.manifold === 'boolean') summary.manifold = stats.manifold
+      if (typeof stats.watertight === 'boolean') summary.watertight = stats.watertight
       if (Number.isFinite(stats.averageEdgeLength)) {
         summary.averageEdgeLength = stats.averageEdgeLength
       }
