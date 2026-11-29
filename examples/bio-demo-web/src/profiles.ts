@@ -1,3 +1,5 @@
+import { composeBundles } from '@zhuoju36/bio-bundle'
+import { ARCH_SCHEME_BUNDLE } from '@zhuoju36/bio-bundle-arch-scheme'
 import type { BioProfile } from '@zhuoju36/bio-core'
 
 /**
@@ -29,32 +31,6 @@ const CAD_BASELINE = {
 }
 
 /**
- * 三维 CAD（ADR-0054）：建筑方案 profile 的**专业插件**。
- *
- * 三维内核（OCCT wasm）与 `/api/solid/*` 由宿主/P8.0 提供；插件本身只负责
- * 主屏 three.js 视口与命令。这一层**故意只含一个 manifest**：建筑方案不做
- * 结构求解、不读 2D 图纸。AI 助手由独立的 `AI_LAYER` 并列装配（P167），
- * 不在这一层里——否则「装不装 AI」会被绑进三维 CAD 插件。
- *
- * 能力标签 `cad3d` 是应用层能力（profile-switch 的 CAPABILITY_PLUGIN 按它
- * 推导 `ProfileCapabilities.cad3d`），不是 `provides` 里的服务名。
- */
-const CAD3D_LAYER = {
-  bundle: '@zhuoju36/bio-bundle-arch',
-  manifests: [
-    {
-      id: 'bio-plugin-cad3d',
-      entry: '@zhuoju36/bio-plugin-cad3d',
-      name: '三维 CAD',
-      trustLevel: 'official' as const,
-      provides: ['cad3d'],
-      capabilities: ['cad3d'],
-      client: './client/index.js',
-    },
-  ],
-}
-
-/**
  * AI 助手：与 CAD / 结构平行的一层插件。
  *
  * 对 CAD 只有**软依赖**（ADR-0016 §六）：没有图纸能力时 AI 插件照常加载，
@@ -64,6 +40,9 @@ const CAD3D_LAYER = {
  * 装配，写进清单只会让 struct profile 的装配报告多一条"缺 bio-plugin-cad"
  * 降级噪声，而 struct **故意**不装 CAD。AI 面板自己按客户端注册表 / 服务端
  * 工具表合并可用工具，CAD 缺席时自然只剩服务端结构工具。
+ *
+ * 注意：`arch-scheme` **不再复用**这个常量——它的 AI 层来自官方 base bundle
+ * （P230）。两处内容必须一致，由 `profile-bundle.test.ts` 钉住。
  */
 const AI_LAYER = {
   bundle: '@zhuoju36/bio-bundle-ai',
@@ -198,7 +177,12 @@ export const CAD_ONLY_PROFILE: BioProfile = {
 }
 
 /**
- * 建筑方案：**三维 CAD + AI 助手**并列装配（P167）。
+ * 建筑方案：**由官方 base bundle 组合**（P230）。
+ *
+ * `@zhuoju36/bio-bundle-arch-scheme` 是清单的单一事实来源：层顺序（AI →
+ * 三维 CAD）、manifest 字段、描述都在包里；这里只调用通用组合器，不再手写
+ * `CAD3D_LAYER` / `ARCH_SCHEME_PROFILE`。官方 profile 与第三方 addon 因此走
+ * **同一条组合路径**——官方身份不构成隐式特权。
  *
  * 为什么纳入 AI：方案阶段需要自然语言入口（提问、整理设计意图、后续工具面），
  * 而 AI 插件对具体专业只有软依赖，没有工具时也能如实说明，不会消失或给假按钮。
@@ -208,14 +192,22 @@ export const CAD_ONLY_PROFILE: BioProfile = {
  * 「没有可调用的工具」，不伪造建模或计算能力。
  *
  * 结构 / CAD2D 仍然不装：方案阶段不做求解与二维图纸。将来若需要「结构反算 /
- * 从实体提取轴网」，会作为**新的层**叠上来，而不是把结构插件塞进这个 profile。
+ * 从实体提取轴网」，会作为 **addon 层**叠到这个 base 上，而不是把结构插件
+ * 塞进 base。
  */
-export const ARCH_SCHEME_PROFILE: BioProfile = {
-  id: 'arch-scheme',
-  name: '建筑方案',
-  description: '建筑方案三维设计：三维 CAD + AI 助手；不含结构 / CAD2D',
-  layers: [AI_LAYER, CAD3D_LAYER],
+const archSchemeComposition = composeBundles({ base: ARCH_SCHEME_BUNDLE })
+const archSchemeProfile = archSchemeComposition.profile
+
+if (archSchemeProfile === null) {
+  // base 组合失败是包数据坏了，不是用户输入问题：启动即失败，日志给出完整诊断。
+  throw new Error(
+    `arch-scheme base bundle 组合失败：${archSchemeComposition.diagnostics
+      .map((diagnostic) => diagnostic.message)
+      .join('；')}`,
+  )
 }
+
+export const ARCH_SCHEME_PROFILE: BioProfile = archSchemeProfile
 
 /** 全部内置 profile。 */
 export const PROFILES: readonly BioProfile[] = [

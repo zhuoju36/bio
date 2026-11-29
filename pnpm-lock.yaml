@@ -26,6 +26,12 @@ importers:
       '@zhuoju36/bio-3dm':
         specifier: workspace:*
         version: link:../../packages/bio-3dm
+      '@zhuoju36/bio-bundle':
+        specifier: workspace:*
+        version: link:../../packages/bio-bundle
+      '@zhuoju36/bio-bundle-arch-scheme':
+        specifier: workspace:*
+        version: link:../../packages/bio-bundle-arch-scheme
       '@zhuoju36/bio-core':
         specifier: workspace:*
         version: link:../../packages/bio-core
@@ -116,6 +122,24 @@ importers:
       rhino3dm:
         specifier: 8.35.0
         version: 8.35.0
+
+  packages/bio-bundle:
+    dependencies:
+      '@zhuoju36/bio-core':
+        specifier: workspace:*
+        version: link:../bio-core
+
+  packages/bio-bundle-arch-scheme:
+    dependencies:
+      '@zhuoju36/bio-bundle':
+        specifier: workspace:*
+        version: link:../bio-bundle
+      '@zhuoju36/bio-plugin-ai':
+        specifier: workspace:*
+        version: link:../bio-plugin-ai
+      '@zhuoju36/bio-plugin-cad3d':
+        specifier: workspace:*
+        version: link:../bio-plugin-cad3d
 
   packages/bio-core: {}
 
