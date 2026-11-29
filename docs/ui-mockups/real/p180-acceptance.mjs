@@ -22,6 +22,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { clickCommand as clickRibbonCommand } from './ribbon-helper.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -252,7 +253,6 @@ try {
   await page.waitForSelector('canvas.bio-cad3d-canvas', { timeout: 120000 })
   await page.waitForSelector('.bio-geo-panel', { timeout: 120000 })
   await page.waitForFunction(() => window.__cad3dGeo !== undefined, null, { timeout: 120000 })
-  await page.locator('.bio-shell-ribbon-tab[data-tab="model"]').first().click()
 
   const geoState = () => page.evaluate(() => window.__cad3dGeo.state())
   const docObjects = () => page.evaluate(() => window.__cad3dGeo.state().document.objects)
@@ -261,7 +261,7 @@ try {
   const project = (id) => page.evaluate((objectId) => window.__cad3dGeo.project(objectId), id)
   const selectId = (id) => page.evaluate((objectId) => window.__cad3dGeo.select(objectId), id)
   const selectMany = (ids) => page.evaluate((objectIds) => window.__cad3dGeo.session.selectMany(objectIds), ids)
-  const clickCommand = (id) => page.locator(`[data-command="${id}"]`).click()
+  const clickCommand = (id) => clickRibbonCommand(page, id)
   const toasts = async () => (await page.locator('.bio-toast').allInnerTexts()).join(' | ')
   const propsText = async () => (await page.locator('.bio-geo-props').innerText()).replace(/\n/g, ' | ')
   const screenshot = async (name) => {

@@ -26,6 +26,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { clickCommand as clickRibbonCommand } from './ribbon-helper.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -192,7 +193,6 @@ try {
   await page.waitForSelector('.bio-geo-panel', { timeout: 120000 })
   await page.waitForFunction(() => window.__cad3dGeo !== undefined, null, { timeout: 120000 })
   expect(true, '三维视口 + 几何面板 + 调试钩子已挂载')
-  await page.locator('.bio-shell-ribbon-tab[data-tab="model"]').first().click()
 
   const commandIds = [
     'cad3d.geo.point',
@@ -207,7 +207,7 @@ try {
     'cad3d.geo.new',
   ]
   const commandCount = await page.locator('[data-command^="cad3d.geo."]').count()
-  expect(commandCount >= commandIds.length, '建模页有 10+ 条几何命令', String(commandCount))
+  expect(commandCount >= commandIds.length, '功能区注册 10+ 条几何命令', String(commandCount))
   for (const id of commandIds) {
     const button = page.locator(`[data-command="${id}"]`)
     expect((await button.count()) === 1, `命令存在：${id}`, String(await button.count()))
@@ -223,7 +223,7 @@ try {
   /* ───────── ③ 点对话框 ───────── */
   const pointDialog = page.locator('[data-geo-dialog="point"]')
   const openPointDialog = async () => {
-    await page.locator('[data-command="cad3d.geo.point"]').click()
+    await clickCommand('cad3d.geo.point')
     await pointDialog.waitFor({ state: 'visible', timeout: 15000 })
   }
   const fillPointDialog = async (x, y, z) => {
@@ -239,7 +239,7 @@ try {
   const objectCount = async () => (await docObjects()).length
   const project = (id) => page.evaluate((objectId) => window.__cad3dGeo.project(objectId), id)
   const selectId = (id) => page.evaluate((objectId) => window.__cad3dGeo.select(objectId), id)
-  const clickCommand = (id) => page.locator(`[data-command="${id}"]`).click()
+  const clickCommand = (id) => clickRibbonCommand(page, id)
   const selectRow = async (id) => {
     await page.locator(`[data-geo-id="${id}"]`).click()
     await waitUntil(

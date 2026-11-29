@@ -6,7 +6,7 @@
  *
  * 自起演示服务（端口 5260，隔离 /tmp/p194-*，BIO_PROFILE=arch-scheme）：
  *  底稿：7 点 + 2 直线（可连接）+ 3 个圆（可求交/修剪/偏移/投影）。
- *  ① `__cad3dGeo.aiTools()`：29 条 cad.*，19 条新工具齐全，read / reversible /
+ *  ① `__cad3dGeo.aiTools()`：52 条 cad.*（阶段 1 的 19 条仍在册），read / reversible /
  *     irreversible 分类正确（delete_objects 仍为 irreversible，图层删除为 reversible）；
  *  ② 曲线：create_arc（三点自动建点 + 一条 undo）、create_ellipse、offset_curve、
  *     trim_curve、split_curve（3 段）、join_curves（先建后删一条 undo + undo 还原）、
@@ -254,13 +254,13 @@ try {
   await waitUntil(async () => (await countOf()) === BASE_COUNT, 'UI 同步底稿 12 个对象')
   note('页面已加载：三维视口 + 几何面板 + 12 个底稿对象')
 
-  /* ───────── ① 工具表：29 条、名称/impact ───────── */
+  /* ───────── ① 工具表：52 条、名称/impact ───────── */
   const tools = await aiTools()
   const toolNames = tools.map((tool) => tool.name)
   const impactOf = (name) => tools.find((tool) => tool.name === name)?.impact
   const requiredOf = (name) => tools.find((tool) => tool.name === name)?.required ?? []
   expect(Array.isArray(tools), 'aiTools() 返回数组')
-  expect(tools.length === 29, '工具表 29 条（10 条基础 + 阶段 1 的 19 条）', String(tools.length))
+  expect(tools.length === 52, '工具表 52 条（后续阶段持续追加）', String(tools.length))
   expect(
     toolNames.every((name) => typeof name === 'string' && name.startsWith('cad.')),
     '工具表全部以 cad. 命名',

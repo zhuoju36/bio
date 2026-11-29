@@ -25,6 +25,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { clickCommand as clickRibbonCommand } from './ribbon-helper.mjs'
 import { curveLength } from '../../../packages/bio-geo/dist/index.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -206,7 +207,6 @@ try {
   await page.waitForSelector('canvas.bio-cad3d-canvas', { timeout: 120000 })
   await page.waitForSelector('.bio-geo-panel', { timeout: 120000 })
   await page.waitForFunction(() => window.__cad3dGeo !== undefined, null, { timeout: 120000 })
-  await page.locator('.bio-shell-ribbon-tab[data-tab="model"]').first().click()
 
   const commandIds = [
     'cad3d.geo.point', 'cad3d.geo.line', 'cad3d.geo.polyline',
@@ -242,7 +242,7 @@ try {
     await page.mouse.click(point.x, point.y)
     await wait(120)
   }
-  const clickCommand = (id) => page.locator(`[data-command="${id}"]`).click()
+  const clickCommand = (id) => clickRibbonCommand(page, id)
   const waitObject = async (kind) => {
     await waitUntil(async () => (await docObjects()).some((object) => object.kind === kind), `创建 ${kind}`)
     return (await docObjects()).find((object) => object.kind === kind)
@@ -283,6 +283,21 @@ try {
   expect((await propsText()).includes('14.533 m'), '椭圆长度 14.533 m', await propsText())
 
   /* ───────── 三点弧（start pt-1, through pt-3, end pt-2 = 上半圆） ───────── */
+  // P197 的中心捕捉优先于点对象：圆/椭圆中心与已有点重合时，点选会被
+  // 当成「捕捉中心 → 新建构造点」。本脚本只验证曲线创建，先关掉这些
+  // 会抢点对象命中的捕捉类型（端点/点/顶点保留）。
+  await page.evaluate(() =>
+    window.__cad3dGeo.setSnapTypes({
+      center: false,
+      midpoint: false,
+      nearest: false,
+      perpendicular: false,
+      tangent: false,
+      quadrant: false,
+      intersection: false,
+      grid: false,
+    }),
+  )
   await clickCommand('cad3d.geo.arc')
   await wait(150)
   await pick('pt-1')
