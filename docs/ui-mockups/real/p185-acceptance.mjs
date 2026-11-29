@@ -21,6 +21,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { clickCommand as clickRibbonCommand } from './ribbon-helper.mjs'
 import { circleCenter, lineEndpoints } from '../../../packages/bio-geo/dist/index.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -490,7 +491,6 @@ try {
   await page.waitForSelector('.bio-cad3d-viewport', { timeout: 120000 })
   await page.waitForSelector('.bio-geo-panel', { timeout: 120000 })
   await page.waitForFunction(() => window.__cad3dGeo !== undefined, null, { timeout: 120000 })
-  await page.locator('.bio-shell-ribbon-tab[data-tab="model"]').first().click()
   await waitUntil(async () => (await page.evaluate(() => window.__cad3dGeo.state())).loaded === true, 'UI 几何会话加载')
 
   const geoState = () => page.evaluate(() => window.__cad3dGeo.state())
@@ -510,7 +510,7 @@ try {
   expect((await ribbon('cad3d.geo.ai-tools').count()) === 1, 'UI 命令存在：cad3d.geo.ai-tools')
 
   const beforeUiScript = (await geoState()).document.objects.length
-  await ribbon('cad3d.geo.script').click()
+  await clickRibbonCommand(page, 'cad3d.geo.script')
   await page.waitForSelector('[data-geo-dialog="geo-script"]', { timeout: 30000 })
   expect(
     (await page.locator('[data-geo-dialog="geo-script"] [data-geo-param="script"]').count()) === 1,
@@ -536,7 +536,7 @@ try {
   const scriptToast = (await page.locator('.bio-toast').allInnerTexts()).join(' | ')
   expect(scriptToast.includes('脚本已执行'), 'UI 脚本成功 notify（含“脚本已执行”）', scriptToast.slice(0, 200))
 
-  await ribbon('cad3d.geo.ai-tools').click()
+  await clickRibbonCommand(page, 'cad3d.geo.ai-tools')
   await page.waitForSelector('[data-geo-dialog="geo-ai-tools"]', { timeout: 30000 })
   const optionCount = await page
     .locator('[data-geo-dialog="geo-ai-tools"] [data-geo-param="tool"] option')
@@ -567,7 +567,7 @@ try {
   const objectCountBeforeDelete = (await geoState()).document.objects.length
 
   // 删除未确认：对话框不关、内联显示服务端 409 原文，对象仍在。
-  await ribbon('cad3d.geo.ai-tools').click()
+  await clickRibbonCommand(page, 'cad3d.geo.ai-tools')
   await page.waitForSelector('[data-geo-dialog="geo-ai-tools"]', { timeout: 30000 })
   await page
     .locator('[data-geo-dialog="geo-ai-tools"] [data-geo-param="tool"]')

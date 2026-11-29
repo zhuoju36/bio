@@ -23,6 +23,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+import { activateTabForCommand, clickCommand as clickRibbonCommand } from './ribbon-helper.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -277,9 +278,7 @@ try {
   const commandDisabled = async (id) =>
     (await commandButton(id).getAttribute('aria-disabled')) === 'true'
   const openDialog = async (commandId, dialogKind) => {
-    const button = commandButton(commandId)
-    await button.scrollIntoViewIfNeeded()
-    await button.click()
+    await clickRibbonCommand(page, commandId)
     await page.waitForSelector(`[data-geo-dialog="${dialogKind}"]`, { timeout: 30000 })
   }
   const fillDialog = async (dialogKind, param, value) => {
@@ -309,7 +308,7 @@ try {
     window.__cad3dGeo.zoomExtents()
     window.__cad3dGeo.setView('top')
   })
-  await page.locator('.bio-shell-ribbon-tab[data-tab="model"]').first().click()
+  await activateTabForCommand(page, 'cad3d.edit.mirror')
   await wait(400)
 
   /* ───────── ② 命令注册 / 启用规则 ───────── */
