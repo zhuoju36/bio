@@ -52,6 +52,8 @@ export const GEO_ENDPOINTS = Object.freeze({
   /** 3dm 交换（M6/P183）：导入替换当前文档，导出当前文档。 */
   import3dm: '/api/geo/import-3dm',
   export3dm: '/api/geo/export-3dm',
+  /** 块实例炸开（P237/B1）：{id} → {created, deleted, warnings, document, history}。 */
+  blockExplode: '/api/geo/block/explode',
   /** 脚本事务（M8/P185）：{actions} 原子执行、一条 undo。 */
   script: '/api/geo/script',
   /** AI 工具表 / 调用（M8/P185）。 */
@@ -891,6 +893,40 @@ export function createGeoSession(options = {}) {
   }
 
   /**
+   * `POST /api/geo/block/explode`（P237/B1）：把一个块实例替换成展开后的普通对象。
+   *
+   * 一次事务 = 一条 undo；失败按原文透出（非等比缩放/缺定义/成环 → 422）。
+   * 成功时响应带 `created`/`deleted`，选择集切换到新对象（炸开后用户接着编辑
+   * 的就是这些普通几何）。返回的 warnings 原样带给命令层。
+   */
+  async function explodeBlock(id) {
+    const blocked = guardWrite()
+    if (blocked !== null) return blocked
+    if (typeof id !== 'string' || id === '') {
+      return fail('炸开块实例需要 id。', 'geo-invalid-parameter')
+    }
+    return withBusy(async () => {
+      const result = await requestJson(GEO_ENDPOINTS.blockExplode, { payload: { id } })
+      if (!result.ok) return result
+      const created = Array.isArray(result.payload.created)
+        ? result.payload.created.filter((entry) => typeof entry === 'string' && entry !== '')
+        : []
+      const deleted = typeof result.payload.deleted === 'string' ? result.payload.deleted : id
+      const applied = applyDocument(result.payload, { select: null })
+      if (!applied.ok) return applied
+      if (created.length > 0) commitSelection(normalizeSelection(state.document, created))
+      return {
+        ok: true,
+        created,
+        deleted,
+        warnings: normalizeWarnings(result.payload.warnings),
+        document: state.document,
+        history: state.history,
+      }
+    })
+  }
+
+  /**
    * 脚本事务（M8/P185）：`POST /api/geo/script`，`{actions}` 整段原子执行。
    *
    * 成功响应带 `ids`（本次新建对象）与 `results`（逐动作触及的 id）；文档与
@@ -1107,6 +1143,8 @@ export function createGeoSession(options = {}) {
     // 3dm 交换（M6/P183）：导入替换文档、导出字节（下载由命令层做）。
     import3dm,
     export3dm,
+    // 块实例炸开（P237/B1；P241 UI 入口）。
+    explodeBlock,
     // 脚本事务 + AI 工具（M8/P185）。
     script,
     aiTools,

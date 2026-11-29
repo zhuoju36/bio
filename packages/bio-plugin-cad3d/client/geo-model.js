@@ -53,6 +53,10 @@ export const GEO_KIND_LABELS = Object.freeze({
   'trimmed-surface': '修剪面',
   'joined-surface': '缝合面',
   mesh: '网格',
+  // 块族（P237/B1 文档层，P241 UI）：定义只在浏览器/属性面板里出现，
+  // 实例在视口里展开定义几何显示；两者共用一份中文名。
+  'block-definition': '块定义',
+  'block-instance': '块实例',
   // 注释族（P216 文档层，P217 UI）：列表/属性面板/状态栏共用一份中文名。
   ...GEO_ANNOTATION_LABELS,
 })
@@ -134,15 +138,19 @@ export const GEO_PICK_PRIORITY = Object.freeze({
   // 三角网格是实体表面（比曲面更“厚”）：点 > 线 > 面 > 网格。
   // 一个网格通常包住其它对象，若与面同级会让点中面的用户意外选到外壳。
   mesh: 3,
+  // 块实例整体拾取：不暴露内部对象，优先级与面同级（块里的线仍能压过邻面，
+  // 但用户不会因为点中块内几何就选中“定义里的某个局部对象”）。
+  'block-instance': 2,
 })
 
-/** 面板分组：点 / 曲线（九种）/ 注释（四种）/ 面（六种曲面）/ 网格。 */
+/** 面板分组：点 / 曲线（九种）/ 注释（四种）/ 面（六种曲面）/ 网格 / 块（P241）。 */
 export const GEO_GROUPS = Object.freeze([
   { key: 'points', title: '点', kinds: ['point'] },
   { key: 'curves', title: '曲线', kinds: [...GEO_CURVE_KINDS] },
   { key: 'annotations', title: '注释', kinds: [...GEO_ANNOTATION_KINDS] },
   { key: 'surfaces', title: '面', kinds: [...GEO_SURFACE_KINDS] },
   { key: 'meshes', title: '网格', kinds: ['mesh'] },
+  { key: 'blocks', title: '块', kinds: ['block-definition', 'block-instance'] },
 ])
 
 /** 对象是否属于曲面族（与服务端 `isSurfaceKind` 同一份清单）。 */
@@ -153,6 +161,349 @@ export function isSurfaceObject(object) {
 /** 对象是否是三角网格（`GeoMeshDef`，P176/M5b）。 */
 export function isMeshObject(object) {
   return isRecord(object) && object.kind === 'mesh'
+}
+
+/** 块族 kind：定义与实例共用 `counters.block`（与 bio-geo 同一口径）。 */
+export const GEO_BLOCK_KINDS = Object.freeze(['block-definition', 'block-instance'])
+
+/** 块实例缺省缩放（局部三轴都按 1）。 */
+export const GEO_BLOCK_DEFAULT_SCALE = Object.freeze([1, 1, 1])
+
+/** 块实例相似变换的缺省旋转（弧度）。 */
+export const GEO_BLOCK_DEFAULT_ROTATION = 0
+
+/** 是否块定义（`blk-N`）。 */
+export function isBlockDefinition(object) {
+  return isRecord(object) && object.kind === 'block-definition'
+}
+
+/** 是否块实例（`bin-N`）。 */
+export function isBlockInstance(object) {
+  return isRecord(object) && object.kind === 'block-instance'
+}
+
+/** 是否块族对象；浏览器/属性面板据此走块分支。 */
+export function isBlockObject(object) {
+  return isBlockDefinition(object) || isBlockInstance(object)
+}
+
+/** 文档里的块定义（保持文档顺序）。 */
+export function blockDefinitionsIn(document) {
+  if (!isArchDocument(document)) return []
+  return document.objects.filter((object) => isBlockDefinition(object))
+}
+
+/** 文档里的块实例（保持文档顺序）。 */
+export function blockInstancesIn(document) {
+  if (!isArchDocument(document)) return []
+  return document.objects.filter((object) => isBlockInstance(object))
+}
+
+/** 按 id 找块定义；不是定义/不存在返回 undefined。 */
+export function findBlockDefinition(document, id) {
+  if (!isArchDocument(document) || typeof id !== 'string' || id === '') return undefined
+  const object = document.objects.find((candidate) => candidate?.id === id)
+  return isBlockDefinition(object) ? object : undefined
+}
+
+/** 某块定义当前被多少个实例引用（定义行/属性面板显示）。 */
+export function blockDefinitionInstanceCount(document, definitionId) {
+  if (!isArchDocument(document) || typeof definitionId !== 'string') return 0
+  return document.objects.filter(
+    (object) => isBlockInstance(object) && object.definitionId === definitionId,
+  ).length
+}
+
+function finiteVec3(value, fallback) {
+  if (!Array.isArray(value) || value.length < 3) return [...fallback]
+  const [x, y, z] = value
+  return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) ? [x, y, z] : [...fallback]
+}
+
+/**
+ * 块实例 → 已补缺省的相似变换（与 bio-geo `blockInstanceTransform` 同口径）。
+ *
+ * 坏字段（手改文档）回落到缺省值：视口宁可画成未旋转/未缩放，也不整片空白。
+ */
+export function blockInstanceTransform(instance) {
+  if (!isRecord(instance)) {
+    return { scale: [...GEO_BLOCK_DEFAULT_SCALE], rotation: 0, insert: [0, 0, 0] }
+  }
+  return {
+    scale: finiteVec3(instance.scale, GEO_BLOCK_DEFAULT_SCALE),
+    rotation: Number.isFinite(instance.rotation) ? instance.rotation : GEO_BLOCK_DEFAULT_ROTATION,
+    insert: finiteVec3(instance.insert, [0, 0, 0]),
+  }
+}
+
+/** 局部点 → 世界点：缩放 → 绕 Z 旋转 → 平移（与 bio-geo 完全一致）。 */
+export function transformBlockPoint(transform, point) {
+  if (!Array.isArray(point) || !isRecord(transform)) return null
+  const [px, py, pz] = point
+  if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) return null
+  const [sx, sy, sz] = transform.scale ?? GEO_BLOCK_DEFAULT_SCALE
+  const cos = Math.cos(transform.rotation ?? 0)
+  const sin = Math.sin(transform.rotation ?? 0)
+  const x = sx * px
+  const y = sy * py
+  const z = sz * pz
+  const [ix, iy, iz] = transform.insert ?? [0, 0, 0]
+  return [ix + cos * x - sin * y, iy + sin * x + cos * y, iz + z]
+}
+
+/** 依次套用变换链（数组 **外层在前**）：用于嵌套块展平，不合并变换。 */
+function transformBlockPointChain(transforms, point) {
+  let current = point
+  for (let index = transforms.length - 1; index >= 0; index -= 1) {
+    const transformed = transformBlockPoint(transforms[index], current)
+    if (transformed === null) return null
+    current = transformed
+  }
+  return current
+}
+
+/** 嵌套深度上限：只防御被手改坏的成环文档，合法文档无环。 */
+const BLOCK_RENDER_MAX_DEPTH = 32
+
+/**
+ * 展开一份块实例 → 世界坐标的**绘制图元**（不写文档、不依赖 three）。
+ *
+ * 每个图元都带 `kind`（原对象的曲线/面/网格等类型）与已变换的世界几何；
+ * 图元不暴露内部对象 id，视口用**实例 id** 注册所有图元，因此点选/框选/
+ * 变换永远作用于整块，不会选中定义内部的局部对象（“不直接编辑内部”）。
+ *
+ * 嵌套块逐层套用 `insert/Rz/scale`，按点链式变换而不是预先合并矩阵：
+ * 外层的非等比缩放在嵌套旋转下会产生剪切，预先合并成单一相似变换会失真。
+ *
+ * @returns {{ok:boolean, primitives:object[], warnings:string[], reason?:string}}
+ */
+export function expandBlockInstanceGeometry(document, instance) {
+  if (!isArchDocument(document) || !isBlockInstance(instance)) {
+    return { ok: false, primitives: [], warnings: [], reason: '不是块实例或文档不可读。' }
+  }
+  const definition = findBlockDefinition(document, instance.definitionId)
+  if (definition === undefined) {
+    return {
+      ok: false,
+      primitives: [],
+      warnings: [],
+      reason: `块实例 ${instance.id} 引用的定义 ${String(instance.definitionId)} 不存在。`,
+    }
+  }
+  const state = { primitives: [], warnings: [], nextSource: 0 }
+  const transforms = [blockInstanceTransform(instance)]
+  expandDefinitionPrimitives(
+    document,
+    definition,
+    transforms,
+    state,
+    new Set([definition.id]),
+    0,
+  )
+  return { ok: true, primitives: state.primitives, warnings: state.warnings }
+}
+
+function blockLocalDocument(document, definition) {
+  const objects = Array.isArray(definition.objects) ? definition.objects : []
+  const localIds = new Set(objects.map((inner) => inner.id))
+  return {
+    ...document,
+    objects: [
+      ...objects,
+      ...document.objects.filter((object) => !localIds.has(object.id)),
+    ],
+  }
+}
+
+function pushPrimitive(state, primitive) {
+  state.nextSource += 1
+  state.primitives.push({ ...primitive, sourceIndex: state.nextSource })
+}
+
+function expandDefinitionPrimitives(document, definition, transforms, state, path, depth) {
+  if (depth > BLOCK_RENDER_MAX_DEPTH) {
+    state.warnings.push(`块定义 ${definition.id} 嵌套超过 ${BLOCK_RENDER_MAX_DEPTH} 层，已停止展开。`)
+    return
+  }
+  const localDocument = blockLocalDocument(document, definition)
+  const definitionObjects = Array.isArray(definition.objects) ? definition.objects : []
+  for (const inner of definitionObjects) {
+    if (!isRecord(inner)) continue
+    if (inner.kind === 'block-definition') continue
+    if (inner.kind === 'block-instance') {
+      if (path.has(inner.definitionId)) {
+        state.warnings.push(`块定义 ${definition.id} 内出现成环引用 ${inner.definitionId}，跳过该嵌套实例。`)
+        continue
+      }
+      const nested = findBlockDefinition(document, inner.definitionId)
+      if (nested === undefined) {
+        state.warnings.push(`块实例 ${inner.id} 引用的定义 ${String(inner.definitionId)} 不存在，跳过。`)
+        continue
+      }
+      const nextPath = new Set(path)
+      nextPath.add(nested.id)
+      expandDefinitionPrimitives(
+        document,
+        nested,
+        [...transforms, blockInstanceTransform(inner)],
+        state,
+        nextPath,
+        depth + 1,
+      )
+      continue
+    }
+    const primitive = blockPrimitiveOf(localDocument, inner, transforms)
+    if (primitive === null) {
+      state.warnings.push(`块定义 ${definition.id} 内的 ${inner.id}（${inner.kind}）无法显示，已跳过。`)
+      continue
+    }
+    pushPrimitive(state, primitive)
+  }
+}
+
+function transformedPoint(transforms, point) {
+  return transformBlockPointChain(transforms, point)
+}
+
+function transformedPoints(transforms, points) {
+  const result = []
+  for (const point of points ?? []) {
+    const transformed = transformedPoint(transforms, point)
+    if (transformed === null) return null
+    result.push(transformed)
+  }
+  return result
+}
+
+/** 块内单个普通对象 → 绘制图元；无法显示的类型返回 null（调用方记 warning）。 */
+function blockPrimitiveOf(localDocument, object, transforms) {
+  if (object.kind === 'point') {
+    const position = transformedPoint(transforms, object.point)
+    return position === null ? null : { kind: 'point', position }
+  }
+  if (GEO_CURVE_KINDS.includes(object.kind)) {
+    const sampled = sampleCurveObject(localDocument, object)
+    if (sampled.points.length === 0) return null
+    const segments = transformedPoints(transforms, sampled.points)
+    if (segments === null) return null
+    return {
+      kind: object.kind,
+      segments,
+      closed: sampled.closed === true,
+      length: polylineLength(segments, sampled.closed === true),
+    }
+  }
+  if (isAnnotationKind(object.kind)) {
+    const resolved = resolveAnnotation(localDocument, object)
+    if (resolved === undefined) return null
+    const segments = []
+    for (const segment of annotationSegments(localDocument, object)) {
+      const from = transformedPoint(transforms, segment[0])
+      const to = transformedPoint(transforms, segment[1])
+      if (from === null || to === null) return null
+      segments.push([from, to])
+    }
+    const anchor = annotationLabelAnchor(localDocument, object)
+    const worldAnchor = anchor === undefined ? null : transformedPoint(transforms, anchor)
+    if (worldAnchor === null) return null
+    const rotations = transforms.reduce(
+      (sum, transform) => sum + (Number.isFinite(transform.rotation) ? transform.rotation : 0),
+      0,
+    )
+    return {
+      kind: object.kind,
+      segments,
+      label: {
+        text: annotationLabelText(object, resolved),
+        anchor: worldAnchor,
+        worldHeight: null,
+        pixels: ANNOTATION_LABEL_PIXELS,
+        rotation: annotationLabelRotation(object) + rotations,
+      },
+    }
+  }
+  if (object.kind === 'planar-surface') {
+    const geometry = surfaceGeometryOf(localDocument, object)
+    const corners = geometry === null ? null : geometry.corners
+    if (!Array.isArray(corners) || corners.length < 3) return null
+    const worldCorners = transformedPoints(transforms, corners)
+    if (worldCorners === null) return null
+    return {
+      kind: 'planar-surface',
+      corners: worldCorners,
+      triangles: polygonTriangles(worldCorners),
+      area: polygonArea(worldCorners),
+    }
+  }
+  if (object.kind === 'mesh') {
+    const geometry = decodeMeshGeometry(object)
+    if (geometry === null) return null
+    const positions = new Float32Array(geometry.positions.length)
+    for (let index = 0; index + 2 < geometry.positions.length; index += 3) {
+      const point = transformedPoint(transforms, [
+        geometry.positions[index] ?? 0,
+        geometry.positions[index + 1] ?? 0,
+        geometry.positions[index + 2] ?? 0,
+      ])
+      if (point === null) return null
+      positions[index] = point[0]
+      positions[index + 1] = point[1]
+      positions[index + 2] = point[2]
+    }
+    return {
+      kind: 'mesh',
+      positions,
+      indices: geometry.indices,
+      vertexCount: Math.floor(geometry.positions.length / 3),
+      triangleCount: Math.floor(geometry.indices.length / 3),
+    }
+  }
+  // 生成曲面（拉伸/旋转/放样/扫掠/trimmed/joined）的显示网格来自内核会话，
+  // 文档层没有可直接变换的三角网格；定义里的这类对象在块内暂不画，不伪造。
+  return null
+}
+
+/** 块实例世界包围盒（由展开图元聚合；定义缺失/坏文档返回 null）。 */
+export function blockInstanceBounds(document, instance) {
+  if (!isBlockInstance(instance)) return null
+  const expanded = expandBlockInstanceGeometry(document, instance)
+  if (!expanded.ok) return null
+  let minX = Infinity
+  let minY = Infinity
+  let minZ = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  let maxZ = -Infinity
+  let found = false
+  const include = (point) => {
+    if (point === null) return
+    found = true
+    if (point[0] < minX) minX = point[0]
+    if (point[1] < minY) minY = point[1]
+    if (point[2] < minZ) minZ = point[2]
+    if (point[0] > maxX) maxX = point[0]
+    if (point[1] > maxY) maxY = point[1]
+    if (point[2] > maxZ) maxZ = point[2]
+  }
+  for (const primitive of expanded.primitives) {
+    if (primitive.kind === 'point') include(primitive.position)
+    else if (primitive.segments !== undefined) {
+      for (const segment of primitive.segments ?? []) {
+        if (Array.isArray(segment) && segment.length === 2 && Array.isArray(segment[0])) {
+          include(segment[0])
+          include(segment[1])
+        } else include(segment)
+      }
+    } else if (Array.isArray(primitive.corners)) {
+      for (const corner of primitive.corners) include(corner)
+    } else if (primitive.positions !== undefined) {
+      const positions = primitive.positions
+      for (let index = 0; index + 2 < positions.length; index += 3) {
+        include([positions[index], positions[index + 1], positions[index + 2]])
+      }
+    }
+  }
+  return found ? { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] } : null
 }
 
 /** 圆/椭圆的缺省采样段数：与 bio-geo `DEFAULT_CURVE_SEGMENTS` 一致。 */
@@ -1813,6 +2164,8 @@ export function buildDrawData(document) {
     annotations: [],
     surfaces: [],
     meshes: [],
+    // 块实例：definition 只被引用、不直接绘制；每个实例带展开后的图元数组。
+    blocks: [],
   }
   if (!isArchDocument(document)) return data
 
@@ -1828,6 +2181,28 @@ export function buildDrawData(document) {
     const color = effective.color
     const common = { visible, locked, name, layerId }
     if (color !== undefined) common.color = color
+
+    // 块定义是“局部坐标库”，不放到模型空间；只有实例才绘制。
+    if (object.kind === 'block-definition') continue
+
+    if (object.kind === 'block-instance') {
+      const expanded = expandBlockInstanceGeometry(document, object)
+      const definition = findBlockDefinition(document, object.definitionId)
+      data.blocks.push({
+        id: object.id,
+        kind: 'block-instance',
+        definitionId: typeof object.definitionId === 'string' ? object.definitionId : '',
+        definitionName: typeof definition?.name === 'string' ? definition.name : '',
+        insert: finiteVec3(object.insert, [0, 0, 0]),
+        rotation: Number.isFinite(object.rotation) ? object.rotation : 0,
+        scale: finiteVec3(object.scale, GEO_BLOCK_DEFAULT_SCALE),
+        primitives: expanded.primitives,
+        warnings: expanded.warnings,
+        ...(expanded.ok ? {} : { missingDefinition: true }),
+        ...common,
+      })
+      continue
+    }
 
     if (object.kind === 'point') {
       const position = vec(object.point)
@@ -1997,6 +2372,13 @@ export function collectBounds(document) {
       if (anchor !== undefined) include(anchor)
       continue
     }
+    if (object?.kind === 'block-instance') {
+      const bounds = blockInstanceBounds(document, object)
+      if (bounds === null) continue
+      include(bounds.min)
+      include(bounds.max)
+      continue
+    }
     if (object?.kind === 'mesh') {
       const bounds = meshBoundsOf(object)
       if (bounds === undefined) continue
@@ -2068,6 +2450,41 @@ export function objectOutline(document, object) {
       }
     }
     return { points, closed: false }
+  }
+  if (object.kind === 'block-instance') {
+    // 整块作为一个选择单元：把展开图元的所有顶点拼成一条开放折线。
+    // 窗口/交叉选择只需“全部顶点/任一交点”，不需要保留图元之间的拓扑。
+    const expanded = expandBlockInstanceGeometry(document, object)
+    if (!expanded.ok) return null
+    const points = []
+    for (const primitive of expanded.primitives) {
+      if (primitive.kind === 'point') {
+        points.push(primitive.position)
+        continue
+      }
+      if (Array.isArray(primitive.corners)) {
+        points.push(...primitive.corners)
+        continue
+      }
+      if (Array.isArray(primitive.segments)) {
+        for (const segment of primitive.segments) {
+          if (Array.isArray(segment) && segment.length === 2 && Array.isArray(segment[0])) {
+            points.push(segment[0], segment[1])
+          } else if (Array.isArray(segment)) {
+            points.push(segment)
+          }
+        }
+        if (Array.isArray(primitive.label?.anchor)) points.push(primitive.label.anchor)
+        continue
+      }
+      if (primitive.positions !== undefined) {
+        const positions = primitive.positions
+        for (let index = 0; index + 2 < positions.length; index += 3) {
+          points.push([positions[index], positions[index + 1], positions[index + 2]])
+        }
+      }
+    }
+    return points.length === 0 ? null : { points, closed: false }
   }
   return null
 }
@@ -2147,6 +2564,15 @@ export function objectCenter(document, id) {
       (bounds.min[2] + bounds.max[2]) / 2,
     ]
   }
+  if (object.kind === 'block-instance') {
+    const bounds = blockInstanceBounds(document, object)
+    if (bounds === null) return null
+    return [
+      (bounds.min[0] + bounds.max[0]) / 2,
+      (bounds.min[1] + bounds.max[1]) / 2,
+      (bounds.min[2] + bounds.max[2]) / 2,
+    ]
+  }
   return null
 }
 
@@ -2209,6 +2635,35 @@ export function describeObject(document, id, extras = {}) {
   if (object.kind === 'point') {
     const position = vec(object.point)
     if (position !== undefined) summary.position = position
+    return summary
+  }
+  if (object.kind === 'block-definition') {
+    const definitionObjects = Array.isArray(object.objects) ? object.objects : []
+    summary.block = true
+    summary.blockName = typeof object.name === 'string' ? object.name : ''
+    summary.definitionId = object.id
+    summary.definitionObjectCount = definitionObjects.length
+    summary.instanceCount = blockDefinitionInstanceCount(document, object.id)
+    summary.nested = definitionObjects.some((inner) => inner?.kind === 'block-instance')
+    summary.objectKinds = [...new Set(definitionObjects.map((inner) => inner?.kind).filter(Boolean))]
+    // 块定义不在模型空间，不能移动/旋转；面板给明确原因而不是一排「—」。
+    summary.transformHint = '定义不直接显示，请在实例上插入/变换'
+    return summary
+  }
+  if (object.kind === 'block-instance') {
+    const definition = findBlockDefinition(document, object.definitionId)
+    const definitionObjects = Array.isArray(definition?.objects) ? definition.objects : []
+    const expanded = expandBlockInstanceGeometry(document, object)
+    summary.block = true
+    summary.blockName = typeof definition?.name === 'string' ? definition.name : ''
+    summary.definitionId = typeof object.definitionId === 'string' ? object.definitionId : ''
+    summary.definitionObjectCount = definitionObjects.length
+    summary.nested = definitionObjects.some((inner) => inner?.kind === 'block-instance')
+    summary.insert = finiteVec3(object.insert, [0, 0, 0])
+    summary.rotation = Number.isFinite(object.rotation) ? object.rotation : 0
+    summary.scale = finiteVec3(object.scale, GEO_BLOCK_DEFAULT_SCALE)
+    summary.primitiveCount = expanded.primitives.length
+    if (expanded.warnings.length > 0) summary.blockWarnings = expanded.warnings
     return summary
   }
   if (isAnnotationKind(object.kind)) {

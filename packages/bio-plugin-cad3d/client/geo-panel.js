@@ -10,6 +10,7 @@
  */
 
 import {
+  GEO_KIND_LABELS,
   GEO_SURFACE_KINDS,
   describeObject,
   formatAngleDegrees,
@@ -417,7 +418,34 @@ function appendProps(doc, root, summary) {
   add('可见', summary.visible ? '是' : '否')
   add('锁定', summary.locked ? '是' : '否')
 
-  if (summary.kind === 'point') {
+  if (summary.kind === 'block-definition') {
+    // 定义只在浏览器/属性面板里出现，不占模型空间：给“它是库”而不是一排「—」。
+    add('块名', summary.blockName === '' ? '—' : summary.blockName)
+    add('定义 ID', summary.id)
+    add('局部对象', `${summary.definitionObjectCount ?? 0} 个`)
+    add('实例数', `${summary.instanceCount ?? 0} 个`)
+    add('嵌套', summary.nested === true ? '是（内含块实例）' : '否')
+    if (Array.isArray(summary.objectKinds) && summary.objectKinds.length > 0) {
+      add('对象类型', summary.objectKinds.map((kind) => GEO_KIND_LABELS[kind] ?? kind).join('、'))
+    }
+    add('显示', '定义不直接显示：插入实例后才在模型空间出现')
+  } else if (summary.kind === 'block-instance') {
+    add('块名', summary.blockName === '' ? '—' : summary.blockName)
+    add('定义 ID', summary.definitionId === '' ? '—' : summary.definitionId)
+    add('插入点', Array.isArray(summary.insert) ? `(${formatVec3(summary.insert)}) m` : '—')
+    add(
+      '旋转',
+      `${formatAngleDegrees(summary.rotation ?? 0)}（${formatNumber(summary.rotation ?? 0, 4)} rad，绕世界 Z 轴）`,
+    )
+    add('缩放', Array.isArray(summary.scale) ? summary.scale.map((value) => formatNumber(value, 4)).join(' × ') : '—')
+    add('定义对象', `${summary.definitionObjectCount ?? 0} 个`)
+    add('显示图元', `${summary.primitiveCount ?? 0} 个（已展开定义几何）`)
+    add('嵌套', summary.nested === true ? '是（定义内含块实例）' : '否')
+    if (Array.isArray(summary.blockWarnings) && summary.blockWarnings.length > 0) {
+      add('展开告警', summary.blockWarnings.join('；'))
+    }
+    add('编辑', '变换走块实例变换；内部几何只读，需炸开后编辑')
+  } else if (summary.kind === 'point') {
     add('坐标', summary.position === undefined ? '—' : `(${formatVec3(summary.position)}) m`)
   } else if (isAnnotationKind(summary.kind)) {
     // 注释（P217）：类型/测量值/精度/文本/字高全部只读；编辑入口是下面的
