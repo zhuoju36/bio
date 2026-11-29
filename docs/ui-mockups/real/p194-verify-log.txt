@@ -1,0 +1,119 @@
+# P194 AI 可调用 CAD 工具（阶段 1：曲线/变换/图层/选择）真机验收（2026-11-29T01:05:03.264Z）
+
+端口 5260；DATA_DIR /tmp/p194-acc-data；BIO_PROFILE=arch-scheme
+
+演示服务 PID=3682135（端口 5260，数据 /tmp/p194-acc-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5260
+PASS 演示服务与三维内核就绪：200
+PASS API 建点 pt-1 (0,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 pt-2 (4,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 pt-3 (4,4,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 圆心 1 (20,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 圆心 2 (22,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 圆心 3 (40,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建点 待投影点 (45,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建线 ln-1：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建线 ln-2：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建圆 cv-1（20,0 r=2）：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建圆 cv-2（22,0 r=2）：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 建圆 cv-3（40,0 r=2）：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+底稿 id：{"lines":{"ln1":"cv-1","ln2":"cv-2"},"circles":{"cv1":"cv-3","cv2":"cv-4","cv3":"cv-5"}}
+页面已加载：三维视口 + 几何面板 + 12 个底稿对象
+PASS aiTools() 返回数组
+PASS 工具表 29 条（10 条基础 + 阶段 1 的 19 条）：29
+PASS 工具表全部以 cad. 命名
+PASS 阶段 1 的 19 条新工具全部在册：all
+PASS 读工具 impact=read（含 list_layers）
+PASS 阶段 1 写工具 impact=reversible（图层删除可 undo）：{"cad.create_arc":"reversible","cad.create_ellipse":"reversible","cad.offset_curve":"reversible","cad.trim_curve":"reversible","cad.split_curve":"reversible","cad.join_curves":"reversible","cad.project_point":"reversible","cad.intersect_curves":"reversible","cad.move_objects":"reversible","cad.rotate_objects":"reversible","cad.scale_objects":"reversible","cad.copy_objects":"reversible","cad.list_layers":"read","cad.create_layer":"reversible","cad.update_layer":"reversible","cad.set_current_layer":"reversible","cad.assign_layer":"reversible","cad.delete_layer":"reversible","cad.select_objects":"reversible"}
+PASS delete_objects 仍为 irreversible
+PASS create_arc required=[start,through,end]
+PASS move_objects required=[ids,delta]
+PASS create_arc → ok：{"ok":true,"value":{"ids":["pt-8","pt-9","pt-10","cv-6"],"created":4,"history":{"canUndo":true,"canRedo":false,"depth":13,"undoLabel":"批量创建几何对象"},"version":2}}
+PASS create_arc 建出弧 cv-6：arc
+PASS create_arc 增加 3 点 + 1 弧
+PASS create_arc 只产生一条 undo
+PASS create_arc 后一条 undo 可还原
+PASS undo 后对象数回到 create_arc 前
+PASS undo 后历史深度回到 create_arc 前
+PASS create_ellipse → ok：{"ok":true,"value":{"ids":["pt-8","cv-6"],"created":2,"history":{"canUndo":true,"canRedo":false,"depth":13,"undoLabel":"批量创建几何对象"},"version":2}}
+PASS create_ellipse 建出椭圆 cv-6
+PASS ellipse rotation 30° 存为 π/6 弧度
+PASS create_ellipse 增加 1 点 + 1 椭圆
+PASS offset_curve → ok：{"ok":true,"value":{"ids":["cv-7"],"created":1,"history":{"canUndo":true,"canRedo":false,"depth":14,"undoLabel":"创建偏移曲线"},"source":"cv-3","distance":0.5,"versio
+PASS 创建偏移曲线 cv-7
+PASS offset-curve.source 指向源圆
+PASS offset_curve 只产生一条 undo
+PASS trim_curve → ok：{"ok":true,"value":{"ids":["cv-8"],"created":1,"history":{"canUndo":true,"canRedo":false,"depth":15,"undoLabel":"创建修剪曲线"},"source":"cv-5","interval":[0.25,0.75]
+PASS 创建修剪曲线 cv-8
+PASS trimmed-curve.source 指向源圆
+PASS split_curve → ok：{"ok":true,"value":{"ids":["cv-9","cv-10","cv-11"],"created":3,"history":{"canUndo":true,"canRedo":false,"depth":16,"undoLabel":"批量创建几何对象"},"source":"cv-5","seg
+PASS split_curve 切成 3 段：3
+PASS 分割结果都是引用源圆的 trimmed-curve
+PASS join_curves → ok：{"ok":true,"value":{"ids":["cv-12"],"created":1,"history":{"canUndo":true,"canRedo":false,"depth":17,"undoLabel":"运行几何脚本"},"id":"cv-12","sourceIds":["cv-1","cv-2"],"pointIds":["pt-1","pt-2","pt-3"],"c
+PASS 连接得到多段线 cv-12
+PASS 连接结果有 3 个顶点：3
+PASS 连接后对象数 -1（2 线 → 1 折线）
+PASS join_curves 只产生一条 undo
+PASS join 后源线 ln-1 已删除
+PASS join_curves 后一条 undo 可还原
+PASS undo 后对象数回到 join 前
+PASS undo 恢复源线 ln-1
+PASS project_point → ok：{"ok":true,"value":{"ids":["pt-9"],"created":1,"history":{"canUndo":true,"canRedo":false,"depth":17,"undoLabel":"创建点"},"id":"pt-9","reused":false,"distance":3,"parameter":0,"point":[42,0,0],"version":
+PASS 投影距离 = 3 m：3
+PASS 投影点坐标 = (42,0,0)：[42,0,0]
+PASS project_point 新建 1 个点
+PASS 重复投影复用已有点
+PASS 重复投影不新增点
+PASS intersect_curves → ok：{"ok":true,"value":{"ids":["pt-10","pt-11"],"created":2,"history":{"canUndo":true,"canRedo":false,"depth":18,"undoLabel":"批量创建几何对象"},"points":[[21,1.732051,0],[21,-1.732051,0]],"version":2}}
+PASS 两圆求交得到 2 个交点：2
+PASS 求交批量建 2 个点
+PASS 交点 y = ±√3：[-1.732051,1.732051]
+截图 /tmp/p194-01-curves.png
+PASS create_point 造变换用点
+PASS 变换用点 id 可用：pt-12
+PASS move_objects → ok：{"ok":true,"value":{"ids":["pt-1","pt-2"],"created":2,"history":{"canUndo":true,"canRedo":false,"depth":20,"undoLabel":"批量更新几何对象"},"count":1,"pointIds":["pt-1",
+PASS move_objects 把直线的两个引用点一起抬高 1 m：[[0,0,1],[4,0,1]]
+PASS rotate_objects → ok：{"ok":true,"value":{"ids":["pt-12"],"created":1,"history":{"canUndo":true,"canRedo":false,"depth":21,"undoLabel":"批量更新几何对象"},"count":1,"pointIds":["pt-12"],"ver
+PASS rotate_objects 90° 得到 (0,10,5)：[0,10,5]
+PASS scale_objects → ok：{"ok":true,"value":{"ids":["pt-12"],"created":1,"history":{"canUndo":true,"canRedo":false,"depth":22,"undoLabel":"批量更新几何对象"},"count":1,"pointIds":["pt-12"],"ver
+PASS scale_objects ×2 得到 (0,20,10)：[0,20,10]
+PASS copy_objects → ok：{"ok":true,"value":{"ids":["pt-13"],"created":1,"history":{"canUndo":true,"canRedo":false,"depth":23,"undoLabel":"批量创建几何对象"},"payloadCount":1,"version":2}}
+PASS copy_objects 返回副本 id：pt-13
+PASS 副本坐标 = (1,20,10)：[1,20,10]
+PASS copy_objects 增加 1 个点
+PASS list_layers 初始 1 个图层
+PASS create_layer → ok：{"ok":true,"value":{"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"order":0,"count":24,"current":true},{"id":"ly-2","name":"AI 辅助层","visibl
+PASS create_layer 返回新图层 id：ly-2
+PASS create_layer 后文档有 2 个图层
+PASS update_layer → ok：{"ok":true,"value":{"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"order":0,"count":24,"current":true},{"id":"ly-2","name":"AI 辅助层","visibl
+PASS update_layer 写入 visible=false / locked=true：{"id":"ly-2","name":"AI 辅助层","visible":false,"locked":true,"order":1,"count":0,"current":false,"color":"#4488cc"}
+PASS set_current_layer → ok
+PASS set_current_layer 后 currentLayerId 指向新层
+PASS assign_layer → ok：{"ok":true,"value":{"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"order":0,"count":23,"current":false},{"id":"ly-2","name":"AI 辅助层","visib
+PASS assign_layer 把副本移到新层
+PASS set_current_layer 切回 ly-1
+PASS delete_layer 当前图层：服务端原文透传：图层 ly-1 是当前图层，不能删除；请先切换到其它图层
+PASS delete_layer 在用层：服务端原文透传（列出对象数）：图层 ly-2 上还有 1 个对象（pt-13），不能删除；请用 moveTo 指定迁移图层，或先移动这些对象
+PASS delete_layer（moveTo）→ ok：{"ok":true,"value":{"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"order":0,"count":24,"current":true}],"currentLayerId":"ly-1","history":{
+PASS delete_layer 返回被删图层 id
+PASS moveTo 把对象迁到 ly-1
+PASS 删除后只剩 1 个图层
+PASS delete_layer 可 undo
+PASS undo 后图层恢复为 2 个
+PASS undo 后对象回原图层
+PASS 再次 delete_layer（moveTo）→ ok
+PASS delete_layer 最后图层：服务端原文透传：图层 ly-1 是文档中最后一个图层，不能删除
+PASS select_objects → ok：{"ok":true,"value":{"ids":["pt-1"],"count":1,"ignored":[{"id":"pt-999","reason":"对象不存在"}],"selectedId":"pt-1","history":{"canUndo":true,"canRedo":false,"depth":
+PASS select_objects 只选中有效对象
+PASS select_objects 把不存在的 id 列入 ignored
+PASS select_objects 对隐藏层对象报可操作错误：没有可被选中的对象：pt-2（对象已隐藏）。
+PASS select_objects 对锁定层对象报可操作错误：没有可被选中的对象：pt-2（对象在锁定图层上）。
+PASS update_layer 恢复 ly-1 可见/未锁定
+PASS delete_objects 未确认被注册表拦下（requiresConfirmation）：{"ok":false,"error":"cad.delete_objects: 这个操作不可恢复，需要用户确认后才能执行","requiresConfirmation":true,"impact":"irreversible"}
+PASS 未确认的删除不产生任何文档变化
+截图 /tmp/p194-02-layers.png
+控制台 error 4 条（预期 4）：[{"text":"Failed to load resource: the server responded with a status of 503 (Service Unavailable)","url":"http://127.0.0.1:5260/api/struct/state"},{"text":"Failed to load resource: the server responded with a status of 409 (Conflict)","url":"http://127.0.0.1:5260/api/geo/layers/delete"},{"text":"Failed to load resource: the server responded with a status of 409 (Conflict)","url":"http://127.0.0.1:5260/api/geo/layers/delete"},{"text":"Failed to load resource: the server responded with a status of 409 (Conflict)","url":"http://127.0.0.1:5260/api/geo/layers/delete"}]
+PASS 控制台 0 非预期 error / 0 pageerror：{"console":[],"page":[]}
+断言：105 个，PASS 105，FAIL 0
+结果：通过
+服务端日志：6 行
