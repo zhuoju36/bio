@@ -10,7 +10,11 @@
  * | 方法 + 路径 | 内核调用 |
  * |---|---|
  * | `POST /api/mesh` | `createMesh`（base64 或 positions/indices 数组） |
- * | `POST /api/mesh/boolean` | `boolean(op, a, b)`（`a`/`b` 是 meshId） |
+ * | `POST /api/mesh/boolean` | `boolean(op, a, b)`（`a`/`b` 是 meshId；M3 起带水密统计） |
+ * | `POST /api/mesh/split` | `split(meshId, plane, {cap})`（M3 平面切成两侧） |
+ * | `POST /api/mesh/trim` | `trim(meshId, {mode:'plane'\|'boundary',...})`（M3 平面/边界修剪） |
+ * | `POST /api/mesh/join` | `join(meshIds, {tolerance})`（M3 多网格拼接/焊接） |
+ * | `POST /api/mesh/extract-edges` | `extractEdges(meshId, {boundary,feature,angleDeg})`（M3 只读） |
  * | `POST /api/mesh/simplify` | `simplify(meshId, options)`（M2 按比例或**目标面数**减面） |
  * | `POST /api/mesh/smooth` | `smooth(meshId, options)`（M2 Laplacian / Taubin 平滑） |
  * | `POST /api/mesh/remesh` | `remesh(meshId, options)`（M5c/M2 各向同性，按边长或目标面数） |
@@ -51,6 +55,7 @@ import {
   MAX_FILL_EDGES,
   MESH_BOOLEAN_OPS,
   MESH_FORMATS,
+  MESH_KEEP_SIDES,
   MESH_NORMAL_MODES,
   MESH_SMOOTH_METHODS,
   MESH_UNWELD_MODES,
@@ -63,11 +68,17 @@ import type {
   FillHolesOptions,
   MeshBooleanOp,
   MeshData,
+  MeshEdgeExtractionOptions,
   MeshFormat,
+  MeshId,
+  MeshKeepSide,
   MeshKernel,
   MeshKernelError,
   MeshNormalMode,
+  MeshPlane,
   MeshSmoothMethod,
+  MeshSplitOptions,
+  MeshTrimOptions,
   MeshUnweldMode,
   RemeshOptions,
   SimplifyOptions,
@@ -95,6 +106,10 @@ export const MESH_PATH = '/api/mesh'
 export type MeshAction =
   | 'create'
   | 'boolean'
+  | 'split'
+  | 'trim'
+  | 'join'
+  | 'extract-edges'
   | 'simplify'
   | 'smooth'
   | 'remesh'
@@ -148,6 +163,10 @@ export function createLazyMeshKernel(load: () => Promise<MeshKernel>): MeshKerne
 export interface MeshService {
   create(body: unknown): Promise<MeshApiResponse>
   boolean(body: unknown): Promise<MeshApiResponse>
+  split(body: unknown): Promise<MeshApiResponse>
+  trim(body: unknown): Promise<MeshApiResponse>
+  join(body: unknown): Promise<MeshApiResponse>
+  extractEdges(body: unknown): Promise<MeshApiResponse>
   simplify(body: unknown): Promise<MeshApiResponse>
   smooth(body: unknown): Promise<MeshApiResponse>
   remesh(body: unknown): Promise<MeshApiResponse>
@@ -420,6 +439,275 @@ function parseBooleanOp(body: Record<string, unknown>): Parsed<MeshBooleanOp> {
   }
   // 断言安全的理由：上面已按 MESH_BOOLEAN_OPS 白名单收窄。
   return { ok: true, value: value as MeshBooleanOp }
+}
+
+/* ─────────────────────── M3/P250：切割 / 修剪 / 合并 / 边线 ─────────────────────── */
+
+/** 三个有限数字组成的坐标/向量；缺字段与坏形状都给精确 field。 */
+function parseVec3Field(value: unknown, field: string): Parsed<MeshPlane['origin']> {
+  if (value === undefined) {
+    return { ok: false, response: badRequest(`缺少 ${field}（三个有限数字组成的数组）`, field) }
+  }
+  if (
+    !Array.isArray(value) ||
+    value.length !== 3 ||
+    !value.every((entry) => typeof entry === 'number' && Number.isFinite(entry))
+  ) {
+    return {
+      ok: false,
+      response: badRequest(`${field} 必须是三个有限数字组成的数组 [x, y, z]`, field),
+    }
+  }
+  return { ok: true, value: [value[0], value[1], value[2]] }
+}
+
+/**
+ * 切割/修剪平面：`{origin, normal}`。
+ *
+ * 零法线在 HTTP 边界就拒绝（400）：它无法定义保留侧，内核纯函数也会拒绝，
+ * 但坏请求不该先装载 wasm。单位化交给内核（HTTP 不复制数值逻辑）。
+ */
+function parsePlane(body: Record<string, unknown>, field = 'plane'): Parsed<MeshPlane> {
+  const raw = body[field]
+  if (raw === undefined) {
+    return { ok: false, response: badRequest(`缺少 ${field}（origin + normal）`, field) }
+  }
+  if (!isRecord(raw)) {
+    return { ok: false, response: badRequest(`${field} 必须是 {origin, normal} 对象`, field) }
+  }
+  const origin = parseVec3Field(raw['origin'], `${field}.origin`)
+  if (!origin.ok) return origin
+  const normal = parseVec3Field(raw['normal'], `${field}.normal`)
+  if (!normal.ok) return normal
+  const length = Math.hypot(normal.value[0], normal.value[1], normal.value[2])
+  if (!(length > 0)) {
+    return {
+      ok: false,
+      response: badRequest(`${field}.normal 必须是非零向量（零法线无法定义保留侧）`, `${field}.normal`),
+    }
+  }
+  return { ok: true, value: { origin: origin.value, normal: normal.value } }
+}
+
+/** 可选非负有限数（米）。缺省合法；给错形状/负值 400。 */
+function parseOptionalTolerance(
+  body: Record<string, unknown>,
+  field = 'tolerance',
+): Parsed<number | undefined> {
+  const value = body[field]
+  if (value === undefined) return { ok: true, value: undefined }
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    return {
+      ok: false,
+      response: badRequest(`${field} 必须是非负有限数（米，0 = 只合并完全重合点）`, field),
+    }
+  }
+  return { ok: true, value }
+}
+
+/** 可选布尔开关；缺省合法。 */
+function parseOptionalBoolean(
+  body: Record<string, unknown>,
+  field: string,
+): Parsed<boolean | undefined> {
+  const value = body[field]
+  if (value === undefined) return { ok: true, value: undefined }
+  if (typeof value !== 'boolean') {
+    return { ok: false, response: badRequest(`${field} 必须是布尔值`, field) }
+  }
+  return { ok: true, value }
+}
+
+/** 平面修剪保留侧白名单。 */
+function parseKeepSide(body: Record<string, unknown>): Parsed<MeshKeepSide | undefined> {
+  const value = body['keepSide']
+  if (value === undefined) return { ok: true, value: undefined }
+  if (typeof value !== 'string' || !(MESH_KEEP_SIDES as readonly string[]).includes(value)) {
+    return {
+      ok: false,
+      response: badRequest(
+        `keepSide 必须是 ${MESH_KEEP_SIDES.join(' / ')} 之一（实际是 ${String(value)}）`,
+        'keepSide',
+      ),
+    }
+  }
+  return { ok: true, value: value as MeshKeepSide }
+}
+
+/** 平面切割参数：`cap` / `tolerance` 都是可选的。 */
+function parseSplitOptions(body: Record<string, unknown>): Parsed<MeshSplitOptions> {
+  const cap = parseOptionalBoolean(body, 'cap')
+  if (!cap.ok) return cap
+  const tolerance = parseOptionalTolerance(body)
+  if (!tolerance.ok) return tolerance
+  const options: { cap?: boolean; tolerance?: number } = {}
+  if (cap.value !== undefined) options.cap = cap.value
+  if (tolerance.value !== undefined) options.tolerance = tolerance.value
+  return { ok: true, value: options }
+}
+
+/** 修剪参数：`mode` 缺省 plane；plane 模式要 plane，boundary 模式要闭合折线。 */
+function parseTrimOptions(body: Record<string, unknown>): Parsed<MeshTrimOptions> {
+  const rawMode = body['mode'] === undefined ? 'plane' : body['mode']
+  if (rawMode !== 'plane' && rawMode !== 'boundary') {
+    return {
+      ok: false,
+      response: badRequest(
+        `mode 必须是 plane / boundary 之一（实际是 ${String(rawMode)}）`,
+        'mode',
+      ),
+    }
+  }
+  if (rawMode === 'plane') {
+    if (body['boundary'] !== undefined) {
+      return {
+        ok: false,
+        response: badRequest(
+          'plane 模式不接受 boundary；按边界修剪请给 mode:"boundary"',
+          'boundary',
+        ),
+      }
+    }
+    const plane = parsePlane(body)
+    if (!plane.ok) return plane
+    const keepSide = parseKeepSide(body)
+    if (!keepSide.ok) return keepSide
+    const cap = parseOptionalBoolean(body, 'cap')
+    if (!cap.ok) return cap
+    const tolerance = parseOptionalTolerance(body)
+    if (!tolerance.ok) return tolerance
+    const options: {
+      mode: 'plane'
+      plane: MeshPlane
+      keepSide?: MeshKeepSide
+      cap?: boolean
+      tolerance?: number
+    } = { mode: 'plane', plane: plane.value }
+    if (keepSide.value !== undefined) options.keepSide = keepSide.value
+    if (cap.value !== undefined) options.cap = cap.value
+    if (tolerance.value !== undefined) options.tolerance = tolerance.value
+    return { ok: true, value: options }
+  }
+  if (body['plane'] !== undefined) {
+    return {
+      ok: false,
+      response: badRequest(
+        'boundary 模式不接受 plane；按平面修剪请给 mode:"plane"',
+        'plane',
+      ),
+    }
+  }
+  const raw = body['boundary']
+  if (!isRecord(raw)) {
+    return {
+      ok: false,
+      response: badRequest(
+        'boundary 模式需要 boundary:{points:[[x,y,z],...], closed:true}',
+        'boundary',
+      ),
+    }
+  }
+  const points = raw['points']
+  if (!Array.isArray(points) || points.length < 3) {
+    return {
+      ok: false,
+      response: badRequest('boundary.points 至少需要 3 个点', 'boundary.points'),
+    }
+  }
+  const parsedPoints: MeshPlane['origin'][] = []
+  for (let index = 0; index < points.length; index += 1) {
+    const point = parseVec3Field(points[index], `boundary.points[${index}]`)
+    if (!point.ok) return point
+    parsedPoints.push(point.value)
+  }
+  if (raw['closed'] !== true) {
+    return {
+      ok: false,
+      response: badRequest('按边界修剪需要闭合折线（closed:true）', 'boundary.closed'),
+    }
+  }
+  const keepInside = parseOptionalBoolean(body, 'keepInside')
+  if (!keepInside.ok) return keepInside
+  const options: {
+    mode: 'boundary'
+    boundary: { points: MeshPlane['origin'][]; closed: boolean }
+    keepInside?: boolean
+  } = {
+    mode: 'boundary',
+    boundary: { points: parsedPoints, closed: true },
+  }
+  if (keepInside.value !== undefined) options.keepInside = keepInside.value
+  return { ok: true, value: options }
+}
+
+/** 合并请求：至少 2 个互不相同的非空 meshId。 */
+function parseJoinIds(body: Record<string, unknown>): Parsed<readonly MeshId[]> {
+  const value = body['meshIds']
+  if (!Array.isArray(value) || value.length < 2) {
+    return {
+      ok: false,
+      response: badRequest(
+        `meshIds 至少需要 2 个网格 id（实际是 ${Array.isArray(value) ? value.length : 0} 个）`,
+        'meshIds',
+      ),
+    }
+  }
+  const ids: MeshId[] = []
+  const seen = new Set<string>()
+  for (let index = 0; index < value.length; index += 1) {
+    const id = value[index]
+    if (typeof id !== 'string' || id === '') {
+      return {
+        ok: false,
+        response: badRequest(`meshIds[${index}] 必须是非空字符串`, `meshIds[${index}]`),
+      }
+    }
+    if (seen.has(id)) {
+      return {
+        ok: false,
+        response: badRequest(`meshIds 里重复出现 ${id}`, 'meshIds'),
+      }
+    }
+    seen.add(id)
+    ids.push(id)
+  }
+  return { ok: true, value: ids }
+}
+
+/** 边线提取参数：两个开关 + 特征角（0,180]。 */
+function parseEdgeOptions(body: Record<string, unknown>): Parsed<MeshEdgeExtractionOptions> {
+  const boundary = parseOptionalBoolean(body, 'boundary')
+  if (!boundary.ok) return boundary
+  const feature = parseOptionalBoolean(body, 'feature')
+  if (!feature.ok) return feature
+  if (boundary.value === false && feature.value === false) {
+    return {
+      ok: false,
+      response: badRequest('boundary 与 feature 至少一个为 true（否则没有边可提取）', 'boundary'),
+    }
+  }
+  const angleDeg = body['angleDeg']
+  const options: { boundary?: boolean; feature?: boolean; angleDeg?: number } = {}
+  if (boundary.value !== undefined) options.boundary = boundary.value
+  if (feature.value !== undefined) options.feature = feature.value
+  if (angleDeg !== undefined) {
+    if (
+      typeof angleDeg !== 'number' ||
+      !Number.isFinite(angleDeg) ||
+      angleDeg <= 0 ||
+      angleDeg > 180
+    ) {
+      return {
+        ok: false,
+        response: badRequest(
+          `angleDeg 必须在 (0, 180] 度内（实际是 ${String(angleDeg)}）`,
+          'angleDeg',
+        ),
+      }
+    }
+    options.angleDeg = angleDeg
+  }
+  return { ok: true, value: options }
 }
 
 /** 交换格式：先按白名单收窄，未知格式回 400 `mesh-unsupported-format`。 */
@@ -964,8 +1252,68 @@ export function createMeshService(provider: MeshKernelProvider): MeshService {
     const b = parseMeshId(body, 'b')
     if (!b.ok) return b.response
     const meshOp = op.value
+    return withKernel(async (kernel) => {
+      const result = await kernel.boolean(meshOp, a.value, b.value)
+      return success({ info: result.info, stats: result.stats })
+    })
+  }
+
+  /** 平面切割：`{meshId, plane, cap?, tolerance?}` → 两个新网格（输入保留）。 */
+  async function split(body: unknown): Promise<MeshApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const meshId = parseMeshId(body)
+    if (!meshId.ok) return meshId.response
+    const plane = parsePlane(body)
+    if (!plane.ok) return plane.response
+    const options = parseSplitOptions(body)
+    if (!options.ok) return options.response
+    return withKernel(async (kernel) => {
+      const result = await kernel.split(meshId.value, plane.value, options.value)
+      return success({
+        positive: result.positive,
+        negative: result.negative,
+        stats: result.stats,
+      })
+    })
+  }
+
+  /** 修剪：平面模式或闭合边界模式；结果替换原对象的决定在客户端。 */
+  async function trim(body: unknown): Promise<MeshApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const meshId = parseMeshId(body)
+    if (!meshId.ok) return meshId.response
+    const options = parseTrimOptions(body)
+    if (!options.ok) return options.response
+    return withKernel(async (kernel) => {
+      const result = await kernel.trim(meshId.value, options.value)
+      return success({ info: result.info, stats: result.stats })
+    })
+  }
+
+  /** 多网格合并（Join/Weld）：输入保留，返回新网格 + 焊接/水密统计。 */
+  async function join(body: unknown): Promise<MeshApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const ids = parseJoinIds(body)
+    if (!ids.ok) return ids.response
+    const tolerance = parseOptionalTolerance(body)
+    if (!tolerance.ok) return tolerance.response
+    const options: { tolerance?: number } = {}
+    if (tolerance.value !== undefined) options.tolerance = tolerance.value
+    return withKernel(async (kernel) => {
+      const result = await kernel.join(ids.value, options)
+      return success({ info: result.info, stats: result.stats })
+    })
+  }
+
+  /** 只读提取边界/特征边线。 */
+  async function extractEdges(body: unknown): Promise<MeshApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const meshId = parseMeshId(body)
+    if (!meshId.ok) return meshId.response
+    const options = parseEdgeOptions(body)
+    if (!options.ok) return options.response
     return withKernel(async (kernel) =>
-      success({ info: await kernel.boolean(meshOp, a.value, b.value) }),
+      success({ edges: await kernel.extractEdges(meshId.value, options.value) }),
     )
   }
 
@@ -1114,6 +1462,10 @@ export function createMeshService(provider: MeshKernelProvider): MeshService {
   return {
     create,
     boolean,
+    split,
+    trim,
+    join,
+    extractEdges,
     simplify,
     smooth,
     remesh,
@@ -1147,6 +1499,10 @@ export type MeshRoute =
 
 const ROUTES: readonly MeshAction[] = [
   'boolean',
+  'split',
+  'trim',
+  'join',
+  'extract-edges',
   'simplify',
   'smooth',
   'remesh',
@@ -1165,9 +1521,9 @@ const ROUTES: readonly MeshAction[] = [
 ]
 
 const ROUTES_HINT =
-  '只提供 POST /api/mesh、/boolean、/simplify、/smooth、/remesh、/repair、/weld、' +
-  '/unweld、/cleanup、/normals、/fill-holes、/boundary、/measure、/export、/import、' +
-  '/read、/dispose'
+  '只提供 POST /api/mesh、/boolean、/split、/trim、/join、/extract-edges、/simplify、' +
+  '/smooth、/remesh、/repair、/weld、/unweld、/cleanup、/normals、/fill-holes、' +
+  '/boundary、/measure、/export、/import、/read、/dispose'
 
 /** 判定 `POST /api/mesh[...]`；非 POST 与未知子路径都回 404。 */
 export function resolveMeshRoute(method: string, pathname: string): MeshRoute {
@@ -1206,6 +1562,14 @@ export async function dispatchMeshAction(
       return service.create(body)
     case 'boolean':
       return service.boolean(body)
+    case 'split':
+      return service.split(body)
+    case 'trim':
+      return service.trim(body)
+    case 'join':
+      return service.join(body)
+    case 'extract-edges':
+      return service.extractEdges(body)
     case 'simplify':
       return service.simplify(body)
     case 'smooth':

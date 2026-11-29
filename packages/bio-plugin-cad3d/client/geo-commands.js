@@ -156,6 +156,16 @@ const ICONS = {
     svg('<path d="M4 6h16v12H4z"/><path d="M9 11h6v4H9z" stroke-dasharray="2 2"/><path d="M12 8v1M12 17v1"/>'),
   'mesh-boundary':
     svg('<path d="M5 7h14v10H5z" stroke-dasharray="3 2"/><path d="M5 17l3-3M19 7l-3 3"/><circle cx="5" cy="7" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="17" r="1.4" fill="currentColor" stroke="none"/>'),
+  // P250/M3：分割（一刀两半）、修剪（保留一侧）、合并（两件并一件）、
+  // 边线（虚线边界环）。
+  'mesh-split':
+    svg('<path d="M12 3v8M9 8l3 3 3-3"/><path d="M4 15h16" stroke-dasharray="3 2"/><path d="M7 15l-3 6M17 15l3 6"/>'),
+  'mesh-trim':
+    svg('<path d="M4 19c4-1 7-6 8-6s4 5 8 6"/><path d="M6 5l5 5M18 5l-5 5"/><path d="M13 13l4 6" stroke-dasharray="2 2"/>'),
+  'mesh-join':
+    svg('<path d="M3 7h6v10H3zM15 7h6v10h-6z"/><path d="M9 12h6M12 9l3 3-3 3"/>'),
+  'mesh-extract-edges':
+    svg('<path d="M5 7h14v10H5z" stroke-dasharray="2 2"/><circle cx="5" cy="7" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="7" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="17" r="1.4" fill="currentColor" stroke="none"/><circle cx="5" cy="17" r="1.4" fill="currentColor" stroke="none"/>'),
 }
 
 const POINT_COUNT_NEEDED = Object.freeze({
@@ -597,6 +607,72 @@ export function meshSelectionReason(state, required) {
 }
 
 /**
+ * 修剪的选择门槛（M3/P250）：1 个网格 + 至多 1 条**闭合**多段线（边界模式用）。
+ *
+ * 只选网格 = 平面模式；网格 + 闭合多段线 = 可按边界修剪。其它组合给出具体原因，
+ * 不让「修剪…」按钮在选错对象时无解释地灰掉。
+ */
+export function meshTrimSelectionReason(state) {
+  const base = meshStateReason(state)
+  if (base !== '') return base
+  const objects = selectedObjects(state)
+  if (objects.length === 0) return '先选中 1 个网格（按边界修剪时再选中 1 条闭合多段线）。'
+  const meshes = []
+  const boundaries = []
+  for (const object of objects) {
+    if (object?.kind === 'mesh') {
+      meshes.push(object)
+      if (!isEditableObject(state, object)) {
+        return `选中的 ${object.id} 在锁定图层上，不能编辑。`
+      }
+      continue
+    }
+    if (object?.kind === 'polyline' && object.closed === true) {
+      boundaries.push(object)
+      continue
+    }
+    return (
+      `选中的 ${object?.id ?? '对象'} 是${GEO_KIND_LABELS[object?.kind] ?? object?.kind}；` +
+      '修剪只接受 1 个网格，或 1 个网格 + 1 条闭合多段线（边界）。'
+    )
+  }
+  if (meshes.length !== 1) {
+    return `修剪一次只处理 1 个网格（当前选中 ${meshes.length} 个网格）。`
+  }
+  if (boundaries.length > 1) {
+    return `按边界修剪只能选 1 条闭合多段线（当前 ${boundaries.length} 条）。`
+  }
+  return null
+}
+
+/**
+ * 合并的选择门槛（M3/P250）：≥2 个网格，不能混入非网格。
+ *
+ * Join 会把输入对象替换成一条合并结果（一条 undo），所以选择里出现点/线/曲面
+ * 时必须明确拒绝，而不是悄悄只合并其中的网格。
+ */
+export function meshJoinSelectionReason(state) {
+  const base = meshStateReason(state)
+  if (base !== '') return base
+  const objects = selectedObjects(state)
+  if (objects.length < 2) {
+    return `先选中至少 2 个网格（当前选中 ${objects.length} 个对象）。`
+  }
+  for (const object of objects) {
+    if (object?.kind !== 'mesh') {
+      return (
+        `选中的 ${object?.id ?? '对象'} 是${GEO_KIND_LABELS[object?.kind] ?? object?.kind}，` +
+        '不是网格；合并只接受网格。'
+      )
+    }
+    if (!isEditableObject(state, object)) {
+      return `选中的 ${object.id} 在锁定图层上，不能编辑。`
+    }
+  }
+  return null
+}
+
+/**
  * 构造**网格命令表**（建模页「网格」组，P176/M5b）。
  *
  * 与几何/图层命令分开：网格命令只认 `kind:'mesh'` 的对象，数量门槛固定（布尔 2 个、
@@ -658,6 +734,7 @@ export function createGeoMeshCommands({ getState, notify, refreshRibbon, actions
       enabled: () => {
         const state = getState()
         if (state?.busy === true || state?.loaded !== true) return false
+        if (typeof options.reason === 'function') return options.reason(state) === null
         return options.required === undefined
           ? true
           : meshSelectionReason(state, options.required) === null
@@ -666,6 +743,7 @@ export function createGeoMeshCommands({ getState, notify, refreshRibbon, actions
         const state = getState()
         const base = meshStateReason(state)
         if (base !== '') return base
+        if (typeof options.reason === 'function') return options.reason(state) ?? ''
         if (options.required === undefined) return ''
         return meshSelectionReason(state, options.required) ?? ''
       },
@@ -684,6 +762,26 @@ export function createGeoMeshCommands({ getState, notify, refreshRibbon, actions
     {
       required: 2,
       hint: '恰选 2 个网格，选并集/差集/交集；a=对象列表第一个、b=第二个，输入对象保留',
+    }),
+    command('cad3d.geo.mesh-split', '分割网格…', 311, 'mesh-split', () =>
+      actions.splitMesh(),
+    {
+      required: 1,
+      hint: '恰选 1 个网格，按当前工作平面（+偏移）切成两份；先预览，应用后一条 undo',
+    }),
+    command('cad3d.geo.mesh-trim', '修剪网格…', 312, 'mesh-trim', () =>
+      actions.trimMesh(),
+    {
+      reason: meshTrimSelectionReason,
+      hint:
+        '1 个网格：按当前工作平面保留一侧；再加 1 条闭合多段线：按边界修剪。' +
+        '先预览，确认后一条 undo',
+    }),
+    command('cad3d.geo.mesh-join', '合并网格…', 313, 'mesh-join', () =>
+      actions.joinMeshes(),
+    {
+      reason: meshJoinSelectionReason,
+      hint: '选中 ≥2 个网格，焊接重合顶点后合成 1 个网格（一条 undo，输入被替换）',
     }),
     command('cad3d.geo.mesh-simplify', '减面…', 320, 'mesh-simplify', () =>
       actions.simplifyMesh(),
@@ -738,6 +836,12 @@ export function createGeoMeshCommands({ getState, notify, refreshRibbon, actions
     {
       required: 1,
       hint: '恰选 1 个网格，只读提取边界边/边界环并在视口高亮（不改几何）',
+    }),
+    command('cad3d.geo.mesh-extract-edges', '提取边线', 337, 'mesh-extract-edges', () =>
+      actions.extractMeshEdges(),
+    {
+      required: 1,
+      hint: '恰选 1 个网格，提边界环/折痕特征线并创建多段线对象（一条 undo）',
     }),
     command('cad3d.geo.mesh-measure', '测量网格', 340, 'mesh-measure', () =>
       actions.measureMesh(),

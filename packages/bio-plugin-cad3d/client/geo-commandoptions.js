@@ -372,6 +372,120 @@ export const COMMAND_OPTION_FAMILIES = Object.freeze({
       },
     ],
   },
+  /**
+   * M3/P250：切割 / 修剪 / 合并 / 边线。切割与修剪用当前工作平面（+offset）
+   * 构造切平面，与「修剪曲面」同一心智；合并把输入网格替换成一条结果。
+   */
+  'mesh.boolean': {
+    title: '网格布尔',
+    usage: 'mesh.boolean [union|difference|intersection|preview|apply|cancel]',
+    description: '恰选 2 个网格做并/差/交；输入对象保留，先预览再创建结果（一条 undo）。',
+    aliases: ['mesh.boolean', 'meshbool'],
+    single: { kind: 'option', action: 'preview' },
+    options: [
+      { name: 'preview', hint: '预览布尔结果（不写文档）', action: 'preview' },
+      { name: 'apply', hint: '应用当前预览（一条 undo，输入保留）', action: 'apply' },
+      { name: 'cancel', hint: '取消预览', action: 'cancel' },
+      { name: 'union', aliases: ['u'], hint: '并集', action: 'union' },
+      { name: 'difference', aliases: ['d'], hint: '差集（a − b）', action: 'difference' },
+      { name: 'intersection', aliases: ['i'], hint: '交集', action: 'intersection' },
+    ],
+  },
+  'mesh.split': {
+    title: '网格分割',
+    usage: 'mesh.split [preview|apply|cancel|offset <m>|cap on|off]',
+    description: '按当前工作平面（+偏移）把网格切成两份；先预览再应用（一条 undo）。',
+    aliases: ['mesh.split', 'split'],
+    single: { kind: 'option', action: 'preview' },
+    options: [
+      { name: 'preview', hint: '预览切割结果（不写文档）', action: 'preview' },
+      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
+      { name: 'cancel', hint: '取消预览', action: 'cancel' },
+      {
+        name: 'offset',
+        aliases: ['o'],
+        hint: '沿工作平面法向的偏移（米，可为负）',
+        action: 'offset',
+        parse: parseMeshOffset,
+      },
+      {
+        name: 'cap',
+        hint: '切口是否封口：cap on|off（默认 off）',
+        action: 'cap',
+        parse: parseMeshCapSwitch,
+      },
+    ],
+  },
+  'mesh.trim': {
+    title: '网格修剪',
+    usage:
+      'mesh.trim [preview|apply|cancel|plane|boundary|positive|negative|inside|outside|' +
+      'offset <m>|cap on|off]',
+    description: '按工作平面保留一侧，或用选中闭合多段线按边界修剪；先预览再应用。',
+    aliases: ['mesh.trim', 'trim'],
+    single: { kind: 'option', action: 'preview' },
+    options: [
+      { name: 'preview', hint: '预览修剪结果（不写文档）', action: 'preview' },
+      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
+      { name: 'cancel', hint: '取消预览', action: 'cancel' },
+      { name: 'plane', hint: '按工作平面修剪（默认）', action: 'plane' },
+      { name: 'boundary', aliases: ['b'], hint: '按选中闭合多段线修剪', action: 'boundary' },
+      { name: 'positive', hint: '平面模式保留法线正向', action: 'positive' },
+      { name: 'negative', hint: '平面模式保留法线反向', action: 'negative' },
+      { name: 'inside', hint: '边界模式保留内部', action: 'inside' },
+      { name: 'outside', hint: '边界模式保留外部', action: 'outside' },
+      {
+        name: 'offset',
+        aliases: ['o'],
+        hint: '沿工作平面法向的偏移（米，可为负）',
+        action: 'offset',
+        parse: parseMeshOffset,
+      },
+      {
+        name: 'cap',
+        hint: '平面模式切口是否封口：cap on|off（默认 off）',
+        action: 'cap',
+        parse: parseMeshCapSwitch,
+      },
+    ],
+  },
+  'mesh.join': {
+    title: '网格合并',
+    usage: 'mesh.join [preview|apply|cancel|tolerance <m>]',
+    description: '把选中的 ≥2 个网格焊接重合顶点后合成 1 个网格；输入被替换（一条 undo）。',
+    aliases: ['mesh.join', 'join'],
+    single: { kind: 'option', action: 'preview' },
+    options: [
+      { name: 'preview', hint: '预览合并结果（不写文档）', action: 'preview' },
+      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
+      { name: 'cancel', hint: '取消预览', action: 'cancel' },
+      {
+        name: 'tolerance',
+        aliases: ['t'],
+        hint: '焊接容差（米，默认 0 = 只合并完全重合点）',
+        action: 'tolerance',
+        parse: parseMeshTolerance,
+      },
+    ],
+  },
+  'mesh.extractedges': {
+    title: '网格提取边线',
+    usage: 'mesh.extractedges [boundary|feature|angle <0-180>]',
+    description: '提取边界环/折痕特征线并创建多段线对象（一条 undo）。',
+    aliases: ['mesh.extractedges', 'extractedges', 'extract-edges'],
+    single: { kind: 'option', action: 'extract' },
+    options: [
+      { name: 'boundary', aliases: ['b'], hint: '提取边界边（默认开）', action: 'boundary' },
+      { name: 'feature', aliases: ['f'], hint: '提取特征边（默认开）', action: 'feature' },
+      {
+        name: 'angle',
+        aliases: ['a'],
+        hint: '特征角阈值 0–180°（默认 30°）',
+        action: 'angle',
+        parse: parseMeshAngleDeg,
+      },
+    ],
+  },
   'mesh.boundary': {
     title: '网格边界',
     usage: 'mesh.boundary',
@@ -848,6 +962,42 @@ function parseMeshFeatureSwitch(args) {
   const parsed = parseSwitchValue(args, '特征')
   if (!parsed.ok) return parsed
   return { ok: true, values: { preserveFeatures: parsed.value } }
+}
+
+/** 沿工作平面法向的偏移（米，可为负；有限数）。 */
+function parseMeshOffset(args) {
+  if (args.length !== 1) {
+    return { ok: false, message: '需要偏移，例如 mesh.split offset 0.5。' }
+  }
+  const text = args[0].trim()
+  const value = Number(text)
+  if (!Number.isFinite(value)) {
+    return { ok: false, message: `偏移「${text}」不是有效数字（单位 m）。` }
+  }
+  return { ok: true, values: { offset: value } }
+}
+
+/** 切口封口开关：cap on|off。 */
+function parseMeshCapSwitch(args) {
+  const parsed = parseSwitchValue(args, '封口')
+  if (!parsed.ok) return parsed
+  return { ok: true, values: { cap: parsed.value } }
+}
+
+/** 合并焊接容差：非负有限数（米）。 */
+function parseMeshTolerance(args) {
+  if (args.length !== 1) {
+    return { ok: false, message: '需要容差，例如 mesh.join tolerance 0.01。' }
+  }
+  const text = args[0].trim()
+  const value = Number(text)
+  if (!Number.isFinite(value)) {
+    return { ok: false, message: `容差「${text}」不是有效数字（单位 m）。` }
+  }
+  if (value < 0) {
+    return { ok: false, message: `容差必须是非负数（当前 ${value}）。` }
+  }
+  return { ok: true, values: { tolerance: value } }
 }
 
 /* ── 帮助文本 ───────────────────────────────────────────── */

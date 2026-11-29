@@ -406,3 +406,74 @@ test('M2 网格减面/平滑/重建命令族：参数解析、互斥与非法值
   assert.match(formatOptionFamilyHelp('mesh.smooth'), /Taubin/)
   assert.match(formatOptionFamilyHelp('reduce'), /mesh\.reduce/)
 })
+
+test('M3 网格切割/修剪/合并/边线命令族：参数解析与非法值', () => {
+  for (const [input, family, action, values] of [
+    ['mesh.boolean', 'mesh.boolean', 'preview', {}],
+    ['meshbool', 'mesh.boolean', 'preview', {}],
+    ['mesh.boolean union', 'mesh.boolean', 'union', {}],
+    ['mesh.boolean difference', 'mesh.boolean', 'difference', {}],
+    ['mesh.boolean intersection', 'mesh.boolean', 'intersection', {}],
+    ['mesh.boolean apply', 'mesh.boolean', 'apply', {}],
+    ['mesh.split', 'mesh.split', 'preview', {}],
+    ['split', 'mesh.split', 'preview', {}],
+    ['mesh.split offset 0.5', 'mesh.split', 'offset', { offset: 0.5 }],
+    ['mesh.split offset -0.25', 'mesh.split', 'offset', { offset: -0.25 }],
+    ['mesh.split cap on', 'mesh.split', 'cap', { cap: true }],
+    ['mesh.split cap off', 'mesh.split', 'cap', { cap: false }],
+    ['mesh.split apply', 'mesh.split', 'apply', {}],
+    ['mesh.trim', 'mesh.trim', 'preview', {}],
+    ['trim', 'mesh.trim', 'preview', {}],
+    ['mesh.trim plane', 'mesh.trim', 'plane', {}],
+    ['mesh.trim boundary', 'mesh.trim', 'boundary', {}],
+    ['mesh.trim b', 'mesh.trim', 'boundary', {}],
+    ['mesh.trim positive', 'mesh.trim', 'positive', {}],
+    ['mesh.trim negative', 'mesh.trim', 'negative', {}],
+    ['mesh.trim inside', 'mesh.trim', 'inside', {}],
+    ['mesh.trim outside', 'mesh.trim', 'outside', {}],
+    ['mesh.trim offset 1.5', 'mesh.trim', 'offset', { offset: 1.5 }],
+    ['mesh.trim cap on', 'mesh.trim', 'cap', { cap: true }],
+    ['mesh.join', 'mesh.join', 'preview', {}],
+    ['join', 'mesh.join', 'preview', {}],
+    ['mesh.join tolerance 0.01', 'mesh.join', 'tolerance', { tolerance: 0.01 }],
+    ['mesh.join t 0', 'mesh.join', 'tolerance', { tolerance: 0 }],
+    ['mesh.extractedges', 'mesh.extractedges', 'extract', {}],
+    ['extractedges', 'mesh.extractedges', 'extract', {}],
+    ['mesh.extractedges boundary', 'mesh.extractedges', 'boundary', {}],
+    ['mesh.extractedges feature', 'mesh.extractedges', 'feature', {}],
+    ['mesh.extractedges angle 45', 'mesh.extractedges', 'angle', { angleDeg: 45 }],
+  ]) {
+    const parsed = parse(input)
+    assert.equal(parsed.kind, 'option', input)
+    assert.equal(parsed.family, family, input)
+    assert.equal(parsed.action, action, input)
+    assert.deepEqual(parsed.values, values, input)
+  }
+
+  for (const [input, pattern] of [
+    ['mesh.split offset abc', /不是有效数字/],
+    ['mesh.split cap maybe', /on 或 off/],
+    ['mesh.trim offset abc', /不是有效数字/],
+    ['mesh.join tolerance -1', /非负数/],
+    ['mesh.join tolerance abc', /不是有效数字/],
+    ['mesh.extractedges angle 0', /0–180/],
+    ['mesh.extractedges angle 181', /0–180/],
+  ]) {
+    const parsed = parse(input)
+    assert.equal(parsed.kind, 'invalid', input)
+    assert.match(parsed.message, pattern, input)
+  }
+
+  const index = formatOptionsIndex()
+  for (const usage of [
+    'mesh.boolean [union|difference|intersection|preview',
+    'mesh.split [preview|apply|cancel|offset',
+    'mesh.trim [preview|apply|cancel|plane',
+    'mesh.join [preview|apply|cancel|tolerance',
+    'mesh.extractedges [boundary|feature|angle',
+  ]) {
+    assert.ok(index.includes(usage), usage)
+  }
+  assert.match(formatOptionFamilyHelp('mesh.trim'), /按边界修剪/)
+  assert.match(formatOptionFamilyHelp('split'), /mesh\.split/)
+})

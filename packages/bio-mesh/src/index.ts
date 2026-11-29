@@ -27,6 +27,7 @@ export {
   computeTriangleArea,
   computeVertexNormals,
   computeVolume,
+  checkWatertight,
   countBoundaryEdges,
   countNonManifoldEdges,
   isFiniteNumber,
@@ -44,6 +45,16 @@ export {
 } from './repair.ts'
 export { remeshMesh } from './remesh.ts'
 export type { RemeshOptions, RemeshResult } from './remesh.ts'
+export {
+  buildBoundaryCutter,
+  readMeshPlane,
+  splitMeshByPlane,
+  trimMeshByPlane,
+} from './plane.ts'
+export type { BoundaryCutterOutcome, MeshTrimOutcome } from './plane.ts'
+export { joinMeshes } from './join.ts'
+export type { MeshJoinOutcome } from './join.ts'
+export { DEFAULT_FEATURE_ANGLE, extractEdgeLines } from './edges.ts'
 export {
   DEFAULT_SMOOTH_FACTOR,
   DEFAULT_SMOOTH_FEATURE_ANGLE,
