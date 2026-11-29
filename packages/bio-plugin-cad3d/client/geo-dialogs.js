@@ -493,7 +493,7 @@ function formatPlainNumber(value) {
  *   cancelButton:HTMLElement, inputs:HTMLElement[],
  * }}
  */
-function openDialogShell(api, config) {
+export function openDialogShell(api, config) {
   if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
     const message = `当前宿主没有对话框能力（openDialog），无法${config.actionText}。`
     api?.notify?.(message, 'error')
@@ -686,7 +686,7 @@ function openDialogShell(api, config) {
  * @param {boolean} [config.inlineFailure] 服务端失败原文写进表单内联错误条
  *   （默认走宿主的窗口错误条；「删除图层」要同时保留用户已选的目标层，用内联）。
  */
-function wireForm(api, shell, config) {
+export function wireForm(api, shell, config) {
   const { handle, error, submitButton, cancelButton, inputs } = shell
   const values = {}
   let submitting = false
