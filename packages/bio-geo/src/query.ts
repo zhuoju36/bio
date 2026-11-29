@@ -32,11 +32,13 @@ import type {
   GeoObjectId,
   GeoObjectKind,
   GeoOffsetCurveDef,
+  GeoOffsetSurfaceDef,
   GeoPatchSurfaceDef,
   GeoPlanarSurfaceDef,
   GeoPointDef,
   GeoPolylineDef,
   GeoRevolveSurfaceDef,
+  GeoShellSurfaceDef,
   GeoSplineDef,
   GeoStyle,
   GeoSurfaceOptions,
@@ -75,6 +77,8 @@ const COUNTER_FIELD: Record<GeoObjectKind, keyof GeoCounters> = {
   'patch-surface': 'surface',
   'trimmed-surface': 'surface',
   'joined-surface': 'surface',
+  'offset-surface': 'surface',
+  'shell-surface': 'surface',
   mesh: 'mesh',
   'linear-dimension': 'annotation',
   text: 'annotation',
@@ -104,6 +108,8 @@ const ID_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an' | 'blk' 
   'patch-surface': 'sf',
   'trimmed-surface': 'sf',
   'joined-surface': 'sf',
+  'offset-surface': 'sf',
+  'shell-surface': 'sf',
   mesh: 'ms',
   'linear-dimension': 'an',
   text: 'an',
@@ -246,6 +252,10 @@ export function refsOf(object: GeoObjectDef): GeoObjectId[] {
       return [object.source, ...object.cutters]
     case 'joined-surface':
       return [...object.sources]
+    case 'offset-surface':
+    case 'shell-surface':
+      // 偏移/壳是单曲面历史：删除来源曲面会让历史失去依据，必须算引用。
+      return [object.source]
     case 'mesh':
       // 网格是自包含的几何：顶点/索引都在对象内部，不引用其它文档对象。
       return []
@@ -610,6 +620,8 @@ function sampleCurveAt(
     case 'patch-surface':
     case 'trimmed-surface':
     case 'joined-surface':
+    case 'offset-surface':
+    case 'shell-surface':
     case 'mesh':
     case 'linear-dimension':
     case 'text':
@@ -685,6 +697,8 @@ export function curveLength(document: ArchDocument, def: GeoObjectDef): number |
     case 'patch-surface':
     case 'trimmed-surface':
     case 'joined-surface':
+    case 'offset-surface':
+    case 'shell-surface':
     case 'mesh':
     case 'linear-dimension':
     case 'text':
@@ -924,6 +938,8 @@ export function surfaceProfilePoints(
     }
     case 'trimmed-surface':
     case 'joined-surface':
+    case 'offset-surface':
+    case 'shell-surface':
     case 'point':
     case 'line':
     case 'polyline':
@@ -1090,10 +1106,12 @@ function resolveBaseSurface(document: ArchDocument, def: GeoObjectDef): BaseSurf
       }
     }
     case 'patch-surface': {
-      if (def.boundaries.length !== 4) {
+      if (def.boundaries.length < 2 || def.boundaries.length > 4) {
         return {
           ok: false,
-          reason: `patch 面 ${def.id} 需要恰好 4 条边界曲线（当前 ${def.boundaries.length} 条）`,
+          reason:
+            `patch 面 ${def.id} 需要 2–4 条边界曲线（当前 ${def.boundaries.length} 条）；` +
+            '2 条建直纹面，3–4 条建填充面',
         }
       }
       const boundaries: Vec3[][] = []
@@ -1114,6 +1132,8 @@ function resolveBaseSurface(document: ArchDocument, def: GeoObjectDef): BaseSurf
     }
     case 'trimmed-surface':
     case 'joined-surface':
+    case 'offset-surface':
+    case 'shell-surface':
       return {
         ok: false,
         reason: `曲面 ${def.id}（${def.kind}）没有单一内核 spec，请用 resolveSurfaceChain 取来源链`,
@@ -1157,6 +1177,9 @@ export type GeoSurfaceChainStep =
       }[]
     }
   | { type: 'sew'; sourceCount: number }
+  | { type: 'offset'; distance: number }
+  | { type: 'shell'; thickness: number }
+  | { type: 'flip' }
 
 export type GeoSurfaceChainResolution =
   | {
@@ -1275,14 +1298,38 @@ function resolveSurfaceChainAt(
     return { ok: true, steps, sourceIds }
   }
 
+  if (object.kind === 'offset-surface' || object.kind === 'shell-surface') {
+    const next = new Set(visiting)
+    next.add(id)
+    const source = resolveSurfaceChainAt(document, object.source, next, depth + 1)
+    if (!source.ok) {
+      return {
+        ok: false,
+        reason: `${object.kind} ${id} 的来源 ${object.source} 无法解析：${source.reason}`,
+      }
+    }
+    const steps: GeoSurfaceChainStep[] = [...source.steps]
+    steps.push(
+      object.kind === 'offset-surface'
+        ? { type: 'offset', distance: object.distance }
+        : { type: 'shell', thickness: object.thickness },
+    )
+    if (object.options?.['flipped'] === true) steps.push({ type: 'flip' })
+    return { ok: true, steps, sourceIds }
+  }
+
   const base = resolveBaseSurface(document, object)
   if (!base.ok) return base
+  const steps: GeoSurfaceChainStep[] = [{ type: 'surface', spec: base.spec }]
+  // 方向翻转是**表示层**选项：不改坐标/面积，只在链尾加一个 flip 步骤。
+  // 这样平面面（历史上没有 options）也能通过一次 update 记录翻转，一条 undo。
+  if ('options' in object && object.options?.['flipped'] === true) steps.push({ type: 'flip' })
   const result: {
     ok: true
     steps: GeoSurfaceChainStep[]
     sourceIds: GeoObjectId[]
     options?: GeoSurfaceOptions
-  } = { ok: true, steps: [{ type: 'surface', spec: base.spec }], sourceIds }
+  } = { ok: true, steps, sourceIds }
   if ('options' in object && object.options !== undefined) result.options = object.options
   return result
 }
@@ -2099,16 +2146,16 @@ function transformBlockObject(
       if (object.weights !== undefined) base.weights = [...object.weights]
       return withBlockStyle<GeoNurbsCurveDef>(base, style)
     }
-    case 'planar-surface':
-      return withBlockStyle<GeoPlanarSurfaceDef>(
-        {
-          kind: 'planar-surface',
-          id: placeholderId,
-          layerId,
-          boundaries: blockRefs(refs, object.boundaries),
-        },
-        style,
-      )
+    case 'planar-surface': {
+      const base: GeoPlanarSurfaceDef = {
+        kind: 'planar-surface',
+        id: placeholderId,
+        layerId,
+        boundaries: blockRefs(refs, object.boundaries),
+      }
+      if (object.options !== undefined) base.options = { ...object.options }
+      return withBlockStyle<GeoPlanarSurfaceDef>(base, style)
+    }
     case 'extrude-surface': {
       const base: GeoExtrudeSurfaceDef = {
         kind: 'extrude-surface',
@@ -2186,6 +2233,28 @@ function transformBlockObject(
         },
         style,
       )
+    case 'offset-surface': {
+      const base: GeoOffsetSurfaceDef = {
+        kind: 'offset-surface',
+        id: placeholderId,
+        layerId,
+        source: blockRef(refs, object.source),
+        distance: object.distance,
+      }
+      if (object.options !== undefined) base.options = { ...object.options }
+      return withBlockStyle<GeoOffsetSurfaceDef>(base, style)
+    }
+    case 'shell-surface': {
+      const base: GeoShellSurfaceDef = {
+        kind: 'shell-surface',
+        id: placeholderId,
+        layerId,
+        source: blockRef(refs, object.source),
+        thickness: object.thickness,
+      }
+      if (object.options !== undefined) base.options = { ...object.options }
+      return withBlockStyle<GeoShellSurfaceDef>(base, style)
+    }
     case 'mesh': {
       const decoded = decodeMeshDef(object)
       const positions = new Float32Array(decoded.positions.length)

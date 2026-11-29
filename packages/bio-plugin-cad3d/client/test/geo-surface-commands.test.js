@@ -17,13 +17,21 @@ import {
   SURFACE_TRIM_CURVE_SELECTION,
   SURFACE_TRIM_KEEP_SIDES,
   SURFACE_TRIM_OFFSET_LIMIT,
+  buildEdgeSurfacePayload,
+  buildFlipPatch,
   buildJoinPayload,
+  buildOffsetSurfacePayload,
   buildSewPayload,
+  buildShellSurfacePayload,
   buildTrimCurvePayload,
   createGeoSurfaceCommands,
   isClosedCurveObject,
   isGeneratedSurfaceObject,
+  resolveEdgeSurfaceSpec,
   resolveTrimCutterPolygons,
+  surfaceEdgeReason,
+  surfaceEdgeSelection,
+  surfaceNativeBlockedReason,
   selectedSurfaceObjects,
   surfaceEditReason,
   surfaceHistoryBaseReason,
@@ -132,6 +140,30 @@ function makeHarness({ state = geoState(), kernel = kernelState(), actions = {} 
       calls.push('untrim')
       return { ok: true }
     },
+    offsetSrf: async () => {
+      calls.push('offsetSrf')
+      return { ok: true }
+    },
+    shell: async () => {
+      calls.push('shell')
+      return { ok: true }
+    },
+    edgeSrf: async () => {
+      calls.push('edgeSrf')
+      return { ok: true }
+    },
+    flip: async () => {
+      calls.push('flip')
+      return { ok: true }
+    },
+    rebuild: async () => {
+      calls.push('rebuild')
+      return { ok: true }
+    },
+    seam: async () => {
+      calls.push('seam')
+      return { ok: true }
+    },
   }
   const commands = createGeoSurfaceCommands({
     getGeoState: () => state,
@@ -143,7 +175,7 @@ function makeHarness({ state = geoState(), kernel = kernelState(), actions = {} 
   return { commands, byId, toasts, calls }
 }
 
-test('命令表：五条固定 id + 建模页「曲面编辑」组', () => {
+test('命令表：S3+S4 固定 id + 建模页「曲面编辑」组', () => {
   const { commands } = makeHarness()
   assert.deepEqual(
     commands.map((command) => command.id),
@@ -153,6 +185,16 @@ test('命令表：五条固定 id + 建模页「曲面编辑」组', () => {
       'cad3d.surface.join',
       'cad3d.surface.trim-curve',
       'cad3d.surface.untrim',
+      'cad3d.surface.offset-srf',
+      'cad3d.surface.shell',
+      'cad3d.surface.edge-srf',
+      'cad3d.surface.flip',
+      'cad3d.surface.rebuild',
+      'cad3d.surface.seam',
+      'cad3d.surface.blend',
+      'cad3d.surface.fillet-srf',
+      'cad3d.surface.match-srf',
+      'cad3d.surface.network-srf',
     ],
   )
   // Join / trim-curve 的 hint 必须与 Sew/按平面 trim 明确区分（历史 vs 临时）。
@@ -509,4 +551,80 @@ test('新 action 的 run 会调用对应动作并 finally 刷新功能区', asyn
   })
   await byId.get('cad3d.surface.trim-curve').run()
   assert.deepEqual(calls, ['trimCurve'])
+})
+
+// ─────────────────────────── S4 高级曲面编辑 ───────────────────────────
+
+test('S4 EdgeSrf：2–4 条开放边合法，闭合/1 条/5 条明确不可用', () => {
+  const lineA = { kind: 'line', id: 'cv-a', start: [0, 0, 0], end: [4, 0, 0] }
+  const lineB = { kind: 'line', id: 'cv-b', start: [0, 0, 2], end: [4, 0, 2] }
+  const lineC = { kind: 'line', id: 'cv-c', start: [4, 0, 0], end: [2, 4, 0] }
+  const lineD = { kind: 'line', id: 'cv-d', start: [2, 4, 0], end: [0, 0, 0] }
+  const five = { kind: 'line', id: 'cv-e', start: [1, 1, 0], end: [2, 1, 0] }
+  const doc = makeDocument([lineA, lineB, lineC, lineD, five, CLOSED_CIRCLE])
+  const state = geoState({ document: doc, selectedIds: ['cv-a', 'cv-b'] })
+  assert.equal(surfaceEdgeReason(state, kernelState()), null)
+  assert.deepEqual(surfaceEdgeSelection(state).curves.map((curve) => curve.id), ['cv-a', 'cv-b'])
+
+  const tooFew = geoState({ document: doc, selectedIds: ['cv-a'] })
+  assert.match(surfaceEdgeReason(tooFew, kernelState()), /2–4 条/)
+  const tooMany = geoState({ document: doc, selectedIds: ['cv-a', 'cv-b', 'cv-c', 'cv-d', 'cv-e'] })
+  assert.match(surfaceEdgeReason(tooMany, kernelState()), /最多 4 条/)
+  const closed = geoState({ document: doc, selectedIds: ['cv-a', 'cv-1'] })
+  assert.equal(surfaceEdgeReason(closed, kernelState()), null)
+  assert.match(resolveEdgeSurfaceSpec(closed).message, /闭合曲线/)
+
+  const spec = resolveEdgeSurfaceSpec(state)
+  assert.equal(spec.ok, true)
+  assert.equal(spec.spec.kind, 'patch')
+  assert.equal(spec.spec.boundaries.length, 2)
+})
+
+test('S4 payload：偏移距离非零、壁厚为正、EdgeSrf 2–4 条、翻转 options 取反', () => {
+  assert.deepEqual(buildOffsetSurfacePayload('sf-1', 0.5), {
+    ok: true,
+    payload: { kind: 'offset-surface', source: 'sf-1', distance: 0.5 },
+  })
+  assert.equal(buildOffsetSurfacePayload('sf-1', 0).ok, false)
+  assert.equal(buildOffsetSurfacePayload('sf-1', Number.NaN).ok, false)
+  assert.deepEqual(buildShellSurfacePayload('sf-1', 0.1), {
+    ok: true,
+    payload: { kind: 'shell-surface', source: 'sf-1', thickness: 0.1 },
+  })
+  assert.equal(buildShellSurfacePayload('sf-1', 0).ok, false)
+  assert.equal(buildShellSurfacePayload('sf-1', -0.1).ok, false)
+  assert.deepEqual(buildEdgeSurfacePayload(['cv-a', 'cv-b']), {
+    ok: true,
+    payload: { kind: 'patch-surface', boundaries: ['cv-a', 'cv-b'] },
+  })
+  assert.equal(buildEdgeSurfacePayload(['cv-a']).ok, false)
+  assert.equal(buildEdgeSurfacePayload(['cv-a', 'cv-b', 'cv-c', 'cv-d', 'cv-e']).ok, false)
+  assert.equal(buildEdgeSurfacePayload(['cv-a', 'cv-a']).ok, false)
+
+  const flipped = buildFlipPatch({ id: 'sf-1', kind: 'extrude-surface', options: { solid: true } })
+  assert.equal(flipped.ok, true)
+  assert.deepEqual(flipped.patch, { options: { solid: true, flipped: true } })
+  assert.equal(flipped.nextFlipped, true)
+  const back = buildFlipPatch({ id: 'sf-1', kind: 'extrude-surface', options: { flipped: true } })
+  assert.equal(back.ok, true)
+  assert.deepEqual(back.patch, { options: { flipped: false } })
+  assert.equal(back.nextFlipped, false)
+})
+
+test('S4 能力阻塞命令：始终禁用且原因是 native-only 能力表结论（不伪造）', () => {
+  const { byId } = makeHarness()
+  for (const [id, feature] of [
+    ['cad3d.surface.blend', 'surfaceBlend'],
+    ['cad3d.surface.fillet-srf', 'surfaceFillet'],
+    ['cad3d.surface.match-srf', 'surfaceMatch'],
+    ['cad3d.surface.network-srf', 'surfaceNetwork'],
+  ]) {
+    const command = byId.get(id)
+    assert.ok(command !== undefined, id)
+    assert.equal(command.enabled(), false, id)
+    assert.match(command.disabledReason(), new RegExp(feature), id)
+    assert.match(command.disabledReason(), /native/i, id)
+  }
+  assert.match(surfaceNativeBlockedReason('surfaceBlend', '混接曲面'), /surfaceBlend/)
+  assert.match(surfaceNativeBlockedReason('surfaceBlend', '混接曲面'), /不伪造/)
 })

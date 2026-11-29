@@ -52,6 +52,9 @@
 | `trimHistory` | false | 未绑定 |
 | `untrim` | true | `rebuildFace`（限定语义，见 §4） |
 | `surfaceBlend` | false | 未绑定 |
+| `surfaceFillet` | false | 未绑定（FilletSrf） |
+| `surfaceMatch` | false | 未绑定（MatchSrf） |
+| `surfaceNetwork` | false | 未绑定（NetworkSrf） |
 
 **为什么基础三项是 false**：K1 的 native 骨架曾把 `curve/surface/brep` 写死
 true，表示"原生后端必须补上的契约承诺"。K3 没有补这些方法，继续报 true 会

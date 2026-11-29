@@ -260,7 +260,7 @@ describe('几何曲面规格校验（纯函数）', () => {
     )
   })
 
-  test('patch：边界不是 4 条 / 单条边界点不足 / 边界自身闭合', () => {
+  test('patch：边界不在 2–4 条 / 单条边界点不足 / 边界自身闭合', () => {
     expectField(
       {
         kind: 'patch',
@@ -319,6 +319,71 @@ describe('几何曲面规格校验（纯函数）', () => {
       },
       'spec.boundaries[2]',
     )
+    expectField(
+      {
+        kind: 'patch',
+        boundaries: [
+          [
+            [0, 0, 0],
+            [4, 0, 0],
+          ],
+          [
+            [4, 0, 0],
+            [4, 2, 0],
+          ],
+          [
+            [4, 2, 0],
+            [0, 2, 0],
+          ],
+          [
+            [0, 2, 0],
+            [0, 0, 0],
+          ],
+          [
+            [1, 1, 0],
+            [2, 1, 0],
+          ],
+        ],
+      },
+      'spec.boundaries',
+    )
+  })
+
+  test('patch：2 / 3 条边界也合法（EdgeSrf 的 2–4 边语义）', () => {
+    const two = parseOk({
+      kind: 'patch',
+      boundaries: [
+        [
+          [0, 0, 0],
+          [4, 0, 0],
+        ],
+        [
+          [0, 0, 2],
+          [4, 0, 2],
+        ],
+      ],
+    })
+    assert.equal(two.kind, 'patch')
+    if (two.kind === 'patch') assert.equal(two.boundaries.length, 2)
+    const three = parseOk({
+      kind: 'patch',
+      boundaries: [
+        [
+          [0, 0, 0],
+          [4, 0, 0],
+        ],
+        [
+          [4, 0, 0],
+          [2, 4, 0],
+        ],
+        [
+          [2, 4, 0],
+          [0, 0, 0],
+        ],
+      ],
+    })
+    assert.equal(three.kind, 'patch')
+    if (three.kind === 'patch') assert.equal(three.boundaries.length, 3)
   })
 
   test('spec 不是对象 / kind 未知 → solid-invalid-parameter', () => {

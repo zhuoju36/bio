@@ -633,3 +633,23 @@ test('surfaceChainSteps：spec → 一条 surface 步；steps 原样裁剪成内
   assert.equal(surfaceChainSteps({ steps: [{ type: 'bogus' }] }), null)
   assert.equal(surfaceChainSteps({}), null)
 })
+
+test('S4 chain 映射：offset/shell/flip 原样进内核步骤，坏参数不猜', () => {
+  const payload = {
+    steps: [
+      { type: 'surface', spec: { kind: 'planar', points: [[0, 0, 0], [1, 0, 0], [0, 1, 0]] } },
+      { type: 'offset', distance: 0.5 },
+      { type: 'shell', thickness: 0.1 },
+      { type: 'flip' },
+    ],
+  }
+  assert.deepEqual(surfaceChainSteps(payload).map((step) => step.type), [
+    'surface',
+    'offset',
+    'shell',
+    'flip',
+  ])
+  assert.equal(surfaceChainSteps({ steps: [{ type: 'offset', distance: 0 }] }), null)
+  assert.equal(surfaceChainSteps({ steps: [{ type: 'shell', thickness: -1 }] }), null)
+  assert.equal(surfaceChainSteps({ steps: [{ type: 'flip' }] }).length, 1)
+})

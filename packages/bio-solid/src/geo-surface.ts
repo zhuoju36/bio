@@ -19,7 +19,7 @@
  * | 旋转轴方向为零 | `spec.axisDirection` |
  * | 旋转角不在 (0, 2π] | `spec.angle` |
  * | loft 截面少于 2 个 / 点数不一致 | `spec.sections` / `spec.sections[i]` |
- * | patch 边界不是恰好 4 条 | `spec.boundaries` |
+ * | patch 边界不在 2..4 条 | `spec.boundaries` |
  * | 路径相邻点重合（零长段） | `spec.path[i]` |
  *
  * 刻意**不**做几何可行性判断（例如轮廓是否与旋转轴相交、patch 四条边界是否
@@ -355,11 +355,11 @@ export function parseGeoSurfaceSpec(value: unknown): GeoSurfaceSpecParseResult {
         solidError('solid-invalid-parameter', 'patch.boundaries 必须是边界折线数组', 'spec.boundaries'),
       )
     }
-    if (boundariesRaw.length !== 4) {
+    if (boundariesRaw.length < 2 || boundariesRaw.length > 4) {
       return fail(
         solidError(
           'solid-invalid-parameter',
-          `patch 需要恰好 4 条边界折线（当前 ${boundariesRaw.length} 条）`,
+          `patch 需要 2–4 条边界折线（当前 ${boundariesRaw.length} 条）；2 条建直纹面，3–4 条建填充面`,
           'spec.boundaries',
         ),
       )

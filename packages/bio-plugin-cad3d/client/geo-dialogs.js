@@ -159,6 +159,11 @@ export const GEO_SURFACE_TRIM_DIALOG_ID = 'bio-plugin-cad3d.geo.surface-trim'
 export const GEO_SURFACE_TRIM_CURVE_DIALOG_ID = 'bio-plugin-cad3d.geo.surface-trim-curve'
 export const GEO_SURFACE_JOIN_DIALOG_ID = 'bio-plugin-cad3d.geo.surface-join'
 
+/** S4 高级曲面编辑对话框稳定 id：偏移 / 壳 / 边缘曲面。 */
+export const GEO_SURFACE_OFFSET_DIALOG_ID = 'bio-plugin-cad3d.surface.offset-srf'
+export const GEO_SURFACE_SHELL_DIALOG_ID = 'bio-plugin-cad3d.surface.shell'
+export const GEO_SURFACE_EDGE_DIALOG_ID = 'bio-plugin-cad3d.surface.edge-srf'
+
 /**
  * 按曲线创建曲面的六个对话框稳定 id（P238）。
  *
@@ -2116,6 +2121,118 @@ export function openBrepSectionDialog(api, options = {}) {
     actionText: '截面',
     submitText: '求截面',
     busyText: '计算中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/* ─────────────────────── S4 高级曲面编辑对话框 ─────────────────────── */
+
+/**
+ * 打开「偏移曲面…」/「壳曲面…」对话框：只收一个标量（距离/壁厚）。
+ *
+ * 与 B-rep 参数对话框分开的稳定 id（`surface-offset` / `surface-shell`）：
+ * OffsetSrf/Shell 写的是**文档历史对象**，B-rep 的偏移/抽壳只产生临时
+ * `brep-N`；两套窗口不能互相顶掉，验收也按 data-geo-dialog 区分。
+ *
+ * @param {object} api
+ * @param {{
+ *   kind: 'offset-srf'|'shell',
+ *   title: string,
+ *   description: string,
+ *   hintText?: string,
+ *   param: 'distance'|'thickness',
+ *   paramLabel: string,
+ *   defaultValue: string,
+ *   allowNegative?: boolean,
+ *   perform: (value:number)=>Promise<object>,
+ * }} options
+ */
+export function openSurfaceScalarDialog(api, options = {}) {
+  const dialogId =
+    options.kind === 'offset-srf' ? GEO_SURFACE_OFFSET_DIALOG_ID : GEO_SURFACE_SHELL_DIALOG_ID
+  const dialogKind = options.kind === 'offset-srf' ? 'surface-offset' : 'surface-shell'
+  const actionText = options.title ?? '曲面编辑'
+  const paramLabel = options.paramLabel ?? '数值'
+  const field = {
+    key: 'value',
+    label: paramLabel,
+    param: options.param ?? 'value',
+    value: options.defaultValue ?? '0.1',
+  }
+  const shell = openDialogShell(api, {
+    id: dialogId,
+    title: actionText,
+    description: options.description,
+    dialogKind,
+    actionText,
+    hintText: options.hintText,
+    fields: [field],
+    submitText: options.submitText ?? '执行',
+    busyText: '预览中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'value',
+        label: paramLabel,
+        parse: (text) => {
+          if (typeof text !== 'string' || text.trim() === '') return undefined
+          const value = Number(text.trim())
+          return Number.isFinite(value) ? value : undefined
+        },
+        hint: '米制小数',
+      },
+    ],
+    validate: (values) => {
+      const value = values.value
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        return { message: `${paramLabel}必须是有效数字（米）。`, index: 0 }
+      }
+      if (options.allowNegative === true) {
+        return value === 0 ? { message: `${paramLabel}不能为 0。`, index: 0 } : null
+      }
+      return value > 0 ? null : { message: `${paramLabel}必须大于 0。`, index: 0 }
+    },
+    perform: (values) => options.perform(values.value),
+    actionText,
+    submitText: options.submitText ?? '执行',
+    busyText: '预览中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「边缘曲面…」（EdgeSrf）确认框：边界已由选择确定，窗口只展示顺序。
+ *
+ * 2–4 条边界会走内核 `patch` spec（2 直纹 / 3–4 填充）；几何可行性由内核
+ * 预览判定，失败时零写入、来源曲线不动。
+ */
+export function openSurfaceEdgeDialog(api, options = {}) {
+  const boundaries = Array.isArray(options.boundaries) ? options.boundaries : []
+  const shell = openDialogShell(api, {
+    id: GEO_SURFACE_EDGE_DIALOG_ID,
+    title: '边缘曲面',
+    description: `按选择顺序用 ${boundaries.length} 条边界建面。`,
+    dialogKind: 'surface-edge-srf',
+    actionText: '边缘曲面',
+    hintText:
+      options.hintText ??
+      '2 条边界建直纹面，3–4 条边界建边界约束填充面；来源曲线保留，一条 undo。',
+    fields: [],
+    submitText: '建面',
+    busyText: '预览中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+  wireForm(api, shell, {
+    fields: [],
+    perform: () => options.perform(),
+    actionText: '边缘曲面',
+    submitText: '建面',
+    busyText: '预览中…',
   })
   return { ok: true, opened: true }
 }
