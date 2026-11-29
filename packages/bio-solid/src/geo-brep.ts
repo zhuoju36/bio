@@ -19,8 +19,12 @@
 
 import { solidError } from './errors.ts'
 import { isFiniteNumber, lengthVec3 } from './geometry.ts'
+import { parseGeoSurfaceSpec } from './geo-surface.ts'
 import type {
+  GeoBrepChainStep,
   GeoBrepOp,
+  GeoTrimCurveCutter,
+  GeoTrimCurveKeep,
   GeoTrimKeepSide,
   GeoTrimPlane,
   SolidKernelError,
@@ -219,6 +223,18 @@ export interface GeoBrepTrimSpec {
   readonly plane: GeoTrimPlane
 }
 
+/** 按闭合曲线修剪的校验后形态。 */
+export interface GeoBrepTrimCurvesSpec {
+  readonly surfaceId: string
+  readonly cutters: readonly GeoTrimCurveCutter[]
+  readonly keep: GeoTrimCurveKeep
+}
+
+/** 曲面重建链的校验后形态。 */
+export interface GeoBrepChainSpec {
+  readonly steps: readonly GeoBrepChainStep[]
+}
+
 /** 缝合参数解析结果。 */
 export type GeoBrepSewParseResult =
   | { readonly ok: true; readonly spec: GeoBrepSewSpec }
@@ -227,6 +243,16 @@ export type GeoBrepSewParseResult =
 /** 修剪参数解析结果。 */
 export type GeoBrepTrimParseResult =
   | { readonly ok: true; readonly spec: GeoBrepTrimSpec }
+  | { readonly ok: false; readonly error: SolidKernelError }
+
+/** 按曲线修剪参数解析结果。 */
+export type GeoBrepTrimCurvesParseResult =
+  | { readonly ok: true; readonly spec: GeoBrepTrimCurvesSpec }
+  | { readonly ok: false; readonly error: SolidKernelError }
+
+/** 曲面重建链参数解析结果。 */
+export type GeoBrepChainParseResult =
+  | { readonly ok: true; readonly spec: GeoBrepChainSpec }
   | { readonly ok: false; readonly error: SolidKernelError }
 
 /** 三维点/向量：恰好 3 个有限数。 */
@@ -369,4 +395,235 @@ export function parseGeoBrepTrim(value: unknown): GeoBrepTrimParseResult {
       plane: { origin: origin.value, normal: normal.value, keepSide: keepSide.value },
     },
   }
+}
+
+/** 按闭合曲线修剪的保留侧：只接受契约里的 inside/outside。 */
+function parseTrimCurveKeep(value: unknown): Parsed<GeoTrimCurveKeep> {
+  if (value === 'inside' || value === 'outside') return { ok: true, value }
+  return invalid(
+    `keep 必须是 'inside' 或 'outside'（当前 ${String(value)}）`,
+    'keep',
+  )
+}
+
+/**
+ * 闭合修剪边界：一个闭合多边形点列，≥3 点、不重复首点、坐标有限。
+ *
+ * 首尾重合的输入（调用方把闭合点写了两遍）按同一口径去掉末点，而不是报错：
+ * 文档层 `closedCurvePoints` 的约定就是"不重复首点"，HTTP 调用方多写一个
+ * 首点不影响几何。去重后不足 3 点仍是参数错误。
+ */
+function parseTrimCurveCutter(value: unknown, field: string): Parsed<GeoTrimCurveCutter> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return invalid(`${field} 必须是 {points:[...]} 对象`, field)
+  }
+  const record = value as Record<string, unknown>
+  const raw = record.points
+  if (!Array.isArray(raw)) {
+    return invalid(`${field}.points 必须是点数组`, `${field}.points`)
+  }
+  const points: Vec3[] = []
+  for (let index = 0; index < raw.length; index += 1) {
+    const point = parseVec3(raw[index], `${field}.points[${index}]`)
+    if (!point.ok) return point
+    points.push(point.value)
+  }
+  const first = points[0]
+  const last = points[points.length - 1]
+  if (
+    first !== undefined &&
+    last !== undefined &&
+    first[0] === last[0] &&
+    first[1] === last[1] &&
+    first[2] === last[2] &&
+    points.length > 3
+  ) {
+    points.pop()
+  }
+  if (points.length < 3) {
+    return invalid(
+      `${field}.points 至少需要 3 个不重复的点（当前 ${points.length} 个）`,
+      `${field}.points`,
+    )
+  }
+  return { ok: true, value: { points } }
+}
+
+/** 修剪边界数组：≥1 条；逐条按 {@link parseTrimCurveCutter} 校验。 */
+function parseTrimCurveCutters(value: unknown): Parsed<readonly GeoTrimCurveCutter[]> {
+  if (!Array.isArray(value)) {
+    return invalid('cutters 必须是闭合边界数组', 'cutters')
+  }
+  if (value.length === 0) {
+    return invalid('按曲线修剪至少需要 1 条闭合边界', 'cutters')
+  }
+  const cutters: GeoTrimCurveCutter[] = []
+  for (let index = 0; index < value.length; index += 1) {
+    const parsed = parseTrimCurveCutter(value[index], `cutters[${index}]`)
+    if (!parsed.ok) return parsed
+    cutters.push(parsed.value)
+  }
+  return { ok: true, value: cutters }
+}
+
+/**
+ * 解析按闭合曲线修剪参数（`{surfaceId, cutters, keep}`）。
+ *
+ * 只校验结构（点列/保留侧）；边界是否共面、是否真的与曲面相交由 worker 拿到
+ * B-Rep 后判断——前者是几何可行性，失败时是 422 而不是 400。
+ */
+export function parseGeoBrepTrimCurves(value: unknown): GeoBrepTrimCurvesParseResult {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return fail(
+      solidError(
+        'solid-invalid-parameter',
+        '按曲线修剪参数必须是对象且带 surfaceId / cutters / keep',
+        'spec',
+      ),
+    )
+  }
+  const record = value as Record<string, unknown>
+  const surfaceId = parseId(record.surfaceId, 'surfaceId')
+  if (!surfaceId.ok) return fail(surfaceId.error)
+  const cutters = parseTrimCurveCutters(record.cutters)
+  if (!cutters.ok) return fail(cutters.error)
+  const keep = parseTrimCurveKeep(record.keep)
+  if (!keep.ok) return fail(keep.error)
+  return {
+    ok: true,
+    spec: { surfaceId: surfaceId.value, cutters: cutters.value, keep: keep.value },
+  }
+}
+
+/**
+ * 解析曲面重建链（`{steps}`）。
+ *
+ * 除了逐步结构，还在纯函数里**模拟一遍栈**：`surface` 压栈、`trim` 弹 1 压 1、
+ * `sew` 弹 `sourceCount` 压 1。这样"sew 之前没建够面""trim 没有来源"之类
+ * 注定重放失败的链在 HTTP 400 就被拒掉，而不是 spawn wasm 之后才报内核错误。
+ * 链尾必须是 trim/sew（只有基础曲面的对象请走 `/api/geo/surface`）。
+ */
+export function parseGeoBrepChain(value: unknown): GeoBrepChainParseResult {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return fail(solidError('solid-invalid-parameter', '重建链参数必须是对象且带 steps', 'spec'))
+  }
+  const record = value as Record<string, unknown>
+  const raw = record.steps
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return fail(
+      solidError('solid-invalid-parameter', 'steps 必须是非空数组', 'steps'),
+    )
+  }
+  const steps: GeoBrepChainStep[] = []
+  let depth = 0
+  let lastKind: string | undefined
+  for (let index = 0; index < raw.length; index += 1) {
+    const stepRaw = raw[index]
+    if (stepRaw === null || typeof stepRaw !== 'object' || Array.isArray(stepRaw)) {
+      return fail(
+        solidError('solid-invalid-parameter', `steps[${index}] 必须是对象`, `steps[${index}]`),
+      )
+    }
+    const step = stepRaw as Record<string, unknown>
+    const type = step.type
+    if (type === 'surface') {
+      const parsed = parseGeoSurfaceSpec(step.spec)
+      if (!parsed.ok) {
+        return fail(
+          solidError(
+            parsed.error.code,
+            `steps[${index}].spec：${parsed.error.message}`,
+            parsed.error.field === undefined
+              ? `steps[${index}].spec`
+              : `steps[${index}].${parsed.error.field}`,
+          ),
+        )
+      }
+      steps.push({ type: 'surface', spec: parsed.spec })
+      depth += 1
+      lastKind = type
+      continue
+    }
+    if (type === 'trim') {
+      const cutters = parseTrimCurveCutters(step.cutters)
+      if (!cutters.ok) {
+        if (cutters.error.field === undefined) return fail(cutters.error)
+        return fail({
+          ...cutters.error,
+          field: `steps[${index}].${cutters.error.field}`,
+        })
+      }
+      const keep = parseTrimCurveKeep(step.keep)
+      if (!keep.ok) {
+        return fail({ ...keep.error, field: `steps[${index}].keep` })
+      }
+      if (depth < 1) {
+        return fail(
+          solidError(
+            'solid-invalid-parameter',
+            `steps[${index}] 是 trim，但链上还没有可修剪的曲面`,
+            `steps[${index}].type`,
+          ),
+        )
+      }
+      steps.push({ type: 'trim', keep: keep.value, cutters: cutters.value })
+      lastKind = type
+      continue
+    }
+    if (type === 'sew') {
+      const sourceCount = step.sourceCount
+      if (
+        typeof sourceCount !== 'number' ||
+        !Number.isInteger(sourceCount) ||
+        sourceCount < 2
+      ) {
+        return fail(
+          solidError(
+            'solid-invalid-parameter',
+            `steps[${index}].sourceCount 必须是 ≥2 的整数（当前 ${String(sourceCount)}）`,
+            `steps[${index}].sourceCount`,
+          ),
+        )
+      }
+      if (depth < sourceCount) {
+        return fail(
+          solidError(
+            'solid-invalid-parameter',
+            `steps[${index}] 要缝合 ${sourceCount} 个曲面，但链上只有 ${depth} 个`,
+            `steps[${index}].sourceCount`,
+          ),
+        )
+      }
+      steps.push({ type: 'sew', sourceCount })
+      depth = depth - sourceCount + 1
+      lastKind = type
+      continue
+    }
+    return fail(
+      solidError(
+        'solid-invalid-parameter',
+        `steps[${index}].type 必须是 surface / trim / sew（当前 ${String(type)}）`,
+        `steps[${index}].type`,
+      ),
+    )
+  }
+  if (depth !== 1) {
+    return fail(
+      solidError(
+        'solid-invalid-parameter',
+        `重建链必须只留下 1 个结果（当前 ${depth} 个）；多余的 surface 步骤请合并到对应 sew 步骤`,
+        'steps',
+      ),
+    )
+  }
+  if (lastKind !== 'trim' && lastKind !== 'sew') {
+    return fail(
+      solidError(
+        'solid-invalid-parameter',
+        '重建链必须以 trim 或 sew 结尾；只有基础曲面的对象请用 /api/geo/surface',
+        'steps',
+      ),
+    )
+  }
+  return { ok: true, spec: { steps } }
 }

@@ -1,4 +1,4 @@
-演示服务 PID=4024451（端口 5291，数据 /tmp/p235-arch-data）
+演示服务 PID=4041182（端口 5291，数据 /tmp/p235-arch-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5291
 PASS 演示服务就绪（arch-scheme）
 PASS bio-ui dist 含 P235 dock 模块
@@ -109,6 +109,6 @@ PASS 0 原生 dialog
 断言：81/81 通过
 
 # P235 验收日志（底部双标签 dock：命令 / AI）
-- 时间：2026-11-29T17:18:52.855Z
+- 时间：2026-11-29T17:55:05.928Z
 - 端口：5291（BIO_PROFILE=arch-scheme，假模型）
 - 结论：PASS（81/81，失败 0）

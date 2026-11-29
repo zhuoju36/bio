@@ -34,6 +34,8 @@ export const GEO_BREP_ENDPOINTS = Object.freeze({
   dispose: '/api/solid/brep/dispose',
   sew: '/api/solid/brep/sew',
   trim: '/api/solid/brep/trim',
+  trimCurves: '/api/solid/brep/trim-curves',
+  chain: '/api/solid/brep/chain',
 })
 
 /** 六种实体 B-rep 编辑（内核 `GeoBrepOp['kind']`；`apply` 只接受这些）。 */
@@ -71,6 +73,15 @@ export const BREP_KIND_LABELS = Object.freeze({
 
 /** 修剪保留侧（与内核 `GeoTrimKeepSide` 一致）。 */
 export const BREP_KEEP_SIDES = Object.freeze(['positive', 'negative'])
+
+/** 按闭合曲线修剪的保留侧（与内核 `GeoTrimCurveKeep` 一致）。 */
+export const BREP_TRIM_CURVE_KEEPS = Object.freeze(['inside', 'outside'])
+
+/** 按闭合曲线修剪的保留侧中文名（对话框/通知共用一份）。 */
+export const BREP_TRIM_CURVE_KEEP_LABELS = Object.freeze({
+  inside: '保留边界内部',
+  outside: '保留边界外部',
+})
 
 /** 显示模式：只看结果 / 源+结果 / 只看源。 */
 export const BREP_DISPLAY_MODES = Object.freeze(['result', 'both', 'source'])
@@ -304,6 +315,123 @@ export function validateTrimPlane(value) {
 /**
  * 非 2xx / `{ok:false}` → 带原文的失败（与 surface/mesh 会话同一族错误口径）。
  */
+/**
+ * 校验按闭合曲线修剪的边界：≥1 条、每条是 ≥3 个有限坐标的点列。
+ *
+ * 只拦"注定 400"的形态；边界是否共面/是否与曲面相交由内核判（422）。
+ */
+export function validateTrimCutters(value) {
+  if (!Array.isArray(value) || value.length === 0) {
+    return fail('按曲线修剪至少需要 1 条闭合边界。', 'brep-invalid-parameter', {
+      field: 'cutters',
+    })
+  }
+  const cutters = []
+  for (let index = 0; index < value.length; index += 1) {
+    const cutter = value[index]
+    const points = isRecord(cutter) ? cutter.points : undefined
+    if (!Array.isArray(points) || points.length < 3) {
+      return fail(
+        `cutters[${index}].points 至少需要 3 个点。`,
+        'brep-invalid-parameter',
+        { field: `cutters[${index}].points` },
+      )
+    }
+    const normalized = []
+    for (let pointIndex = 0; pointIndex < points.length; pointIndex += 1) {
+      const point = points[pointIndex]
+      if (
+        !Array.isArray(point) ||
+        point.length !== 3 ||
+        !point.every((item) => typeof item === 'number' && Number.isFinite(item))
+      ) {
+        return fail(
+          `cutters[${index}].points[${pointIndex}] 必须是 [x,y,z] 三个有限数。`,
+          'brep-invalid-parameter',
+          { field: `cutters[${index}].points[${pointIndex}]` },
+        )
+      }
+      normalized.push([point[0], point[1], point[2]])
+    }
+    cutters.push({ points: normalized })
+  }
+  return { ok: true, cutters }
+}
+
+/** 按曲线修剪的保留侧：契约枚举。 */
+export function validateTrimCurveKeep(value) {
+  if (!BREP_TRIM_CURVE_KEEPS.includes(value)) {
+    return fail(
+      `keep 必须是 ${BREP_TRIM_CURVE_KEEPS.join(' / ')}（当前 ${String(value)}）。`,
+      'brep-invalid-parameter',
+      { field: 'keep' },
+    )
+  }
+  return { ok: true, keep: value }
+}
+
+/**
+ * 校验重建链：非空、每步 type 合法；surface 步的 spec 若是对象就原样透传，
+ * 结构合法性由内核解析器判（HTTP 400 与 worker 同一口径）。
+ */
+export function validateChainSteps(value) {
+  if (!Array.isArray(value) || value.length === 0) {
+    return fail('重建链 steps 必须是非空数组。', 'brep-invalid-parameter', { field: 'steps' })
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    const step = value[index]
+    if (!isRecord(step)) {
+      return fail(`steps[${index}] 必须是对象。`, 'brep-invalid-parameter', {
+        field: `steps[${index}]`,
+      })
+    }
+    if (step.type === 'surface') {
+      if (!isRecord(step.spec)) {
+        return fail(`steps[${index}].spec 必须是曲面 spec 对象。`, 'brep-invalid-parameter', {
+          field: `steps[${index}].spec`,
+        })
+      }
+      continue
+    }
+    if (step.type === 'trim') {
+      const cutters = validateTrimCutters(step.cutters)
+      if (!cutters.ok) return cutters
+      const keep = validateTrimCurveKeep(step.keep)
+      if (!keep.ok) return keep
+      continue
+    }
+    if (step.type === 'sew') {
+      if (
+        typeof step.sourceCount !== 'number' ||
+        !Number.isInteger(step.sourceCount) ||
+        step.sourceCount < 2
+      ) {
+        return fail(
+          `steps[${index}].sourceCount 必须是 ≥2 的整数。`,
+          'brep-invalid-parameter',
+          { field: `steps[${index}].sourceCount` },
+        )
+      }
+      continue
+    }
+    return fail(
+      `steps[${index}].type 必须是 surface / trim / sew。`,
+      'brep-invalid-parameter',
+      { field: `steps[${index}].type` },
+    )
+  }
+  const last = value[value.length - 1]
+  const lastType = isRecord(last) ? last.type : undefined
+  if (lastType !== 'trim' && lastType !== 'sew') {
+    return fail(
+      '重建链必须以 trim 或 sew 结尾；只有基础曲面的对象请直接建曲面。',
+      'brep-invalid-parameter',
+      { field: 'steps' },
+    )
+  }
+  return { ok: true, steps: value }
+}
+
 function failureFromResponse(status, body) {
   const error = isRecord(body) && isRecord(body.error) ? body.error : {}
   const code =
@@ -807,6 +935,94 @@ export function createGeoBrepSession(options = {}) {
   }
 
   /**
+   * 按闭合边界修剪一个内核曲面：`POST /trim-curves` → 登记结果。
+   *
+   * @param {string} surfaceId 内核 `surface-N`
+   * @param {Array<{points:number[][]}>} cutters 闭合边界（每条 ≥3 点）
+   * @param {'inside'|'outside'} keep
+   */
+  function trimByCurves(surfaceId, cutters, keep) {
+    return queue(async () => {
+      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (typeof surfaceId !== 'string' || surfaceId === '') {
+        return rejectLocal(
+          fail('按曲线修剪需要非空的 surfaceId（surface-N）。', 'brep-invalid-parameter', {
+            field: 'surfaceId',
+          }),
+        )
+      }
+      const normalizedCutters = validateTrimCutters(cutters)
+      if (!normalizedCutters.ok) return rejectLocal(normalizedCutters)
+      const normalizedKeep = validateTrimCurveKeep(keep)
+      if (!normalizedKeep.ok) return rejectLocal(normalizedKeep)
+      const response = await requestJson(GEO_BREP_ENDPOINTS.trimCurves, {
+        surfaceId,
+        cutters: normalizedCutters.cutters,
+        keep: normalizedKeep.keep,
+      })
+      if (!response.ok) return rejectLocal(response)
+      const result = normalizeBrepResult(response.payload.result)
+      if (result === null) return invalidResult()
+      // 按曲线修剪复用小内核 kind 'trim'（与按平面修剪同一结果族）。
+      if (result.kind !== 'trim') {
+        return rejectLocal(
+          fail(
+            `按曲线修剪接口返回了 ${result.kind} 结果（期望 trim），已忽略。`,
+            'brep-invalid-response',
+          ),
+        )
+      }
+      const record = registerResult(result, { sourceSurfaceIds: [surfaceId] })
+      return { ok: true, brepId: result.brepId, result, record: publicRecord(record) }
+    })
+  }
+
+  /**
+   * 重放曲面重建链：`POST /chain` → 一个最终 brep 结果（display/area 来源）。
+   *
+   * @param {Array<object>} steps 内核 `GeoBrepChainStep`（surface/trim/sew）
+   */
+  function buildChain(steps) {
+    return queue(async () => {
+      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      const normalized = validateChainSteps(steps)
+      if (!normalized.ok) return rejectLocal(normalized)
+      const response = await requestJson(GEO_BREP_ENDPOINTS.chain, {
+        steps: normalized.steps,
+      })
+      if (!response.ok) return rejectLocal(response)
+      const result = normalizeBrepResult(response.payload.result)
+      if (result === null) return invalidResult()
+      const record = registerResult(result)
+      return { ok: true, brepId: result.brepId, result, record: publicRecord(record) }
+    })
+  }
+
+  /**
+   * 预览一条重建链：`POST /chain` 成功即释放结果并返回 `{ok,result}`。
+   *
+   * 用于"写文档之前先确认内核做得出来"（S3 的按曲线修剪/连接）：预览**不登记**
+   * 到结果列表、不改显示状态，失败时调用方零写入。释放失败只记 lastError，
+   * 不影响预览结论（内核资源最多泄漏到 worker 重启）。
+   */
+  function previewChain(steps) {
+    return queue(async () => {
+      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      const normalized = validateChainSteps(steps)
+      if (!normalized.ok) return rejectLocal(normalized)
+      const response = await requestJson(GEO_BREP_ENDPOINTS.chain, {
+        steps: normalized.steps,
+      })
+      if (!response.ok) return rejectLocal(response)
+      const result = normalizeBrepResult(response.payload.result)
+      if (result === null) return invalidResult()
+      const disposed = await requestJson(GEO_BREP_ENDPOINTS.dispose, { brepId: result.brepId })
+      if (!disposed.ok) setLastError(disposed.message)
+      return { ok: true, result }
+    })
+  }
+
+  /**
    * 取结果网格（`faceOfTriangle` / `edges` 用于面选择与显示）。
    *
    * 成功一次就缓存：同一结果的视口重绘/面板查询不再发请求。失败的网格
@@ -970,6 +1186,9 @@ export function createGeoBrepSession(options = {}) {
     adopt,
     sew,
     trim,
+    trimByCurves,
+    buildChain,
+    previewChain,
     tessellate,
     dispose,
     clearAll,

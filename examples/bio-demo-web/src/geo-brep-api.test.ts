@@ -17,6 +17,9 @@
  *  - M3 收尾的曲面缝合/修剪：`/sew`、`/trim` 走 `parseGeoBrepSew` / `parseGeoBrepTrim`
  *    （worker 的同一套解析器），坏参数 400 且不进内核；内核错误仍由 `httpStatusOf`
  *    映射成 404 / 422 / 503；`tolerance` 缺省时不传第二个实参。
+ *  - S3 的按闭合边界修剪 / 重建链：`/trim-curves`、`/chain` 走
+ *    `parseGeoBrepTrimCurves` / `parseGeoBrepChain`；链的"重放不可能成立"
+ *    （trim 没有来源、sew 不够面、链尾不是 trim/sew）在 HTTP 400 就被拒掉。
  *
  * 这里用实现 `GeoBrepKernel` 的假内核，**不加载 wasm**；真机数字在
  * `solid-brep-kernel.integration.test.ts`、`solid-surface-edit-kernel.integration.test.ts`
@@ -27,9 +30,12 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
 import type {
+  GeoBrepChainStep,
   GeoBrepKernel,
   GeoBrepOp,
   GeoBrepResult,
+  GeoTrimCurveCutter,
+  GeoTrimCurveKeep,
   GeoTrimPlane,
   MeshData,
   SolidBBox,
@@ -102,6 +108,12 @@ class FakeGeoBrepKernel implements GeoBrepKernel {
   /** 缝合调用：`tolerance` 缺失时记 undefined，用来锁"缺省不传第二个实参"。 */
   readonly sewn: { surfaceIds: readonly string[]; tolerance: number | undefined }[] = []
   readonly trimmed: { surfaceId: string; plane: GeoTrimPlane }[] = []
+  readonly trimmedByCurves: {
+    surfaceId: string
+    cutters: readonly GeoTrimCurveCutter[]
+    keep: GeoTrimCurveKeep
+  }[] = []
+  readonly chains: (readonly GeoBrepChainStep[])[] = []
   readonly tessellations: { brepId: string; options: TessellationOptions | undefined }[] = []
   readonly disposed: string[] = []
   /** true = 模拟"已经 dispose 过"（内核回 false）。 */
@@ -144,6 +156,38 @@ class FakeGeoBrepKernel implements GeoBrepKernel {
       area: 8,
       bounds: FAKE_BOUNDS,
       faceCount: 1,
+      valid: true,
+    }
+  }
+
+  async trimGeoSurfaceByCurves(
+    surfaceId: string,
+    cutters: readonly GeoTrimCurveCutter[],
+    keep: GeoTrimCurveKeep,
+  ): Promise<GeoBrepResult> {
+    this.#guard()
+    this.trimmedByCurves.push({ surfaceId, cutters, keep })
+    return {
+      brepId: `brep-trim-curves-${this.trimmedByCurves.length}`,
+      kind: 'trim',
+      area: Math.PI,
+      bounds: FAKE_BOUNDS,
+      faceCount: 1,
+      valid: true,
+    }
+  }
+
+  async buildGeoSurfaceChain(steps: readonly GeoBrepChainStep[]): Promise<GeoBrepResult> {
+    this.#guard()
+    this.chains.push(steps)
+    const last = steps[steps.length - 1]
+    const kind = last !== undefined && last.type === 'sew' ? 'sew' : 'trim'
+    return {
+      brepId: `brep-chain-${this.chains.length}`,
+      kind,
+      area: kind === 'sew' ? 16 : 8,
+      bounds: FAKE_BOUNDS,
+      faceCount: kind === 'sew' ? 2 : 1,
       valid: true,
     }
   }
@@ -608,5 +652,143 @@ describe('B-rep 路由判定', () => {
     assert.equal(dispatched.status, 404)
     assert.equal(errorOf(dispatched).code, 'geo-brep-unknown-route')
     assert.doesNotThrow(() => JSON.stringify(dispatched.body))
+  })
+})
+
+describe('按闭合边界修剪 / 重建链（S3）', () => {
+  const TRIANGLE = [
+    [0, 0, 0],
+    [1, 0, 0],
+    [1, 1, 0],
+  ]
+
+  test('trim-curves：cutters/keep 原样进内核并回 200', async () => {
+    const { kernel, service } = makeService()
+    const response = await service.trimCurves({
+      surfaceId: 'surface-7',
+      cutters: [{ points: TRIANGLE, objectId: 'cv-1' }],
+      keep: 'inside',
+    })
+    assert.equal(response.status, 200)
+    const result = resultOf(response)
+    assert.equal(result.brepId, 'brep-trim-curves-1')
+    assert.equal(result.kind, 'trim')
+    assert.equal(result.faceCount, 1)
+    assert.equal(result.valid, true)
+    assert.deepEqual(kernel.trimmedByCurves, [
+      { surfaceId: 'surface-7', cutters: [{ points: TRIANGLE }], keep: 'inside' },
+    ])
+  })
+
+  test('trim-curves 参数错误 → 400，不进内核', async () => {
+    const { kernel, service } = makeService()
+    const cases: { body: unknown; field: string }[] = [
+      { body: {}, field: 'surfaceId' },
+      { body: { surfaceId: 'surface-1' }, field: 'cutters' },
+      { body: { surfaceId: 'surface-1', cutters: [] }, field: 'cutters' },
+      { body: { surfaceId: 'surface-1', cutters: [{ points: TRIANGLE }] }, field: 'keep' },
+      {
+        body: { surfaceId: 'surface-1', cutters: [{ points: TRIANGLE }], keep: 'positive' },
+        field: 'keep',
+      },
+    ]
+    for (const entry of cases) {
+      const response = await service.trimCurves(entry.body)
+      assert.equal(response.status, 400)
+      const error = errorOf(response)
+      assert.equal(error.code, 'solid-invalid-parameter')
+      assert.equal(error.field, entry.field)
+    }
+    assert.equal(kernel.trimmedByCurves.length, 0)
+  })
+
+  test('chain：steps 原样进内核，kind 由最后一步决定', async () => {
+    const { kernel, service } = makeService()
+    const spec = { kind: 'planar' as const, points: TRIANGLE as [number, number, number][] }
+    const steps: GeoBrepChainStep[] = [
+      { type: 'surface', spec },
+      { type: 'surface', spec },
+      { type: 'sew', sourceCount: 2 },
+    ]
+    const response = await service.chain({ steps })
+    assert.equal(response.status, 200)
+    const result = resultOf(response)
+    assert.equal(result.brepId, 'brep-chain-1')
+    assert.equal(result.kind, 'sew')
+    assert.deepEqual(kernel.chains, [steps])
+  })
+
+  test('chain 参数错误 → 400，不进内核', async () => {
+    const { kernel, service } = makeService()
+    const spec = { kind: 'planar' as const, points: TRIANGLE as [number, number, number][] }
+    const cases: { body: unknown; field: string }[] = [
+      { body: null, field: 'body' },
+      { body: { steps: [] }, field: 'steps' },
+      // trim 没有来源：重放不可能成立。
+      {
+        body: { steps: [{ type: 'trim', keep: 'inside', cutters: [{ points: TRIANGLE }] }] },
+        field: 'steps[0].type',
+      },
+      // sew 的面数超过链上已有曲面。
+      {
+        body: { steps: [{ type: 'surface', spec }, { type: 'sew', sourceCount: 2 }] },
+        field: 'steps[1].sourceCount',
+      },
+      // 链尾不是 trim/sew：应该走 /api/geo/surface。
+      {
+        body: { steps: [{ type: 'surface', spec }, { type: 'surface', spec }] },
+        field: 'steps',
+      },
+      // 基础面 spec 非法：错误字段带 steps[i] 前缀。
+      {
+        body: { steps: [{ type: 'surface', spec: { kind: 'planar', points: TRIANGLE.slice(0, 2) } }] },
+        field: 'steps[0].spec.points',
+      },
+    ]
+    for (const entry of cases) {
+      const response = await service.chain(entry.body)
+      assert.equal(response.status, 400)
+      const error = errorOf(response)
+      assert.equal(error.code, 'solid-invalid-parameter')
+      assert.equal(error.field, entry.field)
+    }
+    assert.equal(kernel.chains.length, 0)
+  })
+
+  test('trim-curves / chain 的内核错误按 httpStatusOf 映射 404 / 422 / 503', async () => {
+    const { kernel, service } = makeService()
+    const cases: { failure: SolidKernelError; status: number }[] = [
+      {
+        failure: { code: 'solid-body-not-found', message: 'surface 不存在或已 dispose：surface-9' },
+        status: 404,
+      },
+      {
+        failure: { code: 'solid-operation-failed', message: '修剪边界不共面' },
+        status: 422,
+      },
+      {
+        failure: { code: 'solid-kernel-unavailable', message: 'OCCT wasm 未安装' },
+        status: 503,
+      },
+    ]
+    for (const entry of cases) {
+      kernel.failure = entry.failure
+      const trimmed = await service.trimCurves({
+        surfaceId: 'surface-1',
+        cutters: [{ points: TRIANGLE }],
+        keep: 'inside',
+      })
+      assert.equal(trimmed.status, entry.status)
+      assert.equal(errorOf(trimmed).code, entry.failure.code)
+      const chained = await service.chain({
+        steps: [{ type: 'surface', spec: { kind: 'planar', points: TRIANGLE } }, {
+          type: 'trim',
+          keep: 'inside',
+          cutters: [{ points: TRIANGLE }],
+        }],
+      })
+      assert.equal(chained.status, entry.status)
+      assert.equal(errorOf(chained).code, entry.failure.code)
+    }
   })
 })

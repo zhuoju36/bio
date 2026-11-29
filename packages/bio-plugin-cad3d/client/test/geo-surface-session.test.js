@@ -14,7 +14,9 @@ import { test } from 'node:test'
 
 import {
   createGeoSurfaceSession,
+  GEO_SURFACE_CHAIN_ENDPOINTS,
   GEO_SURFACE_ENDPOINTS,
+  surfaceChainSteps,
 } from '../geo-surface-session.js'
 
 const POINTS = [
@@ -506,4 +508,128 @@ test('ensure：上次失败后显式 ensure 会重试并恢复', async () => {
   assert.equal(retried.ok, true)
   assert.equal(retried.surfaceId, 'surface-1')
   assert.equal(harness.calls.length, 3)
+})
+
+const CIRCLE = {
+  kind: 'circle',
+  id: 'cv-1',
+  center: [2, 2, 0],
+  normal: [0, 0, 1],
+  radius: 1,
+}
+
+const TRIMMED = {
+  kind: 'trimmed-surface',
+  id: 'sf-trim',
+  source: 'sf-1',
+  cutters: ['cv-1'],
+  keep: 'inside',
+}
+
+/** 历史面的 mock：spec 给 steps，chain/tessellate/dispose 走 brep 命名空间。 */
+function makeHistoryHarness() {
+  let chainCounter = 0
+  return makeHarness(makeDocument([EXTRUDE, CIRCLE, TRIMMED]), {
+    [GEO_SURFACE_ENDPOINTS.spec]: ({ path }) => {
+      const objectId = new URL(`http://local${path}`).searchParams.get('objectId')
+      if (objectId !== TRIMMED.id) return response(404, { ok: false, error: { code: 'geo-not-found', message: objectId } })
+      return response(200, {
+        ok: true,
+        objectId,
+        steps: [
+          { type: 'surface', spec: { kind: 'extrude', profile: [[0, 0, 0], [4, 0, 0], [4, 2, 0], [0, 2, 0]], vector: [0, 0, 2] } },
+          { type: 'trim', keep: 'inside', cutters: [{ objectId: 'cv-1', points: [[1, 1, 0], [3, 1, 0], [3, 3, 0], [1, 3, 0]] }] },
+        ],
+        sourceIds: ['sf-1', 'cv-1'],
+      })
+    },
+    [GEO_SURFACE_CHAIN_ENDPOINTS.chain]: ({ body }) => {
+      chainCounter += 1
+      assert.deepEqual(body.steps[1], {
+        type: 'trim',
+        keep: 'inside',
+        cutters: [{ points: [[1, 1, 0], [3, 1, 0], [3, 3, 0], [1, 3, 0]] }],
+      })
+      return response(200, {
+        ok: true,
+        result: {
+          brepId: `brep-${chainCounter}`,
+          kind: 'trim',
+          area: 3.1365,
+          bounds: { min: [1, 1, 0], max: [3, 3, 2] },
+          faceCount: 1,
+          valid: true,
+        },
+      })
+    },
+    [GEO_SURFACE_CHAIN_ENDPOINTS.tessellate]: () =>
+      response(200, { ok: true, mesh: MESH, faceCount: 1 }),
+    [GEO_SURFACE_CHAIN_ENDPOINTS.dispose]: () =>
+      response(200, { ok: true, disposed: true }),
+  })
+}
+
+test('历史面（trimmed）：量 steps → POST /api/solid/brep/chain → brep tessellate，不建 surface', async () => {
+  const harness = makeHistoryHarness()
+  const result = await harness.session.sync(harness.getDocument())
+  assert.equal(result.ok, true)
+  assert.equal(harness.calls.some((call) => call.path === GEO_SURFACE_ENDPOINTS.create), false)
+  assert.equal(harness.calls.some((call) => call.path === GEO_SURFACE_ENDPOINTS.tessellate), false)
+  const state = harness.session.state().find((entry) => entry.objectId === TRIMMED.id)
+  assert.ok(state !== undefined)
+  assert.equal(state.kernelKind, 'brep')
+  assert.equal(state.brepId, 'brep-1')
+  assert.equal(state.surfaceId, null)
+  assert.equal(state.area, 3.1365)
+  assert.equal(state.faceCount, 1)
+  assert.equal(state.error, null)
+  assert.notEqual(harness.session.get(TRIMMED.id).mesh, null)
+})
+
+test('历史面定义变化：释放旧 brep 后重放新链；ensure 返回 brepId', async () => {
+  const harness = makeHistoryHarness()
+  await harness.session.sync(harness.getDocument())
+  assert.equal(harness.session.getInfo(TRIMMED.id).brepId, 'brep-1')
+
+  const next = makeDocument([EXTRUDE, { ...CIRCLE, radius: 1.5 }, TRIMMED])
+  harness.setDocument(next)
+  harness.setDocumentCalls()
+  await harness.session.sync(next)
+  assert.equal(
+    harness.calls.some(
+      (call) => call.path === GEO_SURFACE_CHAIN_ENDPOINTS.dispose && call.body.brepId === 'brep-1',
+    ),
+    true,
+  )
+  assert.equal(
+    harness.calls.some((call) => call.path === GEO_SURFACE_CHAIN_ENDPOINTS.chain),
+    true,
+  )
+  const ensured = await harness.session.ensure(TRIMMED.id, next)
+  assert.equal(ensured.ok, true)
+  assert.equal(ensured.kernelKind, 'brep')
+  assert.equal(ensured.brepId, 'brep-2')
+})
+
+test('surfaceChainSteps：spec → 一条 surface 步；steps 原样裁剪成内核字段', () => {
+  assert.deepEqual(surfaceChainSteps({ spec: { kind: 'planar', points: [[0, 0, 0], [1, 0, 0], [1, 1, 0]] } }), [
+    { type: 'surface', spec: { kind: 'planar', points: [[0, 0, 0], [1, 0, 0], [1, 1, 0]] } },
+  ])
+  assert.deepEqual(
+    surfaceChainSteps({
+      steps: [
+        { type: 'surface', spec: { kind: 'planar', points: [[0, 0, 0], [1, 0, 0], [1, 1, 0]] } },
+        { type: 'surface', spec: { kind: 'planar', points: [[0, 0, 0], [1, 0, 0], [1, 1, 0]] } },
+        { type: 'sew', sourceCount: 2 },
+      ],
+    }),
+    [
+      { type: 'surface', spec: { kind: 'planar', points: [[0, 0, 0], [1, 0, 0], [1, 1, 0]] } },
+      { type: 'surface', spec: { kind: 'planar', points: [[0, 0, 0], [1, 0, 0], [1, 1, 0]] } },
+      { type: 'sew', sourceCount: 2 },
+    ],
+  )
+  // 结构不认识时返回 null（不猜），由调用方写 error。
+  assert.equal(surfaceChainSteps({ steps: [{ type: 'bogus' }] }), null)
+  assert.equal(surfaceChainSteps({}), null)
 })

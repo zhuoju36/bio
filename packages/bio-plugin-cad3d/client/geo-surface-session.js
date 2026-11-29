@@ -26,6 +26,7 @@ import {
   isSurfaceObject,
   surfaceDefinitionSignature,
 } from './geo-model.js'
+import { GEO_BREP_ENDPOINTS } from './geo-brep-session.js'
 
 /** 曲面内核端点（与 `examples/bio-demo-web/server.ts` 的 P172 路由一致）。 */
 export const GEO_SURFACE_ENDPOINTS = Object.freeze({
@@ -33,6 +34,19 @@ export const GEO_SURFACE_ENDPOINTS = Object.freeze({
   create: '/api/geo/surface',
   tessellate: '/api/geo/surface/tessellate',
   dispose: '/api/geo/surface/dispose',
+})
+
+/**
+ * 修剪/缝合历史面的内核结果走 B-rep 命名空间（`brep-N`）。
+ *
+ * 基础曲面仍是 `surface-N`；`trimmed-surface` / `joined-surface` 的执行面是
+ * 一条重建链，最终只注册一个 `brep-N`（中间形状由内核在单次调用内释放）。
+ * 端点复用 `geo-brep-session` 的常量，避免两处字符串漂移。
+ */
+export const GEO_SURFACE_CHAIN_ENDPOINTS = Object.freeze({
+  chain: GEO_BREP_ENDPOINTS.chain,
+  tessellate: GEO_BREP_ENDPOINTS.tessellate,
+  dispose: GEO_BREP_ENDPOINTS.dispose,
 })
 
 function isRecord(value) {
@@ -103,13 +117,55 @@ function normalizeMesh(value) {
   }
 }
 
+/**
+ * `GET /api/geo/surface-spec` 的响应 → 内核重建链步骤。
+ *
+ * 基础曲面没有 `steps`，等价于一条 `{type:'surface', spec}`；
+ * trimmed/joined 把服务端步骤映射成内核只需要的最小字段（丢弃 objectId /
+ * 曲线链等文档层信息），结构变化时返回 `null` 而不是猜。
+ */
+export function surfaceChainSteps(payload) {
+  if (!isRecord(payload)) return null
+  if (!Array.isArray(payload.steps)) {
+    return isRecord(payload.spec) ? [{ type: 'surface', spec: payload.spec }] : null
+  }
+  const steps = []
+  for (const step of payload.steps) {
+    if (!isRecord(step)) return null
+    if (step.type === 'surface') {
+      if (!isRecord(step.spec)) return null
+      steps.push({ type: 'surface', spec: step.spec })
+      continue
+    }
+    if (step.type === 'trim') {
+      if (!Array.isArray(step.cutters)) return null
+      const cutters = []
+      for (const cutter of step.cutters) {
+        if (!isRecord(cutter) || !Array.isArray(cutter.points)) return null
+        cutters.push({ points: cutter.points })
+      }
+      steps.push({ type: 'trim', keep: step.keep, cutters })
+      continue
+    }
+    if (step.type === 'sew') {
+      steps.push({ type: 'sew', sourceCount: step.sourceCount })
+      continue
+    }
+    return null
+  }
+  return steps
+}
+
 /** 对外可见的状态（不含 mesh，避免调试钩子每帧序列化大数组）。 */
 function publicRecord(record) {
   return {
     objectId: record.objectId,
     kind: record.kind,
     definitionHash: record.definitionHash,
+    kernelKind: record.kernelKind,
+    // 基础曲面是 surfaceId；历史面是 brepId（两者互斥，另一个为 null）。
     surfaceId: record.surfaceId,
+    brepId: record.brepId,
     area: Number.isFinite(record.area) ? record.area : null,
     info: record.info,
     faceCount: Number.isFinite(record.faceCount) ? record.faceCount : null,
@@ -214,19 +270,27 @@ export function createGeoSurfaceSession(options = {}) {
    * 释放一个内核曲面。dispose 是幂等的（不存在回 `disposed:false`），
    * 失败也不该阻塞文档对账——记录已经从客户端消失，最多泄漏到 worker 重启。
    */
-  async function disposeSurface(surfaceId) {
-    if (typeof surfaceId !== 'string' || surfaceId === '') return
-    const result = await requestJson(GEO_SURFACE_ENDPOINTS.dispose, {
-      method: 'POST',
-      payload: { surfaceId },
-    })
+  async function disposeKernelResult(kernelKind, kernelId) {
+    if (typeof kernelId !== 'string' || kernelId === '') return
+    const result = await requestJson(
+      kernelKind === 'brep'
+        ? GEO_SURFACE_CHAIN_ENDPOINTS.dispose
+        : GEO_SURFACE_ENDPOINTS.dispose,
+      {
+        method: 'POST',
+        payload: kernelKind === 'brep' ? { brepId: kernelId } : { surfaceId: kernelId },
+      },
+    )
     if (!result.ok) {
-      console.warn(`[bio-plugin-cad3d] 释放曲面 ${surfaceId} 失败：${result.message}`)
+      console.warn(`[bio-plugin-cad3d] 释放 ${kernelKind} ${kernelId} 失败：${result.message}`)
     }
   }
 
   function resetGeometry(record) {
+    record.kernelKind = null
+    record.kernelId = null
     record.surfaceId = null
+    record.brepId = null
     record.mesh = null
     record.area = undefined
     record.info = null
@@ -236,9 +300,13 @@ export function createGeoSurfaceSession(options = {}) {
   /**
    * 保证一个曲面对象有最新的内核面与网格。
    *
-   * 签名相同直接命中缓存（零请求）；签名不同才 dispose 旧面并走
-   * spec → create → tessellate。每一步失败都把**服务端原文**写进 error 并结束，
-   * 不拿上一版网格冒充当前定义。
+   * 签名相同直接命中缓存（零请求）；签名不同才 dispose 旧面并重建。两条路径：
+   *  - 基础曲面：`spec → POST /api/geo/surface → POST /api/geo/surface/tessellate`；
+   *  - 修剪/缝合历史（trimmed/joined）：服务端给 `steps`，客户端映射成内核重建链
+   *    `POST /api/solid/brep/chain` → `POST /api/solid/brep/tessellate`。最终结果在
+   *    `brep-N`（中间曲面由内核在单次调用内释放）。
+   *
+   * 每一步失败都把**服务端原文**写进 error 并结束，不拿上一版网格冒充当前定义。
    */
   async function ensureSurface(document, object) {
     const signature = surfaceDefinitionSignature(document, object)
@@ -250,7 +318,10 @@ export function createGeoSurfaceSession(options = {}) {
         objectId: object.id,
         kind: object.kind,
         definitionHash: null,
+        kernelKind: null,
+        kernelId: null,
         surfaceId: null,
+        brepId: null,
         mesh: null,
         area: undefined,
         info: null,
@@ -264,11 +335,12 @@ export function createGeoSurfaceSession(options = {}) {
     records.set(object.id, record)
     emit()
 
-    // 定义变了：旧内核面先释放，避免视口叠着两张不同定义的网格。
-    if (typeof record.surfaceId === 'string' && record.surfaceId !== '') {
-      const previous = record.surfaceId
+    // 定义变了：旧内核结果先释放，避免视口叠着两张不同定义的网格。
+    if (typeof record.kernelId === 'string' && record.kernelId !== '') {
+      const previousKind = record.kernelKind
+      const previousId = record.kernelId
       resetGeometry(record)
-      await disposeSurface(previous)
+      await disposeKernelResult(previousKind, previousId)
       if (released) return record
     }
 
@@ -284,54 +356,90 @@ export function createGeoSurfaceSession(options = {}) {
     }
     if (released) return record
 
-    if (!isRecord(spec.payload.spec)) {
-      // trimmed-surface / joined-surface 没有单一 spec，返回 {steps, sourceIds}：
-      // 内核按曲线修剪尚未接线，如实提示而不是伪造网格。
-      const isHistorySurface = Array.isArray(spec.payload.steps)
+    const steps = surfaceChainSteps(spec.payload)
+    if (steps === null) {
       record.loading = false
-      record.error = isHistorySurface
-        ? '该曲面是修剪/缝合历史（trimmed/joined）：内核按曲线修剪尚未接线，暂不能显示网格。'
-        : 'surface-spec 响应缺少 spec，无法建内核面。'
+      record.error = 'surface-spec 响应既没有 spec 也没有可重放的 steps，无法建内核面。'
       record.definitionHash = signature
       emit()
       return record
     }
 
-    const created = await requestJson(GEO_SURFACE_ENDPOINTS.create, {
-      method: 'POST',
-      payload: spec.payload.spec,
-    })
-    if (!created.ok) {
-      record.loading = false
-      record.error = created.message
-      record.definitionHash = signature
-      emit()
-      return record
+    let kernelKind
+    let kernelId
+    if (Array.isArray(spec.payload.steps)) {
+      // 历史面：单次 chain 调用重放整条链，最终只注册一个 brep-N。
+      const chained = await requestJson(GEO_SURFACE_CHAIN_ENDPOINTS.chain, {
+        method: 'POST',
+        payload: { steps },
+      })
+      if (!chained.ok) {
+        record.loading = false
+        record.error = chained.message
+        record.definitionHash = signature
+        emit()
+        return record
+      }
+      const result = isRecord(chained.payload.result) ? chained.payload.result : null
+      if (result === null || typeof result.brepId !== 'string' || result.brepId === '') {
+        record.loading = false
+        record.error = '重建链返回的结果缺少 brepId。'
+        record.definitionHash = signature
+        emit()
+        return record
+      }
+      kernelKind = 'brep'
+      kernelId = result.brepId
+      record.brepId = result.brepId
+      record.info = result
+      if (Number.isFinite(result.area)) record.area = result.area
+      if (Number.isFinite(result.faceCount)) record.faceCount = result.faceCount
+    } else {
+      const created = await requestJson(GEO_SURFACE_ENDPOINTS.create, {
+        method: 'POST',
+        payload: spec.payload.spec,
+      })
+      if (!created.ok) {
+        record.loading = false
+        record.error = created.message
+        record.definitionHash = signature
+        emit()
+        return record
+      }
+      const surface = isRecord(created.payload.surface) ? created.payload.surface : null
+      if (surface === null || typeof surface.surfaceId !== 'string' || surface.surfaceId === '') {
+        record.loading = false
+        record.error = '曲面内核返回的 surface 缺少 surfaceId。'
+        record.definitionHash = signature
+        emit()
+        return record
+      }
+      kernelKind = 'surface'
+      kernelId = surface.surfaceId
+      record.surfaceId = surface.surfaceId
+      record.info = surface
+      if (Number.isFinite(surface.area)) record.area = surface.area
+      if (Number.isFinite(surface.faceCount)) record.faceCount = surface.faceCount
     }
-    const surface = isRecord(created.payload.surface) ? created.payload.surface : null
-    if (surface === null || typeof surface.surfaceId !== 'string' || surface.surfaceId === '') {
-      record.loading = false
-      record.error = '曲面内核返回的 surface 缺少 surfaceId。'
-      record.definitionHash = signature
-      emit()
-      return record
-    }
-    record.surfaceId = surface.surfaceId
-    record.info = surface
-    if (Number.isFinite(surface.area)) record.area = surface.area
-    if (Number.isFinite(surface.faceCount)) record.faceCount = surface.faceCount
+
+    record.kernelKind = kernelKind
+    record.kernelId = kernelId
     if (released) {
-      // 会话已释放（profile 切换/页面卸载）：把刚建的面还回去，不泄漏内核资源。
-      const orphan = record.surfaceId
+      // 会话已释放（profile 切换/页面卸载）：把刚建的结果还回去，不泄漏内核资源。
       resetGeometry(record)
-      await disposeSurface(orphan)
+      await disposeKernelResult(kernelKind, kernelId)
       return record
     }
 
-    const tessellated = await requestJson(GEO_SURFACE_ENDPOINTS.tessellate, {
-      method: 'POST',
-      payload: { surfaceId: record.surfaceId },
-    })
+    const tessellated = await requestJson(
+      kernelKind === 'brep'
+        ? GEO_SURFACE_CHAIN_ENDPOINTS.tessellate
+        : GEO_SURFACE_ENDPOINTS.tessellate,
+      {
+        method: 'POST',
+        payload: kernelKind === 'brep' ? { brepId: kernelId } : { surfaceId: kernelId },
+      },
+    )
     if (!tessellated.ok) {
       // 面积已经拿到：保留 info/area（面板能显示），只是没有网格可画。
       record.loading = false
@@ -375,8 +483,8 @@ export function createGeoSurfaceSession(options = {}) {
       if (targetIds.has(objectId)) continue
       records.delete(objectId)
       emit()
-      if (typeof record.surfaceId === 'string' && record.surfaceId !== '') {
-        await disposeSurface(record.surfaceId)
+      if (typeof record.kernelId === 'string' && record.kernelId !== '') {
+        await disposeKernelResult(record.kernelKind, record.kernelId)
       }
     }
 
@@ -457,7 +565,7 @@ export function createGeoSurfaceSession(options = {}) {
       if (record.error !== null) {
         return { ok: false, code: 'surface-ensure-failed', message: record.error }
       }
-      if (typeof record.surfaceId !== 'string' || record.surfaceId === '') {
+      if (typeof record.kernelId !== 'string' || record.kernelId === '') {
         return {
           ok: false,
           code: 'surface-ensure-failed',
@@ -467,7 +575,11 @@ export function createGeoSurfaceSession(options = {}) {
       return {
         ok: true,
         objectId,
-        surfaceId: record.surfaceId,
+        kernelKind: record.kernelKind,
+        kernelId: record.kernelId,
+        // 基础曲面沿用 surfaceId（旧调用方/测试），历史面额外给 brepId。
+        surfaceId: record.kernelKind === 'surface' ? record.kernelId : null,
+        brepId: record.kernelKind === 'brep' ? record.kernelId : null,
         area: Number.isFinite(record.area) ? record.area : null,
         faceCount: Number.isFinite(record.faceCount) ? record.faceCount : null,
         hasMesh: record.mesh !== null,
@@ -480,14 +592,43 @@ export function createGeoSurfaceSession(options = {}) {
     return task
   }
 
+  /**
+   * 读取一个曲面对象的**重建链步骤**（不建内核对象；命令预览用）。
+   *
+   * 基础曲面返回单步 `[{type:'surface',spec}]`；trimmed/joined 返回服务端
+   * `steps` 映射后的内核步骤。命令层在写文档之前用它 + 新的 trim/sew 步骤拼出
+   * "如果写入会发生什么"，交给内核预览（失败零写入）。
+   */
+  function chainSteps(objectId) {
+    return (async () => {
+      if (released) {
+        return { ok: false, code: 'surface-released', message: '曲面内核会话已释放。' }
+      }
+      if (typeof objectId !== 'string' || objectId === '') {
+        return { ok: false, code: 'surface-invalid-parameter', message: '需要曲面对象 id（sf-N）。' }
+      }
+      const spec = await requestJson(specPath(objectId), { method: 'GET' })
+      if (!spec.ok) return spec
+      const steps = surfaceChainSteps(spec.payload)
+      if (steps === null) {
+        return {
+          ok: false,
+          code: 'surface-invalid-response',
+          message: `曲面 ${objectId} 的 surface-spec 既没有 spec 也没有可重放的 steps。`,
+        }
+      }
+      return { ok: true, objectId, steps, history: Array.isArray(spec.payload.steps) }
+    })()
+  }
+
   /** 释放全部内核曲面（删除全部对象/插件卸载/新文档）。 */
   async function disposeAll() {
     const pending = [...records.values()]
     records.clear()
     emit()
     for (const record of pending) {
-      if (typeof record.surfaceId === 'string' && record.surfaceId !== '') {
-        await disposeSurface(record.surfaceId)
+      if (typeof record.kernelId === 'string' && record.kernelId !== '') {
+        await disposeKernelResult(record.kernelKind, record.kernelId)
       }
     }
     return { ok: true, disposed: pending.length }
@@ -507,6 +648,7 @@ export function createGeoSurfaceSession(options = {}) {
     getInfo,
     sync,
     ensure,
+    chainSteps,
     retry,
     disposeAll,
     release,
