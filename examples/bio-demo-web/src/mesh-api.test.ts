@@ -326,6 +326,16 @@ describe('网格：布尔运算', () => {
     const union = await service.boolean({ op: 'union', a, b })
     assert.equal(union.status, 200)
     close(infoOf(union).volume, 1.5)
+    const unionStats = union.body['stats'] as {
+      op: string
+      beforeTriangles: readonly [number, number]
+      afterTriangles: number
+      watertight: { watertight: boolean; boundaryEdges: number }
+    }
+    assert.equal(unionStats.op, 'union')
+    assert.deepEqual(unionStats.beforeTriangles, [12, 12])
+    assert.equal(unionStats.afterTriangles, infoOf(union).triangleCount)
+    assert.equal(unionStats.watertight.watertight, true)
 
     const difference = await service.boolean({ op: 'difference', a, b })
     assert.equal(difference.status, 200)
@@ -355,6 +365,255 @@ describe('网格：布尔运算', () => {
     const notManifold = await service.boolean({ op: 'union', a, b: openId })
     assert.equal(notManifold.status, 422)
     assert.equal(errorOf(notManifold).code, 'mesh-not-manifold')
+  })
+})
+
+describe('网格：M3 切割 / 修剪 / 合并 / 边线', () => {
+  test('split：平面切立方体得到两个新网格，源网格保留；cap 后两侧水密', async () => {
+    const source = await createCube()
+    const split = await service.split({
+      meshId: source,
+      plane: { origin: [0, 0, 0.5], normal: [0, 0, 1] },
+    })
+    assert.equal(split.status, 200)
+    const positive = split.body['positive'] as MeshInfo
+    const negative = split.body['negative'] as MeshInfo
+    assert.notEqual(positive.meshId, source)
+    assert.notEqual(negative.meshId, positive.meshId)
+    assert.ok(positive.triangleCount > 0)
+    assert.ok(negative.triangleCount > 0)
+    const stats = split.body['stats'] as {
+      inputTriangles: number
+      cutEdges: number
+      positive: { watertight: boolean }
+      negative: { watertight: boolean }
+    }
+    assert.equal(stats.inputTriangles, 12)
+    assert.ok(stats.cutEdges > 0)
+    assert.equal(stats.positive.watertight, false)
+    assert.equal(stats.negative.watertight, false)
+    // 源网格还在，可测量/可再切。
+    assert.equal(measureOf(await service.measure({ meshId: source })).triangleCount, 12)
+
+    const capped = await service.split({
+      meshId: source,
+      plane: { origin: [0, 0, 0.5], normal: [0, 0, 1] },
+      cap: true,
+    })
+    assert.equal(capped.status, 200)
+    const cappedStats = capped.body['stats'] as {
+      positive: { watertight: boolean }
+      negative: { watertight: boolean }
+    }
+    assert.equal(cappedStats.positive.watertight, true)
+    assert.equal(cappedStats.negative.watertight, true)
+    close((capped.body['positive'] as MeshInfo).volume, 0.5)
+  })
+
+  test('split 参数错误：缺 plane 400、零法线 400、未知 meshId 404', async () => {
+    const source = await createCube()
+    const missing = await service.split({ meshId: source })
+    assert.equal(missing.status, 400)
+    assert.equal(errorOf(missing).field, 'plane')
+    const zero = await service.split({
+      meshId: source,
+      plane: { origin: [0, 0, 0], normal: [0, 0, 0] },
+    })
+    assert.equal(zero.status, 400)
+    assert.equal(errorOf(zero).field, 'plane.normal')
+    const notFound = await service.split({
+      meshId: 'mesh-99999',
+      plane: { origin: [0, 0, 0.5], normal: [0, 0, 1] },
+    })
+    assert.equal(notFound.status, 404)
+    assert.equal(errorOf(notFound).code, 'mesh-not-found')
+  })
+
+  test('trim plane：保留正侧不封口是开放壳；cap 后水密 0.5 m³', async () => {
+    const source = await createCube()
+    const open = await service.trim({
+      meshId: source,
+      plane: { origin: [0, 0, 0.5], normal: [0, 0, 1] },
+    })
+    assert.equal(open.status, 200)
+    const openStats = open.body['stats'] as {
+      mode: string
+      keepSide: string
+      beforeTriangles: number
+      removedTriangles: number
+      watertight: { watertight: boolean; boundaryEdges: number }
+    }
+    assert.equal(openStats.mode, 'plane')
+    assert.equal(openStats.keepSide, 'positive')
+    assert.equal(openStats.beforeTriangles, 12)
+    assert.equal(openStats.removedTriangles, 2)
+    assert.equal(openStats.watertight.watertight, false)
+    assert.ok(openStats.watertight.boundaryEdges > 0)
+
+    const capped = await service.trim({
+      meshId: source,
+      plane: { origin: [0, 0, 0.5], normal: [0, 0, 1] },
+      keepSide: 'negative',
+      cap: true,
+    })
+    assert.equal(capped.status, 200)
+    close(infoOf(capped).volume, 0.5)
+    const cappedStats = capped.body['stats'] as {
+      cappedLoops: number
+      watertight: { watertight: boolean }
+    }
+    assert.equal(cappedStats.cappedLoops, 1)
+    assert.equal(cappedStats.watertight.watertight, true)
+    // 平面模式与 boundary 字段互斥。
+    const ambiguous = await service.trim({
+      meshId: source,
+      plane: { origin: [0, 0, 0.5], normal: [0, 0, 1] },
+      boundary: {
+        points: [
+          [0, 0, 0],
+          [0.5, 0, 0],
+          [0.5, 1, 0],
+        ],
+        closed: true,
+      },
+    })
+    assert.equal(ambiguous.status, 400)
+    assert.equal(errorOf(ambiguous).field, 'boundary')
+  })
+
+  test('trim boundary：闭合矩形拉伸成棱柱，inside/outside 各得半块', async () => {
+    const source = await createCube()
+    const boundary = {
+      points: [
+        [0, 0, 0],
+        [0.5, 0, 0],
+        [0.5, 1, 0],
+        [0, 1, 0],
+      ],
+      closed: true,
+    }
+    const inside = await service.trim({ meshId: source, mode: 'boundary', boundary })
+    assert.equal(inside.status, 200)
+    close(infoOf(inside).volume, 0.5)
+    const insideStats = inside.body['stats'] as {
+      mode: string
+      keepSide: string
+      watertight: { watertight: boolean }
+    }
+    assert.equal(insideStats.mode, 'boundary')
+    assert.equal(insideStats.keepSide, 'inside')
+    assert.equal(insideStats.watertight.watertight, true)
+
+    const outside = await service.trim({
+      meshId: source,
+      mode: 'boundary',
+      boundary,
+      keepInside: false,
+    })
+    assert.equal(outside.status, 200)
+    close(infoOf(outside).volume, 0.5)
+    assert.equal((outside.body['stats'] as { keepSide: string }).keepSide, 'outside')
+
+    const notClosed = await service.trim({
+      meshId: source,
+      mode: 'boundary',
+      boundary: { points: boundary.points, closed: false },
+    })
+    assert.equal(notClosed.status, 400)
+    assert.equal(errorOf(notClosed).field, 'boundary.closed')
+
+    const open = await service.create({
+      positions: Array.from(openCube().positions),
+      indices: Array.from(openCube().indices),
+    })
+    const openId = infoOf(open).meshId
+    const notManifold = await service.trim({
+      meshId: openId,
+      mode: 'boundary',
+      boundary,
+    })
+    assert.equal(notManifold.status, 422)
+    assert.equal(errorOf(notManifold).code, 'mesh-not-manifold')
+  })
+
+  test('join：两个立方体合成 24 三角 / 体积 2；重复 id 400、未知 id 404', async () => {
+    const a = await createCube()
+    const b = await createCube([2, 0, 0])
+    const joined = await service.join({ meshIds: [a, b] })
+    assert.equal(joined.status, 200)
+    const info = infoOf(joined)
+    assert.equal(info.triangleCount, 24)
+    close(info.volume, 2)
+    const stats = joined.body['stats'] as {
+      inputMeshes: number
+      weldedVertices: number
+      watertight: { watertight: boolean }
+    }
+    assert.equal(stats.inputMeshes, 2)
+    assert.equal(stats.weldedVertices, 0)
+    assert.equal(stats.watertight.watertight, true)
+    // 输入保留。
+    assert.equal(measureOf(await service.measure({ meshId: a })).triangleCount, 12)
+    assert.equal(measureOf(await service.measure({ meshId: b })).triangleCount, 12)
+
+    const duplicate = await service.join({ meshIds: [a, a] })
+    assert.equal(duplicate.status, 400)
+    assert.equal(errorOf(duplicate).field, 'meshIds')
+    const tooFew = await service.join({ meshIds: [a] })
+    assert.equal(tooFew.status, 400)
+    const notFound = await service.join({ meshIds: [a, 'mesh-99999'] })
+    assert.equal(notFound.status, 404)
+    assert.equal(errorOf(notFound).code, 'mesh-not-found')
+  })
+
+  test('extract-edges：立方体 12 条特征边；开口平面有边界环；参数校验', async () => {
+    const cube = await createCube()
+    const cubeEdges = await service.extractEdges({ meshId: cube })
+    assert.equal(cubeEdges.status, 200)
+    const cubeValue = cubeEdges.body['edges'] as {
+      boundaryEdges: number
+      featureEdges: number
+      lines: readonly { kind: string; closed: boolean; points: readonly unknown[] }[]
+    }
+    assert.equal(cubeValue.boundaryEdges, 0)
+    assert.equal(cubeValue.featureEdges, 12)
+    assert.ok(cubeValue.lines.length > 0)
+    assert.ok(cubeValue.lines.every((line) => line.kind === 'feature'))
+
+    const plane = await service.create({
+      positions: Array.from(gridPlane(2, 2).positions),
+      indices: Array.from(gridPlane(2, 2).indices),
+    })
+    const planeId = infoOf(plane).meshId
+    const planeEdges = await service.extractEdges({ meshId: planeId })
+    const planeValue = planeEdges.body['edges'] as {
+      boundaryEdges: number
+      lines: readonly { kind: string; closed: boolean }[]
+    }
+    assert.equal(planeValue.boundaryEdges, 8)
+    const boundaryLine = planeValue.lines.find((line) => line.kind === 'boundary')
+    assert.ok(boundaryLine !== undefined && boundaryLine.closed === true)
+
+    const bothOff = await service.extractEdges({ meshId: cube, boundary: false, feature: false })
+    assert.equal(bothOff.status, 400)
+    assert.equal(errorOf(bothOff).field, 'boundary')
+    const badAngle = await service.extractEdges({ meshId: cube, angleDeg: 0 })
+    assert.equal(badAngle.status, 400)
+    assert.equal(errorOf(badAngle).field, 'angleDeg')
+  })
+
+  test('路由：M3 新端点可判定，未知端点仍 404', () => {
+    for (const action of ['split', 'trim', 'join', 'extract-edges'] as const) {
+      assert.deepEqual(resolveMeshRoute('POST', `/api/mesh/${action}`), {
+        kind: 'action',
+        action,
+      })
+    }
+    const unknown = resolveMeshRoute('POST', '/api/mesh/cut')
+    assert.equal(unknown.kind, 'response')
+    if (unknown.kind === 'response') {
+      assert.equal(unknown.response.status, 404)
+    }
   })
 })
 
