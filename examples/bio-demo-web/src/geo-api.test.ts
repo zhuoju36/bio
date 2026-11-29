@@ -39,7 +39,12 @@ import type { ArchDocument, GeoObjectDef } from '@zhuoju36/bio-geo'
 import { export3dm, import3dm } from '@zhuoju36/bio-3dm'
 
 import { solidError } from '@zhuoju36/bio-solid'
-import type { GeoCurveKernel, GeoCurveProjection, GeoCurveSpec } from '@zhuoju36/bio-solid'
+import type {
+  GeoCurveKernel,
+  GeoCurveKnotEditResult,
+  GeoCurveProjection,
+  GeoCurveSpec,
+} from '@zhuoju36/bio-solid'
 
 import {
   GEO_DOCUMENT_FILENAME,
@@ -2035,6 +2040,28 @@ const CURVE_INFO = {
   bounds: { min: [0, 0, 0] as const, max: [1, 1, 0] as const },
 }
 
+/** 节点编辑的缺省成功结果：3 极点二次曲线插入 u=0.5 后的结构。 */
+const KNOT_EDIT_RESULT: GeoCurveKnotEditResult = {
+  degree: 2,
+  rational: false,
+  periodic: false,
+  poles: [
+    [0, 0, 0],
+    [1, 1, 0],
+    [2, 1, 0],
+    [4, 0, 0],
+  ],
+  weights: null,
+  knots: [0, 0.5, 1],
+  multiplicities: [3, 1, 3],
+  info: {
+    curveId: 'curve-1',
+    kind: 'nurbs',
+    length: 12.5,
+    bounds: { min: [0, 0, 0], max: [4, 2, 0] },
+  },
+}
+
 /**
  * 假内核：只记录调用、返回固定几何。
  *
@@ -2052,6 +2079,10 @@ function makeCurveKernel(
     projectError?: unknown
     /** 真 NURBS 建曲线失败（422/503）时抛出的错误。 */
     nurbsCreateError?: unknown
+    /** 节点编辑的返回值；缺省给一份合法的插入结果。 */
+    knotEditResult?: unknown
+    /** 节点编辑抛出的错误（400/404/422/503 原样映射）。 */
+    knotError?: unknown
   } = {},
 ): GeoCurveKernel {
   return {
@@ -2079,35 +2110,17 @@ function makeCurveKernel(
       calls.push(['set-weights', curveId, edits])
       return { ...CURVE_INFO }
     },
-    // P218 节点编辑目前只在内核/worker 层交付，HTTP 路由不在本次范围；这里给
-    // 最小替身保证类型上是完整 GeoCurveKernel（也不会被本文件的 HTTP 用例调到）。
     async insertGeoCurveKnot(curveId, u, times) {
       calls.push(['insert-knot', curveId, u, times])
-      return {
-        ...CURVE_INFO,
-        degree: 1,
-        rational: false,
-        periodic: false,
-        poles: [],
-        weights: null,
-        knots: [],
-        multiplicities: [],
-        info: { ...CURVE_INFO },
-      }
+      if (overrides.knotError !== undefined) throw overrides.knotError
+      // 坏形状用例故意传入不满足 GeoCurveKnotEditResult 的对象；HTTP 层的职责
+      // 正是把它挡成 422，所以这里显式放宽成 unknown 再断言。
+      return (overrides.knotEditResult ?? KNOT_EDIT_RESULT) as GeoCurveKnotEditResult
     },
     async removeGeoCurveKnot(curveId, index, times) {
       calls.push(['remove-knot', curveId, index, times])
-      return {
-        ...CURVE_INFO,
-        degree: 1,
-        rational: false,
-        periodic: false,
-        poles: [],
-        weights: null,
-        knots: [],
-        multiplicities: [],
-        info: { ...CURVE_INFO },
-      }
+      if (overrides.knotError !== undefined) throw overrides.knotError
+      return (overrides.knotEditResult ?? KNOT_EDIT_RESULT) as GeoCurveKnotEditResult
     },
     async disposeGeoCurve(curveId: string) {
       calls.push(['dispose', curveId])
@@ -2262,6 +2275,125 @@ test('曲线内核 HTTP：kind=nurbs 分流到 createGeoNurbsCurve（200/400/422
   assert.match(errorOf(failure).message, /Geom_BSplineCurve 构造失败/)
 })
 
+test('曲线内核 HTTP：insert-knot/remove-knot 成功帧、参数错误 400 与坏结果 422', async () => {
+  const calls: unknown[][] = []
+  const service = createGeoCurveService(makeCurveKernel(calls))
+
+  // 插入：times 缺省由服务端补 1；响应把 controlPoints 与 info 摊平成两个块，
+  // curveId 用请求 id（节点编辑是同一 id 的重建）。
+  const inserted = await service.insertKnot({ curveId: 'curve-1', u: 0.5 })
+  assert.equal(inserted.status, 200)
+  assert.equal(inserted.body['ok'], true)
+  assert.equal(inserted.body['curveId'], 'curve-1')
+  const insertedPoints = inserted.body['controlPoints'] as Record<string, unknown>
+  assert.equal(insertedPoints['degree'], 2)
+  assert.equal(insertedPoints['rational'], false)
+  assert.equal(insertedPoints['periodic'], false)
+  assert.equal((insertedPoints['poles'] as unknown[]).length, 4)
+  assert.equal(insertedPoints['weights'], null, '非有理曲线 weights 必须是 null，不是空数组')
+  assert.deepEqual(insertedPoints['knots'], [0, 0.5, 1])
+  assert.deepEqual(insertedPoints['multiplicities'], [3, 1, 3])
+  const insertedInfo = inserted.body['info'] as Record<string, unknown>
+  assert.equal(insertedInfo['length'], 12.5)
+  assert.deepEqual(insertedInfo['bounds'], { min: [0, 0, 0], max: [4, 2, 0] })
+  assert.deepEqual(calls[0], ['insert-knot', 'curve-1', 0.5, 1])
+
+  const insertedTimes = await service.insertKnot({ curveId: 'curve-1', u: 0.25, times: 2 })
+  assert.equal(insertedTimes.status, 200)
+  assert.deepEqual(calls[1], ['insert-knot', 'curve-1', 0.25, 2])
+
+  // 删除：index 1 基、times 缺省 1；同样返回完整控制点。
+  const removed = await service.removeKnot({ curveId: 'curve-1', index: 2 })
+  assert.equal(removed.status, 200)
+  assert.equal(removed.body['ok'], true)
+  assert.equal(
+    ((removed.body['controlPoints'] as Record<string, unknown>)['poles'] as unknown[]).length,
+    4,
+  )
+  assert.deepEqual(calls[2], ['remove-knot', 'curve-1', 2, 1])
+  const removedTimes = await service.removeKnot({ curveId: 'curve-1', index: 2, times: 1 })
+  assert.equal(removedTimes.status, 200)
+  assert.deepEqual(calls[3], ['remove-knot', 'curve-1', 2, 1])
+
+  // 400：形状/参数在进内核前判掉，零内核调用；field 指到具体输入。
+  const shapeCases: Array<[unknown, string, string]> = [
+    [{ u: 0.5 }, 'curveId', '缺 curveId'],
+    [{ curveId: '', u: 0.5 }, 'curveId', '空 curveId'],
+    [{ curveId: 'curve-1', u: '0.5' }, 'u', 'u 不是数字'],
+    [{ curveId: 'curve-1', u: Number.NaN }, 'u', 'u 是 NaN'],
+    [{ curveId: 'curve-1', u: 0.5, times: 0 }, 'times', 'times=0'],
+    [{ curveId: 'curve-1', u: 0.5, times: 1.5 }, 'times', 'times 非整数'],
+    [{ curveId: 'curve-1', index: 0 }, 'index', 'index=0'],
+    [{ curveId: 'curve-1', index: 1.5 }, 'index', 'index 非整数'],
+    [{ curveId: 'curve-1', index: 2, times: -1 }, 'times', 'times<0'],
+  ]
+  const callsBeforeShape = calls.length
+  for (const [body, field, label] of shapeCases) {
+    const response = body !== null && typeof body === 'object' && 'u' in body
+      ? await service.insertKnot(body)
+      : await service.removeKnot(body)
+    assert.equal(response.status, 400, label)
+    assert.equal(errorOf(response).code, 'geo-invalid-parameter', label)
+    assert.equal(errorOf(response).field, field, label)
+  }
+  assert.equal(calls.length, callsBeforeShape, '400 不调用内核')
+
+  // 400：请求体不是对象（insert/remove 都必须先判）。
+  assert.equal((await service.insertKnot(null)).status, 400)
+  assert.equal((await service.removeKnot([])).status, 400)
+
+  // 非 NURBS：内核抛 solid-invalid-parameter → 400，message 原文透出（不伪造成 422）。
+  const nonNurbs = createGeoCurveService(
+    makeCurveKernel([], {
+      knotError: solidError(
+        'solid-invalid-parameter',
+        '节点编辑只支持 spline / nurbs 曲线：圆是解析二次曲线。',
+        'curveId',
+      ),
+    }),
+  )
+  const rejected = await nonNurbs.insertKnot({ curveId: 'curve-1', u: 0.5 })
+  assert.equal(rejected.status, 400)
+  assert.equal(errorOf(rejected).code, 'solid-invalid-parameter')
+  assert.match(errorOf(rejected).message, /圆是解析二次曲线/)
+
+  // 422：内核不能保形删除 / 结果坏形状。
+  const failed = createGeoCurveService(
+    makeCurveKernel([], {
+      knotError: solidError('solid-operation-failed', 'RemoveKnot 无法保持曲线几何', 'index'),
+    }),
+  )
+  const removeFailure = await failed.removeKnot({ curveId: 'curve-1', index: 2 })
+  assert.equal(removeFailure.status, 422)
+  assert.equal(errorOf(removeFailure).code, 'solid-operation-failed')
+  assert.match(errorOf(removeFailure).message, /无法保持曲线几何/)
+
+  const badShape = createGeoCurveService(
+    makeCurveKernel([], {
+      // 极点数组与 degree 不匹配：不能把坏结构交给客户端写进文档。
+      knotEditResult: {
+        ...KNOT_EDIT_RESULT,
+        poles: [[0, 0, 0]],
+      },
+    }),
+  )
+  const malformed = await badShape.insertKnot({ curveId: 'curve-1', u: 0.5 })
+  assert.equal(malformed.status, 422)
+  assert.equal(errorOf(malformed).code, 'solid-operation-failed')
+  assert.match(errorOf(malformed).message, /节点编辑结果不完整/)
+
+  const nanPole = createGeoCurveService(
+    makeCurveKernel([], {
+      knotEditResult: {
+        ...KNOT_EDIT_RESULT,
+        poles: [[0, 0, 0], [1, 1, 0], [Number.NaN, 1, 0], [4, 0, 0]],
+      },
+    }),
+  )
+  const badPole = await nanPole.removeKnot({ curveId: 'curve-1', index: 2 })
+  assert.equal(badPole.status, 422, 'NaN 极点不能被当成坐标透出')
+})
+
 test('曲线内核 HTTP：形状/参数错误 400，内核错误原文与状态码原样透出', async () => {
   const calls: unknown[][] = []
   const service = createGeoCurveService(makeCurveKernel(calls))
@@ -2305,12 +2437,20 @@ test('曲线内核 HTTP：形状/参数错误 400，内核错误原文与状态�
   assert.match(errorOf(intersectFailure).message, /BRepAlgoAPI_Section/)
 })
 
-test('曲线内核路由：POST 六个动作；非 POST / 未知动作 / 未知路径 404', () => {
+test('曲线内核路由：POST 八个动作；非 POST / 未知动作 / 未知路径 404', () => {
   assert.deepEqual(resolveGeoCurveRoute('POST', '/api/geo/curve'), {
     kind: 'action',
     action: 'create',
   })
-  for (const action of ['trim', 'offset', 'intersect', 'project', 'dispose'] as const) {
+  for (const action of [
+    'trim',
+    'offset',
+    'intersect',
+    'project',
+    'insert-knot',
+    'remove-knot',
+    'dispose',
+  ] as const) {
     assert.deepEqual(resolveGeoCurveRoute('POST', `/api/geo/curve/${action}`), {
       kind: 'action',
       action,
