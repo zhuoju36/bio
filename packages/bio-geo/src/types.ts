@@ -10,13 +10,17 @@
 export type Vec3 = readonly [number, number, number]
 
 /**
- * 建筑几何文档版本（P231 起为 3）。
+ * 建筑几何文档版本（P233 起为 4）。
  *
  * v3 的核心变化：**曲线自带坐标**。line/polyline/circle/arc/ellipse/spline/
- * nurbs-curve 不再引用 `point` 对象，端点/圆心/拟合点/极点直接存 `Vec3`；
- * 曲面与注释仍然引用点。`parseArchDocument` 负责把 v1/v2 迁移成 v3。
+ * nurbs-curve 不再引用 `point` 对象，端点/圆心/拟合点/极点直接存 `Vec3`。
+ *
+ * v4 的核心变化：**曲面引用曲线**。planar/extrude/revolve/loft/sweep/patch 不再
+ * 引用点数组，而是引用曲线 id（`cv-N`）；曲面几何由曲线坐标在查询时解析，不存
+ * B-rep。新增 `trimmed-surface` / `joined-surface` 保存修剪/缝合的来源历史。
+ * 注释仍然引用点。`parseArchDocument` 负责把 v1/v2/v3 迁移成 v4。
  */
-export const ARCH_DOCUMENT_VERSION = 3
+export const ARCH_DOCUMENT_VERSION = 4
 
 /** 形如 `pt-1` / `cv-1` / `sf-1` / `ms-1`；前缀由对象类型决定。 */
 export type GeoObjectId = string
@@ -47,6 +51,8 @@ export type GeoObjectKind =
   | 'loft-surface'
   | 'sweep-surface'
   | 'patch-surface'
+  | 'trimmed-surface'
+  | 'joined-surface'
   | 'mesh'
   | 'linear-dimension'
   | 'text'
@@ -264,36 +270,84 @@ export interface GeoNurbsCurveDef {
 }
 
 /**
- * 平行四边形：origin、origin+u、origin+u+v、origin+v。
- * `u` / `v` 是**点引用**（向量 = 该点 − origin），不是向量本身。
+ * 曲面生成选项：**扁平 JSON 标量**的键值袋。
+ *
+ * 为什么要这个字段：曲面由曲线生成，但同一条闭合轮廓在不同内核/导出器里还有
+ * 生成参数（是否封口、缝合容差、连续性等级…）。这些参数既不是曲线引用、也不属于
+ * 文档层的几何契约，由内核按已知键读取；文档层的责任只是**原样保存、随文档
+ * 撤销/保存/重开**，并在 `surface-spec` 响应里透出，避免"UI 上设了、一存就丢"。
+ *
+ * 只允许扁平标量：嵌套结构在没有具体消费者的阶段无法校验，等内核契约真的出现
+ * 嵌套选项再扩展；未知键由内核按"只读已知字段"忽略（既有行为）。
+ */
+export type GeoSurfaceOptionValue = string | number | boolean
+
+export type GeoSurfaceOptions = Readonly<Record<string, GeoSurfaceOptionValue>>
+
+/**
+ * 闭合曲线 kind 的白名单：只有这些 kind 能当曲面轮廓/截面/边界环。
+ *
+ * `polyline` / `spline` 还要求 `closed === true`；`circle` / `ellipse` 天然闭合。
+ * line/arc/trimmed/offset/nurbs 不能单独围出有面积的环：内核的曲面构造只接受
+ * 闭合多边形点列，而单段弧/直线没有面积语义。需要它们时先连接/闭合再引用。
+ */
+export type GeoClosedCurveKind = 'circle' | 'ellipse' | 'polyline' | 'spline'
+
+const GEO_CLOSED_CURVE_KINDS: readonly GeoClosedCurveKind[] = [
+  'circle',
+  'ellipse',
+  'polyline',
+  'spline',
+]
+
+/** 带 closed 标志的曲线 kind：引用时必须显式 `closed: true` 才能当闭合环。 */
+export function needsClosedFlag(kind: GeoObjectKind): boolean {
+  return kind === 'polyline' || kind === 'spline'
+}
+
+/** kind 是否能表达一条闭合曲线（是否真的闭合还要看 closed 标志）。 */
+export function isClosedCurveKind(kind: GeoObjectKind): kind is GeoClosedCurveKind {
+  return GEO_CLOSED_CURVE_KINDS.some((candidate) => candidate === kind)
+}
+
+/**
+ * 平面曲面：由一条或多条**闭合平面曲线**围出。
+ *
+ * `boundaries[0]` 是外边界，其余是内边界（洞）。文档层保存全部边界；当前内核
+ * `planar` spec 只接受一个多边形点列，因此多边界（带洞）在 `resolveSurfaceChain`
+ * 里显式报"内核不支持"，而不是静默只画外环。
+ *
+ * v3 的 `origin/u/v` 三点平行四边形已迁移成一条 4 点闭合 polyline 曲线，见
+ * `parseArchDocument` 的 v3→v4 迁移。
  */
 export interface GeoPlanarSurfaceDef {
   kind: 'planar-surface'
   id: GeoObjectId
   layerId: GeoLayerId
-  origin: GeoObjectId
-  u: GeoObjectId
-  v: GeoObjectId
+  /** 闭合平面曲线 id（`cv-N`）；首条是外边界，其余是洞。 */
+  boundaries: readonly GeoObjectId[]
   style?: GeoStyle
 }
 
 /**
- * 拉伸曲面：闭合轮廓沿 `vector` 平移扫出的曲面。
+ * 拉伸曲面：闭合轮廓曲线沿 `vector` 平移扫出的曲面。
  *
- * `profile` 是**闭合轮廓的点引用**（≥3、互不重复，首点不要重复——闭合由曲面语义
- * 自动完成）；`vector` 同时表达方向与长度，长度必须大于文档容差。
+ * `profile` 是一条**闭合曲线**（circle/ellipse 或 `closed: true` 的 polyline/spline）；
+ * `vector` 同时表达方向与长度，长度必须大于文档容差。
  */
 export interface GeoExtrudeSurfaceDef {
   kind: 'extrude-surface'
   id: GeoObjectId
   layerId: GeoLayerId
-  profile: readonly GeoObjectId[]
+  /** 闭合轮廓曲线 id。 */
+  profile: GeoObjectId
   vector: Vec3
+  options?: GeoSurfaceOptions
   style?: GeoStyle
 }
 
 /**
- * 旋转曲面：闭合轮廓绕 `(axisOrigin, axisDirection)` 旋转 `angle` 弧度。
+ * 旋转曲面：闭合轮廓曲线绕 `(axisOrigin, axisDirection)` 旋转 `angle` 弧度。
  *
  * `axisDirection` 与拉伸向量一样只要求非零（读取几何时归一化）；`angle` 落在
  * (0, 2π]，恰好 2π 表示整圈旋转。
@@ -302,54 +356,100 @@ export interface GeoRevolveSurfaceDef {
   kind: 'revolve-surface'
   id: GeoObjectId
   layerId: GeoLayerId
-  profile: readonly GeoObjectId[]
+  /** 闭合轮廓曲线 id。 */
+  profile: GeoObjectId
   axisOrigin: Vec3
   axisDirection: Vec3
   angle: number
+  options?: GeoSurfaceOptions
   style?: GeoStyle
 }
 
 /**
- * 放样曲面：至少 2 个闭合截面，每个 ≥3 点且**点数一致**（截面按顺序一一对应）。
+ * 放样曲面：至少 2 条闭合截面曲线，按数组顺序一一对应。
  *
- * 同一放样内所有截面的点 id 互不重复：M3 不做跨截面拓扑合并，一个点同时出现在
- * 两个截面只会得到零厚度过渡；等内核支持共享截面边时再放宽。
+ * 内核 `loft` 要求各截面**点数一致**；文档层能精确点数（polyline 顶点数）时在
+ * 校验阶段报错，其余 kind（圆/椭圆/样条采样）在解析时由内核口径判定。
  */
 export interface GeoLoftSurfaceDef {
   kind: 'loft-surface'
   id: GeoObjectId
   layerId: GeoLayerId
-  sections: readonly (readonly GeoObjectId[])[]
+  /** 闭合截面曲线 id 列表（≥2）。 */
+  sections: readonly GeoObjectId[]
+  options?: GeoSurfaceOptions
   style?: GeoStyle
 }
 
 /**
- * 扫掠曲面：闭合轮廓沿路径点序列平移/旋转扫出。
+ * 扫掠曲面：闭合轮廓曲线沿 `rail` 曲线扫出。
  *
- * `path` 是路径**控制点**（≥2），相邻点可以重合：文档层只保存引用，不在这里
- * 判“零长段”——那是内核建的 wire，能否使用由内核决定（与 `GeoSurfaceSpec` 的
- * 分工一致）。`profile` 与 `path` 各自不得重复引用同一个点。
+ * `rail` 是路径曲线（line/polyline/arc/spline/trimmed/offset/nurbs 等开放曲线）；
+ * `profile` 是闭合轮廓。路径相邻点重合（零长段）由内核建 wire 时判定，文档层
+ * 只校验引用存在与 kind 可解析。
  */
 export interface GeoSweepSurfaceDef {
   kind: 'sweep-surface'
   id: GeoObjectId
   layerId: GeoLayerId
-  profile: readonly GeoObjectId[]
-  path: readonly GeoObjectId[]
+  /** 扫掠路径曲线 id（开放曲线）。 */
+  rail: GeoObjectId
+  /** 闭合轮廓曲线 id。 */
+  profile: GeoObjectId
+  options?: GeoSurfaceOptions
   style?: GeoStyle
 }
 
 /**
- * 四边 patch 曲面：恰好 4 条边界折线，每条 ≥2 点。
+ * 四边 patch 曲面：恰好 4 条边界曲线，每条提供 ≥2 个采样点。
  *
- * 四条边界的点 id 在对象内互不重复（相邻边界的共享角点需要另建 point），
- * 因为 M3 的 patch 不做修剪/共享边；由内核判断四条边能否围出可建的 patch。
+ * 四条边界按环顺序给出、首尾相接；文档层只校验数量与 kind（内核判四条边能否
+ * 围出可建的 patch）。
  */
 export interface GeoPatchSurfaceDef {
   kind: 'patch-surface'
   id: GeoObjectId
   layerId: GeoLayerId
-  boundaries: readonly (readonly GeoObjectId[])[]
+  /** 4 条边界曲线 id（按环顺序）。 */
+  boundaries: readonly GeoObjectId[]
+  options?: GeoSurfaceOptions
+  style?: GeoStyle
+}
+
+/** 修剪保留侧：`inside` = 保留修剪区域内部，`outside` = 保留外部。 */
+export type GeoTrimKeep = 'inside' | 'outside'
+
+/**
+ * 修剪曲面：`source` 曲面被若干闭合 `cutters` 曲线修剪，保留一侧。
+ *
+ * 历史（`sourceIds`）由引用直接推导：`[source, ...cutters]`。内核当前只支持
+ * **按平面**修剪已有 B-rep 曲面，按曲线修剪尚未接线，因此 `resolveSurfaceChain`
+ * 会给出完整来源链并标注 `trim` 步骤由客户端/内核后续执行，不伪造执行结果。
+ */
+export interface GeoTrimmedSurfaceDef {
+  kind: 'trimmed-surface'
+  id: GeoObjectId
+  layerId: GeoLayerId
+  /** 被修剪的曲面 id（可以是另一种 trimmed/joined，链上不得成环）。 */
+  source: GeoObjectId
+  /** 修剪边界：闭合曲线 id（≥1）。 */
+  cutters: readonly GeoObjectId[]
+  keep: GeoTrimKeep
+  style?: GeoStyle
+}
+
+/**
+ * 缝合曲面：把多个曲面缝合成一个复合体。
+ *
+ * `sources` 至少 2 个、互不重复；历史由引用推导。内核 `sewGeoSurfaces` 已实现，
+ * `resolveSurfaceChain` 的 `sew` 步骤对应它；文档层不保存缝合结果。
+ */
+export interface GeoJoinedSurfaceDef {
+  kind: 'joined-surface'
+  id: GeoObjectId
+  layerId: GeoLayerId
+  /** 被缝合的曲面 id（≥2，不得重复、不得成环）。 */
+  sources: readonly GeoObjectId[]
   style?: GeoStyle
 }
 
@@ -564,10 +664,11 @@ export function isKernelCurveKind(kind: GeoObjectKind): kind is GeoKernelCurveKi
 }
 
 /**
- * 曲面族：所有 `sf-` 对象。平面面与五种生成曲面共用 `counters.surface`。
+ * 曲面族：所有 `sf-` 对象。平面面、五种生成曲面与修剪/缝合历史共用
+ * `counters.surface`。
  *
- * 曲面之间**不互相引用**（M3 不做修剪/布尔），引用只到 point；查询与存储可以
- * 把这一族当成“带一组/多组点引用的对象”统一处理。
+ * v4 起曲面引用**曲线**；`trimmed-surface` / `joined-surface` 还引用其它曲面
+ * （来源历史）。引用图必须无环，校验器负责报环。
  */
 export type GeoSurfaceObjectDef =
   | GeoPlanarSurfaceDef
@@ -576,6 +677,8 @@ export type GeoSurfaceObjectDef =
   | GeoLoftSurfaceDef
   | GeoSweepSurfaceDef
   | GeoPatchSurfaceDef
+  | GeoTrimmedSurfaceDef
+  | GeoJoinedSurfaceDef
 
 export type GeoSurfaceKind = GeoSurfaceObjectDef['kind']
 
@@ -587,7 +690,12 @@ const GEO_SURFACE_KINDS: readonly GeoSurfaceKind[] = [
   'loft-surface',
   'sweep-surface',
   'patch-surface',
+  'trimmed-surface',
+  'joined-surface',
 ]
+
+/** 全部曲面 kind 的只读清单；客户端标签/过滤器与服务端共用一份顺序。 */
+export const SURFACE_KINDS: readonly GeoSurfaceKind[] = GEO_SURFACE_KINDS
 
 /**
  * kind 是否属于曲面族。
@@ -630,11 +738,12 @@ export interface GeoCounters {
 }
 
 /**
- * 建筑几何文档（v3：曲线自带坐标）。
+ * 建筑几何文档（v4：曲面引用曲线）。
  *
  * `layers` 非空且 `currentLayerId` 必须指向其中一层：新建对象一律进入当前层
  * （Rhino 语义），对象自身的 `layerId` 必须存在。版本迁移见 `parseArchDocument`：
- * v1 补默认图层、v2 把曲线点引用解析成坐标，写出永远是 v3。
+ * v1 补默认图层、v2/v3 把曲线点引用解析成坐标、v3 把曲面点数组转成曲线对象，
+ * 写出永远是 v4。
  */
 export interface ArchDocument {
   readonly format: 'bio-arch'

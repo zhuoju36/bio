@@ -98,7 +98,7 @@ function points(): GeoObjectDef[] {
 function documentWith(objects: readonly GeoObjectDef[]): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 3,
+    version: 4,
     layers: [{ ...DEFAULT_LAYER }],
     currentLayerId: 'ly-1',
     units: 'm',
@@ -428,12 +428,12 @@ test('采样/长度/包围盒：控制多边形近似且把极点纳入取景', 
   })
 })
 
-test('parseArchDocument：v3 文档直接接受 NURBS，坐标原样保留', () => {
+test('parseArchDocument：v4 文档直接接受 NURBS，坐标原样保留', () => {
   const document = documentWith([...points(), QUADRATIC])
   const parsed = parseArchDocument(JSON.parse(JSON.stringify(document)) as unknown)
   assert.equal(parsed.ok, true)
   if (!parsed.ok) return
-  assert.equal(parsed.document.version, 3)
+  assert.equal(parsed.document.version, 4)
   const def = findGeoObject(parsed.document, 'cv-1')
   assert.ok(def !== undefined && def.kind === 'nurbs-curve')
   assert.deepEqual(def.controlPoints, [
