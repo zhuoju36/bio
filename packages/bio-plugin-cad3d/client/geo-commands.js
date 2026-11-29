@@ -771,6 +771,28 @@ export function createGeoMeshCommands({ getState, notify, refreshRibbon, actions
   }
 
   /**
+   * 网格布尔的**两组**选择计划（P254/C2）：第一组/第二组各恰 1 个网格、互斥，
+   * 组顺序就是 a/b。预选 2 个网格时直接开对话框（预选优先）；无预选时先选
+   * 第一组、Enter，再选第二组、Enter。C3 的其余网格命令仍是单步 meshSpec。
+   */
+  const MESH_BOOLEAN_SELECTION = Object.freeze([
+    Object.freeze({
+      label: '网格（第一组）',
+      kinds: Object.freeze(['mesh']),
+      min: 1,
+      max: 1,
+      action: '布尔',
+    }),
+    Object.freeze({
+      label: '网格（第二组）',
+      kinds: Object.freeze(['mesh']),
+      min: 1,
+      max: 1,
+      action: '布尔',
+    }),
+  ])
+
+  /**
    * 网格对象选择元数据（C3）：`min/max` 个 `kind:'mesh'`。
    *
    * `max=0` 表示不限上限（对应 normalizeSelectionSpec 的 Infinity 语义），
@@ -795,8 +817,10 @@ export function createGeoMeshCommands({ getState, notify, refreshRibbon, actions
     command('cad3d.geo.mesh-boolean', '网格布尔…', 310, 'mesh-boolean', () =>
       actions.booleanMeshes(),
     {
-      selection: meshSpec('布尔', 2, 2),
-      hint: '恰选 2 个网格（无选择时进入选择），选并集/差集/交集；a=对象列表第一个、b=第二个，输入对象保留',
+      selection: MESH_BOOLEAN_SELECTION,
+      hint:
+        '选第一组/第二组各 1 个网格（或预选 2 个），选并集/差集/交集；' +
+        'a = 第一组、b = 第二组，输入对象保留',
     }),
     command('cad3d.geo.mesh-split', '分割网格…', 311, 'mesh-split', () =>
       actions.splitMesh(),

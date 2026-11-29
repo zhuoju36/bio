@@ -47,7 +47,7 @@ import {
 import { createGeoCommands } from './geo-commands.js'
 import {
   createGeoCommandSelection,
-  selectionCandidateReason,
+  selectionPlanCandidateReason,
 } from './geo-command-session.js'
 import { createGeoDrawCommands } from './geo-draw-commands.js'
 import { createGeoDrawController } from './geo-draw.js'
@@ -3784,7 +3784,10 @@ export default {
       booleanMeshes: async () => {
         const target = meshEditTargets(2)
         if (target.error !== undefined) return { ok: false, message: target.error }
-        const [first, second] = target.ordered
+        // P254/C2：布尔的两组输入按**选择顺序**（第一组 = a、第二组 = b）。
+        // 多组 awaitSelection 完成时把两组按顺序写回 selectedIds；命令行预览
+        // （`runMeshBooleanPreview`）仍按文档列表顺序，保持既有 CLI 口径。
+        const [first, second] = target.objects
         return openMeshBooleanDialog(api, {
           meshSession,
           meshes: [
@@ -7137,8 +7140,9 @@ export default {
           }
           const state = geoSession.getState()
           const subSelections = subSelection.snapshot().selections
+          // C2 + C3 统一判定：单步计划保留子对象通道，多组计划按组拆/判。
           if (
-            selectionCandidateReason(
+            selectionPlanCandidateReason(
               state,
               selectedObjectIds(state),
               subSelections,
@@ -7158,7 +7162,7 @@ export default {
           return selectionController.start({
             commandId: command.id,
             title,
-            spec,
+            plan: spec,
             run: () => originalRun(),
           })
         },
@@ -7675,8 +7679,11 @@ export default {
       let cancelled = false
       try {
         // P242：选择阶段先取消（零写入、恢复进入前选择）。
+        // P254/C2：多组选择时 Esc 先回退上一组，第 1 组再取消；两者都不写文档。
         if (selectionController?.isActive?.() === true) {
-          selectionController.cancel()
+          const handled = selectionController.previous?.()
+          cancelled = handled !== false && handled !== null && handled !== undefined
+          if (cancelled !== true) selectionController.cancel()
           cancelled = true
         }
       } catch {
@@ -8245,17 +8252,23 @@ export default {
       api.refreshRibbon?.()
       // P200/P240：文档/选择变化后，子对象指向的对象若已删除/被过滤掉，就删掉
       // 对应子选择——状态栏不能显示一个点不中的子对象。
-      const state = geoSession.getState()
-      const snapshot = subSelection.snapshot()
-      if (snapshot.selections.length > 0) {
-        const objects = state.document?.objects ?? []
-        const selected = new Set(state.selectedIds)
-        const kept = snapshot.selections.filter((selection) => {
-          const object = objects.find((candidate) => candidate?.id === selection.objectId)
-          return object !== undefined && selected.has(selection.objectId)
-        })
-        if (kept.length !== snapshot.selections.length) {
-          subSelection.setSelections(kept)
+      // P254/C2：命令选择阶段（awaitSelection 多组）会临时改写选择（推进到
+      // 下一组时清空/只留本组），这不是用户放弃了子对象；保留子选择，让它仍可
+      // 作为正在执行的命令的输入。会话结束/取消后选择恢复，下一次真实选择变化
+      // 仍走同一套清理。
+      if (selectionController?.isActive?.() !== true) {
+        const state = geoSession.getState()
+        const snapshot = subSelection.snapshot()
+        if (snapshot.selections.length > 0) {
+          const objects = state.document?.objects ?? []
+          const selected = new Set(state.selectedIds)
+          const kept = snapshot.selections.filter((selection) => {
+            const object = objects.find((candidate) => candidate?.id === selection.objectId)
+            return object !== undefined && selected.has(selection.objectId)
+          })
+          if (kept.length !== snapshot.selections.length) {
+            subSelection.setSelections(kept)
+          }
         }
       }
       // P172：文档变化 → 曲面内核对账。签名没变时零请求；删除对象/换文档会

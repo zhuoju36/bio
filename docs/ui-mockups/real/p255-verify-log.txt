@@ -1,10 +1,10 @@
 # P255 验收日志（命令选择 C3：子对象 / 过滤器）
 
-- 时间：2026-11-29T21:28:55.845Z
+- 时间：2026-11-29T21:53:49.144Z
 - 结果：61/61 通过
 - 致命错误：无
 
-演示服务 PID=4132762（端口 5304，数据 /tmp/p255-arch-data）
+演示服务 PID=4137585（端口 5304，数据 /tmp/p255-arch-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5304
 PASS 演示服务就绪（arch-scheme）
 PASS API 创建立方体网格 ms-1：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"orde
