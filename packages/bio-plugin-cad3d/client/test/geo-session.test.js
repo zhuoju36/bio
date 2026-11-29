@@ -406,7 +406,8 @@ test('create：圆/弧/椭圆的请求体与契约字段一致，成功后选中
     [GEO_ENDPOINTS.state]: () =>
       response(200, {
         ok: true,
-        document: { ...EMPTY_DOCUMENT, counters: { point: 7, curve: 0, surface: 0 } },
+        // 点对象必须先在文档里存在，客户端才能把旧点 id 归一化成坐标。
+        document: curveDocument(),
         history: { canUndo: false, canRedo: false, depth: 0 },
       }),
     [GEO_ENDPOINTS.objects]: () =>
@@ -428,9 +429,10 @@ test('create：圆/弧/椭圆的请求体与契约字段一致，成功后选中
   })
   assert.equal(circle.ok, true)
   assert.equal(circle.id, 'cv-1')
+  // P231：旧点 id 入参在客户端归一化成坐标后再提交。
   assert.deepEqual(calls[1].body, {
     kind: 'circle',
-    center: 'pt-1',
+    center: [0, 0, 0],
     normal: [0, 0, 1],
     radius: 2,
   })
@@ -441,9 +443,9 @@ test('create：圆/弧/椭圆的请求体与契约字段一致，成功后选中
   assert.equal(arc.ok, true)
   assert.deepEqual(calls[2].body, {
     kind: 'arc',
-    start: 'pt-2',
-    through: 'pt-3',
-    end: 'pt-4',
+    start: [1, 0, 0],
+    through: [0, 1, 0],
+    end: [-1, 0, 0],
   })
 
   const ellipse = await session.create({
@@ -457,7 +459,7 @@ test('create：圆/弧/椭圆的请求体与契约字段一致，成功后选中
   assert.equal(ellipse.ok, true)
   assert.deepEqual(calls[3].body, {
     kind: 'ellipse',
-    center: 'pt-1',
+    center: [0, 0, 0],
     normal: [0, 0, 1],
     majorRadius: 4,
     minorRadius: 2,
@@ -499,7 +501,11 @@ test('create：样条 fitPoints + closed 原样提交，closed 样条不被客�
   assert.equal(open.ok, true)
   assert.deepEqual(calls[1].body, {
     kind: 'spline',
-    fitPoints: ['pt-5', 'pt-6', 'pt-7'],
+    fitPoints: [
+      [2, 1, 0],
+      [3, 1, 0],
+      [4, 1, 0],
+    ],
     closed: false,
   })
   assert.equal(session.getState().selectedId, 'cv-5')
@@ -1173,4 +1179,42 @@ test('appendSelect：Shift 追加不取消；重复 id 与非法 id 不改变选
   assert.deepEqual(session.getState().selectedIds, ['pt-1', 'pt-2'])
   session.appendSelect('pt-99')
   assert.deepEqual(session.getState().selectedIds, ['pt-1', 'pt-2'])
+})
+
+test('createBatch：曲线点 id 入参同样归一化为坐标后提交（P231 兼容）', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, {
+        ok: true,
+        document: curveDocument(),
+        history: { canUndo: false, canRedo: false, depth: 0 },
+      }),
+    [GEO_ENDPOINTS.objectsBatch]: () =>
+      response(200, {
+        ok: true,
+        ids: ['cv-5'],
+        document: curveDocument(),
+        history: { canUndo: true, canRedo: false, depth: 1 },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  const created = await session.createBatch([
+    { kind: 'line', start: 'pt-2', end: 'pt-4' },
+    { kind: 'spline', fitPoints: ['pt-5', 'pt-6'], closed: false },
+  ])
+  assert.equal(created.ok, true)
+  assert.deepEqual(calls[1].body, {
+    objects: [
+      { kind: 'line', start: [1, 0, 0], end: [-1, 0, 0] },
+      {
+        kind: 'spline',
+        fitPoints: [
+          [2, 1, 0],
+          [3, 1, 0],
+        ],
+        closed: false,
+      },
+    ],
+  })
 })

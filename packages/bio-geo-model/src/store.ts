@@ -62,6 +62,18 @@ import type {
 } from '@zhuoju36/bio-geo'
 
 /**
+ * 曲线几何点的新旧两种输入（P231）。
+ *
+ * - 新格式：直接给 `Vec3` 坐标（cad3d 客户端、AI 工具按坐标创建）；
+ * - 旧格式：给 `pt-N` 点 id（旧客户端/旧脚本的“先选点再建曲线”）。
+ *
+ * 两种都只是**入参**：store 在构造定义前把点 id 解析成坐标，文档里只存 v3 的
+ * 自带坐标。解析失败复用校验器的 `geo-ref-missing` / `geo-ref-kind-invalid`，
+ * HTTP 仍按 422 返回 issues，与旧版“引用坏点”的语义一致。
+ */
+export type GeoPointInput = Vec3 | GeoObjectId
+
+/**
  * 存储层错误码。图层相关码前四个与 `geo-geo` 校验器共用词表：
  * - `geo-layer-invalid` / `geo-layer-name-duplicate` / `geo-layer-ref-missing` /
  *   `geo-layer-cycle`：文档校验不通过（HTTP 归 400/404，见 `geo-api.ts`）；
@@ -167,13 +179,13 @@ export interface DeleteLayerOptions {
 /**
  * NURBS 曲线的新建输入（P206/阶段 B）。
  *
- * 与内核 `GeoNurbsCurveSpec` 同字段，只是把 `poles` 换成**点引用**
- * `controlPoints`：文档保存引用，坐标由点对象提供，移动极点后曲线自动跟随。
+ * 与内核 `GeoNurbsCurveSpec` 同字段，只是把 `poles` 换成 `controlPoints`：
+ * P231 起文档保存**极点坐标**；入参仍接受点 id（旧客户端），store 解析后存坐标。
  * `weights` 缺省 = 非有理；`id` / `layerId` / `style` 的分配与其它对象一致。
  */
 export interface CreateNurbsCurveInput {
   degree: number
-  controlPoints: readonly GeoObjectId[]
+  controlPoints: readonly GeoPointInput[]
   weights?: readonly number[]
   knots: readonly number[]
   multiplicities: readonly number[]
@@ -189,7 +201,7 @@ export interface CreateNurbsCurveInput {
  */
 export interface UpdateNurbsCurvePatch {
   degree?: number
-  controlPoints?: readonly GeoObjectId[]
+  controlPoints?: readonly GeoPointInput[]
   weights?: readonly number[]
   knots?: readonly number[]
   multiplicities?: readonly number[]
@@ -268,24 +280,28 @@ export interface UpdateMeshPatch {
  */
 export interface GeoObjectUpdatePatch {
   point?: Vec3
-  start?: GeoObjectId
-  through?: GeoObjectId
-  end?: GeoObjectId
-  points?: readonly GeoObjectId[]
+  /**
+   * 直线/弧的端点。兼容旧客户端：`GeoPointInput` 同时接受坐标与点 id，
+   * store 统一解析成坐标后写 v3 文档。曲面的点引用仍用 `GeoObjectId`。
+   */
+  start?: GeoPointInput
+  through?: GeoPointInput
+  end?: GeoPointInput
+  points?: readonly GeoPointInput[]
   closed?: boolean
-  center?: GeoObjectId
+  center?: GeoPointInput
   normal?: Vec3
   radius?: number
   majorRadius?: number
   minorRadius?: number
   rotation?: number
-  fitPoints?: readonly GeoObjectId[]
+  fitPoints?: readonly GeoPointInput[]
   trimStart?: number
   trimEnd?: number
   offsetDistance?: number
   /** NURBS 曲线：次数/极点/权/节点/重数/周期标志（字段缺省 = 保留原值）。 */
   degree?: number
-  controlPoints?: readonly GeoObjectId[]
+  controlPoints?: readonly GeoPointInput[]
   weights?: readonly number[]
   knots?: readonly number[]
   multiplicities?: readonly number[]
@@ -397,33 +413,33 @@ export type GeoObjectCreateInput =
   | { readonly kind: 'point'; readonly point: Vec3; readonly style?: GeoStyle }
   | {
       readonly kind: 'line'
-      readonly start: GeoObjectId
-      readonly end: GeoObjectId
+      readonly start: GeoPointInput
+      readonly end: GeoPointInput
       readonly style?: GeoStyle
     }
   | {
       readonly kind: 'polyline'
-      readonly points: readonly GeoObjectId[]
+      readonly points: readonly GeoPointInput[]
       readonly closed: boolean
       readonly style?: GeoStyle
     }
   | {
       readonly kind: 'circle'
-      readonly center: GeoObjectId
+      readonly center: GeoPointInput
       readonly normal: Vec3
       readonly radius: number
       readonly style?: GeoStyle
     }
   | {
       readonly kind: 'arc'
-      readonly start: GeoObjectId
-      readonly through: GeoObjectId
-      readonly end: GeoObjectId
+      readonly start: GeoPointInput
+      readonly through: GeoPointInput
+      readonly end: GeoPointInput
       readonly style?: GeoStyle
     }
   | {
       readonly kind: 'ellipse'
-      readonly center: GeoObjectId
+      readonly center: GeoPointInput
       readonly normal: Vec3
       readonly majorRadius: number
       readonly minorRadius: number
@@ -432,7 +448,7 @@ export type GeoObjectCreateInput =
     }
   | {
       readonly kind: 'spline'
-      readonly fitPoints: readonly GeoObjectId[]
+      readonly fitPoints: readonly GeoPointInput[]
       readonly closed: boolean
       readonly style?: GeoStyle
     }
@@ -452,7 +468,7 @@ export type GeoObjectCreateInput =
   | {
       readonly kind: 'nurbs-curve'
       readonly degree: number
-      readonly controlPoints: readonly GeoObjectId[]
+      readonly controlPoints: readonly GeoPointInput[]
       readonly weights?: readonly number[]
       readonly knots: readonly number[]
       readonly multiplicities: readonly number[]
@@ -546,6 +562,7 @@ function buildCreateDefinition(
   input: GeoObjectCreateInput,
   id: GeoObjectId,
   layerId: GeoLayerId,
+  document: ArchDocument,
 ): GeoObjectDef {
   const style = mergeStyle(undefined, input.style)
   switch (input.kind) {
@@ -556,12 +573,24 @@ function buildCreateDefinition(
       )
     case 'line':
       return withStyle<GeoLineDef>(
-        { kind: 'line', id, layerId, start: input.start, end: input.end },
+        {
+          kind: 'line',
+          id,
+          layerId,
+          start: resolvePointInput(document, input.start, 'line.start'),
+          end: resolvePointInput(document, input.end, 'line.end'),
+        },
         style,
       )
     case 'polyline':
       return withStyle<GeoPolylineDef>(
-        { kind: 'polyline', id, layerId, points: cloneRefs(input.points), closed: input.closed },
+        {
+          kind: 'polyline',
+          id,
+          layerId,
+          points: resolvePointInputs(document, input.points, 'polyline.points'),
+          closed: input.closed,
+        },
         style,
       )
     case 'circle':
@@ -570,7 +599,7 @@ function buildCreateDefinition(
           kind: 'circle',
           id,
           layerId,
-          center: input.center,
+          center: resolvePointInput(document, input.center, 'circle.center'),
           normal: cloneVec(input.normal),
           radius: input.radius,
         },
@@ -578,7 +607,14 @@ function buildCreateDefinition(
       )
     case 'arc':
       return withStyle<GeoArcDef>(
-        { kind: 'arc', id, layerId, start: input.start, through: input.through, end: input.end },
+        {
+          kind: 'arc',
+          id,
+          layerId,
+          start: resolvePointInput(document, input.start, 'arc.start'),
+          through: resolvePointInput(document, input.through, 'arc.through'),
+          end: resolvePointInput(document, input.end, 'arc.end'),
+        },
         style,
       )
     case 'ellipse':
@@ -587,7 +623,7 @@ function buildCreateDefinition(
           kind: 'ellipse',
           id,
           layerId,
-          center: input.center,
+          center: resolvePointInput(document, input.center, 'ellipse.center'),
           normal: cloneVec(input.normal),
           majorRadius: input.majorRadius,
           minorRadius: input.minorRadius,
@@ -601,7 +637,7 @@ function buildCreateDefinition(
           kind: 'spline',
           id,
           layerId,
-          fitPoints: cloneRefs(input.fitPoints),
+          fitPoints: resolvePointInputs(document, input.fitPoints, 'spline.fitPoints'),
           closed: input.closed,
         },
         style,
@@ -622,7 +658,11 @@ function buildCreateDefinition(
         id,
         layerId,
         degree: input.degree,
-        controlPoints: cloneRefs(input.controlPoints),
+        controlPoints: resolvePointInputs(
+          document,
+          input.controlPoints,
+          'nurbs-curve.controlPoints',
+        ),
         knots: [...input.knots],
         multiplicities: [...input.multiplicities],
         periodic: input.periodic,
@@ -750,6 +790,63 @@ function cloneRefs(refs: readonly GeoObjectId[]): GeoObjectId[] {
 /** 截面/边界是二维引用表：外层与每个内层都要新数组，避免与调用方共享可变结构。 */
 function cloneRefLists(lists: readonly (readonly GeoObjectId[])[]): GeoObjectId[][] {
   return lists.map((list) => [...list])
+}
+
+function isVec3Value(value: unknown): value is Vec3 {
+  return (
+    Array.isArray(value) &&
+    value.length === 3 &&
+    value.every((entry) => typeof entry === 'number' && Number.isFinite(entry))
+  )
+}
+
+function pointRefIssue(ref: GeoObjectId, path: string, kind: GeoObjectKind | undefined): GeoStoreError {
+  const issue: GeoIssue =
+    kind === undefined
+      ? {
+          code: 'geo-ref-missing',
+          message: `曲线点输入引用的 ${ref} 在文档中不存在；旧格式点 id 必须指向已存在的 point`,
+          severity: 'error',
+          path,
+        }
+      : {
+          code: 'geo-ref-kind-invalid',
+          message: `曲线点输入引用的 ${ref} 是 ${kind}，不是 point；请给坐标或改引正确的点`,
+          severity: 'error',
+          path,
+        }
+  return new GeoStoreError('geo-invalid-document', issue.message, { issues: [issue] })
+}
+
+/**
+ * 曲线点输入 → 坐标（P231 兼容层）。
+ *
+ * 新格式（Vec3）直接复制；旧格式（`pt-N`）在当前文档里解析成坐标。解析失败
+ * 返回与校验器同词的 `geo-ref-*` issue，包成 `geo-invalid-document`（HTTP 422），
+ * 这样旧客户端的“引用坏点”行为不变，而文档里永远只落 v3 坐标。
+ */
+function resolvePointInput(
+  document: ArchDocument,
+  value: GeoPointInput,
+  path: string,
+): Vec3 {
+  if (isVec3Value(value)) return cloneVec(value)
+  const object = typeof value === 'string' ? findGeoObject(document, value) : undefined
+  if (object === undefined) {
+    throw pointRefIssue(String(value), path, undefined)
+  }
+  if (object.kind !== 'point') {
+    throw pointRefIssue(String(value), path, object.kind)
+  }
+  return cloneVec(object.point)
+}
+
+function resolvePointInputs(
+  document: ArchDocument,
+  values: readonly GeoPointInput[],
+  path: string,
+): Vec3[] {
+  return values.map((value, index) => resolvePointInput(document, value, `${path}[${index}]`))
 }
 
 /**
@@ -902,10 +999,11 @@ function pointDefOf(target: GeoPointDef, patch: { point?: Vec3; style?: Partial<
 
 function lineDefOf(
   target: GeoLineDef,
-  patch: { start?: GeoObjectId; end?: GeoObjectId; style?: Partial<GeoStyle> },
+  patch: { start?: GeoPointInput; end?: GeoPointInput; style?: Partial<GeoStyle> },
+  document: ArchDocument,
 ): GeoLineDef {
-  const start = patch.start ?? target.start
-  const end = patch.end ?? target.end
+  const start = resolvePointInput(document, patch.start ?? target.start, 'line.start')
+  const end = resolvePointInput(document, patch.end ?? target.end, 'line.end')
   return withStyle<GeoLineDef>(
     { kind: 'line', id: target.id, layerId: target.layerId, start, end },
     mergeStyle(target.style, patch.style),
@@ -914,9 +1012,13 @@ function lineDefOf(
 
 function polylineDefOf(
   target: GeoPolylineDef,
-  patch: { points?: readonly GeoObjectId[]; closed?: boolean; style?: Partial<GeoStyle> },
+  patch: { points?: readonly GeoPointInput[]; closed?: boolean; style?: Partial<GeoStyle> },
+  document: ArchDocument,
 ): GeoPolylineDef {
-  const points = patch.points === undefined ? target.points : [...patch.points]
+  const points =
+    patch.points === undefined
+      ? target.points.map(cloneVec)
+      : resolvePointInputs(document, patch.points, 'polyline.points')
   const closed = patch.closed ?? target.closed
   return withStyle<GeoPolylineDef>(
     { kind: 'polyline', id: target.id, layerId: target.layerId, points, closed },
@@ -926,9 +1028,10 @@ function polylineDefOf(
 
 function circleDefOf(
   target: GeoCircleDef,
-  patch: { center?: GeoObjectId; normal?: Vec3; radius?: number; style?: Partial<GeoStyle> },
+  patch: { center?: GeoPointInput; normal?: Vec3; radius?: number; style?: Partial<GeoStyle> },
+  document: ArchDocument,
 ): GeoCircleDef {
-  const center = patch.center ?? target.center
+  const center = resolvePointInput(document, patch.center ?? target.center, 'circle.center')
   const normal = patch.normal === undefined ? target.normal : cloneVec(patch.normal)
   const radius = patch.radius ?? target.radius
   return withStyle<GeoCircleDef>(
@@ -940,15 +1043,16 @@ function circleDefOf(
 function arcDefOf(
   target: GeoArcDef,
   patch: {
-    start?: GeoObjectId
-    through?: GeoObjectId
-    end?: GeoObjectId
+    start?: GeoPointInput
+    through?: GeoPointInput
+    end?: GeoPointInput
     style?: Partial<GeoStyle>
   },
+  document: ArchDocument,
 ): GeoArcDef {
-  const start = patch.start ?? target.start
-  const through = patch.through ?? target.through
-  const end = patch.end ?? target.end
+  const start = resolvePointInput(document, patch.start ?? target.start, 'arc.start')
+  const through = resolvePointInput(document, patch.through ?? target.through, 'arc.through')
+  const end = resolvePointInput(document, patch.end ?? target.end, 'arc.end')
   return withStyle<GeoArcDef>(
     { kind: 'arc', id: target.id, layerId: target.layerId, start, through, end },
     mergeStyle(target.style, patch.style),
@@ -958,20 +1062,21 @@ function arcDefOf(
 function ellipseDefOf(
   target: GeoEllipseDef,
   patch: {
-    center?: GeoObjectId
+    center?: GeoPointInput
     normal?: Vec3
     majorRadius?: number
     minorRadius?: number
     rotation?: number
     style?: Partial<GeoStyle>
   },
+  document: ArchDocument,
 ): GeoEllipseDef {
   return withStyle<GeoEllipseDef>(
     {
       kind: 'ellipse',
       id: target.id,
       layerId: target.layerId,
-      center: patch.center ?? target.center,
+      center: resolvePointInput(document, patch.center ?? target.center, 'ellipse.center'),
       normal: patch.normal === undefined ? target.normal : cloneVec(patch.normal),
       majorRadius: patch.majorRadius ?? target.majorRadius,
       minorRadius: patch.minorRadius ?? target.minorRadius,
@@ -984,12 +1089,16 @@ function ellipseDefOf(
 function splineDefOf(
   target: GeoSplineDef,
   patch: {
-    fitPoints?: readonly GeoObjectId[]
+    fitPoints?: readonly GeoPointInput[]
     closed?: boolean
     style?: Partial<GeoStyle>
   },
+  document: ArchDocument,
 ): GeoSplineDef {
-  const fitPoints = patch.fitPoints === undefined ? target.fitPoints : [...patch.fitPoints]
+  const fitPoints =
+    patch.fitPoints === undefined
+      ? target.fitPoints.map(cloneVec)
+      : resolvePointInputs(document, patch.fitPoints, 'spline.fitPoints')
   return withStyle<GeoSplineDef>(
     {
       kind: 'spline',
@@ -1046,6 +1155,7 @@ function offsetCurveDefOf(
 function nurbsCurveDefOf(
   target: GeoNurbsCurveDef,
   patch: UpdateNurbsCurvePatch,
+  document: ArchDocument,
 ): GeoNurbsCurveDef {
   const base: GeoNurbsCurveDef = {
     kind: 'nurbs-curve',
@@ -1053,7 +1163,9 @@ function nurbsCurveDefOf(
     layerId: target.layerId,
     degree: patch.degree ?? target.degree,
     controlPoints:
-      patch.controlPoints === undefined ? target.controlPoints : cloneRefs(patch.controlPoints),
+      patch.controlPoints === undefined
+        ? target.controlPoints.map(cloneVec)
+        : resolvePointInputs(document, patch.controlPoints, 'nurbs-curve.controlPoints'),
     knots: patch.knots === undefined ? target.knots : [...patch.knots],
     multiplicities:
       patch.multiplicities === undefined ? target.multiplicities : [...patch.multiplicities],
@@ -1201,6 +1313,32 @@ function meshDefOf(target: GeoMeshDef, patch: UpdateMeshPatch): GeoMeshDef {
  * 覆盖文字（`textOverride`）只支持设置，不支持改回自动文字——这与图层颜色
  * “不能清空”同一口径：清空需要显式 null 语义，等 UI 有恢复默认的交互再加。
  */
+/** 注释补丁的点引用：并集补丁的 `start/end` 也允许 Vec3，这里只接受字符串 id。 */
+function annotationRefOf(value: GeoPointInput | undefined, fallback: GeoObjectId): GeoObjectId {
+  if (value === undefined) return fallback
+  if (typeof value !== 'string') {
+    throw new GeoStoreError(
+      'geo-invalid-patch',
+      '注释对象的点引用必须是几何对象 id 字符串；曲线才接受坐标',
+    )
+  }
+  return value
+}
+
+function annotationRefsOf(
+  values: readonly GeoPointInput[],
+): GeoObjectId[] {
+  return values.map((value) => {
+    if (typeof value !== 'string') {
+      throw new GeoStoreError(
+        'geo-invalid-patch',
+        '注释对象的点引用必须是几何对象 id 字符串；曲线才接受坐标',
+      )
+    }
+    return value
+  })
+}
+
 function annotationDefOf(
   target: GeoAnnotationDef,
   patch: GeoObjectUpdatePatch,
@@ -1211,8 +1349,8 @@ function annotationDefOf(
         kind: 'linear-dimension',
         id: target.id,
         layerId: target.layerId,
-        start: patch.start ?? target.start,
-        end: patch.end ?? target.end,
+        start: annotationRefOf(patch.start, target.start),
+        end: annotationRefOf(patch.end, target.end),
         offset: patch.offset === undefined ? target.offset : cloneVec(patch.offset),
       }
       const textOverride = patch.textOverride ?? target.textOverride
@@ -1240,7 +1378,7 @@ function annotationDefOf(
           kind: 'leader',
           id: target.id,
           layerId: target.layerId,
-          points: patch.points === undefined ? target.points : cloneRefs(patch.points),
+          points: patch.points === undefined ? target.points : annotationRefsOf(patch.points),
           text: patch.text ?? target.text,
           height: patch.height ?? target.height,
         },
@@ -1315,22 +1453,26 @@ function hasApplicableField(kind: GeoObjectKind, patch: GeoObjectUpdatePatch): b
  * 按目标 kind 把并集补丁写成完整定义。调用方必须先用 `hasApplicableField`
  * 检查过（否则这里返回的是“字段全都没变”的同值定义）。
  */
-function updateDefOf(target: GeoObjectDef, patch: GeoObjectUpdatePatch): GeoObjectDef {
+function updateDefOf(
+  target: GeoObjectDef,
+  patch: GeoObjectUpdatePatch,
+  document: ArchDocument,
+): GeoObjectDef {
   switch (target.kind) {
     case 'point':
       return pointDefOf(target, patch)
     case 'line':
-      return lineDefOf(target, patch)
+      return lineDefOf(target, patch, document)
     case 'polyline':
-      return polylineDefOf(target, patch)
+      return polylineDefOf(target, patch, document)
     case 'circle':
-      return circleDefOf(target, patch)
+      return circleDefOf(target, patch, document)
     case 'arc':
-      return arcDefOf(target, patch)
+      return arcDefOf(target, patch, document)
     case 'ellipse':
-      return ellipseDefOf(target, patch)
+      return ellipseDefOf(target, patch, document)
     case 'spline':
-      return splineDefOf(target, patch)
+      return splineDefOf(target, patch, document)
     case 'trimmed-curve':
       return trimmedCurveDefOf(target, {
         ...(patch.trimStart === undefined ? {} : { start: patch.trimStart }),
@@ -1353,7 +1495,7 @@ function updateDefOf(target: GeoObjectDef, patch: GeoObjectUpdatePatch): GeoObje
           : { multiplicities: patch.multiplicities }),
         ...(patch.periodic === undefined ? {} : { periodic: patch.periodic }),
         ...(patch.style === undefined ? {} : { style: patch.style }),
-      })
+      }, document)
     case 'planar-surface':
       return planarSurfaceDefOf(target, patch)
     case 'extrude-surface':
@@ -1617,11 +1759,16 @@ export class GeoStore {
     let counters = this.#document.counters
     const definitions: GeoObjectDef[] = []
     const ids: GeoObjectId[] = []
+    // 逐条累加一份“试算文档”：同一批里先建的点可以被后面的曲线按 id 引用，
+    // 这与旧版“先全量插入、最后统一校验引用”的语义一致。
+    let working: ArchDocument = this.#document
     for (const input of inputs) {
       const id = nextGeoObjectId(input.kind, counters)
-      definitions.push(buildCreateDefinition(input, id, layerId))
+      const definition = buildCreateDefinition(input, id, layerId, working)
+      definitions.push(definition)
       ids.push(id)
       counters = withCounterBumped(counters, input.kind)
+      working = { ...working, objects: [...working.objects, definition] }
     }
     this.#commit('批量创建几何对象', (document) => ({
       ...document,
@@ -1663,20 +1810,14 @@ export class GeoStore {
     )
   }
 
-  createLine(start: GeoObjectId, end: GeoObjectId, style?: GeoStyle): GeoObjectId {
+  createLine(start: GeoPointInput, end: GeoPointInput, style?: GeoStyle): GeoObjectId {
     const id = nextGeoObjectId('line', this.#document.counters)
-    const normalized = mergeStyle(undefined, style)
-    const def: GeoLineDef =
-      normalized === undefined
-        ? { kind: 'line', id, layerId: this.#document.currentLayerId, start, end }
-        : {
-            kind: 'line',
-            id,
-            layerId: this.#document.currentLayerId,
-            start,
-            end,
-            style: normalized,
-          }
+    const def = buildCreateDefinition(
+      { kind: 'line', start, end, ...(style === undefined ? {} : { style }) },
+      id,
+      this.#document.currentLayerId,
+      this.#document,
+    )
     this.#commit('创建线', (document) => ({
       ...document,
       objects: [...document.objects, def],
@@ -1687,39 +1828,27 @@ export class GeoStore {
 
   updateLine(
     id: GeoObjectId,
-    patch: { start?: GeoObjectId; end?: GeoObjectId; style?: Partial<GeoStyle> },
+    patch: { start?: GeoPointInput; end?: GeoPointInput; style?: Partial<GeoStyle> },
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'line') throw kindMismatch(id, '线')
     this.#commit(UPDATE_LABELS.line, (document) =>
-      replaceObject(document, id, lineDefOf(target, patch)),
+      replaceObject(document, id, lineDefOf(target, patch, this.#document)),
     )
   }
 
   createPolyline(
-    points: readonly GeoObjectId[],
+    points: readonly GeoPointInput[],
     closed = false,
     style?: GeoStyle,
   ): GeoObjectId {
     const id = nextGeoObjectId('polyline', this.#document.counters)
-    const normalized = mergeStyle(undefined, style)
-    const def: GeoPolylineDef =
-      normalized === undefined
-        ? {
-            kind: 'polyline',
-            id,
-            layerId: this.#document.currentLayerId,
-            points: [...points],
-            closed,
-          }
-        : {
-            kind: 'polyline',
-            id,
-            layerId: this.#document.currentLayerId,
-            points: [...points],
-            closed,
-            style: normalized,
-          }
+    const def = buildCreateDefinition(
+      { kind: 'polyline', points, closed, ...(style === undefined ? {} : { style }) },
+      id,
+      this.#document.currentLayerId,
+      this.#document,
+    )
     this.#commit('创建折线', (document) => ({
       ...document,
       objects: [...document.objects, def],
@@ -1730,12 +1859,16 @@ export class GeoStore {
 
   updatePolyline(
     id: GeoObjectId,
-    patch: { points?: readonly GeoObjectId[]; closed?: boolean; style?: Partial<GeoStyle> },
+    patch: {
+      points?: readonly GeoPointInput[]
+      closed?: boolean
+      style?: Partial<GeoStyle>
+    },
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'polyline') throw kindMismatch(id, '折线')
     this.#commit(UPDATE_LABELS.polyline, (document) =>
-      replaceObject(document, id, polylineDefOf(target, patch)),
+      replaceObject(document, id, polylineDefOf(target, patch, this.#document)),
     )
   }
 
@@ -1992,32 +2125,18 @@ export class GeoStore {
   }
 
   createCircle(
-    center: GeoObjectId,
+    center: GeoPointInput,
     normal: Vec3,
     radius: number,
     style?: GeoStyle,
   ): GeoObjectId {
     const id = nextGeoObjectId('circle', this.#document.counters)
-    const normalized = mergeStyle(undefined, style)
-    const def: GeoCircleDef =
-      normalized === undefined
-        ? {
-            kind: 'circle',
-            id,
-            layerId: this.#document.currentLayerId,
-            center,
-            normal: cloneVec(normal),
-            radius,
-          }
-        : {
-            kind: 'circle',
-            id,
-            layerId: this.#document.currentLayerId,
-            center,
-            normal: cloneVec(normal),
-            radius,
-            style: normalized,
-          }
+    const def = buildCreateDefinition(
+      { kind: 'circle', center, normal, radius, ...(style === undefined ? {} : { style }) },
+      id,
+      this.#document.currentLayerId,
+      this.#document,
+    )
     this.#commit('创建圆', (document) => ({
       ...document,
       objects: [...document.objects, def],
@@ -2028,42 +2147,33 @@ export class GeoStore {
 
   updateCircle(
     id: GeoObjectId,
-    patch: { center?: GeoObjectId; normal?: Vec3; radius?: number; style?: Partial<GeoStyle> },
+    patch: {
+      center?: GeoPointInput
+      normal?: Vec3
+      radius?: number
+      style?: Partial<GeoStyle>
+    },
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'circle') throw kindMismatch(id, '圆')
     this.#commit(UPDATE_LABELS.circle, (document) =>
-      replaceObject(document, id, circleDefOf(target, patch)),
+      replaceObject(document, id, circleDefOf(target, patch, this.#document)),
     )
   }
 
   createArc(
-    start: GeoObjectId,
-    through: GeoObjectId,
-    end: GeoObjectId,
+    start: GeoPointInput,
+    through: GeoPointInput,
+    end: GeoPointInput,
     style?: GeoStyle,
   ): GeoObjectId {
     const id = nextGeoObjectId('arc', this.#document.counters)
-    const normalized = mergeStyle(undefined, style)
-    const def: GeoArcDef =
-      normalized === undefined
-        ? {
-            kind: 'arc',
-            id,
-            layerId: this.#document.currentLayerId,
-            start,
-            through,
-            end,
-          }
-        : {
-            kind: 'arc',
-            id,
-            layerId: this.#document.currentLayerId,
-            start,
-            through,
-            end,
-            style: normalized,
-          }
+    const def = buildCreateDefinition(
+      { kind: 'arc', start, through, end, ...(style === undefined ? {} : { style }) },
+      id,
+      this.#document.currentLayerId,
+      this.#document,
+    )
     this.#commit('创建弧', (document) => ({
       ...document,
       objects: [...document.objects, def],
@@ -2075,21 +2185,21 @@ export class GeoStore {
   updateArc(
     id: GeoObjectId,
     patch: {
-      start?: GeoObjectId
-      through?: GeoObjectId
-      end?: GeoObjectId
+      start?: GeoPointInput
+      through?: GeoPointInput
+      end?: GeoPointInput
       style?: Partial<GeoStyle>
     },
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'arc') throw kindMismatch(id, '弧')
     this.#commit(UPDATE_LABELS.arc, (document) =>
-      replaceObject(document, id, arcDefOf(target, patch)),
+      replaceObject(document, id, arcDefOf(target, patch, this.#document)),
     )
   }
 
   createEllipse(
-    center: GeoObjectId,
+    center: GeoPointInput,
     normal: Vec3,
     majorRadius: number,
     minorRadius: number,
@@ -2097,30 +2207,20 @@ export class GeoStore {
     style?: GeoStyle,
   ): GeoObjectId {
     const id = nextGeoObjectId('ellipse', this.#document.counters)
-    const normalized = mergeStyle(undefined, style)
-    const def: GeoEllipseDef =
-      normalized === undefined
-        ? {
-            kind: 'ellipse',
-            id,
-            layerId: this.#document.currentLayerId,
-            center,
-            normal: cloneVec(normal),
-            majorRadius,
-            minorRadius,
-            rotation,
-          }
-        : {
-            kind: 'ellipse',
-            id,
-            layerId: this.#document.currentLayerId,
-            center,
-            normal: cloneVec(normal),
-            majorRadius,
-            minorRadius,
-            rotation,
-            style: normalized,
-          }
+    const def = buildCreateDefinition(
+      {
+        kind: 'ellipse',
+        center,
+        normal,
+        majorRadius,
+        minorRadius,
+        rotation,
+        ...(style === undefined ? {} : { style }),
+      },
+      id,
+      this.#document.currentLayerId,
+      this.#document,
+    )
     this.#commit('创建椭圆', (document) => ({
       ...document,
       objects: [...document.objects, def],
@@ -2132,7 +2232,7 @@ export class GeoStore {
   updateEllipse(
     id: GeoObjectId,
     patch: {
-      center?: GeoObjectId
+      center?: GeoPointInput
       normal?: Vec3
       majorRadius?: number
       minorRadius?: number
@@ -2143,34 +2243,22 @@ export class GeoStore {
     const target = this.#require(id)
     if (target.kind !== 'ellipse') throw kindMismatch(id, '椭圆')
     this.#commit(UPDATE_LABELS.ellipse, (document) =>
-      replaceObject(document, id, ellipseDefOf(target, patch)),
+      replaceObject(document, id, ellipseDefOf(target, patch, this.#document)),
     )
   }
 
   createSpline(
-    fitPoints: readonly GeoObjectId[],
+    fitPoints: readonly GeoPointInput[],
     closed = false,
     style?: GeoStyle,
   ): GeoObjectId {
     const id = nextGeoObjectId('spline', this.#document.counters)
-    const normalized = mergeStyle(undefined, style)
-    const def: GeoSplineDef =
-      normalized === undefined
-        ? {
-            kind: 'spline',
-            id,
-            layerId: this.#document.currentLayerId,
-            fitPoints: [...fitPoints],
-            closed,
-          }
-        : {
-            kind: 'spline',
-            id,
-            layerId: this.#document.currentLayerId,
-            fitPoints: [...fitPoints],
-            closed,
-            style: normalized,
-          }
+    const def = buildCreateDefinition(
+      { kind: 'spline', fitPoints, closed, ...(style === undefined ? {} : { style }) },
+      id,
+      this.#document.currentLayerId,
+      this.#document,
+    )
     this.#commit('创建样条', (document) => ({
       ...document,
       objects: [...document.objects, def],
@@ -2182,7 +2270,7 @@ export class GeoStore {
   updateSpline(
     id: GeoObjectId,
     patch: {
-      fitPoints?: readonly GeoObjectId[]
+      fitPoints?: readonly GeoPointInput[]
       closed?: boolean
       style?: Partial<GeoStyle>
     },
@@ -2190,7 +2278,7 @@ export class GeoStore {
     const target = this.#require(id)
     if (target.kind !== 'spline') throw kindMismatch(id, '样条')
     this.#commit(UPDATE_LABELS.spline, (document) =>
-      replaceObject(document, id, splineDefOf(target, patch)),
+      replaceObject(document, id, splineDefOf(target, patch, this.#document)),
     )
   }
 
@@ -2287,19 +2375,20 @@ export class GeoStore {
   /** 新建 NURBS 曲线；id 是 `cv-N`，共用 `counters.curve`。 */
   createNurbsCurve(input: CreateNurbsCurveInput): GeoObjectId {
     const id = nextGeoObjectId('nurbs-curve', this.#document.counters)
-    const def = withStyle<GeoNurbsCurveDef>(
+    const def = buildCreateDefinition(
       {
         kind: 'nurbs-curve',
-        id,
-        layerId: this.#document.currentLayerId,
         degree: input.degree,
-        controlPoints: cloneRefs(input.controlPoints),
-        knots: [...input.knots],
-        multiplicities: [...input.multiplicities],
+        controlPoints: input.controlPoints,
+        ...(input.weights === undefined ? {} : { weights: input.weights }),
+        knots: input.knots,
+        multiplicities: input.multiplicities,
         periodic: input.periodic,
-        ...(input.weights === undefined ? {} : { weights: [...input.weights] }),
+        ...(input.style === undefined ? {} : { style: input.style }),
       },
-      mergeStyle(undefined, input.style),
+      id,
+      this.#document.currentLayerId,
+      this.#document,
     )
     this.#commit('创建 NURBS 曲线', (document) => ({
       ...document,
@@ -2314,7 +2403,7 @@ export class GeoStore {
     const target = this.#require(id)
     if (target.kind !== 'nurbs-curve') throw kindMismatch(id, 'NURBS 曲线')
     this.#commit(UPDATE_LABELS['nurbs-curve'], (document) =>
-      replaceObject(document, id, nurbsCurveDefOf(target, patch)),
+      replaceObject(document, id, nurbsCurveDefOf(target, patch, this.#document)),
     )
   }
 
@@ -2363,7 +2452,7 @@ export class GeoStore {
    */
   createAnnotation(input: CreateAnnotationInput): GeoObjectId {
     const id = nextGeoObjectId(input.kind, this.#document.counters)
-    const def = buildCreateDefinition(input, id, this.#document.currentLayerId)
+    const def = buildCreateDefinition(input, id, this.#document.currentLayerId, this.#document)
     this.#commit('创建标注', (document) => ({
       ...document,
       objects: [...document.objects, def],
@@ -2389,7 +2478,7 @@ export class GeoStore {
       )
     }
     this.#commit(UPDATE_LABELS[target.kind], (document) =>
-      replaceObject(document, id, updateDefOf(target, patch)),
+      replaceObject(document, id, updateDefOf(target, patch, this.#document)),
     )
   }
 
@@ -2430,7 +2519,7 @@ export class GeoStore {
           `对象 ${update.id}（${target.kind}）的补丁没有任何可更新字段`,
         )
       }
-      replacements.push(updateDefOf(target, update.patch))
+      replacements.push(updateDefOf(target, update.patch, this.#document))
       ids.push(update.id)
     }
     const replacementMap = new Map(replacements.map((object) => [object.id, object]))
@@ -2475,11 +2564,15 @@ export class GeoStore {
           let counters = document.counters
           const definitions: GeoObjectDef[] = []
           const ids: GeoObjectId[] = []
+          // 与 createObjects 相同：本动作内先建的点可被后建的曲线按 id 引用。
+          let working = document
           for (const input of action.objects) {
             const id = nextGeoObjectId(input.kind, counters)
-            definitions.push(buildCreateDefinition(input, id, layerId))
+            const definition = buildCreateDefinition(input, id, layerId, working)
+            definitions.push(definition)
             ids.push(id)
             counters = withCounterBumped(counters, input.kind)
+            working = { ...working, objects: [...working.objects, definition] }
           }
           document = {
             ...document,
@@ -2517,7 +2610,7 @@ export class GeoStore {
                 `对象 ${update.id}（${target.kind}）的补丁没有任何可更新字段`,
               )
             }
-            replacements.set(update.id, updateDefOf(target, update.patch))
+            replacements.set(update.id, updateDefOf(target, update.patch, document))
             ids.push(update.id)
           }
           document = {

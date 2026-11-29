@@ -1,11 +1,11 @@
 /**
- * ArchDocument v2 → 3dm。
+ * ArchDocument v3 → 3dm（曲线自带坐标）。
  *
  * 图层按“父先于子”的顺序写入（3dm 的子图层 `parentLayerId` 必须指向已存在
  * 的父图层 guid），颜色/可见/锁定逐项映射；对象按文档顺序逐类写入，几何
  * 语义逐类对应：
  *
- *  - point/line/polyline 直接用 rhino3dm 的对应类；
+ *  - point/line/polyline 直接用 rhino3dm 的对应类（端点/顶点来自曲线自身坐标）；
  *  - circle/ellipse 用精确有理 NURBS（理由见 `conic.ts`：8.35 的
  *    `Ellipse` 构造器不可用，`Circle` 只能构造世界 XY 平面的圆）；
  *  - arc 用 `Arc.createFromPoints`（文档存的是三点弧）；
@@ -16,7 +16,7 @@
  */
 
 import { decodeMeshDef, hasGeoErrors, validateArchDocument } from '@zhuoju36/bio-geo'
-import type { ArchDocument, GeoLayerId, GeoObjectDef, GeoObjectId, Vec3 } from '@zhuoju36/bio-geo'
+import type { ArchDocument, GeoLayerId, GeoObjectDef, Vec3 } from '@zhuoju36/bio-geo'
 import type { File3dm, ObjectAttributes } from 'rhino3dm'
 
 import { colorFromHex } from './basis.ts'
@@ -115,19 +115,10 @@ function writeLayers(
 function writeSpline(
   file: File3dm,
   object: Extract<GeoObjectDef, { kind: 'spline' }>,
-  pointById: ReadonlyMap<GeoObjectId, Vec3>,
   attributes: ObjectAttributes,
   warnings: string[],
 ): void {
-  const coordinates: Vec3[] = []
-  for (const ref of object.fitPoints) {
-    const point = pointById.get(ref)
-    if (point === undefined) {
-      warnings.push(`样条 ${object.id} 引用的点 ${ref} 不存在，已跳过`)
-      return
-    }
-    coordinates.push(point)
-  }
+  const coordinates = object.fitPoints
   if (coordinates.length < 2) {
     warnings.push(`样条 ${object.id} 的有效点不足 2 个，已跳过`)
     return
@@ -211,11 +202,6 @@ export function export3dm(document: ArchDocument): Export3dmResult {
   }
 
   const warnings: string[] = []
-  const pointById = new Map<GeoObjectId, Vec3>()
-  for (const object of document.objects) {
-    if (object.kind === 'point') pointById.set(object.id, object.point)
-  }
-
   let file: File3dm
   try {
     file = new rhino.File3dm()
@@ -234,30 +220,16 @@ export function export3dm(document: ArchDocument): Export3dmResult {
         break
       }
       case 'line': {
-        const start = pointById.get(object.start)
-        const end = pointById.get(object.end)
-        if (start === undefined || end === undefined) {
-          warnings.push(`直线 ${object.id} 引用的端点不存在，已跳过`)
-          break
-        }
-        file.objects().addCurve(new rhino.LineCurve(toArray(start), toArray(end)), attributes)
+        file.objects().addCurve(
+          new rhino.LineCurve(toArray(object.start), toArray(object.end)),
+          attributes,
+        )
         break
       }
       case 'polyline': {
-        const coordinates: Vec3[] = []
-        for (const ref of object.points) {
-          const point = pointById.get(ref)
-          if (point === undefined) {
-            warnings.push(`折线 ${object.id} 引用的点 ${ref} 不存在，已跳过`)
-            coordinates.length = 0
-            break
-          }
-          coordinates.push(point)
-        }
+        const coordinates: Vec3[] = [...object.points]
         if (coordinates.length < 2) {
-          if (coordinates.length > 0) {
-            warnings.push(`折线 ${object.id} 的有效点不足 2 个，已跳过`)
-          }
+          warnings.push(`折线 ${object.id} 的有效点不足 2 个，已跳过`)
           break
         }
         const first = coordinates[0]
@@ -267,12 +239,14 @@ export function export3dm(document: ArchDocument): Export3dmResult {
         break
       }
       case 'circle': {
-        const center = pointById.get(object.center)
-        if (center === undefined) {
-          warnings.push(`圆 ${object.id} 的圆心点 ${object.center} 不存在，已跳过`)
-          break
-        }
-        const curve = buildConicNurbs(rhino, center, object.normal, object.radius, object.radius, 0)
+        const curve = buildConicNurbs(
+          rhino,
+          object.center,
+          object.normal,
+          object.radius,
+          object.radius,
+          0,
+        )
         if (curve === undefined) {
           warnings.push(`圆 ${object.id} 的法向/半径无效，已跳过`)
           break
@@ -281,17 +255,10 @@ export function export3dm(document: ArchDocument): Export3dmResult {
         break
       }
       case 'arc': {
-        const start = pointById.get(object.start)
-        const through = pointById.get(object.through)
-        const end = pointById.get(object.end)
-        if (start === undefined || through === undefined || end === undefined) {
-          warnings.push(`弧 ${object.id} 引用的三点不完整，已跳过`)
-          break
-        }
         const arc = rhino.Arc.createFromPoints(
-          toArray(start),
-          toArray(through),
-          toArray(end),
+          toArray(object.start),
+          toArray(object.through),
+          toArray(object.end),
         )
         if (!arc.isValid) {
           warnings.push(`弧 ${object.id} 的三点无法构造有效圆弧（可能共线/重合），已跳过`)
@@ -301,14 +268,9 @@ export function export3dm(document: ArchDocument): Export3dmResult {
         break
       }
       case 'ellipse': {
-        const center = pointById.get(object.center)
-        if (center === undefined) {
-          warnings.push(`椭圆 ${object.id} 的圆心点 ${object.center} 不存在，已跳过`)
-          break
-        }
         const curve = buildConicNurbs(
           rhino,
-          center,
+          object.center,
           object.normal,
           object.majorRadius,
           object.minorRadius,
@@ -322,7 +284,7 @@ export function export3dm(document: ArchDocument): Export3dmResult {
         break
       }
       case 'spline': {
-        writeSpline(file, object, pointById, attributes, warnings)
+        writeSpline(file, object, attributes, warnings)
         break
       }
       case 'mesh': {

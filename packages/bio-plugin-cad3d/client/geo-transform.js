@@ -273,19 +273,24 @@ export function selectionCenter(document, ids) {
 
 /** 对象自身的点引用（不含 trimmed/offset 的来源链）；坏字段跳过。 */
 function directPointRefs(object) {
+  // v3 曲线自带坐标（数组）；只有字符串才是点引用，数组在这里被过滤掉。
+  const refs = (values) =>
+    (Array.isArray(values) ? values : []).filter(
+      (value) => typeof value === 'string' && value !== '',
+    )
   switch (object?.kind) {
     case 'line':
-      return [object.start, object.end]
+      return refs([object.start, object.end])
     case 'polyline':
-      return Array.isArray(object.points) ? object.points : []
+      return refs(object.points)
     case 'circle':
-      return [object.center]
+      return refs([object.center])
     case 'arc':
-      return [object.start, object.through, object.end]
+      return refs([object.start, object.through, object.end])
     case 'ellipse':
-      return [object.center]
+      return refs([object.center])
     case 'spline':
-      return Array.isArray(object.fitPoints) ? object.fitPoints : []
+      return refs(object.fitPoints)
     case 'planar-surface':
       return [object.origin, object.u, object.v]
     case 'extrude-surface':
@@ -422,6 +427,118 @@ function rotatedEllipseFields(object, op) {
   return {
     normal: rotatedNormal,
     rotation: Math.atan2(dot(majorNew, basisNew.v), dot(majorNew, basisNew.u)),
+  }
+}
+
+/**
+ * 曲线对象是否使用 v3 坐标（数组）。旧 v2 文档仍是点 id，走点集移动。
+ */
+function hasCoordinateCurvePoints(object) {
+  switch (object?.kind) {
+    case 'line':
+      return Array.isArray(object.start) || Array.isArray(object.end)
+    case 'polyline':
+      return Array.isArray(object.points) && object.points.some((entry) => Array.isArray(entry))
+    case 'circle':
+    case 'ellipse':
+      return Array.isArray(object.center)
+    case 'arc':
+      return (
+        Array.isArray(object.start) ||
+        Array.isArray(object.through) ||
+        Array.isArray(object.end)
+      )
+    case 'spline':
+      return (
+        Array.isArray(object.fitPoints) &&
+        object.fitPoints.some((entry) => Array.isArray(entry))
+      )
+    case 'nurbs-curve':
+      return (
+        Array.isArray(object.controlPoints) &&
+        object.controlPoints.some((entry) => Array.isArray(entry))
+      )
+    default:
+      return false
+  }
+}
+
+/**
+ * v3 曲线自身的坐标补丁：曲线自带坐标后，变换不再通过移动点对象达成，
+ * 而是直接变换端点/圆心/拟合点/极点（以及圆/椭圆的法向、半径、主轴角）。
+ *
+ * 返回 null 表示“这个对象不是坐标曲线”或该变换不需要改坐标（如平移圆）。
+ */
+function coordinateCurvePatch(object, op) {
+  if (!hasCoordinateCurvePoints(object)) return null
+  const movePoint = (value) => transformPoint(value, op)
+  const movePoints = (values) => {
+    if (!Array.isArray(values)) return null
+    const moved = []
+    for (const value of values) {
+      const point = movePoint(value)
+      if (point === null) return null
+      moved.push(point)
+    }
+    return moved
+  }
+  switch (object.kind) {
+    case 'line': {
+      const start = movePoint(object.start)
+      const end = movePoint(object.end)
+      return start === null || end === null ? null : { start, end }
+    }
+    case 'polyline': {
+      const points = movePoints(object.points)
+      return points === null ? null : { points }
+    }
+    case 'circle': {
+      const center = movePoint(object.center)
+      if (center === null) return null
+      const patch = { center }
+      if (op.kind === 'rotate') {
+        const normal = isVec3(object.normal) ? normalize(object.normal) : undefined
+        const rotated = normal === undefined ? undefined : normalize(transformVector(normal, op))
+        if (rotated !== undefined) patch.normal = rotated
+      } else if (op.kind === 'scale' && Number.isFinite(object.radius)) {
+        patch.radius = round(object.radius * op.factor)
+      }
+      return patch
+    }
+    case 'arc': {
+      const start = movePoint(object.start)
+      const through = movePoint(object.through)
+      const end = movePoint(object.end)
+      return start === null || through === null || end === null
+        ? null
+        : { start, through, end }
+    }
+    case 'ellipse': {
+      const center = movePoint(object.center)
+      if (center === null) return null
+      const patch = { center }
+      if (op.kind === 'rotate') {
+        const fields = rotatedEllipseFields(object, op)
+        if (fields !== null) {
+          patch.normal = fields.normal
+          patch.rotation = fields.rotation
+        }
+      } else if (op.kind === 'scale') {
+        if (Number.isFinite(object.majorRadius)) patch.majorRadius = round(object.majorRadius * op.factor)
+        if (Number.isFinite(object.minorRadius)) patch.minorRadius = round(object.minorRadius * op.factor)
+      }
+      return patch
+    }
+    case 'spline': {
+      const fitPoints = movePoints(object.fitPoints)
+      return fitPoints === null ? null : { fitPoints }
+    }
+    case 'nurbs-curve': {
+      const controlPoints = movePoints(object.controlPoints)
+      return controlPoints === null ? null : { controlPoints }
+    }
+    default:
+      return null
   }
 }
 
@@ -578,6 +695,13 @@ export function buildTransformPatches(document, ids, rawOp) {
 
   const patchedIds = [...pointIds]
   for (const object of selection.objects) {
+    // v3 曲线：直接改自身坐标字段（不再有可移动的点对象）。
+    const coordinate = coordinateCurvePatch(object, op)
+    if (coordinate !== null) {
+      patches.push({ id: object.id, patch: coordinate })
+      patchedIds.push(object.id)
+      continue
+    }
     const extra = extraPatchOf(object, op)
     if (!extra.ok) return extra
     if (extra.patch === null) continue
@@ -776,6 +900,8 @@ function copySpecOf(object, idMap, delta) {
     const target = map(ref)
     return typeof target === 'string' ? target : undefined
   }
+  // v3：字段本身是坐标时按 delta 平移；旧点 id 仍按 idMap 换新 id。
+  const movedOrMapped = (value) => (Array.isArray(value) ? movePoint(value) : pointOf(value))
   const style = copyStyle(object.style)
   const withStyle = (spec) => (style === undefined ? spec : { ...spec, style })
   const movePoint = (position) => {
@@ -788,19 +914,19 @@ function copySpecOf(object, idMap, delta) {
       return moved === null ? null : withStyle({ kind: 'point', point: moved })
     }
     case 'line': {
-      const start = pointOf(object.start)
-      const end = pointOf(object.end)
+      const start = movedOrMapped(object.start)
+      const end = movedOrMapped(object.end)
       return start === undefined || end === undefined
         ? null
         : withStyle({ kind: 'line', start, end })
     }
     case 'polyline': {
-      const points = Array.isArray(object.points) ? object.points.map(pointOf) : []
+      const points = Array.isArray(object.points) ? object.points.map(movedOrMapped) : []
       if (points.some((id) => id === undefined)) return null
       return withStyle({ kind: 'polyline', points, closed: object.closed === true })
     }
     case 'circle': {
-      const center = pointOf(object.center)
+      const center = movedOrMapped(object.center)
       if (center === undefined || !isVec3(object.normal) || !Number.isFinite(object.radius)) {
         return null
       }
@@ -812,15 +938,15 @@ function copySpecOf(object, idMap, delta) {
       })
     }
     case 'arc': {
-      const start = pointOf(object.start)
-      const through = pointOf(object.through)
-      const end = pointOf(object.end)
+      const start = movedOrMapped(object.start)
+      const through = movedOrMapped(object.through)
+      const end = movedOrMapped(object.end)
       return start === undefined || through === undefined || end === undefined
         ? null
         : withStyle({ kind: 'arc', start, through, end })
     }
     case 'ellipse': {
-      const center = pointOf(object.center)
+      const center = movedOrMapped(object.center)
       if (
         center === undefined ||
         !isVec3(object.normal) ||
@@ -839,9 +965,25 @@ function copySpecOf(object, idMap, delta) {
       })
     }
     case 'spline': {
-      const fitPoints = Array.isArray(object.fitPoints) ? object.fitPoints.map(pointOf) : []
+      const fitPoints = Array.isArray(object.fitPoints) ? object.fitPoints.map(movedOrMapped) : []
       if (fitPoints.some((id) => id === undefined)) return null
       return withStyle({ kind: 'spline', fitPoints, closed: object.closed === true })
+    }
+    case 'nurbs-curve': {
+      const controlPoints = Array.isArray(object.controlPoints)
+        ? object.controlPoints.map(movedOrMapped)
+        : []
+      if (controlPoints.some((value) => value === undefined || value === null)) return null
+      const spec = {
+        kind: 'nurbs-curve',
+        degree: object.degree,
+        controlPoints,
+        knots: cloneVector(object.knots),
+        multiplicities: cloneVector(object.multiplicities),
+        periodic: object.periodic === true,
+      }
+      if (Array.isArray(object.weights)) spec.weights = [...object.weights]
+      return withStyle(spec)
     }
     case 'trimmed-curve': {
       const source = pointOf(object.source)

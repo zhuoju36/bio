@@ -173,10 +173,9 @@ function isRecord(value) {
 /**
  * 是否是一份可绘制的几何文档（字段与 bio-geo 的 `ArchDocument` 一致）。
  *
- * P171 起服务端只发 **v2**（带 `layers` / `currentLayerId`），因此 v2 还要求
- * 图层列表非空且当前层 id 存在。v1 仍接受：它是没有图层的旧快照/旧脚本，
- * 图层相关查询会按“全可见、未锁定、无层色”的缺省语义退化，不需要升级数据
- * 才能只读打开。
+ * 服务端 P231 起发 **v3**（曲线自带坐标）；v2（曲线引用点）与 v1（无图层）
+ * 仍接受：旧快照/旧脚本按兼容读取坐标，图层相关查询在 v1 上退化，不需要升级
+ * 数据才能只读打开。
  */
 export function isArchDocument(value) {
   if (!isRecord(value)) return false
@@ -184,7 +183,7 @@ export function isArchDocument(value) {
     return false
   }
   if (value.version === 1) return true
-  if (value.version !== 2) return false
+  if (value.version !== 2 && value.version !== 3) return false
   return (
     Array.isArray(value.layers) &&
     value.layers.length > 0 &&
@@ -266,7 +265,8 @@ export function layerObjectCount(document, layerId) {
 
 /** 文档的当前图层；v1/坏文档返回 undefined。 */
 export function currentLayer(document) {
-  if (!isArchDocument(document) || document.version !== 2) return undefined
+  if (!isArchDocument(document)) return undefined
+  if (document.version !== 2 && document.version !== 3) return undefined
   return findLayer(document, document.currentLayerId)
 }
 
@@ -433,6 +433,30 @@ function resolvePoint(document, id) {
   const object = document.objects.find((candidate) => candidate?.id === id)
   if (object === undefined || object.kind !== 'point') return undefined
   return vec(object.point)
+}
+
+/**
+ * 曲线自带坐标（v3）与旧点引用（v1/v2）的统一读取。
+ *
+ * P231 起 line/polyline/circle/arc/ellipse/spline/nurbs 的几何点直接是 `[x,y,z]`；
+ * 旧文档/旧命令仍可能给 `pt-N` 点 id。客户端两者都认：坐标直接返回，字符串走
+ * `resolvePoint`。新文档不再写点引用，所以这里只是兼容层，不是存储格式。
+ */
+function curvePoint(document, value) {
+  if (Array.isArray(value)) return vec(value)
+  if (typeof value !== 'string') return undefined
+  return resolvePoint(document, value)
+}
+
+function curvePointsOf(document, values) {
+  if (!Array.isArray(values)) return undefined
+  const points = []
+  for (const value of values) {
+    const point = curvePoint(document, value)
+    if (point === undefined) return undefined
+    points.push(point)
+  }
+  return points
 }
 
 /** 按 id 取对象（含防御性判断；文档平时由服务端校验）。 */
@@ -691,9 +715,9 @@ function sampleEllipsePoints(center, normal, majorRadius, minorRadius, rotation,
  */
 export function arcGeometry(document, def) {
   if (def.kind !== 'arc') return undefined
-  const start = resolvePoint(document, def.start)
-  const through = resolvePoint(document, def.through)
-  const end = resolvePoint(document, def.end)
+  const start = curvePoint(document, def.start)
+  const through = curvePoint(document, def.through)
+  const end = curvePoint(document, def.end)
   if (start === undefined || through === undefined || end === undefined) return undefined
   const tolerance = Number.isFinite(document.tolerance) ? document.tolerance : FALLBACK_TOLERANCE
 
@@ -736,25 +760,11 @@ export function arcGeometry(document, def) {
 }
 
 function polylineVerticesOf(document, def) {
-  if (!Array.isArray(def.points)) return undefined
-  const vertices = []
-  for (const ref of def.points) {
-    const point = resolvePoint(document, ref)
-    if (point === undefined) return undefined
-    vertices.push(point)
-  }
-  return vertices
+  return curvePointsOf(document, def.points)
 }
 
 function splineFitPointsOf(document, def) {
-  if (!Array.isArray(def.fitPoints)) return undefined
-  const points = []
-  for (const ref of def.fitPoints) {
-    const point = resolvePoint(document, ref)
-    if (point === undefined) return undefined
-    points.push(point)
-  }
-  return points
+  return curvePointsOf(document, def.fitPoints)
 }
 
 /**
@@ -763,14 +773,7 @@ function splineFitPointsOf(document, def) {
  * 与样条拟合点同一规则：坏文档只让这一条曲线不画，不能让整片视口空白。
  */
 function nurbsPolesOf(document, def) {
-  if (!Array.isArray(def.controlPoints)) return undefined
-  const poles = []
-  for (const ref of def.controlPoints) {
-    const point = resolvePoint(document, ref)
-    if (point === undefined) return undefined
-    poles.push(point)
-  }
-  return poles
+  return curvePointsOf(document, def.controlPoints)
 }
 
 function sampleSplinePoints(document, def) {
@@ -1067,8 +1070,8 @@ function sampleCurveObjectAt(document, def, maxSegments, depth) {
   if (depth > CURVE_CHAIN_MAX_DEPTH) return empty
   switch (def.kind) {
     case 'line': {
-      const start = resolvePoint(document, def.start)
-      const end = resolvePoint(document, def.end)
+      const start = curvePoint(document, def.start)
+      const end = curvePoint(document, def.end)
       if (start === undefined || end === undefined) return empty
       return { points: [start, end], closed: false }
     }
@@ -1078,7 +1081,7 @@ function sampleCurveObjectAt(document, def, maxSegments, depth) {
       return { points: vertices, closed: def.closed === true }
     }
     case 'circle': {
-      const center = resolvePoint(document, def.center)
+      const center = curvePoint(document, def.center)
       const normal = vec(def.normal)
       if (center === undefined || normal === undefined || !(def.radius > 0)) return empty
       // 零向量定不出平面：与 bio-geo 的 normalizeVec 口径一致，返回空而不是用兜底基硬画。
@@ -1117,7 +1120,7 @@ function sampleCurveObjectAt(document, def, maxSegments, depth) {
       return { points, closed: false }
     }
     case 'ellipse': {
-      const center = resolvePoint(document, def.center)
+      const center = curvePoint(document, def.center)
       const normal = vec(def.normal)
       if (center === undefined || normal === undefined) return empty
       if (normalizeVector(normal) === undefined) return empty
@@ -1199,8 +1202,8 @@ export function curveLengthObject(document, def) {
   if (!isRecord(def)) return undefined
   switch (def.kind) {
     case 'line': {
-      const start = resolvePoint(document, def.start)
-      const end = resolvePoint(document, def.end)
+      const start = curvePoint(document, def.start)
+      const end = curvePoint(document, def.end)
       if (start === undefined || end === undefined) return undefined
       return distance(start, end)
     }
@@ -1210,7 +1213,7 @@ export function curveLengthObject(document, def) {
       return polylineLength(vertices, def.closed === true)
     }
     case 'circle': {
-      const center = resolvePoint(document, def.center)
+      const center = curvePoint(document, def.center)
       if (center === undefined || !(def.radius > 0)) return undefined
       return TWO_PI * def.radius
     }
@@ -1220,7 +1223,7 @@ export function curveLengthObject(document, def) {
       return geometry.radius * geometry.sweep
     }
     case 'ellipse': {
-      const center = resolvePoint(document, def.center)
+      const center = curvePoint(document, def.center)
       const normal = vec(def.normal)
       if (center === undefined || normal === undefined) return undefined
       if (normalizeVector(normal) === undefined) return undefined
@@ -1910,14 +1913,14 @@ export function objectCenter(document, id) {
     return annotationLabelAnchor(document, object) ?? null
   }
   if (object.kind === 'line') {
-    const start = resolvePoint(document, object.start)
-    const end = resolvePoint(document, object.end)
+    const start = curvePoint(document, object.start)
+    const end = curvePoint(document, object.end)
     if (start === undefined || end === undefined) return null
     return [(start[0] + end[0]) / 2, (start[1] + end[1]) / 2, (start[2] + end[2]) / 2]
   }
   if (object.kind === 'polyline') {
     if (!Array.isArray(object.points)) return null
-    const vertices = object.points.map((ref) => resolvePoint(document, ref))
+    const vertices = object.points.map((ref) => curvePoint(document, ref))
     if (vertices.length === 0 || vertices.some((point) => point === undefined)) return null
     return averageOf(vertices)
   }
@@ -2052,8 +2055,8 @@ export function describeObject(document, id, extras = {}) {
     return summary
   }
   if (object.kind === 'line') {
-    const start = resolvePoint(document, object.start)
-    const end = resolvePoint(document, object.end)
+    const start = curvePoint(document, object.start)
+    const end = curvePoint(document, object.end)
     if (start !== undefined && end !== undefined) {
       summary.start = start
       summary.end = end
@@ -2064,7 +2067,7 @@ export function describeObject(document, id, extras = {}) {
   if (object.kind === 'polyline') {
     if (Array.isArray(object.points)) {
       const vertices = object.points
-        .map((ref) => resolvePoint(document, ref))
+        .map((ref) => curvePoint(document, ref))
         .filter((point) => point !== undefined)
       summary.vertices = vertices
       summary.vertexCount = object.points.length
@@ -2074,7 +2077,7 @@ export function describeObject(document, id, extras = {}) {
     return summary
   }
   if (object.kind === 'circle') {
-    const center = resolvePoint(document, object.center)
+    const center = curvePoint(document, object.center)
     if (center !== undefined) summary.center = center
     summary.normal = normalizeVector(vec(object.normal) ?? [0, 0, 0]) ?? null
     if (Number.isFinite(object.radius)) summary.radius = object.radius
@@ -2082,9 +2085,9 @@ export function describeObject(document, id, extras = {}) {
     return summary
   }
   if (object.kind === 'arc') {
-    const start = resolvePoint(document, object.start)
-    const through = resolvePoint(document, object.through)
-    const end = resolvePoint(document, object.end)
+    const start = curvePoint(document, object.start)
+    const through = curvePoint(document, object.through)
+    const end = curvePoint(document, object.end)
     if (start !== undefined) summary.start = start
     if (through !== undefined) summary.through = through
     if (end !== undefined) summary.end = end
@@ -2099,7 +2102,7 @@ export function describeObject(document, id, extras = {}) {
     return summary
   }
   if (object.kind === 'ellipse') {
-    const center = resolvePoint(document, object.center)
+    const center = curvePoint(document, object.center)
     if (center !== undefined) summary.center = center
     summary.normal = normalizeVector(vec(object.normal) ?? [0, 0, 0]) ?? null
     if (Number.isFinite(object.majorRadius)) summary.majorRadius = object.majorRadius

@@ -11,7 +11,11 @@
 
 import type {
   ArchDocument,
+  GeoArcDef,
+  GeoCircleDef,
+  GeoEllipseDef,
   GeoExtrudeSurfaceDef,
+  GeoLineDef,
   GeoLeaderDef,
   GeoLevelDef,
   GeoLinearDimensionDef,
@@ -22,7 +26,9 @@ import type {
   GeoObjectDef,
   GeoOffsetCurveDef,
   GeoPatchSurfaceDef,
+  GeoPolylineDef,
   GeoRevolveSurfaceDef,
+  GeoSplineDef,
   GeoStyle,
   GeoSweepSurfaceDef,
   GeoTextDef,
@@ -30,7 +36,7 @@ import type {
   LayerDef,
   Vec3,
 } from './types.ts'
-import { isAnnotationKind, isSurfaceKind } from './types.ts'
+import { ARCH_DOCUMENT_VERSION, isAnnotationKind, isSurfaceKind } from './types.ts'
 import { hasGeoErrors, validateArchDocument } from './validation.ts'
 import type { GeoIssue } from './validation.ts'
 
@@ -47,7 +53,7 @@ function defaultLayer(): LayerDef {
 export function emptyArchDocument(): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 2,
+    version: ARCH_DOCUMENT_VERSION,
     units: 'm',
     tolerance: DEFAULT_TOLERANCE,
     layers: [defaultLayer()],
@@ -125,9 +131,124 @@ function withNewCounterDefaults(value: unknown): unknown {
 function versionIssue(version: unknown): GeoIssue {
   return {
     code: 'geo-version-unsupported',
-    message: `不支持的文档版本：${String(version)}（只支持 1 与 2；v1 会迁移为 v2）`,
+    message: `不支持的文档版本：${String(version)}（只支持 1 / 2 / 3；v1/v2 会迁移为 v3）`,
     severity: 'error',
     path: 'version',
+  }
+}
+
+/** v1/v2 曲线里“点引用 → 坐标”的字段表；trimmed/offset 的 source 是曲线，不在此列。 */
+const CURVE_POINT_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  line: ['start', 'end'],
+  polyline: ['points'],
+  circle: ['center'],
+  arc: ['start', 'through', 'end'],
+  ellipse: ['center'],
+  spline: ['fitPoints'],
+  'nurbs-curve': ['controlPoints'],
+}
+
+function isFinitePoint(value: unknown): value is Vec3 {
+  return (
+    Array.isArray(value) &&
+    value.length === 3 &&
+    value.every((entry) => typeof entry === 'number' && Number.isFinite(entry))
+  )
+}
+
+/**
+ * v2 → v3：把曲线的点引用解析成坐标（P231）。
+ *
+ * 只做**数据搬运**：点对象一律保留（可能被曲面/注释引用；即使孤立也不删，
+ * 否则撤销/外部引用会对不上 id）。解析不出来的点不让迁移“静默丢几何”——
+ * 返回 `geo-migrate-missing-point`，带对象 id 与字段路径。
+ *
+ * 对已经是坐标的字段原样保留（幂等），这样同一份数据重复迁移不会出错，也允许
+ * v2 头部 + v3 曲线字段的过渡文件被打开。
+ */
+function migrateCurvesToV3(value: Record<string, unknown>): {
+  value: unknown
+  issues: GeoIssue[]
+} {
+  const objectsValue = value['objects']
+  if (!Array.isArray(objectsValue)) return { value, issues: [] }
+
+  const pointById = new Map<string, Vec3>()
+  const kindById = new Map<string, string>()
+  for (const raw of objectsValue) {
+    if (!isRecord(raw)) continue
+    const id = raw['id']
+    const kind = raw['kind']
+    if (typeof id !== 'string' || typeof kind !== 'string') continue
+    if (!kindById.has(id)) kindById.set(id, kind)
+    const point = raw['point']
+    if (kind === 'point' && isFinitePoint(point) && !pointById.has(id)) {
+      pointById.set(id, point)
+    }
+  }
+
+  const issues: GeoIssue[] = []
+  const objects = objectsValue.map((raw, objectIndex) => {
+    if (!isRecord(raw)) return raw
+    const kind = raw['kind']
+    if (typeof kind !== 'string') return raw
+    const fields = CURVE_POINT_FIELDS[kind]
+    if (fields === undefined) return raw
+    const objectId = typeof raw['id'] === 'string' ? raw['id'] : undefined
+    const next: Record<string, unknown> = { ...raw }
+    for (const field of fields) {
+      const current = raw[field]
+      const path = `objects[${objectIndex}].${field}`
+      if (Array.isArray(current)) {
+        // 已经是坐标数组（或坐标数组的数组，仅 points/fitPoints/controlPoints 一层）。
+        if (isFinitePoint(current)) {
+          next[field] = [current[0], current[1], current[2]]
+          continue
+        }
+        const migrated = current.map((entry, entryIndex) => {
+          if (isFinitePoint(entry)) return [entry[0], entry[1], entry[2]]
+          if (typeof entry !== 'string') return entry
+          const point = pointById.get(entry)
+          if (point !== undefined) return point
+          issues.push(migrateMissingPoint(objectId, entry, kindById.get(entry), `${path}[${entryIndex}]`))
+          return entry
+        })
+        next[field] = migrated
+        continue
+      }
+      if (typeof current !== 'string') continue
+      const point = pointById.get(current)
+      if (point !== undefined) {
+        next[field] = point
+        continue
+      }
+      issues.push(migrateMissingPoint(objectId, current, kindById.get(current), path))
+    }
+    return next
+  })
+
+  if (issues.length > 0) return { value, issues }
+  return { value: { ...value, version: ARCH_DOCUMENT_VERSION, objects }, issues }
+}
+
+function migrateMissingPoint(
+  objectId: string | undefined,
+  ref: string,
+  refKind: string | undefined,
+  path: string,
+): GeoIssue {
+  const reason =
+    refKind === undefined
+      ? `引用的点 ${ref} 在文档中不存在`
+      : `引用的 ${ref} 是 ${refKind}，不是 point`
+  return {
+    code: 'geo-migrate-missing-point',
+    message:
+      `v2 → v3 迁移失败：曲线 ${objectId ?? '(无 id)'} 的 ${path.split('.').slice(1).join('.')} ` +
+      `${reason}；v3 曲线需要坐标，无法解析的引用不能静默丢弃`,
+    severity: 'error',
+    path,
+    ...(objectId === undefined ? {} : { objectId }),
   }
 }
 
@@ -140,13 +261,26 @@ export function parseArchDocument(
    */
   if (isRecord(value)) {
     const version = value['version']
-    if (version !== undefined && version !== 1 && version !== 2) {
+    if (
+      version !== undefined &&
+      version !== 1 &&
+      version !== 2 &&
+      version !== ARCH_DOCUMENT_VERSION
+    ) {
       return { ok: false, issues: [versionIssue(version)] }
     }
   }
-  const candidate = withNewCounterDefaults(
-    isRecord(value) && value['version'] === 1 ? migrateV1Document(value) : value,
-  )
+  const layered = isRecord(value) && value['version'] === 1 ? migrateV1Document(value) : value
+  const countersPatched = withNewCounterDefaults(layered)
+  let candidate = countersPatched
+  if (
+    isRecord(countersPatched) &&
+    (countersPatched['version'] === 1 || countersPatched['version'] === 2)
+  ) {
+    const migrated = migrateCurvesToV3(countersPatched)
+    if (migrated.issues.length > 0) return { ok: false, issues: migrated.issues }
+    candidate = migrated.value
+  }
   const issues = validateArchDocument(candidate)
   if (hasGeoErrors(issues)) return { ok: false, issues }
   if (!isArchDocument(candidate)) {
@@ -214,109 +348,72 @@ function cloneObject(object: GeoObjectDef): GeoObjectDef {
         ? { kind: 'point', id: object.id, layerId, point }
         : { kind: 'point', id: object.id, layerId, point, style }
     }
-    case 'line':
-      return style === undefined
-        ? { kind: 'line', id: object.id, layerId, start: object.start, end: object.end }
-        : { kind: 'line', id: object.id, layerId, start: object.start, end: object.end, style }
-    case 'polyline':
-      return style === undefined
-        ? {
-            kind: 'polyline',
-            id: object.id,
-            layerId,
-            points: [...object.points],
-            closed: object.closed,
-          }
-        : {
-            kind: 'polyline',
-            id: object.id,
-            layerId,
-            points: [...object.points],
-            closed: object.closed,
-            style,
-          }
+    case 'line': {
+      // P231/v3：曲线自带坐标，深拷贝必须把每个 Vec3 也复制成新数组。
+      const base: GeoLineDef = {
+        kind: 'line',
+        id: object.id,
+        layerId,
+        start: cloneVec(object.start),
+        end: cloneVec(object.end),
+      }
+      return style === undefined ? base : { ...base, style }
+    }
+    case 'polyline': {
+      const base: GeoPolylineDef = {
+        kind: 'polyline',
+        id: object.id,
+        layerId,
+        points: object.points.map(cloneVec),
+        closed: object.closed,
+      }
+      return style === undefined ? base : { ...base, style }
+    }
     case 'circle': {
-      const normal: Vec3 = [object.normal[0], object.normal[1], object.normal[2]]
-      return style === undefined
-        ? {
-            kind: 'circle',
-            id: object.id,
-            layerId,
-            center: object.center,
-            normal,
-            radius: object.radius,
-          }
-        : {
-            kind: 'circle',
-            id: object.id,
-            layerId,
-            center: object.center,
-            normal,
-            radius: object.radius,
-            style,
-          }
+      const base: GeoCircleDef = {
+        kind: 'circle',
+        id: object.id,
+        layerId,
+        center: cloneVec(object.center),
+        normal: cloneVec(object.normal),
+        radius: object.radius,
+      }
+      return style === undefined ? base : { ...base, style }
     }
-    case 'arc':
-      return style === undefined
-        ? {
-            kind: 'arc',
-            id: object.id,
-            layerId,
-            start: object.start,
-            through: object.through,
-            end: object.end,
-          }
-        : {
-            kind: 'arc',
-            id: object.id,
-            layerId,
-            start: object.start,
-            through: object.through,
-            end: object.end,
-            style,
-          }
+    case 'arc': {
+      const base: GeoArcDef = {
+        kind: 'arc',
+        id: object.id,
+        layerId,
+        start: cloneVec(object.start),
+        through: cloneVec(object.through),
+        end: cloneVec(object.end),
+      }
+      return style === undefined ? base : { ...base, style }
+    }
     case 'ellipse': {
-      const normal: Vec3 = [object.normal[0], object.normal[1], object.normal[2]]
-      return style === undefined
-        ? {
-            kind: 'ellipse',
-            id: object.id,
-            layerId,
-            center: object.center,
-            normal,
-            majorRadius: object.majorRadius,
-            minorRadius: object.minorRadius,
-            rotation: object.rotation,
-          }
-        : {
-            kind: 'ellipse',
-            id: object.id,
-            layerId,
-            center: object.center,
-            normal,
-            majorRadius: object.majorRadius,
-            minorRadius: object.minorRadius,
-            rotation: object.rotation,
-            style,
-          }
+      const base: GeoEllipseDef = {
+        kind: 'ellipse',
+        id: object.id,
+        layerId,
+        center: cloneVec(object.center),
+        normal: cloneVec(object.normal),
+        majorRadius: object.majorRadius,
+        minorRadius: object.minorRadius,
+        rotation: object.rotation,
+      }
+      return style === undefined ? base : { ...base, style }
     }
-    case 'spline':
-      return style === undefined
-        ? {
-            kind: 'spline',
-            id: object.id,
-            layerId,
-            fitPoints: [...object.fitPoints],
-            closed: object.closed,
-          }
-        : {
-            kind: 'spline',
-            id: object.id,
-            layerId,
-            fitPoints: [...object.fitPoints],
-            closed: object.closed,
-            style,
-          }
+    case 'spline': {
+      const base: GeoSplineDef = {
+        kind: 'spline',
+        id: object.id,
+        layerId,
+        fitPoints: object.fitPoints.map(cloneVec),
+        closed: object.closed,
+      }
+      return style === undefined ? base : { ...base, style }
+    }
     case 'trimmed-curve': {
       const base: GeoTrimmedCurveDef = {
         kind: 'trimmed-curve',
@@ -344,7 +441,7 @@ function cloneObject(object: GeoObjectDef): GeoObjectDef {
         id: object.id,
         layerId,
         degree: object.degree,
-        controlPoints: cloneRefs(object.controlPoints),
+        controlPoints: object.controlPoints.map(cloneVec),
         knots: [...object.knots],
         multiplicities: [...object.multiplicities],
         periodic: object.periodic,

@@ -6,6 +6,7 @@ export type {
   GeoHistoryState,
   GeoObjectUpdate,
   GeoObjectUpdatePatch,
+  GeoPointInput,
   GeoStoreErrorCode,
   UpdateAnnotationPatch,
   UpdateLayerPatch,

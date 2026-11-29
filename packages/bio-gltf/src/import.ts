@@ -754,15 +754,6 @@ interface ImportContext {
   readonly objects: GeoObjectDef[]
   readonly counters: GeoCounters
   readonly unknownLayerIds: Set<string>
-  /**
-   * POINTS primitive 建出的点对象，按坐标索引。
-   *
-   * ArchDocument 的折线/直线引用 `pt-N`；glTF 的 LINES 只存坐标，如果每次都给
-   * 线顶点新建点，导出→导入会为同一条折线多造一批点（对象数持续膨胀）。坐标
-   * 完全重合时复用 POINTS 里的点，与 `bio-3dm` 导入的“只复用文件里真实点对象”
-   * 口径一致。
-   */
-  readonly standalonePointByKey: Map<string, GeoObjectId>
   readonly nodes: readonly unknown[]
   readonly meshes: readonly unknown[]
   readonly materials: readonly unknown[]
@@ -804,8 +795,8 @@ function addPointObject(
 
 function addLineObject(
   context: ImportContext,
-  startId: GeoObjectId,
-  endId: GeoObjectId,
+  start: Vec3,
+  end: Vec3,
   layerId: GeoLayerId,
   style: GeoStyle | undefined,
 ): void {
@@ -813,7 +804,7 @@ function addLineObject(
   const id = `cv-${context.counters.curve}`
   context.objects.push(
     attachStyle(
-      { kind: 'line', id, layerId, start: startId, end: endId } as const,
+      { kind: 'line', id, layerId, start, end } as const,
       style,
     ),
   )
@@ -821,7 +812,7 @@ function addLineObject(
 
 function addPolylineObject(
   context: ImportContext,
-  pointIds: readonly GeoObjectId[],
+  points: readonly Vec3[],
   closed: boolean,
   layerId: GeoLayerId,
   style: GeoStyle | undefined,
@@ -830,7 +821,7 @@ function addPolylineObject(
   const id = `cv-${context.counters.curve}`
   context.objects.push(
     attachStyle(
-      { kind: 'polyline', id, layerId, points: pointIds, closed } as const,
+      { kind: 'polyline', id, layerId, points, closed } as const,
       style,
     ),
   )
@@ -934,30 +925,17 @@ function importLines(
     return
   }
 
-  const pointIdByKey = new Map<string, GeoObjectId>()
-  const ensurePoint = (key: string): GeoObjectId => {
-    const existing = pointIdByKey.get(key)
-    if (existing !== undefined) return existing
-    // 导出时控制点本身也是 POINTS 对象；坐标重合时优先复用，避免往返后点数翻倍。
-    const standalone = context.standalonePointByKey.get(key)
-    if (standalone !== undefined) {
-      pointIdByKey.set(key, standalone)
-      return standalone
-    }
-    const position = graph.positionByKey.get(key) ?? [0, 0, 0]
-    const id = addPointObject(context, position, layerId)
-    pointIdByKey.set(key, id)
-    return id
-  }
+  // v3：线/折线自带坐标，不再为顶点创建 point 对象。
+  const positionOf = (key: string): Vec3 => graph.positionByKey.get(key) ?? [0, 0, 0]
   const addPolyline = (keys: readonly string[], closed: boolean): void => {
     if (keys.length < 2 || (closed && keys.length < 3)) {
       context.warnings.push(`${label} 的连续段不足，已跳过一条${closed ? '闭合' : ''}折线`)
       return
     }
-    addPolylineObject(context, keys.map(ensurePoint), closed, layerId, style)
+    addPolylineObject(context, keys.map(positionOf), closed, layerId, style)
   }
   const addIsolatedLine = (keyA: string, keyB: string): void => {
-    addLineObject(context, ensurePoint(keyA), ensurePoint(keyB), layerId, style)
+    addLineObject(context, positionOf(keyA), positionOf(keyB), layerId, style)
   }
 
   const visited = new Set<string>()
@@ -1159,9 +1137,7 @@ function importPrimitive(
         positions[index * 3 + 1] ?? 0,
         positions[index * 3 + 2] ?? 0,
       ]
-      const id = addPointObject(context, position, layerId, style)
-      const key = pointKeyOf(position)
-      if (!context.standalonePointByKey.has(key)) context.standalonePointByKey.set(key, id)
+      addPointObject(context, position, layerId, style)
     }
     if (invalid > 0) context.warnings.push(`${label} 跳过 ${invalid} 个越界点索引`)
     return
@@ -1423,7 +1399,6 @@ export function importGltf(bytes: Uint8Array): ImportGltfResult {
     objects: [],
     counters,
     unknownLayerIds: new Set(),
-    standalonePointByKey: new Map(),
     nodes: arrayOf(json['nodes']),
     meshes: arrayOf(json['meshes']),
     materials: arrayOf(json['materials']),
@@ -1438,7 +1413,7 @@ export function importGltf(bytes: Uint8Array): ImportGltfResult {
 
   const document: ArchDocument = {
     format: 'bio-arch',
-    version: 2,
+    version: 3,
     units: 'm',
     tolerance,
     layers: layers.layers,

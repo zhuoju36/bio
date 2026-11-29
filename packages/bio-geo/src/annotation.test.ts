@@ -115,7 +115,7 @@ function validObjects(): GeoObjectDef[] {
 function createDocument(objects: readonly unknown[]): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 2,
+    version: 3,
     units: 'm',
     tolerance: 1e-6,
     layers: [{ ...DEFAULT_LAYER }],
@@ -168,7 +168,7 @@ test('id 必须是 an-N：an- 前缀、正整数；其它前缀报 geo-id-invali
 })
 
 test('引用校验：缺失报 geo-ref-missing，非 point 报 geo-ref-kind-invalid（四类都覆盖）', () => {
-  const line: GeoObjectDef = { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: 'pt-2' }
+  const line: GeoObjectDef = { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [1, 0, 0] }
   const cases: readonly [GeoObjectDef, string][] = [
     [linearDimension({ start: 'pt-9' }), 'geo-ref-missing'],
     [linearDimension({ end: 'cv-1' }), 'geo-ref-kind-invalid'],
@@ -442,18 +442,22 @@ test('深拷贝与序列化往返：offset/引线点独立复制，可选字段�
   assert.equal(parsed.document.counters.annotation, 4)
 })
 
-test('迁移：老 v2 缺 counters.annotation 打开补 0，直接校验仍报 geo-counters-invalid', () => {
+test('迁移：老 v2 缺 counters.annotation 打开补 0；直接校验仍报版本/计数器错误', () => {
   const document = validDocument()
   const raw = JSON.parse(serializeArchDocument(document)) as Record<string, unknown>
   const counters = { ...(raw['counters'] as Record<string, number>) }
   delete counters['annotation']
-  const oldV2 = { ...raw, counters }
+  const oldV2 = { ...raw, version: 2, counters }
 
-  assert.ok(issueCodes(oldV2).includes('geo-counters-invalid'))
+  // 直接校验 v2 先报版本错误（迁移只发生在 parseArchDocument）。
+  assert.ok(issueCodes(oldV2).includes('geo-version-unsupported'))
+  // v3 文档缺 counters.annotation 仍由校验器报计数器错误（写闸门不静默补字段）。
+  const v3MissingCounter = { ...raw, version: 3, counters }
+  assert.ok(issueCodes(v3MissingCounter).includes('geo-counters-invalid'))
   const parsed = parseArchDocument(oldV2)
   assert.equal(parsed.ok, true)
   if (!parsed.ok) return
-  assert.equal(parsed.document.version, 2)
+  assert.equal(parsed.document.version, 3)
   assert.equal(parsed.document.counters.annotation, 0)
   // 编号不回收：缺失计数补 0 后，新建注释从 an-1 起（与打开老文件的语义一致）。
   assert.equal(nextGeoObjectId('text', parsed.document.counters), 'an-1')
@@ -469,7 +473,7 @@ test('迁移：老 v2 缺 counters.annotation 打开补 0，直接校验仍报 g
   const migrated = parseArchDocument(oldV1)
   assert.equal(migrated.ok, true)
   if (!migrated.ok) return
-  assert.equal(migrated.document.version, 2)
+  assert.equal(migrated.document.version, 3)
   assert.equal(migrated.document.counters.annotation, 0)
   assert.equal(migrated.document.layers.length, 1)
 })
@@ -513,7 +517,7 @@ test('样条/曲线不受影响：注释 kind 不被误判为曲线或曲面', (
     kind: 'spline',
     id: 'cv-1',
     layerId: 'ly-1',
-    fitPoints: ['pt-1', 'pt-2'],
+    fitPoints: [[0, 0, 0], [1, 0, 0]],
     closed: false,
   }
   const document = createDocument([...points(), linearDimension(), spline])

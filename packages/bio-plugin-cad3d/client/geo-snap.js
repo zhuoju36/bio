@@ -692,6 +692,8 @@ export function createSnapSettings(initial = {}) {
 /* ── 候选生成 ───────────────────────────────────────────── */
 
 function resolvePointOf(document, ref) {
+  // v3 曲线自带坐标（数组）与旧点 id 都接受。
+  if (Array.isArray(ref)) return isVec3(ref) ? ref : undefined
   const object = findObject(document, ref)
   if (object === undefined || object.kind !== 'point') return undefined
   return isVec3(object.point) ? object.point : undefined

@@ -90,7 +90,7 @@ test('encodeMesh / decodeMeshDef：小端 base64 往返、计数与可选法向'
 test('网格校验：合法立方体零错误、ms- 前缀与 counters.mesh', () => {
   const document = documentWith(cubeDef())
   assert.deepEqual(validateArchDocument(document), [])
-  assert.equal(document.version, 2)
+  assert.equal(document.version, 3)
   assert.deepEqual(documentStats(document), {
     points: 0,
     curves: 0,
@@ -189,7 +189,7 @@ test('documentBounds / visibleDocumentBounds 纳入网格顶点；可见性按�
   assert.equal(visibleDocumentBounds(hidden), undefined)
 })
 
-test('网格克隆 / 序列化往返：base64、计数、法向与样式保持；v2 缺 counters.mesh 打开补 0', () => {
+test('网格克隆 / 序列化往返：base64、计数、法向与样式保持；旧 v2 缺 counters.mesh 打开补 0', () => {
   const normals = new Float32Array([0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1])
   const encoded = encodeMesh(cubeMesh().positions, cubeMesh().indices, normals)
   const def = cubeDef({ ...encoded, style: { color: '#112233', visible: true } })
@@ -201,11 +201,12 @@ test('网格克隆 / 序列化往返：base64、计数、法向与样式保持�
   const oldV2 = {
     ...document,
     // P176 之前的 v2 文档没有 counters.mesh：打开时应补 0（而不是判坏文档）。
+    version: 2,
     counters: { point: 0, curve: 0, surface: 0, layer: 1 },
   }
   const parsed = parseArchDocument(oldV2)
   assert.equal(parsed.ok, true)
   if (!parsed.ok) return
-  assert.equal(parsed.document.version, 2)
+  assert.equal(parsed.document.version, 3)
   assert.equal(parsed.document.counters.mesh, 0)
 })
