@@ -982,6 +982,9 @@ function geoBodyResponse(action: string, body: unknown): GeoApiResponse | undefi
       return geoService.setCurrentLayer(body)
     case 'layers/assign':
       return geoService.assignLayer(body)
+    // 块实例炸开（P237/B1）：{id}，展开 + 删除实例在 store 里一次提交。
+    case 'block/explode':
+      return geoService.explodeBlock(body)
     // 3dm 交换（M6/P183）：导入体是 `{bytesBase64}`；导出没有载荷，空 body
     // 已被解析成 `{}`，服务方法不读它。两条都在 cad3d 能力门禁之后。
     case 'import-3dm':
@@ -3608,7 +3611,7 @@ async function handleRequest(
           message:
             `接口不存在：${url.pathname}。` +
             '/api/geo/* 只提供 state、surface-spec、curve-spec、objects、objects/batch、update、update/batch、delete、' +
-            'layers、layers/update、layers/delete、layers/current、layers/assign、' +
+            'layers、layers/update、layers/delete、layers/current、layers/assign、block/explode、' +
             'import-3dm、export-3dm、script、ai/tools、ai/call、' +
             'curve、curve/trim、curve/offset、curve/intersect、curve/project、curve/dispose、' +
             'undo、redo、save、open、new。',
