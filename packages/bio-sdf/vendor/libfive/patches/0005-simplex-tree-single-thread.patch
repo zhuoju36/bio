@@ -1,0 +1,21 @@
+--- a/libfive/src/render/brep/simplex/simplex_tree.inl
++++ b/libfive/src/render/brep/simplex/simplex_tree.inl
+@@ -862,6 +862,10 @@
+     std::atomic<uint64_t> global_index(1);
+     std::atomic_bool done(false);
+ 
++#ifdef LIBFIVE_SINGLE_THREADED
++    // No pthreads in this build: assign indices on the calling thread.
++    assignIndicesWorker(tasks, global_index, done, settings.cancel);
++#else
+     std::vector<std::future<void>> futures;
+     futures.resize(settings.workers);
+     for (unsigned i=0; i < settings.workers; ++i) {
+@@ -875,6 +879,7 @@
+     for (auto& f : futures) {
+         f.get();
+     }
++#endif
+ 
+     assert(done.load() || settings.cancel.load());
+ }

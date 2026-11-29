@@ -226,6 +226,12 @@ bio/
 manifold-3d、MIT 的 three / rhino3dm / meshoptimizer / cordis）的清单与分发
 义务见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)；双许可的决策过程、
 贡献者授权（DCO）与发布前清单见 [docs/legal/license-decision.md](docs/legal/license-decision.md)。
+
+其中 [`packages/bio-sdf`](packages/bio-sdf) 随包分发 libfive / Eigen（**MPL-2.0**）
+的预编译 wasm 与 Boost 头文件（BSL-1.0）；MPL 的源文件获取方式、5 个单线程
+补丁、wasm SHA-256 与重建步骤见
+[THIRD_PARTY_LICENSES.md §8](THIRD_PARTY_LICENSES.md) 与
+[`packages/bio-sdf/vendor/libfive/SOURCE_OFFER.md`](packages/bio-sdf/vendor/libfive/SOURCE_OFFER.md)。
 本仓库**不包含**任何规范全文，规范数据的版权核查见
 [docs/legal/standards-data.md](docs/legal/standards-data.md)。
 

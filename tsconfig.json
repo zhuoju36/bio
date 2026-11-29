@@ -90,6 +90,9 @@
     },
     {
       "path": "packages/bio-gltf"
+    },
+    {
+      "path": "packages/bio-sdf"
     }
   ]
 }

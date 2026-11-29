@@ -1,0 +1,95 @@
+bio
+Copyright (c) 2026 bio contributors
+
+本产品依据 **MIT OR Apache-2.0** 双许可分发，您可以任选其一。
+
+  SPDX 表达式：MIT OR Apache-2.0
+  MIT 许可全文：LICENSE（另有逐字副本 LICENSE-MIT）
+  Apache-2.0 全文：LICENSE-APACHE
+
+分发时请随附您所选许可的全文，并保留本 NOTICE。许可决策、切换日期与
+贡献者授权（DCO）注意见 docs/legal/license-decision.md；第三方组件逐项的
+分发义务见 THIRD_PARTY_LICENSES.md。
+
+--------------------------------------------------------------------------------
+第三方组件
+--------------------------------------------------------------------------------
+
+除 `packages/bio-sdf/vendor/libfive/dist/` 下随包分发的预编译 wasm 外，
+本仓库的代码不包含第三方源码或二进制：其余组件在运行时作为独立依赖使用
+（装在 node_modules，不入库），其著作权归各自作者所有。版本以
+pnpm-lock.yaml 为准；逐项分发义务与注意事项见 THIRD_PARTY_LICENSES.md。
+
+随包的 `libfive_sdf.wasm` 静态链接了 libfive（MPL-2.0）、Eigen（MPL-2.0）、
+Boost 头文件（BSL-1.0）与 Emscripten runtime（MIT/UIUC）。libfive 源文件的
+获取方式与 5 个单线程补丁见 THIRD_PARTY_LICENSES.md §8 和
+`packages/bio-sdf/vendor/libfive/SOURCE_OFFER.md`。
+
+  组件                     版本          许可证          上游
+  cordis                   4.0.0-rc.13   MIT            https://github.com/cordiverse/cordis
+  @cordisjs/plugin-loader  1.0.0-rc.9    MIT            https://github.com/cordiverse/cordis
+  three                    0.187.0        MIT            https://github.com/mrdoob/three.js
+  manifold-3d              3.5.5          Apache-2.0     https://github.com/elalish/manifold
+  meshoptimizer            1.3.0          MIT            https://github.com/zeux/meshoptimizer
+  libfive                  918387a        MPL-2.0        https://github.com/libfive/libfive
+  Eigen                    3.4.0          MPL-2.0        https://gitlab.com/libeigen/eigen
+  Boost（头文件）          1.74.0         BSL-1.0        https://www.boost.org
+  Emscripten runtime       4.0.14         MIT/UIUC       https://github.com/emscripten-core/emscripten
+  rhino3dm                 8.35.0         MIT            https://github.com/mcneel/rhino3dm
+  opencascade.js           1.1.1          LGPL-2.1-only  https://github.com/donalffons/opencascade.js
+  （含 OpenCascade Technology OCCT V7_4_0p1，LGPL-2.1 + 上游附例外条款）
+
+  用法与位置：
+
+  cordis / @cordisjs/plugin-loader  插件运行时：bio-host、bio-sdk 的直接依赖，
+                                    各 bio-plugin-* 的 peerDependency
+  three                             examples/bio-demo-web 的三维视口
+  manifold-3d / meshoptimizer       bio-mesh-manifold：wasm 网格布尔与减面
+  libfive / Eigen / Boost / Emscripten
+                                    bio-sdf：vendor 预编译 wasm（Dual Contouring 内核）；
+                                    libfive/Eigen 为 MPL-2.0，源码与补丁随包（§8）
+  rhino3dm                          bio-3dm：3dm 读写（wasm）
+  opencascade.js                    examples/bio-demo-web：OCCT wasm 实体内核
+
+> cordis 尚处 4.0.0-rc 阶段，上游明示 API 可能变动。
+> 本平台以适配层隔离该风险，详见 docs/adr/0002-cordis-adapter-layer.md。
+
+> **LGPL 提醒**：opencascade.js / OCCT 是 LGPL-2.1（附 OCCT 例外条款），
+> 不是本仓库的 MIT/Apache-2.0。本仓库不分发其二进制；一旦分发含它的产物
+> （例如打包 examples/bio-demo-web），必须随附 LGPL 全文、保持 wasm 可替换并
+> 指明源码获取方式——见 THIRD_PARTY_LICENSES.md §4。这一条与双许可无关，
+> 不会因为本项目选了 Apache-2.0 而消失。
+
+**审计确认未使用**（旧清单误列，已移除；详见 THIRD_PARTY_LICENSES.md §2）：
+web-ifc、ifcopenshell、@thatopen/components、@thatopen/fragments、
+@babylonjs/core、earcut。清单以 package.json 与 pnpm-lock.yaml 的实际内容为
+唯一依据。
+
+**已接入（P226）**：libfive（MPL-2.0）作为 `bio-sdf` 的预编译 wasm 内核随包
+分发；Eigen 同许可，Boost 是 BSL-1.0，Emscripten runtime 是 MIT/UIUC。
+MPL 的文件级义务（源文件可获取、修改披露、不追加限制）见
+THIRD_PARTY_LICENSES.md §8；这不是双许可的延伸，libfive/Eigen 部分仍按 MPL-2.0。
+
+有限元内核 femrs 与图纸内核 draft-rs 为本组织维护的**独立仓库**（../femrs、
+../draft-rs），均依据 MIT 分发（见各自仓库的 LICENSE），与本平台无第三方
+代码继承关系，也不随本仓库发布；运行时按独立产物引入。
+
+--------------------------------------------------------------------------------
+标准化内容
+--------------------------------------------------------------------------------
+
+本仓库**不包含**任何标准、规范或技术法规的文本。
+
+规范插件（bio-plugin-norm-cn / bio-plugin-library-cn）里只有验算所需的
+**数值与判据口径**（限值分母、材料强度设计值、常用弹性模量、名义截面尺寸），
+并标注了出处条文号与版本；没有条文正文、表头、前言或表格版式。规范性文件
+（如 GB、GB/T、JGJ、CJJ）可能受著作权保护，其全文由用户自行获取与使用，
+详见 docs/ids-profile-guide.md 与 docs/legal/standards-data.md。
+
+--------------------------------------------------------------------------------
+第三方商标
+--------------------------------------------------------------------------------
+
+本项目与上述组件的作者无隶属或背书关系。
+IFC 与 IDS 相关规范由 buildingSMART 发布，
+本项目仅为其标准的实现者之一。
