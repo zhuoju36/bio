@@ -188,14 +188,19 @@ export function createAssistantPanel(options = {}) {
         ? globalThis
         : null
 
-  return {
+  /** dock 模式下挂载后暴露给外壳的焦点/徽标（外壳只拿这两个能力）。 */
+  const dockControls = { focus: null, badge: null }
+
+  const panelDescriptor = {
     id: 'bio-plugin-ai.assistant',
     title: 'AI 助手',
     slot: 'ai',
     order: 40,
     icon: '✦',
 
-    mount(container) {
+    mount(container, dockContext = null) {
+      const dockMode =
+        options.dock === true && dockContext !== null && typeof dockContext === 'object'
       const doc = container.ownerDocument ?? document
       const storageImpl = storage ?? createMemoryStorage()
       const abort = new AbortController()
@@ -239,6 +244,31 @@ export function createAssistantPanel(options = {}) {
       /** 本轮是否已经显示过模型正文；空正文要补「✓ 已完成」，不能"发送后没反应"。 */
       let assistantTextSeen = false
       let doneTimer = null
+      /** 提案生成时的共享文档版本：应用前若变了就拒绝（命令改过文档）。 */
+      let proposalRevision = null
+      /** 本面板自己是否持有写事务（与"命令在写"区分）。 */
+      let aiWriting = false
+      /** AI 面板卸载函数（dock 激活订阅）。 */
+      let disposeActive = () => {}
+
+      /**
+       * 标签徽标：待确认 > 运行中 > 未读 > 错误。
+       *
+       * 顺序有讲究：提案卡需要用户动手，优先级最高；运行中说明还在动；
+       * 未读只在切走之后才有意义。外壳只读这个对象，不碰面板内部状态。
+       */
+      const dockBadgeNow = () => {
+        if (pendingProposal !== null) {
+          return { kind: 'waiting', text: '待确认', title: 'AI 提案等待确认' }
+        }
+        if (busy) return { kind: 'running', text: '运行中', title: 'AI 正在回复' }
+        if (unread) return { kind: 'unread', text: '未读', title: 'AI 有新内容，点开查看' }
+        if (barKind === 'failed') return { kind: 'error', text: '错误', title: barTitle || barText }
+        return { kind: 'idle' }
+      }
+      const notifyBadge = () => {
+        dockContext?.updateBadge?.()
+      }
 
       const el = (tag, className, text) => {
         const node = doc.createElement(tag)
@@ -259,6 +289,7 @@ export function createAssistantPanel(options = {}) {
       // 同 id 只插一次；面板卸载只移除“自己插入的那一份”。宿主没有这个能力
       // （测试 / 旧宿主）时退回原来的 root 内联 <style>，行为不变。
       const root = el('div', 'bio-ai-assistant')
+      if (dockMode) root.classList.add('is-dock')
       let disposeStyles = () => {}
       if (typeof options.injectStylesOnce === 'function') {
         const injected = options.injectStylesOnce(
@@ -334,6 +365,12 @@ export function createAssistantPanel(options = {}) {
       proposalHead.append(proposalTitle, proposalCount)
       const proposalBody = el('div', 'bio-ai-proposal-body')
       const proposalWarn = el('div', 'bio-ai-proposal-warn is-hidden')
+      /**
+       * 与命令的冲突提示（P235）：命令运行中不禁止生成提案，但禁止应用。
+       * 单独一行而不是覆盖 proposalWarn：原来的影响面警告（不可撤销等）仍然有效。
+       */
+      const proposalConflict = el('div', 'bio-ai-proposal-conflict is-hidden')
+      proposalConflict.dataset['role'] = 'proposal-conflict'
       const proposalEvidence = el('div', 'bio-ai-proposal-evidence is-hidden')
       const evidenceJson = el('pre', '', '')
       proposalEvidence.append(evidenceJson)
@@ -348,7 +385,14 @@ export function createAssistantPanel(options = {}) {
       evidenceButton.type = 'button'
       evidenceButton.dataset['act'] = 'evidence'
       proposalActs.append(applyButton, cancelButton, evidenceButton)
-      proposalCard.append(proposalHead, proposalBody, proposalWarn, proposalEvidence, proposalActs)
+      proposalCard.append(
+        proposalHead,
+        proposalBody,
+        proposalWarn,
+        proposalConflict,
+        proposalEvidence,
+        proposalActs,
+      )
 
       /* ────────────────────── 3. 会话抽屉 ────────────────────── */
 
@@ -373,7 +417,17 @@ export function createAssistantPanel(options = {}) {
       const drawerBody = el('div', 'bio-ai-drawer-body')
       const chatLog = el('div', 'bio-ai-chat')
       const contextPane = el('aside', 'bio-ai-ctx')
-      drawerBody.append(chatLog, contextPane)
+      /**
+       * dock 模式：上下文栏宽度按标签持久化（P235「每 tab 宽度」）。
+       *
+       * 旧模式是浮层抽屉的固定 336px；dock 里给一条 3px 竖分隔条，拖动改
+       * AI 标签自己的宽度并写回外壳，刷新后恢复。
+       */
+      const ctxSplitter = el('div', 'bio-ai-ctx-splitter')
+      ctxSplitter.setAttribute('data-role', 'ai-ctx-splitter')
+      ctxSplitter.title = '拖动调整上下文栏宽度'
+      if (options.dock === true) drawerBody.append(chatLog, ctxSplitter, contextPane)
+      else drawerBody.append(chatLog, contextPane)
       /*
        * AI 合规提示（P224）：固定在抽屉底部，**不随每一轮对话追加**。
        *
@@ -434,7 +488,42 @@ export function createAssistantPanel(options = {}) {
       planActs.append(approvePlanButton, returnPlanButton, revisePlanButton, resumePlanButton, exitPlanButton)
       planCard.append(planHead, planGoal, planReview, planReviews, planTasks, planIssues, returnReason, planActs)
 
-      root.append(form, proposalCard, drawer, planCard)
+      // dock 模式：内容区（会话抽屉）在上、输入条在下；提案/计划卡绝对定位在
+      // 标签内容里（不再画到中列上方）。旧宿主保持原来的"38px 条 + 浮层抽屉"。
+      let disposeCtxDrag = null
+      if (dockMode) {
+        // dock 里会话区就是标签内容，始终显示；"收起"由外壳折叠整条 dock。
+        setHidden(drawer, false)
+        contextPane.style.setProperty('flex', `0 0 ${dockContext.tabWidth()}px`)
+        let ctxDrag = null
+        const onCtxMove = (event) => {
+          if (ctxDrag === null) return
+          const x = typeof event.clientX === 'number' ? event.clientX : ctxDrag.x
+          const next = Math.max(180, Math.min(460, ctxDrag.width - (x - ctxDrag.x)))
+          dockContext.setTabWidth(next)
+          contextPane.style.setProperty('flex', `0 0 ${next}px`)
+        }
+        const onCtxUp = () => {
+          if (ctxDrag === null) return
+          ctxDrag = null
+          doc.removeEventListener('mousemove', onCtxMove)
+          doc.removeEventListener('mouseup', onCtxUp)
+        }
+        ctxSplitter.addEventListener('mousedown', (event) => {
+          event.preventDefault()
+          if (typeof event.clientX !== 'number') return
+          ctxDrag = { x: event.clientX, width: dockContext.tabWidth() }
+          doc.addEventListener('mousemove', onCtxMove)
+          doc.addEventListener('mouseup', onCtxUp)
+        })
+        disposeCtxDrag = () => {
+          doc.removeEventListener('mousemove', onCtxMove)
+          doc.removeEventListener('mouseup', onCtxUp)
+        }
+        root.append(drawer, proposalCard, form, planCard)
+      } else {
+        root.append(form, proposalCard, drawer, planCard)
+      }
       container.append(root)
 
       const sessionClient =
@@ -593,7 +682,8 @@ export function createAssistantPanel(options = {}) {
 
       /* ────────────────── 折叠条状态（不展开也能看到） ────────────────── */
 
-      const drawerOpen = () => !isHidden(drawer)
+      /** 抽屉"展开"：dock 模式看标签是否激活，旧模式看抽屉是否可见。 */
+      const drawerOpen = () => (dockMode ? dockContext.isActive() === true : !isHidden(drawer))
 
       const clearDoneTimer = () => {
         if (doneTimer === null) return
@@ -626,6 +716,7 @@ export function createAssistantPanel(options = {}) {
           'aria-label',
           unread ? t('ai.state.unread') : barTitle === '' ? barText : barTitle,
         )
+        notifyBadge()
       }
 
       /**
@@ -677,6 +768,8 @@ export function createAssistantPanel(options = {}) {
        */
       const setInputBusy = (value) => {
         busy = value
+        if (dockMode) dockContext.activity.setRunning('ai', value === true)
+        notifyBadge()
         input.disabled = false
         input.setAttribute('aria-busy', value ? 'true' : 'false')
         sendButton.textContent = value ? '停止' : '发送'
@@ -898,7 +991,12 @@ export function createAssistantPanel(options = {}) {
        * 失败状态保留（红字仍在折叠条上），直到下一次发送。
        */
       const openDrawer = () => {
-        setHidden(drawer, false)
+        if (dockMode) {
+          // 切到 AI 标签（不动 dock 收起状态：用户从命令里触发提案时要能看见）
+          dockContext.activate()
+        } else {
+          setHidden(drawer, false)
+        }
         if (barKind === 'done') {
           clearBar()
         } else if (unread) {
@@ -906,16 +1004,65 @@ export function createAssistantPanel(options = {}) {
           renderBarState()
         }
         scrollChat()
+        notifyBadge()
       }
       const closeDrawer = () => {
+        if (dockMode) {
+          // dock 的"收起"是收起整条底栏，不是隐藏会话（隐藏会让人以为内容丢了）
+          dockContext.collapse()
+          return
+        }
         setHidden(drawer, true)
         // 收起时刚完成的「✓ 已完成」不再有意义；未读点只属于"收起之后到达的新内容"
         if (barKind === 'done') clearBar()
+        notifyBadge()
+      }
+
+      /**
+       * 现在能不能应用提案：命令执行中 / 另一个写事务占用时不能。
+       *
+       * 只检查共享活动状态，不改提案本身——命令结束后再点应用应该成功。
+       */
+      const proposalConflictReason = () => {
+        if (!dockMode) return null
+        if (dockContext.activity.isRunning('command')) return '命令运行中，暂不可应用'
+        if (dockContext.activity.isWriting() && aiWriting !== true) {
+          return '另一个写事务正在进行，暂不可应用'
+        }
+        return null
+      }
+
+      /** 把冲突状态画到提案卡上（按钮禁用 + 一行原因），并刷新标签徽标。 */
+      const applyConflictState = () => {
+        if (pendingProposal === null) {
+          setHidden(proposalConflict, true)
+          proposalConflict.textContent = ''
+          applyButton.disabled = false
+          applyButton.textContent =
+            pendingProposal?.irreversible === true ? '应用（Enter，需二次确认）' : '应用（Enter）'
+          return
+        }
+        proposalConflict.textContent = ''
+        const reason = proposalConflictReason()
+        if (reason === null) {
+          setHidden(proposalConflict, true)
+          applyButton.disabled = false
+          applyButton.textContent =
+            pendingProposal.irreversible === true ? '应用（Enter，需二次确认）' : '应用（Enter）'
+        } else {
+          proposalConflict.textContent = `⚠ ${reason}；命令结束后再应用，或在命令标签按 Esc 取消。`
+          setHidden(proposalConflict, false)
+          applyButton.disabled = true
+          applyButton.textContent = '应用（命令运行中）'
+        }
+        notifyBadge()
       }
 
       const showProposal = (proposal) => {
         if (proposal === null || typeof proposal !== 'object') return
         pendingProposal = proposal
+        // 记录提案生成时的共享文档版本：应用前若被命令改过，提案必须重新生成。
+        proposalRevision = dockMode ? dockContext.activity.revision() : null
         const summary = summarizeProposal(proposal)
         proposalCount.textContent = `${summary.count} 项`
 
@@ -947,12 +1094,18 @@ export function createAssistantPanel(options = {}) {
         openDrawer()
         setStatus('等待确认：应用前模型与结果都不变')
         setBar('waiting', t('ai.state.waiting'))
+        applyConflictState()
       }
 
       const clearProposalCard = () => {
         pendingProposal = null
+        proposalRevision = null
         setHidden(proposalCard, true)
         setHidden(proposalEvidence, true)
+        setHidden(proposalConflict, true)
+        proposalConflict.textContent = ''
+        applyButton.disabled = false
+        notifyBadge()
       }
 
       /* ────────────────────── 确认（不可撤销操作） ────────────────────── */
@@ -1524,6 +1677,14 @@ export function createAssistantPanel(options = {}) {
             break
           case 'turn_finished':
             setInputBusy(false)
+            // P235：AI 结果摘要写一条到命令历史（共享一条底栏，用户能在命令
+            // 标签里看到 AI 刚改了什么，并知道可以用同一条 undo 撤销）。
+            if (dockMode && progress.writesApplied > 0) {
+              dockContext.activity.appendCommandMessage({
+                kind: 'info',
+                text: `AI 已完成 ${progress.writesApplied} 项修改；可用 undo 撤销。`,
+              })
+            }
             if (progress.status === 'done' || progress.status === 'limit') {
               if (!assistantTextSeen) {
                 appendAssistant(
@@ -1788,6 +1949,39 @@ export function createAssistantPanel(options = {}) {
 
       const applyProposal = async () => {
         if (pendingProposal === null || busy) return
+        // P235 冲突闸门：命令运行中/另一个写事务占用时不应用，提案卡保留。
+        const conflict = proposalConflictReason()
+        if (conflict !== null) {
+          appendError(`${conflict}；等命令结束后再应用。`)
+          applyConflictState()
+          return
+        }
+        // 提案生成后文档被命令改过：旧参数可能作用在已变化的对象上，必须重生成。
+        if (
+          dockMode &&
+          proposalRevision !== null &&
+          dockContext.activity.revision() !== proposalRevision
+        ) {
+          clearProposalCard()
+          setInputBusy(true)
+          setStatus('提案已失效')
+          try {
+            await runtime.cancelProposal()
+          } catch {
+            // 取消失败不影响"请重新生成"的提示
+          } finally {
+            setInputBusy(false)
+          }
+          appendError('文档已被命令修改，提案已失效；请重新生成提案。')
+          return
+        }
+        const release = dockMode ? dockContext.activity.acquireWrite('ai') : null
+        if (dockMode && release === null) {
+          appendError('另一个写事务正在进行，暂不可应用；请稍后重试。')
+          applyConflictState()
+          return
+        }
+        if (dockMode) aiWriting = true
         clearProposalCard()
         setInputBusy(true)
         setStatus('执行中…')
@@ -1797,6 +1991,8 @@ export function createAssistantPanel(options = {}) {
         } catch (error) {
           appendError(messageOf(error))
         } finally {
+          aiWriting = false
+          if (typeof release === 'function') release()
           setInputBusy(false)
           refreshContext()
         }
@@ -1833,8 +2029,10 @@ export function createAssistantPanel(options = {}) {
           tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable === true
         const modifier = event?.ctrlKey === true || event?.metaKey === true || event?.altKey === true
 
-        // `/` → 聚焦输入（焦点已经在输入框里时让 `/` 正常输入）
-        if (key === '/' && !modifier && !inField) {
+        // `/` → 聚焦输入（焦点已经在输入框里时让 `/` 正常输入）。
+        // dock 模式下只在 AI 标签激活时抢：命令标签的 Ctrl+L / 普通字符
+        // 属于命令栏，AI 不能从另一个标签把焦点夺走。
+        if (key === '/' && !modifier && !inField && (!dockMode || dockContext.isActive())) {
           event.preventDefault?.()
           focusInput()
           return
@@ -1856,8 +2054,10 @@ export function createAssistantPanel(options = {}) {
           return
         }
 
-        // Ctrl+L：展开抽屉并聚焦
+        // Ctrl+L：展开抽屉并聚焦。dock 模式下 Ctrl+L 是命令栏的"清屏"，
+        // 只有 AI 标签激活时才走 AI 的"展开/聚焦"。
         if (event?.ctrlKey === true && (key === 'l' || key === 'L')) {
+          if (dockMode && !dockContext.isActive()) return
           event.preventDefault?.()
           openDrawer()
           focusInput()
@@ -2085,6 +2285,44 @@ export function createAssistantPanel(options = {}) {
 
       subscribeSource()
       subscribeTools()
+
+      /**
+       * dock 模式订阅：命令是否在跑/写、文档版本变化、标签是否被激活。
+       *
+       * 这些只影响**呈现**（冲突提示/按钮禁用/未读点），不改 AI 的会话状态：
+       * 命令运行中切到 AI 标签，命令继续跑；再切回来也能看到结果。
+       */
+      let disposeActivity = () => {}
+      if (dockMode) {
+        disposeActivity = dockContext.activity.subscribe((event) => {
+          if (event.type === 'running' || event.type === 'write' || event.type === 'revision') {
+            applyConflictState()
+          }
+        })
+        disposeActive = dockContext.subscribeActive((active) => {
+          if (active !== true) return
+          // 切回 AI 标签 = 用户看到了：清掉未读点与一次性的完成提示。
+          if (barKind === 'done') clearBar()
+          if (unread) {
+            unread = false
+            renderBarState()
+          }
+          scrollChat()
+          notifyBadge()
+        })
+      }
+
+      // 挂载后把焦点/徽标入口交给外壳（dock 标签描述符在挂载前就拿不到它们）。
+      dockControls.focus = () => {
+        try {
+          focusInput()
+        } catch {
+          // 输入框尚未创建/已卸载
+        }
+      }
+      dockControls.badge = () => dockBadgeNow()
+      if (dockMode) notifyBadge()
+
       refreshContext()
       void loadFallbackSnapshot()
       void loadStatus()
@@ -2140,6 +2378,11 @@ export function createAssistantPanel(options = {}) {
           eventTarget.removeEventListener('bio:settings-changed', onSettingsChanged)
         }
         disposeSource()
+        disposeActivity()
+        disposeActive()
+        disposeCtxDrag?.()
+        dockControls.focus = null
+        dockControls.badge = null
         try {
           disposeTools()
         } catch {
@@ -2160,6 +2403,31 @@ export function createAssistantPanel(options = {}) {
       }
     },
   }
+
+  // dock 模式（P235）：同一份面板实现换一个外壳契约——外壳只拿 mount/focus/
+  // badge，不再把它塞进 38px 的 `ai` 槽位。旧宿主（没有 registerDockTab）
+  // 继续得到原来的 PanelDescriptor，行为与 P224 前一致。
+  if (options.dock === true) {
+    return {
+      id: 'bio-plugin-ai.assistant',
+      key: 'ai',
+      title: 'AI',
+      icon: '✦',
+      order: 20,
+      focusOnTyping: false,
+      mount(container, dockContext) {
+        return panelDescriptor.mount(container, dockContext)
+      },
+      focus() {
+        dockControls.focus?.()
+      },
+      badge() {
+        return dockControls.badge?.() ?? { kind: 'idle' }
+      },
+    }
+  }
+
+  return panelDescriptor
 }
 
 /** 生产面板：由 `index.js` 注册到外壳的 `ai` 槽位。 */
