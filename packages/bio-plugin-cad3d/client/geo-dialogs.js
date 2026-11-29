@@ -164,6 +164,11 @@ export const GEO_SURFACE_OFFSET_DIALOG_ID = 'bio-plugin-cad3d.surface.offset-srf
 export const GEO_SURFACE_SHELL_DIALOG_ID = 'bio-plugin-cad3d.surface.shell'
 export const GEO_SURFACE_EDGE_DIALOG_ID = 'bio-plugin-cad3d.surface.edge-srf'
 
+/** S5 曲面分析/原生控制网对话框稳定 id（P258）。 */
+export const GEO_SURFACE_ANALYZE_DRAFT_DIALOG_ID = 'bio-plugin-cad3d.surface.analysis-draft'
+export const GEO_SURFACE_ANALYZE_SECTION_DIALOG_ID = 'bio-plugin-cad3d.surface.analysis-section'
+export const GEO_SURFACE_CONTROL_POLE_DIALOG_ID = 'bio-plugin-cad3d.surface.control-pole'
+
 /**
  * 按曲线创建曲面的六个对话框稳定 id（P238）。
  *
@@ -5948,6 +5953,240 @@ export function openBlockDeleteDialog(api, options = {}) {
     actionText: '删除块定义',
     submitText: '删除',
     busyText: '删除中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/* ─────────────── S5/P258：曲面分析 / 原生控制网极点对话框 ─────────────── */
+
+/**
+ * 「拔模角…」：拉拔方向 + 容差。
+ *
+ * 方向用 select（值仍是契约 token `z/-z/x/-x/y/-y`），容差是 0..90° 的数字；
+ * 分析本身只读，提交只跑一次请求，不写文档。
+ */
+export function openSurfaceDraftDialog(api, options = {}) {
+  const tokens = Array.isArray(options.tokens) && options.tokens.length > 0
+    ? options.tokens
+    : ['z', '-z', 'x', '-x', 'y', '-y']
+  const labels = options.labels ?? {}
+  const shell = openDialogShell(api, {
+    id: GEO_SURFACE_ANALYZE_DRAFT_DIALOG_ID,
+    title: '曲面拔模角',
+    description: options.description ?? '按拉拔方向计算逐面拔模角（只读，不写文档）。',
+    dialogKind: 'surface-analysis-draft',
+    actionText: '曲面拔模角',
+    hintText:
+      options.hintText ??
+      '拔模角 = 面法向与拉拔方向的夹角：竖直面 0°、同向水平面 +90°、背向 −90°（负值 = 倒扣）。',
+    fields: [
+      {
+        key: 'direction',
+        label: '拉拔方向',
+        param: 'direction',
+        control: 'select',
+        value: options.direction ?? 'z',
+        options: tokens.map((token) => ({
+          value: token,
+          label: labels[token] ?? token.toUpperCase(),
+        })),
+      },
+      {
+        key: 'tolerance',
+        label: '竖直/水平容差（°）',
+        param: 'toleranceDeg',
+        value: options.toleranceDeg ?? '0.5',
+      },
+    ],
+    submitText: '分析',
+    busyText: '分析中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'direction',
+        label: '拉拔方向',
+        parse: (text) => (typeof text === 'string' && text !== '' ? text : undefined),
+      },
+      {
+        key: 'tolerance',
+        label: '竖直/水平容差（°）',
+        parse: (text) => {
+          if (typeof text !== 'string' || text.trim() === '') return undefined
+          const value = Number(text.trim())
+          return Number.isFinite(value) ? value : undefined
+        },
+        hint: '0..90 的度数',
+      },
+    ],
+    validate: (values) => {
+      const tolerance = values.tolerance
+      if (typeof tolerance !== 'number' || !Number.isFinite(tolerance) || tolerance < 0 || tolerance > 90) {
+        return { message: '容差必须是 0..90° 的有限数。', index: 1 }
+      }
+      return null
+    },
+    perform: (values) =>
+      options.perform({ direction: values.direction, toleranceDeg: values.tolerance }),
+    actionText: '曲面拔模角',
+    submitText: '分析',
+    busyText: '分析中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 「曲面断面…」：沿当前工作平面法向偏移 + 翻转。
+ *
+ * 断面平面始终来自当前工作平面（与「剖切」同一口径）；这里只收 offset 与
+ * 是否翻转，草稿值来自上次使用。
+ */
+export function openSurfaceSectionDialog(api, options = {}) {
+  const shell = openDialogShell(api, {
+    id: GEO_SURFACE_ANALYZE_SECTION_DIALOG_ID,
+    title: '曲面断面',
+    description: options.description ?? '按当前工作平面切一刀，求曲面网格的断面（只读）。',
+    dialogKind: 'surface-analysis-section',
+    actionText: '曲面断面',
+    hintText:
+      options.hintText ??
+      '断面平面 = 当前工作平面沿法向平移 offset（米）；翻转只改法向、不移动平面。' +
+      '结果给线段数/总长/闭合环，不写文档。',
+    fields: [
+      {
+        key: 'offset',
+        label: '偏移（m）',
+        param: 'offset',
+        value: String(options.offset ?? 0),
+      },
+      {
+        key: 'flipped',
+        label: '翻转保留侧',
+        param: 'flipped',
+        control: 'select',
+        value: options.flipped === true ? 'on' : 'off',
+        options: [
+          { value: 'off', label: '否（法向一侧）' },
+          { value: 'on', label: '是（反向）' },
+        ],
+      },
+    ],
+    submitText: '切一刀',
+    busyText: '分析中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'offset',
+        label: '偏移（m）',
+        parse: (text) => {
+          if (typeof text !== 'string' || text.trim() === '') return undefined
+          const value = Number(text.trim())
+          return Number.isFinite(value) ? value : undefined
+        },
+        hint: '米制小数（±50）',
+      },
+      {
+        key: 'flipped',
+        label: '翻转保留侧',
+        parse: (text) => text === 'on',
+      },
+    ],
+    validate: (values) => {
+      const offset = values.offset
+      if (typeof offset !== 'number' || !Number.isFinite(offset)) {
+        return { message: '偏移必须是有限数（米）。', index: 0 }
+      }
+      if (Math.abs(offset) > 50) {
+        return { message: '偏移必须在 ±50 m 以内。', index: 0 }
+      }
+      return null
+    },
+    perform: (values) => options.perform({ offset: values.offset, flipped: values.flipped === true }),
+    actionText: '曲面断面',
+    submitText: '切一刀',
+    busyText: '分析中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 「移动极点…」（SetPole）：输入极点 (u,v) 与目标坐标。
+ *
+ * 一个极点一次请求：原生 sidecar 的 `setSurfacePole` 是单极点语义，批量编辑
+ * 无法在该协议上做到"全成或全不改"，所以窗口只收一个极点。u/v 必须落在当前
+ * 控制网范围内；越界由内联错误在**发请求前**拦下（服务端仍会再判一次）。
+ */
+export function openControlPoleDialog(api, options = {}) {
+  const poles = Array.isArray(options.poles) ? options.poles : []
+  const rows = Array.isArray(options.rows) ? options.rows : []
+  const columns = Array.isArray(options.columns) ? options.columns : []
+  const initial = options.initial ?? { u: 0, v: 0, point: [0, 0, 0] }
+  const maxU = rows.length > 0 ? rows.length - 1 : 0
+  const maxV = columns.length > 0 ? columns.length - 1 : 0
+  const point = Array.isArray(initial.point) ? initial.point : [0, 0, 0]
+  const shell = openDialogShell(api, {
+    id: GEO_SURFACE_CONTROL_POLE_DIALOG_ID,
+    title: '移动极点',
+    description:
+      options.description ??
+      `原生控制网 ${String(options.surfaceId ?? '')}：改一个极点并重建未修剪面（SetPole）。`,
+    dialogKind: 'surface-control-pole',
+    actionText: '移动极点',
+    hintText:
+      options.hintText ??
+      `极点 (u,v) 是 0 基下标；当前范围 u 0..${maxU}、v 0..${maxV}。` +
+      '改极点后由原生 sidecar 重建未修剪面，控制网与网格一起更新；不写文档。',
+    fields: [
+      { key: 'u', label: '极点行 u', param: 'u', value: String(initial.u ?? 0) },
+      { key: 'v', label: '极点列 v', param: 'v', value: String(initial.v ?? 0) },
+      { key: 'x', label: 'X（m）', param: 'x', value: String(point[0] ?? 0) },
+      { key: 'y', label: 'Y（m）', param: 'y', value: String(point[1] ?? 0) },
+      { key: 'z', label: 'Z（m）', param: 'z', value: String(point[2] ?? 0) },
+    ],
+    submitText: '移动',
+    busyText: '提交中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+  const parseNumber = (text) => {
+    if (typeof text !== 'string' || text.trim() === '') return undefined
+    const value = Number(text.trim())
+    return Number.isFinite(value) ? value : undefined
+  }
+  wireForm(api, shell, {
+    fields: [
+      { key: 'u', label: '极点行 u', parse: parseNumber, hint: '0 基整数' },
+      { key: 'v', label: '极点列 v', parse: parseNumber, hint: '0 基整数' },
+      { key: 'x', label: 'X（m）', parse: parseNumber },
+      { key: 'y', label: 'Y（m）', parse: parseNumber },
+      { key: 'z', label: 'Z（m）', parse: parseNumber },
+    ],
+    validate: (values) => {
+      for (const [index, field, max] of [
+        [0, 'u', maxU],
+        [1, 'v', maxV],
+      ]) {
+        const value = values[field]
+        if (!Number.isInteger(value) || value < 0 || value > max) {
+          return { message: `${field} 必须是 0..${max} 的整数。`, index }
+        }
+      }
+      return null
+    },
+    perform: (values) =>
+      options.perform({
+        u: values.u,
+        v: values.v,
+        point: [values.x, values.y, values.z],
+      }),
+    actionText: '移动极点',
+    submitText: '移动',
+    busyText: '提交中…',
   })
   return { ok: true, opened: true }
 }

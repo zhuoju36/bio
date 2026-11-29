@@ -3023,6 +3023,9 @@ export function describeObject(document, id, extras = {}) {
         summary.kernelBounds = { min: [...kernelBounds.min], max: [...kernelBounds.max] }
       }
       if (Number.isFinite(surfaceInfo.faceCount)) summary.faceCount = surfaceInfo.faceCount
+      // S5/P258：最近一次曲面只读分析（曲率/拔模/断面/统计）。会话已归一化，
+      // 这里不重复校验，面板/验收读同一份结果。
+      if (isRecord(surfaceInfo.analysis)) summary.surfaceAnalysis = surfaceInfo.analysis
     }
   }
   return summary

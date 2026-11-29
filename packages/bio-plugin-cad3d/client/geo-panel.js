@@ -27,6 +27,13 @@ import {
 } from './geo-annotation.js'
 import { BREP_DISPLAY_LABELS, BREP_KIND_LABELS } from './geo-brep-session.js'
 import { controlPointPanelInfoFromState } from './geo-controlpoints.js'
+import {
+  controlNetReason,
+  controlNetSummary,
+  describeControlNetState,
+  untrimmedFaceSummary,
+} from './geo-control-net.js'
+import { surfaceAnalysisPanelRows } from './geo-surface-analysis.js'
 import { formatFilterState, isFilterDefault } from './geo-filter.js'
 import { formatSubSelectionState } from './geo-subobject.js'
 import { formatVisibilityState } from './geo-visibility.js'
@@ -759,6 +766,7 @@ function appendProps(doc, root, summary, options = {}) {
     if (Array.isArray(summary.normal)) {
       add('法向', `(${formatVec3(summary.normal)})`)
     }
+    appendSurfaceAnalysisRows(doc, list, summary, options, add)
   } else if (isGeneratedSurfaceKind(summary.kind)) {
     // 生成曲面（P172）：轮廓点数/面积来自文档引用与内核 info；内核未就绪时
     // 显示「未就绪」而不是 0 或模型估计值。
@@ -779,6 +787,7 @@ function appendProps(doc, root, summary, options = {}) {
       add('包围盒', '未就绪')
     }
     if (typeof summary.surfaceError === 'string') add('内核错误', summary.surfaceError)
+    appendSurfaceAnalysisRows(doc, list, summary, options, add)
   }
 
   root.append(list)
@@ -876,6 +885,102 @@ function appendPropsHint(doc, root) {
  * 开关与增删入口都在功能区命令组；面板只把“当前会发生什么”讲清楚，
  * 不让用户在一个 disabled 的按钮上猜原因。
  */
+/**
+ * 曲面只读分析行（S5/P258）：四行入口 + 结果，点击跑同一只读分析。
+ *
+ * 只对**曲面对象**显示；未分析时是"点击计算"，已分析时显示内核数字。
+ * 结果来自 `surfaceSession.getInfo(id).analysis`（经 `describeObject` 的
+ * `extras.surface.analysis`），面板不自己 fetch、不重算。
+ */
+function appendSurfaceAnalysisRows(doc, list, summary, options, add) {
+  if (options.surfaceSession === null || options.surfaceSession === undefined) return
+  const rows = surfaceAnalysisPanelRows(summary.surfaceAnalysis ?? null)
+  for (const row of rows) {
+    add(row.label, row.value, {
+      role: row.role,
+      title: row.title,
+      ...(typeof options.onSurfaceAnalyze === 'function'
+        ? { onClick: () => options.onSurfaceAnalyze(summary.id, row.kind) }
+        : {}),
+    })
+  }
+}
+
+/**
+ * 原生控制网区（S5/P258）：只读展示能力/曲面/未修剪面/极点数。
+ *
+ * 控制网不是文档对象（是原生 sidecar 的临时曲面），所以不挂在某个对象的
+ * 属性里，而是作为独立小区；入口是功能区「控制网」命令。
+ */
+function appendControlNetProps(doc, root, state) {
+  if (state === null || state === undefined) return
+  const status = state.status ?? null
+  const available = status !== null && status.available === true
+  const section = doc.createElement('section')
+  section.className = 'bio-geo-group'
+  section.setAttribute('data-role', 'geo-control-net')
+  section.setAttribute('data-cn-available', available ? 'true' : 'false')
+  section.setAttribute('data-cn-poles', String(state.net?.poles?.length ?? 0))
+
+  const heading = doc.createElement('div')
+  heading.className = 'bio-geo-group-title'
+  const title = doc.createElement('span')
+  setText(title, '原生控制网')
+  const badge = doc.createElement('span')
+  badge.className = 'bio-geo-group-count'
+  setText(badge, available ? '可用' : '不可用')
+  heading.append(title, badge)
+  section.append(heading)
+
+  const list = doc.createElement('dl')
+  list.className = 'bio-geo-props-list'
+  const add = (key, value, extra = {}) => {
+    const dt = doc.createElement('dt')
+    setText(dt, key)
+    const dd = doc.createElement('dd')
+    setText(dd, value)
+    if (typeof extra.role === 'string') dd.setAttribute('data-role', extra.role)
+    if (typeof extra.title === 'string') dd.title = extra.title
+    if (typeof extra.onClick === 'function') {
+      dd.classList.add('bio-geo-clickable')
+      dd.addEventListener('click', extra.onClick)
+    }
+    list.append(dt, dd)
+    return dd
+  }
+  add('能力', available ? '原生 sidecar 可用' : '不可用', {
+    role: 'control-net-availability',
+  })
+  const reason = controlNetReason(status)
+  if (reason !== null) add('不可用原因', reason, { role: 'control-net-reason' })
+  add('曲面', state.net === null || state.net === undefined ? '未创建' : controlNetSummary(state.net), {
+    role: 'control-net-surface',
+  })
+  add(
+    '未修剪面',
+    state.face === null || state.face === undefined ? '—' : untrimmedFaceSummary(state.face),
+    { role: 'control-net-face' },
+  )
+  if (state.net !== null && state.net !== undefined) {
+    const rows = state.net.poles?.length ?? 0
+    const columns = rows === 0 ? 0 : state.net.poles[0]?.length ?? 0
+    add('极点', `${rows}×${columns}（可拖，松手提交 SetPole）`, { role: 'control-net-poles' })
+  }
+  if (typeof state.error === 'string' && state.error !== '') {
+    add('错误', state.error, { role: 'control-net-error' })
+  }
+  section.append(list)
+
+  const hint = doc.createElement('p')
+  hint.className = 'bio-geo-props-hint'
+  setText(
+    hint,
+    '原生 sidecar 的临时 B 样条曲面：不写文档、不占 undo；关命令会释放 sidecar 曲面与进程。',
+  )
+  section.append(hint)
+  root.append(section)
+}
+
 function appendControlPointProps(doc, root, info) {
   if (info === null || info === undefined || info.enabled !== true) return
   const section = doc.createElement('section')
@@ -1006,6 +1111,11 @@ export function createGeoObjectsPanel(session, options = {}) {
   const measurements =
     options.measurements !== null && typeof options.measurements === 'object'
       ? options.measurements
+      : null
+  /** 原生控制网会话（S5/P258）：能力/曲面/未修剪面摘要，面板只读。 */
+  const controlNetSession =
+    options.controlNetSession !== null && typeof options.controlNetSession === 'object'
+      ? options.controlNetSession
       : null
 
   const actions = options.actions !== null && typeof options.actions === 'object' ? options.actions : {}
@@ -1234,16 +1344,25 @@ export function createGeoObjectsPanel(session, options = {}) {
           appendPropsHint(doc, props)
         } else {
           appendProps(doc, props, summary, {
+            surfaceSession,
             onMeshEdgeHighlight: (objectId, kind) =>
               runAction('meshEdgeHighlight', objectId, kind),
             // P253：面板即分析入口——点一行就跑同一只读分析（不写文档）。
             onMeshAnalyze: (objectId, kind) => runAction('meshAnalyze', objectId, kind),
+            // P258/S5：曲面分析四行——点一行就跑同一只读分析（不写文档）。
+            onSurfaceAnalyze: (objectId, kind) => runAction('surfaceAnalyze', objectId, kind),
           })
           appendAnnotationAction(summary)
         }
         appendMeasurementSection()
         // 控制点区（阶段 A）：与选中属性并列，显示组数/点数/可增删原因。
         appendControlPointProps(doc, props, lastControlPointInfo)
+        // 原生控制网区（S5/P258）：能力/曲面/未修剪面/极点（只读摘要）。
+        appendControlNetProps(
+          doc,
+          props,
+          typeof controlNetSession?.getState === 'function' ? controlNetSession.getState() : null,
+        )
         appendBrepResults(doc, props, brepState)
       }
 
@@ -1277,6 +1396,11 @@ export function createGeoObjectsPanel(session, options = {}) {
       // 只读测量（P217）：命令完成后刷新“最近一次测量”区。
       const unsubscribeMeasurements =
         typeof measurements?.subscribe === 'function' ? measurements.subscribe(render) : () => {}
+      // 原生控制网（S5/P258）：能力查询/建面/改极点/关闭时刷新摘要。
+      const unsubscribeControlNet =
+        typeof controlNetSession?.subscribe === 'function'
+          ? controlNetSession.subscribe(render)
+          : () => {}
       render()
 
       return () => {
@@ -1289,6 +1413,7 @@ export function createGeoObjectsPanel(session, options = {}) {
         unsubscribeVisibility()
         unsubscribeControlPoints()
         unsubscribeMeasurements()
+        unsubscribeControlNet()
         root.remove()
       }
     },
