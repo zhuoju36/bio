@@ -1,0 +1,39 @@
+{
+  "name": "@zhuoju36/bio-bundle",
+  "version": "0.1.0",
+  "private": true,
+  "description": "bundle 组合契约：清单校验、base + addon 组合、lock 解析（P230 第一步）",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "packages/bio-bundle"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/packages/bio-bundle#readme",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
+  ],
+  "dependencies": {
+    "@zhuoju36/bio-core": "workspace:*"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test src/*.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  }
+}
