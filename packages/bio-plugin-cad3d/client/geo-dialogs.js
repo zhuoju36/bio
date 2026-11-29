@@ -33,6 +33,12 @@ import {
   layerRows,
   layersOf,
 } from './geo-model.js'
+import {
+  SNAP_RADIUS_MAX,
+  SNAP_RADIUS_MIN,
+  SNAP_TYPE_LABELS,
+  SNAP_TYPES_WITH_GRID,
+} from './geo-snap.js'
 import { SECTION_OFFSET_LIMIT } from './geo-section.js'
 import {
   SURFACE_TRIM_KEEP_SIDES,
@@ -117,6 +123,9 @@ export const GEO_AI_TOOLS_DIALOG_ID = 'bio-plugin-cad3d.geo.ai-tools'
 
 /** 剖切平面对话框稳定 id（M7 显示分析）。 */
 export const GEO_VIEW_SECTION_DIALOG_ID = 'bio-plugin-cad3d.view.section'
+
+/** 捕捉设置对话框稳定 id（M7/P197：逐类型开关 + 半径）。 */
+export const GEO_SNAP_SETTINGS_DIALOG_ID = 'bio-plugin-cad3d.geo.snap-settings'
 
 /** 脚本对话框的“填入示例”：只建 3 个点，不引用任何既有 id，任何文档都能跑通。 */
 export const GEO_SCRIPT_SAMPLE = JSON.stringify(
@@ -2690,6 +2699,95 @@ export function openSectionDialog(api, options = {}) {
     actionText: '应用剖切',
     submitText: '应用',
     busyText: '应用中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「捕捉设置」对话框（M7/P197）：逐类型开关 + 捕捉半径（5–30 px）。
+ *
+ * 表单直接读写 `createSnapSettings` 的实例；保存即生效（状态变化会通知状态栏
+ * 与视口，视口在下一次指针移动时按新类型/半径重算候选）。勾选框参数名固定为
+ * `type-<type>`，半径参数名为 `radius`，验收脚本按 data-geo-param 操作。
+ *
+ * @param {object} api 客户端插件 facade（需要 `openDialog`）
+ * @param {{ settings: object }} options settings = createSnapSettings() 实例
+ */
+export function openSnapSettingsDialog(api, options = {}) {
+  const settings = options.settings
+  if (
+    settings === null ||
+    typeof settings !== 'object' ||
+    typeof settings.get !== 'function' ||
+    typeof settings.setType !== 'function' ||
+    typeof settings.setRadiusPx !== 'function'
+  ) {
+    const message = '捕捉状态尚未就绪，无法打开捕捉设置。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const current = settings.get()
+  const typeFields = SNAP_TYPES_WITH_GRID.map((type) => ({
+    key: `type-${type}`,
+    label: SNAP_TYPE_LABELS[type] ?? type,
+    param: `type-${type}`,
+    control: 'checkbox',
+    value: current.types?.[type] !== false,
+  }))
+  const radiusField = {
+    key: 'radius',
+    label: '捕捉半径（像素）',
+    param: 'radius',
+    value: String(Number.isFinite(current.radiusPx) ? current.radiusPx : SNAP_RADIUS_MIN),
+    hint: `${SNAP_RADIUS_MIN}–${SNAP_RADIUS_MAX} 像素`,
+    inputMode: 'numeric',
+  }
+  const fields = [...typeFields, radiusField]
+  const radiusIndex = fields.length - 1
+
+  const shell = openDialogShell(api, {
+    id: GEO_SNAP_SETTINGS_DIALOG_ID,
+    title: '捕捉设置',
+    description:
+      `逐类型开关对象捕捉，并设置捕捉半径（${SNAP_RADIUS_MIN}–${SNAP_RADIUS_MAX} px）。` +
+      '保存后立即生效。',
+    dialogKind: 'snap-settings',
+    actionText: '保存捕捉设置',
+    hintText: '取消勾选的类型不再参与捕捉；半径越大越容易吸附（Rhino 默认约 10 px）。',
+    fields,
+    submitText: '保存',
+    busyText: '保存中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: fields.map((field) => ({ key: field.key, label: field.label })),
+    validate: (values) => {
+      const radius = values.radius
+      if (!Number.isFinite(radius)) {
+        return { message: `捕捉半径需在 ${SNAP_RADIUS_MIN}–${SNAP_RADIUS_MAX} px 之间。`, index: radiusIndex }
+      }
+      if (radius < SNAP_RADIUS_MIN || radius > SNAP_RADIUS_MAX) {
+        return {
+          message: `捕捉半径需在 ${SNAP_RADIUS_MIN}–${SNAP_RADIUS_MAX} px 之间。`,
+          index: radiusIndex,
+        }
+      }
+      return null
+    },
+    perform: (values) => {
+      for (const type of SNAP_TYPES_WITH_GRID) {
+        settings.setType(type, values[`type-${type}`] === true)
+      }
+      settings.setRadiusPx(values.radius)
+      const updated = settings.get()
+      api.notify?.(`捕捉设置已更新：半径 ${updated.radiusPx} px。`, 'info')
+      return { ok: true, radiusPx: updated.radiusPx, types: updated.types }
+    },
+    actionText: '保存捕捉设置',
+    submitText: '保存',
+    busyText: '保存中…',
   })
   return { ok: true, opened: true }
 }

@@ -83,6 +83,7 @@ import {
   openPointDialog,
   openRevolveSurfaceDialog,
   openSectionDialog,
+  openSnapSettingsDialog,
   openSurfaceTrimDialog,
   openTransformDialog,
   parseCoordinate,
@@ -90,6 +91,7 @@ import {
 import {
   collectBounds,
   currentLayer,
+  findObject,
   formatArea,
   formatNumber,
   formatVolume,
@@ -623,6 +625,20 @@ export default {
       geoOverlay = null
     }
 
+    /**
+     * 命令层的捕捉参考点（M7/P197）：当前拾取命令最后一个已选点（命令起点/上一
+     * 拾取）。视口拿它算垂足/切点；没有命令拾取时返回 null，视口退回“最近一次
+     * 点击捕捉到的点”。
+     */
+    function commandSnapReference() {
+      const picked = pickController.getPicked()
+      if (picked.length === 0) return null
+      const point = findObject(geoSession.getState().document, picked[picked.length - 1])
+      return point !== undefined && point !== null && point.kind === 'point' && Array.isArray(point.point)
+        ? [...point.point]
+        : null
+    }
+
     /* ── 工作平面（M7） ─────────────────────────────────────── */
 
     /**
@@ -883,6 +899,9 @@ export default {
     }
 
     function handleGeoPick(hit, modifiers = {}) {
+      // 单次捕捉：这次拾取之后（无论命中与否）自动关闭。视口在 onPointerUp 里
+      // 已经用“单次”状态算过捕捉命中，这里只负责消费状态。
+      if (snapSettings.get().oneShot === true) snapSettings.consumeOneShot()
       // 拾取模式下点选的是“构造点”，选择语义交给控制器；锁定对象的提示也由它给出。
       if (pickController.isActive() || (hit !== null && hit.locked === true)) {
         // 捕捉命中但没有点对象：先建构造点再重放这次拾取（不伪造“已选中”）。
@@ -1021,8 +1040,10 @@ export default {
           onBoxSelect: (ids, modifiers, mode) => handleBoxSelect(ids, modifiers, mode),
           // Gumball 轴拖拽松手：实时预览已结束，这里提交一次批量更新。
           onTransformCommit: (request) => handleGumballCommit(request),
-          // 捕捉状态：视口只读（开关/网格间距由命令切换）。
+          // 捕捉状态：视口只读（开关/类型/半径由命令切换）。
           snap: snapSettings,
+          // 垂足/切点参考点：命令起点/上一拾取（没有命令时视口用最近点击点）。
+          snapReference: () => commandSnapReference(),
           // 工作平面：带着当前状态创建，视口重挂不丢 CPlane。
           cplane: activeCPlane,
           onKeyDown: (event) => {
@@ -2067,9 +2088,17 @@ export default {
       toggleSnap: () => {
         const state = snapSettings.toggle()
         notify(
-          `捕捉已${state.enabled ? '开启' : '关闭'}（网格 ${state.gridSize} m）。`,
+          `捕捉已${state.enabled ? '开启' : '关闭'}（半径 ${state.radiusPx} px，网格 ${state.gridSize} m）。`,
           'info',
         )
+        return { ok: true, ...state }
+      },
+      // 捕捉设置对话框（P197）：逐类型开关 + 半径；保存即生效。
+      snapSettings: () => openSnapSettingsDialog(api, { settings: snapSettings }),
+      // 单次捕捉（P197）：下一次拾取只用一次，命中与否都自动关闭。
+      snapOneShot: () => {
+        const state = snapSettings.armOneShot()
+        notify('单次捕捉已开启：下一次拾取只捕捉一次，随后自动关闭。', 'info')
         return { ok: true, ...state }
       },
       cycleGridSize: () => {
@@ -2340,10 +2369,10 @@ export default {
     }
 
     /**
-     * 捕捉状态项：「捕捉：开 / 关」。
+     * 捕捉状态项：「捕捉：开 / 关 / 开（单次）」+ 当前半径。
      *
      * 只读展示（切换入口是命令 `cad3d.snap.toggle` 与状态栏点击都行——这里给
-     * 点击切换，因为它是全局偏好、不需要选对象）；title 里有网格间距说明。
+     * 点击切换，因为它是全局偏好、不需要选对象）；title 里有类型/半径/网格说明。
      */
     let snapStatusHandle = null
     if (typeof api.registerStatusItem === 'function') {
@@ -2351,13 +2380,17 @@ export default {
         id: 'bio-plugin-cad3d.geo-snap',
         commandId: 'cad3d.snap.toggle',
         text: () => snapSettings.get().text,
-        title: () => `${snapSettings.get().detail}（点击切换；命令「网格间距」切 1/0.1 m）`,
+        title: () =>
+          `${snapSettings.get().detail}（点击切换；命令「捕捉设置…」逐类型/半径，「单次捕捉」只生效一次）`,
         tone: () => (snapSettings.get().enabled ? 'ok' : 'muted'),
         order: 64,
         enabled: () => true,
         onClick: () => {
           const state = snapSettings.toggle()
-          notify(`捕捉已${state.enabled ? '开启' : '关闭'}（网格 ${state.gridSize} m）。`, 'info')
+          notify(
+            `捕捉已${state.enabled ? '开启' : '关闭'}（半径 ${state.radiusPx} px，网格 ${state.gridSize} m）。`,
+            'info',
+          )
           api.refreshRibbon?.()
         },
       })
@@ -2475,6 +2508,8 @@ export default {
      *  - `gumballDrag()` 拖拽中的状态（轴/锁定/数值输入/角度/比例，P195）；
      *  - `transform(op)` / `copySelection(delta)` 直接跑一次批量变换/复制（一条 undo）；
      *  - `snapState()` / `snapInfo()` / `snapProbe(x,y)` 捕捉开关、当前标记与候选屏幕位置；
+     *  - `setSnapRadius(px)` / `setSnapType(type, on)` / `armSnapOneShot()` 捕捉设置（P197）；
+     *  - `projectPoint([x,y,z])` 世界坐标 → 页面 CSS 坐标（验收定位候选点，P197）；
      *  - `cplane()` / `setCPlane(plane)` / `cplanePreset(name)` 工作平面状态与切换（M7）；
      *  - `viewState()` / `setSection(values)` / `setDisplayMode(mode)` / `toggleZebra()`
      *    剖切、斑马线、显示模式状态与切换（M7 显示分析）；
@@ -2539,6 +2574,14 @@ export default {
       snapInfo: () => (geoOverlay === null ? null : geoOverlay.snapInfo?.() ?? null),
       snapProbe: (x, y) => (geoOverlay === null ? null : geoOverlay.snapProbe?.(x, y) ?? null),
       toggleSnap: () => editActions.toggleSnap(),
+      // P197 捕捉设置：验收脚本直接改半径/类型/单次（与对话框写的是同一份状态）。
+      setSnapRadius: (px) => snapSettings.setRadiusPx(px),
+      setSnapType: (type, on) => snapSettings.setType(type, on !== false),
+      setSnapTypes: (overrides) => snapSettings.setTypes(overrides),
+      armSnapOneShot: () => editActions.snapOneShot(),
+      openSnapSettings: () => editActions.snapSettings(),
+      projectPoint: (point) =>
+        geoOverlay === null ? null : geoOverlay.projectPoint?.(point) ?? null,
       // M7 工作平面：验收脚本可读当前平面，或直接切预设/自定义平面。
       cplane: () => ({
         ...activeCPlane,
