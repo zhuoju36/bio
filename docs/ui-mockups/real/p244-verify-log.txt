@@ -1,4 +1,4 @@
-演示服务 PID=4040874（端口 5295，数据 /tmp/p244-arch-data）
+演示服务 PID=4044538（端口 5295，数据 /tmp/p244-arch-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5295
 PASS 演示服务就绪
 PASS 能力 cad3d = true
