@@ -12,7 +12,9 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  SURFACE_JOIN_SELECTION,
   SURFACE_TRIM_CURVE_KEEPS,
+  SURFACE_TRIM_CURVE_SELECTION,
   SURFACE_TRIM_KEEP_SIDES,
   SURFACE_TRIM_OFFSET_LIMIT,
   buildJoinPayload,
@@ -24,6 +26,7 @@ import {
   resolveTrimCutterPolygons,
   selectedSurfaceObjects,
   surfaceEditReason,
+  surfaceHistoryBaseReason,
   surfaceHistoryReason,
   surfaceHistorySelection,
   trimPlaneOf,
@@ -342,36 +345,54 @@ test('trimPlaneOf：origin = CPlane.origin + normal*offset，normal = CPlane.nor
 
 test('历史命令的选择规则：join ≥2 曲面、trim-curve 1 曲面 + ≥1 闭合边界、untrim 1 个 trimmed-surface', () => {
   const empty = makeHarness()
+  // C2：join / trim-curve 的按钮只看忙/内核/文档；“有没有选对”进入选择阶段处理。
+  assert.equal(surfaceHistoryBaseReason(geoState(), kernelState()), null)
+  for (const id of ['cad3d.surface.join', 'cad3d.surface.trim-curve']) {
+    assert.equal(empty.byId.get(id).enabled(), true, id)
+    assert.equal(empty.byId.get(id).disabledReason(), '', id)
+    assert.ok(empty.byId.get(id).selection !== undefined, `${id} 有 selection 计划`)
+  }
+  assert.equal(Array.isArray(empty.byId.get('cad3d.surface.trim-curve').selection), true)
+  assert.equal(empty.byId.get('cad3d.surface.trim-curve').selection.length, 2)
+  assert.equal(empty.byId.get('cad3d.surface.join').selection.min, 2)
+  // 选择规则本身仍由纯函数在动作/对话框提交时复核，不因按钮可用而放松。
   assert.equal(
-    empty.byId.get('cad3d.surface.join').disabledReason(),
+    surfaceHistoryReason(geoState(), kernelState(), 'join'),
     '先选中至少 2 个曲面，再连接（保留来源历史）。',
   )
   assert.equal(
-    empty.byId.get('cad3d.surface.trim-curve').disabledReason(),
+    surfaceHistoryReason(geoState(), kernelState(), 'trim-curve'),
     '先选中 1 个曲面 + 至少 1 条闭合边界曲线（圆/椭圆/闭合多段线/闭合样条）。',
   )
   assert.equal(
     empty.byId.get('cad3d.surface.untrim').disabledReason(),
     '先选中 1 个修剪面（trimmed-surface），再恢复修剪。',
   )
-
-  const one = makeHarness({ state: geoState({ selectedIds: ['sf-1'] }) })
-  assert.match(one.byId.get('cad3d.surface.join').disabledReason(), /至少需要 2 个曲面/)
-
-  const extraCurve = makeHarness({
-    state: geoState({
-      document: makeDocument([POINT, PLANAR_A, PLANAR_B, TRIMMED, CLOSED_CIRCLE]),
-      selectedIds: ['sf-1', 'sf-2', 'cv-1'],
-    }),
+  // 内核未就绪时 join / trim-curve 仍禁用（与选择无关的前提）。
+  const noKernel = makeHarness({
+    kernel: kernelState({ kernel: { ready: false, message: 'OCCT wasm 尚未加载完成' } }),
   })
-  assert.match(extraCurve.byId.get('cad3d.surface.join').disabledReason(), /还有 1 条曲线/)
+  assert.equal(noKernel.byId.get('cad3d.surface.join').enabled(), false)
+  assert.equal(noKernel.byId.get('cad3d.surface.join').disabledReason(), 'OCCT wasm 尚未加载完成')
+
+  const oneState = geoState({ selectedIds: ['sf-1'] })
+  const one = makeHarness({ state: oneState })
+  assert.equal(one.byId.get('cad3d.surface.join').enabled(), true)
+  assert.match(surfaceHistoryReason(oneState, kernelState(), 'join'), /至少需要 2 个曲面/)
+
+  const extraCurveState = geoState({
+    document: makeDocument([POINT, PLANAR_A, PLANAR_B, TRIMMED, CLOSED_CIRCLE]),
+    selectedIds: ['sf-1', 'sf-2', 'cv-1'],
+  })
+  const extraCurve = makeHarness({ state: extraCurveState })
+  assert.match(surfaceHistoryReason(extraCurveState, kernelState(), 'join'), /还有 1 条曲线/)
+  assert.equal(extraCurve.byId.get('cad3d.surface.join').enabled(), true)
 
   const document = makeDocument([POINT, PLANAR_A, PLANAR_B, TRIMMED, CLOSED_CIRCLE, OPEN_POLYLINE])
-  const two = makeHarness({
-    state: geoState({ document, selectedIds: ['sf-1', 'sf-2', 'cv-1'] }),
-  })
-  // 两个曲面 + 一条闭合边界：trim-curve 因为曲面多于 1 个而不可用。
-  assert.match(two.byId.get('cad3d.surface.trim-curve').disabledReason(), /恰好 1 个曲面/)
+  const twoState = geoState({ document, selectedIds: ['sf-1', 'sf-2', 'cv-1'] })
+  const two = makeHarness({ state: twoState })
+  // 两个曲面 + 一条闭合边界：提交时仍因曲面多于 1 个而报错。
+  assert.match(surfaceHistoryReason(twoState, kernelState(), 'trim-curve'), /恰好 1 个曲面/)
 
   const trimReady = makeHarness({
     state: geoState({ document, selectedIds: ['sf-1', 'cv-1'] }),
@@ -379,10 +400,15 @@ test('历史命令的选择规则：join ≥2 曲面、trim-curve 1 曲面 + ≥
   assert.equal(trimReady.byId.get('cad3d.surface.trim-curve').enabled(), true)
   assert.equal(trimReady.byId.get('cad3d.surface.trim-curve').disabledReason(), '')
 
-  const openCutter = makeHarness({
-    state: geoState({ document, selectedIds: ['sf-1', 'cv-2'] }),
-  })
-  assert.match(openCutter.byId.get('cad3d.surface.trim-curve').disabledReason(), /只接受曲面或闭合边界曲线/)
+  const openCutterState = geoState({ document, selectedIds: ['sf-1', 'cv-2'] })
+  const openCutter = makeHarness({ state: openCutterState })
+  assert.match(surfaceHistoryReason(openCutterState, kernelState(), 'trim-curve'), /只接受曲面或闭合边界曲线/)
+  // C2：开放切割曲线由选择计划的 check 拒绝，不再让按钮灰掉。
+  assert.equal(openCutter.byId.get('cad3d.surface.trim-curve').enabled(), true)
+  const cutterCheck = SURFACE_TRIM_CURVE_SELECTION[1].check
+  assert.match(cutterCheck(openCutterState, OPEN_POLYLINE), /不是闭合曲线/)
+  assert.equal(cutterCheck(openCutterState, CLOSED_CIRCLE), null)
+  assert.equal(SURFACE_JOIN_SELECTION.kinds.includes('planar-surface'), true)
 
   const untrimReady = makeHarness({
     state: geoState({ document, selectedIds: ['sf-trim'] }),

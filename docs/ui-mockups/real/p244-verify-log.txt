@@ -1,4 +1,4 @@
-演示服务 PID=4044538（端口 5295，数据 /tmp/p244-arch-data）
+演示服务 PID=4132753（端口 5295，数据 /tmp/p244-arch-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5295
 PASS 演示服务就绪
 PASS 能力 cad3d = true
@@ -11,8 +11,8 @@ PASS 能力表：后端 = wasm：wasm
 PASS 功能区显示 cad3d.surface.join
 PASS 功能区显示 cad3d.surface.trim-curve
 PASS 功能区显示 cad3d.surface.untrim
-PASS 无选择时按曲线修剪禁用并给可行动原因：先选中 1 个曲面 + 至少 1 条闭合边界曲线（圆/椭圆/闭合多段线/闭合样条）。
-PASS 开放曲线不能当修剪边界（命令禁用）：只接受曲面或闭合边界曲线；选中的 cv-5 是 polyline。
+PASS C2：无选择时按曲线修剪仍可启动（进入 awaitSelection），title 说明先选曲面：按曲线修剪…（先选 1 个曲面、再选 ≥1 条闭合切割曲线（或预选两者），按边界修剪成 trimmed-surface 文档对象（保留 source/cutters 历史）；一条 undo）
+PASS C2：开放曲线不再让按钮灰掉，由选择阶段/对话框给出原因：按曲线修剪…（先选 1 个曲面、再选 ≥1 条闭合切割曲线（或预选两者），按边界修剪成 trimmed-surface 文档对象（保留 source/cutters 历史）；一条 undo）
 PASS 1 曲面 + 1 闭合边界：命令可用
 PASS 对话框提供 inside / outside 保留侧
 PASS 对话框明示 native-only 与 wasm 共面限制
@@ -119,14 +119,14 @@ P244 验收：56 / 56
       "detail": ""
     },
     {
-      "label": "无选择时按曲线修剪禁用并给可行动原因",
+      "label": "C2：无选择时按曲线修剪仍可启动（进入 awaitSelection），title 说明先选曲面",
       "pass": true,
-      "detail": "先选中 1 个曲面 + 至少 1 条闭合边界曲线（圆/椭圆/闭合多段线/闭合样条）。"
+      "detail": "按曲线修剪…（先选 1 个曲面、再选 ≥1 条闭合切割曲线（或预选两者），按边界修剪成 trimmed-surface 文档对象（保留 source/cutters 历史）；一条 undo）"
     },
     {
-      "label": "开放曲线不能当修剪边界（命令禁用）",
+      "label": "C2：开放曲线不再让按钮灰掉，由选择阶段/对话框给出原因",
       "pass": true,
-      "detail": "只接受曲面或闭合边界曲线；选中的 cv-5 是 polyline。"
+      "detail": "按曲线修剪…（先选 1 个曲面、再选 ≥1 条闭合切割曲线（或预选两者），按边界修剪成 trimmed-surface 文档对象（保留 source/cutters 历史）；一条 undo）"
     },
     {
       "label": "1 曲面 + 1 闭合边界：命令可用",

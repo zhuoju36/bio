@@ -13,8 +13,10 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  MIGRATED_SURFACE_CREATE_KINDS,
   SURFACE_CREATE_COMMAND_IDS,
   SURFACE_CREATE_KINDS,
+  SURFACE_CREATE_SELECTION,
   boundaryPlanarity,
   buildExtrudeVector,
   buildRevolveAxis,
@@ -25,6 +27,7 @@ import {
   parseSurfaceOptionsText,
   resolveSurfaceCreateSelection,
   selectedCurveObjects,
+  surfaceCreateCommandReason,
   surfaceCreateReadyReason,
   surfaceOptionsFromFields,
 } from '../geo-surface-commands.js'
@@ -216,6 +219,36 @@ test('启用原因：忙/未加载/无选择/已删除，非法类型放行到�
     SURFACE_CREATE_KINDS.every((kind) => surfaceCreateReadyReason(makeState([]), kind) !== null),
     true,
   )
+})
+
+test('C2：extrude/revolve/loft/sweep 无选择时仍可启动选择阶段；planar/patch 保持旧口径', () => {
+  const none = makeCommands(makeState([]))
+  for (const kind of MIGRATED_SURFACE_CREATE_KINDS) {
+    const command = none.byId.get(SURFACE_CREATE_COMMAND_IDS[kind])
+    assert.equal(command.enabled(), true, kind)
+    assert.equal(command.disabledReason(), '', kind)
+    assert.ok(command.selection !== undefined, `${kind} 有 selection 元数据`)
+  }
+  // 结构性输入：extrude/revolve 恰 1 条曲线；loft ≥2；sweep 恰 2。
+  assert.equal(SURFACE_CREATE_SELECTION.extrude.max, 1)
+  assert.equal(SURFACE_CREATE_SELECTION.revolve.max, 1)
+  assert.equal(SURFACE_CREATE_SELECTION.loft.min, 2)
+  assert.equal(SURFACE_CREATE_SELECTION.sweep.min, 2)
+  assert.equal(SURFACE_CREATE_SELECTION.sweep.max, 2)
+  // 未迁移的两条仍由“先选曲线”的旧 enabled 口径禁用（p238 断言不变）。
+  for (const kind of ['planar', 'patch']) {
+    const command = none.byId.get(SURFACE_CREATE_COMMAND_IDS[kind])
+    assert.equal(command.enabled(), false, kind)
+    assert.match(command.disabledReason(), /先选中|先按/, kind)
+    assert.equal(command.selection, undefined, `${kind} 未迁移`)
+  }
+  // 忙/未加载仍禁用（与选择无关的前提）。
+  assert.equal(surfaceCreateCommandReason(makeState([], { busy: true })), '正在执行几何操作，请稍候。')
+  assert.equal(
+    surfaceCreateCommandReason(makeState([], { loaded: false, lastError: '几何服务暂时不可用。' })),
+    '几何服务暂时不可用。',
+  )
+  assert.equal(surfaceCreateCommandReason(makeState([])), null)
 })
 
 test('选择：planar 恰好 1 条闭合共面曲线', () => {

@@ -1824,8 +1824,16 @@ test('网格选择原因：数量与类型不足都给可改文案', () => {
 
 test('网格命令启用：布尔恰 2、其余恰 1；运行转给注入动作', async () => {
   const one = meshHarness(['ms-1'])
-  assert.equal(one.byId('cad3d.geo.mesh-boolean').enabled(), false)
-  assert.match(one.byId('cad3d.geo.mesh-boolean').disabledReason(), /需要恰好 2 个网格/)
+  // C2：布尔把“两组各 1 个网格”移到执行阶段；无预选/只选 1 个时按钮仍可用，
+  // 启动后进入 awaitSelection（第一组/第二组）。动作层仍要求恰好 2 个网格。
+  assert.equal(one.byId('cad3d.geo.mesh-boolean').enabled(), true)
+  assert.equal(one.byId('cad3d.geo.mesh-boolean').disabledReason(), '')
+  assert.equal(Array.isArray(one.byId('cad3d.geo.mesh-boolean').selection), true)
+  assert.equal(one.byId('cad3d.geo.mesh-boolean').selection.length, 2)
+  assert.match(one.byId('cad3d.geo.mesh-boolean').selection[0].label, /第一组/)
+  assert.match(one.byId('cad3d.geo.mesh-boolean').selection[1].label, /第二组/)
+  const none = meshHarness([])
+  assert.equal(none.byId('cad3d.geo.mesh-boolean').enabled(), true, '无选择时布尔仍可启动选择阶段')
   for (const id of [
     'cad3d.geo.mesh-simplify',
     'cad3d.geo.mesh-remesh',

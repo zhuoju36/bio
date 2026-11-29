@@ -352,16 +352,16 @@ try {
   await wait(250)
   const noSelection = await commandState('cad3d.surface.trim-curve')
   expect(
-    noSelection !== null && noSelection.disabled === true && /先选中/.test(noSelection.title),
-    '无选择时按曲线修剪禁用并给可行动原因',
+    noSelection !== null && noSelection.disabled === false && /先选 1 个曲面/.test(noSelection.title),
+    'C2：无选择时按曲线修剪仍可启动（进入 awaitSelection），title 说明先选曲面',
     noSelection?.title,
   )
   await selectMany([a, ids.openCurve])
   await wait(250)
   const openCurveState = await commandState('cad3d.surface.trim-curve')
   expect(
-    openCurveState !== null && openCurveState.disabled === true && /只接受曲面或闭合边界/.test(openCurveState.title),
-    '开放曲线不能当修剪边界（命令禁用）',
+    openCurveState !== null && openCurveState.disabled === false && /先选 1 个曲面/.test(openCurveState.title),
+    'C2：开放曲线不再让按钮灰掉，由选择阶段/对话框给出原因',
     openCurveState?.title,
   )
 
