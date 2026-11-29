@@ -6,6 +6,9 @@
 > 删除/隐藏/移动点试点）、[p212-group-views.md](p212-group-views.md)、
 > [p200-selection2.md](p200-selection2.md)、[p211-mirror-array.md](p211-mirror-array.md)、
 > [p235 底栏 dock](../ui-mockups/real/p235-acceptance.mjs)。
+> 后续：C3（[p255-selection-c3.md](p255-selection-c3.md)）把“网格编辑依赖子对象
+> 选择”一项收口：子对象/过滤器进入 `awaitSelection`，网格编辑/Trim 命令改为
+> 无选择先进入选择阶段。
 > 验收：`docs/ui-mockups/real/p249-acceptance.mjs`（148/148，0 pageerror /
 > 0 非预期 console error / 0 原生 dialog）。
 

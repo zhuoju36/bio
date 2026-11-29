@@ -1,4 +1,4 @@
-演示服务 PID=4121623（端口 5292，数据 /tmp/p240-arch-data）
+演示服务 PID=4128388（端口 5292，数据 /tmp/p240-arch-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5292
 PASS 演示服务就绪（arch-scheme）
 PASS API 创建闭合立方体网格 ms-1：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"orde
@@ -83,6 +83,6 @@ PASS 0 原生 dialog
 断言：69/69 通过
 
 # P240 验收日志（网格子对象 M0）
-- 时间：2026-11-29T20:46:50.473Z
+- 时间：2026-11-29T21:25:29.441Z
 - 端口：5292（BIO_PROFILE=arch-scheme）
 - 结论：PASS（69/69，失败 0）
