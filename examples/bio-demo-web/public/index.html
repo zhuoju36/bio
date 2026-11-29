@@ -22,13 +22,46 @@
         }
       }
     </script>
+    <!--
+      主题的**第一段**：在模块加载前同步读持久化偏好并把 `data-theme` 写到
+      <html>，避免"先画深色再切浅色"的首屏闪烁。这段刻意不 import 任何模块
+      （模块是 deferred 的，等它执行时首帧可能已经画完），也不改内联 style——
+      页面底色用系统色 Canvas，它会跟随 color-scheme 解析成深/浅，因此这里
+      不需要写死任何主题色值。
+    -->
+    <script>
+      (() => {
+        try {
+          const raw = localStorage.getItem('bio-ui.theme.v1')
+          const preference =
+            raw === 'dark' || raw === 'light' || raw === 'system' ? raw : 'dark'
+          const dark =
+            preference === 'system'
+              ? window.matchMedia('(prefers-color-scheme: dark)').matches
+              : preference === 'dark'
+          document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+        } catch {
+          // 隐私模式/禁用存储：按历史的默认深色启动，不让首屏脚本抛错。
+          document.documentElement.dataset.theme = 'dark'
+        }
+      })()
+    </script>
     <style>
       html,
       body {
         margin: 0;
         height: 100%;
         overflow: hidden;
-        background: #10151c;
+        /* 系统色：跟随 color-scheme（深/浅）解析，不写死主题色值。 */
+        background: Canvas;
+      }
+      /* :root = <html>；用伪类而不是裸元素选择器，样式门禁把它视为
+         非全局元素规则（与 tokens.ts 的 :root 同口径）。 */
+      :root {
+        color-scheme: dark;
+      }
+      :root[data-theme="light"] {
+        color-scheme: light;
       }
       #root {
         height: 100%;
