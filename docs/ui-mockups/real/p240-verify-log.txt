@@ -1,0 +1,88 @@
+演示服务 PID=4019385（端口 5292，数据 /tmp/p240-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5292
+PASS 演示服务就绪（arch-scheme）
+PASS API 创建闭合立方体网格 ms-1：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"orde
+PASS API 创建开口四边形网格 ms-2（4 条边界边）：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"orde
+PASS API 创建非流形网格 ms-3（1 条非流形边）：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"orde
+PASS API 创建直线 cv-1：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 创建闭合折线 cv-2：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 创建平面曲面 sf-1：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"orde
+PASS UI 文档含 3 个网格（ms-1/ms-2/ms-3）
+PASS 对象列表出现网格行 ms-1
+PASS 面板顶点 8 个：选中对象 |  | ID | ms-1 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 8 个 | 边 | 18 条 | 三角 | 12 个 | 边界边 | 0 条 | 非流形边 | 0 条 | 体积 | 1.000 m³ | 包围盒 | (0.000, 0.000, 0.000) ~ (1.000, 1.000, 1.000) m | 面积 | 6.000 m² | 流形 | 是（客户端） |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS 面板边 18 条：选中对象 |  | ID | ms-1 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 8 个 | 边 | 18 条 | 三角 | 12 个 | 边界边 | 0 条 | 非流形边 | 0 条 | 体积 | 1.000 m³ | 包围盒 | (0.000, 0.000, 0.000) ~ (1.000, 1.000, 1.000) m | 面积 | 6.000 m² | 流形 | 是（客户端） |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS 面板三角 12 个：选中对象 |  | ID | ms-1 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 8 个 | 边 | 18 条 | 三角 | 12 个 | 边界边 | 0 条 | 非流形边 | 0 条 | 体积 | 1.000 m³ | 包围盒 | (0.000, 0.000, 0.000) ~ (1.000, 1.000, 1.000) m | 面积 | 6.000 m² | 流形 | 是（客户端） |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS 面板边界边 0 条：选中对象 |  | ID | ms-1 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 8 个 | 边 | 18 条 | 三角 | 12 个 | 边界边 | 0 条 | 非流形边 | 0 条 | 体积 | 1.000 m³ | 包围盒 | (0.000, 0.000, 0.000) ~ (1.000, 1.000, 1.000) m | 面积 | 6.000 m² | 流形 | 是（客户端） |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS 面板非流形边 0 条：选中对象 |  | ID | ms-1 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 8 个 | 边 | 18 条 | 三角 | 12 个 | 边界边 | 0 条 | 非流形边 | 0 条 | 体积 | 1.000 m³ | 包围盒 | (0.000, 0.000, 0.000) ~ (1.000, 1.000, 1.000) m | 面积 | 6.000 m² | 流形 | 是（客户端） |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS 面板体积 1.000 m³：选中对象 |  | ID | ms-1 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 8 个 | 边 | 18 条 | 三角 | 12 个 | 边界边 | 0 条 | 非流形边 | 0 条 | 体积 | 1.000 m³ | 包围盒 | (0.000, 0.000, 0.000) ~ (1.000, 1.000, 1.000) m | 面积 | 6.000 m² | 流形 | 是（客户端） |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS 面板面积 6.000 m²（客户端离散）：选中对象 |  | ID | ms-1 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 8 个 | 边 | 18 条 | 三角 | 12 个 | 边界边 | 0 条 | 非流形边 | 0 条 | 体积 | 1.000 m³ | 包围盒 | (0.000, 0.000, 0.000) ~ (1.000, 1.000, 1.000) m | 面积 | 6.000 m² | 流形 | 是（客户端） |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS 面板显示包围盒：选中对象 |  | ID | ms-1 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 8 个 | 边 | 18 条 | 三角 | 12 个 | 边界边 | 0 条 | 非流形边 | 0 条 | 体积 | 1.000 m³ | 包围盒 | (0.000, 0.000, 0.000) ~ (1.000, 1.000, 1.000) m | 面积 | 6.000 m² | 流形 | 是（客户端） |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS 闭合网格的边界边不可点击
+PASS 内核 measure 复用：体积 1 / 面积 6：{"volume":1,"area":6,"triangleCount":12,"manifold":true,"bounds":{"min":[0,0,0],"max":[1,1,1]}}
+PASS 内核面积就绪后面板仍为 6.000 m²：选中对象 |  | ID | ms-1 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 8 个 | 边 | 18 条 | 三角 | 12 个 | 边界边 | 0 条 | 非流形边 | 0 条 | 体积 | 1.000 m³ | 包围盒 | (0.000, 0.000, 0.000) ~ (1.000, 1.000, 1.000) m | 面积 | 6.000 m² | 流形 | 是 | 内核网格 | mesh-0 |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS ?mesh.select-mode 帮助列出用法：e|face）
+切换网格子对象拾取类型（顶点/边/面），并打开子对象选择。
+  vertex / v / 顶点  拾取最近顶点
+  edge / e / 边     拾取最近边
+  face / f / 面     拾取三角面（沿用 P200 路径）
+  status / s       显示当前档位并打开提示/选项行
+PASS mesh.select-mode 打开 dock 提示/选项行（3 个选项）：{"text":"网格子对象模式：面（v / e / f 或点选项，Enter 执行；Esc 清空选择）","options":[{"label":"顶点","value":"mesh.select-mode vertex","title":"切换到顶点子对象（单击拾取，Ctrl/⌘ 切换，Shift 追加）","active":false},{"label":"边","value":"mesh.select-mode edge","title":"切换到边子对象（单击拾取，Ctrl/⌘ 切换，Shift 追加）","active":false},{"label":"面","value":"mesh.select-mode face","title":"切换到面子对象（单击拾取，Ctrl/⌘ 切换，Shift 追加）","active":true}]}
+PASS dock 选项依次为 顶点/边/面：[{"label":"顶点","value":"mesh.select-mode vertex","title":"切换到顶点子对象（单击拾取，Ctrl/⌘ 切换，Shift 追加）","active":false},{"label":"边","value":"mesh.select-mode edge","title":"切换到边子对象（单击拾取，Ctrl/⌘ 切换，Shift 追加）","active":false},{"label":"面","value":"mesh.select-mode face","title":"切换到面子对象（单击拾取，Ctrl/⌘ 切换，Shift 追加）","active":true}]
+PASS 命令切到顶点档并打开子对象模式：{"mode":true,"subMode":"vertex","selection":null,"selections":[],"count":0,"counts":{"vertex":0,"edge":0,"face":0},"text":"子对象：顶点 0 个","overlay":{"enabled":true,"mode":true,"subMode":"vertex","selection":null,"selections":[],"count":0,"counts":{"vertex":0,"edge":0,"face":0},"kindLabels":[],"text":"子对象：顶点 0 个","highlighted":false,"highlightObjectCount":0},"meshEdgeHighlight":{"objectId":null,"kind":null,"edgeCount":0,"highlighted":false}}
+PASS 状态文案「顶点 0 个」：子对象：顶点 0 个
+PASS 状态栏出现子对象计数：命令运行中 | 三维内核 · 0 体 · 64.0 MB | 几何 · 6 对象 | 图层：— | 选中 1（1 网格） | 捕捉：开（半径 10 px） | 工作平面：World XY | 剖切：关 | 斑马线：关 | 显示：着色 | 过滤器：类型 全部 · 图层 全部 | 可见：全部 | 子对象：顶点 0 个 | 控制点：关 | 视图：自由 | 法律声明
+PASS 找到一个屏幕上可拾取的立方体顶点：{"x":807.9011008793734,"y":420.3687725095937}
+PASS 单击选中 1 个顶点：[{"objectId":"ms-1","vertexIndex":0,"kind":"mesh-vertex"}]
+PASS 视口画出顶点高亮：{"enabled":true,"mode":true,"subMode":"vertex","selection":{"objectId":"ms-1","vertexIndex":0,"kind":"mesh-vertex"},"selections":[{"objectId":"ms-1","vertexIndex":0,"kind":"mesh-vertex"}],"count":1,"counts":{"vertex":1,"edge":0,"face":0},"kindLabels":["顶点"],"text":"子对象：ms-1 顶点 0","highlighted":true,"highlightObjectCount":1}
+PASS 找到第二个可拾取顶点：{"x":822.2611193656427,"y":427.192207887258}
+PASS Shift 追加到 2 个顶点：2
+PASS 状态文案显示 2 个：子对象：ms-1 顶点 2 个
+PASS Ctrl 点击切换掉已选顶点（剩 1）：1
+PASS Esc 清空子对象选择：0
+截图 /tmp/p240-01-vertex-pick.png
+PASS 框选整个立方体：8 个顶点：8
+PASS 状态栏显示顶点计数 8 个：三维内核 · 0 体 · 64.0 MB | 几何 · 6 对象 | 图层：— | 选中 1（1 网格） | 捕捉：开（半径 10 px） | 工作平面：World XY | 剖切：关 | 斑马线：关 | 显示：着色 | 过滤器：类型 全部 · 图层 全部 | 可见：全部 | 子对象：ms-1 顶点 8 个 | 控制点：关 | 视图：自由 | 法律声明
+PASS 框选后视口顶点高亮 8 个：{"enabled":true,"mode":true,"subMode":"vertex","selection":{"objectId":"ms-1","vertexIndex":7,"kind":"mesh-vertex"},"selections":[{"objectId":"ms-1","vertexIndex":0,"kind":"mesh-vertex"},{"objectId":"ms-1","vertexIndex":1,"kind":"mesh-vertex"},{"objectId":"ms-1","vertexIndex":2,"kind":"mesh-vertex"},{"objectId":"ms-1","vertexIndex":3,"kind":"mesh-vertex"},{"objectId":"ms-1","vertexIndex":4,"kind":"mesh-vertex"},{"objectId":"ms-1","vertexIndex":5,"kind":"mesh-vertex"},{"objectId":"ms-1","vertexIndex":6,"kind":"mesh-vertex"},{"objectId":"ms-1","vertexIndex":7,"kind":"mesh-vertex"}],"count":8,"counts":{"vertex":8,"edge":0,"face":0},"kindLabels":["顶点"],"text":"子对象：ms-1 顶点 8 个","highlighted":true,"highlightObjectCount":1}
+PASS meshEditSelection 给 M1 按对象分组的 8 个顶点索引：{"ok":true,"count":8,"objectIds":["ms-1"],"vertices":[{"objectId":"ms-1","vertexIndex":0},{"objectId":"ms-1","vertexIndex":1},{"objectId":"ms-1","vertexIndex":2},{"objectId":"ms-1","vertexIndex":3},{"objectId":"ms-1","vertexIndex":4},{"objectId":"ms-1","vertexIndex":5},{"objectId":"ms-1","vertexIndex":6},{"objectId":"ms-1","vertexIndex":7}],"edges":[],"faces":[],"byObject":[{"objectId":"ms-1","vertexIndices":[0,1,2,3,4,5,6,7],"edgeIndices":[],"triangleIndices":[]}]}
+PASS 切到边档并清空顶点选择：{"mode":true,"subMode":"edge","selection":null,"selections":[],"count":0,"counts":{"vertex":0,"edge":0,"face":0},"text":"子对象：边 0 个","overlay":{"enabled":true,"mode":true,"subMode":"edge","selection":null,"selections":[],"count":0,"counts":{"vertex":0,"edge":0,"face":0},"kindLabels":[],"text":"子对象：边 0 个","highlighted":false,"highlightObjectCount":0},"meshEdgeHighlight":{"objectId":null,"kind":null,"edgeCount":0,"highlighted":false}}
+PASS 找到一个可拾取的边中点：{"x":821.5318724170207,"y":423.47201014199004}
+PASS 单击选中 1 条边：[{"objectId":"ms-1","kind":"mesh-edge","edgeIndex":10,"vertexA":1,"vertexB":5}]
+PASS 边选择带 edgeIndex 与两端点（供高亮/M1 清理）：{"objectId":"ms-1","kind":"mesh-edge","edgeIndex":10,"vertexA":1,"vertexB":5}
+PASS 框选整个立方体：18 条边：18
+PASS 切到面档并清空边选择：{"mode":true,"subMode":"face","selection":null,"selections":[],"count":0,"counts":{"vertex":0,"edge":0,"face":0},"text":"子对象：面 0 个","overlay":{"enabled":true,"mode":true,"subMode":"face","selection":null,"selections":[],"count":0,"counts":{"vertex":0,"edge":0,"face":0},"kindLabels":[],"text":"子对象：面 0 个","highlighted":false,"highlightObjectCount":0},"meshEdgeHighlight":{"objectId":null,"kind":null,"edgeCount":0,"highlighted":false}}
+PASS 找到一个可拾取的三角面：{"x":821.819899331957,"y":426.66174460906547}
+PASS 单击选中 1 个三角面：[{"objectId":"ms-1","faceIndex":4,"triangleIndex":4,"kind":"mesh-face"}]
+PASS 视口画面高亮：{"enabled":true,"mode":true,"subMode":"face","selection":{"objectId":"ms-1","faceIndex":4,"triangleIndex":4,"kind":"mesh-face"},"selections":[{"objectId":"ms-1","faceIndex":4,"triangleIndex":4,"kind":"mesh-face"}],"count":1,"counts":{"vertex":0,"edge":0,"face":1},"kindLabels":["面"],"text":"子对象：ms-1 面 4","highlighted":true,"highlightObjectCount":2}
+PASS 框选整个立方体：12 个三角面：12
+截图 /tmp/p240-02-face-box.png
+PASS 过滤器排除网格后子对象不选：0
+PASS 过滤器排除有可读提示：被选择过滤器排除。
+PASS 直线中心可投影（用于点击）：{"x":809.2338044122075,"y":504.9934952343711}
+PASS 子对象模式下曲线仍按普通对象选中：cv-1
+PASS 选曲线后子选择清空：0
+PASS 曲面中心可投影（用于点击）：{"x":633.8725103319175,"y":423.47201014199}
+PASS 子对象模式下曲面仍按普通对象选中：sf-1
+PASS 隐藏网格的顶点不可拾取：null
+PASS 框选跳过隐藏网格 ms-1：[{"objectId":"ms-2","vertexIndex":0,"kind":"mesh-vertex"},{"objectId":"ms-2","vertexIndex":1,"kind":"mesh-vertex"},{"objectId":"ms-2","vertexIndex":2,"kind":"mesh-vertex"},{"objectId":"ms-2","vertexIndex":3,"kind":"mesh-vertex"},{"objectId":"ms-3","vertexIndex":0,"kind":"mesh-vertex"},{"objectId":"ms-3","vertexIndex":1,"kind":"mesh-vertex"},{"objectId":"ms-3","vertexIndex":2,"kind":"mesh-vertex"},{"objectId":"ms-3","vertexIndex":3,"kind":"mesh-vertex"},{"objectId":"ms-3","vertexIndex":4,"kind":"mesh-vertex"}]
+PASS 锁定网格的顶点不可拾取：null
+PASS 开口四边形：5 条边：选中对象 |  | ID | ms-2 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 4 个 | 边 | 5 条 | 三角 | 2 个 | 边界边 | 4 条 | 非流形边 | 0 条 | 体积 | 0.000 m³ | 包围盒 | (3.000, 0.000, 0.000) ~ (4.000, 1.000, 0.000) m | 面积 | 1.000 m² | 流形 | 否（客户端） |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS 开口四边形：4 条边界边：选中对象 |  | ID | ms-2 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 4 个 | 边 | 5 条 | 三角 | 2 个 | 边界边 | 4 条 | 非流形边 | 0 条 | 体积 | 0.000 m³ | 包围盒 | (3.000, 0.000, 0.000) ~ (4.000, 1.000, 0.000) m | 面积 | 1.000 m² | 流形 | 否（客户端） |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS 开口四边形：0 条非流形边：选中对象 |  | ID | ms-2 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 4 个 | 边 | 5 条 | 三角 | 2 个 | 边界边 | 4 条 | 非流形边 | 0 条 | 体积 | 0.000 m³ | 包围盒 | (3.000, 0.000, 0.000) ~ (4.000, 1.000, 0.000) m | 面积 | 1.000 m² | 流形 | 否（客户端） |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS 点击边界边给出高亮提示：已缩放到全部可见对象。 | 已缩放到全部可见对象。 | 已高亮网格 ms-2 的 4 条边界边（只读）。
+PASS 点击边界边高亮 4 条（boundary）：{"objectId":"ms-2","kind":"boundary","edgeCount":4,"highlighted":true}
+截图 /tmp/p240-03-boundary-highlight.png
+PASS 非流形网格：1 条非流形边：选中对象 |  | ID | ms-3 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 5 个 | 边 | 7 条 | 三角 | 3 个 | 边界边 | 6 条 | 非流形边 | 1 条 | 体积 | 0.000 m³ | 包围盒 | (6.000, -1.000, 0.000) ~ (7.000, 1.000, 1.000) m | 面积 | 1.500 m² | 流形 | 否（客户端） |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS 非流形网格：6 条边界边：选中对象 |  | ID | ms-3 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 5 个 | 边 | 7 条 | 三角 | 3 个 | 边界边 | 6 条 | 非流形边 | 1 条 | 体积 | 0.000 m³ | 包围盒 | (6.000, -1.000, 0.000) ~ (7.000, 1.000, 1.000) m | 面积 | 1.500 m² | 流形 | 否（客户端） |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS 点击非流形边高亮 1 条（nonManifold）：{"objectId":"ms-3","kind":"nonManifold","edgeCount":1,"highlighted":true}
+截图 /tmp/p240-04-mesh-panel.png
+截图 /tmp/p240-05-vertex-box.png
+PASS 0 pageerror
+PASS 0 非预期 console error：[]
+PASS 0 原生 dialog
+
+断言：69/69 通过
+
+# P240 验收日志（网格子对象 M0）
+- 时间：2026-11-29T17:04:06.456Z
+- 端口：5292（BIO_PROFILE=arch-scheme）
+- 结论：PASS（69/69，失败 0）
