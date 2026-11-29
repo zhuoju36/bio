@@ -29,11 +29,12 @@ export const ANNOTATION_LABELS = Object.freeze({
   level: '标高',
 })
 
-/** 左栏五个页签（顺序即渲染顺序）。 */
+/** 左栏六个页签（顺序即渲染顺序）。 */
 export const BROWSER_TABS = Object.freeze([
   { key: 'model', title: '模型' },
   { key: 'layers', title: '图层' },
   { key: 'groups', title: '组' },
+  { key: 'blocks', title: '块' },
   { key: 'annotations', title: '注释' },
   { key: 'views', title: '视图' },
 ])
@@ -54,6 +55,11 @@ function styleOf(object) {
 
 /** 对象名称：`style.name`（服务端可持久化）优先，空串表示未命名。 */
 export function objectNameOf(object) {
+  // 块定义的名字在 `name`（文档契约字段），不是 `style.name`；列表/属性面板
+  // 都显示这个用户命名，而不是 `blk-N`。
+  if (object?.kind === 'block-definition' && typeof object.name === 'string') {
+    return object.name.trim()
+  }
   const name = styleOf(object).name
   return typeof name === 'string' ? name.trim() : ''
 }
@@ -86,6 +92,7 @@ export function modelCategoryOf(kind) {
   if (GEO_SURFACE_KINDS.includes(kind)) return 'surfaces'
   if (kind === 'mesh') return 'meshes'
   if (ANNOTATION_KINDS.includes(kind)) return 'annotations'
+  if (kind === 'block-definition' || kind === 'block-instance') return 'blocks'
   return 'other'
 }
 
@@ -280,6 +287,73 @@ export function groupRows(document) {
 /** 当前激活的命名视图/工作平面在左栏列表里显示“当前”徽标。 */
 export function activeNameOf(value) {
   return typeof value === 'string' && value !== '' ? value : null
+}
+
+/**
+ * 左栏「块」页签的行数据：定义列表 + 实例列表。
+ *
+ * 视图层只读文档派生，不另存副本：
+ *  - 定义行：名称、id、内嵌对象数、被引用实例数、是否嵌套；
+ *  - 实例行：id、定义 id/名称、插入点/旋转/缩放、图层与可见/锁定。
+ *
+ * 坏文档不抛异常：缺 `definitionId` 的实例仍列出来（名称显示「未知定义」），
+ * 让用户能删掉它，而不是整页空白。
+ */
+export function blockDefinitionRows(document) {
+  if (!isRecord(document) || !Array.isArray(document.objects)) return []
+  const instances = document.objects.filter((object) => object?.kind === 'block-instance')
+  const rows = []
+  for (const object of document.objects) {
+    if (object?.kind !== 'block-definition' || typeof object.id !== 'string') continue
+    const objects = Array.isArray(object.objects) ? object.objects : []
+    const count = instances.filter((instance) => instance.definitionId === object.id).length
+    rows.push({
+      id: object.id,
+      name: typeof object.name === 'string' ? object.name : '',
+      label: typeof object.name === 'string' && object.name.trim() !== '' ? object.name : object.id,
+      objectCount: objects.length,
+      instanceCount: count,
+      nested: objects.some((inner) => inner?.kind === 'block-instance'),
+      layerId: typeof object.layerId === 'string' ? object.layerId : '',
+    })
+  }
+  return rows
+}
+
+export function blockInstanceRows(document) {
+  if (!isRecord(document) || !Array.isArray(document.objects)) return []
+  const definitions = new Map()
+  for (const object of document.objects) {
+    if (object?.kind === 'block-definition' && typeof object.id === 'string') {
+      definitions.set(object.id, object)
+    }
+  }
+  const rows = []
+  for (const object of document.objects) {
+    if (object?.kind !== 'block-instance' || typeof object.id !== 'string') continue
+    const definition = definitions.get(object.definitionId)
+    const style = effectiveGeoStyle(document, object)
+    const insert = Array.isArray(object.insert) ? object.insert : [0, 0, 0]
+    const scale = Array.isArray(object.scale) ? object.scale : [1, 1, 1]
+    rows.push({
+      id: object.id,
+      kind: 'block-instance',
+      definitionId: typeof object.definitionId === 'string' ? object.definitionId : '',
+      definitionName: typeof definition?.name === 'string' ? definition.name : '',
+      label:
+        typeof definition?.name === 'string' && definition.name !== ''
+          ? `${definition.name} · ${object.id}`
+          : object.id,
+      insert: [insert[0] ?? 0, insert[1] ?? 0, insert[2] ?? 0],
+      rotation: Number.isFinite(object.rotation) ? object.rotation : 0,
+      scale: [scale[0] ?? 1, scale[1] ?? 1, scale[2] ?? 1],
+      visible: style.visible !== false,
+      locked: style.locked === true,
+      layerId: typeof object.layerId === 'string' ? object.layerId : '',
+      object: object,
+    })
+  }
+  return rows
 }
 
 /**

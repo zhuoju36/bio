@@ -20,6 +20,8 @@
 import {
   MODEL_PAGE_SIZE,
   BROWSER_TABS,
+  blockDefinitionRows,
+  blockInstanceRows,
   createUndoHistoryCache,
   filterBrowserObjects,
   groupBrowserObjectsByLayer,
@@ -32,7 +34,13 @@ import {
   objectNameOf,
 } from './geo-browser-model.js'
 import { filterIds } from './geo-filter.js'
-import { effectiveGeoStyle, findObject, layerRows } from './geo-model.js'
+import {
+  effectiveGeoStyle,
+  findObject,
+  formatAngleDegrees,
+  formatNumber,
+  layerRows,
+} from './geo-model.js'
 
 /** 对象行图标；注释用打字机/尺寸符号，几何沿用右栏同一套字形。 */
 const ROW_ICONS = Object.freeze({
@@ -57,6 +65,9 @@ const ROW_ICONS = Object.freeze({
   text: 'T',
   leader: '↗',
   level: '≡',
+  // 块：定义用叠放方块，实例用实心方块（与“定义只是库、实例才在模型空间”对应）。
+  'block-definition': '▣',
+  'block-instance': '■',
 })
 
 /** 左栏面板 id。 */
@@ -135,6 +146,39 @@ export const GEO_BROWSER_STYLES = `
   background: var(--bio-accent-dim);
   border-color: var(--bio-accent-border);
   color: var(--bio-accent-text-strong);
+}
+.bio-browser-block-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: var(--bio-space-1);
+}
+.bio-browser-block-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--bio-space-1);
+  padding: var(--bio-space-2) var(--bio-space-2) var(--bio-space-1);
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+}
+.bio-browser-block-head-actions {
+  margin-left: auto;
+  display: flex;
+  gap: var(--bio-space-1);
+}
+.bio-browser-block-badge {
+  flex: none;
+  padding: 0 var(--bio-space-1);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  color: var(--bio-accent-text-strong);
+  font-size: var(--bio-font-xs);
+  white-space: nowrap;
+}
+.bio-browser-block-warning {
+  padding: var(--bio-space-1) var(--bio-space-2);
+  color: var(--bio-warn);
+  font-size: var(--bio-font-xs);
 }
 .bio-browser-body {
   flex: 1 1 auto;
@@ -1589,6 +1633,161 @@ export function createGeoBrowserPanel(session, options = {}) {
         body.append(list)
       }
 
+      /* ── 块页签（P241） ───────────────────────────────────── */
+
+      /**
+       * 块定义 + 实例列表。
+       *
+       * 定义行只提供导航/插入；实例行提供选择/编辑/炸开。内部几何是定义的
+       * 局部对象，**不在文档里**，所以列表不会列出它们，用户也就没有“直接
+       * 编辑内部”的入口——这是与 AutoCAD“块编辑器”有意的范围差异（后置）。
+       */
+      function renderBlocksTab(state) {
+        const definitions = blockDefinitionRows(state.document)
+        const instances = blockInstanceRows(state.document)
+        const selected = new Set(selectedIdsOf(state))
+        const head = doc.createElement('div')
+        head.className = 'bio-browser-block-head'
+        const title = doc.createElement('span')
+        title.className = 'bio-browser-section-title'
+        setText(title, '块')
+        const count = doc.createElement('span')
+        count.className = 'bio-browser-count'
+        count.setAttribute('data-role', 'browser-block-count')
+        setText(count, `${definitions.length} 个定义 · ${instances.length} 个实例`)
+        const headActions = doc.createElement('div')
+        headActions.className = 'bio-browser-block-head-actions'
+        const createButton = doc.createElement('button')
+        createButton.type = 'button'
+        createButton.className = 'bio-browser-more'
+        createButton.setAttribute('data-block-action', 'create')
+        createButton.textContent = '创建块…'
+        createButton.title = '把当前选择做成块定义（可选替换为实例）'
+        createButton.addEventListener('click', () => void runAction('createBlock'))
+        headActions.append(createButton)
+        head.append(title, count, headActions)
+        body.append(head)
+
+        if (definitions.length === 0 && instances.length === 0) {
+          const empty = doc.createElement('p')
+          empty.className = 'bio-browser-empty'
+          empty.setAttribute('data-role', 'browser-block-empty')
+          setText(empty, '当前文档没有块。选中几何后用「创建块…」建立定义，再插入实例。')
+          body.append(empty)
+          return
+        }
+
+        const defList = doc.createElement('div')
+        defList.className = 'bio-browser-block-list'
+        defList.setAttribute('data-role', 'browser-block-definitions')
+        for (const row of definitions) {
+          const item = doc.createElement('div')
+          item.className = 'bio-browser-item'
+          item.setAttribute('data-geo-block', '')
+          item.setAttribute('data-geo-block-id', row.id)
+          item.setAttribute('data-geo-block-name', row.name)
+          item.setAttribute('role', 'button')
+          item.tabIndex = 0
+          if (selected.has(row.id)) item.classList.add('is-selected')
+          item.title = `${row.name === '' ? row.id : row.name}（${row.id}）：${row.objectCount} 个局部对象，${row.instanceCount} 个实例`
+          item.addEventListener('click', (event) => {
+            if (event.target?.closest?.('[data-block-action]') !== null) return
+            session.select(row.id)
+          })
+          const icon = doc.createElement('span')
+          icon.className = 'bio-browser-object-icon'
+          icon.textContent = ROW_ICONS['block-definition']
+          icon.setAttribute('aria-hidden', 'true')
+          const label = doc.createElement('span')
+          label.className = 'bio-browser-item-label'
+          setText(label, row.label)
+          const meta = doc.createElement('span')
+          meta.className = 'bio-browser-item-meta'
+          meta.setAttribute('data-block-instance-count', String(row.instanceCount))
+          setText(
+            meta,
+            `${row.id} · ${row.objectCount} 个对象 · ${row.instanceCount} 个实例${row.nested ? ' · 嵌套' : ''}`,
+          )
+          const actions = doc.createElement('div')
+          actions.className = 'bio-browser-item-actions'
+          actions.append(
+            iconButton('bio-geo-icon-btn', '＋', '插入块实例…', { 'data-block-action': 'insert' }, () =>
+              void runAction('insertBlock', row.id),
+            ),
+          )
+          item.append(icon, label, meta, actions)
+          defList.append(item)
+        }
+        if (definitions.length > 0) {
+          body.append(defList)
+        }
+
+        const instanceHead = doc.createElement('div')
+        instanceHead.className = 'bio-browser-section-head'
+        const instanceTitle = doc.createElement('span')
+        instanceTitle.className = 'bio-browser-section-title'
+        setText(instanceTitle, '块实例')
+        const instanceCount = doc.createElement('span')
+        instanceCount.className = 'bio-browser-count'
+        setText(instanceCount, `${instances.length} 个`)
+        instanceHead.append(instanceTitle, instanceCount)
+        body.append(instanceHead)
+
+        if (instances.length === 0) {
+          const empty = doc.createElement('p')
+          empty.className = 'bio-browser-empty'
+          setText(empty, '还没有插入实例。点定义行的「＋」插入。')
+          return
+        }
+        const instanceList = doc.createElement('div')
+        instanceList.className = 'bio-browser-block-list'
+        instanceList.setAttribute('data-role', 'browser-block-instances')
+        for (const row of instances) {
+          const item = doc.createElement('div')
+          item.className = 'bio-browser-item'
+          item.setAttribute('data-geo-block-instance', '')
+          item.setAttribute('data-geo-block-instance-id', row.id)
+          item.setAttribute('data-geo-block-definition-id', row.definitionId)
+          item.setAttribute('role', 'button')
+          item.tabIndex = 0
+          if (selected.has(row.id)) item.classList.add('is-selected')
+          item.title =
+            `${row.id}：${row.definitionId === '' ? '未知定义' : row.definitionId}` +
+            `，插入点 (${row.insert.map((value) => formatNumber(value, 3)).join(', ')}) m`
+          item.addEventListener('click', (event) => {
+            if (event.target?.closest?.('[data-block-action]') !== null) return
+            session.select(row.id)
+          })
+          const icon = doc.createElement('span')
+          icon.className = 'bio-browser-object-icon'
+          icon.textContent = ROW_ICONS['block-instance']
+          icon.setAttribute('aria-hidden', 'true')
+          const label = doc.createElement('span')
+          label.className = 'bio-browser-item-label'
+          setText(label, row.label)
+          const meta = doc.createElement('span')
+          meta.className = 'bio-browser-item-meta'
+          setText(
+            meta,
+            `${row.definitionName === '' ? '未知定义' : row.definitionName} · ` +
+              `R ${formatAngleDegrees(row.rotation)} · S ${row.scale.map((value) => formatNumber(value, 3)).join('×')}`,
+          )
+          const actions = doc.createElement('div')
+          actions.className = 'bio-browser-item-actions'
+          actions.append(
+            iconButton('bio-geo-icon-btn', '✎', '编辑块实例变换…', { 'data-block-action': 'edit' }, () =>
+              void runAction('editBlock', row.id),
+            ),
+            iconButton('bio-geo-icon-btn', '✂', '炸开块实例', { 'data-block-action': 'explode' }, () =>
+              void runAction('explodeBlock', row.id),
+            ),
+          )
+          item.append(icon, label, meta, actions)
+          instanceList.append(item)
+        }
+        body.append(instanceList)
+      }
+
       /* ── 视图页签（命名视图 + 工作平面） ──────────────────── */
 
       function renderViewsTab() {
@@ -1947,6 +2146,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         if (activeTab === 'model') renderModelTab(state)
         else if (activeTab === 'layers') renderLayersTab(state)
         else if (activeTab === 'groups') renderGroupsTab(state)
+        else if (activeTab === 'blocks') renderBlocksTab(state)
         else if (activeTab === 'annotations') renderAnnotationsTab(state)
         else renderViewsTab()
         renderHistory(historySnapshot)
