@@ -301,6 +301,27 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         vertexCount: 0,
         objectCount: 0,
       }),
+      // P253/M5：只读分析覆盖层与网格显示开关同理（没有视口时保持可调用）。
+      setMeshAnalysis: () => ({
+        visible: false,
+        objectId: null,
+        mode: null,
+        objectCount: 0,
+      }),
+      meshAnalysisInfo: () => ({
+        visible: false,
+        objectId: null,
+        mode: null,
+        objectCount: 0,
+      }),
+      setMeshDisplayOptions: () => ({
+        normals: { enabled: false, objectId: null, segmentCount: 0 },
+        meshMaterialCount: 0,
+      }),
+      meshDisplayInfo: () => ({
+        normals: { enabled: false, objectId: null, segmentCount: 0 },
+        meshMaterialCount: 0,
+      }),
       setCPlane: () => normalizeCPlane(options.cplane ?? WORLD_CPLANE),
       getCPlane: () => normalizeCPlane(options.cplane ?? WORLD_CPLANE),
       // P200 子对象：没有视口时拾取/高亮都不可用，但接口保持可调用（不抛异常）。
@@ -433,6 +454,447 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     triangleCount: 0,
     vertexCount: 0,
   }
+
+  /**
+   * 网格只读分析覆盖层（M5/P253）：曲率 / 拔模角 / 边界与非流形边 / 法向。
+   *
+   * 与编辑预览同一取舍：独立 Group、**只画不拾取**、不写文档。分析结果由
+   * `/api/mesh/analyze` 算（内核权威数字），视口只负责把逐顶点/逐面值映射成颜色；
+   * 清理由命令层显式 `setMeshAnalysis(null)` 或文档重建（`clearOverlay`）负责。
+   *
+   * 颜色语义：
+   *  - 曲率：蓝（低）→ 青 → 绿 → 黄 → 红（高），对 min..max 线性映射；
+   *  - 拔模角：红 = 倒扣（<0°）、橙 = 0..3° 拔模不足、绿 = ≥3°（可脱模）；
+   *  - 边界边 = 主题 warning，非流形边 = 主题 danger（选中色）；
+   *  - 法向 = 顶点法向短线（只对当前对象，避免整场网格把画面糊住）。
+   */
+  const meshAnalysisGroup = new THREE.Group()
+  meshAnalysisGroup.name = 'bio-geo-mesh-analysis'
+  scene.add(meshAnalysisGroup)
+  let meshAnalysisState = {
+    visible: false,
+    objectId: null,
+    mode: null,
+    kind: null,
+    vertexValueCount: 0,
+    faceValueCount: 0,
+    min: null,
+    max: null,
+    direction: null,
+    boundaryEdges: 0,
+    nonManifoldEdges: 0,
+    segmentCount: 0,
+  }
+  /** 网格显示选项（M5/P253）：法向/背面/线框/平滑。只作用网格面，不碰点线曲面。 */
+  let meshDisplayOptions = {
+    normals: false,
+    backface: true,
+    wireframe: false,
+    smooth: true,
+  }
+  /** 本层创建的网格面材质（`addMesh` 登记）；显示选项只刷新这些。 */
+  let meshMaterials = []
+  /** 法向覆盖层当前画的对象（null = 没画）。 */
+  let meshNormalsInfo = { enabled: false, objectId: null, segmentCount: 0 }
+
+  function disposeMeshAnalysisObjects() {
+    for (const child of [...meshAnalysisGroup.children]) {
+      meshAnalysisGroup.remove(child)
+      child.geometry?.dispose?.()
+      child.material?.dispose?.()
+    }
+  }
+
+  /** 曲率 → 颜色（蓝→青→绿→黄→红）；`t` 已归一化到 0..1。 */
+  function curvatureColor(t) {
+    const value = Number.isFinite(t) ? Math.min(1, Math.max(0, t)) : 0.5
+    const stops = [
+      [0.22, 0.55, 1.0],
+      [0.0, 0.9, 0.95],
+      [0.25, 0.85, 0.35],
+      [1.0, 0.85, 0.2],
+      [1.0, 0.28, 0.25],
+    ]
+    const scaled = value * (stops.length - 1)
+    const index = Math.min(stops.length - 2, Math.floor(scaled))
+    const local = scaled - index
+    const from = stops[index]
+    const to = stops[index + 1]
+    return [
+      from[0] + (to[0] - from[0]) * local,
+      from[1] + (to[1] - from[1]) * local,
+      from[2] + (to[2] - from[2]) * local,
+    ]
+  }
+
+  /** 拔模角 → 颜色：倒扣红、0..3° 橙、≥3° 绿（5° 参考线）。 */
+  function draftColor(angleDeg) {
+    if (!Number.isFinite(angleDeg)) return [0.7, 0.7, 0.7]
+    if (angleDeg < 0) return [0.95, 0.25, 0.22]
+    if (angleDeg < 3) return [1.0, 0.6, 0.15]
+    return [0.25, 0.82, 0.38]
+  }
+
+  /** 法向覆盖层的世界坐标线段（位置 + 法向 × 长度）。 */
+  function normalsSegments(record) {
+    const positions = record?.positions
+    if (positions === undefined || positions.length < 9) {
+      return { positions: [], segmentCount: 0 }
+    }
+    const normals = record.normals
+    const vertexCount = Math.floor(positions.length / 3)
+    // 长度按包围盒对角线取 4%，避免大模型上法向线看不见、小模型上糊成一团。
+    const min = [Infinity, Infinity, Infinity]
+    const max = [-Infinity, -Infinity, -Infinity]
+    for (let index = 0; index < positions.length; index += 3) {
+      for (let axis = 0; axis < 3; axis += 1) {
+        min[axis] = Math.min(min[axis], positions[index + axis])
+        max[axis] = Math.max(max[axis], positions[index + axis])
+      }
+    }
+    let diagonal = Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2])
+    if (!(diagonal > 0)) diagonal = 1
+    const scale = diagonal * 0.04
+    const values = []
+    for (let vertex = 0; vertex < vertexCount; vertex += 1) {
+      if (normals === undefined || normals === null) continue
+      const nx = normals[vertex * 3]
+      const ny = normals[vertex * 3 + 1]
+      const nz = normals[vertex * 3 + 2]
+      const px = positions[vertex * 3]
+      const py = positions[vertex * 3 + 1]
+      const pz = positions[vertex * 3 + 2]
+      if (
+        !Number.isFinite(px) ||
+        !Number.isFinite(py) ||
+        !Number.isFinite(pz) ||
+        !Number.isFinite(nx) ||
+        !Number.isFinite(ny) ||
+        !Number.isFinite(nz)
+      ) {
+        continue
+      }
+      values.push(px, py, pz, px + nx * scale, py + ny * scale, pz + nz * scale)
+    }
+    return { positions: values, segmentCount: values.length / 6 }
+  }
+
+  /**
+   * 设置/清除分析覆盖层。
+   *
+   * `analysis` 形状：`{objectId, mode:'curvature'|'draft'|'edges'|'normals',
+   * values?, min?, max?, direction?, boundaryEdges?, nonManifoldEdges?}`；
+   * null/缺对象时只清空（返回可见性快照，不抛）。
+   */
+  function setMeshAnalysis(analysis) {
+    disposeMeshAnalysisObjects()
+    const reset = {
+      visible: false,
+      objectId: null,
+      mode: null,
+      kind: null,
+      vertexValueCount: 0,
+      faceValueCount: 0,
+      min: null,
+      max: null,
+      direction: null,
+      boundaryEdges: 0,
+      nonManifoldEdges: 0,
+      segmentCount: 0,
+    }
+    if (analysis === null || typeof analysis !== 'object') {
+      meshAnalysisState = reset
+      view.requestRender?.()
+      return meshAnalysisInfo()
+    }
+    const objectId = typeof analysis.objectId === 'string' ? analysis.objectId : null
+    const record = objectId === null ? undefined : meshGeometryById.get(objectId)
+    const mode = typeof analysis.mode === 'string' ? analysis.mode : null
+    if (record === undefined || mode === null) {
+      meshAnalysisState = { ...reset, objectId }
+      view.requestRender?.()
+      return meshAnalysisInfo()
+    }
+    const positions = record.positions
+    const indices = record.indices
+
+    if (mode === 'curvature') {
+      const values = Array.isArray(analysis.values) ? analysis.values : []
+      const min = Number.isFinite(analysis.min) ? analysis.min : 0
+      const max = Number.isFinite(analysis.max) ? analysis.max : 0
+      const span = max - min
+      const colors = []
+      const vertexCount = Math.floor(positions.length / 3)
+      for (let vertex = 0; vertex < vertexCount; vertex += 1) {
+        const value = Number.isFinite(values[vertex]) ? values[vertex] : min
+        const t = span > 1e-12 ? (value - min) / span : 0.5
+        const color = curvatureColor(t)
+        colors.push(color[0], color[1], color[2])
+      }
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(Array.from(positions), 3))
+      geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
+      geometry.setIndex(Array.from(indices))
+      geometry.computeVertexNormals()
+      const material = new THREE.MeshBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+      const mesh = new THREE.Mesh(geometry, material)
+      mesh.renderOrder = 4
+      mesh.userData.bioMeshAnalysis = 'curvature'
+      meshAnalysisGroup.add(mesh)
+      meshAnalysisState = {
+        ...reset,
+        visible: true,
+        objectId,
+        mode,
+        kind: typeof analysis.curvature === 'string' ? analysis.curvature : 'gaussian',
+        vertexValueCount: values.length,
+        min,
+        max,
+        segmentCount: 1,
+      }
+    } else if (mode === 'draft') {
+      const values = Array.isArray(analysis.values) ? analysis.values : []
+      const draftPositions = []
+      const draftColors = []
+      const triangleCount = Math.floor(indices.length / 3)
+      for (let triangle = 0; triangle < triangleCount; triangle += 1) {
+        const ia = indices[triangle * 3]
+        const ib = indices[triangle * 3 + 1]
+        const ic = indices[triangle * 3 + 2]
+        if (ia === undefined || ib === undefined || ic === undefined) continue
+        const color = draftColor(values[triangle])
+        for (const vertex of [ia, ib, ic]) {
+          draftPositions.push(
+            positions[vertex * 3],
+            positions[vertex * 3 + 1],
+            positions[vertex * 3 + 2],
+          )
+          draftColors.push(color[0], color[1], color[2])
+        }
+      }
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(draftPositions, 3))
+      geometry.setAttribute('color', new THREE.Float32BufferAttribute(draftColors, 3))
+      const material = new THREE.MeshBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.88,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+      const mesh = new THREE.Mesh(geometry, material)
+      mesh.renderOrder = 4
+      mesh.userData.bioMeshAnalysis = 'draft'
+      meshAnalysisGroup.add(mesh)
+      meshAnalysisState = {
+        ...reset,
+        visible: true,
+        objectId,
+        mode,
+        kind: 'draft',
+        faceValueCount: values.length,
+        min: Number.isFinite(analysis.min) ? analysis.min : null,
+        max: Number.isFinite(analysis.max) ? analysis.max : null,
+        direction: Array.isArray(analysis.direction) ? [...analysis.direction] : null,
+        segmentCount: 1,
+      }
+    } else if (mode === 'edges') {
+      // 与面板点击高亮同一份拓扑：边界边 warning、非流形边 danger；两种颜色画进
+      // 同一个 LineSegments（顶点色），避免两条 draw call 的可见性不同步。
+      const topology = record.topology
+      if (topology === null || typeof topology !== 'object' || !Array.isArray(topology.edges)) {
+        meshAnalysisState = { ...reset, objectId }
+        view.requestRender?.()
+        return meshAnalysisInfo()
+      }
+      const showBoundary = analysis.boundary !== false
+      const showNonManifold = analysis.nonManifold !== false
+      const edgePositions = []
+      const edgeColors = []
+      for (const edge of topology.edges) {
+        const isBoundary = showBoundary && edge.count === 1
+        const isNonManifold = showNonManifold && edge.count >= 3
+        if (!isBoundary && !isNonManifold) continue
+        const ax = positions[edge.a * 3]
+        const ay = positions[edge.a * 3 + 1]
+        const az = positions[edge.a * 3 + 2]
+        const bx = positions[edge.b * 3]
+        const by = positions[edge.b * 3 + 1]
+        const bz = positions[edge.b * 3 + 2]
+        if (
+          !Number.isFinite(ax) ||
+          !Number.isFinite(ay) ||
+          !Number.isFinite(az) ||
+          !Number.isFinite(bx) ||
+          !Number.isFinite(by) ||
+          !Number.isFinite(bz)
+        ) {
+          continue
+        }
+        const color = isBoundary ? [1.0, 0.78, 0.2] : [1.0, 0.3, 0.3]
+        edgePositions.push(ax, ay, az, bx, by, bz)
+        edgeColors.push(color[0], color[1], color[2], color[0], color[1], color[2])
+      }
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(edgePositions, 3))
+      geometry.setAttribute('color', new THREE.Float32BufferAttribute(edgeColors, 3))
+      const material = new THREE.LineBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.95,
+        depthTest: false,
+      })
+      const lines = new THREE.LineSegments(geometry, material)
+      lines.renderOrder = 6
+      lines.userData.bioMeshAnalysis = 'edges'
+      meshAnalysisGroup.add(lines)
+      meshAnalysisState = {
+        ...reset,
+        visible: edgePositions.length > 0,
+        objectId,
+        mode,
+        kind: 'edges',
+        boundaryEdges: Number.isFinite(analysis.boundaryEdges)
+          ? analysis.boundaryEdges
+          : topology.boundaryEdgeCount,
+        nonManifoldEdges: Number.isFinite(analysis.nonManifoldEdges)
+          ? analysis.nonManifoldEdges
+          : topology.nonManifoldEdgeCount,
+        segmentCount: edgePositions.length / 6,
+      }
+    } else if (mode === 'normals') {
+      const segment = normalsSegments(record)
+      if (segment.positions.length < 6) {
+        meshAnalysisState = { ...reset, objectId }
+        view.requestRender?.()
+        return meshAnalysisInfo()
+      }
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(segment.positions, 3))
+      const material = new THREE.LineBasicMaterial({
+        color: colors.control,
+        transparent: true,
+        opacity: 0.85,
+        depthTest: false,
+      })
+      const lines = new THREE.LineSegments(geometry, material)
+      lines.renderOrder = 7
+      lines.userData.bioMeshAnalysis = 'normals'
+      meshAnalysisGroup.add(lines)
+      meshAnalysisState = {
+        ...reset,
+        visible: true,
+        objectId,
+        mode,
+        kind: 'normals',
+        segmentCount: segment.segmentCount,
+      }
+    } else {
+      meshAnalysisState = { ...reset, objectId }
+    }
+    view.requestRender?.()
+    return meshAnalysisInfo()
+  }
+
+  /** 分析覆盖层状态（验收断言"真的进了渲染层"，而不只是命令返回 ok）。 */
+  function meshAnalysisInfo() {
+    return {
+      ...meshAnalysisState,
+      objectCount: meshAnalysisGroup.children.length,
+    }
+  }
+
+  /** 网格面材质继承显示选项：背面（双面/剔除）、线框、平滑/平面着色。 */
+  function applyMeshDisplayOptionsToMaterial(material) {
+    const base = material?.userData?.bioBase
+    if (base === undefined) return
+    material.side = meshDisplayOptions.backface === true ? THREE.DoubleSide : THREE.FrontSide
+    // 线框与全局显示模式（wireframe）是两条独立通道：显示模式关掉后，
+    // 网格自身的线框开关仍要保留。
+    material.wireframe = meshDisplayOptions.wireframe === true
+    material.flatShading = meshDisplayOptions.smooth !== true
+    material.needsUpdate = true
+  }
+
+  function applyMeshDisplayOptions() {
+    for (const material of meshMaterials) applyMeshDisplayOptionsToMaterial(material)
+  }
+
+  /**
+   * 设置网格显示选项（只刷新网格面材质 + 法向覆盖层）。
+   *
+   * `patch` 是部分更新（`{normals, backface, wireframe, smooth}`），未给的键保持
+   * 不变；`normals` 的覆盖层对 `objectId` 画（null 时清掉）。
+   */
+  function setMeshDisplayOptions(patch, objectId) {
+    if (patch !== null && typeof patch === 'object') {
+      for (const key of ['normals', 'backface', 'wireframe', 'smooth']) {
+        if (typeof patch[key] === 'boolean') meshDisplayOptions[key] = patch[key]
+      }
+    }
+    applyMeshDisplayOptions()
+    if (meshDisplayOptions.normals === true) {
+      const targetId =
+        typeof objectId === 'string' && objectId !== ''
+          ? objectId
+          : meshAnalysisState.objectId ?? [...meshGeometryById.keys()][0] ?? null
+      const record = targetId === null ? undefined : meshGeometryById.get(targetId)
+      if (record === undefined) {
+        meshNormalsInfo = { enabled: false, objectId: null, segmentCount: 0 }
+      } else {
+        const segment = normalsSegments(record)
+        // 复用分析通道：法向也是一种"分析覆盖层"，避免两套 Group/清理逻辑。
+        setMeshAnalysis(
+          segment.segmentCount > 0
+            ? { objectId: targetId, mode: 'normals' }
+            : null,
+        )
+        meshNormalsInfo = {
+          enabled: segment.segmentCount > 0,
+          objectId: targetId,
+          segmentCount: segment.segmentCount,
+        }
+      }
+    } else if (meshAnalysisState.mode === 'normals') {
+      setMeshAnalysis(null)
+      meshNormalsInfo = { enabled: false, objectId: null, segmentCount: 0 }
+    }
+    view.requestRender?.()
+    return meshDisplayInfo()
+  }
+
+  /** 网格显示选项状态（验收断言材质/覆盖层真的变了）。 */
+  function meshDisplayInfo() {
+    const sideCount = meshMaterials.filter((material) => material.side === THREE.DoubleSide).length
+    return {
+      normals: { ...meshNormalsInfo },
+      backface: {
+        enabled: meshDisplayOptions.backface === true,
+        meshMaterialCount: meshMaterials.length,
+        doubleSideCount: sideCount,
+      },
+      wireframe: {
+        enabled: meshDisplayOptions.wireframe === true,
+        wireframeMaterialCount: meshMaterials.filter(
+          (material) => material.wireframe === true,
+        ).length,
+      },
+      smooth: {
+        enabled: meshDisplayOptions.smooth === true,
+        flatShadingCount: meshMaterials.filter(
+          (material) => material.flatShading === true,
+        ).length,
+      },
+      meshMaterialCount: meshMaterials.length,
+    }
+  }
+
 
   /**
    * 注释标签（P217）：文字用 CanvasTexture + Sprite 画。
@@ -1355,6 +1817,27 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     disposeSubHighlight()
     disposeMeshEdgeHighlight()
     disposeGumball()
+    disposeMeshAnalysisObjects()
+    meshAnalysisState = {
+      visible: false,
+      objectId: null,
+      mode: null,
+      kind: null,
+      vertexValueCount: 0,
+      faceValueCount: 0,
+      min: null,
+      max: null,
+      direction: null,
+      boundaryEdges: 0,
+      nonManifoldEdges: 0,
+      segmentCount: 0,
+    }
+    meshMaterials = []
+    meshNormalsInfo = { enabled: false, objectId: null, segmentCount: 0 }
+    // 法向覆盖层依赖具体网格几何：文档重建后旧几何没了，开关口径回到「关」，
+    // 而不是留下一个 `enabled:true` 但画面上没有线的假状态。线框/背面/平滑是
+    // 材质级开关，保留并在新材质创建时继承。
+    meshDisplayOptions = { ...meshDisplayOptions, normals: false }
   }
 
   function track(geometry, material) {
@@ -1754,6 +2237,10 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     if (!positions || positions.length < 9 || !indices || indices.length === 0) return
     const geometry = new THREE.BufferGeometry()
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+    // 先 setIndex 再算法向：`computeVertexNormals` 在**非索引**几何上会把连续
+    // 顶点当成三角形，8 顶点的立方体只算对前 6 个（P253 法向覆盖层发现的历史
+    // 顺序问题）。文档网格本来共享顶点，索引化后再算才是面积加权顶点法向。
+    geometry.setIndex(new THREE.BufferAttribute(indices, 1))
     if (
       definition.normals &&
       definition.normals.length === positions.length
@@ -1762,7 +2249,6 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     } else {
       geometry.computeVertexNormals()
     }
-    geometry.setIndex(new THREE.BufferAttribute(indices, 1))
     const locked = definition.locked === true
     const base = colorFromDefinition(definition, colors.surface)
     const material = new THREE.MeshStandardMaterial({
@@ -1775,17 +2261,29 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       depthWrite: locked !== true,
     })
     registerFaceMaterial(material)
+    // M5/P253：网格面材质单独登记——法向/背面/线框/平滑开关只刷新它们，
+    // 不碰点/线/曲面材质（与全局显示模式/斑马线的边界一致）。
+    meshMaterials.push(material)
+    applyMeshDisplayOptionsToMaterial(material)
     const object = new THREE.Mesh(geometry, material)
     object.renderOrder = 0
     object.userData.geoId = definition.id
     // 块内的网格图元仍归属整个实例：子对象模式不能把它当成可编辑网格。
     object.userData.geoKind = definition.block === true ? 'block-instance' : 'mesh'
     // 子对象拾取/高亮要按索引取顶点、按去重边取中点：保存解码后的数组与拓扑
-    // （不复制 positions/indices；拓扑只建一次，见 P240）。
+    // （不复制 positions/indices；拓扑只建一次，见 P240）。法向覆盖层也读这份
+    // 记录，避免再建一次几何。
     if (definition.block !== true) {
+      const normals =
+        definition.normals !== undefined &&
+        definition.normals !== null &&
+        definition.normals.length === positions.length
+          ? definition.normals
+          : geometry.attributes?.normal?.array
       meshGeometryById.set(definition.id, {
         positions,
         indices,
+        normals,
         topology: buildMeshTopology(positions, indices),
       })
     }
@@ -4480,6 +4978,11 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     // P246/M1 网格编辑预览（Weld/Unweld/清理/法向/补洞的“确认后长什么样”）。
     setMeshEditPreview,
     meshEditPreviewInfo,
+    // P253/M5 网格只读分析覆盖层（曲率/拔模/边/法向）与显示开关（背面/线框/平滑）。
+    setMeshAnalysis,
+    meshAnalysisInfo,
+    setMeshDisplayOptions,
+    meshDisplayInfo,
     // 供测试/调试读当前优先级表，不参与绘制。
     priority: GEO_PICK_PRIORITY,
   }

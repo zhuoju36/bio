@@ -494,6 +494,105 @@ export const COMMAND_OPTION_FAMILIES = Object.freeze({
     single: { kind: 'option', action: 'boundary' },
     options: [{ name: 'boundary', aliases: ['b'], hint: '提取并高亮边界边', action: 'boundary' }],
   },
+  /**
+   * M5/P253：只读分析。与编辑族的关键差别：**不产生新网格、不写文档、不占
+   * undo**，命令只刷新覆盖层与面板缓存；`off` 关闭覆盖层。
+   */
+  'mesh.curvature': {
+    title: '网格曲率',
+    usage: 'mesh.curvature [gaussian|mean|off]',
+    description: '高斯/平均曲率着色（离散近似，只读）；off 关闭覆盖层。',
+    aliases: ['mesh.curvature', 'curvature', 'curv'],
+    single: { kind: 'option', action: 'gaussian' },
+    options: [
+      { name: 'gaussian', aliases: ['g', '高斯'], hint: '高斯曲率（1/m²）', action: 'gaussian' },
+      { name: 'mean', aliases: ['m', '平均'], hint: '平均曲率（1/m）', action: 'mean' },
+      { name: 'off', hint: '关闭曲率覆盖层（文档不变）', action: 'off' },
+    ],
+  },
+  'mesh.draft': {
+    title: '网格拔模角',
+    usage: 'mesh.draft [x|y|z|+x|-x|+y|-y|+z|-z|off]',
+    description: '按拉拔方向给三角面上色：红=倒扣、橙=拔模不足、绿=可脱模（只读）。',
+    aliases: ['mesh.draft', 'draft', 'draftangle'],
+    single: { kind: 'option', action: 'z' },
+    options: [
+      { name: 'z', aliases: ['+z', 'up'], hint: '拉拔方向 +Z（默认）', action: 'z' },
+      { name: '-z', aliases: ['down'], hint: '拉拔方向 −Z', action: '-z' },
+      { name: 'x', aliases: ['+x'], hint: '拉拔方向 +X', action: 'x' },
+      { name: '-x', hint: '拉拔方向 −X', action: '-x' },
+      { name: 'y', aliases: ['+y'], hint: '拉拔方向 +Y', action: 'y' },
+      { name: '-y', hint: '拉拔方向 −Y', action: '-y' },
+      { name: 'off', hint: '关闭拔模角覆盖层（文档不变）', action: 'off' },
+    ],
+  },
+  'mesh.stats': {
+    title: '网格统计',
+    usage: 'mesh.stats [run|inertia on|off]',
+    description: '体积/面积/质心/惯性矩一次算清（只读，不写文档）。',
+    aliases: ['mesh.stats', 'meshstats'],
+    single: { kind: 'option', action: 'run' },
+    options: [
+      { name: 'run', hint: '重新统计并写进面板/通知', action: 'run' },
+      {
+        name: 'inertia',
+        aliases: ['i'],
+        hint: '是否包含惯性矩：inertia on|off（默认 on）',
+        action: 'inertia',
+        parse: parseMeshInertiaSwitch,
+      },
+    ],
+  },
+  'mesh.analysis': {
+    title: '网格边分析',
+    usage: 'mesh.analysis [edges|boundary|nonmanifold|off]',
+    description: '在视口显示边界边/非流形边（只读）；off 关闭覆盖层。',
+    aliases: ['mesh.analysis', 'meshanalysis'],
+    single: { kind: 'option', action: 'edges' },
+    options: [
+      { name: 'edges', aliases: ['e'], hint: '同时显示边界边与非流形边', action: 'edges' },
+      { name: 'boundary', aliases: ['b'], hint: '只显示边界边', action: 'boundary' },
+      { name: 'nonmanifold', aliases: ['n'], hint: '只显示非流形边', action: 'nonmanifold' },
+      { name: 'off', hint: '关闭边分析覆盖层（文档不变）', action: 'off' },
+    ],
+  },
+  'mesh.display': {
+    title: '网格显示',
+    usage: 'mesh.display [normals|backface|wireframe|smooth on|off]',
+    description: '网格显示开关：法向、背面、线框、平滑/平面着色（只读，仅影响显示）。',
+    aliases: ['mesh.display', 'meshdisplay'],
+    single: { kind: 'option', action: 'status' },
+    options: [
+      {
+        name: 'normals',
+        aliases: ['n'],
+        hint: '显示顶点法向：normals on|off',
+        action: 'normals',
+        parse: parseMeshDisplaySwitch('normals'),
+      },
+      {
+        name: 'backface',
+        aliases: ['b'],
+        hint: '显示背面（关=剔除背面）：backface on|off',
+        action: 'backface',
+        parse: parseMeshDisplaySwitch('backface'),
+      },
+      {
+        name: 'wireframe',
+        aliases: ['w'],
+        hint: '网格线框叠加：wireframe on|off',
+        action: 'wireframe',
+        parse: parseMeshDisplaySwitch('wireframe'),
+      },
+      {
+        name: 'smooth',
+        aliases: ['s'],
+        hint: '平滑着色（关=平面着色）：smooth on|off',
+        action: 'smooth',
+        parse: parseMeshDisplaySwitch('smooth'),
+      },
+    ],
+  },
   'mesh.select-mode': {
     title: '网格子对象模式',
     usage: 'mesh.select-mode vertex|edge|face',
@@ -962,6 +1061,22 @@ function parseMeshFeatureSwitch(args) {
   const parsed = parseSwitchValue(args, '特征')
   if (!parsed.ok) return parsed
   return { ok: true, values: { preserveFeatures: parsed.value } }
+}
+
+/** 统计是否包含惯性矩：inertia on|off。 */
+function parseMeshInertiaSwitch(args) {
+  const parsed = parseSwitchValue(args, '惯性矩')
+  if (!parsed.ok) return parsed
+  return { ok: true, values: { includeInertia: parsed.value } }
+}
+
+/** 网格显示开关（normals/backface/wireframe/smooth on|off）→ 通用 name+enabled。 */
+function parseMeshDisplaySwitch(name) {
+  return (args) => {
+    const parsed = parseSwitchValue(args, name)
+    if (!parsed.ok) return parsed
+    return { ok: true, values: { option: name, enabled: parsed.value } }
+  }
 }
 
 /** 沿工作平面法向的偏移（米，可为负；有限数）。 */

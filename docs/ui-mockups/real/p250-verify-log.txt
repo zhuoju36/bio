@@ -1,4 +1,4 @@
-演示服务 PID=4096606（端口 5299，数据 /tmp/p250-arch-data）
+演示服务 PID=4122065（端口 5299，数据 /tmp/p250-arch-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5299
 PASS 演示服务就绪（arch-scheme）
 PASS API 创建 ms-bool-a（布尔 A（1 m 立方体））：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
@@ -66,7 +66,7 @@ PASS 布尔应用创建一个新网格对象
 PASS 布尔应用只产生一条 undo
 PASS 布尔应用保留两个输入对象
 PASS 布尔结果体积 1.5 m³：1.5
-PASS 面板布尔结果水密：是：选中对象 |  | ID | ms-9 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 16 个 | 边 | 42 条 | 三角 | 28 个 | 边界边 | 0 条 | 边界环 | 0 个 | 水密 | 是 | 非流形边 | 0 条 | 平均边长 | 0.842 m | 体积 | 1.500 m³ | 包围盒 | (0.000, 0.000, 0.000) ~ (1.500, 1.000, 1.000) m | 面积 | 8.000 m² | 流形 | 是 |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS 面板布尔结果水密：是：选中对象 |  | ID | ms-9 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 16 个 | 边 | 42 条 | 三角 | 28 个 | 边界边 | 0 条 | 边界环 | 0 个 | 水密 | 是 | 非流形边 | 0 条 | 平均边长 | 0.842 m | 体积 | 1.500 m³ | 包围盒 | (0.000, 0.000, 0.000) ~ (1.500, 1.000, 1.000) m | 面积 | 8.000 m² | 流形 | 是 | 曲率 | 点击计算（高斯，离散近似） | 拔模角 | 点击计算（+Z 拉拔，只读） | 边分析 | 点击显示边界边/非流形边 | 网格统计 | 点击统计体积/面积/质心/惯性矩 |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
 PASS 一条 undo 撤销布尔结果对象
 PASS 切割预览：pending 有两份结果：{"objectId":"ms-3","op":"split","options":{"plane":{"origin":[0,0,0.5],"normal":[0,0,1]}},"info":{"meshId":"mesh-12","vertexCount":12,"triangleCount":14,"volume":0,"area":3,"manifold":false,"bounds":{"min":[4,0,0.5],"max":[5,1,1]}},"stats":{"inputTriangles":12,"positiveTriangles":14,"negativeTriangles":14,"cutEdges":8,"cutVertices":8,"cappedLoops":0,"positive":{"manifold":false,"boundaryEdges":8,"nonManifoldEdges":0,"watertight":false},"negative":{"manifold":false,"boundaryEdges":8,"nonManifoldEdges":0,"watertight":false}},"triangleCount":14,"vertexCount":12,"beforeVertexCount":8,"beforeTriangleCount":12,"parts":[{"info":{"meshId":"mesh-12","vertexCount":12,"triangleCount":14,"volume":0,"area":3,"manifold":false,"bounds":{"min":[4,0,0.5],"max":[5,1,1]}},"triangleCount":14,"vertexCount":12},{"info":{"meshId":"mesh-13","vertexCount":12,"triangleCount":14,"volume":0,"area":3,"manifold":false,"bounds":{"min":[4,0,0],"max":[5,1,0.5]}},"triangleCount":14,"vertexCount":12}],"partCount":2}
 PASS 视口画出两份半透明预览：{"visible":true,"objectId":"ms-3","op":"split","triangleCount":28,"vertexCount":24,"partCount":2,"objectCount":2}
@@ -81,14 +81,14 @@ PASS 平面修剪预览：保留正向侧、不封口不水密：{"beforeTriangl
 PASS dock 提示行显示修剪统计："网格修剪预览（按平面，保留正向侧）：三角 12 → 14（丢弃 2），切口边 8、封口环 0；不水密（边界边 8、非流形边 0）。点「应用」替换原对象（一条 undo），或「取消」。"
 PASS 修剪应用只产生一条 undo
 PASS 平面修剪后 z 从 0.5 开始：{"min":[8,0,0.5],"max":[9,1,1]}
-PASS 面板平面修剪结果水密：否（未封口）：选中对象 |  | ID | ms-4 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 12 个 | 边 | 25 条 | 三角 | 14 个 | 边界边 | 8 条 | 边界环 | 1 个 | 水密 | 否 | 非流形边 | 0 条 | 平均边长 | 0.683 m | 体积 | 0.667 m³ | 包围盒 | (8.000, 0.000, 0.500) ~ (9.000, 1.000, 1.000) m | 面积 | 3.000 m² | 流形 | 否 |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS 面板平面修剪结果水密：否（未封口）：选中对象 |  | ID | ms-4 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 12 个 | 边 | 25 条 | 三角 | 14 个 | 边界边 | 8 条 | 边界环 | 1 个 | 水密 | 否 | 非流形边 | 0 条 | 平均边长 | 0.683 m | 体积 | 0.667 m³ | 包围盒 | (8.000, 0.000, 0.500) ~ (9.000, 1.000, 1.000) m | 面积 | 3.000 m² | 流形 | 否 | 曲率 | 点击计算（高斯，离散近似） | 拔模角 | 点击计算（+Z 拉拔，只读） | 边分析 | 点击显示边界边/非流形边 | 网格统计 | 点击统计体积/面积/质心/惯性矩 |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
 截图 /tmp/p250-02-trim-applied.png
 PASS 封口修剪预览：水密、封 1 个切口环：{"beforeTriangles":12,"afterTriangles":22,"cutEdges":8,"cappedLoops":1,"removedTriangles":2,"mode":"plane","keepSide":"positive","watertight":{"manifold":true,"boundaryEdges":0,"nonManifoldEdges":0,"watertight":true}}
 PASS 边界修剪预览：保留内部、水密：{"beforeTriangles":12,"afterTriangles":12,"cutEdges":0,"cappedLoops":0,"removedTriangles":0,"mode":"boundary","keepSide":"inside","watertight":{"manifold":true,"boundaryEdges":0,"nonManifoldEdges":0,"watertight":true}}
 PASS 边界修剪应用只产生一条 undo
 PASS 边界修剪后 x 最大 12.5：{"min":[12,0,0],"max":[12.5,1,1]}
 PASS 边界修剪体积 0.5 m³
-PASS 面板边界修剪结果水密：是：选中对象 |  | ID | ms-5 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 8 个 | 边 | 18 条 | 三角 | 12 个 | 边界边 | 0 条 | 边界环 | 0 个 | 水密 | 是 | 非流形边 | 0 条 | 平均边长 | 0.961 m | 体积 | 0.500 m³ | 包围盒 | (12.000, 0.000, 0.000) ~ (12.500, 1.000, 1.000) m | 面积 | 4.000 m² | 流形 | 是 |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
+PASS 面板边界修剪结果水密：是：选中对象 |  | ID | ms-5 | 类型 | 网格 | 名称 | — | 图层 | 默认图层 | 组 | — | 可见 | 是 | 锁定 | 否 | 顶点 | 8 个 | 边 | 18 条 | 三角 | 12 个 | 边界边 | 0 条 | 边界环 | 0 个 | 水密 | 是 | 非流形边 | 0 条 | 平均边长 | 0.961 m | 体积 | 0.500 m³ | 包围盒 | (12.000, 0.000, 0.000) ~ (12.500, 1.000, 1.000) m | 面积 | 4.000 m² | 流形 | 是 | 曲率 | 点击计算（高斯，离散近似） | 拔模角 | 点击计算（+Z 拉拔，只读） | 边分析 | 点击显示边界边/非流形边 | 网格统计 | 点击统计体积/面积/质心/惯性矩 |  | 只读测量 |  | 结果 | —（用「距离 / 角度 / 面积」命令点选）
 PASS 合并预览：2 个网格 → 24 三角、水密：{"inputTriangles":24,"inputMeshes":2,"inputVertices":16,"outputVertices":16,"outputTriangles":24,"weldedVertices":0,"watertight":{"manifold":true,"boundaryEdges":0,"nonManifoldEdges":0,"watertight":true}}
 PASS 合并应用创建一个新网格对象
 PASS 合并应用只产生一条 undo
@@ -131,6 +131,6 @@ PASS 0 原生 dialog
 断言：76/76 通过
 
 # P250 验收日志（网格 M3：布尔 / 切割 / 修剪 / 合并 / 边线）
-- 时间：2026-11-29T19:49:01.571Z
+- 时间：2026-11-29T20:47:48.075Z
 - 端口：5299（BIO_PROFILE=arch-scheme）
 - 结论：PASS（76/76，失败 0）
