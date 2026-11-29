@@ -163,12 +163,13 @@ try {
     .filter((object) => object?.kind === 'point')
     .map((object) => object.id)
   expect(allPointIds.length === 5, '点位对象数量 = 5', String(allPointIds.length))
-  const pointIds = allPointIds.slice(0, 3)
+  const poleCoordinates = POINTS.slice(0, 3)
 
+  // v3：曲线自带坐标，不再引用 point 对象；点位对象只作为独立夹具存在。
   const curveResponse = await postJson('/api/geo/objects', {
     kind: 'nurbs-curve',
     degree: 2,
-    controlPoints: pointIds,
+    controlPoints: poleCoordinates,
     knots: [0, 1],
     multiplicities: [3, 3],
     periodic: false,
@@ -179,7 +180,7 @@ try {
 
   const circleResponse = await postJson('/api/geo/objects', {
     kind: 'circle',
-    center: pointIds[0],
+    center: POINTS[0],
     normal: [0, 0, 1],
     radius: 1,
   })
@@ -187,7 +188,7 @@ try {
   const circleId = circleResponse.json?.id
   const splineResponse = await postJson('/api/geo/objects', {
     kind: 'spline',
-    fitPoints: allPointIds.slice(3, 5),
+    fitPoints: POINTS.slice(3, 5),
     closed: false,
   })
   expect(splineResponse.status === 200, 'API 创建样条（先转 NURBS 提示用）')
@@ -501,6 +502,11 @@ try {
     const object = await objectOf(nurbsId)
     return object?.controlPoints?.length === 4 ? object : null
   }, '插入后文档极点 3→4')
+  expect(
+    insertedCurve.controlPoints.every((pole) => Array.isArray(pole)),
+    'v3 曲线 controlPoints 是坐标数组（不存 pt id）',
+    JSON.stringify(insertedCurve.controlPoints),
+  )
   expect(insertedCurve.degree === 2, '插入不改变次数 degree=2', String(insertedCurve.degree))
   expect(insertedCurve.periodic === false, '插入不改变 periodic=false')
   expect(
@@ -514,14 +520,14 @@ try {
     JSON.stringify(insertedCurve.multiplicities),
   )
   expect(insertedCurve.weights === undefined, '非有理曲线不写 weights 字段')
-  expect((await objectsOfKind('point')).length === beforePointCount + 1, '新增 1 个极点 point 对象')
-  const pointIdsAfterInsert = (await objectsOfKind('point')).map((object) => object.id)
-  expect(pointIdsAfterInsert.includes('pt-6'), '新增极点 id 按计数器预测为 pt-6', JSON.stringify(pointIdsAfterInsert))
-  const appended = await objectOf('pt-6')
   expect(
-    appended?.kind === 'point' && JSON.stringify(appended.point) === '[4,0,0]',
+    (await objectsOfKind('point')).length === beforePointCount,
+    'v3 插入极点不创建 point 对象（曲线自带坐标）',
+  )
+  expect(
+    JSON.stringify(insertedCurve.controlPoints.at(-1)) === '[4,0,0]',
     '新增极点坐标取内核返回的尾极点 [4,0,0]',
-    JSON.stringify(appended?.point),
+    JSON.stringify(insertedCurve.controlPoints),
   )
   expect((await historyDepth()) === depthBefore + 1, '插入恰好一条 undo')
   expect((await selectedIds()).includes(nurbsId), '插入后保持曲线选中（控制点网络不消失）')
@@ -623,12 +629,21 @@ try {
     '删除后 mults 恢复 [3,3]',
     JSON.stringify(removedCurve.multiplicities),
   )
-  expect((await objectsOfKind('point')).length === beforePointCount, '删除后多余极点 point 被删除')
   expect(
-    (await objectsOfKind('point')).every((object) => object.id !== 'pt-6'),
-    'pt-6 已从文档删除',
+    (await objectsOfKind('point')).length === beforePointCount,
+    'v3 删除极点不删除 point 对象（曲线自带坐标）',
   )
-  expect((await selectedIds())[0] === 'pt-3', '删除后选中相邻极点 pt-3', JSON.stringify(await selectedIds()))
+  expect(
+    (await selectedIds())[0] === nurbsId,
+    '删除后仍选中 NURBS 曲线（控制网不消失）',
+    JSON.stringify(await selectedIds()),
+  )
+  const cpAfterRemoveSelection = await page.evaluate(() => window.__cad3dGeo.controlPointSelection())
+  expect(
+    cpAfterRemoveSelection?.curveId === nurbsId && cpAfterRemoveSelection.pointIndex === 2,
+    '删除后选中相邻虚拟极点（第 3 个）',
+    JSON.stringify(cpAfterRemoveSelection),
+  )
   expect((await historyDepth()) === depthBefore + 2, '删除恰好一条 undo')
   const removedInfo = await nurbs(nurbsId)
   expect(
@@ -657,13 +672,19 @@ try {
   await page.evaluate(() => window.__cad3dGeo.session.undo())
   await waitUntil(async () => (await objectOf(nurbsId))?.controlPoints?.length === 3, 'undo 插入恢复 3 极点')
   const restored = await objectOf(nurbsId)
-  expect(JSON.stringify(restored.controlPoints) === JSON.stringify(insertedCurve.controlPoints.slice(0, 3)), 'undo 插入恢复原极点 id')
+  // 节点插入会重算已有极点坐标（浮点噪声），按容差比较而不是字节相等。
+  const restoredPoleError = Math.max(
+    ...restored.controlPoints.flatMap((pole, index) =>
+      pole.map((value, axis) => Math.abs(value - poleCoordinates[index][axis])),
+    ),
+  )
+  expect(restoredPoleError < 1e-9, 'undo 插入恢复原极点坐标', String(restoredPoleError))
   expect(
     JSON.stringify(restored.knots) === '[0,1]' && JSON.stringify(restored.multiplicities) === '[3,3]',
     'undo 插入恢复原 knots/mults',
     JSON.stringify([restored.knots, restored.multiplicities]),
   )
-  expect((await objectsOfKind('point')).length === beforePointCount, 'undo 插入删除新建的点对象')
+  expect((await objectsOfKind('point')).length === beforePointCount, 'undo 插入不增删 point 对象（v3）')
   expect((await historyDepth()) === depthBefore, 'undo 插入后深度回到起点')
 
   /* ───────── ⑨ 非 NURBS：插入命令禁用且原因可读 ───────── */

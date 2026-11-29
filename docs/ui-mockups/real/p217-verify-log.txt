@@ -1,4 +1,4 @@
-演示服务 PID=3887865（端口 5278，数据 /tmp/p217-arch-data）
+演示服务 PID=3921795（端口 5278，数据 /tmp/p217-arch-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5278
 PASS 演示服务就绪
 PASS API 初始化 2 个点：200
