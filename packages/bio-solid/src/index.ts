@@ -19,6 +19,17 @@ export {
   solidError,
 } from './errors.ts'
 export {
+  isKernelFeature,
+  isNativeOnlyFeature,
+  kernelFeatureAvailable,
+  kernelFeatureLabel,
+  kernelFeatureTable,
+  nativeKernelCapabilities,
+  requireKernelFeature,
+  wasmKernelCapabilities,
+} from './capabilities.ts'
+export type { KernelFeatureStatus } from './capabilities.ts'
+export {
   addVec3,
   boundsOfPoints,
   boxVolume,
