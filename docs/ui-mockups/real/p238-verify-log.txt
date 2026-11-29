@@ -1,0 +1,110 @@
+# P238 按曲线创建曲面真机验收日志
+时间：2026-11-29T16:38:21.723Z
+端口：5292（BIO_PROFILE=arch-scheme）
+结果：PASS（91 / 91）
+
+PASS 演示服务就绪
+PASS profile = arch-scheme：arch-scheme
+PASS 能力 cad3d = true
+PASS API 创建全部夹具曲线：{"line":"cv-1","arc":"cv-2","circle":"cv-3","openPolyline":"cv-4","square0":"cv-5","square3":"cv-6","triangle":"cv-7","revolveProfile":"cv-8","skew":"cv-9","patch1":"cv-10","patch2":"cv-11","patch3":"cv-12","patch4":"cv-13","point":"pt-1"}
+PASS line 使用 cv- 前缀：cv-1
+PASS circle 使用 cv- 前缀：cv-3
+PASS 文档仍是 v4（未改 schema）：4
+PASS 只有显式创建的点对象（曲线不生成 point）
+PASS 页面加载并同步 14 个夹具对象
+PASS 曲面页有「创建」组：4
+PASS 曲面页显示 6 条新创建命令
+PASS 旧点选建面命令保留在功能区（兼容）
+PASS 新命令排在旧点选命令之前（主入口）：["cad3d.surface.planar","cad3d.surface.extrude","cad3d.surface.revolve","cad3d.surface.loft","cad3d.surface.sweep","cad3d.surface.patch","cad3d.geo.surface","cad3d.geo.extrude-surface","cad3d.geo.revolve-surface","cad3d.geo.loft-surface","cad3d.geo.sweep-surface","cad3d.geo.patch-surface","cad3d.surface.sew","cad3d.surface.trim"]
+PASS 无选择时新命令禁用并给可行动原因：先选中 1 条闭合平面曲线（圆/椭圆/闭合多段线/闭合样条）。
+PASS 平面面对话框显示所选闭合曲线：选中曲线：1. cv-5（polyline）。平面面 = 1 条闭合平面曲线（外边界）。内核 planar 只支持单环；多选会内联报错、零写入。 平面面 v4 schema 没有 options 字段，因此不提供生成选项。
+PASS 平面面不显示生成选项（v4 schema 没有 options 字段）
+PASS 平面面 kind = planar-surface
+PASS 平面面 boundaries = 选中闭合曲线：["cv-5"]
+PASS 平面面不写 options（v4 schema 无此字段）
+PASS 平面面创建后选中新曲面
+PASS 平面面一次 create = 一条 undo
+PASS 拉伸面对话框显示所选轮廓 id：选中曲线：1. cv-5（polyline）。方向向量会先归一化再乘距离；距离必须大于 0。 生成选项（closed/solid/额外 JSON）先随对象保存，内核按已知键读取。
+
+方向 X
+方向 Y
+方向 Z
+距离（m）
+生成选项：闭合 
+PASS 拉伸面 kind = extrude-surface
+PASS 拉伸面 profile = 选中曲线：cv-5
+PASS 拉伸面 vector = 归一化方向 × 距离：[0,0,2]
+PASS 拉伸面 solid 选项透传：{"solid":true}
+PASS 拉伸面创建后选中新曲面
+PASS 拉伸面一次 create = 一条 undo
+PASS 旋转面 kind = revolve-surface
+PASS 旋转面 profile = 选中曲线
+PASS 旋转面角度 180° → π 弧度：3.141592653589793
+PASS 旋转面轴 origin/direction 透传：[[0,0,0],[0,0,1]]
+PASS 旋转面创建后选中新曲面
+PASS 旋转面一次 create = 一条 undo
+PASS 放样面对话框按选择顺序显示截面：截面顺序：1. cv-5（polyline）；2. cv-6（polyline）。各截面顶点数必须一致；顺序 = 当前选择的顺序（第 1 条是第 1 截面）。 生成选项（closed/solid/额外 JSON）先随对象保存，内核按已知键读取。
+
+生成选项：闭合 closed（透传）
+生成选项：实体 solid（透传）
+额外选项（JSON 扁平标量，可留空）
+PASS 放样面 kind = loft-surface
+PASS 放样面 sections 保持选择顺序：["cv-5","cv-6"]
+PASS 放样面创建后选中新曲面
+PASS 放样面一次 create = 一条 undo
+PASS 扫掠面 kind = sweep-surface
+PASS 扫掠面 rail = 开放曲线（轨道先选也识别）
+PASS 扫掠面 profile = 闭合曲线
+PASS 扫掠面创建后选中新曲面
+PASS 扫掠面一次 create = 一条 undo
+PASS 四边补面对话框按环顺序显示边界：边界环顺序：1. cv-10（line）；2. cv-11（line）；3. cv-12（line）；4. cv-13（line）。按环顺序选 4 条边界曲线；2–3 条会内联报错并零写入（v4 只支持四边）。 生成选项（closed/solid/额外 JSON）先随对象保存，内核按已知键读取。
+
+生成选项：闭合 closed（透传）
+生成选项：实体 solid（透传）
+额外选项（JSON 扁平标量，可留空）
+PASS 四边补面 kind = patch-surface
+PASS 四边补面 boundaries 保持环顺序：["cv-10","cv-11","cv-12","cv-13"]
+PASS 四边补面创建后选中新曲面
+PASS 四边补面一次 create = 一条 undo
+PASS 六种曲面各建一个：["planar-surface","extrude-surface","revolve-surface","loft-surface","sweep-surface","patch-surface"]
+PASS 曲面 id 使用 sf- 前缀且共用计数器：["sf-1","sf-2","sf-3","sf-4","sf-5","sf-6"]
+PASS 文档 surface 计数 = 6：6
+PASS 撤销一次创建只回退一个对象
+PASS 重做恢复补面对象
+PASS 改曲线前 planar surface-spec 可读：200
+PASS 改输入曲线坐标：200
+PASS 改曲线后 planar surface-spec 仍可读
+PASS planar surface-spec 立即反映新曲线坐标：[[0,0,0],[2,0,0],[3,2,0],[0,2,0]]
+PASS extrude surface-spec/profile 也随曲线更新：[[0,0,0],[2,0,0],[3,2,0],[0,2,0]]
+PASS 曲面对象仍只保存曲线引用（不复制点列）
+PASS 非共面闭合折线：打开即内联原因：平面面的边界 cv-9 不在同一平面上（最大偏差 1.000000 m）；请先把它投影到工作平面上。
+PASS 非共面闭合折线：提交仍内联报错（不关窗）：平面面的边界 cv-9 不在同一平面上（最大偏差 1.000000 m）；请先把它投影到工作平面上。
+PASS 非共面闭合折线：非法选择零写入：20
+PASS 非共面闭合折线：非法选择零 undo
+PASS 开放直线当轮廓：打开即内联原因：拉伸面的轮廓 cv-1 不是闭合曲线：只接受 circle / ellipse，或 closed:true 的 polyline / spline。
+PASS 开放直线当轮廓：提交仍内联报错（不关窗）：拉伸面的轮廓 cv-1 不是闭合曲线：只接受 circle / ellipse，或 closed:true 的 polyline / spline。
+PASS 开放直线当轮廓：非法选择零写入：20
+PASS 开放直线当轮廓：非法选择零 undo
+PASS 截面点数不一致：打开即内联原因：放样面各截面顶点数必须一致（第 1 条 4 个，第 2 条 3 个）：内核 loft 按序号一一对应，请改用点数相同的截面。
+PASS 截面点数不一致：提交仍内联报错（不关窗）：放样面各截面顶点数必须一致（第 1 条 4 个，第 2 条 3 个）：内核 loft 按序号一一对应，请改用点数相同的截面。
+PASS 截面点数不一致：非法选择零写入：20
+PASS 截面点数不一致：非法选择零 undo
+PASS patch 只有 2 条边界：打开即内联原因：四边补面创建需要恰好 4 条边界曲线（当前 2 条）：v4 契约与内核只支持四边；请再选边界（选择顺序就是环顺序）。
+PASS patch 只有 2 条边界：提交仍内联报错（不关窗）：四边补面创建需要恰好 4 条边界曲线（当前 2 条）：v4 契约与内核只支持四边；请再选边界（选择顺序就是环顺序）。
+PASS patch 只有 2 条边界：非法选择零写入：20
+PASS patch 只有 2 条边界：非法选择零 undo
+PASS 选中点不是曲线：打开即内联原因：只接受曲线对象；选中的 pt-1 是 point。
+PASS 选中点不是曲线：提交仍内联报错（不关窗）：只接受曲线对象；选中的 pt-1 是 point。
+PASS 选中点不是曲线：非法选择零写入：20
+PASS 选中点不是曲线：非法选择零 undo
+PASS 距离 0 内联报错：拉伸距离必须大于 0（米）。
+PASS 参数非法零写入
+PASS 参数非法零 undo
+PASS 零方向内联报错：拉伸方向向量不能为零（dx/dy/dz 不能全为 0）。
+PASS 坏 JSON 选项内联报错：额外选项不是合法 JSON：Expected property name or '}' in JSON at position 1 (line 1 column 2)
+PASS 坏 JSON 零写入
+PASS 打开后改选：提交按当前选择复核：平面面的边界 cv-4 不是闭合曲线：只接受 circle / ellipse，或 closed:true 的 polyline / spline；请先闭合或改用闭合曲线。
+PASS 0 pageerror
+PASS 0 非预期 console error：[]
+PASS 0 原生 dialog
+PASS toast 区域可读
