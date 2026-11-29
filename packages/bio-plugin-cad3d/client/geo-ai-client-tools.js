@@ -92,9 +92,38 @@
  * **不伪造数字**：`{brepId, area?, volume?, faceCount, valid}` 全部来自内核
  * 结果的原文；截面没有体积时就不写 `volume`，不补 0；失败把内核 `message`
  * 原文透传（例如对实体加厚的 422 “thicken 需要面/壳体”）。
+ *
+ * ## 阶段 3（P203）：网格 + 3dm 交换
+ *
+ * 工具表从 43 条扩到 52 条，新增两组，仍然只复用现有会话与纯函数：
+ *  - 网格（7 条）：`options.meshSession`（`createGeoMeshSession`）的
+ *    `measureObject` / `booleanToDocument` / `simplifyToDocument` /
+ *    `repairToDocument` / `remeshObject` / `exportObject` /
+ *    `importFileToDocument`。参数是**文档网格 id**（`ms-*`，见
+ *    `cad.list_objects`），不是 B-rep 工具的 `bodyId`；每条工具先按文档校验
+ *    “id 存在且 kind=mesh”，非法输入零内核请求。
+ *  - 3dm（2 条）：`geo-session` 的 `export3dm` / `import3dm`。导出只读文档，
+ *    `reversible`；导入**整份替换当前文档**（服务端清空历史），标
+ *    `irreversible`，未带 `confirmed:true` 的调用由客户端注册表拦下。
+ *
+ * **impact 口径**：`mesh_measure` 只读；网格编辑与导入都是 `POST /api/geo/*`
+ * 的一条 undo（布尔源对象保留），导出只读文档，因此 6 条写网格 + 网格导出 +
+ * 3dm 导出都是 `reversible`。`cad.import_3dm` 是唯一 `irreversible`：旧文档
+ * 被替换后 undo 回不去。
+ *
+ * **下载不进上下文**：网格/3dm 导出把字节交给注入的 `options.download`
+ * （`index.js` 用与命令层同一个 `downloadFile` 落成 Blob + anchor），工具只回
+ * `{filename, bytes}`，base64 不进入模型上下文——一份 STL 的 base64 就能把
+ * 一个 8k 上下文塞满。
+ *
+ * **参数校验**：格式/布尔 op 用枚举（`MESH_BOOLEAN_OP_OPTIONS` /
+ * `MESH_EXPORT_FORMATS`，与命令层同一份清单）；交换字节按解码后的长度限
+ * 8 MB（与 server 的 `bytesBase64` 契约同一上限，超限零请求）。
  */
 
 import {
+  MESH_BOOLEAN_OP_OPTIONS,
+  MESH_EXPORT_FORMATS,
   buildIntersectionPointPayloads,
   buildJoinScriptActions,
   buildLoftPayload,
@@ -112,6 +141,7 @@ import {
   GEO_KIND_LABELS,
   effectiveGeoStyle,
   findObject as findGeoObject,
+  isMeshObject,
   isSurfaceObject,
   layerRows,
   surfaceArea,
@@ -2058,6 +2088,375 @@ function listBodies(getBodies) {
   return ok(value)
 }
 
+/* ─────────────── 阶段 3：网格 + 3dm 交换（P203） ─────────────── */
+
+/** 交换文件解码后的上限（字节）：与 server 的 `bytesBase64` 契约同一口径。 */
+const MAX_EXCHANGE_BYTES = 8 * 1024 * 1024
+
+/**
+ * base64 文本 → 解码后字节数（不真的解码）。
+ *
+ * 只做“够不够小”这笔账：把一份 8 MB 的 base64 解成字节再丢掉纯属浪费内存，
+ * 而长度与 padding 已经把字节数算准了。形状不合法（空白/换行/长度不对）返回
+ * `null`：这种输入交给内核只会得到一条更难读的解析错误。
+ */
+function base64ByteLength(text) {
+  if (typeof text !== 'string' || text === '') return null
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(text)) return null
+  if (text.length % 4 !== 0) return null
+  const padding = text.endsWith('==') ? 2 : text.endsWith('=') ? 1 : 0
+  return (text.length / 4) * 3 - padding
+}
+
+/** 交换文件的 base64 参数校验：非空、形状合法、解码后 ≤ 8 MB。 */
+function readExchangeBase64(value, field) {
+  const bytes = base64ByteLength(value)
+  if (bytes === null) {
+    return {
+      error: `${field} 必须是标准 base64 字符串（不能为空，不能有空白/换行，长度应是 4 的倍数）。`,
+    }
+  }
+  if (bytes > MAX_EXCHANGE_BYTES) {
+    return {
+      error:
+        `${field} 解码后 ${bytes} 字节，超过 ${MAX_EXCHANGE_BYTES} 字节（8 MB）上限；` +
+        '请拆分文件或先减面后重试。',
+    }
+  }
+  return { value, bytes }
+}
+
+/** 网格内核会话是否具备某个方法；缺失时给与其它内核工具一致的“稍后重试”。 */
+function meshSessionMissingReason(meshSession, method) {
+  if (
+    meshSession === null ||
+    meshSession === undefined ||
+    typeof meshSession[method] !== 'function'
+  ) {
+    return '网格内核会话尚未就绪：三维视口还在加载，请稍后重试。'
+  }
+  return null
+}
+
+/** 按 id 找**文档网格**对象；不存在/非网格给出可操作错误（零内核请求）。 */
+function requireMeshObject(document, objectId, field) {
+  const object = findObject(document, objectId)
+  if (object === undefined) {
+    return {
+      error: `${field} 引用的对象 ${objectId} 不存在；请先用 cad.list_objects（kind=mesh）查看可用网格 id。`,
+    }
+  }
+  if (!isMeshObject(object)) {
+    return {
+      error: `${field} 引用的 ${objectId} 是 ${object.kind}，不是网格；本工具只接受 kind=mesh 的文档对象。`,
+    }
+  }
+  return { object }
+}
+
+/** 内核测量 → 模型侧摘要：只写内核真给了的字段，不补 0。 */
+function measureValue(measure, extra) {
+  const value = { ...(extra ?? {}) }
+  if (Number.isFinite(measure?.volume)) value.volume = measure.volume
+  if (Number.isFinite(measure?.area)) value.area = measure.area
+  if (Number.isFinite(measure?.triangleCount)) value.triangleCount = measure.triangleCount
+  if (typeof measure?.manifold === 'boolean') value.manifold = measure.manifold
+  if (isRecord(measure?.bounds)) value.bounds = measure.bounds
+  return value
+}
+
+/** 内核 `MeshInfo` → 模型侧摘要（布尔/减面/重网格/导入共用）。 */
+function meshInfoValue(info, extra) {
+  const value = { ...(extra ?? {}) }
+  if (Number.isFinite(info?.vertexCount)) value.vertexCount = info.vertexCount
+  if (Number.isFinite(info?.triangleCount)) value.triangleCount = info.triangleCount
+  if (Number.isFinite(info?.volume)) value.volume = info.volume
+  if (Number.isFinite(info?.area)) value.area = info.area
+  if (typeof info?.manifold === 'boolean') value.manifold = info.manifold
+  return value
+}
+
+/** 内核/服务端 warnings → 非空字符串数组（3dm 与网格共用同一口径）。 */
+function warningList(value) {
+  if (!Array.isArray(value)) return []
+  const warnings = []
+  for (const entry of value) {
+    if (typeof entry !== 'string') continue
+    const text = entry.trim()
+    if (text !== '') warnings.push(text)
+  }
+  return warnings
+}
+
+/** 调用注入的下载函数；抛错 → 可操作中文（不回吞、不假装导出成功）。 */
+function runDownload(download, result) {
+  if (typeof download !== 'function') {
+    return { error: '当前宿主没有下载能力（未注入下载函数），无法导出文件。' }
+  }
+  try {
+    download(result)
+  } catch (error) {
+    return {
+      error: `下载 ${result.filename} 失败：${error instanceof Error ? error.message : String(error)}。`,
+    }
+  }
+  return { ok: true }
+}
+
+/** 网格测量：文档网格 → 内核 measure；只回内核数字。 */
+async function meshMeasure(session, meshSession, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const target = requireMeshObject(loaded.document, args.objectId, 'objectId')
+  if (target.error !== undefined) return fail(target.error)
+  const missing = meshSessionMissingReason(meshSession, 'measureObject')
+  if (missing !== null) return fail(missing)
+  const result = await meshSession.measureObject(args.objectId)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  if (!isRecord(result.measure)) {
+    return fail(`网格内核没有返回 ${args.objectId} 的测量结果。`)
+  }
+  return ok(measureValue(result.measure, { objectId: args.objectId }))
+}
+
+/**
+ * 网格布尔：两个文档网格 → 内核布尔 → **新建**一个文档网格（源对象保留）。
+ *
+ * op 与 idA/idB 在客户端先按命令层同一份枚举/网格口径校验：非法值零内核请求，
+ * 报错文案能直接照着改。布尔结果写文档的那一条 undo 由 `meshSession` 负责。
+ */
+async function meshBoolean(session, meshSession, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  if (!MESH_BOOLEAN_OP_OPTIONS.some((option) => option.value === args.op)) {
+    return fail(
+      `op 必须是 union / difference / intersection（收到 ${JSON.stringify(args.op)}）。`,
+      ['op：非法枚举值'],
+    )
+  }
+  if (args.idA === args.idB) {
+    return fail('idA 与 idB 不能是同一个网格；布尔需要两个不同的文档对象。', [
+      'idA/idB：不能相同',
+    ])
+  }
+  const first = requireMeshObject(document, args.idA, 'idA')
+  if (first.error !== undefined) return fail(first.error)
+  const second = requireMeshObject(document, args.idB, 'idB')
+  if (second.error !== undefined) return fail(second.error)
+  const missing = meshSessionMissingReason(meshSession, 'booleanToDocument')
+  if (missing !== null) return fail(missing)
+  const result = await meshSession.booleanToDocument(args.idA, args.idB, args.op)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  if (typeof result.id !== 'string' || result.id === '') {
+    return fail('网格布尔完成，但没有返回新建网格的 id（布尔结果未写入文档）。')
+  }
+  return ok(
+    meshInfoValue(result.info, {
+      objectId: result.id,
+      op: args.op,
+      sources: [args.idA, args.idB],
+    }),
+  )
+}
+
+/** 减面：更新原对象（`meshSession` 用一次 update 写文档 = 一条 undo）。 */
+async function meshSimplify(session, meshSession, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const target = requireMeshObject(loaded.document, args.objectId, 'objectId')
+  if (target.error !== undefined) return fail(target.error)
+  if (
+    typeof args.ratio !== 'number' ||
+    !Number.isFinite(args.ratio) ||
+    args.ratio < 0.05 ||
+    args.ratio > 0.95
+  ) {
+    return fail(
+      `ratio 必须在 0.05–0.95 之间（当前 ${JSON.stringify(args.ratio)}）；0.5 表示三角数减半。`,
+      ['ratio：应在 0.05–0.95'],
+    )
+  }
+  const missing = meshSessionMissingReason(meshSession, 'simplifyToDocument')
+  if (missing !== null) return fail(missing)
+  const result = await meshSession.simplifyToDocument(args.objectId, args.ratio)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const value = meshInfoValue(result.info, { objectId: args.objectId, ratio: args.ratio })
+  if (Number.isFinite(result.beforeTriangleCount)) {
+    value.beforeTriangleCount = result.beforeTriangleCount
+  }
+  return ok(value)
+}
+
+/** 修复：统计原样返回；`changed=false` 时文档没写（也就没有新的 undo）。 */
+async function meshRepair(session, meshSession, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const target = requireMeshObject(loaded.document, args.objectId, 'objectId')
+  if (target.error !== undefined) return fail(target.error)
+  const missing = meshSessionMissingReason(meshSession, 'repairToDocument')
+  if (missing !== null) return fail(missing)
+  const result = await meshSession.repairToDocument(args.objectId)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const stats = isRecord(result.result) ? result.result : {}
+  const value = { objectId: args.objectId, changed: result.changed === true }
+  for (const field of [
+    'weldedVertices',
+    'removedTriangles',
+    'flippedTriangles',
+    'boundaryEdges',
+    'nonManifoldEdges',
+  ]) {
+    if (Number.isFinite(stats[field])) value[field] = stats[field]
+  }
+  if (typeof stats.manifold === 'boolean') value.manifold = stats.manifold
+  return ok(value)
+}
+
+/** 重网格：可选参数只在真给了才下发（缺省交给内核/服务端同一套默认）。 */
+async function meshRemesh(session, meshSession, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const target = requireMeshObject(loaded.document, args.objectId, 'objectId')
+  if (target.error !== undefined) return fail(target.error)
+  const missing = meshSessionMissingReason(meshSession, 'remeshObject')
+  if (missing !== null) return fail(missing)
+  const options = {}
+  for (const field of ['targetEdgeLength', 'iterations', 'preserveBoundary', 'projectToSurface']) {
+    if (args[field] !== undefined) options[field] = args[field]
+  }
+  const result = await meshSession.remeshObject(args.objectId, options)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const value = meshInfoValue(result.info, { objectId: args.objectId })
+  if (Number.isFinite(result.beforeTriangleCount)) {
+    value.beforeTriangleCount = result.beforeTriangleCount
+  }
+  if (Number.isFinite(result.targetEdgeLength)) value.targetEdgeLength = result.targetEdgeLength
+  value.warnings = warningList(result.warnings)
+  return ok(value)
+}
+
+/** 网格导出：内核产出字节 → 注入的下载函数落成文件；只回 {filename,bytes}。 */
+async function meshExport(session, meshSession, download, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  if (!MESH_EXPORT_FORMATS.includes(args.format)) {
+    return fail(
+      `format 必须是 ${MESH_EXPORT_FORMATS.join(' / ')}（收到 ${JSON.stringify(args.format)}）。`,
+      ['format：非法枚举值'],
+    )
+  }
+  const target = requireMeshObject(loaded.document, args.objectId, 'objectId')
+  if (target.error !== undefined) return fail(target.error)
+  const missing = meshSessionMissingReason(meshSession, 'exportObject')
+  if (missing !== null) return fail(missing)
+  if (typeof download !== 'function') {
+    return fail('当前宿主没有下载能力（未注入下载函数），无法导出网格文件。')
+  }
+  const result = await meshSession.exportObject(args.objectId, args.format)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const bytes = base64ByteLength(result.bytesBase64)
+  if (bytes === null || bytes === 0) {
+    return fail('网格内核返回的导出内容无法识别（缺少合法的 bytesBase64）。')
+  }
+  const filename =
+    typeof result.filename === 'string' && result.filename !== ''
+      ? result.filename
+      : `${args.objectId}.${args.format}`
+  const downloaded = runDownload(download, {
+    filename,
+    bytesBase64: result.bytesBase64,
+    format: args.format,
+    bytes,
+    mime: 'application/octet-stream',
+  })
+  if (downloaded.error !== undefined) return fail(downloaded.error)
+  return ok({ objectId: args.objectId, format: args.format, filename, bytes })
+}
+
+/** 网格导入：base64（≤8 MB）→ 内核导入 → 新建文档网格（一条 undo）。 */
+async function meshImport(session, meshSession, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  if (!MESH_EXPORT_FORMATS.includes(args.format)) {
+    return fail(
+      `format 必须是 ${MESH_EXPORT_FORMATS.join(' / ')}（收到 ${JSON.stringify(args.format)}）。`,
+      ['format：非法枚举值'],
+    )
+  }
+  const read = readExchangeBase64(args.bytesBase64, 'bytesBase64')
+  if (read.error !== undefined) return fail(read.error)
+  const missing = meshSessionMissingReason(meshSession, 'importFileToDocument')
+  if (missing !== null) return fail(missing)
+  const result = await meshSession.importFileToDocument({
+    // 会话按扩展名认格式；工具已把 format 收窄成枚举，这里不依赖用户文件名。
+    name: `import.${args.format}`,
+    dataBase64: read.value,
+  })
+  if (result?.ok !== true) return passthrough(result ?? {})
+  if (typeof result.id !== 'string' || result.id === '') {
+    return fail('网格导入完成，但没有返回新建网格的 id（导入结果未写入文档）。')
+  }
+  return ok(meshInfoValue(result.info, { objectId: result.id, format: args.format, bytes: read.bytes }))
+}
+
+/** 3dm 导出：只读文档；字节交给下载函数，回 {filename,bytes,warnings}。 */
+async function export3dm(session, download) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  if (session === null || session === undefined || typeof session.export3dm !== 'function') {
+    return fail('几何会话尚未就绪：三维视口还在加载，请稍后重试。')
+  }
+  if (typeof download !== 'function') {
+    return fail('当前宿主没有下载能力（未注入下载函数），无法导出 3dm。')
+  }
+  const result = await session.export3dm()
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const bytes = base64ByteLength(result.bytesBase64)
+  if (bytes === null || bytes === 0) {
+    return fail('3dm 导出响应缺少可识别的文件字节（bytesBase64 非法或为空）。')
+  }
+  const filename =
+    typeof result.filename === 'string' && result.filename !== '' ? result.filename : 'model.3dm'
+  const downloaded = runDownload(download, {
+    filename,
+    bytesBase64: result.bytesBase64,
+    format: '3dm',
+    bytes,
+    mime: 'application/octet-stream',
+  })
+  if (downloaded.error !== undefined) return fail(downloaded.error)
+  return ok({ filename, bytes, warnings: warningList(result.warnings) })
+}
+
+/**
+ * 3dm 导入：base64（≤8 MB）→ 服务端解析并**替换**当前文档。
+ *
+ * 这是本表唯一的 `irreversible` 工具：旧文档与历史都会被替换掉，undo 回不去。
+ * 确认由注册表/AI agent 负责（`impact` + `confirmed`），handler 不自己弹窗；
+ * 失败把服务端原文透传（例如“不是合法的 3dm 文件”）。
+ */
+async function import3dm(session, args) {
+  const read = readExchangeBase64(args.bytesBase64, 'bytesBase64')
+  if (read.error !== undefined) return fail(read.error)
+  if (session === null || session === undefined || typeof session.import3dm !== 'function') {
+    return fail('几何会话尚未就绪：三维视口还在加载，请稍后重试。')
+  }
+  const result = await session.import3dm(read.value)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const document = isRecord(result.document) ? result.document : {}
+  return ok({
+    bytes: read.bytes,
+    objectCount: Array.isArray(document.objects) ? document.objects.length : 0,
+    layerCount: Array.isArray(document.layers) ? document.layers.length : 0,
+    units: typeof document.units === 'string' && document.units !== '' ? document.units : 'm',
+    warnings: warningList(result.warnings),
+    history: isRecord(result.history)
+      ? { ...result.history }
+      : { canUndo: false, canRedo: false, depth: 0 },
+  })
+}
+
 /* ───────────────────────────── 工具表定义 ───────────────────────────── */
 
 /**
@@ -2076,6 +2475,12 @@ function listBodies(getBodies) {
  *   bodyId 来源，`cad.list_bodies` 读它。缺省时 B-rep 工具给“实体会话未就绪”
  * @param {() => object} [options.getCPlane] 当前工作平面（`activeCPlane`）；修剪平面
  *   用它 + offset 构造。缺省时 `cad.trim_surface` 拒绝执行
+ * @param {object} [options.meshSession] `createGeoMeshSession()` 实例；网格测量/布尔/
+ *   减面/修复/重网格/导出/导入经它串行执行（缺省时 7 条网格工具给“内核会话未就绪”）
+ * @param {(file: {filename: string, bytesBase64: string, format: string,
+ *   bytes: number, mime: string}) => void} [options.download] 导出下载出口
+ *   （网格 + 3dm）。`index.js` 传 `downloadFile` 同一份实现；缺省时导出工具
+ *   明确报“没有下载能力”，不假装写出文件
  * @param {() => string[]} [options.getSelection] 当前选中 id（缺省读会话快照）
  * @param {(message: string, kind?: string) => void} [options.notify] 成功提示出口（删除用）
  * @returns {object[]} `ClientToolDescriptor[]`，按本数组顺序稳定登记
@@ -2085,6 +2490,8 @@ export function createCadClientTools(options = {}) {
   const curveSession = options.curveSession ?? null
   const surfaceSession = options.surfaceSession ?? null
   const brepSession = options.brepSession ?? null
+  const meshSession = options.meshSession ?? null
+  const download = typeof options.download === 'function' ? options.download : null
   const getBodies = typeof options.getBodies === 'function' ? options.getBodies : null
   const getCPlane = typeof options.getCPlane === 'function' ? options.getCPlane : null
   const selectionOf =
@@ -2751,6 +3158,144 @@ export function createCadClientTools(options = {}) {
       parameters: {},
       impact: 'read',
       execute: () => listBodies(getBodies),
+    }),
+    /* ── 阶段 3：网格（P203） ── */
+    define({
+      name: 'cad.mesh_measure',
+      title: '测量网格',
+      description:
+        '测量一个文档网格：体积、面积、三角数、是否流形（内核测量，只读、不写文档）。objectId 必须是 kind=mesh 的文档对象（ms-*，见 cad.list_objects），不是 3D 实体会话的 bodyId。',
+      parameters: {
+        objectId: { type: 'string', required: true, description: '网格对象 id（ms-*）' },
+      },
+      impact: 'read',
+      execute: (args) => meshMeasure(session, meshSession, args),
+    }),
+    define({
+      name: 'cad.mesh_boolean',
+      title: '网格布尔',
+      description:
+        '对两个文档网格做并集/差集/交集（a − b 指 idA − idB），结果写入文档为一个**新网格**对象，两个源对象保留；一条 undo。op 只接受 union / difference / intersection。',
+      parameters: {
+        idA: { type: 'string', required: true, description: '第一个网格对象 id（a）' },
+        idB: { type: 'string', required: true, description: '第二个网格对象 id（b）' },
+        op: {
+          type: 'string',
+          required: true,
+          enum: ['union', 'difference', 'intersection'],
+          description: '布尔运算：union 并集 / difference 差集（a − b） / intersection 交集',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => meshBoolean(session, meshSession, args),
+    }),
+    define({
+      name: 'cad.mesh_simplify',
+      title: '网格减面',
+      description:
+        '按比例减面并**更新原网格对象**（id/图层/名称保留），一条 undo。ratio 是保留比例，必须在 0.05–0.95 之间（0.5 = 三角数减半）。',
+      parameters: {
+        objectId: { type: 'string', required: true, description: '网格对象 id（ms-*）' },
+        ratio: {
+          type: 'number',
+          required: true,
+          description: '保留比例 0.05–0.95（0.5 = 三角数减半）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => meshSimplify(session, meshSession, args),
+    }),
+    define({
+      name: 'cad.mesh_repair',
+      title: '修复网格',
+      description:
+        '修复网格（焊接重复顶点、去退化三角、统一朝向）并更新原对象；几何真的变了才写文档（一条 undo），没变就只回统计。',
+      parameters: {
+        objectId: { type: 'string', required: true, description: '网格对象 id（ms-*）' },
+      },
+      impact: 'reversible',
+      execute: (args) => meshRepair(session, meshSession, args),
+    }),
+    define({
+      name: 'cad.mesh_remesh',
+      title: '网格重网格',
+      description:
+        '各向同性重网格并更新原对象（一条 undo）。targetEdgeLength 单位米（缺省/0 = 按当前平均边长自动），iterations 1–100（缺省由内核定），两个开关缺省由内核定。',
+      parameters: {
+        objectId: { type: 'string', required: true, description: '网格对象 id（ms-*）' },
+        targetEdgeLength: {
+          type: 'number',
+          description: '目标边长（米，> 0；缺省/0 = 自动）',
+        },
+        iterations: { type: 'number', description: '迭代次数 1–100（整数）' },
+        preserveBoundary: { type: 'boolean', description: '是否保持边界（缺省由内核定）' },
+        projectToSurface: { type: 'boolean', description: '是否投影回原曲面（缺省由内核定）' },
+      },
+      impact: 'reversible',
+      execute: (args) => meshRemesh(session, meshSession, args),
+    }),
+    define({
+      name: 'cad.mesh_export',
+      title: '导出网格',
+      description:
+        '把一个文档网格导出为 OBJ/STL/PLY 并触发浏览器下载；只回 {filename, bytes}，不把文件字节放进上下文。只读文档，可重复执行。',
+      parameters: {
+        objectId: { type: 'string', required: true, description: '网格对象 id（ms-*）' },
+        format: {
+          type: 'string',
+          required: true,
+          enum: ['obj', 'stl', 'ply'],
+          description: '交换格式：obj / stl / ply',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => meshExport(session, meshSession, download, args),
+    }),
+    define({
+      name: 'cad.mesh_import',
+      title: '导入网格',
+      description:
+        '把 OBJ/STL/PLY 文件（base64，解码后 ≤ 8 MB）导入为**新的文档网格**对象，一条 undo；源文件不在服务端留存。bytesBase64 用标准 base64，不要带 data: 前缀。',
+      parameters: {
+        format: {
+          type: 'string',
+          required: true,
+          enum: ['obj', 'stl', 'ply'],
+          description: '交换格式：obj / stl / ply',
+        },
+        bytesBase64: {
+          type: 'string',
+          required: true,
+          description: '文件字节的标准 base64（解码后 ≤ 8 MB）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => meshImport(session, meshSession, args),
+    }),
+    /* ── 阶段 3：3dm 交换（P203） ── */
+    define({
+      name: 'cad.export_3dm',
+      title: '导出 3dm',
+      description:
+        '把当前几何文档导出为 model.3dm 并触发浏览器下载；返回 {filename, bytes, warnings}。只读文档、不动历史，可重复执行。',
+      parameters: {},
+      impact: 'reversible',
+      execute: () => export3dm(session, download),
+    }),
+    define({
+      name: 'cad.import_3dm',
+      title: '导入 3dm（替换文档）',
+      description:
+        '把 3dm 文件（base64，解码后 ≤ 8 MB）解析为几何文档并**整份替换当前文档**（旧文档与撤销历史都会丢失，不可撤销：调用前必须由用户确认）。返回对象数/图层数/单位/warnings，失败原因原文返回。',
+      parameters: {
+        bytesBase64: {
+          type: 'string',
+          required: true,
+          description: '3dm 文件字节的标准 base64（解码后 ≤ 8 MB）',
+        },
+      },
+      impact: 'irreversible',
+      execute: (args) => import3dm(session, args),
     }),
   ]
 }

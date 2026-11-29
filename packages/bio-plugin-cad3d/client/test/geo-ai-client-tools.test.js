@@ -1,15 +1,18 @@
 /**
- * M8/P189 + P194：三维 CAD **客户端 AI 工具表**的契约测试（Node，无 DOM / 无 three）。
+ * M8/P189 + P194 + P202 + P203：三维 CAD **客户端 AI 工具表**的契约测试
+ * （Node，无 DOM / 无 three）。
  *
  * 重点钉住：
- *  - 工具表 29 条（10 条基础 + 阶段 1 的曲线/变换/图层/选择）、全部 `cad.*`、
- *    impact 分类与必填参数形状；
+ *  - 工具表 52 条（10 条基础 + 阶段 1 的 19 + 阶段 2 的 14 + 阶段 3 的 9）、
+ *    全部 `cad.*`、impact 分类与必填参数形状；
  *  - 创建类工具走哪个会话 API、请求体长什么样、返回值是不是只有摘要；
- *  - 删除的 `impact` 必须是 `irreversible`（确认由注册表/AI agent 负责），
- *    图层删除则是可 undo 的 `reversible`；
+ *  - 删除与 `cad.import_3dm` 的 `impact` 必须是 `irreversible`（确认由注册表/
+ *    AI agent 负责），图层删除/网格编辑/导出则是可 undo 或只读的 `reversible`；
  *  - 参数/语义错误返回 `{ ok:false, error }`，不抛异常、不伪造 id；
  *  - 阶段 1 的曲线编辑/变换/图层/选择：命令层纯函数收到什么参数、曲线内核会话
  *    被怎么调用（求交/投影）、失败原文是否透传；
+ *  - 阶段 3 的网格/3dm：传的文档对象 id（不是 bodyId）、参数枚举/减面比例/
+ *    base64 大小上限、下载函数收到什么、导出结果**不**把 base64 回给模型；
  *  - `cad.run_script` 的 actions 原样交给 `session.script()`（即 `/api/geo/script`
  *    的 `{actions}` 请求体）；
  *  - 纯逻辑：在 Node 里没有 `window`/`document` 也能导入并执行。
@@ -58,6 +61,8 @@ function createMockSession({
   createId = 'cv-1',
   updateBatchIds,
   deleteLayerResult,
+  export3dmResult,
+  import3dmResult,
 } = {}) {
   const calls = []
   let state = {
@@ -145,8 +150,177 @@ function createMockSession({
       calls.push({ method: 'undo' })
       return { ok: true, document, history: { ...HISTORY } }
     },
+    /**
+     * 3dm 交换（阶段 3）：与 `geo-session` 同形的成功响应；结果可用
+     * `export3dmResult` / `import3dmResult` 覆盖成失败响应，验证原文透传。
+     */
+    async export3dm() {
+      calls.push({ method: 'export3dm' })
+      return (
+        export3dmResult ?? {
+          ok: true,
+          filename: 'model.3dm',
+          bytesBase64: Buffer.from('3dm-file-bytes').toString('base64'),
+          warnings: [],
+          document,
+          history: { ...HISTORY },
+        }
+      )
+    },
+    async import3dm(bytesBase64) {
+      calls.push({ method: 'import3dm', bytesBase64 })
+      return (
+        import3dmResult ?? {
+          ok: true,
+          warnings: [],
+          document: makeDocument(
+            [{ kind: 'mesh', id: 'ms-3', layerId: 'ly-1', vertexCount: 8, triangleCount: 12 }],
+            { mesh: 1 },
+          ),
+          history: { canUndo: false, canRedo: false, depth: 0 },
+        }
+      )
+    },
   }
   return session
+}
+
+/** 一份带两个网格 + 一个点的文档（阶段 3 工具的目标校验用）。 */
+function makeMeshDocument() {
+  return makeDocument(
+    [
+      { kind: 'mesh', id: 'ms-1', layerId: 'ly-1', vertexCount: 8, triangleCount: 12 },
+      { kind: 'mesh', id: 'ms-2', layerId: 'ly-1', vertexCount: 8, triangleCount: 12 },
+      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
+    ],
+    { point: 1, mesh: 2 },
+  )
+}
+
+/**
+ * 假网格内核会话：只记录调用、按用例返回内核风格的响应。
+ *
+ * 与 `geo-mesh-session.test.js` 的分工：那边用 mock fetch 钉 HTTP 契约，这里钉
+ * 工具表“把什么参数交给会话、怎么把会话结果折成模型摘要”。每个方法都允许
+ * 用同名选项覆盖成失败响应（错误原文透传的用例）。
+ */
+function createMockMeshSession(overrides = {}) {
+  const calls = []
+  return {
+    calls,
+    async measureObject(objectId) {
+      calls.push({ method: 'measureObject', objectId })
+      return (
+        overrides.measure ?? {
+          ok: true,
+          meshId: `mesh-${objectId}`,
+          measure: {
+            volume: 1,
+            area: 6,
+            triangleCount: 12,
+            manifold: true,
+            bounds: { min: [0, 0, 0], max: [1, 1, 1] },
+          },
+        }
+      )
+    },
+    async booleanToDocument(idA, idB, op) {
+      calls.push({ method: 'booleanToDocument', idA, idB, op })
+      return (
+        overrides.boolean ?? {
+          ok: true,
+          id: 'ms-9',
+          info: { meshId: 'mesh-ms-9', vertexCount: 8, triangleCount: 20, volume: 1.5, area: 7, manifold: true },
+          measure: { volume: 1.5, area: 7, triangleCount: 20, manifold: true },
+          op,
+          sources: [idA, idB],
+        }
+      )
+    },
+    async simplifyToDocument(objectId, ratio) {
+      calls.push({ method: 'simplifyToDocument', objectId, ratio })
+      return (
+        overrides.simplify ?? {
+          ok: true,
+          id: objectId,
+          info: { meshId: 'mesh-x', triangleCount: 6, volume: 1, area: 6, manifold: true },
+          measure: { volume: 1, area: 6, triangleCount: 6, manifold: true },
+          beforeTriangleCount: 12,
+          triangleCount: 6,
+        }
+      )
+    },
+    async repairToDocument(objectId) {
+      calls.push({ method: 'repairToDocument', objectId })
+      return (
+        overrides.repair ?? {
+          ok: true,
+          changed: true,
+          id: objectId,
+          result: {
+            weldedVertices: 28,
+            removedTriangles: 0,
+            flippedTriangles: 0,
+            boundaryEdges: 0,
+            nonManifoldEdges: 0,
+            manifold: true,
+          },
+          info: { meshId: 'mesh-x', triangleCount: 12, volume: 1, area: 6, manifold: true },
+          measure: { volume: 1, area: 6, triangleCount: 12, manifold: true },
+        }
+      )
+    },
+    async remeshObject(objectId, options) {
+      calls.push({ method: 'remeshObject', objectId, options })
+      return (
+        overrides.remesh ?? {
+          ok: true,
+          id: objectId,
+          info: { meshId: 'mesh-x', triangleCount: 240, volume: 0.998, area: 6.01, manifold: true },
+          measure: null,
+          warnings: ['目标边长偏大', '', 42],
+          beforeTriangleCount: 12,
+          triangleCount: 240,
+          targetEdgeLength: 0.25,
+        }
+      )
+    },
+    async exportObject(objectId, format) {
+      calls.push({ method: 'exportObject', objectId, format })
+      return (
+        overrides.export ?? {
+          ok: true,
+          filename: `${objectId}.${format}`,
+          bytesBase64: Buffer.from('solid cube').toString('base64'),
+          format,
+        }
+      )
+    },
+    async importFileToDocument(file) {
+      calls.push({ method: 'importFileToDocument', file })
+      return (
+        overrides.import ?? {
+          ok: true,
+          id: 'ms-8',
+          format: 'obj',
+          name: file.name,
+          info: { meshId: 'mesh-x', vertexCount: 8, triangleCount: 12, volume: 1, area: 6, manifold: true },
+          measure: { volume: 1, area: 6, triangleCount: 12, manifold: true },
+        }
+      )
+    },
+  }
+}
+
+/** 假下载出口：记录每次调用收到的文件对象。 */
+function createMockDownload() {
+  const calls = []
+  return {
+    calls,
+    download: (file) => {
+      calls.push(file)
+    },
+  }
 }
 
 /** 造工具表 + 按名字查。 */
@@ -165,12 +339,12 @@ async function call(byName, name, args) {
 
 /* ───────────────────────── 工具表形状 ───────────────────────── */
 
-test('工具表：43 条、全部 cad.*、字段形状符合 ClientToolDescriptor', () => {
+test('工具表：52 条、全部 cad.*、字段形状符合 ClientToolDescriptor', () => {
   const { tools } = table({ session: createMockSession() })
   assert.equal(
     tools.length,
-    43,
-    `工具数应为 43（10 基础 + 阶段 1 的 19 + 阶段 2 的 14），实际 ${tools.length}`,
+    52,
+    `工具数应为 52（10 基础 + 阶段 1 的 19 + 阶段 2 的 14 + 阶段 3 的 9），实际 ${tools.length}`,
   )
   for (const tool of tools) {
     assert.equal(typeof tool.name, 'string')
@@ -243,6 +417,16 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
       'cad.thicken_body',
       'cad.section_bodies',
       'cad.list_bodies',
+      // 阶段 3（P203）：网格 + 3dm 交换
+      'cad.mesh_measure',
+      'cad.mesh_boolean',
+      'cad.mesh_simplify',
+      'cad.mesh_repair',
+      'cad.mesh_remesh',
+      'cad.mesh_export',
+      'cad.mesh_import',
+      'cad.export_3dm',
+      'cad.import_3dm',
     ],
   )
   for (const name of [
@@ -251,10 +435,13 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
     'cad.get_selection',
     'cad.list_layers',
     'cad.list_bodies',
+    'cad.mesh_measure',
   ]) {
     assert.equal(byName.get(name).impact, 'read', `${name} 应为 read`)
   }
   assert.equal(byName.get('cad.delete_objects').impact, 'irreversible')
+  // 3dm 导入整份替换文档（旧文档与历史都没了），是阶段 3 唯一的不可恢复工具。
+  assert.equal(byName.get('cad.import_3dm').impact, 'irreversible')
   for (const name of [
     'cad.create_point',
     'cad.create_line',
@@ -295,6 +482,14 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
     'cad.offset_body',
     'cad.thicken_body',
     'cad.section_bodies',
+    // 阶段 3：网格编辑写文档走一条 undo（布尔源保留）；导出只读文档。
+    'cad.mesh_boolean',
+    'cad.mesh_simplify',
+    'cad.mesh_repair',
+    'cad.mesh_remesh',
+    'cad.mesh_export',
+    'cad.mesh_import',
+    'cad.export_3dm',
   ]) {
     assert.equal(byName.get(name).impact, 'reversible', `${name} 应为 reversible`)
   }
@@ -360,6 +555,16 @@ test('参数表：必填项按工具语义声明（ParamShape 的 required）', 
   assert.deepEqual(requiredOf('cad.thicken_body'), ['bodyId', 'thickness'])
   assert.deepEqual(requiredOf('cad.section_bodies'), ['bodyId', 'otherBodyId'])
   assert.deepEqual(requiredOf('cad.list_bodies'), [])
+  // 阶段 3（P203）：网格 + 3dm。
+  assert.deepEqual(requiredOf('cad.mesh_measure'), ['objectId'])
+  assert.deepEqual(requiredOf('cad.mesh_boolean'), ['idA', 'idB', 'op'])
+  assert.deepEqual(requiredOf('cad.mesh_simplify'), ['objectId', 'ratio'])
+  assert.deepEqual(requiredOf('cad.mesh_repair'), ['objectId'])
+  assert.deepEqual(requiredOf('cad.mesh_remesh'), ['objectId'])
+  assert.deepEqual(requiredOf('cad.mesh_export'), ['format', 'objectId'])
+  assert.deepEqual(requiredOf('cad.mesh_import'), ['bytesBase64', 'format'])
+  assert.deepEqual(requiredOf('cad.export_3dm'), [])
+  assert.deepEqual(requiredOf('cad.import_3dm'), ['bytesBase64'])
   // 形状：坐标是 number 数组，不是手写 JSON Schema 的 minItems/maxItems。
   const point = byName.get('cad.create_point').parameters.point
   assert.equal(point.type, 'array')
@@ -2152,15 +2357,380 @@ test('list_bodies：列出实体会话的 bodyId/体积/面数（read，不入�
   assert.match(missing.error, /实体会话尚未就绪/)
 })
 
+/* ──────────────── 阶段 3（P203）：网格 + 3dm 交换 ──────────────── */
+
+test('mesh_measure：read；只回内核测量字段，目标必须是文档网格', async () => {
+  const session = createMockSession({ document: makeMeshDocument() })
+  const meshSession = createMockMeshSession()
+  const { byName } = table({ session, meshSession })
+
+  const result = await call(byName, 'cad.mesh_measure', { objectId: 'ms-1' })
+  assert.equal(result.ok, true)
+  assert.equal(result.value.objectId, 'ms-1')
+  assert.equal(result.value.volume, 1)
+  assert.equal(result.value.area, 6)
+  assert.equal(result.value.triangleCount, 12)
+  assert.equal(result.value.manifold, true)
+  assert.deepEqual(result.value.bounds, { min: [0, 0, 0], max: [1, 1, 1] })
+  assert.deepEqual(meshSession.calls, [{ method: 'measureObject', objectId: 'ms-1' }])
+
+  // 点不是网格 / 不存在的 id：本地拒绝，零额外内核请求。
+  const point = await call(byName, 'cad.mesh_measure', { objectId: 'pt-1' })
+  assert.equal(point.ok, false)
+  assert.match(point.error, /不是网格/)
+  const missing = await call(byName, 'cad.mesh_measure', { objectId: 'ms-9' })
+  assert.equal(missing.ok, false)
+  assert.match(missing.error, /不存在/)
+  assert.equal(meshSession.calls.length, 1)
+
+  // 没有网格会话：可操作错误，不伪造数字。
+  const noSession = await call(
+    table({ session }).byName,
+    'cad.mesh_measure',
+    { objectId: 'ms-1' },
+  )
+  assert.equal(noSession.ok, false)
+  assert.match(noSession.error, /网格内核会话尚未就绪/)
+})
+
+test('mesh_boolean：调用 booleanToDocument(idA,idB,op)，回新对象 id/三角数/体积', async () => {
+  const session = createMockSession({ document: makeMeshDocument() })
+  const meshSession = createMockMeshSession()
+  const { byName } = table({ session, meshSession })
+
+  const result = await call(byName, 'cad.mesh_boolean', {
+    idA: 'ms-1',
+    idB: 'ms-2',
+    op: 'union',
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.value.objectId, 'ms-9')
+  assert.equal(result.value.op, 'union')
+  assert.deepEqual(result.value.sources, ['ms-1', 'ms-2'])
+  assert.equal(result.value.triangleCount, 20)
+  assert.equal(result.value.volume, 1.5)
+  assert.deepEqual(meshSession.calls, [
+    { method: 'booleanToDocument', idA: 'ms-1', idB: 'ms-2', op: 'union' },
+  ])
+
+  // 非法 op / 同一个对象 / 非网格：本地拒绝，零内核请求。
+  const badOp = await call(byName, 'cad.mesh_boolean', {
+    idA: 'ms-1',
+    idB: 'ms-2',
+    op: 'xor',
+  })
+  assert.equal(badOp.ok, false)
+  assert.match(badOp.error, /op 必须是 union/)
+  const same = await call(byName, 'cad.mesh_boolean', {
+    idA: 'ms-1',
+    idB: 'ms-1',
+    op: 'union',
+  })
+  assert.match(same.error, /不能是同一个网格/)
+  const notMesh = await call(byName, 'cad.mesh_boolean', {
+    idA: 'ms-1',
+    idB: 'pt-1',
+    op: 'difference',
+  })
+  assert.match(notMesh.error, /不是网格/)
+  assert.equal(meshSession.calls.length, 1)
+})
+
+test('mesh_simplify：ratio 限 0.05–0.95；原对象更新并回减面前后的三角数', async () => {
+  const session = createMockSession({ document: makeMeshDocument() })
+  const meshSession = createMockMeshSession()
+  const { byName } = table({ session, meshSession })
+
+  const result = await call(byName, 'cad.mesh_simplify', { objectId: 'ms-1', ratio: 0.5 })
+  assert.equal(result.ok, true)
+  assert.equal(result.value.objectId, 'ms-1')
+  assert.equal(result.value.ratio, 0.5)
+  assert.equal(result.value.beforeTriangleCount, 12)
+  assert.equal(result.value.triangleCount, 6)
+  assert.deepEqual(meshSession.calls, [
+    { method: 'simplifyToDocument', objectId: 'ms-1', ratio: 0.5 },
+  ])
+
+  // 边界值内可接受；越界在客户端拒绝（零内核请求）。
+  for (const ratio of [0.05, 0.95]) {
+    const boundary = await call(byName, 'cad.mesh_simplify', { objectId: 'ms-1', ratio })
+    assert.equal(boundary.ok, true)
+  }
+  for (const ratio of [0.01, 0.96, -0.5]) {
+    const bad = await call(byName, 'cad.mesh_simplify', { objectId: 'ms-1', ratio })
+    assert.equal(bad.ok, false)
+    assert.match(bad.error, /ratio 必须在 0\.05–0\.95/)
+  }
+  // 非有限数在参数形状那一层就拦下（不会走到比例判定）。
+  const notFinite = await call(byName, 'cad.mesh_simplify', {
+    objectId: 'ms-1',
+    ratio: Number.NaN,
+  })
+  assert.equal(notFinite.ok, false)
+  assert.match(notFinite.error, /ratio：应为有限数字/)
+  assert.equal(meshSession.calls.length, 3)
+})
+
+test('mesh_repair：changed=true 回统计；changed=false 不声称写了文档', async () => {
+  const session = createMockSession({ document: makeMeshDocument() })
+  const repaired = createMockMeshSession()
+  const { byName } = table({ session, meshSession: repaired })
+
+  const result = await call(byName, 'cad.mesh_repair', { objectId: 'ms-1' })
+  assert.equal(result.ok, true)
+  assert.equal(result.value.objectId, 'ms-1')
+  assert.equal(result.value.changed, true)
+  assert.equal(result.value.weldedVertices, 28)
+  assert.equal(result.value.removedTriangles, 0)
+  assert.equal(result.value.manifold, true)
+  assert.deepEqual(repaired.calls, [{ method: 'repairToDocument', objectId: 'ms-1' }])
+
+  const clean = createMockMeshSession({
+    repair: {
+      ok: true,
+      changed: false,
+      result: {
+        weldedVertices: 0,
+        removedTriangles: 0,
+        flippedTriangles: 0,
+        boundaryEdges: 0,
+        nonManifoldEdges: 0,
+        manifold: true,
+      },
+      info: null,
+      measure: { volume: 1, area: 6, triangleCount: 12, manifold: true },
+    },
+  })
+  const unchanged = await call(
+    table({ session, meshSession: clean }).byName,
+    'cad.mesh_repair',
+    { objectId: 'ms-2' },
+  )
+  assert.equal(unchanged.ok, true)
+  assert.equal(unchanged.value.changed, false)
+  assert.equal(Object.hasOwn(unchanged.value, 'weldedVertices'), true)
+})
+
+test('mesh_remesh：可选参数只下发真给了的字段；内核失败原文透传', async () => {
+  const session = createMockSession({ document: makeMeshDocument() })
+  const meshSession = createMockMeshSession()
+  const { byName } = table({ session, meshSession })
+
+  const result = await call(byName, 'cad.mesh_remesh', {
+    objectId: 'ms-1',
+    targetEdgeLength: 0.25,
+    iterations: 5,
+    preserveBoundary: true,
+    projectToSurface: false,
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.value.objectId, 'ms-1')
+  assert.equal(result.value.beforeTriangleCount, 12)
+  assert.equal(result.value.triangleCount, 240)
+  assert.equal(result.value.targetEdgeLength, 0.25)
+  assert.deepEqual(result.value.warnings, ['目标边长偏大'])
+  assert.deepEqual(meshSession.calls[0], {
+    method: 'remeshObject',
+    objectId: 'ms-1',
+    options: {
+      targetEdgeLength: 0.25,
+      iterations: 5,
+      preserveBoundary: true,
+      projectToSurface: false,
+    },
+  })
+
+  await call(byName, 'cad.mesh_remesh', { objectId: 'ms-1' })
+  assert.deepEqual(meshSession.calls[1], { method: 'remeshObject', objectId: 'ms-1', options: {} })
+
+  const failing = createMockMeshSession({
+    remesh: { ok: false, code: 'mesh-invalid-parameter', message: '迭代次数必须是 1–100 的整数' },
+  })
+  const failure = await call(
+    table({ session, meshSession: failing }).byName,
+    'cad.mesh_remesh',
+    { objectId: 'ms-1', iterations: 500 },
+  )
+  assert.equal(failure.ok, false)
+  assert.equal(failure.error, '迭代次数必须是 1–100 的整数')
+})
+
+test('mesh_export：枚举校验 + 注入下载；返回值不含 base64 字节', async () => {
+  const session = createMockSession({ document: makeMeshDocument() })
+  const meshSession = createMockMeshSession()
+  const { calls, download } = createMockDownload()
+  const { byName } = table({ session, meshSession, download })
+
+  const result = await call(byName, 'cad.mesh_export', {
+    objectId: 'ms-1',
+    format: 'stl',
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.value.filename, 'ms-1.stl')
+  assert.equal(result.value.format, 'stl')
+  assert.equal(result.value.bytes, 10)
+  assert.equal(Object.hasOwn(result.value, 'bytesBase64'), false)
+  assert.deepEqual(meshSession.calls, [{ method: 'exportObject', objectId: 'ms-1', format: 'stl' }])
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].filename, 'ms-1.stl')
+  assert.equal(calls[0].format, 'stl')
+  assert.equal(calls[0].bytes, 10)
+  assert.equal(calls[0].mime, 'application/octet-stream')
+  assert.equal(calls[0].bytesBase64, Buffer.from('solid cube').toString('base64'))
+
+  // 不支持的格式：零内核请求、零下载。
+  const badFormat = await call(byName, 'cad.mesh_export', {
+    objectId: 'ms-1',
+    format: 'step',
+  })
+  assert.equal(badFormat.ok, false)
+  assert.match(badFormat.error, /format 必须是 obj \/ stl \/ ply/)
+  assert.equal(meshSession.calls.length, 1)
+  assert.equal(calls.length, 1)
+
+  // 没有下载函数 / 下载抛错：可操作中文，不假装导出成功。
+  const noDownload = await call(
+    table({ session, meshSession }).byName,
+    'cad.mesh_export',
+    { objectId: 'ms-1', format: 'obj' },
+  )
+  assert.equal(noDownload.ok, false)
+  assert.match(noDownload.error, /没有下载能力/)
+  const throwing = await call(
+    table({
+      session,
+      meshSession,
+      download: () => {
+        throw new Error('用户取消了下载')
+      },
+    }).byName,
+    'cad.mesh_export',
+    { objectId: 'ms-1', format: 'ply' },
+  )
+  assert.equal(throwing.ok, false)
+  assert.match(throwing.error, /下载 ms-1\.ply 失败：用户取消了下载/)
+})
+
+test('mesh_import：按 format 构造文件名、透传 base64，回新网格摘要', async () => {
+  const session = createMockSession({ document: makeMeshDocument() })
+  const meshSession = createMockMeshSession()
+  const { byName } = table({ session, meshSession })
+  const payload = Buffer.from('v 0 0 0\n').toString('base64')
+
+  const result = await call(byName, 'cad.mesh_import', { format: 'obj', bytesBase64: payload })
+  assert.equal(result.ok, true)
+  assert.equal(result.value.objectId, 'ms-8')
+  assert.equal(result.value.format, 'obj')
+  assert.equal(result.value.triangleCount, 12)
+  assert.equal(result.value.volume, 1)
+  assert.equal(result.value.bytes, 8)
+  assert.deepEqual(meshSession.calls, [
+    { method: 'importFileToDocument', file: { name: 'import.obj', dataBase64: payload } },
+  ])
+
+  // 非法格式 / 非法 base64 / 超过 8 MB：本地拒绝，零会话调用。
+  const badFormat = await call(byName, 'cad.mesh_import', {
+    format: 'gltf',
+    bytesBase64: payload,
+  })
+  assert.match(badFormat.error, /format 必须是 obj \/ stl \/ ply/)
+  const badBase64 = await call(byName, 'cad.mesh_import', {
+    format: 'stl',
+    bytesBase64: 'not base64!!',
+  })
+  assert.match(badBase64.error, /标准 base64/)
+  const tooLarge = await call(byName, 'cad.mesh_import', {
+    format: 'ply',
+    bytesBase64: 'A'.repeat(11_184_812),
+  })
+  assert.equal(tooLarge.ok, false)
+  assert.match(tooLarge.error, /超过 8388608 字节（8 MB）上限/)
+  assert.equal(meshSession.calls.length, 1)
+})
+
+test('export_3dm：只读文档、触发 model.3dm 下载，回 bytes 与 warnings', async () => {
+  const session = createMockSession()
+  const { calls, download } = createMockDownload()
+  const { byName } = table({ session, download })
+
+  const result = await call(byName, 'cad.export_3dm')
+  assert.equal(result.ok, true)
+  assert.equal(result.value.filename, 'model.3dm')
+  assert.equal(result.value.bytes, Buffer.from('3dm-file-bytes').length)
+  assert.deepEqual(result.value.warnings, [])
+  assert.deepEqual(session.calls, [{ method: 'export3dm' }])
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].filename, 'model.3dm')
+  assert.equal(calls[0].format, '3dm')
+  assert.equal(calls[0].mime, 'application/octet-stream')
+
+  // 会话失败原文透传。
+  const failing = createMockSession({
+    export3dmResult: {
+      ok: false,
+      code: 'geo-3dm-export-failed',
+      message: '导出 3dm 失败：文档里有无法编码的对象',
+    },
+  })
+  const failure = await call(table({ session: failing, download }).byName, 'cad.export_3dm')
+  assert.equal(failure.ok, false)
+  assert.equal(failure.error, '导出 3dm 失败：文档里有无法编码的对象')
+})
+
+test('import_3dm：不可撤销；替换后回对象/图层/单位/warnings，失败原文透传', async () => {
+  const session = createMockSession()
+  const { byName } = table({ session })
+  const bytesBase64 = Buffer.from('dummy-3dm').toString('base64')
+
+  const result = await call(byName, 'cad.import_3dm', { bytesBase64 })
+  assert.equal(result.ok, true)
+  assert.equal(result.value.objectCount, 1)
+  assert.equal(result.value.layerCount, 1)
+  assert.equal(result.value.units, 'm')
+  assert.deepEqual(result.value.warnings, [])
+  assert.equal(result.value.history.depth, 0)
+  assert.deepEqual(session.calls, [{ method: 'import3dm', bytesBase64 }])
+
+  // 空/坏/超大 base64：本地拒绝，零导入请求。
+  const before = session.calls.length
+  const empty = await call(byName, 'cad.import_3dm', { bytesBase64: '' })
+  assert.match(empty.error, /bytesBase64/)
+  const bad = await call(byName, 'cad.import_3dm', { bytesBase64: '====' })
+  assert.match(bad.error, /标准 base64/)
+  const tooLarge = await call(byName, 'cad.import_3dm', {
+    bytesBase64: 'A'.repeat(11_184_812),
+  })
+  assert.match(tooLarge.error, /8 MB/)
+  assert.equal(session.calls.length, before)
+
+  // 服务端拒绝（不是合法 3dm）：原文透传，不改写成“导入失败”。
+  const failing = createMockSession({
+    import3dmResult: {
+      ok: false,
+      code: 'geo-3dm-invalid',
+      message: '不是合法的 3dm 文件：文件头校验失败',
+    },
+  })
+  const failure = await call(
+    table({ session: failing }).byName,
+    'cad.import_3dm',
+    { bytesBase64 },
+  )
+  assert.equal(failure.ok, false)
+  assert.equal(failure.error, '不是合法的 3dm 文件：文件头校验失败')
+})
+
 /* ───────────────────────── 纯度 ───────────────────────── */
 
 test('纯度：无 window/document 也能导入并执行（不访问 DOM）', async () => {
   // Node 默认没有 window/document；如果在模块顶层或 handler 里读了它们，这里会抛。
   assert.equal(typeof globalThis.document, 'undefined')
-  const session = createMockSession()
-  const { tools, byName } = table({ session })
-  assert.equal(tools.length, 43)
+  const session = createMockSession({ document: makeMeshDocument() })
+  const { tools, byName } = table({ session, meshSession: createMockMeshSession() })
+  assert.equal(tools.length, 52)
   const result = await call(byName, 'cad.get_state')
   assert.equal(result.ok, true)
   assert.equal(result.value.units, 'm')
+  const measured = await call(byName, 'cad.mesh_measure', { objectId: 'ms-1' })
+  assert.equal(measured.ok, true)
 })
