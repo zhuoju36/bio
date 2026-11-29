@@ -34,6 +34,7 @@ export const GEO_FILTER_TYPES = Object.freeze([
   { key: 'arc', label: '弧', kinds: Object.freeze(['arc']) },
   { key: 'ellipse', label: '椭圆', kinds: Object.freeze(['ellipse']) },
   { key: 'spline', label: '样条', kinds: Object.freeze(['spline']) },
+  { key: 'nurbs-curve', label: 'NURBS 曲线', kinds: Object.freeze(['nurbs-curve']) },
   { key: 'trimmed-curve', label: '修剪曲线', kinds: Object.freeze(['trimmed-curve']) },
   { key: 'offset-curve', label: '偏移曲线', kinds: Object.freeze(['offset-curve']) },
   { key: 'planar-surface', label: '矩形面', kinds: Object.freeze(['planar-surface']) },

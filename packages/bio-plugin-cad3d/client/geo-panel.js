@@ -40,6 +40,7 @@ const ROW_ICONS = Object.freeze({
   arc: '◠',
   ellipse: '⬭',
   spline: '∿',
+  'nurbs-curve': '⌒',
   'trimmed-curve': '✂',
   'offset-curve': '⇥',
   'planar-surface': '▭',
@@ -512,6 +513,23 @@ function appendProps(doc, root, summary) {
     add('拟合点', `${summary.fitPointCount ?? 0} 个`)
     add('闭合', summary.closed === true ? '是' : '否')
     add('长度', summary.length === undefined ? '—' : formatLength(summary.length))
+  } else if (summary.kind === 'nurbs-curve') {
+    add('次数', summary.degree === undefined ? '—' : String(summary.degree))
+    add('极点', `${summary.poleCount ?? 0} 个`)
+    add('有理', summary.rational === true ? '是' : '否（权重默认 1）')
+    add('周期', summary.periodic === true ? '是（显示暂不支持周期采样）' : '否')
+    add(
+      '控制点组',
+      `${summary.controlPointGroups?.[0]?.pointCount ?? summary.poleCount ?? 0} 个极点（1 组，不可增删）`,
+    )
+    add(
+      '权重',
+      Array.isArray(summary.weights)
+        ? summary.weights.map((weight) => formatNumber(weight, 4)).join(' / ')
+        : '—（非有理）',
+    )
+    // 采样近似值：精确长度以内核 createGeoNurbsCurve 的 B-Rep 为准。
+    add('长度（近似）', summary.length === undefined ? '—' : formatLength(summary.length))
   } else if (summary.kind === 'trimmed-curve') {
     add('源曲线', summary.source === undefined || summary.source === '' ? '—' : summary.source)
     add('起始参数', summary.start === undefined ? '—' : formatNumber(summary.start, 4))
