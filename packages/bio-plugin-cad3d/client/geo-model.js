@@ -2920,6 +2920,9 @@ export function describeObject(document, id, extras = {}) {
               : 'idle'
       if (meshId !== null) summary.meshId = meshId
       if (error !== null) summary.meshError = error
+      // M5/P253：最近一次只读分析（曲率/拔模/统计/边）缓存，面板据此显示数字；
+      // 已由会话 normalize 成纯对象，这里不重复校验。
+      if (isRecord(meshInfo.analysis)) summary.analysis = meshInfo.analysis
       const measure = isRecord(meshInfo.measure) ? meshInfo.measure : undefined
       if (measure !== undefined) {
         if (Number.isFinite(measure.volume)) {

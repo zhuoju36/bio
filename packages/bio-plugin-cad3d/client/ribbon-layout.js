@@ -378,7 +378,15 @@ const LAYOUT = [
     tab: 'mesh',
     group: 'cad3d-mesh-inspect',
     groupLabel: '查看',
-    commands: ['cad3d.geo.mesh-measure'],
+    commands: [
+      'cad3d.geo.mesh-measure',
+      // P253/M5：只读分析/显示入口（曲率、拔模、边界/非流形边、统计、显示开关）。
+      'cad3d.geo.mesh-curvature',
+      'cad3d.geo.mesh-draft',
+      'cad3d.geo.mesh-analysis-edges',
+      'cad3d.geo.mesh-stats',
+      'cad3d.geo.mesh-display',
+    ],
   },
 
   /* ── SDF（P245）：客户端 SDF 树 + 服务端内核提网格 ─────────── */
@@ -540,7 +548,7 @@ export const RIBBON_LAYOUT = (() => {
   return layout
 })()
 
-/** 布局覆盖的命令总数（160 = 157 条 CAD + 3 条宿主）。 */
+/** 布局覆盖的命令总数（175 条 CAD + 3 条宿主 = 178）。 */
 export const RIBBON_COMMAND_COUNT = RIBBON_LAYOUT.size
 
 /**

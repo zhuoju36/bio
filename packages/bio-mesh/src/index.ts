@@ -132,3 +132,21 @@ export {
   writePly,
   writeStlAscii,
 } from './io.ts'
+export {
+  DEFAULT_DRAFT_TOLERANCE_DEG,
+  MESH_CURVATURE_KINDS,
+  analyzeMeshCurvature,
+  analyzeMeshDraft,
+  analyzeMeshEdges,
+  computeMeshStatistics,
+} from './analysis.ts'
+export type {
+  MeshAnalysisInput,
+  MeshCurvatureAnalysis,
+  MeshCurvatureKind,
+  MeshDraftAnalysis,
+  MeshEdgeAnalysis,
+  MeshInertia,
+  MeshMassProperties,
+  MeshStatistics,
+} from './analysis.ts'

@@ -665,6 +665,89 @@ function appendProps(doc, root, summary, options = {}) {
             : '否（客户端）'
           : '—'
     add('流形', manifold)
+    // M5/P253：只读分析入口与结果。未分析时是可点击的「点击计算」，分析后
+    // 显示内核数字；分析本身不写文档、不占 undo（面板只是缓存展示）。
+    const analysis = summary.analysis !== null && typeof summary.analysis === 'object'
+      ? summary.analysis
+      : null
+    const analysisCurvature = analysis?.kind === 'curvature' ? analysis : null
+    const analysisDraft = analysis?.kind === 'draft' ? analysis : null
+    const analysisStats = analysis?.kind === 'statistics' ? analysis : null
+    const analysisEdges = analysis?.kind === 'edges' ? analysis : null
+    const runAnalysis = (kind) =>
+      typeof options.onMeshAnalyze === 'function'
+        ? { onClick: () => options.onMeshAnalyze(summary.id, kind) }
+        : {}
+    add(
+      '曲率',
+      analysisCurvature === null
+        ? '点击计算（高斯，离散近似）'
+        : `${analysisCurvature.curvature === 'mean' ? '平均' : '高斯'}：` +
+          `${formatNumber(analysisCurvature.min, 4)} … ${formatNumber(analysisCurvature.max, 4)} ` +
+          `${analysisCurvature.curvature === 'mean' ? '1/m' : '1/m²'}` +
+          `（均值 ${formatNumber(analysisCurvature.mean, 4)}）`,
+      {
+        role: 'mesh-curvature',
+        title: '高斯用角亏、平均用余切 Laplace（离散近似）；点击重新计算并在视口着色（只读）',
+        ...runAnalysis('curvature'),
+      },
+    )
+    add(
+      '拔模角',
+      analysisDraft === null
+        ? '点击计算（+Z 拉拔，只读）'
+        : `${formatNumber(analysisDraft.min, 2)}° … ${formatNumber(analysisDraft.max, 2)}°；` +
+          `倒扣 ${analysisDraft.undercutFaces ?? 0} 面、竖直 ${analysisDraft.verticalFaces ?? 0} 面`,
+      {
+        role: 'mesh-draft',
+        title: '按拉拔方向的面法向夹角（负值=倒扣）；点击重新计算并在视口着色（只读）',
+        ...runAnalysis('draft'),
+      },
+    )
+    add(
+      '边分析',
+      analysisEdges === null
+        ? '点击显示边界边/非流形边'
+        : `边界边 ${analysisEdges.boundaryEdges ?? 0}、非流形边 ${analysisEdges.nonManifoldEdges ?? 0}`,
+      {
+        role: 'mesh-edge-analysis',
+        title: '在视口同时高亮边界边（黄）与非流形边（红），只读',
+        ...runAnalysis('edges'),
+      },
+    )
+    add(
+      '网格统计',
+      analysisStats === null
+        ? '点击统计体积/面积/质心/惯性矩'
+        : `体积 ${formatVolume(analysisStats.absVolume)}、面积 ${formatArea(analysisStats.area)}`,
+      {
+        role: 'mesh-statistics',
+        title: '内核离散统计（体积/面积/质心/惯性矩，密度 1）；只读，不写文档',
+        ...runAnalysis('statistics'),
+      },
+    )
+    if (analysisStats !== null) {
+      const centroid = analysisStats.massProperties?.centroid ?? analysisStats.areaCentroid
+      if (Array.isArray(centroid)) {
+        add('质心', `(${formatVec3(centroid)}) m`, { role: 'mesh-centroid' })
+      }
+      const inertia = analysisStats.massProperties?.inertia
+      if (inertia !== null && inertia !== undefined) {
+        add(
+          '惯性矩（密度 1）',
+          `Ixx ${formatNumber(inertia.xx, 4)}、Iyy ${formatNumber(inertia.yy, 4)}、` +
+            `Izz ${formatNumber(inertia.zz, 4)} kg·m²`,
+          {
+            role: 'mesh-inertia',
+            title: '绕质心的惯性矩（四面体分解，密度 1 kg/m³）；只对闭合水密网格代表实体',
+          },
+        )
+      }
+      const warnings = Array.isArray(analysisStats.warnings) ? analysisStats.warnings : []
+      if (warnings.length > 0) {
+        add('统计提示', warnings[0], { role: 'mesh-statistics-warning' })
+      }
+    }
     if (typeof summary.meshId === 'string') add('内核网格', summary.meshId)
     if (typeof summary.meshError === 'string') add('内核错误', summary.meshError)
   } else if (summary.kind === 'planar-surface') {
@@ -1153,6 +1236,8 @@ export function createGeoObjectsPanel(session, options = {}) {
           appendProps(doc, props, summary, {
             onMeshEdgeHighlight: (objectId, kind) =>
               runAction('meshEdgeHighlight', objectId, kind),
+            // P253：面板即分析入口——点一行就跑同一只读分析（不写文档）。
+            onMeshAnalyze: (objectId, kind) => runAction('meshAnalyze', objectId, kind),
           })
           appendAnnotationAction(summary)
         }
