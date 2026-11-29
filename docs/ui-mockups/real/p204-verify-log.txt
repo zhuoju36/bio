@@ -1,0 +1,18 @@
+# P204 真实模型端到端验收（DeepSeek → cad.create_line → 读回填）
+
+- 服务：http://127.0.0.1:5269/
+- 断言：13/13 PASS；FAIL 0
+PASS AI 已配置 Key
+PASS provider=deepseek
+PASS 新文档重置成功
+PASS 模型产生变更提案
+PASS 提案已应用
+PASS 文档出现直线
+PASS 起点 = (0,0,0)
+PASS 终点 = (1,0,0)
+PASS 线长 = 1.000 m
+PASS 助手回复报告长度 1.000 m
+PASS 界面记录 cad.create_line 工具执行
+PASS 0 pageerror
+PASS 0 非预期 console error
+- 运行：完成
