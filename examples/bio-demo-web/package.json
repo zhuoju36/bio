@@ -35,6 +35,7 @@
     "@zhuoju36/bio-plugin-struct-tools": "workspace:*",
     "@zhuoju36/bio-plugin-struct-multistory": "workspace:*",
     "@zhuoju36/bio-plugin-struct-workbench": "workspace:*",
+    "@zhuoju36/bio-sdf": "workspace:*",
     "@zhuoju36/bio-sdk": "workspace:*",
     "@zhuoju36/bio-settings": "workspace:*",
     "@zhuoju36/bio-solid": "workspace:*",

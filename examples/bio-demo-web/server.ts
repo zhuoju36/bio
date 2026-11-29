@@ -36,6 +36,7 @@ import { runTool } from '@zhuoju36/bio-core'
 import type { BioProfile } from '@zhuoju36/bio-core'
 import { createFileStore } from '@zhuoju36/bio-settings'
 import { createManifoldMeshKernel } from '@zhuoju36/bio-mesh-manifold'
+import { createSdfKernel } from '@zhuoju36/bio-sdf'
 import { createHost } from '@zhuoju36/bio-host'
 import { createProfileRuntime, installLoader, resolvePluginClient } from '@zhuoju36/bio-host'
 import { createSettingsFromRuntime } from '@zhuoju36/bio-host'
@@ -97,6 +98,13 @@ import {
   resolveMeshRoute,
 } from './src/mesh-api.ts'
 import type { MeshApiResponse } from './src/mesh-api.ts'
+import {
+  SDF_PATH,
+  createLazySdfKernel,
+  createSdfService,
+  dispatchSdfAction,
+  resolveSdfRoute,
+} from './src/sdf-api.ts'
 import { aiVerifyResponse } from './src/ai-verify.ts'
 import { createNdjsonWriter, parseChatStreamBody, runChatStream } from './src/ai-chat-stream.ts'
 import { AiSessionError, AiSessionStore, isValidSessionId } from './src/ai-sessions.ts'
@@ -516,6 +524,15 @@ const geoBrepService = createGeoBrepService(solidKernel)
  * 不缓存失败（修好部署后下一次请求可重试）。
  */
 const meshService = createMeshService(createLazyMeshKernel(createManifoldMeshKernel))
+/**
+ * SDF 内核单例（P245）：**第一次 `/api/sdf/mesh` 请求**才启动 Node worker 并
+ * 装载 libfive wasm。与实体（OCCT）/网格（manifold）并列，各自 lazy，互不拖累。
+ *
+ * 为什么走服务端而不是浏览器 wasm：与 ADR-0054 同一口径（工作线程 + wasm 在
+ * 内核侧，浏览器只收网格），也避免让 `bio-sdf` 的 Node loader/worker 在浏览器
+ * 里另做一套适配。SDF 树仍只存在客户端会话，服务端不落任何状态。
+ */
+const sdfService = createSdfService(createLazySdfKernel(async () => createSdfKernel()))
 /** 验收/运维用重启端点，只在显式打开时存在（生产不暴露）。 */
 const SOLID_DEV_ENDPOINTS = process.env['BIO_SOLID_DEV_ENDPOINTS'] === '1'
 /**
@@ -1190,6 +1207,39 @@ async function meshResponse(
     }
   }
   return dispatchMeshAction(meshService, route.action, body)
+}
+
+/**
+ * `/api/sdf/mesh` 的 HTTP 适配：路由判定在 `resolveSdfRoute`，body 解析的错误族
+ * 统一是 `sdf-invalid-tree`（与 service 内一致），字段/内核错误映射在 `src/sdf-api.ts`。
+ *
+ * 空 body 视为 `{}`（随后字段校验回 400 并指明缺哪个字段）；坏 JSON 直接 400，
+ * 不把"JSON 语法错误"混成"树结构错误"。
+ */
+async function sdfResponse(
+  request: import('node:http').IncomingMessage,
+  pathname: string,
+): Promise<GeoShapeApiResponse> {
+  const route = resolveSdfRoute(request.method ?? 'GET', pathname)
+  if (route.kind === 'response') return route.response
+  const text = await readBody(request)
+  let body: unknown
+  try {
+    body = text.trim() === '' ? {} : JSON.parse(text)
+  } catch {
+    return {
+      status: 400,
+      body: {
+        ok: false,
+        error: {
+          code: 'sdf-invalid-tree',
+          message: '请求体不是合法 JSON',
+          field: 'body',
+        },
+      },
+    }
+  }
+  return dispatchSdfAction(sdfService, route.action, body)
 }
 
 /**
@@ -2727,6 +2777,28 @@ async function handleRequest(
         return
       }
       const result = await geoBrepResponse(request, url.pathname)
+      json(response, result.status, result.body)
+      return
+    }
+
+    /*
+     * SDF 内核（P245）：/api/sdf/mesh。
+     *
+     * 与 /api/solid、/api/mesh 并列，共用一个 cad3d 门禁；libfive 的 Node
+     * worker 懒加载。SDF 树由客户端会话持有，服务端每次请求都是无状态的。
+     */
+    if (url.pathname === SDF_PATH || url.pathname.startsWith(`${SDF_PATH}/`)) {
+      if (capabilities.cad3d !== true) {
+        json(response, 503, {
+          ok: false,
+          error: {
+            code: 'geo-disabled',
+            message: '当前 profile 没有装配三维 CAD 插件。',
+          },
+        })
+        return
+      }
+      const result = await sdfResponse(request, url.pathname)
       json(response, result.status, result.body)
       return
     }
