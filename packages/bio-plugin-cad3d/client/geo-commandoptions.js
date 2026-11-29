@@ -257,6 +257,121 @@ export const COMMAND_OPTION_FAMILIES = Object.freeze({
       },
     ],
   },
+  /**
+   * M2/P248：减面 / 平滑 / 重建。与 M1 同一心智——不带参数先预览（内核算一遍、
+   * 不写文档），dock 提示行给统计与可点击参数；`apply` 才写入（一条 undo）。
+   *
+   * 为什么不复用功能区的「减面… / 重网格…」对话框：那两条是参数表单（一次
+   * 提交即写文档），Rhino 的 ReduceMesh/Smooth/Rebuild 更像命令 + 预览；两条
+   * 路径共用同一会话端点与校验口径，不再各写一套参数范围。
+   */
+  'mesh.reduce': {
+    title: '网格减面',
+    usage: 'mesh.reduce [preview|apply|cancel|ratio <0-1>|faces <n>]',
+    description: '按比例或目标面数减面（meshoptimizer）；默认减半，先预览再应用。',
+    aliases: ['mesh.reduce', 'reduce'],
+    single: { kind: 'option', action: 'preview' },
+    options: [
+      { name: 'preview', hint: '预览结果（不写文档）', action: 'preview' },
+      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
+      { name: 'cancel', hint: '取消预览', action: 'cancel' },
+      {
+        name: 'ratio',
+        aliases: ['r'],
+        hint: '目标比例 (0,1]（0.5 = 减半）',
+        action: 'ratio',
+        parse: parseMeshReduceRatio,
+      },
+      {
+        name: 'faces',
+        aliases: ['f'],
+        hint: '目标三角数（正整数）',
+        action: 'faces',
+        parse: parseMeshFaces,
+      },
+    ],
+  },
+  'mesh.smooth': {
+    title: '网格平滑',
+    usage:
+      'mesh.smooth [preview|apply|cancel|laplacian|taubin|iterations <1-100>|' +
+      'factor <0-1>|boundary on|off|features on|off]',
+    description: 'Laplacian / Taubin 平滑；可钉住边界与折痕特征。先预览再应用。',
+    aliases: ['mesh.smooth', 'smooth'],
+    single: { kind: 'option', action: 'preview' },
+    options: [
+      { name: 'preview', hint: '预览结果（不写文档）', action: 'preview' },
+      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
+      { name: 'cancel', hint: '取消预览', action: 'cancel' },
+      { name: 'laplacian', hint: 'Laplacian 平滑（默认）', action: 'laplacian' },
+      {
+        name: 'taubin',
+        aliases: ['t'],
+        hint: 'Taubin λ/μ 平滑（抑制收缩）',
+        action: 'taubin',
+      },
+      {
+        name: 'iterations',
+        aliases: ['i'],
+        hint: '迭代轮数 1–100（默认 10）',
+        action: 'iterations',
+        parse: parseMeshIterations,
+      },
+      {
+        name: 'factor',
+        aliases: ['f'],
+        hint: '步长 (0,1]（默认 0.5）',
+        action: 'factor',
+        parse: parseMeshFactor,
+      },
+      {
+        name: 'boundary',
+        aliases: ['b'],
+        hint: '边界是否钉住：boundary on|off（默认 on）',
+        action: 'boundary',
+        parse: parseMeshBoundarySwitch,
+      },
+      {
+        name: 'features',
+        hint: '折痕/尖角是否钉住：features on|off（默认 on）',
+        action: 'features',
+        parse: parseMeshFeatureSwitch,
+      },
+    ],
+  },
+  'mesh.rebuild': {
+    title: '网格重建',
+    usage: 'mesh.rebuild [preview|apply|cancel|length <m>|faces <n>|iterations <1-100>]',
+    description: '按目标边长或目标面数各向同性重建（复用重网格）；先预览再应用。',
+    aliases: ['mesh.rebuild', 'rebuild'],
+    single: { kind: 'option', action: 'preview' },
+    options: [
+      { name: 'preview', hint: '预览结果（不写文档）', action: 'preview' },
+      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
+      { name: 'cancel', hint: '取消预览', action: 'cancel' },
+      {
+        name: 'length',
+        aliases: ['l'],
+        hint: '目标边长（米，正数；留空 = 当前平均边长）',
+        action: 'length',
+        parse: parseMeshLength,
+      },
+      {
+        name: 'faces',
+        aliases: ['f'],
+        hint: '目标三角数（正整数）',
+        action: 'faces',
+        parse: parseMeshFaces,
+      },
+      {
+        name: 'iterations',
+        aliases: ['i'],
+        hint: '迭代次数 1–100（默认 5）',
+        action: 'iterations',
+        parse: parseMeshIterations,
+      },
+    ],
+  },
   'mesh.boundary': {
     title: '网格边界',
     usage: 'mesh.boundary',
@@ -628,6 +743,111 @@ function parseMeshFillMax(args) {
     return { ok: false, message: `边界环上限必须是 3–4096 的整数（当前 ${value}）。` }
   }
   return { ok: true, values: { maxBoundaryEdges: value } }
+}
+
+/* ── M2 减面/平滑/重建参数解析（P248） ─────────────── */
+
+/** 减面比例文本 → (0,1] 的有限数。 */
+function parseMeshReduceRatio(args) {
+  if (args.length !== 1) {
+    return { ok: false, message: '需要比例，例如 mesh.reduce ratio 0.5。' }
+  }
+  const text = args[0].trim()
+  const value = Number(text)
+  if (!Number.isFinite(value)) {
+    return { ok: false, message: `比例「${text}」不是有效数字。` }
+  }
+  if (value <= 0 || value > 1) {
+    return { ok: false, message: `比例必须在 (0,1] 内（当前 ${value}）。` }
+  }
+  return { ok: true, values: { targetRatio: value } }
+}
+
+/** 目标三角数文本 → 正整数（≤2,000,000，与内核的安全上限同量级）。 */
+function parseMeshFaces(args) {
+  if (args.length !== 1) {
+    return { ok: false, message: '需要目标面数，例如 mesh.reduce faces 200。' }
+  }
+  const text = args[0].trim()
+  const value = Number(text)
+  if (!Number.isFinite(value)) {
+    return { ok: false, message: `目标面数「${text}」不是有效数字。` }
+  }
+  if (!Number.isInteger(value) || value < 1 || value > 2_000_000) {
+    return { ok: false, message: `目标面数必须是 1–2000000 的整数（当前 ${value}）。` }
+  }
+  return { ok: true, values: { targetTriangleCount: value } }
+}
+
+/** 迭代轮数文本 → 1–100 的整数（平滑与重建共用）。 */
+function parseMeshIterations(args) {
+  if (args.length !== 1) {
+    return { ok: false, message: '需要迭代次数，例如 mesh.smooth iterations 20。' }
+  }
+  const text = args[0].trim()
+  const value = Number(text)
+  if (!Number.isFinite(value)) {
+    return { ok: false, message: `迭代次数「${text}」不是有效数字。` }
+  }
+  if (!Number.isInteger(value) || value < 1 || value > 100) {
+    return { ok: false, message: `迭代次数必须是 1–100 的整数（当前 ${value}）。` }
+  }
+  return { ok: true, values: { iterations: value } }
+}
+
+/** 平滑步长文本 → (0,1] 的有限数。 */
+function parseMeshFactor(args) {
+  if (args.length !== 1) {
+    return { ok: false, message: '需要步长，例如 mesh.smooth factor 0.4。' }
+  }
+  const text = args[0].trim()
+  const value = Number(text)
+  if (!Number.isFinite(value)) {
+    return { ok: false, message: `步长「${text}」不是有效数字。` }
+  }
+  if (value <= 0 || value > 1) {
+    return { ok: false, message: `步长必须在 (0,1] 内（当前 ${value}）。` }
+  }
+  return { ok: true, values: { factor: value } }
+}
+
+/** 重建目标边长文本 → 正数（米）；0/留空视为"自动"由调用方决定。 */
+function parseMeshLength(args) {
+  if (args.length !== 1) {
+    return { ok: false, message: '需要目标边长，例如 mesh.rebuild length 0.25。' }
+  }
+  const text = args[0].trim()
+  const value = Number(text)
+  if (!Number.isFinite(value)) {
+    return { ok: false, message: `目标边长「${text}」不是有效数字。` }
+  }
+  if (value <= 0) {
+    return { ok: false, message: `目标边长必须大于 0（当前 ${value}）。` }
+  }
+  return { ok: true, values: { targetEdgeLength: value } }
+}
+
+/** on/off 开关文本 → 布尔；只认 on/off/true/false/1/0（大小写不敏感）。 */
+function parseSwitchValue(args, label) {
+  if (args.length !== 1) {
+    return { ok: false, message: `${label}需要 on 或 off，例如 ${label === '边界' ? 'boundary' : 'features'} off。` }
+  }
+  const text = args[0].trim().toLowerCase()
+  if (['on', 'true', '1', 'yes'].includes(text)) return { ok: true, value: true }
+  if (['off', 'false', '0', 'no'].includes(text)) return { ok: true, value: false }
+  return { ok: false, message: `${label}只能是 on 或 off（当前「${text}」）。` }
+}
+
+function parseMeshBoundarySwitch(args) {
+  const parsed = parseSwitchValue(args, '边界')
+  if (!parsed.ok) return parsed
+  return { ok: true, values: { preserveBoundary: parsed.value } }
+}
+
+function parseMeshFeatureSwitch(args) {
+  const parsed = parseSwitchValue(args, '特征')
+  if (!parsed.ok) return parsed
+  return { ok: true, values: { preserveFeatures: parsed.value } }
 }
 
 /* ── 帮助文本 ───────────────────────────────────────────── */
