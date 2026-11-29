@@ -358,6 +358,16 @@ const CREATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   spline: ['kind', 'fitPoints', 'closed', 'style'],
   'trimmed-curve': ['kind', 'source', 'start', 'end', 'style'],
   'offset-curve': ['kind', 'source', 'distance', 'style'],
+  'nurbs-curve': [
+    'kind',
+    'degree',
+    'controlPoints',
+    'weights',
+    'knots',
+    'multiplicities',
+    'periodic',
+    'style',
+  ],
   'planar-surface': ['kind', 'origin', 'u', 'v', 'style'],
   'extrude-surface': ['kind', 'profile', 'vector', 'style'],
   'revolve-surface': ['kind', 'profile', 'axisOrigin', 'axisDirection', 'angle', 'style'],
@@ -388,6 +398,15 @@ const PATCH_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   // source 不在 patch 里：改来源等于换曲线且可能成环，只能删掉重建。
   'trimmed-curve': ['start', 'end', 'style'],
   'offset-curve': ['distance', 'style'],
+  'nurbs-curve': [
+    'degree',
+    'controlPoints',
+    'weights',
+    'knots',
+    'multiplicities',
+    'periodic',
+    'style',
+  ],
   'planar-surface': ['origin', 'u', 'v', 'style'],
   'extrude-surface': ['profile', 'vector', 'style'],
   'revolve-surface': ['profile', 'axisOrigin', 'axisDirection', 'angle', 'style'],
@@ -423,6 +442,7 @@ const GEO_OBJECT_KINDS = [
   'spline',
   'trimmed-curve',
   'offset-curve',
+  'nurbs-curve',
   'planar-surface',
   'extrude-surface',
   'revolve-surface',
@@ -493,6 +513,16 @@ type CreateSpec =
       readonly style?: GeoStyle
     }
   | {
+      readonly kind: 'nurbs-curve'
+      readonly degree: number
+      readonly controlPoints: readonly GeoObjectId[]
+      readonly weights?: readonly number[]
+      readonly knots: readonly number[]
+      readonly multiplicities: readonly number[]
+      readonly periodic: boolean
+      readonly style?: GeoStyle
+    }
+  | {
       readonly kind: 'planar-surface'
       readonly origin: GeoObjectId
       readonly u: GeoObjectId
@@ -560,6 +590,13 @@ interface UpdatePatch {
   trimEnd?: number
   /** offset-curve 的带符号距离（米，正 = 外扩）。 */
   offsetDistance?: number
+  /** NURBS 曲线：次数/极点/权/节点/重数/周期标志（字段缺省 = 保留原值）。 */
+  degree?: number
+  controlPoints?: readonly GeoObjectId[]
+  weights?: readonly number[]
+  knots?: readonly number[]
+  multiplicities?: readonly number[]
+  periodic?: boolean
   origin?: GeoObjectId
   u?: GeoObjectId
   v?: GeoObjectId
@@ -658,6 +695,28 @@ function parseNumber(value: unknown, field: string): ParseResult<number> {
     return fail(`${field} 必须是有限数字`, field)
   }
   return okay(value)
+}
+
+/**
+ * 有限数字数组（NURBS 的 knots/multiplicities/weights）。
+ *
+ * 只判“是不是有限数字数组”：knots 严格升序、重数为正整数、weights 为正、
+ * 以及重数之和与极点数的关系都是几何契约，交给 `bio-geo` 校验器 → 422，
+ * HTTP 层不重复判据（与 radius ≤ 容差、长短轴写反同一口径）。
+ */
+function parseNumberArray(value: unknown, field: string): ParseResult<readonly number[]> {
+  if (value === undefined) return fail(`缺少 ${field}（有限数字数组）`, field)
+  if (!Array.isArray(value)) return fail(`${field} 必须是有限数字数组`, field)
+  const items: readonly unknown[] = value
+  const numbers: number[] = []
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index]
+    if (typeof item !== 'number' || !Number.isFinite(item)) {
+      return fail(`${field}[${index}] 必须是有限数字`, `${field}[${index}]`)
+    }
+    numbers.push(item)
+  }
+  return okay(numbers)
 }
 
 function parseIdArray(value: unknown, field: string): ParseResult<readonly GeoObjectId[]> {
@@ -834,7 +893,7 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
   if (!isGeoObjectKind(kindValue)) {
     return fail(
       `kind 必须是 point / line / polyline / circle / arc / ellipse / spline / ` +
-        `trimmed-curve / offset-curve / planar-surface / extrude-surface / ` +
+        `trimmed-curve / offset-curve / nurbs-curve / planar-surface / extrude-surface / ` +
         `revolve-surface / loft-surface / sweep-surface / patch-surface / mesh，实际是 ${String(kindValue)}`,
       'kind',
     )
@@ -989,6 +1048,38 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
           ? { kind, source: source.value, distance: distance.value }
           : { kind, source: source.value, distance: distance.value, style },
       )
+    }
+    case 'nurbs-curve': {
+      const degree = parseNumber(body['degree'], 'degree')
+      if (!degree.ok) return degree
+      const controlPoints = parseIdArray(body['controlPoints'], 'controlPoints')
+      if (!controlPoints.ok) return controlPoints
+      const knots = parseNumberArray(body['knots'], 'knots')
+      if (!knots.ok) return knots
+      const multiplicities = parseNumberArray(body['multiplicities'], 'multiplicities')
+      if (!multiplicities.ok) return multiplicities
+      const periodicValue = body['periodic']
+      if (typeof periodicValue !== 'boolean') {
+        return fail('periodic 必须是布尔值（周期曲线写 true；不能猜）', 'periodic')
+      }
+      let weights: readonly number[] | undefined
+      if (body['weights'] !== undefined) {
+        const parsed = parseNumberArray(body['weights'], 'weights')
+        if (!parsed.ok) return parsed
+        weights = parsed.value
+      }
+      const base = {
+        kind,
+        degree: degree.value,
+        controlPoints: controlPoints.value,
+        knots: knots.value,
+        multiplicities: multiplicities.value,
+        periodic: periodicValue,
+      } as const
+      if (style === undefined) {
+        return okay(weights === undefined ? base : { ...base, weights })
+      }
+      return okay(weights === undefined ? { ...base, style } : { ...base, weights, style })
     }
     case 'planar-surface': {
       const origin = parseId(body['origin'], 'origin')
@@ -1254,6 +1345,31 @@ function parseUpdatePatchFields(
       }
       break
     }
+    case 'nurbs-curve': {
+      if (value['degree'] !== undefined) {
+        const degree = parseNumber(value['degree'], 'patch.degree')
+        if (!degree.ok) return degree
+        patch.degree = degree.value
+      }
+      if (value['controlPoints'] !== undefined) {
+        const controlPoints = parseIdArray(value['controlPoints'], 'patch.controlPoints')
+        if (!controlPoints.ok) return controlPoints
+        patch.controlPoints = controlPoints.value
+      }
+      for (const field of ['weights', 'knots', 'multiplicities'] as const) {
+        if (value[field] === undefined) continue
+        const numbers = parseNumberArray(value[field], `patch.${field}`)
+        if (!numbers.ok) return numbers
+        patch[field] = numbers.value
+      }
+      if (value['periodic'] !== undefined) {
+        if (typeof value['periodic'] !== 'boolean') {
+          return fail('patch.periodic 必须是布尔值', 'patch.periodic')
+        }
+        patch.periodic = value['periodic']
+      }
+      break
+    }
     case 'planar-surface': {
       for (const field of ['origin', 'u', 'v'] as const) {
         if (value[field] === undefined) continue
@@ -1498,6 +1614,16 @@ export function createGeoService(options: GeoApiOptions): GeoService {
         return store.createTrimmedCurve(spec.source, spec.start, spec.end, spec.style)
       case 'offset-curve':
         return store.createOffsetCurve(spec.source, spec.distance, spec.style)
+      case 'nurbs-curve':
+        return store.createNurbsCurve({
+          degree: spec.degree,
+          controlPoints: spec.controlPoints,
+          ...(spec.weights === undefined ? {} : { weights: spec.weights }),
+          knots: spec.knots,
+          multiplicities: spec.multiplicities,
+          periodic: spec.periodic,
+          ...(spec.style === undefined ? {} : { style: spec.style }),
+        })
       case 'planar-surface':
         return store.createPlanarSurface(spec.origin, spec.u, spec.v, spec.style)
       case 'extrude-surface':
@@ -1611,6 +1737,14 @@ export function createGeoService(options: GeoApiOptions): GeoService {
         break
       case 'offset-curve':
         if (patch.offsetDistance !== undefined) target.offsetDistance = patch.offsetDistance
+        break
+      case 'nurbs-curve':
+        if (patch.degree !== undefined) target.degree = patch.degree
+        if (patch.controlPoints !== undefined) target.controlPoints = patch.controlPoints
+        if (patch.weights !== undefined) target.weights = patch.weights
+        if (patch.knots !== undefined) target.knots = patch.knots
+        if (patch.multiplicities !== undefined) target.multiplicities = patch.multiplicities
+        if (patch.periodic !== undefined) target.periodic = patch.periodic
         break
       case 'planar-surface':
         if (patch.origin !== undefined) target.origin = patch.origin
