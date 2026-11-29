@@ -16,7 +16,7 @@ export type GeoObjectId = string
 export type GeoLayerId = string
 
 /**
- * 对象类型。线/折线/圆/弧/椭圆/样条都属于“曲线”，共用 `cv-` 前缀与
+ * 对象类型。线/折线/圆/弧/椭圆/样条/真 NURBS 都属于“曲线”，共用 `cv-` 前缀与
  * `counters.curve` 计数器；面（平面 + 拉伸/旋转/放样/扫掠/patch）都是 `sf-`，
  * 共用 `counters.surface` 计数器；点是 `pt-`；三角网格是 `ms-`。
  */
@@ -30,6 +30,7 @@ export type GeoObjectKind =
   | 'spline'
   | 'trimmed-curve'
   | 'offset-curve'
+  | 'nurbs-curve'
   | 'planar-surface'
   | 'extrude-surface'
   | 'revolve-surface'
@@ -170,9 +171,10 @@ export interface GeoSplineDef {
 /**
  * 修剪曲线：把内核的修剪结果落成**可保存的文档对象**。
  *
- * `source` 必须是“可内核化”的曲线（圆/弧/椭圆/样条，或另一条修剪/偏移曲线）。
- * **不接受 line/polyline**：M2b 的内核没有精确直线/折线曲线，链式 spec 也换不出
- * 内核能执行的 base；这类输入在校验阶段报 `geo-trimmed-curve-invalid` 并给出改法。
+ * `source` 必须是“可内核化”的曲线（圆/弧/椭圆/样条/NURBS，或另一条修剪/偏移
+ * 曲线）。**不接受 line/polyline**：M2b 的内核没有精确直线/折线曲线，链式 spec
+ * 也换不出内核能执行的 base；这类输入在校验阶段报 `geo-trimmed-curve-invalid`
+ * 并给出改法。
  *
  * `start` / `end` 是**归一化参数**（`0 <= start < end <= 1`），与内核
  * `trimGeoCurve` 同口径。几何长度/端点的精确值以内核为准，文档层不重算。
@@ -191,8 +193,10 @@ export interface GeoTrimmedCurveDef {
  * 偏移曲线：把内核的平面偏移结果落成文档对象。`distance` 单位米、有限且非零：
  * 正 = 离心/外扩（圆/弧/椭圆半径增大），负 = 向心/内缩，与内核 `offsetGeoCurve` 一致。
  *
- * 与 {@link GeoTrimmedCurveDef} 一样只接受可内核化的曲线作 source；偏移后的精确
- * 长度/包围盒以内核为准，文档层只保存“源 + 距离”。
+ * 与 {@link GeoTrimmedCurveDef} 的 source 白名单**不同**：偏移只接受圆/弧/椭圆，
+ * 或最终回溯到它们的 trimmed/offset 链；样条/直线/折线与 NURBS 没有可用的平面
+ * 法向，内核 `offsetGeoCurve` 接不住。偏移后的精确长度/包围盒以内核为准，
+ * 文档层只保存“源 + 距离”。
  */
 export interface GeoOffsetCurveDef {
   kind: 'offset-curve'
@@ -200,6 +204,41 @@ export interface GeoOffsetCurveDef {
   layerId: GeoLayerId
   source: GeoObjectId
   distance: number
+  style?: GeoStyle
+}
+
+/**
+ * 真 NURBS 控制点曲线（P206/阶段 B）：把内核 `createGeoNurbsCurve` 的输入
+ * 落成**可保存/撤销/图层化**的文档对象。
+ *
+ * 与 {@link GeoSplineDef} 的分工：样条只保存“必须经过的拟合点”，曲线是内核逼近
+ * 的结果；这里保存**极点 + 权 + 节点**，曲线由这四者唯一确定，读回即可精确重建。
+ *
+ * `controlPoints` 是点引用而不是坐标：移动极点（改 point）后曲线自动跟随，与
+ * 其余引用型几何同一套撤销/删除保护语义。`weights` 缺省 = 非有理曲线；给出时
+ * 长度必须等于极点数，全部为正有限数（全相等时 OCCT 会退化成非有理，这是数学
+ * 定义而非数据丢失）。
+ *
+ * 节点口径与内核 `Geom_BSplineCurve_1` 完全一致：非周期
+ * `sum(multiplicities) = poles + degree + 1`，周期
+ * `sum(multiplicities) - multiplicities[0] = poles`（首尾重数相等且 ≤ degree）。
+ */
+export interface GeoNurbsCurveDef {
+  kind: 'nurbs-curve'
+  id: GeoObjectId
+  layerId: GeoLayerId
+  /** 曲线次数；1..25（OCCT 的 `MaxDegree()`）。 */
+  degree: number
+  /** 极点引用（按顺序，不重复）；至少 degree+1 个。 */
+  controlPoints: readonly GeoObjectId[]
+  /** 有理权值；缺省 = 非有理。长度 = controlPoints。 */
+  weights?: readonly number[]
+  /** 节点值：长度 ≥ 2、有限且严格升序。 */
+  knots: readonly number[]
+  /** 节点重数：与 knots 等长、正整数，上限见内核同口径校验。 */
+  multiplicities: readonly number[]
+  /** 周期曲线标志；必须原样传给内核，不能按数据“猜”。 */
+  periodic: boolean
   style?: GeoStyle
 }
 
@@ -351,18 +390,25 @@ export type GeoCurveDef =
   | GeoSplineDef
   | GeoTrimmedCurveDef
   | GeoOffsetCurveDef
+  | GeoNurbsCurveDef
 
 /**
- * 可被内核直接建出精确曲线的 kind，也是 trimmed/offset 的 source 白名单。
+ * 可被内核直接建出精确曲线的 kind，也是 **trimmed 的 source 白名单**与
+ * `resolveCurveChain` 能解出 base 的 kind 集合。
  *
  * `line` / `polyline` 不在其中：M2b 没有精确直线/折线曲线；把它们放进链里会让
  * `resolveCurveChain` 走到一个内核接不住的 base，所以在文档层就拒掉。
+ *
+ * **offset 的白名单更窄**（只接受圆/弧/椭圆及其 trimmed/offset 链）：NURBS 是
+ * 有控制点的自由曲线，内核没有平面法向可用，`offsetGeoCurve` 接不住。这一点由
+ * 校验器按“链上最内层 base kind”单独判断，不能复用本清单。
  */
 export type GeoKernelCurveKind =
   | 'circle'
   | 'arc'
   | 'ellipse'
   | 'spline'
+  | 'nurbs-curve'
   | 'trimmed-curve'
   | 'offset-curve'
 
@@ -371,6 +417,7 @@ const GEO_KERNEL_CURVE_KINDS: readonly GeoKernelCurveKind[] = [
   'arc',
   'ellipse',
   'spline',
+  'nurbs-curve',
   'trimmed-curve',
   'offset-curve',
 ]
