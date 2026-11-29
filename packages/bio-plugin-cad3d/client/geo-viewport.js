@@ -270,6 +270,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         segmentCount: 0,
         markerCount: 0,
       }),
+      // 命名视图（P212）：没有视口时相机状态不可读写，接口保持可调用。
+      cameraState: () => null,
+      setCameraState: () => ({ ok: false, message: '三维视口尚未就绪，无法加载视图。' }),
     }
   }
 
@@ -2466,6 +2469,63 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     return { x: projection.rect.left + projected.x, y: projection.rect.top + projected.y }
   }
 
+  /* ── 相机状态（P212 命名视图） ───────────────────────────── */
+
+  function needFinite(value) {
+    return typeof value === 'number' && Number.isFinite(value)
+  }
+
+  /**
+   * 当前相机状态：命名视图只保存这一份快照（position/target/up/fov/zoom +
+   * projection）。不做四舍五入——加载后的误差只应来自浮点序列化本身。
+   */
+  function cameraState() {
+    const target = view.controls?.target
+    return {
+      position: camera.position.toArray(),
+      target: target === undefined || target === null ? [0, 0, 0] : target.toArray(),
+      up: camera.up.toArray(),
+      fov: needFinite(camera.fov) ? camera.fov : 45,
+      zoom: needFinite(camera.zoom) ? camera.zoom : 1,
+      projection: camera.isOrthographicCamera === true ? 'orthographic' : 'perspective',
+    }
+  }
+
+  /**
+   * 应用一份相机状态（加载命名视图）：位置/目标/up/fov/zoom 全部恢复，
+   * 再 `controls.update()` 让 OrbitControls 内部球坐标与相机一致。
+   *
+   * 对畸形输入返回 `{ok:false,message}` 而不是抛异常：存储层已经校验过一遍，
+   * 这里是第二道闸门（调试钩子/旧快照都可能直接调）。
+   */
+  function setCameraState(state) {
+    if (state === null || typeof state !== 'object') {
+      return { ok: false, message: '相机状态无效：需要一个对象。' }
+    }
+    const position = isPoint3(state.position) ? state.position : null
+    const target = isPoint3(state.target) ? state.target : null
+    const up = isPoint3(state.up) ? state.up : null
+    if (position === null || target === null) {
+      return { ok: false, message: '相机状态不完整：需要 position / target 各 3 个有限数。' }
+    }
+    camera.position.set(position[0], position[1], position[2])
+    if (up !== null && Math.hypot(up[0], up[1], up[2]) > 1e-9) {
+      camera.up.set(up[0], up[1], up[2]).normalize()
+    }
+    const targetVector = new THREE.Vector3(target[0], target[1], target[2])
+    if (view.controls?.target !== undefined && view.controls?.target !== null) {
+      view.controls.target.copy(targetVector)
+    }
+    if (needFinite(state.fov) && state.fov > 1 && state.fov < 179) camera.fov = state.fov
+    if (needFinite(state.zoom) && state.zoom > 0) camera.zoom = state.zoom
+    camera.updateProjectionMatrix()
+    camera.lookAt(targetVector)
+    camera.updateMatrixWorld()
+    view.controls?.update?.()
+    view.requestRender?.()
+    return { ok: true, camera: cameraState() }
+  }
+
   /* ── 指针 / 键盘 ─────────────────────────────────────────── */
 
   /** 左键按下但还没变成拖拽：用来区分“点击选择”和“框选”。 */
@@ -2836,6 +2896,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     },
     project,
     projectPoint,
+    // 命名视图（P212）：相机快照的读写；存储/命令层持状态，覆盖层只负责应用。
+    cameraState,
+    setCameraState,
     setPicking,
     pickAt,
     // 三点设置工作平面：屏幕点 → 当前工作平面交点（不经过捕捉）。
