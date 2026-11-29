@@ -490,10 +490,19 @@ export default {
      *  - 顺序稳定（模块按固定数组返回），AI 侧 KV 缓存不会每轮失效；
      *  - 卸载时逐个注销——换 profile / 热重载后不会留下悬空的工具实现。
      */
+    /**
+     * 曲线内核会话（P174/M2b）：文档曲线 → curve-spec → 内核 curveId 的缓存。
+     * 求交按需 ensure；文档变化/删除对象/卸载时 dispose 旧内核曲线。
+     *
+     * 先于 AI 工具表创建：`cad.project_point` / `cad.intersect_curves` 的 handler
+     * 在注册时就捕获这个实例（注册表只保存描述符，不支持事后补依赖）。
+     */
+    const curveSession = createGeoCurveSession()
     const aiToolDisposers = []
     if (api.tools !== undefined && api.tools !== null && typeof api.tools.register === 'function') {
       const tools = createCadClientTools({
         session: geoSession,
+        curveSession,
         getSelection: () => geoSession.getSelectedIds(),
         notify,
       })
@@ -513,11 +522,6 @@ export default {
      * 视口与面板共享同一份状态；内核 503 只进状态，不伪造几何。
      */
     const surfaceSession = createGeoSurfaceSession()
-    /**
-     * 曲线内核会话（P174/M2b）：文档曲线 → curve-spec → 内核 curveId 的缓存。
-     * 求交按需 ensure；文档变化/删除对象/卸载时 dispose 旧内核曲线。
-     */
-    const curveSession = createGeoCurveSession()
     /**
      * 网格内核会话（P176/M5b）：文档网格 → /api/mesh 的内核对象；
      * 布尔/减面/修复/测量/导出都经它串行执行，换文档/删除对象时 dispose。

@@ -49,9 +49,50 @@
  * `aiCreate` 的 `aiIdPlanner` 同一套规则（`pt-N`/`cv-N`/`sf-N` 取自计数器）。
  * 试算只用于“同一批里互相引用”；若期间文档被别处改过，服务端会以 422
  * “引用不存在”原文拒绝，不会静默建出一条指向错点的线。
+ *
+ * ## 阶段 1（P194）：曲线编辑 / 变换 / 图层 / 选择
+ *
+ * 工具表从 10 条扩到 29 条，新增的四组都**复用现有会话 API 与纯函数**，不重写
+ * 业务：
+ *  - 曲线：`geo-commands.js` 的 `curveEditUnavailableReason` / `joinPolylines` /
+ *    `buildSplitPayloads` / `projectToCurveTarget` / `buildProjectPointPayload` /
+ *    `buildIntersectionPointPayloads` / `buildJoinScriptActions`；
+ *  - 内核：`geo-curve-session.js` 的 `intersectObjects` / `projectPointToCurve`
+ *    （经 `options.curveSession` 注入，Node 单测用假会话断言调用参数）；
+ *  - 变换：`geo-transform.js` 的 `buildTransformPatches` / `buildCopyPayload`；
+ *  - 图层：`geo-session.js` 的 `createLayer/updateLayer/deleteLayer/setCurrentLayer/
+ *    assignLayer`，读侧复用 `geo-model.js` 的 `layerRows`。
+ *
+ * 两组“按 id 点名”的工具（曲线编辑、变换）把 id 临时拼成一次选择快照，交给
+ * 命令层同一份可用性判定——这样“AI 能不能做”和“按钮能不能点”不会给出两种答案。
+ *
+ * 图层删除标 `reversible`：服务端删除图层也是可 undo 的写事务（与删除对象不同），
+ * 因此不能借用 `cad.delete_objects` 的 `irreversible`。当前层/最后层/在用层的
+ * 拒绝文案由服务端给出，这里**原文透传**，不改写成泛泛的“删除失败”。
  */
 
-import { GEO_KIND_LABELS } from './geo-model.js'
+import {
+  buildIntersectionPointPayloads,
+  buildJoinScriptActions,
+  buildProjectPointPayload,
+  buildSplitPayloads,
+  curveEditUnavailableReason,
+  findCoincidentPoint,
+  joinPolylines,
+  joinUnavailableReason,
+  projectToCurveTarget,
+} from './geo-commands.js'
+import {
+  GEO_KIND_LABELS,
+  effectiveGeoStyle,
+  findObject as findGeoObject,
+  layerRows,
+} from './geo-model.js'
+import {
+  buildCopyPayload,
+  buildTransformPatches,
+  selectionCenter,
+} from './geo-transform.js'
 
 /**
  * 参数：三维坐标。只声明形状；长度=3 与有限数由 handler 再判（ParamShape
@@ -300,6 +341,8 @@ const ID_RULES = Object.freeze({
   point: { prefix: 'pt', field: 'point' },
   line: { prefix: 'cv', field: 'curve' },
   circle: { prefix: 'cv', field: 'curve' },
+  arc: { prefix: 'cv', field: 'curve' },
+  ellipse: { prefix: 'cv', field: 'curve' },
   spline: { prefix: 'cv', field: 'curve' },
   'extrude-surface': { prefix: 'sf', field: 'surface' },
 })
@@ -663,19 +706,741 @@ async function runScript(session, args) {
   return ok(value)
 }
 
+/* ───────────────────── 阶段 1：曲线编辑 / 变换 / 图层（P194） ───────────────────── */
+
+/** 会话快照里的历史；没有会话/坏快照时给空历史（与 `geo-session` 同形）。 */
+function currentHistory(session) {
+  const state = stateOf(session)
+  return isRecord(state?.history)
+    ? { ...state.history }
+    : { canUndo: false, canRedo: false, depth: 0 }
+}
+
+/**
+ * 把“按 id 点名”的一组对象拼成一次选择快照，交给命令层同一份可用性判定。
+ *
+ * 曲线编辑 / 变换的 UI 命令都以“当前选择”为输入；AI 工具按 id 点名。临时拼
+ * 快照而不是复制一套 kind/锁定/内核判断，保证“AI 能不能做”与“按钮能不能点”
+ * 不会给出两种答案。快照只读，不写回会话。
+ */
+function selectionState(document, ids) {
+  return {
+    loaded: true,
+    busy: false,
+    document,
+    selectedIds: [...ids],
+    selectedId: ids[0] ?? null,
+    selectedLayerId: null,
+  }
+}
+
+/** 按 id 找对象；找不到给可操作错误，不伪造。 */
+function requireObject(document, id) {
+  const object = findGeoObject(document, id)
+  if (object === undefined) {
+    return { error: `未找到几何对象 ${id}；请先用 cad.list_objects 查看可用 id。` }
+  }
+  return { object }
+}
+
+/**
+ * 曲线编辑目标：存在性 + 命令层可用性（是否曲线、是否锁定、能否进内核）。
+ *
+ * `mode` 与 `curveEditUnavailableReason` 同口径：'offset' / 'trim' / 'split' /
+ * 'intersect'。offset 还会检查基础曲线是不是圆/弧/椭圆（样条不支持）。
+ */
+function requireCurveTarget(document, id, mode) {
+  const found = requireObject(document, id)
+  if (found.error !== undefined) return found
+  const reason = curveEditUnavailableReason(selectionState(document, [id]), 1, mode)
+  return reason === null ? found : { error: reason }
+}
+
+/** 三点弧：坐标与点 id 两种形式不能混用（与 cad.create_line 同口径）。 */
+async function createArc(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const fields = ['start', 'through', 'end']
+  const forms = fields.map((field) =>
+    typeof args[field] === 'string' && args[field] !== '' ? 'id' : 'point',
+  )
+  if (new Set(forms).size !== 1) {
+    return fail(
+      'start/through/end 必须同时是坐标 [x,y,z]，或同时是已有点 id（如 pt-1）；不能混用。',
+      ['start/through/end：形状不一致'],
+    )
+  }
+
+  if (forms[0] === 'id') {
+    const ids = fields.map((field) => args[field])
+    const issues = []
+    for (const id of ids) {
+      const found = requireObject(document, id)
+      if (found.error !== undefined) issues.push(found.error)
+      else if (!isPointObject(found.object)) {
+        issues.push(`引用的 ${id} 是 ${found.object.kind}，不是点对象。`)
+      }
+    }
+    if (issues.length > 0) return fail(`${issues.join('；')}请先创建这三个点。`, issues)
+    const result = await session.create({
+      kind: 'arc',
+      start: ids[0],
+      through: ids[1],
+      end: ids[2],
+    })
+    if (result?.ok !== true) return passthrough(result ?? {})
+    return ok(
+      changeValue(result.document, result.history, result.id === undefined ? [] : [result.id]),
+    )
+  }
+
+  const points = []
+  const issues = []
+  fields.forEach((field, index) => {
+    const parsed = parseVec3(args[field])
+    if (parsed.error !== undefined) issues.push(`${field}：${parsed.error}`)
+    else points[index] = parsed.value
+  })
+  if (issues.length > 0) return fail(`三点弧的坐标不合法：${issues.join('；')}。`, issues)
+
+  const planner = createIdPlanner(document)
+  const pointIds = points.map(() => planner.reserve('point'))
+  planner.reserve('arc')
+  const result = await session.createBatch([
+    ...points.map((point) => ({ kind: 'point', point })),
+    { kind: 'arc', start: pointIds[0], through: pointIds[1], end: pointIds[2] },
+  ])
+  if (result?.ok !== true) return passthrough(result ?? {})
+  return ok(changeValue(result.document, result.history, result.ids ?? []))
+}
+
+/** 椭圆：中心坐标会自动建点；rotation 输入用度，文档/服务端存弧度。 */
+async function createEllipse(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+
+  const majorRadius = args.majorRadius
+  const minorRadius = args.minorRadius
+  if (typeof majorRadius !== 'number' || !Number.isFinite(majorRadius) || majorRadius <= 0) {
+    return fail(`majorRadius 必须是大于 0 的有限数字（米），收到 ${JSON.stringify(majorRadius)}。`, [
+      'majorRadius：应 > 0',
+    ])
+  }
+  if (typeof minorRadius !== 'number' || !Number.isFinite(minorRadius) || minorRadius <= 0) {
+    return fail(`minorRadius 必须是大于 0 的有限数字（米），收到 ${JSON.stringify(minorRadius)}。`, [
+      'minorRadius：应 > 0',
+    ])
+  }
+  // 与「创建椭圆」对话框、服务端校验同一口径：长短轴写反了在客户端先拦下。
+  if (majorRadius < minorRadius) {
+    return fail('majorRadius 必须大于等于 minorRadius（长短轴写反了）。', [
+      'majorRadius：应 ≥ minorRadius',
+    ])
+  }
+
+  let normal = [0, 0, 1]
+  if (args.normal !== undefined) {
+    const parsed = parseVec3(args.normal)
+    if (parsed.error !== undefined) return fail(`normal ${parsed.error}。`, ['normal：应为 [x, y, z]'])
+    if (parsed.value.every((item) => item === 0)) {
+      return fail('normal 不能是零向量 [0, 0, 0]；缺省为 [0, 0, 1]。', ['normal：不能为零向量'])
+    }
+    normal = parsed.value
+  }
+  let rotation = 0
+  if (args.rotation !== undefined) {
+    if (typeof args.rotation !== 'number' || !Number.isFinite(args.rotation)) {
+      return fail(`rotation 必须是有限数字（度），收到 ${JSON.stringify(args.rotation)}。`, [
+        'rotation：应为有限数字',
+      ])
+    }
+    rotation = (args.rotation * Math.PI) / 180
+  }
+
+  const centerIsId = typeof args.center === 'string' && args.center !== ''
+  if (centerIsId) {
+    const found = requireObject(document, args.center)
+    if (found.error !== undefined) return fail(found.error, ['center：引用的点不存在'])
+    if (!isPointObject(found.object)) {
+      return fail(`center 引用的 ${args.center} 是 ${found.object.kind}，不是点对象。`, [
+        'center：不是点',
+      ])
+    }
+    const result = await session.create({
+      kind: 'ellipse',
+      center: args.center,
+      normal,
+      majorRadius,
+      minorRadius,
+      rotation,
+    })
+    if (result?.ok !== true) return passthrough(result ?? {})
+    return ok(
+      changeValue(result.document, result.history, result.id === undefined ? [] : [result.id]),
+    )
+  }
+
+  const center = parseVec3(args.center)
+  if (center.error !== undefined) return fail(`center ${center.error}。`, ['center：应为 [x, y, z]'])
+  const planner = createIdPlanner(document)
+  const centerId = planner.reserve('point')
+  planner.reserve('ellipse')
+  const result = await session.createBatch([
+    { kind: 'point', point: center.value },
+    {
+      kind: 'ellipse',
+      center: centerId,
+      normal,
+      majorRadius,
+      minorRadius,
+      rotation,
+    },
+  ])
+  if (result?.ok !== true) return passthrough(result ?? {})
+  return ok(changeValue(result.document, result.history, result.ids ?? []))
+}
+
+/** 偏移圆/弧/椭圆（含其修剪/偏移结果）；样条/直线/折线不支持。 */
+async function offsetCurve(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const target = requireCurveTarget(document, args.id, 'offset')
+  if (target.error !== undefined) return fail(target.error, [`id：${args.id} 不能偏移`])
+  const distance = args.distance
+  if (typeof distance !== 'number' || !Number.isFinite(distance) || distance === 0) {
+    return fail(`distance 必须是非零有限数字（米，正=外扩、负=内缩），收到 ${JSON.stringify(distance)}。`, [
+      'distance：应非零',
+    ])
+  }
+  const result = await session.create({
+    kind: 'offset-curve',
+    source: args.id,
+    distance,
+  })
+  if (result?.ok !== true) return passthrough(result ?? {})
+  return ok(
+    changeValue(result.document, result.history, result.id === undefined ? [] : [result.id], {
+      source: args.id,
+      distance,
+    }),
+  )
+}
+
+/** 修剪曲线：归一化区间 0..1，start < end；源曲线不被修改。 */
+async function trimCurve(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const target = requireCurveTarget(document, args.id, 'trim')
+  if (target.error !== undefined) return fail(target.error, [`id：${args.id} 不能修剪`])
+
+  const start = args.start
+  const end = args.end
+  if (typeof start !== 'number' || !Number.isFinite(start) || start < 0 || start > 1) {
+    return fail(`start 必须是 0..1 的归一化参数（0 是曲线起点），收到 ${JSON.stringify(start)}。`, [
+      'start：应在 0..1',
+    ])
+  }
+  if (typeof end !== 'number' || !Number.isFinite(end) || end < 0 || end > 1) {
+    return fail(`end 必须是 0..1 的归一化参数（1 是曲线终点），收到 ${JSON.stringify(end)}。`, [
+      'end：应在 0..1',
+    ])
+  }
+  if (!(end > start)) {
+    return fail(`end 必须大于 start（当前 start=${start}、end=${end}）。`, ['end：应大于 start'])
+  }
+
+  const result = await session.create({
+    kind: 'trimmed-curve',
+    source: args.id,
+    start,
+    end,
+  })
+  if (result?.ok !== true) return passthrough(result ?? {})
+  return ok(
+    changeValue(result.document, result.history, result.id === undefined ? [] : [result.id], {
+      source: args.id,
+      interval: [start, end],
+    }),
+  )
+}
+
+/** 分割曲线：N 个内部分割点 → N+1 段 trimmed-curve，批量一条 undo。 */
+async function splitCurve(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const target = requireCurveTarget(document, args.id, 'split')
+  if (target.error !== undefined) return fail(target.error, [`id：${args.id} 不能分割`])
+
+  const built = buildSplitPayloads(args.id, args.parameters)
+  if (!built.ok) return fail(built.message, ['parameters：应为 (0,1) 内的内部分割点'])
+  const result = await session.createBatch(built.payloads)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const ids = Array.isArray(result.ids) ? result.ids : []
+  return ok(
+    changeValue(result.document, result.history, ids, {
+      source: args.id,
+      segments: built.payloads.length,
+    }),
+  )
+}
+
+/** 连接直线/多段线：纯函数排链 → 同一条脚本事务建 polyline 并删源线。 */
+async function joinCurves(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const ids = parseIds(args.ids, 'ids', '对象 id')
+  if (ids.error !== undefined) return fail(ids.error, ['ids：应为对象 id 数组'])
+  if (ids.value.length < 2) {
+    return fail(`连接至少需要 2 条直线/多段线（当前 ${ids.value.length} 个）。`, ['ids：至少 2 个'])
+  }
+  const issues = []
+  for (const id of ids.value) {
+    const found = requireObject(document, id)
+    if (found.error !== undefined) issues.push(found.error)
+  }
+  if (issues.length > 0) return fail(issues.join('；'), issues)
+
+  const reason = joinUnavailableReason(selectionState(document, ids.value))
+  if (reason !== null) return fail(reason)
+  const sources = ids.value.map((id) => findGeoObject(document, id))
+  const joined = joinPolylines(sources, objectsOf(document))
+  if (!joined.ok) return fail(joined.message)
+  const scripted = buildJoinScriptActions(joined, ids.value)
+  if (!scripted.ok) return fail(scripted.message)
+  // 先建后删同一事务：任一步失败整段回滚，不会留下“线删了、折线没建”的半成品。
+  const result = await session.script(scripted.actions)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const created = Array.isArray(result.ids) ? result.ids : []
+  return ok(
+    changeValue(result.document, result.history, created, {
+      id: created[0] ?? null,
+      sourceIds: [...ids.value],
+      pointIds: [...joined.pointIds],
+      closed: joined.closed === true,
+    }),
+  )
+}
+
+/** 点到曲线投影：内核最近点 → 与已有点重合（<1e-6）时不新增。 */
+async function projectPoint(session, curveSession, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  if (args.pointId === args.curveId) {
+    return fail('pointId 与 curveId 不能是同一个对象：投影需要 1 个点和 1 条曲线。', [
+      'pointId/curveId：不能相同',
+    ])
+  }
+  const pointExists = requireObject(document, args.pointId)
+  if (pointExists.error !== undefined) return fail(pointExists.error, ['pointId：对象不存在'])
+  if (!isPointObject(pointExists.object)) {
+    return fail(`pointId 引用的 ${args.pointId} 是 ${pointExists.object.kind}，不是点对象。`, [
+      'pointId：不是点',
+    ])
+  }
+  const curveExists = requireObject(document, args.curveId)
+  if (curveExists.error !== undefined) return fail(curveExists.error, ['curveId：对象不存在'])
+
+  const target = projectToCurveTarget(selectionState(document, [args.pointId, args.curveId]))
+  if (!target.ok) return fail(target.message)
+  if (curveSession === null || typeof curveSession.projectPointToCurve !== 'function') {
+    return fail('曲线内核会话尚未就绪：三维视口还在加载，请稍后重试。')
+  }
+  const coordinates = parseVec3(target.point.point)
+  if (coordinates.error !== undefined) {
+    return fail(`点 ${args.pointId} 的坐标无效：${coordinates.error}。`)
+  }
+
+  // 内核会话的“当前文档”由订阅对账更新；AI 调用可能紧跟 load() 之后，这里
+  // 显式同步一次（签名相同 = 零请求），避免首次投影读到“文档未加载”。
+  if (typeof curveSession.sync === 'function') await curveSession.sync(document)
+  const projected = await curveSession.projectPointToCurve(args.curveId, coordinates.value)
+  if (projected?.ok !== true) return passthrough(projected ?? {})
+  const built = buildProjectPointPayload(projected.projection)
+  if (!built.ok) return fail(built.message)
+
+  const existing = findCoincidentPoint(document, built.payload.point)
+  if (existing !== null) {
+    return ok({
+      id: existing.id,
+      created: false,
+      reused: true,
+      distance: built.distance,
+      parameter: built.parameter,
+      point: built.payload.point,
+      history: currentHistory(session),
+    })
+  }
+  const result = await session.create(built.payload)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  return ok(
+    changeValue(result.document, result.history, result.id === undefined ? [] : [result.id], {
+      id: result.id ?? null,
+      reused: false,
+      distance: built.distance,
+      parameter: built.parameter,
+      point: built.payload.point,
+    }),
+  )
+}
+
+/** 两曲线求交：内核交点按 1e-6 去重后批量建点；无交点不写文档。 */
+async function intersectCurves(session, curveSession, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  if (args.idA === args.idB) {
+    return fail('不能对同一条曲线求交：idA 与 idB 必须是两条不同的曲线。', [
+      'idA/idB：不能相同',
+    ])
+  }
+  const issues = []
+  for (const id of [args.idA, args.idB]) {
+    const found = requireObject(document, id)
+    if (found.error !== undefined) issues.push(found.error)
+  }
+  if (issues.length > 0) return fail(issues.join('；'), issues)
+  const reason = curveEditUnavailableReason(
+    selectionState(document, [args.idA, args.idB]),
+    2,
+    'intersect',
+  )
+  if (reason !== null) return fail(reason)
+  if (curveSession === null || typeof curveSession.intersectObjects !== 'function') {
+    return fail('曲线内核会话尚未就绪：三维视口还在加载，请稍后重试。')
+  }
+
+  // 同投影：先与内核会话对账一次，避免首次求交读到“文档未加载”。
+  if (typeof curveSession.sync === 'function') await curveSession.sync(document)
+  const intersected = await curveSession.intersectObjects(args.idA, args.idB)
+  if (intersected?.ok !== true) return passthrough(intersected ?? {})
+  const built = buildIntersectionPointPayloads(intersected.intersections)
+  if (!built.ok) return fail(built.message)
+  // 无交点不写文档：不能为了让用户“看到点什么”而创建假点。
+  if (built.payloads.length === 0) {
+    return ok({
+      ids: [],
+      created: 0,
+      count: 0,
+      points: [],
+      message: '两条曲线没有交点；未写入文档。',
+      history: currentHistory(session),
+    })
+  }
+  const result = await session.createBatch(built.payloads)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  return ok(
+    changeValue(result.document, result.history, result.ids ?? [], {
+      points: built.payloads.map((payload) => payload.point),
+    }),
+  )
+}
+
+/** 变换的公共写入口：一批 `{id, patch}` → 一次批量更新（一条 undo）。 */
+async function transformObjects(session, ids, op) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const built = buildTransformPatches(loaded.document, ids, op)
+  if (!built.ok) return fail(built.message)
+  const result = await session.updateBatch(built.patches)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  return ok(
+    changeValue(
+      result.document,
+      result.history,
+      Array.isArray(result.ids) ? result.ids : built.patchedIds,
+      { count: built.selectedCount, pointIds: built.pointIds },
+    ),
+  )
+}
+
+async function moveObjects(session, args) {
+  const ids = parseIds(args.ids, 'ids', '对象 id')
+  if (ids.error !== undefined) return fail(ids.error, ['ids：应为对象 id 数组'])
+  const delta = parseVec3(args.delta)
+  if (delta.error !== undefined) return fail(`delta ${delta.error}。`, ['delta：应为 [x, y, z]'])
+  return transformObjects(session, ids.value, { kind: 'move', delta: delta.value })
+}
+
+/** 旋转：绕世界 Z 轴，角度用度；中心缺省 = 包围盒中心。 */
+async function rotateObjects(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const ids = parseIds(args.ids, 'ids', '对象 id')
+  if (ids.error !== undefined) return fail(ids.error, ['ids：应为对象 id 数组'])
+  const angle = args.angle
+  if (typeof angle !== 'number' || !Number.isFinite(angle)) {
+    return fail(`angle 必须是有限数字（度），收到 ${JSON.stringify(angle)}。`, [
+      'angle：应为有限数字',
+    ])
+  }
+  let center
+  if (args.center !== undefined) {
+    const parsed = parseVec3(args.center)
+    if (parsed.error !== undefined) return fail(`center ${parsed.error}。`, ['center：应为 [x, y, z]'])
+    center = parsed.value
+  } else {
+    center = selectionCenter(loaded.document, ids.value)
+    if (center === null) {
+      return fail('无法确定旋转中心：这些对象没有可见几何；请显式传 center。')
+    }
+  }
+  return transformObjects(session, ids.value, {
+    kind: 'rotate',
+    angle: (angle * Math.PI) / 180,
+    axis: [0, 0, 1],
+    center,
+  })
+}
+
+/** 缩放：以包围盒中心（或显式 center）等比缩放，scale > 0。 */
+async function scaleObjects(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const ids = parseIds(args.ids, 'ids', '对象 id')
+  if (ids.error !== undefined) return fail(ids.error, ['ids：应为对象 id 数组'])
+  const scale = args.scale
+  if (typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0) {
+    return fail(`scale 必须是大于 0 的有限数字，收到 ${JSON.stringify(scale)}。`, [
+      'scale：应 > 0',
+    ])
+  }
+  let center
+  if (args.center !== undefined) {
+    const parsed = parseVec3(args.center)
+    if (parsed.error !== undefined) return fail(`center ${parsed.error}。`, ['center：应为 [x, y, z]'])
+    center = parsed.value
+  } else {
+    center = selectionCenter(loaded.document, ids.value)
+    if (center === null) {
+      return fail('无法确定缩放中心：这些对象没有可见几何；请显式传 center。')
+    }
+  }
+  return transformObjects(session, ids.value, { kind: 'scale', factor: scale, center })
+}
+
+/** 复制：新点 + 副本一次批量创建（一条 undo）；id 与预测不符时撤销并报错。 */
+async function copyObjects(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const ids = parseIds(args.ids, 'ids', '对象 id')
+  if (ids.error !== undefined) return fail(ids.error, ['ids：应为对象 id 数组'])
+  const delta = parseVec3(args.delta)
+  if (delta.error !== undefined) return fail(`delta ${delta.error}。`, ['delta：应为 [x, y, z]'])
+
+  const built = buildCopyPayload(loaded.document, ids.value, delta.value)
+  if (!built.ok) return fail(built.message)
+  const result = await session.createBatch(built.payloads)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const createdIds = Array.isArray(result.ids) ? result.ids : []
+  const mismatch =
+    createdIds.length !== built.expectedIds.length ||
+    createdIds.some((id, index) => id !== built.expectedIds[index])
+  if (mismatch) {
+    if (typeof session.undo === 'function') await session.undo()
+    return fail(
+      '复制期间文档被其它操作修改（新对象 id 与预测不一致），已撤销本次复制，请重试。',
+    )
+  }
+  const copies = built.selectedCopyIds.filter((id) => typeof id === 'string' && id !== '')
+  return ok(
+    changeValue(result.document, result.history, copies, {
+      payloadCount: built.payloads.length,
+    }),
+  )
+}
+
+/* ─────────────────────────── 图层 / 选择（P194） ─────────────────────────── */
+
+/** 图层写操作的公共摘要：图层行 + 当前层 + 历史/版本。 */
+function layerValue(result, extra) {
+  const document = isRecord(result.document) ? result.document : null
+  const value = {
+    layers: document === null ? [] : layerRows(document),
+    currentLayerId:
+      document !== null && typeof document.currentLayerId === 'string'
+        ? document.currentLayerId
+        : null,
+    history: isRecord(result.history)
+      ? { ...result.history }
+      : { canUndo: false, canRedo: false, depth: 0 },
+    ...(extra ?? {}),
+  }
+  if (document !== null && document.version !== undefined) value.version = document.version
+  return ok(value)
+}
+
+function listLayers(session) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const layers = layerRows(document)
+  return ok({
+    count: layers.length,
+    currentLayerId:
+      typeof document.currentLayerId === 'string' ? document.currentLayerId : null,
+    layers,
+  })
+}
+
+async function createLayer(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const input = { name: args.name }
+  if (args.color !== undefined) input.color = args.color
+  if (args.visible !== undefined) input.visible = args.visible
+  if (args.locked !== undefined) input.locked = args.locked
+  const result = await session.createLayer(input)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  return layerValue(result, { id: typeof result.id === 'string' ? result.id : null })
+}
+
+/** 图层 patch 允许的字段（与服务端 `UPDATE_LAYER_PATCH_FIELDS` 的常用子集一致）。 */
+const LAYER_PATCH_FIELDS = Object.freeze(['name', 'color', 'visible', 'locked'])
+
+async function updateLayer(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const patch = args.patch
+  if (!isRecord(patch)) return fail('patch 必须是对象。', ['patch：应为对象'])
+  const unknown = Object.keys(patch).filter((key) => !LAYER_PATCH_FIELDS.includes(key))
+  if (unknown.length > 0) {
+    return fail(
+      `patch 不接受字段 ${unknown.join('、')}；只接受 ${LAYER_PATCH_FIELDS.join('、')}。`,
+      unknown.map((key) => `patch.${key}：不支持`),
+    )
+  }
+  if (Object.keys(patch).length === 0) {
+    return fail('patch 至少要改一个字段（name/color/visible/locked）。', [
+      'patch：至少 1 个字段',
+    ])
+  }
+  const result = await session.updateLayer(args.id, patch)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  return layerValue(result, { id: args.id })
+}
+
+async function setCurrentLayer(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const result = await session.setCurrentLayer(args.id)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  return layerValue(result, { id: args.id })
+}
+
+async function assignLayer(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const ids = parseIds(args.ids, 'ids', '对象 id')
+  if (ids.error !== undefined) return fail(ids.error, ['ids：应为对象 id 数组'])
+  const result = await session.assignLayer(ids.value, args.layerId)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const assigned = Array.isArray(result.ids) ? result.ids : ids.value
+  return layerValue(result, { ids: [...assigned], count: assigned.length, layerId: args.layerId })
+}
+
+/**
+ * 删除图层（可撤销）。
+ *
+ * 不在客户端“自动迁移”或预判当前层/最后层：这些是服务端写闸门的判断，
+ * 原文透传（`geo-layer-current`/`geo-layer-last`/`geo-layer-in-use`）才能让
+ * 用户看到真实原因与对象 id。
+ */
+async function deleteLayer(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const options = {}
+  if (typeof args.moveTo === 'string' && args.moveTo !== '') options.moveTo = args.moveTo
+  const result = await session.deleteLayer(args.id, options)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const moved = Array.isArray(result.moved)
+    ? result.moved.filter((id) => typeof id === 'string' && id !== '')
+    : []
+  return layerValue(result, {
+    deleted: typeof result.deleted === 'string' ? result.deleted : args.id,
+    moved,
+    movedCount: moved.length,
+  })
+}
+
+/**
+ * 只改选择、不改文档。
+ *
+ * 隐藏/锁定/不存在的 id 不静默丢掉：逐个记进 `ignored` 并说明原因。全部不可选
+ * 时直接失败（`session.selectMany` 会把它们过滤成空选择，那种“成功但什么都没
+ * 选中”的结果对模型没有信息量）。
+ */
+async function selectObjects(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const ids = parseIds(args.ids, 'ids', '对象 id')
+  if (ids.error !== undefined) return fail(ids.error, ['ids：应为对象 id 数组'])
+
+  const selectable = []
+  const ignored = []
+  for (const id of new Set(ids.value)) {
+    const object = findGeoObject(document, id)
+    if (object === undefined) {
+      ignored.push({ id, reason: '对象不存在' })
+      continue
+    }
+    const style = effectiveGeoStyle(document, object)
+    if (!style.visible) {
+      ignored.push({ id, reason: '对象已隐藏' })
+      continue
+    }
+    if (style.locked) {
+      ignored.push({ id, reason: '对象在锁定图层上' })
+      continue
+    }
+    selectable.push(id)
+  }
+  if (selectable.length === 0) {
+    return fail(
+      `没有可被选中的对象：${ignored.map((entry) => `${entry.id}（${entry.reason}）`).join('、')}。`,
+      ignored.map((entry) => `${entry.id}：${entry.reason}`),
+    )
+  }
+  if (typeof session.selectMany === 'function') session.selectMany(selectable)
+  const state = stateOf(session)
+  const selected = Array.isArray(state?.selectedIds)
+    ? state.selectedIds.filter((id) => typeof id === 'string' && id !== '')
+    : [...selectable]
+  return ok({
+    ids: selected,
+    count: selected.length,
+    ignored,
+    selectedId: selected[0] ?? null,
+    history: isRecord(state?.history)
+      ? { ...state.history }
+      : { canUndo: false, canRedo: false, depth: 0 },
+  })
+}
+
 /* ───────────────────────────── 工具表定义 ───────────────────────────── */
 
 /**
  * 造客户端 AI 工具表。
  *
  * @param {object} options
- * @param {object} options.session `createGeoSession()` 实例（create/createBatch/script/getState）
+ * @param {object} options.session `createGeoSession()` 实例（create/createBatch/updateBatch/
+ *   script/图层写入口/getState）
+ * @param {object} [options.curveSession] `createGeoCurveSession()` 实例；求交/投影经它
+ *   访问曲线内核（缺省时这两条工具给“内核会话未就绪”，不会伪造结果）
  * @param {() => string[]} [options.getSelection] 当前选中 id（缺省读会话快照）
  * @param {(message: string, kind?: string) => void} [options.notify] 成功提示出口（删除用）
  * @returns {object[]} `ClientToolDescriptor[]`，按本数组顺序稳定登记
  */
 export function createCadClientTools(options = {}) {
   const session = options.session ?? null
+  const curveSession = options.curveSession ?? null
   const selectionOf =
     typeof options.getSelection === 'function' ? options.getSelection : undefined
   const notify = typeof options.notify === 'function' ? options.notify : undefined
@@ -850,6 +1615,288 @@ export function createCadClientTools(options = {}) {
       parameters: {},
       impact: 'read',
       execute: () => readSelection(session, selectionOf),
+    }),
+    /* ── 阶段 1：曲线编辑（P194） ── */
+    define({
+      name: 'cad.create_arc',
+      title: '创建三点弧',
+      description:
+        '创建三点弧。start/through/end 同时传 [x,y,z] 时自动创建三个点再建弧；同时传已有点 id（如 pt-1）时只建弧。两种形式不能混用；三点共线/重合由服务端拒绝并原文返回。整批一条 undo，新对象进入当前图层。',
+      parameters: {
+        start: { ...pointRef('弧起点：[x, y, z] 或已有点 id'), required: true },
+        through: { ...pointRef('弧上中间点：[x, y, z] 或已有点 id'), required: true },
+        end: { ...pointRef('弧终点：[x, y, z] 或已有点 id'), required: true },
+      },
+      impact: 'reversible',
+      execute: (args) => createArc(session, args),
+    }),
+    define({
+      name: 'cad.create_ellipse',
+      title: '创建椭圆',
+      description:
+        '创建椭圆。center 传 [x,y,z] 时自动创建中心点，传点 id 时只建椭圆；normal 缺省 [0,0,1]；majorRadius 必须 ≥ minorRadius（米）；rotation 是绕法向的角度（度，输入用度、文档存弧度）。整批一条 undo。',
+      parameters: {
+        center: { ...pointRef('椭圆中心：[x, y, z] 或已有点 id'), required: true },
+        normal: vec3('椭圆所在平面的法向，缺省 [0, 0, 1]'),
+        majorRadius: { type: 'number', required: true, description: '长半轴（米，> 0）' },
+        minorRadius: { type: 'number', required: true, description: '短半轴（米，> 0 且 ≤ 长半轴）' },
+        rotation: { type: 'number', description: '绕法向的旋转角（度，缺省 0）' },
+      },
+      impact: 'reversible',
+      execute: (args) => createEllipse(session, args),
+    }),
+    define({
+      name: 'cad.offset_curve',
+      title: '偏移曲线',
+      description:
+        '偏移圆/弧/椭圆（含它们的修剪/偏移结果）：distance 单位米，正 = 外扩、负 = 内缩，不能为 0；样条/直线/折线没有内核偏移，直接拒绝。创建一条 offset-curve，一条 undo。',
+      parameters: {
+        id: { type: 'string', required: true, description: '源曲线 id（圆/弧/椭圆及其修剪/偏移结果）' },
+        distance: { type: 'number', required: true, description: '偏移距离（米，非零；正=外扩、负=内缩）' },
+      },
+      impact: 'reversible',
+      execute: (args) => offsetCurve(session, args),
+    }),
+    define({
+      name: 'cad.trim_curve',
+      title: '修剪曲线',
+      description:
+        '按归一化参数 start/end（0..1，start < end）修剪曲线，创建一条 trimmed-curve；源曲线不被修改。一条 undo。',
+      parameters: {
+        id: { type: 'string', required: true, description: '源曲线 id' },
+        start: { type: 'number', required: true, description: '起点归一化参数（0..1）' },
+        end: { type: 'number', required: true, description: '终点归一化参数（0..1，且 > start）' },
+      },
+      impact: 'reversible',
+      execute: (args) => trimCurve(session, args),
+    }),
+    define({
+      name: 'cad.split_curve',
+      title: '分割曲线',
+      description:
+        '按内部分割点 parameters（(0,1) 开区间，可乱序，自动升序去重）把曲线切成 N+1 段 trimmed-curve；批量一条 undo，返回全部分段 id。',
+      parameters: {
+        id: { type: 'string', required: true, description: '源曲线 id' },
+        parameters: {
+          type: 'array',
+          items: { type: 'number' },
+          required: true,
+          description: '内部分割点数组（每项在 (0,1) 内，如 [0.25, 0.5] 切成 3 段）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => splitCurve(session, args),
+    }),
+    define({
+      name: 'cad.join_curves',
+      title: '连接曲线',
+      description:
+        '把 ≥2 条直线/多段线按端点容差（≤1e-6 m）连成一条 polyline；分叉/断口/闭合多段线带原因拒绝。先建新折线再删源线，同一事务一条 undo。',
+      parameters: {
+        ids: {
+          type: 'array',
+          items: { type: 'string' },
+          required: true,
+          description: '要连接的直线/多段线 id 数组（至少 2 条）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => joinCurves(session, args),
+    }),
+    define({
+      name: 'cad.project_point',
+      title: '点投影到曲线',
+      description:
+        '把点投影到曲线（圆/弧/椭圆/样条及其修剪/偏移结果）上的最近点。投影点与已有点重合（<1e-6 m）时不新增，直接返回已有点 id；否则新建一个点（一条 undo）。返回 id、距离与曲线参数。',
+      parameters: {
+        pointId: { type: 'string', required: true, description: '待投影的点 id' },
+        curveId: { type: 'string', required: true, description: '目标曲线 id（内核可建曲线种类）' },
+      },
+      impact: 'reversible',
+      execute: (args) => projectPoint(session, curveSession, args),
+    }),
+    define({
+      name: 'cad.intersect_curves',
+      title: '两曲线求交',
+      description:
+        '求两条曲线（圆/弧/椭圆/样条及其修剪/偏移结果）的交点，坐标按 1e-6 去重后批量建点，返回 ids 与坐标；没有交点时不写文档。一条 undo。',
+      parameters: {
+        idA: { type: 'string', required: true, description: '第一条曲线 id' },
+        idB: { type: 'string', required: true, description: '第二条曲线 id（不能与 idA 相同）' },
+      },
+      impact: 'reversible',
+      execute: (args) => intersectCurves(session, curveSession, args),
+    }),
+    /* ── 阶段 1：变换（P194） ── */
+    define({
+      name: 'cad.move_objects',
+      title: '移动对象',
+      description:
+        '按 delta [dx,dy,dz]（米）移动指定对象；对象引用的点一起移动。整批一条 undo，选择不受影响。',
+      parameters: {
+        ids: {
+          type: 'array',
+          items: { type: 'string' },
+          required: true,
+          description: '要移动的对象 id 数组（至少 1 个）',
+        },
+        delta: { ...vec3('位移 [dx, dy, dz]（米）'), required: true },
+      },
+      impact: 'reversible',
+      execute: (args) => moveObjects(session, args),
+    }),
+    define({
+      name: 'cad.rotate_objects',
+      title: '旋转对象',
+      description:
+        '绕世界 Z 轴旋转指定对象，angle 单位度；center 缺省为对象包围盒中心。整批一条 undo。',
+      parameters: {
+        ids: {
+          type: 'array',
+          items: { type: 'string' },
+          required: true,
+          description: '要旋转的对象 id 数组（至少 1 个）',
+        },
+        angle: { type: 'number', required: true, description: '旋转角（度，逆时针为正）' },
+        center: vec3('旋转中心 [x, y, z]（米），缺省为包围盒中心'),
+      },
+      impact: 'reversible',
+      execute: (args) => rotateObjects(session, args),
+    }),
+    define({
+      name: 'cad.scale_objects',
+      title: '缩放对象',
+      description:
+        '以 center（缺省为对象包围盒中心）为中心等比缩放指定对象，scale 必须 > 0。整批一条 undo。',
+      parameters: {
+        ids: {
+          type: 'array',
+          items: { type: 'string' },
+          required: true,
+          description: '要缩放的对象 id 数组（至少 1 个）',
+        },
+        scale: { type: 'number', required: true, description: '等比缩放系数（> 0）' },
+        center: vec3('缩放中心 [x, y, z]（米），缺省为包围盒中心'),
+      },
+      impact: 'reversible',
+      execute: (args) => scaleObjects(session, args),
+    }),
+    define({
+      name: 'cad.copy_objects',
+      title: '复制对象',
+      description:
+        '复制指定对象并偏移 delta [dx,dy,dz]（米）；被引用的点和 trimmed/offset 来源链一起复制。返回副本 id，副本进入当前图层。整批一条 undo。',
+      parameters: {
+        ids: {
+          type: 'array',
+          items: { type: 'string' },
+          required: true,
+          description: '要复制的对象 id 数组（至少 1 个）',
+        },
+        delta: { ...vec3('副本位移 [dx, dy, dz]（米）'), required: true },
+      },
+      impact: 'reversible',
+      execute: (args) => copyObjects(session, args),
+    }),
+    /* ── 阶段 1：图层 / 选择（P194） ── */
+    define({
+      name: 'cad.list_layers',
+      title: '列出图层',
+      description:
+        '列出全部图层：id、名称、颜色、可见/锁定、对象数、是否当前层，以及当前图层 id。',
+      parameters: {},
+      impact: 'read',
+      execute: () => listLayers(session),
+    }),
+    define({
+      name: 'cad.create_layer',
+      title: '新建图层',
+      description:
+        '新建图层（name 必填，可带 color/visible/locked）。新对象仍进入当前图层，切换用 cad.set_current_layer。一条 undo，可撤销。',
+      parameters: {
+        name: { type: 'string', required: true, description: '图层名称（非空，不能与已有图层重名）' },
+        color: { type: 'string', description: '图层颜色（十六进制色值字符串）' },
+        visible: { type: 'boolean', description: '是否可见（缺省 true）' },
+        locked: { type: 'boolean', description: '是否锁定（缺省 false）' },
+      },
+      impact: 'reversible',
+      execute: (args) => createLayer(session, args),
+    }),
+    define({
+      name: 'cad.update_layer',
+      title: '修改图层',
+      description:
+        '修改图层字段：patch 只接受 name/color/visible/locked 中的项（至少一项）。一条 undo，可撤销。',
+      parameters: {
+        id: { type: 'string', required: true, description: '图层 id' },
+        patch: {
+          type: 'object',
+          required: true,
+          properties: {
+            name: { type: 'string', description: '新名称（非空，不能重名）' },
+            color: { type: 'string', description: '新颜色（十六进制色值字符串）' },
+            visible: { type: 'boolean', description: '是否可见' },
+            locked: { type: 'boolean', description: '是否锁定' },
+          },
+          description: '要改的字段（只接受 name/color/visible/locked）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => updateLayer(session, args),
+    }),
+    define({
+      name: 'cad.set_current_layer',
+      title: '切换当前图层',
+      description: '把指定图层设为当前图层；之后新建的对象进入该层。一条 undo，可撤销。',
+      parameters: {
+        id: { type: 'string', required: true, description: '目标图层 id' },
+      },
+      impact: 'reversible',
+      execute: (args) => setCurrentLayer(session, args),
+    }),
+    define({
+      name: 'cad.assign_layer',
+      title: '对象改图层',
+      description: '把一批对象移到指定图层，一次批量写入、一条 undo。',
+      parameters: {
+        ids: {
+          type: 'array',
+          items: { type: 'string' },
+          required: true,
+          description: '要迁移的对象 id 数组（至少 1 个）',
+        },
+        layerId: { type: 'string', required: true, description: '目标图层 id' },
+      },
+      impact: 'reversible',
+      execute: (args) => assignLayer(session, args),
+    }),
+    define({
+      name: 'cad.delete_layer',
+      title: '删除图层',
+      description:
+        '删除图层（可 undo，与删除对象不同）。当前图层/最后一个图层/层上仍有对象时服务端拒绝，错误原文返回；层上仍有对象时必须显式给 moveTo，不会自动迁移。',
+      parameters: {
+        id: { type: 'string', required: true, description: '要删除的图层 id' },
+        moveTo: { type: 'string', description: '层上对象的迁移目标图层 id（层为空时不需要）' },
+      },
+      impact: 'reversible',
+      execute: (args) => deleteLayer(session, args),
+    }),
+    define({
+      name: 'cad.select_objects',
+      title: '设置当前选择',
+      description:
+        '把指定对象设为当前选择（只改选择、不改文档、不入 undo）。隐藏/锁定/不存在的 id 不静默丢弃，会在 ignored 里逐个说明原因。',
+      parameters: {
+        ids: {
+          type: 'array',
+          items: { type: 'string' },
+          required: true,
+          description: '要选中的对象 id 数组（至少 1 个）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => selectObjects(session, args),
     }),
   ]
 }
