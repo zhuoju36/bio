@@ -18,7 +18,8 @@ export type GeoLayerId = string
 /**
  * 对象类型。线/折线/圆/弧/椭圆/样条/真 NURBS 都属于“曲线”，共用 `cv-` 前缀与
  * `counters.curve` 计数器；面（平面 + 拉伸/旋转/放样/扫掠/patch）都是 `sf-`，
- * 共用 `counters.surface` 计数器；点是 `pt-`；三角网格是 `ms-`。
+ * 共用 `counters.surface` 计数器；点是 `pt-`；三角网格是 `ms-`；注释对象
+ * （尺寸/文字/引线/标高）共用 `an-` 前缀与 `counters.annotation` 计数器。
  */
 export type GeoObjectKind =
   | 'point'
@@ -38,6 +39,10 @@ export type GeoObjectKind =
   | 'sweep-surface'
   | 'patch-surface'
   | 'mesh'
+  | 'linear-dimension'
+  | 'text'
+  | 'leader'
+  | 'level'
 
 /**
  * 对象级样式：**覆盖**图层（ByLayer）而不是替代它。
@@ -380,6 +385,118 @@ export interface GeoMeshInput {
   readonly normals?: Float32Array
 }
 
+/**
+ * 注释对象族（P216）：线性尺寸、文字、引线、标高。
+ *
+ * 注释只保存**引用与标注参数**，不保存渲染结果（文字轮廓、尺寸箭头、引线箭头
+ * 都由客户端按样式绘制）。因此移动被引用的点后，尺寸测量值、文字/标高的锚点
+ * 与包围盒自动跟随，不需要重算文档对象。
+ *
+ * 四个 kind 共用 `an-` 前缀与 `counters.annotation` 计数器，和曲线/曲面各自
+ * 共用计数器同一口径；删除不回收编号。
+ */
+export type GeoAnnotationKind = 'linear-dimension' | 'text' | 'leader' | 'level'
+
+/** 尺寸/标高文字的缺省小数位（与 UI 显示同口径）。 */
+export const GEO_ANNOTATION_DEFAULT_PRECISION = 3
+
+/** 尺寸/标高 `precision` 的合法范围：0..6 位小数。 */
+export const GEO_ANNOTATION_MAX_PRECISION = 6
+
+/** 文字/引线文本与 `textOverride` 的长度上限（字符数）。 */
+export const GEO_ANNOTATION_MAX_TEXT_LENGTH = 512
+
+/**
+ * 线性尺寸：测量两个点引用之间的直线距离，尺寸线相对测量线平移 `offset`。
+ *
+ * `offset` 是**米制位移向量**（不是距离标量）：它决定尺寸线往哪个方向偏、
+ * 偏多少。`textOverride` 缺省时由客户端用 `precision` 格式化测量值；
+ * `precision` 缺省 3、合法范围 0..6。
+ */
+export interface GeoLinearDimensionDef {
+  kind: 'linear-dimension'
+  id: GeoObjectId
+  layerId: GeoLayerId
+  /** 测量起点（point 引用）。 */
+  start: GeoObjectId
+  /** 测量终点（point 引用）；不得与 start 是同一个点。 */
+  end: GeoObjectId
+  /** 尺寸线相对测量线的位移（米，分量都是有限数）。 */
+  offset: Vec3
+  /** 覆盖自动测量文字；长度 1..512。 */
+  textOverride?: string
+  /** 测量值小数位，0..6，缺省 3。 */
+  precision?: number
+  style?: GeoStyle
+}
+
+/** 单行文字：锚点引用 + 内容 + 字高（米）。 */
+export interface GeoTextDef {
+  kind: 'text'
+  id: GeoObjectId
+  layerId: GeoLayerId
+  /** 文字锚点（point 引用）。 */
+  position: GeoObjectId
+  /** 文字内容，长度 1..512。 */
+  text: string
+  /** 字高（米），有限且 > 0。 */
+  height: number
+  /** 绕文字平面法向的旋转弧度，缺省 0。 */
+  rotation?: number
+  style?: GeoStyle
+}
+
+/** 引线：至少 2 个点引用组成的折线，末端显示文字。 */
+export interface GeoLeaderDef {
+  kind: 'leader'
+  id: GeoObjectId
+  layerId: GeoLayerId
+  /** 引线折线顶点（point 引用，≥2、同一引线内不重复）。 */
+  points: readonly GeoObjectId[]
+  /** 引线文字，长度 1..512。 */
+  text: string
+  /** 字高（米），有限且 > 0。 */
+  height: number
+  style?: GeoStyle
+}
+
+/**
+ * 标高：锚点引用 + 自动取该点 Z 坐标作标高值。
+ *
+ * 建筑专业的“标高”默认显示锚点的绝对高程（米）；`textOverride` 可覆盖成
+ * “±0.000”等本地写法，`precision` 缺省 3、合法 0..6。
+ */
+export interface GeoLevelDef {
+  kind: 'level'
+  id: GeoObjectId
+  layerId: GeoLayerId
+  /** 标高所在点（point 引用）。 */
+  point: GeoObjectId
+  /** 覆盖自动标高文字；长度 1..512。 */
+  textOverride?: string
+  /** 标高值小数位，0..6，缺省 3。 */
+  precision?: number
+  style?: GeoStyle
+}
+
+export type GeoAnnotationDef =
+  | GeoLinearDimensionDef
+  | GeoTextDef
+  | GeoLeaderDef
+  | GeoLevelDef
+
+/** 注释 kind 的历史清单；统计/查询共用，避免多处枚举漂移。 */
+const GEO_ANNOTATION_KINDS: readonly GeoAnnotationKind[] = [
+  'linear-dimension',
+  'text',
+  'leader',
+  'level',
+]
+
+export function isAnnotationKind(kind: GeoObjectKind): kind is GeoAnnotationKind {
+  return GEO_ANNOTATION_KINDS.some((candidate) => candidate === kind)
+}
+
 /** 曲线族：所有 `cv-` 对象。查询函数按 kind 分派，不要在这里做联合假设。 */
 export type GeoCurveDef =
   | GeoLineDef
@@ -466,7 +583,12 @@ export function isSurfaceKind(kind: GeoObjectKind): kind is GeoSurfaceKind {
   return GEO_SURFACE_KINDS.some((candidate) => candidate === kind)
 }
 
-export type GeoObjectDef = GeoPointDef | GeoCurveDef | GeoSurfaceObjectDef | GeoMeshDef
+export type GeoObjectDef =
+  | GeoPointDef
+  | GeoCurveDef
+  | GeoSurfaceObjectDef
+  | GeoMeshDef
+  | GeoAnnotationDef
 
 /**
  * 已用编号（每个类型独立）。删除对象/图层**不回收**编号，保存/重开后 id 必须稳定，
@@ -478,6 +600,15 @@ export interface GeoCounters {
   surface: number
   /** 网格对象数（`ms-N`，P176/M5b）；删除也不回收编号。 */
   mesh: number
+  /**
+   * 注释对象数（`an-N`，P216）。尺寸/文字/引线/标高共用一个计数器。
+   *
+   * 类型上保留可选：P216 之前的 v2 文档没有这个字段，`parseArchDocument`
+   * 打开时补 0（与 `mesh` 同口径）；但校验器仍要求文档**写出**时字段齐全，
+   * 直接调用 `validateArchDocument` 对缺字段报 `geo-counters-invalid`。
+   * 这样老文档能打开、新代码却不会误以为可以漏写计数器。
+   */
+  annotation?: number
   /** 已创建的图层数；删除图层也不回退（`ly-N` 不复用）。 */
   layer: number
 }

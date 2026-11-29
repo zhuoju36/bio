@@ -10,6 +10,7 @@
 
 import type {
   ArchDocument,
+  GeoAnnotationKind,
   GeoCounters,
   GeoLayerId,
   GeoMeshDef,
@@ -20,7 +21,11 @@ import type {
   LayerDef,
   Vec3,
 } from './types.ts'
-import { isSurfaceKind } from './types.ts'
+import {
+  GEO_ANNOTATION_DEFAULT_PRECISION,
+  isAnnotationKind,
+  isSurfaceKind,
+} from './types.ts'
 import { decodeBase64, encodeBase64 } from './base64.ts'
 
 const COUNTER_FIELD: Record<GeoObjectKind, keyof GeoCounters> = {
@@ -41,9 +46,13 @@ const COUNTER_FIELD: Record<GeoObjectKind, keyof GeoCounters> = {
   'sweep-surface': 'surface',
   'patch-surface': 'surface',
   mesh: 'mesh',
+  'linear-dimension': 'annotation',
+  text: 'annotation',
+  leader: 'annotation',
+  level: 'annotation',
 }
 
-const ID_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms'> = {
+const ID_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an'> = {
   point: 'pt',
   line: 'cv',
   polyline: 'cv',
@@ -61,6 +70,10 @@ const ID_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms'> = {
   'sweep-surface': 'sf',
   'patch-surface': 'sf',
   mesh: 'ms',
+  'linear-dimension': 'an',
+  text: 'an',
+  leader: 'an',
+  level: 'an',
 }
 
 const TWO_PI = Math.PI * 2
@@ -180,6 +193,15 @@ export function refsOf(object: GeoObjectDef): GeoObjectId[] {
     case 'mesh':
       // 网格是自包含的几何：顶点/索引都在对象内部，不引用其它文档对象。
       return []
+    case 'linear-dimension':
+      // 尺寸测量两个点；移动任一端都会改变测量值，删除保护必须看见这条边。
+      return [object.start, object.end]
+    case 'text':
+      return [object.position]
+    case 'leader':
+      return [...object.points]
+    case 'level':
+      return [object.point]
   }
 }
 
@@ -191,6 +213,73 @@ export function resolvePoint(document: ArchDocument, id: GeoObjectId): Vec3 | un
   const object = findGeoObject(document, id)
   if (object === undefined || object.kind !== 'point') return undefined
   return object.point
+}
+
+/**
+ * 注释对象的**解析结果**（纯派生，不写回文档）。
+ *
+ * 文档只存引用与参数；渲染需要的坐标、尺寸线位置与显示文字都在这里算：
+ * - 线性尺寸：`points = [start, end]`、`dimensionLine = 两端 + offset`、
+ *   `measurement` 是两点距离，`text` 是 `textOverride` 或按 precision 格式化的值；
+ * - 文字 / 引线：`points` 是锚点/折线顶点，`text` 是文档里的文本；
+ * - 标高：`points = [point]`，`text` 是 `textOverride` 或锚点 Z 坐标。
+ *
+ * 引用缺失（坏文档）返回 undefined；合法文档里不会发生。移动被引用点后，
+ * 这里的结果与 `documentBounds` 会自动跟随，不需要改注释对象。
+ */
+export interface ResolvedGeoAnnotation {
+  readonly kind: GeoAnnotationKind
+  /** 解析后的关键点：尺寸两端、文字锚点、引线折线顶点或标高点。 */
+  readonly points: readonly Vec3[]
+  /** 尺寸线两端（仅 linear-dimension）：测量点各自加上 offset。 */
+  readonly dimensionLine?: readonly [Vec3, Vec3]
+  /** 测量值（m，仅 linear-dimension）。 */
+  readonly measurement?: number
+  /** 显示文字：覆盖值优先，否则按 precision 格式化自动值。 */
+  readonly text: string
+}
+
+export function resolveAnnotation(
+  document: ArchDocument,
+  def: GeoObjectDef,
+): ResolvedGeoAnnotation | undefined {
+  if (!isAnnotationKind(def.kind)) return undefined
+  switch (def.kind) {
+    case 'linear-dimension': {
+      const start = resolvePoint(document, def.start)
+      const end = resolvePoint(document, def.end)
+      if (start === undefined || end === undefined) return undefined
+      const measurement = distance(start, end)
+      const precision = def.precision ?? GEO_ANNOTATION_DEFAULT_PRECISION
+      return {
+        kind: def.kind,
+        points: [start, end],
+        dimensionLine: [add(start, def.offset), add(end, def.offset)],
+        measurement,
+        text: def.textOverride ?? measurement.toFixed(precision),
+      }
+    }
+    case 'text': {
+      const position = resolvePoint(document, def.position)
+      if (position === undefined) return undefined
+      return { kind: def.kind, points: [position], text: def.text }
+    }
+    case 'leader': {
+      const points = resolveRefs(document, def.points)
+      if (points === undefined) return undefined
+      return { kind: def.kind, points, text: def.text }
+    }
+    case 'level': {
+      const point = resolvePoint(document, def.point)
+      if (point === undefined) return undefined
+      const precision = def.precision ?? GEO_ANNOTATION_DEFAULT_PRECISION
+      return {
+        kind: def.kind,
+        points: [point],
+        text: def.textOverride ?? point[2].toFixed(precision),
+      }
+    }
+  }
 }
 
 export function lineEndpoints(
@@ -474,7 +563,11 @@ function sampleCurveAt(
     case 'sweep-surface':
     case 'patch-surface':
     case 'mesh':
-      // 曲面/网格不是曲线：生成曲面的采样/网格化由内核（M3）负责，文档层不近似。
+    case 'linear-dimension':
+    case 'text':
+    case 'leader':
+    case 'level':
+      // 曲面/网格/注释不是曲线：生成曲面的采样/网格化由内核（M3）负责，文档层不近似。
       return []
   }
 }
@@ -541,6 +634,10 @@ export function curveLength(document: ArchDocument, def: GeoObjectDef): number |
     case 'sweep-surface':
     case 'patch-surface':
     case 'mesh':
+    case 'linear-dimension':
+    case 'text':
+    case 'leader':
+    case 'level':
       return undefined
   }
 }
@@ -650,6 +747,10 @@ export function surfaceProfilePoints(
     case 'offset-curve':
     case 'nurbs-curve':
     case 'mesh':
+    case 'linear-dimension':
+    case 'text':
+    case 'leader':
+    case 'level':
       return undefined
   }
 }
@@ -727,6 +828,10 @@ export function resolveSurfaceGeometry(
     case 'offset-curve':
     case 'nurbs-curve':
     case 'mesh':
+    case 'linear-dimension':
+    case 'text':
+    case 'leader':
+    case 'level':
       return undefined
   }
 }
@@ -992,6 +1097,18 @@ function boundsOfObjects(
       }
       continue
     }
+    if (isAnnotationKind(object.kind)) {
+      /*
+       * 注释纳入其**引用点**：尺寸端点、文字/标高锚点、引线折线顶点。注释的
+       * 文字轮廓与箭头是客户端绘制结果，不属于文档几何；这里保证“缩放到全部
+       * 内容”能看到注释锚点，且移动被引用点后包围盒自动跟随。
+       */
+      for (const ref of refsOf(object)) {
+        const point = resolvePoint(document, ref)
+        if (point !== undefined) include(point)
+      }
+      continue
+    }
     for (const point of sampleCurve(document, object)) include(point)
   }
   if (!found) return undefined
@@ -1004,6 +1121,8 @@ function boundsOfObjects(
  * trimmed/offset 按源链采样近似（切段/沿法向平移），链式曲线的精确长度与包围盒
  * 以内核执行结果为准；这里只是取景范围。
  * 曲面纳入其**引用点**（轮廓/截面/边界/路径），不含拉伸终点与生成曲面的中间段；
+ * 注释（P216）纳入尺寸端点、文字/标高锚点与引线折线顶点；文字轮廓/箭头是渲染
+ * 结果，不参与文档包围盒。
  * 精确曲面包围盒以 M3 内核的 `bounds` 为准。
  *
  * 保持“全部对象”的语义：保存、导出、缩放到全部内容都不能因为图层隐藏而漏掉
@@ -1024,7 +1143,8 @@ export function visibleDocumentBounds(
 
 export function nextGeoObjectId(kind: GeoObjectKind, counters: GeoCounters): GeoObjectId {
   const field = COUNTER_FIELD[kind]
-  return `${ID_PREFIX[kind]}-${counters[field] + 1}`
+  // `annotation` 在类型上可缺省（老 v2 文档），编号一律按 0 起算。
+  return `${ID_PREFIX[kind]}-${(counters[field] ?? 0) + 1}`
 }
 
 export function withCounterBumped(counters: GeoCounters, kind: GeoObjectKind): GeoCounters {
@@ -1034,9 +1154,10 @@ export function withCounterBumped(counters: GeoCounters, kind: GeoObjectKind): G
     curve: counters.curve,
     surface: counters.surface,
     mesh: counters.mesh,
+    annotation: counters.annotation ?? 0,
     layer: counters.layer,
   }
-  next[field] += 1
+  next[field] = (next[field] ?? 0) + 1
   return next
 }
 
@@ -1051,6 +1172,7 @@ export function withLayerCounterBumped(counters: GeoCounters): GeoCounters {
     curve: counters.curve,
     surface: counters.surface,
     mesh: counters.mesh,
+    annotation: counters.annotation ?? 0,
     layer: counters.layer + 1,
   }
 }

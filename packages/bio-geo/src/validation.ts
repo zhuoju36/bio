@@ -5,7 +5,13 @@
  */
 
 import type { GeoLayerId, GeoObjectId, GeoObjectKind, Vec3 } from './types.ts'
-import { GEO_MESH_MAX_BYTES, isKernelCurveKind, KERNEL_CURVE_KINDS } from './types.ts'
+import {
+  GEO_ANNOTATION_MAX_PRECISION,
+  GEO_ANNOTATION_MAX_TEXT_LENGTH,
+  GEO_MESH_MAX_BYTES,
+  isKernelCurveKind,
+  KERNEL_CURVE_KINDS,
+} from './types.ts'
 import { decodeBase64 } from './base64.ts'
 
 /**
@@ -57,6 +63,12 @@ export const GEO_ISSUE_CODES = [
   'geo-mesh-invalid',
   /** 单个网格解码后超过 16 MB 上限（HTTP 422）。 */
   'geo-mesh-too-large',
+  /**
+   * 注释对象（尺寸/文字/引线/标高）的标注参数不合法：测量点同一、offset
+   * 非有限、文本长度越界、字高非正、precision 越界、引线点少于 2/重复等。
+   * 引用缺失/类型不符仍复用 `geo-ref-missing` / `geo-ref-kind-invalid`。
+   */
+  'geo-annotation-invalid',
 ] as const
 
 export type GeoIssueCode = (typeof GEO_ISSUE_CODES)[number]
@@ -69,7 +81,7 @@ export interface GeoIssue {
   objectId?: GeoObjectId
 }
 
-const ID_PATTERN = /^(pt|cv|sf|ms)-[1-9]\d*$/
+const ID_PATTERN = /^(pt|cv|sf|ms|an)-[1-9]\d*$/
 const LAYER_ID_PATTERN = /^ly-[1-9]\d*$/
 /** 图层颜色只接受 `#RRGGBB`（不含 alpha）：主题 alpha 由渲染层决定，不写进文档。 */
 const LAYER_COLOR_PATTERN = /^#[0-9A-Fa-f]{6}$/
@@ -77,8 +89,8 @@ const LAYER_NAME_MAX_LENGTH = 64
 /** 名称里的控制字符（含换行/制表）会破坏面板与导出格式，一律拒绝。 */
 const LAYER_NAME_CONTROL_PATTERN = /[\u0000-\u001F\u007F]/
 
-/** 所有曲线（含圆/弧/椭圆/样条）共用 `cv-` 前缀；面是 `sf-`，点是 `pt-`，网格是 `ms-`。 */
-const KIND_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms'> = {
+/** 所有曲线共用 `cv-`；面是 `sf-`，点是 `pt-`，网格是 `ms-`，注释是 `an-`。 */
+const KIND_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an'> = {
   point: 'pt',
   line: 'cv',
   polyline: 'cv',
@@ -96,6 +108,10 @@ const KIND_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms'> = {
   'sweep-surface': 'sf',
   'patch-surface': 'sf',
   mesh: 'ms',
+  'linear-dimension': 'an',
+  text: 'an',
+  leader: 'an',
+  level: 'an',
 }
 
 const GEO_OBJECT_KINDS = [
@@ -116,9 +132,13 @@ const GEO_OBJECT_KINDS = [
   'sweep-surface',
   'patch-surface',
   'mesh',
+  'linear-dimension',
+  'text',
+  'leader',
+  'level',
 ] as const
 
-const COUNTER_KEYS = ['point', 'curve', 'surface', 'mesh', 'layer'] as const
+const COUNTER_KEYS = ['point', 'curve', 'surface', 'mesh', 'annotation', 'layer'] as const
 
 /** 文档自身容差非法时，退化判定仍需要一个可用值，否则会跟着一起抛错。 */
 const FALLBACK_TOLERANCE = 1e-6
@@ -271,6 +291,77 @@ function readRef(
 ): GeoObjectId | undefined {
   if (typeof value !== 'string' || value.length === 0) {
     pushIssue(issues, 'geo-ref-missing', '引用必须是几何对象 id 字符串', path, objectId)
+    return undefined
+  }
+  return value
+}
+
+/**
+ * 注释文本（文字/引线内容与尺寸/标高的 `textOverride`）：1..512 个字符。
+ *
+ * 只判长度，不裁剪空白：用户可能故意用空格排版，静默 trim 会让保存前后
+ * 的显示不同。空串没有可渲染内容，和“缺字段”一样按不合法处理。
+ */
+function readAnnotationText(
+  value: unknown,
+  path: string,
+  issues: GeoIssue[],
+  objectId: GeoObjectId | undefined,
+  label: string,
+): string | undefined {
+  if (typeof value !== 'string') {
+    pushIssue(issues, 'geo-annotation-invalid', `${label}必须是字符串`, path, objectId)
+    return undefined
+  }
+  if (value.length === 0 || value.length > GEO_ANNOTATION_MAX_TEXT_LENGTH) {
+    pushIssue(
+      issues,
+      'geo-annotation-invalid',
+      `${label}长度必须在 1..${GEO_ANNOTATION_MAX_TEXT_LENGTH} 个字符之间（当前 ${value.length}）`,
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  return value
+}
+
+/** 尺寸/标高的精度：缺省合法，给出时必须是 0..6 的整数（小数位）。 */
+function readAnnotationPrecision(
+  value: unknown,
+  path: string,
+  issues: GeoIssue[],
+  objectId: GeoObjectId | undefined,
+): number | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > GEO_ANNOTATION_MAX_PRECISION) {
+    pushIssue(
+      issues,
+      'geo-annotation-invalid',
+      `precision 必须是 0..${GEO_ANNOTATION_MAX_PRECISION} 的整数（当前 ${String(value)}）`,
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  return value
+}
+
+/** 字高（米）：有限且 > 0；NaN/Infinity/0 都会让文字无法绘制。 */
+function readAnnotationHeight(
+  value: unknown,
+  path: string,
+  issues: GeoIssue[],
+  objectId: GeoObjectId | undefined,
+): number | undefined {
+  if (!isFiniteNumber(value) || !(value > 0)) {
+    pushIssue(
+      issues,
+      'geo-annotation-invalid',
+      'height 必须是有限且大于 0 的米制字高',
+      path,
+      objectId,
+    )
     return undefined
   }
   return value
@@ -1290,7 +1381,8 @@ function collectObjects(
         'geo-object-kind-unknown',
         `未知对象类型：${String(kindValue)}（支持 point / line / polyline / planar-surface / ` +
           'circle / arc / ellipse / spline / trimmed-curve / offset-curve / nurbs-curve / ' +
-          'extrude-surface / revolve-surface / loft-surface / sweep-surface / patch-surface / mesh）',
+          'extrude-surface / revolve-surface / loft-surface / sweep-surface / patch-surface / ' +
+          'mesh / linear-dimension / text / leader / level）',
         `${path}.kind`,
       )
     }
@@ -1853,6 +1945,111 @@ function collectObjects(
             seen,
           )
         }
+        break
+      }
+      case 'linear-dimension': {
+        const start = readRef(raw['start'], `${path}.start`, issues, id)
+        const end = readRef(raw['end'], `${path}.end`, issues, id)
+        if (start !== undefined) collection.refChecks.push({ ref: start, path: `${path}.start`, objectId: id })
+        if (end !== undefined) collection.refChecks.push({ ref: end, path: `${path}.end`, objectId: id })
+        // start/end 是点引用：同一 id 代表零长度测量，尺寸线没有方向，必须在文档层拒掉。
+        if (start !== undefined && end !== undefined && start === end) {
+          pushIssue(
+            issues,
+            'geo-annotation-invalid',
+            `线性尺寸的测量起点和终点不能引用同一个点 ${start}`,
+            `${path}.end`,
+            id,
+          )
+        }
+        if (!isVec3(raw['offset'])) {
+          pushIssue(
+            issues,
+            'geo-annotation-invalid',
+            'offset 必须是三个有限数字组成的位移向量（米）',
+            `${path}.offset`,
+            id,
+          )
+        }
+        if (raw['textOverride'] !== undefined) {
+          readAnnotationText(raw['textOverride'], `${path}.textOverride`, issues, id, 'textOverride ')
+        }
+        readAnnotationPrecision(raw['precision'], `${path}.precision`, issues, id)
+        break
+      }
+      case 'text': {
+        const position = readRef(raw['position'], `${path}.position`, issues, id)
+        if (position !== undefined) {
+          collection.refChecks.push({ ref: position, path: `${path}.position`, objectId: id })
+        }
+        readAnnotationText(raw['text'], `${path}.text`, issues, id, '文字内容 ')
+        readAnnotationHeight(raw['height'], `${path}.height`, issues, id)
+        if (raw['rotation'] !== undefined && !isFiniteNumber(raw['rotation'])) {
+          pushIssue(
+            issues,
+            'geo-annotation-invalid',
+            'rotation 必须是有限数字（弧度，缺省 0）',
+            `${path}.rotation`,
+            id,
+          )
+        }
+        break
+      }
+      case 'leader': {
+        const pointsValue = raw['points']
+        if (!Array.isArray(pointsValue)) {
+          pushIssue(
+            issues,
+            'geo-annotation-invalid',
+            '引线 points 必须是点引用数组',
+            `${path}.points`,
+            id,
+          )
+        } else {
+          if (pointsValue.length < 2) {
+            pushIssue(
+              issues,
+              'geo-annotation-invalid',
+              `引线至少需要 2 个点（当前 ${pointsValue.length} 个）`,
+              `${path}.points`,
+              id,
+            )
+          }
+          const seen = new Set<GeoObjectId>()
+          for (let pointIndex = 0; pointIndex < pointsValue.length; pointIndex += 1) {
+            const ref = readRef(pointsValue[pointIndex], `${path}.points[${pointIndex}]`, issues, id)
+            if (ref === undefined) continue
+            collection.refChecks.push({
+              ref,
+              path: `${path}.points[${pointIndex}]`,
+              objectId: id,
+            })
+            if (seen.has(ref)) {
+              pushIssue(
+                issues,
+                'geo-annotation-invalid',
+                `引线点 ${ref} 在同一引线内重复；请在数组里只保留一次`,
+                `${path}.points[${pointIndex}]`,
+                id,
+              )
+            } else {
+              seen.add(ref)
+            }
+          }
+        }
+        readAnnotationText(raw['text'], `${path}.text`, issues, id, '引线文字 ')
+        readAnnotationHeight(raw['height'], `${path}.height`, issues, id)
+        break
+      }
+      case 'level': {
+        const point = readRef(raw['point'], `${path}.point`, issues, id)
+        if (point !== undefined) {
+          collection.refChecks.push({ ref: point, path: `${path}.point`, objectId: id })
+        }
+        if (raw['textOverride'] !== undefined) {
+          readAnnotationText(raw['textOverride'], `${path}.textOverride`, issues, id, 'textOverride ')
+        }
+        readAnnotationPrecision(raw['precision'], `${path}.precision`, issues, id)
         break
       }
       case 'mesh': {

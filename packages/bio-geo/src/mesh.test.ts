@@ -96,6 +96,7 @@ test('网格校验：合法立方体零错误、ms- 前缀与 counters.mesh', ()
     curves: 0,
     surfaces: 0,
     meshes: 1,
+    annotations: 0,
     objects: 1,
     layers: 1,
   })

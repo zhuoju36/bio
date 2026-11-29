@@ -87,7 +87,7 @@ function documentWith(objects: readonly GeoObjectDef[]): ArchDocument {
     units: 'm',
     tolerance: 1e-6,
     objects,
-    counters: { point: 8, curve: 2, surface: 0, mesh: 0, layer: 1 },
+    counters: { point: 8, curve: 2, surface: 0, mesh: 0, annotation: 0, layer: 1 },
   }
 }
 
