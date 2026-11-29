@@ -2428,6 +2428,17 @@ export function expandBlockInstance(
   }
 }
 
+/**
+ * 对象 kind → 它占用的计数器字段。
+ *
+ * 块编辑器（P251）要在“定义局部几何”上继续新建对象，必须先把计数器推进到
+ * 局部 id 的最大编号之后，否则新对象会和已有局部 id 撞车。映射只在 query 层
+ * 维护这一份，避免客户端/服务端各抄一份后漂移。
+ */
+export function geoCounterFieldOf(kind: GeoObjectKind): keyof GeoCounters {
+  return COUNTER_FIELD[kind]
+}
+
 export function nextGeoObjectId(kind: GeoObjectKind, counters: GeoCounters): GeoObjectId {
   const field = COUNTER_FIELD[kind]
   // `annotation` 在类型上可缺省（老 v2 文档），编号一律按 0 起算。

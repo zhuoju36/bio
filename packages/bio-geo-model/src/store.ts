@@ -3834,6 +3834,39 @@ export class GeoStore {
     return id
   }
 
+  /**
+   * 编辑块定义内部几何（P251/B3）：用一份**完整局部几何**整体替换定义内容，
+   * 可同时改名；一次调用 = 一条 undo，失败零写入。
+   *
+   * 与 {@link updateBlockDefinition} 的区别：后者的 `objects` 是**模型空间对象
+   * id**（创建块时复制依赖闭包）；块编辑器里编辑的是定义自己的局部对象，它们
+   * 不在文档里、没有可引用的 id，只能整份交回。两者都走 `#commit` 的全量校验，
+   * 所以“空 objects / 内嵌定义 / 引用越出定义 / 嵌套成环”仍会被写闸门拒绝。
+   */
+  editBlockDefinition(
+    id: GeoObjectId,
+    input: { name?: string; objects?: readonly GeoObjectDef[] },
+  ): void {
+    const target = this.#require(id)
+    if (target.kind !== 'block-definition') throw kindMismatch(id, '块定义')
+    if (input.name === undefined && input.objects === undefined) {
+      throw new GeoStoreError(
+        'geo-invalid-patch',
+        `块定义 ${id} 的编辑没有任何改动字段（name / objects）`,
+      )
+    }
+    const name = input.name ?? target.name
+    const objects =
+      input.objects === undefined
+        ? target.objects.map(cloneGeoObject)
+        : input.objects.map(cloneGeoObject)
+    const edited = withStyle<GeoBlockDefinitionDef>(
+      { kind: 'block-definition', id, layerId: target.layerId, name, objects },
+      target.style,
+    )
+    this.#commit('编辑块定义', (document) => replaceObject(document, id, edited))
+  }
+
   /** 更新块定义：块名 / 重取内嵌几何 / 样式；`objects` 与创建同口径（现有对象 id）。 */
   updateBlockDefinition(id: GeoObjectId, patch: UpdateBlockDefinitionPatch): void {
     const target = this.#require(id)
