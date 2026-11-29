@@ -46,6 +46,7 @@ import {
   controlPointFocusObjectIds,
   controlPointGroups,
 } from './geo-controlpoints.js'
+import { ANNOTATION_LABEL_MIN_PIXELS, isAnnotationKind } from './geo-annotation.js'
 import {
   WORLD_CPLANE,
   cplaneGridSegments,
@@ -284,6 +285,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     selected: readTokenColor(doc, '--bio-warn', FALLBACK_COLORS.selected),
     locked: readTokenColor(doc, '--bio-text-dim', FALLBACK_COLORS.locked),
     control: readTokenColor(doc, '--bio-success', FALLBACK_COLORS.control),
+    text: readTokenColor(doc, '--bio-text', FALLBACK_COLORS.line),
   }
 
   const root = new THREE.Group()
@@ -312,6 +314,135 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     pointCount: 0,
     segmentCount: 0,
     markerCount: 0,
+  }
+
+  /**
+   * 注释标签（P217）：文字用 CanvasTexture + Sprite 画。
+   *
+   * 取舍：
+   *  - 文字/引线按**文档字高（世界米）**缩放，但缩得很远时保底 10 px，避免
+   *    整片字看不清；尺寸/标高没有 height 字段，按**屏幕 14 px**画；
+   *  - 纹理按 `文字` 缓存，文档/选择重建时只重挂 Sprite、不重画 canvas；
+   *    缓存上限 300 条（注释数量本身 ≤200，超出时新纹理随 Sprite 释放）。
+   */
+  const labelTextureCache = new Map()
+  /** 屏幕像素字高的标签：相机拉近/拉远时重算世界缩放。 */
+  let autoLabels = []
+  /** 世界字高的标签：缩放时只做 10 px 下限兜底。 */
+  let worldLabels = []
+  let annotationRenderInfo = { count: 0, ids: [], labels: [], segments: [] }
+
+  /** 取/建一张白色文字纹理（材质 color 负责着色，纹理只画白字）。 */
+  function annotationLabelTexture(text) {
+    const key = typeof text === 'string' ? text : ''
+    const cached = labelTextureCache.get(key)
+    if (cached !== undefined) return cached
+    try {
+      const canvas = doc?.createElement?.('canvas')
+      const context = canvas?.getContext?.('2d')
+      if (canvas === null || canvas === undefined || !context) return null
+      const font = '600 48px ui-sans-serif, system-ui, sans-serif'
+      context.font = font
+      const width = Math.max(48, Math.ceil(context.measureText(key).width) + 32)
+      const height = 72
+      canvas.width = width
+      canvas.height = height
+      // 重设尺寸会清空状态，字体要再设一次。
+      context.font = font
+      context.textBaseline = 'middle'
+      context.fillStyle = 'white'
+      context.fillText(key, 16, height / 2)
+      const texture = new THREE.CanvasTexture(canvas)
+      texture.minFilter = THREE.LinearFilter
+      texture.magFilter = THREE.LinearFilter
+      const entry = { texture, aspect: width / height }
+      if (labelTextureCache.size < 300) labelTextureCache.set(key, entry)
+      else owned.push(texture)
+      return entry
+    } catch {
+      return null
+    }
+  }
+
+  function applyLabelScale(item) {
+    if (item.worldHeight !== null) {
+      const size = Math.max(item.worldHeight, worldPerPixel() * ANNOTATION_LABEL_MIN_PIXELS)
+      item.sprite.scale.set(size * item.aspect, size, 1)
+      return
+    }
+    const size = worldPerPixel() * item.pixels
+    item.sprite.scale.set(size * item.aspect, size, 1)
+  }
+
+  /** 相机变化/重建后重算标签世界尺寸（屏幕像素型与下限兜底）。 */
+  function sizeAnnotationLabels() {
+    for (const item of autoLabels) applyLabelScale(item)
+    for (const item of worldLabels) applyLabelScale(item)
+  }
+
+  /** 标签 Sprite：不参与深度写入，避免半透明面把文字切掉。 */
+  function addAnnotationLabel(annotation, selected) {
+    const label = annotation?.label
+    if (label === null || label === undefined) return
+    const entry = annotationLabelTexture(label.text)
+    if (entry === null) return
+    const locked = annotation.locked === true
+    const material = new THREE.SpriteMaterial({
+      map: entry.texture,
+      color: locked ? colors.locked : selected ? colors.selected : colorFromDefinition(annotation, colors.text),
+      transparent: true,
+      opacity: locked ? 0.5 : 1,
+      depthWrite: false,
+      // 标注文字永远盖在几何之上：尺寸线/标高三角压住字形会读不清。
+      depthTest: false,
+      rotation: Number.isFinite(label.rotation) ? label.rotation : 0,
+    })
+    const sprite = new THREE.Sprite(material)
+    sprite.position.set(label.anchor[0], label.anchor[1], label.anchor[2])
+    sprite.renderOrder = 12
+    sprite.userData.geoId = annotation.id
+    sprite.userData.geoKind = annotation.kind
+    const item = {
+      sprite,
+      aspect: entry.aspect,
+      worldHeight: Number.isFinite(label.worldHeight) ? label.worldHeight : null,
+      pixels: Number.isFinite(label.pixels) ? label.pixels : 14,
+    }
+    if (item.worldHeight === null) autoLabels.push(item)
+    else worldLabels.push(item)
+    applyLabelScale(item)
+    track(null, material)
+    root.add(sprite)
+    pickables.push(sprite)
+    registerObject(annotation.id, sprite)
+    annotationRenderInfo.labels.push({
+      id: annotation.id,
+      kind: annotation.kind,
+      text: label.text,
+      anchor: [...label.anchor],
+      worldHeight: item.worldHeight,
+      pixels: item.worldHeight === null ? item.pixels : null,
+      rotation: Number.isFinite(label.rotation) ? label.rotation : 0,
+      selected,
+      locked,
+    })
+  }
+
+  /** 一条注释：线段（可拾取）+ 标签（可拾取）；标签永远画在线段之后。 */
+  function addAnnotation(annotation, selected) {
+    if (Array.isArray(annotation.segments) && annotation.segments.length > 0) {
+      const vertices = []
+      for (const segment of annotation.segments) vertices.push(segment[0], segment[1])
+      addSegments(annotation, vertices, selected)
+      annotationRenderInfo.segments.push({
+        id: annotation.id,
+        kind: annotation.kind,
+        count: annotation.segments.length,
+      })
+    }
+    addAnnotationLabel(annotation, selected)
+    annotationRenderInfo.count += 1
+    annotationRenderInfo.ids.push(annotation.id)
   }
 
   /** 小方块纹理：无 canvas（纯 Node 测试）时返回 null，退化成圆点。 */
@@ -734,6 +865,10 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     pointMaterialCount = 0
     lineMaterialCount = 0
     controlPointTexture = null
+    // 注释标签的 Sprite 随重建重挂；纹理缓存故意保留（跨重建/跨选择复用）。
+    autoLabels = []
+    worldLabels = []
+    annotationRenderInfo = { count: 0, ids: [], labels: [], segments: [] }
     disposeSubHighlight()
     disposeGumball()
   }
@@ -1245,6 +1380,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       snapCandidateList = []
       snapReferencePoint = null
       curveRenderInfo = { count: 0, ids: [], kinds: [] }
+      annotationRenderInfo = { count: 0, ids: [], labels: [], segments: [] }
       controlPointRenderInfo = {
         enabled: controlPointMode,
         objectIds: [],
@@ -1311,10 +1447,18 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       curveRenderInfo.ids.push(curve.id)
       curveRenderInfo.kinds.push(curve.kind)
     }
+    // 注释（P217）：线段沿用 addSegments（可拾取），文字标签用 Sprite。
+    // 画在点之前，点仍然压在最上面（引用点优先于它引用的标注）。
+    for (const annotation of data.annotations) {
+      if (!annotation.visible) continue
+      addAnnotation(annotation, isSelected(annotation))
+    }
     for (const point of data.points) {
       if (!point.visible) continue
       addPoint(point, isSelected(point))
     }
+    // 标签世界尺寸依赖当前相机（屏幕像素型/最小 10 px 兜底）。
+    sizeAnnotationLabels()
     // 控制点覆盖层（阶段 A）：画在几何之后，标记不参与拾取。
     renderControlPoints(document, selectedIdList)
     // 子对象面高亮不随选择/文档重建消失：按当前 subSelection 重贴（P200）。
@@ -1534,6 +1678,13 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     gumballCenter = null
     gumballPreview.set(0, 0, 0)
     if (disposed || selectedIdList.length === 0) return
+    // 注释没有自己的控制点/可变换几何：选中注释时不显示 Gumball（命令层同时
+    // 给出“移动被引用点后自动跟随”的禁用原因）。
+    const onlyAnnotations = selectedIdList.every((id) => {
+      const object = findObject(snapshot?.document, id)
+      return object !== undefined && isAnnotationKind(object.kind)
+    })
+    if (onlyAnnotations) return
     const center = selectionCenter(snapshot?.document, selectedIdList)
     if (center === null) return
     gumballCenter = new THREE.Vector3(center[0], center[1], center[2])
@@ -2834,9 +2985,10 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   element.addEventListener('dblclick', onDoubleClick)
   element.addEventListener('keydown', onKeyDown)
 
-  // 相机拉近/拉远时手柄保持 ~80 px 屏幕尺寸。
+  // 相机拉近/拉远时手柄保持 ~80 px 屏幕尺寸，注释标签按屏幕像素重算。
   const onControlsChange = () => {
     sizeGumball()
+    sizeAnnotationLabels()
     view.requestRender?.()
   }
   view.controls?.addEventListener?.('change', onControlsChange)
@@ -2880,6 +3032,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       setPicking(false)
       if (typeof removeBoundsProvider === 'function') removeBoundsProvider()
       clearOverlay()
+      // 标签纹理跨重建缓存；覆盖层销毁时才释放（仍在用的 Sprite 已随 clearOverlay 移除）。
+      for (const entry of labelTextureCache.values()) entry.texture?.dispose?.()
+      labelTextureCache.clear()
       disposeCPlaneGrid()
       disposeSectionHelper()
       disposeSubHighlight()
@@ -2929,6 +3084,19 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       count: curveRenderInfo.count,
       ids: [...curveRenderInfo.ids],
       kinds: [...curveRenderInfo.kinds],
+    }),
+    /**
+     * 实际画出的注释（P217）：标签文字/锚点/字高与线段数，验收用它确认
+     * “标签、尺寸线、数值”真的进了渲染层，而不是只写进文档。
+     */
+    annotationInfo: () => ({
+      count: annotationRenderInfo.count,
+      ids: [...annotationRenderInfo.ids],
+      labels: annotationRenderInfo.labels.map((label) => ({
+        ...label,
+        anchor: [...label.anchor],
+      })),
+      segments: annotationRenderInfo.segments.map((entry) => ({ ...entry })),
     }),
     // P200 子对象（网格面）：拾取三角形、贴高亮、读状态（选择状态在命令层）。
     pickMeshFaceAt,

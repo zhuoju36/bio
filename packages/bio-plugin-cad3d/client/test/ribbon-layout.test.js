@@ -3,8 +3,8 @@
  *
  * 钉住 P213 的核心契约：
  *  - 10 个标签页的顺序（文件 → 编辑 → 视图 → 曲线 → 曲面 → 实体 → 网格 →
- *    注释 → 变换 → 工具），「注释」是空态页；
- *  - 119 条命令（116 条 CAD + 3 条宿主）全局唯一，每条只出现在一个组；
+ *    注释 → 变换 → 工具），「注释」页（P217）有 4 组 7 条命令、不再空态；
+ *  - 126 条命令（123 条 CAD + 3 条宿主）全局唯一，每条只出现在一个组；
  *  - 每个页签的分组标题与组顺序；
  *  - 布局覆盖后命令表不再有 `model` 页；
  *  - 漏命令/多命令/宿主命令误注册都会抛错（不会静默丢按钮）。
@@ -14,6 +14,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { createCad3dCommands } from '../commands.js'
+import { createGeoAnnotationCommands } from '../geo-annotation-commands.js'
 import {
   createGeoCommands,
   createGeoLayerCommands,
@@ -51,7 +52,7 @@ const getState = () => ({
 })
 const base = { getState, notify: () => {}, refreshRibbon: () => {}, actions }
 
-/** 与 `index.js` 相同的 15 个命令表、同一顺序，用来覆盖"116 条"这个总数。 */
+/** 与 `index.js` 相同的 16 个命令表、同一顺序，用来覆盖"123 条"这个总数。 */
 function cadCommands() {
   return [
     ...createCad3dCommands({
@@ -75,6 +76,7 @@ function cadCommands() {
       ...base,
       getControlPoints: () => ({}),
     }),
+    ...createGeoAnnotationCommands(base),
   ]
 }
 
@@ -99,7 +101,7 @@ function groupsOf(tab) {
   return [...groups.values()].sort((a, b) => a.rank - b.rank)
 }
 
-test('布局：10 个页签，顺序固定，注释页只有空态没有命令', () => {
+test('布局：10 个页签，顺序固定，注释页有 4 组 7 命令且无空态', () => {
   const platform = ['file', 'view', 'tools']
   const cadTabs = CAD_RIBBON_TABS.map((tab) => tab.id)
   assert.deepEqual(cadTabs, [
@@ -137,32 +139,40 @@ test('布局：10 个页签，顺序固定，注释页只有空态没有命令',
 
   const annotate = CAD_RIBBON_TABS.find((tab) => tab.id === 'annotate')
   assert.equal(annotate?.title, '注释')
-  assert.equal(annotate?.empty?.title, '暂无标注命令')
-  assert.match(annotate?.empty?.hint ?? '', /标注功能待接入：尺寸 \/ 文字 \/ 引线 \/ 标高 \/ 剖切符号 \/ 测量/)
-  assert.equal(
-    [...RIBBON_LAYOUT.values()].filter((entry) => entry.tab === 'annotate').length,
-    0,
+  // P217：注释页不再声明 empty（真实命令页），0 条时也不该显示空态。
+  assert.equal(annotate?.empty, undefined)
+  assert.deepEqual(
+    [...RIBBON_LAYOUT.entries()].filter(([, entry]) => entry.tab === 'annotate').map(([id]) => id),
+    [
+      'cad3d.annotate.dimension',
+      'cad3d.annotate.text',
+      'cad3d.annotate.leader',
+      'cad3d.annotate.level',
+      'cad3d.annotate.measure-distance',
+      'cad3d.annotate.measure-angle',
+      'cad3d.annotate.measure-area',
+    ],
   )
 })
 
-test('布局：119 条命令全局唯一，每条只属于一个组', () => {
-  assert.equal(RIBBON_COMMAND_COUNT, 119)
+test('布局：126 条命令全局唯一，每条只属于一个组', () => {
+  assert.equal(RIBBON_COMMAND_COUNT, 126)
   const ids = [...RIBBON_LAYOUT.keys()]
-  assert.equal(new Set(ids).size, 119)
+  assert.equal(new Set(ids).size, 126)
   for (const [id, entry] of RIBBON_LAYOUT) {
     assert.equal(typeof entry.tab, 'string', id)
     assert.equal(typeof entry.group, 'string', id)
     assert.equal(typeof entry.groupLabel, 'string', id)
     assert.ok(Number.isFinite(entry.order), id)
   }
-  // CAD 插件实际注册 116 条；其余 3 条是宿主（文件/系统组）命令。
+  // CAD 插件实际注册 123 条；其余 3 条是宿主（文件/系统组）命令。
   const host = ids.filter((id) => RIBBON_LAYOUT.get(id)?.host === true)
   assert.deepEqual(host.sort(), [
     'bio.file.new-project',
     'bio.file.settings',
     'bio.profile.switch',
   ])
-  assert.equal(ids.length - host.length, 116)
+  assert.equal(ids.length - host.length, 123)
 })
 
 test('布局：每页分组标题与顺序符合产品定义', () => {
@@ -207,7 +217,12 @@ test('布局：每页分组标题与顺序符合产品定义', () => {
       ['编辑', 'cad3d-mesh-edit'],
       ['查看', 'cad3d-mesh-inspect'],
     ],
-    annotate: [],
+    annotate: [
+      ['尺寸', 'cad3d-annotate-dimension'],
+      ['文字', 'cad3d-annotate-text'],
+      ['符号', 'cad3d-annotate-symbol'],
+      ['测量', 'cad3d-annotate-measure'],
+    ],
     transform: [
       ['变换', 'cad3d-transform'],
       ['镜像/阵列', 'cad3d-mirror-array'],
@@ -369,6 +384,14 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
       'cad3d.geo.mesh-repair',
     ],
     'mesh/cad3d-mesh-inspect': ['cad3d.geo.mesh-measure'],
+    'annotate/cad3d-annotate-dimension': ['cad3d.annotate.dimension'],
+    'annotate/cad3d-annotate-text': ['cad3d.annotate.text'],
+    'annotate/cad3d-annotate-symbol': ['cad3d.annotate.leader', 'cad3d.annotate.level'],
+    'annotate/cad3d-annotate-measure': [
+      'cad3d.annotate.measure-distance',
+      'cad3d.annotate.measure-angle',
+      'cad3d.annotate.measure-area',
+    ],
     'transform/cad3d-transform': [
       'cad3d.edit.move',
       'cad3d.edit.rotate',
@@ -395,25 +418,26 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
   }
   assert.deepEqual(Object.fromEntries(actual), expected)
 
-  // 所有命令恰好一次：按组值求和 = 119。
+  // 所有命令恰好一次：按组值求和 = 126。
   const all = Object.values(expected).flat()
-  assert.equal(all.length, 119)
-  assert.equal(new Set(all).size, 119)
+  assert.equal(all.length, 126)
+  assert.equal(new Set(all).size, 126)
 })
 
-test('布局覆盖：116 条 CAD 命令全部换到新页签，model 页不再出现', () => {
+test('布局覆盖：123 条 CAD 命令全部换到新页签，model 页不再出现', () => {
   const commands = cadCommands()
-  assert.equal(commands.length, 116)
-  assert.equal(new Set(commands.map((command) => command.id)).size, 116)
+  assert.equal(commands.length, 123)
+  assert.equal(new Set(commands.map((command) => command.id)).size, 123)
 
   const laidOut = applyCadRibbonLayout(commands)
-  assert.equal(laidOut.length, 116)
+  assert.equal(laidOut.length, 123)
   assert.deepEqual(
     laidOut.map((command) => command.id),
     commands.map((command) => command.id),
   )
   assert.ok(laidOut.every((command) => command.tab !== 'model'))
   assert.deepEqual([...new Set(laidOut.map((command) => command.tab))].sort(), [
+    'annotate',
     'curve',
     'edit',
     'file',

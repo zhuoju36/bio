@@ -25,6 +25,10 @@ import {
   layerRows,
   selectionSummary,
 } from './geo-model.js'
+import {
+  GEO_MEASUREMENT_LABELS,
+  isAnnotationKind,
+} from './geo-annotation.js'
 import { BREP_DISPLAY_LABELS, BREP_KIND_LABELS } from './geo-brep-session.js'
 import { controlPointPanelInfoFromState } from './geo-controlpoints.js'
 import { formatFilterState, isFilterDefault } from './geo-filter.js'
@@ -50,6 +54,11 @@ const ROW_ICONS = Object.freeze({
   'sweep-surface': '⌁',
   'patch-surface': '⬠',
   mesh: '▦',
+  // 注释（P217）：尺寸/文字/引线/标高各一个可读文本图标。
+  'linear-dimension': '↔',
+  text: 'T',
+  leader: '↗',
+  level: '⏚',
 })
 
 /** 生成曲面：显示网格与面积来自内核（P172），平面面仍走文档三角化。 */
@@ -484,6 +493,35 @@ function appendProps(doc, root, summary) {
 
   if (summary.kind === 'point') {
     add('坐标', summary.position === undefined ? '—' : `(${formatVec3(summary.position)}) m`)
+  } else if (isAnnotationKind(summary.kind)) {
+    // 注释（P217）：类型/测量值/精度/文本/字高全部只读；编辑入口是下面的
+    // 「编辑标注…」按钮（走 session.update，一条 undo）。
+    add('参考点', `${summary.pointCount ?? 0} 个`)
+    if (Number.isFinite(summary.measurement)) {
+      add('测量值', formatLength(summary.measurement))
+    } else if (summary.kind === 'level') {
+      add('标高值', summary.annotationText ?? '—')
+    }
+    add('显示文字', summary.annotationText === undefined ? '—' : summary.annotationText)
+    add('精度', String(summary.precision ?? 3))
+    if (Number.isFinite(summary.height)) add('字高', formatLength(summary.height))
+    if (Number.isFinite(summary.rotation)) add('旋转角', formatAngleDegrees(summary.rotation))
+    if (Array.isArray(summary.offset)) {
+      add('尺寸线偏移', `(${formatVec3(summary.offset)}) m`)
+    }
+    if (typeof summary.textOverride === 'string' && summary.textOverride !== '') {
+      add('覆盖文字', summary.textOverride)
+    }
+    if (Array.isArray(summary.pointRefs)) {
+      add('引线顶点', summary.pointRefs.join(' → '))
+    } else if (typeof summary.startRef === 'string') {
+      add('测量点', `${summary.startRef} → ${summary.endRef}`)
+    } else if (typeof summary.positionRef === 'string') {
+      add('锚点', summary.positionRef)
+    }
+    // 让“为什么变换/控制点按钮不适用”在属性区也有答案，而不是只靠禁用提示。
+    add('变换', '不适用：移动被引用点后注释自动跟随')
+    add('控制点', '不适用：注释由引用点与参数生成')
   } else if (summary.kind === 'line') {
     if (summary.start !== undefined && summary.end !== undefined) {
       add('起点', `(${formatVec3(summary.start)}) m`)
@@ -826,12 +864,17 @@ export function createGeoObjectsPanel(session, options = {}) {
     options.controlPoints !== null && typeof options.controlPoints === 'object'
       ? options.controlPoints
       : null
+  /** 只读测量状态（P217）：最近一次距离/角度/面积，不在面板里重新算。 */
+  const measurements =
+    options.measurements !== null && typeof options.measurements === 'object'
+      ? options.measurements
+      : null
 
   /** 对话框型动作的统一入口：缺能力给可读原因，抛错原文进 toast。 */
   function runAction(name, ...args) {
     const action = actions[name]
     if (typeof action !== 'function') {
-      notify('当前宿主没有图层对话框能力。', 'error')
+      notify('当前宿主没有对话框能力。', 'error')
       return
     }
     try {
@@ -1136,6 +1179,57 @@ export function createGeoObjectsPanel(session, options = {}) {
         return section
       }
 
+      /** 注释属性区的「编辑标注…」按钮：按 kind 打开同一个参数对话框（预填）。 */
+      function appendAnnotationAction(summary) {
+        if (isAnnotationKind(summary.kind) !== true) return
+        if (typeof actions.editAnnotation !== 'function') return
+        const button = doc.createElement('button')
+        button.type = 'button'
+        button.className = 'bio-geo-btn bio-geo-annotation-edit'
+        button.setAttribute('data-action', 'edit-annotation')
+        button.setAttribute('data-geo-id', summary.id)
+        setText(button, '编辑标注…')
+        button.title = '修改精度/覆盖文字/字高/旋转等标注参数（一条 undo）'
+        button.addEventListener('click', () => {
+          runAction('editAnnotation', summary.id)
+        })
+        props.append(button)
+      }
+
+      /** 只读测量区（P217）：最近一次距离/角度/面积；点选命令后自动刷新。 */
+      function appendMeasurementSection() {
+        const current = measurements?.get?.() ?? null
+        const section = doc.createElement('div')
+        section.className = 'bio-geo-props'
+        section.setAttribute('data-role', 'geo-measurement')
+        const heading = doc.createElement('p')
+        heading.className = 'bio-geo-props-title'
+        setText(heading, '只读测量')
+        section.append(heading)
+        const list = doc.createElement('dl')
+        list.className = 'bio-geo-props-list'
+        const add = (key, value) => {
+          const dt = doc.createElement('dt')
+          setText(dt, key)
+          const dd = doc.createElement('dd')
+          setText(dd, value)
+          list.append(dt, dd)
+        }
+        add(
+          '结果',
+          current === null
+            ? '—（用「距离 / 角度 / 面积」命令点选）'
+            : current.text,
+        )
+        if (current !== null) {
+          add('类型', GEO_MEASUREMENT_LABELS[current.kind] ?? current.kind)
+          add('点数', `${current.points.length} 个`)
+          add('说明', '只读：显示数值+单位，不写入文档')
+        }
+        section.append(list)
+        props.append(section)
+      }
+
       function render() {
         const state = session.getState()
         count.textContent = state.loaded ? `${state.objectCount} 个对象` : '未加载'
@@ -1171,6 +1265,7 @@ export function createGeoObjectsPanel(session, options = {}) {
           )
           scroll.append(empty)
           appendPropsHint(doc, props)
+          appendMeasurementSection()
           appendBrepResults(doc, props, brepState)
           return
         }
@@ -1182,6 +1277,7 @@ export function createGeoObjectsPanel(session, options = {}) {
         const sections = [
           ['点', groups.points],
           ['曲线', groups.curves],
+          ['注释', groups.annotations],
           ['面', groups.surfaces],
           ['网格', groups.meshes],
         ]
@@ -1256,7 +1352,9 @@ export function createGeoObjectsPanel(session, options = {}) {
           appendPropsHint(doc, props)
         } else {
           appendProps(doc, props, summary)
+          appendAnnotationAction(summary)
         }
+        appendMeasurementSection()
         // 控制点区（阶段 A）：与选中属性并列，显示组数/点数/可增删原因。
         appendControlPointProps(doc, props, lastControlPointInfo)
         appendBrepResults(doc, props, brepState)
@@ -1289,6 +1387,9 @@ export function createGeoObjectsPanel(session, options = {}) {
         typeof controlPoints?.subscribe === 'function'
           ? controlPoints.subscribe(render)
           : () => {}
+      // 只读测量（P217）：命令完成后刷新“最近一次测量”区。
+      const unsubscribeMeasurements =
+        typeof measurements?.subscribe === 'function' ? measurements.subscribe(render) : () => {}
       render()
 
       return () => {
@@ -1300,6 +1401,7 @@ export function createGeoObjectsPanel(session, options = {}) {
         unsubscribeSubSelection()
         unsubscribeVisibility()
         unsubscribeControlPoints()
+        unsubscribeMeasurements()
         root.remove()
       }
     },
