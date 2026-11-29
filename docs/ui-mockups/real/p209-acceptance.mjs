@@ -197,10 +197,13 @@ try {
         null,
       id,
     )
-  const pointPosition = async (id) => (await objectOf(id))?.point ?? null
+  const objectsOfKind = (kind) =>
+    page.evaluate(
+      (objectKind) =>
+        window.__cad3dGeo.state().document.objects.filter((object) => object.kind === objectKind),
+      kind,
+    )
   const select = (id) => page.evaluate((objectId) => window.__cad3dGeo.select(objectId), id)
-  const selectMany = (ids) =>
-    page.evaluate((list) => window.__cad3dGeo.selectMany(list), ids)
   const project = (id) => page.evaluate((objectId) => window.__cad3dGeo.project(objectId), id)
   const nurbs = (id) => page.evaluate((objectId) => window.__cad3dGeo.nurbs(objectId), id)
   const controlPoints = () => page.evaluate(() => window.__cad3dGeo.controlPoints())
@@ -348,8 +351,8 @@ try {
   expect(created.degree === 2, '文档 degree=2', String(created.degree))
   expect(created.periodic === false, '文档 periodic=false', String(created.periodic))
   expect(
-    JSON.stringify(created.controlPoints) === JSON.stringify(pointIds),
-    '文档 controlPoints 按点选顺序保存',
+    JSON.stringify(created.controlPoints) === JSON.stringify(POINTS.slice(0, 3)),
+    'v3 文档 controlPoints 保存点选处的坐标（不再存 pt id）',
     JSON.stringify(created.controlPoints),
   )
   expect(JSON.stringify(created.knots) === '[0,1]', 'clamped knots = [0,1]', JSON.stringify(created.knots))
@@ -384,7 +387,12 @@ try {
     '绘制层曲线 kind=nurbs-curve',
     JSON.stringify(drawnCurves?.kinds),
   )
-  expect(nurbsInfo.groups.length === 1 && nurbsInfo.groups[0].pointIds.length === 3, '控制点组 = 3 个极点')
+  expect(
+    nurbsInfo.groups.length === 1 &&
+      nurbsInfo.groups[0].virtual === true &&
+      nurbsInfo.groups[0].points.length === 3,
+    '控制点组 = 3 个虚拟极点（坐标来自曲线 controlPoints）',
+  )
   expect(nurbsInfo.netSegments.length === 2, '控制多边形 2 段', String(nurbsInfo.netSegments.length))
   const propsText = await panelText()
   expect(/NURBS 曲线/.test(propsText), '属性面板显示类型', propsText.slice(0, 160))
@@ -418,43 +426,31 @@ try {
   )
   await screenshot('p209-03-nurbs-controlpoints.png')
 
-  /* ───────── ⑥ 拖中间极点：曲线随动 + 一条 undo ───────── */
-  const middlePointId = pointIds[1]
-  const beforeDrag = await pointPosition(middlePointId)
+  /* ───────── ⑥ 拖中间极点（虚拟控制点）：曲线随动 + 一条 undo ───────── */
+  const beforeDragCurve = await objectOf(nurbsId)
+  const beforeDrag = beforeDragCurve.controlPoints[1]
   const beforeDragSample = (await nurbs(nurbsId)).sample.points[32]
   const depthBeforeDrag = await historyDepth()
-  await select(middlePointId)
-  await wait(260)
-  const gumballInfo = await waitUntil(async () => {
-    const value = await page.evaluate(() => window.__cad3dGeo.gumball())
-    return value?.axes?.y !== null || value?.axes?.x !== null ? value : null
-  }, 'Gumball 出现')
-  expect(gumballInfo.visible === true, '选中极点后显示 Gumball')
-  const center = gumballInfo.center
-  const axis = gumballInfo.axes.y ?? gumballInfo.axes.x
-  const axisLength = Math.hypot(axis.x - center.x, axis.y - center.y)
-  expect(axisLength > 10, 'Gumball 轴屏幕长度可拖拽', String(axisLength))
-  const shaft = {
-    x: center.x + (axis.x - center.x) * 0.55,
-    y: center.y + (axis.y - center.y) * 0.55,
-  }
-  await page.mouse.move(shaft.x, shaft.y)
-  await page.mouse.down()
-  await page.mouse.move(
-    shaft.x + ((axis.x - center.x) / axisLength) * 90,
-    shaft.y + ((axis.y - center.y) / axisLength) * 90,
-    { steps: 10 },
+  const beforePointCount = (await objectsOfKind('point')).length
+  const dragMarkers = await page.evaluate(() => window.__cad3dGeo.controlPointMarkers())
+  const middleMarker = dragMarkers.find(
+    (marker) => marker.curveId === nurbsId && marker.pointIndex === 1,
   )
+  expect(middleMarker !== undefined, '控制点标记包含中间极点（可拾取）', JSON.stringify(dragMarkers))
+  await page.mouse.move(middleMarker.x, middleMarker.y)
+  await page.mouse.down()
+  await page.mouse.move(middleMarker.x + 90, middleMarker.y - 50, { steps: 10 })
   await wait(120)
   await page.mouse.up()
   await wait(420)
-  const afterDrag = await pointPosition(middlePointId)
+  const afterDrag = (await objectOf(nurbsId)).controlPoints[1]
   const movedDistance = Math.hypot(
     afterDrag[0] - beforeDrag[0],
     afterDrag[1] - beforeDrag[1],
     afterDrag[2] - beforeDrag[2],
   )
-  expect(movedDistance > 0.2, '拖拽后中间极点坐标改变', movedDistance.toFixed(3))
+  expect(movedDistance > 0.2, '拖动虚拟极点后曲线 controlPoints 改变', movedDistance.toFixed(3))
+  expect((await objectsOfKind('point')).length === beforePointCount, '拖动未创建/删除 point 对象')
   const afterDragSample = (await nurbs(nurbsId)).sample.points[32]
   const curveChanged = Math.hypot(
     afterDragSample[0] - beforeDragSample[0],
@@ -466,17 +462,22 @@ try {
   await screenshot('p209-04-nurbs-drag.png')
   await page.evaluate(() => window.__cad3dGeo.session.undo())
   await wait(360)
-  const restored = await pointPosition(middlePointId)
+  const restored = (await objectOf(nurbsId)).controlPoints[1]
   expect(
     Math.abs(restored[1] - beforeDrag[1]) < 1e-9,
-    'undo 后极点回到原位',
+    'undo 后极点坐标回到原位',
     JSON.stringify({ beforeDrag, restored }),
   )
   expect((await historyDepth()) === depthBeforeDrag, '撤 drag 后历史深度回退')
 
   /* ───────── ⑦ 权重编辑：1 → 0.5，一条 undo ───────── */
   const beforeWeightSample = (await nurbs(nurbsId)).sample.points[32]
-  await selectMany([nurbsId, middlePointId])
+  // v3：选中曲线的第 2 个虚拟极点（不再依赖 pt 对象）。
+  await page.evaluate(
+    (id) => window.__cad3dGeo.selectControlPoint(id, 0, 1),
+    nurbsId,
+  )
+  await wait(120)
   await waitCommandEnabled('cad3d.geo.nurbs-weight', '「编辑权重…」可用')
   await clickCommand('cad3d.geo.nurbs-weight')
   await page.waitForSelector('[data-geo-dialog="nurbs-weight"]', { timeout: 30000 })
