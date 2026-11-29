@@ -33,6 +33,7 @@ const COUNTER_FIELD: Record<GeoObjectKind, keyof GeoCounters> = {
   spline: 'curve',
   'trimmed-curve': 'curve',
   'offset-curve': 'curve',
+  'nurbs-curve': 'curve',
   'planar-surface': 'surface',
   'extrude-surface': 'surface',
   'revolve-surface': 'surface',
@@ -52,6 +53,7 @@ const ID_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms'> = {
   spline: 'cv',
   'trimmed-curve': 'cv',
   'offset-curve': 'cv',
+  'nurbs-curve': 'cv',
   'planar-surface': 'sf',
   'extrude-surface': 'sf',
   'revolve-surface': 'sf',
@@ -159,6 +161,9 @@ export function refsOf(object: GeoObjectDef): GeoObjectId[] {
       // 文档曲线的“引用”是源曲线而不是点：删除保护、级联删除都要按这条边走，
       // 否则删掉 source 会留下悬空的 trimmed/offset。
       return [object.source]
+    case 'nurbs-curve':
+      // 极点全是点引用：删除/移动极点必须被引用保护与撤销看见，曲线才会跟随。
+      return [...object.controlPoints]
     case 'planar-surface':
       return [object.origin, object.u, object.v]
     case 'extrude-surface':
@@ -270,6 +275,26 @@ export function splineFitPoints(document: ArchDocument, def: GeoObjectDef): Vec3
   return points
 }
 
+/**
+ * NURBS 极点坐标（按 `controlPoints` 顺序）；缺失引用时返回 undefined。
+ *
+ * 这是**控制点**而不是曲线上的点：需要曲线上的点时用 `sampleCurve`/内核
+ * `tessellateGeoCurve`。与 `splineFitPoints` 同形，便于 UI 画控制多边形。
+ */
+export function nurbsControlPoints(
+  document: ArchDocument,
+  def: GeoObjectDef,
+): Vec3[] | undefined {
+  if (def.kind !== 'nurbs-curve') return undefined
+  const poles: Vec3[] = []
+  for (const ref of def.controlPoints) {
+    const point = resolvePoint(document, ref)
+    if (point === undefined) return undefined
+    poles.push(point)
+  }
+  return poles
+}
+
 export interface GeoArcGeometry {
   center: Vec3
   radius: number
@@ -343,6 +368,9 @@ export function arcGeometry(
  * - circle/ellipse：缺省 64 段，闭合曲线首尾重复第一个点；
  * - arc：按 sweep 分配段数，至少 8 段；
  * - spline：Catmull-Rom（centripetal 参数化）过拟合点，每段 8 段细分；
+ * - nurbs-curve：直接返回**控制多边形**（极点坐标）。精确 NURBS 求值要么上
+ *   de Boor（还要展开周期节点向量），要么走内核 `createGeoNurbsCurve` +
+ *   `tessellateGeoCurve`；文档层只承诺“能取景/能画控制网”，不做第二套求值器。
  * - trimmed/offset：先递归采样 source，再按归一化参数切段 / 沿曲线平面法向平移。
  *
  * `maxSegments` 只影响圆弧/椭圆/圆的段数（样条固定细分，避免长样条采样爆炸）。
@@ -435,6 +463,9 @@ function sampleCurveAt(
     }
     case 'spline':
       return sampleSpline(document, def)
+    case 'nurbs-curve':
+      // 控制多边形近似（不是曲线上的点）：见 `sampleCurve` 注释里的取舍。
+      return nurbsControlPoints(document, def) ?? []
     case 'point':
     case 'planar-surface':
     case 'extrude-surface':
@@ -452,7 +483,8 @@ function sampleCurveAt(
  * 曲线长度（m）。line/polyline 是精确折线长度；circle/arc 有解析式；
  * ellipse 用 Ramanujan 近似（误差 < 1e-6 相对量级，M2 验收可接受）；
  * spline 按 `sampleCurve` 的折线长度（显示近似，M2b 由内核替换）；
- * trimmed/offset 同样按源链采样的折线长度，精确值以内核 B-Rep 结果为准。
+ * trimmed/offset 同样按源链采样的折线长度，NURBS 按控制多边形长度（曲线在凸包内，
+ * 多边形是上界）；精确值以内核 B-Rep 结果为准。
  */
 export function curveLength(document: ArchDocument, def: GeoObjectDef): number | undefined {
   switch (def.kind) {
@@ -491,11 +523,13 @@ export function curveLength(document: ArchDocument, def: GeoObjectDef): number |
       return total
     }
     case 'trimmed-curve':
-    case 'offset-curve': {
+    case 'offset-curve':
+    case 'nurbs-curve': {
       /*
        * 链式曲线的长度按 `sampleCurve` 的折线长度近似：trimmed 是“源采样里切一段”，
-       * offset 是“源采样沿法向平移”，两者都不是解析式。精确长度/端点以内核
-       * `trimGeoCurve` / `offsetGeoCurve` 的 B-Rep 结果为准（见 `resolveCurveChain`）。
+       * offset 是“源采样沿法向平移”，NURBS 是“控制多边形长度”（曲线落在凸包内，
+       * 多边形长于曲线，这里只用于显示数量级）。精确长度以内核 B-Rep 结果为准
+       * （`createGeoCurve` / `createGeoNurbsCurve` 返回的 length）。
        */
       return sampledPolylineLength(sampleCurve(document, def))
     }
@@ -614,6 +648,7 @@ export function surfaceProfilePoints(
     case 'spline':
     case 'trimmed-curve':
     case 'offset-curve':
+    case 'nurbs-curve':
     case 'mesh':
       return undefined
   }
@@ -690,18 +725,24 @@ export function resolveSurfaceGeometry(
     case 'spline':
     case 'trimmed-curve':
     case 'offset-curve':
+    case 'nurbs-curve':
     case 'mesh':
       return undefined
   }
 }
 
 /**
- * 与内核 `GeoCurveSpec` **结构相同**的坐标化曲线（base 只能是这四种）。
+ * 与内核 `GeoCurveSpec` **结构相同**的坐标化曲线（base 是圆/弧/椭圆/样条/NURBS）。
  *
  * 与 `ResolvedGeoSurfaceSpec` 同一理由：`bio-geo` 不能 import `bio-solid`
  * （依赖方向是 solid → geo），这里定义一份结构等价类型；字段一旦分叉，
  * HTTP 映射测试会先报出来。circle/ellipse 的 `normal` 已归一化（内核解析时
  * 也会归一化，直接透传不会产生两份不同长度的“同一方向”）。
+ *
+ * `nurbs` 分支 = 内核 `GeoNurbsCurveSpec` 的全部字段（degree/poles/weights/knots/
+ * multiplicities/periodic）+ 链内判别字段 `kind`。UI 遇到它应调
+ * `createGeoNurbsCurve`：内核解析器只读已知字段，多余键被忽略（既有行为），
+ * 因此 spec 可以原样透传，不需要客户端再裁一次。
  */
 export type GeoCurveBaseSpec =
   | { kind: 'circle'; center: Vec3; normal: Vec3; radius: number }
@@ -715,6 +756,15 @@ export type GeoCurveBaseSpec =
       rotation: number
     }
   | { kind: 'spline'; fitPoints: readonly Vec3[]; closed: boolean }
+  | {
+      kind: 'nurbs'
+      degree: number
+      poles: readonly Vec3[]
+      weights?: readonly number[]
+      knots: readonly number[]
+      multiplicities: readonly number[]
+      periodic: boolean
+    }
 
 /**
  * 曲线链的一步：base（坐标化曲线 spec）→ 由内到外的 trim / offset。
@@ -791,7 +841,7 @@ export function resolveCurveChain(
         ok: false,
         reason:
           `曲线 ${object.id} 是 ${object.kind}，不是可内核化的曲线；` +
-          'curve spec 的 base 只能是 circle/arc/ellipse/spline',
+          'curve spec 的 base 只能是 circle/arc/ellipse/spline/nurbs-curve',
       }
     }
     // modifiers 是“从外到内”收集的，反转后才是内核要的执行顺序。
@@ -841,6 +891,20 @@ function baseCurveSpec(
         fitPoints: fitPoints.map(copyVec),
         closed: def.closed,
       }
+    }
+    case 'nurbs-curve': {
+      const poles = nurbsControlPoints(document, def)
+      if (poles === undefined) return undefined
+      const base: GeoCurveBaseSpec = {
+        kind: 'nurbs',
+        degree: def.degree,
+        poles: poles.map(copyVec),
+        knots: [...def.knots],
+        multiplicities: [...def.multiplicities],
+        periodic: def.periodic,
+      }
+      // weights 的“有无”就是有理/非有理，不能补成空数组或全 1 数组。
+      return def.weights === undefined ? base : { ...base, weights: [...def.weights] }
     }
     default:
       // trimmed/offset 在上层循环已消费；其余 kind（line/polyline/点/曲面）不是 base。
