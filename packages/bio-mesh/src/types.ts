@@ -133,6 +133,101 @@ export interface SimplifyOptions {
   readonly targetError?: number
 }
 
+/**
+ * 按角度焊接参数（M1/P246）。
+ *
+ * 焊接不是"把所有重合点并成一个"：Rhino 式 Weld 同时看**法向夹角**，夹角超过
+ * 容差的重合点保持分离，这样立方体/折痕的硬边不会被抹平。
+ */
+export interface WeldOptions {
+  /** 位置容差（米）。0 / 缺省 = 只合并坐标完全相同的点。 */
+  readonly tolerance?: number
+  /**
+   * 法向夹角容差（度），`(0, 180]`；缺省 180 = 合并全部重合点。
+   *
+   * 判定口径：同一位置上两个顶点的**顶点法向**（面法线按面积加权）夹角
+   * ≤ 容差才合并。180 时任何两个法向都满足，退化成经典 Weld。
+   */
+  readonly angleDeg?: number
+}
+
+/** 拆分模式：按角度（所有硬边）或按选中边（只拆给定边集）。 */
+export const MESH_UNWELD_MODES = ['angle', 'edges'] as const
+export type MeshUnweldMode = (typeof MESH_UNWELD_MODES)[number]
+
+/** 拆分参数（M1/P246）。 */
+export interface UnweldOptions {
+  /** `angle`（缺省）按二面角拆全部硬边；`edges` 只拆 `edges` 里的边。 */
+  readonly mode?: MeshUnweldMode
+  /** 角度模式的二面角阈值（度），`(0, 180]`；缺省 30。 */
+  readonly angleDeg?: number
+  /** 边模式要拆的边（顶点下标对）。`mode:'edges'` 时必须非空。 */
+  readonly edges?: readonly (readonly [number, number])[]
+}
+
+/** 补洞参数（M1/P246）：只补**小**洞，超过上限的边界环保持原样并计数。 */
+export interface FillHolesOptions {
+  /** 单个边界环最多多少条边；缺省 64，允许 3..4096。 */
+  readonly maxBoundaryEdges?: number
+}
+
+/** 法向操作：统一朝向 / 整体翻转。 */
+export const MESH_NORMAL_MODES = ['unify', 'flip'] as const
+export type MeshNormalMode = (typeof MESH_NORMAL_MODES)[number]
+
+/**
+ * 一次网格编辑的统计（M1/P246）。
+ *
+ * 全量快照而不是增量：`boundaryEdges` / `manifold` 是编辑**之后**的值，调用方
+ * 不必再 measure 一次就能更新面板。未涉及的计数恒为 0。
+ */
+export interface MeshEditStats {
+  /** 按角度焊接掉的顶点数。 */
+  readonly weldedVertices: number
+  /** 拆分新增的顶点数（角度/选中边两种模式同一口径）。 */
+  readonly unweldedVertices: number
+  /** 清理时删除的孤立顶点数。 */
+  readonly removedVertices: number
+  /** 删除的三角形数（退化 + 重复）。 */
+  readonly removedTriangles: number
+  /** 其中因为三角形顶点集合重复而删除的数量。 */
+  readonly duplicateTriangles: number
+  /** 翻转的三角形数（统一/翻转法向）。 */
+  readonly flippedTriangles: number
+  /** 补上的边界环数。 */
+  readonly filledHoles: number
+  /** 因超过 `maxBoundaryEdges` 跳过的边界环数。 */
+  readonly skippedHoles: number
+  /** 补洞新增的三角形数。 */
+  readonly addedTriangles: number
+  /** 编辑后仍是边界边（只被 1 个三角形使用）的数量。 */
+  readonly boundaryEdges: number
+  /** 编辑后被 3 个及以上三角形使用（或自环）的边数。 */
+  readonly nonManifoldEdges: number
+  /** 编辑后是否满足流形判据（每条边恰好 2 面且朝向一致）。 */
+  readonly manifold: boolean
+}
+
+/** 一次网格编辑的结果：新 meshId + 概要 + 统计。源网格保留。 */
+export interface MeshEditResult {
+  readonly meshId: MeshId
+  readonly info: MeshInfo
+  readonly stats: MeshEditStats
+}
+
+/**
+ * 边界边提取结果（M1/P246）。
+ *
+ * `edges` 是去重后的无向边（顶点下标对，`a < b`，首次出现顺序稳定）；`loops`
+ * 是按边界有向边串起来的封闭环（顶点下标按环顺序）。非流形边界（一个顶点
+ * 有多个出边）无法唯一串环，落在 `edges` 里但不强凑进 `loops`。
+ */
+export interface MeshBoundary {
+  readonly boundaryEdges: number
+  readonly edges: readonly (readonly [number, number])[]
+  readonly loops: readonly (readonly number[])[]
+}
+
 /** 修复统计与结果。 */
 export interface MeshRepairResult {
   /** 修复后产生的**新**网格 id；源网格保留。 */
@@ -194,6 +289,24 @@ export interface MeshKernel {
    */
   remesh(id: MeshId, options: RemeshOptions): Promise<MeshInfo>
   repair(id: MeshId): Promise<MeshRepairResult>
+  /**
+   * 按角度焊接重合顶点（M1/P246）。只合并位置在容差内、顶点法向夹角在
+   * `angleDeg` 内的点；产生**新** id，输入保留。
+   */
+  weld(id: MeshId, options?: WeldOptions): Promise<MeshEditResult>
+  /**
+   * 拆分顶点（M1/P246）：按二面角拆全部硬边，或只拆 `edges` 里的选中边。
+   * 产生**新** id，输入保留。
+   */
+  unweld(id: MeshId, options?: UnweldOptions): Promise<MeshEditResult>
+  /** 清理：删除退化/重复三角形与孤立顶点，重算法向。产生**新** id。 */
+  cleanup(id: MeshId): Promise<MeshEditResult>
+  /** 补小洞：每个不超过 `maxBoundaryEdges` 的边界环用中心扇形补面。产生**新** id。 */
+  fillHoles(id: MeshId, options?: FillHolesOptions): Promise<MeshEditResult>
+  /** 统一（按共享边定向）或整体翻转法向。产生**新** id。 */
+  normals(id: MeshId, mode: MeshNormalMode): Promise<MeshEditResult>
+  /** 只读提取边界边与边界环，不产生新网格。 */
+  boundary(id: MeshId): Promise<MeshBoundary>
   measure(id: MeshId): Promise<MeshMeasure>
   /**
    * 读取会话里的网格几何（渲染 / 下载前取数据）。
