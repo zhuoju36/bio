@@ -34,6 +34,8 @@ import type {
   GeoExtrudeSurfaceDef,
   GeoIssue,
   GeoIssueCode,
+  GeoCounters,
+  GeoJoinedSurfaceDef,
   GeoLayerId,
   GeoLeaderDef,
   GeoLevelDef,
@@ -54,9 +56,14 @@ import type {
   GeoRevolveSurfaceDef,
   GeoSplineDef,
   GeoStyle,
+  GeoSurfaceKind,
+  GeoSurfaceObjectDef,
+  GeoSurfaceOptions,
   GeoSweepSurfaceDef,
   GeoTextDef,
+  GeoTrimKeep,
   GeoTrimmedCurveDef,
+  GeoTrimmedSurfaceDef,
   LayerDef,
   Vec3,
 } from '@zhuoju36/bio-geo'
@@ -72,6 +79,27 @@ import type {
  * HTTP 仍按 422 返回 issues，与旧版“引用坏点”的语义一致。
  */
 export type GeoPointInput = Vec3 | GeoObjectId
+
+/**
+ * 曲面曲线引用入参（P233/v4）。
+ *
+ * - 新格式：一条曲线 id（`cv-N`），曲面直接引用它；
+ * - 旧格式：点 id 数组（v3 的轮廓/截面/边界），store 在同一个提交里追加一条
+ *   折线曲线再引用，旧客户端不必先建曲线。
+ *
+ * 两种都只是**入参**：文档里永远只存 v4 的曲线引用。解析失败复用校验器的
+ * `geo-ref-missing` / `geo-ref-kind-invalid`（HTTP 422），与旧版行为一致。
+ */
+export type SurfaceCurveInput = GeoObjectId | readonly GeoObjectId[]
+
+/**
+ * 平面面入参：新格式是闭合边界曲线（一条或数组），旧格式是 3 个点引用
+ * （origin/u/v，v3 的平行四边形定义）。
+ */
+export type PlanarSurfaceInput =
+  | GeoObjectId
+  | readonly GeoObjectId[]
+  | { readonly origin: GeoObjectId; readonly u: GeoObjectId; readonly v: GeoObjectId }
 
 /**
  * 存储层错误码。图层相关码前四个与 `geo-geo` 校验器共用词表：
@@ -306,17 +334,34 @@ export interface GeoObjectUpdatePatch {
   knots?: readonly number[]
   multiplicities?: readonly number[]
   periodic?: boolean
+  /**
+   * 平面面：v4 用 `boundaries`（曲线 id 或旧点数组）；`origin/u/v` 是 v3 旧补丁
+   * 的三点定义，三项必须同时给。
+   */
   origin?: GeoObjectId
   u?: GeoObjectId
   v?: GeoObjectId
-  profile?: readonly GeoObjectId[]
+  boundaries?: readonly SurfaceCurveInput[]
+  /** v4 单轮廓曲面（extrude/revolve/sweep）的轮廓。 */
+  profile?: SurfaceCurveInput
   vector?: Vec3
   axisOrigin?: Vec3
   axisDirection?: Vec3
   angle?: number
-  sections?: readonly (readonly GeoObjectId[])[]
-  path?: readonly GeoObjectId[]
-  boundaries?: readonly (readonly GeoObjectId[])[]
+  /** 放样截面：每项是曲线 id 或旧点数组。 */
+  sections?: readonly SurfaceCurveInput[]
+  /** v4 扫掠路径（新字段名）。 */
+  rail?: SurfaceCurveInput
+  /** 旧扫掠路径字段；store/HTTP 把它当 `rail` 的别名。 */
+  path?: SurfaceCurveInput
+  /** 曲面生成选项（缺省 = 保留原值）。 */
+  options?: GeoSurfaceOptions
+  /** 修剪面：来源曲面、闭合修剪边界、保留侧。 */
+  source?: GeoObjectId
+  cutters?: readonly SurfaceCurveInput[]
+  keep?: GeoTrimKeep
+  /** 缝合面的来源曲面。 */
+  sources?: readonly GeoObjectId[]
   positions?: Float32Array
   indices?: Uint32Array
   /** 显式 `undefined`（键存在）表示删除法向；键不存在表示按顶点数规则保留。 */
@@ -477,39 +522,54 @@ export type GeoObjectCreateInput =
     }
   | {
       readonly kind: 'planar-surface'
-      readonly origin: GeoObjectId
-      readonly u: GeoObjectId
-      readonly v: GeoObjectId
+      readonly boundaries: PlanarSurfaceInput
       readonly style?: GeoStyle
     }
   | {
       readonly kind: 'extrude-surface'
-      readonly profile: readonly GeoObjectId[]
+      readonly profile: SurfaceCurveInput
       readonly vector: Vec3
+      readonly options?: GeoSurfaceOptions
       readonly style?: GeoStyle
     }
   | {
       readonly kind: 'revolve-surface'
-      readonly profile: readonly GeoObjectId[]
+      readonly profile: SurfaceCurveInput
       readonly axisOrigin: Vec3
       readonly axisDirection: Vec3
       readonly angle: number
+      readonly options?: GeoSurfaceOptions
       readonly style?: GeoStyle
     }
   | {
       readonly kind: 'loft-surface'
-      readonly sections: readonly (readonly GeoObjectId[])[]
+      readonly sections: readonly SurfaceCurveInput[]
+      readonly options?: GeoSurfaceOptions
       readonly style?: GeoStyle
     }
   | {
       readonly kind: 'sweep-surface'
-      readonly profile: readonly GeoObjectId[]
-      readonly path: readonly GeoObjectId[]
+      readonly profile: SurfaceCurveInput
+      readonly rail: SurfaceCurveInput
+      readonly options?: GeoSurfaceOptions
       readonly style?: GeoStyle
     }
   | {
       readonly kind: 'patch-surface'
-      readonly boundaries: readonly (readonly GeoObjectId[])[]
+      readonly boundaries: readonly SurfaceCurveInput[]
+      readonly options?: GeoSurfaceOptions
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'trimmed-surface'
+      readonly source: GeoObjectId
+      readonly cutters: readonly SurfaceCurveInput[]
+      readonly keep: GeoTrimKeep
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'joined-surface'
+      readonly sources: readonly GeoObjectId[]
       readonly style?: GeoStyle
     }
   | {
@@ -558,8 +618,27 @@ export type GeoObjectCreateInput =
  * 复制成新数组（批量返回后调用方改自己的入参不能污染文档）。id 由调用方给，
  * 因此同一批里能连续分配而不必反复读 `#document`。
  */
-function buildCreateDefinition(
-  input: GeoObjectCreateInput,
+type SurfaceCreateInput = Extract<GeoObjectCreateInput, { readonly kind: GeoSurfaceKind }>
+
+type BasicCreateInput = Exclude<GeoObjectCreateInput, SurfaceCreateInput>
+
+/** 单条创建结果：曲面旧点数组输入会附带新追加的折线曲线。 */
+interface BuiltCreateDefinition {
+  readonly definition: GeoObjectDef
+  readonly extraCurves: readonly GeoPolylineDef[]
+}
+
+function firstCurveId(resolution: CurveRefsResolution): GeoObjectId {
+  const [first] = resolution.ids
+  if (first === undefined) {
+    // 解析器保证至少一个 id；这里兜底是为了不把 undefined 写进文档。
+    throw new GeoStoreError('geo-invalid-document', '曲面曲线引用解析失败：缺少曲线 id')
+  }
+  return first
+}
+
+function buildCreateDefinitionSingle(
+  input: BasicCreateInput,
   id: GeoObjectId,
   layerId: GeoLayerId,
   document: ArchDocument,
@@ -670,56 +749,6 @@ function buildCreateDefinition(
       if (input.weights !== undefined) base.weights = [...input.weights]
       return withStyle<GeoNurbsCurveDef>(base, style)
     }
-    case 'planar-surface':
-      return withStyle<GeoPlanarSurfaceDef>(
-        { kind: 'planar-surface', id, layerId, origin: input.origin, u: input.u, v: input.v },
-        style,
-      )
-    case 'extrude-surface':
-      return withStyle<GeoExtrudeSurfaceDef>(
-        {
-          kind: 'extrude-surface',
-          id,
-          layerId,
-          profile: cloneRefs(input.profile),
-          vector: cloneVec(input.vector),
-        },
-        style,
-      )
-    case 'revolve-surface':
-      return withStyle<GeoRevolveSurfaceDef>(
-        {
-          kind: 'revolve-surface',
-          id,
-          layerId,
-          profile: cloneRefs(input.profile),
-          axisOrigin: cloneVec(input.axisOrigin),
-          axisDirection: cloneVec(input.axisDirection),
-          angle: input.angle,
-        },
-        style,
-      )
-    case 'loft-surface':
-      return withStyle<GeoLoftSurfaceDef>(
-        { kind: 'loft-surface', id, layerId, sections: cloneRefLists(input.sections) },
-        style,
-      )
-    case 'sweep-surface':
-      return withStyle<GeoSweepSurfaceDef>(
-        {
-          kind: 'sweep-surface',
-          id,
-          layerId,
-          profile: cloneRefs(input.profile),
-          path: cloneRefs(input.path),
-        },
-        style,
-      )
-    case 'patch-surface':
-      return withStyle<GeoPatchSurfaceDef>(
-        { kind: 'patch-surface', id, layerId, boundaries: cloneRefLists(input.boundaries) },
-        style,
-      )
     case 'mesh': {
       // 网格只在文档里存 base64；这里重新编码一次，与 createMesh 走同一份实现。
       const encoded = encodeMesh(input.positions, input.indices, input.normals)
@@ -771,6 +800,200 @@ function buildCreateDefinition(
   }
 }
 
+/**
+ * 创建输入 → 对象定义（批量创建与脚本共用的组装步骤）。
+ *
+ * 与 `buildCreateDefinitionSingle` 的分工：曲面在 v4 引用曲线，旧点数组入参需要
+ * 在同一个提交里**追加折线曲线**；把这段放在包装层，非曲面 kind 的组装保持原样。
+ */
+function buildCreateDefinition(
+  input: GeoObjectCreateInput,
+  id: GeoObjectId,
+  layerId: GeoLayerId,
+  document: ArchDocument,
+  counters: GeoCounters,
+): BuiltCreateDefinition {
+  const style = mergeStyle(undefined, input.style)
+  switch (input.kind) {
+    case 'planar-surface': {
+      const boundaries = resolvePlanarSurfaceInput(
+        document,
+        input.boundaries,
+        layerId,
+        counters,
+        'planar-surface.boundaries',
+      )
+      return {
+        definition: withStyle<GeoPlanarSurfaceDef>(
+          { kind: 'planar-surface', id, layerId, boundaries: boundaries.ids },
+          style,
+        ),
+        extraCurves: boundaries.curves,
+      }
+    }
+    case 'extrude-surface': {
+      const profile = resolveSurfaceCurveInput(
+        document,
+        input.profile,
+        true,
+        layerId,
+        counters,
+        0,
+        'extrude-surface.profile',
+      )
+      const base: GeoExtrudeSurfaceDef = {
+        kind: 'extrude-surface',
+        id,
+        layerId,
+        profile: firstCurveId(profile),
+        vector: cloneVec(input.vector),
+      }
+      const definition =
+        input.options === undefined
+          ? withStyle<GeoExtrudeSurfaceDef>(base, style)
+          : withStyle<GeoExtrudeSurfaceDef>({ ...base, options: cloneOptions(input.options) }, style)
+      return { definition, extraCurves: profile.curves }
+    }
+    case 'revolve-surface': {
+      const profile = resolveSurfaceCurveInput(
+        document,
+        input.profile,
+        true,
+        layerId,
+        counters,
+        0,
+        'revolve-surface.profile',
+      )
+      const base: GeoRevolveSurfaceDef = {
+        kind: 'revolve-surface',
+        id,
+        layerId,
+        profile: firstCurveId(profile),
+        axisOrigin: cloneVec(input.axisOrigin),
+        axisDirection: cloneVec(input.axisDirection),
+        angle: input.angle,
+      }
+      const definition =
+        input.options === undefined
+          ? withStyle<GeoRevolveSurfaceDef>(base, style)
+          : withStyle<GeoRevolveSurfaceDef>({ ...base, options: cloneOptions(input.options) }, style)
+      return { definition, extraCurves: profile.curves }
+    }
+    case 'loft-surface': {
+      const sections = resolveSurfaceCurveInputList(
+        document,
+        input.sections,
+        true,
+        layerId,
+        counters,
+        'loft-surface.sections',
+      )
+      const base: GeoLoftSurfaceDef = { kind: 'loft-surface', id, layerId, sections: sections.ids }
+      const definition =
+        input.options === undefined
+          ? withStyle<GeoLoftSurfaceDef>(base, style)
+          : withStyle<GeoLoftSurfaceDef>({ ...base, options: cloneOptions(input.options) }, style)
+      return { definition, extraCurves: sections.curves }
+    }
+    case 'sweep-surface': {
+      // 先轮廓（闭合）再路径（开放），曲线 id 按这个顺序顺延。
+      const profile = resolveSurfaceCurveInput(
+        document,
+        input.profile,
+        true,
+        layerId,
+        counters,
+        0,
+        'sweep-surface.profile',
+      )
+      const rail = resolveSurfaceCurveInput(
+        document,
+        input.rail,
+        false,
+        layerId,
+        counters,
+        profile.curves.length,
+        'sweep-surface.rail',
+      )
+      const base: GeoSweepSurfaceDef = {
+        kind: 'sweep-surface',
+        id,
+        layerId,
+        rail: firstCurveId(rail),
+        profile: firstCurveId(profile),
+      }
+      const definition =
+        input.options === undefined
+          ? withStyle<GeoSweepSurfaceDef>(base, style)
+          : withStyle<GeoSweepSurfaceDef>({ ...base, options: cloneOptions(input.options) }, style)
+      return { definition, extraCurves: [...profile.curves, ...rail.curves] }
+    }
+    case 'patch-surface': {
+      const boundaries = resolveSurfaceCurveInputList(
+        document,
+        input.boundaries,
+        false,
+        layerId,
+        counters,
+        'patch-surface.boundaries',
+      )
+      const base: GeoPatchSurfaceDef = {
+        kind: 'patch-surface',
+        id,
+        layerId,
+        boundaries: boundaries.ids,
+      }
+      const definition =
+        input.options === undefined
+          ? withStyle<GeoPatchSurfaceDef>(base, style)
+          : withStyle<GeoPatchSurfaceDef>({ ...base, options: cloneOptions(input.options) }, style)
+      return { definition, extraCurves: boundaries.curves }
+    }
+    case 'trimmed-surface': {
+      const cutters = resolveSurfaceCurveInputList(
+        document,
+        input.cutters,
+        true,
+        layerId,
+        counters,
+        'trimmed-surface.cutters',
+      )
+      return {
+        definition: withStyle<GeoTrimmedSurfaceDef>(
+          {
+            kind: 'trimmed-surface',
+            id,
+            layerId,
+            source: input.source,
+            cutters: cutters.ids,
+            keep: input.keep,
+          },
+          style,
+        ),
+        extraCurves: cutters.curves,
+      }
+    }
+    case 'joined-surface':
+      return {
+        definition: withStyle<GeoJoinedSurfaceDef>(
+          {
+            kind: 'joined-surface',
+            id,
+            layerId,
+            sources: cloneRefs(input.sources),
+          },
+          style,
+        ),
+        extraCurves: [],
+      }
+    default:
+      return {
+        definition: buildCreateDefinitionSingle(input, id, layerId, document),
+        extraCurves: [],
+      }
+  }
+}
+
 interface Snapshot {
   label: string
   document: ArchDocument
@@ -785,11 +1008,6 @@ function cloneVec(point: Vec3): Vec3 {
 
 function cloneRefs(refs: readonly GeoObjectId[]): GeoObjectId[] {
   return [...refs]
-}
-
-/** 截面/边界是二维引用表：外层与每个内层都要新数组，避免与调用方共享可变结构。 */
-function cloneRefLists(lists: readonly (readonly GeoObjectId[])[]): GeoObjectId[][] {
-  return lists.map((list) => [...list])
 }
 
 function isVec3Value(value: unknown): value is Vec3 {
@@ -847,6 +1065,182 @@ function resolvePointInputs(
   path: string,
 ): Vec3[] {
   return values.map((value, index) => resolvePointInput(document, value, `${path}[${index}]`))
+}
+
+/** 曲面生成选项：值是标量，浅拷贝即可（缺省不落键，保持“有无”语义）。 */
+function cloneOptions(options: GeoSurfaceOptions): GeoSurfaceOptions {
+  return { ...options }
+}
+
+/** 旧点数组输入要追加的折线曲线 + 解析后的曲线引用。 */
+interface CurveRefsResolution {
+  readonly ids: GeoObjectId[]
+  readonly curves: readonly GeoPolylineDef[]
+}
+
+/** 更新时的解析结果：除新增曲线外，还要删除被替换下来的孤儿折线。 */
+interface CurveUpdateResolution extends CurveRefsResolution {
+  readonly removedIds: readonly GeoObjectId[]
+}
+
+/** 计数器 + 追加曲线数（旧点数组入参新建的曲线与曲面共用一条 undo）。 */
+function bumpCurveCounter(counters: GeoCounters, count: number): GeoCounters {
+  if (count <= 0) return counters
+  return { ...counters, curve: counters.curve + count }
+}
+
+function makePolylineCurve(
+  id: GeoObjectId,
+  layerId: GeoLayerId,
+  points: readonly Vec3[],
+  closed: boolean,
+): GeoPolylineDef {
+  return { kind: 'polyline', id, layerId, points: points.map(cloneVec), closed }
+}
+
+/**
+ * 单条曲面曲线入参 → 曲线引用。
+ *
+ * `offset` 是本次提交里已经分配的新曲线数量（同一曲面要建多条曲线时避免 id 撞车）。
+ * 新格式（curve id）原样返回；旧格式（点 id 数组）解析坐标并新建折线曲线。
+ */
+function resolveSurfaceCurveInput(
+  document: ArchDocument,
+  input: SurfaceCurveInput,
+  closed: boolean,
+  layerId: GeoLayerId,
+  counters: GeoCounters,
+  offset: number,
+  label: string,
+): CurveRefsResolution {
+  if (typeof input === 'string') return { ids: [input], curves: [] }
+  const points = resolvePointInputs(document, input, label)
+  const id = `cv-${counters.curve + offset + 1}`
+  return { ids: [id], curves: [makePolylineCurve(id, layerId, points, closed)] }
+}
+
+function resolveSurfaceCurveInputList(
+  document: ArchDocument,
+  inputs: readonly SurfaceCurveInput[],
+  closed: boolean,
+  layerId: GeoLayerId,
+  counters: GeoCounters,
+  label: string,
+): CurveRefsResolution {
+  const ids: GeoObjectId[] = []
+  const curves: GeoPolylineDef[] = []
+  for (let index = 0; index < inputs.length; index += 1) {
+    const input = inputs[index]
+    if (input === undefined) continue
+    const resolved = resolveSurfaceCurveInput(
+      document,
+      input,
+      closed,
+      layerId,
+      counters,
+      curves.length,
+      `${label}[${index}]`,
+    )
+    ids.push(...resolved.ids)
+    curves.push(...resolved.curves)
+  }
+  return { ids, curves }
+}
+
+/** 平面面入参：墙线 id、边界 id 数组，或 v3 的 origin/u/v 三点定义。 */
+function resolvePlanarSurfaceInput(
+  document: ArchDocument,
+  input: PlanarSurfaceInput,
+  layerId: GeoLayerId,
+  counters: GeoCounters,
+  label: string,
+): CurveRefsResolution {
+  if (typeof input === 'string') return { ids: [input], curves: [] }
+  if (!('origin' in input)) return { ids: [...input], curves: [] }
+  const legacy: { readonly origin: GeoObjectId; readonly u: GeoObjectId; readonly v: GeoObjectId } =
+    input
+  const origin = resolvePointInput(document, legacy.origin, `${label}.origin`)
+  const u = resolvePointInput(document, legacy.u, `${label}.u`)
+  const v = resolvePointInput(document, legacy.v, `${label}.v`)
+  const diagonal: Vec3 = [u[0] + v[0] - origin[0], u[1] + v[1] - origin[1], u[2] + v[2] - origin[2]]
+  const id = `cv-${counters.curve + 1}`
+  return { ids: [id], curves: [makePolylineCurve(id, layerId, [origin, u, diagonal, v], true)] }
+}
+
+/**
+ * 被替换下来的折线是否已成孤儿：只有当前曲面引用它，且它确实是折线。
+ *
+ * 只在“旧点数组被新点数组替换”时删除：用户显式改引用（新格式曲线 id）不删，
+ * 因为那条曲线可能是用户自己的绘图对象，不能因为换引用就被悄悄清掉。
+ */
+function isOrphanCurve(
+  document: ArchDocument,
+  surfaceId: GeoObjectId,
+  curveId: GeoObjectId,
+): boolean {
+  const object = findGeoObject(document, curveId)
+  if (object === undefined || object.kind !== 'polyline') return false
+  const referrers = referrersOf(document, curveId)
+  return referrers.length === 1 && referrers[0]?.id === surfaceId
+}
+
+function resolveSurfaceCurveUpdate(
+  document: ArchDocument,
+  surfaceId: GeoObjectId,
+  input: SurfaceCurveInput,
+  current: GeoObjectId | undefined,
+  closed: boolean,
+  layerId: GeoLayerId,
+  counters: GeoCounters,
+  offset: number,
+  label: string,
+): CurveUpdateResolution {
+  const resolved = resolveSurfaceCurveInput(document, input, closed, layerId, counters, offset, label)
+  if (typeof input === 'string') return { ...resolved, removedIds: [] }
+  const removedIds =
+    current !== undefined && isOrphanCurve(document, surfaceId, current) ? [current] : []
+  return { ...resolved, removedIds }
+}
+
+function resolveSurfaceCurveUpdateList(
+  document: ArchDocument,
+  surfaceId: GeoObjectId,
+  inputs: readonly SurfaceCurveInput[],
+  currents: readonly GeoObjectId[],
+  closed: boolean,
+  layerId: GeoLayerId,
+  counters: GeoCounters,
+  label: string,
+): CurveUpdateResolution {
+  const ids: GeoObjectId[] = []
+  const curves: GeoPolylineDef[] = []
+  const removedIds: GeoObjectId[] = []
+  for (let index = 0; index < inputs.length; index += 1) {
+    const input = inputs[index]
+    if (input === undefined) continue
+    const resolved = resolveSurfaceCurveUpdate(
+      document,
+      surfaceId,
+      input,
+      currents[index],
+      closed,
+      layerId,
+      counters,
+      curves.length,
+      `${label}[${index}]`,
+    )
+    ids.push(...resolved.ids)
+    curves.push(...resolved.curves)
+    removedIds.push(...resolved.removedIds)
+  }
+  // 截面/边界数量变少时，末尾不再被引用的旧折线也一并清掉（同样是孤儿）。
+  for (let index = inputs.length; index < currents.length; index += 1) {
+    const current = currents[index]
+    if (current !== undefined && isOrphanCurve(document, surfaceId, current)) {
+      removedIds.push(current)
+    }
+  }
+  return { ids, curves, removedIds }
 }
 
 /**
@@ -931,6 +1325,10 @@ function withLayerId(object: GeoObjectDef, layerId: GeoLayerId): GeoObjectDef {
     case 'sweep-surface':
       return { ...object, layerId }
     case 'patch-surface':
+      return { ...object, layerId }
+    case 'trimmed-surface':
+      return { ...object, layerId }
+    case 'joined-surface':
       return { ...object, layerId }
     case 'mesh':
       return { ...object, layerId }
@@ -1176,114 +1574,475 @@ function nurbsCurveDefOf(
   return withStyle<GeoNurbsCurveDef>(base, mergeStyle(target.style, patch.style))
 }
 
+/** 更新结果：新定义 + 旧点数组替换时新建的曲线 / 被替换下来的孤儿折线。 */
+interface UpdatedObject {
+  readonly definition: GeoObjectDef
+  readonly extraCurves: readonly GeoPolylineDef[]
+  readonly removedIds: readonly GeoObjectId[]
+}
+
+/** 非曲面（以及没有旧点数组的补丁）不需要额外曲线。 */
+function plainUpdate(definition: GeoObjectDef): UpdatedObject {
+  return { definition, extraCurves: [], removedIds: [] }
+}
+
+/** 曲面 options 的“有无”语义：补丁不给 = 保留原选项；给了整体替换。 */
+function mergeOptions(
+  target: GeoSurfaceOptions | undefined,
+  patch: GeoSurfaceOptions | undefined,
+): GeoSurfaceOptions | undefined {
+  if (patch !== undefined) return cloneOptions(patch)
+  return target === undefined ? undefined : cloneOptions(target)
+}
+
+function withSurfaceOptions<T extends { options?: GeoSurfaceOptions }>(
+  base: T,
+  options: GeoSurfaceOptions | undefined,
+): T {
+  return options === undefined ? base : { ...base, options }
+}
+
 function planarSurfaceDefOf(
   target: GeoPlanarSurfaceDef,
-  patch: { origin?: GeoObjectId; u?: GeoObjectId; v?: GeoObjectId; style?: Partial<GeoStyle> },
-): GeoPlanarSurfaceDef {
-  return withStyle<GeoPlanarSurfaceDef>(
-    {
-      kind: 'planar-surface',
-      id: target.id,
-      layerId: target.layerId,
-      origin: patch.origin ?? target.origin,
-      u: patch.u ?? target.u,
-      v: patch.v ?? target.v,
-    },
-    mergeStyle(target.style, patch.style),
-  )
+  patch: {
+    boundaries?: readonly SurfaceCurveInput[]
+    origin?: GeoObjectId
+    u?: GeoObjectId
+    v?: GeoObjectId
+    style?: Partial<GeoStyle>
+  },
+  document: ArchDocument,
+): UpdatedObject {
+  const layerId = target.layerId
+  const counters = document.counters
+  let resolution: CurveUpdateResolution
+  if (patch.boundaries !== undefined) {
+    if (patch.origin !== undefined || patch.u !== undefined || patch.v !== undefined) {
+      throw new GeoStoreError(
+        'geo-invalid-patch',
+        '平面面的补丁不能同时给 boundaries 与 origin/u/v（新旧两种定义只能选一种）',
+      )
+    }
+    const boundaryIds: GeoObjectId[] = []
+    for (const item of patch.boundaries) {
+      if (typeof item !== 'string') {
+        throw new GeoStoreError(
+          'geo-invalid-patch',
+          '平面面的 boundaries 只能是曲线 id 数组；v3 的点定义请用 origin/u/v 补丁',
+        )
+      }
+      boundaryIds.push(item)
+    }
+    resolution = { ids: boundaryIds, curves: [], removedIds: [] }
+  } else if (patch.origin !== undefined || patch.u !== undefined || patch.v !== undefined) {
+    if (patch.origin === undefined || patch.u === undefined || patch.v === undefined) {
+      throw new GeoStoreError(
+        'geo-invalid-patch',
+        '平面面的旧格式补丁必须同时给 origin / u / v（只改一个点定义不出新的平行四边形）',
+      )
+    }
+    const resolved = resolvePlanarSurfaceInput(
+      document,
+      { origin: patch.origin, u: patch.u, v: patch.v },
+      layerId,
+      counters,
+      'planar-surface',
+    )
+    const current = target.boundaries[0]
+    const removedIds =
+      current !== undefined && isOrphanCurve(document, target.id, current) ? [current] : []
+    resolution = { ...resolved, removedIds }
+  } else {
+    resolution = { ids: [...target.boundaries], curves: [], removedIds: [] }
+  }
+  const base: GeoPlanarSurfaceDef = {
+    kind: 'planar-surface',
+    id: target.id,
+    layerId,
+    boundaries: resolution.ids,
+  }
+  return {
+    definition: withStyle(base, mergeStyle(target.style, patch.style)),
+    extraCurves: resolution.curves,
+    removedIds: resolution.removedIds,
+  }
 }
 
 function extrudeSurfaceDefOf(
   target: GeoExtrudeSurfaceDef,
-  patch: { profile?: readonly GeoObjectId[]; vector?: Vec3; style?: Partial<GeoStyle> },
-): GeoExtrudeSurfaceDef {
-  return withStyle<GeoExtrudeSurfaceDef>(
-    {
-      kind: 'extrude-surface',
-      id: target.id,
-      layerId: target.layerId,
-      profile: patch.profile === undefined ? target.profile : cloneRefs(patch.profile),
-      vector: patch.vector === undefined ? target.vector : cloneVec(patch.vector),
-    },
-    mergeStyle(target.style, patch.style),
-  )
+  patch: {
+    profile?: SurfaceCurveInput
+    vector?: Vec3
+    options?: GeoSurfaceOptions
+    style?: Partial<GeoStyle>
+  },
+  document: ArchDocument,
+): UpdatedObject {
+  const profile: CurveUpdateResolution =
+    patch.profile === undefined
+      ? { ids: [target.profile], curves: [], removedIds: [] }
+      : resolveSurfaceCurveUpdate(
+          document,
+          target.id,
+          patch.profile,
+          target.profile,
+          true,
+          target.layerId,
+          document.counters,
+          0,
+          'extrude-surface.profile',
+        )
+  const base: GeoExtrudeSurfaceDef = {
+    kind: 'extrude-surface',
+    id: target.id,
+    layerId: target.layerId,
+    profile: firstCurveId(profile),
+    vector: patch.vector === undefined ? cloneVec(target.vector) : cloneVec(patch.vector),
+  }
+  return {
+    definition: withStyle(
+      withSurfaceOptions(base, mergeOptions(target.options, patch.options)),
+      mergeStyle(target.style, patch.style),
+    ),
+    extraCurves: profile.curves,
+    removedIds: profile.removedIds,
+  }
 }
 
 function revolveSurfaceDefOf(
   target: GeoRevolveSurfaceDef,
   patch: {
-    profile?: readonly GeoObjectId[]
+    profile?: SurfaceCurveInput
     axisOrigin?: Vec3
     axisDirection?: Vec3
     angle?: number
+    options?: GeoSurfaceOptions
     style?: Partial<GeoStyle>
   },
-): GeoRevolveSurfaceDef {
-  return withStyle<GeoRevolveSurfaceDef>(
-    {
-      kind: 'revolve-surface',
-      id: target.id,
-      layerId: target.layerId,
-      profile: patch.profile === undefined ? target.profile : cloneRefs(patch.profile),
-      axisOrigin: patch.axisOrigin === undefined ? target.axisOrigin : cloneVec(patch.axisOrigin),
-      axisDirection:
-        patch.axisDirection === undefined ? target.axisDirection : cloneVec(patch.axisDirection),
-      angle: patch.angle ?? target.angle,
-    },
-    mergeStyle(target.style, patch.style),
-  )
+  document: ArchDocument,
+): UpdatedObject {
+  const profile: CurveUpdateResolution =
+    patch.profile === undefined
+      ? { ids: [target.profile], curves: [], removedIds: [] }
+      : resolveSurfaceCurveUpdate(
+          document,
+          target.id,
+          patch.profile,
+          target.profile,
+          true,
+          target.layerId,
+          document.counters,
+          0,
+          'revolve-surface.profile',
+        )
+  const base: GeoRevolveSurfaceDef = {
+    kind: 'revolve-surface',
+    id: target.id,
+    layerId: target.layerId,
+    profile: firstCurveId(profile),
+    axisOrigin: patch.axisOrigin === undefined ? cloneVec(target.axisOrigin) : cloneVec(patch.axisOrigin),
+    axisDirection:
+      patch.axisDirection === undefined
+        ? cloneVec(target.axisDirection)
+        : cloneVec(patch.axisDirection),
+    angle: patch.angle ?? target.angle,
+  }
+  return {
+    definition: withStyle(
+      withSurfaceOptions(base, mergeOptions(target.options, patch.options)),
+      mergeStyle(target.style, patch.style),
+    ),
+    extraCurves: profile.curves,
+    removedIds: profile.removedIds,
+  }
 }
 
 function loftSurfaceDefOf(
   target: GeoLoftSurfaceDef,
-  patch: { sections?: readonly (readonly GeoObjectId[])[]; style?: Partial<GeoStyle> },
-): GeoLoftSurfaceDef {
-  return withStyle<GeoLoftSurfaceDef>(
-    {
-      kind: 'loft-surface',
-      id: target.id,
-      layerId: target.layerId,
-      sections:
-        patch.sections === undefined ? target.sections : cloneRefLists(patch.sections),
-    },
-    mergeStyle(target.style, patch.style),
-  )
+  patch: {
+    sections?: readonly SurfaceCurveInput[]
+    options?: GeoSurfaceOptions
+    style?: Partial<GeoStyle>
+  },
+  document: ArchDocument,
+): UpdatedObject {
+  const sections: CurveUpdateResolution =
+    patch.sections === undefined
+      ? { ids: [...target.sections], curves: [], removedIds: [] }
+      : resolveSurfaceCurveUpdateList(
+          document,
+          target.id,
+          patch.sections,
+          target.sections,
+          true,
+          target.layerId,
+          document.counters,
+          'loft-surface.sections',
+        )
+  const base: GeoLoftSurfaceDef = {
+    kind: 'loft-surface',
+    id: target.id,
+    layerId: target.layerId,
+    sections: sections.ids,
+  }
+  return {
+    definition: withStyle(
+      withSurfaceOptions(base, mergeOptions(target.options, patch.options)),
+      mergeStyle(target.style, patch.style),
+    ),
+    extraCurves: sections.curves,
+    removedIds: sections.removedIds,
+  }
 }
 
 function sweepSurfaceDefOf(
   target: GeoSweepSurfaceDef,
   patch: {
-    profile?: readonly GeoObjectId[]
-    path?: readonly GeoObjectId[]
+    profile?: SurfaceCurveInput
+    rail?: SurfaceCurveInput
+    /** 旧字段名：与 rail 同义（旧客户端/旧脚本）。 */
+    path?: SurfaceCurveInput
+    options?: GeoSurfaceOptions
     style?: Partial<GeoStyle>
   },
-): GeoSweepSurfaceDef {
-  return withStyle<GeoSweepSurfaceDef>(
-    {
-      kind: 'sweep-surface',
-      id: target.id,
-      layerId: target.layerId,
-      profile: patch.profile === undefined ? target.profile : cloneRefs(patch.profile),
-      path: patch.path === undefined ? target.path : cloneRefs(patch.path),
-    },
-    mergeStyle(target.style, patch.style),
-  )
+  document: ArchDocument,
+): UpdatedObject {
+  const profile: CurveUpdateResolution =
+    patch.profile === undefined
+      ? { ids: [target.profile], curves: [], removedIds: [] }
+      : resolveSurfaceCurveUpdate(
+          document,
+          target.id,
+          patch.profile,
+          target.profile,
+          true,
+          target.layerId,
+          document.counters,
+          0,
+          'sweep-surface.profile',
+        )
+  const railInput = patch.rail ?? patch.path
+  const rail: CurveUpdateResolution =
+    railInput === undefined
+      ? { ids: [target.rail], curves: [], removedIds: [] }
+      : resolveSurfaceCurveUpdate(
+          document,
+          target.id,
+          railInput,
+          target.rail,
+          false,
+          target.layerId,
+          document.counters,
+          profile.curves.length,
+          'sweep-surface.rail',
+        )
+  const base: GeoSweepSurfaceDef = {
+    kind: 'sweep-surface',
+    id: target.id,
+    layerId: target.layerId,
+    rail: firstCurveId(rail),
+    profile: firstCurveId(profile),
+  }
+  return {
+    definition: withStyle(
+      withSurfaceOptions(base, mergeOptions(target.options, patch.options)),
+      mergeStyle(target.style, patch.style),
+    ),
+    extraCurves: [...profile.curves, ...rail.curves],
+    removedIds: [...profile.removedIds, ...rail.removedIds],
+  }
 }
 
 function patchSurfaceDefOf(
   target: GeoPatchSurfaceDef,
-  patch: { boundaries?: readonly (readonly GeoObjectId[])[]; style?: Partial<GeoStyle> },
-): GeoPatchSurfaceDef {
-  return withStyle<GeoPatchSurfaceDef>(
-    {
-      kind: 'patch-surface',
-      id: target.id,
-      layerId: target.layerId,
-      boundaries:
-        patch.boundaries === undefined ? target.boundaries : cloneRefLists(patch.boundaries),
-    },
-    mergeStyle(target.style, patch.style),
-  )
+  patch: {
+    boundaries?: readonly SurfaceCurveInput[]
+    options?: GeoSurfaceOptions
+    style?: Partial<GeoStyle>
+  },
+  document: ArchDocument,
+): UpdatedObject {
+  const boundaries: CurveUpdateResolution =
+    patch.boundaries === undefined
+      ? { ids: [...target.boundaries], curves: [], removedIds: [] }
+      : resolveSurfaceCurveUpdateList(
+          document,
+          target.id,
+          patch.boundaries,
+          target.boundaries,
+          false,
+          target.layerId,
+          document.counters,
+          'patch-surface.boundaries',
+        )
+  const base: GeoPatchSurfaceDef = {
+    kind: 'patch-surface',
+    id: target.id,
+    layerId: target.layerId,
+    boundaries: boundaries.ids,
+  }
+  return {
+    definition: withStyle(
+      withSurfaceOptions(base, mergeOptions(target.options, patch.options)),
+      mergeStyle(target.style, patch.style),
+    ),
+    extraCurves: boundaries.curves,
+    removedIds: boundaries.removedIds,
+  }
+}
+
+function trimmedSurfaceDefOf(
+  target: GeoTrimmedSurfaceDef,
+  patch: {
+    cutters?: readonly SurfaceCurveInput[]
+    keep?: GeoTrimKeep
+    style?: Partial<GeoStyle>
+  },
+  document: ArchDocument,
+): UpdatedObject {
+  const cutters: CurveUpdateResolution =
+    patch.cutters === undefined
+      ? { ids: [...target.cutters], curves: [], removedIds: [] }
+      : resolveSurfaceCurveUpdateList(
+          document,
+          target.id,
+          patch.cutters,
+          target.cutters,
+          true,
+          target.layerId,
+          document.counters,
+          'trimmed-surface.cutters',
+        )
+  return {
+    definition: withStyle<GeoTrimmedSurfaceDef>(
+      {
+        kind: 'trimmed-surface',
+        id: target.id,
+        layerId: target.layerId,
+        source: target.source,
+        cutters: cutters.ids,
+        keep: patch.keep ?? target.keep,
+      },
+      mergeStyle(target.style, patch.style),
+    ),
+    extraCurves: cutters.curves,
+    removedIds: cutters.removedIds,
+  }
+}
+
+function joinedSurfaceDefOf(
+  target: GeoJoinedSurfaceDef,
+  patch: {
+    sources?: readonly GeoObjectId[]
+    style?: Partial<GeoStyle>
+  },
+): UpdatedObject {
+  return {
+    definition: withStyle<GeoJoinedSurfaceDef>(
+      {
+        kind: 'joined-surface',
+        id: target.id,
+        layerId: target.layerId,
+        sources: patch.sources === undefined ? cloneRefs(target.sources) : cloneRefs(patch.sources),
+      },
+      mergeStyle(target.style, patch.style),
+    ),
+    extraCurves: [],
+    removedIds: [],
+  }
+}
+
+/** 任一曲面 kind 的更新：六个基础曲面 + 修剪/缝合历史。 */
+function updateSurfaceOf(
+  target: GeoSurfaceObjectDef,
+  patch: GeoObjectUpdatePatch,
+  document: ArchDocument,
+): UpdatedObject {
+  switch (target.kind) {
+    case 'planar-surface':
+      return planarSurfaceDefOf(
+        target,
+        {
+          ...(patch.boundaries === undefined ? {} : { boundaries: patch.boundaries }),
+          ...(patch.origin === undefined ? {} : { origin: patch.origin }),
+          ...(patch.u === undefined ? {} : { u: patch.u }),
+          ...(patch.v === undefined ? {} : { v: patch.v }),
+          ...(patch.style === undefined ? {} : { style: patch.style }),
+        },
+        document,
+      )
+    case 'extrude-surface':
+      return extrudeSurfaceDefOf(
+        target,
+        {
+          ...(patch.profile === undefined ? {} : { profile: patch.profile }),
+          ...(patch.vector === undefined ? {} : { vector: patch.vector }),
+          ...(patch.options === undefined ? {} : { options: patch.options }),
+          ...(patch.style === undefined ? {} : { style: patch.style }),
+        },
+        document,
+      )
+    case 'revolve-surface':
+      return revolveSurfaceDefOf(
+        target,
+        {
+          ...(patch.profile === undefined ? {} : { profile: patch.profile }),
+          ...(patch.axisOrigin === undefined ? {} : { axisOrigin: patch.axisOrigin }),
+          ...(patch.axisDirection === undefined ? {} : { axisDirection: patch.axisDirection }),
+          ...(patch.angle === undefined ? {} : { angle: patch.angle }),
+          ...(patch.options === undefined ? {} : { options: patch.options }),
+          ...(patch.style === undefined ? {} : { style: patch.style }),
+        },
+        document,
+      )
+    case 'loft-surface':
+      return loftSurfaceDefOf(
+        target,
+        {
+          ...(patch.sections === undefined ? {} : { sections: patch.sections }),
+          ...(patch.options === undefined ? {} : { options: patch.options }),
+          ...(patch.style === undefined ? {} : { style: patch.style }),
+        },
+        document,
+      )
+    case 'sweep-surface':
+      return sweepSurfaceDefOf(
+        target,
+        {
+          ...(patch.profile === undefined ? {} : { profile: patch.profile }),
+          ...(patch.rail === undefined ? {} : { rail: patch.rail }),
+          ...(patch.path === undefined ? {} : { path: patch.path }),
+          ...(patch.options === undefined ? {} : { options: patch.options }),
+          ...(patch.style === undefined ? {} : { style: patch.style }),
+        },
+        document,
+      )
+    case 'patch-surface':
+      return patchSurfaceDefOf(
+        target,
+        {
+          ...(patch.boundaries === undefined ? {} : { boundaries: patch.boundaries }),
+          ...(patch.options === undefined ? {} : { options: patch.options }),
+          ...(patch.style === undefined ? {} : { style: patch.style }),
+        },
+        document,
+      )
+    case 'trimmed-surface':
+      return trimmedSurfaceDefOf(
+        target,
+        {
+          ...(patch.cutters === undefined ? {} : { cutters: patch.cutters }),
+          ...(patch.keep === undefined ? {} : { keep: patch.keep }),
+          ...(patch.style === undefined ? {} : { style: patch.style }),
+        },
+        document,
+      )
+    case 'joined-surface':
+      return joinedSurfaceDefOf(target, {
+        ...(patch.sources === undefined ? {} : { sources: patch.sources }),
+        ...(patch.style === undefined ? {} : { style: patch.style }),
+      })
+  }
 }
 
 function meshDefOf(target: GeoMeshDef, patch: UpdateMeshPatch): GeoMeshDef {
@@ -1423,12 +2182,14 @@ const UPDATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
     'periodic',
     'style',
   ],
-  'planar-surface': ['origin', 'u', 'v', 'style'],
-  'extrude-surface': ['profile', 'vector', 'style'],
-  'revolve-surface': ['profile', 'axisOrigin', 'axisDirection', 'angle', 'style'],
-  'loft-surface': ['sections', 'style'],
-  'sweep-surface': ['profile', 'path', 'style'],
-  'patch-surface': ['boundaries', 'style'],
+  'planar-surface': ['boundaries', 'origin', 'u', 'v', 'style'],
+  'extrude-surface': ['profile', 'vector', 'options', 'style'],
+  'revolve-surface': ['profile', 'axisOrigin', 'axisDirection', 'angle', 'options', 'style'],
+  'loft-surface': ['sections', 'options', 'style'],
+  'sweep-surface': ['profile', 'rail', 'path', 'options', 'style'],
+  'patch-surface': ['boundaries', 'options', 'style'],
+  'trimmed-surface': ['cutters', 'keep', 'style'],
+  'joined-surface': ['sources', 'style'],
   mesh: ['positions', 'indices', 'normals', 'style'],
   'linear-dimension': ['start', 'end', 'offset', 'textOverride', 'precision', 'style'],
   text: ['position', 'text', 'height', 'rotation', 'style'],
@@ -1457,69 +2218,74 @@ function updateDefOf(
   target: GeoObjectDef,
   patch: GeoObjectUpdatePatch,
   document: ArchDocument,
-): GeoObjectDef {
+): UpdatedObject {
   switch (target.kind) {
     case 'point':
-      return pointDefOf(target, patch)
+      return plainUpdate(pointDefOf(target, patch))
     case 'line':
-      return lineDefOf(target, patch, document)
+      return plainUpdate(lineDefOf(target, patch, document))
     case 'polyline':
-      return polylineDefOf(target, patch, document)
+      return plainUpdate(polylineDefOf(target, patch, document))
     case 'circle':
-      return circleDefOf(target, patch, document)
+      return plainUpdate(circleDefOf(target, patch, document))
     case 'arc':
-      return arcDefOf(target, patch, document)
+      return plainUpdate(arcDefOf(target, patch, document))
     case 'ellipse':
-      return ellipseDefOf(target, patch, document)
+      return plainUpdate(ellipseDefOf(target, patch, document))
     case 'spline':
-      return splineDefOf(target, patch, document)
+      return plainUpdate(splineDefOf(target, patch, document))
     case 'trimmed-curve':
-      return trimmedCurveDefOf(target, {
-        ...(patch.trimStart === undefined ? {} : { start: patch.trimStart }),
-        ...(patch.trimEnd === undefined ? {} : { end: patch.trimEnd }),
-        ...(patch.style === undefined ? {} : { style: patch.style }),
-      })
+      return plainUpdate(
+        trimmedCurveDefOf(target, {
+          ...(patch.trimStart === undefined ? {} : { start: patch.trimStart }),
+          ...(patch.trimEnd === undefined ? {} : { end: patch.trimEnd }),
+          ...(patch.style === undefined ? {} : { style: patch.style }),
+        }),
+      )
     case 'offset-curve':
-      return offsetCurveDefOf(target, {
-        ...(patch.offsetDistance === undefined ? {} : { distance: patch.offsetDistance }),
-        ...(patch.style === undefined ? {} : { style: patch.style }),
-      })
+      return plainUpdate(
+        offsetCurveDefOf(target, {
+          ...(patch.offsetDistance === undefined ? {} : { distance: patch.offsetDistance }),
+          ...(patch.style === undefined ? {} : { style: patch.style }),
+        }),
+      )
     case 'nurbs-curve':
-      return nurbsCurveDefOf(target, {
-        ...(patch.degree === undefined ? {} : { degree: patch.degree }),
-        ...(patch.controlPoints === undefined ? {} : { controlPoints: patch.controlPoints }),
-        ...(patch.weights === undefined ? {} : { weights: patch.weights }),
-        ...(patch.knots === undefined ? {} : { knots: patch.knots }),
-        ...(patch.multiplicities === undefined
-          ? {}
-          : { multiplicities: patch.multiplicities }),
-        ...(patch.periodic === undefined ? {} : { periodic: patch.periodic }),
-        ...(patch.style === undefined ? {} : { style: patch.style }),
-      }, document)
+      return plainUpdate(
+        nurbsCurveDefOf(target, {
+          ...(patch.degree === undefined ? {} : { degree: patch.degree }),
+          ...(patch.controlPoints === undefined ? {} : { controlPoints: patch.controlPoints }),
+          ...(patch.weights === undefined ? {} : { weights: patch.weights }),
+          ...(patch.knots === undefined ? {} : { knots: patch.knots }),
+          ...(patch.multiplicities === undefined
+            ? {}
+            : { multiplicities: patch.multiplicities }),
+          ...(patch.periodic === undefined ? {} : { periodic: patch.periodic }),
+          ...(patch.style === undefined ? {} : { style: patch.style }),
+        }, document),
+      )
     case 'planar-surface':
-      return planarSurfaceDefOf(target, patch)
     case 'extrude-surface':
-      return extrudeSurfaceDefOf(target, patch)
     case 'revolve-surface':
-      return revolveSurfaceDefOf(target, patch)
     case 'loft-surface':
-      return loftSurfaceDefOf(target, patch)
     case 'sweep-surface':
-      return sweepSurfaceDefOf(target, patch)
     case 'patch-surface':
-      return patchSurfaceDefOf(target, patch)
+    case 'trimmed-surface':
+    case 'joined-surface':
+      return updateSurfaceOf(target, patch, document)
     case 'mesh':
-      return meshDefOf(target, {
-        ...(patch.positions === undefined ? {} : { positions: patch.positions }),
-        ...(patch.indices === undefined ? {} : { indices: patch.indices }),
-        ...('normals' in patch ? { normals: patch.normals } : {}),
-        ...(patch.style === undefined ? {} : { style: patch.style }),
-      })
+      return plainUpdate(
+        meshDefOf(target, {
+          ...(patch.positions === undefined ? {} : { positions: patch.positions }),
+          ...(patch.indices === undefined ? {} : { indices: patch.indices }),
+          ...('normals' in patch ? { normals: patch.normals } : {}),
+          ...(patch.style === undefined ? {} : { style: patch.style }),
+        }),
+      )
     case 'linear-dimension':
     case 'text':
     case 'leader':
     case 'level':
-      return annotationDefOf(target, patch)
+      return plainUpdate(annotationDefOf(target, patch))
   }
 }
 
@@ -1541,6 +2307,8 @@ export const UPDATE_LABELS: Readonly<Record<GeoObjectKind, string>> = {
   'loft-surface': '更新放样曲面',
   'sweep-surface': '更新扫掠曲面',
   'patch-surface': '更新 patch 曲面',
+  'trimmed-surface': '更新修剪曲面',
+  'joined-surface': '更新缝合曲面',
   mesh: '更新网格',
   'linear-dimension': '更新线性尺寸',
   text: '更新文字',
@@ -1764,11 +2532,13 @@ export class GeoStore {
     let working: ArchDocument = this.#document
     for (const input of inputs) {
       const id = nextGeoObjectId(input.kind, counters)
-      const definition = buildCreateDefinition(input, id, layerId, working)
-      definitions.push(definition)
+      const built = buildCreateDefinition(input, id, layerId, working, counters)
+      // 旧点数组输入的曲面会附带新建的轮廓曲线：曲线在前、曲面在后。
+      definitions.push(...built.extraCurves, built.definition)
       ids.push(id)
       counters = withCounterBumped(counters, input.kind)
-      working = { ...working, objects: [...working.objects, definition] }
+      counters = bumpCurveCounter(counters, built.extraCurves.length)
+      working = { ...working, objects: [...working.objects, ...built.extraCurves, built.definition] }
     }
     this.#commit('批量创建几何对象', (document) => ({
       ...document,
@@ -1812,7 +2582,7 @@ export class GeoStore {
 
   createLine(start: GeoPointInput, end: GeoPointInput, style?: GeoStyle): GeoObjectId {
     const id = nextGeoObjectId('line', this.#document.counters)
-    const def = buildCreateDefinition(
+    const def = buildCreateDefinitionSingle(
       { kind: 'line', start, end, ...(style === undefined ? {} : { style }) },
       id,
       this.#document.currentLayerId,
@@ -1843,7 +2613,7 @@ export class GeoStore {
     style?: GeoStyle,
   ): GeoObjectId {
     const id = nextGeoObjectId('polyline', this.#document.counters)
-    const def = buildCreateDefinition(
+    const def = buildCreateDefinitionSingle(
       { kind: 'polyline', points, closed, ...(style === undefined ? {} : { style }) },
       id,
       this.#document.currentLayerId,
@@ -1872,37 +2642,48 @@ export class GeoStore {
     )
   }
 
-  createPlanarSurface(
-    origin: GeoObjectId,
-    u: GeoObjectId,
-    v: GeoObjectId,
-    style?: GeoStyle,
-  ): GeoObjectId {
+  /**
+   * 曲面写的统一提交通道：替换定义 + 追加旧点数组转出的曲线 + 删除孤儿折线。
+   *
+   * 单条 updateX 与批量更新（`updateDefOf` 的曲面分支）都走这里，确保“改曲面”
+   * 只有一份提交语义：一条 undo、一次全量校验、曲线与曲面同生共死。
+   */
+  #commitSurfaceUpdate(target: GeoSurfaceObjectDef, patch: GeoObjectUpdatePatch): void {
+    const updated = updateSurfaceOf(target, patch, this.#document)
+    const remove = new Set(updated.removedIds)
+    this.#commit(UPDATE_LABELS[target.kind], (document) => ({
+      ...document,
+      objects: [
+        ...document.objects
+          .filter((object) => !remove.has(object.id))
+          .map((object) => (object.id === target.id ? updated.definition : object)),
+        ...updated.extraCurves,
+      ],
+      counters: bumpCurveCounter(document.counters, updated.extraCurves.length),
+    }))
+  }
+
+  createPlanarSurface(boundaries: PlanarSurfaceInput, style?: GeoStyle): GeoObjectId {
     const id = nextGeoObjectId('planar-surface', this.#document.counters)
-    const normalized = mergeStyle(undefined, style)
-    const def: GeoPlanarSurfaceDef =
-      normalized === undefined
-        ? {
-            kind: 'planar-surface',
-            id,
-            layerId: this.#document.currentLayerId,
-            origin,
-            u,
-            v,
-          }
-        : {
-            kind: 'planar-surface',
-            id,
-            layerId: this.#document.currentLayerId,
-            origin,
-            u,
-            v,
-            style: normalized,
-          }
+    const layerId = this.#document.currentLayerId
+    const resolved = resolvePlanarSurfaceInput(
+      this.#document,
+      boundaries,
+      layerId,
+      this.#document.counters,
+      'planar-surface.boundaries',
+    )
+    const def = withStyle<GeoPlanarSurfaceDef>(
+      { kind: 'planar-surface', id, layerId, boundaries: resolved.ids },
+      mergeStyle(undefined, style),
+    )
     this.#commit('创建面', (document) => ({
       ...document,
-      objects: [...document.objects, def],
-      counters: withCounterBumped(document.counters, 'planar-surface'),
+      objects: [...document.objects, ...resolved.curves, def],
+      counters: bumpCurveCounter(
+        withCounterBumped(document.counters, 'planar-surface'),
+        resolved.curves.length,
+      ),
     }))
     return id
   }
@@ -1910,6 +2691,7 @@ export class GeoStore {
   updatePlanarSurface(
     id: GeoObjectId,
     patch: {
+      boundaries?: readonly SurfaceCurveInput[]
       origin?: GeoObjectId
       u?: GeoObjectId
       v?: GeoObjectId
@@ -1918,37 +2700,58 @@ export class GeoStore {
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'planar-surface') throw kindMismatch(id, '平面')
-    this.#commit(UPDATE_LABELS['planar-surface'], (document) =>
-      replaceObject(document, id, planarSurfaceDefOf(target, patch)),
-    )
+    this.#commitSurfaceUpdate(target, {
+      ...(patch.boundaries === undefined ? {} : { boundaries: patch.boundaries }),
+      ...(patch.origin === undefined ? {} : { origin: patch.origin }),
+      ...(patch.u === undefined ? {} : { u: patch.u }),
+      ...(patch.v === undefined ? {} : { v: patch.v }),
+      ...(patch.style === undefined ? {} : { style: patch.style }),
+    })
   }
 
   // ─────────────────────── 生成曲面（P172） ───────────────────────
   //
-  // 五种生成曲面共用 `counters.surface` 与 `sf-` 前缀；写路径与其他对象一样，
-  // 一次公开写 = 构造完整定义 → 全量校验 → 一条 undo，失败零写入。
-  // 曲面之间不互相引用（M3 不做修剪/布尔），引用只到 point。
+  // 曲面共用 `counters.surface` 与 `sf-` 前缀。v4 起轮廓/截面/边界/路径都是
+  // **曲线引用**；旧客户端的点 id 数组入参会在同一提交里追加折线曲线（一条 undo）。
 
   createExtrudeSurface(
-    profile: readonly GeoObjectId[],
+    profile: SurfaceCurveInput,
     vector: Vec3,
     style?: GeoStyle,
+    options?: GeoSurfaceOptions,
   ): GeoObjectId {
     const id = nextGeoObjectId('extrude-surface', this.#document.counters)
-    const def = withStyle<GeoExtrudeSurfaceDef>(
-      {
-        kind: 'extrude-surface',
-        id,
-        layerId: this.#document.currentLayerId,
-        profile: cloneRefs(profile),
-        vector: cloneVec(vector),
-      },
-      mergeStyle(undefined, style),
+    const layerId = this.#document.currentLayerId
+    const resolved = resolveSurfaceCurveInput(
+      this.#document,
+      profile,
+      true,
+      layerId,
+      this.#document.counters,
+      0,
+      'extrude-surface.profile',
     )
+    const base: GeoExtrudeSurfaceDef = {
+      kind: 'extrude-surface',
+      id,
+      layerId,
+      profile: firstCurveId(resolved),
+      vector: cloneVec(vector),
+    }
+    const def =
+      options === undefined
+        ? withStyle<GeoExtrudeSurfaceDef>(base, mergeStyle(undefined, style))
+        : withStyle<GeoExtrudeSurfaceDef>(
+            { ...base, options: cloneOptions(options) },
+            mergeStyle(undefined, style),
+          )
     this.#commit('创建拉伸曲面', (document) => ({
       ...document,
-      objects: [...document.objects, def],
-      counters: withCounterBumped(document.counters, 'extrude-surface'),
+      objects: [...document.objects, ...resolved.curves, def],
+      counters: bumpCurveCounter(
+        withCounterBumped(document.counters, 'extrude-surface'),
+        resolved.curves.length,
+      ),
     }))
     return id
   }
@@ -1956,42 +2759,64 @@ export class GeoStore {
   updateExtrudeSurface(
     id: GeoObjectId,
     patch: {
-      profile?: readonly GeoObjectId[]
+      profile?: SurfaceCurveInput
       vector?: Vec3
+      options?: GeoSurfaceOptions
       style?: Partial<GeoStyle>
     },
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'extrude-surface') throw kindMismatch(id, '拉伸曲面')
-    this.#commit(UPDATE_LABELS['extrude-surface'], (document) =>
-      replaceObject(document, id, extrudeSurfaceDefOf(target, patch)),
-    )
+    this.#commitSurfaceUpdate(target, {
+      ...(patch.profile === undefined ? {} : { profile: patch.profile }),
+      ...(patch.vector === undefined ? {} : { vector: patch.vector }),
+      ...(patch.options === undefined ? {} : { options: patch.options }),
+      ...(patch.style === undefined ? {} : { style: patch.style }),
+    })
   }
 
   createRevolveSurface(
-    profile: readonly GeoObjectId[],
+    profile: SurfaceCurveInput,
     axisOrigin: Vec3,
     axisDirection: Vec3,
     angle: number,
     style?: GeoStyle,
+    options?: GeoSurfaceOptions,
   ): GeoObjectId {
     const id = nextGeoObjectId('revolve-surface', this.#document.counters)
-    const def = withStyle<GeoRevolveSurfaceDef>(
-      {
-        kind: 'revolve-surface',
-        id,
-        layerId: this.#document.currentLayerId,
-        profile: cloneRefs(profile),
-        axisOrigin: cloneVec(axisOrigin),
-        axisDirection: cloneVec(axisDirection),
-        angle,
-      },
-      mergeStyle(undefined, style),
+    const layerId = this.#document.currentLayerId
+    const resolved = resolveSurfaceCurveInput(
+      this.#document,
+      profile,
+      true,
+      layerId,
+      this.#document.counters,
+      0,
+      'revolve-surface.profile',
     )
+    const base: GeoRevolveSurfaceDef = {
+      kind: 'revolve-surface',
+      id,
+      layerId,
+      profile: firstCurveId(resolved),
+      axisOrigin: cloneVec(axisOrigin),
+      axisDirection: cloneVec(axisDirection),
+      angle,
+    }
+    const def =
+      options === undefined
+        ? withStyle<GeoRevolveSurfaceDef>(base, mergeStyle(undefined, style))
+        : withStyle<GeoRevolveSurfaceDef>(
+            { ...base, options: cloneOptions(options) },
+            mergeStyle(undefined, style),
+          )
     this.#commit('创建旋转曲面', (document) => ({
       ...document,
-      objects: [...document.objects, def],
-      counters: withCounterBumped(document.counters, 'revolve-surface'),
+      objects: [...document.objects, ...resolved.curves, def],
+      counters: bumpCurveCounter(
+        withCounterBumped(document.counters, 'revolve-surface'),
+        resolved.curves.length,
+      ),
     }))
     return id
   }
@@ -1999,38 +2824,56 @@ export class GeoStore {
   updateRevolveSurface(
     id: GeoObjectId,
     patch: {
-      profile?: readonly GeoObjectId[]
+      profile?: SurfaceCurveInput
       axisOrigin?: Vec3
       axisDirection?: Vec3
       angle?: number
+      options?: GeoSurfaceOptions
       style?: Partial<GeoStyle>
     },
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'revolve-surface') throw kindMismatch(id, '旋转曲面')
-    this.#commit(UPDATE_LABELS['revolve-surface'], (document) =>
-      replaceObject(document, id, revolveSurfaceDefOf(target, patch)),
-    )
+    this.#commitSurfaceUpdate(target, {
+      ...(patch.profile === undefined ? {} : { profile: patch.profile }),
+      ...(patch.axisOrigin === undefined ? {} : { axisOrigin: patch.axisOrigin }),
+      ...(patch.axisDirection === undefined ? {} : { axisDirection: patch.axisDirection }),
+      ...(patch.angle === undefined ? {} : { angle: patch.angle }),
+      ...(patch.options === undefined ? {} : { options: patch.options }),
+      ...(patch.style === undefined ? {} : { style: patch.style }),
+    })
   }
 
   createLoftSurface(
-    sections: readonly (readonly GeoObjectId[])[],
+    sections: readonly SurfaceCurveInput[],
     style?: GeoStyle,
+    options?: GeoSurfaceOptions,
   ): GeoObjectId {
     const id = nextGeoObjectId('loft-surface', this.#document.counters)
-    const def = withStyle<GeoLoftSurfaceDef>(
-      {
-        kind: 'loft-surface',
-        id,
-        layerId: this.#document.currentLayerId,
-        sections: cloneRefLists(sections),
-      },
-      mergeStyle(undefined, style),
+    const layerId = this.#document.currentLayerId
+    const resolved = resolveSurfaceCurveInputList(
+      this.#document,
+      sections,
+      true,
+      layerId,
+      this.#document.counters,
+      'loft-surface.sections',
     )
+    const base: GeoLoftSurfaceDef = { kind: 'loft-surface', id, layerId, sections: resolved.ids }
+    const def =
+      options === undefined
+        ? withStyle<GeoLoftSurfaceDef>(base, mergeStyle(undefined, style))
+        : withStyle<GeoLoftSurfaceDef>(
+            { ...base, options: cloneOptions(options) },
+            mergeStyle(undefined, style),
+          )
     this.#commit('创建放样曲面', (document) => ({
       ...document,
-      objects: [...document.objects, def],
-      counters: withCounterBumped(document.counters, 'loft-surface'),
+      objects: [...document.objects, ...resolved.curves, def],
+      counters: bumpCurveCounter(
+        withCounterBumped(document.counters, 'loft-surface'),
+        resolved.curves.length,
+      ),
     }))
     return id
   }
@@ -2038,37 +2881,68 @@ export class GeoStore {
   updateLoftSurface(
     id: GeoObjectId,
     patch: {
-      sections?: readonly (readonly GeoObjectId[])[]
+      sections?: readonly SurfaceCurveInput[]
+      options?: GeoSurfaceOptions
       style?: Partial<GeoStyle>
     },
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'loft-surface') throw kindMismatch(id, '放样曲面')
-    this.#commit(UPDATE_LABELS['loft-surface'], (document) =>
-      replaceObject(document, id, loftSurfaceDefOf(target, patch)),
-    )
+    this.#commitSurfaceUpdate(target, {
+      ...(patch.sections === undefined ? {} : { sections: patch.sections }),
+      ...(patch.options === undefined ? {} : { options: patch.options }),
+      ...(patch.style === undefined ? {} : { style: patch.style }),
+    })
   }
 
   createSweepSurface(
-    profile: readonly GeoObjectId[],
-    path: readonly GeoObjectId[],
+    profile: SurfaceCurveInput,
+    rail: SurfaceCurveInput,
     style?: GeoStyle,
+    options?: GeoSurfaceOptions,
   ): GeoObjectId {
     const id = nextGeoObjectId('sweep-surface', this.#document.counters)
-    const def = withStyle<GeoSweepSurfaceDef>(
-      {
-        kind: 'sweep-surface',
-        id,
-        layerId: this.#document.currentLayerId,
-        profile: cloneRefs(profile),
-        path: cloneRefs(path),
-      },
-      mergeStyle(undefined, style),
+    const layerId = this.#document.currentLayerId
+    const profileResolved = resolveSurfaceCurveInput(
+      this.#document,
+      profile,
+      true,
+      layerId,
+      this.#document.counters,
+      0,
+      'sweep-surface.profile',
     )
+    const railResolved = resolveSurfaceCurveInput(
+      this.#document,
+      rail,
+      false,
+      layerId,
+      this.#document.counters,
+      profileResolved.curves.length,
+      'sweep-surface.rail',
+    )
+    const base: GeoSweepSurfaceDef = {
+      kind: 'sweep-surface',
+      id,
+      layerId,
+      rail: firstCurveId(railResolved),
+      profile: firstCurveId(profileResolved),
+    }
+    const def =
+      options === undefined
+        ? withStyle<GeoSweepSurfaceDef>(base, mergeStyle(undefined, style))
+        : withStyle<GeoSweepSurfaceDef>(
+            { ...base, options: cloneOptions(options) },
+            mergeStyle(undefined, style),
+          )
+    const curves = [...profileResolved.curves, ...railResolved.curves]
     this.#commit('创建扫掠曲面', (document) => ({
       ...document,
-      objects: [...document.objects, def],
-      counters: withCounterBumped(document.counters, 'sweep-surface'),
+      objects: [...document.objects, ...curves, def],
+      counters: bumpCurveCounter(
+        withCounterBumped(document.counters, 'sweep-surface'),
+        curves.length,
+      ),
     }))
     return id
   }
@@ -2076,36 +2950,60 @@ export class GeoStore {
   updateSweepSurface(
     id: GeoObjectId,
     patch: {
-      profile?: readonly GeoObjectId[]
-      path?: readonly GeoObjectId[]
+      profile?: SurfaceCurveInput
+      rail?: SurfaceCurveInput
+      /** 旧字段名：与 rail 同义。 */
+      path?: SurfaceCurveInput
+      options?: GeoSurfaceOptions
       style?: Partial<GeoStyle>
     },
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'sweep-surface') throw kindMismatch(id, '扫掠曲面')
-    this.#commit(UPDATE_LABELS['sweep-surface'], (document) =>
-      replaceObject(document, id, sweepSurfaceDefOf(target, patch)),
-    )
+    this.#commitSurfaceUpdate(target, {
+      ...(patch.profile === undefined ? {} : { profile: patch.profile }),
+      ...(patch.rail === undefined ? {} : { rail: patch.rail }),
+      ...(patch.path === undefined ? {} : { path: patch.path }),
+      ...(patch.options === undefined ? {} : { options: patch.options }),
+      ...(patch.style === undefined ? {} : { style: patch.style }),
+    })
   }
 
   createPatchSurface(
-    boundaries: readonly (readonly GeoObjectId[])[],
+    boundaries: readonly SurfaceCurveInput[],
     style?: GeoStyle,
+    options?: GeoSurfaceOptions,
   ): GeoObjectId {
     const id = nextGeoObjectId('patch-surface', this.#document.counters)
-    const def = withStyle<GeoPatchSurfaceDef>(
-      {
-        kind: 'patch-surface',
-        id,
-        layerId: this.#document.currentLayerId,
-        boundaries: cloneRefLists(boundaries),
-      },
-      mergeStyle(undefined, style),
+    const layerId = this.#document.currentLayerId
+    const resolved = resolveSurfaceCurveInputList(
+      this.#document,
+      boundaries,
+      false,
+      layerId,
+      this.#document.counters,
+      'patch-surface.boundaries',
     )
+    const base: GeoPatchSurfaceDef = {
+      kind: 'patch-surface',
+      id,
+      layerId,
+      boundaries: resolved.ids,
+    }
+    const def =
+      options === undefined
+        ? withStyle<GeoPatchSurfaceDef>(base, mergeStyle(undefined, style))
+        : withStyle<GeoPatchSurfaceDef>(
+            { ...base, options: cloneOptions(options) },
+            mergeStyle(undefined, style),
+          )
     this.#commit('创建 patch 曲面', (document) => ({
       ...document,
-      objects: [...document.objects, def],
-      counters: withCounterBumped(document.counters, 'patch-surface'),
+      objects: [...document.objects, ...resolved.curves, def],
+      counters: bumpCurveCounter(
+        withCounterBumped(document.counters, 'patch-surface'),
+        resolved.curves.length,
+      ),
     }))
     return id
   }
@@ -2113,15 +3011,102 @@ export class GeoStore {
   updatePatchSurface(
     id: GeoObjectId,
     patch: {
-      boundaries?: readonly (readonly GeoObjectId[])[]
+      boundaries?: readonly SurfaceCurveInput[]
+      options?: GeoSurfaceOptions
       style?: Partial<GeoStyle>
     },
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'patch-surface') throw kindMismatch(id, 'patch 曲面')
-    this.#commit(UPDATE_LABELS['patch-surface'], (document) =>
-      replaceObject(document, id, patchSurfaceDefOf(target, patch)),
+    this.#commitSurfaceUpdate(target, {
+      ...(patch.boundaries === undefined ? {} : { boundaries: patch.boundaries }),
+      ...(patch.options === undefined ? {} : { options: patch.options }),
+      ...(patch.style === undefined ? {} : { style: patch.style }),
+    })
+  }
+
+  // ─────────────────── 修剪 / 缝合历史（P233/v4） ───────────────────
+
+  createTrimmedSurface(
+    source: GeoObjectId,
+    cutters: readonly SurfaceCurveInput[],
+    keep: GeoTrimKeep,
+    style?: GeoStyle,
+  ): GeoObjectId {
+    const id = nextGeoObjectId('trimmed-surface', this.#document.counters)
+    const layerId = this.#document.currentLayerId
+    const resolved = resolveSurfaceCurveInputList(
+      this.#document,
+      cutters,
+      true,
+      layerId,
+      this.#document.counters,
+      'trimmed-surface.cutters',
     )
+    const def = withStyle<GeoTrimmedSurfaceDef>(
+      { kind: 'trimmed-surface', id, layerId, source, cutters: resolved.ids, keep },
+      mergeStyle(undefined, style),
+    )
+    this.#commit('创建修剪曲面', (document) => ({
+      ...document,
+      objects: [...document.objects, ...resolved.curves, def],
+      counters: bumpCurveCounter(
+        withCounterBumped(document.counters, 'trimmed-surface'),
+        resolved.curves.length,
+      ),
+    }))
+    return id
+  }
+
+  updateTrimmedSurface(
+    id: GeoObjectId,
+    patch: {
+      cutters?: readonly SurfaceCurveInput[]
+      keep?: GeoTrimKeep
+      style?: Partial<GeoStyle>
+    },
+  ): void {
+    const target = this.#require(id)
+    if (target.kind !== 'trimmed-surface') throw kindMismatch(id, '修剪曲面')
+    this.#commitSurfaceUpdate(target, {
+      ...(patch.cutters === undefined ? {} : { cutters: patch.cutters }),
+      ...(patch.keep === undefined ? {} : { keep: patch.keep }),
+      ...(patch.style === undefined ? {} : { style: patch.style }),
+    })
+  }
+
+  createJoinedSurface(sources: readonly GeoObjectId[], style?: GeoStyle): GeoObjectId {
+    const id = nextGeoObjectId('joined-surface', this.#document.counters)
+    const def = withStyle<GeoJoinedSurfaceDef>(
+      {
+        kind: 'joined-surface',
+        id,
+        layerId: this.#document.currentLayerId,
+        sources: cloneRefs(sources),
+      },
+      mergeStyle(undefined, style),
+    )
+    this.#commit('创建缝合曲面', (document) => ({
+      ...document,
+      objects: [...document.objects, def],
+      counters: withCounterBumped(document.counters, 'joined-surface'),
+    }))
+    return id
+  }
+
+  updateJoinedSurface(
+    id: GeoObjectId,
+    patch: {
+      sources?: readonly GeoObjectId[]
+      style?: Partial<GeoStyle>
+    },
+  ): void {
+    const target = this.#require(id)
+    if (target.kind !== 'joined-surface') throw kindMismatch(id, '缝合曲面')
+    this.#commitSurfaceUpdate(target, {
+      ...(patch.sources === undefined ? {} : { sources: patch.sources }),
+      ...(patch.style === undefined ? {} : { style: patch.style }),
+    })
   }
 
   createCircle(
@@ -2131,7 +3116,7 @@ export class GeoStore {
     style?: GeoStyle,
   ): GeoObjectId {
     const id = nextGeoObjectId('circle', this.#document.counters)
-    const def = buildCreateDefinition(
+    const def = buildCreateDefinitionSingle(
       { kind: 'circle', center, normal, radius, ...(style === undefined ? {} : { style }) },
       id,
       this.#document.currentLayerId,
@@ -2168,7 +3153,7 @@ export class GeoStore {
     style?: GeoStyle,
   ): GeoObjectId {
     const id = nextGeoObjectId('arc', this.#document.counters)
-    const def = buildCreateDefinition(
+    const def = buildCreateDefinitionSingle(
       { kind: 'arc', start, through, end, ...(style === undefined ? {} : { style }) },
       id,
       this.#document.currentLayerId,
@@ -2207,7 +3192,7 @@ export class GeoStore {
     style?: GeoStyle,
   ): GeoObjectId {
     const id = nextGeoObjectId('ellipse', this.#document.counters)
-    const def = buildCreateDefinition(
+    const def = buildCreateDefinitionSingle(
       {
         kind: 'ellipse',
         center,
@@ -2253,7 +3238,7 @@ export class GeoStore {
     style?: GeoStyle,
   ): GeoObjectId {
     const id = nextGeoObjectId('spline', this.#document.counters)
-    const def = buildCreateDefinition(
+    const def = buildCreateDefinitionSingle(
       { kind: 'spline', fitPoints, closed, ...(style === undefined ? {} : { style }) },
       id,
       this.#document.currentLayerId,
@@ -2375,7 +3360,7 @@ export class GeoStore {
   /** 新建 NURBS 曲线；id 是 `cv-N`，共用 `counters.curve`。 */
   createNurbsCurve(input: CreateNurbsCurveInput): GeoObjectId {
     const id = nextGeoObjectId('nurbs-curve', this.#document.counters)
-    const def = buildCreateDefinition(
+    const def = buildCreateDefinitionSingle(
       {
         kind: 'nurbs-curve',
         degree: input.degree,
@@ -2452,7 +3437,7 @@ export class GeoStore {
    */
   createAnnotation(input: CreateAnnotationInput): GeoObjectId {
     const id = nextGeoObjectId(input.kind, this.#document.counters)
-    const def = buildCreateDefinition(input, id, this.#document.currentLayerId, this.#document)
+    const def = buildCreateDefinitionSingle(input, id, this.#document.currentLayerId, this.#document)
     this.#commit('创建标注', (document) => ({
       ...document,
       objects: [...document.objects, def],
@@ -2477,9 +3462,18 @@ export class GeoStore {
         `标注对象 ${id}（${target.kind}）的补丁没有任何可更新字段`,
       )
     }
-    this.#commit(UPDATE_LABELS[target.kind], (document) =>
-      replaceObject(document, id, updateDefOf(target, patch, this.#document)),
-    )
+    const updated = updateDefOf(target, patch, this.#document)
+    const remove = new Set(updated.removedIds)
+    this.#commit(UPDATE_LABELS[target.kind], (document) => ({
+      ...document,
+      objects: [
+        ...document.objects
+          .filter((object) => !remove.has(object.id))
+          .map((object) => (object.id === id ? updated.definition : object)),
+        ...updated.extraCurves,
+      ],
+      counters: bumpCurveCounter(document.counters, updated.extraCurves.length),
+    }))
   }
 
   /**
@@ -2502,7 +3496,7 @@ export class GeoStore {
   updateObjects(updates: readonly GeoObjectUpdate[], label = '批量更新几何对象'): GeoObjectId[] {
     if (updates.length === 0) return []
     const seen = new Set<GeoObjectId>()
-    const replacements: GeoObjectDef[] = []
+    const replacements: UpdatedObject[] = []
     const ids: GeoObjectId[] = []
     for (const update of updates) {
       if (seen.has(update.id)) {
@@ -2522,10 +3516,20 @@ export class GeoStore {
       replacements.push(updateDefOf(target, update.patch, this.#document))
       ids.push(update.id)
     }
-    const replacementMap = new Map(replacements.map((object) => [object.id, object]))
+    const replacementMap = new Map(
+      replacements.map((replacement) => [replacement.definition.id, replacement.definition]),
+    )
+    const extraCurves = replacements.flatMap((replacement) => [...replacement.extraCurves])
+    const removedIds = new Set(replacements.flatMap((replacement) => [...replacement.removedIds]))
     this.#commit(label, (document) => ({
       ...document,
-      objects: document.objects.map((object) => replacementMap.get(object.id) ?? object),
+      objects: [
+        ...document.objects
+          .filter((object) => !removedIds.has(object.id))
+          .map((object) => replacementMap.get(object.id) ?? object),
+        ...extraCurves,
+      ],
+      counters: bumpCurveCounter(document.counters, extraCurves.length),
     }))
     return ids
   }
@@ -2568,11 +3572,12 @@ export class GeoStore {
           let working = document
           for (const input of action.objects) {
             const id = nextGeoObjectId(input.kind, counters)
-            const definition = buildCreateDefinition(input, id, layerId, working)
-            definitions.push(definition)
+            const built = buildCreateDefinition(input, id, layerId, working, counters)
+            definitions.push(...built.extraCurves, built.definition)
             ids.push(id)
             counters = withCounterBumped(counters, input.kind)
-            working = { ...working, objects: [...working.objects, definition] }
+            counters = bumpCurveCounter(counters, built.extraCurves.length)
+            working = { ...working, objects: [...working.objects, ...built.extraCurves, built.definition] }
           }
           document = {
             ...document,
@@ -2591,6 +3596,8 @@ export class GeoStore {
           const byId = new Map(document.objects.map((object) => [object.id, object]))
           const seen = new Set<GeoObjectId>()
           const replacements = new Map<GeoObjectId, GeoObjectDef>()
+          const extraCurves: GeoPolylineDef[] = []
+          const removedIds = new Set<GeoObjectId>()
           const ids: GeoObjectId[] = []
           for (const update of action.patches) {
             if (seen.has(update.id)) {
@@ -2610,14 +3617,21 @@ export class GeoStore {
                 `对象 ${update.id}（${target.kind}）的补丁没有任何可更新字段`,
               )
             }
-            replacements.set(update.id, updateDefOf(target, update.patch, document))
+            const updated = updateDefOf(target, update.patch, document)
+            replacements.set(update.id, updated.definition)
+            extraCurves.push(...updated.extraCurves)
+            for (const removed of updated.removedIds) removedIds.add(removed)
             ids.push(update.id)
           }
           document = {
             ...document,
-            objects: document.objects.map(
-              (object) => replacements.get(object.id) ?? object,
-            ),
+            objects: [
+              ...document.objects
+                .filter((object) => !removedIds.has(object.id))
+                .map((object) => replacements.get(object.id) ?? object),
+              ...extraCurves,
+            ],
+            counters: bumpCurveCounter(document.counters, extraCurves.length),
           }
           results.push({ op: 'update', ids })
           break
