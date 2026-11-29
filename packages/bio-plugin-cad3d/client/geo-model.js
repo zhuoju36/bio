@@ -2010,6 +2010,12 @@ export function describeObject(document, id, extras = {}) {
     summary.poles = poles
     summary.poleCount = poleCount
     if (Number.isInteger(object.degree)) summary.degree = object.degree
+    // 节点/重数是面板与验收要看的字段：节点编辑会同时改变极点数量和它们，
+    // 摘要里给整份数组，避免面板再自己读一次文档对象。
+    summary.knots = Array.isArray(object.knots) ? [...object.knots] : []
+    summary.multiplicities = Array.isArray(object.multiplicities)
+      ? [...object.multiplicities]
+      : []
     summary.periodic = object.periodic === true
     const weights = nurbsWeightsOf(object, poleCount)
     summary.rational = weights !== undefined

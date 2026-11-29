@@ -518,6 +518,14 @@ function appendProps(doc, root, summary) {
   } else if (summary.kind === 'nurbs-curve') {
     add('次数', summary.degree === undefined ? '—' : String(summary.degree))
     add('极点', `${summary.poleCount ?? 0} 个`)
+    const knots = Array.isArray(summary.knots) ? summary.knots : []
+    const multiplicities = Array.isArray(summary.multiplicities) ? summary.multiplicities : []
+    add('节点', `${knots.length} 个（内部 ${Math.max(0, knots.length - 2)} 个）`)
+    add('knots', knots.length === 0 ? '—' : `[${knots.map((knot) => formatNumber(knot, 4)).join(', ')}]`)
+    add(
+      '重数',
+      multiplicities.length === 0 ? '—' : `[${multiplicities.join(', ')}]`,
+    )
     add('有理', summary.rational === true ? '是' : '否（权重默认 1）')
     add('周期', summary.periodic === true ? '是（显示暂不支持周期采样）' : '否')
     add(

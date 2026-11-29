@@ -35,6 +35,8 @@ import {
   meshSelectionReason,
   nurbsInfoTarget,
   nurbsInfoUnavailableReason,
+  nurbsKnotEditTarget,
+  nurbsKnotEditUnavailableReason,
   nurbsWeightTarget,
   nurbsWeightUnavailableReason,
   parseMeshBooleanOp,
@@ -120,6 +122,8 @@ function makeActions(calls, overrides = {}) {
     startNurbs: action('startNurbs'),
     nurbsWeight: action('nurbsWeight'),
     nurbsInfo: action('nurbsInfo'),
+    nurbsInsertKnot: action('nurbsInsertKnot'),
+    nurbsRemoveKnot: action('nurbsRemoveKnot'),
     curveOffset: action('curveOffset'),
     curveTrim: action('curveTrim'),
     curveSplit: action('curveSplit'),
@@ -165,7 +169,7 @@ function harness(overrides = {}) {
   }
 }
 
-test('命令表：建模页「几何」组，三十三个命令的 id/标题/顺序固定（P190 加连接/投影，阶段 B 加 NURBS）', () => {
+test('命令表：建模页「几何」组，三十五个命令的 id/标题/顺序固定（P190 加连接/投影，阶段 B 加 NURBS，P221 加节点编辑）', () => {
   const { commands } = harness()
   assert.deepEqual(
     commands.map((command) => [
@@ -192,6 +196,8 @@ test('命令表：建模页「几何」组，三十三个命令的 id/标题/顺
       ['cad3d.geo.project-to-curve', '投影到曲线…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.nurbs-weight', '编辑权重…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.nurbs-info', 'NURBS 信息', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.nurbs.insert-knot', '插入节点…', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.nurbs.remove-knot', '删除节点…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.surface', '矩形面', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.extrude-surface', '拉伸面…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.revolve-surface', '旋转面…', 'model', 'cad3d-geo', '几何'],
@@ -214,8 +220,8 @@ test('命令表：建模页「几何」组，三十三个命令的 id/标题/顺
   assert.deepEqual(
     commands.map((command) => command.order),
     [
-      10, 20, 30, 40, 50, 60, 65, 70, 71, 72, 73, 74, 75, 76, 77, 78, 80, 85, 86, 87, 88, 89,
-      90, 100, 110, 120, 130, 140, 150, 160, 170, 175, 180,
+      10, 20, 30, 40, 50, 60, 65, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 79.5, 80, 85, 86, 87,
+      88, 89, 90, 100, 110, 120, 130, 140, 150, 160, 170, 175, 180,
     ],
   )
   assert.ok(
@@ -2298,6 +2304,54 @@ function makeNurbsState(selectedIds = []) {
     selectedId: selectedIds[0] ?? null,
   })
 }
+
+test('NURBS 节点编辑目标：恰选 1 条 NURBS；样条/其它曲线/无内部节点各有原因', () => {
+  const insert = nurbsKnotEditTarget(makeNurbsState(['cv-1']), 'insert')
+  assert.equal(insert.ok, true)
+  assert.equal(insert.curve.id, 'cv-1')
+  assert.equal(nurbsKnotEditUnavailableReason(makeNurbsState(['cv-1']), 'insert'), null)
+
+  // 只有首尾节点：插入可用，删除不可用（原因可操作）。
+  const remove = nurbsKnotEditTarget(makeNurbsState(['cv-1']), 'remove')
+  assert.equal(remove.ok, false)
+  assert.match(remove.message, /只有首尾节点/)
+
+  // 内部节点存在时删除可用。
+  const withInner = makeNurbsState(['cv-1'])
+  withInner.document.objects[3].knots = [0, 0.5, 1]
+  withInner.document.objects[3].multiplicities = [3, 1, 3]
+  assert.equal(nurbsKnotEditTarget(withInner, 'remove').ok, true)
+
+  // 样条：明确要求先转 NURBS，并说明当前没有转换命令。
+  const spline = makeNurbsState(['cv-1'])
+  spline.document.objects.push({
+    kind: 'spline',
+    id: 'cv-2',
+    fitPoints: ['pt-1', 'pt-2', 'pt-3'],
+    closed: false,
+  })
+  const splineTarget = nurbsKnotEditTarget(
+    { ...spline, selectedIds: ['cv-2'], selectedId: 'cv-2' },
+    'insert',
+  )
+  assert.equal(splineTarget.ok, false)
+  assert.match(splineTarget.message, /样条/)
+  assert.match(splineTarget.message, /先转为 NURBS/)
+  assert.match(splineTarget.message, /没有转换命令/)
+
+  // 其它曲线族、多选、空选各自给原因。
+  const circle = makeNurbsState(['cv-1'])
+  circle.document.objects.push({ kind: 'circle', id: 'cv-3', center: 'pt-1', normal: [0, 0, 1], radius: 2 })
+  const circleTarget = nurbsKnotEditTarget(
+    { ...circle, selectedIds: ['cv-3'], selectedId: 'cv-3' },
+    'insert',
+  )
+  assert.equal(circleTarget.ok, false)
+  assert.match(circleTarget.message, /不是 NURBS 曲线/)
+  assert.match(nurbsKnotEditUnavailableReason(makeNurbsState(['cv-1', 'pt-2']), 'insert'), /恰好选中 1 条/)
+  assert.match(nurbsKnotEditUnavailableReason(makeNurbsState([]), 'insert'), /恰好选中 1 条/)
+  assert.equal(nurbsKnotEditUnavailableReason(makeNurbsState(['cv-1']), 'insert'), null)
+})
 
 test('拾取控制器：NURBS 连续拾取极点，Enter/双击后交给参数对话框', async () => {
   const state = makeNurbsState()

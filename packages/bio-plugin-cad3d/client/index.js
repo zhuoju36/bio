@@ -3,7 +3,7 @@
  *
  * 三件事：
  *  1. 主屏 one panel（`bio-plugin-cad3d.viewport`）；
- *  2. 功能区的 114 条 CAD 命令（各 `*-commands.js` + `commands.js`）：
+ *  2. 功能区的 116 条 CAD 命令（各 `*-commands.js` + `commands.js`）：
  *     布局（10 个标签页 / 分组 / 顺序）由 `ribbon-layout.js` 统一覆盖，
  *     「注释」页只声明空态、不放命令；
  *  3. 状态栏常驻项「三维内核 · N 体 · X MB」与「几何 · N 对象」。
@@ -38,6 +38,7 @@ import {
   joinUnavailableReason,
   meshSelectionReason,
   nurbsInfoTarget,
+  nurbsKnotEditTarget,
   nurbsWeightTarget,
   projectToCurveTarget,
   selectedCurveObjects,
@@ -165,6 +166,8 @@ import {
   openNamedViewManageDialog,
   openNamedViewSaveDialog,
   openNurbsDialog,
+  openNurbsKnotInsertDialog,
+  openNurbsKnotRemoveDialog,
   openNurbsWeightDialog,
   openPointDialog,
   openRevolveSurfaceDialog,
@@ -214,6 +217,7 @@ import { GEO_PANEL_STYLES, createGeoObjectsPanel } from './geo-panel.js'
 import { threeDmImportSummary, threeDmWarningMessage } from './geo-3dm.js'
 import { createCadClientTools } from './geo-ai-client-tools.js'
 import { formatNurbsCurveInfo } from './geo-nurbs.js'
+import { nurbsKnotCounts, nurbsKnotSignature, planNurbsKnotEdit } from './geo-knot.js'
 import { createGeoCurveSession } from './geo-curve-session.js'
 import { createGeoMeshSession } from './geo-mesh-session.js'
 import {
@@ -2335,6 +2339,109 @@ export default {
       if (message !== null) notify(message, 'warn')
     }
 
+    /**
+     * 节点插入/删除的**一条事务**：内核编辑 → 极点增删/更新 + 曲线补丁。
+     *
+     * 为什么不用 `update`/`createBatch` 分几次发：节点编辑同时改“曲线定义”和
+     * “点对象集合”，分开写会出现中间态（曲线已引用新极点但点还没建），也让
+     * 一次操作变成多条 undo。这里用 `/api/geo/script` 的 create/update/delete，
+     * 服务端原子执行；新点 id 与预测不一致时主动 undo 并报错（与复制/插控制点
+     * 同一处理），不留下引用错对象的半成品。
+     */
+    async function applyNurbsKnotEdit(kind, objectId, values) {
+      const state = geoSession.getState()
+      const object = findObject(state.document, objectId)
+      if (object === undefined || object.kind !== 'nurbs-curve') {
+        return { ok: false, message: `NURBS 曲线 ${objectId} 已不存在。` }
+      }
+      // 内核编辑可能耗时；完成后再核对定义签名，防止把基于旧几何算出的控制点
+      // 写进已经被拖拽/权重编辑过的新文档。
+      const signature = nurbsKnotSignature(state.document, object)
+      const before = nurbsKnotCounts(object)
+      const edit =
+        kind === 'insert'
+          ? await curveSession.insertKnot(objectId, values.u, values.times)
+          : await curveSession.removeKnot(objectId, values.index, values.times)
+      if (edit.ok !== true) return edit
+
+      const latest = geoSession.getState()
+      const current = findObject(latest.document, objectId)
+      if (
+        current === undefined ||
+        current.kind !== 'nurbs-curve' ||
+        nurbsKnotSignature(latest.document, current) !== signature
+      ) {
+        // 内核曲线已被编辑、文档却不写：释放缓存，别让旧定义命中这条新曲线。
+        await curveSession.invalidate(objectId)
+        return {
+          ok: false,
+          message: `曲线 ${objectId} 在节点编辑期间被其它操作修改；未写入文档，请重试。`,
+        }
+      }
+
+      const plan = planNurbsKnotEdit(latest.document, objectId, edit)
+      if (plan.ok !== true) {
+        await curveSession.invalidate(objectId)
+        return { ok: false, message: plan.reason }
+      }
+      const actions = []
+      if (plan.createPoints.length > 0) actions.push({ op: 'create', objects: plan.createPoints })
+      // 先 update 曲线/已有点、再 delete 多余极点：服务端按动作顺序试算引用，
+      // 曲线先解除引用，同一事务里的删除保护才不会把待删点判成“仍被引用”。
+      actions.push({ op: 'update', patches: plan.patches })
+      if (plan.deleteIds.length > 0) actions.push({ op: 'delete', ids: plan.deleteIds })
+
+      const result = await geoSession.script(actions)
+      if (result.ok !== true) {
+        // 文档没写成，worker 里的曲线已被替换：释放缓存保持“缓存 = 文档”不变量。
+        await curveSession.invalidate(objectId)
+        return result
+      }
+      const created = Array.isArray(result.ids) ? result.ids : []
+      const expected = plan.expectedPointIds
+      const mismatch =
+        created.length !== expected.length ||
+        created.some((id, index) => id !== expected[index])
+      if (mismatch) {
+        await geoSession.undo()
+        await curveSession.invalidate(objectId)
+        return {
+          ok: false,
+          message:
+            '节点编辑期间文档被其它操作修改（新点 id 与预测不一致），' +
+            '已撤销本次编辑，请重试。',
+        }
+      }
+
+      const parameterText =
+        kind === 'insert'
+          ? `u=${formatNumber(values.u, 4)} ×${values.times}`
+          : `序号 ${values.index} ×${values.times}`
+      // 插入后保持曲线选中：控制点模式会按新 doc 重画新增极点；
+      // 删除后选中相邻极点（任务口径），没有剩余极点时回到曲线。
+      if (kind === 'insert') {
+        geoSession.select(objectId)
+      } else if (typeof plan.neighborPointId === 'string' && plan.neighborPointId !== '') {
+        geoSession.select(plan.neighborPointId)
+      } else {
+        geoSession.select(objectId)
+      }
+      notify(
+        `已${kind === 'insert' ? '插入' : '删除'}节点（${parameterText}）：` +
+          `极点 ${before.poles}→${plan.poleCountAfter}、节点 ${before.knots}→${plan.knotCountAfter}；一条 undo。`,
+        'info',
+      )
+      return {
+        ok: true,
+        objectId,
+        inserted: kind === 'insert',
+        created: plan.expectedPointIds,
+        deleted: plan.deleteIds,
+        poleCount: plan.poleCountAfter,
+        knotCount: plan.knotCountAfter,
+      }
+    }
+
     const geoCommands = createGeoCommands({
       getState: () => geoSession.getState(),
       notify,
@@ -2494,6 +2601,26 @@ export default {
           if (target.ok !== true) return { ok: false, message: target.message }
           notify(formatNurbsCurveInfo(target.curve), 'info')
           return { ok: true, objectId: target.curve.id }
+        },
+        /** 插入节点（P221）：对话框只收参数，内核 + 文档事务在这里。 */
+        nurbsInsertKnot: () => {
+          const target = nurbsKnotEditTarget(geoSession.getState(), 'insert')
+          if (target.ok !== true) return { ok: false, message: target.message }
+          return openNurbsKnotInsertDialog(api, {
+            object: target.curve,
+            session: geoSession,
+            perform: (values) => applyNurbsKnotEdit('insert', target.curve.id, values),
+          })
+        },
+        /** 删除节点（P221）：同上；删除后选中相邻极点由 applyNurbsKnotEdit 处理。 */
+        nurbsRemoveKnot: () => {
+          const target = nurbsKnotEditTarget(geoSession.getState(), 'remove')
+          if (target.ok !== true) return { ok: false, message: target.message }
+          return openNurbsKnotRemoveDialog(api, {
+            object: target.curve,
+            session: geoSession,
+            perform: (values) => applyNurbsKnotEdit('remove', target.curve.id, values),
+          })
         },
         movePoint: () => {
           const state = geoSession.getState()
