@@ -42,6 +42,8 @@ export {
   repairMesh,
   weldVertices,
 } from './repair.ts'
+export { remeshMesh } from './remesh.ts'
+export type { RemeshOptions, RemeshResult } from './remesh.ts'
 export type {
   DegenerateResult,
   OrientResult,
