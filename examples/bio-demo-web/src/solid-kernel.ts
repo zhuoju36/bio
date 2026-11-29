@@ -44,15 +44,19 @@ import type {
   GeoBrepKernel,
   GeoBrepOp,
   GeoBrepResult,
+  GeoCurveControlPoints,
   GeoCurveId,
   GeoCurveInfo,
   GeoCurveIntersection,
   GeoCurveKernel,
+  GeoCurvePoleEdit,
   GeoCurveProjection,
   GeoCurveSegment,
   GeoCurveSpec,
   GeoCurveTessellation,
   GeoCurveTessellationOptions,
+  GeoCurveWeightEdit,
+  GeoNurbsCurveSpec,
   GeoShapeId,
   GeoShapeInfo,
   GeoShapeKernel,
@@ -547,6 +551,33 @@ export class SolidKernelClient
 
   async createGeoCurve(spec: GeoCurveSpec): Promise<GeoCurveInfo> {
     return this.#enqueue<GeoCurveInfo>('geo-curve-create', { spec })
+  }
+
+  async createGeoNurbsCurve(spec: GeoNurbsCurveSpec): Promise<GeoCurveInfo> {
+    return this.#enqueue<GeoCurveInfo>('geo-curve-nurbs-create', { spec })
+  }
+
+  async readGeoCurveControlPoints(
+    curveId: GeoCurveId,
+  ): Promise<GeoCurveControlPoints | null> {
+    // null 是合法结果（圆/弧/椭圆/段），不能当成错误。
+    return this.#enqueue<GeoCurveControlPoints | null>('geo-curve-control-points', {
+      curveId,
+    })
+  }
+
+  async setGeoCurvePoles(
+    curveId: GeoCurveId,
+    edits: readonly GeoCurvePoleEdit[],
+  ): Promise<GeoCurveInfo> {
+    return this.#enqueue<GeoCurveInfo>('geo-curve-set-poles', { curveId, edits })
+  }
+
+  async setGeoCurveWeights(
+    curveId: GeoCurveId,
+    edits: readonly GeoCurveWeightEdit[],
+  ): Promise<GeoCurveInfo> {
+    return this.#enqueue<GeoCurveInfo>('geo-curve-set-weights', { curveId, edits })
   }
 
   async tessellateGeoCurve(
