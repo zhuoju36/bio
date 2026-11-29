@@ -42,14 +42,14 @@ export const DIALOG_MIN_SIZE = { width: 200, height: 160 } as const
 
 /** 拖拽范围（px）。 */
 export const SLOT_SIZE_LIMITS = {
-  left: { min: 180, max: 420 },
+  left: { min: 240, max: 360 },
   right: { min: 260, max: 460 },
   bottom: { min: 90, max: 360 },
 } as const satisfies Record<ResizableSlotId, { min: number; max: number }>
 
-/** 默认尺寸（px）：与设计稿 248 / 312 / 148 一致。 */
+/** 默认尺寸（px）：左栏按 P227 项目浏览器取 280，右/底沿用设计稿 312 / 148。 */
 export const DEFAULT_SLOT_SIZES = {
-  left: 248,
+  left: 280,
   right: 312,
   bottom: 148,
 } as const satisfies Record<ResizableSlotId, number>
