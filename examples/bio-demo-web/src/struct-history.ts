@@ -319,6 +319,24 @@ function groupBatchAssignLabel(
 }
 
 /**
+ * 施工阶段端点（stages）的一步标签。
+ *
+ * 阶段名优先从请求体读（改名时新名字才是用户刚做的事），改 / 删退回
+ * `stageName`——只给"修改施工阶段"的话，撤销栈里连着几步用户对不上是哪一段。
+ */
+function stagesLabel(
+  action: string | undefined,
+  payload: Record<string, unknown> | undefined,
+): string {
+  const body = asRecord(payload?.['stage'])
+  const name = textOf(body?.['name']) ?? textOf(payload?.['stageName'])
+  const ref = name === undefined ? '施工阶段' : `施工阶段「${name}」`
+  if (action === 'add') return `新建${ref}`
+  if (action === 'remove') return `删除${ref}`
+  return `修改${ref}`
+}
+
+/**
  * 三维变换（P7.9）的一步标签：`移动 2 个构件（拆开 3 节点）` / `旋转 2 个构件`。
  *
  * 计数必须由 {@link previewTransform}（与执行**同一个**判定）在**操作前**文档上
@@ -545,6 +563,8 @@ export function describeOperation(
       return groupsLabel(action, record, previous)
     case '/api/struct/groups/batch-assign':
       return groupBatchAssignLabel(record, previous)
+    case '/api/struct/stages':
+      return stagesLabel(action, record)
     case '/api/struct/transform':
       return transformLabel(record, previous)
     case '/api/struct/clone':

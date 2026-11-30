@@ -59,6 +59,7 @@ import type {
   MemberEnd,
   Point3,
   ProjectDocument,
+  StagedConstructionStage,
 } from '@zhuoju36/bio-struct-analysis'
 import type { SplitMemberResult, StructModelStore } from '@zhuoju36/bio-struct-model'
 
@@ -1663,6 +1664,634 @@ function caseErrorField(message: string): string {
   if (message.includes('loads 不能为空')) return 'case.loads'
   if (message.includes('必须至少引用一个')) return 'case.loads'
   return 'case'
+}
+
+/* ─────────────────────────── 施工阶段（阶段序列编辑） ─────────────────────────── */
+
+/**
+ * 施工阶段的**编辑端点**（与荷载 / 工况同一分层，HTTP 无关的纯函数）。
+ *
+ * ```
+ * POST /api/struct/stages { action:'add'|'update'|'remove', caseName?, stageName?, stage? }
+ * ```
+ *
+ * ## 为什么需要这个端点
+ *
+ * 施工阶段是 `staged-construction` 工况的 `spec.stages`（ADR-0024 §1），此前
+ * **只有**工况对话框整条替换 `spec` 这一条写入口：AI 想加一个阶段，必须先读整条
+ * 工况、再回写完整阶段序列，任何一处抄错都会静默改坏别的阶段。本端点只回答
+ * "改第几个阶段"，与编组端点同一粒度。
+ *
+ * ## 一条命令 = 一步撤销 / 失败零写入
+ *
+ * 先用 {@link validateProjectDocument} 检查**候选文档**，只有本次编辑**新增**的
+ * error 才拒绝；拒绝时 `store.updateCase` / `store.addCase` 根本不会被调用，
+ * 文档与撤销栈都不变。校验复用文档校验器而不是在端点里重抄规则：
+ * 未知组 / `resolved` 组 / 空组 / 含连接或节点引用的组、构件不存在、跨阶段重复
+ * 激活、阶段重名、首阶段为空……都在 `validateProjectDocument` 里。
+ *
+ * ## 阶段用**名字**寻址
+ *
+ * 阶段没有实体 id；名字是阶段结果的键（同一工况内唯一）。`update` / `remove`
+ * 因此按 `stageName` 定位，改名走 `stage.name`；重名由校验器显式拒绝。
+ * 一条 `staged-construction` 工况的阶段序列是唯一缓存槽，文档里出现多条时
+ * 与派生同一口径**显式拒绝**，不偷偷改第一条。
+ */
+
+/** 阶段编辑动作。 */
+export type StageAction = 'add' | 'update' | 'remove'
+
+/** 一条阶段定义（add 的 `stage` / update 的 `stage` 补丁）。 */
+interface StageDefinition {
+  readonly name: string
+  readonly activates?: readonly number[]
+  readonly deactivates?: readonly number[]
+  readonly activateGroups?: readonly number[]
+  readonly deactivateGroups?: readonly number[]
+  readonly loads?: readonly { readonly pattern: string; readonly factor?: number }[]
+}
+
+/** 一次阶段编辑的结果。 */
+export type StageMutation =
+  | {
+      readonly ok: true
+      readonly action: StageAction
+      readonly caseName: string
+      readonly stageName: string
+      /** 编辑后的阶段下标（0 基）；`remove` 返回被删掉的下标。 */
+      readonly stageIndex: number
+      /** 编辑后的阶段总数。 */
+      readonly stageCount: number
+      readonly activates: readonly number[]
+      readonly deactivates: readonly number[]
+      readonly activateGroups: readonly number[]
+      readonly deactivateGroups: readonly number[]
+      /** 该阶段引用的荷载样式条数。 */
+      readonly loadCount: number
+      /** add 且文档原先没有施工阶段工况时，是否顺带创建了这条工况。 */
+      readonly createdCase: boolean
+      readonly notes: readonly string[]
+    }
+  | { readonly ok: false; readonly error: LoadError }
+
+/**
+ * 锁定态拒绝阶段编辑的**唯一文案**（HTTP 层用 422，与编组端点同一约定）。
+ *
+ * 与编组一样：请求本身完全合法，只是会话当前不可写；文案必须给出解锁路径，
+ * 脚本据此区分"参数写坏"与"模型锁"。
+ */
+export function stageLockedError(): {
+  readonly code: 'model-locked'
+  readonly message: string
+  readonly field: 'document'
+} {
+  return {
+    code: 'model-locked',
+    message:
+      '模型已锁定：解锁后才能新增 / 修改 / 删除施工阶段。' +
+      '请在「模型」页解锁（有结果时会先确认删除结果）；查看与求解不受影响。',
+    field: 'document',
+  }
+}
+
+/** `stage` 允许的键：与 {@link StagedConstructionStage} 一一对应，未知键显式拒绝。 */
+const STAGE_FIELDS = [
+  'name',
+  'activates',
+  'deactivates',
+  'activateGroups',
+  'deactivateGroups',
+  'loads',
+] as const
+
+/** 阶段数组字段（id 列表）的读取；非数组 / 非正整数在这里给出字段级错误。 */
+function readStageIdList(
+  raw: unknown,
+  field: 'activates' | 'deactivates' | 'activateGroups' | 'deactivateGroups',
+): { readonly ok: true; readonly ids: readonly number[] | undefined } | { readonly ok: false; readonly error: LoadError } {
+  if (raw === undefined) return { ok: true, ids: undefined }
+  if (!Array.isArray(raw)) {
+    return fail(
+      'stage-field-invalid',
+      `stage.${field} 必须是正整数数组（实际 ${describeValue(raw)}）。` +
+        '空数组 = 清空该字段；省略 = 保持原值。',
+      `stage.${field}`,
+    )
+  }
+  for (const [index, value] of raw.entries()) {
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+      const label =
+        field === 'activateGroups' || field === 'deactivateGroups' ? '编组 id' : '构件 id'
+      return fail(
+        'stage-field-invalid',
+        `stage.${field}[${index}]=${describeValue(value)} 必须是正整数的${label}。` +
+          '阶段只按文档里真实存在的 id 引用；名字请先查 struct.list_groups。',
+        `stage.${field}`,
+      )
+    }
+  }
+  // 断言说明：上面逐项校验了"正整数"，数组元素类型因此可安全收窄为 number。
+  return { ok: true, ids: raw as readonly number[] }
+}
+
+/** 阶段定义 / 补丁的解析。`update` 允许只给要改的键，缺键由调用方保留原值。 */
+function readStageDefinition(
+  raw: unknown,
+  mode: 'add' | 'update',
+  previous?: StagedConstructionStage,
+):
+  | { readonly ok: true; readonly definition: StageDefinition }
+  | { readonly ok: false; readonly error: LoadError } {
+  if (!isRecord(raw)) {
+    return fail(
+      'stage-invalid',
+      `缺少 stage 对象（实际 ${describeValue(raw)}）：请形如 ` +
+        '{"name":"第 1 阶段","activates":[1,2],"activateGroups":[3],"loads":[{"pattern":"恒载","factor":1}]}。',
+      'stage',
+    )
+  }
+  const unknownKeys = Object.keys(raw).filter(
+    (key) => !(STAGE_FIELDS as readonly string[]).includes(key),
+  )
+  if (unknownKeys.length > 0) {
+    return fail(
+      'stage-invalid',
+      `stage 含未知字段 ${unknownKeys.map((key) => JSON.stringify(key)).join('、')}；` +
+        `只接受 ${STAGE_FIELDS.join(' / ')}。`,
+      'stage',
+    )
+  }
+  const rawName = raw['name']
+  const name = rawName === undefined ? previous?.name : rawName
+  if (typeof name !== 'string' || name.trim() === '') {
+    return fail(
+      'stage-name-invalid',
+      mode === 'add'
+        ? `stage.name 必须是非空字符串（实际 ${describeValue(name)}）；阶段名是阶段结果的键。`
+        : `stage.name=${describeValue(name)} 非法：改名必须是非空字符串；省略 = 不改名。`,
+      'stage.name',
+    )
+  }
+  const activates = readStageIdList(raw['activates'], 'activates')
+  if (!activates.ok) return activates
+  const deactivates = readStageIdList(raw['deactivates'], 'deactivates')
+  if (!deactivates.ok) return deactivates
+  const activateGroups = readStageIdList(raw['activateGroups'], 'activateGroups')
+  if (!activateGroups.ok) return activateGroups
+  const deactivateGroups = readStageIdList(raw['deactivateGroups'], 'deactivateGroups')
+  if (!deactivateGroups.ok) return deactivateGroups
+
+  let loads: StageDefinition['loads']
+  const rawLoads = raw['loads']
+  if (rawLoads !== undefined) {
+    if (!Array.isArray(rawLoads)) {
+      return fail(
+        'stage-field-invalid',
+        `stage.loads 必须是荷载样式引用数组（实际 ${describeValue(rawLoads)}）；空数组 = 清空本阶段荷载引用。`,
+        'stage.loads',
+      )
+    }
+    const refs: { pattern: string; factor?: number }[] = []
+    for (const [index, entry] of rawLoads.entries()) {
+      const parsed = readCaseLoadRef(entry, index)
+      if (!parsed.ok) {
+        return fail(parsed.error.code, parsed.error.message.replace('case.loads', 'stage.loads'), 'stage.loads')
+      }
+      refs.push(parsed.ref)
+    }
+    loads = refs
+  }
+
+  return {
+    ok: true,
+    definition: {
+      name: name.trim(),
+      ...(activates.ids === undefined ? {} : { activates: activates.ids }),
+      ...(deactivates.ids === undefined ? {} : { deactivates: deactivates.ids }),
+      ...(activateGroups.ids === undefined ? {} : { activateGroups: activateGroups.ids }),
+      ...(deactivateGroups.ids === undefined ? {} : { deactivateGroups: deactivateGroups.ids }),
+      ...(loads === undefined ? {} : { loads }),
+    },
+  }
+}
+
+/** 当前文档里的一条施工阶段工况（含规范化后的阶段序列）。 */
+interface StagedCaseRef {
+  readonly name: string
+  readonly stages: readonly StagedConstructionStage[]
+  readonly loadCase: DocumentLoadCase
+}
+
+/**
+ * 读出全部 `staged-construction` 工况。
+ *
+ * `spec.stages` 不是数组时显式失败：静默当空数组再写回去，会把一条坏工况
+ * "修"成只剩本次新增的阶段，丢掉用户原来的阶段序列。
+ */
+function stagedCaseRefs(
+  document: ProjectDocument,
+):
+  | { readonly ok: true; readonly cases: readonly StagedCaseRef[] }
+  | { readonly ok: false; readonly error: LoadError } {
+  const cases: StagedCaseRef[] = []
+  // 畸形文档（`loadCases` 不是数组）按"没有阶段工况"处理：本函数负责把可编辑的
+  // 部分改好，不在读清单时抛 TypeError；真正的坏形状由文档校验器报。
+  const loadCases: readonly DocumentLoadCase[] = Array.isArray(document.loadCases)
+    ? document.loadCases
+    : []
+  for (const loadCase of loadCases) {
+    if (loadCase.type !== 'staged-construction') continue
+    const spec: unknown = loadCase.spec
+    if (!isRecord(spec)) {
+      return fail(
+        'case-invalid',
+        `施工阶段工况 ${JSON.stringify(loadCase.name)} 的 spec 不是对象（实际 ${describeValue(spec)}）；` +
+          '文档已损坏，请先在工况对话框修复。',
+        'caseName',
+      )
+    }
+    const rawStages: unknown = spec['stages']
+    if (!Array.isArray(rawStages)) {
+      return fail(
+        'case-invalid',
+        `施工阶段工况 ${JSON.stringify(loadCase.name)} 的 spec.stages 必须是数组（实际 ${describeValue(rawStages)}）；` +
+          '文档已损坏，请先在工况对话框修复。',
+        'caseName',
+      )
+    }
+    // 断言说明：这里只把已确认是数组的阶段序列收窄成契约类型；每个阶段的字段
+    // 形状由 validateProjectDocument 在写入口前检查（本端点不重写第二套规则）。
+    cases.push({
+      name: loadCase.name,
+      stages: rawStages as readonly StagedConstructionStage[],
+      loadCase,
+    })
+  }
+  return { ok: true, cases }
+}
+
+/** 选择目标施工阶段工况；`caseName` 省略时只在唯一一条时自动选中。 */
+function resolveStagedCase(
+  document: ProjectDocument,
+  requestedCaseName: string | undefined,
+):
+  | { readonly ok: true; readonly stagedCase: StagedCaseRef | undefined }
+  | { readonly ok: false; readonly error: LoadError } {
+  const refs = stagedCaseRefs(document)
+  if (!refs.ok) return refs
+  const loadCases: readonly DocumentLoadCase[] = Array.isArray(document.loadCases)
+    ? document.loadCases
+    : []
+  if (requestedCaseName !== undefined) {
+    const loadCase = loadCases.find((candidate) => candidate.name === requestedCaseName)
+    if (loadCase === undefined) {
+      return fail(
+        'case-missing',
+        `荷载工况 ${JSON.stringify(requestedCaseName)} 不存在。` +
+          `可用施工阶段工况：${refs.cases.map((item) => JSON.stringify(item.name)).join('、') || '（没有）'}。`,
+        'caseName',
+      )
+    }
+    if (loadCase.type !== 'staged-construction') {
+      return fail(
+        'case-not-staged',
+        `荷载工况 ${JSON.stringify(requestedCaseName)} 的类型是 ${JSON.stringify(loadCase.type)}，不是施工阶段（staged-construction）。` +
+          '阶段只能加在施工阶段工况上；其它类型的 spec 不包含阶段序列。',
+        'caseName',
+      )
+    }
+    const stagedCase = refs.cases.find((candidate) => candidate.name === requestedCaseName)
+    if (stagedCase === undefined) {
+      return fail(
+        'case-invalid',
+        `施工阶段工况 ${JSON.stringify(requestedCaseName)} 的 spec.stages 读不出来；请先在工况对话框修复。`,
+        'caseName',
+      )
+    }
+    return { ok: true, stagedCase }
+  }
+  if (refs.cases.length === 0) return { ok: true, stagedCase: undefined }
+  if (refs.cases.length > 1) {
+    return fail(
+      'staged-multiple-cases',
+      `文档有 ${refs.cases.length} 条施工阶段工况（${refs.cases
+        .map((item) => JSON.stringify(item.name))
+        .join('、')}）；一次阶段化运行只能对应一条阶段序列（阶段末状态是唯一的缓存槽）。` +
+        '请用 caseName 指定改哪一条，并把其余合并 / 删除。',
+      'caseName',
+    )
+  }
+  return { ok: true, stagedCase: refs.cases[0] }
+}
+
+/** 用新的阶段序列替换一条施工阶段工况的 spec。 */
+function withStageSpec(
+  document: ProjectDocument,
+  caseName: string,
+  stages: readonly StagedConstructionStage[],
+): ProjectDocument {
+  const loadCases: readonly DocumentLoadCase[] = Array.isArray(document.loadCases)
+    ? document.loadCases
+    : []
+  return {
+    ...document,
+    loadCases: loadCases.map((loadCase) =>
+      loadCase.name === caseName
+        ? // 断言说明：Only 这条被替换的工况原本就是 `staged-construction`（调用方已
+          // 由 resolveStagedCase 确认）；spec 的其余键（当前只有 type）保持不变。
+          ({ ...loadCase, spec: { type: 'staged-construction', stages } } as DocumentLoadCase)
+        : loadCase,
+    ),
+  }
+}
+
+/** 把新增的阶段 / 工况 error 折成一条可操作错误；`stage-*` 指到 stage 字段。 */
+function stageErrorsToFailure(issues: readonly DocumentIssue[]): { readonly ok: false; readonly error: LoadError } {
+  const first = issues[0]
+  const message =
+    issues.length === 1
+      ? first === undefined
+        ? '文档校验拒绝了这次阶段编辑，但没有给出原因。'
+        : `${first.message}（${first.code}）`
+      : '文档校验拒绝了这次阶段编辑（' +
+        String(issues.length) +
+        ' 项问题）：\n' +
+        issues.map((issue) => `- [${issue.code}] ${issue.message}`).join('\n')
+  const field =
+    first === undefined
+      ? 'stage'
+      : first.code.startsWith('stage-')
+        ? 'stage'
+        : fieldOfDocumentIssue(first)
+  return fail('stage-invalid', message, field)
+}
+
+/** 阶段成功结果的公共投影。 */
+function stageSuccess(
+  action: StageAction,
+  caseName: string,
+  stages: readonly StagedConstructionStage[],
+  stageIndex: number,
+  createdCase: boolean,
+  notes: readonly string[],
+): StageMutation {
+  const stage = stages[stageIndex]
+  return {
+    ok: true,
+    action,
+    caseName,
+    stageName: stage?.name ?? '',
+    stageIndex,
+    stageCount: stages.length,
+    activates: stage?.activates ?? [],
+    deactivates: stage?.deactivates ?? [],
+    activateGroups: stage?.activateGroups ?? [],
+    deactivateGroups: stage?.deactivateGroups ?? [],
+    loadCount: stage?.loads?.length ?? 0,
+    createdCase,
+    notes,
+  }
+}
+
+/** 一条施工阶段编辑请求。 */
+export function stageRequest(service: LoadService, payload: unknown): StageMutation {
+  if (!isRecord(payload)) return fail('request-invalid', '请求体必须是 JSON 对象。', 'body')
+  const action = payload['action']
+  if (action !== 'add' && action !== 'update' && action !== 'remove') {
+    return fail(
+      'action-invalid',
+      `action=${describeValue(action)} 不受支持；可用值：add / update / remove。`,
+      'action',
+    )
+  }
+  const current = currentDocument(service)
+  if (!current.ok) return current
+  const document = current.document
+
+  const rawCaseName = payload['caseName']
+  if (rawCaseName !== undefined && !isNonEmptyString(rawCaseName)) {
+    return fail(
+      'case-invalid',
+      `caseName=${describeValue(rawCaseName)} 必须是非空工况名（或省略：文档里只有一条施工阶段工况时自动选中）。`,
+      'caseName',
+    )
+  }
+  const caseName = typeof rawCaseName === 'string' ? rawCaseName.trim() : undefined
+
+  if (action === 'add') {
+    const parsed = readStageDefinition(payload['stage'], 'add')
+    if (!parsed.ok) return parsed
+    const resolved = resolveStagedCase(document, caseName)
+    if (!resolved.ok) return resolved
+    const stagedCase = resolved.stagedCase
+    const stage: StagedConstructionStage = {
+      ...parsed.definition,
+    } as StagedConstructionStage
+
+    if (stagedCase === undefined) {
+      // 文档还没有施工阶段工况：add 顺带创建一条，阶段就是这个序列的第一项。
+      const newCaseName = caseName ?? '施工阶段'
+      const existingCases: readonly DocumentLoadCase[] = Array.isArray(document.loadCases)
+        ? document.loadCases
+        : []
+      if (existingCases.some((candidate) => candidate.name === newCaseName)) {
+        return fail(
+          'case-invalid',
+          `工况名 ${JSON.stringify(newCaseName)} 已存在但不是施工阶段工况；` +
+            '请用 caseName 指定一个新的工况名，或先把那条工况改造成 staged-construction。',
+          'caseName',
+        )
+      }
+      const definition = {
+        name: newCaseName,
+        type: 'staged-construction',
+        spec: { type: 'staged-construction', stages: [stage] },
+      } as DocumentLoadCase
+      const added = newDocumentErrors(document, {
+        ...document,
+        loadCases: [...existingCases, definition],
+      })
+      if (added.length > 0) return stageErrorsToFailure(added)
+      try {
+        service.edit((store) => {
+          store.addCase(definition)
+        })
+      } catch (error) {
+        const message = messageOf(error)
+        return fail('stage-invalid', message, caseErrorField(message))
+      }
+      return stageSuccess('add', newCaseName, [stage], 0, true, [
+        `已新建施工阶段工况「${newCaseName}」并写入第 1 个阶段「${stage.name}」` +
+          '（一条命令 = 一步撤销）',
+      ])
+    }
+
+    for (const [index, existing] of stagedCase.stages.entries()) {
+      if (existing?.name === stage.name) {
+        return fail(
+          'stage-name-duplicate',
+          `施工阶段工况 ${JSON.stringify(stagedCase.name)} 已有同名阶段 ${JSON.stringify(stage.name)}` +
+            `（第 ${index + 1} 个）；阶段名是阶段结果的键，必须唯一。` +
+            '要改已有阶段请用 update（stageName + stage.name），不要重复 add。',
+          'stage.name',
+        )
+      }
+    }
+    const nextStages = [...stagedCase.stages, stage]
+    const candidate = withStageSpec(document, stagedCase.name, nextStages)
+    const added = newDocumentErrors(document, candidate)
+    if (added.length > 0) return stageErrorsToFailure(added)
+    try {
+      service.edit((store) => {
+        store.updateCase(
+          stagedCase.name,
+          // 断言说明：existing 由 stagedCaseRefs 确认是 staged-construction；只替换 spec。
+          { ...stagedCase.loadCase, spec: { type: 'staged-construction', stages: nextStages } } as DocumentLoadCase,
+        )
+      })
+    } catch (error) {
+      return fail('stage-invalid', messageOf(error), 'stage')
+    }
+    return stageSuccess('add', stagedCase.name, nextStages, nextStages.length - 1, false, [
+      `已在施工阶段工况「${stagedCase.name}」末尾新增阶段「${stage.name}」` +
+        `（共 ${nextStages.length} 个阶段；一条命令 = 一步撤销）`,
+    ])
+  }
+
+  const rawStageName = payload['stageName']
+  if (!isNonEmptyString(rawStageName)) {
+    return fail(
+      'stage-name-invalid',
+      `stageName=${describeValue(rawStageName)} 必须是非空阶段名：update / remove 必须指明阶段。` +
+        '阶段名可用 struct.list_groups 查到。',
+      'stageName',
+    )
+  }
+  const stageName = rawStageName.trim()
+  const resolved = resolveStagedCase(document, caseName)
+  if (!resolved.ok) return resolved
+  const stagedCase = resolved.stagedCase
+  if (stagedCase === undefined) {
+    return fail(
+      'case-not-staged',
+      '当前文档没有施工阶段工况（staged-construction）：没有可修改 / 删除的阶段。' +
+        '请先用 struct.add_stage 新建一条施工阶段工况。',
+      'caseName',
+    )
+  }
+  const indexes: number[] = []
+  for (const [index, stage] of stagedCase.stages.entries()) {
+    if (stage?.name === stageName) indexes.push(index)
+  }
+  const matched = indexes[0]
+  if (matched === undefined) {
+    const available = stagedCase.stages
+      .map((stage, index) => `${index + 1}. ${JSON.stringify(stage?.name ?? '')}`)
+      .join('、')
+    return fail(
+      'stage-missing',
+      `施工阶段工况 ${JSON.stringify(stagedCase.name)} 里没有名为 ${JSON.stringify(stageName)} 的阶段。` +
+        `现有阶段：${available || '（没有）'}。`,
+      'stageName',
+    )
+  }
+  if (indexes.length > 1) {
+    return fail(
+      'stage-name-duplicate',
+      `施工阶段工况 ${JSON.stringify(stagedCase.name)} 里有 ${indexes.length} 个同名阶段 ${JSON.stringify(stageName)}；` +
+        '无法确定改哪一个。阶段重名是文档错误，请先在工况对话框改名。',
+      'stageName',
+    )
+  }
+  const previous = stagedCase.stages[matched]
+  if (previous === undefined) {
+    return fail('stage-missing', `阶段 ${JSON.stringify(stageName)} 读不出来；请刷新后重试。`, 'stageName')
+  }
+
+  if (action === 'remove') {
+    if (stagedCase.stages.length === 1) {
+      return fail(
+        'stage-last-cannot-remove',
+        `施工阶段工况 ${JSON.stringify(stagedCase.name)} 只剩阶段 ${JSON.stringify(stageName)}；` +
+          '删掉它会让阶段序列为空（staged-empty，派生会显式拒绝）。' +
+          '要取消阶段化，请删除整条施工阶段工况（工况对话框），而不是删最后一个阶段。',
+        'stageName',
+      )
+    }
+    const nextStages = stagedCase.stages.filter((_stage, index) => index !== matched)
+    const candidate = withStageSpec(document, stagedCase.name, nextStages)
+    const added = newDocumentErrors(document, candidate)
+    if (added.length > 0) return stageErrorsToFailure(added)
+    try {
+      service.edit((store) => {
+        store.updateCase(
+          stagedCase.name,
+          { ...stagedCase.loadCase, spec: { type: 'staged-construction', stages: nextStages } } as DocumentLoadCase,
+        )
+      })
+    } catch (error) {
+      return fail('stage-invalid', messageOf(error), 'stage')
+    }
+    return {
+      ok: true,
+      action: 'remove',
+      caseName: stagedCase.name,
+      stageName,
+      stageIndex: matched,
+      stageCount: nextStages.length,
+      activates: previous.activates ?? [],
+      deactivates: previous.deactivates ?? [],
+      activateGroups: previous.activateGroups ?? [],
+      deactivateGroups: previous.deactivateGroups ?? [],
+      loadCount: previous.loads?.length ?? 0,
+      createdCase: false,
+      notes: [
+        `已从施工阶段工况「${stagedCase.name}」删除阶段「${stageName}」` +
+          `（剩 ${nextStages.length} 个阶段；一条命令 = 一步撤销）`,
+      ],
+    }
+  }
+
+  // update：缺键保持原值（补丁语义），数组 / loads 一旦给出就是完整替换。
+  const parsed = readStageDefinition(payload['stage'], 'update', previous)
+  if (!parsed.ok) return parsed
+  const merged = { ...previous } as Record<string, unknown>
+  merged['name'] = parsed.definition.name
+  for (const key of ['activates', 'deactivates', 'activateGroups', 'deactivateGroups', 'loads'] as const) {
+    const value = parsed.definition[key]
+    if (value !== undefined) merged[key] = value
+  }
+  // 断言说明：merged 的每个字段来自"已确认形状的补丁"或原阶段；语义合法性
+  // 由下方候选文档校验判定，不在端点里重复规则。
+  const nextStage = merged as unknown as StagedConstructionStage
+  for (const [index, existing] of stagedCase.stages.entries()) {
+    if (index !== matched && existing?.name === nextStage.name) {
+      return fail(
+        'stage-name-duplicate',
+        `改名失败：施工阶段工况 ${JSON.stringify(stagedCase.name)} 的第 ${index + 1} 个阶段已经叫 ` +
+          `${JSON.stringify(nextStage.name)}；阶段名必须唯一。`,
+        'stage.name',
+      )
+    }
+  }
+  const nextStages = stagedCase.stages.map((stage, index) => (index === matched ? nextStage : stage))
+  const candidate = withStageSpec(document, stagedCase.name, nextStages)
+  const added = newDocumentErrors(document, candidate)
+  if (added.length > 0) return stageErrorsToFailure(added)
+  try {
+    service.edit((store) => {
+      store.updateCase(
+        stagedCase.name,
+        { ...stagedCase.loadCase, spec: { type: 'staged-construction', stages: nextStages } } as DocumentLoadCase,
+      )
+    })
+  } catch (error) {
+    return fail('stage-invalid', messageOf(error), 'stage')
+  }
+  return stageSuccess('update', stagedCase.name, nextStages, matched, false, [
+    `已修改施工阶段工况「${stagedCase.name}」的阶段「${nextStage.name}」` +
+      '（一条命令 = 一步撤销）',
+  ])
 }
 
 /** 解析组合定义（名称 + 数学种类 + 规范类别 + 工况系数对象）。 */
