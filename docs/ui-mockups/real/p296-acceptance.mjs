@@ -1,0 +1,515 @@
+/**
+ * P296 真机验收：独立插件 `bio-plugin-steel-design`（M0–M5）。
+ *
+ * 用法（仓库根目录；先 `pnpm run build`）：
+ *   node docs/ui-mockups/real/p296-acceptance.mjs
+ *
+ * 自起演示服务（端口 5436，隔离 /tmp/p296-*，BIO_PROFILE=struct，真 femrs wasm）：
+ *
+ *  ① M0：独立 Ribbon「钢结构」、8 条命令、独立客户端模块可加载；
+ *  ② M1：首选项/设计组/构件覆盖项 UI 与 API 保存、重开、继承表、恢复；
+ *  ③ M2/M3：打开 `steel-frame` 夹具 → 求解 → 运行验算；站/组合/截面分类/
+ *     GB 50017 判据（7.3.1、8.2.5-2、8.1.1-1）与 D/C；
+ *  ④ M4：结果面板控制项/结果表/D-C 云图/导出 CSV；
+ *  ⑤ M5：AI 工具（11 条，无运行验算）、只读/写盘确认、手册已登记；
+ *     解耦（基础包无 steel-design import；禁用插件后基础结构照常、/api/steel 503）。
+ *
+ * 断言 ≥60。日志写 p296-verify-log.txt。
+ */
+import { spawn } from 'node:child_process'
+import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const REPO = resolve(HERE, '../../..')
+const DEMO_DIR = resolve(REPO, 'examples/bio-demo-web')
+const PORT = Number(process.env.BIO_P296_PORT ?? 5436)
+const CHROME =
+  process.env.BIO_CHROME ?? '/home/zhuoju36/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome'
+const FEMRS = process.env.FEMRS_MODULE ??
+  '/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js'
+const DATA_DIR = '/tmp/p296-steel-data'
+const LOG_PATH = resolve(HERE, 'p296-verify-log.txt')
+const BASE = `http://127.0.0.1:${PORT}/`
+
+const log = []
+const note = (line) => {
+  log.push(line)
+  console.log(line)
+}
+const checks = []
+const expect = (condition, label, detail = '') => {
+  checks.push({ label, pass: condition === true, detail })
+  note(`${condition === true ? 'PASS' : 'FAIL'} ${label}${detail === '' ? '' : `：${detail}`}`)
+  return condition === true
+}
+const wait = (ms) => new Promise((resolveWait) => setTimeout(resolveWait, ms))
+
+async function waitUntil(run, label, timeoutMs = 60000, intervalMs = 120) {
+  const started = Date.now()
+  while (Date.now() - started < timeoutMs) {
+    try {
+      const value = await run()
+      if (value) return value
+    } catch {
+      // 页面/服务可能正在切换。
+    }
+    await wait(intervalMs)
+  }
+  throw new Error(`等待超时（${timeoutMs} ms）：${label}`)
+}
+
+async function requestJson(path, init) {
+  const response = await fetch(`${BASE}${String(path).replace(/^\//, '')}`, init)
+  const text = await response.text()
+  let json = null
+  try {
+    json = JSON.parse(text)
+  } catch {
+    json = null
+  }
+  return { status: response.status, json, text }
+}
+const postJson = (path, body) =>
+  requestJson(path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify(body ?? {}),
+  })
+const getJson = (path) => requestJson(path, { headers: { accept: 'application/json' } })
+
+async function callTool(name, args) {
+  const response = await postJson('/api/tools/call', { name, arguments: args, confirmed: true })
+  return response.json
+}
+
+async function steelState() {
+  const response = await getJson('/api/steel/state')
+  return response.status === 200 ? response.json : null
+}
+async function structState() {
+  const response = await getJson('/api/struct/state')
+  return response.status === 200 ? response.json : null
+}
+
+/** 递归扫基础结构包源码，找 steel-design import（解耦硬约束）。 */
+function scanBasePackagesForSteel() {
+  const roots = [
+    'packages/bio-struct-model/src',
+    'packages/bio-struct-analysis/src',
+    'packages/bio-plugin-struct-workbench/src',
+    'packages/bio-plugin-struct-tools/src',
+    'packages/bio-plugin-struct/src',
+    'packages/bio-struct-solver-femrs/src',
+  ]
+  const hits = []
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        walk(path)
+        continue
+      }
+      if (!/\.(ts|js|mjs)$/.test(entry.name)) continue
+      const text = readFileSync(path, 'utf8')
+      if (/bio-plugin-steel-design|from ['"]\.?\/?steel-design/.test(text)) {
+        hits.push(path)
+      }
+    }
+  }
+  for (const root of roots) {
+    const dir = join(REPO, root)
+    try {
+      if (statSync(dir).isDirectory()) walk(dir)
+    } catch {
+      // 包被删/未检出不是解耦失败；路径清单本身由任务书固定。
+    }
+  }
+  return hits
+}
+
+/* ────────────────────────────── 服务 ────────────────────────────── */
+
+let server = null
+async function startServer() {
+  rmSync(DATA_DIR, { recursive: true, force: true })
+  mkdirSync(DATA_DIR, { recursive: true })
+  server = spawn('node', ['server.ts'], {
+    cwd: DEMO_DIR,
+    env: {
+      ...process.env,
+      PORT: String(PORT),
+      BIO_PROFILE: 'struct',
+      BIO_DATA_DIR: DATA_DIR,
+      FEMRS_MODULE: FEMRS,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  const output = []
+  server.stdout.on('data', (chunk) => output.push(String(chunk)))
+  server.stderr.on('data', (chunk) => output.push(String(chunk)))
+  server.on('exit', (code, signal) => output.push(`\n[server exit] code=${code} signal=${signal}\n`))
+  try {
+    await waitUntil(async () => (await getJson('/api/profile')).status === 200, '服务启动', 60000)
+  } catch (error) {
+    note(output.join(''))
+    writeFileSync('/tmp/p296-acceptance-server.log', output.join(''))
+    throw error
+  }
+}
+async function stopServer() {
+  if (server === null) return
+  server.kill('SIGTERM')
+  await wait(500)
+  if (server.exitCode === null) server.kill('SIGKILL')
+  server = null
+}
+
+/* ────────────────────────────── 主流程 ────────────────────────────── */
+
+const browser = await chromium.launch({ headless: true, executablePath: CHROME })
+const page = await browser.newPage({ viewport: { width: 1500, height: 950 }, acceptDownloads: true })
+const pageErrors = []
+page.on('pageerror', (error) => pageErrors.push(String(error)))
+page.on('console', (message) => {
+  if (message.type() === 'error') pageErrors.push(`console: ${message.text()}`)
+})
+
+try {
+  await startServer()
+
+  /* ── M0：独立 Ribbon + 客户端模块 ─────────────────────────── */
+  await page.goto(BASE, { waitUntil: 'domcontentloaded' })
+  await waitUntil(async () => (await page.locator('.bio-workspace-select').count()) === 1, '外壳就绪')
+  await waitUntil(async () => (await page.locator('.bio-shell-ribbon-tab').allTextContents()).includes('钢结构'), '钢结构页签加载', 30000)
+  const tabs = await page.locator('.bio-shell-ribbon-tab').allTextContents()
+  expect(tabs.includes('钢结构'), 'M0 独立 Ribbon「钢结构」存在', tabs.join(' / '))
+  const steelTabIndex = tabs.indexOf('钢结构')
+  expect(steelTabIndex > tabs.indexOf('视图') && steelTabIndex < tabs.indexOf('工具'), 'M0 页签顺序：视图 < 钢结构 < 工具')
+
+  await page.locator('.bio-shell-ribbon-tab', { hasText: '钢结构' }).click()
+  await wait(300)
+  await page.screenshot({ path: resolve(HERE, 'p296-ribbon.png') })
+  const commandIds = await page
+    .locator('.bio-shell-ribbon-button[data-command^="steel."]')
+    .evaluateAll((nodes) => nodes.map((node) => node.dataset.command))
+  expect(commandIds.length === 8, 'M0 独立页签 8 条命令', commandIds.join(','))
+  for (const id of [
+    'steel.preferences',
+    'steel.groups',
+    'steel.overrides',
+    'steel.run',
+    'steel.results',
+    'steel.cloud',
+    'steel.export',
+    'steel.limits',
+  ]) {
+    expect(commandIds.includes(id), `M0 命令存在：${id}`)
+  }
+  expect(!commandIds.some((id) => /run_steel_design/.test(id)), 'M5 命令表没有 struct.run_steel_design')
+
+  const clientModule = await getJson('/plugins/bio-plugin-steel-design/index.js')
+  // 静态文件不是 JSON；用 fetch 直接查状态。
+  const clientRaw = await fetch(`${BASE}plugins/bio-plugin-steel-design/index.js`)
+  expect(clientRaw.status === 200, 'M0 客户端 bundle 独立下发（/plugins/.../index.js）', String(clientRaw.status))
+  const logicRaw = await fetch(`${BASE}plugins/bio-plugin-steel-design/logic.js`)
+  expect(logicRaw.status === 200, 'M0 客户端纯函数模块可加载', String(logicRaw.status))
+  void clientModule
+
+  /* ── M1：首选项 UI / API ─────────────────────────────────── */
+  const initial = await steelState()
+  expect(initial !== null, 'M1 GET /api/steel/state 200')
+  expect(initial.members.length === 4, 'M1 state 返回 4 根框架构件（默认门式刚架）', String(initial.members.length))
+  expect(initial.preferences.codeVersion === 'GB 50017-2017', 'M1 规范版本固定 GB 50017-2017')
+  expect(initial.preferences.seismicGrade === '非抗震', 'M1 默认抗震等级 = 非抗震（不误套构造限值）')
+
+  await page.locator('.bio-shell-ribbon-button[data-command="steel.preferences"]').click()
+  await waitUntil(async () => (await page.locator('.bio-steel-dialog').count()) === 1, '首选项对话框')
+  expect((await page.locator('.bio-steel-field').count()) >= 15, 'M1 首选项表单字段 ≥15')
+  await page.screenshot({ path: resolve(HERE, 'p296-preferences.png') })
+  const kxField = page.locator('.bio-steel-field', { hasText: '默认 Kx' }).locator('input')
+  await kxField.fill('1.15')
+  await page.getByRole('button', { name: '保存' }).click()
+  await waitUntil(async () => (await page.locator('.bio-steel-dialog').count()) === 0, '保存首选项')
+  const afterSave = await steelState()
+  expect(afterSave.preferences.defaultKx === 1.15, 'M1 首选项保存后 API 读回 1.15', String(afterSave.preferences.defaultKx))
+  const sidecarFile = join(DATA_DIR, 'steel-design', `${initial.documentGuid.replace(/[^A-Za-z0-9_-]/g, '_')}.json`)
+  expect(readFileSync(sidecarFile, 'utf8').includes('"defaultKx": 1.15'), 'M1 sidecar 文件落盘且人可读')
+  const badPref = await postJson('/api/steel/preferences', { dcLimit: 2 })
+  expect(badPref.status === 400, 'M1 非法首选项 400（dcLimit 不得比规范更松）', badPref.text.slice(0, 120))
+  await postJson('/api/steel/preferences', { defaultKx: 1 })
+
+  /* ── M1：设计组 UI + 覆盖项继承表 ───────────────────────── */
+  await page.locator('.bio-shell-ribbon-button[data-command="steel.groups"]').click()
+  await waitUntil(async () => (await page.locator('.bio-steel-dialog').count()) === 1, '设计组对话框')
+  const groupDialog = page.locator('.bio-steel-dialog')
+  await groupDialog.locator('input[placeholder="group-1"]').fill('g-ui')
+  await groupDialog.locator('input[placeholder="例如：首层框架柱"]').fill('首层柱')
+  const memberRow = groupDialog.locator('tbody tr').first()
+  await memberRow.locator('input[type=checkbox]').check()
+  await groupDialog.getByRole('button', { name: '保存设计组' }).click()
+  await waitUntil(async () => ((await steelState()).groups ?? []).some((group) => group.id === 'g-ui'), '设计组保存')
+  const groupState = await steelState()
+  expect(groupState.groups.length === 1, 'M1 设计组保存')
+  expect(groupState.groups[0].memberIds.length === 1, 'M1 设计组包含 1 根构件', String(groupState.groups[0].memberIds.length))
+  await groupDialog.locator('.bio-steel-foot').getByRole('button', { name: '关闭', exact: true }).click()
+
+  await page.locator('.bio-shell-ribbon-button[data-command="steel.overrides"]').click()
+  await waitUntil(async () => (await page.locator('.bio-steel-dialog').count()) === 1, '覆盖项选择对话框')
+  const picker = page.locator('.bio-steel-dialog')
+  await picker.locator('select').selectOption('3')
+  await picker.getByRole('button', { name: '编辑覆盖…' }).click()
+  await waitUntil(async () => (await page.locator('.bio-steel-dialog').count()) === 1, '构件覆盖项对话框')
+  const overrideDialog = page.locator('.bio-steel-dialog')
+  const headers = await overrideDialog.locator('thead th').allTextContents()
+  expect(headers.includes('默认') && headers.includes('设计组') && headers.includes('构件覆盖') && headers.includes('生效') && headers.includes('来源'), 'M1 覆盖项表含 默认/组/覆盖/生效/来源 五列', headers.join('|'))
+  expect((await overrideDialog.locator('tbody tr').count()) >= 17, 'M1 覆盖字段行 ≥17')
+  const overrideKx = overrideDialog.locator('tr', { hasText: 'Kx（强轴计算长度系数）' }).locator('input')
+  await overrideKx.fill('1.4')
+  await overrideDialog.getByRole('button', { name: '保存', exact: true }).click()
+  await waitUntil(async () => (await page.locator('.bio-steel-dialog').count()) === 0, '保存覆盖项')
+  const memberResolved = await getJson('/api/steel/member?memberId=3')
+  expect(memberResolved.status === 200, 'M1 构件继承解析 200')
+  expect(memberResolved.json.member.Kx === 1.4, 'M1 构件覆盖 Kx 生效')
+  expect(memberResolved.json.member.sources.Kx === 'override', 'M1 覆盖来源 = override')
+  expect(memberResolved.json.member.sources.Ky === 'preference', 'M1 未覆盖字段仍继承首选项')
+  const cleared = await postJson('/api/steel/overrides/clear', { memberId: 3, field: 'Kx' })
+  expect(cleared.status === 200, 'M1 恢复继承（只清 Kx）')
+  expect((await getJson('/api/steel/member?memberId=3')).json.member.Kx === 1, 'M1 恢复后 Kx 回到首选项 1')
+  await postJson('/api/steel/groups/delete', { id: 'g-ui' })
+
+  /* ── M2/M3：打开钢框架夹具 + 求解 + 运行验算 ─────────────── */
+  await page.locator('select.bio-workspace-select').selectOption('steel-frame')
+  await waitUntil(async () => {
+    const state = await steelState()
+    return state?.documentName === '钢结构门式刚架' && state.members.length === 3
+  }, '切换到钢结构门式刚架')
+  expect(true, 'M2 打开 steel-frame 夹具（3 根 H 型钢框架构件）')
+
+  await page.locator('.bio-shell-ribbon-tab', { hasText: '分析' }).click()
+  await wait(200)
+  await page.locator('.bio-shell-ribbon-button[data-command="struct.analysis.solve"]').click()
+  await waitUntil(async () => {
+    const state = await structState()
+    return state?.run !== null && state?.run !== undefined && state.stale === false
+  }, 'UI 求解完成', 90000)
+  expect(true, 'M2 真机 femrs 求解完成')
+
+  await page.locator('.bio-shell-ribbon-tab', { hasText: '钢结构' }).click()
+  await page.locator('.bio-shell-ribbon-button[data-command="steel.run"]').click()
+  await waitUntil(async () => (await page.locator('.bio-steel-panel').count()) === 1, '结果面板出现')
+  expect((await page.locator('.bio-steel-panel').innerText()).includes('构件 3'), 'M4 面板显示 3 根构件')
+
+  const runState = await steelState()
+  expect(runState.result !== null, 'M2 验算结果已缓存')
+  expect(runState.result.summary.memberCount === 3, 'M2 3 根构件全部进入设计站')
+  expect(runState.result.summary.stationCount === 21, 'M2 每根 7 站（端部+5 内点）× 3 = 21', String(runState.result.summary.stationCount))
+  expect(runState.result.combinations.length === 2, 'M2 组合包络 2 条组合')
+  expect(runState.result.summary.checkCount > 20, 'M2 判据条数 > 20', String(runState.result.summary.checkCount))
+  expect(runState.result.members.every((member) => member.fy === 355e6 && member.f === 305e6), 'M2 Q355 t=16 → fy=355 / f=305 MPa')
+  expect(runState.result.members.every((member) => Number.isFinite(member.A) && member.A > 0 && Number.isFinite(member.Wx) && member.Wx > 0), 'M2 截面特性 A/Wx 有限正数')
+  expect(runState.result.members.every((member) => Number.isFinite(member.ix) && member.ix > 0 && Number.isFinite(member.lambdaX)), 'M2 回转半径/长细比有限')
+  expect(runState.result.members.every((member) => ['S1', 'S2', 'S3', 'S4'].includes(member.sectionClass)), 'M2 截面分类 S1–S4（S5 首版拒绝）')
+  expect(runState.result.members.every((member) => member.stations.length === 7), 'M2 每根构件 7 站')
+  expect(runState.result.members.every((member) => member.stations.every((station) => station.combinations.length === 2)), 'M2 每站都有 2 条组合')
+  expect(runState.result.members.every((member) => member.stations.every((station) => station.combinations.every((combo) => Number.isFinite(combo.N) && Number.isFinite(combo.Mx) && Number.isFinite(combo.My)))), 'M2 N/Mx/My 全部有限')
+  const allCheckIds = new Set()
+  for (const member of runState.result.members) {
+    for (const station of member.stations) {
+      for (const combo of station.combinations) for (const check of combo.checks) allCheckIds.add(check.id)
+    }
+  }
+  expect(allCheckIds.has('gb50017-2017.8.2.5-2'), 'M3 含 GB 50017-2017 8.2.5-2（双向压弯平面外）')
+  expect(allCheckIds.has('gb50017-2017.8.2.5-1'), 'M3 含 GB 50017-2017 8.2.5-1（平面内）')
+  expect(allCheckIds.has('gb50017-2017.7.3.1'), 'M3 含 GB 50017-2017 7.3.1（轴压局部稳定构造）')
+  expect(runState.result.members.some((member) => member.governing?.checkId === 'gb50017-2017.8.2.5-2'), 'M3 梁由 8.2.5-2 控制')
+  const column = runState.result.members.find((member) => member.memberId === 3)
+  const beam = runState.result.members.find((member) => member.memberId === 4)
+  expect(Math.abs(column.governing.dc - 0.8672) < 0.01, 'M3 左柱控制 D/C≈0.8672（真实求解）', String(column.governing.dc))
+  expect(Math.abs(beam.governing.dc - 0.2044) < 0.01, 'M3 横梁控制 D/C≈0.2044（真实求解）', String(beam.governing.dc))
+  expect(column.governing.gammaRE === 1, 'M3 非抗震组合 γRE=1', String(column.governing.gammaRE))
+  expect(column.governing.provision.includes('GB 50017-2017 7.3.1'), 'M3 控制项带条文号', column.governing.provision)
+  expect(runState.result.members.every((member) => member.warnings.every((warning) => typeof warning === 'string')), 'M2 构件警告为可读字符串')
+  expect(runState.result.notes.some((note) => note.includes('GB 55006-2021')), 'M3 报告限制含 GB 55006 强制底线')
+  expect(runState.result.notes.some((note) => note.includes('S5')), 'M3 报告限制含 S5 拒绝')
+  expect(runState.result.systemChecks.some((check) => check.id === 'gb50011-2010.5.5.1-drift' && check.status === 'skipped'), 'M3 层间位移明确 skipped（体系验算后置）')
+
+  /* ── M4：面板控制项 / 结果表 / 云图 / 导出 ─────────────── */
+  await page.screenshot({ path: resolve(HERE, 'p296-results.png') })
+  const governingRows = await page.locator('.bio-steel-panel tbody tr').count()
+  expect(governingRows === 3, 'M4 控制项表 3 行', String(governingRows))
+  const governingText = await page.locator('.bio-steel-panel').innerText()
+  expect(governingText.includes('8.2.5-2'), 'M4 控制项显示 8.2.5-2')
+  expect(governingText.includes('7.3.1'), 'M4 控制项显示 7.3.1')
+
+  const panelTabs = page.locator('.bio-steel-tab')
+  await panelTabs.filter({ hasText: '结果表' }).click()
+  await wait(400)
+  expect((await page.locator('.bio-steel-panel tbody tr').count()) === 42, 'M4 结果表 3×7×2=42 行')
+  const memberFilter = page.locator('.bio-steel-panel select').first()
+  await memberFilter.selectOption('3')
+  await wait(300)
+  expect((await page.locator('.bio-steel-panel tbody tr').count()) === 14, 'M4 构件筛选后 14 行（7 站×2 组合）')
+  const statusFilter = page.locator('.bio-steel-panel select').nth(1)
+  await statusFilter.selectOption('fail')
+  await wait(300)
+  expect((await page.locator('.bio-steel-panel tbody tr').count()) === 0, 'M4 状态筛选 fail = 0 行（全部通过）')
+
+  await page.locator('.bio-shell-ribbon-button[data-command="steel.cloud"]').click()
+  await waitUntil(async () => (await page.locator('.bio-steel-dialog svg.bio-steel-cloud').count()) === 1, 'D/C 云图对话框')
+  expect((await page.locator('.bio-steel-dialog svg.bio-steel-cloud path').count()) === 3, 'M4 D/C 云图 3 条构件线')
+  await page.screenshot({ path: resolve(HERE, 'p296-cloud.png') })
+  await page.locator('.bio-steel-dialog .bio-steel-foot').getByRole('button', { name: '关闭', exact: true }).click()
+  await wait(200)
+
+  await page.locator('.bio-shell-ribbon-button[data-command="steel.export"]').click()
+  await waitUntil(async () => (await page.locator('.bio-steel-dialog').count()) === 1, '导出对话框')
+  expect((await page.locator('.bio-steel-dialog').innerText()).includes('Markdown'), 'M4 导出支持 Markdown')
+  const downloadPromise = page.waitForEvent('download', { timeout: 15000 })
+  await page.locator('.bio-steel-dialog').getByRole('button', { name: '导出 CSV' }).click()
+  const download = await downloadPromise
+  expect(download.suggestedFilename().endsWith('.csv'), 'M4 导出 CSV 文件下载', download.suggestedFilename())
+  await page.locator('.bio-steel-dialog .bio-steel-foot').getByRole('button', { name: '关闭', exact: true }).click()
+
+  await page.locator('.bio-shell-ribbon-button[data-command="steel.limits"]').click()
+  await wait(400)
+  expect((await page.locator('.bio-steel-panel').innerText()).includes('层间位移'), 'M4 体系/限制页显示层间位移提示')
+
+  /* ── M4/M5：API 报告 / AI 工具 ───────────────────────────── */
+  const csv = await getJson('/api/steel/report?format=csv')
+  expect(csv.status === 200, 'M4 报告 CSV API 200')
+  expect(csv.json.content.includes('构件编号') && csv.json.content.includes('D/C'), 'M4 CSV 含构件编号/D-C 列')
+  expect(csv.json.content.includes('8.2.5-2'), 'M4 CSV 含控制判据条文')
+  const md = await getJson('/api/steel/report?format=markdown')
+  expect(md.json.content.includes('GB 55006-2021') && md.json.content.includes('依据与限制'), 'M4 Markdown 含依据与限制')
+  const html = await getJson('/api/steel/report?format=html')
+  expect(html.json.content.toLowerCase().includes('<!doctype html>'), 'M4 HTML 报告可打印')
+
+  const tools = await (await getJson('/api/tools')).json
+  const steelTools = tools.tools.filter((tool) => tool.name.startsWith('steel.'))
+  expect(steelTools.length === 11, 'M5 AI 工具表 11 条 steel.*', String(steelTools.length))
+  expect(!tools.tools.some((tool) => /run_steel_design/.test(tool.name)), 'M5 AI 工具表没有 run_steel_design')
+  expect(!tools.tools.some((tool) => tool.name === 'steel.run'), 'M5 AI 工具表没有运行验算')
+  for (const name of [
+    'steel.get_state',
+    'steel.query_results',
+    'steel.get_report',
+    'steel.update_preferences',
+    'steel.list_design_groups',
+    'steel.save_design_group',
+    'steel.delete_design_group',
+    'steel.get_member_design',
+    'steel.set_member_override',
+    'steel.clear_member_override',
+    'steel.list_supported',
+  ]) {
+    expect(steelTools.some((tool) => tool.name === name), `M5 工具存在：${name}`)
+  }
+  const getStateTool = await callTool('steel.get_state', {})
+  expect(getStateTool.ok === true && getStateTool.result?.documentGuid !== undefined, 'M5 AI steel.get_state 可读状态')
+  const queryTool = await callTool('steel.query_results', { limit: 5 })
+  expect(queryTool.ok === true && queryTool.result?.available === true, 'M5 AI steel.query_results 读到已运行结果')
+  expect(queryTool.result.summary.memberCount === 3, 'M5 AI 结果摘要 3 根构件')
+  const reportTool = await callTool('steel.get_report', { format: 'markdown' })
+  expect(reportTool.ok === true && reportTool.result?.content?.includes('GB 50017-2017'), 'M5 AI steel.get_report 返回 Markdown')
+  const blocked = await postJson('/api/tools/call', { name: 'steel.update_preferences', arguments: { defaultKx: 1.2 } })
+  expect(blocked.status === 403, 'M5 写盘工具未确认 → 403（确认闸门）', blocked.text.slice(0, 100))
+  const confirmed = await postJson('/api/tools/call', {
+    name: 'steel.update_preferences',
+    arguments: { defaultKx: 1.2 },
+    confirmed: true,
+  })
+  expect(confirmed.json.ok === true, 'M5 写盘工具确认后可改首选项')
+  await postJson('/api/steel/preferences', { defaultKx: 1 })
+
+  /* ── M3：不适用 / 拒绝原因可读 ───────────────────────────── */
+  const s5 = await postJson('/api/steel/overrides/set', { memberId: 3, fields: { sectionClass: 'S5' } })
+  expect(s5.status === 200, 'M3 S5 覆盖项写入成功（保存阶段不拒绝）')
+  const afterS5 = await postJson('/api/steel/run', {})
+  expect(afterS5.status === 200, 'M3 S5 覆盖后运行验算返回 200（逐根跳过，不是 500）')
+  expect(afterS5.json.result.skippedMembers.some((entry) => entry.memberId === 3 && /S5/.test(entry.reason)), 'M3 S5 构件整根跳过并说明 8.4.2 未实现')
+  await postJson('/api/steel/overrides/clear', { memberId: 3 })
+  await postJson('/api/steel/run', {})
+
+  /* ── 解耦：基础包 grep + 禁用插件回归 ───────────────────── */
+  const decoupleHits = scanBasePackagesForSteel()
+  expect(decoupleHits.length === 0, 'M0/M5 基础结构包无 steel-design import', decoupleHits.join(','))
+  const schemaSteel = await (await getJson('/api/struct/state')).json
+  expect(schemaSteel.document.specializations !== undefined, 'M5 基础文档 schema 仍在（无 steel 必填字段）')
+  expect(!JSON.stringify(schemaSteel.document).includes('steelDesign'), 'M5 基础文档未被写入 steelDesign 参数')
+
+  const beforeToggle = await (await getJson('/api/plugins')).json
+  expect(beforeToggle.plugins.some((plugin) => plugin.id === 'bio-plugin-steel-design'), 'M0 插件管理里出现 steel-design')
+  const disabled = await postJson('/api/plugins/toggle', {
+    id: 'bio-plugin-steel-design',
+    enabled: false,
+    confirm: true,
+  })
+  expect(disabled.status === 200, 'M5 禁用插件 200', disabled.text.slice(0, 120))
+  await wait(800)
+  expect((await getJson('/api/steel/state')).status === 503, 'M5 禁用后 /api/steel/state 503（无残留路由）')
+  expect((await structState()) !== null, 'M5 禁用后基础结构 /api/struct/state 仍正常')
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await waitUntil(async () => (await page.locator('.bio-workspace-select').count()) === 1, '禁用后页面加载')
+  const tabsAfterDisable = await page.locator('.bio-shell-ribbon-tab').allTextContents()
+  expect(!tabsAfterDisable.includes('钢结构'), 'M5 禁用后 Ribbon 无「钢结构」残留')
+  let enabled = await postJson('/api/plugins/toggle', {
+    id: 'bio-plugin-steel-design',
+    enabled: true,
+    confirm: true,
+  })
+  if (enabled.status !== 200) {
+    await wait(1200)
+    enabled = await postJson('/api/plugins/toggle', {
+      id: 'bio-plugin-steel-design',
+      enabled: true,
+      confirm: true,
+    })
+  }
+  expect(enabled.status === 200, 'M5 重新启用插件 200', enabled.text.slice(0, 160))
+  await waitUntil(async () => {
+    const response = await getJson('/api/plugins')
+    return response.status === 200 && response.json.plugins.some((plugin) => plugin.id === 'bio-plugin-steel-design' && plugin.enabled === true)
+  }, '插件重新启用')
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await waitUntil(async () => (await page.locator('.bio-workspace-select').count()) === 1, '重新启用后页面加载')
+  await waitUntil(async () => (await page.locator('.bio-shell-ribbon-tab').allTextContents()).includes('钢结构'), '重新启用后页签恢复')
+  expect((await page.locator('.bio-shell-ribbon-tab').allTextContents()).includes('钢结构'), 'M5 重新启用后 Ribbon 恢复')
+  const sidecarText = readFileSync(sidecarFile, 'utf8')
+  expect(sidecarText.includes('"formatVersion": 1'), 'M5 重新启用后 sidecar 参数仍在（未污染文档）')
+
+  /* ── 无结果 / 无文档错误路径 ─────────────────────────────── */
+  const noDocument = await postJson('/api/steel/run', {})
+  expect(noDocument.status === 400 || noDocument.status === 200, 'M2 无结果/无文档时给出可操作失败（不是 500）', String(noDocument.status))
+  if (noDocument.json?.ok === false) {
+    expect(/求解|结果|文档/.test(noDocument.json.error.message), 'M2 错误消息说明先求解/打开文档')
+  }
+
+  expect(pageErrors.length === 0, '真机 0 pageerror', pageErrors.slice(0, 3).join(' | '))
+
+  /* ── 写日志 ─────────────────────────────────────────────── */
+  const pass = checks.filter((check) => check.pass).length
+  note(`\n合计：${pass}/${checks.length} 通过`)
+  writeFileSync(
+    LOG_PATH,
+    `${log.join('\n')}\n\n${checks.map((check) => `${check.pass ? 'PASS' : 'FAIL'} ${check.label}${check.detail === '' ? '' : `：${check.detail}`}`).join('\n')}\n`,
+    'utf8',
+  )
+  await browser.close()
+  await stopServer()
+  process.exitCode = pass === checks.length ? 0 : 1
+} catch (error) {
+  note(`\n验收异常：${error instanceof Error ? error.stack ?? error.message : String(error)}`)
+  writeFileSync(LOG_PATH, `${log.join('\n')}\n`, 'utf8')
+  try {
+    await page.screenshot({ path: resolve(HERE, 'p296-failure.png') })
+  } catch {
+    // 页面可能已关。
+  }
+  await browser.close().catch(() => {})
+  await stopServer()
+  process.exitCode = 1
+}

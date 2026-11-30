@@ -1,4 +1,4 @@
-演示服务 PID=450992（端口 5422，数据 /tmp/p282-struct-data）
+演示服务 PID=570381（端口 5422，数据 /tmp/p282-struct-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5422
 演示服务已启动：http://127.0.0.1:5422/
 PASS 夹具：v6 文档由 StructModelStore 生成：6

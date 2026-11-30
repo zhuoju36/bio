@@ -59,6 +59,8 @@ export const REQUIRED_TOPICS = [
   'cad-geometry',
   'cad-mesh',
   'cad-sdf',
+  // 钢结构设计（P296）：独立插件，首选项/设计组/覆盖项/查结果；运行验算只能用户触发。
+  'steel-design',
 ]
 
 /**
@@ -83,7 +85,7 @@ export const INTERNAL_TOOLS = new Map([
 ])
 
 /** 工具名引用（文档里出现的真实名形态；`struct.*` / `help.*` / `cad.*`）。 */
-const TOOL_REFERENCE = /\b(?:struct|help|cad)\.[a-z][a-z0-9_]*\b/g
+const TOOL_REFERENCE = /\b(?:struct|help|cad|steel)\.[a-z][a-z0-9_]*\b/g
 
 /* ────────────────────────────── 工具注册表 ────────────────────────────── */
 
@@ -106,6 +108,8 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
       import('../examples/bio-demo-web/src/struct-tools-help.ts'),
       // 三维 CAD 的客户端工具表（纯函数；只读 name/impact/description，不执行）。
       import('../packages/bio-plugin-cad3d/client/geo-ai-client-tools.js'),
+      // 钢结构设计（P296）：工具工厂只做闭包，execute 不在这里调用。
+      import('../packages/bio-plugin-steel-design/src/tools.ts'),
     ])
   } catch (error) {
     throw new Error(
@@ -123,6 +127,7 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     sessionModule,
     helpModule,
     cadModule,
+    steelToolsModule,
   ] = modules
   const noAnalysis = () => undefined
   const noSession = () => ({})
@@ -148,6 +153,7 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     // 客户端工具工厂的 execute 不会在这里被调用；空 options 只影响工具表本身，
     // 不影响 name/impact/description（手册校验只读这三个字段）。
     ...cadModule.createCadClientTools({}),
+    ...steelToolsModule.steelTools({ service: {} }),
   ].map((tool) => ({
     name: tool.name,
     impact: tool.impact,
