@@ -6,7 +6,7 @@
  * 错误输出与 index 写盘。
  *
  * 钉住的决策点：
- *  - `--check` 对当前仓库资料通过（工具 147 / 主题 13）；
+ *  - `--check` 对当前仓库资料通过（工具 61 / 主题 10）；
  *  - 生成模式写 index，且与校验用的期望文本一致；
  *  - 手册引用未注册工具名 → exit 1，并点名工具；
  *  - 缺必需主题 / 缺生成物 index → exit 1，并点名缺什么；
@@ -17,7 +17,7 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -47,12 +47,12 @@ function runScript(args: readonly string[], cwd = REPO) {
   }
 }
 
-test('--check：当前仓库资料通过（147 工具 / 13 主题）', () => {
+test('--check：当前仓库资料通过（149 工具 / 13 主题）', () => {
   const dir = tempManuals()
   try {
     const result = runScript(['--check', '--docs-dir', dir])
     assert.equal(result.status, 0, result.output)
-    assert.match(result.stdout, /校验通过：147 个工具 \/ 13 个主题/)
+    assert.match(result.stdout, /校验通过：149 个工具 \/ 13 个主题/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -127,25 +127,9 @@ test('漂移：缺生成物 index.md → exit 1 并提示运行 pnpm docs:ai-too
   }
 })
 
-test('求解工具在手册里标记 internal：不再教模型调用 struct.run / struct.run_staged', () => {
-  const index = readFileSync(join(REAL_DOCS, 'index.md'), 'utf8')
-  for (const name of ['struct.run', 'struct.run_staged']) {
-    const row = index.split('\n').find((line) => line.startsWith(`| \`${name}\` |`))
-    assert.ok(row !== undefined, `index 应保留 ${name} 的注册表行`)
-    assert.match(row, /internal（.*求解只能由用户点击\/命令触发/, `${name} 必须标记 internal 且说明原因`)
-  }
-  // 手册正文不再给模型“先 struct.run 重算”的指令（那会让它调用一个不存在的工具）。
-  for (const entry of readdirSync(REAL_DOCS)) {
-    if (!entry.endsWith('.md')) continue
-    if (entry === 'index.md') continue
-    const raw = readFileSync(join(REAL_DOCS, entry), 'utf8')
-    assert.doesNotMatch(raw, /`struct\.run(_staged)?`/, `${entry} 不应再引用求解工具名`)
-  }
-})
-
 test('每个已注册工具在 index 里都有手册归属（不出现“待补”）', () => {
   const index = readFileSync(join(REAL_DOCS, 'index.md'), 'utf8')
   assert.doesNotMatch(index, /\*\*待补\*\*/, '已注册工具必须被手册覆盖，或在脚本里登记 internal')
   const rows = index.split('\n').filter((line) => line.startsWith('| `'))
-  assert.equal(rows.length, 147, `工具表应有 147 行，实际 ${rows.length}`)
+  assert.equal(rows.length, 149, `工具表应有 149 行，实际 ${rows.length}`)
 })

@@ -582,6 +582,7 @@ function getMemberTool(deps: StructEditToolDeps): ToolDescriptor {
     impact: 'read',
     description:
       '读取**单个构件**的完整定义（截面 / 材料 / 端点 / beta / 释放 / 细分 / 面行为）' +
+      '；面构件额外返回 corners（3 / 4 个角点）与 surface（面刚度行为）。' +
       '以及它当前被哪些支座 / 样式荷载 / 时程荷载引用。' +
       '改构件前先用它确认旧值；删除前用它看会连带影响什么。只读，可安全重试。',
     parameters: {
@@ -606,6 +607,18 @@ function getMemberTool(deps: StructEditToolDeps): ToolDescriptor {
                 type: 'array',
                 required: true,
                 items: { type: 'array', items: { type: 'number' } },
+              },
+              corners: {
+                type: 'array',
+                items: { type: 'array', items: { type: 'number' } },
+                description: '面构件角点（3 = 三角面，4 = 四角面；框架 / 体块没有）',
+              },
+              surface: {
+                type: 'object',
+                properties: {
+                  behavior: { type: 'string', enum: ['shell', 'plate', 'membrane', 'none'] },
+                },
+                description: '面刚度行为（缺省 = shell；框架 / 体块没有）',
               },
             },
           },
@@ -677,6 +690,10 @@ function getMemberTool(deps: StructEditToolDeps): ToolDescriptor {
           ...(member.beta === undefined ? {} : { beta: member.beta }),
           ...(member.segments === undefined ? {} : { segments: member.segments }),
           points: member.points.map((point) => [...point]),
+          ...(Array.isArray(member.corners)
+            ? { corners: member.corners.map((corner) => [...corner]) }
+            : {}),
+          ...(member.surface === undefined ? {} : { surface: { ...member.surface } }),
         },
         references: {
           total: references.total,
@@ -899,6 +916,240 @@ function updateMembersTool(deps: StructEditToolDeps): ToolDescriptor {
             ? `已批量修改 ${args.ids.length} 个构件`
             : `${args.ids.length} 个构件没有字段变化`,
       })
+    },
+  })
+}
+
+/** 面构件角点参数：3 个（三角面）或 4 个（四角面）。 */
+const SURFACE_POINTS_PARAM = {
+  type: 'array' as const,
+  required: true as const,
+  items: { type: 'array' as const, items: { type: 'number' as const } },
+  description:
+    '3 或 4 个角点（米，沿周边顺序，每个 [x, y, z]）：3 个 = 三角面（shell3 / plate3 / membrane3），' +
+    '4 个 = 四角面（shell4 / plate4 / membrane4）。角点不得重合、共线或自交；四角面必须共面。',
+}
+
+/** 面刚度行为参数（缺省 shell；三角面不允许 none）。 */
+const SURFACE_BEHAVIOR_PARAM = {
+  type: 'object' as const,
+  description:
+    '面刚度行为 { behavior }：shell（壳，缺省）/ plate（板）/ membrane（膜）/ none（只导荷，仅四角面）。',
+  properties: {
+    behavior: {
+      type: 'string' as const,
+      enum: ['shell' as const, 'plate' as const, 'membrane' as const, 'none' as const],
+      description: '刚度行为；省略 = shell。none 不派生单元、只把面荷载导到周边框架（只支持四角面）',
+    },
+  },
+}
+
+/**
+ * `struct.add_surface_member`：新建**面构件**（三角面 / 四角面）。
+ *
+ * 与 `POST /api/struct/members` 的 create 走**同一个** `membersRequest`：角点
+ * 几何、面截面类别、材料引用、退化 / 共面 / 自交校验全部同一套规则；失败零写入、
+ * 成功恰好一条历史。AI 参数里 `points` 是 3 / 4 个角点（文档层对应 `corners`），
+ * `surfaceSectionId` 对应文档层的 `sectionId`——模型说"角点"比说"corners"自然，
+ * 映射只发生在工具层，文档仍只有一种写法。
+ */
+function addSurfaceMemberTool(deps: StructEditToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.add_surface_member',
+    impact: 'reversible',
+    description:
+      '新建一个**面构件**：3 个角点（三角面）或 4 个角点（四角面）+ 面截面 id + 材料 id' +
+      '（可选名称 / 面刚度行为）。角点会按 1e-6 m 容差对齐到已有节点；' +
+      '截面必须是面截面（surfaceSections），材料必须已存在。' +
+      '退化（重复点 / 共线 / 面积 0）、非共面四角面、自交都会被拒绝且不写文档。' +
+      '一次调用 = 1 步历史（Ctrl+Z / struct.undo 可撤销）。' +
+      '新建前请用 struct.get_document 查面截面与材料 id。',
+    parameters: {
+      points: SURFACE_POINTS_PARAM,
+      surfaceSectionId: {
+        type: 'number' as const,
+        integer: true,
+        required: true as const,
+        description: '面截面定义 id（必须在文档的 surfaceSections 里，且带正厚度）',
+      },
+      materialId: {
+        type: 'number' as const,
+        integer: true,
+        required: true as const,
+        description: '材料定义 id（必须已存在）',
+      },
+      name: { type: 'string' as const, description: '构件名称（可选）' },
+      surface: SURFACE_BEHAVIOR_PARAM,
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          id: { type: 'number', required: true, description: '新建面构件的 id' },
+          kind: { type: 'string', required: true },
+          cornerCount: { type: 'number', required: true, description: '3 = 三角面，4 = 四角面' },
+          triangle: { type: 'boolean', required: true },
+          canUndo: { type: 'boolean', required: true },
+          recorded: { type: 'boolean', required: true },
+          members: { type: 'number', required: true },
+          resultStale: { type: 'boolean', required: true },
+          note: { type: 'string', required: true },
+        },
+      },
+      render: (args, value) => [
+        {
+          type: 'text',
+          text:
+            `已新建${value.triangle ? '三角面' : '四角面'}构件 #${value.id}` +
+            `（${value.cornerCount} 个角点）；${value.note}`,
+        },
+      ],
+    },
+    execute(args) {
+      const { value, recorded, session } = runEdit(
+        deps,
+        '新建面构件',
+        (analysis) =>
+          membersRequest(analysis, {
+            action: 'create',
+            member: {
+              kind: 'surface',
+              corners: args.points,
+              sectionId: args.surfaceSectionId,
+              materialId: args.materialId,
+              ...(args.name === undefined ? {} : { name: args.name }),
+              ...(args.surface === undefined ? {} : { surface: args.surface }),
+            },
+          }),
+        (result) => issuesText(result.ok ? [] : result.issues),
+      )
+      if (!value.ok) throw new ToolDomainError('新建面构件被拒绝。')
+      const analysis = requireAnalysis(deps)
+      const id = value.id ?? 0
+      return {
+        id,
+        kind: 'surface',
+        ...surfaceSummary(
+          analysis,
+          session,
+          {
+            changed: recorded ? 1 : 0,
+            ids: [id],
+            fields: ['corners', 'sectionId', 'materialId', 'surface'],
+            recorded,
+            note: `已新建面构件 #${id}（${args.points.length} 个角点）`,
+          },
+          args.points.length,
+        ),
+      }
+    },
+  })
+}
+
+/** 面构件摘要：`summarize` + 角点个数（模型据此区分三角面 / 四角面）。 */
+function surfaceSummary(
+  analysis: StructAnalysisService,
+  session: DocumentSession,
+  options: Parameters<typeof summarize>[2],
+  cornerCount: number,
+): EditSummary & { cornerCount: number; triangle: boolean } {
+  return {
+    ...summarize(analysis, session, options),
+    cornerCount,
+    triangle: cornerCount === 3,
+  }
+}
+
+/**
+ * `struct.update_surface_member`：修改一个**面构件**的面截面 / 材料 / 名称 /
+ * 角点 / 面行为（补丁语义；缺键保持原值）。
+ *
+ * 角点参数 `points` 给 3 或 4 个即整体替换轮廓（同时重算锚点 `points`）；
+ * 只改截面 / 材料时省略。所有校验与 HTTP update 同一套：失败零写入、成功一条历史。
+ */
+function updateSurfaceMemberTool(deps: StructEditToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.update_surface_member',
+    impact: 'reversible',
+    description:
+      '修改一个**面构件**（补丁语义）：面截面 / 材料 / 名称 / 角点 / 面刚度行为；' +
+      '只给要改的字段，缺键保持原值。给 points 时整体替换 3 / 4 个角点（不能只换一个点），' +
+      '并同步重算锚点；退化 / 非共面 / 自交同样被拒绝且不写文档。' +
+      '一次调用 = 1 步历史；改完旧结果过期，需要重新 struct.run。',
+    parameters: {
+      id: { type: 'number' as const, integer: true, required: true, description: '面构件 id' },
+      points: {
+        type: 'array' as const,
+        items: { type: 'array' as const, items: { type: 'number' as const } },
+        description: '新的一组 3 / 4 个角点（米，沿周边顺序）；省略 = 保持原角点',
+      },
+      surfaceSectionId: {
+        type: 'number' as const,
+        integer: true,
+        description: '新的面截面 id（必须在 surfaceSections 里）；省略 = 保持原值',
+      },
+      materialId: {
+        type: 'number' as const,
+        integer: true,
+        description: '新的材料 id（必须已存在）；省略 = 保持原值',
+      },
+      name: { type: 'string' as const, description: '新名称；省略 = 保持原值' },
+      surface: SURFACE_BEHAVIOR_PARAM,
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          ...EDIT_SUMMARY_FIELDS,
+          cornerCount: { type: 'number', required: true },
+          triangle: { type: 'boolean', required: true },
+        },
+      },
+      render: (args, value) => [
+        {
+          type: 'text',
+          text:
+            `面构件 #${args.id} 已更新（${value.triangle ? '三角面' : '四角面'}；` +
+            `字段：${value.fields.join('、') || '无'}；${value.note}）`,
+        },
+      ],
+    },
+    execute(args) {
+      const member: Record<string, unknown> = {}
+      if (args.points !== undefined) member['corners'] = args.points
+      if (args.surfaceSectionId !== undefined) member['sectionId'] = args.surfaceSectionId
+      if (args.materialId !== undefined) member['materialId'] = args.materialId
+      if (args.name !== undefined) member['name'] = args.name
+      if (args.surface !== undefined) member['surface'] = args.surface
+      if (Object.keys(member).length === 0) {
+        throw new ToolDomainError(
+          '没有给出任何要修改的字段：至少给 points / surfaceSectionId / materialId / name / surface 之一。',
+        )
+      }
+      const { value, recorded, session } = runEdit(
+        deps,
+        (previous) =>
+          describeOperation('/api/struct/members', { action: 'update', id: args.id, member }, previous),
+        (analysis) => membersRequest(analysis, { action: 'update', id: args.id, member }),
+        (result) => issuesText(result.ok ? [] : result.issues),
+      )
+      if (!value.ok) throw new ToolDomainError('面构件更新被拒绝。')
+      const analysis = requireAnalysis(deps)
+      const document = analysis.document()
+      const updated = document.members.find((candidate) => candidate.id === args.id)
+      const cornerCount = Array.isArray(updated?.corners) ? updated.corners.length : 0
+      return surfaceSummary(
+        analysis,
+        session,
+        {
+          changed: recorded ? 1 : 0,
+          ids: [args.id],
+          fields: Object.keys(member),
+          recorded,
+          note: recorded ? `已修改面构件 #${args.id}` : `面构件 #${args.id} 没有字段变化`,
+        },
+        cornerCount,
+      )
     },
   })
 }
@@ -3525,8 +3776,10 @@ export function structEditTools(deps: StructEditToolDeps): readonly ToolDescript
     mirrorMembersTool(deps),
     updateMemberTool(deps),
     updateMembersTool(deps),
+    updateSurfaceMemberTool(deps),
     deleteMembersTool(deps),
     addMemberTool(deps),
+    addSurfaceMemberTool(deps),
     addJointTool(deps),
     deleteJointTool(deps),
     addSupportTool(deps),
@@ -3559,8 +3812,10 @@ export const STRUCT_EDIT_TOOL_NAMES = [
   'struct.mirror_copy',
   'struct.update_member',
   'struct.update_members',
+  'struct.update_surface_member',
   'struct.delete_members',
   'struct.add_member',
+  'struct.add_surface_member',
   'struct.add_joint',
   'struct.delete_joint',
   'struct.add_support',

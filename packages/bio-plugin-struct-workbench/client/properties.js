@@ -1709,15 +1709,42 @@ export function surfaceOrientationInfo(member) {
 export function buildSurfaceGeometryInfo(member) {
   if (!isSurfaceKind(member?.kind)) return undefined
   const corners = Array.isArray(member?.corners) ? member.corners : []
+  if (corners.length !== 3 && corners.length !== 4) return undefined
   const points = corners.map((corner) =>
     Array.isArray(corner)
       ? corner.map((value) => (Number.isFinite(value) ? String(value) : '?')).join(', ')
       : '?',
   )
+  // 面积 / 法向与校验器、视口同一算法：Newell 法向模长 = 2 × 面积；
+  // 法向取 `surfaceOrientationInfo` 的归一化 e3（倾斜面与内核局部基同口径）。
+  const origin = corners[0]
+  let doubleArea = 0
+  if (origin !== undefined && Array.isArray(origin)) {
+    let nx = 0
+    let ny = 0
+    let nz = 0
+    for (const [index, corner] of corners.entries()) {
+      const next = corners[(index + 1) % corners.length]
+      if (!Array.isArray(corner) || !Array.isArray(next)) continue
+      const ax = corner[0] - origin[0]
+      const ay = corner[1] - origin[1]
+      const az = corner[2] - origin[2]
+      const bx = next[0] - origin[0]
+      const by = next[1] - origin[1]
+      const bz = next[2] - origin[2]
+      nx += ay * bz - az * by
+      ny += az * bx - ax * bz
+      nz += ax * by - ay * bx
+    }
+    doubleArea = Math.hypot(nx, ny, nz)
+  }
+  const orientation = surfaceOrientationInfo(member)
   return {
     cornerCount: corners.length,
     triangle: corners.length === 3,
     points,
+    area: doubleArea / 2,
+    normal: orientation?.normal,
     locked: true,
     lockedReason: t('workbench.properties.surfaceGeometry.readonly'),
   }
@@ -2750,9 +2777,7 @@ function buildPropertiesCore(view) {
       ...(surfaceBehaviorEdit === undefined ? {} : { surfaceBehaviorEdit }),
       ...(surfaceThicknessEdit === undefined ? {} : { surfaceThicknessEdit }),
       ...(surfaceNotes === undefined ? {} : { surfaceNotes }),
-      ...(surfaceGeometry === undefined || surfaceGeometry.triangle !== true
-        ? {}
-        : { surfaceGeometry }),
+      ...(surfaceGeometry === undefined ? {} : { surfaceGeometry }),
       ...(solidNotes === undefined ? {} : { solidNotes }),
       ...(solidIssues === undefined ? {} : { solidIssues }),
     }
@@ -3615,9 +3640,28 @@ function renderSurfaceGeometryBlock(geometry) {
     h('h4', { style: SUBHEADING_STYLE }, t('workbench.properties.surfaceGeometry.title')),
     h(
       'p',
-      { style: NOTE_STYLE },
-      t('workbench.properties.surfaceGeometry.shape', {
-        count: String(geometry?.cornerCount ?? 0),
+      { style: NOTE_STYLE, dataset: { role: 'surface-geometry-shape' } },
+      t(
+        geometry?.triangle === true
+          ? 'workbench.properties.surfaceGeometry.shape-triangle'
+          : 'workbench.properties.surfaceGeometry.shape-quad',
+        { count: String(geometry?.cornerCount ?? 0) },
+      ),
+    ),
+    h(
+      'p',
+      { style: NOTE_STYLE, dataset: { role: 'surface-geometry-area' } },
+      t('workbench.properties.surfaceGeometry.area', {
+        area: Number.isFinite(geometry?.area) ? geometry.area.toFixed(3) : '—',
+      }),
+    ),
+    h(
+      'p',
+      { style: NOTE_STYLE, dataset: { role: 'surface-geometry-normal' } },
+      t('workbench.properties.surfaceGeometry.normal', {
+        normal: Array.isArray(geometry?.normal)
+          ? geometry.normal.map((value) => value.toFixed(4)).join(', ')
+          : '—',
       }),
     ),
     ...items,

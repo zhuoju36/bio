@@ -42,10 +42,31 @@ export const DRAW_MODES = Object.freeze({
   node: 'node',
   support: 'support',
   link: 'link',
+  surface3: 'surface3',
+  surface4: 'surface4',
 })
 
 /** 全部合法模式名（白名单；未知值一律忽略）。 */
-export const DRAW_MODE_LIST = Object.freeze(['member', 'node', 'support', 'link'])
+export const DRAW_MODE_LIST = Object.freeze([
+  'member',
+  'node',
+  'support',
+  'link',
+  'surface3',
+  'surface4',
+])
+
+/**
+ * 面绘制模式 → 角点个数；不是面模式返回 `undefined`。
+ *
+ * 三角面与四角面是**两个命令**（用户裁决：功能区要能直接点「三角形面」/
+ * 「四边形面」），但它们共享同一套状态机：区别只是"最多收几个点"。
+ */
+export function surfacePointLimit(mode) {
+  if (mode === DRAW_MODES.surface3) return 3
+  if (mode === DRAW_MODES.surface4) return 4
+  return undefined
+}
 
 /** 吸附容差（CSS 像素）：与视口线框拾取同一量级。 */
 export const DRAW_PIXEL_TOLERANCE = 10
@@ -391,6 +412,8 @@ export function createDrawState() {
     stage: DRAW_STAGES.idle,
     /** 构件 / 连接的起点（`awaiting-end` / `confirming` 时存在）。 */
     start: null,
+    /** 面绘制已收的角点（沿周边顺序；`awaiting-start` 时为空数组）。 */
+    points: [],
     /**
      * 起点的吸附引用（`{kind:'node',id}` / `{kind:'endpoint',…}` / `{kind:'isolated',…}`）。
      *
@@ -420,6 +443,7 @@ export function toggleDrawMode(state, mode) {
       mode,
       stage: DRAW_STAGES.awaitingStart,
       start: null,
+      points: [],
       startRef: null,
       cursor: null,
       error: null,
@@ -463,6 +487,10 @@ export function clickDraw(state, snap) {
   const point = normalizePoint(snap.point)
   if (point === undefined) {
     return { state, effect: { type: 'none' } }
+  }
+
+  if (surfacePointLimit(state.mode) !== undefined) {
+    return clickSurfaceDraw(state, snap, point)
   }
 
   if (state.mode === DRAW_MODES.node) {
@@ -567,6 +595,134 @@ export function clickDraw(state, snap) {
   }
 }
 
+/**
+ * 面绘制：收一个角点。
+ *
+ * 3 点模式收满 3 个、4 点模式收满 4 个即进入 `confirming` 并弹参数对话框；
+ * 四角面在只点了 3 个点时可以按 **Enter** 提前完成成三角面（见
+ * {@link completeSurfaceDraw}）——"3 点自动成三角、4 点成四边"是用户手感的
+ * 核心，所以不逼用户为三角面另选一个命令。
+ *
+ * 重复点直接拒绝：两个角点落在同一结点会让派生单元退化，等到服务端报错会让
+ * 用户以为"预览明明有形状"；这里在落点当时就给出可操作消息。
+ */
+function clickSurfaceDraw(state, snap, point) {
+  const limit = surfacePointLimit(state.mode)
+  const points = Array.isArray(state.points) ? [...state.points] : []
+  if (limit === undefined) return { state, effect: { type: 'none' } }
+  if (points.length >= limit) {
+    // 状态机已进入 confirming 时视口不会再调用；这里防御性忽略，不写坏状态。
+    return { state, effect: { type: 'none' } }
+  }
+  if (points.some((existing) => sameNodeKey(existing, point))) {
+    const message = t('struct.draw.surface-duplicate')
+    return {
+      state: { ...state, cursor: snap, error: message },
+      effect: { type: 'reject', message },
+    }
+  }
+  const next = [...points, point]
+  if (next.length === limit) {
+    return {
+      state: {
+        ...state,
+        points: next,
+        cursor: snap,
+        stage: DRAW_STAGES.confirming,
+        error: null,
+      },
+      effect: { type: 'confirm-surface', points: next },
+    }
+  }
+  return {
+    state: {
+      ...state,
+      points: next,
+      cursor: snap,
+      stage: DRAW_STAGES.awaitingEnd,
+      error: null,
+    },
+    effect: { type: 'add-surface-point', point, points: next },
+  }
+}
+
+/**
+ * 面绘制按 **Enter**：用当前已收的 3（或 4）个点进入参数确认。
+ *
+ * 四角面命令下只点了 3 个点时 Enter = 完成三角面；这是"3 点自动成三角"的
+ * 显式入口。不足 3 点给出可操作提示而不是静默无反应。
+ */
+export function completeSurfaceDraw(state) {
+  if (state === null || typeof state !== 'object') {
+    return { state, effect: { type: 'none' } }
+  }
+  const limit = surfacePointLimit(state.mode)
+  if (limit === undefined) return { state, effect: { type: 'none' } }
+  if (state.stage === DRAW_STAGES.confirming) return { state, effect: { type: 'none' } }
+  const points = Array.isArray(state.points) ? state.points : []
+  if (points.length < 3) {
+    const message = t('struct.draw.surface-need-three')
+    return {
+      state: { ...state, error: message },
+      effect: { type: 'reject', message },
+    }
+  }
+  return {
+    state: { ...state, stage: DRAW_STAGES.confirming, error: null },
+    effect: { type: 'confirm-surface', points: [...points] },
+  }
+}
+
+/**
+ * 面绘制的实时轮廓：已收角点 + 当前光标点（未确认时）。
+ *
+ * 返回**闭合**的多边形点列（视口用 `LineLoop` 画）与当前面积；没有角点时
+ * 返回 `undefined`。面积在光标阶段只是预览（四边形按 Newell 法向 / 2 算），
+ * 与服务端同一算法，读数不会"先看 12 m²、建完变 10 m²"。
+ */
+export function surfaceDrawPreview(state) {
+  if (state === null || typeof state !== 'object') return undefined
+  if (surfacePointLimit(state.mode) === undefined) return undefined
+  const points = Array.isArray(state.points) ? [...state.points] : []
+  if (points.length === 0) return undefined
+  if (state.cursor !== null && state.cursor !== undefined) {
+    const cursor = normalizePoint(state.cursor.point)
+    if (cursor !== undefined && !points.some((point) => sameNodeKey(point, cursor))) {
+      points.push(cursor)
+    }
+  }
+  if (points.length < 2) return undefined
+  return {
+    points,
+    closed: true,
+    area: polygonArea(points),
+    count: points.length,
+  }
+}
+
+/** 三维多边形面积（Newell 法向模长 / 2）；点数 < 3 时为 0。 */
+function polygonArea(points) {
+  if (points.length < 3) return 0
+  const origin = points[0]
+  let nx = 0
+  let ny = 0
+  let nz = 0
+  for (let index = 0; index < points.length; index += 1) {
+    const current = points[index]
+    const next = points[(index + 1) % points.length]
+    const ax = current[0] - origin[0]
+    const ay = current[1] - origin[1]
+    const az = current[2] - origin[2]
+    const bx = next[0] - origin[0]
+    const by = next[1] - origin[1]
+    const bz = next[2] - origin[2]
+    nx += ay * bz - az * by
+    ny += az * bx - ax * bz
+    nz += ax * by - ay * bx
+  }
+  return Math.hypot(nx, ny, nz) / 2
+}
+
 /** 失败（HTTP 拒绝 / 参数非法）：留在绘制态并保留已点的点，只记错误消息。 */
 export function failDraw(state, message) {
   if (state === null || typeof state !== 'object') return state
@@ -578,6 +734,10 @@ export function failDraw(state, message) {
 /** 确认对话框被取消：回到"等终点"（构件 / 连接）或"等点"（其它），不丢起点。 */
 export function dismissDrawDialog(state) {
   if (state === null || typeof state !== 'object') return state
+  if (surfacePointLimit(state.mode) !== undefined) {
+    // 面绘制取消对话框 = 回到"继续点/按 Enter"，已点角点不丢（Esc 才整体取消）。
+    return { ...state, stage: DRAW_STAGES.awaitingEnd, error: null }
+  }
   if (
     (state.mode === DRAW_MODES.member || state.mode === DRAW_MODES.link) &&
     state.start !== null
@@ -607,6 +767,35 @@ export function drawPreview(state) {
  */
 export function drawPrompt(state) {
   if (state === null || typeof state !== 'object' || state.mode === null) return undefined
+  const surfaceLimit = surfacePointLimit(state.mode)
+  if (surfaceLimit !== undefined) {
+    const points = Array.isArray(state.points) ? state.points : []
+    const slot = points.length + 1
+    if (state.stage === DRAW_STAGES.confirming) {
+      return {
+        message: t('struct.draw.prompt.surface-confirm'),
+        hint: t('struct.draw.prompt.surface-confirm-hint'),
+      }
+    }
+    if (points.length === 0) {
+      return {
+        message: t('struct.draw.prompt.surface-start', { count: String(surfaceLimit) }),
+        hint: t(surfaceLimit === 3
+          ? 'struct.draw.prompt.surface-hint-triangle'
+          : 'struct.draw.prompt.surface-hint-quad'),
+      }
+    }
+    return {
+      message: t('struct.draw.prompt.surface-next', {
+        picked: String(points.length),
+        slot: String(Math.min(slot, surfaceLimit)),
+        count: String(surfaceLimit),
+      }),
+      hint: t(surfaceLimit === 4 && points.length === 3
+        ? 'struct.draw.prompt.surface-enter-triangle'
+        : 'struct.draw.prompt.surface-enter-hint'),
+    }
+  }
   if (state.mode === DRAW_MODES.link) {
     // 任务书给的两步文案逐字保留：第一步提示吸附优先级，第二步确认刚度。
     if (state.start === null) {
@@ -666,6 +855,8 @@ export function drawCommandTitle(mode, state) {
     if (mode === DRAW_MODES.member) return t('struct.model.member')
     if (mode === DRAW_MODES.node) return t('struct.model.node')
     if (mode === DRAW_MODES.link) return t('struct.model.link')
+    if (mode === DRAW_MODES.surface3) return t('struct.model.surface-triangle')
+    if (mode === DRAW_MODES.surface4) return t('struct.model.surface-quad')
     return t('struct.model.support')
   }
   // 连接命令按任务要求显示「✓ 连接」（激活态直接点名工具，用户在对话框前
