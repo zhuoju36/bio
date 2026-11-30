@@ -1,11 +1,11 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-26T15:51:29.136Z",
-  "scannedFiles": 266,
+  "generatedAt": "2026-11-30T19:50:42.269Z",
+  "scannedFiles": 516,
   "totals": {
-    "color": 442,
-    "inlineStyle": 228,
-    "globalSelector": 14,
+    "color": 371,
+    "inlineStyle": 215,
+    "globalSelector": 17,
     "styleTag": 2
   },
   "files": {
@@ -32,6 +32,45 @@
         "total": 4,
         "fingerprints": {
           "style.cssText": 4
+        }
+      }
+    },
+    "examples/bio-demo-web/public/bench-curves.html": {
+      "color": {
+        "total": 16,
+        "fingerprints": {
+          "#0b1015": 1,
+          "#26313d": 1,
+          "#4cc2ff": 1,
+          "#6b4a12": 1,
+          "#7d93a7": 1,
+          "#8b929c": 1,
+          "#9fe8ff": 1,
+          "#cfe0ef": 2,
+          "#e8f4ff": 1,
+          "#ff7a6b": 1,
+          "#ffb454": 1,
+          "#ffcf7a": 1,
+          "rgba(0,0,0,0.45)": 1,
+          "rgba(10,15,20,0.86)": 1,
+          "rgba(46,36,21,0.9)": 1
+        }
+      },
+      "globalSelector": {
+        "total": 3,
+        "fingerprints": {
+          "body": 1,
+          "canvas": 1,
+          "html": 1
+        }
+      }
+    },
+    "examples/bio-demo-web/public/bench-curves.js": {
+      "inlineStyle": {
+        "total": 2,
+        "fingerprints": {
+          "style.height": 1,
+          "style.width": 1
         }
       }
     },
@@ -68,12 +107,6 @@
       }
     },
     "examples/bio-demo-web/public/index.html": {
-      "color": {
-        "total": 1,
-        "fingerprints": {
-          "#10151c": 1
-        }
-      },
       "globalSelector": {
         "total": 2,
         "fingerprints": {
@@ -115,41 +148,14 @@
     },
     "packages/bio-plugin-ai/client/styles.js": {
       "color": {
-        "total": 72,
+        "total": 18,
         "fingerprints": {
-          "#0b1118": 1,
-          "#0c1117": 1,
-          "#0e1a24": 1,
-          "#111923": 1,
-          "#12313f": 4,
-          "#131c26": 1,
-          "#141c25": 1,
-          "#18212b": 1,
-          "#1b1710": 1,
-          "#1b2836": 1,
-          "#1c5f83": 1,
-          "#1d4a63": 1,
-          "#26313d": 9,
-          "#2a2418": 1,
-          "#2a6a8c": 2,
-          "#2a8fbf": 1,
-          "#4a3a1c": 1,
-          "#4cc2ff": 4,
-          "#5a4520": 2,
-          "#5dd39e": 4,
-          "#7d8b9a": 10,
-          "#9fd0ea": 1,
-          "#a9b8c6": 4,
-          "#bfe6ff": 2,
-          "#d8e2ec": 3,
-          "#eaf8ff": 1,
-          "#ff6b6b": 2,
-          "#ffb454": 1,
-          "#ffd08f": 1,
-          "#ffd9a0": 5,
-          "rgba(0,0,0,0.35)": 1,
-          "rgba(0,0,0,0.45)": 1,
-          "rgba(255,208,143,0.45)": 1
+          "#26313d": 5,
+          "#4cc2ff": 1,
+          "#5dd39e": 2,
+          "#7d8b9a": 7,
+          "#d8e2ec": 2,
+          "#ff6b6b": 1
         }
       }
     },
@@ -312,24 +318,6 @@
         }
       }
     },
-    "packages/bio-plugin-struct-workbench/client/load-commands.js": {
-      "color": {
-        "total": 5,
-        "fingerprints": {
-          "#17384a": 1,
-          "#1d4a63": 1,
-          "#7d8b9a": 1,
-          "#9fb3c6": 1,
-          "#d8e2ec": 1
-        }
-      },
-      "inlineStyle": {
-        "total": 5,
-        "fingerprints": {
-          "style.cssText": 5
-        }
-      }
-    },
     "packages/bio-plugin-struct-workbench/client/load-editor-dialog.js": {
       "color": {
         "total": 17,
@@ -396,19 +384,12 @@
     },
     "packages/bio-plugin-struct-workbench/client/results.js": {
       "color": {
-        "total": 13,
+        "total": 4,
         "fingerprints": {
-          "#0d1218": 2,
-          "#17212c": 1,
           "#1c2732": 1,
-          "#26313d": 2,
-          "#2a1515": 1,
-          "#2f4a63": 1,
-          "#3a4a5a": 1,
+          "#26313d": 1,
           "#9fb3c6": 1,
-          "#d6e2ee": 1,
-          "#d8e2ec": 1,
-          "#ff6b6b": 1
+          "#d8e2ec": 1
         }
       }
     },
@@ -449,26 +430,6 @@
           "#5ad1ff": 1,
           "#7c8b9a": 1,
           "#9fb3c6": 1
-        }
-      }
-    },
-    "packages/bio-plugin-struct-workbench/client/unlock-dialog.js": {
-      "color": {
-        "total": 8,
-        "fingerprints": {
-          "#111a22": 1,
-          "#17384a": 1,
-          "#1d4a63": 1,
-          "#9fb3c6": 1,
-          "#c7d5e2": 2,
-          "#d8e2ec": 1,
-          "#e8b04b": 1
-        }
-      },
-      "inlineStyle": {
-        "total": 6,
-        "fingerprints": {
-          "style.cssText": 6
         }
       }
     },
@@ -613,16 +574,15 @@
     },
     "packages/bio-plugin-struct/client/viewport.js": {
       "color": {
-        "total": 78,
+        "total": 68,
         "fingerprints": {
           "#0b1015": 2,
           "#0d1218": 1,
           "#16202b": 2,
           "#173244": 1,
-          "#17384a": 1,
           "#1d2a35": 1,
           "#241417": 1,
-          "#26313d": 4,
+          "#26313d": 2,
           "#2f6b8a": 1,
           "#33414e": 5,
           "#35506b": 1,
@@ -633,27 +593,23 @@
           "#6f7d8a": 1,
           "#7a2f35": 2,
           "#7a5a25": 1,
-          "#7d8b9a": 8,
+          "#7d8b9a": 7,
           "#8d9aa7": 1,
-          "#8fb8d8": 1,
           "#9fb0c0": 5,
-          "#bfe6ff": 1,
           "#c08a45": 1,
           "#c8d6e2": 1,
           "#cfe0ee": 2,
           "#cfe9ff": 1,
-          "#d8e2ec": 6,
+          "#d8e2ec": 5,
           "#dcecff": 1,
           "#e6c98f": 1,
           "#ffb4b8": 2,
           "#ffd9a0": 1,
-          "rgb(${math.round(r*255)": 1,
           "rgba(0,0,0,.45)": 1,
           "rgba(0,0,0,.55)": 1,
           "rgba(0,0,0,.75)": 1,
-          "rgba(13,18,24,.82)": 1,
           "rgba(13,18,24,.9)": 1,
-          "rgba(13,18,24,.92)": 3,
+          "rgba(13,18,24,.92)": 2,
           "rgba(13,18,24,.97)": 1,
           "rgba(13,18,24,.98)": 1,
           "rgba(38,29,16,.85)": 1,
@@ -664,13 +620,13 @@
         }
       },
       "inlineStyle": {
-        "total": 104,
+        "total": 100,
         "fingerprints": {
           "style.background": 3,
           "style.border": 1,
           "style.borderColor": 1,
-          "style.cssText": 56,
-          "style.display": 31,
+          "style.cssText": 53,
+          "style.display": 30,
           "style.height": 1,
           "style.left": 4,
           "style.top": 5,
