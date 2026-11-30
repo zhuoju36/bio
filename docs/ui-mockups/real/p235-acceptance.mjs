@@ -5,7 +5,7 @@
  *   node docs/ui-mockups/real/p235-acceptance.mjs
  *
  * 自起演示服务（端口 5291，隔离 /tmp/p235-arch-*，BIO_PROFILE=arch-scheme）：
- *  ① 两个标签「命令 / AI」、默认激活命令、AI 面板整体搬进 AI 标签；
+ *  ① 两个标签「命令 / AI」、默认激活 AI、AI 面板整体搬进 AI 标签；
  *     状态栏在最底部（P264 已移除「法律声明」常驻条，底部不再多一行）；
  *  ② 底栏高度拖动 / 收起 / F2 最大化；每标签高度/宽度写 localStorage 并刷新恢复；
  *  ③ Ctrl+1/Ctrl+2/Ctrl+~，视口普通字符自动切命令并写入；输入框/对话框不抢；
@@ -303,7 +303,7 @@ try {
   )
   expect(tabLabels.length === 2, '底部只有两个共享标签', JSON.stringify(tabLabels))
   expect(tabLabels[0].includes('命令') && tabLabels[1].includes('AI'), '标签依次为命令 / AI', JSON.stringify(tabLabels))
-  expect((await tabButton('command').getAttribute('aria-selected')) === 'true', '默认激活命令标签')
+  expect((await tabButton('ai').getAttribute('aria-selected')) === 'true', '默认激活 AI 标签')
   expect((await page.locator('.bio-ai-assistant.is-dock').count()) === 1, 'AI 面板整体在 dock 的 AI 标签里')
   expect((await page.locator('[data-role="dock-panel"][data-dock-tab="command"]').count()) === 1, '命令标签有自己的内容区')
 
