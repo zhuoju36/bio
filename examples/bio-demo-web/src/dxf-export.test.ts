@@ -407,7 +407,10 @@ test('空模型 / 无几何可导出 → 422 dxf-nothing-to-export + 跳过原�
     supports: [],
     isolatedNodes: [],
   }
-  const response = await request(ALL, { doc: empty })
+  const response = await request(ALL, {
+    doc: empty,
+    writer: { ok: true, modulePath: '<stub>', write: () => new Uint8Array() },
+  })
   assert.equal(response.status, 422)
   assert.equal(response.body.ok, false)
   if (!response.body.ok) {
