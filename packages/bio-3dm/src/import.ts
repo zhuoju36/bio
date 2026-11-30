@@ -764,14 +764,14 @@ function importGeometry(
 
 /* ─────────────────── 块定义 / 块实例（P251/B3） ───────────────────
  *
- * 3dm 的 InstanceDefinition / InstanceReference 与 bio 的
+ * 3dm 的 InstanceDefinition / InstanceReference 与 BiO 的
  * block-definition / block-instance 是同构的：定义里存局部几何，实例引用定义
  * 名 + 4×4 变换。映射规则：
  *
- *  - 3dm InstanceDefinition → bio block-definition，局部几何逐个导入；定义内
- *    的嵌套 InstanceReference → bio 定义内部的 block-instance（局部 id）；
- *  - 3dm 顶层 InstanceReference → bio block-instance；
- *  - bio 变换只表达“平移 + 绕世界 Z 旋转 + 三轴缩放”，3dm 矩阵若是剪切/绕
+ *  - 3dm InstanceDefinition → BiO block-definition，局部几何逐个导入；定义内
+ *    的嵌套 InstanceReference → BiO 定义内部的 block-instance（局部 id）；
+ *  - 3dm 顶层 InstanceReference → BiO block-instance；
+ *  - BiO 变换只表达“平移 + 绕世界 Z 旋转 + 三轴缩放”，3dm 矩阵若是剪切/绕
  *    任意轴旋转/镜像，**明确告警并跳过该实例**，不伪造近似变换；
  *  - 没有可导入几何、或引用了未成功导入定义的块定义整体跳过，并告警引用它的
  *    实例——不留下悬空 definitionId。
@@ -810,7 +810,7 @@ function normalizeAngle(value: number): number {
   return angle
 }
 
-/** 块名清洗：1–64 字符、无控制字符、文档内不区分大小写唯一（与 bio 校验同口径）。 */
+/** 块名清洗：1–64 字符、无控制字符、文档内不区分大小写唯一（与 BiO 校验同口径）。 */
 function sanitizeBlockName(
   rawName: string,
   index: number,
@@ -841,10 +841,10 @@ function sanitizeBlockName(
 }
 
 /**
- * 3dm 4×4 矩阵 → bio 的 `{insert, rotation?, scale?}`；不是相似变换时返回
+ * 3dm 4×4 矩阵 → BiO 的 `{insert, rotation?, scale?}`；不是相似变换时返回
  * undefined（调用方负责写 warning）。
  *
- * bio 的可表达矩阵（行优先）：
+ * BiO 的可表达矩阵（行优先）：
  * ```
  * sx·cosθ  -sy·sinθ  0  tx
  * sx·sinθ   sy·cosθ  0  ty
@@ -934,7 +934,7 @@ function childImportContext(parent: ImportContext): ImportContext {
 }
 
 /**
- * 3dm InstanceReference → bio block-instance（局部或顶层，取决于 context）。
+ * 3dm InstanceReference → BiO block-instance（局部或顶层，取决于 context）。
  *
  * `definitionIdByGuid` 必须已包含目标定义；目标不存在/变换不可表达时告警跳过。
  */
@@ -957,7 +957,7 @@ function importInstanceReference(
   if (transform === undefined) {
     context.warnings.push(
       `${description} 的变换不是“平移 + 绕 Z 旋转 + 三轴缩放”（可能是剪切/绕任意轴旋转/镜像），` +
-        'bio 文档无法精确表达，已跳过该实例',
+        'BiO 文档无法精确表达，已跳过该实例',
     )
     return
   }
@@ -1020,7 +1020,7 @@ function readDefinitionRecords(file: File3dm, warnings: string[]): ImportedDefin
 }
 
 /**
- * 把读到的实例定义转换成 bio 块定义。
+ * 把读到的实例定义转换成 BiO 块定义。
  *
  * 不做“边导入边引用”：顶层实例只能引用最终成功的定义。失败定义先标记为
  * failed，再迭代标记“引用了失败定义”的定义（嵌套传递），保证文档里没有
@@ -1249,7 +1249,7 @@ export function import3dm(bytes: Uint8Array): Import3dmResult {
     layers: importedLayers.layers,
     currentLayerId: importedLayers.defaultLayerId,
     counters: context.counters,
-    // 定义先于模型空间对象：与 bio 文档“定义只是库、实例才在模型空间”一致。
+    // 定义先于模型空间对象：与 BiO 文档“定义只是库、实例才在模型空间”一致。
     objects: [...blocks.definitions, ...context.objects],
   }
   const issues = validateArchDocument(document)

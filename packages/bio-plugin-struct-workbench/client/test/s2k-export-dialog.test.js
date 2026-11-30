@@ -70,7 +70,7 @@ test('s2kExportSummaryOf：用 stats / skipped 给出提示数字，畸形字段
 /* ───────────────────────────── DOM ───────────────────────────── */
 
 const DEFAULT_TEXT = [
-  'File 门式刚架.s2k was saved on export by bio (P7.18 s2k export)',
+  'File 门式刚架.s2k was saved on export by BiO (P7.18 s2k export)',
   '',
   'TABLE:  "PROGRAM CONTROL"',
   '   ProgramName=SAP2000   Version=23.0.0   CurrUnits="N, m, C"',

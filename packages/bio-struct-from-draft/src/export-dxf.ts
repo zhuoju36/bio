@@ -40,7 +40,7 @@
  *  - 每个图层的 Z 另外收集到 `layerInfo[].elevationM`（米）随报告返回，
  *    同一图层多个 Z 时为 `null`。
  *
- * 用户若把文件重新导入 bio（P6.1），Z 仍由**图层规则的 `z`** 给出——导入层
+ * 用户若把文件重新导入 BiO（P6.1），Z 仍由**图层规则的 `z`** 给出——导入层
  * 暂不消费 `points3d`；但对任何支持三维的 CAD，`points3d` 里的标高是真的。
  * 这条边界写进 ADR-0037，而不是靠"看起来有 Z"糊过去。
  *
@@ -996,7 +996,7 @@ export function documentToDraftJson(
   state.notes.push(
     '图元同时写二维 points 与（draft-rs 产物支持时）三维 points3d：框架 / 连接 / 体块棱' +
       '保留真实 Z；面写闭合多段线，角点同 Z 时用 OCS elevation。' +
-      '重新导入 bio（P6.1）时 Z 仍按图层规则的 z 给出，导入层暂不消费 points3d。',
+      '重新导入 BiO（P6.1）时 Z 仍按图层规则的 z 给出，导入层暂不消费 points3d。',
   )
   if (normalized.units === 'mm') {
     state.notes.push('坐标与标高单位为毫米：源模型（米）按 ×1000 换算，并按 precision 取整。')

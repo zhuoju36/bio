@@ -29,7 +29,7 @@ host.ctx.emit('element.changed', {
 })
 
 const hello = pluginContext(host.ctx).hello!
-console.log('插件服务：', hello.greet('bio'))
+console.log('插件服务：', hello.greet('BiO'))
 console.log('收到事件数：', hello.received.length)
 console.log('事件载荷：', hello.received[0])
 

@@ -92,7 +92,7 @@ test('领域段选择：结构 profile / 结构能力 → 原 STRUCT_DOMAIN_PROM
   assert.ok(booleanTable.includes(STRUCT_DOMAIN_PROMPT))
 
   // 结构领域段正文保持原文：不是“重新写了一遍相似的句子”。
-  assert.match(both, /你是 bio 的结构建模与分析助手/)
+  assert.match(both, /你是 BiO 的结构建模与分析助手/)
   assert.match(both, /节点 joint/)
   assert.match(both, /计算 ≠ 验算/)
 })
