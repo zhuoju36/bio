@@ -2289,18 +2289,23 @@ export const GRAVITY_VECTOR = [0, 0, -1] as const
  *  - 线荷载：`local-x` / `local-y` / `local-z` 分别映射到单元荷载的分量 0/1/2；
  *    `global-*` 显式拒绝（派生层拿不到适配层的单元局部轴，折算不了）。
  *    `gravity` 按**共享的局部轴实现**（`frameAxes`，与内核 `frame3d::transform`
- *    同式）投影到横向 `qy/qz`；杆轴方向有分量时（竖杆、斜杆）显式失败
- *    `line-load-gravity-axial-unsupported`——`frame3d` 没有轴向分布荷载入口，
- *    静默丢掉轴向分量会得到偏小的结果。注意 `frame3d` 适配层只声明支持分量
- *    `[local-y, local-z]`，`local-x` 会在 IR 校验时被拒绝；
+ *    同式）**完整分解**为 `qx/qy/qz`：横向 `qy/qz` 写进 `ElementLoad`；杆轴方向
+ *    的分量（竖杆、斜杆）折算成**等效端节点力**（一致节点荷载；均布时两端各
+ *    `qx·L/2`），写进 IR `forces` 并在 `LoadCase.equivalentLoads` 逐段记录
+ *    `kind: 'line-axial'`。这是**静力等效**：节点平衡 / 总荷载一致，但杆件
+ *    轴向内力分布是近似值（派生 `warnings` 以 `line-load-gravity-axial-equivalent`
+ *    说明）。水平杆 `qx = 0`，IR 与 P283 逐位一致。注意 `frame3d` 适配层只声明
+ *    支持分量 `[local-y, local-z]`，显式 `local-x` 仍会被拒绝（不自动等效）；
  *  - 面荷载（作用于板/墙 → `shell4`）：**七个方向全部接通**，单位一律 N/m²：
  *    - `local-x` / `local-y` → 面内牵引（膜荷载，分量 0/1），沿壳局部 `e1` / `e2`；
  *    - `local-z` → 法向压力（分量 2），`q = p`；
  *    - `global-Z` → 只取法向分量 `q = p_z·n_z`（竖向荷载的历史语义；竖墙投影为零
  *      时显式失败）；
- *    - `gravity` → 只取法向分量 `q = p·(GRAVITY_VECTOR·e3)` = `−p·n_z`：水平板
- *      `q > 0` 产生**向下**法向压力；竖墙 `|n_z| < 1e-6` 时按既有
- *      `surface-load-projection-degenerate` 显式失败（不把墙面的投影静默当 0）；
+ *    - `gravity` → 按壳局部系**完整三维投影**：`q1 = p·e1`、`q2 = p·e2`、
+ *      `q3 = p·e3`（即 `q3 = −p·n_z`）。水平板 `q1 = q2 = 0`、`q > 0` 产生**向下**
+ *      法向压力；**竖墙的重力全部落在墙面内**→ `q1/q2` 面内牵引，不再因
+ *      `q3 ≈ 0` 失败；斜板三个分量都可能非零。plate / membrane 的能力边界不变
+ *      （见下），投影出它们不能承受的分量时仍显式失败；
  *    - `global-X` / `global-Y` → 按壳局部系**完整投影**：`q1 = p·e1`、
  *      `q2 = p·e2`、`q3 = p·e3`。面内分量进膜荷载、法向分量进压力——只取面内会
  *      让"垂直于墙面的全局荷载"投影成 (0,0) 后静默消失。
@@ -2419,8 +2424,10 @@ export interface NodalLoadComponents {
  *
  * 方向允许 `local-y` / `local-z` 与 `gravity`；`global-*` 与 `local-x` 由派生层
  * 显式拒绝（`global-*` 拿不到适配层的单元局部轴；`local-x` 是轴向分布，frame3d
- * 没有该入口）。`gravity` 同样要求杆轴与重力垂直（水平杆）：竖杆 / 斜杆的轴向
- * 分量显式失败 `line-load-gravity-axial-unsupported`，不静默丢弃。
+ * 没有该入口，且用户显式要"分布"时不自动等效）。`gravity` 对**任意方向**的杆件
+ * 都可写：派生把世界重力完整分解 `qx/qy/qz`，横向进 `ElementLoad`，竖杆 / 斜杆
+ * 的轴向分量折算成**等效端节点力**并写进 IR `equivalentLoads`（静力等效，杆件
+ * 轴向内力分布是近似值）。水平杆 `qx = 0`，与旧行为逐位一致。
  */
 export interface LineLoad {
   readonly kind: 'line'
@@ -2452,9 +2459,10 @@ export interface SurfaceLoad {
   readonly member: number
   readonly direction: LoadDirection
   /**
-   * 面荷载集度（N/m²）。`direction: 'gravity'` 时 `q > 0` 向下（按壳法向投影：
-   * 水平板产生向下压力，竖墙投影为零时派生显式失败）；其余方向沿 `direction`
-   * 正向为正。
+   * 面荷载集度（N/m²）。`direction: 'gravity'` 时 `q > 0` 向下，由派生按壳局部系
+   * **完整三维投影** `q1/q2/q3`：水平板产生向下法向压力；竖墙的重力落在墙面内，
+   * 成为面内牵引（q1/q2），不再因法向分量为 0 失败；斜板三个分量都可能非零。
+   * 其余方向沿 `direction` 正向为正。
    */
   readonly q: number
 }

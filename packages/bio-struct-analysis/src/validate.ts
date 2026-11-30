@@ -717,6 +717,7 @@ export function validateAnalysisModel(
     // 该工况自己的求解能力类型（不是模型级类型）：温度 / 时程序列 / 非线性 /
     // P-Δ 的"是否适用"都由它决定，不能拿别的工况的类型来判。
     const declaredType = declaredAnalysisTypeOf(loadCase)
+    checkEquivalentLoads(loadCase, elementIds, nodeIds, dofs, add)
     checkTemperatureLoads(loadCase, declaredType, elementIds, elementById, add)
     checkInitialStrainLoads(loadCase, declaredType, elementIds, elementById, add)
     checkPrescribedDisplacements(model, loadCase, declaredType, nodeIds, dofs, add)
@@ -3045,6 +3046,213 @@ function checkGravityElements(
       loadCase.name,
       'warning',
     )
+  }
+}
+
+/**
+ * **等效端节点力**（`LoadCase.equivalentLoads`）的自洽性检查。
+ *
+ * 这个字段不参与求解（求解只读 `forces`），但它是 IR 里唯一说明"这两条结点力
+ * 不是用户写的，而是一条轴向分布荷载的等效"的地方。若它和 `forces` 对不上，
+ * 读 IR 的人会得到一份**声称**的等效与**实际**施加的荷载不一致的结果：
+ *
+ *  - 条目必须是对象、`kind` 只认 `line-axial`（当前唯一形式）；
+ *  - `element` 必须存在、`length > 0`、`qx1/qx2` 有限且不全为 0；
+ *  - `nodeForces` 的每个 `(node, dof, value)` 必须**逐位存在于** `forces`——
+ *    否则这条记录在描述没有施加的力；
+ *  - 端力向量之和的模必须等于总轴力 `|(qx1+qx2)/2·L|`：静力等效的第一条
+ *    恒等式，写错单位 / 漏乘长度会在这里暴露。
+ *
+ * 与其它检查一样**不抛异常**：IR 可能来自外部 JSON，错误的字段形状不能让
+ * 校验器本身炸掉。
+ */
+function checkEquivalentLoads(
+  loadCase: AnalysisCase,
+  elementIds: ReadonlySet<number>,
+  nodeIds: ReadonlySet<number>,
+  dofs: number,
+  add: AddIssue,
+): void {
+  const raw: unknown = loadCase.equivalentLoads
+  if (raw === undefined) return
+  const label = `工况 ${loadCase.name}`
+  if (!Array.isArray(raw)) {
+    add(
+      'equivalent-loads-invalid',
+      `${label} 的 equivalentLoads=${describeValue(raw)} 非法：必须是数组（每条一个等效端力记录）。`,
+      loadCase.name,
+    )
+    return
+  }
+  const forces = loadCase.forces ?? []
+  for (const [index, entry] of raw.entries()) {
+    const entryLabel = `${label} 的 equivalentLoads[${index}]`
+    if (!isRecordValue(entry)) {
+      add(
+        'equivalent-load-entry-invalid',
+        `${entryLabel} 不是对象（实际 ${describeValue(entry)}）；已跳过该条记录。`,
+        loadCase.name,
+      )
+      continue
+    }
+    if (entry['kind'] !== 'line-axial') {
+      add(
+        'equivalent-load-kind-invalid',
+        `${entryLabel} 的 kind=${describeValue(entry['kind'])} 不被识别；` +
+          '当前只有 line-axial（轴向分布力的等效端节点力）。',
+        loadCase.name,
+      )
+      continue
+    }
+    const member = entry['member']
+    if (typeof member !== 'number' || !Number.isInteger(member) || member <= 0) {
+      add(
+        'equivalent-load-member-invalid',
+        `${entryLabel} 的 member=${describeValue(member)} 非法：必须是正整数的文档构件 id（溯源用）。`,
+        loadCase.name,
+      )
+    }
+    const element = entry['element']
+    if (typeof element !== 'number' || !Number.isInteger(element) || !elementIds.has(element)) {
+      add(
+        'equivalent-load-element-missing',
+        `${entryLabel} 的 element=${describeValue(element)} 不是模型里真实存在的单元 id；` +
+          '等效记录必须指向被折算的单元，否则无法回溯。',
+        loadCase.name,
+      )
+      continue
+    }
+    const length = entry['length']
+    if (typeof length !== 'number' || !Number.isFinite(length) || length <= 0) {
+      add(
+        'equivalent-load-length-invalid',
+        `${entryLabel} 的 length=${describeValue(length)} 非法：必须是正的有限长度（m）。`,
+        loadCase.name,
+      )
+      continue
+    }
+    const qx1 = entry['qx1']
+    if (typeof qx1 !== 'number' || !Number.isFinite(qx1)) {
+      add(
+        'equivalent-load-intensity-invalid',
+        `${entryLabel} 的 qx1=${describeValue(qx1)} 非法：必须是有限数值（N/m）。`,
+        loadCase.name,
+      )
+      continue
+    }
+    const rawQx2: unknown = entry['qx2']
+    let qx2 = qx1
+    if (rawQx2 !== undefined) {
+      if (typeof rawQx2 !== 'number' || !Number.isFinite(rawQx2)) {
+        add(
+          'equivalent-load-intensity-invalid',
+          `${entryLabel} 的 qx2=${describeValue(rawQx2)} 非法：必须是有限数值（N/m），或省略表示均布。`,
+          loadCase.name,
+        )
+        continue
+      }
+      qx2 = rawQx2
+    }
+    if (qx1 === 0 && qx2 === 0) {
+      add(
+        'equivalent-load-empty',
+        `${entryLabel} 的 qx1 与 qx2 全为 0：这不产生任何等效荷载，却会留下一条"折算过"的记录。` +
+          '请删除它，或给出非零轴向集度。',
+        loadCase.name,
+      )
+      continue
+    }
+    const nodeForces: unknown = entry['nodeForces']
+    if (!Array.isArray(nodeForces) || nodeForces.length === 0) {
+      add(
+        'equivalent-load-forces-invalid',
+        `${entryLabel} 的 nodeForces=${describeValue(nodeForces)} 非法：必须是非空的 LoadEntry 数组。`,
+        loadCase.name,
+      )
+      continue
+    }
+    const sums = new Map<number, number>()
+    let inconsistent = false
+    for (const [forceIndex, rawForce] of nodeForces.entries()) {
+      const forceLabel = `${entryLabel} 的 nodeForces[${forceIndex}]`
+      if (!isRecordValue(rawForce)) {
+        add(
+          'equivalent-load-force-invalid',
+          `${forceLabel} 不是对象（实际 ${describeValue(rawForce)}）；已跳过该条记录。`,
+          loadCase.name,
+        )
+        inconsistent = true
+        break
+      }
+      const node = rawForce['node']
+      const dof = rawForce['dof']
+      const value = rawForce['value']
+      if (typeof node !== 'number' || !Number.isInteger(node) || !nodeIds.has(node)) {
+        add(
+          'equivalent-load-force-node-missing',
+          `${forceLabel} 的 node=${describeValue(node)} 不是模型里真实存在的结点 id。`,
+          loadCase.name,
+        )
+        inconsistent = true
+        break
+      }
+      if (typeof dof !== 'number' || !Number.isInteger(dof) || dof < 0) {
+        add(
+          'equivalent-load-force-dof-invalid',
+          `${forceLabel} 的 dof=${describeValue(dof)} 非法：必须是非负整数自由度下标。`,
+          loadCase.name,
+        )
+        inconsistent = true
+        break
+      }
+      if (value === null || typeof value !== 'number' || !Number.isFinite(value)) {
+        add(
+          'equivalent-load-force-value-invalid',
+          `${forceLabel} 的 value=${describeValue(value)} 非法：必须是有限数值（N）。`,
+          loadCase.name,
+        )
+        inconsistent = true
+        break
+      }
+      if (dofs > 0 && dof >= dofs) {
+        add(
+          'equivalent-load-force-dof-out-of-range',
+          `${forceLabel} 的自由度 ${dof} 超出模型自由度 ${dofs}：这条等效力没有对应的求解自由度。`,
+          loadCase.name,
+        )
+        inconsistent = true
+        break
+      }
+      const found = forces.some(
+        (force) => force.node === node && force.dof === dof && force.value === value,
+      )
+      if (!found) {
+        add(
+          'equivalent-load-force-missing',
+          `${forceLabel}（node=${node}, dof=${dof}, value=${value}）在 LoadCase.forces 里不存在：` +
+            'equivalentLoads 声称施加了这份等效端力，但求解器不会看到它。' +
+            '两份数据必须逐位一致（派生会自动生成；手写 IR 请同时补进 forces）。',
+          loadCase.name,
+        )
+        inconsistent = true
+        break
+      }
+      sums.set(dof, (sums.get(dof) ?? 0) + value)
+    }
+    if (inconsistent) continue
+    let sumSquares = 0
+    for (const value of sums.values()) sumSquares += value * value
+    const magnitude = Math.sqrt(sumSquares)
+    const expected = Math.abs(((qx1 + qx2) / 2) * length)
+    if (Math.abs(magnitude - expected) > 1e-9 * Math.max(1, expected)) {
+      add(
+        'equivalent-load-force-inconsistent',
+        `${entryLabel} 的等效端力向量模 ${magnitude} N 与总轴力 |(qx1+qx2)/2·L| = ` +
+          `${expected} N 不符：这条记录声称的等效与写进 forces 的力不是同一份荷载。` +
+          '请检查 qx1/qx2、length 与 nodeForces 的符号 / 单位。',
+        loadCase.name,
+      )
+    }
   }
 }
 
