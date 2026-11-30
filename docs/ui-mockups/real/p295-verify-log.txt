@@ -1,0 +1,61 @@
+PASS 演示服务就绪（自动空闲端口）：port=36279
+PASS profile = arch-scheme
+PASS 能力 cad3d = true
+PASS API 造 3 条小文档直线：["cv-1","cv-2","cv-3"]
+CONSOLE Failed to load resource: the server responded with a status of 503 (Service Unavailable)
+PASS 页面读到 3 条小文档直线：true
+PASS 小文档（3 条）仍走逐对象路径：{"batched":false,"chunks":0,"segmentCount":0,"pointCount":0,"pickProxies":0,"segmentObjects":0,"pointObjects":0,"curveCount":0,"curveObjects":0,"planReused":false,"fullRebuildCount":5,"selectionRefreshCount":1,"lastSelectionUpdates":0}
+PASS 逐对象路径不误报合批曲线
+PASS 脚本事务创建 1000 条曲线 → 200：200
+PASS 脚本返回 1000 个新 id：1000
+PASS 1000 条曲线只产生一条 history（+1）：3 → 4
+合批快照：curveCount=1003 chunks=4 segmentObjects=4 pointObjects=0 proxies=60
+PASS 合批曲线数 = 1003：1003
+PASS 分块数 1–8：4
+PASS 每块一个 LineSegments（segmentObjects = chunks）：{"segmentObjects":4,"chunks":4}
+PASS 尚无点合批：0
+PASS 拾取代理已建立：60
+PASS WebGL 真机渲染发生了 draw call：16
+PASS 1003 条曲线的单帧 draw call ≤ 40（合批后）：16
+截图 p295-01-batched-curves.png
+PASS 选中不触发整层重建（fullRebuildCount 不变）：6 → 6
+PASS 选中走快路径（selectionRefreshCount 增长）：4 → 5
+PASS 只重写 1 条曲线的顶点色：1
+PASS 多选只重写 2 条曲线的颜色：2
+PASS 多选状态 = 2：["cv-1","cv-2"]
+PASS 框选调用成功："window"
+PASS 框选命中曲线：1003
+PASS 选中后 Gumball 可见且有中心：{"x":784,"y":429.50000000000006}
+PASS Gumball 三轴落点存在：{"x":{"x":844.5705423700525,"y":459.67388694895817},"y":{"x":837.0626049535257,"y":403.0662752810922},"z":{"x":784,"y":356.19815695578416}}
+PASS 曲线端点可投影到页面坐标：{"x":573.6437685308624,"y":429.3323339392649}
+PASS 点选命中曲线 id：{"id":"cv-5","kind":"polyline","distance":1604.6349496042042}
+PASS 端点捕捉仍可用（snapProbe 有候选）："endpoint"
+PASS 捕捉候选含端点：["endpoint","endpoint","midpoint","endpoint"]
+PASS API 锁定图层 → 200：200
+PASS 锁定不重建几何（planReused=true）：true
+PASS 锁定只走一次覆盖层重建（不是每次选择）：6 → 7
+PASS 锁定对象可点中但返回 locked:true：{"id":"cv-5","kind":"polyline","distance":1604.6349496042042,"locked":true}
+PASS API 解锁图层 → 200：200
+PASS 解锁同样复用几何（planReused=true）
+PASS 隐藏后可见曲线数减少：1002
+PASS 隐藏集合可见：["cv-2"]
+PASS 显示全部恢复曲线：1003
+PASS 撤销隐藏 → ok："ok"
+PASS 撤销后可见曲线恢复：1003
+PASS 撤销后文档对象数仍为 1003：1003
+PASS 脚本创建 300 个文档点 → 200：200
+PASS 点合批点数 = 300：300
+PASS 文档点合并为 ≤4 个 Points：2
+PASS 文档点可投影：{"x":570.9214491245839,"y":412.6078594568405}
+PASS 点合批后仍按点优先级命中（反查 id 属于文档点）：{"id":"pt-2","kind":"point","distance":1586.4490113766901}
+PASS 相机变化不触发覆盖层重建：13 → 13
+PASS 相机变化分块数不变：6 → 6
+截图 p295-02-top-view.png
+PASS 标准视图下拾取仍命中曲线："point"
+PASS 0 几何会话订阅者异常（更新不中断后续绘制）
+PASS 0 pageerror
+PASS 0 非预期 console error
+PASS 0 原生 dialog
+截图 p295-03-selection.png
+
+P295 真机验收：PASS 54 / SKIP 0 / FAIL 0（共 54）

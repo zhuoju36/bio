@@ -1,6 +1,6 @@
 DXF 内核：/home/zhuoju36/software-automation/draft-rs/pkg/draft_io.js
-演示服务 PID=520039（端口 5296，数据 /tmp/p294-arch-data）
-SERVER[5296] BiO 最小 UI 已启动: http://127.0.0.1:5296
+演示服务 PID=592637（端口 5705，数据 /tmp/p294-arch-data）
+SERVER[5705] BiO 最小 UI 已启动: http://127.0.0.1:5705
 PASS 演示服务就绪
 PASS profile = arch-scheme
 PASS 能力 cad3d = true
@@ -26,7 +26,7 @@ PASS 一次 undo 回到 5 个对象
 PASS 坏 DXF 解析失败 422：422
 PASS 坏 DXF 错误码 geo-dxf-parse-failed：geo-dxf-parse-failed
 PASS 坏 DXF 零写入（仍 5 个对象）
-SERVER[5397] BiO 最小 UI 已启动: http://127.0.0.1:5397
+SERVER[5806] BiO 最小 UI 已启动: http://127.0.0.1:5806
 PASS 无 DXF 内核的服务也启动
 PASS 无 wasm 导出 503：503
 PASS 无 wasm 错误码 dxf-module-missing：dxf-module-missing
