@@ -38,6 +38,8 @@ Boost 头文件（BSL-1.0）与 Emscripten runtime（MIT/UIUC）。libfive 源�
   rhino3dm                 8.35.0         MIT            https://github.com/mcneel/rhino3dm
   opencascade.js           1.1.1          LGPL-2.1-only  https://github.com/donalffons/opencascade.js
   （含 OpenCascade Technology OCCT V7_4_0p1，LGPL-2.1 + 上游附例外条款）
+  OpenCASCADE Technology   7.9.1          LGPL-2.1 + 例外 https://github.com/Open-Cascade-SAS/OCCT
+  （原生 sidecar 动态链接；仓库不提交其源码/二进制，发布包随附许可全文）
 
   用法与位置：
 
@@ -50,15 +52,20 @@ Boost 头文件（BSL-1.0）与 Emscripten runtime（MIT/UIUC）。libfive 源�
                                     libfive/Eigen 为 MPL-2.0，源码与补丁随包（§8）
   rhino3dm                          bio-3dm：3dm 读写（wasm）
   opencascade.js                    examples/bio-demo-web：OCCT wasm 实体内核
+  OpenCASCADE Technology (OCCT)     native/occt-sidecar：原生 sidecar 动态链接；
+                                    发布包随附 LGPL 全文与源码获取方式（K4）
 
 > cordis 尚处 4.0.0-rc 阶段，上游明示 API 可能变动。
 > 本平台以适配层隔离该风险，详见 docs/adr/0002-cordis-adapter-layer.md。
 
 > **LGPL 提醒**：opencascade.js / OCCT 是 LGPL-2.1（附 OCCT 例外条款），
 > 不是本仓库的 MIT/Apache-2.0。本仓库不分发其二进制；一旦分发含它的产物
-> （例如打包 examples/bio-demo-web），必须随附 LGPL 全文、保持 wasm 可替换并
-> 指明源码获取方式——见 THIRD_PARTY_LICENSES.md §4。这一条与双许可无关，
-> 不会因为本项目选了 Apache-2.0 而消失。
+> （例如打包 examples/bio-demo-web，或附 Release 的原生 sidecar 归档），必须
+> 随附 LGPL 全文、保持库可替换并指明源码获取方式——见
+> THIRD_PARTY_LICENSES.md §4。原生 sidecar 的发布包（K4）由
+> native/occt-sidecar/scripts/package-sidecar.mjs 生成，自动随附
+> licenses/OCCT-LGPL-2.1.txt、OCCT-LGPL-EXCEPTION.txt 与 SOURCE-OFFER.txt。
+> 这一条与双许可无关，不会因为本项目选了 Apache-2.0 而消失。
 
 **审计确认未使用**（旧清单误列，已移除；详见 THIRD_PARTY_LICENSES.md §2）：
 web-ifc、ifcopenshell、@thatopen/components、@thatopen/fragments、

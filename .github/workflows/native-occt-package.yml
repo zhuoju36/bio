@@ -1,0 +1,83 @@
+# bio-occt-sidecar 发布打包（K4，可选）
+#
+# **手动触发**：打包会从 GitHub codeload 下载 OCCT 源码（约 47 MB）并编译
+# 约 10 分钟。没有 push / pull_request 触发器——网络与重 CPU 行为必须显式
+# 发起，不能让每次提交都跑一遍。
+#
+# 这个 workflow 只是把本机验证过的同一条命令搬进 CI：
+#   node native/occt-sidecar/scripts/package-sidecar.mjs
+# 产物是「可校验的归档」，不是 npm 包；npm 客户端包只发布 dist + 许可文本。
+# 详见 docs/native-occt-packaging.md。
+#
+# 注意：本任务（feat-native-packaging）不执行该 workflow，也不创建 Release；
+# 是否启用、用什么 runner、要不要接签名，由维护者决定。
+
+name: native-occt-package
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: sidecar 版本（进入产物名与 MANIFEST.json）
+        required: false
+        default: 0.0.0-ci
+        type: string
+      occt_version:
+        description: OCCT 版本（缺省由脚本从安装头读取）
+        required: false
+        default: 7.9.1
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: package linux-x64
+    # 与真机验证的 glibc 基线保持一致（Ubuntu 22.04 / glibc 2.35）。
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+
+      - name: 工具链
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake curl ca-certificates
+
+      - name: Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: 构建 + 打包（OCCT 最小构建 + sidecar + tar.gz/zip）
+        run: |
+          node native/occt-sidecar/scripts/package-sidecar.mjs \
+            --version "${{ inputs.version }}" \
+            --occt-version "${{ inputs.occt_version }}" \
+            --target linux-x64 \
+            --out dist/native \
+            --jobs "$(nproc)"
+
+      - name: 产物摘要
+        run: |
+          echo '--- SHA256SUMS ---'
+          cat dist/native/SHA256SUMS
+          echo '--- 归档 ---'
+          ls -lh dist/native
+
+      # 只上传归档与校验和；暂存目录（未压缩）不单独上传，避免一份内容传两遍。
+      - name: 上传发布归档
+        uses: actions/upload-artifact@v4
+        with:
+          name: bio-occt-sidecar-linux-x64
+          path: |
+            dist/native/bio-occt-sidecar-*.tar.gz
+            dist/native/bio-occt-sidecar-*.tar.gz.sha256
+            dist/native/bio-occt-sidecar-*.zip
+            dist/native/bio-occt-sidecar-*.zip.sha256
+            dist/native/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14

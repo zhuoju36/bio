@@ -85,6 +85,15 @@ Docker（构建阶段会下载 OCCT 源码，需要网络）：
 docker build -f native/occt-sidecar/Dockerfile -t bio-occt-sidecar .
 ```
 
+发布打包（K4：清单/校验和/tar.gz/zip，一条命令复用或重建上面两步）：
+
+```bash
+node native/occt-sidecar/scripts/package-sidecar.mjs --version 0.1.0
+```
+
+产物布局、`MANIFEST.json`、运行时发现顺序与 npm 发布边界见
+[native-occt-packaging.md](native-occt-packaging.md)。
+
 ---
 
 ## 3. 线协议（NDJSON，protocolVersion = 1）
@@ -291,6 +300,11 @@ BIO_OCCT_NATIVE_BIN=/tmp/bio-occt-sidecar/bin/bio-occt-sidecar \
 | 传输/生命周期 | 启动、握手、session、超时杀进程、崩溃重启、协议错误、关闭 | 13 |
 | 真机（有 binary 才跑） | handshake、box、sphere、fillet、控制网读写、未修剪面、崩溃重启、幂等 dispose | 8 |
 | K1 工厂/运行时 | 默认探测、auto 回退、native 不静默回退 | 20 |
+| K4 打包/发现（纯函数） | 清单/校验和/体积/兼容性 + 候选发现/版本闸门 | 57 |
+
+K4 的打包与运行时发现测试（`packaging.test.ts` 31 条 + `discovery.test.ts`
+26 条）不需要 native binary，也不写文件；见
+[native-occt-packaging.md](native-occt-packaging.md) §8。
 
 K3 另加 **21 条适配替身测试**（`kernel.test.ts`：能力推导、status、控制网、
 未修剪面、body 能力闸门/参数/LOD/IO/dispose、错误映射、关闭幂等）与
@@ -303,7 +317,7 @@ K3 另加 **21 条适配替身测试**（`kernel.test.ts`：能力推导、statu
 
 ---
 
-## 8. K3 已做 / K4 待办
+## 8. K3 已做 / 后续待办
 
 K3 已完成（见 [native-occt-k3.md](native-occt-k3.md)）：
 
@@ -316,7 +330,9 @@ K3 已完成（见 [native-occt-k3.md](native-occt-k3.md)）：
   `sidecar-unsupported-format`；
 - `nativeKernelCapabilities()` 按实际绑定传值，默认 false。
 
-K4 仍需（**当前不在任何后端实现**）：
+K4 的**打包/发布闭环**（可复现归档、清单/校验和、运行时发现、npm 边界、
+许可随附）已完成，见 [native-occt-packaging.md](native-occt-packaging.md)。
+下面这些是**能力层**的后续项（当前不在任何后端实现），与本轮打包无关：
 
 1. `GeoCurveKernel` / `GeoSurfaceKernel` / `GeoBrepKernel`（曲线/曲面构造、
    圆角/抽壳/修剪/缝合等 B-rep 编辑）；

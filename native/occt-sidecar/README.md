@@ -26,6 +26,29 @@ Docker：
 docker build -f native/occt-sidecar/Dockerfile -t bio-occt-sidecar .
 ```
 
+## 打包发布（K4）
+
+`scripts/package-sidecar.mjs` 把上面两步 + 暂存 + 校验 + 归档串成一条命令
+（**产物只写 `dist/native`，不入库**）：
+
+```bash
+# 已构建过 OCCT/sidecar：离线重新打包（秒级）
+node native/occt-sidecar/scripts/package-sidecar.mjs \
+  --skip-occt-build --skip-sidecar-build --version 0.1.0
+
+# 全新机器：构建最小 OCCT + sidecar 再打包（首次需要网络下载 OCCT 源码）
+node native/occt-sidecar/scripts/package-sidecar.mjs --version 0.1.0
+
+# 已有二进制：直接打
+node native/occt-sidecar/scripts/package-sidecar.mjs \
+  --bin /tmp/bio-occt-sidecar/bin/bio-occt-sidecar --out dist/native
+```
+
+产物：`bio-occt-sidecar-<version>-linux-x64.{tar.gz,zip}` + 各自 `.sha256`，
+解包目录含 `MANIFEST.json`（版本/OCCT 版本/协议/逐文件 sha256）、`SHA256SUMS`、
+许可全文与 `SOURCE-OFFER.txt`。清单格式、运行时发现顺序、npm 发布边界与
+许可义务见 [`docs/native-occt-packaging.md`](../../docs/native-occt-packaging.md)。
+
 ## 文件
 
 | 路径 | 作用 |
@@ -36,6 +59,7 @@ docker build -f native/occt-sidecar/Dockerfile -t bio-occt-sidecar .
 | `third_party/nlohmann/` | 单头 JSON 库（MIT，vendored） |
 | `scripts/build-occt-minimal.sh` | 下载 + 构建最小 OCCT |
 | `scripts/build-sidecar.sh` | 配置/编译/安装 sidecar |
+| `scripts/package-sidecar.mjs` | K4：构建/复用 + 发布包清单/校验和 + tar.gz/zip |
 | `Dockerfile` | 多阶段最小运行镜像 |
 
 **不提交** OCCT 源码或任何构建产物（见 `.gitignore`）。OCCT 为 LGPL-2.1 +
@@ -45,5 +69,6 @@ exception，sidecar 动态链接；部署方可用自己的 OCCT 构建替换库
 
 | 变量 | 作用 |
 |---|---|
-| `BIO_OCCT_NATIVE_BIN` | sidecar 可执行文件路径（客户端/探测用） |
+| `BIO_OCCT_NATIVE_BIN` | sidecar 可执行文件路径（客户端/探测用）；客户端不传 `binPath` 时也按"env → 随包相对路径"发现，详见打包文档 §4 |
 | `BIO_GEOMETRY_RUNTIME` | `auto`（缺省）/ `wasm` / `native`；K2 的 auto 在 sidecar 只有最小几何时继续用 wasm |
+| `SOURCE_DATE_EPOCH` | 打包脚本的归档时间戳（固定后同输入可复现；也可用 `--epoch`） |
