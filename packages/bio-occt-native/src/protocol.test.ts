@@ -20,6 +20,7 @@ import {
   parseExportResult,
   parseHandshakeResult,
   parseMeshBrepResult,
+  parseNetworkSurfaceResult,
   parseRequestLine,
   parseResponseLine,
   parseTessellationResult,
@@ -590,6 +591,127 @@ describe('边圆角结果校验（P269）', () => {
     for (const value of cases) {
       assert.throws(
         () => parseBrepFilletResult(value),
+        (error: unknown) => sidecarCode(error) === 'sidecar-protocol-invalid',
+        JSON.stringify(value).slice(0, 160),
+      )
+    }
+  })
+})
+
+describe('曲线网建面结果校验（P274）', () => {
+  const BREP = Buffer.from('CASCADE Topology V1\nfake-network\n', 'utf8')
+
+  function networkResult(overrides = {}) {
+    return {
+      shapeId: 'shape-network-1',
+      brepBase64: BREP.toString('base64'),
+      byteLength: BREP.length,
+      faceCount: 1,
+      edgeCount: 4,
+      vertexCount: 4,
+      solid: false,
+      valid: true,
+      area: 1,
+      bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+      mesh: {
+        positions: [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0],
+        normals: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1],
+        indices: [0, 1, 2, 0, 2, 3],
+        faceOfTriangle: [0, 0],
+      },
+      topology: {
+        solid: false,
+        faceAreas: [1],
+        faceTriangleCounts: [2],
+        edges: [
+          { points: [0, 0, 0, 1, 0, 0], faceIndices: [0] },
+          { points: [1, 0, 0, 1, 1, 0], faceIndices: [0] },
+          { points: [1, 1, 0, 0, 1, 0], faceIndices: [0] },
+          { points: [0, 1, 0, 0, 0, 0], faceIndices: [0] },
+        ],
+      },
+      curveCount: 4,
+      uCurveCount: 2,
+      vCurveCount: 2,
+      mode: 'network-2x2',
+      closed: true,
+      surfaceType: 'bspline',
+      degreeU: 1,
+      degreeV: 1,
+      ...overrides,
+    }
+  }
+
+  test('合法 2×2 结果：分组/mode/次数/字节/拓扑解码', () => {
+    const result = parseNetworkSurfaceResult(networkResult())
+    assert.equal(result.mode, 'network-2x2')
+    assert.equal(result.curveCount, 4)
+    assert.equal(result.uCurveCount, 2)
+    assert.equal(result.vCurveCount, 2)
+    assert.equal(result.closed, true)
+    assert.equal(result.valid, true)
+    assert.equal(result.solid, false)
+    assert.equal(result.area, 1)
+    assert.equal(result.byteLength, BREP.length)
+    assert.equal(result.topology.faceTriangleCounts.length, 1)
+    assert.equal(result.topology.edges.length, 4)
+    assert.equal(result.degreeU, 1)
+    assert.equal(result.degreeV, 1)
+  })
+
+  test('合法 3 边 / 2 截面：模式与分组自洽', () => {
+    const three = parseNetworkSurfaceResult(
+      networkResult({
+        curveCount: 3,
+        uCurveCount: 2,
+        vCurveCount: 1,
+        mode: 'boundary-3',
+      }),
+    )
+    assert.equal(three.mode, 'boundary-3')
+    const two = parseNetworkSurfaceResult(
+      networkResult({
+        curveCount: 2,
+        uCurveCount: 2,
+        vCurveCount: 0,
+        mode: 'loft-2',
+        closed: false,
+      }),
+    )
+    assert.equal(two.mode, 'loft-2')
+    assert.equal(two.closed, false)
+  })
+
+  test('畸形结果全部按协议错误拒绝（不返回半截快照）', () => {
+    const base = networkResult()
+    const cases = [
+      { ...base, mode: 'gordon' },
+      { ...base, curveCount: 5 },
+      { ...base, uCurveCount: 1 },
+      { ...base, vCurveCount: 1 },
+      { ...base, mode: 'loft-2' },
+      { ...base, mode: 'network-2x2', uCurveCount: 3, vCurveCount: 1 },
+      { ...base, solid: true },
+      { ...base, valid: false },
+      { ...base, surfaceType: 'plane' },
+      { ...base, degreeU: 0 },
+      { ...base, degreeV: 0 },
+      { ...base, area: 0 },
+      { ...base, byteLength: base.byteLength + 1 },
+      { ...base, faceCount: 2 },
+      {
+        ...base,
+        topology: { ...base.topology, faceTriangleCounts: [1] },
+      },
+      {
+        ...base,
+        topology: { ...base.topology, edges: [{ points: [0, 0, 0], faceIndices: [] }] },
+      },
+      { ...base, brepBase64: '***' },
+    ]
+    for (const value of cases) {
+      assert.throws(
+        () => parseNetworkSurfaceResult(value),
         (error: unknown) => sidecarCode(error) === 'sidecar-protocol-invalid',
         JSON.stringify(value).slice(0, 160),
       )

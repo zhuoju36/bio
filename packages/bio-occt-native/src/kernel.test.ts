@@ -29,6 +29,7 @@ import type {
   NativeControlNet,
   NativeFaceResult,
   NativeMeshBrepResult,
+  NativeNetworkSurfaceResult,
   NativeSidecarCapabilities,
   NativeSidecarHandshake,
   NativeSurfaceResult,
@@ -46,6 +47,7 @@ const HANDSHAKE_CAPS: NativeSidecarCapabilities = {
   rebuildFace: true,
   meshToBrep: true,
   filletBrepEdges: true,
+  networkSurface: true,
   brepImport: true,
   brepExport: true,
   stlExport: true,
@@ -327,7 +329,8 @@ describe('NativeOcctKernel 能力表', () => {
       assert.deepEqual(caps.nativeOnly, [...NATIVE_ONLY_FEATURES])
       assert.equal(caps.surfaceFillet, false)
       assert.equal(caps.surfaceMatch, false)
-      assert.equal(caps.surfaceNetwork, false)
+      // P274：surfaceNetwork 由握手 networkSurface 推导（当前 HANDSHAKE_CAPS=true）。
+      assert.equal(caps.surfaceNetwork, true)
       assert.equal(kernel.version, 'occt@7.9.1-test')
     } finally {
       await kernel.close()
@@ -965,6 +968,115 @@ describe('NativeOcctKernel 边圆角（P269）', () => {
       } finally {
         await kernel.close()
       }
+    }
+  })
+})
+
+describe('NativeOcctKernel 曲线网建面（P274 surfaceNetwork）', () => {
+  const networkResult: NativeNetworkSurfaceResult = {
+    shapeId: 'shape-network-1',
+    bytes: Uint8Array.from([1, 2, 3]),
+    byteLength: 3,
+    faceCount: 1,
+    edgeCount: 4,
+    vertexCount: 4,
+    solid: false,
+    valid: true,
+    area: 1,
+    bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+    mesh: {
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]),
+      normals: new Float32Array(12),
+      indices: Uint32Array.from([0, 1, 2, 0, 2, 3]),
+      faceOfTriangle: Uint32Array.from([0, 0]),
+      edges: [],
+    },
+    topology: {
+      solid: false,
+      faceAreas: [1],
+      faceTriangleCounts: [2],
+      edges: [
+        {
+          points: new Float32Array([0, 0, 0, 1, 0, 0]),
+          faceIndices: Uint32Array.from([0]),
+        },
+      ],
+    },
+    curveCount: 4,
+    uCurveCount: 2,
+    vCurveCount: 2,
+    mode: 'network-2x2',
+    closed: true,
+    surfaceType: 'bspline',
+    degreeU: 1,
+    degreeV: 1,
+  }
+
+  test('握手声明 networkSurface：surfaceNetwork=true 且委托传输层', async () => {
+    const { transport } = makeTransport()
+    let calls = 0
+    const extended: NativeOcctKernelTransport = {
+      ...transport,
+      async networkSurface(_sessionId, spec) {
+        calls += 1
+        assert.equal(spec.curves.length, 4)
+        assert.equal(spec.uCount, 2)
+        return networkResult
+      },
+    }
+    const kernel = await NativeOcctKernel.open(extended)
+    try {
+      assert.equal(kernel.capabilities.surfaceNetwork, true)
+      const result = await kernel.buildNetworkSurface({
+        curves: [
+          [[0, 0, 0], [1, 0, 0]],
+          [[0, 1, 0], [1, 1, 0]],
+          [[0, 0, 0], [0, 1, 0]],
+          [[1, 0, 0], [1, 1, 0]],
+        ],
+        uCount: 2,
+      })
+      assert.equal(result.mode, 'network-2x2')
+      assert.equal(result.faceCount, 1)
+      assert.equal(calls, 1)
+    } finally {
+      await kernel.close()
+    }
+  })
+
+  test('握手未声明 networkSurface：surfaceNetwork=false 且明确拒绝', async () => {
+    const { transport } = makeTransport()
+    const degraded: NativeOcctKernelTransport = {
+      ...transport,
+      async start() {
+        return handshake({ networkSurface: false })
+      },
+    }
+    const kernel = await NativeOcctKernel.open(degraded)
+    try {
+      assert.equal(kernel.capabilities.surfaceNetwork, false)
+      await assert.rejects(
+        kernel.buildNetworkSurface({ curves: [[[0, 0, 0], [1, 0, 0]], [[0, 1, 0], [1, 1, 0]]] }),
+        expectKernelError('solid-kernel-unavailable'),
+      )
+    } finally {
+      await kernel.close()
+    }
+  })
+
+  test('传输层缺失 networkSurface：能力仍按握手，但调用明确拒绝', async () => {
+    const { transport } = makeTransport()
+    const { networkSurface: _omitted, ...withoutNetwork } = transport
+    const degraded: NativeOcctKernelTransport = withoutNetwork
+    const kernel = await NativeOcctKernel.open(degraded)
+    try {
+      assert.equal(kernel.capabilities.surfaceNetwork, true)
+      await assert.rejects(
+        kernel.buildNetworkSurface({ curves: [[[0, 0, 0], [1, 0, 0]], [[0, 1, 0], [1, 1, 0]]] }),
+        expectKernelError('solid-kernel-unavailable'),
+      )
+    } finally {
+      await kernel.close()
     }
   })
 })

@@ -71,6 +71,7 @@ import type {
   NativeBodyTessellationOptions,
   NativeBrepFilletSpec,
   NativeMeshBrepSpec,
+  NativeNetworkSurfaceSpec,
 } from './client.ts'
 import type {
   NativeBodyInfo,
@@ -81,6 +82,7 @@ import type {
   NativeExportResult,
   NativeFaceResult,
   NativeMeshBrepResult,
+  NativeNetworkSurfaceResult,
   NativeSidecarCapabilities,
   NativeSidecarHandshake,
   NativeSidecarStatus,
@@ -129,6 +131,14 @@ export interface NativeOcctKernelTransport {
     sessionId: string,
     spec: NativeBrepFilletSpec,
   ): Promise<NativeBrepFilletResult>
+  /**
+   * 曲线网建面（P274 NetworkSrf）。可选：旧传输替身没有它时，内核按能力
+   * 缺失明确拒绝，而不是把未知方法发出去。
+   */
+  networkSurface?(
+    sessionId: string,
+    spec: NativeNetworkSurfaceSpec,
+  ): Promise<NativeNetworkSurfaceResult>
   /* K3 body 方法：可选是为了让旧内存替身继续编译；能力缺失时内核明确拒绝。 */
   createBody?(sessionId: string, spec: CreateBodySpec): Promise<NativeBodyInfo>
   booleanBody?(
@@ -437,6 +447,28 @@ export class NativeOcctKernel implements SolidKernel, GeoSurfaceControlNetKernel
         )
       }
       return transport.filletBrepEdges(this.#sessionId, spec)
+    })
+  }
+
+  /**
+   * 曲线网建面（P274 NetworkSrf，native-only 扩展）。
+   *
+   * 与 `filletBrepEdges` 同属"传输层扩展"：调用方先查 `capabilities.surfaceNetwork`
+   * （本类从握手 `networkSurface` 推导）。旧 sidecar 或缺传输替身时以
+   * `solid-kernel-unavailable` 明确拒绝，不返回空面。
+   */
+  async buildNetworkSurface(spec: NativeNetworkSurfaceSpec): Promise<NativeNetworkSurfaceResult> {
+    return this.#call(async () => {
+      const transport = this.#transport
+      if (transport.networkSurface === undefined || !this.#nativeCapabilities.networkSurface) {
+        throw solidError(
+          'solid-kernel-unavailable',
+          '该 sidecar 构建未绑定曲线网建面（networkSurface / surfaceNetwork）；' +
+            '请按 native/occt-sidecar/README.md 重新构建 sidecar。',
+          'surfaceNetwork',
+        )
+      }
+      return transport.networkSurface(this.#sessionId, spec)
     })
   }
 
@@ -843,6 +875,8 @@ function capabilitiesFromHandshake(handshake: NativeSidecarHandshake): KernelCap
     untrim: caps.rebuildFace,
     // P269：边圆角（brepFillet）只在 sidecar 真的声明 filletBrepEdges 时绑定。
     brepFillet: caps.filletBrepEdges === true,
+    // P274：曲线网建面（surfaceNetwork）只在 sidecar 真的声明 networkSurface 时绑定。
+    surfaceNetwork: caps.networkSurface === true,
   })
 }
 

@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 
 import { isNativeOcctSidecarError } from './errors.ts'
 import { NativeOcctSidecar, probeNativeSidecar } from './client.ts'
-import type { NativeOcctSidecarOptions } from './client.ts'
+import type { NativeNetworkSurfaceSpec, NativeOcctSidecarOptions } from './client.ts'
 
 const FAKE_SIDECAR = fileURLToPath(new URL('../test/fake-sidecar.mjs', import.meta.url))
 
@@ -417,6 +417,121 @@ describe('边圆角 filletBrepEdges（P269）', () => {
           client.filletBrepEdges(sessionId, spec),
           (error: unknown) => codeOf(error) === 'sidecar-invalid-parameter',
           JSON.stringify(spec),
+        )
+      }
+    } finally {
+      await client.close()
+    }
+  })
+})
+
+describe('曲线网建面 networkSurface（P274）', () => {
+  const square: [number, number, number][][] = [
+    [[0, 0, 0], [1, 0, 0]],
+    [[0, 1, 0], [1, 1, 0]],
+    [[0, 0, 0], [0, 1, 0]],
+    [[1, 0, 0], [1, 1, 0]],
+  ]
+  const triangle: [number, number, number][][] = [
+    [[0, 0, 0], [1, 0, 0]],
+    [[1, 0, 0], [0, 1, 0]],
+    [[0, 1, 0], [0, 0, 0]],
+  ]
+  const loft: [number, number, number][][] = [
+    [[0, 0, 0], [2, 0, 0]],
+    [[0, 1, 0], [2, 1, 0]],
+  ]
+
+  test('2×2 曲线网：mode/U/V/面积/valid/网格解码', async () => {
+    const client = createClient()
+    try {
+      const sessionId = await client.createSession()
+      const result = await client.networkSurface(sessionId, { curves: square, uCount: 2 })
+      assert.equal(result.mode, 'network-2x2')
+      assert.equal(result.curveCount, 4)
+      assert.equal(result.uCurveCount, 2)
+      assert.equal(result.vCurveCount, 2)
+      assert.equal(result.closed, true)
+      assert.equal(result.surfaceType, 'bspline')
+      assert.equal(result.faceCount, 1)
+      assert.equal(result.valid, true)
+      assert.equal(result.area, 1)
+      assert.equal(result.solid, false)
+      assert.equal(result.mesh.indices.length / 3, 2)
+      assert.ok(result.bytes instanceof Uint8Array)
+      assert.equal(result.topology.edges.length, result.edgeCount)
+    } finally {
+      await client.close()
+    }
+  })
+
+  test('3 条 / 2 条：boundary-3 与 loft-2 分组如实返回', async () => {
+    const client = createClient()
+    try {
+      const sessionId = await client.createSession()
+      const three = await client.networkSurface(sessionId, { curves: triangle })
+      assert.equal(three.mode, 'boundary-3')
+      assert.equal(three.curveCount, 3)
+      assert.equal(three.closed, true)
+      const two = await client.networkSurface(sessionId, { curves: loft })
+      assert.equal(two.mode, 'loft-2')
+      assert.equal(two.uCurveCount, 2)
+      assert.equal(two.vCurveCount, 0)
+      assert.equal(two.closed, false)
+    } finally {
+      await client.close()
+    }
+  })
+
+  test('旧 sidecar 未声明 networkSurface：调用前报 sidecar-capability-missing', async () => {
+    const client = createClient('old-capabilities')
+    try {
+      const sessionId = await client.createSession()
+      await assert.rejects(
+        client.networkSurface(sessionId, { curves: square, uCount: 2 }),
+        (error: unknown) => {
+          assert.equal(codeOf(error), 'sidecar-capability-missing')
+          assert.match(String((error as Error).message), /networkSurface/)
+          return true
+        },
+      )
+    } finally {
+      await client.close()
+    }
+  })
+
+  test('非法输入在发请求前拒绝：数量/点数/坐标/uCount/容差/上限', async () => {
+    const client = createClient()
+    try {
+      const sessionId = await client.createSession()
+      const tooManyPoints: unknown = [
+        Array.from({ length: 5001 }, (_, index) => [index, 0, 0]),
+        [[0, 1, 0], [1, 1, 0]],
+      ]
+      const invalidSpecs: unknown[] = [
+        { curves: [] },
+        { curves: [square[0]] },
+        { curves: square.concat([[[0, 0, 0], [1, 1, 0]]]) },
+        { curves: [[[0, 0, 0]], square[1]] },
+        { curves: [[[0, 0, 0], [1, 0, Number.NaN]], square[1]] },
+        { curves: square, uCount: 0 },
+        { curves: square, uCount: 4 },
+        { curves: square, uCount: 1.5 },
+        { curves: square, tolerance: 0 },
+        { curves: square, tolerance: 1.5 },
+        { curves: tooManyPoints },
+      ]
+      for (const spec of invalidSpecs) {
+        await assert.rejects(
+          client.networkSurface(sessionId, spec as NativeNetworkSurfaceSpec),
+          (error: unknown) => {
+            const code = codeOf(error)
+            assert.ok(
+              code === 'sidecar-invalid-parameter' || code === 'sidecar-limit-exceeded',
+              `${String(code)} for ${JSON.stringify(spec).slice(0, 80)}`,
+            )
+            return true
+          },
         )
       }
     } finally {

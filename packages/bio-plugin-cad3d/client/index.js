@@ -335,6 +335,7 @@ import {
   buildEdgeSurfacePayload,
   buildFlipPatch,
   buildJoinPayload,
+  buildNetworkSurfacePayload,
   buildOffsetSurfacePayload,
   buildPolySurfacePayload,
   buildSewPayload,
@@ -345,6 +346,7 @@ import {
   createGeoSurfaceCreateCommands,
   describeSurfaceCreateSelection,
   resolveEdgeSurfaceSpec,
+  resolveNetworkSurfaceSpec,
   resolveSurfaceCreateSelection,
   resolveTrimCutterPolygons,
   selectedSurfaceObjects,
@@ -354,6 +356,7 @@ import {
   surfaceEdgeSelection,
   surfaceHistoryReason,
   surfaceHistorySelection,
+  surfaceNetworkReason,
   surfacePolyFilletReason,
   surfacePolySurfaceReason,
   trimPlaneOf,
@@ -5072,6 +5075,43 @@ export default {
         })
       },
 
+      /**
+       * NetworkSrf（P274）：2–4 条开放曲线 → 原生 B 样条面 → polysurface。
+       *
+       * 完全走原生 sidecar（wasm 没有 networkSurface）；能力未声明时
+       * `surfaceNetworkReason` 已经禁用命令，这里再复核一次，避免命令行绕过。
+       * 服务端 422 原文直接返回，不建对象（零写入）；成功才 `geoSession.create`
+       * 一条 undo。
+       */
+      networkSrf: async () => {
+        const state = geoSession.getState()
+        const nativeState = { nativeStatus: controlNetSession.getState().status }
+        const reason = surfaceNetworkReason(state, session.getState(), nativeState)
+        if (reason !== null) return { ok: false, message: reason }
+        const current = geoSession.getState()
+        const resolved = resolveNetworkSurfaceSpec(current)
+        if (resolved.ok !== true) return resolved
+        const result = await controlNetSession.networkSurface(resolved.spec)
+        if (result.ok !== true) return result
+        const snapshot = result.snapshot
+        const payload = buildNetworkSurfacePayload(snapshot)
+        if (payload.ok !== true) return payload
+        const created = await geoSession.create(payload.payload)
+        if (created.ok !== true) return created
+        if (typeof created.id === 'string' && created.id !== '') geoSession.select(created.id)
+        const areaText = Number.isFinite(snapshot.area) ? `面积 ${formatArea(snapshot.area)}` : '面积未知'
+        const modeText =
+          typeof snapshot.mode === 'string'
+            ? `${String(snapshot.uCurveCount)}U × ${String(snapshot.vCurveCount)}V（${snapshot.mode}）`
+            : `${resolved.curves.length} 条曲线`
+        notify(
+          `已用 ${modeText} 建面 → polysurface ${String(created.id)}；${areaText}，` +
+            `valid=${snapshot.valid === true ? 'true' : 'false'}；一条 undo。`,
+          'info',
+        )
+        return { ok: true, id: created.id }
+      },
+
       /** Flip：options.flipped 取反，一条 update/undo。 */
       flip: async () => {
         const target = requiredSurfaceObjects('trim')
@@ -5520,6 +5560,8 @@ export default {
       getKernelState: () => session.getState(),
       // P269：边圆角的可用性来自原生 sidecar 能力，不是文档内核。
       getNativeBrepState: () => brepSession.state(),
+      // P274：曲线网建面的可用性同样来自原生 sidecar 握手（surfaceNetwork）。
+      getNativeSurfaceState: () => ({ nativeStatus: controlNetSession.getState().status }),
       notify,
       refreshRibbon: () => api.refreshRibbon?.(),
       actions: surfaceActions,

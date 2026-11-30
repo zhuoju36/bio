@@ -888,6 +888,21 @@ export const SURFACE_SEAM_COMMAND_ID = 'cad3d.surface.seam'
 /** P259：把曲面/Join/Sew 的内核结果持久化成多重曲面文档对象。 */
 export const SURFACE_POLYSURFACE_COMMAND_ID = 'cad3d.surface.polysurface'
 
+/**
+ * P274：曲线网建面（NetworkSrf）命令 id。
+ *
+ * `cad3d.surface.network` 是 P274 的真实入口（按 native 握手
+ * `surfaceNetwork` 启用 / 禁用）；`network-srf` 是 P257 登记的旧 id，
+ * p238/ribbon/p257 验收仍按它断言，因此保留为**始终禁用**的兼容入口，
+ * 文案明确"已由新入口接管"，不再伪造第二个可点按钮。
+ */
+export const SURFACE_NETWORK_COMMAND_ID = 'cad3d.surface.network'
+export const SURFACE_NETWORK_SRF_COMMAND_ID = 'cad3d.surface.network-srf'
+
+/** NetworkSrf 的曲线数量：2–4 条（2 条截面放样 / 3–4 条闭环填充）。 */
+export const SURFACE_NETWORK_MIN = 2
+export const SURFACE_NETWORK_MAX = 4
+
 /** EdgeSrf 的边界数量：内核 `patch` spec 支持 2–4 条。 */
 export const SURFACE_EDGE_MIN = 2
 export const SURFACE_EDGE_MAX = 4
@@ -938,9 +953,162 @@ export function surfaceEdgeReason(geoState, kernelState) {
   return null
 }
 
+/**
+ * NetworkSrf 选择：2–4 条曲线对象（开放/闭合都先收进来，闭合在 resolve 里拒绝）。
+ *
+ * 与 EdgeSrf 的选择分层一致：命令层只判数量/类型，几何合法性（闭合/采样点
+ * 不足）在 `resolveNetworkSurfaceSpec` 里给可操作原因，零请求零写入。
+ */
+export function surfaceNetworkSelection(geoState) {
+  const document = geoState?.document
+  const ids = Array.isArray(geoState?.selectedIds)
+    ? geoState.selectedIds
+    : typeof geoState?.selectedId === 'string'
+      ? [geoState.selectedId]
+      : []
+  const curves = []
+  const others = []
+  const missing = []
+  for (const id of ids) {
+    const object = findObject(document, id)
+    if (object === undefined) missing.push(String(id))
+    else if (GEO_CURVE_KINDS.includes(object.kind)) curves.push(object)
+    else others.push(object)
+  }
+  return { curves, others, missing }
+}
+
+/**
+ * NetworkSrf 为什么不可用；可用时返回 null。
+ *
+ * 与其它 native-only 能力的区别：它不看 wasm 内核 `kernel.ready`，只看
+ * **原生 sidecar 实际声明的 networkSurface**（`nativeState.nativeStatus`
+ * 来自 `GET /api/native/surface/status`）。没有 binary / 旧构建 / 握手未
+ * 声明时禁用，`disabledReason` 带 `surfaceNetwork` 与 `native` 原文，命令
+ * 不发请求、不伪造面。
+ *
+ * @param {object} geoState `geoSession.getState()`
+ * @param {object} kernelState 实体会话快照（本命令不要求 wasm 内核就绪，保留参数与
+ *   其它命令同签名）
+ * @param {object|null} nativeState `{ nativeStatus }` 或 status 本身；null = 还没查完
+ */
+export function surfaceNetworkReason(geoState, kernelState, nativeState) {
+  if (geoState?.busy === true) return '正在执行几何操作，请稍候。'
+  if (geoState?.loaded !== true) {
+    if (typeof geoState?.lastError === 'string' && geoState.lastError !== '') {
+      return geoState.lastError
+    }
+    return '几何文档尚未加载。'
+  }
+  // kernelState 目前不参与判断：曲线网建面完全走原生 sidecar，wasm 内核
+  // 是否 ready 与它无关；保留形参是为了命令工厂统一签名。
+  void kernelState
+  const native = nativeState?.nativeStatus ?? nativeState ?? null
+  if (native === null || native === undefined) {
+    return '正在读取原生曲线网建面能力（surfaceNetwork；首次查询可能启动 native sidecar）…'
+  }
+  if (native.available !== true || native.surfaceNetwork !== true) {
+    const detail =
+      typeof native.reason === 'string' && native.reason.trim() !== ''
+        ? native.reason.trim()
+        : 'native sidecar 未报告可用的 networkSurface 能力。'
+    return (
+      '曲线网建面（NetworkSrf）需要原生 OCCT 能力 surfaceNetwork（wasm 后端恒为 false，' +
+      '只有 native sidecar 握手声明 networkSurface 才可用）；当前不可用：' +
+      detail
+    )
+  }
+  return null
+}
+
+/**
+ * 当前选择 → 原生 `networkSurface` 请求体（2–4 条曲线）。
+ *
+ * 分组口径：4 条给 `uCount: 2` → 2×2 曲线网（两条 U + 两条 V）；3 条按 3 边
+ * 单闭环填充；2 条按两张截面放样。曲线必须是开放曲线（闭合曲线自己围区域，
+ * 与网络边界语义不同），且采样后至少 2 点。
+ */
+export function resolveNetworkSurfaceSpec(geoState) {
+  const { curves, others, missing } = surfaceNetworkSelection(geoState)
+  if (missing.length > 0) return fail('选中的对象已不存在，请重新选择。', 'surface-edit-invalid')
+  if (others.length > 0) {
+    return fail(
+      `曲线网建面只接受曲线；选中的 ${String(others[0].id)} 是 ${String(others[0].kind)}。`,
+      'surface-edit-invalid',
+    )
+  }
+  if (curves.length < SURFACE_NETWORK_MIN || curves.length > SURFACE_NETWORK_MAX) {
+    return fail(
+      `曲线网建面需要 2–4 条曲线（当前 ${curves.length} 条）。`,
+      'surface-edit-invalid',
+    )
+  }
+  const document = geoState?.document
+  const sampledCurves = []
+  for (const curve of curves) {
+    const sampled = sampleCurveObject(document, curve)
+    if (!Array.isArray(sampled?.points) || sampled.points.length < 2) {
+      return fail(`曲线 ${curve.id} 采样不足 2 点，无法建面。`, 'surface-edit-invalid')
+    }
+    if (sampled.closed === true) {
+      return fail(
+        `曲线 ${curve.id} 是闭合曲线；曲线网只接受开放曲线（闭合边界请用「平面面」或「按曲线修剪」）。`,
+        'surface-edit-invalid',
+      )
+    }
+    sampledCurves.push(sampled.points.map((point) => [point[0], point[1], point[2]]))
+  }
+  const spec = { curves: sampledCurves }
+  if (curves.length === 4) spec.uCount = 2
+  return { ok: true, spec, curves }
+}
+
+/**
+ * 原生曲线网结果快照 → `polysurface` 创建 payload（P274）。
+ *
+ * `sources` 为空：这张面来自曲线，不是某个曲面对象的派生；几何真值以
+ * `brepBase64` 为准（与 P259 的 BRep restore 同语义）。字段缺失/无效直接
+ * 拒绝，不让半成品进文档。
+ */
+export function buildNetworkSurfacePayload(snapshot) {
+  if (!isRecord(snapshot)) {
+    return fail('曲线网建面需要原生快照（brepBase64/topology/mesh）。', 'surface-edit-invalid')
+  }
+  if (typeof snapshot.brepBase64 !== 'string' || snapshot.brepBase64 === '') {
+    return fail('原生曲线网快照缺少 brepBase64；无法持久化精确 B-Rep。', 'surface-edit-invalid')
+  }
+  if (!isRecord(snapshot.topology) || !Array.isArray(snapshot.topology.faces)) {
+    return fail('原生曲线网快照缺少 topology.faces。', 'surface-edit-invalid')
+  }
+  if (!isRecord(snapshot.mesh) || typeof snapshot.mesh.positionsBase64 !== 'string') {
+    return fail('原生曲线网快照缺少显示网格（mesh.positionsBase64）。', 'surface-edit-invalid')
+  }
+  if (typeof snapshot.area !== 'number' || !Number.isFinite(snapshot.area) || snapshot.area <= 0) {
+    return fail('原生曲线网快照缺少有限正面积 area。', 'surface-edit-invalid')
+  }
+  if (!isRecord(snapshot.bounds) || !Array.isArray(snapshot.bounds.min) || !Array.isArray(snapshot.bounds.max)) {
+    return fail('原生曲线网快照缺少包围盒 bounds。', 'surface-edit-invalid')
+  }
+  if (snapshot.valid !== true) {
+    return fail('原生曲线网快照 valid 不为 true；不能把无效面写进文档。', 'surface-edit-invalid')
+  }
+  return {
+    ok: true,
+    payload: {
+      kind: 'polysurface',
+      sources: [],
+      brepBase64: snapshot.brepBase64,
+      topology: snapshot.topology,
+      mesh: snapshot.mesh,
+      area: snapshot.area,
+      bounds: snapshot.bounds,
+      valid: true,
+    },
+  }
+}
+
 /** `{kind:'offset-surface', source, distance}`。 */
-export function buildOffsetSurfacePayload(sourceId, distance) {
-  if (typeof sourceId !== 'string' || sourceId === '') {
+export function buildOffsetSurfacePayload(sourceId, distance) {  if (typeof sourceId !== 'string' || sourceId === '') {
     return fail('偏移曲面需要来源曲面 id（sf-N）。', 'surface-edit-invalid')
   }
   if (typeof distance !== 'number' || !Number.isFinite(distance) || distance === 0) {
@@ -1050,6 +1218,8 @@ export function buildFlipPatch(object) {
  * @param {object} options
  * @param {() => object} options.getGeoState 几何文档会话快照（document/selectedIds/loaded/busy）
  * @param {() => object} options.getKernelState 实体会话快照（kernel.ready/busy）
+ * @param {() => object} [options.getNativeSurfaceState] 原生曲面能力快照
+ *   （`controlNetSession.getState().status` 或 `{nativeStatus}`；P274）
  * @param {(message:string, kind?:string)=>void} [options.notify]
  * @param {() => void} [options.refreshRibbon]
  * @param {{sew: () => Promise<object>, trim: () => Promise<object>}} options.actions
@@ -1058,16 +1228,21 @@ export function createGeoSurfaceCommands({
   getGeoState,
   getKernelState,
   getNativeBrepState,
+  getNativeSurfaceState,
   notify,
   refreshRibbon,
   actions,
 }) {
   const nativeBrepStateOf = () =>
     typeof getNativeBrepState === 'function' ? getNativeBrepState() : null
+  const nativeSurfaceStateOf = () =>
+    typeof getNativeSurfaceState === 'function' ? getNativeSurfaceState() : null
   const report = typeof notify === 'function' ? notify : () => {}
   const refresh = typeof refreshRibbon === 'function' ? refreshRibbon : () => {}
   const reasonFor = (mode) => () => surfaceEditReason(getGeoState(), getKernelState(), mode)
   const historyReasonFor = (mode) => () => surfaceHistoryReason(getGeoState(), getKernelState(), mode)
+  const networkReasonFor = () =>
+    surfaceNetworkReason(getGeoState(), getKernelState(), nativeSurfaceStateOf())
 
   /** 能力阻塞命令：始终禁用，disabledReason 就是能力表结论，不发请求。 */
   const blockedCommand = (id, title, order, icon, reason, hint) => ({
@@ -1390,13 +1565,25 @@ export function createGeoSurfaceCommands({
       surfaceNativeBlockedReason('surfaceMatch', '匹配曲面（MatchSrf）'),
       'MatchSrf：能力表 surfaceMatch 为 native-only；wasm 未实现，本版本不伪造',
     ),
-    blockedCommand(
-      'cad3d.surface.network-srf',
+    command(
+      SURFACE_NETWORK_COMMAND_ID,
       '网格曲面…',
+      458.5,
+      'network-srf',
+      networkReasonFor,
+      () => actions.networkSrf(),
+      'NetworkSrf：选中 2–4 条开放曲线，原生 sidecar 用 GeomFill（2 条截面放样 / 3–4 条 Coons 填充）建 B 样条面；' +
+        '结果写成 polysurface 文档对象（一条 undo，端点不接/面无效 422，不伪造）',
+    ),
+    blockedCommand(
+      SURFACE_NETWORK_SRF_COMMAND_ID,
+      '网格曲面（旧入口）…',
       459,
       'network-srf',
-      surfaceNativeBlockedReason('surfaceNetwork', '网格曲面（NetworkSrf）'),
-      'NetworkSrf：能力表 surfaceNetwork 为 native-only；wasm 未实现，本版本不伪造',
+      '旧入口 cad3d.surface.network-srf 已由 cad3d.surface.network 接管（P274 native 能力 surfaceNetwork）；' +
+        '本入口始终禁用，不伪造结果；无 binary 时新入口的 disabledReason 会给出 BIO_OCCT_NATIVE_BIN 原因。',
+      '旧入口 cad3d.surface.network-srf：P274 native 能力 surfaceNetwork 已由同组「网格曲面…」' +
+        '（cad3d.surface.network）接管；本入口始终禁用，不伪造结果。',
     ),
   ]
 }

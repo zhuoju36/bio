@@ -30,6 +30,8 @@ export const CONTROL_NET_ENDPOINTS = Object.freeze({
   read: '/api/native/surface/read',
   pole: '/api/native/surface/pole',
   untrim: '/api/native/surface/untrim',
+  /** P274：2–4 条曲线的曲线网建面（NetworkSrf）。 */
+  network: '/api/native/surface/network',
   close: '/api/native/surface/close',
 })
 
@@ -546,6 +548,11 @@ export function createControlNetSession(options = {}) {
           : {}),
         ...(typeof payload.binPath === 'string' ? { binPath: payload.binPath } : {}),
         ...(typeof payload.occtVersion === 'string' ? { occtVersion: payload.occtVersion } : {}),
+        // P274：命令层要按**实际绑定**的能力项启用/禁用，不拿 available
+        // 代替。缺字段一律按 false（旧 sidecar 没有该能力）。
+        meshToBrep: payload.meshToBrep === true,
+        brepFillet: payload.brepFillet === true,
+        surfaceNetwork: payload.surfaceNetwork === true,
       }
       emit()
       return { ok: true, status: state.status }
@@ -566,6 +573,37 @@ export function createControlNetSession(options = {}) {
       const applied = applyResult(result.payload)
       if (applied.ok === true) state.lastPole = null
       return applied
+    })
+  }
+
+  /**
+   * 曲线网建面（P274 NetworkSrf）：2–4 条曲线 → 一张 B 样条面快照。
+   *
+   * 不写入文档，也不改控制网状态：调用方拿到 `snapshot` 后自己建成
+   * `polysurface`（一条 undo）。失败（端点不接/面无效/无 binary）原样返回
+   * 服务端 message，不返回空网格或近似面。
+   */
+  function networkSurface(spec) {
+    return serialize(async () => {
+      state.busy = true
+      state.error = null
+      emit()
+      const result = await requestJson(CONTROL_NET_ENDPOINTS.network, {
+        method: 'POST',
+        body: spec,
+      })
+      state.busy = false
+      if (!result.ok) return setError(result.message, result.code)
+      const snapshot = result.payload?.snapshot
+      if (!isRecord(snapshot) || typeof snapshot.brepBase64 !== 'string' || snapshot.brepBase64 === '') {
+        return setError(
+          '原生 sidecar 返回的曲线网结果无法识别（缺 brepBase64/网格快照）。',
+          'native-surface-invalid',
+        )
+      }
+      state.error = null
+      emit()
+      return { ok: true, snapshot }
     })
   }
 
@@ -704,6 +742,7 @@ export function createControlNetSession(options = {}) {
     getFace,
     refreshStatus: guard(refreshStatus),
     create: guard(create),
+    networkSurface: guard(networkSurface),
     setPole: guard(setPole),
     untrim: guard(untrim),
     read: guard(read),

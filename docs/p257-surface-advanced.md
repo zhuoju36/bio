@@ -1,8 +1,8 @@
 # P257 S4 高级曲面编辑（能落地部分）
 
 > 状态：**完成（2026-11-30）**。OffsetSrf / Shell / Flip / EdgeSrf 落地；
-> NetworkSrf / BlendSrf / FilletSrf / MatchSrf 只登记能力表与 API 契约，明确
-> native 阻塞，不伪造结果。
+> NetworkSrf 由 P274 原生 sidecar 落地；BlendSrf / FilletSrf / MatchSrf 只登记
+> 能力表与 API 契约，明确 native 阻塞，不伪造结果。
 > 关联：[p172-surfaces.md](p172-surfaces.md)、[p244-surface-trim.md](p244-surface-trim.md)、
 > [native-occt-k3.md](native-occt-k3.md)、[roadmap-rhino-parity.md](roadmap-rhino-parity.md)。
 > 验收：`docs/ui-mockups/real/p257-acceptance.mjs`（**77/77**）；回归 p238 **91/91**、
@@ -18,7 +18,7 @@
 | 2 | 接缝 | `cad3d.surface.seam` 检查接缝边数量（同一张面内出现两次的边）；只报告事实，**不调整**接缝 |
 | 2 | 方向翻转 | `cad3d.surface.flip` 把 `options.flipped` 取反；面积/坐标不变，一条 update/undo，链尾追加 `flip` |
 | 3 | `EdgeSrf` | `cad3d.surface.edge-srf` 用 2–4 条开放边建 `patch-surface`：2 条直纹面，3–4 条边界约束填充面 |
-| 3 | `NetworkSrf` | 不在本批落地：能力表 `surfaceNetwork` native-only，命令始终禁用 |
+| 3 | `NetworkSrf` | P274 由原生 sidecar 落地（`networkSurface` / `surfaceNetwork`）；本批 P257 只登记能力表 |
 | 3 | `BlendSrf` / `FilletSrf` / `MatchSrf` | 不在本批落地：能力表 `surfaceBlend` / `surfaceFillet` / `surfaceMatch` native-only，命令始终禁用 |
 
 ## 2. 文档契约
@@ -80,7 +80,7 @@
 | `surfaceBlend`（BlendSrf） | ❌ | native-only | 命令始终禁用 |
 | `surfaceFillet`（FilletSrf） | ❌ | native-only | 命令始终禁用 |
 | `surfaceMatch`（MatchSrf） | ❌ | native-only | 命令始终禁用 |
-| `surfaceNetwork`（NetworkSrf） | ❌ | native-only | 命令始终禁用 |
+| `surfaceNetwork`（NetworkSrf） | ❌ | ✅（P274） | 原生 sidecar 绑定 `networkSurface` 后可用 |
 | `surfaceControlNet` / `trimHistory` / `untrim` | ❌ | native-only | K3 只绑定控制网/untrim 的有限语义 |
 
 四条高级命令的 `disabledReason` 直接复述能力表结论（例如“需要原生 OCCT 能力
@@ -94,8 +94,9 @@ surfaceBlend（当前 wasm 后端为 false）”），**不伪造结果**，也�
 - **Rebuild 不是 NURBS 升阶/降阶**：它按当前文档定义重放内核 B-Rep/网格，用于
   修复瞬时失败或强制刷新显示；不改变控制点数量/次数。真正的 Rebuild 需要
   `surfaceControlNet`，等 native。
-- **NetworkSrf / BlendSrf / FilletSrf / MatchSrf 未落地**：只做能力表/API 契约与
-  命令禁用原因，避免“设了但没生效”的假承诺。
+- **NetworkSrf 已在 P274 由原生 sidecar 落地**（2–4 条曲线的 B 样条面）；
+  BlendSrf / FilletSrf / MatchSrf 仍未落地：只做能力表/API 契约与命令禁用原因，
+  避免“设了但没生效”的假承诺。
 - **Shell 对已有的闭合实体仍应使用 `cad3d.brep.shell`**：`shell-surface` 的语义
   是“面/壳加厚”，实测对单张面得到 6 面实体；不做实体挖空。
 - **EdgeSrf 只接受开放边**：闭合曲线请用「平面面」或「按曲线修剪」；2 条边界

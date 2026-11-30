@@ -39,7 +39,14 @@
 #include <Bnd_Box.hxx>
 #include <GCPnts_QuasiUniformDeflection.hxx>
 #include <GProp_GProps.hxx>
+#include <GeomAPI_Interpolate.hxx>
+#include <GeomAdaptor_Curve.hxx>
+#include <GeomFill_ConstrainedFilling.hxx>
+#include <GeomFill_NSections.hxx>
+#include <GeomFill_SimpleBound.hxx>
+#include <Geom_BSplineCurve.hxx>
 #include <Geom_BSplineSurface.hxx>
+#include <Geom_Curve.hxx>
 #include <IntCurvesFace_ShapeIntersector.hxx>
 #include <Poly_Triangle.hxx>
 #include <Poly_Triangulation.hxx>
@@ -48,7 +55,9 @@
 #include <TColStd_Array1OfInteger.hxx>
 #include <TColStd_Array1OfReal.hxx>
 #include <TColStd_Array2OfReal.hxx>
+#include <TColGeom_SequenceOfCurve.hxx>
 #include <TColgp_Array2OfPnt.hxx>
+#include <TColgp_HArray1OfPnt.hxx>
 #include <TopAbs_Orientation.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
@@ -58,6 +67,7 @@
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
+#include <TopoDS_Face.hxx>
 #include <TopoDS_Shell.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Dir.hxx>
@@ -72,6 +82,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <set>
 #include <sstream>
 #include <string>
@@ -1832,6 +1843,441 @@ BrepFilletResult filletBrepEdges(const TopoDS_Shape& shape,
   return {result, filletSnapshotJson(result, deflection, maxTriangles, shapeId,
                                      static_cast<int>(selected.size()), radius, isSolid,
                                      solidVolume)};
+}
+
+/* ─────────────────────── 曲线网建面（P274 NetworkSrf） ─────────────────────── */
+
+namespace {
+
+/** 去重阈值：连续两点距离小于它视为重复点（避免插值矩阵奇异）。 */
+constexpr double kDuplicatePointTolerance = 1.0e-12;
+
+using NetworkPoint = std::array<double, 3>;
+using NetworkPolyline = std::vector<NetworkPoint>;
+
+double distanceSquared(const NetworkPoint& a, const NetworkPoint& b) {
+  const double dx = a[0] - b[0];
+  const double dy = a[1] - b[1];
+  const double dz = a[2] - b[2];
+  return dx * dx + dy * dy + dz * dz;
+}
+
+/** 去掉连续重复点；不做曲线光顺（插值曲线按输入点走）。 */
+NetworkPolyline cleanNetworkPolyline(const NetworkPolyline& raw) {
+  NetworkPolyline cleaned;
+  cleaned.reserve(raw.size());
+  for (const NetworkPoint& point : raw) {
+    if (!cleaned.empty() &&
+        distanceSquared(cleaned.back(), point) <= kDuplicatePointTolerance) {
+      continue;
+    }
+    cleaned.push_back(point);
+  }
+  return cleaned;
+}
+
+/**
+ * 折线 → 过点 B 样条曲线。
+ *
+ * 用 `GeomAPI_Interpolate`（不是近似）：曲线网建面要求边界**精确**穿过输入点；
+ * 端点/中点采样不一致会让 UI 里的曲线与成面边界对不上。2 个点也能插值出
+ * 一次（直线）B 样条，不需要单独走 `Geom_Line` 分支。
+ */
+Handle(Geom_Curve) makeNetworkCurve(const NetworkPolyline& points, const std::string& label) {
+  if (points.size() < 2) {
+    fail("sidecar-invalid-parameter", label + " 至少需要 2 个点。");
+  }
+  if (static_cast<int>(points.size()) > kMaxNetworkCurvePoints) {
+    fail("sidecar-limit-exceeded",
+         label + " 有 " + std::to_string(points.size()) + " 个点，超过单条曲线上限 " +
+             std::to_string(kMaxNetworkCurvePoints) + "；请先抽稀。");
+  }
+  Handle(TColgp_HArray1OfPnt) array =
+      new TColgp_HArray1OfPnt(1, static_cast<Standard_Integer>(points.size()));
+  for (std::size_t index = 0; index < points.size(); ++index) {
+    const NetworkPoint& point = points[index];
+    array->SetValue(static_cast<Standard_Integer>(index) + 1,
+                    gp_Pnt(point[0], point[1], point[2]));
+  }
+  try {
+    GeomAPI_Interpolate interpolate(array, Standard_False, 1.0e-7);
+    interpolate.Perform();
+    if (!interpolate.IsDone() || interpolate.Curve().IsNull()) {
+      fail("sidecar-operation-failed",
+           label + " 的 B 样条插值未完成（可能共线退化/点距过大）；请检查曲线坐标。");
+    }
+    return Handle(Geom_Curve)(interpolate.Curve().get());
+  } catch (const SidecarError&) {
+    throw;
+  } catch (const Standard_Failure& error) {
+    const std::string detail = error.GetMessageString();
+    fail("sidecar-operation-failed",
+         label + " 的 B 样条插值时 OCCT 抛出异常：" +
+             (detail.empty() ? "（无异常文本）" : detail));
+  }
+}
+
+int findRoot(std::vector<int>& parent, int index) {
+  int root = index;
+  while (parent[static_cast<std::size_t>(root)] != root) {
+    root = parent[static_cast<std::size_t>(root)];
+  }
+  while (parent[static_cast<std::size_t>(index)] != index) {
+    const int next = parent[static_cast<std::size_t>(index)];
+    parent[static_cast<std::size_t>(index)] = root;
+    index = next;
+  }
+  return root;
+}
+
+void unionRoots(std::vector<int>& parent, int a, int b) {
+  const int rootA = findRoot(parent, a);
+  const int rootB = findRoot(parent, b);
+  if (rootA != rootB) parent[static_cast<std::size_t>(rootB)] = rootA;
+}
+
+/**
+ * 3/4 条曲线 → 单闭环的有向折线（首尾相接）。
+ *
+ * 端点按 `tolerance` 合并；每个合并点必须恰好有 2 个端点（简单闭环），否则
+ * 明确失败：端点不接（1 个）或多条曲线共用端点/分支（>2 个）。合并点合法时
+ * 沿环走一圈，自动决定每条曲线的朝向（必要时反转折线）。
+ */
+std::vector<NetworkPolyline> closeNetworkLoop(const std::vector<NetworkPolyline>& curves,
+                                              double tolerance) {
+  const int curveCount = static_cast<int>(curves.size());
+  const int endpointCount = curveCount * 2;
+  std::vector<int> parent(static_cast<std::size_t>(endpointCount));
+  for (int index = 0; index < endpointCount; ++index) parent[static_cast<std::size_t>(index)] = index;
+
+  auto pointOf = [&curves](int endpoint) -> const NetworkPoint& {
+    const int curve = endpoint / 2;
+    return endpoint % 2 == 0 ? curves[static_cast<std::size_t>(curve)].front()
+                             : curves[static_cast<std::size_t>(curve)].back();
+  };
+  const double toleranceSquared = tolerance * tolerance;
+  for (int a = 0; a < endpointCount; ++a) {
+    for (int b = a + 1; b < endpointCount; ++b) {
+      if (distanceSquared(pointOf(a), pointOf(b)) <= toleranceSquared) {
+        unionRoots(parent, a, b);
+      }
+    }
+  }
+  std::map<int, std::vector<int>> groups;
+  for (int endpoint = 0; endpoint < endpointCount; ++endpoint) {
+    groups[findRoot(parent, endpoint)].push_back(endpoint);
+  }
+  for (const auto& entry : groups) {
+    const std::vector<int>& endpoints = entry.second;
+    if (endpoints.size() == 2) continue;
+    const int endpoint = endpoints.front();
+    const int curve = endpoint / 2;
+    const std::string endName = endpoint % 2 == 0 ? "起点" : "终点";
+    if (endpoints.size() == 1) {
+      fail("sidecar-operation-failed",
+           "曲线网不闭合：curves[" + std::to_string(curve) + "] 的" + endName +
+               "没有与任何其它曲线的端点相接（容差 " + std::to_string(tolerance) +
+               " m）；请让相邻边界端点相接，或增大 tolerance。");
+    }
+    fail("sidecar-operation-failed",
+         "曲线网端点分叉：curves[" + std::to_string(curve) + "] 的" + endName + "附近有 " +
+             std::to_string(endpoints.size()) +
+             " 个端点重合（简单闭环要求恰好 2 个）；请移开重叠曲线或缩小 tolerance。");
+  }
+
+  const int startNode = findRoot(parent, 0);
+  std::vector<bool> used(static_cast<std::size_t>(curveCount), false);
+  std::vector<NetworkPolyline> loop;
+  loop.reserve(static_cast<std::size_t>(curveCount));
+  int currentCurve = 0;
+  int entryNode = startNode;
+  int exitNode = findRoot(parent, 1);
+  for (int step = 0; step < curveCount; ++step) {
+    if (used[static_cast<std::size_t>(currentCurve)]) {
+      fail("sidecar-operation-failed",
+           "曲线网不构成单一闭环：在 curves[" + std::to_string(currentCurve) +
+               "] 处提前回到已使用的曲线。");
+    }
+    used[static_cast<std::size_t>(currentCurve)] = true;
+    const int frontEndpoint = currentCurve * 2;
+    const int backEndpoint = currentCurve * 2 + 1;
+    int entryEndpoint = -1;
+    if (findRoot(parent, frontEndpoint) == entryNode) entryEndpoint = frontEndpoint;
+    else if (findRoot(parent, backEndpoint) == entryNode) entryEndpoint = backEndpoint;
+    if (entryEndpoint < 0) {
+      fail("sidecar-operation-failed",
+           "曲线网不闭合：curves[" + std::to_string(currentCurve) +
+               "] 的端点不在当前环的连接点上。");
+    }
+    const bool reversed = entryEndpoint == backEndpoint;
+    NetworkPolyline points = curves[static_cast<std::size_t>(currentCurve)];
+    if (reversed) std::reverse(points.begin(), points.end());
+    loop.push_back(std::move(points));
+    const int exitEndpoint = reversed ? frontEndpoint : backEndpoint;
+    exitNode = findRoot(parent, exitEndpoint);
+    // 合并点恰好 2 个端点；另一个端点就是下一条曲线。
+    int nextEndpoint = -1;
+    for (const int endpoint : groups[exitNode]) {
+      if (endpoint != exitEndpoint) nextEndpoint = endpoint;
+    }
+    if (nextEndpoint < 0) {
+      fail("sidecar-operation-failed", "曲线网闭环遍历失败：连接点没有第二条曲线。");
+    }
+    const int nextCurve = nextEndpoint / 2;
+    if (step == curveCount - 1) {
+      if (nextCurve != 0 || exitNode != startNode) {
+        fail("sidecar-operation-failed",
+             "曲线网不构成单一闭环：走完 " + std::to_string(curveCount) +
+                 " 条曲线后没有回到起点（可能分成多个环）。");
+      }
+      continue;
+    }
+    if (used[static_cast<std::size_t>(nextCurve)]) {
+      fail("sidecar-operation-failed",
+           "曲线网不构成单一闭环：在 " + std::to_string(step + 1) + " 条曲线后提前闭合，" +
+               "还有曲线未接入。");
+    }
+    currentCurve = nextCurve;
+    entryNode = exitNode;
+  }
+  return loop;
+}
+
+/**
+ * 3/4 条闭环 → Coons 填充面（`GeomFill_ConstrainedFilling`）。
+ *
+ * 这是 OCCT 里"按边界/曲线网生成 B 样条面"的正确入口；2×2 曲线网的四条边界
+ * 就是它的四条 bound，结果与双线性 Coons 面一致。
+ */
+Handle(Geom_BSplineSurface) fillNetworkLoop(const std::vector<NetworkPolyline>& loop) {
+  std::vector<Handle(GeomFill_Boundary)> bounds;
+  bounds.reserve(loop.size());
+  for (std::size_t index = 0; index < loop.size(); ++index) {
+    Handle(Geom_Curve) curve =
+        makeNetworkCurve(loop[index], "curves[" + std::to_string(index) + "]");
+    Handle(GeomAdaptor_Curve) adaptor = new GeomAdaptor_Curve(curve);
+    // 边界容差取 1e-6 m（建筑尺度下远小于输入精度）；角度容差 1e-3 rad。
+    bounds.push_back(new GeomFill_SimpleBound(adaptor, 1.0e-6, 1.0e-3));
+  }
+  try {
+    GeomFill_ConstrainedFilling filling(8, 9);
+    if (bounds.size() == 3) {
+      filling.Init(bounds[0], bounds[1], bounds[2]);
+    } else {
+      filling.Init(bounds[0], bounds[1], bounds[2], bounds[3]);
+    }
+    return filling.Surface();
+  } catch (const SidecarError&) {
+    throw;
+  } catch (const Standard_Failure& error) {
+    const std::string detail = error.GetMessageString();
+    fail("sidecar-operation-failed",
+         "曲线网填充面时 OCCT 抛出异常：" + (detail.empty() ? "（无异常文本）" : detail) +
+             "；请检查边界是否单闭环/是否自交。");
+  }
+}
+
+/** 2 条曲线 → `GeomFill_NSections` 两张截面的放样面（规则/直纹面）。 */
+Handle(Geom_BSplineSurface) loftTwoCurves(const std::vector<NetworkPolyline>& curves) {
+  NetworkPolyline first = curves[0];
+  NetworkPolyline second = curves[1];
+  // 不扭转：若首首/尾尾距离大于首尾/尾首，把第二条反向。只做方向对齐，
+  // 不改变曲线形状——扭转的放样面自交，不是用户要的网面。
+  const double same =
+      distanceSquared(first.front(), second.front()) +
+      distanceSquared(first.back(), second.back());
+  const double crossed =
+      distanceSquared(first.front(), second.back()) +
+      distanceSquared(first.back(), second.front());
+  if (crossed < same) std::reverse(second.begin(), second.end());
+  TColGeom_SequenceOfCurve sections;
+  sections.Append(makeNetworkCurve(first, "curves[0]"));
+  sections.Append(makeNetworkCurve(second, "curves[1]"));
+  try {
+    GeomFill_NSections law(sections);
+    return law.BSplineSurface();
+  } catch (const SidecarError&) {
+    throw;
+  } catch (const Standard_Failure& error) {
+    const std::string detail = error.GetMessageString();
+    fail("sidecar-operation-failed",
+         "2 条曲线放样时 OCCT 抛出异常：" + (detail.empty() ? "（无异常文本）" : detail) +
+             "；请检查两条曲线是否退化。");
+  }
+}
+
+/** 单张面的完整快照：BRep 字节/面积/valid/拓扑/显示网格。 */
+json networkSurfaceSnapshotJson(const TopoDS_Face& face,
+                                const Handle(Geom_BSplineSurface)& surface,
+                                const std::string& shapeId,
+                                const std::string& mode,
+                                int curveCount,
+                                int uCurveCount,
+                                int vCurveCount,
+                                double deflection,
+                                int maxTriangles) {
+  MeshResult meshed = buildMesh(face, deflection, 0.5, maxTriangles);
+  const Bounds bounds = computeBounds(face);
+  const double area = surfaceArea(face);
+  if (!(area > 0)) {
+    fail("sidecar-operation-failed",
+         "曲线网建面的面积不是正数（几何退化）；请检查输入曲线。");
+  }
+  const int faceCount = countSubShapes(face, TopAbs_FACE);
+  const int edgeCount = countSubShapes(face, TopAbs_EDGE);
+  const int vertexCount = countSubShapes(face, TopAbs_VERTEX);
+
+  std::vector<int> triangleCounts(static_cast<std::size_t>(faceCount), 0);
+  for (const auto& faceIndex : meshed.mesh["faceOfTriangle"]) {
+    const int index = faceIndex.get<int>();
+    if (index >= 0 && index < faceCount) ++triangleCounts[static_cast<std::size_t>(index)];
+  }
+  json faceAreas = json::array();
+  json faceTriangleCounts = json::array();
+  int currentFace = 0;
+  for (TopExp_Explorer explorer(face, TopAbs_FACE); explorer.More(); explorer.Next()) {
+    const TopoDS_Face& subFace = TopoDS::Face(explorer.Current());
+    GProp_GProps props;
+    BRepGProp::SurfaceProperties(subFace, props);
+    faceAreas.push_back(props.Mass());
+    faceTriangleCounts.push_back(triangleCounts[static_cast<std::size_t>(currentFace)]);
+    ++currentFace;
+  }
+
+  json edges = json::array();
+  {
+    TopTools_DataMapOfShapeInteger faceIndices;
+    int nextFaceIndex = 0;
+    for (TopExp_Explorer explorer(face, TopAbs_FACE); explorer.More(); explorer.Next()) {
+      faceIndices.Bind(explorer.Current(), nextFaceIndex);
+      ++nextFaceIndex;
+    }
+    TopTools_IndexedMapOfShape edgeMap;
+    TopExp::MapShapes(face, TopAbs_EDGE, edgeMap);
+    TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+    TopExp::MapShapesAndAncestors(face, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+    for (int index = 1; index <= edgeMap.Extent(); ++index) {
+      const TopoDS_Edge& edge = TopoDS::Edge(edgeMap(index));
+      std::vector<int> adjacent;
+      if (edgeFaces.Contains(edge)) {
+        for (const TopoDS_Shape& adjacentFace : edgeFaces.FindFromKey(edge)) {
+          if (faceIndices.IsBound(adjacentFace)) {
+            adjacent.push_back(faceIndices.Find(adjacentFace));
+          }
+        }
+      }
+      std::sort(adjacent.begin(), adjacent.end());
+      edges.push_back({
+          {"points", edgePolyline(edge, deflection)},
+          {"faceIndices", adjacent},
+      });
+    }
+  }
+
+  const std::string brep = exportBrepText(face);
+  {
+    const TopoDS_Shape restored = importBrepText(brep);
+    if (countSubShapes(restored, TopAbs_FACE) != faceCount ||
+        std::abs(surfaceArea(restored) - area) > 1.0e-7 * std::max(1.0, area)) {
+      fail("sidecar-operation-failed",
+           "曲线网建面的 BRep 字节读回后面数/面积与写入前不一致（序列化问题）。");
+    }
+  }
+
+  const bool closed = mode != "loft-2";
+  return {
+      {"shapeId", shapeId},
+      {"brepBase64", base64Encode(brep)},
+      {"byteLength", brep.size()},
+      {"faceCount", faceCount},
+      {"edgeCount", edgeCount},
+      {"vertexCount", vertexCount},
+      {"solid", false},
+      {"valid", true},
+      {"area", area},
+      {"bounds", boundsJson(bounds)},
+      {"mesh", std::move(meshed.mesh)},
+      {"topology",
+       {{"solid", false},
+        {"faceAreas", std::move(faceAreas)},
+        {"faceTriangleCounts", std::move(faceTriangleCounts)},
+        {"edges", std::move(edges)}}},
+      {"curveCount", curveCount},
+      {"uCurveCount", uCurveCount},
+      {"vCurveCount", vCurveCount},
+      {"mode", mode},
+      {"closed", closed},
+      {"surfaceType", "bspline"},
+      {"degreeU", surface->UDegree()},
+      {"degreeV", surface->VDegree()},
+  };
+}
+
+}  // namespace
+
+NetworkSurfaceResult buildNetworkSurface(
+    const std::vector<std::vector<std::array<double, 3>>>& curves,
+    const std::string& mode,
+    int uCount,
+    int vCount,
+    double tolerance,
+    double deflection,
+    int maxTriangles,
+    const std::string& shapeId) {
+  if (curves.size() < 2 || curves.size() > 4) {
+    fail("sidecar-invalid-parameter",
+         "曲线网需要 2–4 条曲线（收到 " + std::to_string(curves.size()) + " 条）。");
+  }
+  if (!std::isfinite(tolerance) || tolerance <= 0.0 || tolerance > 1.0) {
+    fail("sidecar-invalid-parameter", "tolerance 必须在 (0, 1] 米内。");
+  }
+  requireDeflection(deflection);
+  std::vector<NetworkPolyline> cleaned;
+  cleaned.reserve(curves.size());
+  for (std::size_t index = 0; index < curves.size(); ++index) {
+    NetworkPolyline points = cleanNetworkPolyline(curves[index]);
+    if (points.size() < 2) {
+      fail("sidecar-invalid-parameter",
+           "curves[" + std::to_string(index) + "] 去重后不足 2 个不同点。");
+    }
+    if (distanceSquared(points.front(), points.back()) <= tolerance * tolerance) {
+      fail("sidecar-invalid-parameter",
+           "curves[" + std::to_string(index) +
+               "] 首尾重合（闭合曲线不能作为曲线网边界）；请使用开放曲线，"
+               "闭合边界请改用「平面面」或「按曲线修剪」。");
+    }
+    cleaned.push_back(std::move(points));
+  }
+
+  Handle(Geom_BSplineSurface) surface;
+  if (mode == "loft-2") {
+    if (cleaned.size() != 2) {
+      fail("sidecar-invalid-parameter", "loft-2 模式只接受恰好 2 条曲线。");
+    }
+    surface = loftTwoCurves(cleaned);
+  } else {
+    if (cleaned.size() < 3) {
+      fail("sidecar-invalid-parameter", "闭环曲线网至少需要 3 条曲线。");
+    }
+    const std::vector<NetworkPolyline> loop = closeNetworkLoop(cleaned, tolerance);
+    surface = fillNetworkLoop(loop);
+  }
+  if (surface.IsNull()) {
+    fail("sidecar-operation-failed",
+         "OCCT 未能由曲线网生成 B 样条面（结果曲面为空）；请检查边界是否共面/自交。");
+  }
+
+  const TopoDS_Face face = makeFaceFromSurface(surface, 1.0e-7);
+  const BRepCheck_Analyzer analyzer(face);
+  if (!analyzer.IsValid()) {
+    fail("sidecar-operation-failed",
+         "曲线网建面结果未通过 BRepCheck_Analyzer（几何无效，未返回结果）；"
+         "请检查边界端点是否相接、是否共面/自交。");
+  }
+  return {face,
+          networkSurfaceSnapshotJson(face, surface, shapeId, mode,
+                                     static_cast<int>(cleaned.size()), uCount, vCount,
+                                     deflection, maxTriangles)};
 }
 
 }  // namespace bio::occt
