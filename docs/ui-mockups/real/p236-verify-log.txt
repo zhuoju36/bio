@@ -1,5 +1,5 @@
-演示服务 PID=517648（端口 5292，数据 /tmp/p236-arch-data）
-SERVER BiO 最小 UI 已启动: http://127.0.0.1:5292
+演示服务 PID=523239（端口 5393，数据 /tmp/p236-arch-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5393
 PASS 演示服务就绪（arch-scheme）
 PASS bio-ui dist 含 P235 dock 模块
 PASS 功能区有交互式直线命令按钮
@@ -79,6 +79,6 @@ PASS 整轮验收没有留下点对象：0
 断言：70/70 通过
 
 # P236 验收日志（交互式绘制 Line / Polyline）
-- 时间：2026-11-30T15:36:22.211Z
-- 端口：5292（BIO_PROFILE=arch-scheme）
+- 时间：2026-11-30T15:43:58.587Z
+- 端口：5393（BIO_PROFILE=arch-scheme）
 - 结论：PASS（70/70，失败 0）

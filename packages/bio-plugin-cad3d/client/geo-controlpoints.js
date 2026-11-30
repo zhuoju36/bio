@@ -785,10 +785,12 @@ function focusVirtualSelection(document, selection) {
   const group = info.groups[groupIndex]
   if (group === undefined) return null
   const pointIndex = Number.isInteger(selection.pointIndex) ? selection.pointIndex : null
-  const point =
-    pointIndex === null || pointIndex < 0 || pointIndex >= group.pointCount
-      ? null
-      : group.points?.[pointIndex] ?? null
+  const valid = pointIndex !== null && pointIndex >= 0 && pointIndex < group.pointCount
+  // 点引用组没有 `points` 描述：焦点仍需给出 pointIndex/pointId，否则面板
+  // 无法显示“控制点 i/N”，批量删除也无法定位（P292 多选跨曲线）。
+  const virtual = group.virtual === true
+  const point = valid && virtual ? group.points?.[pointIndex] ?? null : null
+  const pointId = valid && !virtual ? group.pointIds[pointIndex] ?? null : null
   return {
     ok: true,
     object,
@@ -799,10 +801,10 @@ function focusVirtualSelection(document, selection) {
     reason: info.reason ?? '',
     groupIndex,
     group,
-    pointIndex: point === null ? null : pointIndex,
-    pointId: null,
+    pointIndex: valid ? pointIndex : null,
+    pointId,
     point,
-    virtual: group.virtual === true,
+    virtual,
   }
 }
 
@@ -906,12 +908,23 @@ export function controlPointFocus(document, selectedIds, controlPointSelection =
 }
 
 /**
- * 控制点模式要绘制/统计的对象 id：选中的非点对象 + 引用了选中点的对象。
+ * 控制点模式要绘制/统计的对象 id：选中的非点对象 + 引用了选中点的对象 +
+ * 多选集合里所有控制点所属曲线。
  *
  * 后者是“单击控制点后曲线仍显示控制网”的关键：单击控制点会把选择换成
- * 底层点对象，曲线本身不在选择里了，但它仍引用这个点，控制网不能消失。
+ * 底层点对象/曲线，曲线本身不在选择里了，但它仍引用这个点，控制网不能消失。
+ *
+ * @param {object} document
+ * @param {string[]} selectedIds
+ * @param {{curveId:string, groupIndex:number, pointIndex:number}|null} [controlPointSelection]
+ * @param {Array<{curveId:string, groupIndex:number, pointIndex:number}>|null} [selectionSet]
  */
-export function controlPointFocusObjectIds(document, selectedIds, controlPointSelection = null) {
+export function controlPointFocusObjectIds(
+  document,
+  selectedIds,
+  controlPointSelection = null,
+  selectionSet = null,
+) {
   if (!isRecord(document) || !Array.isArray(document.objects)) return []
   const ids = Array.isArray(selectedIds)
     ? selectedIds.filter((id) => typeof id === 'string' && id !== '')
@@ -921,6 +934,13 @@ export function controlPointFocusObjectIds(document, selectedIds, controlPointSe
   if (isRecord(controlPointSelection)) {
     const curve = findObject(document, controlPointSelection.curveId)
     if (curve !== undefined) found.add(curve.id)
+  }
+  if (Array.isArray(selectionSet)) {
+    for (const entry of selectionSet) {
+      if (!isRecord(entry)) continue
+      const curve = findObject(document, entry.curveId)
+      if (curve !== undefined) found.add(curve.id)
+    }
   }
   for (const id of ids) {
     const object = findObject(document, id)
@@ -1480,13 +1500,24 @@ function selectionIdsOf(state) {
  * @param {string[]} selectedIds
  * @param {boolean} enabled
  * @param {{curveId:string, groupIndex:number, pointIndex:number}|null} [controlPointSelection]
+ * @param {Array<{curveId:string, groupIndex:number, pointIndex:number}>|null} [selectionSet]
  */
 export function controlPointPanelInfo(
   document,
   selectedIds,
   enabled,
   controlPointSelection = null,
+  selectionSet = null,
 ) {
+  const entries = Array.isArray(selectionSet)
+    ? selectionSet.filter(
+        (entry) =>
+          isRecord(entry) &&
+          typeof entry.curveId === 'string' &&
+          Number.isInteger(entry.groupIndex) &&
+          Number.isInteger(entry.pointIndex),
+      )
+    : []
   const base = {
     enabled: enabled === true,
     text: formatControlPointState(enabled === true),
@@ -1500,6 +1531,9 @@ export function controlPointPanelInfo(
     groupRows: [],
     focus: null,
     selected: null,
+    selectedCount: entries.length,
+    selectedCurveCount: new Set(entries.map((entry) => entry.curveId)).size,
+    selection: entries.map((entry) => ({ ...entry })),
     modeHint: '',
   }
   if (enabled !== true) {
@@ -1510,7 +1544,12 @@ export function controlPointPanelInfo(
     }
   }
   const focus = controlPointFocus(document, selectedIds, controlPointSelection)
-  const ids = controlPointFocusObjectIds(document, selectedIds, controlPointSelection)
+  const ids = controlPointFocusObjectIds(
+    document,
+    selectedIds,
+    controlPointSelection,
+    entries,
+  )
   const objectIds = []
   const groupRows = []
   const pointIdSet = new Set()
@@ -1560,13 +1599,19 @@ export function controlPointPanelInfo(
       ? `当前组：${focus.group.label}（第 ${focus.groupIndex + 1} / ${focus.groups.length} 组）`
       : ''
   const selected = controlPointSelectionInfo(focus, document)
+  const multi = base.selectedCount > 1
+  const selectedText = multi
+    ? `选中控制点 ${base.selectedCount} 个（${base.selectedCurveCount} 条曲线）`
+    : selected === null
+      ? ''
+      : `选中控制点 ${selected.ordinal}/${selected.total}`
   return {
     ...base,
     text,
     detail:
       `${text}${reason === '' ? '' : `；不可增删原因：${reason}`}` +
       `${focusText === '' ? '' : `；${focusText}`}` +
-      `${selected === null ? '' : `；选中控制点 ${selected.ordinal}/${selected.total}`}`,
+      `${selectedText === '' ? '' : `；${selectedText}`}`,
     objectIds,
     objectCount: objectIds.length,
     groupCount,
@@ -1616,8 +1661,11 @@ function controlPointSelectionInfo(focus, document) {
   }
 }
 
-/** 状态栏文案：选中具体控制点时显示 `控制点 i/N`，否则沿用开关状态。 */
+/** 状态栏文案：多选显示数量，单点显示 `控制点 i/N`，否则沿用开关状态。 */
 export function formatControlPointFocusText(panelInfo) {
+  if (Number.isInteger(panelInfo?.selectedCount) && panelInfo.selectedCount > 1) {
+    return `控制点 ${panelInfo.selectedCount} 个`
+  }
   if (panelInfo?.selected !== null && panelInfo?.selected !== undefined) {
     return `控制点 ${panelInfo.selected.ordinal}/${panelInfo.selected.total}`
   }
@@ -1631,6 +1679,7 @@ export function controlPointPanelInfoFromState(state, enabled) {
     selectionIdsOf(state),
     enabled === true,
     state?.controlPointSelection ?? null,
+    state?.controlPointSelectionSet ?? null,
   )
 }
 
