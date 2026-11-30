@@ -127,7 +127,7 @@ relink 机制。
 
 ---
 
-### 4.4 原生 sidecar（K2）
+### 4.4 原生 sidecar（K2 → K4 发布包）
 
 `native/occt-sidecar` 走**动态链接**而不是把 OCCT 编进单一产物：
 
@@ -141,6 +141,26 @@ relink 机制。
 - 未修改 OCCT 源码，因此不触发 §2 的"修改后源码"义务；若将来打补丁，必须
   记录补丁并公开对应源码；
 - 协议与构建实测见 [`docs/native-occt-sidecar.md`](docs/native-occt-sidecar.md)。
+
+**K4 发布包把这些义务落进产物**（打包脚本
+`native/occt-sidecar/scripts/package-sidecar.mjs`）：
+
+| 义务 | 产物里的落点 |
+|---|---|
+| LGPL-2.1 全文 | `licenses/OCCT-LGPL-2.1.txt`（缺少时打包失败，不会产出"裸"归档） |
+| OCCT 例外条款 | `licenses/OCCT-LGPL-EXCEPTION.txt` |
+| 版权/归属声明 | `NOTICE`、`THIRD_PARTY_LICENSES.md`、两份 OCCT 许可原文随包 |
+| 源码获取方式 | `SOURCE-OFFER.txt`：tag `V7_9_1` + codeload URL + 源码 sha256 + 三条打包/构建脚本 |
+| 允许替换库（§6） | `lib/libTK*.so*` 可整体替换；二进制 RPATH `$ORIGIN/../lib`；替换 ABI 约束写在 `SOURCE-OFFER.txt` |
+| 未修改披露 | `SOURCE-OFFER.txt` 明确"未修改 OCCT 源码"；打补丁时必须改这一段并公开补丁 |
+| nlohmann/json (MIT) | `licenses/nlohmann-json-MIT.txt`（vendored 单头） |
+| 本仓库自身许可 | `LICENSE` / `LICENSE-MIT` / `LICENSE-APACHE` / `NOTICE` 随包 |
+
+清单 `MANIFEST.json` 记录 `occtVersion`、`build.occtSourceUrl`、
+`build.occtSourceSha256` 与逐文件 sha256；`SHA256SUMS` 覆盖清单本身。基线、
+可复现边界与 npm 发布边界见
+[`docs/native-occt-packaging.md`](docs/native-occt-packaging.md)。仓库**不提交**
+归档或二进制，`scripts/check-native-packaging.mjs` 会检查这条边界。
 
 ---
 
