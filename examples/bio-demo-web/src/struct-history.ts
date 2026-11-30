@@ -193,6 +193,8 @@ function memberPatchField(patch: unknown): string | undefined {
   if (Object.hasOwn(record, 'releases')) return '端部释放'
   if (Object.hasOwn(record, 'beta')) return '方位角'
   if (Object.hasOwn(record, 'offsets')) return '端部偏移'
+  if (Object.hasOwn(record, 'corners')) return '角点'
+  if (Object.hasOwn(record, 'surface')) return '面行为'
   if (Object.hasOwn(record, 'name')) return '名称'
   if (Object.hasOwn(record, 'sectionId') || Object.hasOwn(record, 'materialId')) return '截面 / 材料'
   return '属性'
@@ -206,7 +208,10 @@ function membersLabel(
 ): string {
   const id = idOf(payload?.['id'])
   const name = memberNameIn(previous, id)
-  if (action === 'create') return '新建构件'
+  if (action === 'create') {
+    const definition = asRecord(payload?.['member'])
+    return definition?.['kind'] === 'surface' ? '新建面构件' : '新建构件'
+  }
   if (action === 'remove') {
     const cascade = payload?.['cascade'] === true ? '（含引用）' : ''
     return `删除构件 #${id ?? '?'}${cascade}`
