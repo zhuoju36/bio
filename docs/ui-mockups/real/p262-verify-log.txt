@@ -1,0 +1,35 @@
+# P262 验收日志（MeshToNURBS 可行性/最小路径）
+- 时间：2026-11-30T01:10:31.773Z
+- sidecar：/tmp/bio-occt-sidecar-p262/bin/bio-occt-sidecar
+
+PASS 协议方法表包含 meshToBrep：13 个方法
+PASS 协议信封未变（protocolVersion 仍为 1）：1
+PASS 客户端/ sidecar 的三角上限一致为 10,000：10000
+PASS 旧 sidecar 缺 meshToBrep 能力项按 false
+PASS 协议解析器：字节解码 + 边邻接转 TypedArray：25 B
+PASS 协议解析器：坏 base64/字节数/面数/越界面全部拒绝：4/4
+PASS sidecar 实现链：MakePolygon → Sewing → UnifySameDomain
+PASS BRep 写 VERSION_1 且在返回前读回校验（兼容 wasm 的旧 OCCT）
+PASS sidecar 握手声明能力并分发方法
+PASS sidecar 资源上限：MeshToNURBS 输入 10,000 三角
+PASS 内核按握手能力闸门（缺能力不发未知方法）
+PASS 最小 HTTP：POST /api/native/brep/mesh-to-nurbs 已接线（含未知路由）
+PASS **没有**注册 UI 命令/文案（P1 只落 sidecar+客户端+HTTP）：0 处
+PASS 实测报告 docs/p262-mesh-to-nurbs.md 存在
+PASS 报告含关键实测数字与限制（2,151 B / 4,631 B / 1.07 KB/三角 / 8 MB / 朝向 / 未接命令）
+
+PASS 真机握手声明 meshToBrep 能力：7.9.1
+PASS 立方体（合并共面）→ 6 面/12 边/8 顶点合法实体：F6 E12 V8
+PASS 立方体精确面积 6 / 体积 1：area=6 volume=0.9999999999999998
+PASS 立方体 BRep = 4,631 B CASCADE 文本（V1 格式）：4631 B
+PASS 不合并：12 面/18 边，BRep 反而更大（合并共面有实际收益）：6932 B vs 4631 B
+PASS 开口平面 → 1 面 shell（非实体、有自由边、面积 1）：free=4
+PASS 四面体体积 1/6、面积 2.366（精确积分）：V=0.16666666666666663 A=2.3660254037844384
+PASS 朝内绕向被规范化成外向实体（windingNormalized=true）：true
+PASS 外绕向网格不需要规范化（windingNormalized=false，体积仍为 1）
+PASS 1,200 三角细分盒子 → 合并成 6 面 / 2,151 B（374× 体积收益）：F6 2151 B
+PASS 非共面 1,922 三角：逐面 1,922 面 / 2.01 MB（base64 仍在 P259 8 MB 内）：2007315 B / b64 2676420 B
+PASS 退化三角形被明确拒绝（不产空 BRep）：sidecar-invalid-parameter
+PASS native BRep → wasm restoreGeoBrep → P259 快照（真机交叉 3/3）：pass 3
+
+- 结论：PASS（执行 28，通过 28，失败 0，跳过 0；总断言 28）
