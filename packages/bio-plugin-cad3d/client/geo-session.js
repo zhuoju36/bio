@@ -25,10 +25,15 @@ import {
   GEO_KIND_LABELS,
   effectiveGeoStyle,
   findLayer,
+  findObject,
   isArchDocument,
   objectCount,
 } from './geo-model.js'
 import { controlPointGroups } from './geo-controlpoints.js'
+import {
+  controlPointSelectionKey,
+  normalizeControlPointSelectionSet,
+} from './geo-controlpoint-edit.js'
 
 /** `/api/geo/*` 端点（与 docs/p169-geo-foundation.md §4、P171 图层路由一致）。 */
 export const GEO_ENDPOINTS = Object.freeze({
@@ -154,6 +159,51 @@ function sameControlPointSelection(a, b) {
   )
 }
 
+/** 两个多选集合是否相同（按顺序比较）。 */
+function sameControlPointSelectionSet(a, b) {
+  if (a.length !== b.length) return false
+  return a.every((entry, index) => sameControlPointSelection(entry, b[index]))
+}
+
+/**
+ * 多选集合在对象选择里的“锚点”：虚拟控制点 = 所属曲线 id，点引用控制点 =
+ * 底层 point id（与旧单选行为一致，属性面板/Gumball 都按它认对象）。
+ */
+function controlPointOwnerIds(document, entries) {
+  const ids = []
+  for (const entry of entries) {
+    if (typeof entry?.curveId !== 'string') continue
+    const info = controlPointGroups(document, entry.curveId)
+    const group = info.groups[entry.groupIndex]
+    const owner =
+      group?.virtual === true
+        ? entry.curveId
+        : group?.pointIds?.[entry.pointIndex] ?? entry.curveId
+    if (!ids.includes(owner)) ids.push(owner)
+  }
+  return ids
+}
+
+/** 这个控制点是否属于 v3 虚拟控制点组（曲线自带坐标）。 */
+function entryVirtual(document, entry) {
+  if (typeof entry?.curveId !== 'string') return false
+  const info = controlPointGroups(document, entry.curveId)
+  return info.groups[entry.groupIndex]?.virtual === true
+}
+
+/**
+ * 选择换成别的对象时，控制点集合必须跟着失效；否则面板会拿旧曲线/旧点号的
+ * 控制点坐标配新对象的属性。
+ *
+ * 保留条件：新对象选择里仍包含集合的每个“锚点”（虚拟点是曲线，点引用是点）。
+ */
+function controlPointSelectionKept(document, entries, nextIds) {
+  if (entries.length === 0) return true
+  const owners = controlPointOwnerIds(document, entries)
+  if (owners.length === 0) return false
+  return owners.every((id) => nextIds.includes(id))
+}
+
 function emptyState() {
   return {
     document: null,
@@ -161,6 +211,8 @@ function emptyState() {
     selectedId: null,
     selectedIds: [],
     controlPointSelection: null,
+    /** 多选控制点集合（P292）：顺序 = 用户加选顺序，第一项不一定等于焦点。 */
+    controlPointSelectionSet: [],
     selectedLayerId: null,
     /** 块定义编辑会话（P251）：`null` = 普通文档模式。 */
     blockEdit: null,
@@ -248,6 +300,7 @@ export function createGeoSession(options = {}) {
       selectedIds: [...state.selectedIds],
       controlPointSelection:
         state.controlPointSelection === null ? null : { ...state.controlPointSelection },
+      controlPointSelectionSet: state.controlPointSelectionSet.map((entry) => ({ ...entry })),
       selectedLayerId: state.selectedLayerId,
       blockEdit: state.blockEdit === null ? null : { ...state.blockEdit },
       loaded: state.loaded,
@@ -409,12 +462,14 @@ export function createGeoSession(options = {}) {
   /** 把选择写进状态；只有真的变化才 emit（避免面板无意义重绘）。 */
   function commitSelection(next) {
     const previous = state.selectedIds
-    // 选择换成别的对象时，虚拟控制点选中态必须跟着失效；否则面板会拿旧曲线
-    // 的控制点坐标配新对象的属性。
-    const selectionCurve = state.controlPointSelection?.curveId ?? null
+    // 选择换成别的对象时，控制点集合必须跟着失效；否则面板会拿旧曲线的
+    // 控制点坐标配新对象的属性。
     const cleared =
-      selectionCurve !== null && (next.length !== 1 || next[0] !== selectionCurve)
-    if (cleared) state.controlPointSelection = null
+      !controlPointSelectionKept(state.document, state.controlPointSelectionSet, next)
+    if (cleared) {
+      state.controlPointSelection = null
+      state.controlPointSelectionSet = []
+    }
     const changed =
       previous.length !== next.length || previous.some((id, index) => id !== next[index])
     if (!changed) {
@@ -454,10 +509,22 @@ export function createGeoSession(options = {}) {
     state.selectedIds = normalizeSelection(payload.document, nextSelection)
     state.selectedId = state.selectedIds[0] ?? null
     // 控制点可能因 undo/换文档/节点编辑消失；失效就清空，避免指向幽灵控制点。
-    state.controlPointSelection = normalizeControlPointSelection(
+    // 多选集合逐项归一化；焦点必须仍在集合里，否则回落到集合最后一项。
+    state.controlPointSelectionSet = normalizeControlPointSelectionSet(
       payload.document,
-      state.controlPointSelection,
+      state.controlPointSelectionSet,
     )
+    let focus = normalizeControlPointSelection(payload.document, state.controlPointSelection)
+    if (focus === null && state.controlPointSelectionSet.length > 0) {
+      focus = { ...state.controlPointSelectionSet[state.controlPointSelectionSet.length - 1] }
+    }
+    if (
+      focus !== null &&
+      !state.controlPointSelectionSet.some((entry) => sameControlPointSelection(entry, focus))
+    ) {
+      state.controlPointSelectionSet.push({ ...focus })
+    }
+    state.controlPointSelection = focus
     // 选中的图层被删/被换文档时也要清掉，避免“选中层”指向一个不存在的 id。
     state.selectedLayerId =
       state.selectedLayerId !== null && findLayer(payload.document, state.selectedLayerId)
@@ -1247,27 +1314,103 @@ export function createGeoSession(options = {}) {
    * 返回生效的选中态；曲线/组/序号不存在时返回 null（面板与视口都按空处理）。
    */
   function selectControlPoint(curveId, groupIndex, pointIndex) {
-    const next = normalizeControlPointSelection(state.document, {
-      curveId,
-      groupIndex,
-      pointIndex,
+    const next = selectControlPoints([{ curveId, groupIndex, pointIndex }], {
+      mode: 'replace',
     })
-    if (next === null) {
-      clearControlPointSelection()
-      return null
-    }
-    const changed = !sameControlPointSelection(state.controlPointSelection, next)
-    state.controlPointSelection = next
-    state.selectedIds = [next.curveId]
-    state.selectedId = next.curveId
-    if (changed) emit()
-    return { ...next }
+    return next.length === 0 ? null : { ...next[next.length - 1] }
   }
 
-  /** 清空虚拟控制点选中态；不动对象选择。 */
+  /**
+   * 多选控制点（P292）：跨曲线、跨组。
+   *
+   * - `mode='replace'`：覆盖为入参集合（单击默认）；
+   * - `mode='append'`：Shift 加选（已存在的不重复）；
+   * - `mode='remove'`：Ctrl 减选（只移除入参里已在集合中的项）；
+   * - `mode='toggle'`：Ctrl 点击语义（有则减、无则加）。
+   *
+   * 对象选择同步为集合的“锚点”：虚拟控制点选所属曲线、点引用控制点选底层
+   * point 对象（保持旧单选行为），因此属性面板/Gumball/控制网都还能定位。
+   * 全部被减光时**保持原对象选择**（Rhino 点空白才清对象选择）。
+   *
+   * @param {Array<{curveId:string, groupIndex:number, pointIndex:number}>} entries
+   * @param {{mode?:'replace'|'append'|'remove'|'toggle'}} [options]
+   * @returns {Array<{curveId:string, groupIndex:number, pointIndex:number}>}
+   */
+  function selectControlPoints(entries, options = {}) {
+    if (!isArchDocument(state.document)) return []
+    const document = state.document
+    const normalized = normalizeControlPointSelectionSet(document, entries)
+    const mode = options.mode ?? 'replace'
+    const current = state.controlPointSelectionSet
+    let next
+    if (mode === 'append') {
+      next = normalizeControlPointSelectionSet(document, [...current, ...normalized])
+    } else if (mode === 'remove') {
+      const removeKeys = new Set(normalized.map((entry) => controlPointSelectionKey(entry)))
+      next = current.filter((entry) => !removeKeys.has(controlPointSelectionKey(entry)))
+    } else if (mode === 'toggle') {
+      const currentKeys = new Set(current.map((entry) => controlPointSelectionKey(entry)))
+      next = [...current]
+      for (const entry of normalized) {
+        const key = controlPointSelectionKey(entry)
+        const at = next.findIndex((candidate) => controlPointSelectionKey(candidate) === key)
+        if (at >= 0) next.splice(at, 1)
+        else if (!currentKeys.has(key)) next.push(entry)
+      }
+      next = normalizeControlPointSelectionSet(document, next)
+    } else {
+      next = normalized
+    }
+
+    const previousFocus = state.controlPointSelection
+    let focus = null
+    if (next.length > 0) {
+      focus =
+        previousFocus !== null &&
+        next.some((entry) => sameControlPointSelection(entry, previousFocus))
+          ? { ...previousFocus }
+          : { ...next[next.length - 1] }
+    }
+    const ownerIds = controlPointOwnerIds(document, next)
+    let nextSelectedIds
+    if (ownerIds.length === 0) {
+      nextSelectedIds = [...state.selectedIds]
+    } else if (next.some((entry) => entryVirtual(document, entry))) {
+      // 虚拟控制点（v3 曲线）跨曲线多选：对象选择**保留**已有非点对象并把
+      // 所有控制点所属曲线并进来，否则选 B 曲线控制点会把 A 曲线取消选择，
+      // B 的控制点标记也就没机会显示（框选/Shift 跨曲线都依赖这一点）。
+      const preserved = state.selectedIds.filter((id) => {
+        const object = findObject(document, id)
+        return object !== undefined && object.kind !== 'point'
+      })
+      nextSelectedIds = normalizeSelection(document, [...preserved, ...ownerIds])
+    } else {
+      // 点引用控制点保持旧单选行为：对象选择就是底层 pt 对象。
+      nextSelectedIds = normalizeSelection(document, ownerIds)
+    }
+
+    const setChanged = !sameControlPointSelectionSet(current, next)
+    const focusChanged = !sameControlPointSelection(previousFocus, focus)
+    const selectionChanged =
+      state.selectedIds.length !== nextSelectedIds.length ||
+      state.selectedIds.some((id, index) => id !== nextSelectedIds[index])
+    state.controlPointSelectionSet = next
+    state.controlPointSelection = focus
+    if (selectionChanged) {
+      state.selectedIds = nextSelectedIds
+      state.selectedId = nextSelectedIds[0] ?? null
+    }
+    if (setChanged || focusChanged || selectionChanged) emit()
+    return next.map((entry) => ({ ...entry }))
+  }
+
+  /** 清空多选控制点集合与焦点；不动对象选择。 */
   function clearControlPointSelection() {
-    if (state.controlPointSelection === null) return false
+    if (state.controlPointSelectionSet.length === 0 && state.controlPointSelection === null) {
+      return false
+    }
     state.controlPointSelection = null
+    state.controlPointSelectionSet = []
     emit()
     return true
   }
@@ -1275,6 +1418,11 @@ export function createGeoSession(options = {}) {
   /** 当前虚拟控制点选中态（副本）；没有时为 null。 */
   function getControlPointSelection() {
     return state.controlPointSelection === null ? null : { ...state.controlPointSelection }
+  }
+
+  /** 当前多选控制点集合（副本；顺序 = 加选顺序）。 */
+  function getControlPointSelectionSet() {
+    return state.controlPointSelectionSet.map((entry) => ({ ...entry }))
   }
 
   /** Shift 点击：追加到选择末尾（已选中则保持不动，不做取消）。 */
@@ -1367,10 +1515,12 @@ export function createGeoSession(options = {}) {
     selectMany,
     toggleSelect,
     appendSelect,
-    // v3 虚拟控制点：独立选中态（不创建 point 对象）。
+    // v3 虚拟控制点：独立选中态（不创建 point 对象）；P292 起支持多选集合。
     selectControlPoint,
+    selectControlPoints,
     clearControlPointSelection,
     getControlPointSelection,
+    getControlPointSelectionSet,
     selectLayer,
     getSelectedId,
     getSelectedIds,

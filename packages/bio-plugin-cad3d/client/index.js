@@ -92,6 +92,21 @@ import {
   groupPositions,
 } from './geo-controlpoints.js'
 import {
+  CONTROL_POINT_NUDGE_STEP,
+  controlPointCentroid,
+  controlPointMoveSpec,
+  controlPointNudgeDelta,
+  controlPointSelectionKey,
+  controlPointSelectionText,
+  controlPointTransformSpec,
+  deleteControlPointsSpec,
+  looksLikeControlPointCoordinates,
+  normalizeControlPointSelectionSet,
+  parseControlPointMoveInput,
+  parseControlPointNudgeStep,
+  resolveControlPointEntry,
+} from './geo-controlpoint-edit.js'
+import {
   CPLANE_PRESETS,
   WORLD_CPLANE,
   cplaneDetailText,
@@ -1394,6 +1409,10 @@ export default {
     const controlPoints = createControlPointState()
     /** 控制点状态栏句柄 + 文档/选择变化后主动刷新。 */
     let controlPointStatusHandle = null
+    /** 方向键微调步长（米，P292）：默认与网格最小格 0.1 m 对齐。 */
+    let controlPointNudgeStep = CONTROL_POINT_NUDGE_STEP
+    /** 命令行「移动控制点」输入会话（非 null = 正在等坐标输入）。 */
+    let controlPointMovePrompt = null
 
     /**
      * 只读测量状态（P217）：距离/角度/面积命令完成后写一份结果；面板与视口
@@ -3222,12 +3241,16 @@ export default {
               const drawn = drawController?.submitInput?.(text)
               if (drawn !== null && drawn !== undefined) return drawn
               // P289：曲面命令的参数/选项提示（Enter 接受默认、Esc 取消）。
-              return surfacePromptSession?.submitInput?.(text) ?? null
+              const prompted = surfacePromptSession?.submitInput?.(text)
+              if (prompted !== null && prompted !== undefined) return prompted
+              // P292：控制点「移动」命令的坐标输入（dx,dy,dz / @dx,dy / w x,y,z）。
+              return submitControlPointMoveInput(text)
             },
             beforeEscape: () =>
               selectionController?.cancel?.({ silent: true }) === true ||
               drawController?.cancel?.({ silent: true }) === true ||
-              surfacePromptSession?.cancel?.({ silent: true }) === true,
+              surfacePromptSession?.cancel?.({ silent: true }) === true ||
+              cancelControlPointMovePrompt(),
             // P256/C4：选择阶段空输入 Backspace = 撤回最后一个候选（对象/子对象
             // 通道各自 LIFO），零写入；没有候选时交回绘制会话的“撤上一点”，
             // P289 曲面提示会话则回退一个参数步骤。
@@ -3283,7 +3306,13 @@ export default {
           onPick: (hit, modifiers, pointer) => handleGeoPick(hit, modifiers, pointer),
           // v3 虚拟控制点：点选只记独立选中态，拖动松手提交一次曲线 update。
           onPickControlPoint: (point, modifiers) => handleControlPointPick(point, modifiers),
+          onPickControlPointSet: (entries, modifiers) =>
+            handleControlPointSetPick(entries, modifiers),
           onDragControlPoint: (point, position) => commitControlPointDrag(point, position),
+          onDragControlPoints: (moves) => commitControlPointsDrag(moves),
+          onControlPointTransformCommit: (request) => commitControlPointTransform(request),
+          onControlPointNudge: (direction, nudgeOptions) =>
+            nudgeControlPoints(direction, nudgeOptions),
           // S5：原生控制网极点拖动松手 → SetPole（一次请求 + 重建未修剪面）。
           onSetControlNetPole: (entry, position) => commitControlNetPoleDrag(entry, position),
           // P293：文档级 NURBS 曲面极点拖动 → 写文档（一条 undo）+ native 重建面。
@@ -8757,31 +8786,174 @@ export default {
       )
     }
 
+    /** 当前控制点多选集合（会话快照的副本）。 */
+    function controlPointSelectionSet() {
+      return geoSession.getControlPointSelectionSet()
+    }
+
     /**
-     * 单击虚拟控制点：只写会话里的独立选中态（不创建 point、不写文档）。
+     * 单击控制点：默认覆盖选择；Shift 加选；Ctrl/⌘ 切换（已选则减选）。
      *
-     * 曲线同时成为主选择，控制网/面板在会话 emit 后自动重画；状态栏文案由
-     * `formatControlPointFocusText` 统一成 `控制点 i/N`。
+     * 只写会话里的独立选中态（不创建 point、不写文档）；曲线/点对象成为对象
+     * 选择锚点，控制网、Gumball、面板在会话 emit 后自动重画。
      */
     function handleControlPointPick(point, modifiers = {}) {
       if (point === null || point === undefined) return null
       if (typeof point.curveId !== 'string') return null
-      const selected = geoSession.selectControlPoint(
-        point.curveId,
-        point.groupIndex,
-        point.pointIndex,
+      let mode = 'replace'
+      if (modifiers.additive === true) mode = 'toggle'
+      else if (modifiers.append === true) mode = 'append'
+      const selected = geoSession.selectControlPoints(
+        [
+          {
+            curveId: point.curveId,
+            groupIndex: point.groupIndex,
+            pointIndex: point.pointIndex,
+          },
+        ],
+        { mode },
       )
-      if (modifiers.append === true || modifiers.additive === true) {
-        controlPointStatusHandle?.update?.()
+      controlPointStatusHandle?.update?.()
+      return selected.length === 0 ? null : selected[selected.length - 1]
+    }
+
+    /** 框选控制点：窗口/交叉结果按 Shift 加选、Ctrl 减选更新集合。 */
+    function handleControlPointSetPick(entries, modifiers = {}) {
+      if (!Array.isArray(entries) || entries.length === 0) {
+        // 框选空区域：覆盖模式下清空控制点选择（Rhino 在空白处框选即取消）。
+        if (modifiers.mode === 'replace') {
+          geoSession.clearControlPointSelection()
+          controlPointStatusHandle?.update?.()
+        }
+        return []
       }
+      const selected = geoSession.selectControlPoints(entries, {
+        mode: modifiers.mode ?? 'replace',
+      })
+      controlPointStatusHandle?.update?.()
       return selected
     }
 
     /**
-     * 拖动虚拟控制点松手：纯函数算补丁 → 一次 `session.update`（一条 undo）。
+     * 拖动控制点松手：纯函数算补丁 → 一次脚本事务（一条 undo）。
      *
      * 拖动中视口只改本地预览坐标，这里才是唯一写文档的入口；取消（Esc）根本
-     * 不会调到这里，所以“Esc 取消 = 零写入”。
+     * 不会调到这里，所以“Esc 取消 = 零写入”。多选时所有点按同一 delta 移动，
+     * 补丁按对象合并，跨曲线也仍只有一条 undo。
+     */
+    async function commitControlPointsDrag(moves) {
+      const state = geoSession.getState()
+      if (!Array.isArray(moves) || moves.length === 0) {
+        return { ok: false, message: '没有可移动的控制点。' }
+      }
+      const entries = moves.map((move) => ({
+        curveId: move.curveId,
+        groupIndex: move.groupIndex,
+        pointIndex: move.pointIndex,
+      }))
+      const deltas = []
+      for (const move of moves) {
+        const resolved = resolveControlPointEntry(state.document, move)
+        if (resolved.ok !== true) {
+          notify(resolved.reason, 'error')
+          return { ok: false, message: resolved.reason }
+        }
+        deltas.push([
+          move.position[0] - resolved.position[0],
+          move.position[1] - resolved.position[1],
+          move.position[2] - resolved.position[2],
+        ])
+      }
+      const delta = deltas[0]
+      const sameDelta = deltas.every(
+        (candidate) =>
+          Math.abs(candidate[0] - delta[0]) <= 1e-9 &&
+          Math.abs(candidate[1] - delta[1]) <= 1e-9 &&
+          Math.abs(candidate[2] - delta[2]) <= 1e-9,
+      )
+      if (!sameDelta) {
+        // 多点拖动必须同一 delta；不同 delta 会让预览与提交语义不一致。
+        return { ok: false, message: '多点拖动使用了不同位移，已取消本次写入。' }
+      }
+      return applyControlPointDelta(delta, {
+        count: moves.length,
+        summary: `已移动 ${moves.length} 个控制点`,
+      })
+    }
+
+    /**
+     * 应用一个控制点位移（拖拽/方向键/坐标输入共用）：一条脚本事务。
+     *
+     * @param {number[]} delta 世界坐标增量（米）
+     * @param {{count?:number, summary?:string}} [options]
+     */
+    async function applyControlPointDelta(delta, options = {}) {
+      const state = geoSession.getState()
+      const entries = state.controlPointSelectionSet
+      if (entries.length === 0) {
+        return { ok: false, message: '没有选中控制点。' }
+      }
+      const spec = controlPointMoveSpec(state.document, entries, delta)
+      if (spec.ok !== true) {
+        notify(spec.reason, 'error')
+        return { ok: false, message: spec.reason }
+      }
+      const result = await geoSession.script([{ op: 'update', patches: spec.patches }])
+      if (result.ok !== true) return result
+      controlPointStatusHandle?.update?.()
+      const count = options.count ?? spec.count
+      const deltaText = delta.map((value) => value.toFixed(3)).join(', ')
+      notify(
+        `${options.summary ?? `已移动 ${count} 个控制点`}：Δ(${deltaText}) m；一条 undo。`,
+        'info',
+      )
+      return {
+        ok: true,
+        count,
+        delta: [...delta],
+        patches: spec.patches,
+        pointIds: spec.pointIds,
+        entries: spec.entries,
+      }
+    }
+
+    /** 变换选中控制点（Gumball 旋转/缩放/平移与调试 API 共用）。 */
+    async function applyControlPointTransform(op, options = {}) {
+      const state = geoSession.getState()
+      const entries =
+        Array.isArray(options.entries) && options.entries.length > 0
+          ? normalizeControlPointSelectionSet(state.document, options.entries)
+          : state.controlPointSelectionSet
+      if (entries.length === 0) {
+        return { ok: false, message: '没有选中控制点。' }
+      }
+      const spec = controlPointTransformSpec(state.document, entries, op)
+      if (spec.ok !== true) {
+        notify(spec.reason, 'error')
+        return { ok: false, message: spec.reason }
+      }
+      const result = await geoSession.script([{ op: 'update', patches: spec.patches }])
+      if (result.ok !== true) return result
+      controlPointStatusHandle?.update?.()
+      const label =
+        op?.kind === 'rotate'
+          ? `已旋转 ${spec.count} 个控制点`
+          : op?.kind === 'scale'
+            ? `已缩放 ${spec.count} 个控制点`
+            : `已移动 ${spec.count} 个控制点`
+      notify(`${label}；一条 undo。`, 'info')
+      return { ok: true, count: spec.count, patches: spec.patches, entries: spec.entries }
+    }
+
+    /** Gumball 在控制点集合上的提交（视口松手回调）。 */
+    function commitControlPointTransform(request) {
+      const entries = Array.isArray(request?.entries) ? request.entries : null
+      return applyControlPointTransform(request?.op, entries === null ? {} : { entries })
+    }
+
+    /**
+     * 兼容旧调试入口：单个虚拟控制点直接拖到某个坐标（一次 update）。
+     * 新代码走 `commitControlPointsDrag`（多选、跨曲线）。
      */
     async function commitControlPointDrag(point, position) {
       const state = geoSession.getState()
@@ -8799,6 +8971,140 @@ export default {
         'info',
       )
       return { ok: true, curveId: spec.curveId, patch: spec.patch, position: spec.position }
+    }
+
+    /** 方向键 nudge（沿当前工作平面）；返回 true = 视口应消费该按键。 */
+    function nudgeControlPoints(direction, options = {}) {
+      if (controlPoints.get().enabled !== true) return false
+      if (geoSession.getState().controlPointSelectionSet.length === 0) return false
+      const step =
+        Number.isFinite(options.step) && options.step > 0
+          ? options.step
+          : controlPointNudgeStep
+      const delta = controlPointNudgeDelta(activeCPlane, direction, step)
+      if (delta === null) return false
+      void applyControlPointDelta(delta, { summary: `方向键微调 ${step} m` })
+      return true
+    }
+
+    /** 设置方向键步长（>0 且有限）；非法输入返回 null（不改变当前值）。 */
+    function setControlPointNudgeStep(value) {
+      const next = parseControlPointNudgeStep(value)
+      if (next === null) return null
+      controlPointNudgeStep = next
+      notify(`控制点微调步长：${next} m。`, 'info')
+      return next
+    }
+
+    /**
+     * 命令行坐标移动控制点：`dx,dy,dz` / `@dx,dy` / `w x,y,z`（绝对世界）。
+     *
+     * @returns {Promise<{ok:boolean, message?:string, ...}>|{ok:false, message:string}}
+     */
+    function moveControlPointsInput(text) {
+      const state = geoSession.getState()
+      if (state.loaded !== true) return { ok: false, message: '几何文档尚未加载。' }
+      if (controlPoints.get().enabled !== true) {
+        return { ok: false, message: '先打开控制点（命令「打开控制点」）。' }
+      }
+      const entries = state.controlPointSelectionSet
+      if (entries.length === 0) {
+        return { ok: false, message: '先选中一个或多个控制点，再输入移动量。' }
+      }
+      const centroid = controlPointCentroid(state.document, entries)
+      if (centroid.ok !== true) return { ok: false, message: centroid.reason }
+      const parsed = parseControlPointMoveInput(text, {
+        cplane: activeCPlane,
+        centroid: centroid.center,
+      })
+      if (parsed.ok !== true) return { ok: false, message: parsed.reason }
+      return applyControlPointDelta(parsed.delta, {
+        summary: `已按 ${parsed.text} 移动 ${entries.length} 个控制点`,
+      })
+    }
+
+    /** 直接按坐标增量移动（调试 API / 命令内部用）。 */
+    function moveControlPointsBy(delta) {
+      if (!Array.isArray(delta) || delta.length < 3) {
+        return { ok: false, message: '移动需要 [dx, dy, dz]（米）。' }
+      }
+      return applyControlPointDelta([delta[0], delta[1], delta[2]], {
+        summary: '已移动控制点',
+      })
+    }
+
+    /* ── 命令行「移动控制点」输入会话（P292） ── */
+
+    const CONTROL_POINT_MOVE_PROMPT =
+      '移动控制点：输入 dx,dy,dz / @dx,dy / w x,y,z（绝对坐标）；Esc 取消'
+
+    function showControlPointMovePrompt(text) {
+      commandDockTab?.setPrompt?.({
+        text: typeof text === 'string' && text !== '' ? text : CONTROL_POINT_MOVE_PROMPT,
+        options: [],
+      })
+      commandDockTab?.focus?.()
+    }
+
+    /** 启动移动输入（命令 `cad3d.controlpoints.move`）：零写入，等坐标。 */
+    function startControlPointMoveInput() {
+      const state = geoSession.getState()
+      if (state.loaded !== true) return { ok: false, message: '几何文档尚未加载。' }
+      if (controlPoints.get().enabled !== true) {
+        return { ok: false, message: '先打开控制点（命令「打开控制点」）。' }
+      }
+      if (state.controlPointSelectionSet.length === 0) {
+        return { ok: false, message: '先选中一个或多个控制点，再执行「移动控制点」。' }
+      }
+      controlPointMovePrompt = { active: true }
+      showControlPointMovePrompt()
+      notify(
+        `移动 ${state.controlPointSelectionSet.length} 个控制点：在命令栏输入 dx,dy,dz / @dx,dy / w x,y,z。`,
+        'info',
+      )
+      return { ok: true, prompt: true, text: CONTROL_POINT_MOVE_PROMPT }
+    }
+
+    /** 结束移动输入（成功后清提示；不写文档）。 */
+    function endControlPointMovePrompt() {
+      if (controlPointMovePrompt === null) return false
+      controlPointMovePrompt = null
+      commandDockTab?.clearPrompt?.()
+      return true
+    }
+
+    /** Esc 取消移动输入：零写入。 */
+    function cancelControlPointMovePrompt() {
+      if (controlPointMovePrompt === null) return false
+      endControlPointMovePrompt()
+      notify('已取消移动控制点（零写入）。', 'info')
+      return true
+    }
+
+    /**
+     * dock/命令行提交时优先解释移动输入；返回 null = 不在移动输入态。
+     *
+     * 解析错误留在输入态并显示原因；真正写入走 `applyControlPointDelta`
+     * （一条 undo），成功后自动结束输入态。
+     */
+    function submitControlPointMoveInput(raw) {
+      if (controlPointMovePrompt === null) return null
+      const result = moveControlPointsInput(raw)
+      if (typeof result?.then === 'function') {
+        const pending = result.then((value) => {
+          if (value?.ok === true) endControlPointMovePrompt()
+          else {
+            showControlPointMovePrompt(
+              `${value?.message ?? '移动失败。'}｜${CONTROL_POINT_MOVE_PROMPT}`,
+            )
+          }
+          return value
+        })
+        return { ok: true, output: '', close: false, executed: true, pending }
+      }
+      const reason = result?.message ?? '移动失败。'
+      showControlPointMovePrompt(`${reason}｜${CONTROL_POINT_MOVE_PROMPT}`)
+      return { ok: false, output: reason, close: false, executed: false }
     }
 
     /**
@@ -8895,8 +9201,44 @@ export default {
      * 删除保护才不会把同一个事务里的点判成“仍被引用”。共享点只解除引用、
      * 不删除点对象（其它对象还在用）。
      */
+    /**
+     * 批量删除选中控制点（多选、跨曲线）：按对象/组倒序删，一次脚本事务。
+     *
+     * 删除后清空控制点集合，但保留被编辑曲线/点的对象选择，方便继续操作。
+     */
+    async function deleteControlPointsSelected(entries) {
+      const state = geoSession.getState()
+      const spec = deleteControlPointsSpec(state.document, entries)
+      if (spec.ok !== true) return { ok: false, message: spec.reason }
+      const actions = []
+      if (spec.patches.length > 0) actions.push({ op: 'update', patches: spec.patches })
+      if (spec.deleteIds.length > 0) actions.push({ op: 'delete', ids: spec.deleteIds })
+      if (actions.length === 0) return { ok: false, message: '没有可删除的控制点。' }
+      const result = await geoSession.script(actions)
+      if (!result.ok) return result
+      geoSession.clearControlPointSelection()
+      if (spec.objectIds.length > 0) geoSession.selectMany(spec.objectIds)
+      controlPointStatusHandle?.update?.()
+      notify(
+        `已删除 ${spec.count} 个控制点（${spec.objectIds.length} 个对象）` +
+          `${spec.deleteIds.length > 0 ? `，点对象一并删除 ${spec.deleteIds.length} 个` : ''}；一条 undo。`,
+        'info',
+      )
+      return {
+        ok: true,
+        removed: spec.removedPointIds,
+        deleteIds: spec.deleteIds,
+        count: spec.count,
+        virtual: spec.virtual,
+      }
+    }
+
     async function deleteControlPoint() {
       const state = geoSession.getState()
+      // P292：多选（跨曲线/跨组）走批量删除，仍是一条 undo。
+      if (state.controlPointSelectionSet.length > 1) {
+        return deleteControlPointsSelected(state.controlPointSelectionSet)
+      }
       const target = controlPointTarget()
       if (target.ok !== true) return { ok: false, message: target.reason }
       if (target.pointIndex === null) {
@@ -8966,6 +9308,7 @@ export default {
       setMode: (enabled) => setControlPointMode(enabled === true),
       insert: () => insertControlPoint(),
       delete: () => deleteControlPoint(),
+      move: () => startControlPointMoveInput(),
     }
 
     const controlPointCommands = createGeoControlPointCommands({
@@ -9616,6 +9959,12 @@ export default {
         // 会话已释放：Esc 仍要能清空输入
       }
       try {
+        // P292：控制点移动输入取消 = 清提示、零写入。
+        if (cancelControlPointMovePrompt()) cancelled = true
+      } catch {
+        // 提示已释放：Esc 仍要能清空输入
+      }
+      try {
         if (pickController.isActive()) {
           pickController.cancel()
           cancelled = true
@@ -9674,6 +10023,33 @@ export default {
         if (intercepted !== null && intercepted !== undefined) {
           return { ...intercepted, close: false }
         }
+      }
+      // P292：控制点「移动」命令正在等坐标输入。
+      if (controlPointMovePrompt !== null) {
+        const intercepted = submitControlPointMoveInput(raw)
+        if (intercepted !== null && intercepted !== undefined) return intercepted
+      }
+      // P292：没有活动命令时，控制点选中态下直接输入坐标 = 移动选中控制点
+      // （Rhino 习惯：选中对象后直接敲坐标）。命令名不会命中这个正则。
+      if (
+        controlPoints.get().enabled === true &&
+        geoSession.getState().controlPointSelectionSet.length > 0 &&
+        looksLikeControlPointCoordinates(raw)
+      ) {
+        const moved = moveControlPointsInput(raw)
+        if (typeof moved?.then === 'function') {
+          return {
+            ok: true,
+            output: '',
+            close: false,
+            executed: true,
+            pending: moved.then((value) => {
+              if (value?.ok !== true) notify(value?.message ?? '移动控制点失败。', 'error')
+              return value
+            }),
+          }
+        }
+        return commandError(moved?.message ?? '移动控制点失败。')
       }
       const parsed = parseCommandInput(raw, { aliases: commandLineAliases() })
       if (parsed.kind === 'empty') {
@@ -9798,6 +10174,17 @@ export default {
       // 正在拖 Gumball / 控制点时，Delete 属于那次拖拽的键位语义，不能顺手
       // 把正在拖的对象删掉。
       if (geoOverlay?.gumballDragInfo?.() != null || geoOverlay?.controlPointDragInfo?.() != null) {
+        return
+      }
+      // P292：控制点模式且有多选时，Delete 删的是控制点而不是曲线/对象。
+      if (
+        controlPoints.get().enabled === true &&
+        geoSession.getState().controlPointSelectionSet.length > 0
+      ) {
+        const controlCommand = commandRegistry.get('cad3d.controlpoints.delete')
+        event.preventDefault?.()
+        event.stopPropagation?.()
+        if (controlCommand !== undefined) void controlCommand.run()
         return
       }
       const sub = subSelection.snapshot()
@@ -10801,10 +11188,24 @@ export default {
       controlPoints: () => {
         const state = geoSession.getState()
         const enabled = controlPoints.get().enabled
+        const centroid = controlPointCentroid(
+          state.document,
+          state.controlPointSelectionSet,
+        )
         return {
           enabled,
           text: formatControlPointState(enabled),
           selection: state.controlPointSelection ?? null,
+          selectionSet: state.controlPointSelectionSet.map((entry) => ({ ...entry })),
+          selectedCount: state.controlPointSelectionSet.length,
+          selectedCurveCount: new Set(
+            state.controlPointSelectionSet.map((entry) => entry.curveId),
+          ).size,
+          centroid: centroid.ok === true ? [...centroid.center] : null,
+          nudgeStep: controlPointNudgeStep,
+          movePrompt: controlPointMovePrompt !== null,
+          gumballTarget:
+            geoOverlay?.gumballInfo?.()?.target ?? null,
           overlay: geoOverlay?.controlPointInfo?.() ?? null,
           panel: controlPointPanelInfoFromState(state, enabled),
           focus: controlPointFocus(
@@ -10816,6 +11217,7 @@ export default {
             state.document,
             state.selectedIds,
             state.controlPointSelection ?? null,
+            state.controlPointSelectionSet,
           ),
         }
       },
@@ -10832,14 +11234,49 @@ export default {
       // 虚拟控制点选中/拖动/屏幕坐标：验收用真实鼠标事件前先拿到标记位置。
       selectControlPoint: (curveId, groupIndex, pointIndex) =>
         geoSession.selectControlPoint(curveId, groupIndex, pointIndex),
+      /** P292：多选（mode=replace/append/remove/toggle）。 */
+      selectControlPoints: (entries, options) =>
+        geoSession.selectControlPoints(entries, options ?? { mode: 'replace' }),
       clearControlPointSelection: () => geoSession.clearControlPointSelection(),
       controlPointSelection: () => geoSession.getControlPointSelection(),
+      controlPointSelectionSet: () => geoSession.getControlPointSelectionSet(),
+      controlPointCentroid: () => {
+        const state = geoSession.getState()
+        const centroid = controlPointCentroid(
+          state.document,
+          state.controlPointSelectionSet,
+        )
+        return centroid.ok === true
+          ? { center: [...centroid.center], count: centroid.count }
+          : null
+      },
       controlPointMarkers: () => geoOverlay?.controlPointMarkers?.() ?? [],
       controlPointDragInfo: () => geoOverlay?.controlPointDragInfo?.() ?? null,
+      /** P292：框选控制点（窗口/交叉），返回命中集合。 */
+      controlPointBoxSelect: (drag, modifiers) =>
+        geoOverlay?.controlPointBoxSelect?.(drag, modifiers ?? {}) ?? {
+          ok: false,
+          reason: '三维视口尚未就绪。',
+        },
+      /** P292：按世界增量移动选中控制点（一条 undo）。 */
+      moveControlPoints: (delta) => moveControlPointsBy(delta),
+      /** P292：命令行坐标移动（dx,dy,dz / @dx,dy / w x,y,z）。 */
+      moveControlPointsInput: (text) => moveControlPointsInput(text),
+      /** P292：Gumball 等价变换（调试/验收可绕开真实鼠标）。 */
+      transformControlPoints: (op, entries) =>
+        applyControlPointTransform(op, Array.isArray(entries) ? { entries } : {}),
+      /** P292：方向键微调（direction 同 controlPointNudgeDelta）。 */
+      nudgeControlPoints: (direction, options) =>
+        nudgeControlPoints(direction, options ?? {}),
+      controlPointNudgeStep: () => controlPointNudgeStep,
+      setControlPointNudgeStep: (value) => setControlPointNudgeStep(value),
+      startControlPointMove: () => startControlPointMoveInput(),
+      cancelControlPointMove: () => cancelControlPointMovePrompt(),
       dragControlPoint: (curveId, groupIndex, pointIndex, position) => {
         const point = { curveId, groupIndex, pointIndex }
         return commitControlPointDrag(point, position)
       },
+      dragControlPoints: (moves) => commitControlPointsDrag(moves),
       // NURBS（阶段 B）：摘要 + 采样折线 + 控制点组/控制网，验收不必再读内部结构。
       // 实际画出的曲线（非模型数据）：验收确认 NURBS 确实进入绘制层。
       drawnCurves: () => geoOverlay?.curveInfo?.() ?? null,

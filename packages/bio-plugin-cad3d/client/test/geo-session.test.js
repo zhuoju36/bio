@@ -1218,3 +1218,162 @@ test('createBatch：曲线点 id 入参同样归一化为坐标后提交（P231 
     ],
   })
 })
+
+/* ───────────── P292：控制点多选集合 ───────────── */
+
+function multiCurveDocument() {
+  return {
+    ...EMPTY_DOCUMENT,
+    counters: { point: 0, curve: 4, surface: 0 },
+    objects: [
+      {
+        kind: 'polyline',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        points: [
+          [0, 0, 0],
+          [1, 0, 0],
+          [2, 0, 0],
+        ],
+        closed: false,
+      },
+      {
+        kind: 'polyline',
+        id: 'cv-2',
+        layerId: 'ly-1',
+        points: [
+          [0, 1, 0],
+          [1, 1, 0],
+        ],
+        closed: false,
+      },
+    ],
+  }
+}
+
+test('selectControlPoints：跨曲线 append/remove/toggle，对象选择取锚点曲线', async () => {
+  const { fetchImpl } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, {
+        ok: true,
+        document: multiCurveDocument(),
+        history: { canUndo: false, canRedo: false, depth: 0 },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  const first = session.selectControlPoints([{ curveId: 'cv-1', groupIndex: 0, pointIndex: 0 }], {
+    mode: 'replace',
+  })
+  assert.deepEqual(first, [{ curveId: 'cv-1', groupIndex: 0, pointIndex: 0 }])
+  assert.deepEqual(session.getState().selectedIds, ['cv-1'])
+  assert.deepEqual(session.getState().controlPointSelection, {
+    curveId: 'cv-1',
+    groupIndex: 0,
+    pointIndex: 0,
+  })
+
+  const apppended = session.selectControlPoints(
+    [{ curveId: 'cv-2', groupIndex: 0, pointIndex: 1 }],
+    { mode: 'append' },
+  )
+  assert.equal(apppended.length, 2)
+  assert.deepEqual(session.getState().selectedIds, ['cv-1', 'cv-2'])
+  assert.equal(session.getState().controlPointSelectionSet.length, 2)
+
+  // Ctrl 切换：已选 → 减选；焦点回落到仍在集合里的最后一项。
+  const removed = session.selectControlPoints(
+    [{ curveId: 'cv-1', groupIndex: 0, pointIndex: 0 }],
+    { mode: 'toggle' },
+  )
+  assert.deepEqual(removed, [{ curveId: 'cv-2', groupIndex: 0, pointIndex: 1 }])
+  // 虚拟控制点选择不破坏对象选择：两条曲线仍选中。
+  assert.deepEqual(session.getState().selectedIds, ['cv-1', 'cv-2'])
+  assert.deepEqual(session.getState().controlPointSelection, {
+    curveId: 'cv-2',
+    groupIndex: 0,
+    pointIndex: 1,
+  })
+
+  // 减光：对象选择保持不动。
+  session.selectControlPoints([{ curveId: 'cv-2', groupIndex: 0, pointIndex: 1 }], {
+    mode: 'remove',
+  })
+  assert.equal(session.getState().controlPointSelectionSet.length, 0)
+  assert.equal(session.getState().controlPointSelection, null)
+  assert.deepEqual(session.getState().selectedIds, ['cv-1', 'cv-2'])
+})
+
+test('对象选择变化：同一曲线保留控制点集合，换对象清空', async () => {
+  const { fetchImpl } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, {
+        ok: true,
+        document: multiCurveDocument(),
+        history: { canUndo: false, canRedo: false, depth: 0 },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  session.selectControlPoints([{ curveId: 'cv-1', groupIndex: 0, pointIndex: 1 }], {
+    mode: 'replace',
+  })
+  session.select('cv-1')
+  assert.equal(session.getState().controlPointSelectionSet.length, 1)
+  session.select('cv-2')
+  assert.equal(session.getState().controlPointSelectionSet.length, 0)
+  assert.equal(session.getState().controlPointSelection, null)
+})
+
+test('applyDocument：控制点被删/曲线变短后集合自动归一化', async () => {
+  const shorter = {
+    ...multiCurveDocument(),
+    objects: [
+      {
+        kind: 'polyline',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        points: [
+          [0, 0, 0],
+          [1, 0, 0],
+        ],
+        closed: false,
+      },
+      multiCurveDocument().objects[1],
+    ],
+  }
+  const { fetchImpl } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, {
+        ok: true,
+        document: multiCurveDocument(),
+        history: { canUndo: false, canRedo: false, depth: 0 },
+      }),
+    [GEO_ENDPOINTS.update]: () =>
+      response(200, {
+        ok: true,
+        document: shorter,
+        history: { canUndo: true, canRedo: false, depth: 1 },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  session.selectControlPoints(
+    [
+      { curveId: 'cv-1', groupIndex: 0, pointIndex: 2 },
+      { curveId: 'cv-2', groupIndex: 0, pointIndex: 0 },
+    ],
+    { mode: 'replace' },
+  )
+  assert.equal(session.getState().controlPointSelectionSet.length, 2)
+  const result = await session.update('cv-1', { points: [[0, 0, 0], [1, 0, 0]] })
+  assert.equal(result.ok, true)
+  assert.deepEqual(session.getState().controlPointSelectionSet, [
+    { curveId: 'cv-2', groupIndex: 0, pointIndex: 0 },
+  ])
+  assert.deepEqual(session.getState().controlPointSelection, {
+    curveId: 'cv-2',
+    groupIndex: 0,
+    pointIndex: 0,
+  })
+})
