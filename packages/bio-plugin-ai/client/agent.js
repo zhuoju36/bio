@@ -38,7 +38,7 @@
  *    模型就会去解析散文取 id，而那是这类系统最常见的隐性 bug。
  * 2. **工具失败不中断循环。** 模型看到 `{ ok: false, error, issues }` 才能自我修正；
  *    把异常抛到界面上，等于把一次本来能自愈的调用变成一次失败。
- * 3. **有上限。** 每轮最多 `maxSteps` 次工具调用，到顶就停下并如实说明——
+ * 3. **有上限。** 每轮最多 `maxSteps` 次工具调用（缺省 32），到顶就停下并如实说明——
  *    没有上限的循环会烧掉额度，也会让"它到底在干什么"变得不可解释。
  *
  * ## 上下文预算（P273，对齐 DSH）
@@ -550,7 +550,7 @@ function toolMessage(call, outcome, budget = TOOL_RESULT_BUDGET) {
  *   `() => window.__draftTools | null`。需要 `functions()` 与 `call()`；
  *   可选 `list()`（带 `impact` 的声明）与 `preview(name, args)`（提案卡预览）。
  * @param options.tools 静态工具入口（测试/脚本用；给了 `getTools` 时以 `getTools` 为准）。
- * @param options.maxSteps 单轮最多几次工具调用，缺省 8。
+ * @param options.maxSteps 单轮最多几次工具调用，缺省 32。
  * @param options.systemPrompt 覆盖默认系统提示词（静态字符串）。
  * @param options.buildSystemPrompt 每步重建系统提示词：
  *   `({step, droppedTurns, historyChars, summary}) => string`。给了它时优先于
@@ -566,7 +566,7 @@ export function createAgent(options) {
   }
   const getTools =
     typeof options.getTools === 'function' ? options.getTools : () => options.tools ?? null
-  const maxSteps = options.maxSteps ?? 8
+  const maxSteps = options.maxSteps ?? 32
   const staticPrompt =
     typeof options.systemPrompt === 'string' && options.systemPrompt !== ''
       ? options.systemPrompt
