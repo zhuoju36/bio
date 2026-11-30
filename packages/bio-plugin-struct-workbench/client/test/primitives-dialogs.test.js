@@ -163,7 +163,8 @@ test('荷载对话框：原语 + 类型切换显隐用 hidden + 行内错误', (
   const nodal = byClass(record.root, 'load-type-nodal')
   nodal.checked = true
   nodal.dispatch('change')
-  assert.equal(byClass(record.root, 'load-direction-row').hidden, true)
+  // 结点荷载也显示方向行（坐标系只有 分量 / 重力 两种取值）。
+  assert.equal(byClass(record.root, 'load-direction-row').hidden, false)
   assert.equal(byClass(record.root, 'load-nodal-row').hidden, false)
 
   const value = byClass(record.root, 'load-value')

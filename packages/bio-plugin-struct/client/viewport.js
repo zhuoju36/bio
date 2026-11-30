@@ -2322,7 +2322,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             notes.loads.push(`结点荷载找不到锚点（构件 #${String(load.member)}）`)
             continue
           }
-          const { force, magnitude } = L.nodalForceVector(load.components)
+          const { force, magnitude } = L.nodalLoadForceVector(load)
           const label = L.loadLabel(load, scale)
           if (magnitude > 0 && maxima.nodal > 0) {
             const sign = scale >= 0 ? 1 : -1
