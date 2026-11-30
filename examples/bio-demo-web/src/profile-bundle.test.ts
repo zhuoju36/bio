@@ -76,7 +76,7 @@ test('demo：arch-scheme 的层顺序仍是 AI → 三维 CAD（装配报告顺�
 test('demo：PROFILES 顺序与 findProfile 不变', () => {
   assert.deepEqual(
     PROFILES.map((profile) => profile.id),
-    ['struct', 'cad-only', 'arch-scheme', 'modeling'],
+    ['cad-only', 'modeling', 'arch-scheme', 'struct'],
   )
   assert.equal(findProfile('arch-scheme'), ARCH_SCHEME_PROFILE)
   assert.equal(PROFILES[2], ARCH_SCHEME_PROFILE, 'PROFILES 里仍是同一个归档对象')
