@@ -1,6 +1,8 @@
 # P252 网格 M4：QuadRemesh 决策 / Spike
 
-> 状态：**M4a 决策完成；未接入产品命令**（2026-11-30）
+> 状态：**M4a 决策完成；未接入产品命令**（2026-11-30）。
+> M4b-1 质量探针实测见 [p260-quadremesh-spike.md](p260-quadremesh-spike.md)：
+> 保留全部面后仍不通过目标/边界/性能门槛，**产品化阻塞，不注册命令**。
 > 关联：[p248-mesh-smooth.md](p248-mesh-smooth.md) §7（QuadRemesh 缺口）、
 > [p250-mesh-boolean.md](p250-mesh-boolean.md)（M3 网格编辑）、
 > [p193-remesh.md](p193-remesh.md)（三角各向同性重网格）、
@@ -284,7 +286,7 @@ npm pack autoremesher@0.1.1 && tar xzf autoremesher-0.1.1.tgz
 
 数据模型 + 校验/统计/三角化/规划 + SPI + 测试；没有依赖、没有命令。
 
-### M4b-1：原生质量探针（2–3 人日）
+### M4b-1：原生质量探针（2–3 人日，已完成，见 p260）
 
 同一组 3 个建筑构件夹具（建议：带洞的墙板、L 形墙、薄壁箱体；另加单位立方体
 与圆柱做回归）：
