@@ -18,11 +18,11 @@
 | [编组与施工阶段：显式集合、按组赋值与只激活构件](groups-stages.md) | 编组是显式集合（构件 id、连接 id、节点坐标引用）；施工阶段按组展开时只激活构件，含连接/节点引用的组会被拒绝。AI 能增改删编组、按组赋值与编辑阶段。 | 13 |
 | [导入导出与项目文件：新建/保存/打开、DXF、CSV 与单位](import-export.md) | 新建/打开/保存项目与 CSV 导出有 AI 工具；DXF 导入导出目前走工作台或 HTTP 端点。写盘类操作不可撤销，必须用户确认。 | 8 |
 | [错误与排障：常见拒绝、错误码与下一步](errors-troubleshooting.md) | 工具失败是**领域结果**，不是异常：读 `{ ok:false, error, issues }` 修正后重试；同一个坏调用不要重复三次。 | 15 |
-| [三维 CAD 几何：文档对象、曲线、曲面、实体与 3dm 交换](cad-geometry.md) | 先 `cad.get_state` 读当前文档，再按“点/曲线 → 曲面 → 实体”的顺序建；所有创建/编辑都记**一条 undo**，失败零写入，服务端原因原文返回。 | 45 |
+| [三维 CAD 几何：文档对象、曲线、曲面、多重曲面、块与 3dm 交换](cad-geometry.md) | 先 `cad.get_state` 读当前文档，再按“点/曲线 → 曲面 → 多重曲面/块”推进；创建/编辑都记**一条 undo**，失败零写入；native-only 能力未握手时原文拒绝，不伪造。 | 65 |
 | [三维网格：编辑、布尔/切割/修剪/合并、边线与只读分析](cad-mesh.md) | 网格操作的目标是**文档网格 id**（`ms-*`，见 `cad.list_objects`），不是 B-rep 的 `bodyId`；每个写工具只改一次文档 = 一条 undo，失败零写入，内核原因原文返回。 | 24 |
 | [SDF 客户端树：建基元、组合、变换、分辨率、预览与转网格](cad-sdf.md) | SDF 树只在**当前页面会话**里：不进几何文档 schema、没有 undo、刷新即丢；只有 `cad.sdf_to_mesh` 会把结果写成文档网格（一条 undo）。转出的是 Dual Contouring 近似网格，不是 B-rep 实体。 | 15 |
 
-## 工具 → 主题（149 个）
+## 工具 → 主题（169 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -134,6 +134,13 @@
 | `cad.create_patch_surface` | reversible | 由恰好 4 条边界曲线补面：boundaries 给 4 条曲线 id，也接受旧点 id 矩阵（每条 ≥2 点） | [cad-geometry](cad-geometry.md) |
 | `cad.sew_surfaces` | reversible | 把 ≥2 个文档曲面缝成 B-rep 结果：先把每个曲面 ensure 成内核 surface-N，再 POST /brep/sew，结果登记进 B-rep 结果列表（bre… | [cad-geometry](cad-geometry.md) |
 | `cad.trim_surface` | reversible | 按当前工作平面（法向/原点）沿法向偏移 offset 后修剪一个曲面，keepSide 选择保留正/反一侧；结果登记进 B-rep 结果列表（brep-N）并在视口显示 | [cad-geometry](cad-geometry.md) |
+| `cad.join_surfaces` | reversible | 把 ≥2 个曲面写成 joined-surface 文档对象：sources 记录来源曲面，删除保护仍生效；写文档前先用内核预览同一条重建链，失败零写入 | [cad-geometry](cad-geometry.md) |
+| `cad.trim_surface_by_curve` | reversible | 用 ≥1 条闭合边界曲线（圆/椭圆/闭合多段线/闭合样条，必须共面）修剪 1 个曲面，写成 trimmed-surface 文档对象（记录 source/cutters 历史… | [cad-geometry](cad-geometry.md) |
+| `cad.untrim_surface` | reversible | 删除一个 trimmed-surface 的修剪历史并恢复来源曲面：只删除修剪面对象本身，来源曲面从未被修改、原样保留 | [cad-geometry](cad-geometry.md) |
+| `cad.offset_surface` | reversible | 沿法向把 1 个曲面或多重曲面偏移 distance，写成 offset-surface 文档对象（source/distance 历史）；正距离沿源法向、负距离反向，不能为… | [cad-geometry](cad-geometry.md) |
+| `cad.shell_surface` | reversible | 把 1 个面/壳（或多重曲面）按壁厚加厚成实体，写成 shell-surface 文档对象（source/thickness 历史）；thickness 必须 > 0 | [cad-geometry](cad-geometry.md) |
+| `cad.network_surface` | reversible | 用 2–4 条开放曲线建 B 样条面，写成 polysurface 文档对象：2 条按截面放样、3–4 条按闭环 Coons 填充（native sidecar 的 Geom… | [cad-geometry](cad-geometry.md) |
+| `cad.fillet_polysurface_edges` | reversible | 对 1 个多重曲面选中的边倒圆角：edgeIndices 是 0 基边号（见 cad.get_polysurface），radius 单位米、必须 > 0；原生 sideca… | [cad-geometry](cad-geometry.md) |
 | `cad.fillet_body` | reversible | 对实体全部边倒圆角（内核 v1 不支持单边选择） | [cad-geometry](cad-geometry.md)、[cad-sdf](cad-sdf.md) |
 | `cad.chamfer_body` | reversible | 对实体全部边倒角（内核 v1 不支持单边选择） | [cad-geometry](cad-geometry.md) |
 | `cad.shell_body` | reversible | 按壁厚抽壳 | [cad-geometry](cad-geometry.md) |
@@ -141,6 +148,19 @@
 | `cad.thicken_body` | reversible | 按厚度把实体加厚为 B-rep 结果 | [cad-geometry](cad-geometry.md) |
 | `cad.section_bodies` | reversible | 求两个实体的截面/交线（纯边结果） | [cad-geometry](cad-geometry.md) |
 | `cad.list_bodies` | read | 列出 3D 实体会话里的实体（bodyId、体积/质量/面数/三角形数）与当前选中实体 | [cad-geometry](cad-geometry.md) |
+| `cad.get_polysurface` | read | 读取一个多重曲面的持久化摘要：面积、valid、是否实体、面数与逐面面积、边数与逐边相邻面号（0 基），以及 sources/editHistory/bounds | [cad-geometry](cad-geometry.md) |
+| `cad.capture_polysurface` | reversible | 把 ≥1 个曲面（含 Join/修剪历史面）的精确 B-Rep、face/edge 拓扑与显示网格存成 polysurface 文档对象；多张曲面先用 Join 同一条重建链… | [cad-geometry](cad-geometry.md) |
+| `cad.extract_polysurface_faces` | reversible | 把多重曲面选中的面逐一提取成新的 polysurface 文档对象（每张面一个对象，Rhino ExtractSrf 语义）；来源对象保留，新对象 sources 记录它 | [cad-geometry](cad-geometry.md) |
+| `cad.explode_polysurface` | reversible | 把 ≥1 个多重曲面按面炸开成多个 polysurface 对象，并在同一事务里删除原对象；结果用 editHistory 记录 explode 溯源（sources 为空，… | [cad-geometry](cad-geometry.md) |
+| `cad.split_polysurface` | reversible | 把 1 个多重曲面沿面或边拆成多个 polysurface：faceIndices = 选中面一块/其余一块（给全部面等于没分割，拒绝）；edgeIndices = 把选中边… | [cad-geometry](cad-geometry.md) |
+| `cad.rebuild_polysurface` | reversible | 用内核重新捕获 1 个多重曲面的 B-Rep/拓扑/网格并写回同一个对象（面级编辑后刷新）；保留样式/逐面颜色/溯源，面数变化会如实报告 | [cad-geometry](cad-geometry.md) |
+| `cad.list_blocks` | read | 列出当前文档的块定义（id/名称/对象数/被实例引用数）与块实例（id/definitionId/insert/rotation/scale），以及当前是否正在编辑某个定义 | [cad-geometry](cad-geometry.md) |
+| `cad.create_block` | reversible | 由 ≥1 个模型空间对象创建块定义并命名 | [cad-geometry](cad-geometry.md) |
+| `cad.insert_block` | reversible | 在文档里插入一个块实例：definitionId 必须是已存在的 block-definition（见 cad.list_blocks），insert 是插入点 [x,y,z… | [cad-geometry](cad-geometry.md) |
+| `cad.explode_block` | reversible | 把一个块实例炸开成展开后的普通几何对象，并删除实例；整批一条 undo | [cad-geometry](cad-geometry.md) |
+| `cad.open_block_definition` | reversible | 进入块定义编辑模式：文档切换为该定义的局部几何（提升为顶层对象），供后续编辑；此时不能用普通写工具改真实文档，需 cad.save_block_edit 保存或 cad.ca… | [cad-geometry](cad-geometry.md) |
+| `cad.save_block_edit` | reversible | 把块编辑模式下的局部几何写回定义（可选同时改名），回到真实文档；写回属于真实文档的一次 undo（标签「编辑块定义」） | [cad-geometry](cad-geometry.md) |
+| `cad.cancel_block_edit` | reversible | 丢弃块编辑模式下的改动并回到真实文档；不产生 undo | [cad-geometry](cad-geometry.md) |
 | `cad.mesh_measure` | read | 测量一个文档网格：体积、面积、三角数、是否流形（内核测量，只读、不写文档） | [cad-mesh](cad-mesh.md)、[cad-sdf](cad-sdf.md) |
 | `cad.mesh_boolean` | reversible | 对两个文档网格做并集/差集/交集（a − b 指 idA − idB），结果写入文档为一个**新网格**对象，两个源对象保留；一条 undo | [cad-mesh](cad-mesh.md) |
 | `cad.mesh_simplify` | reversible | 按比例减面并**更新原网格对象**（id/图层/名称保留），一条 undo | [cad-mesh](cad-mesh.md) |
