@@ -85,6 +85,7 @@ import {
 } from './src/geo-surface-api.ts'
 import { surfaceAnalysisResponse } from './src/surface-analysis.ts'
 import {
+  NATIVE_BREP_PATH,
   NATIVE_SURFACE_PATH,
   createNativeSurfaceService,
 } from './src/native-surface-api.ts'
@@ -3553,6 +3554,53 @@ async function handleRequest(
     // 与 `/api/struct/*` 并列：路由只做 HTTP 适配（读 body、调用纯函数、写
     // JSON），对象/撤销/保存的契约与错误码全在 `src/geo-api.ts`。
     //
+    /*
+     * 原生 MeshToNURBS（P262）：/api/native/brep/mesh-to-nurbs。
+     *
+     * 与原生曲面共用同一个 sidecar 内核/可用性视图（无 binary 时同样是 503
+     * geometry-native-unavailable）；这里只多一条"三角网格 → BRep 快照"的入口。
+     * 结果字节可直接交给 /api/solid/brep/restore 落成 P259 的 polysurface。
+     */
+    if (url.pathname === NATIVE_BREP_PATH || url.pathname.startsWith(`${NATIVE_BREP_PATH}/`)) {
+      if (capabilities.cad3d !== true) {
+        json(response, 503, {
+          ok: false,
+          error: { code: 'geo-disabled', message: '当前 profile 没有装配三维 CAD 插件。' },
+        })
+        return
+      }
+      if (request.method !== 'POST' || url.pathname !== `${NATIVE_BREP_PATH}/mesh-to-nurbs`) {
+        json(response, 404, {
+          ok: false,
+          error: {
+            code: 'native-brep-unknown-route',
+            message:
+              `接口不存在：${request.method} ${url.pathname}。` +
+              '原生 MeshToNURBS 只提供 POST /api/native/brep/mesh-to-nurbs。',
+          },
+        })
+        return
+      }
+      const text = await readBody(request)
+      let nativeBody: unknown
+      try {
+        nativeBody = text.trim() === '' ? {} : JSON.parse(text)
+      } catch {
+        json(response, 400, {
+          ok: false,
+          error: {
+            code: 'native-brep-invalid',
+            message: '请求体不是合法 JSON',
+            field: 'body',
+          },
+        })
+        return
+      }
+      const nativeResult = await nativeSurfaceService.meshToBrep(nativeBody)
+      json(response, nativeResult.status, nativeResult.body)
+      return
+    }
+
     /*
      * 原生曲面控制网（S5/P258）：/api/native/surface 与其子路径。
      *

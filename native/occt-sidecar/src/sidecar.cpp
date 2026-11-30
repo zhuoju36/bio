@@ -132,6 +132,7 @@ json Sidecar::handshakeJson() const {
       {"readSurfaceControlNet", true},
       {"setSurfacePole", true},
       {"rebuildFace", true},
+      {"meshToBrep", true},
       {"brepImport", false},
       // K2 只绑最小几何；完整 SolidKernel（曲线/曲面/布尔/IO）在 K3。
       {"solidKernel", false},
@@ -336,6 +337,40 @@ json Sidecar::rebuildFace(const json& params) {
   return std::move(result.payload);
 }
 
+json Sidecar::meshToBrep(const json& params) {
+  Session& session = requireSession(params);
+  requireShapeCapacity(session);
+  if (!params.contains("mesh")) {
+    fail("sidecar-invalid-parameter", "缺少 mesh（{positions, indices}）。");
+  }
+  bool mergeCoplanar = true;
+  if (params.contains("mergeCoplanar") && !params["mergeCoplanar"].is_null()) {
+    if (!params["mergeCoplanar"].is_boolean()) {
+      fail("sidecar-invalid-parameter", "mergeCoplanar 必须是布尔值。");
+    }
+    mergeCoplanar = params["mergeCoplanar"].get<bool>();
+  }
+  const double tolerance = optionalNumber(params, "tolerance", 1.0e-6);
+  const double deflection = optionalNumber(params, "deflection", kDefaultDeflection);
+  // 先按输入三角形数做上限判定，避免 "先建 20 万个面再报错" 的整段内存峰值。
+  if (params["mesh"].is_object() && params["mesh"].contains("indices") &&
+      params["mesh"]["indices"].is_array()) {
+    const std::size_t triangleCount = params["mesh"]["indices"].size() / 3;
+    if (triangleCount > static_cast<std::size_t>(kMaxMeshToBrepTriangles)) {
+      fail("sidecar-limit-exceeded",
+           "输入三角形数 " + std::to_string(triangleCount) + " 超过 MeshToNURBS 上限 " +
+               std::to_string(kMaxMeshToBrepTriangles) +
+               "；请先抽稀/分块（逐三角建面会让 BRep 体积按三角数线性增长）。");
+    }
+  }
+  ++session.shapeSequence;
+  const std::string shapeId = "shape-" + std::to_string(session.shapeSequence);
+  MeshBrepResult result = bio::occt::meshToBrep(params["mesh"], mergeCoplanar, tolerance,
+                                                deflection, kMaxMeshToBrepTriangles, shapeId);
+  session.shapes[shapeId] = result.shape;
+  return std::move(result.payload);
+}
+
 json Sidecar::handle(const std::string& method, const json& params) {
   if (method == "handshake") {
     handshaked_ = true;
@@ -357,6 +392,7 @@ json Sidecar::handle(const std::string& method, const json& params) {
   if (method == "readSurfaceControlNet") return readSurfaceControlNet(params);
   if (method == "setSurfacePole") return setSurfacePole(params);
   if (method == "rebuildFace") return rebuildFace(params);
+  if (method == "meshToBrep") return meshToBrep(params);
   fail("sidecar-invalid-parameter", "未知方法 " + method + "。");
 }
 

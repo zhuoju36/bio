@@ -29,6 +29,8 @@ export const NATIVE_SIDECAR_ERROR_CODES = [
   'sidecar-limit-exceeded',
   /** 参数非法（客户端在发请求前也能判，协议层再兜一次）。 */
   'sidecar-invalid-parameter',
+  /** 握手成功的 sidecar 构建未声明该能力（旧 binary；方法不会发出去）。 */
+  'sidecar-capability-missing',
   /** OCCT 计算失败（不是传输问题）。 */
   'sidecar-operation-failed',
   /** sidecar 内部错误（未预期异常）。 */
