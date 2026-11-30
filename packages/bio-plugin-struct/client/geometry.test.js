@@ -21,8 +21,10 @@ import {
   forceFlagQuads,
   hermiteCurvePoints,
   internalForceFlag,
+  defaultSectionWidth,
   memberBasis,
   memberFrame,
+  memberSolidFrame,
   modelBounds,
   niceGridSize,
   parseSectionNotation,
@@ -30,6 +32,9 @@ import {
   plateAxes,
   plateSolid,
   plateThickness,
+  rotateAroundAxis,
+  sectionEndFlags,
+  sectionEndOffsets,
   sectionSize,
   SUPPORT_AXES_COLORS,
   SUPPORT_AXES_LENGTH,
@@ -688,4 +693,130 @@ test('internalForceFlag：maxAbs 让分段共用同一归一化，振幅比例�
   // 顶点/索引形状不因 colorSign / maxAbs 改变。
   const quads = forceFlagQuads(shared)
   assert.equal(quads.positions.length, 6 * (segment.length - 1) * 3)
+})
+
+
+test('memberBasis：缺 bDir 时默认宽向与内核 frameAxes 同式（水平梁 Y、竖杆 X）', () => {
+  const horizontal = memberBasis([0, 0, 0], [4, 0, 0], undefined)
+  closeVec(horizontal.width, [0, 1, 0])
+  closeVec(horizontal.height, [0, 0, 1])
+  const vertical = memberBasis([0, 0, 0], [0, 0, 3], undefined)
+  closeVec(vertical.width, [1, 0, 0])
+  closeVec(vertical.height, [0, 1, 0])
+  // 斜杆（3-4-5）：e2 是水平横向垂线，v 不再是全局 Z。
+  const diagonal = memberBasis([0, 0, 0], [2.4, 0, 3.2], undefined)
+  closeVec(diagonal.width, [0, 1, 0])
+  closeVec(diagonal.height, [-0.8, 0, 0.6])
+  closeVec(defaultSectionWidth([0, 0, 0], [4, 0, 0]), [0, 1, 0])
+  closeVec(defaultSectionWidth([0, 0, 0], [0, 0, 4]), [1, 0, 0])
+})
+
+test('memberBasis：hDir 参与定基并校正为右手基；正交化坏数据', () => {
+  const basis = memberBasis([0, 0, 0], [4, 0, 0], [0, 1, 0], [0, 0, 1])
+  closeVec(basis.width, [0, 1, 0])
+  closeVec(basis.height, [0, 0, 1])
+  // 反向 hDir：翻回右手基，不让截面上下颠倒。
+  const flipped = memberBasis([0, 0, 0], [4, 0, 0], [0, 1, 0], [0, 0, -1])
+  closeVec(flipped.height, [0, 0, 1])
+  // 带沿轴分量的 hDir 先做 Gram–Schmidt。
+  const skewed = memberBasis([0, 0, 0], [4, 0, 0], [0, 1, 0], [0.5, 0, 1])
+  close(dotOf(skewed.height, skewed.axis), 0, 1e-12)
+  close(dotOf(skewed.height, skewed.width), 0, 1e-12)
+})
+
+test('rotateAroundAxis：绕 X 轴转 90° 把 Y 转到 Z（右手定则）', () => {
+  closeVec(rotateAroundAxis([0, 1, 0], [1, 0, 0], Math.PI / 2), [0, 0, 1])
+  closeVec(rotateAroundAxis([0, 0, 1], [1, 0, 0], Math.PI / 2), [0, -1, 0])
+})
+
+test('memberSolidFrame：beta 在缺 bDir 时把默认宽向绕杆轴转（不是世界 [0,1,0] 硬套）', () => {
+  const frame = memberSolidFrame(
+    { from: [0, 0, 0], to: [4, 0, 0] },
+    { beta: Math.PI / 6 },
+  )
+  assert.notEqual(frame, null)
+  const cos = Math.cos(Math.PI / 6)
+  const sin = Math.sin(Math.PI / 6)
+  closeVec(frame.basis.width, [0, cos, sin], 1e-12)
+  // 高向 = axis × width，与派生 beta=30° 后的 v 一致。
+  closeVec(frame.basis.height, [0, -sin, cos], 1e-12)
+  close(frame.length, 4)
+})
+
+test('memberSolidFrame：派生 bDir 已含 beta，再传 beta 也不重复旋转', () => {
+  const frame = memberSolidFrame(
+    { from: [0, 0, 0], to: [4, 0, 0], bDir: [0, Math.cos(0.3), Math.sin(0.3)] },
+    { beta: 0.3 },
+  )
+  close(frame.basis.width[1], Math.cos(0.3), 1e-12)
+  close(frame.basis.width[2], Math.sin(0.3), 1e-12)
+})
+
+test('memberSolidFrame：i/j 全局偏移只挪端面，不整体平移', () => {
+  const frame = memberSolidFrame(
+    { from: [0, 0, 0], to: [4, 0, 0], bDir: [0, 1, 0] },
+    { offsetI: [0.25, 0, 0], offsetJ: [-0.1, 0.2, -0.3] },
+  )
+  closeVec(frame.from, [0.25, 0, 0])
+  closeVec(frame.to, [3.9, 0.2, -0.3])
+  closeVec(frame.center, [2.075, 0.1, -0.15])
+  close(frame.length, Math.hypot(3.65, 0.2, -0.3))
+  closeVec(frame.offsetI, [0.25, 0, 0])
+  closeVec(frame.offsetJ, [-0.1, 0.2, -0.3])
+  // 端部偏移改变轴向：截面宽向要重新对轴正交化。
+  close(dotOf(frame.basis.width, frame.basis.axis), 0, 1e-12)
+  close(normOf(frame.basis.width), 1, 1e-12)
+})
+
+test('sectionEndOffsets：文档 offsets 优先于派生 offI/offJ，坏向量不吞掉兜底', () => {
+  assert.deepEqual(
+    sectionEndOffsets(
+      { offI: [9, 9, 9], offJ: [8, 8, 8] },
+      { offsets: { i: [0.1, 0, 0], j: [0, 0.2, 0] } },
+    ),
+    { i: [0.1, 0, 0], j: [0, 0.2, 0] },
+  )
+  assert.deepEqual(sectionEndOffsets({ offI: [0.3, 0, 0] }, undefined), {
+    i: [0.3, 0, 0],
+    j: [0, 0, 0],
+  })
+  assert.deepEqual(sectionEndOffsets({}, { offsets: { i: [Number.NaN, 0, 0] } }), {
+    i: [0, 0, 0],
+    j: [0, 0, 0],
+  })
+  assert.deepEqual(sectionEndOffsets(null, null), { i: [0, 0, 0], j: [0, 0, 0] })
+})
+
+test('sectionEndFlags：只有整根构件的首末段吃 i/j 偏移', () => {
+  const documentMember = { points: [[0, 0, 0], [4, 0, 0]] }
+  const first = { from: [0, 0, 0], to: [2, 0, 0] }
+  const middle = { from: [1, 0, 0], to: [3, 0, 0] }
+  const last = { from: [2, 0, 0], to: [4, 0, 0] }
+  assert.deepEqual(sectionEndFlags(first, documentMember), { i: true, j: false })
+  assert.deepEqual(sectionEndFlags(middle, documentMember), { i: false, j: false })
+  assert.deepEqual(sectionEndFlags(last, documentMember), { i: false, j: true })
+  assert.deepEqual(sectionEndFlags(first, undefined), { i: true, j: true })
+})
+
+test('sectionSize：非矩形按形状公式给名义宽高（圆 / 圆管 / T / 角钢 / Z / 多边形）', () => {
+  const sections = [
+    { id: 1, shape: 'circle', params: { d: 0.4 } },
+    { id: 2, shape: 'ring', params: { d: 0.5, t: 0.02 } },
+    { id: 3, shape: 'tee', params: { bf: 0.2, tf: 0.015, h: 0.3, tw: 0.01 } },
+    { id: 4, shape: 'angle', params: { a: 0.1, b: 0.08, t: 0.01 } },
+    { id: 5, shape: 'zed', params: { h: 0.3, b: 0.1, tw: 0.008, tf: 0.012 } },
+    { id: 6, shape: 'polygon', params: {}, outline: [[0, 0], [2, 0], [2, 3], [0, 3]] },
+  ]
+  assert.deepEqual(sectionSize({ sectionId: 1 }, sections), { b: 0.4, h: 0.4, source: 'section' })
+  assert.deepEqual(sectionSize({ sectionId: 2 }, sections), { b: 0.5, h: 0.5, source: 'section' })
+  assert.deepEqual(sectionSize({ sectionId: 3 }, sections), { b: 0.2, h: 0.3, source: 'section' })
+  assert.deepEqual(sectionSize({ sectionId: 4 }, sections), { b: 0.08, h: 0.1, source: 'section' })
+  assert.deepEqual(sectionSize({ sectionId: 5 }, sections), { b: 0.192, h: 0.3, source: 'section' })
+  assert.deepEqual(sectionSize({ sectionId: 6 }, sections), { b: 2, h: 3, source: 'section' })
+  // 显式 properties（无几何）仍走名称 / 兜底，不伪造尺寸。
+  assert.deepEqual(sectionSize({ sectionId: 7, section: '300x600' }, []), {
+    b: 0.3,
+    h: 0.6,
+    source: 'name',
+  })
 })
