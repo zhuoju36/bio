@@ -19,10 +19,10 @@
 | [导入导出与项目文件：新建/保存/打开、DXF、CSV 与单位](import-export.md) | 新建/打开/保存项目与 CSV 导出有 AI 工具；DXF 导入导出目前走工作台或 HTTP 端点。写盘类操作不可撤销，必须用户确认。 | 8 |
 | [错误与排障：常见拒绝、错误码与下一步](errors-troubleshooting.md) | 工具失败是**领域结果**，不是异常：读 `{ ok:false, error, issues }` 修正后重试；同一个坏调用不要重复三次。 | 15 |
 | [三维 CAD 几何：文档对象、曲线、曲面、多重曲面、块与 3dm 交换](cad-geometry.md) | 先 `cad.get_state` 读当前文档，再按“点/曲线 → 曲面 → 多重曲面/块”推进；创建/编辑都记**一条 undo**，失败零写入；native-only 能力未握手时原文拒绝，不伪造。 | 65 |
-| [三维网格：编辑、布尔/切割/修剪/合并、边线与只读分析](cad-mesh.md) | 网格操作的目标是**文档网格 id**（`ms-*`，见 `cad.list_objects`），不是 B-rep 的 `bodyId`；每个写工具只改一次文档 = 一条 undo，失败零写入，内核原因原文返回。 | 24 |
+| [三维网格：编辑、布尔/切割/修剪/合并、边线与只读分析](cad-mesh.md) | 网格操作的目标是**文档网格 id**（`ms-*`，见 `cad.list_objects`），不是 B-rep 的 `bodyId`；每个写工具只改一次文档 = 一条 undo，失败零写入，内核原因原文返回。 | 25 |
 | [SDF 客户端树：建基元、组合、变换、分辨率、预览与转网格](cad-sdf.md) | SDF 树只在**当前页面会话**里：不进几何文档 schema、没有 undo、刷新即丢；只有 `cad.sdf_to_mesh` 会把结果写成文档网格（一条 undo）。转出的是 Dual Contouring 近似网格，不是 B-rep 实体。 | 15 |
 
-## 工具 → 主题（169 个）
+## 工具 → 主题（170 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -166,6 +166,7 @@
 | `cad.mesh_simplify` | reversible | 按比例减面并**更新原网格对象**（id/图层/名称保留），一条 undo | [cad-mesh](cad-mesh.md) |
 | `cad.mesh_repair` | reversible | 修复网格（焊接重复顶点、去退化三角、统一朝向）并更新原对象；几何真的变了才写文档（一条 undo），没变就只回统计 | [cad-mesh](cad-mesh.md)、[cad-sdf](cad-sdf.md) |
 | `cad.mesh_remesh` | reversible | 各向同性重网格并更新原对象（一条 undo） | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_quadremesh` | reversible | 按目标边长做 quad-dominant 重网格并**更新原对象**（一条 undo），保留 3–6 边面与四边拓扑元数据 | [cad-mesh](cad-mesh.md) |
 | `cad.mesh_export` | reversible | 把一个文档网格导出为 OBJ/STL/PLY 并触发浏览器下载；只回 {filename, bytes}，不把文件字节放进上下文 | [cad-mesh](cad-mesh.md) |
 | `cad.mesh_import` | reversible | 把 OBJ/STL/PLY 文件（base64，解码后 ≤ 8 MB）导入为**新的文档网格**对象，一条 undo；源文件不在服务端留存 | [cad-mesh](cad-mesh.md) |
 | `cad.mesh_weld` | reversible | 焊接网格里的重合/近重合顶点并**更新原对象**（id/图层/名称保留），一条 undo | [cad-mesh](cad-mesh.md) |

@@ -23,6 +23,8 @@ import {
   formatMeshRemeshNotice,
   parseMeshBooleanOp,
   parseMeshExportFormat,
+  parseMeshQuadRemeshEdgeLength,
+  parseMeshQuadRemeshHint,
   parseMeshRemeshIterations,
   parseMeshRemeshTargetEdgeLength,
   parseMeshSimplifyRatio,
@@ -148,6 +150,9 @@ export const GEO_MESH_SIMPLIFY_DIALOG_ID = 'bio-plugin-cad3d.geo.mesh-simplify'
 
 /** 网格重网格对话框稳定 id。 */
 export const GEO_MESH_REMESH_DIALOG_ID = 'bio-plugin-cad3d.geo.mesh-remesh'
+
+/** 四边重网格对话框稳定 id（P288/M4c）。 */
+export const GEO_MESH_QUADREMESH_DIALOG_ID = 'bio-plugin-cad3d.geo.mesh-quadremesh'
 
 /** 网格导出对话框稳定 id。 */
 export const GEO_MESH_EXPORT_DIALOG_ID = 'bio-plugin-cad3d.geo.mesh-export'
@@ -1934,6 +1939,147 @@ export function openMeshRemeshDialog(api, options = {}) {
     actionText: '重网格',
     submitText: '重网格',
     busyText: '重网格中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「四边重网格」对话框：目标边长（m，**必填**）+ 可选目标面数提示。
+ *
+ * 提交动作是**预览**（不写文档）：结果的质量报告（四边覆盖率/奇异点/边界/
+ * 面积体积偏差/耗时）进 dock 提示行与通知；用户点「应用」才写文档（一条 undo）。
+ * 目标面数只是提示——p288 的契约是目标边长，不承诺面数；这里只把它带去对照。
+ *
+ * @param {object} api
+ * @param {{
+ *   meshSession: object,
+ *   objectId: string,
+ *   triangleCount?: number,
+ *   averageEdgeLength?: number,
+ *   suggestedEdgeLength?: number,
+ *   onPreview?: (result: object, options: object) => void,
+ * }} options
+ */
+export function openMeshQuadRemeshDialog(api, options = {}) {
+  const target = requireMeshTarget(api, options, '四边重网格')
+  if (target.failure !== undefined) return target.failure
+  const objectId = target.objectId
+  const triangleText = Number.isFinite(options.triangleCount)
+    ? `当前 ${options.triangleCount} 个三角。`
+    : ''
+  const suggested =
+    Number.isFinite(options.suggestedEdgeLength) && options.suggestedEdgeLength > 0
+      ? options.suggestedEdgeLength
+      : Number.isFinite(options.averageEdgeLength) && options.averageEdgeLength > 0
+        ? options.averageEdgeLength
+        : undefined
+  const defaultEdge =
+    suggested === undefined ? '' : String(Number(suggested.toFixed(4)))
+
+  const shell = openDialogShell(api, {
+    id: GEO_MESH_QUADREMESH_DIALOG_ID,
+    title: '四边重网格',
+    description: `对象 ${objectId}：按目标边长生成 quad-dominant 网格（保留 3–6 边面）。`,
+    dialogKind: 'mesh-quadremesh',
+    actionText: '四边重网格',
+    hintText:
+      `对象：${objectId}。${triangleText}` +
+      '目标边长是主参数（米，必填）；默认按表面积估算约 1000 个四边形。' +
+      '目标面数只是对照提示，不承诺、不参与规划。' +
+      '提交先预览质量报告（不写文档），确认后点「应用」写入（一条 undo）。',
+    fields: [
+      {
+        key: 'targetEdgeLength',
+        label: '目标边长（m，必填）',
+        param: 'targetEdgeLength',
+        value: defaultEdge,
+        placeholder: '例如 0.05',
+      },
+      {
+        key: 'targetQuadCount',
+        label: '目标面数（提示，可留空）',
+        param: 'targetQuadCount',
+        value: '',
+        placeholder: '例如 1000（只用于对照）',
+      },
+    ],
+    submitText: '预览',
+    busyText: '四边重网格中…',
+    session: options.meshSession,
+    requireMethod: 'previewEdit',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'targetEdgeLength',
+        label: '目标边长（m，必填）',
+        parse: (text) => {
+          if (typeof text !== 'string') return undefined
+          const trimmed = text.trim()
+          if (trimmed === '') return null
+          const value = Number(trimmed)
+          return Number.isFinite(value) ? value : undefined
+        },
+        hint: '正数（m）',
+      },
+      {
+        key: 'targetQuadCount',
+        label: '目标面数（提示）',
+        parse: (text) => {
+          if (typeof text !== 'string') return undefined
+          const trimmed = text.trim()
+          if (trimmed === '') return null
+          const value = Number(trimmed)
+          return Number.isInteger(value) ? value : undefined
+        },
+        hint: '≥1 的整数（可留空）',
+      },
+    ],
+    validate: (values) => {
+      const edge = parseMeshQuadRemeshEdgeLength(
+        values.targetEdgeLength === null ? '' : String(values.targetEdgeLength),
+      )
+      if (!edge.ok) return { message: edge.message, index: 0 }
+      const hint = parseMeshQuadRemeshHint(
+        values.targetQuadCount === null ? '' : String(values.targetQuadCount),
+      )
+      if (!hint.ok) return { message: hint.message, index: 1 }
+      return null
+    },
+    perform: (values) => {
+      const edge = parseMeshQuadRemeshEdgeLength(
+        values.targetEdgeLength === null ? '' : String(values.targetEdgeLength),
+      )
+      const hint = parseMeshQuadRemeshHint(
+        values.targetQuadCount === null ? '' : String(values.targetQuadCount),
+      )
+      const request = {}
+      if (edge.ok) request.targetEdgeLength = edge.value
+      if (hint.ok && hint.value !== undefined) request.targetQuadCount = hint.value
+      return options.meshSession.previewEdit(objectId, 'quadremesh', request)
+    },
+    onSuccess: (result) => {
+      const quality = result?.quality ?? null
+      const quads = Number.isFinite(quality?.quadCount)
+        ? `四边 ${quality.quadCount}/${quality.faceCount}`
+        : '四边网格已生成'
+      const elapsed = Number.isFinite(quality?.elapsedMs)
+        ? `，耗时 ${Math.round(quality.elapsedMs)} ms`
+        : ''
+      api.notify?.(`四边重网格预览：${quads}${elapsed}；点「应用」写入文档（一条 undo）。`, 'info')
+      options.onPreview?.(result, {
+        targetEdgeLength: Number.isFinite(quality?.targetEdgeLength)
+          ? quality.targetEdgeLength
+          : undefined,
+      })
+    },
+    inlineFailure: true,
+    actionText: '四边重网格',
+    submitText: '预览',
+    busyText: '四边重网格中…',
   })
   return { ok: true, opened: true }
 }
