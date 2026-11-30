@@ -63,6 +63,8 @@ const REQUIRED_ALIASES = Object.freeze({
   selectall: 'cad3d.edit.select-all',
   cp: 'cad3d.cplane.status',
   cplane: 'cad3d.cplane.status',
+  gb: 'cad3d.gumball.toggle',
+  gumball: 'cad3d.gumball.toggle',
 })
 
 const CATALOG = [

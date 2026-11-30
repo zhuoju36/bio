@@ -250,6 +250,7 @@ function pointMaterial(color, size, opacity = 0.95) {
  *   surfaceSession?: {subscribe: Function, get: Function},
  *   cplane?: object,
  *   gridEnabled?: boolean,
+ *   gumballEnabled?: boolean,
  * }} [options]
  * @returns {{
  *   dispose: () => void,
@@ -381,6 +382,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       }),
       // 控制点（阶段 A）：没有视口时开关仍可调用，但没有可画的覆盖层。
       setControlPoints: (enabled) => enabled === true,
+      // Gumball 开关（P270）：没有视口时只回报状态，没有可隐藏/重建的组。
+      setGumballEnabled: (enabled) => enabled === true,
       controlPointInfo: () => ({
         enabled: false,
         objectIds: [],
@@ -3418,6 +3421,13 @@ export function createGeoViewportOverlay(session, view, options = {}) {
 
   /* ── Gumball（M7/P195）：三轴平移箭头 + 旋转环 + 缩放手柄 ────── */
 
+  /**
+   * Gumball 开关（P270）：由命令层/本机偏好持有，视口只应用。
+   *
+   * 关闭时 `rebuildGumball` 提前返回，不创建组；选择高亮与变换命令完全不经过
+   * 这里，所以“隐藏手柄”不会连带取消选择或禁用移动/旋转/缩放。
+   */
+  let gumballEnabled = options.gumballEnabled === true
   /** Gumball 的世界中心（选中包围盒中心）；无选择时 null。 */
   let gumballCenter = null
   /** 平移拖拽预览的偏移（世界米），松手提交后清零。 */
@@ -3595,12 +3605,26 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
   }
 
+  /**
+   * 立即应用 Gumball 开关：关 → 销毁手柄，开 → 按当前选择重建。
+   *
+   * 不碰 `selectedIdList`，也不调用会话：选择高亮/文档/命令都没有变化，只是
+   * 覆盖层的一层辅助物。视口未就绪时仍返回生效值，供重挂后初始化使用。
+   */
+  function setGumballEnabled(enabled) {
+    gumballEnabled = enabled === true
+    rebuildGumball(session.getState())
+    view.requestRender?.()
+    return gumballEnabled
+  }
+
   /** 每次会话快照重建覆盖层时同步 Gumball（选择/文档变化都会走这里）。 */
   function rebuildGumball(snapshot) {
     disposeGumball()
     gumballCenter = null
     gumballPreview.set(0, 0, 0)
-    if (disposed || selectedIdList.length === 0) return
+    // 开关关闭：只销毁覆盖层，选择高亮/文档/命令状态都不动（P270）。
+    if (disposed || gumballEnabled !== true || selectedIdList.length === 0) return
     // 子对象模式（P240）：Gumball 会盖住网格表面、抢走顶点/边的点击，而且本批
     // 子对象只选择/高亮、不提供子对象变换——先隐藏，退出模式后按选择重建。
     if (subObjectState.enabled) return
@@ -4062,6 +4086,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
 
   /** Gumball 当前状态投影到页面 CSS 坐标（验收脚本用来定位手柄）。 */
   function gumballInfo() {
+    if (gumballEnabled !== true) return null
     if (gumballGroup === null || gumballCenter === null) return null
     const rect = element.getBoundingClientRect()
     const width = rect.width > 0 ? rect.width : element.clientWidth
@@ -5978,6 +6003,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     setHint,
     // M7/P195：框选（调试验收可绕过真实鼠标）与 Gumball 状态（页面 CSS 坐标）。
     selectByRect,
+    // P270：开关只影响手柄覆盖层；选择高亮/变换命令不受影响。
+    setGumballEnabled,
     gumballInfo,
     gumballHitAt: (clientX, clientY) => pickGumballAt(clientX, clientY),
     gumballDragInfo,
