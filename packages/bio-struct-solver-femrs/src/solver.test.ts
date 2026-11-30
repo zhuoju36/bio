@@ -6814,7 +6814,7 @@ function cantileverIr(options: {
  * Williams 翻转架几何（抄自 femrs `nonlinear_benchmarks.rs` 的同名基准）：
  * 半跨 1.5 m、矢高 0.15 m、矩形截面 80 mm × 30 mm、E = 200 GPa。
  *
- * 与内核基准的差别只有一处：内核 2D 模型用 `Frame2DCorotational`，bio 的
+ * 与内核基准的差别只有一处：内核 2D 模型用 `Frame2DCorotational`，BiO 的
  * 适配层只接 3D 共旋单元，所以这里用 `frame3d-corotational` + 平面外约束
  * （顶点 uX 对称固定、各中间结点 uZ/rX/rY 固定）。二者在平面内是同一问题。
  */

@@ -1,8 +1,8 @@
 # ADR-0046：三角板 / 三角膜 P4.2b 接入（plate3 / membrane3 与共旋三角版）
 
-- **状态**：**已接受**（2026-11-27，P4.2b bio 接入）
+- **状态**：**已接受**（2026-11-27，P4.2b BiO 接入）
 - **日期**：2026-11-27
-- **影响**：bio 元素类型（`bio-struct-analysis`）、派生与门禁（`bio-struct-model`）、
+- **影响**：BiO 元素类型（`bio-struct-analysis`）、派生与门禁（`bio-struct-model`）、
   IR 校验、femrs 适配（`bio-struct-solver-femrs`）、工作台界面与 i18n、
   真机验收与文档
 - **关联**：[ADR-0029](0029-plate-membrane-elements.md)（P4.1 纯板 / 纯膜能力边界）、
@@ -15,7 +15,7 @@
 
 ## 1. 背景
 
-P6.2（ADR-0038）把图纸三角面接进 bio 时，三角面**只能**派生 `shell3`
+P6.2（ADR-0038）把图纸三角面接进 BiO 时，三角面**只能**派生 `shell3`
 （CST 膜 + DKT 弯曲 + 钻孔），而 `surface.behavior = plate / membrane` 在三角面上
 显式 fail-closed。结果是：
 
@@ -39,7 +39,7 @@ femrs P4.2b（`2bcfd0f`）补齐了内核：
 5. 仍不做：三角板 / 膜屈曲 / P-Δ / 时程 / 施工阶段、随动压力、面内非均匀温度、
    MITC3 厚板、DKT 边中点转角实体化。
 
-本 ADR 决定 bio 如何把这份内核能力接成**契约、派生、门禁、结果与界面**。
+本 ADR 决定 BiO 如何把这份内核能力接成**契约、派生、门禁、结果与界面**。
 
 ## 2. 决策
 

@@ -3,11 +3,11 @@
  *
  * 定位见 [ADR-0054](../../../docs/adr/0054-occt-wasm-first-3d-cad-kernel.md)：
  * 浏览器只收网格、边线与拾取 ID；精确 B-Rep 在内核（先 wasm worker，
- * 后续可换原生 OCCT）里，bio 上层只依赖本契约。
+ * 后续可换原生 OCCT）里，BiO 上层只依赖本契约。
  *
  * 三条硬约束：
  *
- *  1. **不暴露第三方类型**。这里的 `MeshData` / `MassProperties` 是 bio 自己的
+ *  1. **不暴露第三方类型**。这里的 `MeshData` / `MassProperties` 是 BiO 自己的
  *     表示，不是 OCCT 的 `TopoDS_Shape` / `GProp_GProps`。换内核不改契约。
  *  2. **单位一律 SI（米、平方米、立方米、千克）**。工程单位换算在 UI 层。
  *  3. **边界是字节/JSON**。`Uint8Array` 只出现在 import/export 的字节边界；

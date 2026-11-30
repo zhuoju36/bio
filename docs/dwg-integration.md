@@ -7,7 +7,7 @@
 
 ## 0. 一句话
 
-DWG/DXF 在 bio 里的地位**与 IFC 完全同构**：
+DWG/DXF 在 BiO 里的地位**与 IFC 完全同构**：
 它是**图纸的交换格式**，不是平台的图纸模型。
 把它做成"各专业可共享的基础插件"是对的，但共享的必须是**读写与遍历能力**，
 不是"以 DWG 为真相"。
@@ -42,7 +42,7 @@ DWG/DXF 在 bio 里的地位**与 IFC 完全同构**：
 ### 1.2 许可证链（这一条决定能不能用）
 
 ```
-bio（MIT）
+BiO（MIT）
   └── cadcraft-*  MIT OR Apache-2.0      ✅ 无约束
         └── acadrust  MPL-2.0             ✅ 文件级，未修改即不传染
 ```
@@ -134,15 +134,15 @@ L1x 交换层
 
 这是本方案最重要的一条约束：
 
-> **不要采用 cadcraft 的 `doc` 作为 bio 的图纸真相。**
+> **不要采用 cadcraft 的 `doc` 作为 BiO 的图纸真相。**
 
 理由与 ADR-0003 拒绝"以 IFC 为运行时模型"完全一致：
 
 - cadcraft 的文档模型是**它自己的**，随它的版本演进；
-- 一旦 bio 的图纸真相是它，换后端（acadrust → ODA → 自研）就是重写；
+- 一旦 BiO 的图纸真相是它，换后端（acadrust → ODA → 自研）就是重写；
 - 专业插件会被迫依赖 cadcraft 的类型，重蹈 ADR-0002 的覆辙。
 
-正确做法：**bio 定义自己的最小图纸契约，cadcraft/acadrust 只做读写后端。**
+正确做法：**BiO 定义自己的最小图纸契约，cadcraft/acadrust 只做读写后端。**
 
 ---
 
@@ -161,7 +161,7 @@ L1x 交换层
 | 编辑（画线、捕捉、夹点） | ☆ | **不在范围内**——那是 CAD 应用，不是平台基础插件 |
 
 > 最后一行很重要：CADCraft 是一个 CAD **应用**（命令、捕捉、夹点、参数约束）。
-> bio 要从它那里取的是**读写库**，不是把整个 CAD 应用搬进来。
+> BiO 要从它那里取的是**读写库**，不是把整个 CAD 应用搬进来。
 
 ---
 
@@ -169,12 +169,12 @@ L1x 交换层
 
 ### 5.1 包与仓库划分
 
-沿用 femrs 已验证的模式：**Rust 独立仓库 → WASM 包 → bio 注入消费**。
+沿用 femrs 已验证的模式：**Rust 独立仓库 → WASM 包 → BiO 注入消费**。
 
 ```
 bio-sheet-rs/          独立 Rust 仓库（与 femrs 并列）
 ├── crates/
-│   ├── sheet-core/    图元模型（bio 自己的最小图纸契约）
+│   ├── sheet-core/    图元模型（BiO 自己的最小图纸契约）
 │   ├── sheet-io/      DWG/DXF 读写（依赖 acadrust）
 │   └── sheet-wasm/    wasm-bindgen 绑定
 └── ...
@@ -186,7 +186,7 @@ bio/
 > **为什么不放进 femrs 仓库**：领域不同。femrs 是求解内核，sheet 是图纸 I/O。
 > 两个仓库各自独立演进、独立发版。
 
-### 5.2 bio 侧契约（`ctx.sheet`）
+### 5.2 BiO 侧契约（`ctx.sheet`）
 
 ```ts
 interface SheetService {
@@ -206,7 +206,7 @@ interface SheetDocument {
 }
 ```
 
-**关键**：`SheetEntity` 是 bio 自己的扁平类型（几何数组 + 图层 id + 类型标记），
+**关键**：`SheetEntity` 是 BiO 自己的扁平类型（几何数组 + 图层 id + 类型标记），
 不是 acadrust 的枚举。
 
 ### 5.3 专业侧（图纸 profile）

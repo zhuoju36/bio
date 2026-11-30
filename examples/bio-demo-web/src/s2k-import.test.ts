@@ -401,7 +401,7 @@ test('截面：不支持的形状跳过并 warning；SD Section 用等效圆 + �
   assert.ok(result.report.warnings.some((warning) => warning.code === 'frame-section-sd-display-circle'))
 })
 
-test('截面：Rectangular / Circle / I-Wide Flange 读回 bio 形状与几何参数（特性取表值）', () => {
+test('截面：Rectangular / Circle / I-Wide Flange 读回 BiO 形状与几何参数（特性取表值）', () => {
   const text = s2kOf([
     ['MATERIAL PROPERTIES 01 - GENERAL', MATERIAL_GENERAL],
     ['MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES', MATERIAL_BASIC],

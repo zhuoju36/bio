@@ -20,7 +20,7 @@ draft-rs 只覆盖二维图纸 I/O 与 2D 批量几何；平台需要与它平�
    - 运行时用 `opencascade.js`（OCCT 的 Emscripten 移植），固定版本与自定义构建配置；
    - 先接 **wasm 后端**，跑在 Node worker / sidecar；
    - **原生 OCCT sidecar** 作为后续按需后端（大装配、并行布尔、超 2 GB 模型），
-     与 wasm 共用同一 `bio-solid` 契约，bio 上层不感知。
+     与 wasm 共用同一 `bio-solid` 契约，BiO 上层不感知。
 2. **不把完整 OCCT 放进浏览器**：wasm 只跑在服务端/worker，浏览器只收网格、边线与拾取 ID。
 3. **数据交换优先 STEP/IGES**（OCCT 原生），USD 仅在需要 Omniverse 互通时适配。
 4. **许可**：OCCT 为 LGPL-2.1 + exception；原生动态链接可闭源；**wasm 静态链接的
@@ -33,9 +33,9 @@ draft-rs 只覆盖二维图纸 I/O 与 2D 批量几何；平台需要与它平�
 ## 3. 架构（双后端、同一契约）
 
 ```
-bio 浏览器（three.js：网格/边线/faceId）
+BiO 浏览器（three.js：网格/边线/faceId）
         │
-bio Node / sidecar
+BiO Node / sidecar
         │  CBOR / Unix socket（wasm 后端可先跑 Worker）
         ▼
 solid-kernel
@@ -61,7 +61,7 @@ bio-solid 契约：Body / Feature / Tessellation / Query / IO
 **P2**：草图器 + 2D 约束、装配约束、直接建模、从实体提取结构轴网/面（`bio-struct-from-solid`）。
 
 **明确不在内核层**：草图约束求解、装配约束求解、特征历史/参数化、稳定拓扑命名、
-网格布尔、结构有限元网格划分——这些由 bio 侧独立层负责。
+网格布尔、结构有限元网格划分——这些由 BiO 侧独立层负责。
 
 ## 5. 后果
 

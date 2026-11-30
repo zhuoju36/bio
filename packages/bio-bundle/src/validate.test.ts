@@ -22,7 +22,7 @@ const BASE: BioBundleManifest = {
   name: '建筑方案',
   description: '建筑方案三维设计',
   version: '0.1.0',
-  publisher: { id: 'bio', name: 'bio 官方', official: true, verified: true },
+  publisher: { id: 'bio', name: 'BiO 官方', official: true, verified: true },
   layers: [
     layer('@zhuoju36/bio-bundle-ai', [plugin('bio-plugin-ai')]),
     layer('@zhuoju36/bio-bundle-arch', [plugin('bio-plugin-cad3d')]),

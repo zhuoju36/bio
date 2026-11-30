@@ -55,7 +55,7 @@
 - 插件 API 的稳定性由平台自己掌控，走 semver + RFC 流程
 
 **负面**
-- 多一层抽象，需要维护 Cordis ↔ bio 的映射
+- 多一层抽象，需要维护 Cordis ↔ BiO 的映射
 - 部分 Cordis 能力（如 `waterfall` 中间件）不能直接暴露给插件
 
 **中立**
@@ -67,7 +67,7 @@ Cordis 的 `waterfall` 是环绕式中间件，下游可以影响上游决策。
 在联邦架构中用它做跨专业协作，等于重新引入中心化协调者，与
 [ADR-0001](0001-federated-discipline-models.md) 冲突。
 
-因此 bio 的事件约定是：**跨专业一律 `emit`（观察性），
+因此 BiO 的事件约定是：**跨专业一律 `emit`（观察性），
 决策类交互走请求-响应式服务方法**。见 `docs/ARCHITECTURE.md` §5.2。
 
 ## 关联

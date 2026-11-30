@@ -82,7 +82,7 @@ python3 docs/architecture/draw-struct-architecture.py
 
 | 仓库 | 本地目录 | 远程（只推送 `main`） |
 |---|---|---|
-| bio 平台 | `software-automation/bio` | https://github.com/zhuoju36/bio.git |
+| BiO 平台 | `software-automation/bio` | https://github.com/zhuoju36/bio.git |
 | fem-rs 内核 | `software-automation/fem-rs`（旧名 `femrs` 保留软链） | https://github.com/zhuoju36/fem-rs.git |
 | draft-rs 图纸 | `software-automation/draft-rs` | https://github.com/zhuoju36/draft-rs.git |
 

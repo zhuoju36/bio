@@ -6,7 +6,7 @@ import { defineConfig } from '@zhuoju36/bio-core'
 /**
  * 测试夹具：声明了 Config schema 的插件。
  *
- * 验证 bio 自写的零依赖 schema 能被 cordis 当作 `Component.Config` 直接使用
+ * 验证 BiO 自写的零依赖 schema 能被 cordis 当作 `Component.Config` 直接使用
  * （cordis 的 `resolveConfig` 调 `Config["~standard"].validate`），
  * 不需要适配器，也不需要 schemastery。
  */

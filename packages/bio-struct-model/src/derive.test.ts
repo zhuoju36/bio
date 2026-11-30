@@ -4829,7 +4829,7 @@ function rotatedRectMoments(b: number, h: number, beta: number): {
   Iz: number
   Iyz: number
 } {
-  // 注意：bio 的 Iu = ∫v² = b·h³/12 对应内核的 `I_y0 = ∫z0²`；
+  // 注意：BiO 的 Iu = ∫v² = b·h³/12 对应内核的 `I_y0 = ∫z0²`；
   // Iv = ∫u² = h·b³/12 对应内核的 `I_z0`。
   const Iu = (b * h ** 3) / 12
   const Iv = (h * b ** 3) / 12

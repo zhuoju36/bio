@@ -46,7 +46,7 @@ profile **不是格式**，而是"这个专业用 BIM 的哪一部分"的声明�
 **IDS（Information Delivery Specification，ISO 21912-2）** 是 buildingSMART 的正式标准，
 用 XML 定义"某个用途下必须有哪些类、哪些属性"。
 
-对 bio 而言，它的价值在于把"这个专业用 BIM 的哪一部分"从**口头约定**变成
+对 BiO 而言，它的价值在于把"这个专业用 BIM 的哪一部分"从**口头约定**变成
 **可被机器校验的声明**。
 
 > 参考：[buildingSMART IDS](https://www.buildingsmart.es/bim/openbim/ids/)
@@ -135,7 +135,7 @@ IFC4 文件（+ PSet_Platform_ProfileRef 标记所用 profile）
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
 <ids xmlns="http://www.buildingsmart-tech.org/IDS/1.0">
-  <publication date="2026-11-18" name="bio 结构交换视图" version="1.0.0"/>
+  <publication date="2026-11-18" name="BiO 结构交换视图" version="1.0.0"/>
 
   <context name="结构模型 → IFC 交换视图"/>
 

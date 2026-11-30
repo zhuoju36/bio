@@ -758,7 +758,7 @@ test('导入外部 3dm：不可表达的实例变换（绕 X 轴）明确告警�
   )
   const definition = file.instanceDefinitions().get(index)
   const xRotation = instanceTransform([0, 0, 0])
-  // 绕 X 轴 90°：m11=0,m12=-1,m21=1,m22=0；bio 只有绕 Z 旋转，必须拒绝而不是近似。
+  // 绕 X 轴 90°：m11=0,m12=-1,m21=1,m22=0；BiO 只有绕 Z 旋转，必须拒绝而不是近似。
   xRotation.m11 = 0
   xRotation.m12 = -1
   xRotation.m21 = 1
@@ -783,7 +783,7 @@ test('导入外部 3dm：不可表达的实例变换（绕 X 轴）明确告警�
 test('导入外部 3dm：引用了不存在定义的实例告警跳过；无可用几何的定义整体跳过', () => {
   const file = makeFile('Meters')
   addLayer(file, '块层')
-  // 定义里只有 PointCloud：bio 没有对应几何，等价于“空定义”，必须整体跳过。
+  // 定义里只有 PointCloud：BiO 没有对应几何，等价于“空定义”，必须整体跳过。
   const emptyIndex = file.instanceDefinitions().add(
     '空块',
     '',
@@ -861,7 +861,7 @@ test('多重曲面（P259）导出 3dm：落地为网格并如实告警（不伪
     exported.warnings.join(' / '),
   )
 
-  // 3dm 的 Mesh 回到 bio 文档是 mesh；顶点/三角数与显示网格一致。
+  // 3dm 的 Mesh 回到 BiO 文档是 mesh；顶点/三角数与显示网格一致。
   const imported = import3dm(exported.bytes)
   assertValidDocument(imported.document)
   const meshObject = requireKind(imported.document, 'mesh')

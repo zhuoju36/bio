@@ -460,7 +460,7 @@ export interface ElementFacePressure {
  *
  * ## 为什么 IR 只做"刚性连接"这一种形式
  *
- * 内核 `addMPC` 是通用线性约束，但 bio 文档层只有"刚性连接"（自由度相等）
+ * 内核 `addMPC` 是通用线性约束，但 BiO 文档层只有"刚性连接"（自由度相等）
  * 这一种用户可表达的连接语义（`DocumentRigidLink`）。把通用 `coefs` 暴露到 IR
  * 会让"谁写了这条 MPC、它对应文档里的什么"无法追溯；等出现"多点耦合（如
  * 刚性楼板 / 支座反力耦合）"需求时再扩字段。
@@ -527,7 +527,7 @@ export const TEMPERATURE_ELEMENT_TYPES = [
  *
  * 内核实现：`Frame2D` / `Frame3D` / `Truss` / `Cable`（见
  * `femrs/crates/fem-core/src/element/mod.rs` 的 `Element::set_initial_strain`）。
- * bio 当前派生出的单元里只有**线性** `frame3d` 属于这一类；共旋 / 集中塑性铰 /
+ * BiO 当前派生出的单元里只有**线性** `frame3d` 属于这一类；共旋 / 集中塑性铰 /
  * 壳 / Link 都走默认实现、显式 `NOT_IMPLEMENTED`。
  *
  * 与 {@link TEMPERATURE_ELEMENT_TYPES} 分开：温度另有线性 shell4 分支，而初应变
@@ -1067,7 +1067,7 @@ export interface NonlinearSettings {
  *
  * 与内核 `fem-core/src/nonlinear.rs` 的 `NonlinearOptions::default()` 对齐；
  * 例外是 `maxIter` 取 50（wasm 入口 `solveNonlinear` 的 `max_iter = 0 → 50` 约定），
- * 目的是让"bio 缺省"与"直接调内核缺省"给出同一条加载路径。
+ * 目的是让"BiO 缺省"与"直接调内核缺省"给出同一条加载路径。
  */
 export const DEFAULT_NONLINEAR = {
   loadSteps: 10,
@@ -1080,7 +1080,7 @@ export const DEFAULT_NONLINEAR = {
  *
  * 与内核 `fem-core/src/pdelta.rs` 的 `PDeltaOptions::default()` 对齐
  * （wasm 入口 `solvePDelta` 也按 `max_iter = 0 → 20`、`tolerance ≤ 0 → 1e-6`
- * 解释），目的是让"bio 缺省"与"直接调内核缺省"给出同一轮迭代序列。
+ * 解释），目的是让"BiO 缺省"与"直接调内核缺省"给出同一轮迭代序列。
  */
 export const DEFAULT_PDELTA = {
   maxIter: 20,
@@ -1093,7 +1093,7 @@ export const DEFAULT_PDELTA = {
  * 与内核 `fem-core/src/arclength.rs` 的 `ArcLengthOptions::default()` 对齐
  * （wasm 入口 `solveArcLength` 也按 `max_steps = 0 → 100`、`max_iter = 0 → 50`、
  * `tolerance = 0 → 1e-8`、`psi ≤ 0 或非有限 → 0.1` 解释），目的是让
- * "bio 缺省"与"直接调内核缺省"走出同一条路径。
+ * "BiO 缺省"与"直接调内核缺省"走出同一条路径。
  */
 export const DEFAULT_ARCLENGTH = {
   maxSteps: 100,

@@ -82,7 +82,7 @@ modulusToPa / lineLoadToNm / …`，把 SI 值**除以**这些因子：
 | 重量密度（`UnitWeight`） | `unitWeightToNm3`（密度 × g） |
 
 数值写 12 位有效数字（去尾零），远高于验收要求的 6 位；round-trip 实测相对
-误差 ~1e-12。文件头 `File … was saved on export by bio …` **不写真实时间**，
+误差 ~1e-12。文件头 `File … was saved on export by BiO …` **不写真实时间**，
 同一份文档两次导出逐字节一致（便于比对 / 缓存）。
 
 密度同时写 `UnitMass` 与 `UnitWeight`（两者一致，导入器优先 `UnitMass`）；

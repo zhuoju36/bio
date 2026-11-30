@@ -98,7 +98,7 @@ POINTS 对象与 LINES 顶点坐标完全重合时，折线复用该点对象（
 - 导入时 `tolerance` 合法（有限且 > 0）就恢复，否则用默认 `1e-6 m` 并告警；
 - `asset.extras.bio.units` 不是 `m` 时**只告警、不隐式缩放**：ArchDocument
   只允许米，悄悄乘系数会让“文件说 mm、文档说 m”的偏差更难发现；
-- glTF 规范本身以米为单位，普通 glTF 文件（没有 bio extras）按米读取。
+- glTF 规范本身以米为单位，普通 glTF 文件（没有 `bio` extras）按米读取。
 
 ## 与 GLB 契约的已知偏差（有损）
 

@@ -43,7 +43,7 @@
 | 折叠态功能区条带 | — | — | 同样逐像素一致 |
 
 功能区条带证据：`p74-ribbon-baseline.png` 与 `p74-ribbon-top.png`（36 KB，字节相同）。
-选项卡 8 个、分组 23 个、勾选槽 18 个、折叠按钮、品牌字标 `bio` 都在。
+选项卡 8 个、分组 23 个、勾选槽 18 个、折叠按钮、品牌字标 `BiO` 都在。
 
 DOM 断言：`.bio-slot-top` 存在且就是 `.bio-ribbon-host`；top 内 `.bio-slot-head`
 数量 **0**；`.bio-slot-top .bio-shell-ribbon` 数量 1；`.bio-shell` 第一行是 top。

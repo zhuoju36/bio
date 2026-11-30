@@ -6,7 +6,7 @@
  * 1. **工具结果进历史前先截断。** DSH 的 `compaction-tool-result-pruner` 用
  *    “头部 + 中间裁剪标记 + 尾部”替换超预算的工具输出（缺省 8192 字符，
  *    头 4096 / 尾 1024，按 Unicode code point 切）。这里用同一组预算，但
- *    因为 bio 的工具消息是 **JSON 契约**（`{ok,result}`），直接把 JSON 从中间
+ *    因为 BiO 的工具消息是 **JSON 契约**（`{ok,result}`），直接把 JSON 从中间
  *    切成两半会让模型收到语法坏掉的载荷；所以超预算时返回一个**仍然合法的
  *    JSON**：`{ok, truncated, originalChars, head, tail, note}`。模型照样能读，
  *    也知道自己看到的是被裁过的片段。

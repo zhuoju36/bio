@@ -1,4 +1,4 @@
-# AGENTS.md — bio 的协作规则
+# AGENTS.md — BiO 的协作规则
 
 本文件规定**人、架构负责人（CTO）与开发/审计代理**之间怎么协作。
 它不是项目介绍（见 `README.md`），也不是架构决策（见 `docs/adr/`），
