@@ -160,6 +160,108 @@ describe('原生 OCCT sidecar 真机', () => {
     assert.deepEqual(validateMesh(face.mesh, 1), [])
   })
 
+  test('meshToBrep：闭合立方体 → 6 面/12 边/8 顶点实体，BRep 字节可读', async () => {
+    const cube = {
+      positions: [
+        0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0,
+        0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1,
+      ],
+      indices: [
+        0, 1, 2, 0, 2, 3,
+        4, 6, 5, 4, 7, 6,
+        0, 4, 5, 0, 5, 1,
+        1, 5, 6, 1, 6, 2,
+        2, 6, 7, 2, 7, 3,
+        3, 7, 4, 3, 4, 0,
+      ],
+    }
+    const merged = await client.meshToBrep(sessionId, cube)
+    assert.equal(merged.faceCount, 6, '共面合并后 6 面')
+    assert.equal(merged.edgeCount, 12)
+    assert.equal(merged.vertexCount, 8)
+    assert.equal(merged.solid, true)
+    assert.equal(merged.closed, true)
+    assert.equal(merged.valid, true)
+    assert.equal(merged.freeEdgeCount, 0)
+    assert.equal(merged.nonManifoldEdgeCount, 0)
+    assert.ok(Math.abs(merged.area - 6) < 1e-9, `area=${merged.area}`)
+    assert.ok(Math.abs((merged.volume ?? 0) - 1) < 1e-9, `volume=${String(merged.volume)}`)
+    assert.equal(merged.topology.faceAreas.length, 6)
+    assert.equal(merged.topology.edges.length, merged.edgeCount)
+    assert.ok(
+      merged.topology.edges.every((edge) => edge.faceIndices.length === 2),
+      '闭合壳每条边恰好两张相邻面',
+    )
+    assert.ok(merged.byteLength > 0)
+    const text = Buffer.from(merged.bytes).toString('utf8')
+    assert.match(text, /CASCADE Topology/)
+    assert.deepEqual(validateMesh(merged.mesh, merged.faceCount), [])
+
+    const split = await client.meshToBrep(sessionId, { ...cube, mergeCoplanar: false })
+    assert.equal(split.faceCount, 12, '不合并时逐三角 12 面')
+    assert.equal(split.edgeCount, 18, '12 条立方体边 + 6 条对角线')
+    assert.equal(split.solid, true)
+    assert.equal(split.valid, true)
+    assert.ok(Math.abs(split.area - 6) < 1e-9)
+    assert.ok(
+      split.byteLength > merged.byteLength,
+      `未合并 BRep（${split.byteLength} B）应大于合并后（${merged.byteLength} B）`,
+    )
+
+    // 本夹具的立方体绕向朝内（merged.windingNormalized 已为 true）。把每个三角形
+    // 的后两个顶点交换后绕向朝外：几何不变，且不再需要规范化。
+    assert.equal(merged.windingNormalized, true)
+    const outward = await client.meshToBrep(sessionId, {
+      positions: cube.positions,
+      indices: cube.indices.flatMap((value, index, all) => {
+        const corner = index % 3
+        const base = index - corner
+        return corner === 0 ? [value, all[base + 2] ?? value, all[base + 1] ?? value] : []
+      }),
+    })
+    assert.equal(outward.solid, true)
+    assert.equal(outward.windingNormalized, false)
+    assert.ok(Math.abs((outward.volume ?? 0) - 1) < 1e-9, `volume=${String(outward.volume)}`)
+    assert.equal(outward.valid, true)
+  })
+
+  test('meshToBrep：开口平面 → shell（非实体、有自由边），面积精确', async () => {
+    const plane = {
+      positions: [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0],
+      indices: [0, 1, 2, 0, 2, 3],
+    }
+    const result = await client.meshToBrep(sessionId, plane)
+    assert.equal(result.faceCount, 1, '两个共面三角合并成 1 面')
+    assert.equal(result.solid, false)
+    assert.equal(result.closed, false)
+    assert.ok(result.freeEdgeCount >= 4, `自由边=${result.freeEdgeCount}`)
+    assert.equal(result.volume, undefined, '开口 shell 不给体积')
+    assert.equal(result.valid, true)
+    assert.ok(Math.abs(result.area - 1) < 1e-9)
+  })
+
+  test('meshToBrep：四面体体积 1/6；退化三角形明确拒绝', async () => {
+    const tetra = {
+      positions: [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1],
+      indices: [0, 1, 2, 0, 1, 3, 1, 2, 3, 2, 0, 3],
+    }
+    const result = await client.meshToBrep(sessionId, tetra)
+    assert.equal(result.faceCount, 4)
+    assert.equal(result.solid, true)
+    assert.ok(Math.abs((result.volume ?? 0) - 1 / 6) < 1e-9)
+    assert.ok(Math.abs(result.area - (1.5 + Math.sqrt(3) / 2)) < 1e-9)
+
+    await assert.rejects(
+      () =>
+        client.meshToBrep(sessionId, {
+          positions: [0, 0, 0, 1, 0, 0, 2, 0, 0],
+          indices: [0, 1, 2],
+        }),
+      (error: unknown) =>
+        isNativeOcctSidecarError(error) && error.code === 'sidecar-invalid-parameter',
+    )
+  })
+
   test('崩溃重启：在途请求拒绝、下一条调用自动重启、旧 session 失效', async () => {
     const crashClient = new NativeOcctSidecar({
       binPath: nativeBin() ?? '',

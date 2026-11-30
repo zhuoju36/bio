@@ -61,10 +61,12 @@ import type {
 } from '@zhuoju36/bio-solid'
 
 import { isNativeOcctSidecarError } from './errors.ts'
-import type { CreateBsplineSurfaceSpec } from './client.ts'
+import type { CreateBsplineSurfaceSpec, NativeMeshBrepSpec } from './client.ts'
 import type {
   NativeControlNet,
   NativeFaceResult,
+  NativeMeshBrepResult,
+  NativeSidecarCapabilities,
   NativeSidecarHandshake,
   NativeSidecarStatus,
   NativeSurfaceResult,
@@ -99,6 +101,11 @@ export interface NativeOcctKernelTransport {
     tolerance?: number,
     deflection?: number,
   ): Promise<NativeFaceResult>
+  /**
+   * 三角网格 → 多面 B-Rep（P262）。可选：旧传输替身没有它时，内核按能力
+   * 缺失明确拒绝，而不是把未知方法发出去。
+   */
+  meshToBrep?(sessionId: string, spec: NativeMeshBrepSpec): Promise<NativeMeshBrepResult>
   close(): Promise<void>
   readonly pid?: number | undefined
 }
@@ -129,6 +136,8 @@ export class NativeOcctKernel implements SolidKernel, GeoSurfaceControlNetKernel
   readonly #sessionId: string
   readonly #version: string
   readonly #capabilities: KernelCapabilities
+  /** 握手自报的 sidecar 能力（含 `KernelCapabilities` 之外的 P262 扩展项）。 */
+  readonly #nativeCapabilities: NativeSidecarCapabilities
   readonly #loadMs: number
   readonly #surfaces = new Set<string>()
   readonly #faces = new Set<string>()
@@ -146,6 +155,7 @@ export class NativeOcctKernel implements SolidKernel, GeoSurfaceControlNetKernel
     this.#loadMs = loadMs
     this.#version = `occt@${handshake.occtVersion}`
     this.#capabilities = capabilitiesFromHandshake(handshake)
+    this.#nativeCapabilities = handshake.capabilities
   }
 
   /**
@@ -329,6 +339,28 @@ export class NativeOcctKernel implements SolidKernel, GeoSurfaceControlNetKernel
     })
   }
 
+  /**
+   * 三角网格 → 多面 B-Rep（P262，native-only 扩展，不在 `SolidKernel` 契约里）。
+   *
+   * 与 `untrimGeoSurface` 同理：调用方先查 `capabilities` / 本方法是否存在，
+   * 不要在只认完整 `SolidKernel` 的装配代码里直接调用。旧 sidecar 或缺传输
+   * 替身时以 `solid-kernel-unavailable` 明确拒绝，不返回空快照。
+   */
+  async meshToBrep(spec: NativeMeshBrepSpec): Promise<NativeMeshBrepResult> {
+    return this.#call(async () => {
+      const transport = this.#transport
+      if (transport.meshToBrep === undefined || !this.#nativeCapabilities.meshToBrep) {
+        throw solidError(
+          'solid-kernel-unavailable',
+          '该 sidecar 构建未绑定 MeshToNURBS（meshToBrep）；' +
+            '请按 native/occt-sidecar/README.md 重新构建 sidecar。',
+          'meshToBrep',
+        )
+      }
+      return transport.meshToBrep(this.#sessionId, spec)
+    })
+  }
+
   /* ─────────────── 未绑定的 SolidKernel 方法（明确拒绝） ─────────────── */
 
   async create(_spec: CreateBodySpec): Promise<CreateBodyResult> {
@@ -389,8 +421,8 @@ export class NativeOcctKernel implements SolidKernel, GeoSurfaceControlNetKernel
   #unavailable(method: string, detail: string): SolidKernelError {
     return solidError(
       'solid-kernel-unavailable',
-      `原生 OCCT K3 最小内核未绑定 ${method}（${detail}）。` +
-        'sidecar 当前只提供 status / 控制网读改 / 未修剪面重建；' +
+      `原生 OCCT 最小内核未绑定 ${method}（${detail}）。` +
+        'sidecar 当前提供 status / 控制网读改 / 未修剪面重建 / MeshToNURBS 转换；' +
         '曲线、曲面构造、B-rep、布尔与 IO 请用 wasm 后端。',
       method,
     )
@@ -419,6 +451,7 @@ function toKernelError(error: unknown): SolidKernelError {
         return solidError('solid-body-not-found', error.message)
       case 'sidecar-session-not-found':
       case 'sidecar-handshake-required':
+      case 'sidecar-capability-missing':
         return solidError('solid-kernel-unavailable', error.message)
       case 'sidecar-crashed':
         return solidError('solid-kernel-crashed', error.message)
