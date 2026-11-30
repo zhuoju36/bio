@@ -1,0 +1,62 @@
+# P271 真机验收（工作平面网格开关）
+
+- 端口 5301；数据 /tmp/p271-arch-data；工作区 /tmp/p271-arch-workspace
+- 检查项：46/46 PASS；FAIL 0
+- 运行：完成
+
+演示服务 PID=120657（端口 5301，数据 /tmp/p271-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5301
+PASS 演示服务就绪
+PASS API 创建 3 个点（三点拾取夹具）：200/3
+PASS 默认 gridEnabled=true
+PASS 默认网格画在视口里：{"present":true,"visible":true,"generation":1,"objectCount":2,"segmentCount":42,"name":"bio-cplane-grid"}
+PASS 状态栏默认「网格：开」：网格：开
+PASS 功能区切换按钮默认 aria-pressed=true
+截图 /tmp/p271-01-grid-on.png
+PASS 切到关后网格立即隐藏（几何仍在）：{"present":true,"visible":false,"generation":1,"objectCount":2,"segmentCount":42,"name":"bio-cplane-grid"}
+PASS 切换只改 visible，不重建 CPlane 网格几何：1→1
+PASS localStorage 写入 bio.cplane.grid.enabled=false：false
+PASS 状态栏同步「网格：关」：网格：关
+PASS viewState.grid 同步关闭：{"enabled":false,"text":"网格：关"}
+PASS cplane() 快照同步 gridEnabled=false
+PASS 功能区按钮 aria-pressed=false
+PASS 切换命令有可读回执：工作平面网格已隐藏。
+PASS 关网格后捕捉仍开、网格捕捉类型仍开：{"enabled":true,"grid":true}
+PASS 关网格后三点拾取命令可用
+PASS 关网格后三点拾取成功切换自定义平面：自定义
+PASS 自定义平面原点正确：[0,0,0]
+PASS 切自定义平面后网格仍保持隐藏
+PASS 切平面才重建网格（代数递增）：1→2
+截图 /tmp/p271-02-grid-off-custom-plane.png
+PASS 命令切到 Front 工作平面：Front
+PASS 切 Front 后网格仍隐藏（状态不丢）：{"present":true,"visible":false,"generation":3,"objectCount":2,"segmentCount":42,"name":"bio-cplane-grid"}
+PASS 切 Front 重建网格几何
+PASS 再开后网格立即显示：{"present":true,"visible":true,"generation":3,"objectCount":2,"segmentCount":42,"name":"bio-cplane-grid"}
+PASS 再开仍不重建几何：3→3
+PASS localStorage 写入 true：true
+PASS 状态栏恢复「网格：开」
+PASS 功能区按钮恢复 aria-pressed=true
+PASS 显式 on 命令幂等（保持开）
+PASS off 命令立即隐藏
+PASS on 命令立即显示
+PASS 刷新后 gridEnabled 仍为 false
+PASS 刷新后网格保持隐藏：{"present":true,"visible":false,"generation":1,"objectCount":2,"segmentCount":42,"name":"bio-cplane-grid"}
+PASS 刷新后状态栏「网格：关」
+PASS 刷新后功能区 aria-pressed=false
+截图 /tmp/p271-03-reload-off.png
+PASS 状态栏点击后网格立即显示
+PASS 状态栏点击写入 true
+PASS 状态栏点击后文案「网格：开」
+截图 /tmp/p271-04-status-on.png
+PASS 再次刷新后 gridEnabled 仍为 true
+PASS 再次刷新后网格保持显示
+PASS 再次刷新后状态栏「网格：开」
+PASS API setGridEnabled(false) 生效并持久化
+PASS API setGridEnabled(true) 生效并持久化
+CONSOLE http://127.0.0.1:5301/api/struct/state Failed to load resource: the server responded with a status of 503 (Service Unavailable)
+CONSOLE http://127.0.0.1:5301/api/struct/state Failed to load resource: the server responded with a status of 503 (Service Unavailable)
+CONSOLE http://127.0.0.1:5301/api/struct/state Failed to load resource: the server responded with a status of 503 (Service Unavailable)
+PASS 未弹原生 dialog
+PASS 0 pageerror
+PASS 0 非预期 console error
+截图 /tmp/p271-05-final.png

@@ -50,10 +50,23 @@ function setup(overrides = {}) {
       calls.push('list')
       return { ok: true, planes: [] }
     },
+    gridToggle: () => {
+      calls.push('gridToggle')
+      return { ok: true, enabled: false }
+    },
+    gridOn: () => {
+      calls.push('gridOn')
+      return { ok: true, enabled: true }
+    },
+    gridOff: () => {
+      calls.push('gridOff')
+      return { ok: true, enabled: false }
+    },
     ...overrides.actions,
   }
   const commands = createGeoCPlaneCommands({
     notify: (message, kind) => notices.push({ message, kind }),
+    isGridEnabled: overrides.isGridEnabled ?? (() => true),
     actions,
   })
   return { commands, calls, notices }
@@ -65,7 +78,7 @@ function commandOf(commands, id) {
   return command
 }
 
-test('命令表：九个命令的 id/组/顺序与提示', () => {
+test('命令表：十二个命令的 id/组/顺序与提示', () => {
   const { commands } = setup()
   assert.deepEqual(
     commands.map((command) => command.id),
@@ -79,6 +92,9 @@ test('命令表：九个命令的 id/组/顺序与提示', () => {
       'cad3d.cplane.save',
       'cad3d.cplane.manage',
       'cad3d.cplane.list',
+      'cad3d.cplane.grid.toggle',
+      'cad3d.cplane.grid.on',
+      'cad3d.cplane.grid.off',
     ],
   )
   for (const command of commands) {
@@ -99,11 +115,35 @@ test('命令表：九个命令的 id/组/顺序与提示', () => {
   assert.equal(commandOf(commands, 'cad3d.cplane.save').title, '保存工作平面…')
   assert.equal(commandOf(commands, 'cad3d.cplane.manage').title, '管理工作平面…')
   assert.equal(commandOf(commands, 'cad3d.cplane.list').title, '工作平面列表')
+  assert.equal(commandOf(commands, 'cad3d.cplane.grid.toggle').title, '工作平面网格')
+  assert.equal(commandOf(commands, 'cad3d.cplane.grid.on').title, '显示网格')
+  assert.equal(commandOf(commands, 'cad3d.cplane.grid.off').title, '隐藏网格')
   for (const command of commands) {
     assert.equal(typeof command.run, 'function')
     assert.equal(typeof command.hint, 'string')
     assert.ok(command.hint !== '')
   }
+})
+
+test('命令表：只有网格切换带 checked，且跟随当前开关状态', () => {
+  const { commands } = setup({ isGridEnabled: () => false })
+  const toggle = commandOf(commands, 'cad3d.cplane.grid.toggle')
+  assert.equal(typeof toggle.checked, 'function')
+  assert.equal(toggle.checked(), false)
+  // on/off 是显式动作，不抢勾选槽（否则功能区会出现两个勾）。
+  assert.equal(commandOf(commands, 'cad3d.cplane.grid.on').checked, undefined)
+  assert.equal(commandOf(commands, 'cad3d.cplane.grid.off').checked, undefined)
+  // 远离网格时 checked 不应回调（isGridEnabled 是惰性求值）。
+  let calls = 0
+  const lazy = setup({
+    isGridEnabled: () => {
+      calls += 1
+      return true
+    },
+  })
+  assert.equal(calls, 0)
+  assert.equal(commandOf(lazy.commands, 'cad3d.cplane.grid.toggle').checked(), true)
+  assert.equal(calls, 1)
 })
 
 test('命令表：run 调对应动作并透传返回值', async () => {
@@ -121,7 +161,24 @@ test('命令表：run 调对应动作并透传返回值', async () => {
   assert.deepEqual(manage, { ok: true, opened: true })
   const list = await commandOf(commands, 'cad3d.cplane.list').run()
   assert.deepEqual(list, { ok: true, planes: [] })
-  assert.deepEqual(calls, ['world', 'front', 'reset', 'set', 'save', 'manage', 'list'])
+  const toggle = await commandOf(commands, 'cad3d.cplane.grid.toggle').run()
+  assert.deepEqual(toggle, { ok: true, enabled: false })
+  const on = await commandOf(commands, 'cad3d.cplane.grid.on').run()
+  assert.deepEqual(on, { ok: true, enabled: true })
+  const off = await commandOf(commands, 'cad3d.cplane.grid.off').run()
+  assert.deepEqual(off, { ok: true, enabled: false })
+  assert.deepEqual(calls, [
+    'world',
+    'front',
+    'reset',
+    'set',
+    'save',
+    'manage',
+    'list',
+    'gridToggle',
+    'gridOn',
+    'gridOff',
+  ])
 })
 
 test('命令表：失败原文 notify（error），异常也被兜住', async () => {
