@@ -77,6 +77,7 @@ AI在BiO架构设计中是一等公民，作为常驻的入口，并定义工具
 
 | 任务 | 内容 | 结果 |
 |---|---|---|
+| [P296](docs/p296-steel-design.md) | 独立插件 `bio-plugin-steel-design`：独立 Ribbon「钢结构」、首选项/设计组/构件覆盖项 sidecar、GB 50017-2017 压弯/拉弯（8.2.1/8.2.5/8.1.1）、抗震 γRE、JGJ 99 构造限值、D/C 云图与 CSV/Markdown/HTML 报告；AI 11 条只读/确认工具，运行验算仅用户触发；禁用插件后基础结构照常 | 111/111（`p296-acceptance.mjs`，端口 5436；真机 femrs 求解 3 构件/21 站/86 判据/最大 D/C 0.8672；0 pageerror） |
 | [P166](docs/ui-mockups/real/p166-acceptance.mjs) | 「指定」页补齐两条命令：节点「坐标…」（单选派生结点、绝对米 X/Y/Z，走 `nodes {action:'move'}` 一次移动该坐标簇全部引用，多选显式禁用）与框架「变截面…」（i/j 两端框架截面 + linear/stepped + 1–64 段，批量 `members/batch-update` 一条事务，可清除回常截面且保留 `sectionId`）；属性面板几何页新增只读「变截面」行；解析器新增 taper/taperSegments 字段级校验 | 25/25（`p166-acceptance.mjs`，端口 5228；节点 +0.5 m 与派生结点同步、一次撤销；变截面写入/属性行/撤销/清除，2 张截图） |
 | [P165](docs/ui-mockups/real/p165-acceptance.mjs) | 右栏属性面板三标签（几何 / 物理 / 荷载），默认几何、切换选中保持；内容改为语义表格（属性 / 值）；多选属性取交集、值不同写「多种」、实体独有属性隐藏（荷载页仍是并集并带构件号）；荷载页按文档锚定显示真实荷载（构件 / 结点 / 支座），截面 / 材料 / 分组给明确空态；删除旧「更多属性…」折叠 | 20/20（`p165-acceptance.mjs`，端口 5227；构件 #5 风X/风Y/温度、结点荷载更新、分组空态、多选「多种」；四张截图） |
 | [P161](docs/ui-mockups/real/p161-acceptance.mjs) | AI 助手入口 chip 去掉项目/工作区名（名字仍在上下文抽屉「工作区」行），选中数 / 单位 / 能力提示照旧；状态栏新增常驻「单位：m · kN」（稳定 id `struct-workbench.units`，tooltip 说明文档 SI + 界面工程单位口径，`text`/`title` 是函数随语言切换，求解 / 切工况 / 锁定解锁后仍恰好一条） | 16/16（`p161-acceptance.mjs`，端口 5223；AI chip 只余 `["m·kN"]`，中英切换、两张截图） |

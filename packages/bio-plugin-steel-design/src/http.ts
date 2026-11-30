@@ -1,0 +1,211 @@
+/**
+ * `/api/steel/*` 的**纯函数路由层**。
+ *
+ * 与 HTTP 框架解耦：输入是 method/path/body，输出是 `{status, json}`；
+ * `examples/bio-demo-web/server.ts` 只负责读请求体与写响应。这样验收脚本
+ * 与单测可以用同一套路由，不必起浏览器。
+ *
+ * ## 运行验算只能用户触发
+ *
+ * `POST /api/steel/run` 是唯一会做验算的入口，只由 Ribbon「运行验算」按钮调用。
+ * AI 工具表（`tools.ts`）没有对应工具；AI 只能查已运行的结果。
+ */
+
+import { SteelDesignError } from './design.ts'
+import type { SteelDesignService } from './service.ts'
+import type { ReportFormat } from './report.ts'
+
+/** 路由响应。 */
+export interface SteelApiResponse {
+  readonly status: number
+  readonly json: unknown
+}
+
+/** 请求上下文（body 已解析；GET 为 undefined）。 */
+export interface SteelApiRequest {
+  readonly method: string
+  readonly pathname: string
+  readonly search: URLSearchParams
+  readonly body: unknown
+}
+
+function ok(value: unknown): SteelApiResponse {
+  return { status: 200, json: { ok: true, ...(typeof value === 'object' && value !== null ? value : { value }) } }
+}
+
+function failure(status: number, code: string, message: string, field?: string): SteelApiResponse {
+  return {
+    status,
+    json: {
+      ok: false,
+      error: {
+        code,
+        message,
+        ...(field === undefined ? {} : { field }),
+      },
+    },
+  }
+}
+
+function readNumber(value: unknown, field: string): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+    throw new SteelDesignError(`${field} 必须是正整数构件 id，实际 ${JSON.stringify(value)}`)
+  }
+  return value
+}
+
+function readRecord(value: unknown, field: string): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new SteelDesignError(`${field} 必须是对象，实际 ${JSON.stringify(value)}`)
+  }
+  return value as Record<string, unknown>
+}
+
+/**
+ * 处理一个 `/api/steel/*` 请求。
+ *
+ * 不抛异常：所有 {@link SteelDesignError} 映射成 400（带可操作消息），
+ * 未知错误 500。未装配插件由调用方（server）先判 503。
+ */
+export function handleSteelApi(
+  service: SteelDesignService,
+  request: SteelApiRequest,
+): SteelApiResponse {
+  try {
+    const { method, pathname, search, body } = request
+    if (pathname === '/api/steel/state') {
+      if (method !== 'GET') return failure(405, 'method-not-allowed', '/api/steel/state 只接受 GET', 'method')
+      return ok(service.snapshot())
+    }
+    if (pathname === '/api/steel/result') {
+      if (method !== 'GET') return failure(405, 'method-not-allowed', '/api/steel/result 只接受 GET', 'method')
+      const result = service.result()
+      if (result === null) {
+        return failure(
+          409,
+          'steel-no-result',
+          '没有可用的验算结果（未运行或已过期）；请先点「运行验算」，模型/结果变化后需重新运行。',
+        )
+      }
+      return ok({ result })
+    }
+    if (pathname === '/api/steel/preferences') {
+      if (method !== 'POST') return failure(405, 'method-not-allowed', '/api/steel/preferences 只接受 POST', 'method')
+      const mutation = service.updatePreferences(readRecord(body, 'body'))
+      return ok({ path: mutation.path, state: mutation.state })
+    }
+    if (pathname === '/api/steel/preferences/reset') {
+      if (method !== 'POST') {
+        return failure(405, 'method-not-allowed', '/api/steel/preferences/reset 只接受 POST', 'method')
+      }
+      const mutation = service.resetPreferences()
+      return ok({ path: mutation.path, state: mutation.state })
+    }
+    if (pathname === '/api/steel/groups') {
+      if (method !== 'POST') return failure(405, 'method-not-allowed', '/api/steel/groups 只接受 POST', 'method')
+      const mutation = service.saveGroup(body)
+      return ok({ path: mutation.path, state: mutation.state })
+    }
+    if (pathname === '/api/steel/groups/delete') {
+      if (method !== 'POST') {
+        return failure(405, 'method-not-allowed', '/api/steel/groups/delete 只接受 POST', 'method')
+      }
+      const record = readRecord(body, 'body')
+      const id = record['id']
+      if (typeof id !== 'string' || id.trim() === '') {
+        return failure(400, 'steel-group-id-invalid', 'groups/delete 需要非空字符串 id', 'id')
+      }
+      const mutation = service.deleteGroup(id)
+      return ok({ path: mutation.path, state: mutation.state })
+    }
+    if (pathname === '/api/steel/overrides/set') {
+      if (method !== 'POST') {
+        return failure(405, 'method-not-allowed', '/api/steel/overrides/set 只接受 POST', 'method')
+      }
+      const record = readRecord(body, 'body')
+      const memberId = readNumber(record['memberId'], 'memberId')
+      const mutation = service.setMemberOverride(memberId, record['fields'] ?? {})
+      return ok({ path: mutation.path, state: mutation.state })
+    }
+    if (pathname === '/api/steel/overrides/clear') {
+      if (method !== 'POST') {
+        return failure(405, 'method-not-allowed', '/api/steel/overrides/clear 只接受 POST', 'method')
+      }
+      const record = readRecord(body, 'body')
+      const memberId = readNumber(record['memberId'], 'memberId')
+      const field = record['field']
+      if (field !== undefined && typeof field !== 'string') {
+        return failure(400, 'steel-field-invalid', 'overrides/clear.field 必须是字符串（缺省 = 清除全部）', 'field')
+      }
+      const mutation =
+        field === undefined
+          ? service.clearMemberOverride(memberId)
+          : service.clearMemberOverrideField(
+              memberId,
+              field as Parameters<SteelDesignService['clearMemberOverrideField']>[1],
+            )
+      return ok({ path: mutation.path, state: mutation.state })
+    }
+    if (pathname === '/api/steel/member') {
+      if (method !== 'GET') return failure(405, 'method-not-allowed', '/api/steel/member 只接受 GET', 'method')
+      const raw = search.get('memberId')
+      const memberId = raw === null ? Number.NaN : Number(raw)
+      if (!Number.isInteger(memberId) || memberId < 1) {
+        return failure(400, 'steel-member-id-invalid', 'member 需要 ?memberId=<正整数>', 'memberId')
+      }
+      return ok({ member: service.resolveMember(memberId) })
+    }
+    if (pathname === '/api/steel/run') {
+      if (method !== 'POST') return failure(405, 'method-not-allowed', '/api/steel/run 只接受 POST', 'method')
+      const record = body === undefined || body === null ? {} : readRecord(body, 'body')
+      const memberIds = record['memberIds']
+      const combinationNames = record['combinationNames']
+      const options: { memberIds?: readonly number[]; combinationNames?: readonly string[] } = {}
+      if (memberIds !== undefined) {
+        if (!Array.isArray(memberIds) || memberIds.some((id) => typeof id !== 'number' || !Number.isInteger(id) || id < 1)) {
+          return failure(400, 'steel-member-ids-invalid', 'memberIds 必须是正整数数组', 'memberIds')
+        }
+        options.memberIds = memberIds as number[]
+      }
+      if (combinationNames !== undefined) {
+        if (!Array.isArray(combinationNames) || combinationNames.some((name) => typeof name !== 'string' || name === '')) {
+          return failure(400, 'steel-combination-names-invalid', 'combinationNames 必须是非空字符串数组', 'combinationNames')
+        }
+        options.combinationNames = combinationNames as string[]
+      }
+      const result = service.run(options)
+      return ok({ result, state: service.snapshot() })
+    }
+    if (pathname === '/api/steel/report') {
+      if (method !== 'GET') return failure(405, 'method-not-allowed', '/api/steel/report 只接受 GET', 'method')
+      const raw = search.get('format') ?? 'markdown'
+      const format: ReportFormat =
+        raw === 'csv' || raw === 'markdown' || raw === 'html'
+          ? raw
+          : raw === 'md'
+            ? 'markdown'
+            : (() => {
+                throw new SteelDesignError(
+                  `format 只支持 csv / markdown / html（md 也接受），实际 ${JSON.stringify(raw)}`,
+                )
+              })()
+      const report = service.report(format)
+      return ok(report)
+    }
+    return failure(
+      404,
+      'steel-unknown-route',
+      `接口不存在：${pathname}。支持：state、result、preferences、preferences/reset、groups、groups/delete、` +
+        'overrides/set、overrides/clear、member、run、report。',
+    )
+  } catch (error) {
+    if (error instanceof SteelDesignError) {
+      return failure(400, 'steel-design-error', error.message)
+    }
+    return failure(
+      500,
+      'steel-internal-error',
+      `钢结构设计接口内部错误：${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+}

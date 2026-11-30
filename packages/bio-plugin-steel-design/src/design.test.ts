@@ -1,0 +1,162 @@
+/**
+ * 设计站编排 + **三个手算例题**（单向压弯、双向压弯、拉弯）。
+ *
+ * 手算输入固定为 H 400×300×10×16、Q355（t=16 → fy=355、f=305 MPa）、
+ * 柱 L=4 m、Kx=Ky=1、两端等弯矩（βmx=βtx=1）；梁 L=6 m。
+ *
+ * 手算值（用 GB 50017-2017 附录 D / C / 8.2.5 的公式独立复算）：
+ *
+ * | 例题 | 输入 | 控制 D/C |
+ * |---|---|---|
+ * | 单向压弯 | N=−800 kN，Mx=120 kN·m | 0.5028（8.2.5-2 平面外） |
+ * | 双向压弯 | N=−600 kN，Mx=80，My=30 | 0.5411（8.2.5-2） |
+ * | 拉弯 | N=+300 kN，Mx=100 | 0.2319（8.1.1-1 强度） |
+ *
+ * 容差 1e-3（绝对）：手算中间量保留 4–6 位小数，夹具端力是精确整数。
+ */
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { runSteelDesign, SteelDesignError } from './design.ts'
+import { emptySidecar } from './sidecar.ts'
+import { fakeAnalysis, testDocument } from './test-support.ts'
+
+const STATE = emptySidecar('test-steel-doc')
+
+function close(actual: number | null | undefined, expected: number, tolerance = 1e-3): void {
+  assert.ok(typeof actual === 'number' && Number.isFinite(actual), `D/C 不是有限数：${String(actual)}`)
+  assert.ok(Math.abs(actual - expected) <= tolerance, `D/C=${actual}，期望 ${expected}（容差 ${tolerance}）`)
+}
+
+function governingOf(result: ReturnType<typeof runSteelDesign>, memberId: number) {
+  const member = result.members.find((candidate) => candidate.memberId === memberId)
+  assert.ok(member !== undefined, `没有构件 ${memberId}`)
+  return member.governing
+}
+
+test('手算例题 1（单向压弯）：柱 N=−800 kN、Mx=120 kN·m → 控制 D/C≈0.5028（8.2.5-2 平面外）', () => {
+  const result = runSteelDesign(fakeAnalysis(), STATE)
+  const member = result.members.find((candidate) => candidate.memberId === 1)
+  assert.ok(member !== undefined)
+  const combo = member.stations[0]?.combinations.find((candidate) => candidate.combination === 'C1')
+  assert.ok(combo !== undefined)
+  const check = combo.checks.find((candidate) => candidate.id === 'gb50017-2017.8.2.5-2')
+  assert.ok(check !== undefined)
+  assert.equal(check.provision, 'GB 50017-2017 8.2.5-2')
+  close(check.dc, 0.5027877334181317)
+  // 构件级控制项是 C2（0.5411），比 C1 的 0.5028 更大。
+  assert.equal(member.governing?.combination, 'C2')
+})
+
+test('手算例题 2（双向压弯）：柱 N=−600 kN、Mx=80、My=30 → 控制 D/C≈0.5411（8.2.5-2）', () => {
+  const result = runSteelDesign(fakeAnalysis(), STATE)
+  const member = result.members.find((candidate) => candidate.memberId === 1)
+  assert.ok(member !== undefined)
+  // 该构件在 C2 的 8.2.5-2。
+  const station = member.stations.find((candidate) =>
+    candidate.combinations.some((combination) => combination.combination === 'C2'),
+  )
+  assert.ok(station !== undefined)
+  const combination = station.combinations.find((candidate) => candidate.combination === 'C2')
+  assert.ok(combination !== undefined)
+  const check = combination.checks.find((candidate) => candidate.id === 'gb50017-2017.8.2.5-2')
+  assert.ok(check !== undefined)
+  close(check.dc, 0.5411227579505177)
+})
+
+test('手算例题 3（拉弯）：梁 N=+300 kN、Mx=100 kN·m → 强度 D/C≈0.2319（8.1.1-1）', () => {
+  const result = runSteelDesign(fakeAnalysis(), STATE)
+  const governing = governingOf(result, 2)
+  assert.ok(governing !== null)
+  assert.equal(governing.combination, 'C1')
+  assert.equal(governing.checkId, 'gb50017-2017.8.1.1-1')
+  assert.equal(governing.provision, 'GB 50017-2017 8.1.1-1')
+  close(governing.dc, 0.23191963163665635)
+})
+
+test('结果结构：构件/站/组合/控制项、summary 与 notes 完整', () => {
+  const result = runSteelDesign(fakeAnalysis(), STATE)
+  assert.equal(result.members.length, 2)
+  assert.equal(result.summary.memberCount, 2)
+  assert.equal(result.summary.combinationCount, 2)
+  assert.ok(result.summary.checkCount > 0)
+  assert.ok(result.summary.maxDc !== null && result.summary.maxDc >= 0.54)
+  assert.equal(result.inputHash, 'hash-steel-1')
+  assert.ok(result.notes.some((note) => note.includes('GB 50017-2017')))
+  assert.ok(result.systemChecks.some((check) => check.id === 'gb50011-2010.5.5.1-drift' && check.status === 'skipped'))
+  const column = result.members.find((member) => member.memberId === 1)
+  assert.ok(column !== undefined)
+  assert.equal(column.stations.length, 7)
+  assert.equal(column.sectionClass, 'S3')
+  assert.ok(column.fy === 355e6 && column.f === 305e6)
+  assert.ok(column.points[0][2] === 0 && column.points[1][2] === 4)
+})
+
+test('没有求解结果 / 没有组合 / 空派生模型 → 可操作错误（不拿旧结果凑合）', () => {
+  assert.throws(
+    () => runSteelDesign(fakeAnalysis({ run: undefined }), STATE),
+    (error: unknown) => error instanceof SteelDesignError && /没有可用的求解结果/.test(error.message),
+  )
+  const noCombination = testDocument()
+  const document = { ...noCombination, loadCombinations: [] } as typeof noCombination
+  assert.throws(
+    () => runSteelDesign(fakeAnalysis({ document }), STATE),
+    (error: unknown) => error instanceof SteelDesignError && /没有荷载组合/.test(error.message),
+  )
+  assert.throws(
+    () => runSteelDesign(fakeAnalysis({ derived: undefined }), STATE),
+    (error: unknown) => error instanceof SteelDesignError && /派生/.test(error.message),
+  )
+})
+
+test('不适用项逐根跳过并给原因：beta≠0 / 变截面 / 非钢材料', () => {
+  const base = testDocument()
+  const withBeta = {
+    ...base,
+    members: base.members.map((member) => (member.id === 1 ? { ...member, beta: 0.2 } : member)),
+  } as typeof base
+  const result = runSteelDesign(fakeAnalysis({ document: withBeta }), STATE)
+  assert.ok(result.members.every((member) => member.memberId !== 1))
+  assert.ok(result.skippedMembers.some((entry) => entry.memberId === 1 && /beta/.test(entry.reason)))
+
+  const withTaper = {
+    ...base,
+    members: base.members.map((member) =>
+      member.id === 1
+        ? {
+            ...member,
+            taper: {
+              stations: [
+                { at: 0, sectionId: 10 },
+                { at: 1, sectionId: 10 },
+              ],
+            },
+          }
+        : member,
+    ),
+  } as unknown as typeof base
+  const tapered = runSteelDesign(fakeAnalysis({ document: withTaper }), STATE)
+  assert.ok(tapered.skippedMembers.some((entry) => entry.memberId === 1 && /变截面/.test(entry.reason)))
+
+  const concrete = {
+    ...base,
+    materials: [{ id: 20, name: 'C30', kind: 'concrete', E: 3e10 }],
+  } as typeof base
+  assert.throws(
+    () => runSteelDesign(fakeAnalysis({ document: concrete }), STATE),
+    (error: unknown) => error instanceof SteelDesignError && /全部被跳过/.test(error.message),
+  )
+})
+
+test('S5 覆盖项：该构件整根跳过（8.4.2 有效截面法未实现），不静默按全截面算', () => {
+  const state = {
+    ...STATE,
+    memberOverrides: { '1': { sectionClass: 'S5' as const } },
+  }
+  const result = runSteelDesign(fakeAnalysis(), state)
+  assert.ok(result.members.every((member) => member.memberId !== 1))
+  const skipped = result.skippedMembers.find((entry) => entry.memberId === 1)
+  assert.ok(skipped !== undefined)
+  assert.match(skipped.reason, /S5/)
+})

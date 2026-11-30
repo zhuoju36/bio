@@ -997,6 +997,131 @@ function spaceTrussModel(): StructModel {
 }
 
 /**
+ * 钢结构门式刚架（P296 验收夹具）：**钢材料 + H 型钢 + 梁上重力线荷载 + 风载**。
+ *
+ * 与 `portal-frame`（混凝土 + 矩形截面）刻意分开：钢结构设计插件只接受
+ * `kind: steel` 与 H/箱形/圆管截面，拿混凝土夹具会让整根构件被跳过——
+ * 验收脚本需要一份**能真正跑出压弯/拉弯 D/C** 的钢框架。
+ *
+ * 尺寸：6 m 跨、4 m 高；柱脚固接（有弯矩，能触发 8.2.5 压弯稳定）；
+ * 梁上恒载 15 kN/m、活载 8 kN/m；柱顶水平风载 20 kN。
+ * 组合：基本组合（1.2 恒 + 1.4 活）、风组合（1.2 恒 + 1.4 活 + 0.84 风）。
+ */
+const STEEL_Q355_MATERIAL: MaterialDef = {
+  id: 1,
+  name: 'Q355',
+  kind: 'steel',
+  E: 206e9,
+  nu: 0.3,
+  density: 7850,
+  alphaT: 1.2e-5,
+}
+
+const STEEL_H400_SECTION: FrameSectionDef = {
+  id: 2,
+  name: 'H400×300×10×16',
+  shape: 'h',
+  params: { h: 0.4, b: 0.3, tw: 0.01, tf: 0.016 },
+}
+
+function steelFrameModel(): StructModel {
+  const members: StructMember[] = [
+    {
+      id: 3,
+      kind: 'frame',
+      name: '左柱',
+      sectionId: 2,
+      materialId: 1,
+      points: [
+        [0, 0, 0],
+        [0, 0, 4],
+      ],
+    },
+    {
+      id: 4,
+      kind: 'frame',
+      name: '横梁',
+      sectionId: 2,
+      materialId: 1,
+      points: [
+        [0, 0, 4],
+        [6, 0, 4],
+      ],
+    },
+    {
+      id: 5,
+      kind: 'frame',
+      name: '右柱',
+      sectionId: 2,
+      materialId: 1,
+      points: [
+        [6, 0, 4],
+        [6, 0, 0],
+      ],
+    },
+  ]
+  const supports: Support[] = [
+    { id: 6, target: { kind: 'member-end', member: 3, end: 'i' }, preset: 'fixed' },
+    { id: 7, target: { kind: 'member-end', member: 5, end: 'j' }, preset: 'fixed' },
+  ]
+  return {
+    name: '钢结构门式刚架',
+    members,
+    frameSections: [STEEL_H400_SECTION],
+    surfaceSections: [],
+    materials: [STEEL_Q355_MATERIAL],
+    supports,
+    patterns: [
+      {
+        id: 8,
+        name: '梁恒载',
+        kind: 'dead',
+        loads: [{ kind: 'line', member: 4, direction: 'gravity', q: 15_000 }],
+      },
+      {
+        id: 9,
+        name: '梁活载',
+        kind: 'live',
+        loads: [{ kind: 'line', member: 4, direction: 'gravity', q: 8_000 }],
+      },
+      {
+        id: 10,
+        name: '柱顶风载',
+        kind: 'wind',
+        loads: [
+          {
+            kind: 'nodal',
+            member: 4,
+            end: 'i',
+            components: { fx: 20_000 },
+          },
+        ],
+      },
+    ],
+    loadCases: [
+      linearCase('恒载', [{ pattern: '梁恒载', factor: 1 }]),
+      linearCase('活载', [{ pattern: '梁活载', factor: 1 }]),
+      linearCase('风载', [{ pattern: '柱顶风载', factor: 1 }]),
+    ],
+    loadCombinations: [
+      { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 活载: 1.4 } },
+      { name: '风组合', kind: 'linear-add', factors: { 恒载: 1.2, 活载: 1.4, 风载: 0.84 } },
+    ],
+  }
+}
+
+/** 钢结构门式刚架：钢材料 + H 型钢，给钢结构设计插件一条真实验算链路。 */
+const STEEL_FRAME: DocumentWorkspaceDefinition = {
+  info: {
+    id: 'steel-frame',
+    name: '钢结构门式刚架',
+    description:
+      '6 m 跨、4 m 高钢框架：H400×300×10×16 / Q355、柱脚固接；梁恒载 15 kN/m + 活载 8 kN/m、柱顶风载 20 kN；基本组合/风组合。用于钢结构设计（P296）真机验收。',
+  },
+  buildDocument: () => new StructModelStore(steelFrameModel()).snapshot(),
+}
+
+/**
  * 大跨度网架：约 9800 根构件的性能夹具（不是工程算例）。
  *
  * description 里必须把两件事说死，否则后面看演示的人会误读结果：
@@ -1021,6 +1146,7 @@ const DEFINITIONS: readonly DemoWorkspaceDefinition[] = [
   PLATE,
   TWO_STORY_STAGED,
   SPACE_TRUSS,
+  STEEL_FRAME,
 ]
 
 /** 全部工作区描述。 */
