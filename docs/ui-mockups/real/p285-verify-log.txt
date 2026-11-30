@@ -1,0 +1,57 @@
+演示服务 PID=353375（端口 5398，数据 /tmp/p285-arch-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5398
+PASS 演示服务就绪（arch-scheme）
+PASS AI 标签文案可见：● 写操作自动应用 · 每一步可用 undo 撤销
+PASS AI 标签「写操作自动应用」字号 11.5px：11.5px
+PASS AI 会话标题栏字号 11.5px：11.5px
+PASS AI 输入框字号 11.5px：11.5
+PASS AI 输入框可见高度 28px：28
+PASS AI 输入框 boundingBox 高度 28px：28
+PASS AI 合规提示字号 11.5px：11.5
+PASS AI 合规提示行高 1.5（17.25px）：17.25
+PASS 斜杠菜单选项字号 11.5px：11.5px
+截图 /tmp/p285-01-ai-panel.png
+PASS 对话里同时有用户气泡与助手正文：2
+PASS AI 会话正文气泡字号 11.5px：11.5px
+PASS 助手正文已渲染：收到，字号检查。
+PASS 命令输入框字号 11.5px：11.5
+PASS 命令输入框可见高度 28px：28
+PASS 命令输入框 boundingBox 高度 28px：28
+PASS 命令说明行字号 11.5px：11.5
+PASS 命令说明行行高 1.5（17.25px）：17.25
+PASS 命令历史正文字号 11.5px：11.5px
+PASS 命令侧栏字号 11.5px：11.5px
+PASS 命令提示/选项行字号 11.5px：11.5px
+截图 /tmp/p285-02-command-dock.png
+PASS AI 输入行与命令输入行同高：37 vs 37
+PASS AI 与命令输入框字号一致：11.5 vs 11.5
+PASS AI 与命令输入框高度一致：28 vs 28
+PASS AI 合规提示与命令说明行同高：21.25 vs 21.25
+PASS AI 标签与命令标签内容区同高：195 vs 195
+PASS 切回 AI 标签内容区高度不跳变：195 vs 195
+PASS AI/命令来回切换 dock 总高不跳变：231 vs 231
+截图 /tmp/p285-03-ai-panel-after-switch.png
+PASS API 创建圆心点：200
+PASS 圆心点 id 可用：pt-1
+PASS API 创建圆（曲线偏移的源曲线）：200
+PASS 圆 id 可用：cv-1
+PASS 选中 1 条曲线时偏移命令可用：false
+PASS CAD 对话框标题字号 11.5px：11.5
+PASS CAD 对话框标题下说明字号 11.5px：11.5
+PASS CAD 对话框说明行字号 11.5px：11.5
+PASS CAD 对话框说明行行高 1.5（17.25px）：17.25
+PASS CAD 对话框字段标签字号 11.5px：11.5px
+PASS CAD 对话框输入框字号 11.5px：11.5
+PASS CAD 对话框输入框可见高度 28px：28
+PASS CAD 对话框底部按钮字号 11.5px：11.5
+PASS CAD 对话框取消按钮字号 11.5px：11.5
+截图 /tmp/p285-04-cad-dialog.png
+PASS CAD 对话框可正常关闭
+PASS 0 pageerror
+PASS 0 非预期 console error
+PASS 0 原生 dialog
+
+# P285 验收日志（AI / 命令 / CAD 对话框字号统一）
+- 时间：2026-11-30T10:23:42.214Z
+- 端口：5398（BIO_PROFILE=arch-scheme，假模型）
+- 结论：PASS（46/46，失败 0）
