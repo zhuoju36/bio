@@ -11,9 +11,9 @@
  *  ③ Ctrl+1/Ctrl+2/Ctrl+~，视口普通字符自动切命令并写入；输入框/对话框不抢；
  *  ④ 命令历史（回显/提示/错误/结果，最近 100 条）、补全/Tab/↑/Space/Ctrl+L、
  *     历史折叠、「提示/选项」chips；为 P236 预留 setPrompt 且可点击；
- *  ⑤ AI 提案（假模型）等待确认、应用、Esc 关闭、AI 摘要进命令历史；
- *  ⑥ 冲突闸门：命令运行中提案禁用应用；命令改文档后应用前重新校验并提示重新生成；
- *  ⑦ 命令运行中切 AI 不取消命令；状态栏/标签徽标显示运行中/等待确认/未读；
+ *  ⑤ AI 写操作自动应用（P273，假模型）：无提案卡/应用按钮，轮末摘要进对话与命令历史；
+ *  ⑥ AI 写与命令 undo 共用文档 store：每条写一条 undo；命令 undo 后 AI 再写不串状态；
+ *  ⑦ 命令运行中切 AI 不取消命令；状态栏/标签徽标显示运行中/未读；
  *  ⑧ 0 pageerror / 0 非预期 console error / 0 原生 dialog；截图 p235-01…07。
  *
  * 断言 ≥30。日志写 p235-verify-log.txt。
@@ -286,10 +286,15 @@ try {
   async function askAi(text) {
     await openAi()
     const input = page.locator('.bio-ai-input')
+    const before = modelState.calls
     await input.fill(text)
     await input.press('Enter')
-    await page.waitForSelector('[data-role="proposal"]:not(.is-hidden)', { timeout: 15000 })
-    await wait(250)
+    // P273：没有“等待确认”的提案暂停；等输入框恢复 + 假模型至少回了一步。
+    await waitUntil(async () => {
+      const disabled = await input.isDisabled()
+      return disabled === false && modelState.calls > before
+    }, `AI 轮结束：${text}`, 30000)
+    await wait(200)
   }
 
   /* ───────── ① 布局：双标签、默认命令、状态栏在最底（无常驻条） ───────── */
@@ -483,74 +488,54 @@ try {
   const restoredAiWidth = await page.locator('.bio-ai-ctx').evaluate((element) => Number.parseFloat(getComputedStyle(element).width))
   expect(Math.abs(restoredAiWidth - savedAiWidth) <= 6, 'AI 上下文栏宽度刷新后恢复', `${restoredAiWidth} vs ${savedAiWidth}`)
 
-  /* ───────── ⑤ AI 提案：等待确认徽标 / 状态栏 / 应用 + 摘要进命令历史 ───────── */
+  /* ───────── ⑤ AI 自动应用（P273）：无提案/确认卡，摘要进对话与命令历史 ───────── */
   await page.keyboard.press('Control+1')
   await wait(200)
   await askAi('创建一个点')
-  expect((await badge('ai').innerText()) === '待确认', 'AI 提案等待确认徽标')
-  expect((await dockStatusText()).includes('等待确认'), '状态栏显示「等待确认」', await dockStatusText())
-  const proposalText = await page.locator('[data-role="proposal"]').innerText()
-  expect(proposalText.includes('cad') || proposalText.includes('point'), '提案卡显示工具/参数摘要', proposalText.replace(/\s+/g, ' ').slice(0, 120))
+  await waitUntil(async () => (await pointCount()) === 1, 'AI 自动应用创建点')
+  expect((await pointCount()) === 1, 'AI 写操作自动落文档（无需点应用）')
+  expect(
+    (await page.locator('[data-role="proposal"]').count()) === 0 &&
+      (await page.locator('[data-act="apply"], [data-act="cancel"]').count()) === 0,
+    'AI 标签没有提案卡/应用/取消按钮',
+  )
+  expect((await page.locator('.bio-ai-tool').count()) === 0, 'AI 不渲染逐个工具卡')
+  const aiSummary = (await page.locator('.bio-ai-msg.is-summary .bio-ai-bubble').last().innerText()).trim()
+  expect(aiSummary === '已创建：点 1；可用 undo 撤销。', '轮末只显示按对象类型统计的数量', aiSummary)
   expect((await page.locator('[data-role="ai-legal-note"]').count()) === 1, 'AI 标签保留合规提示')
-  await page.locator('[data-act="apply"]').click()
-  await waitUntil(async () => (await pointCount()) === 1, '应用提案后创建对象')
-  expect((await pointCount()) === 1, '提案应用写入共享文档（1 个点）')
-  await wait(700)
   await page.keyboard.press('Control+1')
   await wait(250)
   expect((await historyText()).includes('AI 已完成'), 'AI 结果摘要写进命令历史', (await historyText()).split('\n').slice(-1).join(''))
   expect((await historyText()).includes('撤销'), 'AI 摘要提示可撤销')
 
-  /* ───────── ⑥ 冲突闸门：命令运行中不可应用；命令改文档后重新校验 ───────── */
-  await askAi('再创建一个点')
-  await page.keyboard.press('Control+1')
-  await wait(120)
-  await commandInput().click()
-  await commandInput().fill('ze')
-  await commandInput().press('Enter')
-  await wait(100)
+  /* ───────── ⑥ AI 写与命令 undo 共用文档 store：每条写一条 undo ───────── */
   await page.keyboard.press('Control+2')
-  await wait(100)
-  expect((await page.locator('[data-role="proposal-conflict"]').isVisible()) === true, '命令运行中显示冲突提示')
-  expect((await page.locator('[data-role="proposal-conflict"]').innerText()).includes('命令运行中'), '冲突提示说明命令运行中')
-  expect((await page.locator('[data-act="apply"]').isDisabled()) === true, '命令运行中应用按钮禁用')
-  const conflictStatus = await dockStatusText()
-  expect(conflictStatus.includes('命令运行中') && conflictStatus.includes('等待确认'), '状态栏同时显示命令运行中 + 等待确认', conflictStatus)
-  await wait(800)
-  expect((await page.locator('[data-role="proposal-conflict"]').isVisible()) === false, '命令结束后冲突提示消失')
-  expect((await page.locator('[data-act="apply"]').isDisabled()) === false, '命令结束后应用按钮恢复可点')
-  await page.locator('[data-act="apply"]').click()
-  await waitUntil(async () => (await pointCount()) === 2, '第二个提案应用')
-  expect((await pointCount()) === 2, '冲突解除后提案可应用')
-
-  await askAi('再创建一个点')
-  expect((await page.locator('[data-role="proposal"]').isVisible()) === true, '第三个提案等待确认')
-  await page.keyboard.press('Control+1')
   await wait(150)
+  const depthBeforeSecond = await page.evaluate(() => window.__cad3dGeo.state().history.depth)
+  await askAi('再创建一个点')
+  await waitUntil(async () => (await pointCount()) === 2, '第二次 AI 写自动应用')
+  const depthAfterSecond = await page.evaluate(() => window.__cad3dGeo.state().history.depth)
+  expect(depthAfterSecond === depthBeforeSecond + 1, 'AI 写恰好产生一条 undo（写入前后深度 +1）')
+  expect(
+    (await page.locator('.bio-ai-msg.is-summary .bio-ai-bubble').last().innerText()).includes('已创建：点 1'),
+    '第二轮摘要数量正确',
+  )
+  await page.keyboard.press('Control+1')
+  await wait(200)
   await commandInput().click()
   await commandInput().fill('u')
   await commandInput().press('Enter')
-  await waitUntil(async () => (await pointCount()) === 1, '命令 undo 改了文档')
+  await waitUntil(async () => (await pointCount()) === 1, '命令 undo 回退 AI 的写')
+  expect((await pointCount()) === 1, '命令 undo 与 AI 写共用同一条文档 store 历史')
   await page.keyboard.press('Control+2')
   await wait(150)
-  await waitUntil(
-    async () => (await page.locator('[data-act="apply"]').isDisabled()) === false,
-    '命令结束后应用按钮恢复',
-    10000,
+  await askAi('再创建一个点')
+  await waitUntil(async () => (await pointCount()) === 2, 'undo 后 AI 仍可继续写')
+  expect((await pointCount()) === 2, '命令 undo 后 AI 再次写不串状态')
+  expect(
+    (await page.locator('.bio-ai-msg.is-summary .bio-ai-bubble').count()) >= 3,
+    '每次写轮都留下一条摘要（不贴工具流水）',
   )
-  await page.locator('[data-act="apply"]').click()
-  await wait(800)
-  const afterStale = await page.locator('.bio-ai-chat').innerText()
-  expect(afterStale.includes('文档已被命令修改'), '命令改文档后应用前拒绝旧提案', afterStale.slice(-120))
-  expect(afterStale.includes('重新生成'), '失效提示要求重新生成提案')
-  expect((await page.locator('[data-role="proposal"]').isVisible()) === false, '失效提案已被清掉')
-  expect((await pointCount()) === 1, '失效提案没有写入文档')
-
-  await askAi('创建一个点')
-  await page.locator('.bio-ai-input').press('Escape')
-  await wait(400)
-  expect((await page.locator('[data-role="proposal"]').isVisible()) === false, 'AI 标签 Esc 关闭提案')
-  expect((await pointCount()) === 1, 'Esc 取消提案没有写入文档')
 
   /* ───────── ⑦ AI 未读徽标 + 两标签状态互不丢失 ───────── */
   await openAi()
@@ -620,10 +605,9 @@ try {
   await shot('p235-03-ai-tab.png')
   await aiInput.fill('创建一个点')
   await aiInput.press('Enter')
-  await page.waitForSelector('[data-role="proposal"]:not(.is-hidden)', { timeout: 15000 })
+  await page.waitForSelector('.bio-ai-msg.is-summary', { timeout: 15000 })
   await wait(250)
-  await shot('p235-04-ai-proposal.png')
-  await aiInput.press('Escape')
+  await shot('p235-04-ai-summary.png')
   await wait(300)
   await page.keyboard.press('Control+1')
   await wait(150)

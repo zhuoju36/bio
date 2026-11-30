@@ -1,0 +1,100 @@
+演示服务 PID=160648（端口 5399，数据 /tmp/p273-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5399
+PASS 演示服务就绪（arch-scheme）
+PASS 几何文档加载完成
+PASS 当前图层可用：ly-1
+PASS 工具表含 cad.create_point
+PASS 工具表含 cad.delete_objects
+PASS 工具表含 cad.export_3dm（供拒绝用例）
+PASS 初始没有工具卡/提案卡
+PASS 运行中只显示「处理中」，不画工具卡
+PASS 摘要：只按对象类型给数量：已创建：点 2；可用 undo 撤销。
+PASS 两个点已写入文档（自动应用）
+PASS 每个写各产生一条 undo（深度 +2）
+PASS 不渲染逐个工具卡/工具事件
+PASS 没有提案卡
+PASS 没有应用/取消确认按钮
+PASS 没有原生确认 dialog
+PASS 文档里至少有 2 个点可引用：pt-1,pt-2
+PASS 直线摘要数量正确：已创建：直线 1；可用 undo 撤销。
+PASS 直线写入（端点复用，没有新建点）
+PASS 建线一条 undo
+PASS 图层摘要数量正确：已修改：图层 1；可用 undo 撤销。
+PASS 图层颜色真实写入文档
+PASS 改图层一条 undo
+PASS 建圆摘要数量正确（v3 曲线自带圆心坐标，不新建点）：已创建：圆 1；可用 undo 撤销。
+PASS 圆写入文档（圆心坐标内联）
+PASS 建圆（含点）只有一条 undo
+PASS 文档里能找到圆：cv-2
+PASS 删除摘要数量正确：已删除：圆 1；可用 undo 撤销。
+PASS 圆已从文档删除
+PASS 删除一条 undo
+PASS 被拒绝的操作不改文档
+PASS 被拒绝的操作不产生 undo
+PASS 没有文档变化时不写摘要行
+PASS 四个被拒绝的调用都有配对的 tool 消息：4
+PASS 四个调用都被安全边界拒绝（rejected:true）：["已拒绝这次调用：cad.export_3dm 是导出/导入/存盘/会话态操作，不属于可撤销的文档层写；请改用文档编辑工具。没有修改文档，也没有产生 undo。","已拒绝这次调用：cad.import_3dm 是导出/导入/存盘/会话态操作，不属于可撤销的文档层写；请改用文档编辑工具。没有修改文档，也没有产生 undo。"]
+PASS 拒绝原因是可操作的中文说明
+PASS 拒绝时也不弹确认/提案卡
+PASS 拒绝轮仍与模型完成了一次对话
+PASS undo 一条：undo 栈深度 -1
+PASS undo 后圆回来了
+PASS 摘要明确提示可用 undo 撤销
+PASS 系统提示带【动态上下文】段
+PASS 动态上下文按当前文档给对象数量：对象 4（点 2、圆 1、直线 1） · 图层 1
+PASS 动态上下文与轮末文档一致（每步刷新，不是旧快照）：期望 对象 4
+PASS 动态上下文包含图层摘要
+PASS 模型内部仍保留上一轮必要的 tool 消息
+PASS 上下文轮完成了一次真实模型请求
+PASS 工具结果长度在预算内（< 8192）：5254
+PASS 工具结果被截断（合法 JSON 包装）
+PASS 截断保留头/尾与说明
+PASS 原始工具结果确实超预算：12606
+PASS 中间大段 JSON 不进入历史
+PASS 超长回复确实进入了下一轮历史（用于预算测试）：4240,11,40004,2
+PASS 长历史被省略并在系统提示留【历史压缩】
+PASS 裁剪后的历史不超过预算（24000 字符）：10
+PASS 历史摘要说明省略了多少轮：【历史压缩】较早的 9 轮对话已按上下文预算省略（约 48048 字符），最近 2 轮逐字保留。被省略轮次的用户主题：创建两个点；用这两个点画一条直线；把当前图层改成红色；画一个半径 1 米的圆。需要旧细节时重新向用户确认或重新查询，不要凭记忆编造。
+PASS 裁剪以整轮为单位：历史首条是 user，不出现孤立 tool 消息：user,assistant,user
+PASS 裁剪后 assistant tool_calls 与 tool 消息仍配对
+PASS /plan 仍可用（斜杠命令兼容）
+PASS /plan 不把斜杠文本发给模型
+PASS /plan 再次执行可关闭计划模式
+PASS arch 会话 id 带 profile 段并存在专属 key：s-arch-scheme-c96afa84ffa9f341
+PASS 切换前 arch 对话历史非空
+PASS 服务端拒绝跨专业读取会话（404）：404
+PASS 切换到 struct：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"clientMod
+PASS 页面已按 struct 重新装配
+PASS 切到 struct 后对话历史为空（不继承 arch）
+PASS 切到 struct 后没有 arch 的消息/计划
+PASS struct 会话 id 带 profile 段，与 arch 的 key/id 分开：s-struct-5d401171f9a57f5b
+PASS 两个专业的 sessionId 不同
+PASS 切到 struct 不会覆盖 arch 的会话 id
+PASS struct 请求不继承 arch 的对话历史
+PASS struct 注入结构领域段
+PASS struct 不注入 arch 领域段
+PASS struct 工具表没有 cad.*（与 arch 不同）：struct_get_member,struct_list_joints,struct_list_loads,struct_move_joint,struct_translate_members,struct_rotate_members
+PASS struct 动态上下文不注入 CAD 工具
+PASS struct 轮真实调用模型
+PASS 切换到 arch-scheme：{"ok":true,"profile":{"id":"arch-scheme","name":"建筑方案","description":"建筑方案三维设计：三维 CAD + AI 助手；不含结构 / CAD2D"},"clientModu
+PASS 切回 arch 后历史仍在
+PASS 切回 arch 不显示 struct 的消息
+PASS arch 会话 id 未被 struct 覆盖
+PASS 切换到 struct：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"clientMod
+PASS 切回 struct 后历史仍在
+PASS struct 不显示 arch 的消息
+PASS struct 没有继承 arch 的计划
+PASS struct 没有继承 arch 的队列
+截图 /tmp/p273-01-summary-no-cards.png
+PASS 整轮结束后仍没有工具卡
+PASS 整轮结束后仍没有提案卡
+PASS 整个验收 0 原生 dialog
+PASS 0 pageerror
+PASS 0 非预期 console error
+
+断言：90/90 通过
+
+# P273 验收日志（上下文对齐 DSH + 自动应用 + 无提案/工具卡 + 文档层 undo）
+- 时间：2026-11-30T07:04:40.418Z
+- 端口：5399（BIO_PROFILE=arch-scheme，假模型）
+- 结论：PASS（90/90，失败 0）
