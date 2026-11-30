@@ -79,6 +79,7 @@ const COUNTER_FIELD: Record<GeoObjectKind, keyof GeoCounters> = {
   'joined-surface': 'surface',
   'offset-surface': 'surface',
   'shell-surface': 'surface',
+  polysurface: 'surface',
   mesh: 'mesh',
   'linear-dimension': 'annotation',
   text: 'annotation',
@@ -110,6 +111,7 @@ const ID_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an' | 'blk' 
   'joined-surface': 'sf',
   'offset-surface': 'sf',
   'shell-surface': 'sf',
+  polysurface: 'sf',
   mesh: 'ms',
   'linear-dimension': 'an',
   text: 'an',
@@ -256,6 +258,10 @@ export function refsOf(object: GeoObjectDef): GeoObjectId[] {
     case 'shell-surface':
       // 偏移/壳是单曲面历史：删除来源曲面会让历史失去依据，必须算引用。
       return [object.source]
+    case 'polysurface':
+      // 多重曲面的几何是自包含的 BRep 快照；sources 只用于历史/删除保护，
+      // 删掉来源曲面不会改变本对象（与 joined-surface 的实时重放不同）。
+      return [...object.sources]
     case 'mesh':
       // 网格是自包含的几何：顶点/索引都在对象内部，不引用其它文档对象。
       return []
@@ -622,6 +628,7 @@ function sampleCurveAt(
     case 'joined-surface':
     case 'offset-surface':
     case 'shell-surface':
+    case 'polysurface':
     case 'mesh':
     case 'linear-dimension':
     case 'text':
@@ -699,6 +706,7 @@ export function curveLength(document: ArchDocument, def: GeoObjectDef): number |
     case 'joined-surface':
     case 'offset-surface':
     case 'shell-surface':
+    case 'polysurface':
     case 'mesh':
     case 'linear-dimension':
     case 'text':
@@ -940,6 +948,7 @@ export function surfaceProfilePoints(
     case 'joined-surface':
     case 'offset-surface':
     case 'shell-surface':
+    case 'polysurface':
     case 'point':
     case 'line':
     case 'polyline':
@@ -1138,6 +1147,13 @@ function resolveBaseSurface(document: ArchDocument, def: GeoObjectDef): BaseSurf
         ok: false,
         reason: `曲面 ${def.id}（${def.kind}）没有单一内核 spec，请用 resolveSurfaceChain 取来源链`,
       }
+    case 'polysurface':
+      return {
+        ok: false,
+        reason:
+          `多重曲面 ${def.id}（polysurface）是已持久化的多面 B-rep：` +
+          '显示用文档里的 mesh，精确几何用 brepBase64 还原，不走曲面重建链',
+      }
     default:
       return { ok: false, reason: `对象 ${def.id} 是 ${def.kind}，不是曲面` }
   }
@@ -1237,6 +1253,15 @@ function resolveSurfaceChainAt(
     return { ok: false, reason: `对象 ${id} 是 ${object.kind}，不是曲面` }
   }
   const sourceIds = surfaceSourceIds(object)
+
+  if (object.kind === 'polysurface') {
+    return {
+      ok: false,
+      reason:
+        `对象 ${id} 是已持久化的多重曲面：几何来自 brepBase64 快照，` +
+        '不需要（也不能）用来源曲面重建；请用 /api/solid/brep/restore 还原 B-Rep',
+    }
+  }
 
   if (object.kind === 'trimmed-surface') {
     const next = new Set(visiting)
@@ -1616,6 +1641,13 @@ function includeObjectBounds(
       if (x === undefined || y === undefined || z === undefined) continue
       include([x, y, z])
     }
+    return
+  }
+  if (object.kind === 'polysurface') {
+    // 多重曲面的精确 B-Rep 包围盒已随文档保存：直接用，别再按来源曲线近似
+    // （BRep 可能已被捕获后来源删除）。
+    include(object.bounds.min)
+    include(object.bounds.max)
     return
   }
   if (isSurfaceKind(object.kind)) {
@@ -2255,6 +2287,15 @@ function transformBlockObject(
       if (object.options !== undefined) base.options = { ...object.options }
       return withBlockStyle<GeoShellSurfaceDef>(base, style)
     }
+    case 'polysurface':
+      // 多重曲面的几何是内核 BRep 快照：变换它需要内核重新写 BREP，文档层
+      // 没有这条能力。块定义里放多重曲面可以存/画，但炸开/实例化变换会丢精度，
+      // 这里显式失败而不是复制一份未变换的 BRep。
+      blockExpandFailure(
+        'geo-block-scale-unsupported',
+        `块定义里的多重曲面 ${object.id} 不能由文档层展开：BRep 快照的相似变换需要内核；` +
+          '请先把多重曲面移出块定义，或在块内改用 joined-surface（按来源曲线重放）',
+      )
     case 'mesh': {
       const decoded = decodeMeshDef(object)
       const positions = new Float32Array(decoded.positions.length)

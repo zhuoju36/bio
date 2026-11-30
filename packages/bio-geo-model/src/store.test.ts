@@ -6,6 +6,7 @@ import {
   circleCenter,
   curveLength,
   decodeMeshDef,
+  documentBounds,
   ellipseParams,
   effectiveGeoStyle,
   emptyArchDocument,
@@ -2431,4 +2432,79 @@ test('S4 链解析：offset/shell 追加步骤，flipped 追加 flip，来源保
     assert.equal(reopenedShell.source, offset)
     assert.equal(reopenedShell.thickness, 0.1)
   }
+})
+
+test('多重曲面（P259）：BRep/拓扑/网格落文档、一条 undo、保存/重开保留', () => {
+  const store = new GeoStore()
+  const boundary = store.createPolyline(
+    [
+      [0, 0, 0],
+      [4, 0, 0],
+      [4, 4, 0],
+      [0, 4, 0],
+    ],
+    true,
+  )
+  const base = store.createPlanarSurface(boundary)
+  const before = store.document
+  const brepBase64 = Buffer.from('ISO-10303-21;\nFAKE BREP\n').toString('base64')
+  const id = store.createPolySurface({
+    sources: [base],
+    brepBase64,
+    topology: {
+      solid: false,
+      faces: [{ area: 16 }],
+      edges: [
+        { points: [[0, 0, 0], [4, 0, 0]], faceIndices: [0] },
+        { points: [[4, 0, 0], [4, 4, 0]], faceIndices: [0] },
+      ],
+    },
+    mesh: {
+      positions: Float32Array.from([0, 0, 0, 4, 0, 0, 4, 4, 0, 0, 4, 0]),
+      indices: Uint32Array.from([0, 1, 2, 0, 2, 3]),
+      normals: Float32Array.from([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
+    },
+    area: 16,
+    bounds: { min: [0, 0, 0], max: [4, 4, 0] },
+    valid: true,
+    style: { name: '组合屋面' },
+  })
+  assert.equal(id, 'sf-2')
+  const document = store.document
+  assert.equal(document.counters.surface, 2)
+  const object = findGeoObject(document, id)
+  assert.ok(object?.kind === 'polysurface')
+  assert.deepEqual(object.sources, [base])
+  assert.equal(object.brepBase64, brepBase64)
+  assert.equal(object.topology.faces.length, 1)
+  assert.equal(object.topology.edges[1]?.points[1]?.[1], 4)
+  assert.equal(object.mesh.triangleCount, 2)
+  assert.equal(object.mesh.vertexCount, 4)
+  assert.equal(object.mesh.normalsBase64 === undefined, false)
+  assert.equal(object.area, 16)
+  assert.deepEqual(object.bounds, { min: [0, 0, 0], max: [4, 4, 0] })
+  assert.equal(object.valid, true)
+  assert.equal(object.style?.name, '组合屋面')
+  assert.deepEqual(refsOf(object), [base])
+  assert.deepEqual(documentBounds(store.document), { min: [0, 0, 0], max: [4, 4, 0] })
+
+  // 保存/重开：字节/拓扑/网格/样式/引用都保留。
+  const parsed = parseArchDocument(JSON.parse(serializeArchDocument(document)))
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+  const reopened = parsed.document
+  assert.equal(validateArchDocument(reopened).filter((issue) => issue.severity === 'error').length, 0)
+  assert.equal(reopened.objects.length, document.objects.length)
+  const roundTrip = findGeoObject(reopened, id)
+  assert.ok(roundTrip?.kind === 'polysurface')
+  assert.equal(roundTrip.brepBase64, brepBase64)
+  assert.equal(roundTrip.mesh.triangleCount, 2)
+
+  // 一条 undo 回到创建前（对象、计数器、面积都不残留）。
+  store.undo()
+  assert.equal(store.document.objects.length, before.objects.length)
+  assert.equal(findGeoObject(store.document, id), undefined)
+  assert.equal(store.document.counters.surface, 1)
+  store.redo()
+  assert.equal(findGeoObject(store.document, id)?.kind, 'polysurface')
 })

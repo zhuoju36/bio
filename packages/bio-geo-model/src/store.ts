@@ -60,6 +60,9 @@ import type {
   GeoPlanarSurfaceDef,
   GeoPointDef,
   GeoPolylineDef,
+  GeoPolySurfaceDef,
+  GeoPolySurfaceMesh,
+  GeoPolySurfaceTopology,
   GeoRevolveSurfaceDef,
   GeoShellSurfaceDef,
   GeoSplineDef,
@@ -639,6 +642,17 @@ export type GeoObjectCreateInput =
       readonly style?: GeoStyle
     }
   | {
+      readonly kind: 'polysurface'
+      readonly sources: readonly GeoObjectId[]
+      readonly brepBase64: string
+      readonly topology: GeoPolySurfaceTopology
+      readonly mesh: GeoMeshInput
+      readonly area: number
+      readonly bounds: { readonly min: Vec3; readonly max: Vec3 }
+      readonly valid: boolean
+      readonly style?: GeoStyle
+    }
+  | {
       readonly kind: 'mesh'
       readonly positions: Float32Array
       readonly indices: Uint32Array
@@ -1095,6 +1109,46 @@ function buildCreateDefinition(
         ),
         extraCurves: [],
       }
+    case 'polysurface': {
+      const encoded = encodeMesh(
+        input.mesh.positions,
+        input.mesh.indices,
+        input.mesh.normals,
+      )
+      const mesh: GeoPolySurfaceMesh =
+        encoded.normalsBase64 === undefined
+          ? {
+              positionsBase64: encoded.positionsBase64,
+              indicesBase64: encoded.indicesBase64,
+              triangleCount: encoded.triangleCount,
+              vertexCount: encoded.vertexCount,
+            }
+          : {
+              positionsBase64: encoded.positionsBase64,
+              indicesBase64: encoded.indicesBase64,
+              normalsBase64: encoded.normalsBase64,
+              triangleCount: encoded.triangleCount,
+              vertexCount: encoded.vertexCount,
+            }
+      return {
+        definition: withStyle<GeoPolySurfaceDef>(
+          {
+            kind: 'polysurface',
+            id,
+            layerId,
+            sources: cloneRefs(input.sources),
+            brepBase64: input.brepBase64,
+            topology: clonePolySurfaceTopology(input.topology),
+            mesh,
+            area: input.area,
+            bounds: { min: cloneVec(input.bounds.min), max: cloneVec(input.bounds.max) },
+            valid: input.valid,
+          },
+          style,
+        ),
+        extraCurves: [],
+      }
+    }
     case 'offset-surface': {
       const base: GeoOffsetSurfaceDef = {
         kind: 'offset-surface',
@@ -1532,6 +1586,8 @@ function withLayerId(object: GeoObjectDef, layerId: GeoLayerId): GeoObjectDef {
       return { ...object, layerId }
     case 'shell-surface':
       return { ...object, layerId }
+    case 'polysurface':
+      return { ...object, layerId }
     case 'mesh':
       return { ...object, layerId }
     case 'linear-dimension':
@@ -1598,6 +1654,8 @@ function withObjectId(object: GeoObjectDef, id: GeoObjectId): GeoObjectDef {
     case 'offset-surface':
       return { ...object, id }
     case 'shell-surface':
+      return { ...object, id }
+    case 'polysurface':
       return { ...object, id }
     case 'mesh':
       return { ...object, id }
@@ -1675,6 +1733,8 @@ function withRemappedObjectRefs(
     case 'offset-surface':
     case 'shell-surface':
       return { ...object, source: ref(object.source) }
+    case 'polysurface':
+      return { ...object, sources: object.sources.map(ref) }
     case 'linear-dimension':
       return { ...object, start: ref(object.start), end: ref(object.end) }
     case 'text':
@@ -2425,6 +2485,44 @@ function updateSurfaceOf(
         extraCurves: [],
         removedIds: [],
       }
+    case 'polysurface':
+      return {
+        definition: withStyle<GeoPolySurfaceDef>(
+          {
+            ...target,
+            sources: cloneRefs(target.sources),
+            topology: clonePolySurfaceTopology(target.topology),
+            mesh: clonePolySurfaceMesh(target.mesh),
+            bounds: { min: cloneVec(target.bounds.min), max: cloneVec(target.bounds.max) },
+          },
+          mergeStyle(target.style, patch.style),
+        ),
+        extraCurves: [],
+        removedIds: [],
+      }
+  }
+}
+
+/** 多重曲面拓扑深拷贝（写闸门/撤销栈不能共享可变数组）。 */
+function clonePolySurfaceTopology(topology: GeoPolySurfaceTopology): GeoPolySurfaceTopology {
+  return {
+    solid: topology.solid,
+    faces: topology.faces.map((face) => ({ area: face.area })),
+    edges: topology.edges.map((edge) => ({
+      points: edge.points.map(cloneVec),
+      faceIndices: [...edge.faceIndices],
+    })),
+  }
+}
+
+/** 多重曲面显示网格深拷贝（base64 是不可变字符串，计数是标量）。 */
+function clonePolySurfaceMesh(mesh: GeoPolySurfaceMesh): GeoPolySurfaceMesh {
+  return {
+    positionsBase64: mesh.positionsBase64,
+    indicesBase64: mesh.indicesBase64,
+    ...(mesh.normalsBase64 === undefined ? {} : { normalsBase64: mesh.normalsBase64 }),
+    triangleCount: mesh.triangleCount,
+    vertexCount: mesh.vertexCount,
   }
 }
 
@@ -2618,6 +2716,8 @@ const UPDATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   'joined-surface': ['sources', 'style'],
   'offset-surface': ['distance', 'options', 'style'],
   'shell-surface': ['thickness', 'options', 'style'],
+  // 多重曲面的几何是 BRep 快照，改几何必须重新捕获；patch 只允许样式。
+  polysurface: ['style'],
   mesh: ['positions', 'indices', 'normals', 'style'],
   'linear-dimension': ['start', 'end', 'offset', 'textOverride', 'precision', 'style'],
   text: ['position', 'text', 'height', 'rotation', 'style'],
@@ -2705,6 +2805,7 @@ function updateDefOf(
     case 'joined-surface':
     case 'offset-surface':
     case 'shell-surface':
+    case 'polysurface':
       return updateSurfaceOf(target, patch, document)
     case 'mesh':
       return plainUpdate(
@@ -2749,6 +2850,7 @@ export const UPDATE_LABELS: Readonly<Record<GeoObjectKind, string>> = {
   'joined-surface': '更新缝合曲面',
   'offset-surface': '更新偏移曲面',
   'shell-surface': '更新壳曲面',
+  polysurface: '更新多重曲面',
   mesh: '更新网格',
   'linear-dimension': '更新线性尺寸',
   text: '更新文字',
@@ -3641,6 +3743,73 @@ export class GeoStore {
     this.#commitSurfaceUpdate(target, {
       ...(patch.thickness === undefined ? {} : { thickness: patch.thickness }),
       ...(patch.options === undefined ? {} : { options: patch.options }),
+      ...(patch.style === undefined ? {} : { style: patch.style }),
+    })
+  }
+
+  /**
+   * 多重曲面（P259）：把内核 capture 的多面 B-rep 快照写成**可保存**的文档对象。
+   *
+   * 输入已经是校验过形状的 BRep/拓扑/网格；这里只负责编码网格、分配 `sf-N` 与
+   * 一条 undo。几何有效性（`valid`）由调用方从内核带回，文档层不重算。
+   */
+  createPolySurface(input: {
+    sources?: readonly GeoObjectId[]
+    brepBase64: string
+    topology: GeoPolySurfaceTopology
+    mesh: GeoMeshInput
+    area: number
+    bounds: { readonly min: Vec3; readonly max: Vec3 }
+    valid: boolean
+    style?: GeoStyle
+  }): GeoObjectId {
+    const id = nextGeoObjectId('polysurface', this.#document.counters)
+    const encoded = encodeMesh(input.mesh.positions, input.mesh.indices, input.mesh.normals)
+    const mesh: GeoPolySurfaceMesh =
+      encoded.normalsBase64 === undefined
+        ? {
+            positionsBase64: encoded.positionsBase64,
+            indicesBase64: encoded.indicesBase64,
+            triangleCount: encoded.triangleCount,
+            vertexCount: encoded.vertexCount,
+          }
+        : {
+            positionsBase64: encoded.positionsBase64,
+            indicesBase64: encoded.indicesBase64,
+            normalsBase64: encoded.normalsBase64,
+            triangleCount: encoded.triangleCount,
+            vertexCount: encoded.vertexCount,
+          }
+    const def = withStyle<GeoPolySurfaceDef>(
+      {
+        kind: 'polysurface',
+        id,
+        layerId: this.#document.currentLayerId,
+        sources: cloneRefs(input.sources ?? []),
+        brepBase64: input.brepBase64,
+        topology: clonePolySurfaceTopology(input.topology),
+        mesh,
+        area: input.area,
+        bounds: { min: cloneVec(input.bounds.min), max: cloneVec(input.bounds.max) },
+        valid: input.valid,
+      },
+      mergeStyle(undefined, input.style),
+    )
+    this.#commit('创建多重曲面', (document) => ({
+      ...document,
+      objects: [...document.objects, def],
+      counters: withCounterBumped(document.counters, 'polysurface'),
+    }))
+    return id
+  }
+
+  updatePolySurface(
+    id: GeoObjectId,
+    patch: { style?: Partial<GeoStyle> },
+  ): void {
+    const target = this.#require(id)
+    if (target.kind !== 'polysurface') throw kindMismatch(id, '多重曲面')
+    this.#commitSurfaceUpdate(target, {
       ...(patch.style === undefined ? {} : { style: patch.style }),
     })
   }
