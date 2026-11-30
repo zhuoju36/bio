@@ -24,10 +24,15 @@
  * 3. **会话态 / 逃逸口不算文档写。** 选择、视图、B-rep/网格会话结果
  *    （不落文档）以及 `run_script`（可表达任意脚本事务、绕过逐工具参数
  *    校验）都拒绝；需要它们时由人在界面上做。
+ * 4. **求解是用户动作。** `struct.run` / `struct.run_staged` 即使声明
+ *    `read`（不改文档）也一律拒绝：求解必须由用户点击/命令触发，AI 只做
+ *    求解前建模与求解后数据处理。名单见 `bio-core` 的 `ai-policy`。
  *
  * 这不是“权限系统”（ADR-0016 §二：权限由装载方判定），而是本插件作为
  * **调用方**给自己划的边界：模型能做的事必须能一句话解释、能一步撤销。
  */
+
+import { AI_SOLVE_BLOCKED_REASON, isAiSolveTool } from '@zhuoju36/bio-core'
 
 /** 允许修改文档的命名空间。 */
 const DOCUMENT_NAMESPACES = ['cad', 'struct']
@@ -107,6 +112,11 @@ function reject(name, reason) {
 export function classifyToolAccess(name, impact) {
   const toolName = typeof name === 'string' ? name : ''
   if (toolName === '') return reject(toolName, '工具名为空')
+  // 求解是**用户动作**，不是 AI 动作：即使工具声明成 read（不改文档），
+  // 也必须在这里拒绝，且要排在 `impact === 'read'` 之前——否则最常见的
+  // `struct.run`（read）会直接放行。工具表里已经不暴露它，这一层是
+  // defense in depth：旧对话 / 脚本 / 被改过的客户端拿真实名直调也过不去。
+  if (isAiSolveTool(toolName)) return reject(toolName, AI_SOLVE_BLOCKED_REASON)
   if (impact === 'read') return { access: 'read' }
   for (const pattern of REJECT_NAME_PATTERNS) {
     if (pattern.test(toolName)) {

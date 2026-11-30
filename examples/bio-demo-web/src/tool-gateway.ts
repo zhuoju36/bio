@@ -24,6 +24,9 @@
  *    AI 循环需要看到并自我修正的**领域结果**，返回 200 + `{ok:false}`；
  *    只有"请求本身不成立"（未知工具、越权、非对象参数、未确认的变更操作）
  *    才是 4xx。
+ * 4. **求解只由用户触发**：`struct.run` / `struct.run_staged` 不进 AI 工具表；
+ *    即使请求里直接写真实名也返回 403 `tool-solve-user-only`，不执行求解。
+ *    用户点「求解」/ F5 与命令行求解走 `/api/solve*`，不经过本网关。
  *
  * ## 归属（owner）与标题
  *
@@ -39,6 +42,7 @@ import type {
   ToolImpact,
   ToolOutcome,
 } from '@zhuoju36/bio-core'
+import { AI_SOLVE_BLOCKED_REASON, isAiSolveTool } from '@zhuoju36/bio-core'
 
 import type { ProfileCapabilities } from './profile-switch.ts'
 
@@ -58,6 +62,15 @@ const NAMESPACE_CAPABILITY: Readonly<Record<string, keyof ProfileCapabilities>> 
   struct: 'structAnalysis',
   help: 'structAnalysis',
 }
+
+/**
+ * AI 不得调用的求解工具：列表里隐藏、调用时显式 403（404 会让人以为拼错名）。
+ *
+ * 名单与拒绝文案来自 `@zhuoju36/bio-core` 的 `ai-policy`——客户端策略层、
+ * AI 合并表、服务端网关共用一份，避免某处漏掉后 AI 仍能求解。
+ * 用户 / 命令行的求解走 `/api/solve*` 与工作台，不经过这个网关。
+ */
+const solveToolBlocked = (name: string): boolean => isAiSolveTool(name)
 
 /** `/api/tools` 返回的一条服务端工具。 */
 export interface ServerToolInfo {
@@ -104,6 +117,9 @@ export function listServerTools(
 ): readonly ServerToolInfo[] {
   return tools
     .filter((tool) => toolAvailableInProfile(tool, capabilities))
+    // 求解工具从 AI 工具表里**删除**：模型看不到，就不会在 schema 层面被
+    // 引导去“先跑一遍”。策略层与 resolveToolCall 仍会按真实名兜底。
+    .filter((tool) => !solveToolBlocked(tool.name))
     .map((tool) => ({
       name: tool.name,
       title: tool.name,
@@ -161,7 +177,7 @@ export function resolveToolCall(
       ok: false,
       status: 400,
       code: 'tool-call-invalid',
-      message: '请求体必须是 JSON 对象：{"name":"struct.run","arguments":{}}。',
+      message: '请求体必须是 JSON 对象：{"name":"struct.query_result","arguments":{}}。',
       field: 'body',
     }
   }
@@ -171,7 +187,7 @@ export function resolveToolCall(
       ok: false,
       status: 400,
       code: 'tool-name-missing',
-      message: '缺少工具名；需要 {"name":"struct.run","arguments":{}}。',
+      message: '缺少工具名；需要 {"name":"struct.query_result","arguments":{}}。',
       field: 'name',
     }
   }
@@ -184,6 +200,17 @@ export function resolveToolCall(
       status: 404,
       code: 'tool-unknown',
       message: `工具不存在：${toolName}。当前 profile 没有登记它（或它已随插件卸载）。`,
+      field: 'name',
+    }
+  }
+  if (solveToolBlocked(toolName)) {
+    // 即使调用方拿到了真实名（旧对话 / 脚本 / 被改过的客户端），也不执行：
+    // 求解必须由用户点击 / 命令触发，AI 只做求解前建模与求解后数据处理。
+    return {
+      ok: false,
+      status: 403,
+      code: 'tool-solve-user-only',
+      message: `已拒绝调用 ${toolName}：${AI_SOLVE_BLOCKED_REASON}`,
       field: 'name',
     }
   }
