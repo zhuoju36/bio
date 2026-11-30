@@ -705,6 +705,60 @@ test('profile：面板把宿主 api.profile 带进系统提示，arch-scheme 选
   assert.match(system, /当前 profile：arch-scheme（能力：cad3d、ai）/)
 })
 
+test('规则包：发送前拉 /api/ai/rules，按 profile 注入 system（P291）', async () => {
+  const requested = []
+  const fetchStub = async (url) => {
+    requested.push(String(url))
+    if (String(url).startsWith('/api/ai/rules')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          profile: 'struct',
+          sha: 'rules-sha-1',
+          rules: [
+            {
+              id: 'common',
+              profiles: ['*'],
+              priority: 10,
+              version: '1',
+              updated: '2026-11-30',
+              body: 'COMMON 规则：先读后写。',
+              chars: 13,
+              sha256: 'a'.repeat(64),
+            },
+          ],
+          errors: [],
+        }),
+      }
+    }
+    return { ok: false, status: 404, json: async () => ({}) }
+  }
+  const scripted = scriptedChat([textReply('好')])
+  const { container } = mountPanel({
+    fetch: fetchStub,
+    chat: scripted.chat,
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    getProfile: () => ({
+      profile: { id: 'struct', name: '结构设计' },
+      capabilities: { ai: true, structAnalysis: true },
+    }),
+    readStatus: async () => ({ configured: true }),
+    storage: createMemoryStorage(),
+  })
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  await sendCommand(form, input, '读一下文档')
+
+  assert.ok(
+    requested.some((url) => url === '/api/ai/rules?profile=struct'),
+    `应带 profile 拉规则，实际：${requested.join(', ')}`,
+  )
+  const system = scripted.requests[0].messages[0].content
+  assert.match(system, /专业规则包（受信任配置）/)
+  assert.match(system, /COMMON 规则：先读后写。/)
+})
+
 test('失败：错误原文进红色气泡与状态行（不吞错误）', async () => {
   const tools = fakeTools([{ name: 'struct.get_document', impact: 'read' }])
   const { container } = mountPanel({

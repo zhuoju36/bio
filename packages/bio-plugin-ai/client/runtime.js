@@ -50,6 +50,7 @@ import {
   readDocumentSnapshot,
 } from './document.js'
 import { createCommandQueue, isControlCommand } from './queue.js'
+import { buildRulesPrompt, normalizeRuleProfile, rulesRecordOf } from './rules.js'
 import {
   createPlanScheduler,
   normalizePlan,
@@ -130,6 +131,14 @@ export function createSessionRuntime(options = {}) {
    *  2. 每次写之后对账文档 store 的 undo 深度是否恰好 +1。
    */
   const getDocument = typeof options.getDocument === 'function' ? options.getDocument : undefined
+  /**
+   * 规则包快照源（P291，可选）：`() => ({packs: [...]})`。
+   *
+   * 面板在**每次发送前**刷新 `/api/ai/rules`，运行时在 turn 开始时读一次并
+   * 拼成 system 段；同 turn 内所有 step 复用，保证一个 turn 不被热更新劈成
+   * 两套规则。没有这个源时退化为“没有规则包”，与改造前一致。
+   */
+  const getRules = typeof options.getRules === 'function' ? options.getRules : undefined
   const maxSteps =
     Number.isInteger(options.maxSteps) && options.maxSteps > 0 ? options.maxSteps : DEFAULT_MAX_STEPS
   const roleMaxSteps =
@@ -172,6 +181,8 @@ export function createSessionRuntime(options = {}) {
     /** 当前在途写的 undo 深度基线（tool_started 记、tool 对账）。 */
     pendingWriteAudit: null,
     lastTurn: null,
+    /** 最近一次 turn 实际生效的规则包记录（P291，调试/快照可读）。 */
+    lastRules: null,
     interrupted: false,
     sessionAvailable: session !== null,
   }
@@ -251,13 +262,17 @@ export function createSessionRuntime(options = {}) {
    * @param tools 本角色实际可调用的工具表（planner / reviewer 已过滤）
    * @returns {{dynamicContext:string, profile?:unknown, profileCapabilities?:unknown}}
    */
-  const contextSnapshotFor = (tools) => {
-    let provided
+  /** 读一次宿主/面板给的上下文快照；任何异常都退化为“没有上下文”。 */
+  const readProvidedContext = () => {
     try {
-      provided = getContext === undefined ? undefined : getContext()
+      return getContext === undefined ? undefined : getContext()
     } catch {
-      provided = undefined
+      return undefined
     }
+  }
+
+  const contextSnapshotFor = (tools) => {
+    const provided = readProvidedContext()
     if (typeof provided === 'string') return { dynamicContext: provided }
     const base =
       provided !== null && typeof provided === 'object' && !Array.isArray(provided)
@@ -274,6 +289,89 @@ export function createSessionRuntime(options = {}) {
       profile: base.profile,
       profileCapabilities: base.profileCapabilities,
     }
+  }
+
+  /** 读一次规则包快照；没有源 / getter 抛错都当作“没有规则包”。 */
+  const readRules = () => {
+    if (getRules === undefined) return null
+    try {
+      return getRules()
+    } catch {
+      return null
+    }
+  }
+
+
+  /**
+   * 每个 turn 开始时解析一次规则包。
+   *
+   * 快照可能来自 `/api/ai/rules`（`{packs:[...]}`）或旧宿主直接给数组；两种
+   * 形状都接。profile 从同一份上下文快照里读，避免“规则按 A 专业选、领域段
+   * 按 B 专业选”。没有 `getRules` 时返回 null，不进 turn 记录（与改造前等价）。
+   */
+  const rulesForTurn = () => {
+    // 每 turn 先清空上一轮的记录：规则源消失/读不到时不能把旧 turn 的记录
+    // 当成这一轮的。
+    state.lastRules = null
+    if (getRules === undefined) return null
+    const provided = readProvidedContext()
+    const profile =
+      provided !== null && typeof provided === 'object' && !Array.isArray(provided)
+        ? normalizeRuleProfile(provided.profile)
+        : ''
+    const snapshot = readRules()
+    if (snapshot === null || snapshot === undefined) {
+      // 读不到 = 不知道有没有规则，不写“本轮没有规则”的记录（与“服务端明确
+      // 返回空列表”区分开）。
+      return null
+    }
+    const packs = Array.isArray(snapshot.packs)
+      ? snapshot.packs
+      : Array.isArray(snapshot)
+        ? snapshot
+        : []
+    const built = buildRulesPrompt({ packs, budget: options.rulesBudget })
+    // 返回的规则段由本 turn 闭包持有（角色 turn 可能并发，不能用模块级变量）。
+    return { ...built, profile }
+  }
+
+  /**
+   * 记一次 `rules_applied`：事件给界面/回放，append 写进会话事件日志。
+   *
+   * 记录只放 `{id,version,sha256}`（需求口径）；截断与省略的 id 另列，排障时
+   * 能回答“模型为什么没看到完整规则”。
+   */
+  const recordRulesApplied = (context, rules) => {
+    if (rules === null || rules === undefined) return
+    const record = { ...rulesRecordOf(rules), profile: typeof rules.profile === 'string' ? rules.profile : '' }
+    state.lastRules = record
+    emit({
+      type: 'rules_applied',
+      ...context,
+      profile: record.profile,
+      rules: record.applied,
+      truncated: record.truncated,
+      omitted: record.omitted,
+      chars: record.chars,
+    })
+    append([
+      {
+        type: 'rules_applied',
+        ...(context === null || typeof context !== 'object' || context.role === undefined
+          ? {}
+          : { role: context.role }),
+        data: {
+          ...(context !== null && typeof context === 'object' && context.turnId !== undefined
+            ? { turnId: context.turnId }
+            : {}),
+          ...(record.profile === '' ? {} : { profile: record.profile }),
+          rules: record.applied,
+          truncated: record.truncated,
+          omitted: record.omitted,
+          chars: record.chars,
+        },
+      },
+    ])
   }
 
   /** 取工具表；getter 抛错时按"没有工具"处理（与面板同口径）。 */
@@ -345,10 +443,11 @@ export function createSessionRuntime(options = {}) {
    * `agent` 在每个 step 前调用它（见 agent.js 的 `buildSystemPrompt`），所以
    * 模型第二步就能看到第一步写完的文档状态；历史压缩摘要也在这里补一行。
    */
-  const systemPromptFor = (parts, info = {}) => {
+  const systemPromptFor = (parts, info = {}, rules = null) => {
     const summary = typeof info.summary === 'string' ? info.summary : ''
     return buildDomainSystemPrompt({
       ...parts,
+      ...(rules !== null && rules.text !== '' ? { rulesPrompt: rules.text } : {}),
       ...(summary === '' ? {} : { historyNote: summary }),
     })
   }
@@ -360,6 +459,8 @@ export function createSessionRuntime(options = {}) {
    */
   const runRoleTurn = async ({ role, userMessage, taskId, autoApplyWrites = false, history = [] }) => {
     const roleTools = createRoleTools(role, toolsNow())
+    // 角色 turn 也按同一份规则包：planner / reviewer 不能少了专业安全边界。
+    const turnRules = rulesForTurn()
     const agent = createAgent({
       chat: (request, chatOptions) =>
         streamChat(request, {
@@ -378,12 +479,14 @@ export function createSessionRuntime(options = {}) {
             profileCapabilities: fresh.profileCapabilities,
           },
           info,
+          turnRules,
         )
       },
       maxSteps: roleMaxSteps,
     })
     emit({ type: 'role_started', role, label: ROLE_LABELS[role], labelText: ROLE_LABELS[role], taskId })
     const turnId = `${role}-${++state.roleTurnSeq}`
+    recordRulesApplied({ role, turnId, taskId }, turnRules)
     try {
       return await agent.run(userMessage, {
         history,
@@ -406,6 +509,7 @@ export function createSessionRuntime(options = {}) {
 
   /** 主会话（队长）的一轮：保留 steer / 队列 / 自动应用与轮末摘要。 */
   const runCaptainTurn = async (text) => {
+    const turnRules = rulesForTurn()
     const agent = createAgent({
       chat: (request, chatOptions) =>
         streamChat(request, {
@@ -419,6 +523,7 @@ export function createSessionRuntime(options = {}) {
         return systemPromptFor(
           { basePrompt: DEFAULT_SYSTEM_PROMPT, dynamicContext: fresh.dynamicContext, profile: fresh.profile, profileCapabilities: fresh.profileCapabilities },
           info,
+          turnRules,
         )
       },
       maxSteps,
@@ -437,6 +542,7 @@ export function createSessionRuntime(options = {}) {
       { type: 'turn_started', data: { turnId, text } },
       { type: 'session_note', data: { text: '队长开始一轮对话' } },
     ])
+    recordRulesApplied({ turnId }, turnRules)
     syncMessages([...state.history, { role: 'user', content: text }])
     try {
       const result = await agent.run(text, {
@@ -599,6 +705,7 @@ export function createSessionRuntime(options = {}) {
             writesApplied: state.turnWrites,
             changed,
             summary,
+            rules: state.lastRules?.applied ?? [],
           },
         },
       ])
@@ -614,6 +721,7 @@ export function createSessionRuntime(options = {}) {
       changed,
       summary,
       undoAudit: { ...state.undoAudit },
+      rules: state.lastRules?.applied ?? [],
     })
     state.turnDocBefore = null
     if (!stopped && status !== 'error' && (status === 'done' || status === 'limit')) {
@@ -1433,6 +1541,10 @@ export function createSessionRuntime(options = {}) {
     },
     get lastTurn() {
       return state.lastTurn
+    },
+    /** 最近一次 turn 生效的规则包记录（P291；会话快照另有服务端投影）。 */
+    get lastRules() {
+      return state.lastRules
     },
     get session() {
       return session
