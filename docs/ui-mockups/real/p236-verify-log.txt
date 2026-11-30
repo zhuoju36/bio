@@ -1,5 +1,5 @@
-演示服务 PID=94561（端口 5292，数据 /tmp/p236-arch-data）
-SERVER bio 最小 UI 已启动: http://127.0.0.1:5292
+演示服务 PID=474940（端口 5292，数据 /tmp/p236-arch-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5292
 PASS 演示服务就绪（arch-scheme）
 PASS bio-ui dist 含 P235 dock 模块
 PASS 功能区有交互式直线命令按钮
@@ -19,8 +19,8 @@ PASS 点击点按工作平面投影落在原点：[0,0,0]
 PASS 取起点后 dock 提示「终点」：直线：指定终点（点击视口或输入坐标；Esc 取消）
 PASS 点击取点仍不建点对象
 PASS 鼠标移动出现橡皮筋预览
-PASS 橡皮筋是「起点 + 光标点」两点：[[0,0,0],[2,2,0]]
-PASS 橡皮筋终点跟随光标（网格捕捉口径）：[2,2,0]
+PASS 橡皮筋是「起点 + 光标点」两点：[[0,0,0],[1.9999999944910858,1.9999999944911266,0]]
+PASS 橡皮筋终点跟随光标（网格捕捉口径）：[1.9999999944910858,1.9999999944911266,0]
 截图 /tmp/p236-01-line-rubberband.png
 PASS 坐标终点后生成 1 条直线
 PASS 曲线是 v4 坐标直写（start/end 为坐标数组）：{"start":[0,0,0],"end":[4,0,0]}
@@ -63,11 +63,11 @@ PASS 靠近线端点出现端点捕捉标记：{"type":"endpoint","label":"端�
 截图 /tmp/p236-04-snap-marker.png
 PASS 点击取到捕捉点（端点坐标）：[0,0,0]
 PASS 取消捕捉测试不写文档
-PASS 切到 Front 工作平面：{"name":"Front","origin":[0,0,0],"xAxis":[1,0,0],"yAxis":[0,0,1],"normal":[0,-1,0],"label":"Front","text":"工作平面：Front","savedName":null,"storageAvailable":true,"viewport":{"name":"Front","origin":[0,0,0],"xAxis":[1,0,0],"yAxis":[0,0,1],"normal":[0,-1,0]}}
-PASS 点击点落在 Front 平面上（y=0）：[1,0,2]
-PASS Front 平面上点击按工作平面坐标取点：[1,0,2]
+PASS 切到 Front 工作平面：{"name":"Front","origin":[0,0,0],"xAxis":[1,0,0],"yAxis":[0,0,1],"normal":[0,-1,0],"label":"Front","text":"工作平面：Front","savedName":null,"storageAvailable":true,"gridEnabled":true,"viewport":{"name":"Front","origin":[0,0,0],"xAxis":[1,0,0],"yAxis":[0,0,1],"normal":[0,-1,0]}}
+PASS 点击点落在 Front 平面上（y=0）：[1.0000000926581283,0,2.000000089340658]
+PASS Front 平面上点击按工作平面坐标取点：[1.0000000926581283,0,2.000000089340658]
 PASS 恢复 World XY 工作平面：World XY
-PASS Shift 把光标锁到位移最大的轴（x=3, y=0）：[3,0,0]
+PASS Shift 把光标锁到位移最大的轴（x=3, y=0）：[2.9999998589959453,0,0]
 PASS 提示行有「结束 / 闭合」可点击选项：["结束 Enter","闭合 C","撤上一点 ⌫","取消 Esc"]
 PASS 点击「结束」chip 创建多段线
 截图 /tmp/p236-05-final.png
@@ -79,6 +79,6 @@ PASS 整轮验收没有留下点对象：0
 断言：70/70 通过
 
 # P236 验收日志（交互式绘制 Line / Polyline）
-- 时间：2026-11-30T04:21:49.924Z
+- 时间：2026-11-30T14:49:18.557Z
 - 端口：5292（BIO_PROFILE=arch-scheme）
 - 结论：PASS（70/70，失败 0）
