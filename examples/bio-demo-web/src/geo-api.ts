@@ -18,6 +18,7 @@ import {
   cloneArchDocument,
   cloneGeoObject,
   decodeMeshBase64,
+  decodeMeshQuadBase64,
   emptyArchDocument,
   findGeoObject,
   geoCounterFieldOf,
@@ -36,6 +37,7 @@ import type {
   GeoIssue,
   GeoLayerId,
   GeoMeshInput,
+  GeoMeshQuadInput,
   GeoObjectDef,
   GeoObjectId,
   GeoObjectKind,
@@ -470,6 +472,7 @@ const CREATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
     'positionsBase64',
     'indicesBase64',
     'normalsBase64',
+    'quad',
     'triangleCount',
     'vertexCount',
     'style',
@@ -520,7 +523,8 @@ const PATCH_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   // 逐面颜色（P261，颜色不改 BRep/拓扑）。
   polysurface: ['style', 'faceColors'],
   // 计数由服务端从 base64 重算，patch 不接受 triangleCount/vertexCount。
-  mesh: ['positionsBase64', 'indicesBase64', 'normalsBase64', 'style'],
+  // `quad`（P288）是可选四边拓扑元数据：只随几何更新一起给，服务端重算计数。
+  mesh: ['positionsBase64', 'indicesBase64', 'normalsBase64', 'quad', 'style'],
   'linear-dimension': ['start', 'end', 'offset', 'textOverride', 'precision', 'style'],
   text: ['position', 'text', 'height', 'rotation', 'style'],
   leader: ['points', 'text', 'height', 'style'],
@@ -731,6 +735,8 @@ type CreateSpec =
       readonly positions: Float32Array
       readonly indices: Uint32Array
       readonly normals?: Float32Array
+      /** 四边拓扑元数据（P288）；复制/变换时随几何一起带过去。 */
+      readonly quad?: GeoMeshQuadInput
       readonly style?: GeoStyle
     }
   | {
@@ -833,6 +839,8 @@ interface UpdatePatch {
   positionsBase64?: string
   indicesBase64?: string
   normalsBase64?: string
+  /** 四边拓扑（P288）：HTTP 收两份 base64，这里解码成 TypedArray 交给 store。 */
+  quad?: GeoMeshQuadInput
   /** 注释对象（P216）：尺寸位移 / 覆盖文字 / 精度 / 文字锚点 / 文本 / 字高。 */
   offset?: Vec3
   textOverride?: string
@@ -1954,22 +1962,20 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
       const mesh = parseMeshGeometry(body)
       if (!mesh.ok) return mesh
       const decoded = mesh.value
-      return okay(
-        style === undefined
-          ? {
-              kind,
-              positions: decoded.positions,
-              indices: decoded.indices,
-              ...(decoded.normals === undefined ? {} : { normals: decoded.normals }),
-            }
-          : {
-              kind,
-              positions: decoded.positions,
-              indices: decoded.indices,
-              ...(decoded.normals === undefined ? {} : { normals: decoded.normals }),
-              style,
-            },
-      )
+      let quad
+      if (body['quad'] !== undefined) {
+        const parsedQuad = parsePatchMeshQuad(body['quad'])
+        if (!parsedQuad.ok) return parsedQuad
+        quad = parsedQuad.value
+      }
+      const base = {
+        kind: 'mesh' as const,
+        positions: decoded.positions,
+        indices: decoded.indices,
+        ...(decoded.normals === undefined ? {} : { normals: decoded.normals }),
+        ...(quad === undefined ? {} : { quad }),
+      }
+      return okay(style === undefined ? base : { ...base, style })
     }
   }
 }
@@ -2451,6 +2457,11 @@ function parseUpdatePatchFields(
         }
         patch[field] = value[field]
       }
+      if (value['quad'] !== undefined) {
+        const quad = parsePatchMeshQuad(value['quad'])
+        if (!quad.ok) return quad
+        patch.quad = quad.value
+      }
       break
     }
   }
@@ -2458,6 +2469,34 @@ function parseUpdatePatchFields(
   if (!style.ok) return style
   if (style.value !== undefined) patch.style = style.value
   return okay(patch)
+}
+
+/**
+ * `patch.quad` 的形状与解码（P288）：只接受两份 base64 字符串。
+ *
+ * 计数（faceCount/quadCount）不由客户端给：服务端从字节重算，避免“声明 vs
+ * 实际”漂移；结构合法性（偏移/面大小/索引）交给 store 的写闸门。
+ */
+function parsePatchMeshQuad(value: unknown): ParseResult<GeoMeshQuadInput> {
+  if (!isRecord(value)) {
+    return fail('patch.quad 必须是 {faceOffsetsBase64, faceVerticesBase64} 对象', 'patch.quad')
+  }
+  const offsets = value['faceOffsetsBase64']
+  const vertices = value['faceVerticesBase64']
+  if (typeof offsets !== 'string') {
+    return fail('patch.quad.faceOffsetsBase64 必须是 base64 字符串', 'patch.quad.faceOffsetsBase64')
+  }
+  if (typeof vertices !== 'string') {
+    return fail('patch.quad.faceVerticesBase64 必须是 base64 字符串', 'patch.quad.faceVerticesBase64')
+  }
+  const decoded = decodeMeshQuadBase64(offsets, vertices)
+  if (decoded === undefined) {
+    return fail(
+      'patch.quad 的 base64 无法解码，或解码后字节长度不是 4 的倍数',
+      'patch.quad.faceOffsetsBase64',
+    )
+  }
+  return okay(decoded)
 }
 
 /** 409 的引用者摘要：客户端列表只用到 id/kind/name，不必回传整个对象定义。 */
@@ -2927,6 +2966,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
             ...(spec.normals === undefined ? {} : { normals: spec.normals }),
           },
           spec.style,
+          spec.quad,
         )
     }
   }
@@ -3143,6 +3183,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
           target.indices = decoded.indices
           if (decoded.normals !== undefined) target.normals = decoded.normals
         }
+        if (patch.quad !== undefined) target.quad = patch.quad
         break
       }
     }

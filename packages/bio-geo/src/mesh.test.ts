@@ -18,6 +18,8 @@ import {
   documentStats,
   emptyArchDocument,
   encodeMesh,
+  encodeMeshQuad,
+  decodeMeshQuad,
   meshBounds,
   meshStats,
   meshVolume,
@@ -210,4 +212,56 @@ test('网格克隆 / 序列化往返：base64、计数、法向与样式保持�
   if (!parsed.ok) return
   assert.equal(parsed.document.version, 4)
   assert.equal(parsed.document.counters.mesh, 0)
+})
+
+test('四边拓扑元数据（P288）：编码/解码往返、clone 保留、坏布局报 geo-mesh-invalid', () => {
+  const faceOffsets = Uint32Array.from([0, 4, 8, 12, 16, 20, 24])
+  const faceVertices = Uint32Array.from([
+    0, 3, 2, 1,
+    4, 5, 6, 7,
+    0, 1, 5, 4,
+    1, 2, 6, 5,
+    2, 3, 7, 6,
+    3, 0, 4, 7,
+  ])
+  const quad = encodeMeshQuad(faceOffsets, faceVertices)
+  assert.equal(quad.faceCount, 6)
+  assert.equal(quad.quadCount, 6)
+
+  const def = cubeDef({ quad })
+  const parsed = parseArchDocument(JSON.parse(serializeArchDocument(documentWith(def))))
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+  const decoded = parsed.document.objects[0]
+  assert.ok(decoded !== undefined && decoded.kind === 'mesh')
+  assert.deepEqual(decoded.quad, quad)
+  const topology = decodeMeshQuad(decoded)
+  assert.ok(topology !== undefined)
+  assert.deepEqual([...topology.faceOffsets], [...faceOffsets])
+  assert.deepEqual([...topology.faceVertices], [...faceVertices])
+
+  // 深拷贝（撤销栈/块定义）保留 quad，且不共享可变对象。
+  const cloned = cloneArchDocument(parsed.document)
+  const clonedMesh = cloned.objects[0]
+  assert.ok(clonedMesh !== undefined && clonedMesh.kind === 'mesh')
+  assert.deepEqual(clonedMesh.quad, quad)
+  assert.notEqual(clonedMesh.quad, decoded.quad)
+
+  // 末项与 faceVertices 长度不一致：写闸门拒绝，不静默修。
+  const broken = {
+    ...quad,
+    faceOffsetsBase64: encodeMeshQuad(
+      Uint32Array.from([0, 4, 8]),
+      faceVertices.slice(0, 8),
+    ).faceOffsetsBase64,
+  }
+  const issues = validateArchDocument(documentWith(cubeDef({ quad: broken })))
+  assert.ok(issues.some((issue) => issue.code === 'geo-mesh-invalid'))
+  // 每面 2 个角（< 3）同样拒绝。
+  const tooSmall = encodeMeshQuad(
+    Uint32Array.from([0, 2, 4]),
+    Uint32Array.from([0, 1, 2, 3]),
+  )
+  const tooSmallIssues = validateArchDocument(documentWith(cubeDef({ quad: tooSmall })))
+  assert.ok(tooSmallIssues.some((issue) => issue.code === 'geo-mesh-invalid'))
 })
