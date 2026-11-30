@@ -1,0 +1,401 @@
+/**
+ * 钢结构设计插件的**领域类型**。
+ *
+ * 这一层只有数据形状，不含公式、不读文件、不碰 cordis：
+ * 公式在 `stability.ts` / `checks.ts`，持久化在 `sidecar.ts`，
+ * 编排在 `design.ts`，HTTP 在 `http.ts`。
+ *
+ * ## 为什么设计参数不写进基础文档
+ *
+ * 钢结构的「首选项 + 设计组 + 构件覆盖项」是**设计工具的参数**，不是
+ * 结构模型本身：同一份梁柱几何可以按不同规范版本、不同抗震等级、不同
+ * 计算长度反复试算。把它们写进 `ProjectDocument` 会强迫基础文档升版，
+ * 而且禁用本插件后这些字段会变成无人理解的死数据（任务书硬约束）。
+ * 因此本插件用**自有 sidecar**（`<DATA_DIR>/steel-design/<guid>.json`）
+ * 按文档 guid 保存，基础文档 schema 与版本一律不动。
+ */
+
+/** 插件 id（与 profile 清单、客户端模块 id 一致）。 */
+export const STEEL_PLUGIN_ID = 'bio-plugin-steel-design'
+
+/** 能力标签：声明「本插件提供钢结构验算能力」，给人看、可索引。 */
+export const STEEL_CAPABILITY = 'struct.steel-design'
+
+/** sidecar 文件格式版本。格式变化必须换它，旧读取方显式拒绝而不是误读。 */
+export const STEEL_SIDECAR_VERSION = 1
+
+/* ───────────────────────────── 规范与枚举 ───────────────────────────── */
+
+/** 本插件实现的规范版本（只此一个；别的版本不猜）。 */
+export const STEEL_CODE_VERSION = 'GB 50017-2017' as const
+export const STEEL_CODE_VERSION_LABEL = 'GB 50017-2017（含 2019-07 勘误）'
+
+/** 结构体系。首版只按「框架」与「框架-支撑」区分默认值，不做体系层验算。 */
+export const STRUCTURAL_SYSTEMS = ['框架', '框架-支撑', '其他'] as const
+export type StructuralSystem = (typeof STRUCTURAL_SYSTEMS)[number]
+
+/** 抗震设防类别（GB 55002-2021 第 2.0.1 条）。 */
+export const SEISMIC_CATEGORIES = ['甲类', '乙类', '丙类', '丁类'] as const
+export type SeismicCategory = (typeof SEISMIC_CATEGORIES)[number]
+
+/** 抗震等级（JGJ 99-2015 的构造限值按它分档）。 */
+export const SEISMIC_GRADES = ['一级', '二级', '三级', '四级', '非抗震'] as const
+export type SeismicGrade = (typeof SEISMIC_GRADES)[number]
+
+/** 钢材牌号。首版只收录任务书要求的四种（Q460 不在首版范围）。 */
+export const STEEL_GRADES = ['Q235', 'Q355', 'Q390', 'Q420'] as const
+export type SteelGrade = (typeof STEEL_GRADES)[number]
+
+/** 截面板件宽厚比等级（GB 50017-2017 表 3.5.1）。 */
+export const SECTION_CLASSES = ['S1', 'S2', 'S3', 'S4', 'S5'] as const
+export type SectionClass = (typeof SECTION_CLASSES)[number]
+
+/** 轴心受压构件稳定曲线类别（GB 50017-2017 表 7.2.1）。 */
+export const STABILITY_CURVES = ['a', 'b', 'c', 'd'] as const
+export type StabilityCurve = (typeof STABILITY_CURVES)[number]
+
+/** 设计截面形状：H 型钢 / 箱形（含方管）/ 圆管。 */
+export const DESIGN_SECTION_SHAPES = ['h', 'box', 'ring'] as const
+export type DesignSectionShape = (typeof DESIGN_SECTION_SHAPES)[number]
+
+/* ───────────────────────────── 截面 ───────────────────────────── */
+
+/**
+ * 设计截面（覆盖项里的「设计截面」）。
+ *
+ * `params` 单位**米**，键名与 `bio-struct-analysis` 的形状注册表一致：
+ *  - `h`：`{ h, b, tw, tf }`（上下翼缘等宽等高；不等翼缘首版拒绝）；
+ *  - `box`：`{ b, h, t }`（方管 = `b === h`）；
+ *  - `ring`：`{ d, t }`（圆管）。
+ *
+ * 为什么不直接引用文档里的 `FrameSectionDef`：设计截面允许与建模截面不同
+ * （施工图常按计算改截面而不改模型），这是 SAP2000 式「覆盖项」的核心用途。
+ * 引用文档定义会让「改设计截面」变成「改模型」，进而让分析结果过期。
+ */
+export interface SteelSectionSpec {
+  readonly shape: DesignSectionShape
+  readonly params: Readonly<Record<string, number>>
+}
+
+/* ───────────────────────────── 首选项 ───────────────────────────── */
+
+/**
+ * 全局首选项。
+ *
+ * **所有字段都有默认值**（见 `defaultPreferences()`）：设计软件里「没填」
+ * 不等于「零」，默认值必须可解释、可在报告里复现。
+ */
+export interface SteelPreferences {
+  readonly codeVersion: typeof STEEL_CODE_VERSION
+  readonly structuralSystem: StructuralSystem
+  readonly seismicCategory: SeismicCategory
+  readonly seismicGrade: SeismicGrade
+  /** 默认强轴（弯矩作用平面内）计算长度系数 Kx。 */
+  readonly defaultKx: number
+  /** 默认弱轴（弯矩作用平面外）计算长度系数 Ky。 */
+  readonly defaultKy: number
+  /** 默认扭转计算长度系数 Kz（首版只记录、不参与验算）。 */
+  readonly defaultKz: number
+  /** 默认强轴计算长度（m）；`null` = 取构件几何长度。 */
+  readonly defaultLx: number | null
+  /** 默认弱轴计算长度（m）；`null` = 取构件几何长度。 */
+  readonly defaultLy: number | null
+  /** 默认扭转计算长度（m）；`null` = 取构件几何长度。 */
+  readonly defaultLz: number | null
+  /** 默认等效弯矩放大系数 Cb（乘在 φb 上；GB 50017 附录 C 的均匀弯曲假定之外的修正）。 */
+  readonly defaultCb: number
+  /** 默认 βmx；`null` = 按端弯矩自动计算（GB 50017-2017 式 8.2.1-5）。 */
+  readonly defaultBetaMx: number | null
+  /** 默认 βmy；`null` = 自动。 */
+  readonly defaultBetaMy: number | null
+  /** 默认 βtx（平面外等效弯矩系数）；`null` = 自动（式 8.2.1-12）。 */
+  readonly defaultBetaT: number | null
+  /** 默认截面分类；`auto` = 由宽厚比自动判定。 */
+  readonly sectionClass: SectionClass | 'auto'
+  /** 默认强轴稳定曲线；`auto` = 按截面形式给保守默认。 */
+  readonly stabilityCurveX: StabilityCurve | 'auto'
+  /** 默认弱轴稳定曲线；`auto` = 按截面形式给保守默认。 */
+  readonly stabilityCurveY: StabilityCurve | 'auto'
+  /** D/C 限值（0.5–1.0；用户可比规范更严，不能更松）。 */
+  readonly dcLimit: number
+  /** 是否对含地震作用的组合乘 γRE（GB 55002-2021 表 4.0.7）。 */
+  readonly considerSeismic: boolean
+  /** 高层开关；打开后追加 JGJ 99-2015 构件限值/层间位移提示。 */
+  readonly highRise: boolean
+}
+
+/* ───────────────────────── 设计组 / 构件覆盖 ───────────────────────── */
+
+/**
+ * 一组可覆盖字段。
+ *
+ * 设计组与构件覆盖**共用**这个形状：解析优先级是
+ * `构件覆盖 > 设计组 > 首选项`，每个字段独立继承（不像整体替换）。
+ * 字段缺省 = 继承上一层；`null` 只用于「显式恢复自动」的数值字段，
+ * 这样「覆盖为自动」与「没有覆盖」在 UI 上可区分。
+ */
+export interface DesignFields {
+  readonly Kx?: number
+  readonly Ky?: number
+  readonly Kz?: number
+  readonly Lx?: number | null
+  readonly Ly?: number | null
+  readonly Lz?: number | null
+  readonly Cb?: number
+  readonly Cm?: number | null
+  readonly betaMx?: number | null
+  readonly betaMy?: number | null
+  readonly betaT?: number | null
+  readonly sectionClass?: SectionClass | 'auto'
+  readonly stabilityCurveX?: StabilityCurve | 'auto'
+  readonly stabilityCurveY?: StabilityCurve | 'auto'
+  readonly designSection?: SteelSectionSpec | null
+  readonly seismicGrade?: SeismicGrade
+  readonly dcLimit?: number
+}
+
+/** 设计组。`overrides` 的键是构件 id 的字符串形式（JSON 键只能是字符串）。 */
+export interface DesignGroup {
+  readonly id: string
+  readonly name: string
+  readonly memberIds: readonly number[]
+  readonly overrides: Readonly<Record<string, DesignFields>>
+}
+
+/** 构件覆盖项：按构件 id 的字符串形式索引。 */
+export type MemberOverrides = Readonly<Record<string, DesignFields>>
+
+/* ───────────────────────────── sidecar ───────────────────────────── */
+
+/** sidecar 文件的完整内容。 */
+export interface SteelSidecar {
+  readonly formatVersion: typeof STEEL_SIDECAR_VERSION
+  /** 绑定的文档 guid。guid 变了就不复用（宁可丢参数，不把 A 项目的参数套到 B 项目）。 */
+  readonly documentGuid: string
+  readonly preferences: SteelPreferences
+  readonly groups: readonly DesignGroup[]
+  readonly memberOverrides: MemberOverrides
+  /** ISO-8601；只用于展示「上次保存」，不参与结果绑定。 */
+  readonly updatedAt: string
+}
+
+/* ───────────────────────── 解析后的构件参数 ───────────────────────── */
+
+/** 单个字段的来源：首选项 / 设计组 / 构件覆盖。 */
+export type DesignFieldSource = 'preference' | 'group' | 'override'
+
+/** 一个字段在三个层级上的取值，用于 UI 的「默认/组/覆盖/恢复继承」表格。 */
+export interface ResolvedField<T> {
+  readonly field: string
+  readonly label: string
+  readonly defaultValue: T
+  readonly groupValue: T | undefined
+  readonly overrideValue: T | undefined
+  readonly effectiveValue: T
+  readonly source: DesignFieldSource
+}
+
+/** 单个构件的完整解析结果。 */
+export interface ResolvedMemberDesign {
+  readonly memberId: number
+  readonly groupId?: string
+  readonly groupName?: string
+  readonly Kx: number
+  readonly Ky: number
+  readonly Kz: number
+  readonly Lx: number
+  readonly Ly: number
+  readonly Lz: number
+  readonly Cb: number
+  readonly Cm: number | null
+  readonly betaMx: number | null
+  readonly betaMy: number | null
+  readonly betaT: number | null
+  readonly sectionClass: SectionClass | 'auto'
+  readonly stabilityCurveX: StabilityCurve | 'auto'
+  readonly stabilityCurveY: StabilityCurve | 'auto'
+  readonly designSection: SteelSectionSpec | null
+  readonly seismicGrade: SeismicGrade
+  readonly dcLimit: number
+  /** 每个字段的来源（键与 {@link DesignFields} 同名）。 */
+  readonly sources: Readonly<Record<string, DesignFieldSource>>
+  /** UI 表格：三层取值与生效值。 */
+  readonly fields: readonly ResolvedField<unknown>[]
+}
+
+/* ───────────────────────────── 验算结果 ───────────────────────────── */
+
+/** 单条判据的三态。`skipped` 必须带可操作原因（不静默降级）。 */
+export type CheckStatus = 'pass' | 'fail' | 'skipped'
+
+/** 一条判据在一个站/组合上的结果。 */
+export interface SteelCheckResult {
+  /** 判据 id，如 `gb50017-2017.8.2.1-1`。 */
+  readonly id: string
+  readonly label: string
+  /** 规范条文号（写进结果表与报告）。 */
+  readonly provision: string
+  /** 强制规范底线（GB 55006-2021 条号）；空数组 = 该判据无直接强条对应。 */
+  readonly mandatory: readonly string[]
+  readonly status: CheckStatus
+  /** 需求/能力比；`skipped` 时为 null（不补 0）。 */
+  readonly dc: number | null
+  /** 需求（应力/宽厚比等，单位见 inputs）；skipped 时缺省。 */
+  readonly demand?: number
+  /** 能力（应力/限值等）；skipped 时缺省。 */
+  readonly capacity?: number
+  /** 写进计算书的输入快照（φ、λ、γ、β、f 等）。 */
+  readonly inputs: Readonly<Record<string, unknown>>
+  /** 失败/跳过时的可操作说明。 */
+  readonly reason?: string
+}
+
+/** 一个组合下的站结果。 */
+export interface StationCombinationResult {
+  readonly combination: string
+  /** 该组合是否含地震作用（自动识别；见 `seismic.ts`）。 */
+  readonly seismic: boolean
+  /** 本组合采用的 γRE；1 表示未调整。 */
+  readonly gammaRE: number
+  readonly N: number
+  readonly Mx: number
+  readonly My: number
+  readonly Vy: number
+  readonly Vz: number
+  readonly checks: readonly SteelCheckResult[]
+  /** 本组合所有判据的最大 D/C；全 skipped 时为 null。 */
+  readonly dc: number | null
+  /** 控制判据 id；无可用判据时为 null。 */
+  readonly governingCheckId: string | null
+}
+
+/** 一个站的验算结果（跨组合）。 */
+export interface SteelStationResult {
+  /** 距 i 端距离（m）。 */
+  readonly station: number
+  /** 0–1 的相对位置。 */
+  readonly ratio: number
+  readonly combinations: readonly StationCombinationResult[]
+}
+
+/** 一个构件的验算结果。 */
+export interface SteelMemberResult {
+  readonly memberId: number
+  readonly name: string
+  readonly groupName?: string
+  /** 构件两端点（米，全局坐标）；D/C 云图投影用。 */
+  readonly points: readonly [readonly [number, number, number], readonly [number, number, number]]
+  readonly shape: DesignSectionShape
+  readonly sectionLabel: string
+  readonly grade: SteelGrade
+  readonly thicknessMm: number
+  /** 屈服强度（Pa，规范表值）。 */
+  readonly fy: number
+  /** 抗拉/抗压/抗弯强度设计值（Pa，规范表值）。 */
+  readonly f: number
+  readonly A: number
+  readonly Wx: number
+  readonly Wy: number
+  readonly ix: number
+  readonly iy: number
+  readonly length: number
+  readonly lambdaX: number
+  readonly lambdaY: number
+  readonly l0x: number
+  readonly l0y: number
+  readonly sectionClass: SectionClass
+  readonly curveX: StabilityCurve
+  readonly curveY: StabilityCurve
+  /** 本构件全部站/组合里的控制项。 */
+  readonly governing: GoverningCheck | null
+  readonly stations: readonly SteelStationResult[]
+  readonly warnings: readonly string[]
+}
+
+/** 控制项（结果表「控制」列 + 详情面板）。 */
+export interface GoverningCheck {
+  readonly memberId: number
+  readonly station: number
+  readonly ratio: number
+  readonly combination: string
+  readonly checkId: string
+  readonly checkLabel: string
+  readonly provision: string
+  readonly dc: number
+  readonly demand: Readonly<Record<string, number>>
+  readonly capacity: Readonly<Record<string, number>>
+  readonly seismic: boolean
+  readonly gammaRE: number
+}
+
+/** 一次验算的汇总。 */
+export interface SteelDesignSummary {
+  readonly memberCount: number
+  readonly checkedMemberCount: number
+  readonly stationCount: number
+  readonly combinationCount: number
+  readonly checkCount: number
+  readonly passCount: number
+  readonly failCount: number
+  readonly skipCount: number
+  readonly maxDc: number | null
+  readonly maxDcMemberId: number | null
+  readonly maxDcCombination: string | null
+}
+
+/** 被整根跳过的构件（不适用 / 数据缺失），必须带原因。 */
+export interface SkippedMember {
+  readonly memberId: number
+  readonly name: string
+  readonly reason: string
+}
+
+/** 一次完整的设计结果（绑定求解结果的 inputHash）。 */
+export interface SteelDesignResult {
+  readonly documentGuid: string
+  /** 绑定的求解结果 `AnalysisRun.inputHash`；文档/结果一变就失效。 */
+  readonly inputHash: string
+  readonly generatedAt: string
+  readonly preferences: SteelPreferences
+  readonly members: readonly SteelMemberResult[]
+  readonly skippedMembers: readonly SkippedMember[]
+  readonly summary: SteelDesignSummary
+  /** 本次实际参与包络的组合名（按文档顺序）。 */
+  readonly combinations: readonly string[]
+  /** 体系级/超范围项（层间位移等）：不参与构件 D/C，但必须显示。 */
+  readonly systemChecks: readonly SteelCheckResult[]
+  /** 数据来源与限制（报告开头必须原样保留）。 */
+  readonly notes: readonly string[]
+}
+
+/* ─────────────────────────── 状态快照（HTTP） ─────────────────────────── */
+
+/** `GET /api/steel/state` 的载荷：参数 + 可选结果摘要。 */
+export interface SteelStateSnapshot {
+  readonly documentGuid: string
+  readonly documentName: string
+  readonly formatVersion: typeof STEEL_SIDECAR_VERSION
+  readonly preferences: SteelPreferences
+  readonly groups: readonly DesignGroup[]
+  readonly memberOverrides: MemberOverrides
+  /** 构件清单（id/名称/类型/文档截面），给设计组选择用。 */
+  readonly members: readonly SteelMemberSummary[]
+  readonly result: SteelDesignResult | null
+  /** 结果是否因文档/求解结果变化而失效（有旧结果时为 true）。 */
+  readonly resultStale: boolean
+  /** sidecar 校验问题（坏文件/字段缺失时仍返回可用默认值 + 问题清单）。 */
+  readonly issues: readonly string[]
+}
+
+/** 构件摘要（不含验算）。 */
+export interface SteelMemberSummary {
+  readonly id: number
+  readonly name: string
+  readonly kind: string
+  /** 文档截面名（仅展示；设计截面可在覆盖项里另给）。 */
+  readonly sectionName: string | null
+  readonly materialName: string | null
+  readonly length: number
+  readonly groupId?: string
+  readonly groupName?: string
+}

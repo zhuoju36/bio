@@ -1,0 +1,263 @@
+/**
+ * 设计截面 → 几何特性（A / Wx / Wy / ix / iy）与板件宽厚比。
+ *
+ * ## 为什么复用 `bio-struct-analysis` 的形状注册表
+ *
+ * H / 箱形 / 圆管的面积、惯性矩、截面模量公式已经在
+ * `section-shapes.ts` 里实现并被派生层、应力层、规范插件共用。再抄一份
+ * 必然漂移（同一根 H 型钢在求解与验算里得到两个 `Wx`，而且不会有报错）。
+ * 本模块只做三件注册表不负责的事：
+ *
+ *  1. 把**设计截面覆盖项**（`SteelSectionSpec`）与文档截面统一成同一形状；
+ *  2. 从参数表推**板件宽厚比**（GB 50017-2017 表 3.5.1 的输入）；
+ *  3. 把「首版不适用」的形状/构造显式拒绝（不静默按矩形等效）。
+ *
+ * ## 坐标口径（与派生层一致）
+ *
+ * `Iu` 绕 u 轴（沿 b 方向）= 强轴；`Iv` 绕 v 轴（沿 h 方向）= 弱轴。
+ * 对双轴对称截面 `W1x = Wu = Iu/(h/2)`、`W1y = Wv = Iv/(b/2)`。
+ * 本插件只接受**双轴对称**截面（H 等翼缘、箱形、圆管）；单轴对称/斜主轴
+ * 截面在 `memberDesign` 之前显式拒绝，因为 8.2.1-4（单轴对称补充验算）与
+ * 主轴投影不在首版范围。
+ */
+
+import { createBuiltinSectionShapeRegistry } from '@zhuoju36/bio-struct-analysis'
+import type { FrameSectionDef } from '@zhuoju36/bio-struct-analysis'
+
+import type { DesignSectionShape, SteelSectionSpec } from './types.ts'
+
+/** 形状注册表（无状态、可安全共享；与派生层同一份公式）。 */
+const SHAPES = createBuiltinSectionShapeRegistry()
+
+/** 解析后的截面几何。 */
+export interface DesignSectionGeometry {
+  readonly shape: DesignSectionShape
+  readonly label: string
+  /** 面积（m²）。 */
+  readonly A: number
+  /** 强轴（u）弹性截面模量（m³）。 */
+  readonly Wx: number
+  /** 弱轴（v）弹性截面模量（m³）。 */
+  readonly Wy: number
+  /** 强轴回转半径（m）。 */
+  readonly ix: number
+  /** 弱轴回转半径（m）。 */
+  readonly iy: number
+  /** 绕强轴惯性矩（m⁴）。 */
+  readonly Ix: number
+  /** 绕弱轴惯性矩（m⁴）。 */
+  readonly Iy: number
+  /** 计算点厚度（mm）；用于 GB 50017-2017 表 4.4.1 的厚度分组。 */
+  readonly thicknessMm: number
+  /** 截面全高（m）：H/箱形取 h，圆管取 d。 */
+  readonly height: number
+  /** 受压翼缘厚（m）：H 取 tf，箱形/圆管取壁厚（φb 只对 H 用）。 */
+  readonly flangeThickness: number
+  /** 板件宽厚比（表 3.5.1 的输入）。 */
+  readonly flangeRatio?: number
+  readonly webRatio?: number
+  /** 圆管径厚比 D/t。 */
+  readonly diameterRatio?: number
+}
+
+/** 截面解析失败：可操作原因（缺什么、支持什么）。 */
+export interface SectionFailure {
+  readonly ok: false
+  readonly reason: string
+}
+
+export type SectionOutcome =
+  | ({ readonly ok: true } & DesignSectionGeometry)
+  | SectionFailure
+
+function positive(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+}
+
+function requireParam(
+  params: Readonly<Record<string, number>>,
+  key: string,
+  label: string,
+): number | string {
+  const value = params[key]
+  return positive(value) ? value : `${label} 的 ${key} 必须是正的有限数（实际 ${String(value)}）`
+}
+
+/**
+ * 文档截面 → 设计截面规格。
+ *
+ * 只接受 h / box / ring 三种形状；`circle`（实心圆）不是钢结构常用截面，
+ * 也不在任务书范围，显式拒绝而不是当圆管算。
+ */
+export function sectionSpecOfDocument(section: FrameSectionDef): SteelSectionSpec | SectionFailure {
+  switch (section.shape) {
+    case 'h':
+      return { shape: 'h', params: { ...section.params } }
+    case 'box':
+      return { shape: 'box', params: { ...section.params } }
+    case 'ring':
+      return { shape: 'ring', params: { ...section.params } }
+    default:
+      return {
+        ok: false,
+        reason:
+          `截面「${section.name}」的形状 ${JSON.stringify(section.shape)} 不在首版范围：` +
+          '钢结构设计首版只支持 H 型钢（h）、箱形/方管（box）、圆管（ring）。' +
+          '实心圆、T 形、槽钢、角钢、Z 形、多边形、组合截面请改用受支持的形状，' +
+          '或在构件覆盖项里指定设计截面。',
+      }
+  }
+}
+
+/** 判断一个值是不是 {@link SectionFailure}。 */
+export function isSectionFailure(value: unknown): value is SectionFailure {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as { readonly ok?: unknown }).ok === false &&
+    typeof (value as { readonly reason?: unknown }).reason === 'string'
+  )
+}
+
+/** 把设计截面规格算成几何特性。 */
+export function computeDesignSection(spec: SteelSectionSpec): SectionOutcome {
+  const shape = SHAPES.get(spec.shape)
+  if (shape === undefined) {
+    return { ok: false, reason: `没有内置形状 ${JSON.stringify(spec.shape)} 的公式` }
+  }
+  const params = spec.params
+  let geometry: {
+    readonly label: string
+    readonly thicknessMm: number
+    readonly height: number
+    readonly flangeThickness: number
+    readonly flangeRatio?: number
+    readonly webRatio?: number
+    readonly diameterRatio?: number
+    readonly paramsForCompute: Readonly<Record<string, number>>
+  }
+  if (spec.shape === 'h') {
+    const h = requireParam(params, 'h', 'H 型钢')
+    if (typeof h === 'string') return { ok: false, reason: h }
+    const b = requireParam(params, 'b', 'H 型钢')
+    if (typeof b === 'string') return { ok: false, reason: b }
+    const tw = requireParam(params, 'tw', 'H 型钢')
+    if (typeof tw === 'string') return { ok: false, reason: tw }
+    const tf = requireParam(params, 'tf', 'H 型钢')
+    if (typeof tf === 'string') return { ok: false, reason: tf }
+    const bb = params['bb']
+    const tb = params['tb']
+    if (bb !== undefined && bb !== b) {
+      return {
+        ok: false,
+        reason:
+          'H 型钢上下翼缘不等宽（bb ≠ b）属于单轴对称截面：首版不实现 ' +
+          'GB 50017-2017 式 8.2.1-4 的补充验算，请改用等翼缘 H 型钢。',
+      }
+    }
+    if (tb !== undefined && tb !== tf) {
+      return {
+        ok: false,
+        reason:
+          'H 型钢上下翼缘不等厚（tb ≠ tf）属于单轴对称截面：首版不实现 ' +
+          'GB 50017-2017 式 8.2.1-4 的补充验算，请改用等翼缘 H 型钢。',
+      }
+    }
+    if (tw >= b) {
+      return { ok: false, reason: `H 型钢腹板厚 tw=${tw} m 不小于翼缘宽 b=${b} m，几何非法` }
+    }
+    if (tf * 2 >= h) {
+      return { ok: false, reason: `H 型钢上下翼缘厚之和 ${2 * tf} m 不小于截面高 h=${h} m，几何非法` }
+    }
+    geometry = {
+      label: `H ${(h * 1000).toFixed(0)}×${(b * 1000).toFixed(0)}×${(tw * 1000).toFixed(1)}×${(tf * 1000).toFixed(1)}`,
+      thicknessMm: Math.max(tf, tw) * 1000,
+      height: h,
+      flangeThickness: tf,
+      flangeRatio: (b - tw) / 2 / tf,
+      webRatio: (h - 2 * tf) / tw,
+      paramsForCompute: { h, b, tw, tf },
+    }
+  } else if (spec.shape === 'box') {
+    const b = requireParam(params, 'b', '箱形')
+    if (typeof b === 'string') return { ok: false, reason: b }
+    const h = requireParam(params, 'h', '箱形')
+    if (typeof h === 'string') return { ok: false, reason: h }
+    const t = requireParam(params, 't', '箱形')
+    if (typeof t === 'string') return { ok: false, reason: t }
+    if (2 * t >= b || 2 * t >= h) {
+      return { ok: false, reason: `箱形壁厚 t=${t} m 过大：2t 必须小于 b=${b} 与 h=${h}` }
+    }
+    const square = Math.abs(b - h) <= 1e-9
+    geometry = {
+      label: square
+        ? `方管 ${(b * 1000).toFixed(0)}×${(t * 1000).toFixed(1)}`
+        : `箱形 ${(h * 1000).toFixed(0)}×${(b * 1000).toFixed(0)}×${(t * 1000).toFixed(1)}`,
+      thicknessMm: t * 1000,
+      height: h,
+      flangeThickness: t,
+      flangeRatio: (b - 2 * t) / t,
+      webRatio: (h - 2 * t) / t,
+      paramsForCompute: { b, h, t },
+    }
+  } else {
+    const d = requireParam(params, 'd', '圆管')
+    if (typeof d === 'string') return { ok: false, reason: d }
+    const t = requireParam(params, 't', '圆管')
+    if (typeof t === 'string') return { ok: false, reason: t }
+    if (2 * t >= d) {
+      return { ok: false, reason: `圆管壁厚 t=${t} m 过大：2t 必须小于外径 d=${d} m` }
+    }
+    geometry = {
+      label: `圆管 ${(d * 1000).toFixed(0)}×${(t * 1000).toFixed(1)}`,
+      thicknessMm: t * 1000,
+      height: d,
+      flangeThickness: t,
+      diameterRatio: d / t,
+      paramsForCompute: { d, t },
+    }
+  }
+
+  let computed
+  try {
+    computed = shape.compute(geometry.paramsForCompute)
+  } catch (error) {
+    return {
+      ok: false,
+      reason:
+        `按形状 ${spec.shape} 算不出截面特性：` +
+        (error instanceof Error ? error.message : String(error)),
+    }
+  }
+  const A = computed.A
+  const Ix = computed.Iu
+  const Iy = computed.Iv
+  const Wx = computed.Wu
+  const Wy = computed.Wv
+  if (!positive(A) || !positive(Ix) || !positive(Iy) || !positive(Wx) || !positive(Wy)) {
+    return {
+      ok: false,
+      reason:
+        '截面特性 A/Iu/Iv/Wu/Wv 必须是正的有限数；形状公式返回了非法值，' +
+        '请检查截面参数是否物理可行。',
+    }
+  }
+  return {
+    ok: true,
+    shape: spec.shape,
+    label: geometry.label,
+    A,
+    Wx,
+    Wy,
+    ix: Math.sqrt(Ix / A),
+    iy: Math.sqrt(Iy / A),
+    Ix,
+    Iy,
+    thicknessMm: geometry.thicknessMm,
+    height: geometry.height,
+    flangeThickness: geometry.flangeThickness,
+    ...(geometry.flangeRatio === undefined ? {} : { flangeRatio: geometry.flangeRatio }),
+    ...(geometry.webRatio === undefined ? {} : { webRatio: geometry.webRatio }),
+    ...(geometry.diameterRatio === undefined ? {} : { diameterRatio: geometry.diameterRatio }),
+  }
+}
