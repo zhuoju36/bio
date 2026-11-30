@@ -1126,7 +1126,12 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   }
   let controlNetPoleEntries = []
   let controlNetMarkerSet = null
-  let controlNetPreview = null
+  /** 拖动预览：用一份"极点已被替换"的 net 覆盖整张控制网（支持多极点同拖）。 */
+  let controlNetPreviewNet = null
+  /** 极点选择（0 基 u/v；与 `geo-nurbs-surface.js` 的 normalizePoleSelection 同口径）。 */
+  let controlNetSelectedPoles = []
+  /** 极点框选模式：命令层进入"控制点编辑"后开启，空白拖拽改为框选极点。 */
+  let controlNetPoleSelectMode = false
   let controlNetDrag = null
   let controlNetTexture = null
   let controlNetEditable = false
@@ -1148,8 +1153,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   /**
    * 重画控制网覆盖层。
    *
-   * `controlNetPreview` 只覆盖被拖极点的坐标（其余仍读控制网），所以拖动时
-   * 画面是"真的控制网 + 一个本地预览"，松手前不需要服务端往返。
+   * `controlNetPreviewNet` 是"极点已被本地替换"的整张控制网（支持多极点同拖），
+   * 所以拖动时画面是真的控制网 + 本地预览，松手前不需要服务端往返。
    */
   function renderControlNet() {
     disposeControlNetObjects()
@@ -1170,7 +1175,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       view.requestRender?.()
       return controlNetInfo()
     }
-    const net = controlNetNet
+    const net = controlNetPreviewNet ?? controlNetNet
     if (controlNetFaceState !== null && controlNetFaceState.mesh !== null) {
       const mesh = controlNetFaceState.mesh
       const geometry = new THREE.BufferGeometry()
@@ -1192,7 +1197,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       object.userData.bioControlNetFace = true
       controlNetGroup.add(object)
     }
-    const segments = nativeControlNetSegments(net, controlNetPreview)
+    const segments = nativeControlNetSegments(net)
     if (segments.length > 0) {
       const linePositions = []
       for (const segment of segments) {
@@ -1213,7 +1218,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       lines.userData.bioControlNet = true
       controlNetGroup.add(lines)
     }
-    const poles = nativeControlNetPoles(net, controlNetPreview)
+    const poles = nativeControlNetPoles(net)
     controlNetPoleEntries = poles
     if (poles.length > 0) {
       const markerPositions = []
@@ -1237,6 +1242,36 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         entries: poles.map((pole) => ({ u: pole.u, v: pole.v, position: [...pole.position] })),
       }
     }
+    // 已选极点：用橙色、更大的标记压在普通极点上（多选/框选/拖拽时的可见反馈）。
+    const selectedKeys = new Set(controlNetSelectedPoles.map((entry) => `${entry.u}:${entry.v}`))
+    if (poles.length > 0 && selectedKeys.size > 0) {
+      const selectedPositions = []
+      for (const pole of poles) {
+        if (!selectedKeys.has(`${pole.u}:${pole.v}`)) continue
+        selectedPositions.push(pole.position[0], pole.position[1], pole.position[2])
+      }
+      if (selectedPositions.length > 0) {
+        const geometry = new THREE.BufferGeometry()
+        geometry.setAttribute('position', new THREE.Float32BufferAttribute(selectedPositions, 3))
+        const material = pointMaterial(colors.selected, 15, 1)
+        if (controlNetTexture === null) controlNetTexture = controlPointMarkerTexture()
+        if (controlNetTexture !== null) {
+          material.map = controlNetTexture
+          material.needsUpdate = true
+        }
+        material.depthTest = false
+        registerPointMaterial(material)
+        const selectedMarkers = new THREE.Points(geometry, material)
+        selectedMarkers.renderOrder = 8
+        selectedMarkers.userData.bioControlNetPoleSelected = true
+        controlNetGroup.add(selectedMarkers)
+      }
+    }
+    // 选择集随文档/极点网变化收敛（极点被删/对象换掉时不留悬挂 key）。
+    const available = new Set(poles.map((pole) => `${pole.u}:${pole.v}`))
+    controlNetSelectedPoles = controlNetSelectedPoles.filter((entry) =>
+      available.has(`${entry.u}:${entry.v}`),
+    )
     controlNetState = {
       visible: true,
       surfaceId: net.surfaceId,
@@ -1263,13 +1298,13 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     if (payload === null || typeof payload !== 'object') {
       controlNetNet = null
       controlNetFaceState = null
-      controlNetPreview = null
+      controlNetPreviewNet = null
       controlNetDrag = null
       return renderControlNet()
     }
     controlNetNet = payload.net ?? null
     controlNetFaceState = payload.face ?? null
-    controlNetPreview = null
+    controlNetPreviewNet = null
     return renderControlNet()
   }
 
@@ -1277,8 +1312,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   function setControlNetEditable(on) {
     controlNetEditable = on === true
     if (!controlNetEditable) {
-      controlNetPreview = null
+      controlNetPreviewNet = null
       controlNetDrag = null
+      controlNetSelectedPoles = []
     }
     controlNetState = { ...controlNetState, editable: controlNetEditable }
     return controlNetInfo()
@@ -1297,6 +1333,25 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       })
     }
     return markers
+  }
+
+  /**
+   * 边框内的极点（窗口/交叉对点而言相同）：用屏幕坐标判断，不用世界坐标猜。
+   *
+   * 与 `geo-nurbs-surface.js` 的 `polesInRect` 同一口径；这里内联一份是为了
+   * 让视口不因一个 12 行的判断多一条 import 边（纯函数本身已有单测）。
+   */
+  function controlNetPolesInRect(dragRect) {
+    const markers = controlNetMarkers()
+    const x1 = Math.min(dragRect.start.x, dragRect.end.x)
+    const x2 = Math.max(dragRect.start.x, dragRect.end.x)
+    const y1 = Math.min(dragRect.start.y, dragRect.end.y)
+    const y2 = Math.max(dragRect.start.y, dragRect.end.y)
+    return markers.filter((marker) => {
+      if (marker.screen === null) return false
+      const [x, y] = marker.screen
+      return x >= x1 && x <= x2 && y >= y1 && y <= y2
+    })
   }
 
   /** 命中一个极点标记（返回 `{u,v,position}`；没有标记/没命中为 null）。 */
@@ -1320,9 +1375,90 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     return { u: entry.u, v: entry.v, position: [...entry.position] }
   }
 
+  /** 控制网当前极点坐标（0 基 u/v）；预览时读的是预览网。 */
+  function controlNetPolePosition(u, v) {
+    const net = controlNetPreviewNet ?? controlNetNet
+    const row = Array.isArray(net?.poles) ? net.poles[u] : undefined
+    const point = Array.isArray(row) ? row[v] : undefined
+    return Array.isArray(point) && point.length === 3 ? [...point] : null
+  }
+
+  /** 极点是否在已选集里。 */
+  function isControlNetPoleSelected(u, v) {
+    return controlNetSelectedPoles.some((entry) => entry.u === u && entry.v === v)
+  }
+
   /**
-   * 开始拖极点：拖动平面过极点、法向为相机视线（与文档控制点同一取舍）——
-   * 任意视图下都不会因为平面近乎平行而"飞掉"。
+   * 极点选择集（命令层/验收读）。返回 0 基 u/v + 当前坐标 + 屏幕坐标。
+   */
+  function controlNetPoleSelection() {
+    return controlNetSelectedPoles.map((entry) => {
+      const position = controlNetPolePosition(entry.u, entry.v)
+      const screen = position === null ? null : projectPoint(position)
+      return {
+        u: entry.u,
+        v: entry.v,
+        ...(position === null ? {} : { position }),
+        screen: screen === null ? null : [screen.x, screen.y],
+      }
+    })
+  }
+
+  /** 设置极点选择集（命令层点选/框选后回写；畸形项丢弃）。 */
+  function setControlNetPoleSelection(selection) {
+    if (!Array.isArray(selection)) {
+      controlNetSelectedPoles = []
+    } else {
+      const seen = new Set()
+      controlNetSelectedPoles = []
+      for (const entry of selection) {
+        if (entry === null || typeof entry !== 'object') continue
+        if (!Number.isInteger(entry.u) || entry.u < 0) continue
+        if (!Number.isInteger(entry.v) || entry.v < 0) continue
+        const key = `${entry.u}:${entry.v}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        controlNetSelectedPoles.push({ u: entry.u, v: entry.v })
+      }
+      controlNetSelectedPoles.sort((a, b) => (a.u === b.u ? a.v - b.v : a.u - b.u))
+    }
+    renderControlNet()
+    return controlNetPoleSelection()
+  }
+
+  /** 极点框选模式：开启后空白拖拽改为框选极点（不改对象选择）。 */
+  function setControlNetPoleSelectMode(on) {
+    controlNetPoleSelectMode = on === true
+    if (!controlNetPoleSelectMode) {
+      controlNetSelectedPoles = []
+      renderControlNet()
+    }
+    return { enabled: controlNetPoleSelectMode }
+  }
+
+  /** 把"整张控制网里被选中的极点"沿 delta 平移，返回预览网（不改 controlNetNet）。 */
+  function previewControlNetWithDelta(delta) {
+    const base = controlNetNet
+    if (base === null || !Array.isArray(base.poles)) return null
+    if (!Array.isArray(delta) || delta.length !== 3) return null
+    const poles = base.poles.map((row) => row.map((point) => [...point]))
+    for (const entry of controlNetDrag?.entries ?? []) {
+      const row = poles[entry.u]
+      if (!Array.isArray(row) || row[entry.v] === undefined) continue
+      row[entry.v] = [
+        entry.start[0] + delta[0],
+        entry.start[1] + delta[1],
+        entry.start[2] + delta[2],
+      ]
+    }
+    return { ...base, poles }
+  }
+
+  /**
+   * 开始拖极点：拖动平面过**主**极点、法向为相机视线（与文档控制点同一取舍）。
+   *
+   * 若主极点在已选集里，则整批选中极点一起拖（一次 delta、一条 undo）；否则只拖
+   * 这一个。拖动时只更新本地预览网，松手才回调命令层。
    */
   function beginControlNetPoleDrag(entry, event, ray) {
     const cameraDirection = new THREE.Vector3()
@@ -1333,28 +1469,44 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       cameraDirection,
     )
     if (startPlanePoint === null) return false
+    const selected = isControlNetPoleSelected(entry.u, entry.v)
+    const targets = []
+    if (selected && controlNetSelectedPoles.length > 1) {
+      for (const candidate of controlNetSelectedPoles) {
+        const position = controlNetPolePosition(candidate.u, candidate.v)
+        if (position === null) continue
+        targets.push({ u: candidate.u, v: candidate.v, start: position })
+      }
+    }
+    if (targets.length === 0) {
+      targets.push({ u: entry.u, v: entry.v, start: [...entry.position] })
+    }
     controlNetDrag = {
       entry: { u: entry.u, v: entry.v, position: [...entry.position] },
+      entries: targets,
+      pointers: targets.length,
       pointerId: event.pointerId,
       startPosition: [...entry.position],
       startPlanePoint,
       cameraDirection,
       lastClientX: event.clientX,
       lastClientY: event.clientY,
-      position: [...entry.position],
+      delta: [0, 0, 0],
       moved: false,
+      modifiers: {
+        additive: event.ctrlKey === true || event.metaKey === true,
+        append: event.shiftKey === true,
+      },
       controlsEnabled: view.controls?.enabled !== false,
     }
     if (view.controls !== undefined && view.controls !== null) view.controls.enabled = false
     element.setPointerCapture?.(event.pointerId)
     element.focus?.()
-    controlNetPreview = {
-      u: entry.u,
-      v: entry.v,
-      position: [...entry.position],
-    }
+    controlNetPreviewNet = controlNetNet
     setHint(
-      `控制网极点 (${entry.u}, ${entry.v})：拖动预览（松开提交 SetPole 并重建面；Esc 取消）`,
+      targets.length > 1
+        ? `控制网：同时拖动 ${targets.length} 个选中极点（松开写文档并重建面；Esc 取消）`
+        : `控制网极点 (${entry.u}, ${entry.v})：拖动预览（松开写文档并重建面；Esc 取消）`,
     )
     return true
   }
@@ -1370,44 +1522,65 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     if (hit === null) return false
     let position = [hit.x, hit.y, hit.z]
     if (event.shiftKey === true) position = lockControlPointAxis(position, drag.startPosition)
-    drag.position = position
-    drag.moved =
-      Math.hypot(
-        position[0] - drag.startPosition[0],
-        position[1] - drag.startPosition[1],
-        position[2] - drag.startPosition[2],
-      ) > 1e-9
-    controlNetPreview = {
-      u: drag.entry.u,
-      v: drag.entry.v,
-      position: [...position],
-    }
+    const delta = [
+      position[0] - drag.startPosition[0],
+      position[1] - drag.startPosition[1],
+      position[2] - drag.startPosition[2],
+    ]
+    drag.delta = delta
+    drag.moved = Math.hypot(delta[0], delta[1], delta[2]) > 1e-9
+    controlNetPreviewNet = drag.moved ? previewControlNetWithDelta(delta) : controlNetNet
     setHint(
-      `控制网极点 (${drag.entry.u}, ${drag.entry.v})：` +
-        `(${position.map((value) => value.toFixed(3)).join(', ')}) m` +
-        '（松开提交 SetPole；Esc 取消）',
+      drag.entries.length > 1
+        ? `控制网：${drag.entries.length} 个极点 Δ=(${delta.map((value) => value.toFixed(3)).join(', ')}) m` +
+          '（松开写文档并重建面；Shift 锁轴；Esc 取消）'
+        : `控制网极点 (${drag.entry.u}, ${drag.entry.v})：` +
+          `(${position.map((value) => value.toFixed(3)).join(', ')}) m` +
+          '（松开写文档并重建面；Esc 取消）',
     )
     renderControlNet()
     return true
   }
 
-  /** 结束拖动：`commit=true` 才回调命令层发 SetPole；取消只清预览。 */
+  /** 结束拖动：`commit=true` 且真的移动了才回调命令层写文档；取消只清预览。 */
   function finishControlNetPoleDrag(commit) {
     const drag = controlNetDrag
     if (drag === null) return null
     controlNetDrag = null
-    controlNetPreview = null
+    controlNetPreviewNet = null
     restoreControls(drag.controlsEnabled)
     setHint('')
-    renderControlNet()
     const committed = commit === true && drag.moved === true
+    const entries = drag.entries.map((entry) => ({
+      u: entry.u,
+      v: entry.v,
+      position: [
+        entry.start[0] + drag.delta[0],
+        entry.start[1] + drag.delta[1],
+        entry.start[2] + drag.delta[2],
+      ],
+    }))
+    // 先清理预览再重画：否则取消拖动会把临时坐标留在画面上。
+    renderControlNet()
     if (committed) {
-      void Promise.resolve(
-        options.onSetControlNetPole?.(drag.entry, [...drag.position]),
-      ).catch(() => {})
-      return { ...drag, committed: true }
+      if (typeof options.onSetControlNetPoles === 'function') {
+        void Promise.resolve(options.onSetControlNetPoles(entries, drag.entry)).catch(() => {})
+      } else if (typeof options.onSetControlNetPole === 'function' && entries.length === 1) {
+        const first = entries[0]
+        void Promise.resolve(
+          options.onSetControlNetPole(
+            { u: first.u, v: first.v, position: first.position },
+            first.position,
+          ),
+        ).catch(() => {})
+      }
+      return { ...drag, entries, committed: true }
     }
-    return { ...drag, committed: false }
+    // 单击（没移动）= 选择极点；Shift/Ctrl 加选由命令层决定。
+    if (commit === true && drag.moved !== true) {
+      options.onSelectControlNetPole?.(drag.entry, drag.modifiers ?? {})
+    }
+    return { ...drag, entries, committed: false }
   }
 
   function controlNetDragInfo() {
@@ -4186,6 +4359,20 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     const rect = element.getBoundingClientRect()
     if (rect.width <= 0 || rect.height <= 0) return { ok: false, ids: [], mode: 'window' }
     if (drag === null || typeof drag !== 'object') return { ok: false, ids: [], mode: 'window' }
+    if (controlNetPoleSelectMode && controlNetEditable && controlNetMarkerSet !== null) {
+      // P293：调试钩子与真实鼠标走同一条极点框选路径。
+      const mode = (drag.start?.x ?? 0) <= (drag.end?.x ?? 0) ? 'window' : 'cross'
+      const hits = controlNetPolesInRect({
+        start: { x: drag.start?.x ?? 0, y: drag.start?.y ?? 0 },
+        end: { x: drag.end?.x ?? 0, y: drag.end?.y ?? 0 },
+      })
+      options.onBoxSelectControlNetPoles?.(
+        hits.map((hit) => ({ u: hit.u, v: hit.v })),
+        modifiers,
+        mode,
+      )
+      return { ok: true, ids: [], poles: hits.map((hit) => ({ u: hit.u, v: hit.v })), mode }
+    }
     camera.updateMatrixWorld()
     camera.matrixWorldInverse.copy(camera.matrixWorld).invert()
     const matrix = new THREE.Matrix4().multiplyMatrices(
@@ -5866,8 +6053,22 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         end: { x: event.clientX, y: event.clientY },
       }
       // P240：子对象模式下的框选落在顶点/边/面，不改变对象选择。
+      // P293：NURBS 控制点编辑模式下，空白拖拽先框选极点（更像 Rhino 的
+      // "控制点模式"），没有极点命中时再退回对象框选。
       if (subObjectState.enabled === true) {
         subObjectBoxSelect(dragRect, subObjectState.subMode, modifiers)
+      } else if (
+        controlNetPoleSelectMode &&
+        controlNetEditable &&
+        controlNetMarkerSet !== null
+      ) {
+        const mode = drag.startClientX <= event.clientX ? 'window' : 'cross'
+        const hits = controlNetPolesInRect(dragRect)
+        options.onBoxSelectControlNetPoles?.(
+          hits.map((hit) => ({ u: hit.u, v: hit.v })),
+          modifiers,
+          mode,
+        )
       } else {
         selectByRect(dragRect, modifiers)
       }
@@ -6209,6 +6410,10 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     controlNetInfo,
     setControlNetEditable,
     controlNetMarkers,
+    // P293：文档级 NURBS 曲面的极点选择/框选/多极点拖动。
+    setControlNetPoleSelection,
+    setControlNetPoleSelectMode,
+    controlNetPoleSelection,
     controlNetDragInfo,
     pickControlNetPoleAt,
     // P253/M5 网格只读分析覆盖层（曲率/拔模/边/法向）与显示开关（背面/线框/平滑）。
