@@ -1,4 +1,4 @@
-# bio UI 设计规范（v1.0）
+# BiO UI 设计规范（v1.0）
 
 > **状态**：规范（SSOT，2026-11-27）
 > **适用**：`packages/*/client`、`packages/bio-ui`、`examples/bio-demo-web/public` 的全部前端界面；

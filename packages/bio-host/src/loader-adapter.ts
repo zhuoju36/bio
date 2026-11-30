@@ -16,7 +16,7 @@ import { orderManifests, validateManifest } from './manifest.ts'
  * 分工：
  *
  * ```
- * bio 的职责（loader 没有）           loader 的职责
+ * BiO 的职责（loader 没有）           loader 的职责
  * ├── sdkRange 契约版本兼容           ├── 装载与卸载
  * ├── trustLevel 信任级别             ├── 热更新（entry.update → refresh）
  * ├── requires / recommends 条目依赖   ├── isolate / intercept
@@ -24,7 +24,7 @@ import { orderManifests, validateManifest } from './manifest.ts'
  * ```
  *
  * 为什么必须接 loader：设置页（ADR-0013）改完配置需要**不重启就生效**。
- * bio 自己的 `loadPlugins` 是一次性的，没有热更新。
+ * BiO 自己的 `loadPlugins` 是一次性的，没有热更新。
  */
 
 /** 装配结果里的一条。 */
@@ -162,7 +162,7 @@ export function createProfileRuntime(
       const failed: { id: string; reason: string }[] = []
       const degraded: { id: string; missing: readonly string[] }[] = []
 
-      // 1) 校验：bio 的职责，loader 不做
+      // 1) 校验：BiO 的职责，loader 不做
       const valid: PluginManifest[] = []
       for (const manifest of composition.manifests) {
         const result = validateManifest(manifest)
@@ -173,7 +173,7 @@ export function createProfileRuntime(
         valid.push(result.manifest)
       }
 
-      // 2) 硬依赖排序与检查：bio 的职责，loader 不做
+      // 2) 硬依赖排序与检查：BiO 的职责，loader 不做
       const ordering = orderManifests(valid)
       if (ordering.error !== undefined) {
         return {

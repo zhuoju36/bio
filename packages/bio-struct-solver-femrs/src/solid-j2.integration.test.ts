@@ -5,7 +5,7 @@
  * 三个层次：
  *  1. **内核基准（位移控制）**：与 `femrs/scripts/smoke-solid-p52b.mjs` 同一组
  *     断言——理想塑性单轴压缩 `σzz = −fy`、`σ_vm = fy`、`εp = ε − fy/E`；
- *     bio 的公开入口对实体强制位移是 fail-closed，所以这一条直接用内核
+ *     BiO 的公开入口对实体强制位移是 fail-closed，所以这一条直接用内核
  *     `prescribeNode` 复现基准（仍是真的 wasm，不是替身）。
  *  2. **适配层路径（力控制）**：J2 单元的弹性段与线性 `hex8` 位移一致（< 1e-9）；
  *     等向硬化 `σ = fy + H·εp` 在结果应力里可读；应力字段 `equivalentPlasticStrain`

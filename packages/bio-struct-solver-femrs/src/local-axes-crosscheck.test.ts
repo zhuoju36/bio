@@ -18,7 +18,7 @@ import { toLegacyResult } from './test-support.ts'
  *
  * ## 为什么需要交叉对拍
  *
- * bio 的 `frameAxes`（`bio-struct-analysis/src/geometry.ts`）与内核
+ * BiO 的 `frameAxes`（`bio-struct-analysis/src/geometry.ts`）与内核
  * `frame3d.rs` 的 `transform` 是**两套实现、同一条规则**。它们过去只在两个极端
  * 方向（水平、竖直）被间接覆盖，斜杆、近竖直与阈值两侧没有任何对拍——
  * ADR §5.1b 记录过"两层阈值不同"（派生用方向余弦 1e-9、内核用绝对长度 1e-12）
@@ -37,7 +37,7 @@ import { toLegacyResult } from './test-support.ts'
  *
  * 三个工况分别取 g = X / Y / Z，就能逐分量恢复 e1/e2/e3。
  *
- * 为什么不用"位移 vs 按 bio 轴算的解析解"：那会把测试绑在 Timoshenko 刚度
+ * 为什么不用"位移 vs 按 BiO 轴算的解析解"：那会把测试绑在 Timoshenko 刚度
  * 公式（剪切面积投影、κ、ν 缺省）上，一个轴系错误可能被另一个刚度错误抵消，
  * 判定性不如直接读端力；而端力恰好就是内核自己用 R 变换出来的量。
  * 这也正是 ADR 要求的"从端力/位移的响应反推内核的局部轴"。
@@ -242,7 +242,7 @@ test('frameAxes 与内核局部轴逐方向交叉对拍（含近竖直阈值两�
   assert.ok(Math.abs(above.e2[1] - 1) <= 1e-9, `上侧内核 e2 应 ≈ +Y，实际 ${above.e2[1]}`)
   // 下侧走竖直分支：e2 退化为全局 X。
   assert.ok(Math.abs(below.e2[0] - 1) <= 1e-9, `下侧内核 e2 应 ≈ +X，实际 ${below.e2[0]}`)
-  // 两层在阈值两侧的判定必须一致：bio 的 e2 也必须分别是 (0,1,0) 与 (1,0,0)。
+  // 两层在阈值两侧的判定必须一致：BiO 的 e2 也必须分别是 (0,1,0) 与 (1,0,0)。
   // 这条对拍是"同一侧"的显式断言；若哪一层阈值不同，上/下侧会有一组错位。
   const bioAbove = frameAxes([0, 0, 0], [1e-9, 0, 10])
   const bioBelow = frameAxes([0, 0, 0], [1e-13, 0, 10])

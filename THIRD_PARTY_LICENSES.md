@@ -221,8 +221,8 @@ relink 机制。
 | 随附 MPL-2.0 全文 | 逐字全文随包 | `packages/bio-sdf/vendor/libfive/LICENSE-libfive` |
 | 标明对 libfive 的修改 | 5 个补丁原文件 + 说明与 SHA-256 | `packages/bio-sdf/vendor/libfive/patches/`、`SOURCE_OFFER.md` §3 |
 | 提供 Source Code Form 获取方式 | commit URL + 补丁 + 完整重建脚本 | `packages/bio-sdf/vendor/libfive/SOURCE_OFFER.md` |
-| 不追加限制 | libfive/Eigen 保持 MPL-2.0；bio 的 TS/wrapper 按 MIT OR Apache-2.0 | `packages/bio-sdf/README.md`、`NOTICE` |
-| 更大作品可整体分发 | wasm 与 bio 代码作为 larger work；MPL 文件仍可替换/重建 | `SOURCE_OFFER.md` §7 |
+| 不追加限制 | libfive/Eigen 保持 MPL-2.0；BiO 的 TS/wrapper 按 MIT OR Apache-2.0 | `packages/bio-sdf/README.md`、`NOTICE` |
+| 更大作品可整体分发 | wasm 与 BiO 代码作为 larger work；MPL 文件仍可替换/重建 | `SOURCE_OFFER.md` §7 |
 
 要点：
 

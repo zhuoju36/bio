@@ -8,7 +8,7 @@
 
 ## 背景
 
-借鉴 DeepSeek Harness 的 profile 设计，让不同专业在使用 bio 时
+借鉴 DeepSeek Harness 的 profile 设计，让不同专业在使用 BiO 时
 **选择不同的 profile 加载**。
 
 调研 DSH（`packages/boot/app-boot/src/profile.ts`）：
@@ -37,15 +37,15 @@ L3 能力服务 / L4 智能体 / L5 UI
 **profile 不违反 ADR-0001**：它只决定装配哪些插件，
 既不持有领域模型，也不建立跨专业依赖。它是**部署描述**，不是模型。
 
-### 二、DSH 的 profile 是部署概念，bio 的是**身份概念**
+### 二、DSH 的 profile 是部署概念，BiO 的是**身份概念**
 
-| | DSH | bio |
+| | DSH | BiO |
 |---|---|---|
 | 语义 | 这台机器装了哪些插件 | **我打开的是哪个专业的工作环境** |
 | 使用者 | 一个开发者 / 一次安装 | 一个设计院 / 一个专业组 / 一个项目 |
 | 切换成本 | 换一次启动 | 换一次工作环境 |
 
-这层语义差让 profile 在 bio 上更贴题，而且顺带解决两个悬置问题：
+这层语义差让 profile 在 BiO 上更贴题，而且顺带解决两个悬置问题：
 
 | 问题（ADR-0011 遗留） | profile 的答案 |
 |---|---|
@@ -54,7 +54,7 @@ L3 能力服务 / L4 智能体 / L5 UI
 
 ### 三、profile 建在现有 `PluginManifest` 之上，不另造条目模型
 
-bio 的清单已经具备 profile 需要的全部字段：
+BiO 的清单已经具备 profile 需要的全部字段：
 `id`、`entry`、`config`、`disabled`、`requires`、`recommends`、`provides`、`trustLevel`、`sdkRange`。
 
 因此 profile 只是**有序的清单层**：
@@ -119,7 +119,7 @@ coord profile  = 基线 + 各专业模型（只读，用于核对）
 ### 六、模块解析必须两锚点
 
 DSH 的 bundle 解析是**两锚点**：先装 installation，再装 profile 目录。
-bio 现在只有一个锚点（`HostOptions.pluginRoot`）。
+BiO 现在只有一个锚点（`HostOptions.pluginRoot`）。
 
 profile 一旦可以放在仓库外（一个设计院自己的目录），就必须支持两锚点：
 
@@ -132,11 +132,11 @@ profile 一旦可以放在仓库外（一个设计院自己的目录），就必
 
 ### 七、profile 是实例数据，不是仓库内容
 
-- **bundle 定义**随仓库发布（bio 官方提供的专业组合）
+- **bundle 定义**随仓库发布（BiO 官方提供的专业组合）
 - **profile 本身**放用户数据目录：`~/.bio/profiles/<name>/`
 
 一个设计院可以加自己的 profile（引用官方 bundle + 自己的插件包），
-**不必 fork bio**。这与 DSH 把 profile 放在 `$DSH_HOME/profiles/` 同理。
+**不必 fork BiO**。这与 DSH 把 profile 放在 `$DSH_HOME/profiles/` 同理。
 
 ---
 
@@ -144,7 +144,7 @@ profile 一旦可以放在仓库外（一个设计院自己的目录），就必
 
 | 方案 | 否决理由 |
 |---|---|
-| 照搬 DSH 的 `cordis.patch.yml` + `PatchOptions` | 那是 Cordis loader 的 entry patch 模型；bio 有自己的清单层，两套条目模型会打架 |
+| 照搬 DSH 的 `cordis.patch.yml` + `PatchOptions` | 那是 Cordis loader 的 entry patch 模型；BiO 有自己的清单层，两套条目模型会打架 |
 | profile 用一个大的 manifest 数组，不做分层 | 失去"覆盖来自哪一层"的可查性；院级定制无法表达 |
 | 跨专业核对要求同时加载两专业 | 破坏专业独立，且把核对绑死在运行期 |
 | profile 放在仓库里 | 院级定制必须 fork 仓库 |

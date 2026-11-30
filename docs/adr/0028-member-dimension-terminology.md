@@ -576,7 +576,7 @@ node --test packages/bio-plugin-struct-workbench/client/test/*.test.js
 ```bash
 # femrs 侧（独立仓）
 cargo test -p fem-core plate membrane
-# bio 侧
+# BiO 侧
 ./node_modules/.bin/tsc -b
 node --test packages/bio-struct-model/src/*.test.ts
 node --test packages/bio-struct-solver-femrs/src/*.test.ts

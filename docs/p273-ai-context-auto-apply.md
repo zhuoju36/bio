@@ -27,7 +27,7 @@
 
 DSH 每一步都用 **system prompt（有序段）+ 会话历史 + 工具结果** 组装请求
 （`packages/core/system-prompt` 的 section/order 装配、`packages/core/session` 的
-事件回放）。bio 侧保持同一结构：
+事件回放）。BiO 侧保持同一结构：
 
 ```
 system（静态规则 + 领域段 + 角色段 + 【历史压缩】 + 【动态上下文】）
@@ -46,7 +46,7 @@ system（静态规则 + 领域段 + 角色段 + 【历史压缩】 + 【动态�
 
 DSH 的 `compaction-basic` 以 token 压力触发，用一次额外的模型调用把旧历史
 **摘要**成一段（`thresholdRatio` / `retainRatio`，默认真实栈保留最近 16%）；
-bio 侧用确定性的字符预算：
+BiO 侧用确定性的字符预算：
 
 - 预算：`HISTORY_BUDGET = { maxChars: 24000, minRecentTurns: 2 }`
   （约 6k token 的粗估；按 4 字符/token）；
@@ -61,7 +61,7 @@ bio 侧用确定性的字符预算：
 
 与 DSH `compaction-tool-result-pruner` 同预算：`thresholdChars: 8192`、
 `headChars: 4096`、`tailChars: 1024`，按 **Unicode code point** 切，不切半个
-代理对。差异在于 bio 的工具消息是 JSON 契约，直接从中间切会得到语法坏掉的
+代理对。差异在于 BiO 的工具消息是 JSON 契约，直接从中间切会得到语法坏掉的
 载荷；因此超预算时返回**仍合法的 JSON**：
 
 ```json
@@ -73,7 +73,7 @@ bio 侧用确定性的字符预算：
 ### 2.4 动态上下文刷新
 
 DSH 的 `packages/context/*` 把时间/指令/会话引用等上下文作为**每一步可见**的
-durable 内容；bio 侧在 `agent.js` 的 `buildSystemPrompt({step, droppedTurns,
+durable 内容；BiO 侧在 `agent.js` 的 `buildSystemPrompt({step, droppedTurns,
 historyChars, summary})` 里**每步重建 system**：领域提示、profile 能力、当前
 文档摘要、选择、锁、可用工具表都重新读取。轮末 diff 与动态上下文使用同一份
 `client/document.js` 快照事实，摘要与事实不会两套。
@@ -197,18 +197,18 @@ node docs/ui-mockups/real/p265-acceptance.mjs
 ## 9. 与 DSH 的差异 / 限制（如实）
 
 1. **没有 token meter。** DSH 按真实 token 压力触发 compaction，还能按
-   provider/model 配不同阈值；bio 用字符预算（24000 字符 ≈ 6k token）做确定性
+   provider/model 配不同阈值；BiO 用字符预算（24000 字符 ≈ 6k token）做确定性
    近似，不读模型上下文窗口。
-2. **没有 LLM 摘要。** DSH 用一次额外模型调用把旧历史压缩成摘要；bio 用
+2. **没有 LLM 摘要。** DSH 用一次额外模型调用把旧历史压缩成摘要；BiO 用
    “被省略轮次的用户主题”确定性摘要，不烧额度、可复现，但信息量更低。
 3. **没有 `/compact`、图片 offload、上下文溢出重试。** 这些是 DSH 的独立能力；
-   bio 本轮只做“每次请求前裁剪 + 截断”。
+   BiO 本轮只做“每次请求前裁剪 + 截断”。
 4. **动态上下文放在 system 里，而不是 durable user-role context 事件。**
-   DSH 的 context 插件把上下文写进会话历史（可重放、可压缩）；bio 每步重建
+   DSH 的 context 插件把上下文写进会话历史（可重放、可压缩）；BiO 每步重建
    system，因此它不会出现在会话快照/回放里。行为上每步可见，但不可审计
    “某一轮看到的上下文原文”。
 5. **会话存储更简单。** DSH 是类型化 session 事件日志（v3 格式、检查点、
-   压缩 shadow 价格）；bio 的 demo 服务是 JSON 快照 + append-only 事件、
+   压缩 shadow 价格）；BiO 的 demo 服务是 JSON 快照 + append-only 事件、
    2 MB 裁剪。profile 隔离靠“id 带 profile + 存储键 + 路由对账”，不是完整
    多租户会话管理。
 6. **工具结果截断是 JSON 包装而非原始文本切片。** 好处是模型拿到的仍是合法
