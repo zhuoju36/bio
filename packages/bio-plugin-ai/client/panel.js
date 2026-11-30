@@ -2378,7 +2378,8 @@ export function createAssistantPanel(options = {}) {
       key: 'ai',
       title: 'AI',
       icon: '✦',
-      order: 20,
+      // 所有 profile 的底部 dock 第一个标签都应是 AI 助手（命令标签 order 10）。
+      order: 5,
       focusOnTyping: false,
       mount(container, dockContext) {
         return panelDescriptor.mount(container, dockContext)
