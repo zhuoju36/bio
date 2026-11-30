@@ -333,6 +333,25 @@ export const KERNEL_FEATURES = [
   'surfaceMatch',
   /** 曲面网格（NetworkSrf，U×V 曲线网络建面）。只有原生后端规划。 */
   'surfaceNetwork',
+  /**
+   * B-rep 边圆角（FilletEdge：在多重曲面的边上滚出定半径过渡面）。
+   *
+   * 与 `surfaceFillet` 的区别：那个是两张曲面之间的 FilletSrf，这里是**实体/
+   * 壳的边**。wasm 后端没有这一步（`BRepFilletAPI_MakeFillet` 未接线），
+   * native K3 也还没绑定 B-rep 编辑，因此两边都为 false；P266 只登记能力表并
+   * 明确禁用命令，不拿曲面圆角近似。
+   */
+  'brepFillet',
+  /** B-rep 边混接（BlendEdge：变半径/G2 过渡的边圆角）。同上，native-only。 */
+  'brepBlend',
+  /**
+   * 面级反修剪（Untrim：把一张面恢复成它所属曲面的**未修剪**边界）。
+   *
+   * 需要"从 B-Rep 面取底层曲面 + 重建未修剪边界"的 B-rep 编辑能力；wasm 没有
+   * 该步骤，native K3 的 `untrim` 是控制网语义（`rebuildFace`），不是 B-Rep
+   * 面的反修剪。P266 明确禁用命令并逐条说明阻塞点。
+   */
+  'brepUntrim',
 ] as const
 export type KernelFeature = (typeof KERNEL_FEATURES)[number]
 
@@ -352,6 +371,10 @@ export const NATIVE_ONLY_FEATURES = [
   'surfaceFillet',
   'surfaceMatch',
   'surfaceNetwork',
+  // P266 面级 B-rep 编辑三项：wasm 没有对应 OCCT 调用，native 也还没绑定。
+  'brepFillet',
+  'brepBlend',
+  'brepUntrim',
 ] as const satisfies readonly KernelFeature[]
 export type NativeOnlyFeature = (typeof NATIVE_ONLY_FEATURES)[number]
 
@@ -376,6 +399,9 @@ export interface KernelCapabilities {
   readonly surfaceFillet: boolean
   readonly surfaceMatch: boolean
   readonly surfaceNetwork: boolean
+  readonly brepFillet: boolean
+  readonly brepBlend: boolean
+  readonly brepUntrim: boolean
   /**
    * native-only 能力清单（与 {@link NATIVE_ONLY_FEATURES} 同一份分类）。
    *
@@ -1162,6 +1188,18 @@ export interface GeoTrimCurveCutter {
  */
 export type GeoBrepChainStep =
   | { readonly type: 'surface'; readonly spec: GeoSurfaceSpec }
+  /**
+   * 以**已持久化的多重曲面 B-rep 字节**作为链的底（P266）。
+   *
+   * 为什么需要它：`offset-surface` / `shell-surface` 的语义是"来源曲面 + 一个
+   * 弹 1 压 1 的步骤"，而多重曲面的几何真值是 `brepBase64` 而不是可重放的
+   * 曲面链。加一种底步骤，S4 的偏移/壳就能直接作用于多面 B-Rep，不需要为
+   * "多重曲面偏移"再复制一套文档对象与显示链。
+   *
+   * `bytesBase64` 是 `captureGeoBrep` 写出的 OCCT BREP 文本字节的 base64；
+   * 解析/大小限制与 `POST /api/solid/brep/restore` 同一口径。
+   */
+  | { readonly type: 'brep'; readonly bytesBase64: string }
   | {
       readonly type: 'trim'
       readonly keep: GeoTrimCurveKeep
@@ -1358,6 +1396,25 @@ export interface GeoBrepKernel {
    * `solid-operation-failed`（422），都不返回空形状。
    */
   captureGeoBrepFace(brepId: string, faceId: number): Promise<GeoBrepSnapshot>
+  /**
+   * 把 `brepId` 的**一组面**缝成一个独立快照（P266 面级 Split）。
+   *
+   * 与 {@link captureGeoBrepFace} 的区别是**多张面**：`faceIds` 是
+   * `captureGeoBrep` 拓扑里 `faceAreas` 的 0 基索引集合。实现必须把选中的面
+   * 按 `BRepBuilderAPI_Sewing` 缝回壳（共边的面重新合并成一条边），而不是把
+   * 每张面单独打包成复合体——否则分割结果里每张面都是孤岛，边相邻面与
+   * 后续的面级编辑都会失真。
+   *
+   * 约束（`solid-invalid-parameter`，400，不进 OCCT）：`faceIds` 非空、互不
+   * 重复、每项是非负整数；越界索引报参数错误而**不静默丢弃**（丢弃会让"分割"
+   * 少一块）。实现按升序重排后缝合，结果与调用方顺序无关。
+   *
+   * 源结果不被修改；越界/内部失败不返回空形状。
+   */
+  captureGeoBrepFaces(
+    brepId: string,
+    faceIds: readonly number[],
+  ): Promise<GeoBrepSnapshot>
   /**
    * 用快照字节还原一个**新的** `brep-N`（P259）。
    *

@@ -1178,9 +1178,17 @@ export function resolveSurfaceGeometry(
   return resolved.ok ? resolved.spec : undefined
 }
 
-/** 来源链的一步：内核可执行的基础曲面 / 曲线修剪 / 曲面缝合。 */
+/** 来源链的一步：内核可执行的基础曲面 / B-Rep 底 / 曲线修剪 / 曲面缝合。 */
 export type GeoSurfaceChainStep =
   | { type: 'surface'; spec: ResolvedGeoSurfaceSpec }
+  /**
+   * 以已持久化的多重曲面 B-Rep 字节作链底（P266）。
+   *
+   * 多重曲面没有可重放的曲面链，几何真值就是 `brepBase64`；把它当成一种底
+   * 步骤后，S4 的 `offset-surface` / `shell-surface`（以及显示链）可以直接
+   * 作用在多面 B-Rep 上，不需要另立一套"多重曲面偏移"文档对象。
+   */
+  | { type: 'brep'; bytesBase64: string }
   | {
       type: 'trim'
       keep: GeoTrimKeep
@@ -1255,11 +1263,13 @@ function resolveSurfaceChainAt(
   const sourceIds = surfaceSourceIds(object)
 
   if (object.kind === 'polysurface') {
+    // P266：多重曲面的链底就是它自己的 B-Rep 快照。这样 S4 的偏移/壳与显示链
+    // 能直接作用在多面 B-Rep 上（`brep` 步骤），而不必为"多重曲面偏移"再立
+    // 一个文档对象；`sources` 仍然只是历史，不参与几何重算。
     return {
-      ok: false,
-      reason:
-        `对象 ${id} 是已持久化的多重曲面：几何来自 brepBase64 快照，` +
-        '不需要（也不能）用来源曲面重建；请用 /api/solid/brep/restore 还原 B-Rep',
+      ok: true,
+      steps: [{ type: 'brep', bytesBase64: object.brepBase64 }],
+      sourceIds,
     }
   }
 

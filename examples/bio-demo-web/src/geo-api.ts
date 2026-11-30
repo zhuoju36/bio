@@ -39,6 +39,7 @@ import type {
   GeoObjectDef,
   GeoObjectId,
   GeoObjectKind,
+  GeoPolySurfaceEditStep,
   GeoPolySurfaceTopology,
   GeoStyle,
   GeoSurfaceOptions,
@@ -138,6 +139,16 @@ export interface GeoService {
    * （一条 undo）；任一条非法时整批回滚（零写入）。
    */
   updateBatch(body: unknown): GeoApiResponse
+  /**
+   * `POST /api/geo/polysurfaces/recapture`：`{id, brepBase64, topology, mesh, area,
+   * bounds, valid}`。
+   *
+   * 面级编辑后的**重建**入口（P266）：用内核重新捕获的完整快照替换多重曲面的
+   * 几何字段，一条 undo。为什么不复用 `update`：几何字段在 `update` 里刻意 400
+   * （改几何只能重新 capture），重建是那条 capture 路径的文档侧终点，必须自带
+   * 完整快照而不是增量补丁。
+   */
+  recapturePolySurface(body: unknown): GeoApiResponse
   /**
    * `GET /api/geo/surface-spec?objectId=sf-1`：把文档曲面的点引用解析成与内核
    * `GeoSurfaceSpec` 结构相同的纯对象，供 UI 调 `/api/geo/surface`。
@@ -449,6 +460,8 @@ const CREATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
     'area',
     'bounds',
     'valid',
+    // P266：面级编辑溯源（Split/Extract/Explode 写入；只记录，不是引用）。
+    'editHistory',
     'style',
   ],
   // 网格服务端从 base64 推算计数；triangleCount/vertexCount 允许传但**不信任**。
@@ -710,6 +723,7 @@ type CreateSpec =
       readonly area: number
       readonly bounds: { readonly min: Vec3; readonly max: Vec3 }
       readonly valid: boolean
+      readonly editHistory?: readonly GeoPolySurfaceEditStep[]
       readonly style?: GeoStyle
     }
   | {
@@ -1270,6 +1284,63 @@ function parseFaceColors(
  * 422（那里能给出对象 id 与字段路径）。这里提前拒绝"解不开的 JSON 形状"，
  * 避免把 `topology: "..."` 这种输入带进 store。
  */
+/**
+ * 面级编辑溯源解析（P266）：只做**形状**校验。
+ *
+ * 语义校验（已知 op、非重复面号、步数上限）归文档校验器（`geo-polysurface-invalid`
+ * → 422）：两处各写一份必然漂移，而"哪个面号越界""op 拼错"这类问题需要与
+ * 打开旧文档时同一条错误路径。这里只保证结构不会让后续代码抛异常。
+ */
+function parsePolySurfaceEditHistory(
+  value: unknown,
+): ParseResult<readonly GeoPolySurfaceEditStep[] | undefined> {
+  if (value === undefined) return okay(undefined)
+  if (!Array.isArray(value)) {
+    return fail('editHistory 必须是编辑步骤数组（缺省 = 没有溯源）', 'editHistory')
+  }
+  const steps: GeoPolySurfaceEditStep[] = []
+  for (let index = 0; index < value.length; index += 1) {
+    const entry = value[index]
+    const label = `editHistory[${index}]`
+    if (!isRecord(entry)) {
+      return fail(`${label} 必须是 {op, sourceId, faces?} 对象`, label)
+    }
+    const op = entry['op']
+    if (typeof op !== 'string' || op === '') {
+      return fail(`${label}.op 必须是非空字符串`, `${label}.op`)
+    }
+    const sourceId = entry['sourceId']
+    if (typeof sourceId !== 'string' || sourceId === '') {
+      return fail(`${label}.sourceId 必须是非空对象 id`, `${label}.sourceId`)
+    }
+    const facesValue = entry['faces']
+    let faces: number[] | undefined
+    if (facesValue !== undefined) {
+      if (!Array.isArray(facesValue)) {
+        return fail(`${label}.faces 必须是面号数组`, `${label}.faces`)
+      }
+      faces = []
+      for (let faceIndex = 0; faceIndex < facesValue.length; faceIndex += 1) {
+        const face = facesValue[faceIndex]
+        if (typeof face !== 'number' || !Number.isInteger(face) || face < 0) {
+          return fail(
+            `${label}.faces[${faceIndex}] 必须是非负整数面号`,
+            `${label}.faces[${faceIndex}]`,
+          )
+        }
+        faces.push(face)
+      }
+    }
+    steps.push(
+      faces === undefined
+        // 断言安全的理由：上面已逐个确认 op/sourceId 是字符串，faces 是数字数组。
+        ? ({ op: op as GeoPolySurfaceEditStep['op'], sourceId } as GeoPolySurfaceEditStep)
+        : ({ op: op as GeoPolySurfaceEditStep['op'], sourceId, faces } as GeoPolySurfaceEditStep),
+    )
+  }
+  return okay(steps)
+}
+
 function parsePolySurfaceTopology(
   value: unknown,
   field: string,
@@ -1756,6 +1827,8 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
       if (body['valid'] !== undefined && typeof body['valid'] !== 'boolean') {
         return fail('valid 必须是布尔值（缺省按 false 处理）', 'valid')
       }
+      const editHistory = parsePolySurfaceEditHistory(body['editHistory'])
+      if (!editHistory.ok) return editHistory
       const base = {
         kind,
         sources,
@@ -1766,7 +1839,12 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
         bounds: { min: min.value, max: max.value },
         valid: body['valid'] === true,
       } as const
-      return okay(style === undefined ? base : { ...base, style })
+      if (style === undefined && editHistory.value === undefined) return okay(base)
+      return okay({
+        ...base,
+        ...(editHistory.value === undefined ? {} : { editHistory: editHistory.value }),
+        ...(style === undefined ? {} : { style }),
+      })
     }
     case 'linear-dimension': {
       const start = parseId(body['start'], 'start')
@@ -2824,6 +2902,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
           area: spec.area,
           bounds: spec.bounds,
           valid: spec.valid,
+          ...(spec.editHistory === undefined ? {} : { editHistory: spec.editHistory }),
           ...(spec.style === undefined ? {} : { style: spec.style }),
         })
       case 'linear-dimension':
@@ -3175,6 +3254,88 @@ export function createGeoService(options: GeoApiOptions): GeoService {
         [{ id: parsed.object.id, patch: parsed.patch }],
         UPDATE_LABELS[parsed.object.kind],
       )
+    } catch (error) {
+      return storeErrorResponse(error)
+    }
+    return { status: 200, body: { ok: true, ...snapshot() } }
+  }
+
+  /**
+   * 多重曲面重建（P266）：把内核重新捕获的快照整体写回同一个对象。
+   *
+   * 顺序与 `update` 一致：先做形状 400（缺字段/坏 base64/坏拓扑），再由 store
+   * 写闸门做文档全量校验（422），失败**零写入**（几何/撤销栈都不变）。
+   * 与 `update` 的差别只有一个：这里允许写几何字段，且必须给全。
+   */
+  function recapturePolySurface(body: unknown): GeoApiResponse {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const blocked = blockEditActive()
+    if (blocked !== undefined) return blocked
+    const unknownKey = firstUnknownKey(body, [
+      'id',
+      'brepBase64',
+      'topology',
+      'mesh',
+      'area',
+      'bounds',
+      'valid',
+    ])
+    if (unknownKey !== undefined) {
+      return badRequest(
+        `重建多重曲面不接受字段 ${unknownKey}；只接受 id/brepBase64/topology/mesh/area/bounds/valid`,
+        unknownKey,
+      )
+    }
+    const parsedId = parseId(body['id'], 'id')
+    if (!parsedId.ok) return badRequest(parsedId.message, parsedId.field)
+    const object = findGeoObject(store.document, parsedId.value)
+    if (object === undefined) {
+      return storeErrorResponse(
+        new GeoStoreError('geo-not-found', `未找到几何对象 ${parsedId.value}`),
+      )
+    }
+    if (object.kind !== 'polysurface') {
+      return badRequest(
+        `对象 ${object.id} 是 ${object.kind}，不是多重曲面；重建只接受 polysurface`,
+        'id',
+      )
+    }
+    const brepBase64 = body['brepBase64']
+    if (typeof brepBase64 !== 'string' || brepBase64 === '') {
+      return badRequest('brepBase64 必须是非空字符串（OCCT BREP 字节的 base64）', 'brepBase64')
+    }
+    const topology = parsePolySurfaceTopology(body['topology'], 'topology')
+    if (!topology.ok) return badRequest(topology.message, topology.field)
+    const meshRecord = body['mesh']
+    if (!isRecord(meshRecord)) {
+      return badRequest('mesh 必须是包含 positionsBase64/indicesBase64 的对象', 'mesh')
+    }
+    const mesh = parseMeshGeometry(meshRecord)
+    if (!mesh.ok) return badRequest(mesh.message, mesh.field)
+    const area = body['area']
+    if (typeof area !== 'number' || !Number.isFinite(area) || area < 0) {
+      return badRequest('area 必须是大于等于 0 的有限数（m²）', 'area')
+    }
+    const boundsValue = body['bounds']
+    if (!isRecord(boundsValue)) {
+      return badRequest('bounds 必须是 {min, max} 包围盒对象', 'bounds')
+    }
+    const min = parseVec3(boundsValue['min'], 'bounds.min')
+    if (!min.ok) return badRequest(min.message, min.field)
+    const max = parseVec3(boundsValue['max'], 'bounds.max')
+    if (!max.ok) return badRequest(max.message, max.field)
+    if (body['valid'] !== undefined && typeof body['valid'] !== 'boolean') {
+      return badRequest('valid 必须是布尔值（缺省按 false 处理）', 'valid')
+    }
+    try {
+      store.recapturePolySurface(parsedId.value, {
+        brepBase64,
+        topology: topology.value,
+        mesh: mesh.value,
+        area,
+        bounds: { min: min.value, max: max.value },
+        valid: body['valid'] === true,
+      })
     } catch (error) {
       return storeErrorResponse(error)
     }
@@ -4247,6 +4408,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     createBatch,
     update,
     updateBatch,
+    recapturePolySurface,
     surfaceSpec,
     curveSpec,
     remove,

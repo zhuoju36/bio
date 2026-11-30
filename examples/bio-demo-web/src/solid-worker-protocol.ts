@@ -86,6 +86,8 @@ export const SOLID_WORKER_OPS = [
   'brep-capture',
   // 单张面捕获（P261 ExtractSrf）：按面序取一张面做独立快照。
   'brep-capture-face',
+  // 一组面捕获（P266 面级 Split）：选中面缝成壳后做同一份快照。
+  'brep-capture-faces',
   'surface-capture',
   'brep-restore',
 ] as const

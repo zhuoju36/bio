@@ -915,6 +915,17 @@ export function cloneGeoObject(object: GeoObjectDef): GeoObjectDef {
         ...(object.faceColors === undefined
           ? {}
           : { faceColors: { ...object.faceColors } }),
+        // P266 面级编辑溯源：每步的 faces 是数组，必须深拷贝（否则撤销栈/
+        // 块定义复制会共享同一份可变数组）。
+        ...(object.editHistory === undefined
+          ? {}
+          : {
+              editHistory: object.editHistory.map((step) => ({
+                op: step.op,
+                sourceId: step.sourceId,
+                ...(step.faces === undefined ? {} : { faces: [...step.faces] }),
+              })),
+            }),
       }
       return style === undefined ? base : { ...base, style }
     }

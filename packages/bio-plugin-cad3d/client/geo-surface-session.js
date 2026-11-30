@@ -142,6 +142,12 @@ export function surfaceChainSteps(payload) {
       steps.push({ type: 'surface', spec: step.spec })
       continue
     }
+    if (step.type === 'brep') {
+      // P266：多重曲面的链底（持久化 B-Rep 字节）；S4 偏移/壳直接作用在它上面。
+      if (typeof step.bytesBase64 !== 'string' || step.bytesBase64 === '') return null
+      steps.push({ type: 'brep', bytesBase64: step.bytesBase64 })
+      continue
+    }
     if (step.type === 'trim') {
       if (!Array.isArray(step.cutters)) return null
       const cutters = []
