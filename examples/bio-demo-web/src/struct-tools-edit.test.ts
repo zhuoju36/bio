@@ -29,7 +29,7 @@ import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
 import { StructWorkbench } from '@zhuoju36/bio-plugin-struct-workbench'
 
 import { DocumentSession } from './current-document.ts'
-import { structEditTools } from './struct-tools-edit.ts'
+import { LOAD_PARAM, structEditTools } from './struct-tools-edit.ts'
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
 
@@ -698,6 +698,39 @@ test('add_load：追加到指定样式，1 步历史；remove_load 按 pattern+i
     direction: 'local-z',
     q: -30000,
   })
+})
+
+test('add_load：load schema 的 direction enum 含 gravity，说明 q>0 向下', () => {
+  const direction = LOAD_PARAM.properties.direction
+  assert.ok(direction !== undefined)
+  assert.ok(direction.enum.includes('gravity'), 'gravity 必须进 AI 参数 enum')
+  const enumValues = direction.enum as readonly string[]
+  for (const value of ['local-x', 'local-y', 'local-z', 'global-X', 'global-Y', 'global-Z']) {
+    assert.ok(enumValues.includes(value), `${value} 不能被丢掉`)
+  }
+  assert.match(LOAD_PARAM.description, /q > 0 向下/)
+  assert.match(LOAD_PARAM.description, /不是别名/)
+})
+
+test('add_load：gravity 线荷载 / 结点重力写入文档，方向与 q 原样保留', async () => {
+  const harness = createHarness()
+  const line = await call(harness, 'struct.add_load', {
+    patternId: 10,
+    load: { kind: 'line', member: 1, direction: 'gravity', q: 10_000 },
+  })
+  assert.equal(line.ok, true, line.ok ? '' : line.error)
+  if (line.ok) assert.equal(line.value['kind'], 'line')
+
+  const nodal = await call(harness, 'struct.add_load', {
+    patternId: 10,
+    load: { kind: 'nodal', member: 2, end: 'i', direction: 'gravity', q: 5000 },
+  })
+  assert.equal(nodal.ok, true, nodal.ok ? '' : nodal.error)
+
+  const loads = harness.workbench.document().patterns[0]?.loads ?? []
+  assert.deepEqual(loads.at(-2), { kind: 'line', member: 1, direction: 'gravity', q: 10_000 })
+  assert.deepEqual(loads.at(-1), { kind: 'nodal', member: 2, end: 'i', direction: 'gravity', q: 5000 })
+  assert.equal(undoSteps(harness), 2, '两次 add 各一步历史')
 })
 
 test('add_load：目标构件不存在 → 领域失败、不写、不记步', async () => {

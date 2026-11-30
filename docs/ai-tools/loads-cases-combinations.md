@@ -14,7 +14,7 @@
 
 | kind | 关键字段 | 单位/说明 |
 |---|---|---|
-| `nodal` | `member` + `end` + 全局分量 | 力 N、力矩 N·m；至少一个分量非零 |
+| `nodal` | `member` + `end` + 全局分量；或 `direction: 'gravity'` + `q` | 力 N、力矩 N·m；分量形式至少一个非零；重力形式 q > 0 向下 |
 | `line` | `member` + `direction` + `q` / 可选 `q2` | N/m；`q` = i 端集度、`q2` = j 端集度；缺省 q2 = 均布 |
 | `surface` | `member` + `direction` + `q` | N/m²；面荷载集度 |
 | `face-pressure` | `member`（solid）+ `face` + `q` | N/m²；正 q 沿该面**外法向**（拉为正） |
@@ -22,15 +22,19 @@
 | `strain` | `member` + `eps0` | 无量纲初始应变；只支持线性 frame |
 | `displacement` | `member` + `end` + 分量 | m / rad；工况级强制位移 |
 
-- 向下荷载为负 Z；弯矩/剪力/轴力正负按单元局部系。
+- **重力方向 `gravity`**：力向量 = `q × (0,0,-1)`，`q > 0` 向下，与 `global-Z`
+  （正向 +Z，向下要写负 q）不是别名。点 / 线 / 面三类都支持；温度 / 应变 /
+  强制位移 / 面压力没有方向字段，不接受 `gravity`。
+- 除 `gravity` 外：全局 Z 向下的荷载为负 Z；弯矩/剪力/轴力正负按单元局部系。
 - 结点荷载锚在**构件端**（member + end），不锚裸坐标；同一结点多条声明会报冲突。同一结点施荷优先选 member id 最小的端点。
 
 ## 3. 方向与派生边界（写之前必须知道）
 
-- 线荷载只接通 `local-x` / `local-y` / `local-z`；`global-*` 会被派生显式拒绝。frame3d 适配层只支持 `local-y` / `local-z`，`local-x` 在 IR 校验被拒。
-- 面荷载六个方向都接通：`local-x`/`local-y` 是面内牵引，`local-z` 是法向压力，`global-X`/`global-Y` 按壳局部系完整投影，`global-Z` 只取法向分量。
-- 面荷载方向依赖**角点顺序**：同一块面反转角点顺序会让 `local-y`/`global-Y` 与法向压力反号；写之前确认角点右手序。
-- 只导荷虚面只支持 `global-Z` / `local-z`，面内牵引会被显式拒绝。
+- 线荷载只接通 `local-x` / `local-y` / `local-z` 与 `gravity`；`global-*` 会被派生显式拒绝（派生拿不到适配层的单元局部轴）。frame3d 适配层只支持 `local-y` / `local-z`，`local-x` 在 IR 校验被拒。
+- `gravity` 线荷载只适用于**水平构件**：竖杆 / 斜杆的轴向分量没有内核入口，派生显式失败 `line-load-gravity-axial-unsupported`（请改用 `gravity` 结点荷载，按 `q × 杆长` 分配给两端）。
+- 面荷载方向都接通：`local-x`/`local-y` 是面内牵引，`local-z` 是法向压力，`global-X`/`global-Y` 按壳局部系完整投影，`global-Z` 只取法向分量，`gravity` 取重力向量在法向的投影（水平板 q > 0 向下；竖墙投影为 0 → `surface-load-projection-degenerate`）。
+- 面荷载方向依赖**角点顺序**：同一块面反转角点顺序会让 `local-y`/`global-Y` 与法向压力反号；写之前确认角点右手序。`gravity` 在两种绕序下都产生物理向下压力（q3 的符号随 e3 反号，方向不变）。
+- 只导荷虚面支持 `global-Z` / `local-z` / `gravity`，面内牵引会被显式拒绝。
 - 未知/未支持的方向组合必须显式失败，不允许静默丢弃——少一组荷载的结果会“看起来正常”却偏小。
 
 ## 4. 温度荷载与 α 缺省链
@@ -57,7 +61,8 @@
   - 三角形：`q: 0, q2: q`（i 端为零）或 `q: q, q2: 0`（j 端为零）；
   - 梯形：`q ≠ q2`。
 - 派生把 `q` 写进 IR `components`、`q2` 写进 `ramp`，适配层调用内核
-  `setFrameLoad(id, axis, q1, q2)`；方向仍只支持 `local-y` / `local-z`。
+  `setFrameLoad(id, axis, q1, q2)`；方向支持 `local-y` / `local-z` / `gravity`
+  （`gravity` 逐单元投影到局部 qy/qz）。
 - 两端都是 0 会以 `line-load-empty` 显式失败（不造一条全零荷载）。
 - 合力 `L(q1+q2)/2`，别把 `q` 当成“整根构件的总力”。
 
