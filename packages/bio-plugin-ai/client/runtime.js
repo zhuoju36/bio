@@ -1272,6 +1272,35 @@ export function createSessionRuntime(options = {}) {
     emit({ type: 'plan_mode', enabled: state.planMode })
   }
 
+  /**
+   * 清空本地会话（P265 `/clear`）：消息历史、计划/任务状态与队列一起复位。
+   *
+   * 运行中拒绝：调用方先停止 turn，否则在途 agent 收尾时会把旧历史写回来。
+   * 计划模式开关是用户偏好，不随会话清空重置。
+   */
+  const clearConversation = () => {
+    if (state.status === 'running') return false
+    state.history = []
+    state.plan = null
+    state.planStatus = null
+    state.planReason = undefined
+    state.planReview = null
+    state.scheduler = null
+    state.taskStatus = {}
+    state.lastTurn = null
+    state.interrupted = false
+    state.writesApplied = 0
+    state.turnWrites = 0
+    state.planSteps = 0
+    state.pendingAgent = null
+    state.pendingTurnId = null
+    state.mode = 'chat'
+    queue.clear()
+    syncMessages([])
+    emit({ type: 'conversation_cleared' })
+    return true
+  }
+
   const whenSettled = async () => {
     if (activeRun !== null) {
       try {
@@ -1291,6 +1320,7 @@ export function createSessionRuntime(options = {}) {
     restore,
     dispose,
     dismissPlan,
+    clearConversation,
     setPlanMode,
     requestPlan,
     revisePlan,
