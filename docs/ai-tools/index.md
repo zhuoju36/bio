@@ -4,7 +4,7 @@
 > 手册只回答“何时用哪个工具、怎么组合、坑在哪、失败怎么修”；**参数与必填项以工具 schema 为准**，这里不复制参数表。
 > 工具变更必须同步手册并跑 `pnpm check:ai-tools`（`--check` 会校验工具名、主题覆盖与 index 漂移）。
 
-## 主题（13 篇）
+## 主题（14 篇）
 
 | 主题 | 一句话 | 覆盖工具 |
 | --- | --- | --- |
@@ -21,13 +21,14 @@
 | [三维 CAD 几何：文档对象、曲线、曲面、多重曲面、块与 3dm/DXF 交换](cad-geometry.md) | 先 `cad.get_state` 读当前文档，再按“点/曲线 → 曲面 → 多重曲面/块”推进；创建/编辑都记**一条 undo**，失败零写入；native-only 能力未握手时原文拒绝，不伪造。 | 69 |
 | [三维网格：编辑、布尔/切割/修剪/合并、边线与只读分析](cad-mesh.md) | 网格操作的目标是**文档网格 id**（`ms-*`，见 `cad.list_objects`），不是 B-rep 的 `bodyId`；每个写工具只改一次文档 = 一条 undo，失败零写入，内核原因原文返回。 | 25 |
 | [SDF 客户端树：建基元、组合、变换、分辨率、预览与转网格](cad-sdf.md) | SDF 树只在**当前页面会话**里：不进几何文档 schema、没有 undo、刷新即丢；只有 `cad.sdf_to_mesh` 会把结果写成文档网格（一条 undo）。转出的是 Dual Contouring 近似网格，不是 B-rep 实体。 | 15 |
+| [钢结构设计：首选项、设计组、构件覆盖项与查结果](steel-design.md) | 钢结构设计插件（`bio-plugin-steel-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「钢结构 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
 
-## 工具 → 主题（174 个）
+## 工具 → 主题（185 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
 | `struct.get_document` | read | 读当前结构文档的摘要：名称/版本/单位、构件数量按种类、分页构件清单（id/kind/name/section/material/points）、荷载样式、工况与组合清单 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[members-sections-materials](members-sections-materials.md)、[loads-cases-combinations](loads-cases-combinations.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md)、[analysis-results](analysis-results.md)、[groups-stages](groups-stages.md)、[import-export](import-export.md)、[errors-troubleshooting](errors-troubleshooting.md) |
-| `struct.run` | read | 对当前已打开的结构项目跑一遍分析（检查 → 派生 → 选求解器 → 求解 → 缓存），返回 inputHash、派生指纹与分析类型；静力给各工况的最大位移/最大反力/弹簧反力… | [members-sections-materials](members-sections-materials.md) |
+| `struct.run` | read | 对当前已打开的结构项目跑一遍分析（检查 → 派生 → 选求解器 → 求解 → 缓存），返回 inputHash、派生指纹与分析类型；静力给各工况的最大位移/最大反力/弹簧反力… | [members-sections-materials](members-sections-materials.md)、[steel-design](steel-design.md) |
 | `struct.check` | read | 对最近一次成功求解结果跑规范验算，返回三态结论（通过/不通过/跳过）与逐条判据的作用/抗力/单位/工况 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[members-sections-materials](members-sections-materials.md)、[loads-cases-combinations](loads-cases-combinations.md)、[analysis-results](analysis-results.md)、[groups-stages](groups-stages.md)、[errors-troubleshooting](errors-troubleshooting.md) |
 | `struct.query_result` | read | 查当前结果状态：有没有可用结果、是否已过期（stale）、文档是否只能编辑（analysisBlocked + error 数）、inputHash/耗时/求解器 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[geometry-move](geometry-move.md)、[members-sections-materials](members-sections-materials.md)、[loads-cases-combinations](loads-cases-combinations.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md)、[analysis-results](analysis-results.md)、[import-export](import-export.md)、[errors-troubleshooting](errors-troubleshooting.md) |
 | `struct.capacity` | read | 只读：返回规范插件给每根梁/柱算出的塑性铰容量提案（两端 my/mz，N·m）与与文档已有容量的一致性（unset/differs/consistent），以及拿不到提案的原因 | [overview](overview.md)、[analysis-results](analysis-results.md) |
@@ -200,5 +201,16 @@
 | `cad.sdf_delete` | irreversible | 从当前页面 SDF 会话里删除一个对象 | [cad-sdf](cad-sdf.md) |
 | `cad.sdf_preview` | read | 对当前选中（或给定 id）的 SDF 对象做 Dual Contouring 预览，返回顶点/三角/分辨率/cells/耗时；**近似网格，不是 B-rep** | [cad-sdf](cad-sdf.md) |
 | `cad.sdf_to_mesh` | reversible | 把当前选中（或给定 id）的 SDF 对象转成**文档网格对象**：先按需复用/生成预览，再一次性写入文档（一条 undo，可撤销） | [cad-mesh](cad-mesh.md)、[cad-sdf](cad-sdf.md) |
+| `steel.get_state` | read | 读取钢结构设计的当前状态：首选项、设计组、构件覆盖项、构件清单、最近一次验算结果（若有）与 sidecar 校验问题 | [steel-design](steel-design.md) |
+| `steel.query_results` | read | 查询最近一次**用户已运行**的钢结构验算结果摘要：构件控制 D/C、控制组合/判据/条文、失败与跳过项 | [steel-design](steel-design.md) |
+| `steel.get_report` | read | 读取最近一次用户已运行验算的 Markdown 报告全文（含依据、限制、逐站结果） | [steel-design](steel-design.md) |
+| `steel.update_preferences` | irreversible | 更新钢结构设计首选项（规范版本固定 GB 50017-2017；可改结构体系/抗震设防类别/抗震等级/默认 K、L、Cb、β、截面分类、稳定曲线、D/C 限值、是否抗震调整、… | [steel-design](steel-design.md) |
+| `steel.list_design_groups` | read | 列出钢结构设计组（组名、构件集合、组覆盖项）与每个构件所属的组 | [steel-design](steel-design.md) |
+| `steel.save_design_group` | irreversible | 新建或更新一个设计组（按 id） | [steel-design](steel-design.md) |
+| `steel.delete_design_group` | irreversible | 删除一个设计组（组内覆盖项一并消失；构件级覆盖项不受影响） | [steel-design](steel-design.md) |
+| `steel.get_member_design` | read | 查看一个构件的设计参数三层继承（默认/设计组/构件覆盖 + 生效值 + 来源），用于解释“这个 Kx 是从哪来的” | [steel-design](steel-design.md) |
+| `steel.set_member_override` | irreversible | 设置一个构件的设计覆盖项（K/L、Cb/Cm、β、截面分类、设计截面、抗震等级、D/C 限值） | [steel-design](steel-design.md) |
+| `steel.clear_member_override` | irreversible | 清除一个构件的覆盖项：给 `field` 只清除该字段（恢复继承），不给则清除全部 | [steel-design](steel-design.md) |
+| `steel.list_supported` | read | 列出首版支持的钢材牌号、截面形状、截面分类与不适用项（节点/连接、抗剪/抗扭/疲劳/冷弯/二阶/性能化、圆管双向压弯、单轴对称、变截面、S5） | [steel-design](steel-design.md) |
 
 > `待补` = 已注册但手册没写到；`--check` 会把它当失败。`internal` = 明确不面向模型（理由见生成脚本）。
