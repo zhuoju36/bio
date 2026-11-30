@@ -234,6 +234,15 @@ export const COMMAND_DOCK_STYLES = `
   border-color: var(--bio-accent-border);
   box-shadow: 0 0 0 2px var(--bio-focus-ring-soft);
 }
+.bio-cmd-dock-hint {
+  flex: 0 0 auto;
+  padding: 0 var(--bio-space-2) var(--bio-space-1);
+  color: var(--bio-muted);
+  font: 10.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .bio-cmd-dock-badge {
   flex: none;
   padding: 0 6px;
@@ -910,7 +919,7 @@ export function createCommandDockTab(doc, options = {}) {
       input.className = 'bio-cmd-dock-input bio-cad3d-commandline-input'
       input.setAttribute('data-role', 'cad3d-commandline')
       input.setAttribute('aria-label', '命令行')
-      input.placeholder = '输入命令、别名或坐标（? 帮助；空格重复上一命令）'
+      input.placeholder = ''
       input.autocomplete = 'off'
       input.spellcheck = false
       badge = doc.createElement('span')
@@ -918,6 +927,10 @@ export function createCommandDockTab(doc, options = {}) {
       badge.setAttribute('data-role', 'command-badge')
       badge.hidden = true
       inputRow.append(sign, input, badge)
+      const inputHint = doc.createElement('div')
+      inputHint.className = 'bio-cmd-dock-hint'
+      inputHint.setAttribute('data-role', 'command-input-hint')
+      inputHint.textContent = '输入命令 / 别名 / 坐标；? 查看帮助，Space 重复上一命令'
 
       list = doc.createElement('div')
       list.className = 'bio-cmd-dock-completion bio-cad3d-commandline-completion'
@@ -926,7 +939,7 @@ export function createCommandDockTab(doc, options = {}) {
       list.setAttribute('aria-label', '命令候选')
       list.hidden = true
 
-      root.append(main, prompt, list, inputRow)
+      root.append(main, prompt, list, inputRow, inputHint)
       container.append(root)
 
       input.addEventListener('keydown', onInputKeyDown)
