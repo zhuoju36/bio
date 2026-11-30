@@ -128,6 +128,9 @@ const ICONS = {
   'fillet-srf': svg('<path d="M4 20V10a6 6 0 0 1 6-6h10"/><path d="M8 20v-8a2 2 0 0 1 2-2h8" opacity="0.55"/>'),
   'match-srf': svg('<path d="M4 5h16M4 19h16"/><path d="M4 5c6 4 10 6 16 8" opacity="0.55"/><path d="M7 9l-3-4 5-1M17 15l3 4-5 1"/>'),
   'network-srf': svg('<path d="M3 7h18M3 12h18M3 17h18"/><path d="M7 3v18M12 3v18M17 3v18" opacity="0.55"/>'),
+  extract: svg('<path d="M4 5h9v14H4z"/><path d="M13 7h7v10h-7z" opacity="0.55"/><path d="M15 12h3M16.5 10.5v3"/>'),
+  explode: svg('<path d="M12 12l-6-7M12 12l6-7M12 12l-7 5M12 12l7 5M12 12v8"/><circle cx="12" cy="12" r="1.6"/>'),
+  'face-color': svg('<path d="M4 5h16v14H4z"/><path d="M12 5v14"/><path d="M4 12h8" opacity="0.55"/><path d="M15 9h3v3h-3z" opacity="0.55"/>'),
 }
 
 function fail(message, code = 'surface-edit-unavailable') {
@@ -264,6 +267,59 @@ export const SURFACE_POLYSURFACE_SELECTION = Object.freeze({
   min: 1,
   action: '多重曲面',
 })
+
+/* ───────────────── 多重曲面子对象命令（P261） ───────────────── */
+
+/** ExtractSrf：把选中面提取成新的多重曲面对象。 */
+export const SURFACE_EXTRACT_FACE_COMMAND_ID = 'cad3d.surface.extract-face'
+/** Explode：按面炸开多重曲面（原对象删除，一条 undo）。 */
+export const SURFACE_EXPLODE_COMMAND_ID = 'cad3d.surface.explode'
+/** 清除选中面的颜色覆盖（恢复对象/图层色）。 */
+export const SURFACE_FACE_COLOR_CLEAR_COMMAND_ID = 'cad3d.surface.face-color-clear'
+
+/**
+ * 面子对象选择计划（ExtractSrf / 清除面颜色共用）：
+ * `subObjects.required` 让命令一进入就切到「面」档，点对象不会被误当成输入。
+ */
+export const SURFACE_POLY_FACE_SELECTION = Object.freeze({
+  label: '多重曲面面',
+  min: 1,
+  action: '提取面',
+  subObjects: Object.freeze({
+    kinds: Object.freeze(['poly-face']),
+    min: 1,
+    label: '多重曲面面',
+    action: '提取面',
+    required: true,
+  }),
+})
+
+/** Explode 的对象选择计划：≥1 个多重曲面。 */
+export const SURFACE_EXPLODE_SELECTION = Object.freeze({
+  label: '多重曲面',
+  kinds: Object.freeze(['polysurface']),
+  min: 1,
+  action: '炸开',
+})
+
+/**
+ * 面命令的基础闸门：ExtractSrf/Explode 需要内核（restore + 逐面捕获）。
+ * 清颜色只改文档样式，不要求内核就绪。
+ */
+function polySurfaceFaceBaseReason(geoState, kernelState) {
+  if (geoState?.busy === true) return '正在执行几何操作，请稍候。'
+  if (geoState?.loaded !== true) {
+    if (typeof geoState?.lastError === 'string' && geoState.lastError !== '') {
+      return geoState.lastError
+    }
+    return '几何文档尚未加载。'
+  }
+  if (kernelState !== undefined && kernelState?.kernel?.ready !== true) {
+    const message = kernelState?.kernel?.message
+    return typeof message === 'string' && message !== '' ? message : '三维内核未就绪。'
+  }
+  return null
+}
 
 /**
  * 多重曲面命令为什么不可用（P259）；可用时返回 null。
@@ -1036,6 +1092,48 @@ export function createGeoSurfaceCommands({
       selection: SURFACE_POLYSURFACE_SELECTION,
       enabled: () => surfaceHistoryBaseReason(getGeoState(), getKernelState()) === null,
       disabledReason: () => surfaceHistoryBaseReason(getGeoState(), getKernelState()) ?? '',
+    },
+    {
+      ...command(
+        SURFACE_EXTRACT_FACE_COMMAND_ID,
+        '提取面…',
+        452.6,
+        'extract',
+        () => polySurfaceFaceBaseReason(getGeoState(), getKernelState()),
+        () => actions.extractFace(),
+        'ExtractSrf：把选中的多重曲面面逐一提取成新的 polysurface 文档对象（每张面一个对象）；来源保留，一条 undo',
+      ),
+      selection: SURFACE_POLY_FACE_SELECTION,
+      enabled: () => polySurfaceFaceBaseReason(getGeoState(), getKernelState()) === null,
+      disabledReason: () => polySurfaceFaceBaseReason(getGeoState(), getKernelState()) ?? '',
+    },
+    {
+      ...command(
+        SURFACE_EXPLODE_COMMAND_ID,
+        '炸开多重曲面…',
+        452.7,
+        'explode',
+        () => polySurfaceFaceBaseReason(getGeoState(), getKernelState()),
+        () => actions.explode(),
+        'Explode：选中的多重曲面按面炸开成多个 polysurface 对象，原对象删除；同一条 undo 可整体恢复',
+      ),
+      selection: SURFACE_EXPLODE_SELECTION,
+      enabled: () => polySurfaceFaceBaseReason(getGeoState(), getKernelState()) === null,
+      disabledReason: () => polySurfaceFaceBaseReason(getGeoState(), getKernelState()) ?? '',
+    },
+    {
+      ...command(
+        SURFACE_FACE_COLOR_CLEAR_COMMAND_ID,
+        '清除面颜色…',
+        452.8,
+        'face-color',
+        () => polySurfaceFaceBaseReason(getGeoState(), undefined),
+        () => actions.clearFaceColor(),
+        '删除选中面的颜色覆盖，恢复对象/图层色（只改样式，一条 undo）',
+      ),
+      selection: SURFACE_POLY_FACE_SELECTION,
+      enabled: () => polySurfaceFaceBaseReason(getGeoState(), undefined) === null,
+      disabledReason: () => polySurfaceFaceBaseReason(getGeoState(), undefined) ?? '',
     },
     blockedCommand(
       'cad3d.surface.blend',

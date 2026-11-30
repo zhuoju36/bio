@@ -2258,6 +2258,140 @@ function readShapeBrep(oc: OcctModule, bytes: Uint8Array): OcctShape {
 }
 
 /**
+ * 边的相邻面索引（P261）：`collectEdges` 从整体形状遍历边，但 BRep 边本身不带
+ * 「边 → 面」表；这里逐面走其边，用 `IsSame` 与整体边表配对。
+ *
+ * 为什么不在整体边上再查面：OCCT 的 `TopExp_Explorer` 从 shape 出发只给唯一
+ * 边，反查需要 `TopTools_IndexedMapOfShape`，本项目没有绑定。配对用端点桶
+ * 预筛（开边按端点、闭边按端点+长度），把 O(F·E) 的 IsSame 压到每个面边只比
+ * 1–2 个候选；失败/数量不一致时返回空索引（宁缺不伪造）。
+ */
+function edgeFaceIndicesOf(
+  oc: OcctModule,
+  shape: OcctShape,
+  edgePoints: readonly Float32Array[],
+): Uint32Array[] {
+  const empty = edgePoints.map(() => new Uint32Array(0))
+  const edges: OcctShape[] = []
+  const explorer = new oc.TopExp_Explorer_2(
+    shape,
+    oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+    oc.TopAbs_ShapeEnum.TopAbs_SHAPE,
+  )
+  try {
+    while (explorer.More()) {
+      const rawEdge = explorer.Current()
+      edges.push(oc.TopoDS.Edge_1(rawEdge))
+      safeDelete(rawEdge)
+      explorer.Next()
+    }
+  } finally {
+    safeDelete(explorer)
+  }
+  if (edges.length !== edgePoints.length) {
+    for (const edge of edges) safeDelete(edge)
+    return empty
+  }
+  const round = (value: number): number => Math.round(value * 1e6) / 1e6
+  const pointKey = (x: number, y: number, z: number): string =>
+    `${round(x)},${round(y)},${round(z)}`
+  const pairKey = (a: string, b: string): string => (a < b ? `${a}|${b}` : `${b}|${a}`)
+  const buckets = new Map<string, number[]>()
+  for (let index = 0; index < edgePoints.length; index += 1) {
+    const points = edgePoints[index]
+    if (points === undefined || points.length < 6) continue
+    const first = pointKey(points[0] ?? 0, points[1] ?? 0, points[2] ?? 0)
+    const last = pointKey(
+      points[points.length - 3] ?? 0,
+      points[points.length - 2] ?? 0,
+      points[points.length - 1] ?? 0,
+    )
+    const key = pairKey(first, last)
+    const list = buckets.get(key)
+    if (list === undefined) buckets.set(key, [index])
+    else list.push(index)
+  }
+  const result: number[][] = edgePoints.map(() => [])
+  const faceExplorer = new oc.TopExp_Explorer_2(
+    shape,
+    oc.TopAbs_ShapeEnum.TopAbs_FACE,
+    oc.TopAbs_ShapeEnum.TopAbs_SHAPE,
+  )
+  let faceIndex = 0
+  try {
+    while (faceExplorer.More()) {
+      const rawFace = faceExplorer.Current()
+      const face = oc.TopoDS.Face_1(rawFace)
+      safeDelete(rawFace)
+      const faceEdges = new oc.TopExp_Explorer_2(
+        face,
+        oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+        oc.TopAbs_ShapeEnum.TopAbs_SHAPE,
+      )
+      try {
+        while (faceEdges.More()) {
+          const rawEdge = faceEdges.Current()
+          const edge = oc.TopoDS.Edge_1(rawEdge)
+          safeDelete(rawEdge)
+          const curve = new oc.BRepAdaptor_Curve_2(edge)
+          let firstPoint: OcctPoint | null = null
+          let lastPoint: OcctPoint | null = null
+          try {
+            firstPoint = curve.Value(curve.FirstParameter())
+            lastPoint = curve.Value(curve.LastParameter())
+            const key = pairKey(
+              pointKey(firstPoint.X(), firstPoint.Y(), firstPoint.Z()),
+              pointKey(lastPoint.X(), lastPoint.Y(), lastPoint.Z()),
+            )
+            for (const candidate of buckets.get(key) ?? []) {
+              const known = edges[candidate]
+              if (known === undefined) continue
+              if (!known.IsSame(edge)) continue
+              const bucket = result[candidate]
+              if (bucket === undefined) continue
+              if (!bucket.includes(faceIndex)) bucket.push(faceIndex)
+            }
+          } finally {
+            safeDelete(firstPoint)
+            safeDelete(lastPoint)
+            safeDelete(curve)
+            safeDelete(edge)
+          }
+          faceEdges.Next()
+        }
+      } finally {
+        safeDelete(faceEdges)
+        safeDelete(face)
+      }
+      faceIndex += 1
+      faceExplorer.Next()
+    }
+  } finally {
+    safeDelete(faceExplorer)
+    for (const edge of edges) safeDelete(edge)
+  }
+  return result.map((indices) => Uint32Array.from(indices))
+}
+
+/**
+ * 逐面三角形数（P261）：`tessellateShape` 按面顺序连续追加三角形，因此对
+ * `faceOfTriangle` 做一次直方图即可；越界 faceId 丢弃（坏网格由
+ * `validateMesh` 先拦，这里只防御）。
+ */
+function faceTriangleCountsOf(
+  faceCount: number,
+  faceOfTriangle: Uint32Array,
+): number[] {
+  const counts = new Array<number>(faceCount).fill(0)
+  for (let index = 0; index < faceOfTriangle.length; index += 1) {
+    const faceId = faceOfTriangle[index]
+    if (faceId === undefined || faceId >= faceCount) continue
+    counts[faceId] = (counts[faceId] ?? 0) + 1
+  }
+  return counts
+}
+
+/**
  * 多面 B-rep 快照（P259）：精确 BREP 字节 + 拓扑 + 网格 + 度量。
  *
  * 一次捕获三份数据是刻意的：文档对象需要同时回答"精确几何是什么"（字节）、
@@ -2267,6 +2401,11 @@ function readShapeBrep(oc: OcctModule, bytes: Uint8Array): OcctShape {
 function snapshotShape(oc: OcctModule, shape: OcctShape): GeoBrepSnapshot {
   const meshResult = tessellateShape(oc, shape, undefined)
   const faceAreas = faceAreasOf(oc, shape)
+  const faceIndicesByEdge = edgeFaceIndicesOf(
+    oc,
+    shape,
+    meshResult.mesh.edges.map((edge) => edge.points),
+  )
   const volume = volumeOf(oc, shape)
   const area = areaOf(oc, shape)
   if (!Number.isFinite(area)) {
@@ -2277,9 +2416,10 @@ function snapshotShape(oc: OcctModule, shape: OcctShape): GeoBrepSnapshot {
     topology: {
       solid: volume > 1e-12,
       faceAreas,
-      edges: meshResult.mesh.edges.map((edge) => ({
+      faceTriangleCounts: faceTriangleCountsOf(faceAreas.length, meshResult.mesh.faceOfTriangle),
+      edges: meshResult.mesh.edges.map((edge, index) => ({
         points: edge.points,
-        faceIndices: edge.faceIds ?? new Uint32Array(0),
+        faceIndices: edge.faceIds ?? faceIndicesByEdge[index] ?? new Uint32Array(0),
       })),
     },
     mesh: meshResult.mesh,
@@ -3291,6 +3431,62 @@ function opBrepCapture(oc: OcctModule, payload: unknown): unknown {
 function opSurfaceCapture(oc: OcctModule, payload: unknown): unknown {
   const record = requireRecord(payload, 'payload')
   return snapshotShape(oc, geoSurfaceEntry(requireString(record, 'surfaceId')).shape)
+}
+
+/**
+ * 单张面捕获（P261 ExtractSrf）：按 `TopExp_Explorer` 面序取第 `faceId` 张面，
+ * 把它当独立 shape 做同一份快照。
+ *
+ * 不构造 compound：一张 `TopoDS_Face` 本身就是 `TopoDS_Shape`，Write/网格化/
+ * 面积/有效性都能直接工作；多张面由客户端逐面调用（Rhino 的 ExtractSrf 也是
+ * 每张面产出一个对象），避免为批量路径引入复合体拓扑。
+ */
+function opBrepCaptureFace(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const brepId = requireString(record, 'brepId')
+  const faceIdValue = record.faceId
+  if (
+    typeof faceIdValue !== 'number' ||
+    !Number.isInteger(faceIdValue) ||
+    faceIdValue < 0
+  ) {
+    throw solidError(
+      'solid-invalid-parameter',
+      `faceId 必须是非负整数（当前 ${String(faceIdValue)}）`,
+      'faceId',
+    )
+  }
+  const shape = brepEntry(brepId).shape
+  const explorer = new oc.TopExp_Explorer_2(
+    shape,
+    oc.TopAbs_ShapeEnum.TopAbs_FACE,
+    oc.TopAbs_ShapeEnum.TopAbs_SHAPE,
+  )
+  let index = 0
+  try {
+    while (explorer.More()) {
+      const rawFace = explorer.Current()
+      if (index === faceIdValue) {
+        const face = oc.TopoDS.Face_1(rawFace)
+        safeDelete(rawFace)
+        try {
+          return snapshotShape(oc, face)
+        } finally {
+          safeDelete(face)
+        }
+      }
+      safeDelete(rawFace)
+      index += 1
+      explorer.Next()
+    }
+  } finally {
+    safeDelete(explorer)
+  }
+  throw solidError(
+    'solid-invalid-parameter',
+    `faceId ${faceIdValue} 超出面数（${brepId} 共 ${index} 张面）`,
+    'faceId',
+  )
 }
 
 function opBrepRestore(oc: OcctModule, payload: unknown): unknown {
@@ -5043,6 +5239,8 @@ async function dispatch(request: SolidWorkerRequest): Promise<unknown> {
       return opBrepChain(oc, request.payload)
     case 'brep-capture':
       return opBrepCapture(oc, request.payload)
+    case 'brep-capture-face':
+      return opBrepCaptureFace(oc, request.payload)
     case 'surface-capture':
       return opSurfaceCapture(oc, request.payload)
     case 'brep-restore':

@@ -13,6 +13,7 @@ import {
   GEO_KIND_LABELS,
   GEO_SURFACE_KINDS,
   describeObject,
+  findObject,
   formatAngleDegrees,
   formatArea,
   formatLength,
@@ -36,11 +37,31 @@ import {
 import { surfaceAnalysisPanelRows } from './geo-surface-analysis.js'
 import { formatFilterState, isFilterDefault } from './geo-filter.js'
 import { formatSubSelectionState } from './geo-subobject.js'
+import { polySurfaceSubObjectProperties } from './geo-polysurface-subobject.js'
 import { formatVisibilityState } from './geo-visibility.js'
 
 /** 生成曲面：显示网格与面积来自内核（P172），平面面仍走文档三角化。 */
 function isGeneratedSurfaceKind(kind) {
   return GEO_SURFACE_KINDS.includes(kind) && kind !== 'planar-surface' && kind !== 'polysurface'
+}
+
+/**
+ * 从主题 CSS 变量取一个可给 `<input type="color">` 用的 `#rrggbb`。
+ *
+ * 面板不能写死颜色字面量（design-token 门禁），但原生颜色输入需要一个合法
+ * 初值；取主题 token，取不到就留空（浏览器自行给出默认色，用户改动后一定
+ * 是合法 hex）。
+ */
+function themeHexColor(doc, token) {
+  try {
+    const value = doc?.defaultView
+      ?.getComputedStyle?.(doc.documentElement)
+      ?.getPropertyValue(token)
+      ?.trim()
+    return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value : ''
+  } catch {
+    return ''
+  }
 }
 
 /** 面板稳定 id（`<plugin-id>.<name>`）。 */
@@ -66,6 +87,21 @@ export const GEO_PANEL_STYLES = `
 }
 .bio-geo-panel-title {
   font-weight: 600;
+}
+/* P261：逐面颜色行（颜色输入 + 清除按钮）；只用布局 token，不写死颜色。 */
+.bio-geo-face-color-row {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-2);
+  padding: var(--bio-space-1) 0;
+}
+.bio-geo-face-color-row input[type='color'] {
+  width: 40px;
+  height: 22px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-panel);
+  padding: 0;
 }
 .bio-geo-panel-count {
   margin-left: auto;
@@ -1298,6 +1334,140 @@ export function createGeoObjectsPanel(session, options = {}) {
         props.append(section)
       }
 
+      /**
+       * 多重曲面子对象属性（P261）：面 = 面积/三角数/相邻边/颜色；边 = 长度/
+       * 点数/相邻面。数据全部来自文档拓扑，不需要内核。
+       *
+       * 面颜色输入框是「逐面样式」的落地入口：改颜色走 `setPolyFaceColor`
+       * action（服务端 faceColors patch，一条 undo）；清除按钮传 null。
+       */
+      function appendPolySubObjectProps(doc, root, state) {
+        const subState =
+          subSelection?.snapshot?.() ?? subSelection?.get?.() ?? { selections: [] }
+        const selections = Array.isArray(subState?.selections)
+          ? subState.selections.filter(
+              (selection) =>
+                selection?.kind === 'poly-face' || selection?.kind === 'poly-edge',
+            )
+          : []
+        if (selections.length === 0) return
+        const groups = new Map()
+        for (const selection of selections) {
+          if (typeof selection.objectId !== 'string') continue
+          const record = groups.get(selection.objectId) ?? { faces: [], edges: [] }
+          if (selection.kind === 'poly-face') record.faces.push(selection.faceIndex)
+          else record.edges.push(selection.edgeIndex)
+          groups.set(selection.objectId, record)
+        }
+        if (groups.size === 0) return
+        const section = doc.createElement('div')
+        section.className = 'bio-geo-group'
+        section.setAttribute('data-role', 'poly-subobject-props')
+        const heading = doc.createElement('div')
+        heading.className = 'bio-geo-group-title'
+        const title = doc.createElement('span')
+        setText(title, '子对象属性')
+        heading.append(title)
+        section.append(heading)
+        const list = doc.createElement('dl')
+        list.className = 'bio-geo-props-list'
+        const add = (key, value, attribute) => {
+          const dt = doc.createElement('dt')
+          setText(dt, key)
+          const dd = doc.createElement('dd')
+          setText(dd, value)
+          if (attribute !== undefined) dd.setAttribute('data-role', attribute)
+          list.append(dt, dd)
+        }
+        for (const [objectId, record] of groups) {
+          const object = findObject(state.document, objectId)
+          if (object === undefined || object.kind !== 'polysurface') continue
+          add('多重曲面', `${objectId}（面 ${object.topology?.faces?.length ?? 0} / 边 ${object.topology?.edges?.length ?? 0}）`)
+          if (record.faces.length > 0) {
+            const faces = record.faces
+              .map((index) => polySurfaceSubObjectProperties(object, 'face', index))
+              .filter((entry) => entry !== null)
+            add('面号', faces.map((entry) => entry.index).join(', '), 'poly-face-indices')
+            const areas = faces
+              .map((entry) => entry.area)
+              .filter((area) => Number.isFinite(area))
+            add(
+              '面积',
+              areas.length === 0
+                ? '—'
+                : formatArea(areas.reduce((sum, area) => sum + area, 0)),
+              'poly-face-area',
+            )
+            const triangles = faces
+              .map((entry) => entry.triangleCount)
+              .filter((count) => Number.isInteger(count))
+            add(
+              '显示三角',
+              triangles.length === 0 ? '—' : `${triangles.reduce((sum, n) => sum + n, 0)} 个`,
+            )
+            add(
+              '相邻边',
+              faces
+                .map((entry) => `面 ${entry.index}：${entry.adjacentEdges} 条`)
+                .join('；'),
+            )
+            const colors = faces.map((entry) => entry.color)
+            const color = colors.find((value) => typeof value === 'string') ?? null
+            add('面颜色', color ?? '对象 / 图层色', 'poly-face-color-text')
+            // 颜色输入：只在单选一张面时给确定值；多面时用第一张的当前色预填，
+            // 用户选一个颜色会覆盖所有已选面（Rhino 的逐面颜色同口径）。
+            const colorRow = doc.createElement('div')
+            colorRow.className = 'bio-geo-face-color-row'
+            const input = doc.createElement('input')
+            input.type = 'color'
+            input.value = color ?? themeHexColor(doc, '--bio-surface')
+            input.setAttribute('data-role', 'poly-face-color')
+            input.title = '设置选中面的颜色（逐面样式）'
+            input.addEventListener('change', () => {
+              runAction('setPolyFaceColor', String(input.value).toUpperCase())
+            })
+            const clear = doc.createElement('button')
+            clear.type = 'button'
+            clear.className = 'bio-geo-btn'
+            clear.setAttribute('data-action', 'poly-face-color-clear')
+            setText(clear, '清除面颜色')
+            clear.title = '删除选中面的颜色覆盖，恢复对象/图层色（一条 undo）'
+            clear.addEventListener('click', () => runAction('setPolyFaceColor', null))
+            colorRow.append(input, clear)
+            list.append(colorRow)
+          }
+          if (record.edges.length > 0) {
+            const edges = record.edges
+              .map((index) => polySurfaceSubObjectProperties(object, 'edge', index))
+              .filter((entry) => entry !== null)
+            add('边号', edges.map((entry) => entry.index).join(', '), 'poly-edge-indices')
+            const lengths = edges
+              .map((entry) => entry.length)
+              .filter((length) => Number.isFinite(length))
+            add(
+              '长度（折线）',
+              lengths.length === 0
+                ? '—'
+                : formatLength(lengths.reduce((sum, length) => sum + length, 0)),
+              'poly-edge-length',
+            )
+            add(
+              '相邻面',
+              edges
+                .map((entry) =>
+                  entry.faceIndices.length === 0
+                    ? `边 ${entry.index}：—`
+                    : `边 ${entry.index}：面 ${entry.faceIndices.join('/')}`,
+                )
+                .join('；'),
+              'poly-edge-faces',
+            )
+          }
+        }
+        section.append(list)
+        root.append(section)
+      }
+
       function render() {
         const state = session.getState()
         count.textContent = state.loaded ? `${state.objectCount} 个对象` : '未加载'
@@ -1376,6 +1546,8 @@ export function createGeoObjectsPanel(session, options = {}) {
           props,
           typeof controlNetSession?.getState === 'function' ? controlNetSession.getState() : null,
         )
+        // P261：多重曲面面/边子对象属性（含逐面颜色入口）。
+        appendPolySubObjectProps(doc, props, state)
         appendBrepResults(doc, props, brepState)
       }
 

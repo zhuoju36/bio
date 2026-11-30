@@ -1228,10 +1228,18 @@ export interface GeoBrepEdgeInfo {
   readonly faceIndices: Uint32Array
 }
 
-/** 多重曲面快照的拓扑摘要：面面积 + 边折线 + 是否封闭实体。 */
+/** 多重曲面快照的拓扑摘要：面面积 + 逐面三角数 + 边折线 + 是否封闭实体。 */
 export interface GeoBrepTopology {
   readonly solid: boolean
   readonly faceAreas: readonly number[]
+  /**
+   * 与 `faceAreas` 一一对应的**逐面三角形数**（P261）。
+   *
+   * `mesh.faceOfTriangle` 的三角形按面顺序连续追加；存计数比存整份映射省
+   * 4 字节/三角，客户端用前缀和即可把命中的三角形映射回 B-Rep 面号。
+   * 未三角化的面计数为 0，数组长度恒等于 `faceAreas.length`。
+   */
+  readonly faceTriangleCounts: readonly number[]
   readonly edges: readonly GeoBrepEdgeInfo[]
 }
 
@@ -1339,6 +1347,17 @@ export interface GeoBrepKernel {
    * 语义与 {@link captureGeoBrep} 相同，只是来源命名空间不同。
    */
   captureGeoSurface(surfaceId: GeoSurfaceId): Promise<GeoBrepSnapshot>
+  /**
+   * 把 `brepId` 的**一张面**捕获成独立的 `GeoBrepSnapshot`（P261 ExtractSrf）。
+   *
+   * `faceId` 是 `captureGeoBrep` 拓扑里 `faceAreas` 的 0 基索引（内核
+   * `TopExp_Explorer` 顺序）。返回的快照只含该面：BRep 字节是单张面、网格只
+   * 有该面的三角形、面积是精确面面积；源结果不被修改。
+   *
+   * 越界 `faceId` 是参数错误（400 `solid-invalid-parameter`），内部失败报
+   * `solid-operation-failed`（422），都不返回空形状。
+   */
+  captureGeoBrepFace(brepId: string, faceId: number): Promise<GeoBrepSnapshot>
   /**
    * 用快照字节还原一个**新的** `brep-N`（P259）。
    *
