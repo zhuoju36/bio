@@ -1,4 +1,4 @@
-演示服务 PID=339692（端口 5422，数据 /tmp/p282-struct-data）
+演示服务 PID=396891（端口 5422，数据 /tmp/p282-struct-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5422
 演示服务已启动：http://127.0.0.1:5422/
 PASS 夹具：v6 文档由 StructModelStore 生成：6
@@ -20,10 +20,10 @@ PASS undo 一次撤销删除：删除构件 #13
 PASS 再 undo 撤销 update（一条一步）：修改构件 HTTP三角面（#13）的角点
 PASS 再 undo 撤销 create（历史标签=新建面构件）：新建面构件
 PASS 三次 undo 回到零面构件
-PASS HTTP 拒绝重复角点：{"ok":false,"issues":[{"code":"member-corners-duplicate","message":"新建构件（surface） 的第 2 个与第 3 个角点 (4, 0, 0) / (4, 0, 0) 在节点容差 （0.000001 m）内重合；派生会把它们合并成同一节点、单元退化。
-PASS HTTP 拒绝退化/共线：{"ok":false,"issues":[{"code":"member-corners-degenerate","message":"新建构件（surface） 的 三角面共线或面积为零（2 × 面积 = 0）；单元的雅可比会为零，内核必然拒绝。请重新点取角点，不要落在同一条线上。","field":"member
-PASS HTTP 拒绝非共面四角面：{"ok":false,"issues":[{"code":"member-corners-non-planar","message":"新建构件（surface） 的第 2 个角点离另外三点确定的平面 0.492366 m，超过共面容差 0.00000570054 m：本入口只接受平面四角面。femrs 的平壳会把翘
-PASS HTTP 拒绝自交四角面：{"ok":false,"issues":[{"code":"member-corners-self-intersecting","message":"新建构件（surface） 的四个角点沿顺序连成了自交的\"蝴蝶结\"（非相邻边相交）；派生的面积与法向会互相抵消，刚度不可解释。请按周边顺序重新点取（不要交叉）。",
+PASS HTTP 拒绝重复角点：{"ok":false,"issues":[{"code":"member-corners-duplicate","message":"新建构件（surface） 的 corners 的第 2 个与第 3 个角点 (4, 0, 0) / (4, 0, 0) 在结点容差（0.000001 m）内重合；派生会把它们合并成同
+PASS HTTP 拒绝退化/共线：{"ok":false,"issues":[{"code":"member-corners-degenerate","message":"新建构件（surface） 的 三角面的三个角点共线或面积为零（含全部重合；2×面积 = 0，最长边 4 m）：面法向无法确定（内核报 DEGENERATE_ELEMENT），雅可比
+PASS HTTP 拒绝非共面四角面：{"ok":false,"issues":[{"code":"member-corners-non-planar","message":"新建构件（surface） 的四个 corners 不共面：|e1·e3| = 0.123091（方向余弦），1→2 边长 4 m 对应离面距离 0.492366 m，超过建模容差 
+PASS HTTP 拒绝自交四角面：{"ok":false,"issues":[{"code":"member-corners-self-intersecting","message":"新建构件（surface） 的 corners 沿顺序连成了自交的\"蝴蝶结\"（非相邻边相交）；派生的面积与法向会互相抵消，刚度不可解释。请按周边顺序重新给角点（不要
 PASS HTTP 拒绝框架截面给面：{"ok":false,"issues":[{"code":"member-section-missing","message":"截面 id 1 不是当前文档里的面截面（可能已被删除，或它是另一类截面）。可用面截面：#11 板 t=150、#12 板 t=200。面构件只能引用面截面（surfaceSections）
 PASS HTTP 拒绝材料不存在：{"ok":false,"issues":[{"code":"member-material-missing","message":"材料 id 99 不在当前文档里（可能已被删除）。可用材料：#1 C30、#2 C40。","field":"member.materialId","severity":"error"}
 PASS HTTP 拒绝三角面只导荷：{"ok":false,"issues":[{"code":"member-corners-triangle-behavior-unsupported","message":"新建构件（surface） 只有 3 个角点（三角面），但 surface.behavior=none（只导荷）：只导荷面的 45° 屈服线分配
@@ -81,8 +81,7 @@ PASS get_document 返回面构件 surfaceBehavior
 PASS AI struct.delete_members 删除面构件成功
 PASS AI 删除的面构件已不在文档
 PASS AI 删面后 undo 一步恢复
-PASS AI 建面失败给可操作原因：member.corners[2]：新建构件（surface） 的第 2 个与第 3 个角点 (4, 0, 0) / (4, 0, 0) 在节点容差 （0.000001 m）内重合；派生会把它们合并成同一节点、单元退化。请让每个角点落在不同位置。（member-corners-duplicate）
-member.cor
+PASS AI 建面失败给可操作原因：member.corners[2]：新建构件（surface） 的 corners 的第 2 个与第 3 个角点 (4, 0, 0) / (4, 0, 0) 在结点容差（0.000001 m）内重合；派生会把它们合并成同一结点、单元退化。请让每个角点落在不同位置。（member-corners-duplicate）
 PASS AI 建面失败零写入
 PASS 回归：框架参数对话框打开
 PASS 回归：框架两点绘制写入 2 个端点
