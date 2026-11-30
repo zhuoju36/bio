@@ -100,6 +100,11 @@ import {
   normalizeCPlane,
 } from './geo-cplane.js'
 import { createGeoCPlaneCommands } from './geo-cplane-commands.js'
+import {
+  cplaneGridStatusText,
+  readCPlaneGridEnabled,
+  writeCPlaneGridEnabled,
+} from './geo-cplane-grid.js'
 import { createCPlanePointPicker, cplanePickHint } from './geo-cplane-pick.js'
 import {
   deleteCPlane,
@@ -1214,6 +1219,16 @@ export default {
       rename: (oldName, newName) => renameCPlane(cplaneStorage, oldName, newName),
     }
     /**
+     * 工作平面网格显隐（P271）：默认开，偏好存本机 `bio.cplane.grid.enabled`。
+     *
+     * 只影响网格绘制：关掉不移除网格几何、不影响 CPlane 拾取/三点设置/捕捉。
+     * 视口重挂时创建覆盖层会带着当前 `gridEnabled`，因此存在这里而不在
+     * overlay 内部。
+     */
+    let gridEnabled = readCPlaneGridEnabled(cplaneStorage)
+    /** 「网格：开/关」状态项句柄（可点击切换）。 */
+    let gridStatusHandle = null
+    /**
      * 命名视图（P212）：相机快照 + 显示模式，存本机 localStorage。
      *
      * `activeViewName` 是“当前加载的命名视图”；`activeViewSnapshot` 是加载时的
@@ -1452,6 +1467,34 @@ export default {
         ok: true,
         cplane: { ...normalized, label: cplaneLabel(normalized, activeCPlaneName) },
       }
+    }
+
+    /**
+     * 显示/隐藏工作平面网格（P271）。
+     *
+     * 只改视口里网格组的 `visible`，不切平面、不重建几何、不动拾取/捕捉；
+     * 偏好写本机 localStorage 后刷新仍保留。写入失败只 warn：显示开关本身已经
+     * 生效，不能因为存储不可用把操作回滚。
+     */
+    function setCPlaneGridEnabled(enabled) {
+      const next = enabled !== false
+      if (next === gridEnabled) {
+        // 幂等调用也走一次视口/状态栏同步：重挂后首次 on/off 不应被旧状态吞掉。
+        geoOverlay?.setGridVisible?.(next)
+        gridStatusHandle?.update?.()
+        return next
+      }
+      gridEnabled = next
+      const written = writeCPlaneGridEnabled(cplaneStorage, next)
+      if (!written.ok) console.warn(`[bio-plugin-cad3d] ${written.message}`)
+      geoOverlay?.setGridVisible?.(next)
+      gridStatusHandle?.update?.()
+      api.refreshRibbon?.()
+      return next
+    }
+
+    function toggleCPlaneGrid() {
+      return setCPlaneGridEnabled(!gridEnabled)
     }
 
     /** 三点设置成功后：在视口窄条留几秒 origin/X/Y/法向，随后清掉。 */
@@ -1796,6 +1839,22 @@ export default {
       save: () => openCPlaneSaveDialogAction(),
       manage: () => openCPlaneManageDialogAction(),
       list: () => listNamedCPlanes(),
+      // P271：网格只控制显示；on/off 幂等，toggle 返回切换后的状态。
+      gridToggle: () => {
+        const enabled = toggleCPlaneGrid()
+        notify(`工作平面网格已${enabled ? '显示' : '隐藏'}。`, 'info')
+        return { ok: true, enabled }
+      },
+      gridOn: () => {
+        const enabled = setCPlaneGridEnabled(true)
+        notify('工作平面网格已显示。', 'info')
+        return { ok: true, enabled }
+      },
+      gridOff: () => {
+        const enabled = setCPlaneGridEnabled(false)
+        notify('工作平面网格已隐藏（拾取/捕捉不受影响）。', 'info')
+        return { ok: true, enabled }
+      },
     }
 
     /** 显示分析命令的动作（M7）：对话框/开关/循环，全部落到上面的状态函数。 */
@@ -3136,6 +3195,8 @@ export default {
           snapReference: () => commandSnapReference(),
           // 工作平面：带着当前状态创建，视口重挂不丢 CPlane。
           cplane: activeCPlane,
+          // P271：网格显隐也随覆盖层重建恢复（关着不会被重挂画出来）。
+          gridEnabled,
           // 控制点（阶段 A）：视口订阅开关重画控制网；选中对象/控制点仍看会话。
           controlPoints,
           onKeyDown: (event) => {
@@ -7888,6 +7949,7 @@ export default {
 
     const cplaneCommands = createGeoCPlaneCommands({
       notify,
+      isGridEnabled: () => gridEnabled,
       actions: cplaneActions,
     })
 
@@ -9258,6 +9320,30 @@ export default {
     }
 
     /**
+     * 工作平面网格状态项：「网格：开 / 关」（P271）。
+     *
+     * 可点击切换：网格是全局显示偏好，不需要先选对象；与命令
+     * `cad3d.cplane.grid.toggle` 走同一份状态/持久化，点完立即 show/hide，
+     * 不重建 CPlane 几何、不影响拾取与网格捕捉。
+     */
+    if (typeof api.registerStatusItem === 'function') {
+      gridStatusHandle = api.registerStatusItem({
+        id: 'bio-plugin-cad3d.cplane-grid',
+        commandId: 'cad3d.cplane.grid.toggle',
+        text: () => cplaneGridStatusText(gridEnabled),
+        title: () =>
+          `工作平面网格：${gridEnabled ? '显示中' : '已隐藏'}（点击切换；只影响显示，不影响工作平面拾取/捕捉；偏好写入本机 localStorage）`,
+        tone: () => (gridEnabled ? 'ok' : 'muted'),
+        order: 65.5,
+        enabled: () => true,
+        onClick: () => {
+          const enabled = toggleCPlaneGrid()
+          notify(`工作平面网格已${enabled ? '显示' : '隐藏'}。`, 'info')
+        },
+      })
+    }
+
+    /**
      * 命名视图状态项：「视图：<name>」/「视图：自由」（P212）。
      *
      * 只读展示（切换入口是「命名视图」命令组）。手动旋转/缩放后
@@ -9559,6 +9645,8 @@ export default {
      *  - `setSnapRadius(px)` / `setSnapType(type, on)` / `armSnapOneShot()` 捕捉设置（P197）；
      *  - `projectPoint([x,y,z])` 世界坐标 → 页面 CSS 坐标（验收定位候选点，P197）；
      *  - `cplane()` / `setCPlane(plane)` / `cplanePreset(name)` 工作平面状态与切换（M7）；
+     *  - `gridEnabled()` / `setGridEnabled(enabled)` / `cplaneGrid()` 网格显隐与视口
+     *    快照（P271，与命令/状态栏同一份状态并写 localStorage）；
      *  - `cplanePick()` / `cplaneSaved()` / `cplaneSave(name)` / `cplaneLoad(name)` /
      *    `cplaneDelete(name)` / `cplaneRename(from,to)` 三点拾取进度与命名存储（P198）；
      *  - `geoPick()` 点选控制器状态（命令拾取模式/已选 id，排查拾取被谁打断）；
@@ -9982,10 +10070,16 @@ export default {
         text: cplaneStatusText(activeCPlane, activeCPlaneName),
         savedName: activeCPlaneName,
         storageAvailable: cplaneStorage !== null,
+        gridEnabled,
         viewport: geoOverlay?.getCPlane?.() ?? null,
       }),
       setCPlane: (plane, name) => applyCPlane(plane, name ?? null),
       cplanePreset: (name) => setCPlanePreset(name),
+      /** P271：网格显示开关（与命令/状态栏同一份状态，写 localStorage）。 */
+      gridEnabled: () => gridEnabled,
+      setGridEnabled: (enabled) => setCPlaneGridEnabled(enabled === true),
+      /** P271：视口网格快照（present/visible/generation），验收断言“开关不重建”。 */
+      cplaneGrid: () => geoOverlay?.cplaneGridInfo?.() ?? null,
       /** 三点拾取状态（active/stage/points/hint），验收断言 Esc 与退化重拾用。 */
       cplanePick: () => ({ ...cplanePointPicker.state(), active: cplanePickActive }),
       cplaneSaved: () => cplaneStore.list(),
@@ -10025,10 +10119,12 @@ export default {
       // M7 显示分析：验收脚本读三份状态（含覆盖层/视口材质计数），也可直接驱动。
       viewState: () => ({
         cplane: cplaneLabel(activeCPlane, activeCPlaneName),
+        grid: { enabled: gridEnabled, text: cplaneGridStatusText(gridEnabled) },
         section: { ...sectionState, text: formatSectionState(sectionState) },
         zebra: { enabled: zebraEnabled, text: formatZebraState(zebraEnabled) },
         display: { mode: displayMode, text: formatDisplayState(displayMode) },
         overlay: {
+          cplaneGrid: geoOverlay?.cplaneGridInfo?.() ?? null,
           section: geoOverlay?.sectionInfo?.() ?? null,
           zebra: geoOverlay?.zebraInfo?.() ?? null,
           display: geoOverlay?.displayInfo?.() ?? null,
@@ -10291,6 +10387,7 @@ export default {
       selectionStatusHandle?.dispose?.()
       snapStatusHandle?.dispose?.()
       cplaneStatusHandle?.dispose?.()
+      gridStatusHandle?.dispose?.()
       viewStatusHandle?.dispose?.()
       sectionStatusHandle?.dispose?.()
       zebraStatusHandle?.dispose?.()
