@@ -1,5 +1,5 @@
-演示服务 PID=4153876（端口 5399，数据 /tmp/p244-arch-data）
-SERVER bio 最小 UI 已启动: http://127.0.0.1:5399
+演示服务 PID=4169551（端口 5535，数据 /tmp/p244-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5535
 PASS 演示服务就绪
 PASS 能力 cad3d = true
 PASS API 创建全部夹具曲线：{"squareA":"cv-1","squareB":"cv-2","cutter":"cv-3","skew":"cv-4","openCurve":"cv-5"}

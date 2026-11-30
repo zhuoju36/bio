@@ -1,0 +1,515 @@
+演示服务 PID=4169128（端口 5523，数据 /tmp/p259-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5523
+PASS 演示服务就绪
+PASS 能力 cad3d = true
+PASS wasm 内核预热成功
+PASS API 创建三条闭合折线：{"a":"cv-1","b":"cv-2","c":"cv-3"}
+PASS API 创建三张 4×4 平面：{"a":"sf-1","b":"sf-2","c":"sf-3"}
+PASS chain(2 面 + sew) 内核成功：200
+PASS chain 结果进 brep-N：brep-1
+PASS chain 面积 = 32：32
+PASS snapshot(brepId) 200：200
+PASS 快照含非空 brepBase64：2016
+PASS 快照 2 张面：2
+PASS 每张面面积 = 16：[{"area":16},{"area":16}]
+PASS 快照边 ≥6：8
+PASS 每条边有折线点与相邻面
+PASS 快照显示网格非空：{"t":4,"v":8}
+PASS 快照面积 = 32：32
+PASS 快照 valid = true
+PASS 两张开放面不是封闭实体
+PASS 快照包围盒 = (0,0,0)~(8,4,0)：{"min":[0,0,0],"max":[8,4,0]}
+PASS 建内核 surface-N（单面快照的准备）：200
+PASS 内核曲面 id 为 surface-N：surface-1
+PASS snapshot(surfaceId) 200：200
+PASS 单面快照面数 = 1：1
+PASS 单面快照面积 = 16
+PASS 写 polysurface 文档对象 200：200
+PASS polysurface 使用 sf- 前缀：sf-4
+PASS polysurface = 一条 undo：7
+PASS undo 标签 = 创建多重曲面：创建多重曲面
+PASS 文档对象 kind = polysurface
+PASS sources 保留两个来源曲面
+PASS 文档保存精确 BRep 字节
+PASS 文档保存 face 拓扑
+PASS 文档保存 edge 拓扑
+PASS 文档保存显示网格
+PASS 文档 area = 32
+PASS 文档 valid = true
+PASS 文档样式保存
+PASS 单面 polysurface 写入 200：200
+PASS 单面对象也是 sf- 前缀：sf-5
+PASS 保存 arch-geo.json 200：200
+PASS 打开 arch-geo.json 200：200
+PASS 重开后 polysurface 仍在且 id 不变
+PASS 重开后 BRep 字节逐字节相同
+PASS 重开后 face 拓扑保留
+PASS 重开后 edge 拓扑保留
+PASS 重开后显示网格保留
+PASS 重开后单面对象保留
+PASS 打开后历史清空（不是靠重放）
+PASS restore 成功：200
+PASS restore 产出新 brep-N：brep-2
+PASS restore 面积 = 32：32
+PASS restore 面数 = 2：2
+PASS restore valid = true
+PASS restore 结果可网格化且 2 面
+PASS snapshot 同时给 brepId/surfaceId → 400：400
+PASS 坏 BRep base64 → 422：422
+PASS 坏 BRep 422 issues 带 geo-polysurface-invalid：[{"code":"geo-polysurface-invalid","message":"polysurface.brepBase64 不是合法 base64（只接受标准字母表，可选 = padding，不能有空白）","severity":"error","path":"objects[8].brepBase64","objectId":"sf-6"}]
+PASS 失败零写入：原 polysurface 未被破坏
+PASS patch 几何字段 → 400（只能改样式）：400
+PASS restore 坏字节 → 422：422
+PASS 3dm 导出 200：200
+PASS 3dm 导出非空：13116
+PASS 3dm 告警如实说明“网格可落地、精确 B-Rep 仍在 JSON”：多重曲面 sf-4 以三角网格导出为 3dm Mesh（4 三角）；Rhino Brep/NURBS 的多面体序列化未落地，精确 B-Rep 仍保存在 .bio 文档的 brepBase64 / 多重曲面 sf-5 以三角网格导出为 3dm Mesh（2 三角）；Rhino Brep/NURBS 的多面体序列化未落地，精确 B-Rep 仍保存在 .bio 文档的 brepBase64
+PASS 客户端显示 ≥2 个 polysurface：2
+PASS 客户端显示 P259 多面对象：sf-4
+PASS 显示网格有顶点（不依赖内核）：8
+PASS 显示网格有三角形：4
+PASS 显示边界线 ≥6 条：8
+PASS 客户端面积 = 32：32
+PASS 可在客户端选中多重曲面
+PASS 属性面板显示“多重曲面”
+PASS 属性面板显示面/边与 BRep 有效性
+PASS 面板有内容
+截图 /tmp/p259-polysurface.png
+PASS 曲面页显示「多重曲面…」命令
+PASS 预选 2 个曲面时命令可用
+PASS 命令创建 polysurface 文档对象：sf-6
+PASS 命令只新增 1 个对象（无隐藏 brep 结果）
+PASS 命令结果面积 = 32：32
+PASS 命令结果 2 张面：2
+PASS 命令结果 id 为 sf-：sf-6
+PASS 命令写入进入撤销历史：1
+PASS 0 pageerror
+PASS 0 非预期 console error：[]
+PASS 0 原生 dialog
+
+P259 验收：84/84 PASS
+
+{
+  "checks": [
+    {
+      "label": "演示服务就绪",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "能力 cad3d = true",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "wasm 内核预热成功",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "API 创建三条闭合折线",
+      "pass": true,
+      "detail": "{\"a\":\"cv-1\",\"b\":\"cv-2\",\"c\":\"cv-3\"}"
+    },
+    {
+      "label": "API 创建三张 4×4 平面",
+      "pass": true,
+      "detail": "{\"a\":\"sf-1\",\"b\":\"sf-2\",\"c\":\"sf-3\"}"
+    },
+    {
+      "label": "chain(2 面 + sew) 内核成功",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "chain 结果进 brep-N",
+      "pass": true,
+      "detail": "brep-1"
+    },
+    {
+      "label": "chain 面积 = 32",
+      "pass": true,
+      "detail": "32"
+    },
+    {
+      "label": "snapshot(brepId) 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "快照含非空 brepBase64",
+      "pass": true,
+      "detail": "2016"
+    },
+    {
+      "label": "快照 2 张面",
+      "pass": true,
+      "detail": "2"
+    },
+    {
+      "label": "每张面面积 = 16",
+      "pass": true,
+      "detail": "[{\"area\":16},{\"area\":16}]"
+    },
+    {
+      "label": "快照边 ≥6",
+      "pass": true,
+      "detail": "8"
+    },
+    {
+      "label": "每条边有折线点与相邻面",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "快照显示网格非空",
+      "pass": true,
+      "detail": "{\"t\":4,\"v\":8}"
+    },
+    {
+      "label": "快照面积 = 32",
+      "pass": true,
+      "detail": "32"
+    },
+    {
+      "label": "快照 valid = true",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "两张开放面不是封闭实体",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "快照包围盒 = (0,0,0)~(8,4,0)",
+      "pass": true,
+      "detail": "{\"min\":[0,0,0],\"max\":[8,4,0]}"
+    },
+    {
+      "label": "建内核 surface-N（单面快照的准备）",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "内核曲面 id 为 surface-N",
+      "pass": true,
+      "detail": "surface-1"
+    },
+    {
+      "label": "snapshot(surfaceId) 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "单面快照面数 = 1",
+      "pass": true,
+      "detail": "1"
+    },
+    {
+      "label": "单面快照面积 = 16",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "写 polysurface 文档对象 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "polysurface 使用 sf- 前缀",
+      "pass": true,
+      "detail": "sf-4"
+    },
+    {
+      "label": "polysurface = 一条 undo",
+      "pass": true,
+      "detail": "7"
+    },
+    {
+      "label": "undo 标签 = 创建多重曲面",
+      "pass": true,
+      "detail": "创建多重曲面"
+    },
+    {
+      "label": "文档对象 kind = polysurface",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "sources 保留两个来源曲面",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "文档保存精确 BRep 字节",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "文档保存 face 拓扑",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "文档保存 edge 拓扑",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "文档保存显示网格",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "文档 area = 32",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "文档 valid = true",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "文档样式保存",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "单面 polysurface 写入 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "单面对象也是 sf- 前缀",
+      "pass": true,
+      "detail": "sf-5"
+    },
+    {
+      "label": "保存 arch-geo.json 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "打开 arch-geo.json 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "重开后 polysurface 仍在且 id 不变",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "重开后 BRep 字节逐字节相同",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "重开后 face 拓扑保留",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "重开后 edge 拓扑保留",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "重开后显示网格保留",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "重开后单面对象保留",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "打开后历史清空（不是靠重放）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "restore 成功",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "restore 产出新 brep-N",
+      "pass": true,
+      "detail": "brep-2"
+    },
+    {
+      "label": "restore 面积 = 32",
+      "pass": true,
+      "detail": "32"
+    },
+    {
+      "label": "restore 面数 = 2",
+      "pass": true,
+      "detail": "2"
+    },
+    {
+      "label": "restore valid = true",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "restore 结果可网格化且 2 面",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "snapshot 同时给 brepId/surfaceId → 400",
+      "pass": true,
+      "detail": "400"
+    },
+    {
+      "label": "坏 BRep base64 → 422",
+      "pass": true,
+      "detail": "422"
+    },
+    {
+      "label": "坏 BRep 422 issues 带 geo-polysurface-invalid",
+      "pass": true,
+      "detail": "[{\"code\":\"geo-polysurface-invalid\",\"message\":\"polysurface.brepBase64 不是合法 base64（只接受标准字母表，可选 = padding，不能有空白）\",\"severity\":\"error\",\"path\":\"objects[8].brepBase64\",\"objectId\":\"sf-6\"}]"
+    },
+    {
+      "label": "失败零写入：原 polysurface 未被破坏",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "patch 几何字段 → 400（只能改样式）",
+      "pass": true,
+      "detail": "400"
+    },
+    {
+      "label": "restore 坏字节 → 422",
+      "pass": true,
+      "detail": "422"
+    },
+    {
+      "label": "3dm 导出 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "3dm 导出非空",
+      "pass": true,
+      "detail": "13116"
+    },
+    {
+      "label": "3dm 告警如实说明“网格可落地、精确 B-Rep 仍在 JSON”",
+      "pass": true,
+      "detail": "多重曲面 sf-4 以三角网格导出为 3dm Mesh（4 三角）；Rhino Brep/NURBS 的多面体序列化未落地，精确 B-Rep 仍保存在 .bio 文档的 brepBase64 / 多重曲面 sf-5 以三角网格导出为 3dm Mesh（2 三角）；Rhino Brep/NURBS 的多面体序列化未落地，精确 B-Rep 仍保存在 .bio 文档的 brepBase64"
+    },
+    {
+      "label": "客户端显示 ≥2 个 polysurface",
+      "pass": true,
+      "detail": "2"
+    },
+    {
+      "label": "客户端显示 P259 多面对象",
+      "pass": true,
+      "detail": "sf-4"
+    },
+    {
+      "label": "显示网格有顶点（不依赖内核）",
+      "pass": true,
+      "detail": "8"
+    },
+    {
+      "label": "显示网格有三角形",
+      "pass": true,
+      "detail": "4"
+    },
+    {
+      "label": "显示边界线 ≥6 条",
+      "pass": true,
+      "detail": "8"
+    },
+    {
+      "label": "客户端面积 = 32",
+      "pass": true,
+      "detail": "32"
+    },
+    {
+      "label": "可在客户端选中多重曲面",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "属性面板显示“多重曲面”",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "属性面板显示面/边与 BRep 有效性",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "面板有内容",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "曲面页显示「多重曲面…」命令",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "预选 2 个曲面时命令可用",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "命令创建 polysurface 文档对象",
+      "pass": true,
+      "detail": "sf-6"
+    },
+    {
+      "label": "命令只新增 1 个对象（无隐藏 brep 结果）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "命令结果面积 = 32",
+      "pass": true,
+      "detail": "32"
+    },
+    {
+      "label": "命令结果 2 张面",
+      "pass": true,
+      "detail": "2"
+    },
+    {
+      "label": "命令结果 id 为 sf-",
+      "pass": true,
+      "detail": "sf-6"
+    },
+    {
+      "label": "命令写入进入撤销历史",
+      "pass": true,
+      "detail": "1"
+    },
+    {
+      "label": "0 pageerror",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "0 非预期 console error",
+      "pass": true,
+      "detail": "[]"
+    },
+    {
+      "label": "0 原生 dialog",
+      "pass": true,
+      "detail": ""
+    }
+  ],
+  "fatal": null
+}

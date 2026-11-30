@@ -34,6 +34,7 @@ import type {
   GeoBrepKernel,
   GeoBrepOp,
   GeoBrepResult,
+  GeoBrepSnapshot,
   GeoTrimCurveCutter,
   GeoTrimCurveKeep,
   GeoTrimPlane,
@@ -71,6 +72,26 @@ const FAKE_MESH: MeshData = {
     { points: Float32Array.from([0, 0, 0, 1, 0, 0]), faceIds: Uint32Array.from([0]) },
     { points: Float32Array.from([1, 0, 0, 1, 1, 0]), faceIds: Uint32Array.from([0]) },
   ],
+}
+
+/** 假快照：BRep 字节用固定 ASCII，拓扑/网格与 FAKE_MESH 同口径。 */
+const FAKE_SNAPSHOT: GeoBrepSnapshot = {
+  bytes: new TextEncoder().encode('fake-brep-bytes'),
+  topology: {
+    solid: false,
+    faceAreas: [3, 3],
+    edges: [
+      { points: Float32Array.from([0, 0, 0, 1, 0, 0]), faceIndices: Uint32Array.from([0]) },
+      { points: Float32Array.from([1, 0, 0, 1, 1, 0]), faceIndices: Uint32Array.from([1]) },
+    ],
+  },
+  mesh: FAKE_MESH,
+  area: 6,
+  bounds: FAKE_BOUNDS,
+  valid: true,
+  faceCount: 2,
+  edgeCount: 2,
+  vertexCount: 4,
 }
 
 /** 假内核的确定性结果：不追求几何正确，只要求沿 kind 可区分、可断言。 */
@@ -115,6 +136,8 @@ class FakeGeoBrepKernel implements GeoBrepKernel {
   }[] = []
   readonly chains: (readonly GeoBrepChainStep[])[] = []
   readonly tessellations: { brepId: string; options: TessellationOptions | undefined }[] = []
+  readonly captured: { kind: 'brep' | 'surface'; id: string }[] = []
+  readonly restored: Uint8Array[] = []
   readonly disposed: string[] = []
   /** true = 模拟"已经 dispose 过"（内核回 false）。 */
   disposeMiss = false
@@ -188,6 +211,31 @@ class FakeGeoBrepKernel implements GeoBrepKernel {
       area: kind === 'sew' ? 16 : 8,
       bounds: FAKE_BOUNDS,
       faceCount: kind === 'sew' ? 2 : 1,
+      valid: true,
+    }
+  }
+
+  async captureGeoBrep(brepId: string): Promise<GeoBrepSnapshot> {
+    this.#guard()
+    this.captured.push({ kind: 'brep', id: brepId })
+    return FAKE_SNAPSHOT
+  }
+
+  async captureGeoSurface(surfaceId: string): Promise<GeoBrepSnapshot> {
+    this.#guard()
+    this.captured.push({ kind: 'surface', id: surfaceId })
+    return FAKE_SNAPSHOT
+  }
+
+  async restoreGeoBrep(bytes: Uint8Array): Promise<GeoBrepResult> {
+    this.#guard()
+    this.restored.push(Uint8Array.from(bytes))
+    return {
+      brepId: `brep-restore-${this.restored.length}`,
+      kind: 'polysurface',
+      area: 6,
+      bounds: FAKE_BOUNDS,
+      faceCount: 2,
       valid: true,
     }
   }
@@ -590,6 +638,72 @@ describe('曲面缝合 / 修剪（M3 收尾）', () => {
 })
 
 describe('B-rep 路由判定', () => {
+  test('snapshot：brepId → BRep base64/拓扑/网格；surfaceId 二选一', async () => {
+    const { kernel, service } = makeService()
+    const fromBrep = await service.snapshot({ brepId: 'brep-1' })
+    assert.equal(fromBrep.status, 200)
+    assert.equal(typeof fromBrep.body['brepBase64'], 'string')
+    assert.equal((fromBrep.body['brepBase64'] as string).length > 0, true)
+    const topology = fromBrep.body['topology'] as {
+      solid: boolean
+      faces: { area: number }[]
+      edges: { points: number[][]; faceIndices: number[] }[]
+    }
+    assert.equal(topology.faces.length, 2)
+    assert.equal(topology.faces[0]?.area, 3)
+    assert.deepEqual(topology.edges[0]?.points, [
+      [0, 0, 0],
+      [1, 0, 0],
+    ])
+    assert.deepEqual(topology.edges[0]?.faceIndices, [0])
+    const mesh = fromBrep.body['mesh'] as { positionsBase64: string; triangleCount: number }
+    assert.equal(typeof mesh.positionsBase64, 'string')
+    assert.equal(mesh.triangleCount, 2)
+    assert.equal(fromBrep.body['faceCount'], 2)
+    assert.equal(fromBrep.body['edgeCount'], 2)
+    assert.deepEqual(kernel.captured, [{ kind: 'brep', id: 'brep-1' }])
+    assert.doesNotThrow(() => JSON.stringify(fromBrep.body))
+
+    const fromSurface = await service.snapshot({ surfaceId: 'surface-1' })
+    assert.equal(fromSurface.status, 200)
+    assert.deepEqual(kernel.captured[1], { kind: 'surface', id: 'surface-1' })
+  })
+
+  test('snapshot：两个都给/都不给 → 400，且不进内核', async () => {
+    const { kernel, service } = makeService()
+    const both = await service.snapshot({ brepId: 'brep-1', surfaceId: 'surface-1' })
+    assert.equal(both.status, 400)
+    assert.equal(errorOf(both).code, 'solid-invalid-parameter')
+    const none = await service.snapshot({})
+    assert.equal(none.status, 400)
+    assert.equal(kernel.captured.length, 0)
+  })
+
+  test('restore：bytesBase64 → 新 brep-N；坏 base64/空字节 400', async () => {
+    const { kernel, service } = makeService()
+    const ok = await service.restore({
+      bytesBase64: Buffer.from('fake-brep-bytes').toString('base64'),
+    })
+    assert.equal(ok.status, 200)
+    const result = resultOf(ok)
+    assert.equal(result.brepId, 'brep-restore-1')
+    assert.equal(result.kind, 'polysurface')
+    assert.deepEqual(Array.from(kernel.restored[0] ?? []), Array.from(Buffer.from('fake-brep-bytes')))
+
+    const missing = await service.restore({})
+    assert.equal(missing.status, 400)
+    assert.equal(errorOf(missing).code, 'solid-invalid-parameter')
+  })
+
+  test('snapshot / restore 的内核错误按 httpStatusOf 映射', async () => {
+    const { kernel, service } = makeService()
+    kernel.failure = { code: 'solid-body-not-found', message: 'brep 不存在', field: 'brepId' }
+    const snapshot = await service.snapshot({ brepId: 'brep-404' })
+    assert.equal(snapshot.status, 404)
+    const restore = await service.restore({ bytesBase64: 'ZmFrZQ==' })
+    assert.equal(restore.status, 404)
+  })
+
   test('POST /api/solid/brep 是 apply；/tessellate、/dispose、/sew、/trim 是各自动作', () => {
     assert.deepEqual(resolveGeoBrepRoute('POST', '/api/solid/brep'), {
       kind: 'action',

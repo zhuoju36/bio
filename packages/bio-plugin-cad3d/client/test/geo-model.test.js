@@ -1792,3 +1792,76 @@ test('网格统计（P240）：边/边界边/非流形边/表面积进入面板�
   assert.ok(Math.abs(summary.meshArea - 6) < 1e-6)
   assert.equal(summary.kindLabel, '网格')
 })
+
+test('多重曲面（P259）：文档自带网格直接绘制、包围盒/中心/属性不依赖内核', () => {
+  const mesh = encodeMeshGeometry(
+    Float32Array.from([0, 0, 0, 4, 0, 0, 4, 2, 0, 0, 2, 0]),
+    Uint32Array.from([0, 1, 2, 0, 2, 3]),
+    Float32Array.from([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
+  )
+  assert.ok(mesh !== null)
+  const document = {
+    format: 'bio-arch',
+    version: 4,
+    units: 'm',
+    tolerance: 1e-6,
+    layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
+    currentLayerId: 'ly-1',
+    counters: { point: 0, curve: 0, surface: 1, mesh: 0, annotation: 0, block: 0, layer: 1 },
+    objects: [
+      {
+        kind: 'polysurface',
+        id: 'sf-1',
+        layerId: 'ly-1',
+        sources: [],
+        brepBase64: encodeBase64Bytes(new TextEncoder().encode('ISO-10303-21;')),
+        topology: {
+          solid: false,
+          faces: [{ area: 8 }],
+          edges: [
+            { points: [[0, 0, 0], [4, 0, 0]], faceIndices: [0] },
+            { points: [[4, 0, 0], [4, 2, 0]], faceIndices: [0] },
+          ],
+        },
+        mesh: { ...mesh, normalsBase64: mesh.normalsBase64 },
+        area: 8,
+        bounds: { min: [0, 0, 0], max: [4, 2, 0] },
+        valid: true,
+        style: { name: '屋面' },
+      },
+    ],
+  }
+  const data = buildDrawData(document)
+  assert.equal(data.meshes.length, 0, '多重曲面不走 mesh 分支')
+  const surface = data.surfaces.find((entry) => entry.id === 'sf-1')
+  assert.ok(surface !== undefined)
+  assert.equal(surface.kind, 'polysurface')
+  assert.equal(surface.faceCount, 1)
+  assert.equal(surface.area, 8)
+  assert.deepEqual(surface.bounds, { min: [0, 0, 0], max: [4, 2, 0] })
+  assert.equal(surface.positions.length, 12)
+  assert.equal(surface.indices.length, 6)
+  assert.equal(surface.normals.length, 12)
+  assert.equal(surface.edges.length, 2)
+  assert.deepEqual(surface.edges[0].points, [0, 0, 0, 4, 0, 0])
+
+  assert.deepEqual(collectBounds(document), { min: [0, 0, 0], max: [4, 2, 0] })
+  assert.deepEqual(objectCenter(document, 'sf-1'), [2, 1, 0])
+  assert.equal(objectOutline(document, findObject(document, 'sf-1')).points.length, 8)
+
+  const summary = describeObject(document, 'sf-1')
+  assert.equal(summary.kindLabel, '多重曲面')
+  assert.equal(summary.area, 8)
+  assert.equal(summary.faceCount, 1)
+  assert.equal(summary.edgeCount, 2)
+  assert.equal(summary.vertexCount, 4)
+  assert.equal(summary.triangleCount, 2)
+  assert.equal(summary.valid, true)
+  assert.equal(summary.solid, false)
+  assert.equal(summary.polySurface, true)
+  assert.deepEqual(summary.bounds, { min: [0, 0, 0], max: [4, 2, 0] })
+
+  const kernelGeometry = surfaceGeometryOf(document, findObject(document, 'sf-1'))
+  assert.equal(kernelGeometry.kind, 'polysurface')
+  assert.deepEqual(kernelGeometry.bounds, { min: [0, 0, 0], max: [4, 2, 0] })
+})

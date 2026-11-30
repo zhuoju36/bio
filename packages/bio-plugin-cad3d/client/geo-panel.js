@@ -40,7 +40,7 @@ import { formatVisibilityState } from './geo-visibility.js'
 
 /** 生成曲面：显示网格与面积来自内核（P172），平面面仍走文档三角化。 */
 function isGeneratedSurfaceKind(kind) {
-  return GEO_SURFACE_KINDS.includes(kind) && kind !== 'planar-surface'
+  return GEO_SURFACE_KINDS.includes(kind) && kind !== 'planar-surface' && kind !== 'polysurface'
 }
 
 /** 面板稳定 id（`<plugin-id>.<name>`）。 */
@@ -757,6 +757,19 @@ function appendProps(doc, root, summary, options = {}) {
     }
     if (typeof summary.meshId === 'string') add('内核网格', summary.meshId)
     if (typeof summary.meshError === 'string') add('内核错误', summary.meshError)
+  } else if (summary.kind === 'polysurface') {
+    // 多重曲面（P259）：面积/面数/边数/网格都随文档保存，不等内核。
+    add('面积', Number.isFinite(summary.area) ? formatArea(summary.area) : '—')
+    add('面数 / 边数', `${summary.faceCount ?? 0} 面 / ${summary.edgeCount ?? 0} 边`)
+    add('显示网格', `${summary.vertexCount ?? 0} 顶点 / ${summary.triangleCount ?? 0} 三角`)
+    add('封闭实体', summary.solid === true ? '是' : '否（开放壳/复合体）')
+    add('BRep 有效', summary.valid === true ? '是' : '否')
+    if (Array.isArray(summary.bounds?.min) && Array.isArray(summary.bounds?.max)) {
+      add(
+        '包围盒',
+        `(${formatVec3(summary.bounds.min)}) ~ (${formatVec3(summary.bounds.max)}) m`,
+      )
+    }
   } else if (summary.kind === 'planar-surface') {
     if (Array.isArray(summary.corners)) {
       add('角点', `${summary.corners.length} 个`)

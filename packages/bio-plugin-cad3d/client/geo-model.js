@@ -55,6 +55,7 @@ export const GEO_KIND_LABELS = Object.freeze({
   'joined-surface': '缝合面',
   'offset-surface': '偏移面',
   'shell-surface': '壳面',
+  polysurface: '多重曲面',
   mesh: '网格',
   // 块族（P237/B1 文档层，P241 UI）：定义只在浏览器/属性面板里出现，
   // 实例在视口里展开定义几何显示；两者共用一份中文名。
@@ -113,7 +114,16 @@ export const GEO_SURFACE_KINDS = Object.freeze([
   'joined-surface',
   'offset-surface',
   'shell-surface',
+  'polysurface',
 ])
+
+/**
+ * 可交给曲面内核会话的 kind：多重曲面是**自包含 BRep 快照**，显示用文档里的
+ * mesh，不参与 surface-spec/重建链，因此单独排除。
+ */
+export const GEO_KERNEL_SURFACE_KINDS = Object.freeze(
+  GEO_SURFACE_KINDS.filter((kind) => kind !== 'polysurface'),
+)
 
 /** 拾取优先级：点 > 线/曲线 > 面 > 网格（数字小的先赢）。 */
 export const GEO_PICK_PRIORITY = Object.freeze({
@@ -142,6 +152,7 @@ export const GEO_PICK_PRIORITY = Object.freeze({
   'joined-surface': 2,
   'offset-surface': 2,
   'shell-surface': 2,
+  polysurface: 2,
   // 三角网格是实体表面（比曲面更“厚”）：点 > 线 > 面 > 网格。
   // 一个网格通常包住其它对象，若与面同级会让点中面的用户意外选到外壳。
   mesh: 3,
@@ -163,6 +174,11 @@ export const GEO_GROUPS = Object.freeze([
 /** 对象是否属于曲面族（与服务端 `isSurfaceKind` 同一份清单）。 */
 export function isSurfaceObject(object) {
   return isRecord(object) && GEO_SURFACE_KINDS.includes(object.kind)
+}
+
+/** 曲面内核会话能吃的对象（排除自包含的 polysurface）。 */
+export function isKernelSurfaceObject(object) {
+  return isRecord(object) && GEO_KERNEL_SURFACE_KINDS.includes(object.kind)
 }
 
 /** 对象是否是三角网格（`GeoMeshDef`，P176/M5b）。 */
@@ -1078,6 +1094,13 @@ export function surfaceGeometryOf(document, object, depth = 0) {
       if (geometry === null) return null
       return { kind: object.kind, source: geometry, thickness: object.thickness }
     }
+    case 'polysurface': {
+      // 自包含 BRep：文档层能给的“几何”只有保存下来的包围盒/面积；显示网格
+      // 由 buildDrawData 直接解码（不走这里）。
+      const bounds = boundsOfStoredPolySurface(object)
+      if (bounds === null) return null
+      return { kind: 'polysurface', bounds, area: object.area }
+    }
     default:
       return null
   }
@@ -1148,6 +1171,8 @@ export function surfaceProfileCount(documentOrObject, maybeObject) {
     }
     case 'joined-surface':
       return Array.isArray(object.sources) ? object.sources.length : 0
+    case 'polysurface':
+      return Array.isArray(object.sources) ? object.sources.length : 0
     case 'offset-surface':
     case 'shell-surface': {
       const source = document === undefined ? undefined : findObject(document, object.source)
@@ -1206,9 +1231,28 @@ function surfaceGeometryPoints(geometry) {
     case 'offset-surface':
     case 'shell-surface':
       return surfaceGeometryPoints(geometry.source)
+    case 'polysurface': {
+      const points = []
+      const { min, max } = geometry.bounds
+      for (const x of [min[0], max[0]]) {
+        for (const y of [min[1], max[1]]) {
+          for (const z of [min[2], max[2]]) points.push([x, y, z])
+        }
+      }
+      return points
+    }
     default:
       return []
   }
+}
+
+/** 读取多重曲面保存的包围盒（坏字段返回 null，不猜）。 */
+function boundsOfStoredPolySurface(object) {
+  if (!isRecord(object.bounds)) return null
+  const min = vec(object.bounds.min)
+  const max = vec(object.bounds.max)
+  if (min === undefined || max === undefined) return null
+  return { min, max }
 }
 
 function boundsOfPoints(points) {
@@ -2400,6 +2444,42 @@ export function buildDrawData(document) {
       continue
     }
 
+    // 多重曲面（P259）：几何是自包含的 BRep 快照，显示网格直接取自文档，
+    // 不等内核；拓扑里的边折线也一并给出，边界线不需要再回内核。
+    if (object.kind === 'polysurface') {
+      const geometry = decodeMeshGeometry(object.mesh)
+      if (geometry === null) continue
+      const bounds = boundsOfStoredPolySurface(object)
+      const faceCount = Array.isArray(object.topology?.faces) ? object.topology.faces.length : 0
+      const edges = []
+      if (Array.isArray(object.topology?.edges)) {
+        for (const edge of object.topology.edges) {
+          if (!isRecord(edge) || !Array.isArray(edge.points) || edge.points.length < 2) continue
+          const flat = []
+          for (const point of edge.points) {
+            const value = vec(point)
+            if (value === undefined) continue
+            flat.push(value[0], value[1], value[2])
+          }
+          if (flat.length >= 6) edges.push({ points: flat })
+        }
+      }
+      data.surfaces.push({
+        id: object.id,
+        kind: 'polysurface',
+        positions: geometry.positions,
+        indices: geometry.indices,
+        ...(geometry.normals === undefined ? {} : { normals: geometry.normals }),
+        edges,
+        area: Number.isFinite(object.area) ? object.area : null,
+        bounds,
+        faceCount,
+        meshLoaded: true,
+        ...common,
+      })
+      continue
+    }
+
     // 生成曲面（含修剪/缝合历史）：显示网格来自内核（P172），文档层只给元数据；
     // 视口按 `kind` 区分"平面三角形"与"内核 mesh"两条绘制路径。
     if (isSurfaceObject(object)) {
@@ -2491,6 +2571,13 @@ export function collectBounds(document) {
     if (object?.kind === 'mesh') {
       const bounds = meshBoundsOf(object)
       if (bounds === undefined) continue
+      include(bounds.min)
+      include(bounds.max)
+      continue
+    }
+    if (object?.kind === 'polysurface') {
+      const bounds = boundsOfStoredPolySurface(object)
+      if (bounds === null) continue
       include(bounds.min)
       include(bounds.max)
     }
@@ -2655,6 +2742,15 @@ export function objectCenter(document, id) {
     const corners = geometry === null ? null : geometry.corners
     if (!Array.isArray(corners) || corners.length === 0) return null
     return averageOf(corners)
+  }
+  if (object.kind === 'polysurface') {
+    const bounds = boundsOfStoredPolySurface(object)
+    if (bounds === null) return null
+    return [
+      (bounds.min[0] + bounds.max[0]) / 2,
+      (bounds.min[1] + bounds.max[1]) / 2,
+      (bounds.min[2] + bounds.max[2]) / 2,
+    ]
   }
   if (isSurfaceObject(object)) {
     // 生成曲面没有单一"自身坐标"：用引用点（轮廓/截面/路径/边界）的平均中心，
@@ -2986,7 +3082,23 @@ export function describeObject(document, id, extras = {}) {
       summary.area = polygonArea(corners)
     }
   }
-  if (isSurfaceObject(object)) {
+  if (object.kind === 'polysurface') {
+    summary.area = Number.isFinite(object.area) ? object.area : undefined
+    summary.bounds = boundsOfStoredPolySurface(object) ?? undefined
+    summary.faceCount = Array.isArray(object.topology?.faces)
+      ? object.topology.faces.length
+      : 0
+    summary.edgeCount = Array.isArray(object.topology?.edges)
+      ? object.topology.edges.length
+      : 0
+    summary.vertexCount = Number.isFinite(object.mesh?.vertexCount) ? object.mesh.vertexCount : 0
+    summary.triangleCount = Number.isFinite(object.mesh?.triangleCount)
+      ? object.mesh.triangleCount
+      : 0
+    summary.valid = object.valid === true
+    summary.solid = object.topology?.solid === true
+    summary.polySurface = true
+  } else if (isSurfaceObject(object)) {
     summary.profileCount = surfaceProfileCount(document, object)
     const geometry = surfaceGeometryOf(document, object)
     if (geometry !== null) {
