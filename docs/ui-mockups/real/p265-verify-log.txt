@@ -1,5 +1,5 @@
-演示服务 PID=160953（端口 5299，数据 /tmp/p265-arch-data）
-SERVER bio 最小 UI 已启动: http://127.0.0.1:5299
+演示服务 PID=345521（端口 5299，数据 /tmp/p265-arch-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5299
 PASS 演示服务就绪（arch-scheme）
 PASS AI 面板在 dock 的 AI 标签里
 PASS 输入框可见
@@ -44,13 +44,13 @@ PASS 发送后输入框清空
 PASS 用户气泡可见
 PASS Enter 只发一次模型请求
 PASS 模型请求里的 user 文本是自然语言，不是斜杠命令
-PASS 字号与命令输入框一致：11px vs 11px
-PASS 行高与命令输入框一致：17.6px vs 17.6px
-PASS 内边距与命令输入框一致：1px 2px vs 1px 2px
-PASS 边框与命令输入框一致：0px/none vs 0px/none
+PASS 字号与命令输入框一致：11.5px vs 11.5px
+PASS 行高与命令输入框一致：18.4px vs 18.4px
+PASS 内边距与命令输入框一致：0px 7px vs 0px 7px
+PASS 边框与命令输入框一致：1px/solid vs 1px/solid
 PASS 字体族与命令输入框一致
-PASS 输入框高度与命令输入框一致：19.59375 vs 19.59375
-PASS AI 输入行与命令输入行同高：20.59375 vs 20.59375
+PASS 输入框高度与命令输入框一致：28 vs 28
+PASS AI 输入行与命令输入行同高：37 vs 37
 PASS AI 标签与命令标签内容区同高：195 vs 195
 PASS running 时 aria-busy=true
 PASS Enter 入队遵循 /steer 的下一步注入语义：排队 1 条（1 条下步注入 / 0 条结束后发送）
@@ -72,6 +72,6 @@ PASS 0 原生 dialog
 断言：63/63 通过
 
 # P265 验收日志（AI 输入框只留输入框 + 斜杠命令）
-- 时间：2026-11-30T07:05:27.699Z
+- 时间：2026-11-30T10:19:35.406Z
 - 端口：5299（BIO_PROFILE=arch-scheme，假模型）
 - 结论：PASS（63/63，失败 0）
