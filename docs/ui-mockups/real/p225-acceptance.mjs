@@ -5,18 +5,16 @@
  *   node docs/ui-mockups/real/p225-acceptance.mjs
  *
  * 自起演示服务（端口 5278，隔离 /tmp/p225-*，BIO_PROFILE=arch-scheme）：
- *  ① 首屏可见免责声明常驻条（工程辅助软件 / 不用于施工图审查签字 / 需注册工程师复核），
- *     位置在状态栏上方，且没有首次启动强制模态；
- *  ② 点「详情」打开 `role=dialog` + `data-role="legal-notice"` 对话框：
+ *  ① 首屏没有免责声明常驻条（底部不再压一条「工程辅助软件…」），
+ *     状态栏保留「法律声明」入口，且没有首次启动强制模态；
+ *  ② 点状态栏「法律声明」打开 `role=dialog` + `data-role="legal-notice"` 对话框：
  *     无担保、不用于审查签字验收、注册工程师复核、AI 会发往模型提供方、
  *     NOTICE/THIRD_PARTY_LICENSES、版本号；焦点在对话框内；
- *  ③ 关闭按钮与 Esc 都能关闭，关闭后焦点回到打开它的按钮；
- *  ④ 点「收起」后常驻条隐藏并写 localStorage，状态栏「法律声明」入口仍在；
- *     刷新后仍隐藏、入口仍能打开；清掉存储后刷新常驻条恢复；
- *  ⑤ AI 抽屉底部有合规提示（AI 可能出错 / 对话会发送给模型提供方），
+ *  ③ 关闭按钮与 Esc 都能关闭，关闭后焦点回到入口；刷新后仍无常驻条、入口可开；
+ *  ④ AI 抽屉底部有合规提示（AI 可能出错 / 对话会发送给模型提供方），
  *     输入框仍可用（不改变发送流程）；
- *  ⑥ 用真实命令创建一个点后导出 3dm：下载触发、toast 含「不用于施工」；
- *  ⑦ 0 pageerror / 0 非预期 console error / 0 原生 dialog；截图 p225-01…06。
+ *  ⑤ 用真实命令创建一个点后导出 3dm：下载触发、toast 含「不用于施工」；
+ *  ⑥ 0 pageerror / 0 非预期 console error / 0 原生 dialog；截图 p225-01…05。
  *
  * 日志写 p225-verify-log.txt。
  */
@@ -38,8 +36,6 @@ const CHROME =
 const DATA_DIR = '/tmp/p225-legal-data'
 const WORKSPACE_DIR = '/tmp/p225-legal-workspace'
 const LOG_PATH = resolve(HERE, 'p225-verify-log.txt')
-/** 与 app.js 的存储 key 一致；验收通过界面操作读写，不直接篡改内部状态。 */
-const LEGAL_STORAGE_KEY = 'bio.legal-notice.collapsed.v1'
 
 const log = []
 const note = (line) => {
@@ -182,62 +178,53 @@ try {
     })
 
     await page.goto(BASE, { waitUntil: 'load' })
-    const banner = page.locator('[data-role="legal-banner"]')
-    await banner.waitFor({ state: 'visible', timeout: 30000 })
+    const statusEntry = page.locator('[data-command="bio.legal.notice"]')
+    await statusEntry.waitFor({ state: 'visible', timeout: 30000 })
 
-    /* ───────── ③ 首屏常驻免责声明 ───────── */
-    const bannerText = await banner.innerText()
-    expect(bannerText.includes('工程辅助软件'), '首屏免责声明含「工程辅助软件」', bannerText)
+    /* ───────── ③ 首屏：没有常驻条，状态栏保留「法律声明」入口 ───────── */
+    expect((await page.locator('[data-role="legal-banner"]').count()) === 0, '首屏没有法律声明常驻条')
     expect(
-      bannerText.includes('不用于施工图审查/签字'),
-      '首屏免责声明含「不用于施工图审查/签字」',
-      bannerText,
+      (await page.locator('.bio-legal-notice').count()) === 0,
+      '首屏没有常驻条节点（.bio-legal-notice）',
     )
+    expect(await statusEntry.isVisible(), '状态栏「法律声明」入口可见')
+    expect((await statusEntry.innerText()).includes('法律声明'), '状态栏入口文案为「法律声明」')
     expect(
-      bannerText.includes('结果须由注册工程师复核'),
-      '首屏免责声明含「结果须由注册工程师复核」',
-      bannerText,
+      (await page.locator('[data-role="legal-detail"]').count()) === 0,
+      '常驻条的「详情」按钮已移除',
     )
-    const detailButton = banner.locator('[data-role="legal-detail"]')
-    expect((await detailButton.innerText()) === '详情', '常驻条有「详情」按钮')
-    expect(await detailButton.isVisible(), '「详情」按钮可见')
-    const dismissButton = banner.locator('[data-role="legal-dismiss"]')
-    expect(await dismissButton.isVisible(), '常驻条可收起（有收起按钮）')
-
-    const bannerBox = await banner.boundingBox()
-    const statusBox = await page.locator('.bio-status').boundingBox()
-    expect(bannerBox !== null && statusBox !== null, '常驻条与状态栏都有可见几何')
-    expect(
-      bannerBox !== null && statusBox !== null
-        ? bannerBox.y + bannerBox.height <= statusBox.y + 0.5
-        : false,
-      '常驻条位于状态栏上方（不覆盖状态栏）',
-      JSON.stringify({ bannerBottom: bannerBox && bannerBox.y + bannerBox.height, statusTop: statusBox?.y }),
-    )
-
     // 首屏不能出现强制模态：否则既有验收脚本会被挡住。
     expect(
       (await page.locator('[data-role="legal-notice"]').count()) === 0,
       '首屏没有强制打开法律声明模态',
     )
     expect(nativeDialogs.length === 0, '首屏没有原生 dialog', nativeDialogs.join(','))
-    // 常驻条不覆盖画布中心：点画布仍落到画布（而不是免责声明条）。
-    const centerHit = await page.evaluate(() => {
-      const root = document.querySelector('.bio-center')
-      if (root === null) return ''
-      const rect = root.getBoundingClientRect()
-      const element = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
-      return element === null ? '' : element.closest('[data-role="legal-banner"]') === null ? 'free' : 'blocked'
+    // 状态栏贴底：常驻条移除后它才是最底部一层（不再被顶起 24px）。
+    const layout = await page.evaluate(() => {
+      const status = document.querySelector('.bio-status')
+      const banner = document.querySelector('[data-role="legal-banner"]')
+      return {
+        statusBottom: status === null ? null : status.getBoundingClientRect().bottom,
+        viewportHeight: window.innerHeight,
+        hasBanner: banner !== null,
+        rootLifted: document.getElementById('root')?.classList.contains('bio-has-legal-notice') === true,
+      }
     })
-    expect(centerHit === 'free', '常驻条不覆盖工作区中心（不阻塞正常操作）', centerHit)
+    expect(
+      layout.statusBottom !== null && layout.statusBottom >= layout.viewportHeight - 1,
+      '状态栏贴底（常驻条不再占一行）',
+      JSON.stringify(layout),
+    )
+    expect(layout.hasBanner === false, '首屏没有 legal-banner 节点')
+    expect(layout.rootLifted === false, '首屏没有 toast 抬升标记')
     await page.screenshot({ path: resolve(HERE, 'p225-01-first-screen.png') })
     note('截图 p225-01-first-screen.png')
 
-    /* ───────── ④ 法律声明对话框 ───────── */
+    /* ───────── ④ 法律声明对话框（状态栏入口）───────── */
     const dialog = page.locator('[role="dialog"][data-role="legal-notice"]')
-    await detailButton.click()
+    await statusEntry.click()
     await dialog.waitFor({ state: 'visible', timeout: 15000 })
-    expect(await dialog.isVisible(), '点「详情」打开法律声明对话框')
+    expect(await dialog.isVisible(), '点状态栏「法律声明」打开对话框')
     expect(
       (await dialog.getAttribute('aria-modal')) === 'true',
       '法律声明是模态对话框（打开期间焦点在内）',
@@ -281,82 +268,38 @@ try {
     await waitUntil(async () => (await dialog.count()) === 0, '点关闭后对话框移除', 10000)
     expect((await page.locator('[data-role="legal-notice"]').count()) === 0, '关闭按钮可关闭对话框')
     const focusAfterClose = await page.evaluate(
-      () => document.activeElement?.getAttribute('data-role') ?? '',
+      () => document.activeElement?.getAttribute('data-command') ?? '',
     )
-    expect(focusAfterClose === 'legal-detail', '关闭后焦点回到「详情」按钮', focusAfterClose)
+    expect(focusAfterClose === 'bio.legal.notice', '关闭后焦点回到状态栏入口', focusAfterClose)
 
-    await detailButton.click()
+    await statusEntry.click()
     await dialog.waitFor({ state: 'visible', timeout: 15000 })
     expect(await dialog.isVisible(), 'Esc 测试前可再次打开对话框')
     await page.keyboard.press('Escape')
     await waitUntil(async () => (await dialog.count()) === 0, 'Esc 后对话框移除', 10000)
     expect((await page.locator('[data-role="legal-notice"]').count()) === 0, 'Esc 可关闭对话框')
 
-    /* ───────── ⑥ 收起 + 持久化 + 状态栏入口 ───────── */
-    await dismissButton.click()
-    expect(await banner.isHidden(), '点「收起」后常驻条隐藏')
-    const stored = await page.evaluate((key) => localStorage.getItem(key), LEGAL_STORAGE_KEY)
-    expect(stored === '1', '收起状态写入 localStorage', String(stored))
-    expect(
-      await page.evaluate(() => document.getElementById('root')?.classList.contains('bio-has-legal-notice') === false),
-      '收起后移除 toast 抬升标记',
-    )
-    const statusEntry = page.locator('[data-command="bio.legal.notice"]')
-    await statusEntry.waitFor({ state: 'visible', timeout: 10000 })
-    expect(await statusEntry.isVisible(), '收起后状态栏仍有「法律声明」入口')
-    expect((await statusEntry.innerText()).includes('法律声明'), '状态栏入口文案为「法律声明」')
+    /* ───────── ⑥ 刷新后仍无常驻条，状态栏入口仍可打开 ───────── */
+    await page.reload({ waitUntil: 'load' })
+    await statusEntry.waitFor({ state: 'visible', timeout: 30000 })
+    expect((await page.locator('[data-role="legal-banner"]').count()) === 0, '刷新后仍没有常驻条')
+    expect(await statusEntry.isVisible(), '刷新后状态栏入口仍存在')
     await statusEntry.click()
     await dialog.waitFor({ state: 'visible', timeout: 15000 })
-    expect(await dialog.isVisible(), '收起后点状态栏入口仍能打开法律声明')
+    expect(await dialog.isVisible(), '刷新后入口仍可打开法律声明')
+    await page.screenshot({ path: resolve(HERE, 'p225-03-status-entry.png') })
+    note('截图 p225-03-status-entry.png')
     await dialog.locator('.bio-dialog-close').click()
     await waitUntil(async () => (await dialog.count()) === 0, '标题栏关闭按钮可关闭', 10000)
     expect(true, '对话框标题栏关闭按钮可用')
-    await page.screenshot({ path: resolve(HERE, 'p225-03-collapsed.png') })
-    note('截图 p225-03-collapsed.png')
-
-    // 刷新：收起状态仍在，入口仍可打开。
-    await page.reload({ waitUntil: 'load' })
-    await banner.waitFor({ state: 'attached', timeout: 30000 })
-    expect(await banner.isHidden(), '刷新后常驻条仍隐藏（localStorage 生效）')
-    const statusEntryAfterReload = page.locator('[data-command="bio.legal.notice"]')
-    await statusEntryAfterReload.waitFor({ state: 'visible', timeout: 30000 })
-    expect(await statusEntryAfterReload.isVisible(), '刷新后状态栏入口仍存在')
-    await statusEntryAfterReload.click()
-    await page.locator('[role="dialog"][data-role="legal-notice"]').waitFor({
-      state: 'visible',
-      timeout: 15000,
-    })
-    expect(
-      await page.locator('[role="dialog"][data-role="legal-notice"]').isVisible(),
-      '刷新后入口仍可打开法律声明',
-    )
-    await page.keyboard.press('Escape')
-    await waitUntil(
-      async () => (await page.locator('[data-role="legal-notice"]').count()) === 0,
-      '刷新后 Esc 关闭',
-      10000,
-    )
-    expect(
-      (await page.locator('[data-role="legal-notice"]').count()) === 0,
-      '刷新后 Esc 可关闭对话框',
-    )
-
-    // 清掉存储再刷新：常驻条恢复（证明"收起"不是一次性消失）。
-    await page.evaluate((key) => localStorage.removeItem(key), LEGAL_STORAGE_KEY)
-    await page.reload({ waitUntil: 'load' })
-    await banner.waitFor({ state: 'visible', timeout: 30000 })
-    expect(await banner.isVisible(), '清掉存储后刷新常驻条恢复')
-    expect(
-      await page.evaluate(() => document.getElementById('root')?.classList.contains('bio-has-legal-notice') === true),
-      '恢复后重新启用 toast 抬升标记',
-    )
-    await page.screenshot({ path: resolve(HERE, 'p225-04-restored.png') })
-    note('截图 p225-04-restored.png')
 
     /* ───────── ⑦ AI 抽屉合规提示 ───────── */
+    // P235 后 AI 面板整体在底部 dock 的「AI」标签里：点标签比 Ctrl+L 稳
+    // （命令标签下 Ctrl+L 是"清屏"，会把刚切过去的 AI 标签抢回来）。
+    const aiTab = page.locator('[data-role="dock-tab"][data-dock-tab="ai"]')
+    await aiTab.waitFor({ state: 'visible', timeout: 180000 })
+    await aiTab.click()
     await page.waitForSelector('.bio-ai-input', { state: 'visible', timeout: 180000 })
-    // Ctrl+L 是 AI 面板自己的"展开抽屉并聚焦"快捷键（不触发浏览器地址栏）。
-    await page.keyboard.press('Control+l')
     const aiNote = page.locator('[data-role="ai-legal-note"]')
     await aiNote.waitFor({ state: 'visible', timeout: 15000 })
     const aiNoteText = await aiNote.innerText()
@@ -366,8 +309,8 @@ try {
     expect(await page.locator('.bio-ai-input').isVisible(), 'AI 输入框仍可见（不改变发送流程）')
     expect((await page.locator('.bio-ai-input').isEnabled()), 'AI 输入框仍可用')
     expect((await page.locator('.bio-ai-send-btn').count()) === 1, 'AI 发送按钮仍存在')
-    await page.screenshot({ path: resolve(HERE, 'p225-05-ai-note.png') })
-    note('截图 p225-05-ai-note.png')
+    await page.screenshot({ path: resolve(HERE, 'p225-04-ai-note.png') })
+    note('截图 p225-04-ai-note.png')
     // 收起抽屉，避免遮住后续功能区操作。
     await page.keyboard.press('Escape')
     await waitUntil(
@@ -384,7 +327,7 @@ try {
     const objectCount = async () => (await geoState()).document.objects.length
     expect((await objectCount()) === 0, '导出前几何文档为空')
 
-    // 真实界面创建一个点：同时证明常驻条不挡功能区/对话框。
+    // 真实界面创建一个点：证明移除常驻条后功能区/对话框操作正常。
     await clickRibbonCommand(page, 'cad3d.geo.point')
     const pointDialog = page.locator('[data-geo-dialog="point"]')
     await pointDialog.waitFor({ state: 'visible', timeout: 30000 })
@@ -394,7 +337,7 @@ try {
     await page.locator('.bio-geo-dialog-footer [data-action="submit"]').click()
     await pointDialog.waitFor({ state: 'detached', timeout: 30000 })
     await waitUntil(async () => (await objectCount()) === 1, '界面创建 1 个点', 15000)
-    expect((await objectCount()) === 1, '常驻条显示时仍能正常创建对象')
+    expect((await objectCount()) === 1, '移除常驻条后仍能正常创建对象')
 
     const downloadPromise = page.waitForEvent('download', { timeout: 30000 })
     await clickRibbonCommand(page, 'cad3d.geo.export-3dm')
@@ -414,8 +357,8 @@ try {
       '导出 toast 含「注册工程师复核」',
       String(exportToast),
     )
-    await page.screenshot({ path: resolve(HERE, 'p225-06-export-toast.png') })
-    note('截图 p225-06-export-toast.png')
+    await page.screenshot({ path: resolve(HERE, 'p225-05-export-toast.png') })
+    note('截图 p225-05-export-toast.png')
     expect((await objectCount()) === 1, '导出不改变几何文档（只读）')
 
     /* ───────── ⑨ 控制台 / 原生对话框 ───────── */
