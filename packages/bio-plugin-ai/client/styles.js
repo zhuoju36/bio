@@ -42,22 +42,24 @@ export const ASSISTANT_STYLES = `
 }
 
 /*
- * P265：输入框与命令输入框（.bio-cmd-dock-input）逐项对齐——字号/行高/
- * 内边距/边框/字体族都取同一组值。命令输入框是 11px 等宽、1.6 行高、
- * 浏览器默认 input 的 1px 2px 内边距、无边框；这里显式写死同一组值，
- * 不再依赖“看起来差不多”。
+ * P265/P285：输入框与命令输入框（.bio-cmd-dock-input）逐项对齐——字号/
+ * 行高/内边距/边框/字体族/高度都取同一组值：集中字号 --bio-font-ui
+ * （11.5px）、行高 1.6、内边距 0 7px、1px 边框、高度 --bio-control-ui
+ * （28px）。box-sizing:border-box 让 28px 就是**可见高度**，量出来不再
+ * 多出上下 2px 边框（否则 AI/命令两行会差 2px）。
  */
 .bio-ai-form .bio-ai-input {
   flex: 1 1 auto;
   min-width: 60px;
-  height: 26px;
+  box-sizing: border-box;
+  height: var(--bio-control-ui);
   padding: 0 7px;
   border: 1px solid var(--bio-line);
   border-radius: var(--bio-radius-sm);
   outline: none;
   background: var(--bio-field);
   color: var(--bio-text);
-  font: var(--bio-font-xs) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font: var(--bio-font-ui) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 .bio-ai-form .bio-ai-input:focus {
   border-color: var(--bio-accent-border);
@@ -112,7 +114,7 @@ export const ASSISTANT_STYLES = `
   padding: 3px var(--bio-space-2);
   border-radius: var(--bio-radius-sm);
   color: var(--bio-text);
-  font: var(--bio-font-xs) / 1.6 ui-sans-serif, system-ui, sans-serif;
+  font: var(--bio-font-ui) / 1.6 ui-sans-serif, system-ui, sans-serif;
   cursor: pointer;
 }
 
@@ -162,7 +164,7 @@ export const ASSISTANT_STYLES = `
   background: var(--bio-control-bg);
   color: var(--bio-text, #d8e2ec);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--bio-font-ui);
   cursor: pointer;
 }
 
@@ -207,7 +209,7 @@ export const ASSISTANT_STYLES = `
   padding: 0 12px;
   border-bottom: 1px solid var(--bio-line, #26313d);
   color: var(--bio-muted, #7d8b9a);
-  font-size: 11.5px;
+  font-size: var(--bio-font-ui);
 }
 
 .bio-ai-legend {
@@ -237,7 +239,7 @@ export const ASSISTANT_STYLES = `
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(--bio-font-ui);
   cursor: pointer;
   padding: 2px 4px;
 }
@@ -255,11 +257,11 @@ export const ASSISTANT_STYLES = `
 /* 抽屉底部的合规提示（P224）：常驻一行，不参与对话滚动，也不逐轮追加。 */
 .bio-ai-legal-note {
   flex: none;
-  /* 与命令输入框下方提示行完全同一套排版。 */
+  /* 与命令输入框下方提示行完全同一套排版（P285：11.5px / 1.5）。 */
   padding: 0 var(--bio-space-2) var(--bio-space-1);
   border-top: none;
   color: var(--bio-muted);
-  font: 10.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font: var(--bio-font-ui) / 1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -305,7 +307,7 @@ export const ASSISTANT_STYLES = `
 .bio-ai-bubble {
   min-width: 0;
   /* 与命令历史同一字号/行高，切换标签时正文不再一大一小。 */
-  font: var(--bio-font-xs) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font: var(--bio-font-ui) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -327,7 +329,7 @@ export const ASSISTANT_STYLES = `
 .bio-ai-ctx h5 {
   margin: 0 0 7px;
   color: var(--bio-muted, #7d8b9a);
-  font-size: 11px;
+  font-size: var(--bio-font-ui);
   font-weight: 500;
   letter-spacing: 0.6px;
   text-transform: uppercase;
@@ -343,7 +345,7 @@ export const ASSISTANT_STYLES = `
   gap: 10px;
   padding: 3px 0;
   border-bottom: 1px dashed var(--bio-line);
-  font-size: 12px;
+  font-size: var(--bio-font-ui);
 }
 
 .bio-ai-kv span:first-child {
@@ -369,7 +371,7 @@ export const ASSISTANT_STYLES = `
   border-radius: 5px;
   background: var(--bio-chip-bg);
   color: var(--bio-text-dim);
-  font: 11.5px/1 ui-monospace, Menlo, Consolas, monospace;
+  font: var(--bio-font-ui) / 1 ui-monospace, Menlo, Consolas, monospace;
 }
 
 .bio-ai-tool-chip.is-read {
@@ -386,14 +388,14 @@ export const ASSISTANT_STYLES = `
 .bio-ai-ctx-hint {
   margin: 10px 0 0;
   color: var(--bio-muted, #7d8b9a);
-  font-size: 11.5px;
+  font-size: var(--bio-font-ui);
   line-height: 1.6;
 }
 
 .bio-ai-ctx-warn {
   margin: 4px 0 0;
   color: var(--bio-warn);
-  font-size: 11.5px;
+  font-size: var(--bio-font-ui);
   line-height: 1.6;
 }
 
@@ -426,7 +428,7 @@ export const ASSISTANT_STYLES = `
 
 .bio-ai-queue-summary {
   color: var(--bio-accent-text);
-  font: var(--bio-font-xs) / 1.5 inherit;
+  font: var(--bio-font-ui) / 1.5 inherit;
 }
 
 .bio-ai-queue-list {
@@ -449,7 +451,7 @@ export const ASSISTANT_STYLES = `
   border-radius: var(--bio-radius-sm);
   background: var(--bio-control-bg);
   color: var(--bio-muted);
-  font: var(--bio-font-xs) / 1.2 inherit;
+  font: var(--bio-font-ui) / 1.2 inherit;
   cursor: pointer;
 }
 
@@ -467,7 +469,7 @@ export const ASSISTANT_STYLES = `
   border-radius: var(--bio-radius-sm);
   background: var(--bio-field);
   color: var(--bio-text);
-  font: var(--bio-font-xs) / 1 inherit;
+  font: var(--bio-font-ui) / 1 inherit;
 }
 
 .bio-ai-queue-act {
@@ -477,7 +479,7 @@ export const ASSISTANT_STYLES = `
   border-radius: var(--bio-radius-sm);
   background: transparent;
   color: var(--bio-muted);
-  font: var(--bio-font-xs) / 1.2 inherit;
+  font: var(--bio-font-ui) / 1.2 inherit;
   cursor: pointer;
 }
 
@@ -511,7 +513,7 @@ export const ASSISTANT_STYLES = `
 }
 
 .bio-ai-plan-title {
-  font: var(--bio-font-md) / 1.3 inherit;
+  font: var(--bio-font-ui) / 1.3 inherit;
   color: var(--bio-text);
   font-weight: 600;
 }
@@ -521,7 +523,7 @@ export const ASSISTANT_STYLES = `
   border: 1px solid var(--bio-line);
   border-radius: var(--bio-radius-sm);
   color: var(--bio-muted);
-  font: var(--bio-font-xs) / 1.2 inherit;
+  font: var(--bio-font-ui) / 1.2 inherit;
 }
 
 .bio-ai-plan-status.is-running,
@@ -546,18 +548,19 @@ export const ASSISTANT_STYLES = `
 
 .bio-ai-plan-goal {
   width: 100%;
-  height: 26px;
+  box-sizing: border-box;
+  height: var(--bio-control-ui);
   padding: 0 7px;
   border: 1px solid var(--bio-line);
   border-radius: var(--bio-radius-sm);
   background: var(--bio-field);
   color: var(--bio-text);
-  font: var(--bio-font-sm) / 1 inherit;
+  font: var(--bio-font-ui) / 1 inherit;
 }
 
 .bio-ai-plan-review {
   color: var(--bio-muted);
-  font: var(--bio-font-xs) / 1.5 inherit;
+  font: var(--bio-font-ui) / 1.5 inherit;
 }
 
 .bio-ai-plan-reviews {
@@ -565,7 +568,7 @@ export const ASSISTANT_STYLES = `
   flex-direction: column;
   gap: 2px;
   color: var(--bio-muted);
-  font: var(--bio-font-xs) / 1.5 inherit;
+  font: var(--bio-font-ui) / 1.5 inherit;
 }
 
 .bio-ai-plan-review-round.is-pass {
@@ -594,7 +597,7 @@ export const ASSISTANT_STYLES = `
 
 .bio-ai-plan-index {
   color: var(--bio-muted);
-  font: var(--bio-font-xs) / 1 inherit;
+  font: var(--bio-font-ui) / 1 inherit;
   text-align: right;
 }
 
@@ -606,7 +609,7 @@ export const ASSISTANT_STYLES = `
   border-radius: var(--bio-radius-sm);
   background: var(--bio-field);
   color: var(--bio-text);
-  font: var(--bio-font-xs) / 1 inherit;
+  font: var(--bio-font-ui) / 1 inherit;
 }
 
 .bio-ai-plan-writes {
@@ -614,12 +617,12 @@ export const ASSISTANT_STYLES = `
   align-items: center;
   gap: 3px;
   color: var(--bio-muted);
-  font: var(--bio-font-xs) / 1 inherit;
+  font: var(--bio-font-ui) / 1 inherit;
 }
 
 .bio-ai-plan-taskstatus {
   color: var(--bio-muted);
-  font: var(--bio-font-xs) / 1 inherit;
+  font: var(--bio-font-ui) / 1 inherit;
   white-space: nowrap;
 }
 
@@ -637,18 +640,19 @@ export const ASSISTANT_STYLES = `
 
 .bio-ai-plan-issues {
   color: var(--bio-error-text);
-  font: var(--bio-font-xs) / 1.5 inherit;
+  font: var(--bio-font-ui) / 1.5 inherit;
 }
 
 .bio-ai-plan-reason {
   width: 100%;
-  height: 26px;
+  box-sizing: border-box;
+  height: var(--bio-control-ui);
   padding: 0 7px;
   border: 1px solid var(--bio-line);
   border-radius: var(--bio-radius-sm);
   background: var(--bio-field);
   color: var(--bio-text);
-  font: var(--bio-font-xs) / 1 inherit;
+  font: var(--bio-font-ui) / 1 inherit;
 }
 
 .bio-ai-plan-acts {
@@ -662,7 +666,7 @@ export const ASSISTANT_STYLES = `
   padding: 5px 9px;
   border-left: 2px solid var(--bio-line);
   color: var(--bio-muted);
-  font: var(--bio-font-xs) / 1.5 inherit;
+  font: var(--bio-font-ui) / 1.5 inherit;
 }
 
 .bio-ai-notice.is-stopped {
@@ -695,7 +699,7 @@ export const ASSISTANT_STYLES = `
 .bio-ai-mail,
 .bio-ai-task-line {
   color: var(--bio-muted);
-  font: var(--bio-font-xs) / 1.5 inherit;
+  font: var(--bio-font-ui) / 1.5 inherit;
 }
 
 .bio-ai-task-line.is-ok {
@@ -712,7 +716,7 @@ export const ASSISTANT_STYLES = `
   border-radius: var(--bio-radius-sm);
   background: var(--bio-row);
   color: var(--bio-muted);
-  font: var(--bio-font-xs) / 1.5 inherit;
+  font: var(--bio-font-ui) / 1.5 inherit;
 }
 
 .bio-ai-review.is-ok {
@@ -779,9 +783,11 @@ export const ASSISTANT_STYLES = `
 }
 .bio-ai-assistant.is-dock .bio-ai-form {
   flex: 0 0 auto;
-  /* 与命令标签的输入行同高：只留横向内边距，输入框自身
-   * 的 padding 与命令输入框一致（1px 2px），不再额外加 4px 上下留白。 */
-  padding: 0 var(--bio-space-2);
+  /* 与命令标签的输入行同高：上下都留 var(--bio-space-1)，输入框自身
+   * 的内边距/边框/高度与命令输入框一致（P285：28px）。两行都是
+   * 1px 上边框 + 4px + 28px + 4px = 37px，切标签时底栏不跳。
+   * 旧实现只留横向内边距，导致 AI 行比命令行矮 8px（P265 回归失败）。 */
+  padding: var(--bio-space-1) var(--bio-space-2);
   border-top: 1px solid var(--bio-line);
   background: var(--bio-panel);
 }

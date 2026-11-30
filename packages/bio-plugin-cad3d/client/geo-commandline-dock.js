@@ -109,7 +109,7 @@ export const COMMAND_DOCK_STYLES = `
   overflow: auto;
   padding: var(--bio-space-1) var(--bio-space-2);
   background: var(--bio-field);
-  font: var(--bio-font-xs) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font: var(--bio-font-ui) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 .bio-cmd-dock-entry {
   white-space: pre-wrap;
@@ -146,7 +146,7 @@ export const COMMAND_DOCK_STYLES = `
   padding: var(--bio-space-1) var(--bio-space-2);
   border-left: 1px solid var(--bio-line);
   background: var(--bio-panel);
-  font: 11.5px/1.5 ui-sans-serif, system-ui, sans-serif;
+  font: var(--bio-font-ui) / 1.5 ui-sans-serif, system-ui, sans-serif;
   color: var(--bio-muted);
 }
 .bio-cmd-dock-side-title {
@@ -187,7 +187,7 @@ export const COMMAND_DOCK_STYLES = `
   border-top: 1px solid var(--bio-line);
   background: var(--bio-panel);
   color: var(--bio-muted);
-  font: 11.5px/1.5 ui-sans-serif, system-ui, sans-serif;
+  font: var(--bio-font-ui) / 1.5 ui-sans-serif, system-ui, sans-serif;
   overflow: hidden;
 }
 .bio-cmd-dock-prompt-text {
@@ -216,19 +216,22 @@ export const COMMAND_DOCK_STYLES = `
 }
 .bio-cmd-dock-sign {
   color: var(--bio-accent-text);
-  font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font: var(--bio-font-ui) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 .bio-cmd-dock-input {
   flex: 1 1 auto;
   width: 100%;
-  height: 26px;
+  box-sizing: border-box;
+  /* P285：与 AI 输入框同一档——11.5px / 1.6、28px 可见高度。
+   * border-box 让量到的 rect 就是 28px（含 1px 边框）。 */
+  height: var(--bio-control-ui);
   padding: 0 7px;
   border: 1px solid var(--bio-line);
   border-radius: var(--bio-radius-sm);
   outline: none;
   background: var(--bio-field);
   color: var(--bio-text);
-  font: var(--bio-font-xs) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font: var(--bio-font-ui) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 .bio-cmd-dock-input:focus {
   border-color: var(--bio-accent-border);
@@ -238,7 +241,8 @@ export const COMMAND_DOCK_STYLES = `
   flex: 0 0 auto;
   padding: 0 var(--bio-space-2) var(--bio-space-1);
   color: var(--bio-muted);
-  font: 10.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* 与 AI 合规提示同一套排版（P285：11.5px / 1.5）。 */
+  font: var(--bio-font-ui) / 1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -274,7 +278,7 @@ export const COMMAND_DOCK_STYLES = `
   border-radius: var(--bio-radius-sm);
   background: var(--bio-panel);
   box-shadow: 0 4px 18px var(--bio-shadow);
-  font: var(--bio-font-xs) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font: var(--bio-font-ui) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 .bio-cmd-dock-completion[hidden] {
   display: none;
