@@ -114,6 +114,26 @@ export type {
   QuadRemeshResult,
   QuadRemeshSymmetryAxis,
 } from './quad.ts'
+export {
+  QUAD_PROBE_FIXTURE_IDS,
+  QUAD_PROBE_GATE_THRESHOLDS,
+  createQuadProbeFixture,
+  createQuadProbeFixtures,
+  evaluateQuadProbeGate,
+  measureQuadProbe,
+  sameQuadMesh,
+  writePolygonObj,
+} from './quad-probe.ts'
+export type {
+  QuadProbeFaceSizeBucket,
+  QuadProbeFixture,
+  QuadProbeFixtureId,
+  QuadProbeGateCheck,
+  QuadProbeGateResult,
+  QuadProbeMeasureInput,
+  QuadProbeMetrics,
+  QuadProbeModelType,
+} from './quad-probe.ts'
 export type {
   DegenerateResult,
   OrientResult,
