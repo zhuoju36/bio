@@ -146,7 +146,7 @@ export function buildSurfaceDisplay(input, builders) {
         continue
       }
       const corners = Array.isArray(visual.corners) ? visual.corners : null
-      if (corners === null || corners.length < 4) {
+      if (corners === null || (corners.length !== 3 && corners.length !== 4)) {
         result.skipped += 1
         continue
       }
@@ -170,6 +170,13 @@ export function buildSurfaceDisplay(input, builders) {
     }
     const inactiveHere = inactive.has(member.id) || visual.inactive === true
     if (path === 'filled') {
+      // 填充面目前只有四角棱柱（`plateSolid` 按 4 角点建 12 个三角形）；
+      // 三角面的填充显示不在本轮范围，按"本模式不画"跳过（默认 wire 仍画轮廓）。
+      const filledCorners = Array.isArray(visual.corners) ? visual.corners : null
+      if (filledCorners !== null && filledCorners.length === 3) {
+        result.skipped += 1
+        continue
+      }
       const object = deps.solidPlate?.(visual)
       if (object === null || object === undefined) {
         result.skipped += 1
@@ -185,7 +192,7 @@ export function buildSurfaceDisplay(input, builders) {
       continue
     }
     const corners = Array.isArray(visual.corners) ? visual.corners : null
-    if (corners === null || corners.length < 4) {
+    if (corners === null || (corners.length !== 3 && corners.length !== 4)) {
       result.skipped += 1
       continue
     }

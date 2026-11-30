@@ -107,6 +107,8 @@ import type {
   Support,
   SupportAxes,
   SupportPreset,
+  SurfaceBehavior,
+  SurfaceCorners,
   TaperStation,
 } from '@zhuoju36/bio-struct-analysis'
 import {
@@ -329,10 +331,15 @@ export type GroupBatchAssignResult =
 /**
  * 点画允许新建的构件种类。
  *
- * 通用层按维度命名（ADR-0028）：两点绘制只能造一维构件 → 只允许 `frame`。
- * 梁 / 柱 / 支撑是角色，不再出现在 kind 里；"只受轴力"由两端释放 ry+rz 表达。
+ * 通用层按维度命名（ADR-0028）：两点绘制造一维构件（`frame`），3 / 4 点绘制
+ * 造二维构件（`surface`，三角面 / 四角面）。梁 / 柱 / 支撑是角色，不再出现在
+ * kind 里；"只受轴力"由两端释放 ry+rz 表达。体块（`solid`）需要顶点编辑与
+ * 体块校验，本入口仍不创建（报 `member-kind-invalid`）。
  */
-export const DRAWABLE_MEMBER_KINDS = ['frame'] as const
+export const DRAWABLE_MEMBER_KINDS = ['frame', 'surface'] as const
+
+/** 面构件的角点个数：3 = 三角面，4 = 四角面（文档契约 `SurfaceCorners`）。 */
+export const SURFACE_CORNER_COUNTS = [3, 4] as const
 
 /** 支座预设的中文名（消息与客户端共用一份措辞）。 */
 const PRESET_LABELS: Readonly<Record<SupportPreset, string>> = {
@@ -1243,6 +1250,287 @@ function parseReleasesField(
   return { kind: 'value', value: normalized }
 }
 
+/* ────────────────────── 面构件角点几何（3 / 4 点） ────────────────────── */
+
+/** 三维差。 */
+function sub3(
+  left: readonly [number, number, number],
+  right: readonly [number, number, number],
+): [number, number, number] {
+  return [left[0] - right[0], left[1] - right[1], left[2] - right[2]]
+}
+
+/** 三维叉积。 */
+function cross3(
+  left: readonly [number, number, number],
+  right: readonly [number, number, number],
+): [number, number, number] {
+  return [
+    left[1] * right[2] - left[2] * right[1],
+    left[2] * right[0] - left[0] * right[2],
+    left[0] * right[1] - left[1] * right[0],
+  ]
+}
+
+/**
+ * 多边形的 Newell 法向量（未归一化，`|N| = 2 × 面积`）。
+ *
+ * 与校验器 `validate-document.ts` 的 `polygonNormal` 同一算法（以首点为原点做差，
+ * 避免大坐标下的相消误差）。HTTP 入口的退化 / 非共面 / 面积判据必须与文档校验
+ * 同一口径，否则会出现"编辑入口放过、打开文档才报"的两套结论。
+ */
+function surfacePolygonNormal(
+  corners: readonly Point3[],
+): [number, number, number] {
+  const origin = corners[0]
+  if (origin === undefined) return [0, 0, 0]
+  let nx = 0
+  let ny = 0
+  let nz = 0
+  for (const [index, corner] of corners.entries()) {
+    const next = corners[(index + 1) % corners.length]
+    if (next === undefined) continue
+    const vector = cross3(sub3(corner, origin), sub3(next, origin))
+    nx += vector[0]
+    ny += vector[1]
+    nz += vector[2]
+  }
+  return [nx, ny, nz]
+}
+
+/** 二维方向叉积（用于共线 / 自交判定）。 */
+function orientation2d(
+  a: readonly [number, number],
+  b: readonly [number, number],
+  c: readonly [number, number],
+): number {
+  return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+/** `q` 是否落在线段 `a-b` 的包围盒内（仅用于共线情形）。 */
+function onSegment2d(
+  a: readonly [number, number],
+  b: readonly [number, number],
+  q: readonly [number, number],
+): boolean {
+  return (
+    q[0] >= Math.min(a[0], b[0]) - 1e-12 &&
+    q[0] <= Math.max(a[0], b[0]) + 1e-12 &&
+    q[1] >= Math.min(a[1], b[1]) - 1e-12 &&
+    q[1] <= Math.max(a[1], b[1]) + 1e-12
+  )
+}
+
+/** 两条线段是否相交（含共线重叠 / 端点接触；相邻边由调用方排除）。 */
+function segmentsIntersect2d(
+  a: readonly [number, number],
+  b: readonly [number, number],
+  c: readonly [number, number],
+  d: readonly [number, number],
+): boolean {
+  const o1 = orientation2d(a, b, c)
+  const o2 = orientation2d(a, b, d)
+  const o3 = orientation2d(c, d, a)
+  const o4 = orientation2d(c, d, b)
+  if (o1 * o2 < 0 && o3 * o4 < 0) return true
+  const eps = 1e-12
+  if (Math.abs(o1) <= eps && onSegment2d(a, b, c)) return true
+  if (Math.abs(o2) <= eps && onSegment2d(a, b, d)) return true
+  if (Math.abs(o3) <= eps && onSegment2d(c, d, a)) return true
+  if (Math.abs(o4) <= eps && onSegment2d(c, d, b)) return true
+  return false
+}
+
+/**
+ * 四角面是否**自交**（"蝴蝶结"）。
+ *
+ * 判定在法向的主平面上做二维线段相交：只比较两组**非相邻**边
+ * （0-1 对 2-3、1-2 对 3-0），相邻边共享顶点当然"相交"。法向取 Newell 法向，
+ * 主平面 = 去掉法向绝对值最大的那个坐标轴——与内核"投影到自己的局部平面"
+ * 的近似一致，避免把倾斜的蝴蝶结当成合法的翘曲面放过。
+ */
+function surfaceCornersSelfIntersect(corners: readonly Point3[]): boolean {
+  if (corners.length !== 4) return false
+  const [c0, c1, c2, c3] = corners
+  if (c0 === undefined || c1 === undefined || c2 === undefined || c3 === undefined) return false
+  const normal = surfacePolygonNormal(corners)
+  const n0 = Math.abs(normal[0])
+  const n1 = Math.abs(normal[1])
+  const n2 = Math.abs(normal[2])
+  const drop = n0 >= n1 && n0 >= n2 ? 0 : n1 >= n2 ? 1 : 2
+  const axisA = drop === 0 ? 1 : 0
+  const axisB = drop === 2 ? 1 : 2
+  const project = (point: Point3): [number, number] => [point[axisA], point[axisB]]
+  const a = project(c0)
+  const b = project(c1)
+  const c = project(c2)
+  const d = project(c3)
+  return segmentsIntersect2d(a, b, c, d) || segmentsIntersect2d(b, c, d, a)
+}
+
+/**
+ * 面构件角点的**形状 + 几何**校验（create 与 update 共用）。
+ *
+ * 检查顺序与文案口径（一次列全，不在第一条返回）：
+ *
+ *  1. 必须是 3 / 4 个 `[x, y, z]` 有限数；
+ *  2. 任意两点不得落在结点容差内（重复点会把两个角点合并成一个结点）；
+ *  3. 面积（Newell 法向模长 / 2）必须非零——共线 / 面积为 0 的单元雅可比为零；
+ *  4. 四角面必须共面（容差与校验器一致：`max(1e-6, 1e-6·√(2A))`）；
+ *  5. 四角面不得自交（蝴蝶结）。
+ *
+ * 第 4 条在**文档校验器里是 warning**（内核会投影抹平翘曲）；点画入口选择 fail-closed
+ * 是因为用户刚点出来的四个点本来就可以共面，把"非共面"当成功会悄悄改变用户输入
+ * 的几何含义。对既有翘曲面的读取 / 求解不受影响。
+ *
+ * @returns 合法时返回角点数组（交给调用方收窄成 `SurfaceCorners`）；否则 `undefined`
+ */
+function parseSurfaceCorners(
+  raw: unknown,
+  subject: string,
+  issues: StructEditIssue[],
+  field = 'member.corners',
+): readonly Point3[] | undefined {
+  if (!Array.isArray(raw) || !(SURFACE_CORNER_COUNTS as readonly number[]).includes(raw.length)) {
+    issues.push(
+      issue(
+        'member-corners-missing',
+        `${subject} 需要 3 或 4 个角点 corners（沿周边顺序，每个 [x, y, z]，米）：` +
+          '3 个 → 三角面（shell3 / plate3 / membrane3），4 个 → 四角面（shell4 / plate4 / membrane4）。' +
+          `实际 ${describeValue(raw)}。`,
+        field,
+      ),
+    )
+    return undefined
+  }
+  const corners: Point3[] = []
+  for (const [index, candidate] of raw.entries()) {
+    if (!isPoint3(candidate)) {
+      issues.push(
+        issue(
+          'member-corners-invalid',
+          `${subject} 的第 ${index + 1} 个角点必须是 3 个有限数（米），实际 ${describeValue(candidate)}。`,
+          `${field}[${index}]`,
+        ),
+      )
+      continue
+    }
+    corners.push(candidate)
+  }
+  if (corners.length !== raw.length) return undefined
+
+  // 重复点：任意两点（包括对角）在结点容差内重合都会让派生结点合并、单元退化。
+  for (let left = 0; left < corners.length; left += 1) {
+    for (let right = left + 1; right < corners.length; right += 1) {
+      const a = corners[left]
+      const b = corners[right]
+      if (a === undefined || b === undefined) continue
+      if (nodeKey(a) === nodeKey(b)) {
+        issues.push(
+          issue(
+            'member-corners-duplicate',
+            `${subject} 的第 ${left + 1} 个与第 ${right + 1} 个角点 ` +
+              `${formatSurfacePoint(a)} / ${formatSurfacePoint(b)} 在节点容差 ` +
+              `（${NODE_SNAP_TOLERANCE} m）内重合；派生会把它们合并成同一节点、单元退化。` +
+              '请让每个角点落在不同位置。',
+            `${field}[${right}]`,
+          ),
+        )
+      }
+    }
+  }
+
+  const normal = surfacePolygonNormal(corners)
+  const doubleArea = Math.hypot(normal[0], normal[1], normal[2])
+  if (!(doubleArea > 0) || !Number.isFinite(doubleArea)) {
+    issues.push(
+      issue(
+        'member-corners-degenerate',
+        `${subject} 的 ${corners.length === 3 ? '三角面' : '四角面'}共线或面积为零` +
+          `（2 × 面积 = ${String(Number(doubleArea.toPrecision(6)))}）；` +
+          '单元的雅可比会为零，内核必然拒绝。请重新点取角点，不要落在同一条线上。',
+        field,
+      ),
+    )
+    return undefined
+  }
+
+  if (corners.length === 4) {
+    // 共面性：与文档校验器同一容差（大板 CAD 尾差不算翘曲，小板的 µm 级翘曲不放过）。
+    const planeTolerance = Math.max(NODE_SNAP_TOLERANCE, 1e-6 * Math.sqrt(doubleArea))
+    for (const [index, corner] of corners.entries()) {
+      const delta = sub3(corner, corners[0] as Point3)
+      const distance = Math.abs(
+        (delta[0] * normal[0] + delta[1] * normal[1] + delta[2] * normal[2]) / doubleArea,
+      )
+      if (distance > planeTolerance) {
+        issues.push(
+          issue(
+            'member-corners-non-planar',
+            `${subject} 的第 ${index + 1} 个角点离另外三点确定的平面 ${String(Number(distance.toPrecision(6)))} m，` +
+              `超过共面容差 ${String(Number(planeTolerance.toPrecision(6)))} m：本入口只接受平面四角面。` +
+              'femrs 的平壳会把翘曲投影抹平，这不是曲面壳；请把四个角点放到同一个工作平面上。',
+            `${field}[${index}]`,
+          ),
+        )
+      }
+    }
+    if (surfaceCornersSelfIntersect(corners)) {
+      issues.push(
+        issue(
+          'member-corners-self-intersecting',
+          `${subject} 的四个角点沿顺序连成了自交的"蝴蝶结"（非相邻边相交）；` +
+            '派生的面积与法向会互相抵消，刚度不可解释。请按周边顺序重新点取（不要交叉）。',
+          field,
+        ),
+      )
+    }
+  }
+  return issues.length === 0 ? corners : undefined
+}
+
+/** 角点的可读文本（米，6 位有效数字）。 */
+function formatSurfacePoint(point: Point3): string {
+  const text = point.map((value) => String(Number(value.toPrecision(6))))
+  return `(${text.join(', ')})`
+}
+
+/**
+ * 面构件的锚点 `points`：`[corners[0], corners[2]]`。
+ *
+ * 四角面 `corners[2]` 是对角角点、三角面 `corners[2]` 是最后一个角点——与文档
+ * 契约（`memberAnchorPoints` / 校验器）同一条公式，不新增"三角面锚点规则"。
+ */
+function surfaceAnchorsOf(corners: readonly Point3[]): readonly [Point3, Point3] {
+  const first = corners[0]
+  const third = corners[2]
+  if (first === undefined || third === undefined) {
+    throw new Error('面构件角点不足 3 个：无法确定 points 锚点。')
+  }
+  return [first, third]
+}
+
+/** 面构件截面必须带正厚度（`none` 只导荷不派生单元，不要求厚度）。 */
+function surfaceSectionThicknessIssue(
+  section: ProjectDocument['surfaceSections'][number] | undefined,
+  subject: string,
+  behavior: SurfaceBehavior,
+  issues: StructEditIssue[],
+): void {
+  if (behavior === 'none' || section === undefined) return
+  const thickness = section.params?.['thickness']
+  if (typeof thickness === 'number' && Number.isFinite(thickness) && thickness > 0) return
+  issues.push(
+    issue(
+      'member-section-thickness-missing',
+      `${subject} 引用的面截面 #${section.id}「${section.name}」没有正的 ` +
+        `params.thickness（实际 ${describeValue(thickness)}）：壳 / 板 / 膜只用 E、ν 与厚度，` +
+        '缺厚度派生会失败。请到定义页给该面截面填厚度（米），或改用只导荷（behavior=none）。',
+      'member.sectionId',
+    ),
+  )
+}
+
 /**
  * 解析并校验 `member` 定义。**一次收集全部问题**，不在第一条就返回。
  *
@@ -1261,7 +1549,8 @@ function parseMemberDefinition(
         issue(
           'member-invalid',
           `缺少 member 对象（实际 ${describeValue(raw)}）：请求体应形如 ` +
-            '{"action":"create","member":{"kind":"frame","points":[[0,0,0],[6,0,0]],"sectionId":1,"materialId":2}}。',
+            '{"action":"create","member":{"kind":"frame","points":[[0,0,0],[6,0,0]],"sectionId":1,"materialId":2}}；' +
+            '面构件形如 {"kind":"surface","corners":[[0,0,0],[4,0,0],[4,3,0],[0,3,0]],"sectionId":11,"materialId":1}。',
           'member',
         ),
       ],
@@ -1274,78 +1563,169 @@ function parseMemberDefinition(
       issue(
         'member-kind-invalid',
         `构件种类必须是 ${DRAWABLE_MEMBER_KINDS.join(' / ')} 之一，实际 ${describeValue(kind)}。` +
-          '点画只能造一维构件（框架）：面需要四个角点与面刚度，体块的创建与顶点编辑归 P5.1b / P6；' +
+          '点画能造一维构件（框架，2 点）与二维构件（面，3 / 4 角点）；体块的创建与顶点编辑归 P5.1b / P6；' +
           '"只受轴力"用两端释放 ry+rz 表达，不是另一种 kind。',
         'member.kind',
       ),
     )
   }
+  const validKind: MemberKind | undefined =
+    typeof kind === 'string' && (DRAWABLE_MEMBER_KINDS as readonly string[]).includes(kind)
+      ? (kind as MemberKind)
+      : undefined
+  const isSurface = validKind === 'surface'
 
-  const rawPoints = raw['points']
-  let points: [Point3, Point3] | undefined
-  if (!Array.isArray(rawPoints) || rawPoints.length !== 2) {
-    issues.push(
-      issue(
-        'member-points-invalid',
-        `构件必须有**两个**端点坐标（每个 [x, y, z]，米），实际 ${describeValue(rawPoints)}。`,
-        'member.points',
-      ),
-    )
-  } else {
-    const first: unknown = rawPoints[0]
-    const second: unknown = rawPoints[1]
-    if (!isPoint3(first)) {
+  // ── 几何：框架 = 恰好两个端点；面 = 3 / 4 个角点（corners，可选 points 别名）──
+  let points: readonly [Point3, Point3] | undefined
+  let corners: readonly Point3[] | undefined
+  if (isSurface) {
+    const rawPoints = raw['points']
+    // 面构件的 AI / 脚本入口用 `points` 传 3 / 4 个角点（工具参数就叫 points）；
+    // 文档层的 `points` 是两个锚点。两种写法都接受，但只要一个 3 / 4 角点来源。
+    const rawCorners = hasOwn(raw, 'corners')
+      ? raw['corners']
+      : Array.isArray(rawPoints) && (rawPoints.length === 3 || rawPoints.length === 4)
+        ? rawPoints
+        : undefined
+    if (rawCorners === undefined) {
       issues.push(
         issue(
-          'member-points-invalid',
-          `起点 ${describeValue(first)} 不是 3 个有限数（米）。`,
-          'member.points[0]',
+          'member-corners-missing',
+          `面构件必须有 3 或 4 个角点 corners（沿周边顺序，每个 [x, y, z]，米）：` +
+            '3 个 → 三角面（shell3 / plate3 / membrane3），4 个 → 四角面（shell4 / plate4 / membrane4）。' +
+            `实际 corners=${describeValue(raw['corners'])}、points=${describeValue(rawPoints)}。`,
+          'member.corners',
         ),
       )
+    } else {
+      corners = parseSurfaceCorners(rawCorners, memberLabel(undefined, 'surface'), issues)
+      if (corners !== undefined) points = surfaceAnchorsOf(corners)
     }
-    if (!isPoint3(second)) {
-      issues.push(
-        issue(
-          'member-points-invalid',
-          `终点 ${describeValue(second)} 不是 3 个有限数（米）。`,
-          'member.points[1]',
-        ),
-      )
-    }
-    if (isPoint3(first) && isPoint3(second)) {
-      if (nodeKey(first) === nodeKey(second)) {
-        issues.push(
-          issue(
-            'member-zero-length',
-            `两端点重合（长度 0）：(${first.join(', ')}) 与 (${second.join(', ')}) 落在` +
-              `同一结点容差 ${NODE_SNAP_TOLERANCE} m 内。构件必须有非零长度；` +
-              '请点两个不同的位置，或先改用「节点」放置锚点。',
-            'member.points',
-          ),
-        )
-      } else {
-        points = [first, second]
+    // 同时给了两个锚点（文档层 `points`）时校验它与 corners 同口径，避免"两份几何各说各话"。
+    if (
+      hasOwn(raw, 'points') &&
+      Array.isArray(raw['points']) &&
+      rawCornerSourceIsCornersField(raw) &&
+      (raw['points'].length === 2 || raw['points'].length === 3 || raw['points'].length === 4)
+    ) {
+      const explicit = raw['points']
+      if (explicit.length === 2) {
+        const first = explicit[0]
+        const second = explicit[1]
+        if (
+          corners !== undefined &&
+          isPoint3(first) &&
+          isPoint3(second) &&
+          points !== undefined &&
+          (nodeKey(first) !== nodeKey(points[0]) || nodeKey(second) !== nodeKey(points[1]))
+        ) {
+          issues.push(
+            issue(
+              'member-corners-inconsistent',
+              `面构件的 points 与 corners 不一致：points 首点为 ${formatSurfacePoint(first)}、` +
+                `末点为 ${formatSurfacePoint(second)}，而契约要求 points[0]=corners[0]、points[last]=corners[2]。` +
+                'points 是从 corners 派生的锚点，不需要也不能单独指定；请只给 corners。',
+              'member.points',
+            ),
+          )
+        }
       }
     }
+  } else if (validKind === 'frame') {
+    const rawPoints = raw['points']
+    if (!Array.isArray(rawPoints) || rawPoints.length !== 2) {
+      issues.push(
+        issue(
+          'member-points-invalid',
+          `框架构件必须有**两个**端点坐标（每个 [x, y, z]，米），实际 ${describeValue(rawPoints)}。`,
+          'member.points',
+        ),
+      )
+    } else {
+      const first: unknown = rawPoints[0]
+      const second: unknown = rawPoints[1]
+      if (!isPoint3(first)) {
+        issues.push(
+          issue(
+            'member-points-invalid',
+            `起点 ${describeValue(first)} 不是 3 个有限数（米）。`,
+            'member.points[0]',
+          ),
+        )
+      }
+      if (!isPoint3(second)) {
+        issues.push(
+          issue(
+            'member-points-invalid',
+            `终点 ${describeValue(second)} 不是 3 个有限数（米）。`,
+            'member.points[1]',
+          ),
+        )
+      }
+      if (isPoint3(first) && isPoint3(second)) {
+        if (nodeKey(first) === nodeKey(second)) {
+          issues.push(
+            issue(
+              'member-zero-length',
+              `两端点重合（长度 0）：(${first.join(', ')}) 与 (${second.join(', ')}) 落在` +
+                `同一结点容差 ${NODE_SNAP_TOLERANCE} m 内。构件必须有非零长度；` +
+                '请点两个不同的位置，或先改用「节点」放置锚点。',
+              'member.points',
+            ),
+          )
+        } else {
+          points = [first, second]
+        }
+      }
+    }
+  } else if (raw['points'] !== undefined) {
+    // kind 已非法：不再按任何一种几何解释 points，避免叠加误导性的第二个错误。
   }
 
+  // ── 截面：按构件类别解析到对应集合（ADR-0045）──────────────────────
   const sectionId = raw['sectionId']
+  const sectionCollection =
+    validKind === 'surface'
+      ? document.surfaceSections
+      : validKind === 'frame'
+        ? document.frameSections
+        : undefined
+  const sectionLabel = validKind === 'surface' ? '面截面' : '框架截面'
+  let section: ProjectDocument['surfaceSections'][number] | undefined
   if (!isEntityId(sectionId)) {
     issues.push(
       issue(
         'member-section-invalid',
-        `截面 id 必须是正整数，实际 ${describeValue(sectionId)}；请先选一个截面定义。`,
+        `截面 id 必须是正整数，实际 ${describeValue(sectionId)}；请先选一个${sectionLabel}定义。`,
         'member.sectionId',
       ),
     )
-  } else if (document.frameSections.every((candidate) => candidate.id !== sectionId)) {
-    // 点画只能创建框架构件（DRAWABLE_MEMBER_KINDS），所以这里只查框架截面。
-    // 引用到面截面 id 与「悬空」是同一个错误：两类截面不能互换（ADR-0045）。
+  } else if (sectionCollection !== undefined) {
+    section = sectionCollection.find((candidate) => candidate.id === sectionId) as
+      | ProjectDocument['surfaceSections'][number]
+      | undefined
+    if (section === undefined) {
+      issues.push(
+        issue(
+          'member-section-missing',
+          `截面 id ${sectionId} 不是当前文档里的${sectionLabel}（可能已被删除，或它是另一类截面）。` +
+            `可用${sectionLabel}：${sectionCollection.map((candidate) => `#${candidate.id} ${candidate.name}`).join('、') || '（没有）'}。` +
+            (validKind === 'surface'
+              ? '面构件只能引用面截面（surfaceSections）：框架截面只有形状参数、没有厚度。'
+              : '框架构件只能引用框架截面（frameSections）：面截面只有厚度、派生不出 A/Iu/Iv/J。'),
+          'member.sectionId',
+        ),
+      )
+    }
+  } else if (
+    document.frameSections.every((candidate) => candidate.id !== sectionId) &&
+    document.surfaceSections.every((candidate) => candidate.id !== sectionId)
+  ) {
+    // kind 非法时只查 id 是否存在；类别正确性等 kind 修好后再判。
     issues.push(
       issue(
         'member-section-missing',
-        `截面 id ${sectionId} 不是当前文档里的框架截面（可能已被删除，或它是面截面）。` +
-          `可用框架截面：${document.frameSections.map((candidate) => `#${candidate.id} ${candidate.name}`).join('、') || '（没有）'}。`,
+        `截面 id ${sectionId} 不在当前文档里（可能已被删除）。`,
         'member.sectionId',
       ),
     )
@@ -1382,40 +1762,61 @@ function parseMemberDefinition(
     )
   }
 
-  // 显式收窄：`isEntityId` 的守卫写在 if 里、收集 issues 而不是提前 return，
-  // TS 不会把 unknown 收窄到 number；这里用局部常量再判一次，不写非空断言。
-  const validSectionId = isEntityId(sectionId) ? sectionId : undefined
-  const validMaterialId = isEntityId(materialId) ? materialId : undefined
-  // `kind` 已按 DRAWABLE_MEMBER_KINDS 校验过；类型断言只是把 string 收窄到
-  // MemberKind（校验表与 MemberKind 的同一子集），不是绕过检查。
-  const validKind: MemberKind | undefined =
-    typeof kind === 'string' && (DRAWABLE_MEMBER_KINDS as readonly string[]).includes(kind)
-      ? (kind as MemberKind)
-      : undefined
-  // beta / offsets 只对杆件有意义；create 的合法种类里没有面 / 体块，但这里仍把
-  // validKind 传进去——校验器对"面 / 体块 + 这些字段"的那条规则必须只有一处口径。
+  // beta / offsets / releases / segments 只对杆件有意义；校验器对"面 + 这些字段"
+  // 的规则必须只有一处口径，所以照旧传 validKind 进去（面构件给这些字段会显式报错）。
   const betaField = parseBetaField(raw, undefined, validKind, issues)
   const offsetsField = parseOffsetsField(raw, undefined, validKind, issues)
   const releasesField = parseReleasesField(raw, undefined, validKind, issues)
-  // create 不解析 taper（文档层的变截面定义由导入 / 专门入口写），所以这里没有冲突。
   const segmentsField = parseSegmentsField(raw, undefined, validKind, undefined, issues)
-  // 点画只造 frame；显式给 surface 时按"该字段不适用"拒绝，不静默忽略。
-  parseSurfaceField(raw, undefined, validKind, issues)
+  const surfaceField = parseSurfaceField(raw, undefined, validKind, issues)
+
+  // 面行为：缺省 shell；三角面不允许 none（45° 屈服线按矩形四边推导）。
+  let behavior: SurfaceBehavior = DEFAULT_SURFACE_BEHAVIOR
+  if (surfaceField.kind === 'value' && surfaceField.value.behavior !== undefined) {
+    behavior = surfaceField.value.behavior
+  }
+  if (isSurface && corners !== undefined) {
+    const subject = memberLabel(undefined, 'surface')
+    if (corners.length === 3 && behavior === 'none') {
+      issues.push(
+        issue(
+          'member-corners-triangle-behavior-unsupported',
+          `${subject} 只有 3 个角点（三角面），但 surface.behavior=none（只导荷）：` +
+            '只导荷面的 45° 屈服线分配按矩形四边推导，三角面没有对应规则。' +
+            '三角面允许 shell / plate / membrane；只导荷请补成 4 个角点。',
+          'member.surface.behavior',
+        ),
+      )
+    }
+    if (section !== undefined) {
+      surfaceSectionThicknessIssue(
+        section,
+        subject,
+        behavior,
+        issues,
+      )
+    }
+  }
+
   if (
     issues.length > 0 ||
     points === undefined ||
-    validSectionId === undefined ||
-    validMaterialId === undefined ||
-    validKind === undefined
+    validKind === undefined ||
+    !isEntityId(sectionId) ||
+    !isEntityId(materialId)
   ) {
     return { ok: false, issues }
   }
 
+  const validSectionId = sectionId
+  const validMaterialId = materialId
   const definition: Omit<DocumentMember, 'id'> = {
     kind: validKind,
     points,
     sectionId: validSectionId,
     materialId: validMaterialId,
+    ...(corners === undefined ? {} : { corners: corners as SurfaceCorners }),
+    ...(surfaceField.kind === 'value' ? { surface: surfaceField.value } : {}),
     ...(typeof name === 'string' && name.trim() !== '' ? { name: name.trim() } : {}),
     ...(betaField.kind === 'value' ? { beta: betaField.value } : {}),
     ...(offsetsField.kind === 'value' ? { offsets: offsetsField.value } : {}),
@@ -1423,6 +1824,11 @@ function parseMemberDefinition(
     ...(segmentsField.kind === 'value' ? { segments: segmentsField.value } : {}),
   }
   return { ok: true, definition, points }
+}
+
+/** 面构件几何是否来自显式的 `corners` 字段（而不是 `points` 3/4 别名）。 */
+function rawCornerSourceIsCornersField(raw: Record<string, unknown>): boolean {
+  return hasOwn(raw, 'corners') && Array.isArray(raw['corners'])
 }
 
 /**
@@ -1475,7 +1881,7 @@ function parseMemberUpdate(
         issue(
           'member-kind-invalid',
           `构件种类必须是 ${DRAWABLE_MEMBER_KINDS.join(' / ')} 之一，实际 ${describeValue(kind)}。` +
-            '点画只能造一维构件（框架）：面需要四个角点与面刚度，体块的创建与顶点编辑归 P5.1b / P6；' +
+            '点画能造一维构件（框架）与二维构件（面）；体块的创建与顶点编辑归 P5.1b / P6；' +
             '"只受轴力"用两端释放 ry+rz 表达，不是另一种 kind。',
           'member.kind',
         ),
@@ -1486,14 +1892,107 @@ function parseMemberUpdate(
   }
   const effectiveKind: MemberKind = patch.kind ?? previous.kind
 
-  // ── points：给了必须仍是两个不重合的有限点 ─────────────────────────
-  if (hasOwn(raw, 'points')) {
+  // ── 几何：框架 = 两个端点；面 = 3 / 4 个角点（corners）──────────────
+  //
+  // 面构件的 `points` 是**派生锚点**（`[corners[0], corners[2]]`），不是用户直接
+  // 编辑的几何；更新只接受 `corners`，并同步写回 points。把"改角点"与"改锚点"
+  // 拆成两个入口必然出现两份几何，校验器会报 `member-corners-inconsistent`。
+  const kindChanged = patch.kind !== undefined && patch.kind !== previous.kind
+  let effectiveCorners: readonly Point3[] | undefined
+  if (effectiveKind === 'surface') {
+    const rawPoints = raw['points']
+    const pointsAsCorners =
+      hasOwn(raw, 'points') &&
+      Array.isArray(rawPoints) &&
+      (rawPoints.length === 3 || rawPoints.length === 4)
+        ? rawPoints
+        : undefined
+    const geometryGiven = hasOwn(raw, 'corners') || pointsAsCorners !== undefined
+    let rawCorners: unknown
+    if (hasOwn(raw, 'corners')) rawCorners = raw['corners']
+    else if (pointsAsCorners !== undefined) rawCorners = pointsAsCorners
+    else if (hasOwn(raw, 'points')) {
+      issues.push(
+        issue(
+          'member-corners-missing',
+          `${memberLabel(previous.id, 'surface')} 的几何由 3 / 4 个角点 corners 决定：` +
+            '`points` 只是从 corners 派生的两个锚点，不能单独改。请给 corners（3 或 4 个 [x,y,z]）。',
+          'member.points',
+        ),
+      )
+    } else if (kindChanged) {
+      // 从框架改成面：必须显式给新几何；沿用旧框架的两个端点推不出面。
+      issues.push(
+        issue(
+          'member-corners-missing',
+          `把构件 ${previous.id} 改成面构件需要 3 或 4 个角点 corners；` +
+            '原来的两个端点只够定义框架，推不出另外的角点。请给 corners，或不要改 kind。',
+          'member.corners',
+        ),
+      )
+    } else {
+      // 同 kind、没改几何：沿用旧 corners，**不再做严格几何复检**。旧文档里的
+      // 翘曲四角面在文档校验里只是 warning（内核会投影抹平），改材料 / 截面
+      // 不应该因为几何的既有近似而被拒；严格检查只在"这次真的改了角点"时做。
+      const previousCorners = previous.corners
+      if (
+        Array.isArray(previousCorners) &&
+        (previousCorners.length === 3 || previousCorners.length === 4)
+      ) {
+        effectiveCorners = previousCorners
+      } else {
+        issues.push(
+          issue(
+            'member-corners-missing',
+            `${memberLabel(previous.id, 'surface')} 在文档里没有合法的 corners（3 / 4 个角点）；` +
+              '更新面截面 / 材料前请先用 corners 补齐几何。',
+            'member.corners',
+          ),
+        )
+      }
+    }
+    if (geometryGiven) {
+      if (rawCorners !== undefined && rawCorners !== null) {
+        const parsedCorners = parseSurfaceCorners(
+          rawCorners,
+          memberLabel(previous.id, 'surface'),
+          issues,
+        )
+        if (parsedCorners !== undefined) {
+          effectiveCorners = parsedCorners
+          patch.corners = parsedCorners as unknown as SurfaceCorners
+          patch.points = surfaceAnchorsOf(parsedCorners)
+        }
+      } else if (hasOwn(raw, 'corners') && raw['corners'] === null) {
+        issues.push(
+          issue(
+            'member-corners-missing',
+            `${memberLabel(previous.id, 'surface')} 必须有 3 / 4 个角点 corners，不能用 null 清空；` +
+              '面构件的几何就是这组角点。',
+            'member.corners',
+          ),
+        )
+      }
+    }
+    // 框架专属字段在改成面时清空：面没有端部释放 / 变截面 / 沿杆长细分 /
+    // 绕杆轴转角 / 端部偏心的语义。显式给了这些字段时上面已经报错，这里只清
+    // "没给但旧值还在"的残留。
+    if (kindChanged) {
+      patch.beta = undefined
+      patch.offsets = undefined
+      patch.releases = undefined
+      patch.segments = undefined
+      patch.taper = undefined
+      patch.taperSegments = undefined
+    }
+  } else if (hasOwn(raw, 'points')) {
     const rawPoints = raw['points']
     if (!Array.isArray(rawPoints) || rawPoints.length !== 2) {
       issues.push(
         issue(
           'member-points-invalid',
-          `构件必须有**两个**端点坐标（每个 [x, y, z]，米），实际 ${describeValue(rawPoints)}。`,
+          `框架构件必须有**两个**端点坐标（每个 [x, y, z]，米），实际 ${describeValue(rawPoints)}。` +
+            '面构件的 3 / 4 个角点请写在 corners 上。',
           'member.points',
         ),
       )
@@ -1525,6 +2024,12 @@ function parseMemberUpdate(
         }
       }
     }
+  }
+  // 面 → 框架：清掉角点与面行为，否则合并后的文档要么报"corners 被忽略"，
+  // 要么报"surface 只对面有意义"，两种都是在写一个自相矛盾的构件。
+  if (effectiveKind !== 'surface' && kindChanged) {
+    patch.corners = undefined
+    if (!hasOwn(raw, 'surface')) patch.surface = undefined
   }
 
   // ── sectionId / materialId：给了必须是存在的正整数；null 不清空 ─────
@@ -1682,6 +2187,47 @@ function parseMemberUpdate(
   const surfaceField = parseSurfaceField(raw, previous.id, effectiveKind, issues)
   if (surfaceField.kind === 'clear') patch.surface = undefined
   else if (surfaceField.kind === 'value') patch.surface = surfaceField.value
+
+  // ── 面行为 / 截面厚度的**跨字段**校验 ───────────────────────────────
+  // 单字段校验（surface 的形状、sectionId 的类别）分别在上面完成；这里补
+  // "三角面 + none 不支持"与"壳 / 板 / 膜需要正厚度"两条组合规则。只在本次
+  // 真的改了相关字段（或 kind 变成面）时检查，避免对旧文档里无关字段的既有
+  // 瑕疵报派生噪音——入口的 `document-invalid` 守卫已经拦下自相矛盾的文档。
+  if (effectiveKind === 'surface' && effectiveCorners !== undefined) {
+    let behavior: SurfaceBehavior
+    if (surfaceField.kind === 'value') {
+      behavior = surfaceField.value.behavior ?? DEFAULT_SURFACE_BEHAVIOR
+    } else if (surfaceField.kind === 'clear') {
+      behavior = DEFAULT_SURFACE_BEHAVIOR
+    } else {
+      const previousBehavior = previous.surface?.behavior
+      behavior = isSurfaceBehavior(previousBehavior) ? previousBehavior : DEFAULT_SURFACE_BEHAVIOR
+    }
+    if (effectiveCorners.length === 3 && behavior === 'none') {
+      issues.push(
+        issue(
+          'member-corners-triangle-behavior-unsupported',
+          `${memberLabel(previous.id, 'surface')} 只有 3 个角点（三角面），但 surface.behavior=none（只导荷）：` +
+            '只导荷面的 45° 屈服线分配按矩形四边推导，三角面没有对应规则。' +
+            '三角面允许 shell / plate / membrane；只导荷请补成 4 个角点。',
+          'member.surface.behavior',
+        ),
+      )
+    }
+    const nextSectionId = patch.sectionId ?? previous.sectionId
+    const section = document.surfaceSections.find((candidate) => candidate.id === nextSectionId)
+    if (
+      section !== undefined &&
+      (hasOwn(raw, 'sectionId') || hasOwn(raw, 'surface') || kindChanged)
+    ) {
+      surfaceSectionThicknessIssue(
+        section,
+        memberLabel(previous.id, 'surface'),
+        behavior,
+        issues,
+      )
+    }
+  }
 
   if (issues.length > 0) return { ok: false, issues }
   if (Object.keys(patch).length === 0) {
@@ -1876,21 +2422,49 @@ export function membersRequest(service: StructEditService, payload: unknown): St
   let points: readonly [Point3, Point3] = parsed.points
   {
     const controlPoints = existingControlPoints(document)
-    const first = reuseEndpoint(points[0], controlPoints)
-    const second = reuseEndpoint(points[1], controlPoints)
-    if (first !== undefined) notes.push(first.note)
-    if (second !== undefined) notes.push(second.note)
-    points = [first?.point ?? points[0], second?.point ?? points[1]]
-    if (nodeKey(points[0]) === nodeKey(points[1])) {
-      return fail([
-        issue(
-          'member-zero-length',
-          '端点对齐到已有节点后两端重合（长度 0）：请选择两个不同的位置。',
-          'member.points',
-        ),
-      ])
+    if (definition.kind === 'surface' && Array.isArray(definition.corners)) {
+      // 面构件：四个 / 三个角点都按结点容差对齐到已有控制点，points 由
+      // `[corners[0], corners[2]]` 重新派生——锚点与角点必须来自同一份几何。
+      const corners = definition.corners.map((corner) => {
+        const reused = reuseEndpoint(corner, controlPoints)
+        if (reused !== undefined) notes.push(reused.note)
+        return reused?.point ?? corner
+      })
+      const duplicate = corners.findIndex(
+        (corner, index) => corners.findIndex((other) => nodeKey(other) === nodeKey(corner)) !== index,
+      )
+      if (duplicate >= 0) {
+        return fail([
+          issue(
+            'member-corners-duplicate',
+            `角点对齐到已有节点后出现重合（第 ${duplicate + 1} 个角点与更早的角点落在同一节点）：` +
+              '请选择不同的位置，或调整角点顺序。',
+            'member.corners',
+          ),
+        ])
+      }
+      const nextCorners = corners as unknown as SurfaceCorners
+      points = surfaceAnchorsOf(nextCorners)
+      definition = { ...definition, corners: nextCorners, points }
+    } else {
+      const first = reuseEndpoint(points[0], controlPoints)
+      const second = reuseEndpoint(points[1], controlPoints)
+      if (first !== undefined) notes.push(first.note)
+      if (second !== undefined) notes.push(second.note)
+      points = [first?.point ?? points[0], second?.point ?? points[1]]
+      if (nodeKey(points[0]) === nodeKey(points[1])) {
+        return fail([
+          issue(
+            'member-zero-length',
+            '端点对齐到已有节点后两端重合（长度 0）：请选择两个不同的位置。',
+            'member.points',
+          ),
+        ])
+      }
+      definition = { ...definition, points }
     }
-    definition = { ...definition, points }
+    // 只导荷面 / 壳面的锚点与端点都参与孤立节点消费：点画落在孤立节点上时，
+    // 该锚点已被真实构件取代（与 frame 同一条撤销命令）。
     const consumed = isolatedNodesConsumedAt(document, points)
     if (consumed > 0) {
       notes.push(`已删除 ${consumed} 个被端点取代的孤立节点（与新建构件同一步，可一次撤销）`)
@@ -1929,6 +2503,7 @@ export function membersRequest(service: StructEditService, payload: unknown): St
 export const MEMBER_UPDATE_FIELDS = [
   'kind',
   'points',
+  'corners',
   'sectionId',
   'materialId',
   'name',

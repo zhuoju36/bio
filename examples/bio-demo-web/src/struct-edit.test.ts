@@ -218,10 +218,20 @@ test('构件 create：缺截面 / 缺材料一次列全，不写半成品', () =
 
 test('构件 create：kind / 坐标形状非法都指到具体字段', () => {
   const { service } = createHarness()
-  const result = membersRequest(service, {
+  // 1) 种类非法（体块仍不是点画可创建的种类）。
+  const badKind = membersRequest(service, {
+    action: 'create',
+    member: { kind: 'solid', points: [[0, 0, 0], [1, 0, 0]], sectionId: 0, materialId: -1 },
+  })
+  assert.equal(badKind.ok, false)
+  if (!badKind.ok) {
+    assert.ok(badKind.issues.some((candidate) => candidate.field === 'member.kind'))
+  }
+  // 2) 框架的坐标形状非法：每一条都指到具体端点 / 引用。
+  const badPoints = membersRequest(service, {
     action: 'create',
     member: {
-      kind: 'surface',
+      kind: 'frame',
       points: [
         [0, 0],
         [1, 2, Number.NaN],
@@ -230,10 +240,9 @@ test('构件 create：kind / 坐标形状非法都指到具体字段', () => {
       materialId: -1,
     },
   })
-  assert.equal(result.ok, false)
-  if (result.ok) return
-  const fields = result.issues.map((candidate) => candidate.field)
-  assert.ok(fields.includes('member.kind'))
+  assert.equal(badPoints.ok, false)
+  if (badPoints.ok) return
+  const fields = badPoints.issues.map((candidate) => candidate.field)
   assert.ok(fields.includes('member.points[0]'))
   assert.ok(fields.includes('member.points[1]'))
   assert.ok(fields.includes('member.sectionId'))
@@ -1783,4 +1792,252 @@ test('变截面 update：桩号数 / 总段数超过保护上限 → 明确拒�
     'member-taper-total-segments-exceeded',
   )
   assert.deepEqual(totalStore.snapshot(), before)
+})
+
+/* ─────────────────── 面构件（3 / 4 角点）：create / update ─────────────────── */
+
+const SURFACE_SECTION = { id: 11, name: '板 150', params: { thickness: 0.15 } }
+const SURFACE_SECTION_THICK = { id: 12, name: '板 200', params: { thickness: 0.2 } }
+const SURFACE_SECTION_NO_THICKNESS = { id: 13, name: '无厚度面', params: {} }
+const C40 = { id: 2, name: 'C40', kind: 'concrete' as const, E: 3.25e10 }
+
+/** 一根框架 + 面截面 / 材料；面构件由用例自己创建。 */
+function surfaceDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+  return baseDocument({
+    nextId: 14,
+    surfaceSections: [SURFACE_SECTION, SURFACE_SECTION_THICK, SURFACE_SECTION_NO_THICKNESS],
+    materials: [C30, C40],
+    ...overrides,
+  })
+}
+
+const TRIANGLE = [
+  [0, 0, 0],
+  [4, 0, 0],
+  [4, 3, 0],
+]
+const QUAD = [
+  [0, 0, 3],
+  [5, 0, 3],
+  [5, 4, 3],
+  [0, 4, 3],
+]
+
+function surfaceOf(store: StructModelStore, id: number): ProjectDocument['members'][number] | undefined {
+  return store.snapshot().members.find((member) => member.id === id)
+}
+
+test('面构件 create（三角面）：3 个角点、points 锚点、默认 shell、一条 undo', () => {
+  const { service, store } = createHarness(surfaceDocument())
+  const created = membersRequest(service, {
+    action: 'create',
+    member: { kind: 'surface', corners: TRIANGLE, sectionId: 11, materialId: 1 },
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok) return
+  const id = created.id ?? 0
+  assert.equal(id, 14)
+  const member = surfaceOf(store, id)
+  assert.notEqual(member, undefined)
+  assert.equal(member?.kind, 'surface')
+  assert.equal(member?.corners?.length, 3)
+  assert.deepEqual(member?.points, [
+    [0, 0, 0],
+    [4, 3, 0],
+  ])
+  assert.equal(member?.surface, undefined, '缺省 shell 不写进文档')
+  assert.equal(store.undo(), true)
+  assert.equal(surfaceOf(store, id), undefined, '一次 undo 撤销新建')
+})
+
+test('面构件 create（四角面 + plate）：AI 风格的 points 3/4 别名也接受', () => {
+  const { service, store } = createHarness(surfaceDocument())
+  const created = membersRequest(service, {
+    action: 'create',
+    member: {
+      kind: 'surface',
+      points: QUAD,
+      sectionId: 11,
+      materialId: 1,
+      name: '楼板 1',
+      surface: { behavior: 'plate' },
+    },
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok) return
+  const member = surfaceOf(store, created.id ?? 0)
+  assert.equal(member?.corners?.length, 4)
+  assert.equal(member?.surface?.behavior, 'plate')
+  assert.equal(member?.name, '楼板 1')
+})
+
+test('面构件 create：退化 / 重复点 / 非共面 / 自交 / 截面类别 / 材料 / 三角面 none 全部失败零写入', () => {
+  const { service, store } = createHarness(surfaceDocument())
+  const before = store.snapshot()
+  const cases: readonly { readonly member: Record<string, unknown>; readonly code: string }[] = [
+    {
+      member: { kind: 'surface', corners: [[0, 0, 0], [4, 0, 0], [4, 0, 0]], sectionId: 11, materialId: 1 },
+      code: 'member-corners-duplicate',
+    },
+    {
+      member: { kind: 'surface', corners: [[0, 0, 0], [2, 0, 0], [4, 0, 0]], sectionId: 11, materialId: 1 },
+      code: 'member-corners-degenerate',
+    },
+    {
+      member: {
+        kind: 'surface',
+        corners: [[0, 0, 0], [4, 0, 0], [4, 4, 1], [0, 4, 0]],
+        sectionId: 11,
+        materialId: 1,
+      },
+      code: 'member-corners-non-planar',
+    },
+    {
+      member: {
+        kind: 'surface',
+        corners: [[0, 0, 0], [4, 4, 0], [4, 0, 0], [0, 2, 0]],
+        sectionId: 11,
+        materialId: 1,
+      },
+      code: 'member-corners-self-intersecting',
+    },
+    {
+      member: { kind: 'surface', corners: TRIANGLE, sectionId: 1, materialId: 1 },
+      code: 'member-section-missing',
+    },
+    {
+      member: { kind: 'surface', corners: TRIANGLE, sectionId: 11, materialId: 99 },
+      code: 'member-material-missing',
+    },
+    {
+      member: {
+        kind: 'surface',
+        corners: TRIANGLE,
+        sectionId: 11,
+        materialId: 1,
+        surface: { behavior: 'none' },
+      },
+      code: 'member-corners-triangle-behavior-unsupported',
+    },
+    {
+      member: { kind: 'surface', corners: TRIANGLE, sectionId: 13, materialId: 1 },
+      code: 'member-section-thickness-missing',
+    },
+    {
+      member: { kind: 'surface', corners: [[0, 0, 0], [1, 0, 0]], sectionId: 11, materialId: 1 },
+      code: 'member-corners-missing',
+    },
+  ]
+  for (const entry of cases) {
+    const result = membersRequest(service, { action: 'create', member: entry.member })
+    expectFailure(result, entry.code)
+    assert.deepEqual(store.snapshot(), before, `${entry.code} 失败不得写文档`)
+  }
+  // 只导荷面（none）不派生单元，不要求厚度；四角面合法。
+  const noThickness = membersRequest(service, {
+    action: 'create',
+    member: { kind: 'surface', corners: QUAD, sectionId: 13, materialId: 1, surface: { behavior: 'none' } },
+  })
+  assert.equal(noThickness.ok, true)
+})
+
+test('面构件 update：面截面 / 材料 / 名称 / 角点 / 面行为；角点同步锚点，一条 undo', () => {
+  const { service, store } = createHarness(surfaceDocument())
+  const created = membersRequest(service, {
+    action: 'create',
+    member: { kind: 'surface', corners: TRIANGLE, sectionId: 11, materialId: 1 },
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok) return
+  const id = created.id ?? 0
+  const nextCorners = [
+    [0, 0, 1],
+    [6, 0, 1],
+    [6, 3, 1],
+    [0, 3, 1],
+  ]
+  const updated = membersRequest(service, {
+    action: 'update',
+    id,
+    member: {
+      corners: nextCorners,
+      sectionId: 12,
+      materialId: 2,
+      name: '改名板',
+      surface: { behavior: 'membrane' },
+    },
+  })
+  assert.equal(updated.ok, true)
+  const member = surfaceOf(store, id)
+  assert.equal(member?.sectionId, 12)
+  assert.equal(member?.materialId, 2)
+  assert.equal(member?.name, '改名板')
+  assert.equal(member?.surface?.behavior, 'membrane')
+  assert.equal(member?.corners?.length, 4)
+  assert.deepEqual(member?.points, [
+    [0, 0, 1],
+    [6, 3, 1],
+  ], 'points 锚点随 corners 同步')
+  assert.equal(store.undo(), true)
+  assert.equal(surfaceOf(store, id)?.corners?.length, 3, '一次 undo 回到三角面')
+  assert.equal(store.undo(), true)
+  assert.equal(surfaceOf(store, id), undefined)
+})
+
+test('面构件 update：把三角面改成 none / 换成框架截面 / 非共面角点都失败零写入', () => {
+  const { service, store } = createHarness(surfaceDocument())
+  const created = membersRequest(service, {
+    action: 'create',
+    member: { kind: 'surface', corners: TRIANGLE, sectionId: 11, materialId: 1 },
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok) return
+  const id = created.id ?? 0
+  const before = store.snapshot()
+  for (const entry of [
+    { member: { surface: { behavior: 'none' } }, code: 'member-corners-triangle-behavior-unsupported' },
+    { member: { sectionId: 1 }, code: 'member-section-missing' },
+    { member: { materialId: 99 }, code: 'member-material-missing' },
+    {
+      member: { corners: [[0, 0, 0], [4, 0, 0], [4, 4, 1], [0, 4, 0]] },
+      code: 'member-corners-non-planar',
+    },
+    { member: { corners: [[0, 0, 0], [4, 0, 0]] }, code: 'member-corners-missing' },
+  ] as const) {
+    expectFailure(membersRequest(service, { action: 'update', id, member: entry.member }), entry.code)
+    assert.deepEqual(store.snapshot(), before, `${entry.code} 失败不得写文档`)
+  }
+  // 旧文档里已经存在的翘曲四角面，只改材料不应因几何复检被拒。
+  const warped = createHarness(
+    surfaceDocument({
+      members: [
+        {
+          id: 1,
+          kind: 'surface',
+          sectionId: 11,
+          materialId: 1,
+          points: [[0, 0, 0], [4, 4, 1]],
+          corners: [[0, 0, 0], [4, 0, 0], [4, 4, 1], [0, 4, 0]],
+        },
+      ],
+    }),
+  )
+  const relaxed = membersRequest(warped.service, { action: 'update', id: 1, member: { materialId: 2 } })
+  assert.equal(relaxed.ok, true)
+})
+
+test('面构件 remove：与框架同一套删除入口；带引用时拒绝 / 级联', () => {
+  const { service, store } = createHarness(surfaceDocument())
+  const created = membersRequest(service, {
+    action: 'create',
+    member: { kind: 'surface', corners: QUAD, sectionId: 11, materialId: 1 },
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok) return
+  const id = created.id ?? 0
+  const removed = membersRequest(service, { action: 'remove', id })
+  assert.equal(removed.ok, true)
+  assert.equal(surfaceOf(store, id), undefined)
+  assert.equal(store.undo(), true)
+  assert.notEqual(surfaceOf(store, id), undefined)
 })

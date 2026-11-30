@@ -49,6 +49,8 @@ export const MODEL_ICONS = Object.freeze({
   support: svg('<path d="M12 4v8M5 20l7-8 7 8M4 20h16"/>'),
   link: svg('<circle cx="5" cy="12" r="2"/><circle cx="19" cy="12" r="2"/>'
     + '<path d="M7 12l2-3 2 6 2-6 2 6 2-3"/>'),
+  surfaceTriangle: svg('<path d="M12 3L21 19H3z"/>'),
+  surfaceQuad: svg('<path d="M4 4h16v16H4z"/>'),
 })
 
 /** 四条命令的静态描述（标题是**函数**，现读绘制态）。 */
@@ -62,6 +64,28 @@ export const MODEL_COMMAND_SPECS = Object.freeze([
     groupLabel: () => t('struct.group.members'),
     order: 10,
     icon: MODEL_ICONS.member,
+  },
+  {
+    // 面构件独立成组（用户裁决：框架与面是两类对象；新组「面构件」）。
+    // 三角面 / 四角面是两个命令：同一个状态机按"最多几个角点"区分。
+    id: 'struct.model.surface-triangle',
+    mode: DRAW_MODES.surface3,
+    label: '三角形面',
+    tab: MODEL_TAB,
+    group: 'surface-members',
+    groupLabel: () => t('struct.group.surface-members'),
+    order: 11,
+    icon: MODEL_ICONS.surfaceTriangle,
+  },
+  {
+    id: 'struct.model.surface-quad',
+    mode: DRAW_MODES.surface4,
+    label: '四边形面',
+    tab: MODEL_TAB,
+    group: 'surface-members',
+    groupLabel: () => t('struct.group.surface-members'),
+    order: 12,
+    icon: MODEL_ICONS.surfaceQuad,
   },
   {
     id: 'struct.model.node',
