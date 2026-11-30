@@ -4,7 +4,7 @@
 > 手册只回答“何时用哪个工具、怎么组合、坑在哪、失败怎么修”；**参数与必填项以工具 schema 为准**，这里不复制参数表。
 > 工具变更必须同步手册并跑 `pnpm check:ai-tools`（`--check` 会校验工具名、主题覆盖与 index 漂移）。
 
-## 主题（10 篇）
+## 主题（13 篇）
 
 | 主题 | 一句话 | 覆盖工具 |
 | --- | --- | --- |
@@ -18,8 +18,11 @@
 | [编组与施工阶段：显式集合、按组赋值与只激活构件](groups-stages.md) | 编组是显式集合（构件 id、连接 id、节点坐标引用）；施工阶段按组展开时只激活构件，含连接/节点引用的组会被拒绝。AI 能增改删编组、按组赋值与编辑阶段。 | 15 |
 | [导入导出与项目文件：新建/保存/打开、DXF、CSV 与单位](import-export.md) | 新建/打开/保存项目与 CSV 导出有 AI 工具；DXF 导入导出目前走工作台或 HTTP 端点。写盘类操作不可撤销，必须用户确认。 | 9 |
 | [错误与排障：常见拒绝、错误码与下一步](errors-troubleshooting.md) | 工具失败是**领域结果**，不是异常：读 `{ ok:false, error, issues }` 修正后重试；同一个坏调用不要重复三次。 | 16 |
+| [三维 CAD 几何：文档对象、曲线、曲面、实体与 3dm 交换](cad-geometry.md) | 先 `cad.get_state` 读当前文档，再按“点/曲线 → 曲面 → 实体”的顺序建；所有创建/编辑都记**一条 undo**，失败零写入，服务端原因原文返回。 | 45 |
+| [三维网格：编辑、布尔/切割/修剪/合并、边线与只读分析](cad-mesh.md) | 网格操作的目标是**文档网格 id**（`ms-*`，见 `cad.list_objects`），不是 B-rep 的 `bodyId`；每个写工具只改一次文档 = 一条 undo，失败零写入，内核原因原文返回。 | 24 |
+| [SDF 客户端树：建基元、组合、变换、分辨率、预览与转网格](cad-sdf.md) | SDF 树只在**当前页面会话**里：不进几何文档 schema、没有 undo、刷新即丢；只有 `cad.sdf_to_mesh` 会把结果写成文档网格（一条 undo）。转出的是 Dual Contouring 近似网格，不是 B-rep 实体。 | 15 |
 
-## 工具 → 主题（70 个）
+## 工具 → 主题（147 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -93,5 +96,82 @@
 | `struct.unlock_model` | irreversible | **解锁**当前模型（与界面「模型 → 解锁模型」同一条语义，`POST /api/struct/lock {"locked":false}`）：有**可用结果**时先删除全… | [overview](overview.md)、[analysis-results](analysis-results.md)、[errors-troubleshooting](errors-troubleshooting.md) |
 | `help.list` | read | 列出可用的 AI 工具使用手册主题（id / 标题 / 一句话） | [overview](overview.md)、[errors-troubleshooting](errors-troubleshooting.md) |
 | `help.get` | read | 读取一篇 AI 工具使用手册（markdown）：何时用哪个工具、怎么组合、坑在哪、失败怎么修 | [overview](overview.md)、[errors-troubleshooting](errors-troubleshooting.md) |
+| `cad.get_state` | read | 读取当前几何文档摘要：版本、单位、对象总数与各类型计数、图层、当前选中 id、撤销历史 | [cad-geometry](cad-geometry.md) |
+| `cad.list_objects` | read | 列出当前文档里的几何对象摘要（id/kind/layerId/名称），可按 kind 过滤（如 point/line/circle/extrude-surface） | [cad-geometry](cad-geometry.md)、[cad-mesh](cad-mesh.md)、[cad-sdf](cad-sdf.md) |
+| `cad.create_point` | reversible | 按坐标创建一个点对象（单位米） | [cad-geometry](cad-geometry.md) |
+| `cad.create_line` | reversible | 创建直线：start/end 都传 [x,y,z] 时同时创建两个端点；都传已有点 id 时只建线 | [cad-geometry](cad-geometry.md) |
+| `cad.create_circle` | reversible | 创建圆：圆心坐标 + 半径（米）；normal 缺省 [0,0,1] | [cad-geometry](cad-geometry.md) |
+| `cad.create_spline` | reversible | 过拟合点创建样条：fitPoints 是 [[x,y,z], ...] 坐标数组，closed 表示首尾闭合 | [cad-geometry](cad-geometry.md) |
+| `cad.create_extrude_surface` | reversible | 把闭合轮廓曲线沿 vector 拉伸成曲面 | [cad-geometry](cad-geometry.md) |
+| `cad.delete_objects` | irreversible | 删除多个几何对象（不可撤销：调用前必须由用户确认） | [cad-geometry](cad-geometry.md) |
+| `cad.run_script` | reversible | 执行一段脚本事务（create/update/delete），整段原子写入且只产生一条 undo；后一个动作能看到前一个动作的结果 | [cad-geometry](cad-geometry.md) |
+| `cad.get_selection` | read | 读取用户当前选中的几何对象（id 与摘要） | [cad-geometry](cad-geometry.md) |
+| `cad.create_arc` | reversible | 创建三点弧 | [cad-geometry](cad-geometry.md) |
+| `cad.create_ellipse` | reversible | 创建椭圆 | [cad-geometry](cad-geometry.md) |
+| `cad.offset_curve` | reversible | 偏移圆/弧/椭圆（含它们的修剪/偏移结果）：distance 单位米，正 = 外扩、负 = 内缩，不能为 0；样条/直线/折线没有内核偏移，直接拒绝 | [cad-geometry](cad-geometry.md) |
+| `cad.trim_curve` | reversible | 按归一化参数 start/end（0..1，start < end）修剪曲线，创建一条 trimmed-curve；源曲线不被修改 | [cad-geometry](cad-geometry.md) |
+| `cad.split_curve` | reversible | 按内部分割点 parameters（(0,1) 开区间，可乱序，自动升序去重）把曲线切成 N+1 段 trimmed-curve；批量一条 undo，返回全部分段 id | [cad-geometry](cad-geometry.md) |
+| `cad.join_curves` | reversible | 把 ≥2 条直线/多段线按端点容差（≤1e-6 m）连成一条 polyline；分叉/断口/闭合多段线带原因拒绝 | [cad-geometry](cad-geometry.md) |
+| `cad.project_point` | reversible | 把点投影到曲线（圆/弧/椭圆/样条及其修剪/偏移结果）上的最近点 | [cad-geometry](cad-geometry.md) |
+| `cad.intersect_curves` | reversible | 求两条曲线（圆/弧/椭圆/样条及其修剪/偏移结果）的交点，坐标按 1e-6 去重后批量建点，返回 ids 与坐标；没有交点时不写文档 | [cad-geometry](cad-geometry.md) |
+| `cad.move_objects` | reversible | 按 delta [dx,dy,dz]（米）移动指定对象；对象引用的点一起移动 | [cad-geometry](cad-geometry.md) |
+| `cad.rotate_objects` | reversible | 绕世界 Z 轴旋转指定对象，angle 单位度；center 缺省为对象包围盒中心 | [cad-geometry](cad-geometry.md) |
+| `cad.scale_objects` | reversible | 以 center（缺省为对象包围盒中心）为中心等比缩放指定对象，scale 必须 > 0 | [cad-geometry](cad-geometry.md) |
+| `cad.copy_objects` | reversible | 复制指定对象并偏移 delta [dx,dy,dz]（米）；被引用的点和 trimmed/offset 来源链一起复制 | [cad-geometry](cad-geometry.md) |
+| `cad.list_layers` | read | 列出全部图层：id、名称、颜色、可见/锁定、对象数、是否当前层，以及当前图层 id | [cad-geometry](cad-geometry.md) |
+| `cad.create_layer` | reversible | 新建图层（name 必填，可带 color/visible/locked） | [cad-geometry](cad-geometry.md) |
+| `cad.update_layer` | reversible | 修改图层字段：patch 只接受 name/color/visible/locked 中的项（至少一项） | [cad-geometry](cad-geometry.md) |
+| `cad.set_current_layer` | reversible | 把指定图层设为当前图层；之后新建的对象进入该层 | [cad-geometry](cad-geometry.md) |
+| `cad.assign_layer` | reversible | 把一批对象移到指定图层，一次批量写入、一条 undo | [cad-geometry](cad-geometry.md) |
+| `cad.delete_layer` | reversible | 删除图层（可 undo，与删除对象不同） | [cad-geometry](cad-geometry.md) |
+| `cad.select_objects` | reversible | 把指定对象设为当前选择（只改选择、不改文档、不入 undo） | [cad-geometry](cad-geometry.md) |
+| `cad.create_planar_surface` | reversible | 创建平面面：boundaries 给闭合平面曲线 id（首条外边界），或给 origin/u/v 三点坐标（自动生成闭合折线） | [cad-geometry](cad-geometry.md) |
+| `cad.create_revolve_surface` | reversible | 把闭合轮廓曲线绕轴旋转成曲面 | [cad-geometry](cad-geometry.md) |
+| `cad.create_loft_surface` | reversible | 由 ≥2 个等点数闭合截面放样成曲面：sections 是闭合曲线 id 数组，或旧点 id 矩阵（每截面 ≥3 点、各截面点数一致） | [cad-geometry](cad-geometry.md) |
+| `cad.create_sweep_surface` | reversible | 闭合轮廓曲线沿路径曲线扫掠成曲面：profile/rail 给曲线 id（rail 是 v4 字段名，path 是旧别名），也接受旧点 id 数组 | [cad-geometry](cad-geometry.md) |
+| `cad.create_patch_surface` | reversible | 由恰好 4 条边界曲线补面：boundaries 给 4 条曲线 id，也接受旧点 id 矩阵（每条 ≥2 点） | [cad-geometry](cad-geometry.md) |
+| `cad.sew_surfaces` | reversible | 把 ≥2 个文档曲面缝成 B-rep 结果：先把每个曲面 ensure 成内核 surface-N，再 POST /brep/sew，结果登记进 B-rep 结果列表（bre… | [cad-geometry](cad-geometry.md) |
+| `cad.trim_surface` | reversible | 按当前工作平面（法向/原点）沿法向偏移 offset 后修剪一个曲面，keepSide 选择保留正/反一侧；结果登记进 B-rep 结果列表（brep-N）并在视口显示 | [cad-geometry](cad-geometry.md) |
+| `cad.fillet_body` | reversible | 对实体全部边倒圆角（内核 v1 不支持单边选择） | [cad-geometry](cad-geometry.md)、[cad-sdf](cad-sdf.md) |
+| `cad.chamfer_body` | reversible | 对实体全部边倒角（内核 v1 不支持单边选择） | [cad-geometry](cad-geometry.md) |
+| `cad.shell_body` | reversible | 按壁厚抽壳 | [cad-geometry](cad-geometry.md) |
+| `cad.offset_body` | reversible | 把实体表面沿法向偏移出新的 B-rep 结果 | [cad-geometry](cad-geometry.md) |
+| `cad.thicken_body` | reversible | 按厚度把实体加厚为 B-rep 结果 | [cad-geometry](cad-geometry.md) |
+| `cad.section_bodies` | reversible | 求两个实体的截面/交线（纯边结果） | [cad-geometry](cad-geometry.md) |
+| `cad.list_bodies` | read | 列出 3D 实体会话里的实体（bodyId、体积/质量/面数/三角形数）与当前选中实体 | [cad-geometry](cad-geometry.md) |
+| `cad.mesh_measure` | read | 测量一个文档网格：体积、面积、三角数、是否流形（内核测量，只读、不写文档） | [cad-mesh](cad-mesh.md)、[cad-sdf](cad-sdf.md) |
+| `cad.mesh_boolean` | reversible | 对两个文档网格做并集/差集/交集（a − b 指 idA − idB），结果写入文档为一个**新网格**对象，两个源对象保留；一条 undo | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_simplify` | reversible | 按比例减面并**更新原网格对象**（id/图层/名称保留），一条 undo | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_repair` | reversible | 修复网格（焊接重复顶点、去退化三角、统一朝向）并更新原对象；几何真的变了才写文档（一条 undo），没变就只回统计 | [cad-mesh](cad-mesh.md)、[cad-sdf](cad-sdf.md) |
+| `cad.mesh_remesh` | reversible | 各向同性重网格并更新原对象（一条 undo） | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_export` | reversible | 把一个文档网格导出为 OBJ/STL/PLY 并触发浏览器下载；只回 {filename, bytes}，不把文件字节放进上下文 | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_import` | reversible | 把 OBJ/STL/PLY 文件（base64，解码后 ≤ 8 MB）导入为**新的文档网格**对象，一条 undo；源文件不在服务端留存 | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_weld` | reversible | 焊接网格里的重合/近重合顶点并**更新原对象**（id/图层/名称保留），一条 undo | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_unweld` | reversible | 把共享顶点拆开（按法向夹角或按指定边），**更新原对象**，一条 undo | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_cleanup` | reversible | 清理网格的退化三角、重复三角、孤立顶点并统一朝向，**更新原对象**，一条 undo | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_normals` | reversible | 统一网格三角朝向（unify）或整体翻转（flip），**更新原对象**，一条 undo | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_fill_holes` | reversible | 填补网格上的小洞（按边界环三角化），**更新原对象**，一条 undo | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_smooth` | reversible | 对网格做拉普拉斯/陶宾平滑，**更新原对象**，一条 undo | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_split` | reversible | 用平面把一个网格切成两半：原对象被**两个新网格**替换（正/负侧各一个），一条 undo | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_trim` | reversible | 按平面或闭合边界修剪网格，**更新原对象**，一条 undo | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_join` | reversible | 把多个网格焊接成一份：**全部输入被一个新网格替换**，一条 undo | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_extract_edges` | reversible | 把网格的边界边/特征边提取成**文档多段线**，一条 undo；网格本身不动 | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_boundary` | read | 只读：报告网格的边界边数/边界环数，并回前 12 条边下标与各环顶点数（超过 12 条标 truncated） | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_curvature` | read | 只读：用内核算离散高斯/平均曲率，回 min/max/mean 与边界/内部顶点数（单位 1/m² 或 1/m） | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_draft` | read | 只读：按指定拉拔方向算每个面的拔模角，回 min/max/mean 与倒扣/竖直/水平/退化面数 | [cad-mesh](cad-mesh.md) |
+| `cad.mesh_stats` | read | 只读：回网格的顶点/三角/边数、边界/非流形边数、面积、体积（含符号）、包围盒、面积质心、质量属性（质心/惯性矩/水密） | [cad-mesh](cad-mesh.md)、[cad-sdf](cad-sdf.md) |
+| `cad.mesh_analysis` | read | 只读：统计网格的边界边与非流形边数量（两者都回） | [cad-mesh](cad-mesh.md) |
+| `cad.export_3dm` | reversible | 把当前几何文档导出为 model.3dm 并触发浏览器下载；返回 {filename, bytes, warnings} | [cad-geometry](cad-geometry.md) |
+| `cad.import_3dm` | irreversible | 把 3dm 文件（base64，解码后 ≤ 8 MB）解析为几何文档并**整份替换当前文档**（旧文档与撤销历史都会丢失，不可撤销：调用前必须由用户确认） | [cad-geometry](cad-geometry.md) |
+| `cad.sdf_get_state` | read | 只读：列出当前页面 SDF 会话里的对象（id/名称/单行摘要/节点数/用到的 op）、选中对象、分辨率、求解范围、当前预览与最近一次转网格记录 | [cad-sdf](cad-sdf.md) |
+| `cad.sdf_create_primitive` | reversible | 在当前页面 SDF 树里新建一个基元对象（不进文档、无 undo），返回对象 id 与摘要 | [cad-sdf](cad-sdf.md) |
+| `cad.sdf_combine` | reversible | 用两个已有 SDF 对象生成一个新的组合对象（**源对象保留**；不进文档、无 undo） | [cad-sdf](cad-sdf.md) |
+| `cad.sdf_transform` | reversible | 对指定 SDF 对象包一层变换（**替换该对象的根节点**，不新建对象；不进文档、无 undo） | [cad-sdf](cad-sdf.md) |
+| `cad.sdf_set_resolution` | reversible | 设置转网格的目标最长轴 cell 数（64–256 的整数），会清掉旧预览（数值变了画面必须重算） | [cad-sdf](cad-sdf.md) |
+| `cad.sdf_set_bounds` | reversible | 设置无界树（例如单独平面）的求解包围盒（米）；有限树仍用自动推导的内容包围盒 | [cad-sdf](cad-sdf.md) |
+| `cad.sdf_select` | reversible | 把会话当前选中对象切换为指定 id（预览/转网格都作用于选中对象） | [cad-sdf](cad-sdf.md) |
+| `cad.sdf_delete` | irreversible | 从当前页面 SDF 会话里删除一个对象 | [cad-sdf](cad-sdf.md) |
+| `cad.sdf_preview` | read | 对当前选中（或给定 id）的 SDF 对象做 Dual Contouring 预览，返回顶点/三角/分辨率/cells/耗时；**近似网格，不是 B-rep** | [cad-sdf](cad-sdf.md) |
+| `cad.sdf_to_mesh` | reversible | 把当前选中（或给定 id）的 SDF 对象转成**文档网格对象**：先按需复用/生成预览，再一次性写入文档（一条 undo，可撤销） | [cad-mesh](cad-mesh.md)、[cad-sdf](cad-sdf.md) |
 
 > `待补` = 已注册但手册没写到；`--check` 会把它当失败。`internal` = 明确不面向模型（理由见生成脚本）。

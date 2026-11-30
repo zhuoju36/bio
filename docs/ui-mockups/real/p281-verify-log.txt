@@ -1,0 +1,137 @@
+演示服务 PID=291467（端口 5306，数据 /tmp/p281-arch-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5306
+PASS 演示服务就绪（arch-scheme）：http://127.0.0.1:5306/
+PASS API 创建 ms-cube（闭合立方体）：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,
+PASS API 创建 ms-cube-b（错位立方体（布尔/合并用））：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,
+PASS API 创建 ms-open（开口盒（补洞/边界用））：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,
+PASS API 创建 ms-sphere（UV 球 r=1（曲率/统计用））：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,
+PASS API 创建 ms-plane（2×2 开口平面（边线提取用））：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,
+PASS API 创建点夹具（非网格拒绝用）：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+页面已加载：三维视口 + 几何面板 + 几何会话
+PASS 页面同步 6 个夹具（5 网格 + 1 点）：6
+PASS aiTools() 返回数组
+PASS 工具表 77 条（52 + 15 网格 + 10 SDF）：77
+PASS 工具表全部以 cad. 命名
+PASS 阶段 4 的 15 条网格工具全部在册：all
+PASS 阶段 4 的 10 条 SDF 工具全部在册：all
+PASS 网格/SDF 只读工具 impact=read：{"cad.mesh_boundary":"read","cad.mesh_curvature":"read","cad.mesh_draft":"read","cad.mesh_stats":"read","cad.mesh_analysis":"read","cad.sdf_preview":"read","cad.sdf_get_state":"read"}
+PASS 网格写工具 / SDF 转网格 impact=reversible（一条 undo）
+PASS sdf_delete impact=irreversible（会话内无撤销）
+PASS 阶段 4 关键工具 required 正确：{"split":["objectId","plane"],"combine":["op","idA","idB"],"primitive":["kind"]}
+PASS sdf_get_state 明确说明树不进文档/无 undo
+截图 /tmp/p281-01-tools.png
+PASS mesh_measure 立方体成功：{"ok":true,"value":{"objectId":"ms-1","volume":1,"area":6,"triangleCount":12,"manifold":true,"bounds":{"min":[0,0,0],"max":[1,1,1]}}}
+PASS mesh_measure 体积=1：1
+PASS mesh_measure 三角数=12：12
+PASS mesh_curvature 球面成功：{"ok":true,"value":{"objectId":"ms-4","kind":"curvature","curvature":"gaussian","vertexCount":114,"min":0.8017536997795105,"max":1.058413028717041,"mean":1.0384
+PASS mesh_curvature 球面高斯曲率均值≈1：1.0384556107353746
+PASS 曲率返回值不含逐顶点 values
+PASS mesh_draft 立方体成功：{"ok":true,"value":{"objectId":"ms-1","kind":"draft","direction":[0,0,1],"faceCount":12,"min":-90,"max":90,"mean":0,"undercutFaces":2,"verticalFaces":8,"horizon
+PASS mesh_draft +Z：水平 4 / 竖直 8：{"h":4,"v":8}
+PASS mesh_stats 立方体成功：{"ok":true,"value":{"objectId":"ms-1","kind":"statistics","vertexCount":8,"triangleCount":12,"edgeCount":18,"boundaryEdges":0,"nonManifoldEdges":0,"area":6,"vol
+PASS mesh_stats 体积=1：1
+PASS mesh_stats 水密=true
+PASS mesh_boundary 开口盒成功：{"ok":true,"value":{"objectId":"ms-3","boundaryEdges":4,"loopCount":1,"loopVertexCounts":[4],"edgeCount":4,"edges":[[4,5],[6,7],[4,7],[5,6]]}}
+PASS 开口盒边界边=4：4
+PASS 开口盒边界环=1：1
+PASS mesh_analysis 开口盒成功：{"ok":true,"value":{"objectId":"ms-3","kind":"edges","boundaryEdges":4,"nonManifoldEdges":0}}
+PASS mesh_analysis：边界 4 / 非流形 0：{"objectId":"ms-3","kind":"edges","boundaryEdges":4,"nonManifoldEdges":0}
+PASS 边分析返回值不含逐段 segments
+PASS 只读分析不增加 undo 深度
+PASS 只读分析不新增/删除对象
+截图 /tmp/p281-02-analysis.png
+PASS mesh_fill_holes 成功：{"ok":true,"value":{"objectId":"ms-3","op":"fillHoles","vertexCount":9,"triangleCount":14,"volume":1,"area":6,"manifold":true,"beforeVertexCount":8,"beforeTriangleCount":10,"weldedVertices":0,"unwelde
+PASS 补洞数≥1：1
+PASS 补洞后边界边=0：0
+PASS 补洞只增加 1 条 undo
+PASS 补洞后复测边界闭合
+PASS undo 后补洞回到原深度
+PASS undo 后开口盒边界恢复：4 vs 4
+PASS cad.mesh_weld 成功：{"ok":true,"value":{"objectId":"ms-1","op":"weld","vertexCount":8,"triangleCount":12,"volume":1,"area":6,"manifold":true,"beforeVertexCount":8,"beforeTriangleCount":12,"weldedVertices":0,"unweldedVert
+PASS cad.mesh_weld 只增加 1 条 undo
+PASS cad.mesh_weld undo 后深度还原
+PASS cad.mesh_cleanup 成功：{"ok":true,"value":{"objectId":"ms-1","op":"cleanup","vertexCount":8,"triangleCount":12,"volume":1,"area":6,"manifold":true,"beforeVertexCount":8,"beforeTriangleCount":12,"weldedVertices":0,"unweldedV
+PASS cad.mesh_cleanup 只增加 1 条 undo
+PASS cad.mesh_cleanup undo 后深度还原
+PASS cad.mesh_normals 成功：{"ok":true,"value":{"objectId":"ms-1","op":"normals","vertexCount":8,"triangleCount":12,"volume":1,"area":6,"manifold":true,"beforeVertexCount":8,"beforeTriangleCount":12,"weldedVertices":0,"unweldedV
+PASS cad.mesh_normals 只增加 1 条 undo
+PASS cad.mesh_normals undo 后深度还原
+PASS cad.mesh_smooth 成功：{"ok":true,"value":{"objectId":"ms-1","op":"smooth","vertexCount":8,"triangleCount":12,"volume":1,"area":6,"manifold":true,"beforeVertexCount":8,"beforeTriangleCount":12,"boundaryEdges":0,"nonManifold
+PASS cad.mesh_smooth 只增加 1 条 undo
+PASS cad.mesh_smooth undo 后深度还原
+截图 /tmp/p281-03-edit.png
+PASS mesh_boolean union 成功：{"ok":true,"value":{"objectId":"ms-6","op":"union","sources":["ms-1","ms-2"],"vertexCount":16,"triangleCount":28,"volume":1.5,"area":8,"manifold":true}}
+PASS 布尔返回新网格 id
+PASS 布尔新增 1 个对象（源对象保留）
+PASS 布尔源对象 A 保留
+PASS 布尔只增加 1 条 undo
+PASS undo 后布尔结果移除
+PASS mesh_split 成功：{"ok":true,"value":{"objectId":"ms-6","op":"split","plane":{"origin":[0.5,0.5,0.5],"normal":[0,0,1]},"vertexCount":26,"triangleCount":44,"volume":0.5,"area":4,"manifold":true,"beforeVertexCount":8,"be
+PASS 切割产出 2 个新网格
+PASS 切割后对象数 +1（删 1 建 2）：7
+PASS 切割只增加 1 条 undo
+PASS undo 后原立方体恢复
+PASS mesh_trim 平面修剪成功：{"ok":true,"value":{"objectId":"ms-1","op":"trim","mode":"plane","vertexCount":13,"triangleCount":22,"volume":0.5,"area":4,"manifold":true,"beforeVertexCount":8,"beforeTriangleCount":12,"removedTriang
+PASS 修剪后体积≈0.5：0.5
+PASS 修剪只增加 1 条 undo
+PASS undo 后立方体体积还原：1
+PASS mesh_join 成功：{"ok":true,"value":{"objectId":"ms-6","op":"join","sources":["ms-1","ms-2"],"vertexCount":16,"triangleCount":24,"volume":2,"area":12,"manifold":true,"beforeVertexCount":16,"beforeTriangleCount":24,"we
+PASS 合并后对象数 -1（多输入换 1 个新对象）
+PASS 合并后源对象被替换
+PASS 合并只增加 1 条 undo
+PASS undo 后合并源对象恢复
+PASS 切割平面不穿过网格 → 失败
+PASS 切割失败原文可操作：切割平面没有穿过网格（一侧为空）；请调整 offset 让平面穿过实体。
+PASS 切割失败零写入（原对象仍在）
+截图 /tmp/p281-04-combine.png
+PASS mesh_extract_edges 成功：{"ok":true,"value":{"objectId":"ms-5","created":1,"closed":1,"boundaryEdges":8,"featureEdges":0,"ids":["cv-1"]}}
+PASS 边线提取至少 1 条多段线：1
+PASS 边线提取新增文档对象
+PASS 边线提取只增加 1 条 undo
+PASS undo 后边线对象移除
+PASS 非网格目标 → 失败
+PASS 非网格错误可操作：objectId 引用的 pt-1 是 point，不是网格；本工具只接受 kind=mesh 的文档对象。
+PASS SDF 会话初始为空：0
+PASS SDF 建球成功：{"ok":true,"value":{"objectId":"sdf-1","kind":"sphere","documentBacked":false,"name":"球 sdf-1","summary":"球 r=1","nodes":1,"depth":0,"ops":["sphere"]}}
+PASS SDF 基元不进文档
+PASS SDF 建盒成功：{"ok":true,"value":{"objectId":"sdf-2","kind":"box","documentBacked":false,"name":"盒 sdf-2","summary":"盒 1×1×1","nodes":1,"depth":0,"ops":["box"]}}
+PASS SDF 树有 2 个基元
+PASS 建 SDF 基元不写文档
+PASS 建 SDF 基元不占 undo
+PASS SDF 组合成功：{"ok":true,"value":{"objectId":"sdf-3","op":"union","sources":["sdf-1","sdf-2"],"documentBacked":false,"name":"并集 sdf-3","summary":"并集（2 子节点）","nodes":3,"depth":1,"ops":["union","sphere","box"]}}
+PASS SDF 组合回源对象 id
+PASS SDF 组合新增 1 个对象（源保留）
+PASS SDF 平移成功：{"ok":true,"value":{"objectId":"sdf-3","op":"translate","name":"并集 sdf-3","summary":"平移 (0,0,0)","nodes":4,"depth":2,"ops":["translate","union","sphere","box"]}}
+PASS SDF 变换替换根节点（id 不变）
+PASS SDF 设置分辨率 96 成功：{"ok":true,"value":{"resolution":96,"documentBacked":false}}
+PASS SDF 分辨率=96：96
+PASS SDF 预览成功：{"ok":true,"value":{"objectId":"sdf-3","vertexCount":72560,"triangleCount":145116,"resolution":96,"cells":128,"meshMs":643.3036140000004,"cached":false}}
+PASS SDF 预览三角数 > 0：145116
+PASS SDF 预览不写文档
+PASS SDF 预览不占 undo
+截图 /tmp/p281-05-sdf.png
+PASS SDF 转网格成功：{"ok":true,"value":{"objectId":"sdf-3","documentBacked":true,"undoable":true,"id":"ms-6","vertexCount":72560,"triangleCount":145116,"resolution":96}}
+PASS SDF 转网格返回 documentBacked=true
+PASS 转网格新增 1 个文档网格
+PASS 转网格只增加 1 条 undo
+PASS 转网格后 SDF 树保留
+PASS undo 移除转出的网格
+PASS undo 不影响 SDF 树
+PASS SDF 删除未确认 → 注册表拒绝
+PASS SDF 删除返回 requiresConfirmation
+PASS 拒绝后 SDF 树未变
+PASS SDF 删除确认后成功：{"ok":true,"value":{"objectId":"sdf-1","documentBacked":false}}
+PASS SDF 删除后树对象数 -1
+PASS SDF 缺必填 r → 失败
+PASS SDF 基元错误可操作：球半径 r 必须是大于 0 的有限数字（米）。
+截图 /tmp/p281-06-final.png
+PASS 0 pageerror
+PASS 0 非预期 console error：[]
+PASS 0 原生 dialog
+
+断言：121/121 通过
+
+# P281 验收日志（网格编辑/布尔/分析 + SDF 建体/布尔/转网格 AI 工具）
+- 时间：2026-11-30T09:39:33.079Z
+- 端口：5306（BIO_PROFILE=arch-scheme）
+- 结论：PASS（121/121，失败 0）
