@@ -12,12 +12,19 @@ import type {
   MeshData,
 } from '@zhuoju36/bio-solid'
 
-import type { NativeMeshBrepResult, NativeMeshBrepSpec } from '@zhuoju36/bio-occt-native'
+import type {
+  NativeBrepFilletResult,
+  NativeBrepFilletSpec,
+  NativeMeshBrepResult,
+  NativeMeshBrepSpec,
+} from '@zhuoju36/bio-occt-native'
 
 import {
+  brepFilletSnapshotJson,
   createNativeSurfaceService,
   meshBrepToJson,
   parseBsplineSurfaceSpec,
+  parseBrepFilletRequest,
   parseMeshBrepRequest,
   parsePoleEdit,
   parseUntrimRequest,
@@ -39,6 +46,7 @@ const SIDECAR_CAPS = {
   setSurfacePole: true,
   rebuildFace: true,
   meshToBrep: true,
+  filletBrepEdges: true,
   brepImport: false,
   brepExport: false,
   stlExport: false,
@@ -145,6 +153,45 @@ function fakeMeshBrep(): NativeMeshBrepResult {
   }
 }
 
+function fakeBrepFillet(): NativeBrepFilletResult {
+  return {
+    shapeId: 'shape-1',
+    bytes: Uint8Array.from([67, 65, 83, 67, 65, 68, 69]),
+    byteLength: 7,
+    faceCount: 2,
+    edgeCount: 2,
+    vertexCount: 4,
+    solid: false,
+    valid: true,
+    area: 1,
+    bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+    mesh: {
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]),
+      normals: new Float32Array(12),
+      indices: Uint32Array.from([0, 1, 2, 0, 2, 3]),
+      faceOfTriangle: Uint32Array.from([0, 0]),
+      edges: [],
+    },
+    topology: {
+      solid: false,
+      faceAreas: [0.5, 0.5],
+      faceTriangleCounts: [1, 1],
+      edges: [
+        {
+          points: new Float32Array([0, 0, 0, 1, 0, 0]),
+          faceIndices: Uint32Array.from([0, 1]),
+        },
+        {
+          points: new Float32Array([1, 0, 0, 1, 1, 0]),
+          faceIndices: Uint32Array.from([0, 1]),
+        },
+      ],
+    },
+    selectedEdgeCount: 2,
+    radius: 0.1,
+  }
+}
+
 /** 记录调用的假内核；`failPole` 用来验证错误映射。 */
 function fakeKernel(
   state: FakeKernelState,
@@ -204,6 +251,11 @@ function fakeKernel(
     async meshToBrep(spec: NativeMeshBrepSpec) {
       state.calls.push(`meshToBrep:${spec.indices.length / 3}`)
       return fakeMeshBrep()
+    },
+    async filletBrepEdges(spec: NativeBrepFilletSpec) {
+      const selection = spec.selectAll === true ? 'all' : String(spec.edgeIndices?.join(','))
+      state.calls.push(`fillet:${spec.radius}:${selection}`)
+      return fakeBrepFillet()
     },
     async close() {
       state.closed = true
@@ -271,6 +323,7 @@ describe('原生曲面可用性（无 binary 明确原因）', () => {
           ...SIDECAR_CAPS,
           createBsplineSurface: false,
           meshToBrep: false,
+          filletBrepEdges: false,
         } as never,
       }),
     })
@@ -286,6 +339,7 @@ describe('原生曲面可用性（无 binary 明确原因）', () => {
     assert.equal(status.binPath, BIN)
     assert.equal(status.occtVersion, '7.9.1')
     assert.equal(status.meshToBrep, true)
+    assert.equal(status.brepFillet, true)
   })
 
   test('不可用时 create/read/pole/untrim 全部 503，且从不打开内核（不伪造）', async () => {
@@ -582,5 +636,86 @@ describe('原生 MeshToNURBS（P262）', () => {
     const topology = json['topology'] as { faceAreas: number[]; edges: unknown[] }
     assert.deepEqual(topology.faceAreas, [0.5, 0.5])
     assert.equal(topology.edges.length, 1)
+  })
+})
+
+describe('原生边圆角（P269）', () => {
+  const brep = Buffer.from('CASCADE Topology V1\nfake\n', 'utf8').toString('base64')
+  const request = { bytesBase64: brep, radius: 0.1, edgeIndices: [0, 1] }
+
+  test('POST body → {snapshot}：字节回 base64、拓扑/网格转 polysurface 口径、调用内核', async () => {
+    const { service, state } = makeService({ env: { BIO_OCCT_NATIVE_BIN: BIN } })
+    const response = await service.filletEdges(request)
+    assert.equal(response.status, 200)
+    const snapshot = response.body['snapshot'] as Record<string, unknown>
+    assert.equal(snapshot['faceCount'], 2)
+    assert.equal(snapshot['brepBase64'], Buffer.from(fakeBrepFillet().bytes).toString('base64'))
+    assert.equal(snapshot['selectedEdgeCount'], 2)
+    assert.equal(snapshot['radius'], 0.1)
+    const topology = snapshot['topology'] as {
+      faces: { area: number; triangleCount: number }[]
+      edges: { points: number[][]; faceIndices: number[] }[]
+    }
+    assert.deepEqual(topology.faces, [
+      { area: 0.5, triangleCount: 1 },
+      { area: 0.5, triangleCount: 1 },
+    ])
+    assert.deepEqual(topology.edges[0]?.points, [[0, 0, 0], [1, 0, 0]])
+    assert.deepEqual(topology.edges[0]?.faceIndices, [0, 1])
+    const mesh = snapshot['mesh'] as { positionsBase64: string; triangleCount: number }
+    assert.equal(typeof mesh.positionsBase64, 'string')
+    assert.equal(mesh.triangleCount, 2)
+    assert.ok(state.calls.includes('fillet:0.1:0,1'))
+  })
+
+  test('无 binary：503 geometry-native-unavailable，且不打开内核', async () => {
+    const { service, opens } = makeService({ env: {} })
+    const response = await service.filletEdges(request)
+    assert.equal(response.status, 503)
+    assert.equal(errorOf(response).code, 'geometry-native-unavailable')
+    assert.match(String(errorOf(response).message), /BIO_OCCT_NATIVE_BIN/)
+    assert.equal(opens(), 0)
+  })
+
+  test('非法请求：400 native-surface-invalid（不 spawn 内核）', async () => {
+    const { service, opens } = makeService({ env: { BIO_OCCT_NATIVE_BIN: BIN } })
+    for (const body of [
+      null,
+      { radius: 0.1, selectAll: true },
+      { bytesBase64: '***', radius: 0.1, selectAll: true },
+      { bytesBase64: brep, radius: 0, selectAll: true },
+      { bytesBase64: brep, radius: 0.1 },
+      { bytesBase64: brep, radius: 0.1, edgeIndices: [] },
+      { bytesBase64: brep, radius: 0.1, edgeIndices: [0, 0] },
+      { bytesBase64: brep, radius: 0.1, edgeIndices: [-1] },
+      { bytesBase64: brep, radius: 0.1, edgeIndices: [0], selectAll: true },
+      { bytesBase64: brep, radius: 0.1, edgeIndices: [0], deflection: 0 },
+    ]) {
+      const response = await service.filletEdges(body)
+      assert.equal(response.status, 400, JSON.stringify(body))
+      assert.equal(errorOf(response).code, 'native-surface-invalid')
+    }
+    assert.equal(opens(), 0)
+  })
+
+  test('解析器：选择器二选一、半径上限、base64 形状', () => {
+    assert.equal(parseBrepFilletRequest(request).ok, true)
+    assert.equal(parseBrepFilletRequest({ bytesBase64: brep, radius: 0.1, selectAll: true }).ok, true)
+    for (const body of [
+      { bytesBase64: brep, radius: 1001, selectAll: true },
+      { bytesBase64: brep, radius: 0.1 },
+      { bytesBase64: brep, radius: 0.1, edgeIndices: [0], selectAll: true },
+      { bytesBase64: '', radius: 0.1, selectAll: true },
+      { bytesBase64: 'AAAA', radius: 0.1, selectAll: 'yes' },
+    ]) {
+      assert.equal(parseBrepFilletRequest(body).ok, false, JSON.stringify(body))
+    }
+  })
+
+  test('序列化：公开字段与 fake 结果一致（体积只在实体时出现）', () => {
+    const json = brepFilletSnapshotJson(fakeBrepFillet())
+    assert.equal(json['valid'], true)
+    assert.equal(json['volume'], undefined)
+    assert.equal((json['topology'] as { solid: boolean }).solid, false)
   })
 })
