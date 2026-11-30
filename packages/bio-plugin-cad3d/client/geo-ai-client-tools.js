@@ -3821,6 +3821,76 @@ async function import3dm(session, args) {
   })
 }
 
+/**
+ * DXF 导出（P294）：只读文档；字节交给下载函数，回 `{filename, bytes, skipped, notes}`。
+ *
+ * 与 3dm 导出的区别：DXF 只承载曲线，点/曲面/网格/注释/块不会写进文件——
+ * 服务端把逐条原因放在 `skipped` 里，这里原样带回模型，不丢成"导出成功"。
+ */
+async function exportDxf(session, download) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  if (session === null || session === undefined || typeof session.exportDxf !== 'function') {
+    return fail('几何会话尚未就绪：三维视口还在加载，请稍后重试。')
+  }
+  if (typeof download !== 'function') {
+    return fail('当前宿主没有下载能力（未注入下载函数），无法导出 DXF。')
+  }
+  const result = await session.exportDxf()
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const bytes = base64ByteLength(result.bytesBase64)
+  if (bytes === null || bytes === 0) {
+    return fail('DXF 导出响应缺少可识别的文件字节（bytesBase64 非法或为空）。')
+  }
+  const filename =
+    typeof result.filename === 'string' && result.filename !== '' ? result.filename : 'model.dxf'
+  const downloaded = runDownload(download, {
+    filename,
+    bytesBase64: result.bytesBase64,
+    format: 'dxf',
+    bytes,
+    mime: 'application/dxf',
+  })
+  if (downloaded.error !== undefined) return fail(downloaded.error)
+  return ok({
+    filename,
+    bytes,
+    skipped: Array.isArray(result.skipped) ? result.skipped : [],
+    notes: warningList(result.notes),
+  })
+}
+
+/**
+ * DXF 导入（P294）：base64 → 服务端解析并**追加**曲线（一条 undo）。
+ *
+ * 与 `cad.import_3dm` 不同，这**不替换**旧文档、不需要确认闸门；失败
+ * （坏文件/单位不支持/无可导入曲线）零写入，服务端原文（含 `skipped` 原因）
+ * 原样透传。
+ */
+async function importDxf(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const read = readExchangeBase64(args.bytesBase64, 'bytesBase64')
+  if (read.error !== undefined) return fail(read.error)
+  if (session === null || session === undefined || typeof session.importDxf !== 'function') {
+    return fail('几何会话尚未就绪：三维视口还在加载，请稍后重试。')
+  }
+  const result = await session.importDxf(read.value)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  return ok({
+    bytes: read.bytes,
+    count: typeof result.count === 'number' ? result.count : 0,
+    ids: Array.isArray(result.ids) ? result.ids : [],
+    layers: Array.isArray(result.layers) ? result.layers : [],
+    insunits: result.insunits ?? null,
+    skipped: Array.isArray(result.skipped) ? result.skipped : [],
+    notes: warningList(result.notes),
+    history: isRecord(result.history)
+      ? { ...result.history }
+      : { canUndo: false, canRedo: false, depth: 0 },
+  })
+}
+
 /* ───────────────── 阶段 4（P281）：网格编辑 / 切割 / 分析 ───────────────── */
 
 /** 编辑统计白名单（与 `geo-mesh-session` 的 pending 快照同一口径，只多不少）。 */
@@ -5796,6 +5866,31 @@ export function createCadClientTools(options = {}) {
       },
       impact: 'irreversible',
       execute: (args) => import3dm(session, args),
+    }),
+    /* ── 阶段 6（P294）：DXF 曲线交换 ── */
+    define({
+      name: 'cad.export_dxf',
+      title: '导出 DXF',
+      description:
+        '把当前文档的曲线导出为 model.dxf 并触发浏览器下载；返回 {filename, bytes, skipped, notes}。只读文档、可重复执行。DXF 只承载 line/polyline/circle/arc 等曲线：spline/ellipse/NURBS/修剪/偏移按折线近似，点/曲面/网格/注释/块逐条进 skipped（不静默丢）；无 draft wasm 时服务端 503、不伪造文件。',
+      parameters: {},
+      impact: 'read',
+      execute: () => exportDxf(session, download),
+    }),
+    define({
+      name: 'cad.import_dxf',
+      title: '导入 DXF（追加曲线）',
+      description:
+        '把 .dxf 文件（base64，解码后 ≤ 8 MB）解析成曲线并**追加**到当前文档：LINE/LWPOLYLINE/POLYLINE/CIRCLE/ARC/SPLINE，一条 undo、保留 Z 并按 $INSUNITS 换算成米。返回 {count, ids, skipped, notes, history}；不支持的实体在 skipped 里给原因，解析失败零写入。不替换旧文档。',
+      parameters: {
+        bytesBase64: {
+          type: 'string',
+          required: true,
+          description: 'DXF 文件字节的标准 base64（解码后 ≤ 8 MB）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => importDxf(session, args),
     }),
     /* ── 阶段 4（P281）：SDF 客户端会话树 ── */
     define({

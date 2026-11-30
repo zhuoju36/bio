@@ -100,6 +100,11 @@ const ICONS = {
     svg('<path d="M6 3h8l4 4v7H6V3z"/><path d="M14 3v4h4"/><path d="M12 11v7M9 15l3 3 3-3"/><path d="M4 21h16"/>'),
   'export-3dm':
     svg('<path d="M6 3h8l4 4v7H6V3z"/><path d="M14 3v4h4"/><path d="M12 18v-7M9 14l3-3 3 3"/><path d="M4 21h16"/>'),
+  // DXF 曲线交换（P294）：与 3dm 同一套文件箭头语义，虚线边框区分"曲线交换"。
+  'import-dxf':
+    svg('<path d="M4 3h9l4 4v7H4V3z" stroke-dasharray="3 2"/><path d="M13 3v4h4"/><path d="M10 11v7M7 15l3 3 3-3"/><path d="M3 21h15"/>'),
+  'export-dxf':
+    svg('<path d="M4 3h9l4 4v7H4V3z" stroke-dasharray="3 2"/><path d="M13 3v4h4"/><path d="M10 18v-7M7 14l3-3 3 3"/><path d="M3 21h15"/>'),
   // 脚本/AI（M8/P185）：`>_` 表示可执行脚本，星点表示 AI。
   script:
     svg('<path d="M9 7l-5 5 5 5"/><path d="M15 7l5 5-5 5"/><path d="M13 4l-2 16"/>'),
@@ -2077,6 +2082,8 @@ export function joinUnavailableReason(state) {
  *   newDocument: () => Promise<object>,
  *   import3dm: () => Promise<object>,
  *   export3dm: () => Promise<object>,
+ *   importDxf: () => Promise<object>,
+ *   exportDxf: () => Promise<object>,
  *   scriptDialog: () => Promise<object>|object,
  *   aiToolsDialog: () => Promise<object>|object,
  * }} options.actions
@@ -2360,6 +2367,18 @@ export function createGeoCommands({ getState, notify, refreshRibbon, actions }) 
     command('cad3d.geo.export-3dm', '导出 3dm…', 170, 'export-3dm', () =>
       actions.export3dm(), {
       hint: '把当前几何文档导出为 3dm 文件（model.3dm）',
+    }),
+    // DXF 曲线交换（P294）：导入是**追加曲线**（一条 undo），与 3dm 的整份
+    // 替换不同；导出只读当前文档，服务端无 draft wasm 时 503、不伪造 DXF。
+    command('cad3d.geo.import-dxf', '导入 DXF…', 172, 'import-dxf', () =>
+      actions.importDxf(), {
+      hint:
+        '选择 .dxf 文件，把 LINE/LWPOLYLINE/POLYLINE/CIRCLE/ARC/SPLINE 追加为曲线' +
+        '（一条 undo；Z 与单位保留；不支持的实体逐条报告）',
+    }),
+    command('cad3d.geo.export-dxf', '导出 DXF…', 174, 'export-dxf', () =>
+      actions.exportDxf(), {
+      hint: '把当前文档的曲线导出为 model.dxf（保留 Z 与单位；无 draft wasm 时明确报 503）',
     }),
     // 脚本事务 + AI 工具（M8/P185）：与“新建/保存/3dm”同组，但打开的是 JSON
     // 对话框；命令的 enable 只看会话是否 loaded/忙闲（与其它几何命令一致）。
