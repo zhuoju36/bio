@@ -633,3 +633,39 @@ test('按组着色：groupColors 透传给 wire 批次（实体模式不碰材�
   )
   assert.equal(solid.memberObjects.length, 1)
 })
+
+test('buildSurfaceDisplay：wire 模式接受三角面（3 角点），filled 模式不建三角面棱柱', () => {
+  const seen = []
+  const triangle = {
+    kind: 'plate',
+    member: { id: 21 },
+    corners: [
+      [0, 0, 0],
+      [4, 0, 0],
+      [4, 3, 0],
+    ],
+    thickness: 0.15,
+    kindName: 'surface',
+  }
+  const wire = buildSurfaceDisplay(
+    { surfaceMode: 'wire', visuals: [triangle] },
+    {
+      wirePlates: (plates) => {
+        seen.push(...plates)
+        return { object: {} }
+      },
+    },
+  )
+  assert.equal(wire.surfacePath, 'wire')
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0].corners.length, 3)
+  assert.equal(wire.skipped, 0)
+
+  const filled = buildSurfaceDisplay(
+    { surfaceMode: 'filled', visuals: [triangle] },
+    { solidPlate: () => ({ userData: { plate: true } }) },
+  )
+  assert.equal(filled.surfacePath, 'filled')
+  assert.equal(filled.plateObjects.length, 0, '三角面填充本轮不建棱柱')
+  assert.equal(filled.skipped, 1)
+})

@@ -44,13 +44,15 @@ function createFakeViewport() {
   }
 }
 
-test('四条命令：id / 选项卡 / 分组 / 图标与骨架占位同形', () => {
+test('六条命令：id / 选项卡 / 分组 / 图标与骨架占位同形', () => {
   const viewport = createFakeViewport()
   const commands = createModelCommands({ viewport })
   assert.deepEqual(
     commands.map((command) => command.id),
     [
       'struct.model.member',
+      'struct.model.surface-triangle',
+      'struct.model.surface-quad',
       'struct.model.node',
       'struct.model.support',
       'struct.model.link',
@@ -63,9 +65,11 @@ test('四条命令：id / 选项卡 / 分组 / 图标与骨架占位同形', () 
   }
   // 标题是函数：注册器每次 refresh 都现读绘制态。
   assert.equal(commands[0].title(), '框架')
-  assert.equal(commands[1].title(), '节点')
-  assert.equal(commands[2].title(), '支座')
-  assert.equal(commands[3].title(), '连接')
+  assert.equal(commands[1].title(), '三角形面')
+  assert.equal(commands[2].title(), '四边形面')
+  assert.equal(commands[3].title(), '节点')
+  assert.equal(commands[4].title(), '支座')
+  assert.equal(commands[5].title(), '连接')
   assert.equal(MODEL_ICONS.node.includes('<circle'), true)
   assert.equal(MODEL_ICONS.link.includes('<path'), true)
 })
@@ -80,6 +84,19 @@ test('「连接」命令：在「节点与支座」组、order 紧随支座（21
   assert.equal(link.groupLabel(), translate('zh-CN', 'struct.group.nodes-supports'))
   assert.equal(link.order, support.order + 1)
   assert.equal(link.size, 'large')
+})
+
+test('面构件组：三角形面 / 四边形面独立成组，order 跟在框架之后', () => {
+  const commands = createModelCommands({ viewport: createFakeViewport() })
+  const triangle = commands.find((command) => command.id === 'struct.model.surface-triangle')
+  const quad = commands.find((command) => command.id === 'struct.model.surface-quad')
+  assert.equal(triangle.tab, 'model')
+  assert.equal(triangle.group, 'surface-members')
+  assert.equal(triangle.groupLabel(), translate('zh-CN', 'struct.group.surface-members'))
+  assert.equal(triangle.title(), '三角形面')
+  assert.equal(quad.group, 'surface-members')
+  assert.equal(quad.title(), '四边形面')
+  assert.equal(triangle.order + 1, quad.order)
 })
 
 test('点击「连接」进入绘制态 → 勾选槽 checked()=true，标题仍是纯工具名；再点退出', () => {
@@ -115,7 +132,7 @@ test('点击「构件」进入绘制态 → checked()=true（标题不再变「�
 
 test('切换工具：同一时刻只有一个命令的 checked() 为 true，标题都不变', () => {
   const viewport = createFakeViewport()
-  const [member, node] = createModelCommands({ viewport })
+  const [member, , , node] = createModelCommands({ viewport })
   member.run()
   assert.equal(member.checked(), true)
   node.run()
@@ -145,7 +162,7 @@ test('进入绘制态不调用 report（提示条由视口维护下一步指引�
   assert.deepEqual(reported, [])
 })
 
-test('注册器：注册四条命令；绘制态变化只 refresh（不重注册），同 id 占位只告警一次', () => {
+test('注册器：注册六条命令；绘制态变化只 refresh（不重注册），同 id 占位只告警一次', () => {
   const viewport = createFakeViewport()
   const registered = new Map()
   const warns = []
@@ -176,6 +193,8 @@ test('注册器：注册四条命令；绘制态变化只 refresh（不重注册
   registrar.sync()
   assert.deepEqual([...registered.keys()], [
     'struct.model.member',
+    'struct.model.surface-triangle',
+    'struct.model.surface-quad',
     'struct.model.node',
     'struct.model.support',
     'struct.model.link',

@@ -389,3 +389,34 @@ test('按组着色：组色覆盖维度默认色，但不覆盖选中 / 未激�
   const plain = wireMemberGeometry([members[0]], {})
   assertColor(plain.colors.slice(0, 3), WIRE_STYLE.frame, '无组色用维度默认色')
 })
+
+test('wirePlateOutlineGeometry：三角面 3 个角点 / 三条边，与四角面混排时索引与顶点数正确', () => {
+  const built = wirePlateOutlineGeometry([
+    {
+      id: 5,
+      corners: [
+        [0, 0, 0],
+        [4, 0, 0],
+        [4, 3, 0],
+      ],
+    },
+    {
+      id: 6,
+      corners: [
+        [0, 0, 0],
+        [5, 0, 0],
+        [5, 4, 0],
+        [0, 4, 0],
+      ],
+    },
+  ])
+  assert.equal(built.plateCount, 2)
+  assert.equal(built.skipped, 0)
+  assert.equal(built.positions.length, 21, '3 + 4 个顶点 × 3 个分量')
+  assert.equal(built.indices.length, 14, '(3 + 4) 条边 × 2 个索引')
+  assert.deepEqual([...built.segmentIds], [5, 5, 5, 6, 6, 6, 6])
+  assert.equal(built.indices[0], 0)
+  assert.equal(built.indices[4], 2)
+  assert.equal(built.indices[5], 0, '三角面最后一条边回到第 0 个顶点')
+  assert.equal(built.indices[6], 3, '第二块板的第一个顶点从累计顶点数开始')
+})

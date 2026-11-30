@@ -20,6 +20,7 @@ import {
   collectSnapCandidates,
   createDrawState,
   clickDraw,
+  completeSurfaceDraw,
   dismissDrawDialog,
   distance3,
   drawCommandTitle,
@@ -37,6 +38,8 @@ import {
   snapDrawPoint,
   snapToGrid,
   snapToScreen,
+  surfaceDrawPreview,
+  surfacePointLimit,
   toggleDrawMode,
 } from './draw.js'
 import { WORKPLANE_PRESETS } from './workplane.js'
@@ -385,4 +388,117 @@ test('连接：取消对话框回到"等端点 2"，起点不丢；标题显示 
   assert.deepEqual(dismissed.start, [0, 0, 0])
   assert.equal(drawCommandTitle(DRAW_MODES.link, state), '✓ 连接')
   assert.equal(drawCommandTitle(DRAW_MODES.link, createDrawState()), '连接')
+})
+
+/* ───────────────────── 面构件：3 / 4 点绘制 ───────────────────── */
+
+const gridSnap = ([x, y, z]) => ({ kind: 'grid', point: [x, y, z], screen: [0, 0] })
+const TRI = [
+  [0, 0, 0],
+  [4, 0, 0],
+  [4, 3, 0],
+]
+const QUAD = [
+  [0, 0, 3],
+  [5, 0, 3],
+  [5, 4, 3],
+  [0, 4, 3],
+]
+
+test('surfacePointLimit：三角面 3 / 四角面 4，其它模式 undefined', () => {
+  assert.equal(surfacePointLimit(DRAW_MODES.surface3), 3)
+  assert.equal(surfacePointLimit(DRAW_MODES.surface4), 4)
+  assert.equal(surfacePointLimit(DRAW_MODES.member), undefined)
+})
+
+test('三角面：点 3 个角点自动进入 confirming，effect 带 3 个点；Enter 无副作用', () => {
+  let state = toggleDrawMode(createDrawState(), DRAW_MODES.surface3).state
+  const effects = []
+  for (const [index, point] of TRI.entries()) {
+    const result = clickDraw(state, gridSnap(point))
+    state = result.state
+    effects.push(result.effect)
+    assert.equal(state.points.length, index + 1)
+  }
+  assert.equal(effects[0].type, 'add-surface-point')
+  assert.equal(effects[1].type, 'add-surface-point')
+  assert.equal(effects[2].type, 'confirm-surface')
+  assert.deepEqual(effects[2].points, TRI)
+  assert.equal(isConfirming(state), true)
+  const completed = completeSurfaceDraw(state)
+  assert.equal(completed.effect.type, 'none', '已在确认对话框，Enter 不重复弹')
+})
+
+test('四角面：3 点后 Enter 完成三角面；第 4 点自动完成四角面', () => {
+  let state = toggleDrawMode(createDrawState(), DRAW_MODES.surface4).state
+  for (const point of TRI) state = clickDraw(state, gridSnap(point)).state
+  assert.equal(state.stage, 'awaiting-end', '四角面命令收满 4 点才自动确认')
+  const completed = completeSurfaceDraw(state)
+  assert.equal(completed.effect.type, 'confirm-surface')
+  assert.deepEqual(completed.effect.points, TRI)
+  assert.equal(isConfirming(completed.state), true)
+
+  let quad = toggleDrawMode(createDrawState(), DRAW_MODES.surface4).state
+  let effect
+  for (const point of QUAD) {
+    const result = clickDraw(quad, gridSnap(point))
+    quad = result.state
+    effect = result.effect
+  }
+  assert.equal(effect.type, 'confirm-surface')
+  assert.deepEqual(effect.points, QUAD)
+  assert.equal(quad.stage, 'confirming')
+})
+
+test('面绘制：重复角点拒绝且不写入点列；不足 3 点 Enter 给可操作提示', () => {
+  let state = toggleDrawMode(createDrawState(), DRAW_MODES.surface3).state
+  state = clickDraw(state, gridSnap([0, 0, 0])).state
+  const duplicate = clickDraw(state, gridSnap([0, 0, 0]))
+  assert.equal(duplicate.effect.type, 'reject')
+  assert.equal(duplicate.state.points.length, 1)
+  const tooFew = completeSurfaceDraw(duplicate.state)
+  assert.equal(tooFew.effect.type, 'reject')
+  assert.match(tooFew.state.error, /至少需要 3/)
+})
+
+test('面绘制预览：角点 + 光标连成闭合多边形，面积与服务端同一算法', () => {
+  let state = toggleDrawMode(createDrawState(), DRAW_MODES.surface3).state
+  state = clickDraw(state, gridSnap(TRI[0])).state
+  state = clickDraw(state, gridSnap(TRI[1])).state
+  state = moveDrawCursor(state, gridSnap(TRI[2]))
+  const preview = surfaceDrawPreview(state)
+  assert.notEqual(preview, undefined)
+  assert.equal(preview.points.length, 3)
+  assert.equal(preview.closed, true)
+  close(preview.area, 6)
+  // 光标又回到已点角点：不重复追加，面积仍按已有点 + 不重复点。
+  state = moveDrawCursor(state, gridSnap(TRI[1]))
+  assert.equal(surfaceDrawPreview(state).points.length, 2)
+})
+
+test('面绘制：对话框取消回到继续点（角点不丢），Esc 退出清空零写入', () => {
+  let state = toggleDrawMode(createDrawState(), DRAW_MODES.surface3).state
+  for (const point of TRI) state = clickDraw(state, gridSnap(point)).state
+  const dismissed = dismissDrawDialog(state)
+  assert.equal(dismissed.stage, 'awaiting-end')
+  assert.equal(dismissed.points.length, 3)
+  const exited = exitDrawMode()
+  assert.equal(exited.mode, null)
+  assert.deepEqual(exited.points, [])
+  assert.equal(drawPreview(exited), undefined)
+  assert.equal(surfaceDrawPreview(exited), undefined)
+})
+
+test('面绘制提示条：第几个角点 / Enter 完成 / 确认对话各有文案', () => {
+  let state = toggleDrawMode(createDrawState(), DRAW_MODES.surface4).state
+  assert.match(drawPrompt(state).message, /第 1 个角点/)
+  state = clickDraw(state, gridSnap(TRI[0])).state
+  assert.match(drawPrompt(state).message, /第 2 个角点/)
+  state = clickDraw(state, gridSnap(TRI[1])).state
+  state = clickDraw(state, gridSnap(TRI[2])).state
+  assert.match(drawPrompt(state).hint, /Enter/)
+  const completed = completeSurfaceDraw(state)
+  assert.match(drawPrompt(completed.state).message, /确认面截面/)
+  assert.equal(drawCommandTitle(DRAW_MODES.surface3, null), '三角形面')
+  assert.equal(drawCommandTitle(DRAW_MODES.surface4, null), '四边形面')
 })
