@@ -136,6 +136,9 @@ const ICONS = {
     svg('<path d="M4 18L20 6M4 6l16 12"/><circle cx="4" cy="6" r="1.6"/><circle cx="20" cy="6" r="1.6"/><circle cx="4" cy="18" r="1.6"/><circle cx="20" cy="18" r="1.6"/><path d="M10 12h4"/>'),
   'mesh-remesh':
     svg('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/><path d="M8 4.8l8 9M16 4.8l-8 9"/>'),
+  // P288：四边重网格（quad 格子 + 一个 n-gon 角点），与三角重建区分。
+  'mesh-quadremesh':
+    svg('<path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4z"/><path d="M13 20l3.5-7L20 20h-7z"/><path d="M4 4l16 16" stroke-dasharray="2 2"/>'),
   'mesh-repair':
     svg('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M8 13l3 3 5-6"/>'),
   'mesh-measure':
@@ -493,6 +496,82 @@ export function parseMeshRemeshIterations(text) {
     return { ok: false, message: `迭代次数必须是 1–100 的整数（当前 ${value}）。` }
   }
   return { ok: true, value }
+}
+
+/**
+ * 四边重网格目标边长文本 → 正数（**必填**，与三角重建的「0=自动」不同）。
+ *
+ * p288 的契约是 `targetEdgeLength`：没有目标边长就无法规划，所以这里不做
+ * “留空=自动”，空值直接给出可读错误（零请求）。
+ */
+export function parseMeshQuadRemeshEdgeLength(text) {
+  if (typeof text !== 'string' || text.trim() === '') {
+    return { ok: false, message: '四边重网格需要目标边长（米，> 0）。' }
+  }
+  const trimmed = text.trim()
+  const value = Number(trimmed)
+  if (!Number.isFinite(value)) {
+    return { ok: false, message: `目标边长「${trimmed}」不是有效数字。` }
+  }
+  if (value <= 0) {
+    return { ok: false, message: `目标边长必须大于 0（当前 ${value}）。` }
+  }
+  return { ok: true, value }
+}
+
+/**
+ * 目标面数提示文本 → 正整数或 `undefined`（可留空）。
+ *
+ * 只用于与结果对照，不是合同：不参与规划，也不换算成边长。
+ */
+export function parseMeshQuadRemeshHint(text) {
+  if (text === undefined || text === null) return { ok: true, value: undefined }
+  if (typeof text !== 'string') {
+    return { ok: false, message: `目标面数提示「${String(text)}」必须是整数。` }
+  }
+  const trimmed = text.trim()
+  if (trimmed === '') return { ok: true, value: undefined }
+  const value = Number(trimmed)
+  if (!Number.isFinite(value)) {
+    return { ok: false, message: `目标面数提示「${trimmed}」不是有效数字。` }
+  }
+  if (!Number.isInteger(value) || value < 1) {
+    return { ok: false, message: `目标面数提示必须是 ≥1 的整数（当前 ${value}）。` }
+  }
+  return { ok: true, value }
+}
+
+/** 四边重网格成功提示（对话框与命令共用）：覆盖质量关键项，不堆整份报告。 */
+export function formatMeshQuadRemeshNotice(result) {
+  const after = Number.isFinite(result?.triangleCount)
+    ? result.triangleCount
+    : Number.isFinite(result?.info?.triangleCount)
+      ? result.info.triangleCount
+      : undefined
+  const before = Number.isFinite(result?.beforeTriangleCount)
+    ? result.beforeTriangleCount
+    : undefined
+  const quality = result?.quality ?? null
+  const quad =
+    Number.isFinite(quality?.quadCount) && Number.isFinite(quality?.faceCount)
+      ? `四边 ${quality.quadCount}/${quality.faceCount}（${((quality.quadRatio ?? 0) * 100).toFixed(1)}%）`
+      : ''
+  const elapsed = Number.isFinite(quality?.elapsedMs)
+    ? `，耗时 ${Math.round(quality.elapsedMs)} ms`
+    : ''
+  const edge = Number.isFinite(quality?.targetEdgeLength)
+    ? `目标边长 ${Number(quality.targetEdgeLength.toFixed(4))} m`
+    : ''
+  const counts =
+    before !== undefined && after !== undefined
+      ? `三角 ${before} → ${after}`
+      : after !== undefined
+        ? `${after} 三角`
+        : '完成'
+  const warnings = Array.isArray(result?.warnings) ? result.warnings : []
+  const warningText =
+    warnings.length === 0 ? '' : `；质量提示 1/${warnings.length}：${warnings[0]}`
+  return `四边重网格${edge === '' ? '' : `（${edge}`}${edge === '' ? '' : '）'}：${counts}${quad === '' ? '' : `；${quad}`}${elapsed}${warningText}`
 }
 
 /** 目标边长文案：0.250 → `0.25 m`（去掉无意义的尾零，与验收文案一致）。 */
@@ -866,6 +945,14 @@ export function createGeoMeshCommands({ getState, notify, refreshRibbon, actions
     {
       selection: meshSpec('重网格', 1, 1),
       hint: '恰选 1 个网格（无选择时进入选择），按目标边长重新均匀三角化（一条撤销，替换原对象）',
+    }),
+    command('cad3d.geo.mesh-quadremesh', '四边重网格…', 326, 'mesh-quadremesh', () =>
+      actions.quadRemeshMesh(),
+    {
+      selection: meshSpec('四边重网格', 1, 1),
+      hint:
+        '恰选 1 个网格（无选择时进入选择），按目标边长做 quad-dominant 重网格；' +
+        '先预览质量报告，应用后一条 undo（替换原对象，保留四边拓扑元数据）',
     }),
     command('cad3d.geo.mesh-repair', '修复网格', 330, 'mesh-repair', () =>
       actions.repairMesh(),

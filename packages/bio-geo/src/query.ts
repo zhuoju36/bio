@@ -27,6 +27,8 @@ import type {
   GeoLoftSurfaceDef,
   GeoMeshDef,
   GeoMeshInput,
+  GeoMeshQuadDef,
+  GeoMeshQuadInput,
   GeoNurbsCurveDef,
   GeoObjectDef,
   GeoObjectId,
@@ -2350,6 +2352,15 @@ function transformBlockObject(
         vertexCount: encoded.vertexCount,
       }
       if (encoded.normalsBase64 !== undefined) base.normalsBase64 = encoded.normalsBase64
+      // 块展开只变换顶点坐标、不重排顶点，四边拓扑（面顶点下标）仍然有效。
+      if (object.quad !== undefined) {
+        base.quad = {
+          faceOffsetsBase64: object.quad.faceOffsetsBase64,
+          faceVerticesBase64: object.quad.faceVerticesBase64,
+          faceCount: object.quad.faceCount,
+          quadCount: object.quad.quadCount,
+        }
+      }
       return withBlockStyle<GeoMeshDef>(base, style)
     }
     case 'linear-dimension': {
@@ -2666,6 +2677,53 @@ export function decodeMeshBase64(
     decoded.normals = decodeFloat32LE(normalBytes)
   }
   return decoded
+}
+
+/**
+ * 四边拓扑 → 文档字段（P288）：base64 由实际数组长度推出，计数也从字节重算。
+ *
+ * 结构合法性（偏移单调、每面 3–6 角、索引越界）由写闸门的
+ * `validateMeshQuadObject` 判；这里不替调用方“修好”坏输入。
+ */
+export function encodeMeshQuad(
+  faceOffsets: Uint32Array,
+  faceVertices: Uint32Array,
+): GeoMeshQuadDef {
+  let quadCount = 0
+  const faceCount = Math.max(0, faceOffsets.length - 1)
+  for (let face = 0; face < faceCount; face += 1) {
+    const start = faceOffsets[face] ?? 0
+    const end = faceOffsets[face + 1] ?? start
+    if (end - start === 4) quadCount += 1
+  }
+  return {
+    faceOffsetsBase64: encodeBase64(encodeUint32LE(faceOffsets)),
+    faceVerticesBase64: encodeBase64(encodeUint32LE(faceVertices)),
+    faceCount,
+    quadCount,
+  }
+}
+
+/** 两份四边 base64 → 解码后的 TypedArray；非法/非 4 字节对齐返回 `undefined`。 */
+export function decodeMeshQuadBase64(
+  faceOffsetsBase64: string,
+  faceVerticesBase64: string,
+): GeoMeshQuadInput | undefined {
+  const offsetBytes = decodeBase64(faceOffsetsBase64)
+  if (offsetBytes === undefined || offsetBytes.byteLength % 4 !== 0) return undefined
+  const vertexBytes = decodeBase64(faceVerticesBase64)
+  if (vertexBytes === undefined || vertexBytes.byteLength % 4 !== 0) return undefined
+  return {
+    faceOffsets: decodeUint32LE(offsetBytes),
+    faceVertices: decodeUint32LE(vertexBytes),
+  }
+}
+
+/** 文档网格的四边拓扑元数据 → TypedArray；没有/坏数据时返回 `undefined`。 */
+export function decodeMeshQuad(def: GeoMeshDef): GeoMeshQuadInput | undefined {
+  const quad = def.quad
+  if (quad === undefined) return undefined
+  return decodeMeshQuadBase64(quad.faceOffsetsBase64, quad.faceVerticesBase64)
 }
 
 /**

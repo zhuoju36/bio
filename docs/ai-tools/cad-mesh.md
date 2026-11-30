@@ -19,6 +19,7 @@
 | 按比例减面 | `cad.mesh_simplify` | 更新原对象（ratio 0.05–0.95） |
 | 修复重复点/退化三角/朝向 | `cad.mesh_repair` | 几何真的变了才更新原对象 |
 | 各向同性重网格 | `cad.mesh_remesh` | 更新原对象（边长或目标面数二选一） |
+| 四边重网格（quad-dominant） | `cad.mesh_quadremesh` | 更新原对象（目标边长必填；保留 quad 拓扑元数据） |
 | 焊接顶点 | `cad.mesh_weld` | 更新原对象 |
 | 拆开共享顶点 | `cad.mesh_unweld` | 更新原对象（按角度或指定边） |
 | 清理退化/重复/孤立元素 | `cad.mesh_cleanup` | 更新原对象 |
@@ -49,6 +50,7 @@
 - `cad.mesh_simplify`：`ratio` 是**保留比例**（0.05–0.95），0.5 = 三角数减半；返回减面前后的三角数。
 - `cad.mesh_repair`：焊接重复顶点、去退化三角、统一朝向；返回 `changed`。`changed=false` 时文档没被写，也就没有新的 undo。
 - `cad.mesh_remesh`：`targetEdgeLength`（米）或 `targetTriangleCount` 二选一；`iterations` 1–100；两个开关缺省由内核定。返回 warnings 原文。
+- `cad.mesh_quadremesh`：`targetEdgeLength` **必填**（米，> 0），生成 quad-dominant 网格（保留 3–6 边面，不丢面）并更新原对象（一条 undo）。`targetQuadCount` 只是对照提示，**不承诺**面数；返回四边/面数、四边覆盖率、边界/非流形边、面积体积偏差、耗时与 warnings。四边形拓扑作为可选的 `quad` 元数据随对象保存（三角渲染不变）；未部署 AutoRemesher wasm 时返回 503 原文，按提示构建/配置 `BIO_QUADREMESH_WASM`，不要重试同一个坏调用。
 
 ## 5. 布尔、切割、修剪、合并（会替换/新建对象）
 
@@ -86,4 +88,4 @@
 
 ## 相关工具（真实名）
 
-cad.mesh_measure、cad.mesh_boolean、cad.mesh_simplify、cad.mesh_repair、cad.mesh_remesh、cad.mesh_export、cad.mesh_import、cad.mesh_weld、cad.mesh_unweld、cad.mesh_cleanup、cad.mesh_normals、cad.mesh_fill_holes、cad.mesh_smooth、cad.mesh_split、cad.mesh_trim、cad.mesh_join、cad.mesh_extract_edges、cad.mesh_boundary、cad.mesh_curvature、cad.mesh_draft、cad.mesh_stats、cad.mesh_analysis
+cad.mesh_measure、cad.mesh_boolean、cad.mesh_simplify、cad.mesh_repair、cad.mesh_remesh、cad.mesh_quadremesh、cad.mesh_export、cad.mesh_import、cad.mesh_weld、cad.mesh_unweld、cad.mesh_cleanup、cad.mesh_normals、cad.mesh_fill_holes、cad.mesh_smooth、cad.mesh_split、cad.mesh_trim、cad.mesh_join、cad.mesh_extract_edges、cad.mesh_boundary、cad.mesh_curvature、cad.mesh_draft、cad.mesh_stats、cad.mesh_analysis

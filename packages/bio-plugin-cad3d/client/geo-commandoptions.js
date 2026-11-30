@@ -373,6 +373,36 @@ export const COMMAND_OPTION_FAMILIES = Object.freeze({
     ],
   },
   /**
+   * P288/M4c：四边重网格（AutoRemesher wasm）。契约是目标边长；目标面数
+   * 只是对照提示，不参与规划。同样走「预览 → 应用」通道。
+   */
+  'mesh.quadremesh': {
+    title: '四边重网格',
+    usage: 'mesh.quadremesh [preview|apply|cancel|edge <m>|hint <n>]',
+    description: '按目标边长生成 quad-dominant 网格（保留 3–6 边面）；先预览质量报告再应用。',
+    aliases: ['mesh.quadremesh', 'quadremesh'],
+    single: { kind: 'option', action: 'preview' },
+    options: [
+      { name: 'preview', hint: '预览结果与质量报告（不写文档）', action: 'preview' },
+      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
+      { name: 'cancel', hint: '取消预览', action: 'cancel' },
+      {
+        name: 'edge',
+        aliases: ['e', 'length', 'l'],
+        hint: '目标边长（米，必填）',
+        action: 'edge',
+        parse: parseMeshQuadEdge,
+      },
+      {
+        name: 'hint',
+        aliases: ['h'],
+        hint: '目标面数提示（只用于对照，不承诺）',
+        action: 'hint',
+        parse: parseMeshQuadHint,
+      },
+    ],
+  },
+  /**
    * M3/P250：切割 / 修剪 / 合并 / 边线。切割与修剪用当前工作平面（+offset）
    * 构造切平面，与「修剪曲面」同一心智；合并把输入网格替换成一条结果。
    */
@@ -1038,6 +1068,38 @@ function parseMeshLength(args) {
     return { ok: false, message: `目标边长必须大于 0（当前 ${value}）。` }
   }
   return { ok: true, values: { targetEdgeLength: value } }
+}
+
+/** 四边重网格目标边长文本 → 正数（必填，不留“自动”）。 */
+function parseMeshQuadEdge(args) {
+  if (args.length !== 1) {
+    return { ok: false, message: '需要目标边长，例如 mesh.quadremesh edge 0.05。' }
+  }
+  const text = args[0].trim()
+  const value = Number(text)
+  if (!Number.isFinite(value)) {
+    return { ok: false, message: `目标边长「${text}」不是有效数字。` }
+  }
+  if (value <= 0) {
+    return { ok: false, message: `目标边长必须大于 0（当前 ${value}）。` }
+  }
+  return { ok: true, values: { targetEdgeLength: value } }
+}
+
+/** 目标面数提示文本 → ≥1 的整数（只用于对照，不是合同）。 */
+function parseMeshQuadHint(args) {
+  if (args.length !== 1) {
+    return { ok: false, message: '需要目标面数，例如 mesh.quadremesh hint 1000。' }
+  }
+  const text = args[0].trim()
+  const value = Number(text)
+  if (!Number.isFinite(value)) {
+    return { ok: false, message: `目标面数「${text}」不是有效数字。` }
+  }
+  if (!Number.isInteger(value) || value < 1) {
+    return { ok: false, message: `目标面数提示必须是 ≥1 的整数（当前 ${value}）。` }
+  }
+  return { ok: true, values: { targetQuadCount: value } }
 }
 
 /** on/off 开关文本 → 布尔；只认 on/off/true/false/1/0（大小写不敏感）。 */

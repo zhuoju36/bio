@@ -115,6 +115,31 @@ export type {
   QuadRemeshSymmetryAxis,
 } from './quad.ts'
 export {
+  AUTOREMESHER_WASM_BACKEND,
+  DEFAULT_QUAD_REMESH_LIMITS,
+  createAutoRemesherQuadBackend,
+  estimateQuadRemeshCost,
+} from './quad-autoremesher.ts'
+export type {
+  AutoRemesherQuadRemeshBackend,
+  AutoRemesherQuadRemeshResult,
+  AutoRemesherWasmModule,
+  CreateAutoRemesherQuadBackendOptions,
+  QuadRemeshCostEstimate,
+  QuadRemeshLimits,
+} from './quad-autoremesher.ts'
+export {
+  QUAD_REMESH_QUALITY_REFERENCE,
+  createQuadRemeshQualityReport,
+  quadRemeshInputArea,
+  quadRemeshQualityWarnings,
+} from './quad-quality.ts'
+export type {
+  QuadRemeshQualityCheck,
+  QuadRemeshQualityInput,
+  QuadRemeshQualityReport,
+} from './quad-quality.ts'
+export {
   QUAD_PROBE_FIXTURE_IDS,
   QUAD_PROBE_GATE_THRESHOLDS,
   createQuadProbeFixture,

@@ -978,7 +978,7 @@ export function cloneGeoObject(object: GeoObjectDef): GeoObjectDef {
       return style === undefined ? base : { ...base, style }
     }
     case 'mesh': {
-      // base64 是不可变字符串，直接复制引用即可；normals 的“有无”语义要保留。
+      // base64 是不可变字符串，直接复制引用即可；normals / quad 的“有无”语义要保留。
       const base: GeoMeshDef = {
         kind: 'mesh',
         id: object.id,
@@ -989,6 +989,15 @@ export function cloneGeoObject(object: GeoObjectDef): GeoObjectDef {
         vertexCount: object.vertexCount,
       }
       if (object.normalsBase64 !== undefined) base.normalsBase64 = object.normalsBase64
+      if (object.quad !== undefined) {
+        // 四边拓扑是标量 + 不可变字符串，浅拷贝即独立（不需要复制字节）。
+        base.quad = {
+          faceOffsetsBase64: object.quad.faceOffsetsBase64,
+          faceVerticesBase64: object.quad.faceVerticesBase64,
+          faceCount: object.quad.faceCount,
+          quadCount: object.quad.quadCount,
+        }
+      }
       return style === undefined ? base : { ...base, style }
     }
     case 'block-definition': {

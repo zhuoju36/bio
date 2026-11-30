@@ -468,6 +468,9 @@ function meshTransformPatch(object, op) {
     indicesBase64: encoded.indicesBase64,
   }
   if (encoded.normalsBase64 !== undefined) patch.normalsBase64 = encoded.normalsBase64
+  // P288：变换只改顶点坐标、不重排顶点，四边拓扑仍然有效；原样带过去，
+  // 否则“移动一下网格”会静默丢掉 quad 元数据。
+  if (isRecord(object.quad)) patch.quad = object.quad
   return { ok: true, patch }
 }
 
@@ -1290,6 +1293,8 @@ function copySpecOf(object, idMap, delta) {
         indicesBase64: encoded.indicesBase64,
       }
       if (encoded.normalsBase64 !== undefined) spec.normalsBase64 = encoded.normalsBase64
+      // 复制/移动副本保留四边拓扑元数据（顶点顺序未变）。
+      if (isRecord(object.quad)) spec.quad = object.quad
       return withStyle(spec)
     }
     default:

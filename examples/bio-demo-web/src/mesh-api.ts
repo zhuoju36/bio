@@ -67,11 +67,13 @@ import {
   analyzeMeshEdges,
   buildMeshData,
   computeMeshStatistics,
+  triangulateQuadMesh,
   errorFromUnknown,
   httpStatusOf,
   messageOf,
 } from '@zhuoju36/bio-mesh'
 import type {
+  AutoRemesherQuadRemeshResult,
   FillHolesOptions,
   MeshBooleanOp,
   MeshCurvatureKind,
@@ -88,6 +90,7 @@ import type {
   MeshSplitOptions,
   MeshTrimOptions,
   MeshUnweldMode,
+  QuadMeshData,
   RemeshOptions,
   SimplifyOptions,
   SmoothOptions,
@@ -99,6 +102,7 @@ import { GEO_MESH_MAX_BYTES, decodeMeshBase64 } from '@zhuoju36/bio-geo'
 
 import { meshToJson } from './geo-shape-api.ts'
 import type { GeoShapeApiResponse } from './geo-shape-api.ts'
+import type { QuadRemeshBackendProvider } from './quadremesh-wasm.ts'
 
 /**
  * 一次路由判定的结果：`server.ts` 只把它写进 `json(response, status, body)`。
@@ -122,6 +126,7 @@ export type MeshAction =
   | 'simplify'
   | 'smooth'
   | 'remesh'
+  | 'quadremesh'
   | 'repair'
   | 'weld'
   | 'unweld'
@@ -180,6 +185,7 @@ export interface MeshService {
   simplify(body: unknown): Promise<MeshApiResponse>
   smooth(body: unknown): Promise<MeshApiResponse>
   remesh(body: unknown): Promise<MeshApiResponse>
+  quadremesh(body: unknown): Promise<MeshApiResponse>
   repair(body: unknown): Promise<MeshApiResponse>
   weld(body: unknown): Promise<MeshApiResponse>
   unweld(body: unknown): Promise<MeshApiResponse>
@@ -1026,6 +1032,96 @@ function parseRemeshOptions(body: Record<string, unknown>): Parsed<RemeshOptions
   return { ok: true, value: options }
 }
 
+/* ─────────────────── 四边重网格参数（P288/M4c） ─────────────────── */
+
+/** `/api/mesh/quadremesh` 的请求参数。 */
+export interface QuadRemeshRequest {
+  /** 主参数：目标边长（米，> 0）。 */
+  readonly targetEdgeLength: number
+  /** 可选的“目标面数”——**仅供提示/对照**，不参与规划、不承诺。 */
+  readonly targetQuadCount: number | null
+}
+
+/**
+ * 解析四边重网格参数。
+ *
+ * 与 `QuadRemeshOptions` 的契约差异：`targetEdgeLength` 是**必填**主参数；
+ * `targetQuadCount` 只是提示（响应里回 hint 偏差），不能与边长互换——用户决策
+ * 已明确“不承诺目标面数”，后端规划只认边长。
+ */
+function parseQuadRemeshOptions(
+  body: Record<string, unknown>,
+): Parsed<QuadRemeshRequest> {
+  const targetEdgeLength = body['targetEdgeLength']
+  if (
+    typeof targetEdgeLength !== 'number' ||
+    !Number.isFinite(targetEdgeLength) ||
+    targetEdgeLength <= 0
+  ) {
+    return {
+      ok: false,
+      response: badRequest(
+        `targetEdgeLength 必须是有限正数（米；实际是 ${String(targetEdgeLength)}）`,
+        'targetEdgeLength',
+      ),
+    }
+  }
+  const hint = body['targetQuadCount']
+  if (hint !== undefined && hint !== null) {
+    if (typeof hint !== 'number' || !Number.isInteger(hint) || hint < 1) {
+      return {
+        ok: false,
+        response: badRequest(
+          `targetQuadCount 必须是 ≥1 的整数（仅提示；实际是 ${String(hint)}）`,
+          'targetQuadCount',
+        ),
+      }
+    }
+    return { ok: true, value: { targetEdgeLength, targetQuadCount: hint } }
+  }
+  return { ok: true, value: { targetEdgeLength, targetQuadCount: null } }
+}
+
+/** Uint32 → 小端字节（四边拓扑 base64 用；与文档层同一端序）。 */
+function encodeUint32LE(values: Uint32Array): Uint8Array {
+  const bytes = new Uint8Array(values.length * 4)
+  const view = new DataView(bytes.buffer)
+  for (let index = 0; index < values.length; index += 1) {
+    view.setUint32(index * 4, values[index] ?? 0, true)
+  }
+  return bytes
+}
+
+/** 四边网格 → HTTP 响应的 `quad` 字段（base64 + 由数组长度重算的计数）。 */
+function quadToJson(mesh: QuadMeshData): {
+  faceOffsetsBase64: string
+  faceVerticesBase64: string
+  faceCount: number
+  quadCount: number
+} {
+  const faceCount = Math.max(0, mesh.faceOffsets.length - 1)
+  let quadCount = 0
+  for (let face = 0; face < faceCount; face += 1) {
+    const start = mesh.faceOffsets[face] ?? 0
+    const end = mesh.faceOffsets[face + 1] ?? start
+    if (end - start === 4) quadCount += 1
+  }
+  return {
+    faceOffsetsBase64: encodeBase64(encodeUint32LE(mesh.faceOffsets)),
+    faceVerticesBase64: encodeBase64(encodeUint32LE(mesh.faceVertices)),
+    faceCount,
+    quadCount,
+  }
+}
+
+/** 四边重网格能力不可用（503）：缺 wasm/装载失败，明确禁用而不是伪造结果。 */
+function quadRemeshUnavailable(message: string): MeshApiResponse {
+  return {
+    status: 503,
+    body: { ok: false, error: { code: 'mesh-unavailable', message } },
+  }
+}
+
 /* ─────────────────── M1 编辑参数（P246） ─────────────────── */
 
 /**
@@ -1378,7 +1474,10 @@ function decodeBytes(value: unknown, field: string): Parsed<Uint8Array> {
  * `provider` 决定 wasm 何时装载：HTTP 层只在**校验通过之后**才 `get()`，所以坏请求
  * 永远不会触发 66 MB / wasm 的启动。
  */
-export function createMeshService(provider: MeshKernelProvider): MeshService {
+export function createMeshService(
+  provider: MeshKernelProvider,
+  quadRemesh?: QuadRemeshBackendProvider,
+): MeshService {
   async function withKernel(
     run: (kernel: MeshKernel) => Promise<MeshApiResponse>,
   ): Promise<MeshApiResponse> {
@@ -1512,6 +1611,68 @@ export function createMeshService(provider: MeshKernelProvider): MeshService {
     )
   }
 
+  /**
+   * 四边重网格：读内核三角网格 → AutoRemesher wasm → 写回一个**新**内核网格
+   * （三角化显示网格）+ 文档层的 `quad` 拓扑元数据 + 质量报告。
+   *
+   * 为什么服务端三角化：文档/渲染层仍然只认三角 `indices`，`quad` 只是附属
+   * 元数据；服务端返回两者，客户端一次 update 写文档（一条 undo）。
+   *
+   * 失败语义：wasm 未部署 → 503 `mesh-unavailable`（禁用，不伪造）；闸门/后端/
+   * 超时 → 内核错误族（400/422），**不创建内核网格、不写文档**。
+   */
+  async function quadremesh(body: unknown): Promise<MeshApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const meshId = parseMeshId(body)
+    if (!meshId.ok) return meshId.response
+    const request = parseQuadRemeshOptions(body)
+    if (!request.ok) return request.response
+    if (quadRemesh === undefined) {
+      return quadRemeshUnavailable(
+        '四边形重网格未启用：宿主没有注入 AutoRemesher wasm 后端',
+      )
+    }
+    const backend = await quadRemesh.get()
+    if (backend === null) {
+      return quadRemeshUnavailable(
+        quadRemesh.unavailableReason() ??
+          '四边形重网格已禁用：未找到 AutoRemesher wasm 产物',
+      )
+    }
+    return withKernel(async (kernel) => {
+      const mesh = await kernel.readMesh(meshId.value)
+      const result: AutoRemesherQuadRemeshResult = await backend.remesh(mesh, {
+        targetEdgeLength: request.value.targetEdgeLength,
+      })
+      // 只有三角渲染网格进内核；四边拓扑随响应回客户端写文档。
+      const display = triangulateQuadMesh(result.quadMesh)
+      const info = await kernel.createMesh(display)
+      const hint = request.value.targetQuadCount
+      const stats: Record<string, unknown> = {
+        targetEdgeLength: result.targetEdgeLength,
+        targetQuadCount: result.targetQuadCount,
+        inputTriangles: Math.floor(mesh.indices.length / 3),
+        quadCount: result.stats.quadCount,
+        quadRatio: result.quality.quadRatio,
+        boundaryEdges: result.stats.boundaryEdges,
+        nonManifoldEdges: result.stats.nonManifoldEdges,
+        watertight: result.stats.watertight,
+        elapsedMs: result.quality.elapsedMs,
+        warnings: result.warnings,
+      }
+      if (hint !== null) {
+        stats.hintTargetQuadCount = hint
+        stats.hintDeviation = Math.abs(result.stats.quadCount - hint) / hint
+      }
+      return success({
+        info,
+        quad: quadToJson(result.quadMesh),
+        quality: result.quality,
+        stats,
+      })
+    })
+  }
+
   async function repair(body: unknown): Promise<MeshApiResponse> {
     if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
     const meshId = parseMeshId(body)
@@ -1642,6 +1803,7 @@ export function createMeshService(provider: MeshKernelProvider): MeshService {
     simplify,
     smooth,
     remesh,
+    quadremesh,
     repair,
     weld,
     unweld,
@@ -1680,6 +1842,7 @@ const ROUTES: readonly MeshAction[] = [
   'simplify',
   'smooth',
   'remesh',
+  'quadremesh',
   'repair',
   'weld',
   'unweld',
@@ -1697,8 +1860,8 @@ const ROUTES: readonly MeshAction[] = [
 
 const ROUTES_HINT =
   '只提供 POST /api/mesh、/boolean、/split、/trim、/join、/extract-edges、/simplify、' +
-  '/smooth、/remesh、/repair、/weld、/unweld、/cleanup、/normals、/fill-holes、' +
-  '/boundary、/analyze、/measure、/export、/import、/read、/dispose'
+  '/smooth、/remesh、/quadremesh、/repair、/weld、/unweld、/cleanup、/normals、' +
+  '/fill-holes、/boundary、/analyze、/measure、/export、/import、/read、/dispose'
 
 /** 判定 `POST /api/mesh[...]`；非 POST 与未知子路径都回 404。 */
 export function resolveMeshRoute(method: string, pathname: string): MeshRoute {
@@ -1751,6 +1914,8 @@ export async function dispatchMeshAction(
       return service.smooth(body)
     case 'remesh':
       return service.remesh(body)
+    case 'quadremesh':
+      return service.quadremesh(body)
     case 'repair':
       return service.repair(body)
     case 'weld':
