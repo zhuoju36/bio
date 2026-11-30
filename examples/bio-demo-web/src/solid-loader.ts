@@ -316,6 +316,23 @@ export interface OcctDeflection extends OcctDeletable {
   Value(index: number): OcctPoint
 }
 
+/**
+ * `GCPnts_UniformAbscissa`：按弧长均分取参数（P298 的 Divide）。
+ *
+ * 只声明用到的三个方法：`Parameter(i)` 取第 i 个（1 基）参数，点坐标再由
+ * `BRepAdaptor_Curve.Value(u)` 求——这个绑定没有暴露 `Point(i)`（实测只有
+ * `NbPoints/Parameter/IsDone`），别按 OCCT 文档里的 `Point` 去调。
+ *
+ * 两个重载：
+ * - `_4(adaptor, nbPoints, tolerance)`：均分点个数（含两端点）；
+ * - `_2(adaptor, abscissa, tolerance)`：按弧长间距取点（含起点与末端）。
+ */
+export interface OcctUniformAbscissa extends OcctDeletable {
+  IsDone(): boolean
+  NbPoints(): number
+  Parameter(index: number): number
+}
+
 /** `IntCurvesFace_ShapeIntersector`。 */
 export interface OcctIntersector extends OcctDeletable {
   Load(shape: OcctShape, tolerance: number): void
@@ -751,6 +768,8 @@ export interface OcctModule {
   readonly BRepCheck_Analyzer: OcctConstructor<OcctAnalyzer>
   readonly BRepAdaptor_Curve_2: OcctConstructor<OcctCurve>
   readonly GCPnts_QuasiUniformDeflection_2: OcctConstructor<OcctDeflection>
+  readonly GCPnts_UniformAbscissa_2: OcctConstructor<OcctUniformAbscissa>
+  readonly GCPnts_UniformAbscissa_4: OcctConstructor<OcctUniformAbscissa>
   readonly TopoDS_Shape: OcctConstructor<OcctShape>
 
   readonly BRepGProp: {

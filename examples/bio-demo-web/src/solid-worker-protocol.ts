@@ -69,6 +69,7 @@ export const SOLID_WORKER_OPS = [
   'geo-curve-remove-knot',
   // 曲线编辑（M2b）：求交 / 分割 / 修剪 / 偏移，都只产生新 id、不动源曲线。
   'geo-curve-intersect',
+  'geo-curve-divide',
   'geo-curve-split',
   'geo-curve-trim',
   'geo-curve-offset',
