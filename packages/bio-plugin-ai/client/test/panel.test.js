@@ -148,7 +148,7 @@ test('描述符：id 带命名空间、占 ai 槽位（不再占右栏第 5 个�
 
 /* ────────────────────────────── 三段布局 ────────────────────────────── */
 
-test('布局：输入条（输入框 + 上下文 chip + / 提示）、提案卡、会话抽屉都在自己的容器里', async () => {
+test('布局（P265）：输入条只有输入框，按钮/chip/状态/斜杠提示全部移除', async () => {
   const { container } = mountPanel({
     getTools: () => null,
     resolveSource: () => ({
@@ -162,39 +162,37 @@ test('布局：输入条（输入框 + 上下文 chip + / 提示）、提案卡�
   })
   await flush()
 
+  const form = findByTag(container, 'form')[0]
   const input = findByClass(container, 'bio-ai-input')[0]
+  assert.ok(form, '输入条容器必须存在')
   assert.ok(input, '输入条里必须有自己的输入框')
   assert.equal(input.placeholder, translate('zh-CN', 'ai.input-placeholder'))
-  assert.ok(container.textContent.includes(translate('zh-CN', 'ai.slash-hint')))
   assert.equal(input.getAttribute('aria-label'), translate('zh-CN', 'ai.input-aria'))
+  assert.equal(input.getAttribute('role'), 'combobox')
+  assert.equal(input.getAttribute('aria-expanded'), 'false')
 
-  // 上下文 chip：选中 N 构件 / 单位（+ 无工具时的能力提示）。
-  // P161：入口不复述工作区/项目名——名字是用户自己在下拉里选的，且工作区
-  // 切换由外壳标题栏表达；重复一次只会挤窄真正会变的 chip。
-  assert.ok(
-    container.textContent.includes(translate('zh-CN', 'ai.selected-members', { count: 1 })),
-  )
-  assert.match(container.textContent, /m·kN/)
+  // P265 的核心：输入条里不再有任何右侧按钮/chip/状态/斜杠提示。
+  assert.equal(findByTag(form, 'button').length, 0, '输入条不得再有发送/停止/模式/状态按钮')
+  assert.equal(findByClass(form, 'bio-ai-chips').length, 0, '上下文 chip 已移除')
+  assert.equal(findByClass(form, 'bio-ai-chip').length, 0, '上下文 chip 已移除')
+  assert.equal(findByClass(form, 'bio-ai-state').length, 0, '状态按钮已移除')
+  assert.equal(findByClass(form, 'bio-ai-slash').length, 0, '斜杠提示已移除')
+  assert.ok(!container.textContent.includes(translate('zh-CN', 'ai.slash-hint')))
+  assert.ok(!container.textContent.includes('计划模式'), '输入条不应再出现计划模式按钮文案')
 
-  const chipTexts = findByClass(container, 'bio-ai-chip').map((chip) => chip.textContent ?? '')
-  assert.deepEqual(
-    chipTexts,
-    [
-      translate('zh-CN', 'ai.selected-members', { count: 1 }),
-      'm·kN',
-      translate('zh-CN', 'ai.no-tools'),
-    ],
-    '入口 chip 只保留选中数 / 单位 / 能力提示，不复述工作区名',
-  )
-  assert.ok(!chipTexts.includes('门式刚架'), '入口 chip 不得出现项目/工作区名')
-  // 但工作区没有丢：上下文抽屉的「工作区」行仍然给（P161 只要求入口不显示）。
+  // 斜杠下拉仍在（隐藏），是输入框的一部分而不是右侧控件。
+  const menu = findByClass(container, 'bio-ai-slash-menu')[0]
+  assert.ok(menu, '斜杠命令下拉必须存在')
+  assert.equal(menu.getAttribute('role'), 'listbox')
+  assert.match(menu.className, /is-hidden/)
+
+  // 上下文没有丢：抽屉右栏仍然显示工作区 / 选中 / 单位 / 派生 / 工具。
   const contextPane = findByClass(container, 'bio-ai-ctx')[0]
   assert.ok(contextPane, '上下文抽屉必须存在')
   assert.match(contextPane.textContent ?? '', /工作区/)
   assert.match(contextPane.textContent ?? '', /门式刚架/)
-  // 审计条目 ⑥：状态栏已经显示「派生 v27」，底栏 chip 不再复述。
-  assert.ok(!chipTexts.some((text) => text.includes('派生')), 'chips 不应再出现派生指纹')
-  // 但指纹没有丢：下方「本轮上下文」仍然给（排障要看）。
+  assert.match(contextPane.textContent ?? '', /\d+ 构件/)
+  assert.match(contextPane.textContent ?? '', /m · kN/)
   assert.match(container.textContent, /派生/)
   assert.match(container.textContent, /v27/)
   assert.match(container.textContent, /0ee938ff/)
@@ -204,11 +202,11 @@ test('布局：输入条（输入框 + 上下文 chip + / 提示）、提案卡�
   assert.equal(findByClass(container, 'bio-ai-proposal').length, 1)
   assert.equal(findByClass(container, 'bio-ai-drawer').length, 1)
 
-  // 没有工具时如实提示（chip 改短，完整解释留在上下文面板）
+  // 没有工具时如实提示（完整解释留在上下文面板）
   assert.ok(container.textContent.includes(translate('zh-CN', 'ai.no-tools')))
 })
 
-test('语言切换：常驻输入条的占位 / 指令 / 能力 chip 跟着变，不重挂面板', async () => {
+test('语言切换：输入框占位 / aria-label 跟着变，不重挂面板', async () => {
   const container = createStubDocument().createElement('div')
   const panel = createAssistantPanel({
     chat: async () => textReply(''),
@@ -224,29 +222,196 @@ test('语言切换：常驻输入条的占位 / 指令 / 能力 chip 跟着变�
   try {
     assert.equal(input.placeholder, translate('en-US', 'ai.input-placeholder'))
     assert.equal(input.getAttribute('aria-label'), translate('en-US', 'ai.input-aria'))
-    assert.ok(container.textContent.includes(translate('en-US', 'ai.slash-hint')))
-    const chipsEn = findByClass(container, 'bio-ai-chip').map((chip) => chip.textContent ?? '')
-    assert.ok(chipsEn.includes(translate('en-US', 'ai.no-tools')), '能力 chip 应是英文')
-    assert.ok(!chipsEn.includes(translate('zh-CN', 'ai.no-tools')), '能力 chip 不应残留中文')
-    assert.ok(!chipsEn.includes('门式刚架'), '切语言后入口 chip 仍不显示工作区名')
+    assert.ok(!findByClass(container, 'bio-ai-chip').length, '切语言后仍不应出现入口 chip')
   } finally {
     setLocale('zh-CN')
   }
   assert.equal(input.placeholder, translate('zh-CN', 'ai.input-placeholder'))
 })
 
-test('入口 chip：没有选中、工具可用时只剩单位 chip，不留空白占位', async () => {
+test('输入条无右侧控件：工具可用、有选中时也不渲染任何 chip', async () => {
   const { container } = mountPanel({
     getTools: () => fakeTools([{ name: 'struct.model_info', impact: 'read' }]),
     getWorkspace: () => ({ id: 'demo', name: '门式刚架' }),
-    getSelection: () => undefined,
+    getSelection: () => ({ kind: 'member', id: 2 }),
     storage: createMemoryStorage(),
   })
   await flush()
-  const chipTexts = findByClass(container, 'bio-ai-chip').map((chip) => chip.textContent ?? '')
-  assert.deepEqual(chipTexts, ['m·kN'], '只该有单位一个 chip（工作区名不会占位）')
-  const chipsRow = findByClass(container, 'bio-ai-chips')[0]
-  assert.equal(chipsRow.childNodes.length, 1, 'chip 容器里只有一个子元素，不留下空 chip')
+  assert.deepEqual(findByClass(container, 'bio-ai-chip'), [], '入口 chip 已移除')
+  assert.deepEqual(findByClass(container, 'bio-ai-chips'), [], 'chip 容器已移除')
+})
+
+/* ────────────────────── 斜杠命令（P265） ────────────────────── */
+
+/** 模拟"用户继续输入"：stub 不会因为改 value 自动发 input 事件。 */
+function typeInto(input, value) {
+  input.value = value
+  input.dispatch('input')
+}
+
+test('斜杠：首字符 / 立即打开 listbox，继续输入过滤，↑↓ 移动 aria-selected', async () => {
+  const { container } = mountPanel({ getTools: () => null, storage: createMemoryStorage() })
+  const input = findByClass(container, 'bio-ai-input')[0]
+  const menu = findByClass(container, 'bio-ai-slash-menu')[0]
+  assert.match(menu.className, /is-hidden/)
+  assert.equal(menu.getAttribute('role'), 'listbox')
+  assert.equal(input.getAttribute('aria-expanded'), 'false')
+
+  typeInto(input, '/')
+  assert.doesNotMatch(menu.className, /is-hidden/, '首字符 / 必须立即打开下拉')
+  assert.equal(input.getAttribute('aria-expanded'), 'true')
+  const allOptions = findByClass(container, 'bio-ai-slash-option')
+  assert.equal(allOptions.length, 5, '至少 /plan /steer /stop /clear /help 五条')
+  assert.deepEqual(
+    allOptions.map((option) => option.dataset['command']),
+    ['/plan', '/steer', '/stop', '/clear', '/help'],
+  )
+  for (const option of allOptions) assert.equal(option.getAttribute('role'), 'option')
+  assert.equal(allOptions[0].getAttribute('aria-selected'), 'true')
+  assert.equal(input.getAttribute('aria-activedescendant'), allOptions[0].id)
+
+  // 继续输入过滤
+  typeInto(input, '/pl')
+  const filtered = findByClass(container, 'bio-ai-slash-option')
+  assert.equal(filtered.length, 1, '/pl 只匹配 /plan')
+  assert.equal(filtered[0].dataset['command'], '/plan')
+
+  // 无匹配时收起下拉，但输入仍保留（不会误发）
+  typeInto(input, '/zzz')
+  assert.match(menu.className, /is-hidden/)
+  assert.equal(input.value, '/zzz')
+
+  // ↑↓ 选择
+  typeInto(input, '/')
+  input.dispatch('keydown', { key: 'ArrowDown' })
+  let options = findByClass(container, 'bio-ai-slash-option')
+  assert.equal(options[1].getAttribute('aria-selected'), 'true')
+  assert.equal(input.getAttribute('aria-activedescendant'), options[1].id)
+  input.dispatch('keydown', { key: 'ArrowUp' })
+  options = findByClass(container, 'bio-ai-slash-option')
+  assert.equal(options[0].getAttribute('aria-selected'), 'true')
+})
+
+test('斜杠：Enter 执行高亮命令（/plan）并清空输入，不把 /plan 发给模型', async () => {
+  const requests = []
+  const { container } = mountPanel({
+    chat: async (request) => {
+      requests.push(request)
+      return textReply('不该收到 /plan')
+    },
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    readStatus: async () => ({ configured: true }),
+    storage: createMemoryStorage(),
+  })
+  const input = findByClass(container, 'bio-ai-input')[0]
+  const menu = findByClass(container, 'bio-ai-slash-menu')[0]
+  typeInto(input, '/pl')
+  input.dispatch('keydown', { key: 'Enter' })
+  await flush()
+
+  assert.equal(requests.length, 0, '斜杠命令绝不进入模型上下文')
+  assert.match(menu.className, /is-hidden/)
+  assert.equal(input.value, '')
+  assert.equal(input.dataset['planMode'], 'on')
+  assert.match(container.textContent, /计划模式已开启/)
+  assert.ok(!findByClass(container, 'bio-ai-chat')[0].textContent.includes('/pl'), '命令文本不写进对话')
+})
+
+test('斜杠：/steer 切换入队模式，/help 列出全部命令', async () => {
+  const requests = []
+  const { container } = mountPanel({
+    chat: async (request) => {
+      requests.push(request)
+      return textReply('ok')
+    },
+    getTools: () => null,
+    storage: createMemoryStorage(),
+  })
+  const input = findByClass(container, 'bio-ai-input')[0]
+  typeInto(input, '/steer')
+  input.dispatch('keydown', { key: 'Enter' })
+  await flush()
+  assert.equal(input.dataset['queueMode'], 'steer')
+  assert.match(container.textContent, /入队模式：下一步注入/)
+  // 再切换回默认
+  typeInto(input, '/steer')
+  input.dispatch('keydown', { key: 'Enter' })
+  await flush()
+  assert.equal(input.dataset['queueMode'], 'followup')
+
+  typeInto(input, '/help')
+  input.dispatch('keydown', { key: 'Enter' })
+  await flush()
+  assert.match(container.textContent, /\/plan 计划模式/)
+  assert.match(container.textContent, /\/stop 停止/)
+  assert.match(container.textContent, /\/clear 清空/)
+  assert.match(container.textContent, /Esc 只关下拉/)
+  assert.equal(requests.length, 0, '控制命令不产生模型调用')
+})
+
+test('斜杠：Esc 只关下拉，不收起抽屉、不取消 turn', async () => {
+  const pending = deferredReply()
+  const { container } = mountPanel({
+    chat: () => pending.promise,
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    readStatus: async () => ({ configured: true }),
+    storage: createMemoryStorage(),
+  })
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  const drawer = findByClass(container, 'bio-ai-drawer')[0]
+  input.value = '跑一轮'
+  form.dispatch('submit')
+  await flush()
+  assert.doesNotMatch(drawer.className, /is-hidden/)
+
+  typeInto(input, '/')
+  const menu = findByClass(container, 'bio-ai-slash-menu')[0]
+  assert.doesNotMatch(menu.className, /is-hidden/)
+  input.dispatch('keydown', { key: 'Escape' })
+  assert.match(menu.className, /is-hidden/, 'Esc 关闭下拉')
+  assert.doesNotMatch(drawer.className, /is-hidden/, 'Esc 不应顺手收起抽屉')
+  assert.ok(!container.textContent.includes('已停止'), 'Esc 不应取消 turn')
+  assert.equal(input.value, '/', 'Esc 只关下拉，不清输入')
+
+  pending.resolve(textReply('跑完了'))
+  await flush()
+  await flush()
+  assert.ok(container.textContent.includes('跑完了'), 'turn 继续跑完')
+})
+
+test('斜杠：/clear 清空对话与队列；未知命令给提示且不发送', async () => {
+  const requests = []
+  const { chat } = scriptedChat([textReply('第一轮完成'), textReply('第二轮完成')])
+  const { container } = mountPanel({
+    chat: async (request) => {
+      requests.push(request)
+      return chat(request)
+    },
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    readStatus: async () => ({ configured: true }),
+    storage: createMemoryStorage(),
+  })
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  await sendCommand(form, input, '帮我读一下')
+  assert.ok(findByClass(container, 'bio-ai-msg').length > 0)
+
+  typeInto(input, '/clear')
+  input.dispatch('keydown', { key: 'Enter' })
+  await flush()
+  assert.equal(findByClass(container, 'bio-ai-msg').length, 0, '对话区必须清空')
+  assert.equal(findByClass(container, 'bio-ai-queue-item').length, 0, '队列也要清空')
+  assert.match(container.textContent, /已清空会话/)
+  assert.equal(input.value, '')
+
+  const before = requests.length
+  typeInto(input, '/nope')
+  input.dispatch('keydown', { key: 'Enter' })
+  await flush()
+  assert.match(container.textContent, /未知命令/)
+  assert.equal(input.value, '', '未知命令被吞掉，不留在输入框里误发')
+  assert.equal(requests.length, before, '未知命令没有发给模型')
 })
 
 /* ────────────────────────────── 状态栏 ────────────────────────────── */
@@ -441,7 +606,7 @@ test('无工具：不调用模型，也不假装能算（no-tools 走同一条�
 
 /* ────────────────────────────── 发送反馈（P94） ────────────────────────────── */
 
-test('发送：抽屉展开、用户气泡立即出现；运行中输入不阻塞（按钮变停止、提交进队列）', async () => {
+test('发送（P265）：Enter 发送，抽屉展开；运行中再 Enter 仍按队列语义 followup', async () => {
   const pending = deferredReply()
   const tools = fakeTools([{ name: 'struct.get_document', impact: 'read' }])
   const { container } = mountPanel({
@@ -461,17 +626,10 @@ test('发送：抽屉展开、用户气泡立即出现；运行中输入不阻�
 
   assert.doesNotMatch(drawer.className, /is-hidden/, '发送后抽屉必须自动展开')
   assert.ok(container.textContent.includes('读取当前结构文档'), '用户气泡必须先于回复出现')
-  // 新语义：运行中输入框**保持可用**（不阻塞输入），发送按钮变「停止」。
+  // 运行中输入框保持可用；不再有按钮变「停止」，停止改走 /stop。
   assert.equal(input.disabled, false, '运行中不能禁用输入框（提交走队列）')
-  const send = findByTag(container, 'button').find((node) => (node.textContent ?? '').trim() === '停止')
-  assert.ok(send, '运行中发送按钮必须变成「停止」')
-  assert.equal(send.dataset['act'], 'stop')
-  const busyState = visibleState(container)
-  assert.ok(busyState, '折叠条必须显示进行中状态')
-  assert.match(busyState.className, /is-busy/)
-  assert.match(busyState.textContent, /思考中/)
-  const spinner = findByClass(container, 'bio-ai-state-spinner')[0]
-  assert.doesNotMatch(spinner.className, /is-hidden/, '刷新中的 spinner 必须可见')
+  assert.equal(findByTag(form, 'button').length, 0, '运行中也不出现停止按钮')
+  assert.equal(input.getAttribute('aria-busy'), 'true', '运行中 aria-busy 应可被读屏感知')
 
   // 运行中再提交：进入队列（默认 followup），而不是被丢弃或并发发送。
   input.value = '顺便读一下结果'
@@ -486,9 +644,7 @@ test('发送：抽屉展开、用户气泡立即出现；运行中输入不阻�
   await flush()
   assert.equal(input.disabled, false, '这一轮结束后输入框恢复可用')
   assert.ok(container.textContent.includes('已读取：4 个构件。'), '助手最终回复必须显示')
-  const doneState = visibleState(container)
-  assert.match(doneState.className, /is-done/)
-  assert.match(doneState.textContent, /已完成/)
+  assert.equal(input.getAttribute('aria-busy'), 'false')
   assert.equal(findByClass(container, 'bio-ai-queue-item').length, 0, 'followup 必须被取走并自动发送')
 })
 
@@ -540,7 +696,7 @@ test('profile：面板把宿主 api.profile 带进系统提示，arch-scheme 选
   assert.match(system, /当前 profile：arch-scheme（能力：cad3d、ai）/)
 })
 
-test('失败：错误原文进红色气泡，折叠条显示 ✕ 失败（不吞错误）', async () => {
+test('失败：错误原文进红色气泡与状态行（不吞错误）', async () => {
   const tools = fakeTools([{ name: 'struct.get_document', impact: 'read' }])
   const { container } = mountPanel({
     chat: async () => {
@@ -559,10 +715,9 @@ test('失败：错误原文进红色气泡，折叠条显示 ✕ 失败（不吞
   )
   assert.ok(errorRow, '失败必须有红色错误气泡')
   assert.match(errorRow.textContent, /AI 代理返回 502：上游模型不可用/, '错误原文不能被吞')
-  const failedState = visibleState(container)
-  assert.match(failedState.className, /is-failed/)
-  assert.match(failedState.textContent, /失败/)
-  assert.equal(failedState.title, 'AI 代理返回 502：上游模型不可用', '悬停能看到错误原文')
+  const status = findByClass(container, 'bio-ai-status')[0]
+  assert.equal(status.textContent, 'AI 代理返回 502：上游模型不可用', '抽屉状态行保留错误原文')
+  assert.equal(status.title, 'AI 代理返回 502：上游模型不可用', '悬停能看到错误原文')
 })
 
 test('无正文：只有工具调用时补「✓ 已完成（N 个工具调用）」，不是发送后没反应', async () => {
@@ -585,7 +740,7 @@ test('无正文：只有工具调用时补「✓ 已完成（N 个工具调用�
   assert.match(marker.textContent, /已完成（1 个工具调用）/)
 })
 
-test('收起抽屉后仍能看到进度：spinner → 未读点；点击状态区展开并清除未读', async () => {
+test('收起抽屉：运行与结果都不抢焦点；重新展开能看到完整对话', async () => {
   const pending = deferredReply()
   const tools = fakeTools([{ name: 'struct.get_document', impact: 'read' }])
   const { container } = mountPanel({
@@ -605,19 +760,17 @@ test('收起抽屉后仍能看到进度：spinner → 未读点；点击状态�
   // 用户在这一轮跑完之前主动收起抽屉
   buttonByText(container, '收起 ▾').dispatch('click')
   assert.match(drawer.className, /is-hidden/)
-  assert.match(visibleState(container).className, /is-busy/, '收起后折叠条仍显示 spinner')
+  assert.equal(findByClass(container, 'bio-ai-state').length, 0, '不再有折叠条状态按钮')
 
   pending.resolve(textReply('读完了。'))
   await flush()
   assert.match(drawer.className, /is-hidden/, '结果不该偷偷把抽屉弹开打断用户')
-  const unreadState = visibleState(container)
-  assert.match(unreadState.className, /is-unread/, '收起期间到达的结果要留未读点')
-  assert.doesNotMatch(findByClass(container, 'bio-ai-state-unread')[0].className, /is-hidden/)
-
-  unreadState.dispatch('click')
-  assert.doesNotMatch(drawer.className, /is-hidden/, '点状态区应展开抽屉')
-  assert.match(findByClass(container, 'bio-ai-state-unread')[0].className, /is-hidden/, '展开后清除未读')
-  assert.ok(container.textContent.includes('读完了。'), '展开后能看到完整对话')
+  // 收起不等于丢内容：再次发送会重新展开，上一轮完整对话仍在。
+  input.value = '再读一次'
+  form.dispatch('submit')
+  await flush()
+  assert.doesNotMatch(drawer.className, /is-hidden/)
+  assert.ok(container.textContent.includes('读完了。'), '展开后能看到上一轮完整对话')
 })
 
 test('未配置：不发 chat 请求；抽屉给出可操作文案与「去设置」入口', async () => {
@@ -652,9 +805,7 @@ test('未配置：不发 chat 请求；抽屉给出可操作文案与「去设�
   assert.ok(settingsButton, '有 openSettings 能力时必须给真按钮')
   settingsButton.dispatch('click')
   assert.deepEqual(opened, ['plugin.bio-plugin-ai'], '按钮直接打开 AI 设置分区')
-
-  const failedState = visibleState(container)
-  assert.match(failedState.className, /is-failed/)
+  assert.equal(findByClass(container, 'bio-ai-state').length, 0, '失败也不再靠折叠条状态按钮提示')
 })
 
 /* ────────────────────────────── 历史召回 ────────────────────────────── */
@@ -789,7 +940,7 @@ async function flushUntil(run, label, rounds = 300) {
   throw new Error(`等待超时：${label}`)
 }
 
-test('停止：运行中按钮变「停止」，点击后标注已停止、不再有新输出、按钮恢复发送', async () => {
+test('停止（P265）：运行中输入 /stop + Enter 中断 turn，没有停止按钮可点', async () => {
   let aborted = false
   let started = false
   const { container } = mountPanel({
@@ -812,16 +963,20 @@ test('停止：运行中按钮变「停止」，点击后标注已停止、不�
   const input = findByClass(container, 'bio-ai-input')[0]
   input.value = '慢慢生成'
   form.dispatch('submit')
-  await flushUntil(() => findByTag(container, 'button').some((node) => node.textContent === '停止'), '停止按钮')
-
   await flushUntil(() => started, '模型调用开始')
-  const stopButton = findByTag(container, 'button').find((node) => node.textContent === '停止')
-  click(stopButton)
-  await flushUntil(() => container.textContent.includes('已停止'), '停止标注')
+  assert.equal(
+    findByTag(container, 'button').some((node) => node.textContent === '停止'),
+    false,
+    '运行中不再出现「停止」按钮',
+  )
+
+  input.value = '/stop'
+  input.dispatch('keydown', { key: 'Enter' })
   await flushUntil(() => aborted, 'abort 生效')
+  await flushUntil(() => container.textContent.includes('已停止'), '停止标注')
   assert.equal(aborted, true, '在途请求必须被 abort')
   assert.match(container.textContent, /已停止/)
-  assert.ok(findByTag(container, 'button').some((node) => node.textContent === '发送'), '按钮恢复「发送」')
+  assert.equal(input.value, '', '斜杠命令执行后清空输入框')
   assert.equal(input.disabled, false, '停止后输入框立即可用')
   assert.match(container.textContent, /生成了一半/, '已经显示的增量保留，不被清空')
 })
@@ -940,8 +1095,12 @@ test('计划面板：计划模式产出 → reviewer 复核 → 退回（必须�
   const form = findByTag(container, 'form')[0]
   const input = findByClass(container, 'bio-ai-input')[0]
 
-  const planModeButton = findByTag(container, 'button').find((node) => node.textContent === '计划模式')
-  click(planModeButton)
+  // P265：计划模式不再有按钮，改由 `/plan` 切换；执行后写一行提示。
+  input.value = '/plan'
+  input.dispatch('keydown', { key: 'Enter' })
+  await flush()
+  assert.match(container.textContent, /计划模式已开启/)
+  assert.equal(input.dataset['planMode'], 'on')
   input.value = '给门式刚架改名'
   form.dispatch('submit')
 

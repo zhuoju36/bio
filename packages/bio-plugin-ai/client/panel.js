@@ -3,7 +3,7 @@
  *
  * 三段（都在自己的容器里）：
  *
- * 1. **输入条**（38px，外壳给高度）：输入框 + 上下文 chip + `/` 提示；
+ * 1. **输入条**（38px，外壳给高度）：**只有输入框**；`/` 打开命令下拉（P265）；
  * 2. **提案卡**（浮在输入条上方，仅在有提案时显示）：构件 / 字段旧值→新值 / 影响，
  *    按钮 `应用（Enter）` `取消（Esc）` `查看证据`；
  * 3. **会话抽屉**（展开时 340px，`position: fixed` 向上画在条上方）：对话 +
@@ -45,6 +45,24 @@ const STATUS_PROBE_TIMEOUT_MS = 1500
 
 /** 状态探测超时的哨兵值（与任何真实 status 对象都不相等）。 */
 const STATUS_PROBE_TIMEOUT = Symbol('ai-status-probe-timeout')
+
+/**
+ * 斜杠命令（P265）：输入以 `/` 开头时打开下拉，命令本身**绝不**发给模型。
+ *
+ * 命令只放"切换/控制"类操作；自然语言指令仍走 Enter 发送。计划模式、入队
+ * 模式、是否在跑这类状态在打开下拉时实时拼进描述，用户不用先执行一次才知道
+ * 当前状态；执行后再往对话区写一行提示，代替原来的按钮状态灯。
+ */
+const SLASH_COMMANDS = Object.freeze([
+  { name: '/plan', label: '计划模式', description: '切换计划模式：先产出计划并审批' },
+  { name: '/steer', label: '入队模式', description: '切换下一条入队指令的投递方式' },
+  { name: '/stop', label: '停止', description: '停止当前 turn（已执行的写不回滚）' },
+  { name: '/clear', label: '清空', description: '清空当前会话（对话与队列）' },
+  { name: '/help', label: '帮助', description: '列出所有斜杠命令与键盘用法' },
+])
+
+/** 每个面板实例的下拉 id 不同：多面板同页时 aria-controls 不会指错元素。 */
+let slashMenuSerial = 0
 
 /** 调一次服务端代理；密钥留在服务端。 */
 async function postChat(request, signal) {
@@ -124,13 +142,13 @@ function defaultGetSelection() {
  * @param options.getTools `() => tools | null`，缺省读 `window.__draftTools`
  * @param options.resolveSource `() => 结构数据源 | undefined`
  * @param options.getWorkspace `() => WorkspaceInfo | null`，放进上下文抽屉的「工作区」行
- *   （输入条 chip 不再显示项目名，见 `renderChips`）
- * @param options.getSelection `() => 当前选择`，放进"选中 N 构件"chip
+ *   （入口 chip 已在 P265 移除，工作区名只在下方「本轮上下文」行）
+ * @param options.getSelection `() => 当前选择`，放进上下文抽屉的「当前选择」行
  * @param options.readStatus `(signal) => Promise<{configured, provider, providerLabel, model} | null>`
  * @param options.storage localStorage 形状的存储（历史命令）
  * @param options.fetch `/api/struct/state` 兜底快照用的 fetch
  * @param options.historyLimit 命令历史条数上限
- * @param options.onWorkspaceChange `(handler) => dispose`，切换工作区时刷新 chip
+ * @param options.onWorkspaceChange `(handler) => dispose`，切换工作区时刷新上下文
  * @param options.events 事件源（默认 `globalThis`）；监听 `bio:settings-changed`，
  *   设置保存后**不刷新页面**重读 `/api/ai/status`
  * @param options.openSettings `(sectionId?) => void`，打开平台设置页（AI 分区 id
@@ -229,7 +247,7 @@ export function createAssistantPanel(options = {}) {
       let reviewLog = []
       let recallIndex = -1
       let recallDraft = ''
-      /** 最近一次上下文快照：切语言时用它重画 chips（不重新读宿主状态）。 */
+      /** 最近一次上下文快照：切语言时用它重画上下文栏（不重新读宿主状态）。 */
       let lastContext = null
       /** 最近一次 `/api/ai/status` 结果；发送前探测也会刷新它。 */
       let statusSnapshot = null
@@ -250,6 +268,13 @@ export function createAssistantPanel(options = {}) {
       let aiWriting = false
       /** AI 面板卸载函数（dock 激活订阅）。 */
       let disposeActive = () => {}
+      /** 斜杠下拉：是否打开、当前高亮项、过滤结果、Esc 守卫与浮层定位清理。 */
+      let slashOpen = false
+      let slashActive = 0
+      let slashMatches = []
+      /** input 的 Esc 先交给下拉；用一次性守卫拦住 document 上的同一次事件。 */
+      let slashEscGuard = false
+      let disposeSlashPosition = () => {}
 
       /**
        * 标签徽标：待确认 > 运行中 > 未读 > 错误。
@@ -306,52 +331,33 @@ export function createAssistantPanel(options = {}) {
 
       /* ────────────────────── 1. 输入条 ────────────────────── */
 
+      /*
+       * P265：输入条只留输入框。发送/停止/计划模式/队列模式/状态/上下文 chip
+       * 全部移除——运行中仍直接 Enter 排队，模式切换与停止改走斜杠命令。
+       * 下拉本身也是输入框的一部分（选择后即执行），不是右侧常驻控件。
+       */
       const form = el('form', 'bio-ai-form')
       const input = el('input', 'bio-ai-input')
       input.type = 'text'
       input.placeholder = t('ai.input-placeholder')
       input.autocomplete = 'off'
       input.setAttribute('aria-label', t('ai.input-aria'))
-      const chips = el('div', 'bio-ai-chips')
-      const slashHint = el('span', 'bio-ai-slash', t('ai.slash-hint'))
+      input.dataset['role'] = 'ai-input'
+      input.dataset['planMode'] = 'off'
+      input.dataset['queueMode'] = 'followup'
 
-      /*
-       * 折叠条的状态区：不展开抽屉也能看到"在跑 / 完成 / 失败 / 未读"。
-       *
-       * 为什么是 `<button>`：失败与未读都需要"点一下展开"，按钮天生可聚焦、
-       * 可键盘触发；`type=button` 避免它在 form 里被当成提交按钮。
-       * 抽屉展开时状态区仍然显示——它就是"这条命令正在做什么"的常驻指示，
-       * 与抽屉里的长对话互补，不是抽屉的替代品。
-       */
-      const stateButton = el('button', 'bio-ai-state is-hidden')
-      stateButton.type = 'button'
-      stateButton.dataset['role'] = 'assistant-state'
-      stateButton.setAttribute('aria-live', 'polite')
-      const stateSpinner = el('span', 'bio-ai-state-spinner is-hidden')
-      const stateText = el('span', 'bio-ai-state-text')
-      const unreadDot = el('span', 'bio-ai-state-unread is-hidden')
-      stateButton.append(stateSpinner, stateText, unreadDot)
+      const slashMenu = el('div', 'bio-ai-slash-menu is-hidden')
+      slashMenu.id = `bio-ai-slash-menu-${(slashMenuSerial += 1)}`
+      slashMenu.dataset['role'] = 'slash-menu'
+      slashMenu.setAttribute('role', 'listbox')
+      slashMenu.setAttribute('aria-label', '斜杠命令')
+      input.setAttribute('role', 'combobox')
+      input.setAttribute('aria-autocomplete', 'list')
+      input.setAttribute('aria-expanded', 'false')
+      input.setAttribute('aria-controls', slashMenu.id)
+      input.setAttribute('aria-activedescendant', '')
 
-      /*
-       * 入队模式切换：running 时提交的指令默认 followup（结束后发送），
-       * 点一下变 steer（下步注入）。只影响**下一条**提交。
-       */
-      const planModeButton = el('button', 'bio-ai-planmode-btn', '计划模式')
-      planModeButton.type = 'button'
-      planModeButton.dataset['act'] = 'plan-mode'
-      planModeButton.title = '先产出计划并审批，批准前不执行任何写入'
-      const modeButton = el('button', 'bio-ai-mode-btn', '结束后发送')
-      modeButton.type = 'button'
-      modeButton.dataset['act'] = 'queue-mode-default'
-      modeButton.title = 'running 中提交的指令：结束后发送（默认）；点一下改为下一步注入'
-      const sendButton = el('button', 'bio-ai-send-btn', '发送')
-      // type=button：Enter 触发的**隐式表单提交**不应被当成"点了发送按钮"
-      // （running 时点击=停止；若用 submit，Enter 会误触停止）。
-      sendButton.type = 'button'
-      sendButton.dataset['act'] = 'send'
-      sendButton.setAttribute('aria-label', '发送（运行中为停止）')
-
-      form.append(input, chips, slashHint, planModeButton, modeButton, sendButton, stateButton)
+      form.append(input, slashMenu)
 
       /* ────────────────────── 2. 提案卡 ────────────────────── */
 
@@ -696,34 +702,10 @@ export function createAssistantPanel(options = {}) {
       }
 
       /**
-       * 重画折叠条状态区。
+       * 切换运行状态（只更新可访问性与 dock 徽标）。
        *
-       * 状态区只在"有话说"时出现：空闲且无未读时整块隐藏，保持 38px 条干净。
-       */
-      const renderBarState = () => {
-        const visible = barKind !== 'idle' || unread
-        setHidden(stateButton, !visible)
-        setHidden(stateSpinner, barKind !== 'busy')
-        setHidden(unreadDot, !unread)
-        setHidden(stateText, barText === '')
-        let className = 'bio-ai-state'
-        if (barKind !== 'idle') className += ` is-${barKind}`
-        if (unread) className += ' is-unread'
-        stateButton.className = visible ? className : `${className} is-hidden`
-        stateText.textContent = barText
-        stateButton.title = barTitle === '' ? barText : barTitle
-        stateButton.setAttribute(
-          'aria-label',
-          unread ? t('ai.state.unread') : barTitle === '' ? barText : barTitle,
-        )
-        notifyBadge()
-      }
-
-      /**
-       * 切换折叠条状态。
-       *
-       * 完成/失败时若抽屉正被收起，就留一个未读点（用户展开后才清除）；
-       * 展开时「✓ 已完成」短暂显示后淡出，避免常驻一行状态噪声。
+       * 输入框始终可用；运行中提交由 `send()` 走队列。停止不再是常驻按钮，
+       * 由 `/stop` 命令触发。
        */
       const setBar = (kind, text, options = {}) => {
         barKind = kind
@@ -731,7 +713,7 @@ export function createAssistantPanel(options = {}) {
         barTitle = typeof options.title === 'string' ? options.title : ''
         clearDoneTimer()
         unread = (kind === 'done' || kind === 'failed') && !drawerOpen()
-        renderBarState()
+        notifyBadge()
         if (kind === 'done' && !unread) {
           doneTimer = setTimeout(() => {
             doneTimer = null
@@ -739,7 +721,7 @@ export function createAssistantPanel(options = {}) {
             barKind = 'idle'
             barText = ''
             barTitle = ''
-            renderBarState()
+            notifyBadge()
           }, DONE_BADGE_HIDE_MS)
           // Node 测试里不让一个 2.4 s 的展示计时把进程吊住；浏览器没有 unref
           if (typeof doneTimer?.unref === 'function') doneTimer.unref()
@@ -752,43 +734,44 @@ export function createAssistantPanel(options = {}) {
         barText = ''
         barTitle = ''
         unread = false
-        renderBarState()
+        notifyBadge()
       }
 
-      /** 新内容到达且抽屉被用户收起：至少点亮未读点，不能静默。 */
+      /** 新内容到达且抽屉被用户收起：点亮 dock 标签的未读徽标，不能静默。 */
       const markUnread = () => {
         if (drawerOpen() || unread) return
         unread = true
-        renderBarState()
+        notifyBadge()
       }
 
-      /**
-       * 运行态：**输入框保持可用**（运行中提交进队列是本次改造的核心）；
-       * 发送按钮变「停止」，点它才打断当前 turn。
-       */
       const setInputBusy = (value) => {
         busy = value
         if (dockMode) dockContext.activity.setRunning('ai', value === true)
         notifyBadge()
         input.disabled = false
         input.setAttribute('aria-busy', value ? 'true' : 'false')
-        sendButton.textContent = value ? '停止' : '发送'
-        sendButton.dataset['act'] = value ? 'stop' : 'send'
-        sendButton.className = value ? 'bio-ai-send-btn is-stop' : 'bio-ai-send-btn'
-        sendButton.setAttribute('aria-label', value ? '停止当前 turn（已执行的写不会回滚）' : '发送')
       }
 
-      /* ────────────────────── 排队 / 发送按钮 ────────────────────── */
+      /* ────────────────────── 排队 / 模式提示 ────────────────────── */
 
-      /** 入队模式按钮的文案：显示"下一条会怎么发"。 */
-      const renderComposeMode = () => {
-        modeButton.textContent = composeMode === 'steer' ? '下一步注入' : '结束后发送'
-        modeButton.className =
-          composeMode === 'steer' ? 'bio-ai-mode-btn is-steer' : 'bio-ai-mode-btn'
-        modeButton.title =
-          composeMode === 'steer'
-            ? 'running 中提交的指令将在下一个 step 边界注入'
-            : 'running 中提交的指令将在当前 turn 结束后作为新 turn 发送'
+      /**
+       * 把计划模式/入队模式写到 input 的 data-* 与 aria-description/title。
+       *
+       * 按钮拿掉后，这些状态仍要"看得见、读得出"：视觉用户看对话区里最近一次
+       * `/plan`、`/steer` 的提示，读屏用户从 aria-description 听到当前模式；
+       * 下拉打开时描述也会实时刷新。
+       */
+      const renderModeHints = () => {
+        const planOn = runtime.planMode === true
+        input.dataset['planMode'] = planOn ? 'on' : 'off'
+        input.dataset['queueMode'] = composeMode
+        const hint =
+          `Enter 发送；输入 / 打开命令` +
+          `；计划模式${planOn ? '已开启' : '关闭'}` +
+          `；入队模式${composeMode === 'steer' ? '下一步注入' : '结束后发送'}`
+        input.setAttribute('aria-description', hint)
+        input.title = hint
+        if (slashOpen) renderSlashMenu()
       }
 
       /**
@@ -797,7 +780,7 @@ export function createAssistantPanel(options = {}) {
        */
       const renderQueue = (items, summary) => {
         const list = Array.isArray(items) ? items : []
-        renderComposeMode()
+        renderModeHints()
         if (list.length === 0) {
           setHidden(queueBar, true)
           queueList.replaceChildren()
@@ -857,7 +840,7 @@ export function createAssistantPanel(options = {}) {
         }
       }
 
-      /* ────────────────────── 上下文 chip / 右栏 ────────────────────── */
+      /* ────────────────────── 上下文 / 右栏 ────────────────────── */
 
       const safeResolveSource = () => {
         try {
@@ -888,30 +871,7 @@ export function createAssistantPanel(options = {}) {
           ...(fallbackSnapshot === null ? {} : { snapshot: fallbackSnapshot }),
         })
         lastContext = context
-        renderChips(context)
         renderContextPane(context)
-      }
-
-      const renderChips = (context) => {
-        chips.replaceChildren()
-        const add = (text, className) => {
-          const chip = el('span', `bio-chip bio-ai-chip ${className ?? ''}`.trim(), text)
-          chips.append(chip)
-        }
-        // 入口 chip 不复述项目/工作区名：用户刚在工作区下拉里选过它，38px 的
-        // 常驻条只为它留位置会把真正会变的「选中 N 构件 / 单位」挤窄。工作区名
-        // 仍在下方「本轮上下文」的「工作区」行（P161 用户裁决）。
-        if (context.selectedCount > 0) {
-          add(t('ai.selected-members', { count: context.selectedCount }), 'is-accent')
-        }
-        add(context.unit, 'is-num')
-        // 不再复述派生指纹：状态栏（`派生 <指纹>`）已经一直显示它，
-        // 底栏 chip 再抄一遍只是占位置（审计条目 ⑥）。指纹仍在
-        // 下方「本轮上下文」里，排障时要看得到。
-        //
-        // 能力缺失仍是**必须说的**：没有工具时 AI 只能对话、不能动模型，
-        // 这行短提示负责"别让用户以为它没反应"。
-        if (catalog.length === 0) add(t('ai.no-tools'), 'is-warn')
       }
 
       const renderContextPane = (context) => {
@@ -1001,7 +961,7 @@ export function createAssistantPanel(options = {}) {
           clearBar()
         } else if (unread) {
           unread = false
-          renderBarState()
+          notifyBadge()
         }
         scrollChat()
         notifyBadge()
@@ -1714,6 +1674,9 @@ export function createAssistantPanel(options = {}) {
           case 'queue_changed':
             renderQueue(progress.items, progress.summary)
             break
+          case 'plan_mode':
+            renderModeHints()
+            break
           case 'plan_proposed':
             planDraft = structuredClone(progress.plan)
             planStatusValue = 'proposed'
@@ -1721,9 +1684,7 @@ export function createAssistantPanel(options = {}) {
             planIssuesValue = []
             reviewLog = []
             renderPlan()
-            planModeButton.className = 'bio-ai-planmode-btn'
-            planModeButton.textContent = '计划模式'
-            planModeButton.title = '先产出计划并审批，批准前不执行任何写入'
+            renderModeHints()
             setStatus('计划待审批：批准前不会执行任何写入')
             setBar('waiting', '计划待审批')
             break
@@ -1898,6 +1859,8 @@ export function createAssistantPanel(options = {}) {
         }
         const text = input.value.trim()
         if (text === '') return
+        // 斜杠文本永远不发给模型：命令在本地执行，未知命令也只给提示。
+        if (submitSlashCommand()) return
         openDrawer()
 
         // running：不阻塞输入，提交进队列（或识别控制命令直接停止）
@@ -1945,6 +1908,263 @@ export function createAssistantPanel(options = {}) {
         } finally {
           setInputBusy(false)
         }
+      }
+
+      /* ────────────────────── 斜杠命令（P265） ────────────────────── */
+
+      /** 浮层在非 dock 宿主里用 fixed：ai 槽位 overflow:hidden 会裁掉普通子元素。 */
+      const detachSlashPosition = () => {
+        try {
+          disposeSlashPosition()
+        } catch {
+          // 监听器已经被移除 / 环境没有 removeEventListener
+        }
+        disposeSlashPosition = () => {}
+      }
+
+      const positionSlashMenu = () => {
+        if (dockMode) {
+          slashMenu.className = 'bio-ai-slash-menu'
+          return
+        }
+        const view = doc.defaultView
+        if (view === null || view === undefined) return
+        if (typeof input.getBoundingClientRect !== 'function') return
+        const rect = input.getBoundingClientRect()
+        if (rect === null || typeof rect !== 'object' || rect.width <= 0) return
+        if (typeof slashMenu.style?.setProperty !== 'function') return
+        slashMenu.className = 'bio-ai-slash-menu is-floating'
+        slashMenu.style.setProperty('left', `${Math.round(rect.left)}px`)
+        slashMenu.style.setProperty('width', `${Math.round(rect.width)}px`)
+        slashMenu.style.setProperty('right', 'auto')
+        slashMenu.style.setProperty('bottom', `${Math.max(8, Math.round(view.innerHeight - rect.top + 6))}px`)
+      }
+
+      const attachSlashPosition = () => {
+        detachSlashPosition()
+        const view = doc.defaultView
+        const target = view !== null && view !== undefined && typeof view.addEventListener === 'function'
+          ? view
+          : doc
+        if (typeof target?.addEventListener !== 'function') return
+        const handler = () => positionSlashMenu()
+        target.addEventListener('resize', handler)
+        target.addEventListener('scroll', handler, true)
+        disposeSlashPosition = () => {
+          target.removeEventListener('resize', handler)
+          target.removeEventListener('scroll', handler, true)
+        }
+      }
+
+      const closeSlashMenu = () => {
+        if (!slashOpen) return
+        slashOpen = false
+        setHidden(slashMenu, true)
+        input.setAttribute('aria-expanded', 'false')
+        input.setAttribute('aria-activedescendant', '')
+        detachSlashPosition()
+      }
+
+      /** 下拉里每一行的描述：把当前模式拼进去，打开即看到状态。 */
+      const slashDescriptionOf = (command) => {
+        if (command.name === '/plan') {
+          return `${command.description}（当前：${runtime.planMode === true ? '已开启' : '关闭'}）`
+        }
+        if (command.name === '/steer') {
+          return `${command.description}（当前：${composeMode === 'steer' ? '下一步注入' : '结束后发送'}）`
+        }
+        if (command.name === '/stop') return busy ? command.description : '当前没有运行中的 turn'
+        return command.description
+      }
+
+      function renderSlashMenu() {
+        if (slashMatches.length === 0) {
+          closeSlashMenu()
+          return
+        }
+        if (slashActive >= slashMatches.length) slashActive = 0
+        slashMenu.replaceChildren()
+        for (const [index, command] of slashMatches.entries()) {
+          const option = el(
+            'div',
+            index === slashActive ? 'bio-ai-slash-option is-active' : 'bio-ai-slash-option',
+          )
+          option.id = `${slashMenu.id}-option-${index}`
+          option.dataset['command'] = command.name
+          option.setAttribute('role', 'option')
+          option.setAttribute('aria-selected', index === slashActive ? 'true' : 'false')
+          option.append(
+            el('span', 'bio-ai-slash-name', command.name),
+            el('span', 'bio-ai-slash-desc', slashDescriptionOf(command)),
+          )
+          // mousedown 阻止默认行为，避免点击选项前 input 先失焦导致 click 丢失。
+          option.addEventListener('mousedown', (event) => event.preventDefault?.())
+          option.addEventListener('click', () => void executeSlashCommand(command.name))
+          slashMenu.append(option)
+        }
+        const active = slashMatches[slashActive]
+        input.setAttribute(
+          'aria-activedescendant',
+          active === undefined ? '' : `${slashMenu.id}-option-${slashActive}`,
+        )
+      }
+
+      const slashQuery = () => {
+        if (!input.value.startsWith('/')) return null
+        const rest = input.value.slice(1)
+        // 命令没有参数：出现空格后不再过滤，Enter 仍按第一个 token 精确匹配。
+        if (rest.includes(' ')) return null
+        return rest.toLowerCase()
+      }
+
+      const updateSlashMenu = () => {
+        const query = slashQuery()
+        if (query === null) {
+          closeSlashMenu()
+          return
+        }
+        const matches = SLASH_COMMANDS.filter((command) =>
+          command.name.slice(1).toLowerCase().startsWith(query),
+        )
+        if (matches.length === 0) {
+          closeSlashMenu()
+          return
+        }
+        slashMatches = matches
+        if (slashActive >= slashMatches.length) slashActive = 0
+        if (!slashOpen) {
+          slashOpen = true
+          setHidden(slashMenu, false)
+          input.setAttribute('aria-expanded', 'true')
+          attachSlashPosition()
+        }
+        renderSlashMenu()
+        positionSlashMenu()
+      }
+
+      const moveSlashActive = (step) => {
+        if (slashMatches.length === 0) return
+        slashActive = (slashActive + step + slashMatches.length) % slashMatches.length
+        renderSlashMenu()
+      }
+
+      /**
+       * 清空当前会话：对话、队列、提案/计划草稿与本地会话 id 一起复位。
+       *
+       * 运行中拒绝清空（先 `/stop`）：把在途 turn 的后续 delta 写进刚清空的
+       * 列表里，会得到"清空后又冒出一半回复"的怪状态。
+       */
+      const clearConversation = () => {
+        if (busy) {
+          appendNotice('运行中不能清空会话；先输入 /stop。', 'is-warn')
+          return
+        }
+        runtime.clearConversation()
+        chatLog.replaceChildren()
+        history = []
+        resetStream()
+        clearProposalCard()
+        planDraft = null
+        planStatusValue = null
+        planReviewValue = null
+        planIssuesValue = []
+        reviewLog = []
+        renderPlan()
+        renderQueue([], null)
+        if (typeof sessionClient?.reset === 'function') sessionClient.reset()
+        clearBar()
+        toolCount = 0
+        assistantTextSeen = false
+        setStatus('已清空会话')
+        input.value = ''
+        resetRecall()
+        closeSlashMenu()
+        notifyBadge()
+      }
+
+      /** 执行一个斜杠命令；输入框已清空，命令本身不会进入对话/模型上下文。 */
+      async function executeSlashCommand(name) {
+        closeSlashMenu()
+        input.value = ''
+        resetRecall()
+        if (!SLASH_COMMANDS.some((command) => command.name === name)) {
+          appendNotice(`未知命令：${name}。输入 /help 查看可用命令。`, 'is-warn')
+          return
+        }
+        if (name === '/plan') {
+          const next = runtime.planMode !== true
+          runtime.setPlanMode(next)
+          renderModeHints()
+          appendNotice(
+            next
+              ? '计划模式已开启：下一条指令先产出计划并审批，批准前不执行写入。'
+              : '计划模式已关闭：下一条指令直接执行。',
+            'is-plan',
+          )
+          return
+        }
+        if (name === '/steer') {
+          composeMode = composeMode === 'steer' ? 'followup' : 'steer'
+          renderModeHints()
+          appendNotice(
+            composeMode === 'steer'
+              ? '入队模式：下一步注入（运行中提交将在下一个 step 边界注入）。'
+              : '入队模式：结束后发送（运行中提交将在当前 turn 结束后作为新 turn 发送）。',
+            'is-plan',
+          )
+          return
+        }
+        if (name === '/stop') {
+          if (!busy) {
+            appendNotice('当前没有运行中的 turn。', 'is-warn')
+            return
+          }
+          await stopRun()
+          return
+        }
+        if (name === '/clear') {
+          clearConversation()
+          return
+        }
+        if (name === '/help') {
+          appendNotice(
+            `可用命令：${SLASH_COMMANDS.map((command) => `${command.name} ${command.label}`).join(' · ')}。` +
+              '输入 / 打开下拉，↑↓ 选择，Enter 执行，Esc 只关下拉。',
+            'is-plan',
+          )
+        }
+      }
+
+      /**
+       * 把 `/...` 交给命令，返回 true 表示"已消费，不要发给模型"。
+       *
+       * 下拉打开时 Enter 执行当前高亮项；下拉关闭时按第一个 token 精确匹配
+       * （为了 `Esc` 关掉下拉后仍能用 `/plan` 直接执行）。未知命令给出提示并
+       * 吞掉输入，绝不把斜杠文本当消息发出去。
+       */
+      const submitSlashCommand = () => {
+        if (slashOpen && slashMatches.length > 0) {
+          const command = slashMatches[slashActive]
+          if (command !== undefined) {
+            void executeSlashCommand(command.name)
+            return true
+          }
+        }
+        const text = input.value.trim()
+        if (!text.startsWith('/')) return false
+        const name = text.split(/\s+/)[0] ?? ''
+        const command = SLASH_COMMANDS.find(
+          (candidate) => candidate.name === name.toLowerCase(),
+        )
+        if (command !== undefined) {
+          void executeSlashCommand(command.name)
+          return true
+        }
+        closeSlashMenu()
+        input.value = ''
+        resetRecall()
+        appendNotice(`未知命令：${name}。输入 /help 查看可用命令。`, 'is-warn')
+        return true
       }
 
       const applyProposal = async () => {
@@ -2022,6 +2242,11 @@ export function createAssistantPanel(options = {}) {
 
       const onDocKeyDown = (event) => {
         if (disposed) return
+        // 输入框里的 Esc 已经关掉下拉；同一次按键不要再冒泡成"收起抽屉"。
+        if (slashEscGuard) {
+          slashEscGuard = false
+          return
+        }
         const key = event?.key
         const target = event?.target
         const tag = typeof target?.tagName === 'string' ? target.tagName.toUpperCase() : ''
@@ -2038,8 +2263,14 @@ export function createAssistantPanel(options = {}) {
           return
         }
 
-        // Esc：提案未决时取消；否则收起抽屉；再否则失焦输入
+        // Esc：下拉打开时只关下拉（不取消 turn、不收起抽屉）；否则提案未决时
+        // 取消；再否则收起抽屉；最后失焦输入。
         if (key === 'Escape') {
+          if (slashOpen) {
+            event.preventDefault?.()
+            closeSlashMenu()
+            return
+          }
           if (pendingProposal !== null) {
             event.preventDefault?.()
             void cancelProposal()
@@ -2072,7 +2303,37 @@ export function createAssistantPanel(options = {}) {
       }
 
       const onInputKeyDown = (event) => {
+        if (event?.isComposing === true) return
         const key = event?.key
+        // 下拉打开时，↑↓ 只移动高亮，不再走历史召回。
+        if (slashOpen && (key === 'ArrowUp' || key === 'ArrowDown')) {
+          event.preventDefault?.()
+          event.stopPropagation?.()
+          moveSlashActive(key === 'ArrowDown' ? 1 : -1)
+          return
+        }
+        // Esc 只关下拉：标记守卫，防止同一次按键继续冒泡去收起抽屉/取消提案。
+        if (slashOpen && key === 'Escape') {
+          event.preventDefault?.()
+          event.stopPropagation?.()
+          slashEscGuard = true
+          const timer = setTimeout(() => {
+            slashEscGuard = false
+          }, 0)
+          if (typeof timer?.unref === 'function') timer.unref()
+          closeSlashMenu()
+          return
+        }
+        if (key === 'Enter') {
+          if (pendingProposal !== null) {
+            event.preventDefault?.()
+            void applyProposal()
+            return
+          }
+          // 斜杠输入不触发表单提交；普通文本交给隐式 submit（Enter 发送）。
+          if (submitSlashCommand()) event.preventDefault?.()
+          return
+        }
         if (key === 'ArrowUp' || key === 'ArrowDown') {
           // 只在"空输入框"或"当前内容还是召回出来的那条"时走历史：
           // 用户改过字之后，↑/↓ 属于正常的文本导航，不该被抢。
@@ -2081,17 +2342,19 @@ export function createAssistantPanel(options = {}) {
           if (input.value !== '' && !onRecalled) return
           event.preventDefault?.()
           recall(key === 'ArrowUp' ? -1 : 1)
-          return
         }
-        if (key === 'Enter' && pendingProposal !== null) {
-          event.preventDefault?.()
-          void applyProposal()
-        }
+      }
+
+      /** 输入变化：更新历史召回状态与斜杠下拉（首字符 `/` 立即打开）。 */
+      const onInputChanged = () => {
+        resetRecall()
+        if (input.value.startsWith('/')) updateSlashMenu()
+        else closeSlashMenu()
       }
 
       doc.addEventListener('keydown', onDocKeyDown)
       input.addEventListener('keydown', onInputKeyDown)
-      input.addEventListener('input', resetRecall)
+      input.addEventListener('input', onInputChanged)
 
       form.addEventListener('submit', (event) => {
         event.preventDefault?.()
@@ -2099,29 +2362,8 @@ export function createAssistantPanel(options = {}) {
           void applyProposal()
           return
         }
+        if (submitSlashCommand()) return
         void send()
-      })
-
-      // 发送按钮在 running 时是「停止」：打断当前 turn，已执行的写不回滚。
-      sendButton.addEventListener('click', (event) => {
-        event.preventDefault?.()
-        if (busy) void stopRun()
-        else void send()
-      })
-
-      modeButton.addEventListener('click', () => {
-        composeMode = composeMode === 'steer' ? 'followup' : 'steer'
-        renderComposeMode()
-      })
-
-      planModeButton.addEventListener('click', () => {
-        const next = !runtime.planMode
-        runtime.setPlanMode(next)
-        planModeButton.className = next ? 'bio-ai-planmode-btn is-on' : 'bio-ai-planmode-btn'
-        planModeButton.textContent = next ? '计划模式 ✓' : '计划模式'
-        planModeButton.title = next
-          ? '已开启：下一条指令先产出计划并审批，批准前不执行写入'
-          : '先产出计划并审批，批准前不执行任何写入'
       })
 
       planGoal.addEventListener('input', () => {
@@ -2139,17 +2381,7 @@ export function createAssistantPanel(options = {}) {
         setHidden(proposalEvidence, !isHidden(proposalEvidence))
       })
       closeButton.addEventListener('click', closeDrawer)
-      // 状态区永远可点开：失败/未读要能"点一下就展开看原文"
-      stateButton.addEventListener('click', () => {
-        openDrawer()
-        focusInput()
-      })
-      clearButton.addEventListener('click', () => {
-        chatLog.replaceChildren()
-        history = []
-        clearBar()
-        setStatus('已清空对话')
-      })
+      clearButton.addEventListener('click', clearConversation)
 
       /* ────────────────────── 订阅 / 首屏 ────────────────────── */
 
@@ -2190,11 +2422,11 @@ export function createAssistantPanel(options = {}) {
           const off = subscribeWorkspace(refreshContext)
           if (typeof off === 'function') disposeWorkspace = off
         } catch {
-          // 宿主没实现工作区订阅时 chip 只在挂载/轮询点刷新
+          // 宿主没实现工作区订阅时上下文只在挂载/轮询点刷新
         }
       }
 
-      /** 没有数据源时退一步读 `/api/struct/state`，只为了 chip 里的派生/结果哈希。 */
+      /** 没有数据源时退一步读 `/api/struct/state`，只为了上下文栏里的派生/结果哈希。 */
       const loadFallbackSnapshot = async () => {
         if (safeResolveSource() !== undefined || fetchImpl === undefined) return
         try {
@@ -2208,7 +2440,7 @@ export function createAssistantPanel(options = {}) {
           fallbackSnapshot = payload
           refreshContext()
         } catch {
-          // 读不到快照就不显示 chip——不编造工作区/派生
+          // 读不到快照就不显示上下文数值——不编造工作区/派生
         }
       }
 
@@ -2305,7 +2537,7 @@ export function createAssistantPanel(options = {}) {
           if (barKind === 'done') clearBar()
           if (unread) {
             unread = false
-            renderBarState()
+            notifyBadge()
           }
           scrollChat()
           notifyBadge()
@@ -2324,6 +2556,7 @@ export function createAssistantPanel(options = {}) {
       if (dockMode) notifyBadge()
 
       refreshContext()
+      renderModeHints()
       void loadFallbackSnapshot()
       void loadStatus()
 
@@ -2345,7 +2578,7 @@ export function createAssistantPanel(options = {}) {
       void initSession()
 
       /**
-       * 语言切换只重画**输入条**的文案：占位、`/ 指令`、chips。
+       * 语言切换只重画**输入条**的文案：占位与 aria-label。
        *
        * 不重新读宿主状态（`lastContext` 是最近一次快照）、不重挂面板——
        * 切语言不该触发一次工作区/选中读取。抽屉里的长文案留给 AI 插件
@@ -2355,8 +2588,7 @@ export function createAssistantPanel(options = {}) {
         if (disposed) return
         input.placeholder = t('ai.input-placeholder')
         input.setAttribute('aria-label', t('ai.input-aria'))
-        slashHint.textContent = t('ai.slash-hint')
-        if (lastContext !== null) renderChips(lastContext)
+        if (lastContext !== null) renderContextPane(lastContext)
       })
 
       return () => {
@@ -2393,9 +2625,10 @@ export function createAssistantPanel(options = {}) {
         } catch {
           // 宿主卸载函数抛错不该阻断面板自己的清理
         }
+        detachSlashPosition()
         doc.removeEventListener('keydown', onDocKeyDown)
         input.removeEventListener('keydown', onInputKeyDown)
-        input.removeEventListener('input', resetRecall)
+        input.removeEventListener('input', onInputChanged)
         // 注入器按引用计数管理：即使本次没有真正插入（已有同 id 样式），
         // 也会接管一个引用；卸载时减计数，不会误删别的面板仍在用的样式。
         disposeStyles()
