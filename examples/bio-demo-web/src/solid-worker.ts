@@ -45,6 +45,7 @@ import {
   parseGeoBrepSew,
   parseGeoBrepTrim,
   parseGeoBrepTrimCurves,
+  parseGeoCurveDivideRequest,
   parseGeoCurveOffsetDistance,
   parseGeoCurveKnotInsert,
   parseGeoCurveKnotRemoval,
@@ -70,6 +71,9 @@ import type {
   GeoBrepResultKind,
   GeoBrepSnapshot,
   GeoCurveControlPoints,
+  GeoCurveDivideRequest,
+  GeoCurveDivision,
+  GeoCurveDivisionPoint,
   GeoCurveInfo,
   GeoCurveIntersection,
   GeoCurveKind,
@@ -5051,6 +5055,139 @@ function splitGeoCurve(
 }
 
 /**
+ * 定数/定距等分（P298）：OCCT `GCPnts_UniformAbscissa` 按**弧长**均分。
+ *
+ * 两个容易搞错的点：
+ *  1. 绑定没有暴露 `Point(i)`，只给 `Parameter(i)`；点必须用
+ *     `BRepAdaptor_Curve.Value(u)` 求。这里用同一份 adaptor，保证参数与点同源。
+ *  2. `UniformAbscissa` 的“点数”包含两端点：定数 N 段要传 N+1 个点。
+ *     闭合曲线的最后一个点与第一个点是接缝重复点，只保留一个；开放曲线两端
+ *     都是端点，不属于“内部分点”。
+ *
+ * 只读：不注册新曲线、不改变源曲线。
+ */
+function divideGeoCurve(
+  oc: OcctModule,
+  entry: StoredGeoCurve,
+  request: GeoCurveDivideRequest,
+): GeoCurveDivision {
+  const adaptor = new oc.BRepAdaptor_Curve_2(entry.edge)
+  try {
+    const span = entry.lastParameter - entry.firstParameter
+    const normalized = (parameter: number): number => {
+      if (!isFiniteNumber(parameter) || !(span > 0)) return 0
+      const value = (parameter - entry.firstParameter) / span
+      return Math.min(1, Math.max(0, value))
+    }
+    const points: GeoCurveDivisionPoint[] = []
+    const seen = new Set<string>()
+    const pushAt = (parameter: number): void => {
+      const value = normalized(parameter)
+      // 接缝/端点去重：弧长均分在闭合曲线上会把 0 与 1 算成同一点。
+      const key = value.toPrecision(12)
+      if (seen.has(key)) return
+      seen.add(key)
+      const raw = adaptor.Value(parameter)
+      try {
+        const point: Vec3 = [raw.X(), raw.Y(), raw.Z()]
+        if (!point.every((coordinate) => isFiniteNumber(coordinate))) return
+        points.push({ point, parameter: value })
+      } finally {
+        safeDelete(raw)
+      }
+    }
+    let segments: number
+    let remainder = 0
+    if ('segments' in request) {
+      segments = request.segments
+      // N 段 → N+1 个均分点（含两端）。绑定参数是“点数”而不是“段数”。
+      const distribution = new oc.GCPnts_UniformAbscissa_4(adaptor, segments + 1, 1e-7)
+      try {
+        if (!distribution.IsDone()) {
+          throw solidError(
+            'solid-operation-failed',
+            `曲线 ${entry.kind} 按弧长均分失败（GCPnts_UniformAbscissa 未完成）`,
+          )
+        }
+        const count = distribution.NbPoints()
+        if (!isFiniteNumber(count) || count < 2) {
+          throw solidError(
+            'solid-operation-failed',
+            `曲线 ${entry.kind} 的弧长均分点不足（${String(count)}）`,
+          )
+        }
+        for (let index = 1; index <= count; index += 1) {
+          const parameter = distribution.Parameter(index)
+          if (!isFiniteNumber(parameter)) continue
+          // 开放曲线去掉两端；闭合曲线只去掉与首点重合的末端（接缝点保留）。
+          if (index === 1 && entry.closed !== true) continue
+          if (index === count) continue
+          pushAt(parameter)
+        }
+      } finally {
+        safeDelete(distribution)
+      }
+      if (entry.closed !== true && points.length !== Math.max(0, segments - 1)) {
+        // 采样点缺失/重复不该静默返回半份结果：调用方会少建点。
+        throw solidError(
+          'solid-operation-failed',
+          `曲线 ${entry.kind} 应产生 ${segments - 1} 个内部分点，实际 ${points.length} 个`,
+        )
+      }
+      if (entry.closed === true && points.length !== segments) {
+        throw solidError(
+          'solid-operation-failed',
+          `闭合曲线 ${entry.kind} 应产生 ${segments} 个等分点，实际 ${points.length} 个`,
+        )
+      }
+    } else {
+      const distance = request.distance
+      const distribution = new oc.GCPnts_UniformAbscissa_2(adaptor, distance, 1e-7)
+      try {
+        if (!distribution.IsDone()) {
+          throw solidError(
+            'solid-operation-failed',
+            `曲线 ${entry.kind} 按弧长 ${distance} m 等分失败（GCPnts_UniformAbscissa 未完成）`,
+          )
+        }
+        const count = distribution.NbPoints()
+        if (!isFiniteNumber(count) || count < 2) {
+          // 间距大于曲线长度：没有内部分点，末端不足即整条曲线。
+          segments = 0
+        } else {
+          for (let index = 2; index < count; index += 1) {
+            const parameter = distribution.Parameter(index)
+            if (!isFiniteNumber(parameter)) continue
+            const value = normalized(parameter)
+            if (value >= 1 - 1e-12) continue
+            pushAt(parameter)
+          }
+          segments = points.length + 1
+        }
+      } finally {
+        safeDelete(distribution)
+      }
+      const total = entry.length
+      const full = Math.floor(total / distance + 1e-9)
+      remainder = total - full * distance
+      if (remainder < distance * 1e-9 || remainder > distance * (1 - 1e-9)) remainder = 0
+      // 间距整除时末点恰好落在端点上（不建点）；不整除时最后一段不足一个间距。
+      segments = full
+    }
+    points.sort((left, right) => left.parameter - right.parameter)
+    return {
+      points,
+      segments,
+      length: entry.length,
+      remainder: Math.max(0, remainder),
+      closed: entry.closed,
+    }
+  } finally {
+    safeDelete(adaptor)
+  }
+}
+
+/**
  * Section 结果里最长的边（米）。
  *
  * 两曲线重合时 `BRepAlgoAPI_Section` 用**边**表示重合区间：实测两个完全
@@ -5232,6 +5369,14 @@ function opGeoCurveIntersect(oc: OcctModule, payload: unknown): unknown {
   return intersectGeoCurves(oc, a, b)
 }
 
+function opGeoCurveDivide(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const entry = geoCurveEntry(requireString(record, 'curveId'))
+  const parsed = parseGeoCurveDivideRequest(record.request)
+  if (!parsed.ok) throw parsed.error
+  return divideGeoCurve(oc, entry, parsed.request)
+}
+
 function opGeoCurveSplit(oc: OcctModule, payload: unknown): unknown {
   const record = requireRecord(payload, 'payload')
   const entry = geoCurveEntry(requireString(record, 'curveId'))
@@ -5318,6 +5463,8 @@ async function dispatch(request: SolidWorkerRequest): Promise<unknown> {
       return opGeoCurveRemoveKnot(oc, request.payload)
     case 'geo-curve-intersect':
       return opGeoCurveIntersect(oc, request.payload)
+    case 'geo-curve-divide':
+      return opGeoCurveDivide(oc, request.payload)
     case 'geo-curve-split':
       return opGeoCurveSplit(oc, request.payload)
     case 'geo-curve-trim':

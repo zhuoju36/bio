@@ -2491,6 +2491,10 @@ function makeCurveKernel(
     knotEditResult?: unknown
     /** 节点编辑抛出的错误（400/404/422/503 原样映射）。 */
     knotError?: unknown
+    /** 等分返回值；缺省给一份合法的 4 段圆结果。 */
+    division?: unknown
+    /** 等分抛出的错误。 */
+    divideError?: unknown
   } = {},
 ): GeoCurveKernel {
   return {
@@ -2548,6 +2552,20 @@ function makeCurveKernel(
       calls.push(['intersect', a, b])
       if (overrides.intersectError !== undefined) throw overrides.intersectError
       return [...(overrides.intersections ?? [])] as never
+    },
+    async divideGeoCurve(curveId: string, request: { segments?: number; distance?: number }) {
+      calls.push(['divide', curveId, request])
+      if (overrides.divideError !== undefined) throw overrides.divideError
+      return (overrides.division ?? {
+        points: [
+          { point: [2, 0, 0], parameter: 0 },
+          { point: [0, 2, 0], parameter: 0.25 },
+        ],
+        segments: 4,
+        length: 4 * Math.PI,
+        remainder: 0,
+        closed: true,
+      }) as never
     },
     async splitGeoCurve(curveId: string, parameters: readonly number[]) {
       calls.push(['split', curveId, parameters])
@@ -2845,7 +2863,35 @@ test('曲线内核 HTTP：形状/参数错误 400，内核错误原文与状态�
   assert.match(errorOf(intersectFailure).message, /BRepAlgoAPI_Section/)
 })
 
-test('曲线内核路由：POST 八个动作；非 POST / 未知动作 / 未知路径 404', () => {
+test('曲线内核 HTTP：divide 二选一校验、响应透出 division（只读）', async () => {
+  const calls: unknown[][] = []
+  const service = createGeoCurveService(makeCurveKernel(calls))
+  const divided = await service.divide({
+    curveId: 'curve-1',
+    request: { segments: 4 },
+  })
+  assert.equal(divided.status, 200)
+  assert.equal(divided.body['ok'], true)
+  const division = divided.body['division'] as { points: unknown[]; segments: number }
+  assert.equal(division.segments, 4)
+  assert.equal(division.points.length, 2)
+  assert.deepEqual(calls[0], ['divide', 'curve-1', { segments: 4 }])
+
+  for (const body of [
+    { curveId: 'curve-1', request: { segments: 2.5 } },
+    { curveId: 'curve-1', request: { distance: 0 } },
+    { curveId: 'curve-1', request: { segments: 4, distance: 1 } },
+    { curveId: '', request: { segments: 4 } },
+    { curveId: 'curve-1', request: { segments: 4 }, extra: true },
+    { curveId: 'curve-1' },
+  ]) {
+    const rejected = await service.divide(body)
+    assert.equal(rejected.status, 400, JSON.stringify(body))
+    assert.equal(errorOf(rejected).code, 'geo-invalid-parameter', JSON.stringify(body))
+  }
+})
+
+test('曲线内核路由：POST 九个动作；非 POST / 未知动作 / 未知路径 404', () => {
   assert.deepEqual(resolveGeoCurveRoute('POST', '/api/geo/curve'), {
     kind: 'action',
     action: 'create',
@@ -2857,6 +2903,7 @@ test('曲线内核路由：POST 八个动作；非 POST / 未知动作 / 未知�
     'project',
     'insert-knot',
     'remove-knot',
+    'divide',
     'dispose',
   ] as const) {
     assert.deepEqual(resolveGeoCurveRoute('POST', `/api/geo/curve/${action}`), {

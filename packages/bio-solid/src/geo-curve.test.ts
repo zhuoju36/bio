@@ -10,6 +10,7 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
 import {
+  parseGeoCurveDivideRequest,
   parseGeoCurveKnotInsert,
   parseGeoCurveKnotRemoval,
   parseGeoCurveOffsetDistance,
@@ -469,5 +470,51 @@ describe('parseGeoNurbsCurveSpec / 控制点编辑（阶段 B）', () => {
     const removed = parseGeoCurveKnotRemoval(2, 3)
     assert.equal(removed.ok, true)
     if (removed.ok) assert.deepEqual(removed.value, { index: 2, times: 3 })
+  })
+})
+
+describe('等分请求（P298 divide）', () => {
+  test('segments：整数 ≥2 通过，0/负数/非整数/超上限/缺字段都拒', () => {
+    const okSegments = parseGeoCurveDivideRequest({ segments: 4 })
+    assert.equal(okSegments.ok, true)
+    if (okSegments.ok) assert.deepEqual(okSegments.request, { segments: 4 })
+
+    for (const value of [
+      { segments: 0 },
+      { segments: -2 },
+      { segments: 2.5 },
+      { segments: '4' },
+      { segments: Number.NaN },
+      { segments: 10001 },
+      {},
+      null,
+      [],
+    ]) {
+      const parsed = parseGeoCurveDivideRequest(value)
+      assert.equal(parsed.ok, false, JSON.stringify(value))
+      if (!parsed.ok) {
+        assert.equal(parsed.error.code, 'solid-invalid-parameter')
+        assert.equal(typeof parsed.error.field, 'string')
+      }
+    }
+  })
+
+  test('distance：有限正数通过；0/负数/非有限/两个字段都给都拒', () => {
+    const okDistance = parseGeoCurveDivideRequest({ distance: 0.5 })
+    assert.equal(okDistance.ok, true)
+    if (okDistance.ok) assert.deepEqual(okDistance.request, { distance: 0.5 })
+
+    for (const value of [
+      { distance: 0 },
+      { distance: -1 },
+      { distance: Number.POSITIVE_INFINITY },
+      { distance: Number.NaN },
+      { distance: '1' },
+      { segments: 4, distance: 1 },
+    ]) {
+      const parsed = parseGeoCurveDivideRequest(value)
+      assert.equal(parsed.ok, false, JSON.stringify(value))
+      if (!parsed.ok) assert.equal(parsed.error.code, 'solid-invalid-parameter')
+    }
   })
 })

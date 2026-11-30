@@ -17,6 +17,7 @@ import { after, before, describe, test } from 'node:test'
 
 import { isSolidKernelError } from '@zhuoju36/bio-solid'
 import type {
+  GeoCurveDivideRequest,
   GeoCurveInfo,
   GeoCurveSpec,
   SolidBBox,
@@ -75,6 +76,17 @@ function boundsNear(actual: SolidBBox, expected: SolidBBox, tolerance = 1e-9): v
     near(actual.min[axis], expected.min[axis], tolerance)
     near(actual.max[axis], expected.max[axis], tolerance)
   }
+}
+
+function pointOnCircle(radius: number, angle: number): readonly [number, number, number] {
+  return [Math.cos(angle) * radius, Math.sin(angle) * radius, 0]
+}
+
+function distanceOf(
+  a: readonly [number, number, number],
+  b: readonly [number, number, number],
+): number {
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
 }
 
 function expectError(
@@ -376,6 +388,77 @@ describe('OCCT 精确曲线内核（真机，P170/M2b）', () => {
     const recovered = await createCurve(CIRCLE_R2)
     close(recovered.length, 4 * Math.PI, 1e-9)
     await disposeCurve(recovered.curveId)
+  })
+
+  test('定数/定距等分（P298）：圆按弧长均分、开放弧只回内部分点、余量如实', async () => {
+    const circle = await createCurve(CIRCLE_R2)
+    const quarters = await kernel.divideGeoCurve(circle.curveId, { segments: 4 })
+    assert.equal(quarters.segments, 4)
+    assert.equal(quarters.points.length, 4)
+    assert.equal(quarters.closed, true)
+    close(quarters.length, 4 * Math.PI, 1e-9)
+    // 圆上 4 等分：相邻点弦长 = r√2，且参数间隔 0.25。
+    for (let index = 0; index < quarters.points.length; index += 1) {
+      const point = quarters.points[index]
+      if (point === undefined) continue
+      const next = quarters.points[(index + 1) % quarters.points.length]
+      pointNear(point.point, pointOnCircle(2, (Math.PI * 2 * index) / 4), 1e-9)
+      if (next !== undefined) {
+        close(distanceOf(point.point, next.point), Math.SQRT2 * 2, 1e-9)
+      }
+    }
+    const firstQuarter = quarters.points[1]
+    assert.ok(firstQuarter !== undefined)
+    close(firstQuarter.parameter, 0.25, 1e-9)
+
+    const spacing = await kernel.divideGeoCurve(circle.curveId, { distance: 3 })
+    assert.equal(spacing.points.length, 4)
+    close(spacing.remainder, 4 * Math.PI - 12, 1e-9)
+    for (let index = 0; index < spacing.points.length; index += 1) {
+      const point = spacing.points[index]
+      if (point === undefined) continue
+      close(Math.hypot(point.point[0], point.point[1]), 2, 1e-9)
+      close(point.parameter, (3 * (index + 1)) / (4 * Math.PI), 1e-9)
+    }
+    await disposeCurve(circle.curveId)
+  })
+
+  test('等分：开放弧不返回端点；非法段数/间距回 solid-invalid-parameter', async () => {
+    const arc = await createCurve(HALF_ARC)
+    const four = await kernel.divideGeoCurve(arc.curveId, { segments: 4 })
+    assert.equal(four.points.length, 3)
+    assert.equal(four.closed, false)
+    const first = four.points[0]
+    const last = four.points[2]
+    assert.ok(first !== undefined && last !== undefined)
+    close(first.parameter, 0.25, 1e-9)
+    close(last.parameter, 0.75, 1e-9)
+    close(four.length, 2 * Math.PI, 1e-9)
+    for (const entry of four.points) {
+      if (entry === undefined) continue
+      const projection = await kernel.projectPointToGeoCurve(arc.curveId, entry.point)
+      assert.notEqual(projection, null)
+      close(projection?.distance ?? 1, 0, 1e-7)
+    }
+    const shorter = await kernel.divideGeoCurve(arc.curveId, { distance: 1 })
+    assert.equal(shorter.points.length, 6)
+    close(shorter.remainder, 2 * Math.PI - 6, 1e-9)
+
+    for (const request of [
+      { segments: 0 },
+      { segments: -2 },
+      { segments: 2.5 },
+      { distance: 0 },
+      { distance: -1 },
+      { segments: 4, distance: 1 },
+    ]) {
+      await assert.rejects(
+        () => kernel.divideGeoCurve(arc.curveId, request as unknown as GeoCurveDivideRequest),
+        (error: unknown) =>
+          isSolidKernelError(error) && error.code === 'solid-invalid-parameter',
+      )
+    }
+    await disposeCurve(arc.curveId)
   })
 
   test('采样参数非法时报 400，且不影响后续请求', async () => {
