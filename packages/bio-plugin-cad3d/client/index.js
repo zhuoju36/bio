@@ -217,6 +217,9 @@ import {
   openSectionDialog,
   openSelectFilterDialog,
   openSnapSettingsDialog,
+  openControlPoleDialog,
+  openSurfaceDraftDialog,
+  openSurfaceSectionDialog,
   openSurfaceCreateDialog,
   openSurfaceEdgeDialog,
   openSurfaceJoinDialog,
@@ -338,6 +341,30 @@ import {
   trimPlaneOf,
 } from './geo-surface-commands.js'
 import { createGeoSurfaceSession } from './geo-surface-session.js'
+import {
+  SURFACE_ANALYSIS_LABELS,
+  SURFACE_DRAFT_DIRECTION_LABELS,
+  SURFACE_DRAFT_DIRECTION_TOKENS,
+  buildSurfaceAnalysisRequest,
+  createGeoSurfaceAnalysisCommands,
+  describeSurfaceAnalysis,
+  surfaceAnalysisOverlay,
+  surfaceAnalysisReason,
+  surfaceAnalysisTarget,
+  surfaceSectionPlane,
+} from './geo-surface-analysis.js'
+import {
+  buildDefaultControlNetSpec,
+  controlNetReason,
+  controlNetSummary,
+  createControlNetSession,
+  describeControlNetState,
+  untrimmedFaceSummary,
+} from './geo-control-net.js'
+import {
+  createGeoControlNetCommands,
+  resolveControlNetSpec,
+} from './geo-control-net-commands.js'
 import { createGeoNamedViewCommands, createGeoViewCommands } from './geo-view-commands.js'
 import {
   camerasMatch,
@@ -1019,6 +1046,12 @@ export default {
      * 注册时捕获这个实例，把文档 `sf-N` ensure 成内核 `surface-N`。
      */
     const surfaceSession = createGeoSurfaceSession()
+    /**
+     * 原生控制网会话（S5/P258）：独立于文档几何后端（wasm/native）。它只连
+     * `/api/native/surface/*`（BIO_OCCT_NATIVE_BIN 指向的 sidecar），能力不可用
+     * 时只报原因、不发请求。控制网/未修剪面画在独立覆盖层上，不写文档。
+     */
+    const controlNetSession = createControlNetSession()
     /**
      * B-rep 编辑会话（P181/M4）：实体 → /api/solid/brep 的圆角/倒角/抽壳/偏移/
      * 加厚/截面结果。结果独立于源 body（不替换），视口按显示模式叠加。
@@ -2973,6 +3006,8 @@ export default {
           // v3 虚拟控制点：点选只记独立选中态，拖动松手提交一次曲线 update。
           onPickControlPoint: (point, modifiers) => handleControlPointPick(point, modifiers),
           onDragControlPoint: (point, position) => commitControlPointDrag(point, position),
+          // S5：原生控制网极点拖动松手 → SetPole（一次请求 + 重建未修剪面）。
+          onSetControlNetPole: (entry, position) => commitControlNetPoleDrag(entry, position),
           onDoubleClick: () => pickController.handleDoubleClick(),
           // P236 交互式绘制：视口只负责把“光标点/取点”交上来，预览与状态机
           // 在命令层（绘制不改变文档选择，也不要求命中已有点对象）。
@@ -3151,6 +3186,8 @@ export default {
       controlPoints,
       // 只读测量（P217）：面板显示最近一次距离/角度/面积。
       measurements: annotationMeasurements,
+      // 原生控制网（S5/P258）：面板只读展示能力/曲面/未修剪面摘要。
+      controlNetSession,
       actions: {
         // 注释属性区的「编辑标注…」：按 kind 打开创建时同一个对话框（预填）。
         editAnnotation: (id) => openAnnotationEditor(id),
@@ -3168,6 +3205,11 @@ export default {
           else if (kind === 'draft') void runMeshDraftAnalysis({ objectId })
           else if (kind === 'edges') void runMeshEdgeAnalysis({ objectId })
           else void runMeshStatistics({ objectId })
+          return { ok: true }
+        },
+        // S5/P258：面板「曲率 / 拔模角 / 断面 / 面积体积」点击 → 同一只读分析函数。
+        surfaceAnalyze: (objectId, kind) => {
+          void runSurfaceAnalysisFor(objectId, kind)
           return { ok: true }
         },
       },
@@ -4686,6 +4728,270 @@ export default {
       notify,
       refreshRibbon: () => api.refreshRibbon?.(),
       actions: surfaceActions,
+    })
+
+    /* ─────────── S5/P258 曲面只读分析：曲率 / 拔模角 / 断面 / 面积体积 ─────────── */
+
+    /**
+     * 最近一次曲面分析（验收/调试读；也是面板缓存的旁证）。
+     *
+     * 分析**只读**：不进文档、不占 undo、不产生新曲面；结果由
+     * `surfaceSession.analyze` 写进会话记录（面板自动刷新），这里只保留一份
+     * "最近一次"快照给调试钩子/验收脚本。
+     */
+    let surfaceAnalysisLast = null
+    /** 对话框草稿（下次打开沿用，不写文档）。 */
+    const surfaceAnalysisDialogState = {
+      direction: 'z',
+      toleranceDeg: 0.5,
+      offset: 0,
+      flipped: false,
+    }
+
+    /** 显式 objectId（面板入口）或当前选择 → 分析目标。 */
+    function surfaceAnalysisTargetFor(objectId) {
+      const state = geoSession.getState()
+      if (typeof objectId === 'string' && objectId !== '') {
+        return surfaceAnalysisTarget({ document: state.document, selectedIds: [objectId] })
+      }
+      return surfaceAnalysisTarget(state)
+    }
+
+    /**
+     * 跑一次曲面分析的核心（命令与面板共用）。
+     *
+     * 顺序固定：目标 → 网格就绪 → 请求体校验 → 会话请求 → 归一化 → 覆盖层 +
+     * 通知。任何一步失败都只 toast 原因，**不改文档/不动面板缓存**。
+     */
+    async function runSurfaceAnalysisCore(kind, options = {}, explicitObjectId) {
+      const state = geoSession.getState()
+      const target = surfaceAnalysisTargetFor(explicitObjectId)
+      if (target.error !== undefined) {
+        notify(target.error, 'warn')
+        return { ok: false, message: target.error }
+      }
+      const record = surfaceSession.getInfo(target.objectId)
+      const reason = surfaceAnalysisReason(state, record)
+      if (reason !== null) {
+        notify(reason, 'warn')
+        return { ok: false, message: reason }
+      }
+      const built = buildSurfaceAnalysisRequest(kind, options)
+      if (built.ok !== true) {
+        notify(built.message, 'warn')
+        return { ok: false, message: built.message }
+      }
+      const result = await surfaceSession.analyze(target.objectId, built.body)
+      if (result.ok !== true) {
+        const message = `${SURFACE_ANALYSIS_LABELS[kind] ?? '曲面分析'}失败：${result.message}`
+        notify(message, 'error')
+        return { ok: false, message }
+      }
+      surfaceAnalysisLast = {
+        kind,
+        objectId: target.objectId,
+        at: Date.now(),
+        analysis: result.analysis,
+      }
+      geoOverlay?.setSurfaceAnalysis?.(
+        surfaceAnalysisOverlay(result.analysis, target.objectId),
+      )
+      notify(describeSurfaceAnalysis(result.analysis), 'info')
+      return { ok: true, analysis: result.analysis }
+    }
+
+    /** 面板入口：显式 objectId + kind（与命令跑同一函数）。 */
+    async function runSurfaceAnalysisFor(objectId, kind) {
+      if (kind === 'section') {
+        const plane = surfaceSectionPlane(
+          activeCPlane,
+          0,
+          surfaceAnalysisDialogState.flipped,
+        )
+        if (plane.ok !== true) {
+          notify(plane.message, 'warn')
+          return { ok: false, message: plane.message }
+        }
+        return runSurfaceAnalysisCore('section', { plane: plane.plane }, objectId)
+      }
+      if (kind === 'draft') {
+        return runSurfaceAnalysisCore(
+          'draft',
+          {
+            direction: surfaceAnalysisDialogState.direction,
+            toleranceDeg: surfaceAnalysisDialogState.toleranceDeg,
+          },
+          objectId,
+        )
+      }
+      if (kind === 'curvature') return runSurfaceAnalysisCore('curvature', {}, objectId)
+      return runSurfaceAnalysisCore('statistics', {}, objectId)
+    }
+
+    const surfaceAnalysisActions = {
+      curvature: () => runSurfaceAnalysisCore('curvature', { curvature: 'gaussian' }),
+      draft: () =>
+        openSurfaceDraftDialog(api, {
+          type: 'surface-analysis-draft',
+          tokens: [...SURFACE_DRAFT_DIRECTION_TOKENS],
+          labels: SURFACE_DRAFT_DIRECTION_LABELS,
+          direction: surfaceAnalysisDialogState.direction,
+          toleranceDeg: surfaceAnalysisDialogState.toleranceDeg,
+          perform: async ({ direction, toleranceDeg }) => {
+            surfaceAnalysisDialogState.direction = direction
+            surfaceAnalysisDialogState.toleranceDeg = toleranceDeg
+            return runSurfaceAnalysisCore('draft', { direction, toleranceDeg })
+          },
+        }),
+      section: () =>
+        openSurfaceSectionDialog(api, {
+          type: 'surface-analysis-section',
+          offset: surfaceAnalysisDialogState.offset,
+          flipped: surfaceAnalysisDialogState.flipped,
+          perform: async ({ offset, flipped }) => {
+            surfaceAnalysisDialogState.offset = offset
+            surfaceAnalysisDialogState.flipped = flipped
+            const plane = surfaceSectionPlane(activeCPlane, offset, flipped)
+            if (plane.ok !== true) return { ok: false, message: plane.message }
+            return runSurfaceAnalysisCore('section', { plane: plane.plane })
+          },
+        }),
+      statistics: () => runSurfaceAnalysisCore('statistics', {}),
+      off: () => {
+        geoOverlay?.setSurfaceAnalysis?.(null)
+        notify('已关闭曲面分析覆盖层（文档未改动）。', 'info')
+        return { ok: true }
+      },
+    }
+
+    const surfaceAnalysisCommands = createGeoSurfaceAnalysisCommands({
+      getGeoState: () => geoSession.getState(),
+      getSurfaceInfo: (objectId) => surfaceSession.getInfo(objectId),
+      notify,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      actions: surfaceAnalysisActions,
+    })
+
+    /* ─────────── S5/P258 原生控制网：显示 / 移动极点 / 重建 / 关闭 ─────────── */
+
+    /**
+     * 拖动极点松手 → SetPole → 重建未修剪面。
+     *
+     * 失败时用**会话里的上一版控制网**回滚画面（视口松手时已清掉本地预览，
+     * 若不回滚就会停在"预览位置"而服务端其实没改）。成功时把服务端返回的
+     * 控制网与网格一起换掉——两半来自同一次响应，不会出现"网新面旧"。
+     */
+    async function commitControlNetPoleDrag(entry, position) {
+      if (entry === null || entry === undefined) return { ok: false }
+      const result = await controlNetSession.setPole(entry.u, entry.v, position)
+      if (result.ok !== true) {
+        notify(`移动控制网极点失败：${result.message ?? '原因未知'}`, 'error')
+        const state = controlNetSession.getState()
+        geoOverlay?.setControlNet?.(
+          state.net === null || state.net === undefined
+            ? null
+            : { net: state.net, face: state.face },
+        )
+        return result
+      }
+      geoOverlay?.setControlNet?.({ net: result.net, face: result.face })
+      notify(
+        `已移动极点 (${entry.u}, ${entry.v}) → ` +
+          `(${position.map((value) => formatNumber(value, 3)).join(', ')}) m；` +
+          `${untrimmedFaceSummary(result.face)}（原生 sidecar，不写文档）。`,
+        'info',
+      )
+      return { ok: true }
+    }
+
+    const controlNetActions = {
+      show: async () => {
+        // 先复核能力/选择，避免点了按钮才开始 spawn sidecar。
+        const control = controlNetSession.getState()
+        const capability = controlNetReason(control.status)
+        if (capability !== null) return { ok: false, message: capability }
+        const geo = geoSession.getState()
+        if (geo.busy === true) return { ok: false, message: '正在执行几何操作，请稍候。' }
+        const resolved = resolveControlNetSpec(geo, buildDefaultControlNetSpec)
+        if (resolved.ok !== true) return resolved
+        const created = await controlNetSession.create(resolved.spec)
+        if (created.ok !== true) return created
+        geoOverlay?.setControlNet?.({ net: created.net, face: created.face })
+        geoOverlay?.setControlNetEditable?.(true)
+        const sourceText =
+          resolved.source === 'selection'
+            ? `由 ${String(resolved.objectId)} 的四个角点建 2×2 控制网（双 1 度双线性面）`
+            : '用默认 3×3 控制网（4 m × 2 m，双 3 度）'
+        notify(
+          `${sourceText}：${controlNetSummary(created.net)}；${untrimmedFaceSummary(created.face)}。` +
+            '原生临时曲面：可拖极点，不写文档。',
+          'info',
+        )
+        api.refreshRibbon?.()
+        return { ok: true }
+      },
+      pole: async () => {
+        const control = controlNetSession.getState()
+        const net = control.net
+        if (net === null || net === undefined) {
+          return { ok: false, message: '还没有控制网曲面：先运行「控制网曲面…」。' }
+        }
+        const initial =
+          control.lastPole ??
+          {
+            u: 0,
+            v: 0,
+            point: Array.isArray(net.poles[0]?.[0]) ? [...net.poles[0][0]] : [0, 0, 0],
+          }
+        return openControlPoleDialog(api, {
+          type: 'surface-control-pole',
+          surfaceId: net.surfaceId,
+          rows: net.poles,
+          columns: net.poles[0] ?? [],
+          initial,
+          perform: async ({ u, v, point }) => {
+            const moved = await controlNetSession.setPole(u, v, point)
+            if (moved.ok !== true) return moved
+            geoOverlay?.setControlNet?.({ net: moved.net, face: moved.face })
+            notify(
+              `已移动极点 (${u}, ${v})：${untrimmedFaceSummary(moved.face)}（原生 sidecar，不写文档）。`,
+              'info',
+            )
+            return { ok: true }
+          },
+        })
+      },
+      rebuild: async () => {
+        const result = await controlNetSession.untrim()
+        if (result.ok !== true) return result
+        geoOverlay?.setControlNet?.({
+          net: controlNetSession.getNet(),
+          face: result.face,
+        })
+        notify(`已按当前控制网重建未修剪面：${untrimmedFaceSummary(result.face)}。`, 'info')
+        return { ok: true }
+      },
+      off: async () => {
+        geoOverlay?.setControlNet?.(null)
+        geoOverlay?.setControlNetEditable?.(false)
+        const result = await controlNetSession.close()
+        notify(
+          result.ok === true
+            ? '已关闭原生控制网（释放 sidecar 曲面与进程会话）。'
+            : `关闭原生控制网时出错：${result.message ?? '原因未知'}`,
+          result.ok === true ? 'info' : 'warn',
+        )
+        api.refreshRibbon?.()
+        return { ok: true }
+      },
+    }
+
+    const controlNetCommands = createGeoControlNetCommands({
+      getGeoState: () => geoSession.getState(),
+      getControlState: () => controlNetSession.getState(),
+      notify,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      actions: controlNetActions,
     })
 
     /* ──────────────── 按曲线创建曲面（P238） ──────────────── */
@@ -7427,6 +7733,8 @@ export default {
       ...brepCommands,
       ...surfaceCreateCommands,
       ...surfaceCommands,
+      ...surfaceAnalysisCommands,
+      ...controlNetCommands,
       ...editCommands,
       ...groupCommands,
       ...clipboardCommands,
@@ -9149,6 +9457,37 @@ export default {
         last: meshAnalysisLast,
         prompt: commandDockTab?.prompt?.() ?? null,
       }),
+      /**
+       * S5/P258 曲面只读分析：命令/面板/视口三层状态 + 最近一次结果。
+       * 验收用它断言"真的画到了视口"，而不只是命令返回 ok。
+       */
+      surfaceAnalysis: () => {
+        const state = geoSession.getState()
+        const target = surfaceAnalysisTargetFor()
+        return {
+          overlay: geoOverlay?.surfaceAnalysisInfo?.() ?? null,
+          last: surfaceAnalysisLast,
+          target: target.error === undefined ? target.objectId : null,
+          reason: target.error ?? null,
+          record:
+            target.error === undefined ? surfaceSession.getInfo(target.objectId) ?? null : null,
+          dialogs: { ...surfaceAnalysisDialogState },
+        }
+      },
+      /**
+       * S5/P258 原生控制网：能力/控制网/未修剪面/极点标记与拖动状态。
+       * 无 binary 时 `state.status.available=false` 且 `state.net=null`——
+       * 验收拿它断言"明确禁用、不伪造"。
+       */
+      controlNet: () => ({
+        state: controlNetSession.getState(),
+        overlay: geoOverlay?.controlNetInfo?.() ?? null,
+        markers: geoOverlay?.controlNetMarkers?.() ?? [],
+        drag: geoOverlay?.controlNetDragInfo?.() ?? null,
+        summary: describeControlNetState(controlNetSession.getState()),
+      }),
+      /** 原生控制网会话（验收直接驱动；与命令走同一份请求/归一化）。 */
+      controlNetSession,
       setSection: (values) => applySectionValues(values ?? {}),
       setDisplayMode: (mode) => setDisplayMode(mode),
       cycleDisplay: () => cycleDisplayMode(),
@@ -9309,6 +9648,12 @@ export default {
     })
     // 几何文档首屏读取（失败保留原文，状态项可点击重试）。
     void geoSession.load()
+    /**
+     * 原生控制网能力查询：一次（不可用是值，不抛）。命令的 disabledReason 与
+     * 面板的「原生控制网」区都读这份状态；没查过时命令显示"正在读取…"而不是
+     * 假装可用。查询本身不建曲面、不写文档。
+     */
+    void controlNetSession.refreshStatus()
 
     return () => {
       unsubscribe()
@@ -9343,6 +9688,8 @@ export default {
       // 卸载/热重载：先摘工具，避免注册表里留着指向已释放会话的 handler。
       for (const dispose of aiToolDisposers) dispose()
       // 退出/切换 profile：把内核里本会话创建的曲面/曲线/B-rep 结果还回去，再结束会话。
+      void controlNetSession.close()
+      controlNetSession.release()
       void surfaceSession.disposeAll()
       surfaceSession.release()
       void curveSession.disposeAll()

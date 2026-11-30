@@ -36,6 +36,8 @@ import {
   createGeoSurfaceCommands,
   createGeoSurfaceCreateCommands,
 } from '../geo-surface-commands.js'
+import { createGeoSurfaceAnalysisCommands } from '../geo-surface-analysis.js'
+import { createGeoControlNetCommands } from '../geo-control-net-commands.js'
 import {
   createGeoNamedViewCommands,
   createGeoViewCommands,
@@ -77,6 +79,14 @@ function cadCommands() {
     ...createGeoBrepCommands(base),
     ...createGeoSurfaceCreateCommands({ ...base, getGeoState: getState }),
     ...createGeoSurfaceCommands(base),
+    ...createGeoSurfaceAnalysisCommands({
+      ...base,
+      getSurfaceInfo: () => undefined,
+    }),
+    ...createGeoControlNetCommands({
+      ...base,
+      getControlState: () => ({ status: null, net: null, busy: false }),
+    }),
     ...createGeoEditCommands(base),
     ...createGeoGroupCommands(base),
     ...createGeoClipboardCommands(base),
@@ -177,23 +187,23 @@ test('布局：11 个页签，顺序固定，SDF 在网格之后、注释页 4 �
 })
 
 test('布局：全部命令全局唯一，每条只属于一个组', () => {
-  assert.equal(RIBBON_COMMAND_COUNT, 188)
+  assert.equal(RIBBON_COMMAND_COUNT, 197)
   const ids = [...RIBBON_LAYOUT.keys()]
-  assert.equal(new Set(ids).size, 188)
+  assert.equal(new Set(ids).size, 197)
   for (const [id, entry] of RIBBON_LAYOUT) {
     assert.equal(typeof entry.tab, 'string', id)
     assert.equal(typeof entry.group, 'string', id)
     assert.equal(typeof entry.groupLabel, 'string', id)
     assert.ok(Number.isFinite(entry.order), id)
   }
-  // CAD 插件实际注册 185 条；其余 3 条是宿主（文件/系统组）命令。
+  // CAD 插件实际注册 194 条；其余 3 条是宿主（文件/系统组）命令。
   const host = ids.filter((id) => RIBBON_LAYOUT.get(id)?.host === true)
   assert.deepEqual(host.sort(), [
     'bio.file.new-project',
     'bio.file.settings',
     'bio.profile.switch',
   ])
-  assert.equal(ids.length - host.length, 185)
+  assert.equal(ids.length - host.length, 194)
 })
 
 test('布局：每页分组标题与顺序符合产品定义', () => {
@@ -229,6 +239,8 @@ test('布局：每页分组标题与顺序符合产品定义', () => {
       ['按点选创建', 'cad3d-surface-legacy'],
       ['编辑', 'cad3d-surface-edit'],
       ['高级编辑', 'cad3d-surface-advanced'],
+      ['控制网', 'cad3d-surface-net'],
+      ['分析', 'cad3d-surface-analysis'],
     ],
     solid: [
       ['创建', 'cad3d-solid-create'],
@@ -434,6 +446,19 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
       'cad3d.surface.match-srf',
       'cad3d.surface.network-srf',
     ],
+    'surface/cad3d-surface-net': [
+      'cad3d.surface.control-net',
+      'cad3d.surface.control-pole',
+      'cad3d.surface.control-net-rebuild',
+      'cad3d.surface.control-net-off',
+    ],
+    'surface/cad3d-surface-analysis': [
+      'cad3d.surface.analysis-curvature',
+      'cad3d.surface.analysis-draft',
+      'cad3d.surface.analysis-section',
+      'cad3d.surface.analysis-stats',
+      'cad3d.surface.analysis-off',
+    ],
     'solid/cad3d-solid-create': ['cad3d.create.box', 'cad3d.create.cylinder'],
     'solid/cad3d-brep': [
       'cad3d.brep.fillet',
@@ -534,17 +559,17 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
 
   // 所有命令恰好一次：按组值求和 = 全部 CAD 命令。
   const all = Object.values(expected).flat()
-  assert.equal(all.length, 188)
-  assert.equal(new Set(all).size, 188)
+  assert.equal(all.length, 197)
+  assert.equal(new Set(all).size, 197)
 })
 
 test('布局覆盖：全部 CAD 命令换到新页签，model 页不再出现', () => {
   const commands = cadCommands()
-  assert.equal(commands.length, 185)
-  assert.equal(new Set(commands.map((command) => command.id)).size, 185)
+  assert.equal(commands.length, 194)
+  assert.equal(new Set(commands.map((command) => command.id)).size, 194)
 
   const laidOut = applyCadRibbonLayout(commands)
-  assert.equal(laidOut.length, 185)
+  assert.equal(laidOut.length, 194)
   assert.deepEqual(
     laidOut.map((command) => command.id),
     commands.map((command) => command.id),
