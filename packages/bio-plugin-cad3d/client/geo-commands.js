@@ -128,6 +128,12 @@ const ICONS = {
     svg('<path d="M4 18c4-1 6-6 8-6s4 5 8 6"/><path d="M12 4v6M9 8l3 3 3-3"/>'),
   'curve-intersect':
     svg('<circle cx="9" cy="12" r="5"/><circle cx="15" cy="12" r="5"/><path d="M12 8.2v7.6"/>'),
+  // P298：定数/定距等分（曲线 + 均分刻度点）。
+  'curve-divide':
+    svg('<path d="M3 18c4-1 7-8 9-8s5 7 9 8"/><circle cx="7" cy="14" r="1.4"/><circle cx="12" cy="11" r="1.4"/><circle cx="17" cy="14" r="1.4"/>'),
+  // P298：延伸（曲线末端沿切线伸出虚线箭头）。
+  'curve-extend':
+    svg('<path d="M3 16c4-2 7-8 11-8"/><path d="M14 8l6-2" stroke-dasharray="3 2"/><path d="M18 3l3 2-2 3"/>'),
   // M2b 收尾：连接（两条线段在端点对接成一条折线）与投影（点落到曲线上）。
   join:
     svg('<path d="M3 17l6-9 4 5 4-6 4 7"/><circle cx="3" cy="17" r="1.6"/><circle cx="9" cy="8" r="1.6"/><circle cx="17" cy="7" r="1.6"/><circle cx="21" cy="14" r="1.6"/>'),
@@ -2157,40 +2163,73 @@ export function createGeoCommands({ getState, notify, refreshRibbon, actions }) 
         hint: '选中 1 条圆/弧/椭圆，输入偏移距离（m，正=外扩、负=内缩）；样条不支持',
       },
     ),
+    // P298：等分/修剪/打断/相交/延伸改为命令行逐步提示（P289 曲面、P297 网格
+    // 同一套 Enter/Backspace/Esc 语义）。选择由 `selection` 元数据描述：无预选时
+    // 命令先启动、进入 awaitSelection，完成后再由提示会话收参数/拾取/预览。
+    command(
+      'cad3d.geo.curve-divide',
+      '定数等分…',
+      71.6,
+      'curve-divide',
+      () => actions.curveDivide(),
+      {
+        selection: { label: '曲线', kinds: [...GEO_CURVE_KINDS], min: 1, max: 1, action: '等分' },
+        hint: '选中 1 条曲线，输入段数 NumberOfSegments（≥2 整数），生成内部分点（一条撤销）',
+      },
+    ),
+    command(
+      'cad3d.geo.curve-divide-distance',
+      '定距等分…',
+      71.7,
+      'curve-divide',
+      () => actions.curveDivideDistance(),
+      {
+        selection: { label: '曲线', kinds: [...GEO_CURVE_KINDS], min: 1, max: 1, action: '等分' },
+        hint: '选中 1 条曲线，输入间距 Distance（m，>0），按弧长生成等分点并显示末端余量',
+      },
+    ),
     command(
       'cad3d.geo.curve-trim',
-      '修剪曲线…',
+      '修剪…',
       72,
       'curve-trim',
       () => actions.curveTrim(),
       {
-        extraEnabled: (state) => curveEditUnavailableReason(state, 1, 'trim') === null,
-        extraReason: (state) => curveEditUnavailableReason(state, 1, 'trim') ?? '',
-        hint: '选中 1 条曲线，输入归一化区间 start/end（0..1，start<end）',
+        selection: { label: '切割边', kinds: [...GEO_CURVE_KINDS], min: 1, max: 0, action: '修剪' },
+        hint: '先选切割边，再在视口里点选要移除的目标曲线段；多切割边、保留未点选段，一条撤销',
       },
     ),
     command(
       'cad3d.geo.curve-split',
-      '分割曲线…',
+      '打断…',
       73,
       'curve-split',
       () => actions.curveSplit(),
       {
-        extraEnabled: (state) => curveEditUnavailableReason(state, 1, 'split') === null,
-        extraReason: (state) => curveEditUnavailableReason(state, 1, 'split') ?? '',
-        hint: '选中 1 条曲线，输入逗号分隔的内部分割点（如 0.25,0.5）；一次创建 N+1 段',
+        selection: { label: '曲线', kinds: [...GEO_CURVE_KINDS], min: 1, max: 0, action: '打断' },
+        hint: '第 1 条是目标曲线，其余作切割线；可按拾取点、按交点或按参数打断，一条撤销',
       },
     ),
     command(
       'cad3d.geo.curve-intersect',
-      '求交…',
+      '相交…',
       74,
       'curve-intersect',
       () => actions.curveIntersect(),
       {
-        extraEnabled: (state) => curveEditUnavailableReason(state, 2, 'intersect') === null,
-        extraReason: (state) => curveEditUnavailableReason(state, 2, 'intersect') ?? '',
-        hint: '选中 2 条曲线，用内核精确求交；交点批量创建为点对象（一条撤销）',
+        selection: { label: '曲线', kinds: [...GEO_CURVE_KINDS], min: 2, max: 0, action: '求交' },
+        hint: '选中 ≥2 条曲线，两两精确求交并去重；可选 Split=Yes 直接按交点打断（一条撤销）',
+      },
+    ),
+    command(
+      'cad3d.geo.curve-extend',
+      '延伸…',
+      74.5,
+      'curve-extend',
+      () => actions.curveExtend(),
+      {
+        selection: { label: '边界', kinds: [...GEO_CURVE_KINDS], min: 1, max: 0, action: '延伸' },
+        hint: '先选边界，再点要延伸的曲线端部；直线/弧/多段线精确延伸到交点，样条/NURBS 明确拒绝',
       },
     ),
     // M2b 收尾（P190）：连接与点到曲线投影。两者都是“选中即执行”，不弹参数框。

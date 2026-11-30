@@ -316,6 +316,17 @@ import { formatNurbsCurveInfo } from './geo-nurbs.js'
 import { nurbsKnotCounts, nurbsKnotSignature, planNurbsKnotEdit } from './geo-knot.js'
 import { createGeoCurveSession } from './geo-curve-session.js'
 import {
+  analyticDivision,
+  isAnalyticCurveObject,
+  isKernelCurveObject,
+  nearestOnAnalyticCurve,
+} from './geo-curve-edit.js'
+import {
+  CURVE_PROMPT_KINDS,
+  CURVE_PROMPT_LABELS,
+  createGeoCurvePromptSession,
+} from './geo-curve-prompt.js'
+import {
   MESH_CURVATURE_LABELS,
   MESH_EDIT_LABELS,
   createGeoMeshSession,
@@ -2976,6 +2987,28 @@ export default {
         handleCPlanePick(hit, pointer)
         return
       }
+      // P298：曲线提示会话在“点选目标段/曲线端部”阶段接管单击。命中点带
+      // 世界坐标（pickAt 新增），修剪/延伸用它求目标参数；空白点击不清选择，
+      // 避免把已选好的切割边/边界误清掉。
+      if (curvePromptSession?.isActive?.() === true) {
+        const promptState = curvePromptSession.state?.()
+        const pickStage = promptState?.stage === 'pick'
+        if (pickStage) {
+          if (hit === null || hit === undefined || typeof hit.id !== 'string') {
+            notify('请点选曲线本身；空白处点击不改变当前选择（Esc 取消）。', 'info')
+            return
+          }
+          const point = Array.isArray(hit.point) ? hit.point : null
+          if (point === null) {
+            notify('这次拾取没有拿到点坐标，请再点一次曲线。', 'warn')
+            return
+          }
+          void curvePromptSession.pickAt(hit.id, point).then((result) => {
+            if (result?.ok === false) notify(result.message ?? result.output ?? '拾取失败。', 'warn')
+          })
+          return
+        }
+      }
       // P242：命令进入选择阶段后，单击只改会话候选，不直接改文档选择。
       if (selectionController?.isActive?.() === true) {
         handleCommandSelectionPick(hit, modifiers, pointer)
@@ -3232,6 +3265,8 @@ export default {
     let surfacePromptSession = null
     /** P297：网格命令行提示会话（先声明、后赋值，原因同曲面提示）。 */
     let meshPromptSession = null
+    /** P298：曲线编辑命令行提示会话（定数/定距等分、相交、打断、修剪、延伸）。 */
+    let curvePromptSession = null
     /** P297：最近一次网格导出的结果（验收/调试确认字节真的来自内核）。 */
     let lastMeshExport = null
     const dockSupported = typeof api.registerDockTab === 'function'
@@ -3256,6 +3291,9 @@ export default {
               // P297：网格命令的参数/选项提示（与曲面会话同一套 Enter/Esc）。
               const meshPrompted = meshPromptSession?.submitInput?.(text)
               if (meshPrompted !== null && meshPrompted !== undefined) return meshPrompted
+              // P298：曲线编辑命令的参数/选项提示（同上）。
+              const curvePrompted = curvePromptSession?.submitInput?.(text)
+              if (curvePrompted !== null && curvePrompted !== undefined) return curvePrompted
               // P292：控制点「移动」命令的坐标输入（dx,dy,dz / @dx,dy / w x,y,z）。
               return submitControlPointMoveInput(text)
             },
@@ -3264,6 +3302,7 @@ export default {
               drawController?.cancel?.({ silent: true }) === true ||
               surfacePromptSession?.cancel?.({ silent: true }) === true ||
               meshPromptSession?.cancel?.({ silent: true }) === true ||
+              curvePromptSession?.cancel?.({ silent: true }) === true ||
               cancelControlPointMovePrompt(),
             // P256/C4：选择阶段空输入 Backspace = 撤回最后一个候选（对象/子对象
             // 通道各自 LIFO），零写入；没有候选时交回绘制会话的“撤上一点”，
@@ -3272,11 +3311,13 @@ export default {
               selectionController?.backspace?.() === true ||
               drawController?.backspace?.() === true ||
               surfacePromptSession?.backspace?.() === true ||
-              meshPromptSession?.backspace?.() === true,
-            // P289/P297：输入框逐字符预览（键入数值时实时刷新内核预览）。
+              meshPromptSession?.backspace?.() === true ||
+              curvePromptSession?.backspace?.() === true,
+            // P289/P297/P298：输入框逐字符预览（键入数值时实时刷新内核预览）。
             onInput: (text) =>
               surfacePromptSession?.inputPreview?.(text) === true ||
-              meshPromptSession?.inputPreview?.(text) === true,
+              meshPromptSession?.inputPreview?.(text) === true ||
+              curvePromptSession?.inputPreview?.(text) === true,
           })
     let disposeCommandDock = null
     if (commandDockTab !== null) disposeCommandDock = api.registerDockTab(commandDockTab)
@@ -3918,7 +3959,7 @@ export default {
         startLoftSurface: () => pickController.startLoftSurface(),
         startSweepSurface: () => pickController.startSweepSurface(),
         startPatchSurface: () => pickController.startPatchSurface(),
-        // 曲线编辑（P174/M2b）：偏移/修剪/分割打开参数对话框；求交直接调内核。
+        // 曲线编辑（P174/M2b）：偏移保留参数对话框。
         curveOffset: () => {
           const target = curveEditTargets(1, 'offset')
           if (target.error !== undefined) return { ok: false, message: target.error }
@@ -3927,41 +3968,14 @@ export default {
             sourceId: target.objects[0].id,
           })
         },
-        curveTrim: () => {
-          const target = curveEditTargets(1, 'trim')
-          if (target.error !== undefined) return { ok: false, message: target.error }
-          return openCurveTrimDialog(api, {
-            session: geoSession,
-            sourceId: target.objects[0].id,
-          })
-        },
-        curveSplit: () => {
-          const target = curveEditTargets(1, 'split')
-          if (target.error !== undefined) return { ok: false, message: target.error }
-          return openCurveSplitDialog(api, {
-            session: geoSession,
-            sourceId: target.objects[0].id,
-          })
-        },
-        curveIntersect: async () => {
-          const target = curveEditTargets(2, 'intersect')
-          if (target.error !== undefined) return { ok: false, message: target.error }
-          const [first, second] = target.objects
-          const intersected = await curveSession.intersectObjects(first.id, second.id)
-          if (!intersected.ok) return intersected
-          const built = buildIntersectionPointPayloads(intersected.intersections)
-          if (!built.ok) return built
-          // 无交点不写文档：不能为了让用户“看到点什么”而创建假点。
-          if (built.payloads.length === 0) {
-            notify('没有交点', 'info')
-            return { ok: true, count: 0 }
-          }
-          const created = await geoSession.createBatch(built.payloads)
-          if (!created.ok) return created
-          geoSession.selectMany(created.ids)
-          notify(`已创建 ${created.ids.length} 个交点。`, 'info')
-          return created
-        },
+        // P298：修剪/分割/求交改为 Rhino 式命令行逐步提示；旧对话框入口保留在
+        // `legacyCurveDialog(kind)`（验收/调试用），语义与 P298 之前一致。
+        curveDivide: () => curvePromptSession.start('divide'),
+        curveDivideDistance: () => curvePromptSession.start('divideDistance'),
+        curveTrim: () => curvePromptSession.start('trim'),
+        curveSplit: () => curvePromptSession.start('split'),
+        curveIntersect: () => curvePromptSession.start('intersect'),
+        curveExtend: () => curvePromptSession.start('extend'),
         /**
          * 连接（P190/M2b 收尾）：纯函数排链 → 一条脚本事务同时建 polyline 与
          * 删除原线/折线。失败（分叉/断口/引用缺失）在写文档前就返回，零写入。
@@ -4572,6 +4586,216 @@ export default {
         }
       },
     })
+
+    /* ─────────────── 曲线编辑命令行提示（P298） ─────────────── */
+
+    /** 曲线提示命令 id（功能区/命令栏共用；用于启动时切到「命令」标签与重选）。 */
+    const CURVE_PROMPT_COMMAND_IDS = Object.freeze({
+      divide: 'cad3d.geo.curve-divide',
+      divideDistance: 'cad3d.geo.curve-divide-distance',
+      intersect: 'cad3d.geo.curve-intersect',
+      split: 'cad3d.geo.curve-split',
+      trim: 'cad3d.geo.curve-trim',
+      extend: 'cad3d.geo.curve-extend',
+    })
+
+    /**
+     * 曲线命令的选择校验（按 kind）。
+     *
+     * 顺序即选择顺序：打断的第 1 条是目标、其余是切割线；相交每两条一组求交；
+     * 修剪/延伸先选切割边/边界，目标在视口里再点。
+     */
+    function resolveCurvePromptTarget(kind, state) {
+      const curves = selectedObjects(state).filter((object) =>
+        CURVE_PROMPT_KINDS.includes(kind) && isCurveObjectKind(object?.kind),
+      )
+      const ids = curves.map((object) => object.id)
+      if (kind === 'divide' || kind === 'divideDistance') {
+        if (ids.length !== 1) {
+          return { ok: false, message: `等分需要恰好选择 1 条曲线（当前 ${ids.length} 条）。` }
+        }
+      } else if (kind === 'intersect') {
+        if (ids.length < 2) {
+          return { ok: false, message: `相交至少需要 2 条曲线（当前 ${ids.length} 条）。` }
+        }
+      } else if (ids.length < 1) {
+        return {
+          ok: false,
+          message:
+            kind === 'trim'
+              ? '先选择至少 1 条切割边，再在视口点选要移除的目标段。'
+              : kind === 'extend'
+                ? '先选择至少 1 条边界曲线，再点选要延伸的曲线端部。'
+                : '先选择 1 条目标曲线（其余选中曲线作为切割线）。',
+        }
+      }
+      return { ok: true, objectIds: ids }
+    }
+
+    /** 文档曲线 kind 白名单（含 line/polyline；几何编辑命令都接受）。 */
+    function isCurveObjectKind(kind) {
+      return (
+        typeof kind === 'string' &&
+        [
+          'line',
+          'polyline',
+          'circle',
+          'arc',
+          'ellipse',
+          'spline',
+          'nurbs-curve',
+          'trimmed-curve',
+          'offset-curve',
+        ].includes(kind)
+      )
+    }
+
+    /**
+     * 点到曲线的精确参数：line/polyline 走解析最近点，其余走内核投影。
+     *
+     * 返回 `{ok, point, parameter, distance}`（与内核 projection 同字段）。
+     */
+    async function curvePromptProjectPoint(objectId, point) {
+      const state = geoSession.getState()
+      const object = findObject(state.document, objectId)
+      if (object === undefined) {
+        return { ok: false, message: `曲线 ${objectId} 已不存在。` }
+      }
+      if (isAnalyticCurveObject(object)) {
+        const nearest = nearestOnAnalyticCurve(state.document, object, point)
+        if (nearest.ok !== true) return nearest
+        return {
+          ok: true,
+          point: nearest.point,
+          parameter: nearest.parameter,
+          distance: nearest.distance,
+        }
+      }
+      if (!isKernelCurveObject(object)) {
+        return { ok: false, message: `曲线 ${object.id} 是 ${object.kind}，不能投影。` }
+      }
+      const projected = await curveSession.projectPointToCurve(objectId, point)
+      if (projected?.ok !== true) return projected
+      return {
+        ok: true,
+        point: projected.projection.point,
+        parameter: projected.projection.parameter,
+        distance: projected.projection.distance,
+      }
+    }
+
+    /**
+     * 曲线编辑计划的写入：一条脚本事务（create/update/delete 同一条 undo）。
+     *
+     * 服务端原子执行；失败原文透出，客户端不另写一半。成功后选中新建对象
+     * （或计划指定的 id），与对话框入口的“一条 undo + 选中结果”一致。
+     */
+    async function applyCurveEditPlan(plan) {
+      const actions = Array.isArray(plan?.actions) ? plan.actions : []
+      if (actions.length === 0) return { ok: true, ids: [] }
+      const result = await geoSession.script(actions)
+      if (result?.ok !== true) return result
+      const ids = Array.isArray(result.ids) ? result.ids : []
+      const selectIds = [
+        ...new Set([
+          ...ids,
+          ...(Array.isArray(plan.selectIds) ? plan.selectIds : []),
+        ]),
+      ].filter((id) => typeof id === 'string' && id !== '')
+      if (selectIds.length > 0) geoSession.selectMany(selectIds)
+      return { ...result, ids }
+    }
+
+    /** 曲线预览 → 视口（点 + 多条折线；与绘制预览同一渲染层）。 */
+    function curvePromptSetPreview(preview) {
+      const overlay = geoOverlay
+      if (preview === null || typeof preview !== 'object') {
+        overlay?.setDrawPreview?.(null)
+        return null
+      }
+      const points = Array.isArray(preview.points) ? preview.points : []
+      const paths = Array.isArray(preview.paths) ? preview.paths : []
+      if (points.length === 0 && paths.length === 0) {
+        overlay?.setDrawPreview?.(null)
+        return null
+      }
+      return (
+        overlay?.setDrawPreview?.({
+          points,
+          paths,
+          closed: preview.closed === true,
+          mode: 'curve-edit',
+        }) ?? null
+      )
+    }
+
+    curvePromptSession = createGeoCurvePromptSession({
+      getGeoState: () => geoSession.getState(),
+      resolveTarget: (kind, state) => resolveCurvePromptTarget(kind, state ?? geoSession.getState()),
+      getCurve: (id) => findObject(geoSession.getState().document, id),
+      divide: (objectId, request) => curveSession.divideObject(objectId, request),
+      projectPoint: (objectId, point) => curvePromptProjectPoint(objectId, point),
+      intersect: (a, b) => curveSession.intersectObjects(a, b),
+      intersectWithAnalytic: (objectId, segments) =>
+        curveSession.intersectObjectWithSegments(objectId, segments),
+      applyPlan: (plan) => applyCurveEditPlan(plan),
+      setPreview: (preview) => curvePromptSetPreview(preview),
+      clearPreview: () => {
+        geoOverlay?.setDrawPreview?.(null)
+      },
+      setPrompt: (prompt) => commandDockTab?.setPrompt?.(prompt),
+      clearPrompt: () => commandDockTab?.clearPrompt?.(),
+      notify,
+      record: (kind, text) => commandDockTab?.appendMessage?.(kind, text) === true,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      subscribeGeo: (listener) => geoSession.subscribe(listener),
+      isCommandToken: (text) => {
+        try {
+          return parseCommandInput(text, { aliases: commandLineAliases() }).kind === 'command'
+        } catch {
+          return false
+        }
+      },
+      reselect: (kind) => {
+        geoSession.select(null)
+        const commandId = kind === null ? null : CURVE_PROMPT_COMMAND_IDS[kind]
+        const command = commandId === null ? undefined : commandRegistry.get(commandId)
+        return command === undefined
+          ? { ok: false, message: '重新选择失败：命令未注册。' }
+          : command.run()
+      },
+    })
+
+    /**
+     * 旧对话框/参数入口（legacy）：功能区默认已改为命令行提示；原对话框与
+     * 原来的“直接求交”实现保留，由验收/调试钩子 `legacyCurveDialog(kind)` 调用，
+     * 语义与 P298 之前一致。
+     */
+    function legacyCurveDialog(kind) {
+      if (kind === 'trim') {
+        const target = curveEditTargets(1, 'trim')
+        if (target.error !== undefined) return { ok: false, message: target.error }
+        return openCurveTrimDialog(api, { session: geoSession, sourceId: target.objects[0].id })
+      }
+      if (kind === 'split') {
+        const target = curveEditTargets(1, 'split')
+        if (target.error !== undefined) return { ok: false, message: target.error }
+        return openCurveSplitDialog(api, { session: geoSession, sourceId: target.objects[0].id })
+      }
+      if (kind === 'intersect') {
+        const target = curveEditTargets(2, 'intersect')
+        if (target.error !== undefined) return { ok: false, message: target.error }
+        const [first, second] = target.objects
+        return curveSession.intersectObjects(first.id, second.id).then((intersected) => {
+          if (!intersected.ok) return intersected
+          const built = buildIntersectionPointPayloads(intersected.intersections)
+          if (!built.ok) return built
+          if (built.payloads.length === 0) return { ok: true, count: 0 }
+          return geoSession.createBatch(built.payloads)
+        })
+      }
+      return { ok: false, message: `没有旧对话框入口：${String(kind)}。` }
+    }
 
     /**
      * 旧对话框入口（legacy）：功能区默认已改为命令行提示；原对话框函数保留，
@@ -9684,6 +9908,10 @@ export default {
           if (meshPromptSession?.isActive?.() === true) {
             meshPromptSession.cancel({ silent: true })
           }
+          // P298：曲线编辑提示会话同理（零写入）。
+          if (curvePromptSession?.isActive?.() === true) {
+            curvePromptSession.cancel({ silent: true })
+          }
           // P289：曲面命令的提示/选择都写在命令栏里。底部 dock 可能停在 AI
           // 标签（AI 面板会 activate 自己），先把「命令」标签打开再启动，否则
           // 用户点了按钮却看不到提示。只对六条曲面创建命令生效，不改其它命令。
@@ -9692,6 +9920,10 @@ export default {
           }
           // P297：网格命令的提示/选择也写在命令栏里，先切到「命令」标签。
           if (Object.values(MESH_PROMPT_COMMAND_IDS).includes(command.id)) {
+            commandDockTab?.open?.()
+          }
+          // P298：曲线编辑命令的提示也写在命令栏里。
+          if (Object.values(CURVE_PROMPT_COMMAND_IDS).includes(command.id)) {
             commandDockTab?.open?.()
           }
           if (spec === undefined) {
@@ -10284,6 +10516,15 @@ export default {
         // P297：网格命令行提示会话取消 = 丢弃预览 + 清提示行，零写入。
         if (meshPromptSession?.isActive?.() === true) {
           meshPromptSession.cancel()
+          cancelled = true
+        }
+      } catch {
+        // 会话已释放：Esc 仍要能清空输入
+      }
+      try {
+        // P298：曲线编辑提示会话取消 = 丢弃预览 + 清提示行，零写入。
+        if (curvePromptSession?.isActive?.() === true) {
+          curvePromptSession.cancel()
           cancelled = true
         }
       } catch {
@@ -11280,6 +11521,23 @@ export default {
       meshPromptCancel: () => meshPromptSession?.cancel?.() === true,
       meshPromptStart: (kind, options) =>
         meshPromptSession?.start?.(kind, options ?? {}) ?? null,
+      /** P298：曲线编辑提示会话（步骤/目标/预览/拾取点）。 */
+      curvePrompt: () => curvePromptSession?.state?.() ?? null,
+      curvePromptInput: (text) => curvePromptSession?.submitInput?.(text) ?? null,
+      curvePromptEnter: () => curvePromptSession?.submitEnter?.() ?? null,
+      curvePromptBackspace: () => curvePromptSession?.backspace?.() === true,
+      curvePromptCancel: () => curvePromptSession?.cancel?.() === true,
+      curvePromptStart: (kind, options) =>
+        curvePromptSession?.start?.(kind, options ?? {}) ?? null,
+      /** P298：直接驱动“视口点选目标段/端部/拾取点”（验收用）。 */
+      curvePromptPick: (objectId, point) =>
+        curvePromptSession?.pickAt?.(objectId, point) ?? Promise.resolve(null),
+      /** P298：旧对话框/参数入口（默认主入口已改为命令行提示）。 */
+      legacyCurveDialog: (kind) => legacyCurveDialog(kind),
+      /** P298：曲线编辑预览（点 + 多条折线；证明预览真的进了渲染层）。 */
+      curvePreview: () => geoOverlay?.drawPreviewInfo?.() ?? null,
+      /** P298 调试：直接设一份曲线预览（验收/定位用）。 */
+      curvePreviewSet: (preview) => curvePromptSetPreview(preview ?? null),
       /** P297：最近一次网格导出（文件名/格式/字节数，证明字节来自内核）。 */
       meshExport: () => lastMeshExport,
       /** P297：文档网格的几何摘要（验收断言 a/b 顺序、体积/包围盒/三角数）。 */

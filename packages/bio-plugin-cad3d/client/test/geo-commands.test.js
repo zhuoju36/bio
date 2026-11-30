@@ -184,9 +184,12 @@ test('命令表：建模页「几何」组，二十九个命令的 id/标题/顺
     ]),
     [
       ['cad3d.geo.curve-offset', '偏移曲线…', 'model', 'cad3d-geo', '几何'],
-      ['cad3d.geo.curve-trim', '修剪曲线…', 'model', 'cad3d-geo', '几何'],
-      ['cad3d.geo.curve-split', '分割曲线…', 'model', 'cad3d-geo', '几何'],
-      ['cad3d.geo.curve-intersect', '求交…', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.curve-divide', '定数等分…', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.curve-divide-distance', '定距等分…', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.curve-trim', '修剪…', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.curve-split', '打断…', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.curve-intersect', '相交…', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.curve-extend', '延伸…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.join', '连接', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.project-to-curve', '投影到曲线…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.nurbs-weight', '编辑权重…', 'model', 'cad3d-geo', '几何'],
@@ -217,8 +220,8 @@ test('命令表：建模页「几何」组，二十九个命令的 id/标题/顺
   assert.deepEqual(
     commands.map((command) => command.order),
     [
-      71, 72, 73, 74, 75, 76, 77, 78, 79, 79.5, 80, 85, 86, 87, 88, 89, 90, 100, 110, 120, 130,
-      140, 150, 160, 170, 172, 174, 175, 180,
+      71, 71.6, 71.7, 72, 73, 74, 74.5, 75, 76, 77, 78, 79, 79.5, 80, 85, 86, 87, 88, 89, 90,
+      100, 110, 120, 130, 140, 150, 160, 170, 172, 174, 175, 180,
     ],
   )
   assert.ok(
@@ -1481,76 +1484,55 @@ function makeCurveEditState(selectedIds, overrides = {}) {
   })
 }
 
-test('曲线编辑命令：恰好 N 条曲线才启用，数量/类型/样条偏移各有可改原因', () => {
+test('曲线编辑命令：偏移保留旧启用口径；等分/修剪/打断/相交/延伸改为选择元数据（P298）', () => {
   const command = harness()
   const check = (id, state) => {
     command.setState(state)
     return command.byId(id)
   }
 
-  // 未选中：三条 1 条门槛的命令都禁用，求交要求 2 条。
-  for (const [id, text] of [
-    ['cad3d.geo.curve-offset', '先选中 1 条曲线。'],
-    ['cad3d.geo.curve-trim', '先选中 1 条曲线。'],
-    ['cad3d.geo.curve-split', '先选中 1 条曲线。'],
-    ['cad3d.geo.curve-intersect', '先选中 2 条曲线。'],
-  ]) {
-    const entry = check(id, makeCurveEditState([]))
-    assert.equal(entry.enabled(), false, id)
-    assert.equal(entry.disabledReason(), text, id)
-  }
-
-  // 圆：偏移/修剪/分割都可用；spline 可以修剪/分割，但不能偏移。
-  assert.equal(check('cad3d.geo.curve-offset', makeCurveEditState(['cv-1'])).enabled(), true)
-  assert.equal(check('cad3d.geo.curve-trim', makeCurveEditState(['cv-3'])).enabled(), true)
-  assert.equal(check('cad3d.geo.curve-split', makeCurveEditState(['cv-3'])).enabled(), true)
+  // 偏移仍是“选中即启用”的旧口径（P174 legacy）。
+  assert.equal(
+    check('cad3d.geo.curve-offset', makeCurveEditState([])).enabled(),
+    false,
+  )
+  assert.equal(
+    check('cad3d.geo.curve-offset', makeCurveEditState(['cv-1'])).enabled(),
+    true,
+  )
   const splineOffset = check('cad3d.geo.curve-offset', makeCurveEditState(['cv-3']))
   assert.equal(splineOffset.enabled(), false)
   assert.match(splineOffset.disabledReason(), /样条曲线不支持偏移/)
-
-  // 链式曲线回溯到最内层 base：trim(圆) 可偏移；offset(样条) 不可偏移。
   assert.equal(check('cad3d.geo.curve-offset', makeCurveEditState(['cv-5'])).enabled(), true)
-  const chainedSpline = check('cad3d.geo.curve-offset', makeCurveEditState(['cv-6']))
-  assert.equal(chainedSpline.enabled(), false)
-  assert.match(chainedSpline.disabledReason(), /样条曲线不支持偏移/)
-
-  // line 不能进内核链：偏移/修剪/分割/求交都禁用，原因指向 M2b 限制。
+  assert.equal(check('cad3d.geo.curve-offset', makeCurveEditState(['cv-6'])).enabled(), false)
   const lineOffset = check('cad3d.geo.curve-offset', makeCurveEditState(['cv-4']))
   assert.equal(lineOffset.enabled(), false)
   assert.match(lineOffset.disabledReason(), /精确直线\/折线曲线/)
-  const lineTrim = check('cad3d.geo.curve-trim', makeCurveEditState(['cv-4']))
-  assert.equal(lineTrim.enabled(), false)
-  assert.match(lineTrim.disabledReason(), /不能修剪/)
-
-  // 数量不对：2 条选中不能偏移；1 条选中不能求交。
   const twoForOffset = check('cad3d.geo.curve-offset', makeCurveEditState(['cv-1', 'cv-2']))
   assert.equal(twoForOffset.enabled(), false)
   assert.match(twoForOffset.disabledReason(), /需要恰好 1 条曲线（当前选中 2 个对象）/)
-  const oneForIntersect = check(
-    'cad3d.geo.curve-intersect',
-    makeCurveEditState(['cv-1']),
-  )
-  assert.equal(oneForIntersect.enabled(), false)
-  assert.match(oneForIntersect.disabledReason(), /需要恰好 2 条曲线（当前选中 1 个对象）/)
 
-  // 求交：两条内核曲线可用；混入直线禁用并说明。
+  // P298：五条命令无选择也可启动（选择阶段在命令执行期由 awaitSelection 接管），
+  // 因此 enabled 只受 loaded/busy 影响；数量/类型由 selection 元数据表达。
+  for (const id of [
+    'cad3d.geo.curve-divide',
+    'cad3d.geo.curve-divide-distance',
+    'cad3d.geo.curve-trim',
+    'cad3d.geo.curve-split',
+    'cad3d.geo.curve-intersect',
+    'cad3d.geo.curve-extend',
+  ]) {
+    assert.equal(check(id, makeCurveEditState([])).enabled(), true, id)
+  }
   assert.equal(
-    check('cad3d.geo.curve-intersect', makeCurveEditState(['cv-1', 'cv-2'])).enabled(),
-    true,
+    command.byId('cad3d.geo.curve-divide').selection.max,
+    1,
   )
-  const lineIntersect = check(
-    'cad3d.geo.curve-intersect',
-    makeCurveEditState(['cv-1', 'cv-4']),
-  )
-  assert.equal(lineIntersect.enabled(), false)
-  assert.match(lineIntersect.disabledReason(), /不能求交/)
+  assert.equal(command.byId('cad3d.geo.curve-intersect').selection.min, 2)
+  assert.equal(command.byId('cad3d.geo.curve-trim').selection.label, '切割边')
+  assert.equal(command.byId('cad3d.geo.curve-extend').selection.label, '边界')
 
-  // 选中非曲线对象（点）：类型原因优先于数量原因。
-  const pointSelected = check('cad3d.geo.curve-trim', makeCurveEditState(['pt-1']))
-  assert.equal(pointSelected.enabled(), false)
-  assert.match(pointSelected.disabledReason(), /不是曲线/)
-
-  // 曲线编辑命令共用同一套纯函数，selectedCurveObjects 与原因函数口径一致。
+  // 纯函数仍对旧调用方（legacy 对话框/单测）保持口径。
   const state = makeCurveEditState(['cv-1', 'cv-3'])
   assert.deepEqual(
     selectedCurveObjects(state).map((object) => object.id),

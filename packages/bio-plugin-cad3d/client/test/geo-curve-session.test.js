@@ -123,6 +123,22 @@ function mockFetch(options = {}) {
         curve: { curveId: 'curve-3', kind: 'circle', length: 5 * Math.PI },
       })
     }
+    if (path === GEO_CURVE_ENDPOINTS.divide) {
+      if (options.divideError !== undefined) return options.divideError
+      return response(200, {
+        ok: true,
+        division: options.division ?? {
+          points: [
+            { point: [2, 0, 0], parameter: 0 },
+            { point: [0, 2, 0], parameter: 0.25 },
+          ],
+          segments: body.request.segments ?? 4,
+          length: 4 * Math.PI,
+          remainder: 0,
+          closed: true,
+        },
+      })
+    }
     if (path === GEO_CURVE_ENDPOINTS.intersect) {
       if (options.intersectError !== undefined) return options.intersectError
       return response(200, {
@@ -652,4 +668,117 @@ test('节点编辑失败后 invalidate：释放已编辑的内核曲线，下次
   assert.equal(projected.ok, true)
   assert.ok(mock.calls.length > before)
   assert.equal(mock.calls[before].path, `${GEO_CURVE_ENDPOINTS.spec}?objectId=cv-1`)
+})
+
+test('等分：先 ensure 内核曲线再 POST divide；只读、不建曲线、参数本地先拦', async () => {
+  const mock = mockFetch()
+  const session = createGeoCurveSession({ fetchImpl: mock.fetchImpl })
+  await session.sync(makeDocument())
+
+  const divided = await session.divideObject('cv-1', { segments: 4 })
+  assert.equal(divided.ok, true)
+  assert.equal(divided.division.segments, 4)
+  assert.equal(divided.division.points.length, 2)
+  assert.deepEqual(mock.paths(), [
+    `${GEO_CURVE_ENDPOINTS.spec}?objectId=cv-1`,
+    GEO_CURVE_ENDPOINTS.create,
+    GEO_CURVE_ENDPOINTS.divide,
+  ])
+  assert.deepEqual(mock.calls[2].body, { curveId: 'curve-1', request: { segments: 4 } })
+
+  // 本地先拦：非法参数/line 不可内核化时不发 divide 请求。
+  const before = mock.calls.length
+  for (const request of [
+    { segments: 0 },
+    { segments: 2.5 },
+    { distance: 0 },
+    { distance: -1 },
+    { segments: 4, distance: 1 },
+    {},
+  ]) {
+    const rejected = await session.divideObject('cv-1', request)
+    assert.equal(rejected.ok, false, JSON.stringify(request))
+    assert.equal(rejected.code, 'curve-invalid-parameter')
+  }
+  assert.equal(mock.calls.length, before)
+
+  const lineDocument = {
+    format: 'bio-arch',
+    version: 1,
+    units: 'm',
+    tolerance: 1e-6,
+    counters: { point: 0, curve: 1, surface: 0 },
+    objects: [{ kind: 'line', id: 'ln-1', start: [0, 0, 0], end: [1, 0, 0] }],
+  }
+  await session.sync(lineDocument)
+  const notKernel = await session.divideObject('ln-1', { segments: 2 })
+  assert.equal(notKernel.ok, false)
+  assert.equal(notKernel.code, 'curve-not-kernelizable')
+  assert.match(notKernel.message, /不能走内核等分/)
+
+  // 内核失败原文透出，不伪造 division。
+  await session.sync(makeDocument())
+  const broken = createGeoCurveSession({
+    fetchImpl: mockFetch({
+      divideError: response(422, {
+        ok: false,
+        error: { code: 'solid-operation-failed', message: '均分失败' },
+      }),
+    }).fetchImpl,
+  })
+  await broken.sync(makeDocument())
+  const failed = await broken.divideObject('cv-1', { segments: 4 })
+  assert.equal(failed.ok, false)
+  assert.equal(failed.message, '均分失败')
+})
+
+test('混合求交：line/polyline 分段建成 2 点样条临时曲线，参数映射回整条解析曲线后释放', async () => {
+  const mock = mockFetch()
+  const session = createGeoCurveSession({ fetchImpl: mock.fetchImpl })
+  await session.sync(makeDocument())
+  const segments = [
+    {
+      spec: { kind: 'spline', fitPoints: [[0, 0, 0], [4, 0, 0]], closed: false },
+      startParameter: 0,
+      endParameter: 0.5,
+    },
+    {
+      spec: { kind: 'spline', fitPoints: [[4, 0, 0], [4, 4, 0]], closed: false },
+      startParameter: 0.5,
+      endParameter: 1,
+    },
+  ]
+  const mixed = await session.intersectObjectWithSegments('cv-1', segments)
+  assert.equal(mixed.ok, true)
+  // mock 每段都返回同一点 [1,0,0] + parameterB 0.5：全局参数分别 0.25、0.75，
+  // 但同位置去重后只保留一个（取排序后的第一个）。
+  assert.equal(mixed.intersections.length, 1)
+  assert.equal(mixed.intersections[0].parameterKernel, 0.25)
+  assert.equal(mixed.intersections[0].parameterAnalytic, 0.25)
+
+  const createCalls = mock.calls.filter(
+    (call) => call.path === GEO_CURVE_ENDPOINTS.create && call.body?.kind === 'spline',
+  )
+  assert.equal(createCalls.length, 2, '两段各建一条临时曲线')
+  assert.deepEqual(createCalls[0].body, segments[0].spec)
+  const intersects = mock.calls.filter((call) => call.path === GEO_CURVE_ENDPOINTS.intersect)
+  assert.equal(intersects.length, 2)
+  assert.deepEqual(intersects[0].body, { a: 'curve-1', b: 'curve-1' })
+  const disposes = mock.calls.filter((call) => call.path === GEO_CURVE_ENDPOINTS.dispose)
+  assert.equal(disposes.length, 2, '临时曲线用完即释放')
+
+  // 目标不是内核曲线：本地拒绝，不发 create。
+  await session.sync({
+    format: 'bio-arch',
+    version: 1,
+    units: 'm',
+    tolerance: 1e-6,
+    counters: { point: 0, curve: 1, surface: 0 },
+    objects: [{ kind: 'line', id: 'ln-1', start: [0, 0, 0], end: [1, 0, 0] }],
+  })
+  const before = mock.calls.length
+  const rejected = await session.intersectObjectWithSegments('ln-1', segments)
+  assert.equal(rejected.ok, false)
+  assert.equal(rejected.code, 'curve-not-kernelizable')
+  assert.equal(mock.calls.length, before)
 })
