@@ -177,3 +177,49 @@ surface-section}`、`/api/struct/{patterns,load-cases,load-combinations}`），�
 `portal-frame`、增改删 + 引用保护 + undo、锁定、服务缺失、HTTP 端点 + 真 store
 集成，16 个用例）；`pnpm test` 全绿；`p273` 真机 90/90、`p235` 真机 73/73；
 `build` / `typecheck` / `check:styles` / `check:ai-tools` 均为 0。
+
+## 附录：P279 项目 / 校验 / 模型锁工具落地（2026-11-30）
+
+**背景**：AGENTS.md §0「AI 是一等公民」要求所有能操作模型/文档的能力都有 AI 工具。
+补完定义层（P276）后仍有四类缺口：新建磁盘项目、只读文档校验、模型锁，以及
+选择/单位/修复。本附录记录**做了哪些、依据哪条真实底层能力、哪些明确不做**。
+
+**落点与工具**（4 个，工具数 57 → 61）：
+
+| 工具 | 影响面 | 底层依据 |
+|---|---|---|
+| `struct.create_workspace` | `irreversible` | `createProjectWorkspace` + `resolveRequestedRoot`（与 `POST /api/workspace/create` 同源） |
+| `struct.validate` | `read` | 编排服务 `check()`（现算 `validateProjectDocument`，与求解前校验同一实现） |
+| `struct.set_model_lock` | `irreversible` | 宿主 `setServerModelLock` → `DocumentSession.locked`（与 `POST /api/struct/lock` 同源） |
+| `struct.unlock_model` | `irreversible` | 同上 + `resultPersistence.clearResults`（与 `POST /api/struct/results/clear` 同源） |
+
+**关键决策**：
+
+1. **不新增写文档工具，所以没有新的 reversible/undo 语义**：这四件能力里，
+   校验是只读；新建项目与锁都不在文档撤销栈里。硬把"建目录""改会话锁"塞进
+   `DocumentSession` 历史，会让 Ctrl+Z 去撤销文件系统操作——那不是用户预期，
+   也撤不干净（删除目录仍要用户确认）。因此它们统一标 `irreversible`：
+   **含义是"不能用 struct.undo 恢复"**，不是"永远拿不回来"；解锁本身就是第二次显式确认。
+2. **`struct.validate` 调 `check()` 而不是缓存**：`documentIssues()` 是最近一次
+   `open/edit` 的展示快照，特化插件在 open 之后装载时会过期；模型问"现在坏在哪"
+   必须现算。输出只列前 200 条（`truncated` + 全量计数），避免一份 400 条 error
+   的文档挤掉上下文。
+3. **新建只建、不自动打开**：创建与打开是两件事（打开会替换当前文档、清历史与结果）。
+   工具返回 `workspace` id，由调用方显式 `struct.open`；失败时校验在 `mkdir` 前完成，
+   写文件失败由 `createProjectWorkspace` 清理刚建的目录。
+4. **解锁沿用界面语义（先删结果、再解锁）**：结果按 `inputHash` 绑定，解锁意味着
+   要改模型；删除结果不可撤销。顺序是先清结果再解锁：清结果失败 → 保持锁定、
+   结果原样；清结果成功但解锁失败 → 如实报"结果已删、锁仍在"，不回滚已删结果。
+   求解在途直接拒绝（宿主注入 `solveBackend.isRunning() || solving`，与写路由同判据）。
+5. **锁工具标 `irreversible` 是刻意的**：AI 客户端策略层（`document-policy.js`）
+   对 irreversible 一律拒绝、不自动应用。若标 reversible，解锁会被自动应用并
+   静默删除用户正在看的结果，也没有 undo 可对账。
+6. **手册如实写缺口**：选择（`get_selection` / `select`）、单位（`set_units`）、
+   文档修复（`repair`）仍无 AI 工具，原因与服务端能力边界见手册与任务报告：
+   选择只在客户端 store（无反向通道）、文档层固定 SI（无单位写入口）、
+   没有文档修复 API。**不伪造**。
+
+**验证**：新增 `struct-tools-session.test.ts`（10 用例）、扩展
+`struct-tools-project.test.ts`（新建工作区 4 用例）与
+`packages/bio-plugin-struct-tools/src/tools.test.ts`（validate 4 用例）；
+`pnpm docs:ai-tools` 重建 index（61 工具 / 10 主题），`pnpm check:ai-tools` 通过。

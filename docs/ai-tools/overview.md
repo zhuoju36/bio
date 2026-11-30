@@ -20,29 +20,32 @@
 ## 3. 工具全景（按用途，真实名）
 
 - 手册：`help.list`、`help.get`。
-- 读文档/定位：`struct.get_document`、`struct.get_member`、`struct.list_joints`、`struct.list_loads`、`struct.list_definitions`、`struct.query_result`。
+- 读文档/定位：`struct.get_document`、`struct.get_member`、`struct.list_joints`、`struct.list_loads`、`struct.list_definitions`、`struct.query_result`、`struct.validate`（只读文档校验，返回 issues）。
 - 定义（材料/截面/样式/工况/组合）：`struct.add_material` / `struct.update_material` / `struct.delete_material`、`struct.add_section` / `struct.update_section` / `struct.delete_section`、`struct.add_load_pattern` / `struct.update_load_pattern` / `struct.delete_load_pattern`、`struct.add_load_case` / `struct.update_load_case` / `struct.delete_load_case`、`struct.add_combination` / `struct.update_combination` / `struct.delete_combination`。
 - 几何移动与旋转：`struct.translate_members`（整体或指定构件平移；可选 `mode` 联动/拆开）、`struct.move_joint`（移动一个坐标簇）、`struct.rotate_members`（绕任意轴旋转，角度用度）。
 - 构件：`struct.add_member`、`struct.update_member`、`struct.update_members`、`struct.delete_members`。
 - 荷载：`struct.add_load`、`struct.add_span_point_load`（跨内集中力，自动打断构件）、`struct.remove_load`。
 - 求解/验算/结果：`struct.run`、`struct.run_staged`、`struct.check`、`struct.capacity`。
 - 历史：`struct.undo`、`struct.redo`。
-- 项目与导出：`struct.open`、`struct.save`、`struct.export_results`、`struct.export_model`。
+- 项目与导出：`struct.create_workspace`（新建磁盘项目，不自动打开）、`struct.open`、`struct.save`、`struct.export_results`、`struct.export_model`。
+- 模型锁：`struct.set_model_lock`（锁定）、`struct.unlock_model`（解锁；有可用结果时先删除结果）。
 
 ## 4. 读取顺序（先读后写，证据不足就停在只读阶段）
 
 1. `struct.query_result`：有没有结果、是否过期、能否分析。避免引用旧数值。
 2. `struct.get_document`：构件 id、工况/组合清单、各类计数；需要时用 `include` 附加节点/支座/荷载汇总。
-3. 要改定义（材料/截面/样式/工况/组合）时先 `struct.list_definitions` 拿真实 id / 名字 / 参数，不要猜 id 或尺寸。
-4. 按目标再用 `struct.get_member` / `struct.list_joints` / `struct.list_loads` 拿准确旧值与坐标。
-5. 写之前想清楚“一条命令 = 一步撤销”；批量与整体操作优先用专用批量工具。
+3. 改完模型或打开一份坏文档后，用 `struct.validate` 看**现在**还有没有 error（返回 issues 与计数）；有 error 时不要直接 `struct.run`。
+4. 要改定义（材料/截面/样式/工况/组合）时先 `struct.list_definitions` 拿真实 id / 名字 / 参数，不要猜 id 或尺寸。
+5. 按目标再用 `struct.get_member` / `struct.list_joints` / `struct.list_loads` 拿准确旧值与坐标。
+6. 写之前想清楚“一条命令 = 一步撤销”；批量与整体操作优先用专用批量工具。
 
 ## 5. 写操作语义（确认、撤销、锁定）
 
-- `impact: read` 直接执行；`reversible`（改内存文档）与 `irreversible`（写盘）都先生成提案，**用户点“应用”之前不得说“已修改”**。
+- `impact: read` 直接执行；`reversible`（改内存文档、可一步 undo）由 AI 运行时自动应用；`irreversible`（写盘 / 建目录 / 改会话锁删结果）要求用户确认，AI 面板的策略层**不会自动应用**。
 - 每个修改类工具调用**恰好记一步历史**；参数被拒绝时**不记步**，文档逐字节不变。
 - 锁定或求解进行中，写工具会被拒绝；如实说明解锁/停止求解路径，**不要反复重试同一个调用**。
-- `struct.undo` / `struct.redo` 与应用内 Ctrl+Z/Ctrl+Y 共用一份历史，本身不产生新步。
+- 模型锁是**服务端会话态**（进程级，不随文档保存）：`struct.set_model_lock` 锁定、`struct.unlock_model` 解锁；解锁有可用结果时会先删除结果（不可撤销），需要用户确认。锁定期间只读与求解不受影响。
+- `struct.undo` / `struct.redo` 与应用内 Ctrl+Z/Ctrl+Y 共用一份历史，本身不产生新步；锁与项目文件操作**不在**撤销栈里。
 - 写工具之间不要拼“半成品”：中途失败会留下部分修改，正确做法是一次批量或专用移动命令。
 
 ## 6. 常见误用
@@ -54,4 +57,4 @@
 
 ## 相关工具（真实名）
 
-`help.list`、`help.get`、`struct.get_document`、`struct.get_member`、`struct.list_joints`、`struct.list_loads`、`struct.list_definitions`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.query_result`、`struct.run`、`struct.check`、`struct.translate_members`、`struct.rotate_members`、`struct.move_joint`、`struct.update_member`、`struct.update_members`、`struct.add_member`、`struct.delete_members`、`struct.add_load`、`struct.remove_load`、`struct.undo`、`struct.redo`、`struct.open`、`struct.save`、`struct.export_results`、`struct.export_model`、`struct.run_staged`、`struct.capacity`
+`help.list`、`help.get`、`struct.get_document`、`struct.get_member`、`struct.list_joints`、`struct.list_loads`、`struct.list_definitions`、`struct.validate`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.query_result`、`struct.run`、`struct.check`、`struct.translate_members`、`struct.rotate_members`、`struct.move_joint`、`struct.update_member`、`struct.update_members`、`struct.add_member`、`struct.delete_members`、`struct.add_load`、`struct.remove_load`、`struct.undo`、`struct.redo`、`struct.create_workspace`、`struct.open`、`struct.save`、`struct.export_results`、`struct.export_model`、`struct.set_model_lock`、`struct.unlock_model`、`struct.run_staged`、`struct.capacity`

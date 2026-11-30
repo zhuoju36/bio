@@ -1,8 +1,16 @@
-# 导入导出与项目文件：DXF、CSV、保存/打开与单位
+# 导入导出与项目文件：新建/保存/打开、DXF、CSV 与单位
 
-> 项目保存/打开与 CSV 导出有 AI 工具；DXF 导入导出目前走工作台或 HTTP 端点。写盘类操作不可撤销，必须用户确认。
+> 新建/打开/保存项目与 CSV 导出有 AI 工具；DXF 导入导出目前走工作台或 HTTP 端点。写盘类操作不可撤销，必须用户确认。
 
-## 1. 项目打开（`struct.open`）
+## 1. 新建磁盘项目（`struct.create_workspace`）
+
+- 在**工作区根目录**下创建一个子目录并写入空白 `project.json`——与界面「文件 → 新建项目」同一条实现（`POST /api/workspace/create`）。
+- 参数：`name`（项目目录名，≤80 字符，不许路径分隔符 / 隐藏名）、`parent`（相对根目录的父路径，**必须已存在**，缺省=根）、`root`（工作区根 id，缺省=default）。
+- 返回 `workspace`（形如 `default:项目名`）、`path`、`projectFile` 与 `rootId`；**不会自动打开**，下一步用 `struct.open({workspace})`。
+- 不可撤销（创建磁盘目录），需要用户确认；AI 面板不会自动应用。同名目录、非法名、父目录不存在、根不存在都在 `mkdir` 之前拒绝，失败不留下半成品目录。
+- AI 工具面**没有删除项目**的能力：不要承诺"建错了可以撤销"，让用户在文件管理器里确认后自行删除。
+
+## 2. 项目打开（`struct.open`）
 
 - 参数是**工作区 id**：磁盘项目形如 `default:项目A`、`work:子目录/项目`；演示夹具直接用名字（如 `portal-frame`）。完整列表见 `/api/workspaces`。
 - 打开会**整份替换当前文档**，并清空撤销/重做历史与当前求解结果（不跨项目撤销）。
@@ -10,14 +18,14 @@
 - 求解进行中拒绝打开；不可撤销，需要用户确认。
 - 不知道项目 id 时先问用户或读 `/api/workspaces`，不要猜。
 
-## 2. 项目保存（`struct.save`）
+## 3. 项目保存（`struct.save`）
 
 - 把**当前打开的项目**写回它在磁盘上的 `project.json`：同目录临时文件 + rename 原子写，只动自己的文件。
 - 前置：当前文档必须来自磁盘工作区项目（id 形如 `default:项目名`）；演示夹具/外部打开的文件没有可保存路径，会返回可操作错误。
 - 返回相对路径、保存时间、字节数与回读磁盘算出的 SHA-256；求解进行中拒绝保存。
 - 不可撤销（覆盖磁盘旧内容），必须用户确认。保存不改变 `inputHash`，结果不会因保存过期。
 
-## 3. CSV 导出（`struct.export_results` / `struct.export_model`）
+## 4. CSV 导出（`struct.export_results` / `struct.export_model`）
 
 - `struct.export_results`：把当前**未过期**结果导出为四张表（位移 / 端力 / 反力 / 平衡），BOM + CRLF + 12 位有效数字。
   - 前置：已打开磁盘项目、有未过期结果；多工况未指定 `case` 会拒绝并给可用列表——不要替用户猜工况。
@@ -27,7 +35,7 @@
 - 导出结果**不导出旧数值**：结果过期就失败，先 `struct.run`。
 - 不可撤销（可能覆盖同名文件），必须用户确认。
 
-## 4. DXF 导入导出（工作台/HTTP，不在 AI 工具面）
+## 5. DXF 导入导出（工作台/HTTP，不在 AI 工具面）
 
 - 导入端点：`POST /api/struct/import-dxf`，两步 **preview → apply**；`apply` 会重新计算，不信任客户端上一次预览。
 - 导入前把候选文档跑校验：有 error 就 422 并列出问题，**一个字节都不写**；通过后用一次编辑包住，一步撤销。
@@ -36,16 +44,17 @@
 - 导出是只读命令：锁定态也能导出，不占撤销栈。
 - DXF 解析依赖 draft-rs 的 WASM 产物；未配置时返回 503 并说明怎么构建/怎么配，不是模型问题。
 
-## 5. 单位
+## 6. 单位
 
 - 文档层固定 **SI**：长度 m、力 N、应力/模量 Pa、质量 kg、时间 s；工具参数与返回值一律 SI。
 - 界面/对话框可能按工程单位显示（kN、mm 等），AI 汇报时统一换算回 SI 并标单位。
 - DXF 导入按图纸单位换算成 m；导出 `mm` 只是坐标放大，不改变模型。
 
-## 6. 常见拒绝与下一步
+## 7. 常见拒绝与下一步
 
 | 现象 | 原因 | 下一步 |
 |---|---|---|
+| 新建被拒 | 同名目录 / 非法名 / 父目录不存在 / 根不存在 | 按错误给出的字段修正；父目录要先用文件浏览器建好 |
 | 打开被拒 | 当前项目有未保存修改 | 先 `struct.save`，或确认丢弃后 `discard:true` |
 | 保存被拒 | 不是磁盘项目 / 求解中 | 打开工作区项目；等求解结束 |
 | 导出结果被拒 | 没结果 / 结果过期 / 多工况未指定 case | 先 `struct.run`；指定 `case` |
@@ -54,4 +63,4 @@
 
 ## 相关工具（真实名）
 
-`struct.open`、`struct.save`、`struct.export_results`、`struct.export_model`、`struct.query_result`、`struct.run`、`struct.get_document`
+`struct.create_workspace`、`struct.open`、`struct.save`、`struct.export_results`、`struct.export_model`、`struct.query_result`、`struct.run`、`struct.get_document`、`struct.validate`
