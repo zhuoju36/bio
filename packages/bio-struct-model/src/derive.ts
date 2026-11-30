@@ -4,6 +4,7 @@ import {
   FRAME3D_ELEMENT_TYPE,
   FRAME3D_LOAD_COMPONENTS,
   FRAME3D_PLASTIC_ELEMENT_TYPE,
+  GRAVITY_VECTOR,
   HEX8_ELEMENT_TYPE,
   HEX8_J2_ELEMENT_TYPE,
   HEX8_TL_ELEMENT_TYPE,
@@ -4104,10 +4105,53 @@ function appendNodalLoad(
     `构件 ${describeValue(nodal.member)}, ${describeValue(nodal.end)} 端）`
   const anchor = resolveAnchor(members, context, nodal.member, nodal.end, label)
 
-  const components: unknown = nodal.components
+  /**
+   * 结点荷载的两种形式：`components` 三分量，或 `direction: 'gravity'` + `q`。
+   *
+   * 重力形式在这里就折成 `fz = q × GRAVITY_VECTOR[2] = −q`，下游（自由度检查、
+   * 冲突登记、IR 写入）只认六个分量——**符号只算一次**，不在每个消费方各写
+   * 一个 `-q`。这也让 `gravity, q` 与显式 `fz: −q` 派生出的 IR 逐位一致。
+   */
+  const direction: unknown = nodal.direction
+  let components: unknown = nodal.components
+  if (direction !== undefined) {
+    if (direction !== 'gravity') {
+      throw new Error(
+        `nodal-load-direction-unsupported: ${label} 的方向 ${describeValue(direction)} 不被支持；` +
+          '结点荷载的方向只有 gravity（力向量 = q × (0,0,-1)）。' +
+          '要显式指定分量请用 components（fx / fy / fz / mx / my / mz）。',
+      )
+    }
+    if (nodal.components !== undefined) {
+      throw new Error(
+        `nodal-load-form-conflict: ${label} 同时给了 components 与 direction: gravity；` +
+          '两种形式互斥，无法判定以哪个为准。请只保留一种。',
+      )
+    }
+    const rawQ: unknown = nodal.q
+    if (typeof rawQ !== 'number' || !Number.isFinite(rawQ)) {
+      throw new Error(
+        `nodal-load-magnitude-invalid: ${label} 的重力结点荷载 q=${describeValue(rawQ)} 必须是有限数值（N）；` +
+          'NaN / Infinity 会污染整个工况的结果。',
+      )
+    }
+    if (rawQ === 0) {
+      throw new Error(
+        `nodal-load-empty: ${label} 的重力结点荷载 q=0：这条荷载不产生任何作用。` +
+          '请给出非零集度，或删除这条荷载。',
+      )
+    }
+    components = { fz: rawQ * GRAVITY_VECTOR[2] }
+  } else if (nodal.q !== undefined) {
+    throw new Error(
+      `nodal-load-magnitude-invalid: ${label} 给了 q=${describeValue(nodal.q)} 但没有 direction；` +
+        'q 只在 direction: gravity 时有意义（q > 0 向下）。请改用 components，或同时写 direction: gravity。',
+    )
+  }
   if (!isRecord(components)) {
     throw new Error(
-      `${label} 缺少 components（或不是对象）；请按 { fx, fy, fz, mx, my, mz } 给出全局坐标下的分量（N / N·m）。`,
+      `${label} 缺少 components（或不是对象）；请按 { fx, fy, fz, mx, my, mz } 给出全局坐标下的分量（N / N·m），` +
+        '或用 { direction: "gravity", q }（q > 0 向下）表达重力方向。',
     )
   }
 
@@ -4227,6 +4271,7 @@ function appendLineLoad(
   factor: number,
   memberToElements: ReadonlyMap<number, readonly number[]>,
   elementById: ReadonlyMap<number, AnalysisElement>,
+  coords: NodeCoordinateMap,
   elementLoads: ElementLoad[],
 ): void {
   const label =
@@ -4339,19 +4384,92 @@ function appendLineLoad(
     return
   }
 
+  if (direction === 'gravity') {
+    /**
+     * `gravity`：力向量 = `q × GRAVITY_VECTOR`（q > 0 向下），逐单元投影到
+     * 内核局部 **y/z**。
+     *
+     * ## 为什么可以在这里投影，而 `global-*` 仍然拒绝
+     *
+     * 方向是**世界常量** `(0,0,−1)`，不是用户给的任意全局向量；局部轴由
+     * `frameAxes`（与内核 `frame3d::transform` 同式的唯一共享实现，ADR-0021 §5.4）
+     * 按**单元自己的两个结点**算出。派生层不需要"猜适配层的轴约定"，只需要
+     * 这一份共享实现——`global-*` 之所以拒绝，是因为任意全局向量还要决定
+     * 面内 / 轴向怎么分，而重力只关心横向 qy/qz。
+     *
+     * ## 轴向分量显式失败（不静默丢）
+     *
+     * frame3d 的分布荷载入口只有横向 qy/qz。竖杆（重力沿杆轴）与斜杆（重力
+     * 同时有轴向与横向分量）会丢掉轴向部分，得到"看起来正常却偏小"的结果，
+     * 所以显式失败 `line-load-gravity-axial-unsupported`。水平杆的 e1 ⊥ 重力，
+     * qy 恒为 0、qz = ∓q，与 `global-Z` + 负集度等价。
+     */
+    for (const elementId of elements) {
+      const element = elementById.get(elementId)
+      if (element === undefined) {
+        throw new Error(
+          `派生内部不一致：线荷载引用的单元 ${elementId} 不在单元表里；请报告这个缺陷。`,
+        )
+      }
+      const [node1, node2] = element.nodes
+      const p1 = node1 === undefined ? undefined : coords.get(node1)
+      const p2 = node2 === undefined ? undefined : coords.get(node2)
+      if (p1 === undefined || p2 === undefined || element.nodes.length !== 2) {
+        throw new Error(
+          `line-load-gravity-axis-unsupported: ${label} 派生到的单元 ${elementId}（${element.type}）` +
+            `有 ${String(element.nodes.length)} 个结点或结点坐标缺失：线荷载的局部横向投影需要` +
+            '一根两端点单元（frame3d）。请检查派生规则 / 单元类型。',
+        )
+      }
+      let axes: FrameAxes
+      try {
+        axes = frameAxes(p1, p2)
+      } catch (error) {
+        throw new Error(
+          `line-load-gravity-axis-unsupported: ${label} 派生到的单元 ${elementId} 两端点重合或坐标非有限` +
+            `（${error instanceof Error ? error.message : String(error)}）：无法确定杆轴与局部横向轴。`,
+        )
+      }
+      const axial = dot3(GRAVITY_VECTOR, axes.e1)
+      if (Math.abs(axial) > 1e-9) {
+        throw new Error(
+          `line-load-gravity-axial-unsupported: ${label} 的方向 gravity 在单元 ${elementId} 的杆轴上有分量 ` +
+            `${formatNumber(axial * scaled)} N/m（杆轴与重力不垂直）：` +
+            'frame3d 的分布荷载只有局部横向 qy/qz，没有轴向分布荷载入口；' +
+            '静默丢掉轴向分量会得到偏小的结果。' +
+            '请改用结点集中力（NodalLoad 的 gravity 形式，按 q × 杆长分配给两端），' +
+            '或只对水平构件使用 gravity 线荷载。',
+        )
+      }
+      const components = Array.from({ length: FRAME3D_LOAD_COMPONENTS.length }, () => 0)
+      components[LOCAL_LOAD_COMPONENT['local-y']!] = scaled * dot3(GRAVITY_VECTOR, axes.e2)
+      components[LOCAL_LOAD_COMPONENT['local-z']!] = scaled * dot3(GRAVITY_VECTOR, axes.e3)
+      if (!hasRamp) {
+        elementLoads.push({ element: elementId, components })
+        continue
+      }
+      const ramp = Array.from({ length: FRAME3D_LOAD_COMPONENTS.length }, () => 0)
+      ramp[LOCAL_LOAD_COMPONENT['local-y']!] = scaled2 * dot3(GRAVITY_VECTOR, axes.e2)
+      ramp[LOCAL_LOAD_COMPONENT['local-z']!] = scaled2 * dot3(GRAVITY_VECTOR, axes.e3)
+      elementLoads.push({ element: elementId, components, ramp })
+    }
+    return
+  }
+
   if (typeof direction === 'string' && direction.startsWith('global-')) {
     throw new Error(
       `line-load-direction-unsupported: ${label} 的方向 ${direction} 是全局方向；` +
         '派生层拿不到单元类型的局部轴（局部轴由单元类型/适配层定义），' +
         '无法折算成 ElementLoad 的局部分量 [qx,qy,qz,mx,my,mz]。' +
-        '请改用 local-y / local-z（局部横向方向），或把它换算成结点集中力（NodalLoad）。',
+        '请改用 local-y / local-z（局部横向方向）或 gravity（世界重力方向），' +
+        '或把它换算成结点集中力（NodalLoad）。',
     )
   }
 
   throw new Error(
     `line-load-direction-unknown: ${label} 的方向 ${describeValue(direction)} 不被识别；` +
       `可用值：${LOAD_DIRECTIONS.join(' / ')}` +
-      '（当前只接通 local-y / local-z；local-x 是轴向均布荷载，femrs 的 frame3d 只声明了 qy/qz）。',
+      '（当前接通 local-y / local-z / gravity；local-x 是轴向均布荷载，femrs 的 frame3d 只声明了 qy/qz）。',
   )
 }
 
@@ -4367,7 +4485,7 @@ function appendLineLoad(
  * 见 {@link appendSurfaceLoad}）；两者不是同一套能力，不能共用一个常量——
  * 否则虚面会"看起来支持面内"然后在导荷时无路可走。
  */
-const LOAD_ONLY_SURFACE_LOAD_DIRECTIONS = ['global-Z', 'local-z'] as const
+const LOAD_ONLY_SURFACE_LOAD_DIRECTIONS = ['global-Z', 'local-z', 'gravity'] as const
 
 /**
  * `global-Z` 投影到壳法向的**退化阈值**。
@@ -4672,6 +4790,36 @@ function appendSurfaceLoad(
       // 局部 z = e3 = 壳法向：直接就是内核要的压力标量。
       q3 = q
       break
+    case 'gravity': {
+      /**
+       * `gravity`：力向量 = `q × GRAVITY_VECTOR`（q > 0 向下），**只取壳法向
+       * 分量**：`q3 = q × (GRAVITY_VECTOR · e3) = −q·n_z`。
+       *
+       * 为什么只取法向（与 `global-Z` 同一口径）：面荷载的语义是"压在面上的
+       * 法向压力"；重力的面内分量对一块板/墙意味着什么（自重沿板面拉/压）是
+       * 另一个建模决策，不在本方向里静默折算。水平板 `n_z = ±1` 时
+       * `q3 = ∓q`：法向朝上的板得到向下压力、法向朝下的板得到沿其法向的
+       * 向下压力——**两种角点顺序下都物理向下**，这正是 gravity 相对
+       * `global-Z`（需要用户写对负号）的价值。
+       *
+       * 竖墙 `|n_z| ≈ 0` 时法向投影为 0：与既有 `global-Z` 完全同一条失败
+       * 路径（`surface-load-projection-degenerate`），不静默当 0——否则整片墙的
+       * 面荷载会消失而结果看起来正常。
+       */
+      const { e3 } = surfaceLocalFrame(element, coords)
+      const nz = e3[2]
+      if (Math.abs(nz) < SHELL_MIN_NORMAL_Z) {
+        throw new Error(
+          `surface-load-projection-degenerate: ${label} 的方向 gravity 投影到该壳单元法向后约为 0` +
+            `（n_z=${formatNumber(nz)}，|n_z| < ${SHELL_MIN_NORMAL_Z}）：` +
+            '世界重力在竖墙面内，法向分量为 0，没有可施加的面压力。' +
+            '请改用局部方向（local-z，沿墙法向）或用 global-X / global-Y 按壳局部系完整投影；' +
+            '若这里静默按 0 处理，整片墙的面荷载会消失，而结果看起来完全正常。',
+        )
+      }
+      q3 = q * (GRAVITY_VECTOR[0] * e3[0] + GRAVITY_VECTOR[1] * e3[1] + GRAVITY_VECTOR[2] * e3[2])
+      break
+    }
     case 'global-Z': {
       const { e3 } = surfaceLocalFrame(element, coords)
       const nz = e3[2]
@@ -4726,7 +4874,7 @@ function appendSurfaceLoad(
           `plate（派生为 ${element.type}），但方向 ${String(direction)} 投影出非零的` +
           `面内牵引 q1=${formatNumber(scaled[0])}、q2=${formatNumber(scaled[1])} N/m²。` +
           '纯板只有弯曲刚度、没有膜刚度：面内牵引没有传力路径，施加后只会产生巨大伪位移' +
-          '或直接奇异。纯板只接受**法向压力**（local-z / global-Z，或 global-X/Y 的法向分量）。' +
+          '或直接奇异。纯板只接受**法向压力**（local-z / global-Z / gravity，或 global-X/Y 的法向分量）。' +
           '需要面内受力请把该面的行为改成 shell / membrane。',
       )
     }
@@ -6128,6 +6276,11 @@ function appendLoadOnlySurfaceLoad(
     case 'global-Z':
       forceDirection = [0, 0, 1]
       break
+    case 'gravity':
+      // 世界重力方向：与 global-Z 相反（q > 0 向下）。虚面导荷与结构板同一口径，
+      // 共用 GRAVITY_VECTOR，不在这一支里另写 (0,0,-1)。
+      forceDirection = [GRAVITY_VECTOR[0], GRAVITY_VECTOR[1], GRAVITY_VECTOR[2]]
+      break
     case 'local-z':
       forceDirection = faceUnitNormal(corners, face.id)
       break
@@ -6139,7 +6292,7 @@ function appendLoadOnlySurfaceLoad(
         `surface-load-direction-unsupported: ${label} 的方向 ${direction} 不能用于虚面导荷：` +
           '当前只把面荷载换算成梁的横向分布线荷载，面内分量没有对应的杆件荷载入口。' +
           `可用方向：${LOAD_ONLY_SURFACE_LOAD_DIRECTIONS.join(' / ')}` +
-          '（global-Z：竖向作用；local-z：沿虚面法向）。',
+          '（global-Z：竖向作用；gravity：世界重力方向；local-z：沿虚面法向）。',
       )
     default:
       throw new Error(
@@ -6435,12 +6588,15 @@ function massPolygonArea(points: readonly Point3[], label: string): number {
  * - `selfWeight`：缺省 `true`；`false` 由适配层按工况把单元密度清零；
  * - `addedMasses`：按构件端点解析到派生结点，6 分量**求和**；
  * - `loadPatterns`：
- *   - `NodalLoad`：取全局 Z 分量 `fz`（N），`m = |fz| × factor / g`，加到该结点
- *     **三个平动分量**（转动不加密）；
- *   - `LineLoad`（仅 `global-Z`）：`m = |q| × 构件长度 × factor / g`，两端各一半；
- *   - `SurfaceLoad`（仅 `global-Z`）：`m = |q| × 面积 × factor / g`，角点均分；
+ *   - `NodalLoad` 分量形式：取全局 Z 分量 `fz`（N），`m = |fz| × factor / g`；
+ *   - `NodalLoad` 重力形式（`direction: 'gravity'`）：`m = |q| × factor / g`
+ *     （q > 0 向下；质量与方向无关，正负一律取绝对值）；
+ *   - `LineLoad`（`global-Z` / `gravity`）：`m = |q| × 构件长度 × factor / g`，两端各一半；
+ *   - `SurfaceLoad`（`global-Z` / `gravity`）：`m = |q| × 面积 × factor / g`，角点均分；
+ *   - 转出的质量加到结点**三个平动分量**（转动不加密）；线 / 面的长度 / 面积均分
+ *     是**简化规则**，不是 tributary；
  *   - 其它种类 / 方向（温度 / 应变 / 强制位移、local-*、global-X/Y）显式失败
- *     （不静默忽略）。线 / 面的长度 / 面积均分是**简化规则**，不是 tributary。
+ *     （不静默忽略）。
  */
 function resolveCaseMassSource(args: {
   readonly analysisCase: AnalysisCase
@@ -6632,7 +6788,8 @@ function resolveCaseMassSource(args: {
         }
         const kind: unknown = rawLoad['kind']
         if (kind !== 'nodal') {
-          // 线 / 面荷载：已由 `massSourceLoadIssue` 保证方向是 global-Z。
+          // 线 / 面荷载：已由 `massSourceLoadIssue` 保证方向是世界竖向
+          // （global-Z / gravity）。
           const q: unknown = rawLoad['q']
           if (typeof q !== 'number' || !Number.isFinite(q)) {
             throw new Error(
@@ -6704,20 +6861,41 @@ function resolveCaseMassSource(args: {
           }
           continue
         }
-        const components: unknown = rawLoad['components']
-        if (!isRecord(components)) {
-          throw new Error(
-            `mass-source-pattern-load-invalid: 样式 ${JSON.stringify(patternName)} 的节点荷载缺少 components。`,
-          )
+        /**
+         * 节点荷载 → 质量：分量形式取 `|fz|`；重力形式取 `|q|`。
+         *
+         * "质量与方向无关"：`gravity` 的 q > 0 向下、分量形式的 fz 负值向下，
+         * 两者都只取绝对值。重力形式**不**读 components（两种形式互斥，校验层
+         * 已报 `nodal-load-form-conflict`；这里再独立判一次，避免绕过校验的
+         * 路径把一条 gravity 荷载当 0 质量静默丢掉）。
+         */
+        const gravityDirection: unknown = rawLoad['direction']
+        let force = 0
+        if (gravityDirection === 'gravity') {
+          const q: unknown = rawLoad['q']
+          if (typeof q !== 'number' || !Number.isFinite(q)) {
+            throw new Error(
+              `mass-source-pattern-load-invalid: 样式 ${JSON.stringify(patternName)} 的节点荷载 ` +
+                `gravity q=${describeValue(q)} 必须是有限数值（N）。`,
+            )
+          }
+          force = Math.abs(q)
+        } else {
+          const components: unknown = rawLoad['components']
+          if (!isRecord(components)) {
+            throw new Error(
+              `mass-source-pattern-load-invalid: 样式 ${JSON.stringify(patternName)} 的节点荷载缺少 components。`,
+            )
+          }
+          const fz: unknown = components['fz']
+          if (fz !== undefined && (typeof fz !== 'number' || !Number.isFinite(fz))) {
+            throw new Error(
+              `mass-source-pattern-load-invalid: 样式 ${JSON.stringify(patternName)} 的节点荷载 ` +
+                `fz=${describeValue(fz)} 不是有限数值。`,
+            )
+          }
+          force = typeof fz === 'number' ? Math.abs(fz) : 0
         }
-        const fz: unknown = components['fz']
-        if (fz !== undefined && (typeof fz !== 'number' || !Number.isFinite(fz))) {
-          throw new Error(
-            `mass-source-pattern-load-invalid: 样式 ${JSON.stringify(patternName)} 的节点荷载 ` +
-              `fz=${describeValue(fz)} 不是有限数值。`,
-          )
-        }
-        const force = typeof fz === 'number' ? Math.abs(fz) : 0
         const mass = (force * factor) / STANDARD_GRAVITY
         if (mass === 0) continue
         const loadMember: unknown = rawLoad['member']
@@ -7252,6 +7430,7 @@ function deriveLoadCases(
               factor,
               memberToElements,
               elementById,
+              nodeCoords,
               elementLoads,
             )
             break

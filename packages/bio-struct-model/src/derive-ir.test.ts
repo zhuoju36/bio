@@ -18,6 +18,7 @@ import type {
   LoadPattern,
   MaterialDef,
   NodalLoad,
+  NodalLoadComponents,
   Point3,
   Restraint,
   FrameSectionDef,
@@ -178,7 +179,7 @@ function combined(
 function nodal(
   member: number,
   end: 'i' | 'j',
-  components: NodalLoad['components'],
+  components: NodalLoadComponents,
 ): NodalLoad {
   return { kind: 'nodal', member, end, components }
 }

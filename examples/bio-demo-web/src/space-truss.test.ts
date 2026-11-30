@@ -135,12 +135,12 @@ test('space-truss：4 个角点铰支座、1225 条屋面恒载 + 1225 条屋面
   for (const load of dead.loads) {
     assert.equal(load.kind, 'nodal')
     if (load.kind !== 'nodal') return
-    assert.equal(load.components.fz, -3375, '恒载 1.5 kN/m² × 2.25 m² = 3375 N 向下')
+    assert.equal(load.components?.fz, -3375, '恒载 1.5 kN/m² × 2.25 m² = 3375 N 向下')
   }
   for (const load of live.loads) {
     assert.equal(load.kind, 'nodal')
     if (load.kind !== 'nodal') return
-    assert.equal(load.components.fz, -1125, '活载 0.5 kN/m² × 2.25 m² = 1125 N 向下')
+    assert.equal(load.components?.fz, -1125, '活载 0.5 kN/m² × 2.25 m² = 1125 N 向下')
   }
 
   // 工况与组合按名字引用；组合是 1.2 恒 + 1.4 活。

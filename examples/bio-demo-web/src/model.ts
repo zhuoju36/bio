@@ -5,6 +5,7 @@ import type {
   LoadPattern,
   MaterialDef,
   NodalLoad,
+  NodalLoadComponents,
   Point3,
   ProjectDocument,
   FrameSectionDef,
@@ -191,7 +192,7 @@ function nodalPattern(
   kind: LoadPattern['kind'],
   member: number,
   end: 'i' | 'j',
-  components: NodalLoad['components'],
+  components: NodalLoadComponents,
 ): LoadPattern {
   return {
     id,

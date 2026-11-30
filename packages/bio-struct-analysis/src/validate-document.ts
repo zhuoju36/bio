@@ -100,7 +100,6 @@ import type {
   MaterialDef,
   MassSourceDef,
   MemberEnd,
-  NodalLoad,
   NotImplementedPatternKind,
   Point3,
   ProjectDocument,
@@ -807,7 +806,7 @@ function finiteOrZero(value: unknown): number {
 }
 
 /** 结点荷载是否至少有一个**有限且非零**的分量。 */
-function hasAnyComponent(components: NodalLoad['components']): boolean {
+function hasAnyComponent(components: Readonly<Record<string, unknown>>): boolean {
   return NODAL_COMPONENT_KEYS.some((key) => {
     const value = components[key]
     return isFiniteNumber(value) && value !== 0
@@ -1126,6 +1125,25 @@ function checkLoads(
       )
       continue
     }
+    // 只有点 / 线 / 面荷载有方向字段。温度 / 应变 / 强制位移 / 面压力的方向
+    // 由各自语义决定（温差正负、初应变、面编号），文档里出现 direction 时
+    // 它不会生效——静默忽略会让用户以为"选了重力方向"，必须点名。
+    const strayDirection: unknown = rawLoad['direction']
+    if (
+      strayDirection !== undefined &&
+      load.kind !== 'nodal' &&
+      load.kind !== 'line' &&
+      load.kind !== 'surface'
+    ) {
+      add(
+        'load-direction-kind-unsupported',
+        `${owner} 的 ${describeValue(load.kind)} 荷载给了 direction=${describeValue(strayDirection)}：` +
+          '方向字段只适用于结点 / 线 / 面荷载（gravity 也只对这三种有意义）；' +
+          '温度 / 应变 / 强制位移 / 面压力的方向由各自语义决定，不读 direction。请删除该字段。',
+        'error',
+        subject,
+      )
+    }
     if (load.kind === 'temperature') {
       hasTemperature = true
       checkTemperatureLoad(load, owner, memberIds, memberById, materialById, subject, add)
@@ -1205,17 +1223,81 @@ function checkLoads(
     }
     hasExternal = true
 
-    if (!isRecord(load.components)) {
-      add(
-        'document-malformed',
-        `${owner} 在构件 ${formatScalar(load.member)} 的 ${formatScalar(load.end)} 端声明了` +
-          '结点荷载，但缺少 components（或不是对象）；已跳过该条荷载。',
-        'error',
-        subject,
-      )
-      continue
+    // 结点荷载有两种形式：分量（components）与重力方向（direction: 'gravity'
+    // + q）。先判形式，再统一折成六个分量供下游的"全零 / 冲突"检查用。
+    const rawDirection: unknown = load.direction
+    const rawMagnitude: unknown = load.q
+    let components: Record<string, unknown>
+    if (rawDirection !== undefined) {
+      if (rawDirection !== 'gravity') {
+        add(
+          'nodal-load-direction-unsupported',
+          `${owner} 的结点荷载方向 ${describeValue(rawDirection)} 不被支持；` +
+            '结点荷载的方向只有 gravity（力向量 = q × (0,0,-1)）。' +
+            '要显式指定三个分量请改用 components（fx / fy / fz / mx / my / mz）。',
+          'error',
+          subject,
+        )
+        continue
+      }
+      if (load.components !== undefined) {
+        add(
+          'nodal-load-form-conflict',
+          `${owner} 的结点荷载同时给了 components 与 direction: gravity：` +
+            '两种形式互斥（一个写三分量、一个由重力方向派生），同时存在时无法判定以哪个为准。' +
+            '请只保留一种。',
+          'error',
+          subject,
+        )
+        continue
+      }
+      if (!isFiniteNumber(rawMagnitude)) {
+        add(
+          'nodal-load-magnitude-invalid',
+          `${owner} 的重力结点荷载 q=${describeValue(rawMagnitude)} 必须是有限数值（N）；` +
+            'NaN / Infinity 会污染整个工况的结果。',
+          'error',
+          subject,
+        )
+        continue
+      }
+      if (rawMagnitude === 0) {
+        add(
+          'nodal-load-empty',
+          `${owner} 的重力结点荷载 q=0：这条荷载不产生任何作用，` +
+            '却会以"已施加"的身份留在模型里。请给出非零集度，或删除这条荷载。',
+          'error',
+          subject,
+        )
+        continue
+      }
+      // q > 0 向下：力向量 = q × GRAVITY_VECTOR = (0, 0, −q)。
+      components = { fz: -rawMagnitude }
+    } else {
+      if (rawMagnitude !== undefined) {
+        add(
+          'nodal-load-magnitude-invalid',
+          `${owner} 的结点荷载给了 q=${describeValue(rawMagnitude)} 但没有 direction：` +
+            'q 只在 direction: gravity 时有意义；分量形式请写 components，' +
+            '重力形式请同时写 direction: gravity 与 q（q > 0 向下）。',
+          'error',
+          subject,
+        )
+        continue
+      }
+      if (!isRecord(load.components)) {
+        add(
+          'document-malformed',
+          `${owner} 在构件 ${formatScalar(load.member)} 的 ${formatScalar(load.end)} 端声明了` +
+            '结点荷载，但缺少 components（或不是对象）；已跳过该条荷载。' +
+            '重力方向请写 { direction: "gravity", q }（q > 0 向下）。',
+          'error',
+          subject,
+        )
+        continue
+      }
+      components = load.components
     }
-    const components = load.components
 
     let componentsInvalid = false
     for (const key of NODAL_COMPONENT_KEYS) {
