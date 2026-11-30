@@ -17,15 +17,19 @@ import type {
   NativeBrepFilletSpec,
   NativeMeshBrepResult,
   NativeMeshBrepSpec,
+  NativeNetworkSurfaceResult,
+  NativeNetworkSurfaceSpec,
 } from '@zhuoju36/bio-occt-native'
 
 import {
   brepFilletSnapshotJson,
   createNativeSurfaceService,
   meshBrepToJson,
+  networkSurfaceSnapshotJson,
   parseBsplineSurfaceSpec,
   parseBrepFilletRequest,
   parseMeshBrepRequest,
+  parseNetworkSurfaceRequest,
   parsePoleEdit,
   parseUntrimRequest,
 } from './native-surface-api.ts'
@@ -47,6 +51,7 @@ const SIDECAR_CAPS = {
   rebuildFace: true,
   meshToBrep: true,
   filletBrepEdges: true,
+  networkSurface: true,
   brepImport: false,
   brepExport: false,
   stlExport: false,
@@ -192,10 +197,55 @@ function fakeBrepFillet(): NativeBrepFilletResult {
   }
 }
 
+/** 最小的曲线网建面结果（P274）：一张面、1 m²、valid；字节是占位符。 */
+function fakeNetworkSurface(
+  overrides: Partial<NativeNetworkSurfaceResult> = {},
+): NativeNetworkSurfaceResult {
+  return {
+    shapeId: 'shape-network-1',
+    bytes: Uint8Array.from([67, 65, 83, 67, 65, 68, 69]),
+    byteLength: 7,
+    faceCount: 1,
+    edgeCount: 4,
+    vertexCount: 4,
+    solid: false,
+    valid: true,
+    area: 1,
+    bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+    mesh: {
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]),
+      normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
+      indices: Uint32Array.from([0, 1, 2, 0, 2, 3]),
+      faceOfTriangle: Uint32Array.from([0, 0]),
+      edges: [],
+    },
+    topology: {
+      solid: false,
+      faceAreas: [1],
+      faceTriangleCounts: [2],
+      edges: [
+        {
+          points: new Float32Array([0, 0, 0, 1, 0, 0]),
+          faceIndices: Uint32Array.from([0]),
+        },
+      ],
+    },
+    curveCount: 4,
+    uCurveCount: 2,
+    vCurveCount: 2,
+    mode: 'network-2x2',
+    closed: true,
+    surfaceType: 'bspline',
+    degreeU: 1,
+    degreeV: 1,
+    ...overrides,
+  }
+}
+
 /** 记录调用的假内核；`failPole` 用来验证错误映射。 */
 function fakeKernel(
   state: FakeKernelState,
-  options: { readonly failPole?: boolean } = {},
+  options: { readonly failPole?: boolean; readonly failNetwork?: boolean } = {},
 ): NativeSurfaceKernel {
   const net = fakeNet([
     [
@@ -219,7 +269,7 @@ function fakeKernel(
     surfaceBlend: false,
     surfaceFillet: false,
     surfaceMatch: false,
-    surfaceNetwork: false,
+    surfaceNetwork: true,
     brepFillet: false,
     brepBlend: false,
     brepUntrim: false,
@@ -257,6 +307,33 @@ function fakeKernel(
       state.calls.push(`fillet:${spec.radius}:${selection}`)
       return fakeBrepFillet()
     },
+    async buildNetworkSurface(spec: NativeNetworkSurfaceSpec) {
+      state.calls.push(
+        `network:${spec.curves.length}:${spec.uCount ?? '-'}:${spec.curves[0]?.length ?? 0}`,
+      )
+      if (options.failNetwork === true) {
+        throw solidError(
+          'solid-operation-failed',
+          '曲线网不闭合：curves[0] 的起点没有与任何其它曲线的端点相接。',
+        )
+      }
+      const count = spec.curves.length
+      const uCount = spec.uCount ?? 2
+      return fakeNetworkSurface({
+        curveCount: count,
+        uCurveCount: uCount,
+        vCurveCount: count - uCount,
+        mode:
+          count === 2
+            ? 'loft-2'
+            : count === 3
+              ? 'boundary-3'
+              : spec.uCount === 2
+                ? 'network-2x2'
+                : 'boundary-4',
+        closed: count > 2,
+      })
+    },
     async close() {
       state.closed = true
     },
@@ -268,7 +345,10 @@ function errorOf(response: GeoShapeApiResponse): { code?: unknown; message?: unk
 }
 
 function makeService(
-  options: Partial<NativeSurfaceServiceOptions> & { readonly env: Record<string, string | undefined> },
+  options: Partial<NativeSurfaceServiceOptions> & {
+    readonly env: Record<string, string | undefined>
+    readonly kernelOptions?: { readonly failPole?: boolean; readonly failNetwork?: boolean }
+  },
 ): { service: ReturnType<typeof createNativeSurfaceService>; state: FakeKernelState; opens: () => number } {
   const state: FakeKernelState = { calls: [], closed: false }
   let opens = 0
@@ -278,7 +358,7 @@ function makeService(
     probe: options.probe ?? fakeProbe(),
     openKernel: async () => {
       opens += 1
-      return fakeKernel(state)
+      return fakeKernel(state, options.kernelOptions ?? {})
     },
   })
   return { service, state, opens: () => opens }
@@ -324,6 +404,7 @@ describe('原生曲面可用性（无 binary 明确原因）', () => {
           createBsplineSurface: false,
           meshToBrep: false,
           filletBrepEdges: false,
+          networkSurface: false,
         } as never,
       }),
     })
@@ -717,5 +798,175 @@ describe('原生边圆角（P269）', () => {
     assert.equal(json['valid'], true)
     assert.equal(json['volume'], undefined)
     assert.equal((json['topology'] as { solid: boolean }).solid, false)
+  })
+})
+
+describe('原生曲线网建面（P274 NetworkSrf）', () => {
+  const square = [
+    [[0, 0, 0], [1, 0, 0]],
+    [[0, 1, 0], [1, 1, 0]],
+    [[0, 0, 0], [0, 1, 0]],
+    [[1, 0, 0], [1, 1, 0]],
+  ]
+  const request = { curves: square, uCount: 2, tolerance: 0.001 }
+
+  test('POST body → {snapshot}：2×2 曲线网调用内核、快照字段齐备', async () => {
+    const { service, state } = makeService({ env: { BIO_OCCT_NATIVE_BIN: BIN } })
+    const response = await service.networkSurface(request)
+    assert.equal(response.status, 200)
+    assert.equal(response.body['ok'], true)
+    const snapshot = response.body['snapshot'] as Record<string, unknown>
+    assert.equal(snapshot['solid'], false)
+    assert.equal(snapshot['valid'], true)
+    assert.equal(snapshot['area'], 1)
+    assert.equal(snapshot['curveCount'], 4)
+    assert.equal(snapshot['uCurveCount'], 2)
+    assert.equal(snapshot['vCurveCount'], 2)
+    assert.equal(snapshot['mode'], 'network-2x2')
+    assert.equal(snapshot['closed'], true)
+    assert.equal(snapshot['surfaceType'], 'bspline')
+    assert.equal(snapshot['degreeU'], 1)
+    assert.equal(snapshot['degreeV'], 1)
+    assert.equal(typeof snapshot['brepBase64'], 'string')
+    const topology = snapshot['topology'] as {
+      solid: boolean
+      faces: { area: number; triangleCount: number }[]
+      edges: { points: number[][]; faceIndices: number[] }[]
+    }
+    assert.equal(topology.solid, false)
+    assert.deepEqual(topology.faces, [{ area: 1, triangleCount: 2 }])
+    assert.deepEqual(topology.edges[0]?.points, [[0, 0, 0], [1, 0, 0]])
+    assert.deepEqual(topology.edges[0]?.faceIndices, [0])
+    const mesh = snapshot['mesh'] as { positionsBase64: string; triangleCount: number }
+    assert.equal(typeof mesh.positionsBase64, 'string')
+    assert.equal(mesh.triangleCount, 2)
+    assert.ok(state.calls.includes('network:4:2:2'))
+  })
+
+  test('3 条 / 2 条：分组与 mode 按输入数如实上报', async () => {
+    const { service, state } = makeService({ env: { BIO_OCCT_NATIVE_BIN: BIN } })
+    const triangle = {
+      curves: [
+        [[0, 0, 0], [1, 0, 0]],
+        [[1, 0, 0], [0, 1, 0]],
+        [[0, 1, 0], [0, 0, 0]],
+      ],
+    }
+    const three = await service.networkSurface(triangle)
+    assert.equal(three.status, 200)
+    assert.equal((three.body['snapshot'] as Record<string, unknown>)['mode'], 'boundary-3')
+    assert.equal((three.body['snapshot'] as Record<string, unknown>)['curveCount'], 3)
+    assert.ok(state.calls.includes('network:3:-:2'))
+
+    const loft = {
+      curves: [
+        [[0, 0, 0], [2, 0, 0]],
+        [[0, 1, 0], [2, 1, 0]],
+      ],
+    }
+    const two = await service.networkSurface(loft)
+    assert.equal(two.status, 200)
+    const snapshot = two.body['snapshot'] as Record<string, unknown>
+    assert.equal(snapshot['mode'], 'loft-2')
+    assert.equal(snapshot['closed'], false)
+    assert.equal(snapshot['uCurveCount'], 2)
+    assert.equal(snapshot['vCurveCount'], 0)
+    assert.ok(state.calls.includes('network:2:-:2'))
+  })
+
+  test('无 binary：503 geometry-native-unavailable，且不打开内核', async () => {
+    const { service, opens } = makeService({ env: {} })
+    const response = await service.networkSurface(request)
+    assert.equal(response.status, 503)
+    assert.equal(errorOf(response).code, 'geometry-native-unavailable')
+    assert.match(String(errorOf(response).message), /BIO_OCCT_NATIVE_BIN/)
+    assert.equal(opens(), 0)
+  })
+
+  test('几何失败明确 422：端点不接的原文透出，不伪造快照', async () => {
+    const { service } = makeService({
+      env: { BIO_OCCT_NATIVE_BIN: BIN },
+      kernelOptions: { failNetwork: true },
+    })
+    const response = await service.networkSurface(request)
+    assert.equal(response.status, 422)
+    const error = errorOf(response)
+    assert.equal(error.code, 'solid-operation-failed')
+    assert.match(String(error.message), /不闭合/)
+    assert.equal(response.body['snapshot'], undefined)
+  })
+
+  test('非法请求：400 native-surface-invalid（不 spawn 内核）', async () => {
+    const { service, opens } = makeService({ env: { BIO_OCCT_NATIVE_BIN: BIN } })
+    for (const body of [
+      null,
+      { curves: [[[0, 0, 0], [1, 0, 0]]] },
+      { curves: square.concat([[[0, 0, 0], [1, 1, 0]]]) },
+      { curves: [[[0, 0, 0]], [[1, 0, 0], [1, 1, 0]]] },
+      { curves: [[[0, 0, 0], [1, 0, 'x']], [[1, 0, 0], [1, 1, 0]]] },
+      { curves: square, uCount: 4 },
+      { curves: square, uCount: '2' },
+      { curves: square, tolerance: 0 },
+      { curves: square, tolerance: 2 },
+      { curves: square, deflection: 0 },
+    ]) {
+      const response = await service.networkSurface(body)
+      assert.equal(response.status, 400, JSON.stringify(body))
+      assert.equal(errorOf(response).code, 'native-surface-invalid')
+    }
+    assert.equal(opens(), 0)
+  })
+
+  test('解析器：2/3/4 条、uCount 范围、容差/弦高', () => {
+    assert.equal(parseNetworkSurfaceRequest(request).ok, true)
+    assert.equal(
+      parseNetworkSurfaceRequest({ curves: square.slice(0, 3), uCount: 1 }).ok,
+      true,
+    )
+    assert.equal(parseNetworkSurfaceRequest({ curves: square.slice(0, 2) }).ok, true)
+    for (const body of [
+      null,
+      { curves: [] },
+      { curves: square, uCount: 0 },
+      { curves: square, uCount: 4 },
+      { curves: square, tolerance: -1 },
+      { curves: square, tolerance: 1.5 },
+      { curves: square, deflection: -0.1 },
+    ]) {
+      assert.equal(parseNetworkSurfaceRequest(body).ok, false, JSON.stringify(body))
+    }
+  })
+
+  test('序列化：solid=false、逐面 area/triangleCount、分组/次数带出', () => {
+    const json = networkSurfaceSnapshotJson(fakeNetworkSurface())
+    assert.equal(json['solid'], false)
+    assert.equal(json['volume'], undefined)
+    assert.equal(json['mode'], 'network-2x2')
+    assert.equal(json['degreeU'], 1)
+    assert.equal(json['degreeV'], 1)
+    assert.deepEqual(
+      (json['topology'] as { faces: unknown }).faces,
+      [{ area: 1, triangleCount: 2 }],
+    )
+    assert.equal(typeof (json['mesh'] as { positionsBase64: string }).positionsBase64, 'string')
+  })
+
+  test('可用性视图：surfaceNetwork 实际绑定来自握手 networkSurface', async () => {
+    const enabled = await makeService({ env: { BIO_OCCT_NATIVE_BIN: BIN } }).service.status()
+    assert.equal(enabled.available, true)
+    assert.equal(enabled.surfaceNetwork, true)
+    assert.equal(enabled.brepFillet, true)
+    assert.equal(enabled.meshToBrep, true)
+
+    const disabled = await makeService({
+      env: { BIO_OCCT_NATIVE_BIN: BIN },
+      probe: fakeProbe({
+        capabilities: {
+          ...SIDECAR_CAPS,
+          networkSurface: false,
+        } as never,
+      }),
+    }).service.status()
+    assert.equal(disabled.surfaceNetwork, false)
   })
 })
