@@ -31,6 +31,8 @@ import {
   loadsRequest,
   loadsSnapshot,
   patternRequest,
+  stageLockedError,
+  stageRequest,
 } from '@zhuoju36/bio-plugin-struct-workbench'
 import { runTool } from '@zhuoju36/bio-core'
 import type { BioProfile } from '@zhuoju36/bio-core'
@@ -277,6 +279,7 @@ import { redoRequest, undoRequest } from './src/struct-undo.ts'
 import { recordEditRequest, stateWithHistory } from './src/struct-history.ts'
 import { structDefinitionTools } from './src/struct-tools-definitions.ts'
 import { structEditTools } from './src/struct-tools-edit.ts'
+import { structGroupStageTools } from './src/struct-tools-groups.ts'
 import { structProjectTools } from './src/struct-tools-project.ts'
 import { helpTools, listManualTopics } from './src/struct-tools-help.ts'
 import {
@@ -812,6 +815,17 @@ const structDefinitionToolHandles = structDefinitionTools({
 }).map((tool) => host.bio.tools.register(tool))
 
 /**
+ * 编组 / 施工阶段 AI 工具与编辑类、定义类工具同源：都要与宿主
+ * `DocumentSession` 共用撤销栈，因此同样在宿主登记（见
+ * `src/struct-tools-groups.ts` 文件头）。依赖完全一致：
+ * `analysis` / `session` 都由宿主现取，profile 切换后仍指向当前装配。
+ */
+const structGroupStageToolHandles = structGroupStageTools({
+  analysis: currentStructAnalysis,
+  session: () => documentSession,
+}).map((tool) => host.bio.tools.register(tool))
+
+/**
  * 项目级 AI 工具（保存 / 打开 / 导出结果 / 导出模型）也在宿主登记。
  *
  * 它们读写的是**磁盘项目**，依赖宿主的 `DocumentSession` 归属与工作区根解析器
@@ -952,6 +966,7 @@ function shutdown(): void {
   structEvents.close()
   for (const handle of structEditToolHandles) handle()
   for (const handle of structDefinitionToolHandles) handle()
+  for (const handle of structGroupStageToolHandles) handle()
   for (const handle of structProjectToolHandles) handle()
   // 原生控制网 sidecar 是长驻子进程：先释放 session 再关进程，避免留下孤儿。
   void nativeSurfaceService.close().catch(() => {})
@@ -5074,6 +5089,61 @@ async function handleRequest(
       if (respondSolveInProgress(response, '按组赋值')) return
       const previous = readWorkbenchDocument(host.ctx)
       const result = groupBatchAssignRequest(service, payload)
+      recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)
+      json(response, result.ok ? 200 : 400, result)
+      return
+    }
+
+    // ── 施工阶段（P7.2 / ADR-0024 / ADR-0036）─────────────────────
+    //
+    //   POST /api/struct/stages { action:'add'|'update'|'remove', caseName?, stageName?, stage? }
+    //
+    // 阶段是 `staged-construction` 工况的 `spec.stages`。此前只有工况对话框
+    // 整条替换 spec 一条写入口；本端点只改阶段序列里的一个阶段，与编组端点
+    // 同一粒度，AI 工具与（将来的）界面共用同一套校验 / 一步撤销。
+    //
+    // 校验在写入口前做**候选文档**检查（`newDocumentErrors`）：未知组、resolved
+    // 组、空组、含连接 / 节点引用的组、构件不存在、跨阶段重复激活、阶段重名……
+    // 全部由 `validateProjectDocument` 给出；拒绝时一个字节都不写。
+    //
+    // 锁定态 422（与 groups 端点同一约定）：请求本身合法，只是会话不可写。
+    if (url.pathname === '/api/struct/stages') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），无法编辑施工阶段。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: { code: 'method-not-allowed', message: `${url.pathname} 只接受 POST。`, field: 'method' },
+        })
+        return
+      }
+      if (documentSession.locked) {
+        json(response, 422, { error: stageLockedError() })
+        return
+      }
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+        })
+        return
+      }
+      const service = host.ctx.structAnalysis
+      if (respondSolveInProgress(response, '编辑施工阶段')) return
+      const previous = readWorkbenchDocument(host.ctx)
+      const result = stageRequest(service, payload)
       recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)
       json(response, result.ok ? 200 : 400, result)
       return

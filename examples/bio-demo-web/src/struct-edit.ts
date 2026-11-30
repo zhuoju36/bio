@@ -4329,6 +4329,33 @@ export function groupsRequest(service: StructEditService, payload: unknown): Gro
   }
 
   if (action === 'remove') {
+    // 反向引用保护：施工阶段按组激活 / 拆除（`activateGroups` /
+    // `deactivateGroups`）引用着这个组时**拒绝删除**。store.removeGroup 只
+    // 清理构件 / 连接上的 groupIds 与组自带的 nodeRefs，它不知道阶段引用；
+    // 直接删会让阶段留下悬空 id（校验报 stage-group-missing），用户下次打开
+    // 只看到"阶段坏了"却不知道是谁删的组。不级联改阶段：那是两处语义一起变，
+    // 应该由用户看清每一步。
+    const stageReferences = groupStageReferences(document, id)
+    if (stageReferences.length > 0) {
+      const details = stageReferences
+        .slice(0, 8)
+        .map(
+          (reference) =>
+            `工况 ${JSON.stringify(reference.caseName)} 的阶段 ` +
+            `${JSON.stringify(reference.stageName)} 通过 ${reference.field}`,
+        )
+        .join('；')
+      return fail([
+        issue(
+          'group-in-use-by-stage',
+          `编组 ${group.name}（id ${id}）仍被 ${stageReferences.length} 处施工阶段引用：${details}` +
+            `${stageReferences.length > 8 ? ' 等' : ''}。` +
+            '删除会让这些阶段引用悬空（stage-group-missing）。' +
+            '请先用 struct.update_stage 从阶段里删掉该组，或改用构件 id（activates / deactivates），再删组。',
+          'id',
+        ),
+      ])
+    }
     try {
       service.edit((store) => {
         store.removeGroup(id)
@@ -4409,6 +4436,52 @@ export function groupsRequest(service: StructEditService, payload: unknown): Gro
       ? `已把 ${groupReferenceParts(counts)} 加入编组「${String(group.name)}」`
       : `已从编组「${String(group.name)}」移除 ${groupReferenceParts(counts)}（对象本身保留）`,
   ])
+}
+
+/**
+ * 施工阶段对某个显式编组的引用（删组前的反向引用检查）。
+ *
+ * 与校验器 `stage-group-missing` 同一份口径（按 `activateGroups` /
+ * `deactivateGroups` 里的 id），但这里是**删除入口的守卫**：校验器只回答
+ * "文档现在坏了"，守卫要回答"这一步会弄坏哪里"。畸形阶段按"读不到引用"
+ * 处理、继续扫下一条——删组不该被一份坏文档卡成 TypeError。
+ */
+function groupStageReferences(
+  document: ProjectDocument,
+  groupId: number,
+): readonly {
+  readonly caseName: string
+  readonly stageName: string
+  readonly field: 'activateGroups' | 'deactivateGroups'
+}[] {
+  const references: {
+    caseName: string
+    stageName: string
+    field: 'activateGroups' | 'deactivateGroups'
+  }[] = []
+  const loadCases: readonly ProjectDocument['loadCases'][number][] = Array.isArray(document.loadCases)
+    ? document.loadCases
+    : []
+  for (const loadCase of loadCases) {
+    if (loadCase.type !== 'staged-construction') continue
+    const spec: unknown = loadCase.spec
+    const rawStages: unknown = isRecord(spec) ? spec['stages'] : undefined
+    if (!Array.isArray(rawStages)) continue
+    for (const [index, rawStage] of rawStages.entries()) {
+      if (!isRecord(rawStage)) continue
+      const stageName =
+        typeof rawStage['name'] === 'string' && rawStage['name'].trim() !== ''
+          ? rawStage['name']
+          : `第 ${index + 1} 个阶段`
+      for (const field of ['activateGroups', 'deactivateGroups'] as const) {
+        const ids: unknown = rawStage[field]
+        if (Array.isArray(ids) && ids.includes(groupId)) {
+          references.push({ caseName: loadCase.name, stageName, field })
+        }
+      }
+    }
+  }
+  return references
 }
 
 /** 编组动作的中文名（错误文案用）。 */
