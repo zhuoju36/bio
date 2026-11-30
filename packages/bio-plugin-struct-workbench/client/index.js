@@ -9,7 +9,7 @@
  * | `struct-workbench.properties` | right | properties | 选中实体的字段（5 高频项 + 更多） |
  * | `struct-workbench.case-tree` | right | analysis | 工况树 + 状态表 |
  * | `struct-workbench.results` | right | results | 每工况极值 + 验算三态；含两个区域 |
- * | `struct-workbench.tables` | bottom | tables | 构件表/结果表/校验问题/消息 |
+ * | `struct-workbench.tables` | bottom | tables | 旧宿主兼容：结果表/校验问题/消息（P272 起有 dock 时改为三个 dock 标签） |
  *
  * 旧「荷载」面板（`struct-workbench.loads`）按用户裁决移除：右栏「分析」段
  * 只保留工况树，组内只剩一个面板，段标题下拉自然消失。荷载编辑仍可从
@@ -66,6 +66,7 @@ import { store } from './store.js'
 import {
   RESULT_TABLE_TAB,
   SHOW_TABLE_TAB_EVENT,
+  registerTablesDockTabs,
   showTablesTab,
   tablesPanel,
 } from './tables.js'
@@ -823,11 +824,18 @@ function registerStatusItem(api, item, { label, disposers }) {
 export const workbenchClient = {
   id: 'bio-plugin-struct-workbench',
   apply(api) {
+    // 底栏三张表（P272）：有 dock 的宿主把「结果表 / 校验问题 / 消息」注册成
+    // 与 AI 助手并列的 dock 标签；旧宿主没有 `registerDockTab`，仍注册 bottom
+    // 面板（面板内部标签条保留），命令入口照旧可用。
+    //
+    // 放在这里（而不是数组末尾）是为了让旧宿主的面板注册顺序与 P272 前一致：
+    // 右栏「分析」段（工况树）仍然排在本面板之后。
+    const disposeTablesDock = registerTablesDockTabs(api, store)
     const disposers = [
       api.registerPanel(modelTreePanel),
       api.registerPanel(propertiesPanel),
       api.registerPanel(resultsPanel),
-      api.registerPanel(tablesPanel),
+      disposeTablesDock === null ? api.registerPanel(tablesPanel) : disposeTablesDock,
       // 右栏「分析」段唯一的面板：工况树 + 状态表（P3）。旧「荷载」面板已按
       // 用户裁决移除，组内只剩这一块，段标题下拉自然不再出现。
       api.registerPanel(caseTreePanel),

@@ -1,6 +1,10 @@
 /**
  * P159 真机验收：底栏只保留「结果表 / 校验问题 / 消息」三个标签，结果表只留概览。
  *
+ * P272 更新：这三个标签已从独立 bottom 面板并入 AI 助手所在的 dock strip。
+ * 本脚本的读取/切换因此改为"活动 dock 面板 + dock 标签"，其余断言（概览列、
+ * 数据对拍、过期空态、未知标签回退）保持原口径。
+ *
  * 用户裁决原文：「底部栏只需要保留消息、校验问题和结果表，结果表只需要保留概览
  * 的内容，其他全部移除」。
  *
@@ -45,7 +49,11 @@ const FEMRS_MODULE =
   process.env.FEMRS_MODULE ??
   '/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js'
 const LOG_PATH = resolve(HERE, 'p159-verify-log.txt')
-const TABLES = '.bio-bottom-tables'
+// P272 起三张表并进 dock strip：内容在**当前活动**的 dock 面板里，
+// 另外两个面板保持挂载但 hidden（dock 的契约）。所有读取都限定活动面板，
+// 否则会把隐藏面板的表头/行一起算进来。
+const TABLES = '.bio-dock-panel:not([hidden]) .bio-bottom-tables'
+const DOCK = '.bio-dock'
 
 const log = []
 const checks = []
@@ -168,13 +176,19 @@ async function solveAll() {
 /* ───────────────────── 底栏读取 / 交互 ───────────────────── */
 
 async function tableTab(page) {
-  return page.locator(TABLES).first().getAttribute('data-tab')
+  // 活动 dock 标签的 id 去掉 `struct.` 前缀，与旧的表标签 id 对齐。
+  const dockId = await page
+    .locator('.bio-dock-panel:not([hidden])')
+    .first()
+    .getAttribute('data-dock-id')
+  return typeof dockId === 'string' && dockId.startsWith('struct.') ? dockId.slice(7) : dockId
 }
 
 async function tabLabels(page) {
-  return page.locator(`${TABLES} .bio-table-tab`).evaluateAll((elements) =>
-    elements.map((element) => (element.textContent ?? '').trim()),
-  )
+  // 三个表入口现在是 dock strip 上的标签（与 AI 并列），不再是面板内部 tab。
+  return page
+    .locator('.bio-dock-tab[data-dock-id^="struct."] .bio-dock-tab-title')
+    .evaluateAll((elements) => elements.map((element) => (element.textContent ?? '').trim()))
 }
 
 async function headers(page) {
@@ -192,7 +206,7 @@ async function resultRows(page) {
 }
 
 async function clickTab(page, id) {
-  await page.locator(`${TABLES} [data-tab="${id}"]`).first().click()
+  await page.locator(`${DOCK} .bio-dock-tab[data-dock-id="struct.${id}"]`).first().click()
   await wait(350)
 }
 
@@ -455,21 +469,18 @@ try {
   )
   await captureTable(page, 'p159-03-issues-messages.png')
 
-  /* ── ④ Ribbon「结果表」命令能重新打开已折叠的底栏并选中结果表 ── */
-  const bottomVisible = () =>
-    page.locator('.bio-slot-bottom').evaluate((element) => {
-      const box = element.getBoundingClientRect()
-      const style = getComputedStyle(element)
-      return box.height > 0 && style.display !== 'none' && style.visibility !== 'hidden'
-    })
-  await page.locator('.bio-slot-main').click({ position: { x: 40, y: 40 } }).catch(() => {})
-  await page.keyboard.press('F10')
-  await wait(500)
-  const collapsed = !(await bottomVisible())
-  note(`F10 后底栏可见：${!collapsed}`)
+  /* ── ④ Ribbon「结果表」命令能重新展开已收起的 dock 并选中结果表 ── */
+  const dockCollapsed = () =>
+    page.locator(DOCK).evaluate((element) => element.classList.contains('is-collapsed'))
+  const collapseButton = page.locator(`${DOCK} [data-role="dock-collapse"]`)
+  if ((await collapseButton.getAttribute('aria-expanded')) === 'true') {
+    await collapseButton.click()
+    await wait(300)
+  }
+  expect(await dockCollapsed(), 'dock 收起后只剩标签条')
   await clickCommand(page, 'struct.result.table')
   await wait(600)
-  expect(await bottomVisible(), 'Ribbon「结果表」命令重新打开已折叠的底栏')
+  expect(!(await dockCollapsed()), 'Ribbon「结果表」命令重新展开 dock')
   expect(
     (await tableTab(page)) === 'results',
     'Ribbon「结果表」命令选中结果表',

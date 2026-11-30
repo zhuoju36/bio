@@ -1,5 +1,16 @@
 /**
- * 底栏表格面板：结果表 / 校验问题 / 消息（三个标签，面板内自己的 tab strip）。
+ * 底栏表格：结果表 / 校验问题 / 消息。
+ *
+ * ## P272：从独立 bottom 面板并进 AI 助手所在的 dock strip
+ *
+ * 正常宿主（有 `api.registerDockTab`）注册三个 dock 标签（`struct.results` /
+ * `struct.issues` / `struct.messages`，order 30/40/50，排在 AI 之后）。每个
+ * 标签固定渲染一张表，**不画面板内部标签条**——同一条 dock strip 已经给了
+ * 三个入口，面板里再画一遍就是重复入口（也抢高度）。
+ *
+ * 旧宿主没有 dock：`createTablesPanel` 仍注册 bottom 面板，内部标签条与
+ * `setActiveTab` 保持原行为。两套入口共用 `createTablesUi` / `renderTables`，
+ * 数据仍是同一个 `store` / `view`，虚拟列表与行点击联动不分叉。
  *
  * ## 用户裁决（P159）
  *
@@ -70,11 +81,19 @@ import { toDisplayForce, toDisplayLength, toDisplayMoment } from './units.js'
 import { h } from './vdom.js'
 import { createVirtualList } from './virtual-list.js'
 
-/** 三个标签的 id 与词条 key；顺序即界面顺序（结果表在最先，也是默认标签）。 */
+/**
+ * 三个标签的 id、词条 key，以及它们各自成为底部 dock 标签时的 id / 排序。
+ *
+ * 顺序即界面顺序（结果表在最先，也是底栏面板的默认标签）。P272 之后正常宿主
+ * 走 `api.registerDockTab`：三个标签与 AI 助手并列在同一条 dock strip 上，
+ * 每个 dock 标签**固定**对应一个表，不再画面板内部的小标签条（否则同一组
+ * 入口在底栏出现两次）。没有 `registerDockTab` 的旧宿主仍用下面
+ * `createTablesPanel` 注册 bottom 面板，内部标签条保留。
+ */
 export const TABLE_TAB_SPECS = [
-  { id: 'results', key: 'workbench.results-table' },
-  { id: 'issues', key: 'workbench.checks' },
-  { id: 'messages', key: 'workbench.messages' },
+  { id: 'results', key: 'workbench.results-table', dockId: 'struct.results', order: 30, icon: '▤' },
+  { id: 'issues', key: 'workbench.checks', dockId: 'struct.issues', order: 40, icon: '⚠' },
+  { id: 'messages', key: 'workbench.messages', dockId: 'struct.messages', order: 50, icon: '≡' },
 ]
 
 /**
@@ -87,6 +106,16 @@ export const tableTabs = () => TABLE_TAB_SPECS.map((spec) => ({ id: spec.id, lab
 
 /** 底栏表格面板 id（`bio-plugin-struct` 的命令要能切到它）。 */
 export const TABLES_PANEL_ID = 'struct-workbench.tables'
+
+/** 标签 id → dock 标签 id；未知标签返回 `undefined`（调用方决定回退）。 */
+export function dockTabIdFor(tabId) {
+  return TABLE_TAB_SPECS.find((tab) => tab.id === tabId)?.dockId
+}
+
+/** 表标签 id 归一化：未知 / 历史 id 一律回退到结果表。 */
+function normalizeTableTab(tabId) {
+  return TABLE_TAB_SPECS.some((tab) => tab.id === tabId) ? tabId : RESULT_TABLE_TAB
+}
 
 /**
  * 「结果表」标签 id：与 `bio-plugin-struct` 的 `struct.result.table` 命令共享。
@@ -110,21 +139,58 @@ export const RESULT_TABLE_TAB = 'results'
  */
 const mountedTablesUis = new Set()
 
+/**
+ * 已注册的 dock 标签组数（正常 0 或 1；测试会各注册一组）。
+ *
+ * `showTablesTab` 是模块级入口，拿不到插件实例；用计数判断"当前宿主走 dock
+ * 标签还是旧 bottom 面板"。dock 组注销后回到旧路径，不会指向已移除的标签。
+ */
+let registeredDockTabGroups = 0
+
 /** 面板挂载前收到的切标签请求；挂载时补上，避免"点了但没反应"。 */
 let pendingTableTab = null
 
 /**
  * 切到底栏表格的某个标签（`struct.result.table` 命令的落点）。
  *
- * @param {object} api 客户端插件 facade（`shell.openPanel` 可选；有就顺带展开底栏）
+ * P272 起宿主有 dock 时优先激活对应 dock 标签（`struct.results` /
+ * `struct.issues` / `struct.messages`），**不再**打开 bottom 面板——旧面板在
+ * dock 宿主里根本不注册。旧宿主（没有 `registerDockTab`）继续走
+ * `openPanel(TABLES_PANEL_ID)` + 面板内部 `setActiveTab`。
+ *
+ * 未知 / 历史标签在 dock 宿主里回退到结果表（命令入口必须给用户一个可见的
+ * 落点）；旧宿主保持原来的 `false`，让命令侧提示"请在底栏点"。
+ *
+ * @param {object} api 客户端插件 facade（`shell.openDockTab` / `shell.openPanel` 可选）
  * @param {'results'|'issues'|'messages'} tabId
- * @returns {boolean} 是否真的切了（没有挂载的面板时返回 false，**不假装**）
+ * @returns {boolean} 是否真的切了（没有可激活的入口时返回 false，**不假装**）
  */
 export function showTablesTab(api, tabId) {
-  if (!TABLE_TAB_SPECS.some((tab) => tab.id === tabId)) return false
-  // 先记请求再打开面板：`shell.openPanel` 在底栏会 **卸载并重挂** 面板（`activate`），
-  // 新实例的初始标签从 pending 读取——先调用 setActiveTab 会被重挂冲掉。
-  pendingTableTab = tabId
+  const known = TABLE_TAB_SPECS.some((tab) => tab.id === tabId)
+  if (!known && registeredDockTabGroups === 0) {
+    // 旧宿主没有 dock：非法标签保持原行为，不写入 pending。
+    return false
+  }
+  const requested = known ? tabId : RESULT_TABLE_TAB
+  // 先记请求再打开：旧宿主的 `shell.openPanel` 会卸载并重挂面板，新实例从
+  // pending 读取初始标签；dock 标签固定对应表，pending 只影响旧路径。
+  pendingTableTab = requested
+
+  if (registeredDockTabGroups > 0) {
+    const openDockTab = api?.shell?.openDockTab
+    if (typeof openDockTab === 'function') {
+      try {
+        openDockTab.call(api.shell, dockTabIdFor(requested))
+        // dock 标签始终挂载、内容已固定；没有"挂载时补标签"这一步。
+        pendingTableTab = null
+        return true
+      } catch (error) {
+        // 宿主不支持这个 dock 标签（例如插件卸载后残留的入口）：继续走旧路径。
+        console.warn('[bio-workbench-client] 激活底栏 dock 标签失败', error)
+      }
+    }
+  }
+
   try {
     api?.shell?.openPanel?.(TABLES_PANEL_ID)
   } catch (error) {
@@ -137,7 +203,7 @@ export function showTablesTab(api, tabId) {
   }
   let switched = false
   for (const ui of mountedTablesUis) {
-    if (ui.setActiveTab(tabId) === true) switched = true
+    if (ui.setActiveTab(requested) === true) switched = true
   }
   if (switched) pendingTableTab = null
   return switched
@@ -1058,10 +1124,9 @@ function buildEmptyCard(ui, doc, empty) {
 /** 原语版底栏：工具条/空态走原语，表格主体与虚拟列表不动。 */
 function renderTablesWithPrimitives(view, ui, frame) {
   frame.beginPaint()
-  const requested = view?.ui?.activeTab
-  const activeTab = TABLE_TAB_SPECS.some((tab) => tab.id === requested)
-    ? requested
-    : RESULT_TABLE_TAB
+  const fixedTab = view?.ui?.fixedTab ?? null
+  // dock 标签固定对应一个表：忽略面板内部标签状态，也不画内部标签条。
+  const activeTab = fixedTab ?? normalizeTableTab(view?.ui?.activeTab)
   const range = view?.ui?.lastRange?.(activeTab)
   const table = buildTables(view, activeTab, range)
 
@@ -1072,7 +1137,9 @@ function renderTablesWithPrimitives(view, ui, frame) {
       dataset: { tab: activeTab },
       ref: (slot) => ensureTablesStyles(view, slot.ownerDocument),
     },
-    primitiveSlot(frame, (doc) => buildTabBar(ui, doc, view, activeTab)),
+    fixedTab === null
+      ? primitiveSlot(frame, (doc) => buildTabBar(ui, doc, view, activeTab))
+      : null,
     table.note === undefined || table.note === ''
       ? null
       : h('p', { class: 'bio-tables-note' }, table.note),
@@ -1101,17 +1168,16 @@ export function renderTables(view) {
     return renderTablesWithPrimitives(view, primitiveUi, primitiveFrame)
   }
 
-  const requested = view?.ui?.activeTab
-  const activeTab = TABLE_TAB_SPECS.some((tab) => tab.id === requested)
-    ? requested
-    : RESULT_TABLE_TAB
+  const fixedTab = view?.ui?.fixedTab ?? null
+  // dock 标签固定对应一个表：忽略面板内部标签状态，也不画内部标签条。
+  const activeTab = fixedTab ?? normalizeTableTab(view?.ui?.activeTab)
   const range = view?.ui?.lastRange?.(activeTab)
   const table = buildTables(view, activeTab, range)
 
   return h(
     'section',
     { class: 'bio-bottom-tables', dataset: { tab: activeTab }, style: ROOT_STYLE },
-    renderTabStrip(view, activeTab),
+    fixedTab === null ? renderTabStrip(view, activeTab) : null,
     table.note === undefined || table.note === '' ? null : h('p', { style: NOTE_STYLE }, table.note),
     h(
       'div',
@@ -1134,14 +1200,15 @@ export function renderTables(view) {
  *
  * 这些都不进 store：切标签/滚动只重画这一个面板，不影响别的面板，也不持久化。
  */
-function createTablesUi(repaint) {
+function createTablesUi(repaint, fixedTab = null) {
+  // dock 标签把表固定在自己身上：`activeTab` 只读，也不消费 pending 请求
+  // ——否则"命令要求切结果表"会把校验问题标签也一起改掉。
+  const lockedTab = TABLE_TAB_SPECS.some((tab) => tab.id === fixedTab) ? fixedTab : null
   // 挂载前收到的切标签请求：面板第一次画出来时就落在请求的标签上
   // （否则"点结果表 → 面板刚挂载又回到旧标签"）。
-  const requested = takePendingTableTab()
+  const requested = lockedTab ?? takePendingTableTab()
   // 默认落在结果表：底栏打开时先看结果，而不是旧的构件表。
-  let activeTab = TABLE_TAB_SPECS.some((tab) => tab.id === requested)
-    ? requested
-    : RESULT_TABLE_TAB
+  let activeTab = lockedTab ?? normalizeTableTab(requested)
   let currentList = null
   let currentCleanup = null
   const scrollTops = new Map()
@@ -1171,8 +1238,14 @@ function createTablesUi(repaint) {
 
   const ui = {
     primitives,
+    /** 面板自己的重画入口：dock 激活/尺寸变化后按真实视口重算虚拟窗口。 */
+    repaint,
     get activeTab() {
-      return activeTab
+      return lockedTab ?? activeTab
+    },
+    /** 固定标签（dock 模式）或 null（旧 bottom 面板）。 */
+    get fixedTab() {
+      return lockedTab
     },
     /**
      * 切标签；返回是否接受了这次切换。
@@ -1182,6 +1255,8 @@ function createTablesUi(repaint) {
      */
     setActiveTab(next) {
       if (!TABLE_TAB_SPECS.some((tab) => tab.id === next)) return false
+      // dock 标签已经绑定一张表：切换到别的表不是本实例的职责。
+      if (lockedTab !== null) return next === lockedTab
       if (next === activeTab) return true
       activeTab = next
       repaint()
@@ -1257,13 +1332,223 @@ function createTablesUi(repaint) {
     },
   }
 
-  // 登记到模块级注册表：`struct.result.table` 命令经窗口事件调 `showTablesTab`，
-  // 它没有面板实例可传，只能从这里找到当前挂载的界面状态。
-  mountedTablesUis.add(ui)
+  // 只有旧 bottom 面板登记到模块级注册表：`showTablesTab` 的旧路径靠它
+  // 调 `setActiveTab`。dock 标签固定对应一张表，激活走 `shell.openDockTab`，
+  // 混进来会让"旧路径兜底"误以为切换成功（面板还藏在另一个 dock 标签里）。
+  if (lockedTab === null) mountedTablesUis.add(ui)
   return ui
 }
 
-/** 造一个绑定指定 store 的底栏表格面板（测试用）。 */
+/**
+ * 表格内容的挂载参数：dock 标签与旧 bottom 面板共用同一条确定高度的 flex 链。
+ *
+ * dock 的高度是**共享**的（切标签不跳），所以内容区必须自己滚动：
+ * `.bio-table-content` 有 `overflow:auto`，但前提是 pad/body 高度确定；
+ * 否则虚拟列表的占位高度会把整块撑到 count×rowHeight，虚拟化失效。
+ */
+const TABLES_PAD_STYLE =
+  'height:100%;min-height:0;display:flex;flex-direction:column;box-sizing:border-box'
+const TABLES_BODY_STYLE = 'display:flex;flex-direction:column;flex:1 1 auto;min-height:0'
+
+/**
+ * 校验问题计数缓存。
+ *
+ * dock 每次重画标签都会调 `badge()`（运行态、徽标更新、切标签都会触发）；
+ * 坏文档的 issues 可能有上万条，不能每次重画都 O(n) 数一遍。数组引用不变时
+ * 直接复用计数；数据源刷新会换新数组，缓存自然失效。
+ */
+const issueCountCache = new WeakMap()
+
+function countIssues(issues) {
+  if (!Array.isArray(issues)) return { errors: 0, warnings: 0 }
+  const cached = issueCountCache.get(issues)
+  if (cached !== undefined) return cached
+  let errors = 0
+  for (const issue of issues) {
+    if (issue?.severity === 'error') errors += 1
+  }
+  const counts = { errors, warnings: issues.length - errors }
+  issueCountCache.set(issues, counts)
+  return counts
+}
+
+/** 单张表的 dock 标签徽标：校验问题按 error/warn，消息按未读数。 */
+function tablesDockBadge(spec, store, unread) {
+  const state = store?.state
+  if (spec.id === 'issues') {
+    const issues = state?.documentIssues
+    if (!Array.isArray(issues) || issues.length === 0) return { kind: 'idle' }
+    const { errors, warnings } = countIssues(issues)
+    // error 用 error 徽标；只有 warning 时用 unread 的绿色计数（不污染状态栏
+    // 的「等待确认」汇总——dock 只把 waiting 计入状态栏）。
+    return errors > 0
+      ? {
+          kind: 'error',
+          text: String(errors),
+          title: t('workbench.tables.issues-summary', { errors, warnings }),
+        }
+      : {
+          kind: 'unread',
+          text: String(warnings),
+          title: t('workbench.tables.issues-summary', { errors, warnings }),
+        }
+  }
+  if (spec.id === 'messages' && unread > 0) {
+    return {
+      kind: 'unread',
+      text: unread > 9 ? '9+' : String(unread),
+      title: `${t('workbench.messages')} · ${unread}`,
+    }
+  }
+  return { kind: 'idle' }
+}
+
+/**
+ * 造三个 dock 标签：结果表 / 校验问题 / 消息（P272）。
+ *
+ * 每个标签**固定**渲染一张表：`createTablesUi(paint, spec.id)` 让内部
+ * `activeTab` 只读，`renderTables` 据此跳过面板内部的小标签条——否则
+ * 同一条 dock strip 上已经有这三个入口，面板里再画一遍就是重复入口。
+ *
+ * 数据仍走同一个 `store` / `view`：虚拟列表、行点击联动、滚动位置记忆都
+ * 与旧 bottom 面板一致。三个标签始终挂载（dock 的契约），切换只切可见性；
+ * 未读数因此由本模块自己记，而不是靠"挂载时清空"。
+ */
+export function createTablesDockTabs(store = defaultStore) {
+  return TABLE_TAB_SPECS.map((spec) => {
+    /** 本标签的界面状态；mount 时由 `createUi` 填入，激活时用它按新高度重画。 */
+    let tablesUi = null
+    const panel = createPanel({
+      id: `${TABLES_PANEL_ID}.${spec.id}`,
+      title: () => t(spec.key),
+      slot: 'bottom',
+      group: 'tables',
+      order: spec.order,
+      icon: spec.icon,
+      padClass: 'bio-panel-plain',
+      padStyle: TABLES_PAD_STYLE,
+      bodyStyle: TABLES_BODY_STYLE,
+      store,
+      render: renderTables,
+      createUi: (paint) => {
+        tablesUi = createTablesUi(paint, spec.id)
+        return tablesUi
+      },
+    })
+
+    /** 消息未读数：只在标签不活动时累计；切回来（看过）即清零。 */
+    let unread = 0
+    let lastEvent = null
+    let active = false
+    let offActive = () => {}
+    let offStore = () => {}
+
+    return {
+      id: spec.dockId,
+      // dock 用 key 持久化活动标签/尺寸；与 id 同值，切换插件名也不会串。
+      key: spec.dockId,
+      get title() {
+        return t(spec.key)
+      },
+      icon: spec.icon,
+      order: spec.order,
+      mount(container, context) {
+        active = context?.isActive?.() === true
+        // 挂载时已有的旧事件不算未读：用户第一次打开页面不该看到红点。
+        const events = Array.isArray(store?.state?.events) ? store.state.events : []
+        lastEvent = events.length > 0 ? events[events.length - 1] : null
+        offActive =
+          context?.subscribeActive?.((next) => {
+            active = next === true
+            if (!active) return
+            if (unread > 0) {
+              unread = 0
+              context.updateBadge?.()
+            }
+            // 三张表挂载时 dock 可能还是隐藏的（clientHeight=0，虚拟列表走
+            // 320px 兜底）。切到本标签时按真实高度重算窗口，F2 最大化后
+            // 底部不会留一段没渲染的空白。
+            tablesUi?.repaint?.()
+          }) ?? (() => {})
+        offStore = store.subscribe(() => {
+          if (spec.id === 'messages') {
+            const list = Array.isArray(store.state?.events) ? store.state.events : []
+            const latest = list.length > 0 ? list[list.length - 1] : null
+            if (latest !== null && latest !== lastEvent) {
+              lastEvent = latest
+              if (!active) {
+                unread += 1
+                context?.updateBadge?.()
+              }
+            }
+          } else {
+            // 校验问题/结果数据变化后重算徽标（dock 不轮询插件状态）。
+            context?.updateBadge?.()
+          }
+        })
+        let disposePanel
+        try {
+          disposePanel = panel.mount(container, context)
+        } catch (error) {
+          // 面板挂载失败时 dock 不会替我们收回订阅；先解绑再抛给外壳。
+          offStore()
+          offActive()
+          throw error
+        }
+        return () => {
+          offStore()
+          offActive()
+          disposePanel()
+        }
+      },
+      badge() {
+        return tablesDockBadge(spec, store, unread)
+      },
+    }
+  })
+}
+
+/**
+ * 给有 `registerDockTab` 的宿主注册三个标签；返回注销函数。
+ *
+ * 返回 `null` 表示宿主没有 dock 能力，调用方应退回 `createTablesPanel` 的
+ * bottom 面板注册（旧宿主兼容，内部标签条保留）。
+ */
+export function registerTablesDockTabs(api, store = defaultStore) {
+  const register = api?.registerDockTab
+  if (typeof register !== 'function') return null
+  const tabs = createTablesDockTabs(store)
+  const disposers = []
+  try {
+    for (const tab of tabs) disposers.push(register(tab))
+  } catch (error) {
+    // 半注册的标签要撤掉，否则 dock 上会留下 1–2 个半套入口。
+    for (const dispose of disposers) {
+      try {
+        dispose()
+      } catch {
+        // 注销失败不掩盖原始注册错误。
+      }
+    }
+    throw error
+  }
+  registeredDockTabGroups += 1
+  let disposed = false
+  return () => {
+    if (disposed) return
+    disposed = true
+    for (const dispose of disposers) {
+      try {
+        dispose()
+      } catch (error) {
+        console.error('[bio-workbench-client] 注销底栏 dock 标签失败', error)
+      }
+    }
+    registeredDockTabGroups = Math.max(0, registeredDockTabGroups - 1)
+  }
+}
+
+/** 造一个绑定指定 store 的底栏表格面板（旧宿主 / 测试用）。 */
 export function createTablesPanel(store) {
   return createPanel({
     id: TABLES_PANEL_ID,
@@ -1276,11 +1561,12 @@ export function createTablesPanel(store) {
     // 底栏高度固定（148px）。要让它内部的 .bio-table-content 真正滚动，
     // 必须把 pad/body 接成一条确定高度的 flex 链；否则内容区高度是 auto，
     // 虚拟列表的占位高度会把整块撑到 count×rowHeight。
-    padStyle: 'height:100%;min-height:0;display:flex;flex-direction:column;box-sizing:border-box',
-    bodyStyle: 'display:flex;flex-direction:column;flex:1 1 auto;min-height:0',
+    padStyle: TABLES_PAD_STYLE,
+    bodyStyle: TABLES_BODY_STYLE,
     store,
     render: renderTables,
-    createUi: createTablesUi,
+    // 旧面板不固定标签：标签条与 `setActiveTab` 都保留。
+    createUi: (paint) => createTablesUi(paint),
   })
 }
 
