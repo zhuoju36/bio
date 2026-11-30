@@ -2,6 +2,7 @@ export { GeoStore, GeoStoreError, UPDATE_LABELS } from './store.ts'
 export type {
   BlockExplodeResult,
   CreateAnnotationInput,
+  CreateNurbsSurfaceInput,
   CreateLayerInput,
   DeleteLayerOptions,
   GeoHistoryState,
@@ -16,4 +17,5 @@ export type {
   UpdateLayerPatch,
   SurfaceCurveInput,
   UpdateMeshPatch,
+  UpdateNurbsSurfacePatch,
 } from './store.ts'

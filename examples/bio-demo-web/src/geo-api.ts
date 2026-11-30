@@ -441,6 +441,20 @@ const CREATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
     'periodic',
     'style',
   ],
+  'nurbs-surface': [
+    'kind',
+    'degreeU',
+    'degreeV',
+    'poles',
+    'weights',
+    'knotsU',
+    'multiplicitiesU',
+    'knotsV',
+    'multiplicitiesV',
+    'closedU',
+    'closedV',
+    'style',
+  ],
   'planar-surface': ['kind', 'boundaries', 'origin', 'u', 'v', 'style'],
   'extrude-surface': ['kind', 'profile', 'vector', 'options', 'style'],
   'revolve-surface': ['kind', 'profile', 'axisOrigin', 'axisDirection', 'angle', 'options', 'style'],
@@ -507,6 +521,19 @@ const PATCH_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
     'periodic',
     'style',
   ],
+  'nurbs-surface': [
+    'degreeU',
+    'degreeV',
+    'poles',
+    'weights',
+    'knotsU',
+    'multiplicitiesU',
+    'knotsV',
+    'multiplicitiesV',
+    'closedU',
+    'closedV',
+    'style',
+  ],
   'planar-surface': ['boundaries', 'origin', 'u', 'v', 'options', 'style'],
   'extrude-surface': ['profile', 'vector', 'options', 'style'],
   'revolve-surface': ['profile', 'axisOrigin', 'axisDirection', 'angle', 'options', 'style'],
@@ -562,6 +589,7 @@ const GEO_OBJECT_KINDS = [
   'trimmed-curve',
   'offset-curve',
   'nurbs-curve',
+  'nurbs-surface',
   'planar-surface',
   'extrude-surface',
   'revolve-surface',
@@ -650,6 +678,20 @@ type CreateSpec =
       readonly knots: readonly number[]
       readonly multiplicities: readonly number[]
       readonly periodic: boolean
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'nurbs-surface'
+      readonly degreeU: number
+      readonly degreeV: number
+      readonly poles: readonly (readonly Vec3[])[]
+      readonly weights?: readonly (readonly number[])[]
+      readonly knotsU: readonly number[]
+      readonly multiplicitiesU: readonly number[]
+      readonly knotsV: readonly number[]
+      readonly multiplicitiesV: readonly number[]
+      readonly closedU: boolean
+      readonly closedV: boolean
       readonly style?: GeoStyle
     }
   | {
@@ -812,10 +854,21 @@ interface UpdatePatch {
   /** NURBS 曲线：次数/极点/权/节点/重数/周期标志（字段缺省 = 保留原值）。 */
   degree?: number
   controlPoints?: readonly GeoPointInput[]
-  weights?: readonly number[]
+  /** 有理权值：曲线 1D 数组、曲面（P293）2D 网格。 */
+  weights?: readonly number[] | readonly (readonly number[])[]
   knots?: readonly number[]
   multiplicities?: readonly number[]
   periodic?: boolean
+  /** 文档级 NURBS 曲面（P293）。 */
+  degreeU?: number
+  degreeV?: number
+  poles?: readonly (readonly Vec3[])[]
+  knotsU?: readonly number[]
+  multiplicitiesU?: readonly number[]
+  knotsV?: readonly number[]
+  multiplicitiesV?: readonly number[]
+  closedU?: boolean
+  closedV?: boolean
   origin?: GeoObjectId
   u?: GeoObjectId
   v?: GeoObjectId
@@ -964,6 +1017,84 @@ function parseNumberArray(value: unknown, field: string): ParseResult<readonly n
     numbers.push(item)
   }
   return okay(numbers)
+}
+
+/**
+ * Vec3 网格（NURBS 曲面的 poles）：行是数组、列是 [x,y,z]。
+ *
+ * 与 `parseNumberArray` 同口径：只判形状（非空矩形 + 每项三个有限数），
+ * 行/列数下限、次数与极点数的关系交给 `bio-geo` 校验器 → 422。
+ */
+function parseVec3Grid(
+  value: unknown,
+  field: string,
+): ParseResult<readonly (readonly Vec3[])[]> {
+  if (value === undefined) return fail(`缺少 ${field}（[x,y,z] 网格）`, field)
+  if (!Array.isArray(value)) return fail(`${field} 必须是 [x,y,z] 的二维数组`, field)
+  const rows = value as readonly unknown[]
+  if (rows.length === 0) return fail(`${field} 不能是空数组`, field)
+  const grid: Vec3[][] = []
+  let columns = -1
+  for (let u = 0; u < rows.length; u += 1) {
+    const row = rows[u]
+    if (!Array.isArray(row)) return fail(`${field}[${u}] 必须是 [x,y,z] 数组`, `${field}[${u}]`)
+    const cells = row as readonly unknown[]
+    if (columns === -1) columns = cells.length
+    else if (cells.length !== columns) {
+      return fail(
+        `${field} 必须是矩形网格：第 0 行 ${columns} 项，第 ${u} 行 ${cells.length} 项`,
+        `${field}[${u}]`,
+      )
+    }
+    const parsedRow: Vec3[] = []
+    for (let v = 0; v < cells.length; v += 1) {
+      const cell = cells[v]
+      if (!isVec3(cell)) {
+        return fail(
+          `${field}[${u}][${v}] 必须是三个有限数字组成的坐标 [x, y, z]`,
+          `${field}[${u}][${v}]`,
+        )
+      }
+      parsedRow.push(cell)
+    }
+    grid.push(parsedRow)
+  }
+  return okay(grid)
+}
+
+/** 数字网格（NURBS 曲面的 weights）：矩形、每项有限数（正数由校验器判 422）。 */
+function parseNumberGrid(
+  value: unknown,
+  field: string,
+): ParseResult<readonly (readonly number[])[]> {
+  if (value === undefined) return fail(`缺少 ${field}（数字网格）`, field)
+  if (!Array.isArray(value)) return fail(`${field} 必须是数字二维数组`, field)
+  const rows = value as readonly unknown[]
+  if (rows.length === 0) return fail(`${field} 不能是空数组`, field)
+  const grid: number[][] = []
+  let columns = -1
+  for (let u = 0; u < rows.length; u += 1) {
+    const row = rows[u]
+    if (!Array.isArray(row)) return fail(`${field}[${u}] 必须是数字数组`, `${field}[${u}]`)
+    const cells = row as readonly unknown[]
+    if (columns === -1) columns = cells.length
+    else if (cells.length !== columns) {
+      return fail(
+        `${field} 必须是矩形网格：第 0 行 ${columns} 项，第 ${u} 行 ${cells.length} 项`,
+        `${field}[${u}]`,
+      )
+    }
+    const parsedRow: number[] = []
+    for (let v = 0; v < cells.length; v += 1) {
+      const cell = cells[v]
+      if (typeof cell !== 'number' || !Number.isFinite(cell)) {
+        return fail(`${field}[${u}][${v}] 必须是有限数字`, `${field}[${u}][${v}]`)
+      }
+      parsedRow.push(cell)
+    }
+    grid.push(parsedRow)
+  }
+  return okay(grid)
 }
 
 function parseIdArray(value: unknown, field: string): ParseResult<readonly GeoObjectId[]> {
@@ -1644,6 +1775,52 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
       }
       return okay(weights === undefined ? { ...base, style } : { ...base, weights, style })
     }
+    case 'nurbs-surface': {
+      const degreeU = parseNumber(body['degreeU'], 'degreeU')
+      if (!degreeU.ok) return degreeU
+      const degreeV = parseNumber(body['degreeV'], 'degreeV')
+      if (!degreeV.ok) return degreeV
+      const poles = parseVec3Grid(body['poles'], 'poles')
+      if (!poles.ok) return poles
+      const knotsU = parseNumberArray(body['knotsU'], 'knotsU')
+      if (!knotsU.ok) return knotsU
+      const multiplicitiesU = parseNumberArray(body['multiplicitiesU'], 'multiplicitiesU')
+      if (!multiplicitiesU.ok) return multiplicitiesU
+      const knotsV = parseNumberArray(body['knotsV'], 'knotsV')
+      if (!knotsV.ok) return knotsV
+      const multiplicitiesV = parseNumberArray(body['multiplicitiesV'], 'multiplicitiesV')
+      if (!multiplicitiesV.ok) return multiplicitiesV
+      const closedUValue = body['closedU']
+      if (typeof closedUValue !== 'boolean') {
+        return fail('closedU 必须是布尔值（不闭合写 false）', 'closedU')
+      }
+      const closedVValue = body['closedV']
+      if (typeof closedVValue !== 'boolean') {
+        return fail('closedV 必须是布尔值（不闭合写 false）', 'closedV')
+      }
+      let weights: readonly (readonly number[])[] | undefined
+      if (body['weights'] !== undefined) {
+        const parsed = parseNumberGrid(body['weights'], 'weights')
+        if (!parsed.ok) return parsed
+        weights = parsed.value
+      }
+      const base = {
+        kind,
+        degreeU: degreeU.value,
+        degreeV: degreeV.value,
+        poles: poles.value,
+        knotsU: knotsU.value,
+        multiplicitiesU: multiplicitiesU.value,
+        knotsV: knotsV.value,
+        multiplicitiesV: multiplicitiesV.value,
+        closedU: closedUValue,
+        closedV: closedVValue,
+      } as const
+      if (style === undefined) {
+        return okay(weights === undefined ? base : { ...base, weights })
+      }
+      return okay(weights === undefined ? { ...base, style } : { ...base, weights, style })
+    }
     case 'planar-surface': {
       // v4：boundaries 是闭合曲线 id（或数组）；旧 origin/u/v 三点定义继续接受。
       const boundariesValue = body['boundaries']
@@ -2161,6 +2338,43 @@ function parseUpdatePatchFields(
           return fail('patch.periodic 必须是布尔值', 'patch.periodic')
         }
         patch.periodic = value['periodic']
+      }
+      break
+    }
+    case 'nurbs-surface': {
+      for (const field of ['degreeU', 'degreeV'] as const) {
+        if (value[field] === undefined) continue
+        const number = parseNumber(value[field], `patch.${field}`)
+        if (!number.ok) return number
+        patch[field] = number.value
+      }
+      if (value['poles'] !== undefined) {
+        const poles = parseVec3Grid(value['poles'], 'patch.poles')
+        if (!poles.ok) return poles
+        patch.poles = poles.value
+      }
+      if (value['weights'] !== undefined) {
+        const weights = parseNumberGrid(value['weights'], 'patch.weights')
+        if (!weights.ok) return weights
+        patch.weights = weights.value
+      }
+      for (const field of [
+        'knotsU',
+        'multiplicitiesU',
+        'knotsV',
+        'multiplicitiesV',
+      ] as const) {
+        if (value[field] === undefined) continue
+        const numbers = parseNumberArray(value[field], `patch.${field}`)
+        if (!numbers.ok) return numbers
+        patch[field] = numbers.value
+      }
+      for (const field of ['closedU', 'closedV'] as const) {
+        if (value[field] === undefined) continue
+        if (typeof value[field] !== 'boolean') {
+          return fail(`patch.${field} 必须是布尔值`, `patch.${field}`)
+        }
+        patch[field] = value[field]
       }
       break
     }
@@ -2890,6 +3104,20 @@ export function createGeoService(options: GeoApiOptions): GeoService {
         return store.createTrimmedCurve(spec.source, spec.start, spec.end, spec.style)
       case 'offset-curve':
         return store.createOffsetCurve(spec.source, spec.distance, spec.style)
+      case 'nurbs-surface':
+        return store.createNurbsSurface({
+          degreeU: spec.degreeU,
+          degreeV: spec.degreeV,
+          poles: spec.poles,
+          ...(spec.weights === undefined ? {} : { weights: spec.weights }),
+          knotsU: spec.knotsU,
+          multiplicitiesU: spec.multiplicitiesU,
+          knotsV: spec.knotsV,
+          multiplicitiesV: spec.multiplicitiesV,
+          closedU: spec.closedU,
+          closedV: spec.closedV,
+          ...(spec.style === undefined ? {} : { style: spec.style }),
+        })
       case 'nurbs-curve':
         return store.createNurbsCurve({
           degree: spec.degree,
@@ -3066,6 +3294,22 @@ export function createGeoService(options: GeoApiOptions): GeoService {
         if (patch.knots !== undefined) target.knots = patch.knots
         if (patch.multiplicities !== undefined) target.multiplicities = patch.multiplicities
         if (patch.periodic !== undefined) target.periodic = patch.periodic
+        break
+      case 'nurbs-surface':
+        if (patch.degreeU !== undefined) target.degreeU = patch.degreeU
+        if (patch.degreeV !== undefined) target.degreeV = patch.degreeV
+        if (patch.poles !== undefined) target.poles = patch.poles
+        if (patch.weights !== undefined) target.weights = patch.weights
+        if (patch.knotsU !== undefined) target.knotsU = patch.knotsU
+        if (patch.multiplicitiesU !== undefined) {
+          target.multiplicitiesU = patch.multiplicitiesU
+        }
+        if (patch.knotsV !== undefined) target.knotsV = patch.knotsV
+        if (patch.multiplicitiesV !== undefined) {
+          target.multiplicitiesV = patch.multiplicitiesV
+        }
+        if (patch.closedU !== undefined) target.closedU = patch.closedU
+        if (patch.closedV !== undefined) target.closedV = patch.closedV
         break
       case 'planar-surface':
         if (patch.boundaries !== undefined) target.boundaries = patch.boundaries

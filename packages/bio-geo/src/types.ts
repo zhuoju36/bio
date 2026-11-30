@@ -52,6 +52,7 @@ export type GeoObjectKind =
   | 'trimmed-curve'
   | 'offset-curve'
   | 'nurbs-curve'
+  | 'nurbs-surface'
   | 'planar-surface'
   | 'extrude-surface'
   | 'revolve-surface'
@@ -278,6 +279,58 @@ export interface GeoNurbsCurveDef {
   multiplicities: readonly number[]
   /** 周期曲线标志；必须原样传给内核，不能按数据“猜”。 */
   periodic: boolean
+  style?: GeoStyle
+}
+
+/**
+ * 文档级 NURBS 曲面（P293）：把内核 B 样条曲面的**控制网**落成可保存/撤销的
+ * 文档对象。
+ *
+ * 与 S5 原生临时控制网会话的区别：那个会话只在 sidecar 里存在，不写文档、
+ * 不占 undo；本对象是**文档真值**——极点/权/节点随文档保存、重开、撤销，显示与
+ * 编辑由 native sidecar 按控制网重建（wasm 后端没有控制网能力，能力表为
+ * `surfaceControlNet: false`）。
+ *
+ * 为什么新增 kind 而不是给现有参数曲面加可选 `controlNet`：planar/extrude/
+ * revolve/loft/sweep/patch 的几何真值是**曲线引用 + 生成参数**，加一份控制网会
+ * 出现"两套真值谁优先"的问题，并且删除保护/重建链/校验都要按 kind 分叉。新 kind
+ * 与 `nurbs-curve` 同构：自包含、可精确重建、不破坏参数曲面。
+ *
+ * 节点口径与曲线一致（`Geom_BSplineSurface_1`）：非周期
+ * `sum(multiplicitiesU) = 极点行数 + degreeU + 1`，V 方向同理。**本阶段只接受
+ * clamped 均匀节点**（与 native `createBsplineSurface` 生成的节点一致），因为
+ * 内核/原生两侧都还没有任意节点向量的构造入口；节点插入/删除与一般曲面转 NURBS
+ * 明确未做（见 docs/p293-nurbs-surface.md）。
+ */
+export interface GeoNurbsSurfaceDef {
+  kind: 'nurbs-surface'
+  id: GeoObjectId
+  layerId: GeoLayerId
+  /** U 方向次数；1..25（OCCT `MaxDegree()`），且小于极点行数。 */
+  degreeU: number
+  /** V 方向次数；1..25，且小于极点列数。 */
+  degreeV: number
+  /** 极点网格 `poles[u][v]`（U 行 × V 列）；行/列数 2..64（native 上限）。 */
+  poles: readonly (readonly Vec3[])[]
+  /** 有理权值 `weights[u][v]`；缺省 = 非有理。形状必须与 `poles` 一致。 */
+  weights?: readonly (readonly number[])[]
+  /** U 方向节点值（严格升序，长度 ≥2）；本阶段必须是 clamped 均匀节点。 */
+  knotsU: readonly number[]
+  /** U 方向节点重数（与 `knotsU` 等长、正整数）。 */
+  multiplicitiesU: readonly number[]
+  /** V 方向节点值。 */
+  knotsV: readonly number[]
+  /** V 方向节点重数。 */
+  multiplicitiesV: readonly number[]
+  /**
+   * U 方向几何闭合（首尾极点行重合、曲面在 U 接缝处闭合）。
+   *
+   * 必须显式写布尔值，不能按"首尾行看着一样"猜：闭合影响内核 `IsUClosed` 与
+   * 后续导出/求交语义。`true` 时校验器要求第 0 行与最后一行在容差内逐点重合。
+   */
+  closedU: boolean
+  /** V 方向几何闭合；规则同 `closedU`（第 0 列与最后一列逐点重合）。 */
+  closedV: boolean
   style?: GeoStyle
 }
 
@@ -904,6 +957,7 @@ export function isKernelCurveKind(kind: GeoObjectKind): kind is GeoKernelCurveKi
  * （来源历史）。引用图必须无环，校验器负责报环。
  */
 export type GeoSurfaceObjectDef =
+  | GeoNurbsSurfaceDef
   | GeoPlanarSurfaceDef
   | GeoExtrudeSurfaceDef
   | GeoRevolveSurfaceDef
@@ -920,6 +974,7 @@ export type GeoSurfaceKind = GeoSurfaceObjectDef['kind']
 
 /** 全部曲面 kind；`isSurfaceKind` 与统计/查询共用，避免三处清单漂移。 */
 const GEO_SURFACE_KINDS: readonly GeoSurfaceKind[] = [
+  'nurbs-surface',
   'planar-surface',
   'extrude-surface',
   'revolve-surface',
