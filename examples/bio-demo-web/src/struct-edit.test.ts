@@ -2026,6 +2026,69 @@ test('面构件 update：把三角面改成 none / 换成框架截面 / 非共�
   assert.equal(relaxed.ok, true)
 })
 
+test('面构件 create / update：建模平面度 5e-10 边界（4e-10 过、6e-10 / 1.1e-9 拒）', () => {
+  // 1 m 方板只把第 4 个角点抬起 h：|e1·e3| = h/2。
+  const quadAt = (height: number): readonly [Point3, Point3, Point3, Point3] => [
+    [0, 0, 0],
+    [1, 0, 0],
+    [1, 1, 0],
+    [0, 1, height],
+  ]
+  for (const behavior of ['shell', 'plate', 'membrane'] as const) {
+    const { service, store } = createHarness(surfaceDocument())
+    // 4e-10：建模接受（≤5e-10），派生 / 内核也接受。
+    const accepted = membersRequest(service, {
+      action: 'create',
+      member: { kind: 'surface', corners: quadAt(8e-10), sectionId: 11, materialId: 1, surface: { behavior } },
+    })
+    assert.equal(
+      accepted.ok,
+      true,
+      `${behavior} 的 4e-10 必须通过建模：${accepted.ok ? '' : JSON.stringify(accepted.issues)}`,
+    )
+    if (!accepted.ok) continue
+    assert.deepEqual(
+      accepted.issues.map((candidate) => candidate.code),
+      [],
+      '4e-10 不应带任何平面度 warning（在建模容差内）',
+    )
+    // 恰好 5e-10（h = 1e-9）：判据是 `>`，等于阈值通过。
+    const boundary = membersRequest(service, {
+      action: 'create',
+      member: { kind: 'surface', corners: quadAt(1e-9), sectionId: 11, materialId: 1, surface: { behavior } },
+    })
+    assert.equal(boundary.ok, true, `${behavior} 的 5e-10 恰好等于建模容差，应通过`)
+
+    // 6e-10：超过建模容差，创建 fail-closed（即使派生 / 内核仍能算）。
+    const overModeling = membersRequest(service, {
+      action: 'create',
+      member: { kind: 'surface', corners: quadAt(1.2e-9), sectionId: 11, materialId: 1, surface: { behavior } },
+    })
+    expectFailure(overModeling, 'member-corners-non-planar')
+    if (!overModeling.ok) {
+      assert.match(overModeling.issues[0]?.message ?? '', /5e-10/)
+      assert.match(overModeling.issues[0]?.message ?? '', /\|e1·e3\|/)
+    }
+
+    // 1.1e-9：超过派生 / 内核容差，同样在入口拒绝。
+    const overSolver = membersRequest(service, {
+      action: 'create',
+      member: { kind: 'surface', corners: quadAt(2.2e-9), sectionId: 11, materialId: 1, surface: { behavior } },
+    })
+    expectFailure(overSolver, 'member-corners-non-planar')
+
+    // update 改角点走同一标准；失败零写入。
+    const before = store.snapshot()
+    const updated = membersRequest(service, {
+      action: 'update',
+      id: accepted.id ?? 0,
+      member: { corners: quadAt(1.2e-9) },
+    })
+    expectFailure(updated, 'member-corners-non-planar')
+    assert.deepEqual(store.snapshot(), before, 'update 平面度失败不得写文档')
+  }
+})
+
 test('面构件 remove：与框架同一套删除入口；带引用时拒绝 / 级联', () => {
   const { service, store } = createHarness(surfaceDocument())
   const created = membersRequest(service, {

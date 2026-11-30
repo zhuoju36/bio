@@ -51,10 +51,12 @@
 | `section-kind-surface-used-by-frame` | 面截面给了框架构件 | 换框架截面；面构件用面截面 |
 | `member-degenerate` | 零长度构件（两端重合） | 给不同坐标；检查平移/节点移动是否造成端点重合 |
 | `member-corners-missing` | 面构件缺 3 / 4 个角点 | 用 `struct.add_surface_member` / `update_surface_member` 给 `points` |
-| `member-corners-duplicate` | 两个角点落在同一结点容差内 | 换位置；不要重复点同一个点 |
-| `member-corners-degenerate` | 角点共线 / 面积 0 | 重选不共线的 3 / 4 个角点 |
-| `member-corners-non-planar` | 四角面不共面 | 放到同一工作平面；曲面壳不在支持范围 |
-| `member-corners-self-intersecting` | 四角面自交（蝴蝶结） | 按周边顺序重排角点 |
+| `member-corners-duplicate` | 两个角点落在同一结点容差（1e-6 m）内 | 换位置；不要重复点同一个点 |
+| `member-corners-degenerate` | 角点共线 / 面积 0（相对阈值 1e-12×最长边²） | 重选不共线的 3 / 4 个角点 |
+| `member-corners-non-planar` | 四角面平面度超限：**建模** `\|e1·e3\| > 5e-10`（创建 / 改角点直接拒绝）；文档校验里 `shell` 超 1e-9 只 warning、`plate` / `membrane` 超 1e-9 是 error | 放到同一工作平面；曲面壳不在支持范围。既有翘曲壳仍可打开 / 求解，纯板膜会被派生 / 内核拒绝 |
+| `member-corners-self-intersecting` | 四角面自交（蝴蝶结）；Q4 面积 / 法向互相抵消 | 按周边顺序重排角点 |
+| `member-corners-extreme-angle`（warning） | 相邻边夹角 < 1° 或 > 179°（尖角 / 近共线） | 拉开角点或改用三角面；不阻断建模 / 求解，但结果可信度低 |
+| `member-corners-extreme-edge-ratio`（warning） | 最长边 / 最短边 > 1e4 | 把长条面拆成多块；不阻断，但刚度矩阵条件数差 |
 | `member-section-thickness-missing` | 面截面没有正厚度 | 给面截面补 `params.thickness`，或改用 `behavior:none` |
 | `member-corners-triangle-behavior-unsupported` | 三角面选了只导荷 | 三角面只用 shell / plate / membrane，或补成四角面 |
 | `member-field-unsupported` | 补丁里有不支持的字段 | 按报错列出的可用字段改 |
