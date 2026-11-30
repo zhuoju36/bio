@@ -21,6 +21,7 @@ import {
   buildFlipPatch,
   buildJoinPayload,
   buildOffsetSurfacePayload,
+  buildPolySurfacePayload,
   buildSewPayload,
   buildShellSurfacePayload,
   buildTrimCurvePayload,
@@ -37,6 +38,7 @@ import {
   surfaceHistoryBaseReason,
   surfaceHistoryReason,
   surfaceHistorySelection,
+  surfacePolySurfaceReason,
   trimPlaneOf,
 } from '../geo-surface-commands.js'
 
@@ -191,6 +193,7 @@ test('命令表：S3+S4 固定 id + 建模页「曲面编辑」组', () => {
       'cad3d.surface.flip',
       'cad3d.surface.rebuild',
       'cad3d.surface.seam',
+      'cad3d.surface.polysurface',
       'cad3d.surface.blend',
       'cad3d.surface.fillet-srf',
       'cad3d.surface.match-srf',
@@ -627,4 +630,69 @@ test('S4 能力阻塞命令：始终禁用且原因是 native-only 能力表结�
   }
   assert.match(surfaceNativeBlockedReason('surfaceBlend', '混接曲面'), /surfaceBlend/)
   assert.match(surfaceNativeBlockedReason('surfaceBlend', '混接曲面'), /不伪造/)
+})
+
+
+test('P259 多重曲面：≥1 个曲面可用、payload 带 BRep/拓扑/网格；缺快照拒绝', () => {
+  const state = {
+    loaded: true,
+    busy: false,
+    document: {
+      format: 'bio-arch',
+      version: 4,
+      units: 'm',
+      tolerance: 1e-6,
+      layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
+      currentLayerId: 'ly-1',
+      counters: { point: 0, curve: 1, surface: 2, mesh: 0, annotation: 0, block: 0, layer: 1 },
+      objects: [
+        {
+          kind: 'planar-surface',
+          id: 'sf-1',
+          layerId: 'ly-1',
+          boundaries: ['cv-1'],
+        },
+        {
+          kind: 'polysurface',
+          id: 'sf-2',
+          layerId: 'ly-1',
+          sources: [],
+        },
+      ],
+    },
+    selectedIds: ['sf-1'],
+    selectedId: 'sf-1',
+  }
+  const kernel = { busy: false, kernel: { ready: true } }
+  assert.equal(surfacePolySurfaceReason(state, kernel), null)
+  assert.match(
+    surfacePolySurfaceReason({ ...state, selectedIds: ['sf-2'], selectedId: 'sf-2' }, kernel),
+    /已经是多重曲面/,
+  )
+  assert.match(surfacePolySurfaceReason({ ...state, selectedIds: [], selectedId: null }, kernel), /至少 1 个曲面/)
+
+  const snapshot = {
+    brepBase64: 'ZmFrZQ==',
+    topology: {
+      solid: false,
+      faces: [{ area: 8 }],
+      edges: [{ points: [[0, 0, 0], [4, 0, 0]], faceIndices: [0] }],
+    },
+    mesh: { positionsBase64: 'AAAA', indicesBase64: 'AAAA', triangleCount: 0, vertexCount: 0 },
+    area: 8,
+    bounds: { min: [0, 0, 0], max: [4, 2, 0] },
+    valid: true,
+  }
+  const built = buildPolySurfacePayload(['sf-1'], snapshot)
+  assert.equal(built.ok, true)
+  assert.equal(built.payload.kind, 'polysurface')
+  assert.deepEqual(built.payload.sources, ['sf-1'])
+  assert.equal(built.payload.brepBase64, 'ZmFrZQ==')
+  assert.equal(built.payload.area, 8)
+  assert.equal(built.payload.valid, true)
+  // 空来源 / 缺 brepBase64 / 缺 mesh 都必须在发请求前拒绝。
+  assert.equal(buildPolySurfacePayload([], snapshot).ok, false)
+  assert.equal(buildPolySurfacePayload(['sf-1'], { ...snapshot, brepBase64: '' }).ok, false)
+  assert.equal(buildPolySurfacePayload(['sf-1'], { ...snapshot, mesh: null }).ok, false)
+  assert.equal(buildPolySurfacePayload(['sf-1', 'sf-1'], snapshot).ok, false)
 })

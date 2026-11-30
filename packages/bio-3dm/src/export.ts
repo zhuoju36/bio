@@ -19,7 +19,12 @@
  * trimmed/offset/surface 等 M6 未覆盖的类型**不伪造几何**，逐条写 warning。
  */
 
-import { decodeMeshDef, hasGeoErrors, validateArchDocument } from '@zhuoju36/bio-geo'
+import {
+  decodeMeshBase64,
+  decodeMeshDef,
+  hasGeoErrors,
+  validateArchDocument,
+} from '@zhuoju36/bio-geo'
 import type {
   ArchDocument,
   GeoBlockDefinitionDef,
@@ -307,6 +312,60 @@ function geometryFor(
           )
         }
       }
+      return mesh
+    }
+    case 'polysurface': {
+      // P259：3dm 端没有“从 OCCT BREP 字节直接构造 Rhino Brep”的 API；能如实
+      // 落地的是**三角网格**。精确多面 B-Rep 仍在 .bio JSON 的 brepBase64 里，
+      // 这里显式告警，不伪装成 NURBS 多重曲面。
+      const nested = object.mesh
+      const decoded = decodeMeshBase64(
+        nested.positionsBase64,
+        nested.indicesBase64,
+        nested.normalsBase64,
+      )
+      if (decoded === undefined) {
+        warnings.push(`${description} 的多重曲面显示网格 base64 解不开，已跳过`)
+        return undefined
+      }
+      const vertexCount = Math.floor(decoded.positions.length / 3)
+      const triangleCount = Math.floor(decoded.indices.length / 3)
+      if (vertexCount < 3 || triangleCount < 1) {
+        warnings.push(`${description} 没有有效顶点/三角形，已跳过`)
+        return undefined
+      }
+      const mesh = new rhino.Mesh()
+      const vertices = mesh.vertices()
+      for (let index = 0; index < vertexCount; index += 1) {
+        vertices.addPoint3d(
+          decoded.positions[index * 3] ?? 0,
+          decoded.positions[index * 3 + 1] ?? 0,
+          decoded.positions[index * 3 + 2] ?? 0,
+        )
+      }
+      const faces = mesh.faces()
+      for (let index = 0; index < triangleCount; index += 1) {
+        const a = decoded.indices[index * 3]
+        const b = decoded.indices[index * 3 + 1]
+        const c = decoded.indices[index * 3 + 2]
+        if (a === undefined || b === undefined || c === undefined) continue
+        if (a >= vertexCount || b >= vertexCount || c >= vertexCount) continue
+        faces.addTriFace(a, b, c)
+      }
+      if (decoded.normals !== undefined && decoded.normals.length === vertexCount * 3) {
+        const normalList = mesh.normals()
+        for (let index = 0; index < vertexCount; index += 1) {
+          normalList.add(
+            decoded.normals[index * 3] ?? 0,
+            decoded.normals[index * 3 + 1] ?? 0,
+            decoded.normals[index * 3 + 2] ?? 0,
+          )
+        }
+      }
+      warnings.push(
+        `多重曲面 ${object.id} 以三角网格导出为 3dm Mesh（${triangleCount} 三角）；` +
+          'Rhino Brep/NURBS 的多面体序列化未落地，精确 B-Rep 仍保存在 .bio 文档的 brepBase64',
+      )
       return mesh
     }
     default:

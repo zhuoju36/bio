@@ -42,6 +42,7 @@
  * 用户可见的决策点，应该被纯单测覆盖，而不是只能靠起真机服务验证。
  */
 
+import { encodeMesh } from '@zhuoju36/bio-geo'
 import {
   errorFromUnknown,
   httpStatusOf,
@@ -84,6 +85,8 @@ export type GeoBrepAction =
   | 'trim'
   | 'trim-curves'
   | 'chain'
+  | 'snapshot'
+  | 'restore'
 
 /** 本路由的路径前缀（`server.ts` 与路由判定共用，避免两处字符串漂移）。 */
 export const GEO_BREP_PATH = '/api/solid/brep'
@@ -107,6 +110,10 @@ export interface GeoBrepService {
   trimCurves(body: unknown): Promise<GeoBrepApiResponse>
   /** 重放曲面重建链：`{steps}` → `buildGeoSurfaceChain`。 */
   chain(body: unknown): Promise<GeoBrepApiResponse>
+  /** 捕获多重曲面快照：`{brepId}` 或 `{surfaceId}` → BRep/拓扑/网格（P259）。 */
+  snapshot(body: unknown): Promise<GeoBrepApiResponse>
+  /** 从快照字节还原：`{bytesBase64}` → 新 `brep-N`（P259）。 */
+  restore(body: unknown): Promise<GeoBrepApiResponse>
 }
 
 type Parsed<T> =
@@ -206,6 +213,59 @@ function parseTessellationOptions(
  * 与 shape/surface 路由一样：内核实例由调用方注入（`server.ts` 传同一个
  * `SolidKernelClient`），测试传实现 `GeoBrepKernel` 的假内核即可，不加载 wasm。
  */
+/** Float32 扁平坐标 → Vec3[]（快照拓扑的边折线；HTTP 只接受 JSON 数组）。 */
+function pointArray(points: Float32Array): number[][] {
+  const result: number[][] = []
+  for (let index = 0; index + 2 < points.length; index += 3) {
+    result.push([points[index] ?? 0, points[index + 1] ?? 0, points[index + 2] ?? 0])
+  }
+  return result
+}
+
+/** 快照 → `polysurface` 创建 payload 的几何部分（客户端原样转发给 /api/geo/objects）。 */
+function snapshotPayload(snapshot: {
+  readonly bytes: Uint8Array
+  readonly topology: {
+    readonly solid: boolean
+    readonly faceAreas: readonly number[]
+    readonly edges: readonly {
+      readonly points: Float32Array
+      readonly faceIndices: Uint32Array
+    }[]
+  }
+  readonly mesh: {
+    readonly positions: Float32Array
+    readonly normals: Float32Array
+    readonly indices: Uint32Array
+  }
+  readonly area: number
+  readonly bounds: { readonly min: readonly number[]; readonly max: readonly number[] }
+  readonly valid: boolean
+  readonly faceCount: number
+  readonly edgeCount: number
+  readonly vertexCount: number
+}): Record<string, unknown> {
+  const encoded = encodeMesh(snapshot.mesh.positions, snapshot.mesh.indices, snapshot.mesh.normals)
+  return {
+    brepBase64: Buffer.from(snapshot.bytes).toString('base64'),
+    topology: {
+      solid: snapshot.topology.solid,
+      faces: snapshot.topology.faceAreas.map((area) => ({ area })),
+      edges: snapshot.topology.edges.map((edge) => ({
+        points: pointArray(edge.points),
+        faceIndices: Array.from(edge.faceIndices),
+      })),
+    },
+    mesh: encoded,
+    area: snapshot.area,
+    bounds: snapshot.bounds,
+    valid: snapshot.valid,
+    faceCount: snapshot.faceCount,
+    edgeCount: snapshot.edgeCount,
+    vertexCount: snapshot.vertexCount,
+  }
+}
+
 export function createGeoBrepService(kernel: GeoBrepKernel): GeoBrepService {
   async function apply(body: unknown): Promise<GeoBrepApiResponse> {
     if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象（GeoBrepOp）', 'body')
@@ -323,7 +383,57 @@ export function createGeoBrepService(kernel: GeoBrepKernel): GeoBrepService {
     }
   }
 
-  return { apply, tessellate, dispose, sew, trim, trimCurves, chain }
+  /**
+   * 捕获多重曲面快照（P259）：`{brepId}` 或 `{surfaceId}` 二选一。
+   *
+   * 响应同时给出 BRep base64、face/edge 拓扑与 base64 显示网格，客户端可以
+   * 直接把它作为 `POST /api/geo/objects` 的 `polysurface` 创建 payload。
+   */
+  async function snapshot(body: unknown): Promise<GeoBrepApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const brepId = body['brepId']
+    const surfaceId = body['surfaceId']
+    if ((typeof brepId === 'string') === (typeof surfaceId === 'string')) {
+      return badRequest(
+        'snapshot 需要 brepId 或 surfaceId 恰好一个（两个都给/都不给无法确定来源）',
+        typeof brepId === 'string' ? 'surfaceId' : 'brepId',
+      )
+    }
+    try {
+      const captured =
+        typeof brepId === 'string' && brepId !== ''
+          ? await kernel.captureGeoBrep(brepId)
+          : await kernel.captureGeoSurface(String(surfaceId))
+      return success(snapshotPayload(captured))
+    } catch (error) {
+      return kernelFailure(error)
+    }
+  }
+
+  /** 从快照字节还原（P259）：`{bytesBase64}` → 新 `brep-N`。 */
+  async function restore(body: unknown): Promise<GeoBrepApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const text = body['bytesBase64']
+    if (typeof text !== 'string' || text.length === 0) {
+      return badRequest('bytesBase64 必须是非空字符串', 'bytesBase64')
+    }
+    let bytes: Uint8Array
+    try {
+      bytes = Uint8Array.from(Buffer.from(text, 'base64'))
+    } catch {
+      return badRequest('bytesBase64 不是合法 base64', 'bytesBase64')
+    }
+    if (bytes.length === 0) {
+      return badRequest('bytesBase64 解码后为空', 'bytesBase64')
+    }
+    try {
+      return success({ result: await kernel.restoreGeoBrep(bytes) })
+    } catch (error) {
+      return kernelFailure(error)
+    }
+  }
+
+  return { apply, tessellate, dispose, sew, trim, trimCurves, chain, snapshot, restore }
 }
 
 /** 未知路径/操作/方法：统一 404 `geo-brep-unknown-route`。 */
@@ -340,7 +450,8 @@ export type GeoBrepRoute =
   | { readonly kind: 'response'; readonly response: GeoBrepApiResponse }
 
 const ROUTES_HINT =
-  '只提供 POST /api/solid/brep、/tessellate、/dispose、/sew、/trim、/trim-curves、/chain'
+  '只提供 POST /api/solid/brep、/tessellate、/dispose、/sew、/trim、/trim-curves、/chain、' +
+  '/snapshot、/restore'
 
 /**
  * 判定 `POST /api/solid/brep[...]`。
@@ -367,7 +478,9 @@ export function resolveGeoBrepRoute(method: string, pathname: string): GeoBrepRo
       action === 'sew' ||
       action === 'trim' ||
       action === 'trim-curves' ||
-      action === 'chain'
+      action === 'chain' ||
+      action === 'snapshot' ||
+      action === 'restore'
     ) {
       return { kind: 'action', action }
     }
@@ -408,6 +521,10 @@ export async function dispatchGeoBrepAction(
       return service.trimCurves(body)
     case 'chain':
       return service.chain(body)
+    case 'snapshot':
+      return service.snapshot(body)
+    case 'restore':
+      return service.restore(body)
     default:
       return unknownRoute(`未知的 brep 操作：${action}。${ROUTES_HINT}。`)
   }

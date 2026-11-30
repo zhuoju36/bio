@@ -1188,7 +1188,11 @@ export type GeoBrepSurfaceOpKind = 'sew' | 'trim' | 'offset' | 'shell' | 'flip'
  * （{@link GeoBrepKernel.sewGeoSurfaces} / {@link GeoBrepKernel.trimGeoSurface}）。
  * 结果共用 `brep-N` 命名空间，所以 `kind` 必须能区分来源。
  */
-export type GeoBrepResultKind = GeoBrepOp['kind'] | GeoBrepSurfaceOpKind
+export type GeoBrepResultKind =
+  | GeoBrepOp['kind']
+  | GeoBrepSurfaceOpKind
+  /** 从多重曲面 BRep 快照还原出来的结果（P259）。 */
+  | 'polysurface'
 
 /**
  * B-rep 编辑结果。
@@ -1210,6 +1214,47 @@ export interface GeoBrepResult {
   bounds: SolidBBox
   faceCount: number
   valid: boolean
+}
+
+/**
+ * 多重曲面快照的边（P259）：扁平坐标 + 相邻面索引。
+ *
+ * `points` 是 `MeshData.edges` 的同口径折线（世界坐标，米）；`faceIndices`
+ * 是 `topology.faces` 的 0 基索引。BRep 边本身不携带稳定的「面 → 边」表，
+ * 这里只如实透传 tessellate 能给出的邻接，不用几何位置反推。
+ */
+export interface GeoBrepEdgeInfo {
+  readonly points: Float32Array
+  readonly faceIndices: Uint32Array
+}
+
+/** 多重曲面快照的拓扑摘要：面面积 + 边折线 + 是否封闭实体。 */
+export interface GeoBrepTopology {
+  readonly solid: boolean
+  readonly faceAreas: readonly number[]
+  readonly edges: readonly GeoBrepEdgeInfo[]
+}
+
+/**
+ * 多面 B-rep 快照（P259）：精确 BRep 字节 + 拓扑 + 显示网格。
+ *
+ * 这是 `polysurface` 文档对象的来源：内核负责把当前结果写成可持久化的
+ * OCCT BREP 字节，文档层只存字节/拓扑/网格，不保存 `brep-N` id（worker 重启
+ * 后 id 表会丢，BRep 字节不会）。`restoreGeoBrep` 用同一份字节还原成新的
+ * `brep-N`，因此保存/重开后的精确几何与捕获时一致（不是网格近似）。
+ */
+export interface GeoBrepSnapshot {
+  /** OCCT `BRepTools.Write` 字节（`brep` 文本格式）。 */
+  readonly bytes: Uint8Array
+  readonly topology: GeoBrepTopology
+  /** 显示网格（三角化结果；已含边折线）。 */
+  readonly mesh: MeshData
+  readonly area: number
+  readonly bounds: SolidBBox
+  readonly valid: boolean
+  readonly faceCount: number
+  readonly edgeCount: number
+  readonly vertexCount: number
 }
 
 /**
@@ -1280,6 +1325,28 @@ export interface GeoBrepKernel {
    * `joined-surface` 是 `sew`）；空的/只含 surface 的链是参数错误（400）。
    */
   buildGeoSurfaceChain(steps: readonly GeoBrepChainStep[]): Promise<GeoBrepResult>
+  /**
+   * 把一个 `brep-N` 结果捕获成**可持久化快照**（P259）。
+   *
+   * 返回 OCCT BREP 字节 + 拓扑 + 显示网格；调用方负责把字节 base64 化后存进
+   * 文档（`polysurface`），不依赖 `brep-N` 存活。源结果不被 dispose、不被修改。
+   */
+  captureGeoBrep(brepId: string): Promise<GeoBrepSnapshot>
+  /**
+   * 把一个 `surface-N` 曲面捕获成同样格式的快照（P259）。
+   *
+   * 单张基础曲面没有 `brep-N` id，但同样需要一个精确快照才能写成 `polysurface`；
+   * 语义与 {@link captureGeoBrep} 相同，只是来源命名空间不同。
+   */
+  captureGeoSurface(surfaceId: GeoSurfaceId): Promise<GeoBrepSnapshot>
+  /**
+   * 用快照字节还原一个**新的** `brep-N`（P259）。
+   *
+   * 字节来自 `captureGeoBrep` / `captureGeoSurface`；损坏/非 BREP 报
+   * `solid-import-failed`（422），不返回空形状。还原结果与捕获时的精确几何一致，
+   * 需要单独 `disposeGeoBrep`。
+   */
+  restoreGeoBrep(bytes: Uint8Array): Promise<GeoBrepResult>
   tessellateGeoBrep(
     brepId: string,
     options?: TessellationOptions,

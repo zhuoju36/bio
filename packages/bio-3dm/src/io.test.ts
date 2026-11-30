@@ -815,3 +815,58 @@ test('导入外部 3dm：引用了不存在定义的实例告警跳过；无可�
     imported.warnings.join(' / '),
   )
 })
+
+test('多重曲面（P259）导出 3dm：落地为网格并如实告警（不伪装 Brep）', () => {
+  const base = emptyArchDocument()
+  const mesh = encodeMesh(
+    Float32Array.from([0, 0, 0, 4, 0, 0, 4, 2, 0, 0, 2, 0]),
+    Uint32Array.from([0, 1, 2, 0, 2, 3]),
+    Float32Array.from([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
+  )
+  const document: ArchDocument = {
+    ...base,
+    counters: { ...base.counters, surface: 1 },
+    objects: [
+      {
+        kind: 'polysurface',
+        id: 'sf-1',
+        layerId: 'ly-1',
+        sources: [],
+        brepBase64: Buffer.from('ISO-10303-21;\nFAKE BREP\n').toString('base64'),
+        topology: {
+          solid: false,
+          faces: [{ area: 8 }],
+          edges: [
+            { points: [[0, 0, 0], [4, 0, 0]], faceIndices: [0] },
+            { points: [[4, 0, 0], [4, 2, 0]], faceIndices: [0] },
+          ],
+        },
+        mesh,
+        area: 8,
+        bounds: { min: [0, 0, 0], max: [4, 2, 0] },
+        valid: true,
+      },
+    ],
+  }
+  assertValidDocument(document)
+  const exported = export3dm(document)
+  assert.ok(exported.bytes.length > 0)
+  assert.ok(
+    exported.warnings.some(
+      (warning) =>
+        warning.includes('多重曲面') &&
+        warning.includes('三角网格') &&
+        warning.includes('brepBase64'),
+    ),
+    exported.warnings.join(' / '),
+  )
+
+  // 3dm 的 Mesh 回到 bio 文档是 mesh；顶点/三角数与显示网格一致。
+  const imported = import3dm(exported.bytes)
+  assertValidDocument(imported.document)
+  const meshObject = requireKind(imported.document, 'mesh')
+  assert.equal(meshObject.triangleCount, 2)
+  assert.equal(meshObject.vertexCount, 4)
+  const decoded = decodeMeshDef(meshObject)
+  assert.equal(decoded.positions.length, 12)
+})

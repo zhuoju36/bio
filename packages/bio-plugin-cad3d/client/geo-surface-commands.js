@@ -47,11 +47,11 @@
 
 import {
   GEO_CURVE_KINDS,
-  GEO_SURFACE_KINDS,
+  GEO_KERNEL_SURFACE_KINDS,
   closedCurvePolygon,
   findObject,
   formatNumber,
-  isSurfaceObject,
+  isKernelSurfaceObject,
   polygonArea,
   sampleCurveObject,
 } from './geo-model.js'
@@ -141,7 +141,7 @@ function fail(message, code = 'surface-edit-unavailable') {
  * 层再维护一份——两处清单漂移会让"能显示但不能编辑"或反之。
  */
 export function isGeneratedSurfaceObject(object) {
-  return isSurfaceObject(object)
+  return isKernelSurfaceObject(object)
 }
 
 /** 从 `geoSession.getState()` 取选中对象（保持选择顺序；已删除的 id 被过滤掉）。 */
@@ -247,10 +247,104 @@ const TRIM_CUTTER_KINDS = Object.freeze(['circle', 'ellipse', 'polyline', 'splin
  */
 export const SURFACE_JOIN_SELECTION = Object.freeze({
   label: '曲面',
-  kinds: Object.freeze([...GEO_SURFACE_KINDS]),
+  kinds: Object.freeze([...GEO_KERNEL_SURFACE_KINDS]),
   min: 2,
   action: '连接',
 })
+
+/**
+ * 「多重曲面…」（P259）的选择计划：≥1 个曲面。
+ *
+ * 单张基础曲面也允许——它同样需要一个精确 BRep 快照才能脱离 surface-N；
+ * 多张曲面先按 Join 的语义缝合，再把结果整体捕获。
+ */
+export const SURFACE_POLYSURFACE_SELECTION = Object.freeze({
+  label: '曲面',
+  kinds: Object.freeze([...GEO_KERNEL_SURFACE_KINDS]),
+  min: 1,
+  action: '多重曲面',
+})
+
+/**
+ * 多重曲面命令为什么不可用（P259）；可用时返回 null。
+ *
+ * 与 Join 的区别：允许 1 个曲面；且明确拒绝"已经是多重曲面"的对象——它本来就
+ * 是持久化 BRep，再捕获一次只会产生重复对象。
+ */
+export function surfacePolySurfaceReason(geoState, kernelState) {
+  const base = surfaceHistoryBaseReason(geoState, kernelState)
+  if (base !== null) return base
+  const { surfaces, cutters, others, missing } = surfaceHistorySelection(geoState)
+  if (missing.length > 0) return '选中的对象已不存在，请重新选择。'
+  if (others.length > 0) {
+    const first = others[0]
+    if (first?.kind === 'polysurface') {
+      return `选中的 ${String(first.id)} 已经是多重曲面（持久化 BRep 快照），不需要再捕获。`
+    }
+    return `只接受曲面；选中的 ${String(first?.id)} 是 ${String(first?.kind)}。`
+  }
+  if (surfaces.length === 0) {
+    return '先选中至少 1 个曲面（拉伸/旋转/放样/扫掠/补面/矩形面/修剪/缝合/偏移/壳），再生成多重曲面。'
+  }
+  if (cutters.length > 0) {
+    return `多重曲面命令只接受曲面；当前选择里还有 ${cutters.length} 条曲线，请取消选择曲线后重试。`
+  }
+  return null
+}
+
+/**
+ * 构造 `polysurface` 创建 payload：来源历史 + 内核快照（P259）。
+ *
+ * 快照来自 `POST /api/solid/brep/snapshot`，已经是服务端编码好的
+ * `brepBase64/topology/mesh/area/bounds/valid`；这里只做**形状**复核，避免把
+ * 缺字段的响应带进文档（真正校验仍由服务端写闸门做）。
+ */
+export function buildPolySurfacePayload(sourceIds, snapshot) {
+  if (!Array.isArray(sourceIds) || sourceIds.length === 0) {
+    return fail('多重曲面至少需要 1 个来源曲面。', 'surface-edit-invalid')
+  }
+  const sources = []
+  for (const id of sourceIds) {
+    if (typeof id !== 'string' || id === '') {
+      return fail('多重曲面来源必须是非空曲面 id。', 'surface-edit-invalid')
+    }
+    if (sources.includes(id)) {
+      return fail(`多重曲面来源不能重复（${id} 出现了两次）。`, 'surface-edit-invalid')
+    }
+    sources.push(id)
+  }
+  if (!isRecord(snapshot)) {
+    return fail('多重曲面需要内核快照（brepBase64/topology/mesh）。', 'surface-edit-invalid')
+  }
+  if (typeof snapshot.brepBase64 !== 'string' || snapshot.brepBase64 === '') {
+    return fail('内核快照缺少 brepBase64；无法持久化精确 B-Rep。', 'surface-edit-invalid')
+  }
+  if (!isRecord(snapshot.topology) || !Array.isArray(snapshot.topology.faces)) {
+    return fail('内核快照缺少 topology.faces。', 'surface-edit-invalid')
+  }
+  if (!isRecord(snapshot.mesh) || typeof snapshot.mesh.positionsBase64 !== 'string') {
+    return fail('内核快照缺少显示网格（mesh.positionsBase64）。', 'surface-edit-invalid')
+  }
+  if (typeof snapshot.area !== 'number' || !Number.isFinite(snapshot.area)) {
+    return fail('内核快照缺少有限面积 area。', 'surface-edit-invalid')
+  }
+  if (!isRecord(snapshot.bounds) || !Array.isArray(snapshot.bounds.min) || !Array.isArray(snapshot.bounds.max)) {
+    return fail('内核快照缺少包围盒 bounds。', 'surface-edit-invalid')
+  }
+  return {
+    ok: true,
+    payload: {
+      kind: 'polysurface',
+      sources,
+      brepBase64: snapshot.brepBase64,
+      topology: snapshot.topology,
+      mesh: snapshot.mesh,
+      area: snapshot.area,
+      bounds: snapshot.bounds,
+      valid: snapshot.valid === true,
+    },
+  }
+}
 
 /**
  * 「按曲线修剪…」的选择计划（P254/C2）：**两组**有序输入。
@@ -262,7 +356,7 @@ export const SURFACE_JOIN_SELECTION = Object.freeze({
 export const SURFACE_TRIM_CURVE_SELECTION = Object.freeze([
   Object.freeze({
     label: '被修剪曲面',
-    kinds: Object.freeze([...GEO_SURFACE_KINDS]),
+    kinds: Object.freeze([...GEO_KERNEL_SURFACE_KINDS]),
     min: 1,
     max: 1,
     action: '按曲线修剪',
@@ -590,6 +684,8 @@ export const SURFACE_EDGE_SRF_COMMAND_ID = 'cad3d.surface.edge-srf'
 export const SURFACE_FLIP_COMMAND_ID = 'cad3d.surface.flip'
 export const SURFACE_REBUILD_COMMAND_ID = 'cad3d.surface.rebuild'
 export const SURFACE_SEAM_COMMAND_ID = 'cad3d.surface.seam'
+/** P259：把曲面/Join/Sew 的内核结果持久化成多重曲面文档对象。 */
+export const SURFACE_POLYSURFACE_COMMAND_ID = 'cad3d.surface.polysurface'
 
 /** EdgeSrf 的边界数量：内核 `patch` spec 支持 2–4 条。 */
 export const SURFACE_EDGE_MIN = 2
@@ -926,6 +1022,21 @@ export function createGeoSurfaceCommands({
       () => actions.seam(),
       '检查选中曲面的接缝边数量（闭合/旋转面）；只报告事实，不改几何',
     ),
+    {
+      ...command(
+        SURFACE_POLYSURFACE_COMMAND_ID,
+        '多重曲面…',
+        452.5,
+        'join',
+        () => surfacePolySurfaceReason(getGeoState(), getKernelState()),
+        () => actions.polysurface(),
+        'Polysurface：把选中曲面（或 Join/Sew 结果）的精确 B-Rep/拓扑/网格存成 polysurface 文档对象；保存/重开保留，一条 undo',
+      ),
+      // 选择计划：≥1 个曲面；无预选时进入 awaitSelection（P254 同一条路径）。
+      selection: SURFACE_POLYSURFACE_SELECTION,
+      enabled: () => surfaceHistoryBaseReason(getGeoState(), getKernelState()) === null,
+      disabledReason: () => surfaceHistoryBaseReason(getGeoState(), getKernelState()) ?? '',
+    },
     blockedCommand(
       'cad3d.surface.blend',
       '混接曲面…',

@@ -67,6 +67,7 @@ import type {
   GeoBrepChainStep,
   GeoBrepResult,
   GeoBrepResultKind,
+  GeoBrepSnapshot,
   GeoCurveControlPoints,
   GeoCurveInfo,
   GeoCurveIntersection,
@@ -2156,6 +2157,141 @@ function finishBrep(oc: OcctModule, shape: OcctShape, kind: GeoBrepResultKind): 
   }
 }
 
+/** 顶点数（TopExp_Explorer 的 VERTEX 计数；snapshot 拓扑摘要用）。 */
+function vertexCountOf(oc: OcctModule, shape: OcctShape): number {
+  const explorer = new oc.TopExp_Explorer_2(
+    shape,
+    oc.TopAbs_ShapeEnum.TopAbs_VERTEX,
+    oc.TopAbs_ShapeEnum.TopAbs_SHAPE,
+  )
+  let count = 0
+  try {
+    while (explorer.More()) {
+      count += 1
+      explorer.Next()
+    }
+  } finally {
+    safeDelete(explorer)
+  }
+  return count
+}
+
+/** 各面面积：逐面 `GProp.SurfaceProperties`（顺序与 tessellate 的 faceId 一致）。 */
+function faceAreasOf(oc: OcctModule, shape: OcctShape): number[] {
+  const areas: number[] = []
+  const explorer = new oc.TopExp_Explorer_2(
+    shape,
+    oc.TopAbs_ShapeEnum.TopAbs_FACE,
+    oc.TopAbs_ShapeEnum.TopAbs_SHAPE,
+  )
+  try {
+    while (explorer.More()) {
+      const rawFace = explorer.Current()
+      const face = oc.TopoDS.Face_1(rawFace)
+      safeDelete(rawFace)
+      try {
+        areas.push(areaOf(oc, face))
+      } finally {
+        safeDelete(face)
+      }
+      explorer.Next()
+    }
+  } finally {
+    safeDelete(explorer)
+  }
+  return areas
+}
+
+/**
+ * 形状 → OCCT BREP 字节（MEMFS 短文件名；与 export 的 BREP 分支同一 API）。
+ *
+ * 注意 `BRepTools.Read_2` 需要 `BRep_Builder` + 进度指示器；这里成对提供。
+ */
+function writeShapeBrep(oc: OcctModule, shape: OcctShape): Uint8Array {
+  const name = memfsName('w', 'brep')
+  const progress = new oc.Handle_Message_ProgressIndicator_1()
+  try {
+    if (!oc.BRepTools.Write_2(shape, name, progress)) {
+      throw solidError('solid-export-failed', 'BRep 快照写出失败；无法持久化多重曲面')
+    }
+    return Uint8Array.from(oc.FS.readFile(name))
+  } finally {
+    safeDelete(progress)
+    try {
+      oc.FS.unlink(name)
+    } catch {
+      // 清理失败不改变结果；worker 退出即释放 MEMFS。
+    }
+  }
+}
+
+/** OCCT BREP 字节 → 形状（损坏/空形状报 422 `solid-import-failed`）。 */
+function readShapeBrep(oc: OcctModule, bytes: Uint8Array): OcctShape {
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
+    throw solidError('solid-invalid-parameter', 'BRep 快照 bytes 必须是非空 Uint8Array', 'bytes')
+  }
+  const name = memfsName('r', 'brep')
+  oc.FS.writeFile(name, bytes)
+  const shape = new oc.TopoDS_Shape()
+  const builder = new oc.BRep_Builder()
+  const progress = new oc.Handle_Message_ProgressIndicator_1()
+  try {
+    const ok = oc.BRepTools.Read_2(shape, name, builder, progress)
+    if (!ok || shape.IsNull()) {
+      safeDelete(shape)
+      throw solidError(
+        'solid-import-failed',
+        'BRep 快照读取失败；字节可能损坏或不是 OCCT BREP 格式',
+        'bytes',
+      )
+    }
+    return shape
+  } finally {
+    safeDelete(progress)
+    safeDelete(builder)
+    try {
+      oc.FS.unlink(name)
+    } catch {
+      // 同上。
+    }
+  }
+}
+
+/**
+ * 多面 B-rep 快照（P259）：精确 BREP 字节 + 拓扑 + 网格 + 度量。
+ *
+ * 一次捕获三份数据是刻意的：文档对象需要同时回答"精确几何是什么"（字节）、
+ * "由几张面/几条边组成"（拓扑）、"没有内核时怎么画"（网格）。任何一个缺失都会
+ * 让保存/重开后的行为退化，所以这里一次算全，不靠调用方补。
+ */
+function snapshotShape(oc: OcctModule, shape: OcctShape): GeoBrepSnapshot {
+  const meshResult = tessellateShape(oc, shape, undefined)
+  const faceAreas = faceAreasOf(oc, shape)
+  const volume = volumeOf(oc, shape)
+  const area = areaOf(oc, shape)
+  if (!Number.isFinite(area)) {
+    throw solidError('solid-operation-failed', '多重曲面面积不是有限数，无法持久化')
+  }
+  return {
+    bytes: writeShapeBrep(oc, shape),
+    topology: {
+      solid: volume > 1e-12,
+      faceAreas,
+      edges: meshResult.mesh.edges.map((edge) => ({
+        points: edge.points,
+        faceIndices: edge.faceIds ?? new Uint32Array(0),
+      })),
+    },
+    mesh: meshResult.mesh,
+    area,
+    bounds: boundsOf(oc, shape, false),
+    valid: validOf(oc, shape),
+    faceCount: faceCountOf(oc, shape),
+    edgeCount: edgeCountOf(oc, shape),
+    vertexCount: vertexCountOf(oc, shape),
+  }
+}
+
 /**
  * OCCT 构造器的 `Shape()` 在未完成时可能抛裸值（embind 把指针当异常抛），
  * 直接让它冒到 dispatch 会被归一成"内核操作失败：16402712"这种不可读消息。
@@ -3145,6 +3281,25 @@ function opBrepChain(oc: OcctModule, payload: unknown): unknown {
   if (!parsed.ok) throw parsed.error
   const { shape, kind } = applySurfaceChain(oc, parsed.spec.steps)
   return finishBrep(oc, shape, kind)
+}
+
+function opBrepCapture(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  return snapshotShape(oc, brepEntry(requireString(record, 'brepId')).shape)
+}
+
+function opSurfaceCapture(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  return snapshotShape(oc, geoSurfaceEntry(requireString(record, 'surfaceId')).shape)
+}
+
+function opBrepRestore(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const bytes = record.bytes
+  if (!(bytes instanceof Uint8Array)) {
+    throw solidError('solid-invalid-parameter', 'bytes 必须是 Uint8Array', 'bytes')
+  }
+  return finishBrep(oc, readShapeBrep(oc, bytes), 'polysurface')
 }
 
 /* ─────────────────── 精确曲线（P170/M2b） ─────────────────── */
@@ -4886,6 +5041,12 @@ async function dispatch(request: SolidWorkerRequest): Promise<unknown> {
       return opBrepTrimCurves(oc, request.payload)
     case 'brep-chain':
       return opBrepChain(oc, request.payload)
+    case 'brep-capture':
+      return opBrepCapture(oc, request.payload)
+    case 'surface-capture':
+      return opSurfaceCapture(oc, request.payload)
+    case 'brep-restore':
+      return opBrepRestore(oc, request.payload)
     case 'brep-tessellate':
       return opBrepTessellate(oc, request.payload)
     case 'brep-dispose':
