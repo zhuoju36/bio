@@ -1,0 +1,1200 @@
+/**
+ * 三维 CAD 文档 ↔ DXF 的**纯转换层**（不碰 HTTP / 不加载 wasm）。
+ *
+ * ## 为什么单独一层
+ *
+ * DXF 的字节读写必须走 draft-rs 的 `draft_io`（`read_drawing` / `write_dxf`）。
+ * 但"文档对象 ↔ DraftEntity"是纯粹的字段映射，放在这里就能在 Node 单测里
+ * 逐条断言，不需要起服务、也不需要 wasm：
+ *
+ * ```text
+ * ArchDocument ─ documentToDxf ─▶ {layers, entities, skipped, notes} ─▶ write_dxf ─▶ bytes
+ * bytes ─ read_drawing ─▶ DraftDocument ─ draftToImportInputs ─▶ createObjects（一条 undo）
+ * ```
+ *
+ * ## 支持的图元与**如实报告**的边界
+ *
+ * draft-rs 的写出只支持 line / circle / arc / polyline / polyline3d / point /
+ * text / face3d / hatch，**没有 SPLINE / ELLIPSE**。因此：
+ *
+ *  - line / polyline / circle / arc 原样写出（Z 通过 `points3d` / `elevation` 保留）；
+ *  - spline / ellipse / nurbs / trimmed / offset 采样成 `polyline3d` 写出，并在
+ *    `notes` 里说明是折线近似（不静默当成精确曲线）；
+ *  - 点 / 曲面 / 网格 / 注释 / 块**不导出**，逐条进 `skipped` 并带原因。
+ *
+ * 导入侧 draft-rs 把 SPLINE 归为 `other`（只给原始类型名、不给控制点），因此
+ * 本模块额外扫描一次 DXF 的 ENTITIES 段补齐 SPLINE：有节点向量时落成
+ * `nurbs-curve`（精确），只有拟合点时落成文档样条（过拟合点）。无法解析的
+ * SPLINE、ELLIPSE、MTEXT、DIMENSION、HATCH、INSERT 等都进 `skipped`。
+ *
+ * ## 单位
+ *
+ * 几何文档的单位固定是米（`ArchDocument.units === 'm'`）。导出写
+ * `$INSUNITS = 6`（米）；导入按 `$INSUNITS` 换算，未知/缺省按米并给出 note，
+ * **不猜**（猜错会让整张图缩放错误，比报错更难发现）。
+ */
+
+import { sampleCurve } from '@zhuoju36/bio-geo'
+import type { ArchDocument, GeoObjectDef, Vec3 } from '@zhuoju36/bio-geo'
+import type { DraftEntity, DraftDocument } from '@zhuoju36/bio-draft'
+
+/* ───────────────────────────── 单位 ───────────────────────────── */
+
+/** 导出写出的 `$INSUNITS`：6 = 米，与几何文档单位一致。 */
+export const GEO_DXF_INSUNITS = 6
+
+/** DXF `$INSUNITS` → 米。0 / 缺省按"无单位"处理，由调用方决定提示。 */
+const INSUNITS_TO_METRES: Readonly<Record<number, number>> = Object.freeze({
+  1: 0.0254, // 英寸
+  2: 0.3048, // 英尺
+  4: 0.001, // 毫米
+  5: 0.01, // 厘米
+  6: 1, // 米
+  10: 0.9144, // 码
+  14: 0.1, // 分米
+  15: 10, // 十米
+  16: 100, // 百米
+  17: 1000, // 千米
+})
+
+/** 单位换算结果：`factor` 是"文件单位 → 米"的乘数。 */
+export interface GeoDxfUnitScale {
+  readonly ok: true
+  readonly factor: number
+  readonly insunits: number | null
+  readonly note?: string
+}
+
+export interface GeoDxfUnitFailure {
+  readonly ok: false
+  readonly code: 'geo-dxf-units-unsupported'
+  readonly message: string
+}
+
+export type GeoDxfUnitResolution = GeoDxfUnitScale | GeoDxfUnitFailure
+
+/**
+ * 解析 DXF 单位。
+ *
+ * - 声明了 `$INSUNITS` 且是已知值 → 返回原值 + 换算乘数；
+ * - 缺省（0 = 无单位）→ 按米（几何文档单位），note 说明"文件未声明单位"；
+ * - 未知枚举 → 失败（422），不猜。
+ */
+export function resolveDxfUnits(insunits: number | undefined): GeoDxfUnitResolution {
+  if (insunits === undefined || insunits === 0 || insunits === null) {
+    return {
+      ok: true,
+      factor: 1,
+      insunits: null,
+      note: 'DXF 未声明 $INSUNITS（0 = 无单位），按米导入；若图纸实际是毫米，请在原软件里设置单位后重新导出。',
+    }
+  }
+  const factor = INSUNITS_TO_METRES[insunits]
+  if (factor === undefined) {
+    return {
+      ok: false,
+      code: 'geo-dxf-units-unsupported',
+      message:
+        `DXF 的 $INSUNITS=${insunits} 不在支持列表（1 英寸 / 2 英尺 / 4 毫米 / 5 厘米 / ` +
+        '6 米 / 10 码 / 14 分米 / 15 十米 / 16 百米 / 17 千米）。' +
+        '请先在原软件里把图纸单位改成支持的值，避免按错误比例导入。',
+    }
+  }
+  return { ok: true, factor, insunits }
+}
+
+/* ───────────────────────────── 公共类型 ───────────────────────────── */
+
+/** 一条没被转换的 DXF 实体（或没被导出的文档对象）。 */
+export interface GeoDxfSkipped {
+  /** 文档对象 id（导出侧）或 DXF 原始类型（导入侧，如 `SPLINE`）。 */
+  readonly id?: string
+  readonly kind: string
+  readonly rawType?: string
+  readonly layer?: string
+  readonly reason: string
+}
+
+/** 导出统计（响应体展示 / 日志用）。 */
+export interface GeoDxfExportStats {
+  readonly objects: number
+  readonly curves: number
+  readonly exported: number
+  readonly sampled: number
+  readonly skipped: number
+}
+
+/** 导出转换结果：直接可交给 `draft_io.write_dxf` 的扁平 JSON。 */
+export interface GeoDxfExport {
+  readonly format: 'dxf'
+  readonly filename: string
+  readonly insunits: number
+  readonly layers: readonly string[]
+  readonly entities: readonly DraftEntity[]
+  readonly stats: GeoDxfExportStats
+  readonly skipped: readonly GeoDxfSkipped[]
+  readonly notes: readonly string[]
+  readonly bbox: { readonly min: Vec3; readonly max: Vec3 } | null
+}
+
+/** 导入转换结果：`objects` 可以直接交给 `GeoStore.createObjects`。 */
+export interface GeoDxfImport {
+  readonly ok: true
+  readonly objects: readonly GeoDxfCreateInput[]
+  readonly layers: readonly string[]
+  readonly skipped: readonly GeoDxfSkipped[]
+  readonly notes: readonly string[]
+  readonly insunits: number | null
+  readonly unitFactor: number
+  readonly stats: {
+    readonly entities: number
+    readonly imported: number
+    readonly skipped: number
+    readonly splines: number
+    readonly blocks: number
+  }
+}
+
+export interface GeoDxfImportFailure {
+  readonly ok: false
+  readonly code: 'geo-dxf-units-unsupported'
+  readonly message: string
+}
+
+/* ───────────────────────────── 文档对象 → DXF ───────────────────────────── */
+
+/** 曲线 kind（有几何可导出的对象）；点/曲面/网格/注释不在此列。 */
+const EXPORT_CURVE_KINDS: ReadonlySet<string> = new Set([
+  'line',
+  'polyline',
+  'circle',
+  'arc',
+  'spline',
+  'ellipse',
+  'nurbs-curve',
+  'trimmed-curve',
+  'offset-curve',
+])
+
+/** 采样近似的曲线 kind（draft-rs 写不出原生图元）。 */
+const SAMPLED_KINDS: ReadonlySet<string> = new Set([
+  'spline',
+  'ellipse',
+  'nurbs-curve',
+  'trimmed-curve',
+  'offset-curve',
+])
+
+const EPS = 1e-9
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+function isVec3(value: unknown): value is Vec3 {
+  return (
+    Array.isArray(value) &&
+    value.length === 3 &&
+    value.every((component) => isFiniteNumber(component))
+  )
+}
+
+function vec(x: number, y: number, z: number): Vec3 {
+  return [x, y, z]
+}
+
+function subtract(left: Vec3, right: Vec3): Vec3 {
+  return [left[0] - right[0], left[1] - right[1], left[2] - right[2]]
+}
+
+function dot(left: Vec3, right: Vec3): number {
+  return left[0] * right[0] + left[1] * right[1] + left[2] * right[2]
+}
+
+function cross(left: Vec3, right: Vec3): Vec3 {
+  return [
+    left[1] * right[2] - left[2] * right[1],
+    left[2] * right[0] - left[0] * right[2],
+    left[0] * right[1] - left[1] * right[0],
+  ]
+}
+
+function lengthOf(value: Vec3): number {
+  return Math.hypot(value[0], value[1], value[2])
+}
+
+function normalize(value: Vec3): Vec3 | undefined {
+  const length = lengthOf(value)
+  if (!(length > EPS)) return undefined
+  return [value[0] / length, value[1] / length, value[2] / length]
+}
+
+function samePoint(left: Vec3, right: Vec3, tolerance = EPS): boolean {
+  return (
+    Math.abs(left[0] - right[0]) <= tolerance &&
+    Math.abs(left[1] - right[1]) <= tolerance &&
+    Math.abs(left[2] - right[2]) <= tolerance
+  )
+}
+
+/**
+ * OCS（对象坐标系）基向量：AutoCAD 的 Arbitrary Axis Algorithm。
+ *
+ * CIRCLE / ARC 的圆心与 LWPOLYLINE 的顶点都存 OCS；只按法向是 +Z 处理会在
+ * 斜面上把圆写错位置。这里同时给导出（WCS→OCS）与导入（OCS→WCS）用。
+ */
+function ocsBasis(normalInput: Vec3): { ax: Vec3; ay: Vec3; az: Vec3 } {
+  const normal = normalize(normalInput) ?? vec(0, 0, 1)
+  const worldZ = vec(0, 0, 1)
+  const worldY = vec(0, 1, 0)
+  const rawAx =
+    Math.abs(normal[0]) < 1 / 64 && Math.abs(normal[1]) < 1 / 64
+      ? cross(worldY, normal)
+      : cross(worldZ, normal)
+  const ax = normalize(rawAx) ?? vec(1, 0, 0)
+  const ay = normalize(cross(normal, ax)) ?? vec(0, 1, 0)
+  return { ax, ay, az: normal }
+}
+
+function wcsToOcs(point: Vec3, basis: { ax: Vec3; ay: Vec3; az: Vec3 }): Vec3 {
+  return [dot(point, basis.ax), dot(point, basis.ay), dot(point, basis.az)]
+}
+
+function ocsToWcs(
+  x: number,
+  y: number,
+  z: number,
+  basis: { ax: Vec3; ay: Vec3; az: Vec3 },
+): Vec3 {
+  return [
+    basis.ax[0] * x + basis.ay[0] * y + basis.az[0] * z,
+    basis.ax[1] * x + basis.ay[1] * y + basis.az[1] * z,
+    basis.ax[2] * x + basis.ay[2] * y + basis.az[2] * z,
+  ]
+}
+
+/** 图层 id → DXF 图层名；找不到/空名回退 `0`（DXF 默认层）。 */
+function layerNameOf(document: ArchDocument, layerId: string): string {
+  const layer = document.layers.find((candidate) => candidate.id === layerId)
+  const name = layer?.name
+  if (typeof name !== 'string' || name.trim() === '') return '0'
+  return name
+}
+
+function entityBase(kind: DraftEntity['kind'], layer: string): {
+  kind: DraftEntity['kind']
+  rawType: string
+  layer: string
+} {
+  const rawType =
+    kind === 'line'
+      ? 'LINE'
+      : kind === 'circle'
+        ? 'CIRCLE'
+        : kind === 'arc'
+          ? 'ARC'
+          : kind === 'polyline'
+            ? 'LWPOLYLINE'
+            : kind === 'polyline3d'
+              ? 'POLYLINE'
+              : 'UNKNOWN'
+  return { kind, rawType, layer }
+}
+
+/** 闭合曲线首尾重复时去掉末点；返回去重后的点与是否闭合。 */
+function stripClosedTail(points: readonly Vec3[]): { points: Vec3[]; closed: boolean } {
+  if (points.length >= 3) {
+    const first = points[0]
+    const last = points[points.length - 1]
+    if (first !== undefined && last !== undefined && samePoint(first, last)) {
+      return { points: points.slice(0, -1), closed: true }
+    }
+  }
+  return { points: [...points], closed: false }
+}
+
+function flatPoints3d(points: readonly Vec3[]): number[] {
+  const values: number[] = []
+  for (const point of points) values.push(point[0], point[1], point[2])
+  return values
+}
+
+/**
+ * 采样曲线 → `polyline3d`（保留逐点 Z）。
+ *
+ * 用 `polyline3d` 而不是二维 `polyline`：采样曲线可能在空间里（斜平面上的圆、
+ * 三维样条），LWPOLYLINE 只有一个 elevation，会把 Z 压平。
+ */
+function sampledPolylineEntity(
+  document: ArchDocument,
+  def: GeoObjectDef,
+  layer: string,
+): DraftEntity | { reason: string } {
+  const points = sampleCurve(document, def, 256)
+  if (points.length < 2) return { reason: '曲线采样不足两个点，无法导出为折线' }
+  const stripped = stripClosedTail(points)
+  return {
+    ...entityBase('polyline3d', layer),
+    points: [],
+    points3d: flatPoints3d(stripped.points),
+    closed: stripped.closed,
+  }
+}
+
+/** 直线导出：两端点 + `points3d`（保留 Z）。 */
+function lineEntity(def: GeoObjectDef, layer: string): DraftEntity | { reason: string } {
+  if (def.kind !== 'line' || !isVec3(def.start) || !isVec3(def.end)) {
+    return { reason: '直线端点坐标不完整' }
+  }
+  if (samePoint(def.start, def.end)) return { reason: '直线两端点重合（文档校验本应拒绝）' }
+  return {
+    ...entityBase('line', layer),
+    points: [def.start[0], def.start[1], def.end[0], def.end[1]],
+    points3d: [def.start[0], def.start[1], def.start[2], def.end[0], def.end[1], def.end[2]],
+  }
+}
+
+/**
+ * 折线导出。
+ *
+ * 所有顶点 Z 相同时写二维 `polyline`（LWPOLYLINE + elevation，和原软件一致）；
+ * Z 有变化时写 `polyline3d`（逐点 Z 不能丢）。
+ */
+function polylineEntity(def: GeoObjectDef, layer: string): DraftEntity | { reason: string } {
+  if (def.kind !== 'polyline' || !Array.isArray(def.points) || def.points.length < 2) {
+    return { reason: '折线点数不足两个' }
+  }
+  const points = def.points.filter((point): point is Vec3 => isVec3(point))
+  if (points.length !== def.points.length) return { reason: '折线含非法坐标' }
+  const z = points[0]?.[2] ?? 0
+  const flat = points.every((point) => Math.abs(point[2] - z) <= EPS)
+  if (flat) {
+    return {
+      ...entityBase('polyline', layer),
+      points: points.flatMap((point) => [point[0], point[1]]),
+      points3d: flatPoints3d(points),
+      elevation: z,
+      closed: def.closed === true,
+    }
+  }
+  return {
+    ...entityBase('polyline3d', layer),
+    points: [],
+    points3d: flatPoints3d(points),
+    closed: def.closed === true,
+  }
+}
+
+/** 圆导出：OCS 圆心 + elevation + 法向，Z 与平面朝向都不丢。 */
+function circleEntity(def: GeoObjectDef, layer: string): DraftEntity | { reason: string } {
+  if (def.kind !== 'circle' || !isVec3(def.center) || !isVec3(def.normal)) {
+    return { reason: '圆心/法向不完整' }
+  }
+  const normal = normalize(def.normal)
+  if (normal === undefined) return { reason: '圆法向为零向量' }
+  if (!(isFiniteNumber(def.radius) && def.radius > 0)) return { reason: '圆半径无效' }
+  const basis = ocsBasis(normal)
+  const center = wcsToOcs(def.center, basis)
+  return {
+    ...entityBase('circle', layer),
+    points: [center[0], center[1], def.radius],
+    elevation: center[2],
+    normal,
+  }
+}
+
+/** 三点弧 → DXF ARC（圆心/半径/OCS 起止角 + 法向）。 */
+function arcEntity(def: GeoObjectDef, layer: string): DraftEntity | { reason: string } {
+  if (def.kind !== 'arc' || !isVec3(def.start) || !isVec3(def.through) || !isVec3(def.end)) {
+    return { reason: '弧的三点坐标不完整' }
+  }
+  const geometry = arcGeometryOf(def.start, def.through, def.end)
+  if (geometry === undefined) return { reason: '三点共线/重合，无法确定圆弧' }
+  const basis = ocsBasis(geometry.normal)
+  const centerOcs = wcsToOcs(geometry.center, basis)
+  const startVector = subtract(def.start, geometry.center)
+  const startAngle = Math.atan2(dot(startVector, basis.ay), dot(startVector, basis.ax))
+  // DXF ARC 的角是 OCS 内绕法向逆时针；geometry.normal 已按 start→through→end
+  // 的逆时针方向选过，所以 end = start + sweep。
+  const endAngle = startAngle + geometry.sweep
+  return {
+    ...entityBase('arc', layer),
+    points: [centerOcs[0], centerOcs[1], geometry.radius, startAngle, endAngle],
+    elevation: centerOcs[2],
+    normal: geometry.normal,
+  }
+}
+
+/**
+ * 三点弧的圆心/半径/sweep/法向。
+ *
+ * 与 `bio-geo` 的 `arcGeometry` 同口径，但这里只需要纯几何（不依赖文档引用），
+ * 便于导出层单独测试。
+ */
+export function arcGeometryOf(
+  start: Vec3,
+  through: Vec3,
+  end: Vec3,
+):
+  | { center: Vec3; radius: number; normal: Vec3; sweep: number }
+  | undefined {
+  const u = subtract(through, start)
+  const v = subtract(end, start)
+  const normal = normalize(cross(u, v))
+  if (normal === undefined) return undefined
+  // 外接圆圆心：解 |p-start|^2 = |p-through|^2 = |p-end|^2，p 在三点平面内。
+  const u2 = dot(u, u)
+  const v2 = dot(v, v)
+  const uv = dot(u, v)
+  const denominator = 2 * (u2 * v2 - uv * uv)
+  if (Math.abs(denominator) <= EPS) return undefined
+  // 外接圆圆心的重心式：alpha / beta 是沿 start→through / start→end 的系数。
+  const alpha = (v2 * (u2 - uv)) / denominator
+  const beta = (u2 * (v2 - uv)) / denominator
+  const center: Vec3 = [
+    start[0] + alpha * u[0] + beta * v[0],
+    start[1] + alpha * u[1] + beta * v[1],
+    start[2] + alpha * u[2] + beta * v[2],
+  ]
+  const radius = lengthOf(subtract(start, center))
+  if (!(radius > EPS)) return undefined
+  const basis = ocsBasis(normal)
+  const angleOf = (point: Vec3): number => {
+    const vector = subtract(point, center)
+    return Math.atan2(dot(vector, basis.ay), dot(vector, basis.ax))
+  }
+  const startAngle = angleOf(start)
+  const throughAngle = angleOf(through)
+  const endAngle = angleOf(end)
+  const positive = (angle: number): number => {
+    const wrapped = angle % (Math.PI * 2)
+    return wrapped < 0 ? wrapped + Math.PI * 2 : wrapped
+  }
+  const sweep = positive(endAngle - startAngle)
+  const throughOffset = positive(throughAngle - startAngle)
+  if (sweep <= EPS) return undefined
+  if (!(throughOffset > 0 && throughOffset < sweep)) {
+    // 法向选反了（through 不在 start→end 的逆时针区间）：翻转法向重来。
+    const flipped = normalize([-normal[0], -normal[1], -normal[2]])
+    if (flipped === undefined) return undefined
+    const flippedBasis = ocsBasis(flipped)
+    const flippedAngle = (point: Vec3): number => {
+      const vector = subtract(point, center)
+      return Math.atan2(dot(vector, flippedBasis.ay), dot(vector, flippedBasis.ax))
+    }
+    const flippedStart = flippedAngle(start)
+    const flippedEnd = flippedAngle(end)
+    const flippedSweep = positive(flippedEnd - flippedStart)
+    if (flippedSweep <= EPS) return undefined
+    return { center, radius, normal: flipped, sweep: flippedSweep }
+  }
+  return { center, radius, normal, sweep }
+}
+
+function bboxOfEntities(entities: readonly DraftEntity[]): GeoDxfExport['bbox'] {
+  const min: [number, number, number] = [Infinity, Infinity, Infinity]
+  const max: [number, number, number] = [-Infinity, -Infinity, -Infinity]
+  const include = (x: number, y: number, z: number): void => {
+    if (!isFiniteNumber(x) || !isFiniteNumber(y) || !isFiniteNumber(z)) return
+    min[0] = Math.min(min[0], x)
+    min[1] = Math.min(min[1], y)
+    min[2] = Math.min(min[2], z)
+    max[0] = Math.max(max[0], x)
+    max[1] = Math.max(max[1], y)
+    max[2] = Math.max(max[2], z)
+  }
+  for (const entity of entities) {
+    const points3d = entity.points3d
+    if (Array.isArray(points3d)) {
+      for (let index = 0; index + 2 < points3d.length; index += 3) {
+        include(points3d[index] ?? 0, points3d[index + 1] ?? 0, points3d[index + 2] ?? 0)
+      }
+    }
+    const points = entity.points
+    if (entity.kind === 'circle' || entity.kind === 'arc') {
+      const cx = points[0] ?? 0
+      const cy = points[1] ?? 0
+      const r = points[2] ?? 0
+      include(cx - r, cy - r, entity.elevation ?? 0)
+      include(cx + r, cy + r, entity.elevation ?? 0)
+    } else if (entity.kind === 'line' && points.length >= 4) {
+      include(points[0] ?? 0, points[1] ?? 0, points3d?.[2] ?? 0)
+      include(points[2] ?? 0, points[3] ?? 0, points3d?.[5] ?? 0)
+    }
+  }
+  if (!(min[0] <= max[0])) return null
+  return { min: vec(min[0], min[1], min[2]), max: vec(max[0], max[1], max[2]) }
+}
+
+/** 一块未能导出的对象 → 可读原因（不含"导出失败"这种无信息量的话）。 */
+function skipReasonOf(def: GeoObjectDef): string {
+  switch (def.kind) {
+    case 'point':
+      return '点对象不导出：DXF 导入侧也没有把 POINT 映射成文档点（避免 round-trip 假承诺）'
+    case 'block-definition':
+      return '块定义不导出：它只是局部坐标库，不在模型空间'
+    case 'block-instance':
+      return '块实例（INSERT）不导出：draft-rs 的 write_dxf 不支持 INSERT，请先炸开'
+    case 'mesh':
+      return '三角网格不导出：DXF 曲线交换不承载网格'
+    case 'linear-dimension':
+    case 'text':
+    case 'leader':
+    case 'level':
+      return '注释对象不导出：draft-rs 只写 TEXT（尺寸/引线/标高没有对应图元）'
+    default:
+      return `曲面/其他对象（${def.kind}）不导出：DXF 交换只走曲线`
+  }
+}
+
+/**
+ * 文档 → DXF 扁平图元（纯函数）。
+ *
+ * @param document 当前几何文档（不修改）
+ * @param options.filename 下载文件名；缺省 `model.dxf`
+ */
+export function documentToDxf(
+  document: ArchDocument,
+  options: { filename?: string } = {},
+): GeoDxfExport {
+  const entities: DraftEntity[] = []
+  const skipped: GeoDxfSkipped[] = []
+  const notes: string[] = []
+  let curves = 0
+  let sampled = 0
+
+  for (const def of document.objects) {
+    const layer = layerNameOf(document, def.layerId)
+    if (!EXPORT_CURVE_KINDS.has(def.kind)) {
+      skipped.push({ id: def.id, kind: def.kind, layer, reason: skipReasonOf(def) })
+      continue
+    }
+    curves += 1
+    let converted: DraftEntity | { reason: string }
+    if (def.kind === 'line') {
+      converted = lineEntity(def, layer)
+    } else if (def.kind === 'polyline') {
+      converted = polylineEntity(def, layer)
+    } else if (def.kind === 'circle') {
+      converted = circleEntity(def, layer)
+    } else if (def.kind === 'arc') {
+      converted = arcEntity(def, layer)
+    } else {
+      converted = sampledPolylineEntity(document, def, layer)
+    }
+    if ('reason' in converted) {
+      skipped.push({ id: def.id, kind: def.kind, layer, reason: converted.reason })
+      continue
+    }
+    if (SAMPLED_KINDS.has(def.kind)) {
+      sampled += 1
+    }
+    entities.push(converted)
+  }
+
+  if (sampled > 0) {
+    notes.push(
+      `${sampled} 条样条/椭圆/NURBS/修剪/偏移曲线按折线近似导出：draft-rs 的 write_dxf ` +
+        '不支持 SPLINE / ELLIPSE 图元，写折线是当前内核能给出的最接近表示（不是精确曲线）。',
+    )
+  }
+  const layers = Array.isArray(document.layers)
+    ? document.layers
+        .map((layer) => layer.name)
+        .filter((name): name is string => typeof name === 'string' && name.trim() !== '')
+    : []
+  if (layers.length === 0) layers.push('0')
+
+  return {
+    format: 'dxf',
+    filename:
+      typeof options.filename === 'string' && options.filename.trim() !== ''
+        ? options.filename.trim()
+        : 'model.dxf',
+    insunits: GEO_DXF_INSUNITS,
+    layers,
+    entities,
+    stats: {
+      objects: document.objects.length,
+      curves,
+      exported: entities.length,
+      sampled,
+      skipped: skipped.length,
+    },
+    skipped,
+    notes,
+    bbox: bboxOfEntities(entities),
+  }
+}
+
+/** 导出结果 → `draft_io.write_dxf` 的输入 JSON。 */
+export function toDraftWriteJson(exported: GeoDxfExport): string {
+  return JSON.stringify({
+    layers: exported.layers,
+    entities: exported.entities,
+    insunits: exported.insunits,
+  })
+}
+
+/* ───────────────────────────── DXF → 文档对象 ───────────────────────────── */
+
+/** 导入侧只产生曲线（与"DXF 交换只走曲线"一致）。 */
+export type GeoDxfCreateInput =
+  | { readonly kind: 'line'; readonly start: Vec3; readonly end: Vec3 }
+  | { readonly kind: 'polyline'; readonly points: readonly Vec3[]; readonly closed: boolean }
+  | {
+      readonly kind: 'circle'
+      readonly center: Vec3
+      readonly normal: Vec3
+      readonly radius: number
+    }
+  | { readonly kind: 'arc'; readonly start: Vec3; readonly through: Vec3; readonly end: Vec3 }
+  | {
+      readonly kind: 'spline'
+      readonly fitPoints: readonly Vec3[]
+      readonly closed: boolean
+    }
+  | {
+      readonly kind: 'nurbs-curve'
+      readonly degree: number
+      readonly controlPoints: readonly Vec3[]
+      readonly weights?: readonly number[]
+      readonly knots: readonly number[]
+      readonly multiplicities: readonly number[]
+      readonly periodic: boolean
+    }
+
+/** 原始 DXF 扫描到的 SPLINE（draft-rs 只报 `other`，几何要自己补）。 */
+interface RawSpline {
+  readonly fitPoints: readonly Vec3[]
+  readonly controlPoints: readonly Vec3[]
+  readonly degree: number
+  readonly knots: readonly number[]
+  readonly weights: readonly number[]
+  readonly periodic: boolean
+  readonly closed: boolean
+}
+
+interface RawDxfScan {
+  readonly splines: readonly RawSpline[]
+  readonly inserts: readonly string[]
+  readonly binary: boolean
+}
+
+function parseNumber(value: string): number | undefined {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : undefined
+}
+
+function parsePointGroups(
+  codes: readonly (readonly [number, string])[],
+  xCode: number,
+  yCode: number,
+  zCode: number,
+): Vec3[] {
+  const xs: number[] = []
+  const ys: number[] = []
+  const zs: number[] = []
+  for (const [code, raw] of codes) {
+    const value = parseNumber(raw)
+    if (value === undefined) continue
+    if (code === xCode) xs.push(value)
+    else if (code === yCode) ys.push(value)
+    else if (code === zCode) zs.push(value)
+  }
+  const count = Math.min(xs.length, ys.length, zs.length)
+  const points: Vec3[] = []
+  for (let index = 0; index < count; index += 1) {
+    const x = xs[index]
+    const y = ys[index]
+    const z = zs[index]
+    if (x === undefined || y === undefined || z === undefined) continue
+    points.push([x, y, z])
+  }
+  return points
+}
+
+/**
+ * 扫描 ASCII DXF 的 ENTITIES 段，补出 draft-rs 不解析的信息。
+ *
+ * 只做两件事：SPLINE 的控制点/拟合点/节点/权，以及 INSERT 的块名（用于
+ * "文件里有多少块引用没导入"的如实报告）。其余实体仍以 draft-rs 的结果为准。
+ * 二进制 DXF 直接返回空扫描（`binary: true`，由调用方写进 notes）。
+ */
+export function scanDxfEntities(bytes: Uint8Array): RawDxfScan {
+  const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes)
+  if (text.startsWith('AutoCAD Binary DXF')) {
+    return { splines: [], inserts: [], binary: true }
+  }
+  const lines = text.replace(/^\uFEFF/, '').split(/\r\n|\n|\r/)
+  const pairs: [number, string][] = []
+  for (let index = 0; index + 1 < lines.length; index += 2) {
+    const code = Number(lines[index]?.trim())
+    if (!Number.isInteger(code)) continue
+    pairs.push([code, lines[index + 1] ?? ''])
+  }
+
+  interface RawEntity {
+    type: string
+    codes: [number, string][]
+  }
+  const entities: RawEntity[] = []
+  let section = ''
+  let current: RawEntity | null = null
+  for (let index = 0; index < pairs.length; index += 1) {
+    const pair = pairs[index]
+    if (pair === undefined) continue
+    const [code, value] = pair
+    if (code === 0 && value.trim() === 'SECTION') {
+      const next = pairs[index + 1]
+      if (next !== undefined && next[0] === 2) {
+        section = next[1].trim()
+        index += 1
+      }
+      current = null
+      continue
+    }
+    if (code === 0 && value.trim() === 'ENDSEC') {
+      section = ''
+      current = null
+      continue
+    }
+    if (code === 0) {
+      if (section === 'ENTITIES') {
+        current = { type: value.trim().toUpperCase(), codes: [] }
+        entities.push(current)
+      } else {
+        current = null
+      }
+      continue
+    }
+    if (section === 'ENTITIES' && current !== null) current.codes.push(pair)
+  }
+
+  const splines: RawSpline[] = []
+  const inserts: string[] = []
+  for (const entity of entities) {
+    if (entity.type === 'INSERT') {
+      const name = entity.codes.find(([code]) => code === 2)?.[1]?.trim()
+      inserts.push(name !== undefined && name !== '' ? name : '(未命名块)')
+      continue
+    }
+    if (entity.type !== 'SPLINE') continue
+    const degreeCode = entity.codes.find(([code]) => code === 71)?.[1]
+    const flagsCode = entity.codes.find(([code]) => code === 70)?.[1]
+    const degree = degreeCode === undefined ? 3 : Number.parseInt(degreeCode, 10)
+    const flags = flagsCode === undefined ? 0 : Number.parseInt(flagsCode, 10)
+    const knots = entity.codes
+      .filter(([code]) => code === 40)
+      .map(([, raw]) => parseNumber(raw))
+      .filter((value): value is number => value !== undefined)
+    const weights = entity.codes
+      .filter(([code]) => code === 41)
+      .map(([, raw]) => parseNumber(raw))
+      .filter((value): value is number => value !== undefined)
+    const controlPoints = parsePointGroups(entity.codes, 10, 20, 30)
+    const fitPoints = parsePointGroups(entity.codes, 11, 21, 31)
+    splines.push({
+      fitPoints,
+      controlPoints,
+      degree: Number.isFinite(degree) && degree >= 1 ? degree : 3,
+      knots,
+      weights,
+      periodic: (flags & 2) !== 0,
+      closed: (flags & 1) !== 0,
+    })
+  }
+  return { splines, inserts, binary: false }
+}
+
+/** 节点值列表 → {knots, multiplicities}（重复值合并）。 */
+export function knotsToMultiplicities(
+  rawKnots: readonly number[],
+): { knots: number[]; multiplicities: number[] } | undefined {
+  if (rawKnots.length < 2) return undefined
+  const knots: number[] = []
+  const multiplicities: number[] = []
+  for (const knot of rawKnots) {
+    if (!isFiniteNumber(knot)) return undefined
+    const lastIndex = knots.length - 1
+    if (lastIndex >= 0 && knots[lastIndex] === knot) {
+      multiplicities[lastIndex] = (multiplicities[lastIndex] ?? 1) + 1
+    } else {
+      knots.push(knot)
+      multiplicities.push(1)
+    }
+  }
+  // 节点必须严格升序（重复值已在上面合并）。
+  for (let index = 1; index < knots.length; index += 1) {
+    if (!((knots[index] ?? 0) > (knots[index - 1] ?? 0))) return undefined
+  }
+  return { knots, multiplicities }
+}
+
+/** 一个 SPLINE（有控制点+节点）能否落成精确的 `nurbs-curve`。 */
+function splineToNurbs(
+  spline: RawSpline,
+  unitFactor: number,
+): GeoDxfCreateInput | { reason: string } {
+  const poles = spline.controlPoints
+  if (poles.length < spline.degree + 1) {
+    return { reason: 'SPLINE 控制点数少于 degree+1，无法构造 NURBS' }
+  }
+  const combined = knotsToMultiplicities(spline.knots)
+  if (combined === undefined) {
+    return { reason: 'SPLINE 节点向量缺失或不是严格升序，无法构造 NURBS' }
+  }
+  const { knots, multiplicities } = combined
+  const total = multiplicities.reduce((sum, value) => sum + value, 0)
+  const expected = spline.periodic
+    ? poles.length + (multiplicities[0] ?? 0)
+    : poles.length + spline.degree + 1
+  if (total !== expected) {
+    return {
+      reason:
+        `SPLINE 节点重数之和 ${total} 与控制点数 ${poles.length} / degree ${spline.degree} ` +
+        `不匹配（应为 ${expected}），无法构造 NURBS`,
+    }
+  }
+  const weights =
+    spline.weights.length === poles.length && spline.weights.every((value) => value > 0)
+      ? spline.weights
+      : undefined
+  const scaled = poles.map((point) => vec(...scalePoint(point, unitFactor)))
+  // 文档校验器拒绝重复极点；先在这里判掉，避免整批导入被一条坏 SPLINE 拖垮。
+  for (let index = 0; index < scaled.length; index += 1) {
+    for (let other = index + 1; other < scaled.length; other += 1) {
+      const left = scaled[index]
+      const right = scaled[other]
+      if (left !== undefined && right !== undefined && samePoint(left, right)) {
+        return { reason: 'SPLINE 控制点重复（文档要求同一极点只出现一次）' }
+      }
+    }
+  }
+  const result: GeoDxfCreateInput = {
+    kind: 'nurbs-curve',
+    degree: spline.degree,
+    controlPoints: scaled,
+    knots: [...knots],
+    multiplicities: [...multiplicities],
+    periodic: spline.periodic,
+    ...(weights === undefined ? {} : { weights: [...weights] }),
+  }
+  return result
+}
+
+function scalePoint(point: Vec3, factor: number): [number, number, number] {
+  return [point[0] * factor, point[1] * factor, point[2] * factor]
+}
+
+function splineToFitSpline(
+  spline: RawSpline,
+  unitFactor: number,
+): GeoDxfCreateInput | { reason: string } {
+  const fitPoints = spline.fitPoints.map((point) => vec(...scalePoint(point, unitFactor)))
+  if (fitPoints.length < 2) return { reason: 'SPLINE 没有可用的拟合点' }
+  const closed = spline.closed
+  if (closed && fitPoints.length < 3) return { reason: '闭合 SPLINE 至少需要 3 个拟合点' }
+  for (let index = 0; index < fitPoints.length; index += 1) {
+    const point = fitPoints[index]
+    if (point === undefined) continue
+    for (let other = index + 1; other < fitPoints.length; other += 1) {
+      const candidate = fitPoints[other]
+      if (candidate !== undefined && samePoint(point, candidate)) {
+        return { reason: 'SPLINE 拟合点重复（文档要求同一拟合点只出现一次）' }
+      }
+    }
+  }
+  return { kind: 'spline', fitPoints, closed }
+}
+
+/** 去掉连续重复点（DXF 里常见），并给出闭合标志。 */
+function dedupeConsecutive(points: readonly Vec3[]): Vec3[] {
+  const result: Vec3[] = []
+  for (const point of points) {
+    const last = result[result.length - 1]
+    if (last !== undefined && samePoint(last, point)) continue
+    result.push(point)
+  }
+  return result
+}
+
+/** 折线/多段线导入；重复点会先清理，清理后不满足约束就整条跳过。 */
+function polylineImport(
+  points: readonly Vec3[],
+  closedInput: boolean,
+  unitFactor: number,
+): GeoDxfCreateInput | { reason: string } {
+  let points3d = dedupeConsecutive(points)
+  let closed = closedInput
+  if (closed && points3d.length >= 2) {
+    const first = points3d[0]
+    const last = points3d[points3d.length - 1]
+    if (first !== undefined && last !== undefined && samePoint(first, last)) {
+      points3d = points3d.slice(0, -1)
+    }
+  }
+  const scaled = points3d.map((point) => vec(...scalePoint(point, unitFactor)))
+  if (scaled.length < 2) return { reason: '折线少于两个不同顶点' }
+  if (closed && scaled.length < 3) {
+    // 2 点闭合等于原路折返；转成开放折线并留给 note 说明，而不是伪造面积语义。
+    closed = false
+  }
+  for (let index = 0; index < scaled.length; index += 1) {
+    const point = scaled[index]
+    if (point === undefined) continue
+    for (let other = index + 1; other < scaled.length; other += 1) {
+      const candidate = scaled[other]
+      if (candidate !== undefined && samePoint(point, candidate)) {
+        return { reason: '折线含非连续的重复顶点（文档校验不允许）' }
+      }
+    }
+  }
+  return { kind: 'polyline', points: scaled, closed }
+}
+
+function points3dOf(entity: DraftEntity): Vec3[] {
+  const raw = entity.points3d
+  if (Array.isArray(raw) && raw.length >= 6 && raw.length % 3 === 0) {
+    const points: Vec3[] = []
+    for (let index = 0; index + 2 < raw.length; index += 3) {
+      const x = raw[index]
+      const y = raw[index + 1]
+      const z = raw[index + 2]
+      if (!isFiniteNumber(x) || !isFiniteNumber(y) || !isFiniteNumber(z)) return []
+      points.push(vec(x, y, z))
+    }
+    return points
+  }
+  return []
+}
+
+/**
+ * 导入：`DraftDocument` → 文档创建输入（一条批量创建 = 一条 undo）。
+ *
+ * `bytes` 是原始 DXF（可选）：给出时用 {@link scanDxfEntities} 补 SPLINE 与块
+ * 引用计数；不给时 SPLINE 只能报告为 skipped（draft-rs 不给几何）。
+ */
+export function draftToImportInputs(
+  draft: DraftDocument,
+  options: { bytes?: Uint8Array } = {},
+): GeoDxfImport | GeoDxfImportFailure {
+  const units = resolveDxfUnits(draft.insunits)
+  if (units.ok !== true) return units
+  const unitFactor = units.factor
+  const raw =
+    options.bytes === undefined
+      ? ({ splines: [], inserts: [], binary: false } as RawDxfScan)
+      : scanDxfEntities(options.bytes)
+  const splineQueue = [...raw.splines]
+  const entities = draft.entities()
+
+  const objects: GeoDxfCreateInput[] = []
+  const skipped: GeoDxfSkipped[] = []
+  const notes: string[] = []
+  if (units.note !== undefined) notes.push(units.note)
+  if (raw.binary) {
+    notes.push('二进制 DXF：无法补充扫描 SPLINE/INSERT，未支持实体以 draft-rs 的报告为准。')
+  }
+
+  const layers = new Set<string>()
+  let splines = 0
+  for (const entity of entities) {
+    const layer = typeof entity.layer === 'string' && entity.layer !== '' ? entity.layer : '0'
+    layers.add(layer)
+    const base = { kind: entity.kind, rawType: entity.rawType, layer }
+    const skip = (reason: string): void => {
+      skipped.push({ ...base, reason })
+    }
+
+    if (entity.kind === 'line') {
+      const points3d = points3dOf(entity)
+      const raw: Vec3[] =
+        points3d.length >= 2
+          ? points3d
+          : [
+              [entity.points[0] ?? 0, entity.points[1] ?? 0, 0],
+              [entity.points[2] ?? 0, entity.points[3] ?? 0, 0],
+            ]
+      const start = raw[0]
+      const end = raw[1]
+      if (start === undefined || end === undefined) {
+        skip('LINE 坐标不足')
+        continue
+      }
+      const scaledStart = vec(...scalePoint(start, unitFactor))
+      const scaledEnd = vec(...scalePoint(end, unitFactor))
+      if (samePoint(scaledStart, scaledEnd)) {
+        skip('LINE 两端点重合')
+        continue
+      }
+      objects.push({ kind: 'line', start: scaledStart, end: scaledEnd })
+      continue
+    }
+
+    if (entity.kind === 'polyline' || entity.kind === 'polyline3d') {
+      let source = points3dOf(entity)
+      if (source.length === 0) {
+        const flat = entity.points
+        const converted: Vec3[] = []
+        for (let index = 0; index + 1 < flat.length; index += 2) {
+          const x = flat[index]
+          const y = flat[index + 1]
+          if (!isFiniteNumber(x) || !isFiniteNumber(y)) continue
+          converted.push(vec(x, y, entity.elevation ?? 0))
+        }
+        source = converted
+      }
+      // LWPOLYLINE 顶点在 OCS 里（带挤出方向）；POLYLINE3D 的顶点本来就是 WCS。
+      if (entity.kind === 'polyline' && isVec3(entity.normal)) {
+        const normal = normalize(entity.normal)
+        if (normal !== undefined) {
+          const basis = ocsBasis(normal)
+          source = source.map((point) => ocsToWcs(point[0], point[1], point[2], basis))
+        }
+      }
+      if (source.length === 0) {
+        skip(`${entity.rawType} 没有可用顶点`)
+        continue
+      }
+      if (
+        Array.isArray(entity.bulges) &&
+        entity.bulges.some((bulge) => isFiniteNumber(bulge) && Math.abs(bulge) > EPS)
+      ) {
+        notes.push(
+          `${entity.rawType} 图元含 bulge 弧段：CAD3D 折线只存直线段，已按顶点折线导入（弧段被拉直）。`,
+        )
+      }
+      const converted = polylineImport(source, entity.closed === true, unitFactor)
+      if ('reason' in converted) {
+        skip(converted.reason)
+        continue
+      }
+      objects.push(converted)
+      continue
+    }
+
+    if (entity.kind === 'circle' || entity.kind === 'arc') {
+      const normal = isVec3(entity.normal) ? normalize(entity.normal) : vec(0, 0, 1)
+      if (normal === undefined) {
+        skip(`${entity.rawType} 的挤出方向为零向量`)
+        continue
+      }
+      const basis = ocsBasis(normal)
+      const center = ocsToWcs(
+        entity.points[0] ?? 0,
+        entity.points[1] ?? 0,
+        entity.elevation ?? 0,
+        basis,
+      )
+      const radius = entity.points[2] ?? 0
+      if (!(isFiniteNumber(radius) && radius > EPS)) {
+        skip(`${entity.rawType} 半径无效`)
+        continue
+      }
+      const scaledCenter = vec(...scalePoint(center, unitFactor))
+      const scaledRadius = radius * unitFactor
+      if (entity.kind === 'circle') {
+        objects.push({
+          kind: 'circle',
+          center: scaledCenter,
+          normal,
+          radius: scaledRadius,
+        })
+        continue
+      }
+      const startAngle = entity.points[3] ?? 0
+      const endAngle = entity.points[4] ?? 0
+      const rawSweep = endAngle - startAngle
+      const sweep = ((rawSweep % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)
+      if (!(sweep > EPS)) {
+        skip('ARC 起止角相同（零扫掠）')
+        continue
+      }
+      const pointAt = (angle: number): Vec3 => {
+        const offsetX = Math.cos(angle) * radius
+        const offsetY = Math.sin(angle) * radius
+        return [
+          center[0] + basis.ax[0] * offsetX + basis.ay[0] * offsetY,
+          center[1] + basis.ax[1] * offsetX + basis.ay[1] * offsetY,
+          center[2] + basis.ax[2] * offsetX + basis.ay[2] * offsetY,
+        ]
+      }
+      const start = pointAt(startAngle)
+      const through = pointAt(startAngle + sweep / 2)
+      const end = pointAt(startAngle + sweep)
+      objects.push({
+        kind: 'arc',
+        start: vec(...scalePoint(start, unitFactor)),
+        through: vec(...scalePoint(through, unitFactor)),
+        end: vec(...scalePoint(end, unitFactor)),
+      })
+      continue
+    }
+
+    if (entity.kind === 'other' && entity.rawType === 'SPLINE') {
+      const rawSpline = splineQueue.shift()
+      if (rawSpline === undefined) {
+        skip('SPLINE 几何不可得：draft-rs 只给出原始类型名，且原始扫描未找到对应实体')
+        continue
+      }
+      const fit = splineToFitSpline(rawSpline, unitFactor)
+      if (!('reason' in fit)) {
+        objects.push(fit)
+        splines += 1
+        continue
+      }
+      const nurbs = splineToNurbs(rawSpline, unitFactor)
+      if ('reason' in nurbs) {
+        skip(`${fit.reason}；${nurbs.reason}`)
+        continue
+      }
+      objects.push(nurbs)
+      splines += 1
+      notes.push('SPLINE 无拟合点，已按控制点 + 节点向量落成精确 NURBS 曲线。')
+      continue
+    }
+
+    if (entity.kind === 'other') {
+      skip(
+        `${entity.rawType} 未支持：draft-rs 只把它归为 other，没有可用的扁平几何；` +
+          '需要该实体时请先在原 CAD 里炸开/转换为 LINE/LWPOLYLINE/CIRCLE/ARC。',
+      )
+      continue
+    }
+
+    skip(`${entity.rawType} 不导入：当前只转换曲线（LINE/LWPOLYLINE/POLYLINE/CIRCLE/ARC/SPLINE）。`)
+  }
+
+  if (raw.inserts.length > 0) {
+    const names = [...new Set(raw.inserts)].slice(0, 8).join('、')
+    notes.push(
+      `文件含 ${raw.inserts.length} 个 INSERT 块引用（${names}${raw.inserts.length > 8 ? '…' : ''}）` +
+        '，未导入：draft-rs 不解析块内几何，块实例也没有 DXF 曲线表示；请先在原 CAD 里炸开。',
+    )
+  }
+  if (layers.size > 0) {
+    const listed = [...layers].slice(0, 12).join('、')
+    notes.push(
+      `DXF 图层（${listed}${layers.size > 12 ? '…' : ''}）未映射成文档图层：` +
+        '导入对象全部落在当前图层；需要分层请在导入后新建图层并分配。',
+    )
+  }
+
+  return {
+    ok: true,
+    objects,
+    layers: [...layers],
+    skipped,
+    notes: [...new Set(notes)],
+    insunits: units.insunits,
+    unitFactor,
+    stats: {
+      entities: entities.length,
+      imported: objects.length,
+      skipped: skipped.length,
+      splines,
+      blocks: raw.inserts.length,
+    },
+  }
+}
