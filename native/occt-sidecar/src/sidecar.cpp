@@ -167,6 +167,10 @@ json Sidecar::handshakeJson() const {
       {"setSurfacePole", true},
       {"rebuildFace", true},
       {"meshToBrep", true},
+      // P269：任意 B-Rep 的选定边倒圆角（FilletEdge）。与 K2 的 `filletBox`
+      // 是两件事：filletBox 只接受尺寸、对 12 条箱棱统一切；本项接受 BRep
+      // 字节 + 边号/全选，是 polysurface 面级编辑要用的能力。
+      {"filletBrepEdges", true},
       // BREP/STL 不依赖 DataExchange：BRepTools 在 ModelingData、STL 由
       // BRepMesh 三角化直接写。STEP/IGES 属于 DataExchange，最小构建没编，
       // 这里明确报 false，不让调用方按参数错误排查。
@@ -420,6 +424,74 @@ json Sidecar::meshToBrep(const json& params) {
   return std::move(result.payload);
 }
 
+json Sidecar::filletBrepEdges(const json& params) {
+  Session& session = requireSession(params);
+  const std::string bytesBase64 = requireString(params, "bytesBase64", "bytesBase64");
+  const std::string text = base64Decode(bytesBase64);
+  if (text.size() > kMaxBrepEditBytes) {
+    fail("sidecar-limit-exceeded",
+         "BRep 字节 " + std::to_string(text.size()) + " B 超过边圆角上限 " +
+             std::to_string(kMaxBrepEditBytes) + " B；请先简化/分割形状。");
+  }
+  if (!params.contains("radius")) {
+    fail("sidecar-invalid-parameter", "缺少 radius（正数，单位米）。");
+  }
+  const double radius = requireNumber(params["radius"], "radius");
+  if (!(radius > 0)) {
+    fail("sidecar-invalid-parameter", "radius 必须 > 0（单位米）。");
+  }
+
+  std::vector<int> edgeIndices;
+  if (params.contains("edgeIndices") && !params["edgeIndices"].is_null()) {
+    if (!params["edgeIndices"].is_array()) {
+      fail("sidecar-invalid-parameter", "edgeIndices 必须是 0 基边号数组。");
+    }
+    for (std::size_t index = 0; index < params["edgeIndices"].size(); ++index) {
+      const json& value = params["edgeIndices"][index];
+      if (!value.is_number_integer()) {
+        fail("sidecar-invalid-parameter",
+             "edgeIndices[" + std::to_string(index) + "] 必须是整数（0 基）。");
+      }
+      const int edgeIndex = value.get<int>();
+      if (edgeIndex < 0) {
+        fail("sidecar-invalid-parameter",
+             "edgeIndices[" + std::to_string(index) + "] 必须 >= 0（0 基）。");
+      }
+      edgeIndices.push_back(edgeIndex);
+    }
+  }
+  bool selectAll = false;
+  if (params.contains("selectAll") && !params["selectAll"].is_null()) {
+    if (!params["selectAll"].is_boolean()) {
+      fail("sidecar-invalid-parameter", "selectAll 必须是布尔值。");
+    }
+    selectAll = params["selectAll"].get<bool>();
+  }
+  const bool hasSelectors =
+      params.contains("edgeSelectors") && !params["edgeSelectors"].is_null();
+  const int selectionModes = (edgeIndices.empty() ? 0 : 1) + (hasSelectors ? 1 : 0) +
+                             (selectAll ? 1 : 0);
+  if (selectionModes != 1) {
+    fail("sidecar-invalid-parameter",
+         "edgeIndices（非空）、edgeSelectors（非空）、selectAll=true 必须恰好给一个。");
+  }
+
+  const double deflection = optionalNumber(params, "deflection", kDefaultDeflection);
+  const TopoDS_Shape shape = importBrepText(text);
+  // 几何选择器在本地形状上解析成唯一边号：文档拓扑可能按面重复导出边，
+  // 直接拿文档边号在 sidecar 的唯一边表里会错位（P269）。
+  if (hasSelectors) {
+    edgeIndices = resolveEdgeSelectors(shape, params["edgeSelectors"]);
+  }
+  ++session.shapeSequence;
+  const std::string shapeId = "shape-" + std::to_string(session.shapeSequence);
+  // 不登记结果到 shapes：本方法返回完整 BRep 字节，结果由调用方持久化；
+  // 登记一份只会白占会话形状配额（polysurface 编辑是"每次一个新快照"）。
+  BrepFilletResult result = bio::occt::filletBrepEdges(shape, edgeIndices, selectAll, radius,
+                                                       deflection, kMaxTriangles, shapeId);
+  return std::move(result.payload);
+}
+
 /* ─────────────────── K3：body（完整 SolidKernel 核心） ─────────────────── */
 
 json Sidecar::createBody(const json& params) {
@@ -563,6 +635,7 @@ json Sidecar::handle(const std::string& method, const json& params) {
   if (method == "setSurfacePole") return setSurfacePole(params);
   if (method == "rebuildFace") return rebuildFace(params);
   if (method == "meshToBrep") return meshToBrep(params);
+  if (method == "filletBrepEdges") return filletBrepEdges(params);
   if (method == "createBody") return createBody(params);
   if (method == "booleanBody") return booleanBody(params);
   if (method == "transformBody") return transformBody(params);

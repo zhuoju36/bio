@@ -15,6 +15,7 @@ import {
   parseBodyInfoResult,
   parseBodyQueryResult,
   parseBodyTessellationResult,
+  parseBrepFilletResult,
   parseControlNet,
   parseExportResult,
   parseHandshakeResult,
@@ -484,5 +485,114 @@ describe('body 能力与结果（K3）', () => {
         }),
       (error: unknown) => sidecarCode(error) === 'sidecar-protocol-invalid',
     )
+  })
+})
+
+describe('边圆角结果校验（P269）', () => {
+  const BREP = Buffer.from('CASCADE Topology V1\nfake-brep\n', 'utf8')
+
+  function filletResult(overrides = {}) {
+    return {
+      shapeId: 'shape-1',
+      brepBase64: BREP.toString('base64'),
+      byteLength: BREP.length,
+      faceCount: 2,
+      edgeCount: 2,
+      vertexCount: 4,
+      solid: false,
+      valid: true,
+      area: 1,
+      bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+      mesh: {
+        positions: [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0],
+        normals: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1],
+        indices: [0, 1, 2, 0, 2, 3],
+        faceOfTriangle: [0, 0],
+      },
+      topology: {
+        solid: false,
+        faceAreas: [0.5, 0.5],
+        faceTriangleCounts: [1, 1],
+        edges: [
+          { points: [0, 0, 0, 1, 0, 0], faceIndices: [0, 1] },
+          { points: [1, 0, 0, 1, 1, 0], faceIndices: [0, 1] },
+        ],
+      },
+      selectedEdgeCount: 2,
+      radius: 0.1,
+      ...overrides,
+    }
+  }
+
+  test('合法结果：字节/拓扑/逐面三角数/选择器原样解码', () => {
+    const result = parseBrepFilletResult(filletResult())
+    assert.equal(result.shapeId, 'shape-1')
+    assert.equal(result.byteLength, BREP.length)
+    assert.equal(result.faceCount, 2)
+    assert.deepEqual(result.topology.faceTriangleCounts, [1, 1])
+    assert.equal(result.topology.edges.length, 2)
+    assert.equal(result.selectedEdgeCount, 2)
+    assert.equal(result.radius, 0.1)
+    assert.equal(result.volume, undefined, '开口 shell 没有体积')
+  })
+
+  test('实体结果：volume 透传；非实体给 volume 拒绝', () => {
+    const solid = parseBrepFilletResult(
+      filletResult({
+        solid: true,
+        volume: 0.9756,
+        topology: { ...filletResult().topology, solid: true },
+      }),
+    )
+    assert.equal(solid.volume, 0.9756)
+    assert.throws(
+      () =>
+        parseBrepFilletResult(
+          filletResult({ volume: 0.5 }),
+        ),
+      (error: unknown) => sidecarCode(error) === 'sidecar-protocol-invalid',
+    )
+  })
+
+  test('畸形结果全部按协议错误拒绝（不返回半截快照）', () => {
+    const base = filletResult()
+    const cases = [
+      { ...base, byteLength: base.byteLength + 1 },
+      { ...base, faceCount: 3 },
+      { ...base, selectedEdgeCount: 3 },
+      { ...base, radius: 0 },
+      {
+        ...base,
+        topology: { ...base.topology, faceAreas: [0.5] },
+      },
+      {
+        ...base,
+        topology: { ...base.topology, faceTriangleCounts: [1, 2] },
+      },
+      {
+        ...base,
+        topology: { ...base.topology, faceTriangleCounts: [2, 2] },
+      },
+      {
+        ...base,
+        topology: {
+          ...base.topology,
+          edges: [{ points: [0, 0, 0], faceIndices: [] }],
+        },
+      },
+      {
+        ...base,
+        mesh: { ...base.mesh, indices: [0, 1, 9] },
+      },
+      { ...base, area: -1 },
+      { ...base, brepBase64: '***' },
+    ]
+    for (const value of cases) {
+      assert.throws(
+        () => parseBrepFilletResult(value),
+        (error: unknown) => sidecarCode(error) === 'sidecar-protocol-invalid',
+        JSON.stringify(value).slice(0, 160),
+      )
+    }
   })
 })

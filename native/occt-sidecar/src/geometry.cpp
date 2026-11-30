@@ -72,6 +72,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -1478,6 +1479,359 @@ MeshBrepResult meshToBrep(const json& mesh,
     result["volume"] = solidVolume;
   }
   return {shape, std::move(result)};
+}
+
+/* ─────────────── 边圆角（P269：Polysurface 选定边 FilletEdge） ─────────────── */
+
+namespace {
+
+/** 建筑构件半径上限（米）：超过 1 km 几乎一定是单位错误。 */
+constexpr double kMaxFilletRadius = 1.0e3;
+
+/**
+ * 倒圆角结果的完整快照（与 `meshToBrep` 的拓扑/网格口径一致）。
+ *
+ * 客户端要把结果直接写回 `polysurface`（brepBase64 + topology + mesh +
+ * area/bounds/valid），因此这里除了新 BRep 字节，还给出：
+ *  - 逐面面积与**逐面三角数**（P261 面选择/高亮映射用）；
+ *  - 边折线 + 相邻面（新边号与 `topology.edges` 顺序一致，可继续选边）；
+ *  - 写-读往返校验：字节必须能被 OCCT 重新打开且面数/面积一致。
+ */
+json filletSnapshotJson(const TopoDS_Shape& shape,
+                        double deflection,
+                        int maxTriangles,
+                        const std::string& shapeId,
+                        int selectedEdgeCount,
+                        double radius,
+                        bool isSolid,
+                        double solidVolume) {
+  MeshResult meshed = buildMesh(shape, deflection, 0.5, maxTriangles);
+  const Bounds bounds = computeBounds(shape);
+  const double area = surfaceArea(shape);
+  const int faceCount = countSubShapes(shape, TopAbs_FACE);
+  const int edgeCount = countSubShapes(shape, TopAbs_EDGE);
+  const int vertexCount = countSubShapes(shape, TopAbs_VERTEX);
+
+  // 逐面三角数：buildMesh 每个面独立追加三角形，faceOfTriangle 长度 = 三角数。
+  std::vector<int> triangleCounts(static_cast<std::size_t>(faceCount), 0);
+  for (const auto& faceIndex : meshed.mesh["faceOfTriangle"]) {
+    const int index = faceIndex.get<int>();
+    if (index >= 0 && index < faceCount) ++triangleCounts[static_cast<std::size_t>(index)];
+  }
+
+  json faceAreas = json::array();
+  json faceTriangleCounts = json::array();
+  int faceIndex = 0;
+  for (TopExp_Explorer explorer(shape, TopAbs_FACE); explorer.More(); explorer.Next()) {
+    const TopoDS_Face& face = TopoDS::Face(explorer.Current());
+    GProp_GProps props;
+    BRepGProp::SurfaceProperties(face, props);
+    faceAreas.push_back(props.Mass());
+    faceTriangleCounts.push_back(triangleCounts[static_cast<std::size_t>(faceIndex)]);
+    ++faceIndex;
+  }
+
+  json edges = json::array();
+  {
+    TopTools_DataMapOfShapeInteger faceIndices;
+    int nextFaceIndex = 0;
+    for (TopExp_Explorer explorer(shape, TopAbs_FACE); explorer.More(); explorer.Next()) {
+      faceIndices.Bind(explorer.Current(), nextFaceIndex);
+      ++nextFaceIndex;
+    }
+    TopTools_IndexedMapOfShape edgeMap;
+    TopExp::MapShapes(shape, TopAbs_EDGE, edgeMap);
+    TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+    TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+    for (int index = 1; index <= edgeMap.Extent(); ++index) {
+      const TopoDS_Edge& edge = TopoDS::Edge(edgeMap(index));
+      std::vector<int> adjacent;
+      if (edgeFaces.Contains(edge)) {
+        for (const TopoDS_Shape& face : edgeFaces.FindFromKey(edge)) {
+          if (faceIndices.IsBound(face)) adjacent.push_back(faceIndices.Find(face));
+        }
+      }
+      std::sort(adjacent.begin(), adjacent.end());
+      edges.push_back({
+          {"points", edgePolyline(edge, deflection)},
+          {"faceIndices", adjacent},
+      });
+    }
+  }
+
+  const std::string brep = exportBrepText(shape);
+  // 快照必须能被重新打开：面数/面积与写入前一致，序列化问题不推迟到 restore。
+  {
+    const TopoDS_Shape restored = importBrepText(brep);
+    if (countSubShapes(restored, TopAbs_FACE) != faceCount ||
+        std::abs(surfaceArea(restored) - area) > 1.0e-7 * std::max(1.0, area)) {
+      fail("sidecar-operation-failed",
+           "倒圆角结果的 BRep 字节读回后面数/面积与写入前不一致。");
+    }
+  }
+
+  json result = {
+      {"shapeId", shapeId},
+      {"brepBase64", base64Encode(brep)},
+      {"byteLength", brep.size()},
+      {"faceCount", faceCount},
+      {"edgeCount", edgeCount},
+      {"vertexCount", vertexCount},
+      {"solid", isSolid},
+      {"valid", true},
+      {"area", area},
+      {"bounds", boundsJson(bounds)},
+      {"mesh", std::move(meshed.mesh)},
+      {"topology",
+       {{"solid", isSolid},
+        {"faceAreas", std::move(faceAreas)},
+        {"faceTriangleCounts", std::move(faceTriangleCounts)},
+        {"edges", std::move(edges)}}},
+      {"selectedEdgeCount", selectedEdgeCount},
+      {"radius", radius},
+  };
+  if (isSolid) result["volume"] = solidVolume;
+  return result;
+}
+
+}  // namespace
+
+std::vector<int> resolveEdgeSelectors(const TopoDS_Shape& shape, const json& selectors) {
+  if (!selectors.is_array() || selectors.empty()) {
+    fail("sidecar-invalid-parameter", "edgeSelectors 必须是非空数组。");
+  }
+  if (shape.IsNull()) {
+    fail("sidecar-shape-not-found", "边选择器输入形状为空。");
+  }
+  TopTools_IndexedMapOfShape edgeMap;
+  TopExp::MapShapes(shape, TopAbs_EDGE, edgeMap);
+  if (edgeMap.Extent() == 0) {
+    fail("sidecar-operation-failed", "输入形状没有边，不能匹配选择器。");
+  }
+
+  struct EdgeProbe {
+    int index;  // 0 基
+    gp_Pnt start;
+    gp_Pnt middle;
+    gp_Pnt end;
+  };
+  std::vector<EdgeProbe> probes;
+  probes.reserve(static_cast<std::size_t>(edgeMap.Extent()));
+  for (int index = 1; index <= edgeMap.Extent(); ++index) {
+    const TopoDS_Edge& edge = TopoDS::Edge(edgeMap(index));
+    BRepAdaptor_Curve curve(edge);
+    const double first = curve.FirstParameter();
+    const double last = curve.LastParameter();
+    probes.push_back({index - 1, curve.Value(first),
+                      curve.Value(first + (last - first) * 0.5), curve.Value(last)});
+  }
+
+  std::vector<int> resolved;
+  std::set<int> seen;
+  for (std::size_t selectorIndex = 0; selectorIndex < selectors.size(); ++selectorIndex) {
+    const json& selector = selectors[selectorIndex];
+    const std::string label = "edgeSelectors[" + std::to_string(selectorIndex) + "]";
+    if (!selector.is_object()) {
+      fail("sidecar-invalid-parameter", label + " 必须是对象 {points, tolerance?}。");
+    }
+    if (!selector.contains("points") || !selector["points"].is_array() ||
+        selector["points"].size() < 2) {
+      fail("sidecar-invalid-parameter", label + ".points 至少需要 2 个 Vec3。");
+    }
+    const json& points = selector["points"];
+    std::vector<std::array<double, 3>> parsed;
+    parsed.reserve(points.size());
+    for (std::size_t pointIndex = 0; pointIndex < points.size(); ++pointIndex) {
+      parsed.push_back(
+          parsePole(points[pointIndex], label + ".points[" + std::to_string(pointIndex) + "]"));
+    }
+    // 只有首/尾两点时没有可信的"中点采样"（直边可以取端点平均，曲边会偏），
+    // 此时只按端点匹配；给 3 个点以上才启用中点判定（更能区分同端点的多条边）。
+    const bool hasMiddleSample = parsed.size() >= 3;
+    std::array<double, 3> middlePoint{};
+    if (hasMiddleSample) {
+      middlePoint = parsed[parsed.size() / 2];
+    } else {
+      for (std::size_t axis = 0; axis < 3; ++axis) {
+        middlePoint[axis] = (parsed.front()[axis] + parsed.back()[axis]) * 0.5;
+      }
+    }
+    double tolerance = 1.0e-3;
+    if (selector.contains("tolerance") && !selector["tolerance"].is_null()) {
+      if (!selector["tolerance"].is_number()) {
+        fail("sidecar-invalid-parameter", label + ".tolerance 必须是正有限数（米）。");
+      }
+      tolerance = selector["tolerance"].get<double>();
+      if (!std::isfinite(tolerance) || tolerance <= 0 || tolerance > 1.0) {
+        fail("sidecar-invalid-parameter", label + ".tolerance 必须在 (0, 1] 米内。");
+      }
+    }
+
+    const gp_Pnt selectorStart = toPnt(parsed.front());
+    const gp_Pnt selectorMiddle = toPnt(middlePoint);
+    const gp_Pnt selectorEnd = toPnt(parsed.back());
+    const double toleranceSquared = tolerance * tolerance;
+    auto near = [toleranceSquared](const gp_Pnt& a, const gp_Pnt& b) {
+      return a.SquareDistance(b) <= toleranceSquared;
+    };
+    int matches = 0;
+    int matchedIndex = -1;
+    for (const EdgeProbe& probe : probes) {
+      const bool sameOrientation =
+          near(probe.start, selectorStart) && near(probe.end, selectorEnd);
+      const bool reversedOrientation =
+          near(probe.start, selectorEnd) && near(probe.end, selectorStart);
+      if (!(sameOrientation || reversedOrientation)) continue;
+      if (hasMiddleSample && !near(probe.middle, selectorMiddle)) continue;
+      ++matches;
+      matchedIndex = probe.index;
+    }
+    if (matches == 0) {
+      fail("sidecar-invalid-parameter",
+           label + " 未匹配到任何边（首/尾/中点与本地边的距离超过 tolerance=" +
+               std::to_string(tolerance) + " m）；请重新选择边或改用 edgeIndices。");
+    }
+    if (matches > 1) {
+      fail("sidecar-invalid-parameter",
+           label + " 匹配到 " + std::to_string(matches) +
+               " 条边（选择器几何不唯一）；请改用 edgeIndices 或缩小 tolerance。");
+    }
+    if (seen.insert(matchedIndex).second) resolved.push_back(matchedIndex);
+  }
+  if (resolved.empty()) {
+    fail("sidecar-invalid-parameter", "edgeSelectors 没有解析出任何唯一边。");
+  }
+  return resolved;
+}
+
+BrepFilletResult filletBrepEdges(const TopoDS_Shape& shape,
+                                 const std::vector<int>& edgeIndices,
+                                 bool selectAllEdges,
+                                 double radius,
+                                 double deflection,
+                                 int maxTriangles,
+                                 const std::string& shapeId) {
+  if (shape.IsNull()) {
+    fail("sidecar-shape-not-found", "边圆角输入形状为空。");
+  }
+  requirePositive(radius, "radius");
+  if (radius > kMaxFilletRadius) {
+    fail("sidecar-invalid-parameter", "radius 过大（> 1000 m），请检查单位。");
+  }
+  requireDeflection(deflection);
+  if (selectAllEdges && !edgeIndices.empty()) {
+    fail("sidecar-invalid-parameter", "selectAll 与 edgeIndices 只能给一个。");
+  }
+  if (!selectAllEdges && edgeIndices.empty()) {
+    fail("sidecar-invalid-parameter",
+         "至少选择 1 条边（edgeIndices 非空，或 selectAll=true）。");
+  }
+
+  TopTools_IndexedMapOfShape edgeMap;
+  TopExp::MapShapes(shape, TopAbs_EDGE, edgeMap);
+  const int edgeCount = edgeMap.Extent();
+  if (edgeCount == 0) {
+    fail("sidecar-operation-failed", "输入形状没有边，不能倒圆角。");
+  }
+
+  std::vector<int> selected;  // 0 基
+  if (selectAllEdges) {
+    selected.reserve(static_cast<std::size_t>(edgeCount));
+    for (int index = 0; index < edgeCount; ++index) selected.push_back(index);
+  } else {
+    std::vector<bool> seen(static_cast<std::size_t>(edgeCount), false);
+    for (const int index : edgeIndices) {
+      if (index < 0 || index >= edgeCount) {
+        fail("sidecar-invalid-parameter",
+             "边索引越界：" + std::to_string(index) + "（该形状共 " +
+                 std::to_string(edgeCount) + " 条边，0 基）。");
+      }
+      if (seen[static_cast<std::size_t>(index)]) {
+        fail("sidecar-invalid-parameter", "边索引重复：" + std::to_string(index) + "。");
+      }
+      seen[static_cast<std::size_t>(index)] = true;
+      selected.push_back(index);
+    }
+  }
+
+  // 每个被选边必须有恰好 2 张**不同**的相邻面：开放边界/接缝/非流形边无法
+  // 倒圆角。提前判并说清楚，比让 BRepFilletAPI 失败后只回 "未完成" 更可操作。
+  TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+  TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+  for (const int index : selected) {
+    const TopoDS_Edge& edge = TopoDS::Edge(edgeMap(index + 1));
+    TopTools_IndexedMapOfShape adjacent;
+    if (edgeFaces.Contains(edge)) {
+      for (const TopoDS_Shape& face : edgeFaces.FindFromKey(edge)) adjacent.Add(face);
+    }
+    if (adjacent.Extent() != 2) {
+      fail("sidecar-operation-failed",
+           "边 " + std::to_string(index) + " 有 " + std::to_string(adjacent.Extent()) +
+               " 张不同相邻面（倒圆角要求恰好 2 张）；开放边界/接缝/非流形边不支持。");
+    }
+  }
+
+  TopoDS_Shape result;
+  try {
+    BRepFilletAPI_MakeFillet fillet(shape);
+    for (const int index : selected) {
+      fillet.Add(radius, TopoDS::Edge(edgeMap(index + 1)));
+    }
+    fillet.Build();
+    if (!fillet.IsDone()) {
+      fail("sidecar-operation-failed",
+           "倒圆角失败（OCCT BRepFilletAPI_MakeFillet 未完成）：radius=" +
+               std::to_string(radius) + " m 可能过大，或相邻圆角在角点处相互吞并；失败轮廓 " +
+               std::to_string(fillet.NbFaultyContours()) + " 条、失败顶点 " +
+               std::to_string(fillet.NbFaultyVertices()) + " 个。请减小 radius 或减少所选边。");
+    }
+    result = fillet.Shape();
+  } catch (const Standard_Failure& error) {
+    const std::string detail = error.GetMessageString();
+    fail("sidecar-operation-failed",
+         std::string("倒圆角时 OCCT 抛出异常：") +
+             (detail.empty() ? "（无异常文本）" : detail) +
+             "；请减小 radius 或减少所选边。");
+  }
+  if (result.IsNull()) {
+    fail("sidecar-operation-failed", "倒圆角返回空形状。");
+  }
+
+  const BRepCheck_Analyzer analyzer(result);
+  if (!analyzer.IsValid()) {
+    fail("sidecar-operation-failed",
+         "倒圆角结果未通过 BRepCheck_Analyzer（几何无效，未返回结果）；请减小 radius "
+         "或减少所选边。");
+  }
+
+  // BRepFilletAPI 对实体常返回包含 solid 的 compound（不是 TopoDS_Solid 本身），
+  // 所以"是否实体"按子形状里有没有 solid 判定；GProp 对 compound 一样能积分出
+  // 总体积（多实体求和），这与 filletBox 的 tessellationResult 口径一致。
+  const bool isSolid =
+      result.ShapeType() == TopAbs_SOLID || countSubShapes(result, TopAbs_SOLID) > 0;
+  double solidVolume = 0;
+  if (isSolid) {
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(result, props);
+    solidVolume = props.Mass();
+    if (solidVolume < 0) {
+      bool windingNormalized = false;
+      if (!makeOutwardSolid(result, windingNormalized)) {
+        fail("sidecar-operation-failed", "倒圆角结果体积为负且无法规范化朝向。");
+      }
+      GProp_GProps normalized;
+      BRepGProp::VolumeProperties(result, normalized);
+      solidVolume = normalized.Mass();
+    }
+    if (!(solidVolume > 0)) {
+      fail("sidecar-operation-failed",
+           "倒圆角结果被判为实体但体积不是正数；请检查输入形状是否退化。");
+    }
+  }
+
+  return {result, filletSnapshotJson(result, deflection, maxTriangles, shapeId,
+                                     static_cast<int>(selected.size()), radius, isSolid,
+                                     solidVolume)};
 }
 
 }  // namespace bio::occt

@@ -52,6 +52,51 @@ ShapeTessellation tessellateFilletBox(const std::array<double, 3>& size,
                          int maxTriangles,
                          const std::string& shapeId);
 
+/**
+ * 任意 B-Rep 的**选定边**倒圆角（P269，FilletEdge）。
+ *
+ * `edgeIndices` 是 0 基边号，顺序与 `TopExp::MapShapes(TopAbs_EDGE)` 一致
+ * （`topology.edges` 同口径）；`selectAllEdges=true` 时改为全部唯一边。两者
+ * 只能给一个。真正调用 `BRepFilletAPI_MakeFillet`（与 `tessellateFilletBox`
+ * 同一条 OCCT 能力，只是边由调用方指定、结果按完整快照返回）。
+ *
+ * 不支持的方向**明确报错**，不做近似：
+ *  - 开放边界边（相邻面 != 2）与接缝/非流形边（唯一相邻面 != 2）拒绝；
+ *  - 变半径、混接（BlendEdge）、同一次调用里多个不同半径都不在本方法范围；
+ *  - 半径过大 / 相邻圆角在角点相互吞并时由 OCCT 判定失败，返回带失败轮廓
+ *    与失败顶点数的可操作错误，不返回半成品。
+ */
+struct BrepFilletResult {
+  TopoDS_Shape shape;
+  json payload;
+};
+
+BrepFilletResult filletBrepEdges(const TopoDS_Shape& shape,
+                                 const std::vector<int>& edgeIndices,
+                                 bool selectAllEdges,
+                                 double radius,
+                                 double deflection,
+                                 int maxTriangles,
+                                 const std::string& shapeId);
+
+/**
+ * 把**几何边选择器**解析成 0 基边号（P269）。
+ *
+ * 文档里的 `topology.edges` 可能按"逐面导出"重复（一条几何边出现两次，
+ * wasm 快照常见），而 sidecar 的 `TopExp::MapShapes` 是唯一边。直接用文档
+ * 边号会错位，所以客户端可以改传选择器：
+ *
+ * ```json
+ * [{ "points": [[x0,y0,z0], [x1,y1,z1], ...], "tolerance": 0.002 }]
+ * ```
+ *
+ * `points` 至少 2 个世界坐标点（首/尾），建议再带一个中点；sidecar 用
+ * 首/尾/中点与本地每条边比较（首尾可反向），匹配**恰好一条**才接受。
+ * 无匹配/歧义/重复都会明确失败，不静默挑一条。重复选择同一条几何边会
+ * 去重（文档的重复拓扑边指向同一几何边是正常情况）。
+ */
+std::vector<int> resolveEdgeSelectors(const TopoDS_Shape& shape, const json& selectors);
+
 /** 由极点/权值构造 clamped B 样条曲面（节点由本函数生成）。 */
 Handle(Geom_BSplineSurface) makeBsplineSurface(const json& poles,
                                                const json* weights,
