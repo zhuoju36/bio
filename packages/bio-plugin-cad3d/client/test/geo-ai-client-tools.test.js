@@ -689,7 +689,7 @@ test('工具表：102 条、全部 cad.*、字段形状符合 ClientToolDescript
   const { tools } = table({ session: createMockSession() })
   assert.equal(
     tools.length,
-    100,
+    102,
     102,
     `工具数应为 102（100 + P294 的 2 条 DXF 工具），实际 ${tools.length}`,
   )
