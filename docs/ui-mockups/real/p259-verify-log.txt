@@ -1,5 +1,5 @@
-演示服务 PID=4169128（端口 5523，数据 /tmp/p259-arch-data）
-SERVER bio 最小 UI 已启动: http://127.0.0.1:5523
+演示服务 PID=57161（端口 5398，数据 /tmp/p259-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5398
 PASS 演示服务就绪
 PASS 能力 cad3d = true
 PASS wasm 内核预热成功
@@ -11,7 +11,7 @@ PASS chain 面积 = 32：32
 PASS snapshot(brepId) 200：200
 PASS 快照含非空 brepBase64：2016
 PASS 快照 2 张面：2
-PASS 每张面面积 = 16：[{"area":16},{"area":16}]
+PASS 每张面面积 = 16：[{"area":16,"triangleCount":2},{"area":16,"triangleCount":2}]
 PASS 快照边 ≥6：8
 PASS 每条边有折线点与相邻面
 PASS 快照显示网格非空：{"t":4,"v":8}
@@ -148,7 +148,7 @@ P259 验收：84/84 PASS
     {
       "label": "每张面面积 = 16",
       "pass": true,
-      "detail": "[{\"area\":16},{\"area\":16}]"
+      "detail": "[{\"area\":16,\"triangleCount\":2},{\"area\":16,\"triangleCount\":2}]"
     },
     {
       "label": "快照边 ≥6",
