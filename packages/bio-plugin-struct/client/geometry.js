@@ -13,6 +13,7 @@
  *  - 面对退化输入（零长构件、共线宽度方向、NaN 坐标）返回 `null` 或一个
  *    可用的退化结果，**不抛异常**：视口不能因为一条坏构件整屏白掉。
  */
+import { nominalSectionSize } from './section-profile.js'
 
 /** 浮点比较阈值：米制模型下 1e-9 远小于任何有工程意义的尺寸。 */
 const EPS = 1e-9
@@ -99,31 +100,92 @@ export function perpendicular(axis) {
 }
 
 /**
+ * 默认截面宽向（= 派生 `frameAxes` 的 `e2`，内核 `frame3d` 同式）。
+ *
+ * 水平 / 斜杆取 `normalize(Z × 杆轴)` 的水平横向垂线；竖向杆退化为全局 x。
+ * 判据是**未归一化的水平分量长度 > 1e-12 m**，与 `bio-struct-analysis` 的
+ * `FRAME_AXIS_VERTICAL_TOLERANCE` 逐位一致——视口在缺 `bDir` 时也得到与
+ * 求解器同一个局部基，而不是拿世界 `[0,1,0]` 硬套。
+ *
+ * @param {number[]} from
+ * @param {number[]} to
+ * @returns {number[]} 单位向量
+ */
+export function defaultSectionWidth(from, to) {
+  const dx = to[0] - from[0]
+  const dy = to[1] - from[1]
+  const horizontal = Math.hypot(dx, dy)
+  return horizontal > 1e-12 ? [-dy / horizontal, dx / horizontal, 0] : [1, 0, 0]
+}
+
+/**
+ * 绕单位轴 `axis` 按右手定则旋转 `vector`（Rodrigues 公式，不要求轴过原点）。
+ *
+ * 与 `bio-struct-model` 的 `defaultSectionFrame` 同一算法、同一符号：把截面
+ * 基准 `u/v` 绕杆轴转 `beta`。视口只在**派生没给 bDir** 时才需要自己转一次
+ * （正常 IR 的 bDir 已经含 beta，再转一次会变成 2β）。
+ *
+ * @param {number[]} vector
+ * @param {number[]} axis 单位向量
+ * @param {number} angle 弧度
+ * @returns {number[]} 单位向量
+ */
+export function rotateAroundAxis(vector, axis, angle) {
+  const cos = Math.cos(angle)
+  const sin = Math.sin(angle)
+  const axisCrossVector = cross(axis, vector)
+  const axisDot = dot(axis, vector)
+  const scale = axisDot * (1 - cos)
+  return [
+    vector[0] * cos + axisCrossVector[0] * sin + axis[0] * scale,
+    vector[1] * cos + axisCrossVector[1] * sin + axis[1] * scale,
+    vector[2] * cos + axisCrossVector[2] * sin + axis[2] * scale,
+  ]
+}
+
+/**
  * 构件局部基：`axis` 沿 i→j，`width` 是截面宽（`bDir`，即内核局部 y），
  * `height = axis × width`（内核局部 z）。三者构成右手单位正交基。
  *
  * `widthDir` 先对 `axis` 做 Gram–Schmidt：文档里的 `bDir` 与杆轴正交是派生层的
  * 承诺，但视口仍要能面对手工构造的坏数据（斜杆 + 近共线 bDir），否则盒子会扭。
+ * 缺 `widthDir` 时用 {@link defaultSectionWidth}（与内核同一默认），不再固定
+ * 世界 `[0,1,0]`——水平梁的默认宽向是 Y、竖向构件是 X，方向不能混。
+ *
+ * `heightDir` 可选：派生 IR 的 `hDir` 已经含 beta，直接用它可以把“宽向投影后
+ * 叉积”的舍入误差也消掉。传入时仍做正交化与符号校正（右手基），面对坏数据
+ * 不让截面翻面。
  *
  * @param {number[]} from 起点（米）
  * @param {number[]} to 终点（米）
- * @param {number[]} widthDir 截面宽度方向（不必单位化）
+ * @param {number[]} [widthDir] 截面宽度方向（不必单位化）
+ * @param {number[]} [heightDir] 截面高度方向（不必单位化；缺省由叉积得到）
  * @returns {{axis:number[], width:number[], height:number[], length:number}}
  */
-export function memberBasis(from, to, widthDir) {
+export function memberBasis(from, to, widthDir, heightDir) {
   const rawAxis = sub(to, from)
   const length = norm(rawAxis)
   // 零长构件仍给一个确定基（视口会自己跳过绘制），避免下游拿到 NaN。
   const axis = length > EPS ? mul(rawAxis, 1 / length) : [1, 0, 0]
 
-  let width = isVec3(widthDir) ? normalize(widthDir, [0, 1, 0]) : [0, 1, 0]
+  const fallbackWidth = defaultSectionWidth(from, to)
+  let width = isVec3(widthDir) ? normalize(widthDir, fallbackWidth) : fallbackWidth
   // 去掉沿轴分量，再单位化；仍退化时换一个与轴垂直的确定方向。
   const projected = sub(width, mul(axis, dot(width, axis)))
-  width = norm(projected) > 1e-6 ? normalize(projected, [0, 1, 0]) : perpendicular(axis)
+  width = norm(projected) > 1e-6 ? normalize(projected, fallbackWidth) : perpendicular(axis)
   // 二次正交化：`perpendicular` 已经保证垂直，但 Gram–Schmidt 的舍入需要收口。
   width = normalize(sub(width, mul(axis, dot(width, axis))), perpendicular(axis))
 
-  const height = normalize(cross(axis, width), [0, 0, 1])
+  let height = normalize(cross(axis, width), [0, 0, 1])
+  if (isVec3(heightDir)) {
+    const candidate = normalize(heightDir, [0, 0, 0])
+    const orthogonal = sub(candidate, mul(axis, dot(candidate, axis)))
+    if (norm(orthogonal) > 1e-6) {
+      const projectedHeight = normalize(orthogonal, height)
+      // 右手基：hDir 与 axis×width 反号时翻回来（只可能来自手工坏数据）。
+      height = dot(projectedHeight, height) < 0 ? mul(projectedHeight, -1) : projectedHeight
+    }
+  }
   return { axis, width, height, length }
 }
 
@@ -138,13 +200,125 @@ export function memberFrame(member) {
   if (!member || !isVec3(member.from) || !isVec3(member.to)) return null
   const from = [member.from[0], member.from[1], member.from[2]]
   const to = [member.to[0], member.to[1], member.to[2]]
-  const basis = memberBasis(from, to, member.bDir)
+  const basis = memberBasis(from, to, member.bDir, member.hDir)
   return {
     from,
     to,
     length: basis.length,
     center: lerp(from, to, 0.5),
     basis,
+  }
+}
+
+/** 零偏移常量：调用方不应修改返回值。 */
+const ZERO_OFFSET = Object.freeze([0, 0, 0])
+
+/** 读一个三维偏移向量；缺分量 / 非有限数一律视为“没有偏移”。 */
+function offsetVector(value) {
+  if (!isVec3(value)) return null
+  return [value[0], value[1], value[2]]
+}
+
+/**
+ * 构件两端的**全局端部偏移**（米）。
+ *
+ * 语义与 `DocumentMember.offsets` / 派生 `props.offI/offJ` 一致：端面位于
+ * `节点坐标 + 偏移`，偏移是**全局坐标**，不随杆件方向旋转。来源优先级：
+ *  1. 文档构件的 `offsets.i/j`（权威、可被 `inputHash` 追溯）；
+ *  2. 派生 IR 的 `offI/offJ`（文档未载入时的兜底，例如只读几何快照）；
+ *  3. 零偏移。
+ *
+ * 不把明文的 `[0,0,0]` 当成“给了偏移”：两者几何上等价，但只有前者需要
+ * 视口知道“用户确实写了刚臂”，用于诊断。
+ *
+ * @param {{offI?:number[], offJ?:number[]}} [member] 派生构件行
+ * @param {{offsets?:{i?:number[], j?:number[]}}} [documentMember] 文档构件
+ * @returns {{i:number[], j:number[]}} 缺失端为零向量
+ */
+export function sectionEndOffsets(member, documentMember) {
+  const documentOffsets = documentMember?.offsets
+  const i =
+    offsetVector(documentOffsets?.i) ?? offsetVector(member?.offI) ?? [ZERO_OFFSET[0], ZERO_OFFSET[1], ZERO_OFFSET[2]]
+  const j =
+    offsetVector(documentOffsets?.j) ?? offsetVector(member?.offJ) ?? [ZERO_OFFSET[0], ZERO_OFFSET[1], ZERO_OFFSET[2]]
+  return { i, j }
+}
+
+/**
+ * 派生单元哪一端落在**整根构件的端部**（变截面 / 多段构件按段派生）。
+ *
+ * 只有整根构件的 i/j 端才吃 `offsets.i/j`；中间段的端点不是“端面”，把
+ * 整根构件的刚臂偏移套到每个中间段上会把杆件撕成一条错位的折线。
+ *
+ * 判据是派生单元端点与文档 `points[]` 首末点的距离 ≤ 1e-6 m（与派生结点
+ * 合并容差同量级）。拿不到文档端点时视为“整根构件”，两端都吃偏移——这是
+ * 只有派生快照、没有文档时的唯一安全选择。
+ *
+ * @param {{from:number[], to:number[]}} member
+ * @param {{points?:number[][]}} [documentMember]
+ * @returns {{i:boolean, j:boolean}}
+ */
+export function sectionEndFlags(member, documentMember) {
+  const points = Array.isArray(documentMember?.points) ? documentMember.points : null
+  if (points === null || points.length < 2 || !isVec3(points[0]) || !isVec3(points[points.length - 1])) {
+    return { i: true, j: true }
+  }
+  const tolerance = 1e-6
+  return {
+    i: distance(member.from, points[0]) <= tolerance,
+    j: distance(member.to, points[points.length - 1]) <= tolerance,
+  }
+}
+
+/**
+ * 实体构件的**真实轴线框架**：应用 i/j 端部偏移后的端点 + 截面局部基。
+ *
+ * 与 {@link memberFrame} 的区别只在“端点从哪里来”：
+ *  - `offsetI/offsetJ` 是**全局**偏移，先加到节点坐标上，再重新求轴向 / 长度 /
+ *    中心。两个偏移不同时，杆轴方向会变——这是刚臂端面相对节点偏心的真实
+ *    几何，不是整体平移；
+ *  - 截面宽向优先用派生 `bDir`；缺 `bDir` 时用 {@link defaultSectionWidth}
+ *    并按文档 `beta` 绕**偏移后的新轴**转一次。`bDir` 已含 beta，绝不能再转。
+ *
+ * @param {{from:number[], to:number[], bDir?:number[], hDir?:number[]}} member
+ * @param {{
+ *   offsetI?:number[], offsetJ?:number[], widthDir?:number[], heightDir?:number[],
+ *   beta?:number
+ * }} [options]
+ * @returns {{
+ *   from:number[], to:number[], length:number, center:number[],
+ *   basis:{axis:number[],width:number[],height:number[]},
+ *   offsetI:number[], offsetJ:number[]
+ * }|null} 端点非法时 `null`（零长仍给退化基，由调用方跳过绘制）
+ */
+export function memberSolidFrame(member, options = {}) {
+  if (!member || !isVec3(member.from) || !isVec3(member.to)) return null
+  const offsetI = offsetVector(options.offsetI) ?? [0, 0, 0]
+  const offsetJ = offsetVector(options.offsetJ) ?? [0, 0, 0]
+  const from = add([member.from[0], member.from[1], member.from[2]], offsetI)
+  const to = add([member.to[0], member.to[1], member.to[2]], offsetJ)
+  const widthOption = offsetVector(options.widthDir)
+  const widthDir = widthOption ?? (isVec3(member.bDir) ? member.bDir : undefined)
+  const heightDir = offsetVector(options.heightDir) ?? (isVec3(member.hDir) ? member.hDir : undefined)
+  const beta = typeof options.beta === 'number' && Number.isFinite(options.beta) ? options.beta : 0
+  // 只有“派生没给 bDir”时才自行补默认方向并叠加 beta；派生 bDir 已含 beta。
+  let resolvedWidth = widthDir
+  if (resolvedWidth === undefined) {
+    resolvedWidth = defaultSectionWidth(from, to)
+    if (beta !== 0) {
+      const axis = normalize(sub(to, from), [1, 0, 0])
+      resolvedWidth = rotateAroundAxis(resolvedWidth, axis, beta)
+    }
+  }
+  const basis = memberBasis(from, to, resolvedWidth, heightDir)
+  return {
+    from,
+    to,
+    length: basis.length,
+    center: lerp(from, to, 0.5),
+    basis,
+    offsetI,
+    offsetJ,
   }
 }
 
@@ -180,14 +354,18 @@ function positive(value) {
 }
 
 /**
- * 构件截面尺寸（米），按可信度从高到低：
- *  1. 派生 IR 直接给了 `b`/`h`（`/api/state` 未来的字段）；
- *  2. 文档 `frameSections` / `surfaceSections` 里该构件的 `FrameSectionDef.params` / `SurfaceSectionDef.params`（**权威 SI 值**）；
+ * 构件截面**名义宽 / 高**（米），按可信度从高到低：
+ *  1. 派生 IR 直接给了 `b`/`h`（自定义派生规则可能写；缺省 IR 不写）；
+ *  2. 文档 `frameSections` / `surfaceSections` 里该构件截面的**真实尺寸**：
+ *     `rect` 取 b/h，`circle`/`ring` 取 d，`h` 取 max(b,bb)/h，`tee` 取 bf/h，
+ *     `angle` 取 b/a，`zed` 取 2b−tw/h，`polygon` 取轮廓包围盒（见
+ *     `section-profile.js` 的 `nominalSectionSize`）；
  *  3. 截面名里的毫米记号（演示文档的 `截面 300×600`）；
  *  4. 兜底 `0.3 × 0.5`（并标记来源，界面据此提示"按默认截面显示"）。
  *
- * `source` 不是装饰：`fallback` 意味着盒子尺寸是猜的，视口必须在图例里说清楚，
- * 不能让人把"画出来的 300×500"当成模型真值。
+ * `source` 不是装饰：`fallback` 意味着尺寸是猜的，视口必须在图例里说清楚，
+ * 不能让人把"画出来的 300×500"当成模型真值。名义宽高只用于荷载箭头贴面与
+ * 兜底盒子；**实体轮廓**走 `section-profile.js`，不用这里的矩形近似。
  *
  * @param {{b?:number, h?:number, section?:string, sectionId?:number}} member
  * @param {readonly {id:number, name?:string, params?:Record<string, unknown>}[]} [sections]
@@ -204,12 +382,8 @@ export function sectionSize(member, sections) {
   const section = member?.sectionId === undefined
     ? undefined
     : list.find((item) => item !== null && typeof item === 'object' && item.id === member.sectionId)
-  const params = section !== null && typeof section === 'object' ? section.params : undefined
-  const paramB = positive(params?.b)
-  const paramH = positive(params?.h)
-  if (paramB !== undefined && paramH !== undefined) {
-    return { b: paramB, h: paramH, source: 'section' }
-  }
+  const nominal = nominalSectionSize(section)
+  if (nominal !== null) return { ...nominal, source: 'section' }
 
   const parsed = parseSectionNotation(
     typeof member?.section === 'string' ? member.section : section?.name,

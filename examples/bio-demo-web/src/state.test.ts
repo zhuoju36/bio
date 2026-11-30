@@ -250,6 +250,45 @@ test('state：构件行构造只遍历映射表一次，结点按 id 索引（�
   }
 })
 
+test('state：构件行透出 beta 后的 hDir、截面 id 与 i/j 端部偏移（实体截面显示用）', () => {
+  const { model, memberToElements } = buildWorkspace('portal-frame').derived
+  const base = model.elements[0]!
+  const bDir = [0, Math.cos(0.3), Math.sin(0.3)]
+  const hDir = [0, -Math.sin(0.3), Math.cos(0.3)]
+  const patched = {
+    ...base,
+    props: {
+      ...(base.props ?? {}),
+      sectionId: 7,
+      bDir,
+      hDir,
+      offI: [0.25, 0, 0],
+      offJ: [-0.1, 0.2, -0.3],
+    },
+  }
+  // 第二个单元故意删掉 bDir/hDir：传输层必须给空数组（视口补内核默认基），
+  // 而不是伪造世界 [1,0,0] 让水平梁截面朝向错掉。
+  const bareBase = model.elements[1]!
+  const { bDir: _bDir, hDir: _hDir, ...bareProps } = bareBase.props ?? {}
+  const bare = { ...bareBase, props: bareProps }
+  const analysis = {
+    ...model,
+    elements: [patched, bare, ...model.elements.slice(2)],
+  }
+  const rows = buildStateMembers(analysis, memberToElements)
+  const row = rows.find((candidate) => candidate.elementId === base.id)
+  assert.notEqual(row, undefined)
+  assert.equal(row?.sectionId, 7)
+  assert.deepEqual(row?.bDir, bDir)
+  assert.deepEqual(row?.hDir, hDir)
+  assert.deepEqual(row?.offI, [0.25, 0, 0])
+  assert.deepEqual(row?.offJ, [-0.1, 0.2, -0.3])
+  const bareRow = rows.find((candidate) => candidate.elementId === bareBase.id)
+  assert.deepEqual(bareRow?.bDir, [], '缺 bDir 时给空数组，不伪造 [1,0,0]')
+  assert.equal(bareRow?.hDir, undefined)
+  assert.equal(bareRow?.sectionId, 7, '缺 bDir/hDir 不影响 props.sectionId 的转写')
+})
+
 test('state：space-truss（9800 构件 / 2521 结点）每个单元映射到正确的构件与结点坐标', (t) => {
   const started = performance.now()
   const response = buildStateResponse('space-truss')

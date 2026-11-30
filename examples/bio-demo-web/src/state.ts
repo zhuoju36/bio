@@ -71,11 +71,34 @@ export interface StateMember {
   readonly from: readonly number[]
   readonly to: readonly number[]
   readonly nodeIds: readonly number[]
-  /** 截面宽 / 高（米），视口按真实尺寸画盒子用。 */
+  /** 截面宽 / 高（米）：派生 props 给出时直接用，缺省时视口回文档截面查。 */
   readonly b: number
   readonly h: number
-  /** 截面宽方向（局部），三维盒子的朝向。 */
+  /**
+   * 派生 props 里的截面 id（`sectionId`）。
+   *
+   * 普通常截面构件与文档成员同 id；变截面构件每段 props 的 `sectionId`
+   * 可能只是区间起点（插值截面的 id 复用了它），所以视口按文档 `taper`
+   * 的桩号重新取段中点截面，不盲信这个字段。
+   */
+  readonly sectionId?: number
+  /**
+   * 截面宽方向（派生局部 y / 内核 y，**已含 beta**）。
+   *
+   * 缺省为空数组而不是世界 `[0,1,0]`：视口会用与内核同式的默认基补，
+   * 水平梁的默认宽向是 Y、竖向构件是 X，方向不能混。
+   */
   readonly bDir: readonly number[]
+  /** 截面高方向（派生局部 z / 内核 z，已含 beta）；缺省时由 `axis × bDir` 得到。 */
+  readonly hDir?: readonly number[]
+  /**
+   * 端部刚臂偏移（全局坐标、米）：派生 `props.offI/offJ` 的转写。
+   *
+   * 文档载入时视口优先读 `DocumentMember.offsets`（权威）；这里只在只有
+   * 派生几何快照时兜底，保证“节点 → 端面”的偏移不静默丢失。
+   */
+  readonly offI?: readonly number[]
+  readonly offJ?: readonly number[]
 }
 
 /** 显示用文档摘要。字段与派生它的 `ProjectDocument` / 迁移信息一一对应。 */
@@ -159,6 +182,15 @@ function propVector(
   return numbers.length === 3 ? numbers : fallback
 }
 
+/** `props[key]` 读成正整数 id；缺失 / 非正整数时为 `undefined`（不伪造 0 号截面）。 */
+function propPositiveInteger(
+  props: Readonly<Record<string, unknown>>,
+  key: string,
+): number | undefined {
+  const value = props[key]
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined
+}
+
 /**
  * 单元 id → 构件 id 的反查表。
  *
@@ -213,6 +245,10 @@ export function buildStateMembers(
     const memberId = memberIdByElement.get(element.id) ?? element.id
     const nodes = element.nodes.map((id) => nodeById.get(id))
     const props = element.props ?? {}
+    const sectionId = propPositiveInteger(props, 'sectionId')
+    const hDir = propVector(props, 'hDir', [])
+    const offI = propVector(props, 'offI', [])
+    const offJ = propVector(props, 'offJ', [])
     return {
       id: memberId,
       elementId: element.id,
@@ -224,7 +260,12 @@ export function buildStateMembers(
       nodeIds: element.nodes,
       b: propNumber(props, 'b', 0),
       h: propNumber(props, 'h', 0),
-      bDir: propVector(props, 'bDir', [1, 0, 0]),
+      // 空数组 = “派生没给”，由视口用与内核同式的默认基补；不要填世界 [1,0,0]。
+      bDir: propVector(props, 'bDir', []),
+      ...(sectionId === undefined ? {} : { sectionId }),
+      ...(hDir.length === 3 ? { hDir } : {}),
+      ...(offI.length === 3 ? { offI } : {}),
+      ...(offJ.length === 3 ? { offJ } : {}),
     }
   })
 }
