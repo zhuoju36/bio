@@ -1,0 +1,87 @@
+演示服务 PID=4168600（端口 5698，数据 /tmp/p258-arch-data，BIO_OCCT_NATIVE_BIN=/tmp/bio-occt-sidecar/bin/bio-occt-sidecar）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5698
+PASS 演示服务就绪
+PASS 能力 cad3d = true
+PASS API 创建夹具曲线：{"square":"cv-1","revolveProfile":"cv-2"}
+PASS API 创建方形平面面：sf-1
+PASS API 创建整圆旋转面：sf-2
+PASS wasm 内核预热成功：200
+PASS 能力表 surfaceControlNet = native-only 且当前 wasm 不可用：{"feature":"surfaceControlNet","available":false,"nativeOnly":true}
+原生控制网可用性：可用（7.9.1）
+PASS 原生曲面可用性视图 200
+PASS 原生 sidecar 可用并报告 OCCT 版本：7.9.1
+PASS 分析未知 kind → 400：400
+PASS 分析未知 kind 的 code/field 正确：{"code":"geo-invalid-parameter","message":"kind 必须是 curvature / draft / section / statistics 之一（实际是 zebra）","field":"kind"}
+PASS 分析越界索引 → 400：400
+PASS 分析 HTTP：1 m² 四边形面积 = 1：1
+PASS 分析 HTTP：z=0.5 不切平面网格 → 0 段：0
+PASS 页面加载并同步 ≥4 个夹具对象：4
+PASS 功能区显示「控制网」「分析」两个组：自动化 / 文件 / 三维交换 / 系统 / 创建 / B-rep 编辑 / 结果 / 清理 / 视图 / 命名视图 / 显示分析 / 工作平面 / 创建 / 编辑 / 创建 / 按点选创建 / 编辑 / 高级编辑 / 控制网 / 分析 / 变换 / 镜像/阵列 / 点 / 选择 / 剪贴板 / 修改 / 编组 / 块 / 历史 / 控制点 / 捕捉 / 图层 / 交换 / 编辑 / 清理 / 查看 / 创建 / 组合 / 变换 / 网格 / 设置 / 尺寸 / 文字 / 符号 / 测量
+PASS 功能区显示 cad3d.surface.control-net
+PASS 功能区显示 cad3d.surface.control-pole
+PASS 功能区显示 cad3d.surface.control-net-rebuild
+PASS 功能区显示 cad3d.surface.control-net-off
+PASS 功能区显示 cad3d.surface.analysis-curvature
+PASS 功能区显示 cad3d.surface.analysis-draft
+PASS 功能区显示 cad3d.surface.analysis-section
+PASS 功能区显示 cad3d.surface.analysis-stats
+PASS 功能区显示 cad3d.surface.analysis-off
+PASS 1 张曲面：曲率分析可用
+PASS 曲率覆盖层可见且指向选中曲面：{"visible":true,"objectId":"sf-1","mode":"curvature","kind":"gaussian","vertexValueCount":4,"faceValueCount":0,"min":0.5890486240386963,"max":1.1780972480773926,"segmentCount":1,"totalLength":null,"objectCount":1}
+PASS 曲率逐顶点值 = 4：4
+PASS 4×2 平面面 4 个顶点都是边界顶点（离散口径）：0
+PASS 曲率分析不写文档（undo 深度不变）
+PASS 曲率分析不产生新对象
+PASS 面板曲率行显示高斯结果：高斯：0.5890 … 1.1781 1/m²（均值 0.8836）
+截图 /tmp/p258-curvature.png
+PASS 水平面 +Z 拔模角 = 90°：90..90
+PASS 水平面：2 个水平面、0 倒扣：{"h":2,"u":0}
+PASS 拔模覆盖层模式 = draft
+PASS 面板拔模行显示 90°
+截图 /tmp/p258-draft.png
+PASS 断面平面 origin.x = 1（Right + offset 1）：{"origin":[1,0,0],"normal":[1,0,0]}
+PASS 4×2 面 x=1 切口 = 2 段（三角剖分）：2
+PASS 切口总长 = 2 m：2
+PASS 切口是 1 条开放链：{"c":0,"o":1}
+PASS 断面覆盖层模式 = section
+PASS 面板断面行显示 2 段/2 m
+截图 /tmp/p258-section.png
+PASS 平面面面积 = 8 m²：8
+PASS 非闭合面体积 = 0、水密 = false
+PASS 统计给出非闭合 warning：非闭合/非流形网格：体积与惯性矩是有向积分，不代表实体（边界边 4、非流形边 0）
+PASS 面板面积/体积行显示体积 —
+PASS 关闭覆盖层不丢面板缓存（只读分析结果保留）
+PASS 面板曲率行点击 = 同一只读分析
+PASS 未选择：分析命令禁用
+PASS 未选择原因可读：先选中 1 张曲面，再做曲面分析。
+PASS 选中曲线：分析命令禁用
+PASS 非曲面原因可读：对象 cv-1 不是曲面（kind=polyline），曲面分析不接受。
+PASS 旋转面内核面积 = 18π m²：56.548667764616276
+PASS 旋转面 z=1 断面 = 2 个闭合环（内/外圆柱）：2
+PASS 断面总长 ≈ 6π（离散略短）：18.83924580295953
+PASS 旋转面拔模范围 = −90..90：-90..90
+PASS 旋转面拔模：倒扣/竖直/水平面都 > 0：{"u":108,"v":216,"h":216}
+截图 /tmp/p258-revolve.png
+PASS 2×2 控制网 = 4 极点 / 4 段：{"p":4,"s":4}
+PASS 未修剪面面积 = 8 m²：8
+PASS 双线性面 = 2 三角形：2
+PASS 控制网是非有理 B 样条
+PASS 极点标记 = 4 个：4
+PASS 极点标记都有屏幕坐标（可被真实鼠标命中）：[[784,417],[882.6456393014859,367.600888239234],[1092.1102095629387,571.2933958825629],[1173.2790282112398,481.9801936064557]]
+PASS 拖动的是 (1,1) 极点：{"u":1,"v":1,"position":[4.138503601938792,2.416368691416819,0.3396128871398094]}
+PASS 改极点后面积变化（曲面真的被重建）：9.012442583130852
+PASS 重建后的未修剪面网格更密（>2 三角形）：64
+PASS 控制网极点坐标随 SetPole 更新
+PASS 控制网/SetPole 不写文档（undo 深度不变）
+PASS 控制网不产生文档对象
+PASS 拖动提交后播报未修剪面摘要：由 sf-1 的四个角点建 2×2 控制网（双 1 度双线性面）：非有理 B 样条曲面 surface-1：2×2 极点（度 u=1 / v=1）；未修剪面 face-1：8.000000 m²、2 三角形。原生临时曲面：可拖极点，不写文档。 | 已移动极点 (1, 1) → (4.139, 2.416, 0.340)
+截图 /tmp/p258-control-net.png
+PASS 重建后控制网仍显示
+PASS 「移动极点…」对话框走同一 SetPole 通道
+PASS 关闭后控制网/面数据清空
+PASS 关闭后「重建控制网面」禁用
+截图 /tmp/p258-control-net-off.png
+PASS 0 pageerror
+PASS 0 非预期 console error
+PASS 0 原生 dialog
+SUMMARY 77/77 PASS
