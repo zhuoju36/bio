@@ -674,6 +674,12 @@ export const GEO_MESH_MAX_BYTES = 16 * 1024 * 1024
  * `positions` 是 x,y,z 连续（顶点数 = 长度/3），`indices` 每 3 个一三角，
  * `normals` 可选但给了就必须与顶点数匹配。网格**不引用任何其它对象**：
  * `refsOf` 返回空数组，删除保护/级联对它没有下游。
+ *
+ * `quad`（P288/M4c）是可选的**四边拓扑元数据**：显示/选择/IO 仍然只认三角
+ * `indices`（现有渲染一行不改），`quad` 只记录 AutoRemesher 输出的多边形
+ * 连通性（3–6 边面），供质量报告、二次重网格与 n-gon 导出使用。
+ * 只要顶点顺序不变（平移/缩放），`quad` 仍然有效；几何被别的编辑改过时
+ * 写闸门会把它丢掉（见 `GeoStore.updateMesh`），不会留下过期拓扑。
  */
 export interface GeoMeshDef {
   kind: 'mesh'
@@ -687,7 +693,33 @@ export interface GeoMeshDef {
   normalsBase64?: string
   triangleCount: number
   vertexCount: number
+  /** 四边拓扑元数据（可选，P288）；不参与三角渲染。 */
+  quad?: GeoMeshQuadDef
   style?: GeoStyle
+}
+
+/**
+ * 四边拓扑元数据（P288/M4c）：与 `QuadMeshData` 同布局，base64 存 Uint32。
+ *
+ * - `faceOffsetsBase64`：面数 + 1 个 Uint32；`faceOffsets[f]` 是第 f 面在
+ *   `faceVertices` 里的起点（首项 0、单调不减、末项 = `faceVertices` 长度）；
+ * - `faceVerticesBase64`：面顶点下标（3–6 个一面，顺序即绕序）；
+ * - `faceCount` / `quadCount`：由字节重算的计数（服务端不信客户端上报）。
+ *
+ * 顶点坐标复用 `GeoMeshDef.positionsBase64`（AutoRemesher 的三角化显示网格与
+ * 四边网格共享同一份顶点数组），因此 `quad` 不重复存 positions。
+ */
+export interface GeoMeshQuadDef {
+  readonly faceOffsetsBase64: string
+  readonly faceVerticesBase64: string
+  readonly faceCount: number
+  readonly quadCount: number
+}
+
+/** 解码后的四边拓扑（写闸门/存储层传值用，不带 base64）。 */
+export interface GeoMeshQuadInput {
+  readonly faceOffsets: Uint32Array
+  readonly faceVertices: Uint32Array
 }
 
 /**

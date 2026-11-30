@@ -106,6 +106,7 @@ import {
   resolveMeshRoute,
 } from './src/mesh-api.ts'
 import type { MeshApiResponse } from './src/mesh-api.ts'
+import { createQuadRemeshBackendProvider } from './src/quadremesh-wasm.ts'
 import {
   SDF_PATH,
   createLazySdfKernel,
@@ -546,7 +547,13 @@ const geoBrepService = createGeoBrepService(solidKernel)
  * 两者各自 lazy，缺一个不影响另一个。装载失败回 503 `mesh-unavailable`，
  * 不缓存失败（修好部署后下一次请求可重试）。
  */
-const meshService = createMeshService(createLazyMeshKernel(createManifoldMeshKernel))
+// 四边形重网格（P288）：wasm 产物不入库；找不到时只禁用 `mesh.quadremesh`，
+// 其它网格命令不受影响（/api/mesh/quadremesh 回 503 并给出构建方法）。
+const quadRemeshBackend = createQuadRemeshBackendProvider()
+const meshService = createMeshService(
+  createLazyMeshKernel(createManifoldMeshKernel),
+  quadRemeshBackend,
+)
 /**
  * SDF 内核单例（P245）：**第一次 `/api/sdf/mesh` 请求**才启动 Node worker 并
  * 装载 libfive wasm。与实体（OCCT）/网格（manifold）并列，各自 lazy，互不拖累。

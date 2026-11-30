@@ -69,6 +69,7 @@ const SESSION_ONLY_TOOLS = new Set([
   'cad.list_bodies',
   'cad.mesh_measure',
   'cad.mesh_remesh',
+  'cad.mesh_quadremesh',
   'cad.mesh_export',
   'cad.mesh_import',
   'cad.export_3dm',

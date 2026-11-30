@@ -6,6 +6,7 @@ import {
   circleCenter,
   curveLength,
   decodeMeshDef,
+  decodeMeshQuad,
   documentBounds,
   ellipseParams,
   effectiveGeoStyle,
@@ -2645,4 +2646,92 @@ test('多重曲面（P266）：重建快照一条 undo，保留样式/溯源并�
       valid: true,
     }),
   )
+})
+
+test('网格：quad 元数据写闸门语义（P288）——显式给/几何不变保留/几何变丢弃', () => {
+  const store = new GeoStore()
+  const cube = cubeGeometry()
+  const mesh = store.createMesh(cube)
+  const quad = {
+    faceOffsets: Uint32Array.from([0, 4, 8, 12, 16, 20, 24]),
+    faceVertices: Uint32Array.from([
+      0, 3, 2, 1,
+      4, 5, 6, 7,
+      0, 1, 5, 4,
+      1, 2, 6, 5,
+      2, 3, 7, 6,
+      3, 0, 4, 7,
+    ]),
+  }
+  const def = () => {
+    const object = findGeoObject(store.document, mesh)
+    assert.ok(object !== undefined && object.kind === 'mesh')
+    return object
+  }
+
+  store.updateMesh(mesh, { quad })
+  assert.equal(def().quad?.faceCount, 6)
+  assert.equal(def().quad?.quadCount, 6)
+  const decoded = decodeMeshQuad(def())
+  assert.ok(decoded !== undefined)
+  assert.deepEqual([...decoded.faceOffsets], [...quad.faceOffsets])
+  assert.deepEqual([...decoded.faceVertices], [...quad.faceVertices])
+
+  // 只改样式、几何没变：quad 保留。
+  store.updateMesh(mesh, { style: { name: '四边立方体' } })
+  assert.ok(def().quad !== undefined)
+
+  // 几何变了又没显式给 quad：旧拓扑丢弃（否则面顶点下标会指向错的顶点）。
+  const moved = new Float32Array(cube.positions)
+  moved[0] = (moved[0] ?? 0) + 1
+  store.updateMesh(mesh, { positions: moved })
+  assert.equal(def().quad, undefined)
+
+  // 再次给 quad 后显式 undefined：删除。
+  store.updateMesh(mesh, { quad })
+  assert.ok(def().quad !== undefined)
+  store.updateMesh(mesh, { quad: undefined })
+  assert.equal(def().quad, undefined)
+
+  // 坏拓扑（末项与 faceVertices 长度不一致）→ 写闸门拒绝、零写入。
+  const before = serializeArchDocument(store.document)
+  const error = expectStoreError(
+    () =>
+      store.updateMesh(mesh, {
+        quad: { faceOffsets: Uint32Array.from([0, 4, 8]), faceVertices: quad.faceVertices },
+      }),
+    'geo-invalid-document',
+  )
+  assert.ok(error.issues?.some((issue) => issue.code === 'geo-mesh-invalid'))
+  assert.equal(serializeArchDocument(store.document), before)
+})
+
+test('网格：createMesh 可带 quad 元数据（P288，复制/变换保留拓扑）', () => {
+  const store = new GeoStore()
+  const cube = cubeGeometry()
+  const quad = {
+    faceOffsets: Uint32Array.from([0, 4, 8, 12, 16, 20, 24]),
+    faceVertices: Uint32Array.from([
+      0, 3, 2, 1,
+      4, 5, 6, 7,
+      0, 1, 5, 4,
+      1, 2, 6, 5,
+      2, 3, 7, 6,
+      3, 0, 4, 7,
+    ]),
+  }
+  const id = store.createMesh(cube, undefined, quad)
+  const object = findGeoObject(store.document, id)
+  assert.ok(object !== undefined && object.kind === 'mesh')
+  assert.equal(object.quad?.faceCount, 6)
+  assert.equal(object.quad?.quadCount, 6)
+  // 保存重开：quad 跟着文档走。
+  const reopened = parseArchDocument(
+    JSON.parse(serializeArchDocument(store.document)),
+  )
+  assert.equal(reopened.ok, true)
+  if (!reopened.ok) return
+  const reopenedMesh = reopened.document.objects.find((entry) => entry.id === id)
+  assert.ok(reopenedMesh !== undefined && reopenedMesh.kind === 'mesh')
+  assert.deepEqual(reopenedMesh.quad, object.quad)
 })

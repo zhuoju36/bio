@@ -207,6 +207,7 @@ import {
   openLayerNewDialog,
   openMeshBooleanDialog,
   openMeshExportDialog,
+  openMeshQuadRemeshDialog,
   openMeshRemeshDialog,
   openMeshSimplifyDialog,
   openMirrorDialog,
@@ -286,7 +287,9 @@ import {
   isBlockDefinition,
   isBlockInstance,
   layerRows,
+  meshAreaOf,
   meshAverageEdgeLength,
+  meshBoundsOf,
   sampleCurveObject,
   selectionSummary,
 } from './geo-model.js'
@@ -4102,6 +4105,34 @@ export default {
       }
     }
 
+    /**
+     * 四边重网格的默认目标边长：按表面积估算约 1000 个四边形（≈2 s 量级），
+     * 再用包围盒对角线夹住，避免极扁/极小的输入给出离谱默认值。
+     *
+     * 为什么不用“当前平均边长”：AutoRemesher 对过粗目标会直接返回 0 个面
+     * （粗三角网格的 1 m 平均边长就是这种情形），默认值必须落在可用区间。
+     */
+    function suggestQuadRemeshEdgeLength(object) {
+      const area = meshAreaOf(object)
+      if (Number.isFinite(area) && area > 0) {
+        const estimated = Math.sqrt(area / 1000)
+        const bounds = meshBoundsOf(object)
+        if (Number.isFinite(estimated) && estimated > 0) {
+          if (bounds === undefined) return estimated
+          const diagonal = Math.hypot(
+            bounds.max[0] - bounds.min[0],
+            bounds.max[1] - bounds.min[1],
+            bounds.max[2] - bounds.min[2],
+          )
+          if (Number.isFinite(diagonal) && diagonal > 0) {
+            return Math.min(Math.max(estimated, diagonal / 5000), diagonal / 5)
+          }
+          return estimated
+        }
+      }
+      return meshAverageEdgeLength(object)
+    }
+
     const meshActions = {
       importMesh: async () => {
         // 验收/脚本可以预先 setInputFiles：已有文件时直接导入，不再打开选择框。
@@ -4163,6 +4194,28 @@ export default {
           // 默认目标边长 = 当前网格平均边长（与内核缺省同一口径）；算不出来
           // 时留空，对话框提示「0/留空=自动」，不猜数。
           averageEdgeLength: meshAverageEdgeLength(object),
+        })
+      },
+      quadRemeshMesh: async () => {
+        const target = meshEditTargets(1)
+        if (target.error !== undefined) return { ok: false, message: target.error }
+        const object = target.objects[0]
+        return openMeshQuadRemeshDialog(api, {
+          meshSession,
+          objectId: object.id,
+          triangleCount: object.triangleCount,
+          averageEdgeLength: meshAverageEdgeLength(object),
+          suggestedEdgeLength: suggestQuadRemeshEdgeLength(object),
+          // 对话框提交 = 预览（不写文档）；这里把结果接到 dock 提示行/视口预览，
+          // 与命令行的「预览 → 应用」是同一套 pendingEdit 通道。
+          onPreview: (result, previewOptions) => {
+            geoOverlay?.setMeshEditPreview?.({
+              objectId: object.id,
+              op: 'quadremesh',
+              mesh: result.mesh,
+            })
+            showMeshEditPrompt('quadremesh', result, previewOptions)
+          },
         })
       },
       repairMesh: async () => {
@@ -6726,6 +6779,8 @@ export default {
       'mesh.reduce': 'simplify',
       'mesh.smooth': 'smooth',
       'mesh.rebuild': 'remesh',
+      // P288：四边重网格，契约是目标边长；目标面数只作对照提示。
+      'mesh.quadremesh': 'quadremesh',
     })
 
     let meshEditPromptActive = false
@@ -6836,12 +6891,61 @@ export default {
       )
     }
 
+    /** 四边重网格质量摘要（预览/应用/通知共用一份口径）。 */
+    function formatMeshQuadRemeshDetail(result) {
+      const quality = result?.quality ?? {}
+      const parts = []
+      if (Number.isFinite(quality.targetEdgeLength)) {
+        parts.push(`目标边长 ${formatNumber(quality.targetEdgeLength, 4)} m`)
+      }
+      if (Number.isFinite(quality.faceCount)) {
+        parts.push(
+          `面 ${quality.faceCount}（四边 ${quality.quadCount ?? 0}、` +
+            `三角 ${quality.triangleCount ?? 0}、多边 ${quality.nGonCount ?? 0}）`,
+        )
+      }
+      if (Number.isFinite(quality.quadRatio)) {
+        parts.push(`四边覆盖率 ${(quality.quadRatio * 100).toFixed(1)}%`)
+      }
+      if (
+        Number.isFinite(quality.irregularInteriorVertices) &&
+        Number.isFinite(quality.interiorVertexCount)
+      ) {
+        parts.push(
+          `奇异点 ${quality.irregularInteriorVertices}/${quality.interiorVertexCount}`,
+        )
+      }
+      if (Number.isFinite(quality.boundaryEdges)) parts.push(`边界边 ${quality.boundaryEdges}`)
+      if (Number.isFinite(quality.volumeError)) {
+        parts.push(`体积偏差 ${(quality.volumeError * 100).toFixed(2)}%`)
+      }
+      if (Number.isFinite(quality.areaError)) {
+        parts.push(`面积偏差 ${(quality.areaError * 100).toFixed(2)}%`)
+      }
+      if (Number.isFinite(quality.elapsedMs)) {
+        parts.push(`耗时 ${Math.round(quality.elapsedMs)} ms`)
+      }
+      return parts.join('，')
+    }
+
     function formatMeshEditPreview(op, result, options) {
       if (op === 'boolean') return formatMeshBooleanPreview(result, options)
       if (op === 'split') return formatMeshSplitPreview(result, options)
       if (op === 'trim') return formatMeshTrimPreview(result, options)
       if (op === 'join') return formatMeshJoinPreview(result, options)
       const label = MESH_EDIT_LABELS[op] ?? op
+      if (op === 'quadremesh') {
+        const detail = formatMeshQuadRemeshDetail(result)
+        const warnings = Array.isArray(result?.warnings) ? result.warnings : []
+        const warningText =
+          warnings.length === 0
+            ? ''
+            : `；质量提示 1/${warnings.length}：${warnings[0]}`
+        return (
+          `四边重网格预览：${detail}${warningText}。` +
+          '点「应用」写入文档（一条 undo，保留四边拓扑元数据），或「取消」。'
+        )
+      }
       const stats = result.stats ?? {}
       const details = []
       if (op === 'weld') {
@@ -6921,6 +7025,12 @@ export default {
           '（一条 undo，可用 u 撤销）。'
         )
       }
+      if (result.op === 'quadremesh') {
+        return (
+          `已应用四边重网格 ${result.id}：${formatMeshQuadRemeshDetail(result)}` +
+          '（一条 undo，可用 u 撤销）。'
+        )
+      }
       const details = []
       if (result.op === 'weld') details.push(`焊接 ${stats.weldedVertices ?? 0} 顶点`)
       if (result.op === 'unweld') details.push(`拆分 ${stats.unweldedVertices ?? 0} 顶点`)
@@ -6948,6 +7058,12 @@ export default {
     function meshEditPromptOptions(op) {
       const apply = { label: '应用', value: `mesh.${familyTokenOf(op)} apply` }
       const cancel = { label: '取消', value: `mesh.${familyTokenOf(op)} cancel` }
+      if (op === 'quadremesh') {
+        return [
+          { label: '应用', value: 'mesh.quadremesh apply' },
+          { label: '取消', value: 'mesh.quadremesh cancel' },
+        ]
+      }
       if (op === 'weld') {
         return [
           { label: '30°（保硬边）', value: 'mesh.weld angle 30' },
@@ -7942,6 +8058,8 @@ export default {
       if (parsed.action === 'ratio') options.targetRatio = parsed.values.targetRatio
       if (parsed.action === 'faces') options.targetTriangleCount = parsed.values.targetTriangleCount
       if (parsed.action === 'length') options.targetEdgeLength = parsed.values.targetEdgeLength
+      if (parsed.action === 'edge') options.targetEdgeLength = parsed.values.targetEdgeLength
+      if (parsed.action === 'hint') options.targetQuadCount = parsed.values.targetQuadCount
       if (parsed.action === 'iterations') options.iterations = parsed.values.iterations
       if (parsed.action === 'factor') options.factor = parsed.values.factor
       if (parsed.action === 'laplacian' || parsed.action === 'taubin') {

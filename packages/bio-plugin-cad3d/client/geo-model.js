@@ -2077,6 +2077,57 @@ function hashText(text) {
 }
 
 /**
+ * 四边拓扑 → 文档字段（P288，小端 base64）。
+ *
+ * 只负责编码：偏移单调/每面 3–6 角/索引越界由服务端写闸门判，客户端不在这里
+ * “修好”坏数据（与 `encodeMeshGeometry` 同一口径）。
+ */
+export function encodeMeshQuadGeometry(faceOffsets, faceVertices) {
+  if (!(faceOffsets instanceof Uint32Array) || !(faceVertices instanceof Uint32Array)) {
+    return null
+  }
+  let quadCount = 0
+  const faceCount = Math.max(0, faceOffsets.length - 1)
+  for (let face = 0; face < faceCount; face += 1) {
+    const start = faceOffsets[face] ?? 0
+    const end = faceOffsets[face + 1] ?? start
+    if (end - start === 4) quadCount += 1
+  }
+  return {
+    faceOffsetsBase64: encodeBase64Bytes(encodeUint32LE(faceOffsets)),
+    faceVerticesBase64: encodeBase64Bytes(encodeUint32LE(faceVertices)),
+    faceCount,
+    quadCount,
+  }
+}
+
+/**
+ * 文档网格 → 四边拓扑 TypedArray；没有/坏数据返回 `null`。
+ *
+ * 与 `decodeMeshGeometry` 同端序口径（小端），供属性面板/导出读取 `quad`。
+ */
+export function decodeMeshQuadGeometry(def) {
+  if (!isRecord(def) || !isRecord(def.quad)) return null
+  const quad = def.quad
+  if (
+    typeof quad.faceOffsetsBase64 !== 'string' ||
+    typeof quad.faceVerticesBase64 !== 'string'
+  ) {
+    return null
+  }
+  const offsetBytes = decodeBase64Bytes(quad.faceOffsetsBase64)
+  if (offsetBytes === undefined || offsetBytes.byteLength % 4 !== 0) return null
+  const vertexBytes = decodeBase64Bytes(quad.faceVerticesBase64)
+  if (vertexBytes === undefined || vertexBytes.byteLength % 4 !== 0) return null
+  return {
+    faceOffsets: decodeUint32LE(offsetBytes),
+    faceVertices: decodeUint32LE(vertexBytes),
+    faceCount: Number.isFinite(quad.faceCount) ? quad.faceCount : null,
+    quadCount: Number.isFinite(quad.quadCount) ? quad.quadCount : null,
+  }
+}
+
+/**
  * 网格定义签名：几何（base64）变则签名变，改颜色/改名/换图层不变。
  *
  * `geo-mesh-session` 用它判断内核缓存是否仍代表当前文档。带长度与两份 base64

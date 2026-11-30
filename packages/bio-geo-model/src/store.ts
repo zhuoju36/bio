@@ -14,6 +14,7 @@ import {
   decodeMeshDef,
   emptyArchDocument,
   encodeMesh,
+  encodeMeshQuad,
   expandBlockInstance,
   findGeoObject,
   isAnnotationKind,
@@ -50,6 +51,8 @@ import type {
   GeoLoftSurfaceDef,
   GeoMeshDef,
   GeoMeshInput,
+  GeoMeshQuadDef,
+  GeoMeshQuadInput,
   GeoNurbsCurveDef,
   GeoObjectDef,
   GeoObjectId,
@@ -306,6 +309,12 @@ export interface UpdateMeshPatch {
   positions?: Float32Array
   indices?: Uint32Array
   normals?: Float32Array | undefined
+  /**
+   * 四边拓扑元数据（P288）：整体替换；显式 `undefined`（键存在）表示删除。
+   * 省略时只在几何未变的情况下保留原 `quad`——positions/indices 改了还留旧
+   * 拓扑会指向错的顶点，所以变化即丢弃。
+   */
+  quad?: GeoMeshQuadInput | undefined
   style?: Partial<GeoStyle>
 }
 
@@ -387,6 +396,8 @@ export interface GeoObjectUpdatePatch {
   indices?: Uint32Array
   /** 显式 `undefined`（键存在）表示删除法向；键不存在表示按顶点数规则保留。 */
   normals?: Float32Array | undefined
+  /** 网格四边拓扑元数据（P288）：键存在 = 整体替换/删除，键不存在 = 保留规则。 */
+  quad?: GeoMeshQuadInput | undefined
   /** 注释对象（P216）：尺寸位移 / 覆盖文字 / 精度 / 文字锚点 / 文本 / 字高 / 引线点。 */
   offset?: Vec3
   textOverride?: string
@@ -2572,6 +2583,7 @@ function meshDefOf(target: GeoMeshDef, patch: UpdateMeshPatch): GeoMeshDef {
   const positions = patch.positions ?? decoded.positions
   const indices = patch.indices ?? decoded.indices
   const vertexCount = Math.floor(positions.length / 3)
+  const geometryChanged = patch.positions !== undefined || patch.indices !== undefined
 
   let normals: Float32Array | undefined
   if ('normals' in patch) {
@@ -2581,11 +2593,24 @@ function meshDefOf(target: GeoMeshDef, patch: UpdateMeshPatch): GeoMeshDef {
     normals = decoded.normals
   }
 
+  // 四边拓扑同理：键存在 = 补丁显式给（含 undefined 删除）；省略时几何没变
+  // 才保留旧值。positions/indices 变了还留旧拓扑会指向错顶点。
+  let quad: GeoMeshQuadDef | undefined
+  if ('quad' in patch) {
+    quad = patch.quad === undefined ? undefined : encodeMeshQuad(patch.quad.faceOffsets, patch.quad.faceVertices)
+  } else if (!geometryChanged) {
+    quad = target.quad
+  }
+
   const encoded = encodeMesh(positions, indices, normals)
-  return withStyle<GeoMeshDef>(
-    { kind: 'mesh', id: target.id, layerId: target.layerId, ...encoded },
-    mergeStyle(target.style, patch.style),
-  )
+  const base: GeoMeshDef = {
+    kind: 'mesh',
+    id: target.id,
+    layerId: target.layerId,
+    ...encoded,
+  }
+  if (quad !== undefined) base.quad = quad
+  return withStyle<GeoMeshDef>(base, mergeStyle(target.style, patch.style))
 }
 
 /**
@@ -2760,7 +2785,7 @@ const UPDATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   // 多重曲面的几何是 BRep 快照，改几何必须重新捕获；patch 只允许样式与
   // 逐面颜色（P261，颜色是显示属性，不改变 BRep/拓扑）。
   polysurface: ['style', 'faceColors'],
-  mesh: ['positions', 'indices', 'normals', 'style'],
+  mesh: ['positions', 'indices', 'normals', 'quad', 'style'],
   'linear-dimension': ['start', 'end', 'offset', 'textOverride', 'precision', 'style'],
   text: ['position', 'text', 'height', 'rotation', 'style'],
   leader: ['points', 'text', 'height', 'style'],
@@ -2855,6 +2880,9 @@ function updateDefOf(
           ...(patch.positions === undefined ? {} : { positions: patch.positions }),
           ...(patch.indices === undefined ? {} : { indices: patch.indices }),
           ...('normals' in patch ? { normals: patch.normals } : {}),
+          // P288：四边拓扑与 normals 一样按“键存在”区分替换/删除；
+          // 省略时 meshDefOf 只在几何未变时保留旧值。
+          ...('quad' in patch ? { quad: patch.quad } : {}),
           ...(patch.style === undefined ? {} : { style: patch.style }),
         }),
       )
@@ -4224,14 +4252,29 @@ export class GeoStore {
   // 重新编码，因此 `triangleCount` / `vertexCount` 永远由实际数组长度推出，
   // 调用方伪造的计数不可能落进文档。一次公开写 = 一条 undo，校验失败零写入。
 
-  /** 新建网格；id 是 `ms-N`，共用 `counters.mesh`。 */
-  createMesh(input: GeoMeshInput, style?: GeoStyle): GeoObjectId {
+  /**
+   * 新建网格；id 是 `ms-N`，共用 `counters.mesh`。
+   *
+   * `quad`（P288）是可选的“四边拓扑元数据”：复制/变换一个四边重网格结果时
+   * 几何不变、顶点顺序不变，拓扑可以原样带过去；不传就不写这个字段。
+   */
+  createMesh(
+    input: GeoMeshInput,
+    style?: GeoStyle,
+    quad?: GeoMeshQuadInput,
+  ): GeoObjectId {
     const id = nextGeoObjectId('mesh', this.#document.counters)
     const encoded = encodeMesh(input.positions, input.indices, input.normals)
-    const def = withStyle<GeoMeshDef>(
-      { kind: 'mesh', id, layerId: this.#document.currentLayerId, ...encoded },
-      mergeStyle(undefined, style),
-    )
+    const base: GeoMeshDef = {
+      kind: 'mesh',
+      id,
+      layerId: this.#document.currentLayerId,
+      ...encoded,
+    }
+    if (quad !== undefined) {
+      base.quad = encodeMeshQuad(quad.faceOffsets, quad.faceVertices)
+    }
+    const def = withStyle<GeoMeshDef>(base, mergeStyle(undefined, style))
     this.#commit('创建网格', (document) => ({
       ...document,
       objects: [...document.objects, def],

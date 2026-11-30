@@ -1969,16 +1969,82 @@ function validateMeshObject(
           objectId,
         )
 
+  let quadFaceCount: number | undefined
+  let quadQuadCount: number | undefined
+  let quadOffsetsBytes: Uint8Array | undefined
+  let quadVerticesBytes: Uint8Array | undefined
+  if (raw['quad'] !== undefined) {
+    if (!isRecord(raw['quad'])) {
+      pushIssue(
+        issues,
+        'geo-mesh-invalid',
+        'mesh.quad 必须是 {faceOffsetsBase64, faceVerticesBase64, faceCount, quadCount} 对象',
+        `${path}.quad`,
+        objectId,
+      )
+    } else {
+      const quad = raw['quad']
+      quadFaceCount = readMeshCount(
+        quad['faceCount'],
+        'mesh.quad.faceCount',
+        `${path}.quad.faceCount`,
+        issues,
+        objectId,
+      )
+      quadQuadCount = readMeshCount(
+        quad['quadCount'],
+        'mesh.quad.quadCount',
+        `${path}.quad.quadCount`,
+        issues,
+        objectId,
+      )
+      const offsetsText = readMeshBase64Field(
+        quad['faceOffsetsBase64'],
+        'mesh.quad.faceOffsetsBase64',
+        `${path}.quad.faceOffsetsBase64`,
+        issues,
+        objectId,
+      )
+      const verticesText = readMeshBase64Field(
+        quad['faceVerticesBase64'],
+        'mesh.quad.faceVerticesBase64',
+        `${path}.quad.faceVerticesBase64`,
+        issues,
+        objectId,
+      )
+      if (offsetsText !== undefined) {
+        quadOffsetsBytes = decodeMeshBytes(
+          offsetsText,
+          'mesh.quad.faceOffsetsBase64',
+          `${path}.quad.faceOffsetsBase64`,
+          issues,
+          objectId,
+        )
+      }
+      if (verticesText !== undefined) {
+        quadVerticesBytes = decodeMeshBytes(
+          verticesText,
+          'mesh.quad.faceVerticesBase64',
+          `${path}.quad.faceVerticesBase64`,
+          issues,
+          objectId,
+        )
+      }
+    }
+  }
+
   const totalBytes =
     (positionsBytes?.byteLength ?? 0) +
     (indicesBytes?.byteLength ?? 0) +
-    (normalsBytes?.byteLength ?? 0)
+    (normalsBytes?.byteLength ?? 0) +
+    (quadOffsetsBytes?.byteLength ?? 0) +
+    (quadVerticesBytes?.byteLength ?? 0)
   if (totalBytes > GEO_MESH_MAX_BYTES) {
     pushIssue(
       issues,
       'geo-mesh-too-large',
       `网格解码后 ${totalBytes} 字节超过单对象上限 ${GEO_MESH_MAX_BYTES} 字节` +
-        '（positions + indices + normals；请减面或拆成多个网格对象）',
+        '（positions + indices + normals + quad；请减面或拆成多个网格对象）',
       path,
       objectId,
     )
@@ -2048,6 +2114,144 @@ function validateMeshObject(
         break
       }
     }
+  }
+
+  validateMeshQuadObject(
+    quadOffsetsBytes,
+    quadVerticesBytes,
+    quadFaceCount,
+    quadQuadCount,
+    vertexCount,
+    path,
+    objectId,
+    issues,
+  )
+}
+
+/**
+ * 四边拓扑元数据校验（P288）：布局必须与 `QuadMeshData` 同构。
+ *
+ * 只检查“能不能安全地按面画画/算统计”：偏移单调且首 0 末 = 顶点数组长度、
+ * 每面 3–6 个角、索引 < 顶点数、`faceCount`/`quadCount` 与实际一致。
+ * 不查几何质量（自交/非平面/奇异点），那些是质量报告的事。
+ */
+function validateMeshQuadObject(
+  offsetsBytes: Uint8Array | undefined,
+  verticesBytes: Uint8Array | undefined,
+  faceCount: number | undefined,
+  quadCount: number | undefined,
+  vertexCount: number | undefined,
+  path: string,
+  objectId: GeoObjectId | undefined,
+  issues: GeoIssue[],
+): void {
+  if (offsetsBytes === undefined || verticesBytes === undefined) return
+  const offsetCount = Math.floor(offsetsBytes.byteLength / 4)
+  const vertexEntryCount = Math.floor(verticesBytes.byteLength / 4)
+  const offsetsView = new DataView(
+    offsetsBytes.buffer,
+    offsetsBytes.byteOffset,
+    offsetsBytes.byteLength,
+  )
+  const verticesView = new DataView(
+    verticesBytes.buffer,
+    verticesBytes.byteOffset,
+    verticesBytes.byteLength,
+  )
+  const readOffset = (index: number): number => offsetsView.getUint32(index * 4, true)
+  const readVertex = (index: number): number => verticesView.getUint32(index * 4, true)
+
+  if (offsetCount < 1) {
+    pushIssue(
+      issues,
+      'geo-mesh-invalid',
+      'mesh.quad.faceOffsetsBase64 至少要有 1 项（0 个面时为 [0]）',
+      `${path}.quad.faceOffsetsBase64`,
+      objectId,
+    )
+    return
+  }
+  const derivedFaceCount = offsetCount - 1
+  if (faceCount !== undefined && faceCount !== derivedFaceCount) {
+    pushIssue(
+      issues,
+      'geo-mesh-invalid',
+      `mesh.quad.faceCount 声称 ${faceCount}，但 faceOffsets 有 ${derivedFaceCount} 项（应为 faceCount+1）`,
+      `${path}.quad.faceCount`,
+      objectId,
+    )
+  }
+  if (readOffset(0) !== 0) {
+    pushIssue(
+      issues,
+      'geo-mesh-invalid',
+      `mesh.quad.faceOffsetsBase64[0] 必须是 0，实际 ${String(readOffset(0))}`,
+      `${path}.quad.faceOffsetsBase64`,
+      objectId,
+    )
+  }
+  const last = readOffset(derivedFaceCount)
+  if (last !== vertexEntryCount) {
+    pushIssue(
+      issues,
+      'geo-mesh-invalid',
+      `mesh.quad.faceOffsetsBase64 末项 ${last} ≠ faceVertices 长度 ${vertexEntryCount}`,
+      `${path}.quad.faceOffsetsBase64`,
+      objectId,
+    )
+    return
+  }
+
+  let quads = 0
+  for (let face = 0; face < derivedFaceCount; face += 1) {
+    const start = readOffset(face)
+    const end = readOffset(face + 1)
+    if (end < start) {
+      pushIssue(
+        issues,
+        'geo-mesh-invalid',
+        `mesh.quad.faceOffsetsBase64 第 ${face + 1} 项 ${end} 小于前一项 ${start}（必须单调不减）`,
+        `${path}.quad.faceOffsetsBase64`,
+        objectId,
+      )
+      return
+    }
+    const size = end - start
+    if (size < 3 || size > 6) {
+      pushIssue(
+        issues,
+        'geo-mesh-invalid',
+        `mesh.quad 第 ${face} 个面有 ${size} 个顶点，允许 3–6（四边主导网格）`,
+        `${path}.quad.faceOffsetsBase64`,
+        objectId,
+      )
+      return
+    }
+    if (size === 4) quads += 1
+    if (vertexCount !== undefined) {
+      for (let corner = start; corner < end; corner += 1) {
+        const index = readVertex(corner)
+        if (index >= vertexCount) {
+          pushIssue(
+            issues,
+            'geo-mesh-invalid',
+            `mesh.quad.faceVerticesBase64 第 ${corner} 个顶点下标 ${index} 不小于 vertexCount ${vertexCount}`,
+            `${path}.quad.faceVerticesBase64`,
+            objectId,
+          )
+          return
+        }
+      }
+    }
+  }
+  if (quadCount !== undefined && quadCount !== quads) {
+    pushIssue(
+      issues,
+      'geo-mesh-invalid',
+      `mesh.quad.quadCount 声称 ${quadCount}，实际有 ${quads} 个四边形面`,
+      `${path}.quad.quadCount`,
+      objectId,
+    )
   }
 }
 

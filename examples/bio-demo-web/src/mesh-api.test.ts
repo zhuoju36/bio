@@ -36,14 +36,21 @@ import {
   computeBounds,
   computeVolume,
   countBoundaryEdges,
+  createQuadRemeshQualityReport,
+  planQuadRemesh,
+  quadMeshStats,
+  quadRemeshQualityWarnings,
 } from '@zhuoju36/bio-mesh'
 import type {
+  AutoRemesherQuadRemeshBackend,
+  AutoRemesherQuadRemeshResult,
   MeshBoundary,
   MeshData,
   MeshEditStats,
   MeshInfo,
   MeshMeasure,
   MeshRepairResult,
+  QuadMeshData,
 } from '@zhuoju36/bio-mesh'
 import { createManifoldMeshKernel } from '@zhuoju36/bio-mesh-manifold'
 import { GEO_MESH_MAX_BYTES } from '@zhuoju36/bio-geo'
@@ -55,6 +62,7 @@ import {
   resolveMeshRoute,
 } from './mesh-api.ts'
 import type { MeshApiResponse } from './mesh-api.ts'
+import type { QuadRemeshBackendProvider } from './quadremesh-wasm.ts'
 import type { MeshJson } from './geo-shape-api.ts'
 
 /** 失败响应里的错误信封（契约：`{ok:false,error:{code,message,field?}}`）。 */
@@ -1443,3 +1451,230 @@ describe('网格：M5/P253 只读分析（曲率 / 拔模 / 统计 / 边）', ()
     assert.equal(errorOf(await service.analyze({ meshId: 'mesh-999999', kind: 'edges' })).code, 'mesh-not-found')
   })
 })
+
+/* ─────────────────────────── 四边重网格（P288/M4c） ─────────────────────────── */
+
+/** 真四边单位立方体（6 个四边形，外向）；与 bio-mesh 测试同一夹具。 */
+function quadCube(): QuadMeshData {
+  return {
+    positions: Float32Array.from([
+      0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0,
+      0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1,
+    ]),
+    faceOffsets: Uint32Array.from([0, 4, 8, 12, 16, 20, 24]),
+    faceVertices: Uint32Array.from([
+      0, 3, 2, 1,
+      4, 5, 6, 7,
+      0, 1, 5, 4,
+      1, 2, 6, 5,
+      2, 3, 7, 6,
+      3, 0, 4, 7,
+    ]),
+  }
+}
+
+/** 假后端结果：真实质量报告 + 固定四边立方体（不依赖 wasm 也可锁 HTTP 契约）。 */
+function fakeQuadResult(
+  input: MeshData,
+  targetEdgeLength: number,
+): AutoRemesherQuadRemeshResult {
+  const quadMesh = quadCube()
+  const stats = quadMeshStats(quadMesh)
+  const plan = planQuadRemesh(input, { targetEdgeLength })
+  const quality = createQuadRemeshQualityReport({
+    input,
+    output: quadMesh,
+    plan,
+    backend: 'fake-quad-backend',
+    elapsedMs: 12,
+    rawFaceCount: 6,
+    rawNonQuadFaceCount: 0,
+  })
+  return {
+    quadMesh,
+    stats,
+    backend: 'fake-quad-backend',
+    targetQuadCount: plan.targetQuadCount,
+    targetEdgeLength: plan.targetEdgeLength,
+    warnings: quadRemeshQualityWarnings(quality),
+    quality,
+  }
+}
+
+function fakeQuadProvider(): QuadRemeshBackendProvider {
+  const backend: AutoRemesherQuadRemeshBackend = {
+    id: 'fake-quad-backend',
+    remesh: async (input, options) =>
+      fakeQuadResult(input, options.targetEdgeLength ?? 1),
+  }
+  return {
+    get: async () => backend,
+    unavailableReason: () => null,
+    artifact: () => null,
+  }
+}
+
+describe('网格：四边重网格 /api/mesh/quadremesh（P288）', () => {
+  const quadService = createMeshService(
+    createLazyMeshKernel(async () => kernel),
+    fakeQuadProvider(),
+  )
+
+  async function createFrom(mesh: MeshData): Promise<string> {
+    const response = await quadService.create({
+      positions: Array.from(mesh.positions),
+      indices: Array.from(mesh.indices),
+    })
+    assert.equal(response.status, 200)
+    return infoOf(response).meshId
+  }
+
+  function decodeUint32(text: string): number[] {
+    const bytes = Buffer.from(text, 'base64')
+    const values: number[] = []
+    for (let offset = 0; offset + 3 < bytes.length; offset += 4) {
+      values.push(bytes.readUInt32LE(offset))
+    }
+    return values
+  }
+
+  test('成功：三角化显示网格 + quad 拓扑 + 质量报告 + 提示面数偏差', async () => {
+    const meshId = await createFrom(unitCube())
+    const response = await quadService.quadremesh({
+      meshId,
+      targetEdgeLength: 1,
+      targetQuadCount: 6,
+    })
+    assert.equal(response.status, 200)
+    const info = infoOf(response)
+    // 6 个四边形 → 扇形三角化 12 个三角；源网格保留。
+    assert.equal(info.triangleCount, 12)
+    const quad = response.body['quad'] as Record<string, unknown>
+    assert.equal(quad['faceCount'], 6)
+    assert.equal(quad['quadCount'], 6)
+    const offsets = decodeUint32(quad['faceOffsetsBase64'] as string)
+    assert.deepEqual(offsets, [0, 4, 8, 12, 16, 20, 24])
+    assert.equal(decodeUint32(quad['faceVerticesBase64'] as string).length, 24)
+
+    const quality = response.body['quality'] as Record<string, unknown>
+    assert.equal(quality['quadRatio'], 1)
+    assert.equal(quality['quadCount'], 6)
+    assert.equal(quality['inputWatertight'], true)
+    assert.ok(Array.isArray(quality['checks']) && quality['checks'].length >= 4)
+
+    const stats = response.body['stats'] as Record<string, unknown>
+    assert.equal(stats['targetEdgeLength'], 1)
+    assert.equal(stats['inputTriangles'], 12)
+    assert.equal(stats['hintTargetQuadCount'], 6)
+    assert.equal(stats['hintDeviation'], 0)
+    assert.ok((stats['elapsedMs'] as number) >= 0)
+    assert.ok((stats['warnings'] as string[]).length >= 1) // 立方体角点奇异点
+  })
+
+  test('成功：不给提示面数时不回 hint 字段；新网格可 measure/read 且源网格保留', async () => {
+    const meshId = await createFrom(unitCube())
+    const response = await quadService.quadremesh({ meshId, targetEdgeLength: 1 })
+    assert.equal(response.status, 200)
+    const stats = response.body['stats'] as Record<string, unknown>
+    assert.equal(stats['hintTargetQuadCount'], undefined)
+    assert.equal(stats['hintDeviation'], undefined)
+    const info = infoOf(response)
+    const measured = measureOf(await quadService.measure({ meshId: info.meshId }))
+    close(measured.volume, 1, 1e-6)
+    const source = measureOf(await quadService.measure({ meshId }))
+    assert.equal(source.triangleCount, 12)
+  })
+
+  test('参数矩阵 → 400 + 精确 field', async () => {
+    const meshId = await createFrom(unitCube())
+    const cases: { body: Record<string, unknown>; field: string }[] = [
+      { body: {}, field: 'targetEdgeLength' },
+      { body: { targetEdgeLength: 0 }, field: 'targetEdgeLength' },
+      { body: { targetEdgeLength: -0.1 }, field: 'targetEdgeLength' },
+      { body: { targetEdgeLength: '0.1' }, field: 'targetEdgeLength' },
+      { body: { targetEdgeLength: 0.1, targetQuadCount: 0 }, field: 'targetQuadCount' },
+      { body: { targetEdgeLength: 0.1, targetQuadCount: 1.5 }, field: 'targetQuadCount' },
+    ]
+    for (const item of cases) {
+      const response = await quadService.quadremesh({ meshId, ...item.body })
+      assert.equal(response.status, 400, `${item.field} 应回 400`)
+      const error = errorOf(response)
+      assert.equal(error.code, 'mesh-invalid-parameter')
+      assert.equal(error.field, item.field)
+    }
+    const missing = await quadService.quadremesh({ targetEdgeLength: 0.1 })
+    assert.equal(missing.status, 400)
+    assert.equal(errorOf(missing).field, 'meshId')
+  })
+
+  test('wasm 未找到：503 mesh-unavailable，消息含构建方法（不伪造结果）', async () => {
+    const disabled = createMeshService(
+      createLazyMeshKernel(async () => kernel),
+      {
+        get: async () => null,
+        unavailableReason: () =>
+          '未找到 AutoRemesher wasm（BIO_QUADREMESH_WASM 或 /tmp/p260-quad-wasm）；构建：packages/bio-mesh/probe/build-wasm.sh',
+        artifact: () => null,
+      },
+    )
+    const meshId = await createId(disabled)
+    const response = await disabled.quadremesh({ meshId, targetEdgeLength: 0.1 })
+    assert.equal(response.status, 503)
+    const error = errorOf(response)
+    assert.equal(error.code, 'mesh-unavailable')
+    assert.match(error.message, /build-wasm\.sh/)
+  })
+
+  test('后端闸门/失败：422 mesh-operation-failed，零写入', async () => {
+    const meshErrorReason = {
+      code: 'mesh-operation-failed' as const,
+      message: '四边重网格被闸门拒绝：输入 999999 个三角超过上限 200000',
+    }
+    const failing = createMeshService(
+      createLazyMeshKernel(async () => kernel),
+      {
+        get: async () => ({
+          id: 'failing',
+          remesh: async () => {
+            throw meshErrorReason
+          },
+        }),
+        unavailableReason: () => null,
+        artifact: () => null,
+      },
+    )
+    const meshId = await createId(failing)
+    const before = measureOf(await failing.measure({ meshId }))
+    const response = await failing.quadremesh({ meshId, targetEdgeLength: 0.1 })
+    assert.equal(response.status, 422)
+    assert.equal(errorOf(response).code, 'mesh-operation-failed')
+    // 源网格未被改动。
+    assert.deepEqual(measureOf(await failing.measure({ meshId })), before)
+  })
+
+  test('路由判定：POST /api/mesh/quadremesh 命中；GET / 未知子路径 404', () => {
+    assert.deepEqual(resolveMeshRoute('POST', '/api/mesh/quadremesh'), {
+      kind: 'action',
+      action: 'quadremesh',
+    })
+    const get = resolveMeshRoute('GET', '/api/mesh/quadremesh')
+    assert.equal(get.kind, 'response')
+    if (get.kind === 'response') assert.equal(get.response.status, 404)
+    const unknown = resolveMeshRoute('POST', '/api/mesh/quadremesh2')
+    assert.equal(unknown.kind, 'response')
+    if (unknown.kind === 'response') assert.equal(unknown.response.status, 404)
+  })
+})
+
+/** 用给定 service 建一个单位立方体网格 id（四边重网格测试共用）。 */
+async function createId(service: {
+  create(body: unknown): Promise<MeshApiResponse>
+}): Promise<string> {
+  const cube = unitCube()
+  const response = await service.create({
+    positions: Array.from(cube.positions),
+    indices: Array.from(cube.indices),
+  })
+  assert.equal(response.status, 200)
+  return infoOf(response).meshId
+}
