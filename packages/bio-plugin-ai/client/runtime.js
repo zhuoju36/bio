@@ -74,9 +74,9 @@ import { t } from './i18n.js'
 import { buildDomainSystemPrompt, buildDynamicContext } from './prompts/struct-domain.js'
 
 /** 单轮默认 step 上限（与 agent 默认一致）。 */
-const DEFAULT_MAX_STEPS = 8
+const DEFAULT_MAX_STEPS = 32
 /** 角色 turn 的 step 上限（计划任务更聚焦，给 6 步足够）。 */
-const DEFAULT_ROLE_MAX_STEPS = 6
+const DEFAULT_ROLE_MAX_STEPS = 16
 /** 复核最多轮数（needs_revision 后可修复的轮次）。 */
 const MAX_REVIEW_ROUNDS = 2
 /** 只读任务并发上限（写任务仍然独占）。 */
