@@ -111,6 +111,8 @@ export const MESH_EDIT_LABELS = Object.freeze({
   trim: '修剪',
   join: '合并',
   extractEdges: '边线',
+  // P297：分步修复（Weld / RemoveDegenerate / UnifyNormals 组合）。
+  repair: '修复',
 })
 
 /**
@@ -1947,6 +1949,208 @@ export function createGeoMeshSession(options = {}) {
     })
   }
 
+  /**
+   * 分步修复预览（P297）：`Weld / RemoveDegenerate / UnifyNormals` 三个开关
+   * 各对应一条**真实**内核端点；预览只登记 pending，不写文档。
+   *
+   * 三项全开时直接走内核 `repair` 固定流水线（与旧「修复网格」入口同一语义），
+   * 只选其中几项时按 焊接 → 去退化 → 统一朝向 的顺序串接已存在的
+   * `weld` / `cleanup` / `normals` 端点——每个开关都真的执行，不是 UI 假开关。
+   * 中间结果用完立刻 dispose，不把临时网格留在内核里。
+   */
+  function previewRepair(objectId, options) {
+    return queue(async () => {
+      const required = requireDocument()
+      if (required.error !== undefined) return required.error
+      const source = options === undefined || options === null ? {} : options
+      if (!isRecord(source)) return fail('修复参数必须是对象。', 'mesh-invalid-parameter')
+      const flags = { weld: true, removeDegenerate: true, unifyNormals: true }
+      for (const key of ['weld', 'removeDegenerate', 'unifyNormals']) {
+        const value = source[key]
+        if (value === undefined || value === null) continue
+        if (typeof value !== 'boolean') {
+          return fail(`${key} 必须是布尔值。`, 'mesh-invalid-parameter', { field: key })
+        }
+        flags[key] = value
+      }
+      if (
+        flags.weld !== true &&
+        flags.removeDegenerate !== true &&
+        flags.unifyNormals !== true
+      ) {
+        return fail(
+          '至少选择一项修复：Weld / RemoveDegenerate / UnifyNormals。',
+          'mesh-invalid-parameter',
+        )
+      }
+      const target = meshObjectOf(required.document, objectId)
+      if (target.error !== undefined) return target.error
+      const signature = meshDefinitionSignature(target.object)
+      if (signature === null) {
+        return fail(
+          `网格 ${objectId} 缺少 positionsBase64 / indicesBase64。`,
+          'mesh-invalid-document',
+        )
+      }
+      const beforeVertexCount = Number.isFinite(target.object.vertexCount)
+        ? target.object.vertexCount
+        : undefined
+      const beforeTriangleCount = Number.isFinite(target.object.triangleCount)
+        ? target.object.triangleCount
+        : undefined
+      const kernel = await ensureObjectInDocument(required.document, target.object)
+      if (!kernel.ok) return kernel
+
+      const stats = {
+        weldedVertices: 0,
+        removedTriangles: 0,
+        flippedTriangles: 0,
+        boundaryEdges: 0,
+        nonManifoldEdges: 0,
+        manifold: false,
+      }
+      let currentId = kernel.meshId
+      /** 已产生但尚未释放的中间网格；最终一份由 readAndDispose 释放。 */
+      let created = null
+      let info = null
+
+      const releaseCreated = async () => {
+        if (created === null || created === currentId) return
+        await disposeKernelMesh(created)
+        created = null
+      }
+
+      if (flags.weld && flags.removeDegenerate && flags.unifyNormals) {
+        const response = await requestJson(GEO_MESH_ENDPOINTS.repair, {
+          payload: { meshId: currentId },
+        })
+        if (!response.ok) return response
+        const raw = isRecord(response.payload.result) ? response.payload.result : null
+        if (raw === null || typeof raw.meshId !== 'string' || raw.meshId === '') {
+          return fail('网格内核返回的修复结果缺少 meshId。', 'mesh-invalid-response')
+        }
+        info = normalizeMeshInfo(raw.info)
+        if (info === null) {
+          await disposeKernelMesh(raw.meshId)
+          return fail('网格内核返回的修复结果缺少 info。', 'mesh-invalid-response')
+        }
+        currentId = info.meshId
+        created = currentId
+        for (const key of [
+          'weldedVertices',
+          'removedTriangles',
+          'flippedTriangles',
+          'boundaryEdges',
+          'nonManifoldEdges',
+        ]) {
+          if (Number.isFinite(raw[key])) stats[key] = raw[key]
+        }
+        if (raw.manifold === true) stats.manifold = true
+      } else {
+        const steps = []
+        if (flags.weld) steps.push({ op: 'weld', endpoint: GEO_MESH_ENDPOINTS.weld })
+        if (flags.removeDegenerate) {
+          steps.push({ op: 'cleanup', endpoint: GEO_MESH_ENDPOINTS.cleanup })
+        }
+        if (flags.unifyNormals) {
+          steps.push({ op: 'normals', endpoint: GEO_MESH_ENDPOINTS.normals })
+        }
+        for (const step of steps) {
+          const payload = { meshId: currentId }
+          if (step.op === 'normals') payload.mode = 'unify'
+          const response = await requestJson(step.endpoint, { payload })
+          if (!response.ok) {
+            await releaseCreated()
+            if (created !== null) await disposeKernelMesh(created)
+            return response
+          }
+          const stepInfo = normalizeMeshInfo(response.payload.info)
+          const stepStats = normalizeEditStats(response.payload.stats)
+          if (stepInfo === null) {
+            await releaseCreated()
+            if (created !== null) await disposeKernelMesh(created)
+            return fail(
+              `网格内核返回的${step.op}结果缺少 info。`,
+              'mesh-invalid-response',
+            )
+          }
+          // 上一步的新网格用完即弃（输入内核网格由会话缓存，不能删）。
+          if (created !== null) {
+            await disposeKernelMesh(created)
+            created = null
+          }
+          currentId = stepInfo.meshId
+          created = currentId
+          info = stepInfo
+          if (stepStats !== null) {
+            for (const key of [
+              'weldedVertices',
+              'removedTriangles',
+              'flippedTriangles',
+              'boundaryEdges',
+              'nonManifoldEdges',
+            ]) {
+              if (Number.isFinite(stepStats[key]) && stepStats[key] > 0) {
+                stats[key] = stepStats[key]
+              }
+            }
+            if (stepStats.manifold === true) stats.manifold = true
+          }
+        }
+      }
+
+      if (info === null) return fail('修复没有产生结果网格。', 'mesh-operation-failed')
+      const read = await readAndDispose(currentId)
+      if (!read.ok) return read
+      created = null
+      const changed =
+        stats.weldedVertices > 0 ||
+        stats.removedTriangles > 0 ||
+        stats.flippedTriangles > 0
+      if (!changed) {
+        return {
+          ok: true,
+          preview: false,
+          changed: false,
+          objectId,
+          op: 'repair',
+          info,
+          stats,
+        }
+      }
+      pendingEdit = {
+        objectId,
+        op: 'repair',
+        options: { ...flags },
+        info,
+        stats,
+        encoded: read.encoded,
+        mesh: read.mesh,
+        parts: [{ info, stats, encoded: read.encoded, mesh: read.mesh }],
+        definitionHash: signature,
+        sources: [{ objectId, signature }],
+        beforeVertexCount,
+        beforeTriangleCount,
+      }
+      emit()
+      return {
+        ok: true,
+        preview: true,
+        changed: true,
+        objectId,
+        op: 'repair',
+        info,
+        stats,
+        mesh: read.mesh,
+        parts: pendingEdit.parts,
+        vertexCount: info.vertexCount,
+        triangleCount: info.triangleCount,
+        beforeVertexCount,
+        beforeTriangleCount,
+      }
+    })
+  }
+
   /* ─────────────────────── M3/P250：切割 / 修剪 / 合并 / 边线 ─────────────────────── */
 
   /** 一次内核操作返回 info/stats 后，读回几何并登记 pending（不写文档）。 */
@@ -1986,13 +2190,28 @@ export function createGeoMeshSession(options = {}) {
   /**
    * 预览实体布尔（M3/P250）：两个文档网格 → 内核布尔 → 读回结果登记 pending。
    *
-   * 布尔与 M1/M2 一样先预览；应用时只**创建**结果对象（输入对象按契约保留），
-   * 因此不需要删除动作，一条 undo 就是一次 create。
+   * 布尔与 M1/M2 一样先预览；`keepInput`（P297）决定应用时是否保留两个输入：
+   *  - 缺省 / `true`：只**创建**结果对象，输入按契约保留（旧行为，一条 create）；
+   *  - `false`：创建结果并在**同一条脚本事务**里删掉 a/b（仍是一条 undo）。
+   *
+   * 内核布尔本身不删输入，所以"删输入"是客户端写入策略，不是伪造内核选项。
    */
-  function previewBoolean(aId, bId, op) {
+  function previewBoolean(aId, bId, op, options) {
     return queue(async () => {
       const required = requireDocument()
       if (required.error !== undefined) return required.error
+      const sourceOptions = options === undefined || options === null ? {} : options
+      if (!isRecord(sourceOptions)) {
+        return fail('网格布尔参数必须是对象。', 'mesh-invalid-parameter')
+      }
+      if (
+        sourceOptions.keepInput !== undefined &&
+        typeof sourceOptions.keepInput !== 'boolean'
+      ) {
+        return fail('keepInput 必须是布尔值。', 'mesh-invalid-parameter', {
+          field: 'keepInput',
+        })
+      }
       if (!BOOLEAN_OPS.includes(op)) {
         return fail(
           `未知的布尔运算「${String(op)}」；只支持 union / difference / intersection。`,
@@ -2029,9 +2248,18 @@ export function createGeoMeshSession(options = {}) {
         { objectId: aId, signature: firstSignature },
         { objectId: bId, signature: secondSignature },
       ]
-      const staged = await stageSingleResult(aId, 'boolean', { op }, info, stats, sources)
+      const keepInput = sourceOptions.keepInput !== false
+      const staged = await stageSingleResult(
+        aId,
+        'boolean',
+        { op, keepInput },
+        info,
+        stats,
+        sources,
+      )
       if (staged.ok !== true) return staged
       pendingEdit.objectIds = [aId, bId]
+      pendingEdit.keepInput = keepInput
       const beforeVertexCount =
         (Number.isFinite(first.object.vertexCount) ? first.object.vertexCount : 0) +
         (Number.isFinite(second.object.vertexCount) ? second.object.vertexCount : 0)
@@ -2044,6 +2272,7 @@ export function createGeoMeshSession(options = {}) {
       return {
         ...staged,
         objectIds: [aId, bId],
+        keepInput,
         beforeVertexCount,
         beforeTriangleCount,
       }
@@ -2538,7 +2767,9 @@ export function createGeoMeshSession(options = {}) {
           applied.op === 'join' && Array.isArray(applied.objectIds)
             ? [...applied.objectIds]
             : applied.op === 'boolean'
-              ? []
+              ? applied.keepInput === false && Array.isArray(applied.objectIds)
+                ? [...applied.objectIds]
+                : []
               : [applied.objectId]
         const actions =
           deleteIds.length === 0
@@ -2889,6 +3120,7 @@ export function createGeoMeshSession(options = {}) {
     simplifyToDocument,
     remeshObject,
     repairToDocument,
+    previewRepair,
     previewEdit,
     applyEdit,
     clearEdit,
