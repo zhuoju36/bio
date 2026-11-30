@@ -1,0 +1,184 @@
+/**
+ * 服务面单测：sidecar 保存/重开、首选项/设计组/覆盖项、运行验算缓存与过期。
+ */
+
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+
+import { runSteelDesign } from './design.ts'
+import { SteelDesignError } from './design.ts'
+import { SteelDesignService } from './service.ts'
+import { fakeAnalysis, testRun } from './test-support.ts'
+
+function tempDir() {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-steel-service-'))
+  return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) }
+}
+
+test('服务面：首选项保存/重开（同一个 dataDir 新建服务仍能读到）', () => {
+  const { dir, cleanup } = tempDir()
+  try {
+    const analysis = fakeAnalysis()
+    const service = new SteelDesignService({ analysis, dataDir: dir })
+    assert.equal(service.snapshot().preferences.defaultKx, 1)
+    service.updatePreferences({ defaultKx: 1.25, dcLimit: 0.9, highRise: true })
+    const reopened = new SteelDesignService({ analysis, dataDir: dir })
+    const snapshot = reopened.snapshot()
+    assert.equal(snapshot.preferences.defaultKx, 1.25)
+    assert.equal(snapshot.preferences.dcLimit, 0.9)
+    assert.equal(snapshot.preferences.highRise, true)
+  } finally {
+    cleanup()
+  }
+})
+
+test('服务面：设计组保存/删除 + 一个构件只属于一个组 + 构件覆盖解析优先级', () => {
+  const { dir, cleanup } = tempDir()
+  try {
+    const analysis = fakeAnalysis()
+    const service = new SteelDesignService({ analysis, dataDir: dir })
+    service.saveGroup({ id: 'g1', name: '首层柱', memberIds: [1, 2], overrides: {} })
+    service.saveGroup({ id: 'g2', name: '二层柱', memberIds: [1], overrides: {} })
+    const groups = service.groups()
+    assert.equal(groups.length, 2)
+    // 构件 1 已从 g1 移出。
+    assert.deepEqual(groups.find((group) => group.id === 'g1')?.memberIds, [2])
+    assert.deepEqual(groups.find((group) => group.id === 'g2')?.memberIds, [1])
+
+    service.setMemberOverride(1, { Kx: 2 })
+    const resolved = service.resolveMember(1)
+    assert.equal(resolved.Kx, 2)
+    assert.equal(resolved.sources['Kx'], 'override')
+    assert.equal(resolved.Ky, 1)
+    assert.equal(resolved.sources['Ky'], 'preference')
+    // 三层表格里有默认/组/覆盖/生效。
+    const kx = resolved.fields.find((field) => field.field === 'Kx')
+    assert.ok(kx !== undefined)
+    assert.equal(kx.overrideValue, 2)
+    assert.equal(kx.effectiveValue, 2)
+
+    service.clearMemberOverrideField(1, 'Kx')
+    assert.equal(service.resolveMember(1).Kx, 1)
+    service.deleteGroup('g2')
+    assert.equal(service.groups().length, 1)
+  } finally {
+    cleanup()
+  }
+})
+
+test('服务面：保存设计组前拒绝不存在的构件（不写半截）', () => {
+  const { dir, cleanup } = tempDir()
+  try {
+    const service = new SteelDesignService({ analysis: fakeAnalysis(), dataDir: dir })
+    assert.throws(
+      () => service.saveGroup({ id: 'g1', name: '坏组', memberIds: [999], overrides: {} }),
+      (error: unknown) => error instanceof SteelDesignError && /不存在/.test(error.message),
+    )
+    assert.deepEqual(service.groups(), [])
+  } finally {
+    cleanup()
+  }
+})
+
+test('服务面：运行验算缓存，结果绑定 inputHash；结果变化后过期', () => {
+  const { dir, cleanup } = tempDir()
+  try {
+    const analysis = fakeAnalysis()
+    const service = new SteelDesignService({ analysis, dataDir: dir })
+    assert.equal(service.result(), null)
+    const result = service.run()
+    assert.equal(result.members.length, 2)
+    assert.equal(service.result()?.inputHash, 'hash-steel-1')
+    assert.equal(service.snapshot().resultStale, false)
+
+    // 求解结果换了（inputHash 变）→ 旧验算失效，不拿旧结果凑合。
+    analysis.runValue = testRun('hash-steel-2')
+    assert.equal(service.result(), null)
+    assert.equal(service.snapshot().resultStale, true)
+    assert.throws(
+      () => service.report('markdown'),
+      (error: unknown) => error instanceof SteelDesignError && /没有可导出的验算结果/.test(error.message),
+    )
+  } finally {
+    cleanup()
+  }
+})
+
+test('服务面：没有求解结果时运行验算给可操作错误（提示先求解）', () => {
+  const { dir, cleanup } = tempDir()
+  try {
+    const service = new SteelDesignService({ analysis: fakeAnalysis({ run: undefined }), dataDir: dir })
+    assert.throws(
+      () => service.run(),
+      (error: unknown) => error instanceof SteelDesignError && /请先在「分析」页运行求解/.test(error.message),
+    )
+  } finally {
+    cleanup()
+  }
+})
+
+test('服务面：报告导出三种格式都带依据/限制与逐站结果', () => {
+  const { dir, cleanup } = tempDir()
+  try {
+    const service = new SteelDesignService({ analysis: fakeAnalysis(), dataDir: dir })
+    service.run()
+    const csv = service.report('csv')
+    assert.match(csv.filename, /\.csv$/)
+    assert.match(csv.content, /构件编号/)
+    assert.match(csv.content, /C1/)
+    const markdown = service.report('markdown')
+    assert.match(markdown.content, /GB 50017-2017/)
+    assert.match(markdown.content, /依据与限制/)
+    assert.match(markdown.content, /0\.5027|0\.5028|0\.5411/)
+    const html = service.report('html')
+    assert.match(html.content, /<!doctype html>/i)
+    assert.match(html.content, /钢结构设计验算报告/)
+  } finally {
+    cleanup()
+  }
+})
+
+test('服务面：直接调用 runSteelDesign 与服务面 run 同口径', () => {
+  const state = {
+    formatVersion: 1 as const,
+    documentGuid: 'test-steel-doc',
+    preferences: {
+      codeVersion: 'GB 50017-2017' as const,
+      structuralSystem: '框架' as const,
+      seismicCategory: '丙类' as const,
+      seismicGrade: '非抗震' as const,
+      defaultKx: 1,
+      defaultKy: 1,
+      defaultKz: 1,
+      defaultLx: null,
+      defaultLy: null,
+      defaultLz: null,
+      defaultCb: 1,
+      defaultBetaMx: null,
+      defaultBetaMy: null,
+      defaultBetaT: null,
+      sectionClass: 'auto' as const,
+      stabilityCurveX: 'auto' as const,
+      stabilityCurveY: 'auto' as const,
+      dcLimit: 1,
+      considerSeismic: true,
+      highRise: false,
+    },
+    groups: [],
+    memberOverrides: {},
+    updatedAt: new Date(0).toISOString(),
+  }
+  const direct = runSteelDesign(fakeAnalysis(), state)
+  const { dir, cleanup } = tempDir()
+  try {
+    const service = new SteelDesignService({ analysis: fakeAnalysis(), dataDir: dir })
+    // 服务面的默认首选项与上面逐字段相同；比较汇总即可。
+    const viaService = service.run()
+    assert.deepEqual(viaService.summary, direct.summary)
+  } finally {
+    cleanup()
+  }
+})
