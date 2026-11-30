@@ -33,7 +33,7 @@
  */
 
 import { messageOf } from '@zhuoju36/bio-solid'
-import type { MeshData, SolidBBox, Vec3 } from '@zhuoju36/bio-solid'
+import type { MassProperties, MeshData, MeshEdge, RayHit, SolidBBox, Vec3 } from '@zhuoju36/bio-solid'
 
 import { NativeOcctSidecarError } from './errors.ts'
 
@@ -67,6 +67,14 @@ export const NATIVE_SIDECAR_METHODS = [
   'setSurfacePole',
   'rebuildFace',
   'meshToBrep',
+  'createBody',
+  'booleanBody',
+  'transformBody',
+  'tessellateBody',
+  'queryBody',
+  'disposeBody',
+  'importBody',
+  'exportBody',
 ] as const
 export type NativeSidecarMethod = (typeof NATIVE_SIDECAR_METHODS)[number]
 
@@ -89,7 +97,25 @@ export const NATIVE_SIDECAR_MAX_MESH_TO_BREP_TRIANGLES = 10_000
  */
 export const NATIVE_MESH_BREP_MAX_BYTES = 32 * 1024 * 1024
 
-/** sidecar 自报能力（用于 K3 能力协商；`solidKernel=false` 表示完整契约未绑定）。 */
+/**
+ * body 导入字节上限（32 MiB，编码成 base64 约 43 MiB 字符）。
+ *
+ * 仍然低于单行 64 M 字符预算；BREP 是文本，正常零件远小于这个值。上限的
+ * 意义是挡住"把整个外部文件塞进一行 JSON"的误用，而不是产品级导入预算。
+ */
+export const NATIVE_BODY_IMPORT_MAX_BYTES = 32 * 1024 * 1024
+
+/**
+ * sidecar 自报能力（K3）。
+ *
+ * 能力项分三层：
+ *  - 传输/最小几何（status、tessellateBox…）；
+ *  - 完整 `SolidKernel` 核心（`bodyCreate` / `bodyBoolean` / …）；
+ *  - 交换格式（BREP/STL 可用；STEP/IGES 在最小构建里明确 false）。
+ *
+ * 旧 sidecar 不报 K3 新增项时按 false 处理：协议信封不变，客户端在调用前
+ * 就报 `sidecar-capability-missing`，不会把未知方法发过去。
+ */
 export interface NativeSidecarCapabilities {
   readonly status: boolean
   readonly tessellateBox: boolean
@@ -100,13 +126,29 @@ export interface NativeSidecarCapabilities {
   readonly setSurfacePole: boolean
   readonly rebuildFace: boolean
   readonly brepImport: boolean
+  /** BREP 文本导出（`BRepTools::Write`，不依赖 DataExchange）。 */
+  readonly brepExport: boolean
+  /** 二进制 STL 导出（由 BRepMesh 三角化直接写）。 */
+  readonly stlExport: boolean
+  /** STEP/IGES 属于 DataExchange；最小构建没编，明确 false。 */
+  readonly stepImport: boolean
+  readonly igesImport: boolean
+  readonly stepExport: boolean
+  readonly igesExport: boolean
   /**
    * 三角网格 → 多面 B-Rep（P262）。缺失按 false 处理：能力项是加法，
    * 旧 sidecar 不需要为此改协议版本；客户端在调用前就报
    * `sidecar-capability-missing`，不会发出未知方法。
    */
   readonly meshToBrep: boolean
-  /** 完整 `SolidKernel` 契约是否已绑定（K2 恒 false，K3 才可能 true）。 */
+  /** `SolidKernel` 的 body 构造/布尔/变换/网格/查询/dispose 是否已绑定。 */
+  readonly bodyCreate: boolean
+  readonly bodyBoolean: boolean
+  readonly bodyTransform: boolean
+  readonly bodyTessellate: boolean
+  readonly bodyQuery: boolean
+  readonly bodyDispose: boolean
+  /** 完整 `SolidKernel` 核心契约是否已绑定（K2 恒 false，K3 起 true）。 */
   readonly solidKernel: boolean
 }
 
@@ -161,6 +203,37 @@ export interface NativeTessellation {
 /** 未修剪面重建结果（`rebuildFace`）。 */
 export interface NativeFaceResult extends NativeTessellation {
   readonly faceId: string
+}
+
+/** body 建/布尔/变换/导入的返回（K3）。 */
+export interface NativeBodyInfo {
+  readonly bodyId: string
+  readonly faceCount: number
+  readonly mass: MassProperties
+}
+
+/** body 网格化结果（K3）：比形状网格多 `bodyId` 与边折线。 */
+export interface NativeBodyTessellation {
+  readonly bodyId: string
+  readonly faceCount: number
+  readonly triangleCount: number
+  readonly mesh: MeshData
+  readonly bounds: SolidBBox
+  readonly area: number
+}
+
+/** body 查询结果（与 `SolidQuery` 一一对应）。 */
+export type NativeBodyQueryResult =
+  | { readonly kind: 'mass'; readonly mass: MassProperties }
+  | { readonly kind: 'bbox'; readonly bounds: SolidBBox }
+  | { readonly kind: 'valid'; readonly valid: boolean }
+  | { readonly kind: 'ray'; readonly hit: RayHit | null }
+
+/** body 导出结果（K3）：字节在协议里是 base64。 */
+export interface NativeExportResult {
+  readonly bytes: Uint8Array
+  readonly byteLength: number
+  readonly filename: string
 }
 
 /** 多面 B-Rep 拓扑里的一条边（P262；与 P259 `GeoBrepEdgeInfo` 同口径）。 */
@@ -452,7 +525,7 @@ function assertLineSize(text: string, maxChars: number): void {
 
 function parseCapabilities(value: unknown): NativeSidecarCapabilities {
   const record = requireRecord(value, '握手 capabilities')
-  const keys = [
+  const requiredKeys = [
     'status',
     'tessellateBox',
     'tessellateSphere',
@@ -465,18 +538,35 @@ function parseCapabilities(value: unknown): NativeSidecarCapabilities {
     'solidKernel',
   ] as const
   const result: Record<string, boolean> = {}
-  for (const key of keys) {
+  for (const key of requiredKeys) {
     result[key] = requireBoolean(record[key], `握手 capabilities.${key}`)
   }
-  // `meshToBrep` 是 P262 的新增能力项：旧 sidecar 不报它时按 false 处理。
-  // 信封（id/ok/result）与既有字段都没有变，因此 protocolVersion 保持 1；
-  // 客户端在调用前查这一项，不会把未知方法发给旧 binary。
-  result['meshToBrep'] =
-    record['meshToBrep'] === undefined
-      ? false
-      : requireBoolean(record['meshToBrep'], '握手 capabilities.meshToBrep')
-  // 断言说明：keys 与 NativeSidecarCapabilities 的字段逐一对应（meshToBrep 单独
-  // 处理以兼容旧 binary）；逐项校验后形状已确定。
+  // K3/P262 都是**加法**能力项：旧 sidecar 不报它们时按 false 处理。信封
+  // （id/ok/result）与既有字段没有变，因此 protocolVersion 保持 1；客户端在
+  // 调用前查能力项，不会把未知方法发给旧 binary。
+  const optionalKeys = [
+    'meshToBrep',
+    'brepExport',
+    'stlExport',
+    'stepImport',
+    'igesImport',
+    'stepExport',
+    'igesExport',
+    'bodyCreate',
+    'bodyBoolean',
+    'bodyTransform',
+    'bodyTessellate',
+    'bodyQuery',
+    'bodyDispose',
+  ] as const
+  for (const key of optionalKeys) {
+    result[key] =
+      record[key] === undefined
+        ? false
+        : requireBoolean(record[key], `握手 capabilities.${key}`)
+  }
+  // 断言说明：requiredKeys + optionalKeys 与 NativeSidecarCapabilities 的字段
+  // 逐一对应；逐项校验后形状已确定。
   return result as unknown as NativeSidecarCapabilities
 }
 
@@ -599,8 +689,41 @@ function parseWireMesh(value: unknown, faceCount: number, maxTriangles: number):
     normals: Float32Array.from(normals),
     indices: Uint32Array.from(indices),
     faceOfTriangle: Uint32Array.from(faceOfTriangle),
-    edges: [],
+    edges: parseWireEdges(record['edges'], faceCount),
   }
+}
+
+/**
+ * 边折线（可选）。K2 的网格化结果没有 `edges`，按空数组处理；K3 的
+ * `tessellateBody` 会带 12 条箱棱这样的真实边。
+ */
+function parseWireEdges(value: unknown, faceCount: number): MeshEdge[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value)) throw protocolError('mesh.edges 必须是数组。')
+  return value.map((item, index) => {
+    const record = requireRecord(item, `mesh.edges[${index}]`)
+    const points = requireNumberArray(record['points'], `mesh.edges[${index}].points`)
+    if (points.length < 6 || points.length % 3 !== 0) {
+      throw protocolError(
+        `mesh.edges[${index}].points 必须是至少 2 个顶点的 flat xyz（当前长度 ${points.length}）。`,
+      )
+    }
+    const rawFaces = record['faceIds']
+    if (rawFaces === undefined) {
+      return { points: Float32Array.from(points) }
+    }
+    const faces = requireNumberArray(rawFaces, `mesh.edges[${index}].faceIds`).map(
+      (face, corner) => {
+        if (!Number.isInteger(face) || face < 0 || face >= faceCount) {
+          throw protocolError(
+            `mesh.edges[${index}].faceIds 含非法 faceId ${face}（faceCount=${faceCount}）。`,
+          )
+        }
+        return face
+      },
+    )
+    return { points: Float32Array.from(points), faceIds: Uint32Array.from(faces) }
+  })
 }
 
 /**
@@ -649,6 +772,104 @@ export function parseFaceResult(value: unknown, maxTriangles = 5_000_000): Nativ
   return {
     ...parseTessellationResult(record, maxTriangles),
     faceId: requireString(record['faceId'], 'rebuildFace.faceId'),
+  }
+}
+
+/** 质量属性：volume/area 非负、centroid 有限、惯性 9 个数（可选）。 */
+function parseMassProperties(value: unknown): MassProperties {
+  const record = requireRecord(value, 'mass')
+  const volume = requireNonNegativeFinite(record['volume'], 'mass.volume')
+  const area = requireNonNegativeFinite(record['area'], 'mass.area')
+  const centroid = requireVec3(record['centroid'], 'mass.centroid')
+  const bounds = parseBounds(record['bounds'])
+  const inertiaRaw = record['inertia']
+  if (inertiaRaw === undefined) {
+    return { volume, area, centroid, bounds }
+  }
+  const inertia = requireNumberArray(inertiaRaw, 'mass.inertia')
+  if (inertia.length !== 9) {
+    throw protocolError(`mass.inertia 必须是 9 个数（收到 ${inertia.length}）。`)
+  }
+  return { volume, area, centroid, bounds, inertia }
+}
+
+/** 校验 `createBody` / `booleanBody` / `transformBody` / `importBody` 的结果。 */
+export function parseBodyInfoResult(value: unknown, what: string): NativeBodyInfo {
+  const record = requireRecord(value, `${what} 结果`)
+  return {
+    bodyId: requireString(record['bodyId'], `${what}.bodyId`),
+    faceCount: requireInteger(record['faceCount'], `${what}.faceCount`, 1),
+    mass: parseMassProperties(record['mass']),
+  }
+}
+
+/** 校验 `tessellateBody` 结果（bodyId + 带边的网格）。 */
+export function parseBodyTessellationResult(
+  value: unknown,
+  maxTriangles = 5_000_000,
+): NativeBodyTessellation {
+  const record = requireRecord(value, 'tessellateBody 结果')
+  const faceCount = requireInteger(record['faceCount'], 'tessellateBody.faceCount', 1)
+  const triangleCount = requireInteger(record['triangleCount'], 'tessellateBody.triangleCount', 1)
+  const mesh = parseWireMesh(record['mesh'], faceCount, maxTriangles)
+  if (triangleCount !== mesh.indices.length / 3) {
+    throw protocolError(
+      `tessellateBody.triangleCount ${triangleCount} 与 mesh.indices 不一致` +
+        `（${mesh.indices.length / 3}）。`,
+    )
+  }
+  return {
+    bodyId: requireString(record['bodyId'], 'tessellateBody.bodyId'),
+    faceCount,
+    triangleCount,
+    mesh,
+    bounds: parseBounds(record['bounds']),
+    area: requireNonNegativeFinite(record['area'], 'tessellateBody.area'),
+  }
+}
+
+/** 校验 `queryBody` 结果（按 kind 的判别联合）。 */
+export function parseBodyQueryResult(value: unknown): NativeBodyQueryResult {
+  const record = requireRecord(value, 'queryBody 结果')
+  const kind = requireString(record['kind'], 'queryBody.kind')
+  if (kind === 'mass') {
+    return { kind, mass: parseMassProperties(record['mass']) }
+  }
+  if (kind === 'bbox') {
+    return { kind, bounds: parseBounds(record['bounds']) }
+  }
+  if (kind === 'valid') {
+    return { kind, valid: requireBoolean(record['valid'], 'queryBody.valid') }
+  }
+  if (kind === 'ray') {
+    const hitRaw = record['hit']
+    if (hitRaw === undefined) {
+      throw protocolError('queryBody.hit 必须存在（未命中用 null）。')
+    }
+    if (hitRaw === null) return { kind, hit: null }
+    const hitRecord = requireRecord(hitRaw, 'queryBody.hit')
+    const faceId = requireInteger(hitRecord['faceId'], 'queryBody.hit.faceId', 0)
+    const point = requireVec3(hitRecord['point'], 'queryBody.hit.point')
+    const distance = requireNonNegativeFinite(hitRecord['distance'], 'queryBody.hit.distance')
+    return { kind, hit: { faceId, point, distance } }
+  }
+  throw protocolError(`queryBody.kind 未知：${kind}（可选 mass / bbox / valid / ray）。`)
+}
+
+/** 校验 `exportBody` 结果。 */
+export function parseExportResult(value: unknown): NativeExportResult {
+  const record = requireRecord(value, 'exportBody 结果')
+  const bytes = decodeBase64(requireString(record['bytesBase64'], 'exportBody.bytesBase64'), 'bytesBase64')
+  const byteLength = requireInteger(record['byteLength'], 'exportBody.byteLength', 1)
+  if (byteLength !== bytes.length) {
+    throw protocolError(
+      `exportBody.byteLength ${byteLength} 与 bytesBase64 解码长度 ${bytes.length} 不一致。`,
+    )
+  }
+  return {
+    bytes,
+    byteLength,
+    filename: requireString(record['filename'], 'exportBody.filename'),
   }
 }
 

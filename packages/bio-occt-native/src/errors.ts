@@ -33,6 +33,12 @@ export const NATIVE_SIDECAR_ERROR_CODES = [
   'sidecar-capability-missing',
   /** OCCT 计算失败（不是传输问题）。 */
   'sidecar-operation-failed',
+  /** 导入失败（文件损坏 / 不是 BREP 文本）。 */
+  'sidecar-import-failed',
+  /** 导出失败（序列化 / 三角化失败）。 */
+  'sidecar-export-failed',
+  /** 该 sidecar 构建没有编译这个格式（STEP/IGES 需要 DataExchange）。 */
+  'sidecar-unsupported-format',
   /** sidecar 内部错误（未预期异常）。 */
   'sidecar-internal-error',
 ] as const

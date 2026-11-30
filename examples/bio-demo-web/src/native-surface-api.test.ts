@@ -40,6 +40,18 @@ const SIDECAR_CAPS = {
   rebuildFace: true,
   meshToBrep: true,
   brepImport: false,
+  brepExport: false,
+  stlExport: false,
+  stepImport: false,
+  igesImport: false,
+  stepExport: false,
+  igesExport: false,
+  bodyCreate: false,
+  bodyBoolean: false,
+  bodyTransform: false,
+  bodyTessellate: false,
+  bodyQuery: false,
+  bodyDispose: false,
   solidKernel: false,
 } as const
 
