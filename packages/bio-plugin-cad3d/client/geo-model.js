@@ -1724,6 +1724,91 @@ export function sampleCurveObject(document, def, maxSegments) {
 }
 
 /**
+ * 曲线采样缓存默认上限（条）。合批视图在文档重建之间复用它，避免圆/弧/样条
+ * 每次都重算采样；超过上限后只复用已有条目、不再新增（不让缓存无限增长）。
+ */
+const CURVE_SAMPLE_CACHE_LIMIT = 20000
+
+function signatureNumber(value) {
+  return Number.isFinite(value) ? value.toPrecision(12) : String(value)
+}
+
+function signaturePoints(list) {
+  if (!Array.isArray(list)) return 'x'
+  return list
+    .map((point) =>
+      Array.isArray(point)
+        ? `${signatureNumber(point[0])},${signatureNumber(point[1])},${signatureNumber(point[2])}`
+        : String(point),
+    )
+    .join(';')
+}
+
+/**
+ * 曲线采样指纹：只含**决定采样结果**的字段（几何 + 段数）。
+ *
+ * 颜色/锁定/图层/名字不进指纹——这些变化只会触发重刷颜色，不该让采样缓存失效。
+ * trimmed/offset 递归源曲线，源被编辑时外层指纹同样变化。
+ */
+function curveSampleSignature(document, def, maxSegments, depth = 0) {
+  if (!isRecord(def) || depth > CURVE_CHAIN_MAX_DEPTH) return undefined
+  const segments = maxSegments === undefined ? '' : signatureNumber(maxSegments)
+  switch (def.kind) {
+    case 'line':
+      return `line|${signaturePoints([curvePoint(document, def.start)])}|${signaturePoints([curvePoint(document, def.end)])}`
+    case 'polyline':
+      return `polyline|${def.closed === true}|${signaturePoints(polylineVerticesOf(document, def))}`
+    case 'circle':
+      return `circle|${signaturePoints([curvePoint(document, def.center)])}|${signaturePoints([vec(def.normal)])}|${signatureNumber(def.radius)}|${segments}`
+    case 'arc':
+      return `arc|${signaturePoints([curvePoint(document, def.start)])}|${signaturePoints([curvePoint(document, def.through)])}|${signaturePoints([curvePoint(document, def.end)])}|${segments}`
+    case 'ellipse':
+      return `ellipse|${signaturePoints([curvePoint(document, def.center)])}|${signaturePoints([vec(def.normal)])}|${signatureNumber(def.majorRadius)}|${signatureNumber(def.minorRadius)}|${signatureNumber(def.rotation)}|${segments}`
+    case 'spline':
+      return `spline|${def.closed === true}|${signaturePoints(splineFitPointsOf(document, def))}`
+    case 'nurbs-curve':
+      return `nurbs|${signatureNumber(def.degree)}|${signaturePoints(nurbsPolesOf(document, def))}|${signaturePoints(def.knots)}|${signaturePoints(def.multiplicities)}|${signaturePoints(def.weights)}|${def.periodic === true}|${segments}`
+    case 'trimmed-curve': {
+      const source = findObject(document, def.source)
+      return `trim|${signatureNumber(def.start)}|${signatureNumber(def.end)}|${curveSampleSignature(document, source, maxSegments, depth + 1) ?? 'x'}`
+    }
+    case 'offset-curve': {
+      const source = findObject(document, def.source)
+      return `offset|${signatureNumber(def.distance)}|${curveSampleSignature(document, source, maxSegments, depth + 1) ?? 'x'}`
+    }
+    default:
+      return undefined
+  }
+}
+
+/**
+ * 带缓存的曲线采样：同一条曲线在重建之间复用上一份采样（圆/弧/椭圆按 LOD
+ * 段数分键，段数变化会重算）。没有缓存（纯函数调用方）时与
+ * `sampleCurveObject` 完全等价。
+ *
+ * @param {object} document
+ * @param {object} def
+ * @param {number|undefined} maxSegments
+ * @param {Map<string,{key:string,value:{points:number[][],closed:boolean}}>} [cache]
+ * @param {number} [limit]
+ */
+export function sampleCurveObjectCached(document, def, maxSegments, cache, limit) {
+  if (!(cache instanceof Map)) return sampleCurveObject(document, def, maxSegments)
+  const key = curveSampleSignature(document, def, maxSegments)
+  if (key === undefined) return sampleCurveObject(document, def, maxSegments)
+  // 同一曲线可能被"显示采样（LOD 段数）"与"长度采样（默认段数）"各取一次：
+  // 缓存键要带段数，否则两者会互相顶掉、每次都重算。
+  const objectId = typeof def?.id === 'string' && def.id !== '' ? def.id : key
+  const cacheKey = `${objectId}|${maxSegments === undefined ? '' : maxSegments}`
+  const cached = cache.get(cacheKey)
+  if (cached !== undefined && cached.key === key) return cached.value
+  const value = sampleCurveObject(document, def, maxSegments)
+  const max = Number.isInteger(limit) && limit > 0 ? limit : CURVE_SAMPLE_CACHE_LIMIT
+  if (cache.size < max) cache.set(cacheKey, { key, value })
+  return value
+}
+
+/**
  * 带深度的采样实现：trimmed/offset 需要递归 source（链式曲线）。
  *
  * 服务端 `sampleCurve` 只返回顶点数组；客户端额外需要 `closed` 决定是否补回边，
@@ -1864,7 +1949,7 @@ function sampleCurveObjectAt(document, def, maxSegments, depth) {
  * @param {object} def
  * @returns {number|undefined}
  */
-export function curveLengthObject(document, def) {
+export function curveLengthObject(document, def, cache, limit) {
   if (!isRecord(def)) return undefined
   switch (def.kind) {
     case 'line': {
@@ -1897,20 +1982,20 @@ export function curveLengthObject(document, def) {
       return ellipseLength(def.majorRadius, def.minorRadius)
     }
     case 'spline': {
-      const sampled = sampleCurveObject(document, def)
+      const sampled = sampleCurveObjectCached(document, def, undefined, cache, limit)
       if (sampled.points.length < 2) return undefined
       return polylineLength(sampled.points, false)
     }
     case 'nurbs-curve': {
       // 显示/面板用采样折线近似；精确长度以内核 createGeoNurbsCurve 返回的 B-Rep 为准。
-      const sampled = sampleCurveObject(document, def)
+      const sampled = sampleCurveObjectCached(document, def, undefined, cache, limit)
       if (sampled.points.length < 2) return undefined
       return nurbsPolylineLength(sampled.points)
     }
     case 'trimmed-curve':
     case 'offset-curve': {
       // 显示/面板的长度按源链采样折线近似；精确值以内核 trim/offset 的 B-Rep 为准。
-      const sampled = sampleCurveObject(document, def)
+      const sampled = sampleCurveObjectCached(document, def, undefined, cache, limit)
       if (sampled.points.length < 2) return undefined
       return polylineLength(sampled.points, false)
     }
@@ -2398,7 +2483,15 @@ export function meshAverageEdgeLength(def) {
  *   surfaces: Array<object>,
  * }}
  */
-export function buildDrawData(document) {
+export function buildDrawData(document, options = {}) {
+  const settings = isRecord(options) ? options : {}
+  const curveCache = settings.curveCache instanceof Map ? settings.curveCache : undefined
+  const curveCacheLimit = Number.isInteger(settings.curveCacheLimit)
+    ? settings.curveCacheLimit
+    : undefined
+  const curveMaxSegments =
+    typeof settings.curveMaxSegments === 'function' ? settings.curveMaxSegments : undefined
+  const curveCull = typeof settings.curveCull === 'function' ? settings.curveCull : undefined
   const data = {
     points: [],
     lines: [],
@@ -2455,9 +2548,23 @@ export function buildDrawData(document) {
     }
 
     if (GEO_CURVE_KINDS.includes(object.kind)) {
-      const sampled = sampleCurveObject(document, object)
+      // P295：屏幕尺寸 LOD / 子像素剔除；无回调时与旧口径完全一致。
+      if (curveCull !== undefined && curveCull(object) === true) continue
+      const maxSegments = curveMaxSegments?.(object)
+      // 直线/多段线的"采样"就是直接取顶点，缓存只会增加指纹与 Map 开销；
+      // 只对真正要算的圆/弧/椭圆/样条/NURBS/trimmed/offset 走缓存。
+      const sampled =
+        object.kind === 'line' || object.kind === 'polyline'
+          ? sampleCurveObject(document, object, maxSegments)
+          : sampleCurveObjectCached(
+              document,
+              object,
+              maxSegments,
+              curveCache,
+              curveCacheLimit,
+            )
       if (sampled.points.length === 0) continue
-      const length = curveLengthObject(document, object)
+      const length = curveLengthObject(document, object, curveCache, curveCacheLimit)
       data.curves.push({
         id: object.id,
         kind: object.kind,
