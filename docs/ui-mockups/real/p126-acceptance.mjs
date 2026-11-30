@@ -285,7 +285,7 @@ try {
   })
   expect(listCall.status === 200 && listCall.body?.ok === true, 'help.list 只读调用成功')
   const topics = listCall.body?.result?.topics ?? []
-  expect(listCall.body?.result?.total === 10, 'help.list 报告 10 个主题', String(listCall.body?.result?.total))
+  expect(listCall.body?.result?.total === 13, 'help.list 报告 13 个主题（10 结构 + 3 三维 CAD）', String(listCall.body?.result?.total))
   expect(topics.some((topic) => topic.id === 'geometry-move'), '主题含 geometry-move')
   expect(topics.some((topic) => topic.id === 'analysis-results'), '主题含 analysis-results')
   expect(

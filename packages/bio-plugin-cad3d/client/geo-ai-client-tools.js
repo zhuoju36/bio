@@ -119,6 +119,29 @@
  * **参数校验**：格式/布尔 op 用枚举（`MESH_BOOLEAN_OP_OPTIONS` /
  * `MESH_EXPORT_FORMATS`，与命令层同一份清单）；交换字节按解码后的长度限
  * 8 MB（与 server 的 `bytesBase64` 契约同一上限，超限零请求）。
+ *
+ * ## 阶段 4（P281）：网格编辑/切割/分析 + SDF 客户端树
+ *
+ * 工具表从 52 条扩到 77 条，**全部复用已有的真实实现**：
+ *  - 网格编辑（6 条）：`meshSession.editObject`（weld/unweld/cleanup/normals/
+ *    fillHoles/smooth），每次只写一次文档 = 一条 undo；统计与前后三角数来自
+ *    内核返回，不补 0。
+ *  - 网格切割/修剪/合并（3 条）：复用命令层同一条「预览 → 应用」通道
+ *    （`previewSplit` / `previewTrim` / `previewJoin` + `applyEdit`）。预览不写
+ *    文档；应用只写一次（split 产两个新对象替换原对象、join 产一个新对象替换
+ *    全部输入、trim 更新原对象），失败清掉刚登记的预览、零写入。
+ *  - 边线/边界（2 条）：`extractEdgesToDocument` 一条 undo 建多段线；
+ *    `boundaryObject` 只读，只回计数与少量边下标，不把整份环数组塞进上下文。
+ *  - 只读分析（4 条）：`analyzeObject` 的曲率/拔模角/统计/边；逐顶点/逐面
+ *    `values` 与 `segments` 留给视口，工具只回 min/max/mean 与计数。
+ *  - SDF（10 条）：`options.sdfSession`（`createGeoSdfSession`）的
+ *    `addPrimitive` / `addCombine` / `applyTransform` / `setResolution` /
+ *    `setBounds` / `select` / `remove` / `preview` / `toMesh`。**SDF 树是页面
+ *    会话状态，不在几何文档 schema 里、没有 undo、刷新即丢**——这正是 P245
+ *    已确认的边界；只有 `cad.sdf_to_mesh` 会写文档（一条 undo）。因此树编辑的
+ *    impact 是 `reversible`（只改内存，可再建），`cad.sdf_delete` 是
+ *    `irreversible`（会话内没有撤销栈，删掉只能重建）。转出的网格是 Dual
+ *    Contouring 近似网格，不是 B-rep。
  */
 
 import {
@@ -149,6 +172,14 @@ import {
 } from './geo-model.js'
 import { brepSelectionReason } from './geo-brep-commands.js'
 import { normalizeFaceIds } from './geo-brep-session.js'
+import { MESH_FILL_MAX_EDGES, MESH_SMOOTH_METHODS } from './geo-mesh-session.js'
+import {
+  SDF_COMBINE_OPS,
+  SDF_PRIMITIVE_KINDS,
+  SDF_RESOLUTION_MAX,
+  SDF_RESOLUTION_MIN,
+  SDF_TRANSFORM_OPS,
+} from './geo-sdf-model.js'
 import { buildSewPayload, trimPlaneOf } from './geo-surface-commands.js'
 import {
   buildCopyPayload,
@@ -198,6 +229,38 @@ const bodyRef = (description) => ({
 const layerRef = {
   type: 'string',
   description: '目标图层 id；缺省 = 当前图层。服务端只允许写入当前图层（见 handler 说明）。',
+}
+
+/** 网格对象 id（文档里的 `ms-*`，不是 B-rep 的 bodyId）。 */
+const meshObjectIdRef = {
+  type: 'string',
+  required: true,
+  description: '网格对象 id（ms-*，见 cad.list_objects）',
+}
+
+/** 切割/修剪平面：`{origin, normal}`（米；normal 非零）。 */
+const meshPlaneRef = {  type: 'object',
+  required: true,
+  properties: {
+    origin: { ...vec3('平面上一点 [x, y, z]（米）'), required: true },
+    normal: { ...vec3('平面法向 [x, y, z]（非零向量）'), required: true },
+  },
+  description: '平面 {origin, normal}：origin 是平面上一点，normal 决定正/负侧',
+}
+
+/** 按闭合折线修剪时的边界（points 在平面内、closed=true）。 */
+const meshBoundaryRef = {
+  type: 'object',
+  properties: {
+    points: {
+      type: 'array',
+      items: { type: 'array', items: { type: 'number' } },
+      required: true,
+      description: '闭合折线顶点 [[x,y,z], …]（≥3 个，米）',
+    },
+    closed: { type: 'boolean', required: true, description: '必须为 true' },
+  },
+  description: '闭合边界折线 {points, closed:true}（按边界修剪模式用）',
 }
 
 /** 对象是否是普通记录（与注册表同口径）。 */
@@ -2585,6 +2648,506 @@ async function import3dm(session, args) {
   })
 }
 
+/* ───────────────── 阶段 4（P281）：网格编辑 / 切割 / 分析 ───────────────── */
+
+/** 编辑统计白名单（与 `geo-mesh-session` 的 pending 快照同一口径，只多不少）。 */
+const MESH_STAT_FIELDS = Object.freeze([
+  'weldedVertices',
+  'unweldedVertices',
+  'removedVertices',
+  'removedTriangles',
+  'duplicateTriangles',
+  'flippedTriangles',
+  'filledHoles',
+  'skippedHoles',
+  'addedTriangles',
+  'boundaryEdges',
+  'nonManifoldEdges',
+  'beforeTriangles',
+  'afterTriangles',
+  'targetTriangles',
+  'targetTriangleCount',
+  'targetEdgeLength',
+  'iterations',
+  'movedVertices',
+  'pinnedBoundaryVertices',
+  'pinnedFeatureVertices',
+  'maxDisplacement',
+  'volumeBefore',
+  'volumeAfter',
+  'cutEdges',
+  'cutVertices',
+  'cappedLoops',
+  'inputMeshes',
+  'inputVertices',
+  'outputVertices',
+  'outputTriangles',
+])
+
+/** 编辑操作 → 允许下发的可选字段（与 `normalizeEditRequest` 的白名单一致）。 */
+const MESH_EDIT_REQUEST_FIELDS = Object.freeze({
+  weld: ['tolerance', 'angleDeg'],
+  unweld: ['mode', 'angleDeg', 'edges'],
+  cleanup: [],
+  normals: ['mode'],
+  fillHoles: ['maxBoundaryEdges'],
+  smooth: [
+    'method',
+    'iterations',
+    'factor',
+    'preserveBoundary',
+    'preserveFeatures',
+    'featureAngleDeg',
+  ],
+})
+
+/**
+ * 枚举参数校验：`ParamShape` 的 enum 只用于 schema 投影，本文件的
+ * `validateSpec` 不校验取值，所以每个枚举工具都要自己再判一次。
+ */
+function requireEnumParam(value, allowed, field, label) {
+  if (typeof value === 'string' && allowed.includes(value)) return { value }
+  return {
+    error: `${label}必须是 ${allowed.join(' / ')}（收到 ${JSON.stringify(value)}）。`,
+    issues: [`${field}：非法枚举值`],
+  }
+}
+
+/** 三个有限数字的向量（切割平面/基元尺寸共用；与各会话同一口径）。 */
+function readVec3(value, field, label) {
+  if (!Array.isArray(value) || value.length !== 3) {
+    return {
+      error: `${label}必须是三个有限数字组成的数组（收到 ${JSON.stringify(value)}）。`,
+      issues: [`${field}：应为 [x, y, z]`],
+    }
+  }
+  if (!value.every((entry) => typeof entry === 'number' && Number.isFinite(entry))) {
+    return { error: `${label}必须全部是有限数字。`, issues: [`${field}：含非有限数字`] }
+  }
+  return { value: [value[0], value[1], value[2]] }
+}
+
+/** 切割/修剪平面参数（`{origin, normal}`）；normal 非零由会话再判一次。 */
+function meshPlaneOf(args) {
+  const plane = args.plane
+  if (!isRecord(plane)) {
+    return { error: 'plane 必须是 {origin, normal} 对象。', issues: ['plane：应为对象'] }
+  }
+  const origin = readVec3(plane.origin, 'plane.origin', '平面 origin')
+  if (origin.error !== undefined) return origin
+  const normal = readVec3(plane.normal, 'plane.normal', '平面 normal')
+  if (normal.error !== undefined) return normal
+  return { value: { origin: origin.value, normal: normal.value } }
+}
+
+/** 网格统计 → 模型侧摘要：只保留已知数字/布尔，不把整套内部 stats 漏出去。 */
+function meshStatsValue(stats) {
+  const value = {}
+  if (!isRecord(stats)) return value
+  for (const key of MESH_STAT_FIELDS) {
+    if (Number.isFinite(stats[key])) value[key] = stats[key]
+  }
+  if (typeof stats.manifold === 'boolean') value.manifold = stats.manifold
+  if (isRecord(stats.watertight)) value.watertight = { ...stats.watertight }
+  if (typeof stats.method === 'string') value.method = stats.method
+  const warnings = warningList(stats.warnings)
+  if (warnings.length > 0) value.warnings = warnings
+  return value
+}
+
+/** 编辑/应用结果 → 摘要：`info` 里的几何数字 + 编辑统计 + 前后计数。 */
+function meshEditValue(result, extra) {
+  const value = meshInfoValue(result?.info, extra)
+  for (const key of ['beforeVertexCount', 'beforeTriangleCount', 'vertexCount', 'triangleCount']) {
+    if (Number.isFinite(result?.[key])) value[key] = result[key]
+  }
+  Object.assign(value, meshStatsValue(result?.stats))
+  if (Array.isArray(result?.ids)) value.ids = [...result.ids]
+  if (typeof result?.id === 'string' && result.id !== '') value.objectId = result.id
+  if (result?.applied === true) value.applied = true
+  return value
+}
+
+/** 编辑类工具公共路径：文档/对象/内核会话检查 → `editObject`（一条 undo）。 */
+async function meshEditOperation(session, meshSession, op, args, extra) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const target = requireMeshObject(loaded.document, args.objectId, 'objectId')
+  if (target.error !== undefined) return fail(target.error)
+  const missing = meshSessionMissingReason(meshSession, 'editObject')
+  if (missing !== null) return fail(missing)
+  const request = {}
+  for (const field of MESH_EDIT_REQUEST_FIELDS[op] ?? []) {
+    if (args[field] !== undefined) request[field] = args[field]
+  }
+  // 命令层对法向缺省 `unify`，工具沿用同一缺省：不传 mode 不等于“无操作”。
+  if (op === 'normals' && request.mode === undefined) request.mode = 'unify'
+  const result = await meshSession.editObject(args.objectId, op, request)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  return ok(meshEditValue(result, { objectId: args.objectId, op, ...(extra ?? {}) }))
+}
+
+/**
+ * 预览 → 应用两段式（切割/修剪/合并）：预览不写文档，应用只写一次。
+ *
+ * 失败时清掉刚登记的预览，避免一个过期 pending 占住后续 `applyEdit`；清预览
+ * 本身不写文档，不影响用户已有的文档内容。
+ */
+async function meshPreviewApply(meshSession, preview, objectId, extra) {
+  if (preview?.ok !== true) return passthrough(preview ?? {})
+  const applied = await meshSession.applyEdit(objectId)
+  if (applied?.ok !== true) {
+    if (typeof meshSession.clearEdit === 'function') await meshSession.clearEdit()
+    return passthrough(applied ?? {})
+  }
+  const value = meshEditValue(applied, extra)
+  if (Array.isArray(preview.parts)) {
+    value.parts = preview.parts.map((part) => ({
+      vertexCount: part?.info?.vertexCount,
+      triangleCount: part?.info?.triangleCount,
+    }))
+  }
+  return ok(value)
+}
+
+async function meshSplit(session, meshSession, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const target = requireMeshObject(loaded.document, args.objectId, 'objectId')
+  if (target.error !== undefined) return fail(target.error)
+  const plane = meshPlaneOf(args)
+  if (plane.error !== undefined) return fail(plane.error, plane.issues)
+  const missing = meshSessionMissingReason(meshSession, 'previewSplit')
+  if (missing !== null) return fail(missing)
+  const request = { plane: plane.value }
+  if (args.cap !== undefined) request.cap = args.cap
+  if (args.tolerance !== undefined) request.tolerance = args.tolerance
+  const preview = await meshSession.previewSplit(args.objectId, request)
+  return meshPreviewApply(meshSession, preview, args.objectId, {
+    objectId: args.objectId,
+    op: 'split',
+    plane: plane.value,
+  })
+}
+
+async function meshTrim(session, meshSession, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const target = requireMeshObject(loaded.document, args.objectId, 'objectId')
+  if (target.error !== undefined) return fail(target.error)
+  const mode = requireEnumParam(args.mode ?? 'plane', ['plane', 'boundary'], 'mode', '修剪模式')
+  if (mode.error !== undefined) return fail(mode.error, mode.issues)
+  const request = { mode: mode.value }
+  if (mode.value === 'plane') {
+    const plane = meshPlaneOf(args)
+    if (plane.error !== undefined) return fail(plane.error, plane.issues)
+    request.plane = plane.value
+    for (const field of ['keepSide', 'cap', 'tolerance']) {
+      if (args[field] !== undefined) request[field] = args[field]
+    }
+  } else {
+    if (!isRecord(args.boundary)) {
+      return fail('按边界修剪需要 boundary: {points: [[x,y,z]…], closed: true}。', [
+        'boundary：应为对象',
+      ])
+    }
+    request.boundary = args.boundary
+    if (args.keepInside !== undefined) request.keepInside = args.keepInside
+  }
+  const missing = meshSessionMissingReason(meshSession, 'previewTrim')
+  if (missing !== null) return fail(missing)
+  const preview = await meshSession.previewTrim(args.objectId, request)
+  return meshPreviewApply(meshSession, preview, args.objectId, {
+    objectId: args.objectId,
+    op: 'trim',
+    mode: mode.value,
+  })
+}
+
+async function meshJoin(session, meshSession, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  if (!Array.isArray(args.objectIds) || args.objectIds.length < 2) {
+    return fail('objectIds 至少需要 2 个网格对象 id（合并是多份网格焊接成一份）。', [
+      'objectIds：至少 2 个',
+    ])
+  }
+  for (const objectId of args.objectIds) {
+    const target = requireMeshObject(loaded.document, objectId, 'objectIds')
+    if (target.error !== undefined) return fail(target.error)
+  }
+  const missing = meshSessionMissingReason(meshSession, 'previewJoin')
+  if (missing !== null) return fail(missing)
+  const request = {}
+  if (args.tolerance !== undefined) request.tolerance = args.tolerance
+  const preview = await meshSession.previewJoin(args.objectIds, request)
+  return meshPreviewApply(meshSession, preview, args.objectIds[0], {
+    objectId: args.objectIds[0],
+    op: 'join',
+    sources: [...args.objectIds],
+  })
+}
+
+/** 边界只读提取：只回计数与少量边下标，绝不把整份环数组塞进上下文。 */
+async function meshBoundary(session, meshSession, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const target = requireMeshObject(loaded.document, args.objectId, 'objectId')
+  if (target.error !== undefined) return fail(target.error)
+  const missing = meshSessionMissingReason(meshSession, 'boundaryObject')
+  if (missing !== null) return fail(missing)
+  const result = await meshSession.boundaryObject(args.objectId)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const boundary = isRecord(result.boundary) ? result.boundary : {}
+  const edges = Array.isArray(boundary.edges) ? boundary.edges : []
+  const loops = Array.isArray(boundary.loops) ? boundary.loops : []
+  const value = {
+    objectId: args.objectId,
+    boundaryEdges: Number.isFinite(boundary.boundaryEdges) ? boundary.boundaryEdges : edges.length,
+    loopCount: loops.length,
+    loopVertexCounts: loops.slice(0, 12).map((loop) => loop.length),
+    edgeCount: edges.length,
+  }
+  if (edges.length > 0) value.edges = edges.slice(0, 12).map((edge) => [edge[0], edge[1]])
+  if (edges.length > 12) value.edgesTruncated = true
+  if (loops.length > 12) value.loopsTruncated = true
+  return ok(value)
+}
+
+/**
+ * 边界/特征线提取并写成文档多段线（一条 undo）。
+ *
+ * 内核一条边可能由几十个顶点组成；模型只需要知道“提取了几条、闭合几条”，
+ * 因此只回计数与新建 id，不回逐点坐标。
+ */
+async function meshExtractEdges(session, meshSession, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const target = requireMeshObject(loaded.document, args.objectId, 'objectId')
+  if (target.error !== undefined) return fail(target.error)
+  const missing = meshSessionMissingReason(meshSession, 'extractEdgesToDocument')
+  if (missing !== null) return fail(missing)
+  const request = {}
+  for (const key of ['boundary', 'feature', 'angleDeg']) {
+    if (args[key] !== undefined) request[key] = args[key]
+  }
+  const result = await meshSession.extractEdgesToDocument(args.objectId, request)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const value = {
+    objectId: args.objectId,
+    created: Number.isFinite(result.created) ? result.created : 0,
+    closed: Number.isFinite(result.closed) ? result.closed : 0,
+    boundaryEdges: Number.isFinite(result.boundaryEdges) ? result.boundaryEdges : 0,
+    featureEdges: Number.isFinite(result.featureEdges) ? result.featureEdges : 0,
+  }
+  if (Array.isArray(result.ids)) value.ids = [...result.ids]
+  return ok(value)
+}
+
+/** 分析结果的模型侧摘要：去掉 `values` / `segments` 这类大数组，只留数字与元数据。 */
+function meshAnalysisValue(analysis, extra) {
+  const value = { ...(extra ?? {}) }
+  if (!isRecord(analysis)) return value
+  if (typeof analysis.kind === 'string') value.kind = analysis.kind
+  if (analysis.kind === 'curvature') {
+    if (typeof analysis.curvature === 'string') value.curvature = analysis.curvature
+    for (const key of ['vertexCount', 'min', 'max', 'mean', 'boundaryVertices', 'interiorVertices', 'totalAngleDefect']) {
+      if (Number.isFinite(analysis[key])) value[key] = analysis[key]
+    }
+    return value
+  }
+  if (analysis.kind === 'draft') {
+    if (Array.isArray(analysis.direction)) value.direction = [...analysis.direction]
+    for (const key of [
+      'faceCount',
+      'min',
+      'max',
+      'mean',
+      'undercutFaces',
+      'verticalFaces',
+      'horizontalFaces',
+      'degenerateFaces',
+      'toleranceDeg',
+    ]) {
+      if (Number.isFinite(analysis[key])) value[key] = analysis[key]
+    }
+    return value
+  }
+  if (analysis.kind === 'statistics') {
+    for (const key of [
+      'vertexCount',
+      'triangleCount',
+      'edgeCount',
+      'boundaryEdges',
+      'nonManifoldEdges',
+      'area',
+      'volume',
+      'absVolume',
+    ]) {
+      if (Number.isFinite(analysis[key])) value[key] = analysis[key]
+    }
+    if (isRecord(analysis.bounds)) value.bounds = { ...analysis.bounds }
+    if (Array.isArray(analysis.areaCentroid)) value.areaCentroid = [...analysis.areaCentroid]
+    if (isRecord(analysis.massProperties)) {
+      const mass = analysis.massProperties
+      const copy = {}
+      if (Number.isFinite(mass.mass)) copy.mass = mass.mass
+      if (Array.isArray(mass.centroid)) copy.centroid = [...mass.centroid]
+      if (typeof mass.watertight === 'boolean') copy.watertight = mass.watertight
+      if (isRecord(mass.inertia)) copy.inertia = { ...mass.inertia }
+      value.massProperties = copy
+    }
+    const warnings = warningList(analysis.warnings)
+    if (warnings.length > 0) value.warnings = warnings
+    return value
+  }
+  // edges：段数组只回数量，不回逐段顶点下标（几千条边会撑爆上下文）。
+  value.boundaryEdges = Number.isFinite(analysis.boundaryEdges) ? analysis.boundaryEdges : 0
+  value.nonManifoldEdges = Number.isFinite(analysis.nonManifoldEdges)
+    ? analysis.nonManifoldEdges
+    : 0
+  if (Array.isArray(analysis.boundarySegments)) {
+    value.boundarySegmentCount = Math.floor(analysis.boundarySegments.length / 2)
+  }
+  if (Array.isArray(analysis.nonManifoldSegments)) {
+    value.nonManifoldSegmentCount = Math.floor(analysis.nonManifoldSegments.length / 2)
+  }
+  return value
+}
+
+/** 分析公共路径：文档/对象/会话检查 → `analyzeObject`（只读，不写文档）。 */
+async function meshAnalyze(session, meshSession, args, request, label) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const target = requireMeshObject(loaded.document, args.objectId, 'objectId')
+  if (target.error !== undefined) return fail(target.error)
+  const missing = meshSessionMissingReason(meshSession, 'analyzeObject')
+  if (missing !== null) return fail(missing)
+  const result = await meshSession.analyzeObject(args.objectId, request)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  if (!isRecord(result.analysis)) {
+    return fail(`网格内核没有返回 ${args.objectId} 的${label}结果。`)
+  }
+  return ok(meshAnalysisValue(result.analysis, { objectId: args.objectId }))
+}
+
+/* ───────────────────── 阶段 4（P281）：SDF 客户端树 ───────────────────── */
+
+/** SDF 会话状态读取；缺失/抛错都折成可操作中文，不打断模型循环。 */
+function sdfStateOf(sdfSession) {
+  if (
+    sdfSession === null ||
+    sdfSession === undefined ||
+    typeof sdfSession.getState !== 'function'
+  ) {
+    return { error: 'SDF 会话尚未就绪：三维视口还在加载，请稍后重试。' }
+  }
+  try {
+    const state = sdfSession.getState()
+    if (!isRecord(state)) return { error: 'SDF 会话状态不可读，请稍后重试。' }
+    return { state }
+  } catch (error) {
+    return { error: `读取 SDF 会话状态失败：${error instanceof Error ? error.message : String(error)}。` }
+  }
+}
+
+/** SDF 对象摘要：node 树不进上下文（预览/转网格只需要 id 与统计）。 */
+function sdfObjectValue(object, extra) {
+  const value = { ...(extra ?? {}) }
+  if (!isRecord(object)) return value
+  if (typeof object.id === 'string') value.objectId = object.id
+  if (typeof object.name === 'string') value.name = object.name
+  if (typeof object.summary === 'string') value.summary = object.summary
+  if (isRecord(object.stats)) {
+    if (Number.isFinite(object.stats.nodes)) value.nodes = object.stats.nodes
+    if (Number.isFinite(object.stats.depth)) value.depth = object.stats.depth
+    if (Array.isArray(object.stats.ops)) value.ops = [...object.stats.ops]
+  }
+  return value
+}
+
+/** 树快照：对象摘要 + 选择/分辨率/预览/最近转换；不返回任何几何数组。 */
+function sdfStateValue(state) {
+  const objects = Array.isArray(state.objects) ? state.objects : []
+  const value = {
+    documentBacked: false,
+    objectCount: objects.length,
+    objects: objects.slice(0, 100).map((object) => sdfObjectValue(object)),
+    selectedId: typeof state.selectedId === 'string' ? state.selectedId : null,
+    resolution: Number.isFinite(state.resolution) ? state.resolution : null,
+    bounds: isRecord(state.bounds) ? { ...state.bounds } : null,
+    previewBusy: state.previewBusy === true,
+    converting: state.converting === true,
+    preview: null,
+    lastMesh: isRecord(state.lastMesh) ? { ...state.lastMesh } : null,
+  }
+  if (isRecord(state.preview)) {
+    const preview = state.preview
+    value.preview = {
+      objectId: typeof preview.objectId === 'string' ? preview.objectId : null,
+      vertexCount: Number.isFinite(preview.info?.vertexCount) ? preview.info.vertexCount : null,
+      triangleCount: Number.isFinite(preview.info?.triangleCount) ? preview.info.triangleCount : null,
+      resolution: Number.isFinite(preview.resolution) ? preview.resolution : null,
+      bounds: isRecord(preview.bounds) ? { ...preview.bounds } : null,
+    }
+  }
+  if (isRecord(state.previewError)) {
+    value.previewError = {
+      code: typeof state.previewError.code === 'string' ? state.previewError.code : null,
+      message: typeof state.previewError.message === 'string' ? state.previewError.message : '',
+    }
+  }
+  if (objects.length > 100) value.objectsTruncated = true
+  return value
+}
+
+/** 可选 id：给了就切到该对象（预览/转网格都作用于当前选中对象）。 */
+function sdfSelectFor(args, sdfSession) {
+  if (args.id === undefined) return { selectedId: null }
+  const selected = sdfSession.select(args.id)
+  if (selected?.ok !== true) return { error: selected?.message ?? `没有找到 SDF 对象 ${args.id}。` }
+  return { selectedId: args.id }
+}
+
+async function sdfPreview(sdfSession, args) {
+  const state = sdfStateOf(sdfSession)
+  if (state.error !== undefined) return fail(state.error)
+  const selected = sdfSelectFor(args, sdfSession)
+  if (selected.error !== undefined) return fail(selected.error)
+  const result = await sdfSession.preview()
+  if (result?.ok !== true) return fail(result?.message ?? 'SDF 预览失败。')
+  const preview = isRecord(result.preview) ? result.preview : {}
+  const value = {
+    objectId: typeof result.objectId === 'string' ? result.objectId : selected.selectedId,
+    vertexCount: Number.isFinite(preview.info?.vertexCount) ? preview.info.vertexCount : null,
+    triangleCount: Number.isFinite(preview.info?.triangleCount) ? preview.info.triangleCount : null,
+    resolution: Number.isFinite(preview.resolution) ? preview.resolution : null,
+    cells: Number.isFinite(preview.info?.cells) ? preview.info.cells : null,
+    meshMs: Number.isFinite(preview.info?.meshMs) ? preview.info.meshMs : null,
+    cached: preview.info?.cached === true,
+  }
+  return ok(value)
+}
+
+async function sdfToMesh(sdfSession, args) {
+  const state = sdfStateOf(sdfSession)
+  if (state.error !== undefined) return fail(state.error)
+  const selected = sdfSelectFor(args, sdfSession)
+  if (selected.error !== undefined) return fail(selected.error)
+  const result = await sdfSession.toMesh()
+  if (result?.ok !== true) return fail(result?.message ?? 'SDF 转网格失败。')
+  const value = {
+    objectId: typeof result.objectId === 'string' ? result.objectId : selected.selectedId,
+    documentBacked: true,
+    undoable: true,
+  }
+  if (typeof result.id === 'string' && result.id !== '') value.id = result.id
+  for (const key of ['vertexCount', 'triangleCount', 'resolution']) {
+    if (Number.isFinite(result[key])) value[key] = result[key]
+  }
+  return ok(value)
+}
+
 /* ───────────────────────────── 工具表定义 ───────────────────────────── */
 
 /**
@@ -2605,6 +3168,9 @@ async function import3dm(session, args) {
  *   用它 + offset 构造。缺省时 `cad.trim_surface` 拒绝执行
  * @param {object} [options.meshSession] `createGeoMeshSession()` 实例；网格测量/布尔/
  *   减面/修复/重网格/导出/导入经它串行执行（缺省时 7 条网格工具给“内核会话未就绪”）
+ * @param {object} [options.sdfSession] `createGeoSdfSession()` 实例；SDF 客户端树
+ *   （基元/布尔/变换/分辨率/预览/转文档网格）经它执行。树只在页面会话里，
+ *   与几何文档无关；缺省时 10 条 SDF 工具给“SDF 会话未就绪”
  * @param {(file: {filename: string, bytesBase64: string, format: string,
  *   bytes: number, mime: string}) => void} [options.download] 导出下载出口
  *   （网格 + 3dm）。`index.js` 传 `downloadFile` 同一份实现；缺省时导出工具
@@ -2619,6 +3185,7 @@ export function createCadClientTools(options = {}) {
   const surfaceSession = options.surfaceSession ?? null
   const brepSession = options.brepSession ?? null
   const meshSession = options.meshSession ?? null
+  const sdfSession = options.sdfSession ?? null
   const download = typeof options.download === 'function' ? options.download : null
   const getBodies = typeof options.getBodies === 'function' ? options.getBodies : null
   const getCPlane = typeof options.getCPlane === 'function' ? options.getCPlane : null
@@ -3415,6 +3982,283 @@ export function createCadClientTools(options = {}) {
       impact: 'reversible',
       execute: (args) => meshImport(session, meshSession, args),
     }),
+    /* ── 阶段 4（P281）：网格编辑 / 切割 / 分析 ── */
+    define({
+      name: 'cad.mesh_weld',
+      title: '焊接网格顶点',
+      description:
+        '焊接网格里的重合/近重合顶点并**更新原对象**（id/图层/名称保留），一条 undo。tolerance 单位米（缺省由内核定），angleDeg 是顶点法向夹角阈值（度）。返回焊接顶点数与被移除的退化三角数。',
+      parameters: {
+        objectId: meshObjectIdRef,
+        tolerance: { type: 'number', description: '焊接容差（米，≥0；缺省由内核定）' },
+        angleDeg: { type: 'number', description: '按法向夹角才焊接的角度阈值（度，0–180）' },
+      },
+      impact: 'reversible',
+      execute: (args) => meshEditOperation(session, meshSession, 'weld', args),
+    }),
+    define({
+      name: 'cad.mesh_unweld',
+      title: '拆分网格顶点',
+      description:
+        '把共享顶点拆开（按法向夹角或按指定边），**更新原对象**，一条 undo。mode=angle 用 angleDeg 决定哪些顶点按硬边拆开；mode=edges 需要给 edges（内核顶点下标对 [[a,b],…]，用于已经选中边的场景）。',
+      parameters: {
+        objectId: meshObjectIdRef,
+        mode: {
+          type: 'string',
+          enum: ['angle', 'edges'],
+          description: '拆分模式：angle 按角度 / edges 按指定边（缺省 angle）',
+        },
+        angleDeg: { type: 'number', description: '拆分角度阈值（度，0–180）' },
+        edges: {
+          type: 'array',
+          items: { type: 'array', items: { type: 'number' } },
+          description: 'mode=edges 时的内核顶点下标对 [[a,b], …]（非负整数）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => meshEditOperation(session, meshSession, 'unweld', args),
+    }),
+    define({
+      name: 'cad.mesh_cleanup',
+      title: '清理网格',
+      description:
+        '清理网格的退化三角、重复三角、孤立顶点并统一朝向，**更新原对象**，一条 undo。返回移除/翻转的三角数与剩余边界边数。',
+      parameters: { objectId: meshObjectIdRef },
+      impact: 'reversible',
+      execute: (args) => meshEditOperation(session, meshSession, 'cleanup', args),
+    }),
+    define({
+      name: 'cad.mesh_normals',
+      title: '统一/翻转网格法向',
+      description:
+        '统一网格三角朝向（unify）或整体翻转（flip），**更新原对象**，一条 undo。mode 缺省 unify；翻转后体积符号会改变，可用 cad.mesh_measure 核对。',
+      parameters: {
+        objectId: meshObjectIdRef,
+        mode: {
+          type: 'string',
+          enum: ['unify', 'flip'],
+          description: '法向模式：unify 统一朝向（缺省） / flip 整体翻转',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => meshEditOperation(session, meshSession, 'normals', args),
+    }),
+    define({
+      name: 'cad.mesh_fill_holes',
+      title: '补洞',
+      description:
+        '填补网格上的小洞（按边界环三角化），**更新原对象**，一条 undo。maxBoundaryEdges 是单个洞允许的最大边界边数（3–4096，缺省由内核定）；返回填充/跳过的洞数与新增三角数。',
+      parameters: {
+        objectId: meshObjectIdRef,
+        maxBoundaryEdges: {
+          type: 'number',
+          description: `单个边界环上限（3–${MESH_FILL_MAX_EDGES} 的整数；缺省由内核定）`,
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => meshEditOperation(session, meshSession, 'fillHoles', args),
+    }),
+    define({
+      name: 'cad.mesh_smooth',
+      title: '平滑网格',
+      description:
+        '对网格做拉普拉斯/陶宾平滑，**更新原对象**，一条 undo。method 缺省 laplacian；iterations 1–100；factor 是步长（0–1，缺省由内核定）；两个 preserve 开关保护边界/特征，featureAngleDeg 是特征角阈值。',
+      parameters: {
+        objectId: meshObjectIdRef,
+        method: {
+          type: 'string',
+          enum: MESH_SMOOTH_METHODS,
+          description: '平滑方法：laplacian（缺省） / taubin',
+        },
+        iterations: { type: 'number', description: '迭代次数（1–100 的整数）' },
+        factor: { type: 'number', description: '平滑步长（0–1；缺省由内核定）' },
+        preserveBoundary: { type: 'boolean', description: '是否保持边界' },
+        preserveFeatures: { type: 'boolean', description: '是否保持特征边' },
+        featureAngleDeg: { type: 'number', description: '特征角阈值（度，0–180）' },
+      },
+      impact: 'reversible',
+      execute: (args) => meshEditOperation(session, meshSession, 'smooth', args),
+    }),
+    define({
+      name: 'cad.mesh_split',
+      title: '按平面切割网格',
+      description:
+        '用平面把一个网格切成两半：原对象被**两个新网格**替换（正/负侧各一个），一条 undo。plane.origin 是平面上一点、plane.normal 决定正负侧（米）；cap=true 封口。平面没穿过网格时拒绝且零写入。',
+      parameters: {
+        objectId: meshObjectIdRef,
+        plane: meshPlaneRef,
+        cap: { type: 'boolean', description: '是否给切面封口（缺省由内核定）' },
+        tolerance: { type: 'number', description: '切割容差（米，≥0）' },
+      },
+      impact: 'reversible',
+      execute: (args) => meshSplit(session, meshSession, args),
+    }),
+    define({
+      name: 'cad.mesh_trim',
+      title: '修剪网格',
+      description:
+        '按平面或闭合边界修剪网格，**更新原对象**，一条 undo。mode=plane 需要 plane（origin/normal）与 keepSide；mode=boundary 需要 boundary（points/closed:true）与 keepInside。cap=true 给切面封口。',
+      parameters: {
+        objectId: meshObjectIdRef,
+        mode: {
+          type: 'string',
+          enum: ['plane', 'boundary'],
+          description: '修剪模式：plane（缺省）/ boundary',
+        },
+        plane: {
+          type: 'object',
+          properties: {
+            origin: { ...vec3('平面上一点 [x, y, z]（米）'), required: true },
+            normal: { ...vec3('平面法向 [x, y, z]（非零向量）'), required: true },
+          },
+          description: 'mode=plane 时的平面 {origin, normal}',
+        },
+        keepSide: {
+          type: 'string',
+          enum: ['positive', 'negative'],
+          description: '保留法向正侧或负侧（plane 模式；缺省 positive）',
+        },
+        boundary: meshBoundaryRef,
+        keepInside: { type: 'boolean', description: '边界模式保留内侧（缺省 true）' },
+        cap: { type: 'boolean', description: '平面模式是否封口' },
+        tolerance: { type: 'number', description: '修剪容差（米，≥0）' },
+      },
+      impact: 'reversible',
+      execute: (args) => meshTrim(session, meshSession, args),
+    }),
+    define({
+      name: 'cad.mesh_join',
+      title: '合并网格',
+      description:
+        '把多个网格焊接成一份：**全部输入被一个新网格替换**，一条 undo。objectIds 至少 2 个且互不相同；tolerance 是焊接容差（米，缺省由内核定）。',
+      parameters: {
+        objectIds: {
+          type: 'array',
+          items: { type: 'string' },
+          required: true,
+          description: '要合并的网格 id 列表（≥2，互不相同）',
+        },
+        tolerance: { type: 'number', description: '焊接容差（米，≥0）' },
+      },
+      impact: 'reversible',
+      execute: (args) => meshJoin(session, meshSession, args),
+    }),
+    define({
+      name: 'cad.mesh_extract_edges',
+      title: '提取网格边线',
+      description:
+        '把网格的边界边/特征边提取成**文档多段线**，一条 undo；网格本身不动。boundary/feature 至少一个为 true（缺省都取内核默认），angleDeg 是特征角阈值（度，0–180）。返回新建多段线 id 与边界/特征边计数。',
+      parameters: {
+        objectId: meshObjectIdRef,
+        boundary: { type: 'boolean', description: '提取边界边（缺省由内核定）' },
+        feature: { type: 'boolean', description: '提取特征边（缺省由内核定）' },
+        angleDeg: { type: 'number', description: '特征角阈值（度，0–180）' },
+      },
+      impact: 'reversible',
+      execute: (args) => meshExtractEdges(session, meshSession, args),
+    }),
+    define({
+      name: 'cad.mesh_boundary',
+      title: '读取网格边界',
+      description:
+        '只读：报告网格的边界边数/边界环数，并回前 12 条边下标与各环顶点数（超过 12 条标 truncated）。不写文档、不占 undo；要生成可编辑曲线请用 cad.mesh_extract_edges。',
+      parameters: { objectId: meshObjectIdRef },
+      impact: 'read',
+      execute: (args) => meshBoundary(session, meshSession, args),
+    }),
+    define({
+      name: 'cad.mesh_curvature',
+      title: '网格曲率分析',
+      description:
+        '只读：用内核算离散高斯/平均曲率，回 min/max/mean 与边界/内部顶点数（单位 1/m² 或 1/m）。逐顶点 values 只留在会话里给视口着色，不进上下文。',
+      parameters: {
+        objectId: meshObjectIdRef,
+        curvature: {
+          type: 'string',
+          enum: ['gaussian', 'mean'],
+          description: '曲率种类：gaussian（缺省）/ mean',
+        },
+      },
+      impact: 'read',
+      execute: (args) =>
+        meshAnalyze(
+          session,
+          meshSession,
+          args,
+          {
+            kind: 'curvature',
+            curvature: args.curvature ?? 'gaussian',
+          },
+          '曲率',
+        ),
+    }),
+    define({
+      name: 'cad.mesh_draft',
+      title: '网格拔模角分析',
+      description:
+        '只读：按指定拉拔方向算每个面的拔模角，回 min/max/mean 与倒扣/竖直/水平/退化面数。direction 是六个轴向 token（缺省 z），toleranceDeg 0–90。逐面 values 不进上下文。',
+      parameters: {
+        objectId: meshObjectIdRef,
+        direction: {
+          type: 'string',
+          enum: ['z', '-z', 'x', '-x', 'y', '-y'],
+          description: '拉拔方向 token（缺省 z = +Z）',
+        },
+        toleranceDeg: { type: 'number', description: '拔模不足容差（度，0–90）' },
+      },
+      impact: 'read',
+      execute: (args) => {
+        const direction = requireEnumParam(
+          args.direction ?? 'z',
+          ['z', '-z', 'x', '-x', 'y', '-y'],
+          'direction',
+          '拉拔方向',
+        )
+        if (direction.error !== undefined) return fail(direction.error, direction.issues)
+        const vectors = {
+          z: [0, 0, 1],
+          '-z': [0, 0, -1],
+          x: [1, 0, 0],
+          '-x': [-1, 0, 0],
+          y: [0, 1, 0],
+          '-y': [0, -1, 0],
+        }
+        const request = { kind: 'draft', direction: vectors[direction.value] }
+        if (args.toleranceDeg !== undefined) request.toleranceDeg = args.toleranceDeg
+        return meshAnalyze(session, meshSession, args, request, '拔模角')
+      },
+    }),
+    define({
+      name: 'cad.mesh_stats',
+      title: '网格统计',
+      description:
+        '只读：回网格的顶点/三角/边数、边界/非流形边数、面积、体积（含符号）、包围盒、面积质心、质量属性（质心/惯性矩/水密）。includeInertia=false 跳过惯性矩。',
+      parameters: {
+        objectId: meshObjectIdRef,
+        includeInertia: { type: 'boolean', description: '是否计算惯性矩（缺省 true）' },
+      },
+      impact: 'read',
+      execute: (args) =>
+        meshAnalyze(
+          session,
+          meshSession,
+          args,
+          { kind: 'statistics', includeInertia: args.includeInertia !== false },
+          '统计',
+        ),
+    }),
+    define({
+      name: 'cad.mesh_analysis',
+      title: '网格边分析',
+      description:
+        '只读：统计网格的边界边与非流形边数量（两者都回）。只回计数与段数，不回逐段顶点下标；要可编辑曲线用 cad.mesh_extract_edges。',
+      parameters: {
+        objectId: meshObjectIdRef,
+      },
+      impact: 'read',
+      execute: (args) =>
+        meshAnalyze(session, meshSession, args, { kind: 'edges' }, '边分析'),
+    }),
     /* ── 阶段 3：3dm 交换（P203） ── */
     define({
       name: 'cad.export_3dm',
@@ -3439,6 +4283,265 @@ export function createCadClientTools(options = {}) {
       },
       impact: 'irreversible',
       execute: (args) => import3dm(session, args),
+    }),
+    /* ── 阶段 4（P281）：SDF 客户端会话树 ── */
+    define({
+      name: 'cad.sdf_get_state',
+      title: 'SDF 树状态',
+      description:
+        '只读：列出当前页面 SDF 会话里的对象（id/名称/单行摘要/节点数/用到的 op）、选中对象、分辨率、求解范围、当前预览与最近一次转网格记录。**SDF 树只在当前页面会话里，不进几何文档、没有 undo、刷新即丢**；要落到文档请用 cad.sdf_to_mesh。',
+      parameters: {},
+      impact: 'read',
+      execute: () => {
+        const state = sdfStateOf(sdfSession)
+        if (state.error !== undefined) return fail(state.error)
+        return ok(sdfStateValue(state.state))
+      },
+    }),
+    define({
+      name: 'cad.sdf_create_primitive',
+      title: '创建 SDF 基元',
+      description:
+        '在当前页面 SDF 树里新建一个基元对象（不进文档、无 undo），返回对象 id 与摘要。kind 决定必填参数：sphere 要 r；box 要 size=[x,y,z] 全尺寸；cylinder 要 r/h；cone 要 r1/r2/h（r1、r2 不能同时 0）；torus 要 R/r；plane 要 normal（offset 可选）。',
+      parameters: {
+        kind: {
+          type: 'string',
+          required: true,
+          enum: SDF_PRIMITIVE_KINDS,
+          description: '基元类型：sphere / box / cylinder / cone / torus / plane',
+        },
+        r: { type: 'number', description: '球/圆柱/圆环管半径（米，>0）' },
+        size: vec3('盒的全尺寸 [x, y, z]（米，各 >0）'),
+        h: { type: 'number', description: '圆柱/圆锥高（米，>0）' },
+        r1: { type: 'number', description: '圆锥底半径（米，≥0）' },
+        r2: { type: 'number', description: '圆锥顶半径（米，≥0）' },
+        R: { type: 'number', description: '圆环大半径（米，>0）' },
+        normal: vec3('平面法向 [x, y, z]（非零）'),
+        offset: { type: 'number', description: '平面偏移（米，缺省 0）' },
+      },
+      impact: 'reversible',
+      execute: (args) => {
+        const state = sdfStateOf(sdfSession)
+        if (state.error !== undefined) return fail(state.error)
+        const params = {}
+        for (const key of ['r', 'h', 'r1', 'r2', 'R', 'offset']) {
+          if (args[key] !== undefined) params[key] = args[key]
+        }
+        if (args.size !== undefined) {
+          const size = readVec3(args.size, 'size', '盒的全尺寸')
+          if (size.error !== undefined) return fail(size.error, size.issues)
+          params.size = size.value
+        }
+        if (args.normal !== undefined) {
+          const normal = readVec3(args.normal, 'normal', '平面法向')
+          if (normal.error !== undefined) return fail(normal.error, normal.issues)
+          params.normal = normal.value
+        }
+        const result = sdfSession.addPrimitive(args.kind, params)
+        if (result?.ok !== true) return fail(result?.message ?? '创建 SDF 基元失败。')
+        return ok(
+          sdfObjectValue(result.object, {
+            objectId: result.id,
+            kind: args.kind,
+            documentBacked: false,
+          }),
+        )
+      },
+    }),
+    define({
+      name: 'cad.sdf_combine',
+      title: '组合 SDF 对象',
+      description:
+        '用两个已有 SDF 对象生成一个新的组合对象（**源对象保留**；不进文档、无 undo）。op=union/intersect/subtract 或 smoothUnion；smoothUnion 必须给过渡带宽 k（米，>0）。subtract 是 a − b（a 保留、b 挖掉）。',
+      parameters: {
+        op: {
+          type: 'string',
+          required: true,
+          enum: SDF_COMBINE_OPS,
+          description: '组合方式：union / smoothUnion / subtract / intersect',
+        },
+        idA: {
+          type: 'string',
+          required: true,
+          description: '第一个 SDF 对象 id（见 cad.sdf_get_state）',
+        },
+        idB: {
+          type: 'string',
+          required: true,
+          description: '第二个 SDF 对象 id（不能与 idA 相同）',
+        },
+        k: { type: 'number', description: '平滑并集过渡带宽（米，>0；仅 smoothUnion 需要）' },
+      },
+      impact: 'reversible',
+      execute: (args) => {
+        const state = sdfStateOf(sdfSession)
+        if (state.error !== undefined) return fail(state.error)
+        const params = args.k === undefined ? {} : { k: args.k }
+        const result = sdfSession.addCombine(args.op, args.idA, args.idB, params)
+        if (result?.ok !== true) return fail(result?.message ?? '组合 SDF 对象失败。')
+        return ok(
+          sdfObjectValue(result.object, {
+            objectId: result.id,
+            op: args.op,
+            sources: [args.idA, args.idB],
+            documentBacked: false,
+          }),
+        )
+      },
+    }),
+    define({
+      name: 'cad.sdf_transform',
+      title: '变换 SDF 对象',
+      description:
+        '对指定 SDF 对象包一层变换（**替换该对象的根节点**，不新建对象；不进文档、无 undo）。translate 要 by；rotate 要 eulerDeg（度，按 Rz·Ry·Rx）；scale 要 scale（均匀）或 by=[x,y,z]（各 >0）；offset 要 amount（米，正外扩/负内缩）。',
+      parameters: {
+        op: {
+          type: 'string',
+          required: true,
+          enum: SDF_TRANSFORM_OPS,
+          description: '变换类型：translate / rotate / scale / offset',
+        },
+        id: { type: 'string', required: true, description: '目标 SDF 对象 id' },
+        by: vec3('平移量（米）或非均匀缩放系数 [x,y,z]（按 op 解释）'),
+        eulerDeg: vec3('旋转欧拉角 [rx, ry, rz]（度）'),
+        scale: { type: 'number', description: '均匀缩放系数（>0；与 by 二选一）' },
+        amount: { type: 'number', description: '偏移量（米；正外扩/负内缩）' },
+      },
+      impact: 'reversible',
+      execute: (args) => {
+        const state = sdfStateOf(sdfSession)
+        if (state.error !== undefined) return fail(state.error)
+        const params = {}
+        if (args.op === 'translate') {
+          const by = readVec3(args.by, 'by', '平移量')
+          if (by.error !== undefined) return fail(by.error, by.issues)
+          params.by = by.value
+        } else if (args.op === 'rotate') {
+          const euler = readVec3(args.eulerDeg, 'eulerDeg', '旋转角')
+          if (euler.error !== undefined) return fail(euler.error, euler.issues)
+          params.euler = euler.value.map((value) => (value * Math.PI) / 180)
+        } else if (args.op === 'scale') {
+          if (args.scale !== undefined) {
+            if (!(args.scale > 0)) {
+              return fail('均匀缩放系数必须是大于 0 的有限数字。', ['scale：应 > 0'])
+            }
+            params.by = args.scale
+          } else {
+            const by = readVec3(args.by, 'by', '非均匀缩放系数')
+            if (by.error !== undefined) return fail(by.error, by.issues)
+            if (!by.value.every((value) => value > 0)) {
+              return fail('非均匀缩放的 X/Y/Z 系数都必须大于 0。', ['by：各分量应 > 0'])
+            }
+            params.by = by.value
+          }
+        } else if (args.op === 'offset') {
+          if (typeof args.amount !== 'number' || !Number.isFinite(args.amount)) {
+            return fail('offset 需要 amount（有限数字，米）。', ['amount：必填'])
+          }
+          params.amount = args.amount
+        }
+        const result = sdfSession.applyTransform(args.op, args.id, params)
+        if (result?.ok !== true) return fail(result?.message ?? '变换 SDF 对象失败。')
+        return ok(sdfObjectValue(result.object, { objectId: args.id, op: args.op }))
+      },
+    }),
+    define({
+      name: 'cad.sdf_set_resolution',
+      title: '设置 SDF 分辨率',
+      description: `设置转网格的目标最长轴 cell 数（${SDF_RESOLUTION_MIN}–${SDF_RESOLUTION_MAX} 的整数），会清掉旧预览（数值变了画面必须重算）。交互预览建议 64–96；转正式网格再调高。只改会话，不进文档。`,
+      parameters: {
+        resolution: {
+          type: 'number',
+          required: true,
+          description: `目标最长轴 cell 数（${SDF_RESOLUTION_MIN}–${SDF_RESOLUTION_MAX}）`,
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => {
+        const state = sdfStateOf(sdfSession)
+        if (state.error !== undefined) return fail(state.error)
+        const result = sdfSession.setResolution(args.resolution)
+        if (result?.ok !== true) return fail(result?.message ?? '设置 SDF 分辨率失败。')
+        return ok({ resolution: result.resolution, documentBacked: false })
+      },
+    }),
+    define({
+      name: 'cad.sdf_set_bounds',
+      title: '设置 SDF 求解范围',
+      description:
+        '设置无界树（例如单独平面）的求解包围盒（米）；有限树仍用自动推导的内容包围盒。min 的三个分量必须小于 max。只改会话，不进文档。',
+      parameters: {
+        min: { ...vec3('包围盒最小角 [x, y, z]（米）'), required: true },
+        max: { ...vec3('包围盒最大角 [x, y, z]（米）'), required: true },
+      },
+      impact: 'reversible',
+      execute: (args) => {
+        const state = sdfStateOf(sdfSession)
+        if (state.error !== undefined) return fail(state.error)
+        const min = readVec3(args.min, 'min', '包围盒 min')
+        if (min.error !== undefined) return fail(min.error, min.issues)
+        const max = readVec3(args.max, 'max', '包围盒 max')
+        if (max.error !== undefined) return fail(max.error, max.issues)
+        const result = sdfSession.setBounds({ min: min.value, max: max.value })
+        if (result?.ok !== true) return fail(result?.message ?? '设置 SDF 求解范围失败。')
+        return ok({ bounds: { ...result.bounds }, documentBacked: false })
+      },
+    }),
+    define({
+      name: 'cad.sdf_select',
+      title: '选择 SDF 对象',
+      description:
+        '把会话当前选中对象切换为指定 id（预览/转网格都作用于选中对象）。不写文档；id 不存在时返回可操作错误。',
+      parameters: {
+        id: { type: 'string', required: true, description: 'SDF 对象 id（sdf-N）' },
+      },
+      impact: 'reversible',
+      execute: (args) => {
+        const state = sdfStateOf(sdfSession)
+        if (state.error !== undefined) return fail(state.error)
+        const result = sdfSession.select(args.id)
+        if (result?.ok !== true) return fail(result?.message ?? `没有找到 SDF 对象 ${args.id}。`)
+        return ok({ selectedId: result.selectedId, documentBacked: false })
+      },
+    }),
+    define({
+      name: 'cad.sdf_delete',
+      title: '删除 SDF 对象',
+      description:
+        '从当前页面 SDF 会话里删除一个对象。**SDF 树没有 undo**，删除后只能重新创建；已转成文档网格的对象不受影响（那是文档对象，可用 cad.delete_objects 删）。',
+      parameters: {
+        id: { type: 'string', required: true, description: '要删除的 SDF 对象 id' },
+      },
+      impact: 'irreversible',
+      execute: (args) => {
+        const state = sdfStateOf(sdfSession)
+        if (state.error !== undefined) return fail(state.error)
+        const result = sdfSession.remove(args.id)
+        if (result?.ok !== true) return fail(result?.message ?? `没有找到 SDF 对象 ${args.id}。`)
+        return ok({ objectId: args.id, documentBacked: false })
+      },
+    }),
+    define({
+      name: 'cad.sdf_preview',
+      title: '预览 SDF 网格',
+      description:
+        '对当前选中（或给定 id）的 SDF 对象做 Dual Contouring 预览，返回顶点/三角/分辨率/cells/耗时；**近似网格，不是 B-rep**。只读：结果只进会话预览与视口，不写文档、不占 undo。',
+      parameters: {
+        id: { type: 'string', description: '要预览的 SDF 对象 id；缺省用当前选中对象' },
+      },
+      impact: 'read',
+      execute: (args) => sdfPreview(sdfSession, args),
+    }),
+    define({
+      name: 'cad.sdf_to_mesh',
+      title: 'SDF 转文档网格',
+      description:
+        '把当前选中（或给定 id）的 SDF 对象转成**文档网格对象**：先按需复用/生成预览，再一次性写入文档（一条 undo，可撤销）。SDF 树保留，可再转换；转出的是 Dual Contouring 近似网格，不是 B-rep 实体。',
+      parameters: {
+        id: { type: 'string', description: '要转换的 SDF 对象 id；缺省用当前选中对象' },
+      },
+      impact: 'reversible',
+      execute: (args) => sdfToMesh(sdfSession, args),
     }),
   ]
 }
