@@ -18,11 +18,11 @@
 | [编组与施工阶段：显式集合、按组赋值与只激活构件](groups-stages.md) | 编组是显式集合（构件 id、连接 id、节点坐标引用）；施工阶段按组展开时只激活构件，含连接/节点引用的组会被拒绝。AI 能增改删编组、按组赋值与编辑阶段。 | 13 |
 | [导入导出与项目文件：新建/保存/打开、DXF、CSV 与单位](import-export.md) | 新建/打开/保存项目与 CSV 导出有 AI 工具；DXF 导入导出目前走工作台或 HTTP 端点。写盘类操作不可撤销，必须用户确认。 | 8 |
 | [错误与排障：常见拒绝、错误码与下一步](errors-troubleshooting.md) | 工具失败是**领域结果**，不是异常：读 `{ ok:false, error, issues }` 修正后重试；同一个坏调用不要重复三次。 | 15 |
-| [三维 CAD 几何：文档对象、曲线、曲面、多重曲面、块与 3dm 交换](cad-geometry.md) | 先 `cad.get_state` 读当前文档，再按“点/曲线 → 曲面 → 多重曲面/块”推进；创建/编辑都记**一条 undo**，失败零写入；native-only 能力未握手时原文拒绝，不伪造。 | 65 |
+| [三维 CAD 几何：文档对象、曲线、曲面、多重曲面、块与 3dm 交换](cad-geometry.md) | 先 `cad.get_state` 读当前文档，再按“点/曲线 → 曲面 → 多重曲面/块”推进；创建/编辑都记**一条 undo**，失败零写入；native-only 能力未握手时原文拒绝，不伪造。 | 67 |
 | [三维网格：编辑、布尔/切割/修剪/合并、边线与只读分析](cad-mesh.md) | 网格操作的目标是**文档网格 id**（`ms-*`，见 `cad.list_objects`），不是 B-rep 的 `bodyId`；每个写工具只改一次文档 = 一条 undo，失败零写入，内核原因原文返回。 | 25 |
 | [SDF 客户端树：建基元、组合、变换、分辨率、预览与转网格](cad-sdf.md) | SDF 树只在**当前页面会话**里：不进几何文档 schema、没有 undo、刷新即丢；只有 `cad.sdf_to_mesh` 会把结果写成文档网格（一条 undo）。转出的是 Dual Contouring 近似网格，不是 B-rep 实体。 | 15 |
 
-## 工具 → 主题（170 个）
+## 工具 → 主题（172 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -132,6 +132,8 @@
 | `cad.create_loft_surface` | reversible | 由 ≥2 个等点数闭合截面放样成曲面：sections 是闭合曲线 id 数组，或旧点 id 矩阵（每截面 ≥3 点、各截面点数一致） | [cad-geometry](cad-geometry.md) |
 | `cad.create_sweep_surface` | reversible | 闭合轮廓曲线沿路径曲线扫掠成曲面：profile/rail 给曲线 id（rail 是 v4 字段名，path 是旧别名），也接受旧点 id 数组 | [cad-geometry](cad-geometry.md) |
 | `cad.create_patch_surface` | reversible | 由恰好 4 条边界曲线补面：boundaries 给 4 条曲线 id，也接受旧点 id 矩阵（每条 ≥2 点） | [cad-geometry](cad-geometry.md) |
+| `cad.create_nurbs_surface` | reversible | 创建**文档级** NURBS 曲面（可保存/重开/撤销）：poles 是 [x,y,z] 的二维网格（poles[u][v]，至少 2×2），degreeU/degreeV… | [cad-geometry](cad-geometry.md) |
+| `cad.edit_surface_poles` | reversible | 移动 1 张文档级 NURBS 曲面的极点：moves 每项 {u, v, point}（u/v 是 0 基下标，point 是 [x,y,z] 米）；整批只产生一条 und… | [cad-geometry](cad-geometry.md) |
 | `cad.sew_surfaces` | reversible | 把 ≥2 个文档曲面缝成 B-rep 结果：先把每个曲面 ensure 成内核 surface-N，再 POST /brep/sew，结果登记进 B-rep 结果列表（bre… | [cad-geometry](cad-geometry.md) |
 | `cad.trim_surface` | reversible | 按当前工作平面（法向/原点）沿法向偏移 offset 后修剪一个曲面，keepSide 选择保留正/反一侧；结果登记进 B-rep 结果列表（brep-N）并在视口显示 | [cad-geometry](cad-geometry.md) |
 | `cad.join_surfaces` | reversible | 把 ≥2 个曲面写成 joined-surface 文档对象：sources 记录来源曲面，删除保护仍生效；写文档前先用内核预览同一条重建链，失败零写入 | [cad-geometry](cad-geometry.md) |
