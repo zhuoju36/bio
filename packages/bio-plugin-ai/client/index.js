@@ -8,7 +8,7 @@
  * 工具来自两处，由 `tools.js` 合成一张表：
  *
  *  - **客户端注册表** `api.tools`（CAD 的 15 个工具），浏览器执行；
- *  - **服务端网关** `/api/tools`（struct 只读工具），Node 执行。
+ *  - **服务端网关** `/api/tools`（struct 只读/验算工具），Node 执行；求解工具不在此列。
  *
  * 没有 `api.tools` 时退回 `window.__draftTools`（旧宿主），服务端那半边照常合并——
  * 因此这个插件对 CAD / struct 仍然只有**软依赖**：没有工具时它照常出现，
