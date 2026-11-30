@@ -304,6 +304,7 @@ import {
   meshAreaOf,
   meshAverageEdgeLength,
   meshBoundsOf,
+  meshVolumeOf,
   sampleCurveObject,
   selectionSummary,
 } from './geo-model.js'
@@ -320,6 +321,11 @@ import {
   createGeoMeshSession,
 } from './geo-mesh-session.js'
 import { meshSubObjectDeletionPlan } from './geo-mesh-subobject-edit.js'
+import {
+  MESH_PROMPT_LABELS,
+  createGeoMeshPromptSession,
+  normalizeMeshExportName,
+} from './geo-mesh-prompt.js'
 import { createGeoSdfCommands } from './geo-sdf-commands.js'
 import {
   openSdfCombineDialog,
@@ -3224,6 +3230,10 @@ export default {
      * 依赖“const 后置声明”更不容易在重构时踩 TDZ。
      */
     let surfacePromptSession = null
+    /** P297：网格命令行提示会话（先声明、后赋值，原因同曲面提示）。 */
+    let meshPromptSession = null
+    /** P297：最近一次网格导出的结果（验收/调试确认字节真的来自内核）。 */
+    let lastMeshExport = null
     const dockSupported = typeof api.registerDockTab === 'function'
     const commandDockTab =
       doc === null || !dockSupported
@@ -3243,6 +3253,9 @@ export default {
               // P289：曲面命令的参数/选项提示（Enter 接受默认、Esc 取消）。
               const prompted = surfacePromptSession?.submitInput?.(text)
               if (prompted !== null && prompted !== undefined) return prompted
+              // P297：网格命令的参数/选项提示（与曲面会话同一套 Enter/Esc）。
+              const meshPrompted = meshPromptSession?.submitInput?.(text)
+              if (meshPrompted !== null && meshPrompted !== undefined) return meshPrompted
               // P292：控制点「移动」命令的坐标输入（dx,dy,dz / @dx,dy / w x,y,z）。
               return submitControlPointMoveInput(text)
             },
@@ -3250,6 +3263,7 @@ export default {
               selectionController?.cancel?.({ silent: true }) === true ||
               drawController?.cancel?.({ silent: true }) === true ||
               surfacePromptSession?.cancel?.({ silent: true }) === true ||
+              meshPromptSession?.cancel?.({ silent: true }) === true ||
               cancelControlPointMovePrompt(),
             // P256/C4：选择阶段空输入 Backspace = 撤回最后一个候选（对象/子对象
             // 通道各自 LIFO），零写入；没有候选时交回绘制会话的“撤上一点”，
@@ -3257,9 +3271,12 @@ export default {
             onBackspace: () =>
               selectionController?.backspace?.() === true ||
               drawController?.backspace?.() === true ||
-              surfacePromptSession?.backspace?.() === true,
-            // P289：输入框逐字符预览（曲面命令键入数值时实时刷新内核预览）。
-            onInput: (text) => surfacePromptSession?.inputPreview?.(text) ?? false,
+              surfacePromptSession?.backspace?.() === true ||
+              meshPromptSession?.backspace?.() === true,
+            // P289/P297：输入框逐字符预览（键入数值时实时刷新内核预览）。
+            onInput: (text) =>
+              surfacePromptSession?.inputPreview?.(text) === true ||
+              meshPromptSession?.inputPreview?.(text) === true,
           })
     let disposeCommandDock = null
     if (commandDockTab !== null) disposeCommandDock = api.registerDockTab(commandDockTab)
@@ -4313,110 +4330,23 @@ export default {
     }
 
     const meshActions = {
-      importMesh: async () => {
-        // 验收/脚本可以预先 setInputFiles：已有文件时直接导入，不再打开选择框。
-        const preselected = await readSelectedFile(meshFileInput ?? undefined)
-        const file = preselected ?? (await pickFile(doc, meshFileInput))
-        if (file === null) return { ok: true, cancelled: true }
-        if (file.error !== undefined) {
-          return {
-            ok: false,
-            message:
-              file.error instanceof Error ? file.error.message : String(file.error),
-          }
-        }
-        const result = await meshSession.importFileToDocument(file)
-        if (!result.ok) return result
-        const triangles = Number.isFinite(result.info?.triangleCount)
-          ? `（${result.info.triangleCount} 三角）`
-          : ''
-        notify(`已导入网格 ${result.id}${triangles}。`, 'info')
-        return result
-      },
-      booleanMeshes: async () => {
-        const target = meshEditTargets(2)
-        if (target.error !== undefined) return { ok: false, message: target.error }
-        // P254/C2：布尔的两组输入按**选择顺序**（第一组 = a、第二组 = b）。
-        // 多组 awaitSelection 完成时把两组按顺序写回 selectedIds；命令行预览
-        // （`runMeshBooleanPreview`）仍按文档列表顺序，保持既有 CLI 口径。
-        const [first, second] = target.objects
-        return openMeshBooleanDialog(api, {
-          meshSession,
-          meshes: [
-            { id: first.id, label: `${first.triangleCount ?? '?'} 三角` },
-            { id: second.id, label: `${second.triangleCount ?? '?'} 三角` },
-          ],
-        })
-      },
+      // P297：网格命令主入口改为命令行逐步提示；旧对话框保留为 legacy（见
+      // `legacyMeshDialog` 调试入口），不再由功能区直接调用。
+      importMesh: () => meshPromptSession.start('import'),
+      booleanMeshes: () => meshPromptSession.start('boolean'),
       splitMesh: () => runMeshSplitPreview({}),
       trimMesh: () => runMeshTrimPreview({}),
       joinMeshes: () => runMeshJoinPreview({}),
       extractMeshEdges: () => runMeshExtractEdges({}),
-      simplifyMesh: async () => {
-        const target = meshEditTargets(1)
-        if (target.error !== undefined) return { ok: false, message: target.error }
-        const object = target.objects[0]
-        return openMeshSimplifyDialog(api, {
-          meshSession,
-          objectId: object.id,
-          triangleCount: object.triangleCount,
-        })
-      },
-      remeshMesh: async () => {
-        const target = meshEditTargets(1)
-        if (target.error !== undefined) return { ok: false, message: target.error }
-        const object = target.objects[0]
-        return openMeshRemeshDialog(api, {
-          meshSession,
-          objectId: object.id,
-          triangleCount: object.triangleCount,
-          // 默认目标边长 = 当前网格平均边长（与内核缺省同一口径）；算不出来
-          // 时留空，对话框提示「0/留空=自动」，不猜数。
-          averageEdgeLength: meshAverageEdgeLength(object),
-        })
-      },
-      quadRemeshMesh: async () => {
-        const target = meshEditTargets(1)
-        if (target.error !== undefined) return { ok: false, message: target.error }
-        const object = target.objects[0]
-        return openMeshQuadRemeshDialog(api, {
-          meshSession,
-          objectId: object.id,
-          triangleCount: object.triangleCount,
-          averageEdgeLength: meshAverageEdgeLength(object),
-          suggestedEdgeLength: suggestQuadRemeshEdgeLength(object),
-          // 对话框提交 = 预览（不写文档）；这里把结果接到 dock 提示行/视口预览，
-          // 与命令行的「预览 → 应用」是同一套 pendingEdit 通道。
-          onPreview: (result, previewOptions) => {
-            geoOverlay?.setMeshEditPreview?.({
-              objectId: object.id,
-              op: 'quadremesh',
-              mesh: result.mesh,
-            })
-            showMeshEditPrompt('quadremesh', result, previewOptions)
-          },
-        })
-      },
-      repairMesh: async () => {
-        const target = meshEditTargets(1)
-        if (target.error !== undefined) return { ok: false, message: target.error }
-        const object = target.objects[0]
-        const result = await meshSession.repairToDocument(object.id)
-        if (!result.ok) return result
-        const stats = result.result
-        notify(
-          `网格修复 ${object.id}：焊接 ${stats.weldedVertices} 顶点、` +
-            `移除 ${stats.removedTriangles} 退化三角、翻转 ${stats.flippedTriangles} 三角、` +
-            `非流形边 ${stats.nonManifoldEdges}；${result.changed ? '文档已更新' : '几何无变化'}。`,
-          'info',
-        )
-        return result
-      },
-      weldMesh: () => runMeshEditPreview('weld', {}),
-      unweldMesh: () => runMeshEditPreview('unweld', {}),
+      simplifyMesh: () => meshPromptSession.start('simplify'),
+      remeshMesh: () => meshPromptSession.start('remesh'),
+      quadRemeshMesh: () => meshPromptSession.start('quadremesh'),
+      repairMesh: () => meshPromptSession.start('repair'),
+      weldMesh: () => meshPromptSession.start('weld'),
+      unweldMesh: () => meshPromptSession.start('unweld'),
       cleanupMesh: () => runMeshEditPreview('cleanup', {}),
       normalsMesh: () => runMeshEditPreview('normals', { mode: 'unify' }),
-      fillHolesMesh: () => runMeshEditPreview('fillHoles', {}),
+      fillHolesMesh: () => meshPromptSession.start('fillHoles'),
       boundaryMesh: () => runMeshBoundary(),
       // P253/M5：只读分析与显示开关。分析不写文档；display 只改材质/覆盖层。
       analyzeCurvature: () => runMeshCurvatureAnalysis({}),
@@ -4443,14 +4373,267 @@ export default {
         )
         return result
       },
-      exportMesh: async () => {
+      exportMesh: () => meshPromptSession.start('export'),
+    }
+
+    /* ─────────────── 网格命令行提示（P297） ─────────────── */
+
+    /** 网格提示命令 id（功能区/命令栏共用；用于启动时切到「命令」标签）。 */
+    const MESH_PROMPT_COMMAND_IDS = Object.freeze({
+      boolean: 'cad3d.geo.mesh-boolean',
+      simplify: 'cad3d.geo.mesh-simplify',
+      remesh: 'cad3d.geo.mesh-remesh',
+      quadremesh: 'cad3d.geo.mesh-quadremesh',
+      repair: 'cad3d.geo.mesh-repair',
+      weld: 'cad3d.geo.mesh-weld',
+      unweld: 'cad3d.geo.mesh-unweld',
+      fillHoles: 'cad3d.geo.mesh-fill-holes',
+      import: 'cad3d.geo.mesh-import',
+      export: 'cad3d.geo.mesh-export',
+    })
+
+    /**
+     * 网格提示的目标对象：优先子选择所在对象，否则唯一选中网格。
+     *
+     * 与 `meshEditObjectId` 同一口径，但接受外部快照：会话订阅到选择变化时
+     * 按**那一刻**的选择复核，而不是再读一次可能已经更新的会话。
+     */
+    function meshPromptObjectOfState(state) {
+      const snapshot = subSelection.snapshot()
+      const selections = Array.isArray(snapshot.selections) ? snapshot.selections : []
+      const ids = []
+      for (const selection of selections) {
+        const objectId = selection?.objectId
+        if (typeof objectId === 'string' && objectId !== '' && !ids.includes(objectId)) {
+          ids.push(objectId)
+        }
+      }
+      if (ids.length > 1) {
+        return { error: '一次只能编辑一个网格对象（当前子选择跨了多个对象）。' }
+      }
+      if (ids.length === 1) return { objectId: ids[0] }
+      const meshes = selectedMeshObjects(state ?? geoSession.getState())
+      if (meshes.length === 0) {
+        return { error: '先选中 1 个网格对象（或进入边子对象模式选边）。' }
+      }
+      if (meshes.length > 1) return { error: '一次只能编辑一个网格对象。' }
+      return { objectId: meshes[0].id }
+    }
+
+    /** 解析一次网格命令的目标；布尔要恰 2 个网格（顺序 = a、b）。 */
+    function resolveMeshPromptTarget(kind, state) {
+      const docState = state ?? geoSession.getState()
+      if (kind === 'import') return { ok: true }
+      if (kind === 'boolean') {
+        const meshes = selectedMeshObjects(docState)
+        if (meshes.length !== 2) {
+          return {
+            ok: false,
+            message: `网格布尔需要恰好 2 个网格（当前选中 ${meshes.length} 个）。`,
+          }
+        }
+        return { ok: true, objectIds: [meshes[0].id, meshes[1].id] }
+      }
+      const target = meshPromptObjectOfState(docState)
+      if (target.error !== undefined) return { ok: false, message: target.error }
+      return { ok: true, objectId: target.objectId }
+    }
+
+    /** 提示会话的上下文：平均边长/四边建议边长/已选边（拆分按边用）。 */
+    function meshPromptContext(kind) {
+      const state = geoSession.getState()
+      const objects = selectedObjects(state)
+      let mesh = objects.find((object) => object?.kind === 'mesh')
+      if (mesh === undefined) {
+        const target = meshPromptObjectOfState(state)
+        if (target.error === undefined) {
+          const found = findObject(state.document, target.objectId)
+          if (found?.kind === 'mesh') mesh = found
+        }
+      }
+      const context = {}
+      if (mesh !== undefined) {
+        const average = meshAverageEdgeLength(mesh)
+        if (Number.isFinite(average) && average > 0) context.averageEdgeLength = average
+        context.suggestedEdgeLength = suggestQuadRemeshEdgeLength(mesh)
+        if (kind === 'unweld') {
+          const edges = meshEditSelectedEdges(mesh.id)
+          context.hasSelectedEdges = edges.length > 0
+          context.edges = edges
+        }
+      }
+      return context
+    }
+
+    /** 网格导入的文件选择：预选文件优先（验收 setInputFiles），否则打开选择框。 */
+    async function pickMeshImportFile() {
+      const preselected = await readSelectedFile(meshFileInput ?? undefined)
+      if (preselected !== null) return preselected
+      return pickFile(doc, meshFileInput)
+    }
+
+    /** 网格预览 → 视口（与 runMesh*Preview 同一套 setMeshEditPreview 形状）。 */
+    function meshPromptSetPreview(preview) {
+      if (preview === null || typeof preview !== 'object') {
+        geoOverlay?.setMeshEditPreview?.(null)
+        return null
+      }
+      return (
+        geoOverlay?.setMeshEditPreview?.({
+          objectId: preview.objectId,
+          op: preview.op,
+          ...(Array.isArray(preview.meshes)
+            ? { meshes: preview.meshes }
+            : { mesh: preview.mesh }),
+        }) ?? null
+      )
+    }
+
+    /** 应用预览：一条 undo；成功后清掉视口预览。 */
+    async function applyMeshPromptEdit(objectId) {
+      const result = await meshSession.applyEdit(objectId)
+      if (result?.ok === true) geoOverlay?.setMeshEditPreview?.(null)
+      return result
+    }
+
+    /** 导出：内核出字节 → Blob 下载；`path` 只覆盖下载文件名。 */
+    async function exportMeshPrompt(objectId, format, requestedName) {
+      const exported = await meshSession.exportObject(objectId, format)
+      if (exported.ok !== true) return exported
+      const normalized = normalizeMeshExportName(requestedName)
+      if (normalized.ok !== true) return normalized
+      const filename = normalized.name === '' ? exported.filename : normalized.name
+      try {
+        downloadFile(doc, filename, {
+          dataBase64: exported.bytesBase64,
+          mime: 'application/octet-stream',
+        })
+      } catch (error) {
+        return {
+          ok: false,
+          message: `下载网格失败：${error instanceof Error ? error.message : String(error)}`,
+        }
+      }
+      notify(EXPORT_LEGAL_NOTICE, 'info')
+      lastMeshExport = {
+        objectId,
+        format,
+        filename,
+        defaultFilename: exported.filename,
+        byteLength:
+          typeof exported.bytesBase64 === 'string'
+            ? Math.floor((exported.bytesBase64.length * 3) / 4)
+            : 0,
+      }
+      return { ...exported, filename }
+    }
+
+    meshPromptSession = createGeoMeshPromptSession({
+      getGeoState: () => geoSession.getState(),
+      resolveTarget: (kind, state) => resolveMeshPromptTarget(kind, state),
+      getContext: (kind) => meshPromptContext(kind),
+      setPrompt: (prompt) => commandDockTab?.setPrompt?.(prompt),
+      clearPrompt: () => commandDockTab?.clearPrompt?.(),
+      notify,
+      record: (kind, text) => commandDockTab?.appendMessage?.(kind, text) === true,
+      setPreview: (preview) => meshPromptSetPreview(preview),
+      previewEdit: (objectId, op, request) =>
+        meshSession.previewEdit(objectId, op, request),
+      previewBoolean: (aId, bId, op, request) =>
+        meshSession.previewBoolean(aId, bId, op, request),
+      previewRepair: (objectId, request) => meshSession.previewRepair(objectId, request),
+      applyEdit: (objectId) => applyMeshPromptEdit(objectId),
+      clearEdit: () => meshSession.clearEdit(),
+      pickImportFile: () => pickMeshImportFile(),
+      importFile: (file) => meshSession.importFileToDocument(file),
+      exportMesh: (objectId, format, name) =>
+        exportMeshPrompt(objectId, format, name),
+      refreshRibbon: () => api.refreshRibbon?.(),
+      subscribeGeo: (listener) => geoSession.subscribe(listener),
+      isCommandToken: (text) => {
+        try {
+          return parseCommandInput(text, { aliases: commandLineAliases() }).kind === 'command'
+        } catch {
+          return false
+        }
+      },
+      // 重新选择：清空选择再触发同一条命令 → 没有预选，自然进入 awaitSelection。
+      reselect: (kind) => {
+        geoSession.select(null)
+        const commandId = kind === null ? null : MESH_PROMPT_COMMAND_IDS[kind]
+        const command = commandId === null ? undefined : commandRegistry.get(commandId)
+        return command === undefined
+          ? { ok: false, message: '重新选择失败：命令未注册。' }
+          : command.run()
+      },
+      resetLegacyPreview: () => {
+        if (meshEditPromptActive || meshSession.pendingEdit() !== null) {
+          clearMeshEditPreview()
+        }
+      },
+    })
+
+    /**
+     * 旧对话框入口（legacy）：功能区默认已改为命令行提示；原对话框函数保留，
+     * 由调试/验收钩子 `legacyMeshDialog(kind)` 调用，语义与 P297 之前一致。
+     */
+    function legacyMeshDialog(kind) {
+      if (kind === 'boolean') {
+        const target = meshEditTargets(2)
+        if (target.error !== undefined) return { ok: false, message: target.error }
+        const [first, second] = target.objects
+        return openMeshBooleanDialog(api, {
+          meshSession,
+          meshes: [
+            { id: first.id, label: `${first.triangleCount ?? '?'} 三角` },
+            { id: second.id, label: `${second.triangleCount ?? '?'} 三角` },
+          ],
+        })
+      }
+      if (
+        kind === 'simplify' ||
+        kind === 'remesh' ||
+        kind === 'quadremesh' ||
+        kind === 'export'
+      ) {
         const target = meshEditTargets(1)
         if (target.error !== undefined) return { ok: false, message: target.error }
         const object = target.objects[0]
+        if (kind === 'simplify') {
+          return openMeshSimplifyDialog(api, {
+            meshSession,
+            objectId: object.id,
+            triangleCount: object.triangleCount,
+          })
+        }
+        if (kind === 'remesh') {
+          return openMeshRemeshDialog(api, {
+            meshSession,
+            objectId: object.id,
+            triangleCount: object.triangleCount,
+            averageEdgeLength: meshAverageEdgeLength(object),
+          })
+        }
+        if (kind === 'quadremesh') {
+          return openMeshQuadRemeshDialog(api, {
+            meshSession,
+            objectId: object.id,
+            triangleCount: object.triangleCount,
+            averageEdgeLength: meshAverageEdgeLength(object),
+            suggestedEdgeLength: suggestQuadRemeshEdgeLength(object),
+            onPreview: (result, previewOptions) => {
+              geoOverlay?.setMeshEditPreview?.({
+                objectId: object.id,
+                op: 'quadremesh',
+                mesh: result.mesh,
+              })
+              showMeshEditPrompt('quadremesh', result, previewOptions)
+            },
+          })
+        }
         return openMeshExportDialog(api, {
           meshSession,
           objectId: object.id,
-          // 下载成功后才追加合规提示（P224）；下载抛错由对话框折成失败原文。
           download: (result) => {
             downloadFile(doc, result.filename, {
               dataBase64: result.bytesBase64,
@@ -4459,7 +4642,13 @@ export default {
             notify(EXPORT_LEGAL_NOTICE, 'info')
           },
         })
-      },
+      }
+      return {
+        ok: false,
+        message:
+          `没有网格对话框「${String(kind)}」；` +
+          '可用 boolean / simplify / remesh / quadremesh / export。',
+      }
     }
 
     const meshCommands = createGeoMeshCommands({
@@ -7249,8 +7438,9 @@ export default {
       return (
         `网格布尔预览（${stats.op ?? options?.op ?? 'union'}）：` +
         `三角 ${Array.isArray(stats.beforeTriangles) ? stats.beforeTriangles.join(' + ') : '?'} → ` +
-        `${stats.afterTriangles ?? '?'}；${watertightText(stats.watertight)}。` +
-        '点「应用」创建结果网格（输入对象保留，一条 undo），或「取消」。'
+        `${stats.afterTriangles ?? '?'}；${watertightText(stats.watertight)}；` +
+        `${options?.keepInput === false ? '应用时删除两个输入' : '应用时保留两个输入'}。` +
+        '点「应用」写入文档（一条 undo），或「取消」。'
       )
     }
 
@@ -7743,8 +7933,11 @@ export default {
         return { ok: false, output: message, close: false, executed: false }
       }
       const op = options.op ?? 'union'
+      const keepInput = options.keepInput !== false
       geoOverlay?.setMeshEditPreview?.(null)
-      const result = await meshSession.previewBoolean(first.id, second.id, op)
+      const result = await meshSession.previewBoolean(first.id, second.id, op, {
+        keepInput,
+      })
       if (result.ok !== true) {
         hideMeshEditPrompt()
         const message = `网格布尔预览失败：${result.message}`
@@ -7756,8 +7949,8 @@ export default {
         op: 'boolean',
         meshes: result.parts.map((part) => part.mesh),
       })
-      showMeshEditPrompt('boolean', result, { op })
-      const text = formatMeshEditPreview('boolean', result, { op })
+      showMeshEditPrompt('boolean', result, { op, keepInput })
+      const text = formatMeshEditPreview('boolean', result, { op, keepInput })
       notify(text, 'info')
       return { ok: true, output: text, close: false, executed: true }
     }
@@ -8440,6 +8633,18 @@ export default {
       const op = MESH_EDIT_FAMILY[parsed.family]
       if (typeof op !== 'string') return commandError(`未知网格编辑命令「${parsed.family}」。`)
       const label = MESH_EDIT_LABELS[op] ?? op
+      if (parsed.action === 'prompt') {
+        const promptKind =
+          op === 'fillHoles' ? 'fillHoles' : op === 'simplify' ? 'simplify' : op
+        const started = meshPromptSession.start(promptKind)
+        if (started.ok !== true) return commandError(started.message ?? `网格${label}启动失败。`)
+        return {
+          ok: true,
+          output: `网格${label}：命令行逐步提示（Enter 默认，Esc 取消）。`,
+          close: false,
+          executed: true,
+        }
+      }
       if (parsed.action === 'cancel') {
         return {
           ok: true,
@@ -8464,6 +8669,7 @@ export default {
       if (parsed.action === 'unify' || parsed.action === 'flip') options.mode = parsed.action
       if (parsed.action === 'edges') options.mode = 'edges'
       if (parsed.action === 'ratio') options.targetRatio = parsed.values.targetRatio
+      if (parsed.action === 'percent') options.targetRatio = parsed.values.percent / 100
       if (parsed.action === 'faces') options.targetTriangleCount = parsed.values.targetTriangleCount
       if (parsed.action === 'length') options.targetEdgeLength = parsed.values.targetEdgeLength
       if (parsed.action === 'edge') options.targetEdgeLength = parsed.values.targetEdgeLength
@@ -8489,6 +8695,16 @@ export default {
     }
 
     function executeMeshBooleanOption(parsed) {
+      if (parsed.action === 'prompt') {
+        const started = meshPromptSession.start('boolean')
+        if (started.ok !== true) return commandError(started.message ?? '网格布尔启动失败。')
+        return {
+          ok: true,
+          output: '网格布尔：命令行逐步提示（Enter 默认，Esc 取消）。',
+          close: false,
+          executed: true,
+        }
+      }
       if (parsed.action === 'cancel') {
         return {
           ok: true,
@@ -8510,12 +8726,107 @@ export default {
       const op = ['union', 'difference', 'intersection'].includes(parsed.action)
         ? parsed.action
         : 'union'
+      const options = { op }
+      if (parsed.action === 'keep') options.keepInput = parsed.values.keepInput
       return {
         ok: true,
         output: '网格布尔预览…',
         close: false,
         executed: true,
-        pending: runMeshBooleanPreview({ op }),
+        pending: runMeshBooleanPreview(options),
+      }
+    }
+
+    /** P297：修复命令行的 preview/apply/cancel 与三个开关。 */
+    function executeMeshRepairOption(parsed) {
+      if (parsed.action === 'cancel') {
+        return {
+          ok: true,
+          output: '取消网格修复预览…',
+          close: false,
+          executed: true,
+          pending: runMeshEditCancel(),
+        }
+      }
+      if (parsed.action === 'apply') {
+        return {
+          ok: true,
+          output: '应用网格修复…',
+          close: false,
+          executed: true,
+          pending: runMeshEditApply('repair'),
+        }
+      }
+      const values = {}
+      if (parsed.action === 'weld') values.weld = parsed.values.weld
+      if (parsed.action === 'degenerate') values.removeDegenerate = parsed.values.removeDegenerate
+      if (parsed.action === 'normals') values.unifyNormals = parsed.values.unifyNormals
+      const started = meshPromptSession.start('repair', {
+        values,
+        skipSteps: Object.keys(values).length > 0,
+      })
+      if (started.ok !== true) return commandError(started.message ?? '网格修复启动失败。')
+      return {
+        ok: true,
+        output: '网格修复预览…',
+        close: false,
+        executed: true,
+      }
+    }
+
+    /** P297：导入命令行。路径在浏览器里不可读，明确拒绝并指向文件选择。 */
+    function executeMeshImportOption(parsed) {
+      if (parsed.action === 'path') {
+        return commandError(
+          `浏览器不能按本地路径读取文件（收到「${parsed.values.path}」）；` +
+            '请用「导入网格」命令按 Enter 打开文件选择（格式按扩展名，或用 format 指定）。',
+        )
+      }
+      const values = {}
+      if (parsed.action === 'format') values.format = parsed.values.format
+      const started = meshPromptSession.start('import', {
+        values,
+        skipSteps: parsed.action === 'format',
+      })
+      if (started.ok !== true) return commandError(started.message ?? '导入网格启动失败。')
+      return {
+        ok: true,
+        output:
+          parsed.action === 'format'
+            ? '导入网格：Enter 选择文件，Esc 取消。'
+            : '导入网格：先确认格式，Enter 下一步；Esc 取消。',
+        close: false,
+        executed: true,
+      }
+    }
+
+    /** P297：导出命令行。path 只覆盖下载文件名（目录由浏览器决定）。 */
+    function executeMeshExportOption(parsed) {
+      const values = {}
+      if (parsed.action === 'format') values.format = parsed.values.format
+      if (parsed.action === 'path') {
+        const normalized = normalizeMeshExportName(parsed.values.path)
+        if (normalized.ok !== true) return commandError(normalized.message)
+        values.downloadName = normalized.name
+        // 文件名带扩展名时顺手采用它作为格式；扩展名与格式不一致在应用时会拒绝。
+        const extension = /\.([a-z0-9]+)$/i.exec(normalized.name)
+        if (extension !== null && ['obj', 'stl', 'ply'].includes(extension[1].toLowerCase())) {
+          values.format = extension[1].toLowerCase()
+        }
+      }
+      const started = meshPromptSession.start('export', {
+        values,
+        skipSteps: parsed.action === 'format' || parsed.action === 'path',
+      })
+      if (started.ok !== true) return commandError(started.message ?? '导出网格启动失败。')
+      return {
+        ok: true,
+        output:
+          parsed.action === 'format' || parsed.action === 'path'
+            ? '导出网格：Enter 导出并下载，Esc 取消。'
+            : '导出网格：先确认格式，Enter 下一步；Esc 取消。',
+        close: false,
+        executed: true,
       }
     }
 
@@ -9369,10 +9680,18 @@ export default {
           if (surfacePromptSession?.isActive?.() === true) {
             surfacePromptSession.cancel({ silent: true })
           }
+          // P297：网格提示会话同样先静默结束（零写入），避免两套提示同时抢键盘。
+          if (meshPromptSession?.isActive?.() === true) {
+            meshPromptSession.cancel({ silent: true })
+          }
           // P289：曲面命令的提示/选择都写在命令栏里。底部 dock 可能停在 AI
           // 标签（AI 面板会 activate 自己），先把「命令」标签打开再启动，否则
           // 用户点了按钮却看不到提示。只对六条曲面创建命令生效，不改其它命令。
           if (Object.values(SURFACE_CREATE_COMMAND_IDS).includes(command.id)) {
+            commandDockTab?.open?.()
+          }
+          // P297：网格命令的提示/选择也写在命令栏里，先切到「命令」标签。
+          if (Object.values(MESH_PROMPT_COMMAND_IDS).includes(command.id)) {
             commandDockTab?.open?.()
           }
           if (spec === undefined) {
@@ -9905,6 +10224,9 @@ export default {
       if (parsed.family === 'mesh.select-mode') return executeMeshSelectModeOption(parsed)
       if (MESH_EDIT_FAMILY[parsed.family] !== undefined) return executeMeshEditOption(parsed)
       if (parsed.family === 'mesh.boolean') return executeMeshBooleanOption(parsed)
+      if (parsed.family === 'mesh.repair') return executeMeshRepairOption(parsed)
+      if (parsed.family === 'mesh.import') return executeMeshImportOption(parsed)
+      if (parsed.family === 'mesh.export') return executeMeshExportOption(parsed)
       if (parsed.family === 'mesh.split') return executeMeshSplitOption(parsed)
       if (parsed.family === 'mesh.trim') return executeMeshTrimOption(parsed)
       if (parsed.family === 'mesh.join') return executeMeshJoinOption(parsed)
@@ -9953,6 +10275,15 @@ export default {
         // P289：曲面命令行提示会话取消 = 丢弃预览 + 清提示行，零写入。
         if (surfacePromptSession?.isActive?.() === true) {
           surfacePromptSession.cancel()
+          cancelled = true
+        }
+      } catch {
+        // 会话已释放：Esc 仍要能清空输入
+      }
+      try {
+        // P297：网格命令行提示会话取消 = 丢弃预览 + 清提示行，零写入。
+        if (meshPromptSession?.isActive?.() === true) {
+          meshPromptSession.cancel()
           cancelled = true
         }
       } catch {
@@ -10020,6 +10351,13 @@ export default {
       // P289：曲面命令的参数/选项提示会话。
       if (surfacePromptSession?.isActive?.() === true) {
         const intercepted = surfacePromptSession.submitInput(raw)
+        if (intercepted !== null && intercepted !== undefined) {
+          return { ...intercepted, close: false }
+        }
+      }
+      // P297：网格命令的参数/选项提示会话。
+      if (meshPromptSession?.isActive?.() === true) {
+        const intercepted = meshPromptSession.submitInput(raw)
         if (intercepted !== null && intercepted !== undefined) {
           return { ...intercepted, close: false }
         }
@@ -10933,6 +11271,38 @@ export default {
       surfacePrompt: () => surfacePromptSession?.state?.() ?? null,
       /** P289：视口里的曲面预览图层（证明预览网格真的进了渲染层）。 */
       surfacePreview: () => geoOverlay?.surfacePreviewInfo?.() ?? null,
+      /** P297：网格命令行提示会话（步骤/默认值/预览/选择是否有效）。 */
+      meshPrompt: () => meshPromptSession?.state?.() ?? null,
+      /** P297：直接驱动提示输入（验收/调试；真实交互走 dock 输入框）。 */
+      meshPromptInput: (text) => meshPromptSession?.submitInput?.(text) ?? null,
+      meshPromptEnter: () => meshPromptSession?.submitEnter?.() ?? null,
+      meshPromptBackspace: () => meshPromptSession?.backspace?.() === true,
+      meshPromptCancel: () => meshPromptSession?.cancel?.() === true,
+      meshPromptStart: (kind, options) =>
+        meshPromptSession?.start?.(kind, options ?? {}) ?? null,
+      /** P297：最近一次网格导出（文件名/格式/字节数，证明字节来自内核）。 */
+      meshExport: () => lastMeshExport,
+      /** P297：文档网格的几何摘要（验收断言 a/b 顺序、体积/包围盒/三角数）。 */
+      meshInfo: (id) => {
+        const object = findObject(geoSession.getState().document, id)
+        if (object === undefined || object.kind !== 'mesh') return null
+        const bounds = meshBoundsOf(object)
+        const volume = meshVolumeOf(object)
+        const area = meshAreaOf(object)
+        return {
+          id: object.id,
+          triangleCount: Number.isFinite(object.triangleCount)
+            ? object.triangleCount
+            : undefined,
+          vertexCount: Number.isFinite(object.vertexCount) ? object.vertexCount : undefined,
+          bounds: bounds ?? null,
+          volume: Number.isFinite(volume) ? volume : null,
+          area: Number.isFinite(area) ? area : null,
+          quad: object.quad ?? null,
+        }
+      },
+      /** P297：旧对话框入口（默认主入口已改为命令行提示）。 */
+      legacyMeshDialog: (kind) => legacyMeshDialog(kind),
       /** P259：多重曲面的文档自带显示网格（不依赖内核）。 */
       polySurfaceState: () => {
         const data = buildDrawData(geoSession.getState().document)

@@ -8,7 +8,7 @@
  * 自起演示服务（端口 5306，隔离 /tmp/p281-arch-*，BIO_PROFILE=arch-scheme）：
  *  ① API 造 5 个网格夹具：闭合立方体、错位立方体（布尔/合并）、开口盒（补洞/边界）、
  *     UV 球（曲率/统计）、2×2 开口平面（边线提取）+ 一个点（非网格拒绝）；
- *  ② 工具表：77 条 cad.*，阶段 4 的 15 条网格 + 10 条 SDF 全部在册，impact /
+ *  ② 工具表：≥77 条 cad.*（后续阶段只增不减），阶段 4 的 15 条网格 + 10 条 SDF 全部在册，impact /
  *     required 与手册口径一致；
  *  ③ 网格只读分析：测量/曲率/拔模/统计/边分析只读（undo 深度与文档不变），
  *     返回值不含 values/segments 大数组；
@@ -342,7 +342,13 @@ try {
   const impactOf = (name) => tools.find((tool) => tool.name === name)?.impact
   const requiredOf = (name) => tools.find((tool) => tool.name === name)?.required ?? []
   expect(Array.isArray(tools), 'aiTools() 返回数组')
-  expect(tools.length === 77, '工具表 77 条（52 + 15 网格 + 10 SDF）', String(tools.length))
+  // P281 的快照是 77 条；P289/P292/P293/P294 等后续阶段继续追加工具。
+  // 这里只钉“不少于 P281 的 77 条且阶段 4 工具都在册”，不把后续增长判成回归。
+  expect(
+    tools.length >= 77,
+    `工具表 ≥77 条（52 + 15 网格 + 10 SDF；当前 ${tools.length}）`,
+    String(tools.length),
+  )
   expect(
     toolNames.every((name) => typeof name === 'string' && name.startsWith('cad.')),
     '工具表全部以 cad. 命名',
