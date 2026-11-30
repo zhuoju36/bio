@@ -113,7 +113,7 @@ import {
 } from './src/sdf-api.ts'
 import { aiVerifyResponse } from './src/ai-verify.ts'
 import { createNdjsonWriter, parseChatStreamBody, runChatStream } from './src/ai-chat-stream.ts'
-import { AiSessionError, AiSessionStore, isValidSessionId } from './src/ai-sessions.ts'
+import { AiSessionError, AiSessionStore, isValidSessionId, isValidProfileId } from './src/ai-sessions.ts'
 import type { PlanToolInfo } from './src/ai-plan.ts'
 import {
   definitionsSnapshot,
@@ -3161,16 +3161,21 @@ async function handleRequest(
     // （工具在浏览器 / Node 两侧执行，服务端看不到完整循环）。因此服务端只存
     // 事件与快照，不驱动循环；停止由 `POST .../stop` abort 在途 provider。
     if (url.pathname === '/api/ai/session' && request.method === 'POST') {
-      let payload: { id?: unknown } = {}
+      let payload: { id?: unknown; profileId?: unknown } = {}
       try {
-        payload = JSON.parse(await readBody(request)) as { id?: unknown }
+        payload = JSON.parse(await readBody(request)) as { id?: unknown; profileId?: unknown }
       } catch {
         json(response, 400, { error: '请求体不是合法 JSON' })
+        return
+      }
+      if (payload.profileId !== undefined && !isValidProfileId(payload.profileId)) {
+        json(response, 400, { error: 'profileId 只能包含字母、数字、下划线与短横线（1–32 位）' })
         return
       }
       try {
         const snapshot = aiSessions.create(
           typeof payload.id === 'string' && payload.id !== '' ? payload.id : undefined,
+          typeof payload.profileId === 'string' ? payload.profileId : undefined,
         )
         json(response, 200, { session: snapshot })
       } catch (error) {
@@ -3196,6 +3201,20 @@ async function handleRequest(
       if (!aiSessions.has(sessionId)) {
         json(response, 404, { error: `会话 ${sessionId} 不存在或已过期。` })
         return
+      }
+      // 会话按专业隔离：请求带的 profileId 必须与创建时一致，否则按“不存在”
+      // 处理（不回显“这是别的专业的会话”，避免跨专业探测）。
+      const requestedProfile = url.searchParams.get('profileId')
+      if (requestedProfile !== null) {
+        if (!isValidProfileId(requestedProfile)) {
+          json(response, 400, { error: 'profileId 形状不合法' })
+          return
+        }
+        const sessionProfile = aiSessions.get(sessionId)?.profileId
+        if (sessionProfile !== undefined && sessionProfile !== requestedProfile) {
+          json(response, 404, { error: `会话 ${sessionId} 不存在或已过期。` })
+          return
+        }
       }
 
       if (action === undefined && request.method === 'GET') {

@@ -68,10 +68,10 @@ export const STRUCT_DOMAIN_PROMPT = [
   '- 平台不内置规范谱与规范条文：条文判断必须来自规范插件工具；没有对应工具就如实说“当前装配无法验算”。',
   '',
   '六、工作流（每次按顺序，证据不足就停在只读阶段）',
-  '读摘要 → 定位真实 id/坐标 → 查截面/材料/支座/荷载/编组 → 编辑（提案→用户应用）→ 看 issues → 工况/组合 → 求解 → 读结果 → 平衡与量级自检 → 汇报。',
+  '读摘要 → 定位真实 id/坐标 → 查截面/材料/支座/荷载/编组 → 编辑（自动应用，一条 undo）→ 看 issues → 工况/组合 → 求解 → 读结果 → 平衡与量级自检 → 汇报。',
   '',
   '七、工具纪律',
-  '1. 先只读后写；写工具会生成确认卡，用户应用前不得说“已修改”。',
+  '1. 先只读后写；写工具会立即执行并落文档，必须能一步 undo；导出/导入/存盘/删除文档会被直接拒绝。',
   '2. 空参数或缺少必填参数的调用是**无效调用**，不会成功；先补齐参数再调用。',
   '3. 批量 / 整体操作使用对应批量或变换工具：“整体平移”用 translate_members、“移动节点 joint”用 move_joint、“旋转”用 rotate_members（角度用度、绕任意轴、可指定 pivot），不要用逐根 update_member 拼；一次调用尽量只表达一个可验收动作。',
   '4. 模型锁定或求解进行中不要写；被拒绝时如实说明解锁/停止求解的路径，不要反复重试同一个调用。',
@@ -321,6 +321,7 @@ function isCad3dCapability(capability) {
  * @param {string} [parts.basePrompt] 通用规则（DEFAULT_SYSTEM_PROMPT）
  * @param {string} [parts.rolePrompt] 角色提示（roles.js）
  * @param {string} [parts.dynamicContext] buildDynamicContext 的输出
+ * @param {string} [parts.historyNote] 历史压缩摘要（超预算时由运行时给）
  * @returns {string}
  */
 export function buildDomainSystemPrompt(parts = {}) {
@@ -349,10 +350,14 @@ export function buildStructSystemPrompt(parts = {}) {
 function assembleSystemPrompt(domainPrompt, source) {
   const text = (value) => (typeof value === 'string' && value.trim() !== '' ? value.trim() : '')
   const dynamic = text(source.dynamicContext)
+  // 历史压缩摘要独立成段：模型要能分辨“这是被省略的旧对话”，而不是把摘要
+  // 当成当前文档事实。空摘要整段省略。
+  const historyNote = text(source.historyNote)
   return [
     text(source.basePrompt),
     domainPrompt,
     text(source.rolePrompt),
+    historyNote === '' ? '' : historyNote,
     dynamic === '' ? '' : `【动态上下文】\n${dynamic}`,
   ]
     .filter((part) => part !== '')

@@ -10,6 +10,16 @@
  * 有多个 **step**（模型 → 工具 → 再模型）。每次 `streamChat` 是一次 step。
  * `signal` 检查在 step 边界：停止后不再发起新 step；已经执行的写不回滚。
  *
+ * ## 自动应用与轮末摘要（P273）
+ *
+ * - 写工具由 `agent.js` 直接执行（没有提案/确认暂停）；桌面层只负责收事件。
+ * - 每次写之前，运行时记录文档 undo 深度；写成功后对账“是否恰好 +1”，
+ *   没有产生 undo 的写会 emit `write_undo_missing` 并在界面报错。
+ * - turn 开始/结束时各读一份只读文档快照，用 diff 算“已创建/已修改/已删除”
+ *   的数量，emit `turn_summary`；界面只显示这一句，不贴工具 JSON/坐标。
+ * - `state.history` 是**模型历史**（保留必要的 assistant/tool 配对，工具结果
+ *   已按预算截断）；同步给会话服务端的仍是纯对话（`conversationOf`）。
+ *
  * ## 队列
  *
  * - running 中提交：入队，默认 followup；可切 steer；
@@ -33,6 +43,12 @@
  */
 
 import { DEFAULT_SYSTEM_PROMPT, NO_TOOLS_TEXT, createAgent } from './agent.js'
+import { modelHistoryOf } from './context-budget.js'
+import {
+  diffDocumentSnapshots,
+  formatDiffSummary,
+  readDocumentSnapshot,
+} from './document.js'
 import { createCommandQueue, isControlCommand } from './queue.js'
 import {
   createPlanScheduler,
@@ -87,7 +103,8 @@ export function conversationOf(messages) {
  * @param options.getTools 工具桥（每次 turn / 角色时现取）
  * @param options.session 会话客户端（可选；没有时只在本地工作）
  * @param options.onEvent 界面事件回调
- * @param options.onConfirm 不可撤销操作的二次确认 `(request) => Promise<boolean>`
+ * @param options.getDocument 只读文档快照源（`() => source`）：轮前/轮后 diff
+ *   与写 undo 对账都靠它；没有时摘要退化为“本轮未修改文档”，不编造数量
  * @param options.maxSteps 主会话单轮 step 上限
  * @param options.roleMaxSteps 角色 turn 的 step 上限
  * @param options.now 时钟（预算）
@@ -107,7 +124,12 @@ export function createSessionRuntime(options = {}) {
   const getContext = typeof options.getContext === 'function' ? options.getContext : undefined
   const session = options.session ?? null
   const emitRaw = typeof options.onEvent === 'function' ? options.onEvent : () => {}
-  const onConfirm = typeof options.onConfirm === 'function' ? options.onConfirm : undefined
+  /**
+   * 文档快照源（可选）：只读、同步。用于两件事——
+   *  1. 轮前/轮后的 diff 计数（P273 的“简要结果”）；
+   *  2. 每次写之后对账文档 store 的 undo 深度是否恰好 +1。
+   */
+  const getDocument = typeof options.getDocument === 'function' ? options.getDocument : undefined
   const maxSteps =
     Number.isInteger(options.maxSteps) && options.maxSteps > 0 ? options.maxSteps : DEFAULT_MAX_STEPS
   const roleMaxSteps =
@@ -141,9 +163,14 @@ export function createSessionRuntime(options = {}) {
     turnWrites: 0,
     /** 计划执行期间的模型 step 计数（预算）。 */
     planSteps: 0,
-    /** 提案暂停时保留的 agent，apply/cancel 从同一处继续。 */
-    pendingAgent: null,
-    pendingTurnId: null,
+    /** 当前 turn 开始时的文档快照（轮末 diff 的基线）。 */
+    turnDocBefore: null,
+    /** 最近一次 turn 的 diff 计数（面板/命令历史可读）。 */
+    lastDiff: null,
+    /** 本轮写操作 undo 对账：{ checked, missing }。 */
+    undoAudit: { checked: 0, missing: 0 },
+    /** 当前在途写的 undo 深度基线（tool_started 记、tool 对账）。 */
+    pendingWriteAudit: null,
     lastTurn: null,
     interrupted: false,
     sessionAvailable: session !== null,
@@ -183,7 +210,9 @@ export function createSessionRuntime(options = {}) {
   const syncMessages = (messages = state.history) => {
     if (session === null) return
     try {
-      const promise = Promise.resolve(session.syncMessages(messages)).catch(() => null)
+      // 会话快照只存纯对话：tool 消息属于模型上下文，恢复时会重新由文档状态
+      // 推导；把它写进快照既撑大 2 MB 预算，也会让刷新后的历史出现工具残影。
+      const promise = Promise.resolve(session.syncMessages(conversationOf(messages))).catch(() => null)
       pendingAppends.add(promise)
       void promise.finally(() => pendingAppends.delete(promise))
     } catch {
@@ -256,6 +285,74 @@ export function createSessionRuntime(options = {}) {
     }
   }
 
+  /** 取一份只读文档快照；没有源 / 读不到时返回 null（不编造数量）。 */
+  const documentSnapshotNow = () => {
+    if (getDocument === undefined) return null
+    let source
+    try {
+      source = getDocument()
+    } catch {
+      return null
+    }
+    return readDocumentSnapshot(source)
+  }
+
+  /**
+   * 写后对账：文档 store 的 undo 深度必须恰好 +1。
+   *
+   * 这是“每次写必须经现有 document store 的一条 undo”的可观测断言：
+   * 少一条（写没落 store / 绕过事务）或多条（一次调用产生多步历史）都会
+   * emit `write_undo_missing`，界面报错，验收脚本把它当失败。
+   */
+  const auditWriteUndo = (event, context) => {
+    const pending = state.pendingWriteAudit
+    state.pendingWriteAudit = null
+    if (pending === null || pending.hadDocument !== true || pending.depth === null) return
+    const after = documentSnapshotNow()
+    if (after === null || after.history === null) return
+    const delta = after.history.depth - pending.depth
+    state.undoAudit.checked += 1
+    if (delta === 1) {
+      emit({
+        type: 'write_audit',
+        name: event.name,
+        ok: true,
+        undoDelta: delta,
+        role: context.role,
+        taskId: context.taskId,
+      })
+      return
+    }
+    state.undoAudit.missing += 1
+    const message =
+      delta <= 0
+        ? `写操作 ${event.name} 没有产生 undo：文档可能被绕过 store 修改，无法撤销。`
+        : `写操作 ${event.name} 一次产生了 ${delta} 条 undo（应为 1 条）。`
+    emit({
+      type: 'write_undo_missing',
+      name: event.name,
+      ok: false,
+      undoDelta: delta,
+      message,
+      role: context.role,
+      taskId: context.taskId,
+    })
+  }
+
+  /**
+   * 拼系统提示词：静态层 + 领域段 + 角色段 + **每步刷新**的动态上下文。
+   *
+   * `agent` 在每个 step 前调用它（见 agent.js 的 `buildSystemPrompt`），所以
+   * 模型第二步就能看到第一步写完的文档状态；历史压缩摘要也在这里补一行。
+   */
+  const systemPromptFor = (parts, info = {}) => {
+    const summary = typeof info.summary === 'string' ? info.summary : ''
+    return buildDomainSystemPrompt({
+      ...parts,
+      ...(summary === '' ? {} : { historyNote: summary }),
+    })
+  }
+
   /**
    * 跑一个角色 turn：独立系统提示 + 白名单工具 + 独立循环。
    *
@@ -263,7 +360,6 @@ export function createSessionRuntime(options = {}) {
    */
   const runRoleTurn = async ({ role, userMessage, taskId, autoApplyWrites = false, history = [] }) => {
     const roleTools = createRoleTools(role, toolsNow())
-    const context = contextSnapshotFor(roleTools)
     const agent = createAgent({
       chat: (request, chatOptions) =>
         streamChat(request, {
@@ -271,13 +367,19 @@ export function createSessionRuntime(options = {}) {
           ...(chatOptions?.onDelta === undefined ? {} : { onDelta: chatOptions.onDelta }),
         }),
       getTools: () => roleTools,
-      ...(onConfirm === undefined ? {} : { onConfirm }),
-      systemPrompt: buildDomainSystemPrompt({
-        rolePrompt: roleSystemPrompt(role, toolNamesHint()),
-        dynamicContext: context.dynamicContext,
-        profile: context.profile,
-        profileCapabilities: context.profileCapabilities,
-      }),
+      // 每步重建：角色 turn 也会写文档（modeler），下一步的动态上下文必须刷新。
+      buildSystemPrompt: (info) => {
+        const fresh = contextSnapshotFor(roleTools)
+        return systemPromptFor(
+          {
+            rolePrompt: roleSystemPrompt(role, toolNamesHint()),
+            dynamicContext: fresh.dynamicContext,
+            profile: fresh.profile,
+            profileCapabilities: fresh.profileCapabilities,
+          },
+          info,
+        )
+      },
       maxSteps: roleMaxSteps,
     })
     emit({ type: 'role_started', role, label: ROLE_LABELS[role], labelText: ROLE_LABELS[role], taskId })
@@ -302,9 +404,8 @@ export function createSessionRuntime(options = {}) {
     }
   }
 
-  /** 主会话（队长）的一轮：保留交互式提案与 steer。 */
+  /** 主会话（队长）的一轮：保留 steer / 队列 / 自动应用与轮末摘要。 */
   const runCaptainTurn = async (text) => {
-    const context = contextSnapshotFor(toolsNow())
     const agent = createAgent({
       chat: (request, chatOptions) =>
         streamChat(request, {
@@ -312,18 +413,20 @@ export function createSessionRuntime(options = {}) {
           ...(chatOptions?.onDelta === undefined ? {} : { onDelta: chatOptions.onDelta }),
         }),
       getTools: toolsNow,
-      ...(onConfirm === undefined ? {} : { onConfirm }),
-      systemPrompt: buildDomainSystemPrompt({
-        basePrompt: DEFAULT_SYSTEM_PROMPT,
-        dynamicContext: context.dynamicContext,
-        profile: context.profile,
-        profileCapabilities: context.profileCapabilities,
-      }),
+      // 动态上下文每步刷新（P273）：写完之后下一步就能读到新文档摘要。
+      buildSystemPrompt: (info) => {
+        const fresh = contextSnapshotFor(toolsNow())
+        return systemPromptFor(
+          { basePrompt: DEFAULT_SYSTEM_PROMPT, dynamicContext: fresh.dynamicContext, profile: fresh.profile, profileCapabilities: fresh.profileCapabilities },
+          info,
+        )
+      },
       maxSteps,
     })
     const turnId = `turn-${++state.turnSeq}`
-    state.pendingAgent = null
-    state.pendingTurnId = null
+    // 轮前快照：轮末 diff 的唯一基线（读不到就是 null，摘要退化为“未修改”）。
+    state.turnDocBefore = documentSnapshotNow()
+    state.undoAudit = { checked: 0, missing: 0 }
     state.lastTurn = { id: turnId, status: 'running', startedAt: now() }
     // 用户消息先同步到快照：刷新/关页面时，服务端至少要能恢复
     // "用户说了什么、turn 停在哪里"，而不是只剩一个空的 interrupted 标记。
@@ -343,10 +446,6 @@ export function createSessionRuntime(options = {}) {
         onEvent: (event) => handleAgentEvent(event, { turnId }),
         takeSteers: () => takeSteers(turnId),
       })
-      if (result?.status === 'proposal') {
-        state.pendingAgent = agent
-        state.pendingTurnId = turnId
-      }
       finishTurn(turnId, result, text)
       return result
     } catch (error) {
@@ -384,6 +483,16 @@ export function createSessionRuntime(options = {}) {
       return
     }
     if (event.type === 'tool_started') {
+      // 写操作前记录文档 undo 深度：写成功后对账“是否恰好 +1”，
+      // 保证每次写都经过现有 document store 的一条 undo。
+      if (event.readOnly !== true) {
+        const snapshot = documentSnapshotNow()
+        state.pendingWriteAudit = {
+          name: event.name,
+          depth: snapshot?.history?.depth ?? null,
+          hadDocument: snapshot !== null,
+        }
+      }
       append([
         {
           type: 'tool_called',
@@ -403,6 +512,7 @@ export function createSessionRuntime(options = {}) {
       if (event.readOnly !== true && event.ok === true && event.cancelled !== true) {
         state.writesApplied += 1
         state.turnWrites += 1
+        auditWriteUndo(event, context)
       }
       append([
         {
@@ -413,6 +523,7 @@ export function createSessionRuntime(options = {}) {
             ok: event.ok === true,
             message: event.message,
             cancelled: event.cancelled === true,
+            rejected: event.rejected === true,
             taskId: context.taskId,
           },
         },
@@ -445,9 +556,14 @@ export function createSessionRuntime(options = {}) {
     if (state.lastTurn !== null && state.lastTurn.id !== turnId) return
     const status = result?.status ?? 'done'
     const stopped = status === 'stopped'
-    const waiting = status === 'proposal'
     if (Array.isArray(result?.messages) && result.messages.length > 0) {
-      state.history = conversationOf(result.messages)
+      // 模型历史保留必要的 assistant/tool 配对（工具结果已按预算截断）；
+      // 这里**不按字符预算裁剪**：agent 在每次模型调用前从这份完整历史里
+      // 按轮裁剪并生成摘要，才能如实告诉模型“哪些轮被省略”。若在这一层先
+      // 裁掉，下一轮就只能看到“本来就这么短”的历史，摘要会丢。
+      state.history = modelHistoryOf(result.messages, {
+        historyBudget: { maxChars: Number.MAX_SAFE_INTEGER, minRecentTurns: 1 },
+      }).messages
     } else if (text !== undefined && state.history.at(-1)?.content !== text) {
       state.history = [...state.history, { role: 'user', content: text }]
     }
@@ -457,30 +573,37 @@ export function createSessionRuntime(options = {}) {
         status: stopped ? 'stopped' : 'finished',
       }
     }
+    // 轮末 diff：只按对象类型给数量，不贴工具 JSON、不贴坐标。
+    const diff = diffDocumentSnapshots(state.turnDocBefore, documentSnapshotNow())
+    state.lastDiff = diff
+    const summary = formatDiffSummary(diff)
+    const changed = diff?.changed ?? 0
+    if (changed > 0) {
+      emit({
+        type: 'turn_summary',
+        turnId,
+        text: summary,
+        changed,
+        counts: countsOfDiff(diff),
+      })
+    }
     if (!stopped) {
       // 停止事件由服务端 stop 端点写（避免同一件事两条 turn_stopped）；
-      // 提案暂停不是 turn 结束，写一条 note 让日志能解释"为什么停在这里"。
+      // 其余情况写一条 turn_finished，带上 diff 摘要与 undo 对账结果。
       append([
         {
-          type: waiting ? 'session_note' : status === 'error' ? 'session_note' : 'turn_finished',
+          type: status === 'error' ? 'session_note' : 'turn_finished',
           data: {
             turnId,
             status,
             writesApplied: state.turnWrites,
-            ...(waiting ? { text: '等待用户确认提案' } : {}),
+            changed,
+            summary,
           },
         },
       ])
     }
     syncMessages()
-    if (waiting) {
-      // 提案未决：不自动发 followup（用户下一步是应用/取消）
-      state.pendingAgent = state.pendingAgent ?? null
-      state.pendingTurnId = turnId
-      emit({ type: 'turn_waiting', turnId, proposal: result?.proposal })
-      setStatus('idle')
-      return
-    }
     setStatus(stopped ? 'stopped' : 'idle')
     emit({
       type: 'turn_finished',
@@ -488,7 +611,11 @@ export function createSessionRuntime(options = {}) {
       status,
       text: result?.text,
       writesApplied: state.turnWrites,
+      changed,
+      summary,
+      undoAudit: { ...state.undoAudit },
     })
+    state.turnDocBefore = null
     if (!stopped && status !== 'error' && (status === 'done' || status === 'limit')) {
       const next = queue.shiftFollowup()
       if (next !== null) {
@@ -499,6 +626,16 @@ export function createSessionRuntime(options = {}) {
       } else {
         promoteLeftoverSteers()
       }
+    }
+  }
+
+  /** diff 的 Map → 可序列化对象（事件/日志用，界面只读 text）。 */
+  const countsOfDiff = (diff) => {
+    if (diff === null) return { created: {}, modified: {}, deleted: {} }
+    return {
+      created: Object.fromEntries(diff.created),
+      modified: Object.fromEntries(diff.modified),
+      deleted: Object.fromEntries(diff.deleted),
     }
   }
 
@@ -541,65 +678,8 @@ export function createSessionRuntime(options = {}) {
       return await promise
     } finally {
       if (activeRun === promise) activeRun = null
-      // 提案暂停时保留 abort：apply / cancel 还要用同一个 signal 继续，
-      // 停止也必须能打断继续后的模型调用。
-      if (state.pendingAgent === null) abort = null
+      abort = null
     }
-  }
-
-  /** 应用当前提案（用户点了"应用"）。 */
-  const applyProposal = async () => {
-    const agent = state.pendingAgent
-    const turnId = state.pendingTurnId
-    if (agent === null || turnId === null) return { status: 'no-proposal' }
-    setStatus('running')
-    state.turnWrites = 0
-    const promise = (async () => {
-      try {
-        const result = await agent.apply()
-        state.pendingAgent = null
-        state.pendingTurnId = null
-        finishTurn(turnId, result)
-        return result
-      } catch (error) {
-        const stopped = stopRequested || (error instanceof Error && error.name === 'AbortError')
-        if (!stopped) emit({ type: 'error', message: messageOf(error) })
-        state.pendingAgent = null
-        state.pendingTurnId = null
-        finishTurn(turnId, { status: stopped ? 'stopped' : 'error', messages: [] })
-        return { status: stopped ? 'stopped' : 'error', text: messageOf(error) }
-      } finally {
-        if (activeRun === promise) activeRun = null
-        abort = null
-      }
-    })()
-    activeRun = promise
-    return promise
-  }
-
-  /** 取消当前提案（不调用变更工具，把 cancelled 回给模型继续收尾）。 */
-  const cancelProposal = async () => {
-    const agent = state.pendingAgent
-    const turnId = state.pendingTurnId
-    if (agent === null || turnId === null) return { status: 'no-proposal' }
-    setStatus('running')
-    const promise = (async () => {
-      try {
-        const result = await agent.cancel()
-        state.pendingAgent = null
-        state.pendingTurnId = null
-        finishTurn(turnId, result)
-        return result
-      } catch (error) {
-        emit({ type: 'error', message: messageOf(error) })
-        return { status: 'error', text: messageOf(error) }
-      } finally {
-        if (activeRun === promise) activeRun = null
-        abort = null
-      }
-    })()
-    activeRun = promise
-    return promise
   }
 
   /* ───────────────────────── 计划流程 ───────────────────────── */
@@ -1102,9 +1182,6 @@ export function createSessionRuntime(options = {}) {
       emit({ type: 'control_noop', message: '当前没有运行中的任务。' })
       return { status: 'control-noop' }
     }
-    if (state.pendingAgent !== null) {
-      return { status: 'proposal-pending' }
-    }
     if (state.status === 'running') {
       const item = queue.enqueue(content, mode)
       emit({ type: 'queue_changed', items: queue.list(), summary: queue.summary() })
@@ -1151,12 +1228,6 @@ export function createSessionRuntime(options = {}) {
     }
     if (state.lastTurn?.status === 'running') {
       state.lastTurn = { ...state.lastTurn, status: 'stopped' }
-    }
-    // 提案未决时停止：丢掉待确认的 agent（不执行变更），卡片由界面清空
-    if (state.pendingAgent !== null) {
-      state.pendingAgent = null
-      state.pendingTurnId = null
-      emit({ type: 'proposal_discarded' })
     }
     setStatus('stopped')
     const text =
@@ -1232,7 +1303,7 @@ export function createSessionRuntime(options = {}) {
       plan: state.plan,
       planStatus: state.planStatus,
       tasks: state.taskStatus,
-      messages: state.history,
+      messages: conversationOf(state.history),
     })
     if (state.interrupted) {
       emit({ type: 'interrupted', lastTurn: snapshot.lastTurn })
@@ -1248,8 +1319,6 @@ export function createSessionRuntime(options = {}) {
       // 已 abort
     }
     abort = null
-    state.pendingAgent = null
-    state.pendingTurnId = null
     state.status = 'idle'
   }
 
@@ -1292,8 +1361,9 @@ export function createSessionRuntime(options = {}) {
     state.writesApplied = 0
     state.turnWrites = 0
     state.planSteps = 0
-    state.pendingAgent = null
-    state.pendingTurnId = null
+    state.turnDocBefore = null
+    state.lastDiff = null
+    state.undoAudit = { checked: 0, missing: 0 }
     state.mode = 'chat'
     queue.clear()
     syncMessages([])
@@ -1315,8 +1385,6 @@ export function createSessionRuntime(options = {}) {
   return {
     submit,
     stop,
-    applyProposal,
-    cancelProposal,
     restore,
     dispose,
     dismissPlan,
@@ -1355,6 +1423,10 @@ export function createSessionRuntime(options = {}) {
     },
     get writesApplied() {
       return state.writesApplied
+    },
+    /** 最近一轮的文档 diff（Map 形式；界面用 turn_summary 的 text）。 */
+    get lastDiff() {
+      return state.lastDiff
     },
     get interrupted() {
       return state.interrupted

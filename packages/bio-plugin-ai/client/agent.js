@@ -5,20 +5,20 @@
  * 工具入口，因此可以在 Node 里用假模型把每条分支跑完
  * （见 `test/agent.test.js` 与 `client/test/panel.test.js`）。面板只负责画。
  *
- * ## 两阶段：提案 → 用户确认 → 执行
+ * ## 自动应用：写工具不再暂停等确认（P273）
  *
- * 按 [ADR-0016](../../../docs/adr/0016-llm-as-caller.md)，模型只有提议权：
+ * 按 ADR-0016，模型只有**工具调用权**；P273 收紧了它的边界并取消了人工
+ * 逐条确认：
  *
- * | 工具影响面（`impact`） | 行为 |
+ * | 策略判定（`document-policy.js`） | 行为 |
  * |---|---|
- * | `read`（`struct.query_result`、`struct.run`、`cad.get_state`） | 直接执行，结果回给模型 |
- * | `reversible`（例如将来的 `struct.update_member`） | **不执行**，先发 `proposal` 事件并暂停；`apply()` 后才调工具 |
- * | `irreversible`（导出、删除文档、写盘） | 同样先提案；应用后若工具返回 `requiresConfirmation`，再走一次 `onConfirm` 二次确认 |
+ * | `read` | 直接执行，结果回给模型 |
+ * | `write`（只限 `cad.*` / `struct.*` 文档层、可 undo） | **直接执行**，每条写必须让文档 store 多一条 undo |
+ * | `reject`（导出/导入/存盘/删除文档/会话态/`run_script`） | **不执行**，可操作错误回给模型 |
  *
- * 为什么不在 `run()` 里把变更也直接做掉：变更会改模型/结果，用户需要在**执行前**
- * 看到"构件 / 字段旧值→新值 / 影响"。把确认做成 `onEvent` 的同步回调没有用——
- * 界面还没有机会画卡片；所以这里把循环**暂停**，由调用方在用户点了"应用"之后
- * 调 `apply()` 继续同一个会话（`cancel()` 丢弃并告诉模型"用户取消了"）。
+ * 为什么不再提案：需求要求“用户消息发送后自动落地”。人工确认卡被拿掉之后，
+ * 安全性由三件事承担——策略层拒绝不可恢复操作、工具只能改文档层、每条写
+ * 都必须能在文档 store 里一步 undo（运行时在 `tool` 事件后对账 undo 深度）。
  *
  * ## 停止 / 中途补充 / 计划执行（ADR-0039）
  *
@@ -27,9 +27,9 @@
  *   `cancelled`；**已经执行的写操作不回滚**（`writesApplied` 交给界面说明）。
  * - `takeSteers`：每个 step 边界调用一次，返回用户中途补充的指令；它们作为
  *   user 消息（带"（用户中途补充）"标记）注入**下一次**模型调用。
- * - `autoApplyWrites`：计划被用户批准后执行写任务时使用。提案事件仍然发出
- *   （审计与界面都要看到），但不再暂停等第二次点击——计划批准就是那次确认；
- *   不可撤销操作仍逐条走 `onConfirm`。
+ * - `autoApplyWrites`：保留给计划执行器（计划批准后执行写任务）。P273 起
+ *   交互式对话本身也是自动应用，这个开关只剩事件语义（计划任务与对话写入
+ *   走同一条“自动执行 + 文档 store 一条 undo”的路径）。
  *
  * 其余三条刻意的决定（与旧版一致）：
  *
@@ -40,10 +40,32 @@
  *    把异常抛到界面上，等于把一次本来能自愈的调用变成一次失败。
  * 3. **有上限。** 每轮最多 `maxSteps` 次工具调用，到顶就停下并如实说明——
  *    没有上限的循环会烧掉额度，也会让"它到底在干什么"变得不可解释。
+ *
+ * ## 上下文预算（P273，对齐 DSH）
+ *
+ * 每次模型调用前都会：
+ *  - 重建 system 消息（动态上下文**每步刷新**，文档变化后下一步就能看到）；
+ *  - 按“轮”裁剪历史，超预算时丢最旧的整轮并在系统提示里留一句确定性摘要；
+ *  - 把工具结果按 DSH pruner 的预算（8192 / 头 4096 / 尾 1024）截断成
+ *    **仍合法的 JSON**，不把原始大 JSON 全塞进历史。
  */
 
 import { t } from './i18n.js'
-import { describeTarget, impactText } from './proposal.js'
+import {
+  HISTORY_BUDGET,
+  TOOL_RESULT_BUDGET,
+  boundedToolPayload,
+  historyNoteOf,
+  messagesChars,
+  modelHistoryOf,
+  trimHistory,
+} from './context-budget.js'
+import {
+  WRITE_CONFIRM_OPTION,
+  classifyToolAccess,
+  rejectionMessage,
+} from './document-policy.js'
+
 
 /**
  * 模型侧 function 名的合法形状。
@@ -63,12 +85,12 @@ export const DEFAULT_SYSTEM_PROMPT = [
   '你是 bio 的模型助手，通过工具操作用户**当前打开**的结构模型。',
   '',
   '工作规则：',
-  '1. 改模型前先查状态 / 当前选择（例如 struct_query_selection）；要定位构件就用只读工具拿 id。',
+  '1. 改模型前先查状态 / 当前选择（例如 struct_query_result、struct_query_selection）；要定位构件就用只读工具拿 id。',
   '2. **不要编造构件 id 或数值。** 工具报"构件不存在"时，用只读工具重新定位，不要把同一个 id 再试一遍。',
-  '3. 只读工具（影响面为 read，例如 struct_query_result、struct_run）会直接执行；变更类工具（reversible / irreversible）会先给用户看提案，用户点"应用"后才真正执行。',
-  '4. 在提案被应用之前，**不要**在回复里说"已经改好 / 已修改"——你还不知道用户会不会应用。',
-  '5. 不可恢复的操作（导出、删除文档）会返回 requiresConfirmation：把它转告用户并等确认，不要自己重试。',
-  '6. 做完用一两句中文说明改了什么、涉及几个构件；不要复述坐标，也不要贴工具返回的原始 JSON。',
+  '3. 写工具会**立即执行并落文档**（没有确认卡）：只允许修改文档层（CAD 几何文档 / 结构文档），且每一步都能用文档 undo 撤销；导出、导入、存盘、删除文档、run_script 等会被直接拒绝，不要反复尝试。',
+  '4. 写之前先确认参数与对象存在；写之后可以用只读工具读回验证，但**不要**在结果出来前宣称已经改好。',
+  '5. 每次调用都会回 { ok, result } 或 { ok: false, error }；被安全边界拒绝时如实转告用户原因与替代做法，不要换个名字绕开。',
+  '6. 做完用一两句中文说明改了什么；不要复述坐标，不要贴工具返回的原始 JSON，也不要逐条罗列工具调用过程。',
   t('ai.prompt.tool-names'),
 ].join('\n')
 
@@ -108,6 +130,10 @@ function describeArg(value) {
  */
 function checkArgumentValue(field, value, spec, issues) {
   if (!isRecord(spec)) return
+  // `acceptsId`：工具声明参数是数组（坐标），但 handler 同时接受已有点 id
+  // （`pt-1`）。ParamShape 没有 union，cad3d 用这个扩展字段表达；校验器要
+  // 与工具表同一口径，否则“模型传点 id”会在客户端被误判成坏类型。
+  if (spec.acceptsId === true && typeof value === 'string' && value.trim() !== '') return
   const type = spec.type
   if (type === 'number') {
     if (typeof value !== 'number' || !Number.isFinite(value)) {
@@ -450,11 +476,25 @@ function toModelPayload(outcome) {
   return {
     ok: false,
     error: outcome.error,
-    // 这两个标记必须带给模型：否则它既不知道"差一个确认"，也不知道"用户拒了"
+    // 这三个标记必须带给模型：参数问题、被安全边界拒绝、用户取消是三种
+    // 不同的“为什么没成功”，混成一句“工具失败”它就没法自我修正。
     ...(outcome.issues === undefined ? {} : { issues: outcome.issues }),
     ...(outcome.requiresConfirmation === true ? { requiresConfirmation: true } : {}),
     ...(outcome.cancelled === true ? { cancelled: true } : {}),
+    ...(outcome.rejected === true ? { rejected: true } : {}),
   }
+}
+
+/**
+ * 工具结果 → 上模型前先做预算。
+ *
+ * 这是 P273 对齐 DSH 的关键一条：**原始大 JSON 不进入历史**。超过
+ * `TOOL_RESULT_BUDGET` 的结果被换成一个仍然合法的 JSON（头/尾 + 裁剪说明），
+ * 模型能读到开头结尾，但历史不会被一次 `list_objects` 撑满。
+ */
+function boundedModelContent(outcome, budget) {
+  const payload = toModelPayload(outcome)
+  return boundedToolPayload(payload, budget)
 }
 
 /** 规范值 → 面板上那一行人话。 */
@@ -492,12 +532,12 @@ function parseArguments(call) {
   }
 }
 
-/** 一条工具消息（与 assistant 的 tool_calls 逐条配对）。 */
-function toolMessage(call, outcome) {
+/** 一条工具消息（与 assistant 的 tool_calls 逐条配对；内容已按预算截断）。 */
+function toolMessage(call, outcome, budget = TOOL_RESULT_BUDGET) {
   return {
     role: 'tool',
     tool_call_id: call?.id ?? '',
-    content: JSON.stringify(toModelPayload(outcome)),
+    content: boundedModelContent(outcome, budget),
   }
 }
 
@@ -511,9 +551,13 @@ function toolMessage(call, outcome) {
  *   可选 `list()`（带 `impact` 的声明）与 `preview(name, args)`（提案卡预览）。
  * @param options.tools 静态工具入口（测试/脚本用；给了 `getTools` 时以 `getTools` 为准）。
  * @param options.maxSteps 单轮最多几次工具调用，缺省 8。
- * @param options.systemPrompt 覆盖默认系统提示词。
- * @param options.onConfirm 不可撤销操作需要二次确认时调用：`(request) => Promise<boolean>`。
- *   不给的话，`requiresConfirmation` 会原样回给模型，由它转告用户。
+ * @param options.systemPrompt 覆盖默认系统提示词（静态字符串）。
+ * @param options.buildSystemPrompt 每步重建系统提示词：
+ *   `({step, droppedTurns, historyChars, summary}) => string`。给了它时优先于
+ *   `systemPrompt`——动态上下文（文档对象数、选择、锁、工具表）每步刷新，
+ *   用户改完文档后的下一步模型就能看到新状态。
+ * @param options.toolResultBudget 工具结果预算（默认与 DSH pruner 同口径）。
+ * @param options.historyBudget 历史预算（默认约 6k token、至少保留最近 2 轮）。
  */
 export function createAgent(options) {
   const { chat } = options ?? {}
@@ -523,12 +567,19 @@ export function createAgent(options) {
   const getTools =
     typeof options.getTools === 'function' ? options.getTools : () => options.tools ?? null
   const maxSteps = options.maxSteps ?? 8
-  const systemPrompt = options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT
-  const onConfirm = typeof options.onConfirm === 'function' ? options.onConfirm : undefined
+  const staticPrompt =
+    typeof options.systemPrompt === 'string' && options.systemPrompt !== ''
+      ? options.systemPrompt
+      : DEFAULT_SYSTEM_PROMPT
+  const buildSystemPrompt =
+    typeof options.buildSystemPrompt === 'function'
+      ? options.buildSystemPrompt
+      : () => staticPrompt
+  const toolBudget = options.toolResultBudget ?? TOOL_RESULT_BUDGET
+  const historyBudget = options.historyBudget ?? HISTORY_BUDGET
 
-  /** 当前会话；提案暂停时保留，`apply()` / `cancel()` 从同一处继续。 */
+  /** 当前 turn 的状态（停止检查、steer 注入、消息历史都在这里）。 */
   let session = null
-  let proposalSequence = 0
 
   /** 调一次工具；工具桥本身不抛错，这里兜的是它内部意外。 */
   const callTool = async (tools, name, args, callOptions) => {
@@ -539,8 +590,20 @@ export function createAgent(options) {
     }
   }
 
+  /** 统一发 `tool_started`：运行时用它记录写前 undo 深度，界面不再渲染它。 */
+  const emitToolStarted = (state, name, args, readOnly, impact) => {
+    state.onEvent({
+      type: 'tool_started',
+      name,
+      arguments: args,
+      readOnly,
+      impact,
+    })
+  }
+
   /** 执行一次只读调用，发 `tool` 事件并返回规范值。`name` 已经是真实名。 */
   const invokeRead = async (state, name, args, impact, signal) => {
+    emitToolStarted(state, name, args, true, impact)
     const outcome = await callTool(state.tools, name, args, undefined)
     // 停止后到达的只读结果**丢掉**：它不是用户要的答案，继续显示会让人
     // 误以为"停止前它算完了"。
@@ -570,64 +633,33 @@ export function createAgent(options) {
   }
 
   /**
-   * 执行一次变更调用。
+   * 执行一次文档写：**自动应用**，不等用户点确认。
    *
-   * 不可撤销的性质可能由工具层再次声明（`requiresConfirmation`）：应用之后
-   * 还要再问用户一次，这是"二次确认"的来源。确认是**调用方**的职责，
-   * 模型没有资格替用户点头。
+   * `confirmed:true` 由策略层显式带给工具（模型无法从 arguments 放行）。
+   * 写完计数给界面/运行时；运行时还会用文档快照对账“是否恰好一条 undo”。
+   * 如果工具仍然返回 `requiresConfirmation`，说明它不在可 undo 的文档层——
+   * 直接按拒绝处理，不弹确认、不执行第二次。
    */
-  const invokeChange = async (state, name, args, impact) => {
-    // `reversible` 的确认就是**提案卡被应用**：用户已经点过"应用"，这里直接带
-    // `confirmed:true`。服务端网关要求可逆操作带这个标志（它不从 arguments 读，
-    // 模型无法自己放行）。`irreversible` 仍先裸调：等工具层用
-    // `requiresConfirmation` 再问一次，避免用提案卡替代"不可恢复"的二次确认。
-    let outcome = await callTool(
-      state.tools,
-      name,
-      args,
-      impact === 'reversible' ? { confirmed: true } : undefined,
-    )
-
-    if (outcome.ok === false && outcome.requiresConfirmation === true) {
-      if (onConfirm === undefined) {
-        state.onEvent({
-          type: 'tool',
-          name,
-          ok: false,
-          message: `${toHumanText(outcome)}（需要用户确认）`,
-          arguments: args,
-          impact: isImpact(outcome.impact) ? outcome.impact : impact,
-          readOnly: false,
-        })
-        return outcome
-      }
-
+  const invokeWrite = async (state, name, args, impact) => {
+    emitToolStarted(state, name, args, false, impact)
+    const outcome = await callTool(state.tools, name, args, WRITE_CONFIRM_OPTION)
+    if (outcome?.ok === false && outcome.requiresConfirmation === true) {
       state.onEvent({
-        type: 'confirm',
+        type: 'tool',
         name,
-        message: outcome.error,
+        ok: false,
+        message: `已拒绝：${outcome.error ?? '该操作不可恢复'}`,
         arguments: args,
-        impact: isImpact(outcome.impact) ? outcome.impact : impact,
+        impact,
+        readOnly: false,
+        rejected: true,
       })
-      let allowed = false
-      try {
-        allowed = await onConfirm({
-          name,
-          arguments: args,
-          impact: isImpact(outcome.impact) ? outcome.impact : impact,
-          message: outcome.error,
-        })
-      } catch {
-        // 确认界面自己坏了：按"用户没有点头"处理，绝不默认执行不可撤销操作
-        allowed = false
-      }
-      if (allowed !== true) {
-        outcome = { ok: false, error: '用户取消了这次操作', cancelled: true }
-      } else {
-        outcome = await callTool(state.tools, name, args, { confirmed: true })
+      return {
+        ok: false,
+        error: `已拒绝：${outcome.error ?? '该操作不可恢复'}。模型只能执行可 undo 的文档层写。`,
+        rejected: true,
       }
     }
-
     if (outcome.ok === true) state.writesApplied += 1
     state.onEvent({
       type: 'tool',
@@ -642,143 +674,116 @@ export function createAgent(options) {
     return outcome
   }
 
-  /** 组一张提案卡要的数据；预览失败不影响提案本身（只是少几行）。`name` 是真实名。 */
-  const buildProposal = async (state, name, args, impact) => {
-    let preview
-    if (typeof state.tools.preview === 'function') {
-      try {
-        preview = await state.tools.preview(name, args)
-      } catch {
-        preview = undefined
-      }
-    }
-    const validPreview = preview !== null && typeof preview === 'object' ? preview : undefined
-    const rawChanges = Array.isArray(validPreview?.changes) ? validPreview.changes : []
-    const changes = rawChanges
-      .filter((change) => change !== null && typeof change === 'object')
-      .map((change) => ({
-        ...(typeof change.target === 'string' ? { target: change.target } : {}),
-        field: typeof change.field === 'string' && change.field !== '' ? change.field : '字段',
-        ...(change.from === undefined ? {} : { from: change.from }),
-        ...(change.to === undefined ? {} : { to: change.to }),
-      }))
-    const target =
-      typeof validPreview?.target === 'string' && validPreview.target !== ''
-        ? validPreview.target
-        : describeTarget(args)
-    return {
-      id: `proposal-${++proposalSequence}`,
-      name,
-      arguments: args,
-      impact,
-      irreversible: impact === 'irreversible',
-      ...(target === null ? {} : { target }),
-      changes,
-      impactText:
-        typeof validPreview?.impact === 'string' && validPreview.impact !== ''
-          ? validPreview.impact
-          : impactText(impact),
-      ...(typeof validPreview?.warning === 'string' && validPreview.warning !== ''
-        ? { warning: validPreview.warning }
-        : {}),
-      // "查看证据"要看到的就是模型当时发出的那次调用，不加工、不摘要
-      evidence: {
-        tool: name,
-        arguments: args,
-        ...(validPreview === undefined ? {} : { preview: validPreview }),
-      },
-    }
-  }
-
   /**
    * 依次处理一次 assistant 消息里的工具调用。
    *
-   * 只读工具直接执行；遇到第一个变更工具就**停下**，把剩下的调用存进
-   * `state.pending.rest`，等用户决定后再从那里继续。返回 `null` 表示都处理完了。
+   * 只读与文档写都**立即执行**；安全边界拒绝的调用不碰文档、可操作错误回给
+   * 模型。每个调用都必须回一条配对的 tool 消息（assistant 的 tool_calls 已经
+   * 写进历史，缺了它下一轮请求会被供应商判为非法）。
    */
-  const processCalls = async (state, calls, start) => {
-    for (let index = start; index < calls.length; index++) {
-      const call = calls[index]
+  const processCalls = async (state, calls) => {
+    for (const call of calls) {
       const modelName = call?.function?.name ?? ''
       const name = resolveModelToolName(modelName, state.toolNames)
 
-      // 名字解析不出来也要回一条配对的 tool 消息：assistant 的 tool_calls 已经
-      // 写进历史，缺了它下一轮请求会被供应商判为非法。错误要可读、可自我修正。
       if (name === null) {
         const message = unknownToolError(modelName, state.toolNames)
         state.onEvent({ type: 'tool', name: modelName, ok: false, message, readOnly: false })
-        state.messages.push(toolMessage(call, { ok: false, error: message }))
+        state.messages.push(toolMessage(call, { ok: false, error: message }, toolBudget))
         continue
       }
 
       const parsed = parseArguments(call)
-
       if (parsed.error !== undefined) {
         const outcome = { ok: false, error: parsed.error }
         state.onEvent({ type: 'tool', name, ok: false, message: parsed.error, readOnly: false })
-        state.messages.push(toolMessage(call, outcome))
+        state.messages.push(toolMessage(call, outcome, toolBudget))
         continue
       }
 
       const declarations = readDeclarations(state.tools)
       const { impact } = classifyImpact(name, declarations)
+      const access = classifyToolAccess(name, impact)
 
-      // 写工具先校验必填参数：空参 / 缺参 / 坏类型**不生成提案卡**（P7.5）。
-      // 直接把可操作错误回给模型（tool 消息）与用户（tool 事件），让它下一步
-      // 补参数；绝不把一次什么都没做的调用包装成"待确认变更"。
-      if (impact !== 'read') {
-        const validation = validateToolArguments(name, parsed.args, declarations)
-        if (!validation.ok) {
-          const outcome = { ok: false, error: validation.error, issues: validation.issues }
-          state.onEvent({
-            type: 'tool',
-            name,
-            ok: false,
-            message: validation.error,
-            arguments: parsed.args,
-            impact,
-            readOnly: false,
-            invalidArguments: true,
-          })
-          state.messages.push(toolMessage(call, outcome))
-          continue
-        }
+      // 安全边界：导出 / 导入 / 删除文档 / 会话态 / run_script 一律不执行。
+      // 把“为什么不行 + 可以改用什么”回给模型，由它向用户解释或换工具。
+      if (access.access === 'reject') {
+        const error = rejectionMessage(access.reason)
+        state.onEvent({
+          type: 'tool',
+          name,
+          ok: false,
+          message: error,
+          arguments: parsed.args,
+          impact,
+          readOnly: false,
+          rejected: true,
+        })
+        state.messages.push(toolMessage(call, { ok: false, error, rejected: true }, toolBudget))
+        continue
       }
 
-      if (impact === 'read') {
+      if (access.access === 'read') {
         const outcome = await invokeRead(state, name, parsed.args, impact, state.signal)
-        state.messages.push(toolMessage(call, outcome))
+        state.messages.push(toolMessage(call, outcome, toolBudget))
         if (state.signal?.aborted === true) return stoppedResult(state)
         continue
       }
 
-      // 变更类：先建提案（预览 / 影响面始终要给用户看）。
-      const proposal = await buildProposal(state, name, parsed.args, impact)
-
-      // 计划执行：用户已经批准了整份计划（含这条写任务的验收标准），
-      // 提案不再暂停——否则一条计划要点几十次"应用"。不可撤销操作仍由
-      // invokeChange 里的 onConfirm 逐条确认。
-      if (state.autoApplyWrites === true) {
-        state.onEvent({ type: 'proposal', proposal, autoApplied: true })
-        const outcome = await invokeChange(state, name, parsed.args, impact)
-        state.messages.push(toolMessage(call, outcome))
-        if (state.signal?.aborted === true) return stoppedResult(state)
+      // 文档写：先做必填参数校验（空参/缺参/坏类型不落文档，P7.5），
+      // 通过后自动应用——没有提案卡、没有确认弹层。
+      const validation = validateToolArguments(name, parsed.args, declarations)
+      if (!validation.ok) {
+        const outcome = { ok: false, error: validation.error, issues: validation.issues }
+        state.onEvent({
+          type: 'tool',
+          name,
+          ok: false,
+          message: validation.error,
+          arguments: parsed.args,
+          impact,
+          readOnly: false,
+          invalidArguments: true,
+        })
+        state.messages.push(toolMessage(call, outcome, toolBudget))
         continue
       }
 
-      // 交互式对话：先暂停。工具一次都不能调——这就是"提案"的含义。
-      state.pending = {
-        call,
-        name,
-        args: parsed.args,
-        impact,
-        rest: calls.slice(index + 1),
-        proposal,
-      }
-      state.onEvent({ type: 'proposal', proposal })
-      return { status: 'proposal', proposal, messages: state.messages }
+      const outcome = await invokeWrite(state, name, parsed.args, impact)
+      state.messages.push(toolMessage(call, outcome, toolBudget))
+      if (state.signal?.aborted === true) return stoppedResult(state)
     }
     return null
+  }
+
+  /**
+   * 每次模型调用前的上下文刷新：重建 system、按预算裁剪**请求副本**。
+   *
+   * 关键：`state.messages` 保留完整历史（含所有 assistant/tool 配对），
+   * 只把裁剪后的副本发给模型。这样运行时/turn 结束拿到的 `result.messages`
+   * 仍是完整历史，会话快照与下一轮上下文不会因为一次预算裁剪而丢轮次。
+   *
+   * 裁剪以“轮”为单位（见 `context-budget.js`），当前 turn 不会被拆开；
+   * 被省略的轮次把摘要回填到系统提示。
+   *
+   * @returns 本次请求的消息数组（system + 裁剪后的历史）
+   */
+  const refreshPrompt = (state) => {
+    const trimmed = trimHistory(state.messages.slice(1), historyBudget)
+    if (trimmed.summary !== '') state.historySummary = trimmed.summary
+    const historyChars = messagesChars(trimmed.messages)
+    const summary = historyNoteOf(state.historySummary)
+    state.droppedTurns = trimmed.droppedTurns
+    state.messages[0] = {
+      role: 'system',
+      content: buildSystemPrompt({
+        step: state.steps,
+        droppedTurns: trimmed.droppedTurns,
+        historyChars,
+        summary,
+      }),
+    }
+    return [state.messages[0], ...trimmed.messages]
   }
 
   /** 停止结果：保留消息与"已生效的写"计数，调用方据此向用户说明。 */
@@ -817,19 +822,22 @@ export function createAgent(options) {
     }
   }
 
-  /** 循环主体：对话 → 工具 → 再对话，直到结论、上限或提案暂停。 */
+  /** 循环主体：对话 → 工具 → 再对话，直到结论或上限。 */
   const continueLoop = async (state) => {
     while (state.steps < maxSteps) {
       if (state.signal?.aborted === true) return stoppedResult(state)
       injectSteers(state)
       state.steps += 1
       state.onEvent({ type: 'step', step: state.steps })
+      // 每步刷新 system（动态上下文）与历史预算：模型看到的“当前状态”必须
+      // 是这一步的状态，而不是 turn 开始时的那份快照。
+      const requestMessages = refreshPrompt(state)
 
       // 传副本：调用方（或测试）拿到的请求不应该被后续 push 追改，
       // 否则"当时发出去的是什么"会变成不可复现的问题。
       const reply = await chat(
         {
-          messages: [...state.messages],
+          messages: [...requestMessages],
           tools: state.schemas.length === 0 ? undefined : state.schemas,
           ...(state.role === undefined ? {} : { role: state.role }),
         },
@@ -864,50 +872,17 @@ export function createAgent(options) {
         const text = content ?? ''
         state.onEvent({ type: 'assistant', text })
         session = null
-        return { status: 'done', text, messages: state.messages }
+        return { status: 'done', text, messages: state.messages, writesApplied: state.writesApplied }
       }
 
-      const paused = await processCalls(state, calls, 0)
+      const paused = await processCalls(state, calls)
       if (paused !== null) return paused
     }
 
     const text = `已达到单轮 ${maxSteps} 次工具调用的上限，先停在这里。可以让我继续。`
     state.onEvent({ type: 'assistant', text })
     session = null
-    return { status: 'limit', text, messages: state.messages }
-  }
-
-  /** 用户做出决定后继续同一个会话：应用或取消当前提案，再处理排在后面的调用。 */
-  const decide = async (apply) => {
-    if (session === null || session.pending === null) {
-      throw new Error('没有待确认的提案：先 run() 一次，等 proposal 事件出现')
-    }
-    const state = session
-    const pending = state.pending
-    state.pending = null
-
-    let outcome
-    if (apply) {
-      outcome = await invokeChange(state, pending.name, pending.args, pending.impact)
-    } else {
-      outcome = { ok: false, error: '用户取消了这次变更（没有修改模型）', cancelled: true }
-      state.onEvent({
-        type: 'tool',
-        name: pending.name,
-        ok: false,
-        message: '已取消，没有修改模型',
-        arguments: pending.args,
-        impact: pending.impact,
-        readOnly: false,
-        cancelled: true,
-      })
-    }
-    state.messages.push(toolMessage(pending.call, outcome))
-    if (state.signal?.aborted === true) return stoppedResult(state)
-
-    const paused = await processCalls(state, pending.rest, 0)
-    if (paused !== null) return paused
-    return continueLoop(state)
+    return { status: 'limit', text, messages: state.messages, writesApplied: state.writesApplied }
   }
 
   return {
@@ -916,18 +891,19 @@ export function createAgent(options) {
      *
      * @param userText 用户这次说的话
      * @param runOptions.history 之前的对话（不含系统提示词）
-     * @param runOptions.onEvent 进度回调：`step` / `delta` / `steer` / `tool` /
-     *   `proposal` / `confirm` / `assistant` / `stopped` / `no-tools`
+     * @param runOptions.onEvent 进度回调：`step` / `delta` / `steer` /
+     *   `tool_started` / `tool` / `assistant` / `stopped` / `no-tools`
      * @param runOptions.signal 中止信号：停止后不再发起新 step
      * @param runOptions.takeSteers 每个 step 边界取用户中途补充的指令
-     * @param runOptions.autoApplyWrites 计划批准后自动应用写提案（不可逆仍二次确认）
+     * @param runOptions.autoApplyWrites 计划执行标记（P273 起交互对话也自动应用；
+     *   保留字段只为计划任务的事件语义，不再决定是否暂停）
      * @param runOptions.role 交给 chat 的角色（planner / modeler / reviewer）
-     * @returns `{ status, text?, proposal?, messages, writesApplied? }`；`status` 为
-     *   `done` / `limit` / `proposal` / `stopped` / `no-tools`
+     * @returns `{ status, text?, messages, writesApplied? }`；`status` 为
+     *   `done` / `limit` / `stopped` / `no-tools`
      */
     async run(userText, runOptions = {}) {
-      if (session !== null && session.pending !== null) {
-        throw new Error('还有一项待确认的变更：先应用或取消，再发下一条指令')
+      if (session !== null) {
+        throw new Error('上一轮还没有结束：先等它完成或停止')
       }
 
       const tools = (() => {
@@ -954,10 +930,13 @@ export function createAgent(options) {
       const toolNames = buildToolNameMap(functions.map((fn) => fn.name))
       logToolNameMapping(toolNames)
 
+      const history = Array.isArray(runOptions.history) ? runOptions.history : []
       session = {
         messages: [
-          { role: 'system', content: systemPrompt },
-          ...(Array.isArray(runOptions.history) ? runOptions.history : []),
+          // 占位；continueLoop 在每次模型调用前用 refreshPrompt 重建请求副本
+          // （动态上下文按步刷新，避免在这里多读一次宿主快照）。
+          { role: 'system', content: '' },
+          ...history,
           { role: 'user', content: userText },
         ],
         onEvent,
@@ -967,29 +946,16 @@ export function createAgent(options) {
         schemas: functions.map((fn) =>
           toToolSchema(fn, toolNames.modelNameByReal.get(fn.name) ?? fn.name),
         ),
-        pending: null,
         signal: runOptions.signal,
         takeSteers: runOptions.takeSteers,
         autoApplyWrites: runOptions.autoApplyWrites === true,
         role: runOptions.role,
         writesApplied: 0,
+        droppedTurns: 0,
+        historySummary:
+          typeof runOptions.historySummary === 'string' ? runOptions.historySummary : '',
       }
       return continueLoop(session)
-    },
-
-    /** 应用当前提案：这时才第一次调用变更工具。 */
-    async apply() {
-      return decide(true)
-    },
-
-    /** 取消当前提案：不调用工具，把 `cancelled` 回给模型。 */
-    async cancel() {
-      return decide(false)
-    },
-
-    /** 当前待确认的提案（没有时为 `null`）。 */
-    get pendingProposal() {
-      return session?.pending?.proposal ?? null
     },
   }
 }

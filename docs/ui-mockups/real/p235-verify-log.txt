@@ -1,5 +1,5 @@
-演示服务 PID=137101（端口 5463，数据 /tmp/p235-arch-data）
-SERVER bio 最小 UI 已启动: http://127.0.0.1:5463
+演示服务 PID=160803（端口 5291，数据 /tmp/p235-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5291
 PASS 演示服务就绪（arch-scheme）
 PASS bio-ui dist 含 P235 dock 模块
 PASS 底部只有两个共享标签：[">命令","✦AI"]
@@ -46,43 +46,18 @@ PASS 刷新后仍展开（收起状态已恢复为展开）
 PASS 刷新后恢复上次激活的 AI 标签
 PASS AI 标签与命令标签共用同一持久化高度：292 vs 292
 PASS AI 上下文栏宽度刷新后恢复：257 vs 257
-PASS AI 提案等待确认徽标
-PASS 状态栏显示「等待确认」：等待确认
-PASS 提案卡显示工具/参数摘要：待确认变更 1 项 point → [1,2,0] 影响 inputHash 变化 · 现有结果将标记过期 应用（Enter） 取消（Esc） 查看证据
+PASS AI 写操作自动落文档（无需点应用）
+PASS AI 标签没有提案卡/应用/取消按钮
+PASS AI 不渲染逐个工具卡
+PASS 轮末只显示按对象类型统计的数量：已创建：点 1；可用 undo 撤销。
 PASS AI 标签保留合规提示
-PASS 提案应用写入共享文档（1 个点）
-PASS AI 结果摘要写进命令历史：✦ AI 已完成 1 项修改；可用 undo 撤销。
+PASS AI 结果摘要写进命令历史：✦ AI 已完成：已创建：点 1；可用 undo 撤销。
 PASS AI 摘要提示可撤销
-PASS 命令运行中显示冲突提示
-PASS 冲突提示说明命令运行中
-PASS 命令运行中应用按钮禁用
-PASS 状态栏同时显示命令运行中 + 等待确认：命令运行中 · 等待确认
-PASS 命令结束后冲突提示消失
-PASS 命令结束后应用按钮恢复可点
-PASS 冲突解除后提案可应用
-PASS 第三个提案等待确认
-PASS 命令改文档后应用前拒绝旧提案：个点。
-cad.create_point
-→ 已完成
-ok
-✦
-好的。
-我
-再创建一个点
-✦
-我创建一个点。
-cad.create_point
-→ 已取消，没有修改模型
-已取消
-✦
-好的。
-✦
-文档已被命令修改，提案已失效；请重新生成提案。
-PASS 失效提示要求重新生成提案
-PASS 失效提案已被清掉
-PASS 失效提案没有写入文档
-PASS AI 标签 Esc 关闭提案
-PASS Esc 取消提案没有写入文档
+PASS AI 写恰好产生一条 undo（写入前后深度 +1）
+PASS 第二轮摘要数量正确
+PASS 命令 undo 与 AI 写共用同一条文档 store 历史
+PASS 命令 undo 后 AI 再次写不串状态
+PASS 每次写轮都留下一条摘要（不贴工具流水）
 PASS 切走再回来 AI 输入内容不丢失
 PASS AI 回复中有运行中徽标
 PASS 切走后 AI 结果标记未读：未读
@@ -98,7 +73,7 @@ PASS AI 输入框收到普通字符
 截图 /tmp/p235-01-dock-command.png
 截图 /tmp/p235-02-command-history.png
 截图 /tmp/p235-03-ai-tab.png
-截图 /tmp/p235-04-ai-proposal.png
+截图 /tmp/p235-04-ai-summary.png
 截图 /tmp/p235-05-history-collapsed.png
 截图 /tmp/p235-06-dock-collapsed.png
 截图 /tmp/p235-07-dock-expanded.png
@@ -107,9 +82,9 @@ PASS 0 pageerror
 PASS 0 非预期 console error
 PASS 0 原生 dialog
 
-断言：82/82 通过
+断言：73/73 通过
 
 # P235 验收日志（底部双标签 dock：命令 / AI）
-- 时间：2026-11-30T06:22:38.294Z
-- 端口：5463（BIO_PROFILE=arch-scheme，假模型）
-- 结论：PASS（82/82，失败 0）
+- 时间：2026-11-30T07:05:12.069Z
+- 端口：5291（BIO_PROFILE=arch-scheme，假模型）
+- 结论：PASS（73/73，失败 0）

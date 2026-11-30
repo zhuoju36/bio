@@ -9,8 +9,22 @@
  * 恢复失败（断网）则保持本地会话、不覆盖已有 id。
  */
 
-/** localStorage 键。 */
-export const SESSION_STORAGE_KEY = 'bio-ai.session-id.v1'
+/**
+ * localStorage 键前缀：**每个 profile 一份**（P273）。
+ *
+ * `bio.ai.session.<profileId>`——专业切换时旧会话 id 不会被新专业读到；
+ * 没有 profile（旧宿主 / 单测）时用 `bio.ai.session.default`。
+ */
+export const SESSION_STORAGE_KEY_PREFIX = 'bio.ai.session'
+/** 没有 profile 时的键（向后兼容旧宿主与单测）。 */
+export const SESSION_STORAGE_KEY = `${SESSION_STORAGE_KEY_PREFIX}.default`
+
+/** profile id → 归一化键片段（空/非法字符兜底 default）。 */
+export function sessionStorageKey(profileId) {
+  const text = typeof profileId === 'string' ? profileId.trim() : ''
+  if (text === '' || !/^[A-Za-z0-9_-]{1,64}$/.test(text)) return SESSION_STORAGE_KEY
+  return `${SESSION_STORAGE_KEY_PREFIX}.${text}`
+}
 
 /** 默认 storage：localStorage 不可用时返回 null（调用方用内存）。 */
 function defaultStorage() {
@@ -50,6 +64,8 @@ function messageOf(error) {
  * @param options.fetch fetch 实现（默认全局 fetch）
  * @param options.storage localStorage 形状（默认全局）
  * @param options.sessionId 显式指定会话（测试 / 恢复）
+ * @param options.profileId 当前专业 id（P273）：localStorage 键与会话创建都带它，
+ *   保证不同 profile 的会话 id 不互相复用
  * @param options.onError `(message) => void`，网络/协议错误
  * @param options.now 时钟（不用，但保留注入点给未来超时）
  */
@@ -64,13 +80,18 @@ export function createSessionClient(options = {}) {
           : null
   const storage = options.storage ?? defaultStorage()
   const onError = typeof options.onError === 'function' ? options.onError : () => {}
+  const profileId =
+    typeof options.profileId === 'string' && options.profileId.trim() !== ''
+      ? options.profileId.trim()
+      : null
+  const storageKey = sessionStorageKey(profileId)
   let currentId = typeof options.sessionId === 'string' ? options.sessionId : null
   /** 当前快照（最近一次成功读到/写到的服务端状态）。 */
   let snapshot = null
 
   if (currentId === null && storage !== null) {
     try {
-      const saved = storage.getItem(SESSION_STORAGE_KEY)
+      const saved = storage.getItem(storageKey)
       if (typeof saved === 'string' && saved !== '') currentId = saved
     } catch {
       // 读不到就当成没有
@@ -82,7 +103,7 @@ export function createSessionClient(options = {}) {
     snapshot = null
     if (storage === null) return
     try {
-      storage.setItem(SESSION_STORAGE_KEY, id)
+      storage.setItem(storageKey, id)
     } catch {
       // 配额满 / 不可写：会话仍在服务端，只是刷新后不能自动恢复
     }
@@ -93,20 +114,27 @@ export function createSessionClient(options = {}) {
     snapshot = null
     if (storage === null) return
     try {
-      storage.removeItem(SESSION_STORAGE_KEY)
+      storage.removeItem(storageKey)
     } catch {
       // 同上
     }
   }
 
   /** 一次 JSON 请求；网络错误返回 `{ok:false, network:true, error}`。 */
+  /** 给每个会话请求带上当前 profile：服务端据此拒绝跨专业的 id。 */
+  const withProfile = (path) => {
+    if (profileId === null) return path
+    const separator = path.includes('?') ? '&' : '?'
+    return `${path}${separator}profileId=${encodeURIComponent(profileId)}`
+  }
+
   const request = async (path, init = {}) => {
     if (fetchImpl === null) {
       return { ok: false, status: 0, network: true, error: '当前环境没有 fetch' }
     }
     const { body, method = 'GET', signal } = init
     try {
-      const response = await fetchImpl(path, {
+      const response = await fetchImpl(withProfile(path), {
         method,
         headers: { 'content-type': 'application/json', accept: 'application/json' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -143,6 +171,16 @@ export function createSessionClient(options = {}) {
       return snapshot
     },
 
+    /** 当前会话绑定的 profile（P273；旧宿主为 null）。 */
+    get profileId() {
+      return profileId
+    },
+
+    /** 当前 profile 的 localStorage 键（验收/排障用）。 */
+    get storageKey() {
+      return storageKey
+    },
+
     /** 读取当前快照（不发请求）。 */
     current() {
       return snapshot
@@ -150,7 +188,11 @@ export function createSessionClient(options = {}) {
 
     /** 创建新会话（POST /api/ai/session）。 */
     async create(signal) {
-      const result = await request('/api/ai/session', { method: 'POST', body: {}, signal })
+      const result = await request('/api/ai/session', {
+        method: 'POST',
+        body: profileId === null ? {} : { profileId },
+        signal,
+      })
       if (!result.ok) {
         onError(result.error)
         return null
