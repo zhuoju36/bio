@@ -11,7 +11,8 @@
  *   ```
  *
  * 钉住的是 HTTP 服务的真实数字：2×2 双线性面 = 8 m² / 2 三角形、改极点后重建、
- * 面积变化、`close` 释放 session/进程。
+ * 面积变化、`close` 释放 session/进程；P262 追加 MeshToNURBS：12 三角立方体
+ * → 6 面 / 12 边 / 8 顶点实体，面积 6 / 体积 1，BRep 字节是 CASCADE 文本。
  */
 
 import assert from 'node:assert/strict'
@@ -124,6 +125,88 @@ describe('原生控制网 HTTP 服务（真机 sidecar）', () => {
       // 关闭后 read 会重新打开内核（懒创建），旧 surfaceId 已随 session 消失。
       const reopened = await service.read({ surfaceId: 'surface-1' })
       assert.equal(reopened.status, 404, JSON.stringify(reopened.body))
+    } finally {
+      await service.close()
+    }
+  })
+})
+
+
+describe('原生 MeshToNURBS HTTP 服务（真机 sidecar，P262）', () => {
+  const CUBE = {
+    positions: [
+      0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0,
+      0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1,
+    ],
+    indices: [
+      0, 1, 2, 0, 2, 3,
+      4, 6, 5, 4, 7, 6,
+      0, 4, 5, 0, 5, 1,
+      1, 5, 6, 1, 6, 2,
+      2, 6, 7, 2, 7, 3,
+      3, 7, 4, 3, 4, 0,
+    ],
+  }
+
+  test('立方体 → 6 面实体；BRep base64 是 OCCT 文本', { skip: hasBinary ? false : SKIP_REASON }, async () => {
+    const service = makeService()
+    try {
+      const response = await service.meshToBrep(CUBE)
+      assert.equal(response.status, 200, JSON.stringify(response.body))
+      const body = response.body as {
+        meshToBrep: {
+          brepBase64: string
+          byteLength: number
+          faceCount: number
+          edgeCount: number
+          vertexCount: number
+          solid: boolean
+          closed: boolean
+          valid: boolean
+          area: number
+          volume?: number
+          inputTriangleCount: number
+          topology: { faceAreas: number[]; edges: { faceIndices: number[] }[] }
+        }
+      }
+      const result = body.meshToBrep
+      assert.equal(result.faceCount, 6)
+      assert.equal(result.edgeCount, 12)
+      assert.equal(result.vertexCount, 8)
+      assert.equal(result.solid, true)
+      assert.equal(result.closed, true)
+      assert.equal(result.valid, true)
+      assert.equal(result.inputTriangleCount, 12)
+      assert.ok(Math.abs(result.area - 6) < 1e-9, String(result.area))
+      assert.ok(Math.abs((result.volume ?? 0) - 1) < 1e-9)
+      assert.equal(result.topology.faceAreas.length, 6)
+      assert.ok(result.topology.edges.every((edge) => edge.faceIndices.length === 2))
+      const text = Buffer.from(result.brepBase64, 'base64')
+      assert.match(text.toString('utf8'), /CASCADE Topology/)
+      assert.equal(text.length, result.byteLength)
+    } finally {
+      await service.close()
+    }
+  })
+
+  test('未合并共面：12 面；非法网格 400；无内核时不影响已打开会话', { skip: hasBinary ? false : SKIP_REASON }, async () => {
+    const service = makeService()
+    try {
+      const split = await service.meshToBrep({ ...CUBE, mergeCoplanar: false })
+      assert.equal(split.status, 200)
+      const body = split.body as { meshToBrep: { faceCount: number; solid: boolean } }
+      assert.equal(body.meshToBrep.faceCount, 12)
+      assert.equal(body.meshToBrep.solid, true)
+
+      const bad = await service.meshToBrep({ positions: CUBE.positions, indices: [0, 1, 99] })
+      assert.equal(bad.status, 400)
+      const error = bad.body['error'] as { code: string; field?: string }
+      assert.equal(error.code, 'native-surface-invalid')
+      assert.equal(error.field, 'indices[2]')
+
+      // 坏请求不销毁内核：紧接着的合法请求仍可用。
+      const again = await service.meshToBrep(CUBE)
+      assert.equal(again.status, 200)
     } finally {
       await service.close()
     }
