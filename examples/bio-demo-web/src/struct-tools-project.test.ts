@@ -17,6 +17,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -101,6 +102,7 @@ function createHarness(analysis: StructAnalysisService): Harness {
     analysis: () => analysis,
     session: () => session,
     projects: () => projects,
+    roots: () => registry,
   })
   const addProject = (name: string, document: ProjectDocument): string => {
     const dir = join(root, name)
@@ -155,7 +157,7 @@ function readJson(path: string): unknown {
 
 /* ────────────────────────────── 契约 ────────────────────────────── */
 
-test('契约：四个项目级工具都是 irreversible，参数/输出 schema 完整', () => {
+test('契约：五个项目级工具都是 irreversible，参数/输出 schema 完整', () => {
   const harness = createHarness(STRUCT_ANALYSIS())
   try {
     assert.deepEqual(
@@ -169,6 +171,12 @@ test('契约：四个项目级工具都是 irreversible，参数/输出 schema �
     const open = toolNamed(harness, 'struct.open')
     assert.deepEqual(Object.keys(open.parameters), ['workspace', 'discard'])
     assert.equal(open.parameters.workspace?.required, true)
+
+    const create = toolNamed(harness, 'struct.create_workspace')
+    assert.deepEqual(Object.keys(create.parameters), ['name', 'parent', 'root'])
+    assert.equal(create.parameters.name?.required, true, '项目名必填')
+    assert.equal(create.parameters.parent?.required, undefined, '父路径可省略（根目录）')
+    assert.equal(create.parameters.root?.required, undefined, '根可省略（default）')
 
     const exportResults = toolNamed(harness, 'struct.export_results')
     assert.deepEqual(Object.keys(exportResults.parameters), ['path', 'case'])
@@ -403,6 +411,137 @@ test('打开：求解进行中拒绝', async () => {
   } finally {
     harness.cleanup()
   }
+})
+
+/* ────────────────────────────── struct.create_workspace ────────────────────────────── */
+
+test('新建工作区：在根目录下建目录 + 空白 project.json，返回可直接交给 struct.open 的 id', async () => {
+  const harness = createHarness(STRUCT_ANALYSIS())
+  try {
+    const outcome = await call(harness, 'struct.create_workspace', { name: '新项目' })
+    assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
+    if (!outcome.ok) return
+    const value = outcome.value
+    assert.equal(value['workspace'], 'default:新项目')
+    assert.equal(value['name'], '新项目')
+    assert.equal(value['path'], '新项目')
+    assert.equal(value['rootId'], DEFAULT_ROOT_ID)
+    assert.equal(value['projectFile'], '新项目/project.json')
+    assert.equal(value['members'], 0, '新项目是空文档，不是某个模板')
+    assert.match(String(value['note']), /struct\.open/)
+
+    // 磁盘上真的有一个可被工作区解析器读到的项目。
+    assert.equal(existsSync(join(harness.root, '新项目', PROJECT_FILE_NAME)), true)
+    const onDisk = readJson(join(harness.root, '新项目', PROJECT_FILE_NAME)) as {
+      name?: unknown
+      units?: unknown
+      members?: unknown
+    }
+    assert.equal(onDisk.name, '新项目')
+    assert.equal(onDisk.units, 'SI', '文档层固定 SI（ADR-0017 §一）')
+    assert.deepEqual(onDisk.members, [])
+    const listed = harness.projects.read('default:新项目')
+    assert.equal(listed.info.name, '新项目', '工作区解析器按新 id 能读到它')
+
+    // 只建、不自动打开：当前文档归属没有被悄悄换掉。
+    assert.equal(harness.session.active, undefined, '创建不等于打开')
+  } finally {
+    harness.cleanup()
+  }
+})
+
+test('新建工作区：parent 指向已存在的子目录（只建一层），路径与 id 都带父路径', async () => {
+  const harness = createHarness(STRUCT_ANALYSIS())
+  try {
+    mkdirSync(join(harness.root, 'A组'))
+    const outcome = await call(harness, 'struct.create_workspace', {
+      parent: 'A组',
+      name: '子项目',
+    })
+    assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
+    if (!outcome.ok) return
+    assert.equal(outcome.value['path'], 'A组/子项目')
+    assert.equal(outcome.value['workspace'], 'default:A组/子项目')
+    assert.equal(outcome.value['projectFile'], 'A组/子项目/project.json')
+    assert.equal(existsSync(join(harness.root, 'A组', '子项目', PROJECT_FILE_NAME)), true)
+  } finally {
+    harness.cleanup()
+  }
+})
+
+test('新建工作区：确认闸门 / 同名 / 非法名 / 父目录缺失都不写盘', async () => {
+  const harness = createHarness(STRUCT_ANALYSIS())
+  try {
+    // 1) 没有 confirmed：irreversible 工具一次都不执行。
+    const unconfirmed = await call(harness, 'struct.create_workspace', { name: '未确认' }, false)
+    assert.equal(unconfirmed.ok, false)
+    if (!unconfirmed.ok) assert.match(unconfirmed.error, /不可恢复|需要用户确认/u)
+    assert.deepEqual(readdirSync(harness.root), [], '未确认时不能留下目录')
+
+    // 2) 非法名字：校验发生在 mkdir 之前。
+    const invalid = await call(harness, 'struct.create_workspace', { name: 'bad/name' })
+    assert.equal(invalid.ok, false)
+    if (!invalid.ok) assert.match(invalid.error, /workspace-project-invalid/u)
+    assert.deepEqual(readdirSync(harness.root), [])
+
+    // 3) 父目录不存在：不递归创建。
+    const missingParent = await call(harness, 'struct.create_workspace', {
+      parent: '不存在的父目录',
+      name: '子项目',
+    })
+    assert.equal(missingParent.ok, false)
+    if (!missingParent.ok) assert.match(missingParent.error, /父目录不存在/u)
+    assert.deepEqual(readdirSync(harness.root), [])
+
+    // 4) 同名目录：拒绝且不覆盖已有 project.json。
+    const created = await call(harness, 'struct.create_workspace', { name: '已存在' })
+    assert.equal(created.ok, true)
+    const before = readFileSync(join(harness.root, '已存在', PROJECT_FILE_NAME), 'utf8')
+    const duplicate = await call(harness, 'struct.create_workspace', { name: '已存在' })
+    assert.equal(duplicate.ok, false)
+    if (!duplicate.ok) assert.match(duplicate.error, /目录已存在/u)
+    assert.equal(
+      readFileSync(join(harness.root, '已存在', PROJECT_FILE_NAME), 'utf8'),
+      before,
+      '同名时不能覆盖已存在的项目文件',
+    )
+  } finally {
+    harness.cleanup()
+  }
+})
+
+test('新建工作区：未知根 / 未配置根都给出可操作错误且不建目录', async () => {
+  const harness = createHarness(STRUCT_ANALYSIS())
+  try {
+    const unknownRoot = await call(harness, 'struct.create_workspace', {
+      root: '不存在的根',
+      name: '项目',
+    })
+    assert.equal(unknownRoot.ok, false)
+    if (!unknownRoot.ok) {
+      assert.match(unknownRoot.error, /未知的工作区根目录/u)
+      assert.match(unknownRoot.error, /default/u)
+    }
+    assert.deepEqual(readdirSync(harness.root), [])
+  } finally {
+    harness.cleanup()
+  }
+
+  // 宿主没有工作区根（未配置）时也必须显式失败，而不是猜一个目录。
+  const analysis = STRUCT_ANALYSIS()
+  const tools = structProjectTools({
+    analysis: () => analysis,
+    session: () => new DocumentSession(),
+    projects: () => undefined,
+    roots: () => undefined,
+  })
+  const outcome = await runTool(
+    tools.find((tool) => tool.name === 'struct.create_workspace')!,
+    { name: '项目' },
+    { callId: 'create-no-roots', caller: 'agent', confirmed: true },
+  )
+  assert.equal(outcome.ok, false)
+  if (!outcome.ok) assert.match(outcome.error, /没有配置工作区根目录/u)
 })
 
 /* ────────────────────────────── 导出结果 ────────────────────────────── */

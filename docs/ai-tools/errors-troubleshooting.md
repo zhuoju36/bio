@@ -29,8 +29,9 @@
 
 - 锁定态：几何移动 → 422 `model-locked`（groups / dxf-apply 同约定）；构件 create/update/remove → 409 `model-locked`；只读与求解不受影响。
 - 求解进行中：写操作被拒（`solve-in-progress`）；等求解结束或停止求解，不要反复重试。
-- AI 没有解锁工具；告诉用户在工作台解锁或调用 `POST /api/struct/lock`，然后继续。
-- “先解锁再重试”不是万能：锁定期间用户可能正在看结果，确认后再写。
+- 锁只有两个 AI 入口：`struct.set_model_lock`（锁定）与 `struct.unlock_model`（解锁）。两者都是 `irreversible`（不在 `struct.undo` 里），需要用户确认，AI 面板不会自动应用；**不要**为了继续写而擅自解锁。
+- 解锁会先删除**可用**求解结果（`POST /api/struct/results/clear` 同源）再解锁；结果删除不可撤销。没有可用结果（含 stale）时直接解锁、不删东西。求解进行中解锁会被拒绝（不清结果、不动锁）。
+- “先解锁再重试”不是万能：锁定期间用户可能正在看结果，确认后再写；解锁后要数值必须重新 `struct.run`。
 
 ## 5. 没有文档 / 文档打不开
 
@@ -38,6 +39,7 @@
 - 文档不可自洽会被拒绝打开并列出 error（如 `temperature-alpha-missing`）：改材料 α 或荷载 α 后再开。
 - `analysisBlocked=true`：文档有 error，禁止求解/验算；修好后需重新打开文档才恢复。
 - 只读打开坏文档用于查看问题，不等于可以求解。
+- 不确定"现在还有没有 error"时调 `struct.validate`（只读、现算）：它返回全量计数与最多 200 条 issues（`truncated` 注明截断），`subject` 里的 `#id` 可直接用于 `struct.get_member`。
 
 ## 6. 悬空引用类
 
@@ -74,4 +76,4 @@
 
 ## 相关工具（真实名）
 
-`struct.query_result`、`struct.get_document`、`struct.list_joints`、`struct.get_member`、`struct.run`、`struct.check`、`struct.undo`、`struct.save`、`struct.export_results`、`struct.export_model`、`help.list`、`help.get`
+`struct.query_result`、`struct.get_document`、`struct.validate`、`struct.list_joints`、`struct.get_member`、`struct.run`、`struct.check`、`struct.undo`、`struct.save`、`struct.export_results`、`struct.export_model`、`struct.set_model_lock`、`struct.unlock_model`、`help.list`、`help.get`

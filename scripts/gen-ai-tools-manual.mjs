@@ -85,6 +85,7 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
       import('../examples/bio-demo-web/src/struct-tools-definitions.ts'),
       import('../examples/bio-demo-web/src/struct-tools-groups.ts'),
       import('../examples/bio-demo-web/src/struct-tools-project.ts'),
+      import('../examples/bio-demo-web/src/struct-tools-session.ts'),
       import('../examples/bio-demo-web/src/struct-tools-help.ts'),
     ])
   } catch (error) {
@@ -94,7 +95,15 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
         '构建缺失不是手册漂移。',
     )
   }
-  const [structToolsModule, editModule, definitionsModule, groupsModule, projectModule, helpModule] = modules
+  const [
+    structToolsModule,
+    editModule,
+    definitionsModule,
+    groupsModule,
+    projectModule,
+    sessionModule,
+    helpModule,
+  ] = modules
   const noAnalysis = () => undefined
   const noSession = () => ({})
   const tools = [
@@ -106,6 +115,14 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
       analysis: noAnalysis,
       session: noSession,
       projects: () => ({}),
+      roots: () => undefined,
+    }),
+    ...sessionModule.structSessionTools({
+      analysis: noAnalysis,
+      session: noSession,
+      setLock: () => false,
+      clearResults: async () => ({ ok: true, cleared: 0 }),
+      isSolving: () => false,
     }),
     ...helpModule.helpTools({ docsDir }),
   ].map((tool) => ({

@@ -1,12 +1,13 @@
 /**
- * **项目级 AI 工具**（保存 / 打开 / 导出结果 / 导出模型）——服务端执行。
+ * **项目级 AI 工具**（保存 / 打开 / 新建工作区 / 导出结果 / 导出模型）——服务端执行。
  *
  * ## 为什么这组工具住在宿主而不是结构工具表插件
  *
- * 保存要写"当前项目"的磁盘路径，打开要换掉工作台里的文档并清历史/结果，导出要
- * 把 CSV 写进当前项目目录——三件事都依赖宿主独有的状态：`DocumentSession`
- * （当前文档属于哪个磁盘项目、撤销历史）与工作区根解析器（`WorkspaceProjectResolver`）。
- * 结构工具表插件只拿到编排服务面（`ctx.structAnalysis`），刻意不持有这些宿主状态。
+ * 保存要写"当前项目"的磁盘路径，打开要换掉工作台里的文档并清历史/结果，新建要
+ * 在工作区根下建目录，导出要把 CSV 写进当前项目目录——四件事都依赖宿主独有的状态：
+ * `DocumentSession`（当前文档属于哪个磁盘项目、撤销历史）与工作区根
+ * （`WorkspaceProjectResolver` / `WorkspaceRootsRegistry`）。结构工具表插件只拿到
+ * 编排服务面（`ctx.structAnalysis`），刻意不持有这些宿主状态。
  *
  * ## 不复用 HTTP 是**故意**的
  *
@@ -18,6 +19,7 @@
  * |---|---|---|
  * | 保存 | {@link saveWorkspaceDocument} | `POST /api/workspace/save` |
  * | 打开 | {@link resolveCurrentDocument} + {@link openRequest} + `session.recordOpen` | `GET /api/state` + `POST /api/struct/open` |
+ * | 新建 | {@link resolveRequestedRoot} + {@link createProjectWorkspace} | `POST /api/workspace/create` |
  * | 导出 | {@link buildStructSnapshot} / {@link modelCsv} / {@link resultsCsv} | `GET /api/struct/export/{results,model}.csv` |
  *
  * 序列化、版本门、派生、CSV 格式化都只有一份实现：工具不另写"AI 专用"的
@@ -25,11 +27,12 @@
  *
  * ## 影响面与确认（ADR-0016 §二）
  *
- * 四个工具都是 `impact: 'irreversible'`：写盘 / 覆盖文件，用户拿不回旧内容。
+ * 五个工具都是 `impact: 'irreversible'`：写盘 / 覆盖文件 / 建目录，用户拿不回旧内容。
  * 网关要求请求体顶层 `confirmed: true`（提案卡被用户应用），工具本身**不信任**
  * 任何来自 `arguments` 的确认标志。`struct.open` 在"当前有未保存修改"时还要求
  * `arguments.discard === true`——这是第二道**服务端**闸门，不能只靠客户端弹窗：
  * 打开会清空历史与结果，静默丢弃未保存修改是不可接受的默认行为。
+ * `struct.create_workspace` 只建目录 + 空白 `project.json`，**不自动打开**新项目。
  *
  * ## 磁盘安全边界（导出）
  *
@@ -81,10 +84,15 @@ import { saveWorkspaceDocument } from './workspace-save.ts'
 import {
   PROJECT_FILE_NAME,
   WorkspaceProjectError,
+  createProjectWorkspace,
   normalizeProjectRelativePath,
 } from './workspace-projects.ts'
-import { WorkspaceRootError } from './workspace-roots.ts'
-import type { WorkspaceProjectResolver } from './workspace-roots.ts'
+import {
+  WorkspaceRootError,
+  resolveRequestedRoot,
+  workspaceProjectIdOf,
+} from './workspace-roots.ts'
+import type { WorkspaceProjectResolver, WorkspaceRootsRegistry } from './workspace-roots.ts'
 
 /* ────────────────────────────── 依赖 ────────────────────────────── */
 
@@ -101,6 +109,13 @@ export interface StructProjectToolDeps {
   readonly session: () => DocumentSession
   /** 工作区根解析器（磁盘项目 id → 根 + 相对路径）。 */
   readonly projects: () => WorkspaceProjectResolver | undefined
+  /**
+   * 工作区**根注册表**（新建项目要按根 id 解析出真实目录）。
+   *
+   * 与 {@link projects} 分开：解析器只做"已有项目 id → 路径"，不包含"根列表 /
+   * 默认根"；新建项目必须知道根在哪，而这只属于宿主设置。
+   */
+  readonly roots: () => WorkspaceRootsRegistry | undefined
 }
 
 /* ────────────────────────────── 小工具 ────────────────────────────── */
@@ -891,18 +906,162 @@ function exportModelTool(deps: StructProjectToolDeps): ToolDescriptor {
   })
 }
 
+/* ────────────────────────────── struct.create_workspace ────────────────────────────── */
+
+/**
+ * 新建磁盘项目（工作区）：**与界面「文件 → 新建项目」同一条实现**。
+ *
+ * ## 为什么是 `irreversible` 且不自动应用
+ *
+ * 它会在磁盘上创建目录与 `project.json`——没有 `struct.undo` 能撤销文件系统写入，
+ * 删除也要用户自己确认（AI 工具面刻意没有"删除项目"）。因此与 `struct.save` /
+ * `struct.open` 同一语义：`impact: 'irreversible'`，网关要求 `confirmed:true`；
+ * P273 的 AI 客户端策略层会拒绝这类调用（"模型只能改可 undo 的文档层"），
+ * 不会替用户在磁盘上建目录——由人通过界面/脚本显式执行。
+ *
+ * ## 为什么只建、不自动打开
+ *
+ * 创建与打开是两件事：打开会替换当前文档、清空历史与结果（`struct.open` 的
+ * 副作用与确认语义），把两者塞进一个工具会让"创建成功、打开失败"留下一个
+ * 语义不完整的工具（项目已落盘但当前文档没换）。工具只做一件事并返回
+ * `workspace` id；下一步由调用方显式 `struct.open`。
+ *
+ * ## 失败零副作用
+ *
+ * 校验（项目名 / 父目录 / 越界 / 同名）全部发生在 `mkdir` 之前；文件写入失败时
+ * {@link createProjectWorkspace} 会删除自己刚建的目录与半份 `project.json`
+ * （只删这一层，不递归），并在清理失败时明确报告"目录可能残留"。
+ */
+function createWorkspaceTool(deps: StructProjectToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.create_workspace',
+    impact: 'irreversible',
+    description:
+      '在**工作区根目录**下新建一个磁盘项目：创建一个子目录并写入空白 project.json' +
+      '（与界面「文件 → 新建项目」同一实现）。不可撤销：会创建磁盘目录，需要用户确认；' +
+      'AI 面板不会自动应用不可恢复操作。创建后**不会自动打开**——用返回的 workspace id 调 ' +
+      'struct.open 再开始建模。' +
+      '参数：name 项目目录名（不超过 80 个字符，不许 / \\ : * ? " < > | 与控制字符）；' +
+      'parent 相对根目录的父路径（缺省 = 根目录本身，父目录必须已存在，不会递归创建）；' +
+      'root 工作区根 id（缺省 = default 根）。同名目录、隐藏目录或父目录越界都会被拒绝，' +
+      '失败不留下半成品目录。',
+    parameters: {
+      name: {
+        type: 'string',
+        required: true,
+        description:
+          '项目目录名（也是工作区显示名）：≤80 个字符；不能含 / \\ : * ? " < > |、' +
+          '控制字符或空字节；不能是 . / .. 或隐藏名。',
+      },
+      parent: {
+        type: 'string',
+        description:
+          '相对工作区根目录的父路径（POSIX，如 设计/2026）；缺省 / 空字符串 = 根目录。' +
+          '父目录必须已经存在（本工具只创建一层），不允许绝对路径、`..`、反斜杠或隐藏目录。',
+      },
+      root: {
+        type: 'string',
+        description:
+          '工作区根 id（见 /api/workspace/roots 或设置页）；缺省 = default 根。' +
+          '根不存在会报可操作错误并列出可用根。',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          workspace: {
+            type: 'string',
+            required: true,
+            description: '新项目的完整工作区 id（形如 default:项目名），可直接交给 struct.open',
+          },
+          name: { type: 'string', required: true, description: '项目目录名（工作区显示名）' },
+          path: {
+            type: 'string',
+            required: true,
+            description: '相对工作区根目录的 POSIX 路径（形如 父目录/项目名）',
+          },
+          rootId: { type: 'string', required: true, description: '所在工作区根的 id' },
+          projectFile: {
+            type: 'string',
+            required: true,
+            description: '相对工作区根目录的项目文件路径（path/project.json）',
+          },
+          members: {
+            type: 'number',
+            required: true,
+            description: '新空白文档的构件数（恒为 0；用于确认写的是空项目而不是模板）',
+          },
+          note: { type: 'string', required: true, description: '一句话结论与下一步' },
+        },
+      },
+      render: (_args, value) => [
+        {
+          type: 'text',
+          text:
+            `已创建空项目「${value.name}」：${value.projectFile}（工作区 ${value.workspace}）；` +
+            '尚未打开，用 struct.open 打开后再建模',
+        },
+      ],
+    },
+    execute(args) {
+      const roots = deps.roots()
+      if (roots === undefined) {
+        throw new ToolDomainError(
+          '服务端没有配置工作区根目录（BIO_WORKSPACE_DIR / /api/workspace/roots），' +
+            '无法新建项目；请先在「设置 → 工作区根目录」里添加一个根。',
+        )
+      }
+      let root
+      try {
+        root = resolveRequestedRoot(roots, args.root)
+      } catch (error) {
+        throw new ToolDomainError(workspaceErrorText(error))
+      }
+
+      let created
+      try {
+        created = createProjectWorkspace(root.path, { parent: args.parent, name: args.name })
+      } catch (error) {
+        if (error instanceof WorkspaceProjectError) {
+          throw new ToolDomainError(
+            `${error.code}：${error.message}` +
+              '（本次没有留下部分项目：创建前的校验失败不写盘；写文件失败会清理刚建的目录）',
+          )
+        }
+        throw new ToolDomainError(workspaceErrorText(error))
+      }
+
+      const workspace = workspaceProjectIdOf(root.id, created.path)
+      return {
+        workspace,
+        name: created.name,
+        path: created.path,
+        rootId: root.id,
+        projectFile: `${created.path}/${PROJECT_FILE_NAME}`,
+        members: 0,
+        note:
+          `已在根「${root.id}」下创建空项目 ${created.path}（工作区 ${workspace}）；` +
+          '还没有打开它。下一步：struct.open({ workspace })；' +
+          '保存用 struct.save（当前文档属于磁盘项目后可用）。',
+      }
+    },
+  })
+}
+
 /* ────────────────────────────── 组装 ────────────────────────────── */
 
 /**
  * 组装项目级工具表。
  *
  * 顺序固定（工具定义变动会让模型侧 KV 缓存从第一个变化的 schema token 起失效）：
- * 先"保存 / 打开"（项目生命周期），再"导出结果 / 导出模型"（结果与模型）。
+ * 先"保存 / 打开 / 新建"（项目生命周期），再"导出结果 / 导出模型"（结果与模型）。
  */
 export function structProjectTools(deps: StructProjectToolDeps): readonly ToolDescriptor[] {
   return [
     saveProjectTool(deps),
     openProjectTool(deps),
+    createWorkspaceTool(deps),
     exportResultsTool(deps),
     exportModelTool(deps),
   ]
@@ -912,6 +1071,7 @@ export function structProjectTools(deps: StructProjectToolDeps): readonly ToolDe
 export const STRUCT_PROJECT_TOOL_NAMES = [
   'struct.save',
   'struct.open',
+  'struct.create_workspace',
   'struct.export_results',
   'struct.export_model',
 ] as const
