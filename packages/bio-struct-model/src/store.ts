@@ -6140,6 +6140,17 @@ export class StructModelStore {
    *
    * 下标就是用户在列表/画布里点到的那个条目；与荷载条目一样**不缓存**：
    * 删除会让后面的条目前移。撤销把该条目插回原下标，保持原有顺序。
+   *
+   * ## 删除前必须检查引用
+   *
+   * 孤立结点没有 id（坐标就是身份），但一个坐标簇可能同时被构件控制点 /
+   * Link / 刚性连接 / 编组节点引用。此时删掉孤立结点**不会**让那些对象消失，
+   * 只会让"这里有一个独立节点"的记录消失：用户以为删干净了，`list_joints`
+   * 却仍会列出同一个坐标，求解也照旧在用它。因此有引用时整条拒绝（在
+   * `#runCommand` 之前抛错，文档与撤销栈都不变），错误里点名引用方。
+   *
+   * 与构件删除的默认策略一致：先让用户解除引用，不静默级联。删除构件/连接
+   * 时用户已经明确知道自己在删什么，而删一个"点"顺手带走结构对象是危险的。
    */
   removeIsolatedNode(index: number): void {
     const nodes = this.#doc.isolatedNodes ?? []
@@ -6152,6 +6163,15 @@ export class StructModelStore {
     const removed = nodes[index]
     if (removed === undefined) {
       throw new Error(`孤立结点下标 ${index} 越界：当前有 ${nodes.length} 个孤立结点。`)
+    }
+    const references = this.#referencesAtPoint(removed)
+    if (references.length > 0) {
+      throw new Error(
+        `孤立结点 (${removed.map((value) => value.toFixed(3)).join(', ')}) 仍被 ` +
+          `${references.join('、')} 引用：删除这个结点会让它们的锚点悬空。` +
+          '请先删除引用它的连接 / 刚性连接、移动构件，或从编组移除该节点引用后重试；' +
+          '本次没有改动文档，也没有占用撤销步。',
+      )
     }
     this.#runCommand(
       defineCommand(`删除孤立结点 (${removed.map((value) => value.toFixed(3)).join(', ')})`, () => {
@@ -6194,6 +6214,51 @@ export class StructModelStore {
       }
     }
     return undefined
+  }
+
+  /**
+   * 列出**引用某个坐标簇**的对象（删除孤立结点前的守卫用）。
+   *
+   * 与 `struct.list_joints` 的"引用"口径一致：构件控制点（`points` /
+   * `corners` / `vertices`）、Link / 刚性连接端点、编组 `nodeRefs`。
+   * 支座与结点荷载锚在**构件端点**上，因此已经包含在"构件"这一项里，
+   * 不再单独列——同一个物理锚点报两次会让用户以为有两类引用要处理。
+   *
+   * 返回的是**给人看的短标签**（`构件 3` / `连接 12` / `刚性连接 4` /
+   * `编组 7`），由调用方拼进可操作错误。畸形条目直接跳过：本函数只服务于
+   * 删除守卫，不能因为文档里有一条坏数据就抛 TypeError（校验器会报那个问题）。
+   */
+  #referencesAtPoint(point: Point3): readonly string[] {
+    const matches = (candidate: unknown): boolean =>
+      Array.isArray(candidate) &&
+      candidate.length >= 3 &&
+      sameNodePoint(candidate, point, NODE_SNAP_TOLERANCE)
+
+    const references: string[] = []
+    for (const member of this.#doc.members) {
+      const controlPoints: readonly unknown[] = [
+        ...(Array.isArray(member.points) ? member.points : []),
+        ...(Array.isArray(member.corners) ? member.corners : []),
+        ...(Array.isArray(member.vertices) ? member.vertices : []),
+      ]
+      if (controlPoints.some(matches)) references.push(`构件 ${member.id}`)
+    }
+    for (const link of this.#doc.links ?? []) {
+      if (Array.isArray(link.positions) && link.positions.some(matches)) {
+        references.push(`连接 ${link.id}`)
+      }
+    }
+    for (const rigidLink of this.#doc.rigidLinks ?? []) {
+      if (Array.isArray(rigidLink.positions) && rigidLink.positions.some(matches)) {
+        references.push(`刚性连接 ${rigidLink.id}`)
+      }
+    }
+    for (const group of this.#doc.groups ?? []) {
+      if (Array.isArray(group.nodeRefs) && group.nodeRefs.some(matches)) {
+        references.push(`编组 ${group.id}`)
+      }
+    }
+    return references
   }
 
   /* ─────────────────────────── 支座 CRUD ─────────────────────────── */
