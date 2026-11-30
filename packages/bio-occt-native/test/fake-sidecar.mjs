@@ -45,8 +45,9 @@ function handshake(id) {
       readSurfaceControlNet: true,
       setSurfacePole: true,
       rebuildFace: true,
-      // `old-capabilities` 模拟 P262 之前的 sidecar：没有 meshToBrep 能力项。
-      ...(mode === 'old-capabilities' ? {} : { meshToBrep: true }),
+      // `old-capabilities` 模拟 P262/P269 之前的 sidecar：没有 meshToBrep /
+      // filletBrepEdges 能力项。
+      ...(mode === 'old-capabilities' ? {} : { meshToBrep: true, filletBrepEdges: true }),
       brepImport: false,
       solidKernel: false,
     },
@@ -90,6 +91,39 @@ function meshBrep(shapeId) {
       faceAreas: [0.5, 0.5],
       edges: [{ points: [0, 0, 0, 1, 0, 0], faceIndices: [0, 1] }],
     },
+  }
+}
+
+/** 一个最小的边圆角结果（P269）；字节只是占位，不声称是真 BREP。 */
+function brepFillet(shapeId) {
+  return {
+    shapeId,
+    brepBase64: FAKE_BREP.toString('base64'),
+    byteLength: FAKE_BREP.length,
+    faceCount: 2,
+    edgeCount: 2,
+    vertexCount: 4,
+    solid: false,
+    valid: true,
+    area: 1,
+    bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+    mesh: {
+      positions: [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0],
+      normals: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1],
+      indices: [0, 1, 2, 0, 2, 3],
+      faceOfTriangle: [0, 0],
+    },
+    topology: {
+      solid: false,
+      faceAreas: [0.5, 0.5],
+      faceTriangleCounts: [1, 1],
+      edges: [
+        { points: [0, 0, 0, 1, 0, 0], faceIndices: [0, 1] },
+        { points: [1, 0, 0, 1, 1, 0], faceIndices: [0, 1] },
+      ],
+    },
+    selectedEdgeCount: 2,
+    radius: 0.1,
   }
 }
 
@@ -300,6 +334,18 @@ lines.on('line', (line) => {
       const shapeId = `shape-${session.shapes.size + 1}`
       session.shapes.add(shapeId)
       ok(id, meshBrep(shapeId))
+      return
+    }
+    case 'filletBrepEdges': {
+      if (mode === 'hang') return
+      if (mode === 'crash-on-op') {
+        process.exit(9)
+      }
+      const session = sessionOf(id, params)
+      if (session === undefined) return
+      const shapeId = `shape-${session.shapes.size + 1}`
+      session.shapes.add(shapeId)
+      ok(id, brepFillet(shapeId))
       return
     }
     default:

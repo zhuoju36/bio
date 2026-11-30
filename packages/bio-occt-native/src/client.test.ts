@@ -356,3 +356,71 @@ describe('MeshToNURBS（P262）', () => {
     }
   })
 })
+
+describe('边圆角 filletBrepEdges（P269）', () => {
+  const brep = Uint8Array.from(Buffer.from('CASCADE Topology V1\nfake\n', 'utf8'))
+
+  test('selectAll / edgeIndices 两种选择器都能调用并解码结果', async () => {
+    const client = createClient()
+    try {
+      const sessionId = await client.createSession()
+      const all = await client.filletBrepEdges(sessionId, { bytes: brep, radius: 0.1, selectAll: true })
+      assert.equal(all.faceCount, 2)
+      assert.equal(all.selectedEdgeCount, 2)
+      assert.equal(all.radius, 0.1)
+      assert.equal(all.topology.faceTriangleCounts.length, all.faceCount)
+      assert.equal(all.topology.edges.length, all.edgeCount)
+      assert.ok(all.bytes instanceof Uint8Array)
+
+      const some = await client.filletBrepEdges(sessionId, {
+        bytes: brep,
+        radius: 0.05,
+        edgeIndices: [0, 2],
+      })
+      assert.equal(some.valid, true)
+    } finally {
+      await client.close()
+    }
+  })
+
+  test('旧 sidecar 未声明能力：调用前报 sidecar-capability-missing（含能力名）', async () => {
+    const client = createClient('old-capabilities')
+    try {
+      const sessionId = await client.createSession()
+      await assert.rejects(
+        client.filletBrepEdges(sessionId, { bytes: brep, radius: 0.1, selectAll: true }),
+        (error: unknown) => {
+          assert.equal(codeOf(error), 'sidecar-capability-missing')
+          assert.match(String((error as Error).message), /filletBrepEdges/)
+          return true
+        },
+      )
+    } finally {
+      await client.close()
+    }
+  })
+
+  test('非法输入在发请求前拒绝：空字节 / 半径 / 选择器二选一 / 重复边号', async () => {
+    const client = createClient()
+    try {
+      const sessionId = await client.createSession()
+      for (const spec of [
+        { bytes: new Uint8Array(), radius: 0.1, selectAll: true },
+        { bytes: brep, radius: 0, selectAll: true },
+        { bytes: brep, radius: Number.NaN, selectAll: true },
+        { bytes: brep, radius: 0.1 },
+        { bytes: brep, radius: 0.1, selectAll: true, edgeIndices: [0] },
+        { bytes: brep, radius: 0.1, edgeIndices: [0, 0] },
+        { bytes: brep, radius: 0.1, edgeIndices: [-1] },
+      ]) {
+        await assert.rejects(
+          client.filletBrepEdges(sessionId, spec),
+          (error: unknown) => codeOf(error) === 'sidecar-invalid-parameter',
+          JSON.stringify(spec),
+        )
+      }
+    } finally {
+      await client.close()
+    }
+  })
+})

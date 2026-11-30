@@ -1,0 +1,413 @@
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5402
+PASS 演示服务就绪（无 binary）
+PASS 无 binary：GET /api/native/brep/status 200：200
+PASS 无 binary：available=false：{"ok":true,"available":false,"brepFillet":false,"meshToBrep":false,"reason":"原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。"}
+PASS 无 binary：brepFillet=false：false
+PASS 无 binary：原因含 BIO_OCCT_NATIVE_BIN 与构建指引
+PASS 无 binary：POST fillet-edges 503：503
+PASS 无 binary：503 code = geometry-native-unavailable：{"code":"geometry-native-unavailable","message":"原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。"}
+PASS 无 binary：功能区显示「边圆角」命令
+PASS 无 binary：「边圆角」命令禁用：{"disabled":true,"title":"边圆角（FilletEdge）需要原生 OCCT 能力 brepFillet（wasm 后端恒为 false，只有 sidecar 握手声明 filletBrepEdges 才可用）；当前不可用：原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。","visible":true}
+PASS 无 binary：禁用原因含 brepFillet 与 BIO_OCCT_NATIVE_BIN：边圆角（FilletEdge）需要原生 OCCT 能力 brepFillet（wasm 后端恒为 false，只有 sidecar 握手声明 filletBrepEdges 才可用）；当前不可用：原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。
+PASS 无 binary：0 pageerror
+PASS 能力表：native handshake 后 KernelCapabilities.brepFillet = true：true
+PASS native kernel 直调 filletBrepEdges：26 面 / valid：26 / true
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5402
+PASS 演示服务就绪（有 binary：真实 sidecar）
+PASS 有 binary：native status 200：200
+PASS 有 binary：available=true：{"ok":true,"available":true,"binPath":"/tmp/bio-occt-sidecar-p269/bin/bio-occt-sidecar","occtVersion":"7.9.1","meshToBrep":true,"brepFillet":true}
+PASS 有 binary：brepFillet=true（握手声明）
+PASS 有 binary：occtVersion 可读：7.9.1
+PASS wasm 文档内核：brepFillet 仍 false（能力表不随 binary 谎报）：{"feature":"brepFillet","available":false,"nativeOnly":true}
+PASS 盒体 selectAll 圆角 200：200
+PASS 盒体 R0.1：26 面：26
+PASS 盒体 R0.1：体积 0.975587 m³：0.9755870138909416
+PASS 盒体 R0.1：面积 5.473628 m²：5.473628179866694
+PASS 盒体 R0.1：valid=true
+PASS 盒体 R0.1：实际圆角 12 条边
+PASS 盒体 R0.1：返回 polysurface 口径快照（mesh base64 + 边拓扑）
+PASS 盒体选边 [0..3] 圆角 200：200
+PASS 盒体选边：selectedEdgeCount=4：4
+PASS 盒体选边：10 面（6 → 10）：10
+PASS 多面壳（L 形柱体）圆角 200：200
+PASS 多面壳 R0.02：48 面：48
+PASS 多面壳 R0.02：体积 2.998296 m³：2.998296226701556
+PASS 多面壳 R0.02：valid=true
+PASS 参数错误：坏 base64 → 400 native-surface-invalid：400
+PASS 参数错误：缺选择器 → 400 native-surface-invalid：400
+PASS 参数错误：选择器冲突 → 400 native-surface-invalid：400
+PASS 参数错误：半径 0 → 400 native-surface-invalid：400
+PASS 参数错误：重复边号 → 400 native-surface-invalid：400
+PASS 未知 native B-rep 路由 → 404
+PASS wasm restore 盒体 BRep 200：200
+PASS wasm 盒体快照 200：200
+PASS 写 polysurface 文档对象 200：200
+PASS 文档拓扑边按面重复为 24 条（跨内核选择器场景）：24
+PASS 几何选择器：重复拓扑边去重后 200：200
+PASS 几何选择器：0/11 是同一条几何边 → selectedEdgeCount=1：1
+PASS 几何选择器：4 个选择器 → 2 条唯一边：200 / 2
+PASS 客户端显示 6 面盒体多重曲面
+PASS 有 binary：「边圆角」命令按能力启用：{"disabled":false,"title":"边圆角…（FilletEdge：选中多重曲面的边 → 半径 → 原生 BRepFilletAPI 预览并写回同一个对象；一条 undo，失败保留原对象（wasm 无此能力，只有原生 sidecar 声明 filletBrepEdges 时启用））","visible":true}
+PASS 边中点可投影到屏幕：{"x":596.9249451937665,"y":314.8002931774084}
+PASS 真实鼠标点选多重曲面边：[{"objectId":"sf-1","edgeIndex":0,"kind":"poly-edge"}]
+PASS 选中边 → 命令打开半径对话框
+PASS 对话框有半径输入（data-geo-param=radius）
+PASS 真实鼠标选边 + R0.05 → 6 面变 7 面
+PASS 单边圆角一条 undo
+PASS 成功 toast 说明圆角与一条 undo：已对 sf-1 的 1 条边倒圆角（半径 0.050 m）：6 → 7 面，面积 5.977 m²，体积 0.999 m³；一条 undo（失败保留原对象）。
+PASS 成功后对话框关闭
+PASS 一条 undo 撤销圆角，恢复原 6 面对象
+PASS 半径 1.2 m 过大：对话框错误条透出失败原因：倒圆角失败（OCCT BRepFilletAPI_MakeFillet 未完成）：radius=1.200000 m 可能过大，或相邻圆角在角点处相互吞并；失败轮廓 1 条、失败顶点 0 个。请减小 radius 或减少所选边。
+PASS 失败后对话框保留（可直接改半径重试）
+PASS 半径过大：零 undo
+PASS 半径过大：原对象保持不变
+PASS 多边一次圆角：4 条边 → 10 面
+PASS 多边圆角一条 undo
+PASS 多边圆角撤销恢复原对象
+PASS 0 pageerror
+PASS 0 非预期 HTTP 错误
+PASS 0 原生 dialog
+
+汇总：67/67 通过，0 失败
+
+{
+  "passed": 67,
+  "failed": 0,
+  "checks": [
+    {
+      "label": "演示服务就绪（无 binary）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "无 binary：GET /api/native/brep/status 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "无 binary：available=false",
+      "pass": true,
+      "detail": "{\"ok\":true,\"available\":false,\"brepFillet\":false,\"meshToBrep\":false,\"reason\":\"原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。\"}"
+    },
+    {
+      "label": "无 binary：brepFillet=false",
+      "pass": true,
+      "detail": "false"
+    },
+    {
+      "label": "无 binary：原因含 BIO_OCCT_NATIVE_BIN 与构建指引",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "无 binary：POST fillet-edges 503",
+      "pass": true,
+      "detail": "503"
+    },
+    {
+      "label": "无 binary：503 code = geometry-native-unavailable",
+      "pass": true,
+      "detail": "{\"code\":\"geometry-native-unavailable\",\"message\":\"原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。\"}"
+    },
+    {
+      "label": "无 binary：功能区显示「边圆角」命令",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "无 binary：「边圆角」命令禁用",
+      "pass": true,
+      "detail": "{\"disabled\":true,\"title\":\"边圆角（FilletEdge）需要原生 OCCT 能力 brepFillet（wasm 后端恒为 false，只有 sidecar 握手声明 filletBrepEdges 才可用）；当前不可用：原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。\",\"visible\":true}"
+    },
+    {
+      "label": "无 binary：禁用原因含 brepFillet 与 BIO_OCCT_NATIVE_BIN",
+      "pass": true,
+      "detail": "边圆角（FilletEdge）需要原生 OCCT 能力 brepFillet（wasm 后端恒为 false，只有 sidecar 握手声明 filletBrepEdges 才可用）；当前不可用：原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。"
+    },
+    {
+      "label": "无 binary：0 pageerror",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "能力表：native handshake 后 KernelCapabilities.brepFillet = true",
+      "pass": true,
+      "detail": "true"
+    },
+    {
+      "label": "native kernel 直调 filletBrepEdges：26 面 / valid",
+      "pass": true,
+      "detail": "26 / true"
+    },
+    {
+      "label": "演示服务就绪（有 binary：真实 sidecar）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "有 binary：native status 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "有 binary：available=true",
+      "pass": true,
+      "detail": "{\"ok\":true,\"available\":true,\"binPath\":\"/tmp/bio-occt-sidecar-p269/bin/bio-occt-sidecar\",\"occtVersion\":\"7.9.1\",\"meshToBrep\":true,\"brepFillet\":true}"
+    },
+    {
+      "label": "有 binary：brepFillet=true（握手声明）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "有 binary：occtVersion 可读",
+      "pass": true,
+      "detail": "7.9.1"
+    },
+    {
+      "label": "wasm 文档内核：brepFillet 仍 false（能力表不随 binary 谎报）",
+      "pass": true,
+      "detail": "{\"feature\":\"brepFillet\",\"available\":false,\"nativeOnly\":true}"
+    },
+    {
+      "label": "盒体 selectAll 圆角 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "盒体 R0.1：26 面",
+      "pass": true,
+      "detail": "26"
+    },
+    {
+      "label": "盒体 R0.1：体积 0.975587 m³",
+      "pass": true,
+      "detail": "0.9755870138909416"
+    },
+    {
+      "label": "盒体 R0.1：面积 5.473628 m²",
+      "pass": true,
+      "detail": "5.473628179866694"
+    },
+    {
+      "label": "盒体 R0.1：valid=true",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "盒体 R0.1：实际圆角 12 条边",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "盒体 R0.1：返回 polysurface 口径快照（mesh base64 + 边拓扑）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "盒体选边 [0..3] 圆角 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "盒体选边：selectedEdgeCount=4",
+      "pass": true,
+      "detail": "4"
+    },
+    {
+      "label": "盒体选边：10 面（6 → 10）",
+      "pass": true,
+      "detail": "10"
+    },
+    {
+      "label": "多面壳（L 形柱体）圆角 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "多面壳 R0.02：48 面",
+      "pass": true,
+      "detail": "48"
+    },
+    {
+      "label": "多面壳 R0.02：体积 2.998296 m³",
+      "pass": true,
+      "detail": "2.998296226701556"
+    },
+    {
+      "label": "多面壳 R0.02：valid=true",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "参数错误：坏 base64 → 400 native-surface-invalid",
+      "pass": true,
+      "detail": "400"
+    },
+    {
+      "label": "参数错误：缺选择器 → 400 native-surface-invalid",
+      "pass": true,
+      "detail": "400"
+    },
+    {
+      "label": "参数错误：选择器冲突 → 400 native-surface-invalid",
+      "pass": true,
+      "detail": "400"
+    },
+    {
+      "label": "参数错误：半径 0 → 400 native-surface-invalid",
+      "pass": true,
+      "detail": "400"
+    },
+    {
+      "label": "参数错误：重复边号 → 400 native-surface-invalid",
+      "pass": true,
+      "detail": "400"
+    },
+    {
+      "label": "未知 native B-rep 路由 → 404",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "wasm restore 盒体 BRep 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "wasm 盒体快照 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "写 polysurface 文档对象 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "文档拓扑边按面重复为 24 条（跨内核选择器场景）",
+      "pass": true,
+      "detail": "24"
+    },
+    {
+      "label": "几何选择器：重复拓扑边去重后 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "几何选择器：0/11 是同一条几何边 → selectedEdgeCount=1",
+      "pass": true,
+      "detail": "1"
+    },
+    {
+      "label": "几何选择器：4 个选择器 → 2 条唯一边",
+      "pass": true,
+      "detail": "200 / 2"
+    },
+    {
+      "label": "客户端显示 6 面盒体多重曲面",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "有 binary：「边圆角」命令按能力启用",
+      "pass": true,
+      "detail": "{\"disabled\":false,\"title\":\"边圆角…（FilletEdge：选中多重曲面的边 → 半径 → 原生 BRepFilletAPI 预览并写回同一个对象；一条 undo，失败保留原对象（wasm 无此能力，只有原生 sidecar 声明 filletBrepEdges 时启用））\",\"visible\":true}"
+    },
+    {
+      "label": "边中点可投影到屏幕",
+      "pass": true,
+      "detail": "{\"x\":596.9249451937665,\"y\":314.8002931774084}"
+    },
+    {
+      "label": "真实鼠标点选多重曲面边",
+      "pass": true,
+      "detail": "[{\"objectId\":\"sf-1\",\"edgeIndex\":0,\"kind\":\"poly-edge\"}]"
+    },
+    {
+      "label": "选中边 → 命令打开半径对话框",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "对话框有半径输入（data-geo-param=radius）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "真实鼠标选边 + R0.05 → 6 面变 7 面",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "单边圆角一条 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "成功 toast 说明圆角与一条 undo",
+      "pass": true,
+      "detail": "已对 sf-1 的 1 条边倒圆角（半径 0.050 m）：6 → 7 面，面积 5.977 m²，体积 0.999 m³；一条 undo（失败保留原对象）。"
+    },
+    {
+      "label": "成功后对话框关闭",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "一条 undo 撤销圆角，恢复原 6 面对象",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "半径 1.2 m 过大：对话框错误条透出失败原因",
+      "pass": true,
+      "detail": "倒圆角失败（OCCT BRepFilletAPI_MakeFillet 未完成）：radius=1.200000 m 可能过大，或相邻圆角在角点处相互吞并；失败轮廓 1 条、失败顶点 0 个。请减小 radius 或减少所选边。"
+    },
+    {
+      "label": "失败后对话框保留（可直接改半径重试）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "半径过大：零 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "半径过大：原对象保持不变",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "多边一次圆角：4 条边 → 10 面",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "多边圆角一条 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "多边圆角撤销恢复原对象",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "0 pageerror",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "0 非预期 HTTP 错误",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "0 原生 dialog",
+      "pass": true,
+      "detail": ""
+    }
+  ]
+}

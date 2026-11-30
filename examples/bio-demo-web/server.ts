@@ -3575,14 +3575,27 @@ async function handleRequest(
         })
         return
       }
-      if (request.method !== 'POST' || url.pathname !== `${NATIVE_BREP_PATH}/mesh-to-nurbs`) {
+      // 可用性视图（200，不可用是值）：UI 据此启用/禁用「边圆角」并显示原因。
+      if (url.pathname === `${NATIVE_BREP_PATH}/status` && request.method === 'GET') {
+        const status = await nativeSurfaceService.status()
+        json(response, 200, { ok: true, ...status })
+        return
+      }
+      const brepAction =
+        url.pathname === `${NATIVE_BREP_PATH}/mesh-to-nurbs`
+          ? 'meshToBrep'
+          : url.pathname === `${NATIVE_BREP_PATH}/fillet-edges`
+            ? 'filletEdges'
+            : null
+      if (request.method !== 'POST' || brepAction === null) {
         json(response, 404, {
           ok: false,
           error: {
             code: 'native-brep-unknown-route',
             message:
               `接口不存在：${request.method} ${url.pathname}。` +
-              '原生 MeshToNURBS 只提供 POST /api/native/brep/mesh-to-nurbs。',
+              '原生 B-rep 只提供 GET /api/native/brep/status、' +
+              'POST /api/native/brep/mesh-to-nurbs、POST /api/native/brep/fillet-edges。',
           },
         })
         return
@@ -3602,7 +3615,10 @@ async function handleRequest(
         })
         return
       }
-      const nativeResult = await nativeSurfaceService.meshToBrep(nativeBody)
+      const nativeResult =
+        brepAction === 'meshToBrep'
+          ? await nativeSurfaceService.meshToBrep(nativeBody)
+          : await nativeSurfaceService.filletEdges(nativeBody)
       json(response, nativeResult.status, nativeResult.body)
       return
     }

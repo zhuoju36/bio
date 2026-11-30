@@ -38,7 +38,7 @@
 | 未修剪面重建 + 网格化 | ✅ | `untrimGeoSurface`（自然参数域；语义同 K3 早期） |
 | 曲线（`GeoCurveKernel`） | ❌ | 未绑定；wasm 后端可用 |
 | 曲面构造（拉伸/旋转/放样/扫掠/patch） | ❌ | 未绑定；控制网是**另一种**曲面入口 |
-| B-rep 编辑（圆角/抽壳/修剪/缝合…） | ❌ | 未绑定；`brep` 能力 false |
+| B-rep 编辑（圆角/抽壳/修剪/缝合…） | ⚠️ 部分 | P269 绑定**选定边倒圆角**（`filletBrepEdges`，`brepFillet`）；抽壳/修剪/缝合等仍未绑定 |
 | STEP/IGES 导入导出 | ❌ | sidecar 最小构建关掉 DataExchange；握手逐项 false |
 | 修剪历史 / 曲面混合 | ❌ | 未绑定；能力表 false |
 
@@ -80,6 +80,7 @@
 | `stlExport` | true | BRepMesh 三角化直接写二进制 STL |
 | `stepImport` / `igesImport` / `stepExport` / `igesExport` | **false** | 最小构建未编 DataExchange |
 | `meshToBrep` | true | P262 |
+| `filletBrepEdges` | true | P269（任意 B-Rep 选定边倒圆角；`brepFillet` 能力由它推导） |
 | 控制网/未修剪面各项 | true | K3 早期 |
 
 旧 sidecar 缺 K3 新增项时，客户端按 false 处理（协议信封不变，

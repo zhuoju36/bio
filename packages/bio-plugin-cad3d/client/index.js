@@ -226,6 +226,7 @@ import {
   openSurfaceSectionDialog,
   openSurfaceCreateDialog,
   openSurfaceEdgeDialog,
+  openSurfaceFilletEdgeDialog,
   openSurfaceJoinDialog,
   openSurfaceScalarDialog,
   openSurfaceTrimCurveDialog,
@@ -353,6 +354,7 @@ import {
   surfaceEdgeSelection,
   surfaceHistoryReason,
   surfaceHistorySelection,
+  surfacePolyFilletReason,
   surfacePolySurfaceReason,
   trimPlaneOf,
 } from './geo-surface-commands.js'
@@ -5342,6 +5344,173 @@ export default {
         }
       },
 
+      /**
+       * 边圆角 FilletEdge（P269）：选中多重曲面的边 → 半径 → 原生预览 → 写回。
+       *
+       * 语义：
+       *  - 只接受**边**（`poly-edge`），一次一个多重曲面；面/对象/多对象混选
+       *    都明确拒绝（一次圆一组边，结果边号会重排，混选没有稳定含义）；
+       *  - 原生 sidecar 先算（预览）：`/api/native/brep/fillet-edges` 返回完整
+       *    新快照；失败（半径过大/开放边/无 binary）只 toast 原文，**零写入**；
+       *  - 成功才 `recapturePolySurface` 写回**同一个对象**（一条 undo），保留
+       *    样式/来源/逐面颜色（store 按新面数裁剪），不产生新对象；
+       *  - 只支持单一半径；变半径/混接（BlendEdge）没有实现，命令层不伪造。
+       */
+      filletPolySurfaceEdges: async () => {
+        const state = geoSession.getState()
+        const nativeState = { nativeStatus: brepSession.state().nativeStatus }
+        const capabilityReason = surfacePolyFilletReason(
+          state,
+          session.getState(),
+          nativeState,
+        )
+        if (capabilityReason !== null) return { ok: false, message: capabilityReason }
+
+        const target = collectPolySurfaceSelectionTarget(subSelection.snapshot().selections)
+        if (target.faces.length > 0) {
+          return {
+            ok: false,
+            message:
+              `边圆角只接受边；当前还选了 ${target.faces.length} 张面，请只保留边再执行。`,
+          }
+        }
+        if (target.byObject.length === 0 || target.edges.length === 0) {
+          return { ok: false, message: '先选中多重曲面的边再倒圆角。' }
+        }
+        if (target.byObject.length !== 1) {
+          return {
+            ok: false,
+            message:
+              `边圆角一次只处理 1 个多重曲面（当前 ${target.byObject.length} 个）；` +
+              '请一次选一个对象上的边。',
+          }
+        }
+        const group = target.byObject[0]
+        const object = findObject(state.document, group.objectId)
+        if (object === undefined || object.kind !== 'polysurface') {
+          return {
+            ok: false,
+            message: `选中的子对象 ${String(group.objectId)} 不是多重曲面（对象可能已被删除）。`,
+          }
+        }
+        const edgeCount = Array.isArray(object.topology?.edges) ? object.topology.edges.length : 0
+        if (edgeCount === 0) {
+          return { ok: false, message: `多重曲面 ${object.id} 没有边拓扑，无法圆角。` }
+        }
+        const edgeIndices = [...new Set(group.edgeIndices)].sort((left, right) => left - right)
+        const badEdge = edgeIndices.find((edgeIndex) => edgeIndex < 0 || edgeIndex >= edgeCount)
+        if (badEdge !== undefined) {
+          return {
+            ok: false,
+            message: `边号 ${badEdge} 越界（${object.id} 共 ${edgeCount} 条边，0 基）；请重新选择。`,
+          }
+        }
+        if (edgeIndices.length === 0) {
+          return { ok: false, message: '先选中至少 1 条边再倒圆角。' }
+        }
+        // 文档 topology.edges 由显示内核导出，可能把一条几何边按相邻面重复成
+        // 两条（wasm 快照常见）；sidecar 的唯一边表用文档边号会错位。这里改把
+        // 选中边的首/中/尾点打包成几何选择器，由 sidecar 在本地形状上匹配。
+        const edgeSelectors = []
+        for (const edgeIndex of edgeIndices) {
+          const edge = object.topology?.edges?.[edgeIndex]
+          const points = Array.isArray(edge?.points) ? edge.points : []
+          if (points.length < 2) {
+            return {
+              ok: false,
+              message:
+                `边 ${edgeIndex} 缺少折线端点，无法在原生侧定位；请刷新/重建该多重曲面后再试。`,
+            }
+          }
+          const sample = (index) => {
+            const point = points[index]
+            return [point[0], point[1], point[2]]
+          }
+          const selectorPoints = [sample(0)]
+          if (points.length > 2) selectorPoints.push(sample(Math.floor(points.length / 2)))
+          selectorPoints.push(sample(points.length - 1))
+          edgeSelectors.push({ points: selectorPoints, tolerance: 0.02 })
+        }
+
+        const radiusCapability = () => {
+          const current = geoSession.getState()
+          const currentNative = { nativeStatus: brepSession.state().nativeStatus }
+          const reason = surfacePolyFilletReason(current, session.getState(), currentNative)
+          if (reason !== null) return { reason, current, currentNative }
+          const currentTarget = collectPolySurfaceSelectionTarget(
+            subSelection.snapshot().selections,
+          )
+          if (currentTarget.faces.length > 0 || currentTarget.byObject.length !== 1) {
+            return { reason: '选择已变化；请关闭对话框后重新选择同一个多重曲面的边。' }
+          }
+          const currentGroup = currentTarget.byObject[0]
+          if (currentGroup.objectId !== object.id) {
+            return { reason: '目标对象已变化；请关闭对话框后重新选择。' }
+          }
+          const currentEdges = [...new Set(currentGroup.edgeIndices)].sort(
+            (left, right) => left - right,
+          )
+          if (currentEdges.join(',') !== edgeIndices.join(',')) {
+            return { reason: '所选边已变化；请关闭对话框后重新选择。' }
+          }
+          const currentObject = findObject(current.document, object.id)
+          if (currentObject === undefined) {
+            return { reason: `多重曲面 ${object.id} 已不存在。` }
+          }
+          if (currentObject.brepBase64 !== object.brepBase64) {
+            return {
+              reason: `多重曲面 ${object.id} 的几何已变化；请关闭对话框后重新选择边。`,
+            }
+          }
+          return { reason: null, currentObject, object, edgeIndices, edgeSelectors }
+        }
+
+        return openSurfaceFilletEdgeDialog(api, {
+          edgeCount: edgeIndices.length,
+          objectLabel: `${object.id}（${String(object.kind)}，${edgeCount} 条边）`,
+          perform: async (radius) => {
+            const checked = radiusCapability()
+            if (checked.reason !== null) return { ok: false, message: checked.reason }
+            const currentObject = checked.currentObject
+            const currentEdges = checked.edgeIndices
+            // 原生预览：真正跑 BRepFilletAPI，但不写文档（失败零写入）。
+            const computed = await brepSession.filletEdges(currentObject.brepBase64, {
+              edgeSelectors,
+              radius,
+            })
+            if (computed.ok !== true) return computed
+            const snapshot = computed.snapshot
+            const rebuiltCheck = checkPolySurfaceRebuild(currentObject, snapshot)
+            if (rebuiltCheck.ok !== true) return rebuiltCheck
+            // 预览成功后写回同一个对象：一条 undo；store 失败会整体拒绝。
+            const rebuilt = await geoSession.recapturePolySurface(currentObject.id, snapshot)
+            if (rebuilt.ok !== true) return rebuilt
+            subSelection.clearSelection()
+            const volumeText = Number.isFinite(snapshot.volume)
+              ? `，体积 ${formatVolume(snapshot.volume)}`
+              : ''
+            const changed =
+              rebuiltCheck.faceCountChanged === true
+                ? `${String(rebuiltCheck.previousFaceCount)} → ${String(rebuiltCheck.nextFaceCount)}`
+                : String(rebuiltCheck.nextFaceCount)
+            notify(
+              `已对 ${currentObject.id} 的 ${currentEdges.length} 条边倒圆角` +
+                `（半径 ${formatNumber(radius)} m）：${changed} 面，` +
+                `面积 ${formatArea(rebuiltCheck.nextArea)}${volumeText}；一条 undo（失败保留原对象）。`,
+              'info',
+            )
+            return {
+              ok: true,
+              id: currentObject.id,
+              faceCount: rebuiltCheck.nextFaceCount,
+              edgeCount: currentEdges.length,
+              radius,
+              ...(Number.isFinite(snapshot.volume) ? { volume: snapshot.volume } : {}),
+            }
+          },
+        })
+      },
+
       /** 清除选中面的颜色覆盖（P261，只改样式，一条 undo）。 */
       clearFaceColor: () => applyPolyFaceColor(null),
     }
@@ -5349,6 +5518,8 @@ export default {
     const surfaceCommands = createGeoSurfaceCommands({
       getGeoState: () => geoSession.getState(),
       getKernelState: () => session.getState(),
+      // P269：边圆角的可用性来自原生 sidecar 能力，不是文档内核。
+      getNativeBrepState: () => brepSession.state(),
       notify,
       refreshRibbon: () => api.refreshRibbon?.(),
       actions: surfaceActions,
@@ -10428,6 +10599,12 @@ export default {
      * 假装可用。查询本身不建曲面、不写文档。
      */
     void controlNetSession.refreshStatus()
+    /**
+     * 原生 B-rep 能力查询（P269）：一次 GET，不可用是值。
+     * 「边圆角」按钮的 disabledReason 读这份状态；没查过时显示"正在读取…"，
+     * 查询本身不建形状、不写文档。
+     */
+    void brepSession.refreshNativeStatus()
 
     return () => {
       unsubscribe()

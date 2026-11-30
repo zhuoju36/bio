@@ -162,6 +162,8 @@ export const GEO_SURFACE_JOIN_DIALOG_ID = 'bio-plugin-cad3d.geo.surface-join'
 /** S4 高级曲面编辑对话框稳定 id：偏移 / 壳 / 边缘曲面。 */
 export const GEO_SURFACE_OFFSET_DIALOG_ID = 'bio-plugin-cad3d.surface.offset-srf'
 export const GEO_SURFACE_SHELL_DIALOG_ID = 'bio-plugin-cad3d.surface.shell'
+/** P269 边圆角（FilletEdge）：先预览（原生计算），成功才写回。 */
+export const GEO_SURFACE_FILLET_EDGE_DIALOG_ID = 'bio-plugin-cad3d.surface.fillet-edge'
 export const GEO_SURFACE_EDGE_DIALOG_ID = 'bio-plugin-cad3d.surface.edge-srf'
 
 /** S5 曲面分析/原生控制网对话框稳定 id（P258）。 */
@@ -2204,6 +2206,81 @@ export function openSurfaceScalarDialog(api, options = {}) {
     perform: (values) => options.perform(values.value),
     actionText,
     submitText: options.submitText ?? '执行',
+    busyText: '预览中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「边圆角…」（FilletEdge，P269）：只收一个圆角半径。
+ *
+ * 与 OffsetSrf/Shell 对话框同一套表单：`data-geo-dialog="surface-fillet-edge"`、
+ * `data-geo-param="radius"` 是验收脚本的稳定定位点。提交后动作层先让原生
+ * sidecar 算一遍（预览），成功才 `recapturePolySurface` 写回；任何失败都只
+ * toast 原文，**零写入**（原对象/undo 栈都不变）。
+ *
+ * @param {object} api
+ * @param {{
+ *   edgeCount: number,
+ *   objectLabel: string,
+ *   defaultValue?: string,
+ *   hintText?: string,
+ *   perform: (radius:number)=>Promise<object>,
+ * }} options
+ */
+export function openSurfaceFilletEdgeDialog(api, options = {}) {
+  const edgeCount = Number.isInteger(options.edgeCount) ? options.edgeCount : 0
+  const objectLabel =
+    typeof options.objectLabel === 'string' && options.objectLabel !== ''
+      ? options.objectLabel
+      : '多重曲面'
+  const shell = openDialogShell(api, {
+    id: GEO_SURFACE_FILLET_EDGE_DIALOG_ID,
+    title: '边圆角',
+    description: `${objectLabel}：为选中的 ${String(edgeCount)} 条边倒圆角。`,
+    dialogKind: 'surface-fillet-edge',
+    actionText: '边圆角',
+    hintText:
+      options.hintText ??
+      '半径必须大于 0 且小于相邻面的可用宽度；确定后先由原生 sidecar 计算' +
+      '（预览），成功才写回同一个多重曲面（一条 undo）。失败保留原对象。',
+    fields: [
+      {
+        key: 'value',
+        label: '圆角半径（m）',
+        param: 'radius',
+        value: options.defaultValue ?? '0.1',
+      },
+    ],
+    submitText: '预览并应用',
+    busyText: '预览中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'value',
+        label: '圆角半径（m）',
+        parse: (text) => {
+          if (typeof text !== 'string' || text.trim() === '') return undefined
+          const value = Number(text.trim())
+          return Number.isFinite(value) ? value : undefined
+        },
+        hint: '米制小数，> 0',
+      },
+    ],
+    validate: (values) => {
+      const value = values.value
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        return { message: '圆角半径必须是有效数字（米）。', index: 0 }
+      }
+      return value > 0 ? null : { message: '圆角半径必须大于 0。', index: 0 }
+    },
+    perform: (values) => options.perform(values.value),
+    actionText: '边圆角',
+    submitText: '预览并应用',
     busyText: '预览中…',
   })
   return { ok: true, opened: true }

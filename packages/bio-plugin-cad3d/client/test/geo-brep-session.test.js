@@ -829,3 +829,108 @@ test('P266 recaptureSnapshot：捕获失败也释放临时 brep-N（不留内核
   )
   session.release?.()
 })
+
+/* ─────────────── P269：原生边圆角（status + fillet-edges） ─────────────── */
+
+test('refreshNativeStatus：GET /api/native/brep/status，可用性与 brepFillet 归一化', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    '/api/native/brep/status': () =>
+      response(200, {
+        ok: true,
+        available: true,
+        brepFillet: true,
+        meshToBrep: true,
+        occtVersion: '7.9.1',
+        binPath: '/tmp/sidecar',
+      }),
+  })
+  const session = createGeoBrepSession({ fetchImpl })
+  assert.equal(session.state().nativeStatus, null, '没查过时是 null（命令显示"正在读取…"）')
+  const result = await session.refreshNativeStatus()
+  assert.equal(result.ok, true)
+  assert.equal(result.status.available, true)
+  assert.equal(result.status.brepFillet, true)
+  assert.equal(session.state().nativeStatus.brepFillet, true)
+  assert.equal(session.state().nativeError, null)
+  assert.deepEqual(calls.map((call) => call.path), ['/api/native/brep/status'])
+  session.release()
+})
+
+test('refreshNativeStatus：无 binary 是值（available=false + 原因），不是抛异常', async () => {
+  const { fetchImpl } = mockFetch({
+    '/api/native/brep/status': () =>
+      response(200, {
+        ok: true,
+        available: false,
+        brepFillet: false,
+        reason: 'BIO_OCCT_NATIVE_BIN 未设置',
+      }),
+  })
+  const session = createGeoBrepSession({ fetchImpl })
+  const result = await session.refreshNativeStatus()
+  assert.equal(result.ok, true)
+  assert.equal(result.status.available, false)
+  assert.equal(result.status.brepFillet, false)
+  assert.match(session.state().nativeStatus.reason, /BIO_OCCT_NATIVE_BIN/)
+  session.release()
+})
+
+test('refreshNativeStatus：网络失败也记成不可用 + 原文，命令应被禁用', async () => {
+  const { fetchImpl } = mockFetch({})
+  const session = createGeoBrepSession({ fetchImpl })
+  const result = await session.refreshNativeStatus()
+  assert.equal(result.ok, false)
+  assert.equal(session.state().nativeStatus.available, false)
+  assert.equal(session.state().nativeStatus.brepFillet, false)
+  assert.ok(session.state().nativeError.length > 0)
+  session.release()
+})
+
+test('filletEdges：POST brepBase64/edgeIndices/radius，返回与 snapshot 同形', async () => {
+  const snapshot = {
+    brepBase64: 'Q0FTQ0FERQ==',
+    topology: { solid: false, faces: [{ area: 0.5, triangleCount: 1 }], edges: [] },
+    mesh: { positionsBase64: 'AA==', indicesBase64: 'AA==', triangleCount: 1, vertexCount: 3 },
+    area: 0.5,
+    bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+    valid: true,
+  }
+  const { fetchImpl, calls } = mockFetch({
+    '/api/native/brep/fillet-edges': () => response(200, { ok: true, snapshot }),
+  })
+  const session = createGeoBrepSession({ fetchImpl })
+  const result = await session.filletEdges('Q0FTQ0FERQ==', { edgeIndices: [0, 2], radius: 0.1 })
+  assert.equal(result.ok, true)
+  assert.equal(result.snapshot.brepBase64, snapshot.brepBase64)
+  assert.deepEqual(calls[0].body, {
+    bytesBase64: 'Q0FTQ0FERQ==',
+    edgeIndices: [0, 2],
+    radius: 0.1,
+  })
+  session.release()
+})
+
+test('filletEdges：非法输入本地拒绝（零请求）；内核失败原文透出', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    '/api/native/brep/fillet-edges': () =>
+      response(422, {
+        ok: false,
+        error: { code: 'solid-operation-failed', message: '倒圆角失败：半径过大' },
+      }),
+  })
+  const session = createGeoBrepSession({ fetchImpl })
+  for (const [brep, request] of [
+    ['', { edgeIndices: [0], radius: 0.1 }],
+    ['Q0FTQ0FERQ==', { edgeIndices: [], radius: 0.1 }],
+    ['Q0FTQ0FERQ==', { edgeIndices: [0], radius: 0 }],
+  ]) {
+    const rejected = await session.filletEdges(brep, request)
+    assert.equal(rejected.ok, false)
+    assert.equal(rejected.code, 'brep-invalid-parameter')
+  }
+  assert.equal(calls.length, 0, '本地拒绝不发请求')
+  const failed = await session.filletEdges('Q0FTQ0FERQ==', { edgeIndices: [0], radius: 9 })
+  assert.equal(failed.ok, false)
+  assert.match(failed.message, /半径过大/)
+  session.release()
+})

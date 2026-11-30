@@ -47,9 +47,12 @@ import type {
   Vec3,
 } from '@zhuoju36/bio-solid'
 import type {
+  NativeBrepFilletResult,
+  NativeBrepFilletSpec,
   NativeMeshBrepResult,
   NativeMeshBrepSpec,
 } from '@zhuoju36/bio-occt-native'
+import { encodeMesh } from '@zhuoju36/bio-geo'
 
 import { meshToJson } from './geo-shape-api.ts'
 import type { GeoShapeApiResponse } from './geo-shape-api.ts'
@@ -83,6 +86,8 @@ export interface NativeSurfaceKernel {
   ): Promise<GeoUntrimmedFace>
   /** 三角网格 → 多面 B-Rep（P262）。旧 sidecar 由调用方先查能力再调用。 */
   meshToBrep(spec: NativeMeshBrepSpec): Promise<NativeMeshBrepResult>
+  /** 任意 B-Rep 的选定边倒圆角（P269）；旧 sidecar 由调用方先查能力。 */
+  filletBrepEdges(spec: NativeBrepFilletSpec): Promise<NativeBrepFilletResult>
   close(): Promise<void>
 }
 
@@ -100,6 +105,14 @@ export interface NativeSurfaceAvailability {
   readonly capabilities?: KernelCapabilities
   /** 该构建是否声明 MeshToNURBS（P262；status 由消费方决定要不要显示入口）。 */
   readonly meshToBrep?: boolean
+  /**
+   * 该构建是否声明任意 B-Rep 选定边倒圆角（P269 FilletEdge）。
+   *
+   * 与文档后端无关：即使 `BIO_GEOMETRY_RUNTIME=wasm`，只要原生 sidecar 握手
+   * 声明 `filletBrepEdges`，`brepFillet` 命令就可以用原生端点；没有 binary
+   * 或旧构建时为 `false`，命令禁用并显示原因。
+   */
+  readonly brepFillet?: boolean
 }
 
 type Parsed<T> =
@@ -495,6 +508,247 @@ export function meshBrepToJson(result: NativeMeshBrepResult): Record<string, unk
   }
 }
 
+/**
+ * 边圆角请求（P269）：BRep 字节 + 半径 + 边号/全选。
+ *
+ * 只做 HTTP 形状校验（base64、半径范围、边索引/几何选择器/全选三者恰好
+ * 一个）；几何可行性（边是否恰好 2 相邻面、半径是否过大）由 sidecar 的
+ * OCCT 判定并把可操作原文透出。
+ */
+export interface ParsedBrepFilletRequest {
+  readonly bytesBase64: string
+  readonly radius: number
+  readonly edgeIndices?: readonly number[]
+  /** 几何边选择器：`{points: Vec3[], tolerance?}`（跨内核稳定）。 */
+  readonly edgeSelectors?: readonly {
+    readonly points: readonly Vec3[]
+    readonly tolerance?: number
+  }[]
+  readonly selectAll?: boolean
+  readonly deflection?: number
+}
+
+/** 与 sidecar `kMaxBrepEditBytes` 同值：16 MiB 解码后上限。 */
+const NATIVE_BREP_EDIT_MAX_BYTES = 16 * 1024 * 1024
+
+export function parseBrepFilletRequest(value: unknown): Parsed<ParsedBrepFilletRequest> {
+  if (!isRecord(value)) return { ok: false, response: badRequest('请求体必须是 JSON 对象', 'body') }
+  const bytesBase64 = value['bytesBase64']
+  if (typeof bytesBase64 !== 'string' || bytesBase64 === '') {
+    return {
+      ok: false,
+      response: badRequest('bytesBase64 必须是非空字符串（OCCT BREP 字节的 base64）', 'bytesBase64'),
+    }
+  }
+  if (bytesBase64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(bytesBase64)) {
+    return { ok: false, response: badRequest('bytesBase64 不是合法 base64', 'bytesBase64') }
+  }
+  const decodedLength = Buffer.from(bytesBase64, 'base64').length
+  if (decodedLength === 0) {
+    return { ok: false, response: badRequest('bytesBase64 解码后为空字节', 'bytesBase64') }
+  }
+  if (decodedLength > NATIVE_BREP_EDIT_MAX_BYTES) {
+    return {
+      ok: false,
+      response: badRequest(
+        `BRep 字节 ${String(decodedLength)} B 超过边圆角上限 ${String(NATIVE_BREP_EDIT_MAX_BYTES)} B`,
+        'bytesBase64',
+      ),
+    }
+  }
+  const radius = value['radius']
+  if (typeof radius !== 'number' || !Number.isFinite(radius) || radius <= 0) {
+    return { ok: false, response: badRequest('radius 必须是正有限数（米）', 'radius') }
+  }
+  if (radius > 1.0e3) {
+    return { ok: false, response: badRequest('radius 过大（> 1000 m），请检查单位', 'radius') }
+  }
+
+  let selectAll: boolean | undefined
+  if (value['selectAll'] !== undefined && value['selectAll'] !== null) {
+    if (typeof value['selectAll'] !== 'boolean') {
+      return { ok: false, response: badRequest('selectAll 必须是布尔值', 'selectAll') }
+    }
+    selectAll = value['selectAll']
+  }
+  let edgeIndices: number[] | undefined
+  if (value['edgeIndices'] !== undefined && value['edgeIndices'] !== null) {
+    const raw = value['edgeIndices']
+    if (!Array.isArray(raw) || raw.length === 0) {
+      return {
+        ok: false,
+        response: badRequest('edgeIndices 必须是非空的 0 基边号数组', 'edgeIndices'),
+      }
+    }
+    const seen = new Set<number>()
+    edgeIndices = []
+    for (let index = 0; index < raw.length; index += 1) {
+      const entry = raw[index]
+      if (typeof entry !== 'number' || !Number.isInteger(entry) || entry < 0) {
+        return {
+          ok: false,
+          response: badRequest(
+            `edgeIndices[${String(index)}] 必须是 >= 0 的整数`,
+            `edgeIndices[${String(index)}]`,
+          ),
+        }
+      }
+      if (seen.has(entry)) {
+        return {
+          ok: false,
+          response: badRequest(
+            `edgeIndices[${String(index)}]=${String(entry)} 重复；同一条边只能选一次`,
+            `edgeIndices[${String(index)}]`,
+          ),
+        }
+      }
+      seen.add(entry)
+      edgeIndices.push(entry)
+    }
+  }
+  let edgeSelectors: { points: Vec3[]; tolerance?: number }[] | undefined
+  if (value['edgeSelectors'] !== undefined && value['edgeSelectors'] !== null) {
+    const raw = value['edgeSelectors']
+    if (!Array.isArray(raw) || raw.length === 0) {
+      return {
+        ok: false,
+        response: badRequest('edgeSelectors 必须是非空数组', 'edgeSelectors'),
+      }
+    }
+    edgeSelectors = []
+    for (let index = 0; index < raw.length; index += 1) {
+      const selector = raw[index]
+      if (!isRecord(selector) || !Array.isArray(selector['points']) || selector['points'].length < 2) {
+        return {
+          ok: false,
+          response: badRequest(
+            `edgeSelectors[${String(index)}].points 至少需要 2 个 Vec3`,
+            `edgeSelectors[${String(index)}].points`,
+          ),
+        }
+      }
+      const points: Vec3[] = []
+      for (let pointIndex = 0; pointIndex < selector['points'].length; pointIndex += 1) {
+        const point = selector['points'][pointIndex]
+        if (
+          !Array.isArray(point) ||
+          point.length !== 3 ||
+          !point.every((entry: number) => typeof entry === 'number' && Number.isFinite(entry))
+        ) {
+          return {
+            ok: false,
+            response: badRequest(
+              `edgeSelectors[${String(index)}].points[${String(pointIndex)}] 必须是 3 个有限数`,
+              `edgeSelectors[${String(index)}].points[${String(pointIndex)}]`,
+            ),
+          }
+        }
+        points.push([point[0] ?? 0, point[1] ?? 0, point[2] ?? 0])
+      }
+      const tolerance = selector['tolerance']
+      if (tolerance !== undefined && tolerance !== null) {
+        if (
+          typeof tolerance !== 'number' ||
+          !Number.isFinite(tolerance) ||
+          tolerance <= 0 ||
+          tolerance > 1
+        ) {
+          return {
+            ok: false,
+            response: badRequest(
+              `edgeSelectors[${String(index)}].tolerance 必须在 (0, 1] 米内`,
+              `edgeSelectors[${String(index)}].tolerance`,
+            ),
+          }
+        }
+        edgeSelectors.push({ points, tolerance })
+      } else {
+        edgeSelectors.push({ points })
+      }
+    }
+  }
+  const modes =
+    (edgeIndices === undefined ? 0 : 1) +
+    (edgeSelectors === undefined ? 0 : 1) +
+    (selectAll === true ? 1 : 0)
+  if (modes !== 1) {
+    return {
+      ok: false,
+      response: badRequest(
+        'edgeIndices（非空）、edgeSelectors（非空）与 selectAll=true 必须恰好给一个',
+        edgeIndices !== undefined ? 'edgeSelectors' : 'edgeIndices',
+      ),
+    }
+  }
+
+  let deflection: number | undefined
+  if (value['deflection'] !== undefined && value['deflection'] !== null) {
+    const raw = value['deflection']
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+      return { ok: false, response: badRequest('deflection 必须是正有限数（米）', 'deflection') }
+    }
+    deflection = raw
+  }
+
+  return {
+    ok: true,
+    value: {
+      bytesBase64,
+      radius,
+      ...(edgeIndices === undefined ? {} : { edgeIndices }),
+      ...(edgeSelectors === undefined ? {} : { edgeSelectors }),
+      ...(selectAll === undefined ? {} : { selectAll }),
+      ...(deflection === undefined ? {} : { deflection }),
+    },
+  }
+}
+
+/** Float32 扁平坐标 → Vec3[]（polysurface 拓扑的边折线口径）。 */
+function vec3Array(points: Float32Array): number[][] {
+  const result: number[][] = []
+  for (let index = 0; index + 2 < points.length; index += 3) {
+    result.push([points[index] ?? 0, points[index + 1] ?? 0, points[index + 2] ?? 0])
+  }
+  return result
+}
+
+/**
+ * 边圆角结果 → `polysurface` 几何部分（P269）。
+ *
+ * 形状与 `/api/solid/brep/snapshot` 的响应一致：客户端收到后**不经转换**
+ * 就能交给 `POST /api/geo/polysurfaces/recapture` 写回同一个对象（一条 undo）。
+ * 网格用 base64 typed-array（与 P259 的 `mesh` 口径一致），不是数字数组。
+ */
+export function brepFilletSnapshotJson(result: NativeBrepFilletResult): Record<string, unknown> {
+  const encoded = encodeMesh(result.mesh.positions, result.mesh.indices, result.mesh.normals)
+  return {
+    brepBase64: Buffer.from(result.bytes).toString('base64'),
+    byteLength: result.byteLength,
+    topology: {
+      solid: result.solid,
+      faces: result.topology.faceAreas.map((area, index) => ({
+        area,
+        triangleCount: result.topology.faceTriangleCounts[index] ?? 0,
+      })),
+      edges: result.topology.edges.map((edge) => ({
+        points: vec3Array(edge.points),
+        faceIndices: Array.from(edge.faceIndices),
+      })),
+    },
+    mesh: encoded,
+    area: result.area,
+    ...(result.volume === undefined ? {} : { volume: result.volume }),
+    bounds: result.bounds,
+    valid: result.valid,
+    faceCount: result.faceCount,
+    edgeCount: result.edgeCount,
+    vertexCount: result.vertexCount,
+    solid: result.solid,
+    selectedEdgeCount: result.selectedEdgeCount,
+    radius: result.radius,
+  }
+}
+
 /** 未修剪面 → JSON（网格摊平；与 `/api/geo/surface/tessellate` 同口径）。 */
 export function untrimmedFaceToJson(face: GeoUntrimmedFace): Record<string, unknown> {
   return {
@@ -536,6 +790,8 @@ export interface NativeSurfaceService {
   untrim(body: unknown): Promise<GeoShapeApiResponse>
   /** 三角网格 → 多面 B-Rep（P262）；无 binary 时 503 + 可读原因。 */
   meshToBrep(body: unknown): Promise<GeoShapeApiResponse>
+  /** 任意 B-Rep 的选定边倒圆角（P269）；无 binary 时 503 + 可读原因。 */
+  filletEdges(body: unknown): Promise<GeoShapeApiResponse>
   close(): Promise<GeoShapeApiResponse>
 }
 
@@ -575,14 +831,22 @@ export function createNativeSurfaceService(
   }
 
   async function probeOnce(): Promise<NativeSurfaceAvailability> {
+    // 不可用也显式回 `brepFillet:false` / `meshToBrep:false`：命令层不用区分
+    // "字段缺失"与"能力为 false"，统一按 false 禁用。
     const missing = checkBinary()
-    if (missing !== null) return { available: false, reason: missing }
+    if (missing !== null) {
+      return { available: false, brepFillet: false, meshToBrep: false, reason: missing }
+    }
     const target = binPath
-    if (target === undefined) return { available: false, reason: missingBinReason() }
+    if (target === undefined) {
+      return { available: false, brepFillet: false, meshToBrep: false, reason: missingBinReason() }
+    }
     const result = await factory.probe()
     if (!result.ok) {
       return {
         available: false,
+        brepFillet: false,
+        meshToBrep: false,
         reason:
           `原生 OCCT sidecar 握手失败（${NATIVE_BIN_ENV}=${target}）：` +
           `${result.reason ?? '原因未知'}。${NATIVE_SETUP_HINT}`,
@@ -594,14 +858,19 @@ export function createNativeSurfaceService(
       caps?.readSurfaceControlNet === true &&
       caps?.setSurfacePole === true
     const meshToBrep = caps?.meshToBrep === true
-    if (!controlNet && !meshToBrep) {
+    // P269：边圆角是 native-only 的 B-rep 编辑；只有握手明确声明才报可用，
+    // 不让"binary 存在"被误读成"能圆角"。
+    const brepFillet = caps?.filletBrepEdges === true
+    if (!controlNet && !meshToBrep && !brepFillet) {
       return {
         available: false,
+        brepFillet: false,
+        meshToBrep: false,
         reason:
           `native sidecar（${target}）握手成功，但该构建未声明控制网能力` +
           '（createBsplineSurface / readSurfaceControlNet / setSurfacePole 需要同时为 true），' +
-          '也未声明 meshToBrep（P262 MeshToNURBS）；换一个 K3/K4 构建，' +
-          '或继续用 wasm 的解析曲面。',
+          '也未声明 meshToBrep（P262 MeshToNURBS）或 filletBrepEdges（P269 边圆角）；' +
+          '换一个 K3/K4 构建，或继续用 wasm 的解析曲面。',
       }
     }
     return {
@@ -609,6 +878,7 @@ export function createNativeSurfaceService(
       binPath: target,
       ...(result.occtVersion === undefined ? {} : { occtVersion: result.occtVersion }),
       meshToBrep,
+      brepFillet,
     }
   }
 
@@ -749,7 +1019,36 @@ export function createNativeSurfaceService(
     })
   }
 
-  return { status, create, read, pole, untrim, meshToBrep, close }
+  /**
+   * 任意 B-Rep 的选定边倒圆角（P269）。
+   *
+   * 与 meshToBrep 一样是"原生临时几何"入口：输入是已持久化 BRep 的字节，
+   * 输出是完整快照；服务端**不写文档**，客户端拿到 `snapshot` 后自己走
+   * `polysurfaces/recapture`（一条 undo，失败保留原对象）。
+   */
+  async function filletEdges(body: unknown): Promise<GeoShapeApiResponse> {
+    const request = parseBrepFilletRequest(body)
+    if (!request.ok) return request.response
+    return withKernel(async (active) => {
+      const result = await active.filletBrepEdges({
+        bytes: Buffer.from(request.value.bytesBase64, 'base64'),
+        radius: request.value.radius,
+        ...(request.value.edgeIndices === undefined
+          ? {}
+          : { edgeIndices: request.value.edgeIndices }),
+        ...(request.value.edgeSelectors === undefined
+          ? {}
+          : { edgeSelectors: request.value.edgeSelectors }),
+        ...(request.value.selectAll === undefined ? {} : { selectAll: request.value.selectAll }),
+        ...(request.value.deflection === undefined
+          ? {}
+          : { deflection: request.value.deflection }),
+      })
+      return success({ snapshot: brepFilletSnapshotJson(result) })
+    })
+  }
+
+  return { status, create, read, pole, untrim, meshToBrep, filletEdges, close }
 }
 
 /** 文件存在判断（默认实现单独抽出，便于测试注入）。 */
