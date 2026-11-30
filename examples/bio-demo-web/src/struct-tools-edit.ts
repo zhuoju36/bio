@@ -111,7 +111,7 @@ export interface StructEditToolDeps {
 /* ────────────────────────────── 小工具 ────────────────────────────── */
 
 /** 领域失败：消息会经 `runTool` 变成 200 + `{ ok:false, error }`。 */
-class ToolDomainError extends Error {
+export class ToolDomainError extends Error {
   override readonly name = 'ToolDomainError'
 }
 
@@ -168,8 +168,11 @@ interface EditSummary {
  *
  * `mutate` 返回领域结果；`ok === false` 时抛 {@link ToolDomainError}（不记步）。
  * 成功时由 {@link recordHistoryEdit} 负责快照 / 无变化判定 / 记一步。
+ *
+ * 定义层工具（`struct-tools-definitions.ts`）复用同一入口：它们同样要遵守
+ * "锁定拒绝 + 每次写恰好一步历史"，另写一份必然与编辑工具的语义漂移。
  */
-function runEdit<T extends { readonly ok: boolean }>(
+export function runEdit<T extends { readonly ok: boolean }>(
   deps: StructEditToolDeps,
   label: string | ((previous: ProjectDocument) => string),
   mutate: (analysis: StructAnalysisService) => T,
@@ -200,7 +203,7 @@ function memberCountOf(analysis: StructAnalysisService): number {
 }
 
 /** 结果是否已过期（编辑会失效旧结果；工具如实告知，不偷偷重算）。 */
-function resultStaleOf(analysis: StructAnalysisService): boolean {
+export function resultStaleOf(analysis: StructAnalysisService): boolean {
   try {
     return analysis.stale === true
   } catch {
@@ -370,7 +373,7 @@ const IDS_PARAM = {
   description: '正整数构件 id 数组（非空、不重复；一次调用 = 一步历史）',
 }
 
-const LOAD_PARAM = {
+export const LOAD_PARAM = {
   type: 'object' as const,
   required: true as const,
   properties: {},
