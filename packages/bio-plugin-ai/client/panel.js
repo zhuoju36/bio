@@ -423,7 +423,7 @@ export function createAssistantPanel(options = {}) {
       )
       legalNote.dataset['role'] = 'ai-legal-note'
       legalNote.setAttribute('role', 'note')
-      drawer.append(drawerHead, queueBar, drawerBody, legalNote)
+      if (options.dock !== true) drawer.append(drawerHead, queueBar, drawerBody, legalNote)
 
       /* ────────────────────── 2.5 计划面板 ────────────────────── */
       //
@@ -501,7 +501,8 @@ export function createAssistantPanel(options = {}) {
           doc.removeEventListener('mousemove', onCtxMove)
           doc.removeEventListener('mouseup', onCtxUp)
         }
-        root.append(drawer, form, planCard)
+        // 合规提示放在输入框下方，而不是抽屉底部（底栏里抽屉在上、输入框在下）。
+        root.append(drawer, form, legalNote, planCard)
       } else {
         root.append(form, drawer, planCard)
       }
