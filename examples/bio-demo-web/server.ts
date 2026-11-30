@@ -470,8 +470,9 @@ const DRAFT_FIXTURES = {
  *
  * 选择放在模块顶层（TLA）而不是放进工厂：服务端只有一份内核实例要交给
  * shape/surface/curve/brep 四个服务，先定后端再构造，避免"先建 wasm 客户端、
- * 再发现配置要 native"的两套状态。K2 已有 sidecar 传输与最小几何，但完整
- * SolidKernel 适配在 K3，所以 native 分支仍以明确错误退出——这正是"不静默
+ * 再发现配置要 native"的两套状态。K3 已有完整 SolidKernel 核心，但 demo 的
+ * `/api/solid/*` 服务层仍只接 wasm `SolidKernelClient` 形状，所以 native 分支
+ * 仍以明确错误退出——这正是"不静默
  * 回退"。
  */
 const geometrySelection = await selectGeometryKernel().catch((error: unknown) => {
@@ -481,9 +482,10 @@ const geometrySelection = await selectGeometryKernel().catch((error: unknown) =>
 })
 if (geometrySelection.backend === 'native') {
   console.error(
-    '[bio-demo] 已选中原生 OCCT 后端，但 K3 的最小内核只绑定 status/控制网/未修剪面，' +
-      '没有 demo 服务层需要的曲线/曲面/B-rep 方法；为避免静默回退到 wasm，服务退出。' +
-      '最小内核验证请直接用 NativeOcctKernelFactory（见 docs/native-occt-k3.md）。',
+    '[bio-demo] 已选中原生 OCCT 后端，但 demo 的 /api/solid/* 服务层仍只接 wasm ' +
+      'SolidKernelClient 形状（曲线/曲面/B-rep 方法），尚未把 K3 完整 body 内核接进去；' +
+      '为避免静默回退到 wasm，服务退出。原生 body 内核验证请直接用 ' +
+      'NativeOcctKernelFactory（见 docs/native-occt-k3.md）。',
   )
   process.exit(1)
 }

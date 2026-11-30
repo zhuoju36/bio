@@ -4,13 +4,14 @@
  * 定位见 ADR-0054 §3：wasm 与 native 是**同一 `SolidKernel` 契约的两个后端**，
  * 上层只经 `SolidKernelFactory` 切换。K2 落了真实传输（spawn / NDJSON 握手 /
  * session / 超时与崩溃重启）；K3 在传输之上提供
- * `@zhuoju36/bio-occt-native` 的 `NativeOcctKernel`——一个**最小可用**
- * `SolidKernel`：status/capabilities/close 真实绑定，曲面控制网与未修剪面
- * 走 `GeoSurfaceControlNetKernel` 扩展，body/布尔/变换/IO 等未绑定方法明确
- * 拒绝。
+ * `@zhuoju36/bio-occt-native` 的 `NativeOcctKernel`——**核心 body 契约完整**
+ * 的 `SolidKernel`：create（箱/球/柱/锥）、布尔、变换、网格化、查询、
+ * BREP/STL IO、dispose、status/capabilities/close 都真实绑定；曲面控制网与
+ * 未修剪面走 `GeoSurfaceControlNetKernel` 扩展。曲线/曲面构造/B-rep 编辑与
+ * STEP/IGES 未绑定，仍明确拒绝。
  *
- * 不是"完整 SolidKernel"：`NativeOcctKernel` 只承诺 sidecar 真的能算的那部分。
- * 返回一个接口全有但每个方法都假成功的内核，比明确失败更危险。
+ * 返回一个接口全有但每个方法都假成功的内核，比明确失败更危险；`probe()`
+ * 仍用握手的 `solidKernel` 区分"完整核心"与旧的最小内核。
  *
  * 三条约束：
  *
@@ -51,8 +52,8 @@ export interface NativeProbeResult {
   /** sidecar 自报能力（最小几何 + `solidKernel` 是否已绑定）。 */
   readonly capabilities?: NativeSidecarCapabilities
   /**
-   * 能力边界：`minimal` = sidecar 仍未绑定完整 `SolidKernel`（K3 的最小
-   * 内核也只覆盖控制网/未修剪面）；`solid-kernel` = 已能作为完整后端。
+   * 能力边界：`minimal` = 旧 sidecar 未绑定完整 `SolidKernel` 核心（只覆盖
+   * 控制网/未修剪面）；`solid-kernel` = K3 完整核心已绑定。
    *
    * 注入的探测（K1 测试/测试替身）可以不给：缺省按 `solid-kernel` 处理，
    * 避免把"测试没声明"误判成"后端不完整"。
@@ -80,9 +81,9 @@ export const NATIVE_SETUP_HINT =
  * native，直到第一个几何请求才 503——把配置错误推迟到运行期，且看起来像随机
  * 故障。探测必须回答"握手成功了吗"，不能只回答"文件在不在"。
  *
- * K3 的 sidecar 仍未绑定完整 `SolidKernel`（`capabilities.solidKernel=false`，
- * 只有控制网/未修剪面），因此结果里带 `contract:'minimal'`：`auto` 会据此
- * 继续用 wasm，而不是选一个还跑不了完整 body/曲线/布尔的装配后端。
+ * 旧 sidecar 可能只绑控制网/未修剪面（`capabilities.solidKernel=false`），
+ * 此时结果里带 `contract:'minimal'`：`auto` 会据此继续用 wasm；K3 完整
+ * sidecar 报 `solidKernel=true`，`auto` 才会选 native。
  */
 export async function probeNativeSidecarHandshake(
   binPath: string,
@@ -112,7 +113,7 @@ export interface NativeOcctKernelFactoryOptions {
   readonly exists?: (path: string) => boolean
   /** 传给 `NativeOcctSidecar` 的超时/启动预算；缺省客户端默认值。 */
   readonly sidecarOptions?: Omit<NativeOcctSidecarOptions, 'binPath'>
-  /** 注入"打开最小内核"；缺省真的 spawn sidecar + 建 session（测试用）。 */
+  /** 注入"打开原生内核"；缺省真的 spawn sidecar + 建 session（测试用）。 */
   readonly openKernel?: (
     binPath: string,
     options: Omit<NativeOcctSidecarOptions, 'binPath'>,
@@ -120,7 +121,7 @@ export interface NativeOcctKernelFactoryOptions {
 }
 
 /**
- * 原生 OCCT 内核工厂（K1 骨架 → K3 最小内核）。
+ * 原生 OCCT 内核工厂（K1 骨架 → K3 完整核心）。
  *
  * `name` 写进溯源，与 wasm 工厂的 `occt-wasm` 区分。`create()` 先探测握手，
  * 再用同一份 sidecar 路径打开 `NativeOcctKernel`；失败一律
@@ -172,10 +173,12 @@ export class NativeOcctKernelFactory implements SolidKernelFactory {
   }
 
   /**
-   * 创建最小原生内核（K3）。
+   * 创建原生内核（K3）。
    *
    * 先探测（真的 spawn + handshake），再打开一个**新的** sidecar 进程建
    * session：探测用进程会关闭，内核进程要长驻，不能复用探测的临时进程。
+   * 返回的 `NativeOcctKernel` 在完整 sidecar 上已绑定 body 核心方法；旧
+   * sidecar 上未绑定的方法仍会以 `solid-kernel-unavailable` 拒绝。
    *
    * 失败一律 `geometry-native-unavailable`（含探测通过但 session 建不起来），
    * 因为调用方选的是 native 后端，不能悄悄换成 wasm。
@@ -202,7 +205,7 @@ export class NativeOcctKernelFactory implements SolidKernelFactory {
       throw solidError(
         'geometry-native-unavailable',
         `原生 OCCT sidecar 握手成功${probed.occtVersion === undefined ? '' : `（OCCT ${probed.occtVersion}）`}，` +
-          `但打开最小内核失败：${messageOf(error)}。${NATIVE_SETUP_HINT}`,
+          `但打开原生内核失败：${messageOf(error)}。${NATIVE_SETUP_HINT}`,
       )
     }
   }

@@ -11,6 +11,7 @@
 
 #include <array>
 #include <string>
+#include <vector>
 
 #include <Geom_BSplineSurface.hxx>
 #include <TopoDS_Face.hxx>
@@ -101,5 +102,64 @@ MeshBrepResult meshToBrep(const json& mesh,
                           double deflection,
                           int maxTriangles,
                           const std::string& shapeId);
+
+/* ─────────────────────── body（K3 完整 SolidKernel 核心） ─────────────────────── */
+
+/**
+ * 基本体构造：`box` / `cylinder` / `cone` / `sphere`。
+ *
+ * `size` 的含义与 `SolidKernel` 契约一致（见 `packages/bio-solid/src/types.ts`
+ * 的 `CreateBodySpec`）：箱 `[dx,dy,dz]`、柱 `[r,h]`、锥 `[r1,r2,h]`、球 `[r]`。
+ * `position` 是建体后的平移（契约把它定义成"建完再移动"，不是构造原点）。
+ */
+TopoDS_Shape makePrimitive(const std::string& kind,
+                           const std::vector<double>& size,
+                           const std::array<double, 3>& position);
+
+/** 质量属性 JSON：精确 volume/area/centroid/bounds，`withInertia` 时附 3×3。 */
+json massJson(const TopoDS_Shape& shape, bool withInertia);
+
+/** body 建/布尔/变换的返回：`{bodyId, mass, faceCount}`。 */
+json bodyInfoJson(const std::string& bodyId, const TopoDS_Shape& shape);
+
+/** 布尔运算：`union` / `cut` / `common`；空结果明确失败（不返回空 body）。 */
+TopoDS_Shape booleanShapes(const std::string& op,
+                           const TopoDS_Shape& a,
+                           const TopoDS_Shape& b);
+
+/**
+ * 变换：缩放 → 旋转 → 平移（契约固定顺序）。
+ *
+ * `spec` 是协议参数对象，读取 `translate` / `rotate{axis,angle,center?}` /
+ * `scale`；至少给一项，否则报参数错误。
+ */
+TopoDS_Shape transformShape(const TopoDS_Shape& shape, const json& spec);
+
+/** body 网格化：显示网格 + 边折线 + 精确面积/包围盒。 */
+json tessellateBodyJson(const TopoDS_Shape& shape,
+                        const std::string& bodyId,
+                        double deflection,
+                        double angle,
+                        int maxTriangles);
+
+/** body 查询：`mass`（可带惯性）/`bbox`/`valid`/`ray`。 */
+json queryBodyJson(const TopoDS_Shape& shape, const json& query);
+
+/** BREP 文本导入（`BRepTools::Read`，不依赖 DataExchange 模块）。 */
+TopoDS_Shape importBrepText(const std::string& text);
+
+/** BREP 文本导出（VERSION_1：与 wasm 侧的旧 OCCT 可互读）。 */
+std::string exportBrepText(const TopoDS_Shape& shape);
+
+/**
+ * 二进制 STL 导出。
+ *
+ * 不用 `StlAPI_Writer`：那属于 DataExchange，最小构建没有编。直接从
+ * `BRepMesh` 的三角化写 80 B 头 + uint32 三角形数 + 每三角 50 B。
+ */
+std::string exportStlBinary(const TopoDS_Shape& shape,
+                            double deflection,
+                            double angle,
+                            int maxTriangles);
 
 }  // namespace bio::occt

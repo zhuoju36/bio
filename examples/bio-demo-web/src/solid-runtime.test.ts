@@ -142,25 +142,25 @@ describe('selectGeometryKernel', () => {
     )
   })
 
-  test('auto + 只有最小几何（contract=minimal）：继续用 wasm，原因写清 K3', async () => {
+  test('auto + 只有最小几何（contract=minimal）：继续用 wasm，原因写清旧 binary', async () => {
     const selection = await selectGeometryKernel({
       env: WITH_BIN,
       exists: () => true,
       probe: async () => ({ ...PROBE_OK, contract: 'minimal' }),
     })
     assert.equal(selection.backend, 'wasm')
-    assert.ok(selection.reason.includes('K3'), selection.reason)
+    assert.ok(selection.reason.includes('旧 sidecar'), selection.reason)
     assert.ok(selection.reason.includes('非静默降级'), selection.reason)
   })
 
-  test('native + 只有最小几何：仍按显式配置选 native（K3 最小内核由 create 打开）', async () => {
+  test('native + 只有最小几何：仍按显式配置选 native（旧 binary 未绑方法由 create 拒绝）', async () => {
     const selection = await selectGeometryKernel({
       env: { [GEOMETRY_RUNTIME_ENV]: 'native', ...WITH_BIN },
       exists: () => true,
       probe: async () => ({ ...PROBE_OK, contract: 'minimal' }),
     })
     assert.equal(selection.backend, 'native')
-    assert.ok(selection.reason.includes('K3'), selection.reason)
+    assert.ok(selection.reason.includes('旧 sidecar'), selection.reason)
   })
 
   test('native + 探测通过：选 native（RPC 的失败留给 create 报）', async () => {

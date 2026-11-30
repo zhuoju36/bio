@@ -1,18 +1,22 @@
-# 原生 OCCT K3：控制网 / 未修剪面与最小 `SolidKernel`
+# 原生 OCCT K3：完整 `SolidKernel` 核心 + 控制网/未修剪面
 
-> 状态：**K3 最小接入已实现**（分支 `feat-native-control`，基于 main
-> `c323a72d`）。真机验证用 K2 构建的 sidecar（OCCT 7.9.1，`/tmp`），
-> 无 binary 的机器上真机测试**明确 skipped**。完整 `SolidKernel` 仍未绑定，
-> 本文逐项写清哪些方法可用、哪些拒绝、为什么这样切。
+> 状态：**K3 完整核心已实现**（分支 `feat-native-kernel-main`，基于 main
+> `a3e334bc`）。真机验证用 `/tmp` 重建的 sidecar（OCCT 7.9.1），无 binary 的
+> 机器上真机测试与验收项**明确 skipped**，不冒充通过。
+>
+> 一句话：原生 sidecar 已绑定 `SolidKernel` 的**核心 body 契约**——建体
+> （箱/球/柱/锥）、布尔、变换、网格化、查询、BREP/STL IO、dispose；控制网与
+> 未修剪面继续可用。STEP/IGES 因最小构建未编 DataExchange 而**明确 false**；
+> 曲线/曲面构造/B-rep 编辑等扩展仍不绑定。
 
-- 新增适配：`packages/bio-occt-native/src/kernel.ts`（`NativeOcctKernel`）
-- 契约扩展：`bio-solid` 的 `GeoSurfaceControlNetKernel` / `GeoSurfaceControlNet`
-  / `GeoUntrimmedFace`（仅 native 实现）
+- 适配：`packages/bio-occt-native/src/kernel.ts`（`NativeOcctKernel`）
+- sidecar：`native/occt-sidecar/**`（OCCT 7.9.1，最小构建）
 - 工厂：`examples/bio-demo-web/src/solid-native.ts` 的
-  `NativeOcctKernelFactory.create()`（K3 起返回最小内核，不再一律
-  `geometry-native-unavailable`）
+  `NativeOcctKernelFactory.create()`
 - 前置：K2 的 [native-occt-sidecar.md](native-occt-sidecar.md)（协议、构建、
   许可）与 ADR-0054（wasm 优先、native 按需）
+- 实测报告：[p263-native-solid-kernel.md](p263-native-solid-kernel.md)
+- 验收：`docs/ui-mockups/real/p263-acceptance.mjs`
 
 ---
 
@@ -20,26 +24,33 @@
 
 | 能力 | K3 | 说明 |
 |---|---|---|
-| sidecar 握手 / session / status | ✅ | 沿用 K2 传输；K3 把 status 映射进 `SolidKernelStatus` |
-| `SolidKernel.capabilities` | ✅ | 从握手逐项推导，不写死 |
-| `SolidKernel.close()` | ✅ | dispose session + 关进程，幂等 |
-| B 样条控制网建 / 读 / 改 | ✅ | `createGeoBsplineSurface` / `readGeoSurfaceControlNet` / `setGeoSurfacePole` |
-| 未修剪面重建 + 网格化 | ✅ | `untrimGeoSurface`（自然参数域；见 §4 的边界） |
-| body 构造 / 布尔 / 变换 / 网格 / 查询 / IO / dispose | ❌ | 全部明确拒绝（`solid-kernel-unavailable`），不假成功 |
+| sidecar 握手 / session / status | ✅ | 沿用 K2 传输；status 映射进 `SolidKernelStatus` |
+| `SolidKernel.create` | ✅ | box / sphere / cylinder / cone；`position` 建后平移 |
+| `SolidKernel.boolean` | ✅ | union / cut / common；新建 body，输入保留 |
+| `SolidKernel.transform` | ✅ | 缩放 → 旋转 → 平移；bodyId 不变 |
+| `SolidKernel.tessellate` | ✅ | 网格 + 12 条箱棱等真实 B-Rep 边折线 |
+| `SolidKernel.query` | ✅ | mass（含可选惯性）/ bbox / valid / ray |
+| `SolidKernel.import` | ✅（brep） | `BRepTools::Read`；STEP/IGES 明确拒绝 |
+| `SolidKernel.export` | ✅（brep / stl） | BREP 文本 + 二进制 STL；STEP/IGES 明确拒绝 |
+| `SolidKernel.dispose` | ✅ | 只释放该 body；不存在返回 `false` |
+| `SolidKernel.close` | ✅ | dispose session + 关进程，幂等 |
+| 控制网建 / 读 / 改 | ✅ | `createGeoBsplineSurface` / `readGeoSurfaceControlNet` / `setGeoSurfacePole` |
+| 未修剪面重建 + 网格化 | ✅ | `untrimGeoSurface`（自然参数域；语义同 K3 早期） |
 | 曲线（`GeoCurveKernel`） | ❌ | 未绑定；wasm 后端可用 |
 | 曲面构造（拉伸/旋转/放样/扫掠/patch） | ❌ | 未绑定；控制网是**另一种**曲面入口 |
 | B-rep 编辑（圆角/抽壳/修剪/缝合…） | ❌ | 未绑定；`brep` 能力 false |
-| STEP/IGES/BREP 导入导出 | ❌ | sidecar 构建关掉了 DataExchange；`brepImport=false` |
+| STEP/IGES 导入导出 | ❌ | sidecar 最小构建关掉 DataExchange；握手逐项 false |
 | 修剪历史 / 曲面混合 | ❌ | 未绑定；能力表 false |
 
-一句话：K3 交付的是**最小可用内核**，不是"完整 SolidKernel"。它的价值在
-控制网与未修剪面这条原生专有链路，不在替换 wasm 的通用建模面。
+能力表**只陈述当前构建已实现的东西**：旧 sidecar 没报 `solidKernel` 时，
+`NativeOcctKernel` 的 body 方法仍以 `solid-kernel-unavailable` 明确拒绝，不会
+把未知方法发出去。
 
 ---
 
 ## 2. 能力表（native 实际值）
 
-`NativeOcctKernel.capabilities` 由握手推导；在 K2 binary 上实测：
+### 2.1 `KernelCapabilities`（`bio-solid` 契约）
 
 | 项 | 值 | 依据 |
 |---|---|---|
@@ -50,24 +61,29 @@
 | `brep` | false | 没有 `GeoBrepKernel` |
 | `surfaceControlNet` | true | `createBsplineSurface && readSurfaceControlNet && setSurfacePole` |
 | `trimHistory` | false | 未绑定 |
-| `untrim` | true | `rebuildFace`（限定语义，见 §4） |
-| `surfaceBlend` | false | 未绑定 |
-| `surfaceFillet` | false | 未绑定（FilletSrf） |
-| `surfaceMatch` | false | 未绑定（MatchSrf） |
-| `surfaceNetwork` | false | 未绑定（NetworkSrf） |
+| `untrim` | true | `rebuildFace`（限定语义，见 §6） |
+| `surfaceBlend` / `surfaceFillet` / `surfaceMatch` / `surfaceNetwork` | false | 未绑定 |
 
-P262 另外在客户端补了 `meshToBrep`（三角网格 → 多面 B-Rep）：它是
-`NativeOcctKernel` 的 native-only 方法，**不在** `KernelCapabilities` / `SolidKernel`
-契约里，能力由握手的 `capabilities.meshToBrep` 单独协商。见
-[p262-mesh-to-nurbs.md](p262-mesh-to-nurbs.md)。
+**为什么 body 方法不在 `KernelCapabilities` 里**：这张表是"核心契约之外的
+可协商功能粒度"（曲线/曲面/B-rep/控制网…）；create/boolean/tessellate 是
+`SolidKernel` 的**基础方法**，它们的绑定状态由握手的 `solidKernel` 与逐方法
+`body*` 项表达。把基础方法塞进扩展能力表会让 wasm 的同一张表多出没有意义的
+字段。
 
-**为什么基础三项是 false**：K1 的 native 骨架曾把 `curve/surface/brep` 写死
-true，表示"原生后端必须补上的契约承诺"。K3 没有补这些方法，继续报 true 会
-让能力闸门放行一个没有对应实现的后端。现在 `nativeKernelCapabilities()` 的
-每个能力项都由绑定方显式传入，默认 false；等 K4 真正绑上曲线/曲面/B-rep 时
-再逐项打开。能力表**只陈述当前构建已实现的东西**。
+### 2.2 sidecar 握手能力（`NativeSidecarCapabilities`）
 
-wasm 的能力表不变（基础三项 true、native-only 四项 false）。
+| 项 | 值 | 说明 |
+|---|---|---|
+| `solidKernel` | true | 完整核心 body 契约已绑定 |
+| `bodyCreate` / `bodyBoolean` / `bodyTransform` / `bodyTessellate` / `bodyQuery` / `bodyDispose` | true | 逐方法绑定 |
+| `brepImport` / `brepExport` | true | `BRepTools`（ModelingData） |
+| `stlExport` | true | BRepMesh 三角化直接写二进制 STL |
+| `stepImport` / `igesImport` / `stepExport` / `igesExport` | **false** | 最小构建未编 DataExchange |
+| `meshToBrep` | true | P262 |
+| 控制网/未修剪面各项 | true | K3 早期 |
+
+旧 sidecar 缺 K3 新增项时，客户端按 false 处理（协议信封不变，
+`protocolVersion` 仍为 **1**）。
 
 ---
 
@@ -78,99 +94,133 @@ import { NativeOcctKernelFactory } from './solid-native.ts'
 
 const factory = new NativeOcctKernelFactory({
   binPath: '/opt/bio-occt/bin/bio-occt-sidecar',
-  // 可选：sidecarOptions: { timeoutMs: 30_000, startupTimeoutMs: 15_000 }
 })
+const kernel = await factory.create()
 
-const kernel = await factory.create() // 启动 + 握手 + createSession
-if (!kernel.capabilities.surfaceControlNet) throw new Error('该 sidecar 未绑定控制网')
-if (!kernel.capabilities.untrim) throw new Error('该 sidecar 未绑定未修剪面')
-
-const net = await kernel.createGeoBsplineSurface({
-  poles: [
-    [[0, 0, 0], [0, 1, 0]],
-    [[1, 0, 0], [1, 1, 0]],
-  ],
+const box = await kernel.create({ kind: 'box', size: [1, 2, 3] }) // V=6, A=22, F=6
+const moved = await kernel.transform({
+  bodyId: box.bodyId,
+  scale: 2,
+  translate: [10, 0, 0],
 })
-const read = await kernel.readGeoSurfaceControlNet(net.surfaceId)
-const changed = await kernel.setGeoSurfacePole(net.surfaceId, { u: 1, v: 1, point: [1, 1, 2] })
-const face = await kernel.untrimGeoSurface(net.surfaceId, {
-  tolerance: 1e-6,
-  tessellation: { lod: 'medium' }, // chord → sidecar deflection
+const union = await kernel.boolean('union', box.bodyId, moved.bodyId)
+const tess = await kernel.tessellate(box.bodyId, { lod: 'coarse' })
+const mass = await kernel.query(box.bodyId, { kind: 'mass', withInertia: true })
+const hit = await kernel.query(box.bodyId, {
+  kind: 'ray',
+  ray: { origin: [-1, 1, 1.5], direction: [1, 0, 0] },
 })
-// face.mesh: Float32Array/Uint32Array；face.area 来自 GProp 精确积分
+const brep = await kernel.export(box.bodyId, 'brep')
+const restored = await kernel.import('brep', brep.bytes)
+await kernel.dispose(restored.bodyId)
 await kernel.close()
 ```
 
-`NativeOcctKernel` 同时实现：
+`selectGeometryKernel()` 的 `auto` 会在握手 `solidKernel=true` 时选 native；
+旧 sidecar（`contract:'minimal'`）仍继续用 wasm 并把原因写进 `reason`。显式
+`BIO_GEOMETRY_RUNTIME=native` 时尊重配置。
 
-- `SolidKernel`：`version` / `capabilities` / `status` / `close` 可用；
-- `GeoSurfaceControlNetKernel`：控制网建/读/改 + 未修剪面。
-
-调用方**先查能力表**再调用；不要把 `NativeOcctKernel` 传给只认完整
-`SolidKernel` 的装配代码（如 demo 的 `SolidKernelClient` 服务层）。
-
-`selectGeometryKernel()` 的 `auto` 仍不会选 K3 最小内核：sidecar 握手
-`capabilities.solidKernel=false`，探测结果 `contract='minimal'`，`auto` 继续
-用 wasm 并把原因写进 `reason`；只有显式 `BIO_GEOMETRY_RUNTIME=native` 才会
-拿到 `NativeOcctKernelFactory.create()` 的最小内核。
-
-曲面与面句柄都在 session 内：sidecar 没有单曲面释放方法，统一由
-`kernel.close()` 释放 session/进程；不要依赖 GC 或进程退出时机做资源管理。
+demo 的 `/api/solid/*` 服务层仍只接 wasm `SolidKernelClient` 形状；native
+分支尚未接进 HTTP（见 §9），本期的 native HTTP 仍是 `/api/native/surface/*`
+与 `/api/native/brep/mesh-to-nurbs`。
 
 ---
 
-## 4. 未修剪面（untrim）的准确边界
+## 4. body 方法与协议
 
-`untrimGeoSurface(surfaceId)` 的语义是：
+sidecar 新增 8 个 NDJSON 方法（session 内句柄 `body-N`，与 `shape-N` 分开）：
+
+| method | params | result |
+|---|---|---|
+| `createBody` | `{sessionId, kind, size, position?}` | `{bodyId, faceCount, mass}` |
+| `booleanBody` | `{sessionId, op, a, b}` | `{bodyId, faceCount, mass}` |
+| `transformBody` | `{sessionId, bodyId, translate?, rotate?, scale?}` | `{bodyId, faceCount, mass}` |
+| `tessellateBody` | `{sessionId, bodyId, deflection?, angle?}` | `{bodyId, faceCount, triangleCount, mesh, bounds, area}` |
+| `queryBody` | `{sessionId, bodyId, query}` | `{kind, …}`（mass/bbox/valid/ray） |
+| `disposeBody` | `{sessionId, bodyId}` | `{disposed}` |
+| `importBody` | `{sessionId, format:'brep', bytesBase64}` | `{bodyId, faceCount, mass}` |
+| `exportBody` | `{sessionId, bodyId, format:'brep'|'stl'}` | `{bytesBase64, byteLength, filename}` |
+
+`mass` 字段：`volume` / `area`（GProp 精确积分，不受网格影响）、`centroid`、
+`bounds`；`query.mass` 的 `withInertia=true` 时附 9 个数（相对质心的 3×3，
+行主序，kg·m²，密度按 1）。
+
+`tessellateBody` 的 `mesh.edges` 是真实 B-Rep 边折线（世界坐标、米）与相邻面
+0 基下标：箱是 12 条边。`deflection` 缺省 0.01 m，`angle` 缺省 0.5 rad；
+`NativeOcctKernel.tessellate` 的 `lod` 由契约层 `resolveTessellationOptions`
+解析后同时传 chord 与 angle。
+
+---
+
+## 5. 语义与边界
+
+### 5.1 建体
+
+- `size` 与契约一致：箱 `[dx,dy,dz]`、柱 `[r,h]`、锥 `[r1,r2,h]`（`r2=0`
+  为尖锥）、球 `[r]`；分量必须有限，除锥的 `r2` 外必须 `> 0`。
+- `position` 是**建后平移**（契约语义），不是构造原点。
+- 未知 `kind`、缺分量、非正尺寸都在客户端/契约层拒绝为
+  `solid-invalid-parameter`。
+
+### 5.2 布尔与变换
+
+- 布尔产生**新** body，输入保留；`a === b` 在客户端拒绝。
+- 交集为空 / 被完全切除时 sidecar 返回 `sidecar-operation-failed`
+  （"布尔结果为空"），不登记一个 `faceCount=0` 的 body——调用方无法从空体
+  区分"合法空集"与"算错了"。
+- 变换顺序固定 **缩放 → 旋转 → 平移**；`scale` 是绕原点的均匀缩放（非均匀
+  缩放需要 `GTransform`，不在本期）；`rotate.center` 可指定旋转中心。
+- 变换就地替换 body（bodyId 不变）。
+
+### 5.3 查询
+
+- `mass`：体积/面积/质心/包围盒；`withInertia` 才计算惯性矩阵。
+- `bbox`：`BRepBndLib::AddOptimal` 的紧包围盒。
+- `valid`：`BRepCheck_Analyzer` 的结论，不是"没抛异常"。
+- `ray`：`IntCurvesFace_ShapeIntersector`，只取参数 `>= 0` 的朝前命中；
+  `distance` 是沿归一化方向的米数。未命中返回 `hit: null`。
+
+### 5.4 IO
+
+- **BREP**：`BRepTools::Write/Read`，VERSION_1（与 wasm 侧旧 OCCT 可互读）。
+- **STL**：二进制（80 B 头 + uint32 三角形数 + 50 B/三角），由 BRepMesh
+  三角化直接写，不依赖 DataExchange 的 `StlAPI_Writer`。
+- **STEP/IGES**：sidecar 最小构建没有编 DataExchange（见 K2 构建脚本），
+  握手逐项 false，`import/export` 返回 `solid-unsupported-format`（HTTP 400），
+  不会假装成功，也不会让调用方误以为是文件坏了。
+
+---
+
+## 6. 未修剪面（untrim）的准确边界
+
+`untrimGeoSurface(surfaceId)` 的语义仍是：
 
 > 取一张**未修剪的 B 样条曲面**，按它的自然参数域用
 > `BRepBuilderAPI_MakeFace(surface, tol)` 重建面，并网格化。
 
-它**不是**"撤销一次 trim"：
+它**不是**"撤销一次 trim"：不接收 trimmed face / trim 历史，不能恢复已裁掉
+的参数区域。文档层的撤销修剪仍走 P244 的"删除 trim 对象"路径。
 
-- 不接收 trimmed face / trim 历史；
-- 不能恢复"已被裁掉的参数区域"（sidecar 不保存 trim 边界）；
-- 文档层的撤销修剪仍是 P244 的"删除 trim 对象"路径，不经过本方法。
-
-因此 `capabilities.untrim = true` 只表示这条"曲面 → 未修剪面"的链路可用。
-如果调用方需要真正的反修剪（从 trimmed B-Rep 恢复区域），K3 不支持，应继续
-使用 wasm 的文档层恢复或等 K4 的 B-Rep 历史绑定。
-
-`tessellation` 只映射 `chord`（sidecar 的 deflection）；`angle` 被忽略
-（sidecar 固定 0.5 rad）。`area` 来自 GProp 积分，不受网格影响。
+`tessellation` 只映射 `chord`（sidecar deflection）；`angle` 由固定 0.5 rad
+兜底。`area` 来自 GProp 积分，不受网格影响。
 
 ---
 
-## 5. 仍拒绝的 `SolidKernel` 方法
+## 7. 错误映射
 
-| 方法 | 错误码 | 原因 |
-|---|---|---|
-| `create(spec)` | `solid-kernel-unavailable` | sidecar 只做箱/球**网格化**，不注册 `SolidKernel` body；柱/锥也没有绑定 |
-| `boolean(op, a, b)` | `solid-kernel-unavailable` | 无 B-Rep 布尔 |
-| `transform(spec)` | `solid-kernel-unavailable` | 无变换/重建 body |
-| `tessellate(bodyId)` | `solid-kernel-unavailable` | 没有 body 可网格化；面网格走 `untrimGeoSurface` |
-| `query(bodyId, q)` | `solid-kernel-unavailable` | 无 body 查询/射线 |
-| `import(format, bytes)` | `solid-kernel-unavailable` | sidecar 未开 DataExchange |
-| `export(bodyId, format)` | `solid-kernel-unavailable` | 同上 |
-| `dispose(bodyId)` | `solid-kernel-unavailable` | 本内核没有 body；session/进程由 `close()` 释放 |
-
-错误 message 会列出 K3 已绑定的能力并指向 wasm 后端；`field` 是对应方法名，
-HTTP 层可直接 503。没有"返回默认值/空网格/成功"的分支。
-
----
-
-## 6. 错误映射
-
-`NativeOcctKernel` 把传输层错误翻译成契约错误，调用方按 `code` 分支：
+`NativeOcctKernel` 把传输层错误翻译成契约错误：
 
 | sidecar code | 契约 code | HTTP |
 |---|---|---|
 | `sidecar-invalid-parameter` | `solid-invalid-parameter` | 400 |
 | `sidecar-shape-not-found` | `solid-body-not-found` | 404 |
-| `sidecar-session-not-found` / `sidecar-handshake-required` | `solid-kernel-unavailable` | 503 |
+| `sidecar-session-not-found` / `sidecar-handshake-required` / `sidecar-capability-missing` | `solid-kernel-unavailable` | 503 |
 | `sidecar-crashed` | `solid-kernel-crashed` | 503 |
 | `sidecar-timeout` | `solid-timeout` | 503 |
 | `sidecar-limit-exceeded` / `operation-failed` / `internal-error` / `protocol-invalid` | `solid-operation-failed` | 422 |
+| `sidecar-import-failed` | `solid-import-failed` | 422 |
+| `sidecar-export-failed` | `solid-export-failed` | 422 |
+| `sidecar-unsupported-format` | `solid-unsupported-format` | 400 |
 | `sidecar-missing` / `sidecar-start-failed` | `geometry-native-unavailable` | 503 |
 
 启动/session 失败由工厂统一收敛成 `geometry-native-unavailable`，**不回退
@@ -178,7 +228,7 @@ wasm**（与 K1/K2 的选择语义一致）。
 
 ---
 
-## 7. `status()` 字段口径
+## 8. `status()` 字段口径
 
 | 字段 | native 值 |
 |---|---|
@@ -186,14 +236,35 @@ wasm**（与 K1/K2 的选择语义一致）。
 | `wasmBytes` | `0`（native 没有 wasm 模块；字段是契约必填，用 0 明示） |
 | `memory.heapBytes` | `0`（原生内核不跑 JS 堆） |
 | `memory.rssBytes` | sidecar 进程 RSS（Linux `/proc/<pid>/status`；读不到为 0） |
-| `bodies` / `bodyIds` | `0` / `[]`（本内核没有 body） |
+| `bodies` / `bodyIds` | 本内核创建且未 dispose 的 body（旧 sidecar 恒 0） |
 | `loadMs` | 启动 + 握手 + createSession 耗时 |
 | `uptimeMs` / `sessions` / `shapes` | 来自 sidecar `status` |
 | `surfaces` / `faces` | 本内核见过/重建过的曲面/面计数 |
 
 ---
 
-## 8. 测试
+## 9. 仍拒绝的方法与 K4 待办
+
+明确拒绝（`solid-kernel-unavailable` 或格式级 400）：
+
+- `GeoCurveKernel` 全部方法；
+- 曲面构造（拉伸/旋转/放样/扫掠/patch）与 `GeoBrepKernel`（圆角/抽壳/修剪/
+  缝合/偏移/加厚/截面）；
+- 曲面混合 / 曲面圆角 / 曲面匹配 / 曲面网格；
+- 真正的 untrim（trimmed face + 历史）与 `trimHistory`；
+- STEP/IGES IO（需要重新打开 DataExchange，体积/许可再评估）。
+
+K4 待办：
+
+1. 曲线/曲面构造与 B-rep 编辑绑定；
+2. 重新评估 DataExchange（STEP/IGES）构建与许可；
+3. 把 native 完整内核接进 demo `SolidKernelClient` 形状的 `/api/solid/*`；
+4. 大装配/并行（TBB）、内存预算与 session 持久化/回收；
+5. 布尔/圆角的算法选项（fuzzy tolerance、glue、简化）与失败重试策略。
+
+---
+
+## 10. 测试
 
 无 binary（默认）：
 
@@ -202,31 +273,17 @@ node --test packages/bio-occt-native/src/*.test.ts
 ```
 
 - 传输/协议测试照旧；
-- `kernel.test.ts` 用内存传输替身覆盖：能力推导、status 映射、控制网、
-  untrim、未绑定方法拒绝、错误映射、关闭幂等；
+- `kernel.test.ts` 用内存传输替身覆盖 body 能力闸门、参数校验、LOD 映射、
+  import/export 格式拒绝、dispose 幂等；
 - `kernel.integration.test.ts` 与 factory 真机用例打印
-  **`﹣ … (skipped) # 未设置 BIO_OCCT_NATIVE_BIN…`**，摘要计 skipped，
-  不是"跳过即通过"。
+  **`﹣ … (skipped) # 未设置 BIO_OCCT_NATIVE_BIN…`**，摘要计 skipped。
 
 有 binary：
 
 ```bash
-BIO_OCCT_NATIVE_BIN=/tmp/bio-occt-sidecar/bin/bio-occt-sidecar \
+BIO_OCCT_NATIVE_BIN=/tmp/bio-occt-sidecar-p263/bin/bio-occt-sidecar \
   node --test packages/bio-occt-native/src/kernel.integration.test.ts
 ```
 
-真机 4 条全过（本项目实测）：capabilities、status、控制网读改 + 未修剪面、
-未绑定方法拒绝。另在 `examples/bio-demo-web/src/solid-native.test.ts` 有一条
-工厂真机用例（有 binary 才跑）。
-
----
-
-## 9. K4 待办（明确不在 K3）
-
-1. body 构造（箱/球/柱/锥）、布尔、变换、质量属性/惯性矩、射线查询；
-2. 曲线/曲面构造（`GeoCurveKernel` / `GeoSurfaceKernel`）与 B-Rep 编辑；
-3. 真正的 untrim（trimmed face + 历史）与 `trimHistory`；
-4. STEP/IGES/BREP IO（重新打开 DataExchange，体积/许可再评估）；
-5. 大装配/并行（TBB）与内存预算；session 持久化/回收；
-6. 把 K3 的最小内核接进 demo 服务层需要先补 `SolidKernelClient` 形状的
-   曲线/曲面/B-rep —— 那之前 demo 的 `/api/solid/*` 继续走 wasm。
+真机 11 条全过：能力表、status、箱/球/柱/锥、布尔三运算、变换、网格化、
+四类查询、BREP/STL IO、STEP/IGES 拒绝、dispose/畸形参数、控制网回归。

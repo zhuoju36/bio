@@ -39,18 +39,37 @@ import { spawn } from 'node:child_process'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { accessSync, constants, existsSync } from 'node:fs'
 
-import { messageOf } from '@zhuoju36/bio-solid'
-import type { Vec3 } from '@zhuoju36/bio-solid'
+import {
+  BOOLEAN_OPS,
+  IMPORT_FORMATS,
+  IO_FORMATS,
+  PRIMITIVE_KINDS,
+  messageOf,
+} from '@zhuoju36/bio-solid'
+import type {
+  BooleanOp,
+  CreateBodySpec,
+  ImportFormat,
+  IoFormat,
+  SolidQuery,
+  TransformSpec,
+  Vec3,
+} from '@zhuoju36/bio-solid'
 
 import { NativeOcctSidecarError, isNativeSidecarErrorCode } from './errors.ts'
 import {
+  NATIVE_BODY_IMPORT_MAX_BYTES,
   NATIVE_SIDECAR_DEFAULT_STARTUP_TIMEOUT_MS,
   NATIVE_SIDECAR_DEFAULT_TIMEOUT_MS,
   NATIVE_SIDECAR_MAX_LINE_CHARS,
   NATIVE_SIDECAR_MAX_MESH_TO_BREP_TRIANGLES,
   encodeRequestLine,
+  parseBodyInfoResult,
+  parseBodyQueryResult,
+  parseBodyTessellationResult,
   parseControlNet,
   parseDisposedResult,
+  parseExportResult,
   parseFaceResult,
   parseHandshakeResult,
   parseMeshBrepResult,
@@ -61,7 +80,11 @@ import {
   parseTessellationResult,
 } from './protocol.ts'
 import type {
+  NativeBodyInfo,
+  NativeBodyQueryResult,
+  NativeBodyTessellation,
   NativeControlNet,
+  NativeExportResult,
   NativeFaceResult,
   NativeMeshBrepResult,
   NativeSidecarCapabilities,
@@ -112,6 +135,12 @@ export interface FilletBoxSpec {
   readonly radius: number
   readonly origin?: Vec3
   readonly deflection?: number
+}
+
+/** body 网格化参数（K3）：`chord` 是弦高、`angle` 是角度偏差（弧度）。 */
+export interface NativeBodyTessellationOptions {
+  readonly chord?: number
+  readonly angle?: number
 }
 
 /** `createBsplineSurface` 参数（clamped 均匀节点由 sidecar 生成）。 */
@@ -398,6 +427,22 @@ export class NativeOcctSidecar {
     child.stderr.on('data', (chunk: string) => {
       this.#onStderr(chunk)
     })
+    // 进程被 SIGKILL 后，向 stdin 写入会异步触发 EPIPE；没有这个监听会变成
+    // 未处理的 'error' 事件（Node 直接终止宿主进程）。在途请求按 crashed
+    // 拒绝，下一条调用仍由 start()/exit 事件走自动重启。
+    child.stdin.on('error', (error: Error) => {
+      if (this.#child !== child) return
+      // 必须丢弃进程（child/handshake 一起清空）：只拒绝在途请求的话，下一条
+      // 调用会看到"child 还在"而把请求又写到已死的 stdin 上，陷入连续 EPIPE。
+      // 清空后下一条调用由 start() 自动 spawn + 重新握手。
+      this.#discardProcess(
+        new NativeOcctSidecarError(
+          'sidecar-crashed',
+          `向 sidecar stdin 写入失败：${messageOf(error)}`,
+          this.#stderrTail(),
+        ),
+      )
+    })
     child.on('error', (error: Error) => {
       if (this.#child !== child) return
       this.#failPending(
@@ -563,7 +608,7 @@ export class NativeOcctSidecar {
     }
     this.#sequence += 1
     const id = this.#sequence
-    return new Promise<unknown>((resolve, reject) => {
+    const promise = new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (!this.#pending.has(id)) return
         this.#pending.delete(id)
@@ -597,6 +642,7 @@ export class NativeOcctSidecar {
         )
       }
     })
+    return promise
   }
 
   /** 串行执行一次调用（自动启动/重启）。 */
@@ -868,6 +914,214 @@ export class NativeOcctSidecar {
       return parseMeshBrepResult(result, this.#maxTriangles())
     })
   }
+
+  /* ─────────────────── body（K3 完整 SolidKernel 核心） ─────────────────── */
+
+  /** 建基本体 body；返回 bodyId、质量属性与面数。 */
+  async createBody(sessionId: string, spec: CreateBodySpec): Promise<NativeBodyInfo> {
+    const params: Record<string, unknown> = {
+      sessionId: assertId(sessionId, 'sessionId'),
+      kind: spec.kind,
+      size: assertBodySize(spec.kind, spec.size),
+    }
+    if (spec.position !== undefined) {
+      params['position'] = [...assertVec3(spec.position, 'position')]
+    }
+    return this.#enqueue(async () => {
+      this.#requireCapability('bodyCreate', 'createBody')
+      const result = await this.#send('createBody', params, this.#options.timeoutMs)
+      return parseBodyInfoResult(result, 'createBody')
+    })
+  }
+
+  /** 布尔运算；返回**新** body（输入保留，调用方自己 dispose）。 */
+  async booleanBody(
+    sessionId: string,
+    op: BooleanOp,
+    a: string,
+    b: string,
+  ): Promise<NativeBodyInfo> {
+    if (!(BOOLEAN_OPS as readonly string[]).includes(op)) {
+      throwInvalid(`未知布尔运算：${String(op)}（可选 union / cut / common）。`)
+    }
+    const left = assertId(a, 'a')
+    const right = assertId(b, 'b')
+    if (left === right) throwInvalid('布尔运算的两个 body 不能相同（b）。')
+    const params = {
+      sessionId: assertId(sessionId, 'sessionId'),
+      op,
+      a: left,
+      b: right,
+    }
+    return this.#enqueue(async () => {
+      this.#requireCapability('bodyBoolean', 'booleanBody')
+      const result = await this.#send('booleanBody', params, this.#options.timeoutMs)
+      return parseBodyInfoResult(result, 'booleanBody')
+    })
+  }
+
+  /** 就地变换 body（bodyId 不变）；顺序固定为缩放 → 旋转 → 平移。 */
+  async transformBody(sessionId: string, spec: TransformSpec): Promise<NativeBodyInfo> {
+    const params = assertTransformSpec(spec)
+    params['sessionId'] = assertId(sessionId, 'sessionId')
+    return this.#enqueue(async () => {
+      this.#requireCapability('bodyTransform', 'transformBody')
+      const result = await this.#send('transformBody', params, this.#options.timeoutMs)
+      return parseBodyInfoResult(result, 'transformBody')
+    })
+  }
+
+  /** 网格化 body；`chord`/`angle` 缺省由 sidecar 决定（1 cm / 0.5 rad）。 */
+  async tessellateBody(
+    sessionId: string,
+    bodyId: string,
+    options: NativeBodyTessellationOptions = {},
+  ): Promise<NativeBodyTessellation> {
+    const params: Record<string, unknown> = {
+      sessionId: assertId(sessionId, 'sessionId'),
+      bodyId: assertId(bodyId, 'bodyId'),
+    }
+    if (options.chord !== undefined) params['deflection'] = assertDeflection(options.chord)
+    if (options.angle !== undefined) params['angle'] = assertAngle(options.angle)
+    return this.#enqueue(async () => {
+      this.#requireCapability('bodyTessellate', 'tessellateBody')
+      const result = await this.#send('tessellateBody', params, this.#options.timeoutMs)
+      return parseBodyTessellationResult(result, this.#maxTriangles())
+    })
+  }
+
+  /**
+   * body 查询（mass/bbox/valid/ray）。
+   *
+   * ray 的 direction 在客户端归一化：sidecar 的 `distance` 是沿单位方向的米数，
+   * 不归一化会让它变成"方向向量长度倍"。
+   */
+  async queryBody(
+    sessionId: string,
+    bodyId: string,
+    query: SolidQuery,
+  ): Promise<NativeBodyQueryResult> {
+    const params = {
+      sessionId: assertId(sessionId, 'sessionId'),
+      bodyId: assertId(bodyId, 'bodyId'),
+      query: assertQuery(query),
+    }
+    return this.#enqueue(async () => {
+      this.#requireCapability('bodyQuery', 'queryBody')
+      const result = await this.#send('queryBody', params, this.#options.timeoutMs)
+      return parseBodyQueryResult(result)
+    })
+  }
+
+  /** 从 BREP 文本导入 body（STEP/IGES 在最小构建里明确报 unsupported-format）。 */
+  async importBody(
+    sessionId: string,
+    format: ImportFormat,
+    bytes: Uint8Array,
+  ): Promise<NativeBodyInfo> {
+    if (!(IMPORT_FORMATS as readonly string[]).includes(format)) {
+      throwInvalid(`不支持的导入格式：${String(format)}（本期 step / iges / brep；STL 只导出）。`)
+    }
+    if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
+      throwInvalid('导入字节不能为空（Uint8Array）。')
+    }
+    if (bytes.length > NATIVE_BODY_IMPORT_MAX_BYTES) {
+      throw new NativeOcctSidecarError(
+        'sidecar-limit-exceeded',
+        `导入字节 ${bytes.length} 超过上限 ${NATIVE_BODY_IMPORT_MAX_BYTES}；` +
+          '请先精简文件或拆分导入。',
+      )
+    }
+    const params = {
+      sessionId: assertId(sessionId, 'sessionId'),
+      format,
+      bytesBase64: Buffer.from(bytes).toString('base64'),
+    }
+    return this.#enqueue(async () => {
+      this.#requireImportCapability(format)
+      const result = await this.#send('importBody', params, this.#options.timeoutMs)
+      return parseBodyInfoResult(result, 'importBody')
+    })
+  }
+
+  /** 导出 body（brep / stl 可用；step / iges 在最小构建里明确拒绝）。 */
+  async exportBody(
+    sessionId: string,
+    bodyId: string,
+    format: IoFormat,
+  ): Promise<NativeExportResult> {
+    if (!(IO_FORMATS as readonly string[]).includes(format)) {
+      throwInvalid(`不支持的导出格式：${String(format)}（本期 step / iges / stl / brep）。`)
+    }
+    const params = {
+      sessionId: assertId(sessionId, 'sessionId'),
+      bodyId: assertId(bodyId, 'bodyId'),
+      format,
+    }
+    return this.#enqueue(async () => {
+      this.#requireExportCapability(format)
+      const result = await this.#send('exportBody', params, this.#options.timeoutMs)
+      return parseExportResult(result)
+    })
+  }
+
+  /** 释放 body；不存在返回 false（幂等）。 */
+  async disposeBody(sessionId: string, bodyId: string): Promise<boolean> {
+    const params = {
+      sessionId: assertId(sessionId, 'sessionId'),
+      bodyId: assertId(bodyId, 'bodyId'),
+    }
+    return this.#enqueue(async () => {
+      this.#requireCapability('bodyDispose', 'disposeBody')
+      const result = await this.#send('disposeBody', params, this.#options.timeoutMs)
+      return parseDisposedResult(result, 'disposeBody')
+    })
+  }
+
+  #requireCapability(capability: keyof NativeSidecarCapabilities, method: string): void {
+    const caps = this.#handshake?.capabilities
+    if (caps === undefined || caps[capability] !== true) {
+      throw new NativeOcctSidecarError(
+        'sidecar-capability-missing',
+        `该 sidecar 构建未声明 ${capability} 能力（${method}）；` +
+          '请按 native/occt-sidecar/README.md 重新构建 sidecar。',
+      )
+    }
+  }
+
+  #requireImportCapability(format: ImportFormat): void {
+    if (format === 'step' || format === 'iges') {
+      const caps = this.#handshake?.capabilities
+      const available =
+        format === 'step' ? caps?.stepImport === true : caps?.igesImport === true
+      if (!available) {
+        throw new NativeOcctSidecarError(
+          'sidecar-unsupported-format',
+          `该 sidecar 构建未编译 DataExchange，不支持 ${format} 导入；` +
+            '只支持 brep（BRepTools 文本）。',
+        )
+      }
+      return
+    }
+    this.#requireCapability('brepImport', 'importBody')
+  }
+
+  #requireExportCapability(format: IoFormat): void {
+    if (format === 'step' || format === 'iges') {
+      const caps = this.#handshake?.capabilities
+      const available =
+        format === 'step' ? caps?.stepExport === true : caps?.igesExport === true
+      if (!available) {
+        throw new NativeOcctSidecarError(
+          'sidecar-unsupported-format',
+          `该 sidecar 构建未编译 DataExchange，不支持 ${format} 导出；` +
+            '只支持 brep / stl。',
+        )
+      }
+      return
+    }
+    this.#requireCapability(format === 'brep' ? 'brepExport' : 'stlExport', 'exportBody')
+  }
 }
 
 /** sidecar 错误响应 → 客户端错误；未知 code 归到 `sidecar-operation-failed`。 */
@@ -909,6 +1163,119 @@ function assertDeflection(value: number): number {
     throwInvalid(`deflection 必须是正有限数（收到 ${String(value)}）。`)
   }
   return value
+}
+
+/** 角度偏差与契约同口径：`(0, π)` 内。 */
+function assertAngle(value: number): number {
+  if (!Number.isFinite(value) || value <= 0 || value >= Math.PI) {
+    throwInvalid(`angle 必须在 (0, π) 内（弧度，收到 ${String(value)}）。`)
+  }
+  return value
+}
+
+/**
+ * 按 kind 校验 `size` 并只保留该 kind 需要的分量。
+ *
+ * 契约允许调用方多传（例如柱的第三项被忽略）；这里保留多余分量会让 sidecar
+ * 的"按索引取"依赖数组长度，不如在边界就裁到 need。
+ */
+function assertBodySize(kind: CreateBodySpec['kind'], size: readonly number[]): number[] {
+  if (!(PRIMITIVE_KINDS as readonly string[]).includes(kind)) {
+    throwInvalid(`未知基本体 kind：${String(kind)}（可选 box / cylinder / cone / sphere）。`)
+  }
+  if (!Array.isArray(size)) throwInvalid('size 必须是数值数组。')
+  const needed = kind === 'box' ? 3 : kind === 'cylinder' ? 2 : kind === 'cone' ? 3 : 1
+  if (size.length < needed) {
+    throwInvalid(`kind=${kind} 需要至少 ${needed} 个 size 分量（收到 ${size.length}）。`)
+  }
+  const values: number[] = []
+  for (let index = 0; index < needed; index += 1) {
+    const value = size[index]
+    if (value === undefined || !Number.isFinite(value)) {
+      throwInvalid(`size[${index}] 必须是有限数值（收到 ${String(value)}）。`)
+    }
+    // 锥的 radius2 允许 0（尖锥）；其余分量必须 > 0。
+    const allowZero = kind === 'cone' && index === 1
+    if (allowZero ? value < 0 : value <= 0) {
+      throwInvalid(`size[${index}] 必须${allowZero ? '非负' : '大于 0'}（收到 ${value}）。`)
+    }
+    values.push(value)
+  }
+  return values
+}
+
+/** 归一化方向向量；零向量明确拒绝（不能让 sidecar 收到 NaN）。 */
+function assertDirection(value: Readonly<Vec3>, what: string): Vec3 {
+  const vector = assertVec3(value, what)
+  const length = Math.hypot(vector[0], vector[1], vector[2])
+  if (!Number.isFinite(length) || length <= 0) {
+    throwInvalid(`${what} 不能是零向量（收到 ${JSON.stringify(vector)}）。`)
+  }
+  return [vector[0] / length, vector[1] / length, vector[2] / length]
+}
+
+/** 变换参数 → 协议对象；顺序由 sidecar 固定为缩放 → 旋转 → 平移。 */
+function assertTransformSpec(spec: TransformSpec): Record<string, unknown> {
+  const params: Record<string, unknown> = { bodyId: assertId(spec.bodyId, 'bodyId') }
+  let hasTransform = false
+  if (spec.translate !== undefined) {
+    params['translate'] = [...assertVec3(spec.translate, 'translate')]
+    hasTransform = true
+  }
+  if (spec.rotate !== undefined) {
+    const axis = assertDirection(spec.rotate.axis, 'rotate.axis')
+    if (!Number.isFinite(spec.rotate.angle)) {
+      throwInvalid(`rotate.angle 必须是有限数（收到 ${String(spec.rotate.angle)}）。`)
+    }
+    const rotate: Record<string, unknown> = {
+      axis: [...axis],
+      angle: spec.rotate.angle,
+    }
+    if (spec.rotate.center !== undefined) {
+      rotate['center'] = [...assertVec3(spec.rotate.center, 'rotate.center')]
+    }
+    params['rotate'] = rotate
+    hasTransform = true
+  }
+  if (spec.scale !== undefined) {
+    if (!Number.isFinite(spec.scale) || spec.scale <= 0) {
+      throwInvalid(`scale 必须是有限正数（收到 ${String(spec.scale)}）。`)
+    }
+    params['scale'] = spec.scale
+    hasTransform = true
+  }
+  if (!hasTransform) {
+    throwInvalid('transform 至少需要 translate / rotate / scale 之一。')
+  }
+  return params
+}
+
+/** 查询参数按 kind 校验；ray 的 direction 归一化后发送。 */
+function assertQuery(query: SolidQuery): SolidQuery {
+  switch (query.kind) {
+    case 'mass': {
+      if (query.withInertia !== undefined && typeof query.withInertia !== 'boolean') {
+        throwInvalid('query.withInertia 给出时必须是布尔值。')
+      }
+      return query
+    }
+    case 'bbox':
+    case 'valid':
+      return query
+    case 'ray':
+      return {
+        kind: 'ray',
+        ray: {
+          origin: assertVec3(query.ray.origin, 'query.ray.origin'),
+          direction: assertDirection(query.ray.direction, 'query.ray.direction'),
+        },
+      }
+    default: {
+      // `SolidQuery` 是判别联合，正常不会到这里；协议边界仍要如实报出未知值。
+      const unknownQuery: { kind?: unknown } = query
+      throwInvalid(`未知查询 kind：${String(unknownQuery.kind)}。`)
+    }
+  }
 }
 
 function assertDegree(value: number, poles: number, what: string): number {
