@@ -1,0 +1,47 @@
+AutoRemesher wasm 未找到：真实重网格断言将 SKIP，只验证 503 禁用与UI失败路径
+SKIP 真实 wasm 产物（BIO_QUADREMESH_WASM / /tmp/p260-quad-wasm）：构建：source ~/dev/emsdk/emsdk_env.sh && packages/bio-mesh/probe/build-wasm.sh
+演示服务 PID=421726（端口 5311，数据 /tmp/p288-accept-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5311
+PASS 演示服务就绪（arch-scheme）
+PASS API 创建单位立方体：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"orde
+立方体 id=ms-1
+PASS API 创建 2×2 开口平面：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"orde
+PASS API 创建 4×3×0.2 带窗洞墙板：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"orde
+PASS 3 个夹具写入（undo 深度 3）：3
+PASS quadremesh：无 wasm → 503 禁用（不伪造）：{"ok":false,"error":{"code":"mesh-unavailable","message":"未找到 AutoRemesher wasm（BIO_QUADREMESH_WASM 或 /tmp/p260-quad-wasm）：四边形重网格已禁用。构建：source ~/dev/emsdk/emsdk_env.sh && packages/bio-mesh/probe/build
+PASS quadremesh：503 消息说明缺 wasm 与构建方法：未找到 AutoRemesher wasm（BIO_QUADREMESH_WASM 或 /tmp/p260-quad-wasm）：四边形重网格已禁用。构建：source ~/dev/emsdk/emsdk_env.sh && packages/bio-mesh/probe/build-wasm.sh
+SKIP 真实 wasm 的 API 质量断言：跳过原因：未找到产物
+PASS quadremesh：缺 targetEdgeLength → 400（不伪装自动）：{"ok":false,"error":{"code":"mesh-invalid-parameter","message":"targetEdgeLength 必须是有限正数（米；实际是 undefined）","field":"targetEdgeLength"}}
+PASS quadremesh：提示面数 0 → 400 field=targetQuadCount：{"ok":false,"error":{"code":"mesh-invalid-parameter","message":"targetQuadCount 必须是 ≥1 的整数（仅提示；实际是 0）","field":"targetQuadCount"}}
+PASS quadremesh：负目标边长 → 400：{"ok":false,"error":{"code":"mesh-invalid-parameter","message":"targetEdgeLength 必须是有限正数（米；实际是 -1）","field":"targetEdgeLength"}}
+PASS quadremesh：字符串目标边长 → 400：{"ok":false,"error":{"code":"mesh-invalid-parameter","message":"targetEdgeLength 必须是有限正数（米；实际是 0.1）","field":"targetEdgeLength"}}
+PASS quadremesh：禁用时未知 meshId 也回 503（能力优先）：{"ok":false,"error":{"code":"mesh-unavailable","message":"未找到 AutoRemesher wasm（BIO_QUADREMESH_WASM 或 /tmp/p260-quad-wasm）：四边形重网格已禁用。构建：source ~/dev/emsdk/emsdk
+SKIP 闸门拒绝断言（需要 wasm 可用）
+PASS 页面加载并同步 3 个网格夹具
+PASS AI 工具表包含 cad.mesh_quadremesh
+PASS cad.mesh_quadremesh impact=reversible：reversible
+PASS cad.mesh_quadremesh required=[objectId,targetEdgeLength]：["objectId","targetEdgeLength"]
+PASS cad.mesh_quadremesh 标题/说明写明四边与“不承诺面数”：{"title":"网格四边重网格","description":"按目标边长做 quad-dominant 重网格并**更新原对象**（一条 undo），保留 3–6 边面与四边拓扑元数据。targetEdgeLength 是"}
+PASS ?mesh.quadremesh 帮助列出处法：）
+按目标边长生成 quad-dominant 网格（保留 3–6 边面）；先预览质量报告再应用。
+  preview                预览结果与质量报告（不写文档）
+  apply                  应用当前预览（一条 undo）
+  cancel                 取消预览
+  edge / e / length / l  目标边长（米，必填）
+  hint / h               目标面数提示（只用于对照，不承诺）
+PASS 对话框标题为四边重网格
+PASS 对话框默认目标边长 > 0（按表面积估算）：0.0775
+PASS 对话框提供可选目标面数提示输入
+PASS 对话框空目标边长内联报错（不提交）：四边重网格需要目标边长（米，> 0）。
+PASS 对话框校验失败零写入、零预览：3
+PASS 对话框内联错误文案指向目标边长
+PASS 对话框：无 wasm 时显示禁用原因（不伪造预览）：未找到 AutoRemesher wasm（BIO_QUADREMESH_WASM 或 /tmp/p260-quad-wasm）：四边形重网格已禁用。构建：source ~/dev/emsdk/emsdk_env.sh && packages/bio-mesh/probe/build-wasm.sh
+PASS 对话框：禁用时零写入
+PASS 对话框取消关闭（禁用路径）
+SKIP 对话框真实预览/应用/undo（需要 wasm）
+PASS 0 pageerror
+PASS 0 非预期 console error：[]
+PASS 0 原生 dialog
+
+断言：30/30 通过（跳过 4 条）
+结果：PASS

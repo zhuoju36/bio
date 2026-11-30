@@ -1,7 +1,12 @@
 # P260 网格 M4b：QuadRemesh 质量探针（AutoRemesher wasm）
 
-> 状态：**探针完成；门槛未通过 → 不注册 `mesh.quadremesh`，M4b 产品化阻塞**
+> 状态：**探针完成；门槛未通过 → 当时不注册 `mesh.quadremesh`，M4b 产品化阻塞**
 > （2026-11-30）。本文只报告实测数据与判定，不包含也不伪造任何产品命令。
+>
+> **后续（2026-11-30，P288）**：用户决策保留 QuadRemesh，契约改为
+> `targetEdgeLength`（不承诺目标面数），已实现最小产品；
+> “不注册命令”的结论只描述 P260 当时状态，见
+> [p288-quadremesh-product.md](p288-quadremesh-product.md)。
 > 关联：[p252-quadremesh-decision.md](p252-quadremesh-decision.md)（M4a 选型）、
 > [p248-mesh-smooth.md](p248-mesh-smooth.md) §7（QuadRemesh 缺口）、
 > [p250-mesh-boolean.md](p250-mesh-boolean.md)、[p193-remesh.md](p193-remesh.md)。
