@@ -4964,3 +4964,129 @@ test('多重曲面重建（P266）：recapture 一条 undo、保留样式/溯源
     422,
   )
 })
+
+// ─────────────────────── 文档级 NURBS 曲面（P293） ───────────────────────
+
+test('P293 POST /api/geo/objects kind:nurbs-surface：创建/撤销/重开，surface-spec 给 control-net 步骤', () => {
+  const { service } = makeService()
+  const poles = [
+    [[0, 0, 0], [0, 1, 0], [0, 2, 0]],
+    [[1, 0, 0], [1, 1, 0], [1, 2, 0]],
+    [[2, 0, 0], [2, 1, 0], [2, 2, 0]],
+  ]
+  const response = service.create({
+    kind: 'nurbs-surface',
+    degreeU: 2,
+    degreeV: 2,
+    poles,
+    knotsU: [0, 1],
+    multiplicitiesU: [3, 3],
+    knotsV: [0, 1],
+    multiplicitiesV: [3, 3],
+    closedU: false,
+    closedV: false,
+  })
+  assert.equal(response.status, 200)
+  const id = createdId(response)
+  assert.equal(id, 'sf-1')
+  assert.equal(historyOf(response).undoLabel, '创建 NURBS 曲面')
+  const object = objectOf(documentOf(response), id)
+  assert.equal(object.kind, 'nurbs-surface')
+  if (object.kind !== 'nurbs-surface') return
+  assert.deepEqual(object.poles, poles)
+  assert.deepEqual(object.knotsU, [0, 1])
+  assert.equal(documentOf(response).counters.surface, 1)
+
+  // surface-spec：单步 control-net（客户端按它走 native sidecar）。
+  const spec = service.surfaceSpec(id)
+  assert.equal(spec.status, 200)
+  const steps = spec.body['steps']
+  assert.ok(Array.isArray(steps) && steps.length === 1)
+  const step = steps[0] as Record<string, unknown>
+  assert.equal(step['type'], 'control-net')
+  const surface = step['surface'] as Record<string, unknown>
+  assert.equal(surface['degreeU'], 2)
+  assert.deepEqual(surface['poles'], poles)
+
+  // 保存/重开：控制网随文档走。
+  const saved = service.save()
+  assert.equal(saved.status, 200)
+  const reopened = service.open()
+  assert.equal(reopened.status, 200)
+  const reopenedObject = objectOf(documentOf(reopened), id)
+  assert.equal(reopenedObject.kind, 'nurbs-surface')
+  if (reopenedObject.kind === 'nurbs-surface') {
+    assert.deepEqual(reopenedObject.poles, poles)
+    assert.deepEqual(reopenedObject.multiplicitiesV, [3, 3])
+  }
+})
+
+test('P293 PATCH 极点：一条 undo；非法网格 422 零写入；形状错误 400', () => {
+  const { service } = makeService()
+  const poles = [
+    [[0, 0, 0], [0, 1, 0], [0, 2, 0]],
+    [[1, 0, 0], [1, 1, 0], [1, 2, 0]],
+    [[2, 0, 0], [2, 1, 0], [2, 2, 0]],
+  ]
+  const created = service.create({
+    kind: 'nurbs-surface',
+    degreeU: 2,
+    degreeV: 2,
+    poles,
+    knotsU: [0, 1],
+    multiplicitiesU: [3, 3],
+    knotsV: [0, 1],
+    multiplicitiesV: [3, 3],
+    closedU: false,
+    closedV: false,
+  })
+  const id = createdId(created)
+  const movedPoles = poles.map((row) => row.map((point) => [...point]))
+  const movedRow = movedPoles[1]
+  assert.ok(movedRow !== undefined)
+  movedRow[1] = [1, 1, 4]
+  const updated = service.update({ id, patch: { poles: movedPoles } })
+  assert.equal(updated.status, 200)
+  assert.equal(historyOf(updated).undoLabel, '更新 NURBS 曲面')
+  const object = objectOf(documentOf(updated), id)
+  assert.ok(object.kind === 'nurbs-surface')
+  if (object.kind === 'nurbs-surface') assert.deepEqual(object.poles[1]?.[1], [1, 1, 4])
+
+  // 撤销恢复旧极点（一条 undo）。
+  const undone = service.undo()
+  assert.equal(undone.status, 200)
+  const restored = objectOf(documentOf(undone), id)
+  assert.ok(restored.kind === 'nurbs-surface')
+  if (restored.kind === 'nurbs-surface') assert.deepEqual(restored.poles[1]?.[1], [1, 1, 0])
+
+  // 重数之和对不上 → 422，零写入。
+  const before = serializeArchDocument(documentOf(undone))
+  const depth = historyOf(undone).depth
+  const invalid = service.update({ id, patch: { multiplicitiesU: [2, 2] } })
+  assert.equal(invalid.status, 422)
+  const current = service.state()
+  assert.equal(serializeArchDocument(documentOf(current)), before)
+  assert.equal(historyOf(current).depth, depth)
+
+  // 极点少于 2×2 → 422（形状合法、几何契约不满足，交给文档校验器）。
+  const ragged = service.update({ id, patch: { poles: [[[0, 0, 0]]] } })
+  assert.equal(ragged.status, 422)
+  // 极点不是数组 → 400（HTTP 形状错误）。
+  const notGrid = service.update({ id, patch: { poles: 'nope' } })
+  assert.equal(notGrid.status, 400)
+  // 未知字段 → 400。
+  const extra = service.create({
+    kind: 'nurbs-surface',
+    degreeU: 1,
+    degreeV: 1,
+    poles: [[[0, 0, 0], [0, 1, 0]], [[1, 0, 0], [1, 1, 0]]],
+    knotsU: [0, 1],
+    multiplicitiesU: [2, 2],
+    knotsV: [0, 1],
+    multiplicitiesV: [2, 2],
+    closedU: false,
+    closedV: false,
+    controlNet: [],
+  })
+  assert.equal(extra.status, 400)
+})

@@ -62,6 +62,11 @@ export const GEO_ISSUE_CODES = [
   'geo-offset-curve-invalid',
   /** 真 NURBS 曲线的次数/极点/权/节点/重数不满足 `Geom_BSplineCurve_1` 的口径。 */
   'geo-nurbs-curve-invalid',
+  /**
+   * 文档级 NURBS 曲面的控制网不合法：次数/极点网格/权/节点重数/闭合标志不满足
+   * `Geom_BSplineSurface_1` 的口径，或节点不是本阶段支持的 clamped 均匀节点。
+   */
+  'geo-nurbs-surface-invalid',
   'geo-extrude-surface-invalid',
   'geo-revolve-surface-invalid',
   'geo-loft-surface-invalid',
@@ -148,6 +153,7 @@ const KIND_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an' | 'blk
   'trimmed-curve': 'cv',
   'offset-curve': 'cv',
   'nurbs-curve': 'cv',
+  'nurbs-surface': 'sf',
   'planar-surface': 'sf',
   'extrude-surface': 'sf',
   'revolve-surface': 'sf',
@@ -180,6 +186,7 @@ const GEO_OBJECT_KINDS = [
   'trimmed-curve',
   'offset-curve',
   'nurbs-curve',
+  'nurbs-surface',
   'extrude-surface',
   'revolve-surface',
   'loft-surface',
@@ -972,12 +979,14 @@ function readNurbsNumberArray(
   strictlyIncreasing: boolean,
   objectId: GeoObjectId | undefined,
   issues: GeoIssue[],
+  code: GeoIssueCode = 'geo-nurbs-curve-invalid',
+  labelPrefix = 'nurbs-curve',
 ): number[] | undefined {
   if (!Array.isArray(value)) {
     pushIssue(
       issues,
-      'geo-nurbs-curve-invalid',
-      `nurbs-curve.${field} 必须是数字数组`,
+      code,
+      `${labelPrefix}.${field} 必须是数字数组`,
       path,
       objectId,
     )
@@ -986,8 +995,8 @@ function readNurbsNumberArray(
   if (value.length < minimum) {
     pushIssue(
       issues,
-      'geo-nurbs-curve-invalid',
-      `nurbs-curve.${field} 至少需要 ${minimum} 项（当前 ${value.length} 项）`,
+      code,
+      `${labelPrefix}.${field} 至少需要 ${minimum} 项（当前 ${value.length} 项）`,
       path,
       objectId,
     )
@@ -1001,8 +1010,8 @@ function readNurbsNumberArray(
     if (!isFiniteNumber(entry)) {
       pushIssue(
         issues,
-        'geo-nurbs-curve-invalid',
-        `nurbs-curve.${field}[${index}] 必须是有限数字，实际是 ${String(entry)}`,
+        code,
+        `${labelPrefix}.${field}[${index}] 必须是有限数字，实际是 ${String(entry)}`,
         `${path}[${index}]`,
         objectId,
       )
@@ -1013,8 +1022,8 @@ function readNurbsNumberArray(
     if (strictlyIncreasing && previous !== undefined && !(entry > previous)) {
       pushIssue(
         issues,
-        'geo-nurbs-curve-invalid',
-        `nurbs-curve.${field} 必须严格升序：${field}[${index}]=${entry} 不大于前一个节点 ${previous}`,
+        code,
+        `${labelPrefix}.${field} 必须严格升序：${field}[${index}]=${entry} 不大于前一个节点 ${previous}`,
         `${path}[${index}]`,
         objectId,
       )
@@ -1264,6 +1273,454 @@ function validateNurbsCurveObject(
       `${path}.multiplicities`,
       objectId,
     )
+  }
+}
+
+/** 曲面次数：整数 1..25（OCCT `MaxDegree()`），且必须小于对应方向极点数。 */
+function readNurbsSurfaceDegree(
+  value: unknown,
+  field: 'degreeU' | 'degreeV',
+  poleCount: number | undefined,
+  path: string,
+  objectId: GeoObjectId | undefined,
+  issues: GeoIssue[],
+): number | undefined {
+  if (typeof value !== 'number' || !Number.isInteger(value)) {
+    pushIssue(
+      issues,
+      'geo-nurbs-surface-invalid',
+      `nurbs-surface.${field} 必须是整数次数（1..${NURBS_MAX_DEGREE}），实际是 ${String(value)}`,
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  if (value < 1 || value > NURBS_MAX_DEGREE) {
+    pushIssue(
+      issues,
+      'geo-nurbs-surface-invalid',
+      `nurbs-surface.${field} 必须在 1..${NURBS_MAX_DEGREE} 内（当前 ${value}）`,
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  if (poleCount !== undefined && poleCount < value + 1) {
+    pushIssue(
+      issues,
+      'geo-nurbs-surface-invalid',
+      `nurbs-surface.${field}=${value} 要求该方向至少 ${value + 1} 个极点（当前 ${poleCount} 个）`,
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  return value
+}
+
+/**
+ * clamped 均匀节点：degree p、极点数 n → 不同节点 0..n-p（共 n-p+1 个），首尾
+ * 重数 p+1、中间 1。这是 native `createBsplineSurface` 的节点口径，也是本阶段
+ * 文档唯一接受的节点向量（任意节点向量还没有构造入口）。
+ */
+function clampedUniformKnotsOf(
+  poleCount: number,
+  degree: number,
+): { readonly knots: number[]; readonly multiplicities: number[] } | undefined {
+  const distinct = poleCount - degree
+  if (!Number.isInteger(distinct) || distinct < 1) return undefined
+  const knots: number[] = []
+  for (let index = 0; index <= distinct; index += 1) knots.push(index)
+  const multiplicities = knots.map((_knot, index) =>
+    index === 0 || index === knots.length - 1 ? degree + 1 : 1,
+  )
+  return { knots, multiplicities }
+}
+
+/**
+ * 文档级 NURBS 曲面校验（P293）：字段形状 + 与内核 `Geom_BSplineSurface_1` 同口径。
+ *
+ * 逐项检查：degreeU/V（1..25、小于极点数）、极点网格（矩形、每项 Vec3、行/列
+ * 2..64）、weights 形状与正数、knots/mults 严格升序且为正整数、重数上限
+ * （首尾 ≤ degree+1、内部 ≤ degree）、**非周期**重数之和 = 极点数 + degree + 1、
+ * 以及节点必须是 clamped 均匀节点（本阶段限制，原因见类型注释）。
+ *
+ * `closedU` / `closedV` 必须显式给布尔值；`true` 时要求首尾极点行/列在容差内
+ * 逐点重合——闭合是几何事实，不能只靠一个标志位。
+ *
+ * 与曲线校验器一样：畸形输入**只报问题、不抛异常**。
+ */
+function validateNurbsSurfaceObject(
+  raw: Record<string, unknown>,
+  path: string,
+  objectId: GeoObjectId | undefined,
+  issues: GeoIssue[],
+  tolerance: number,
+): void {
+  const code: GeoIssueCode = 'geo-nurbs-surface-invalid'
+  const polesValue = raw['poles']
+  let rows: number | undefined
+  let columns: number | undefined
+  let poles: Vec3[][] | undefined
+  if (!Array.isArray(polesValue)) {
+    pushIssue(
+      issues,
+      code,
+      'nurbs-surface.poles 必须是极点坐标网格（Vec3[][]；poles[u][v]）',
+      `${path}.poles`,
+      objectId,
+    )
+  } else if (polesValue.length < 2) {
+    rows = polesValue.length
+    pushIssue(
+      issues,
+      code,
+      `nurbs-surface.poles 至少需要 2 行极点（当前 ${polesValue.length} 行）`,
+      `${path}.poles`,
+      objectId,
+    )
+  } else if (polesValue.length > 64) {
+    rows = polesValue.length
+    pushIssue(
+      issues,
+      code,
+      `nurbs-surface.poles 行数不能超过 64（native sidecar 上限；当前 ${polesValue.length} 行）`,
+      `${path}.poles`,
+      objectId,
+    )
+  } else {
+    rows = polesValue.length
+    const parsed: Vec3[][] = []
+    let gridValid = true
+    for (let u = 0; u < polesValue.length; u += 1) {
+      const rowValue: unknown = polesValue[u]
+      if (!Array.isArray(rowValue)) {
+        pushIssue(
+          issues,
+          code,
+          `nurbs-surface.poles[${u}] 必须是 Vec3 数组（一行极点）`,
+          `${path}.poles[${u}]`,
+          objectId,
+        )
+        gridValid = false
+        continue
+      }
+      if (columns === undefined) columns = rowValue.length
+      if (rowValue.length < 2) {
+        pushIssue(
+          issues,
+          code,
+          `nurbs-surface.poles[${u}] 至少需要 2 个极点（当前 ${rowValue.length} 个）`,
+          `${path}.poles[${u}]`,
+          objectId,
+        )
+        gridValid = false
+        continue
+      }
+      if (rowValue.length > 64) {
+        pushIssue(
+          issues,
+          code,
+          `nurbs-surface.poles[${u}] 列数不能超过 64（当前 ${rowValue.length} 列）`,
+          `${path}.poles[${u}]`,
+          objectId,
+        )
+        gridValid = false
+        continue
+      }
+      if (rowValue.length !== columns) {
+        pushIssue(
+          issues,
+          code,
+          `nurbs-surface.poles 必须是矩形网格：第 0 行 ${columns} 个极点，` +
+            `第 ${u} 行 ${rowValue.length} 个`,
+          `${path}.poles[${u}]`,
+          objectId,
+        )
+        gridValid = false
+        continue
+      }
+      const parsedRow: Vec3[] = []
+      for (let v = 0; v < rowValue.length; v += 1) {
+        const pole = readCurvePoint(
+          rowValue[v],
+          `${path}.poles[${u}][${v}]`,
+          code,
+          issues,
+          objectId,
+          `nurbs-surface.poles[${u}][${v}]`,
+        )
+        if (pole === undefined) gridValid = false
+        else parsedRow.push(pole)
+      }
+      parsed.push(parsedRow)
+    }
+    if (gridValid && parsed.length === rows) poles = parsed
+  }
+
+  const degreeU = readNurbsSurfaceDegree(
+    raw['degreeU'],
+    'degreeU',
+    rows,
+    `${path}.degreeU`,
+    objectId,
+    issues,
+  )
+  const degreeV = readNurbsSurfaceDegree(
+    raw['degreeV'],
+    'degreeV',
+    columns,
+    `${path}.degreeV`,
+    objectId,
+    issues,
+  )
+
+  const weightsValue = raw['weights']
+  if (weightsValue !== undefined) {
+    if (!Array.isArray(weightsValue)) {
+      pushIssue(
+        issues,
+        code,
+        'nurbs-surface.weights 必须是正数网格（number[][]；不给键 = 非有理曲面）',
+        `${path}.weights`,
+        objectId,
+      )
+    } else {
+      if (rows !== undefined && weightsValue.length !== rows) {
+        pushIssue(
+          issues,
+          code,
+          `nurbs-surface.weights 行数必须等于极点行数（极点 ${rows} 行，weights ${weightsValue.length} 行）`,
+          `${path}.weights`,
+          objectId,
+        )
+      }
+      for (let u = 0; u < weightsValue.length; u += 1) {
+        const rowValue: unknown = weightsValue[u]
+        if (!Array.isArray(rowValue)) {
+          pushIssue(
+            issues,
+            code,
+            `nurbs-surface.weights[${u}] 必须是数字数组`,
+            `${path}.weights[${u}]`,
+            objectId,
+          )
+          continue
+        }
+        if (columns !== undefined && rowValue.length !== columns) {
+          pushIssue(
+            issues,
+            code,
+            `nurbs-surface.weights[${u}] 列数必须等于极点列数（极点 ${columns} 列，` +
+              `weights ${rowValue.length} 列）`,
+            `${path}.weights[${u}]`,
+            objectId,
+          )
+        }
+        for (let v = 0; v < rowValue.length; v += 1) {
+          const weight: unknown = rowValue[v]
+          if (!isFiniteNumber(weight) || !(weight > 0)) {
+            pushIssue(
+              issues,
+              code,
+              `nurbs-surface.weights[${u}][${v}] 必须是正有限数，实际是 ${String(weight)}；` +
+                '0/负数/NaN 会让 OCCT 的有理曲面构造失败',
+              `${path}.weights[${u}][${v}]`,
+              objectId,
+            )
+          }
+        }
+      }
+    }
+  }
+
+  let closedU: boolean | undefined
+  if (typeof raw['closedU'] !== 'boolean') {
+    pushIssue(
+      issues,
+      code,
+      'nurbs-surface.closedU 必须是布尔值（不闭合写 false；不能按极点猜）',
+      `${path}.closedU`,
+      objectId,
+    )
+  } else {
+    closedU = raw['closedU']
+  }
+  let closedV: boolean | undefined
+  if (typeof raw['closedV'] !== 'boolean') {
+    pushIssue(
+      issues,
+      code,
+      'nurbs-surface.closedV 必须是布尔值（不闭合写 false；不能按极点猜）',
+      `${path}.closedV`,
+      objectId,
+    )
+  } else {
+    closedV = raw['closedV']
+  }
+
+  // 节点/重数：U、V 各一遍，检查形状 + 与极点数/次数的求和口径 + clamped 均匀。
+  const readKnots = (
+    direction: 'U' | 'V',
+    poleCount: number | undefined,
+    degree: number | undefined,
+  ): void => {
+    const knotField = `knots${direction}`
+    const multField = `multiplicities${direction}`
+    const knots = readNurbsNumberArray(
+      raw[knotField],
+      `${path}.${knotField}`,
+      knotField,
+      2,
+      true,
+      objectId,
+      issues,
+      'geo-nurbs-surface-invalid',
+      'nurbs-surface',
+    )
+    const multsValue = raw[multField]
+    let multiplicities: number[] | undefined
+    if (!Array.isArray(multsValue)) {
+      pushIssue(
+        issues,
+        code,
+        `nurbs-surface.${multField} 必须是正整数数组（与 ${knotField} 等长）`,
+        `${path}.${multField}`,
+        objectId,
+      )
+    } else {
+      if (knots !== undefined && multsValue.length !== knots.length) {
+        pushIssue(
+          issues,
+          code,
+          `nurbs-surface.${multField} 必须与 ${knotField} 等长（${knotField} ${knots.length} 项，` +
+            `${multField} ${multsValue.length} 项）`,
+          `${path}.${multField}`,
+          objectId,
+        )
+      }
+      const parsed: number[] = []
+      let valid = true
+      for (let index = 0; index < multsValue.length; index += 1) {
+        const entry: unknown = multsValue[index]
+        if (typeof entry !== 'number' || !Number.isInteger(entry) || entry < 1) {
+          pushIssue(
+            issues,
+            code,
+            `nurbs-surface.${multField}[${index}] 必须是正整数，实际是 ${String(entry)}`,
+            `${path}.${multField}[${index}]`,
+            objectId,
+          )
+          valid = false
+          continue
+        }
+        parsed.push(entry)
+      }
+      if (valid) multiplicities = parsed
+    }
+    if (
+      knots === undefined ||
+      multiplicities === undefined ||
+      knots.length !== multiplicities.length ||
+      multiplicities.length === 0 ||
+      poleCount === undefined ||
+      degree === undefined
+    ) {
+      return
+    }
+    const lastIndex = multiplicities.length - 1
+    for (let index = 0; index < multiplicities.length; index += 1) {
+      const multiplicity = multiplicities[index]
+      if (multiplicity === undefined) continue
+      const isEnd = index === 0 || index === lastIndex
+      const limit = isEnd ? degree + 1 : degree
+      if (multiplicity > limit) {
+        pushIssue(
+          issues,
+          code,
+          `nurbs-surface.${multField}[${index}] = ${multiplicity} 超过上限 ${limit}` +
+            `（${isEnd ? '首尾' : '内部'}节点重数：首尾不得超过 degree+1、内部不得超过 degree）`,
+          `${path}.${multField}[${index}]`,
+          objectId,
+        )
+      }
+    }
+    let total = 0
+    for (const multiplicity of multiplicities) total += multiplicity
+    if (total !== poleCount + degree + 1) {
+      pushIssue(
+        issues,
+        code,
+        `非周期 NURBS 曲面的 ${direction} 方向极点/重数不匹配：` +
+          `sum(${multField}) 应等于 极点${direction === 'U' ? '行' : '列'}数 + degree${direction} + 1 = ` +
+          `${poleCount + degree + 1}，当前 ${total}（差 ${total - (poleCount + degree + 1)}）`,
+        `${path}.${multField}`,
+        objectId,
+      )
+      return
+    }
+    const expected = clampedUniformKnotsOf(poleCount, degree)
+    if (expected === undefined) return
+    const sameKnots =
+      knots.length === expected.knots.length &&
+      knots.every((knot, index) => Math.abs(knot - (expected.knots[index] ?? NaN)) < 1e-12)
+    const sameMults =
+      multiplicities.length === expected.multiplicities.length &&
+      multiplicities.every((entry, index) => entry === expected.multiplicities[index])
+    if (!sameKnots || !sameMults) {
+      pushIssue(
+        issues,
+        code,
+        `nurbs-surface.${direction} 方向只支持 clamped 均匀节点：` +
+          `应为 knots=[${expected.knots.join(', ')}]、mults=[${expected.multiplicities.join(', ')}]，` +
+          `实际 knots=[${knots.join(', ')}]、mults=[${multiplicities.join(', ')}]；` +
+          '任意节点向量与节点插入/删除明确未做（见 docs/p293-nurbs-surface.md）',
+        `${path}.${knotField}`,
+        objectId,
+      )
+    }
+  }
+  readKnots('U', rows, degreeU)
+  readKnots('V', columns, degreeV)
+
+  // 闭合标志必须与极点一致（首尾行/列逐点重合）。
+  if (poles !== undefined && rows !== undefined && columns !== undefined) {
+    if (closedU === true) {
+      for (let v = 0; v < columns; v += 1) {
+        const first = poles[0]?.[v]
+        const last = poles[rows - 1]?.[v]
+        if (first === undefined || last === undefined) continue
+        if (!samePoint(first, last, tolerance)) {
+          pushIssue(
+            issues,
+            code,
+            `nurbs-surface.closedU=true 要求第 0 行与第 ${rows - 1} 行极点重合，` +
+              `但 poles[0][${v}] 与 poles[${rows - 1}][${v}] 相距 ` +
+              `${distance(first, last).toPrecision(6)} m（容差 ${tolerance}）`,
+            `${path}.poles[${rows - 1}][${v}]`,
+            objectId,
+          )
+        }
+      }
+    }
+    if (closedV === true) {
+      for (let u = 0; u < rows; u += 1) {
+        const first = poles[u]?.[0]
+        const last = poles[u]?.[columns - 1]
+        if (first === undefined || last === undefined) continue
+        if (!samePoint(first, last, tolerance)) {
+          pushIssue(
+            issues,
+            code,
+            `nurbs-surface.closedV=true 要求第 0 列与第 ${columns - 1} 列极点重合，` +
+              `但 poles[${u}][0] 与 poles[${u}][${columns - 1}] 相距 ` +
+              `${distance(first, last).toPrecision(6)} m（容差 ${tolerance}）`,
+            `${path}.poles[${u}][${columns - 1}]`,
+            objectId,
+          )
+        }
+      }
+    }
   }
 }
 
@@ -2609,7 +3066,7 @@ function collectObjects(
         'geo-object-kind-unknown',
         `未知对象类型：${String(kindValue)}（支持 point / line / polyline / planar-surface / ` +
           'circle / arc / ellipse / spline / trimmed-curve / offset-curve / nurbs-curve / ' +
-          'extrude-surface / revolve-surface / loft-surface / sweep-surface / patch-surface / ' +
+          'nurbs-surface / extrude-surface / revolve-surface / loft-surface / sweep-surface / patch-surface / ' +
           'trimmed-surface / joined-surface / offset-surface / shell-surface / polysurface / ' +
           'mesh / linear-dimension / text / leader / level / block-definition / block-instance）',
         `${path}.kind`,
@@ -3480,6 +3937,10 @@ function collectObjects(
       }
       case 'nurbs-curve': {
         validateNurbsCurveObject(raw, path, id, issues, tolerance)
+        break
+      }
+      case 'nurbs-surface': {
+        validateNurbsSurfaceObject(raw, path, id, issues, tolerance)
         break
       }
     }

@@ -335,6 +335,17 @@ const LAYOUT = [
   },
   {
     tab: 'surface',
+    group: 'cad3d-surface-nurbs',
+    groupLabel: 'NURBS',
+    // P293：文档级 NURBS 曲面（可保存/撤销），与 S5 原生临时控制网分开成组：
+    // 前者写文档、后者只在 sidecar 会话里。控制点编辑在 native 不可用时禁用。
+    commands: [
+      'cad3d.surface.nurbs',
+      'cad3d.surface.control-pole-edit',
+    ],
+  },
+  {
+    tab: 'surface',
     group: 'cad3d-surface-net',
     groupLabel: '控制网',
     // S5：原生 sidecar 的 B 样条控制网（读/显示/拖极点/SetPole/重建未修剪面）。

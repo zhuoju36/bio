@@ -28,6 +28,7 @@ import type {
   GeoLoftSurfaceDef,
   GeoMeshDef,
   GeoNurbsCurveDef,
+  GeoNurbsSurfaceDef,
   GeoObjectDef,
   GeoOffsetCurveDef,
   GeoOffsetSurfaceDef,
@@ -763,6 +764,28 @@ export function cloneGeoObject(object: GeoObjectDef): GeoObjectDef {
       }
       // weights 的“有无”是语义（缺省 = 非有理），不能补成空数组。
       if (object.weights !== undefined) base.weights = [...object.weights]
+      return style === undefined ? base : { ...base, style }
+    }
+    case 'nurbs-surface': {
+      // 极点/权是嵌套数组：必须逐行深拷贝，否则撤销快照、块定义复制与保存会
+      // 共享同一份可变数组（拖一个极点会污染上一版历史）。
+      const base: GeoNurbsSurfaceDef = {
+        kind: 'nurbs-surface',
+        id: object.id,
+        layerId,
+        degreeU: object.degreeU,
+        degreeV: object.degreeV,
+        poles: object.poles.map((row) => row.map(cloneVec)),
+        knotsU: [...object.knotsU],
+        multiplicitiesU: [...object.multiplicitiesU],
+        knotsV: [...object.knotsV],
+        multiplicitiesV: [...object.multiplicitiesV],
+        closedU: object.closedU,
+        closedV: object.closedV,
+      }
+      if (object.weights !== undefined) {
+        base.weights = object.weights.map((row) => [...row])
+      }
       return style === undefined ? base : { ...base, style }
     }
     case 'planar-surface': {
