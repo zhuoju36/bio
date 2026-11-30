@@ -14,6 +14,7 @@ import {
   encodeRequestLine,
   parseControlNet,
   parseHandshakeResult,
+  parseMeshBrepResult,
   parseRequestLine,
   parseResponseLine,
   parseTessellationResult,
@@ -269,6 +270,100 @@ describe('控制网校验', () => {
       assert.throws(
         () => parseControlNet(value),
         (error: unknown) => sidecarCode(error) === 'sidecar-protocol-invalid',
+      )
+    }
+  })
+})
+
+
+describe('MeshToNURBS 能力与结果（P262）', () => {
+  const BREP_BASE64 = Buffer.from('CASCADE Topology V3\nfake\n', 'utf8').toString('base64')
+
+  const MESH_BREP = {
+    shapeId: 'shape-9',
+    brepBase64: BREP_BASE64,
+    byteLength: Buffer.from('CASCADE Topology V3\nfake\n', 'utf8').length,
+    inputTriangleCount: 2,
+    mergeCoplanar: true,
+    faceCount: 2,
+    edgeCount: 1,
+    vertexCount: 4,
+    solid: false,
+    closed: false,
+    freeEdgeCount: 1,
+    nonManifoldEdgeCount: 0,
+    valid: true,
+    area: 1,
+    bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+    mesh: {
+      positions: [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0],
+      normals: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1],
+      indices: [0, 1, 2, 0, 2, 3],
+      faceOfTriangle: [0, 0],
+    },
+    topology: {
+      solid: false,
+      faceAreas: [0.5, 0.5],
+      edges: [{ points: [0, 0, 0, 1, 0, 0], faceIndices: [0, 1] }],
+    },
+  } as const
+
+  test('能力项：缺失按 false（旧 binary 兼容），非布尔拒绝', () => {
+    const withoutMesh = { ...HANDSHAKE, capabilities: { ...HANDSHAKE.capabilities } }
+    const { meshToBrep, ...legacyCaps } = withoutMesh.capabilities as Record<string, unknown>
+    void meshToBrep
+    const legacy = parseHandshakeResult({ ...withoutMesh, capabilities: legacyCaps })
+    assert.equal(legacy.capabilities.meshToBrep, false)
+    const modern = parseHandshakeResult({
+      ...HANDSHAKE,
+      capabilities: { ...HANDSHAKE.capabilities, meshToBrep: true },
+    })
+    assert.equal(modern.capabilities.meshToBrep, true)
+    assert.throws(
+      () =>
+        parseHandshakeResult({
+          ...HANDSHAKE,
+          capabilities: { ...HANDSHAKE.capabilities, meshToBrep: 'yes' },
+        }),
+      (error: unknown) => sidecarCode(error) === 'sidecar-protocol-invalid',
+    )
+  })
+
+  test('合法结果：字节/拓扑/网格转 TypedArray 且计数自洽', () => {
+    const result = parseMeshBrepResult(MESH_BREP)
+    assert.ok(result.bytes instanceof Uint8Array)
+    assert.equal(result.bytes.length, MESH_BREP.byteLength)
+    assert.equal(result.faceCount, 2)
+    assert.equal(result.edgeCount, 1)
+    assert.deepEqual(result.topology.faceAreas, [0.5, 0.5])
+    assert.ok(result.topology.edges[0]?.points instanceof Float32Array)
+    assert.deepEqual([...(result.topology.edges[0]?.faceIndices ?? [])], [0, 1])
+    assert.equal(result.volume, undefined)
+    assert.equal(result.mesh.indices.length, 6)
+  })
+
+  test('坏 base64 / 字节数不符 / 拓扑计数不符 / 越界面 / 开口给体积都拒绝', () => {
+    const cases = [
+      { ...MESH_BREP, brepBase64: 'not base64 !!!' },
+      { ...MESH_BREP, brepBase64: 'ZmFrZQ==', byteLength: 999 },
+      { ...MESH_BREP, faceCount: 3 },
+      { ...MESH_BREP, edgeCount: 0 },
+      {
+        ...MESH_BREP,
+        topology: {
+          ...MESH_BREP.topology,
+          edges: [{ points: [0, 0, 0, 1, 0, 0], faceIndices: [2] }],
+        },
+      },
+      { ...MESH_BREP, volume: 1 },
+      { ...MESH_BREP, closed: true },
+      { ...MESH_BREP, topology: { ...MESH_BREP.topology, solid: true } },
+    ]
+    for (const value of cases) {
+      assert.throws(
+        () => parseMeshBrepResult(value),
+        (error: unknown) => sidecarCode(error) === 'sidecar-protocol-invalid',
+        JSON.stringify(value).slice(0, 80),
       )
     }
   })

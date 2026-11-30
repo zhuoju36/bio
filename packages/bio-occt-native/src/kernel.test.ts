@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
-import { isSolidKernelError, validateMesh } from '@zhuoju36/bio-solid'
+import { NATIVE_ONLY_FEATURES, isSolidKernelError, validateMesh } from '@zhuoju36/bio-solid'
 import type { Vec3, SolidKernelError } from '@zhuoju36/bio-solid'
 
 import { NativeOcctSidecarError } from './errors.ts'
@@ -18,6 +18,7 @@ import type { NativeOcctKernelTransport } from './kernel.ts'
 import type {
   NativeControlNet,
   NativeFaceResult,
+  NativeMeshBrepResult,
   NativeSidecarCapabilities,
   NativeSidecarHandshake,
   NativeSurfaceResult,
@@ -33,6 +34,7 @@ const HANDSHAKE_CAPS: NativeSidecarCapabilities = {
   readSurfaceControlNet: true,
   setSurfacePole: true,
   rebuildFace: true,
+  meshToBrep: true,
   brepImport: false,
   solidKernel: false,
 }
@@ -235,12 +237,12 @@ describe('NativeOcctKernel 能力表', () => {
       assert.equal(caps.brep, false)
       assert.equal(caps.trimHistory, false)
       assert.equal(caps.surfaceBlend, false)
-      assert.deepEqual(caps.nativeOnly, [
-        'surfaceControlNet',
-        'trimHistory',
-        'untrim',
-        'surfaceBlend',
-      ])
+      // P257 起 nativeOnly 清单还含 surfaceFillet/Match/Network；直接对照契约常量，
+      // 避免每次新增 native-only 能力都手工改这份数组（旧写法在 main 上已经过期）。
+      assert.deepEqual(caps.nativeOnly, [...NATIVE_ONLY_FEATURES])
+      assert.equal(caps.surfaceFillet, false)
+      assert.equal(caps.surfaceMatch, false)
+      assert.equal(caps.surfaceNetwork, false)
       assert.equal(kernel.version, 'occt@7.9.1-test')
     } finally {
       await kernel.close()
@@ -517,5 +519,87 @@ describe('NativeOcctKernel 生命周期', () => {
       expectKernelError('solid-kernel-unavailable'),
     )
     await assert.rejects(kernel.status(), expectKernelError('solid-kernel-unavailable'))
+  })
+})
+
+
+describe('NativeOcctKernel MeshToNURBS（P262）', () => {
+  const meshBrep: NativeMeshBrepResult = {
+    shapeId: 'shape-1',
+    bytes: Uint8Array.from([1, 2, 3]),
+    byteLength: 3,
+    inputTriangleCount: 1,
+    mergeCoplanar: true,
+    faceCount: 2,
+    edgeCount: 1,
+    vertexCount: 4,
+    solid: false,
+    closed: false,
+    freeEdgeCount: 1,
+    nonManifoldEdgeCount: 0,
+    valid: true,
+    windingNormalized: false,
+    area: 1,
+    bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+    mesh: {
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]),
+      normals: new Float32Array(12),
+      indices: Uint32Array.from([0, 1, 2, 0, 2, 3]),
+      faceOfTriangle: Uint32Array.from([0, 0]),
+      edges: [],
+    },
+    topology: {
+      solid: false,
+      faceAreas: [0.5, 0.5],
+      edges: [{ points: new Float32Array([0, 0, 0, 1, 0, 0]), faceIndices: Uint32Array.from([0, 1]) }],
+    },
+  }
+
+  test('有传输方法且握手声明 meshToBrep：委托并把 spec 原样送达', async () => {
+    const { transport } = makeTransport()
+    let calls = 0
+    const extended: NativeOcctKernelTransport = {
+      ...transport,
+      async meshToBrep(_sessionId, spec) {
+        calls += 1
+        assert.deepEqual(spec.indices, [0, 1, 2])
+        assert.equal(spec.mergeCoplanar, false)
+        return meshBrep
+      },
+    }
+    const kernel = await NativeOcctKernel.open(extended)
+    try {
+      const result = await kernel.meshToBrep({
+        positions: [0, 0, 0, 1, 0, 0, 0, 1, 0],
+        indices: [0, 1, 2],
+        mergeCoplanar: false,
+      })
+      assert.equal(result.faceCount, 2)
+      assert.equal(calls, 1)
+    } finally {
+      await kernel.close()
+    }
+  })
+
+  test('握手未声明能力：solid-kernel-unavailable（不返回空快照）', async () => {
+    const { transport } = makeTransport()
+    const degraded: NativeOcctKernelTransport = {
+      ...transport,
+      async start() {
+        return handshake({ meshToBrep: false })
+      },
+      async meshToBrep() {
+        throw new Error('能力缺失时不应调用传输层')
+      },
+    }
+    const kernel = await NativeOcctKernel.open(degraded)
+    try {
+      await assert.rejects(
+        kernel.meshToBrep({ positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [0, 1, 2] }),
+        expectKernelError('solid-kernel-unavailable'),
+      )
+    } finally {
+      await kernel.close()
+    }
   })
 })
