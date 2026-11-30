@@ -501,8 +501,9 @@ export function createAssistantPanel(options = {}) {
           doc.removeEventListener('mousemove', onCtxMove)
           doc.removeEventListener('mouseup', onCtxUp)
         }
-        // 合规提示放在输入框下方，而不是抽屉底部（底栏里抽屉在上、输入框在下）。
-        root.append(drawer, form, legalNote, planCard)
+        // 抽屉在上、输入框与合规提示在下；两者都留在抽屉内，保持同一滚动/高度链。
+        drawer.append(drawerHead, queueBar, drawerBody, form, legalNote)
+        root.append(drawer, planCard)
       } else {
         root.append(form, drawer, planCard)
       }
