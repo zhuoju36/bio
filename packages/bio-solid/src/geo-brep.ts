@@ -17,8 +17,10 @@
  * 按 AGENTS §3.3：面对畸形输入只返回错误，绝不抛异常。
  */
 
+import { decodeBase64 } from './base64.ts'
 import { solidError } from './errors.ts'
 import { isFiniteNumber, lengthVec3 } from './geometry.ts'
+import { SOLID_MAX_CHAIN_BREP_BYTES } from './limits.ts'
 import { parseGeoSurfaceSpec } from './geo-surface.ts'
 import type {
   GeoBrepChainStep,
@@ -498,8 +500,9 @@ export function parseGeoBrepTrimCurves(value: unknown): GeoBrepTrimCurvesParseRe
 /**
  * 解析曲面重建链（`{steps}`）。
  *
- * 除了逐步结构，还在纯函数里**模拟一遍栈**：`surface` 压栈、`trim`/`offset`/
- * `shell`/`flip` 弹 1 压 1、`sew` 弹 `sourceCount` 压 1。这样"sew 之前没建够面"
+ * 除了逐步结构，还在纯函数里**模拟一遍栈**：`surface`/`brep` 压栈、`trim`/
+ * `offset`/`shell`/`flip` 弹 1 压 1、`sew` 弹 `sourceCount` 压 1。`brep`
+ * （P266）是"以持久化多重曲面字节作底"的链首步骤，只允许出现在第 0 步。这样"sew 之前没建够面"
  * "trim 没有来源"之类注定重放失败的链在 HTTP 400 就被拒掉，而不是 spawn wasm
  * 之后才报内核错误。链尾必须是 trim/sew/offset/shell/flip（只有基础曲面的
  * 对象请走 `/api/geo/surface`）。
@@ -541,6 +544,55 @@ export function parseGeoBrepChain(value: unknown): GeoBrepChainParseResult {
         )
       }
       steps.push({ type: 'surface', spec: parsed.spec })
+      depth += 1
+      lastKind = type
+      continue
+    }
+    if (type === 'brep') {
+      const bytesBase64 = step.bytesBase64
+      if (typeof bytesBase64 !== 'string' || bytesBase64.length === 0) {
+        return fail(
+          solidError(
+            'solid-invalid-parameter',
+            `steps[${index}].bytesBase64 必须是非空字符串（多重曲面 B-Rep 字节的 base64）`,
+            `steps[${index}].bytesBase64`,
+          ),
+        )
+      }
+      let decoded: Uint8Array
+      try {
+        decoded = decodeBase64(bytesBase64, `steps[${index}].bytesBase64`)
+      } catch (error) {
+        // decodeBase64 抛的是 solid-invalid-parameter，带上链内位置再抛。
+        const message = error instanceof Error ? error.message : String(error)
+        return fail(
+          solidError(
+            'solid-invalid-parameter',
+            `steps[${index}].bytesBase64 不是合法 base64：${message}`,
+            `steps[${index}].bytesBase64`,
+          ),
+        )
+      }
+      if (decoded.byteLength > SOLID_MAX_CHAIN_BREP_BYTES) {
+        return fail(
+          solidError(
+            'solid-invalid-parameter',
+            `steps[${index}].bytesBase64 解码后 ${decoded.byteLength} 字节，超过重建链上限 ` +
+              `${SOLID_MAX_CHAIN_BREP_BYTES}；多重曲面 B-Rep 已在文档层限制在 8 MB`,
+            `steps[${index}].bytesBase64`,
+          ),
+        )
+      }
+      if (depth !== 0) {
+        return fail(
+          solidError(
+            'solid-invalid-parameter',
+            `steps[${index}] 是 brep 底步骤，必须出现在链首（当前链上已有 ${depth} 个结果）`,
+            `steps[${index}].type`,
+          ),
+        )
+      }
+      steps.push({ type: 'brep', bytesBase64 })
       depth += 1
       lastKind = type
       continue
@@ -665,7 +717,7 @@ export function parseGeoBrepChain(value: unknown): GeoBrepChainParseResult {
     return fail(
       solidError(
         'solid-invalid-parameter',
-        `steps[${index}].type 必须是 surface / trim / sew / offset / shell / flip（当前 ${String(type)}）`,
+        `steps[${index}].type 必须是 surface / brep / trim / sew / offset / shell / flip（当前 ${String(type)}）`,
         `steps[${index}].type`,
       ),
     )

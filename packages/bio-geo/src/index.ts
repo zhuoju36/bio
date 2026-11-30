@@ -34,6 +34,7 @@ export type {
   GeoPolylineDef,
   GeoPolySurfaceDef,
   GeoPolySurfaceEdgeInfo,
+  GeoPolySurfaceEditStep,
   GeoPolySurfaceFaceInfo,
   GeoPolySurfaceMesh,
   GeoPolySurfaceTopology,

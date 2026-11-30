@@ -40,6 +40,10 @@ const EXPECTED: ReadonlyArray<{
   { feature: 'surfaceFillet', wasm: 'geometry-native-required', native: 'solid-kernel-unavailable' },
   { feature: 'surfaceMatch', wasm: 'geometry-native-required', native: 'solid-kernel-unavailable' },
   { feature: 'surfaceNetwork', wasm: 'geometry-native-required', native: 'solid-kernel-unavailable' },
+  // P266：面级 B-rep 编辑三项（边圆角/边混接/面反修剪）——两边都不可用。
+  { feature: 'brepFillet', wasm: 'geometry-native-required', native: 'solid-kernel-unavailable' },
+  { feature: 'brepBlend', wasm: 'geometry-native-required', native: 'solid-kernel-unavailable' },
+  { feature: 'brepUntrim', wasm: 'geometry-native-required', native: 'solid-kernel-unavailable' },
 ]
 
 describe('内核能力表', () => {
@@ -164,6 +168,9 @@ describe('能力闸门（表驱动）', () => {
       'surfaceFillet',
       'surfaceMatch',
       'surfaceNetwork',
+      'brepFillet',
+      'brepBlend',
+      'brepUntrim',
     ] as const) {
       const error = requireKernelFeature(capabilities, feature)
       assert.ok(error !== null, `${feature} 应被拦截`)

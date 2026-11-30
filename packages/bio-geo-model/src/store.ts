@@ -61,6 +61,7 @@ import type {
   GeoPointDef,
   GeoPolylineDef,
   GeoPolySurfaceDef,
+  GeoPolySurfaceEditStep,
   GeoPolySurfaceMesh,
   GeoPolySurfaceTopology,
   GeoRevolveSurfaceDef,
@@ -658,6 +659,8 @@ export type GeoObjectCreateInput =
       readonly area: number
       readonly bounds: { readonly min: Vec3; readonly max: Vec3 }
       readonly valid: boolean
+      /** 面级编辑溯源（P266，可选）：只记录，不进引用/删除保护。 */
+      readonly editHistory?: readonly GeoPolySurfaceEditStep[]
       readonly style?: GeoStyle
     }
   | {
@@ -1151,6 +1154,9 @@ function buildCreateDefinition(
             area: input.area,
             bounds: { min: cloneVec(input.bounds.min), max: cloneVec(input.bounds.max) },
             valid: input.valid,
+            ...(input.editHistory === undefined
+              ? {}
+              : { editHistory: clonePolySurfaceEditHistory(input.editHistory) }),
           },
           style,
         ),
@@ -2502,6 +2508,9 @@ function updateSurfaceOf(
             topology: clonePolySurfaceTopology(target.topology),
             mesh: clonePolySurfaceMesh(target.mesh),
             bounds: { min: cloneVec(target.bounds.min), max: cloneVec(target.bounds.max) },
+            ...(target.editHistory === undefined
+              ? {}
+              : { editHistory: clonePolySurfaceEditHistory(target.editHistory) }),
             ...(patch.faceColors === undefined
               ? {}
               : { faceColors: cloneFaceColors(patch.faceColors) }),
@@ -2534,6 +2543,17 @@ function cloneFaceColors(
   faceColors: Readonly<Record<string, string>>,
 ): Readonly<Record<string, string>> {
   return { ...faceColors }
+}
+
+/** 面级编辑溯源深拷贝（撤销栈/写入不能共享可变数组）。 */
+function clonePolySurfaceEditHistory(
+  steps: readonly GeoPolySurfaceEditStep[],
+): readonly GeoPolySurfaceEditStep[] {
+  return steps.map((step) => ({
+    op: step.op,
+    sourceId: step.sourceId,
+    ...(step.faces === undefined ? {} : { faces: [...step.faces] }),
+  }))
 }
 
 /** 多重曲面显示网格深拷贝（base64 是不可变字符串，计数是标量）。 */
@@ -3783,6 +3803,8 @@ export class GeoStore {
     area: number
     bounds: { readonly min: Vec3; readonly max: Vec3 }
     valid: boolean
+    /** 面级编辑溯源（P266，可选）：只记录，不进引用/删除保护。 */
+    editHistory?: readonly GeoPolySurfaceEditStep[]
     style?: GeoStyle
   }): GeoObjectId {
     const id = nextGeoObjectId('polysurface', this.#document.counters)
@@ -3814,6 +3836,9 @@ export class GeoStore {
         area: input.area,
         bounds: { min: cloneVec(input.bounds.min), max: cloneVec(input.bounds.max) },
         valid: input.valid,
+        ...(input.editHistory === undefined
+          ? {}
+          : { editHistory: clonePolySurfaceEditHistory(input.editHistory) }),
       },
       mergeStyle(undefined, input.style),
     )
@@ -3835,6 +3860,79 @@ export class GeoStore {
       ...(patch.style === undefined ? {} : { style: patch.style }),
       ...(patch.faceColors === undefined ? {} : { faceColors: patch.faceColors }),
     })
+  }
+
+  /**
+   * 面级编辑后**重建**多重曲面的几何（P266）：用内核重新捕获的快照替换
+   * `brepBase64` / `topology` / `mesh` / `area` / `bounds` / `valid`，一条 undo。
+   *
+   * 为什么是独立方法而不是让 `updatePolySurface` 收几何：P1/P2 的 patch 只允许
+   * 样式与逐面颜色（几何字段一律 400），"改几何必须重新 capture"是刻意的约束；
+   * 重建正是那条 capture 路径的文档入口，必须自己携带**完整的**快照（不合并、
+   * 不猜测缺字段），并保留样式、逐面颜色与溯源历史。
+   *
+   * 逐面颜色按**新面数**裁剪：重建后面数可以变（例如 B-Rep 被内核重写），保留
+   * 越界面号会让文档立刻变成非法文档；裁剪规则是"面号仍存在就保留原色"。
+   * `sources` 与 `editHistory` 不动——重建不改派生关系，只刷新几何。
+   */
+  recapturePolySurface(
+    id: GeoObjectId,
+    snapshot: {
+      brepBase64: string
+      topology: GeoPolySurfaceTopology
+      mesh: GeoMeshInput
+      area: number
+      bounds: { readonly min: Vec3; readonly max: Vec3 }
+      valid: boolean
+    },
+  ): void {
+    const target = this.#require(id)
+    if (target.kind !== 'polysurface') throw kindMismatch(id, '多重曲面')
+    const encoded = encodeMesh(snapshot.mesh.positions, snapshot.mesh.indices, snapshot.mesh.normals)
+    const mesh: GeoPolySurfaceMesh =
+      encoded.normalsBase64 === undefined
+        ? {
+            positionsBase64: encoded.positionsBase64,
+            indicesBase64: encoded.indicesBase64,
+            triangleCount: encoded.triangleCount,
+            vertexCount: encoded.vertexCount,
+          }
+        : {
+            positionsBase64: encoded.positionsBase64,
+            indicesBase64: encoded.indicesBase64,
+            normalsBase64: encoded.normalsBase64,
+            triangleCount: encoded.triangleCount,
+            vertexCount: encoded.vertexCount,
+          }
+    const faceCount = snapshot.topology.faces.length
+    const faceColors =
+      target.faceColors === undefined
+        ? undefined
+        : Object.fromEntries(
+            Object.entries(target.faceColors).filter(([key]) => {
+              const faceIndex = /^\d+$/.test(key) ? Number.parseInt(key, 10) : -1
+              return faceIndex >= 0 && faceIndex < faceCount
+            }),
+          )
+    const def: GeoPolySurfaceDef = {
+      kind: 'polysurface',
+      id: target.id,
+      layerId: target.layerId,
+      sources: cloneRefs(target.sources),
+      brepBase64: snapshot.brepBase64,
+      topology: clonePolySurfaceTopology(snapshot.topology),
+      mesh,
+      area: snapshot.area,
+      bounds: { min: cloneVec(snapshot.bounds.min), max: cloneVec(snapshot.bounds.max) },
+      valid: snapshot.valid,
+      ...(target.editHistory === undefined
+        ? {}
+        : { editHistory: clonePolySurfaceEditHistory(target.editHistory) }),
+      ...(faceColors === undefined ? {} : { faceColors: cloneFaceColors(faceColors) }),
+    }
+    this.#commit('重建多重曲面', (document) =>
+      replaceObject(document, id, withStyle(def, mergeStyle(undefined, target.style))),
+    )
   }
 
   createCircle(
