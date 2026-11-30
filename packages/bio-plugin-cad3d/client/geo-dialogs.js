@@ -273,8 +273,31 @@ export const GEO_SCRIPT_SAMPLE = JSON.stringify(
 /** M2a 的圆/椭圆平面固定为 XY（法向 +Z）。 */
 const FIXED_NORMAL = Object.freeze([0, 0, 1])
 
-/** 对话框样式；只使用 token。 */
+/** 对话框样式；只使用 token/集中变量。 */
 export const GEO_DIALOG_STYLES = `
+/*
+ * P285：三维 CAD 对话框与 AI 助手 / 命令底栏统一到紧凑字号档——
+ * 字号 var(--bio-font-ui)（11.5px）、输入框高 var(--bio-control-ui)（28px），
+ * 说明行 11.5px / 1.5。窗口壳（标题、说明、错误、状态、底部按钮）由
+ * bio-ui 的 DIALOG_STYLES 渲染，这里用 openDialogShell 挂上的
+ * .bio-geo-dialog 作用域覆盖，**只改 CAD 自己的窗口**，不影响其它插件。
+ */
+.bio-dialog.bio-geo-dialog .bio-dialog-title,
+.bio-dialog.bio-geo-dialog .bio-dialog-description,
+.bio-dialog.bio-geo-dialog .bio-dialog-error,
+.bio-dialog.bio-geo-dialog .bio-dialog-status {
+  font-size: var(--bio-font-ui);
+}
+.bio-dialog.bio-geo-dialog .bio-dialog-description,
+.bio-dialog.bio-geo-dialog .bio-dialog-error,
+.bio-dialog.bio-geo-dialog .bio-dialog-status {
+  line-height: 1.5;
+}
+/* 平台对 footer 原生按钮用了 !important，这里同权重作用域也必须 !important
+   才能盖住 12px；高度仍沿用平台的 26px（任务只要求输入框 28px）。 */
+.bio-dialog.bio-geo-dialog .bio-dialog-footer button:not(.bio-ui-btn) {
+  font-size: var(--bio-font-ui) !important;
+}
 .bio-geo-dialog-form {
   display: flex;
   flex-direction: column;
@@ -284,7 +307,9 @@ export const GEO_DIALOG_STYLES = `
 .bio-geo-dialog-hint {
   margin: 0 0 var(--bio-space-1);
   color: var(--bio-muted);
-  font-size: var(--bio-font-xs);
+  /* 与 AI/命令说明行同一档：11.5px / 1.5（字体族沿用对话框正文）。 */
+  font-size: var(--bio-font-ui);
+  line-height: 1.5;
 }
 .bio-geo-field {
   display: grid;
@@ -294,7 +319,7 @@ export const GEO_DIALOG_STYLES = `
 }
 .bio-geo-field-label {
   color: var(--bio-text-dim);
-  font-size: var(--bio-font-xs);
+  font-size: var(--bio-font-ui);
   white-space: nowrap;
 }
 /* 阵列模式切换时按模式隐藏一组字段；作者样式里的 display:grid 会压过
@@ -307,13 +332,14 @@ export const GEO_DIALOG_STYLES = `
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  height: var(--bio-control-lg);
+  height: var(--bio-control-ui);
   padding: 0 var(--bio-space-2);
   border: 1px solid var(--bio-line);
   border-radius: var(--bio-radius-sm);
   background: var(--bio-field);
   color: var(--bio-text);
   font: inherit;
+  font-size: var(--bio-font-ui);
   font-variant-numeric: tabular-nums;
 }
 .bio-geo-input:focus,
@@ -332,14 +358,15 @@ export const GEO_DIALOG_STYLES = `
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  min-height: calc(var(--bio-control-lg) * 4);
+  min-height: calc(var(--bio-control-ui) * 4);
   padding: var(--bio-space-2);
   border: 1px solid var(--bio-line);
   border-radius: var(--bio-radius-sm);
   background: var(--bio-field);
   color: var(--bio-text);
   font: inherit;
-  line-height: 1.45;
+  font-size: var(--bio-font-ui);
+  line-height: 1.5;
   resize: vertical;
 }
 .bio-geo-textarea:focus {
@@ -358,14 +385,14 @@ export const GEO_DIALOG_STYLES = `
 .bio-geo-dialog-example {
   align-self: start;
   min-width: 0;
-  height: var(--bio-control-sm);
+  height: var(--bio-control-ui);
   padding: 0 var(--bio-space-2);
-  font-size: var(--bio-font-xs);
+  font-size: var(--bio-font-ui);
 }
 .bio-geo-inline-error {
   margin: 0;
   color: var(--bio-error-text);
-  font-size: var(--bio-font-xs);
+  font-size: var(--bio-font-ui);
 }
 .bio-geo-inline-error[hidden] {
   display: none;
@@ -384,6 +411,7 @@ export const GEO_DIALOG_STYLES = `
   background: var(--bio-panel);
   color: var(--bio-text);
   font: inherit;
+  font-size: var(--bio-font-ui);
   cursor: pointer;
 }
 .bio-geo-btn:hover {
@@ -437,11 +465,12 @@ export const GEO_DIALOG_STYLES = `
   gap: var(--bio-space-1);
   min-width: 0;
   color: var(--bio-text);
-  font-size: var(--bio-font-sm);
+  font-size: var(--bio-font-ui);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 徽标保持非正文小尺寸（P285 明确不机械放大徽标/图标）。 */
 .bio-geo-cplane-badge,
 .bio-geo-view-badge {
   flex: none;
@@ -464,7 +493,7 @@ export const GEO_DIALOG_STYLES = `
   border: 1px dashed var(--bio-line);
   border-radius: var(--bio-radius-sm);
   color: var(--bio-muted);
-  font-size: var(--bio-font-xs);
+  font-size: var(--bio-font-ui);
   text-align: center;
 }
 `
@@ -557,6 +586,9 @@ export function openDialogShell(api, config) {
     return { failure: { ok: false, message } }
   }
   openDialogIds.add(config.id)
+  // P285：给 CAD 窗口壳一个作用域类，字体/输入高度的覆盖只作用于本插件
+  // 打开的对话框（标题、说明、底部按钮由 bio-ui 统一渲染）。
+  handle.root.classList.add('bio-geo-dialog')
 
   const doc = handle.body.ownerDocument ?? handle.root.ownerDocument
   const form = doc.createElement('form')
