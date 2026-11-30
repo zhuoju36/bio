@@ -30,6 +30,7 @@ export const aiMessages = {
     // 折叠输入条的状态区（不展开抽屉也要看到"在跑 / 完成 / 失败 / 未读"）
     'ai.state.thinking': '思考中…',
     'ai.state.tool': '执行工具…',
+    'ai.state.processing': '处理中…',
     'ai.state.executing': '执行中…',
     'ai.state.done': '✓ 已完成',
     'ai.state.failed': '✕ 失败',

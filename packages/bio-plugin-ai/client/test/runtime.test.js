@@ -216,12 +216,12 @@ test('停止：已执行的写不回滚并计数；停止后不再发起新 step
     onEvent: (event) => events.push(event),
   })
   const turn = runtime.submit('把 B1 改名')
-  await waitFor(() => events.some((event) => event.type === 'proposal'), '提案出现')
-  assert.equal(tools.calls.length, 0, '提案阶段一次工具都不能调')
-  const applying = runtime.applyProposal()
-  await waitFor(() => step === 2, '应用后进入下一步')
+  // P273：写工具第一步就自动执行，不再有提案暂停。
+  await waitFor(() => step === 2, '写执行后进入下一步')
+  assert.equal(tools.calls.length, 1, '写操作自动执行（没有确认卡）')
+  assert.deepEqual(tools.calls[0].options, { confirmed: true })
   const stopped = await runtime.stop('用户停止')
-  await applying
+  await turn
   await runtime.whenSettled()
   assert.equal(aborted, true, '在途模型调用必须被 abort')
   assert.equal(step, 2, '停止后不能再发起新 step')
@@ -592,42 +592,111 @@ test('计划停止：abort 后计划 halted；未启动任务保持 pending，�
   await runtime.whenSettled()
 })
 
-test('提案：应用会真的调工具；取消不调工具——两者都从同一轮继续', async () => {
-  const tools = fakeTools(
-    [{ name: 'struct.update_member', impact: 'reversible' }],
-    () => ({ ok: true, value: { changed: 1 }, content: [{ type: 'text', text: '已改名' }] }),
-  )
+test('自动应用 + 轮末摘要：diff 计数、undo 对账、无提案事件', async () => {
+  const events = []
+  const requests = []
+  /** 假文档源：与 cad3d 的调试钩子同形（document + history）。 */
+  const documentState = {
+    objects: [],
+    layers: [{ id: 'ly-1', name: '默认图层' }],
+    depth: 0,
+  }
+  const source = () => ({
+    document: { objects: documentState.objects, layers: documentState.layers },
+    history: { depth: documentState.depth, canUndo: documentState.depth > 0 },
+  })
+  const tools = {
+    calls: [],
+    list: () => [
+      { name: 'cad.create_point', impact: 'reversible' },
+      { name: 'cad.export_3dm', impact: 'reversible' },
+    ],
+    functions: () => [
+      { name: 'cad.create_point', description: '', parameters: { type: 'object', properties: {} } },
+      { name: 'cad.export_3dm', description: '', parameters: { type: 'object', properties: {} } },
+    ],
+    async call(name, args, options) {
+      this.calls.push({ name, args, options })
+      if (name === 'cad.create_point') {
+        documentState.objects = [
+          ...documentState.objects,
+          { id: `pt-${documentState.objects.length + 1}`, kind: 'point', point: args.point },
+        ]
+        documentState.depth += 1
+        return { ok: true, value: { id: `pt-${documentState.objects.length}` }, content: [{ type: 'text', text: '已创建点' }] }
+      }
+      return { ok: false, error: '不应执行' }
+    },
+  }
+  let step = 0
+  const runtime = createSessionRuntime({
+    streamChat: async (request) => {
+      requests.push(request)
+      step += 1
+      if (step === 1) {
+        return callReply(
+          toolCall('c1', 'cad_create_point', { point: [0, 0, 0] }),
+          toolCall('c2', 'cad_export_3dm', {}),
+        )
+      }
+      return textReply('创建了一个点。')
+    },
+    getTools: () => tools,
+    getDocument: source,
+    onEvent: (event) => events.push(event),
+  })
+
+  const result = await runtime.submit('在原点画一个点')
+  assert.equal(result.status, 'done')
+  assert.equal(tools.calls.length, 1, '导出被拒绝，点被自动创建')
+  assert.equal(tools.calls[0].name, 'cad.create_point')
+  assert.deepEqual(tools.calls[0].options, { confirmed: true })
+  assert.equal(events.filter((event) => event.type === 'proposal').length, 0, '没有提案事件')
+  assert.equal(events.filter((event) => event.type === 'confirm').length, 0, '没有确认事件')
+
+  const summary = events.find((event) => event.type === 'turn_summary')
+  assert.ok(summary, '轮末要有 diff 摘要')
+  assert.equal(summary.text, '已创建：点 1；可用 undo 撤销。')
+  assert.deepEqual(summary.counts.created, { point: 1 })
+  const finished = events.find((event) => event.type === 'turn_finished')
+  assert.equal(finished.changed, 1)
+  assert.equal(finished.writesApplied, 1)
+  assert.equal(events.filter((event) => event.type === 'write_undo_missing').length, 0)
+  assert.ok(events.some((event) => event.type === 'write_audit' && event.undoDelta === 1))
+  // 模型历史保留配对的 tool 消息（界面不画，但模型下一轮需要）
+  assert.ok(runtime.history.some((message) => message.role === 'tool'))
+  const rejected = (requests[1]?.messages ?? []).find((message) => message.role === 'tool')
+  assert.ok(rejected, '被拒绝的调用也要回 tool 消息')
+})
+
+test('undo 对账：写成功但文档 store 没多一条 undo → 报 write_undo_missing', async () => {
+  const events = []
+  const documentState = { depth: 0 }
+  const tools = {
+    calls: [],
+    list: () => [{ name: 'cad.create_point', impact: 'reversible' }],
+    functions: () => [{ name: 'cad.create_point', description: '', parameters: { type: 'object', properties: {} } }],
+    async call(name, args, options) {
+      this.calls.push({ name, args, options })
+      // 故意不改 depth：模拟“绕过了 document store”的写。
+      return { ok: true, value: { ok: true }, content: [{ type: 'text', text: '假装成功' }] }
+    },
+  }
   let step = 0
   const runtime = createSessionRuntime({
     streamChat: async () => {
       step += 1
-      if (step === 1) return callReply(toolCall('c1', 'struct.update_member', { id: 2 }))
-      return textReply('这轮结束')
+      if (step === 1) return callReply(toolCall('c1', 'cad_create_point', { point: [0, 0, 0] }))
+      return textReply('做完了。')
     },
     getTools: () => tools,
+    getDocument: () => ({ document: { objects: [], layers: [] }, history: documentState }),
+    onEvent: (event) => events.push(event),
   })
-  const turn = runtime.submit('改名')
-  await waitFor(() => runtime.status === 'idle' && step === 1, '提案暂停')
-  await runtime.applyProposal()
-  await turn
-  assert.equal(tools.calls.length, 1)
-  assert.equal(runtime.status, 'idle')
-
-  step = 0
-  const tools2 = fakeTools([{ name: 'struct.update_member', impact: 'reversible' }])
-  const runtime2 = createSessionRuntime({
-    streamChat: async () => {
-      step += 1
-      if (step === 1) return callReply(toolCall('c1', 'struct_update_member', { id: 2 }))
-      return textReply('取消了')
-    },
-    getTools: () => tools2,
-  })
-  const turn2 = runtime2.submit('改名')
-  await waitFor(() => runtime2.status === 'idle' && step === 1, '提案暂停')
-  await runtime2.cancelProposal()
-  await turn2
-  assert.equal(tools2.calls.length, 0, '取消不能调用变更工具')
+  await runtime.submit('画点')
+  const missing = events.find((event) => event.type === 'write_undo_missing')
+  assert.ok(missing, '没有 undo 的写必须显式报错')
+  assert.match(missing.message, /没有产生 undo/)
 })
 
 test('恢复：从服务端快照恢复消息、计划与任务状态，并标注上次 turn 被中断', () => {
@@ -762,7 +831,7 @@ test('系统提示分层：planner / modeler / reviewer 都带结构领域段与
   assert.match(modeler.messages[0].content, /struct\.update_member（reversible）/)
 })
 
-test('系统提示按 profile 选择：arch-scheme 队长用建筑方案段，一轮只读一次 getContext', async () => {
+test('系统提示按 profile 选择：arch-scheme 队长用建筑方案段，每步重读动态上下文', async () => {
   let reads = 0
   const { runtime, requests } = harness({
     handler: () => textReply('我是建筑方案三维设计助手。'),
@@ -780,7 +849,7 @@ test('系统提示按 profile 选择：arch-scheme 队长用建筑方案段，�
   })
   await runtime.submit('你是谁？能做什么？')
 
-  assert.equal(reads, 1, '一轮只应读一次 getContext（领域选择与动态上下文共用快照）')
+  assert.ok(reads >= 1, '每一步读一次 getContext（P273 动态上下文按步刷新）')
   const system = requests[0].request.messages[0].content
   assert.match(system, /建筑方案三维设计助手/)
   assert.doesNotMatch(system, /结构建模与分析助手/)

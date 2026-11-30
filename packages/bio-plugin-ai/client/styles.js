@@ -1,7 +1,7 @@
 /**
- * AI 常驻条 / 提案卡 / 会话抽屉的样式。
+ * AI 常驻条 / 会话抽屉 / 计划面板的样式。
  *
- * 外壳只画 38px 的条、`✦` 和 `.bio-ai-body` 容器；输入框、斜杠命令下拉、提案卡、
+ * 外壳只画 38px 的条、`✦` 和 `.bio-ai-body` 容器；输入框、斜杠命令下拉、
  * 抽屉都由本插件画。`ai` 槽位是 `overflow: hidden` 的，所以浮在条上方的两块
  * **必须 `position: fixed`**（见 `packages/bio-ui/src/types.ts` 的槽位约定）——
  * 普通子元素溢出会被裁剪，画不出来。
@@ -16,7 +16,7 @@
  * | 块 | 高度 | 溢出策略 |
  * |---|---|---|
  * | 输入条 | 38px（外壳给） | 横向 `flex`，输入框 `flex:1;min-width:0`；不再有按钮/chip |
- * | 提案卡 | 内容自适应，上限 168px | 字段多时 `.bio-ai-proposal-body` 纵向滚动 |
+
  * | 会话抽屉 | 340px（小屏 `55vh`） | 对话区与右侧上下文各自滚动 |
  *
  * 两块浮层都贴在输入条上沿（`bottom: 38px + 26px`：AI 条 + 状态栏），
@@ -140,110 +140,13 @@ export const ASSISTANT_STYLES = `
   color: var(--bio-ok, #5dd39e);
 }
 
-/* ── 提案卡：浮在输入条上方 ─────────────────────────────── */
-
-.bio-ai-proposal {
-  position: fixed;
-  left: 50%;
-  bottom: 64px;
-  transform: translateX(-50%);
-  width: min(760px, calc(100vw - 24px));
-  z-index: 30;
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--bio-accent-border);
-  border-radius: 9px;
-  background: var(--bio-panel);
-  box-shadow: 0 10px 30px var(--bio-shadow-strong), inset 0 0 0 1px var(--bio-accent-dim);
-  overflow: hidden;
-}
-
-.bio-ai-proposal.is-hidden {
-  display: none;
-}
-
-.bio-ai-proposal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 7px 11px;
-  background: var(--bio-accent-dim);
-  color: var(--bio-accent-text);
-  font-size: 12px;
-}
-
-.bio-ai-proposal-count {
-  color: var(--bio-accent-text);
+/* 轮末摘要（P273）：只显示按对象类型统计的数量，视觉上与模型正文分开 */
+.bio-ai-msg.is-summary .bio-ai-bubble {
+  color: var(--bio-text);
   font-variant-numeric: tabular-nums;
 }
 
-.bio-ai-proposal-body {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  max-height: 168px;
-  overflow: auto;
-  padding: 9px 11px;
-}
-
-.bio-ai-proposal-line {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  font: 12.5px/1.55 ui-monospace, Menlo, Consolas, monospace;
-}
-
-.bio-ai-proposal-label {
-  color: var(--bio-muted, #7d8b9a);
-  flex: none;
-}
-
-.bio-ai-proposal-value {
-  color: var(--bio-text, #d8e2ec);
-  text-align: right;
-  overflow-wrap: anywhere;
-}
-
-.bio-ai-proposal-warn {
-  margin: 0 11px 8px;
-  padding: 6px 9px;
-  border: 1px solid var(--bio-warn-border);
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--bio-warn) 14%, transparent);
-  color: var(--bio-warn);
-  font-size: 12px;
-}
-
-.bio-ai-proposal-warn.is-hidden {
-  display: none;
-}
-
-.bio-ai-proposal-evidence {
-  margin: 0 11px 8px;
-  max-height: 150px;
-  overflow: auto;
-  border: 1px solid var(--bio-line, #26313d);
-  border-radius: 6px;
-  background: var(--bio-field);
-}
-
-.bio-ai-proposal-evidence.is-hidden {
-  display: none;
-}
-
-.bio-ai-proposal-evidence pre {
-  margin: 0;
-  padding: 8px 10px;
-  color: var(--bio-text-dim);
-  font: 11.5px/1.55 ui-monospace, Menlo, Consolas, monospace;
-  white-space: pre-wrap;
-}
-
-.bio-ai-proposal-acts {
-  display: flex;
-  gap: 8px;
-  padding: 0 11px 11px;
-}
+/* ── 按钮：计划面板 / 错误气泡里的行内操作 ── */
 
 .bio-ai-btn {
   padding: 5px 12px;
@@ -401,63 +304,6 @@ export const ASSISTANT_STYLES = `
 
 .bio-ai-msg.is-error .bio-ai-bubble {
   color: var(--bio-error, #ff6b6b);
-}
-
-.bio-ai-tool {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 6px 9px;
-  border: 1px solid var(--bio-line, #26313d);
-  border-radius: 7px;
-  background: var(--bio-field);
-  color: var(--bio-text-dim);
-  font: 12px/1.6 ui-monospace, Menlo, Consolas, monospace;
-}
-
-.bio-ai-tool-name {
-  color: var(--bio-accent, #4cc2ff);
-}
-
-.bio-ai-tool-msg {
-  overflow-wrap: anywhere;
-}
-
-.bio-ai-tool-tag {
-  margin-left: auto;
-  font-size: 11px;
-}
-
-.bio-ai-tool-tag.is-ok {
-  color: var(--bio-ok, #5dd39e);
-}
-
-.bio-ai-tool-tag.is-warn {
-  color: var(--bio-warn, #ffb454);
-}
-
-/* 二次确认（不可撤销操作）：在对话里占一行，不用浏览器 confirm */
-.bio-ai-confirm {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  border: 1px solid var(--bio-warn-border);
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--bio-warn) 12%, transparent);
-}
-
-.bio-ai-confirm-text {
-  color: var(--bio-warn);
-  font-size: 11.5px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.bio-ai-confirm-acts {
-  display: flex;
-  gap: 6px;
 }
 
 /* 右侧：本轮上下文 / 可调用工具 */
@@ -931,7 +777,6 @@ export const ASSISTANT_STYLES = `
   border-top: 1px solid var(--bio-line);
   background: var(--bio-panel);
 }
-.bio-ai-assistant.is-dock .bio-ai-proposal,
 .bio-ai-assistant.is-dock .bio-ai-plan {
   position: absolute;
   left: var(--bio-space-2);
@@ -953,18 +798,6 @@ export const ASSISTANT_STYLES = `
 }
 .bio-ai-ctx-splitter:hover {
   background: var(--bio-accent-border);
-}
-.bio-ai-proposal-conflict {
-  margin: 0 11px;
-  padding: 4px 8px;
-  border: 1px solid var(--bio-accent-border);
-  border-radius: var(--bio-radius-sm);
-  color: var(--bio-accent-text);
-  font-size: 11.5px;
-  line-height: 1.4;
-}
-.bio-ai-proposal-conflict.is-hidden {
-  display: none;
 }
 .bio-ai-btn:disabled {
   opacity: 0.55;

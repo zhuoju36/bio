@@ -1,5 +1,5 @@
 /**
- * 工具调用循环的测试（两阶段：提案 → 用户确认 → 执行）。
+ * 工具调用循环的测试（P273：写工具自动应用 + 安全边界）。
  *
  * 全部用假模型 + 假工具：这一层是纯逻辑，跑通每条分支不需要网络，
  * 也不需要浏览器。真正在页面里跑的时候，`chat` 换成 HTTP 代理、
@@ -22,14 +22,12 @@ import {
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
 
-/** 一个工具调用（OpenAI 形状）。 */
 const call = (id, name, args) => ({
   id,
   type: 'function',
   function: { name, arguments: JSON.stringify(args) },
 })
 
-/** 参数不是合法 JSON 的调用（模拟模型手滑）。 */
 const rawCall = (id, name, raw) => ({ id, type: 'function', function: { name, arguments: raw } })
 
 const textReply = (text) => ({ message: { role: 'assistant', content: text } })
@@ -37,7 +35,6 @@ const callReply = (...calls) => ({
   message: { role: 'assistant', content: null, tool_calls: calls },
 })
 
-/** 按脚本依次回复的假模型；记录收到的每个请求。 */
 function scriptedChat(replies) {
   const requests = []
   let index = 0
@@ -52,12 +49,6 @@ function scriptedChat(replies) {
   }
 }
 
-/**
- * 假工具入口。
- *
- * `list()` 返回带 `impact` 的描述符（与 bio-core 的 `ToolDescriptor` 一致），
- * `functions()` 返回 OpenAI 投影（没有 impact，服务真实模型用）。
- */
 function fakeTools(options = {}) {
   const entries = options.entries ?? []
   const calls = []
@@ -84,13 +75,10 @@ function fakeTools(options = {}) {
         content: [{ type: 'text', text: `${name} 完成` }],
       }
     },
-    ...(options.preview === undefined ? {} : { preview: options.preview }),
   }
 }
 
-/** 收集事件类型。 */
 const typesOf = (events) => events.map((event) => event.type)
-
 const toolMessages = (messages) => messages.filter((message) => message.role === 'tool')
 
 const READ_ONLY = [{ name: 'struct.query_result', impact: 'read' }]
@@ -102,7 +90,6 @@ const IRREVERSIBLE = [{ name: 'struct.export_doc', impact: 'irreversible' }]
 test('classifyImpact：工具声明优先；没有声明时按名字兜底（只读/不可撤销/其余变更）', () => {
   assert.deepEqual(classifyImpact('struct.query_result', []), { impact: 'read', source: 'name' })
   assert.deepEqual(classifyImpact('struct.run', []), { impact: 'read', source: 'name' })
-  assert.deepEqual(classifyImpact('struct.run_staged', []), { impact: 'read', source: 'name' })
   assert.deepEqual(classifyImpact('cad.get_state', []), { impact: 'read', source: 'name' })
   assert.deepEqual(classifyImpact('cad.save_dxf', []), {
     impact: 'irreversible',
@@ -116,7 +103,6 @@ test('classifyImpact：工具声明优先；没有声明时按名字兜底（只
     impact: 'reversible',
     source: 'name',
   })
-  // 工具自己声明的 impact 覆盖名字猜测
   assert.deepEqual(classifyImpact('struct.mystery', [{ name: 'struct.mystery', impact: 'read' }]), {
     impact: 'read',
     source: 'declared',
@@ -125,7 +111,7 @@ test('classifyImpact：工具声明优先；没有声明时按名字兜底（只
 
 /* ────────────────────────── 只读工具直接执行 ────────────────────────── */
 
-test('只读工具：直接执行；事件序列 step → tool(ok, 只读) → assistant', async () => {
+test('只读工具：直接执行；事件 step → tool_started → tool(ok, 只读) → assistant', async () => {
   const { chat } = scriptedChat([
     callReply(call('c1', 'struct.query_result', { caseName: '恒载' })),
     textReply('基本组合跨中挠度 4.111e-4 m。'),
@@ -140,12 +126,12 @@ test('只读工具：直接执行；事件序列 step → tool(ok, 只读) → a
   assert.equal(result.text, '基本组合跨中挠度 4.111e-4 m。')
   assert.equal(tools.calls.length, 1, '只读工具应立即执行')
   assert.equal(tools.calls[0].options, undefined)
-  assert.deepEqual(typesOf(events), ['step', 'tool', 'step', 'assistant'])
-  assert.equal(events[1].readOnly, true)
-  assert.equal(events[1].ok, true)
-  assert.equal(events[1].name, 'struct.query_result')
-  // 去掉中间的 step，就是任务书要求的 step → tool → assistant
-  assert.deepEqual(typesOf(events).filter((type) => type !== 'step'), ['tool', 'assistant'])
+  assert.deepEqual(typesOf(events), ['step', 'tool_started', 'tool', 'step', 'assistant'])
+  const tool = events.find((event) => event.type === 'tool')
+  assert.equal(tool.readOnly, true)
+  assert.equal(tool.ok, true)
+  assert.equal(tool.name, 'struct.query_result')
+  assert.ok(events.find((event) => event.type === 'tool_started').readOnly)
 })
 
 test('只读工具失败不中断循环：ok:false + issues 回给模型，下一轮继续', async () => {
@@ -157,13 +143,11 @@ test('只读工具失败不中断循环：ok:false + issues 回给模型，下�
     entries: READ_ONLY,
     handler: () => ({ ok: false, error: '结果已过期', issues: ['result: stale'] }),
   })
-  const events = []
   const agent = createAgent({ chat, tools })
 
-  const result = await agent.run('查结果', { onEvent: (event) => events.push(event) })
+  const result = await agent.run('查结果', { onEvent: () => {} })
 
   assert.equal(result.status, 'done')
-  assert.equal(events[1].ok, false)
   const [message] = toolMessages(requests[1].messages)
   assert.deepEqual(JSON.parse(message.content), {
     ok: false,
@@ -172,115 +156,40 @@ test('只读工具失败不中断循环：ok:false + issues 回给模型，下�
   })
 })
 
-/* ────────────────────────── 变更工具：提案 → 应用 ────────────────────────── */
+/* ────────────────────────── 变更工具：自动应用 ────────────────────────── */
 
-test('变更工具：先产生 proposal 事件并暂停，提案阶段一次都不调 tools.call', async () => {
-  const previews = []
-  const tools = fakeTools({
-    entries: CHANGE,
-    preview: async (name, args) => {
-      previews.push({ name, args })
-      return {
-        changes: [{ target: '柱 #2', field: '材料', from: 'C30', to: 'C40' }],
-        impact: 'inputHash 变化 · 现有结果将标记过期',
-        warning: '材料强度提高但 E 也变化，内力可能重分布。',
-      }
-    },
-  })
+test('变更工具：自动应用（no proposal/no confirm），工具带 confirmed=true', async () => {
+  const tools = fakeTools({ entries: CHANGE })
   const { chat, requests } = scriptedChat([
     callReply(call('c1', 'struct.update_member', { memberId: 2, material: 'C40' })),
-    textReply('等你确认。'),
+    textReply('已把 2 号柱材料改成 C40。'),
   ])
   const events = []
   const agent = createAgent({ chat, tools })
 
-  const first = await agent.run('把 2 号柱材料改成 C40', {
+  const result = await agent.run('把 2 号柱材料改成 C40', {
     onEvent: (event) => events.push(event),
   })
 
-  assert.equal(first.status, 'proposal')
-  assert.equal(first.proposal.name, 'struct.update_member')
-  assert.deepEqual(first.proposal.changes, [
-    { target: '柱 #2', field: '材料', from: 'C30', to: 'C40' },
-  ])
-  assert.match(first.proposal.impactText, /inputHash 变化/)
-  assert.equal(first.proposal.warning, '材料强度提高但 E 也变化，内力可能重分布。')
-  assert.equal(first.proposal.irreversible, false)
-  assert.deepEqual(previews, [
-    { name: 'struct.update_member', args: { memberId: 2, material: 'C40' } },
-  ])
-  assert.equal(tools.calls.length, 0, '提案阶段绝不能调用工具')
-  assert.equal(requests.length, 1, '用户决定前不再请求模型')
-  assert.deepEqual(typesOf(events), ['step', 'proposal'])
-  assert.equal(agent.pendingProposal.name, 'struct.update_member')
-
-  const second = await agent.apply()
-  assert.equal(second.status, 'done')
+  assert.equal(result.status, 'done')
+  assert.equal(result.writesApplied, 1)
   assert.deepEqual(tools.calls, [
-    // 提案卡被应用 = 用户确认：reversible 必须带 confirmed 给服务端网关。
     { name: 'struct.update_member', args: { memberId: 2, material: 'C40' }, options: { confirmed: true } },
   ])
-  assert.deepEqual(typesOf(events), ['step', 'proposal', 'tool', 'step', 'assistant'])
-  assert.equal(agent.pendingProposal, null)
-
+  assert.equal(events.some((event) => event.type === 'proposal'), false, '没有提案事件')
+  assert.equal(events.some((event) => event.type === 'confirm'), false, '没有确认事件')
+  assert.deepEqual(typesOf(events), ['step', 'tool_started', 'tool', 'step', 'assistant'])
   // 工具调用与结果必须配对写回历史，否则下一轮供应商判非法
-  const assistant = second.messages.find((message) => message.role === 'assistant')
+  const assistant = result.messages.find((message) => message.role === 'assistant')
   assert.deepEqual(assistant.tool_calls, [
     call('c1', 'struct.update_member', { memberId: 2, material: 'C40' }),
   ])
-  const [message] = toolMessages(second.messages)
+  const [message] = toolMessages(requests[1].messages)
   assert.equal(message.tool_call_id, 'c1')
   assert.deepEqual(JSON.parse(message.content), { ok: true, result: { changed: true } })
 })
 
-test('变更工具：取消不调用工具，并把 cancelled 回给模型', async () => {
-  const tools = fakeTools({ entries: CHANGE })
-  const { chat } = scriptedChat([
-    callReply(call('c1', 'struct.update_member', { memberId: 2, material: 'C40' })),
-    textReply('好的，不改了。'),
-  ])
-  const events = []
-  const agent = createAgent({ chat, tools })
-
-  const first = await agent.run('改材料', { onEvent: (event) => events.push(event) })
-  assert.equal(first.status, 'proposal')
-
-  const second = await agent.cancel()
-  assert.equal(second.status, 'done')
-  assert.equal(second.text, '好的，不改了。')
-  assert.equal(tools.calls.length, 0, '取消后仍然不能调用工具')
-  assert.equal(agent.pendingProposal, null)
-
-  const [message] = toolMessages(second.messages)
-  assert.deepEqual(JSON.parse(message.content), {
-    ok: false,
-    error: '用户取消了这次变更（没有修改模型）',
-    cancelled: true,
-  })
-  assert.deepEqual(typesOf(events), ['step', 'proposal', 'tool', 'step', 'assistant'])
-  assert.equal(events[2].cancelled, true)
-})
-
-test('变更工具：preview 抛错也不影响提案（少几行预览，不是崩溃）', async () => {
-  const tools = fakeTools({
-    entries: CHANGE,
-    preview: async () => {
-      throw new Error('preview 坏了')
-    },
-  })
-  const { chat } = scriptedChat([
-    callReply(call('c1', 'struct.update_member', { memberId: 2 })),
-    textReply('等你确认。'),
-  ])
-  const agent = createAgent({ chat, tools })
-
-  const result = await agent.run('改构件', { onEvent: () => {} })
-  assert.equal(result.status, 'proposal')
-  assert.deepEqual(result.proposal.changes, [])
-  assert.equal(result.proposal.target, '构件 #2')
-})
-
-test('变更工具：参数不是合法 JSON 时不产生提案、不调用工具', async () => {
+test('变更工具：参数不是合法 JSON 时不调用工具，可操作错误回给模型', async () => {
   const tools = fakeTools({ entries: CHANGE })
   const { chat, requests } = scriptedChat([
     callReply(rawCall('c1', 'struct.update_member', '{memberId: 2')),
@@ -297,166 +206,87 @@ test('变更工具：参数不是合法 JSON 时不产生提案、不调用工�
   assert.match(JSON.parse(message.content).error, /不是合法 JSON/)
 })
 
-test('一次回复里多个调用：只读的先执行，遇到变更就暂停并保留后面的调用', async () => {
+test('一次回复里多个调用：只读与文档写都执行，被拒绝的导出不执行', async () => {
   const tools = fakeTools({
     entries: [
       { name: 'struct.query_selection', impact: 'read' },
       { name: 'struct.update_member', impact: 'reversible' },
+      { name: 'struct.export_doc', impact: 'irreversible' },
     ],
   })
   const { chat } = scriptedChat([
     callReply(
       call('c1', 'struct.query_selection', {}),
       call('c2', 'struct.update_member', { memberId: 2, material: 'C40' }),
+      call('c3', 'struct.export_doc', { path: '/tmp/a.json' }),
     ),
-    textReply('已应用。'),
+    textReply('已改材料；导出被拒绝。'),
   ])
   const events = []
   const agent = createAgent({ chat, tools })
 
-  const first = await agent.run('把选中的柱材料改成 C40', {
-    onEvent: (event) => events.push(event),
-  })
-  assert.equal(first.status, 'proposal')
-  assert.deepEqual(
-    tools.calls.map((entry) => entry.name),
-    ['struct.query_selection'],
-    '只读的已执行，变更的要等确认',
-  )
-  assert.deepEqual(typesOf(events), ['step', 'tool', 'proposal'])
-
-  const second = await agent.apply()
-  assert.equal(second.status, 'done')
+  const result = await agent.run('改选中的柱并导出', { onEvent: (event) => events.push(event) })
+  assert.equal(result.status, 'done')
   assert.deepEqual(
     tools.calls.map((entry) => entry.name),
     ['struct.query_selection', 'struct.update_member'],
+    '只读与文档写执行，导出被安全边界拒绝',
   )
+  assert.equal(result.writesApplied, 1)
+  assert.equal(events.filter((event) => event.type === 'tool' && event.rejected === true).length, 1)
 })
 
-/* ────────────────────────── 不可撤销：二次确认 ────────────────────────── */
+/* ────────────────────────── 安全边界：拒绝 ────────────────────────── */
 
-/** 一个"导出/写盘"型工具：没 confirmed 就要求确认，且不执行。 */
-function confirmationTools(handlerExtra) {
-  return fakeTools({
-    entries: IRREVERSIBLE,
-    handler: (name, args, options) => {
-      if (options?.confirmed !== true) {
-        return {
-          ok: false,
-          error: '这个操作不可恢复，需要用户确认后才能执行',
-          requiresConfirmation: true,
-          impact: 'irreversible',
-        }
-      }
-      return {
-        ok: true,
-        value: { bytes: 12 },
-        content: [{ type: 'text', text: '已写出 12 字节' }],
-        ...(handlerExtra === undefined ? {} : handlerExtra),
-      }
-    },
-  })
-}
-
-test('不可撤销：应用之后再问一次；确认后带 confirmed 重试，模型看到成功', async () => {
-  const tools = confirmationTools()
-  const asked = []
-  const { chat } = scriptedChat([
+test('不可恢复：导出被拒绝，一次都不调用工具（没有二次确认）', async () => {
+  const tools = fakeTools({ entries: IRREVERSIBLE })
+  const { chat, requests } = scriptedChat([
     callReply(call('c1', 'struct.export_doc', { path: '/tmp/a.json' })),
-    textReply('已导出。'),
+    textReply('导出被拒绝了。'),
   ])
   const events = []
-  const agent = createAgent({
-    chat,
-    tools,
-    onConfirm: async (request) => {
-      asked.push(request)
-      return true
-    },
-  })
-
-  const first = await agent.run('导出', { onEvent: (event) => events.push(event) })
-  assert.equal(first.status, 'proposal')
-  assert.equal(first.proposal.irreversible, true)
-  assert.equal(tools.calls.length, 0)
-
-  const second = await agent.apply()
-  assert.equal(second.status, 'done')
-  assert.equal(asked.length, 1)
-  assert.equal(asked[0].name, 'struct.export_doc')
-  assert.equal(asked[0].impact, 'irreversible')
-  assert.deepEqual(asked[0].arguments, { path: '/tmp/a.json' })
-  // 第一次不带 confirmed（问用户），第二次带
-  assert.deepEqual(
-    tools.calls.map((entry) => entry.options),
-    [undefined, { confirmed: true }],
-  )
-  assert.deepEqual(typesOf(events), [
-    'step',
-    'proposal',
-    'confirm',
-    'tool',
-    'step',
-    'assistant',
-  ])
-})
-
-test('不可撤销：用户拒绝二次确认时不再重试，把取消回给模型', async () => {
-  const tools = confirmationTools()
-  const { chat, requests } = scriptedChat([
-    callReply(call('c1', 'struct.export_doc', { path: '/tmp/a.json' })),
-    textReply('好的，不导出。'),
-  ])
-  const agent = createAgent({ chat, tools, onConfirm: async () => false })
-
-  await agent.run('导出', { onEvent: () => {} })
-  const result = await agent.apply()
-  assert.equal(result.status, 'done')
-  assert.equal(tools.calls.length, 1, '拒绝后不能再带 confirmed 重试')
-  const [message] = toolMessages(requests[1].messages)
-  const payload = JSON.parse(message.content)
-  assert.equal(payload.ok, false)
-  assert.equal(payload.cancelled, true)
-  assert.match(payload.error, /用户取消/)
-})
-
-test('不可撤销：没有确认回调时把 requiresConfirmation 原样交给模型', async () => {
-  const tools = confirmationTools()
-  const { chat, requests } = scriptedChat([
-    callReply(call('c1', 'struct.export_doc', { path: '/tmp/a.json' })),
-    textReply('这次导出需要你手动确认。'),
-  ])
   const agent = createAgent({ chat, tools })
 
-  await agent.run('导出', { onEvent: () => {} })
-  const result = await agent.apply()
+  const result = await agent.run('导出', { onEvent: (event) => events.push(event) })
   assert.equal(result.status, 'done')
-  assert.equal(tools.calls.length, 1)
-  const [message] = toolMessages(requests[1].messages)
-  assert.equal(JSON.parse(message.content).requiresConfirmation, true)
+  assert.equal(tools.calls.length, 0, '拒绝的调用不能碰工具')
+  assert.equal(result.writesApplied, 0)
+  const payload = JSON.parse(toolMessages(requests[1].messages)[0].content)
+  assert.equal(payload.ok, false)
+  assert.equal(payload.rejected, true)
+  assert.match(payload.error, /已拒绝/)
+  assert.equal(events.some((event) => event.type === 'confirm'), false)
+  assert.equal(events.some((event) => event.type === 'proposal'), false)
 })
 
-test('不可撤销：确认界面自己抛错时按"没确认"处理，绝不擅自执行', async () => {
-  const tools = confirmationTools()
-  const { chat } = scriptedChat([
-    callReply(call('c1', 'struct.export_doc', { path: '/tmp/a.json' })),
-    textReply('确认界面坏了，这次不导出。'),
-  ])
-  const agent = createAgent({
-    chat,
-    tools,
-    onConfirm: async () => {
-      throw new Error('确认框渲染失败')
-    },
+test('文档写工具仍返回 requiresConfirmation：按拒绝处理，不重试第二次', async () => {
+  // 一个**允许**的文档写（cad.create_point），但工具实现仍要求确认：
+  // 说明它没有落文档 store，策略层按拒绝处理。
+  const tools = fakeTools({
+    entries: [{ name: 'cad.create_point', impact: 'reversible' }],
+    handler: () => ({
+      ok: false,
+      error: '这个操作不可恢复，需要用户确认后才能执行',
+      requiresConfirmation: true,
+      impact: 'irreversible',
+    }),
   })
+  const { chat, requests } = scriptedChat([
+    callReply(call('c1', 'cad.create_point', { point: [0, 0, 0] })),
+    textReply('没有创建。'),
+  ])
+  const events = []
+  const agent = createAgent({ chat, tools })
 
-  await agent.run('导出', { onEvent: () => {} })
-  const result = await agent.apply()
+  const result = await agent.run('画点', { onEvent: (event) => events.push(event) })
   assert.equal(result.status, 'done')
-  assert.equal(tools.calls.length, 1, '不能带 confirmed 重试')
+  assert.equal(tools.calls.length, 1, '带 confirmed 调一次就够，不能再问第二次')
+  const payload = JSON.parse(toolMessages(requests[1].messages)[0].content)
+  assert.equal(payload.rejected, true)
+  assert.match(payload.error, /不可恢复/)
 })
 
-/* ────────────────────────── 无工具 ────────────────────────── */
+/* ────────────────────────── 无工具 / 上限 ────────────────────────── */
 
 test('无工具：明确发 no-tools 事件、不抛错、不调用模型', async () => {
   let chatCalls = 0
@@ -483,8 +313,6 @@ test('无工具：明确发 no-tools 事件、不抛错、不调用模型', asyn
   assert.equal(chatCalls, 0, '没有工具时不该请求模型')
 })
 
-/* ────────────────────────── 上限 / 历史 / 提示词 ────────────────────────── */
-
 test('达到上限就停下，并如实说明（不再调用模型）', async () => {
   const { chat, requests } = scriptedChat([callReply(call('c1', 'struct.query_result', {}))])
   const tools = fakeTools({ entries: READ_ONLY })
@@ -498,6 +326,8 @@ test('达到上限就停下，并如实说明（不再调用模型）', async ()
   assert.equal(tools.calls.length, 2)
   assert.equal(events.filter((event) => event.type === 'assistant').length, 1)
 })
+
+/* ────────────────────────── 上下文 / 提示词 ────────────────────────── */
 
 test('系统提示词在最前，历史消息按顺序跟在后面；工具声明按 OpenAI 形状发出', async () => {
   const { chat, requests } = scriptedChat([textReply('好的')])
@@ -531,7 +361,6 @@ test('系统提示词在最前，历史消息按顺序跟在后面；工具声�
     {
       type: 'function',
       function: {
-        // 模型侧只能看到合法名：点号 → 下划线；描述末尾保留 canonical 真实名。
         name: 'struct_query_result',
         description: '查结果状态\n（canonical: struct.query_result）',
         parameters: { type: 'object', properties: { caseName: { type: 'string' } } },
@@ -540,13 +369,51 @@ test('系统提示词在最前，历史消息按顺序跟在后面；工具声�
   ])
 })
 
+test('buildSystemPrompt：每一步都重建（动态上下文刷新）', async () => {
+  const { chat } = scriptedChat([
+    callReply(call('c1', 'struct.query_result', {})),
+    textReply('读完了'),
+  ])
+  const tools = fakeTools({ entries: READ_ONLY })
+  const prompts = []
+  const agent = createAgent({
+    chat,
+    tools,
+    buildSystemPrompt: ({ step }) => {
+      prompts.push(step)
+      return `系统提示 v${step}`
+    },
+  })
+  await agent.run('读')
+  assert.deepEqual(prompts, [1, 2], '每次模型调用前重建（step 从 1 开始）')
+})
+
+test('工具结果超预算：回给模型的是合法 JSON 包装，不塞原始大 JSON', async () => {
+  const big = { rows: Array.from({ length: 2000 }, (_, index) => ({ id: index, name: `R${index}` })) }
+  const tools = fakeTools({
+    entries: READ_ONLY,
+    handler: () => ({ ok: true, value: big, content: [{ type: 'text', text: '大结果' }] }),
+  })
+  const { chat, requests } = scriptedChat([
+    callReply(call('c1', 'struct.query_result', {})),
+    textReply('读完了'),
+  ])
+  const agent = createAgent({ chat, tools })
+  await agent.run('读')
+  const message = toolMessages(requests[1].messages)[0]
+  assert.ok(message.content.length < 8192)
+  const payload = JSON.parse(message.content)
+  assert.equal(payload.truncated, true)
+  assert.ok(payload.originalChars > 8192)
+  assert.doesNotMatch(message.content, /R1000/, '中间部分必须被裁掉')
+})
+
 /* ────────────────────── 模型侧工具名：规范化 / 映射 / 调用链 ────────────────────── */
 
 test('toModelToolName：点号/空格/非法字符换下划线，合法名原样，空名有兜底', () => {
   assert.equal(toModelToolName('struct.get_document'), 'struct_get_document')
   assert.equal(toModelToolName('cad.tool.line'), 'cad_tool_line')
   assert.equal(toModelToolName('a b'), 'a_b')
-  // 逐个替换而不是把连续非法串压成一个 `_`：不同的真实名尽量保持可区分
   assert.equal(toModelToolName('a..b'), 'a__b')
   assert.equal(toModelToolName('a@b#c'), 'a_b_c')
   assert.equal(toModelToolName('already_ok-1'), 'already_ok-1')
@@ -563,17 +430,17 @@ test('toModelToolName：超过 64 位截断 + 短 hash，同名稳定、异名�
   const second = toModelToolName(`${prefix}B`)
   assert.equal(first.length, MODEL_TOOL_NAME_MAX)
   assert.match(first, MODEL_TOOL_NAME_PATTERN)
-  assert.notEqual(first, second, '前缀相同、尾部不同时不能截成同一个名字')
-  assert.equal(toModelToolName(`${prefix}A`), first, '同一输入必须稳定')
+  assert.notEqual(first, second)
+  assert.equal(toModelToolName(`${prefix}A`), first)
   const exact = 'y'.repeat(MODEL_TOOL_NAME_MAX)
-  assert.equal(toModelToolName(exact), exact, '恰好 64 位不应截断')
+  assert.equal(toModelToolName(exact), exact)
 })
 
-test('toModelToolName：撞名追加 _2/_3，且不修改传入的 used（同一会话由调用方定序）', () => {
+test('toModelToolName：撞名追加 _2/_3，且不修改传入的 used', () => {
   const used = new Set(['struct_update_member'])
   const first = toModelToolName('struct.update_member', used)
   assert.equal(first, 'struct_update_member_2')
-  assert.deepEqual([...used], ['struct_update_member'], '纯函数不能偷偷改 used')
+  assert.deepEqual([...used], ['struct_update_member'])
   used.add(first)
   assert.equal(toModelToolName('struct.update_member', used), 'struct_update_member_3')
 })
@@ -581,9 +448,9 @@ test('toModelToolName：撞名追加 _2/_3，且不修改传入的 used（同一
 test('buildToolNameMap：合法真实名先原样占位；反解优先真实名、也认 sanitized 名', () => {
   const mapping = buildToolNameMap([
     'struct.update_member',
-    'struct_update_member', // 合法真实名：不应因为上面的规范化结果撞名而改名
+    'struct_update_member',
     'struct.get_document',
-    'struct.get_document', // 重复真实名去重
+    'struct.get_document',
     '',
   ])
   assert.equal(mapping.byModel.get('struct_update_member'), 'struct_update_member')
@@ -591,12 +458,9 @@ test('buildToolNameMap：合法真实名先原样占位；反解优先真实名�
   assert.equal(mapping.byModel.get('struct_get_document'), 'struct.get_document')
   assert.equal(mapping.byModel.size, 3)
   assert.equal(mapping.modelNameByReal.get('struct.get_document'), 'struct_get_document')
-
   assert.equal(resolveModelToolName('struct_get_document', mapping), 'struct.get_document')
-  // 兼容：有些供应商 / 旧对话直接回带点的真实名
   assert.equal(resolveModelToolName('struct.get_document', mapping), 'struct.get_document')
   assert.equal(resolveModelToolName('struct_update_member_2', mapping), 'struct.update_member')
-  // 合法真实名与它自己的模型名一致，不会指向另一个工具
   assert.equal(resolveModelToolName('struct_update_member', mapping), 'struct_update_member')
   assert.equal(resolveModelToolName('nope', mapping), null)
   assert.equal(resolveModelToolName('', mapping), null)
@@ -625,7 +489,6 @@ test('发给模型的 function 名全部合法：参数不变，描述附 canoni
   }
   assert.deepEqual(schemas[0].function.parameters, { type: 'object', properties: {} })
   assert.match(schemas[0].function.description, /canonical: struct\.get_document/)
-  // 合法名不附加 canonical，描述保持原样
   assert.equal(schemas[2].function.description, '本来就是合法名')
 })
 
@@ -661,7 +524,6 @@ test('模型返回 sanitized 名：调用 / 事件 / 工具结果配对都用真
   assert.equal(events.find((event) => event.type === 'tool').name, 'struct.query_result')
   const [message] = toolMessages(result.messages)
   assert.equal(message.tool_call_id, 'c1')
-  // 助手消息原样保留模型给的名字——tool_call_id 才是配对键
   const assistant = result.messages.find(
     (entry) => entry.role === 'assistant' && Array.isArray(entry.tool_calls),
   )
@@ -712,35 +574,17 @@ test('未知 / 非法工具名：回可读 tool error、列出可用名、循环
   assert.equal(events.filter((event) => event.type === 'tool')[0].ok, false)
 })
 
-test('变更工具经 sanitized 名：提案 / preview / apply / evidence 全用真实名', async () => {
-  const previews = []
-  const tools = fakeTools({
-    entries: CHANGE,
-    preview: async (name, args) => {
-      previews.push({ name, args })
-      return { changes: [{ target: '构件 #2', field: '材料', from: 'C30', to: 'C40' }] }
-    },
-  })
+test('变更工具经 sanitized 名：自动应用，工具与事件都用真实名', async () => {
+  const tools = fakeTools({ entries: CHANGE })
   const { chat } = scriptedChat([
     callReply(call('c1', 'struct_update_member', { memberId: 2, material: 'C40' })),
-    textReply('等你确认。'),
+    textReply('改好了。'),
   ])
   const events = []
   const agent = createAgent({ chat, tools })
 
-  const first = await agent.run('改材料', { onEvent: (event) => events.push(event) })
-  assert.equal(first.status, 'proposal')
-  assert.equal(first.proposal.name, 'struct.update_member')
-  assert.equal(first.proposal.evidence.tool, 'struct.update_member')
-  assert.deepEqual(previews, [
-    { name: 'struct.update_member', args: { memberId: 2, material: 'C40' } },
-  ])
-  const proposalEvent = events.find((event) => event.type === 'proposal')
-  assert.equal(proposalEvent.proposal.name, 'struct.update_member')
-  assert.equal(tools.calls.length, 0, '提案阶段一次都不能调工具')
-
-  const second = await agent.apply()
-  assert.equal(second.status, 'done')
+  const result = await agent.run('改材料', { onEvent: (event) => events.push(event) })
+  assert.equal(result.status, 'done')
   assert.deepEqual(tools.calls, [
     {
       name: 'struct.update_member',
@@ -751,31 +595,17 @@ test('变更工具经 sanitized 名：提案 / preview / apply / evidence 全用
   assert.equal(events.find((event) => event.type === 'tool').name, 'struct.update_member')
 })
 
-test('不可撤销经 sanitized 名：二次确认请求用真实名', async () => {
-  const tools = confirmationTools()
-  const asked = []
+test('不可撤销经 sanitized 名：仍然被拒绝（名字映射不能绕开安全边界）', async () => {
+  const tools = fakeTools({ entries: IRREVERSIBLE })
   const { chat } = scriptedChat([
     callReply(call('c1', 'struct_export_doc', { path: '/tmp/a.json' })),
-    textReply('已导出。'),
+    textReply('导出被拒绝了。'),
   ])
-  const agent = createAgent({
-    chat,
-    tools,
-    onConfirm: async (request) => {
-      asked.push(request)
-      return true
-    },
-  })
+  const agent = createAgent({ chat, tools })
 
-  await agent.run('导出', { onEvent: () => {} })
-  const result = await agent.apply()
+  const result = await agent.run('导出', { onEvent: () => {} })
   assert.equal(result.status, 'done')
-  assert.equal(asked.length, 1)
-  assert.equal(asked[0].name, 'struct.export_doc')
-  assert.deepEqual(
-    tools.calls.map((entry) => entry.name),
-    ['struct.export_doc', 'struct.export_doc'],
-  )
+  assert.equal(tools.calls.length, 0)
 })
 
 test('系统提示词列举合法的模型名，并说明 canonical 映射', () => {
@@ -783,7 +613,6 @@ test('系统提示词列举合法的模型名，并说明 canonical 映射', () 
   assert.match(DEFAULT_SYSTEM_PROMPT, /struct_query_selection/)
   assert.match(DEFAULT_SYSTEM_PROMPT, /canonical/)
   assert.match(DEFAULT_SYSTEM_PROMPT, /下划线/)
-  // 示例不再用点号模型名（唯一允许出现点号的是解释映射的那一行）
   for (const line of DEFAULT_SYSTEM_PROMPT.split('\n')) {
     if (line.includes('canonical')) continue
     assert.equal(/struct\./.test(line), false, `提示词里仍有带点的模型名：${line}`)
@@ -800,17 +629,18 @@ test('缺少 chat 时直接失败；缺少工具入口不失败（无工具是�
   )
 })
 
-test('还有提案未决时不允许发下一条（否则会话会串）；取消后恢复', async () => {
+test('一轮结束后可以继续下一轮（自动应用不再有 pending 状态）', async () => {
   const tools = fakeTools({ entries: CHANGE })
   const { chat } = scriptedChat([
     callReply(call('c1', 'struct.update_member', { memberId: 2 })),
     textReply('好'),
+    textReply('再来一条也可以'),
   ])
   const agent = createAgent({ chat, tools })
 
-  await agent.run('改构件', { onEvent: () => {} })
-  await assert.rejects(() => agent.run('再来一条', { onEvent: () => {} }), /待确认/)
-  await agent.cancel()
-  const third = await agent.run('再来一条', { onEvent: () => {} })
-  assert.equal(third.status, 'done')
+  const first = await agent.run('改构件', { onEvent: () => {} })
+  assert.equal(first.status, 'done')
+  const second = await agent.run('再来一条', { onEvent: () => {} })
+  assert.equal(second.status, 'done')
+  assert.equal(tools.calls.length, 1)
 })

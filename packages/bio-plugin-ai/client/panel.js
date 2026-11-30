@@ -1,17 +1,16 @@
 /**
- * AI 助手面板：右边第 5 个标签已经不要了，改成**底部常驻命令条 + 提案卡 + 会话抽屉**。
+ * AI 助手面板：底部常驻输入条 + 会话抽屉（P235 dock 模式）/ 旧 38px 输入条。
  *
  * 三段（都在自己的容器里）：
  *
  * 1. **输入条**（38px，外壳给高度）：**只有输入框**；`/` 打开命令下拉（P265）；
- * 2. **提案卡**（浮在输入条上方，仅在有提案时显示）：构件 / 字段旧值→新值 / 影响，
- *    按钮 `应用（Enter）` `取消（Esc）` `查看证据`；
- * 3. **会话抽屉**（展开时 340px，`position: fixed` 向上画在条上方）：对话 +
- *    工具调用记录 + 右侧"本轮上下文 / 可调用工具"。
+ * 2. **会话抽屉**（展开时 340px，`position: fixed` 向上画在条上方）：对话 +
+ *    右侧"本轮上下文 / 可调用工具"；
+ * 3. **计划面板**（仅计划模式）：只读计划、审批、退回、恢复。
  *
- * 为什么抽屉用 `fixed`：`ai` 槽位是 `overflow: hidden` 的 38px 条，普通子元素
- * 溢出会被裁剪（见 `packages/bio-ui/src/types.ts`）。也刻意**不做 modal**：
- * 没有遮罩、不抢焦点的焦点陷阱，用户仍然可以点画布。
+ * P273 起**不再有提案卡和确认弹层**：写工具由运行时自动应用（安全边界见
+ * `document-policy.js`），界面不画逐个工具卡，只在轮末显示一句按对象类型
+ * 统计的 diff 结果（`turn_summary`）。运行中只有"处理中…"状态。
  *
  * 决策逻辑全在 `agent.js`——这里不判断"该调哪个工具"，也不编造结果。
  * 没有工具时（例如工具插件未装配）如实说"没有可调用的工具"，
@@ -19,9 +18,9 @@
  */
 
 import { NO_TOOLS_TEXT } from './agent.js'
-import { buildToolCatalog, profileContextOf, readContext, readToolStatus, resolveContextSource } from './context.js'
+import { IMPACT_LABELS, buildToolCatalog, profileContextOf, readContext, readToolStatus, resolveContextSource } from './context.js'
+import { formatDocumentBrief, readDocumentSnapshot } from './document.js'
 import { subscribeLocale, t } from './i18n.js'
-import { IMPACT_LABELS, summarizeProposal } from './proposal.js'
 import { ROLE_LABELS } from './roles.js'
 import { createSessionRuntime } from './runtime.js'
 import { createSessionClient } from './session-client.js'
@@ -144,6 +143,8 @@ function defaultGetSelection() {
  * @param options.getWorkspace `() => WorkspaceInfo | null`，放进上下文抽屉的「工作区」行
  *   （入口 chip 已在 P265 移除，工作区名只在下方「本轮上下文」行）
  * @param options.getSelection `() => 当前选择`，放进上下文抽屉的「当前选择」行
+ * @param options.getDocument `() => 文档源 | null`（cad3d 调试钩子 / 宿主门面）。
+ *   只读、同步：轮末 diff 摘要与动态上下文里的文档摘要都从它来；没有时不编造。
  * @param options.readStatus `(signal) => Promise<{configured, provider, providerLabel, model} | null>`
  * @param options.storage localStorage 形状的存储（历史命令）
  * @param options.fetch `/api/struct/state` 兜底快照用的 fetch
@@ -175,6 +176,11 @@ export function createAssistantPanel(options = {}) {
   const getProfile = typeof options.getProfile === 'function' ? options.getProfile : () => null
   const getSelection =
     typeof options.getSelection === 'function' ? options.getSelection : defaultGetSelection
+  /**
+   * 文档快照源：只读、同步。P273 起轮末摘要与动态上下文都靠它；
+   * 没有时 `getContext` 不写文档摘要，运行时摘要退化为“本轮未修改文档”。
+   */
+  const getDocument = typeof options.getDocument === 'function' ? options.getDocument : () => null
   const readStatus =
     typeof options.readStatus === 'function' ? options.readStatus : readStatusDefault
   const openSettings =
@@ -220,13 +226,29 @@ export function createAssistantPanel(options = {}) {
       const dockMode =
         options.dock === true && dockContext !== null && typeof dockContext === 'object'
       const doc = container.ownerDocument ?? document
+      /**
+       * 当前专业 id（P273）：会话、命令历史都按它隔离。
+       *
+       * 演示应用的“切换专业”是**整页重载**（见 profile-switch.ts）：新页面用
+       * 新 profile 重新挂载本面板，旧内存状态随之丢弃。这里再按 profile 给
+       * localStorage 键加后缀，保证同一个浏览器里切回来只恢复自己的会话。
+       */
+      const mountedProfileId = (() => {
+        try {
+          const info = typeof getProfile === 'function' ? getProfile() : null
+          return profileContextOf(info).profile ?? 'default'
+        } catch {
+          return 'default'
+        }
+      })()
+      /** 命令历史也按专业隔离：跨专业召回别人的指令没有意义，还会误导。 */
+      const historyKey = () => `${HISTORY_KEY}.${mountedProfileId}`
       const storageImpl = storage ?? createMemoryStorage()
       const abort = new AbortController()
       let disposed = false
       /** 有 turn 在跑（不是"输入框禁用"）：运行中输入走队列，按钮变"停止"。 */
       let busy = false
       let history = []
-      let pendingProposal = null
       let catalog = []
       let fallbackSnapshot = null
       let commands = loadCommands()
@@ -249,6 +271,8 @@ export function createAssistantPanel(options = {}) {
       let recallDraft = ''
       /** 最近一次上下文快照：切语言时用它重画上下文栏（不重新读宿主状态）。 */
       let lastContext = null
+      /** 最近一次文档快照（P273）：动态上下文摘要与轮末 diff 都从这份事实来。 */
+      let documentSnapshot = null
       /** 最近一次 `/api/ai/status` 结果；发送前探测也会刷新它。 */
       let statusSnapshot = null
       /** 折叠输入条的状态：`idle` / `busy` / `done` / `failed` / `waiting`。 */
@@ -257,15 +281,11 @@ export function createAssistantPanel(options = {}) {
       let barTitle = ''
       /** 抽屉收起期间到了新内容：折叠条显示未读点，展开后清除。 */
       let unread = false
-      /** 本轮已出现的工具调用数：模型只调工具、不写文本时用它生成完成标记。 */
-      let toolCount = 0
       /** 本轮是否已经显示过模型正文；空正文要补「✓ 已完成」，不能"发送后没反应"。 */
       let assistantTextSeen = false
+      /** 本轮 turn_summary 已显示的计数文本（turn_finished 时不重复补 marker）。 */
+      let summaryText = null
       let doneTimer = null
-      /** 提案生成时的共享文档版本：应用前若变了就拒绝（命令改过文档）。 */
-      let proposalRevision = null
-      /** 本面板自己是否持有写事务（与"命令在写"区分）。 */
-      let aiWriting = false
       /** AI 面板卸载函数（dock 激活订阅）。 */
       let disposeActive = () => {}
       /** 斜杠下拉：是否打开、当前高亮项、过滤结果、Esc 守卫与浮层定位清理。 */
@@ -277,15 +297,11 @@ export function createAssistantPanel(options = {}) {
       let disposeSlashPosition = () => {}
 
       /**
-       * 标签徽标：待确认 > 运行中 > 未读 > 错误。
+       * 标签徽标：运行中 > 未读 > 错误（P273 起没有“待确认”）。
        *
-       * 顺序有讲究：提案卡需要用户动手，优先级最高；运行中说明还在动；
-       * 未读只在切走之后才有意义。外壳只读这个对象，不碰面板内部状态。
+       * 外壳只读这个对象，不碰面板内部状态。
        */
       const dockBadgeNow = () => {
-        if (pendingProposal !== null) {
-          return { kind: 'waiting', text: '待确认', title: 'AI 提案等待确认' }
-        }
         if (busy) return { kind: 'running', text: '运行中', title: 'AI 正在回复' }
         if (unread) return { kind: 'unread', text: '未读', title: 'AI 有新内容，点开查看' }
         if (barKind === 'failed') return { kind: 'error', text: '错误', title: barTitle || barText }
@@ -359,53 +375,12 @@ export function createAssistantPanel(options = {}) {
 
       form.append(input, slashMenu)
 
-      /* ────────────────────── 2. 提案卡 ────────────────────── */
-
-      const proposalCard = el('div', 'bio-ai-proposal is-hidden')
-      proposalCard.dataset['role'] = 'proposal'
-      proposalCard.setAttribute('role', 'dialog')
-      proposalCard.setAttribute('aria-label', '待确认变更')
-      const proposalHead = el('div', 'bio-ai-proposal-head')
-      const proposalTitle = el('span', '', '待确认变更')
-      const proposalCount = el('span', 'bio-ai-proposal-count', '')
-      proposalHead.append(proposalTitle, proposalCount)
-      const proposalBody = el('div', 'bio-ai-proposal-body')
-      const proposalWarn = el('div', 'bio-ai-proposal-warn is-hidden')
-      /**
-       * 与命令的冲突提示（P235）：命令运行中不禁止生成提案，但禁止应用。
-       * 单独一行而不是覆盖 proposalWarn：原来的影响面警告（不可撤销等）仍然有效。
-       */
-      const proposalConflict = el('div', 'bio-ai-proposal-conflict is-hidden')
-      proposalConflict.dataset['role'] = 'proposal-conflict'
-      const proposalEvidence = el('div', 'bio-ai-proposal-evidence is-hidden')
-      const evidenceJson = el('pre', '', '')
-      proposalEvidence.append(evidenceJson)
-      const proposalActs = el('div', 'bio-ai-proposal-acts')
-      const applyButton = el('button', 'bio-ai-btn is-primary', '应用（Enter）')
-      applyButton.type = 'button'
-      applyButton.dataset['act'] = 'apply'
-      const cancelButton = el('button', 'bio-ai-btn', '取消（Esc）')
-      cancelButton.type = 'button'
-      cancelButton.dataset['act'] = 'cancel'
-      const evidenceButton = el('button', 'bio-ai-btn is-ghost', '查看证据')
-      evidenceButton.type = 'button'
-      evidenceButton.dataset['act'] = 'evidence'
-      proposalActs.append(applyButton, cancelButton, evidenceButton)
-      proposalCard.append(
-        proposalHead,
-        proposalBody,
-        proposalWarn,
-        proposalConflict,
-        proposalEvidence,
-        proposalActs,
-      )
-
       /* ────────────────────── 3. 会话抽屉 ────────────────────── */
 
       const drawer = el('div', 'bio-ai-drawer is-hidden')
       const drawerHead = el('div', 'bio-ai-drawer-head')
       const drawerTitle = el('span', '', '会话')
-      const legend = el('span', 'bio-ai-legend', '● 只读操作直接执行 · 变更需确认')
+      const legend = el('span', 'bio-ai-legend', '● 写操作自动应用 · 每一步可用 undo 撤销')
       const statusLabel = el('span', 'bio-ai-status', '')
       const spacer = el('span', 'bio-ai-spacer', '')
       const modelLabel = el('span', 'bio-ai-model', '')
@@ -526,9 +501,9 @@ export function createAssistantPanel(options = {}) {
           doc.removeEventListener('mousemove', onCtxMove)
           doc.removeEventListener('mouseup', onCtxUp)
         }
-        root.append(drawer, proposalCard, form, planCard)
+        root.append(drawer, form, planCard)
       } else {
-        root.append(form, proposalCard, drawer, planCard)
+        root.append(form, drawer, planCard)
       }
       container.append(root)
 
@@ -537,6 +512,8 @@ export function createAssistantPanel(options = {}) {
         createSessionClient({
           fetch: fetchImpl ?? null,
           storage: storageImpl,
+          // P273：会话 id / localStorage 键都带 profile；服务端按 profile 对账。
+          profileId: mountedProfileId,
           onError: () => {
             // 会话是可选的持久化能力：失败不打断本地工作（不弹错误）
           },
@@ -566,8 +543,9 @@ export function createAssistantPanel(options = {}) {
       const runtime = createSessionRuntime({
         streamChat: streamChatImpl,
         getTools,
+        // 只读文档快照：轮末 diff 与写 undo 对账（面板同步用于动态上下文摘要）。
+        getDocument,
         session: sessionClient,
-        onConfirm: askConfirm,
         onEvent: (event) => handleRuntimeEvent(event),
         // 动态上下文（提示词插槽）：只读快照 + 当前工具表；读不到就不编造。
         // 每次模型调用前现取，所以用户切换工作区 / 求解 / 锁定后下一轮立刻生效。
@@ -584,8 +562,12 @@ export function createAssistantPanel(options = {}) {
             ? snapshot.document
             : null
           const members = Array.isArray(document?.members) ? document.members.length : undefined
+          // P273：三维 CAD / 二维图纸没有结构工作台的 document，这时用通用文档
+          // 快照给一句摘要（对象数 + 类型分布 + 图层数），模型不必先 list_objects。
+          const docBrief = formatDocumentBrief(documentSnapshot)
           return {
             ...(lastContext ?? {}),
+            ...(docBrief === '' ? {} : { documentSummary: docBrief }),
             // profile 来自宿主 facade 的 `/api/profile` 快照；缺省时不放字段，
             // 运行时按“未知 profile”回退结构领域段（兼容旧宿主与单测）。
             ...profileContextOf(safeRead(getProfile, null)),
@@ -649,6 +631,19 @@ export function createAssistantPanel(options = {}) {
         if (options.marker === true) row.className = `${row.className} is-done`.trim()
         return row
       }
+      /**
+       * 轮末摘要行：唯一的“结果”呈现。
+       *
+       * 用独立 class（不是普通 assistant 气泡）——验收和用户都能一眼区分
+       * “模型说的话”与“文档 diff 的计数”。
+       */
+      const appendSummary = (text) => {
+        if (typeof text !== 'string' || text === '') return null
+        const row = appendBubble('assistant', text)
+        row.className = `${row.className} is-summary`.trim()
+        return row
+      }
+
       const appendError = (text, options = {}) => {
         const row = appendBubble('assistant', text)
         row.className = `${row.className} is-error`.trim()
@@ -662,22 +657,6 @@ export function createAssistantPanel(options = {}) {
         // 失败必须在折叠条上一眼可见：红字 + 原文放进 title（悬停可读全）
         setBar('failed', t('ai.state.failed'), { title: text })
         return row
-      }
-
-      const appendTool = (progress) => {
-        const row = el('div', 'bio-ai-tool')
-        row.append(el('span', 'bio-ai-tool-name', progress.name || '工具'))
-        row.append(el('span', 'bio-ai-tool-msg', ` → ${progress.message ?? ''}`))
-        if (progress.cancelled === true) {
-          row.append(el('span', 'bio-ai-tool-tag is-warn', '已取消'))
-        } else if (progress.ok !== true) {
-          row.append(el('span', 'bio-ai-tool-tag is-warn', '失败'))
-        } else if (progress.readOnly === true) {
-          row.append(el('span', 'bio-ai-tool-tag is-ok', '只读，未修改模型'))
-        } else {
-          row.append(el('span', 'bio-ai-tool-tag is-ok', 'ok'))
-        }
-        appendChat(row)
       }
 
       const setStatus = (text) => {
@@ -865,6 +844,7 @@ export function createAssistantPanel(options = {}) {
         const selection = safeRead(getSelection, undefined)
         const tools = safeRead(getTools, null)
         catalog = buildToolCatalog(tools)
+        documentSnapshot = readDocumentSnapshot(safeRead(getDocument, null))
         const context = readContext(source, {
           workspace,
           selection,
@@ -883,6 +863,8 @@ export function createAssistantPanel(options = {}) {
           contextPane.append(line)
         }
         row('工作区', context.workspaceName ?? '—')
+        const docBrief = formatDocumentBrief(documentSnapshot)
+        if (docBrief !== '') row('文档', docBrief)
         row('当前选择', context.selectedCount > 0 ? `${context.selectedCount} 构件` : '无')
         row('单位', 'm · kN')
         row('派生', context.derivation ?? '—')
@@ -978,147 +960,11 @@ export function createAssistantPanel(options = {}) {
         notifyBadge()
       }
 
-      /**
-       * 现在能不能应用提案：命令执行中 / 另一个写事务占用时不能。
-       *
-       * 只检查共享活动状态，不改提案本身——命令结束后再点应用应该成功。
-       */
-      const proposalConflictReason = () => {
-        if (!dockMode) return null
-        if (dockContext.activity.isRunning('command')) return '命令运行中，暂不可应用'
-        if (dockContext.activity.isWriting() && aiWriting !== true) {
-          return '另一个写事务正在进行，暂不可应用'
-        }
-        return null
-      }
-
-      /** 把冲突状态画到提案卡上（按钮禁用 + 一行原因），并刷新标签徽标。 */
-      const applyConflictState = () => {
-        if (pendingProposal === null) {
-          setHidden(proposalConflict, true)
-          proposalConflict.textContent = ''
-          applyButton.disabled = false
-          applyButton.textContent =
-            pendingProposal?.irreversible === true ? '应用（Enter，需二次确认）' : '应用（Enter）'
-          return
-        }
-        proposalConflict.textContent = ''
-        const reason = proposalConflictReason()
-        if (reason === null) {
-          setHidden(proposalConflict, true)
-          applyButton.disabled = false
-          applyButton.textContent =
-            pendingProposal.irreversible === true ? '应用（Enter，需二次确认）' : '应用（Enter）'
-        } else {
-          proposalConflict.textContent = `⚠ ${reason}；命令结束后再应用，或在命令标签按 Esc 取消。`
-          setHidden(proposalConflict, false)
-          applyButton.disabled = true
-          applyButton.textContent = '应用（命令运行中）'
-        }
-        notifyBadge()
-      }
-
-      const showProposal = (proposal) => {
-        if (proposal === null || typeof proposal !== 'object') return
-        pendingProposal = proposal
-        // 记录提案生成时的共享文档版本：应用前若被命令改过，提案必须重新生成。
-        proposalRevision = dockMode ? dockContext.activity.revision() : null
-        const summary = summarizeProposal(proposal)
-        proposalCount.textContent = `${summary.count} 项`
-
-        proposalBody.replaceChildren()
-        for (const row of summary.rows) {
-          const line = el('div', 'bio-ai-proposal-line')
-          line.append(el('span', 'bio-ai-proposal-label', row.label))
-          line.append(el('span', 'bio-ai-proposal-value', row.value))
-          proposalBody.append(line)
-        }
-
-        const warning =
-          summary.warning ??
-          (proposal.irreversible === true
-            ? '该操作不可撤销（保存 / 打开 / 导出 / 删除类）：应用后还会再确认一次。'
-            : null)
-        if (warning === null) {
-          setHidden(proposalWarn, true)
-          proposalWarn.textContent = ''
-        } else {
-          proposalWarn.textContent = `⚠ ${warning}`
-          setHidden(proposalWarn, false)
-        }
-
-        evidenceJson.textContent = JSON.stringify(proposal.evidence ?? proposal, null, 2)
-        setHidden(proposalEvidence, true)
-        applyButton.textContent = proposal.irreversible === true ? '应用（Enter，需二次确认）' : '应用（Enter）'
-        setHidden(proposalCard, false)
-        openDrawer()
-        setStatus('等待确认：应用前模型与结果都不变')
-        setBar('waiting', t('ai.state.waiting'))
-        applyConflictState()
-      }
-
-      const clearProposalCard = () => {
-        pendingProposal = null
-        proposalRevision = null
-        setHidden(proposalCard, true)
-        setHidden(proposalEvidence, true)
-        setHidden(proposalConflict, true)
-        proposalConflict.textContent = ''
-        applyButton.disabled = false
-        notifyBadge()
-      }
-
-      /* ────────────────────── 确认（不可撤销操作） ────────────────────── */
-
-      function askConfirm(request) {
-        return new Promise((resolve) => {
-          openDrawer()
-          const row = el('div', 'bio-ai-confirm')
-          const impact = IMPACT_LABELS[request?.impact] ?? '不可撤销'
-          row.append(
-            el(
-              'div',
-              'bio-ai-confirm-text',
-              `${request?.message ?? '这个操作不可撤销，需要你确认'}（${request?.name ?? '工具'}；影响面：${impact}）`,
-            ),
-          )
-          const acts = el('div', 'bio-ai-confirm-acts')
-          const yes = el('button', 'bio-ai-btn is-primary', '确认执行')
-          yes.type = 'button'
-          const no = el('button', 'bio-ai-btn', '取消')
-          no.type = 'button'
-          acts.append(yes, no)
-          row.append(acts)
-          appendChat(row)
-
-          let settled = false
-          const finish = (allowed) => {
-            if (settled) return
-            settled = true
-            try {
-              abort.signal.removeEventListener('abort', onAbort)
-            } catch {
-              // 信号已中止时移除监听可能失败；确认结果已经定了，不用管
-            }
-            row.remove()
-            resolve(allowed)
-          }
-          const onAbort = () => finish(false)
-          try {
-            abort.signal.addEventListener('abort', onAbort)
-          } catch {
-            // 没有 signal 实现的环境：确认仍然能通过按钮完成
-          }
-          yes.addEventListener('click', () => finish(true))
-          no.addEventListener('click', () => finish(false))
-        })
-      }
-
       /* ────────────────────── 历史命令 ────────────────────── */
 
       function loadCommands() {
         try {
-          const raw = storageImpl.getItem(HISTORY_KEY)
+          const raw = storageImpl.getItem(historyKey())
           if (typeof raw !== 'string') return []
           const parsed = JSON.parse(raw)
           if (!Array.isArray(parsed)) return []
@@ -1130,7 +976,7 @@ export function createAssistantPanel(options = {}) {
 
       const saveCommands = () => {
         try {
-          storageImpl.setItem(HISTORY_KEY, JSON.stringify(commands))
+          storageImpl.setItem(historyKey(), JSON.stringify(commands))
         } catch {
           // 配额满了 / storage 不可写：历史失效不影响对话
         }
@@ -1573,7 +1419,6 @@ export function createAssistantPanel(options = {}) {
             openDrawer()
             setInputBusy(true)
             resetStream()
-            toolCount = 0
             assistantTextSeen = false
             setStatus(progress.role === undefined ? '思考中…' : `${ROLE_LABELS[progress.role] ?? progress.role}…`)
             setBar('busy', t('ai.state.thinking'))
@@ -1601,28 +1446,24 @@ export function createAssistantPanel(options = {}) {
           case 'tool_started':
             break
           case 'tool':
+            // P273：不画逐个工具卡/工具事件，只保留“处理中”状态。
+            // 模型内部仍然保留必要的 tool 消息（见 agent.js）。
             resetStream()
-            appendTool(progress)
-            toolCount += 1
-            setBar('busy', t('ai.state.tool'))
+            setBar('busy', t('ai.state.processing'))
+            setStatus(t('ai.state.processing'))
             refreshContext()
             break
-          case 'proposal':
-            if (progress.autoApplied === true) {
-              appendNotice(
-                `计划已批准，自动应用：${progress.proposal?.name ?? '变更'}（仍可在应用内撤销）`,
-                'is-plan',
-              )
-            } else {
-              showProposal(progress.proposal)
-            }
-            break
-          case 'proposal_discarded':
-            clearProposalCard()
-            appendNotice('提案已丢弃：停止后没有执行这次变更。', 'is-stopped')
-            break
-          case 'confirm':
+          case 'write_undo_missing':
+            // 写成功但文档 store 没多一条 undo：这是安全边界被绕过，必须显式报错。
             openDrawer()
+            appendError(progress.message ?? '写操作没有产生 undo，无法撤销。')
+            break
+          case 'turn_summary':
+            // 轮末只显示 diff 计数；不贴工具 JSON、不贴坐标。
+            if (typeof progress.text === 'string' && progress.text !== '') {
+              appendSummary(progress.text)
+              summaryText = progress.text
+            }
             break
           case 'assistant':
             if (progress.role === 'planner' || progress.role === 'reviewer') {
@@ -1631,34 +1472,27 @@ export function createAssistantPanel(options = {}) {
             }
             finalizeAssistant(progress.text, progress.role)
             break
-          case 'turn_waiting':
-            setStatus('等待确认：模型与结果都还没变')
-            setBar('waiting', t('ai.state.waiting'))
-            break
           case 'turn_finished':
             setInputBusy(false)
-            // P235：AI 结果摘要写一条到命令历史（共享一条底栏，用户能在命令
-            // 标签里看到 AI 刚改了什么，并知道可以用同一条 undo 撤销）。
-            if (dockMode && progress.writesApplied > 0) {
+            // 命令标签里的同一条摘要（P235 的契约：AI 改了什么、怎么撤销，
+            // 在共享底栏里也能看到）。只写一句计数，不写工具流水。
+            if (dockMode && (progress.writesApplied > 0 || (progress.changed ?? 0) > 0)) {
               dockContext.activity.appendCommandMessage({
                 kind: 'info',
-                text: `AI 已完成 ${progress.writesApplied} 项修改；可用 undo 撤销。`,
+                text: `AI 已完成：${progress.summary ?? '本轮未修改文档。'}`,
               })
             }
             if (progress.status === 'done' || progress.status === 'limit') {
-              if (!assistantTextSeen) {
-                appendAssistant(
-                  toolCount > 0 ? t('ai.done.tools', { count: toolCount }) : t('ai.done.plain'),
-                  { marker: true },
-                )
+              if (!assistantTextSeen && (summaryText === '' || summaryText === null)) {
+                appendAssistant(t('ai.done.plain'), { marker: true })
               }
               setStatus(progress.status === 'limit' ? '已达到单轮工具调用上限' : '就绪')
               setBar('done', t('ai.state.done'))
             }
+            summaryText = null
             refreshContext()
             break
           case 'stopped':
-            clearProposalCard()
             appendNotice(
               typeof progress.text === 'string' ? progress.text : '已停止。',
               'is-stopped',
@@ -1700,7 +1534,7 @@ export function createAssistantPanel(options = {}) {
           case 'plan_approved':
             planDraft = runtime.planCopy()
             planStatusValue = 'approved'
-            appendNotice('计划已批准，开始执行（写任务串行，不可逆操作仍逐条确认）。', 'is-plan')
+            appendNotice('计划已批准，开始执行（写任务串行，写入自动应用，可用 undo 撤销）。', 'is-plan')
             renderPlan()
             break
           case 'plan_status':
@@ -1853,10 +1687,6 @@ export function createAssistantPanel(options = {}) {
       }
 
       const send = async () => {
-        if (pendingProposal !== null) {
-          await applyProposal()
-          return
-        }
         const text = input.value.trim()
         if (text === '') return
         // 斜杠文本永远不发给模型：命令在本地执行，未知命令也只给提示。
@@ -1884,8 +1714,8 @@ export function createAssistantPanel(options = {}) {
           pushCommand(text)
           input.value = ''
           resetRecall()
-          toolCount = 0
           assistantTextSeen = false
+          summaryText = null
           resetStream()
           setStatus('思考中…')
           refreshContext()
@@ -2063,7 +1893,6 @@ export function createAssistantPanel(options = {}) {
         chatLog.replaceChildren()
         history = []
         resetStream()
-        clearProposalCard()
         planDraft = null
         planStatusValue = null
         planReviewValue = null
@@ -2073,8 +1902,8 @@ export function createAssistantPanel(options = {}) {
         renderQueue([], null)
         if (typeof sessionClient?.reset === 'function') sessionClient.reset()
         clearBar()
-        toolCount = 0
         assistantTextSeen = false
+        summaryText = null
         setStatus('已清空会话')
         input.value = ''
         resetRecall()
@@ -2097,7 +1926,7 @@ export function createAssistantPanel(options = {}) {
           renderModeHints()
           appendNotice(
             next
-              ? '计划模式已开启：下一条指令先产出计划并审批，批准前不执行写入。'
+              ? '计划模式已开启：下一条指令先产出只读计划并审批；批准后执行，写入自动应用（仍可用 undo 撤销）。'
               : '计划模式已关闭：下一条指令直接执行。',
             'is-plan',
           )
@@ -2167,73 +1996,6 @@ export function createAssistantPanel(options = {}) {
         return true
       }
 
-      const applyProposal = async () => {
-        if (pendingProposal === null || busy) return
-        // P235 冲突闸门：命令运行中/另一个写事务占用时不应用，提案卡保留。
-        const conflict = proposalConflictReason()
-        if (conflict !== null) {
-          appendError(`${conflict}；等命令结束后再应用。`)
-          applyConflictState()
-          return
-        }
-        // 提案生成后文档被命令改过：旧参数可能作用在已变化的对象上，必须重生成。
-        if (
-          dockMode &&
-          proposalRevision !== null &&
-          dockContext.activity.revision() !== proposalRevision
-        ) {
-          clearProposalCard()
-          setInputBusy(true)
-          setStatus('提案已失效')
-          try {
-            await runtime.cancelProposal()
-          } catch {
-            // 取消失败不影响"请重新生成"的提示
-          } finally {
-            setInputBusy(false)
-          }
-          appendError('文档已被命令修改，提案已失效；请重新生成提案。')
-          return
-        }
-        const release = dockMode ? dockContext.activity.acquireWrite('ai') : null
-        if (dockMode && release === null) {
-          appendError('另一个写事务正在进行，暂不可应用；请稍后重试。')
-          applyConflictState()
-          return
-        }
-        if (dockMode) aiWriting = true
-        clearProposalCard()
-        setInputBusy(true)
-        setStatus('执行中…')
-        setBar('busy', t('ai.state.executing'))
-        try {
-          await runtime.applyProposal()
-        } catch (error) {
-          appendError(messageOf(error))
-        } finally {
-          aiWriting = false
-          if (typeof release === 'function') release()
-          setInputBusy(false)
-          refreshContext()
-        }
-      }
-
-      const cancelProposal = async () => {
-        if (pendingProposal === null || busy) return
-        clearProposalCard()
-        setInputBusy(true)
-        setStatus('已取消')
-        setBar('busy', t('ai.state.executing'))
-        try {
-          await runtime.cancelProposal()
-        } catch (error) {
-          appendError(messageOf(error))
-        } finally {
-          setInputBusy(false)
-          refreshContext()
-        }
-      }
-
       /* ────────────────────── 键盘与焦点 ────────────────────── */
 
       const focusInput = () => {
@@ -2263,17 +2025,12 @@ export function createAssistantPanel(options = {}) {
           return
         }
 
-        // Esc：下拉打开时只关下拉（不取消 turn、不收起抽屉）；否则提案未决时
-        // 取消；再否则收起抽屉；最后失焦输入。
+        // Esc：下拉打开时只关下拉（不取消 turn、不收起抽屉）；否则收起抽屉；
+        // 最后失焦输入。
         if (key === 'Escape') {
           if (slashOpen) {
             event.preventDefault?.()
             closeSlashMenu()
-            return
-          }
-          if (pendingProposal !== null) {
-            event.preventDefault?.()
-            void cancelProposal()
             return
           }
           if (!isHidden(drawer)) {
@@ -2293,12 +2050,6 @@ export function createAssistantPanel(options = {}) {
           openDrawer()
           focusInput()
           return
-        }
-
-        // Enter：提案未决时 = 应用（输入框里的 Enter 由 onInputKeyDown 处理）
-        if (key === 'Enter' && pendingProposal !== null && !inField && tag !== 'BUTTON') {
-          event.preventDefault?.()
-          void applyProposal()
         }
       }
 
@@ -2325,11 +2076,6 @@ export function createAssistantPanel(options = {}) {
           return
         }
         if (key === 'Enter') {
-          if (pendingProposal !== null) {
-            event.preventDefault?.()
-            void applyProposal()
-            return
-          }
           // 斜杠输入不触发表单提交；普通文本交给隐式 submit（Enter 发送）。
           if (submitSlashCommand()) event.preventDefault?.()
           return
@@ -2358,10 +2104,6 @@ export function createAssistantPanel(options = {}) {
 
       form.addEventListener('submit', (event) => {
         event.preventDefault?.()
-        if (pendingProposal !== null) {
-          void applyProposal()
-          return
-        }
         if (submitSlashCommand()) return
         void send()
       })
@@ -2375,11 +2117,6 @@ export function createAssistantPanel(options = {}) {
       revisePlanButton.addEventListener('click', () => void revisePlanFromPanel())
       exitPlanButton.addEventListener('click', () => exitPlanFromPanel())
 
-      applyButton.addEventListener('click', () => void applyProposal())
-      cancelButton.addEventListener('click', () => void cancelProposal())
-      evidenceButton.addEventListener('click', () => {
-        setHidden(proposalEvidence, !isHidden(proposalEvidence))
-      })
       closeButton.addEventListener('click', closeDrawer)
       clearButton.addEventListener('click', clearConversation)
 
@@ -2519,18 +2256,13 @@ export function createAssistantPanel(options = {}) {
       subscribeTools()
 
       /**
-       * dock 模式订阅：命令是否在跑/写、文档版本变化、标签是否被激活。
+       * dock 模式订阅：标签是否被激活。
        *
-       * 这些只影响**呈现**（冲突提示/按钮禁用/未读点），不改 AI 的会话状态：
-       * 命令运行中切到 AI 标签，命令继续跑；再切回来也能看到结果。
+       * P273 起写操作自动落地，不再有“提案 vs 命令”的冲突闸门；这里只保留
+       * 未读点与一次性完成提示的清除。命令历史仍然通过 `activity` 追加。
        */
       let disposeActivity = () => {}
       if (dockMode) {
-        disposeActivity = dockContext.activity.subscribe((event) => {
-          if (event.type === 'running' || event.type === 'write' || event.type === 'revision') {
-            applyConflictState()
-          }
-        })
         disposeActive = dockContext.subscribeActive((active) => {
           if (active !== true) return
           // 切回 AI 标签 = 用户看到了：清掉未读点与一次性的完成提示。

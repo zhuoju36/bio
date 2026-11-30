@@ -68,22 +68,42 @@ Expected a string that matches the pattern '^[a-zA-Z0-9_-]+$'.
 真机证据见 [`docs/ui-mockups/real/p96-toolnames.md`](../../docs/ui-mockups/real/p96-toolnames.md)
 （本地假模型严格按供应商规则校验，带点即 400）。
 
-## 什么时候会问用户
+## 什么时候自动应用、什么时候拒绝（P273）
 
-只有**不可恢复**的操作会问——判据是"用户能不能把数据拿回来"，不是"听起来危不危险"：
+判据从“听起来危不危险”改成**“能不能一步 undo”**。用户消息发出后写工具直接落文档，
+不再有提案卡/“确认执行”：
 
-| `impact` | 例子 | 行为 |
+| 策略判定（`document-policy.js`） | 例子 | 行为 |
 |---|---|---|
-| `read` | `get_state` · `query_entities` | 直接做 |
-| `reversible` | `move` · `delete` · `array_*` | 直接做（能撤销就是安全的） |
-| `irreversible` | `save_dxf` | **面板里点"确认执行"才做** |
+| `read` | `get_state` · `list_objects` · `query_result` | 直接执行，结果回给模型 |
+| `write`（只限 `cad.*` / `struct.*` 文档层） | `create_line` · `update_layer` · `move_objects` · `delete_objects` | **自动应用**；运行时对账文档 store 的 undo 深度必须恰好 +1 |
+| `reject` | `export_3dm` · `import_3dm` · `save_dxf` · `run_script` · `select_objects` · 非文档命名空间 | **不执行**，可操作错误回给模型（没有确认卡） |
 
-实现上分三层，各管一件：
+`delete_objects` 是唯一例外：它对通用调用方声明 `irreversible`（要确认），但它走
+文档 store 的删除事务、`undo` 能恢复；AI 侧按“可 undo 的文档写”自动应用，并把
+`confirmed:true` 由策略层显式注入（模型不能自己放行）。
 
-- 工具声明 `impact`（缺省 `irreversible`，漏标只会多问一次）；
-- `runTool` 在参数校验之后拦下，返回 `requiresConfirmation` 且**不执行**；
-- 面板把确认渲染成一行，"确认执行 / 取消"——模型没有资格替用户点头。
+## 上下文（P273，对齐 DSH）
 
+每次模型调用前都会：
+
+- **重建 system**：静态规则 + 领域段 + 角色段 + `【动态上下文】`（文档摘要/选择/锁/工具表）；
+  动态上下文按**步**刷新，写完文档的下一步就能看到新状态；
+- **按“轮”裁剪历史**：超预算时丢最旧的整轮，并在 system 里留
+  `【历史压缩】…`（确定性摘要，不额外调模型）；当前轮的 assistant/tool 配对不会被拆开；
+- **工具结果截断**：超过 8192 字符时换成仍合法的 JSON（头 4096 / 尾 1024 + 裁剪说明），
+  不把原始大 JSON 塞进历史。
+
+## 会话按 profile 隔离（P273）
+
+- 客户端 sessionId 存 `bio.ai.session.<profileId>`，命令历史存
+  `bio-ai.command-history.v1.<profileId>`；
+- 服务端会话 id 带 profile 段（`s-arch-scheme-…` / `s-struct-…`），请求带
+  `?profileId=`，id 与创建时的 profile 不一致按 404 处理；
+- 演示应用切换专业是**整页重载**，旧面板/队列/计划/未读状态随旧页面丢弃，
+  新页面只恢复当前 profile 的会话。
+
+## 软依赖 CAD
 ## 软依赖 CAD
 
 清单里对 CAD 只有 `recommends`：没有图纸能力时这个插件照常加载，
@@ -143,9 +163,9 @@ export MOONSHOT_API_KEY="sk-..."          # 也接受 KIMI_API_KEY
 ## 测试
 
 ```
-node --test packages/bio-plugin-ai/test/*.test.js       # 29 个：工具调用循环 + 模型侧工具名
+node --test packages/bio-plugin-ai/test/*.test.js       # 工具调用循环 + 模型侧工具名
 node --test packages/bio-plugin-ai/src/*.test.ts        # 17 个：返回体归一化 + 服务商解析
-node --test packages/bio-plugin-ai/client/test/*.test.js # 10 个：面板 DOM 与状态栏
+node --test packages/bio-plugin-ai/client/test/*.test.js # 面板 DOM / 运行时 / 上下文预算 / 文档 diff / 安全边界
 ```
 
 循环用假模型 + 假工具跑，不需要网络也不需要浏览器；归一化用假 `fetch` 跑，
