@@ -1,0 +1,58 @@
+演示服务 PID=121020（端口 5301，数据 /tmp/p270-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5301
+PASS 演示服务就绪（arch-scheme）
+PASS 调试 API gumballEnabled()/setGumballEnabled() 存在
+PASS 默认 Gumball 开
+PASS 无选择时没有 Gumball 手柄
+PASS 状态栏显示「Gumball：开」（无选择时也显示开关）
+PASS 首次加载 localStorage 未写坏值：null
+PASS 创建/选中对象后开关仍为开
+PASS 选中对象时视口画出 Gumball
+PASS 选中对象 id 保留：["cv-1"]
+PASS 功能区「视图」页有 Gumball 命令
+PASS 功能区有「Gumball」按钮
+PASS 命中探测接口 gumballHitAt 存在
+状态栏点击关闭：gumballEnabled=false
+PASS 状态栏点击后开关为关
+PASS 关闭后 Gumball 手柄立即隐藏
+PASS 关闭写 localStorage bio.gumball.enabled=false
+PASS 状态栏显示「Gumball：关」
+PASS 关闭后选择仍保留（高亮数据源不变）：["cv-1"]
+PASS 关闭后 Gumball 命中探测为 null
+截图 /tmp/p270-01-gumball-off-selected.png
+PASS 功能区「变换」页的移动命令仍在
+PASS 关闭 Gumball 后 transform 仍成功：{"ok":true,"ids":["cv-1"],"patches":[{"id":"cv-1","patch":{"start":[1,0,0],"end":[3,0,0]}}],"count":1}
+PASS 关闭 Gumball 后移动命令仍生效（起点 +1 m）：{"before":[0,0,0],"after":[1,0,0]}
+PASS 变换后选择仍保留：["cv-1"]
+PASS 命令 cad3d.gumball.off 关闭并隐藏手柄：{"ok":true,"output":"已执行：关闭 Gumball","close":true,"executed":true,"pending":{}}
+PASS 命令 cad3d.gumball.on 重新显示手柄：{"ok":true,"output":"已执行：打开 Gumball","close":true,"executed":true,"pending":{}}
+PASS 功能区按钮点击关闭
+PASS 功能区按钮关闭后手柄隐藏
+PASS 功能区按钮再次点击打开
+PASS 功能区按钮打开后手柄重建
+PASS 打开写 localStorage=true
+PASS 子对象模式已开启
+PASS 子对象模式下 Gumball 仍隐藏（开关值不改变该规则）
+PASS 子对象模式下关→开仍不显示 Gumball
+PASS 退出子对象模式后按开关值重建 Gumball
+截图 /tmp/p270-02-subobject-hidden.png
+PASS 关闭状态写入 localStorage
+PASS 刷新后保持关闭（持久化读回）
+PASS 刷新后选中对象仍无手柄，选择 id 正常：["cv-1"]
+PASS 刷新后状态栏仍显示「Gumball：关」
+截图 /tmp/p270-03-reload-off.png
+PASS 打开状态写入 localStorage
+PASS 刷新后保持打开（持久化读回）
+PASS 刷新后默认开：选中对象重新出现手柄
+PASS 刷新后状态栏显示「Gumball：开」
+截图 /tmp/p270-04-final.png
+PASS 0 pageerror
+PASS 0 非预期 console error
+PASS 0 原生 dialog
+
+断言：44/44 通过
+
+# P270 验收日志（Gumball 开关）
+- 时间：2026-11-30T05:37:05.118Z
+- 端口：5301（BIO_PROFILE=arch-scheme）
+- 结论：PASS（44/44，失败 0）

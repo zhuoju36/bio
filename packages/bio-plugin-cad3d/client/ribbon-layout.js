@@ -208,6 +208,12 @@ const LAYOUT = [
   },
   {
     tab: 'view',
+    group: 'cad3d-gumball',
+    groupLabel: 'Gumball',
+    commands: ['cad3d.gumball.toggle', 'cad3d.gumball.on', 'cad3d.gumball.off'],
+  },
+  {
+    tab: 'view',
     group: 'cad3d-cplane',
     groupLabel: '工作平面',
     commands: [
@@ -607,7 +613,7 @@ export const RIBBON_LAYOUT = (() => {
   return layout
 })()
 
-/** 布局覆盖的命令总数（175 条 CAD + 3 条宿主 = 178）。 */
+/** 布局覆盖的命令总数（210 = 207 条 CAD + 3 条宿主）。 */
 export const RIBBON_COMMAND_COUNT = RIBBON_LAYOUT.size
 
 /**
