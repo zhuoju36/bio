@@ -20,6 +20,7 @@
  */
 
 import { resolveContextSource } from './context.js'
+import { resolveDocumentSource } from './document.js'
 import { createAssistantPanel } from './panel.js'
 import { createLegacyToolsView, createMergedTools } from './tools.js'
 
@@ -57,6 +58,9 @@ export default {
       resolveSource: () => resolveContextSource(api),
       getWorkspace: () => api?.shell?.activeWorkspace ?? null,
       getTools: () => mergedTools,
+      // P273：只读文档快照（三维几何调试钩子 / 二维图纸 / 宿主门面）。
+      // 轮末“已创建/已修改/已删除”的计数与动态上下文里的文档摘要都从它来。
+      getDocument: () => resolveDocumentSource(api),
       // 当前专业 profile（宿主在 `/api/profile` 之后挂到 facade）。提示词按它
       // 选择建筑方案 / 结构领域段；旧宿主没有该字段时面板回退默认行为。
       getProfile: () => api?.profile ?? null,
