@@ -106,7 +106,7 @@ test('动态上下文：手册主题计数来自运行时（N 个，help.list �
   assert.doesNotMatch(buildDynamicContext(), /手册主题/)
 })
 
-test('组装：通用规则 → 领域段 → 角色段 → 动态上下文，顺序固定', () => {
+test('组装：通用规则 → 领域段 → 角色段 → 动态上下文（数据区），顺序固定', () => {
   const prompt = buildStructSystemPrompt({
     basePrompt: '通用规则-AAA',
     rolePrompt: ROLE_PROMPTS.modeler,
@@ -115,10 +115,15 @@ test('组装：通用规则 → 领域段 → 角色段 → 动态上下文，�
   const baseIndex = prompt.indexOf('通用规则-AAA')
   const domainIndex = prompt.indexOf(STRUCT_DOMAIN_PROMPT)
   const roleIndex = prompt.indexOf(ROLE_PROMPTS.modeler)
-  const dynamicIndex = prompt.indexOf('【动态上下文】\n动态-CCC')
+  const dynamicIndex = prompt.indexOf(
+    '【动态上下文】\n<untrusted_context>\n动态-CCC\n</untrusted_context>',
+  )
   assert.ok(baseIndex >= 0 && domainIndex > baseIndex, '领域段在通用规则之后')
   assert.ok(roleIndex > domainIndex, '角色段在领域段之后')
   assert.ok(dynamicIndex > roleIndex, '动态上下文在最后')
+  // 动态文本是**数据块**：必须被固定标签包住，模型才能区分数据与指令。
+  assert.match(prompt, /【不可信数据边界/)
+  assert.equal(prompt.split('</untrusted_context>').length - 1, 1, '只能有一个数据区闭标签')
 })
 
 test('planner / modeler / reviewer 三个角色的系统提示都含领域段（不遗漏）', () => {
