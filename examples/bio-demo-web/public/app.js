@@ -1565,13 +1565,6 @@ async function assemble() {
     // 工作台状态比"能力清单"更该占着状态栏：它每秒都可能变（求解/提示/只能编辑），
     // 而能力在启动后就是常量。
     opener.reportStatus()
-  } else {
-    const on = Object.entries(profile.capabilities)
-      .filter(([, enabled]) => enabled)
-      .map(([key]) => key)
-    shell.setStatus(
-      `profile ${profile.profile.id} · 客户端插件 ${result.loaded.length} · 能力 ${on.join(' + ') || '无'}`,
-    )
   }
 
   // 加载失败要如实报告：一个插件炸了不该让整个应用白屏，
