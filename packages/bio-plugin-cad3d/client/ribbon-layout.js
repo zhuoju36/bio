@@ -208,12 +208,6 @@ const LAYOUT = [
   },
   {
     tab: 'view',
-    group: 'cad3d-gumball',
-    groupLabel: 'Gumball',
-    commands: ['cad3d.gumball.toggle', 'cad3d.gumball.on', 'cad3d.gumball.off'],
-  },
-  {
-    tab: 'view',
     group: 'cad3d-cplane',
     groupLabel: '工作平面',
     commands: [
@@ -226,9 +220,6 @@ const LAYOUT = [
       'cad3d.cplane.save',
       'cad3d.cplane.manage',
       'cad3d.cplane.list',
-      'cad3d.cplane.grid.toggle',
-      'cad3d.cplane.grid.on',
-      'cad3d.cplane.grid.off',
     ],
   },
 

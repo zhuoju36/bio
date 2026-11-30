@@ -8520,9 +8520,9 @@ export default {
       ...solidCommands,
       ...geoCommands,
       ...drawCommands,
-      ...cplaneCommands,
+      ...cplaneCommands.filter((command) => !command.id.startsWith('cad3d.cplane.grid.')),
       ...viewCommands,
-      ...gumballCommands,
+      // Gumball / 网格显隐只保留状态栏控制，不再进功能区/命令表。
       ...namedViewCommands,
       ...layerCommands,
       ...meshCommands,
