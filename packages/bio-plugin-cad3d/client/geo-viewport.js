@@ -507,6 +507,25 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   }
 
   /**
+   * 曲面命令行实时预览（P289）：提示会话每改一次参数，把内核临时面（create →
+   * tessellate → dispose）的网格交到这里。
+   *
+   * 与 SDF/网格编辑预览同一取舍：独立 Group、不随文档 rebuild() 清理（文档还
+   * 没变）、不参与 Raycaster（不抢已有对象的点选）；清理由命令层显式
+   * `setSurfacePreview(null)` 负责——取消/提交/失败都要清，否则会留下一张
+   * 永远不写进文档的“幽灵面”。
+   */
+  const surfacePreviewGroup = new THREE.Group()
+  surfacePreviewGroup.name = 'bio-geo-surface-preview'
+  scene.add(surfacePreviewGroup)
+  let surfacePreviewState = {
+    visible: false,
+    kind: null,
+    triangleCount: 0,
+    vertexCount: 0,
+  }
+
+  /**
    * 网格只读分析覆盖层（M5/P253）：曲率 / 拔模角 / 边界与非流形边 / 法向。
    *
    * 与编辑预览同一取舍：独立 Group、**只画不拾取**、不写文档。分析结果由
@@ -3088,9 +3107,13 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     } else {
       geometry.computeVertexNormals()
     }
-    // three r187 的 setIndex 只接 Array / BufferAttribute：直接传 Uint32Array 会把
-    // 它原样存成 geometry.index（不是 BufferAttribute），渲染时 array 为 undefined。
-    geometry.setIndex(new THREE.BufferAttribute(mesh.indices, 1))
+    // three r187 的 `BufferAttribute` 只接受 TypedArray：HTTP/文档解出来的普通
+    // 数组会让整次 rebuild 抛错（P289 实测：一张生成曲面入库后所有曲线消失）。
+    // 会话层已归一化成 TypedArray，这里再兜一次，避免别处直接喂普通数组。
+    const indexValues = ArrayBuffer.isView(mesh.indices)
+      ? mesh.indices
+      : Uint32Array.from(mesh.indices)
+    geometry.setIndex(new THREE.BufferAttribute(indexValues, 1))
     const locked = definition.locked === true
     const base = colorFromDefinition(definition, colors.surface)
     /**
@@ -4970,6 +4993,104 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
   }
 
+  /** 释放曲面预览的几何/材质；不动命令会话状态。 */
+  function disposeSurfacePreviewObjects() {
+    for (const child of [...surfacePreviewGroup.children]) {
+      surfacePreviewGroup.remove(child)
+      child.geometry?.dispose?.()
+      const material = child.material
+      if (Array.isArray(material)) {
+        for (const entry of material) entry?.dispose?.()
+      } else {
+        material?.dispose?.()
+      }
+    }
+  }
+
+  /**
+   * 设置/清除曲面命令预览（P289）。
+   *
+   * 输入是会话里的 `{kind, mesh:{positions,indices,normals?}}`；这里只做 three
+   * 包装，不校验曲面语义（spec/内核错误已由会话挡在提示行）。没有法线时
+   * `computeVertexNormals()` 兜底。半透明 accent 色与文档曲面区分：用户看到
+   * 的是“还没写进文档的预览”，不是已存在的对象。
+   *
+   * @param {{kind?:string, mesh?:{positions:Float32Array|number[],
+   *   indices:Uint32Array|number[], normals?:Float32Array|number[]}}|null} preview
+   */
+  function setSurfacePreview(preview) {
+    disposeSurfacePreviewObjects()
+    const empty = { visible: false, kind: null, triangleCount: 0, vertexCount: 0 }
+    if (preview === null || typeof preview !== 'object') {
+      surfacePreviewState = empty
+      view.requestRender?.()
+      return surfacePreviewInfo()
+    }
+    const geometryData = previewMeshGeometry(preview.mesh)
+    if (geometryData === null) {
+      surfacePreviewState = empty
+      view.requestRender?.()
+      return surfacePreviewInfo()
+    }
+    try {
+      const { positions, indices, normals } = geometryData
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+      if (
+        normals !== undefined &&
+        (normals instanceof Float32Array ||
+          (Array.isArray(normals) && normals.length === positions.length))
+      ) {
+        geometry.setAttribute(
+          'normal',
+          new THREE.BufferAttribute(
+            normals instanceof Float32Array ? normals : Float32Array.from(normals),
+            3,
+          ),
+        )
+      } else {
+        geometry.computeVertexNormals()
+      }
+      geometry.setIndex(new THREE.BufferAttribute(indices, 1))
+      const material = new THREE.MeshStandardMaterial({
+        color: colors.surface,
+        metalness: 0.05,
+        roughness: 0.6,
+        transparent: true,
+        opacity: 0.45,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+      const meshObject = new THREE.Mesh(geometry, material)
+      meshObject.name = 'bio-surface-preview-mesh'
+      meshObject.renderOrder = 4
+      meshObject.userData.bioSurfacePreview = true
+      surfacePreviewGroup.add(meshObject)
+      surfacePreviewState = {
+        visible: true,
+        kind: typeof preview.kind === 'string' ? preview.kind : null,
+        triangleCount: indices.length / 3,
+        vertexCount: positions.length / 3,
+      }
+    } catch {
+      disposeSurfacePreviewObjects()
+      surfacePreviewState = empty
+    }
+    view.requestRender?.()
+    return surfacePreviewInfo()
+  }
+
+  /** 曲面预览状态（验收/调试：证明预览网格真的进了渲染层）。 */
+  function surfacePreviewInfo() {
+    return {
+      visible: surfacePreviewState.visible === true,
+      kind: surfacePreviewState.kind,
+      triangleCount: surfacePreviewState.triangleCount,
+      vertexCount: surfacePreviewState.vertexCount,
+      objectCount: surfacePreviewGroup.children.length,
+    }
+  }
+
   /**
    * 设置/清除绘制预览（世界坐标点列）。
    *
@@ -5975,6 +6096,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       scene.remove(meshEdgeHighlightGroup)
       disposeMeshEditPreviewObjects()
       scene.remove(meshEditPreviewGroup)
+      disposeSurfacePreviewObjects()
+      scene.remove(surfacePreviewGroup)
       try {
         hint.remove()
         box.remove()
@@ -6076,6 +6199,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     // P246/M1 网格编辑预览（Weld/Unweld/清理/法向/补洞的“确认后长什么样”）。
     setMeshEditPreview,
     meshEditPreviewInfo,
+    // P289 曲面命令行实时预览（内核临时面网格；只画不拾取）。
+    setSurfacePreview,
+    surfacePreviewInfo,
     // S5/P258 曲面只读分析覆盖层（曲率/拔模/断面）与原生控制网（极点可拖）。
     setSurfaceAnalysis,
     surfaceAnalysisInfo,

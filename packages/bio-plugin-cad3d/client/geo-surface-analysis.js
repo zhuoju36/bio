@@ -114,13 +114,18 @@ export function surfaceAnalysisMesh(record) {
     return { ok: false, message: '曲面网格未就绪：等内核 tessellate 完成后再分析（失败原因见曲面面板）。' }
   }
   const mesh = record.mesh
-  if (!Array.isArray(mesh.positions) || !Array.isArray(mesh.indices)) {
+  // 会话缓存里的网格是 TypedArray（P289：视口 BufferAttribute 需要），而分析
+  // 请求体是 JSON：必须摊回普通数组，否则 `JSON.stringify` 会把它写成对象。
+  const isArrayLike = (value) =>
+    Array.isArray(value) ||
+    (value !== null && typeof value === 'object' && ArrayBuffer.isView(value))
+  if (!isArrayLike(mesh.positions) || !isArrayLike(mesh.indices)) {
     return { ok: false, message: '曲面网格缺少 positions/indices，无法分析。' }
   }
   if (mesh.positions.length < 9 || mesh.indices.length < 3) {
     return { ok: false, message: '曲面网格为空（<1 个三角形），无法分析。' }
   }
-  return { ok: true, mesh: { positions: mesh.positions, indices: mesh.indices } }
+  return { ok: true, mesh: { positions: Array.from(mesh.positions), indices: Array.from(mesh.indices) } }
 }
 
 /** 拔模方向 token → `{ok, direction}`；未知 token 报可读原因（不静默取 +Z）。 */
