@@ -36,9 +36,16 @@ import { messageOf } from '@zhuoju36/bio-solid'
 import type { MassProperties, MeshData, MeshEdge, RayHit, SolidBBox, Vec3 } from '@zhuoju36/bio-solid'
 
 import { NativeOcctSidecarError } from './errors.ts'
+import { NATIVE_SIDECAR_PROTOCOL_VERSION } from './protocol-version.ts'
 
-/** 线协议版本（握手不一致直接失败）。 */
-export const NATIVE_SIDECAR_PROTOCOL_VERSION = 1
+/**
+ * 线协议版本（握手不一致直接失败）。
+ *
+ * 常量本体在 `protocol-version.ts`：发布打包脚本要在没有 `dist/` 的机器上
+ * 读取同一个值，不能依赖本模块（本模块 import 了 `bio-solid`）。这里再导出
+ * 一次，保持 `@zhuoju36/bio-occt-native` 的公开出口不变。
+ */
+export { NATIVE_SIDECAR_PROTOCOL_VERSION } from './protocol-version.ts'
 
 /**
  * 单行上限（字符数）。64 M 与 `solve-sidecar` 同口径：足够放下大网格，
