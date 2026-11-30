@@ -1,0 +1,136 @@
+DXF 内核：/home/zhuoju36/software-automation/draft-rs/pkg/draft_io.js
+演示服务 PID=520039（端口 5296，数据 /tmp/p294-arch-data）
+SERVER[5296] BiO 最小 UI 已启动: http://127.0.0.1:5296
+PASS 演示服务就绪
+PASS profile = arch-scheme
+PASS 能力 cad3d = true
+PASS API 批量创建 5 条夹具曲线（一条 undo）：200
+PASS 夹具曲线数 = 5：5
+PASS POST /api/geo/export-dxf 成功：200
+PASS 导出的 DXF 字节非空：51641 B
+PASS 导出声明 $INSUNITS=6（米）：6
+PASS 导出 5 个图元：{"objects":5,"curves":5,"exported":5,"sampled":1,"skipped":0}
+PASS spline 按折线近似（sampled=1）
+PASS DXF 文本含 $INSUNITS
+PASS DXF 含 LINE/CIRCLE 实体
+PASS 导出 notes 明说样条按折线近似
+夹具 DXF（供 UI 导入）→ /tmp/p294-dxf-fixtures/fixture.dxf
+PASS POST /api/geo/import-dxf 成功：200
+PASS 导入 5 条曲线：5
+PASS 导入返回 5 个新 id
+PASS 导入单位换算 = 1（米）：1
+PASS 导入是追加，旧对象保留（5 → 10）
+PASS 导入后 Z 保留（line z=1.5）
+PASS 导入可撤销
+PASS 一次 undo 回到 5 个对象
+PASS 坏 DXF 解析失败 422：422
+PASS 坏 DXF 错误码 geo-dxf-parse-failed：geo-dxf-parse-failed
+PASS 坏 DXF 零写入（仍 5 个对象）
+SERVER[5397] BiO 最小 UI 已启动: http://127.0.0.1:5397
+PASS 无 DXF 内核的服务也启动
+PASS 无 wasm 导出 503：503
+PASS 无 wasm 错误码 dxf-module-missing：dxf-module-missing
+PASS 无 wasm 导入 503：503
+PASS 左下角 `.bio-cad3d-hud` 已删除：0
+PASS 页面不再出现「左键选择/框选」提示文本
+PASS 命令取点提示条 `.bio-cad3d-geo-hint` 仍保留
+PASS viewportDiagnostics 可调试读取
+PASS 诊断含画布尺寸：1002×615
+PASS gizmo 尺寸 92（与结构视图一致）：92
+PASS gizmo 左边距 14：14
+PASS gizmo 上边距 14：14
+PASS gizmo 在画面左上 25% 内
+PASS WebGL 视口原点换算回左上角
+PASS 只有一张主画布（gizmo 不是覆盖层 canvas）：1
+PASS 坐标轴区域命中主画布（没有覆盖层挡鼠标）：{"tag":"CANVAS","className":"bio-cad3d-canvas"}
+SHOT p294-01-gizmo-top-left.png
+PASS gizmo 随相机旋转（顶视图 vs 前视图像素不同）
+SHOT p294-02-gizmo-rotated.png
+PASS resize 后画布宽度变化：1002 → 602
+PASS resize 后 gizmo 仍贴左上 14px
+PASS resize 后 WebGL 换算仍正确
+PASS 恢复窗口后画布宽度回原值
+PASS UI「导入 DXF」追加 5 条曲线
+PASS 导入成功提示：已导入 DXF 曲线 5 条（一条 undo）。 | DXF 图层（默认图层）未映射成文档图层：导入对象全部落在当前图层；需要分层请在导入后新建图层并分配。
+PASS 导入后选中新对象：["cv-6","cv-7","cv-8","cv-9","cv-10"]
+PASS 导入后 fit 视口（相机变化）
+SHOT p294-03-imported.png
+PASS UI 导入一条 undo（回到导入前对象数）
+PASS SPLINE 导入为精确 NURBS 曲线：["line","polyline","circle","arc","spline","nurbs-curve"]
+PASS 下载文件名 model.dxf：model.dxf
+PASS 下载的 DXF 非空：51641 B
+PASS 下载内容是可识别的 DXF
+PASS 导出成功提示：已导入 DXF 曲线 5 条（一条 undo）。 | DXF 图层（默认图层）未映射成文档图层：导入对象全部落在当前图层；需要分层请在导入后新建图层并分配。 | 已导入 DXF 曲线 1 条（一条 undo）。 | DXF 未声明 $INS
+PASS AI 工具表含 cad.import_dxf
+PASS AI 工具表含 cad.export_dxf
+PASS cad.import_dxf impact=reversible：reversible
+PASS cad.export_dxf impact=read：read
+SHOT p294-04-exported-download.png
+PASS 0 pageerror
+PASS 0 原生 dialog
+PASS 0 非预期 console error：[]
+SHOT p294-05-final.png
+SUMMARY pass=62 fail=0 total=62
+
+PASS 演示服务就绪
+PASS profile = arch-scheme
+PASS 能力 cad3d = true
+PASS API 批量创建 5 条夹具曲线（一条 undo）：200
+PASS 夹具曲线数 = 5：5
+PASS POST /api/geo/export-dxf 成功：200
+PASS 导出的 DXF 字节非空：51641 B
+PASS 导出声明 $INSUNITS=6（米）：6
+PASS 导出 5 个图元：{"objects":5,"curves":5,"exported":5,"sampled":1,"skipped":0}
+PASS spline 按折线近似（sampled=1）
+PASS DXF 文本含 $INSUNITS
+PASS DXF 含 LINE/CIRCLE 实体
+PASS 导出 notes 明说样条按折线近似
+PASS POST /api/geo/import-dxf 成功：200
+PASS 导入 5 条曲线：5
+PASS 导入返回 5 个新 id
+PASS 导入单位换算 = 1（米）：1
+PASS 导入是追加，旧对象保留（5 → 10）
+PASS 导入后 Z 保留（line z=1.5）
+PASS 导入可撤销
+PASS 一次 undo 回到 5 个对象
+PASS 坏 DXF 解析失败 422：422
+PASS 坏 DXF 错误码 geo-dxf-parse-failed：geo-dxf-parse-failed
+PASS 坏 DXF 零写入（仍 5 个对象）
+PASS 无 DXF 内核的服务也启动
+PASS 无 wasm 导出 503：503
+PASS 无 wasm 错误码 dxf-module-missing：dxf-module-missing
+PASS 无 wasm 导入 503：503
+PASS 左下角 `.bio-cad3d-hud` 已删除：0
+PASS 页面不再出现「左键选择/框选」提示文本
+PASS 命令取点提示条 `.bio-cad3d-geo-hint` 仍保留
+PASS viewportDiagnostics 可调试读取
+PASS 诊断含画布尺寸：1002×615
+PASS gizmo 尺寸 92（与结构视图一致）：92
+PASS gizmo 左边距 14：14
+PASS gizmo 上边距 14：14
+PASS gizmo 在画面左上 25% 内
+PASS WebGL 视口原点换算回左上角
+PASS 只有一张主画布（gizmo 不是覆盖层 canvas）：1
+PASS 坐标轴区域命中主画布（没有覆盖层挡鼠标）：{"tag":"CANVAS","className":"bio-cad3d-canvas"}
+PASS gizmo 随相机旋转（顶视图 vs 前视图像素不同）
+PASS resize 后画布宽度变化：1002 → 602
+PASS resize 后 gizmo 仍贴左上 14px
+PASS resize 后 WebGL 换算仍正确
+PASS 恢复窗口后画布宽度回原值
+PASS UI「导入 DXF」追加 5 条曲线
+PASS 导入成功提示：已导入 DXF 曲线 5 条（一条 undo）。 | DXF 图层（默认图层）未映射成文档图层：导入对象全部落在当前图层；需要分层请在导入后新建图层并分配。
+PASS 导入后选中新对象：["cv-6","cv-7","cv-8","cv-9","cv-10"]
+PASS 导入后 fit 视口（相机变化）
+PASS UI 导入一条 undo（回到导入前对象数）
+PASS SPLINE 导入为精确 NURBS 曲线：["line","polyline","circle","arc","spline","nurbs-curve"]
+PASS 下载文件名 model.dxf：model.dxf
+PASS 下载的 DXF 非空：51641 B
+PASS 下载内容是可识别的 DXF
+PASS 导出成功提示：已导入 DXF 曲线 5 条（一条 undo）。 | DXF 图层（默认图层）未映射成文档图层：导入对象全部落在当前图层；需要分层请在导入后新建图层并分配。 | 已导入 DXF 曲线 1 条（一条 undo）。 | DXF 未声明 $INS
+PASS AI 工具表含 cad.import_dxf
+PASS AI 工具表含 cad.export_dxf
+PASS cad.import_dxf impact=reversible：reversible
+PASS cad.export_dxf impact=read：read
+PASS 0 pageerror
+PASS 0 原生 dialog
+PASS 0 非预期 console error：[]
