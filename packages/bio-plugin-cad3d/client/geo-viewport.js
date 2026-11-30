@@ -419,6 +419,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   let controlPointTexture = null
   /** 本次重建实际画出的曲线（调试/验收读；证明样式开关没有漏掉某个 kind）。 */
   let curveRenderInfo = { count: 0, ids: [], kinds: [] }
+  /** 本次重建实际画出的多段线（顶点/线段数；P267 验证据此确认偶数段没丢）。 */
+  let polylineRenderInfo = { count: 0, entries: [] }
   let controlPointRenderInfo = {
     enabled: controlPointMode,
     objectIds: [],
@@ -2780,7 +2782,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
    */
   function addCurve(definition, selected) {
     const vertices = closedCurveVertices(definition.segments, definition.closed)
-    if (vertices.length < 2) return
+    if (vertices.length < 2) return null
     const positions = []
     for (const vertex of vertices) positions.push(vertex[0], vertex[1], vertex[2])
     const geometry = new THREE.BufferGeometry()
@@ -2802,6 +2804,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     pickables.push(object)
     registerObject(definition.id, object)
     if (definition.locked === true) lockedIds.add(definition.id)
+    return { vertexCount: vertices.length, segmentCount: vertices.length - 1 }
   }
 
   function addSurface(definition, selected) {
@@ -3236,6 +3239,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       snapCandidateList = []
       snapReferencePoint = null
       curveRenderInfo = { count: 0, ids: [], kinds: [] }
+      polylineRenderInfo = { count: 0, entries: [] }
       annotationRenderInfo = { count: 0, ids: [], labels: [], segments: [] }
       blockRenderInfo = { count: 0, ids: [], primitives: 0, warnings: [] }
       controlPointRenderInfo = {
@@ -3253,6 +3257,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
     const data = buildDrawData(document)
     curveRenderInfo = { count: 0, ids: [], kinds: [] }
+    polylineRenderInfo = { count: 0, entries: [] }
     // 捕捉候选随文档变化重建；旧标记立即失效（对象可能已被移动/删除）。
     snapDocument = isArchDocument(document) ? document : null
     snapCandidateList = snapCandidates(snapDocument)
@@ -3298,10 +3303,17 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
     for (const polyline of data.polylines) {
       if (!polyline.visible) continue
-      const vertices = polyline.closed
-        ? [...polyline.vertices, polyline.vertices[0]]
-        : polyline.vertices
-      addSegments(polyline, vertices, isSelected(polyline))
+      // 多段线的 vertices 是**连续顶点**；`addSegments` 按“端点对”两两消费，
+      // 会把 1-2、3-4… 的偶数段全部丢掉（P267 实测：4 点只画出 2 段）。
+      // 用连续折线 addCurve；闭合由 closedCurveVertices 补回边。
+      const drawn = addCurve(
+        { ...polyline, segments: polyline.vertices, closed: polyline.closed === true },
+        isSelected(polyline),
+      )
+      if (drawn !== null) {
+        polylineRenderInfo.count += 1
+        polylineRenderInfo.entries.push({ id: polyline.id, ...drawn })
+      }
     }
     for (const curve of data.curves) {
       if (!SAMPLED_CURVE_KINDS.includes(curve.kind)) continue
@@ -4900,23 +4912,45 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   function setDrawPreview(preview) {
     disposeDrawPreviewObjects()
     if (preview === null || typeof preview !== 'object') {
-      drawPreviewState = { visible: false, points: [], closed: false, mode: null, cursor: null }
+      drawPreviewState = {
+        visible: false,
+        points: [],
+        path: [],
+        closed: false,
+        mode: null,
+        cursor: null,
+      }
       view.requestRender?.()
       return null
     }
-    const source = Array.isArray(preview.points) ? preview.points : []
+    // `points` 是标记（已取点 + 光标），`path` 是实际曲线采样折线：圆/椭圆/
+    // 弧/样条/NURBS 不能把标记直接用直线连起来，否则预览形状是错的（P267）。
+    const markerSource = Array.isArray(preview.points) ? preview.points : []
+    const pathSource = Array.isArray(preview.path) ? preview.path : markerSource
     const points = []
-    for (const point of source) {
+    for (const point of markerSource) {
       if (!isPoint3(point)) continue
       points.push([point[0], point[1], point[2]])
     }
-    if (points.length === 0) {
-      drawPreviewState = { visible: false, points: [], closed: false, mode: null, cursor: null }
+    const path = []
+    for (const point of pathSource) {
+      if (!isPoint3(point)) continue
+      path.push([point[0], point[1], point[2]])
+    }
+    if (points.length === 0 && path.length === 0) {
+      drawPreviewState = {
+        visible: false,
+        points: [],
+        path: [],
+        closed: false,
+        mode: null,
+        cursor: null,
+      }
       view.requestRender?.()
       return null
     }
-    const closed = preview.closed === true && points.length >= 2
-    const linePoints = points.map((point) => new THREE.Vector3(point[0], point[1], point[2]))
+    const closed = preview.closed === true && path.length >= 2
+    const linePoints = path.map((point) => new THREE.Vector3(point[0], point[1], point[2]))
     if (closed) linePoints.push(linePoints[0].clone())
     if (linePoints.length >= 2) {
       const geometry = new THREE.BufferGeometry().setFromPoints(linePoints)
@@ -4932,25 +4966,28 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       line.userData.bioDrawPreview = true
       drawPreviewGroup.add(line)
     }
-    const markerGeometry = new THREE.BufferGeometry().setFromPoints(
-      points.map((point) => new THREE.Vector3(point[0], point[1], point[2])),
-    )
-    const markerMaterial = new THREE.PointsMaterial({
-      color: colors.selected,
-      size: 6,
-      sizeAttenuation: false,
-      transparent: true,
-      opacity: 0.95,
-      depthWrite: false,
-      depthTest: false,
-    })
-    const markers = new THREE.Points(markerGeometry, markerMaterial)
-    markers.renderOrder = 21
-    markers.userData.bioDrawPreview = true
-    drawPreviewGroup.add(markers)
+    if (points.length > 0) {
+      const markerGeometry = new THREE.BufferGeometry().setFromPoints(
+        points.map((point) => new THREE.Vector3(point[0], point[1], point[2])),
+      )
+      const markerMaterial = new THREE.PointsMaterial({
+        color: colors.selected,
+        size: 6,
+        sizeAttenuation: false,
+        transparent: true,
+        opacity: 0.95,
+        depthWrite: false,
+        depthTest: false,
+      })
+      const markers = new THREE.Points(markerGeometry, markerMaterial)
+      markers.renderOrder = 21
+      markers.userData.bioDrawPreview = true
+      drawPreviewGroup.add(markers)
+    }
     drawPreviewState = {
       visible: true,
       points,
+      path,
       closed,
       mode: typeof preview.mode === 'string' ? preview.mode : null,
       cursor: isPoint3(preview.cursor) ? [...preview.cursor] : null,
@@ -4964,6 +5001,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     return {
       visible: drawPreviewState.visible === true,
       points: drawPreviewState.points.map((point) => [...point]),
+      path: Array.isArray(drawPreviewState.path)
+        ? drawPreviewState.path.map((point) => [...point])
+        : [],
       closed: drawPreviewState.closed === true,
       mode: drawPreviewState.mode,
       cursor:
@@ -5919,6 +5959,11 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       count: curveRenderInfo.count,
       ids: [...curveRenderInfo.ids],
       kinds: [...curveRenderInfo.kinds],
+    }),
+    /** 实际画出的多段线（P267）：顶点数与线段数，验证据此断言每一段都画了。 */
+    polylineRenderInfo: () => ({
+      count: polylineRenderInfo.count,
+      entries: polylineRenderInfo.entries.map((entry) => ({ ...entry })),
     }),
     /**
      * 实际画出的注释（P217）：标签文字/锚点/字高与线段数，验收用它确认

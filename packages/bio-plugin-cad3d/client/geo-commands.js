@@ -2047,46 +2047,8 @@ export function createGeoCommands({ getState, notify, refreshRibbon, actions }) 
   }
 
   return [
-    command('cad3d.geo.point', '点…', 10, 'point', () => actions.pointDialog(), {
-      size: 'large',
-      hint: '输入 X/Y/Z（米）创建点对象',
-    }),
-    command('cad3d.geo.line', '直线', 20, 'line', () => actions.startLine(), {
-      extraEnabled: (state) => geoPointCount(state) >= 2,
-      extraReason: () => '至少需要 2 个点对象才能创建直线。',
-      hint: '依次点选两个已有点创建直线',
-    }),
-    command('cad3d.geo.polyline', '多段线', 30, 'polyline', () => actions.startPolyline(), {
-      extraEnabled: (state) => geoPointCount(state) >= 2,
-      extraReason: () => '至少需要 2 个点对象才能创建多段线。',
-      hint: '连续点选已有点，Enter / 双击结束',
-    }),
-    command('cad3d.geo.circle', '圆…', 40, 'circle', () => actions.startCircle(), {
-      extraEnabled: (state) => geoPointCount(state) >= 1,
-      extraReason: () => '至少需要 1 个点对象才能创建圆（圆心必须是已有点）。',
-      hint: '点选圆心后输入半径（m）；M2a 固定在 XY 平面',
-    }),
-    command('cad3d.geo.arc', '弧', 50, 'arc', () => actions.startArc(), {
-      extraEnabled: (state) => geoPointCount(state) >= 3,
-      extraReason: () => '至少需要 3 个点对象才能创建弧（起点/经过点/终点）。',
-      hint: '依次点选起点、经过点、终点',
-    }),
-    command('cad3d.geo.ellipse', '椭圆…', 60, 'ellipse', () => actions.startEllipse(), {
-      extraEnabled: (state) => geoPointCount(state) >= 1,
-      extraReason: () => '至少需要 1 个点对象才能创建椭圆（中心必须是已有点）。',
-      hint: '点选中心后输入长/短半轴（m）与旋转角（°）',
-    }),
-    // NURBS 控制点曲线（阶段 B）：极点是点引用，节点由次数推导成 clamped uniform。
-    command('cad3d.geo.nurbs', '控制点曲线…', 65, 'nurbs', () => actions.startNurbs(), {
-      extraEnabled: (state) => geoPointCount(state) >= 2,
-      extraReason: () => '至少需要 2 个点对象才能创建 NURBS 曲线。',
-      hint: '连续点选极点，Enter / 双击结束（≥2 点）后输入次数（1..3）',
-    }),
-    command('cad3d.geo.spline', '样条', 70, 'spline', () => actions.startSpline(), {
-      extraEnabled: (state) => geoPointCount(state) >= 2,
-      extraReason: () => '至少需要 2 个点对象才能创建样条。',
-      hint: '连续点选拟合点，Enter / 双击结束（≥2 点）',
-    }),
+    // P267：点/直线/多段线/圆/弧/椭圆/样条/控制点曲线改为交互式绘制，
+    // 命令表在 `geo-draw-commands.js`；这里不再保留“先建点再选点”的主入口。
     // 曲线编辑（P174/M2b）：都是“选中曲线后给参数”，不再点选新点。
     // 偏移/修剪/分割恰好 1 条，求交恰好 2 条；spline 偏移在客户端先禁用（内核 422）。
     command(
