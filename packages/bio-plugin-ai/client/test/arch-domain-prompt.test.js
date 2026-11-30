@@ -16,6 +16,7 @@ import { ARCH_DOMAIN_PROMPT, ARCH_SCHEME_PROFILE_ID } from '../prompts/arch-doma
 import { MODELING_DOMAIN_PROMPT } from '../prompts/modeling-domain.js'
 import {
   STRUCT_DOMAIN_PROMPT,
+  UNTRUSTED_DATA_RULE,
   buildDomainSystemPrompt,
   buildDynamicContext,
   buildStructSystemPrompt,
@@ -108,16 +109,22 @@ test('组装顺序不变：通用规则 → 领域段 → 角色段 → 动态�
   const baseIndex = prompt.indexOf('通用规则-AAA')
   const domainIndex = prompt.indexOf(ARCH_DOMAIN_PROMPT)
   const roleIndex = prompt.indexOf('角色段-BBB')
-  const dynamicIndex = prompt.indexOf('【动态上下文】\n动态-CCC')
+  const dynamicIndex = prompt.indexOf(
+    '【动态上下文】\n<untrusted_context>\n动态-CCC\n</untrusted_context>',
+  )
   assert.ok(baseIndex >= 0 && domainIndex > baseIndex, '领域段在通用规则之后')
   assert.ok(roleIndex > domainIndex, '角色段在领域段之后')
   assert.ok(dynamicIndex > roleIndex, '动态上下文在最后')
 })
 
 test('buildStructSystemPrompt 保留原导出且始终拼结构段（不受 profile 参数影响）', () => {
-  const expected = ['通用规则-AAA', STRUCT_DOMAIN_PROMPT, '角色段-BBB', '【动态上下文】\n动态-CCC'].join(
-    '\n\n',
-  )
+  const expected = [
+    '通用规则-AAA',
+    STRUCT_DOMAIN_PROMPT,
+    '角色段-BBB',
+    UNTRUSTED_DATA_RULE,
+    '【动态上下文】\n<untrusted_context>\n动态-CCC\n</untrusted_context>',
+  ].join('\n\n')
   const actual = buildStructSystemPrompt({
     basePrompt: '通用规则-AAA',
     rolePrompt: '角色段-BBB',
