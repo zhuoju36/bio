@@ -376,6 +376,14 @@ import {
   createGeoControlNetCommands,
   resolveControlNetSpec,
 } from './geo-control-net-commands.js'
+import { createGeoGumballCommands } from './geo-gumball-commands.js'
+import {
+  createGumballState,
+  formatGumballState,
+  readGumballEnabled,
+  resolveGumballStorage,
+  writeGumballEnabled,
+} from './geo-gumball-state.js'
 import { createGeoNamedViewCommands, createGeoViewCommands } from './geo-view-commands.js'
 import {
   camerasMatch,
@@ -1282,6 +1290,17 @@ export default {
     let displayStatusHandle = null
 
     /**
+     * Gumball 开关（P270）：默认开，纯客户端偏好，存本机 localStorage。
+     *
+     * 只决定“选中对象时是否画三轴手柄”；选择高亮与移动/旋转/缩放命令不受
+     * 影响。状态由命令/状态栏/调试钩子共用这一份，视口重挂时按它初始化。
+     */
+    const gumballStorage = resolveGumballStorage()
+    const gumballState = createGumballState(readGumballEnabled(gumballStorage))
+    /** Gumball 状态栏句柄（可点击切换）。 */
+    let gumballStatusHandle = null
+
+    /**
      * 选择过滤器（P200）：纯客户端偏好，不进 `/api/geo`。
      *
      * 单击/框选/全选/反选共用同一个 `filterIds` 闸门；默认全部类型 + 全部图层，
@@ -1735,6 +1754,30 @@ export default {
       return { ok: true, enabled: next }
     }
 
+    /**
+     * 设置 Gumball 开关：写本机偏好 + 让视口立即隐藏/重建手柄。
+     *
+     * 这里**不**改选择、不调 `geoSession`：关闭只是覆盖层少一层辅助物。持久化
+     * 失败（隐私模式/配额）不阻止本次开关生效，但给出可读警告，避免用户以为
+     * “下次打开还会是关的”。
+     */
+    function setGumballEnabled(enabled, options = {}) {
+      const next = gumballState.setEnabled(enabled === true)
+      const saved = writeGumballEnabled(gumballStorage, next.enabled)
+      geoOverlay?.setGumballEnabled?.(next.enabled)
+      gumballStatusHandle?.update?.()
+      api.refreshRibbon?.()
+      if (options.silent !== true) {
+        if (saved.ok !== true) notify(saved.message, 'warn')
+        else notify(`Gumball 已${next.enabled ? '开启' : '关闭'}。`, 'info')
+      }
+      return { ok: true, enabled: next.enabled, persisted: saved.ok === true }
+    }
+
+    function toggleGumball() {
+      return setGumballEnabled(gumballState.get().enabled !== true)
+    }
+
     /** 剖切对话框的入口动作：带上当前状态与“切得到模型”的 offset 参考范围。 */
     function openSectionDialogAction() {
       const limits = sectionOffsetLimits(collectBounds(geoSession.getState().document))
@@ -1810,6 +1853,19 @@ export default {
       notify,
       refreshRibbon: () => api.refreshRibbon?.(),
       actions: viewActions,
+    })
+
+    /** Gumball 开关的命令动作（P270）：功能区/命令行/状态栏走同一条路径。 */
+    const gumballActions = {
+      toggle: () => toggleGumball(),
+      on: () => setGumballEnabled(true),
+      off: () => setGumballEnabled(false),
+    }
+    const gumballCommands = createGeoGumballCommands({
+      isGumballEnabled: () => gumballState.get().enabled,
+      notify,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      actions: gumballActions,
     })
 
     /* ──────────────── 编组（P212） ──────────────── */
@@ -3138,6 +3194,8 @@ export default {
           cplane: activeCPlane,
           // 控制点（阶段 A）：视口订阅开关重画控制网；选中对象/控制点仍看会话。
           controlPoints,
+          // Gumball 开关（P270）：建视口时按本机偏好初始化，重挂不丢。
+          gumballEnabled: gumballState.get().enabled,
           onKeyDown: (event) => {
             // P242：选择阶段 Esc = 取消命令（零写入、恢复进入前的选择），
             // 不能落到底下的“清空选择”。
@@ -3190,6 +3248,8 @@ export default {
         geoOverlay.setSubSelection?.(subSelection.snapshot())
         // 控制点开关在建视口时已由 options.controlPoints 带入，这里只补一次重绘。
         geoOverlay.setControlPoints?.(controlPoints.get().enabled)
+        // Gumball 开关同理：options 传入后仍补一次，保证热重载/换位置即时一致。
+        geoOverlay.setGumballEnabled?.(gumballState.get().enabled)
         next.setClippingPlanes?.(
           sectionState.enabled === true
             ? [{ normal: [...sectionState.normal], constant: sectionState.constant }]
@@ -8229,6 +8289,7 @@ export default {
       ...drawCommands,
       ...cplaneCommands,
       ...viewCommands,
+      ...gumballCommands,
       ...namedViewCommands,
       ...layerCommands,
       ...meshCommands,
@@ -9319,6 +9380,29 @@ export default {
     }
 
     /**
+     * Gumball 状态项（P270）：「Gumball：开 / 关」，点击直接切换。
+     *
+     * 与显示分析的三个只读项不同：这是一个高频开关，状态栏本身就可以点。
+     * 关闭只隐藏三轴手柄——选择高亮、移动/旋转/缩放命令都不受影响，title 里
+     * 说明清楚，避免用户误以为“关 Gumball = 不能变换”。
+     */
+    if (typeof api.registerStatusItem === 'function') {
+      gumballStatusHandle = api.registerStatusItem({
+        id: 'bio-plugin-cad3d.view-gumball',
+        commandId: 'cad3d.gumball.toggle',
+        text: () => formatGumballState(gumballState.get().enabled),
+        title: () =>
+          'Gumball 开关：关闭只隐藏选中对象的三轴手柄，不改变选择高亮，也不影响移动/旋转/缩放命令（点击切换）',
+        tone: () => (gumballState.get().enabled === true ? 'ok' : 'muted'),
+        order: 74,
+        enabled: () => true,
+        onClick: () => {
+          void gumballActions.toggle()
+        },
+      })
+    }
+
+    /**
      * 选择过滤器状态项（P200）：「过滤器：类型 3/12 · 图层 全部」。
      *
      * 点击打开过滤器对话框（它是全局偏好，不需要先选对象）；文案与面板
@@ -9550,6 +9634,8 @@ export default {
      *  - `gumballHitAt(x,y)` 用页面坐标探测手柄命中（`{axis,kind}`，kind 为
      *    translate/rotate/scale，按缩放 > 平移 > 旋转 > 中心优先级）；
      *  - `gumballDrag()` 拖拽中的状态（轴/锁定/数值输入/角度/比例，P195）；
+     *  - `gumballEnabled()` / `setGumballEnabled(on)` Gumball 开关状态与直接切换
+     *    （P270；与命令/状态栏同一份状态，切换会写本机 localStorage 并立即重建）；
      *  - `transform(op)` / `copySelection(delta)` 直接跑一次批量变换/复制（一条 undo）；
      *  - `mirror(plane, mode)` / `array(options)` 直接跑一次镜像/阵列（P211，各一条 undo）；
      *  - `clipboard()` 应用内剪贴板状态（hasContent/size/payload/corrupt，P210）；
@@ -9961,6 +10047,9 @@ export default {
       gumballHitAt: (x, y) =>
         geoOverlay === null ? null : geoOverlay.gumballHitAt?.(x, y) ?? null,
       gumballDrag: () => (geoOverlay === null ? null : geoOverlay.gumballDragInfo?.() ?? null),
+      // P270：开关状态与直接切换（与命令/状态栏同一入口；silent 不弹提示）。
+      gumballEnabled: () => gumballState.get().enabled,
+      setGumballEnabled: (on) => setGumballEnabled(on, { silent: true }).enabled,
       // M7 捕捉/视图：验收脚本读标记、开关与相机姿态。
       snapState: () => snapSettings.get(),
       snapInfo: () => (geoOverlay === null ? null : geoOverlay.snapInfo?.() ?? null),
@@ -10028,6 +10117,10 @@ export default {
         section: { ...sectionState, text: formatSectionState(sectionState) },
         zebra: { enabled: zebraEnabled, text: formatZebraState(zebraEnabled) },
         display: { mode: displayMode, text: formatDisplayState(displayMode) },
+        gumball: {
+          enabled: gumballState.get().enabled,
+          text: formatGumballState(gumballState.get().enabled),
+        },
         overlay: {
           section: geoOverlay?.sectionInfo?.() ?? null,
           zebra: geoOverlay?.zebraInfo?.() ?? null,
@@ -10251,6 +10344,7 @@ export default {
       unsubscribeVisibility()
       unsubscribeMeshEdit()
       unsubscribeControlPoints()
+      gumballStatusHandle?.dispose?.()
       pickController.dispose()
       if (boxHintTimer !== null) clearTimeout(boxHintTimer)
       // 三点拾取可能还挂着全局 Esc 监听（卸载/热重载时必须摘掉）。
