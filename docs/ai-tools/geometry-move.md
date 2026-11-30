@@ -130,7 +130,7 @@
 - **连接与孤立锚点**：`struct.translate_members` 指定 `ids` 且不给 `mode` 时不会移动它们；整体平移或 `mode: linked` 才一起走。
 - **零长度构件**：变换后新出现零长度构件（或连接锚点悬空）时整条命令拒绝，文档与撤销栈都不变。
 - **既有 error 不背锅**：预检只拦“本次变换新引入”的 error；文档原有 error 不会让命令莫名失败。
-- **结果过期**：任何几何变换都会让 `inputHash` 变、旧结果过期；引用数值前先 `struct.run`。
+- **结果过期**：任何几何变换都会让 `inputHash` 变、旧结果过期；引用数值前先请用户重新求解。
 - **节点不存在**：`struct.move_joint` 会失败并列出可用坐标；不要换一个猜测坐标重试。
 - **坐标容差**：节点按 1e-6 m 匹配；写坐标前先 `struct.list_joints` 拿逐位一致的值。
 - **浮点残差**：右角（90° / 180°）的三角函数已吸附到精确值，旋转后坐标不会出现 `1.8e-16` 这类噪声；其他角度仍可能有尾差，属正常。
@@ -149,4 +149,4 @@
 `struct.translate_members`、`struct.rotate_members`、`struct.copy_members`、`struct.array_members`、
 `struct.mirror_copy`、`struct.move_joint`、`struct.add_joint`、`struct.delete_joint`、
 `struct.list_joints`、`struct.update_member`、`struct.update_members`、`struct.undo`、
-`struct.redo`、`struct.query_result`、`struct.run`
+`struct.redo`、`struct.query_result`

@@ -1,6 +1,6 @@
 # 分析与结果：工况类型、能力边界、读取与过期
 
-> 先 `struct.query_result` 判断有没有可用结果，再 `struct.run` 重算；结果按 inputHash 绑定，过期数值一律不得引用。
+> 先 `struct.query_result` 判断有没有可用结果；**求解由用户点击/命令触发（AI 不调用）**，结果按 inputHash 绑定，过期数值一律不得引用。
 
 ## 1. 工况类型（文档层 CaseType）
 
@@ -23,18 +23,18 @@
 - **刚性连接 MPC**：只支持线性静力类路径；非线性/模态/屈曲/时程/阶段拒绝。
 - 具体能不能算以**当前求解器与 IR 校验的显式拒绝**为准；失败信息会点名单元/工况与替代路径。
 
-## 3. 求解（`struct.run`）
+## 3. 求解（只能由用户触发，AI 不调用）
 
 - 默认解全部工况与组合；`caseName` 只调试单个工况（拼错会列出可用名称）；`solverId` 用于对拍。
-- 返回 `inputHash`、派生指纹、分析类型，以及各工况摘要：静力给最大位移/反力/内力极值；模态给频率；屈曲给因子；时程给 dt/steps/峰值；非线性给载荷因子/收敛/迭代；反应谱给质量参与与合成最大位移；施工阶段用 `struct.run_staged`。
+- 返回 `inputHash`、派生指纹、分析类型，以及各工况摘要：静力给最大位移/反力/内力极值；模态给频率；屈曲给因子；时程给 dt/steps/峰值；非线性给载荷因子/收敛/迭代；反应谱给质量参与与合成最大位移；施工阶段由用户触发阶段化求解。
 - 不返回整条位移/端力数组；逐结点/逐单元明细去结果视图或导出 CSV。
-- `struct.run` 不改文档，可安全重试；求解失败先修模型，不要重复同一个坏输入。
+- 求解不改文档，可安全重试；求解失败先修模型，请用户重新点击求解，不要重复同一个坏输入。
 - 引用了未解工况的组合会被跳过并记录，不要当成已算。
 
 ## 4. 读取结果（`struct.query_result`）
 
 - 先看：有没有结果、`stale` 是否过期、`analysisBlocked`（文档有 error 时禁止分析）、`inputHash`、耗时、求解器。
-- **过期只报 `stale=true`，不返回旧数值**；要数值就重新 `struct.run`。
+- **过期只报 `stale=true`，不返回旧数值**；要数值就请用户点击求解；AI 不得自己重算。
 - `analysisBlocked=true` 时修文档后需要重新打开文档才恢复（不是改完立刻可算）。
 - 逐项明细：结果视图或 `struct.export_results`（位移/端力/反力/平衡四张表）。
 - **实体应力**：线性静力与材料非线性（`hex8-j2`）的非线性静力/弧长末态会带 `solidStresses`；
@@ -51,8 +51,8 @@
 
 ## 6. 验算与容量（`struct.check` / `struct.capacity`）
 
-- `struct.check` 基于**最近一次成功求解**结果跑规范验算；结果过期会显式失败（先 `struct.run`）。三态：通过/不通过/跳过；全部跳过 verdict 为 `none`，**不得说成通过**。
-- `struct.run_staged` 的阶段结果**不喂使用阶段验算**：`struct.check` 对它一律 skipped + 原因；要验算先 `struct.run`。
+- `struct.check` 基于**最近一次成功求解**结果跑规范验算；结果过期会显式失败（需先请用户点击求解）。三态：通过/不通过/跳过；全部跳过 verdict 为 `none`，**不得说成通过**。
+- 阶段化求解的结果**不喂使用阶段验算**：`struct.check` 对它一律 skipped + 原因；要验算先请用户点击一次性求解。
 - `struct.capacity` 只读返回规范插件的塑性铰容量提案与一致性（unset/differs/consistent）；回填请走工作台命令，不在 AI 工具面。
 - 计算 ≠ 验算；没有真实验算结果，不得写“满足规范”。
 
@@ -62,15 +62,15 @@
 - 解锁沿用传统结构软件语义：有**可用结果**时先删除全部求解结果（内存 + 持久化文件）再解锁——结果按 `inputHash` 绑定，解锁就是为了改模型，旧结果必然失效。
 - 解锁失败分两种，都如实报告：清结果失败 → 模型保持锁定、结果原样；清结果成功但解锁没生效 → 结果已删、锁仍在（再调一次解锁）。
 - 没有可用结果（含 stale）时直接解锁、不删东西；求解进行中拒绝解锁（不清结果、不动锁）。
-- 两个工具都是 `irreversible`（不在 `struct.undo` 里），需要用户确认；解锁后要数值必须重新 `struct.run`，要验算重新 `struct.check`。
+- 两个工具都是 `irreversible`（不在 `struct.undo` 里），需要用户确认；解锁后要数值必须请用户重新求解，要验算重新 `struct.check`。
 
-## 8. 施工阶段求解（`struct.run_staged`）
+## 8. 施工阶段求解（只能由用户触发）
 
-- 逐阶段解增量问题并累加阶段末总量；与 `struct.run` 分槽缓存、互不顶替。
+- 逐阶段解增量问题并累加阶段末总量；与一次性求解结果分槽缓存、互不顶替。
 - 只支持 `linear` 路径；没有施工阶段或类型不对会显式失败（非线性阶段化未实现）。
 - 只支持 2 结点杆系单元（框架/桁架/索）；壳/实体阶段化未实现，会在派生入口点名拒绝。
 - 阶段只能“激活”，拆除（deactivateGroups）当前内核不支持；不要用“近似不激活”替代。
 
 ## 相关工具（真实名）
 
-`struct.query_result`、`struct.run`、`struct.run_staged`、`struct.check`、`struct.capacity`、`struct.get_document`、`struct.export_results`、`struct.export_model`、`struct.validate`、`struct.set_model_lock`、`struct.unlock_model`
+`struct.query_result`、`struct.check`、`struct.capacity`、`struct.get_document`、`struct.export_results`、`struct.export_model`、`struct.validate`、`struct.set_model_lock`、`struct.unlock_model`
