@@ -83,8 +83,14 @@ describe('原生 OCCT sidecar 真机', () => {
     assert.equal(handshake.capabilities.tessellateBox, true)
     assert.equal(handshake.capabilities.readSurfaceControlNet, true)
     assert.equal(handshake.capabilities.rebuildFace, true)
-    // K2 明确不谎报完整 SolidKernel。
-    assert.equal(handshake.capabilities.solidKernel, false)
+    // K3 的核心 body 已绑定；STEP/IGES 因未编 DataExchange 仍明确 false。
+    assert.equal(handshake.capabilities.solidKernel, true)
+    assert.equal(handshake.capabilities.bodyCreate, true)
+    assert.equal(handshake.capabilities.brepImport, true)
+    assert.equal(handshake.capabilities.brepExport, true)
+    assert.equal(handshake.capabilities.stlExport, true)
+    assert.equal(handshake.capabilities.stepImport, false)
+    assert.equal(handshake.capabilities.igesExport, false)
     assert.ok(handshake.limits.maxTriangles > 0)
   })
 

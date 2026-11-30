@@ -10,12 +10,21 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
 import { NATIVE_ONLY_FEATURES, isSolidKernelError, validateMesh } from '@zhuoju36/bio-solid'
-import type { Vec3, SolidKernelError } from '@zhuoju36/bio-solid'
+import type {
+  CreateBodySpec,
+  MassProperties,
+  SolidKernelError,
+  SolidQuery,
+  TransformSpec,
+  Vec3,
+} from '@zhuoju36/bio-solid'
 
 import { NativeOcctSidecarError } from './errors.ts'
 import { NativeOcctKernel } from './kernel.ts'
 import type { NativeOcctKernelTransport } from './kernel.ts'
 import type {
+  NativeBodyInfo,
+  NativeBodyTessellation,
   NativeControlNet,
   NativeFaceResult,
   NativeMeshBrepResult,
@@ -23,7 +32,7 @@ import type {
   NativeSidecarHandshake,
   NativeSurfaceResult,
 } from './protocol.ts'
-import type { CreateBsplineSurfaceSpec } from './client.ts'
+import type { CreateBsplineSurfaceSpec, NativeBodyTessellationOptions } from './client.ts'
 
 const HANDSHAKE_CAPS: NativeSidecarCapabilities = {
   status: true,
@@ -35,8 +44,32 @@ const HANDSHAKE_CAPS: NativeSidecarCapabilities = {
   setSurfacePole: true,
   rebuildFace: true,
   meshToBrep: true,
-  brepImport: false,
+  brepImport: true,
+  brepExport: true,
+  stlExport: true,
+  stepImport: false,
+  igesImport: false,
+  stepExport: false,
+  igesExport: false,
+  bodyCreate: false,
+  bodyBoolean: false,
+  bodyTransform: false,
+  bodyTessellate: false,
+  bodyQuery: false,
+  bodyDispose: false,
   solidKernel: false,
+}
+
+/** 新 sidecar（K3 完整内核）的握手能力；body 方法测试按需覆盖。 */
+const BODY_CAPS: NativeSidecarCapabilities = {
+  ...HANDSHAKE_CAPS,
+  bodyCreate: true,
+  bodyBoolean: true,
+  bodyTransform: true,
+  bodyTessellate: true,
+  bodyQuery: true,
+  bodyDispose: true,
+  solidKernel: true,
 }
 
 function handshake(
@@ -213,6 +246,54 @@ function makeTransport(options: FakeOptions = {}): {
 async function openKernel(options: FakeOptions = {}): Promise<NativeOcctKernel> {
   const { transport } = makeTransport(options)
   return NativeOcctKernel.open(transport)
+}
+
+/** 打开一个 `solidKernel=true` 的替身内核；overrides 覆盖 body 方法。 */
+async function openBodyKernel(
+  overrides: Partial<NativeOcctKernelTransport> = {},
+  caps: Partial<NativeSidecarCapabilities> = {},
+): Promise<NativeOcctKernel> {
+  const { transport } = makeTransport({})
+  return NativeOcctKernel.open({
+    ...transport,
+    async start() {
+      return handshake({ ...BODY_CAPS, ...caps })
+    },
+    ...overrides,
+  })
+}
+
+const BOX_MASS: MassProperties = {
+  volume: 1,
+  area: 6,
+  centroid: [0.5, 0.5, 0.5],
+  bounds: { min: [0, 0, 0], max: [1, 1, 1] },
+}
+
+function bodyInfo(bodyId: string): NativeBodyInfo {
+  return { bodyId, faceCount: 6, mass: BOX_MASS }
+}
+
+function bodyTessellation(bodyId: string): NativeBodyTessellation {
+  return {
+    bodyId,
+    faceCount: 1,
+    triangleCount: 2,
+    mesh: {
+      positions: Float32Array.from([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]),
+      normals: Float32Array.from([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
+      indices: Uint32Array.from([0, 1, 2, 0, 1, 3]),
+      faceOfTriangle: Uint32Array.from([0, 0]),
+      edges: [
+        {
+          points: Float32Array.from([0, 0, 0, 1, 0, 0]),
+          faceIds: Uint32Array.from([0, 0]),
+        },
+      ],
+    },
+    bounds: { min: [0, 0, 0], max: [1, 1, 1] },
+    area: 1.5,
+  }
 }
 
 function expectKernelError(code: SolidKernelError['code']) {
@@ -460,6 +541,187 @@ describe('NativeOcctKernel 未修剪面', () => {
   })
 })
 
+
+describe('NativeOcctKernel body（K3）', () => {
+  test('create 委托 bodyCreate，返回 mass/faceCount 并把 body 记入 status', async () => {
+    let seen: CreateBodySpec | undefined
+    const kernel = await openBodyKernel({
+      async createBody(_sessionId, spec) {
+        seen = spec
+        return bodyInfo('body-7')
+      },
+    })
+    try {
+      const result = await kernel.create({ kind: 'box', size: [1, 1, 1] })
+      assert.equal(result.bodyId, 'body-7')
+      assert.equal(result.faceCount, 6)
+      assert.equal(result.mass.volume, 1)
+      assert.deepEqual(seen, { kind: 'box', size: [1, 1, 1] })
+
+      const status = await kernel.status()
+      assert.equal(status.bodies, 1)
+      assert.deepEqual(status.bodyIds, ['body-7'])
+    } finally {
+      await kernel.close()
+    }
+  })
+
+  test('boolean/transform 委托并登记新 body；transform 保持 bodyId', async () => {
+    let booleanArgs: { op: string; a: string; b: string } | undefined
+    let transformArg: TransformSpec | undefined
+    const kernel = await openBodyKernel({
+      async booleanBody(_sessionId, op, a, b) {
+        booleanArgs = { op, a, b }
+        return bodyInfo('body-8')
+      },
+      async transformBody(_sessionId, spec) {
+        transformArg = spec
+        return bodyInfo(spec.bodyId)
+      },
+    })
+    try {
+      const result = await kernel.boolean('union', 'body-1', 'body-2')
+      assert.equal(result.bodyId, 'body-8')
+      assert.deepEqual(booleanArgs, { op: 'union', a: 'body-1', b: 'body-2' })
+
+      const moved = await kernel.transform({ bodyId: 'body-8', scale: 2 })
+      assert.equal(moved.bodyId, 'body-8')
+      assert.equal(transformArg?.scale, 2)
+      assert.equal((await kernel.status()).bodies, 1)
+    } finally {
+      await kernel.close()
+    }
+  })
+
+  test('tessellate：lod 映射成 chord/angle，返回网格/面数', async () => {
+    let seen: NativeBodyTessellationOptions | undefined
+    const kernel = await openBodyKernel({
+      async tessellateBody(_sessionId, bodyId, options) {
+        seen = options
+        return bodyTessellation(bodyId)
+      },
+    })
+    try {
+      const result = await kernel.tessellate('body-1', { lod: 'coarse' })
+      assert.equal(result.faceCount, 1)
+      assert.equal(result.triangleCount, 2)
+      assert.equal(result.mesh.edges.length, 1)
+      assert.deepEqual(validateMesh(result.mesh, result.faceCount), [])
+      // coarse 预设 chord = 0.02 m；angle 也按契约预设传下去。
+      assert.equal(seen?.chord, 0.02)
+      assert.ok((seen?.angle ?? 0) > 0)
+    } finally {
+      await kernel.close()
+    }
+  })
+
+  test('query：mass/bbox/valid/ray 原样委托（方向归一化在客户端传输层）', async () => {
+    const queries: SolidQuery[] = []
+    const kernel = await openBodyKernel({
+      async queryBody(_sessionId, _bodyId, query) {
+        queries.push(query)
+        if (query.kind === 'bbox') {
+          return { kind: 'bbox', bounds: { min: [0, 0, 0], max: [1, 1, 1] } }
+        }
+        if (query.kind === 'valid') return { kind: 'valid', valid: true }
+        if (query.kind === 'mass') return { kind: 'mass', mass: BOX_MASS }
+        return { kind: 'ray', hit: null }
+      },
+    })
+    try {
+      await kernel.query('body-1', { kind: 'bbox' })
+      await kernel.query('body-1', { kind: 'valid' })
+      await kernel.query('body-1', { kind: 'mass', withInertia: true })
+      const ray = await kernel.query('body-1', {
+        kind: 'ray',
+        ray: { origin: [0, 0, 0], direction: [2, 0, 0] },
+      })
+      assert.deepEqual(ray, { kind: 'ray', hit: null })
+      const rayQuery = queries.find((query) => query.kind === 'ray')
+      assert.equal(rayQuery?.kind === 'ray' ? rayQuery.ray.direction[0] : 0, 2)
+    } finally {
+      await kernel.close()
+    }
+  })
+
+  test('import/export：brep/stl 委托；STEP/IGES 明确 solid-unsupported-format', async () => {
+    let imported: Uint8Array | undefined
+    const exportedFormats: string[] = []
+    const kernel = await openBodyKernel({
+      async importBody(_sessionId, _format, bytes) {
+        imported = bytes
+        return bodyInfo('body-9')
+      },
+      async exportBody(_sessionId, bodyId, format) {
+        exportedFormats.push(format)
+        return {
+          bytes: Uint8Array.from([1, 2, 3]),
+          byteLength: 3,
+          filename: `${bodyId}.${format}`,
+        }
+      },
+    })
+    try {
+      const result = await kernel.import('brep', Uint8Array.from([1, 2, 3]))
+      assert.equal(result.bodyId, 'body-9')
+      assert.deepEqual(imported, Uint8Array.from([1, 2, 3]))
+
+      const exported = await kernel.export('body-9', 'stl')
+      assert.deepEqual(exported.bytes, Uint8Array.from([1, 2, 3]))
+      assert.equal(exported.filename, 'body-9.stl')
+      assert.deepEqual(exportedFormats, ['stl'])
+
+      for (const format of ['step', 'iges'] as const) {
+        await assert.rejects(
+          kernel.import(format, Uint8Array.from([1])),
+          expectKernelError('solid-unsupported-format'),
+        )
+        await assert.rejects(
+          kernel.export('body-9', format),
+          expectKernelError('solid-unsupported-format'),
+        )
+      }
+    } finally {
+      await kernel.close()
+    }
+  })
+
+  test('dispose 幂等：true 后 false，status 计数同步下降', async () => {
+    const disposed = new Set<string>()
+    const kernel = await openBodyKernel({
+      async createBody() {
+        return bodyInfo('body-1')
+      },
+      async disposeBody(_sessionId, bodyId) {
+        if (disposed.has(bodyId)) return false
+        disposed.add(bodyId)
+        return bodyId === 'body-1'
+      },
+    })
+    try {
+      await kernel.create({ kind: 'box', size: [1, 1, 1] })
+      assert.equal((await kernel.status()).bodies, 1)
+      assert.equal(await kernel.dispose('body-1'), true)
+      assert.equal((await kernel.status()).bodies, 0)
+      assert.equal(await kernel.dispose('body-1'), false)
+    } finally {
+      await kernel.close()
+    }
+  })
+
+  test('solidKernel=true 但缺单项能力：仍明确拒绝（能力表按实际绑定）', async () => {
+    const kernel = await openBodyKernel({}, { bodyCreate: false })
+    try {
+      await assert.rejects(
+        kernel.create({ kind: 'box', size: [1, 1, 1] }),
+        expectKernelError('solid-kernel-unavailable'),
+      )
+    } finally {
+      await kernel.close()
+    }
+  })
+})
+
 describe('NativeOcctKernel 未绑定方法', () => {
   test('body/布尔/变换/网格/查询/IO/dispose 全部明确拒绝（不假成功）', async () => {
     const kernel = await openKernel()
@@ -470,8 +732,10 @@ describe('NativeOcctKernel 未绑定方法', () => {
         ['transform', () => kernel.transform({ bodyId: 'body-1', scale: 2 })],
         ['tessellate', () => kernel.tessellate('body-1')],
         ['query', () => kernel.query('body-1', { kind: 'bbox' })],
-        ['import', () => kernel.import('step', new Uint8Array())],
-        ['export', () => kernel.export('body-1', 'step')],
+        // 用 brep：step/iges 的 unsupported-format 是格式级结论，旧 binary
+        // 也应先报它；body 路径本身未绑定时才是 solid-kernel-unavailable。
+        ['import', () => kernel.import('brep', Uint8Array.from([1, 2, 3]))],
+        ['export', () => kernel.export('body-1', 'brep')],
         ['dispose', () => kernel.dispose('body-1')],
       ]
       for (const [method, call] of unsupported) {

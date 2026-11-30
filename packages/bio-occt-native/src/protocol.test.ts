@@ -12,7 +12,11 @@ import { isNativeOcctSidecarError } from './errors.ts'
 import {
   NATIVE_SIDECAR_PROTOCOL_VERSION,
   encodeRequestLine,
+  parseBodyInfoResult,
+  parseBodyQueryResult,
+  parseBodyTessellationResult,
   parseControlNet,
+  parseExportResult,
   parseHandshakeResult,
   parseMeshBrepResult,
   parseRequestLine,
@@ -366,5 +370,119 @@ describe('MeshToNURBS 能力与结果（P262）', () => {
         JSON.stringify(value).slice(0, 80),
       )
     }
+  })
+})
+
+
+describe('body 能力与结果（K3）', () => {
+  const MASS = {
+    volume: 6,
+    area: 22,
+    centroid: [0.5, 1, 1.5],
+    bounds: { min: [0, 0, 0], max: [1, 2, 3] },
+    inertia: [6.5, 0, 0, 0, 5, 0, 0, 0, 2.5],
+  }
+  const BODY_INFO = { bodyId: 'body-1', faceCount: 6, mass: MASS }
+  const BODY_TESS = {
+    bodyId: 'body-1',
+    faceCount: 1,
+    triangleCount: 1,
+    area: 0.5,
+    bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+    mesh: {
+      positions: [0, 0, 0, 1, 0, 0, 0, 1, 0],
+      normals: [0, 0, 1, 0, 0, 1, 0, 0, 1],
+      indices: [0, 1, 2],
+      faceOfTriangle: [0],
+      edges: [{ points: [0, 0, 0, 1, 0, 0], faceIds: [0] }],
+    },
+  }
+
+  test('旧 sidecar 缺 K3 能力项：按 false，不破坏握手', () => {
+    const parsed = parseHandshakeResult(HANDSHAKE)
+    assert.equal(parsed.capabilities.solidKernel, false)
+    for (const key of [
+      'bodyCreate',
+      'bodyBoolean',
+      'bodyTransform',
+      'bodyTessellate',
+      'bodyQuery',
+      'bodyDispose',
+      'brepExport',
+      'stlExport',
+      'stepImport',
+      'igesImport',
+      'stepExport',
+      'igesExport',
+    ] as const) {
+      assert.equal(parsed.capabilities[key], false, key)
+    }
+  })
+
+  test('body 建/布尔/变换结果：mass 含 9 项惯性；faceCount 必须 >= 1', () => {
+    const parsed = parseBodyInfoResult(BODY_INFO, 'createBody')
+    assert.equal(parsed.bodyId, 'body-1')
+    assert.equal(parsed.mass.inertia?.length, 9)
+    assert.throws(
+      () => parseBodyInfoResult({ ...BODY_INFO, faceCount: 0 }, 'createBody'),
+      (error: unknown) => sidecarCode(error) === 'sidecar-protocol-invalid',
+    )
+    assert.throws(
+      () =>
+        parseBodyInfoResult(
+          { ...BODY_INFO, mass: { ...MASS, inertia: [1, 0, 0] } },
+          'createBody',
+        ),
+      (error: unknown) => sidecarCode(error) === 'sidecar-protocol-invalid',
+    )
+  })
+
+  test('body 网格：边折线/相邻面转 TypedArray；越界面拒绝', () => {
+    const parsed = parseBodyTessellationResult(BODY_TESS)
+    assert.equal(parsed.mesh.edges.length, 1)
+    assert.deepEqual(Array.from(parsed.mesh.edges[0]?.faceIds ?? []), [0])
+    assert.throws(
+      () =>
+        parseBodyTessellationResult({
+          ...BODY_TESS,
+          mesh: {
+            ...BODY_TESS.mesh,
+            edges: [{ points: [0, 0, 0, 1, 0, 0], faceIds: [3] }],
+          },
+        }),
+      (error: unknown) => sidecarCode(error) === 'sidecar-protocol-invalid',
+    )
+  })
+
+  test('body 查询：mass/bbox/valid/ray 判别；未命中用 null；未知 kind 拒绝', () => {
+    assert.equal(parseBodyQueryResult({ kind: 'valid', valid: true }).kind, 'valid')
+    const ray = parseBodyQueryResult({
+      kind: 'ray',
+      hit: { faceId: 2, point: [1, 2, 3], distance: 4 },
+    })
+    assert.equal(ray.kind === 'ray' ? ray.hit?.faceId : -1, 2)
+    assert.equal(parseBodyQueryResult({ kind: 'ray', hit: null }).kind, 'ray')
+    assert.throws(
+      () => parseBodyQueryResult({ kind: 'unknown' }),
+      (error: unknown) => sidecarCode(error) === 'sidecar-protocol-invalid',
+    )
+  })
+
+  test('body 导出：base64 解码 / byteLength 一致；坏字节拒绝', () => {
+    const parsed = parseExportResult({
+      bytesBase64: Buffer.from([1, 2, 3]).toString('base64'),
+      byteLength: 3,
+      filename: 'body-1.brep',
+    })
+    assert.deepEqual(Array.from(parsed.bytes), [1, 2, 3])
+    assert.throws(
+      () =>
+        parseExportResult({
+          bytesBase64: 'ZmFrZQ==',
+          byteLength: 5,
+          filename: 'body-1.brep',
+        }),
+      (error: unknown) => sidecarCode(error) === 'sidecar-protocol-invalid',
+    )
   })
 })
