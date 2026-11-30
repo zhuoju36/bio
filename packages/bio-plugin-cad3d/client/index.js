@@ -1113,6 +1113,11 @@ export default {
         sdfSession,
         // B-rep 工具的 bodyId 来自实体会话（不是文档对象）；list_bodies 读同一快照。
         getBodies: () => session.getState(),
+        // 曲面历史命令（Join/按曲线修剪/偏移/壳/多重曲面）与按钮共用同一份内核判定。
+        getKernelState: () => session.getState(),
+        // 曲线网建面走原生 sidecar：能力握手状态从控制网会话读。
+        nativeSurfaceSession: controlNetSession,
+        getNativeSurfaceState: () => controlNetSession.getState(),
         // 修剪平面 = 当前工作平面 + offset；activeCPlane 在下方声明，handler 调用时已就绪。
         getCPlane: () => activeCPlane,
         getSelection: () => geoSession.getSelectedIds(),

@@ -142,6 +142,34 @@
  *    impact 是 `reversible`（只改内存，可再建），`cad.sdf_delete` 是
  *    `irreversible`（会话内没有撤销栈，删掉只能重建）。转出的网格是 Dual
  *    Contouring 近似网格，不是 B-rep。
+ *
+ * ## 阶段 5（P280）：曲面历史编辑 / 多重曲面 / 块
+ *
+ * 工具表从 77 条扩到 97 条，新增三组，仍然只复用现有会话与纯函数：
+ *  - 曲面历史编辑（7 条）：`geo-surface-commands.js` 的
+ *    `buildJoinPayload` / `buildTrimCurvePayload` / `buildOffsetSurfacePayload` /
+ *    `buildShellSurfacePayload` / `resolveTrimCutterPolygons` /
+ *    `resolveNetworkSurfaceSpec` / `buildNetworkSurfacePayload`，加上
+ *    `surfaceSession.chainSteps` + `brepSession.previewChain`（写文档前预览、
+ *    失败零写入）。`cad.untrim_surface` 走 `session.remove`（来源曲面不动）。
+ *    曲线网建面经注入的 `options.nativeSurfaceSession`（原生 sidecar），
+ *    边圆角经 `brepSession.filletEdges`（native-only）；能力未握手时返回
+ *    原文原因，不伪造结果。
+ *  - 多重曲面（5 条写 + 1 条读）：`brepSession.snapshot/buildChain/extractFace/
+ *    splitFaces/recaptureSnapshot` + `geo-polysurface-subobject.js` 的 payload
+ *    构造与面组拆分。提取/炸开/分割都先在内核算出快照，再一次性写文档：
+ *    提取走 `createBatch`，炸开/分割走 `script([create, delete])`，一条 undo。
+ *  - 块（6 条写 + 1 条读）：`geo-session` 的 `explodeBlock` / `openBlockDefinition`
+ *    / `saveBlockEdit` / `cancelBlockEdit`，创建块沿用命令层「同一脚本事务建
+ *    定义 + 实例再删原对象」的规则，并按 `counters.block` 预测 id 对账。
+ *
+ * **impact 口径**：写文档的 17 条都是 `reversible`（一条 undo / 可再次翻转）；
+ * `get_polysurface` / `list_blocks` 只读。没有新增 `irreversible`——块定义编辑
+ * 的保存是一条 undo，曲线网/边圆角失败零写入。
+ *
+ * **不伪造数字/能力**：面积、面数、valid、volume 都来自内核或文档原文；
+ * `network_surface` / `fillet_polysurface_edges` 在 wasm 或 native 能力未声明时
+ * 直接把能力阻塞原因返回给模型（与命令 disabledReason 同一句），不发假请求。
  */
 
 import {
@@ -163,8 +191,14 @@ import {
 import {
   GEO_CURVE_KINDS,
   GEO_KIND_LABELS,
+  blockDefinitionInstanceCount,
+  blockDefinitionsIn,
+  blockInstancesIn,
   effectiveGeoStyle,
+  findBlockDefinition,
   findObject as findGeoObject,
+  isBlockDefinition,
+  isBlockInstance,
   isMeshObject,
   isSurfaceObject,
   layerRows,
@@ -180,7 +214,33 @@ import {
   SDF_RESOLUTION_MIN,
   SDF_TRANSFORM_OPS,
 } from './geo-sdf-model.js'
-import { buildSewPayload, trimPlaneOf } from './geo-surface-commands.js'
+import {
+  buildExtractedPolySurfacePayload,
+  buildSplitPolySurfacePayload,
+  checkPolySurfaceRebuild,
+  splitFaceGroupsByEdges,
+  splitFaceGroupsByFace,
+} from './geo-polysurface-subobject.js'
+import {
+  SURFACE_TRIM_CURVE_KEEPS,
+  buildJoinPayload,
+  buildNetworkSurfacePayload,
+  buildOffsetSurfacePayload,
+  buildPolySurfacePayload,
+  buildSewPayload,
+  buildShellSurfacePayload,
+  buildTrimCurvePayload,
+  resolveNetworkSurfaceSpec,
+  resolveTrimCutterPolygons,
+  surfaceEditReason,
+  surfaceHistoryReason,
+  surfaceNetworkReason,
+  surfacePolyFilletReason,
+  surfacePolyRebuildReason,
+  surfacePolySurfaceReason,
+  surfaceSplitReason,
+  trimPlaneOf,
+} from './geo-surface-commands.js'
 import {
   buildCopyPayload,
   buildTransformPatches,
@@ -403,6 +463,15 @@ function objectSummary(object) {
   }
   const name = isRecord(object.style) && typeof object.style.name === 'string' ? object.style.name : ''
   if (name !== '') summary.name = name
+  // 块定义的名字是顶层 `name`（不是 style.name）：插入块要先按名字认出定义，
+  // 列表里不带名字会让模型只能盲选 blk-N。
+  if (isBlockDefinition(object) && typeof object.name === 'string' && object.name !== '') {
+    summary.name = object.name
+  }
+  // 块实例必须带定义 id，否则“插入/炸开/编辑定义”之间没有可引用的关系。
+  if (isBlockInstance(object) && typeof object.definitionId === 'string') {
+    summary.definitionId = object.definitionId
+  }
   return summary
 }
 
@@ -2279,6 +2348,1040 @@ function listBodies(getBodies) {
   return ok(value)
 }
 
+/* ─────────── 阶段 4（P280）：曲面历史编辑 / 多重曲面 / 块 ─────────── */
+
+/**
+ * 三维内核状态快照（`solidSession.getState()` 的 `kernel`/`busy`）。
+ *
+ * Join / 按曲线修剪 / 偏移 / 壳 / 多重曲面捕获这些命令在“选对没有”之外还有
+ * “内核能不能算”的前提；命令层用 `surfaceHistoryReason` / `surfaceEditReason`
+ * 判它。AI 工具按 id 点名，同样把快照交给那**同一份**判定，避免按钮与工具
+ * 给出两种结论。未注入时返回 undefined，reason 会给出“三维内核未就绪”，
+ * 不伪造 ready。
+ */
+function kernelStateOf(getKernelState) {
+  if (typeof getKernelState !== 'function') return undefined
+  try {
+    const state = getKernelState()
+    return isRecord(state) ? state : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** 原生曲线网会话快照：命令层读 `controlNetSession.getState().status`。 */
+function nativeSurfaceStateOf(getNativeSurfaceState) {
+  if (typeof getNativeSurfaceState !== 'function') return null
+  try {
+    const state = getNativeSurfaceState()
+    if (!isRecord(state)) return null
+    return { nativeStatus: isRecord(state.status) ? state.status : null }
+  } catch {
+    return null
+  }
+}
+
+/** 原生 B-rep 能力快照：命令层读 `brepSession.state().nativeStatus`。 */
+function nativeBrepStateOf(brepSession) {
+  if (brepSession === null || brepSession === undefined) return { nativeStatus: null }
+  if (typeof brepSession.state !== 'function') return { nativeStatus: null }
+  try {
+    const state = brepSession.state()
+    return { nativeStatus: isRecord(state) ? state.nativeStatus : null }
+  } catch {
+    return { nativeStatus: null }
+  }
+}
+
+/** 历史曲面编辑需要两条内核会话：重建链（surface）与预览/捕获链（brep）。 */
+function surfaceChainSessionsReason(surfaceSession, brepSession) {
+  if (surfaceSession === null || typeof surfaceSession.chainSteps !== 'function') {
+    return '曲面内核会话尚未就绪：三维视口还在加载，请稍后重试。'
+  }
+  if (
+    brepSession === null ||
+    (typeof brepSession.previewChain !== 'function' && typeof brepSession.buildChain !== 'function')
+  ) {
+    return 'B-rep 会话尚未就绪：三维视口还在加载，请稍后重试。'
+  }
+  return null
+}
+
+/** 曲面重建链步骤；失败原文透传（不把内核 503 改写成“操作失败”）。 */
+async function chainStepsOf(surfaceSession, objectId) {
+  const chain = await surfaceSession.chainSteps(objectId)
+  if (chain?.ok !== true) {
+    return { error: resultMessage(chain) || `曲面 ${objectId} 的内核重建链不可用。` }
+  }
+  if (!Array.isArray(chain.steps) || chain.steps.length === 0) {
+    return { error: `曲面 ${objectId} 的内核重建链为空，无法继续。` }
+  }
+  return { steps: chain.steps }
+}
+
+/** 写文档前先用内核预览一条重建链；失败时调用方零写入。 */
+async function previewChainOf(brepSession, steps, label) {
+  const preview = await brepSession.previewChain(steps)
+  if (preview?.ok !== true) {
+    const message = resultMessage(preview)
+    return {
+      error:
+        message === '' ? `${label}预览失败：内核没有返回结果。` : `${label}预览失败：${message}`,
+    }
+  }
+  return { result: isRecord(preview.result) ? preview.result : {} }
+}
+
+/** 历史曲面编辑成功：新建 1 个文档对象 + 内核预览摘要（不带整份文档）。 */
+function surfaceHistoryValue(result, id, extra) {
+  return ok(
+    changeValue(result.document, result.history, id === null ? [] : [id], {
+      ...(id === null ? {} : { id }),
+      ...(extra ?? {}),
+    }),
+  )
+}
+
+/** 多重曲面读数：只回 id + 面/边索引，不回 B-Rep 字节与整张点表。 */
+function requirePolysurfaceObject(document, id, field) {
+  if (typeof id !== 'string' || id === '') {
+    return { error: `${field} 必须是非空的多重曲面 id。` }
+  }
+  const object = findObject(document, id)
+  if (object === undefined) {
+    return { error: `${field} 引用的对象 ${id} 不存在；请先用 cad.list_objects 查看可用 id。` }
+  }
+  if (object.kind !== 'polysurface') {
+    return { error: `${field} 引用的 ${id} 是 ${object.kind}，不是多重曲面（polysurface）。` }
+  }
+  return { object }
+}
+
+/**
+ * 面号/边号数组：非负整数、去重、升序、可选上界。
+ *
+ * 多重曲面的面/边号是 0 基拓扑索引（来自 `cad.get_polysurface`），不是文档
+ * 对象 id；这里先拦“负数/小数/越界”，让内核请求要么合法、要么根本发不出去。
+ */
+function parseIndexList(value, field, label, max) {
+  if (!Array.isArray(value) || value.length === 0) {
+    return { error: `${field} 必须是非空的${label}数组。` }
+  }
+  const indices = []
+  for (const item of value) {
+    if (!Number.isInteger(item) || item < 0) {
+      return {
+        error: `${field} 的每一项都必须是非负整数（${label}，0 基），收到 ${JSON.stringify(item)}。`,
+        issues: [`${field}：应为非负整数数组`],
+      }
+    }
+    if (max !== undefined && item >= max) {
+      return {
+        error: `${field} 含越界${label} ${item}（该对象共 ${max} 个，0 基）。`,
+        issues: [`${field}：${item} 越界`],
+      }
+    }
+    if (!indices.includes(item)) indices.push(item)
+  }
+  indices.sort((left, right) => left - right)
+  return { indices }
+}
+
+/**
+ * 把一组「按 id 点名」的曲面拼成选择快照，复用命令层的历史编辑判定。
+ *
+ * 与阶段 1 的曲线工具同一思路：不复制一套“这个选择够不够/是不是曲面”的规则，
+ * 让 AI 与按钮对同一个输入给同一个答案。
+ */
+function surfaceSelectionState(document, ids) {
+  return selectionState(document, ids)
+}
+
+/** 打开文档 + 解析 id 的公共前缀（参数错误一次说清，不逐个发请求）。 */
+function documentForTool(session) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return { error: loaded.error }
+  return { document: loaded.document }
+}
+
+/* ── 曲面历史编辑（Join / 按曲线修剪 / 恢复修剪 / 偏移 / 壳 / 曲线网 / 边圆角） ── */
+
+async function joinSurfaces(session, surfaceSession, brepSession, getKernelState, args) {
+  const loaded = documentForTool(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const ids = parseIds(args.objectIds, 'objectIds', '曲面对象 id')
+  if (ids.error !== undefined) return fail(ids.error, ['objectIds：应为曲面对象 id 数组'])
+  const reason = surfaceHistoryReason(
+    surfaceSelectionState(document, ids.value),
+    kernelStateOf(getKernelState),
+    'join',
+  )
+  if (reason !== null) return fail(reason)
+  const sessions = surfaceChainSessionsReason(surfaceSession, brepSession)
+  if (sessions !== null) return fail(sessions)
+  const payload = buildJoinPayload(ids.value)
+  if (payload.ok !== true) return fail(payload.message)
+
+  const steps = []
+  for (const id of ids.value) {
+    const chain = await chainStepsOf(surfaceSession, id)
+    if (chain.error !== undefined) return fail(chain.error)
+    steps.push(...chain.steps)
+  }
+  steps.push({ type: 'sew', sourceCount: ids.value.length })
+  const preview = await previewChainOf(brepSession, steps, '连接曲面')
+  if (preview.error !== undefined) return fail(preview.error)
+
+  const created = await session.create(payload.payload)
+  if (created?.ok !== true) return passthrough(created ?? {})
+  const id = typeof created.id === 'string' && created.id !== '' ? created.id : null
+  const extra = { kind: 'joined-surface', sources: ids.value }
+  if (Number.isFinite(preview.result.area)) extra.area = preview.result.area
+  if (Number.isInteger(preview.result.faceCount)) extra.faceCount = preview.result.faceCount
+  return surfaceHistoryValue(created, id, extra)
+}
+
+async function trimSurfaceByCurve(session, surfaceSession, brepSession, getKernelState, args) {
+  const loaded = documentForTool(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const surface = requireSurfaceObject(document, args.objectId, 'objectId')
+  if (surface.error !== undefined) return fail(surface.error)
+  const cutterIds = parseIds(args.cutterIds, 'cutterIds', '闭合边界曲线 id')
+  if (cutterIds.error !== undefined) {
+    return fail(cutterIds.error, ['cutterIds：应为闭合曲线 id 数组'])
+  }
+  if (!SURFACE_TRIM_CURVE_KEEPS.includes(args.keep)) {
+    return fail(
+      `keep 必须是 ${SURFACE_TRIM_CURVE_KEEPS.join(' / ')}（当前 ${JSON.stringify(args.keep)}）。`,
+      [`keep：应为 ${SURFACE_TRIM_CURVE_KEEPS.join(' 或 ')}`],
+    )
+  }
+  // 命令层同一份“恰好 1 个曲面 + ≥1 条闭合曲线”判定。
+  const synthetic = surfaceSelectionState(document, [args.objectId, ...cutterIds.value])
+  const reason = surfaceHistoryReason(synthetic, kernelStateOf(getKernelState), 'trim-curve')
+  if (reason !== null) return fail(reason)
+  const polygons = resolveTrimCutterPolygons(synthetic)
+  if (polygons.ok !== true) return fail(polygons.message)
+  const payload = buildTrimCurvePayload(args.objectId, cutterIds.value, args.keep)
+  if (payload.ok !== true) return fail(payload.message)
+  const sessions = surfaceChainSessionsReason(surfaceSession, brepSession)
+  if (sessions !== null) return fail(sessions)
+
+  const chain = await chainStepsOf(surfaceSession, args.objectId)
+  if (chain.error !== undefined) return fail(chain.error)
+  const steps = [
+    ...chain.steps,
+    {
+      type: 'trim',
+      keep: args.keep,
+      cutters: polygons.polygons.map((points) => ({ points })),
+    },
+  ]
+  const preview = await previewChainOf(brepSession, steps, '按曲线修剪')
+  if (preview.error !== undefined) return fail(preview.error)
+
+  const created = await session.create(payload.payload)
+  if (created?.ok !== true) return passthrough(created ?? {})
+  const id = typeof created.id === 'string' && created.id !== '' ? created.id : null
+  const extra = {
+    kind: 'trimmed-surface',
+    source: args.objectId,
+    cutters: cutterIds.value,
+    keep: args.keep,
+  }
+  if (Number.isFinite(preview.result.area)) extra.area = preview.result.area
+  return surfaceHistoryValue(created, id, extra)
+}
+
+async function untrimSurface(session, args) {
+  const loaded = documentForTool(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const found = requireObject(document, args.objectId)
+  if (found.error !== undefined) return fail(found.error)
+  const object = found.object
+  if (object.kind !== 'trimmed-surface') {
+    return fail(
+      `恢复修剪只接受修剪面（trimmed-surface）；${object.id} 是 ${String(object.kind)}。`,
+    )
+  }
+  const source = typeof object.source === 'string' && object.source !== '' ? object.source : null
+  const removed = await session.remove(object.id)
+  if (removed?.ok !== true) return passthrough(removed ?? {})
+  return ok(
+    changeValue(removed.document, removed.history, [], {
+      deleted: typeof removed.deleted === 'string' ? removed.deleted : object.id,
+      source,
+    }),
+  )
+}
+
+/** OffsetSrf / Shell 共用的“链尾追加一步 + 预览 + 写历史对象”流程。 */
+async function scalarSurfaceEdit(
+  session,
+  surfaceSession,
+  brepSession,
+  getKernelState,
+  args,
+  spec,
+) {
+  const loaded = documentForTool(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const value = args[spec.param]
+  const reason = surfaceEditReason(
+    surfaceSelectionState(document, [args.objectId]),
+    kernelStateOf(getKernelState),
+    'scalar',
+  )
+  if (reason !== null) return fail(reason)
+  const payload = spec.build(args.objectId, value)
+  if (payload.ok !== true) return fail(payload.message)
+  const sessions = surfaceChainSessionsReason(surfaceSession, brepSession)
+  if (sessions !== null) return fail(sessions)
+
+  const chain = await chainStepsOf(surfaceSession, args.objectId)
+  if (chain.error !== undefined) return fail(chain.error)
+  const steps = [...chain.steps, spec.step(value)]
+  const preview = await previewChainOf(brepSession, steps, spec.label)
+  if (preview.error !== undefined) return fail(preview.error)
+
+  const created = await session.create(payload.payload)
+  if (created?.ok !== true) return passthrough(created ?? {})
+  const id = typeof created.id === 'string' && created.id !== '' ? created.id : null
+  const extra = { kind: payload.payload.kind, source: args.objectId, [spec.param]: value }
+  if (Number.isFinite(preview.result.area)) extra.area = preview.result.area
+  if (Number.isFinite(preview.result.volume)) extra.volume = preview.result.volume
+  return surfaceHistoryValue(created, id, extra)
+}
+
+async function offsetSurface(session, surfaceSession, brepSession, getKernelState, args) {
+  return scalarSurfaceEdit(session, surfaceSession, brepSession, getKernelState, args, {
+    param: 'distance',
+    label: '偏移曲面',
+    build: buildOffsetSurfacePayload,
+    step: (distance) => ({ type: 'offset', distance }),
+  })
+}
+
+async function shellSurface(session, surfaceSession, brepSession, getKernelState, args) {
+  return scalarSurfaceEdit(session, surfaceSession, brepSession, getKernelState, args, {
+    param: 'thickness',
+    label: '壳曲面',
+    build: buildShellSurfacePayload,
+    step: (thickness) => ({ type: 'shell', thickness }),
+  })
+}
+
+async function networkSurface(session, nativeSurfaceSession, getKernelState, getNativeSurfaceState, args) {
+  const loaded = documentForTool(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const ids = parseIds(args.curveIds, 'curveIds', '开放曲线 id')
+  if (ids.error !== undefined) return fail(ids.error, ['curveIds：应为曲线 id 数组'])
+  const synthetic = surfaceSelectionState(document, ids.value)
+  const reason = surfaceNetworkReason(
+    synthetic,
+    kernelStateOf(getKernelState),
+    nativeSurfaceStateOf(getNativeSurfaceState),
+  )
+  if (reason !== null) return fail(reason)
+  const resolved = resolveNetworkSurfaceSpec(synthetic)
+  if (resolved.ok !== true) return fail(resolved.message)
+  if (nativeSurfaceSession === null || typeof nativeSurfaceSession.networkSurface !== 'function') {
+    return fail('原生曲面会话尚未就绪：无法执行曲线网建面，请稍后重试。')
+  }
+  const result = await nativeSurfaceSession.networkSurface(resolved.spec)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const snapshot = result.snapshot
+  const payload = buildNetworkSurfacePayload(snapshot)
+  if (payload.ok !== true) return fail(payload.message)
+  const created = await session.create(payload.payload)
+  if (created?.ok !== true) return passthrough(created ?? {})
+  const id = typeof created.id === 'string' && created.id !== '' ? created.id : null
+  const extra = { kind: 'polysurface', curveCount: resolved.curves.length }
+  if (Number.isFinite(snapshot.area)) extra.area = snapshot.area
+  if (snapshot.valid === true) extra.valid = true
+  if (typeof snapshot.mode === 'string') extra.mode = snapshot.mode
+  return surfaceHistoryValue(created, id, extra)
+}
+
+async function filletPolysurfaceEdges(session, brepSession, getKernelState, args) {
+  const loaded = documentForTool(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const found = requirePolysurfaceObject(document, args.objectId, 'objectId')
+  if (found.error !== undefined) return fail(found.error)
+  const object = found.object
+  const edgeCount = Array.isArray(object.topology?.edges) ? object.topology.edges.length : 0
+  if (edgeCount === 0) {
+    return fail(`多重曲面 ${object.id} 没有边拓扑，无法倒圆角；请先 cad.rebuild_polysurface。`)
+  }
+  const edges = parseIndexList(args.edgeIndices, 'edgeIndices', '边号', edgeCount)
+  if (edges.error !== undefined) return fail(edges.error, edges.issues)
+  if (typeof args.radius !== 'number' || !Number.isFinite(args.radius) || args.radius <= 0) {
+    return fail('radius 必须是大于 0 的有限数（米）。', ['radius：应为正有限数'])
+  }
+  if (brepSession === null || typeof brepSession.filletEdges !== 'function') {
+    return fail('B-rep 会话尚未就绪：三维视口还在加载，请稍后重试。')
+  }
+  // 能力判据与命令层同一句：wasm 恒不支持，只有 native sidecar 声明 filletBrepEdges 才可用。
+  const capability = surfacePolyFilletReason(
+    surfaceSelectionState(document, [object.id]),
+    kernelStateOf(getKernelState),
+    nativeBrepStateOf(brepSession),
+  )
+  if (capability !== null) return fail(capability)
+
+  // 与命令层一致：把文档边号换算成首/中/尾几何选择器，让 sidecar 在本地形状上
+  // 匹配；文档 topology.edges 可能把一条几何边按相邻面重复成两条，直接传边号会错位。
+  const edgeSelectors = []
+  for (const edgeIndex of edges.indices) {
+    const edge = object.topology?.edges?.[edgeIndex]
+    const points = Array.isArray(edge?.points) ? edge.points : []
+    if (points.length < 2) {
+      return fail(
+        `边 ${edgeIndex} 缺少折线端点，无法在原生侧定位；请先 cad.rebuild_polysurface 再试。`,
+      )
+    }
+    const sample = (index) => {
+      const point = points[index]
+      return [point[0], point[1], point[2]]
+    }
+    const selectorPoints = [sample(0)]
+    if (points.length > 2) selectorPoints.push(sample(Math.floor(points.length / 2)))
+    selectorPoints.push(sample(points.length - 1))
+    edgeSelectors.push({ points: selectorPoints, tolerance: 0.02 })
+  }
+
+  const computed = await brepSession.filletEdges(object.brepBase64, {
+    edgeSelectors,
+    radius: args.radius,
+  })
+  if (computed?.ok !== true) return passthrough(computed ?? {})
+  const snapshot = computed.snapshot
+  const checked = checkPolySurfaceRebuild(object, snapshot)
+  if (checked.ok !== true) return fail(checked.message)
+  const rebuilt = await session.recapturePolySurface(object.id, snapshot)
+  if (rebuilt?.ok !== true) return passthrough(rebuilt ?? {})
+  const extra = {
+    objectId: object.id,
+    edgeCount: edges.indices.length,
+    radius: args.radius,
+    faceCount: checked.nextFaceCount,
+    area: checked.nextArea,
+    faceCountChanged: checked.faceCountChanged,
+  }
+  if (Number.isFinite(snapshot.volume)) extra.volume = snapshot.volume
+  return ok(
+    changeValue(rebuilt.document, rebuilt.history, [object.id], {
+      id: object.id,
+      ...extra,
+    }),
+  )
+}
+
+/* ── 多重曲面（读 / 捕获 / 提取面 / 炸开 / 分割 / 重建） ── */
+
+function getPolysurface(session, args) {
+  const loaded = documentForTool(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const found = requirePolysurfaceObject(loaded.document, args.objectId, 'objectId')
+  if (found.error !== undefined) return fail(found.error)
+  const object = found.object
+  const topology = isRecord(object.topology) ? object.topology : {}
+  const faces = Array.isArray(topology.faces)
+    ? topology.faces.map((face, index) => {
+        const entry = { index }
+        if (Number.isFinite(face?.area)) entry.area = face.area
+        return entry
+      })
+    : []
+  const edges = Array.isArray(topology.edges)
+    ? topology.edges.map((edge, index) => ({
+        index,
+        faceIndices: Array.isArray(edge?.faceIndices)
+          ? edge.faceIndices.filter((value) => Number.isInteger(value) && value >= 0)
+          : [],
+        pointCount: Array.isArray(edge?.points) ? edge.points.length : 0,
+      }))
+    : []
+  const value = {
+    id: object.id,
+    layerId: object.layerId,
+    area: object.area,
+    valid: object.valid === true,
+    solid: topology.solid === true,
+    faceCount: faces.length,
+    edgeCount: edges.length,
+    faces,
+    edges,
+    sources: Array.isArray(object.sources)
+      ? object.sources.filter((id) => typeof id === 'string' && id !== '')
+      : [],
+  }
+  if (Array.isArray(object.editHistory) && object.editHistory.length > 0) {
+    value.editHistory = object.editHistory.map((step) => ({
+      op: typeof step?.op === 'string' ? step.op : 'edit',
+      sourceId: typeof step?.sourceId === 'string' ? step.sourceId : null,
+      faces: Array.isArray(step?.faces) ? [...step.faces] : [],
+    }))
+  }
+  if (isRecord(object.bounds)) value.bounds = { min: object.bounds.min, max: object.bounds.max }
+  return ok(value)
+}
+
+async function capturePolysurface(session, surfaceSession, brepSession, getKernelState, args) {
+  const loaded = documentForTool(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const ids = parseIds(args.objectIds, 'objectIds', '曲面对象 id')
+  if (ids.error !== undefined) return fail(ids.error, ['objectIds：应为曲面对象 id 数组'])
+  const reason = surfacePolySurfaceReason(
+    surfaceSelectionState(document, ids.value),
+    kernelStateOf(getKernelState),
+  )
+  if (reason !== null) return fail(reason)
+  const sessions = surfaceChainSessionsReason(surfaceSession, brepSession)
+  if (sessions !== null) return fail(sessions)
+  if (typeof brepSession.snapshot !== 'function' || typeof brepSession.buildChain !== 'function') {
+    return fail('B-rep 会话尚未就绪：三维视口还在加载，请稍后重试。')
+  }
+
+  let chainedBrepId = null
+  try {
+    let snapshotBody
+    if (ids.value.length === 1) {
+      const ensured = await surfaceSession.ensure(ids.value[0], document)
+      if (ensured?.ok !== true) return passthrough(ensured ?? {})
+      if (ensured.kernelKind === 'brep' && typeof ensured.brepId === 'string') {
+        snapshotBody = { brepId: ensured.brepId }
+      } else if (typeof ensured.surfaceId === 'string' && ensured.surfaceId !== '') {
+        snapshotBody = { surfaceId: ensured.surfaceId }
+      } else {
+        return fail(`曲面 ${ids.value[0]} 尚未在内核就绪（没有 surfaceId/brepId）。`)
+      }
+    } else {
+      const steps = []
+      for (const id of ids.value) {
+        const chain = await chainStepsOf(surfaceSession, id)
+        if (chain.error !== undefined) return fail(chain.error)
+        steps.push(...chain.steps)
+      }
+      steps.push({ type: 'sew', sourceCount: ids.value.length })
+      const chained = await brepSession.buildChain(steps)
+      if (chained?.ok !== true) return passthrough(chained ?? {})
+      chainedBrepId = chained.brepId
+      snapshotBody = { brepId: chained.brepId }
+    }
+    const snapshot = await brepSession.snapshot(snapshotBody)
+    if (snapshot?.ok !== true) return passthrough(snapshot ?? {})
+    const payload = buildPolySurfacePayload(ids.value, snapshot)
+    if (payload.ok !== true) return fail(payload.message)
+    const created = await session.create(payload.payload)
+    if (created?.ok !== true) return passthrough(created ?? {})
+    const id = typeof created.id === 'string' && created.id !== '' ? created.id : null
+    const extra = {
+      kind: 'polysurface',
+      sources: ids.value,
+      faceCount: Array.isArray(snapshot.topology?.faces) ? snapshot.topology.faces.length : 0,
+      edgeCount: Array.isArray(snapshot.topology?.edges) ? snapshot.topology.edges.length : 0,
+    }
+    if (Number.isFinite(snapshot.area)) extra.area = snapshot.area
+    if (snapshot.valid === true) extra.valid = true
+    return surfaceHistoryValue(created, id, extra)
+  } finally {
+    // 临时缝合结果只用于捕获；快照成功与否都不留在 B-rep 结果列表里。
+    if (chainedBrepId !== null && typeof brepSession.dispose === 'function') {
+      await brepSession.dispose(chainedBrepId)
+    }
+  }
+}
+
+async function extractPolysurfaceFaces(session, brepSession, args) {
+  const loaded = documentForTool(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const found = requirePolysurfaceObject(loaded.document, args.objectId, 'objectId')
+  if (found.error !== undefined) return fail(found.error)
+  const object = found.object
+  const faceCount = Array.isArray(object.topology?.faces) ? object.topology.faces.length : 0
+  if (faceCount === 0) return fail(`多重曲面 ${object.id} 没有面拓扑，无法提取面。`)
+  const faces = parseIndexList(args.faceIndices, 'faceIndices', '面号', faceCount)
+  if (faces.error !== undefined) return fail(faces.error, faces.issues)
+  if (brepSession === null || typeof brepSession.extractFace !== 'function') {
+    return fail('B-rep 会话尚未就绪：三维视口还在加载，请稍后重试。')
+  }
+  if (typeof session.createBatch !== 'function') {
+    return fail('几何会话尚未就绪：无法批量创建面对象，请稍后重试。')
+  }
+  const payloads = []
+  for (const faceIndex of faces.indices) {
+    const snapshot = await brepSession.extractFace(object.brepBase64, faceIndex)
+    if (snapshot?.ok !== true) return passthrough(snapshot ?? {})
+    const built = buildExtractedPolySurfacePayload(object.id, snapshot, {
+      op: 'extract',
+      faces: [faceIndex],
+      historySourceId: object.id,
+    })
+    if (built.ok !== true) return fail(built.message)
+    payloads.push(built.payload)
+  }
+  const created = await session.createBatch(payloads)
+  if (created?.ok !== true) return passthrough(created ?? {})
+  return ok(
+    changeValue(created.document, created.history, Array.isArray(created.ids) ? created.ids : [], {
+      kind: 'polysurface',
+      sourceId: object.id,
+      faceIndices: faces.indices,
+    }),
+  )
+}
+
+async function explodePolysurface(session, brepSession, args) {
+  const loaded = documentForTool(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const ids = parseIds(args.objectIds, 'objectIds', '多重曲面 id')
+  if (ids.error !== undefined) return fail(ids.error, ['objectIds：应为多重曲面 id 数组'])
+  if (brepSession === null || typeof brepSession.extractFace !== 'function') {
+    return fail('B-rep 会话尚未就绪：三维视口还在加载，请稍后重试。')
+  }
+  const objects = []
+  for (const id of ids.value) {
+    const found = requirePolysurfaceObject(document, id, 'objectIds')
+    if (found.error !== undefined) return fail(found.error)
+    const faceCount = Array.isArray(found.object.topology?.faces)
+      ? found.object.topology.faces.length
+      : 0
+    if (faceCount === 0) return fail(`多重曲面 ${id} 没有面拓扑，无法炸开。`)
+    objects.push(found.object)
+  }
+  const payloads = []
+  for (const object of objects) {
+    const faceCount = Array.isArray(object.topology?.faces) ? object.topology.faces.length : 0
+    for (let faceIndex = 0; faceIndex < faceCount; faceIndex += 1) {
+      const snapshot = await brepSession.extractFace(object.brepBase64, faceIndex)
+      if (snapshot?.ok !== true) return passthrough(snapshot ?? {})
+      const built = buildExtractedPolySurfacePayload('', snapshot, {
+        op: 'explode',
+        faces: [faceIndex],
+        historySourceId: object.id,
+      })
+      if (built.ok !== true) return fail(built.message)
+      payloads.push(built.payload)
+    }
+  }
+  // 同一事务：建面对象 + 删原对象（sources 为空，删除保护不拦），一条 undo。
+  const result = await session.script([
+    { op: 'create', objects: payloads },
+    { op: 'delete', ids: ids.value },
+  ])
+  if (result?.ok !== true) return passthrough(result ?? {})
+  return ok(
+    changeValue(
+      result.document,
+      result.history,
+      Array.isArray(result.ids) ? result.ids : [],
+      {
+        kind: 'polysurface',
+        sources: ids.value,
+        count: payloads.length,
+      },
+    ),
+  )
+}
+
+async function splitPolysurface(session, brepSession, getKernelState, args) {
+  const loaded = documentForTool(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const found = requirePolysurfaceObject(document, args.objectId, 'objectId')
+  if (found.error !== undefined) return fail(found.error)
+  const object = found.object
+  const hasFaces = Array.isArray(args.faceIndices) && args.faceIndices.length > 0
+  const hasEdges = Array.isArray(args.edgeIndices) && args.edgeIndices.length > 0
+  if (hasFaces === hasEdges) {
+    return fail(
+      '分割必须恰好给一种输入：faceIndices（按面）或 edgeIndices（按边），不能同时给/都不给。',
+      ['faceIndices / edgeIndices：恰好给一个'],
+    )
+  }
+  const reason = surfaceSplitReason(
+    surfaceSelectionState(document, [object.id]),
+    kernelStateOf(getKernelState),
+  )
+  if (reason !== null) return fail(reason)
+  if (brepSession === null || typeof brepSession.splitFaces !== 'function') {
+    return fail('B-rep 会话尚未就绪：三维视口还在加载，请稍后重试。')
+  }
+  const split = hasFaces
+    ? splitFaceGroupsByFace(object, args.faceIndices)
+    : splitFaceGroupsByEdges(object, args.edgeIndices)
+  if (split.ok !== true) return fail(split.message)
+  const captured = await brepSession.splitFaces(
+    object.brepBase64,
+    split.groups.map((group) => group.faceIndices),
+  )
+  if (captured?.ok !== true) return passthrough(captured ?? {})
+  if (!Array.isArray(captured.parts) || captured.parts.length !== split.groups.length) {
+    return fail(
+      `内核只返回 ${Array.isArray(captured.parts) ? captured.parts.length : 0} 块` +
+        `（请求 ${split.groups.length} 块），结果不完整，未写文档。`,
+    )
+  }
+  const payloads = []
+  for (const part of captured.parts) {
+    const built = buildSplitPolySurfacePayload(
+      { sourceId: object.id, op: 'split' },
+      part.faceIds,
+      part,
+    )
+    if (built.ok !== true) return fail(built.message)
+    payloads.push(built.payload)
+  }
+  const result = await session.script([
+    { op: 'create', objects: payloads },
+    { op: 'delete', ids: [object.id] },
+  ])
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const extra = {
+    kind: 'polysurface',
+    sourceId: object.id,
+    count: payloads.length,
+  }
+  if (Array.isArray(split.rejected) && split.rejected.length > 0) {
+    extra.rejectedIndices = split.rejected
+  }
+  return ok(
+    changeValue(result.document, result.history, Array.isArray(result.ids) ? result.ids : [], extra),
+  )
+}
+
+async function rebuildPolysurface(session, brepSession, getKernelState, args) {
+  const loaded = documentForTool(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const found = requirePolysurfaceObject(loaded.document, args.objectId, 'objectId')
+  if (found.error !== undefined) return fail(found.error)
+  const object = found.object
+  const reason = surfacePolyRebuildReason(
+    surfaceSelectionState(loaded.document, [object.id]),
+    kernelStateOf(getKernelState),
+  )
+  if (reason !== null) return fail(reason)
+  if (brepSession === null || typeof brepSession.recaptureSnapshot !== 'function') {
+    return fail('B-rep 会话尚未就绪：三维视口还在加载，请稍后重试。')
+  }
+  const captured = await brepSession.recaptureSnapshot(object.brepBase64)
+  if (captured?.ok !== true) return passthrough(captured ?? {})
+  const checked = checkPolySurfaceRebuild(object, captured.snapshot)
+  if (checked.ok !== true) return fail(checked.message)
+  const rebuilt = await session.recapturePolySurface(object.id, captured.snapshot)
+  if (rebuilt?.ok !== true) return passthrough(rebuilt ?? {})
+  return ok(
+    changeValue(rebuilt.document, rebuilt.history, [object.id], {
+      id: object.id,
+      faceCount: checked.nextFaceCount,
+      previousFaceCount: checked.previousFaceCount,
+      faceCountChanged: checked.faceCountChanged,
+      area: checked.nextArea,
+      previousArea: checked.previousArea,
+    }),
+  )
+}
+
+/* ── 块（读 / 创建 / 插入 / 炸开 / 定义编辑） ── */
+
+/**
+ * 块编辑进行中：块库级命令（创建/插入/炸开/打开另一个定义）统一拒绝。
+ *
+ * 与命令层 `blockEditActiveReason` 同一句话。为什么要在 AI 侧也拦：块编辑时
+ * 当前文档是**定义的局部几何**，把“创建块/插入块”作用在它上面会得到一份
+ * 嵌套进定义里的块库对象，这不是用户要的“编辑这个定义”。几何编辑工具不拦
+ * ——那正是块编辑期间要做的事。
+ */
+function blockEditActiveMessage(session) {
+  const editing = stateOf(session)?.blockEdit
+  if (!isRecord(editing)) return null
+  const name =
+    typeof editing.name === 'string' && editing.name !== ''
+      ? editing.name
+      : typeof editing.definitionId === 'string' && editing.definitionId !== ''
+        ? editing.definitionId
+        : '（未命名）'
+  return `正在编辑块定义「${name}」；先保存或取消块编辑，再执行该操作。`
+}
+
+function listBlocks(session) {
+  const loaded = documentForTool(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const definitions = blockDefinitionsIn(document).map((definition) => ({
+    id: definition.id,
+    layerId: definition.layerId,
+    name: typeof definition.name === 'string' ? definition.name : '',
+    objectCount: Array.isArray(definition.objects) ? definition.objects.length : 0,
+    instanceCount: blockDefinitionInstanceCount(document, definition.id),
+  }))
+  const instances = blockInstancesIn(document).map((instance) => {
+    const summary = {
+      id: instance.id,
+      layerId: instance.layerId,
+      definitionId: typeof instance.definitionId === 'string' ? instance.definitionId : '',
+      insert: Array.isArray(instance.insert) ? instance.insert : null,
+    }
+    if (typeof instance.rotation === 'number' && Number.isFinite(instance.rotation)) {
+      summary.rotation = instance.rotation
+    }
+    if (Array.isArray(instance.scale)) summary.scale = instance.scale
+    return summary
+  })
+  const editing = isRecord(stateOf(session)?.blockEdit) ? stateOf(session).blockEdit : null
+  return ok({
+    definitionCount: definitions.length,
+    instanceCount: instances.length,
+    definitions,
+    instances,
+    editing: editing === null ? null : editing,
+  })
+}
+
+async function createBlock(session, args) {
+  const loaded = documentForTool(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const editing = blockEditActiveMessage(session)
+  if (editing !== null) return fail(editing)
+  const { document } = loaded
+  const name = typeof args.name === 'string' ? args.name.trim() : ''
+  if (name === '') {
+    return fail('name 必须是非空块名（1–64 字符）。', ['name：必填'])
+  }
+  if (name.length > 64) {
+    return fail(`块名最长 64 字符（当前 ${name.length}）；请缩短后再试。`, ['name：超过 64 字符'])
+  }
+  const ids = parseIds(args.objectIds, 'objectIds', '对象 id')
+  if (ids.error !== undefined) return fail(ids.error, ['objectIds：应为对象 id 数组'])
+  const issues = []
+  for (const id of ids.value) {
+    const object = findObject(document, id)
+    if (object === undefined) {
+      issues.push(`objectIds：引用的对象 ${id} 不存在`)
+      continue
+    }
+    if (isBlockDefinition(object)) {
+      issues.push(`objectIds：${id} 是块定义，不能直接再做成块（块定义只装模型空间对象/块实例）`)
+    }
+  }
+  if (issues.length > 0) return fail(`${issues.join('；')}。`, issues)
+
+  // 保留：只建定义（原对象仍在模型空间），一条 undo。
+  if (args.replace !== true) {
+    const created = await session.create({
+      kind: 'block-definition',
+      name,
+      objects: ids.value,
+    })
+    if (created?.ok !== true) return passthrough(created ?? {})
+    const id = typeof created.id === 'string' && created.id !== '' ? created.id : null
+    return ok(
+      changeValue(created.document, created.history, id === null ? [] : [id], {
+        ...(id === null ? {} : { id }),
+        definitionId: id,
+        instanceId: null,
+        name,
+        replaced: false,
+      }),
+    )
+  }
+
+  // 替换：同一脚本事务里建“定义 + 实例”再删原对象，一条 undo。定义/实例 id
+  // 按共享 counters.block 预测；响应逐项核对，不一致就 undo，避免留下引用错
+  // 定义的实例（与命令层 `createBlockFromSelectionAction` 同一套规则）。
+  const counters = isRecord(document.counters) ? document.counters : {}
+  const base = Number.isInteger(counters.block) && counters.block >= 0 ? counters.block : 0
+  const definitionId = `blk-${base + 1}`
+  const instanceId = `bin-${base + 2}`
+  const result = await session.script([
+    {
+      op: 'create',
+      objects: [
+        { kind: 'block-definition', name, objects: ids.value },
+        { kind: 'block-instance', definitionId, insert: [0, 0, 0] },
+      ],
+    },
+    { op: 'delete', ids: ids.value },
+  ])
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const createdIds = Array.isArray(result.ids) ? result.ids : []
+  if (!createdIds.includes(definitionId) || !createdIds.includes(instanceId)) {
+    if (typeof session.undo === 'function') await session.undo()
+    return fail(
+      `创建块时文档被其它操作改动（预测 ${definitionId}/${instanceId}，实际 ` +
+        `${createdIds.join('、') || '无'}）；已撤销，请重试。`,
+    )
+  }
+  return ok(
+    changeValue(result.document, result.history, [definitionId, instanceId], {
+      definitionId,
+      instanceId,
+      name,
+      replaced: true,
+      replacedObjects: ids.value,
+    }),
+  )
+}
+
+async function insertBlock(session, args) {
+  const loaded = documentForTool(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const editing = blockEditActiveMessage(session)
+  if (editing !== null) return fail(editing)
+  const { document } = loaded
+  const definition = findBlockDefinition(document, args.definitionId)
+  if (definition === undefined) {
+    const available = blockDefinitionsIn(document)
+      .map((entry) => entry.id)
+      .join('、')
+    return fail(
+      `块定义 ${args.definitionId} 不存在；可用定义：${available === '' ? '（无）' : available}。` +
+        '先用 cad.list_blocks 查看，或用 cad.create_block 建一个。',
+    )
+  }
+  const insert = parseVec3(args.insert)
+  if (insert.error !== undefined) return fail(insert.error, ['insert：应为 [x, y, z]'])
+  if (
+    args.rotation !== undefined &&
+    (typeof args.rotation !== 'number' || !Number.isFinite(args.rotation))
+  ) {
+    return fail('rotation 必须是有限数字（度）。', ['rotation：应为有限数字'])
+  }
+  let scale
+  if (args.scale !== undefined) {
+    const parsed = parseVec3(args.scale)
+    if (parsed.error !== undefined) return fail(parsed.error, ['scale：应为 [x, y, z]'])
+    scale = parsed.value
+  }
+  const payload = {
+    kind: 'block-instance',
+    definitionId: definition.id,
+    insert: insert.value,
+  }
+  if (args.rotation !== undefined) payload.rotation = args.rotation
+  if (scale !== undefined) payload.scale = scale
+  const created = await session.create(payload)
+  if (created?.ok !== true) return passthrough(created ?? {})
+  const id = typeof created.id === 'string' && created.id !== '' ? created.id : null
+  return ok(
+    changeValue(created.document, created.history, id === null ? [] : [id], {
+      ...(id === null ? {} : { id }),
+      definitionId: definition.id,
+      name: typeof definition.name === 'string' ? definition.name : '',
+      insert: insert.value,
+    }),
+  )
+}
+
+async function explodeBlock(session, args) {
+  const loaded = documentForTool(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const editing = blockEditActiveMessage(session)
+  if (editing !== null) return fail(editing)
+  const found = requireObject(loaded.document, args.objectId)
+  if (found.error !== undefined) return fail(found.error)
+  if (!isBlockInstance(found.object)) {
+    return fail(`炸开块实例需要块实例（block-instance）；${found.object.id} 是 ${String(found.object.kind)}。`)
+  }
+  if (typeof session.explodeBlock !== 'function') {
+    return fail('几何会话尚未就绪：无法炸开块实例，请稍后重试。')
+  }
+  const result = await session.explodeBlock(found.object.id)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const created = Array.isArray(result.created) ? result.created : []
+  return ok(
+    changeValue(result.document, result.history, created, {
+      deleted: typeof result.deleted === 'string' ? result.deleted : found.object.id,
+      count: created.length,
+      warnings: Array.isArray(result.warnings) ? [...result.warnings] : [],
+    }),
+  )
+}
+
+async function openBlockDefinition(session, args) {
+  const loaded = documentForTool(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const editingMessage = blockEditActiveMessage(session)
+  if (editingMessage !== null) return fail(editingMessage)
+  const definition = findBlockDefinition(loaded.document, args.definitionId)
+  if (definition === undefined) {
+    return fail(
+      `块定义 ${args.definitionId} 不存在；只能打开 block-definition。先用 cad.list_blocks 查看。`,
+    )
+  }
+  if (typeof session.openBlockDefinition !== 'function') {
+    return fail('几何会话尚未就绪：无法打开块定义，请稍后重试。')
+  }
+  const result = await session.openBlockDefinition(definition.id)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const editing = isRecord(result.blockEdit) ? result.blockEdit : null
+  return ok(
+    changeValue(result.document, result.history, [], {
+      definitionId: definition.id,
+      name: typeof definition.name === 'string' ? definition.name : '',
+      objectCount: editing === null ? 0 : editing.objectCount,
+      blockEdit: editing,
+    }),
+  )
+}
+
+async function saveBlockEdit(session, args) {
+  const loaded = documentForTool(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const editing = isRecord(stateOf(session)?.blockEdit) ? stateOf(session).blockEdit : null
+  if (editing === null) {
+    return fail('当前不在块编辑模式；先用 cad.open_block_definition 打开一个块定义。')
+  }
+  if (args.name !== undefined && (typeof args.name !== 'string' || args.name.trim() === '')) {
+    return fail('name 若提供必须是非空块名。', ['name：应为非空字符串'])
+  }
+  if (typeof session.saveBlockEdit !== 'function') {
+    return fail('几何会话尚未就绪：无法保存块定义，请稍后重试。')
+  }
+  const result = await session.saveBlockEdit(
+    typeof args.name === 'string' ? args.name.trim() : undefined,
+  )
+  if (result?.ok !== true) return passthrough(result ?? {})
+  return ok(
+    changeValue(result.document, result.history, [], {
+      definitionId: typeof result.definitionId === 'string' ? result.definitionId : '',
+      name: typeof result.name === 'string' ? result.name : '',
+      objectCount: Number.isInteger(result.objectCount) ? result.objectCount : 0,
+      blockEdit: null,
+    }),
+  )
+}
+
+async function cancelBlockEdit(session) {
+  const loaded = documentForTool(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const editing = isRecord(stateOf(session)?.blockEdit) ? stateOf(session).blockEdit : null
+  if (editing === null) {
+    return fail('当前不在块编辑模式，没有可取消的编辑。')
+  }
+  if (typeof session.cancelBlockEdit !== 'function') {
+    return fail('几何会话尚未就绪：无法取消块编辑，请稍后重试。')
+  }
+  const result = await session.cancelBlockEdit()
+  if (result?.ok !== true) return passthrough(result ?? {})
+  return ok(
+    changeValue(result.document, result.history, [], {
+      cancelled: true,
+      definitionId: typeof editing.definitionId === 'string' ? editing.definitionId : '',
+      blockEdit: null,
+    }),
+  )
+}
+
 /* ─────────────── 阶段 3：网格 + 3dm 交换（P203） ─────────────── */
 
 /** 交换文件解码后的上限（字节）：与 server 的 `bytesBase64` 契约同一口径。 */
@@ -3171,6 +4274,13 @@ async function sdfToMesh(sdfSession, args) {
  * @param {object} [options.sdfSession] `createGeoSdfSession()` 实例；SDF 客户端树
  *   （基元/布尔/变换/分辨率/预览/转文档网格）经它执行。树只在页面会话里，
  *   与几何文档无关；缺省时 10 条 SDF 工具给“SDF 会话未就绪”
+ * @param {object} [options.nativeSurfaceSession] `createControlNetSession()` 实例；
+ *   曲线网建面（`cad.network_surface`）走它的 native sidecar `networkSurface`。
+ *   缺省时工具给“原生曲面会话尚未就绪”，不伪造结果
+ * @param {() => object} [options.getKernelState] 三维内核快照（`solidSession.getState()`）；
+ *   曲面历史编辑与多重曲面捕获用它复用命令层的“内核就绪/忙”判定
+ * @param {() => object} [options.getNativeSurfaceState] 原生曲面会话快照
+ *   （`controlNetSession.getState()`）；`cad.network_surface` 读它的 `status` 能力握手
  * @param {(file: {filename: string, bytesBase64: string, format: string,
  *   bytes: number, mime: string}) => void} [options.download] 导出下载出口
  *   （网格 + 3dm）。`index.js` 传 `downloadFile` 同一份实现；缺省时导出工具
@@ -3186,9 +4296,21 @@ export function createCadClientTools(options = {}) {
   const brepSession = options.brepSession ?? null
   const meshSession = options.meshSession ?? null
   const sdfSession = options.sdfSession ?? null
+  /**
+   * 原生曲线网会话（P274/P280）：`createControlNetSession()`。曲线网建面完全走
+   * native sidecar，wasm 没有该能力；缺省时 `cad.network_surface` 给可操作错误，
+   * 与命令层“能力未声明就禁用”同一口径。
+   */
+  const nativeSurfaceSession = options.nativeSurfaceSession ?? null
   const download = typeof options.download === 'function' ? options.download : null
   const getBodies = typeof options.getBodies === 'function' ? options.getBodies : null
   const getCPlane = typeof options.getCPlane === 'function' ? options.getCPlane : null
+  /** 三维内核状态（`solidSession.getState()`）：曲面历史命令的同一份可用性判定。 */
+  const getKernelState =
+    typeof options.getKernelState === 'function' ? options.getKernelState : null
+  /** 原生曲面会话状态（`controlNetSession.getState()`）：曲线网能力握手。 */
+  const getNativeSurfaceState =
+    typeof options.getNativeSurfaceState === 'function' ? options.getNativeSurfaceState : null
   const selectionOf =
     typeof options.getSelection === 'function' ? options.getSelection : undefined
   const notify = typeof options.notify === 'function' ? options.notify : undefined
@@ -3782,6 +4904,126 @@ export function createCadClientTools(options = {}) {
       impact: 'reversible',
       execute: (args) => trimSurface(session, surfaceSession, brepSession, getCPlane, args),
     }),
+    /* ── 阶段 4（P280）：曲面历史编辑 ── */
+    define({
+      name: 'cad.join_surfaces',
+      title: '连接曲面（保留历史）',
+      description:
+        '把 ≥2 个曲面写成 joined-surface 文档对象：sources 记录来源曲面，删除保护仍生效；写文档前先用内核预览同一条重建链，失败零写入。返回新对象 id/来源/面积/面数与一条 undo。与缝合（cad.sew_surfaces，只产生临时 brep-N）不同，这是持久的文档历史对象。',
+      parameters: {
+        objectIds: {
+          type: 'array',
+          items: { type: 'string' },
+          required: true,
+          description: '要连接的曲面对象 id 数组（≥2 个 sf-* 曲面）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => joinSurfaces(session, surfaceSession, brepSession, getKernelState, args),
+    }),
+    define({
+      name: 'cad.trim_surface_by_curve',
+      title: '按曲线修剪曲面',
+      description:
+        '用 ≥1 条闭合边界曲线（圆/椭圆/闭合多段线/闭合样条，必须共面）修剪 1 个曲面，写成 trimmed-surface 文档对象（记录 source/cutters 历史）；keep 选择保留 inside（边界内）或 outside（边界外）。写文档前内核预览，失败零写入；一条 undo，可用 cad.untrim_surface 恢复。',
+      parameters: {
+        objectId: { type: 'string', required: true, description: '被修剪的单个曲面对象 id（sf-*）' },
+        cutterIds: {
+          type: 'array',
+          items: { type: 'string' },
+          required: true,
+          description: '闭合边界曲线 id 数组（≥1 条，如圆 cv-N）',
+        },
+        keep: {
+          type: 'string',
+          required: true,
+          description: "保留侧：'inside'（边界内）或 'outside'（边界外）",
+        },
+      },
+      impact: 'reversible',
+      execute: (args) =>
+        trimSurfaceByCurve(session, surfaceSession, brepSession, getKernelState, args),
+    }),
+    define({
+      name: 'cad.untrim_surface',
+      title: '恢复修剪',
+      description:
+        '删除一个 trimmed-surface 的修剪历史并恢复来源曲面：只删除修剪面对象本身，来源曲面从未被修改、原样保留。一条 undo；返回被删除 id 与恢复的 source。',
+      parameters: {
+        objectId: { type: 'string', required: true, description: '要恢复的 trimmed-surface id（sf-*）' },
+      },
+      impact: 'reversible',
+      execute: (args) => untrimSurface(session, args),
+    }),
+    define({
+      name: 'cad.offset_surface',
+      title: '偏移曲面',
+      description:
+        '沿法向把 1 个曲面或多重曲面偏移 distance，写成 offset-surface 文档对象（source/distance 历史）；正距离沿源法向、负距离反向，不能为 0。写文档前内核预览，失败零写入；一条 undo。',
+      parameters: {
+        objectId: {
+          type: 'string',
+          required: true,
+          description: '来源曲面或多重曲面对象 id（sf-*）',
+        },
+        distance: { type: 'number', required: true, description: '偏移距离（米，非零；正=沿法向）' },
+      },
+      impact: 'reversible',
+      execute: (args) =>
+        offsetSurface(session, surfaceSession, brepSession, getKernelState, args),
+    }),
+    define({
+      name: 'cad.shell_surface',
+      title: '壳曲面',
+      description:
+        '把 1 个面/壳（或多重曲面）按壁厚加厚成实体，写成 shell-surface 文档对象（source/thickness 历史）；thickness 必须 > 0。写文档前内核预览，失败零写入；一条 undo。对实体请用 cad.shell_body。',
+      parameters: {
+        objectId: {
+          type: 'string',
+          required: true,
+          description: '来源曲面或多重曲面对象 id（sf-*）',
+        },
+        thickness: { type: 'number', required: true, description: '壁厚（米，> 0）' },
+      },
+      impact: 'reversible',
+      execute: (args) =>
+        shellSurface(session, surfaceSession, brepSession, getKernelState, args),
+    }),
+    define({
+      name: 'cad.network_surface',
+      title: '曲线网建面（原生）',
+      description:
+        '用 2–4 条开放曲线建 B 样条面，写成 polysurface 文档对象：2 条按截面放样、3–4 条按闭环 Coons 填充（native sidecar 的 GeomFill）。只接受开放曲线；能力 surfaceNetwork 未握手时返回原文原因、不伪造结果。一条 undo。',
+      parameters: {
+        curveIds: {
+          type: 'array',
+          items: { type: 'string' },
+          required: true,
+          description: '2–4 条开放曲线 id 数组（cv-*，顺序决定 U/V 分组）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) =>
+        networkSurface(session, nativeSurfaceSession, getKernelState, getNativeSurfaceState, args),
+    }),
+    define({
+      name: 'cad.fillet_polysurface_edges',
+      title: '多重曲面边圆角（原生）',
+      description:
+        '对 1 个多重曲面选中的边倒圆角：edgeIndices 是 0 基边号（见 cad.get_polysurface），radius 单位米、必须 > 0；原生 sidecar 预览成功后写回同一个对象（保留样式/来源，一条 undo），失败保留原对象。能力 brepFillet 未握手时返回原文原因、不伪造结果。',
+      parameters: {
+        objectId: { type: 'string', required: true, description: '多重曲面 id（polysurface）' },
+        edgeIndices: {
+          type: 'array',
+          items: { type: 'number' },
+          required: true,
+          description: '要倒圆角的边号数组（0 基，≥1 条）',
+        },
+        radius: { type: 'number', required: true, description: '圆角半径（米，> 0）' },
+      },
+      impact: 'reversible',
+      execute: (args) => filletPolysurfaceEdges(session, brepSession, getKernelState, args),
+    }),
     /* ── 阶段 2：B-rep 编辑（P202） ── */
     define({
       name: 'cad.fillet_body',
@@ -3868,6 +5110,187 @@ export function createCadClientTools(options = {}) {
       parameters: {},
       impact: 'read',
       execute: () => listBodies(getBodies),
+    }),
+    /* ── 阶段 4（P280）：多重曲面 ── */
+    define({
+      name: 'cad.get_polysurface',
+      title: '读取多重曲面拓扑',
+      description:
+        '读取一个多重曲面的持久化摘要：面积、valid、是否实体、面数与逐面面积、边数与逐边相邻面号（0 基），以及 sources/editHistory/bounds。面号/边号是 cad.extract_polysurface_faces / cad.split_polysurface / cad.fillet_polysurface_edges 的输入；只读，不回 B-Rep 字节。',
+      parameters: {
+        objectId: { type: 'string', required: true, description: '多重曲面 id（polysurface）' },
+      },
+      impact: 'read',
+      execute: (args) => getPolysurface(session, args),
+    }),
+    define({
+      name: 'cad.capture_polysurface',
+      title: '捕获多重曲面',
+      description:
+        '把 ≥1 个曲面（含 Join/修剪历史面）的精确 B-Rep、face/edge 拓扑与显示网格存成 polysurface 文档对象；多张曲面先用 Join 同一条重建链缝成 brep-N 再整体捕获。保存/重开不依赖内核会话；来源保留，一条 undo。已经是 polysurface 的对象会被拒绝（无需重复捕获）。',
+      parameters: {
+        objectIds: {
+          type: 'array',
+          items: { type: 'string' },
+          required: true,
+          description: '要捕获的曲面对象 id 数组（≥1 个 sf-* 曲面，不能是 polysurface）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) =>
+        capturePolysurface(session, surfaceSession, brepSession, getKernelState, args),
+    }),
+    define({
+      name: 'cad.extract_polysurface_faces',
+      title: '提取多重曲面面',
+      description:
+        '把多重曲面选中的面逐一提取成新的 polysurface 文档对象（每张面一个对象，Rhino ExtractSrf 语义）；来源对象保留，新对象 sources 记录它。faceIndices 是 0 基面号（见 cad.get_polysurface）。每张面都经内核捕获成功才整批写入，一条 undo。',
+      parameters: {
+        objectId: { type: 'string', required: true, description: '来源多重曲面 id（polysurface）' },
+        faceIndices: {
+          type: 'array',
+          items: { type: 'number' },
+          required: true,
+          description: '要提取的面号数组（0 基，≥1 张）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => extractPolysurfaceFaces(session, brepSession, args),
+    }),
+    define({
+      name: 'cad.explode_polysurface',
+      title: '炸开多重曲面',
+      description:
+        '把 ≥1 个多重曲面按面炸开成多个 polysurface 对象，并在同一事务里删除原对象；结果用 editHistory 记录 explode 溯源（sources 为空，避免删除保护 409）。整批一条 undo，可整体恢复。',
+      parameters: {
+        objectIds: {
+          type: 'array',
+          items: { type: 'string' },
+          required: true,
+          description: '要炸开的多重曲面 id 数组（≥1 个）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => explodePolysurface(session, brepSession, args),
+    }),
+    define({
+      name: 'cad.split_polysurface',
+      title: '分割多重曲面',
+      description:
+        '把 1 个多重曲面沿面或边拆成多个 polysurface：faceIndices = 选中面一块/其余一块（给全部面等于没分割，拒绝）；edgeIndices = 把选中边当剪口、按面邻接图取连通分量。faceIndices 与 edgeIndices 恰好给一种。结果与炸开一样同事务删除原对象、记录 editHistory，一条 undo。',
+      parameters: {
+        objectId: { type: 'string', required: true, description: '要分割的多重曲面 id（polysurface）' },
+        faceIndices: {
+          type: 'array',
+          items: { type: 'number' },
+          description: '按面分割：选中面号数组（0 基）；与 edgeIndices 二选一',
+        },
+        edgeIndices: {
+          type: 'array',
+          items: { type: 'number' },
+          description: '按边分割：剪开的边号数组（0 基）；与 faceIndices 二选一',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => splitPolysurface(session, brepSession, getKernelState, args),
+    }),
+    define({
+      name: 'cad.rebuild_polysurface',
+      title: '重建多重曲面',
+      description:
+        '用内核重新捕获 1 个多重曲面的 B-Rep/拓扑/网格并写回同一个对象（面级编辑后刷新）；保留样式/逐面颜色/溯源，面数变化会如实报告。一条 undo；一次只处理 1 个对象（保证一条 undo）。',
+      parameters: {
+        objectId: { type: 'string', required: true, description: '要重建的多重曲面 id（polysurface）' },
+      },
+      impact: 'reversible',
+      execute: (args) => rebuildPolysurface(session, brepSession, getKernelState, args),
+    }),
+    /* ── 阶段 4（P280）：块 ── */
+    define({
+      name: 'cad.list_blocks',
+      title: '列出块定义与实例',
+      description:
+        '列出当前文档的块定义（id/名称/对象数/被实例引用数）与块实例（id/definitionId/insert/rotation/scale），以及当前是否正在编辑某个定义。创建/插入/炸开块前先读它拿真实 id。',
+      parameters: {},
+      impact: 'read',
+      execute: () => listBlocks(session),
+    }),
+    define({
+      name: 'cad.create_block',
+      title: '创建块',
+      description:
+        '由 ≥1 个模型空间对象创建块定义并命名。replace=false（缺省）= 只建定义、原对象留在模型空间；replace=true = 同一事务里建定义 + 插入实例并删除原对象（一条 undo）。块定义不能直接再做成块（嵌套请选块实例）。',
+      parameters: {
+        name: { type: 'string', required: true, description: '块名（1–64 字符，非空）' },
+        objectIds: {
+          type: 'array',
+          items: { type: 'string' },
+          required: true,
+          description: '组成块定义的对象 id 数组（≥1 个模型空间对象/块实例）',
+        },
+        replace: {
+          type: 'boolean',
+          description: '是否用块实例替换原对象（缺省 false = 只建定义、保留原对象）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => createBlock(session, args),
+    }),
+    define({
+      name: 'cad.insert_block',
+      title: '插入块实例',
+      description:
+        '在文档里插入一个块实例：definitionId 必须是已存在的 block-definition（见 cad.list_blocks），insert 是插入点 [x,y,z]（米），rotation 单位度、scale 是三轴比例（分量 > 0）。一条 undo。',
+      parameters: {
+        definitionId: { type: 'string', required: true, description: '块定义 id（blk-N）' },
+        insert: { ...vec3('插入点 [x, y, z]（米）'), required: true },
+        rotation: { type: 'number', description: '绕插入点的旋转（度；缺省 0）' },
+        scale: vec3('三轴等比/非等比缩放，缺省 [1, 1, 1]；分量必须 > 0'),
+      },
+      impact: 'reversible',
+      execute: (args) => insertBlock(session, args),
+    }),
+    define({
+      name: 'cad.explode_block',
+      title: '炸开块实例',
+      description:
+        '把一个块实例炸开成展开后的普通几何对象，并删除实例；整批一条 undo。非等比缩放/缺定义/成环的实例会被服务端 422 拒绝并给原文，不伪造结果。',
+      parameters: {
+        objectId: { type: 'string', required: true, description: '块实例 id（bin-N）' },
+      },
+      impact: 'reversible',
+      execute: (args) => explodeBlock(session, args),
+    }),
+    define({
+      name: 'cad.open_block_definition',
+      title: '打开块定义编辑',
+      description:
+        '进入块定义编辑模式：文档切换为该定义的局部几何（提升为顶层对象），供后续编辑；此时不能用普通写工具改真实文档，需 cad.save_block_edit 保存或 cad.cancel_block_edit 取消。不产生 undo。',
+      parameters: {
+        definitionId: { type: 'string', required: true, description: '要编辑的块定义 id（blk-N）' },
+      },
+      impact: 'reversible',
+      execute: (args) => openBlockDefinition(session, args),
+    }),
+    define({
+      name: 'cad.save_block_edit',
+      title: '保存块定义编辑',
+      description:
+        '把块编辑模式下的局部几何写回定义（可选同时改名），回到真实文档；写回属于真实文档的一次 undo（标签「编辑块定义」）。当前不在块编辑模式时拒绝。',
+      parameters: {
+        name: { type: 'string', description: '可选：保存时同时重命名块定义（非空）' },
+      },
+      impact: 'reversible',
+      execute: (args) => saveBlockEdit(session, args),
+    }),
+    define({
+      name: 'cad.cancel_block_edit',
+      title: '取消块定义编辑',
+      description:
+        '丢弃块编辑模式下的改动并回到真实文档；不产生 undo。当前不在块编辑模式时拒绝。',
+      parameters: {},
+      impact: 'reversible',
+      execute: () => cancelBlockEdit(session),
     }),
     /* ── 阶段 3：网格（P203） ── */
     define({
