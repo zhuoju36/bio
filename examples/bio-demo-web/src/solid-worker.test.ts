@@ -97,7 +97,7 @@ describe('worker 协议：body + 几何 shape + 几何曲面 + 精确曲线 + B-
       assert.equal((SOLID_WORKER_OPS as readonly string[]).includes(op), true, `缺 brep op ${op}`)
     }
     assert.equal(new Set(SOLID_WORKER_OPS).size, SOLID_WORKER_OPS.length)
-    assert.equal(SOLID_WORKER_OPS.length, 38)
+    assert.equal(SOLID_WORKER_OPS.length, 41)
   })
 
   test('B-rep 操作种类与解析器一致，畸形参数矩阵在 worker 前被判 400', () => {

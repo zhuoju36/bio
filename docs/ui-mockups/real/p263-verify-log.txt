@@ -1,0 +1,58 @@
+# P263 验收日志（K3 完整 native SolidKernel 核心）
+- 时间：2026-11-30T02:05:23.682Z
+- sidecar：/tmp/bio-occt-sidecar-p263/bin/bio-occt-sidecar
+
+PASS 协议方法表包含 8 个 K3 body 方法：21 个方法
+PASS 旧 sidecar 缺 K3 能力项按 false（不破坏握手）
+PASS 新 sidecar 能力项逐项解析（不为缺省值）
+PASS 旧 binary 的 create 明确拒绝（不假成功）：solid-kernel-unavailable
+PASS solidKernel=true 但缺 bodyCreate：能力表按实际绑定拒绝：solid-kernel-unavailable
+PASS body 结果解析：mass 含 9 项惯性
+PASS body 结果解析：faceCount=0 拒绝
+PASS body 网格解析：边折线/相邻面转 TypedArray
+PASS body 网格解析：越界相邻面拒绝
+PASS body 查询解析：mass / ray（未命中 null 另测）
+PASS body 查询解析：ray 未命中为 null
+PASS body 查询解析：未知 kind 拒绝
+PASS body 导出解析：base64 解码 + 文件名
+PASS body 导出解析：byteLength 不一致拒绝
+PASS tessellate：lod=coarse 映射 chord=0.02 且传 angle
+PASS import step：格式级 400（不发送未知方法）：solid-unsupported-format
+PASS export iges：格式级 400（不发送未知方法）：solid-unsupported-format
+PASS dispose：true 后 false（幂等）
+PASS status：body 计数与 bodyIds 同步
+PASS sidecar 源码：派发 8 个 body 方法且声明 solidKernel=true
+PASS STEP/IGES 明确 false；CMake 未引入 DataExchange
+PASS K3 文档：能力表 + STEP/IGES 边界 + untrim 语义
+PASS P263 实测报告存在且记录 STEP/IGES 拒绝
+
+PASS 真机握手：solidKernel + body 方法已声明
+PASS 真机握手：BREP/STL true，STEP/IGES false
+PASS 真机 create box：F=6 / V=6 / A=22 / 质心：V=6 A=22 F=6
+PASS 真机 create sphere：F=1 / V=4π/3 / A=4π
+PASS 真机 create cylinder：F=3 / V=2π
+PASS 真机 create cone（尖锥）：F=2 / V=π/3
+PASS 真机 create position：建后平移
+PASS 真机 boolean union：V=1.5 / 面数增加：F=14
+PASS 真机 boolean cut：V=0.5
+PASS 真机 boolean common：V=0.5
+PASS 真机 transform：bodyId 不变 / V=48 / bounds 平移
+PASS 真机 tessellate：F=6 / T=12
+PASS 真机 tessellate：12 条真实 B-Rep 边
+PASS 真机 tessellate：网格列式自洽
+PASS 真机 query mass：带 9 项惯性 / Ixx=6.5
+PASS 真机 query bbox：紧包围盒
+PASS 真机 query valid：BRepCheck 有效
+PASS 真机 query ray：朝前命中 distance=1
+PASS 真机 export brep：非空字节 + 文件名：2474 B
+PASS 真机 import brep：往返 F=6 / V=6
+PASS 真机 export stl：84 + 50×T 且头计数一致：684 B
+PASS 真机 export step：明确 unsupported-format：solid-unsupported-format
+PASS 真机 import iges：明确 unsupported-format：solid-unsupported-format
+PASS 真机 dispose：true 后 false
+PASS 真机已释放 body：查询报 body-not-found：solid-body-not-found
+PASS 真机 status：bodyIds 含新建 body：bodies=13
+PASS 真机畸形 size：solid-invalid-parameter：solid-invalid-parameter
+PASS 真机 a===b：solid-invalid-parameter：solid-invalid-parameter
+
+- 结论：PASS（执行 51，通过 51，失败 0，跳过 0；总断言 51）
