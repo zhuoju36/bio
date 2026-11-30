@@ -1,12 +1,12 @@
-演示服务 PID=4169551（端口 5535，数据 /tmp/p244-arch-data）
-SERVER bio 最小 UI 已启动: http://127.0.0.1:5535
+演示服务 PID=424322（端口 5295，数据 /tmp/p244-arch-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5295
 PASS 演示服务就绪
 PASS 能力 cad3d = true
 PASS API 创建全部夹具曲线：{"squareA":"cv-1","squareB":"cv-2","cutter":"cv-3","skew":"cv-4","openCurve":"cv-5"}
 PASS API 创建两条方形平面面：200/200
 PASS 文档仍是 v4（未改 schema）
 PASS 页面加载并同步 7 个夹具对象
-PASS 能力表：trimHistory / untrim 标为 native-only 且当前不可用：[{"feature":"surfaceControlNet","available":false,"nativeOnly":true},{"feature":"trimHistory","available":false,"nativeOnly":true},{"feature":"untrim","available":false,"nativeOnly":true},{"feature":"surfaceBlend","available":false,"nativeOnly":true},{"feature":"surfaceFillet","available":false,"nativeOnly":true},{"feature":"surfaceMatch","available":false,"nativeOnly":true},{"feature":"surfaceNetwork","available":false,"nativeOnly":true}]
+PASS 能力表：trimHistory / untrim 标为 native-only 且当前不可用：[{"feature":"surfaceControlNet","available":false,"nativeOnly":true},{"feature":"trimHistory","available":false,"nativeOnly":true},{"feature":"untrim","available":false,"nativeOnly":true},{"feature":"surfaceBlend","available":false,"nativeOnly":true},{"feature":"surfaceFillet","available":false,"nativeOnly":true},{"feature":"surfaceMatch","available":false,"nativeOnly":true},{"feature":"surfaceNetwork","available":false,"nativeOnly":true},{"feature":"brepFillet","available":false,"nativeOnly":true},{"feature":"brepBlend","available":false,"nativeOnly":true},{"feature":"brepUntrim","available":false,"nativeOnly":true}]
 PASS 能力表：后端 = wasm：wasm
 PASS 功能区显示 cad3d.surface.join
 PASS 功能区显示 cad3d.surface.trim-curve
@@ -96,7 +96,7 @@ P244 验收：56 / 56
     {
       "label": "能力表：trimHistory / untrim 标为 native-only 且当前不可用",
       "pass": true,
-      "detail": "[{\"feature\":\"surfaceControlNet\",\"available\":false,\"nativeOnly\":true},{\"feature\":\"trimHistory\",\"available\":false,\"nativeOnly\":true},{\"feature\":\"untrim\",\"available\":false,\"nativeOnly\":true},{\"feature\":\"surfaceBlend\",\"available\":false,\"nativeOnly\":true},{\"feature\":\"surfaceFillet\",\"available\":false,\"nativeOnly\":true},{\"feature\":\"surfaceMatch\",\"available\":false,\"nativeOnly\":true},{\"feature\":\"surfaceNetwork\",\"available\":false,\"nativeOnly\":true}]"
+      "detail": "[{\"feature\":\"surfaceControlNet\",\"available\":false,\"nativeOnly\":true},{\"feature\":\"trimHistory\",\"available\":false,\"nativeOnly\":true},{\"feature\":\"untrim\",\"available\":false,\"nativeOnly\":true},{\"feature\":\"surfaceBlend\",\"available\":false,\"nativeOnly\":true},{\"feature\":\"surfaceFillet\",\"available\":false,\"nativeOnly\":true},{\"feature\":\"surfaceMatch\",\"available\":false,\"nativeOnly\":true},{\"feature\":\"surfaceNetwork\",\"available\":false,\"nativeOnly\":true},{\"feature\":\"brepFillet\",\"available\":false,\"nativeOnly\":true},{\"feature\":\"brepBlend\",\"available\":false,\"nativeOnly\":true},{\"feature\":\"brepUntrim\",\"available\":false,\"nativeOnly\":true}]"
     },
     {
       "label": "能力表：后端 = wasm",
