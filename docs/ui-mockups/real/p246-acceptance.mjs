@@ -357,6 +357,11 @@ try {
     note(`截图 ${resolve(SCREENSHOT_DIR, name)}`)
   }
   async function typeCommand(text) {
+    // P235 起底栏默认激活 AI 标签；命令输入只在命令标签里可见。
+    if (!(await commandInput().isVisible())) {
+      await page.locator('[data-role="dock-tab"][data-dock-tab="command"]').click()
+      await wait(100)
+    }
     await commandInput().click()
     await commandInput().fill(text)
     await commandInput().press('Enter')
