@@ -2055,7 +2055,11 @@ export function createShell(options: ShellOptions): Shell {
     if (dock.hasTabs() && meta && keyboard.altKey !== true) {
       if (keyboard.key === '1' || keyboard.key === '2') {
         if (typeof keyboard.preventDefault === 'function') keyboard.preventDefault()
-        dock.activateNumber(keyboard.key === '1' ? 1 : 2)
+        // Ctrl+1 命令 / Ctrl+2 AI 保持固定语义，不随标签顺序/持久化状态漂移。
+        const targetKey = keyboard.key === '1' ? 'command' : 'ai'
+        const target = dock.tabs().find((tab) => tab.key === targetKey)
+        if (target !== undefined) dock.activate(target.id)
+        else dock.activateNumber(keyboard.key === '1' ? 1 : 2)
         dockStatusHandle?.update()
         return
       }
