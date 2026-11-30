@@ -1,0 +1,115 @@
+{
+  "label": "baseline",
+  "generatedAt": "2026-11-30T18:54:47.867Z",
+  "node": "v24.19.0",
+  "scenarios": [
+    {
+      "done": true,
+      "skipped": null,
+      "error": null,
+      "results": [
+        {
+          "label": "line-polyline-100k",
+          "ok": true,
+          "count": 100000,
+          "mix": "line-polyline",
+          "totalSegments": 280748,
+          "documentObjects": 100000,
+          "rebuildMs": 3937.2999999523163,
+          "firstFrameMs": 6393.399999976158,
+          "drawCalls": 97413,
+          "triangles": 0,
+          "lines": 273457,
+          "points": 0,
+          "geometries": 97413,
+          "sceneObjects": {
+            "LineSegments": 54815,
+            "Line": 45187
+          },
+          "frameCpuMs": 673.3000000119209,
+          "frameCpuAvgMs": 694,
+          "frameCpuSamples": 4,
+          "fps": 0.046716747019419504,
+          "fpsFrames": 1,
+          "fpsElapsedMs": 21405.600000023842,
+          "pickMs": 23.649999976158142,
+          "pickAvgMs": 25.55000000198682,
+          "pickSamples": 24,
+          "pickHitRate": 1,
+          "pickIdHitRate": 1,
+          "pickIdChecks": 1,
+          "pickIdMismatches": [],
+          "selectionMs": 21702.100000023842,
+          "selectionSamples": 3,
+          "cameraFrameMs": 757.6999999284744,
+          "cameraGeometryDelta": 99,
+          "cameraObjectDelta": 0,
+          "heapBeforeMB": 34.29969787597656,
+          "heapAfterBuildMB": 439.1219301223755,
+          "heapAfterFirstFrameMB": 702.5094089508057,
+          "heapDeltaMB": 668.2097110748291,
+          "geometryChecks": [],
+          "batchInfo": null,
+          "env": {
+            "ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.0.0 Safari/537.36",
+            "renderer": "WebGL 2.0 (OpenGL ES 3.0 Chromium)"
+          }
+        }
+      ]
+    },
+    {
+      "done": true,
+      "skipped": null,
+      "error": null,
+      "results": [
+        {
+          "label": "sampled-5k",
+          "ok": true,
+          "count": 5000,
+          "mix": "mixed-sampled",
+          "totalSegments": 59398,
+          "documentObjects": 5000,
+          "rebuildMs": 375.5,
+          "firstFrameMs": 478.7000000476837,
+          "drawCalls": 4872,
+          "triangles": 0,
+          "lines": 57359,
+          "points": 0,
+          "geometries": 4872,
+          "sceneObjects": {
+            "LineSegments": 2038,
+            "Line": 2964
+          },
+          "frameCpuMs": 39.700000047683716,
+          "frameCpuAvgMs": 39.2,
+          "frameCpuSamples": 30,
+          "fps": 0.41769349650809967,
+          "fpsFrames": 2,
+          "fpsElapsedMs": 4788.200000047684,
+          "pickMs": 0.8999999761581421,
+          "pickAvgMs": 1.225000003973643,
+          "pickSamples": 24,
+          "pickHitRate": 1,
+          "pickIdHitRate": 1,
+          "pickIdChecks": 1,
+          "pickIdMismatches": [],
+          "selectionMs": 246.10000002384186,
+          "selectionSamples": 3,
+          "cameraFrameMs": 33.5,
+          "cameraGeometryDelta": 5,
+          "cameraObjectDelta": 0,
+          "heapBeforeMB": 9.00565242767334,
+          "heapAfterBuildMB": 35.713356018066406,
+          "heapAfterFirstFrameMB": 45.785871505737305,
+          "heapDeltaMB": 36.780219078063965,
+          "geometryChecks": [],
+          "batchInfo": null,
+          "env": {
+            "ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.0.0 Safari/537.36",
+            "renderer": "WebGL 2.0 (OpenGL ES 3.0 Chromium)"
+          }
+        }
+      ]
+    }
+  ]
+}

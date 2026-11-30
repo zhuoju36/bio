@@ -1,7 +1,7 @@
-# P289 曲面命令行提示 真机验收日志（2026-11-30T15:43:15.988Z）
+# P289 曲面命令行提示 真机验收日志（2026-11-30T19:49:27.951Z）
 
-演示服务 PID=522971（端口 5396，数据 /tmp/p289-arch-data）
-SERVER BiO 最小 UI 已启动: http://127.0.0.1:5396
+演示服务 PID=592344（端口 5703，数据 /tmp/p289-arch-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5703
 PASS 演示服务就绪
 PASS profile = arch-scheme：arch-scheme
 PASS 能力 cad3d = true

@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>BiO · 10 万曲线性能基准（P295）</title>
+    <!--
+      性能基准页：**不是产品界面**。
+
+      它只做一件事：用**产品同一份**几何覆盖层
+      （`/plugins/bio-plugin-cad3d/geo-viewport.js` 的 `createGeoViewportOverlay`）
+      把一份合成的 10 万曲线文档画出来，度量 rebuild / draw call / frame /
+      raycast / heap。
+
+      页面不装配产品外壳、插件与文档服务：文档在页面里合成，会话是只回答
+      `getState()/subscribe()` 的桩，因此测的**就是覆盖层本身**（buildDrawData +
+      几何构建 + 拾取 + 重建），不受命令/面板/网络影响。前后对比用同一张页面、
+      同一份夹具，改的只有覆盖层源码。
+    -->
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2310151c'/%3E%3Ctext x='16' y='23' font-family='sans-serif' font-size='16' font-weight='700' fill='%23ffb454' text-anchor='middle'%3EC%3C/text%3E%3C/svg%3E"
+    />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "/vendor/three.module.js"
+        }
+      }
+    </script>
+    <style>
+      :root {
+        --bio-accent: #4cc2ff;
+        --bio-text: #cfe0ef;
+        --bio-text-dim: #8b929c;
+        --bio-warn: #ffb454;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #0b1015;
+        color: #cfe0ef;
+        font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      #viewport {
+        position: fixed;
+        inset: 0;
+      }
+      #viewport canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      #hud {
+        position: fixed;
+        left: 12px;
+        top: 12px;
+        z-index: 10;
+        padding: 10px 12px;
+        border: 1px solid #26313d;
+        border-radius: 4px;
+        background: rgba(10, 15, 20, 0.86);
+        box-shadow: 0 2px 14px rgba(0, 0, 0, 0.45);
+        pointer-events: none;
+        max-width: min(94vw, 980px);
+        white-space: pre-wrap;
+      }
+      #hud .metric {
+        color: #e8f4ff;
+        font-size: 13px;
+      }
+      #hud .timing {
+        color: #9fe8ff;
+      }
+      #hud .context {
+        color: #7d93a7;
+        font-size: 11px;
+      }
+      #hud .error {
+        color: #ff7a6b;
+        font-weight: 600;
+      }
+      #banner {
+        position: fixed;
+        left: 12px;
+        bottom: 12px;
+        z-index: 10;
+        padding: 4px 8px;
+        border: 1px solid #6b4a12;
+        border-radius: 3px;
+        background: rgba(46, 36, 21, 0.9);
+        color: #ffcf7a;
+        letter-spacing: 0.04em;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="viewport"></div>
+
+    <div id="hud" role="status" aria-live="polite">
+      <div id="hud-metrics" class="metric">P295 · 10 万曲线基准 · 启动中…</div>
+      <div id="hud-frame" class="timing">draw calls — | rebuild — | frame —</div>
+      <div id="hud-env" class="context">pick — | heap — | objects —</div>
+      <div id="hud-error" class="error"></div>
+    </div>
+
+    <div id="banner">BENCHMARK · 仅用于性能度量，不是产品功能</div>
+
+    <script type="module" src="/bench-curves.js"></script>
+  </body>
+</html>

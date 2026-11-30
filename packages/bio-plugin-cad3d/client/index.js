@@ -11280,6 +11280,8 @@ export default {
       // NURBS（阶段 B）：摘要 + 采样折线 + 控制点组/控制网，验收不必再读内部结构。
       // 实际画出的曲线（非模型数据）：验收确认 NURBS 确实进入绘制层。
       drawnCurves: () => geoOverlay?.curveInfo?.() ?? null,
+      // P295：大文档合批快照（分块/段数/拾取代理/是否复用几何/重建次数）。
+      batchInfo: () => geoOverlay?.batchInfo?.() ?? null,
       /** P267：视口实际画出的多段线（顶点/线段数），验证据此确认偶数段没丢。 */
       polylineRender: () => geoOverlay?.polylineRenderInfo?.() ?? null,
       // 注释（P217）：实际画出的标签/线段 + 文档摘要 + 只读测量结果。

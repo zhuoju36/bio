@@ -1,0 +1,151 @@
+{
+  "label": "after",
+  "generatedAt": "2026-11-30T19:46:35.940Z",
+  "node": "v24.19.0",
+  "scenarios": [
+    {
+      "done": true,
+      "skipped": null,
+      "error": null,
+      "results": [
+        {
+          "label": "line-polyline-100k",
+          "ok": true,
+          "count": 100000,
+          "mix": "line-polyline",
+          "totalSegments": 280748,
+          "documentObjects": 100000,
+          "rebuildMs": 1024.2000000476837,
+          "firstFrameMs": 85.19999992847443,
+          "drawCalls": 10,
+          "triangles": 0,
+          "lines": 280790,
+          "points": 0,
+          "geometries": 10,
+          "sceneObjects": {
+            "LineSegments": 10
+          },
+          "frameCpuMs": 0.3999999761581421,
+          "frameCpuAvgMs": 0.3900000015894572,
+          "frameCpuSamples": 30,
+          "fps": 0.5226162167844627,
+          "fpsFrames": 2,
+          "fpsElapsedMs": 3826.899999976158,
+          "pickMs": 4.25,
+          "pickAvgMs": 6.491666664679845,
+          "pickSamples": 24,
+          "pickHitRate": 1,
+          "pickIdHitRate": 1,
+          "pickIdChecks": 1,
+          "pickIdMismatches": [],
+          "selectionMs": 0.10000002384185791,
+          "selectionSamples": 3,
+          "cameraFrameMs": 0.2999999523162842,
+          "cameraGeometryDelta": 0,
+          "cameraObjectDelta": 0,
+          "heapBeforeMB": 34.40028667449951,
+          "heapAfterBuildMB": 152.7058563232422,
+          "heapAfterFirstFrameMB": 154.68754768371582,
+          "heapDeltaMB": 120.28726100921631,
+          "geometryChecks": [
+            {
+              "probed": 24,
+              "found": 24
+            }
+          ],
+          "batchInfo": {
+            "batched": true,
+            "chunks": 8,
+            "segmentCount": 280748,
+            "pointCount": 0,
+            "pickProxies": 4390,
+            "segmentObjects": 8,
+            "pointObjects": 0,
+            "curveCount": 100000,
+            "curveObjects": 45187,
+            "planReused": false,
+            "fullRebuildCount": 1,
+            "selectionRefreshCount": 6,
+            "lastSelectionUpdates": 1
+          },
+          "env": {
+            "ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.0.0 Safari/537.36",
+            "renderer": "WebGL 2.0 (OpenGL ES 3.0 Chromium)"
+          }
+        }
+      ]
+    },
+    {
+      "done": true,
+      "skipped": null,
+      "error": null,
+      "results": [
+        {
+          "label": "sampled-5k",
+          "ok": true,
+          "count": 5000,
+          "mix": "mixed-sampled",
+          "totalSegments": 59398,
+          "documentObjects": 5000,
+          "rebuildMs": 171.80000007152557,
+          "firstFrameMs": 139.60000002384186,
+          "drawCalls": 10,
+          "triangles": 0,
+          "lines": 32336,
+          "points": 0,
+          "geometries": 10,
+          "sceneObjects": {
+            "LineSegments": 10
+          },
+          "frameCpuMs": 0.19999992847442627,
+          "frameCpuAvgMs": 0.17333333094914755,
+          "frameCpuSamples": 30,
+          "fps": 27.967836986465358,
+          "fpsFrames": 56,
+          "fpsElapsedMs": 2002.3000000715256,
+          "pickMs": 0.75,
+          "pickAvgMs": 1.4958333323399227,
+          "pickSamples": 24,
+          "pickHitRate": 1,
+          "pickIdHitRate": 1,
+          "pickIdChecks": 1,
+          "pickIdMismatches": [],
+          "selectionMs": 0,
+          "selectionSamples": 3,
+          "cameraFrameMs": 0,
+          "cameraGeometryDelta": 0,
+          "cameraObjectDelta": 0,
+          "heapBeforeMB": 158.07020378112793,
+          "heapAfterBuildMB": 156.24804210662842,
+          "heapAfterFirstFrameMB": 156.84804821014404,
+          "heapDeltaMB": -1.2221555709838867,
+          "geometryChecks": [
+            {
+              "probed": 24,
+              "found": 24
+            }
+          ],
+          "batchInfo": {
+            "batched": true,
+            "chunks": 8,
+            "segmentCount": 32294,
+            "pointCount": 0,
+            "pickProxies": 508,
+            "segmentObjects": 8,
+            "pointObjects": 0,
+            "curveCount": 5000,
+            "curveObjects": 2964,
+            "planReused": false,
+            "fullRebuildCount": 1,
+            "selectionRefreshCount": 6,
+            "lastSelectionUpdates": 1
+          },
+          "env": {
+            "ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.0.0 Safari/537.36",
+            "renderer": "WebGL 2.0 (OpenGL ES 3.0 Chromium)"
+          }
+        }
+      ]
+    }
+  ]
+}
