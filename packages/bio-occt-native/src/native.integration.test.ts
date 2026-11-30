@@ -89,6 +89,8 @@ describe('原生 OCCT sidecar 真机', () => {
     assert.equal(handshake.capabilities.brepImport, true)
     assert.equal(handshake.capabilities.brepExport, true)
     assert.equal(handshake.capabilities.stlExport, true)
+    // P269：任意 B-Rep 选定边倒圆角已绑定。
+    assert.equal(handshake.capabilities.filletBrepEdges, true)
     assert.equal(handshake.capabilities.stepImport, false)
     assert.equal(handshake.capabilities.igesExport, false)
     assert.ok(handshake.limits.maxTriangles > 0)
@@ -265,6 +267,73 @@ describe('原生 OCCT sidecar 真机', () => {
         }),
       (error: unknown) =>
         isNativeOcctSidecarError(error) && error.code === 'sidecar-invalid-parameter',
+    )
+  })
+
+  test('filletBrepEdges：箱体 12 棱统一 R0.1 → 26 面/体积 0.9756；选边与失败明确', async () => {
+    const body = await client.createBody(sessionId, { kind: 'box', size: [1, 1, 1] })
+    const exported = await client.exportBody(sessionId, body.bodyId, 'brep')
+    const bytes = exported.bytes
+
+    const all = await client.filletBrepEdges(sessionId, { bytes, radius: 0.1, selectAll: true })
+    assert.equal(all.faceCount, 26)
+    assert.equal(all.selectedEdgeCount, 12)
+    assert.equal(all.solid, true)
+    assert.equal(all.valid, true)
+    assert.ok(Math.abs((all.volume ?? 0) - 0.9755870138909416) < 1e-9, `volume=${String(all.volume)}`)
+    assert.equal(all.topology.faceAreas.length, 26)
+    assert.equal(all.topology.faceTriangleCounts.length, 26)
+    assert.equal(all.topology.edges.length, all.edgeCount)
+    assert.equal(all.mesh.faceOfTriangle.length, all.mesh.indices.length / 3)
+    assert.match(Buffer.from(all.bytes).toString('utf8'), /CASCADE Topology/)
+    assert.deepEqual(validateMesh(all.mesh, all.faceCount), [])
+
+    const partial = await client.filletBrepEdges(sessionId, {
+      bytes,
+      radius: 0.05,
+      edgeIndices: [0, 1, 2, 3],
+    })
+    assert.equal(partial.selectedEdgeCount, 4)
+    assert.ok(partial.faceCount > 6, `faceCount=${partial.faceCount}`)
+    assert.equal(partial.valid, true)
+
+    // 半径过大：OCCT 明确失败（不返回半成品）。
+    await assert.rejects(
+      client.filletBrepEdges(sessionId, { bytes, radius: 0.6, selectAll: true }),
+      (error: unknown) => {
+        assert.equal(isNativeOcctSidecarError(error) ? error.code : undefined, 'sidecar-operation-failed')
+        return true
+      },
+    )
+    // 越界/重复/选择器冲突/零半径都在进 OCCT 前拒绝。
+    for (const spec of [
+      { bytes, radius: 0.1, edgeIndices: [999] },
+      { bytes, radius: 0.1, edgeIndices: [0, 0] },
+      { bytes, radius: 0.1 },
+      { bytes, radius: 0.1, edgeIndices: [0], selectAll: true },
+      { bytes, radius: 0, selectAll: true },
+    ]) {
+      await assert.rejects(
+        client.filletBrepEdges(sessionId, spec),
+        (error: unknown) => isNativeOcctSidecarError(error),
+        JSON.stringify(spec).slice(0, 120),
+      )
+    }
+  })
+
+  test('filletBrepEdges：开口壳的自由边明确拒绝（说明相邻面数量）', async () => {
+    const plane = await client.meshToBrep(sessionId, {
+      positions: [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0],
+      indices: [0, 1, 2, 0, 2, 3],
+    })
+    await assert.rejects(
+      client.filletBrepEdges(sessionId, { bytes: plane.bytes, radius: 0.05, selectAll: true }),
+      (error: unknown) => {
+        const message = String((error as Error).message)
+        assert.match(message, /相邻面/)
+        assert.match(message, /开放边界|接缝|非流形/)
+        return true
+      },
     )
   })
 
