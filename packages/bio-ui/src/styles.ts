@@ -39,6 +39,15 @@ export const SHELL_STYLES = `${themeCss()}
   font: 12.5px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Microsoft YaHei", sans-serif;
   -webkit-font-smoothing: antialiased;
+  /*
+   * P285 紧凑界面档：AI 助手、命令底栏、三维 CAD 对话框统一用这一档字号
+   * （11.5px，以 AI 面板「● 写操作自动应用……」标签为基准）和输入框高度
+   * （28px）。11.5px 不在 --bio-font-xs…xxl 六档里，所以这里定义**集中
+   * 变量**而不是新增字号 token：数值只出现一次，组件样式一律
+   * var(--bio-font-ui) / var(--bio-control-ui)，不得再写裸值。
+   */
+  --bio-font-ui: 11.5px;
+  --bio-control-ui: 28px;
 }
 
 .bio-shell {
