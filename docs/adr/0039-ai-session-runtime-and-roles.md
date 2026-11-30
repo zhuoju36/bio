@@ -9,6 +9,10 @@
   `docs/ui-mockups/real/p120-acceptance.mjs`（真机验收）
 - DSH 参考语义：turn / step、`followup`（结束后排队的新 turn）、
   `steer`（**下一个 step 边界**注入）、计划先审批后执行
+- **P273 修订（2026-11-30）**：逐条提案/确认已被取消——写工具自动应用，
+  安全边界改为“只文档层 + 每条写一条 undo + 拒绝不可恢复操作”；计划仍是
+  “先批准后执行”，但批准后写任务同样自动应用。上下文预算/动态刷新/轮末
+  diff 摘要与会话按 profile 隔离见 [`docs/p273-ai-context-auto-apply.md`](../p273-ai-context-auto-apply.md)。
 
 ## 背景
 
