@@ -324,6 +324,26 @@ export const SURFACE_POLY_SPLIT_SELECTION = Object.freeze({
   }),
 })
 
+/**
+ * 边圆角的选择计划（P269）：多重曲面的**边**，一条或多条。
+ *
+ * `required: true` 让命令一进入就切到子对象档（只给「边」chip）：圆角必须
+ * 知道"圆哪条边"，预选整对象没有意义。面/对象混选在动作层拒绝（一次只处理
+ * 1 个多重曲面的边）。
+ */
+export const SURFACE_POLY_FILLET_SELECTION = Object.freeze({
+  label: '多重曲面边',
+  min: 1,
+  action: '圆角',
+  subObjects: Object.freeze({
+    kinds: Object.freeze(['poly-edge']),
+    min: 1,
+    label: '多重曲面边',
+    action: '圆角',
+    required: true,
+  }),
+})
+
 /** 重建多重曲面的对象选择计划：≥1 个多重曲面。 */
 export const SURFACE_POLY_REBUILD_SELECTION = Object.freeze({
   label: '多重曲面',
@@ -410,6 +430,40 @@ export function surfaceSplitReason(geoState, kernelState) {
  */
 export function surfacePolyRebuildReason(geoState, kernelState) {
   return polySurfaceFaceBaseReason(geoState, kernelState)
+}
+
+/**
+ * 边圆角为什么不可用（P269）；可用时返回 null。
+ *
+ * 判两件事：文档可编辑（忙/未加载）与**原生能力**。边圆角不是 wasm 能力，
+ * `brepFillet` 恒为 native-only；`nativeState` 是 `brepSession.state()` 的
+ * 原生能力快照（`nativeStatus` 字段），`null` 表示还没查完——此时禁用并显示
+ * "正在读取…"，不假装可用。文案必须带 `brepFillet`：P266 的禁用断言按
+ * 能力项名定位，换实现不能改变"为什么点不了"。
+ */
+export function surfacePolyFilletReason(geoState, kernelState, nativeState) {
+  if (geoState?.busy === true) return '正在执行几何操作，请稍候。'
+  if (geoState?.loaded !== true) {
+    if (typeof geoState?.lastError === 'string' && geoState.lastError !== '') {
+      return geoState.lastError
+    }
+    return '几何文档尚未加载。'
+  }
+  const native = nativeState?.nativeStatus ?? nativeState ?? null
+  if (native === null || native === undefined) {
+    return '正在读取原生 B-rep 边圆角能力（brepFillet；首次查询可能启动 sidecar）…'
+  }
+  if (native.available !== true || native.brepFillet !== true) {
+    const detail =
+      typeof native.reason === 'string' && native.reason.trim() !== ''
+        ? native.reason.trim()
+        : '原生 sidecar 不可用（原因未知）。'
+    return (
+      '边圆角（FilletEdge）需要原生 OCCT 能力 brepFillet（wasm 后端恒为 false，' +
+      `只有 sidecar 握手声明 filletBrepEdges 才可用）；当前不可用：${detail}`
+    )
+  }
+  return null
 }
 
 /**
@@ -1003,10 +1057,13 @@ export function buildFlipPatch(object) {
 export function createGeoSurfaceCommands({
   getGeoState,
   getKernelState,
+  getNativeBrepState,
   notify,
   refreshRibbon,
   actions,
 }) {
+  const nativeBrepStateOf = () =>
+    typeof getNativeBrepState === 'function' ? getNativeBrepState() : null
   const report = typeof notify === 'function' ? notify : () => {}
   const refresh = typeof refreshRibbon === 'function' ? refreshRibbon : () => {}
   const reasonFor = (mode) => () => surfaceEditReason(getGeoState(), getKernelState(), mode)
@@ -1254,18 +1311,36 @@ export function createGeoSurfaceCommands({
       enabled: () => surfacePolyRebuildReason(getGeoState(), getKernelState()) === null,
       disabledReason: () => surfacePolyRebuildReason(getGeoState(), getKernelState()) ?? '',
     },
-    blockedCommand(
-      SURFACE_FILLET_EDGE_COMMAND_ID,
-      '边圆角…',
-      452.97,
-      'fillet-edge',
-      surfaceNativeBrepBlockedReason(
-        'brepFillet',
-        '边圆角（FilletEdge）',
-        '阻塞点：wasm 没有接线 BRepFilletAPI_MakeFillet；native K3 也没有 B-rep 编辑绑定。',
+    {
+      ...command(
+        SURFACE_FILLET_EDGE_COMMAND_ID,
+        '边圆角…',
+        452.97,
+        'fillet-edge',
+        () =>
+          surfacePolyFilletReason(
+            getGeoState(),
+            getKernelState(),
+            nativeBrepStateOf(),
+          ),
+        () => actions.filletPolySurfaceEdges(),
+        'FilletEdge：选中多重曲面的边 → 半径 → 原生 BRepFilletAPI 预览并写回同一个对象；' +
+          '一条 undo，失败保留原对象（wasm 无此能力，只有原生 sidecar 声明 filletBrepEdges 时启用）',
       ),
-      'FilletEdge：能力表 brepFillet 为 native-only 且当前构建未绑定；不拿曲面圆角（FilletSrf）近似',
-    ),
+      selection: SURFACE_POLY_FILLET_SELECTION,
+      enabled: () =>
+        surfacePolyFilletReason(
+          getGeoState(),
+          getKernelState(),
+          nativeBrepStateOf(),
+        ) === null,
+      disabledReason: () =>
+        surfacePolyFilletReason(
+          getGeoState(),
+          getKernelState(),
+          nativeBrepStateOf(),
+        ) ?? '',
+    },
     blockedCommand(
       SURFACE_BLEND_EDGE_COMMAND_ID,
       '边混接…',

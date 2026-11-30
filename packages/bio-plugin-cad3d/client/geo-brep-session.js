@@ -43,6 +43,19 @@ export const GEO_BREP_ENDPOINTS = Object.freeze({
   restore: '/api/solid/brep/restore',
 })
 
+/**
+ * 原生 B-rep 编辑端点（P269）。
+ *
+ * 与 `/api/solid/brep/*`（wasm 内核）分开：边圆角走原生 sidecar 的
+ * `BRepFilletAPI_MakeFillet`，是否可用只取决于 `BIO_OCCT_NATIVE_BIN` 与握手
+ * 能力（`filletBrepEdges`）。没有 binary 时 POST 回 503，status 回
+ * `available:false` + 原因；命令层据此禁用，不伪造结果。
+ */
+export const GEO_BREP_NATIVE_ENDPOINTS = Object.freeze({
+  status: '/api/native/brep/status',
+  filletEdges: '/api/native/brep/fillet-edges',
+})
+
 /** 六种实体 B-rep 编辑（内核 `GeoBrepOp['kind']`；`apply` 只接受这些）。 */
 export const BREP_KINDS = Object.freeze([
   'fillet',
@@ -745,6 +758,15 @@ export function createGeoBrepSession(options = {}) {
     displayMode: 'both',
     selectedBrepId: null,
     lastError: null,
+    /**
+     * 原生 B-rep 能力状态（P269）：`null` = 还没查过。
+     *
+     * 形状：`{available, reason?, brepFillet?, meshToBrep?, occtVersion?}`。
+     * 命令禁用原因直接读它；没查过时显示"正在读取…"，不假装可用。
+     */
+    nativeStatus: null,
+    nativeLoading: false,
+    nativeError: null,
   }
 
   function emit() {
@@ -777,6 +799,9 @@ export function createGeoBrepSession(options = {}) {
       displayMode: ui.displayMode,
       selectedBrepId: ui.selectedBrepId,
       lastError: ui.lastError,
+      nativeStatus: ui.nativeStatus,
+      nativeLoading: ui.nativeLoading,
+      nativeError: ui.nativeError,
     }
   }
 
@@ -1169,6 +1194,129 @@ export function createGeoBrepSession(options = {}) {
   }
 
   /**
+   * 原生 B-rep 能力状态（P269）：一次 GET，失败也是值（命令应被禁用）。
+   *
+   * 与 `/api/solid/status` 分开：文档后端可以是 wasm，而边圆角只存在于原生
+   * sidecar。这里把"有没有 native binary / 该构建是否声明 filletBrepEdges"
+   * 归一化成 `{available, brepFillet, reason}`；没查过时 `nativeStatus:null`。
+   */
+  function refreshNativeStatus() {
+    return queue(async () => {
+      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      ui.nativeLoading = true
+      ui.nativeError = null
+      emit()
+      let response
+      try {
+        response = await fetchImpl(GEO_BREP_NATIVE_ENDPOINTS.status, {
+          method: 'GET',
+          headers: { accept: 'application/json' },
+          cache: 'no-store',
+        })
+      } catch (error) {
+        ui.nativeLoading = false
+        ui.nativeStatus = {
+          available: false,
+          brepFillet: false,
+          reason: `原生 B-rep 状态请求失败：${messageOf(error)}`,
+        }
+        ui.nativeError = ui.nativeStatus.reason
+        emit()
+        return fail(ui.nativeStatus.reason, 'brep-network-error')
+      }
+      let body = null
+      try {
+        body = await response.json()
+      } catch {
+        body = null
+      }
+      ui.nativeLoading = false
+      if (!response.ok || !isRecord(body) || body.ok !== true) {
+        const reason =
+          isRecord(body) && isRecord(body.error) && typeof body.error.message === 'string'
+            ? body.error.message
+            : `原生 B-rep 状态请求失败（HTTP ${String(response.status)}）。`
+        ui.nativeStatus = { available: false, brepFillet: false, reason }
+        ui.nativeError = reason
+        emit()
+        return fail(reason, 'brep-native-unavailable')
+      }
+      const status = {
+        available: body.available === true,
+        brepFillet: body.brepFillet === true,
+        meshToBrep: body.meshToBrep === true,
+        ...(typeof body.reason === 'string' && body.reason !== ''
+          ? { reason: body.reason }
+          : {}),
+        ...(typeof body.occtVersion === 'string' ? { occtVersion: body.occtVersion } : {}),
+        ...(typeof body.binPath === 'string' ? { binPath: body.binPath } : {}),
+      }
+      ui.nativeStatus = status
+      ui.nativeError = null
+      emit()
+      return { ok: true, status }
+    })
+  }
+
+  /**
+   * 原生选定边倒圆角（P269）：BRep 字节 + 边号 + 半径 → 新快照。
+   *
+   * 服务端不写文档：返回的 `snapshot` 与 `/api/solid/brep/snapshot` 同形，
+   * 命令层拿到后自己走 `geoSession.recapturePolySurface`（一条 undo）。失败
+   * （半径过大/开放边/无 binary）原文透出，**零写入**，原对象保留。
+   *
+   * @param {string} brepBase64 多重曲面的 BRep 字节（文档对象字段）
+   * @param {{edgeIndices?: number[], edgeSelectors?: {points:number[][], tolerance?:number}[],
+   *   radius: number, deflection?: number}} request
+   */
+  function filletEdges(brepBase64, request) {
+    return queue(async () => {
+      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (typeof brepBase64 !== 'string' || brepBase64 === '') {
+        return fail('边圆角需要多重曲面的 brepBase64。', 'brep-invalid-parameter', {
+          field: 'brepBase64',
+        })
+      }
+      if (!isRecord(request)) {
+        return fail('边圆角需要 {edgeIndices|edgeSelectors, radius}。', 'brep-invalid-parameter', {
+          field: 'request',
+        })
+      }
+      const hasEdges = Array.isArray(request.edgeIndices) && request.edgeIndices.length > 0
+      const hasSelectors =
+        Array.isArray(request.edgeSelectors) && request.edgeSelectors.length > 0
+      if (hasEdges === hasSelectors) {
+        return fail(
+          '边圆角需要 edgeIndices 或 edgeSelectors（非空），二者恰好给一个。',
+          'brep-invalid-parameter',
+          { field: hasEdges ? 'edgeSelectors' : 'edgeIndices' },
+        )
+      }
+      if (
+        typeof request.radius !== 'number' ||
+        !Number.isFinite(request.radius) ||
+        request.radius <= 0
+      ) {
+        return fail('圆角半径必须是正有限数（米）。', 'brep-invalid-parameter', {
+          field: 'radius',
+        })
+      }
+      const response = await requestJson(GEO_BREP_NATIVE_ENDPOINTS.filletEdges, {
+        bytesBase64: brepBase64,
+        ...(hasEdges ? { edgeIndices: [...request.edgeIndices] } : {}),
+        ...(hasSelectors ? { edgeSelectors: request.edgeSelectors } : {}),
+        radius: request.radius,
+        ...(request.deflection === undefined ? {} : { deflection: request.deflection }),
+      })
+      if (!response.ok) return rejectLocal(response)
+      const snapshot = response.payload?.snapshot
+      const normalized = normalizeSnapshotResponse(snapshot)
+      if (normalized.ok !== true) return rejectLocal(normalized)
+      return normalized
+    })
+  }
+
+  /**
    * 从多重曲面的 BRep 字节提取**一张面**的快照（P261 ExtractSrf / Explode）。
    *
    * 服务端负责 restore → 捕获指定面 → dispose 临时结果；一次 POST，不在
@@ -1446,6 +1594,8 @@ export function createGeoBrepSession(options = {}) {
     extractFaces,
     splitFaces,
     recaptureSnapshot,
+    refreshNativeStatus,
+    filletEdges,
     tessellate,
     dispose,
     clearAll,
