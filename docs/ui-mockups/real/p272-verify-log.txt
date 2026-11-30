@@ -1,0 +1,64 @@
+# P272 验收日志（结构工作台三表并入 dock strip）
+
+- 端口：5310（BIO_PROFILE=struct）
+- 夹具：/home/zhuoju36/software-automation/bio-wt/p272/examples/bio-demo-web/examples/three-story-frame.project.json
+- 断言：45/45 通过
+- 结论：PASS
+
+## 明细
+
+夹具 /home/zhuoju36/software-automation/bio-wt/p272/examples/bio-demo-web/examples/three-story-frame.project.json → /tmp/p272-workspace/三层框架示例/project.json
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5310
+服务 PID=148932 端口 5310
+PASS 底部 dock 可见（不再是独立 bottom 表格面板）
+PASS dock strip 上有 结果表 / 校验问题 / 消息 三个标签：bio-plugin-ai.assistant,struct.results,struct.issues,struct.messages
+PASS AI 助手与三个表标签在同一条 strip：bio-plugin-ai.assistant,struct.results,struct.issues,struct.messages
+PASS 三个表标签排在 AI 之后（order 30/40/50 > AI 20）：ai=0 struct=1,2,3
+PASS 三个表标签顺序是 结果表 → 校验问题 → 消息：1,2,3
+PASS bottom 槽位没有 struct-workbench.tables（旧面板已移除）
+PASS bottom 槽位没有第二份表格（不重复）
+PASS 三个 dock 面板各自固定 results / issues / messages：results,issues,messages
+PASS dock 面板内部不再画第二套小标签条
+PASS 结果表没有分量选择器（与 P159 裁决一致）
+PASS 命令激活 dock「结果表」：struct.results
+PASS 活动面板的表格是 results
+PASS 未求解：结果表显示「尚未求解」空态
+PASS dock 可以收起
+PASS 命令在收起状态下重新展开 dock
+PASS 展开后仍停在「结果表」
+截图 p272-01-dock-tabs.png
+求解完成：10 个静力工况，6 dof，387 ms
+PASS 结果表概览列保持 工况 / 最大位移 / 位置 / 最大弯矩 / 位置 / 支座反力：工况 | 最大位移 | 位置 | 最大弯矩 | 位置 | 支座反力
+PASS 结果含恒载 / 活载两条工况：屈曲参考,恒载,活载,温度,风X,风Y,组合1：1.2恒+1.4活,组合2：1.0恒+1.0风X,组合3：1.0恒+1.0风Y,组合4：1.2恒+1.4活+0.84风X
+PASS 结果表有恒载行：["","屈曲参考","恒载","活载","温度","风X","风Y","组合1：1.2恒+1.4活","组合2：1.0恒+1.0风X","组合3：1.0恒+1.0风Y","组合4：1.2恒+1.4活+0.84风X",""]
+PASS 恒载最大位移与 run.result.cases 对拍：0.933618 mm / 0.933618 mm
+PASS 恒载最大位移位置对拍：结点 32 / 结点 32
+PASS 恒载最大弯矩与 localEndForces 对拍：26.7496 kN·m / 26.7496 kN·m
+PASS 恒载最大弯矩位置对拍：单元 #22 / 单元 #22
+PASS 恒载支座反力与 run.result.cases 对拍：990.488 kN / 990.488 kN
+  恒载概览：恒载 | 0.933618 mm | 结点 32 | 26.7496 kN·m | 单元 #22 | 990.488 kN
+截图 p272-02-results.png
+PASS 点 dock 标签切到「校验问题」
+PASS 活动面板的表格是 issues
+PASS 校验问题表有表头或明确空态：没有校验问题 当前文档的校验清单为空。注意：这不代表"可以分析"——可算性看打开时的判定，不看这份清单。
+PASS 校验问题表渲染出数据行：1
+PASS 点校验问题行选中对应构件（与画布/属性面板同一 store）：{"kind":"member","id":5}
+PASS 校验问题标签显示 error 徽标
+PASS error 徽标文本是错误条数：1
+PASS 点 dock 标签切到「消息」
+PASS 活动面板的表格是 messages
+PASS 消息表列出 struct/* 事件或明确空态：最近 6 条（最多保留 50 条）。事件来自 /api/struct/events（SSE），只记录 struct/* 两条。 时间 事件 说明 14:33:45 struct/lock-changed struct/lock-change
+截图 p272-03-issues-messages.png
+PASS 消息失活时新事件点亮未读徽标
+PASS 未读徽标累计 1 条：1
+PASS 切回消息标签后未读徽标清除
+PASS 新事件同时出现在消息表里
+PASS 三个标签共享 dock 高度（切换不跳）：231/231/231
+PASS 表格内容区自己滚动（不靠撑高 dock）：auto
+PASS dock 高度有上界（未被表格行数撑开）：231
+截图 p272-04-badges.png
+PASS 刷新后三个表标签仍在 dock strip：bio-plugin-ai.assistant,struct.results,struct.issues,struct.messages
+PASS 刷新后恢复上次活动的 dock 标签（struct.issues）：struct.issues
+PASS 刷新后命令入口仍能激活「结果表」
+PASS 浏览器 console / pageerror 0 error
+断言 45/45 通过
