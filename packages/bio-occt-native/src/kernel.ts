@@ -845,6 +845,7 @@ function toKernelError(error: unknown): SolidKernelError {
         return solidError('solid-unsupported-format', error.message)
       case 'sidecar-missing':
       case 'sidecar-start-failed':
+      case 'sidecar-version-mismatch':
         return solidError('geometry-native-unavailable', error.message)
     }
   }

@@ -31,6 +31,8 @@ export const NATIVE_SIDECAR_ERROR_CODES = [
   'sidecar-invalid-parameter',
   /** 握手成功的 sidecar 构建未声明该能力（旧 binary；方法不会发出去）。 */
   'sidecar-capability-missing',
+  /** 握手的协议/OCCT 版本不满足部署方期望（K4 版本闸门）。 */
+  'sidecar-version-mismatch',
   /** OCCT 计算失败（不是传输问题）。 */
   'sidecar-operation-failed',
   /** 导入失败（文件损坏 / 不是 BREP 文本）。 */
