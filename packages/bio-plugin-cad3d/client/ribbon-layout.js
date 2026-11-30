@@ -152,6 +152,7 @@ const LAYOUT = [
       'cad3d.controlpoints.on',
       'cad3d.controlpoints.off',
       'cad3d.controlpoints.toggle',
+      'cad3d.controlpoints.move',
       'cad3d.controlpoints.insert',
       'cad3d.controlpoints.delete',
     ],
