@@ -51,7 +51,10 @@ import type {
   NativeBrepFilletSpec,
   NativeMeshBrepResult,
   NativeMeshBrepSpec,
+  NativeNetworkSurfaceResult,
+  NativeNetworkSurfaceSpec,
 } from '@zhuoju36/bio-occt-native'
+import { NATIVE_SIDECAR_MAX_NETWORK_CURVE_POINTS } from '@zhuoju36/bio-occt-native'
 import { encodeMesh } from '@zhuoju36/bio-geo'
 
 import { meshToJson } from './geo-shape-api.ts'
@@ -88,6 +91,8 @@ export interface NativeSurfaceKernel {
   meshToBrep(spec: NativeMeshBrepSpec): Promise<NativeMeshBrepResult>
   /** 任意 B-Rep 的选定边倒圆角（P269）；旧 sidecar 由调用方先查能力。 */
   filletBrepEdges(spec: NativeBrepFilletSpec): Promise<NativeBrepFilletResult>
+  /** 2–4 条曲线的曲线网建面（P274 NetworkSrf）；旧 sidecar 由调用方先查能力。 */
+  buildNetworkSurface(spec: NativeNetworkSurfaceSpec): Promise<NativeNetworkSurfaceResult>
   close(): Promise<void>
 }
 
@@ -113,6 +118,14 @@ export interface NativeSurfaceAvailability {
    * 或旧构建时为 `false`，命令禁用并显示原因。
    */
   readonly brepFillet?: boolean
+  /**
+   * 该构建是否声明曲线网建面（P274 NetworkSrf，`networkSurface`）。
+   *
+   * 同样与文档后端无关：只要原生 sidecar 握手声明 `networkSurface`，
+   * `cad3d.surface.network-srf` 就可以用原生端点；没有 binary / 旧构建时为
+   * `false`，命令禁用并显示原因。能力表 `surfaceNetwork` 由它推导。
+   */
+  readonly surfaceNetwork?: boolean
 }
 
 type Parsed<T> =
@@ -703,9 +716,111 @@ export function parseBrepFilletRequest(value: unknown): Parsed<ParsedBrepFilletR
   }
 }
 
+/**
+ * 曲线网建面请求（P274）：2–4 条折线 + 可选 U 分组/容差/弦高。
+ *
+ * 只做 HTTP 层形状校验；"端点接不接、是否单闭环、面是否有效"是几何事实，
+ * 由 sidecar 的 OCCT 判定并返回 422 —— 这里不复制闭环算法，避免两套判断漂移。
+ */
+export function parseNetworkSurfaceRequest(
+  value: unknown,
+): Parsed<NativeNetworkSurfaceSpec> {
+  if (!isRecord(value)) return { ok: false, response: badRequest('请求体必须是 JSON 对象', 'body') }
+  const rawCurves = value['curves']
+  if (!Array.isArray(rawCurves)) {
+    return { ok: false, response: badRequest('curves 必须是 2–4 条折线的数组', 'curves') }
+  }
+  if (rawCurves.length < 2 || rawCurves.length > 4) {
+    return {
+      ok: false,
+      response: badRequest(`curves 必须是 2–4 条曲线（收到 ${rawCurves.length} 条）`, 'curves'),
+    }
+  }
+  const curves: Vec3[][] = []
+  for (let index = 0; index < rawCurves.length; index += 1) {
+    const rawCurve = rawCurves[index]
+    if (!Array.isArray(rawCurve) || rawCurve.length < 2) {
+      return {
+        ok: false,
+        response: badRequest(
+          `curves[${String(index)}] 至少需要 2 个点`,
+          `curves[${String(index)}]`,
+        ),
+      }
+    }
+    if (rawCurve.length > NATIVE_SIDECAR_MAX_NETWORK_CURVE_POINTS) {
+      return {
+        ok: false,
+        response: badRequest(
+          `curves[${String(index)}] 有 ${String(rawCurve.length)} 个点，超过单条曲线上限 ` +
+            `${String(NATIVE_SIDECAR_MAX_NETWORK_CURVE_POINTS)}`,
+          `curves[${String(index)}]`,
+        ),
+      }
+    }
+    const points: Vec3[] = []
+    for (let pointIndex = 0; pointIndex < rawCurve.length; pointIndex += 1) {
+      const point = readFiniteVec3(rawCurve[pointIndex])
+      if (point === null) {
+        return {
+          ok: false,
+          response: badRequest(
+            `curves[${String(index)}][${String(pointIndex)}] 必须是 3 个有限数值 [x, y, z]`,
+            `curves[${String(index)}][${String(pointIndex)}]`,
+          ),
+        }
+      }
+      points.push(point)
+    }
+    curves.push(points)
+  }
+
+  const spec: {
+    curves: Vec3[][]
+    uCount?: number
+    tolerance?: number
+    deflection?: number
+  } = { curves }
+
+  const uCountRaw = value['uCount']
+  if (uCountRaw !== undefined && uCountRaw !== null) {
+    if (typeof uCountRaw !== 'number' || !Number.isInteger(uCountRaw)) {
+      return { ok: false, response: badRequest('uCount 必须是整数（U 方向曲线数）', 'uCount') }
+    }
+    const min = rawCurves.length === 2 ? 2 : 1
+    const max = rawCurves.length === 2 ? 2 : rawCurves.length - 1
+    if (uCountRaw < min || uCountRaw > max) {
+      return {
+        ok: false,
+        response: badRequest(
+          `uCount 对 ${String(rawCurves.length)} 条曲线必须是 ${String(min)}..${String(max)}` +
+            '（4 条时给 2 表示 2×2 曲线网）',
+          'uCount',
+        ),
+      }
+    }
+    spec.uCount = uCountRaw
+  }
+
+  for (const field of ['tolerance', 'deflection'] as const) {
+    const raw = value[field]
+    if (raw === undefined || raw === null) continue
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+      return {
+        ok: false,
+        response: badRequest(`${field} 必须是正有限数（米）`, field),
+      }
+    }
+    if (field === 'tolerance' && raw > 1) {
+      return { ok: false, response: badRequest('tolerance 过大（> 1 m），请检查单位', 'tolerance') }
+    }
+    spec[field] = raw
+  }
+  return { ok: true, value: spec }
+}
+
 /** Float32 扁平坐标 → Vec3[]（polysurface 拓扑的边折线口径）。 */
-function vec3Array(points: Float32Array): number[][] {
-  const result: number[][] = []
+function vec3Array(points: Float32Array): number[][] {  const result: number[][] = []
   for (let index = 0; index + 2 < points.length; index += 3) {
     result.push([points[index] ?? 0, points[index + 1] ?? 0, points[index + 2] ?? 0])
   }
@@ -746,6 +861,52 @@ export function brepFilletSnapshotJson(result: NativeBrepFilletResult): Record<s
     solid: result.solid,
     selectedEdgeCount: result.selectedEdgeCount,
     radius: result.radius,
+  }
+}
+
+/**
+ * 曲线网建面结果 → 可写回 `polysurface` 的文档快照（P274）。
+ *
+ * 形状与 `brepFilletSnapshotJson` / `/api/solid/brep/snapshot` 对齐：客户端
+ * 直接把它当新 `polysurface` 的几何部分入库（一条 undo）。曲线网建的是一张
+ * 面，所以 `solid` 恒 false、没有体积；`mode`/分组/次数一并带出，通知与面板
+ * 能如实回答"这张面是 2×2 曲线网还是 3/4 边填充"。
+ */
+export function networkSurfaceSnapshotJson(
+  result: NativeNetworkSurfaceResult,
+): Record<string, unknown> {
+  const encoded = encodeMesh(result.mesh.positions, result.mesh.indices, result.mesh.normals)
+  return {
+    shapeId: result.shapeId,
+    brepBase64: Buffer.from(result.bytes).toString('base64'),
+    byteLength: result.byteLength,
+    topology: {
+      solid: false,
+      faces: result.topology.faceAreas.map((area, index) => ({
+        area,
+        triangleCount: result.topology.faceTriangleCounts[index] ?? 0,
+      })),
+      edges: result.topology.edges.map((edge) => ({
+        points: vec3Array(edge.points),
+        faceIndices: Array.from(edge.faceIndices),
+      })),
+    },
+    mesh: encoded,
+    area: result.area,
+    bounds: result.bounds,
+    valid: result.valid,
+    faceCount: result.faceCount,
+    edgeCount: result.edgeCount,
+    vertexCount: result.vertexCount,
+    solid: false,
+    curveCount: result.curveCount,
+    uCurveCount: result.uCurveCount,
+    vCurveCount: result.vCurveCount,
+    mode: result.mode,
+    closed: result.closed,
+    surfaceType: result.surfaceType,
+    degreeU: result.degreeU,
+    degreeV: result.degreeV,
   }
 }
 
@@ -792,6 +953,8 @@ export interface NativeSurfaceService {
   meshToBrep(body: unknown): Promise<GeoShapeApiResponse>
   /** 任意 B-Rep 的选定边倒圆角（P269）；无 binary 时 503 + 可读原因。 */
   filletEdges(body: unknown): Promise<GeoShapeApiResponse>
+  /** 2–4 条曲线的曲线网建面（P274 NetworkSrf）；无 binary 时 503 + 可读原因。 */
+  networkSurface(body: unknown): Promise<GeoShapeApiResponse>
   close(): Promise<GeoShapeApiResponse>
 }
 
@@ -831,15 +994,27 @@ export function createNativeSurfaceService(
   }
 
   async function probeOnce(): Promise<NativeSurfaceAvailability> {
-    // 不可用也显式回 `brepFillet:false` / `meshToBrep:false`：命令层不用区分
-    // "字段缺失"与"能力为 false"，统一按 false 禁用。
+    // 不可用也显式回 `brepFillet:false` / `meshToBrep:false` / `surfaceNetwork:false`：
+    // 命令层不用区分"字段缺失"与"能力为 false"，统一按 false 禁用。
     const missing = checkBinary()
     if (missing !== null) {
-      return { available: false, brepFillet: false, meshToBrep: false, reason: missing }
+      return {
+        available: false,
+        brepFillet: false,
+        meshToBrep: false,
+        surfaceNetwork: false,
+        reason: missing,
+      }
     }
     const target = binPath
     if (target === undefined) {
-      return { available: false, brepFillet: false, meshToBrep: false, reason: missingBinReason() }
+      return {
+        available: false,
+        brepFillet: false,
+        meshToBrep: false,
+        surfaceNetwork: false,
+        reason: missingBinReason(),
+      }
     }
     const result = await factory.probe()
     if (!result.ok) {
@@ -847,6 +1022,7 @@ export function createNativeSurfaceService(
         available: false,
         brepFillet: false,
         meshToBrep: false,
+        surfaceNetwork: false,
         reason:
           `原生 OCCT sidecar 握手失败（${NATIVE_BIN_ENV}=${target}）：` +
           `${result.reason ?? '原因未知'}。${NATIVE_SETUP_HINT}`,
@@ -861,16 +1037,20 @@ export function createNativeSurfaceService(
     // P269：边圆角是 native-only 的 B-rep 编辑；只有握手明确声明才报可用，
     // 不让"binary 存在"被误读成"能圆角"。
     const brepFillet = caps?.filletBrepEdges === true
-    if (!controlNet && !meshToBrep && !brepFillet) {
+    // P274：曲线网建面同样是 native-only；握手声明 networkSurface 才绑定
+    // 能力表 surfaceNetwork，并允许 cad3d.surface.network-srf 发请求。
+    const surfaceNetwork = caps?.networkSurface === true
+    if (!controlNet && !meshToBrep && !brepFillet && !surfaceNetwork) {
       return {
         available: false,
         brepFillet: false,
         meshToBrep: false,
+        surfaceNetwork: false,
         reason:
           `native sidecar（${target}）握手成功，但该构建未声明控制网能力` +
           '（createBsplineSurface / readSurfaceControlNet / setSurfacePole 需要同时为 true），' +
-          '也未声明 meshToBrep（P262 MeshToNURBS）或 filletBrepEdges（P269 边圆角）；' +
-          '换一个 K3/K4 构建，或继续用 wasm 的解析曲面。',
+          '也未声明 meshToBrep（P262 MeshToNURBS）、filletBrepEdges（P269 边圆角）或 ' +
+          'networkSurface（P274 曲线网建面）；换一个 K3/K4 构建，或继续用 wasm 的解析曲面。',
       }
     }
     return {
@@ -879,6 +1059,7 @@ export function createNativeSurfaceService(
       ...(result.occtVersion === undefined ? {} : { occtVersion: result.occtVersion }),
       meshToBrep,
       brepFillet,
+      surfaceNetwork,
     }
   }
 
@@ -1048,7 +1229,24 @@ export function createNativeSurfaceService(
     })
   }
 
-  return { status, create, read, pole, untrim, meshToBrep, filletEdges, close }
+  /**
+   * 2–4 条曲线的曲线网建面（P274 NetworkSrf）。
+   *
+   * 与 filletEdges 一样是"原生临时几何"入口：输入是曲线折线，输出是 BRep
+   * 快照；服务端**不写文档**，客户端拿到 `snapshot` 后自己建成 `polysurface`
+   * （一条 undo，失败不产生对象）。3/4 条端点不接/分叉/成面无效由 sidecar
+   * 返回可操作 422 原文，HTTP 层不改写。
+   */
+  async function networkSurface(body: unknown): Promise<GeoShapeApiResponse> {
+    const request = parseNetworkSurfaceRequest(body)
+    if (!request.ok) return request.response
+    return withKernel(async (active) => {
+      const result = await active.buildNetworkSurface(request.value)
+      return success({ snapshot: networkSurfaceSnapshotJson(result) })
+    })
+  }
+
+  return { status, create, read, pole, untrim, meshToBrep, filletEdges, networkSurface, close }
 }
 
 /** 文件存在判断（默认实现单独抽出，便于测试注入）。 */

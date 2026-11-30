@@ -3673,7 +3673,7 @@ async function handleRequest(
             code: 'native-surface-unknown-route',
             message:
               `接口不存在：${request.method} ${url.pathname}。` +
-              '原生曲面只提供 GET /status 与 POST /api/native/surface、/read、/pole、/untrim、/close。',
+              '原生曲面只提供 GET /status 与 POST /api/native/surface、/read、/pole、/untrim、/network、/close。',
           },
         })
         return
@@ -3706,20 +3706,22 @@ async function handleRequest(
               ? await nativeSurfaceService.pole(nativeBody)
               : action === 'untrim'
                 ? await nativeSurfaceService.untrim(nativeBody)
-                : action === 'close'
-                  ? await nativeSurfaceService.close()
-                  : {
-                      status: 404,
-                      body: {
-                        ok: false,
-                        error: {
-                          code: 'native-surface-unknown-route',
-                          message:
-                            `未知的原生曲面操作：${action}。` +
-                            '只提供 /read、/pole、/untrim、/close。',
+                : action === 'network'
+                  ? await nativeSurfaceService.networkSurface(nativeBody)
+                  : action === 'close'
+                    ? await nativeSurfaceService.close()
+                    : {
+                        status: 404,
+                        body: {
+                          ok: false,
+                          error: {
+                            code: 'native-surface-unknown-route',
+                            message:
+                              `未知的原生曲面操作：${action}。` +
+                              '只提供 /read、/pole、/untrim、/network、/close。',
+                          },
                         },
-                      },
-                    }
+                      }
       json(response, nativeResult.status, nativeResult.body)
       return
     }
