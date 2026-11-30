@@ -1,0 +1,106 @@
+name: Cross-Repo WASM Integration
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      fem_tag:
+        description: 'Release tag in zhuoju36/fem-rs'
+        required: false
+        default: 'wasm-latest'
+      draft_tag:
+        description: 'Release tag in zhuoju36/draft-rs'
+        required: false
+        default: 'wasm-latest'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wasm-integration:
+    name: Integration Tests (Prebuilt fem-rs + draft-rs WASM)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout bio into ./bio
+        uses: actions/checkout@v4
+        with:
+          path: bio
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 24 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+          cache-dependency-path: bio/pnpm-lock.yaml
+
+      - name: Download & verify prebuilt fem-rs WASM
+        env:
+          FEM_TAG: ${{ inputs.fem_tag || 'wasm-latest' }}
+        run: |
+          mkdir -p .wasm-dl fem-rs/crates/fem-wasm/pkg
+          curl -fsSL "https://github.com/zhuoju36/fem-rs/releases/download/${FEM_TAG}/femrs-wasm-nodejs.tar.gz" \
+            -o .wasm-dl/femrs-wasm-nodejs.tar.gz
+          curl -fsSL "https://github.com/zhuoju36/fem-rs/releases/download/${FEM_TAG}/femrs-wasm-nodejs.tar.gz.sha256" \
+            -o .wasm-dl/femrs-wasm-nodejs.tar.gz.sha256
+          (cd .wasm-dl && sha256sum -c femrs-wasm-nodejs.tar.gz.sha256)
+          tar -xzf .wasm-dl/femrs-wasm-nodejs.tar.gz -C fem-rs/crates/fem-wasm/pkg
+          cat fem-rs/crates/fem-wasm/pkg/VERSION.json
+
+      - name: Download & verify prebuilt draft-rs WASM
+        env:
+          DRAFT_TAG: ${{ inputs.draft_tag || 'wasm-latest' }}
+        run: |
+          mkdir -p .wasm-dl draft-rs
+          curl -fsSL "https://github.com/zhuoju36/draft-rs/releases/download/${DRAFT_TAG}/draft-rs-wasm-nodejs.tar.gz" \
+            -o .wasm-dl/draft-rs-wasm-nodejs.tar.gz
+          curl -fsSL "https://github.com/zhuoju36/draft-rs/releases/download/${DRAFT_TAG}/draft-rs-wasm-nodejs.tar.gz.sha256" \
+            -o .wasm-dl/draft-rs-wasm-nodejs.tar.gz.sha256
+          (cd .wasm-dl && sha256sum -c draft-rs-wasm-nodejs.tar.gz.sha256)
+          tar -xzf .wasm-dl/draft-rs-wasm-nodejs.tar.gz -C draft-rs
+          cat draft-rs/pkg/VERSION.json
+          rm -rf .wasm-dl
+
+      - name: Install & build bio
+        working-directory: bio
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+
+      - name: Run femrs & draft WASM integration tests (0 skips allowed)
+        working-directory: bio
+        env:
+          FEMRS_MODULE: ${{ github.workspace }}/fem-rs/crates/fem-wasm/pkg/femrs.js
+          DRAFT_MODULE: ${{ github.workspace }}/draft-rs/pkg/draft_io.js
+          DRAFT_GEOM_MODULE: ${{ github.workspace }}/draft-rs/pkg-geom/draft_geom.js
+        run: |
+          set -o pipefail
+          node --test --test-reporter=tap \
+            packages/bio-draft/src/draft-io.integration.test.ts \
+            packages/bio-draft/src/geom.integration.test.ts \
+            packages/bio-plugin-cad/src/tools.integration.test.ts \
+            packages/bio-plugin-cad/test/parcel.test.js \
+            packages/bio-struct-from-draft/src/plan.integration.test.ts \
+            packages/bio-struct-analysis/src/stress.test.ts \
+            packages/bio-struct-solver-femrs/src/*.test.ts \
+            packages/bio-plugin-struct-workbench/src/femrs*.integration.test.ts \
+            packages/bio-plugin-struct-tools/src/femrs.integration.test.ts \
+            packages/bio-plugin-library-cn/src/sections-e2e.test.ts \
+            packages/bio-plugin-norm-cn/src/*.e2e.test.ts \
+            | tee /tmp/wasm-tap.log
+
+          echo "=== TAP Summary ==="
+          tail -n 10 /tmp/wasm-tap.log
+          SKIPPED=$(grep -E '^# skipped ' /tmp/wasm-tap.log | tail -n 1 | awk '{print $3}')
+          if [ -z "$SKIPPED" ] || [ "$SKIPPED" != "0" ]; then
+            echo "ERROR: Expected 0 skipped tests in WASM integration suite, got '$SKIPPED'"
+            exit 1
+          fi
