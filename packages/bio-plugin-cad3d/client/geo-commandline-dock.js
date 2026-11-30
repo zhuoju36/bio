@@ -325,6 +325,11 @@ export function createCommandDockTab(doc, options = {}) {
   const beforeSubmit = typeof options.beforeSubmit === 'function' ? options.beforeSubmit : null
   const beforeEscape = typeof options.beforeEscape === 'function' ? options.beforeEscape : null
   const onBackspace = typeof options.onBackspace === 'function' ? options.onBackspace : null
+  /**
+   * 输入框逐字符回调（P289）：命令会话可以拿它做**输入中的预览**（例如曲面
+   * 命令键入「3」时立刻把拉伸预览改成 3 m），不改变 Enter 的提交语义。
+   */
+  const onInputText = typeof options.onInput === 'function' ? options.onInput : null
 
   const messages = createCommandMessages()
   const history = createCommandHistory({ limit: 100 })
@@ -803,6 +808,14 @@ export function createCommandDockTab(doc, options = {}) {
     lastError = false
     setBadge(commandBadgeState({ running, error: false }))
     refreshCompletion()
+    if (onInputText !== null) {
+      // 输入预览只是反馈：会话抛错/未激活都不能影响命令栏本身的输入。
+      try {
+        onInputText(typeof input?.value === 'string' ? input.value : '')
+      } catch {
+        // 忽略：预览失败不阻塞输入。
+      }
+    }
     renderPrompt()
   }
 

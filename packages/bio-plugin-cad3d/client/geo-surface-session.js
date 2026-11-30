@@ -98,6 +98,12 @@ function failureFromResponse(status, body) {
 /**
  * 网格的 HTTP 形态校验：positions/indices 是绘制的硬前提，缺了就不画；
  * normals/edges 可选（视图层可自己算法线）。坏响应落到 `error`，不抛异常。
+ *
+ * 输出**统一转成 TypedArray**：HTTP JSON 解出来是普通数组，而视口
+ * `addSurfaceMesh` 的 `new THREE.BufferAttribute(indices, 1)` 只接受 TypedArray
+ * （three r187 会抛 `array should be a Typed Array`）。不转的话，一张生成曲面
+ * 入库后视口 rebuild 直接抛错——整层曲线一起消失（P289 实测：后续命令连曲线
+ * 都点不中）。归一化放在这一层，视口与预览拿到的就是同一形态。
  */
 function normalizeMesh(value) {
   if (!isRecord(value)) return null
@@ -114,9 +120,9 @@ function normalizeMesh(value) {
     }
   }
   return {
-    positions: value.positions,
-    normals: Array.isArray(value.normals) ? value.normals : [],
-    indices: value.indices,
+    positions: Float32Array.from(value.positions),
+    normals: Array.isArray(value.normals) ? Float32Array.from(value.normals) : new Float32Array(0),
+    indices: Uint32Array.from(value.indices),
     faceOfTriangle: Array.isArray(value.faceOfTriangle) ? value.faceOfTriangle : [],
     edges,
   }
@@ -781,6 +787,76 @@ export function createGeoSurfaceSession(options = {}) {
     return task
   }
 
+  /**
+   * 预览一张**还没写文档**的内核曲面（P289 命令行实时预览）。
+   *
+   * 链路与文档曲面的显示完全一致：`POST /api/geo/surface`（请求体就是 spec）
+   * → `POST /api/geo/surface/tessellate` → `POST /api/geo/surface/dispose`。
+   * 预览面**不登记**到 `records`（不显示状态、不参与对账），用完立刻释放；
+   * 调用方拿 `mesh` 画半透明预览，失败原文写在返回里、由提示行显示。
+   *
+   * 为什么不让调用方自己发三条请求：临时面的生命周期（尤其失败路径上的
+   * dispose）只有放在会话里才不会漏——漏一次就是内核里永久一张孤儿曲面。
+   *
+   * @param {object} spec 内核 `GeoSurfaceSpec`（planar/extrude/revolve/loft/sweep/patch）
+   */
+  async function preview(spec) {
+    if (released) {
+      return { ok: false, code: 'surface-released', message: '曲面内核会话已释放。' }
+    }
+    if (!isRecord(spec) || typeof spec.kind !== 'string') {
+      return {
+        ok: false,
+        code: 'surface-invalid-parameter',
+        message: '曲面预览需要内核 GeoSurfaceSpec（kind + 几何）。',
+      }
+    }
+    const created = await requestJson(GEO_SURFACE_ENDPOINTS.create, {
+      method: 'POST',
+      payload: spec,
+    })
+    if (!created.ok) return created
+    const surface = isRecord(created.payload.surface) ? created.payload.surface : null
+    const surfaceId = surface === null ? undefined : surface.surfaceId
+    if (typeof surfaceId !== 'string' || surfaceId === '') {
+      return {
+        ok: false,
+        code: 'surface-invalid-response',
+        message: '曲面预览的内核响应缺少 surfaceId。',
+      }
+    }
+    try {
+      const tessellated = await requestJson(GEO_SURFACE_ENDPOINTS.tessellate, {
+        method: 'POST',
+        payload: { surfaceId },
+      })
+      if (!tessellated.ok) return tessellated
+      const mesh = normalizeMesh(tessellated.payload.mesh)
+      if (mesh === null) {
+        return {
+          ok: false,
+          code: 'surface-invalid-response',
+          message: '曲面预览的网格无法识别（缺 positions/indices）。',
+        }
+      }
+      return {
+        ok: true,
+        mesh,
+        area: Number.isFinite(surface.area) ? surface.area : null,
+        faceCount: Number.isFinite(surface.faceCount) ? surface.faceCount : null,
+      }
+    } finally {
+      // 预览失败也要释放：临时面不归还，内核内存会随每次输入增长。
+      const disposed = await requestJson(GEO_SURFACE_ENDPOINTS.dispose, {
+        method: 'POST',
+        payload: { surfaceId },
+      })
+      if (!disposed.ok) {
+        console.warn(`[bio-plugin-cad3d] 释放预览曲面 ${surfaceId} 失败：${disposed.message}`)
+      }
+    }
+  }
+
   /** 释放全部内核曲面（删除全部对象/插件卸载/新文档）。 */
   async function disposeAll() {
     const pending = [...records.values()]
@@ -811,6 +887,7 @@ export function createGeoSurfaceSession(options = {}) {
     chainSteps,
     retry,
     rebuild,
+    preview,
     analyze,
     disposeAll,
     release,
