@@ -34,6 +34,8 @@ jobs:
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
+        with:
+          version: '11.17.0'
 
       - name: Setup Node.js 24 LTS
         uses: actions/setup-node@v4
@@ -95,6 +97,8 @@ jobs:
             packages/bio-plugin-struct-tools/src/femrs.integration.test.ts \
             packages/bio-plugin-library-cn/src/sections-e2e.test.ts \
             packages/bio-plugin-norm-cn/src/*.e2e.test.ts \
+            examples/bio-demo-web/src/case-refactor-parity.test.ts \
+            examples/bio-demo-web/src/dxf-export.test.ts \
             | tee /tmp/wasm-tap.log
 
           echo "=== TAP Summary ==="
