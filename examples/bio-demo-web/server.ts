@@ -24,6 +24,10 @@ import type {} from '@zhuoju36/bio-plugin-struct'
 // 运行时的荷载/定义编辑端点也从同一个包取（与 `src/definitions.ts` 同分层）；
 // 装配本身由 profile 清单负责。
 import type {} from '@zhuoju36/bio-plugin-struct-workbench'
+// 钢结构设计插件（P296）：独立包；这里只做 HTTP 适配与类型增强。
+import { handleSteelApi } from '@zhuoju36/bio-plugin-steel-design'
+import type { SteelDesignService } from '@zhuoju36/bio-plugin-steel-design'
+import type {} from '@zhuoju36/bio-plugin-steel-design'
 import type { SolveLogEntry, StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
 import {
   caseRequest,
@@ -4035,6 +4039,48 @@ async function handleRequest(
             'undo、redo、save、open、new。',
         },
       })
+      return
+    }
+
+    // ── 钢结构设计（P296）：首选项/设计组/覆盖项/运行验算/报告 ──────
+    //
+    // 独立插件自有 sidecar（不写 ProjectDocument）。`POST /api/steel/run` 是
+    // **唯一**会做验算的入口，只由用户点 Ribbon「运行验算」触发；AI 工具表
+    // 没有对应工具。插件未装配时明确 503，而不是让界面读到一个空壳服务。
+    if (url.pathname === '/api/steel' || url.pathname.startsWith('/api/steel/')) {
+      const steel = (host.ctx as unknown as { readonly steelDesign?: SteelDesignService }).steelDesign
+      if (steel === undefined) {
+        json(response, 503, {
+          ok: false,
+          error: {
+            code: 'steel-design-unavailable',
+            message:
+              `当前 profile（${profileId}）没有装配钢结构设计插件` +
+              '（bio-plugin-steel-design）；请在 profile 清单里启用它，或切换到含钢结构的 profile。',
+          },
+        })
+        return
+      }
+      let body: unknown
+      if (request.method === 'POST') {
+        const text = await readBody(request)
+        try {
+          body = text.trim() === '' ? {} : JSON.parse(text)
+        } catch {
+          json(response, 400, {
+            ok: false,
+            error: { code: 'steel-invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+          })
+          return
+        }
+      }
+      const result = handleSteelApi(steel, {
+        method: request.method ?? 'GET',
+        pathname: url.pathname,
+        search: url.searchParams,
+        body,
+      })
+      json(response, result.status, result.json)
       return
     }
 
