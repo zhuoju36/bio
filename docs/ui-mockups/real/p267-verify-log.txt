@@ -1,4 +1,4 @@
-演示服务 PID=100170（端口 5298，数据 /tmp/p267-arch-data）
+演示服务 PID=100737（端口 5298，数据 /tmp/p267-arch-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5298
 PASS 演示服务就绪（arch-scheme）
 PASS bio-ui dist 含 P235 dock 模块
@@ -132,6 +132,6 @@ PASS 曲线创建全程没有产生点对象
 断言：110/110 通过
 
 # P267 验收日志（选择/框选/Delete + 交互式曲线创建）
-- 时间：2026-11-30T04:27:15.126Z
+- 时间：2026-11-30T04:30:24.640Z
 - 端口：5298（BIO_PROFILE=arch-scheme）
 - 结论：PASS（110/110，失败 0）
