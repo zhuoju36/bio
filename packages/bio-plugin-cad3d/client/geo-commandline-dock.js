@@ -458,7 +458,7 @@ export function createCommandDockTab(doc, options = {}) {
       promptText.textContent = text
       promptText.hidden = !isCustomPrompt
     }
-    if (prompt !== null) prompt.hidden = !isCustomPrompt && chipsOf().length === 0
+    if (prompt !== null) prompt.hidden = false
     if (promptChips !== null) {
       // 行内 chips：命令自己声明的选项优先（P236 交互命令），否则给最常用的
       // 几条默认选项——提示/选项行在空输入时也"点得动"，不是一段静态说明。
