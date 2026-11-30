@@ -857,12 +857,15 @@ export interface DocumentMember {
    *  - 顺序沿多边形周边。正反（逆时针/顺时针）都接受：
    *    内核按对角线叉积 / Newell 法向定局部系，方向只影响局部 z 的正负，
    *    不影响刚度；
-   *  - 角点必须两两不同、相邻边非零、面积非零（共线会被内核当退化单元拒绝，
-   *    文档校验提前报 `member-corners-degenerate`）；
-   *  - **共面**是要求而非承诺：内核把翘曲四边形投影到它自己的局部平面上
-   *    （取对角线叉积为法向），翘曲被抹平——这是近似，不是曲面壳。
-   *    文档校验对**四角面**的非共面给 `member-corners-non-planar` warning，
-   *    派生不阻断。三角面三点自然共面，没有这条检查。
+   *  - 角点必须两两不同、面积非零、四边形不自交（共线 / 自交会被内核当退化
+   *    单元或给出不可解释的 Jacobian；文档校验提前报
+   *    `member-corners-duplicate` / `member-corners-degenerate` /
+   *    `member-corners-self-intersecting`）；
+   *  - **共面**按单位法向方向余弦 `|e1·e3|` 判（与 femrs `shell4.rs` 同式）：
+   *    建模 5e-10、派生 / 求解 1e-9（`surface-quality.ts` 单一来源）。完整壳
+   *    允许翘曲（内核把结点投影到自己的局部平面，是近似），文档校验在超 1e-9 时
+   *    给 `member-corners-non-planar` warning；**纯板 / 纯膜**超 1e-9 是 error
+   *    （它们不投影，派生 / 内核都会拒绝）。三角面三点自然共面，没有这条检查。
    *
    * ## 三角面的行为
    *

@@ -112,11 +112,15 @@ import type {
   TaperStation,
 } from '@zhuoju36/bio-struct-analysis'
 import {
+  SURFACE_MODELING_PLANARITY_TOLERANCE,
   collectMemberReferences,
+  describeSurfacePlanarity,
+  inspectSurface,
   previewArray,
   previewClone,
   previewMirrorCopy,
   previewTransform,
+  surfacePlanarityExceedsModelingTolerance,
 } from '@zhuoju36/bio-struct-model'
 import type {
   ArrayCommand,
@@ -1252,136 +1256,21 @@ function parseReleasesField(
 
 /* ────────────────────── 面构件角点几何（3 / 4 点） ────────────────────── */
 
-/** 三维差。 */
-function sub3(
-  left: readonly [number, number, number],
-  right: readonly [number, number, number],
-): [number, number, number] {
-  return [left[0] - right[0], left[1] - right[1], left[2] - right[2]]
-}
-
-/** 三维叉积。 */
-function cross3(
-  left: readonly [number, number, number],
-  right: readonly [number, number, number],
-): [number, number, number] {
-  return [
-    left[1] * right[2] - left[2] * right[1],
-    left[2] * right[0] - left[0] * right[2],
-    left[0] * right[1] - left[1] * right[0],
-  ]
-}
-
-/**
- * 多边形的 Newell 法向量（未归一化，`|N| = 2 × 面积`）。
- *
- * 与校验器 `validate-document.ts` 的 `polygonNormal` 同一算法（以首点为原点做差，
- * 避免大坐标下的相消误差）。HTTP 入口的退化 / 非共面 / 面积判据必须与文档校验
- * 同一口径，否则会出现"编辑入口放过、打开文档才报"的两套结论。
- */
-function surfacePolygonNormal(
-  corners: readonly Point3[],
-): [number, number, number] {
-  const origin = corners[0]
-  if (origin === undefined) return [0, 0, 0]
-  let nx = 0
-  let ny = 0
-  let nz = 0
-  for (const [index, corner] of corners.entries()) {
-    const next = corners[(index + 1) % corners.length]
-    if (next === undefined) continue
-    const vector = cross3(sub3(corner, origin), sub3(next, origin))
-    nx += vector[0]
-    ny += vector[1]
-    nz += vector[2]
-  }
-  return [nx, ny, nz]
-}
-
-/** 二维方向叉积（用于共线 / 自交判定）。 */
-function orientation2d(
-  a: readonly [number, number],
-  b: readonly [number, number],
-  c: readonly [number, number],
-): number {
-  return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-}
-
-/** `q` 是否落在线段 `a-b` 的包围盒内（仅用于共线情形）。 */
-function onSegment2d(
-  a: readonly [number, number],
-  b: readonly [number, number],
-  q: readonly [number, number],
-): boolean {
-  return (
-    q[0] >= Math.min(a[0], b[0]) - 1e-12 &&
-    q[0] <= Math.max(a[0], b[0]) + 1e-12 &&
-    q[1] >= Math.min(a[1], b[1]) - 1e-12 &&
-    q[1] <= Math.max(a[1], b[1]) + 1e-12
-  )
-}
-
-/** 两条线段是否相交（含共线重叠 / 端点接触；相邻边由调用方排除）。 */
-function segmentsIntersect2d(
-  a: readonly [number, number],
-  b: readonly [number, number],
-  c: readonly [number, number],
-  d: readonly [number, number],
-): boolean {
-  const o1 = orientation2d(a, b, c)
-  const o2 = orientation2d(a, b, d)
-  const o3 = orientation2d(c, d, a)
-  const o4 = orientation2d(c, d, b)
-  if (o1 * o2 < 0 && o3 * o4 < 0) return true
-  const eps = 1e-12
-  if (Math.abs(o1) <= eps && onSegment2d(a, b, c)) return true
-  if (Math.abs(o2) <= eps && onSegment2d(a, b, d)) return true
-  if (Math.abs(o3) <= eps && onSegment2d(c, d, a)) return true
-  if (Math.abs(o4) <= eps && onSegment2d(c, d, b)) return true
-  return false
-}
-
-/**
- * 四角面是否**自交**（"蝴蝶结"）。
- *
- * 判定在法向的主平面上做二维线段相交：只比较两组**非相邻**边
- * （0-1 对 2-3、1-2 对 3-0），相邻边共享顶点当然"相交"。法向取 Newell 法向，
- * 主平面 = 去掉法向绝对值最大的那个坐标轴——与内核"投影到自己的局部平面"
- * 的近似一致，避免把倾斜的蝴蝶结当成合法的翘曲面放过。
- */
-function surfaceCornersSelfIntersect(corners: readonly Point3[]): boolean {
-  if (corners.length !== 4) return false
-  const [c0, c1, c2, c3] = corners
-  if (c0 === undefined || c1 === undefined || c2 === undefined || c3 === undefined) return false
-  const normal = surfacePolygonNormal(corners)
-  const n0 = Math.abs(normal[0])
-  const n1 = Math.abs(normal[1])
-  const n2 = Math.abs(normal[2])
-  const drop = n0 >= n1 && n0 >= n2 ? 0 : n1 >= n2 ? 1 : 2
-  const axisA = drop === 0 ? 1 : 0
-  const axisB = drop === 2 ? 1 : 2
-  const project = (point: Point3): [number, number] => [point[axisA], point[axisB]]
-  const a = project(c0)
-  const b = project(c1)
-  const c = project(c2)
-  const d = project(c3)
-  return segmentsIntersect2d(a, b, c, d) || segmentsIntersect2d(b, c, d, a)
-}
-
 /**
  * 面构件角点的**形状 + 几何**校验（create 与 update 共用）。
  *
  * 检查顺序与文案口径（一次列全，不在第一条返回）：
  *
  *  1. 必须是 3 / 4 个 `[x, y, z]` 有限数；
- *  2. 任意两点不得落在结点容差内（重复点会把两个角点合并成一个结点）；
- *  3. 面积（Newell 法向模长 / 2）必须非零——共线 / 面积为 0 的单元雅可比为零；
- *  4. 四角面必须共面（容差与校验器一致：`max(1e-6, 1e-6·√(2A))`）；
- *  5. 四角面不得自交（蝴蝶结）。
+ *  2. 病态几何：重复点、零面积 / 共线、自交（蝴蝶结）——判据与阈值来自
+ *     `@zhuoju36/bio-struct-model` 透出的 `surface-quality.ts`（单一实现）；
+ *  3. 四角面平面度 `|e1·e3| ≤ 5e-10`（**建模**阈值，方向余弦 + 距离换算）。
  *
- * 第 4 条在**文档校验器里是 warning**（内核会投影抹平翘曲）；点画入口选择 fail-closed
- * 是因为用户刚点出来的四个点本来就可以共面，把"非共面"当成功会悄悄改变用户输入
- * 的几何含义。对既有翘曲面的读取 / 求解不受影响。
+ * 5e-10 比派生 / 内核的 1e-9 更严，保证"建模接受的四边形一定通过派生与内核"。
+ * 建模入口 fail-closed 是因为用户刚点出来的四个点本来就可以共面，把"非共面"当
+ * 成功会悄悄改变用户输入的几何含义。**既有**文档里的翘曲壳读取 / 求解不受影响：
+ * 文档校验对壳只给 warning（超 1e-9，与派生同口径），plate / membrane 仍拒绝。
+ * 提示级病态（极端内角 / 边长比）不在这里拒绝，写入后由文档校验给 warning。
  *
  * @returns 合法时返回角点数组（交给调用方收窄成 `SurfaceCorners`）；否则 `undefined`
  */
@@ -1419,68 +1308,39 @@ function parseSurfaceCorners(
   }
   if (corners.length !== raw.length) return undefined
 
-  // 重复点：任意两点（包括对角）在结点容差内重合都会让派生结点合并、单元退化。
-  for (let left = 0; left < corners.length; left += 1) {
-    for (let right = left + 1; right < corners.length; right += 1) {
-      const a = corners[left]
-      const b = corners[right]
-      if (a === undefined || b === undefined) continue
-      if (nodeKey(a) === nodeKey(b)) {
-        issues.push(
-          issue(
-            'member-corners-duplicate',
-            `${subject} 的第 ${left + 1} 个与第 ${right + 1} 个角点 ` +
-              `${formatSurfacePoint(a)} / ${formatSurfacePoint(b)} 在节点容差 ` +
-              `（${NODE_SNAP_TOLERANCE} m）内重合；派生会把它们合并成同一节点、单元退化。` +
-              '请让每个角点落在不同位置。',
-            `${field}[${right}]`,
-          ),
-        )
-      }
-    }
+  // 病态几何（重复点 / 零面积 / 自交）与平面度都来自
+  // `@zhuoju36/bio-struct-model` 透出的 `surface-quality.ts` 单一实现。
+  // 本入口只拦 `error` 级病态与**建模**平面度 5e-10：
+  //  - 建模接受的四边形一定通过派生（1e-9）与内核（1e-9）；
+  //  - 提示级（极端内角 / 边长比）不在这里拒绝，写入后由文档校验给出 warning；
+  //  - 既有文档里的翘曲壳仍可打开 / 求解（本入口只管新建与改角点）。
+  const quality = inspectSurface(corners)
+  for (const pathology of quality.pathologies) {
+    if (pathology.severity !== 'error') continue
+    const code =
+      pathology.code === 'duplicate-corners'
+        ? 'member-corners-duplicate'
+        : pathology.code === 'degenerate-area'
+          ? 'member-corners-degenerate'
+          : 'member-corners-self-intersecting'
+    const target =
+      pathology.code === 'duplicate-corners'
+        ? `${field}[${String(pathology.corners[1] ?? 0)}]`
+        : field
+    issues.push(issue(code, `${subject} 的 ${pathology.message}`, target))
   }
-
-  const normal = surfacePolygonNormal(corners)
-  const doubleArea = Math.hypot(normal[0], normal[1], normal[2])
-  if (!(doubleArea > 0) || !Number.isFinite(doubleArea)) {
-    issues.push(
-      issue(
-        'member-corners-degenerate',
-        `${subject} 的 ${corners.length === 3 ? '三角面' : '四角面'}共线或面积为零` +
-          `（2 × 面积 = ${String(Number(doubleArea.toPrecision(6)))}）；` +
-          '单元的雅可比会为零，内核必然拒绝。请重新点取角点，不要落在同一条线上。',
-        field,
-      ),
-    )
-    return undefined
-  }
+  if (quality.fatal) return undefined
 
   if (corners.length === 4) {
-    // 共面性：与文档校验器同一容差（大板 CAD 尾差不算翘曲，小板的 µm 级翘曲不放过）。
-    const planeTolerance = Math.max(NODE_SNAP_TOLERANCE, 1e-6 * Math.sqrt(doubleArea))
-    for (const [index, corner] of corners.entries()) {
-      const delta = sub3(corner, corners[0] as Point3)
-      const distance = Math.abs(
-        (delta[0] * normal[0] + delta[1] * normal[1] + delta[2] * normal[2]) / doubleArea,
-      )
-      if (distance > planeTolerance) {
-        issues.push(
-          issue(
-            'member-corners-non-planar',
-            `${subject} 的第 ${index + 1} 个角点离另外三点确定的平面 ${String(Number(distance.toPrecision(6)))} m，` +
-              `超过共面容差 ${String(Number(planeTolerance.toPrecision(6)))} m：本入口只接受平面四角面。` +
-              'femrs 的平壳会把翘曲投影抹平，这不是曲面壳；请把四个角点放到同一个工作平面上。',
-            `${field}[${index}]`,
-          ),
-        )
-      }
-    }
-    if (surfaceCornersSelfIntersect(corners)) {
+    const planarity = quality.planarity
+    if (planarity !== undefined && surfacePlanarityExceedsModelingTolerance(planarity)) {
       issues.push(
         issue(
-          'member-corners-self-intersecting',
-          `${subject} 的四个角点沿顺序连成了自交的"蝴蝶结"（非相邻边相交）；` +
-            '派生的面积与法向会互相抵消，刚度不可解释。请按周边顺序重新点取（不要交叉）。',
+          'member-corners-non-planar',
+          `${subject} 的四个 corners 不共面：${describeSurfacePlanarity(planarity)}，` +
+            `超过建模容差 ${SURFACE_MODELING_PLANARITY_TOLERANCE.toExponential(0)}：本入口只接受平面四角面。` +
+            'femrs 的平壳会把翘曲投影抹平，这不是曲面壳；请把四个角点放到同一个工作平面上。' +
+            '（既有文档里的翘曲壳仍可打开 / 求解；这里只拦新建与改角点。）',
           field,
         ),
       )

@@ -123,6 +123,14 @@ import { massSourceDefinitionIssues } from './mass-sources.ts'
 // 端部释放的写法/机构规则必须与 IR 校验、派生**同一份实现**：
 // 三处各写一遍必然漂移成"文档说合法、IR 说机构"。
 import { parseReleaseEnd, releaseMechanismIssues } from './releases.ts'
+import {
+  SURFACE_MODELING_PLANARITY_TOLERANCE,
+  SURFACE_SOLVER_PLANARITY_TOLERANCE,
+  describeSurfacePlanarity,
+  inspectSurface,
+  surfacePlanarityExceedsModelingTolerance,
+  surfacePlanarityExceedsSolverTolerance,
+} from './surface-quality.ts'
 import type { ReleaseDof } from './model.ts'
 // 库来源去重与导入去重必须是**同一份判定**：两处各写一份，迟早会漂移成
 // "校验器说没改、导入却认为改过"，于是文档里多出一条看不出原因的重复定义。
@@ -750,46 +758,6 @@ function checkMemberVertices(
   }
 }
 
-
-/** 向量差（`a − b`）。 */
-function sub3(a: Point3, b: Point3): [number, number, number] {
-  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-/** 叉积。 */
-function cross3(
-  a: readonly [number, number, number],
-  b: readonly [number, number, number],
-): [number, number, number] {
-  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
-
-/**
- * 多边形的 Newell 法向量（未归一化，`|N| = 2×面积`）；三角面 / 四角面通用。
- *
- * 以首点为原点做差：大坐标下直接算 `Σ p_i × p_{i+1}` 会有相消误差，
- * 而平移不改变闭合多边形的 Newell 和。
- */
-function polygonNormal(
-  corners: readonly Point3[],
-): [number, number, number] {
-  const origin = corners[0]
-  if (origin === undefined) return [0, 0, 0]
-  let nx = 0
-  let ny = 0
-  let nz = 0
-  for (const [index, corner] of corners.entries()) {
-    const next = corners[(index + 1) % corners.length]
-    if (next === undefined) continue
-    const a = sub3(corner, origin)
-    const b = sub3(next, origin)
-    const c = cross3(a, b)
-    nx += c[0]
-    ny += c[1]
-    nz += c[2]
-  }
-  return [nx, ny, nz]
-}
 
 /** 数值的紧凑显示；`toPrecision` 用来消掉浮点累加尾差。 */
 function formatNumber(value: number): string {
@@ -4641,58 +4609,77 @@ export function validateProjectDocument(
           )
         }
 
-        const duplicateEdge = corners.findIndex((corner, index) => {
-          const next = corners[(index + 1) % corners.length]
-          return next !== undefined && nodeKey(corner) === nodeKey(next)
-        })
-        const normal = polygonNormal(corners)
-        const doubleArea = Math.hypot(normal[0], normal[1], normal[2])
-        const shape = corners.length === 3 ? '三角面（3 个角点）' : '四个角点'
-        if (duplicateEdge >= 0) {
+        // 病态几何（重复点 / 零面积 / 自交 / 极端内角与边长比）与平面度全部来自
+        // `surface-quality.ts` 的同一份判定：编辑入口、文档、派生、IR 校验、内核
+        // 看到的是同一个标准。这里只决定"哪一级别人命"。
+        const quality = inspectSurface(corners, { nodeTolerance: NODE_SNAP_TOLERANCE })
+        for (const pathology of quality.pathologies) {
+          const code =
+            pathology.code === 'duplicate-corners'
+              ? 'member-corners-duplicate'
+              : pathology.code === 'degenerate-area'
+                ? 'member-corners-degenerate'
+                : pathology.code === 'self-intersecting'
+                  ? 'member-corners-self-intersecting'
+                  : pathology.code === 'extreme-corner-angle'
+                    ? 'member-corners-extreme-angle'
+                    : 'member-corners-extreme-edge-ratio'
           add(
-            'member-corners-degenerate',
-            `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 corners 第 ` +
-              `${formatScalar(duplicateEdge + 1)} 个与第 ` +
-              `${formatScalar(((duplicateEdge + 1) % corners.length) + 1)} 个角点` +
-              `在结点容差（${NODE_SNAP_TOLERANCE} m）内重合；派生会把它们合并成同一结点，单元退化。`,
-            'error',
+            code,
+            `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 ${pathology.message}`,
+            pathology.severity,
             member.id,
           )
-        } else if (!Number.isFinite(doubleArea) || doubleArea === 0) {
-          add(
-            'member-corners-degenerate',
-            `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 ${shape} 共线或面积为零` +
-              `（2×面积 = ${formatScalar(doubleArea)}）；单元的雅可比会为零，内核必然拒绝。`,
-            'error',
-            member.id,
-          )
-        } else if (corners.length === 4) {
+        }
+        // 已经报了重复 / 零面积 / 自交时，平面度在退化几何上没有意义，不再叠加。
+        if (!quality.fatal && corners.length === 4) {
           // 共面性只对四角面有意义：三点自然共面（三角壳的 DKT 弯曲按三结点平面
           // 建立局部系，不存在"翘曲被抹平"这件事）。
-          // 容差取"结点容差"与"面积的 1e-6 平方根"的较大者——大板上 CAD 尾差
-          // 不应被当成翘曲，而小板上 1 µm 的翘曲也不该放过。
-          const planeTolerance = Math.max(NODE_SNAP_TOLERANCE, 1e-6 * Math.sqrt(doubleArea))
-          const offPlane = corners
-            .map((corner, index) => {
-              const delta = sub3(corner, corners[0])
-              const distance = Math.abs(
-                (delta[0] * normal[0] + delta[1] * normal[1] + delta[2] * normal[2]) / doubleArea,
+          //
+          // 判据是**方向余弦** `|e1·e3|`（与 femrs `shell4.rs`、派生同一公式），
+          // 不再用离面距离：距离与余弦量纲不同，且会随板尺寸缩放（旧口径
+          // `max(1e-6, 1e-6·√(2A))` 在 1 m 板上比 1e-9 余弦宽三四个数量级）。
+          const planarity = quality.planarity
+          if (planarity !== undefined) {
+            const purePlate = surfaceBehavior === 'plate' || surfaceBehavior === 'membrane'
+            const projector = !purePlate
+            if (surfacePlanarityExceedsSolverTolerance(planarity)) {
+              add(
+                'member-corners-non-planar',
+                `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的四个 corners 不共面：` +
+                  `${describeSurfacePlanarity(planarity)} > ` +
+                  `${SURFACE_SOLVER_PLANARITY_TOLERANCE.toExponential(0)}` +
+                  (projector
+                    ? '（壳 warning 阈值，与派生 / femrs 纯板膜同口径）。' +
+                      (surfaceBehavior === 'none'
+                        ? '只导荷面不派生单元，但导荷的四条边与 45° 屈服线按角点投影到同一平面，' +
+                          '翘曲会让分配只是近似。请把四个角点放到同一工作平面。'
+                        : 'femrs 的平壳按对角线叉积定法向、把结点投影到自己的局部平面，翘曲会被抹平；' +
+                          '这是近似，不是曲面壳。若有意为之请确认建模假定，否则修正角点。')
+                    : '（纯板 / 纯膜上限，femrs 报 [INCLINED_SURFACE_NOT_SUPPORTED]）。' +
+                      '纯板 / 纯膜的方向约束按面法向定义，翘曲面没有单一法向，派生会报 ' +
+                      'surface-warped-unsupported；它们也不会像完整壳那样投影。' +
+                      '请改用 shell 或细分网格。'),
+                projector ? 'warning' : 'error',
+                member.id,
               )
-              return { index, distance }
-            })
-            .filter((entry) => entry.distance > planeTolerance)
-          if (offPlane.length > 0) {
-            const farthest = offPlane.reduce((a, b) => (a.distance >= b.distance ? a : b))
-            add(
-              'member-corners-non-planar',
-              `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的四个 corners 不共面：` +
-                `第 ${formatScalar(farthest.index + 1)} 个角点离平面 ${formatScalar(farthest.distance)} m` +
-                `（容差 ${formatScalar(planeTolerance)} m）。` +
-                'femrs 的平壳按对角线叉积定法向、把结点投影到自己的局部平面，翘曲会被抹平；' +
-                '这是近似，不是曲面壳。若有意为之请确认建模假定，否则修正角点。',
-              'warning',
-              member.id,
-            )
+            } else if (
+              purePlate &&
+              surfacePlanarityExceedsModelingTolerance(planarity)
+            ) {
+              // 建模标准（5e-10）更严：既有模型在 (5e-10, 1e-9] 内仍可求解，
+              // 但新建 / 改角点会在编辑入口被拒；这里提示同一标准，不阻断打开。
+              add(
+                'member-corners-non-planar',
+                `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的四个 corners 不共面：` +
+                  `${describeSurfacePlanarity(planarity)} 超过建模容差 ` +
+                  `${SURFACE_MODELING_PLANARITY_TOLERANCE.toExponential(0)}，但在派生 / 内核容差 ` +
+                  `${SURFACE_SOLVER_PLANARITY_TOLERANCE.toExponential(0)} 之内：既有模型仍可打开、可求解；` +
+                  '新建或改角点会被编辑入口拒绝。请把四个角点放到同一工作平面上。',
+                'warning',
+                member.id,
+              )
+            }
           }
         }
       }

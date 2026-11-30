@@ -80,6 +80,10 @@ membrane4-corotational   4 结点，E/ν/thickness；只收面内牵引；无温
 支持；翘曲（非平面）四边形仍报 `surface-warped-unsupported`（含内核错误码
 `INCLINED_SURFACE_NOT_SUPPORTED`，便于对日志）。
 
+> **补充（P287）**：平面性判据与阈值收进 `bio-struct-analysis/src/surface-quality.ts`
+> 单一实现；派生 / IR / 内核保持 1e-9，**建模（创建 / 改角点）改为 5e-10**（更严），
+> 完整壳仍只 warning、允许投影。见 [P287](../p287-surface-quality.md)。
+
 `buckling` / `time-history` / `response-spectrum` / `staged-construction` 在
 `declaredAnalysisType` 里会被收敛成 `linear`，所以派生层另按**原始工况类型**
 先挡一次（`surface-behavior-analysis-unsupported`）；IR 校验再按**逐工况**判一次——

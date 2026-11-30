@@ -346,11 +346,13 @@ test('快照：派生失败原因原样下发（翘曲面 → surface-warped-uns
   }
   const snapshot = buildStructSnapshot(fakeAnalysisService({ document: () => document }))
 
-  // 文档校验器不会报派生器的错误；属性面板要说明"为什么不能算"
-  // 只能引用这里下发的原文，不能自己写一句硬编码的"未实现"。
+  // 纯板 / 纯膜超 1e-9 在**文档校验**就是 error（与派生 / 内核同判据），
+  // 所以这里先看到文档不自洽的拒绝打开，原因里带着派生会用的同一个错误码。
+  // 属性面板显示的必须仍是服务端原文，而不是客户端硬编码的"未实现"。
   assert.equal(typeof snapshot.derivationError, 'string')
+  assert.match(snapshot.derivationError ?? '', /member-corners-non-planar/)
   assert.match(snapshot.derivationError ?? '', /surface-warped-unsupported/)
-  assert.match(snapshot.derivationError ?? '', /构件 1 /)
+  assert.match(snapshot.derivationError ?? '', /构件 1（surface）/)
   assert.equal(snapshot.memberToElements, undefined)
 })
 

@@ -11,5 +11,6 @@
 export * from './model.ts'
 export * from './section.ts'
 export * from './derive.ts'
+export * from './surface-quality.ts'
 export * from './store.ts'
 export * from './generate-frame.ts'

@@ -2943,7 +2943,7 @@ test('板/墙：三角面三点自然共面，不报 member-corners-non-planar',
   )
 })
 
-test('板/墙：三角面退化（共线 / 相邻点重合）仍报 member-corners-degenerate', () => {
+test('板/墙：三角面退化（共线 / 相邻点重合）报 member-corners-degenerate / -duplicate', () => {
   const collinear = validateProjectIssues(
     docWithSlab({
       points: [
@@ -2974,7 +2974,10 @@ test('板/墙：三角面退化（共线 / 相邻点重合）仍报 member-corne
     }),
     baseRegistries(),
   )
-  assert.ok(codes(duplicate).includes('member-corners-degenerate'), '相邻角点重合')
+  assert.ok(
+    codes(duplicate).includes('member-corners-duplicate'),
+    '相邻角点重合：两条路径同码（编辑入口也是 member-corners-duplicate）',
+  )
 })
 
 test('板/墙：corners 与 points 不一致时报 member-corners-inconsistent（error）', () => {
@@ -3018,7 +3021,7 @@ test('板/墙：四角点不共面时给 warning（内核会投影到局部平�
   )
 })
 
-test('板/墙：corners 相邻点重合报 member-corners-degenerate（error）', () => {
+test('板/墙：corners 相邻点重合报 member-corners-duplicate（error）', () => {
   const issues = validateProjectIssues(
     docWithSlab({
       corners: [
@@ -3030,7 +3033,7 @@ test('板/墙：corners 相邻点重合报 member-corners-degenerate（error）'
     }),
     baseRegistries(),
   )
-  assert.ok(codes(issues).includes('member-corners-degenerate'))
+  assert.ok(codes(issues).includes('member-corners-duplicate'))
 })
 
 test('板/墙：points 不是两个对角角点时报 member-points-invalid', () => {
