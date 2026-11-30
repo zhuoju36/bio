@@ -302,7 +302,7 @@ try {
     text.replace(/\s+/g, ''),
   )
   expect(tabLabels.length === 2, '底部只有两个共享标签', JSON.stringify(tabLabels))
-  expect(tabLabels[0].includes('命令') && tabLabels[1].includes('AI'), '标签依次为命令 / AI', JSON.stringify(tabLabels))
+  expect(tabLabels[0].includes('AI') && tabLabels[1].includes('命令'), '标签依次为 AI / 命令', JSON.stringify(tabLabels))
   expect((await tabButton('ai').getAttribute('aria-selected')) === 'true', '默认激活 AI 标签')
   expect((await page.locator('.bio-ai-assistant.is-dock').count()) === 1, 'AI 面板整体在 dock 的 AI 标签里')
   expect((await page.locator('[data-role="dock-panel"][data-dock-tab="command"]').count()) === 1, '命令标签有自己的内容区')
