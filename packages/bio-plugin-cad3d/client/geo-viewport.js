@@ -2493,6 +2493,11 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
     for (const surface of data.surfaces) {
       if (!surface.visible) continue
+      if (surface.kind === 'polysurface') {
+        // 多重曲面：网格/边折线随文档保存，直接画，不等内核（P259）。
+        addSurfaceMesh(surface, surface, isSelected(surface))
+        continue
+      }
       if (surface.kind !== 'planar-surface') {
         // 生成曲面：文档层只给元数据，网格在内核会话里；未就绪时不画（不伪造）。
         const record = surfaceSession?.get?.(surface.id)

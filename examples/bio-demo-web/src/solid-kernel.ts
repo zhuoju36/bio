@@ -46,6 +46,7 @@ import type {
   GeoBrepKernel,
   GeoBrepOp,
   GeoBrepResult,
+  GeoBrepSnapshot,
   GeoCurveControlPoints,
   GeoCurveId,
   GeoCurveInfo,
@@ -706,6 +707,18 @@ export class SolidKernelClient
 
   async buildGeoSurfaceChain(steps: readonly GeoBrepChainStep[]): Promise<GeoBrepResult> {
     return this.#enqueue<GeoBrepResult>('brep-chain', { steps })
+  }
+
+  async captureGeoBrep(brepId: string): Promise<GeoBrepSnapshot> {
+    return this.#enqueue<GeoBrepSnapshot>('brep-capture', { brepId })
+  }
+
+  async captureGeoSurface(surfaceId: GeoSurfaceId): Promise<GeoBrepSnapshot> {
+    return this.#enqueue<GeoBrepSnapshot>('surface-capture', { surfaceId })
+  }
+
+  async restoreGeoBrep(bytes: Uint8Array): Promise<GeoBrepResult> {
+    return this.#enqueue<GeoBrepResult>('brep-restore', { bytes })
   }
 
   async tessellateGeoBrep(

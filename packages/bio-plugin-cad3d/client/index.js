@@ -257,6 +257,7 @@ import {
   blockDefinitionsIn,
   blockInstanceTransform,
   blockInstancesIn,
+  buildDrawData,
   collectBounds,
   currentLayer,
   describeObject,
@@ -318,6 +319,7 @@ import {
   buildFlipPatch,
   buildJoinPayload,
   buildOffsetSurfacePayload,
+  buildPolySurfacePayload,
   buildSewPayload,
   buildShellSurfacePayload,
   buildSurfaceCreatePayload,
@@ -335,6 +337,7 @@ import {
   surfaceEdgeSelection,
   surfaceHistoryReason,
   surfaceHistorySelection,
+  surfacePolySurfaceReason,
   trimPlaneOf,
 } from './geo-surface-commands.js'
 import { createGeoSurfaceSession } from './geo-surface-session.js'
@@ -4402,6 +4405,62 @@ export default {
             return { ok: true, id: created.id, payload: payload.payload }
           },
         })
+      },
+      polysurface: async () => {
+        const current = geoSession.getState()
+        const reason = surfacePolySurfaceReason(current, session.getState())
+        if (reason !== null) return { ok: false, message: reason }
+        const selection = surfaceHistorySelection(current)
+        const sources = selection.surfaces
+        if (sources.length === 0) {
+          return { ok: false, message: '先选中至少 1 个曲面，再生成多重曲面。' }
+        }
+        const steps = []
+        for (const object of sources) {
+          const chain = await surfaceSession.chainSteps(object.id)
+          if (chain.ok !== true) return chain
+          steps.push(...chain.steps)
+        }
+        let chainedBrepId = null
+        try {
+          let snapshotBody
+          if (sources.length === 1) {
+            // 单张曲面：ensure 后直接捕获 surface-N 或历史面的 brep-N。
+            const ensured = await surfaceSession.ensure(sources[0].id, current.document)
+            if (ensured.ok !== true) return ensured
+            snapshotBody =
+              typeof ensured.brepId === 'string'
+                ? { brepId: ensured.brepId }
+                : { surfaceId: ensured.surfaceId }
+          } else {
+            // 多张曲面：按 Join 同一条重建链先缝成 brep-N，再整体捕获。
+            steps.push({ type: 'sew', sourceCount: sources.length })
+            const chained = await brepSession.buildChain(steps)
+            if (chained.ok !== true) return chained
+            chainedBrepId = chained.brepId
+            snapshotBody = { brepId: chained.brepId }
+          }
+          const snapshot = await brepSession.snapshot(snapshotBody)
+          if (snapshot.ok !== true) return snapshot
+          const payload = buildPolySurfacePayload(
+            sources.map((object) => object.id),
+            snapshot,
+          )
+          if (payload.ok !== true) return payload
+          const created = await geoSession.create(payload.payload)
+          if (created.ok !== true) return created
+          if (typeof created.id === 'string' && created.id !== '') geoSession.select(created.id)
+          notify(
+            `已生成多重曲面 ${String(created.id)}：${snapshot.faceCount ?? 0} 面 / ` +
+              `${snapshot.edgeCount ?? 0} 边，面积 ${formatArea(snapshot.area)}；` +
+              'B-Rep 快照、拓扑与显示网格已写入文档（一条 undo，保存/重开保留）。',
+            'info',
+          )
+          return { ok: true, id: created.id }
+        } finally {
+          // 临时缝合结果只用于捕获；快照成功与否都不留在 B-rep 结果列表里。
+          if (chainedBrepId !== null) await brepSession.dispose(chainedBrepId)
+        }
       },
       trimCurve: async () => {
         const before = surfaceHistorySelection(geoSession.getState())
@@ -8669,6 +8728,7 @@ export default {
      *  - `currentLayer()` 当前图层定义（没有图层时 null）；
      *  - `selectLayer(id)` 在图层面板里选中某层（rename/color/delete 的目标）；
      *  - `surfaceState()` 每个曲面对象的内核会话状态（surfaceId/area/loading/error，P172）；
+     *  - `polySurfaceState()` 多重曲面文档自带网格摘要（P259，不依赖内核）；
      *  - `meshState()` 每个已建内核网格对象的状态（meshId/loading/error/measure，P176/M5b）；
      *  - `brepState()` B-rep 结果列表 + 显示模式 + 选中体/选中面（P181/M4）；
      *  - `selectBody(id)` / `selectBodies(ids)` 选中实体（截面要两个）；
@@ -8763,6 +8823,22 @@ export default {
       currentLayer: () => currentLayer(geoSession.getState().document) ?? null,
       selectLayer: (id) => geoSession.selectLayer(typeof id === 'string' ? id : null),
       surfaceState: () => surfaceSession.state(),
+      /** P259：多重曲面的文档自带显示网格（不依赖内核）。 */
+      polySurfaceState: () => {
+        const data = buildDrawData(geoSession.getState().document)
+        return data.surfaces
+          .filter((surface) => surface.kind === 'polysurface')
+          .map((surface) => ({
+            id: surface.id,
+            vertexCount: Math.floor((surface.positions?.length ?? 0) / 3),
+            triangleCount: Math.floor((surface.indices?.length ?? 0) / 3),
+            edgeCount: Array.isArray(surface.edges) ? surface.edges.length : 0,
+            faceCount: surface.faceCount ?? 0,
+            area: surface.area ?? null,
+            bounds: surface.bounds ?? null,
+            visible: surface.visible === true,
+          }))
+      },
       curveState: () => curveSession.state(),
       meshState: () => meshSession.state(),
       /** P245：SDF 客户端会话状态（树/选择/预览/错误）与视口预览摘要。 */
