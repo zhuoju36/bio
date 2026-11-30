@@ -274,6 +274,9 @@ try {
     note(`截图 ${resolve(SCREENSHOT_DIR, name)}`)
   }
   async function typeCommand(text) {
+    if (!(await commandInput().isVisible())) {
+      await page.locator('[data-role="dock-tab"][data-dock-tab="command"]').click()
+    }
     await commandInput().click()
     await commandInput().fill(text)
     await commandInput().press('Enter')
