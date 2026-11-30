@@ -329,15 +329,15 @@ test('M1 网格编辑命令族：预览/应用/取消与角度/边/上限参数'
 
   // 帮助：?mesh.weld 列出用法与全部选项；? 索引里出现六条命令族。
   const help = formatOptionFamilyHelp('mesh.weld')
-  assert.match(help, /mesh\.weld \[preview\|apply\|cancel\|angle/)
+  assert.match(help, /mesh\.weld \[prompt\|preview\|apply\|cancel\|angle/)
   assert.match(help, /焊接角度/)
   const index = formatOptionsIndex()
   for (const usage of [
-    'mesh.weld [preview|apply|cancel|angle',
-    'mesh.unweld [preview|apply|cancel|angle',
+    'mesh.weld [prompt|preview|apply|cancel|angle',
+    'mesh.unweld [prompt|preview|apply|cancel|angle',
     'mesh.cleanup [preview|apply|cancel]',
     'mesh.normals [preview|apply|cancel|unify|flip]',
-    'mesh.fillholes [preview|apply|cancel|max',
+    'mesh.fillholes [prompt|preview|apply|cancel|max',
     'mesh.boundary',
   ]) {
     assert.ok(index.includes(usage), usage)
@@ -397,9 +397,9 @@ test('M2 网格减面/平滑/重建命令族：参数解析、互斥与非法值
   // 帮助：新族出现在索引与单独帮助里。
   const index = formatOptionsIndex()
   for (const usage of [
-    'mesh.reduce [preview|apply|cancel|ratio',
+    'mesh.reduce [prompt|preview|apply|cancel|ratio',
     'mesh.smooth [preview|apply|cancel|laplacian',
-    'mesh.rebuild [preview|apply|cancel|length',
+    'mesh.rebuild [prompt|preview|apply|cancel|length',
   ]) {
     assert.ok(index.includes(usage), usage)
   }
@@ -466,7 +466,7 @@ test('M3 网格切割/修剪/合并/边线命令族：参数解析与非法值',
 
   const index = formatOptionsIndex()
   for (const usage of [
-    'mesh.boolean [union|difference|intersection|preview',
+    'mesh.boolean [prompt|union|difference|intersection|preview',
     'mesh.split [preview|apply|cancel|offset',
     'mesh.trim [preview|apply|cancel|plane',
     'mesh.join [preview|apply|cancel|tolerance',
