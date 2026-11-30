@@ -534,6 +534,18 @@ export interface GeoShellSurfaceDef {
 export interface GeoPolySurfaceFaceInfo {
   /** 面面积（m²，内核精确积分）。 */
   readonly area: number
+  /**
+   * 这张面在 `mesh` 里占用的**连续三角形数**（P261 面选择用）。
+   *
+   * 内核 tessellate 按 `TopExp_Explorer` 的面顺序逐面追加三角形，因此第 i 张面
+   * 的三角形区间 = 前面各张 `triangleCount` 的前缀和；存每个面的计数就够把
+   * Raycaster 命中的三角形序号映射回 B-Rep 面号，不必再存一整份
+   * `faceOfTriangle`（大对象能省 4 字节/三角）。没有三角化的面计数为 0。
+   *
+   * P259 文档没有这个字段（旧对象）：缺省 = 面/三角形映射不可用，选择层按
+   * "未映射"降级，不伪造面号。
+   */
+  readonly triangleCount?: number
 }
 
 /**
@@ -592,6 +604,15 @@ export interface GeoPolySurfaceDef {
   bounds: { readonly min: Vec3; readonly max: Vec3 }
   /** `BRepCheck_Analyzer` 的有效性（不是"没抛异常"）。 */
   valid: boolean
+  /**
+   * 逐面颜色覆盖（P261）：key = `topology.faces` 的 0 基面号（十进制字符串），
+   * value = `#RRGGBB`。没有覆盖的面继续用对象/图层色。
+   *
+   * 为什么不塞进 `topology.faces[i].color`：拓扑是**几何摘要**，颜色是显示样式；
+   * 拆开后 patch 只改 `faceColors`、拓扑保持内核捕获原样，复制/保存/重开时也
+   * 不会把样式混进几何校验。
+   */
+  faceColors?: Readonly<Record<string, string>>
   style?: GeoStyle
 }
 
