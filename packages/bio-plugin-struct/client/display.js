@@ -6,7 +6,7 @@
  * `displayMode` 仍然只决定框架与节点的画法；两者互不影响。
  *
  * 为什么抽成独立模块：`viewport.js` 依赖 three 与 `/vendor/jsm/**`，Node 测试
- * import 不了它；而"`wire` 模式**绝不能**去建 `BoxGeometry`"是性能契约的
+ * import 不了它；而"`wire` 模式**绝不能**去建逐构件实体几何"是性能契约的
  * 关键决策，必须能被测试用替身函数钉住（计数断言 `buildMemberMesh` 为 0 次）。
  *
  * 本模块**不 import three**：它只按模式把"画什么"分派给注入的 builder，
@@ -35,7 +35,7 @@ export function isDisplayMode(value) {
 
 /**
  * 模式 → 构建路径。非法值一律按默认 `wire` 处理（宁可画轻的，不要
- * 因为一个坏偏好去建 10 万份 BoxGeometry）。
+ * 因为一个坏偏好去建 10 万份逐构件实体几何）。
  *
  * @param {unknown} mode
  * @returns {'wire'|'solid'}
