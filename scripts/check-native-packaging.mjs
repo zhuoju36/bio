@@ -105,7 +105,6 @@ if (exists(WORKFLOW)) {
 } else {
   console.log('检查 2/8：打包脚本/文档存在；未提供可选打包 workflow（不阻塞）。')
 }
-}
 
 // ── 3. npm 包的发布边界 ────────────────────────────────────────────
 const PACKAGE_JSON = 'packages/bio-occt-native/package.json'
