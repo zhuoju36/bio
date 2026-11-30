@@ -173,6 +173,9 @@ function fakeKernel(
     surfaceFillet: false,
     surfaceMatch: false,
     surfaceNetwork: false,
+    brepFillet: false,
+    brepBlend: false,
+    brepUntrim: false,
     nativeOnly: ['surfaceControlNet', 'untrim'],
   }
   return {

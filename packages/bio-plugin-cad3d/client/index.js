@@ -258,7 +258,11 @@ import {
 import {
   applyFaceColors,
   buildExtractedPolySurfacePayload,
+  buildSplitPolySurfacePayload,
+  checkPolySurfaceRebuild,
   collectPolySurfaceSelectionTarget,
+  splitFaceGroupsByEdges,
+  splitFaceGroupsByFace,
 } from './geo-polysurface-subobject.js'
 import {
   blockDefinitionInstanceCount,
@@ -4514,6 +4518,13 @@ export default {
           const built = buildExtractedPolySurfacePayload(
             keepSources ? object.id : '',
             snapshot,
+            {
+              // P266：ExtractSrf 记 extract、Explode 记 explode；faces 只有 1 张。
+              // `historySourceId` 让 Explode（sources 为空）也能保留溯源。
+              op: keepSources ? 'extract' : 'explode',
+              faces: [faceIndex],
+              historySourceId: object.id,
+            },
           )
           if (built.ok !== true) return built
           payloads.push(built.payload)
@@ -4778,7 +4789,8 @@ export default {
 
       /** OffsetSrf：预览链 → 写 offset-surface 文档对象；失败零写入。 */
       offsetSrf: async () => {
-        const target = requiredSurfaceObjects('trim')
+        // P266：scalar 模式接受 1 个曲面或 1 个多重曲面（多面 B-Rep 直接作链底）。
+        const target = requiredSurfaceObjects('scalar')
         if (target.error !== undefined) return { ok: false, message: target.error }
         const object = target.objects[0]
         if (object === undefined) return { ok: false, message: '偏移目标已失效，请重新选择曲面。' }
@@ -4795,7 +4807,7 @@ export default {
           allowNegative: true,
           perform: async (distance) => {
             const current = geoSession.getState()
-            const reason = surfaceEditReason(current, session.getState(), 'trim')
+            const reason = surfaceEditReason(current, session.getState(), 'scalar')
             if (reason !== null) return { ok: false, message: reason }
             const currentObject = selectedSurfaceObjects(current).objects[0]
             if (currentObject === undefined || currentObject.id !== object.id) {
@@ -4827,7 +4839,7 @@ export default {
 
       /** Shell：面/壳按壁厚加厚成实体；预览失败零写入。 */
       shell: async () => {
-        const target = requiredSurfaceObjects('trim')
+        const target = requiredSurfaceObjects('scalar')
         if (target.error !== undefined) return { ok: false, message: target.error }
         const object = target.objects[0]
         if (object === undefined) return { ok: false, message: '壳目标已失效，请重新选择曲面。' }
@@ -4843,7 +4855,7 @@ export default {
           defaultValue: '0.1',
           perform: async (thickness) => {
             const current = geoSession.getState()
-            const reason = surfaceEditReason(current, session.getState(), 'trim')
+            const reason = surfaceEditReason(current, session.getState(), 'scalar')
             if (reason !== null) return { ok: false, message: reason }
             const currentObject = selectedSurfaceObjects(current).objects[0]
             if (currentObject === undefined || currentObject.id !== object.id) {
@@ -5045,6 +5057,148 @@ export default {
           'info',
         )
         return { ok: true, count: payloads.length, sources: objects.map((object) => object.id) }
+      },
+
+      /**
+       * Split（P266）：按选中的**面**或**边**把 1 个多重曲面拆成多个对象。
+       *
+       * 语义（Rhino Split 的多重曲面版）：
+       *  - 按面：选中面一组 + 其余面一组（选全部面 = 没有分割意义，拒绝）；
+       *  - 按边：把选中的边当"剪开"，按面邻接图取连通分量（分不开就拒绝）。
+       *
+       * 两种输入一次只接受一种（面/边混选无法定义优先级，猜一个会做出用户
+       * 没要求的切割）。结果与 P261 Explode 一样在**同一事务**里删除原对象，
+       * 因此结果不带 `sources`（引用保护会 409），改用 `editHistory` 溯源。
+       * 整批 = 一条 undo；内核失败时零写入。
+       */
+      splitPolySurface: async () => {
+        const state = geoSession.getState()
+        const target = collectPolySurfaceSelectionTarget(subSelection.snapshot().selections)
+        if (target.faces.length === 0 && target.edges.length === 0) {
+          return { ok: false, message: '先选中多重曲面的面或边再分割。' }
+        }
+        if (target.faces.length > 0 && target.edges.length > 0) {
+          return {
+            ok: false,
+            message:
+              `分割一次只接受一种输入：当前同时选了 ${target.faces.length} 张面和 ` +
+              `${target.edges.length} 条边，请只留一种再执行。`,
+          }
+        }
+        if (target.byObject.length !== 1) {
+          return {
+            ok: false,
+            message: `分割一次只处理 1 个多重曲面（当前 ${target.byObject.length} 个）；请一次选一个对象的面/边。`,
+          }
+        }
+        const group = target.byObject[0]
+        const object = findObject(state.document, group.objectId)
+        if (object === undefined || object.kind !== 'polysurface') {
+          return {
+            ok: false,
+            message: `选中的子对象 ${String(group.objectId)} 不是多重曲面（对象可能已被删除）。`,
+          }
+        }
+        const split =
+          target.faces.length > 0
+            ? splitFaceGroupsByFace(object, group.faceIndices)
+            : splitFaceGroupsByEdges(object, group.edgeIndices)
+        if (split.ok !== true) return { ok: false, message: split.message }
+        if (split.rejected.length > 0) {
+          notify(
+            `忽略了 ${split.rejected.length} 个越界的${target.faces.length > 0 ? '面' : '边'}号：` +
+              `${split.rejected.join(', ')}；请确认选择的是当前对象。`,
+            'warn',
+          )
+        }
+        const captured = await brepSession.splitFaces(
+          object.brepBase64,
+          split.groups.map((entry) => entry.faceIndices),
+        )
+        if (captured.ok !== true) return captured
+        if (captured.parts.length !== split.groups.length) {
+          return {
+            ok: false,
+            message:
+              `内核只返回 ${captured.parts.length} 块（请求 ${split.groups.length} 块），` +
+              '结果不完整，未写文档。',
+          }
+        }
+        const payloads = []
+        for (const part of captured.parts) {
+          const built = buildSplitPolySurfacePayload(
+            { sourceId: object.id, op: 'split' },
+            part.faceIds,
+            part,
+          )
+          if (built.ok !== true) return built
+          payloads.push(built.payload)
+        }
+        // 同一条事务：建结果 + 删原对象（sources 为空，删除保护不拦）。
+        const result = await geoSession.script([
+          { op: 'create', objects: payloads },
+          { op: 'delete', ids: [object.id] },
+        ])
+        if (result.ok !== true) return result
+        subSelection.clearSelection()
+        notify(
+          `已把 ${object.id} 分割成 ${payloads.length} 个多重曲面（` +
+            `${target.faces.length > 0 ? `按面 ${group.faceIndices.length} 张` : `按边 ${group.edgeIndices.length} 条`}）；` +
+            '原对象已删除，结果记录 derive 历史，一条 undo。',
+          'info',
+        )
+        return { ok: true, ids: result.ids ?? [], count: payloads.length, sourceId: object.id }
+      },
+
+      /**
+       * 重建多重曲面（P266）：restore → capture → 写回同一个对象。
+       *
+       * 只处理**恰好 1 个**多重曲面：每个对象一条 undo，多对象会变成 N 条 undo，
+       * 违反"一条命令 = 一条 undo"。面数变了（B-Rep 被别处改过/字节升级）时照常
+       * 重建但明确提示——逐面颜色按新面数裁剪由 store 负责。
+       */
+      rebuildPolySurface: async () => {
+        const state = geoSession.getState()
+        const ids = Array.isArray(state.selectedIds) ? state.selectedIds : []
+        const objects = []
+        for (const id of ids) {
+          const object = findObject(state.document, id)
+          if (object !== undefined && object.kind === 'polysurface') objects.push(object)
+        }
+        if (objects.length === 0) {
+          return { ok: false, message: '先选中 1 个多重曲面再重建。' }
+        }
+        if (objects.length > 1) {
+          return {
+            ok: false,
+            message: `重建一次只处理 1 个多重曲面（当前选中 ${objects.length} 个）；一次一条 undo。`,
+          }
+        }
+        const object = objects[0]
+        const captured = await brepSession.recaptureSnapshot(object.brepBase64)
+        if (captured.ok !== true) return captured
+        const checked = checkPolySurfaceRebuild(object, captured.snapshot)
+        if (checked.ok !== true) return checked
+        const rebuilt = await geoSession.recapturePolySurface(object.id, captured.snapshot)
+        if (rebuilt.ok !== true) return rebuilt
+        const faceText = checked.faceCountChanged
+          ? `面数 ${checked.previousFaceCount} → ${checked.nextFaceCount}（逐面颜色按新面数裁剪）`
+          : `${checked.nextFaceCount} 面`
+        notify(
+          `已重建多重曲面 ${object.id}：${faceText}，面积 ${formatArea(checked.nextArea)}` +
+            (Math.abs(checked.nextArea - checked.previousArea) > 1e-9
+              ? `（原 ${formatArea(checked.previousArea)}）`
+              : '') +
+            '；一条 undo。',
+          'info',
+        )
+        return {
+          ok: true,
+          id: object.id,
+          faceCount: checked.nextFaceCount,
+          faceCountChanged: checked.faceCountChanged,
+          area: checked.nextArea,
+        }
       },
 
       /** 清除选中面的颜色覆盖（P261，只改样式，一条 undo）。 */

@@ -131,6 +131,10 @@ const ICONS = {
   extract: svg('<path d="M4 5h9v14H4z"/><path d="M13 7h7v10h-7z" opacity="0.55"/><path d="M15 12h3M16.5 10.5v3"/>'),
   explode: svg('<path d="M12 12l-6-7M12 12l6-7M12 12l-7 5M12 12l7 5M12 12v8"/><circle cx="12" cy="12" r="1.6"/>'),
   'face-color': svg('<path d="M4 5h16v14H4z"/><path d="M12 5v14"/><path d="M4 12h8" opacity="0.55"/><path d="M15 9h3v3h-3z" opacity="0.55"/>'),
+  split: svg('<path d="M4 5h16v14H4z"/><path d="M12 3v18"/><path d="M4 5l8 14M20 5l-8 14" opacity="0.55"/>'),
+  'fillet-edge': svg('<path d="M4 20V9a5 5 0 0 1 5-5h11"/><path d="M8 20v-7a1 1 0 0 1 1-1h9" opacity="0.55"/><path d="M3 21h18" opacity="0.35"/>'),
+  'blend-edge': svg('<path d="M4 20V9a5 5 0 0 1 5-5h11"/><path d="M4 20c0-6 4-10 12-11" opacity="0.55"/><path d="M3 21h18" opacity="0.35"/>'),
+  'untrim-face': svg('<path d="M4 5h16v14H4z"/><path d="M8 9h8v6H8z" opacity="0.55"/><path d="M2 12h3M19 12h3M12 2v3M12 19v3" opacity="0.55"/>'),
 }
 
 function fail(message, code = 'surface-edit-unavailable') {
@@ -169,7 +173,8 @@ export function selectedSurfaceObjects(geoState) {
  *
  * @param {object} geoState `geoSession.getState()` 快照
  * @param {object} kernelState `solidSession.getState()` 快照（内核 ready/busy）
- * @param {'sew'|'trim'} mode
+ * @param {'sew'|'trim'|'scalar'} mode `scalar` = 偏移/壳这种"恰好 1 个曲面"的历史
+ *   命令（P266 起也接受多重曲面：多面 B-Rep 直接作为内核偏移/壳的链底）
  */
 export function surfaceEditReason(geoState, kernelState, mode) {
   if (kernelState?.busy === true) return '正在执行三维操作，请稍候。'
@@ -191,15 +196,24 @@ export function surfaceEditReason(geoState, kernelState, mode) {
       ? '先选中至少 2 个曲面（拉伸/旋转/放样/扫掠/补面/矩形面）。'
       : '先选中 1 个曲面（拉伸/旋转/放样/扫掠/补面/矩形面）。'
   }
-  const notSurface = objects.find((object) => !isGeneratedSurfaceObject(object))
+  // P266：偏移/壳也接受多重曲面（多面 B-Rep 作链底）。其余模式仍只吃曲面：
+  // 缝合/修剪是曲面级操作，把多重曲面塞进去语义会变（它已经是持久化 B-Rep）。
+  const allowedForMode = (object) =>
+    isGeneratedSurfaceObject(object) ||
+    (mode === 'scalar' && isRecord(object) && object.kind === 'polysurface')
+  const notSurface = objects.find((object) => !allowedForMode(object))
   if (notSurface !== undefined) {
-    return `只接受曲面对象；选中的 ${String(notSurface.id)} 不是曲面（kind=${String(notSurface.kind)}）。`
+    return mode === 'scalar'
+      ? `只接受曲面或多重曲面；选中的 ${String(notSurface.id)} 是 ${String(notSurface.kind)}。`
+      : `只接受曲面对象；选中的 ${String(notSurface.id)} 不是曲面（kind=${String(notSurface.kind)}）。`
   }
   if (mode === 'sew' && objects.length < 2) {
     return `缝合至少需要 2 个曲面（当前选中 ${objects.length} 个）。`
   }
-  if (mode === 'trim' && objects.length !== 1) {
-    return `修剪需要恰好 1 个曲面（当前选中 ${objects.length} 个）。`
+  if ((mode === 'trim' || mode === 'scalar') && objects.length !== 1) {
+    return mode === 'scalar'
+      ? `偏移/壳需要恰好 1 个曲面或 1 个多重曲面（当前选中 ${objects.length} 个）。`
+      : `修剪需要恰好 1 个曲面（当前选中 ${objects.length} 个）。`
   }
   return null
 }
@@ -277,6 +291,62 @@ export const SURFACE_EXPLODE_COMMAND_ID = 'cad3d.surface.explode'
 /** 清除选中面的颜色覆盖（恢复对象/图层色）。 */
 export const SURFACE_FACE_COLOR_CLEAR_COMMAND_ID = 'cad3d.surface.face-color-clear'
 
+/* ───────────────── P266 面级 Split / 重建 / 能力阻塞 ───────────────── */
+
+/** 面级分割（按选中的面或边把多重曲面拆成多个对象）。 */
+export const SURFACE_SPLIT_COMMAND_ID = 'cad3d.surface.split'
+/** 面级编辑后重建（内核重新捕获快照写回同一个对象，一条 undo）。 */
+export const SURFACE_POLY_REBUILD_COMMAND_ID = 'cad3d.surface.polysurface-rebuild'
+/** 边圆角 FilletEdge：能力表 brepFillet 为 native-only，本批明确禁用。 */
+export const SURFACE_FILLET_EDGE_COMMAND_ID = 'cad3d.surface.fillet-edge'
+/** 边混接 BlendEdge：能力表 brepBlend 为 native-only，本批明确禁用。 */
+export const SURFACE_BLEND_EDGE_COMMAND_ID = 'cad3d.surface.blend-edge'
+/** 面反修剪 Untrim（面级）：能力表 brepUntrim 为 native-only，本批明确禁用。 */
+export const SURFACE_UNTRI_M_FACE_COMMAND_ID = 'cad3d.surface.untrim-face'
+
+/**
+ * 面级分割的选择计划：多重曲面的**面或边**（两种模式共用一个命令）。
+ *
+ * `required: true` 让命令一进入就切到子对象档（面/边 chips 都在提示行）：
+ * 分割必须知道"沿哪里切开"，预选整对象没有意义。C3 的 `kinds` 允许两档，
+ * 点面/点边都能进候选；动作层再判"只选了一种"。
+ */
+export const SURFACE_POLY_SPLIT_SELECTION = Object.freeze({
+  label: '多重曲面面/边',
+  min: 1,
+  action: '分割',
+  subObjects: Object.freeze({
+    kinds: Object.freeze(['poly-face', 'poly-edge']),
+    min: 1,
+    label: '多重曲面面/边',
+    action: '分割',
+    required: true,
+  }),
+})
+
+/** 重建多重曲面的对象选择计划：≥1 个多重曲面。 */
+export const SURFACE_POLY_REBUILD_SELECTION = Object.freeze({
+  label: '多重曲面',
+  kinds: Object.freeze(['polysurface']),
+  min: 1,
+  action: '重建',
+})
+
+/**
+ * 能力阻塞原因（P266 的面级 B-rep 三项）。
+ *
+ * 与 {@link surfaceNativeBlockedReason} 分开：那一条说的是"wasm 不支持、切
+ * native 可解"，而这三项在 K3 native 上也还是 false（B-rep 编辑未绑定），
+ * 文案必须把两条都说出来，否则用户会切到 native 再撞一次墙。
+ */
+export function surfaceNativeBrepBlockedReason(feature, label, detail) {
+  return (
+    `${label}需要原生 OCCT 的 B-rep 编辑能力 ${feature}（后端未绑定该功能）：` +
+    'wasm 能力表为 false，K3 native 的 brep 也未绑定；' +
+    `本版本只登记能力表与命令禁用原因，不伪造结果。${detail}`
+  )
+}
+
 /**
  * 面子对象选择计划（ExtractSrf / 清除面颜色共用）：
  * `subObjects.required` 让命令一进入就切到「面」档，点对象不会被误当成输入。
@@ -319,6 +389,27 @@ function polySurfaceFaceBaseReason(geoState, kernelState) {
     return typeof message === 'string' && message !== '' ? message : '三维内核未就绪。'
   }
   return null
+}
+
+/**
+ * 面级分割为什么不可用（P266）；可用时返回 null。
+ *
+ * 只判"能不能开工"（忙/内核/文档），与 ExtractSrf 同一口径；"选的面/边够不够、
+ * 分不分得开"由动作层用纯函数判（`splitFaceGroupsByFace` / `splitFaceGroupsByEdges`），
+ * 因为那些结论要在拿到选中子对象后才知道。
+ */
+export function surfaceSplitReason(geoState, kernelState) {
+  return polySurfaceFaceBaseReason(geoState, kernelState)
+}
+
+/**
+ * 重建多重曲面为什么不可用（P266）；可用时返回 null。
+ *
+ * 重建要内核 restore + capture：内核没就绪时按钮禁用并给原因；选择是否恰好
+ * 是多重曲面由动作层复核（selection 计划只允许 polysurface）。
+ */
+export function surfacePolyRebuildReason(geoState, kernelState) {
+  return polySurfaceFaceBaseReason(geoState, kernelState)
 }
 
 /**
@@ -1020,18 +1111,18 @@ export function createGeoSurfaceCommands({
       '偏移曲面…',
       450,
       'offset-srf',
-      reasonFor('trim'),
+      reasonFor('scalar'),
       () => actions.offsetSrf(),
-      'OffsetSrf：选中 1 个曲面，沿法向偏移成新的 offset-surface 文档对象；预览失败零写入，一条 undo',
+      'OffsetSrf：选中 1 个曲面或多重曲面，沿法向偏移成新的 offset-surface 文档对象（多面 B-Rep 直接作链底）；预览失败零写入，一条 undo',
     ),
     command(
       SURFACE_SHELL_COMMAND_ID,
       '壳曲面…',
       451,
       'shell',
-      reasonFor('trim'),
+      reasonFor('scalar'),
       () => actions.shell(),
-      'Shell：选中 1 张面/壳，按壁厚加厚成实体（shell-surface 文档对象）；一条 undo，失败保留来源',
+      'Shell：选中 1 张面/壳（或 1 个多重曲面），按壁厚加厚成实体（shell-surface 文档对象）；一条 undo，失败保留来源',
     ),
     command(
       SURFACE_EDGE_SRF_COMMAND_ID,
@@ -1135,6 +1226,71 @@ export function createGeoSurfaceCommands({
       enabled: () => polySurfaceFaceBaseReason(getGeoState(), undefined) === null,
       disabledReason: () => polySurfaceFaceBaseReason(getGeoState(), undefined) ?? '',
     },
+    {
+      ...command(
+        SURFACE_SPLIT_COMMAND_ID,
+        '分割多重曲面…',
+        452.9,
+        'split',
+        () => surfaceSplitReason(getGeoState(), getKernelState()),
+        () => actions.splitPolySurface(),
+        'Split：选中多重曲面的面或边把对象拆成多个 polysurface（面 = 选中面一块/其余一块；边 = 按剪开的边取连通分量）；原对象删除，结果记录 editHistory，一条 undo',
+      ),
+      selection: SURFACE_POLY_SPLIT_SELECTION,
+      enabled: () => surfaceSplitReason(getGeoState(), getKernelState()) === null,
+      disabledReason: () => surfaceSplitReason(getGeoState(), getKernelState()) ?? '',
+    },
+    {
+      ...command(
+        SURFACE_POLY_REBUILD_COMMAND_ID,
+        '重建多重曲面…',
+        452.95,
+        'rebuild',
+        () => surfacePolyRebuildReason(getGeoState(), getKernelState()),
+        () => actions.rebuildPolySurface(),
+        'Rebuild：用内核重新捕获选中多重曲面的 B-Rep/拓扑/网格写回同一个对象（面级编辑后刷新）；保留样式/逐面颜色/溯源，一条 undo',
+      ),
+      selection: SURFACE_POLY_REBUILD_SELECTION,
+      enabled: () => surfacePolyRebuildReason(getGeoState(), getKernelState()) === null,
+      disabledReason: () => surfacePolyRebuildReason(getGeoState(), getKernelState()) ?? '',
+    },
+    blockedCommand(
+      SURFACE_FILLET_EDGE_COMMAND_ID,
+      '边圆角…',
+      452.97,
+      'fillet-edge',
+      surfaceNativeBrepBlockedReason(
+        'brepFillet',
+        '边圆角（FilletEdge）',
+        '阻塞点：wasm 没有接线 BRepFilletAPI_MakeFillet；native K3 也没有 B-rep 编辑绑定。',
+      ),
+      'FilletEdge：能力表 brepFillet 为 native-only 且当前构建未绑定；不拿曲面圆角（FilletSrf）近似',
+    ),
+    blockedCommand(
+      SURFACE_BLEND_EDGE_COMMAND_ID,
+      '边混接…',
+      452.98,
+      'blend-edge',
+      surfaceNativeBrepBlockedReason(
+        'brepBlend',
+        '边混接（BlendEdge）',
+        '阻塞点：wasm 没有接线 BRepFilletAPI 的变半径/混合过渡；native 未绑定。',
+      ),
+      'BlendEdge：能力表 brepBlend 为 native-only 且当前构建未绑定；不伪造结果',
+    ),
+    blockedCommand(
+      SURFACE_UNTRI_M_FACE_COMMAND_ID,
+      '反修剪面…',
+      452.99,
+      'untrim-face',
+      surfaceNativeBrepBlockedReason(
+        'brepUntrim',
+        '面反修剪（Untrim 面）',
+        '阻塞点：面级反修剪要"取 B-Rep 面的底层曲面 + 重建未修剪边界"，属 native B-rep 编辑；' +
+          'K3 的 untrim 是控制网语义（rebuildFace），不是 B-Rep 面的反修剪。',
+      ),
+      'Untrim（面级）：能力表 brepUntrim 为 native-only 且当前构建未绑定；曲面级恢复修剪请用「恢复修剪…」',
+    ),
     blockedCommand(
       'cad3d.surface.blend',
       '混接曲面…',

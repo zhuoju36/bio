@@ -362,7 +362,9 @@ function normalizeCapabilityFeatures(value) {
  *
  * 明确两层限制：
  *  - **native-only**：`trimHistory` / `untrim` / `surfaceControlNet` / `surfaceBlend`
- *    在 wasm 后端恒不可用（能力表静态分类，不是"暂未实现"）；
+ *    / `surfaceFillet` / `surfaceMatch` / `surfaceNetwork` / `brepFillet` /
+ *    `brepBlend` / `brepUntrim` 在 wasm 后端恒不可用（能力表静态分类，不是
+ *    "暂未实现"；P266 的面级 B-rep 三项同属这一类）；
  *  - **wasm 有限**：按曲线修剪要求闭合且共面的边界（内核用棱柱布尔实现）。
  *
  * 文档级 trim/join/untrim 不依赖内核 trimHistory/untrim：历史是文档对象，

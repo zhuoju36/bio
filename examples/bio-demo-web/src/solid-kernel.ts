@@ -721,6 +721,18 @@ export class SolidKernelClient
     return this.#enqueue<GeoBrepSnapshot>('brep-capture-face', { brepId, faceId })
   }
 
+  async captureGeoBrepFaces(
+    brepId: string,
+    faceIds: readonly number[],
+  ): Promise<GeoBrepSnapshot> {
+    // 面号数组跨线程是结构化克隆的副本：显式转成普通数组，避免调用方后续
+    // 复用同一个可变数组导致请求体与快照口径不一致。
+    return this.#enqueue<GeoBrepSnapshot>('brep-capture-faces', {
+      brepId,
+      faceIds: [...faceIds],
+    })
+  }
+
   async restoreGeoBrep(bytes: Uint8Array): Promise<GeoBrepResult> {
     return this.#enqueue<GeoBrepResult>('brep-restore', { bytes })
   }

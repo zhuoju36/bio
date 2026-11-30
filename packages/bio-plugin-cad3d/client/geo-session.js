@@ -59,6 +59,8 @@ export const GEO_ENDPOINTS = Object.freeze({
   blockEditSave: '/api/geo/block/edit/save',
   blockEditCancel: '/api/geo/block/edit/cancel',
   /** 脚本事务（M8/P185）：{actions} 原子执行、一条 undo。 */
+  // 多重曲面重建（P266）：面级编辑后把内核重新捕获的完整快照写回同一个对象。
+  recapturePolySurface: '/api/geo/polysurfaces/recapture',
   script: '/api/geo/script',
   /** AI 工具表 / 调用（M8/P185）。 */
   aiTools: '/api/geo/ai/tools',
@@ -730,6 +732,43 @@ export function createGeoSession(options = {}) {
   }
 
   /**
+   * 多重曲面重建（P266）：`POST /api/geo/polysurfaces/recapture`。
+   *
+   * 与 `update` 分开是刻意的：`update` 的 patch 白名单里没有几何字段（改几何
+   * 只能重新 capture），重建是那条 capture 路径的文档侧终点，请求体必须带
+   * **完整**快照（brepBase64/topology/mesh/area/bounds/valid）。服务端再做一次
+   * 全量文档校验，失败时零写入（一条 undo 都没有）。
+   *
+   * @param {string} id 多重曲面 id（`sf-N`）
+   * @param {object} snapshot 内核快照（HTTP 形态：mesh 是 base64）
+   */
+  async function recapturePolySurface(id, snapshot) {
+    const blocked = guardWrite()
+    if (blocked !== null) return blocked
+    if (typeof id !== 'string' || id === '') {
+      return fail('重建多重曲面需要对象 id。', 'geo-invalid-parameter')
+    }
+    if (!isRecord(snapshot)) {
+      return fail('重建需要内核快照（brepBase64/topology/mesh）。', 'geo-invalid-parameter')
+    }
+    return withBusy(async () => {
+      const result = await requestJson(GEO_ENDPOINTS.recapturePolySurface, {
+        payload: {
+          id,
+          brepBase64: snapshot.brepBase64,
+          topology: snapshot.topology,
+          mesh: snapshot.mesh,
+          area: snapshot.area,
+          bounds: snapshot.bounds,
+          valid: snapshot.valid === true,
+        },
+      })
+      if (!result.ok) return result
+      return applyDocument(result.payload, { keepSelection: true })
+    })
+  }
+
+  /**
    * 批量更新（M7）：`POST /api/geo/update/batch`，服务端把整批写成**一条 undo**。
    *
    * 这是 Gumball 拖拽、移动/旋转/缩放对话框、复制命令共用的写入口：
@@ -1217,6 +1256,7 @@ export function createGeoSession(options = {}) {
     createBatch,
     update,
     updateBatch,
+    recapturePolySurface,
     remove,
     // 图层：新建/改名改色/删除/当前层/改归属（P171）。
     createLayer,
