@@ -1,11 +1,12 @@
 /**
- * 交互式绘制 Line/Polyline（P236）：**纯逻辑 + 命令会话**。
+ * 交互式绘制 Line/Polyline/点/圆/椭圆/弧/样条/NURBS（P236 + P267）：
+ * **纯逻辑 + 命令会话**。
  *
- * 与旧点选命令（`cad3d.geo.line` / `cad3d.geo.polyline`）的区别：
+ * 与旧点选命令（`cad3d.geo.line` / `cad3d.geo.polyline` / 先建点再选点）的区别：
  *  - 旧命令要求先建两个/多个点对象，再点选那些点；
  *  - 本命令直接在视口点击或输入坐标取点，创建的是 v4 曲线的**坐标直写**
- *    形态（`{kind:'line', start:[x,y,z], end:[x,y,z]}` /
- *    `{kind:'polyline', points:[[x,y,z],…], closed}`），不产生点对象。
+ *    形态（line/polyline 的坐标数组、circle/arc/ellipse/spline/nurbs-curve 的
+ *    中心/法向/半径/拟合点/极点），不产生点对象。
  *
  * 分工：
  *  - 文本/数值层是纯函数（坐标解析、payload 组装、提示文案、轴锁），可以在
@@ -22,14 +23,36 @@
  *    Front/Right 时点出来的线落在竖起来的平面上。
  */
 
-import { distance } from './geo-model.js'
+import { distance, planeBasis, sampleCurveObject } from './geo-model.js'
 import { normalizeCPlane } from './geo-cplane.js'
+import { clampedUniformKnots, sampleNurbsPoints } from './geo-nurbs.js'
 
 /** 两个取点之间的最小距离（m）：重合点会让 line/closed polyline 退化。 */
 export const DRAW_MIN_POINT_DISTANCE = 1e-6
 
-/** 支持的命令模式。 */
-export const DRAW_MODES = Object.freeze(['line', 'polyline'])
+/** 支持的命令模式（P267：点/圆/椭圆/弧/样条/NURBS 与 line/polyline 同一状态机）。 */
+export const DRAW_MODES = Object.freeze([
+  'line',
+  'polyline',
+  'point',
+  'circle',
+  'ellipse',
+  'arc',
+  'spline',
+  'nurbs',
+])
+
+/** 每个模式的固定取点数（连续模式不在表里）；取满即提交。 */
+const FIXED_POINT_MODES = Object.freeze({
+  point: 1,
+  line: 2,
+  circle: 2,
+  ellipse: 3,
+  arc: 3,
+})
+
+/** 连续取点、Enter 结束的模式。 */
+const CONTINUOUS_MODES = Object.freeze(['polyline', 'spline', 'nurbs'])
 
 function isPoint3(value) {
   return (
@@ -49,9 +72,23 @@ function clean(value) {
   return Object.is(value, -0) || Math.abs(value) < 1e-12 ? 0 : value
 }
 
+const MODE_LABELS = Object.freeze({
+  line: '直线',
+  polyline: '多段线',
+  point: '点',
+  circle: '圆',
+  ellipse: '椭圆',
+  arc: '弧',
+  spline: '样条',
+  nurbs: '控制点曲线',
+})
+
 function modeLabel(mode) {
-  return mode === 'polyline' ? '多段线' : '直线'
+  return MODE_LABELS[mode] ?? '曲线'
 }
+
+/** 三点弧 / 圆心-起点-终点（P267）：圆心模式提交前换算成文档要求的三点弧。 */
+export const ARC_MODES = Object.freeze(['three-point', 'center'])
 
 /** 焦点在输入框/对话框里时，键盘属于文本编辑，绘制快捷键不抢。 */
 function isEditableTarget(target) {
@@ -123,16 +160,185 @@ export function parseDrawPoint(text, options = {}) {
   return { ok: true, point, relative: false, values }
 }
 
+/* ── 小向量工具（预览与坐标直写 payload 共用；不引入 three） ────── */
+
+const PREVIEW_DOCUMENT = Object.freeze({ tolerance: 1e-9 })
+
+function vecSub(a, b) {
+  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+function vecAdd(a, b) {
+  return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+function vecScale(vector, factor) {
+  return [vector[0] * factor, vector[1] * factor, vector[2] * factor]
+}
+
+function vecDot(a, b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+function vecCross(a, b) {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ]
+}
+
+function vecLength(vector) {
+  return Math.hypot(vector[0], vector[1], vector[2])
+}
+
+function vecNormalize(vector) {
+  const length = vecLength(vector)
+  if (!(length > 0)) return undefined
+  return [vector[0] / length, vector[1] / length, vector[2] / length]
+}
+
+function normalOf(options) {
+  const plane = normalizeCPlane(options?.cplane)
+  return vecNormalize(plane.normal) ?? [0, 0, 1]
+}
+
+/** 平面内半径：去掉沿法向的分量，点略微离面也能得到正确半径。 */
+function planarRadius(center, point, normal) {
+  const delta = vecSub(point, center)
+  const along = vecDot(delta, normal)
+  return vecLength(vecSub(delta, vecScale(normal, along)))
+}
+
+/**
+ * 圆心 + 起点 + 终点 → 三点弧的 `through`（中点）。
+ *
+ * 以当前工作平面法向为弧平面；从起点到终点取归一化正扫角（0 < sweep < 2π）。
+ * 退化（半径为零、起终点重合）返回 undefined，由调用方报内联错误。
+ */
+function arcThroughFromCenter(center, start, end, normal) {
+  const basis = planeBasis(normal)
+  const radius = planarRadius(center, start, normal)
+  if (!(radius > DRAW_MIN_POINT_DISTANCE)) return undefined
+  const startVector = vecSub(start, center)
+  const endVector = vecSub(end, center)
+  const startAngle = Math.atan2(vecDot(startVector, basis.v), vecDot(startVector, basis.u))
+  const endAngle = Math.atan2(vecDot(endVector, basis.v), vecDot(endVector, basis.u))
+  let sweep = (endAngle - startAngle) % (Math.PI * 2)
+  if (sweep < 0) sweep += Math.PI * 2
+  if (sweep <= 1e-9 || Math.PI * 2 - sweep <= 1e-9) return undefined
+  const angle = startAngle + sweep / 2
+  return vecAdd(
+    center,
+    vecAdd(
+      vecScale(basis.u, radius * Math.cos(angle)),
+      vecScale(basis.v, radius * Math.sin(angle)),
+    ),
+  )
+}
+
+/** 圆/椭圆的采样点（首尾重复，供预览去尾后闭合）。 */
+function sampleEllipsePath(center, normal, majorRadius, minorRadius, rotation) {
+  return sampleCurveObject(PREVIEW_DOCUMENT, {
+    kind: 'ellipse',
+    center,
+    normal,
+    majorRadius,
+    minorRadius,
+    rotation,
+  }).points
+}
+
+/** 椭圆创建参数（中心 + 长轴端点 + 短轴端点）；退化返回 message。 */
+function ellipseGeometry(points, options) {
+  const normal = normalOf(options)
+  const center = points[0]
+  const majorPoint = points[1]
+  const minorPoint = points[2]
+  const majorVector = vecSub(majorPoint, center)
+  const majorAlong = vecDot(majorVector, normal)
+  const planarMajor = vecSub(majorVector, vecScale(normal, majorAlong))
+  const majorRadius = vecLength(planarMajor)
+  if (!(majorRadius > DRAW_MIN_POINT_DISTANCE)) {
+    return { ok: false, message: '长轴端点与中心重合，请换一个位置。' }
+  }
+  const majorDirection = vecNormalize(planarMajor)
+  const minorDirection = vecNormalize(vecCross(normal, majorDirection))
+  if (majorDirection === undefined || minorDirection === undefined) {
+    return { ok: false, message: '无法确定椭圆平面，请换一个工作平面。' }
+  }
+  const minorAlong = vecDot(vecSub(minorPoint, center), minorDirection)
+  let major = majorRadius
+  let minor = Math.abs(minorAlong)
+  const basis = planeBasis(normal)
+  let rotation = Math.atan2(vecDot(majorDirection, basis.v), vecDot(majorDirection, basis.u))
+  if (!(minor > DRAW_MIN_POINT_DISTANCE)) {
+    return { ok: false, message: '短轴端点落在长轴上（短半轴为 0），请换一个位置。' }
+  }
+  // 文档约束 majorRadius ≥ minorRadius：用户先点长轴、后点短轴只是习惯，
+  // 若短轴反而更长就交换半轴并转 90°，曲线形状不变。
+  if (minor > major) {
+    const swap = major
+    major = minor
+    minor = swap
+    rotation += Math.PI / 2
+  }
+  return {
+    ok: true,
+    geometry: {
+      center: copyPoint(center),
+      normal,
+      majorRadius: major,
+      minorRadius: minor,
+      rotation,
+    },
+  }
+}
+
+/** NURBS 自动次数：2 极点为 1 次，3 极点 2 次，≥4 极点 3 次（clamped uniform 节点）。 */
+export function autoNurbsDegree(poleCount) {
+  if (!Number.isInteger(poleCount) || poleCount < 2) return 0
+  return Math.min(3, poleCount - 1)
+}
+
+/** 连续模式的 NURBS 文档 payload（极点坐标直写 + 自动 clamped 节点）。 */
+export function buildNurbsPayload(points) {
+  const list = Array.isArray(points) ? points : []
+  if (list.length < 2 || !list.every(isPoint3)) {
+    return { ok: false, message: `控制点曲线至少需要 2 个极点（当前 ${list.length} 个）。` }
+  }
+  const degree = autoNurbsDegree(list.length)
+  const knots = clampedUniformKnots(degree, list.length)
+  if (knots === null) {
+    return { ok: false, message: `无法为 ${list.length} 个极点生成 ${degree} 次节点。` }
+  }
+  return {
+    ok: true,
+    payload: {
+      kind: 'nurbs-curve',
+      degree,
+      controlPoints: list.map(copyPoint),
+      knots: knots.knots,
+      multiplicities: knots.multiplicities,
+      periodic: false,
+    },
+  }
+}
+
 /**
  * 状态 → 创建请求体。commit 前最后一道校验：点数/闭合/退化都拦在客户端，
  * 避免把一条必然 422 的请求发出去。
  *
+ * `options.cplane` 决定圆/椭圆/弧/控制点曲线落在哪个平面；`options.arcMode`
+ * 选择弧的三点/圆心起终点换算。旧调用（两个参数）行为不变。
+ *
  * @param {unknown} mode
  * @param {unknown} points
  * @param {unknown} closed
+ * @param {{cplane?:unknown, arcMode?:unknown}} [options]
  * @returns {{ok:true, payload:object} | {ok:false, message:string}}
  */
-export function buildDrawPayload(mode, points, closed = false) {
+export function buildDrawPayload(mode, points, closed = false, options = {}) {
   const list = Array.isArray(points) ? points : []
   if (mode === 'line') {
     if (list.length !== 2 || !list.every(isPoint3)) {
@@ -168,7 +374,211 @@ export function buildDrawPayload(mode, points, closed = false) {
       },
     }
   }
+  if (mode === 'point') {
+    if (list.length !== 1 || !isPoint3(list[0])) {
+      return { ok: false, message: `点需要 1 个位置（当前 ${list.length} 个）。` }
+    }
+    return { ok: true, payload: { kind: 'point', point: copyPoint(list[0]) } }
+  }
+  if (mode === 'circle') {
+    if (list.length !== 2 || !list.every(isPoint3)) {
+      return { ok: false, message: `圆需要圆心和半径点（当前 ${list.length} 个点）。` }
+    }
+    const normal = normalOf(options)
+    const radius = planarRadius(list[0], list[1], normal)
+    if (!(radius > DRAW_MIN_POINT_DISTANCE)) {
+      return { ok: false, message: '半径点与圆心重合，请换一个位置。' }
+    }
+    return {
+      ok: true,
+      payload: {
+        kind: 'circle',
+        center: copyPoint(list[0]),
+        normal,
+        radius,
+      },
+    }
+  }
+  if (mode === 'ellipse') {
+    if (list.length !== 3 || !list.every(isPoint3)) {
+      return { ok: false, message: `椭圆需要中心和长轴、短轴三个点（当前 ${list.length} 个点）。` }
+    }
+    const built = ellipseGeometry(list, options)
+    if (built.ok !== true) return built
+    return { ok: true, payload: { kind: 'ellipse', ...built.geometry } }
+  }
+  if (mode === 'arc') {
+    if (list.length !== 3 || !list.every(isPoint3)) {
+      return { ok: false, message: `弧需要三个点（当前 ${list.length} 个点）。` }
+    }
+    if (options.arcMode === 'center') {
+      const normal = normalOf(options)
+      const through = arcThroughFromCenter(list[0], list[1], list[2], normal)
+      if (through === undefined) {
+        return { ok: false, message: '圆心、起点、终点无法确定一段弧（起终点重合？）。' }
+      }
+      return {
+        ok: true,
+        payload: {
+          kind: 'arc',
+          start: copyPoint(list[1]),
+          through,
+          end: copyPoint(list[2]),
+        },
+      }
+    }
+    const degenerate = vecLength(vecCross(vecSub(list[1], list[0]), vecSub(list[2], list[0])))
+    if (!(degenerate > DRAW_MIN_POINT_DISTANCE)) {
+      return { ok: false, message: '三点共线或重合，无法确定弧，请换一个经过点。' }
+    }
+    return {
+      ok: true,
+      payload: { kind: 'arc', start: copyPoint(list[0]), through: copyPoint(list[1]), end: copyPoint(list[2]) },
+    }
+  }
+  if (mode === 'spline') {
+    if (list.length < 2 || !list.every(isPoint3)) {
+      return { ok: false, message: `样条至少需要 2 个拟合点（当前 ${list.length} 个）。` }
+    }
+    for (let index = 1; index < list.length; index += 1) {
+      if (distance(list[index - 1], list[index]) <= DRAW_MIN_POINT_DISTANCE) {
+        return { ok: false, message: '相邻两个拟合点重合，请删除重复点后再结束。' }
+      }
+    }
+    return {
+      ok: true,
+      payload: { kind: 'spline', fitPoints: list.map(copyPoint), closed: false },
+    }
+  }
+  if (mode === 'nurbs') return buildNurbsPayload(list)
   return { ok: false, message: `未知绘制模式「${String(mode)}」。` }
+}
+
+/**
+ * 预览形状（纯函数，验收可直接断言，不依赖 three）。
+ *
+ * 返回 `markers`（已取点 + 光标点，画成小方块）与 `path`（实际橡皮筋折线）。
+ * 圆/椭圆/弧/样条/NURBS 的 path 是采样折线；point 没有 path；line/polyline
+ * 的 path 就是 markers。closed 为 true 时视口自动补回边。
+ *
+ * @param {unknown} mode
+ * @param {unknown} points
+ * @param {unknown} cursor
+ * @param {{cplane?:unknown, arcMode?:unknown}} [options]
+ * @returns {{path:number[][], markers:number[][], closed:boolean}}
+ */
+export function drawPreviewShape(mode, points, cursor, options = {}) {
+  const list = Array.isArray(points) ? points.filter(isPoint3).map(copyPoint) : []
+  const markers = list.map(copyPoint)
+  if (isPoint3(cursor)) {
+    const last = markers[markers.length - 1]
+    if (last === undefined || distance(last, cursor) > 1e-9) markers.push(copyPoint(cursor))
+  }
+  const fallback = { path: markers.map(copyPoint), markers, closed: false }
+  if (mode === 'point') return { path: [], markers, closed: false }
+  if (mode === 'line' || mode === 'polyline') return fallback
+  if (mode === 'circle') {
+    const center = list[0]
+    const radiusPoint = list[1] ?? (isPoint3(cursor) ? cursor : undefined)
+    if (center === undefined || radiusPoint === undefined) return fallback
+    const normal = normalOf(options)
+    const radius = planarRadius(center, radiusPoint, normal)
+    if (!(radius > DRAW_MIN_POINT_DISTANCE)) return fallback
+    const sampled = sampleEllipsePath(center, normal, radius, radius, 0)
+    return {
+      path: sampled.slice(0, Math.max(0, sampled.length - 1)),
+      markers,
+      closed: true,
+    }
+  }
+  if (mode === 'ellipse') {
+    const center = list[0]
+    if (center === undefined) return fallback
+    const normal = normalOf(options)
+    if (list.length >= 3) {
+      const built = ellipseGeometry(list, options)
+      if (built.ok !== true) return fallback
+      const sampled = sampleEllipsePath(
+        built.geometry.center,
+        built.geometry.normal,
+        built.geometry.majorRadius,
+        built.geometry.minorRadius,
+        built.geometry.rotation,
+      )
+      return {
+        path: sampled.slice(0, Math.max(0, sampled.length - 1)),
+        markers,
+        closed: true,
+      }
+    }
+    // 只有中心 + 光标：先给一个以长轴半径为半径的圆作量取参考，第三点落位后
+    // 再显示真正椭圆。
+    const guidePoint = list[1] ?? (isPoint3(cursor) ? cursor : undefined)
+    if (guidePoint === undefined) return fallback
+    const radius = planarRadius(center, guidePoint, normal)
+    if (!(radius > DRAW_MIN_POINT_DISTANCE)) return fallback
+    const sampled = sampleEllipsePath(center, normal, radius, radius, 0)
+    return {
+      path: sampled.slice(0, Math.max(0, sampled.length - 1)),
+      markers,
+      closed: true,
+    }
+  }
+  if (mode === 'arc') {
+    const normal = normalOf(options)
+    const source =
+      options.arcMode === 'center'
+        ? markers.length >= 3
+          ? { start: markers[1], through: undefined, end: markers[2], center: markers[0] }
+          : null
+        : markers.length >= 3
+          ? { start: markers[0], through: markers[1], end: markers[2] }
+          : null
+    if (source === null) return fallback
+    const through =
+      source.center === undefined
+        ? source.through
+        : arcThroughFromCenter(source.center, source.start, source.end, normal)
+    if (through === undefined) return fallback
+    const sampled = sampleCurveObject(PREVIEW_DOCUMENT, {
+      kind: 'arc',
+      start: source.start,
+      through,
+      end: source.end,
+    })
+    if (sampled.points.length < 2) return fallback
+    return { path: sampled.points, markers, closed: false }
+  }
+  if (mode === 'spline') {
+    if (markers.length < 2) return fallback
+    const sampled = sampleCurveObject(PREVIEW_DOCUMENT, {
+      kind: 'spline',
+      fitPoints: markers,
+      closed: false,
+    })
+    if (sampled.points.length < 2) return fallback
+    return { path: sampled.points, markers, closed: false }
+  }
+  if (mode === 'nurbs') {
+    if (markers.length < 2) return fallback
+    const degree = autoNurbsDegree(markers.length)
+    const knots = clampedUniformKnots(degree, markers.length)
+    if (knots === null) return fallback
+    const sampled = sampleNurbsPoints(
+      {
+        // 采样层字段名是 `poles`（与 geo-nurbs 的 de Boor 实现一致）；文档
+        // payload 才叫 `controlPoints`。
+        poles: markers,
+        degree,
+        knots: knots.knots,
+        multiplicities: knots.multiplicities,
+      },
+      64,
+    )
+    if (sampled.points.length < 2) return fallback
+    return { path: sampled.points, markers, closed: false }
+  }
+  return fallback
 }
 
 /**
@@ -176,8 +586,9 @@ export function buildDrawPayload(mode, points, closed = false) {
  *
  * @param {unknown} mode
  * @param {unknown} points
+ * @param {{arcMode?:unknown}} [options]
  */
-export function drawPromptText(mode, points) {
+export function drawPromptText(mode, points, options = {}) {
   const count = Array.isArray(points) ? points.length : 0
   if (mode === 'line') {
     return count === 0
@@ -191,6 +602,43 @@ export function drawPromptText(mode, points) {
     return (
       `多段线：已取 ${count} 点，指定下一点` +
       '（Enter 结束 / Backspace 撤上一点 / C 闭合 / Esc 取消）'
+    )
+  }
+  if (mode === 'point') {
+    return '点：点击视口或输入 x,y,z 放置（Esc 取消）'
+  }
+  if (mode === 'circle') {
+    return count === 0
+      ? '圆：指定圆心（点击视口或输入 x,y,z；Esc 取消）'
+      : '圆：指定半径点（点击视口或输入坐标；半径 = 圆心到该点距离；Esc 取消）'
+  }
+  if (mode === 'ellipse') {
+    if (count === 0) return '椭圆：指定中心（点击视口或输入 x,y,z；Esc 取消）'
+    if (count === 1) return '椭圆：指定长轴端点（点击视口或输入坐标；Esc 取消）'
+    return '椭圆：指定短轴端点（点击视口或输入坐标；Esc 取消）'
+  }
+  if (mode === 'arc') {
+    const center = options.arcMode === 'center'
+    if (count === 0) {
+      return center
+        ? '弧：指定圆心（点击视口或输入 x,y,z；Esc 取消）'
+        : '弧：指定起点（点击视口或输入 x,y,z；输入 C 切换为圆心起终点；Esc 取消）'
+    }
+    if (count === 1) return center ? '弧：指定起点坐标' : '弧：指定经过点'
+    return center ? '弧：指定终点' : '弧：指定终点'
+  }
+  if (mode === 'spline') {
+    if (count === 0) return '样条：指定第一个拟合点（点击视口或输入 x,y,z；Esc 取消）'
+    return (
+      `样条：已取 ${count} 点，指定下一点` +
+      '（Enter 结束 / Backspace 撤上一点 / Esc 取消）'
+    )
+  }
+  if (mode === 'nurbs') {
+    if (count === 0) return '控制点曲线：指定第一个极点（点击视口或输入 x,y,z；Esc 取消）'
+    return (
+      `控制点曲线：已取 ${count} 个极点，指定下一点` +
+      '（Enter 结束 / Backspace 撤上一点 / Esc 取消；次数按极点数自动取 1–3）'
     )
   }
   return ''
@@ -252,6 +700,8 @@ export function createGeoDrawController(options = {}) {
   const getCPlane = typeof options.getCPlane === 'function' ? options.getCPlane : () => null
 
   let mode = null
+  /** 弧的取点口径：三点（默认）或圆心-起点-终点。 */
+  let arcMode = 'three-point'
   /** 已确认的取点（世界坐标，坐标直写；不建点对象）。 */
   let points = []
   let closed = false
@@ -305,8 +755,11 @@ export function createGeoDrawController(options = {}) {
 
   function listenGlobalKeys(on) {
     try {
-      if (on === true) globalThis.addEventListener?.('keydown', onGlobalKeyDown)
-      else globalThis.removeEventListener?.('keydown', onGlobalKeyDown)
+      // 捕获阶段：绘制会话激活时 Esc/Enter/Backspace 属于绘制，不能被
+      // AI 面板/抽屉的 document 监听先 preventDefault 后吞掉（P267 实测：
+      // 焦点在 body 时 Esc 只关了抽屉，绘制没取消）。输入框聚焦仍提前返回。
+      if (on === true) globalThis.addEventListener?.('keydown', onGlobalKeyDown, true)
+      else globalThis.removeEventListener?.('keydown', onGlobalKeyDown, true)
     } catch {
       // Node 测试/无 window 环境：没有全局键盘也照样能通过 dock 输入。
     }
@@ -328,22 +781,26 @@ export function createGeoDrawController(options = {}) {
     }
   }
 
-  /** 橡皮筋：已取点 + 光标点；没有光标时至少画已取点（单点显示标记）。 */
-  function previewPoints() {
-    if (points.length === 0) return cursor === null ? [] : [copyPoint(cursor)]
-    if (cursor === null) return points.map(copyPoint)
-    const list = points.map(copyPoint)
-    list.push(copyPoint(cursor))
-    return list
-  }
-
+  /**
+   * 橡皮筋/实时预览：已取点 + 光标点作为标记，曲线形状由 `drawPreviewShape`
+   * 采样。圆/椭圆/弧/样条/NURBS 的 path 是真实采样折线，不是直线段。
+   */
   function updatePreview() {
-    const list = previewPoints()
+    const shape = drawPreviewShape(mode, points, cursor, {
+      cplane: getCPlane(),
+      arcMode,
+    })
     try {
       viewport()?.setDrawPreview?.(
-        list.length === 0
+        shape.markers.length === 0 && shape.path.length === 0
           ? null
-          : { mode, points: list, closed: false, cursor: cursor === null ? null : copyPoint(cursor) },
+          : {
+              mode,
+              points: shape.markers,
+              path: shape.path,
+              closed: shape.closed,
+              cursor: cursor === null ? null : copyPoint(cursor),
+            },
       )
     } catch {
       // 预览失败不影响取点/提交。
@@ -360,13 +817,28 @@ export function createGeoDrawController(options = {}) {
 
   function promptOptions() {
     const rows = []
-    if (mode === 'polyline' && points.length >= 2) {
+    if (mode === 'arc' && points.length === 0) {
+      // 弧有两种取点口径（P267）：三点定弧 / 圆心-起点-终点。命令优先，
+      // 所以切换按钮也放在命令提示行，不另开对话框。
+      rows.push({
+        label: arcMode === 'three-point' ? '改圆心起终点' : '改三点弧',
+        value: '',
+        title:
+          arcMode === 'three-point'
+            ? '切换为圆心 + 起点 + 终点三击'
+            : '切换为起点 + 经过点 + 终点三击',
+        run: () => setArcMode(arcMode === 'three-point' ? 'center' : 'three-point'),
+      })
+    }
+    if (CONTINUOUS_MODES.includes(mode) && points.length >= 2) {
       rows.push({
         label: '结束 Enter',
         value: '',
-        title: '结束多段线并创建（一条 undo）',
-        run: () => finishPolyline(),
+        title: `结束${modeLabel(mode)}并创建（一条 undo）`,
+        run: () => finishContinuous(),
       })
+    }
+    if (mode === 'polyline' && points.length >= 2) {
       rows.push({
         label: '闭合 C',
         value: 'close',
@@ -387,7 +859,8 @@ export function createGeoDrawController(options = {}) {
   }
 
   function renderPrompt(errorText = '') {
-    promptText = errorText === '' ? drawPromptText(mode, points) : errorText
+    promptText =
+      errorText === '' ? drawPromptText(mode, points, { arcMode }) : errorText
     try {
       setDockPrompt({
         text: promptText,
@@ -417,6 +890,14 @@ export function createGeoDrawController(options = {}) {
     setHint('')
     clearPreview()
     setPicking(false)
+    // 关键：绘制结束后必须同时关掉视口的“绘制态”。只清 picking class 会让
+    // 视口继续把所有 pointermove/pointerup 当成取点，框选/空白取消选择被
+    // 永久抢占（P267 实测根因）。
+    try {
+      viewport()?.setDrawActive?.(false)
+    } catch {
+      // 视口未挂载。
+    }
     listenGlobalKeys(false)
     try {
       clearDockPrompt()
@@ -438,6 +919,7 @@ export function createGeoDrawController(options = {}) {
     }
     if (isActive()) reset()
     mode = nextMode
+    arcMode = 'three-point'
     points = []
     closed = false
     cursor = null
@@ -503,15 +985,19 @@ export function createGeoDrawController(options = {}) {
     closed = false
     lastError = ''
     updatePreview()
-    if (mode === 'line' && points.length === 2) {
-      void commit('直线')
-      return { ok: true, count: 2, committing: true }
+    const fixed = FIXED_POINT_MODES[mode]
+    if (fixed !== undefined && points.length === fixed) {
+      void commit(modeLabel(mode))
+      return { ok: true, count: points.length, committing: true }
     }
     renderPrompt()
-    setHint(
-      `${modeLabel(mode)}：已取 ${points.length} 点，${formatDrawPoint(candidate)}` +
-        (mode === 'polyline' ? '（Enter 结束 / Backspace 撤上一点 / C 闭合）' : ''),
-    )
+    const suffix =
+      mode === 'polyline'
+        ? '（Enter 结束 / Backspace 撤上一点 / C 闭合）'
+        : CONTINUOUS_MODES.includes(mode)
+          ? '（Enter 结束 / Backspace 撤上一点）'
+          : ''
+    setHint(`${modeLabel(mode)}：已取 ${points.length} 点，${formatDrawPoint(candidate)}${suffix}`)
     return { ok: true, count: points.length }
   }
 
@@ -537,6 +1023,17 @@ export function createGeoDrawController(options = {}) {
     const raw = typeof text === 'string' ? text.trim() : ''
     if (raw === '') return submitEnter()
     const lower = raw.toLowerCase()
+    // 弧的取点口径切换（P267）：还没取点时输入 C/圆心 才生效，取点后 C
+    // 没有意义，交给下面的无效坐标提示。
+    if (mode === 'arc' && points.length === 0 && (lower === 'c' || lower === 'center' || raw === '圆心')) {
+      setArcMode('center')
+      return {
+        ok: true,
+        output: '弧：已切换为「圆心 → 起点 → 终点」；点击视口或输入坐标继续。',
+        close: false,
+        executed: false,
+      }
+    }
     if (lower === 'c' || lower === 'close' || raw === '闭合') return submitClose()
     if (lower === 'e' || lower === 'end' || raw === '结束') return submitEnter()
     if (lower === 'x' || lower === 'esc' || lower === 'cancel' || raw === '取消') {
@@ -552,51 +1049,74 @@ export function createGeoDrawController(options = {}) {
     if (added.ok !== true) {
       return { ok: false, output: added.message, close: false, executed: false }
     }
-    if (mode === 'line' && points.length === 2) {
+    if (added.committing === true) {
       return {
         ok: true,
-        output: `已取终点 ${formatDrawPoint(points[1])}，正在创建直线…`,
+        output: `已取点 ${formatDrawPoint(points[points.length - 1])}，正在创建${modeLabel(mode)}…`,
         close: false,
         executed: false,
       }
     }
     const point = points[points.length - 1]
+    const nextStep =
+      mode === 'polyline'
+        ? '；继续输入坐标，或 Enter 结束 / C 闭合 / Backspace 撤上一点。'
+        : CONTINUOUS_MODES.includes(mode)
+          ? '；继续输入坐标，或 Enter 结束 / Backspace 撤上一点。'
+          : mode === 'point'
+            ? '；点击/输入后立即创建。'
+            : `；请继续输入${mode === 'circle' ? '半径点' : mode === 'ellipse' ? '长轴/短轴端点' : mode === 'arc' ? '下一点' : '下一点'}坐标。`
     return {
       ok: true,
       output:
         `已取点 ${points.length}：${formatDrawPoint(point)}（${parsed.relative ? '相对' : '绝对'}坐标）` +
-        (mode === 'polyline'
-          ? '；继续输入坐标，或 Enter 结束 / C 闭合 / Backspace 撤上一点。'
-          : '；请继续输入终点坐标。'),
+        nextStep,
       close: false,
       executed: false,
     }
   }
 
+  /** 切换弧的取点口径（仅取点前；已取点时返回 false，避免半途改语义）。 */
+  function setArcMode(next) {
+    if (mode !== 'arc' || points.length > 0) return false
+    arcMode = next === 'center' ? 'center' : 'three-point'
+    renderPrompt()
+    updatePreview()
+    return true
+  }
+
   function submitEnter() {
-    if (mode === 'polyline') {
+    if (CONTINUOUS_MODES.includes(mode)) {
       if (points.length < 2) {
-        const message = `多段线至少需要 2 个点（当前 ${points.length} 个）。`
+        const message = `${modeLabel(mode)}至少需要 2 个点（当前 ${points.length} 个）。`
         say(message, 'warn')
         showError(message)
         return { ok: false, output: message, close: false, executed: false }
       }
-      const started = finishPolyline()
+      const started = finishContinuous()
       return {
         ok: true,
-        output: started.output ?? '正在创建多段线…',
+        output: started.output ?? `正在创建${modeLabel(mode)}…`,
         close: false,
         executed: false,
       }
     }
-    const message = '直线需要起点和终点：请继续取点，或按 Esc 取消。'
+    if (mode === 'line') {
+      const message = '直线需要起点和终点：请继续取点，或按 Esc 取消。'
+      say(message, 'warn')
+      showError(message)
+      return { ok: false, output: message, close: false, executed: false }
+    }
+    const needed = FIXED_POINT_MODES[mode] ?? 1
+    const message = `${modeLabel(mode)}需要 ${needed} 个点（当前 ${points.length} 个）：请继续取点，或按 Esc 取消。`
+    say(message, 'warn')
     showError(message)
     return { ok: false, output: message, close: false, executed: false }
   }
 
   function submitClose() {
     if (mode !== 'polyline') {
-      const message = '只有多段线支持闭合（C）；直线请指定终点。'
+      const message = '只有多段线支持闭合（C）。'
       showError(message)
       return { ok: false, output: message, close: false, executed: false }
     }
@@ -617,18 +1137,26 @@ export function createGeoDrawController(options = {}) {
 
   function finishPolyline() {
     if (mode !== 'polyline') return { ok: false, message: '当前不在多段线绘制模式。' }
-    const built = buildDrawPayload(mode, points, false)
+    return finishContinuous()
+  }
+
+  /** 连续模式（多段线/样条/控制点曲线）的 Enter 结束：先校验再一条 create。 */
+  function finishContinuous() {
+    if (!CONTINUOUS_MODES.includes(mode)) {
+      return { ok: false, message: `当前不在连续取点模式（${modeLabel(mode)}）。` }
+    }
+    const built = buildDrawPayload(mode, points, false, { cplane: getCPlane(), arcMode })
     if (built.ok !== true) {
       say(built.message, 'warn')
       showError(built.message)
       return { ok: false, message: built.message, output: built.message }
     }
-    return commit('多段线')
+    return commit(modeLabel(mode))
   }
 
   function closePolyline() {
     if (mode !== 'polyline') return { ok: false, message: '当前不在多段线绘制模式。' }
-    const built = buildDrawPayload(mode, points, true)
+    const built = buildDrawPayload(mode, points, true, { cplane: getCPlane(), arcMode })
     if (built.ok !== true) {
       say(built.message, 'warn')
       showError(built.message)
@@ -642,7 +1170,7 @@ export function createGeoDrawController(options = {}) {
   /** 一次 create = 一条 undo；成功后清会话并保留服务端选中新曲线。 */
   async function commit(label) {
     if (committing) return { ok: false, busy: true }
-    const built = buildDrawPayload(mode, points, closed)
+    const built = buildDrawPayload(mode, points, closed, { cplane: getCPlane(), arcMode })
     if (built.ok !== true) {
       say(built.message, 'warn')
       showError(built.message)
@@ -675,7 +1203,8 @@ export function createGeoDrawController(options = {}) {
         // create 已经选中服务端返回的新 id；重复选中失败不改变成功事实。
       }
     }
-    const output = `已创建${label}${id === null ? '' : ` ${id}`}（${points.length} 点，坐标直写；一条 undo）。`
+    const countText = mode === 'point' ? '1 个点' : `${points.length} 点`
+    const output = `已创建${label}${id === null ? '' : ` ${id}`}（${countText}，坐标直写；一条 undo）。`
     reset()
     say(output, 'info')
     refresh()
@@ -736,13 +1265,16 @@ export function createGeoDrawController(options = {}) {
   }
 
   function state() {
+    const shape = drawPreviewShape(mode, points, cursor, { cplane: getCPlane(), arcMode })
     return {
       active: isActive(),
       mode,
+      arcMode,
       points: points.map(copyPoint),
       closed,
       cursor: cursor === null ? null : copyPoint(cursor),
-      preview: previewPoints(),
+      preview: shape.markers,
+      previewPath: shape.path,
       committing,
       prompt: promptText,
       error: lastError,

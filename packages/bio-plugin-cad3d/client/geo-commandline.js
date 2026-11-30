@@ -26,10 +26,9 @@ export const COMMANDLINE_HELP_TOKEN = '?'
  * 短名沿用 Rhino 习惯（l/pl/c/a/e/s/p/m/co/ro/sc/d/u/r/ze/sa），再补一份
  * 全拼降低记忆成本；`cp` 指向只读的工作平面状态命令。
  *
- * P236：`l`/`line`/`pl`/`polyline` 指向**交互式绘制**（点击/坐标直接取点）。
- * 旧的点选命令仍以 `cad3d.geo.line` / `cad3d.geo.polyline` 注册（功能区也能
- * 点），只是不再占用“画线”这个最常用的短名——否则用户按 CAD 习惯打 `l`
- * 会先被告知“至少需要 2 个点对象”。
+ * P236/P267：`l`/`line`/`pl`/`polyline`/`c`/`a`/`e`/`s`/`p`/`nurbs` 全部指向
+ * **交互式绘制**（点击/坐标直接取点）。旧的“先建点再选点”命令已从命令表与
+ * 功能区移除，不再占用这些短名。
  */
 export const COMMANDLINE_ALIASES = Object.freeze({
   l: 'cad3d.draw.line',
@@ -44,6 +43,7 @@ export const COMMANDLINE_ALIASES = Object.freeze({
   ellipse: 'cad3d.geo.ellipse',
   s: 'cad3d.geo.spline',
   spline: 'cad3d.geo.spline',
+  nurbs: 'cad3d.geo.nurbs',
   p: 'cad3d.geo.point',
   point: 'cad3d.geo.point',
   m: 'cad3d.edit.move',
