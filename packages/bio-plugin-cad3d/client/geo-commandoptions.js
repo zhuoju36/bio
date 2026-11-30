@@ -175,13 +175,14 @@ export const COMMAND_OPTION_FAMILIES = Object.freeze({
    */
   'mesh.weld': {
     title: '网格焊接',
-    usage: 'mesh.weld [preview|apply|cancel|angle <0-180>]',
+    usage: 'mesh.weld [prompt|preview|apply|cancel|angle <0-180>]',
     description: '按角度合并重合顶点：默认 180°（全部合并），角度越小越保留硬边。',
     aliases: ['mesh.weld', 'weld'],
     single: { kind: 'option', action: 'preview' },
     options: [
       { name: 'preview', hint: '预览结果（不写文档）', action: 'preview' },
-      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
+
+{ name: 'prompt', aliases: ['interactive', 'step'], hint: '命令行逐步提示（Enter 默认 / Backspace 回退 / Esc 零写入）', action: 'prompt' },      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
       { name: 'cancel', hint: '取消预览', action: 'cancel' },
       {
         name: 'angle',
@@ -194,13 +195,14 @@ export const COMMAND_OPTION_FAMILIES = Object.freeze({
   },
   'mesh.unweld': {
     title: '网格拆分',
-    usage: 'mesh.unweld [preview|apply|cancel|angle <0-180>|edges]',
+    usage: 'mesh.unweld [prompt|preview|apply|cancel|angle <0-180>|edges]',
     description: '按二面角拆全部硬边，或按当前选中的边拆开。',
     aliases: ['mesh.unweld', 'unweld'],
     single: { kind: 'option', action: 'preview' },
     options: [
       { name: 'preview', hint: '预览结果（不写文档）', action: 'preview' },
-      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
+
+{ name: 'prompt', aliases: ['interactive', 'step'], hint: '命令行逐步提示（Enter 默认 / Backspace 回退 / Esc 零写入）', action: 'prompt' },      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
       { name: 'cancel', hint: '取消预览', action: 'cancel' },
       {
         name: 'angle',
@@ -220,7 +222,8 @@ export const COMMAND_OPTION_FAMILIES = Object.freeze({
     single: { kind: 'option', action: 'preview' },
     options: [
       { name: 'preview', hint: '预览结果（不写文档）', action: 'preview' },
-      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
+
+{ name: 'prompt', aliases: ['interactive', 'step'], hint: '命令行逐步提示（Enter 默认 / Backspace 回退 / Esc 零写入）', action: 'prompt' },      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
       { name: 'cancel', hint: '取消预览', action: 'cancel' },
     ],
   },
@@ -240,13 +243,14 @@ export const COMMAND_OPTION_FAMILIES = Object.freeze({
   },
   'mesh.fillholes': {
     title: '网格补洞',
-    usage: 'mesh.fillholes [preview|apply|cancel|max <3-4096>]',
+    usage: 'mesh.fillholes [prompt|preview|apply|cancel|max <3-4096>]',
     description: '用中心扇形补小边界环；超过上限的洞保持原样并计数。',
     aliases: ['mesh.fillholes', 'fillholes', 'fill-holes'],
     single: { kind: 'option', action: 'preview' },
     options: [
       { name: 'preview', hint: '预览结果（不写文档）', action: 'preview' },
-      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
+
+{ name: 'prompt', aliases: ['interactive', 'step'], hint: '命令行逐步提示（Enter 默认 / Backspace 回退 / Esc 零写入）', action: 'prompt' },      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
       { name: 'cancel', hint: '取消预览', action: 'cancel' },
       {
         name: 'max',
@@ -267,13 +271,14 @@ export const COMMAND_OPTION_FAMILIES = Object.freeze({
    */
   'mesh.reduce': {
     title: '网格减面',
-    usage: 'mesh.reduce [preview|apply|cancel|ratio <0-1>|faces <n>]',
+    usage: 'mesh.reduce [prompt|preview|apply|cancel|ratio <0-1>|faces <n>]',
     description: '按比例或目标面数减面（meshoptimizer）；默认减半，先预览再应用。',
     aliases: ['mesh.reduce', 'reduce'],
     single: { kind: 'option', action: 'preview' },
     options: [
       { name: 'preview', hint: '预览结果（不写文档）', action: 'preview' },
-      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
+
+{ name: 'prompt', aliases: ['interactive', 'step'], hint: '命令行逐步提示（Enter 默认 / Backspace 回退 / Esc 零写入）', action: 'prompt' },      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
       { name: 'cancel', hint: '取消预览', action: 'cancel' },
       {
         name: 'ratio',
@@ -288,6 +293,13 @@ export const COMMAND_OPTION_FAMILIES = Object.freeze({
         hint: '目标三角数（正整数）',
         action: 'faces',
         parse: parseMeshFaces,
+      },
+      {
+        name: 'percent',
+        aliases: ['p'],
+        hint: '目标百分比 5–95（50 = 三角数减半）',
+        action: 'percent',
+        parse: parseMeshPercent,
       },
     ],
   },
@@ -341,13 +353,14 @@ export const COMMAND_OPTION_FAMILIES = Object.freeze({
   },
   'mesh.rebuild': {
     title: '网格重建',
-    usage: 'mesh.rebuild [preview|apply|cancel|length <m>|faces <n>|iterations <1-100>]',
+    usage: 'mesh.rebuild [prompt|preview|apply|cancel|length <m>|faces <n>|iterations <1-100>]',
     description: '按目标边长或目标面数各向同性重建（复用重网格）；先预览再应用。',
     aliases: ['mesh.rebuild', 'rebuild'],
     single: { kind: 'option', action: 'preview' },
     options: [
       { name: 'preview', hint: '预览结果（不写文档）', action: 'preview' },
-      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
+
+{ name: 'prompt', aliases: ['interactive', 'step'], hint: '命令行逐步提示（Enter 默认 / Backspace 回退 / Esc 零写入）', action: 'prompt' },      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
       { name: 'cancel', hint: '取消预览', action: 'cancel' },
       {
         name: 'length',
@@ -378,13 +391,14 @@ export const COMMAND_OPTION_FAMILIES = Object.freeze({
    */
   'mesh.quadremesh': {
     title: '四边重网格',
-    usage: 'mesh.quadremesh [preview|apply|cancel|edge <m>|hint <n>]',
+    usage: 'mesh.quadremesh [prompt|preview|apply|cancel|edge <m>|hint <n>]',
     description: '按目标边长生成 quad-dominant 网格（保留 3–6 边面）；先预览质量报告再应用。',
     aliases: ['mesh.quadremesh', 'quadremesh'],
     single: { kind: 'option', action: 'preview' },
     options: [
       { name: 'preview', hint: '预览结果与质量报告（不写文档）', action: 'preview' },
-      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
+
+{ name: 'prompt', aliases: ['interactive', 'step'], hint: '命令行逐步提示（Enter 默认 / Backspace 回退 / Esc 零写入）', action: 'prompt' },      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
       { name: 'cancel', hint: '取消预览', action: 'cancel' },
       {
         name: 'edge',
@@ -403,22 +417,122 @@ export const COMMAND_OPTION_FAMILIES = Object.freeze({
     ],
   },
   /**
+   * P297：修复网格。三个开关各对应一条真实内核端点：全开走内核 `repair`
+   * 固定流水线，只选其中几项时按 焊接 → 去退化 → 统一朝向 串接。
+   * 参数用 `weld on|off` / `degenerate on|off` / `normals on|off` 的显式写法。
+   */
+  'mesh.repair': {
+    title: '网格修复',
+    usage: 'mesh.repair [preview|apply|cancel|weld on|off|degenerate on|off|normals on|off]',
+    description: '焊接重复顶点 / 删除退化三角 / 统一朝向；三个开关对应真实内核端点。',
+    aliases: ['mesh.repair', 'meshrepair', 'repair'],
+    single: { kind: 'option', action: 'prompt' },
+    options: [
+      { name: 'preview', hint: '预览修复结果（不写文档）', action: 'preview' },
+      { name: 'apply', hint: '应用当前预览（一条 undo）', action: 'apply' },
+      { name: 'cancel', hint: '取消预览', action: 'cancel' },
+      {
+        name: 'weld',
+        aliases: ['w'],
+        hint: '焊接重复顶点：weld on|off（默认 on）',
+        action: 'weld',
+        parse: parseMeshRepairSwitch('weld'),
+      },
+      {
+        name: 'degenerate',
+        aliases: ['remove-degenerate', 'removedegenerate', 'deg'],
+        hint: '删除退化三角：degenerate on|off（默认 on）',
+        action: 'degenerate',
+        parse: parseMeshRepairSwitch('removeDegenerate'),
+      },
+      {
+        name: 'normals',
+        aliases: ['unify-normals', 'unifynormals', 'n'],
+        hint: '统一朝向：normals on|off（默认 on）',
+        action: 'normals',
+        parse: parseMeshRepairSwitch('unifyNormals'),
+      },
+    ],
+  },
+  /**
+   * P297：网格导入。浏览器不能按本地路径读文件，`path` 选项会明确拒绝并
+   * 指向文件选择；`format` 用来校验选中文件的扩展名（auto = 按扩展名）。
+   */
+  'mesh.import': {
+    title: '导入网格',
+    usage: 'mesh.import [format auto|obj|stl|ply|path <file>]',
+    description: '选择 .obj / .stl / .ply 文件导入为网格文档对象（一条 undo）。',
+    aliases: ['mesh.import', 'meshimport', 'importmesh'],
+    single: { kind: 'option', action: 'prompt' },
+    options: [
+      {
+        name: 'format',
+        aliases: ['f'],
+        hint: '文件格式：format auto|obj|stl|ply（auto = 按扩展名）',
+        action: 'format',
+        parse: parseMeshImportFormat,
+      },
+      {
+        name: 'path',
+        aliases: ['file'],
+        hint: '浏览器不能按路径读本地文件；请用文件选择',
+        action: 'path',
+        parse: parseMeshPath,
+      },
+    ],
+  },
+  /**
+   * P297：网格导出。`path` 只作为**下载文件名**（目录由浏览器决定），
+   * 不会写到任意本地路径——工具不伪造能力。
+   */
+  'mesh.export': {
+    title: '导出网格',
+    usage: 'mesh.export [format obj|stl|ply|path <name>]',
+    description: '导出 OBJ / STL / PLY 并下载；path 只取文件名。',
+    aliases: ['mesh.export', 'meshexport', 'exportmesh'],
+    single: { kind: 'option', action: 'prompt' },
+    options: [
+      {
+        name: 'format',
+        aliases: ['f'],
+        hint: '导出格式：format obj|stl|ply（默认 obj）',
+        action: 'format',
+        parse: parseMeshExportFormat,
+      },
+      {
+        name: 'path',
+        aliases: ['filename', 'name', 'file'],
+        hint: '下载文件名（目录由浏览器决定）',
+        action: 'path',
+        parse: parseMeshPath,
+      },
+    ],
+  },
+  /**
    * M3/P250：切割 / 修剪 / 合并 / 边线。切割与修剪用当前工作平面（+offset）
    * 构造切平面，与「修剪曲面」同一心智；合并把输入网格替换成一条结果。
    */
   'mesh.boolean': {
     title: '网格布尔',
-    usage: 'mesh.boolean [union|difference|intersection|preview|apply|cancel]',
+    usage: 'mesh.boolean [prompt|union|difference|intersection|preview|apply|cancel]',
     description: '恰选 2 个网格做并/差/交；输入对象保留，先预览再创建结果（一条 undo）。',
     aliases: ['mesh.boolean', 'meshbool'],
     single: { kind: 'option', action: 'preview' },
     options: [
       { name: 'preview', hint: '预览布尔结果（不写文档）', action: 'preview' },
-      { name: 'apply', hint: '应用当前预览（一条 undo，输入保留）', action: 'apply' },
+
+{ name: 'prompt', aliases: ['interactive', 'step'], hint: '命令行逐步提示（Enter 默认 / Backspace 回退 / Esc 零写入）', action: 'prompt' },      { name: 'apply', hint: '应用当前预览（一条 undo，输入保留）', action: 'apply' },
       { name: 'cancel', hint: '取消预览', action: 'cancel' },
       { name: 'union', aliases: ['u'], hint: '并集', action: 'union' },
       { name: 'difference', aliases: ['d'], hint: '差集（a − b）', action: 'difference' },
       { name: 'intersection', aliases: ['i'], hint: '交集', action: 'intersection' },
+      {
+        name: 'keep',
+        aliases: ['keepinput', 'keep-input'],
+        hint: '保留输入：keep on|off（缺省 on；off = 结果替换两个输入）',
+        action: 'keep',
+        parse: parseMeshKeepInput,
+      },
     ],
   },
   'mesh.split': {
@@ -970,6 +1084,72 @@ function parseMeshAngleDeg(args) {
     return { ok: false, message: `角度必须在 0–180° 之间（当前 ${value}）。` }
   }
   return { ok: true, values: { angleDeg: value } }
+}
+
+/** 减面百分比文本 → 5–95 的有限数（命令行动词 percent）。 */
+function parseMeshPercent(args) {
+  if (args.length !== 1) {
+    return { ok: false, message: '需要百分比，例如 mesh.reduce percent 50。' }
+  }
+  const text = args[0].trim()
+  const value = Number(text.replace(/%$/, ''))
+  if (!Number.isFinite(value)) {
+    return { ok: false, message: `百分比「${text}」不是有效数字。` }
+  }
+  if (value < 5 || value > 95) {
+    return { ok: false, message: `百分比必须在 5–95 之间（当前 ${value}）。` }
+  }
+  return { ok: true, values: { percent: value } }
+}
+
+/** 布尔 KeepInput 开关：keep on|off（缺省 on = 保留输入）。 */
+function parseMeshKeepInput(args) {
+  const parsed = parseSwitchValue(args, '保留输入')
+  if (!parsed.ok) return parsed
+  return { ok: true, values: { keepInput: parsed.value } }
+}
+
+/** 修复开关：weld / degenerate / normals on|off → 一个布尔值。 */
+function parseMeshRepairSwitch(key) {
+  return (args) => {
+    const parsed = parseSwitchValue(args, key)
+    if (!parsed.ok) return parsed
+    return { ok: true, values: { [key]: parsed.value } }
+  }
+}
+
+/** 导入格式：auto / obj / stl / ply（大小写不敏感）。 */
+function parseMeshImportFormat(args) {
+  if (args.length !== 1) {
+    return { ok: false, message: '需要格式，例如 mesh.import format stl。' }
+  }
+  const text = args[0].trim().toLowerCase()
+  if (!['auto', 'obj', 'stl', 'ply'].includes(text)) {
+    return { ok: false, message: `格式只能是 auto / obj / stl / ply（当前「${text}」）。` }
+  }
+  return { ok: true, values: { format: text } }
+}
+
+/** 导出格式：obj / stl / ply（大小写不敏感）。 */
+function parseMeshExportFormat(args) {
+  if (args.length !== 1) {
+    return { ok: false, message: '需要格式，例如 mesh.export format stl。' }
+  }
+  const text = args[0].trim().toLowerCase()
+  if (!['obj', 'stl', 'ply'].includes(text)) {
+    return { ok: false, message: `格式只能是 obj / stl / ply（当前「${text}」）。` }
+  }
+  return { ok: true, values: { format: text } }
+}
+
+/** 路径/文件名文本：导入会被明确拒绝，导出只取文件名。 */
+function parseMeshPath(args) {
+  if (args.length !== 1) {
+    return { ok: false, message: '需要一个文件名或路径（含空格请用引号）。' }
+  }
+  const text = args[0].trim()
+  if (text === '') return { ok: false, message: '文件名不能为空。' }
+  return { ok: true, values: { path: text } }
 }
 
 /** 补洞边界环上限文本 → 3..4096 的整数。 */
