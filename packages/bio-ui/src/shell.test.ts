@@ -2076,20 +2076,14 @@ test('品牌：title 画在功能区选项卡条最左，副标题只做 tooltip
   assert.equal(brand.title, 'Building-in-One', '副标题不占版面，只做 tooltip')
   assert.equal(tabBar.childNodes[0], brand, '品牌字标在选项卡条最左侧')
 
-  // 左栏顶部只剩工作区行 + 收起按钮；旧标题/副标题元素不再渲染。
-  // 设置入口已迁到 Ribbon「文件」选项卡（见 app.js 的 bio.file.settings），
-  // 左栏不再有 ⚙——这里钉住"左栏没有设置按钮"，防止它被顺手加回去。
+  // 左栏顶部只剩工作区行；旧标题/副标题/收起按钮都不再渲染。
+  // 设置入口已迁到 Ribbon「文件」选项卡（见 app.js 的 bio.file.settings）。
   const leftSlot = slotRoot(root, 'left')
   assert.equal(byClass(leftSlot, 'bio-rail-title').length, 0)
   assert.equal(byClass(leftSlot, 'bio-rail-subtitle').length, 0)
   assert.equal(byClass(leftSlot, 'bio-rail-top').length, 1)
   assert.equal(byClass(leftSlot, 'bio-workspace-select').length, 1)
-  assert.equal(byClass(leftSlot, 'bio-icon-button').length, 1, '左栏顶行只剩收起按钮')
-  assert.deepEqual(
-    byClass(leftSlot, 'bio-icon-button').map((button) => button.textContent),
-    ['−'],
-    '左栏不再渲染 ⚙ 设置按钮',
-  )
+  assert.equal(byClass(leftSlot, 'bio-icon-button').length, 0, '左栏顶行不再有收起/设置按钮')
 })
 
 test('品牌：宿主没传 title 时功能区左侧不显示占位块', () => {
