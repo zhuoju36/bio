@@ -408,11 +408,7 @@ try {
   await page.evaluate(() => window.__cad3dGeo.commandLine.clearPrompt())
   await commandInput().fill('')
 
-  await page.locator('[data-role="command-history-toggle"]').click()
-  await wait(150)
-  expect((await page.locator('[data-role="command-history"]').isVisible()) === false, '历史区可折叠')
-  await page.locator('[data-role="command-history-toggle"]').click()
-  await wait(150)
+  // 默认提示行/历史折叠按钮已移除，只保留输入框下方说明；历史区常显。
   expect((await page.locator('[data-role="command-history"]').isVisible()) === true, '历史区可重新展开')
 
   await commandInput().click()
@@ -616,11 +612,7 @@ try {
   await wait(150)
   await page.keyboard.press('Control+`')
   await wait(150)
-  await page.locator('[data-role="command-history-toggle"]').click()
-  await wait(150)
-  await shot('p235-05-history-collapsed.png')
-  await page.locator('[data-role="command-history-toggle"]').click()
-  await wait(150)
+  await shot('p235-05-history-default.png')
   await page.locator('[data-role="dock-collapse"]').click()
   await wait(200)
   await shot('p235-06-dock-collapsed.png')
