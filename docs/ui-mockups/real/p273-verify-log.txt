@@ -1,4 +1,4 @@
-演示服务 PID=275555（端口 5399，数据 /tmp/p273-arch-data）
+演示服务 PID=333958（端口 5399，数据 /tmp/p273-arch-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5399
 PASS 演示服务就绪（arch-scheme）
 PASS 几何文档加载完成
@@ -60,14 +60,14 @@ PASS 裁剪后 assistant tool_calls 与 tool 消息仍配对
 PASS /plan 仍可用（斜杠命令兼容）
 PASS /plan 不把斜杠文本发给模型
 PASS /plan 再次执行可关闭计划模式
-PASS arch 会话 id 带 profile 段并存在专属 key：s-arch-scheme-7b625d58f3b29d54
+PASS arch 会话 id 带 profile 段并存在专属 key：s-arch-scheme-3d57b45e8fac4f56
 PASS 切换前 arch 对话历史非空
 PASS 服务端拒绝跨专业读取会话（404）：404
 PASS 切换到 struct：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"clientMod
 PASS 页面已按 struct 重新装配
 PASS 切到 struct 后对话历史为空（不继承 arch）
 PASS 切到 struct 后没有 arch 的消息/计划
-PASS struct 会话 id 带 profile 段，与 arch 的 key/id 分开：s-struct-3457a0c94fa8e5bf
+PASS struct 会话 id 带 profile 段，与 arch 的 key/id 分开：s-struct-ba719391dc656def
 PASS 两个专业的 sessionId 不同
 PASS 切到 struct 不会覆盖 arch 的会话 id
 PASS struct 请求不继承 arch 的对话历史
@@ -95,6 +95,6 @@ PASS 0 非预期 console error
 断言：90/90 通过
 
 # P273 验收日志（上下文对齐 DSH + 自动应用 + 无提案/工具卡 + 文档层 undo）
-- 时间：2026-11-30T09:15:50.662Z
+- 时间：2026-11-30T10:11:49.344Z
 - 端口：5399（BIO_PROFILE=arch-scheme，假模型）
 - 结论：PASS（90/90，失败 0）

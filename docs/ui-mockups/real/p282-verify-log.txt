@@ -1,0 +1,95 @@
+演示服务 PID=339692（端口 5422，数据 /tmp/p282-struct-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5422
+演示服务已启动：http://127.0.0.1:5422/
+PASS 夹具：v6 文档由 StructModelStore 生成：6
+PASS 夹具：两条面截面
+PASS 打开夹具文档（strict）：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
+PASS 初始没有面构件
+PASS HTTP 创建三角面成功：{"ok":true,"action":"create","id":13,"issues":[]}
+PASS HTTP 返回新面构件 id：13
+PASS HTTP 创建写入了 1 个面构件
+PASS HTTP 面构件 corners = 3
+PASS HTTP 面构件 points 锚点 = 2
+PASS HTTP update 改角点/截面/材料/行为：{"ok":true,"action":"update","id":13,"issues":[]}
+PASS HTTP update 写入截面 / 材料
+PASS HTTP update 写入面行为 plate
+PASS HTTP update 的 points 锚点随 corners 重算：[[8,0,0],[12,4,0]]
+PASS HTTP delete 删除面构件
+PASS HTTP delete 后没有面构件
+PASS undo 一次撤销删除：删除构件 #13
+PASS 再 undo 撤销 update（一条一步）：修改构件 HTTP三角面（#13）的角点
+PASS 再 undo 撤销 create（历史标签=新建面构件）：新建面构件
+PASS 三次 undo 回到零面构件
+PASS HTTP 拒绝重复角点：{"ok":false,"issues":[{"code":"member-corners-duplicate","message":"新建构件（surface） 的第 2 个与第 3 个角点 (4, 0, 0) / (4, 0, 0) 在节点容差 （0.000001 m）内重合；派生会把它们合并成同一节点、单元退化。
+PASS HTTP 拒绝退化/共线：{"ok":false,"issues":[{"code":"member-corners-degenerate","message":"新建构件（surface） 的 三角面共线或面积为零（2 × 面积 = 0）；单元的雅可比会为零，内核必然拒绝。请重新点取角点，不要落在同一条线上。","field":"member
+PASS HTTP 拒绝非共面四角面：{"ok":false,"issues":[{"code":"member-corners-non-planar","message":"新建构件（surface） 的第 2 个角点离另外三点确定的平面 0.492366 m，超过共面容差 0.00000570054 m：本入口只接受平面四角面。femrs 的平壳会把翘
+PASS HTTP 拒绝自交四角面：{"ok":false,"issues":[{"code":"member-corners-self-intersecting","message":"新建构件（surface） 的四个角点沿顺序连成了自交的\"蝴蝶结\"（非相邻边相交）；派生的面积与法向会互相抵消，刚度不可解释。请按周边顺序重新点取（不要交叉）。",
+PASS HTTP 拒绝框架截面给面：{"ok":false,"issues":[{"code":"member-section-missing","message":"截面 id 1 不是当前文档里的面截面（可能已被删除，或它是另一类截面）。可用面截面：#11 板 t=150、#12 板 t=200。面构件只能引用面截面（surfaceSections）
+PASS HTTP 拒绝材料不存在：{"ok":false,"issues":[{"code":"member-material-missing","message":"材料 id 99 不在当前文档里（可能已被删除）。可用材料：#1 C30、#2 C40。","field":"member.materialId","severity":"error"}
+PASS HTTP 拒绝三角面只导荷：{"ok":false,"issues":[{"code":"member-corners-triangle-behavior-unsupported","message":"新建构件（surface） 只有 3 个角点（三角面），但 surface.behavior=none（只导荷）：只导荷面的 45° 屈服线分配
+PASS 全部校验失败零写入（面构件数不变）
+PASS 浏览器：工作台画布 / 功能区加载完成
+PASS 功能区：三角形面命令存在
+PASS 功能区：四边形面命令存在
+PASS 功能区：面构件组存在
+PASS 功能区：「面构件」组标题正确
+PASS 回归：框架绘制命令仍在
+PASS 面参数对话框含面截面 / 材料：新建面构件 3 个角点 · 面积 6.00 m² 面截面 #11 板 t=150 #12 板 t=200 材料 #1 C30 #2 C40 面行为 壳（shell） 板（plate） 膜（membrane） 名称（可选） 取消 确定
+PASS 面参数对话框显示面积：新建面构件 3 个角点 · 面积 6.00 m² 面截面 #11 板 t=150 #12 板 t=200 材料 #1 C30 #2 C40 面行为 壳（shell） 板（plate） 膜（membrane） 名称（可选） 取消 确定
+PASS 对话框「取消」零写入
+PASS Esc 取消绘制零写入
+PASS 绘制提示显示已点角点 / 下一步：▸
+已点 1 / 3 个角点：点取第 2 个角点
+Enter 完成面（Esc 取消）
+取消 Esc
+PASS 视口绘制三角面：corners = 3
+PASS 视口绘制三角面：锚点 points = 2
+PASS 三角面拿到构件 id：13
+PASS 完成后自动选中新面构件（属性面板有内容）
+PASS 绘制面构件后一条 undo 可用
+PASS 一条 undo 撤销视口新建面构件
+PASS redo 恢复（同一份历史）
+PASS 视口绘制四角面：corners = 4
+PASS 四角面拿到构件 id：14
+PASS 属性面板显示面截面行：属性 ▾ 属性 构件 #14 几何 物理 荷载 去「指定」修改 属性 值 实体 构件 #14 名称 — 种类 面 单元类型 shell4 截面 板 t=150 #11 尺寸 thickness 150 mm 几何（只读） 四角面 · 4 个角点 面积：2.000 m² 法向：(0.0000, 0.0000, 1.000
+PASS 属性面板显示面积：属性 ▾ 属性 构件 #14 几何 物理 荷载 去「指定」修改 属性 值 实体 构件 #14 名称 — 种类 面 单元类型 shell4 截面 板 t=150 #11 尺寸 thickness 150 mm 几何（只读） 四角面 · 4 个角点 面积：2.000 m² 法向：(0.0000, 0.0000, 1.000
+PASS 属性面板显示法向：属性 ▾ 属性 构件 #14 几何 物理 荷载 去「指定」修改 属性 值 实体 构件 #14 名称 — 种类 面 单元类型 shell4 截面 板 t=150 #11 尺寸 thickness 150 mm 几何（只读） 四角面 · 4 个角点 面积：2.000 m² 法向：(0.0000, 0.0000, 1.000
+PASS 属性面板显示角点个数：属性 ▾ 属性 构件 #14 几何 物理 荷载 去「指定」修改 属性 值 实体 构件 #14 名称 — 种类 面 单元类型 shell4 截面 板 t=150 #11 尺寸 thickness 150 mm 几何（只读） 四角面 · 4 个角点 面积：2.000 m² 法向：(0.0000, 0.0000, 1.000
+PASS 属性面板显示材料行（物理页）：属性 ▾ 属性 构件 #14 几何 物理 荷载 去「指定」修改 属性 值 截面来源 手工填写（未记录来源） 厚度 150 mm 材料 C30 #1 弹性模量 E 3e7 kN/m² 密度 2500 kg/m³ 材料来源 手工填写（未记录来源） 面行为 壳 壳（shell）：派生 shell4（Q4 膜 + MITC4 
+PASS 属性面板显示面厚度（物理页）：属性 ▾ 属性 构件 #14 几何 物理 荷载 去「指定」修改 属性 值 截面来源 手工填写（未记录来源） 厚度 150 mm 材料 C30 #1 弹性模量 E 3e7 kN/m² 密度 2500 kg/m³ 材料来源 手工填写（未记录来源） 面行为 壳 壳（shell）：派生 shell4（Q4 膜 + MITC4 
+PASS 属性面板显示面行为（物理页）：属性 ▾ 属性 构件 #14 几何 物理 荷载 去「指定」修改 属性 值 截面来源 手工填写（未记录来源） 厚度 150 mm 材料 C30 #1 弹性模量 E 3e7 kN/m² 密度 2500 kg/m³ 材料来源 手工填写（未记录来源） 面行为 壳 壳（shell）：派生 shell4（Q4 膜 + MITC4 
+PASS 指定页可改面截面（#12）
+PASS 指定页可改材料（#2）
+PASS HTTP translate 面构件成功：{"ok":true,"action":"translate","issues":[],"counts":{"members":1,"points":6,"links":0,"rigidLinks":0,"isolatedNodes":0}}
+PASS 面构件角点随节点 / 角点一起移动
+PASS 表格选中面构件后 Delete 删除成功
+PASS 删除面构件后一条 undo 可用
+PASS AI struct.add_surface_member 成功：""
+PASS AI 建面返回 id：15
+PASS AI 建面识别为三角面
+PASS AI 建面后一条 undo 可用
+PASS AI 建面写入 1 个面构件
+PASS AI struct.update_surface_member 成功：""
+PASS AI 改面为四角面
+PASS AI 改面写入名称 / 截面 / 材料
+PASS AI struct.get_member 成功
+PASS get_member 返回面构件 corners
+PASS get_member 返回面构件 surface 行为
+PASS AI struct.get_document 成功
+PASS get_document 返回面构件 corners
+PASS get_document 返回面构件 surfaceBehavior
+PASS AI struct.delete_members 删除面构件成功
+PASS AI 删除的面构件已不在文档
+PASS AI 删面后 undo 一步恢复
+PASS AI 建面失败给可操作原因：member.corners[2]：新建构件（surface） 的第 2 个与第 3 个角点 (4, 0, 0) / (4, 0, 0) 在节点容差 （0.000001 m）内重合；派生会把它们合并成同一节点、单元退化。请让每个角点落在不同位置。（member-corners-duplicate）
+member.cor
+PASS AI 建面失败零写入
+PASS 回归：框架参数对话框打开
+PASS 回归：框架两点绘制写入 2 个端点
+PASS 回归：框架绘制不产生面构件
+PASS 回归：框架绘制一条 undo 可用
+PASS 回归：一条 undo 撤销框架绘制
+PASS 0 pageerror
+PASS 0 非预期 console error
+
+结果：86/86 通过
