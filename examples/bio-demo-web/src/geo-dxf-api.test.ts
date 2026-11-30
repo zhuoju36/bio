@@ -1,0 +1,352 @@
+/**
+ * DXF 端点（`/api/geo/import-dxf` / `export-dxf`）的**集成测试**（P294）。
+ *
+ * 用真实的 draft-rs wasm 走完整链路：
+ *
+ * ```text
+ * ArchDocument ─ documentToDxf ─▶ write_dxf ─▶ bytes ─┐
+ *                                                    ▼
+ *                              read_drawing ─▶ draftToImportInputs ─▶ GeoStore.createObjects
+ * ```
+ *
+ * 钉住：
+ *  - 写出→读回的图元数量、坐标、Z、单位（`$INSUNITS=6`）一致；
+ *  - 导入只产生**一条 undo**，撤销后回到空文档；
+ *  - 坏文件 422 且零写入；没有 wasm 时 503（不伪造）；
+ *  - 空文档导出 422 并带 skipped 原因；
+ *  - spline 因 draft-rs 不支持 SPLINE 写出而按 polyline3d 近似（note 明说）。
+ *
+ * 找不到 wasm 时整组 skip（与结构 DXF 测试同口径）。
+ */
+
+import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+import { GeoStore } from '@zhuoju36/bio-geo-model'
+import { emptyArchDocument } from '@zhuoju36/bio-geo'
+import type { ArchDocument, GeoObjectDef } from '@zhuoju36/bio-geo'
+
+import {
+  GEO_DXF_EXPORT_ENDPOINT,
+  GEO_DXF_IMPORT_ENDPOINT,
+  createGeoDxfGateway,
+  geoDxfExportRequest,
+  geoDxfImportRequest,
+  resetGeoDxfCache,
+} from './geo-dxf-api.ts'
+import type { GeoDxfGateway, GeoDxfGatewayReady } from './geo-dxf-api.ts'
+import type { GeoApiResponse, GeoService } from './geo-api.ts'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const MODULE_CANDIDATES = [
+  resolve(HERE, '../../../draft-rs/pkg/draft_io.js'),
+  resolve(HERE, '../../../../draft-rs/pkg/draft_io.js'),
+  resolve(HERE, '../../../../../draft-rs/pkg/draft_io.js'),
+  resolve(process.cwd(), '../draft-rs/pkg/draft_io.js'),
+]
+const MODULE_PATH = MODULE_CANDIDATES.find((candidate) => existsSync(candidate))
+const SKIP =
+  MODULE_PATH === undefined ? '未找到 draft-io 的 wasm 产物（先在 draft-rs 构建 pkg/draft_io.js）' : false
+
+function docWith(objects: readonly GeoObjectDef[]): ArchDocument {
+  return { ...emptyArchDocument(), objects: [...objects] }
+}
+
+/** 只读文档 + 真实写入 store 的测试替身（与生产同一条 `createObjects`）。 */
+function makeService(document: ArchDocument): {
+  service: GeoService
+  store: GeoStore
+  writes: number
+} {
+  const store = new GeoStore(document)
+  let writes = 0
+  const service = {
+    get store() {
+      return store
+    },
+    importDxf(objects: readonly unknown[]): GeoApiResponse {
+      writes += 1
+      try {
+        const ids = store.createObjects(objects as never)
+        return { status: 200, body: { ok: true, ids } }
+      } catch (error) {
+        return {
+          status: 422,
+          body: {
+            ok: false,
+            error: {
+              code: 'geo-store-invalid',
+              message: error instanceof Error ? error.message : String(error),
+              field: 'objects',
+            },
+          },
+        }
+      }
+    },
+  } as unknown as GeoService
+  return { service, store, writes }
+}
+
+function gatewayOrSkip(): GeoDxfGatewayReady {
+  resetGeoDxfCache()
+  const gateway = createGeoDxfGateway({ DXF_MODULE: MODULE_PATH })
+  if (gateway.ok !== true) throw new Error('测试要求真实 draft-rs wasm 可用')
+  return gateway
+}
+
+async function exportBytes(
+  service: GeoService,
+  gateway: GeoDxfGateway,
+): Promise<{ bytesBase64: string; body: Record<string, unknown>; status: number }> {
+  const result = await geoDxfExportRequest({ service, gateway })
+  const body = result.body as Record<string, unknown>
+  return {
+    status: result.status,
+    body,
+    bytesBase64: typeof body['bytesBase64'] === 'string' ? body['bytesBase64'] : '',
+  }
+}
+
+async function importBytes(
+  service: GeoService,
+  gateway: GeoDxfGateway,
+  bytesBase64: string,
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const result = await geoDxfImportRequest({
+    service,
+    gateway,
+    payload: { bytesBase64 },
+  })
+  return { status: result.status, body: result.body as Record<string, unknown> }
+}
+
+test('端点常量：路径与需求一致', () => {
+  assert.equal(GEO_DXF_EXPORT_ENDPOINT, '/api/geo/export-dxf')
+  assert.equal(GEO_DXF_IMPORT_ENDPOINT, '/api/geo/import-dxf')
+})
+
+test('无 draft wasm：导出入都 503，不伪造字节', async () => {
+  resetGeoDxfCache()
+  const gateway = createGeoDxfGateway({})
+  const { service } = makeService(
+    docWith([{ kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [1, 0, 0] }]),
+  )
+  const exported = await geoDxfExportRequest({ service, gateway })
+  assert.equal(exported.status, 503)
+  assert.equal(exported.body['ok'], false)
+  const imported = await geoDxfImportRequest({
+    service,
+    gateway,
+    payload: { bytesBase64: 'AAAA' },
+  })
+  assert.equal(imported.status, 503)
+})
+
+test('导出：只有非曲线对象 → 422 并带回 skipped 原因', async (t) => {
+  if (SKIP !== false) return t.skip(SKIP)
+  const gateway = gatewayOrSkip()
+  const { service } = makeService(
+    docWith([{ kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] }]),
+  )
+  const result = await geoDxfExportRequest({ service, gateway })
+  assert.equal(result.status, 422)
+  const error = result.body['error'] as Record<string, unknown>
+  assert.equal(error['code'], 'geo-dxf-nothing-to-export')
+  assert.ok(Array.isArray(result.body['skipped']))
+})
+
+test('round-trip：line/polyline/circle/arc/spline、Z、单位、一条 undo', async (t) => {
+  if (SKIP !== false) return t.skip(SKIP)
+  const gateway = gatewayOrSkip()
+  const source = docWith([
+    { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 1.5], end: [2, 0, 1.5] },
+    {
+      kind: 'polyline',
+      id: 'cv-2',
+      layerId: 'ly-1',
+      points: [
+        [0, 0, 0.25],
+        [1, 0, 0.25],
+        [1, 1, 0.25],
+      ],
+      closed: true,
+    },
+    {
+      kind: 'circle',
+      id: 'cv-3',
+      layerId: 'ly-1',
+      center: [3, 3, 2],
+      normal: [0, 0, 1],
+      radius: 1,
+    },
+    {
+      kind: 'arc',
+      id: 'cv-4',
+      layerId: 'ly-1',
+      start: [4, 0, 0.5],
+      through: [5, 1, 0.5],
+      end: [6, 0, 0.5],
+    },
+    {
+      kind: 'spline',
+      id: 'cv-5',
+      layerId: 'ly-1',
+      fitPoints: [
+        [7, 0, 1],
+        [8, 1, 2],
+        [9, 0, 3],
+      ],
+      closed: false,
+    },
+  ])
+  const exportService = makeService(source)
+  const exported = await exportBytes(exportService.service, gateway)
+  assert.equal(exported.status, 200, JSON.stringify(exported.body))
+  assert.ok(exported.bytesBase64 !== '')
+  assert.equal(exported.body['format'], 'dxf')
+  assert.equal(exported.body['filename'], 'model.dxf')
+  assert.equal(exported.body['insunits'], 6)
+  const stats = exported.body['stats'] as Record<string, unknown>
+  assert.equal(stats['exported'], 5)
+  assert.equal(stats['sampled'], 1)
+  assert.ok(Array.isArray(exported.body['notes']))
+  assert.ok((exported.body['notes'] as string[]).some((note) => note.includes('折线近似')))
+
+  // 读回：DXF 里应有 5 个图元、单位 6；spline 变成 POLYLINE3D。
+  const draftDocument = await gateway.draft.open(
+    new Uint8Array(Buffer.from(exported.bytesBase64, 'base64')),
+    'dxf',
+  )
+  assert.equal(draftDocument.insunits, 6)
+  assert.equal(draftDocument.entities().length, 5)
+  assert.ok(
+    draftDocument.entities().some((entity) => entity.kind === 'polyline3d'),
+    'spline 应按折线（polyline3d）写出',
+  )
+
+  // 导入到空文档：一条 undo，坐标/Z 保留。
+  const target = makeService(emptyArchDocument())
+  const imported = await importBytes(target.service, gateway, exported.bytesBase64)
+  assert.equal(imported.status, 200, JSON.stringify(imported.body))
+  const ids = imported.body['ids']
+  assert.ok(Array.isArray(ids) && ids.length === 5)
+  const document = target.store.document
+  assert.equal(document.objects.length, 5)
+  const line = document.objects[0]
+  assert.ok(line !== undefined && line.kind === 'line')
+  assert.deepEqual(line.start, [0, 0, 1.5])
+  assert.deepEqual(line.end, [2, 0, 1.5])
+  const polyline = document.objects[1]
+  assert.ok(polyline !== undefined && polyline.kind === 'polyline')
+  assert.equal(polyline.closed, true)
+  assert.deepEqual(polyline.points[0], [0, 0, 0.25])
+  const circle = document.objects[2]
+  assert.ok(circle !== undefined && circle.kind === 'circle')
+  assert.deepEqual(circle.center, [3, 3, 2])
+  // spline 被折线近似：导入侧是 polyline（note 已说明），Z 仍保留。
+  const splineAsPolyline = document.objects[4]
+  assert.ok(splineAsPolyline !== undefined && splineAsPolyline.kind === 'polyline')
+  assert.ok(splineAsPolyline.points.some((point) => Math.abs(point[2] - 2) < 1e-9))
+
+  assert.equal(target.store.history.depth, 1)
+  assert.equal(target.store.history.canUndo, true)
+  target.store.undo()
+  assert.equal(target.store.document.objects.length, 0)
+})
+
+test('SPLINE：draft-rs 只报 other，补充扫描落成精确 NURBS（真实 wasm）', async (t) => {
+  if (SKIP !== false) return t.skip(SKIP)
+  const gateway = gatewayOrSkip()
+  const dxf = [
+    '0', 'SECTION', '2', 'ENTITIES',
+    '0', 'SPLINE', '8', 'CURVE', '70', '0', '71', '3',
+    '40', '0', '40', '0', '40', '0', '40', '0', '40', '1', '40', '1', '40', '1', '40', '1',
+    '10', '0', '20', '0', '30', '0',
+    '10', '1', '20', '2', '30', '3',
+    '10', '2', '20', '2', '30', '6',
+    '10', '3', '20', '0', '30', '9',
+    '0', 'ENDSEC', '0', 'EOF',
+  ].join('\n')
+  const draftDocument = await gateway.draft.open(
+    new TextEncoder().encode(dxf),
+    'dxf',
+  )
+  // draft-rs 本身只把它归为 other（这正是要补扫描的原因）。
+  assert.equal(draftDocument.entities()[0]?.kind, 'other')
+  assert.equal(draftDocument.entities()[0]?.rawType, 'SPLINE')
+
+  const target = makeService(emptyArchDocument())
+  const imported = await importBytes(
+    target.service,
+    gateway,
+    Buffer.from(dxf).toString('base64'),
+  )
+  assert.equal(imported.status, 200, JSON.stringify(imported.body))
+  const nurbs = target.store.document.objects[0]
+  assert.ok(nurbs !== undefined && nurbs.kind === 'nurbs-curve')
+  assert.equal(nurbs.degree, 3)
+  assert.deepEqual(nurbs.controlPoints, [
+    [0, 0, 0],
+    [1, 2, 3],
+    [2, 2, 6],
+    [3, 0, 9],
+  ])
+  assert.deepEqual(nurbs.multiplicities, [4, 4])
+  assert.equal(nurbs.periodic, false)
+  assert.equal(target.store.history.depth, 1)
+})
+
+test('坏文件：422 解析失败且零写入', async (t) => {
+  if (SKIP !== false) return t.skip(SKIP)
+  const gateway = gatewayOrSkip()
+  const target = makeService(emptyArchDocument())
+  const imported = await importBytes(
+    target.service,
+    gateway,
+    Buffer.from('this is not a dxf').toString('base64'),
+  )
+  assert.equal(imported.status, 422)
+  const error = imported.body['error'] as Record<string, unknown>
+  assert.equal(error['code'], 'geo-dxf-parse-failed')
+  assert.equal(target.store.document.objects.length, 0)
+  assert.equal(target.store.history.canUndo, false)
+})
+
+test('坏 base64 / 空文件：400 且不发内核请求', async (t) => {
+  if (SKIP !== false) return t.skip(SKIP)
+  const gateway = gatewayOrSkip()
+  const target = makeService(emptyArchDocument())
+  for (const payload of ['', '!!!!', 'AAAA']) {
+    const imported = await importBytes(target.service, gateway, payload)
+    assert.ok(imported.status === 400 || imported.status === 422, `${payload} → ${imported.status}`)
+    assert.equal(target.store.document.objects.length, 0)
+  }
+})
+
+test('导入：所有实体都不支持 → 422 nothing-to-import，零写入', async (t) => {
+  if (SKIP !== false) return t.skip(SKIP)
+  const gateway = gatewayOrSkip()
+  const source = makeService(
+    docWith([{ kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [1, 0, 0] }]),
+  )
+  await exportBytes(source.service, gateway)
+  // 把 LINE 改成 MTEXT（DXF 里可解析但 CAD3D 不导入的实体）——直接改字节里的
+  // 类型名会破坏组码结构，所以用一个只含 MTEXT 的最小 DXF 更可靠。
+  const mtextDxf = [
+    '0', 'SECTION', '2', 'ENTITIES',
+    '0', 'MTEXT', '8', 'TEXT', '10', '0', '20', '0', '40', '2.5', '1', 'hello',
+    '0', 'ENDSEC', '0', 'EOF',
+  ].join('\n')
+  const target = makeService(emptyArchDocument())
+  const imported = await importBytes(
+    target.service,
+    gateway,
+    Buffer.from(mtextDxf).toString('base64'),
+  )
+  assert.ok(imported.status === 422, `实际 ${imported.status}`)
+  assert.equal(target.store.document.objects.length, 0)
+  assert.ok(Array.isArray(imported.body['skipped']))
+})

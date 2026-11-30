@@ -1,4 +1,4 @@
-# 三维 CAD 几何：文档对象、曲线、曲面、多重曲面、块与 3dm 交换
+# 三维 CAD 几何：文档对象、曲线、曲面、多重曲面、块与 3dm/DXF 交换
 
 > 先 `cad.get_state` 读当前文档，再按“点/曲线 → 曲面 → 多重曲面/块”推进；创建/编辑都记**一条 undo**，失败零写入；native-only 能力未握手时原文拒绝，不伪造。
 
@@ -105,11 +105,21 @@
 - 六种编辑：`cad.fillet_body`（圆角）、`cad.chamfer_body`（倒角）、`cad.shell_body`（抽壳）、`cad.offset_body`（偏移）、`cad.thicken_body`（加厚）、`cad.section_bodies`（截面）。
 - 每个工具一次只处理一个操作，结果登记为 `brep-*` 并做三角化以便视口显示；不替换源 body、不写文档。内核拒绝（如“thicken 需要面/壳体”）时把 message 原文返回。
 
-## 9. 3dm 交换
+## 9. 3dm / DXF 交换
+
+### 9.1 3dm
 
 - `cad.export_3dm`：把当前文档导出为 `model.3dm` 并触发浏览器下载；只回 `{filename, bytes, warnings}`，**base64 不进上下文**。只读文档、可重复执行。
 - `cad.import_3dm`：解析 3dm 并**整份替换当前文档**。旧文档与撤销历史都会丢失，`impact: irreversible`，AI 面板会先要求用户确认；失败原因（例如文件头校验失败）原文返回。
 - 交换字节上限：解码后 ≤ 8 MB。
+
+### 9.2 DXF（曲线交换，P294）
+
+- `cad.import_dxf`：上传 `.dxf`（base64，解码后 ≤ 8 MB），把 **LINE / LWPOLYLINE / POLYLINE / CIRCLE / ARC / SPLINE** 转成文档曲线并**追加**到当前文档；`impact: reversible`，一次导入 = **一条 undo**，旧对象保留。Z 保留，单位按 DXF `$INSUNITS` 换算成米（未声明时按米并在 `notes` 说明）。
+- `cad.export_dxf`：把当前文档的曲线导出为 `model.dxf` 并触发下载；`impact: read`，只回 `{filename, bytes, skipped, notes}`，**base64 不进上下文**。
+- DXF 只承载曲线：点 / 曲面 / 网格 / 注释 / 块不导出，逐条进 `skipped`；样条/椭圆/NURBS/修剪/偏移曲线在当前内核下按折线（polyline3d）近似，`notes` 会明确说明，不当成精确曲线。
+- 导入侧 DXF 图层未映射成文档图层（全部落在当前图层，`notes` 列出原图层名）；INSERT 块引用不导入，`skipped`/`notes` 报告块名与数量；MTEXT/DIMENSION/HATCH 等不支持的实体逐条报告，不静默丢弃。
+- 无 draft wasm 时服务端返回 **503**（不伪造 DXF）；解析失败/单位不支持/没有可导入曲线时**零写入**。
 
 ## 10. 失败与确认口径
 
@@ -119,4 +129,8 @@
 
 ## 相关工具（真实名）
 
+<<<<<<< HEAD
 cad.get_state、cad.list_objects、cad.create_point、cad.create_line、cad.create_circle、cad.create_spline、cad.create_extrude_surface、cad.delete_objects、cad.run_script、cad.get_selection、cad.create_arc、cad.create_ellipse、cad.offset_curve、cad.trim_curve、cad.split_curve、cad.join_curves、cad.project_point、cad.intersect_curves、cad.move_objects、cad.rotate_objects、cad.scale_objects、cad.copy_objects、cad.list_layers、cad.create_layer、cad.update_layer、cad.set_current_layer、cad.assign_layer、cad.delete_layer、cad.select_objects、cad.create_planar_surface、cad.create_revolve_surface、cad.create_loft_surface、cad.create_sweep_surface、cad.create_patch_surface、cad.sew_surfaces、cad.trim_surface、cad.join_surfaces、cad.trim_surface_by_curve、cad.untrim_surface、cad.offset_surface、cad.shell_surface、cad.network_surface、cad.fillet_polysurface_edges、cad.create_nurbs_surface、cad.edit_surface_poles、cad.get_polysurface、cad.capture_polysurface、cad.extract_polysurface_faces、cad.explode_polysurface、cad.split_polysurface、cad.rebuild_polysurface、cad.list_blocks、cad.create_block、cad.insert_block、cad.explode_block、cad.open_block_definition、cad.save_block_edit、cad.cancel_block_edit、cad.fillet_body、cad.chamfer_body、cad.shell_body、cad.offset_body、cad.thicken_body、cad.section_bodies、cad.list_bodies、cad.export_3dm、cad.import_3dm
+=======
+cad.get_state、cad.list_objects、cad.create_point、cad.create_line、cad.create_circle、cad.create_spline、cad.create_extrude_surface、cad.delete_objects、cad.run_script、cad.get_selection、cad.create_arc、cad.create_ellipse、cad.offset_curve、cad.trim_curve、cad.split_curve、cad.join_curves、cad.project_point、cad.intersect_curves、cad.move_objects、cad.rotate_objects、cad.scale_objects、cad.copy_objects、cad.list_layers、cad.create_layer、cad.update_layer、cad.set_current_layer、cad.assign_layer、cad.delete_layer、cad.select_objects、cad.create_planar_surface、cad.create_revolve_surface、cad.create_loft_surface、cad.create_sweep_surface、cad.create_patch_surface、cad.sew_surfaces、cad.trim_surface、cad.join_surfaces、cad.trim_surface_by_curve、cad.untrim_surface、cad.offset_surface、cad.shell_surface、cad.network_surface、cad.fillet_polysurface_edges、cad.get_polysurface、cad.capture_polysurface、cad.extract_polysurface_faces、cad.explode_polysurface、cad.split_polysurface、cad.rebuild_polysurface、cad.list_blocks、cad.create_block、cad.insert_block、cad.explode_block、cad.open_block_definition、cad.save_block_edit、cad.cancel_block_edit、cad.fillet_body、cad.chamfer_body、cad.shell_body、cad.offset_body、cad.thicken_body、cad.section_bodies、cad.list_bodies、cad.export_3dm、cad.import_3dm、cad.export_dxf、cad.import_dxf
+>>>>>>> feat-cad3d-gizmo-dxf

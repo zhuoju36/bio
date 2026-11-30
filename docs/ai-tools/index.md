@@ -18,11 +18,11 @@
 | [编组与施工阶段：显式集合、按组赋值与只激活构件](groups-stages.md) | 编组是显式集合（构件 id、连接 id、节点坐标引用）；施工阶段按组展开时只激活构件，含连接/节点引用的组会被拒绝。AI 能增改删编组、按组赋值与编辑阶段。 | 13 |
 | [导入导出与项目文件：新建/保存/打开、DXF、CSV 与单位](import-export.md) | 新建/打开/保存项目与 CSV 导出有 AI 工具；DXF 导入导出目前走工作台或 HTTP 端点。写盘类操作不可撤销，必须用户确认。 | 8 |
 | [错误与排障：常见拒绝、错误码与下一步](errors-troubleshooting.md) | 工具失败是**领域结果**，不是异常：读 `{ ok:false, error, issues }` 修正后重试；同一个坏调用不要重复三次。 | 15 |
-| [三维 CAD 几何：文档对象、曲线、曲面、多重曲面、块与 3dm 交换](cad-geometry.md) | 先 `cad.get_state` 读当前文档，再按“点/曲线 → 曲面 → 多重曲面/块”推进；创建/编辑都记**一条 undo**，失败零写入；native-only 能力未握手时原文拒绝，不伪造。 | 67 |
+| [三维 CAD 几何：文档对象、曲线、曲面、多重曲面、块与 3dm/DXF 交换](cad-geometry.md) | 先 `cad.get_state` 读当前文档，再按“点/曲线 → 曲面 → 多重曲面/块”推进；创建/编辑都记**一条 undo**，失败零写入；native-only 能力未握手时原文拒绝，不伪造。 | 69 |
 | [三维网格：编辑、布尔/切割/修剪/合并、边线与只读分析](cad-mesh.md) | 网格操作的目标是**文档网格 id**（`ms-*`，见 `cad.list_objects`），不是 B-rep 的 `bodyId`；每个写工具只改一次文档 = 一条 undo，失败零写入，内核原因原文返回。 | 25 |
 | [SDF 客户端树：建基元、组合、变换、分辨率、预览与转网格](cad-sdf.md) | SDF 树只在**当前页面会话**里：不进几何文档 schema、没有 undo、刷新即丢；只有 `cad.sdf_to_mesh` 会把结果写成文档网格（一条 undo）。转出的是 Dual Contouring 近似网格，不是 B-rep 实体。 | 15 |
 
-## 工具 → 主题（172 个）
+## 工具 → 主题（174 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -188,6 +188,8 @@
 | `cad.mesh_analysis` | read | 只读：统计网格的边界边与非流形边数量（两者都回） | [cad-mesh](cad-mesh.md) |
 | `cad.export_3dm` | reversible | 把当前几何文档导出为 model.3dm 并触发浏览器下载；返回 {filename, bytes, warnings} | [cad-geometry](cad-geometry.md) |
 | `cad.import_3dm` | irreversible | 把 3dm 文件（base64，解码后 ≤ 8 MB）解析为几何文档并**整份替换当前文档**（旧文档与撤销历史都会丢失，不可撤销：调用前必须由用户确认） | [cad-geometry](cad-geometry.md) |
+| `cad.export_dxf` | read | 把当前文档的曲线导出为 model.dxf 并触发浏览器下载；返回 {filename, bytes, skipped, notes} | [cad-geometry](cad-geometry.md) |
+| `cad.import_dxf` | reversible | 把 .dxf 文件（base64，解码后 ≤ 8 MB）解析成曲线并**追加**到当前文档：LINE/LWPOLYLINE/POLYLINE/CIRCLE/ARC/SPLIN… | [cad-geometry](cad-geometry.md) |
 | `cad.sdf_get_state` | read | 只读：列出当前页面 SDF 会话里的对象（id/名称/单行摘要/节点数/用到的 op）、选中对象、分辨率、求解范围、当前预览与最近一次转网格记录 | [cad-sdf](cad-sdf.md) |
 | `cad.sdf_create_primitive` | reversible | 在当前页面 SDF 树里新建一个基元对象（不进文档、无 undo），返回对象 id 与摘要 | [cad-sdf](cad-sdf.md) |
 | `cad.sdf_combine` | reversible | 用两个已有 SDF 对象生成一个新的组合对象（**源对象保留**；不进文档、无 undo） | [cad-sdf](cad-sdf.md) |

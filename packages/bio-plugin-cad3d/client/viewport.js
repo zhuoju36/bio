@@ -4,6 +4,9 @@
  * - Z 向上（平台坐标约定，与结构视口一致）；透视相机 + OrbitControls；
  * - 深色背景 + 环境光/方向光；工作平面网格由几何覆盖层（geo-viewport）按
  *   当前 CPlane 绘制，视口本身不再固定画世界 XY 网格；
+ * - 左上角**真三维坐标轴 gizmo**（独立小场景 + 正交相机，随主相机旋转），
+ *   与结构设计视图同尺寸/边距/配色。它画在同一个 WebGL 画布的第二个小视口里，
+ *   不是 HTML/canvas 覆盖层，因此不会挡住主视口的鼠标事件；
  * - 只画会话里**内核返回的网格**：没有网格就空网格背景，不在客户端造几何；
  * - 内核未就绪时左上角说明原因（服务端原文），命令由功能区禁用；
  * - 按需渲染：OrbitControls `change`、尺寸变化、会话更新才画一帧。
@@ -15,6 +18,8 @@ import * as THREE from 'three'
 import { OrbitControls } from '/vendor/jsm/controls/OrbitControls.js'
 
 import { faceIdOfTriangle, trianglesOfFaces } from './geo-brep-session.js'
+import { createGizmo } from './geo-gizmo.js'
+import { GIZMO_MARGIN, GIZMO_SIZE, gizmoLayout } from './gizmo-layout.js'
 
 /**
  * 多个实体的区分色（线性 RGB；与深色背景对比足够，不依赖设计 token）。
@@ -61,13 +66,6 @@ export function createSolidViewportPanel(session, options = {}) {
       notice.setAttribute('data-role', 'cad3d-notice')
       notice.setAttribute('role', 'status')
       root.append(notice)
-
-      const hud = doc.createElement('div')
-      hud.className = 'bio-cad3d-hud'
-      // M7：左键让给选择/框选（Rhino 式），旋转改到右键、平移改到中键。
-      hud.textContent =
-        'Z 向上 · 左键选择/框选 · 右键旋转 · 中键平移 · 滚轮缩放 · Ctrl 多选 / Shift 追加 / Alt 拾面'
-      root.append(hud)
 
       let renderer
       try {
@@ -125,6 +123,12 @@ export function createSolidViewportPanel(session, options = {}) {
       const fillLight = new THREE.DirectionalLight(0x9ec4e8, 0.7)
       fillLight.position.set(-8, 6, 4)
       scene.add(keyLight, keyLight.target, fillLight, fillLight.target)
+
+      /**
+       * 左上角坐标轴 gizmo：独立场景 + 正交相机，渲染时用 scissor 画进主画布。
+       * 它是真三维的（随相机旋转），不是 CSS 假轴；同一张画布所以不挡鼠标事件。
+       */
+      const gizmo = createGizmo()
 
       /** bodyKey → { object, meshObject, body, geometry, material, edgeGeometry, edgeMaterial }。 */
       const entries = new Map()
@@ -283,6 +287,39 @@ export function createSolidViewportPanel(session, options = {}) {
        */
       const boundsProviders = new Set()
 
+      /**
+       * 把坐标轴 gizmo 画到主画布的左上角小视口。
+       *
+       * 落点来自纯函数 `gizmoLayout`（CSS 左上角 ↔ WebGL 左下角换算只写一份），
+       * 验收脚本读 `viewportDiagnostics()` 与这里调用的是同一份结果。
+       */
+      function renderGizmo() {
+        const width = renderer.domElement.clientWidth
+        const height = renderer.domElement.clientHeight
+        if (!(width > 0) || !(height > 0)) return
+        gizmo.follow(camera, controls.target)
+        const layout = gizmoLayout({ width, height, size: GIZMO_SIZE, margin: GIZMO_MARGIN })
+        renderer.autoClear = false
+        renderer.setScissorTest(true)
+        renderer.setViewport(
+          layout.webgl.x,
+          layout.webgl.y,
+          layout.webgl.width,
+          layout.webgl.height,
+        )
+        renderer.setScissor(
+          layout.webgl.x,
+          layout.webgl.y,
+          layout.webgl.width,
+          layout.webgl.height,
+        )
+        renderer.clearDepth()
+        renderer.render(gizmo.scene, gizmo.camera)
+        renderer.setScissorTest(false)
+        renderer.setViewport(0, 0, width, height)
+        renderer.autoClear = true
+      }
+
       let disposed = false
       let frame = 0
       const scheduleRender = () => {
@@ -291,6 +328,7 @@ export function createSolidViewportPanel(session, options = {}) {
           frame = 0
           if (disposed) return
           renderer.render(scene, camera)
+          renderGizmo()
         })
       }
       controls.addEventListener('change', scheduleRender)
@@ -852,6 +890,22 @@ export function createSolidViewportPanel(session, options = {}) {
         clippingInfo,
         setDisplayMode,
         displayInfo,
+        /**
+         * 视口布局只读快照（P294 真机验收用）。
+         *
+         * 坐标轴是 WebGL 小视口，DOM 里没有对应元素；验收要断言它在左上角，
+         * 只能由视口自己给出落点。这里复用渲染同一份 `gizmoLayout`，不另写
+         * 一套换算（否则"验收通过、画面在别处"）。
+         */
+        viewportDiagnostics: () => {
+          const width = renderer.domElement.clientWidth || root.clientWidth || 0
+          const height = renderer.domElement.clientHeight || root.clientHeight || 0
+          return {
+            width,
+            height,
+            gizmo: gizmoLayout({ width, height, size: GIZMO_SIZE, margin: GIZMO_MARGIN }),
+          }
+        },
         // 几何覆盖层需要的句柄（scene/camera/renderer/DOM/按需渲染）。
         // 只暴露已有对象，不改变视口的渲染/控制逻辑。
         scene,
@@ -894,6 +948,7 @@ export function createSolidViewportPanel(session, options = {}) {
         clearFaceHighlight()
         scene.remove(resultsGroup)
         boundsProviders.clear()
+        gizmo.dispose()
         renderer.dispose()
         root.remove()
         options.onViewChange?.(null)

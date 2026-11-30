@@ -308,6 +308,8 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
       'cad3d.export.step',
       'cad3d.geo.import-3dm',
       'cad3d.geo.export-3dm',
+      'cad3d.geo.import-dxf',
+      'cad3d.geo.export-dxf',
     ],
     'file/system': ['bio.profile.switch', 'bio.file.settings'],
     'edit/cad3d-select': [
