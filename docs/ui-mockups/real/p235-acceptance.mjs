@@ -474,7 +474,12 @@ try {
   expect(saved.collapsed === false, '刷新后仍展开（收起状态已恢复为展开）')
   expect((await tabButton('ai').getAttribute('aria-selected')) === 'true', '刷新后恢复上次激活的 AI 标签')
   const restoredHeight = await dock().evaluate((element) => Number.parseFloat(getComputedStyle(element).height))
-  expect(Math.abs(restoredHeight - 360) <= 6, 'AI 标签高度使用自己的默认/持久化值（360）', String(restoredHeight))
+  // ca713410 起命令与 AI 共用同一高度（拖动后一起写回）；P265 延续该契约。
+  expect(
+    Math.abs(restoredHeight - commandHeight) <= 6,
+    'AI 标签与命令标签共用同一持久化高度',
+    `${restoredHeight} vs ${commandHeight}`,
+  )
   const restoredAiWidth = await page.locator('.bio-ai-ctx').evaluate((element) => Number.parseFloat(getComputedStyle(element).width))
   expect(Math.abs(restoredAiWidth - savedAiWidth) <= 6, 'AI 上下文栏宽度刷新后恢复', `${restoredAiWidth} vs ${savedAiWidth}`)
 

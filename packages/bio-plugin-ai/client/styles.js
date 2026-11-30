@@ -1,7 +1,7 @@
 /**
  * AI 常驻条 / 提案卡 / 会话抽屉的样式。
  *
- * 外壳只画 38px 的条、`✦` 和 `.bio-ai-body` 容器；输入框、上下文 chip、提案卡、
+ * 外壳只画 38px 的条、`✦` 和 `.bio-ai-body` 容器；输入框、斜杠命令下拉、提案卡、
  * 抽屉都由本插件画。`ai` 槽位是 `overflow: hidden` 的，所以浮在条上方的两块
  * **必须 `position: fixed`**（见 `packages/bio-ui/src/types.ts` 的槽位约定）——
  * 普通子元素溢出会被裁剪，画不出来。
@@ -15,7 +15,7 @@
  *
  * | 块 | 高度 | 溢出策略 |
  * |---|---|---|
- * | 输入条 | 38px（外壳给） | 横向 `flex`，输入框 `flex:1;min-width:0`；chip 不换行 |
+ * | 输入条 | 38px（外壳给） | 横向 `flex`，输入框 `flex:1;min-width:0`；不再有按钮/chip |
  * | 提案卡 | 内容自适应，上限 168px | 字段多时 `.bio-ai-proposal-body` 纵向滚动 |
  * | 会话抽屉 | 340px（小屏 `55vh`） | 对话区与右侧上下文各自滚动 |
  *
@@ -36,141 +36,97 @@ export const ASSISTANT_STYLES = `
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
   margin: 0;
+  /* 斜杠下拉以输入条为锚点（absolute）；非 dock 宿主改用 fixed，见下。 */
+  position: relative;
 }
 
-/* 外壳已定义 .bio-ai-input；这里只补占满与选中态，避免覆盖外壳的配色 */
+/*
+ * P265：输入框与命令输入框（.bio-cmd-dock-input）逐项对齐——字号/行高/
+ * 内边距/边框/字体族都取同一组值。命令输入框是 11px 等宽、1.6 行高、
+ * 浏览器默认 input 的 1px 2px 内边距、无边框；这里显式写死同一组值，
+ * 不再依赖“看起来差不多”。
+ */
 .bio-ai-form .bio-ai-input {
   flex: 1 1 auto;
   min-width: 60px;
+  padding: 1px 2px;
+  border: none;
+  outline: none;
+  background: transparent;
+  font: var(--bio-font-xs) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 .bio-ai-form .bio-ai-input::placeholder {
   color: var(--bio-muted, #7d8b9a);
 }
 
-.bio-ai-chips {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  white-space: nowrap;
-}
-
-.bio-ai-chip {
-  max-width: 180px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.bio-ai-chip.is-warn {
-  border-color: var(--bio-warn-border);
-  color: var(--bio-warn);
-}
-
-.bio-ai-slash {
-  flex: none;
-  color: var(--bio-muted, #7d8b9a);
-  font-size: 11.5px;
-  white-space: nowrap;
-}
-
-/* ── 折叠输入条的状态区：不展开抽屉也能看到"在跑 / 完成 / 失败 / 未读" ──
- *
- * 它是 38px 条里的一块，必须 flex: none 且不换行：状态文案再长也只占
- * 一个省略号，不能把输入框挤没。按钮语义（可点击展开）由 panel.js 负责，
- * 这里只画外观；颜色仍走外壳变量。
- */
-.bio-ai-state {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  max-width: 200px;
-  padding: 2px 5px;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--bio-muted, #7d8b9a);
-  font: inherit;
-  font-size: 11.5px;
-  line-height: 1.4;
-  white-space: nowrap;
-  overflow: hidden;
-  cursor: pointer;
-}
-
-.bio-ai-state.is-hidden {
-  display: none;
-}
-
-.bio-ai-state:hover {
-  border-color: var(--bio-line, #26313d);
-}
-
-.bio-ai-state.is-busy {
-  color: var(--bio-accent, #4cc2ff);
-}
-
-.bio-ai-state.is-done {
-  color: var(--bio-ok, #5dd39e);
-}
-
-.bio-ai-state.is-failed {
-  color: var(--bio-error, #ff6b6b);
-}
-
-.bio-ai-state.is-waiting {
-  color: var(--bio-warn);
-}
-
-.bio-ai-state.is-unread {
-  border-color: var(--bio-line, #26313d);
-}
-
-.bio-ai-state-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.bio-ai-state-spinner {
-  flex: none;
-  width: 9px;
-  height: 9px;
-  border: 1.5px solid currentColor;
-  border-right-color: transparent;
-  border-radius: 50%;
-  animation: bio-ai-spin 0.8s linear infinite;
-}
-
-.bio-ai-state-spinner.is-hidden {
-  display: none;
-}
-
-.bio-ai-state-unread {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--bio-accent, #4cc2ff);
-}
-
-.bio-ai-state-unread.is-hidden {
-  display: none;
-}
-
-@keyframes bio-ai-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 /* busy 时输入框禁用：视觉上明确"这一轮还没结束"，也堵住重复发送 */
 .bio-ai-form .bio-ai-input:disabled {
   opacity: 0.65;
   cursor: progress;
+}
+
+/* ── 斜杠命令下拉（P265） ───────────────────────────────────────
+ *
+ * 首字符 / 打开，继续输入过滤；↑↓ 高亮、Enter 执行、Esc 关闭。
+ * dock 模式下绝对定位在输入条上方（标签内容高度足够，不越界）；
+ * 旧宿主是 38px 的 overflow:hidden 槽位，改用 fixed（panel.js 写坐标）。
+ */
+.bio-ai-slash-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 40;
+  max-height: 240px;
+  overflow: auto;
+  padding: var(--bio-space-1);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-md);
+  background: var(--bio-panel);
+  box-shadow: 0 6px 24px var(--bio-shadow);
+}
+
+.bio-ai-slash-menu.is-hidden {
+  display: none;
+}
+
+.bio-ai-slash-menu.is-floating {
+  position: fixed;
+  right: auto;
+  bottom: auto;
+}
+
+.bio-ai-slash-option {
+  display: flex;
+  align-items: baseline;
+  gap: var(--bio-space-2);
+  padding: 3px var(--bio-space-2);
+  border-radius: var(--bio-radius-sm);
+  color: var(--bio-text);
+  font: var(--bio-font-xs) / 1.6 ui-sans-serif, system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.bio-ai-slash-option.is-active,
+.bio-ai-slash-option[aria-selected='true'] {
+  background: var(--bio-hover);
+}
+
+.bio-ai-slash-name {
+  flex: none;
+  min-width: 58px;
+  color: var(--bio-accent-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.bio-ai-slash-desc {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--bio-text-dim);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* 未配置时的「去设置」按钮：挂在错误气泡右侧，保持行内尺寸 */
@@ -593,52 +549,11 @@ export const ASSISTANT_STYLES = `
   }
 }
 
-/* ────────────────── P120：发送/停止、队列、计划、角色、通知 ────────────────── */
+/* ────────────────── P120：队列、计划、角色、通知 ────────────────── */
 /*
  * 新增块只使用外壳的 CSS 变量，不引入新的裸颜色（设计 token 门禁按指纹计数；
  * 新颜色会被判为新增违规）。角色/状态靠背景与边框的变量组合区分。
  */
-
-.bio-ai-send-btn,
-.bio-ai-mode-btn,
-.bio-ai-planmode-btn {
-  flex: none;
-  height: 26px;
-  padding: 0 9px;
-  border: 1px solid var(--bio-line);
-  border-radius: var(--bio-radius-sm);
-  background: var(--bio-control-bg);
-  color: var(--bio-text);
-  font: var(--bio-font-xs) / 1 inherit;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.bio-ai-send-btn {
-  border-color: var(--bio-accent-border);
-  background: var(--bio-accent-dim);
-  color: var(--bio-accent-text);
-}
-
-.bio-ai-send-btn.is-stop {
-  border-color: var(--bio-error);
-  background: var(--bio-row);
-  color: var(--bio-error-text);
-}
-
-.bio-ai-mode-btn.is-steer,
-.bio-ai-planmode-btn.is-on {
-  border-color: var(--bio-accent-border);
-  background: var(--bio-accent-dim);
-  color: var(--bio-accent-text);
-}
-
-.bio-ai-send-btn:disabled,
-.bio-ai-mode-btn:disabled,
-.bio-ai-planmode-btn:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
 
 /* 队列条：抽屉标题与对话区之间 */
 .bio-ai-queue.is-hidden,
@@ -1010,7 +925,9 @@ export const ASSISTANT_STYLES = `
 }
 .bio-ai-assistant.is-dock .bio-ai-form {
   flex: 0 0 auto;
-  padding: var(--bio-space-1) var(--bio-space-2);
+  /* 与命令标签的输入行同高：只留横向内边距，输入框自身
+   * 的 padding 与命令输入框一致（1px 2px），不再额外加 4px 上下留白。 */
+  padding: 0 var(--bio-space-2);
   border-top: 1px solid var(--bio-line);
   background: var(--bio-panel);
 }
