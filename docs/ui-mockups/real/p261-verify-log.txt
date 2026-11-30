@@ -1,5 +1,5 @@
-演示服务 PID=87606（端口 5399，数据 /tmp/p261-arch-data）
-SERVER bio 最小 UI 已启动: http://127.0.0.1:5399
+演示服务 PID=136932（端口 5462，数据 /tmp/p261-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5462
 PASS 演示服务就绪
 PASS wasm 内核预热成功
 PASS chain(2 面 + sew) 内核成功：200
