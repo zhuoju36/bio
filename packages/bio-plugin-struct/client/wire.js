@@ -364,15 +364,17 @@ export function wirePlateOutlineGeometry(plates, options = {}) {
   const indices = []
   const segmentIds = []
   let plateCount = 0
+  let vertexCount = 0
   let skipped = 0
 
   for (const plate of list) {
     const corners = Array.isArray(plate?.corners) ? plate.corners : null
-    if (corners === null || corners.length < 4) {
+    // 面构件 3 角点（三角面）/ 4 角点（四角面）：轮廓边数随角点数变化。
+    if (corners === null || (corners.length !== 3 && corners.length !== 4)) {
       skipped += 1
       continue
     }
-    const points = corners.slice(0, 4)
+    const points = corners.slice(0, corners.length)
     if (!points.every((point) => isVec3(point))) {
       skipped += 1
       continue
@@ -389,16 +391,17 @@ export function wirePlateOutlineGeometry(plates, options = {}) {
         : Array.isArray(groupColor) && groupColor.length >= 3
           ? groupColor
           : WIRE_STYLE.plate
-    const base = plateCount * 4
+    const base = vertexCount
     for (const point of points) {
       positions.push(point[0], point[1], point[2])
       colors.push(color[0], color[1], color[2])
     }
-    for (let index = 0; index < 4; index += 1) {
+    for (let index = 0; index < points.length; index += 1) {
       // 闭合：最后一段回到第 0 个角点。
-      indices.push(base + index, base + ((index + 1) % 4))
+      indices.push(base + index, base + ((index + 1) % points.length))
       segmentIds.push(id)
     }
+    vertexCount += points.length
     plateCount += 1
   }
 

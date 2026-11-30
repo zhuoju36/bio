@@ -41,6 +41,7 @@ export const structMessages = {
     // `groupLabel: () => t(...)` 在渲染/refresh 时重新求值。
     'struct.panel.viewport': '结构视口',
     'struct.group.members': '框架与面',
+    'struct.group.surface-members': '面构件',
     'struct.group.nodes-supports': '节点与支座',
     'struct.group.deformation': '变形与模态',
     'struct.group.internal-force': '内力',
@@ -122,6 +123,8 @@ export const structMessages = {
     'struct.model.member': '框架',
     'struct.model.node': '节点',
     'struct.model.support': '支座',
+    'struct.model.surface-triangle': '三角形面',
+    'struct.model.surface-quad': '四边形面',
     'struct.model.drawing': '绘制中',
 
     // ── 模型锁（消费工作台的会话级锁；视口只保留镜像） ────────────────
@@ -242,6 +245,8 @@ export const structMessages = {
     'struct.draw.isolated-support': "孤立节点不能直接加支座：文档层没有节点实体，支座只能锚在构件端点（i / j）上。请先从这个点连一根构件，再选它的端点加支座。",
     'struct.draw.support-on-end': "支座必须点在构件端点上：请点一根框架的端点（可按 F 缩放到全部）",
     'struct.draw.zero-length': "终点与起点重合（长度 0）：请点另一个位置",
+    'struct.draw.surface-duplicate': "这个角点与已点的角点落在同一位置（节点容差内）：请点另一个位置",
+    'struct.draw.surface-need-three': "面构件至少需要 3 个角点：请继续点取，或按 Esc 取消",
     'struct.draw.failed': "操作失败",
     'struct.draw.prompt.node': "点取孤立节点位置（Esc / 右键取消）",
     'struct.draw.prompt.node-hint': "孤立节点只作绘图锚点：不参与分析，连上构件后才能加支座",
@@ -254,6 +259,14 @@ export const structMessages = {
     'struct.draw.prompt.end': "点取构件终点（Esc / 右键取消）",
     'struct.draw.prompt.end-hint': "移动光标预览长度",
     'struct.draw.prompt.length': "长度 {length}",
+    'struct.draw.prompt.surface-start': "点取第 1 个角点（这个面最多 {count} 个角点；Esc 取消）",
+    'struct.draw.prompt.surface-hint-triangle': "依次点 3 个角点，自动成三角面",
+    'struct.draw.prompt.surface-hint-quad': "点 3 个角点后按 Enter 成三角面，或再点第 4 个成四角面",
+    'struct.draw.prompt.surface-next': "已点 {picked} / {count} 个角点：点取第 {slot} 个角点",
+    'struct.draw.prompt.surface-enter-triangle': "已点 3 个角点：Enter 完成三角面，或继续点第 4 个成四角面",
+    'struct.draw.prompt.surface-enter-hint': "Enter 完成面（Esc 取消）",
+    'struct.draw.prompt.surface-confirm': "确认面截面 / 材料 / 面行为",
+    'struct.draw.prompt.surface-confirm-hint': "面截面厚度、材料与行为决定派生单元",
 
     // ── 视口：点画对话框 / 提示条 / 图例 ──────────────────────────────
     'struct.viewport.not-mounted': "视口尚未挂载，无法开始绘制",
@@ -280,6 +293,23 @@ export const structMessages = {
     'struct.viewport.member.create-failed': "创建框架失败：{message}",
     'struct.viewport.member.created-id': "已创建框架 #{id}（Esc 已退出绘制态）",
     'struct.viewport.member.created': "已创建框架",
+    'struct.viewport.surface.dialog-title': "新建面构件",
+    'struct.viewport.surface.shape': "{count} 个角点",
+    'struct.viewport.surface.area': "面积 {area} m²",
+    'struct.viewport.surface.section': "面截面",
+    'struct.viewport.surface.material': "材料",
+    'struct.viewport.surface.behavior': "面行为",
+    'struct.viewport.surface.name': "名称（可选）",
+    'struct.viewport.surface.behavior-shell': "壳（shell）",
+    'struct.viewport.surface.behavior-plate': "板（plate）",
+    'struct.viewport.surface.behavior-membrane': "膜（membrane）",
+    'struct.viewport.surface.behavior-none': "只导荷（none，仅四角面）",
+    'struct.viewport.surface.no-defs': "当前文档缺少面截面或材料定义：请先到「定义」页新建，再回来确定。",
+    'struct.viewport.surface.select-defs': "请选择面截面与材料（当前文档缺定义时需先到「定义」页新建）",
+    'struct.viewport.surface.create-failed': "创建面构件失败：{message}",
+    'struct.viewport.surface.created-id': "已创建面构件 #{id}",
+    'struct.viewport.surface.created': "已创建面构件",
+    'struct.viewport.surface.readout': "面积 {area} m² · {count} 个角点",
     'struct.viewport.support.dialog-title': "新建支座",
     'struct.viewport.support.preset': "预设",
     'struct.viewport.support.fixed': "固定（6 个自由度全固定）",
@@ -454,6 +484,7 @@ export const structMessages = {
   'en-US': {
     'struct.panel.viewport': 'Structural viewport', // needs-review
     'struct.group.members': 'Frames & surfaces', // needs-review
+    'struct.group.surface-members': 'Surface members', // needs-review
     'struct.group.nodes-supports': 'Nodes & Supports', // needs-review
     'struct.group.deformation': 'Deformation & Modes', // needs-review
     'struct.group.internal-force': 'Internal Forces', // needs-review
@@ -526,6 +557,8 @@ export const structMessages = {
     'struct.model.member': 'Frame', // needs-review
     'struct.model.node': 'Joint', // needs-review
     'struct.model.support': 'Support', // needs-review
+    'struct.model.surface-triangle': 'Triangle surface', // needs-review
+    'struct.model.surface-quad': 'Quad surface', // needs-review
     'struct.model.drawing': 'Drawing', // needs-review
 
     'struct.lock.blocked': 'Model is locked: unlock to {action} (click “Unlock” at the far left of the status bar).', // needs-review
@@ -633,6 +666,8 @@ export const structMessages = {
     'struct.draw.isolated-support': "A support cannot be attached to an isolated node: the document layer has no node entities, so supports can only be anchored to member ends (i / j). Connect a member from this point first, then add the support on its end.", // needs-review
     'struct.draw.support-on-end': "A support must be placed on a member end: click the end of a frame member (press F to zoom to fit)", // needs-review
     'struct.draw.zero-length': "The end coincides with the start (zero length): click another position", // needs-review
+    'struct.draw.surface-duplicate': "This corner coincides with an already picked corner (within the node tolerance): pick another position", // needs-review
+    'struct.draw.surface-need-three': "A surface needs at least 3 corners: keep picking, or press Esc to cancel", // needs-review
     'struct.draw.failed': "Operation failed", // needs-review
     'struct.draw.prompt.node': "Pick the isolated node position (Esc / right-click to cancel)", // needs-review
     'struct.draw.prompt.node-hint': "An isolated node is only a drawing anchor: it takes no part in analysis, and a support can be added only after a member connects to it", // needs-review
@@ -645,6 +680,14 @@ export const structMessages = {
     'struct.draw.prompt.end': "Pick the member end point (Esc / right-click to cancel)", // needs-review
     'struct.draw.prompt.end-hint': "Move the cursor to preview the length", // needs-review
     'struct.draw.prompt.length': "Length {length}", // needs-review
+    'struct.draw.prompt.surface-start': "Pick corner 1 (this surface accepts at most {count} corners; Esc cancels)", // needs-review
+    'struct.draw.prompt.surface-hint-triangle': "Pick 3 corners in order; they form a triangle automatically", // needs-review
+    'struct.draw.prompt.surface-hint-quad': "After 3 corners press Enter for a triangle, or pick a 4th for a quad", // needs-review
+    'struct.draw.prompt.surface-next': "Picked {picked} / {count} corners: pick corner {slot}", // needs-review
+    'struct.draw.prompt.surface-enter-triangle': "3 corners picked: Enter finishes a triangle, or pick a 4th for a quad", // needs-review
+    'struct.draw.prompt.surface-enter-hint': "Enter finishes the surface (Esc cancels)", // needs-review
+    'struct.draw.prompt.surface-confirm': "Confirm surface section / material / behavior", // needs-review
+    'struct.draw.prompt.surface-confirm-hint': "Section thickness, material and behavior decide the derived element", // needs-review
 
     'struct.viewport.not-mounted': "The viewport is not mounted; drawing cannot start", // needs-review
     'struct.viewport.view.deformation': "Deformed", // needs-review
@@ -670,6 +713,23 @@ export const structMessages = {
     'struct.viewport.member.create-failed': "Failed to create the frame: {message}", // needs-review
     'struct.viewport.member.created-id': "Created frame #{id} (Esc exited drawing mode)", // needs-review
     'struct.viewport.member.created': "Frame created", // needs-review
+    'struct.viewport.surface.dialog-title': "New surface member", // needs-review
+    'struct.viewport.surface.shape': "{count} corners", // needs-review
+    'struct.viewport.surface.area': "Area {area} m²", // needs-review
+    'struct.viewport.surface.section': "Surface section", // needs-review
+    'struct.viewport.surface.material': "Material", // needs-review
+    'struct.viewport.surface.behavior': "Surface behavior", // needs-review
+    'struct.viewport.surface.name': "Name (optional)", // needs-review
+    'struct.viewport.surface.behavior-shell': "Shell (shell)", // needs-review
+    'struct.viewport.surface.behavior-plate': "Plate (plate)", // needs-review
+    'struct.viewport.surface.behavior-membrane': "Membrane (membrane)", // needs-review
+    'struct.viewport.surface.behavior-none': "Load-only (none; quads only)", // needs-review
+    'struct.viewport.surface.no-defs': "The current document lacks surface section or material definitions: create them on the Definitions tab first, then come back to confirm.", // needs-review
+    'struct.viewport.surface.select-defs': "Select a surface section and material (if the document lacks definitions, create them on the Definitions tab first)", // needs-review
+    'struct.viewport.surface.create-failed': "Failed to create the surface member: {message}", // needs-review
+    'struct.viewport.surface.created-id': "Created surface member #{id}", // needs-review
+    'struct.viewport.surface.created': "Surface member created", // needs-review
+    'struct.viewport.surface.readout': "Area {area} m² · {count} corners", // needs-review
     'struct.viewport.support.dialog-title': "New support", // needs-review
     'struct.viewport.support.preset': "Preset", // needs-review
     'struct.viewport.support.fixed': "Fixed (all 6 DOFs restrained)", // needs-review

@@ -749,6 +749,10 @@ export const workbenchMessages = {
       '只导荷（none）不支持三角面（45° 屈服线按矩形四边推导）；需要只导荷请把该面补成 4 个角点。',
     'workbench.properties.surfaceGeometry.title': '几何（只读）',
     'workbench.properties.surfaceGeometry.shape': '三角面 · {count} 个角点',
+    'workbench.properties.surfaceGeometry.shape-triangle': '三角面 · {count} 个角点',
+    'workbench.properties.surfaceGeometry.shape-quad': '四角面 · {count} 个角点',
+    'workbench.properties.surfaceGeometry.area': '面积：{area} m²',
+    'workbench.properties.surfaceGeometry.normal': '法向：({normal})',
     'workbench.properties.surfaceGeometry.readonly':
       '三角面的几何来自图纸三角化（3DFACE / HATCH 单环 / 闭合多段线的耳切）：' +
       '要改轮廓请回 CAD 改后重导；面网格编辑器（拖点 / 细分）归 P6.3。',
@@ -3429,6 +3433,10 @@ export const workbenchMessages = {
       'Loads-only (none) is not supported on triangle surfaces (the 45° yield-line rule assumes four rectangle edges); add a fourth corner for loads-only.', // needs-review
     'workbench.properties.surfaceGeometry.title': 'Geometry (read-only)', // needs-review
     'workbench.properties.surfaceGeometry.shape': 'Triangle surface · {count} corners', // needs-review
+    'workbench.properties.surfaceGeometry.shape-triangle': 'Triangle surface · {count} corners', // needs-review
+    'workbench.properties.surfaceGeometry.shape-quad': 'Quad surface · {count} corners', // needs-review
+    'workbench.properties.surfaceGeometry.area': 'Area: {area} m²', // needs-review
+    'workbench.properties.surfaceGeometry.normal': 'Normal: ({normal})', // needs-review
     'workbench.properties.surfaceGeometry.readonly':
       'The triangle geometry comes from drawing triangulation (3DFACE / single-loop HATCH / ear-clipped closed polyline): ' +
       'change the outline in CAD and re-import; the surface mesh editor belongs to P6.3.', // needs-review

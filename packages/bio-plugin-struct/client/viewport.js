@@ -91,6 +91,7 @@ import {
   DRAW_MODES,
   DRAW_NODE_TOLERANCE,
   clickDraw,
+  completeSurfaceDraw,
   createDrawState,
   dismissDrawDialog,
   distance3,
@@ -102,6 +103,8 @@ import {
   isConfirming,
   moveDrawCursor,
   snapDrawPoint,
+  surfaceDrawPreview,
+  surfacePointLimit,
   toggleDrawMode,
 } from './draw.js'
 import { syncDrawPrompt } from './draw-hint.js'
@@ -1106,6 +1109,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /** 支座对话框里待创建的锚点（构件 id + 端部）。 */
     let pendingSupport = null
     /**
+     * 面构件对话框里待创建的角点（米，沿周边顺序）。
+     *
+     * 与 `pendingMember` 同一取舍：HTTP 失败时保留（用户改完截面 / 材料可直接
+     * 重试），只有成功 / 取消才清空。
+     */
+    let pendingSurface = null
+    /** 面构件对话框 DOM（打开时才建；标签用当前语言，关闭即整棵移除）。 */
+    let surfaceDialog = null
+    /**
      * 连接（Link）对话框里待保存的草稿：
      * `{ mode:'create'|'edit', id?, positions, startRef, endRef }`。
      *
@@ -1321,10 +1333,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (plateCornerCache.has(cacheKey)) return plateCornerCache.get(cacheKey)
       let corners = null
       const documentCorners = docMemberOf(member)?.corners
-      if (Array.isArray(documentCorners) && documentCorners.length >= 4) {
-        corners = documentCorners.slice(0, 4).map((corner) => [corner[0], corner[1], corner[2]])
-      } else if (Array.isArray(member?.nodeIds) && member.nodeIds.length >= 4) {
-        const points = member.nodeIds.slice(0, 4).map((nodeId) => coordsByNodeId.get(nodeId))
+      if (
+        Array.isArray(documentCorners) &&
+        (documentCorners.length === 3 || documentCorners.length === 4)
+      ) {
+        corners = documentCorners.map((corner) => [corner[0], corner[1], corner[2]])
+      } else if (Array.isArray(member?.nodeIds) && member.nodeIds.length >= 3) {
+        // 没有文档 corners 时按派生单元结点还原：三角面 3 个、四角面 4 个。
+        const count = member.nodeIds.length >= 4 ? 4 : 3
+        const points = member.nodeIds.slice(0, count).map((nodeId) => coordsByNodeId.get(nodeId))
         if (points.every((point) => Array.isArray(point))) {
           corners = points.map((point) => [point[0], point[1], point[2]])
         }
@@ -2412,7 +2429,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             continue
           }
           const corners = cornersOf(member)
-          if (corners === null) {
+          if (corners === null || corners.length !== 4) {
             notes.loads.push(`面荷载所在构件 #${String(load.member)} 没有四角点，已跳过`)
             continue
           }
@@ -4226,6 +4243,22 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'font-variant-numeric:tabular-nums;white-space:nowrap;'
     wrapper.append(drawReadout)
 
+    /**
+     * 读数浮层：显示在光标右下方 / 隐藏。集中成两个函数，样式赋值只在这里
+     * 出现一次（设计 token 检查按 `style.*` 出现次数计基线；散落在两个预览分支
+     * 里会让每加一种预览都抬高计数）。
+     */
+    const showDrawReadout = (text) => {
+      drawReadout.textContent = text
+      drawReadout.style.display = 'block'
+      if (lastClientPointer === null) return
+      drawReadout.style.left = `${lastClientPointer[0] + 14}px`
+      drawReadout.style.top = `${lastClientPointer[1] + 12}px`
+    }
+    const hideDrawReadout = () => {
+      drawReadout.style.display = 'none'
+    }
+
     // 共享材质 / 几何：draw 组清空时不释放（userData.shared = true）。
     const drawBandMaterial = new THREE.LineDashedMaterial({
       color: 0x4cc2ff,
@@ -4248,11 +4281,28 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const drawLine = new THREE.Line(drawLineGeometry, drawBandMaterial)
     drawLine.frustumCulled = false
     drawLine.visible = false
+    // 面绘制轮廓：已点角点 + 光标点最多 5 个，闭合用 LineLoop。与构件橡皮筋
+    // 共用"只建一次、靠 visible/range 开关"的约定，不在每帧分配几何。
+    const drawSurfaceGeometry = new THREE.BufferGeometry()
+    drawSurfaceGeometry.setAttribute(
+      'position',
+      new THREE.BufferAttribute(new Float32Array(5 * 3), 3),
+    )
+    drawSurfaceGeometry.userData.shared = true
+    const drawSurfaceMaterial = new THREE.LineBasicMaterial({
+      color: 0x4cc2ff,
+      transparent: true,
+      opacity: 0.95,
+    })
+    drawSurfaceMaterial.userData.shared = true
+    const drawSurfaceLine = new THREE.LineLoop(drawSurfaceGeometry, drawSurfaceMaterial)
+    drawSurfaceLine.frustumCulled = false
+    drawSurfaceLine.visible = false
     const drawStartMarker = new THREE.Mesh(drawMarkerGeometry, drawSnapMaterial)
     drawStartMarker.visible = false
     const drawSnapMarker = new THREE.Mesh(drawMarkerGeometry, drawSnapMaterial)
     drawSnapMarker.visible = false
-    groups.draw.add(drawLine, drawStartMarker, drawSnapMarker)
+    groups.draw.add(drawLine, drawSurfaceLine, drawStartMarker, drawSnapMarker)
 
     /** 世界点 → 画布局部像素（与 `lastClientPointer` 同一坐标系）。 */
     const projectToCanvas = (point) => {
@@ -5269,10 +5319,19 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (dialog !== memberDialog) memberDialog.style.display = 'none'
       if (dialog !== supportDialog) supportDialog.style.display = 'none'
       if (linkDialog !== null && dialog !== linkDialog) linkDialog.style.display = 'none'
+      if (surfaceDialog !== null && dialog !== surfaceDialog) {
+        surfaceDialog.remove()
+        surfaceDialog = null
+      }
     }
     const closeDrawDialogs = () => {
       memberDialog.style.display = 'none'
       supportDialog.style.display = 'none'
+      if (surfaceDialog !== null) {
+        // 面构件对话框与连接对话框同一策略：打开时重建（标签跟当前语言），关闭即移除。
+        surfaceDialog.remove()
+        surfaceDialog = null
+      }
       if (linkDialog !== null) {
         // 连接对话框是打开时重建的（标签要跟当前语言），关闭即整棵移除，
         // 不留下"隐藏的旧标签"下一次误用。
@@ -5281,6 +5340,186 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         linkDialogParts = null
       }
       drawDialogOpen = false
+    }
+
+    /* ───────────── 面构件参数对话框（打开时重建 DOM） ───────────── */
+
+    /** 多边形面积（Newell / 2，与服务端同一算法）；点数不足 3 时为 0。 */
+    const polygonAreaOf = (points) => {
+      if (!Array.isArray(points) || points.length < 3) return 0
+      const origin = points[0]
+      let nx = 0
+      let ny = 0
+      let nz = 0
+      for (let index = 0; index < points.length; index += 1) {
+        const current = points[index]
+        const next = points[(index + 1) % points.length]
+        if (!Array.isArray(current) || !Array.isArray(next)) continue
+        const ax = current[0] - origin[0]
+        const ay = current[1] - origin[1]
+        const az = current[2] - origin[2]
+        const bx = next[0] - origin[0]
+        const by = next[1] - origin[1]
+        const bz = next[2] - origin[2]
+        nx += ay * bz - az * by
+        ny += az * bx - ax * bz
+        nz += ax * by - ay * bx
+      }
+      return Math.hypot(nx, ny, nz) / 2
+    }
+
+    /** 关闭面对话框并清掉待建角点（取消 = 回到绘制，不写文档）。 */
+    const cancelSurfaceDialog = () => {
+      closeDrawDialogs()
+      pendingSurface = null
+      applyDrawState(dismissDrawDialog(drawState))
+    }
+
+    /**
+     * 打开面构件参数对话框。
+     *
+     * 3 / 4 个角点已经确定：这里只让用户选面截面 / 材料 / 行为 / 名称。角点
+     * 几何本身不可在对话框里编辑（要改就 Esc 重画或建完在属性面板改角点坐标
+     * ——本轮只读；如实记录）。
+     */
+    const openSurfaceDialog = (points) => {
+      const project = store.document
+      if (project === null) {
+        applyDrawState(failDraw(drawState, t('struct.viewport.surface.no-document')))
+        return
+      }
+      pendingSurface = { points: points.map((point) => [...point]) }
+      const dialog = window.document.createElement('div')
+      dialog.className = 'bio-vdraw-dialog bio-vdraw-dialog-surface'
+      applyStyle(dialog, DIALOG_STYLE)
+      const title = window.document.createElement('div')
+      title.textContent = t('struct.viewport.surface.dialog-title')
+      applyStyle(title, 'font-weight:600;font-size:13px;margin-bottom:8px;')
+      const shape = window.document.createElement('div')
+      shape.textContent =
+        t('struct.viewport.surface.shape', { count: String(points.length) }) +
+        ' · ' +
+        t('struct.viewport.surface.area', { area: polygonAreaOf(points).toFixed(2) })
+      applyStyle(shape, 'margin:0 0 8px;color:var(--bio-muted);')
+      const sectionSelect = window.document.createElement('select')
+      applyStyle(sectionSelect, INPUT_STYLE)
+      fillSelect(
+        sectionSelect,
+        project.surfaceSections,
+        (item) => `#${item.id} ${item.name}`,
+      )
+      const materialSelect = window.document.createElement('select')
+      applyStyle(materialSelect, INPUT_STYLE)
+      fillSelect(materialSelect, project.materials, (item) => `#${item.id} ${item.name}`)
+      const behaviorSelect = window.document.createElement('select')
+      applyStyle(behaviorSelect, INPUT_STYLE)
+      // 三角面不允许 only-load（none）：给一个"选了就报错"的选项不是可编辑。
+      const behaviors =
+        points.length === 3
+          ? ['shell', 'plate', 'membrane']
+          : ['shell', 'plate', 'membrane', 'none']
+      for (const behavior of behaviors) {
+        const option = window.document.createElement('option')
+        option.value = behavior
+        option.textContent = t(`struct.viewport.surface.behavior-${behavior}`)
+        behaviorSelect.append(option)
+      }
+      const nameInput = window.document.createElement('input')
+      nameInput.type = 'text'
+      nameInput.placeholder = t('struct.viewport.surface.name')
+      applyStyle(nameInput, INPUT_STYLE)
+      const hint = window.document.createElement('div')
+      applyStyle(hint, 'margin:6px 0 0;color:var(--bio-text-dim);font-size:11px;')
+      hint.textContent =
+        project.surfaceSections.length === 0 || project.materials.length === 0
+          ? t('struct.viewport.surface.no-defs')
+          : ''
+      const error = makeErrorBox()
+      // 把错误框挂到对话框节点上：submitSurface 里按角色取，不靠颜色选择器。
+      dialog.bioErrorBox = error
+      const footer = makeDialogFooter(cancelSurfaceDialog, () => {
+        void submitSurface()
+      })
+      dialog.append(
+        title,
+        shape,
+        makeField(t('struct.viewport.surface.section'), sectionSelect),
+        makeField(t('struct.viewport.surface.material'), materialSelect),
+        makeField(t('struct.viewport.surface.behavior'), behaviorSelect),
+        makeField(t('struct.viewport.surface.name'), nameInput),
+        hint,
+        error,
+        footer.row,
+      )
+      wrapper.append(dialog)
+      surfaceDialog = dialog
+      showDrawDialog(dialog)
+    }
+
+    /** 提交面构件创建；失败**留在绘制态**与对话框，用户改完定义可直接重试。 */
+    const submitSurface = async () => {
+      if (reportLocked('draw')) return
+      if (drawSaving || pendingSurface === null || surfaceDialog === null) return
+      const sectionId = Number(surfaceDialog.querySelector('select')?.value)
+      const selects = surfaceDialog.querySelectorAll('select')
+      const materialId = Number(selects[1]?.value)
+      const behavior = String(selects[2]?.value ?? 'shell')
+      const nameInput = surfaceDialog.querySelector('input[type="text"]')
+      const name = typeof nameInput?.value === 'string' ? nameInput.value.trim() : ''
+      const errorBox = surfaceDialog.bioErrorBox
+      const showError = (message) => {
+        if (errorBox === null || errorBox === undefined) return
+        errorBox.textContent = message
+        errorBox.style.display = 'block'
+      }
+      if (
+        !Number.isInteger(sectionId) ||
+        sectionId <= 0 ||
+        !Number.isInteger(materialId) ||
+        materialId <= 0
+      ) {
+        showError(t('struct.viewport.surface.select-defs'))
+        return
+      }
+      drawSaving = true
+      try {
+        const result = await postDraw('/api/struct/members', {
+          action: 'create',
+          member: {
+            kind: 'surface',
+            corners: pendingSurface.points,
+            sectionId,
+            materialId,
+            ...(behavior === 'shell' ? {} : { surface: { behavior } }),
+            ...(name === '' ? {} : { name }),
+          },
+        })
+        if (!result.ok) {
+          showError(issueTextOf(result.payload))
+          applyDrawState(
+            failDraw(
+              drawState,
+              t('struct.viewport.surface.create-failed', {
+                message: issueTextOf(result.payload),
+              }),
+            ),
+          )
+          return
+        }
+        const id = Number(result.payload?.id)
+        closeDrawDialogs()
+        pendingSurface = null
+        if (Number.isInteger(id) && id > 0) store.select({ kind: 'member', id })
+        await store.refreshGeometry()
+        applyDrawState(exitDrawMode())
+        notifyDraw(
+          Number.isInteger(id) && id > 0
+            ? t('struct.viewport.surface.created-id', { id })
+            : t('struct.viewport.surface.created'),
+        )
+      } finally {
+        drawSaving = false
+      }
     }
 
     /* ───────────── HTTP / 提示 / 状态应用 ───────────── */
@@ -5785,19 +6024,41 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         drawStartMarker.visible = true
         // 长度读数跟着光标（不在光标旁画 DOM 也行，但"读数"要能一眼对上手感）。
         if (lastClientPointer !== null && !isConfirming(drawState)) {
-          drawReadout.textContent = t('struct.viewport.length-readout', {
-      length: formatLength(band.length),
-    })
-          drawReadout.style.display = 'block'
-          drawReadout.style.left = `${lastClientPointer[0] + 14}px`
-          drawReadout.style.top = `${lastClientPointer[1] + 12}px`
+          showDrawReadout(
+            t('struct.viewport.length-readout', { length: formatLength(band.length) }),
+          )
         } else {
-          drawReadout.style.display = 'none'
+          hideDrawReadout()
         }
       } else {
         drawLine.visible = false
         drawStartMarker.visible = false
-        drawReadout.style.display = 'none'
+        hideDrawReadout()
+      }
+
+      // 面轮廓：已点角点 + 光标点，闭合的 LineLoop；读数给面积与角点数。
+      const ring = surfaceDrawPreview(drawState)
+      if (ring !== undefined) {
+        const position = drawSurfaceGeometry.getAttribute('position')
+        const count = Math.min(ring.points.length, 5)
+        for (let index = 0; index < count; index += 1) {
+          const point = ring.points[index]
+          position.setXYZ(index, point[0], point[1], point[2])
+        }
+        position.needsUpdate = true
+        drawSurfaceGeometry.setDrawRange(0, count)
+        drawSurfaceGeometry.computeBoundingSphere()
+        drawSurfaceLine.visible = true
+        if (lastClientPointer !== null && !isConfirming(drawState)) {
+          showDrawReadout(
+            t('struct.viewport.surface.readout', {
+              area: ring.area.toFixed(2),
+              count: String(ring.count),
+            }),
+          )
+        }
+      } else {
+        drawSurfaceLine.visible = false
       }
 
       const snap = drawState.cursor
@@ -5827,6 +6088,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         pendingMember = null
         pendingSupport = null
         pendingLink = null
+        pendingSurface = null
       }
       drawState = next
       // 进入绘制态时把候选收集与屏幕索引**一次做好**：之后的 mousemove 只
@@ -5922,6 +6184,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         openMemberDialog(effect.start, effect.end)
         return
       }
+      if (effect.type === 'confirm-surface') {
+        openSurfaceDialog(effect.points)
+        return
+      }
       if (effect.type === 'create-node') {
         void createIsolatedNode(effect.point)
         return
@@ -5964,10 +6230,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       pendingMember = null
       pendingSupport = null
       pendingLink = null
+      pendingSurface = null
       drawState = createDrawState()
       applyMouseButtons(null)
       drawLineGeometry.dispose()
       drawBandMaterial.dispose()
+      drawSurfaceGeometry.dispose()
+      drawSurfaceMaterial.dispose()
       drawMarkerGeometry.dispose()
       drawSnapMaterial.dispose()
       drawGridSnapMaterial.dispose()
@@ -6176,7 +6445,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       updateCursorReadout()
       if (drawState.mode !== null) {
         const snap = drawState.cursor
-        drawReadout.style.display = 'none'
+        hideDrawReadout()
         // 不把 cursor 清空：用户把鼠标移出画布再移回来时，预览不该闪一下。
         if (snap !== null) requestRender()
       }
@@ -6437,6 +6706,27 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         applyPreset(Number(event.key))
         return
       }
+      if (
+        event.key === 'Enter' &&
+        drawState.mode !== null &&
+        !drawDialogOpen &&
+        !drawSaving &&
+        surfacePointLimit(drawState.mode) !== undefined
+      ) {
+        // 面绘制：3 点后 Enter 完成三角面 / 4 点后 Enter 完成四角面。
+        const completed = completeSurfaceDraw(drawState)
+        if (completed.effect.type === 'confirm-surface') {
+          event.preventDefault()
+          applyDrawState(completed.state)
+          handleDrawEffect(completed.effect)
+          return
+        }
+        if (completed.effect.type === 'reject') {
+          event.preventDefault()
+          applyDrawState(completed.state)
+          return
+        }
+      }
       if (event.key === 'Escape') {
         // 优先级：先关参数对话框（回到等终点），再退绘制态，最后才是清选中。
         if (drawDialogOpen) {
@@ -6561,6 +6851,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         pendingMember = null
         pendingSupport = null
         pendingLink = null
+        pendingSurface = null
         applyDrawState(exitDrawMode())
       }
       const cloud = cloudWanted()

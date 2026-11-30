@@ -463,15 +463,29 @@ test('面几何：三角面显示只读角点坐标 + "网格编辑器归 P6.3"'
   )
 })
 
-test('面几何：四角面**不**冒追加的只读几何块（原有编辑行为保留）', () => {
+test('面几何：四角面也显示角点 / 面积 / 法向（与三角面同一块）', () => {
   const document = surfaceDocument()
   const root = renderDom(
     renderProperties({ document, selection: { kind: 'member', id: 3 } }),
     createStubDocument(),
   )
-  assert.deepEqual(
-    collectElements(root, (element) => element.dataset?.role === 'surface-geometry'),
-    [],
+  assert.equal(
+    collectElements(root, (element) => element.dataset?.role === 'surface-geometry').length,
+    1,
+  )
+  assert.equal(
+    collectElements(root, (element) => element.dataset?.role === 'surface-geometry-point').length,
+    4,
+  )
+  assert.match(
+    collectElements(root, (element) => element.dataset?.role === 'surface-geometry-area')[0]
+      .textContent,
+    /面积：\d+\.\d{3} m²/,
+  )
+  assert.match(
+    collectElements(root, (element) => element.dataset?.role === 'surface-geometry-normal')[0]
+      .textContent,
+    /法向：\(/,
   )
 })
 
