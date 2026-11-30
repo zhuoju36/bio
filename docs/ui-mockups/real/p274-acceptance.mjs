@@ -325,7 +325,7 @@ try {
     return state.loaded === true
   }, '几何文档加载完成')
 
-  const noBinCommand = await commandState('cad3d.surface.network-srf')
+  const noBinCommand = await commandState('cad3d.surface.network')
   expect(noBinCommand !== null && noBinCommand.visible, '无 binary：功能区显示「网格曲面」命令')
   expect(
     noBinCommand !== null && noBinCommand.disabled === true,
@@ -658,7 +658,7 @@ try {
     'UI 同步夹具对象（4 + 3 + 3 条线）',
   )
 
-  const enabledBin = await commandState2('cad3d.surface.network-srf')
+  const enabledBin = await commandState2('cad3d.surface.network')
   expect(enabledBin !== null && enabledBin.disabled === false, '有 binary：「网格曲面」命令启用', JSON.stringify(enabledBin))
 
   const beforeDepth = await historyDepth()
@@ -669,7 +669,7 @@ try {
     'UI：选中 4 条方形曲线',
     JSON.stringify(selectedSquare),
   )
-  await commandButton2('cad3d.surface.network-srf').click()
+  await commandButton2('cad3d.surface.network').click()
   const firstPoly = await waitUntil(async () => {
     const polys = (await objectsOf()).filter((object) => object.kind === 'polysurface')
     return polys[0] ?? null
@@ -696,7 +696,7 @@ try {
   // 3 边三角：同一命令，mode boundary-3 / 面积 0.5。
   const beforeThree = (await objectsOf()).length
   await selectMany(fixtureIds.triangle)
-  await commandButton2('cad3d.surface.network-srf').click()
+  await commandButton2('cad3d.surface.network').click()
   const secondPoly = await waitUntil(async () => {
     const polys = (await objectsOf()).filter((object) => object.kind === 'polysurface')
     return polys.length >= 2 ? polys[1] : null
@@ -712,7 +712,7 @@ try {
   const beforeOpenCount = (await objectsOf()).length
   await selectMany(fixtureIds.open)
   await wait(200)
-  await commandButton2('cad3d.surface.network-srf').click()
+  await commandButton2('cad3d.surface.network').click()
   const openToast = await waitUntil(async () => {
     const text = await toasts()
     return /不闭合/.test(text) ? text : null
