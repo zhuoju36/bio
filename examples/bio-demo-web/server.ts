@@ -275,6 +275,7 @@ import {
 } from './src/struct-edit.ts'
 import { redoRequest, undoRequest } from './src/struct-undo.ts'
 import { recordEditRequest, stateWithHistory } from './src/struct-history.ts'
+import { structDefinitionTools } from './src/struct-tools-definitions.ts'
 import { structEditTools } from './src/struct-tools-edit.ts'
 import { structProjectTools } from './src/struct-tools-project.ts'
 import { helpTools, listManualTopics } from './src/struct-tools-help.ts'
@@ -800,6 +801,17 @@ const structEditToolHandles = structEditTools({
 }).map((tool) => host.bio.tools.register(tool))
 
 /**
+ * 定义层 AI 工具（材料 / 截面 / 荷载样式 / 工况 / 组合）与编辑类工具同源：
+ * 都要与宿主 `DocumentSession` 共用撤销栈，因此同样在宿主登记。
+ * 依赖（`analysis` / `session`）与编辑类工具完全一致，见
+ * `src/struct-tools-definitions.ts` 文件头。
+ */
+const structDefinitionToolHandles = structDefinitionTools({
+  analysis: currentStructAnalysis,
+  session: () => documentSession,
+}).map((tool) => host.bio.tools.register(tool))
+
+/**
  * 项目级 AI 工具（保存 / 打开 / 导出结果 / 导出模型）也在宿主登记。
  *
  * 它们读写的是**磁盘项目**，依赖宿主的 `DocumentSession` 归属与工作区根解析器
@@ -939,6 +951,7 @@ function shutdown(): void {
   detachStructEvents?.()
   structEvents.close()
   for (const handle of structEditToolHandles) handle()
+  for (const handle of structDefinitionToolHandles) handle()
   for (const handle of structProjectToolHandles) handle()
   // 原生控制网 sidecar 是长驻子进程：先释放 session 再关进程，避免留下孤儿。
   void nativeSurfaceService.close().catch(() => {})
