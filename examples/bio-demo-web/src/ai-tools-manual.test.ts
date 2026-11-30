@@ -17,7 +17,7 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -124,6 +124,22 @@ test('漂移：缺生成物 index.md → exit 1 并提示运行 pnpm docs:ai-too
     assert.match(result.output, /pnpm docs:ai-tools/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('求解工具在手册里标记 internal：不再教模型调用 struct.run / struct.run_staged', () => {
+  const index = readFileSync(join(REAL_DOCS, 'index.md'), 'utf8')
+  for (const name of ['struct.run', 'struct.run_staged']) {
+    const row = index.split('\n').find((line) => line.startsWith(`| \`${name}\` |`))
+    assert.ok(row !== undefined, `index 应保留 ${name} 的注册表行`)
+    assert.match(row, /internal（.*求解只能由用户点击\/命令触发/, `${name} 必须标记 internal 且说明原因`)
+  }
+  // 手册正文不再给模型“先 struct.run 重算”的指令（那会让它调用一个不存在的工具）。
+  for (const entry of readdirSync(REAL_DOCS)) {
+    if (!entry.endsWith('.md')) continue
+    if (entry === 'index.md') continue
+    const raw = readFileSync(join(REAL_DOCS, entry), 'utf8')
+    assert.doesNotMatch(raw, /`struct\.run(_staged)?`/, `${entry} 不应再引用求解工具名`)
   }
 })
 

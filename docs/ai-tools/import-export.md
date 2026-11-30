@@ -32,7 +32,7 @@
 - `struct.export_model`：把当前模型导出为三张表（位置 / 构件 / 荷载），编号与结果表一一对应。
 - `path` 相对**当前项目目录**：不允许绝对路径、`..`、反斜杠、隐藏目录；父目录必须已存在；不能覆盖 `project.json`。
 - 省略 `path` 时写 `results-<时间戳>.csv` / `model-<时间戳>.csv`。
-- 导出结果**不导出旧数值**：结果过期就失败，先 `struct.run`。
+- 导出结果**不导出旧数值**：结果过期就失败，请用户先点击求解。
 - 不可撤销（可能覆盖同名文件），必须用户确认。
 
 ## 5. DXF 导入导出（工作台/HTTP，不在 AI 工具面）
@@ -57,10 +57,10 @@
 | 新建被拒 | 同名目录 / 非法名 / 父目录不存在 / 根不存在 | 按错误给出的字段修正；父目录要先用文件浏览器建好 |
 | 打开被拒 | 当前项目有未保存修改 | 先 `struct.save`，或确认丢弃后 `discard:true` |
 | 保存被拒 | 不是磁盘项目 / 求解中 | 打开工作区项目；等求解结束 |
-| 导出结果被拒 | 没结果 / 结果过期 / 多工况未指定 case | 先 `struct.run`；指定 `case` |
+| 导出结果被拒 | 没结果 / 结果过期 / 多工况未指定 case | 请用户先求解；指定 `case` |
 | 路径被拒 | 绝对路径 / `..` / 父目录不存在 / 指向 project.json | 用相对路径并先建父目录 |
 | DXF 503 | WASM 产物缺失或路径配置错 | 按错误提示构建/配置，不要重试 |
 
 ## 相关工具（真实名）
 
-`struct.create_workspace`、`struct.open`、`struct.save`、`struct.export_results`、`struct.export_model`、`struct.query_result`、`struct.run`、`struct.get_document`、`struct.validate`
+`struct.create_workspace`、`struct.open`、`struct.save`、`struct.export_results`、`struct.export_model`、`struct.query_result`、`struct.get_document`、`struct.validate`

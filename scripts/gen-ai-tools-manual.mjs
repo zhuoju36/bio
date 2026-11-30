@@ -64,10 +64,23 @@ export const REQUIRED_TOPICS = [
 /**
  * 明确“不面向模型、不需要手册”的工具。
  *
- * 当前为空：已注册的结构工具都允许模型调用，因此都应能在手册里找到归属。
- * 将来若加诊断/内部工具，在这里登记并写理由；index 会显示 `internal（理由）`。
+ * 求解工具登记为 internal：`struct.run` / `struct.run_staged` 仍注册在工具表里
+ * 供宿主 / 用户路径使用，但**不暴露给 AI**（求解只能由用户点击/命令触发）。
+ * 手册不再教模型“先调用求解”，所以它们没有可归属的主题；在 index 里显示
+ * `internal（理由）`，`--check` 不会把它们当成“漏写手册”。
+ *
+ * 将来的诊断/内部工具同样在这里登记并写理由。
  */
-export const INTERNAL_TOOLS = new Map()
+export const INTERNAL_TOOLS = new Map([
+  [
+    'struct.run',
+    '求解只能由用户点击/命令触发；AI 不调用，用户求解后只读已有结果',
+  ],
+  [
+    'struct.run_staged',
+    '施工阶段求解只能由用户点击/命令触发；AI 不调用，用户求解后只读已有结果',
+  ],
+])
 
 /** 工具名引用（文档里出现的真实名形态；`struct.*` / `help.*` / `cad.*`）。 */
 const TOOL_REFERENCE = /\b(?:struct|help|cad)\.[a-z][a-z0-9_]*\b/g

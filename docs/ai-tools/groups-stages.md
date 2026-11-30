@@ -57,7 +57,7 @@
 - 读：`struct.list_groups`（编组 + 阶段计划）、`struct.get_document` 的 `counts.groups` 与 `cases` 清单。
 - 编组写：`struct.add_group` / `struct.update_group` / `struct.delete_group` / `struct.assign_group`（构件 / 连接 / 节点引用） / `struct.batch_assign_group`（按组赋值）。
 - 阶段写：`struct.add_stage` / `struct.update_stage` / `struct.delete_stage`。
-- 算：`struct.run_staged` 逐阶段求解，返回阶段数、阶段哈希、每阶段累计最大位移/反力/弯矩/轴力、新增激活构件数与警告。
+- 算：用户触发**阶段化求解**后，返回阶段数、阶段哈希、每阶段累计最大位移/反力/弯矩/轴力、新增激活构件数与警告。
 - 解释拒绝：把 `stage-group-non-member-references` 等错误码翻译成“哪个组、含几构件/几连接/几节点、怎么改”。
 
 ## 8. 检查清单（阶段求解失败时）
@@ -66,8 +66,8 @@
 2. 组里是否混入连接或节点引用（阶段只认构件）。
 3. 组内是否有壳/实体构件（当前阶段化只支持 2 结点杆系）。
 4. 是否有拆除动作或跨阶段重复激活。
-5. 通过后仍失败：看 `struct.run_staged` 的错误与警告，不要改成 `struct.run` 冒充阶段结果。
+5. 通过后仍失败：看阶段化求解的错误与警告，不要把一次性求解结果冒充阶段结果（两者都由用户触发）。
 
 ## 相关工具（真实名）
 
-`struct.list_groups`、`struct.add_group`、`struct.update_group`、`struct.delete_group`、`struct.assign_group`、`struct.batch_assign_group`、`struct.add_stage`、`struct.update_stage`、`struct.delete_stage`、`struct.get_document`、`struct.run_staged`、`struct.list_joints`、`struct.run`、`struct.check`
+`struct.list_groups`、`struct.add_group`、`struct.update_group`、`struct.delete_group`、`struct.assign_group`、`struct.batch_assign_group`、`struct.add_stage`、`struct.update_stage`、`struct.delete_stage`、`struct.get_document`、`struct.list_joints`、`struct.check`
