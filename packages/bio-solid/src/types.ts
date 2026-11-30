@@ -890,6 +890,45 @@ export interface GeoCurveProjection {
 }
 
 /**
+ * 定数/定距等分的请求参数（二选一，恰好一个）。
+ *
+ * - `segments`：**段数**（不是点数），整数 ≥ 2；内核按弧长均分，圆/弧等
+ *   闭合曲线的接缝不计入重复点；
+ * - `distance`：弧长间距（米），有限且 > 0；末端不足一个间距时如实给出
+ *   `remainder`，不把端点硬算成一个等分点。
+ */
+export type GeoCurveDivideRequest =
+  | { readonly segments: number }
+  | { readonly distance: number }
+
+/** 一个等分点：世界坐标 + 源曲线归一化参数。 */
+export interface GeoCurveDivisionPoint {
+  readonly point: Vec3
+  /** 归一化到 `[0,1]`（与 {@link GeoCurveProjection.parameter} 同口径）。 */
+  readonly parameter: number
+}
+
+/**
+ * 定数/定距等分结果。
+ *
+ * `points` 只含**内部分点**：开放曲线不含两个端点，闭合曲线不含与接缝重合的
+ * 那个重复点——Rhino 的 Divide 也是这样做的，调用方可以直接把这些点建成点对象。
+ * `parameters` 与 `points` 一一对应，可用于打断/修剪。
+ */
+export interface GeoCurveDivision {
+  /** 等分点（不含端点/接缝重复点）。 */
+  readonly points: readonly GeoCurveDivisionPoint[]
+  /** 请求的分段方式回显（count 模式为段数；distance 模式为间距）。 */
+  readonly segments: number
+  /** 曲线精确长度（米，与 {@link GeoCurveInfo.length} 同口径）。 */
+  readonly length: number
+  /** 定距等分时最后一个不满间距的余数（米）；定数等分为 0。 */
+  readonly remainder: number
+  /** 曲线是否闭合；闭合曲线没有“端点”。 */
+  readonly closed: boolean
+}
+
+/**
  * 真 NURBS 曲线规格（控制点表示）。
  *
  * 与 {@link GeoCurveSpec} 的 `spline` 区别：`spline` 给**拟合点**，曲线只承诺
@@ -1070,6 +1109,22 @@ export interface GeoCurveKernel {
    * `solid-operation-failed`（交集不是有限点集）。
    */
   intersectGeoCurves(a: GeoCurveId, b: GeoCurveId): Promise<GeoCurveIntersection[]>
+  /**
+   * 按弧长等分曲线（Rhino Divide）：**只读**，不改变源曲线、不注册新曲线。
+   *
+   * - `segments`：段数（整数 ≥ 2），用 OCCT `GCPnts_UniformAbscissa`
+   *   在弧长上均分；开放曲线返回 N−1 个内部分点，闭合曲线返回 N 个点
+   *   （接缝只出现一次）。
+   * - `distance`：弧长间距（米），按 `0, d, 2d, …` 取点；最后一个不满
+   *   间距的余数写入 `remainder`，不把端点当成等分点。
+   *
+   * 参数归一化口径与 {@link GeoCurveProjection.parameter} 相同。非法参数
+   * （0/负数/非整数/两个字段都给）报 `solid-invalid-parameter`。
+   */
+  divideGeoCurve(
+    curveId: GeoCurveId,
+    request: GeoCurveDivideRequest,
+  ): Promise<GeoCurveDivision>
   /**
    * 按归一化参数把曲线切成 `parameters.length + 1` 段。
    *

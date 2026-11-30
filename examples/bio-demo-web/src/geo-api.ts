@@ -67,6 +67,7 @@ import type { Export3dmResult, Import3dmResult } from '@zhuoju36/bio-3dm'
 import {
   errorFromUnknown,
   httpStatusOf,
+  parseGeoCurveDivideRequest,
   parseGeoCurveKnotInsert,
   parseGeoCurveKnotRemoval,
   parseGeoCurveOffsetDistance,
@@ -4968,6 +4969,13 @@ export interface GeoCurveService {
   insertKnot(body: unknown): Promise<GeoApiResponse>
   /** `POST /api/geo/curve/remove-knot`：`{curveId, index, times?}`（index 1 基 distinct 节点）。 */
   removeKnot(body: unknown): Promise<GeoApiResponse>
+  /**
+   * `POST /api/geo/curve/divide`：`{curveId, request:{segments}|{distance}}`。
+   *
+   * **只读**：等分只返回点（世界坐标 + 归一化参数），不注册新曲线。段数/间距
+   * 的形状问题回 400；曲线不存在回 404（内核 `solid-body-not-found`）。
+   */
+  divide(body: unknown): Promise<GeoApiResponse>
   dispose(body: unknown): Promise<GeoApiResponse>
 }
 
@@ -5153,6 +5161,36 @@ export function createGeoCurveService(kernel: GeoCurveKernel): GeoCurveService {
     }
   }
 
+  /**
+   * 定数/定距等分（P298）：`{curveId, request}`。
+   *
+   * 请求体只接受 `curveId` 与 `request`；`request` 的二选一规则由
+   * `parseGeoCurveDivideRequest` 判定。内核只回点，不建曲线——创建点对象
+   * 由客户端命令层用一条事务提交（一条 undo）。
+   */
+  async function divide(body: unknown): Promise<GeoApiResponse> {
+    if (!isRecord(body)) return curveBadRequest('请求体必须是 JSON 对象', 'body')
+    const unknownKey = firstUnknownKey(body, ['curveId', 'request'])
+    if (unknownKey !== undefined) {
+      return curveBadRequest(
+        `等分请求不接受字段 ${unknownKey}；只接受 curveId, request`,
+        unknownKey,
+      )
+    }
+    const curveId = readCurveId(body['curveId'], 'curveId')
+    if (!curveId.ok) return curveBadRequest(curveId.message, curveId.field)
+    const parsed = parseGeoCurveDivideRequest(body['request'])
+    if (!parsed.ok) {
+      return curveBadRequest(parsed.error.message, parsed.error.field)
+    }
+    try {
+      const division = await kernel.divideGeoCurve(curveId.value, parsed.request)
+      return { status: 200, body: { ok: true, division } }
+    } catch (error) {
+      return curveKernelFailure(error)
+    }
+  }
+
   async function dispose(body: unknown): Promise<GeoApiResponse> {
     if (!isRecord(body)) return curveBadRequest('请求体必须是 JSON 对象', 'body')
     const curveId = readCurveId(body['curveId'], 'curveId')
@@ -5165,7 +5203,7 @@ export function createGeoCurveService(kernel: GeoCurveKernel): GeoCurveService {
     }
   }
 
-  return { create, trim, offset, intersect, project, insertKnot, removeKnot, dispose }
+  return { create, trim, offset, intersect, project, insertKnot, removeKnot, divide, dispose }
 }
 
 /** 曲线内核路由的基础路径。 */
@@ -5186,6 +5224,7 @@ export type GeoCurveAction =
   | 'project'
   | 'insert-knot'
   | 'remove-knot'
+  | 'divide'
   | 'dispose'
 
 export type GeoCurveRoute =
@@ -5204,7 +5243,7 @@ export function resolveGeoCurveRoute(method: string, pathname: string): GeoCurve
       kind: 'response',
       response: curveUnknownRoute(
         `接口不存在：${method} ${pathname}。` +
-          '曲线内核路由只接受 POST /api/geo/curve、/trim、/offset、/intersect、/project、/insert-knot、/remove-knot、/dispose。',
+          '曲线内核路由只接受 POST /api/geo/curve、/trim、/offset、/intersect、/project、/insert-knot、/remove-knot、/divide、/dispose。',
       ),
     }
   }
@@ -5218,6 +5257,7 @@ export function resolveGeoCurveRoute(method: string, pathname: string): GeoCurve
       action === 'project' ||
       action === 'insert-knot' ||
       action === 'remove-knot' ||
+      action === 'divide' ||
       action === 'dispose'
     ) {
       return { kind: 'action', action }
@@ -5225,7 +5265,7 @@ export function resolveGeoCurveRoute(method: string, pathname: string): GeoCurve
     return {
       kind: 'response',
       response: curveUnknownRoute(
-        `未知的曲线内核操作：${action}。只提供 POST /api/geo/curve、/trim、/offset、/intersect、/project、/insert-knot、/remove-knot、/dispose。`,
+        `未知的曲线内核操作：${action}。只提供 POST /api/geo/curve、/trim、/offset、/intersect、/project、/insert-knot、/remove-knot、/divide、/dispose。`,
       ),
     }
   }
@@ -5256,11 +5296,13 @@ export async function dispatchGeoCurveAction(
       return service.insertKnot(body)
     case 'remove-knot':
       return service.removeKnot(body)
+    case 'divide':
+      return service.divide(body)
     case 'dispose':
       return service.dispose(body)
     default:
       return curveUnknownRoute(
-        `未知的曲线内核操作：${action}。只提供 POST /api/geo/curve、/trim、/offset、/intersect、/project、/insert-knot、/remove-knot、/dispose。`,
+        `未知的曲线内核操作：${action}。只提供 POST /api/geo/curve、/trim、/offset、/intersect、/project、/insert-knot、/remove-knot、/divide、/dispose。`,
       )
   }
 }

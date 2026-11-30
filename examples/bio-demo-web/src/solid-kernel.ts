@@ -49,6 +49,8 @@ import type {
   GeoBrepSnapshot,
   GeoCurveControlPoints,
   GeoCurveId,
+  GeoCurveDivideRequest,
+  GeoCurveDivision,
   GeoCurveInfo,
   GeoCurveIntersection,
   GeoCurveKernel,
@@ -653,6 +655,13 @@ export class SolidKernelClient
     b: GeoCurveId,
   ): Promise<GeoCurveIntersection[]> {
     return this.#enqueue<GeoCurveIntersection[]>('geo-curve-intersect', { a, b })
+  }
+
+  async divideGeoCurve(
+    curveId: GeoCurveId,
+    request: GeoCurveDivideRequest,
+  ): Promise<GeoCurveDivision> {
+    return this.#enqueue<GeoCurveDivision>('geo-curve-divide', { curveId, request })
   }
 
   async splitGeoCurve(

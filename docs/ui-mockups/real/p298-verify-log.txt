@@ -1,0 +1,101 @@
+P298 曲线编辑（等分/相交/打断/修剪/延伸）+ Rhino 式命令行提示 真机验收
+时间：2026-11-30T23:38:06.518Z
+结果：84/84
+
+PASS API 创建 14 个曲线夹具：{"L1":"cv-1","V1":"cv-2","V2":"cv-3","V3":"cv-4","LE":"cv-5","B1":"cv-6","PL":"cv-7","AR":"cv-8","CI":"cv-9","CL":"cv-10","SP":"cv-11","X1":"cv-12","X2":"cv-13","X3":"cv-14"}
+PASS 页面加载并同步曲线夹具
+PASS 页面加载阶段 0 pageerror
+── 定数等分 ──
+PASS divide 第一步问 NumberOfSegments：segments
+PASS 提示行带步骤号：定数等分（第 1/1 步）段数 NumberOfSegments <2>（cv-1；Enter 下一步，Backspace 回退，Esc 取消）
+PASS 段数 0 原地报错：段数至少为 2；1 段就是整条曲线。
+PASS 段数 2.5 原地报错（非整数）
+PASS 非法输入不关会话
+PASS 非法输入零写入（历史/对象数不变）
+PASS divide 预览摘要 4 段：4 段、3 个等分点（段长 2.500 m）
+PASS 等分点预览进入视口：{"visible":true,"points":[[2.5,0,0],[5,0,0],[7.5,0,0]],"path":[[2.5,0,0],[5,0,0],[7.5,0,0]],"paths":[[[2.5,0,0],[5,0,0],[7.5,0,0]]],"closed":false,"mode":"curve-edit","cursor":null,"objectCount":2}
+PASS 4 等分产生 3 个内部分点：[[2.5,0,0],[5,0,0],[7.5,0,0]]
+PASS divide Enter 应用后会话结束
+PASS 等分写入一条 undo：14→15
+PASS 等分创建 3 个点对象：14→17
+PASS undo 撤销等分点（对象数恢复）
+截图 /tmp/p298-01-divide.png
+── 定距等分、默认值、Esc ──
+PASS 定距等分显示末端余量：3 个完整间距、3 个等分点，末端余 1.000 m（曲线长 10.000 m）
+PASS 间距 3 m 在 10 m 线上产生 3 个点：[[3,0,0],[6,0,0],[9,0,0]]
+PASS Esc 结束定距等分会话
+PASS Esc 清空预览
+PASS Esc 零写入
+PASS Enter 接受默认段数 2：2 段、1 个等分点（段长 5.000 m）
+PASS 2 段产生 1 个中点
+PASS 默认值应用创建 1 个点
+── 相交 ──
+PASS 两条相交线预览 1 个交点：1 个交点
+PASS 相交创建 1 个交点对象：14→15
+PASS 相交一条 undo
+PASS 三条曲线两两求交得 2 点：2 个交点
+PASS 三条曲线交点预览 2 个
+PASS 无交点给出可读原因
+PASS 无交点 Enter 零写入
+PASS Split=Yes 计划打断两条线：1 个交点；Split=Yes：打断 2 条曲线
+PASS Split=Yes 一条 undo
+PASS Split=Yes 替换源线
+PASS Split=Yes 生成 4 段 + 1 交点、替换 2 源线（净 +3）：24
+截图 /tmp/p298-02-intersect-split.png
+PASS 闭合曲线 Split=Yes 显式拒绝
+PASS 闭合曲线 Split 拒绝时零写入
+── 打断 ──
+PASS 打断第一步问方式：mode
+PASS 按拾取点进入目标拾取阶段：pick
+PASS 拾取点投影到目标曲线：{"ok":true,"output":"已拾取第 1 个分割点（参数 0.4000）。"}
+PASS 按点打断预览进入视口
+PASS 按点打断预览 2 段
+PASS 按点打断替换源线
+PASS 按点打断摘要 2 段：打断为 2 段（一条 undo）
+PASS 按参数进入参数步骤：parameters
+PASS 参数步骤不写文档
+PASS 参数打断切成 3 段
+PASS 参数打断替换源线
+PASS 按交点打断摘要 2 段
+PASS 按交点打断替换源线
+PASS 闭合圆按点打断拾取被拒绝
+PASS 闭合曲线按点打断显式拒绝
+── 修剪 ──
+PASS 修剪先选切割边后等待点选目标段：pick
+PASS 点选目标段投影到目标曲线：{"ok":true,"output":"已点选目标段：cv-37"}
+PASS 多切割边修剪保留 2 段：移除 1 段、保留 2 段（一条 undo）
+PASS 修剪预览 2 条保留段
+PASS 修剪一条 undo
+PASS 修剪替换源线（字面段）
+PASS 修剪保留两段（净 +1）：36
+截图 /tmp/p298-03-trim.png
+PASS 圆修剪预览弧段
+PASS 圆修剪替换源圆
+PASS 圆修剪应用后会话结束
+PASS 无交点修剪给出可读原因
+PASS 修剪失败零写入
+── 延伸 ──
+PASS 点选目标线端部：{"ok":true,"output":"已点选曲线端部：cv-5"}
+PASS 延伸长度 2 m：延伸 2.000 m（交点 25.000, 0.000, 0.000）
+PASS 延伸预览进入视口
+PASS 延伸一条 undo
+PASS 直线精确延伸到边界交点 x=25：[25,0,0]
+截图 /tmp/p298-04-extend.png
+PASS 多段线起点精确延伸到 x=28：[28,0,0]
+PASS 圆弧延伸预览是弧不是弦
+PASS 圆弧精确延伸到 (0,8)：[0,8,0]
+PASS 样条延伸被拒绝：{"ok":false,"message":"曲线 cv-11 是 spline：延伸只支持直线/圆弧/开放多段线（样条会改形，明确不支持）。"}
+PASS 样条延伸给出明确原因：曲线 cv-11 是 spline：延伸只支持直线/圆弧/开放多段线（样条会改形，明确不支持）。
+PASS 样条延伸拒绝时零写入
+── 交互一致性与 legacy ──
+PASS 改选后提示会话按新选择重新校验：["cv-12"]
+PASS Backspace 从参数步骤回退到方式步骤
+PASS Backspace 回退零写入
+PASS legacy 修剪对话框保留（参数入口）：{"ok":true,"opened":true}
+PASS legacy 分割对话框保留（参数入口）：{"ok":true,"opened":true}
+PASS legacy 求交直接创建 2 个交点（旧参数路径保留）：{"ok":true,"ids":["pt-2","pt-3"],"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"order":0}],"currentLayerId":"ly-1","objects":[{"kind":"line","id":"cv-1","layerId":"ly-1","start":[0,0,0],"end":[10,0,0]},{"kind":"line","id":"cv-2","layerId":"ly-1","start":[5,-5,0],"end":[5,5,0]},{"kind":"line","id":"cv-3","layerId":"ly-1","start":[3,-5,0],"end":[3,5,0]},{"kind":"line","id":"cv-4","layerId":"ly-1","start":[7,-5,0],"end":[7,5,0]},{"kind":"line","id":"cv-5","layerId":"ly-1","start":[20,0,0],"end":[25,0,0]},{"kind":"line","id":"cv-6","layerId":"ly-1","start":[25,-5,0],"end":[25,5,0]},{"kind":"polyline","id":"cv-7","layerId":"ly-1","points":[[28,0,0],[32,0,0],[32,2,0]],"closed":false},{"kind":"arc","id":"cv-8","layerId":"ly-1","start":[2,10,0],"through":[-1.414214,11.414214,0],"end":[0,8,0]},{"kind":"line","id":"cv-10","layerId":"ly-1","start":[-4,30,0],"end":[4,30,0]},{"kind":"spline","id":"cv-11","layerId":"ly-1","fitPoints":[[40,0,0],[41,1,0],[42,0,0]],"closed":false},{"kind":"line","id":"cv-12","layerId":"ly-1","start":[50,0,0],"end":[60,0,0]},{"kind":"line","id":"cv-13","layerId":"ly-1","start":[55,-5,0],"end":[55,5,0]},{"kind":"line","id":"cv-14","layerId":"ly-1","start":[60,-5,0],"end":[60,5,0]},{"kind":"line","id":"cv-15","layerId":"ly-1","start":[70,0,0],"end":[80,0,0]},{"kind":"line","id":"cv-16","layerId":"ly-1","start":[75,-3,0],"end":[75,3,0]},{"kind":"line","id":"cv-17","layerId":"ly-1","start":[80,-3,0],"end":[80,3,0]},{"kind":"line","id":"cv-18","layerId":"ly-1","start":[90,0,0],"end":[95,0,0]},{"kind":"line","id":"cv-19","layerId":"ly-1","start":[90,5,0],"end":[95,5,0]},{"kind":"point","id":"pt-1","layerId":"ly-1","point":[105,0,0]},{"kind":"line","id":"cv-22","layerId":"ly-1","start":[100,0,0],"end":[105,0,0]},{"kind":"line","id":"cv-23","layerId":"ly-1","start":[105,0,0],"end":[110,0,0]},{"kind":"line","id":"cv-24","layerId":"ly-1","start":[105,-5,0],"end":[105,0,0]},{"kind":"line","id":"cv-25","layerId":"ly-1","start":[105,0,0],"end":[105,5,0]},{"kind":"line","id":"cv-27","layerId":"ly-1","start":[0,0,0],"end":[4,0,0]},{"kind":"line","id":"cv-28","layerId":"ly-1","start":[4,0,0],"end":[10,0,0]},{"kind":"line","id":"cv-30","layerId":"ly-1","start":[110,0,0],"end":[112.5,0,0]},{"kind":"line","id":"cv-31","layerId":"ly-1","start":[112.5,0,0],"end":[115,0,0]},{"kind":"line","id":"cv-32","layerId":"ly-1","start":[115,0,0],"end":[120,0,0]},{"kind":"line","id":"cv-34","layerId":"ly-1","start":[135,-5,0],"end":[135,5,0]},{"kind":"line","id":"cv-35","layerId":"ly-1","start":[130,0,0],"end":[135,0,0]},{"kind":"line","id":"cv-36","layerId":"ly-1","start":[135,0,0],"end":[140,0,0]},{"kind":"line","id":"cv-38","layerId":"ly-1","start":[153,-5,0],"end":[153,5,0]},{"kind":"line","id":"cv-39","layerId":"ly-1","start":[157,-5,0],"end":[157,5,0]},{"kind":"line","id":"cv-40","layerId":"ly-1","start":[150,0,0],"end":[153,0,0]},{"kind":"line","id":"cv-41","layerId":"ly-1","start":[157,0,0],"end":[160,0,0]},{"kind":"arc","id":"cv-42","layerId":"ly-1","start":[-2,30,0],"through":[0,28,0],"end":[2,30,0]},{"kind":"line","id":"cv-43","layerId":"ly-1","start":[170,0,0],"end":[175,0,0]},{"kind":"line","id":"cv-44","layerId":"ly-1","start":[170,5,0],"end":[175,5,0]},{"kind":"line","id":"cv-45","layerId":"ly-1","start":[28,-5,0],"end":[28,5,0]},{"kind":"line","id":"cv-46","layerId":"ly-1","start":[0,7,0],"end":[0,9,0]},{"kind":"line","id":"cv-47","layerId":"ly-1","start":[45,-5,0],"end":[45,5,0]},{"kind":"line","id":"cv-48","layerId":"ly-1","start":[180,0,0],"end":[190,0,0]},{"kind":"circle","id":"cv-49","layerId":"ly-1","center":[0,40,0],"normal":[0,0,1],"radius":2},{"kind":"circle","id":"cv-50","layerId":"ly-1","center":[0,50,0],"normal":[0,0,1],"radius":2},{"kind":"circle","id":"cv-51","layerId":"ly-1","center":[2,50,0],"normal":[0,0,1],"radius":2},{"kind":"point","id":"pt-2","layerId":"ly-1","point":[1,51.732051,0]},{"kind":"point","id":"pt-3","layerId":"ly-1","point":[1,48.267949,0]}],"counters":{"point":3,"curve":51,"surface":0,"mesh":0,"annotation":0,"block":0,"layer":1}},"history":{"canUndo":true,"canRedo":false,"depth":47,"undoLabel":"批量创建几何对象"}}
+PASS 全程 0 pageerror
+PASS 全程 0 非预期 console error
+PASS 全程 0 原生 dialog
+
+验收结果：84/84 通过
