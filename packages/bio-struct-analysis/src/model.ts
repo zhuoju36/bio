@@ -244,6 +244,73 @@ export interface LoadEntry {
 }
 
 /**
+ * **等效端节点力**的溯源记录：一条沿杆轴的分布荷载被折算成两端集中力后，
+ * 在这里写清"哪条文档荷载、哪段单元、折算出多少"。
+ *
+ * ## 为什么需要它（而不是只把 LoadEntry 塞进 `forces`）
+ *
+ * 内核 `frame3d` 的分布荷载入口只有**横向** qy/qz（`setFrameLoad` 的
+ * `"y"|"z"`），没有轴向分布荷载入口。竖杆 / 斜杆上的世界重力线荷载在杆轴上
+ * 有分量，直接丢掉会让结果偏小；本平台允许把它折算成**等效端节点力**：
+ * 对沿局部 +x、按 `qx(s) = qx1 + (qx2−qx1)·s/L` 线性变化的轴向分布力，
+ * 一致节点荷载为
+ *
+ * ```text
+ * F_i = L·(2·qx1 + qx2)/6        F_j = L·(qx1 + 2·qx2)/6
+ * ```
+ *
+ * 均布时两端各 `qx·L/2`。这两个力按单元局部 +x 的方向（`e1` 的全局分量）
+ * 写进 {@link LoadCase.forces}——与真实施加的结点力**逐位相同**。
+ *
+ * ## 这是**等效**，不是内核原生轴向分布荷载
+ *
+ * 等效端力只保证**节点平衡与总荷载一致**：总合力 `(qx1+qx2)/2·L`、两端节点
+ * 受力与一致节点荷载向量相同。它**不**表达沿杆长连续分布的轴向力，所以：
+ *
+ *  - 杆件自身的轴向内力分布（固定端力那部分）与真实分布荷载不同，内力图 /
+ *    应力恢复不包含这部分；
+ *  - 端部释放（`ux`）与二阶效应下的荷载路径也不会与原生分布荷载完全一致。
+ *
+ * 因此 IR 必须明确记录这份等效（而不是让 `forces` 里凭空多出两条力），
+ * 结果标签 / 派生信息也说明它。本字段**不参与求解**：适配层只读 `forces`，
+ * 求的是"两个端节点各受多少力"；本字段给审计、计算书与 UI 留可追溯的来源。
+ *
+ * ## 为什么 `nodeForces` 与 `forces` 重复
+ *
+ * 重复是为了让一条记录**自包含**：读 IR 的人不必再从 `forces` 里按 node/dof
+ * 反推"这两条力是哪条荷载折算来的"。IR 校验会核对每个 `nodeForces` 条目都
+ * 真实存在于 `forces`（`equivalent-load-force-missing`），两者不会静默漂移。
+ *
+ * ## 当前范围
+ *
+ * 只有 `kind: 'line-axial'`（`LineLoad` 的 `direction: 'gravity'` 在竖杆 /
+ * 斜杆上的轴向分量）。`frame3d` 之外的单元没有这条路径；`local-x` 线荷载
+ * 仍在派生期显式拒绝（用户显式要求轴向分布时不做自动等效，避免把"我就是要
+ * 分布"偷换成"两端的集中力"）。
+ */
+export interface EquivalentNodalLoad {
+  /** 等效形式；当前只有沿杆轴分布力的等效端力。 */
+  readonly kind: 'line-axial'
+  /** 文档构件 id（溯源用；`element` 才是求解空间的 id）。 */
+  readonly member: number
+  /** 被等效的单元 id（分段构件逐段一条）。 */
+  readonly element: number
+  /** 该段单元的长度（m）；等效端力按它积分。 */
+  readonly length: number
+  /** 轴向分布力在 i 端的集度（N/m，沿单元局部 +x；可为负）。 */
+  readonly qx1: number
+  /** 轴向分布力在 j 端的集度（N/m）；缺省 = 与 `qx1` 相同（均布）。 */
+  readonly qx2?: number
+  /**
+   * 已写进 {@link LoadCase.forces} 的等效端节点力（全局分量，N）。
+   *
+   * 每个条目的 `node` 必须是该单元的两端点之一、`dof` 是平动自由度；
+   * 求和（按 dof 向量）等于总轴向力 `(qx1+qx2)/2·L` 沿单元局部 +x 的向量。
+   */
+  readonly nodeForces: readonly LoadEntry[]
+}
+
+/**
  * 结点上的**时间序列荷载**（时程分析用）。
  *
  * 与 {@link LoadEntry} 的区别是"值随时间变化"：`LoadEntry` 是静力分析的常量值，
@@ -671,6 +738,18 @@ export interface LoadCase {
   readonly forces?: readonly LoadEntry[]
   /** 单元均布荷载。 */
   readonly elementLoads?: readonly ElementLoad[]
+  /**
+   * **等效端节点力**的溯源（当前只有 `line-axial`：重力线荷载在竖杆 / 斜杆上的
+   * 轴向分量折算成两端集中力）。
+   *
+   * 求解**不读**本字段——等效出来的力已经逐条写进 {@link forces}，适配层只施加
+   * 那些结点力。它存在是为了让 IR 自己说清"那两条力不是用户写的结点荷载，而是
+   * 一条轴向分布荷载的等效"，并给出 `(构件, 单元, 长度, qx1, qx2, nodeForces)`。
+   *
+   * 空数组/缺省 = 本工况没有等效折算。给出时进 `inputHash`（换等效形式就是换
+   * 输入，旧结果必须失效）。
+   */
+  readonly equivalentLoads?: readonly EquivalentNodalLoad[]
   /**
    * 实体单元的**面压力**（P5.2）。
    *

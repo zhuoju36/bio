@@ -43,8 +43,14 @@
  *
  * 导入器把 SAP 的局部 2/3 轴按 beta 旋转后投影到本仓库的几何 `local-y/z`
  * （ADR-0053 D4）。导出的线荷载因此是"反解"：一条文档线荷载可能拆成两条
- * `Dir=2` / `Dir=3` 的 SAP 行，重导入后按方向合并得到同一合力。全局方向
- * 线荷载、含轴向分量的方向、部分长度都不写（警告/计数，不静默截断）。
+ * `Dir=2` / `Dir=3` 的 SAP 行，重导入后按方向合并得到同一合力。
+ *
+ * **`gravity` 不再伪装成 `global-Z`**：文档层 `direction: 'gravity'` 直接写
+ * `Dir=Gravity`（SAP 的 Gravity 正值向下，二者同口径），线荷载与面荷载都支持；
+ * 竖杆 / 斜杆的 gravity 线荷载也能导出——重导入后轴向分量由派生层按等效端
+ * 节点力处理。`global-Z` 仍写 `Dir=Gravity`（向下要写负 q，导出反解成正值），
+ * 重导入后方向名变成 `gravity`，**物理荷载不变**。全局方向线荷载、含轴向
+ * 分量的非 gravity 方向、部分长度都不写（警告/计数，不静默截断）。
  *
  * ## 排除项（逐类 warning + 计数）
  *
@@ -1164,14 +1170,6 @@ export function documentToS2k(document: ProjectDocument, options: S2kExportOptio
           )
           continue
         }
-        if (load.direction !== 'local-y' && load.direction !== 'local-z') {
-          collector.skip(
-            'line-load-direction-not-exported',
-            '线荷载只支持局部 y / z 方向；全局方向与局部 x（轴向）本期不导出（不静默丢分量）。可改用等效节点力。',
-            `${memberRef(load.member)}/${load.direction}`,
-          )
-          continue
-        }
         const q = load.q
         const q2 = load.q2 ?? load.q
         if (!finite(q) || !finite(q2) || (q === 0 && q2 === 0)) {
@@ -1179,6 +1177,37 @@ export function documentToS2k(document: ProjectDocument, options: S2kExportOptio
             'line-load-not-exported',
             '线荷载的集度缺失 / 非有限 / 两端都为 0，跳过。',
             memberRef(load.member),
+          )
+          continue
+        }
+        if (load.direction === 'gravity') {
+          // gravity 直接写 `Dir=Gravity`：SAP 的 Gravity 正值向下，与文档层
+          // `direction: 'gravity'`（q > 0 向下）**同口径**，所以原样写 q / q2，
+          // 不取负、也不伪装成 global-Z。竖杆 / 斜杆同样可以导出：轴向分量在
+          // 导入后由派生层按等效端节点力处理，往返不丢。
+          frameLoadRows.push(
+            row([
+              ['Frame', String(frame.id)],
+              ['LoadPat', valueText(patternLabel)],
+              ['CoordSys', 'GLOBAL'],
+              ['Type', 'Force'],
+              ['Dir', 'Gravity'],
+              ['DistType', 'RelDist'],
+              ['RelDistA', '0'],
+              ['RelDistB', '1'],
+              ['FOverLA', scaledText(q, scale.lineLoadToNm)],
+              ['FOverLB', scaledText(q2, scale.lineLoadToNm)],
+            ]),
+          )
+          loadRows += 1
+          continue
+        }
+        if (load.direction !== 'local-y' && load.direction !== 'local-z') {
+          collector.skip(
+            'line-load-direction-not-exported',
+            '线荷载只支持局部 y / z 与 gravity；全局方向与局部 x（轴向）本期不导出（不静默丢分量）。' +
+              '可改用等效节点力，或把方向写成 gravity（世界重力方向）。',
+            `${memberRef(load.member)}/${load.direction}`,
           )
           continue
         }
@@ -1256,8 +1285,26 @@ export function documentToS2k(document: ProjectDocument, options: S2kExportOptio
           collector.skip('area-load-not-exported', '面荷载集度缺失 / 非有限 / 为 0，跳过。', memberRef(load.member))
           continue
         }
+        if (load.direction === 'gravity') {
+          // gravity 直接写 `Dir=Gravity`：SAP 的 Gravity 正值向下，与文档层
+          // `direction: 'gravity'`（q > 0 向下）同口径，所以原样写 q。
+          // 竖墙上的 gravity 也这样导出——重力的面内分量在导入后由派生层
+          // 完整投影成 q1/q2（膜荷载），不需要伪装成 global-Z。
+          areaLoadRows.push(
+            row([
+              ['Area', String(surface.id)],
+              ['LoadPat', valueText(patternLabel)],
+              ['CoordSys', 'GLOBAL'],
+              ['Dir', 'Gravity'],
+              ['UnifLoad', scaledText(load.q, scale.surfaceLoadToNm2)],
+            ]),
+          )
+          loadRows += 1
+          continue
+        }
         if (load.direction === 'global-Z') {
-          // 导入器把 Gravity 读成全局 −Z（q = −value）；这里反解符号。
+          // global-Z 的向下荷载（q 为负）写成 SAP Gravity 的正值；导入器现在把
+          // Gravity 读回 `gravity`——物理荷载不变，方向名回到"世界重力"。
           areaLoadRows.push(
             row([
               ['Area', String(surface.id)],
@@ -1285,7 +1332,7 @@ export function documentToS2k(document: ProjectDocument, options: S2kExportOptio
         }
         collector.skip(
           'area-load-direction-not-exported',
-          '面均布荷载只支持 global-Z（Gravity）与 local-z（Local 3）；其它方向本期不导出。',
+          '面均布荷载只支持 gravity（Dir=Gravity）、global-Z（也写 Gravity，符号反解）与 local-z（Local 3）；其它方向本期不导出。',
           `${memberRef(load.member)}/${load.direction}`,
         )
         continue
