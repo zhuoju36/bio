@@ -29,14 +29,17 @@ export interface MassSourceCheckContext {
 }
 
 /**
- * 质量源能转质量的线 / 面荷载方向：**只有全局竖向**。
+ * 质量源能转质量的线 / 面荷载方向：**世界竖向**。
  *
- * 节点荷载按 `fz` 转质量不受方向字段影响；线 / 面荷载的 `direction` 是文档层
- * 显式字段，`local-*` 需要单元局部轴（派生层拿不到），`global-X/Y` 是水平作用，
- * 都不该被静默折算成"重量"。只有 `global-Z` 的合力 `|q|×长度/面积` 与重力方向
- * 一致，才能按 `/g` 转质量。正负号一律取绝对值。
+ * 节点荷载按 `fz`（或 `gravity` 形式的 `|q|`）转质量；线 / 面荷载的 `direction`
+ * 是文档层显式字段，`local-*` 需要单元局部轴（派生层拿不到），`global-X/Y` 是
+ * 水平作用，都不该被静默折算成"重量"。
+ *
+ * `global-Z` 与 `gravity` 都表达竖向作用（两者的正负号约定不同），合力
+ * `|q|×长度/面积` 与重力方向一致，能按 `/g` 转质量。正负号一律取绝对值——
+ * **质量与荷载方向无关**，只要方向是竖向（或其反号）。
  */
-export const MASS_SOURCE_LOAD_DIRECTION = 'global-Z'
+export const MASS_SOURCE_LOAD_DIRECTIONS = ['global-Z', 'gravity'] as const
 
 /**
  * 检查**一条荷载**能否按质量源规则转质量（只看种类与方向；几何量由派生层算）。
@@ -65,22 +68,24 @@ export function massSourceLoadIssue(
   if (kind === 'nodal') return undefined
   if (kind === 'line' || kind === 'surface') {
     const direction: unknown = rawLoad['direction']
-    if (direction === MASS_SOURCE_LOAD_DIRECTION) return undefined
+    if ((MASS_SOURCE_LOAD_DIRECTIONS as readonly unknown[]).includes(direction)) return undefined
     const kindLabel = kind === 'line' ? '线荷载' : '面荷载'
     return {
       code: 'mass-source-pattern-direction-unsupported',
       message:
         `${label} 的${kindLabel}方向 ${describeValue(direction)} 不能转质量：` +
-        `质量源转质量暂只支持**全局竖向**（${MASS_SOURCE_LOAD_DIRECTION}）线 / 面荷载` +
-        '（正负都按绝对值取合力）。请把方向改成 global-Z，或改用附加节点质量 addedMasses。',
+        `质量源转质量只支持**世界竖向**（${MASS_SOURCE_LOAD_DIRECTIONS.join(' / ')}）` +
+        '线 / 面荷载（正负都按绝对值取合力）。' +
+        '请把方向改成 global-Z / gravity，或改用附加节点质量 addedMasses。',
       field,
     }
   }
   return {
     code: 'mass-source-pattern-kind-unsupported',
     message:
-      `${label} 是 ${describeValue(kind)} 荷载：质量源只支持节点荷载（NodalLoad，按 |fz|/g）` +
-      `与全局竖向（${MASS_SOURCE_LOAD_DIRECTION}）的线 / 面荷载。` +
+      `${label} 是 ${describeValue(kind)} 荷载：质量源只支持节点荷载` +
+      '（分量形式按 |fz|/g，gravity 形式按 |q|/g）' +
+      `与世界竖向（${MASS_SOURCE_LOAD_DIRECTIONS.join(' / ')}）的线 / 面荷载。` +
       '温度 / 应变 / 强制位移不是重量，不能按 /g 折算；请改用附加节点质量 addedMasses。',
     field,
   }
@@ -215,8 +220,9 @@ export function massSourceDefinitionIssues(
           continue
         }
         for (const [loadIndex, rawLoad] of entries.entries()) {
-          // 与派生层共用 `massSourceLoadIssue`：可转质量 = 节点荷载，或 global-Z 的
-          // 线 / 面荷载；其它种类 / 方向在这里就点名，不留给派生才失败。
+          // 与派生层共用 `massSourceLoadIssue`：可转质量 = 节点荷载，或世界竖向
+          // （global-Z / gravity）的线 / 面荷载；其它种类 / 方向在这里就点名，
+          // 不留给派生才失败。
           const loadLabel =
             `${label} 引用的样式 ${JSON.stringify(patternName)} 的 loads[${loadIndex}]`
           const issue = massSourceLoadIssue(rawLoad, loadLabel, `${field}.pattern`)

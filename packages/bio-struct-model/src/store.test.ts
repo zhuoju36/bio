@@ -2345,6 +2345,42 @@ test('荷载条目：追加到指定样式并返回下标，撤销回到原状',
   assert.equal(store.getPattern(windId)?.loads.length, 1)
 })
 
+test('荷载条目：gravity 的点 / 线 / 面写法可写入；坏形式在入口显式拒绝', () => {
+  const store = createStore()
+  const id = store.addPattern({ name: '重力样式', kind: 'dead', loads: [] })
+
+  store.addLoad(id, { kind: 'nodal', member: 1, end: 'j', direction: 'gravity', q: 1000 })
+  store.addLoad(id, { kind: 'line', member: 1, direction: 'gravity', q: 10_000 })
+  store.addLoad(id, { kind: 'surface', member: 2, direction: 'gravity', q: 2000 })
+  assert.deepEqual(store.getPattern(id)?.loads, [
+    { kind: 'nodal', member: 1, end: 'j', direction: 'gravity', q: 1000 },
+    { kind: 'line', member: 1, direction: 'gravity', q: 10_000 },
+    { kind: 'surface', member: 2, direction: 'gravity', q: 2000 },
+  ])
+
+  // 结点荷载：direction 只接受 gravity；components 与 gravity 互斥；q=0 无作用。
+  assert.throws(
+    () => store.addLoad(id, { kind: 'nodal', member: 1, end: 'i', direction: 'local-z', q: 1 } as never),
+    /方向 direction="local-z"/,
+  )
+  assert.throws(
+    () =>
+      store.addLoad(id, {
+        kind: 'nodal',
+        member: 1,
+        end: 'i',
+        direction: 'gravity',
+        q: 1,
+        components: { fz: -1 },
+      } as never),
+    /两种形式互斥/,
+  )
+  assert.throws(
+    () => store.addLoad(id, { kind: 'nodal', member: 1, end: 'i', direction: 'gravity', q: 0 }),
+    /集度 q 是 0/,
+  )
+})
+
 test('荷载条目：按下标替换只改目标条目，其它条目与顺序不动', () => {
   const store = createStore()
   const id = store.addPattern({

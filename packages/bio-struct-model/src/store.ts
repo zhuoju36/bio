@@ -9067,6 +9067,43 @@ export class StructModelStore {
             '其它取值无法定位到任何结点。',
         )
       }
+      const direction = load['direction']
+      if (direction !== undefined) {
+        if (direction !== 'gravity') {
+          throw new Error(
+            `结点荷载的方向 direction=${describeValue(direction)} 不被支持；` +
+              '结点荷载只接受 gravity（力向量 = q × (0,0,-1)，q > 0 向下）。' +
+              '要显式给三个分量请用 components（fx / fy / fz / mx / my / mz）。',
+          )
+        }
+        if (load['components'] !== undefined) {
+          throw new Error(
+            '结点荷载同时给了 components 与 direction: gravity：两种形式互斥，' +
+              '同时存在时无法判定以哪个为准。请只保留一种。',
+          )
+        }
+        const q = load['q']
+        if (typeof q !== 'number' || !Number.isFinite(q)) {
+          throw new Error(
+            `重力结点荷载的集度 q=${formatLoadValue(q)} 不是有限数值（N）；` +
+              'q > 0 向下。NaN / Infinity 会一路流进求解。',
+          )
+        }
+        if (q === 0) {
+          throw new Error(
+            '重力结点荷载的集度 q 是 0：这条荷载不产生任何作用，' +
+              '却会以"已施加"的身份留在模型里。请给出非零集度，或删除这条荷载。',
+          )
+        }
+        return
+      }
+      if (load['q'] !== undefined) {
+        throw new Error(
+          `结点荷载给了 q=${formatLoadValue(load['q'])} 但没有 direction：` +
+            'q 只在 direction: gravity 时有意义（q > 0 向下）。' +
+            '请改用 components，或同时写 direction: gravity 与 q。',
+        )
+      }
       const components = load['components']
       if (!isRecord(components)) {
         throw new Error(
