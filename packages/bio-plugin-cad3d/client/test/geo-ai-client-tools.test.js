@@ -1,9 +1,9 @@
 /**
- * M8/P189 + P194 + P202 + P203：三维 CAD **客户端 AI 工具表**的契约测试
+ * M8/P189 + P194 + P202 + P203 + P281：三维 CAD **客户端 AI 工具表**的契约测试
  * （Node，无 DOM / 无 three）。
  *
  * 重点钉住：
- *  - 工具表 52 条（10 条基础 + 阶段 1 的 19 + 阶段 2 的 14 + 阶段 3 的 9）、
+ *  - 工具表 77 条（52 + 阶段 4 的 15 条网格 + 10 条 SDF）、
  *    全部 `cad.*`、impact 分类与必填参数形状；
  *  - 创建类工具走哪个会话 API、请求体长什么样、返回值是不是只有摘要；
  *  - 删除与 `cad.import_3dm` 的 `impact` 必须是 `irreversible`（确认由注册表/
@@ -309,6 +309,313 @@ function createMockMeshSession(overrides = {}) {
         }
       )
     },
+    /* ── P281：网格编辑 / 切割 / 合并 / 边线 / 分析 ── */
+    async editObject(objectId, op, options) {
+      calls.push({ method: 'editObject', objectId, op, options: { ...options } })
+      return (
+        overrides.edit ?? {
+          ok: true,
+          id: objectId,
+          op,
+          info: { meshId: 'mesh-x', vertexCount: 8, triangleCount: 10, volume: 1, area: 6, manifold: true },
+          stats: {
+            weldedVertices: 4,
+            removedTriangles: 2,
+            flippedTriangles: 0,
+            filledHoles: 1,
+            boundaryEdges: 0,
+            manifold: true,
+            method: 'laplacian',
+            warnings: ['边界已固定', '', 7],
+          },
+          beforeVertexCount: 12,
+          beforeTriangleCount: 12,
+          vertexCount: 8,
+          triangleCount: 10,
+        }
+      )
+    },
+    async previewSplit(objectId, options) {
+      calls.push({ method: 'previewSplit', objectId, options: { ...options } })
+      return (
+        overrides.split ?? {
+          ok: true,
+          preview: true,
+          objectId,
+          op: 'split',
+          info: { meshId: 'mesh-pos', vertexCount: 8, triangleCount: 8 },
+          stats: { cutEdges: 4, cutVertices: 8, cappedLoops: 1 },
+          parts: [
+            { info: { vertexCount: 8, triangleCount: 8 } },
+            { info: { vertexCount: 8, triangleCount: 8 } },
+          ],
+        }
+      )
+    },
+    async previewTrim(objectId, options) {
+      calls.push({ method: 'previewTrim', objectId, options: { ...options } })
+      return (
+        overrides.trim ?? {
+          ok: true,
+          preview: true,
+          objectId,
+          op: 'trim',
+          info: { meshId: 'mesh-trim', vertexCount: 6, triangleCount: 8 },
+          stats: { cutEdges: 2, cutVertices: 4 },
+          parts: [{ info: { vertexCount: 6, triangleCount: 8 } }],
+        }
+      )
+    },
+    async previewJoin(objectIds, options) {
+      calls.push({ method: 'previewJoin', objectIds: [...objectIds], options: { ...options } })
+      return (
+        overrides.join ?? {
+          ok: true,
+          preview: true,
+          objectId: objectIds[0],
+          op: 'join',
+          info: { meshId: 'mesh-join', vertexCount: 16, triangleCount: 24 },
+          stats: { inputMeshes: objectIds.length, weldedVertices: 8 },
+          parts: [{ info: { vertexCount: 16, triangleCount: 24 } }],
+        }
+      )
+    },
+    async applyEdit(objectId) {
+      calls.push({ method: 'applyEdit', objectId })
+      return (
+        overrides.apply ?? {
+          ok: true,
+          applied: true,
+          id: 'ms-9',
+          ids: ['ms-9', 'ms-10'],
+          op: 'split',
+          info: { meshId: 'mesh-9', vertexCount: 8, triangleCount: 8, volume: 1, area: 6, manifold: true },
+          stats: { cutEdges: 4, cappedLoops: 1 },
+          beforeVertexCount: 12,
+          beforeTriangleCount: 12,
+          vertexCount: 16,
+          triangleCount: 16,
+        }
+      )
+    },
+    async clearEdit() {
+      calls.push({ method: 'clearEdit' })
+      return { ok: true, cleared: true }
+    },
+    async extractEdgesToDocument(objectId, options) {
+      calls.push({ method: 'extractEdgesToDocument', objectId, options: { ...options } })
+      return (
+        overrides.extract ?? {
+          ok: true,
+          objectId,
+          ids: ['cv-20', 'cv-21'],
+          created: 2,
+          closed: 1,
+          boundaryEdges: 8,
+          featureEdges: 0,
+        }
+      )
+    },
+    async boundaryObject(objectId) {
+      calls.push({ method: 'boundaryObject', objectId })
+      return (
+        overrides.boundary ?? {
+          ok: true,
+          objectId,
+          boundary: {
+            boundaryEdges: 14,
+            edges: Array.from({ length: 14 }, (_, index) => [index, index + 1]),
+            loops: [
+              [0, 1, 2, 3],
+              [4, 5, 6, 7],
+            ],
+          },
+        }
+      )
+    },
+    async analyzeObject(objectId, request) {
+      calls.push({ method: 'analyzeObject', objectId, request: { ...request } })
+      if (overrides.analyze !== undefined) return overrides.analyze
+      if (request?.kind === 'curvature') {
+        return {
+          ok: true,
+          objectId,
+          analysis: {
+            kind: 'curvature',
+            curvature: request.curvature ?? 'gaussian',
+            values: [0.1, 0.2, 0.3],
+            vertexCount: 3,
+            min: -1.5,
+            max: 2.5,
+            mean: 0.5,
+            boundaryVertices: 1,
+            interiorVertices: 2,
+            totalAngleDefect: 6.28,
+          },
+        }
+      }
+      if (request?.kind === 'draft') {
+        return {
+          ok: true,
+          objectId,
+          analysis: {
+            kind: 'draft',
+            values: [90, 45, 0],
+            direction: request.direction,
+            faceCount: 3,
+            min: 0,
+            max: 90,
+            mean: 45,
+            undercutFaces: 0,
+            verticalFaces: 1,
+            horizontalFaces: 1,
+            degenerateFaces: 0,
+            toleranceDeg: 1,
+          },
+        }
+      }
+      if (request?.kind === 'statistics') {
+        return {
+          ok: true,
+          objectId,
+          analysis: {
+            kind: 'statistics',
+            vertexCount: 8,
+            triangleCount: 12,
+            edgeCount: 18,
+            boundaryEdges: 0,
+            nonManifoldEdges: 0,
+            area: 6,
+            volume: 1,
+            absVolume: 1,
+            bounds: { min: [0, 0, 0], max: [1, 1, 1] },
+            areaCentroid: [0.5, 0.5, 0.5],
+            massProperties: {
+              mass: 1,
+              centroid: [0.5, 0.5, 0.5],
+              watertight: true,
+              inertia: { xx: 1, yy: 1, zz: 1, xy: 0, xz: 0, yz: 0 },
+            },
+            warnings: ['密度按 1 计算'],
+          },
+        }
+      }
+      return {
+        ok: true,
+        objectId,
+        analysis: {
+          kind: 'edges',
+          boundaryEdges: 8,
+          nonManifoldEdges: 2,
+          boundarySegments: [0, 1, 2, 3],
+          nonManifoldSegments: [4, 5],
+        },
+      }
+    },
+  }
+}
+
+/** 假 SDF 会话：记录调用；状态可在用例里通过 overrides.state 预置。 */
+function createMockSdfSession(overrides = {}) {
+  const calls = []
+  let state = {
+    objects: [],
+    selectedId: null,
+    resolution: 64,
+    bounds: { min: [-5, -5, -5], max: [5, 5, 5] },
+    preview: null,
+    previewBusy: false,
+    previewError: null,
+    converting: false,
+    lastMesh: null,
+    ...(overrides.state ?? {}),
+  }
+  let counter = state.objects.length
+  const summaryOf = (kind, id) => ({
+    id,
+    name: `${kind} ${id}`,
+    summary: `${kind} 摘要`,
+    stats: { nodes: 1, depth: 0, ops: [kind] },
+  })
+  return {
+    calls,
+    getState: () => ({
+      ...state,
+      objects: state.objects.map((object) => ({ ...object })),
+    }),
+    addPrimitive(kind, params) {
+      calls.push({ method: 'addPrimitive', kind, params: { ...params } })
+      if (overrides.addPrimitive !== undefined) return overrides.addPrimitive
+      counter += 1
+      const object = summaryOf(kind, `sdf-${counter}`)
+      state = { ...state, objects: [...state.objects, object], selectedId: object.id }
+      return { ok: true, id: object.id, object }
+    },
+    addCombine(op, firstId, secondId, params) {
+      calls.push({ method: 'addCombine', op, firstId, secondId, params: { ...params } })
+      if (overrides.addCombine !== undefined) return overrides.addCombine
+      counter += 1
+      const object = summaryOf(op, `sdf-${counter}`)
+      state = { ...state, objects: [...state.objects, object], selectedId: object.id }
+      return { ok: true, id: object.id, object }
+    },
+    applyTransform(op, id, params) {
+      calls.push({ method: 'applyTransform', op, id, params: { ...params } })
+      if (overrides.applyTransform !== undefined) return overrides.applyTransform
+      return { ok: true, id, object: summaryOf(op, id) }
+    },
+    setResolution(value) {
+      calls.push({ method: 'setResolution', value })
+      if (overrides.setResolution !== undefined) return overrides.setResolution
+      state = { ...state, resolution: value, preview: null }
+      return { ok: true, resolution: value }
+    },
+    setBounds(bounds) {
+      calls.push({ method: 'setBounds', bounds: { ...bounds } })
+      if (overrides.setBounds !== undefined) return overrides.setBounds
+      state = { ...state, bounds: { ...bounds }, preview: null }
+      return { ok: true, bounds: { ...bounds } }
+    },
+    select(id) {
+      calls.push({ method: 'select', id })
+      if (overrides.select !== undefined) return overrides.select
+      state = { ...state, selectedId: id }
+      return { ok: true, selectedId: id }
+    },
+    remove(id) {
+      calls.push({ method: 'remove', id })
+      if (overrides.remove !== undefined) return overrides.remove
+      state = {
+        ...state,
+        objects: state.objects.filter((object) => object.id !== id),
+        selectedId: state.selectedId === id ? null : state.selectedId,
+      }
+      return { ok: true, id }
+    },
+    async preview() {
+      calls.push({ method: 'preview' })
+      if (overrides.preview !== undefined) return overrides.preview
+      const preview = {
+        objectId: state.selectedId,
+        info: { vertexCount: 120, triangleCount: 236, cells: 9000, meshMs: 12, cached: false },
+        resolution: state.resolution,
+        bounds: state.bounds,
+      }
+      state = { ...state, preview }
+      return { ok: true, objectId: state.selectedId, preview }
+    },
+    async toMesh() {
+      calls.push({ method: 'toMesh' })
+      if (overrides.toMesh !== undefined) return overrides.toMesh
+      return {
+        ok: true,
+        id: 'ms-9',
+        objectId: state.selectedId,
+        vertexCount: 120,
+        triangleCount: 236,
+        resolution: state.resolution,
+      }
+    },
   }
 }
 
@@ -339,12 +646,12 @@ async function call(byName, name, args) {
 
 /* ───────────────────────── 工具表形状 ───────────────────────── */
 
-test('工具表：52 条、全部 cad.*、字段形状符合 ClientToolDescriptor', () => {
+test('工具表：77 条、全部 cad.*、字段形状符合 ClientToolDescriptor', () => {
   const { tools } = table({ session: createMockSession() })
   assert.equal(
     tools.length,
-    52,
-    `工具数应为 52（10 基础 + 阶段 1 的 19 + 阶段 2 的 14 + 阶段 3 的 9），实际 ${tools.length}`,
+    77,
+    `工具数应为 77（52 + 阶段 4 的 15 条网格 + 10 条 SDF），实际 ${tools.length}`,
   )
   for (const tool of tools) {
     assert.equal(typeof tool.name, 'string')
@@ -425,8 +732,36 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
       'cad.mesh_remesh',
       'cad.mesh_export',
       'cad.mesh_import',
+      // 阶段 4（P281）：网格编辑 / 切割 / 分析
+      'cad.mesh_weld',
+      'cad.mesh_unweld',
+      'cad.mesh_cleanup',
+      'cad.mesh_normals',
+      'cad.mesh_fill_holes',
+      'cad.mesh_smooth',
+      'cad.mesh_split',
+      'cad.mesh_trim',
+      'cad.mesh_join',
+      'cad.mesh_extract_edges',
+      'cad.mesh_boundary',
+      'cad.mesh_curvature',
+      'cad.mesh_draft',
+      'cad.mesh_stats',
+      'cad.mesh_analysis',
+      // 阶段 3：3dm 交换
       'cad.export_3dm',
       'cad.import_3dm',
+      // 阶段 4：SDF 客户端树
+      'cad.sdf_get_state',
+      'cad.sdf_create_primitive',
+      'cad.sdf_combine',
+      'cad.sdf_transform',
+      'cad.sdf_set_resolution',
+      'cad.sdf_set_bounds',
+      'cad.sdf_select',
+      'cad.sdf_delete',
+      'cad.sdf_preview',
+      'cad.sdf_to_mesh',
     ],
   )
   for (const name of [
@@ -436,12 +771,21 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
     'cad.list_layers',
     'cad.list_bodies',
     'cad.mesh_measure',
+    'cad.mesh_boundary',
+    'cad.mesh_curvature',
+    'cad.mesh_draft',
+    'cad.mesh_stats',
+    'cad.mesh_analysis',
+    'cad.sdf_get_state',
+    'cad.sdf_preview',
   ]) {
     assert.equal(byName.get(name).impact, 'read', `${name} 应为 read`)
   }
   assert.equal(byName.get('cad.delete_objects').impact, 'irreversible')
   // 3dm 导入整份替换文档（旧文档与历史都没了），是阶段 3 唯一的不可恢复工具。
   assert.equal(byName.get('cad.import_3dm').impact, 'irreversible')
+  // SDF 树没有撤销栈：删除一个会话对象只能重建（转出的文档网格不受影响）。
+  assert.equal(byName.get('cad.sdf_delete').impact, 'irreversible')
   for (const name of [
     'cad.create_point',
     'cad.create_line',
@@ -490,6 +834,25 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
     'cad.mesh_export',
     'cad.mesh_import',
     'cad.export_3dm',
+    // 阶段 4：网格编辑/切割/合并/边线都是一条 undo；SDF 树只改页面会话，
+    // 转网格（sdf_to_mesh）才写一条 undo。
+    'cad.mesh_weld',
+    'cad.mesh_unweld',
+    'cad.mesh_cleanup',
+    'cad.mesh_normals',
+    'cad.mesh_fill_holes',
+    'cad.mesh_smooth',
+    'cad.mesh_split',
+    'cad.mesh_trim',
+    'cad.mesh_join',
+    'cad.mesh_extract_edges',
+    'cad.sdf_create_primitive',
+    'cad.sdf_combine',
+    'cad.sdf_transform',
+    'cad.sdf_set_resolution',
+    'cad.sdf_set_bounds',
+    'cad.sdf_select',
+    'cad.sdf_to_mesh',
   ]) {
     assert.equal(byName.get(name).impact, 'reversible', `${name} 应为 reversible`)
   }
@@ -567,6 +930,45 @@ test('参数表：必填项按工具语义声明（ParamShape 的 required）', 
   assert.deepEqual(requiredOf('cad.mesh_import'), ['bytesBase64', 'format'])
   assert.deepEqual(requiredOf('cad.export_3dm'), [])
   assert.deepEqual(requiredOf('cad.import_3dm'), ['bytesBase64'])
+  // 阶段 4（P281）：网格编辑 / 切割 / 分析。
+  for (const name of [
+    'cad.mesh_weld',
+    'cad.mesh_unweld',
+    'cad.mesh_cleanup',
+    'cad.mesh_normals',
+    'cad.mesh_fill_holes',
+    'cad.mesh_smooth',
+    'cad.mesh_extract_edges',
+    'cad.mesh_boundary',
+    'cad.mesh_curvature',
+    'cad.mesh_draft',
+    'cad.mesh_stats',
+    'cad.mesh_analysis',
+  ]) {
+    assert.deepEqual(requiredOf(name), ['objectId'], `${name} 只强制 objectId`)
+  }
+  assert.deepEqual(requiredOf('cad.mesh_split'), ['objectId', 'plane'])
+  // trim 的 plane/boundary 取决于 mode，参数表无法表达互斥，handler 再判。
+  assert.deepEqual(requiredOf('cad.mesh_trim'), ['objectId'])
+  assert.deepEqual(requiredOf('cad.mesh_join'), ['objectIds'])
+  assert.deepEqual(requiredOf('cad.mesh_join').length, 1)
+  // 阶段 4：SDF 客户端树。
+  assert.deepEqual(requiredOf('cad.sdf_get_state'), [])
+  assert.deepEqual(requiredOf('cad.sdf_create_primitive'), ['kind'])
+  assert.deepEqual(requiredOf('cad.sdf_combine'), ['idA', 'idB', 'op'])
+  assert.deepEqual(requiredOf('cad.sdf_transform'), ['id', 'op'])
+  assert.deepEqual(requiredOf('cad.sdf_set_resolution'), ['resolution'])
+  assert.deepEqual(requiredOf('cad.sdf_set_bounds'), ['max', 'min'])
+  assert.deepEqual(requiredOf('cad.sdf_select'), ['id'])
+  assert.deepEqual(requiredOf('cad.sdf_delete'), ['id'])
+  assert.deepEqual(requiredOf('cad.sdf_preview'), [])
+  assert.deepEqual(requiredOf('cad.sdf_to_mesh'), [])
+  // 平面参数是嵌套对象：origin/normal 都必须 required（空平面不得生成提案）。
+  const splitPlane = byName.get('cad.mesh_split').parameters.plane
+  assert.equal(splitPlane.type, 'object')
+  assert.equal(splitPlane.properties.origin.required, true)
+  assert.equal(splitPlane.properties.normal.required, true)
+  assert.deepEqual(splitPlane.properties.origin.items, { type: 'number' })
   // 形状：坐标是 number 数组，不是手写 JSON Schema 的 minItems/maxItems。
   const point = byName.get('cad.create_point').parameters.point
   assert.equal(point.type, 'array')
@@ -2748,6 +3150,518 @@ test('import_3dm：不可撤销；替换后回对象/图层/单位/warnings，�
   assert.equal(failure.error, '不是合法的 3dm 文件：文件头校验失败')
 })
 
+/* ─────────────── P281：网格编辑 / 切割 / 分析工具 ─────────────── */
+
+test('mesh_weld/unweld/cleanup/normals/fill_holes/smooth：都走 editObject，参数白名单原样下发', async () => {
+  const session = createMockSession({ document: makeMeshDocument() })
+  const meshSession = createMockMeshSession()
+  const { byName } = table({ session, meshSession })
+
+  const weld = await call(byName, 'cad.mesh_weld', {
+    objectId: 'ms-1',
+    tolerance: 0.001,
+    angleDeg: 30,
+  })
+  assert.equal(weld.ok, true)
+  assert.equal(weld.value.objectId, 'ms-1')
+  assert.equal(weld.value.weldedVertices, 4)
+  assert.equal(weld.value.removedTriangles, 2)
+  assert.deepEqual(weld.value.warnings, ['边界已固定'])
+  assert.deepEqual(meshSession.calls[0], {
+    method: 'editObject',
+    objectId: 'ms-1',
+    op: 'weld',
+    options: { tolerance: 0.001, angleDeg: 30 },
+  })
+
+  await call(byName, 'cad.mesh_unweld', { objectId: 'ms-1', mode: 'edges', edges: [[0, 1]] })
+  assert.deepEqual(meshSession.calls[1].options, { mode: 'edges', edges: [[0, 1]] })
+  await call(byName, 'cad.mesh_cleanup', { objectId: 'ms-1' })
+  assert.deepEqual(meshSession.calls[2].options, {})
+  // 法向缺省 unify（与命令层同一缺省），不传 mode 不等于无操作。
+  await call(byName, 'cad.mesh_normals', { objectId: 'ms-1' })
+  assert.deepEqual(meshSession.calls[3].options, { mode: 'unify' })
+  await call(byName, 'cad.mesh_fill_holes', { objectId: 'ms-1', maxBoundaryEdges: 64 })
+  assert.deepEqual(meshSession.calls[4].options, { maxBoundaryEdges: 64 })
+  await call(byName, 'cad.mesh_smooth', { objectId: 'ms-1', method: 'taubin', iterations: 5 })
+  assert.deepEqual(meshSession.calls[5].options, { method: 'taubin', iterations: 5 })
+
+  // 非网格目标 / 内核失败：零内核请求或原文透传，不伪造统计。
+  const badTarget = await call(byName, 'cad.mesh_weld', { objectId: 'pt-1' })
+  assert.equal(badTarget.ok, false)
+  assert.match(badTarget.error, /不是网格/)
+  assert.equal(meshSession.calls.length, 6)
+  const failing = createMockMeshSession({
+    edit: { ok: false, code: 'mesh-not-manifold', message: '网格不是流形，无法焊接。' },
+  })
+  const failure = await call(
+    table({ session, meshSession: failing }).byName,
+    'cad.mesh_cleanup',
+    { objectId: 'ms-1' },
+  )
+  assert.equal(failure.ok, false)
+  assert.equal(failure.error, '网格不是流形，无法焊接。')
+})
+
+test('mesh_split：预览 → 应用两段式，只 apply 一次；坏平面零内核请求', async () => {
+  const session = createMockSession({ document: makeMeshDocument() })
+  const meshSession = createMockMeshSession()
+  const { byName } = table({ session, meshSession })
+
+  const result = await call(byName, 'cad.mesh_split', {
+    objectId: 'ms-1',
+    plane: { origin: [0, 0, 0], normal: [0, 0, 1] },
+    cap: true,
+  })
+  assert.equal(result.ok, true)
+  assert.deepEqual(
+    meshSession.calls.map((entry) => entry.method),
+    ['previewSplit', 'applyEdit'],
+  )
+  assert.deepEqual(meshSession.calls[0].options, {
+    plane: { origin: [0, 0, 0], normal: [0, 0, 1] },
+    cap: true,
+  })
+  assert.deepEqual(result.value.ids, ['ms-9', 'ms-10'])
+  assert.equal(result.value.parts.length, 2)
+  assert.equal(result.value.applied, true)
+
+  // 坏平面：长度/有限性在工具侧先拒，零内核请求。
+  const before = meshSession.calls.length
+  const badPlane = await call(byName, 'cad.mesh_split', {
+    objectId: 'ms-1',
+    plane: { origin: [0, 0], normal: [0, 0, 1] },
+  })
+  assert.equal(badPlane.ok, false)
+  assert.match(badPlane.error, /平面 origin/)
+  assert.equal(meshSession.calls.length, before)
+
+  // 预览失败：不 apply、不清预览（本来就没登记）。
+  const previewFail = createMockMeshSession({
+    split: { ok: false, code: 'mesh-operation-failed', message: '切割平面没有穿过网格。' },
+  })
+  const failed = await call(
+    table({ session, meshSession: previewFail }).byName,
+    'cad.mesh_split',
+    { objectId: 'ms-1', plane: { origin: [0, 0, 0], normal: [0, 0, 1] } },
+  )
+  assert.equal(failed.ok, false)
+  assert.equal(failed.error, '切割平面没有穿过网格。')
+  assert.deepEqual(previewFail.calls.map((entry) => entry.method), ['previewSplit'])
+
+  // 应用失败：清掉刚登记的预览，避免过期 pending 占住后续 applyEdit。
+  const applyFail = createMockMeshSession({
+    apply: { ok: false, code: 'mesh-preview-stale', message: '网格几何在预览后已变化，请重新预览。' },
+  })
+  const stale = await call(
+    table({ session, meshSession: applyFail }).byName,
+    'cad.mesh_split',
+    { objectId: 'ms-1', plane: { origin: [0, 0, 0], normal: [0, 0, 1] } },
+  )
+  assert.equal(stale.ok, false)
+  assert.deepEqual(
+    applyFail.calls.map((entry) => entry.method),
+    ['previewSplit', 'applyEdit', 'clearEdit'],
+  )
+})
+
+test('mesh_trim：plane/boundary 两种模式互斥的请求体；非法模式零请求', async () => {
+  const session = createMockSession({ document: makeMeshDocument() })
+  const meshSession = createMockMeshSession()
+  const { byName } = table({ session, meshSession })
+
+  const plane = await call(byName, 'cad.mesh_trim', {
+    objectId: 'ms-1',
+    keepSide: 'negative',
+    cap: true,
+    plane: { origin: [0, 0, 0.5], normal: [0, 0, 1] },
+  })
+  assert.equal(plane.ok, true)
+  assert.deepEqual(meshSession.calls[0], {
+    method: 'previewTrim',
+    objectId: 'ms-1',
+    options: {
+      mode: 'plane',
+      plane: { origin: [0, 0, 0.5], normal: [0, 0, 1] },
+      keepSide: 'negative',
+      cap: true,
+    },
+  })
+  assert.equal(meshSession.calls[1].method, 'applyEdit')
+
+  const boundary = await call(byName, 'cad.mesh_trim', {
+    objectId: 'ms-1',
+    mode: 'boundary',
+    boundary: { points: [[0, 0, 0], [1, 0, 0], [1, 1, 0]], closed: true },
+    keepInside: false,
+  })
+  assert.equal(boundary.ok, true)
+  assert.deepEqual(meshSession.calls[2].options, {
+    mode: 'boundary',
+    boundary: { points: [[0, 0, 0], [1, 0, 0], [1, 1, 0]], closed: true },
+    keepInside: false,
+  })
+
+  const before = meshSession.calls.length
+  const badMode = await call(byName, 'cad.mesh_trim', { objectId: 'ms-1', mode: 'surface' })
+  assert.equal(badMode.ok, false)
+  assert.match(badMode.error, /修剪模式必须是 plane \/ boundary/)
+  assert.equal(meshSession.calls.length, before)
+})
+
+test('mesh_join：≥2 个网格、预览后按第一个 id 应用；非网格/单对象先拒', async () => {
+  const session = createMockSession({ document: makeMeshDocument() })
+  const meshSession = createMockMeshSession()
+  const { byName } = table({ session, meshSession })
+
+  const joined = await call(byName, 'cad.mesh_join', {
+    objectIds: ['ms-1', 'ms-2'],
+    tolerance: 0.01,
+  })
+  assert.equal(joined.ok, true)
+  assert.deepEqual(meshSession.calls[0], {
+    method: 'previewJoin',
+    objectIds: ['ms-1', 'ms-2'],
+    options: { tolerance: 0.01 },
+  })
+  assert.deepEqual(meshSession.calls[1], { method: 'applyEdit', objectId: 'ms-1' })
+  assert.deepEqual(joined.value.sources, ['ms-1', 'ms-2'])
+
+  const one = await call(byName, 'cad.mesh_join', { objectIds: ['ms-1'] })
+  assert.equal(one.ok, false)
+  assert.match(one.error, /至少需要 2 个/)
+  const notMesh = await call(byName, 'cad.mesh_join', { objectIds: ['ms-1', 'pt-1'] })
+  assert.equal(notMesh.ok, false)
+  assert.match(notMesh.error, /不是网格/)
+  assert.equal(meshSession.calls.length, 2)
+})
+
+test('mesh_extract_edges / mesh_boundary：边线一条 undo；边界只回计数与前 12 条边', async () => {
+  const session = createMockSession({ document: makeMeshDocument() })
+  const meshSession = createMockMeshSession()
+  const { byName } = table({ session, meshSession })
+
+  const extracted = await call(byName, 'cad.mesh_extract_edges', {
+    objectId: 'ms-1',
+    boundary: true,
+    feature: true,
+    angleDeg: 30,
+  })
+  assert.equal(extracted.ok, true)
+  assert.deepEqual(meshSession.calls[0], {
+    method: 'extractEdgesToDocument',
+    objectId: 'ms-1',
+    options: { boundary: true, feature: true, angleDeg: 30 },
+  })
+  assert.deepEqual(extracted.value.ids, ['cv-20', 'cv-21'])
+  assert.equal(extracted.value.created, 2)
+  assert.equal(extracted.value.closed, 1)
+  assert.equal(extracted.value.boundaryEdges, 8)
+
+  const boundary = await call(byName, 'cad.mesh_boundary', { objectId: 'ms-1' })
+  assert.equal(boundary.ok, true)
+  assert.equal(boundary.value.boundaryEdges, 14)
+  assert.equal(boundary.value.loopCount, 2)
+  assert.deepEqual(boundary.value.loopVertexCounts, [4, 4])
+  assert.equal(boundary.value.edges.length, 12)
+  assert.equal(boundary.value.edgesTruncated, true)
+  assert.equal(Object.hasOwn(boundary.value, 'loops'), false)
+})
+
+test('网格只读分析：曲率/拔模/统计/边都去掉大数组，只回数字与计数', async () => {
+  const session = createMockSession({ document: makeMeshDocument() })
+  const meshSession = createMockMeshSession()
+  const { byName } = table({ session, meshSession })
+
+  const curvature = await call(byName, 'cad.mesh_curvature', {
+    objectId: 'ms-1',
+    curvature: 'mean',
+  })
+  assert.equal(curvature.ok, true)
+  assert.deepEqual(meshSession.calls[0].request, { kind: 'curvature', curvature: 'mean' })
+  assert.equal(curvature.value.curvature, 'mean')
+  assert.equal(curvature.value.min, -1.5)
+  assert.equal(curvature.value.mean, 0.5)
+  assert.equal(Object.hasOwn(curvature.value, 'values'), false)
+
+  const draft = await call(byName, 'cad.mesh_draft', {
+    objectId: 'ms-1',
+    direction: '-x',
+    toleranceDeg: 2,
+  })
+  assert.deepEqual(meshSession.calls[1].request, {
+    kind: 'draft',
+    direction: [-1, 0, 0],
+    toleranceDeg: 2,
+  })
+  assert.equal(draft.value.undercutFaces, 0)
+  assert.equal(Object.hasOwn(draft.value, 'values'), false)
+  // 方向 token 不合法时工具先拒（ParamShape 的 enum 不参与本地校验）。
+  const badDraft = await call(byName, 'cad.mesh_draft', {
+    objectId: 'ms-1',
+    direction: 'up',
+  })
+  assert.equal(badDraft.ok, false)
+  assert.match(badDraft.error, /拉拔方向必须是/)
+
+  const stats = await call(byName, 'cad.mesh_stats', { objectId: 'ms-1' })
+  assert.deepEqual(meshSession.calls[2].request, { kind: 'statistics', includeInertia: true })
+  assert.equal(stats.value.vertexCount, 8)
+  assert.equal(stats.value.massProperties.watertight, true)
+  assert.equal(stats.value.massProperties.inertia.xx, 1)
+  assert.deepEqual(stats.value.warnings, ['密度按 1 计算'])
+
+  // 不包含惯性矩：只改请求参数，不伪造统计。
+  await call(byName, 'cad.mesh_stats', { objectId: 'ms-1', includeInertia: false })
+  assert.deepEqual(meshSession.calls[3].request, { kind: 'statistics', includeInertia: false })
+
+  const edges = await call(byName, 'cad.mesh_analysis', { objectId: 'ms-1' })
+  assert.deepEqual(meshSession.calls[4].request, { kind: 'edges' })
+  assert.equal(edges.value.boundaryEdges, 8)
+  assert.equal(edges.value.nonManifoldEdges, 2)
+  assert.equal(edges.value.boundarySegmentCount, 2)
+  assert.equal(edges.value.nonManifoldSegmentCount, 1)
+  assert.equal(Object.hasOwn(edges.value, 'boundarySegments'), false)
+
+  // 分析失败原文透传，不返回半份结果。
+  const failing = createMockMeshSession({
+    analyze: { ok: false, code: 'mesh-invalid-parameter', message: '方向必须是非零向量。' },
+  })
+  const failure = await call(
+    table({ session, meshSession: failing }).byName,
+    'cad.mesh_curvature',
+    { objectId: 'ms-1' },
+  )
+  assert.equal(failure.ok, false)
+  assert.equal(failure.error, '方向必须是非零向量。')
+})
+
+/* ─────────────── P281：SDF 客户端树工具 ─────────────── */
+
+test('sdf_get_state / create_primitive：只回摘要不回 node 树；失败原文透传', async () => {
+  const sdfSession = createMockSdfSession({
+    state: {
+      objects: [
+        {
+          id: 'sdf-1',
+          name: '球 sdf-1',
+          summary: '球 r=1',
+          stats: { nodes: 1, depth: 0, ops: ['sphere'] },
+        },
+      ],
+      selectedId: 'sdf-1',
+    },
+  })
+  const { byName } = table({ session: createMockSession(), sdfSession })
+
+  const state = await call(byName, 'cad.sdf_get_state')
+  assert.equal(state.ok, true)
+  assert.equal(state.value.documentBacked, false)
+  assert.equal(state.value.objectCount, 1)
+  assert.equal(state.value.objects[0].summary, '球 r=1')
+  assert.equal(Object.hasOwn(state.value.objects[0], 'node'), false)
+
+  const sphere = await call(byName, 'cad.sdf_create_primitive', { kind: 'sphere', r: 1.5 })
+  assert.equal(sphere.ok, true)
+  assert.deepEqual(sdfSession.calls[0], {
+    method: 'addPrimitive',
+    kind: 'sphere',
+    params: { r: 1.5 },
+  })
+  assert.equal(sphere.value.objectId, 'sdf-2')
+  assert.equal(sphere.value.documentBacked, false)
+  assert.equal(Object.hasOwn(sphere.value, 'node'), false)
+
+  const box = await call(byName, 'cad.sdf_create_primitive', {
+    kind: 'box',
+    size: [1, 2, 3],
+  })
+  assert.deepEqual(sdfSession.calls[1].params, { size: [1, 2, 3] })
+
+  const callsBefore = sdfSession.calls.length
+  const badSize = await call(byName, 'cad.sdf_create_primitive', {
+    kind: 'box',
+    size: [1, 2],
+  })
+  assert.equal(badSize.ok, false)
+  assert.match(badSize.error, /盒的全尺寸/)
+  assert.equal(sdfSession.calls.length, callsBefore)
+
+  // 会话（真实 SDF 校验器）的原文透传。
+  const rejecting = createMockSdfSession({
+    addPrimitive: { ok: false, message: '球半径 r 必须是大于 0 的有限数字（米）。' },
+  })
+  const rejected = await call(
+    table({ session: createMockSession(), sdfSession: rejecting }).byName,
+    'cad.sdf_create_primitive',
+    { kind: 'sphere', r: -1 },
+  )
+  assert.equal(rejected.ok, false)
+  assert.equal(rejected.error, '球半径 r 必须是大于 0 的有限数字（米）。')
+})
+
+test('sdf_combine / transform：k 只在给了才下发；旋转角由度转弧度；替换根节点', async () => {
+  const sdfSession = createMockSdfSession()
+  const { byName } = table({ session: createMockSession(), sdfSession })
+
+  const smooth = await call(byName, 'cad.sdf_combine', {
+    op: 'smoothUnion',
+    idA: 'sdf-1',
+    idB: 'sdf-2',
+    k: 0.1,
+  })
+  assert.equal(smooth.ok, true)
+  assert.deepEqual(sdfSession.calls[0], {
+    method: 'addCombine',
+    op: 'smoothUnion',
+    firstId: 'sdf-1',
+    secondId: 'sdf-2',
+    params: { k: 0.1 },
+  })
+  assert.deepEqual(smooth.value.sources, ['sdf-1', 'sdf-2'])
+
+  await call(byName, 'cad.sdf_combine', { op: 'union', idA: 'sdf-1', idB: 'sdf-2' })
+  assert.deepEqual(sdfSession.calls[1].params, {})
+
+  await call(byName, 'cad.sdf_transform', {
+    op: 'rotate',
+    id: 'sdf-3',
+    eulerDeg: [0, 0, 90],
+  })
+  assert.deepEqual(sdfSession.calls[2], {
+    method: 'applyTransform',
+    op: 'rotate',
+    id: 'sdf-3',
+    params: { euler: [0, 0, Math.PI / 2] },
+  })
+  await call(byName, 'cad.sdf_transform', { op: 'translate', id: 'sdf-3', by: [1, 2, 3] })
+  assert.deepEqual(sdfSession.calls[3].params, { by: [1, 2, 3] })
+  await call(byName, 'cad.sdf_transform', { op: 'scale', id: 'sdf-3', scale: 2 })
+  assert.deepEqual(sdfSession.calls[4].params, { by: 2 })
+  await call(byName, 'cad.sdf_transform', { op: 'offset', id: 'sdf-3', amount: -0.1 })
+  assert.deepEqual(sdfSession.calls[5].params, { amount: -0.1 })
+
+  // 缺参数/非法缩放：工具明确拒绝，零会话调用。
+  const before = sdfSession.calls.length
+  const missing = await call(byName, 'cad.sdf_transform', { op: 'translate', id: 'sdf-3' })
+  assert.equal(missing.ok, false)
+  assert.match(missing.error, /平移量/)
+  const badSize = await call(byName, 'cad.sdf_transform', {
+    op: 'scale',
+    id: 'sdf-3',
+    by: [1, 0, 1],
+  })
+  assert.equal(badSize.ok, false)
+  assert.match(badSize.error, /非均匀缩放/)
+  assert.equal(sdfSession.calls.length, before)
+})
+
+test('sdf_set_resolution / set_bounds / select / delete：会话调用；删除不可撤销', async () => {
+  const sdfSession = createMockSdfSession()
+  const { byName } = table({ session: createMockSession(), sdfSession })
+
+  const resolution = await call(byName, 'cad.sdf_set_resolution', { resolution: 96 })
+  assert.equal(resolution.ok, true)
+  assert.deepEqual(sdfSession.calls[0], { method: 'setResolution', value: 96 })
+  assert.equal(resolution.value.resolution, 96)
+
+  const bounds = await call(byName, 'cad.sdf_set_bounds', {
+    min: [-2, -2, -2],
+    max: [2, 2, 2],
+  })
+  assert.equal(bounds.ok, true)
+  assert.deepEqual(sdfSession.calls[1].bounds, { min: [-2, -2, -2], max: [2, 2, 2] })
+
+  const selected = await call(byName, 'cad.sdf_select', { id: 'sdf-1' })
+  assert.equal(selected.ok, true)
+  assert.deepEqual(sdfSession.calls[2], { method: 'select', id: 'sdf-1' })
+
+  const removed = await call(byName, 'cad.sdf_delete', { id: 'sdf-1' })
+  assert.equal(removed.ok, true)
+  assert.deepEqual(sdfSession.calls[3], { method: 'remove', id: 'sdf-1' })
+
+  const badBounds = await call(byName, 'cad.sdf_set_bounds', { min: [0, 0], max: [1, 1, 1] })
+  assert.equal(badBounds.ok, false)
+  assert.match(badBounds.error, /包围盒 min/)
+  assert.equal(sdfSession.calls.length, 4)
+})
+
+test('sdf_preview / to_mesh：预览只回统计，转网格才写文档（一条 undo）', async () => {
+  const sdfSession = createMockSdfSession({
+    state: {
+      objects: [
+        {
+          id: 'sdf-1',
+          name: '球 sdf-1',
+          summary: '球 r=1',
+          stats: { nodes: 1, depth: 0, ops: ['sphere'] },
+        },
+      ],
+      selectedId: 'sdf-1',
+    },
+  })
+  const { byName } = table({ session: createMockSession(), sdfSession })
+
+  const preview = await call(byName, 'cad.sdf_preview')
+  assert.equal(preview.ok, true)
+  assert.equal(preview.value.objectId, 'sdf-1')
+  assert.equal(preview.value.vertexCount, 120)
+  assert.equal(preview.value.triangleCount, 236)
+  assert.equal(preview.value.cells, 9000)
+  assert.equal(Object.hasOwn(preview.value, 'mesh'), false)
+  assert.deepEqual(sdfSession.calls[0], { method: 'preview' })
+
+  const mesh = await call(byName, 'cad.sdf_to_mesh', { id: 'sdf-1' })
+  assert.equal(mesh.ok, true)
+  assert.deepEqual(sdfSession.calls[1], { method: 'select', id: 'sdf-1' })
+  assert.deepEqual(sdfSession.calls[2], { method: 'toMesh' })
+  assert.equal(mesh.value.id, 'ms-9')
+  assert.equal(mesh.value.documentBacked, true)
+  assert.equal(mesh.value.undoable, true)
+  assert.equal(mesh.value.triangleCount, 236)
+
+  // 内核失败：原文透传，不声称写出文档。
+  const failing = createMockSdfSession({
+    preview: { ok: false, message: 'SDF 网格为空：请调大求解范围或换一个基元。' },
+  })
+  const failure = await call(
+    table({ session: createMockSession(), sdfSession: failing }).byName,
+    'cad.sdf_preview',
+  )
+  assert.equal(failure.ok, false)
+  assert.equal(failure.error, 'SDF 网格为空：请调大求解范围或换一个基元。')
+})
+
+test('SDF 会话缺失：10 条工具都给可操作错误，不伪造结果', async () => {
+  const { byName } = table({ session: createMockSession() })
+  for (const name of [
+    'cad.sdf_get_state',
+    'cad.sdf_create_primitive',
+    'cad.sdf_combine',
+    'cad.sdf_transform',
+    'cad.sdf_set_resolution',
+    'cad.sdf_set_bounds',
+    'cad.sdf_select',
+    'cad.sdf_delete',
+    'cad.sdf_preview',
+    'cad.sdf_to_mesh',
+  ]) {
+    const result = await call(byName, name, {
+      kind: 'sphere',
+      r: 1,
+      op: 'union',
+      idA: 'a',
+      idB: 'b',
+      id: 'a',
+      resolution: 64,
+      min: [0, 0, 0],
+      max: [1, 1, 1],
+    })
+    assert.equal(result.ok, false, `${name} 应失败`)
+    assert.match(result.error, /SDF 会话尚未就绪/, `${name}：${result.error}`)
+  }
+})
+
 /* ───────────────────────── 纯度 ───────────────────────── */
 
 test('纯度：无 window/document 也能导入并执行（不访问 DOM）', async () => {
@@ -2755,7 +3669,7 @@ test('纯度：无 window/document 也能导入并执行（不访问 DOM）', as
   assert.equal(typeof globalThis.document, 'undefined')
   const session = createMockSession({ document: makeMeshDocument() })
   const { tools, byName } = table({ session, meshSession: createMockMeshSession() })
-  assert.equal(tools.length, 52)
+  assert.equal(tools.length, 77)
   const result = await call(byName, 'cad.get_state')
   assert.equal(result.ok, true)
   assert.equal(result.value.units, 'm')
