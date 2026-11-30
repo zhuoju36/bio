@@ -3,7 +3,7 @@
  * （Node，无 DOM / 无 three）。
  *
  * 重点钉住：
- *  - 工具表 77 条（52 + 阶段 4 的 15 条网格 + 10 条 SDF）、
+ *  - 工具表 97 条（52 + 阶段 4 的 25 条网格/SDF + 阶段 5 的 20 条曲面/多重曲面/块）、
  *    全部 `cad.*`、impact 分类与必填参数形状；
  *  - 创建类工具走哪个会话 API、请求体长什么样、返回值是不是只有摘要；
  *  - 删除与 `cad.import_3dm` 的 `impact` 必须是 `irreversible`（确认由注册表/
@@ -646,12 +646,12 @@ async function call(byName, name, args) {
 
 /* ───────────────────────── 工具表形状 ───────────────────────── */
 
-test('工具表：77 条、全部 cad.*、字段形状符合 ClientToolDescriptor', () => {
+test('工具表：97 条、全部 cad.*、字段形状符合 ClientToolDescriptor', () => {
   const { tools } = table({ session: createMockSession() })
   assert.equal(
     tools.length,
-    77,
-    `工具数应为 77（52 + 阶段 4 的 15 条网格 + 10 条 SDF），实际 ${tools.length}`,
+    97,
+    `工具数应为 97（52 + 阶段 4 的 25 条网格/SDF + 阶段 5 的 20 条曲面/多重曲面/块），实际 ${tools.length}`,
   )
   for (const tool of tools) {
     assert.equal(typeof tool.name, 'string')
@@ -716,6 +716,14 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
       // 阶段 2：曲面编辑
       'cad.sew_surfaces',
       'cad.trim_surface',
+      // 阶段 4（P280）：曲面历史编辑
+      'cad.join_surfaces',
+      'cad.trim_surface_by_curve',
+      'cad.untrim_surface',
+      'cad.offset_surface',
+      'cad.shell_surface',
+      'cad.network_surface',
+      'cad.fillet_polysurface_edges',
       // 阶段 2：B-rep 编辑 / 实体列表
       'cad.fillet_body',
       'cad.chamfer_body',
@@ -724,6 +732,21 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
       'cad.thicken_body',
       'cad.section_bodies',
       'cad.list_bodies',
+      // 阶段 4（P280）：多重曲面
+      'cad.get_polysurface',
+      'cad.capture_polysurface',
+      'cad.extract_polysurface_faces',
+      'cad.explode_polysurface',
+      'cad.split_polysurface',
+      'cad.rebuild_polysurface',
+      // 阶段 4（P280）：块
+      'cad.list_blocks',
+      'cad.create_block',
+      'cad.insert_block',
+      'cad.explode_block',
+      'cad.open_block_definition',
+      'cad.save_block_edit',
+      'cad.cancel_block_edit',
       // 阶段 3（P203）：网格 + 3dm 交换
       'cad.mesh_measure',
       'cad.mesh_boolean',
@@ -778,6 +801,9 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
     'cad.mesh_analysis',
     'cad.sdf_get_state',
     'cad.sdf_preview',
+    // 阶段 5（P280）：多重曲面拓扑 / 块清单只读。
+    'cad.get_polysurface',
+    'cad.list_blocks',
   ]) {
     assert.equal(byName.get(name).impact, 'read', `${name} 应为 read`)
   }
@@ -820,12 +846,32 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
     'cad.create_patch_surface',
     'cad.sew_surfaces',
     'cad.trim_surface',
+    // 阶段 4：曲面历史编辑写文档对象（一条 undo）；多重曲面提取/炸开/分割
+    // 走脚本事务（一条 undo），块创建/插入/炸开与定义保存也都是可撤销写。
+    'cad.join_surfaces',
+    'cad.trim_surface_by_curve',
+    'cad.untrim_surface',
+    'cad.offset_surface',
+    'cad.shell_surface',
+    'cad.network_surface',
+    'cad.fillet_polysurface_edges',
     'cad.fillet_body',
     'cad.chamfer_body',
     'cad.shell_body',
     'cad.offset_body',
     'cad.thicken_body',
     'cad.section_bodies',
+    'cad.capture_polysurface',
+    'cad.extract_polysurface_faces',
+    'cad.explode_polysurface',
+    'cad.split_polysurface',
+    'cad.rebuild_polysurface',
+    'cad.create_block',
+    'cad.insert_block',
+    'cad.explode_block',
+    'cad.open_block_definition',
+    'cad.save_block_edit',
+    'cad.cancel_block_edit',
     // 阶段 3：网格编辑写文档走一条 undo（布尔源保留）；导出只读文档。
     'cad.mesh_boolean',
     'cad.mesh_simplify',
@@ -913,6 +959,30 @@ test('参数表：必填项按工具语义声明（ParamShape 的 required）', 
   assert.deepEqual(requiredOf('cad.create_patch_surface'), ['boundaries'])
   assert.deepEqual(requiredOf('cad.sew_surfaces'), ['objectIds'])
   assert.deepEqual(requiredOf('cad.trim_surface'), ['keepSide', 'objectId', 'offset'])
+  // 阶段 4（P280）：曲面历史编辑。
+  assert.deepEqual(requiredOf('cad.join_surfaces'), ['objectIds'])
+  assert.deepEqual(requiredOf('cad.trim_surface_by_curve'), ['cutterIds', 'keep', 'objectId'])
+  assert.deepEqual(requiredOf('cad.untrim_surface'), ['objectId'])
+  assert.deepEqual(requiredOf('cad.offset_surface'), ['distance', 'objectId'])
+  assert.deepEqual(requiredOf('cad.shell_surface'), ['objectId', 'thickness'])
+  assert.deepEqual(requiredOf('cad.network_surface'), ['curveIds'])
+  assert.deepEqual(requiredOf('cad.fillet_polysurface_edges'), ['edgeIndices', 'objectId', 'radius'])
+  // 阶段 4：多重曲面。
+  assert.deepEqual(requiredOf('cad.get_polysurface'), ['objectId'])
+  assert.deepEqual(requiredOf('cad.capture_polysurface'), ['objectIds'])
+  assert.deepEqual(requiredOf('cad.extract_polysurface_faces'), ['faceIndices', 'objectId'])
+  assert.deepEqual(requiredOf('cad.explode_polysurface'), ['objectIds'])
+  // faceIndices / edgeIndices 二选一，参数表两者都不强制（handler 校验恰好一个）。
+  assert.deepEqual(requiredOf('cad.split_polysurface'), ['objectId'])
+  assert.deepEqual(requiredOf('cad.rebuild_polysurface'), ['objectId'])
+  // 阶段 4：块。
+  assert.deepEqual(requiredOf('cad.list_blocks'), [])
+  assert.deepEqual(requiredOf('cad.create_block'), ['name', 'objectIds'])
+  assert.deepEqual(requiredOf('cad.insert_block'), ['definitionId', 'insert'])
+  assert.deepEqual(requiredOf('cad.explode_block'), ['objectId'])
+  assert.deepEqual(requiredOf('cad.open_block_definition'), ['definitionId'])
+  assert.deepEqual(requiredOf('cad.save_block_edit'), [])
+  assert.deepEqual(requiredOf('cad.cancel_block_edit'), [])
   assert.deepEqual(requiredOf('cad.fillet_body'), ['bodyId', 'radius'])
   assert.deepEqual(requiredOf('cad.chamfer_body'), ['bodyId', 'distance'])
   assert.deepEqual(requiredOf('cad.shell_body'), ['bodyId', 'thickness'])
@@ -3669,7 +3739,7 @@ test('纯度：无 window/document 也能导入并执行（不访问 DOM）', as
   assert.equal(typeof globalThis.document, 'undefined')
   const session = createMockSession({ document: makeMeshDocument() })
   const { tools, byName } = table({ session, meshSession: createMockMeshSession() })
-  assert.equal(tools.length, 77)
+  assert.equal(tools.length, 97)
   const result = await call(byName, 'cad.get_state')
   assert.equal(result.ok, true)
   assert.equal(result.value.units, 'm')
