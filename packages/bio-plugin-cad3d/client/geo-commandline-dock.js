@@ -210,7 +210,7 @@ export const COMMAND_DOCK_STYLES = `
   display: flex;
   align-items: center;
   gap: var(--bio-space-1);
-  padding: var(--bio-space-0) var(--bio-space-2);
+  padding: var(--bio-space-1) var(--bio-space-2);
   border-top: 1px solid var(--bio-line);
   background: var(--bio-panel);
 }
@@ -221,11 +221,18 @@ export const COMMAND_DOCK_STYLES = `
 .bio-cmd-dock-input {
   flex: 1 1 auto;
   width: 100%;
-  border: none;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
   outline: none;
-  background: transparent;
+  background: var(--bio-field);
   color: var(--bio-text);
   font: var(--bio-font-xs) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.bio-cmd-dock-input:focus {
+  border-color: var(--bio-accent-border);
+  box-shadow: 0 0 0 2px var(--bio-focus-ring-soft);
 }
 .bio-cmd-dock-badge {
   flex: none;

@@ -50,11 +50,18 @@ export const ASSISTANT_STYLES = `
 .bio-ai-form .bio-ai-input {
   flex: 1 1 auto;
   min-width: 60px;
-  padding: 1px 2px;
-  border: none;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
   outline: none;
-  background: transparent;
+  background: var(--bio-field);
+  color: var(--bio-text);
   font: var(--bio-font-xs) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.bio-ai-form .bio-ai-input:focus {
+  border-color: var(--bio-accent-border);
+  box-shadow: 0 0 0 2px var(--bio-focus-ring-soft);
 }
 
 .bio-ai-form .bio-ai-input::placeholder {
@@ -297,7 +304,8 @@ export const ASSISTANT_STYLES = `
 
 .bio-ai-bubble {
   min-width: 0;
-  line-height: 1.6;
+  /* 与命令历史同一字号/行高，切换标签时正文不再一大一小。 */
+  font: var(--bio-font-xs) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
