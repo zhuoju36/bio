@@ -85,3 +85,77 @@ export type {
   NativeOcctKernelStatus,
   NativeOcctKernelTransport,
 } from './kernel.ts'
+
+/* ─────────────────────── K4：打包 / 运行时发现 ─────────────────────── */
+
+export {
+  NATIVE_BIN_ENV,
+  NATIVE_DISCOVERY_HINT,
+  NATIVE_SIDECAR_BINARY_NAME,
+  checkNativeSidecarVersions,
+  defaultPackageRoot,
+  formatNativeDiscoveryFailure,
+  nativeSidecarCandidates,
+  nativeTargetOf,
+  planNativeSidecarResolution,
+  resolveNativeSidecarBinary,
+} from './discovery.ts'
+export type {
+  NativeDiscoveryProbe,
+  NativeDiscoverySpec,
+  NativeSidecarAttempt,
+  NativeSidecarAttemptProblem,
+  NativeSidecarCandidate,
+  NativeSidecarResolution,
+  NativeSidecarSource,
+  NativeSidecarVersionCheck,
+  NativeSidecarVersionCheckInput,
+  NativeVersionProblem,
+  NativeVersionProblemCode,
+} from './discovery.ts'
+
+export {
+  NATIVE_PACKAGE_CHECKSUMS_FILE,
+  NATIVE_PACKAGE_FORMAT,
+  NATIVE_PACKAGE_MANIFEST_FILE,
+  NATIVE_PACKAGE_MAX_ARCHIVE_BYTES,
+  NATIVE_PACKAGE_MAX_UNPACKED_BYTES,
+  NATIVE_PACKAGE_SCHEMA_VERSION,
+  NATIVE_PACKAGE_TARGETS,
+  NATIVE_SIDECAR_EXECUTABLE,
+  buildNativePackageManifest,
+  checkNativePackageCompatibility,
+  checkNativePackageSize,
+  formatByteSize,
+  formatSha256Sums,
+  isSafePackagePath,
+  isSha256Hex,
+  nativePackageTotalBytes,
+  parseNativePackageManifest,
+  parseSha256Sums,
+  sha256Hex,
+  verifyNativePackageChecksums,
+  verifyNativePackageFiles,
+} from './packaging.ts'
+export type {
+  NativePackageActualFile,
+  NativePackageBuildInfo,
+  NativePackageChecksumEntry,
+  NativePackageCompatibilitySpec,
+  NativePackageFileEntry,
+  NativePackageManifestInput,
+  NativePackageProblem,
+  NativePackageSizeLimits,
+  NativePackageSizes,
+  NativePackageTarget,
+  NativePackageVerification,
+  NativeSidecarPackageManifest,
+} from './packaging.ts'
+
+export {
+  compareOcctVersions,
+  formatOcctVersion,
+  occtVersionMatches,
+  parseOcctVersion,
+} from './version.ts'
+export type { OcctVersion } from './version.ts'

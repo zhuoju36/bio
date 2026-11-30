@@ -58,6 +58,10 @@ import type {
 
 import { NativeOcctSidecarError, isNativeSidecarErrorCode } from './errors.ts'
 import {
+  checkNativeSidecarVersions,
+  resolveNativeSidecarBinary,
+} from './discovery.ts'
+import {
   NATIVE_BODY_IMPORT_MAX_BYTES,
   NATIVE_SIDECAR_DEFAULT_STARTUP_TIMEOUT_MS,
   NATIVE_SIDECAR_DEFAULT_TIMEOUT_MS,
@@ -97,8 +101,19 @@ import type {
 
 /** 构造参数。 */
 export interface NativeOcctSidecarOptions {
-  /** sidecar 可执行文件路径（部署方通过 `BIO_OCCT_NATIVE_BIN` 提供）。 */
-  readonly binPath: string
+  /**
+   * sidecar 可执行文件路径；缺省时按 {@link resolveNativeSidecarBinary} 的
+   * 顺序发现（`BIO_OCCT_NATIVE_BIN` → 随包相对路径）。
+   *
+   * 显式传入空字符串仍按"路径为空"报错：调用方写 `process.env.X ?? ''` 时，
+   * 误配应当立刻可见，而不是悄悄回退到别的 binary。
+   */
+  readonly binPath?: string
+  /**
+   * 期望的 OCCT 版本（K4 版本闸门）：`7.9` 接受 7.9.x，`7.9.1` 要求补丁位
+   * 完全相等。握手的 `occtVersion` 不满足时以 `sidecar-version-mismatch` 拒绝。
+   */
+  readonly expectedOcctVersion?: string
   /** 追加参数；缺省不传（协议只走 stdio）。 */
   readonly args?: readonly string[]
   /** 子进程工作目录；缺省继承当前进程。 */
@@ -183,7 +198,8 @@ export interface NativeSidecarProbeResult {
 }
 
 type ResolvedOptions = {
-  readonly binPath: string
+  readonly binPath: string | undefined
+  readonly expectedOcctVersion: string | undefined
   readonly args: readonly string[]
   readonly cwd: string | undefined
   readonly env: Readonly<Record<string, string | undefined>> | undefined
@@ -241,14 +257,24 @@ export class NativeOcctSidecar {
   #queue: Promise<unknown> = Promise.resolve()
 
   constructor(options: NativeOcctSidecarOptions) {
-    if (options.binPath.trim() === '') {
+    const requestedBinPath = options.binPath?.trim()
+    if (options.binPath !== undefined && requestedBinPath === '') {
       throw new NativeOcctSidecarError(
         'sidecar-missing',
-        'sidecar 路径为空：请把 BIO_OCCT_NATIVE_BIN 指向可执行文件。',
+        'sidecar 路径为空：请把 BIO_OCCT_NATIVE_BIN 指向可执行文件；' +
+          '不传 binPath 时客户端会按发现顺序查找。',
+      )
+    }
+    const expectedOcctVersion = options.expectedOcctVersion?.trim()
+    if (options.expectedOcctVersion !== undefined && expectedOcctVersion === '') {
+      throw new NativeOcctSidecarError(
+        'sidecar-invalid-parameter',
+        'expectedOcctVersion 给出时不能是空字符串（删掉该选项即不做 OCCT 版本校验）。',
       )
     }
     this.#options = {
-      binPath: options.binPath.trim(),
+      binPath: requestedBinPath === '' ? undefined : requestedBinPath,
+      expectedOcctVersion: expectedOcctVersion === '' ? undefined : expectedOcctVersion,
       args: options.args ?? [],
       cwd: options.cwd,
       env: options.env,
@@ -269,6 +295,16 @@ export class NativeOcctSidecar {
         'maxLineChars',
       ),
     }
+  }
+
+  /**
+   * 显式配置的 sidecar 路径（未配置时为 `undefined`：启动时才做发现）。
+   *
+   * 发现结果本身不缓存：文件在两次启动之间被删除/替换是真实运维场景，
+   * 缓存会让"重试"永远失败。
+   */
+  get configuredBinPath(): string | undefined {
+    return this.#options.binPath
   }
 
   /** 当前 sidecar 进程 pid（未启动为 `undefined`）。 */
@@ -372,7 +408,7 @@ export class NativeOcctSidecar {
   }
 
   async #spawnAndHandshake(): Promise<NativeSidecarHandshake> {
-    const binPath = this.#options.binPath
+    const binPath = this.#resolveBinPath()
     if (!existsSync(binPath)) {
       throw new NativeOcctSidecarError(
         'sidecar-missing',
@@ -474,6 +510,7 @@ export class NativeOcctSidecar {
     try {
       const result = await this.#send('handshake', {}, this.#options.startupTimeoutMs)
       const handshake = parseHandshakeResult(result)
+      this.#assertVersions(handshake)
       this.#handshake = handshake
       return handshake
     } catch (error) {
@@ -482,19 +519,61 @@ export class NativeOcctSidecar {
         'sidecar-start-failed',
         'sidecar 启动/握手失败',
       )
+      // 版本闸门是"配置/构建不匹配"，不是"进程起不来"：保留它自己的错误码，
+      // 让调用方能区分"运维修路径"与"换了 OCCT 版本"。
+      const code: 'sidecar-version-mismatch' | 'sidecar-start-failed' =
+        failure.code === 'sidecar-version-mismatch'
+          ? 'sidecar-version-mismatch'
+          : 'sidecar-start-failed'
+      const message =
+        code === 'sidecar-version-mismatch'
+          ? failure.message
+          : `sidecar 启动/握手失败：${failure.message}`
       this.#discardProcess(
-        new NativeOcctSidecarError(
-          'sidecar-start-failed',
-          `sidecar 启动/握手失败：${failure.message}`,
-          failure.detail ?? this.#stderrTail(),
-        ),
+        new NativeOcctSidecarError(code, message, failure.detail ?? this.#stderrTail()),
       )
       throw new NativeOcctSidecarError(
-        'sidecar-start-failed',
-        `sidecar 启动/握手失败：${failure.message}`,
+        code,
+        message,
         failure.detail ?? this.#stderrTail(),
       )
     }
+  }
+
+  /**
+   * 解析实际要 spawn 的可执行文件：显式配置优先，否则按发现顺序。
+   *
+   * 发现是**启动时**行为而不是构造时：构造只做参数校验（便宜、可测），
+   * 文件探测放到 `start()`，这样运维修好路径后同一次重试即可成功。
+   */
+  #resolveBinPath(): string {
+    const configured = this.#options.binPath
+    if (configured !== undefined) return configured
+    const resolution = resolveNativeSidecarBinary()
+    if (!resolution.ok || resolution.binPath === undefined) {
+      throw new NativeOcctSidecarError(
+        'sidecar-missing',
+        resolution.reason ??
+          '找不到可用的原生 OCCT sidecar 可执行文件；请设置 BIO_OCCT_NATIVE_BIN。',
+      )
+    }
+    return resolution.binPath
+  }
+
+  /** 版本闸门：协议必须相等；给了 `expectedOcctVersion` 时 OCCT 版本也要匹配。 */
+  #assertVersions(handshake: NativeSidecarHandshake): void {
+    const expectedOcctVersion = this.#options.expectedOcctVersion
+    const check = checkNativeSidecarVersions({
+      handshakeProtocolVersion: handshake.protocolVersion,
+      ...(expectedOcctVersion === undefined ? {} : { expectedOcctVersion }),
+      actualOcctVersion: handshake.occtVersion,
+    })
+    if (check.ok) return
+    throw new NativeOcctSidecarError(
+      'sidecar-version-mismatch',
+      'sidecar 版本/协议不满足期望：' +
+        check.problems.map((problem) => problem.message).join('；'),
+    )
   }
 
   /** 丢弃当前进程：清状态、拒绝在途请求、SIGKILL。调用方负责结算自己的 Promise。 */
