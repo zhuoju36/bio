@@ -54,7 +54,7 @@ BioProfile + lock + diagnostics
 | `permissions` | 声明权限；第一版只用于校验 `overrides` |
 | `overrides` | 要**显式替换**的 layer id（需要 `profile.override`） |
 | `conflicts` | 互斥 bundle id；命中即失败 |
-| `engines.bio` | 兼容的宿主 bio 版本范围（给了 `bioVersion` 才校验） |
+| `engines.bio` | 兼容的宿主 BiO 版本范围（给了 `bioVersion` 才校验） |
 | `order` | addon 叠加顺序（默认 0，升序，稳定排序） |
 
 semver 是**简化实现**（`src/semver.ts`）：支持 `^ ~ >= <= > < =`、精确版本、

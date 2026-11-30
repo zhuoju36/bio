@@ -146,7 +146,7 @@ export interface FemrsSolverOptions {
 /**
  * femrs 适配层支持的单元类型。
  *
- * `shell4` 自本任务起接通（内核 `addShell4` 早已存在，此前 bio 侧没接）。
+ * `shell4` 自本任务起接通（内核 `addShell4` 早已存在，此前 BiO 侧没接）。
  * 壳的**面荷载**也一并接通：内核 `addShell4(..., pressure?)` 收一个沿单元法向的
  * 标量压力（`Shell4::pressure`），路由见本文件的 {@link FemrsSolver.#buildGeometry}。
  *
@@ -245,8 +245,8 @@ export const FEMRS_SUPPORTED_ANALYSIS_TYPES = [
  *  - `frame3d`：切线在零构形上取一次就固定，放进"非线性"里等价于一根线性
  *    Euler–Bernoulli 梁——"算完了"却没有几何非线性（与一次性非线性路径的拒绝
  *    理由完全相同，见 `#buildGeometry` 的 `mode === 'nonlinear'` 分支）；
- *  - `truss` / `cable`：bio 的派生层**不产出**这两种类型（没有对应的构件种类 /
- *    单元声明），所以这里不写它们的建模分支。等 bio 支持它们时再补——
+ *  - `truss` / `cable`：BiO 的派生层**不产出**这两种类型（没有对应的构件种类 /
+ *    单元声明），所以这里不写它们的建模分支。等 BiO 支持它们时再补——
  *    现在写分支就是"永远不会执行、也就永远不会被验证"的代码。
  *
  * 壳 / Link 也不在集合里：内核 `solve_staged_nonlinear` 对它们直接
@@ -264,7 +264,7 @@ const STAGED_TYPE_SET: ReadonlySet<string> = new Set(FEMRS_STAGED_TYPES)
 /**
  * 阶段化建模前的能力检查：只允许 {@link FEMRS_STAGED_TYPES}。
  *
- * 每一次拒绝都点名"内核支持什么、bio 为什么不接受"，而不是让内核抛一条
+ * 每一次拒绝都点名"内核支持什么、BiO 为什么不接受"，而不是让内核抛一条
  * 没有上下文的 `NOT_IMPLEMENTED`——这是"不静默降级"的另一半：**显式失败也要可操作**。
  */
 function assertStagedElementTypes(model: AnalysisModel): void {
@@ -567,7 +567,7 @@ type RestraintPath = 'linear' | 'nonlinear' | 'arc-length' | 'transient'
  * 内核 v1 只在线性静力（`solveStatic` / `solveStaticWithGravity`）里装配结点旋转；
  * 模态 / 屈曲 / 瞬态 / 非线性 / 弧长 / P-Δ / 施工阶段 / 影响线一旦检测到任一结点
  * 有局部轴就抛 `NOT_IMPLEMENTED`。适配层**在调用内核之前**按这张表拒绝，并且
- * 错误里带**路径名**——内核对"这是 bio 的哪条业务路径"一无所知，它的
+ * 错误里带**路径名**——内核对"这是 BiO 的哪条业务路径"一无所知，它的
  * `NOT_IMPLEMENTED` 只能给出一句通用说明。
  *
  * 用对象而不是布尔值：`supported` 表达能力，`name` 表达"哪条路径"；两者在
@@ -5506,7 +5506,7 @@ export class FemrsSolver implements StructSolverService {
    *
    * ## 能力边界（显式失败，不静默）
    *
-   * 内核只对 Frame2D / Frame3D / Truss / Cable 实现初应变。bio 派生出的非线性
+   * 内核只对 Frame2D / Frame3D / Truss / Cable 实现初应变。BiO 派生出的非线性
    * 梁柱是共旋 / 集中塑性铰单元，壳 / Link / 桁架也都没有入口。遇到不支持的类型
    * **显式失败**——静默跳过会让"加了应变"与"没加"结果完全一样。
    *

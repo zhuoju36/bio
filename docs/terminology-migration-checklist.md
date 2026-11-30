@@ -236,17 +236,17 @@ git grep -n -E "'(beam|column|brace|wall|slab|foundation|truss)'" -- packages ex
 | 步 | 仓 | 动作 |
 |---|---|---|
 | 1 | femrs | 纯板（Shell4 关膜）或定向膜单元 + 测试 |
-| 2 | bio | `element-types.ts` 新类型/行为声明；`FEMRS_SUPPORTED_TYPES`；`addShell*` 接线 |
-| 3 | bio | `derive.ts` 映射 `surface.behavior`；`props` 带行为；面荷载分量按行为限制 |
-| 4 | bio | fail-closed 文案删除，改为能力检测；`DEFAULT_RULES.fingerprint` 升版 |
-| 5 | bio | 结果/端力口径、计算书字段 |
+| 2 | BiO | `element-types.ts` 新类型/行为声明；`FEMRS_SUPPORTED_TYPES`；`addShell*` 接线 |
+| 3 | BiO | `derive.ts` 映射 `surface.behavior`；`props` 带行为；面荷载分量按行为限制 |
+| 4 | BiO | fail-closed 文案删除，改为能力检测；`DEFAULT_RULES.fingerprint` 升版 |
+| 5 | BiO | 结果/端力口径、计算书字段 |
 
 **验收**
 
 ```bash
 # femrs
 cargo test -p fem-core
-# bio
+# BiO
 ./node_modules/.bin/tsc -b
 node --test packages/bio-struct-model/src/*.test.ts
 node --test packages/bio-struct-solver-femrs/src/*.test.ts

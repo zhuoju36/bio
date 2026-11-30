@@ -1,4 +1,4 @@
-# ADR-0040 P5.2 bio 接入：几何非线性实体 / 面压力 / 实体温度 / 刚性连接
+# ADR-0040 P5.2 BiO 接入：几何非线性实体 / 面压力 / 实体温度 / 刚性连接
 
 - 状态：**accepted（2026-11-27，CTO 决策；实现并验收于本分支 `feat-p52-bio`）**
 - 关联：ADR-0017（三层数据）、ADR-0024（工况即分析）、ADR-0030（P5.1 实体）、
@@ -14,7 +14,7 @@
 
 P5.1（ADR-0030）把 `hex8` / `tet4` 从 fail-closed 接到**线性静力 + 模态**，
 并明确把四件事留给 P5.2：几何非线性（`hex8_tl`）、实体面压力、实体温度、
-实体-框架刚接。P5.2 内核已经就绪，但 bio 侧**没有任何入口**：
+实体-框架刚接。P5.2 内核已经就绪，但 BiO 侧**没有任何入口**：
 
 - 派生只认 `hex8` / `tet4`，`nonlinear-static` / `arc-length` 对实体一律
   `solid-analysis-unsupported`；
@@ -24,7 +24,7 @@ P5.1（ADR-0030）把 `hex8` / `tet4` 从 fail-closed 接到**线性静力 + 模
 - `hex8_tl` 没有应力恢复（内核 `solidStresses` 只恢复线性实体）；
 - 实体-框架共结点 = 铰接（ADR-0030 D4），没有任何"刚接"表达。
 
-本 ADR 定义 bio 侧的接入边界。**不做**的事情在 §9 列清（材料非线性、
+本 ADR 定义 BiO 侧的接入边界。**不做**的事情在 §9 列清（材料非线性、
 `tet4_tl`、`hex8_tl` 应力恢复、实体动力 / 施工阶段、实体-框架弯矩刚接自动转换）。
 
 ## 决策
@@ -154,7 +154,7 @@ IR 校验第三次判。同一个面多条荷载按 `(element, face)` **线性�
 ### D6 `hex8-tl` 没有应力恢复 → 结果显式 `skipped`
 
 内核 `solidStresses` 只恢复线性实体的应力；`hex8_tl` 的第二 PK / 柯西应力
-需要 push-forward（`σ = F·S·Fᵀ/J`）与旋转处理，未接。bio 结果契约新增：
+需要 push-forward（`σ = F·S·Fᵀ/J`）与旋转处理，未接。BiO 结果契约新增：
 
 ```ts
 CaseResult.solidStressesSkipped?: readonly ElementSolidStressSkip[]  // { element, kind, reason }
@@ -284,4 +284,4 @@ CaseResult.solidStressesSkipped?: readonly ElementSolidStressSkip[]  // { elemen
 | 实体动力时程 / 施工阶段 | 未做 | 需要 TL 一致质量、阶段化安装构形与动力基准 |
 | 实体-框架**弯矩**刚接自动转换 | 未做 | 需要多结点运动学 MPC（`θ = (u_a−u_b)/h`）或刚性梁单元 |
 | 面压力随动（follower pressure） | 未做 | 需要流固 / 大变形压力跟随；当前是初始构形死荷载 |
-| 应力云图 / 结点平均 / 等值面 | 未做 | 上层建模平台（bio）后处理，不属契约 |
+| 应力云图 / 结点平均 / 等值面 | 未做 | 上层建模平台（BiO）后处理，不属契约 |

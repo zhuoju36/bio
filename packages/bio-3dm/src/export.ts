@@ -13,7 +13,7 @@
  *  - mesh 按三角面写入，normals 有就一并带上；
  *  - 块定义 → 3dm `InstanceDefinition`，块实例 → `InstanceReference`（P251/B3）。
  *    嵌套定义按“内层先写”的拓扑顺序落盘，所以外层定义里的嵌套实例能引用到
- *    已存在的 3dm 定义 guid；实例变换写成 3dm 4×4 矩阵（bio 的
+ *    已存在的 3dm 定义 guid；实例变换写成 3dm 4×4 矩阵（BiO 的
  *    `insert + Rz(rotation)·(scale⊙p)` 是它的子集）。
  *
  * trimmed/offset/surface 等 M6 未覆盖的类型**不伪造几何**，逐条写 warning。
@@ -135,7 +135,7 @@ function writeLayers(
 }
 
 /**
- * bio 块实例变换 → 3dm 4×4 矩阵。
+ * BiO 块实例变换 → 3dm 4×4 矩阵。
  *
  * 口径与 `blockInstanceTransform` 相同：p_world = insert + Rz(θ)·(scale⊙p)。
  * 矩阵按行优先写入（`m03/m13/m23` 是平移列），不做额外的轴向/尺寸换算——
@@ -409,7 +409,7 @@ function orderedDefinitions(document: ArchDocument): GeoBlockDefinitionDef[] {
 /**
  * 写块定义 + 顶层块实例（P251/B3）。
  *
- * 返回 bio 定义 id → 3dm 定义 guid；顶层实例只引用写成功的定义，失败的定义
+ * 返回 BiO 定义 id → 3dm 定义 guid；顶层实例只引用写成功的定义，失败的定义
  * 与其引用实例逐条 warning（不静默丢块）。定义名/图层/样式沿用文档值。
  */
 function writeBlockObjects(

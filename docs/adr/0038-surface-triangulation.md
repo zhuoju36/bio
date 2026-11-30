@@ -17,7 +17,7 @@ P6.1 只把 `LINE` / `LWPOLYLINE` / `ARC` / `CIRCLE` 转成框架或连接；图
 同时 draft-rs 的 `read_drawing`（draft-rs `4336225`）已经给出面来源所需的一切：
 `hatch.loops`（边界环）、`face3d.points3d`（3/4 顶点）、`polyline.closed`、真实 Z、
 `$INSUNITS`。内核侧也早已有 `addShell3(id, nodes[3], E, ν, t)`（ADR-0025 的 CST + DKT
-三角壳）。缺的只是 bio 自己的契约与派生路径。
+三角壳）。缺的只是 BiO 自己的契约与派生路径。
 
 本 ADR 固定三件事：**三角面在文档层怎么表达**、**它派生成什么、能干什么**、
 **图纸面怎么变成它（以及什么情况必须拒绝）**。

@@ -91,7 +91,7 @@ export interface BioBundleManifest {
 export interface BioBundleComposeInput {
   readonly base: BioBundleManifest
   readonly addons?: readonly BioBundleManifest[]
-  /** 宿主 bio 版本；给了才校验 `engines.bio`。 */
+  /** 宿主 BiO 版本；给了才校验 `engines.bio`。 */
   readonly bioVersion?: string
 }
 

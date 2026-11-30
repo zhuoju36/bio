@@ -8,19 +8,19 @@
   P4.1 只支持**轴对齐面**；倾斜面需要有方向约束的 P4.2，不能在本期糊过去。
 - **推荐**：IR 独立类型 `plate4` / `membrane4` + 内核共享 `ShellBehavior`
   行为变体（精确子集，禁止缩放）+ 轴对齐面零对角自动约束 + P4.1 只做线性。
-- **是否改生产代码**：否。bio 主分支行为未变（仍 fail-closed）；femrs 主
+- **是否改生产代码**：否。BiO 主分支行为未变（仍 fail-closed）；femrs 主
   工作副本未改；原型只在独立 worktree/分支。
 
 ## 0. 交付物与提交
 
 | 仓/分支 | 提交 | 内容 |
 |---|---|---|
-| bio `feat-p4-audit` | `7905b34` | ADR-0029 + 审计报告初稿 + ADR 索引 |
-| bio `feat-p4-audit` | `b401b83` | 修正：记录原型提交、轴对齐边界、倾斜面反例、自由度语义澄清 |
-| bio `feat-p4-audit` | `2915593` | 轴对齐判据收紧为「法向沿全局轴；面内 e1/e2 任意」 |
+| BiO `feat-p4-audit` | `7905b34` | ADR-0029 + 审计报告初稿 + ADR 索引 |
+| BiO `feat-p4-audit` | `b401b83` | 修正：记录原型提交、轴对齐边界、倾斜面反例、自由度语义澄清 |
+| BiO `feat-p4-audit` | `2915593` | 轴对齐判据收紧为「法向沿全局轴；面内 e1/e2 任意」 |
 | femrs `feat-p4-plate-membrane` | `66d6db0` | `ShellBehavior` 原型 + 10 条测试（独立 worktree，不合并） |
 
-bio 的 `packages/**` 与 `examples/**` **没有任何改动**；`main` 的 P4
+BiO 的 `packages/**` 与 `examples/**` **没有任何改动**；`main` 的 P4
 fail-closed 行为保持不变。femrs 主工作副本（`/home/zhuoju36/software-automation/fem-rs`）
 未改。
 
@@ -32,12 +32,12 @@ fail-closed 行为保持不变。femrs 主工作副本（`/home/zhuoju36/softwar
 |---|---|
 | femrs 单元 | 读 `shell4.rs` / `shell3.rs` / `shell4_corotational.rs` / `element/mod.rs`；核对刚度、质量、面荷载、温度、几何刚度 |
 | femrs 求解 | 读 `assembly.rs` / `analysis.rs` 的自由度状态、零能/奇异处理、模态 |
-| bio 契约 | 读 `document.ts` / `element-types.ts` / `derive.ts` / `validate-document.ts` |
-| bio 适配 | 读 `bio-struct-solver-femrs/src/solver.ts` 的壳构造、面荷载、温度、质量、分析路径 |
+| BiO 契约 | 读 `document.ts` / `element-types.ts` / `derive.ts` / `validate-document.ts` |
+| BiO 适配 | 读 `bio-struct-solver-femrs/src/solver.ts` 的壳构造、面荷载、温度、质量、分析路径 |
 | UI/诊断 | 读 `struct-snapshot.ts` / `derived-warnings.ts` 的 fail-closed 原文透传 |
 | 原型 | 独立 femrs worktree：`ShellBehavior` + 8+1 条单元/模型级测试 |
 
-**基线状态**：`git status --short` 为空（bio `feat-p4-audit`），femrs 主
+**基线状态**：`git status --short` 为空（BiO `feat-p4-audit`），femrs 主
 worktree 未改。
 
 ---
@@ -88,7 +88,7 @@ worktree 未改。
 纯膜；它的 6 自由度布局与 `Shell4` 一致，混用没问题，但不能拿它充当本任务
 的「定向膜」或「纯板」。
 
-### 2.3 bio 如何构造 shell4
+### 2.3 BiO 如何构造 shell4
 
 - 派生：`DEFAULT_RULES.elementTypeFor` 把 `surface.behavior='shell'` 映射到
   `shell4`；`nonlinear-static` / `arc-length` 映射到 `shell4-corotational`
@@ -274,7 +274,7 @@ membrane4  : 局部 (u,v) 完整膜；局部 (w,θx,θy) 精确 0；θz 精确 0
     `{Shell, Plate, Membrane}` + `with_behavior`；`local_stiffness` 按行为
     只组装膜/弯剪项；钻孔刚度只在 `Shell` 行为加；
   - `crates/fem-core/tests/plate_membrane.rs`：10 条测试。
-- **没有改** bio 生产代码；**没有改** femrs 主工作副本；wasm/IR/适配层
+- **没有改** BiO 生产代码；**没有改** femrs 主工作副本；wasm/IR/适配层
   未接（原型只证明内核刚度构成可行）。
 
 ### 6.2 复现命令
@@ -316,7 +316,7 @@ cargo test -p fem-core --test shell_analytic --test shell_membrane --test shell3
   生产 P4.1 必须在派生/IR 层拒绝倾斜面，不能等到求解；
 - **没有**支持倾斜面：原型只是用倾斜面**证明**零对角方案不够，不是交付；
 - **没有**改 wasm：`addPlate4`/`addMembrane4` 不存在；
-- **没有**改 bio IR/派生/适配；
+- **没有**改 BiO IR/派生/适配；
 - **没有**实现温度/面荷载按行为拒绝；原型只验证刚度构成；
 - **没有**共旋板/膜；P4.2；
 - **没有**做网格收敛比值、悬臂板条（可作为 V1 验收补齐；公式与容差已在
@@ -335,7 +335,7 @@ cargo test -p fem-core --test shell_analytic --test shell_membrane --test shell3
 | B2 | 派生映射 + 删除 fail-closed | `derive.ts`；`derive.test.ts` | 派生成功 |
 | B3 | 适配层构造 + 路径门禁 | `solver.ts`；`solver.test.ts` / 集成测试 | 线性/模态可解 |
 | U1 | 解锁 UI/文档 | `struct-data-inventory.md`；快照文案 | 用户可选 |
-| V1 | 验收基准 1–18 + 两仓对拍 | femrs + bio | 审计 pass |
+| V1 | 验收基准 1–18 + 两仓对拍 | femrs + BiO | 审计 pass |
 
 **P4.2（另立任务）**：倾斜面方向约束（node axes 或 MPC，含支座/荷载投影）；
 共旋板/膜；膜的张拉几何刚度与找形；板的大位移；屈曲。倾斜面与非线性
@@ -351,8 +351,8 @@ cargo test -p fem-core --test shell_analytic --test shell_membrane --test shell3
 
 1. `shell_analytic` / `shell_membrane` / `shell3` 全部既有测试通过，且
    `shell4` 默认行为的结果与基线**逐位一致**（用 `to_bits` 对比 K/位移/反力）；
-2. 基准 1–18（ADR §4）在 femrs 与 bio 适配层各跑一遍；
-3. bio：`surface.behavior='plate'|'membrane'` 的文档能派生、能算；面荷载/
+2. 基准 1–18（ADR §4）在 femrs 与 BiO 适配层各跑一遍；
+3. BiO：`surface.behavior='plate'|'membrane'` 的文档能派生、能算；面荷载/
    温度非法组合在**派生/IR 校验**就报错，不到内核；
 4. 纯板/纯膜模型的所有零刚度自由度要么被自动约束（有标注），要么因荷载
    报错；不存在「静默 1e12 伪解」；倾斜面在派生/IR 层报

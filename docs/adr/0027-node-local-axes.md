@@ -2,7 +2,7 @@
 
 - **状态**：已接受（用户裁决：直接做支座局部轴，含内核改动）
 - **日期**：2026-11-25
-- **影响**：femrs 内核（`Model::set_node_axes` + 线性静力装配/结果恢复旋转 + 其余路径 fail-closed）、bio schema（`Support.axes`）、派生/适配层、属性面板、i18n
+- **影响**：femrs 内核（`Model::set_node_axes` + 线性静力装配/结果恢复旋转 + 其余路径 fail-closed）、BiO schema（`Support.axes`）、派生/适配层、属性面板、i18n
 
 ## 背景
 

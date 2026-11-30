@@ -703,7 +703,7 @@ hashStagedAnalysis(stages: readonly { name: string; model: AnalysisModel }[]): s
 - femrs 仓库（已合并）：`solve_staged_nonlinear` + wasm `StagedFemModel`，覆盖 §六 1–5
   （增量加载路径、单元出生 `u_act`、状态跨阶段、全局自由度布局、共旋出生构形）；
   内核验收含"单阶段 = 一次性逐位相同""出生无应力 150/50""塑性 θp 跨阶段""刚体延伸"。
-- bio 仓库（已实现）：
+- BiO 仓库（已实现）：
   - **文档层**：`stage + nonlinear-static` 从 error 改为允许，其余分析类型仍拒绝；
     壳 / Link / 节点弹簧 / MPC / 沉降在非线性阶段下给出专属错误码与改法；
   - **派生层**：阶段子模型可派生（沿用完整模型的共旋 / 塑性铰单元类型，并带上
@@ -715,7 +715,7 @@ hashStagedAnalysis(stages: readonly { name: string; model: AnalysisModel }[]): s
   - **验收**：单阶段逐位 = 一次性；两层柱 `线性 15000 < 逐阶段 16673.6 < 一次性 16695.3 N·m`；
     并联两柱 `150/50`、只激活不加载时 0 次 Newton 且新柱反力为 0；T2 的线性 A–E 全绿。
 - 未就绪期间 T2 的线性测试保持通过（已核对：workbench 177 项、solver-femrs 312 项全绿）。
-- **遗留**（femrs 侧，产物补齐后 bio 侧无需改动）：阶段建模器的 `density`（阶段自重）
+- **遗留**（femrs 侧，产物补齐后 BiO 侧无需改动）：阶段建模器的 `density`（阶段自重）
   与 `StagedNonlinearResultJs.element_forces`（阶段端力）尚未导出。
 
 ---
@@ -762,7 +762,7 @@ hashStagedAnalysis(stages: readonly { name: string; model: AnalysisModel }[]): s
 - 施工阶段从"没有概念"变成**可表达、可求解、可判过期**：阶段是文档里的一份计划，
   最终模型仍只有一份，编辑不复制。
 - 线性阶段化**不依赖内核改动**，可以先交付；非线性阶段化的内核契约写清了，内核与
-  bio 可以并行推进。
+  BiO 可以并行推进。
 - 每个阶段一份完整 IR，任意求解器可独立求解、可对拍；结果按阶段哈希绑定，改顺序即失效。
 - 两层框架/三段悬臂的解析值把"阶段化到底有没有生效"变成可执行判据，而不是感觉。
 

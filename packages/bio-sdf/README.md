@@ -6,7 +6,7 @@ libfive wasm SDF 内核：用 **f-rep（函数表示）** 建树，再用 **Dual
 
 > 本包只做**几何内核**：不做 HTTP、UI、文档对象或磁盘缓存。P226 第一版。
 >
-> 许可：bio 自己的 TS / `wrapper.cpp` 是 **MIT OR Apache-2.0**；随包分发的
+> 许可：BiO 自己的 TS / `wrapper.cpp` 是 **MIT OR Apache-2.0**；随包分发的
 > libfive / Eigen wasm 是 **MPL-2.0**，Boost 是 **BSL-1.0**，Emscripten runtime
 > 是 **MIT/UIUC**。详见 [`NOTICE`](NOTICE) 与
 > [`vendor/libfive/SOURCE_OFFER.md`](vendor/libfive/SOURCE_OFFER.md)。

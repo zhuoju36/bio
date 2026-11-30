@@ -80,7 +80,7 @@ def arrow(x1, y1, x2, y2, color=TEAL, width=3, dashed=False, label=None, label_f
         d.text((min(x1, x2) + 8, (y1 + y2) / 2 - 22), label, font=lf, fill=color)
 
 # ── Title ──────────────────────────────────────────────
-d.text((70, 32), 'bio 结构专业 profile（struct）架构', font=f(40), fill=TEXT)
+d.text((70, 32), 'BiO 结构专业 profile（struct）架构', font=f(40), fill=TEXT)
 d.text((72, 84), 'UI / HTTP / AI 三个入口共用同一份 ProjectDocument 与派生 IR；求解在内核 worker 中执行', font=f(21), fill=DIM)
 
 # ── Band 1: client UI ─────────────────────────────────

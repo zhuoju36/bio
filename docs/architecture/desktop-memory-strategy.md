@@ -29,7 +29,7 @@
 
 ```
 [桌面外壳 Tauri/Electron]
-   ├─ WebView: bio Web 前端（现有）
+   ├─ WebView: BiO Web 前端（现有）
    ├─ 本地 server（Node 或 Rust 内嵌）：/api/*（现有）
    └─ femrs sidecar（Rust 原生，每平台一个二进制）
         ← NDJSON/MessagePack 请求（模型、工况、选项）

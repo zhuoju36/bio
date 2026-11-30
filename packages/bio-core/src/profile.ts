@@ -8,7 +8,7 @@ import type { PluginManifest } from './plugins.ts'
  *  - profile 是**装配层**，不是模型层。它决定"这次装哪些插件"，
  *    不持有领域模型、不建立跨专业依赖，因此不违反 ADR-0001。
  *  - DSH 的 profile 是**部署概念**（这台机器装了哪些插件）；
- *    bio 的是**身份概念**（我打开的是哪个专业的工作环境）。
+ *    BiO 的是**身份概念**（我打开的是哪个专业的工作环境）。
  *
  * > ⚠️ 与 `./ifc-profile.ts` 的 `IfcProfile` 不是同一件事：
  * > 那个描述"这个专业用 IFC 的哪一部分"，这个描述"这次装配哪些插件"。
@@ -90,7 +90,7 @@ function mergeDeep(
  * 合并两层条目。
  *
  * 语义与 DSH 的分层一致（后层压前层），但**不采用**它的 `PatchOptions` 机制——
- * bio 有自己的清单层，两套条目模型会打架。
+ * BiO 有自己的清单层，两套条目模型会打架。
  */
 /** 两个清单字段值是否等价（清单字段都是 JSON 安全值）。 */
 function sameValue(left: unknown, right: unknown): boolean {

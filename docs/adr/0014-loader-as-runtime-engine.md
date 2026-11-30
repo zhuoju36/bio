@@ -9,7 +9,7 @@
 ## 背景
 
 [ADR-0013](0013-settings-from-config-schema.md) 定下了"设置从插件 Config schema 派生"。
-但设置页改完配置**需要不重启就生效**——bio 自己的 `loadPlugins` 是一次性的，没有热更新。
+但设置页改完配置**需要不重启就生效**——BiO 自己的 `loadPlugins` 是一次性的，没有热更新。
 一个改完要重启的设置页，在用户眼里等于假设置页。
 
 因此需要一套运行时引擎。候选是 cordis 的 loader（`@cordisjs/plugin-loader`，
@@ -26,7 +26,7 @@ DSH 也用它）。
 
 两者不是同一层东西：
 
-| | bio 的 `PluginManifest` | cordis 的 `EntryOptions` |
+| | BiO 的 `PluginManifest` | cordis 的 `EntryOptions` |
 |---|---|---|
 | 是什么 | **声明契约**：插件是谁、可不可信、要什么 | **运行时引擎**：怎么装载、怎么热更新、怎么隔离 |
 | 字段 | `sdkRange` `trustLevel` `provides` `requires` `recommends` | `id` `name` `config` `group` `disabled` `inject` `isolate` `intercept` |
@@ -37,7 +37,7 @@ DSH 也用它）。
 ### 二、分工
 
 ```
-bio 的职责（loader 没有）              loader 的职责
+BiO 的职责（loader 没有）              loader 的职责
 ├── sdkRange 契约版本兼容              ├── 装载与卸载
 ├── trustLevel 信任级别                ├── 热更新（entry.update → refresh）
 ├── requires / recommends 条目依赖      ├── isolate / intercept（按条目隔离服务）
@@ -89,7 +89,7 @@ entry.fiber === undefined       ← 插件根本没挂载
 - 拿到热更新：设置页改完配置原地重挂，不重启
 - 拿到 `isolate`/`intercept`/`group` 的后续可能性（暂未接）
 - `PluginManifest` 作为契约不变，ADR-0005 / ADR-0011 不受影响
-- 结构化装载结果（`failed` / `degraded` / `disabled`）仍由 bio 产出
+- 结构化装载结果（`failed` / `degraded` / `disabled`）仍由 BiO 产出
 
 **负面**
 - bio-host 新增 4 个依赖：`@cordisjs/fs` `@cordisjs/fs-node` `@cordisjs/include` `@cordisjs/loader`

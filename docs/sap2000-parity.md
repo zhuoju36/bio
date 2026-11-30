@@ -15,9 +15,9 @@
 | Section Designer（任意轮廓组合） | ⚠️ | `polygon` | 单材料多边形已支持；**多材料组合见下** |
 | 组合截面（CFST/SRC） | 🔨 | T15 | `SectionDef.parts` + 换算截面 |
 | 框架单元 | ✅ | `femrs` frame3d | Timoshenko 默认 |
-| 桁架/索单元 | ⚠️ | `femrs` truss | 内核有，bio 未接 |
+| 桁架/索单元 | ⚠️ | `femrs` truss | 内核有，BiO 未接 |
 | 壳单元（板/墙） | ✅ | `femrs` shell4 / shell4-corotational | 板/墙→shell4 已接通（`corners` 四角点 + `params.thickness`）；几何非线性分析（`nonlinear-static` / `arc-length`）下自动派生为共旋 MITC4 壳；quad4/tri3 未接 |
-| 实体单元 | ⚠️ | `femrs` hex8/tet4 | 内核有，bio 未接 |
+| 实体单元 | ⚠️ | `femrs` hex8/tet4 | 内核有，BiO 未接 |
 | 支座：固定/铰/滚动 | ✅ | `SUPPORT_PRESET_FIXED` | |
 | 支座：弹簧 | ✅ | 文档 `Support.springs` → IR → `addSpring`；**线性 / 模态 / 屈曲 / 时程 / P-Δ / 非线性静力 / 弧长法**的装配都包含节点弹簧，反力含 `springForces`（弧长法取末态 `finalSpringForces`）；同自由度约束+弹簧在打开文档时即报错 |
 | 支座：沉降 | ✅ | `Support.settlement` → `setConstraint`；两跨梁中支座沉降反力 `−6EIδ/L³` 误差 `1.6e-16`；时程分析下显式拒绝 |
@@ -83,7 +83,7 @@
 | SAP2000 能力 | 我们 | 归属 |
 |---|---|---|
 | 位移 / 反力 / 质量 | ✅ | `SolveResult` |
-| 单元端力（N/V/M/T） | ✅ | 内核导出 + bio 透传/组合叠加 + `envelopeElementForces` 包络 |
+| 单元端力（N/V/M/T） | ✅ | 内核导出 + BiO 透传/组合叠加 + `envelopeElementForces` 包络 |
 | 单元应力 | ⚠️ 库可用、未接工具 | `stress.ts` 的 `elementStressExtremes` / `maxNormalStressByCase` 已实现（端力 + 截面特性反算），但尚未接进工具表 / 编排，生产代码无调用方 |
 | 组合截面各材料应力 | ❌ | 端力 + `n` 可反算（T15 已留 `ERef/n`） |
 | 包络（Envelope） | ⚠️ 库可用 | `envelopeElementForces`（逐分量 max/min + 来源名）已实现，**生产代码尚无调用方**（未接结果层 / 工具） |
@@ -125,9 +125,9 @@
 原有 1–7 项已全部完成（内核端力导出、面荷载接线、包络、导荷、自动组合、截面轴/偏心/弹簧/沉降、模态/屈曲/时程）。新的待办：
 
 1. ~~**框架塑性**（集中塑性铰 / 材料非线性）~~ ✅ 完成（`DocumentMember.plasticHinge` → `frame3d-plastic` + `nonlinear-static`；真机端到端按 `M = 1.5·M_y` 对拍弹塑性位移，见 §八）
-2. ~~**弧长法 / 跳支跟踪**~~ ✅ 完成（内核 `solveArcLength` + bio `arc-length` 分析类型）
+2. ~~**弧长法 / 跳支跟踪**~~ ✅ 完成（内核 `solveArcLength` + BiO `arc-length` 分析类型）
    - 内核：Crisfield 球面弧长；Williams 翻转架完整追踪、Lee 框架 snap-back、两杆浅拱逐点与闭合解 6.5e-9
-   - bio：独立分析类型（不复用 `nonlinear-static` 加开关——输入/输出形状不同：一个是终态，一个是整条路径）；
+   - BiO：独立分析类型（不复用 `nonlinear-static` 加开关——输入/输出形状不同：一个是终态，一个是整条路径）；
      派生仍用共旋单元；结果 `ArcLengthOutcome`（path / 末态 / 极限点），`cases` 只放末态；
      `converged=false` 编排层抛错，越过极限点返回 + warning；不按组合叠加
    - 真机对拍：两杆浅拱极限点 λ=0.999978（闭合解 `P_cr`，相对误差 **2.2e-5**）、
@@ -140,10 +140,10 @@
    - 会失败的情形：初始切线奇异（机构）、参考荷载在自由自由度上恒为 0、
      `maxSteps` 不够（路径在极限点前被截断，`converged` 仍可为 true）、
      极限点附近迭代上限/容差过紧或 `psi` 过大导致某步重试仍不收敛（`converged=false`）
-3. ~~**P-Δ 二阶效应**~~ ✅ 完成（内核 `solvePDelta` + bio `p-delta` 分析类型）
+3. ~~**P-Δ 二阶效应**~~ ✅ 完成（内核 `solvePDelta` + BiO `p-delta` 分析类型）
    - 内核：线性单元 + 几何刚度迭代；放大系数 vs `1/(1−P/Pcr)` 误差 0.17% / 0.50% / 2.42%；`P>Pcr` 时 `converged=false` + `nearCritical=true`
-   - bio：真机端到端放大 1.990834 vs 2（**0.058% 偏差**）；`gravity≠0` 显式拒绝（内核无自重入口）；不按组合叠加
-4. ~~**壳共旋（板墙大位移）**~~ ✅ 完成 —— 内核 `addShell4Corotational` + bio
+   - BiO：真机端到端放大 1.990834 vs 2（**0.058% 偏差**）；`gravity≠0` 显式拒绝（内核无自重入口）；不按组合叠加
+4. ~~**壳共旋（板墙大位移）**~~ ✅ 完成 —— 内核 `addShell4Corotational` + BiO
    `shell4-corotational`（`nonlinear-static` / `arc-length` 下板/墙自动派生）。
    - 真机：四边简支方板 q=100 kPa → `\|δ\|/t=3.69`、10 步收敛（每步 4–9 次迭代）、
      线性同荷载 `\|δ\|/t=14.46`（**刚度硬化 3.91×**）；小荷载极限与线性壳差
