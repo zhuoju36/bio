@@ -24,6 +24,9 @@ using json = nlohmann::json;
 /** 默认弦高（米）：SI 单位下取 1 cm，视觉/面积都够用。 */
 constexpr double kDefaultDeflection = 0.01;
 
+/** 曲线网单条曲线点数上限（P274）：插值是稠密求解，5000 点已远超建筑边界。 */
+constexpr int kMaxNetworkCurvePoints = 5000;
+
 /** 网格化结果：形状句柄留在会话里，payload 返回给客户端。 */
 struct ShapeTessellation {
   TopoDS_Shape shape;
@@ -195,6 +198,46 @@ TopoDS_Shape importBrepText(const std::string& text);
 
 /** BREP 文本导出（VERSION_1：与 wasm 侧的旧 OCCT 可互读）。 */
 std::string exportBrepText(const TopoDS_Shape& shape);
+
+/* ─────────────────────── 曲线网建面（P274 NetworkSrf） ─────────────────────── */
+
+/**
+ * 曲线网建面结果：一张未修剪的 B 样条面 + 完整快照（BRep 字节/面积/valid/网格）。
+ *
+ * 与 `filletBrepEdges` 一样不登记到会话：结果由调用方持久化，登记一份只会
+ * 白占形状配额。
+ */
+struct NetworkSurfaceResult {
+  TopoDS_Shape shape;
+  json payload;
+};
+
+/**
+ * 由 2–4 条曲线建一张 B 样条面（Rhino `NetworkSrf` 的最小语义）。
+ *
+ * 算法按曲线数/分组选择，**不伪造**：
+ *  - 2 条（`mode=loft-2`）：`GeomFill_NSections` 两张截面 → 规则曲面（2 条截面
+ *    的放样）；调用方负责给出不扭转的方向；
+ *  - 3 条（`mode=boundary-3`）：`GeomFill_ConstrainedFilling` 三条边界 → 三角填充面；
+ *  - 4 条（`mode=boundary-4` / `network-2x2`）：`GeomFill_ConstrainedFilling` 四条
+ *    边界 → Coons 填充面。2×2 曲线网（两条 U + 两条 V）的四条边界正是这张 Coons
+ *    面，和 `boundary-4` 是同一条 OCCT 路径；`mode` 只记录输入分组。
+ *
+ * 3/4 条边界必须是**单闭环**：每个端点恰好与另一条曲线的一个端点相接（距离
+ * 不超过 `tolerance`），否则返回可操作错误（不返回近似面）。2 条截面不做闭环
+ * 要求，但每条曲线自身必须开放（首尾不重合）。
+ *
+ * `uCount`/`vCount` 只用于结果中的分组统计，不改变几何算法。
+ */
+NetworkSurfaceResult buildNetworkSurface(
+    const std::vector<std::vector<std::array<double, 3>>>& curves,
+    const std::string& mode,
+    int uCount,
+    int vCount,
+    double tolerance,
+    double deflection,
+    int maxTriangles,
+    const std::string& shapeId);
 
 /**
  * 二进制 STL 导出。

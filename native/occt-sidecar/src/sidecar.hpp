@@ -80,6 +80,8 @@ class Sidecar {
   json meshToBrep(const json& params);
   /** P269：任意 B-Rep 的选定边倒圆角（FilletEdge）。 */
   json filletBrepEdges(const json& params);
+  /** P274：2–4 条曲线的曲线网建面（NetworkSrf）。 */
+  json networkSurface(const json& params);
 
   /* K3：完整 SolidKernel 核心方法（body 句柄与 shapes 分开）。 */
   json createBody(const json& params);
