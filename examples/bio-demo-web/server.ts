@@ -117,6 +117,7 @@ import {
 import { aiVerifyResponse } from './src/ai-verify.ts'
 import { createNdjsonWriter, parseChatStreamBody, runChatStream } from './src/ai-chat-stream.ts'
 import { AiSessionError, AiSessionStore, isValidSessionId, isValidProfileId } from './src/ai-sessions.ts'
+import { aiRulesResponse, createAiRulesLoader } from './src/ai-rules.ts'
 import type { PlanToolInfo } from './src/ai-plan.ts'
 import {
   definitionsSnapshot,
@@ -320,6 +321,15 @@ function manualTopicCount(): number {
     return 0
   }
 }
+
+/**
+ * AI 规则包目录（仓库 `docs/ai-rules`）。
+ *
+ * 与工具手册同一套“服务端读仓库资料、客户端不打包”的做法：改规则不需要
+ * 重新构建客户端；加载器按 mtime + sha256 缓存，文件变了下一 turn 生效。
+ */
+const AI_RULES_DIR = join(HERE, '../../docs/ai-rules')
+const aiRulesLoader = createAiRulesLoader({ dir: AI_RULES_DIR })
 const PORT = Number(process.env['PORT'] ?? 5199)
 /** 实例数据目录（ADR-0012 §七：设置是实例数据，不在仓库里）。 */
 const DATA_DIR = process.env['BIO_DATA_DIR'] ?? join(homedir(), '.bio')
@@ -3172,6 +3182,17 @@ async function handleRequest(
         // 手册篇数：面板把它塞进动态上下文（“手册主题：N 个”），不写死静态提示词。
         manualTopics: manualTopicCount(),
       })
+      return
+    }
+
+    // AI 规则包（P291）：按 profile 选 common + 专业包，带 mtime/sha256 缓存。
+    // 规则读取失败不能让 AI 整体不可用：返回空规则 + 可读错误，面板退回“只有
+    // 通用规则/领域段”也能工作；但错误必须可见，不能静默假装没有规则。
+    if (url.pathname === '/api/ai/rules' && request.method === 'GET') {
+      // 校验/兜底在 `aiRulesResponse`：规则读不到也返回 200 + errors，不让 AI
+      // 因为一个配置目录不可读就整体不可用；profile 形状非法才 400。
+      const result = await aiRulesResponse(aiRulesLoader, url.searchParams.get('profile') ?? '')
+      json(response, result.status, result.body)
       return
     }
 

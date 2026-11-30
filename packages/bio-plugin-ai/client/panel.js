@@ -22,6 +22,7 @@ import { IMPACT_LABELS, buildToolCatalog, profileContextOf, readContext, readToo
 import { formatDocumentBrief, readDocumentSnapshot } from './document.js'
 import { subscribeLocale, t } from './i18n.js'
 import { ROLE_LABELS } from './roles.js'
+import { createRulesClient } from './rules-client.js'
 import { createSessionRuntime } from './runtime.js'
 import { createSessionClient } from './session-client.js'
 import { postChatStream } from './stream.js'
@@ -542,9 +543,27 @@ export function createAssistantPanel(options = {}) {
         })
       }
 
+      /**
+       * 规则包客户端（P291）：启动先读上次缓存 / 拉一次，发送前再刷新。
+       *
+       * 规则按 profile 缓存（`bio.ai.rules.<profile>`）；刷新失败保留旧快照，
+       * 不让一次网络抖动把专业约束清空。
+       */
+      const rulesClient = createRulesClient({
+        fetch: fetchImpl ?? null,
+        storage: storageImpl,
+        profileId: mountedProfileId,
+        onError: () => {
+          // 规则不可用不是用户错误：面板照常工作，退回 base + 领域段。
+        },
+      })
+      void rulesClient.refresh({ signal: abort.signal })
+
       const runtime = createSessionRuntime({
         streamChat: streamChatImpl,
         getTools,
+        // 规则包快照：运行时在 turn 开始时按 profile 拼 system 段并写 turn 记录。
+        getRules: () => rulesClient.get(),
         // 只读文档快照：轮末 diff 与写 undo 对账（面板同步用于动态上下文摘要）。
         getDocument,
         session: sessionClient,
@@ -1721,6 +1740,8 @@ export function createAssistantPanel(options = {}) {
           resetStream()
           setStatus('思考中…')
           refreshContext()
+          // P291：规则包每 turn 刷新（服务端按 mtime+sha256 缓存）；失败保留旧快照。
+          await rulesClient.refresh({ signal: abort.signal })
           await runtime.submit(text)
         } catch (error) {
           appendError(messageOf(error))
@@ -2335,6 +2356,7 @@ export function createAssistantPanel(options = {}) {
         } catch {
           // 运行时可能还没初始化完
         }
+        rulesClient.dispose()
         try {
           abort.abort()
         } catch {
