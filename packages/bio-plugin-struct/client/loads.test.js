@@ -146,6 +146,8 @@ test('memberDirectionVector / plateDirectionVector：局部与全局方向', () 
   closeVec(memberDirectionVector('local-y', basis), [0, 1, 0])
   closeVec(memberDirectionVector('local-z', basis), [0, 0, 1])
   closeVec(memberDirectionVector('global-Z', basis), [0, 0, 1])
+  // `gravity` 与 `global-Z` 不是别名：方向向量相反（q > 0 向下）。
+  closeVec(memberDirectionVector('gravity', basis), [0, 0, -1])
   assert.equal(memberDirectionVector('diagonal', basis), null)
   assert.equal(memberDirectionVector('local-y', null), null)
 
@@ -156,6 +158,7 @@ test('memberDirectionVector / plateDirectionVector：局部与全局方向', () 
   }
   closeVec(plateDirectionVector('local-z', axes), [0, 0, 1])
   closeVec(plateDirectionVector('global-X', axes), [1, 0, 0])
+  closeVec(plateDirectionVector('gravity', axes), [0, 0, -1])
   assert.equal(plateDirectionVector('unknown', axes), null)
 })
 
@@ -796,6 +799,36 @@ test('memberLineLoads：global 方向用局部基投影（水平梁 / 竖柱）'
   )
   close(local.z.q1, -3000)
   close(local.x.q1, 0)
+})
+
+test('memberLineLoads：gravity 水平梁按 qz 投影；竖杆轴向按等效端力（不喂内力图）并 warning', () => {
+  // 水平梁沿 +X：重力全部落在局部 z 上（qz = −q），与 P283 逐位一致。
+  const beam = memberBasis([0, 0, 0], [6, 0, 0], [0, 1, 0])
+  const horizontal = memberLineLoads(
+    [{ load: { kind: 'line', member: 1, direction: 'gravity', q: 10_000 }, factor: 1 }],
+    1,
+    beam,
+    6,
+  )
+  close(horizontal.z.q1, -10_000)
+  close(horizontal.x.q1, 0)
+  assert.deepEqual(horizontal.warnings, [])
+
+  // 竖柱沿 +Z：gravity 全部是轴向（派生层折算成等效端力），内力图不能把它
+  // 当成跨间分布荷载——否则解析闭合条件对不上；显式给 warning 说明等效。
+  const column = memberBasis([0, 0, 0], [0, 0, 6], [1, 0, 0])
+  const vertical = memberLineLoads(
+    [{ load: { kind: 'line', member: 2, direction: 'gravity', q: 10_000 }, factor: 1 }],
+    2,
+    column,
+    6,
+  )
+  close(vertical.x.q1, 0)
+  close(vertical.y.q1, 0)
+  close(vertical.z.q1, 0)
+  assert.equal(vertical.warnings.length, 1)
+  assert.match(vertical.warnings[0], /等效端节点力/)
+  assert.match(vertical.warnings[0], /内力图/)
 })
 
 test('UDL 简支梁：Vy 线性到 −30 kN、Mz(3)=45 kN·m、两端回到端力', () => {

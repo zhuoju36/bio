@@ -712,6 +712,11 @@ test('add_load：load schema 的 direction enum 含 gravity，说明 q>0 向下'
   }
   assert.match(LOAD_PARAM.description, /q > 0 向下/)
   assert.match(LOAD_PARAM.description, /不是别名/)
+  // P286 边界：竖杆 / 斜杆不再拒绝，轴向按等效端节点力；面荷载完整三维投影。
+  assert.match(LOAD_PARAM.description, /等效端节点力/)
+  assert.match(LOAD_PARAM.description, /equivalentLoads/)
+  assert.match(LOAD_PARAM.description, /完整投影/)
+  assert.match(LOAD_PARAM.description, /plate 仍拒绝面内/)
 })
 
 test('add_load：gravity 线荷载 / 结点重力写入文档，方向与 q 原样保留', async () => {

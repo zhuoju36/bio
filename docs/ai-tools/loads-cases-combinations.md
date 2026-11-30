@@ -31,10 +31,11 @@
 ## 3. 方向与派生边界（写之前必须知道）
 
 - 线荷载只接通 `local-x` / `local-y` / `local-z` 与 `gravity`；`global-*` 会被派生显式拒绝（派生拿不到适配层的单元局部轴）。frame3d 适配层只支持 `local-y` / `local-z`，`local-x` 在 IR 校验被拒。
-- `gravity` 线荷载只适用于**水平构件**：竖杆 / 斜杆的轴向分量没有内核入口，派生显式失败 `line-load-gravity-axial-unsupported`（请改用 `gravity` 结点荷载，按 `q × 杆长` 分配给两端）。
-- 面荷载方向都接通：`local-x`/`local-y` 是面内牵引，`local-z` 是法向压力，`global-X`/`global-Y` 按壳局部系完整投影，`global-Z` 只取法向分量，`gravity` 取重力向量在法向的投影（水平板 q > 0 向下；竖墙投影为 0 → `surface-load-projection-degenerate`）。
-- 面荷载方向依赖**角点顺序**：同一块面反转角点顺序会让 `local-y`/`global-Y` 与法向压力反号；写之前确认角点右手序。`gravity` 在两种绕序下都产生物理向下压力（q3 的符号随 e3 反号，方向不变）。
-- 只导荷虚面支持 `global-Z` / `local-z` / `gravity`，面内牵引会被显式拒绝。
+- `gravity` 线荷载**不再限水平构件**（P286）：派生把世界重力逐单元完整分解 `qx/qy/qz`——横向 qy/qz 进 `ElementLoad`；竖杆 / 斜杆的**轴向分量**折算成**等效端节点力**（一致节点荷载 `F_i=L(2qx1+qx2)/6`、`F_j=L(qx1+2qx2)/6`），写进 IR `forces` 并在 `LoadCase.equivalentLoads` 逐段记录（`kind:'line-axial'`）。这是**静力等效**：节点平衡 / 总荷载一致，但杆件轴向内力分布是近似值（不包含沿杆长连续分布的固定端力）；派生 `warnings` 以 `line-load-gravity-axial-equivalent` 说明。水平杆 qx=0，结果与 P283 逐位一致。`local-x` 显式轴向分布仍拒绝（不自动等效，避免把"要分布"偷换成"两端集中力"）。
+- 面荷载方向都接通：`local-x`/`local-y` 是面内牵引，`local-z` 是法向压力，`global-X`/`global-Y` 按壳局部系完整投影，`global-Z` 只取法向分量（历史语义，竖墙投影为 0 显式失败）；`gravity` 按壳局部系**完整三维投影** `q1/q2/q3`——水平板退化为法向压力（q>0 向下），**竖墙产生面内牵引 q1/q2**（不再因 q3≈0 失败），斜板三个分量都可能非零（`hypot(q1,q2,q3)=q`）。
+- **plate / membrane 能力边界不变且显式失败**：`plate`（无膜刚度）投影出非零面内分量 → `surface-load-plate-in-plane-unsupported`；`membrane`（无弯曲刚度）投影出非零法向分量 → `surface-load-membrane-normal-unsupported`。水平板 / 竖墙按行为选对即可（水平板用 plate，竖墙用 membrane / shell）。
+- 面荷载方向依赖**角点顺序**：同一块面反转角点顺序会让 `local-y`/`global-Y` 与法向压力反号；写之前确认角点右手序。`gravity` 在两种绕序下都产生物理向下作用（q2/q3 随 e2/e3 反号，世界方向不变）。
+- 只导荷虚面支持 `global-Z` / `local-z` / `gravity`，面内牵引会被显式拒绝（虚面没有膜荷载入口）。
 - 未知/未支持的方向组合必须显式失败，不允许静默丢弃——少一组荷载的结果会“看起来正常”却偏小。
 
 ## 4. 温度荷载与 α 缺省链
@@ -62,7 +63,8 @@
   - 梯形：`q ≠ q2`。
 - 派生把 `q` 写进 IR `components`、`q2` 写进 `ramp`，适配层调用内核
   `setFrameLoad(id, axis, q1, q2)`；方向支持 `local-y` / `local-z` / `gravity`
-  （`gravity` 逐单元投影到局部 qy/qz）。
+  （`gravity` 逐单元完整分解：横向 qy/qz 进 `ElementLoad`；轴向按等效端节点力，
+  见 §3）。
 - 两端都是 0 会以 `line-load-empty` 显式失败（不造一条全零荷载）。
 - 合力 `L(q1+q2)/2`，别把 `q` 当成“整根构件的总力”。
 
