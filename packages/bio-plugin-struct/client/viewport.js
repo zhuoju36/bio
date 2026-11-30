@@ -127,6 +127,11 @@ import {
 import * as G from './geometry.js'
 import { subscribeLocale, t } from './i18n.js'
 import {
+  buildSectionProfile,
+  rectProfile,
+  taperSectionAt,
+} from './section-profile.js'
+import {
   SUPPORT_DOF_LABELS,
   SUPPORT_DOF_NAMES,
   SUPPORT_PRESET_MASKS,
@@ -186,6 +191,7 @@ import {
   buildWorkplaneGrid,
   createGizmo,
   createPalette,
+  createSectionGeometryCache,
   disposeObject,
   gradientTexture,
   paintUtilization,
@@ -421,6 +427,19 @@ export const viewportCommands = {
     return activeViewportCommands?.surfaceDiagnostics?.() ?? null
   },
   /**
+   * 实体截面只读诊断快照（P290 真机验收用）。
+   *
+   * 返回真实建出来的 `Mesh` 几何（顶点数、截面轮廓、偏移后的端点、beta 后的
+   * 局部基），而不是 store 字段——验收要证明的是“画面里确实是 H 型钢/圆管，
+   * 且 i/j 偏移与 beta 真的落到了实体上”。100k 构件时只保留前 64 根细节，
+   * 其余按形状聚合计数。未挂载视口时返回 `null`。
+   *
+   * @returns {object|null}
+   */
+  solidDiagnostics() {
+    return activeViewportCommands?.solidDiagnostics?.() ?? null
+  },
+  /**
    * 视口布局只读快照（P160 真机验收用）。
    *
    * 用 `gizmoLayout` 的纯函数结果而不是让验收脚本猜 WebGL 视口：CSS 左上角
@@ -450,7 +469,7 @@ export const viewportCommands = {
  * 填充注册表；返回的函数只清**自己填的**那一份（面板重挂时新旧实例交替，
  * 旧实例的卸载不能把新实例的命令抹掉）。
  *
- * @param {{preset: Function, fit: Function, cycleWorkplane: Function, workplaneLabel: Function, prompt: object, toast: (message: string, tone?: 'info'|'warn'|'error') => boolean, surfaceDiagnostics?: () => object|null, viewportDiagnostics?: () => object|null}} commands
+ * @param {{preset: Function, fit: Function, cycleWorkplane: Function, workplaneLabel: Function, prompt: object, toast: (message: string, tone?: 'info'|'warn'|'error') => boolean, surfaceDiagnostics?: () => object|null, viewportDiagnostics?: () => object|null, solidDiagnostics?: () => object|null}} commands
  * @returns {() => void}
  */
 function setViewportCommands(commands) {
@@ -856,6 +875,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     let gridTween = null
 
     const palette = createPalette()
+    /** 实体截面几何缓存：同一份截面参数只建一次单位棱柱（P290）。 */
+    const sectionGeometries = createSectionGeometryCache()
     const gizmo = createGizmo()
 
     /**
@@ -1073,6 +1094,26 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * `model`/`loads` 里是重建路径现算的字符串，切语言/重建时统一重渲染。
      */
     const notes = { model: [], loads: [], force: [] }
+
+    /**
+     * 实体截面构建的**只读统计**（P290 真机验收探针）。
+     *
+     * 每轮 `rebuildModel` 清零；只保留前 64 根构件的细节（100k 构件时不能
+     * 为验收再存一份 O(n) 的对象图）。形状计数、不支持形状与变截面数按整
+     * 模型统计。
+     */
+    const emptySolidStats = () => ({
+      meshCount: 0,
+      shapes: new Map(),
+      unsupported: new Map(),
+      invalidProfiles: 0,
+      fallbackProfiles: 0,
+      taperMembers: new Set(),
+      records: [],
+    })
+    let solidStats = emptySolidStats()
+    /** 诊断记录最多留这么多根（覆盖验收的矩形 / H / 圆 / 箱 / beta / offset 用例）。 */
+    const SOLID_RECORD_LIMIT = 64
 
     /**
      * 同一原因只打一次 warning（去重规则在 `deformation.js` 里，Node 测试可覆盖）。
@@ -1356,6 +1397,112 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     // 必须经 `docMemberOf` 把单元接回文档，否则 16 块板都会退回默认 0.2 m。
     const thicknessOf = (member) =>
       G.plateThickness(member, store.document?.surfaceSections, docMemberOf(member))
+
+    /**
+     * 文档框架截面按 id 查（非正整数 id 不匹配，避免 `undefined` 撞上 0 号）。
+     */
+    const frameSectionById = (id) => {
+      if (!Number.isInteger(id) || id <= 0) return undefined
+      const sections = store.document?.frameSections
+      if (!Array.isArray(sections)) return undefined
+      return sections.find(
+        (section) => section !== null && typeof section === 'object' && section.id === id,
+      )
+    }
+
+    /**
+     * 派生单元在**整根构件轴线**上的归一化位置（0 = i 端、1 = j 端）。
+     *
+     * 变截面按段派生时，`/api/state` 的 from/to 是段端点；只有接回文档
+     * `points[]` 才能知道这一段的段中点落在哪个桩号区间，从而取到该段的截面。
+     * 拿不到文档时返回 0.5（按整根构件中点处理，不猜两端）。
+     */
+    const memberAxisRatio = (member, documentMember) => {
+      const points = Array.isArray(documentMember?.points) ? documentMember.points : null
+      if (points === null || points.length < 2) return 0.5
+      const first = points[0]
+      const last = points[points.length - 1]
+      if (!Array.isArray(first) || !Array.isArray(last)) return 0.5
+      const axis = G.sub(last, first)
+      const lengthSquared = G.dot(axis, axis)
+      if (!(lengthSquared > 0)) return 0.5
+      const middle = G.lerp(member.from, member.to, 0.5)
+      return G.clamp(G.dot(G.sub(middle, first), axis) / lengthSquared, 0, 1)
+    }
+
+    /**
+     * 实体构件用哪个截面：普通构件取 `sectionId`；变截面按段中点走
+     * {@link taperSectionAt}（与派生同一口径：stepped 取下侧、linear 同形状插值）。
+     *
+     * 不盲信派生 props 的 `sectionId`：变截面每段的它是区间起点 id，直接用它
+     * 会把整根变截面画成同一截面。
+     */
+    const sectionOfMember = (member, documentMember) => {
+      const taper = documentMember?.taper
+      const hasTaper = taper !== null && typeof taper === 'object'
+      if (hasTaper) {
+        const tapered = taperSectionAt(
+          taper,
+          store.document?.frameSections,
+          memberAxisRatio(member, documentMember),
+        )
+        if (tapered !== null) return { section: tapered, taper: true }
+      }
+      const id =
+        Number.isInteger(member?.sectionId) && member.sectionId > 0
+          ? member.sectionId
+          : documentMember?.sectionId
+      return { section: frameSectionById(id) ?? null, taper: hasTaper }
+    }
+
+    /**
+     * 实体构件的完整视觉输入：真实轴线框架 + 二维轮廓 + 降级原因。
+     *
+     * 端点偏移只给**整根构件的首末段**（`sectionEndFlags`），变截面 / 多段构件
+     * 的中间段不能被整根刚臂偏移撕开。轮廓不可用时退回“有尺寸的矩形盒子”，
+     * 同时把 `issue` 带出去让画布提示——不静默画一个假截面。
+     */
+    const solidVisualFor = (member, size) => {
+      const documentMember = docMemberOf(member)
+      const offsets = G.sectionEndOffsets(member, documentMember)
+      const ends = G.sectionEndFlags(member, documentMember)
+      const frame = G.memberSolidFrame(member, {
+        offsetI: ends.i ? offsets.i : undefined,
+        offsetJ: ends.j ? offsets.j : undefined,
+        beta: Number.isFinite(documentMember?.beta) ? documentMember.beta : 0,
+      })
+      const resolved = sectionOfMember(member, documentMember)
+      const profileResult =
+        resolved.section === null
+          ? {
+              profile: null,
+              issue: {
+                code: 'missing-section',
+                shape: null,
+                detail: '文档未载入截面定义',
+              },
+            }
+          : buildSectionProfile(resolved.section)
+      let profile = profileResult.profile
+      let issue = profileResult.issue
+      if (profile === null) {
+        profile = rectProfile(size.b, size.h)
+        if (profile !== null) issue = issue ?? { code: 'invalid-params', shape: null, detail: '' }
+      }
+      return {
+        frame,
+        profile,
+        issue,
+        profileFallback: profileResult.profile === null,
+        taper: resolved.taper,
+        sectionId:
+          resolved.section?.id ?? documentMember?.sectionId ?? member?.sectionId ?? null,
+        sectionName:
+          resolved.section?.name ??
+          (typeof member?.section === 'string' ? member.section : ''),
+        sourceShape: resolved.section?.shape ?? null,
+      }
+    }
     const memberKindOf = (member) => {
       if (isPlateMember(member)) return 'surface'
       const kind = docMemberOf(member)?.kind
@@ -1590,12 +1737,64 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     const modelBuilders = {
       solidMember: (visual) => {
-        const built = buildMemberMesh(visual.member, visual.size, palette.beam)
+        const solid = visual.solid
+        const built = buildMemberMesh(
+          solid?.frame ?? null,
+          solid?.profile ?? null,
+          palette.beam,
+          sectionGeometries,
+        )
         if (built === null) return null
         const { mesh } = built
+        mesh.userData.memberId = visual.member.id
+        mesh.userData.elementId = visual.member.elementId
         mesh.userData.kind = visual.kindName
+        if (solid !== null && solid.profile !== null) {
+          mesh.userData.sectionShape = solid.profile.shape
+          mesh.userData.sectionId = solid.sectionId
+          mesh.userData.taper = solid.taper === true
+        }
         mesh.material = baseMaterialFor(mesh)
         paintCloud(mesh, visual.member.id)
+        // 诊断统计：只保留前 64 根细节，形状/数量按整模型聚合。
+        solidStats.meshCount += 1
+        const shape = solid?.profile?.shape ?? 'unknown'
+        solidStats.shapes.set(shape, (solidStats.shapes.get(shape) ?? 0) + 1)
+        if (solidStats.records.length < SOLID_RECORD_LIMIT) {
+          const position = mesh.geometry.getAttribute('position')
+          solidStats.records.push({
+            id: visual.member.id,
+            elementId: visual.member.elementId,
+            sectionId: solid?.sectionId ?? null,
+            sectionName: solid?.sectionName ?? '',
+            shape,
+            sourceShape: solid?.sourceShape ?? null,
+            taper: solid?.taper === true,
+            profile: {
+              key: solid?.profile?.key ?? '',
+              area: solid?.profile?.area ?? 0,
+              width: solid?.profile?.width ?? 0,
+              height: solid?.profile?.height ?? 0,
+              pointCount: solid?.profile?.pointCount ?? 0,
+              holeCount: solid?.profile?.holeCount ?? 0,
+            },
+            geometry: {
+              positionCount: position?.count ?? 0,
+              indexCount: mesh.geometry.index?.count ?? 0,
+            },
+            frame: {
+              from: [...solid.frame.from],
+              to: [...solid.frame.to],
+              center: [...solid.frame.center],
+              length: solid.frame.length,
+              axis: [...solid.frame.basis.axis],
+              width: [...solid.frame.basis.width],
+              height: [...solid.frame.basis.height],
+              offsetI: [...solid.frame.offsetI],
+              offsetJ: [...solid.frame.offsetJ],
+            },
+          })
+        }
         return mesh
       },
       solidPlate: (visual) => {
@@ -1876,6 +2075,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       surfaceInactiveObjects = []
       surfaceInactiveExtras = []
       notes.model = []
+      solidStats = emptySolidStats()
       cloudValues = cloudWanted() ? readCloudValues() : null
       // 模型着色只在原始模型视图生效；结果视图保留自己的色阶。
       const colorMode = store.colorMode
@@ -1927,12 +2127,43 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           })
         } else {
           const size = sectionSizeOf(member)
-          if (size.source === 'fallback') fallbackSections += 1
           if (!Array.isArray(member.from) || !Array.isArray(member.to)) {
             invalidMembers += 1
             continue
           }
-          visuals.push({ kind: 'member', member, size, kindName: memberKindOf(member) })
+          // 截面轮廓只在实体模式构造：点线模式一次也不该为 10 万构件算轮廓。
+          const solid = store.displayMode === 'solid' ? solidVisualFor(member, size) : null
+          if (solid !== null) {
+            if (solid.taper) solidStats.taperMembers.add(member.id)
+            if (solid.profileFallback) solidStats.fallbackProfiles += 1
+            const issue = solid.issue
+            if (issue !== null && issue.code !== 'missing-section') {
+              if (issue.code === 'unsupported-shape') {
+                const label = typeof issue.shape === 'string' ? issue.shape : '未知'
+                solidStats.unsupported.set(label, (solidStats.unsupported.get(label) ?? 0) + 1)
+              } else {
+                solidStats.invalidProfiles += 1
+              }
+            }
+          }
+          // “没有可用尺寸”的提示只在**确实没有尺寸来源**时报；不支持的形状
+          // 已经有专门提示，再叠一条默认 300×500 只会误导。
+          const profileIssue = solid?.issue
+          if (
+            size.source === 'fallback' &&
+            (profileIssue === undefined ||
+              profileIssue === null ||
+              profileIssue.code === 'missing-section')
+          ) {
+            fallbackSections += 1
+          }
+          visuals.push({
+            kind: 'member',
+            member,
+            size,
+            kindName: memberKindOf(member),
+            ...(solid === null ? {} : { solid }),
+          })
         }
       }
 
@@ -1944,7 +2175,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 第二遍：按显示模式建图元。
       //
       // `wire` 路径的**框架/节点**只产出两个批次（构件一个 LineSegments、
-      // 节点一个 Points），**一次也不建 BoxGeometry**——10 万构件能不能
+      // 节点一个 Points），**一次也不建逐构件实体几何**——10 万构件能不能
       // 打开就取决于这个分支。面按独立的 `surfaceDisplayMode` 走
       // `buildSurfaceDisplay`（P157）：`filled` 时才调 `solidPlate`。
       const displayed = buildModelDisplay(
@@ -2039,6 +2270,21 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           `${fallbackSections} 根构件没有可用的截面尺寸（文档未载入），按默认 300×500 显示`,
         )
       }
+      if (store.displayMode === 'solid' && solidStats.unsupported.size > 0) {
+        const names = [...solidStats.unsupported.keys()].join(' / ')
+        const total = [...solidStats.unsupported.values()].reduce((sum, count) => sum + count, 0)
+        notes.model.push(`${total} 根构件的截面形状（${names}）暂无三维轮廓，按外接矩形显示`)
+      }
+      if (store.displayMode === 'solid' && solidStats.invalidProfiles > 0) {
+        notes.model.push(
+          `${solidStats.invalidProfiles} 根构件的截面参数不完整或非法，按外接矩形显示`,
+        )
+      }
+      if (store.displayMode === 'solid' && solidStats.taperMembers.size > 0) {
+        notes.model.push(
+          `${solidStats.taperMembers.size} 根变截面构件按派生分段常截面显示（每段取段中点截面；连续渐变未细分）`,
+        )
+      }
       if (store.displayMode === 'solid' && fallbackThickness > 0) {
         notes.model.push(G.fallbackThicknessNote(fallbackThickness))
       }
@@ -2118,6 +2364,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /** 幽灵构件的虚线边。`LineDashedMaterial` 必须 computeLineDistances。 */
     function addDashedEdges(mesh, group) {
       const edges = new THREE.EdgesGeometry(mesh.geometry, 20)
+      // 实体构件用**单位长度**几何 + `mesh.scale.z = 杆长`（这样同截面
+      // 参数只缓存一份几何）。虚线边如果把 scale 留给 line，`lineDistance`
+      // 仍是单位长度的距离，虚线会随杆长被拉伸；这里把缩放烘焙进边几何，
+      // 虚线间距才不随构件长度变化。
+      if (mesh.scale.x !== 1 || mesh.scale.y !== 1 || mesh.scale.z !== 1) {
+        edges.scale(mesh.scale.x, mesh.scale.y, mesh.scale.z)
+      }
       const line = new THREE.LineSegments(edges, palette.ghostEdge)
       line.position.copy(mesh.position)
       line.quaternion.copy(mesh.quaternion)
@@ -7055,6 +7308,59 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
+     * 实体截面只读诊断快照（P290）。
+     *
+     * 形状计数与缓存命中按整模型；`records` 只含前 64 根，字段与
+     * `buildMemberMesh` 实际建出的 Mesh 一一对应（不是从 store 反推）。
+     */
+    const solidDiagnosticsSnapshot = () => {
+      const selected = selectedMeshes()
+      const bounds = sceneBox
+      // 验收要“点一下屏幕上的构件”，世界中心投到画布像素即可（与
+      // `surfaceDiagnosticsSnapshot` 的 screenPoint 同一用途）。
+      camera.updateMatrixWorld()
+      const screenPointOf = (point) => {
+        const projected = new THREE.Vector3(point[0], point[1], point[2]).project(camera)
+        return {
+          x: ((projected.x + 1) / 2) * (canvas.clientWidth || 1),
+          y: ((1 - projected.y) / 2) * (canvas.clientHeight || 1),
+          z: projected.z,
+        }
+      }
+      return {
+        displayMode: store.displayMode,
+        meshCount: solidStats.meshCount,
+        shapeCounts: Object.fromEntries(solidStats.shapes),
+        unsupportedShapes: Object.fromEntries(solidStats.unsupported),
+        invalidProfiles: solidStats.invalidProfiles,
+        fallbackProfiles: solidStats.fallbackProfiles,
+        taperMemberCount: solidStats.taperMembers.size,
+        geometryCacheSize: sectionGeometries.size(),
+        records: solidStats.records.map((record) => ({
+          ...record,
+          screenPoint: screenPointOf(record.frame.center),
+        })),
+        notes: [...notes.model],
+        // 选中 / 包围盒用的是同一批 Mesh 几何：验收据此断言“不是旧盒子”。
+        selection: {
+          ids: selectedMemberIds(),
+          meshCount: selected.length,
+          positionCount: selected.reduce(
+            (sum, mesh) => sum + (mesh.geometry.getAttribute('position')?.count ?? 0),
+            0,
+          ),
+        },
+        sceneBounds:
+          bounds === null || bounds.isEmpty()
+            ? null
+            : {
+                min: [bounds.min.x, bounds.min.y, bounds.min.z],
+                max: [bounds.max.x, bounds.max.y, bounds.max.z],
+              },
+      }
+    }
+
+    /**
      * P157 验收用的只读快照：面层对象数、填充面顶点位置/颜色、色阶范围、
      * 第一个面在画布上的投影点（拾取探针用）。
      *
@@ -7189,6 +7495,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       drawState: () => drawState,
       surfaceDiagnostics: surfaceDiagnosticsSnapshot,
       viewportDiagnostics: viewportDiagnosticsSnapshot,
+      solidDiagnostics: solidDiagnosticsSnapshot,
     })
 
     const unsubscribe = store.subscribe(sync)
@@ -7247,6 +7554,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 材质是共享的 palette 材质，随后 `palette.dispose()` 统一释放。
       selectionGlowLayer.dispose()
       clearAll()
+      // 共享的截面几何在 Mesh 都摘掉之后再释放，避免“缓存已 dispose、画面
+      // 还引用它”的瞬间（同工作区反复重建时尤其明显）。
+      sectionGeometries.dispose()
       palette.dispose()
       gizmo.dispose()
       if (background !== null) background.dispose()
