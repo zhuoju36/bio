@@ -18,6 +18,13 @@
  * 参数没变时一个请求都不发；定义变了才 dispose 旧面并重建。改颜色/改名/换图层
  * 不触发重建——那些不是内核几何。
  *
+ * **P293 文档级 NURBS 曲面**走第三条路径：`surface-spec` 返回
+ * `steps:[{type:'control-net', surface}]`，本会话把它送到 **native sidecar**
+ * 的 `/api/native/surface/create`（clamped 均匀节点由极点数量/次数决定）。
+ * 只改极点时用 `setPole` 增量重建（不新建 sidecar 曲面，避免 256 张上限被拖拽
+ * 刷满）；次数/极点数量/权变化才重新建面。native 不可用时错误原样进 `error`，
+ * 不画网格、不伪造面积。
+ *
  * 本文件不 import three、不碰 DOM。
  */
 
@@ -27,6 +34,11 @@ import {
   surfaceDefinitionSignature,
 } from './geo-model.js'
 import { GEO_BREP_ENDPOINTS } from './geo-brep-session.js'
+import {
+  CONTROL_NET_ENDPOINTS,
+  normalizeControlNet,
+  normalizeUntrimmedFace,
+} from './geo-control-net.js'
 import {
   SURFACE_ANALYSIS_ENDPOINT,
   normalizeSurfaceAnalysis,
@@ -184,6 +196,18 @@ export function surfaceChainSteps(payload) {
       steps.push({ type: 'flip' })
       continue
     }
+    if (step.type === 'control-net') {
+      // P293：文档级 NURBS 曲面。只做形状校验（极点是矩形、次数是整数）；
+      // 节点/权/闭合的完整校验在服务端与 `nurbsSurfaceNativeSpec` 里。
+      const surface = isRecord(step.surface) ? step.surface : null
+      if (surface === null) return null
+      if (!Array.isArray(surface.poles) || surface.poles.length < 2) return null
+      const rows = surface.poles
+      if (!rows.every((row) => Array.isArray(row) && row.length >= 2)) return null
+      if (new Set(rows.map((row) => row.length)).size !== 1) return null
+      steps.push({ type: 'control-net', surface })
+      continue
+    }
     return null
   }
   return steps
@@ -310,6 +334,10 @@ export function createGeoSurfaceSession(options = {}) {
    */
   async function disposeKernelResult(kernelKind, kernelId) {
     if (typeof kernelId !== 'string' || kernelId === '') return
+    // P293：native sidecar 没有"逐张曲面 dispose"的端点；关掉整个 sidecar 会连带
+    // 其它会话（控制网命令/曲线网建面）。旧 native 面留在 session 里，由 close
+    // 统一释放；次数/极点数量变化才会新建，坐标变化走 setPole，不会无限增长。
+    if (kernelKind === 'native') return
     const result = await requestJson(
       kernelKind === 'brep'
         ? GEO_SURFACE_CHAIN_ENDPOINTS.dispose
@@ -334,6 +362,230 @@ export function createGeoSurfaceSession(options = {}) {
     record.info = null
     record.faceCount = undefined
     record.analysis = null
+    // P293：上次送往 native 的控制网快照（用于只改极点时的 setPole 增量重建）。
+    record.nativePoles = null
+    record.nativeWeights = null
+    record.nativeDegreeU = null
+    record.nativeDegreeV = null
+  }
+
+  /** 两次极点网格是否有相同的行列形状。 */
+  function sameGridShape(a, b) {
+    if (!Array.isArray(a) || !Array.isArray(b)) return false
+    if (a.length !== b.length) return false
+    for (let index = 0; index < a.length; index += 1) {
+      if (!Array.isArray(a[index]) || !Array.isArray(b[index])) return false
+      if (a[index].length !== b[index].length) return false
+    }
+    return true
+  }
+
+  /** 权值网格是否逐项相同（缺省视为非有理）。 */
+  function sameWeightGrid(a, b) {
+    const left = a === undefined ? null : a
+    const right = b === undefined ? null : b
+    if (left === null || right === null) return left === right
+    if (!sameGridShape(left, right)) return false
+    for (let u = 0; u < left.length; u += 1) {
+      for (let v = 0; v < left[u].length; v += 1) {
+        if (left[u][v] !== right[u][v]) return false
+      }
+    }
+    return true
+  }
+
+  /** 极点坐标差异（只改坐标时用 setPole 增量重建，不新建曲面）。 */
+  function changedPoles(previous, next) {
+    const moves = []
+    for (let u = 0; u < next.length; u += 1) {
+      for (let v = 0; v < next[u].length; v += 1) {
+        const before = previous[u][v]
+        const after = next[u][v]
+        if (
+          before === undefined ||
+          after === undefined ||
+          before[0] !== after[0] ||
+          before[1] !== after[1] ||
+          before[2] !== after[2]
+        ) {
+          moves.push({ u, v, point: [after[0], after[1], after[2]] })
+        }
+      }
+    }
+    return moves
+  }
+
+  /**
+   * 控制网面 → native 请求体；畸形返回 null（由调用方给可读错误）。
+   *
+   * 只发 native 认识的字段：节点不传，因为 native 按极点数量/次数生成 clamped
+   * 均匀节点，而文档校验器要求文档 knots/mults 与它一致。
+   */
+  function nativeControlNetSpec(surface) {
+    if (!isRecord(surface)) return null
+    const poles = surface.poles
+    if (!Array.isArray(poles) || poles.length < 2) return null
+    const columns = Array.isArray(poles[0]) ? poles[0].length : 0
+    if (columns < 2) return null
+    for (const row of poles) {
+      if (!Array.isArray(row) || row.length !== columns) return null
+      for (const point of row) {
+        if (
+          !Array.isArray(point) ||
+          point.length !== 3 ||
+          !point.every((entry) => typeof entry === 'number' && Number.isFinite(entry))
+        ) {
+          return null
+        }
+      }
+    }
+    const degreeU = surface.degreeU
+    const degreeV = surface.degreeV
+    if (!Number.isInteger(degreeU) || degreeU < 1 || degreeU >= poles.length) return null
+    if (!Number.isInteger(degreeV) || degreeV < 1 || degreeV >= columns) return null
+    const spec = {
+      poles: poles.map((row) => row.map((point) => [point[0], point[1], point[2]])),
+      degreeU,
+      degreeV,
+    }
+    if (Array.isArray(surface.weights)) {
+      if (!sameGridShape(surface.weights, poles)) {
+        return null
+      }
+      for (const row of surface.weights) {
+        for (const weight of row) {
+          if (typeof weight !== 'number' || !Number.isFinite(weight) || weight <= 0) return null
+        }
+      }
+      spec.weights = surface.weights.map((row) => [...row])
+    }
+    return spec
+  }
+
+  /**
+   * 保证一张控制网面有 native 未修剪面与网格。
+   *
+   * 复用策略（P293）：
+   *  - 形状/次数/权相同、只有极点坐标变 → 每个变化极点一次 `setPole`（响应同时
+   *    带回控制网与重建后的面）；
+   *  - 其它变化（极点数量/次数/权/闭合）→ 重新 `create` 一张面；
+   *  - 无 native（503）→ 错误原文写进 record，视口不画、面板显示原因。
+   */
+  async function ensureNativeControlNet(record, surface, signature) {
+    const spec = nativeControlNetSpec(surface)
+    if (spec === null) {
+      record.loading = false
+      record.error =
+        'NURBS 曲面的控制网无法识别（极点网格/次数/权不合法），无法送 native sidecar 重建。'
+      record.definitionHash = signature
+      emit()
+      return record
+    }
+    const reusable =
+      record.kernelKind === 'native' &&
+      typeof record.surfaceId === 'string' &&
+      record.surfaceId !== '' &&
+      sameGridShape(record.nativePoles, spec.poles) &&
+      record.nativeDegreeU === spec.degreeU &&
+      record.nativeDegreeV === spec.degreeV &&
+      sameWeightGrid(record.nativeWeights, spec.weights)
+    let net = null
+    let face = null
+    if (reusable) {
+      const moves = changedPoles(record.nativePoles, spec.poles)
+      if (moves.length === 0) {
+        // 定义签名变了但极点/次数/权都没变（例如只改了 closed 标志）：native
+        // 面没有变化，保留网格并把签名更新掉即可，不需要任何请求。
+        record.definitionHash = signature
+        record.loading = false
+        record.error = null
+        emit()
+        return record
+      }
+      for (const move of moves) {
+        const moved = await requestJson(CONTROL_NET_ENDPOINTS.pole, {
+          method: 'POST',
+          payload: {
+            surfaceId: record.surfaceId,
+            u: move.u,
+            v: move.v,
+            point: move.point,
+          },
+        })
+        if (!moved.ok) {
+          record.loading = false
+          record.error = moved.message
+          record.definitionHash = signature
+          emit()
+          return record
+        }
+        net = normalizeControlNet(moved.payload.controlNet)
+        face = normalizeUntrimmedFace(moved.payload.face)
+        if (net === null || face === null) {
+          record.loading = false
+          record.error = '原生 sidecar 返回的极点更新结果无法识别（缺控制网/网格）。'
+          record.definitionHash = signature
+          emit()
+          return record
+        }
+      }
+    } else {
+      const created = await requestJson(CONTROL_NET_ENDPOINTS.create, {
+        method: 'POST',
+        payload: spec,
+      })
+      if (!created.ok) {
+        record.loading = false
+        record.error = created.message
+        record.definitionHash = signature
+        emit()
+        return record
+      }
+      net = normalizeControlNet(created.payload.controlNet)
+      face = normalizeUntrimmedFace(created.payload.face)
+      if (net === null || face === null) {
+        record.loading = false
+        record.error = '原生 sidecar 返回的控制网面无法识别（缺控制网/网格）。'
+        record.definitionHash = signature
+        emit()
+        return record
+      }
+      record.kernelKind = 'native'
+      record.kernelId = net.surfaceId
+      record.surfaceId = net.surfaceId
+      record.brepId = null
+    }
+    const mesh = normalizeMesh(face.mesh)
+    if (mesh === null) {
+      record.loading = false
+      record.error = '原生 sidecar 返回的未修剪面网格无法识别（缺 positions/indices）。'
+      record.definitionHash = signature
+      emit()
+      return record
+    }
+    record.mesh = mesh
+    record.area = Number.isFinite(face.area) ? face.area : undefined
+    record.faceCount = Number.isFinite(face.faceCount) ? face.faceCount : 1
+    record.seamCount = undefined
+    record.info = {
+      surfaceId: net.surfaceId,
+      degreeU: net.degreeU,
+      degreeV: net.degreeV,
+      rational: net.rational === true,
+      poles: net.poles.length,
+      ...(Number.isFinite(face.area) ? { area: face.area } : {}),
+      ...(face.bounds === null || face.bounds === undefined ? {} : { bounds: face.bounds }),
+      ...(Number.isFinite(face.triangleCount) ? { triangleCount: face.triangleCount } : {}),
+    }
+    record.nativePoles = spec.poles
+    record.nativeWeights = spec.weights === undefined ? null : spec.weights
+    record.nativeDegreeU = spec.degreeU
+    record.nativeDegreeV = spec.degreeV
+    record.loading = false
+    record.error = null
+    record.definitionHash = signature
+    emit()
+    return record
   }
 
   /**
@@ -369,6 +621,10 @@ export function createGeoSurfaceSession(options = {}) {
         loading: false,
         error: null,
         analysis: null,
+        nativePoles: null,
+        nativeWeights: null,
+        nativeDegreeU: null,
+        nativeDegreeV: null,
       }
     record.kind = object.kind
     record.loading = true
@@ -377,7 +633,15 @@ export function createGeoSurfaceSession(options = {}) {
     emit()
 
     // 定义变了：旧内核结果先释放，避免视口叠着两张不同定义的网格。
-    if (typeof record.kernelId === 'string' && record.kernelId !== '') {
+    // P293：控制网面的 native 曲面要**保留**上次极点快照，供 setPole 增量重建
+    // 判断形状是否相同；只有非 native 路径才在这里统一释放（顺序与既有契约一致：
+    // dispose → GET spec）。
+    const keepNativeSnapshot = object.kind === 'nurbs-surface' && record.kernelKind === 'native'
+    if (
+      typeof record.kernelId === 'string' &&
+      record.kernelId !== '' &&
+      !keepNativeSnapshot
+    ) {
       const previousKind = record.kernelKind
       const previousId = record.kernelId
       resetGeometry(record)
@@ -404,6 +668,12 @@ export function createGeoSurfaceSession(options = {}) {
       record.definitionHash = signature
       emit()
       return record
+    }
+
+    const isControlNet = steps.length === 1 && steps[0].type === 'control-net'
+    if (isControlNet) {
+      // P293：文档级 NURBS 曲面走 native sidecar（wasm 没有 B 样条构造入口）。
+      return ensureNativeControlNet(record, steps[0].surface, signature)
     }
 
     let kernelKind

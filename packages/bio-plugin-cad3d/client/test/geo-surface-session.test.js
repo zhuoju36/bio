@@ -869,3 +869,200 @@ test('preview：畸形 spec 本地拒绝（零请求）；released 会话给出�
   assert.match(released.message, /已释放/)
   assert.equal(harness.calls.length, 0)
 })
+
+/* ───────── P293：文档级 NURBS 曲面（控制网 → native sidecar） ───────── */
+
+const NATIVE_MESH = {
+  positions: [0, 0, 0, 2, 0, 0, 2, 2, 0, 0, 2, 0],
+  indices: [0, 1, 2, 0, 2, 3],
+}
+const NATIVE_FACE = {
+  surfaceId: 'surface-1',
+  faceId: 'face-1',
+  faceCount: 1,
+  triangleCount: 2,
+  area: 4,
+  bounds: { min: [0, 0, 0], max: [2, 2, 0] },
+  mesh: NATIVE_MESH,
+}
+
+function nurbsSurfaceDocument(poles) {
+  return {
+    format: 'bio-arch',
+    version: 4,
+    units: 'm',
+    tolerance: 1e-6,
+    layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
+    currentLayerId: 'ly-1',
+    counters: { point: 0, curve: 0, surface: 1, mesh: 0, annotation: 0, block: 0, layer: 1 },
+    objects: [
+      {
+        kind: 'nurbs-surface',
+        id: 'sf-1',
+        layerId: 'ly-1',
+        degreeU: 2,
+        degreeV: 2,
+        poles,
+        knotsU: [0, 1],
+        multiplicitiesU: [3, 3],
+        knotsV: [0, 1],
+        multiplicitiesV: [3, 3],
+        closedU: false,
+        closedV: false,
+      },
+    ],
+  }
+}
+
+function controlNetSurface(poles) {
+  return {
+    kind: 'nurbs',
+    degreeU: 2,
+    degreeV: 2,
+    poles,
+    knotsU: [0, 1],
+    multiplicitiesU: [3, 3],
+    knotsV: [0, 1],
+    multiplicitiesV: [3, 3],
+    closedU: false,
+    closedV: false,
+  }
+}
+
+function controlNetJson(surface, poles, mesh, area) {
+  return {
+    surfaceId: surface?.surfaceId ?? 'surface-1',
+    degreeU: 2,
+    degreeV: 2,
+    poles,
+    weights: null,
+    rational: false,
+    knotsU: [0, 1],
+    knotsV: [0, 1],
+    multiplicitiesU: [3, 3],
+    multiplicitiesV: [3, 3],
+    periodic: false,
+    ...(mesh === undefined ? {} : { mesh }),
+    ...(area === undefined ? {} : { area }),
+  }
+}
+
+test('P293 控制网面：native create + 只改极点走 setPole 增量重建，不重复建面', async () => {
+  const poles = [
+    [[0, 0, 0], [0, 1, 0], [0, 2, 0]],
+    [[1, 0, 0], [1, 1, 0], [1, 2, 0]],
+    [[2, 0, 0], [2, 1, 0], [2, 2, 0]],
+  ]
+  let document = nurbsSurfaceDocument(poles)
+  const calls = []
+  let currentPoles = poles.map((row) => row.map((point) => [...point]))
+  const fetchImpl = async (path, init = {}) => {
+    calls.push({ path, body: init.body === undefined ? undefined : JSON.parse(init.body) })
+    if (path.startsWith(GEO_SURFACE_ENDPOINTS.spec)) {
+      const surface = controlNetSurface(currentPoles)
+      return response(200, { ok: true, objectId: 'sf-1', steps: [{ type: 'control-net', surface }] })
+    }
+    if (path === '/api/native/surface') {
+      return response(200, {
+        ok: true,
+        controlNet: {
+          surfaceId: 'surface-1',
+          degreeU: 2,
+          degreeV: 2,
+          poles: currentPoles,
+          weights: null,
+          rational: false,
+          knotsU: [0, 1],
+          knotsV: [0, 1],
+          multiplicitiesU: [3, 3],
+          multiplicitiesV: [3, 3],
+          periodic: false,
+        },
+        face: NATIVE_FACE,
+      })
+    }
+    if (path === '/api/native/surface/pole') {
+      return response(200, {
+        ok: true,
+        controlNet: {
+          surfaceId: 'surface-1',
+          degreeU: 2,
+          degreeV: 2,
+          poles: currentPoles,
+          weights: null,
+          rational: false,
+          knotsU: [0, 1],
+          knotsV: [0, 1],
+          multiplicitiesU: [3, 3],
+          multiplicitiesV: [3, 3],
+          periodic: false,
+        },
+        face: { ...NATIVE_FACE, area: 6 },
+      })
+    }
+    return response(404, { ok: false, error: { code: 'geo-not-found', message: path } })
+  }
+  const session = createGeoSurfaceSession({ fetchImpl })
+  await session.sync(document)
+  const record = session.get('sf-1')
+  assert.ok(record !== undefined)
+  assert.equal(record.error, null, record.error ?? '')
+  assert.equal(record.kernelKind, 'native')
+  assert.equal(record.surfaceId, 'surface-1')
+  assert.equal(record.area, 4)
+  assert.deepEqual(Array.from(record.mesh.positions.slice(0, 6)), [0, 0, 0, 2, 0, 0])
+  assert.equal(calls.filter((call) => call.path === '/api/native/surface').length, 1)
+
+  // 只改一个极点：同一份形状 → 走 setPole，不新建 sidecar 曲面。
+  const moved = currentPoles.map((row) => row.map((point) => [...point]))
+  moved[1][1] = [1, 1, 3]
+  document = nurbsSurfaceDocument(moved)
+  currentPoles = moved
+  await session.sync(document)
+  const refreshed = session.get('sf-1')
+  assert.equal(refreshed.error, null, refreshed.error ?? '')
+  assert.equal(refreshed.area, 6)
+  assert.equal(calls.filter((call) => call.path === '/api/native/surface').length, 1)
+  const poleCalls = calls.filter((call) => call.path === '/api/native/surface/pole')
+  assert.equal(poleCalls.length, 1)
+  assert.deepEqual(poleCalls[0].body, {
+    surfaceId: 'surface-1',
+    u: 1,
+    v: 1,
+    point: [1, 1, 3],
+  })
+
+  // 没有真正的极点变化（只改无关字段）：不发任何请求。
+  const before = calls.length
+  await session.sync(document)
+  assert.equal(calls.length, before, '签名未变时零请求')
+})
+
+test('P293 控制网面：native 503 原文进 error，不伪造网格/面积', async () => {
+  const poles = [
+    [[0, 0, 0], [0, 1, 0], [0, 2, 0]],
+    [[1, 0, 0], [1, 1, 0], [1, 2, 0]],
+    [[2, 0, 0], [2, 1, 0], [2, 2, 0]],
+  ]
+  const document = nurbsSurfaceDocument(poles)
+  const fetchImpl = async (path) => {
+    if (path.startsWith(GEO_SURFACE_ENDPOINTS.spec)) {
+      return response(200, {
+        ok: true,
+        objectId: 'sf-1',
+        steps: [{ type: 'control-net', surface: controlNetSurface(poles) }],
+      })
+    }
+    return response(503, {
+      ok: false,
+      error: { code: 'geometry-native-unavailable', message: 'BIO_OCCT_NATIVE_BIN 未设置' },
+    })
+  }
+  const session = createGeoSurfaceSession({ fetchImpl })
+  await session.sync(document)
+  const record = session.get('sf-1')
+  assert.ok(record !== undefined)
+  assert.equal(record.mesh, null)
+  assert.equal(record.area, undefined)
+  assert.match(record.error, /BIO_OCCT_NATIVE_BIN/)
+})

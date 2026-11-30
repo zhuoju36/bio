@@ -386,6 +386,21 @@ import {
   createGeoControlNetCommands,
   resolveControlNetSpec,
 } from './geo-control-net-commands.js'
+import {
+  DEFAULT_NURBS_SURFACE_POLES,
+  NURBS_SURFACE_COMMAND_IDS,
+  buildDefaultNurbsSurfaceFields,
+  isNurbsSurfaceObject,
+  movedPoles,
+  nurbsSurfaceEditReason,
+  nurbsSurfaceNativeSpec,
+  nurbsSurfacePoles,
+  nurbsSurfaceSummary,
+  normalizePoleSelection,
+  poleSelectionText,
+  selectPole,
+} from './geo-nurbs-surface.js'
+import { createGeoNurbsSurfaceCommands } from './geo-nurbs-surface-commands.js'
 import { createGeoGumballCommands } from './geo-gumball-commands.js'
 import {
   createGumballState,
@@ -1081,6 +1096,16 @@ export default {
      * 时只报原因、不发请求。控制网/未修剪面画在独立覆盖层上，不写文档。
      */
     const controlNetSession = createControlNetSession()
+    /**
+     * P293 文档级 NURBS 曲面：当前控制点编辑的对象与极点选择。
+     *
+     * 与 `controlNetSession`（S5 原生临时会话）并存但互不干扰：这里的 net 来自
+     * **文档对象**，拖极点先写文档（一条 undo），再由 `surfaceSession` 按新定义
+     * 让 native sidecar 重建面；`controlNetSession` 仍负责命令「控制网曲面…」
+     * 的临时会话。
+     */
+    let nurbsSurfaceEditTarget = null
+    let nurbsSurfaceSelection = []
     /**
      * B-rep 编辑会话（P181/M4）：实体 → /api/solid/brep 的圆角/倒角/抽壳/偏移/
      * 加厚/截面结果。结果独立于源 body（不替换），视口按显示模式叠加。
@@ -3255,6 +3280,27 @@ export default {
           onDragControlPoint: (point, position) => commitControlPointDrag(point, position),
           // S5：原生控制网极点拖动松手 → SetPole（一次请求 + 重建未修剪面）。
           onSetControlNetPole: (entry, position) => commitControlNetPoleDrag(entry, position),
+          // P293：文档级 NURBS 曲面极点拖动 → 写文档（一条 undo）+ native 重建面。
+          // 不在文档编辑模式时退回 S5 临时控制网会话（同一覆盖层，两种来源）。
+          onSetControlNetPoles: (entries) => {
+            if (nurbsSurfaceEditTarget !== null) {
+              return commitNurbsSurfacePoleDrag(entries)
+            }
+            const primary = Array.isArray(entries) ? entries[0] : null
+            if (primary === undefined) return { ok: false }
+            return commitControlNetPoleDrag(
+              { u: primary.u, v: primary.v, position: [...primary.position] },
+              [...primary.position],
+            )
+          },
+          onSelectControlNetPole: (entry, modifiers) => {
+            if (nurbsSurfaceEditTarget === null) return undefined
+            return nurbsSurfaceActions.selectPole(entry, modifiers)
+          },
+          onBoxSelectControlNetPoles: (hits, modifiers) => {
+            if (nurbsSurfaceEditTarget === null) return undefined
+            return nurbsSurfaceActions.boxSelect(hits, modifiers)
+          },
           onDoubleClick: () => pickController.handleDoubleClick(),
           // P236 交互式绘制：视口只负责把“光标点/取点”交上来，预览与状态机
           // 在命令层（绘制不改变文档选择，也不要求命中已有点对象）。
@@ -5900,6 +5946,220 @@ export default {
       notify,
       refreshRibbon: () => api.refreshRibbon?.(),
       actions: controlNetActions,
+    })
+
+    /* ───────────── P293 文档级 NURBS 曲面：创建 / 控制点编辑 / 拖极点写文档 ───────────── */
+
+    /** 文档对象 → 覆盖层用的控制网快照（极点来自文档；面由 surfaceSession 画）。 */
+    function nurbsSurfaceControlNetOf(object) {
+      const poles = nurbsSurfacePoles(object)
+      if (poles === null) return null
+      return {
+        surfaceId: object.id,
+        degreeU: object.degreeU,
+        degreeV: object.degreeV,
+        poles,
+        weights:
+          Array.isArray(object.weights) && object.weights.length > 0
+            ? object.weights.map((row) => [...row])
+            : null,
+        rational: Array.isArray(object.weights) && object.weights.length > 0,
+        knotsU: Array.isArray(object.knotsU) ? [...object.knotsU] : [],
+        knotsV: Array.isArray(object.knotsV) ? [...object.knotsV] : [],
+        multiplicitiesU: Array.isArray(object.multiplicitiesU)
+          ? [...object.multiplicitiesU]
+          : [],
+        multiplicitiesV: Array.isArray(object.multiplicitiesV)
+          ? [...object.multiplicitiesV]
+          : [],
+        periodic: false,
+      }
+    }
+
+    /** 刷新覆盖层：编辑中的对象变了就重画极点网（面由曲面会话负责）。 */
+    function refreshNurbsSurfaceEditOverlay(state = geoSession.getState()) {
+      if (nurbsSurfaceEditTarget === null) return
+      const object = (state.document?.objects ?? []).find(
+        (candidate) => candidate?.id === nurbsSurfaceEditTarget,
+      )
+      if (object === undefined || !isNurbsSurfaceObject(object)) {
+        nurbsSurfaceEditTarget = null
+        nurbsSurfaceSelection = []
+        geoOverlay?.setControlNet?.(null)
+        geoOverlay?.setControlNetEditable?.(false)
+        geoOverlay?.setControlNetPoleSelectMode?.(false)
+        return
+      }
+      const net = nurbsSurfaceControlNetOf(object)
+      if (net === null) return
+      geoOverlay?.setControlNet?.({ net, face: null })
+      const keys = new Set(net.poles.map((_row, u) => net.poles[u].map((_p, v) => `${u}:${v}`)).flat())
+      nurbsSurfaceSelection = nurbsSurfaceSelection.filter((entry) =>
+        keys.has(`${entry.u}:${entry.v}`),
+      )
+      geoOverlay?.setControlNetPoleSelection?.(nurbsSurfaceSelection)
+    }
+
+    /** 把极点选择集同步到覆盖层（命令层是唯一事实来源）。 */
+    function applyNurbsSurfaceSelection(selection) {
+      nurbsSurfaceSelection = normalizePoleSelection(selection)
+      geoOverlay?.setControlNetPoleSelection?.(nurbsSurfaceSelection)
+      return nurbsSurfaceSelection
+    }
+
+    /** 退出控制点编辑（清覆盖层/选择/框选模式；不写文档）。 */
+    function exitNurbsSurfaceEdit(silent = false) {
+      const had = nurbsSurfaceEditTarget
+      nurbsSurfaceEditTarget = null
+      nurbsSurfaceSelection = []
+      geoOverlay?.setControlNet?.(null)
+      geoOverlay?.setControlNetEditable?.(false)
+      geoOverlay?.setControlNetPoleSelectMode?.(false)
+      if (had !== null && silent !== true) {
+        notify(`已退出 ${String(had)} 的控制点编辑。`, 'info')
+      }
+      api.refreshRibbon?.()
+      return { ok: true, exited: had !== null }
+    }
+
+    /**
+     * 拖极点松手：整批极点写进文档（一条 undo）。
+     *
+     * 顺序：先写文档（唯一事实来源），成功后覆盖层按新极点重画；面由
+     * `surfaceSession` 的文档订阅按新定义让 native sidecar 重建（只改坐标时
+     * 走 setPole 增量，不新建 sidecar 曲面）。文档写入失败时覆盖层保持旧网，
+     * 不会出现"画面动了、文档没动"。
+     */
+    async function commitNurbsSurfacePoleDrag(entries) {
+      const target = nurbsSurfaceEditTarget
+      if (target === null) return { ok: false, message: '当前不在 NURBS 控制点编辑模式。' }
+      const state = geoSession.getState()
+      const object = (state.document?.objects ?? []).find((candidate) => candidate?.id === target)
+      if (object === undefined || !isNurbsSurfaceObject(object)) {
+        return { ok: false, message: `曲面 ${String(target)} 已不存在，无法写极点。` }
+      }
+      const poles = movedPoles(
+        object.poles,
+        (Array.isArray(entries) ? entries : []).map((entry) => ({
+          u: entry.u,
+          v: entry.v,
+          position: entry.position,
+        })),
+      )
+      if (poles === null) {
+        return { ok: false, message: '极点更新参数不合法（下标越界或坐标非有限数）。' }
+      }
+      const result = await geoSession.update(target, { poles })
+      if (!result.ok) return result
+      const next = geoSession.getState()
+      const fresh = (next.document?.objects ?? []).find((candidate) => candidate?.id === target)
+      if (fresh !== undefined) {
+        const net = nurbsSurfaceControlNetOf(fresh)
+        if (net !== null) geoOverlay?.setControlNet?.({ net, face: null })
+      }
+      const count = Array.isArray(entries) ? entries.length : 0
+      notify(
+        `已移动 ${count} 个极点（写入文档，一条 undo；native sidecar 重建面）。`,
+        'info',
+      )
+      return { ok: true, objectId: target, moved: count, patch: { poles } }
+    }
+
+    const nurbsSurfaceActions = {
+      create: async () => {
+        const built = buildDefaultNurbsSurfaceFields(DEFAULT_NURBS_SURFACE_POLES)
+        if (built.ok !== true) return built
+        const result = await geoSession.create({ kind: 'nurbs-surface', ...built.fields })
+        if (result.ok !== true) return result
+        const id = typeof result.id === 'string' && result.id !== '' ? result.id : null
+        if (id !== null) {
+          geoSession.selectMany([id])
+        }
+        const state = geoSession.getState()
+        const object = (state.document?.objects ?? []).find((candidate) => candidate?.id === id)
+        notify(
+          object === undefined
+            ? '已创建 NURBS 曲面（一条 undo）。'
+            : `已创建 NURBS 曲面 ${id}：${nurbsSurfaceSummary(object)}；一条 undo。` +
+                '用「控制点编辑」拖极点。',
+          'info',
+        )
+        api.refreshRibbon?.()
+        return { ok: true, id }
+      },
+      edit: async () => {
+        // 再点一次 = 退出（切换语义；用户不需要第二条命令）。
+        if (nurbsSurfaceEditTarget !== null) return exitNurbsSurfaceEdit()
+        const control = controlNetSession.getState()
+        const reason = nurbsSurfaceEditReason(geoSession.getState(), control.status)
+        if (reason !== null) return { ok: false, message: reason }
+        const state = geoSession.getState()
+        const selected = Array.isArray(state.selectedIds) ? state.selectedIds : []
+        const objectId = selected[0]
+        const object = (state.document?.objects ?? []).find(
+          (candidate) => candidate?.id === objectId,
+        )
+        if (object === undefined || !isNurbsSurfaceObject(object)) {
+          return { ok: false, message: `选中的对象 ${String(objectId)} 不是 NURBS 曲面。` }
+        }
+        const net = nurbsSurfaceControlNetOf(object)
+        if (net === null) {
+          return { ok: false, message: `曲面 ${String(objectId)} 的极点网格无效，无法进入控制点编辑。` }
+        }
+        if (nurbsSurfaceNativeSpec(object) === null) {
+          return {
+            ok: false,
+            message: `曲面 ${String(objectId)} 的次数/极点不自洽，无法由 native 重建面。`,
+          }
+        }
+        nurbsSurfaceEditTarget = objectId
+        nurbsSurfaceSelection = []
+        geoOverlay?.setControlNet?.({ net, face: null })
+        geoOverlay?.setControlNetEditable?.(true)
+        geoOverlay?.setControlNetPoleSelectMode?.(true)
+        geoOverlay?.setControlNetPoleSelection?.([])
+        notify(
+          `控制点编辑 ${String(objectId)}：${nurbsSurfaceSummary(object)}。` +
+            '点选/Shift 加选/框选极点，拖极点写文档（一条 undo）；再点一次命令退出。',
+          'info',
+        )
+        api.refreshRibbon?.()
+        return { ok: true, objectId }
+      },
+      off: async () => exitNurbsSurfaceEdit(),
+      selectPole: (entry, modifiers = {}) => {
+        if (nurbsSurfaceEditTarget === null) return []
+        if (entry === null || entry === undefined) return applyNurbsSurfaceSelection([])
+        const mode =
+          modifiers.append === true || modifiers.additive === true ? 'add' : 'replace'
+        return applyNurbsSurfaceSelection(
+          selectPole(nurbsSurfaceSelection, entry.u, entry.v, mode),
+        )
+      },
+      boxSelect: (hits, modifiers = {}) => {
+        if (nurbsSurfaceEditTarget === null) return []
+        const base =
+          modifiers.append === true || modifiers.additive === true
+            ? nurbsSurfaceSelection
+            : []
+        const merged = new Map(base.map((entry) => [`${entry.u}:${entry.v}`, entry]))
+        for (const hit of Array.isArray(hits) ? hits : []) {
+          merged.set(`${hit.u}:${hit.v}`, { u: hit.u, v: hit.v })
+        }
+        return applyNurbsSurfaceSelection([...merged.values()])
+      },
+    }
+
+    const nurbsSurfaceCommands = createGeoNurbsSurfaceCommands({
+      getGeoState: () => geoSession.getState(),
+      getControlState: () => controlNetSession.getState(),
+      getEditTarget: () => nurbsSurfaceEditTarget,
+      notify,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      actions: {
+        create: () => nurbsSurfaceActions.create(),
+        edit: () => nurbsSurfaceActions.edit(),
+      },
     })
 
     /* ──────────────── 按曲线创建曲面（P238 → P289 命令行提示） ──────────────── */
@@ -8736,6 +8996,7 @@ export default {
       ...surfaceCommands,
       ...surfaceAnalysisCommands,
       ...controlNetCommands,
+      ...nurbsSurfaceCommands,
       ...editCommands,
       ...groupCommands,
       ...clipboardCommands,
@@ -10007,6 +10268,10 @@ export default {
         // 都让 dock 的共享版本 +1，AI 提案应用前据此发现"文档已被改过"。
         if (!first && nextDocument !== null) commandDockTab?.noteDocumentChange?.()
       }
+      // P293：文档变化（拖极点写入/撤销/重开）→ 编辑中的控制网覆盖层跟随文档。
+      if (nurbsSurfaceEditTarget !== null) {
+        refreshNurbsSurfaceEditOverlay(geoSession.getState())
+      }
       geoStatusHandle?.update?.()
       layerStatusHandle?.update?.()
       blockEditStatusHandle?.update?.()
@@ -10658,6 +10923,53 @@ export default {
       }),
       /** 原生控制网会话（验收直接驱动；与命令走同一份请求/归一化）。 */
       controlNetSession,
+      /**
+       * P293 文档级 NURBS 曲面（验收/调试直接驱动；与命令走同一批函数）。
+       *
+       * - `object(objectId)`：文档对象摘要（极点、次数、闭合）；
+       * - `edit`：{target, selection, summary, overlay, poles}；
+       * - `enter/exit/create`：与命令 same path；
+       * - `selectPole/boxSelectPoles/movePole/movePoles`：与视口指针路径同一批
+       *   纯函数 + 写文档入口（一次 undo）。
+       */
+      nurbsSurface: (objectId) => {
+        const state = geoSession.getState()
+        const id =
+          typeof objectId === 'string' && objectId !== ''
+            ? objectId
+            : state.selectedId
+        const object = findObject(state.document, id)
+        if (object === undefined || !isNurbsSurfaceObject(object)) return null
+        return {
+          objectId: object.id,
+          summary: nurbsSurfaceSummary(object),
+          poles: nurbsSurfacePoles(object),
+          nativeSpec: nurbsSurfaceNativeSpec(object),
+          descriptor: describeObject(state.document, object.id),
+          surface: surfaceSession.getInfo(object.id) ?? null,
+          mesh: surfaceSession.get?.(object.id)?.mesh ?? null,
+        }
+      },
+      nurbsSurfaceEdit: () => ({
+        target: nurbsSurfaceEditTarget,
+        selection: normalizePoleSelection(nurbsSurfaceSelection),
+        text: poleSelectionText(nurbsSurfaceSelection),
+        overlay: geoOverlay?.controlNetInfo?.() ?? null,
+        markers: geoOverlay?.controlNetMarkers?.() ?? [],
+        poles: geoOverlay?.controlNetPoleSelection?.() ?? [],
+        drag: geoOverlay?.controlNetDragInfo?.() ?? null,
+      }),
+      createNurbsSurface: () => nurbsSurfaceActions.create(),
+      enterNurbsSurfaceEdit: () => nurbsSurfaceActions.edit(),
+      exitNurbsSurfaceEdit: () => nurbsSurfaceActions.off(),
+      selectNurbsSurfacePole: (u, v, modifiers) =>
+        nurbsSurfaceActions.selectPole({ u, v }, modifiers ?? {}),
+      boxSelectNurbsSurfacePoles: (poles, modifiers) =>
+        nurbsSurfaceActions.boxSelect(poles ?? [], modifiers ?? {}),
+      moveNurbsSurfacePoles: (moves) => commitNurbsSurfacePoleDrag(moves ?? []),
+      nurbsSurfacePoleSelection: () => geoOverlay?.controlNetPoleSelection?.() ?? [],
+      selectNurbsSurfacePolesByRect: (drag, modifiers) =>
+        geoOverlay?.selectByRect?.(drag, modifiers ?? {}) ?? null,
       setSection: (values) => applySectionValues(values ?? {}),
       setDisplayMode: (mode) => setDisplayMode(mode),
       cycleDisplay: () => cycleDisplayMode(),
