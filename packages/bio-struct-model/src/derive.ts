@@ -42,6 +42,8 @@ import {
   TAPER_TOTAL_SEGMENTS_MAX,
   TRUSS_COROTATIONAL_ELEMENT_TYPE,
   caseAnalysisType,
+  describeSurfacePlanarity,
+  inspectSurface,
   createBuiltinSectionShapeRegistry,
   frameAxes,
   groupMembershipOf,
@@ -82,6 +84,9 @@ import {
   solidElementTypeForVertexCount,
   solidVolumeIssue,
   surfaceCornerCount,
+  SURFACE_SOLVER_PLANARITY_TOLERANCE,
+  surfacePlanarity,
+  surfacePlanarityExceedsSolverTolerance,
   STANDARD_GRAVITY,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
@@ -443,16 +448,15 @@ function assertDocumentLink(link: DocumentLink): void {
 面单元结点来自 `corners`，而构件端点锚点（支座 / 结点荷载）
  *    按 `points` 落结点——两者不一致时锚点会落在不存在的坐标上，
  *    或（更糟）被当成另一根构件的结点。必须在派生阶段显式失败。
- *  - 相邻角点在结点容差内不重合、面积非零：否则 `nodeOf` 会把两个角点合并
- *    成同一结点，内核收到退化单元才报错，错误离原因太远。
+ *  - 任意两点在结点容差内不重合、面积非零、四边形不自交：否则 `nodeOf` 会把
+ *    两个角点合并成同一结点，或内核收到退化 / 自交单元才报错（错误离原因太远）。
+ *    判定来自 `surface-quality.ts` 的单一实现（编辑入口、文档、IR 校验共用）。
  *
- * 共面性**不**在这里阻断：内核 `Shell4` 用对角线叉积定法向，会把翘曲四边形投影到
- * 自己的局部平面（近似）；文档校验对非共面给 warning（`member-corners-non-planar`）。
+ * 共面性**不**在这里按 shell 阻断：内核 `Shell4` 用对角线叉积定法向，会把翘曲
+ * 四边形投影到自己的局部平面（近似）；文档校验对壳的超 1e-9 给 warning。
+ * **纯板 / 纯膜**由 `assertPlanarSurface` 按 1e-9 阻断（`surface-warped-unsupported`），
+ * 因为方向约束只对平面有定义、内核不做投影。
  * 三角面三点自然共面，没有这条检查。
- *
- * 顺序**不做**自交判定：自交多边形（"8"字形）的 Newell 面积可能非零，三角化
- * 阶段（`plan-dxf.ts` 的耳切）会把它判成"非简单多边形"并 skipped；文档层手写
- * 一块自交面属于用户明确的错误几何，派生只保证"面积非零、结点不重合"。
  */
 export type SurfaceCornerSet =
   | readonly [Point3, Point3, Point3]
@@ -503,50 +507,18 @@ function surfaceCorners(member: StructMember, tolerance: number): SurfaceCornerS
     )
   }
 
-  for (const [index, corner] of corners.entries()) {
-    const next = corners[(index + 1) % corners.length]
-    if (next === undefined) continue
-    if (sameNode(corner, next)) {
-      throw new Error(
-        `member-corners-degenerate: 构件 ${member.id}（${member.kind}）的 corners 第 ${index + 1} 个与第 ` +
-          `${((index + 1) % corners.length) + 1} 个角点在结点容差（${tolerance} m）内重合；` +
-          '两个角点会被合并成同一结点，面单元退化成零面积（三角面）/ 退化四边形。请修正几何。',
-      )
-    }
-  }
-
-  // Newell 法向量（以 corners[0] 为原点，避免大坐标的相消误差）：|N| = 2×面积。
-  const origin = corners[0]
-  let nx = 0
-  let ny = 0
-  let nz = 0
-  let edgeScale = 0
-  for (const [index, corner] of corners.entries()) {
-    const next = corners[(index + 1) % corners.length]
-    if (next === undefined) continue
-    const ax = corner[0] - origin[0]
-    const ay = corner[1] - origin[1]
-    const az = corner[2] - origin[2]
-    const bx = next[0] - origin[0]
-    const by = next[1] - origin[1]
-    const bz = next[2] - origin[2]
-    nx += ay * bz - az * by
-    ny += az * bx - ax * bz
-    nz += ax * by - ay * bx
-    edgeScale = Math.max(edgeScale, Math.hypot(bx - ax, by - ay, bz - az))
-  }
-  if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nz)) {
+  // 病态几何（重复点 / 零面积 / 自交）与平面度都由 `surface-quality.ts` 的
+  // 同一份判定给出；派生只把 error 级问题翻成自己的错误码与文案。
+  // 不在这里另写阈值：编辑入口、文档校验、IR 校验、femrs 内核看到的必须是同一标准。
+  const quality = inspectSurface(corners, { nodeTolerance: tolerance })
+  for (const pathology of quality.pathologies) {
+    if (pathology.severity !== 'error') continue
+    const code =
+      pathology.code === 'self-intersecting'
+        ? 'member-corners-self-intersecting'
+        : 'member-corners-degenerate'
     throw new Error(
-      `构件 ${member.id}（${member.kind}）的 corners 面积计算出非有限值；请检查坐标是否溢出。`,
-    )
-  }
-  const doubleArea = Math.hypot(nx, ny, nz)
-  // 相对阈值：面积量级是 edgeScale²；零面积/共线在这里就挡住，不留给内核。
-  if (edgeScale <= 0 || doubleArea <= 1e-12 * edgeScale * edgeScale) {
-    throw new Error(
-      `member-corners-degenerate: 构件 ${member.id}（${member.kind}）的 ${corners.length} 个 corners 共线或面积为零` +
-        `（2×面积 = ${doubleArea}，最长边 ${edgeScale} m）；面单元的雅可比会为零，内核必然拒绝。` +
-        '请检查角点顺序与坐标。',
+      `${code}: 构件 ${member.id}（${member.kind}）的 ${pathology.message}`,
     )
   }
   return corners
@@ -684,9 +656,6 @@ function isLoadOnlyMember(member: StructMember): boolean {
   return isSurfaceKind(member.kind) && memberSurfaceBehavior(member) === 'none'
 }
 
-/** 平面性容差（与内核、IR 校验同一数值）。P4.2 起不再使用轴对齐容差。 */
-const P4_SURFACE_PLANARITY_TOL = 1e-9
-
 /**
  * 纯板 / 纯膜的**平面性**校验（派生层，P4.2 起不再要求轴对齐）。
  *
@@ -697,47 +666,30 @@ const P4_SURFACE_PLANARITY_TOL = 1e-9
  * 这里只保留内核仍然拒绝的**翘曲（非平面）四边形**：方向约束按面法向定义，
  * 而翘曲面没有单一法向（内核报 `INCLINED_SURFACE_NOT_SUPPORTED`）。
  *
- * 为什么派生层先拦：内核只报单元 id；派生层知道**构件 id、行为、角点顺序**，
- * 错误文案能直接告诉用户"哪块面、为什么、改成 shell 还是细分网格"。
- * 两者用同一阈值，避免"派生通过、内核拒绝"。
+ * 判据与阈值来自 `surface-quality.ts`（`|e1·e3| > 1e-9`，方向余弦），与内核
+ * `shell4.rs` 的 `AXIS_ALIGN_TOL` 同式同值；**建模**层的 5e-10 更严，所以派生
+ * 不会比建模更容易放行。为什么派生层也拦：内核只报单元 id；派生层知道**构件
+ * id、行为、角点顺序**，错误文案能直接告诉用户"哪块面、为什么、改成 shell 还是
+ * 细分网格"。
  */
 function assertPlanarSurface(
   member: StructMember,
   type: string,
   corners: readonly [Point3, Point3, Point3, Point3],
 ): void {
-  const [p1, p2, p3, p4] = corners
-  const d1: Point3 = [p3[0] - p1[0], p3[1] - p1[1], p3[2] - p1[2]]
-  const d2: Point3 = [p4[0] - p2[0], p4[1] - p2[1], p4[2] - p2[2]]
-  const nx = d1[1] * d2[2] - d1[2] * d2[1]
-  const ny = d1[2] * d2[0] - d1[0] * d2[2]
-  const nz = d1[0] * d2[1] - d1[1] * d2[0]
-  const length = Math.hypot(nx, ny, nz)
-  if (!Number.isFinite(length) || length <= 0) {
+  const planarity = surfacePlanarity(corners)
+  if (planarity === undefined) {
     throw new Error(
       `surface-orientation-degenerate: 构件 ${member.id} 是面（${member.kind}），派生为 ${type} 时` +
-        `法向长度为 ${String(length)}：四个角点共线 / 重合 / 坐标非有限，无法确定面法向。` +
+        '四个角点共线 / 重合 / 坐标非有限，无法确定面法向与局部 e1。' +
         '请修正 corners 的坐标或顺序。',
     )
   }
-  const e3: Point3 = [nx / length, ny / length, nz / length]
-  const ex = p2[0] - p1[0]
-  const ey = p2[1] - p1[1]
-  const ez = p2[2] - p1[2]
-  const edgeLength = Math.hypot(ex, ey, ez)
-  if (!Number.isFinite(edgeLength) || edgeLength <= 0) {
-    throw new Error(
-      `surface-orientation-degenerate: 构件 ${member.id}（${member.kind}）派生为 ${type} 时` +
-        '1→2 边长度为零，无法确定局部 e1。请检查 corners 顺序与坐标。',
-    )
-  }
-  const e1: Point3 = [ex / edgeLength, ey / edgeLength, ez / edgeLength]
-  const planarity = Math.abs(e3[0] * e1[0] + e3[1] * e1[1] + e3[2] * e1[2])
-  if (planarity > P4_SURFACE_PLANARITY_TOL) {
+  if (surfacePlanarityExceedsSolverTolerance(planarity)) {
     throw new Error(
       `surface-warped-unsupported: 构件 ${member.id} 是面（${member.kind}），派生为 ${type} 时` +
-        `不是平面四边形：|e1·e3| = ${formatNumber(planarity)} > ` +
-        `${P4_SURFACE_PLANARITY_TOL.toExponential(0)}（[INCLINED_SURFACE_NOT_SUPPORTED]）。` +
+        `不是平面四边形：${describeSurfacePlanarity(planarity)} > ` +
+        `${SURFACE_SOLVER_PLANARITY_TOLERANCE.toExponential(0)}（[INCLINED_SURFACE_NOT_SUPPORTED]）。` +
         'P4.2 的自动结点局部基按**面法向**定义，翘曲面没有单一法向；' +
         '请改用 shell（完整壳会做翘曲理想化）或细分网格。' +
         '倾斜 / 竖直**平面**已支持（不再要求轴对齐）。',

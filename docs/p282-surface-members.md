@@ -16,14 +16,24 @@
   - **一条 undo**：create / update / remove 都走同一条 store 命令 + `recordEditRequest`。
 - 校验（全部失败零写入）：
   - 角点个数不是 3 / 4、坐标不是有限数；
-  - 重复点（结点容差 1e-6 m）、共线 / 面积 0；
-  - 四角面非共面（容差与文档校验器一致，HTTP 入口 fail-closed）；
-  - 四角面自交（"蝴蝶结"，按法向主平面投影做二维线段相交）；
+  - 病态几何：重复点（结点容差 1e-6 m）、零面积 / 共线、四角面自交
+    （"蝴蝶结"，按法向主平面投影做二维线段相交）——判据与阈值来自
+    `packages/bio-struct-analysis/src/surface-quality.ts` 的**单一实现**；
+  - 四角面平面度：单位法向方向余弦 `|e1·e3| > 5e-10` 即拒绝
+    （**建模**阈值，比派生 / 内核的 1e-9 更严；旧口径是离面距离
+    `max(1e-6, 1e-6·√(2A))` m，与求解不是同一个量）；
   - 截面类别（只能引用 `surfaceSections`）、材料存在、面截面正厚度（`none` 除外）；
   - 三角面 `behavior:none`（45° 屈服线导荷只按矩形四边推导）；
   - update 未改几何时不对旧文档的既有翘曲四角面做严格复检（改材料 / 截面不应被
     几何近似挡住）。
-- 既有面构件读取 / 求解不受影响：文档校验对四角面非共面仍只给 warning。
+- 既有面构件读取 / 求解不受影响：
+  - 完整壳（`shell`）仍允许投影——文档校验在 `|e1·e3| > 1e-9` 时只给
+    `member-corners-non-planar` warning（阈值与派生同口径），既有翘曲壳可打开 / 可求解；
+  - `plate` / `membrane` 仍拒绝：超 1e-9 在文档校验是 error、派生报
+    `surface-warped-unsupported`、内核报 `INCLINED_SURFACE_NOT_SUPPORTED`；
+  - 极端内角（<1° 或 >179°）与边长比（>1e4）只给 warning，不阻断建模 / 求解。
+
+> 阈值、分层语义与边界测试见 [P287](p287-surface-quality.md)。
 
 ## 2. 工作台 UI
 
