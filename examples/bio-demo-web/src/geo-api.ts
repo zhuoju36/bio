@@ -76,6 +76,8 @@ import {
 } from '@zhuoju36/bio-solid'
 import type { GeoCurveKernel, GeoCurveKnotEditResult } from '@zhuoju36/bio-solid'
 
+import type { GeoDxfCreateInput } from './geo-dxf.ts'
+
 /** 几何文档在 `DATA_DIR` 下的文件名（保存/打开共用，测试也按它定位）。 */
 export const GEO_DOCUMENT_FILENAME = 'arch-geo.json'
 
@@ -193,6 +195,12 @@ export interface GeoService {
    * `geo-3dm-export-failed`（文档本身由 store 保证合法，失败只可能是编码层）。
    */
   export3dm(): GeoApiResponse
+  /**
+   * `POST /api/geo/import-dxf` 的写入终点：把转换好的曲线**一次批量创建**
+   * （一条 undo）。转换/单位/解析由 `geo-dxf-api.ts` 先做完；这里只负责
+   * store 写入与快照，失败时整批零写入（`createObjects` 的既有语义）。
+   */
+  importDxf(objects: readonly GeoDxfCreateInput[]): GeoApiResponse
   /**
    * `POST /api/geo/script`：`{actions:[create|update|delete...]}`，原子执行、
    * 一条 undo；任一动作失败零写入。
@@ -3213,6 +3221,26 @@ export function createGeoService(options: GeoApiOptions): GeoService {
   }
 
   /**
+   * DXF 导入的写入终点（P294）：整批曲线一次 `createObjects` = 一条 undo。
+   *
+   * 对象落在**当前图层**（DXF 图层名未映射，导入响应会把原始图层名作为 note
+   * 带回）；空数组是幂等空操作，但调用方已在转换层挡掉"没有可导入曲线"。
+   */
+  function importDxf(objects: readonly GeoDxfCreateInput[]): GeoApiResponse {
+    if (!Array.isArray(objects) || objects.length === 0) {
+      return badRequest('DXF 导入没有可创建的曲线。', 'objects')
+    }
+    const blocked = blockEditActive()
+    if (blocked !== undefined) return blocked
+    try {
+      const ids = store.createObjects(objects)
+      return { status: 200, body: { ok: true, ids, ...snapshot() } }
+    } catch (error) {
+      return storeErrorResponse(error)
+    }
+  }
+
+  /**
    * 批量创建（P174）：响应体是 `{ok, ids, document, history}`——`ids` 与请求
    * `objects` 顺序一一对应，客户端据此选中第一段/全部交点。
    *
@@ -4710,6 +4738,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     open,
     import3dm,
     export3dm,
+    importDxf,
     script,
     aiTools,
     aiCall,

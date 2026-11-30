@@ -52,6 +52,8 @@ export const GEO_ENDPOINTS = Object.freeze({
   /** 3dm 交换（M6/P183）：导入替换当前文档，导出当前文档。 */
   import3dm: '/api/geo/import-3dm',
   export3dm: '/api/geo/export-3dm',
+  importDxf: '/api/geo/import-dxf',
+  exportDxf: '/api/geo/export-dxf',
   /** 块实例炸开（P237/B1）：{id} → {created, deleted, warnings, document, history}。 */
   blockExplode: '/api/geo/block/explode',
   /** 块定义编辑（P251/B3）：打开/保存/取消；保存 = 真实文档的一条 undo。 */
@@ -953,6 +955,82 @@ export function createGeoSession(options = {}) {
   }
 
   /**
+   * `POST /api/geo/import-dxf`（P294）：DXF 曲线 → 当前文档。
+   *
+   * 与 3dm 导入不同，这**不是**整份替换：服务端把整张 DXF 转成一批曲线，
+   * `createObjects` 一次提交 = 一条 undo，旧对象保留。成功后选中新对象
+   * （`ids`），命令层再 fit；失败（坏文件/单位不支持/无可导入曲线）零写入。
+   *
+   * @param {string} bytesBase64 DXF 文件字节的 base64
+   */
+  async function importDxf(bytesBase64) {
+    if (state.busy) return fail('正在执行其它几何操作，请稍候。', 'geo-busy')
+    if (typeof bytesBase64 !== 'string' || bytesBase64 === '') {
+      return fail('导入 DXF 需要文件字节（base64）。', 'geo-invalid-parameter')
+    }
+    return withBusy(async () => {
+      const result = await requestJson(GEO_ENDPOINTS.importDxf, {
+        payload: { bytesBase64 },
+      })
+      if (!result.ok) return result
+      const applied = applyDocument(result.payload, { keepSelection: false })
+      if (!applied.ok) return applied
+      const ids = Array.isArray(result.payload.ids)
+        ? result.payload.ids.filter((id) => typeof id === 'string')
+        : []
+      selectMany(ids)
+      return {
+        ok: true,
+        ids,
+        count: typeof result.payload.count === 'number' ? result.payload.count : ids.length,
+        skipped: Array.isArray(result.payload.skipped) ? result.payload.skipped : [],
+        notes: normalizeWarnings(result.payload.notes),
+        layers: Array.isArray(result.payload.layers) ? result.payload.layers : [],
+        insunits: result.payload.insunits ?? null,
+        document: state.document,
+        history: state.history,
+      }
+    })
+  }
+
+  /**
+   * `POST /api/geo/export-dxf`（P294）：当前文档曲线 → DXF 字节。
+   *
+   * 只读文档、不动历史；无 draft wasm 时服务端回 503，这里把原文透传。
+   * 空字节按非法响应处理（下载 0 字节文件比报错更难排查）。
+   */
+  async function exportDxf() {
+    const missing = requireDocument()
+    if (missing !== null) return missing
+    if (state.busy) return fail('正在执行其它几何操作，请稍候。', 'geo-busy')
+    return withBusy(async () => {
+      const result = await requestJson(GEO_ENDPOINTS.exportDxf, { payload: {} })
+      if (!result.ok) return result
+      const bytesBase64 =
+        typeof result.payload.bytesBase64 === 'string' ? result.payload.bytesBase64 : ''
+      if (bytesBase64 === '') {
+        return fail('DXF 导出响应缺少文件字节。', 'geo-invalid-response')
+      }
+      const filename =
+        typeof result.payload.filename === 'string' && result.payload.filename !== ''
+          ? result.payload.filename
+          : 'model.dxf'
+      return {
+        ok: true,
+        filename,
+        bytesBase64,
+        bytes: typeof result.payload.bytes === 'number' ? result.payload.bytes : 0,
+        skipped: Array.isArray(result.payload.skipped) ? result.payload.skipped : [],
+        notes: normalizeWarnings(result.payload.notes),
+        stats: result.payload.stats ?? null,
+        layers: Array.isArray(result.payload.layers) ? result.payload.layers : [],
+        document: state.document,
+        history: state.history,
+      }
+    })
+  }
+
+  /**
    * `POST /api/geo/block/explode`（P237/B1）：把一个块实例替换成展开后的普通对象。
    *
    * 一次事务 = 一条 undo；失败按原文透出（非等比缩放/缺定义/成环 → 422）。
@@ -1273,6 +1351,8 @@ export function createGeoSession(options = {}) {
     // 3dm 交换（M6/P183）：导入替换文档、导出字节（下载由命令层做）。
     import3dm,
     export3dm,
+    importDxf,
+    exportDxf,
     // 块实例炸开（P237/B1；P241 UI 入口）。
     explodeBlock,
     // 块定义编辑（P251/B3）：打开/保存/取消。

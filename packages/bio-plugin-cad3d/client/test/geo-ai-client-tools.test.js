@@ -3,7 +3,7 @@
  * （Node，无 DOM / 无 three）。
  *
  * 重点钉住：
- *  - 工具表 97 条（52 + 阶段 4 的 25 条网格/SDF + 阶段 5 的 20 条曲面/多重曲面/块）、
+ *  - 工具表 100 条（52 + 阶段 4 的 25 条网格/SDF + 阶段 5 的 20 条曲面/多重曲面/块 + P294 的 2 条 DXF）、
  *    全部 `cad.*`、impact 分类与必填参数形状；
  *  - 创建类工具走哪个会话 API、请求体长什么样、返回值是不是只有摘要；
  *  - 删除与 `cad.import_3dm` 的 `impact` 必须是 `irreversible`（确认由注册表/
@@ -63,6 +63,8 @@ function createMockSession({
   deleteLayerResult,
   export3dmResult,
   import3dmResult,
+  exportDxfResult,
+  importDxfResult,
 } = {}) {
   const calls = []
   let state = {
@@ -182,6 +184,39 @@ function createMockSession({
             { mesh: 1 },
           ),
           history: { canUndo: false, canRedo: false, depth: 0 },
+        }
+      )
+    },
+    /** DXF 交换（P294）：与 geo-session 同形的成功响应；失败可覆盖。 */
+    async exportDxf() {
+      calls.push({ method: 'exportDxf' })
+      return (
+        exportDxfResult ?? {
+          ok: true,
+          filename: 'model.dxf',
+          bytesBase64: Buffer.from('dxf-file-bytes').toString('base64'),
+          bytes: Buffer.from('dxf-file-bytes').length,
+          skipped: [{ kind: 'point', reason: '点对象不导出' }],
+          notes: ['spline 按折线近似'],
+          document,
+          history: { ...HISTORY },
+        }
+      )
+    },
+    async importDxf(bytesBase64) {
+      calls.push({ method: 'importDxf', bytesBase64 })
+      return (
+        importDxfResult ?? {
+          ok: true,
+          ids: ['cv-1', 'cv-2'],
+          count: 2,
+          skipped: [{ rawType: 'MTEXT', reason: 'MTEXT 未支持' }],
+          notes: ['DXF 图层未映射'],
+          layers: ['WALL'],
+          insunits: 6,
+          html: '',
+          document,
+          history: { canUndo: true, canRedo: false, depth: 1 },
         }
       )
     },
@@ -655,7 +690,8 @@ test('工具表：100 条、全部 cad.*、字段形状符合 ClientToolDescript
   assert.equal(
     tools.length,
     100,
-    `工具数应为 100（98 + P293 的 2 条 NURBS 曲面工具），实际 ${tools.length}`,
+    102,
+    `工具数应为 102（100 + P294 的 2 条 DXF 工具），实际 ${tools.length}`,
   )
   for (const tool of tools) {
     assert.equal(typeof tool.name, 'string')
@@ -782,6 +818,9 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
       // 阶段 3：3dm 交换
       'cad.export_3dm',
       'cad.import_3dm',
+      // 阶段 6（P294）：DXF 曲线交换
+      'cad.export_dxf',
+      'cad.import_dxf',
       // 阶段 4：SDF 客户端树
       'cad.sdf_get_state',
       'cad.sdf_create_primitive',
@@ -3312,6 +3351,77 @@ test('import_3dm：不可撤销；替换后回对象/图层/单位/warnings，�
   )
   assert.equal(failure.ok, false)
   assert.equal(failure.error, '不是合法的 3dm 文件：文件头校验失败')
+})
+
+test('export_dxf：read；触发 model.dxf 下载，回 bytes/skipped/notes', async () => {
+  const session = createMockSession()
+  const { calls, download } = createMockDownload()
+  const { byName } = table({ session, download })
+
+  const result = await call(byName, 'cad.export_dxf')
+  assert.equal(result.ok, true)
+  assert.equal(result.value.filename, 'model.dxf')
+  assert.equal(result.value.bytes, Buffer.from('dxf-file-bytes').length)
+  assert.deepEqual(result.value.skipped, [{ kind: 'point', reason: '点对象不导出' }])
+  assert.deepEqual(result.value.notes, ['spline 按折线近似'])
+  assert.deepEqual(session.calls, [{ method: 'exportDxf' }])
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].format, 'dxf')
+  assert.equal(calls[0].mime, 'application/dxf')
+
+  // 无下载能力：拒绝且不发导出请求。
+  const noDownload = await call(table({ session }).byName, 'cad.export_dxf')
+  assert.equal(noDownload.ok, false)
+  assert.match(noDownload.error, /没有下载能力/)
+  assert.equal(session.calls.length, 1)
+
+  const failing = createMockSession({
+    exportDxfResult: {
+      ok: false,
+      code: 'geo-dxf-write-failed',
+      message: 'draft_io 产物不支持写出（缺少 write_dxf）',
+    },
+  })
+  const failure = await call(table({ session: failing, download }).byName, 'cad.export_dxf')
+  assert.equal(failure.ok, false)
+  assert.equal(failure.error, 'draft_io 产物不支持写出（缺少 write_dxf）')
+})
+
+test('import_dxf：reversible；追加后回 count/ids/skipped/notes，坏 base64 本地拒绝', async () => {
+  const session = createMockSession()
+  const { byName } = table({ session })
+  const bytesBase64 = Buffer.from('dummy-dxf').toString('base64')
+
+  const result = await call(byName, 'cad.import_dxf', { bytesBase64 })
+  assert.equal(result.ok, true)
+  assert.equal(result.value.count, 2)
+  assert.deepEqual(result.value.ids, ['cv-1', 'cv-2'])
+  assert.deepEqual(result.value.notes, ['DXF 图层未映射'])
+  assert.deepEqual(result.value.skipped, [{ rawType: 'MTEXT', reason: 'MTEXT 未支持' }])
+  assert.equal(result.value.insunits, 6)
+  assert.equal(result.value.history.depth, 1)
+  assert.deepEqual(session.calls, [{ method: 'importDxf', bytesBase64 }])
+
+  const before = session.calls.length
+  const empty = await call(byName, 'cad.import_dxf', { bytesBase64: '' })
+  assert.match(empty.error, /bytesBase64/)
+  const bad = await call(byName, 'cad.import_dxf', { bytesBase64: '====' })
+  assert.match(bad.error, /标准 base64/)
+  assert.equal(session.calls.length, before)
+
+  // 服务端拒绝（坏文件/无可导入曲线）：原文透传。
+  const failing = createMockSession({
+    importDxfResult: {
+      ok: false,
+      code: 'geo-dxf-parse-failed',
+      message: 'DXF 解析失败：DXF 读取器初始化失败',
+    },
+  })
+  const failure = await call(table({ session: failing }).byName, 'cad.import_dxf', {
+    bytesBase64,
+  })
+  assert.equal(failure.ok, false)
+  assert.equal(failure.error, 'DXF 解析失败：DXF 读取器初始化失败')
 })
 
 /* ─────────────── P281：网格编辑 / 切割 / 分析工具 ─────────────── */

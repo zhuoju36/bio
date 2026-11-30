@@ -85,6 +85,7 @@ import {
   dispatchGeoSurfaceAction,
   resolveGeoSurfaceRoute,
 } from './src/geo-surface-api.ts'
+import { createGeoDxfGateway, geoDxfExportRequest, geoDxfImportRequest } from './src/geo-dxf-api.ts'
 import { surfaceAnalysisResponse } from './src/surface-analysis.ts'
 import {
   NATIVE_BREP_PATH,
@@ -3835,6 +3836,43 @@ async function handleRequest(
         writeGeoApiResponse(response, geoService.aiTools())
         return
       }
+      // DXF 曲线交换（P294）：导入/导出共用同一个 draft-rs wasm 产物。
+      // 无 wasm 时 `createGeoDxfGateway` 返回 503（不伪造 DXF）；请求体解析
+      // 与转换在 `src/geo-dxf-api.ts`，这里只读 body 并写帧。
+      if (url.pathname === '/api/geo/import-dxf' || url.pathname === '/api/geo/export-dxf') {
+        if (request.method !== 'POST') {
+          json(response, 405, {
+            ok: false,
+            error: {
+              code: 'geo-dxf-method-not-allowed',
+              message: 'DXF 导入/导出只接受 POST。',
+            },
+          })
+          return
+        }
+        const text = await readBody(request)
+        let dxfBody: unknown
+        try {
+          dxfBody = text.trim() === '' ? {} : JSON.parse(text)
+        } catch {
+          json(response, 400, {
+            ok: false,
+            error: {
+              code: 'geo-invalid-parameter',
+              message: '请求体不是合法 JSON',
+              field: 'body',
+            },
+          })
+          return
+        }
+        const gateway = createGeoDxfGateway()
+        const result =
+          url.pathname === '/api/geo/export-dxf'
+            ? await geoDxfExportRequest({ service: geoService, gateway })
+            : await geoDxfImportRequest({ service: geoService, gateway, payload: dxfBody })
+        json(response, result.status, result.body)
+        return
+      }
       // 曲面文档对象 → 内核 spec（P172）：只读查询，判定与响应体在 `src/geo-api.ts`。
       // `surface-spec` 与 `/api/geo/surface/*` 是两条路由（前者是文档层，后者是内核），
       // 必须在下面的 `shape` / `surface` 前缀分发之前消费掉。
@@ -3992,7 +4030,7 @@ async function handleRequest(
         'polysurfaces/recapture、delete、' +
             'layers、layers/update、layers/delete、layers/current、layers/assign、block/explode、' +
             'block/edit/open、block/edit/save、block/edit/cancel、' +
-            'import-3dm、export-3dm、script、ai/tools、ai/call、' +
+            'import-3dm、export-3dm、import-dxf、export-dxf、script、ai/tools、ai/call、' +
             'curve、curve/trim、curve/offset、curve/intersect、curve/project、curve/dispose、' +
             'undo、redo、save、open、new。',
         },
