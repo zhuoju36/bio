@@ -87,6 +87,53 @@ test('会话：创建 → 追加事件 → flush → 新实例加载后事件与
   }
 })
 
+test('会话：rules_applied 投影到快照 lastRules（每 turn {id,version,sha256} 可读）', async () => {
+  const { store, dir, dispose } = await withStore()
+  try {
+    store.create('s-rules123456')
+    store.appendClientEvents('s-rules123456', [
+      { type: 'turn_started', data: { turnId: 'turn-1' } },
+      {
+        type: 'rules_applied',
+        data: {
+          turnId: 'turn-1',
+          profile: 'struct',
+          rules: [
+            { id: 'common', version: '1', sha256: 'a'.repeat(64) },
+            { id: 'struct', version: '2', sha256: 'b'.repeat(64) },
+          ],
+          truncated: ['struct'],
+          omitted: [],
+          chars: 1200,
+        },
+      },
+    ])
+    const snapshot = store.get('s-rules123456')
+    assert.ok(snapshot)
+    assert.equal(snapshot.lastRules?.profile, 'struct')
+    assert.deepEqual(
+      snapshot.lastRules?.rules.map((rule) => [rule.id, rule.version]),
+      [
+        ['common', '1'],
+        ['struct', '2'],
+      ],
+    )
+    assert.deepEqual(snapshot.lastRules?.truncated, ['struct'])
+    assert.equal(snapshot.lastRules?.chars, 1200)
+    await store.flush()
+
+    // 落盘 → 新实例恢复：规则记录不能只活在内存里。
+    const reloaded = new AiSessionStore({ dir, warn: () => {} })
+    await reloaded.load()
+    assert.deepEqual(
+      reloaded.get('s-rules123456')?.lastRules?.rules.map((rule) => rule.id),
+      ['common', 'struct'],
+    )
+  } finally {
+    await dispose()
+  }
+})
+
 test('会话：上次 turn 没结束（刷新/重启）→ interrupted=true，消息仍可恢复', async () => {
   const { store, dir, dispose } = await withStore()
   try {
