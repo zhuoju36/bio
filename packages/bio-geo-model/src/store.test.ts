@@ -2564,3 +2564,85 @@ test('多重曲面（P261）：逐面 triangleCount 与 faceColors patch / 保�
   assert.equal(reopened.topology.faces[1]?.triangleCount, 1)
   assert.deepEqual(reopened.faceColors, {})
 })
+
+test('多重曲面（P266）：重建快照一条 undo，保留样式/溯源并按新面数裁剪逐面颜色', () => {
+  const store = new GeoStore()
+  const brepBase64 = Buffer.from('fake-brep-p266').toString('base64')
+  const meshOf = (withNormals: number | undefined) => ({
+    positions: Float32Array.from([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]),
+    indices: Uint32Array.from([0, 1, 2, 0, 2, 3]),
+    ...(withNormals === undefined ? {} : { normals: Float32Array.from([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]) }),
+  })
+  const id = store.createPolySurface({
+    brepBase64,
+    topology: {
+      solid: false,
+      faces: [
+        { area: 16, triangleCount: 1 },
+        { area: 9, triangleCount: 1 },
+      ],
+      edges: [{ points: [[0, 0, 0], [4, 0, 0]], faceIndices: [0, 1] }],
+    },
+    mesh: meshOf(2),
+    area: 25,
+    bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+    valid: true,
+    editHistory: [{ op: 'split', sourceId: 'sf-9', faces: [0, 1] }],
+    style: { name: '面块', color: '#112233' },
+  })
+  store.updatePolySurface(id, { faceColors: { '0': '#FF0000', '1': '#00FF00' } })
+  const before = findGeoObject(store.document, id)
+  assert.ok(before?.kind === 'polysurface')
+  assert.equal(before.editHistory?.[0]?.op, 'split')
+  const depthBefore = store.history.depth
+
+  // 重建：面数从 2 → 1（内核重写了 B-Rep），面积一起变。
+  store.recapturePolySurface(id, {
+    brepBase64: Buffer.from('fake-brep-p266-rebuilt').toString('base64'),
+    topology: {
+      solid: false,
+      faces: [{ area: 25, triangleCount: 2 }],
+      edges: [{ points: [[0, 0, 0], [4, 0, 0]], faceIndices: [0] }],
+    },
+    mesh: meshOf(1),
+    area: 25,
+    bounds: { min: [0, 0, 0], max: [2, 2, 0] },
+    valid: true,
+  })
+  assert.equal(store.history.depth, depthBefore + 1)
+  const rebuilt = findGeoObject(store.document, id)
+  assert.ok(rebuilt?.kind === 'polysurface')
+  if (rebuilt?.kind !== 'polysurface') return
+  assert.equal(rebuilt.id, id)
+  assert.equal(rebuilt.topology.faces.length, 1)
+  assert.equal(rebuilt.mesh.triangleCount, 2)
+  assert.equal(rebuilt.area, 25)
+  assert.deepEqual(rebuilt.bounds.max, [2, 2, 0])
+  // 样式/溯源/来源保留；越界的逐面颜色（面 1）被裁掉。
+  assert.equal(rebuilt.style?.name, '面块')
+  assert.equal(rebuilt.style?.color, '#112233')
+  assert.deepEqual(rebuilt.editHistory, [{ op: 'split', sourceId: 'sf-9', faces: [0, 1] }])
+  assert.deepEqual(rebuilt.faceColors, { 0: '#FF0000' })
+
+  store.undo()
+  const undone = findGeoObject(store.document, id)
+  assert.ok(undone?.kind === 'polysurface')
+  if (undone?.kind === 'polysurface') {
+    assert.equal(undone.topology.faces.length, 2)
+    assert.equal(undone.mesh.triangleCount, 2)
+    assert.deepEqual(undone.faceColors, { 0: '#FF0000', 1: '#00FF00' })
+  }
+
+  // 非多重曲面：重建必须报 kind 不匹配，而不是静默改成别的 kind。
+  const pointId = store.createPoint([0, 0, 0])
+  assert.throws(() =>
+    store.recapturePolySurface(pointId, {
+      brepBase64,
+      topology: { solid: false, faces: [{ area: 1 }], edges: [] },
+      mesh: meshOf(undefined),
+      area: 1,
+      bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+      valid: true,
+    }),
+  )
+})

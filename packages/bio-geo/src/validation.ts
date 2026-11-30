@@ -1766,6 +1766,123 @@ function validatePolySurfaceObject(
       }
     }
   }
+
+  readPolySurfaceEditHistory(raw['editHistory'], `${path}.editHistory`, issues, objectId)
+}
+
+/** `editHistory[].op` 的取值（校验与错误文案共用，防止拼错被静默接受）。 */
+const POLYSURFACE_EDIT_OPS = ['split', 'extract', 'explode'] as const
+
+/** `editHistory` 上限：每一步都是一次真实编辑，超过通常是坏文档/脚本爆炸。 */
+const POLYSURFACE_MAX_EDIT_STEPS = 32
+
+/**
+ * 面级编辑溯源校验（P266）：畸形输入只报 issue，不抛。
+ *
+ * 刻意**不**校验 `sourceId` 是否仍存在，也不把它登记成引用：这是溯源记录，
+ * Split/Explode 在同一个事务里删掉原对象是正常语义（见
+ * {@link GeoPolySurfaceEditStep}）。校验只保证"能被面板/脚本安全读取"的形状：
+ * 数组、已知 op、非空 sourceId、faces 是非负整数数组且不含重复。
+ */
+function readPolySurfaceEditHistory(
+  value: unknown,
+  path: string,
+  issues: GeoIssue[],
+  objectId: GeoObjectId | undefined,
+): void {
+  if (value === undefined) return
+  if (!Array.isArray(value)) {
+    pushIssue(
+      issues,
+      'geo-polysurface-invalid',
+      'polysurface.editHistory 必须是编辑步骤数组（缺省 = 没有面级编辑溯源）',
+      path,
+      objectId,
+    )
+    return
+  }
+  if (value.length > POLYSURFACE_MAX_EDIT_STEPS) {
+    pushIssue(
+      issues,
+      'geo-polysurface-invalid',
+      `polysurface.editHistory 最多 ${POLYSURFACE_MAX_EDIT_STEPS} 步（当前 ${value.length} 步）；` +
+        '更长的链通常意味着文档被脚本写坏',
+      path,
+      objectId,
+    )
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    const stepPath = `${path}[${index}]`
+    const step = value[index]
+    if (!isRecord(step)) {
+      pushIssue(
+        issues,
+        'geo-polysurface-invalid',
+        `editHistory[${index}] 必须是 {op, sourceId, faces?} 对象`,
+        stepPath,
+        objectId,
+      )
+      continue
+    }
+    const op = step['op']
+    if (typeof op !== 'string' || !(POLYSURFACE_EDIT_OPS as readonly string[]).includes(op)) {
+      pushIssue(
+        issues,
+        'geo-polysurface-invalid',
+        `editHistory[${index}].op 必须是 ${POLYSURFACE_EDIT_OPS.join(' / ')} 之一（当前 ${String(op)}）`,
+        `${stepPath}.op`,
+        objectId,
+      )
+    }
+    const sourceId = step['sourceId']
+    if (typeof sourceId !== 'string' || sourceId.trim() === '') {
+      pushIssue(
+        issues,
+        'geo-polysurface-invalid',
+        `editHistory[${index}].sourceId 必须是非空对象 id（派生来源）`,
+        `${stepPath}.sourceId`,
+        objectId,
+      )
+    }
+    const faces = step['faces']
+    if (faces !== undefined) {
+      if (!Array.isArray(faces)) {
+        pushIssue(
+          issues,
+          'geo-polysurface-invalid',
+          `editHistory[${index}].faces 必须是面号数组（0 基）`,
+          `${stepPath}.faces`,
+          objectId,
+        )
+      } else {
+        const seen = new Set<number>()
+        for (let faceIndex = 0; faceIndex < faces.length; faceIndex += 1) {
+          const face = faces[faceIndex]
+          if (typeof face !== 'number' || !Number.isSafeInteger(face) || face < 0) {
+            pushIssue(
+              issues,
+              'geo-polysurface-invalid',
+              `editHistory[${index}].faces[${faceIndex}] 必须是非负整数面号（当前 ${String(face)}）`,
+              `${stepPath}.faces[${faceIndex}]`,
+              objectId,
+            )
+            continue
+          }
+          if (seen.has(face)) {
+            pushIssue(
+              issues,
+              'geo-polysurface-invalid',
+              `editHistory[${index}].faces 里 ${face} 重复；同一张面只记录一次`,
+              `${stepPath}.faces[${faceIndex}]`,
+              objectId,
+            )
+            continue
+          }
+          seen.add(face)
+        }
+      }
+    }
+  }
 }
 
 /**

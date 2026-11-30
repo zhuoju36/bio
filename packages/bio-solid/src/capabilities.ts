@@ -29,8 +29,9 @@ import type {
  * wasm 后端能力表。
  *
  * `occtVersion` 由调用方传入（worker 启动前是 `opencascade.js@unknown`）。
- * 四项 native-only 能力恒为 false：它们不在 ADR-0054 的 wasm 范围里，
- * 报"不支持"会误导调用方去查参数，正确处置是提示换后端。
+ * 全部 native-only 能力（{@link NATIVE_ONLY_FEATURES}）恒为 false：它们不在
+ * ADR-0054 的 wasm 范围里，报"不支持"会误导调用方去查参数，正确处置是提示
+ * 换后端。P266 的边圆角/边混接/面反修剪三项同属这一类。
  */
 export function wasmKernelCapabilities(occtVersion: string): KernelCapabilities {
   return {
@@ -46,6 +47,10 @@ export function wasmKernelCapabilities(occtVersion: string): KernelCapabilities 
     surfaceFillet: false,
     surfaceMatch: false,
     surfaceNetwork: false,
+    // P266：面级 B-rep 编辑（边圆角/边混接/面反修剪）wasm 后端都没有接线。
+    brepFillet: false,
+    brepBlend: false,
+    brepUntrim: false,
     nativeOnly: [...NATIVE_ONLY_FEATURES],
   }
 }
@@ -88,6 +93,9 @@ export function nativeKernelCapabilities(
     surfaceFillet: bindings.surfaceFillet ?? false,
     surfaceMatch: bindings.surfaceMatch ?? false,
     surfaceNetwork: bindings.surfaceNetwork ?? false,
+    brepFillet: bindings.brepFillet ?? false,
+    brepBlend: bindings.brepBlend ?? false,
+    brepUntrim: bindings.brepUntrim ?? false,
     nativeOnly: [...NATIVE_ONLY_FEATURES],
   }
 }
@@ -192,5 +200,11 @@ export function kernelFeatureLabel(feature: KernelFeature): string {
       return '曲面匹配'
     case 'surfaceNetwork':
       return '曲面网格'
+    case 'brepFillet':
+      return '边圆角'
+    case 'brepBlend':
+      return '边混接'
+    case 'brepUntrim':
+      return '面反修剪'
   }
 }
