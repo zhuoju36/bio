@@ -532,7 +532,11 @@ export function snapRadius(value) {
 
 function createDefaultSnapTypes() {
   const types = {}
-  for (const type of SNAP_TYPES_WITH_GRID) types[type] = true
+  for (const type of SNAP_TYPES_WITH_GRID) {
+    // 默认不做“格点捕捉”：用户要的是对象上的端点/中点/交点等；网格吸附
+    // 容易把自由取点吸到整数格，必须显式开启。
+    types[type] = type !== 'grid'
+  }
   return types
 }
 
