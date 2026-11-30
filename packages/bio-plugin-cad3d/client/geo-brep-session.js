@@ -37,6 +37,7 @@ export const GEO_BREP_ENDPOINTS = Object.freeze({
   trimCurves: '/api/solid/brep/trim-curves',
   chain: '/api/solid/brep/chain',
   snapshot: '/api/solid/brep/snapshot',
+  extractFace: '/api/solid/brep/extract-face',
   restore: '/api/solid/brep/restore',
 })
 
@@ -1086,6 +1087,42 @@ export function createGeoBrepSession(options = {}) {
   }
 
   /**
+   * 从多重曲面的 BRep 字节提取**一张面**的快照（P261 ExtractSrf / Explode）。
+   *
+   * 服务端负责 restore → 捕获指定面 → dispose 临时结果；一次 POST，不在
+   * 客户端维护临时 `brep-N`。`brepBase64` 来自文档对象，**不经过**结果列表，
+   * 因此不受内核会话重启影响。
+   */
+  function extractFace(brepBase64, faceIndex) {
+    return queue(async () => {
+      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (typeof brepBase64 !== 'string' || brepBase64 === '') {
+        return fail('提取面需要多重曲面的 brepBase64。', 'brep-invalid-parameter', {
+          field: 'brepBase64',
+        })
+      }
+      if (!Number.isInteger(faceIndex) || faceIndex < 0) {
+        return fail('提取面需要非负整数 faceIndex。', 'brep-invalid-parameter', {
+          field: 'faceIndex',
+        })
+      }
+      const response = await requestJson(GEO_BREP_ENDPOINTS.extractFace, {
+        bytesBase64: brepBase64,
+        faceId: faceIndex,
+      })
+      if (!response.ok) return rejectLocal(response)
+      const payload = response.payload
+      if (typeof payload.brepBase64 !== 'string' || !isRecord(payload.topology)) {
+        return fail(
+          '提取面响应缺少 brepBase64/topology，无法写入多重曲面。',
+          'brep-invalid-response',
+        )
+      }
+      return { ok: true, ...payload }
+    })
+  }
+
+  /**
    * 取结果网格（`faceOfTriangle` / `edges` 用于面选择与显示）。
    *
    * 成功一次就缓存：同一结果的视口重绘/面板查询不再发请求。失败的网格
@@ -1253,6 +1290,7 @@ export function createGeoBrepSession(options = {}) {
     buildChain,
     previewChain,
     snapshot,
+    extractFace,
     tessellate,
     dispose,
     clearAll,

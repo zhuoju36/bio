@@ -405,6 +405,14 @@ export interface GeoObjectUpdatePatch {
   definitionId?: GeoObjectId
   insert?: Vec3
   scale?: Vec3
+  /**
+   * 多重曲面逐面颜色（P261）：key = 面号，value = `#RRGGBB`。
+   *
+   * `undefined`（键不存在）= 保持原覆盖；空对象 = 清除全部覆盖。整份替换而不是
+   * 逐面增量：HTTP/撤销栈传的是一份完整样式表，增量合并会让“清掉某一面颜色”
+   * 没有表达方式。
+   */
+  faceColors?: Readonly<Record<string, string>>
   style?: Partial<GeoStyle>
 }
 
@@ -2494,6 +2502,9 @@ function updateSurfaceOf(
             topology: clonePolySurfaceTopology(target.topology),
             mesh: clonePolySurfaceMesh(target.mesh),
             bounds: { min: cloneVec(target.bounds.min), max: cloneVec(target.bounds.max) },
+            ...(patch.faceColors === undefined
+              ? {}
+              : { faceColors: cloneFaceColors(patch.faceColors) }),
           },
           mergeStyle(target.style, patch.style),
         ),
@@ -2507,12 +2518,22 @@ function updateSurfaceOf(
 function clonePolySurfaceTopology(topology: GeoPolySurfaceTopology): GeoPolySurfaceTopology {
   return {
     solid: topology.solid,
-    faces: topology.faces.map((face) => ({ area: face.area })),
+    faces: topology.faces.map((face) => ({
+      area: face.area,
+      ...(face.triangleCount === undefined ? {} : { triangleCount: face.triangleCount }),
+    })),
     edges: topology.edges.map((edge) => ({
       points: edge.points.map(cloneVec),
       faceIndices: [...edge.faceIndices],
     })),
   }
+}
+
+/** 逐面颜色表深拷贝：写闸门/撤销栈不能共享同一份可变对象。 */
+function cloneFaceColors(
+  faceColors: Readonly<Record<string, string>>,
+): Readonly<Record<string, string>> {
+  return { ...faceColors }
 }
 
 /** 多重曲面显示网格深拷贝（base64 是不可变字符串，计数是标量）。 */
@@ -2716,8 +2737,9 @@ const UPDATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   'joined-surface': ['sources', 'style'],
   'offset-surface': ['distance', 'options', 'style'],
   'shell-surface': ['thickness', 'options', 'style'],
-  // 多重曲面的几何是 BRep 快照，改几何必须重新捕获；patch 只允许样式。
-  polysurface: ['style'],
+  // 多重曲面的几何是 BRep 快照，改几何必须重新捕获；patch 只允许样式与
+  // 逐面颜色（P261，颜色是显示属性，不改变 BRep/拓扑）。
+  polysurface: ['style', 'faceColors'],
   mesh: ['positions', 'indices', 'normals', 'style'],
   'linear-dimension': ['start', 'end', 'offset', 'textOverride', 'precision', 'style'],
   text: ['position', 'text', 'height', 'rotation', 'style'],
@@ -3805,12 +3827,13 @@ export class GeoStore {
 
   updatePolySurface(
     id: GeoObjectId,
-    patch: { style?: Partial<GeoStyle> },
+    patch: { style?: Partial<GeoStyle>; faceColors?: Readonly<Record<string, string>> },
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'polysurface') throw kindMismatch(id, '多重曲面')
     this.#commitSurfaceUpdate(target, {
       ...(patch.style === undefined ? {} : { style: patch.style }),
+      ...(patch.faceColors === undefined ? {} : { faceColors: patch.faceColors }),
     })
   }
 

@@ -14,6 +14,7 @@ import {
   selectableObjectIds,
   selectInRect,
   selectMeshSubObjectsInRect,
+  selectPolySurfaceSubObjectsInRect,
 } from '../geo-select.js'
 import { encodeMeshGeometry } from '../geo-model.js'
 
@@ -317,4 +318,69 @@ test('网格子对象框选：隐藏/锁定网格跳过；坏参数返回空', (
     selectMeshSubObjectsInRect(withPoint, ORTHO, WIDTH, HEIGHT, null, 'vertex').selections,
     [],
   )
+})
+
+test('多重曲面子对象框选（P261）：面重心 / 边折线中点，顶点明说不支持', () => {
+  const encoded = encodeMeshGeometry(
+    Float32Array.from([0, 0, 0, 4, 0, 0, 4, 4, 0, 0, 4, 0]),
+    Uint32Array.from([0, 1, 2, 0, 2, 3]),
+  )
+  const object = {
+    kind: 'polysurface',
+    id: 'sf-1',
+    layerId: 'ly-1',
+    sources: [],
+    brepBase64: 'AAAA',
+    topology: {
+      solid: false,
+      faces: [
+        { area: 8, triangleCount: 1 },
+        { area: 8, triangleCount: 1 },
+      ],
+      edges: [
+        { points: [[0, 0, 0], [4, 0, 0]], faceIndices: [0, 1] },
+        { points: [[0, 4, 0], [4, 4, 0]], faceIndices: [1] },
+      ],
+    },
+    mesh: { ...encoded, triangleCount: 2, vertexCount: 4 },
+    area: 16,
+    bounds: { min: [0, 0, 0], max: [4, 4, 0] },
+    valid: true,
+  }
+  const document = makeDocument([object])
+  // 窗口选择：整幅屏幕 → 两个面 + 两条边。
+  const faces = selectPolySurfaceSubObjectsInRect(document, ORTHO, WIDTH, HEIGHT, FULL, 'face')
+  assert.deepEqual(faces.objectIds, ['sf-1'])
+  assert.equal(faces.mode, 'window')
+  assert.deepEqual(faces.selections, [
+    { objectId: 'sf-1', kind: 'poly-face', faceIndex: 0 },
+    { objectId: 'sf-1', kind: 'poly-face', faceIndex: 1 },
+  ])
+  const edges = selectPolySurfaceSubObjectsInRect(document, ORTHO, WIDTH, HEIGHT, FULL, 'edge')
+  assert.deepEqual(edges.selections, [
+    { objectId: 'sf-1', kind: 'poly-edge', edgeIndex: 0 },
+    { objectId: 'sf-1', kind: 'poly-edge', edgeIndex: 1 },
+  ])
+  // 只框屏幕左上角 (x 0..110, y 0..40)：边 1（y=4 → 屏幕 y=10）折线穿过框，
+  // 但中点在框外 → 只有交叉选择命中；窗口选择不命中。
+  const tiny = { start: { x: 110, y: 0 }, end: { x: 0, y: 40 } } // 右→左 = 交叉
+  const crossing = selectPolySurfaceSubObjectsInRect(document, ORTHO, WIDTH, HEIGHT, tiny, 'edge')
+  assert.equal(crossing.mode, 'crossing')
+  assert.deepEqual(crossing.selections, [{ objectId: 'sf-1', kind: 'poly-edge', edgeIndex: 1 }])
+  const windowDrag = { start: { x: 0, y: 0 }, end: { x: 110, y: 40 } }
+  assert.deepEqual(
+    selectPolySurfaceSubObjectsInRect(document, ORTHO, WIDTH, HEIGHT, windowDrag, 'edge').selections,
+    [],
+  )
+  // 顶点不在 P2 能力内：给原因、空选择，不抛。
+  const vertices = selectPolySurfaceSubObjectsInRect(
+    document,
+    ORTHO,
+    WIDTH,
+    HEIGHT,
+    FULL,
+    'vertex',
+  )
+  assert.deepEqual(vertices.selections, [])
+  assert.match(vertices.reason, /只支持面 \/ 边/)
 })

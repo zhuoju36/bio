@@ -21,26 +21,26 @@
 
 import { GEO_KIND_LABELS, effectiveGeoStyle, findObject } from './geo-model.js'
 import {
-  MESH_EDGE_SUB_SELECTION,
-  MESH_FACE_SUB_SELECTION,
   MESH_SUB_MODE_LABELS,
-  MESH_VERTEX_SUB_SELECTION,
+  SUB_SELECTION_KINDS,
+  isPolySurfaceSubKind,
   meshSubModeOfKind,
   normalizeSubMode,
   normalizeSubSelection,
   normalizeSubSelectionList,
   subSelectionKey,
+  subSelectionKindForMode,
 } from './geo-subobject.js'
 
 /** 选择元数据缺省标签（命令没写 label 时的兜底）。 */
 const DEFAULT_SELECTION_LABEL = '对象'
 /** 子对象元数据缺省标签。 */
 const DEFAULT_SUB_LABEL = '子对象'
-/** 网格子对象三档 kind（子对象元数据没写 kinds 时的默认全集）。 */
-const MESH_SUB_SELECTION_KINDS = Object.freeze([
-  MESH_VERTEX_SUB_SELECTION,
-  MESH_EDGE_SUB_SELECTION,
-  MESH_FACE_SUB_SELECTION,
+/** 子对象三档/五 kind 的默认全集（命令没写 kinds 时网格三档；见 normalizeSubObjectSpec）。 */
+const DEFAULT_SUB_SELECTION_KINDS = Object.freeze([
+  'mesh-vertex',
+  'mesh-edge',
+  'mesh-face',
 ])
 
 function isRecord(value) {
@@ -127,7 +127,7 @@ export function normalizeSubObjectSpec(spec) {
     Number.isFinite(maxRaw) && maxRaw >= min ? Math.floor(maxRaw) : Number.POSITIVE_INFINITY
   if (maxRaw === 0) max = Number.POSITIVE_INFINITY
   const kinds = Array.isArray(spec.kinds)
-    ? spec.kinds.filter((kind) => MESH_SUB_SELECTION_KINDS.includes(kind))
+    ? spec.kinds.filter((kind) => SUB_SELECTION_KINDS.includes(kind))
     : []
   return {
     min,
@@ -283,23 +283,27 @@ export function subObjectObjectReason(state, selection, spec) {
   if (object === undefined || object === null) {
     return `选中的 ${normalized.objectId} 已不存在，请重新选择。`
   }
-  if (object.kind !== 'mesh') {
-    return `选中的 ${normalized.objectId} 不是网格，不能选择网格子对象。`
+  // P261：子对象家族由 kind 决定（poly-* 属于多重曲面，mesh-* 属于网格）。
+  // 只按对象是否存在/可见/锁定来判断会把“多重曲面面”塞进网格命令。
+  const family = isPolySurfaceSubKind(normalized.kind) ? 'polysurface' : 'mesh'
+  const familyLabel = family === 'polysurface' ? '多重曲面' : '网格'
+  if (object.kind !== family) {
+    return `选中的 ${normalized.objectId} 不是${familyLabel}，不能选择它的${subObjectKindLabel(normalized.kind)}。`
   }
   const subSpec = normalizedSpec.subObjects
   if (subSpec === null) return `当前命令不接受${DEFAULT_SUB_LABEL}选择。`
   if (subSpec.kinds !== null && !subSpec.kinds.includes(normalized.kind)) {
     return (
-      `选中的是网格${subObjectKindLabel(normalized.kind)}，` +
+      `选中的是${familyLabel}的${subObjectKindLabel(normalized.kind)}，` +
       `当前命令只接受${subSpec.kinds.map(subObjectKindLabel).join(' / ')}；请重新选择。`
     )
   }
   const style = effectiveGeoStyle(state?.document, object)
   if (style.visible !== true) {
-    return `网格 ${normalized.objectId} 已隐藏，不能选择它的${subObjectKindLabel(normalized.kind)}。`
+    return `${familyLabel} ${normalized.objectId} 已隐藏，不能选择它的${subObjectKindLabel(normalized.kind)}。`
   }
   if (style.locked === true) {
-    return `网格 ${normalized.objectId} 在锁定图层上，不能选择它的${subObjectKindLabel(normalized.kind)}。`
+    return `${familyLabel} ${normalized.objectId} 在锁定图层上，不能选择它的${subObjectKindLabel(normalized.kind)}。`
   }
   return null
 }
@@ -851,11 +855,12 @@ export function createGeoCommandSelection(options = {}) {
     // C3：命令允许子对象时，选择阶段直接给「顶点 / 边 / 面」档位选项（点一下
     // 就切入子对象通道并切档），用户不必先退出命令再找子对象模式开关。
     if (spec.subObjects !== null) {
-      const allowed = spec.subObjects.kinds ?? MESH_SUB_SELECTION_KINDS
+      const allowed = spec.subObjects.kinds ?? DEFAULT_SUB_SELECTION_KINDS
       const active = currentSubMode()
       for (const mode of ['vertex', 'edge', 'face']) {
-        const kind = MESH_SUB_SELECTION_KINDS[['vertex', 'edge', 'face'].indexOf(mode)]
-        if (!allowed.includes(kind)) continue
+        // 按命令允许的 kind 找这一档（poly-face 与 mesh-face 都显示「面」）。
+        const kind = subSelectionKindForMode(allowed, mode)
+        if (kind === null || !allowed.includes(kind)) continue
         result.push({
           label: MESH_SUB_MODE_LABELS[mode],
           value: '',
@@ -1049,7 +1054,7 @@ export function createGeoCommandSelection(options = {}) {
     if (normalized === null) return failPrompt(`未知子对象档位「${String(mode)}」。`)
     const subSpec = spec.subObjects
     if (subSpec === null) return failPrompt(`「${title}」不支持子对象选择。`)
-    const kind = MESH_SUB_SELECTION_KINDS[['vertex', 'edge', 'face'].indexOf(normalized)]
+    const kind = subSelectionKindForMode(subSpec.kinds ?? DEFAULT_SUB_SELECTION_KINDS, normalized)
     if (subSpec.kinds !== null && !subSpec.kinds.includes(kind)) {
       return failPrompt(
         `「${title}」只接受${subSpec.kinds.map(subObjectKindLabel).join(' / ')}，` +
@@ -1317,7 +1322,7 @@ export function createGeoCommandSelection(options = {}) {
     // 命令要求子对象、但当前不在子对象模式：临时打开并切到命令允许的第一档，
     // 否则用户进入会话后点网格只会选到整个对象，命令永远无法完成。
     if (spec.subObjects !== null && spec.subObjects.required && originalSubObjectMode !== true) {
-      const allowed = spec.subObjects.kinds ?? MESH_SUB_SELECTION_KINDS
+      const allowed = spec.subObjects.kinds ?? DEFAULT_SUB_SELECTION_KINDS
       const mode = meshSubModeOfKind(allowed[0]) ?? originalSubMode
       try {
         setSubObjectMode(true)
@@ -1400,7 +1405,7 @@ export function createGeoCommandSelection(options = {}) {
       hit.id !== undefined
     ) {
       return failPrompt(
-        `「${title}」只接受${spec.subObjects.label}；请点选网格或按提示切换子对象档位。`,
+        `「${title}」只接受${spec.subObjects.label}；请点选网格/多重曲面的子对象或按提示切换档位。`,
       )
     }
     const list = Array.isArray(candidates)

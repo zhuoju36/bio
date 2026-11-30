@@ -84,6 +84,8 @@ export const SOLID_WORKER_OPS = [
   'brep-dispose',
   // 多重曲面（P259）：捕获精确定义/拓扑/网格，或从 BRep 字节还原。
   'brep-capture',
+  // 单张面捕获（P261 ExtractSrf）：按面序取一张面做独立快照。
+  'brep-capture-face',
   'surface-capture',
   'brep-restore',
 ] as const

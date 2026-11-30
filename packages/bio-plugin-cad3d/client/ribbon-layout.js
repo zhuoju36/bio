@@ -300,6 +300,10 @@ const LAYOUT = [
       'cad3d.surface.trim',
       'cad3d.surface.join',
       'cad3d.surface.polysurface',
+      // P261：多重曲面面级命令（ExtractSrf / Explode / 清除面颜色）。
+      'cad3d.surface.extract-face',
+      'cad3d.surface.explode',
+      'cad3d.surface.face-color-clear',
       'cad3d.surface.trim-curve',
       'cad3d.surface.untrim',
     ],

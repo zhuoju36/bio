@@ -1494,6 +1494,13 @@ function validatePolySurfaceObject(
 
   const topologyValue = raw['topology']
   let faceCount: number | undefined
+  /**
+   * 逐面 triangleCount 之和；只有**每一张面都给了**计数时才有意义。
+   *
+   * undefined = 这是 P259 旧对象（或半份数据），不校验面/三角形总数；否则必须
+   * 与 `mesh.triangleCount` 一致，否则按计数前缀和做的面选择会指到别的面上。
+   */
+  let mappedTriangleTotal: number | undefined
   if (!isRecord(topologyValue)) {
     pushIssue(
       issues,
@@ -1523,6 +1530,7 @@ function validatePolySurfaceObject(
       )
     } else {
       faceCount = facesValue.length
+      mappedTriangleTotal = 0
       for (let index = 0; index < facesValue.length; index += 1) {
         const face = facesValue[index]
         if (!isRecord(face) || !isFiniteNumber(face['area']) || face['area'] < 0) {
@@ -1533,6 +1541,26 @@ function validatePolySurfaceObject(
             `${path}.topology.faces[${index}].area`,
             objectId,
           )
+        }
+        // P261 逐面三角形计数（可选；P259 旧对象没有）：面/三角形映射要靠它。
+        const triangleCountValue = isRecord(face) ? face['triangleCount'] : undefined
+        if (triangleCountValue !== undefined) {
+          if (
+            !Number.isInteger(triangleCountValue) ||
+            (triangleCountValue as number) < 0
+          ) {
+            pushIssue(
+              issues,
+              'geo-polysurface-invalid',
+              `topology.faces[${index}].triangleCount 必须是非负整数（当前 ${String(triangleCountValue)}）`,
+              `${path}.topology.faces[${index}].triangleCount`,
+              objectId,
+            )
+          } else {
+            mappedTriangleTotal = (mappedTriangleTotal ?? 0) + (triangleCountValue as number)
+          }
+        } else {
+          mappedTriangleTotal = undefined
         }
       }
     }
@@ -1636,6 +1664,23 @@ function validatePolySurfaceObject(
     // 复用网格契约（base64/计数/索引/上限），错误码仍是 geo-mesh-*：它确实是
     // 一份网格，只是嵌在多重曲面里。
     validateMeshObject(meshValue, `${path}.mesh`, objectId, issues)
+    // 面三角形计数必须铺满整份显示网格：前缀和一旦对不上，点中的三角形就会
+    // 被算到相邻面上，选择/提取都会指错对象。
+    const meshTriangles = meshValue['triangleCount']
+    if (
+      mappedTriangleTotal !== undefined &&
+      Number.isInteger(meshTriangles) &&
+      mappedTriangleTotal !== (meshTriangles as number)
+    ) {
+      pushIssue(
+        issues,
+        'geo-polysurface-invalid',
+        `topology.faces 的 triangleCount 之和 ${mappedTriangleTotal} 与 ` +
+          `mesh.triangleCount ${String(meshTriangles)} 不一致；面/三角形映射会指错面`,
+        `${path}.topology.faces`,
+        objectId,
+      )
+    }
   }
 
   const area = raw['area']
@@ -1678,6 +1723,48 @@ function validatePolySurfaceObject(
       `${path}.valid`,
       objectId,
     )
+  }
+
+  // P261 逐面颜色覆盖：key 是 [0, faceCount) 的十进制面号，value 是 #RRGGBB。
+  // 缺省 = 没有覆盖（旧对象/未设置），合法；空对象 = 全部恢复对象色。
+  const faceColorsValue = raw['faceColors']
+  if (faceColorsValue !== undefined) {
+    if (!isRecord(faceColorsValue)) {
+      pushIssue(
+        issues,
+        'geo-polysurface-invalid',
+        'polysurface.faceColors 必须是 {面号: #RRGGBB} 对象（缺省 = 不覆盖）',
+        `${path}.faceColors`,
+        objectId,
+      )
+    } else {
+      for (const [key, value] of Object.entries(faceColorsValue)) {
+        const faceIndex = /^\d+$/.test(key) ? Number.parseInt(key, 10) : -1
+        if (
+          faceIndex < 0 ||
+          (faceCount !== undefined && faceIndex >= faceCount) ||
+          !Number.isSafeInteger(faceIndex)
+        ) {
+          pushIssue(
+            issues,
+            'geo-polysurface-invalid',
+            `faceColors 的键 ${key} 必须是 [0, ${faceCount ?? '?'}) 的面号（十进制字符串）`,
+            `${path}.faceColors.${key}`,
+            objectId,
+          )
+          continue
+        }
+        if (typeof value !== 'string' || !LAYER_COLOR_PATTERN.test(value)) {
+          pushIssue(
+            issues,
+            'geo-polysurface-invalid',
+            `faceColors[${key}] 必须是 #RRGGBB 颜色（当前 ${String(value)}）`,
+            `${path}.faceColors.${key}`,
+            objectId,
+          )
+        }
+      }
+    }
   }
 }
 
