@@ -171,7 +171,7 @@ export const STRUCT_PROFILE: BioProfile = {
 /** 只装 CAD，不装任何专业。 */
 export const CAD_ONLY_PROFILE: BioProfile = {
   id: 'cad-only',
-  name: '仅 CAD',
+  name: '二维绘图',
   description: '不装专业插件时的 2D 图纸编辑器',
   layers: [CAD_BASELINE, AI_LAYER],
 }
@@ -226,10 +226,10 @@ export const MODELING_PROFILE: BioProfile = {
 
 /** 全部内置 profile。 */
 export const PROFILES: readonly BioProfile[] = [
-  STRUCT_PROFILE,
   CAD_ONLY_PROFILE,
-  ARCH_SCHEME_PROFILE,
   MODELING_PROFILE,
+  ARCH_SCHEME_PROFILE,
+  STRUCT_PROFILE,
 ]
 
 /** 按 id 找 profile。 */

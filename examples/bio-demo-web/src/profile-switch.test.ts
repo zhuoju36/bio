@@ -244,7 +244,7 @@ test('切换成功：dispose → resetSession → apply(target)，active/能力/
   assert.equal(result.body.persisted, true)
   assert.deepEqual(
     result.body.availableProfiles.map((item) => item.id),
-    ['struct', 'cad-only', 'arch-scheme', 'modeling'],
+    ['cad-only', 'modeling', 'arch-scheme', 'struct'],
   )
 })
 
@@ -420,7 +420,7 @@ test('未知 profile：400 profile-unknown，不销毁', async () => {
   assert.equal(result.status, 400)
   assert.equal(result.body.error.code, 'profile-unknown')
   // 错误文案必须列出**全部**可用 profile（新增 profile 不能被漏掉）。
-  assert.match(result.body.error.message, /struct \/ cad-only \/ arch-scheme \/ modeling/)
+  assert.match(result.body.error.message, /cad-only \/ modeling \/ arch-scheme \/ struct/)
   assert.deepEqual(events, [])
 })
 
@@ -514,7 +514,7 @@ test('profile 清单：arch-scheme 装 AI + 三维 CAD 两个插件', () => {
   assert.equal(findProfile('arch-scheme'), ARCH_SCHEME_PROFILE)
   assert.deepEqual(
     PROFILES.map((profile) => profile.id),
-    ['struct', 'cad-only', 'arch-scheme', 'modeling'],
+    ['cad-only', 'modeling', 'arch-scheme', 'struct'],
   )
 })
 
