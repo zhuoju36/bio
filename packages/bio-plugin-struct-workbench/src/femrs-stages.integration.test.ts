@@ -918,7 +918,7 @@ test(
   },
 )
 
-test('真机装配：壳 / 实体组在打开阶段就给出可读的 fail-closed 错误', async () => {
+test('真机装配：壳 / 实体组在打开阶段就给出可读的 fail-closed 错误', { skip: SKIP }, async () => {
   const base = cantileverDocument(true)
   const shellMember: ProjectDocument['members'][number] = {
     id: 9,
