@@ -26,6 +26,7 @@ export type {
   GeoMeshQuadDef,
   GeoMeshQuadInput,
   GeoNurbsCurveDef,
+  GeoNurbsSurfaceDef,
   GeoObjectDef,
   GeoObjectId,
   GeoObjectKind,

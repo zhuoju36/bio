@@ -47,6 +47,7 @@ export const GEO_KIND_LABELS = Object.freeze({
   ellipse: '椭圆',
   spline: '样条',
   'nurbs-curve': 'NURBS 曲线',
+  'nurbs-surface': 'NURBS 曲面',
   'trimmed-curve': '修剪曲线',
   'offset-curve': '偏移曲线',
   'planar-surface': '矩形面',
@@ -108,6 +109,8 @@ export const GEO_KERNEL_CURVE_KINDS = Object.freeze([
  * （`geo-surface-session.js`），这里只负责文档侧的类型/引用/属性。
  */
 export const GEO_SURFACE_KINDS = Object.freeze([
+  // P293：文档级控制网面（自包含极点/权/节点，显示走 native）。
+  'nurbs-surface',
   'planar-surface',
   'extrude-surface',
   'revolve-surface',
@@ -146,6 +149,7 @@ export const GEO_PICK_PRIORITY = Object.freeze({
   text: 1,
   leader: 1,
   level: 1,
+  'nurbs-surface': 2,
   'planar-surface': 2,
   'extrude-surface': 2,
   'revolve-surface': 2,
@@ -970,6 +974,27 @@ function polygonNormal(points) {
 export function surfaceGeometryOf(document, object, depth = 0) {
   if (!isRecord(object) || depth > CURVE_CHAIN_MAX_DEPTH) return null
   switch (object.kind) {
+    case 'nurbs-surface': {
+      // 几何签名必须包含极点/权/节点/闭合：拖一个极点就要重建内核面。
+      const poles = Array.isArray(object.poles) ? object.poles : []
+      const valid =
+        poles.length >= 2 &&
+        poles.every((row) => Array.isArray(row) && row.length >= 2) &&
+        new Set(poles.map((row) => row.length)).size === 1
+      if (!valid) return null
+      const geometry = {
+        kind: object.kind,
+        degreeU: object.degreeU,
+        degreeV: object.degreeV,
+        poles: poles.map((row) => row.map((point) => [point[0], point[1], point[2]])),
+        closedU: object.closedU === true,
+        closedV: object.closedV === true,
+      }
+      if (Array.isArray(object.weights)) {
+        geometry.weights = object.weights.map((row) => [...row])
+      }
+      return geometry
+    }
     case 'planar-surface': {
       if (Array.isArray(object.boundaries)) {
         if (object.boundaries.length === 0) return null
@@ -1128,6 +1153,13 @@ export function surfaceProfileCount(documentOrObject, maybeObject) {
   const object = maybeObject === undefined ? documentOrObject : maybeObject
   if (!isRecord(object)) return 0
   switch (object.kind) {
+    case 'nurbs-surface':
+      return Array.isArray(object.poles)
+        ? object.poles.reduce(
+            (total, row) => total + (Array.isArray(row) ? row.length : 0),
+            0,
+          )
+        : 0
     case 'planar-surface':
       if (Array.isArray(object.boundaries)) {
         let total = 0
@@ -1215,6 +1247,9 @@ function polygonTriangles(points) {
 /** 曲面几何引用扁平成点数组（对象中心/包围盒用）；来源链递归展开。 */
 function surfaceGeometryPoints(geometry) {
   switch (geometry.kind) {
+    case 'nurbs-surface':
+      // B 样条曲面落在控制网凸包内：极点就是最紧的文档层取景上界。
+      return geometry.poles.flat()
     case 'planar-surface':
       // v4 有 boundaries（外边界+洞）；v3 只有 corners。
       if (Array.isArray(geometry.boundaries)) return geometry.boundaries.flat()
@@ -3160,6 +3195,51 @@ export function describeObject(document, id, extras = {}) {
       summary.normal = polygonNormal(corners)
       summary.area = polygonArea(corners)
     }
+  }
+  if (object.kind === 'nurbs-surface') {
+    const shape = Array.isArray(object.poles) && Array.isArray(object.poles[0])
+      ? { rows: object.poles.length, columns: object.poles[0].length }
+      : null
+    summary.degreeU = object.degreeU
+    summary.degreeV = object.degreeV
+    summary.poleRows = shape === null ? 0 : shape.rows
+    summary.poleColumns = shape === null ? 0 : shape.columns
+    summary.rational = Array.isArray(object.weights) && object.weights.length > 0
+    summary.closedU = object.closedU === true
+    summary.closedV = object.closedV === true
+    summary.poles =
+      shape === null
+        ? null
+        : object.poles.map((row) => row.map((point) => [point[0], point[1], point[2]]))
+    summary.profileCount = surfaceProfileCount(document, object)
+    const geometry = surfaceGeometryOf(document, object)
+    if (geometry !== null) {
+      const localBounds = boundsOfPoints(surfaceGeometryPoints(geometry))
+      if (localBounds !== null) summary.bounds = localBounds
+    }
+    // 内核面积/包围盒由曲面会话提供（native sidecar 的未修剪面）；未就绪时
+    // 如实保留状态，不拿控制网面积冒充精确面积。
+    const surfaceInfo = isRecord(extras) && isRecord(extras.surface) ? extras.surface : undefined
+    if (surfaceInfo !== undefined) {
+      const surfaceId =
+        typeof surfaceInfo.surfaceId === 'string' && surfaceInfo.surfaceId !== ''
+          ? surfaceInfo.surfaceId
+          : null
+      const error =
+        typeof surfaceInfo.error === 'string' && surfaceInfo.error.trim() !== ''
+          ? surfaceInfo.error
+          : null
+      summary.surfaceStatus =
+        error !== null ? 'error' : surfaceInfo.loading === true ? 'loading' : surfaceId !== null ? 'ready' : 'idle'
+      if (surfaceId !== null) summary.surfaceId = surfaceId
+      if (error !== null) summary.surfaceError = error
+      if (Number.isFinite(surfaceInfo.area)) {
+        summary.area = surfaceInfo.area
+        summary.areaSource = 'kernel'
+      }
+      if (Number.isFinite(surfaceInfo.faceCount)) summary.faceCount = surfaceInfo.faceCount
+    }
+    return summary
   }
   if (object.kind === 'polysurface') {
     summary.area = Number.isFinite(object.area) ? object.area : undefined

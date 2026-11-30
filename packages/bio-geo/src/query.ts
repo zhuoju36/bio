@@ -30,6 +30,7 @@ import type {
   GeoMeshQuadDef,
   GeoMeshQuadInput,
   GeoNurbsCurveDef,
+  GeoNurbsSurfaceDef,
   GeoObjectDef,
   GeoObjectId,
   GeoObjectKind,
@@ -71,6 +72,7 @@ const COUNTER_FIELD: Record<GeoObjectKind, keyof GeoCounters> = {
   'trimmed-curve': 'curve',
   'offset-curve': 'curve',
   'nurbs-curve': 'curve',
+  'nurbs-surface': 'surface',
   'planar-surface': 'surface',
   'extrude-surface': 'surface',
   'revolve-surface': 'surface',
@@ -103,6 +105,7 @@ const ID_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an' | 'blk' 
   'trimmed-curve': 'cv',
   'offset-curve': 'cv',
   'nurbs-curve': 'cv',
+  'nurbs-surface': 'sf',
   'planar-surface': 'sf',
   'extrude-surface': 'sf',
   'revolve-surface': 'sf',
@@ -232,6 +235,9 @@ export function refsOf(object: GeoObjectDef): GeoObjectId[] {
     case 'spline':
     case 'nurbs-curve':
       // v3：曲线自包含坐标，不引用其它文档对象。
+      return []
+    case 'nurbs-surface':
+      // P293：控制网自包含（极点坐标、权、节点都在对象内），不引用曲线/点。
       return []
     case 'trimmed-curve':
     case 'offset-curve':
@@ -620,6 +626,7 @@ function sampleCurveAt(
       // 控制多边形近似（不是曲线上的点）：见 `sampleCurve` 注释里的取舍。
       return nurbsControlPoints(document, def) ?? []
     case 'point':
+    case 'nurbs-surface':
     case 'planar-surface':
     case 'extrude-surface':
     case 'revolve-surface':
@@ -698,6 +705,7 @@ export function curveLength(document: ArchDocument, def: GeoObjectDef): number |
       return sampledPolylineLength(sampleCurve(document, def))
     }
     case 'point':
+    case 'nurbs-surface':
     case 'planar-surface':
     case 'extrude-surface':
     case 'revolve-surface':
@@ -916,6 +924,9 @@ export function surfaceProfilePoints(
   def: GeoObjectDef,
 ): Vec3[] | Vec3[][] | undefined {
   switch (def.kind) {
+    case 'nurbs-surface':
+      // 控制网面没有"轮廓曲线"：极点网格本身就是面板要显示的控制点。
+      return def.poles.map((row) => [...row])
     case 'planar-surface':
       return planarBoundaryPoints(document, def)
     case 'extrude-surface':
@@ -1149,6 +1160,13 @@ function resolveBaseSurface(document: ArchDocument, def: GeoObjectDef): BaseSurf
         ok: false,
         reason: `曲面 ${def.id}（${def.kind}）没有单一内核 spec，请用 resolveSurfaceChain 取来源链`,
       }
+    case 'nurbs-surface':
+      return {
+        ok: false,
+        reason:
+          `NURBS 曲面 ${def.id}（nurbs-surface）的控制网由 native sidecar 重建，` +
+          'wasm 曲面内核没有 B 样条构造入口；请用 resolveSurfaceChain 取 control-net 步骤',
+      }
     case 'polysurface':
       return {
         ok: false,
@@ -1180,9 +1198,34 @@ export function resolveSurfaceGeometry(
   return resolved.ok ? resolved.spec : undefined
 }
 
+/** 文档级 NURBS 曲面的控制网（与内核 `GeoSplineSurfaceSpec` 同字段口径）。 */
+export interface ResolvedGeoNurbsSurface {
+  readonly kind: 'nurbs'
+  readonly degreeU: number
+  readonly degreeV: number
+  /** `poles[u][v]`。 */
+  readonly poles: readonly (readonly Vec3[])[]
+  readonly weights?: readonly (readonly number[])[]
+  readonly knotsU: readonly number[]
+  readonly multiplicitiesU: readonly number[]
+  readonly knotsV: readonly number[]
+  readonly multiplicitiesV: readonly number[]
+  readonly closedU: boolean
+  readonly closedV: boolean
+}
+
 /** 来源链的一步：内核可执行的基础曲面 / B-Rep 底 / 曲线修剪 / 曲面缝合。 */
 export type GeoSurfaceChainStep =
   | { type: 'surface'; spec: ResolvedGeoSurfaceSpec }
+  /**
+   * 控制网面（P293）：文档级 `nurbs-surface` 的执行面。
+   *
+   * wasm 曲面内核只有解析构造（planar/extrude/…），没有 B 样条构造入口；该步骤
+   * 由客户端送到 **native sidecar** 的 `createBsplineSurface`（clamped 均匀节点，
+   * 与文档 knots/mults 一致），再 `rebuildFace` 得到未修剪面。链上出现它时，
+   * trim/sew/offset/shell 都不能继续重放（那些步骤走 wasm B-rep 内核）。
+   */
+  | { type: 'control-net'; surface: ResolvedGeoNurbsSurface }
   /**
    * 以已持久化的多重曲面 B-Rep 字节作链底（P266）。
    *
@@ -1243,6 +1286,31 @@ export function resolveSurfaceChain(
 
 const SURFACE_CHAIN_MAX_DEPTH = 32
 
+/**
+ * 链上是否含控制网面。WASM B-rep 链（trim/sew/offset/shell）接不住它——
+ * 明确拒绝比让内核报"未知步骤"更像人话。
+ */
+function controlNetInSteps(steps: readonly GeoSurfaceChainStep[]): boolean {
+  return steps.some((step) => step.type === 'control-net')
+}
+
+/** 组合步骤（修剪/缝合/偏移/壳）遇到控制网面时的统一原因。 */
+function controlNetChainReason(id: GeoObjectId, step: 'trimmed-surface' | 'joined-surface' | 'offset-surface' | 'shell-surface'): string {
+  const action =
+    step === 'trimmed-surface'
+      ? '修剪'
+      : step === 'joined-surface'
+        ? '缝合'
+        : step === 'offset-surface'
+          ? '偏移'
+          : '加厚'
+  return (
+    `${step} ${id} 的来源链含 NURBS 控制网面（nurbs-surface）：` +
+    `WASM B-rep 重建链不能${action}控制网面（它是 native sidecar 的 B 样条面）。` +
+    '请改用参数曲面，或先用内核把控制网面转成多重曲面（本次未做）。'
+  )
+}
+
 function resolveSurfaceChainAt(
   document: ArchDocument,
   id: GeoObjectId,
@@ -1264,6 +1332,27 @@ function resolveSurfaceChainAt(
   }
   const sourceIds = surfaceSourceIds(object)
 
+  if (object.kind === 'nurbs-surface') {
+    // 控制网面是自包含的链底：没有来源曲线，"重建"就是把极点/权/次数交给
+    // native sidecar。knots/mults 一并给出，客户端可复核节点与 native 生成的一致。
+    const controlNet: ResolvedGeoNurbsSurface = {
+      kind: 'nurbs',
+      degreeU: object.degreeU,
+      degreeV: object.degreeV,
+      poles: object.poles.map((row) => [...row]),
+      ...(object.weights === undefined
+        ? {}
+        : { weights: object.weights.map((row) => [...row]) }),
+      knotsU: [...object.knotsU],
+      multiplicitiesU: [...object.multiplicitiesU],
+      knotsV: [...object.knotsV],
+      multiplicitiesV: [...object.multiplicitiesV],
+      closedU: object.closedU,
+      closedV: object.closedV,
+    }
+    return { ok: true, steps: [{ type: 'control-net', surface: controlNet }], sourceIds }
+  }
+
   if (object.kind === 'polysurface') {
     // P266：多重曲面的链底就是它自己的 B-Rep 快照。这样 S4 的偏移/壳与显示链
     // 能直接作用在多面 B-Rep 上（`brep` 步骤），而不必为"多重曲面偏移"再立
@@ -1284,6 +1373,9 @@ function resolveSurfaceChainAt(
         ok: false,
         reason: `修剪面 ${id} 的来源 ${object.source} 无法解析：${source.reason}`,
       }
+    }
+    if (controlNetInSteps(source.steps)) {
+      return { ok: false, reason: controlNetChainReason(id, 'trimmed-surface') }
     }
     const cutters: {
       readonly objectId: GeoObjectId
@@ -1329,6 +1421,9 @@ function resolveSurfaceChainAt(
           reason: `缝合面 ${id} 的来源 ${sourceId} 无法解析：${source.reason}`,
         }
       }
+      if (controlNetInSteps(source.steps)) {
+        return { ok: false, reason: controlNetChainReason(id, 'joined-surface') }
+      }
       steps.push(...source.steps)
     }
     steps.push({ type: 'sew', sourceCount: object.sources.length })
@@ -1343,6 +1438,12 @@ function resolveSurfaceChainAt(
       return {
         ok: false,
         reason: `${object.kind} ${id} 的来源 ${object.source} 无法解析：${source.reason}`,
+      }
+    }
+    if (controlNetInSteps(source.steps)) {
+      return {
+        ok: false,
+        reason: controlNetChainReason(id, object.kind),
       }
     }
     const steps: GeoSurfaceChainStep[] = [...source.steps]
@@ -1660,6 +1761,13 @@ function includeObjectBounds(
     // （BRep 可能已被捕获后来源删除）。
     include(object.bounds.min)
     include(object.bounds.max)
+    return
+  }
+  if (object.kind === 'nurbs-surface') {
+    // 控制网面的取景范围是极点网格的凸包上界（B 样条曲面落在控制网凸包内）。
+    for (const row of object.poles) {
+      for (const pole of row) include(pole)
+    }
     return
   }
   if (isSurfaceKind(object.kind)) {
@@ -2189,6 +2297,28 @@ function transformBlockObject(
       }
       if (object.weights !== undefined) base.weights = [...object.weights]
       return withBlockStyle<GeoNurbsCurveDef>(base, style)
+    }
+    case 'nurbs-surface': {
+      // B 样条在仿射变换下保持形状：极点整体变换、权/节点/闭合标志不变，就是
+      // 精确的相似变换结果（不需要内核重新求值）。
+      const base: GeoNurbsSurfaceDef = {
+        kind: 'nurbs-surface',
+        id: placeholderId,
+        layerId,
+        degreeU: object.degreeU,
+        degreeV: object.degreeV,
+        poles: object.poles.map((row) => row.map((pole) => point(pole))),
+        knotsU: [...object.knotsU],
+        multiplicitiesU: [...object.multiplicitiesU],
+        knotsV: [...object.knotsV],
+        multiplicitiesV: [...object.multiplicitiesV],
+        closedU: object.closedU,
+        closedV: object.closedV,
+      }
+      if (object.weights !== undefined) {
+        base.weights = object.weights.map((row) => [...row])
+      }
+      return withBlockStyle<GeoNurbsSurfaceDef>(base, style)
     }
     case 'planar-surface': {
       const base: GeoPlanarSurfaceDef = {
