@@ -1,0 +1,101 @@
+演示服务 PID=517942（端口 5392，数据 /tmp/p292-arch-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5392
+PASS 演示服务就绪
+PASS profile = arch-scheme
+PASS 能力 cad3d = true
+PASS API 创建 4 条 v3 曲线：["cv-1","cv-2","cv-3","cv-4"]
+PASS v3 曲线不生成 point 对象
+PASS 页面加载并同步 4 条 v3 曲线
+PASS PointsOn 开启控制点模式
+PASS 覆盖层包含 polyline A
+PASS 覆盖层包含 polyline B
+PASS 跨曲线 7 个标记：7
+PASS 状态栏「控制点：开」
+PASS polyline A 4 个标记
+PASS polyline B 3 个标记
+截图 /tmp/p292-01-points-on-cross-curve.png
+PASS 单击选中 A0：[{"curveId":"cv-1","groupIndex":0,"pointIndex":0}]
+PASS selectedCount = 1
+PASS 状态栏「控制点 1/4」
+PASS 单点选择后状态栏不再只显示开关
+PASS Shift 加选 A0 + B1：[{"curveId":"cv-1","groupIndex":0,"pointIndex":0},{"curveId":"cv-2","groupIndex":0,"pointIndex":1}]
+PASS 选中跨 2 条曲线：2
+PASS 对象选择保留 A+B
+PASS 高亮 2 个选中标记：2
+PASS 状态栏「控制点 2 个」
+PASS 面板显示多选数量
+截图 /tmp/p292-02-multi-select.png
+PASS Ctrl 减选后剩 B1：[{"curveId":"cv-2","groupIndex":0,"pointIndex":1}]
+PASS 减选不清对象选择（A 仍选中）
+PASS 焦点 A2：{"ok":true,"object":{"kind":"polyline","id":"cv-1","layerId":"ly-1","points":[[0,0,0],[2,0,0],[4,0,0],[6,0,0]],"closed":false},"objectId":"cv-1","kind":"polyline","groups":[{"label":"顶点","pointIds":[],"points":[{"curveId":"cv-1","groupIndex":0,"pointIndex":0,"position":[0,0,0],"kind":"vertex","field":"points","index":0},{"curveId":"cv-1","groupIndex":0,"pointIndex":1,"position":[2,0,0],"kind":"vertex","field":"points","index":1},{"curveId":"cv-1","groupIndex":0,"pointIndex":2,"position":[4,0,0],"kind":"vertex","field":"points","index":2},{"curveId":"cv-1","groupIndex":0,"pointIndex":3,"position":[6,0,0],"kind":"vertex","field":"points","index":3}],"kind":"curve","connect":true,"closed":false,"pointCount":4,"virtual":true}],"editable":true,"reason":"","groupIndex":0,"group":{"label":"顶点","pointIds":[],"points":[{"curveId":"cv-1","groupIndex":0,"pointIndex":0,"position":[0,0,0],"kind":"vertex","field":"points","index":0},{"curveId":"cv-1","groupIndex":0,"pointIndex":1,"position":[2,0,0],"kind":"vertex","field":"points","index":1},{"curveId":"cv-1","groupIndex":0,"pointIndex":2,"position":[4,0,0],"kind":"vertex","field":"points","index":2},{"curveId":"cv-1","groupIndex":0,"pointIndex":3,"position":[6,0,0],"kind":"vertex","field":"points","index":3}],"kind":"curve","connect":true,"closed":false,"pointCount":4,"virtual":true},"pointIndex":2,"pointId":null,"point":{"curveId":"cv-1","groupIndex":0,"pointIndex":2,"position":[4,0,0],"kind":"vertex","field":"points","index":2},"virtual":true}
+PASS A0/A1 屏幕坐标可取
+PASS 窗口选择命中 A0/A1，不含 A2/A3：[{"curveId":"cv-1","groupIndex":0,"pointIndex":0},{"curveId":"cv-1","groupIndex":0,"pointIndex":1}]
+PASS 框选后高亮 2 个标记
+截图 /tmp/p292-03-box-window.png
+PASS 右→左交叉包含 A2：[{"curveId":"cv-1","groupIndex":0,"pointIndex":2}]
+PASS 窗口判定不含框外标记：{"ok":true,"mode":"window","entries":[],"count":0,"selectionMode":"replace"}
+PASS 交叉判定包含与边界接触的标记：{"ok":true,"mode":"crossing","entries":[{"curveId":"cv-1","groupIndex":0,"pointIndex":0}],"count":1,"selectionMode":"replace"}
+PASS 拖动中快照包含 2 个控制点：{"curveId":"cv-1","groupIndex":0,"pointIndex":0,"count":2,"entries":[{"curveId":"cv-1","groupIndex":0,"pointIndex":0,"position":[0,0,0]},{"curveId":"cv-1","groupIndex":0,"pointIndex":1,"position":[2,0,0]}],"delta":[1.5674289130150272,-1.0286244621023846,0],"moved":true,"position":[1.5674289130150272,-1.0286244621023846,0]}
+PASS 两个控制点移动相同 delta：[1.567428913,-1.028624462,0] / [1.567428913,-1.028624462,0]
+PASS 拖动产生非零位移
+PASS CPlane 拖动不改变法向（z≈0）：0
+PASS 未选中的 A2 不动
+PASS 拖动后多选保持
+PASS undo 还原多点拖动
+PASS 轴锁保留主导轴 X 位移：[1.714375355,0,0]
+PASS 轴锁把 Y 位移压成 0：0
+PASS Esc 前拖动已产生预览
+PASS Esc 清掉拖动状态
+PASS Esc 取消 = 零写入
+PASS Esc 取消不增加 undo：4
+PASS Esc 取消后控制点选择保持
+PASS 捕捉目标 C 起点可投影
+PASS A0 端点捕捉到 C 起点：[0,4,0]
+PASS Gumball 绑定 3 个控制点
+PASS Gumball 中心 = 控制点质心：{"x":671.7141669327201,"y":511.16242404889005} / {"x":671.7141669327201,"y":511.16242404889005}
+PASS Gumball 轴尖可命中平移手柄：{"axis":"x","kind":"translate"}
+截图 /tmp/p292-04-controlpoint-gumball.png
+PASS Gumball 平移整组同 delta：[[1.714374779,0,0],[1.714374779,0,0],[1.714374779,0,0]]
+PASS Gumball 平移产生位移：1.714374779
+PASS X 轴平移不动 Y/Z
+PASS 数值 90° 绕质心旋转控制点集合
+PASS 数值 2× 以质心缩放控制点集合
+PASS Gumball 互斥：无控制点选择时作用于对象
+PASS 方向键默认步长 0.1 m：0.1
+PASS nudge 同时移动整组
+PASS 设置 nudge 步长 0.5 m
+PASS 可设步长 0.5 沿工作平面 Y：-0.5
+PASS 调试 API 读到步长 0.5
+PASS 命令行 @1,0 相对移动 +1 m
+PASS 命令行 dx,dy,dz 相对移动：[1.5,0.5,0]
+PASS w x,y,z 绝对坐标落到目标：[3,1,0]
+PASS 「移动控制点」命令给出坐标提示：移动控制点：输入 dx,dy,dz / @dx,dy / w x,y,z（绝对坐标）；Esc 取消
+PASS 移动输入态生效
+PASS 移动输入态零写入
+PASS cpmove 同时对多选生效：[[0,1,0],[2,1,0]]
+PASS 提交后结束移动输入态
+PASS 提交后清掉提示
+PASS Esc 取消移动输入态
+PASS Esc 取消移动零写入
+PASS 批量删除一次删 2 点：[[4,0,0],[6,0,0]]
+PASS 批量删除后清空控制点选择
+PASS 批量删除后对象选择保留 A
+PASS 低于最小点数拒绝删除（4 点仍在）
+PASS 拒绝删除零写入
+PASS 拒绝原因含最小点数：移动 2 个控制点：在命令栏输入 dx,dy,dz / @dx,dy / w x,y,z。 | 已按 @0,1 移动 2 个控制点：Δ(0.000, 1.000, 0.000) m；一条 undo。 | 移动 2 个控制点：在命令栏输入 dx,dy,dz / @dx,dy / w x,y,z。 | 已取消移动控制点（零写入）。 | 已删除 2 个控制点（1 个对象）；一条 undo。 | 顶点 删除后只剩 1 个控制点，低于最小值 2（至少 2 点）。
+PASS Delete 键删除 2 个控制点（不是整条曲线）
+PASS Delete 键没有删掉曲线对象
+PASS 插入后 5 点
+PASS 插入后焦点保持在插入点：[{"curveId":"cv-1","groupIndex":0,"pointIndex":2}]
+PASS 回归：控制点选择仍有焦点
+PASS 回归：对象选择包含 A
+PASS 权重/节点命令仍注册：cad3d.geo.nurbs-weight
+PASS 权重/节点命令仍注册：cad3d.nurbs.insert-knot
+PASS 权重/节点命令仍注册：cad3d.nurbs.remove-knot
+PASS 「控制点」命令组注册 6 条命令
+PASS PointsOff 关闭控制点模式
+PASS 0 pageerror
+PASS 0 非预期 console error
+PASS 0 原生 dialog
+检查项：93/93 通过
+RESULT 93/93

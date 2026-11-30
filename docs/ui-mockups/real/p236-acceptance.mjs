@@ -173,6 +173,10 @@ try {
     '几何文档加载',
   )
   await wait(800)
+  // P291 起底部 dock 默认显示 AI 标签（order 5 < 命令 10）；本脚本验证的是绘制
+  // 会话，不验证默认标签，先显式打开命令标签再输入。
+  await page.evaluate(() => window.__cad3dGeo.commandLine.open())
+  await wait(200)
 
   const commandInput = () => page.locator('[data-role="cad3d-commandline"]')
   const promptText = async () =>
