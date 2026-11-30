@@ -1,0 +1,33 @@
+# P260 验收日志（QuadRemesh M4b 质量探针）
+- 时间：2026-11-30T00:06:26.146Z
+- wasm 目录：/tmp/p260-quad-wasm
+
+PASS wasm 产物存在且 ≤2 MB（部署门槛）：745017 B
+PASS wasm sha256 与文档锁定值一致（pinned commit + 自建 binding）：5f7d626e16a7bfbfc7ad669be169052fd0ed41fc42fd9e7c528b3a7acc713329
+PASS 上游 commit = 4a49f82（MIT，1.2.0）：4a49f82f720f647691c09a7d8a16fa63be208aad
+PASS 5 个夹具全部跑出结果（没有后端崩溃）：wall-with-opening,l-wall,thin-wall-box,open-plane,unit-cube
+PASS 全部输出通过 validateQuadMesh（0 结构问题）：wall-with-opening:0,l-wall:0,thin-wall-box:0,open-plane:0,unit-cube:0
+PASS 不丢面（输出面数 = 后端自报面数）：wall-with-opening:0,l-wall:0,thin-wall-box:0,open-plane:0,unit-cube:0
+PASS 非四边面被保留（三角/五边计数与后端一致）：墙板五边 6、L 墙五边 4
+PASS 带洞墙板 6 个五边形 / L 墙 4 个五边形（旧 npm binding 会丢掉它们）：墙板 4x2318 5x6
+PASS wall-with-opening 主目标闭合水密（边界 0 / 非流形 0）：边界 0、非流形 0、Euler 0
+PASS l-wall 主目标闭合水密（边界 0 / 非流形 0）：边界 0、非流形 0、Euler 2
+PASS thin-wall-box 主目标闭合水密（边界 0 / 非流形 0）：边界 0、非流形 0、Euler 4
+PASS 开放平面边界被改写（116 条边界边、偏差 >1% 对角线）：116 条，7.23%
+PASS 全部夹具四边覆盖率 ≥90%：wall-with-opening:99.74%,l-wall:99.79%,thin-wall-box:100.00%,open-plane:100.00%,unit-cube:100.00%
+PASS 全部夹具内部奇异点 ≤5%：wall-with-opening:1.50%,l-wall:1.67%,thin-wall-box:0.47%,open-plane:0.45%,unit-cube:1.71%
+PASS 同输入双跑逐位一致（单线程 wasm 确定性）：wall-with-opening:一致,l-wall:一致,thin-wall-box:一致,open-plane:一致,unit-cube:一致
+PASS 生产密度下闭合构件体积误差 ≤2%：wall-with-opening:0.13%,l-wall:0.57%,thin-wall-box:0.21%,unit-cube:0.85%
+PASS 总判定为“不通过”，失败夹具 = 墙板 / L 墙 / 开放平面（与报告一致）：wall-with-opening(target-count+edge-length) l-wall(target-count+edge-length) open-plane(boundary-length)
+PASS 墙板/L 墙目标面数与目标边长超门槛（系统性偏差，不是单点）：墙板 42.05%/41.95%，L 墙 36.33%/27.18%
+PASS 薄壁箱体与单位立方体在各自主目标下全过（不是“全盘否定”）：薄壁箱 true、立方体 true
+PASS 目标扫描覆盖 3 构件 × 1k/4k/10k：wall-with-opening@1000,wall-with-opening@4000,wall-with-opening@10000,l-wall@1000,l-wall@4000,l-wall@10000,thin-wall-box@1000,thin-wall-box@4000,thin-wall-box@10000
+PASS 高密度下出现非流形边（保留非四边面解决边界边，但没解决上游缺陷）：墙板 10k 非流形 8、L 墙 4k 非流形 4
+PASS 1k 粗目标墙板体积误差超 2%（“生产密度”必须写进验收）：2.65%
+PASS 薄壁箱体 1k 过、10k 目标偏差 26.4% 失败（目标偏差随密度变差）：1k=true，10k=false
+PASS 纯函数门槛：2×2 平面四边网格（4 面）全过：all pass
+PASS `mesh.quadremesh` 未注册（client/示例源码中不存在）：0 处
+PASS 实测报告的墙板面数/目标偏差/边界偏差/阻塞结论与本次数据一致：p260-quadremesh-spike.md
+PASS 夹具硬不变量（墙板体积 1.952 m³ / L 墙面积 51.12 m²）：wall=1.9520
+
+- 结论：PASS（27/27，失败 0）
