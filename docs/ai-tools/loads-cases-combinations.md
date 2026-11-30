@@ -1,13 +1,13 @@
 # 荷载、工况与组合：方向、单位与温度 α 缺省链
 
-> 先分清“样式（pattern）→ 工况（case）→ 组合（combination）”三层；AI 能读三层、能增删样式里的荷载，不能建改工况/组合。
+> 先分清“样式（pattern）→ 工况（case）→ 组合（combination）”三层；AI 能读三层，也能建改删样式/工况/组合，删除仍被引用的对象会被拒绝。
 
 ## 1. 三层对象
 
 - **荷载样式 pattern**：一组荷载本身是什么（恒/活/风/温度…），有 id、名称、kind、`loads` 数组。
 - **工况 load case**：引用样式并给参与系数 `factor`；类型决定怎么算（线性/非线性/模态/屈曲/时程/施工阶段）。
 - **组合 combination**：给多个工况/样式的系数组合；求解时与工况一起出结果。
-- 当前工具面**没有建改工况/组合**的工具；用工作台或 HTTP。AI 可读 `struct.get_document` 的 `cases`/`combinations` 清单。
+- AI 工具覆盖三层：`struct.add_load_pattern` / `update_load_pattern` / `delete_load_pattern`、`struct.add_load_case` / `update_load_case` / `delete_load_case`、`struct.add_combination` / `update_combination` / `delete_combination`。写前先用 `struct.list_definitions` 确认真实 id / 名字。
 - 系数 `factor` 必须有限且非零；`0` 等于不引用，会在结果里静默消失。
 
 ## 2. 荷载种类与单位（文档层固定 SI）
@@ -75,7 +75,47 @@
   拆分（均布保持、梯形保持）；编组与施工阶段同时包含两段。
 - 位置用比例而不是距离：不同构件杆长不同，距离换比例请自己按目标构件 L 算。
 
-## 6. 求解与结果
+## 6. 样式、工况、组合的定义编辑
+
+### 6.1 荷载样式（`struct.add_load_pattern` / `update_load_pattern` / `delete_load_pattern`）
+
+- 字段：`name`（唯一）、`kind`（dead / live / wind / snow / seismic / temperature / prestress / moving）、
+  `selfWeightMultiplier`（无量纲，≥ 0；1 = 按材料密度施加自重，0 / 省略 = 不施加）、`loads`（Load 数组）。
+- 更新是**补丁语义**：缺键保持原值；给 `loads` 时是**整体替换**数组（不是逐条合并）。
+  只加一条荷载请用 `struct.add_load`，不要重发整个数组。
+- 改名会在同一条命令里同步工况里的样式引用（按名字引用），因此撤销也是一步。
+- 删除仍被工况引用的样式会拒绝并给引用数与工况名；先改工况的 `loads`，不要指望级联。
+
+### 6.2 荷载工况（`struct.add_load_case` / `update_load_case` / `delete_load_case`）
+
+- 工况按**名字**识别（没有实体 id）：`name` 是结果、组合、依赖图的键，必须唯一。
+- `type` 缺省 `linear-static`，可选 `modal` / `response-spectrum` / `buckling` /
+  `time-history` / `nonlinear-static` / `staged-construction` 等；`spec` 必须与 `type` 一致
+  （校验器报 `case-spec-type-mismatch`）。未实现类型（moving-load / steady-state / psd / hyperstatic）
+  可保存但运行会被显式拒绝。
+- `loads` 是 `{ pattern: 样式名, factor?: 系数 }` 数组（按**名字**引用，不是 id）；
+  `factor` 缺省 1，必须有限且非零。
+- **不支持改名**：`update_load_case` 的 `name` 只用于回显，传不同名字会被拒绝；要改名请新建 + 改引用 + 删除旧工况。
+- `continuesFrom` 表示继承该工况末态（本工况荷载是增量）；当前端点不支持清除它（缺省字段一律保留），要回到“从零”请新建工况。
+- 删除仍被组合或其它工况（continuesFrom / modalCase / referenceCase / fromCase）引用的工况会拒绝并列出引用。
+
+### 6.3 荷载组合（`struct.add_combination` / `update_combination` / `delete_combination`）
+
+- `kind` 是**数学**种类：`linear-add` / `envelope` / `absolute-add` / `srss`；
+  不是规范的“基本 / 标准 / 准永久”分类。
+- `category` 是可选**规范类别**：`fundamental` / `characteristic` / `quasi-permanent` / `other`；
+  缺省 = 未分类（不猜 `other`），`clearCategory:true` 可清回未分类。
+- `factors` 是“工况名 → 系数”，至少一项；系数必须有限且非零（0 会在结果里静默消失）。
+  `linear-add` 引用非线性 / 时程工况是 error（要用 `continuesFrom` 串联）；`srss` 只对模态 / 反应谱有意义。
+- 组合按名字识别，允许改名（旧结果按名字失效）；没有别的实体引用组合，因此删除无引用守卫。
+
+### 6.4 共同约定
+
+- 每次写**恰好记 1 步历史**（失败 / 无变化不记），应用内 Ctrl+Z 与 `struct.undo` 共用同一份历史。
+- 写后旧求解结果过期；要读结果/验算前先 `struct.run`。
+- 锁定态一律拒绝写（先解锁）。
+
+## 7. 求解与结果
 
 - `struct.run` 默认解全部工况与组合；`caseName` 只调试单个工况，拼错会列出可用名称。
 - 引用了未解工况的组合会被跳过并如实记录，不要把它当成“已算”。
@@ -83,4 +123,4 @@
 
 ## 相关工具（真实名）
 
-`struct.get_document`、`struct.list_loads`、`struct.add_load`、`struct.add_span_point_load`、`struct.remove_load`、`struct.get_member`、`struct.run`、`struct.query_result`、`struct.check`
+`struct.list_definitions`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.get_document`、`struct.list_loads`、`struct.add_load`、`struct.add_span_point_load`、`struct.remove_load`、`struct.get_member`、`struct.run`、`struct.query_result`、`struct.check`

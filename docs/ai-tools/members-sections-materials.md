@@ -1,6 +1,6 @@
 # 构件、截面与材料：新建、更新、删除与引用
 
-> 构件是几何与截面/材料的引用；改引用前先读旧值，删除前先看引用。AI 只能新建 frame，面/体块需在工作台或导入。
+> 构件是几何与截面/材料的引用；改引用前先读旧值，删除前先看引用。AI 能建改删材料/截面定义与 frame 构件，面/体块需在工作台或导入。
 
 ## 1. 构件长什么样
 
@@ -48,7 +48,27 @@
 | `id-invalid` / `ids-invalid` | 构件 id 非法/空数组/重复 | 用正整数、非空、去重 |
 | `model-locked` | 锁定态写 | 先解锁再写，不要重试 |
 
-## 6. 与求解/验算的关系
+## 6. 材料定义（`struct.add_material` / `struct.update_material` / `struct.delete_material`）
+
+- 字段单位一律 SI：`E` / `fy` / `hardening` 是 **Pa**，`density` 是 kg/m³，`alphaT` 是 1/K，`nu` 无量纲；界面才按 MPa / mm 换算。
+- `kind` 只接受 `concrete` / `steel` / `composite`；名称在文档内必须唯一（重名等于构件引用无法区分）。
+- `E` 必填且为正；`nu` ∈ (0, 0.5)；`density` / `alphaT` / `fy` 给出时必须为正（`hardening ≥ 0`）。
+- 更新是**补丁语义**：只给要改的字段，缺键保持原值；可选物理量用 `clear: ["nu","density",…]` 清空，不要传 0 假装清空。
+- 删除仍被构件引用的材料会**拒绝**并给出引用数；先 `struct.update_member` 把那些构件的 `materialId` 改走，不要指望级联。
+- 先用 `struct.list_definitions`（`kind:"material"`）拿真实 id，别猜。
+
+## 7. 截面定义（`struct.add_section` / `struct.update_section` / `struct.delete_section`）
+
+- 两类截面**不混用**：`category:"frame"` 必须给 `shape` + 形状参数；`category:"surface"` 的 `params` 只能有 `thickness`。
+- 尺寸单位是**米**（`b:0.3` = 300 mm），参数键由 `shape` 决定：
+  `rect` b/h、`circle` d、`ring` d/t、`h` h/b/tw/tf、`box` b/h/t、
+  `tee` bf/tf/h/tw、`channel` h/b/tw/tf、`angle` a/b/t、`zed` h/b/tw/tf。
+- 参数键与必填项以工具 schema 的说明为准（来自派生层同一份形状注册表）；未知键会显式拒绝，不要臆造 `t_w`。
+- 更新时 `params` 是**完整参数表**（不是逐键合并）：换形状必须同时给全套参数，否则旧键会变成未知键。
+- 删除仍被**同类构件**引用的截面会拒绝并给引用数（框架截面只看框架构件、面截面只看面构件）；先改 `sectionId`。
+- 改截面尺寸会让引用构件的刚度与结果失效，改完重新 `struct.run`。
+
+## 8. 与求解/验算的关系
 
 - 任何影响求解的字段变化都会让旧结果过期；改完要重新 `struct.run` 再读结果。
 - 截面/材料的物理参数变化同样进 `inputHash`；不要拿旧结果配新截面汇报。
@@ -56,4 +76,4 @@
 
 ## 相关工具（真实名）
 
-`struct.get_document`、`struct.get_member`、`struct.add_member`、`struct.update_member`、`struct.update_members`、`struct.delete_members`、`struct.run`、`struct.check`、`struct.query_result`
+`struct.list_definitions`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.get_document`、`struct.get_member`、`struct.add_member`、`struct.update_member`、`struct.update_members`、`struct.delete_members`、`struct.run`、`struct.check`、`struct.query_result`
