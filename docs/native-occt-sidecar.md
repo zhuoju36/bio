@@ -130,6 +130,8 @@ node native/occt-sidecar/scripts/package-sidecar.mjs --version 0.1.0
 | `setSurfacePole` | `{sessionId, surfaceId, u, v, point}` | 重建后的 `controlNet` |
 | `rebuildFace` | `{sessionId, surfaceId, tolerance?, deflection?}` | 网格化结果 + `faceId` |
 | `meshToBrep` | `{sessionId, mesh:{positions,indices}, mergeCoplanar?, tolerance?, deflection?}` | 多面 B-Rep 快照（P262，见 [p262-mesh-to-nurbs.md](p262-mesh-to-nurbs.md)） |
+| `filletBrepEdges` | `{sessionId, bytesBase64, radius, edgeIndices?/edgeSelectors?/selectAll?, deflection?}` | 新 BRep 快照（P269，见 [p269-polysurface-fillet.md](p269-polysurface-fillet.md)） |
+| `networkSurface` | `{sessionId, curves[2..4][points], uCount?, tolerance?, deflection?}` | B 样条面 BRep 快照（P274，见 [p274-network-surface.md](p274-network-surface.md)） |
 | `createBody` | `{sessionId, kind, size, position?}` | `{bodyId, faceCount, mass}`（K3） |
 | `booleanBody` | `{sessionId, op, a, b}` | `{bodyId, faceCount, mass}`（K3） |
 | `transformBody` | `{sessionId, bodyId, translate?, rotate?, scale?}` | `{bodyId, faceCount, mass}`（K3） |
