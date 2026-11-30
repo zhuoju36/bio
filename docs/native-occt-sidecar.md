@@ -115,6 +115,7 @@ docker build -f native/occt-sidecar/Dockerfile -t bio-occt-sidecar .
 | `readSurfaceControlNet` | `{sessionId, surfaceId}` | `controlNet` |
 | `setSurfacePole` | `{sessionId, surfaceId, u, v, point}` | 重建后的 `controlNet` |
 | `rebuildFace` | `{sessionId, surfaceId, tolerance?, deflection?}` | 网格化结果 + `faceId` |
+| `meshToBrep` | `{sessionId, mesh:{positions,indices}, mergeCoplanar?, tolerance?, deflection?}` | 多面 B-Rep 快照（P262，见 [p262-mesh-to-nurbs.md](p262-mesh-to-nurbs.md)） |
 
 网格化结果：
 
@@ -171,6 +172,7 @@ docker build -f native/occt-sidecar/Dockerfile -t bio-occt-sidecar .
 | session 数 | 16 |
 | 每个 session 形状 / 曲面 | 256 / 256 |
 | 网格三角形 | 5,000,000 |
+| MeshToNURBS 输入三角 | 10,000（P262；逐三角建面，BRep 约 1 KB/三角） |
 | 极点网格 | 64 × 64 |
 | 单行 | 64 MiB |
 

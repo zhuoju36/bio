@@ -284,3 +284,75 @@ describe('超时 / 崩溃 / 协议错误', () => {
     }
   })
 })
+
+
+describe('MeshToNURBS（P262）', () => {
+  const triangle = {
+    positions: Float32Array.from([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+    indices: Uint32Array.from([0, 1, 2]),
+  }
+
+  test('TypedArray 输入摊平成 JSON 数组；结果字节/拓扑解码', async () => {
+    const client = createClient()
+    try {
+      const sessionId = await client.createSession()
+      const result = await client.meshToBrep(sessionId, {
+        ...triangle,
+        mergeCoplanar: true,
+        tolerance: 1e-6,
+      })
+      assert.equal(result.shapeId, 'shape-1')
+      assert.ok(result.bytes instanceof Uint8Array)
+      assert.equal(result.bytes.length, result.byteLength)
+      assert.equal(result.faceCount, 2)
+      assert.equal(result.topology.faceAreas.length, 2)
+      assert.equal(result.topology.edges.length, result.edgeCount)
+      assert.equal(result.valid, true)
+      assert.equal(result.solid, false)
+    } finally {
+      await client.close()
+    }
+  })
+
+  test('旧 sidecar 未声明能力：调用前报 sidecar-capability-missing', async () => {
+    const client = createClient('old-capabilities')
+    try {
+      const sessionId = await client.createSession()
+      await assert.rejects(client.meshToBrep(sessionId, triangle), (error: unknown) => {
+        assert.equal(codeOf(error), 'sidecar-capability-missing')
+        assert.match(String((error as Error).message), /meshToBrep/)
+        return true
+      })
+    } finally {
+      await client.close()
+    }
+  })
+
+  test('非法输入在发请求前拒绝：非有限坐标 / 越界下标 / 超上限', async () => {
+    const client = createClient()
+    try {
+      const sessionId = await client.createSession()
+      for (const spec of [
+        { positions: [0, 0, Number.NaN, 1, 0, 0, 0, 1, 0], indices: [0, 1, 2] },
+        { positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [0, 1, 9] },
+        { positions: [0, 0, 0], indices: [] },
+      ]) {
+        await assert.rejects(
+          client.meshToBrep(sessionId, spec),
+          (error: unknown) => codeOf(error) === 'sidecar-invalid-parameter',
+        )
+      }
+      // 上限在客户端先判：10,000 三角以上不再发请求。
+      const many = Array.from({ length: 10_001 * 3 }, (_, index) => index % 3)
+      await assert.rejects(
+        client.meshToBrep(sessionId, {
+          positions: [0, 0, 0, 1, 0, 0, 0, 1, 0],
+          indices: many,
+        }),
+        (error: unknown) => codeOf(error) === 'sidecar-limit-exceeded',
+      )
+    } finally {
+      await client.close()
+    }
+  })
+})

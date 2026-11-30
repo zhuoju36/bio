@@ -45,6 +45,8 @@ function handshake(id) {
       readSurfaceControlNet: true,
       setSurfacePole: true,
       rebuildFace: true,
+      // `old-capabilities` 模拟 P262 之前的 sidecar：没有 meshToBrep 能力项。
+      ...(mode === 'old-capabilities' ? {} : { meshToBrep: true }),
       brepImport: false,
       solidKernel: false,
     },
@@ -55,6 +57,40 @@ function handshake(id) {
       maxTriangles: 1000,
     },
   })
+}
+
+const FAKE_BREP = Buffer.from('CASCADE Topology V3, (c) Open Cascade\nfake-brep\n', 'utf8')
+
+/** 一个最小的 MeshToNURBS 结果（P262）；字节只是占位，不声称是真 BREP。 */
+function meshBrep(shapeId) {
+  return {
+    shapeId,
+    brepBase64: FAKE_BREP.toString('base64'),
+    byteLength: FAKE_BREP.length,
+    inputTriangleCount: 2,
+    mergeCoplanar: true,
+    faceCount: 2,
+    edgeCount: 1,
+    vertexCount: 4,
+    solid: false,
+    closed: false,
+    freeEdgeCount: 1,
+    nonManifoldEdgeCount: 0,
+    valid: true,
+    area: 1,
+    bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+    mesh: {
+      positions: [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0],
+      normals: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1],
+      indices: [0, 1, 2, 0, 2, 3],
+      faceOfTriangle: [0, 0],
+    },
+    topology: {
+      solid: false,
+      faceAreas: [0.5, 0.5],
+      edges: [{ points: [0, 0, 0, 1, 0, 0], faceIndices: [0, 1] }],
+    },
+  }
 }
 
 /** 一个最小的四面体网格（2 个三角形），字段与真实 sidecar 同形。 */
@@ -255,6 +291,15 @@ lines.on('line', (line) => {
         return
       }
       ok(id, tessellation('shape-face-1', { faceId: 'face-1' }))
+      return
+    }
+    case 'meshToBrep': {
+      if (mode === 'hang') return
+      const session = sessionOf(id, params)
+      if (session === undefined) return
+      const shapeId = `shape-${session.shapes.size + 1}`
+      session.shapes.add(shapeId)
+      ok(id, meshBrep(shapeId))
       return
     }
     default:

@@ -78,4 +78,28 @@ ShapeTessellation tessellateFace(const TopoDS_Face& face,
                     const std::string& shapeId,
                     const std::string& faceId);
 
+/**
+ * 三角网格 → 多面 B-Rep（MeshToNURBS 的最小路径）。
+ *
+ * 每个三角形建一张平面 face（`BRepBuilderAPI_MakePolygon` +
+ * `BRepBuilderAPI_MakeFace`），再按容差 `BRepBuilderAPI_Sewing` 缝成一张
+ * shell；`mergeCoplanar=true` 时用 `ShapeUpgrade_UnifySameDomain` 把同一
+ * 平面上的相邻三角形并成一张面。闭合 shell 提升为 Solid（可算体积）。
+ *
+ * 结果包含 OCCT BREP 字节（base64）、面/边/顶点计数、逐面面积、边折线、
+ * 显示网格与 `valid`（`BRepCheck_Analyzer`）。写出的字节在返回前会用
+ * `BRepTools::Read` 读回并比对，保证调用方拿到的快照可被 OCCT 重新打开。
+ */
+struct MeshBrepResult {
+  TopoDS_Shape shape;
+  json payload;
+};
+
+MeshBrepResult meshToBrep(const json& mesh,
+                          bool mergeCoplanar,
+                          double tolerance,
+                          double deflection,
+                          int maxTriangles,
+                          const std::string& shapeId);
+
 }  // namespace bio::occt

@@ -12,9 +12,13 @@ import type {
   MeshData,
 } from '@zhuoju36/bio-solid'
 
+import type { NativeMeshBrepResult, NativeMeshBrepSpec } from '@zhuoju36/bio-occt-native'
+
 import {
   createNativeSurfaceService,
+  meshBrepToJson,
   parseBsplineSurfaceSpec,
+  parseMeshBrepRequest,
   parsePoleEdit,
   parseUntrimRequest,
 } from './native-surface-api.ts'
@@ -34,6 +38,7 @@ const SIDECAR_CAPS = {
   readSurfaceControlNet: true,
   setSurfacePole: true,
   rebuildFace: true,
+  meshToBrep: true,
   brepImport: false,
   solidKernel: false,
 } as const
@@ -89,6 +94,45 @@ interface FakeKernelState {
   closed: boolean
 }
 
+/** 最小的多面 B-Rep 结果（P262）：字段与真机同形，字节是占位符。 */
+function fakeMeshBrep(): NativeMeshBrepResult {
+  return {
+    shapeId: 'shape-1',
+    bytes: Uint8Array.from([67, 65, 83, 67, 65, 68, 69]),
+    byteLength: 7,
+    inputTriangleCount: 1,
+    mergeCoplanar: true,
+    faceCount: 2,
+    edgeCount: 1,
+    vertexCount: 4,
+    solid: false,
+    closed: false,
+    freeEdgeCount: 1,
+    nonManifoldEdgeCount: 0,
+    valid: true,
+    windingNormalized: false,
+    area: 1,
+    bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+    mesh: {
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]),
+      normals: new Float32Array(12),
+      indices: Uint32Array.from([0, 1, 2, 0, 2, 3]),
+      faceOfTriangle: Uint32Array.from([0, 0]),
+      edges: [],
+    },
+    topology: {
+      solid: false,
+      faceAreas: [0.5, 0.5],
+      edges: [
+        {
+          points: new Float32Array([0, 0, 0, 1, 0, 0]),
+          faceIndices: Uint32Array.from([0, 1]),
+        },
+      ],
+    },
+  }
+}
+
 /** 记录调用的假内核；`failPole` 用来验证错误映射。 */
 function fakeKernel(
   state: FakeKernelState,
@@ -141,6 +185,10 @@ function fakeKernel(
         `untrim:${surfaceId}:${options?.tessellation?.lod ?? 'default'}`,
       )
       return fakeFace(surfaceId)
+    },
+    async meshToBrep(spec: NativeMeshBrepSpec) {
+      state.calls.push(`meshToBrep:${spec.indices.length / 3}`)
+      return fakeMeshBrep()
     },
     async close() {
       state.closed = true
@@ -204,7 +252,11 @@ describe('原生曲面可用性（无 binary 明确原因）', () => {
     const { service } = makeService({
       env: { BIO_OCCT_NATIVE_BIN: BIN },
       probe: fakeProbe({
-        capabilities: { ...SIDECAR_CAPS, createBsplineSurface: false } as never,
+        capabilities: {
+          ...SIDECAR_CAPS,
+          createBsplineSurface: false,
+          meshToBrep: false,
+        } as never,
       }),
     })
     const status = await service.status()
@@ -218,6 +270,7 @@ describe('原生曲面可用性（无 binary 明确原因）', () => {
     assert.equal(status.available, true)
     assert.equal(status.binPath, BIN)
     assert.equal(status.occtVersion, '7.9.1')
+    assert.equal(status.meshToBrep, true)
   })
 
   test('不可用时 create/read/pole/untrim 全部 503，且从不打开内核（不伪造）', async () => {
@@ -447,5 +500,72 @@ describe('解析器（纯函数）', () => {
   test('parseUntrimRequest：lod 白名单 coarse/medium/fine', () => {
     assert.ok(parseUntrimRequest({ surfaceId: 'surf-1', tessellation: { lod: 'medium' } }).ok)
     assert.ok(!parseUntrimRequest({ surfaceId: 'surf-1', tessellation: { lod: 'low' } }).ok)
+  })
+})
+
+
+describe('原生 MeshToNURBS（P262）', () => {
+  const cubeLike = {
+    positions: [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0],
+    indices: [0, 1, 2, 0, 2, 3],
+  }
+
+  test('POST body → {meshToBrep}：字节回 base64、拓扑/网格摊平、调用内核', async () => {
+    const { service, state } = makeService({ env: { BIO_OCCT_NATIVE_BIN: BIN } })
+    const response = await service.meshToBrep({ ...cubeLike, mergeCoplanar: false })
+    assert.equal(response.status, 200)
+    const body = response.body['meshToBrep'] as Record<string, unknown>
+    assert.equal(body['faceCount'], 2)
+    assert.equal(body['brepBase64'], Buffer.from(fakeMeshBrep().bytes).toString('base64'))
+    assert.equal(body['freeEdgeCount'], 1)
+    const topology = body['topology'] as { edges: { points: number[]; faceIndices: number[] }[] }
+    assert.deepEqual(topology.edges[0]?.points, [0, 0, 0, 1, 0, 0])
+    assert.deepEqual(topology.edges[0]?.faceIndices, [0, 1])
+    const mesh = body['mesh'] as { positions: number[]; indices: number[] }
+    assert.equal(mesh.positions.length, 12)
+    assert.equal(mesh.indices.length, 6)
+    assert.ok(state.calls.includes('meshToBrep:2'))
+  })
+
+  test('无 binary：503 geometry-native-unavailable，且不打开内核', async () => {
+    const { service, opens } = makeService({ env: {} })
+    const response = await service.meshToBrep(cubeLike)
+    assert.equal(response.status, 503)
+    assert.equal(errorOf(response).code, 'geometry-native-unavailable')
+    assert.match(String(errorOf(response).message), /BIO_OCCT_NATIVE_BIN/)
+    assert.equal(opens(), 0)
+  })
+
+  test('非法请求：400 native-surface-invalid（不 spawn 内核）', async () => {
+    const { service, opens } = makeService({ env: { BIO_OCCT_NATIVE_BIN: BIN } })
+    for (const body of [
+      null,
+      { positions: [0, 0, 0], indices: [0, 1, 2] },
+      { positions: [0, 0, Number.NaN, 1, 0, 0, 0, 1, 0], indices: [0, 1, 2] },
+      { positions: cubeLike.positions, indices: [0, 1, 9] },
+      { positions: cubeLike.positions, indices: cubeLike.indices, mergeCoplanar: 'yes' },
+      { positions: cubeLike.positions, indices: cubeLike.indices, tolerance: -1 },
+    ]) {
+      const response = await service.meshToBrep(body)
+      assert.equal(response.status, 400, JSON.stringify(body))
+      assert.equal(errorOf(response).code, 'native-surface-invalid')
+    }
+    assert.equal(opens(), 0)
+  })
+
+  test('解析器与序列化：tolerance 上限/正数、JSON 字段完整', () => {
+    for (const body of [
+      { positions: cubeLike.positions, indices: cubeLike.indices, tolerance: 2 },
+      { positions: cubeLike.positions, indices: cubeLike.indices, deflection: 0 },
+    ]) {
+      const parsed = parseMeshBrepRequest(body)
+      assert.equal(parsed.ok, false)
+    }
+    const json = meshBrepToJson(fakeMeshBrep())
+    assert.equal(json['byteLength'], 7)
+    assert.equal(json['solid'], false)
+    const topology = json['topology'] as { faceAreas: number[]; edges: unknown[] }
+    assert.deepEqual(topology.faceAreas, [0.5, 0.5])
+    assert.equal(topology.edges.length, 1)
   })
 })

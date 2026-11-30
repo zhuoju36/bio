@@ -66,8 +66,28 @@ export const NATIVE_SIDECAR_METHODS = [
   'readSurfaceControlNet',
   'setSurfacePole',
   'rebuildFace',
+  'meshToBrep',
 ] as const
 export type NativeSidecarMethod = (typeof NATIVE_SIDECAR_METHODS)[number]
+
+/**
+ * MeshToNURBS 输入三角形上限（P262）。
+ *
+ * 与 sidecar 的 `kMaxMeshToBrepTriangles` 同值：客户端提前拒绝能给出更早的
+ * 可读错误；sidecar 仍会再判一次（它才是资源上限的权威）。**它不是可落库
+ * 上限**——P259 的 `brepBase64` 上限是 8 MB，不合并共面的网格约 5,500 三角
+ * 就到顶，见 `docs/p262-mesh-to-nurbs.md`。
+ */
+export const NATIVE_SIDECAR_MAX_MESH_TO_BREP_TRIANGLES = 10_000
+
+/**
+ * 单次 BRep 响应的字节上限（32 MB）。
+ *
+ * 这是**协议层**上限：sidecar 在 10,000 三角时约写 10 MB 文本，编码成 base64
+ * 约 14 MB，仍在 64 M 字符的单行预算内。文档层 `polysurface.brepBase64` 的
+ * 8 MB 上限更严，两者不要混为一谈。
+ */
+export const NATIVE_MESH_BREP_MAX_BYTES = 32 * 1024 * 1024
 
 /** sidecar 自报能力（用于 K3 能力协商；`solidKernel=false` 表示完整契约未绑定）。 */
 export interface NativeSidecarCapabilities {
@@ -80,6 +100,12 @@ export interface NativeSidecarCapabilities {
   readonly setSurfacePole: boolean
   readonly rebuildFace: boolean
   readonly brepImport: boolean
+  /**
+   * 三角网格 → 多面 B-Rep（P262）。缺失按 false 处理：能力项是加法，
+   * 旧 sidecar 不需要为此改协议版本；客户端在调用前就报
+   * `sidecar-capability-missing`，不会发出未知方法。
+   */
+  readonly meshToBrep: boolean
   /** 完整 `SolidKernel` 契约是否已绑定（K2 恒 false，K3 才可能 true）。 */
   readonly solidKernel: boolean
 }
@@ -135,6 +161,68 @@ export interface NativeTessellation {
 /** 未修剪面重建结果（`rebuildFace`）。 */
 export interface NativeFaceResult extends NativeTessellation {
   readonly faceId: string
+}
+
+/** 多面 B-Rep 拓扑里的一条边（P262；与 P259 `GeoBrepEdgeInfo` 同口径）。 */
+export interface NativeMeshBrepEdge {
+  /** 边折线（世界坐标、米；flat xyz）。 */
+  readonly points: Float32Array
+  /** 相邻面在 `topology.faceAreas` 里的 0 基下标（闭壳为 2 项）。 */
+  readonly faceIndices: Uint32Array
+}
+
+/** 多面 B-Rep 拓扑摘要（P262）。 */
+export interface NativeMeshBrepTopology {
+  /** 是否提升为 OCCT `TopoDS_Solid`（闭合且只有一张壳）。 */
+  readonly solid: boolean
+  /** 逐面精确面积（GProp 积分，与面遍历顺序一致）。 */
+  readonly faceAreas: readonly number[]
+  /** 唯一边折线（去重后；长度 = `edgeCount`）。 */
+  readonly edges: readonly NativeMeshBrepEdge[]
+}
+
+/**
+ * 三角网格 → 多面 B-Rep 的结果（`meshToBrep`，P262）。
+ *
+ * `bytes` 是 OCCT `BRepTools::Write` 文本字节；sidecar 返回前已用
+ * `BRepTools::Read` 读回校验，可直接交给 P259 的 `restoreGeoBrep` 落库。
+ * `mesh` 是**结果 B-Rep** 的三角化显示网格（不是输入网格的拷贝）；合并共面后
+ * `faceOfTriangle` 指向合并后的面。
+ */
+export interface NativeMeshBrepResult {
+  readonly shapeId: string
+  /** OCCT BREP 字节（文本格式）。 */
+  readonly bytes: Uint8Array
+  /** 字节数（= bytes.length；wire 上是 `byteLength`）。 */
+  readonly byteLength: number
+  /** 输入三角形数（合并前）。 */
+  readonly inputTriangleCount: number
+  /** 是否请求并执行了共面合并。 */
+  readonly mergeCoplanar: boolean
+  readonly faceCount: number
+  readonly edgeCount: number
+  readonly vertexCount: number
+  /** 是否提升成 Solid（闭合单壳）。 */
+  readonly solid: boolean
+  /** 拓扑封闭：每条边恰好 2 张相邻面（开口网格为 false）。 */
+  readonly closed: boolean
+  readonly freeEdgeCount: number
+  readonly nonManifoldEdgeCount: number
+  /** `BRepCheck_Analyzer` 的结论（不是"没抛异常"）。 */
+  readonly valid: boolean
+  /**
+   * 输入三角形绕向朝内时，sidecar 是否把实体朝向翻成外向。
+   *
+   * 翻转只改面/壳的 orientation，不改几何；不翻转的话 GProp 体积为负，
+   * P259 的 `captureGeoBrep` 会把 `volume > 0` 判成 false（实体被读成壳）。
+   */
+  readonly windingNormalized: boolean
+  readonly area: number
+  /** 仅实体（solid）给出；GProp 体积。 */
+  readonly volume?: number
+  readonly bounds: SolidBBox
+  readonly mesh: MeshData
+  readonly topology: NativeMeshBrepTopology
 }
 
 /**
@@ -380,7 +468,15 @@ function parseCapabilities(value: unknown): NativeSidecarCapabilities {
   for (const key of keys) {
     result[key] = requireBoolean(record[key], `握手 capabilities.${key}`)
   }
-  // 断言说明：keys 与 NativeSidecarCapabilities 的字段逐一对应；逐项校验后形状已确定。
+  // `meshToBrep` 是 P262 的新增能力项：旧 sidecar 不报它时按 false 处理。
+  // 信封（id/ok/result）与既有字段都没有变，因此 protocolVersion 保持 1；
+  // 客户端在调用前查这一项，不会把未知方法发给旧 binary。
+  result['meshToBrep'] =
+    record['meshToBrep'] === undefined
+      ? false
+      : requireBoolean(record['meshToBrep'], '握手 capabilities.meshToBrep')
+  // 断言说明：keys 与 NativeSidecarCapabilities 的字段逐一对应（meshToBrep 单独
+  // 处理以兼容旧 binary）；逐项校验后形状已确定。
   return result as unknown as NativeSidecarCapabilities
 }
 
@@ -642,5 +738,153 @@ export function parseSurfaceResult(value: unknown): NativeSurfaceResult {
   return {
     surfaceId: requireString(record['surfaceId'], 'createBsplineSurface.surfaceId'),
     controlNet: parseControlNet(record['controlNet']),
+  }
+}
+
+/** 严格 base64 解码：字符集/长度不对就报协议错误，不让 Buffer 静默截断。 */
+function decodeBase64(value: string, what: string): Uint8Array {
+  if (value.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(value)) {
+    throw protocolError(`${what} 不是合法 base64（长度 ${value.length}）。`)
+  }
+  const bytes = Buffer.from(value, 'base64')
+  if (bytes.length === 0) throw protocolError(`${what} 解码后为空字节。`)
+  return Uint8Array.from(bytes)
+}
+
+/** 边拓扑：折线坐标平铺 + 相邻面 0 基下标。 */
+function parseMeshBrepEdges(value: unknown, faceCount: number, edgeCount: number): NativeMeshBrepEdge[] {
+  if (!Array.isArray(value)) {
+    throw protocolError('topology.edges 必须是数组。')
+  }
+  if (value.length !== edgeCount) {
+    throw protocolError(
+      `topology.edges 长度 ${value.length} 与 edgeCount ${edgeCount} 不一致。`,
+    )
+  }
+  return value.map((item, index) => {
+    const record = requireRecord(item, `topology.edges[${index}]`)
+    const points = requireNumberArray(record['points'], `topology.edges[${index}].points`)
+    if (points.length < 6 || points.length % 3 !== 0) {
+      throw protocolError(
+        `topology.edges[${index}].points 必须是至少 2 个顶点的 flat xyz（当前长度 ${points.length}）。`,
+      )
+    }
+    const rawFaces = requireNumberArray(
+      record['faceIndices'],
+      `topology.edges[${index}].faceIndices`,
+    )
+    const faces = rawFaces.map((face, corner) => {
+      const parsed = requireInteger(
+        face,
+        `topology.edges[${index}].faceIndices[${corner}]`,
+        0,
+      )
+      if (parsed >= faceCount) {
+        throw protocolError(
+          `topology.edges[${index}].faceIndices 含越界面 ${parsed}（faceCount=${faceCount}）。`,
+        )
+      }
+      return parsed
+    })
+    return { points: Float32Array.from(points), faceIndices: Uint32Array.from(faces) }
+  })
+}
+
+/**
+ * 校验 `meshToBrep` 结果（P262）。
+ *
+ * 和网格化结果一样，sidecar 是另一个程序的边界：字节长度/拓扑计数/面下标/
+ * 网格自洽都在这里判；`valid` 只是旁证，不能替代客户端自己的长度校验。
+ */
+export function parseMeshBrepResult(
+  value: unknown,
+  maxTriangles = 5_000_000,
+  maxBytes = NATIVE_MESH_BREP_MAX_BYTES,
+): NativeMeshBrepResult {
+  const record = requireRecord(value, 'meshToBrep 结果')
+  const brepBase64 = requireString(record['brepBase64'], 'brepBase64')
+  const bytes = decodeBase64(brepBase64, 'brepBase64')
+  if (bytes.length > maxBytes) {
+    throw protocolError(
+      `meshToBrep 返回 ${bytes.length} B BRep（上限 ${maxBytes} B）；` +
+        '请先合并共面或降低三角数。',
+    )
+  }
+  const byteLength = requireInteger(record['byteLength'], 'byteLength', 1)
+  if (byteLength !== bytes.length) {
+    throw protocolError(
+      `byteLength ${byteLength} 与 brepBase64 解码长度 ${bytes.length} 不一致。`,
+    )
+  }
+  const faceCount = requireInteger(record['faceCount'], 'faceCount', 1)
+  const edgeCount = requireInteger(record['edgeCount'], 'edgeCount', 0)
+  const vertexCount = requireInteger(record['vertexCount'], 'vertexCount', 3)
+  const inputTriangleCount = requireInteger(record['inputTriangleCount'], 'inputTriangleCount', 1)
+  const mergeCoplanar = requireBoolean(record['mergeCoplanar'], 'mergeCoplanar')
+  const solid = requireBoolean(record['solid'], 'solid')
+  const closed = requireBoolean(record['closed'], 'closed')
+  const valid = requireBoolean(record['valid'], 'valid')
+  // 旧 sidecar 没有这一项：按"未规范化"处理（它当时也不会翻）。
+  const windingNormalized =
+    record['windingNormalized'] === undefined
+      ? false
+      : requireBoolean(record['windingNormalized'], 'windingNormalized')
+  const freeEdgeCount = requireInteger(record['freeEdgeCount'], 'freeEdgeCount', 0)
+  const nonManifoldEdgeCount = requireInteger(
+    record['nonManifoldEdgeCount'],
+    'nonManifoldEdgeCount',
+    0,
+  )
+  if (closed !== (freeEdgeCount === 0 && nonManifoldEdgeCount === 0)) {
+    throw protocolError('closed 与 freeEdgeCount/nonManifoldEdgeCount 不一致。')
+  }
+  const area = requireNonNegativeFinite(record['area'], 'area')
+
+  const topologyRecord = requireRecord(record['topology'], 'topology')
+  const topologySolid = requireBoolean(topologyRecord['solid'], 'topology.solid')
+  if (topologySolid !== solid) {
+    throw protocolError(`topology.solid ${String(topologySolid)} 与 solid ${String(solid)} 不一致。`)
+  }
+  const faceAreas = requireNumberArray(topologyRecord['faceAreas'], 'topology.faceAreas').map(
+    (faceArea, index) => requireNonNegativeFinite(faceArea, `topology.faceAreas[${index}]`),
+  )
+  if (faceAreas.length !== faceCount) {
+    throw protocolError(
+      `topology.faceAreas 长度 ${faceAreas.length} 与 faceCount ${faceCount} 不一致。`,
+    )
+  }
+  const edges = parseMeshBrepEdges(topologyRecord['edges'], faceCount, edgeCount)
+
+  const mesh = parseWireMesh(record['mesh'], faceCount, maxTriangles)
+  if (mesh.indices.length / 3 === 0) {
+    throw protocolError('meshToBrep 的显示网格为空（结果 B-Rep 应该可三角化）。')
+  }
+  const volumeRaw = record['volume']
+  if (volumeRaw !== undefined && !solid) {
+    throw protocolError('volume 只在 solid=true 时给出（开口 shell 没有体积）。')
+  }
+
+  return {
+    shapeId: requireString(record['shapeId'], 'shapeId'),
+    bytes,
+    byteLength,
+    inputTriangleCount,
+    mergeCoplanar,
+    faceCount,
+    edgeCount,
+    vertexCount,
+    solid,
+    closed,
+    freeEdgeCount,
+    nonManifoldEdgeCount,
+    valid,
+    windingNormalized,
+    area,
+    ...(volumeRaw === undefined
+      ? {}
+      : { volume: requireNonNegativeFinite(volumeRaw, 'volume') }),
+    bounds: parseBounds(record['bounds']),
+    mesh,
+    topology: { solid, faceAreas, edges },
   }
 }

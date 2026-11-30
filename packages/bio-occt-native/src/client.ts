@@ -47,11 +47,13 @@ import {
   NATIVE_SIDECAR_DEFAULT_STARTUP_TIMEOUT_MS,
   NATIVE_SIDECAR_DEFAULT_TIMEOUT_MS,
   NATIVE_SIDECAR_MAX_LINE_CHARS,
+  NATIVE_SIDECAR_MAX_MESH_TO_BREP_TRIANGLES,
   encodeRequestLine,
   parseControlNet,
   parseDisposedResult,
   parseFaceResult,
   parseHandshakeResult,
+  parseMeshBrepResult,
   parseResponseLine,
   parseSessionResult,
   parseStatusResult,
@@ -61,6 +63,7 @@ import {
 import type {
   NativeControlNet,
   NativeFaceResult,
+  NativeMeshBrepResult,
   NativeSidecarCapabilities,
   NativeSidecarHandshake,
   NativeSidecarMethod,
@@ -120,6 +123,24 @@ export interface CreateBsplineSurfaceSpec {
   /** 可选阶数；缺省取 min(3, 行数-1) / min(3, 列数-1)。 */
   readonly degreeU?: number
   readonly degreeV?: number
+}
+
+/**
+ * `meshToBrep` 参数（P262）：三角网格 → 多面 B-Rep（MeshToNURBS 最小路径）。
+ *
+ * `positions` 是 flat xyz（米），`indices` 是 flat 三角顶点下标（0 基）。
+ * 顶点/三角形上限由 {@link NATIVE_SIDECAR_MAX_MESH_TO_BREP_TRIANGLES} 与
+ * sidecar 双侧判定；逐三角建面的 BRep 体积会随三角数线性增长。
+ */
+export interface NativeMeshBrepSpec {
+  readonly positions: Float32Array | readonly number[]
+  readonly indices: Uint32Array | readonly number[]
+  /** 是否把同一平面上的相邻三角并成一张面（缺省 true，sidecar 默认）。 */
+  readonly mergeCoplanar?: boolean
+  /** 缝合容差（米，缺省 1e-6）：顶点必须落在这个距离内才会共享边。 */
+  readonly tolerance?: number
+  /** 结果 B-Rep 三角化的弦高（米，缺省 sidecar 的 0.01）。 */
+  readonly deflection?: number
 }
 
 /** 探测结果（失败是值，不抛）。 */
@@ -804,6 +825,49 @@ export class NativeOcctSidecar {
       return parseFaceResult(result, this.#maxTriangles())
     })
   }
+
+  /**
+   * 三角网格 → 多面 B-Rep（P262，MeshToNURBS 最小路径）。
+   *
+   * 每个三角形建一张平面面，按 `tolerance` 缝合；`mergeCoplanar` 缺省 true，
+   * 把同一平面上的相邻三角并成一张面。结果是可持久化的 OCCT BREP 字节快照
+   * （P259 `restoreGeoBrep` 可直接读回）＋拓扑/计数/显示网格。
+   *
+   * 旧 sidecar（握手 `capabilities.meshToBrep` 缺失/false）不会收到这个方法：
+   * 这里先报 `sidecar-capability-missing`，避免把未知方法发过去。
+   */
+  async meshToBrep(
+    sessionId: string,
+    spec: NativeMeshBrepSpec,
+  ): Promise<NativeMeshBrepResult> {
+    const mesh = assertMeshBrepSpec(spec)
+    const params: Record<string, unknown> = {
+      sessionId: assertId(sessionId, 'sessionId'),
+      mesh,
+    }
+    if (spec.mergeCoplanar !== undefined) params['mergeCoplanar'] = spec.mergeCoplanar
+    if (spec.tolerance !== undefined) {
+      if (!Number.isFinite(spec.tolerance) || spec.tolerance <= 0 || spec.tolerance > 1) {
+        throwInvalid(
+          `tolerance 必须是 (0, 1] 米的正有限数（收到 ${String(spec.tolerance)}）。`,
+        )
+      }
+      params['tolerance'] = spec.tolerance
+    }
+    if (spec.deflection !== undefined) params['deflection'] = assertDeflection(spec.deflection)
+    return this.#enqueue(async () => {
+      const handshake = this.#handshake
+      if (handshake?.capabilities.meshToBrep !== true) {
+        throw new NativeOcctSidecarError(
+          'sidecar-capability-missing',
+          '该 sidecar 构建未声明 meshToBrep 能力（旧 binary）；' +
+            '请按 native/occt-sidecar/README.md 重新构建 sidecar。',
+        )
+      }
+      const result = await this.#send('meshToBrep', params, this.#options.timeoutMs)
+      return parseMeshBrepResult(result, this.#maxTriangles())
+    })
+  }
 }
 
 /** sidecar 错误响应 → 客户端错误；未知 code 归到 `sidecar-operation-failed`。 */
@@ -862,6 +926,61 @@ function assertIndex(value: number, what: string): number {
     throwInvalid(`${what} 必须是 >= 0 的整数（收到 ${String(value)}）。`)
   }
   return value
+}
+
+/**
+ * 校验 `meshToBrep` 输入并摊平成 JSON 数组。
+ *
+ * TypedArray 直接 `JSON.stringify` 会变成 `{"0":…}` 对象，所以必须 `Array.from`。
+ * 上限检查放在发请求前：10,000 三角是 sidecar 的硬上限，先拒绝比让 sidecar
+ * 建完一半再报 limit-exceeded 更快，也避免 30 s 超时把进程杀掉。
+ */
+function assertMeshBrepSpec(spec: NativeMeshBrepSpec): {
+  positions: number[]
+  indices: number[]
+} {
+  const positions = Array.from(spec.positions)
+  const indices = Array.from(spec.indices)
+  if (positions.length % 3 !== 0 || positions.length < 9) {
+    throwInvalid(
+      `mesh.positions 必须是 3 的倍数且至少 3 个顶点（收到长度 ${positions.length}）。`,
+    )
+  }
+  for (let index = 0; index < positions.length; index += 1) {
+    const value = positions[index]
+    if (value === undefined || !Number.isFinite(value)) {
+      throwInvalid(`mesh.positions[${index}] 必须是有限数值（收到 ${String(value)}）。`)
+    }
+  }
+  if (indices.length % 3 !== 0 || indices.length < 3) {
+    throwInvalid(`mesh.indices 必须是 3 的倍数且至少 1 个三角形（收到长度 ${indices.length}）。`)
+  }
+  const vertexCount = positions.length / 3
+  for (let index = 0; index < indices.length; index += 1) {
+    const value = indices[index]
+    if (value === undefined || !Number.isInteger(value) || value < 0) {
+      throwInvalid(`mesh.indices[${index}] 必须是 >= 0 的整数（收到 ${String(value)}）。`)
+    }
+    if (value >= vertexCount) {
+      throwInvalid(
+        `mesh.indices[${index}]=${value} 越界（顶点数 ${vertexCount}）。`,
+      )
+    }
+  }
+  const triangleCount = indices.length / 3
+  if (triangleCount > NATIVE_SIDECAR_MAX_MESH_TO_BREP_TRIANGLES) {
+    throw new NativeOcctSidecarError(
+      'sidecar-limit-exceeded',
+      `输入三角形数 ${triangleCount} 超过 MeshToNURBS 上限 ${NATIVE_SIDECAR_MAX_MESH_TO_BREP_TRIANGLES}；` +
+        '请先合并共面/抽稀或分块（逐三角建面会让 BRep 体积线性增长）。',
+    )
+  }
+  if (vertexCount > triangleCount * 3) {
+    throwInvalid(
+      `顶点数 ${vertexCount} 超过三角形数的 3 倍（${triangleCount * 3}）：网格含大量未被引用的孤立点。`,
+    )
+  }
+  return { positions, indices }
 }
 
 /**

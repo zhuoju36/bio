@@ -46,6 +46,10 @@ import type {
   SolidKernelError,
   Vec3,
 } from '@zhuoju36/bio-solid'
+import type {
+  NativeMeshBrepResult,
+  NativeMeshBrepSpec,
+} from '@zhuoju36/bio-occt-native'
 
 import { meshToJson } from './geo-shape-api.ts'
 import type { GeoShapeApiResponse } from './geo-shape-api.ts'
@@ -54,6 +58,15 @@ import type { NativeProbe, NativeProbeResult } from './solid-native.ts'
 
 /** 原生曲面路由的基础路径（server 的前缀判定与这里共用）。 */
 export const NATIVE_SURFACE_PATH = '/api/native/surface'
+
+/**
+ * 原生 MeshToNURBS 路由（P262）。
+ *
+ * 与 `/api/native/surface/*` 共用同一个 sidecar 内核/生命周期（一个进程内
+ * 会话），但语义不同：输入是三角网格而不是控制网，输出是 BRep 快照。放在
+ * 单独前缀是为了让"临时原生几何"这条边界在 URL 上就看得见。
+ */
+export const NATIVE_BREP_PATH = '/api/native/brep'
 
 /** 本服务真正用到的内核面（`NativeOcctKernel` 结构满足它；测试注入假内核）。 */
 export interface NativeSurfaceKernel {
@@ -68,6 +81,8 @@ export interface NativeSurfaceKernel {
     surfaceId: string,
     options?: GeoUntrimOptions,
   ): Promise<GeoUntrimmedFace>
+  /** 三角网格 → 多面 B-Rep（P262）。旧 sidecar 由调用方先查能力再调用。 */
+  meshToBrep(spec: NativeMeshBrepSpec): Promise<NativeMeshBrepResult>
   close(): Promise<void>
 }
 
@@ -83,6 +98,8 @@ export interface NativeSurfaceAvailability {
   readonly occtVersion?: string
   /** 能力表（与 `/api/solid/status` 的 features 同口径）。 */
   readonly capabilities?: KernelCapabilities
+  /** 该构建是否声明 MeshToNURBS（P262；status 由消费方决定要不要显示入口）。 */
+  readonly meshToBrep?: boolean
 }
 
 type Parsed<T> =
@@ -353,6 +370,131 @@ export function parseUntrimRequest(value: unknown): Parsed<UntrimRequest> {
   }
 }
 
+/**
+ * MeshToNURBS 请求：flat positions/indices + 可选合并/容差/弦高。
+ *
+ * 这里只做形状校验（数值有限、下标整数且在范围内、长度是 3 的倍数）；三角数
+ * 上限与退化三角形由 sidecar 判（同一套错误码），HTTP 层不抄第二份阈值。
+ */
+export function parseMeshBrepRequest(value: unknown): Parsed<NativeMeshBrepSpec> {
+  if (!isRecord(value)) return { ok: false, response: badRequest('请求体必须是 JSON 对象', 'body') }
+  const positionsRaw = value['positions']
+  const indicesRaw = value['indices']
+  if (!Array.isArray(positionsRaw) || positionsRaw.length < 9 || positionsRaw.length % 3 !== 0) {
+    return {
+      ok: false,
+      response: badRequest(
+        'positions 必须是长度 >= 9 且为 3 的倍数的数组（flat xyz）',
+        'positions',
+      ),
+    }
+  }
+  const positions: number[] = []
+  for (let index = 0; index < positionsRaw.length; index += 1) {
+    const entry = positionsRaw[index]
+    if (typeof entry !== 'number' || !Number.isFinite(entry)) {
+      return {
+        ok: false,
+        response: badRequest(`positions[${String(index)}] 必须是有限数值`, `positions[${String(index)}]`),
+      }
+    }
+    positions.push(entry)
+  }
+  if (!Array.isArray(indicesRaw) || indicesRaw.length < 3 || indicesRaw.length % 3 !== 0) {
+    return {
+      ok: false,
+      response: badRequest(
+        'indices 必须是长度 >= 3 且为 3 的倍数的数组（flat 三角下标）',
+        'indices',
+      ),
+    }
+  }
+  const vertexCount = positions.length / 3
+  const indices: number[] = []
+  for (let index = 0; index < indicesRaw.length; index += 1) {
+    const entry = indicesRaw[index]
+    if (typeof entry !== 'number' || !Number.isInteger(entry) || entry < 0) {
+      return {
+        ok: false,
+        response: badRequest(`indices[${String(index)}] 必须是 >= 0 的整数`, `indices[${String(index)}]`),
+      }
+    }
+    if (entry >= vertexCount) {
+      return {
+        ok: false,
+        response: badRequest(
+          `indices[${String(index)}]=${String(entry)} 越界（顶点数 ${String(vertexCount)}）`,
+          `indices[${String(index)}]`,
+        ),
+      }
+    }
+    indices.push(entry)
+  }
+  const request: {
+    positions: number[]
+    indices: number[]
+    mergeCoplanar?: boolean
+    tolerance?: number
+    deflection?: number
+  } = { positions, indices }
+  if (value['mergeCoplanar'] !== undefined) {
+    if (typeof value['mergeCoplanar'] !== 'boolean') {
+      return {
+        ok: false,
+        response: badRequest('mergeCoplanar 必须是布尔值', 'mergeCoplanar'),
+      }
+    }
+    request.mergeCoplanar = value['mergeCoplanar']
+  }
+  for (const field of ['tolerance', 'deflection'] as const) {
+    const raw = value[field]
+    if (raw === undefined || raw === null) continue
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+      return {
+        ok: false,
+        response: badRequest(`${field} 必须是正有限数（米）`, field),
+      }
+    }
+    if (field === 'tolerance' && raw > 1) {
+      return { ok: false, response: badRequest('tolerance 过大（> 1 m），请检查单位', 'tolerance') }
+    }
+    request[field] = raw
+  }
+  return { ok: true, value: request }
+}
+
+/** 多面 B-Rep 结果 → HTTP JSON：字节回到 base64，折线摊平成数组。 */
+export function meshBrepToJson(result: NativeMeshBrepResult): Record<string, unknown> {
+  return {
+    shapeId: result.shapeId,
+    brepBase64: Buffer.from(result.bytes).toString('base64'),
+    byteLength: result.byteLength,
+    inputTriangleCount: result.inputTriangleCount,
+    mergeCoplanar: result.mergeCoplanar,
+    faceCount: result.faceCount,
+    edgeCount: result.edgeCount,
+    vertexCount: result.vertexCount,
+    solid: result.solid,
+    closed: result.closed,
+    freeEdgeCount: result.freeEdgeCount,
+    nonManifoldEdgeCount: result.nonManifoldEdgeCount,
+    valid: result.valid,
+    windingNormalized: result.windingNormalized,
+    area: result.area,
+    ...(result.volume === undefined ? {} : { volume: result.volume }),
+    bounds: result.bounds,
+    mesh: meshToJson(result.mesh),
+    topology: {
+      solid: result.topology.solid,
+      faceAreas: result.topology.faceAreas,
+      edges: result.topology.edges.map((edge) => ({
+        points: Array.from(edge.points),
+        faceIndices: Array.from(edge.faceIndices),
+      })),
+    },
+  }
+}
+
 /** 未修剪面 → JSON（网格摊平；与 `/api/geo/surface/tessellate` 同口径）。 */
 export function untrimmedFaceToJson(face: GeoUntrimmedFace): Record<string, unknown> {
   return {
@@ -392,6 +534,8 @@ export interface NativeSurfaceService {
   read(body: unknown): Promise<GeoShapeApiResponse>
   pole(body: unknown): Promise<GeoShapeApiResponse>
   untrim(body: unknown): Promise<GeoShapeApiResponse>
+  /** 三角网格 → 多面 B-Rep（P262）；无 binary 时 503 + 可读原因。 */
+  meshToBrep(body: unknown): Promise<GeoShapeApiResponse>
   close(): Promise<GeoShapeApiResponse>
 }
 
@@ -449,19 +593,22 @@ export function createNativeSurfaceService(
       caps?.createBsplineSurface === true &&
       caps?.readSurfaceControlNet === true &&
       caps?.setSurfacePole === true
-    if (!controlNet) {
+    const meshToBrep = caps?.meshToBrep === true
+    if (!controlNet && !meshToBrep) {
       return {
         available: false,
         reason:
           `native sidecar（${target}）握手成功，但该构建未声明控制网能力` +
-          '（createBsplineSurface / readSurfaceControlNet / setSurfacePole 需要同时为 true）；' +
-          '换一个 K3 构建，或继续用 wasm 的解析曲面。',
+          '（createBsplineSurface / readSurfaceControlNet / setSurfacePole 需要同时为 true），' +
+          '也未声明 meshToBrep（P262 MeshToNURBS）；换一个 K3/K4 构建，' +
+          '或继续用 wasm 的解析曲面。',
       }
     }
     return {
       available: true,
       binPath: target,
       ...(result.occtVersion === undefined ? {} : { occtVersion: result.occtVersion }),
+      meshToBrep,
     }
   }
 
@@ -593,7 +740,16 @@ export function createNativeSurfaceService(
     }
   }
 
-  return { status, create, read, pole, untrim, close }
+  async function meshToBrep(body: unknown): Promise<GeoShapeApiResponse> {
+    const request = parseMeshBrepRequest(body)
+    if (!request.ok) return request.response
+    return withKernel(async (active) => {
+      const result = await active.meshToBrep(request.value)
+      return success({ meshToBrep: meshBrepToJson(result) })
+    })
+  }
+
+  return { status, create, read, pole, untrim, meshToBrep, close }
 }
 
 /** 文件存在判断（默认实现单独抽出，便于测试注入）。 */

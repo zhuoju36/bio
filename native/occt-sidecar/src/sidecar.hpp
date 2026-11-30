@@ -25,6 +25,17 @@ constexpr int kMaxSurfacesPerSession = 256;
 constexpr int kMaxTriangles = 5'000'000;
 constexpr std::size_t kMaxLineChars = 64U * 1024U * 1024U;
 
+/**
+ * MeshToNURBS 输入三角形上限（P262）。
+ *
+ * 逐三角建面时 BRep 文本随三角数近似线性增长（实测约 1.0 KB/三角 + 0.3 KB/边，
+ * 见 `docs/p262-mesh-to-nurbs.md`）：8,000 三角约 8.5 MB 文本 / 13 s，20,000 三角
+ * 约 21 MB / 41 s。上限取 10,000：单次调用能在客户端 30 s 超时内完成，且响应
+ * 不会接近协议单行 64 M 字符。**不等于可落库上限**——P259 的 `brepBase64` 上限
+ * 是 8 MB，不合并共面的网格大约 5,500 三角就到顶；大网格必须先合并共面/分块。
+ */
+constexpr int kMaxMeshToBrepTriangles = 10'000;
+
 /** 一个会话里的句柄表；句柄 id 只在本次进程生命周期内有效。 */
 struct Session {
   std::map<std::string, TopoDS_Shape> shapes;
@@ -54,6 +65,7 @@ class Sidecar {
   json readSurfaceControlNet(const json& params);
   json setSurfacePole(const json& params);
   json rebuildFace(const json& params);
+  json meshToBrep(const json& params);
 
   Session& requireSession(const json& params);
   const Session& requireSession(const json& params) const;

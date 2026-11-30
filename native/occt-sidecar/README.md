@@ -32,7 +32,7 @@ docker build -f native/occt-sidecar/Dockerfile -t bio-occt-sidecar .
 |---|---|
 | `src/main.cpp` | 进程入口（SIGPIPE、主循环） |
 | `src/sidecar.cpp` | 会话/上限/协议分发/NDJSON IO |
-| `src/geometry.cpp` | OCCT 几何：箱/球/倒圆角、B 样条控制网、未修剪面、网格化 |
+| `src/geometry.cpp` | OCCT 几何：箱/球/倒圆角、B 样条控制网、未修剪面、网格化、三角网格→多面 B-Rep（P262） |
 | `third_party/nlohmann/` | 单头 JSON 库（MIT，vendored） |
 | `scripts/build-occt-minimal.sh` | 下载 + 构建最小 OCCT |
 | `scripts/build-sidecar.sh` | 配置/编译/安装 sidecar |

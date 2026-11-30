@@ -56,6 +56,11 @@
 | `surfaceMatch` | false | 未绑定（MatchSrf） |
 | `surfaceNetwork` | false | 未绑定（NetworkSrf） |
 
+P262 另外在客户端补了 `meshToBrep`（三角网格 → 多面 B-Rep）：它是
+`NativeOcctKernel` 的 native-only 方法，**不在** `KernelCapabilities` / `SolidKernel`
+契约里，能力由握手的 `capabilities.meshToBrep` 单独协商。见
+[p262-mesh-to-nurbs.md](p262-mesh-to-nurbs.md)。
+
 **为什么基础三项是 false**：K1 的 native 骨架曾把 `curve/surface/brep` 写死
 true，表示"原生后端必须补上的契约承诺"。K3 没有补这些方法，继续报 true 会
 让能力闸门放行一个没有对应实现的后端。现在 `nativeKernelCapabilities()` 的
