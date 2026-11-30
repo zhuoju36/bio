@@ -1,13 +1,14 @@
 /**
- * 工作平面（CPlane）命令表（M7/P198）。
+ * 工作平面（CPlane）命令表（M7/P198，P271 增加网格开关）。
  *
  * 与其它命令模块一样是**纯描述符**：`run` 只调用 index 注入的 actions，
  * 不 import 视口/three，也不读文档状态（切平面与几何文档是否加载无关）。
  *
- * 九个命令，全部同组（`cad3d-cplane`）：四个预设 +「重置平面」+
- * 「三点设置」+「保存」+「管理」+「列表」。三点几何在纯函数层
+ * 十二个命令，全部同组（`cad3d-cplane`）：四个预设 +「重置平面」+
+ * 「三点设置」+「保存」+「管理」+「列表」+「网格开/关/切换」。三点几何在纯函数层
  * （`geo-cplane.js` 的 cplaneFromPoints），拾取状态机在 `geo-cplane-pick.js`，
- * 存储在 `geo-cplane-store.js`；命令表只做入口，不伪造交互。
+ * 命名存储在 `geo-cplane-store.js`，网格显示偏好在 `geo-cplane-grid.js`；
+ * 命令表只做入口，不伪造交互。
  */
 
 function svg(body) {
@@ -40,19 +41,30 @@ const ICONS = {
   ),
   /** 列表：只读清单。 */
   list: svg('<path d="M4 6h16M4 12h16M4 18h16"/>'),
+  /** 网格：平面上的纵横格线。 */
+  grid: svg(
+    '<path d="M4 4h16v16H4z"/><path d="M4 9.5h16M4 15h16M9.5 4v16M15 4v16"/>',
+  ),
+  /** 隐藏网格：同一格线加一道斜杠。 */
+  'grid-off': svg(
+    '<path d="M4 4h16v16H4z" opacity="0.45"/><path d="M4 9.5h16M4 15h16M9.5 4v16M15 4v16" opacity="0.45"/><path d="M4 4l16 16"/>',
+  ),
 }
 
 /**
  * @param {{
  *   notify?: (message:string, kind?:string) => void,
+ *   isGridEnabled?: () => boolean,
  *   actions: {
  *     world:Function, top:Function, front:Function, right:Function, reset:Function,
  *     set:Function, save:Function, manage:Function, list:Function,
+ *     gridToggle:Function, gridOn:Function, gridOff:Function,
  *   },
  * }} options
  */
-export function createGeoCPlaneCommands({ notify, actions }) {
+export function createGeoCPlaneCommands({ notify, isGridEnabled, actions }) {
   const report = typeof notify === 'function' ? notify : () => {}
+  const gridOnNow = typeof isGridEnabled === 'function' ? isGridEnabled : () => true
 
   /** 与其它命令模块同一口径：失败原文 notify，成功由 action 自己提示。 */
   async function run(action) {
@@ -72,7 +84,7 @@ export function createGeoCPlaneCommands({ notify, actions }) {
     }
   }
 
-  function command(id, title, order, icon, action, hint) {
+  function command(id, title, order, icon, action, hint, options = {}) {
     return {
       id,
       title,
@@ -86,6 +98,7 @@ export function createGeoCPlaneCommands({ notify, actions }) {
       disabledReason: () => '',
       run: () => run(action),
       ...(hint === undefined ? {} : { hint }),
+      ...(options.checked === undefined ? {} : { checked: options.checked }),
     }
   }
 
@@ -161,6 +174,31 @@ export function createGeoCPlaneCommands({ notify, actions }) {
       'list',
       () => actions.list(),
       '只读列出本机保存的工作平面名称与数量',
+    ),
+    command(
+      'cad3d.cplane.grid.toggle',
+      '工作平面网格',
+      790,
+      'grid',
+      () => actions.gridToggle(),
+      '显示/隐藏工作平面网格；只影响显示，不重建几何、不影响拾取/捕捉，偏好写入本机 localStorage',
+      { checked: () => gridOnNow() === true },
+    ),
+    command(
+      'cad3d.cplane.grid.on',
+      '显示网格',
+      800,
+      'grid',
+      () => actions.gridOn(),
+      '立即显示工作平面网格（幂等；偏好写入本机 localStorage）',
+    ),
+    command(
+      'cad3d.cplane.grid.off',
+      '隐藏网格',
+      810,
+      'grid-off',
+      () => actions.gridOff(),
+      '立即隐藏工作平面网格（幂等）；网格几何保留，拾取/捕捉照常可用',
     ),
   ]
 }

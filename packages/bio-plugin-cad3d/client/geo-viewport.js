@@ -249,6 +249,7 @@ function pointMaterial(color, size, opacity = 0.95) {
  *   onKeyDown?: (event: KeyboardEvent) => void,
  *   surfaceSession?: {subscribe: Function, get: Function},
  *   cplane?: object,
+ *   gridEnabled?: boolean,
  * }} [options]
  * @returns {{
  *   dispose: () => void,
@@ -259,6 +260,8 @@ function pointMaterial(color, size, opacity = 0.95) {
  *   setHint: (text:string) => void,
  *   setCPlane: (plane:object) => object,
  *   getCPlane: () => object,
+ *   setGridVisible: (enabled:boolean) => boolean,
+ *   cplaneGridInfo: () => {present:boolean, visible:boolean, generation:number},
  * }}
  */
 export function createGeoViewportOverlay(session, view, options = {}) {
@@ -360,6 +363,13 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       }),
       setCPlane: () => normalizeCPlane(options.cplane ?? WORLD_CPLANE),
       getCPlane: () => normalizeCPlane(options.cplane ?? WORLD_CPLANE),
+      // P271：没有视口时网格不画，但显示开关保持可调用（不抛异常）。
+      setGridVisible: (enabled) => enabled !== false,
+      cplaneGridInfo: () => ({
+        present: false,
+        visible: false,
+        generation: 0,
+      }),
       // P200 子对象：没有视口时拾取/高亮都不可用，但接口保持可调用（不抛异常）。
       pickMeshFaceAt: () => null,
       setSubSelection: () => ({ selection: null, text: '子对象：无', highlighted: false }),
@@ -2281,6 +2291,13 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   let cplane = normalizeCPlane(options.cplane ?? WORLD_CPLANE)
   /** CPlane 网格不进 `root`：`clearOverlay` 会清空 root，而网格只随平面切换重建。 */
   let cplaneGrid = null
+  /**
+   * 网格是否可见（P271）。只控制 `group.visible`：关掉不重建/不移除几何，
+   * 工作平面拾取与捕捉都不读这个值。
+   */
+  let gridVisible = options.gridEnabled !== false
+  /** 网格几何的代数：只在 `rebuildCPlaneGrid` 递增，验收据此断言开关没有重建。 */
+  let cplaneGridGeneration = 0
 
   function disposeCPlaneGrid() {
     if (cplaneGrid === null) return
@@ -2316,8 +2333,36 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
     addLines(regular, GRID_COLORS.line)
     addLines(center, GRID_COLORS.center)
+    group.visible = gridVisible
     cplaneGrid = group
+    cplaneGridGeneration += 1
     scene.add(group)
+  }
+
+  /** 显示/隐藏网格：只改可见性，不重建几何（P271）。 */
+  function setGridVisible(enabled) {
+    gridVisible = enabled !== false
+    if (cplaneGrid !== null) cplaneGrid.visible = gridVisible
+    view.requestRender?.()
+    return gridVisible
+  }
+
+  /** 网格状态快照（验收/调试）：present/visible/代数/子物体数。 */
+  function cplaneGridInfo() {
+    return {
+      present: cplaneGrid !== null,
+      visible: cplaneGrid !== null && cplaneGrid.visible === true,
+      generation: cplaneGridGeneration,
+      objectCount: cplaneGrid === null ? 0 : cplaneGrid.children.length,
+      segmentCount:
+        cplaneGrid === null
+          ? 0
+          : cplaneGrid.children.reduce(
+              (total, child) => total + Math.floor((child.geometry?.attributes?.position?.count ?? 0) / 2),
+              0,
+            ),
+      name: cplaneGrid?.name ?? null,
+    }
   }
 
   /** 切换工作平面：规范化后重建网格并请求一帧；返回生效的平面副本。 */
@@ -5941,6 +5986,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     // M7 工作平面：命令层切换后重建网格，拾取/捕捉都按新平面计算。
     setCPlane,
     getCPlane,
+    // P271：网格显隐只改 visible，不重建几何；状态快照供验收/调试读取。
+    setGridVisible,
+    cplaneGridInfo,
     // M7 显示分析：剖切裁剪 / 斑马线 / 显示模式（状态命令层持有，视口只应用）。
     setSection,
     sectionInfo,
