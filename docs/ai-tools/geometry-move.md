@@ -9,6 +9,7 @@
 | 整个模型平移（如“整体向上 1 m”） | `struct.translate_members`，省略 `ids` | 全部构件几何 + 全部 Link / 刚性连接端点 + 全部孤立节点 |
 | 指定一批构件平移 | `struct.translate_members` + `ids` | 只平移这些构件的几何；连接与孤立锚点**不动** |
 | 移动一个坐标簇（节点） | `struct.move_joint` | 该坐标上所有引用一起移动 |
+| 新建 / 删除**孤立节点** | `struct.add_joint` / `struct.delete_joint` | 只操作点画锚点（坐标即身份）；被引用时删除整条拒绝 |
 | 绕任意轴旋转（角度用度） | `struct.rotate_members` | 指定构件（或整个模型）；共享节点按 `mode` 联动或拆开 |
 | 复制一份并偏移（原件不动） | `struct.copy_members` | 指定构件；新 id 副本，可选复制支座 / 荷载 / 编组 |
 | 线性 / 圆形排列多份 | `struct.array_members` | 指定构件；`count` 份副本**不含原件**，上限 200 |
@@ -31,6 +32,12 @@
    `{ "from": [0, 0, 4], "delta": [0, 0, 1] }`。
 3. 该坐标上的构件端点/角点/顶点、Link、刚性连接、孤立节点**一起**移动；支座与节点荷载锚在构件端，随构件移动。
 4. 一条命令 = 一步撤销，历史标签是“移动节点 (x, y, z)”。
+
+**新建 / 删除节点**：`struct.add_joint` 只建**孤立节点**（点画锚点；重复坐标或
+与构件端点重合会被拒绝，返回 `isolatedNodes` 下标）；`struct.delete_joint` 按坐标
+删除孤立节点，**只删点画节点、不删构件端点**，仍被构件 / Link / 刚性连接 / 编组
+引用时整条拒绝并列出引用方。节点没有 id，坐标就是身份；先 `struct.list_joints`
+确认坐标，不要猜。
 
 ## 4. 旋转（`struct.rotate_members`）
 
@@ -140,5 +147,6 @@
 ## 相关工具（真实名）
 
 `struct.translate_members`、`struct.rotate_members`、`struct.copy_members`、`struct.array_members`、
-`struct.mirror_copy`、`struct.move_joint`、`struct.list_joints`、`struct.update_member`、
-`struct.update_members`、`struct.undo`、`struct.redo`、`struct.query_result`、`struct.run`
+`struct.mirror_copy`、`struct.move_joint`、`struct.add_joint`、`struct.delete_joint`、
+`struct.list_joints`、`struct.update_member`、`struct.update_members`、`struct.undo`、
+`struct.redo`、`struct.query_result`、`struct.run`
