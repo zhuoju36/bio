@@ -33,7 +33,7 @@ import { SolidKernelClient } from './solid-kernel.ts'
 import { SOLID_WORKER_OPS } from './solid-worker-protocol.ts'
 
 describe('worker 协议：body + 几何 shape + 几何曲面 + 精确曲线 + B-rep 编辑', () => {
-  test('操作表包含 body / 5 个 shape / 3 个 surface / 14 个 curve / 9 个 brep 操作，且无重复', () => {
+  test('操作表包含 body / 5 个 shape / 3 个 surface / 15 个 curve / 9 个 brep 操作，且无重复', () => {
     for (const op of [
       'status',
       'create',
@@ -67,6 +67,7 @@ describe('worker 协议：body + 几何 shape + 几何曲面 + 精确曲线 + B-
       'geo-curve-create',
       'geo-curve-tessellate',
       'geo-curve-project',
+      'geo-curve-divide',
       'geo-curve-dispose',
       'geo-curve-intersect',
       'geo-curve-split',
