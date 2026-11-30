@@ -82,6 +82,7 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     modules = await Promise.all([
       import('../packages/bio-plugin-struct-tools/src/tools.ts'),
       import('../examples/bio-demo-web/src/struct-tools-edit.ts'),
+      import('../examples/bio-demo-web/src/struct-tools-definitions.ts'),
       import('../examples/bio-demo-web/src/struct-tools-project.ts'),
       import('../examples/bio-demo-web/src/struct-tools-help.ts'),
     ])
@@ -92,12 +93,13 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
         '构建缺失不是手册漂移。',
     )
   }
-  const [structToolsModule, editModule, projectModule, helpModule] = modules
+  const [structToolsModule, editModule, definitionsModule, projectModule, helpModule] = modules
   const noAnalysis = () => undefined
   const noSession = () => ({})
   const tools = [
     ...structToolsModule.structTools({ analysis: noAnalysis }),
     ...editModule.structEditTools({ analysis: noAnalysis, session: noSession }),
+    ...definitionsModule.structDefinitionTools({ analysis: noAnalysis, session: noSession }),
     ...projectModule.structProjectTools({
       analysis: noAnalysis,
       session: noSession,

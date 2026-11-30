@@ -20,13 +20,10 @@
 ## 3. 工具全景（按用途，真实名）
 
 - 手册：`help.list`、`help.get`。
-- 读文档/定位：`struct.get_document`、`struct.get_member`、`struct.list_joints`、`struct.list_loads`、`struct.query_result`。
+- 读文档/定位：`struct.get_document`、`struct.get_member`、`struct.list_joints`、`struct.list_loads`、`struct.list_definitions`、`struct.query_result`。
+- 定义（材料/截面/样式/工况/组合）：`struct.add_material` / `struct.update_material` / `struct.delete_material`、`struct.add_section` / `struct.update_section` / `struct.delete_section`、`struct.add_load_pattern` / `struct.update_load_pattern` / `struct.delete_load_pattern`、`struct.add_load_case` / `struct.update_load_case` / `struct.delete_load_case`、`struct.add_combination` / `struct.update_combination` / `struct.delete_combination`。
 - 几何移动与旋转：`struct.translate_members`（整体或指定构件平移；可选 `mode` 联动/拆开）、`struct.move_joint`（移动一个坐标簇）、`struct.rotate_members`（绕任意轴旋转，角度用度）。
 - 构件：`struct.add_member`、`struct.update_member`、`struct.update_members`、`struct.delete_members`。
-- 节点：`struct.add_joint`（孤立节点/后续画构件）、`struct.delete_joint`（按坐标删，检查引用）。
-- 边界条件：`struct.add_support` / `struct.update_support` / `struct.delete_support`（锚在构件端）、
-  `struct.add_link` / `struct.update_link` / `struct.delete_link`（两点线性弹簧）、
-  `struct.add_rigid_link` / `struct.update_rigid_link` / `struct.delete_rigid_link`（两点 MPC）。
 - 荷载：`struct.add_load`、`struct.add_span_point_load`（跨内集中力，自动打断构件）、`struct.remove_load`。
 - 求解/验算/结果：`struct.run`、`struct.run_staged`、`struct.check`、`struct.capacity`。
 - 历史：`struct.undo`、`struct.redo`。
@@ -36,13 +33,13 @@
 
 1. `struct.query_result`：有没有结果、是否过期、能否分析。避免引用旧数值。
 2. `struct.get_document`：构件 id、工况/组合清单、各类计数；需要时用 `include` 附加节点/支座/荷载汇总。
-3. 按目标再用 `struct.get_member` / `struct.list_joints` / `struct.list_loads` 拿准确旧值与坐标。
-4. 写之前想清楚“一条命令 = 一步撤销”；批量与整体操作优先用专用批量工具。
+3. 要改定义（材料/截面/样式/工况/组合）时先 `struct.list_definitions` 拿真实 id / 名字 / 参数，不要猜 id 或尺寸。
+4. 按目标再用 `struct.get_member` / `struct.list_joints` / `struct.list_loads` 拿准确旧值与坐标。
+5. 写之前想清楚“一条命令 = 一步撤销”；批量与整体操作优先用专用批量工具。
 
 ## 5. 写操作语义（确认、撤销、锁定）
 
-- `impact: read` 直接执行；`reversible`（只改内存文档、可一步 undo）由 P273 策略**自动应用**，
-  不需要逐条确认；`irreversible`（写盘 / 导出 / 打开）仍需用户确认。调用返回前不要声称“已修改”。
+- `impact: read` 直接执行；`reversible`（改内存文档）与 `irreversible`（写盘）都先生成提案，**用户点“应用”之前不得说“已修改”**。
 - 每个修改类工具调用**恰好记一步历史**；参数被拒绝时**不记步**，文档逐字节不变。
 - 锁定或求解进行中，写工具会被拒绝；如实说明解锁/停止求解路径，**不要反复重试同一个调用**。
 - `struct.undo` / `struct.redo` 与应用内 Ctrl+Z/Ctrl+Y 共用一份历史，本身不产生新步。
@@ -57,4 +54,4 @@
 
 ## 相关工具（真实名）
 
-`help.list`、`help.get`、`struct.get_document`、`struct.get_member`、`struct.list_joints`、`struct.list_loads`、`struct.query_result`、`struct.run`、`struct.check`、`struct.translate_members`、`struct.rotate_members`、`struct.move_joint`、`struct.add_joint`、`struct.delete_joint`、`struct.update_member`、`struct.update_members`、`struct.add_member`、`struct.delete_members`、`struct.add_support`、`struct.update_support`、`struct.delete_support`、`struct.add_link`、`struct.update_link`、`struct.delete_link`、`struct.add_rigid_link`、`struct.update_rigid_link`、`struct.delete_rigid_link`、`struct.add_load`、`struct.remove_load`、`struct.undo`、`struct.redo`、`struct.open`、`struct.save`、`struct.export_results`、`struct.export_model`、`struct.run_staged`、`struct.capacity`
+`help.list`、`help.get`、`struct.get_document`、`struct.get_member`、`struct.list_joints`、`struct.list_loads`、`struct.list_definitions`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.query_result`、`struct.run`、`struct.check`、`struct.translate_members`、`struct.rotate_members`、`struct.move_joint`、`struct.update_member`、`struct.update_members`、`struct.add_member`、`struct.delete_members`、`struct.add_load`、`struct.remove_load`、`struct.undo`、`struct.redo`、`struct.open`、`struct.save`、`struct.export_results`、`struct.export_model`、`struct.run_staged`、`struct.capacity`

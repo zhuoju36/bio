@@ -14,39 +14,40 @@
 - 大数据集用 `limit` + `offset` 分页；`kind` 只看一类；需要节点/支座/荷载汇总时用 `include`。
 - 不要凭“用户说有一根 3 号梁”直接写；以真实 id 与坐标为唯一依据。
 
-## 2. 截面与材料（AI 只读，不建定义库）
+## 2. 截面与材料（AI 可写定义）
 
-- 当前工具面**没有新建/编辑截面或材料定义**的工具；`struct.get_document` 只给数量与既有构件引用的 id。
-- 新建构件时**复用现有构件上的 `sectionId` / `materialId`**；用户需要新截面/新材料时，请他在工作台定义库中先建好。
-- 截面与 kind 必须匹配：面截面不能给 frame，否则校验会拒绝并给出可用范围。
+- 先用 `struct.list_definitions`（`kind:"material"` / `"frame-section"` / `"surface-section"`）拿真实 id、参数与既有引用。
+- 定义可增改删：`struct.add_material` / `struct.update_material` / `struct.delete_material`、`struct.add_section` / `struct.update_section` / `struct.delete_section`。单位一律 SI（米、Pa、kg/m³、1/K）。
+- 删除仍被构件引用的定义会**拒绝**并给引用数；先 `struct.update_member` 把引用改走，不要指望级联。
+- 新建构件时也可**复用现有构件上的 `sectionId` / `materialId`**；截面与 kind 必须匹配：面截面不能给 frame，否则校验会拒绝并给出可用范围。
+- 细节（形状参数键、面截面只有 thickness、补丁与 clear）见 `members-sections-materials`。
 
 ## 3. 几何（AI 可写，但能力有限）
 
-- `struct.add_member` **只支持新建 frame（两点框架构件）**；面、体块要用工作台或导入。
+- `struct.add_member` **只支持新建 frame（两点框架构件）**；面、体块、连接、刚性连接要用工作台或导入。
 - 端点会按 1e-6 m 容差对齐到已有节点；落点上的孤立节点在同一步被取代。
-- 需要“先落点、后连构件”时用 `struct.add_joint`（孤立节点）；`struct.delete_joint` 只删孤立节点且检查引用。
 - 先想清楚“节点是坐标簇”：同一坐标上的柱顶/梁端会共享节点；移动一个节点会带走所有引用。
 - 新建一根构件 = 一步撤销；批量新建请一次一条命令，不要留下半成品。
 
-## 4. 支座与连接（AI 可写）
+## 4. 支座（AI 只读）
 
-- 支座锚在**构件端**：`struct.add_support` 用 `member + end`（不是结点 id），`struct.update_support` 是补丁式、`struct.delete_support` 按 id 删。孤立节点不能直接加支座——先连构件。
-- 弹簧 / 沉降 / 局部轴的单位与约束见 `supports-links-rigidlinks`：弹簧 `N/m`、`N·m/rad`；沉降 `m`、`rad` 且是模型级基线。
-- 两点线性弹簧用 `struct.add_link`（坐标对 + 6 个全局对角刚度，0 = 不连接）；真刚接用 `struct.add_rigid_link`（MPC），不要用大刚度 Link 冒充。
-- AI 也能读：`struct.get_document` 的 `counts.supports` 与 `include:['supports']` 汇总，`struct.list_joints` 里锚在节点上的支座。
+- 当前工具面**没有支座编辑工具**；支座在工作台/HTTP 端点编辑。
+- AI 能读：`struct.get_document` 的 `counts.supports` 与 `include:['supports']` 汇总，`struct.list_joints` 里锚在节点上的支座。
 - 读不到某个节点的支座，不等于“没约束”：模型级支座可能锚在另一根共享同坐标的构件端上。
-- 删除节点 / 连接前先看引用；被引用的节点删除会整条拒绝（见 `supports-links-rigidlinks` §5）。
 
 ## 5. 荷载样式（AI 可写）
 
+- 整条样式的新建 / 改名 / 删除用 `struct.add_load_pattern` / `update_load_pattern` / `delete_load_pattern`；本节讲样式**内部**的荷载条目。
 - `struct.list_loads` 先看样式 id 与每条荷载的 `loadIndex`；荷载没有全局 id，按“样式 id + 下标”寻址。
 - `struct.add_load` 追加一条（线荷载可用 `q` / `q2` 表达三角形 / 梯形）；`struct.add_span_point_load` 在构件跨内施加集中力（自动打断，一步撤销）；`struct.remove_load` 删除一条（后面的条目会前移，**不要缓存下标**）。
 - 温度荷载的 α 缺省链：荷载显式 α → 构件材料 `alphaT` → 显式失败（不猜 0）。见 `loads-cases-combinations`。
 
-## 6. 工况与组合（AI 只读）
+## 6. 工况与组合（AI 可写）
 
-- 工况类型（线性/非线性/模态/屈曲/时程/施工阶段等）与组合在文档里；**当前工具面没有建改工况/组合的工具**，用工作台或 HTTP。
-- AI 能读：`struct.get_document` 的 `cases` / `combinations` 清单（名称、类型、引用数）。
+- 三层都可写：样式 `struct.add_load_pattern` / `update_load_pattern` / `delete_load_pattern`，工况 `struct.add_load_case` / `update_load_case` / `delete_load_case`，组合 `struct.add_combination` / `update_combination` / `delete_combination`。
+- 工况按**名字**识别、不支持改名；组合按名字识别、允许改名。工况的 `loads` 按**样式名**引用，不是样式 id。
+- 删除仍被引用的样式（被工况引用）或工况（被组合 / 续算链引用）会拒绝并列出引用；先改引用再删。
+- 只读清单：`struct.get_document` 的 `cases` / `combinations`，或 `struct.list_definitions` 的完整定义。
 - 工况名是求解与导出的入口；写 `struct.run` 的 `caseName` 前先确认拼写。
 
 ## 7. 求解与结果
@@ -68,8 +69,4 @@
 
 ## 相关工具（真实名）
 
-`struct.open`、`struct.get_document`、`struct.query_result`、`struct.add_member`、`struct.add_joint`、
-`struct.delete_joint`、`struct.add_support`、`struct.update_support`、`struct.delete_support`、
-`struct.add_link`、`struct.update_link`、`struct.delete_link`、`struct.add_rigid_link`、
-`struct.update_rigid_link`、`struct.delete_rigid_link`、`struct.list_loads`、`struct.add_load`、
-`struct.remove_load`、`struct.run`、`struct.check`、`struct.list_joints`、`struct.get_member`
+`struct.open`、`struct.get_document`、`struct.list_definitions`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.query_result`、`struct.add_member`、`struct.list_loads`、`struct.add_load`、`struct.remove_load`、`struct.run`、`struct.check`、`struct.list_joints`、`struct.get_member`

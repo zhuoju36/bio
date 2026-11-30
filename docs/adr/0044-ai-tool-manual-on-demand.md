@@ -117,11 +117,63 @@
 
 ## 遗留
 
-1. **工具面缺口**：截面/材料定义编辑、支座/Link/刚性连接、编组/阶段、DXF 导入
-   导出、工况/组合创建仍无 AI 工具；手册给出工作台/HTTP 路径，后续补工具时需
-   同步手册与 index。
+1. **工具面缺口**：支座/Link/刚性连接、编组/阶段、DXF 导入导出、时程函数 /
+   质量源定义仍无 AI 工具；手册给出工作台/HTTP 路径，后续补工具时需
+   同步手册与 index。（材料/截面与荷载样式/工况/组合已由 P276 补齐，见文末附录。）
 2. **`struct.add_member` 只支持 frame**：面/体块新建需工作台或 DXF 导入；
    手册已如实写明。
 3. **主题覆盖靠人工维护**：`--check` 只能保证“工具名存在、每工具至少被提到”，
    不能判断内容是否准确；准确性靠评审与真实 provider 冒烟（无 Key 时 SKIP）。
 4. **未做多语言**：手册先中文；提示词本身已是中文。
+
+## 附录：P276 定义层工具落地（2026-11-30）
+
+**背景**：P7.6 的遗留缺口之一是"材料/截面定义编辑、工况/组合创建没有 AI 工具"，
+违反 AGENTS.md §0「AI 是一等公民：任何文档操作都必须有对应 AI 工具」。
+工作台与 HTTP 端点早已具备这些能力（`/api/struct/definitions/{material,frame-section,
+surface-section}`、`/api/struct/{patterns,load-cases,load-combinations}`），缺的只是
+工具面。
+
+**落点**：`examples/bio-demo-web/src/struct-tools-definitions.ts`（宿主登记，与
+`struct-tools-edit.ts` 同一分层）。为什么不放进
+`packages/bio-plugin-struct-tools`：这组工具必须与**应用内撤销/重做共享同一份
+`DocumentSession` 历史**，而历史属于宿主；工具包只持有编排服务面。
+
+**工具**（名字固定，16 个）：
+
+- 只读：`struct.list_definitions`（`kind` 过滤 + 分页；材料 / 框架截面 / 面截面 /
+  荷载样式 / 工况 / 组合的完整定义——写工具需要真实 id，`struct.get_document`
+  只给数量）；
+- 写（`impact: reversible`，每次恰好 1 步历史）：
+  `struct.add_material` / `update_material` / `delete_material`、
+  `struct.add_section` / `update_section` / `delete_section`、
+  `struct.add_load_pattern` / `update_load_pattern` / `delete_load_pattern`、
+  `struct.add_load_case` / `update_load_case` / `delete_load_case`、
+  `struct.add_combination` / `update_combination` / `delete_combination`。
+
+**关键决策**：
+
+1. **不重写校验 / 删除保护**：工具把参数拼成与 HTTP 端点**同一条请求体**，调用
+   `materialDefinitionRequest` / `sectionDefinitionRequest` / `patternRequest` /
+   `caseRequest` / `combinationRequest`。引用保护（材料/截面被构件引用、样式被工况
+   引用、工况被组合/续算链引用）由端点与 store 给出可操作错误，工具原样透传，
+   **不级联删除**。
+2. **更新是补丁语义**：底层端点是整体替换；工具先读当前定义再合并，缺键保持原值，
+   `clear` 显式清空可选物理量。合并只发生在工具层，写入口仍是端点，"读-合并-
+   校验-写"是同步调用，不与界面并发写错位。
+3. **版本事实**：`continuesFrom` 没有"清空"的底层入口，因此工具不提供
+   `clearContinuesFrom`，手册如实写明"要回到从零请新建工况"——不伪造能力。
+4. **schema 完整**：必填/类型/单位写在参数与说明里；截面形状参数键并集从
+   `createBuiltinSectionShapeRegistry()` 生成，不手抄（形状增删时自动跟随）。
+5. **P273 兼容**：全部写工具是 `struct.*` + `reversible`，落在"可 undo 的文档层写"
+   白名单内；写后 undo 深度恰好 +1，`runtime.js` 的对账能发现绕过 store 的写。
+
+**手册**：`members-sections-materials` 增材料/截面定义章，`loads-cases-combinations`
+增样式/工况/组合章；`overview` / `modeling-workflow` 的"定义只读"表述同步纠正；
+`gen-ai-tools-manual.mjs` 的注册表 import 增加定义层模块，index 重新生成。
+工具数 30 → 46（`--check` 通过）。
+
+**验收**：新增 `struct-tools-definitions.test.ts`（工具表、真实模型夹具
+`portal-frame`、增改删 + 引用保护 + undo、锁定、服务缺失、HTTP 端点 + 真 store
+集成，16 个用例）；`pnpm test` 全绿；`p273` 真机 90/90、`p235` 真机 73/73；
+`build` / `typecheck` / `check:styles` / `check:ai-tools` 均为 0。
