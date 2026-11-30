@@ -877,7 +877,10 @@ export function cloneGeoObject(object: GeoObjectDef): GeoObjectDef {
       // 块定义复制/文档快照会共享同一份数组（后续原地修改会串味）。
       const topology: GeoPolySurfaceDef['topology'] = {
         solid: object.topology.solid,
-        faces: object.topology.faces.map((face) => ({ area: face.area })),
+        faces: object.topology.faces.map((face) => ({
+          area: face.area,
+          ...(face.triangleCount === undefined ? {} : { triangleCount: face.triangleCount }),
+        })),
         edges: object.topology.edges.map((edge) => ({
           points: edge.points.map(cloneVec),
           faceIndices: [...edge.faceIndices],
@@ -909,6 +912,9 @@ export function cloneGeoObject(object: GeoObjectDef): GeoObjectDef {
         area: object.area,
         bounds: { min: cloneVec(object.bounds.min), max: cloneVec(object.bounds.max) },
         valid: object.valid,
+        ...(object.faceColors === undefined
+          ? {}
+          : { faceColors: { ...object.faceColors } }),
       }
       return style === undefined ? base : { ...base, style }
     }

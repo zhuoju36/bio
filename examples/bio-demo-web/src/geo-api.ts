@@ -503,8 +503,9 @@ const PATCH_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   // S4：来源不可改（换来源可能成环）；偏移距离/壳壁厚与翻转选项可改。
   'offset-surface': ['distance', 'options', 'style'],
   'shell-surface': ['thickness', 'options', 'style'],
-  // 多重曲面的几何是 BRep 快照，改几何必须重新 capture；patch 只改样式。
-  polysurface: ['style'],
+  // 多重曲面的几何是 BRep 快照，改几何必须重新 capture；patch 只改样式与
+  // 逐面颜色（P261，颜色不改 BRep/拓扑）。
+  polysurface: ['style', 'faceColors'],
   // 计数由服务端从 base64 重算，patch 不接受 triangleCount/vertexCount。
   mesh: ['positionsBase64', 'indicesBase64', 'normalsBase64', 'style'],
   'linear-dimension': ['start', 'end', 'offset', 'textOverride', 'precision', 'style'],
@@ -834,6 +835,8 @@ interface UpdatePatch {
   definitionId?: GeoObjectId
   insert?: Vec3
   scale?: Vec3
+  /** 多重曲面逐面颜色（P261）：完整替换表，空对象 = 清除全部覆盖。 */
+  faceColors?: Readonly<Record<string, string>>
   style?: GeoStyle
 }
 
@@ -1237,7 +1240,31 @@ function parseOptionalAnnotationNumber(
 }
 
 /**
- * 多重曲面拓扑（P259）：`{solid, faces:[{area}], edges:[{points, faceIndices}]}`。
+ * 逐面颜色表（P261）：`{面号: #RRGGBB}`。形状/颜色格式在此拒成 400，
+ * 面号是否落在 `topology.faces` 范围内由文档校验器判（它知道面数）。
+ */
+function parseFaceColors(
+  value: unknown,
+  field: string,
+): ParseResult<Readonly<Record<string, string>>> {
+  if (!isRecord(value)) {
+    return fail(`${field} 必须是 {面号: #RRGGBB} 对象（空对象 = 清除覆盖）`, field)
+  }
+  const result: Record<string, string> = {}
+  for (const [key, color] of Object.entries(value)) {
+    if (!/^\d+$/.test(key)) {
+      return fail(`${field} 的键 ${key} 必须是十进制面号`, `${field}.${key}`)
+    }
+    if (typeof color !== 'string' || !/^#[0-9A-Fa-f]{6}$/.test(color)) {
+      return fail(`${field}[${key}] 必须是 #RRGGBB 颜色`, `${field}.${key}`)
+    }
+    result[key] = color.toUpperCase()
+  }
+  return okay(result)
+}
+
+/**
+ * 多重曲面拓扑（P259）：`{solid, faces:[{area, triangleCount?}], edges:[{points, faceIndices}]}`。
  *
  * 只做**形状**校验；面面积与包围盒的数值合法性/边索引越界由文档校验器统一判
  * 422（那里能给出对象 id 与字段路径）。这里提前拒绝"解不开的 JSON 形状"，
@@ -1257,13 +1284,29 @@ function parsePolySurfaceTopology(
   if (!Array.isArray(facesValue) || facesValue.length === 0) {
     return fail(`${field}.faces 必须是非空数组（至少 1 张面）`, `${field}.faces`)
   }
-  const faces: { area: number }[] = []
+  const faces: { area: number; triangleCount?: number }[] = []
   for (let index = 0; index < facesValue.length; index += 1) {
     const face = facesValue[index]
     if (!isRecord(face) || typeof face['area'] !== 'number' || !Number.isFinite(face['area'])) {
       return fail(`${field}.faces[${index}].area 必须是有限数`, `${field}.faces[${index}].area`)
     }
-    faces.push({ area: face['area'] })
+    // P261 逐面三角计数（可选）：有就透传，面/三角形映射靠它；没有保持“未映射”。
+    const triangleCount = face['triangleCount']
+    if (triangleCount === undefined) {
+      faces.push({ area: face['area'] })
+      continue
+    }
+    if (
+      typeof triangleCount !== 'number' ||
+      !Number.isInteger(triangleCount) ||
+      triangleCount < 0
+    ) {
+      return fail(
+        `${field}.faces[${index}].triangleCount 必须是非负整数`,
+        `${field}.faces[${index}].triangleCount`,
+      )
+    }
+    faces.push({ area: face['area'], triangleCount })
   }
   const edgesValue = value['edges']
   if (!Array.isArray(edgesValue)) {
@@ -2313,6 +2356,15 @@ function parseUpdatePatchFields(
       }
       break
     }
+    case 'polysurface': {
+      // P261：逐面颜色是显示样式，和几何 patch 分开；只改颜色不改 BRep/拓扑。
+      if (value['faceColors'] !== undefined) {
+        const faceColors = parseFaceColors(value['faceColors'], 'patch.faceColors')
+        if (!faceColors.ok) return faceColors
+        patch.faceColors = faceColors.value
+      }
+      break
+    }
     case 'mesh': {
       for (const field of ['positionsBase64', 'indicesBase64', 'normalsBase64'] as const) {
         if (value[field] === undefined) continue
@@ -2944,6 +2996,10 @@ export function createGeoService(options: GeoApiOptions): GeoService {
       case 'shell-surface':
         if (patch.thickness !== undefined) target.thickness = patch.thickness
         if (patch.options !== undefined) target.options = patch.options
+        break
+      case 'polysurface':
+        // P261：逐面颜色走 store 的同一份完整替换语义；几何仍只能重新 capture。
+        if (patch.faceColors !== undefined) target.faceColors = patch.faceColors
         break
       case 'linear-dimension':
         if (patch.start !== undefined) target.start = patch.start
