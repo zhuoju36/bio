@@ -170,7 +170,21 @@ export function memberLineLoads(entries, memberId, basis, length) {
       y: dot(direction, basis.width),
       z: dot(direction, basis.height),
     }
+    // `gravity` 在竖杆 / 斜杆上的**轴向分量**在派生层被折算成等效端节点力
+    // （内核 frame3d 没有轴向分布荷载入口，见 IR `equivalentLoads`）。求解器
+    // 的端力里没有"沿杆长连续分布的轴向固定端力"这部分，所以这里也**不能**
+    // 把 axial 当成跨间分布荷载喂给内力图采样：否则解析闭合条件对不上、整张
+    // 图会被拒绝。显式给一条 warning，说明图只反映等效端力；位移 / 反力仍
+    // 计入总荷载。
+    const gravityAxial = load.direction === 'gravity' && components.x !== 0
+    if (gravityAxial) {
+      warnings.push(
+        `构件 #${String(memberId)} 的 gravity 线荷载在杆轴上有分量：已按等效端节点力施加，` +
+          '内力图不按跨间分布荷载采样（位移 / 反力仍计入总荷载）',
+      )
+    }
     for (const axis of ['x', 'y', 'z']) {
+      if (axis === 'x' && gravityAxial) continue
       distributed[axis].q1 += q1 * factor * components[axis]
       distributed[axis].q2 += q2 * factor * components[axis]
     }

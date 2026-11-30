@@ -394,7 +394,12 @@ export const LOAD_PARAM = {
     '**重力方向**：{"kind":"line","member":1,"direction":"gravity","q":10000} 的力向量是 ' +
     '(0,0,-q)（q > 0 向下），与 global-Z（正向 +Z，向下要写负 q）不是别名。' +
     '点荷载的重力形式是 {"kind":"nodal","member":1,"end":"i","direction":"gravity","q":1000}，' +
-    '与 components 形式互斥；gravity 线荷载只适用于水平构件（竖杆 / 斜杆的轴向分量会显式失败）。' +
+    '与 components 形式互斥。' +
+    'gravity 线荷载**不再限水平构件**：竖杆 / 斜杆的横向分量照常进局部 qy/qz，' +
+    '轴向分量由派生层折算成**等效端节点力**（IR `equivalentLoads` 逐段记录，结果标签说明"等效"）——' +
+    '这是静力等效，杆件轴向内力分布是近似值。' +
+    'gravity 面荷载按壳局部系**完整投影**（q1/q2/q3）：水平板是法向压力，竖墙是面内牵引；' +
+    'plate 仍拒绝面内、membrane 仍拒绝法向（显式失败，不静默丢分量）。' +
     '线荷载的 q 是 **i 端**集度（N/m），可选的 q2 是 j 端集度：缺省 = 均布，' +
     'q2=0 是三角形，q≠q2 是梯形（方向支持 local-y / local-z / gravity）。' +
     '例如 {"kind":"line","member":1,"direction":"local-z","q":-10000,"q2":-20000}。' +
