@@ -131,5 +131,5 @@ test('每个已注册工具在 index 里都有手册归属（不出现“待补�
   const index = readFileSync(join(REAL_DOCS, 'index.md'), 'utf8')
   assert.doesNotMatch(index, /\*\*待补\*\*/, '已注册工具必须被手册覆盖，或在脚本里登记 internal')
   const rows = index.split('\n').filter((line) => line.startsWith('| `'))
-  assert.equal(rows.length, 46, `工具表应有 46 行，实际 ${rows.length}`)
+  assert.equal(rows.length, 57, `工具表应有 57 行，实际 ${rows.length}`)
 })
