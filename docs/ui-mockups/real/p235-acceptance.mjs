@@ -6,6 +6,7 @@
  *
  * 自起演示服务（端口 5291，隔离 /tmp/p235-arch-*，BIO_PROFILE=arch-scheme）：
  *  ① 两个标签「命令 / AI」、默认激活命令、AI 面板整体搬进 AI 标签；
+ *     状态栏在最底部（P264 已移除「法律声明」常驻条，底部不再多一行）；
  *  ② 底栏高度拖动 / 收起 / F2 最大化；每标签高度/宽度写 localStorage 并刷新恢复；
  *  ③ Ctrl+1/Ctrl+2/Ctrl+~，视口普通字符自动切命令并写入；输入框/对话框不抢；
  *  ④ 命令历史（回显/提示/错误/结果，最近 100 条）、补全/Tab/↑/Space/Ctrl+L、
@@ -291,7 +292,7 @@ try {
     await wait(250)
   }
 
-  /* ───────── ① 布局：双标签、默认命令、状态栏在下、法律声明仍在底部 ───────── */
+  /* ───────── ① 布局：双标签、默认命令、状态栏在最底（无常驻条） ───────── */
   const tabLabels = (await page.locator('[data-role="dock-tab"]').allInnerTexts()).map((text) =>
     text.replace(/\s+/g, ''),
   )
@@ -311,14 +312,19 @@ try {
     return {
       dock: rect('[data-role="bottom-dock"]'),
       status: rect('.bio-status'),
-      legal: rect('[data-role="legal-banner"]'),
       aiBar: rect('.bio-slot-ai'),
       bottomPanel: rect('.bio-slot-bottom'),
+      viewportHeight: window.innerHeight,
     }
   })
   expect(geometry.dock !== null && geometry.dock.height > 100, '底栏默认展开且高度 > 100px', JSON.stringify(geometry.dock))
   expect(geometry.status !== null && geometry.status.top >= geometry.dock.bottom - 1, '状态栏在 dock 下方', `${geometry.dock?.bottom} / ${geometry.status?.top}`)
-  expect(geometry.legal !== null && geometry.legal.top >= geometry.dock.bottom - 1, '法律声明仍在最底部区域（dock 下方）', String(geometry.legal?.top))
+  expect(
+    geometry.status !== null && geometry.status.bottom >= geometry.viewportHeight - 1,
+    '状态栏在最底部（P264 移除常驻条后不再有 24px 的附加条）',
+    `${geometry.status?.bottom} / ${geometry.viewportHeight}`,
+  )
+  expect((await page.locator('[data-role="legal-banner"]').count()) === 0, '底部不再有法律声明常驻条')
   expect(
     (await page.locator('.bio-slot-ai').evaluate((element) => getComputedStyle(element).display)) === 'none',
     '原来的 38px AI 条不再占高（让位给 dock）',

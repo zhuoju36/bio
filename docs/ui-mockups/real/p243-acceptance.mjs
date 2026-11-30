@@ -8,7 +8,8 @@
  *  ① 默认深色：`<html>` 与 `#root` 都是 `data-theme="dark"`，`color-scheme: dark`；
  *  ② 设置入口：文件 → 系统 → 设置，界面分组里有「主题」分区，三个选项；
  *  ③ 切浅色：data-theme/color-scheme 变 light，左/右/顶/底栏、状态栏、
- *     设置抽屉、法律声明对话框的计算背景色都从深色变浅色；写 localStorage；
+ *     设置抽屉、法律声明对话框（从状态栏「法律声明」入口打开）的计算背景色
+ *     都从深色变浅色；写 localStorage；
  *  ④ 刷新保持浅色，且 `<head>` 的预置脚本在模块之前设置 data-theme
  *     （首屏不闪：HTML 里 boot script 位于 style/body 之前）；
  *  ⑤ 跟随系统：设置里选「跟随系统」，emulateMedia 切换 light/dark 时
@@ -452,9 +453,11 @@ try {
   await page.screenshot({ path: resolve(HERE, 'p243-02-light-settings.png') })
   note('截图 p243-02-light-settings.png')
 
-  /* ───────── ④ 对话框（法律声明）也变色 ───────── */
+  /* ───────── ④ 对话框（法律声明，状态栏入口）也变色 ───────── */
   await closeSettings(page)
-  await page.locator('[data-role="legal-banner"] [data-role="legal-detail"]').click()
+  const legalEntry = page.locator('[data-command="bio.legal.notice"]')
+  await legalEntry.waitFor({ state: 'visible', timeout: 10000 })
+  await legalEntry.click()
   const legalDialog = page.locator('[role="dialog"][data-role="legal-notice"]')
   await legalDialog.waitFor({ state: 'visible', timeout: 15000 })
   await wait(150)
