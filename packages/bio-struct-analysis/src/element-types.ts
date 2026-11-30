@@ -129,6 +129,8 @@ export const SHELL4_PRESSURE_COMPONENT = 2
  *
  * 全局方向由**调用方投影**（内核只收局部量）：
  *  - `global-Z` → `q = p_z·n_z`（派生层按该壳四角点算 `n_z`）；
+ *  - `gravity` → `q = p·(−n_z)`（世界重力 `(0,0,−1)` 的法向分量；q > 0 向下，
+ *    水平板产生向下压力，竖墙投影为 0 时派生显式失败）；
  *  - `local-z` → `q = p`（局部法向压力）；
  *  - `local-x` / `local-y` → 直接就是 `q1` / `q2`；
  *  - `global-X` / `global-Y` → 投影到**整个局部系**：`q1 = p·e1`、`q2 = p·e2`、

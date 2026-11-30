@@ -2252,22 +2252,55 @@ export interface DocumentRigidLink {
 }
 
 /**
+ * **世界重力方向的单位向量**：力向量 = `q × GRAVITY_VECTOR`（`q > 0` 向下）。
+ *
+ * 这是 `direction: 'gravity'` 的**唯一符号来源**：nodal / line / surface 三条
+ * 派生路径都从这里取方向，不在各自的 switch 里各写一遍 `-1`——三份符号必然
+ * 漂移成"点荷载向下、面荷载向上"这种最难发现的错误。
+ *
+ * 约定：全局 `+Z` 向上（ADR-0021 §二），所以重力是 `(0, 0, -1)`。`global-Z` 的
+ * 正向是 `+Z`（向上），两者**不是别名**：`global-Z, q = −W` 与
+ * `gravity, q = +W` 表达同一个向下荷载，但文档语义不同。新文档应优先写
+ * `gravity`，让"向下"由方向承担，而不是靠用户/AI 记住负号。
+ */
+export const GRAVITY_VECTOR = [0, 0, -1] as const
+
+/**
  * 荷载方向。
  *
  * 数据清单 §2④ 对线荷载只列了 `local-y` / `local-z` / `global-Z`
- * （重力与竖向配重）；面荷载还要表达风压等水平作用，故这里统一给全六个方向。
+ * （重力与竖向配重）；面荷载还要表达风压等水平作用，故这里统一给全六个方向，
+ * 另加一个**派生型**方向 `gravity`。
  * 局部轴取向由派生规则按 ADR-0017 §八 的固定约定确定，不在文档里配置。
  *
- * **派生现状（必须与派生层同步）**：
- *  - 结点荷载：只接通全局坐标分量（→ IR 结点力）；
+ * ## `gravity`：方向由世界重力给出，不靠正负号
+ *
+ * `gravity` 的荷载向量恒为 `q × GRAVITY_VECTOR = (0, 0, −q)`，`q > 0` 向下、
+ * 与全局 `+X/+Y` 无关。它**不是** `global-Z` 的别名：`global-Z` 的正向是
+ * `+Z`（向上），要表达向下必须写负值；`gravity` 让方向本身携带符号，避免
+ * 用户 / AI 猜 `q` 的正负。`temperature` / `strain` / `displacement` /
+ * `face-pressure` **没有**方向字段，不适用 `gravity`（校验层对畸形输入报
+ * `load-direction-kind-unsupported`）。
+ *
+ * ## 派生现状（必须与派生层同步）
+ *
+ *  - 结点荷载：分量形式直接写全局坐标分量（→ IR 结点力）；`direction: 'gravity'`
+ *    形式由派生算出 `(0, 0, −q)`，与显式写 `fz = −q` 的 IR 逐位一致；
  *  - 线荷载：`local-x` / `local-y` / `local-z` 分别映射到单元荷载的分量 0/1/2；
- *    `global-*` 显式拒绝（派生层拿不到单元局部轴，折算不了）。注意 `frame3d`
- *    适配层只声明支持分量 `[local-y, local-z]`，`local-x` 会在 IR 校验时被拒绝；
- *  - 面荷载（作用于板/墙 → `shell4`）：**六个方向全部接通**，单位一律 N/m²：
+ *    `global-*` 显式拒绝（派生层拿不到适配层的单元局部轴，折算不了）。
+ *    `gravity` 按**共享的局部轴实现**（`frameAxes`，与内核 `frame3d::transform`
+ *    同式）投影到横向 `qy/qz`；杆轴方向有分量时（竖杆、斜杆）显式失败
+ *    `line-load-gravity-axial-unsupported`——`frame3d` 没有轴向分布荷载入口，
+ *    静默丢掉轴向分量会得到偏小的结果。注意 `frame3d` 适配层只声明支持分量
+ *    `[local-y, local-z]`，`local-x` 会在 IR 校验时被拒绝；
+ *  - 面荷载（作用于板/墙 → `shell4`）：**七个方向全部接通**，单位一律 N/m²：
  *    - `local-x` / `local-y` → 面内牵引（膜荷载，分量 0/1），沿壳局部 `e1` / `e2`；
  *    - `local-z` → 法向压力（分量 2），`q = p`；
  *    - `global-Z` → 只取法向分量 `q = p_z·n_z`（竖向荷载的历史语义；竖墙投影为零
  *      时显式失败）；
+ *    - `gravity` → 只取法向分量 `q = p·(GRAVITY_VECTOR·e3)` = `−p·n_z`：水平板
+ *      `q > 0` 产生**向下**法向压力；竖墙 `|n_z| < 1e-6` 时按既有
+ *      `surface-load-projection-degenerate` 显式失败（不把墙面的投影静默当 0）；
  *    - `global-X` / `global-Y` → 按壳局部系**完整投影**：`q1 = p·e1`、
  *      `q2 = p·e2`、`q3 = p·e3`。面内分量进膜荷载、法向分量进压力——只取面内会
  *      让"垂直于墙面的全局荷载"投影成 (0,0) 后静默消失。
@@ -2277,8 +2310,8 @@ export interface DocumentRigidLink {
  *    ⚠️ **`local-y` / `global-Y` 的方向依赖角点顺序**：同一块壳反转角点顺序时
  *    `e1` 不变、`e3/e2` 反号，于是 `q2`（与法向压力）反号。这是内核约定，
  *    派生层按真实 `corners` 顺序投影、不做"统一翻转"。
- *  - `load-only` 虚面导荷仍只支持 `global-Z` / `local-z`：虚面不派生单元，面内
- *    牵引没有可施加的对象，派生层对它显式失败（与板/墙不是同一套能力）。
+ *  - `load-only` 虚面导荷支持 `global-Z` / `local-z` / `gravity`：虚面不派生单元，
+ *    面内牵引没有可施加的对象，派生层对它显式失败（与板/墙不是同一套能力）。
  *
  * 派生层遇到未接通的方向组合必须**显式拒绝**（报错或 `skipped` + 原因），
  * 不许静默丢弃——少施加一组荷载的结果会"看起来正常"却偏小。
@@ -2290,6 +2323,7 @@ export const LOAD_DIRECTIONS = [
   'global-X',
   'global-Y',
   'global-Z',
+  'gravity',
 ] as const
 
 export type LoadDirection = (typeof LOAD_DIRECTIONS)[number]
@@ -2319,21 +2353,46 @@ export interface NodalLoad {
   readonly member: number
   /** 施加在构件的哪一端；`i` 是第一个控制点，`j` 是最后一个控制点。 */
   readonly end: MemberEnd
-  /** 全局坐标下的分量（N / N·m）；至少一个非零。 */
-  readonly components: {
-    /** X 向力（N）。 */
-    readonly fx?: number
-    /** Y 向力（N）。 */
-    readonly fy?: number
-    /** Z 向力（N）。 */
-    readonly fz?: number
-    /** 绕 X 轴力矩（N·m）。 */
-    readonly mx?: number
-    /** 绕 Y 轴力矩（N·m）。 */
-    readonly my?: number
-    /** 绕 Z 轴力矩（N·m）。 */
-    readonly mz?: number
-  }
+  /**
+   * **分量形式**：全局坐标下的分量（N / N·m）；至少一个非零。
+   *
+   * 与 `direction: 'gravity'` **二选一**：同时给出是坏文档
+   * （校验报 `nodal-load-form-conflict`）。两种形式都只描述"力向量是什么"，
+   * 派生把它们统一成同一个 IR 结点力。
+   */
+  readonly components?: NodalLoadComponents
+  /**
+   * **重力方向形式**：力向量 = `q × GRAVITY_VECTOR` = `(0, 0, −q)`。
+   *
+   * 只允许 `'gravity'`；其它方向对结点荷载没有意义（结点力本来就是三个全局
+   * 分量，不需要坐标系选择）。`q > 0` 向下，用户/AI 不必再猜 `fz` 的正负号。
+   * 与 `components` 互斥：同时出现时校验显式失败，不猜"哪个优先"。
+   */
+  readonly direction?: 'gravity'
+  /** 重力形式的荷载大小（N）；`q > 0` 向下。仅在 `direction: 'gravity'` 时有效。 */
+  readonly q?: number
+}
+
+/**
+ * 结点荷载的分量形式（全局坐标，N / N·m）。
+ *
+ * 单独命名而不是内联：`NodalLoad['components']` 在可选字段后会带上
+ * `undefined`，消费方（导出的 CSV / 演示模型构造）需要这个不含 `undefined`
+ * 的精确类型。
+ */
+export interface NodalLoadComponents {
+  /** X 向力（N）。 */
+  readonly fx?: number
+  /** Y 向力（N）。 */
+  readonly fy?: number
+  /** Z 向力（N）。 */
+  readonly fz?: number
+  /** 绕 X 轴力矩（N·m）。 */
+  readonly mx?: number
+  /** 绕 Y 轴力矩（N·m）。 */
+  readonly my?: number
+  /** 绕 Z 轴力矩（N·m）。 */
+  readonly mz?: number
 }
 
 /**
@@ -2358,7 +2417,10 @@ export interface NodalLoad {
  * 给了 `q2` 时两条集度线性变化（i → j），适配层按内核
  * `setFrameLoad(id, axis, q1, q2)` 的梯形闭式施加。
  *
- * 方向仍然只允许 `local-y` / `local-z`（派生层显式拒绝全局方向与局部 x）。
+ * 方向允许 `local-y` / `local-z` 与 `gravity`；`global-*` 与 `local-x` 由派生层
+ * 显式拒绝（`global-*` 拿不到适配层的单元局部轴；`local-x` 是轴向分布，frame3d
+ * 没有该入口）。`gravity` 同样要求杆轴与重力垂直（水平杆）：竖杆 / 斜杆的轴向
+ * 分量显式失败 `line-load-gravity-axial-unsupported`，不静默丢弃。
  */
 export interface LineLoad {
   readonly kind: 'line'
@@ -2366,7 +2428,8 @@ export interface LineLoad {
   readonly member: number
   readonly direction: LoadDirection
   /**
-   * **i 端**集度（N/m），沿 `direction` 正向为正。
+   * **i 端**集度（N/m）。`direction: 'gravity'` 时 `q > 0` 向下；其余方向沿
+   * `direction` 正向为正。
    *
    * 名字保持 `q` 而不是 `q1`：见接口说明，避免旧文档迁移与结果失效。
    */
@@ -2388,7 +2451,11 @@ export interface SurfaceLoad {
   /** 作用构件 id（板 / 墙）。 */
   readonly member: number
   readonly direction: LoadDirection
-  /** 面荷载集度（N/m²），沿 `direction` 正向为正。 */
+  /**
+   * 面荷载集度（N/m²）。`direction: 'gravity'` 时 `q > 0` 向下（按壳法向投影：
+   * 水平板产生向下压力，竖墙投影为零时派生显式失败）；其余方向沿 `direction`
+   * 正向为正。
+   */
   readonly q: number
 }
 

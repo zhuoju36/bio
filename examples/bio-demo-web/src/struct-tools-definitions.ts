@@ -848,7 +848,8 @@ function addLoadPatternTool(deps: StructDefinitionToolDeps): ToolDescriptor {
         description:
           '荷载条目数组（缺省 = 空数组）。每条是与 POST /api/struct/loads 相同形状的 Load：' +
           'nodal / line / surface / temperature / strain / displacement。' +
-          '线荷载字段示例：{ "kind":"line","member":1,"direction":"local-z","q":-10000 }（N/m）。',
+          '线荷载字段示例：{ "kind":"line","member":1,"direction":"local-z","q":-10000 }（N/m）；' +
+          '重力方向：{ "kind":"line","member":1,"direction":"gravity","q":10000 }（q > 0 向下）。',
       },
     },
     output: {

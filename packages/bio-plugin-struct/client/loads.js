@@ -21,11 +21,17 @@
  */
 import { dot, isVec3, normalize, norm, sectionSize, sub } from './geometry.js'
 
-/** 全局方向名 → 单位向量（方向名来自 `LOAD_DIRECTIONS`）。 */
+/**
+ * 全局方向名 → 单位向量（方向名来自 `LOAD_DIRECTIONS`）。
+ *
+ * `gravity` = **世界重力方向** `(0, 0, −1)`（q > 0 向下），与 `global-Z`
+ * `(0, 0, 1)` 不同：后者沿 +Z 正向，向下要写负 q；前者方向本身携带符号。
+ */
 const GLOBAL_DIRECTIONS = {
   'global-X': [1, 0, 0],
   'global-Y': [0, 1, 0],
   'global-Z': [0, 0, 1],
+  gravity: [0, 0, -1],
 }
 
 const MEMBER_LOCAL = { 'local-x': 'axis', 'local-y': 'width', 'local-z': 'height' }
@@ -360,6 +366,25 @@ export function nodalForceVector(components) {
 }
 
 /**
+ * 结点荷载的力向量：分量形式读 `components`，重力形式取 `(0, 0, −q)`。
+ *
+ * 与派生层共用同一个 `GRAVITY_VECTOR` 约定（`(0,0,−1)`，q > 0 向下）：
+ * 显示层若自己写一份符号，就会出现"结果向下、箭头向上"这类只有肉眼能发现的
+ * 错误。重力形式没有力矩。
+ *
+ * @param {object} load 文档层 `NodalLoad`
+ * @returns {{force:number[], moment:number[], magnitude:number}}
+ */
+export function nodalLoadForceVector(load) {
+  if (load !== null && typeof load === 'object' && load.direction === 'gravity') {
+    const q = typeof load.q === 'number' && Number.isFinite(load.q) ? load.q : 0
+    const force = [0, 0, -q]
+    return { force, moment: [0, 0, 0], magnitude: Math.abs(q) }
+  }
+  return nodalForceVector(load?.components)
+}
+
+/**
  * 结点荷载的锚点：`member + end` → 文档里该构件的端点坐标。
  *
  * @param {{member?:number, end?:'i'|'j'}} load
@@ -413,7 +438,7 @@ export function loadLabel(load, factor) {
   const scale = finiteFactor(factor)
   if (load === null || typeof load !== 'object') return null
   if (load.kind === 'nodal') {
-    const { force, moment, magnitude } = nodalForceVector(load.components)
+    const { force, moment, magnitude } = nodalLoadForceVector(load)
     if (magnitude > 1e-9) return formatMagnitude(magnitude * Math.abs(scale), 'N')
     const momentMagnitude = Math.hypot(moment[0], moment[1], moment[2])
     // 纯力矩没有箭头可画，但数值仍要能读出来。
@@ -474,7 +499,7 @@ export function maxLoadMagnitudes(entries) {
     const load = entry?.load
     const factor = Math.abs(finiteFactor(entry?.factor))
     if (load?.kind === 'nodal') {
-      nodal = Math.max(nodal, nodalForceVector(load.components).magnitude * factor)
+      nodal = Math.max(nodal, nodalLoadForceVector(load).magnitude * factor)
     } else if (load?.kind === 'line' && Number.isFinite(load.q)) {
       line = Math.max(line, Math.abs(load.q) * factor)
     } else if (load?.kind === 'surface' && Number.isFinite(load.q)) {

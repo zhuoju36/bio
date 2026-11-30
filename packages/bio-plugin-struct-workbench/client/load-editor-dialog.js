@@ -184,6 +184,43 @@ const LINE_AXIS_OPTIONS = [
   { value: 'y', label: '局部 y（横向）' },
 ]
 
+/**
+ * 方向下拉的"坐标系"选项：按荷载类型给出**能真正施加**的组合。
+ *
+ *  - 线荷载：局部（qy/qz）与重力；**没有整体**——派生层拿不到适配层的单元
+ *    局部轴，`global-*` 会在求解前被显式拒绝（`line-load-direction-unsupported`）；
+ *  - 面荷载：整体六个方向、局部三个轴与重力都接通；
+ *  - 结点荷载：分量形式（global）与重力。结点力本来就是三个全局分量，
+ *    不需要局部轴。
+ */
+const GRAVITY_COORDINATE_OPTION = {
+  value: 'gravity',
+  get label() {
+    return t('workbench.loads.coordinate-gravity')
+  },
+  get title() {
+    return t('workbench.loads.sign-hint-gravity')
+  },
+}
+
+function coordinateOptionsFor(type) {
+  const global = {
+    value: 'global',
+    get label() {
+      return t('workbench.loads.coordinate-global')
+    },
+  }
+  const local = {
+    value: 'local',
+    get label() {
+      return t('workbench.loads.coordinate-local')
+    },
+  }
+  if (type === 'nodal') return [global, GRAVITY_COORDINATE_OPTION]
+  if (type === 'line') return [local, GRAVITY_COORDINATE_OPTION]
+  return [global, local, GRAVITY_COORDINATE_OPTION]
+}
+
 const NODAL_COMPONENT_OPTIONS = [
   { value: 'fz', label: 'fz（竖向力）' },
   { value: 'fy', label: 'fy' },
@@ -343,8 +380,14 @@ export function describeTarget(document, member) {
   return `构件 #${String(id)}（${kind} ${section}，${lengthText}）`
 }
 
-/** 方向字段：坐标系 + 轴 → 文档层 `LoadDirection`。 */
+/**
+ * 方向字段：坐标系 + 轴 → 文档层 `LoadDirection`。
+ *
+ * `gravity` **不需要轴**：方向由世界重力唯一确定（`(0,0,-1)`，q > 0 向下），
+ * 再让用户选 X/Y/Z 只会造出"重力 + 轴"这种没有含义的组合。
+ */
 export function directionOf(coordinate, axis) {
+  if (coordinate === 'gravity') return 'gravity'
   if (axis !== 'x' && axis !== 'y' && axis !== 'z') return undefined
   if (coordinate === 'local') return `local-${axis}`
   if (coordinate === 'global') return `global-${axis.toUpperCase()}`
@@ -404,6 +447,20 @@ export function fromSIValue(type, value) {
 export function draftFromLoad(patternId, loadIndex, load) {
   if (load === null || typeof load !== 'object') return blankLoadDraft({ patternId, loadIndex })
   if (load.kind === 'nodal') {
+    // 重力形式：方向与 q 一起回填，编辑时能直接看到"正值向下"，不要把 q 丢掉。
+    if (load.direction === 'gravity') {
+      return blankLoadDraft({
+        patternId,
+        loadIndex,
+        type: 'nodal',
+        memberId: load.member ?? '',
+        end: load.end === 'j' ? 'j' : 'i',
+        coordinate: 'gravity',
+        component: 'fz',
+        value:
+          typeof load.q === 'number' && Number.isFinite(load.q) ? fromSIValue('nodal', load.q) : '',
+      })
+    }
     const components = load.components ?? {}
     const key = ['fz', 'fy', 'fx'].find(
       (candidate) => typeof components[candidate] === 'number' && Number.isFinite(components[candidate]),
@@ -414,6 +471,7 @@ export function draftFromLoad(patternId, loadIndex, load) {
       type: 'nodal',
       memberId: load.member ?? '',
       end: load.end === 'j' ? 'j' : 'i',
+      coordinate: 'global',
       component: key ?? 'fz',
       value: key === undefined ? '' : fromSIValue('nodal', components[key]),
     })
@@ -492,7 +550,7 @@ export function draftFromLoad(patternId, loadIndex, load) {
       type: load.kind,
       memberId: load.member ?? '',
       axis,
-      coordinate: isLocal ? 'local' : 'global',
+      coordinate: direction === 'gravity' ? 'gravity' : isLocal ? 'local' : 'global',
       value: fromSIValue(load.kind, load.q),
       // 只有线荷载有 q2；面荷载是均布压力，读不到也不该伪造一个值。
       value2:
@@ -786,17 +844,17 @@ export function loadDraftErrors(draft, document, options = {}) {
   }
 
   if (draft.type === 'line') {
-    // 派生层只把**局部**线荷载折算成 ElementLoad；全局方向会在求解前显式失败
-    // （line-load-direction-unsupported）。在入口就拦住，别让用户点完「应用」
-    // 才在求解时看到一条指向 IR 的错误。
-    if (draft.coordinate !== 'local') {
+    // 派生层只把**局部**与**重力**线荷载折算成 ElementLoad；`global-*` 会在
+    // 求解前显式失败（line-load-direction-unsupported）。在入口就拦住，别让
+    // 用户点完「应用」才在求解时看到一条指向 IR 的错误。
+    if (draft.coordinate === 'global') {
       errors.push({
         field: 'load.direction',
         message:
-          '框架荷载目前只支持**局部**方向：派生层拿不到单元类型的局部轴，无法把全局方向折算成杆件荷载。' +
-          '请把坐标系切到「局部」，或用等效节点荷载表达。',
+          '框架荷载不支持**整体**方向：派生层拿不到单元类型的局部轴，无法把任意全局向量折算成杆件荷载。' +
+          '请把坐标系切到「局部」或「重力（-Z）」，或用等效节点荷载表达。',
       })
-    } else if (draft.axis === 'x') {
+    } else if (draft.coordinate === 'local' && draft.axis === 'x') {
       errors.push({
         field: 'load.direction',
         message: '框架荷载暂不提供局部 x（轴向均布）：当前内核只声明了横向 qy/qz。请改用局部 y / 局部 z。',
@@ -902,6 +960,11 @@ export function buildLoadPayload(draft) {
     throw new Error('buildLoadPayload：数值非法，调用方必须先跑 loadDraftErrors。')
   }
   if (draft.type === 'nodal') {
+    // 重力形式不写 components：文档层两种形式互斥，写空对象会变成
+    // `nodal-load-form-conflict`。
+    if (draft.coordinate === 'gravity') {
+      return { kind: 'nodal', member, end: draft.end, direction: 'gravity', q: si }
+    }
     return { kind: 'nodal', member, end: draft.end, components: { [draft.component]: si } }
   }
   const direction = directionOf(draft.coordinate, draft.axis)
@@ -2748,10 +2811,7 @@ export function openLoadEditorDialog(api, options = {}) {
   const directionSelect = kit.select({ className: 'load-direction' })
   const coordinateSelect = kit.select({
     className: 'load-coordinate',
-    options: [
-      { value: 'global', label: t('workbench.loads.coordinate-global') },
-      { value: 'local', label: t('workbench.loads.coordinate-local') },
-    ],
+    options: coordinateOptionsFor(draft.type),
     value: draft.coordinate,
   })
   const directionControls = el(doc, 'div', 'bio-form-control')
@@ -3083,6 +3143,9 @@ export function openLoadEditorDialog(api, options = {}) {
   coordinateSelect.native.addEventListener('change', () => {
     draft.coordinate = coordinateSelect.value
     dirty = true
+    // 坐标系决定轴下拉是否可见：切到重力后"轴"没有意义，必须立刻收起，
+    // 否则用户会以为还要选一个方向。
+    renderDirectionControls()
     refresh()
   })
   componentSelect.native.addEventListener('change', () => {
@@ -3144,28 +3207,43 @@ export function openLoadEditorDialog(api, options = {}) {
   }
 
   function renderDirectionControls() {
-    const choices = draft.type === 'line' ? LINE_AXIS_OPTIONS : SURFACE_AXIS_OPTIONS
+    const line = draft.type === 'line'
+    const nodal = draft.type === 'nodal'
+
+    // 坐标系选项按类型给出可施加的组合；切类型时把旧值收敛到合法值。
+    const coordinateOptions = coordinateOptionsFor(draft.type)
+    if (!coordinateOptions.some((option) => option.value === draft.coordinate)) {
+      draft.coordinate = nodal ? 'global' : line ? 'local' : 'global'
+    }
+    coordinateSelect.setOptions(coordinateOptions, draft.coordinate)
+    coordinateSelect.native.title = ''
+
+    // 轴下拉：重力方向不需要轴；结点荷载没有"轴"（结点力是三个全局分量，
+    // 分量本身在下面的「分量 / 位置」行选）。
+    if (nodal || draft.coordinate === 'gravity') {
+      directionSelect.setVisible(false)
+      draft.axis = 'z'
+      return
+    }
+    directionSelect.setVisible(true)
+    const choices = line ? LINE_AXIS_OPTIONS : SURFACE_AXIS_OPTIONS
     if (!choices.some((choice) => choice.value === draft.axis)) {
       draft.axis = choices[0]?.value ?? 'z'
     }
     directionSelect.setOptions(choices, draft.axis)
-
-    const line = draft.type === 'line'
-    coordinateSelect.setDisabled(line)
-    coordinateSelect.setValue(line ? 'local' : draft.coordinate)
-    coordinateSelect.native.title = line ? t('workbench.loads.line-local-only') : ''
-    if (line) draft.coordinate = 'local'
   }
 
   function switchType() {
     if (lockType) return
     valueUnit.textContent = unitOf(draft.type)
     signHint.textContent =
-      draft.type === 'nodal'
-        ? t('workbench.loads.sign-hint-nodal')
-        : draft.type === 'face-pressure'
-          ? '正 q 沿该面外法向（拉为正）'
-          : t('workbench.loads.sign-hint-axis')
+      draft.coordinate === 'gravity'
+        ? t('workbench.loads.sign-hint-gravity')
+        : draft.type === 'nodal'
+          ? t('workbench.loads.sign-hint-nodal')
+          : draft.type === 'face-pressure'
+            ? '正 q 沿该面外法向（拉为正）'
+            : t('workbench.loads.sign-hint-axis')
     for (const [value, input] of typeInputs) input.checked = value === draft.type
     dirty = true
     renderDirectionControls()
@@ -3538,7 +3616,11 @@ export function openLoadEditorDialog(api, options = {}) {
     // 字段按类型互斥显示：框架荷载给分量/坐标系、节点荷载与强制位移给位置、
     // 温度给温差、应变给 ε0。把无关行藏起来而不是禁用，避免用户以为"填了就会生效"。
     const line = draft.type === 'line'
-    directionRow.setVisible(line || draft.type === 'surface')
+    // 方向行对点 / 线 / 面荷载都可见：重力方向对三类都成立（结点荷载的
+    // 「方向」只有 分量 / 重力 两种取值）。温度 / 应变 / 位移没有方向字段。
+    directionRow.setVisible(line || draft.type === 'surface' || draft.type === 'nodal')
+    // 结点荷载选了重力方向后就不再有"分量"可选：q 是竖向力的大小。
+    if (draft.type === 'nodal') componentSelect.setVisible(draft.coordinate !== 'gravity')
     const anchorsAtEndpoint = draft.type === 'nodal' || draft.type === 'displacement'
     nodalRow.setVisible(anchorsAtEndpoint)
     nodalNote.hidden = draft.type !== 'nodal'
@@ -3612,11 +3694,13 @@ export function openLoadEditorDialog(api, options = {}) {
     displacementNote.hidden = !displacement
     valueUnit.textContent = unitOf(draft.type)
     signHint.textContent =
-      draft.type === 'nodal'
-        ? t('workbench.loads.sign-hint-nodal')
-        : draft.type === 'face-pressure'
-          ? '正 q 沿该面外法向（拉为正）'
-          : t('workbench.loads.sign-hint-axis')
+      draft.coordinate === 'gravity'
+        ? t('workbench.loads.sign-hint-gravity')
+        : draft.type === 'nodal'
+          ? t('workbench.loads.sign-hint-nodal')
+          : draft.type === 'face-pressure'
+            ? '正 q 沿该面外法向（拉为正）'
+            : t('workbench.loads.sign-hint-axis')
     renderSelectionSummary()
     renderLinePreview()
     renderSpanPreview()

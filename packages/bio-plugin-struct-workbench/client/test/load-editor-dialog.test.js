@@ -24,6 +24,7 @@ import {
   applyDialogIdFor,
   blankLoadDraft,
   buildLoadPayload,
+  directionOf,
   draftFromLoad,
   loadDraftErrors,
   openCaseDialog,
@@ -441,7 +442,8 @@ test('施加荷载：切到集中力只显示位置字段，单位变 kN', () =>
   nodalRadio.checked = true
   nodalRadio.dispatch('change')
 
-  assert.equal(byClass(record.root, 'load-direction-row').hidden, true)
+  // 结点荷载也显示方向行：方向下拉只有「分量 / 重力（-Z）」两种取值。
+  assert.equal(byClass(record.root, 'load-direction-row').hidden, false)
   assert.equal(byClass(record.root, 'load-nodal-row').hidden, false)
   assert.equal(byClass(record.root, 'load-value-unit').textContent, 'kN')
 })
@@ -610,7 +612,7 @@ test('节点荷载入口：标题/对话框 id/只读类型行都对，类型单
   assert.equal(byClass(record.root, 'load-type-locked').textContent, '节点荷载')
   assert.match(byClass(record.root, 'load-type-locked-hint').textContent, /本入口固定类型/)
   assert.equal(findByClass(record.root, 'load-type-input').length, 0, '锁定后不能切换类型')
-  assert.equal(byClass(record.root, 'load-direction-row').hidden, true)
+  assert.equal(byClass(record.root, 'load-direction-row').hidden, false)
   assert.equal(byClass(record.root, 'load-nodal-row').hidden, false)
   assert.equal(byClass(record.root, 'load-value-unit').textContent, 'kN')
 })
@@ -1152,4 +1154,149 @@ test('草稿：alpha 留空且材料无 alphaT → 编辑期拦截（避免保�
   assert.match(errors[0]?.message ?? '', /没有可用的线膨胀系数/)
   // 显式给出 alpha 时不需要材料 alphaT：缺省链有第二条腿。
   assert.deepEqual(loadDraftErrors({ ...draft, alpha: '1.0e-5' }, withoutAlpha), [])
+})
+
+
+/* ───────────────────── 重力（-Z）方向 ───────────────────── */
+
+test('directionOf：gravity 不依赖轴，其余方向仍按坐标系 + 轴拼出', () => {
+  assert.equal(directionOf('gravity', 'z'), 'gravity')
+  assert.equal(directionOf('gravity', undefined), 'gravity')
+  assert.equal(directionOf('local', 'z'), 'local-z')
+  assert.equal(directionOf('global', 'y'), 'global-Y')
+  assert.equal(directionOf('local', undefined), undefined)
+})
+
+test('面荷载：坐标系可选重力，提交 direction=gravity + 正 q（正值向下）', async () => {
+  const doc = createStubDocument()
+  const source = createSource(documentWithSurface())
+  const { api, host } = makeApi(doc, source)
+  openLoadEditorDialog(api, {
+    source,
+    initialType: 'surface',
+    lockType: true,
+    selectionSet: { members: [9], nodes: [] },
+  })
+  const record = host.last()
+  byClass(record.root, 'load-value').value = '2'
+  byClass(record.root, 'load-value').dispatch('input')
+  const coordinate = byClass(record.root, 'load-coordinate')
+  coordinate.value = 'gravity'
+  coordinate.dispatch('change')
+
+  // 重力方向不需要轴：轴下拉收起，符号提示改成"正值向下"。
+  assert.equal(byClass(record.root, 'load-direction').hidden, true)
+  assert.match(byClass(record.root, 'load-sign-hint').textContent, /正值表示向下/)
+  byClass(record.footer, 'load-confirm').dispatch('click')
+  await flush()
+
+  assert.deepEqual(source.calls.applyLoad[0].load, {
+    kind: 'surface',
+    direction: 'gravity',
+    q: 2_000,
+  })
+})
+
+test('框架荷载：重力方向可用，q2 一并提交（不再受"只能局部"拦截）', async () => {
+  const doc = createStubDocument()
+  const source = createSource(sampleDocument())
+  const { api, host } = makeApi(doc, source)
+  openLoadEditorDialog(api, {
+    source,
+    initialType: 'line',
+    lockType: true,
+    selectionSet: { members: [3], nodes: [] },
+  })
+  const record = host.last()
+  byClass(record.root, 'load-value').value = '10'
+  byClass(record.root, 'load-value').dispatch('input')
+  byClass(record.root, 'load-value2').value = '20'
+  byClass(record.root, 'load-value2').dispatch('input')
+  const coordinate = byClass(record.root, 'load-coordinate')
+  coordinate.value = 'gravity'
+  coordinate.dispatch('change')
+  byClass(record.footer, 'load-confirm').dispatch('click')
+  await flush()
+
+  assert.deepEqual(source.calls.applyLoad[0].load, {
+    kind: 'line',
+    direction: 'gravity',
+    q: 10_000,
+    q2: 20_000,
+  })
+})
+
+test('节点荷载：坐标系切到重力后隐藏分量下拉，提交 direction=gravity', async () => {
+  const doc = createStubDocument()
+  const source = createSource(sampleDocument())
+  const { api, host } = makeApi(doc, source)
+  openLoadEditorDialog(api, {
+    source,
+    initialType: 'nodal',
+    lockType: true,
+    selectionSet: { members: [], nodes: [2] },
+  })
+  const record = host.last()
+  byClass(record.root, 'load-value').value = '50'
+  byClass(record.root, 'load-value').dispatch('input')
+  byClass(record.root, 'load-end').value = 'j'
+  byClass(record.root, 'load-end').dispatch('change')
+  const coordinate = byClass(record.root, 'load-coordinate')
+  coordinate.value = 'gravity'
+  coordinate.dispatch('change')
+  assert.equal(byClass(record.root, 'load-component').hidden, true, '重力方向没有分量可选')
+  byClass(record.footer, 'load-confirm').dispatch('click')
+  await flush()
+
+  assert.deepEqual(source.calls.applyLoad[0].load, {
+    kind: 'nodal',
+    end: 'j',
+    direction: 'gravity',
+    q: 50_000,
+  })
+})
+
+test('编辑既有荷载：轴方向可切到重力，提交按新方向而不是残留旧方向', async () => {
+  const doc = createStubDocument()
+  const source = createSource(sampleDocument())
+  const { api, host } = makeApi(doc, source)
+  openLoadEditorDialog(api, {
+    source,
+    initial: { patternId: 40, loadIndex: 0, load: LINE_LOAD },
+  })
+  const record = host.last()
+  const coordinate = byClass(record.root, 'load-coordinate')
+  assert.equal(coordinate.value, 'local')
+  coordinate.value = 'gravity'
+  coordinate.dispatch('change')
+  byClass(record.footer, 'load-confirm').dispatch('click')
+  await flush()
+
+  assert.deepEqual(source.calls.saveLoad[0].load, {
+    kind: 'line',
+    member: 3,
+    direction: 'gravity',
+    q: -30_000,
+  })
+  assert.equal(source.calls.saveLoad[0].action, 'update')
+})
+
+test('编辑既有重力荷载：draftFromLoad 回填方向与 q，不需要猜正负号', () => {
+  const draft = draftFromLoad(40, 0, {
+    kind: 'nodal',
+    member: 3,
+    end: 'i',
+    direction: 'gravity',
+    q: 60_000,
+  })
+  assert.equal(draft.type, 'nodal')
+  assert.equal(draft.coordinate, 'gravity')
+  assert.equal(draft.value, '60')
+  assert.deepEqual(buildLoadPayload({ ...draft, memberId: 3 }), {
+    kind: 'nodal',
+    member: 3,
+    end: 'i',
+    direction: 'gravity',
+    q: 60_000,
+  })
 })

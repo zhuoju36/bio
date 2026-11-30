@@ -12,6 +12,7 @@ import type {
   DiscretizationSettings,
   DocumentMember,
   Group,
+  Load,
   LoadPattern,
   MaterialDef,
   ProjectDocument,
@@ -5584,4 +5585,148 @@ test('面截面：类型上不存在 shape / properties，校验不要求形状�
     (issue) => issue.code === 'section-params-missing',
   )
   assert.deepEqual(issues, [])
+})
+
+/* ───────────────────── gravity 方向（点 / 线 / 面） ───────────────────── */
+
+/** 用一条荷载替换恒载样式的 `loads`，返回可校验的文档。 */
+function documentWithLoad(load: Load): ProjectDocument {
+  const base = baseDocument()
+  return {
+    ...base,
+    patterns: [
+      { ...base.patterns[0]!, loads: [load] },
+      ...base.patterns.slice(1),
+    ],
+  } as ProjectDocument
+}
+
+test('gravity：点 / 线 / 面三种荷载都是合法方向，不报 load-direction-unknown', () => {
+  const nodal = issuesOf(
+    documentWithLoad({ kind: 'nodal', member: 1, end: 'j', direction: 'gravity', q: 1000 }),
+  )
+  assert.equal(nodal.some((issue) => issue.code === 'nodal-load-direction-unsupported'), false)
+  assert.equal(nodal.some((issue) => issue.code === 'nodal-load-magnitude-invalid'), false)
+
+  const line = issuesOf(documentWithLoad({ kind: 'line', member: 1, direction: 'gravity', q: 10_000 }))
+  assert.equal(line.some((issue) => issue.code === 'load-direction-unknown'), false)
+  assert.equal(line.some((issue) => issue.code === 'load-magnitude-invalid'), false)
+
+  const surface = issuesOf(documentWithLoad({ kind: 'surface', member: 1, direction: 'gravity', q: 2000 }))
+  assert.equal(surface.some((issue) => issue.code === 'load-direction-unknown'), false)
+})
+
+test('gravity：结点荷载的方向只允许 gravity，其它方向报 nodal-load-direction-unsupported', () => {
+  const issues = issuesOf(
+    documentWithLoad({
+      kind: 'nodal',
+      member: 1,
+      end: 'j',
+      direction: 'local-z',
+      q: 1000,
+    } as unknown as Load),
+  )
+  const issue = issues.find((candidate) => candidate.code === 'nodal-load-direction-unsupported')
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /gravity/)
+})
+
+test('gravity：结点荷载 components 与 gravity 同时给出 → nodal-load-form-conflict', () => {
+  const issues = issuesOf(
+    documentWithLoad({
+      kind: 'nodal',
+      member: 1,
+      end: 'j',
+      direction: 'gravity',
+      q: 1000,
+      components: { fz: -1000 },
+    } as unknown as Load),
+  )
+  const issue = issues.find((candidate) => candidate.code === 'nodal-load-form-conflict')
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /互斥/)
+})
+
+test('gravity：结点 q 没有 direction / q=0 / q 非有限 各自报可操作 error', () => {
+  const missingDirection = issuesOf(
+    documentWithLoad({ kind: 'nodal', member: 1, end: 'j', q: 1000 } as unknown as Load),
+  ).find((issue) => issue.code === 'nodal-load-magnitude-invalid')
+  assert.equal(missingDirection?.severity, 'error')
+  assert.match(missingDirection?.message ?? '', /direction: gravity/)
+
+  const zero = issuesOf(
+    documentWithLoad({ kind: 'nodal', member: 1, end: 'j', direction: 'gravity', q: 0 }),
+  ).find((issue) => issue.code === 'nodal-load-empty')
+  assert.equal(zero?.severity, 'error')
+
+  const nan = issuesOf(
+    documentWithLoad({ kind: 'nodal', member: 1, end: 'j', direction: 'gravity', q: Number.NaN }),
+  ).find((issue) => issue.code === 'nodal-load-magnitude-invalid')
+  assert.equal(nan?.severity, 'error')
+})
+
+test('gravity：温度 / 应变 / 强制位移 / 面压力带 direction → load-direction-kind-unsupported', () => {
+  const cases: Load[] = [
+    { kind: 'temperature', member: 1, dtUniform: 10, direction: 'gravity' } as unknown as Load,
+    { kind: 'strain', member: 1, eps0: 0.001, direction: 'gravity' } as unknown as Load,
+    {
+      kind: 'displacement',
+      member: 1,
+      end: 'i',
+      components: { uz: 0.01 },
+      direction: 'gravity',
+    } as unknown as Load,
+    { kind: 'face-pressure', member: 1, face: 1, q: 100, direction: 'gravity' } as unknown as Load,
+  ]
+  for (const load of cases) {
+    const issue = issuesOf(documentWithLoad(load)).find(
+      (candidate) => candidate.code === 'load-direction-kind-unsupported',
+    )
+    assert.equal(issue?.severity, 'error', `${(load as { kind: string }).kind} 应拒绝 direction`)
+    assert.match(issue?.message ?? '', /方向字段只适用于结点 \/ 线 \/ 面荷载/)
+  }
+})
+
+test('gravity：未知方向仍是 warning（文档能打开，用户能改）', () => {
+  const issues = issuesOf(
+    documentWithLoad({ kind: 'line', member: 1, direction: 'gravity-x', q: 1 } as unknown as Load),
+  )
+  const issue = issues.find((candidate) => candidate.code === 'load-direction-unknown')
+  assert.equal(issue?.severity, 'warning')
+  assert.match(issue?.message ?? '', /gravity/)
+})
+
+test('gravity：质量源接受 gravity 的线 / 面 / 结点荷载（质量与方向无关）', () => {
+  const base = baseDocument()
+  const patterns: LoadPattern[] = [
+    {
+      id: 3,
+      name: '重力荷载',
+      kind: 'dead',
+      loads: [
+        { kind: 'nodal', member: 1, end: 'j', direction: 'gravity', q: 9810 },
+        { kind: 'line', member: 1, direction: 'gravity', q: 10_000 },
+        { kind: 'surface', member: 1, direction: 'gravity', q: 2000 },
+      ],
+    },
+  ]
+  const doc = {
+    ...base,
+    patterns: [...base.patterns, ...patterns],
+    massSources: [{ id: 4, name: '源', loadPatterns: [{ pattern: '重力荷载' }] }],
+    loadCases: [
+      ...base.loadCases,
+      { name: '模态', type: 'modal', spec: { type: 'modal', numModes: 3, method: 'eigen', massSourceName: '源' } },
+    ],
+  } as ProjectDocument
+  const issues = issuesOf(doc)
+  assert.equal(
+    issues.some(
+      (issue) =>
+        issue.code === 'mass-source-pattern-direction-unsupported' ||
+        issue.code === 'mass-source-pattern-kind-unsupported',
+    ),
+    false,
+    'gravity 的三种荷载都应能转质量',
+  )
 })
