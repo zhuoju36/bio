@@ -250,7 +250,12 @@ test('捕捉开关：默认开、toggle、网格 1↔0.1 循环、订阅与文�
   assert.equal(initial.oneShot, false)
   assert.ok(initial.text.startsWith('捕捉：开'), initial.text)
   assert.ok(initial.text.includes('半径 10 px'), '状态栏显示当前半径')
-  assert.equal(Object.values(initial.types).every((value) => value === true), true, '全部类型默认开')
+  assert.equal(initial.types.grid, false, '网格格点捕捉默认关')
+  assert.equal(
+    Object.entries(initial.types).every(([type, value]) => type === 'grid' ? value === false : value === true),
+    true,
+    '除网格外类型默认开',
+  )
   const seen = []
   const unsubscribe = settings.subscribe((value) => seen.push(value.enabled))
   const off = settings.toggle()
@@ -260,12 +265,13 @@ test('捕捉开关：默认开、toggle、网格 1↔0.1 循环、订阅与文�
   settings.toggle()
   assert.deepEqual(seen, [false, true], '订阅者收到两次切换')
   const beforeCycles = seen.length
+  settings.setType('grid', true)
   const grid1 = settings.cycleGridSize()
   assert.equal(grid1.gridSize, 0.1)
   assert.ok(grid1.detail.includes('0.1 m'))
   settings.cycleGridSize()
   assert.equal(settings.get().gridSize, 1)
-  assert.equal(seen.length, beforeCycles + 2, '改网格间距也通知订阅者')
+  assert.equal(seen.length, beforeCycles + 3, '开网格 + 两次改间距都通知订阅者')
   // 非法间距不生效（也不通知）。
   assert.equal(settings.setGridSize(0.5).gridSize, 1)
   assert.equal(settings.setGridSize(0.1).gridSize, 0.1)
