@@ -2,8 +2,8 @@
  * 几何命令表测试（Node，不加载 DOM / three）。
  *
  * 钉住验收脚本依赖的稳定契约：
- *  - 十五个命令的 id / 中文标题 / 页签 / 组 / 顺序（P170/M2a 新增
- *    圆/弧/椭圆/样条/移动点）；
+ *  - 命令表的 id / 中文标题 / 页签 / 组 / 顺序（P267 移除先建点再选点的
+ *    曲线创建，改由 geo-draw-commands 交互式入口承担）；
  *  - 未加载、忙、点数量不足、没有选择、没有历史时的禁用与原因；
  *  - 「移动点」只在选中点对象时启用（选曲线/面一律禁用）；
  *  - 拾取控制器：圆/椭圆拾取中心后交给对话框、弧三点直接提交、样条 Enter/
@@ -172,7 +172,7 @@ function harness(overrides = {}) {
   }
 }
 
-test('命令表：建模页「几何」组，三十五个命令的 id/标题/顺序固定（P190 加连接/投影，阶段 B 加 NURBS，P221 加节点编辑）', () => {
+test('命令表：建模页「几何」组，二十七个命令的 id/标题/顺序固定（P190 加连接/投影，阶段 B 加 NURBS，P221 加节点编辑，P267 移除点选创建）', () => {
   const { commands } = harness()
   assert.deepEqual(
     commands.map((command) => [
@@ -183,14 +183,6 @@ test('命令表：建模页「几何」组，三十五个命令的 id/标题/顺
       command.groupLabel,
     ]),
     [
-      ['cad3d.geo.point', '点…', 'model', 'cad3d-geo', '几何'],
-      ['cad3d.geo.line', '直线', 'model', 'cad3d-geo', '几何'],
-      ['cad3d.geo.polyline', '多段线', 'model', 'cad3d-geo', '几何'],
-      ['cad3d.geo.circle', '圆…', 'model', 'cad3d-geo', '几何'],
-      ['cad3d.geo.arc', '弧', 'model', 'cad3d-geo', '几何'],
-      ['cad3d.geo.ellipse', '椭圆…', 'model', 'cad3d-geo', '几何'],
-      ['cad3d.geo.nurbs', '控制点曲线…', 'model', 'cad3d-geo', '几何'],
-      ['cad3d.geo.spline', '样条', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.curve-offset', '偏移曲线…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.curve-trim', '修剪曲线…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.curve-split', '分割曲线…', 'model', 'cad3d-geo', '几何'],
@@ -223,8 +215,8 @@ test('命令表：建模页「几何」组，三十五个命令的 id/标题/顺
   assert.deepEqual(
     commands.map((command) => command.order),
     [
-      10, 20, 30, 40, 50, 60, 65, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 79.5, 80, 85, 86, 87,
-      88, 89, 90, 100, 110, 120, 130, 140, 150, 160, 170, 175, 180,
+      71, 72, 73, 74, 75, 76, 77, 78, 79, 79.5, 80, 85, 86, 87, 88, 89, 90, 100, 110, 120, 130,
+      140, 150, 160, 170, 175, 180,
     ],
   )
   assert.ok(
@@ -258,9 +250,8 @@ test('忙时禁用所有几何命令，原因「正在执行几何操作」', ()
   }
 })
 
-test('点数为 0：只能建点/保存/打开/新建/3dm 交换；曲线/面/移动/删除/撤销/重做禁用', () => {
+test('点数为 0：保存/打开/新建/3dm 交换可用；按点创建的曲面禁用', () => {
   const { byId } = harness()
-  assert.equal(byId('cad3d.geo.point').enabled(), true)
   assert.equal(byId('cad3d.geo.save').enabled(), true)
   assert.equal(byId('cad3d.geo.open').enabled(), true)
   assert.equal(byId('cad3d.geo.new').enabled(), true)
@@ -269,12 +260,6 @@ test('点数为 0：只能建点/保存/打开/新建/3dm 交换；曲线/面/�
   assert.equal(byId('cad3d.geo.export-3dm').enabled(), true)
 
   for (const [id, reason] of [
-    ['cad3d.geo.line', /2 个点/],
-    ['cad3d.geo.polyline', /2 个点/],
-    ['cad3d.geo.circle', /1 个点/],
-    ['cad3d.geo.arc', /3 个点/],
-    ['cad3d.geo.ellipse', /1 个点/],
-    ['cad3d.geo.spline', /2 个点/],
     ['cad3d.geo.surface', /3 个点/],
     ['cad3d.geo.extrude-surface', /3 个点/],
     ['cad3d.geo.revolve-surface', /3 个点/],
@@ -293,25 +278,22 @@ test('点数为 0：只能建点/保存/打开/新建/3dm 交换；曲线/面/�
   assert.match(byId('cad3d.geo.redo').disabledReason(), /没有可重做/)
 })
 
-test('点数门槛：1 点可圆/椭圆，2 点可线/多段线/样条，3 点才可弧/矩形面', () => {
+test('点数门槛：曲面仍按点对象数量禁用；曲线创建已改为交互式（P267）', () => {
   const onePoint = makeDocument(1)
   const { byId, setState } = harness({ document: onePoint, objectCount: 1 })
   assert.equal(geoPointCount(makeState({ document: onePoint })), 1)
-  assert.equal(byId('cad3d.geo.circle').enabled(), true)
-  assert.equal(byId('cad3d.geo.ellipse').enabled(), true)
-  assert.equal(byId('cad3d.geo.line').enabled(), false)
-  assert.equal(byId('cad3d.geo.spline').enabled(), false)
-  assert.equal(byId('cad3d.geo.arc').enabled(), false)
-
-  setState({ document: makeDocument(2), objectCount: 2 })
-  assert.equal(byId('cad3d.geo.line').enabled(), true)
-  assert.equal(byId('cad3d.geo.polyline').enabled(), true)
-  assert.equal(byId('cad3d.geo.spline').enabled(), true)
-  assert.equal(byId('cad3d.geo.arc').enabled(), false)
-  assert.match(byId('cad3d.geo.arc').disabledReason(), /3 个点/)
+  // 旧曲线创建命令已从命令表移除，不再有“先建 1/2/3 个点”的门槛。
+  assert.equal(byId('cad3d.geo.line'), undefined)
+  assert.equal(byId('cad3d.geo.polyline'), undefined)
+  assert.equal(byId('cad3d.geo.circle'), undefined)
+  assert.equal(byId('cad3d.geo.arc'), undefined)
+  assert.equal(byId('cad3d.geo.ellipse'), undefined)
+  assert.equal(byId('cad3d.geo.spline'), undefined)
+  assert.equal(byId('cad3d.geo.nurbs'), undefined)
+  assert.equal(byId('cad3d.geo.surface').enabled(), false)
+  assert.match(byId('cad3d.geo.surface').disabledReason(), /3 个点/)
 
   setState({ document: makeDocument(3), objectCount: 3 })
-  assert.equal(byId('cad3d.geo.arc').enabled(), true)
   assert.equal(byId('cad3d.geo.surface').enabled(), true)
   assert.equal(byId('cad3d.geo.extrude-surface').enabled(), true)
   assert.equal(byId('cad3d.geo.revolve-surface').enabled(), true)
@@ -366,12 +348,12 @@ test('run：失败把服务端原文交给 notify，并刷新功能区', async (
     notify: (message, kind) => notified.push({ message, kind }),
     refreshRibbon: () => refreshed.push(1),
     actions: makeActions(calls, {
-      pointDialog: async () => ({ ok: false, message: '点坐标必须是有限数' }),
+      save: async () => ({ ok: false, message: '保存失败：磁盘只读' }),
     }),
   })
-  const point = commands.find((command) => command.id === 'cad3d.geo.point')
-  await point.run()
-  assert.deepEqual(notified, [{ message: '点坐标必须是有限数', kind: 'error' }])
+  const save = commands.find((command) => command.id === 'cad3d.geo.save')
+  await save.run()
+  assert.deepEqual(notified, [{ message: '保存失败：磁盘只读', kind: 'error' }])
   assert.equal(refreshed.length, 1)
 })
 
@@ -385,7 +367,7 @@ test('run：成功不弹错误；抛异常时也给出原文并刷新', async ()
     notify: (message, kind) => notified.push({ message, kind }),
     refreshRibbon: () => refreshed.push(1),
     actions: makeActions(calls, {
-      startLine: () =>
+      save: () =>
         shouldThrow
           ? (() => {
               throw new Error('渲染器未就绪')
@@ -393,12 +375,12 @@ test('run：成功不弹错误；抛异常时也给出原文并刷新', async ()
           : { ok: true },
     }),
   })
-  await commands.find((command) => command.id === 'cad3d.geo.point').run()
+  await commands.find((command) => command.id === 'cad3d.geo.save').run()
   assert.deepEqual(notified, [])
   assert.equal(refreshed.length, 1)
 
   shouldThrow = true
-  await commands.find((command) => command.id === 'cad3d.geo.line').run()
+  await commands.find((command) => command.id === 'cad3d.geo.save').run()
   assert.deepEqual(notified, [{ message: '渲染器未就绪', kind: 'error' }])
   assert.equal(refreshed.length, 2)
 })

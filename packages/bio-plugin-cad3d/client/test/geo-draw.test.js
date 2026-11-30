@@ -12,7 +12,9 @@ import { test } from 'node:test'
 import {
   DRAW_MIN_POINT_DISTANCE,
   buildDrawPayload,
+  buildNurbsPayload,
   createGeoDrawController,
+  drawPreviewShape,
   drawPromptText,
   formatDrawPoint,
   lockDrawAxis,
@@ -148,9 +150,10 @@ function createHarness() {
   const hints = []
   const previews = []
   const picking = []
+  const drawActive = []
   const viewport = {
     setPicking: (on) => picking.push(on),
-    setDrawActive: () => {},
+    setDrawActive: (on) => drawActive.push(on),
     setDrawPreview: (preview) => previews.push(preview),
     setHint: (text) => hints.push(text),
   }
@@ -170,7 +173,7 @@ function createHarness() {
     clearPrompt: () => prompts.push(null),
     notify: () => {},
   })
-  return { controller, created, selected, prompts, hints, previews, picking }
+  return { controller, created, selected, prompts, hints, previews, picking, drawActive }
 }
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -282,7 +285,7 @@ test('状态机：Shift 取点走轴锁', async () => {
   assert.deepEqual(created[0].end, [3, 0, 0])
 })
 
-test('命令描述：两条入口无需预先建点即可启用', () => {
+test('命令描述：八条交互式入口无需预先建点即可启用', () => {
   const commands = createGeoDrawCommands({
     getState: () => ({ loaded: true, busy: false }),
     notify: () => {},
@@ -290,7 +293,16 @@ test('命令描述：两条入口无需预先建点即可启用', () => {
   })
   assert.deepEqual(
     commands.map((command) => command.id),
-    ['cad3d.draw.line', 'cad3d.draw.polyline'],
+    [
+      'cad3d.draw.line',
+      'cad3d.draw.polyline',
+      'cad3d.geo.point',
+      'cad3d.geo.circle',
+      'cad3d.geo.arc',
+      'cad3d.geo.ellipse',
+      'cad3d.geo.spline',
+      'cad3d.geo.nurbs',
+    ],
   )
   for (const command of commands) {
     assert.equal(command.enabled(), true)
@@ -302,4 +314,245 @@ test('命令描述：两条入口无需预先建点即可启用', () => {
   })
   assert.equal(disabled[0].enabled(), false)
   assert.match(disabled[0].disabledReason(), /尚未加载/)
+})
+
+
+test('payload 点：一个位置、坐标直写', () => {
+  const built = buildDrawPayload('point', [[1, 2, 3]])
+  assert.equal(built.ok, true)
+  assert.deepEqual(built.payload, { kind: 'point', point: [1, 2, 3] })
+  assert.equal(buildDrawPayload('point', []).ok, false)
+  assert.equal(buildDrawPayload('point', [[0, 0, 0], [1, 0, 0]]).ok, false)
+})
+
+test('payload 圆：圆心 + 半径点 → 中心/法向/半径（坐标直写，不引用点对象）', () => {
+  const built = buildDrawPayload('circle', [[1, 0, 0], [3, 0, 0]], false, {
+    cplane: WORLD_CPLANE,
+  })
+  assert.equal(built.ok, true)
+  assert.equal(built.payload.kind, 'circle')
+  assert.deepEqual(built.payload.center, [1, 0, 0])
+  assert.deepEqual(built.payload.normal, [0, 0, 1])
+  near(built.payload.radius, 2, 1e-9, '半径')
+  assert.equal(typeof built.payload.center, 'object')
+  const degenerate = buildDrawPayload('circle', [[1, 0, 0], [1, 0, 0]], false, {
+    cplane: WORLD_CPLANE,
+  })
+  assert.equal(degenerate.ok, false)
+  assert.match(degenerate.message, /重合/)
+})
+
+test('payload 椭圆：中心 + 长轴 + 短轴 → 半轴/法向/旋转；短轴更长时自动交换', () => {
+  const normal = buildDrawPayload('ellipse', [[0, 0, 0], [4, 0, 0], [0, 2, 0]], false, {
+    cplane: WORLD_CPLANE,
+  })
+  assert.equal(normal.ok, true)
+  assert.deepEqual(normal.payload.center, [0, 0, 0])
+  near(normal.payload.majorRadius, 4, 1e-9, '长半轴')
+  near(normal.payload.minorRadius, 2, 1e-9, '短半轴')
+  near(normal.payload.rotation, 0, 1e-9, '旋转')
+  assert.ok(normal.payload.majorRadius >= normal.payload.minorRadius)
+
+  // 先点短轴方向再点长轴方向：形状不变，半轴交换且旋转 90°。
+  const swapped = buildDrawPayload('ellipse', [[0, 0, 0], [0, 2, 0], [4, 0, 0]], false, {
+    cplane: WORLD_CPLANE,
+  })
+  assert.equal(swapped.ok, true)
+  near(swapped.payload.majorRadius, 4, 1e-9, '交换后长半轴')
+  near(swapped.payload.minorRadius, 2, 1e-9, '交换后短半轴')
+  near(Math.abs(swapped.payload.rotation), Math.PI, 1e-9, '交换后旋转 180°（椭圆轴对称等价）')
+  assert.equal(
+    buildDrawPayload('ellipse', [[0, 0, 0], [4, 0, 0], [8, 0, 0]], false, {
+      cplane: WORLD_CPLANE,
+    }).ok,
+    false,
+  )
+})
+
+test('payload 弧：三点弧与圆心起终点都落成三点弧定义', () => {
+  const three = buildDrawPayload('arc', [[1, 0, 0], [0, 1, 0], [-1, 0, 0]], false, {
+    cplane: WORLD_CPLANE,
+  })
+  assert.equal(three.ok, true)
+  assert.deepEqual(three.payload, {
+    kind: 'arc',
+    start: [1, 0, 0],
+    through: [0, 1, 0],
+    end: [-1, 0, 0],
+  })
+
+  const center = buildDrawPayload(
+    'arc',
+    [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+    false,
+    { cplane: WORLD_CPLANE, arcMode: 'center' },
+  )
+  assert.equal(center.ok, true)
+  assert.deepEqual(center.payload.start, [1, 0, 0])
+  assert.deepEqual(center.payload.end, [0, 1, 0])
+  near(center.payload.through[0], Math.SQRT1_2, 1e-9, '圆心模式中点 x')
+  near(center.payload.through[1], Math.SQRT1_2, 1e-9, '圆心模式中点 y')
+  assert.equal(
+    buildDrawPayload('arc', [[0, 0, 0], [0, 0, 0], [1, 0, 0]], false, {
+      cplane: WORLD_CPLANE,
+      arcMode: 'center',
+    }).ok,
+    false,
+  )
+})
+
+test('payload 样条/NURBS：拟合点与控制点坐标直写，次数/节点自动推导', () => {
+  const spline = buildDrawPayload('spline', [[0, 0, 0], [1, 1, 0], [2, 0, 0]])
+  assert.equal(spline.ok, true)
+  assert.deepEqual(spline.payload, {
+    kind: 'spline',
+    fitPoints: [[0, 0, 0], [1, 1, 0], [2, 0, 0]],
+    closed: false,
+  })
+
+  const nurbs = buildNurbsPayload([[0, 0, 0], [1, 1, 0], [2, 0, 0], [3, 1, 0]])
+  assert.equal(nurbs.ok, true)
+  assert.equal(nurbs.payload.kind, 'nurbs-curve')
+  assert.equal(nurbs.payload.degree, 3)
+  assert.deepEqual(nurbs.payload.controlPoints, [[0, 0, 0], [1, 1, 0], [2, 0, 0], [3, 1, 0]])
+  assert.deepEqual(nurbs.payload.multiplicities, [4, 4])
+  assert.equal(nurbs.payload.periodic, false)
+  assert.equal(buildDrawPayload('nurbs', [[0, 0, 0]]).ok, false)
+
+  const two = buildNurbsPayload([[0, 0, 0], [1, 0, 0]])
+  assert.equal(two.payload.degree, 1)
+  assert.deepEqual(two.payload.multiplicities, [2, 2])
+})
+
+test('预览形状：圆/椭圆闭合采样，样条/NURBS 是真实曲线而不是标记连线', () => {
+  const circle = drawPreviewShape('circle', [[0, 0, 0]], [2, 0, 0], { cplane: WORLD_CPLANE })
+  assert.equal(circle.closed, true)
+  assert.ok(circle.path.length >= 32, `圆采样点数 ${circle.path.length}`)
+  for (const point of circle.path) {
+    near(Math.hypot(point[0], point[1]), 2, 1e-6, '圆采样半径')
+  }
+  assert.equal(circle.markers.length, 2)
+
+  const point = drawPreviewShape('point', [], [1, 2, 3], { cplane: WORLD_CPLANE })
+  assert.deepEqual(point.path, [])
+  assert.deepEqual(point.markers, [[1, 2, 3]])
+
+  const spline = drawPreviewShape(
+    'spline',
+    [[0, 0, 0], [1, 1, 0]],
+    [2, 0, 0],
+    { cplane: WORLD_CPLANE },
+  )
+  assert.ok(spline.path.length > 3)
+  assert.equal(spline.markers.length, 3)
+
+  const nurbs = drawPreviewShape('nurbs', [[0, 0, 0], [1, 1, 0]], [2, 0, 0], {
+    cplane: WORLD_CPLANE,
+  })
+  assert.ok(nurbs.path.length > 3)
+
+  const ellipse = drawPreviewShape(
+    'ellipse',
+    [[0, 0, 0], [4, 0, 0]],
+    [0, 2, 0],
+    { cplane: WORLD_CPLANE },
+  )
+  assert.equal(ellipse.closed, true)
+  const maxX = Math.max(...ellipse.path.map((entry) => Math.abs(entry[0])))
+  near(maxX, 4, 1e-6, '长轴预览半径')
+})
+
+test('状态机：点/圆/椭圆/弧取满固定点数后各只有一条 create 并选中', async () => {
+  const { controller, created, selected } = createHarness()
+
+  controller.start('point')
+  controller.handlePick([1, 2, 3])
+  await tick()
+  assert.equal(created.length, 1)
+  assert.deepEqual(created[0], { kind: 'point', point: [1, 2, 3] })
+
+  controller.start('circle')
+  controller.handlePick([0, 0, 0])
+  assert.equal(created.length, 1, '圆取圆心后不创建')
+  controller.handlePick([2, 0, 0])
+  await tick()
+  assert.equal(created.length, 2)
+  assert.equal(created[1].kind, 'circle')
+  near(created[1].radius, 2, 1e-9, '圆半径')
+
+  controller.start('ellipse')
+  controller.handlePick([0, 0, 0])
+  controller.handlePick([4, 0, 0])
+  controller.handlePick([0, 2, 0])
+  await tick()
+  assert.equal(created.length, 3)
+  assert.equal(created[2].kind, 'ellipse')
+  near(created[2].majorRadius, 4, 1e-9, '椭圆长半轴')
+
+  controller.start('arc')
+  controller.handlePick([1, 0, 0])
+  controller.handlePick([0, 1, 0])
+  controller.handlePick([-1, 0, 0])
+  await tick()
+  assert.equal(created.length, 4)
+  assert.equal(created[3].kind, 'arc')
+  assert.deepEqual(selected, ['cv-1', 'cv-2', 'cv-3', 'cv-4'])
+})
+
+test('状态机：样条/控制点曲线连续取点，Enter 结束且 Esc 零写入', async () => {
+  const { controller, created } = createHarness()
+  controller.start('spline')
+  controller.submitInput('0,0,0')
+  controller.submitInput('1,1,0')
+  controller.submitInput('2,0,0')
+  const endSpline = controller.submitInput('')
+  assert.equal(endSpline.ok, true)
+  await tick()
+  assert.equal(created.length, 1)
+  assert.equal(created[0].kind, 'spline')
+  assert.equal(created[0].fitPoints.length, 3)
+
+  controller.start('nurbs')
+  controller.submitInput('0,0,0')
+  controller.submitInput('1,1,0')
+  controller.submitInput('2,0,0')
+  const endNurbs = controller.submitInput('')
+  assert.equal(endNurbs.ok, true)
+  await tick()
+  assert.equal(created.length, 2)
+  assert.equal(created[1].kind, 'nurbs-curve')
+  assert.equal(created[1].controlPoints.length, 3)
+  assert.equal(created[1].degree, 2)
+
+  controller.start('nurbs')
+  controller.submitInput('0,0,0')
+  assert.equal(controller.cancel(), true)
+  assert.equal(created.length, 2, 'Esc 取消零写入')
+})
+
+test('状态机：弧 C 切换圆心起终点；取点后不再允许切换', () => {
+  const { controller } = createHarness()
+  controller.start('arc')
+  assert.equal(controller.state().arcMode, 'three-point')
+  const switched = controller.submitInput('c')
+  assert.equal(switched.ok, true)
+  assert.equal(controller.state().arcMode, 'center')
+  controller.handlePick([0, 0, 0])
+  assert.equal(controller.submitInput('c').ok, false)
+  assert.equal(controller.state().arcMode, 'center')
+})
+
+test('状态机：绘制结束/取消必须关掉视口绘制态（P267 框选/空白取消根因）', () => {
+  const { controller, drawActive } = createHarness()
+  controller.start('line')
+  assert.deepEqual(drawActive, [true])
+  controller.cancel()
+  assert.deepEqual(drawActive, [true, false], '取消后关闭绘制态')
+
+  controller.start('circle')
+  controller.handlePick([0, 0, 0])
+  controller.handlePick([1, 0, 0])
+  return tick().then(() => {
+    assert.deepEqual(drawActive, [true, false, true, false], '提交后关闭绘制态')
+  })
 })
