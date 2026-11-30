@@ -1316,12 +1316,12 @@ function nodalAggregates(
       const key = `${pattern.name}|${nodeKey(point)}`
       const existing =
         map.get(key) ?? { fx: 0, fy: 0, fz: 0, mx: 0, my: 0, mz: 0 }
-      existing.fx += load.components.fx ?? 0
-      existing.fy += load.components.fy ?? 0
-      existing.fz += load.components.fz ?? 0
-      existing.mx += load.components.mx ?? 0
-      existing.my += load.components.my ?? 0
-      existing.mz += load.components.mz ?? 0
+      existing.fx += load.components?.fx ?? 0
+      existing.fy += load.components?.fy ?? 0
+      existing.fz += load.components?.fz ?? 0
+      existing.mx += load.components?.mx ?? 0
+      existing.my += load.components?.my ?? 0
+      existing.mz += load.components?.mz ?? 0
       map.set(key, existing)
     }
   }

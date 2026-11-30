@@ -46,7 +46,7 @@
 
 import { defineTool } from '@zhuoju36/bio-sdk'
 import type { ToolDescriptor } from '@zhuoju36/bio-sdk'
-import { SUPPORT_PRESETS } from '@zhuoju36/bio-struct-analysis'
+import { LOAD_DIRECTIONS, SUPPORT_PRESETS } from '@zhuoju36/bio-struct-analysis'
 import type { Load, Point3, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
 import {
   loadsRequest,
@@ -376,13 +376,27 @@ const IDS_PARAM = {
 export const LOAD_PARAM = {
   type: 'object' as const,
   required: true as const,
-  properties: {},
+  properties: {
+    direction: {
+      type: 'string' as const,
+      enum: LOAD_DIRECTIONS,
+      description:
+        '荷载方向（点 / 线 / 面荷载）。gravity = 世界重力方向 (0,0,-1)：' +
+        'q > 0 向下，不必再猜正负号；line / surface 另支持 local-* / global-*。' +
+        '节点荷载只接受 gravity（或改用 components 给三分量）。' +
+        '温度 / 应变 / 强制位移 / 面压力没有方向字段，不接受 gravity。',
+    },
+  },
   description:
     '文档层 Load 对象（联合类型，按 kind 区分）：nodal / line / surface / temperature / ' +
     'strain / displacement。字段与 POST /api/struct/loads 的 load 完全一致；' +
     '例如 {"kind":"line","member":1,"direction":"local-z","q":-10000}。' +
+    '**重力方向**：{"kind":"line","member":1,"direction":"gravity","q":10000} 的力向量是 ' +
+    '(0,0,-q)（q > 0 向下），与 global-Z（正向 +Z，向下要写负 q）不是别名。' +
+    '点荷载的重力形式是 {"kind":"nodal","member":1,"end":"i","direction":"gravity","q":1000}，' +
+    '与 components 形式互斥；gravity 线荷载只适用于水平构件（竖杆 / 斜杆的轴向分量会显式失败）。' +
     '线荷载的 q 是 **i 端**集度（N/m），可选的 q2 是 j 端集度：缺省 = 均布，' +
-    'q2=0 是三角形，q≠q2 是梯形（方向仍只支持 local-y / local-z）；' +
+    'q2=0 是三角形，q≠q2 是梯形（方向支持 local-y / local-z / gravity）。' +
     '例如 {"kind":"line","member":1,"direction":"local-z","q":-10000,"q2":-20000}。' +
     '校验失败会返回可操作的字段级原因。',
 }

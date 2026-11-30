@@ -30,6 +30,7 @@ import type {
   Load,
   LoadPattern,
   MaterialDef,
+  NodalLoadComponents,
   Point3,
   ProjectDocument,
   FrameSectionDef,
@@ -702,8 +703,14 @@ function loadRowsOf(patternName: string, load: Load): (readonly unknown[])[] {
   if (typeof load !== 'object' || load === null) return []
   switch (load.kind) {
     case 'nodal': {
+      // 重力形式没有 components：单独一行，避免把"有荷载"导出成空行。
+      if (load.direction === 'gravity') {
+        return [[patternName, `${load.member}(${load.end})`, '结点荷载', 'gravity', load.q, 'N']]
+      }
+      const componentValues = load.components
+      if (componentValues === undefined) return []
       const rows: (readonly unknown[])[] = []
-      const components: [keyof typeof load.components, string][] = [
+      const components: [keyof NodalLoadComponents, string][] = [
         ['fx', 'N'],
         ['fy', 'N'],
         ['fz', 'N'],
@@ -712,7 +719,7 @@ function loadRowsOf(patternName: string, load: Load): (readonly unknown[])[] {
         ['mz', 'N·m'],
       ]
       for (const [key, unit] of components) {
-        const value = load.components?.[key]
+        const value = componentValues[key]
         if (typeof value !== 'number') continue
         rows.push([patternName, `${load.member}(${load.end})`, '结点荷载', key, value, unit])
       }

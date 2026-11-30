@@ -2107,6 +2107,7 @@ const LOAD_DIRECTION_LABEL_KEYS = Object.freeze({
   'global-X': 'workbench.global-x',
   'global-Y': 'workbench.global-y',
   'global-Z': 'workbench.global-z',
+  gravity: 'workbench.gravity',
   'local-x': 'workbench.local-x',
   'local-y': 'workbench.local-y',
   'local-z': 'workbench.local-z',
@@ -2133,6 +2134,10 @@ function loadValueText(load) {
   if (load === null || typeof load !== 'object') return t('workbench.unknown')
   switch (load.kind) {
     case 'nodal': {
+      // 重力形式没有 components：显示方向 + q（q > 0 向下），不要把 q 当成缺失。
+      if (load.direction === 'gravity') {
+        return `${directionText('gravity')} · q ${toDisplayForce(load.q)}`
+      }
       return formatComponents(load.components, NODAL_COMPONENT_SPECS)
     }
     case 'line': {
