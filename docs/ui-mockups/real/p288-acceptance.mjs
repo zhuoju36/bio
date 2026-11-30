@@ -545,14 +545,31 @@ try {
   await typeCommand('?mesh.quadremesh')
   const helpText = await historyText()
   expect(
-    helpText.includes('mesh.quadremesh [preview|apply|cancel|edge <m>|hint <n>]'),
+    helpText.includes('mesh.quadremesh [prompt|preview|apply|cancel|edge <m>|hint <n>]'),
     '?mesh.quadremesh 帮助列出处法',
     helpText.slice(-240),
   )
 
-  /* 对话框：打开 → 默认值 → 空值校验 */
+  /* P297：主入口已改为命令行逐步提示；对话框保留 legacy */
   await selectObject(cubeId)
   await typeCommand('cad3d.geo.mesh-quadremesh')
+  const cliPrompt = await waitUntil(async () => {
+    const snapshot = await page.evaluate(() => window.__cad3dGeo.meshPrompt())
+    return snapshot?.active === true && snapshot.kind === 'quadremesh' ? snapshot : null
+  }, '四边重网格默认入口改为命令行提示')
+  expect(cliPrompt.step === 'targetEdgeLength', '四边重网格默认命令行提示（目标边长步骤）', String(cliPrompt.step))
+  await page.evaluate(() => window.__cad3dGeo.meshPromptCancel())
+  await wait(300)
+  expect(
+    (await page.locator('.bio-dialog').count()) === 0,
+    '默认入口不再弹旧对话框',
+  )
+
+  /* legacy 对话框：打开 → 默认值 → 空值校验（语义与 P297 之前一致） */
+  const legacyOpened = await page.evaluate(() =>
+    window.__cad3dGeo.legacyMeshDialog('quadremesh'),
+  )
+  expect(legacyOpened?.opened === true, 'legacy 四边重网格对话框可打开', JSON.stringify(legacyOpened))
   const dialog = page.locator('.bio-dialog').last()
   await waitUntil(async () => (await dialog.count()) > 0, '四边重网格对话框打开')
   expect(
