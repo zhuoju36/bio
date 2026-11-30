@@ -193,18 +193,25 @@ export function massSourceDraftErrors(draft, context = {}) {
       push(`${field}.pattern`, t('workbench.mass-source.pattern-empty', { pattern: patternName }))
       return
     }
-    // 与契约包的 `massSourceLoadIssue` 同一规则：节点荷载，或 global-Z 的线 / 面
-    // 荷载。不可转时立刻指出**是哪条荷载、哪个方向**，不把错误留到保存之后。
+    // 与契约包的 `massSourceLoadIssue` 同一规则：节点荷载，或世界竖向
+    // （global-Z / gravity）的线 / 面荷载。不可转时立刻指出**是哪条荷载、
+    // 哪个方向**，不把错误留到保存之后。
     let hasVertical = false
     for (const load of loads) {
       const kind = load?.kind
       if (kind === 'nodal') {
+        // 重力形式：质量与方向无关，|q| 参与；分量形式仍看 |fz|。
+        if (load?.direction === 'gravity') {
+          const q = load?.q
+          if (typeof q === 'number' && Number.isFinite(q) && q !== 0) hasVertical = true
+          continue
+        }
         const fz = load?.components?.fz
         if (typeof fz === 'number' && Number.isFinite(fz) && fz !== 0) hasVertical = true
         continue
       }
       if (kind === 'line' || kind === 'surface') {
-        if (load?.direction === 'global-Z') {
+        if (load?.direction === 'global-Z' || load?.direction === 'gravity') {
           const q = load?.q
           if (typeof q === 'number' && Number.isFinite(q) && q !== 0) hasVertical = true
           continue

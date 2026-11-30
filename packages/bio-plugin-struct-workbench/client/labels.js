@@ -91,6 +91,7 @@ export const LOAD_DIRECTION_LABELS = {
   'global-X': 'workbench.global-x',
   'global-Y': 'workbench.global-y',
   'global-Z': 'workbench.global-z',
+  gravity: 'workbench.gravity',
 }
 
 /**

@@ -26,6 +26,7 @@ import {
   memberDirectionVector,
   memberLineLoads,
   nodalForceVector,
+  nodalLoadForceVector,
   plateDirectionVector,
   resolveNodalPoint,
   sectionForcesFromTuple,
@@ -932,4 +933,50 @@ test('回归：不传 options 时线性路径逐位不变（11 桩号 / 端点�
     close(legacy.stations[10].value, sectionForcesFromTuple(END_FORCES.values).j[component])
     close(legacy.stations[5].value, (legacy.stations[0].value + legacy.stations[10].value) / 2)
   }
+})
+
+
+/* ───────────────────── gravity（世界重力方向） ───────────────────── */
+
+test('显示层：gravity 全局方向是 (0,0,-1)，与 global-Z 的 (0,0,1) 不同', () => {
+  const basis = { axis: [1, 0, 0], width: [0, 1, 0], height: [0, 0, 1] }
+  assert.deepEqual(memberDirectionVector('gravity', basis), [0, 0, -1])
+  assert.deepEqual(memberDirectionVector('global-Z', basis), [0, 0, 1])
+  const axes = { e1: [1, 0, 0], e2: [0, 1, 0], e3: [0, 0, 1] }
+  assert.deepEqual(plateDirectionVector('gravity', axes), [0, 0, -1])
+})
+
+test('显示层：结点 gravity 的箭头向下，标签用 |q|；与显式 fz=-q 同向量', () => {
+  const gravity = nodalLoadForceVector({ kind: 'nodal', direction: 'gravity', q: 1000 })
+  const explicit = nodalLoadForceVector({ kind: 'nodal', components: { fz: -1000 } })
+  assert.deepEqual(gravity.force, [0, 0, -1000])
+  assert.deepEqual(gravity.force, explicit.force)
+  assert.equal(gravity.magnitude, 1000)
+  assert.deepEqual(gravity.moment, [0, 0, 0])
+  const label = loadLabel({ kind: 'nodal', direction: 'gravity', q: 1000 }, 1)
+  assert.match(label ?? '', /kN/)
+  const maxima = maxLoadMagnitudes([{ load: { kind: 'nodal', direction: 'gravity', q: 1000 }, factor: 2 }])
+  assert.equal(maxima.nodal, 2000)
+})
+
+test('显示层：线荷载 gravity 投影到水平梁的局部 z（q>0 向下），与 local-z 负值一致', () => {
+  const basis = { axis: [1, 0, 0], width: [0, 1, 0], height: [0, 0, 1] }
+  const gravity = memberLineLoads(
+    [{ load: { kind: 'line', member: 1, direction: 'gravity', q: 10_000 }, factor: 1 }],
+    1,
+    basis,
+    6,
+  )
+  const localZ = memberLineLoads(
+    [{ load: { kind: 'line', member: 1, direction: 'local-z', q: -10_000 }, factor: 1 }],
+    1,
+    basis,
+    6,
+  )
+  assert.deepEqual(gravity.warnings, [])
+  close(gravity.z.q1, -10_000)
+  close(gravity.z.q2, -10_000)
+  close(gravity.z.q1, localZ.z.q1)
+  close(gravity.z.q2, localZ.z.q2)
+  close(gravity.y.q1, 0)
 })

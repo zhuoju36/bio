@@ -490,6 +490,7 @@ export const workbenchMessages = {
     'workbench.global-x': "整体 X",
     'workbench.global-y': "整体 Y",
     'workbench.global-z': "整体 Z",
+    'workbench.gravity': "重力（-Z）",
     'workbench.unknown': "未知",
     'workbench.unspecified': "未指定",
 
@@ -1255,11 +1256,13 @@ export const workbenchMessages = {
     'workbench.loads.new-pattern': '+ 新建样式…',
     'workbench.loads.coordinate-global': '整体',
     'workbench.loads.coordinate-local': '局部',
+    'workbench.loads.coordinate-gravity': '重力（-Z）',
     'workbench.loads.coordinate': '坐标系',
     'workbench.loads.end-i': '起点 i',
     'workbench.loads.end-j': '终点 j',
     'workbench.loads.sign-hint-nodal': '正值为向上（+Z），向下请填负值',
     'workbench.loads.sign-hint-axis': '正值为沿坐标轴正向，向下请填负值',
+    'workbench.loads.sign-hint-gravity': '正值表示向下（沿世界重力方向 -Z），不必再猜正负号',
     'workbench.loads.line-local-only': '框架荷载目前只支持局部方向：派生层无法把全局方向折算成杆件荷载。',
     'workbench.loads.type-locked': '（本入口固定类型）',
     'workbench.loads.type-locked-hint': '本按钮固定施加该类型荷载；要换类型请用「荷载」页对应的按钮（节点荷载 / 强制节点位移 / 框架荷载 / 温度荷载 / 应变荷载 / 面荷载）。',
@@ -1739,7 +1742,7 @@ export const workbenchMessages = {
     'workbench.mass-source.self-weight-off': '不计自重',
     'workbench.mass-source.pattern-count': '{count} 样式',
     'workbench.mass-source.added-count': '{count} 附加质量',
-    'workbench.mass-source.patterns-caption': '荷载样式 → 质量（节点 fz/g；线 / 面仅 global-Z）',
+    'workbench.mass-source.patterns-caption': '荷载样式 → 质量（节点 fz 或 gravity |q|；线 / 面仅世界竖向 global-Z / gravity）',
     'workbench.mass-source.added-caption': '附加节点质量（前 3 个 kg，后 3 个 kg·m²）',
     'workbench.mass-source.add-pattern': '+ 添加荷载样式',
     'workbench.mass-source.add-added': '+ 添加附加质量',
@@ -1753,8 +1756,8 @@ export const workbenchMessages = {
     'workbench.mass-source.pattern-missing': '请选择荷载样式。',
     'workbench.mass-source.pattern-unknown': '荷载样式 {pattern} 不在当前文档中。',
     'workbench.mass-source.pattern-empty': '样式 {pattern} 没有任何荷载，转不出质量。',
-    'workbench.mass-source.pattern-kind': '样式 {pattern} 里有 {kind} 荷载：质量源只支持节点荷载，或 global-Z（全局竖向）的线 / 面荷载。',
-    'workbench.mass-source.pattern-direction': '样式 {pattern} 里的 {kind} 方向是 {direction}：质量源转质量暂只支持 global-Z（全局竖向）的线 / 面荷载；local 与 global-X/Y 方向不能按 /g 折算。',
+    'workbench.mass-source.pattern-kind': '样式 {pattern} 里有 {kind} 荷载：质量源只支持节点荷载（分量 fz 或 gravity q），或世界竖向（global-Z / gravity）的线 / 面荷载。',
+    'workbench.mass-source.pattern-direction': '样式 {pattern} 里的 {kind} 方向是 {direction}：质量源转质量只支持世界竖向（global-Z / gravity）的线 / 面荷载；local 与 global-X/Y 方向不能按 /g 折算。',
     'workbench.mass-source.factor-invalid': '系数必须是有限非负数（缺省 1）。',
     'workbench.mass-source.member-missing': '请选择构件（附加质量锚在构件端点上）。',
     'workbench.mass-source.end-invalid': '端部只能是 i / j。',
@@ -3180,6 +3183,7 @@ export const workbenchMessages = {
     'workbench.global-x': "Global X", // needs-review
     'workbench.global-y': "Global Y", // needs-review
     'workbench.global-z': "Global Z", // needs-review
+    'workbench.gravity': "Gravity (-Z)", // needs-review
     'workbench.unknown': "Unknown", // needs-review
     'workbench.unspecified': "Unspecified", // needs-review
 
@@ -3913,11 +3917,13 @@ export const workbenchMessages = {
     'workbench.loads.new-pattern': '+ New pattern…', // needs-review
     'workbench.loads.coordinate-global': 'Global', // needs-review
     'workbench.loads.coordinate-local': 'Local', // needs-review
+    'workbench.loads.coordinate-gravity': 'Gravity (-Z)', // needs-review
     'workbench.loads.coordinate': 'Coordinate system', // needs-review
     'workbench.loads.end-i': 'Start i', // needs-review
     'workbench.loads.end-j': 'End j', // needs-review
     'workbench.loads.sign-hint-nodal': 'Positive values point up (+Z); enter a negative value for downward loads', // needs-review
     'workbench.loads.sign-hint-axis': 'Positive values follow the positive coordinate axis; enter a negative value for downward loads', // needs-review
+    'workbench.loads.sign-hint-gravity': 'Positive values point downward along world gravity (-Z); no sign guessing needed', // needs-review
     'workbench.loads.line-local-only': 'Frame loads currently support local directions only: the derive layer cannot convert a global direction into a member load.', // needs-review
     'workbench.loads.type-locked': ' (type fixed for this entry)', // needs-review
     'workbench.loads.type-locked-hint': 'This button always applies this load type; to change the type use the corresponding button on the Loads tab (Nodal load / Prescribed nodal displacement / Frame load / Temperature load / Strain load / Surface load).', // needs-review
@@ -4396,7 +4402,7 @@ export const workbenchMessages = {
     'workbench.mass-source.self-weight-off': 'self-weight off',
     'workbench.mass-source.pattern-count': '{count} patterns',
     'workbench.mass-source.added-count': '{count} added masses',
-    'workbench.mass-source.patterns-caption': 'Load patterns -> mass (nodal fz/g; line / surface only global-Z)',
+    'workbench.mass-source.patterns-caption': 'Load patterns -> mass (nodal fz or gravity |q|; line / surface only vertical global-Z / gravity)',
     'workbench.mass-source.added-caption': 'Added nodal mass (first 3 kg, last 3 kg·m²)',
     'workbench.mass-source.add-pattern': '+ Add load pattern',
     'workbench.mass-source.add-added': '+ Add nodal mass',
@@ -4410,8 +4416,8 @@ export const workbenchMessages = {
     'workbench.mass-source.pattern-missing': 'Choose a load pattern.',
     'workbench.mass-source.pattern-unknown': 'Load pattern {pattern} is not in the current document.',
     'workbench.mass-source.pattern-empty': 'Pattern {pattern} has no loads, so it cannot produce mass.',
-    'workbench.mass-source.pattern-kind': 'Pattern {pattern} contains {kind} loads; only nodal loads and global-Z (vertical) line / surface loads are supported.',
-    'workbench.mass-source.pattern-direction': 'Pattern {pattern} has a {kind} in direction {direction}; mass conversion only supports global-Z (vertical) line / surface loads. local and global-X/Y directions cannot be converted by /g.',
+    'workbench.mass-source.pattern-kind': 'Pattern {pattern} contains {kind} loads; only nodal loads (components fz or gravity q) and global-Z / gravity (vertical) line / surface loads are supported.',
+    'workbench.mass-source.pattern-direction': 'Pattern {pattern} has a {kind} in direction {direction}; mass conversion only supports vertical (global-Z / gravity) line / surface loads. local and global-X/Y directions cannot be converted by /g.',
     'workbench.mass-source.factor-invalid': 'Factor must be a finite non-negative number (default 1).',
     'workbench.mass-source.member-missing': 'Choose a member (added mass is anchored at member ends).',
     'workbench.mass-source.end-invalid': 'End must be i / j.',
