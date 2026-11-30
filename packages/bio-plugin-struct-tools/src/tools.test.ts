@@ -28,6 +28,7 @@ import type {
   MaterialDef,
   ProjectDocument,
   FrameSectionDef,
+  Point3,
   SolveResult,
   SpectrumOutcome,
   StructSolverService,
@@ -706,6 +707,7 @@ test('工具表：按 id 提供服务端只读工具（含文档摘要）', () =
       'struct.query_result',
       'struct.capacity',
       'struct.run_staged',
+      'struct.validate',
     ],
     '顺序是稳定的：工具定义一变动，模型侧 KV 缓存从第一个变化处失效（ADR-0016 §七）',
   )
@@ -717,9 +719,10 @@ test('工具表：按 id 提供服务端只读工具（含文档摘要）', () =
     assert.ok(tool.description.length > 0)
   }
   assert.deepEqual(toolNamed(tools, 'struct.query_result').parameters, {}, '查状态不需要参数')
+  assert.deepEqual(toolNamed(tools, 'struct.validate').parameters, {}, '校验当前文档不需要参数')
 })
 
-test('工具表：六个工具都不需要用户确认（impact=read 时不走确认闸门）', async () => {
+test('工具表：七个工具都不需要用户确认（impact=read 时不走确认闸门）', async () => {
   const harness = createHarness()
   harness.analysis.open(beamDocument())
 
@@ -3500,4 +3503,127 @@ test('struct.run_staged：装配没有阶段化能力时显式失败（不用一
   if (outcome.ok) return
   assert.match(outcome.error, /没有阶段化求解能力/)
   assert.match(outcome.error, /bio-plugin-struct-workbench/)
+})
+
+/* ────────────────────────── struct.validate ────────────────────────── */
+
+/** 把单跨梁文档里所有构件改成引用不存在的截面/材料，制造内容层 error。 */
+function brokenDocument(count = 1): ProjectDocument {
+  const base = beamDocument()
+  const members = Array.from({ length: count }, (_, index) => ({
+    id: 100 + index,
+    kind: 'frame' as const,
+    name: `B${index + 1}`,
+    // 框架截面 / 材料都引用不存在的 id：每个构件必得 2 条 error。
+    sectionId: 999,
+    materialId: 999,
+    points: [
+      [index, 0, 0],
+      [index + 1, 0, 0],
+    ] satisfies [Point3, Point3],
+  }))
+  return {
+    ...base,
+    members,
+    frameSections: [],
+    materials: [],
+    // 所有实体 id 都小于水位，校验只报"引用不存在"，不额外报 nextId 问题。
+    nextId: 100 + count,
+  }
+}
+
+test('struct.validate：文档自洽时返回 ok、0 条 error，且不改文档/不需要确认', async () => {
+  const harness = createHarness()
+  harness.analysis.open(beamDocument())
+  const before = harness.analysis.document()
+
+  // caller=agent 且**没有** confirmed：read 工具必须直接执行。
+  const outcome = await call(
+    harness.tools,
+    'struct.validate',
+    {},
+    { callId: 'validate-ok', caller: 'agent' },
+  )
+  assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
+  if (!outcome.ok) return
+  const value = outcome.value as Record<string, unknown>
+  assert.equal(value['ok'], true)
+  assert.equal(value['errorCount'], 0)
+  assert.equal(value['warningCount'], 0)
+  assert.equal(value['total'], 0)
+  assert.equal(value['truncated'], false)
+  assert.equal(value['analysisBlocked'], false)
+  assert.deepEqual(value['issues'], [])
+  assert.match(String(value['note']), /文档自洽/)
+  assert.match(String(value['note']), /struct\.check/)
+
+  // 只读：文档逐字节不变，没有额外结果/历史副作用。
+  assert.deepEqual(harness.analysis.document(), before)
+})
+
+test('struct.validate：坏文档列出 error、code 与 subject，且能定位到构件', async () => {
+  const harness = createHarness()
+  const document = brokenDocument()
+  harness.analysis.open(document, { mode: 'editable' })
+
+  const outcome = await call(harness.tools, 'struct.validate', {})
+  assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
+  if (!outcome.ok) return
+  const value = outcome.value as Record<string, unknown>
+  assert.equal(value['ok'], false)
+  assert.equal(value['analysisBlocked'], true, '宽松打开时分析被禁止，校验结果必须如实带出')
+  assert.equal(value['truncated'], false)
+
+  const errorCount = Number(value['errorCount'])
+  const warningCount = Number(value['warningCount'])
+  const total = Number(value['total'])
+  // 原夹具的荷载样式仍引用旧构件 id（2 条 error），加上截面/材料引用 error。
+  assert.ok(errorCount >= 2, `应至少列出截面/荷载 error，实际 ${errorCount}`)
+  assert.equal(warningCount, 0, '这几类引用失效都是 error，不是 warning')
+  assert.equal(total, errorCount + warningCount)
+  const issues = value['issues'] as Record<string, unknown>[]
+  assert.equal(issues.length, total, '未截断时 issues 应列出全部问题')
+  const sectionIssue = issues.find((issue) => issue['code'] === 'frame-section-missing')
+  assert.ok(sectionIssue !== undefined, '应保留校验器的稳定 code')
+  assert.equal(sectionIssue['severity'], 'error')
+  assert.equal(typeof sectionIssue['message'], 'string')
+  assert.match(String(sectionIssue['subject']), /^#\d+$/u, '实体 id 以 #id 形式给出，便于定位构件')
+  const materialIssue = issues.find((issue) => issue['code'] === 'material-missing')
+  assert.equal(materialIssue?.['severity'], 'error', '引用不存在的材料是 error')
+  assert.match(String(value['note']), /先按 issues/)
+  assert.match(String(value['note']), /重新 struct\.open/)
+
+  // 只读：宽松打开后文档仍是那份坏文档（校验不会顺手修）。
+  assert.deepEqual(harness.analysis.document(), document)
+})
+
+test('struct.validate：issues 超过 200 条时截断，但计数仍是全量', async () => {
+  const harness = createHarness()
+  // 每个构件 1 条 error（截面）+ 1 条 warning（材料），205 个构件 → 410 条。
+  harness.analysis.open(brokenDocument(205), { mode: 'editable' })
+
+  const outcome = await call(harness.tools, 'struct.validate', {})
+  assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
+  if (!outcome.ok) return
+  const value = outcome.value as Record<string, unknown>
+  assert.equal(value['truncated'], true)
+  assert.equal((value['issues'] as unknown[]).length, 200)
+  const total = Number(value['total'])
+  assert.ok(total >= 410, `全量应至少 410 条，实际 ${total}`)
+  assert.equal(Number(value['warningCount']), 0, '这些引用失效都是 error')
+  assert.equal(
+    Number(value['errorCount']) + Number(value['warningCount']),
+    total,
+    '计数覆盖全量，不受 issues 截断影响',
+  )
+  assert.match(String(value['note']), /只列前 200\/\d+ 条/)
+})
+
+test('struct.validate：没有打开文档时给出可操作错误，而不是"没有问题"', async () => {
+  const harness = createHarness()
+  const outcome = await call(harness.tools, 'struct.validate', {})
+  assert.equal(outcome.ok, false)
+  if (outcome.ok) return
+  assert.match(outcome.error, /没有打开的结构文档/u)
+  assert.match(outcome.error, /struct\.open/u)
 })
