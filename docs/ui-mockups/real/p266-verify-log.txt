@@ -1,0 +1,449 @@
+演示服务 PID=87448（端口 5400，数据 /tmp/p266-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5400
+PASS 演示服务就绪
+PASS wasm 内核预热成功
+PASS chain(2 面 + sew) 内核成功：200
+PASS snapshot(brepId) 200：200
+PASS 快照 2 张面：2
+PASS extract-faces(0,1) 200：200
+PASS 多面提取得到 2 张面（缝成一块，不是两张孤面）：2
+PASS 多面提取面积 = 32：32
+PASS extract-faces 越界面号 → 400：400
+PASS split(2 组) 200：200
+PASS split 返回 2 块：2
+PASS 每块 1 张面
+PASS 每块面积 16：[16,16]
+PASS split 组重叠 → 400：400
+PASS split 空组 → 400：400
+PASS brep 底 + offset 200（多面偏移）：200
+PASS 多面偏移面积仍 32：32
+PASS 偏移后 z = 0.5：{"min":[0,0,0.5],"max":[8,4,0.5]}
+PASS brep 底 + shell 200（多面加厚）：200
+PASS 多面壳体积 = 32 × 0.1 = 3.2：3.1999999999999997
+PASS brep 底但没有产生新结果的步骤 → 400：400
+PASS brep 步骤坏 base64 → 400：400
+PASS 写 polysurface 文档对象（带 editHistory）200：200
+PASS 文档保存 editHistory：[{"op":"extract","sourceId":"sf-9"}]
+PASS surface-spec(多重曲面) 200：200
+PASS surface-spec 以 brep 底步骤返回（可作 S4 链底）：[{"type":"brep","bytesBase64":"REJSZXBfRHJhd2FibGVTaGFwZQoKQ0FTQ0FERSBUb3BvbG9neSBWMSwgKGMpIE1hdHJhLURhdGF2aXNpb24KTG9jYXRpb25zIDAKQ3VydmUyZHMgMgoxIDIgLTIgMCAxIAo4IDAgNAoxIC0yIC0yIC0wIDEgCkN1cnZlcyA3CjEgMCAwIDAgMSAwIDAgCjEgNCAwIDAgMCAxIDAgCjEgNCA0IDAgLTEgMCAwIAoxIDAgNCAwIDAgLTEgMCAKMSA0IDAgMCAxIDAgMCAKMSA4IDAgMCAwIDEgMCAKMSA4IDQgMCAtMSAwIDAgClBvbHlnb24zRCAwClBvbHlnb25PblRyaWFuZ3VsYXRpb25zIDgKMiAxIDIgCnAgMC4wMDUgMSAwIDQgCjIgMiAzIApwIDAuMDA1IDEgMCA0IAoyIDEgNCAKcCAwLjAwNSAxIDAgNCAKMiAzIDQgCnAgMC4wMDUgMSAwIDQgCjIgNCAxIApwIDAuMDA1IDEgMCA0IAoyIDEgMiAKcCAwLjAwNSAxIDAgNCAKMiAyIDMgCnAgMC4wMDUgMSAwIDQgCjIgMyA0IApwIDAuMDA1IDEgMCA0IApTdXJmYWNlcyAyCjEgMiAyIDAgMCAwIDEgMSAwIC0wIC0wIDEgMCAKMSA2IDIgMCAwIDAgMSAxIDAgLTAgLTAgMSAwIApUcmlhbmd1bGF0aW9ucyAyCjQgMiAxIDAuMDA1CjAgMCAwIDQgMCAwIDQgNCAwIDAgNCAwIC0yIC0yIDIgLTIgMiAyIC0yIDIgMyAxIDIgMyA0IDEgCjQgMiAxIDAuMDA1CjQgMCAwIDggMCAwIDggNCAwIDQgNCAwIC0yIC0yIDIgLTIgMiAyIC0yIDIgMyAxIDIgMyA0IDEgCgpUU2hhcGVzIDE4ClZlCjFlLTA3CjAgMCAwCjAgMAoKMDEwMTEwMQoqClZlCjFlLTA3CjQgMCAwCjAgMAoKMDEwMTEwMQoqCkVkCiAxZS0wNyAxIDEgMAoxICAxIDAgMCA0CjYgIDEgMSAwCjAKCjAxMDEwMDAKKzE4IDAgLTE3IDAgKgpWZQoxZS0wNwo0IDQgMAowIDAKCjAxMDExMDEKKgpFZAogMWUtMDcgMSAxIDAKMSAgMiAwIDAgNAoyICAxIDEgMCAwIDQKMiAgMiAyIDAgMCA0CjQgQ04gMSAwIDIgMAo2ICAyIDEgMAo2ICAzIDIgMAowCgowMTAxMDAwCisxNyAwIC0xNSAwICoKVmUKMWUtMDcKMCA0IDAKMCAwCgowMTAxMTAxCioKRWQKIDFlLTA3IDEgMSAwCjEgIDMgMCAwIDQKNiAgNCAxIDAKMAoKMDEwMTAwMAorMTUgMCAtMTMgMCAqCkVkCiAxZS0wNyAxIDEgMAoxICA0IDAgMCA0CjYgIDUgMSAwCjAKCjAxMDEwMDAKKzEzIDAgLTE4IDAgKgpXaQoKMDEwMTEwMAorMTYgMCArMTQgMCArMTIgMCArMTEgMCAqCkZhCjAgIDFlLTA3IDEgMAoyICAxCjAxMDEwMDAKKzEwIDAgKgpWZQoxZS0wNwo4IDAgMAowIDAKCjAxMDExMDEKKgpFZAogMWUtMDcgMSAxIDAKMSAgNSAwIDAgNAo2ICA2IDIgMAowCgowMTAxMDAwCisxNyAwIC04IDAgKgpWZQoxZS0wNwo4IDQgMAowIDAKCjAxMDExMDEKKgpFZAogMWUtMDcgMSAxIDAKMSAgNiAwIDAgNAo2ICA3IDIgMAowCgowMTAxMDAwCis4IDAgLTYgMCAqCkVkCiAxZS0wNyAxIDEgMAoxICA3IDAgMCA0CjYgIDggMiAwCjAKCjAxMDEwMDAKKzYgMCAtMTUgMCAqCldpCgowMTAxMTAwCis3IDAgKzUgMCArNCAwIC0xNCAwICoKRmEKMCAgMWUtMDcgMiAwCjIgIDIKMDEwMTAwMAorMyAwICoKU2gKCjAxMDEwMDAKKzkgMCArMiAwICoKCisxIDAg"}]
+PASS offset-surface 可引用多重曲面（多面偏移落历史对象）：200
+PASS offset-surface 的链是 brep 底 + offset：[{"type":"brep","bytesBase64":"REJSZXBfRHJhd2FibGVTaGFwZQoKQ0FTQ0FERSBUb3BvbG9neSBWMSwgKGMpIE1hdHJhLURhdGF2aXNpb24KTG9jYXRpb25zIDAKQ3VydmUyZHMgMgoxIDIgLTIgMCAxIAo4IDAgNAoxIC0yIC0yIC0wIDEgCkN1cnZlcyA3CjEgMCAwIDAgMSAwIDAgCjEgNCAwIDAgMCAxIDAgCjEgNCA0IDAgLTEgMCAwIAoxIDAgNCAwIDAgLTEgMCAKMSA0IDAgMCAxIDAgMCAKMSA4IDAgMCAwIDEgMCAKMSA4IDQgMCAtMSAwIDAgClBvbHlnb24zRCAwClBvbHlnb25PblRyaWFuZ3VsYXRpb25zIDgKMiAxIDIgCnAgMC4wMDUgMSAwIDQgCjIgMiAzIApwIDAuMDA1IDEgMCA0IAoyIDEgNCAKcCAwLjAwNSAxIDAgNCAKMiAzIDQgCnAgMC4wMDUgMSAwIDQgCjIgNCAxIApwIDAuMDA1IDEgMCA0IAoyIDEgMiAKcCAwLjAwNSAxIDAgNCAKMiAyIDMgCnAgMC4wMDUgMSAwIDQgCjIgMyA0IApwIDAuMDA1IDEgMCA0IApTdXJmYWNlcyAyCjEgMiAyIDAgMCAwIDEgMSAwIC0wIC0wIDEgMCAKMSA2IDIgMCAwIDAgMSAxIDAgLTAgLTAgMSAwIApUcmlhbmd1bGF0aW9ucyAyCjQgMiAxIDAuMDA1CjAgMCAwIDQgMCAwIDQgNCAwIDAgNCAwIC0yIC0yIDIgLTIgMiAyIC0yIDIgMyAxIDIgMyA0IDEgCjQgMiAxIDAuMDA1CjQgMCAwIDggMCAwIDggNCAwIDQgNCAwIC0yIC0yIDIgLTIgMiAyIC0yIDIgMyAxIDIgMyA0IDEgCgpUU2hhcGVzIDE4ClZlCjFlLTA3CjAgMCAwCjAgMAoKMDEwMTEwMQoqClZlCjFlLTA3CjQgMCAwCjAgMAoKMDEwMTEwMQoqCkVkCiAxZS0wNyAxIDEgMAoxICAxIDAgMCA0CjYgIDEgMSAwCjAKCjAxMDEwMDAKKzE4IDAgLTE3IDAgKgpWZQoxZS0wNwo0IDQgMAowIDAKCjAxMDExMDEKKgpFZAogMWUtMDcgMSAxIDAKMSAgMiAwIDAgNAoyICAxIDEgMCAwIDQKMiAgMiAyIDAgMCA0CjQgQ04gMSAwIDIgMAo2ICAyIDEgMAo2ICAzIDIgMAowCgowMTAxMDAwCisxNyAwIC0xNSAwICoKVmUKMWUtMDcKMCA0IDAKMCAwCgowMTAxMTAxCioKRWQKIDFlLTA3IDEgMSAwCjEgIDMgMCAwIDQKNiAgNCAxIDAKMAoKMDEwMTAwMAorMTUgMCAtMTMgMCAqCkVkCiAxZS0wNyAxIDEgMAoxICA0IDAgMCA0CjYgIDUgMSAwCjAKCjAxMDEwMDAKKzEzIDAgLTE4IDAgKgpXaQoKMDEwMTEwMAorMTYgMCArMTQgMCArMTIgMCArMTEgMCAqCkZhCjAgIDFlLTA3IDEgMAoyICAxCjAxMDEwMDAKKzEwIDAgKgpWZQoxZS0wNwo4IDAgMAowIDAKCjAxMDExMDEKKgpFZAogMWUtMDcgMSAxIDAKMSAgNSAwIDAgNAo2ICA2IDIgMAowCgowMTAxMDAwCisxNyAwIC04IDAgKgpWZQoxZS0wNwo4IDQgMAowIDAKCjAxMDExMDEKKgpFZAogMWUtMDcgMSAxIDAKMSAgNiAwIDAgNAo2ICA3IDIgMAowCgowMTAxMDAwCis4IDAgLTYgMCAqCkVkCiAxZS0wNyAxIDEgMAoxICA3IDAgMCA0CjYgIDggMiAwCjAKCjAxMDEwMDAKKzYgMCAtMTUgMCAqCldpCgowMTAxMTAwCis3IDAgKzUgMCArNCAwIC0xNCAwICoKRmEKMCAgMWUtMDcgMiAwCjIgIDIKMDEwMTAwMAorMyAwICoKU2gKCjAxMDEwMDAKKzkgMCArMiAwICoKCisxIDAg"},{"type":"offset","distance":0.5}]
+PASS polysurfaces/recapture 200：200
+PASS recapture 一条 undo：3
+PASS recapture undo 标签 = 重建多重曲面：重建多重曲面
+PASS recapture 面/三角计数不一致 → 422：422
+PASS recapture 422 issues 带 geo-polysurface-invalid
+PASS recapture 未知字段 → 400：400
+PASS recapture 非多重曲面 → 400：400
+PASS patch 几何字段仍 400（只有 recapture 可写几何）：400
+PASS 保存 arch-geo.json 200：200
+PASS 重开后 editHistory 保留：[{"op":"extract","sourceId":"sf-9"}]
+PASS 第二个多重曲面创建成功：200
+PASS 客户端显示多重曲面
+PASS 能力表 brepFillet = native-only 且当前不可用：{"feature":"brepFillet","available":false,"nativeOnly":true}
+PASS 能力表 brepBlend = native-only 且当前不可用：{"feature":"brepBlend","available":false,"nativeOnly":true}
+PASS 能力表 brepUntrim = native-only 且当前不可用：{"feature":"brepUntrim","available":false,"nativeOnly":true}
+PASS 功能区显示 cad3d.surface.fillet-edge
+PASS cad3d.surface.fillet-edge 明确禁用并说明 brepFillet：{"disabled":true,"title":"边圆角（FilletEdge）需要原生 OCCT 的 B-rep 编辑能力 brepFillet（后端未绑定该功能）：wasm 能力表为 false，K3 native 的 brep 也未绑定；本版本只登记能力表与命令禁用原因，不伪造结果。阻塞点：wasm 没有接线 BRepFilletAPI_MakeFillet；native K3 也没有 B-rep 编辑绑定。","visible":true}
+PASS 功能区显示 cad3d.surface.blend-edge
+PASS cad3d.surface.blend-edge 明确禁用并说明 brepBlend：{"disabled":true,"title":"边混接（BlendEdge）需要原生 OCCT 的 B-rep 编辑能力 brepBlend（后端未绑定该功能）：wasm 能力表为 false，K3 native 的 brep 也未绑定；本版本只登记能力表与命令禁用原因，不伪造结果。阻塞点：wasm 没有接线 BRepFilletAPI 的变半径/混合过渡；native 未绑定。","visible":true}
+PASS 功能区显示 cad3d.surface.untrim-face
+PASS cad3d.surface.untrim-face 明确禁用并说明 brepUntrim：{"disabled":true,"title":"面反修剪（Untrim 面）需要原生 OCCT 的 B-rep 编辑能力 brepUntrim（后端未绑定该功能）：wasm 能力表为 false，K3 native 的 brep 也未绑定；本版本只登记能力表与命令禁用原因，不伪造结果。阻塞点：面级反修剪要\"取 B-Rep 面的底层曲面 + 重建未修剪边界\"，属 native B-rep 编辑；K3 的 untrim 是控制网语义（rebuildFace），不是 B-Rep 面的反修剪。","visible":true}
+PASS 面中心可投影到屏幕：{"x":722.2526583230463,"y":398.7398774345419}
+PASS Split 选择阶段同时接受面/边：["poly-face","poly-edge"]
+PASS 提示行有面/边/完成/取消 chips：["边","面","完成 Enter","取消 Esc"]
+PASS 选择阶段点中 1 张面：[{"objectId":"sf-1","faceIndex":0,"kind":"poly-face"}]
+PASS Split 被引用时失败保留（原对象/对象数/历史都不变）：4 / 1
+PASS 删除 offset-surface 后原对象不再被引用：200
+PASS 按面分割得到 2 个对象：2
+PASS 每个分割对象 1 张面
+PASS 分割结果记录 editHistory(sourceId=原对象)：[[{"op":"split","sourceId":"sf-1","faces":[0]}],[{"op":"split","sourceId":"sf-1","faces":[1]}]]
+PASS 分割结果不带 sources（同事务删除原对象）
+PASS Split 一条 undo：3 / base 2
+PASS 撤销后原对象与对象数恢复
+PASS 找到两面共边（按边分割的输入）：{"objectId":"sf-1","edgeIndex":1}
+PASS 按边分割得到 2 个对象：2
+PASS 按边分割结果同样带 editHistory
+PASS Rebuild 播报重建结果：已重建多重曲面 sf-1：2 面，面积 32.000 m²；一条 undo。
+PASS 重建后面积不变（刷新几何而不是改设计）：32
+PASS Rebuild 多选拒绝 = 零写入
+PASS ExtractSrf 结果记录 editHistory(op=extract)
+PASS 炸开后 2 个面对象：2
+PASS 炸开结果不带 sources 但保留 editHistory(sourceId)：[[{"op":"explode","sourceId":"sf-1","faces":[0]}],[{"op":"explode","sourceId":"sf-1","faces":[1]}]]
+PASS 0 pageerror
+PASS 0 非预期 console error：[]
+PASS 0 原生 dialog
+截图 /tmp/p266-polysurface-p3.png
+
+P266 验收：73/73 PASS
+
+{
+  "checks": [
+    {
+      "label": "演示服务就绪",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "wasm 内核预热成功",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "chain(2 面 + sew) 内核成功",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "snapshot(brepId) 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "快照 2 张面",
+      "pass": true,
+      "detail": "2"
+    },
+    {
+      "label": "extract-faces(0,1) 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "多面提取得到 2 张面（缝成一块，不是两张孤面）",
+      "pass": true,
+      "detail": "2"
+    },
+    {
+      "label": "多面提取面积 = 32",
+      "pass": true,
+      "detail": "32"
+    },
+    {
+      "label": "extract-faces 越界面号 → 400",
+      "pass": true,
+      "detail": "400"
+    },
+    {
+      "label": "split(2 组) 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "split 返回 2 块",
+      "pass": true,
+      "detail": "2"
+    },
+    {
+      "label": "每块 1 张面",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "每块面积 16",
+      "pass": true,
+      "detail": "[16,16]"
+    },
+    {
+      "label": "split 组重叠 → 400",
+      "pass": true,
+      "detail": "400"
+    },
+    {
+      "label": "split 空组 → 400",
+      "pass": true,
+      "detail": "400"
+    },
+    {
+      "label": "brep 底 + offset 200（多面偏移）",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "多面偏移面积仍 32",
+      "pass": true,
+      "detail": "32"
+    },
+    {
+      "label": "偏移后 z = 0.5",
+      "pass": true,
+      "detail": "{\"min\":[0,0,0.5],\"max\":[8,4,0.5]}"
+    },
+    {
+      "label": "brep 底 + shell 200（多面加厚）",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "多面壳体积 = 32 × 0.1 = 3.2",
+      "pass": true,
+      "detail": "3.1999999999999997"
+    },
+    {
+      "label": "brep 底但没有产生新结果的步骤 → 400",
+      "pass": true,
+      "detail": "400"
+    },
+    {
+      "label": "brep 步骤坏 base64 → 400",
+      "pass": true,
+      "detail": "400"
+    },
+    {
+      "label": "写 polysurface 文档对象（带 editHistory）200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "文档保存 editHistory",
+      "pass": true,
+      "detail": "[{\"op\":\"extract\",\"sourceId\":\"sf-9\"}]"
+    },
+    {
+      "label": "surface-spec(多重曲面) 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "surface-spec 以 brep 底步骤返回（可作 S4 链底）",
+      "pass": true,
+      "detail": "[{\"type\":\"brep\",\"bytesBase64\":\"REJSZXBfRHJhd2FibGVTaGFwZQoKQ0FTQ0FERSBUb3BvbG9neSBWMSwgKGMpIE1hdHJhLURhdGF2aXNpb24KTG9jYXRpb25zIDAKQ3VydmUyZHMgMgoxIDIgLTIgMCAxIAo4IDAgNAoxIC0yIC0yIC0wIDEgCkN1cnZlcyA3CjEgMCAwIDAgMSAwIDAgCjEgNCAwIDAgMCAxIDAgCjEgNCA0IDAgLTEgMCAwIAoxIDAgNCAwIDAgLTEgMCAKMSA0IDAgMCAxIDAgMCAKMSA4IDAgMCAwIDEgMCAKMSA4IDQgMCAtMSAwIDAgClBvbHlnb24zRCAwClBvbHlnb25PblRyaWFuZ3VsYXRpb25zIDgKMiAxIDIgCnAgMC4wMDUgMSAwIDQgCjIgMiAzIApwIDAuMDA1IDEgMCA0IAoyIDEgNCAKcCAwLjAwNSAxIDAgNCAKMiAzIDQgCnAgMC4wMDUgMSAwIDQgCjIgNCAxIApwIDAuMDA1IDEgMCA0IAoyIDEgMiAKcCAwLjAwNSAxIDAgNCAKMiAyIDMgCnAgMC4wMDUgMSAwIDQgCjIgMyA0IApwIDAuMDA1IDEgMCA0IApTdXJmYWNlcyAyCjEgMiAyIDAgMCAwIDEgMSAwIC0wIC0wIDEgMCAKMSA2IDIgMCAwIDAgMSAxIDAgLTAgLTAgMSAwIApUcmlhbmd1bGF0aW9ucyAyCjQgMiAxIDAuMDA1CjAgMCAwIDQgMCAwIDQgNCAwIDAgNCAwIC0yIC0yIDIgLTIgMiAyIC0yIDIgMyAxIDIgMyA0IDEgCjQgMiAxIDAuMDA1CjQgMCAwIDggMCAwIDggNCAwIDQgNCAwIC0yIC0yIDIgLTIgMiAyIC0yIDIgMyAxIDIgMyA0IDEgCgpUU2hhcGVzIDE4ClZlCjFlLTA3CjAgMCAwCjAgMAoKMDEwMTEwMQoqClZlCjFlLTA3CjQgMCAwCjAgMAoKMDEwMTEwMQoqCkVkCiAxZS0wNyAxIDEgMAoxICAxIDAgMCA0CjYgIDEgMSAwCjAKCjAxMDEwMDAKKzE4IDAgLTE3IDAgKgpWZQoxZS0wNwo0IDQgMAowIDAKCjAxMDExMDEKKgpFZAogMWUtMDcgMSAxIDAKMSAgMiAwIDAgNAoyICAxIDEgMCAwIDQKMiAgMiAyIDAgMCA0CjQgQ04gMSAwIDIgMAo2ICAyIDEgMAo2ICAzIDIgMAowCgowMTAxMDAwCisxNyAwIC0xNSAwICoKVmUKMWUtMDcKMCA0IDAKMCAwCgowMTAxMTAxCioKRWQKIDFlLTA3IDEgMSAwCjEgIDMgMCAwIDQKNiAgNCAxIDAKMAoKMDEwMTAwMAorMTUgMCAtMTMgMCAqCkVkCiAxZS0wNyAxIDEgMAoxICA0IDAgMCA0CjYgIDUgMSAwCjAKCjAxMDEwMDAKKzEzIDAgLTE4IDAgKgpXaQoKMDEwMTEwMAorMTYgMCArMTQgMCArMTIgMCArMTEgMCAqCkZhCjAgIDFlLTA3IDEgMAoyICAxCjAxMDEwMDAKKzEwIDAgKgpWZQoxZS0wNwo4IDAgMAowIDAKCjAxMDExMDEKKgpFZAogMWUtMDcgMSAxIDAKMSAgNSAwIDAgNAo2ICA2IDIgMAowCgowMTAxMDAwCisxNyAwIC04IDAgKgpWZQoxZS0wNwo4IDQgMAowIDAKCjAxMDExMDEKKgpFZAogMWUtMDcgMSAxIDAKMSAgNiAwIDAgNAo2ICA3IDIgMAowCgowMTAxMDAwCis4IDAgLTYgMCAqCkVkCiAxZS0wNyAxIDEgMAoxICA3IDAgMCA0CjYgIDggMiAwCjAKCjAxMDEwMDAKKzYgMCAtMTUgMCAqCldpCgowMTAxMTAwCis3IDAgKzUgMCArNCAwIC0xNCAwICoKRmEKMCAgMWUtMDcgMiAwCjIgIDIKMDEwMTAwMAorMyAwICoKU2gKCjAxMDEwMDAKKzkgMCArMiAwICoKCisxIDAg\"}]"
+    },
+    {
+      "label": "offset-surface 可引用多重曲面（多面偏移落历史对象）",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "offset-surface 的链是 brep 底 + offset",
+      "pass": true,
+      "detail": "[{\"type\":\"brep\",\"bytesBase64\":\"REJSZXBfRHJhd2FibGVTaGFwZQoKQ0FTQ0FERSBUb3BvbG9neSBWMSwgKGMpIE1hdHJhLURhdGF2aXNpb24KTG9jYXRpb25zIDAKQ3VydmUyZHMgMgoxIDIgLTIgMCAxIAo4IDAgNAoxIC0yIC0yIC0wIDEgCkN1cnZlcyA3CjEgMCAwIDAgMSAwIDAgCjEgNCAwIDAgMCAxIDAgCjEgNCA0IDAgLTEgMCAwIAoxIDAgNCAwIDAgLTEgMCAKMSA0IDAgMCAxIDAgMCAKMSA4IDAgMCAwIDEgMCAKMSA4IDQgMCAtMSAwIDAgClBvbHlnb24zRCAwClBvbHlnb25PblRyaWFuZ3VsYXRpb25zIDgKMiAxIDIgCnAgMC4wMDUgMSAwIDQgCjIgMiAzIApwIDAuMDA1IDEgMCA0IAoyIDEgNCAKcCAwLjAwNSAxIDAgNCAKMiAzIDQgCnAgMC4wMDUgMSAwIDQgCjIgNCAxIApwIDAuMDA1IDEgMCA0IAoyIDEgMiAKcCAwLjAwNSAxIDAgNCAKMiAyIDMgCnAgMC4wMDUgMSAwIDQgCjIgMyA0IApwIDAuMDA1IDEgMCA0IApTdXJmYWNlcyAyCjEgMiAyIDAgMCAwIDEgMSAwIC0wIC0wIDEgMCAKMSA2IDIgMCAwIDAgMSAxIDAgLTAgLTAgMSAwIApUcmlhbmd1bGF0aW9ucyAyCjQgMiAxIDAuMDA1CjAgMCAwIDQgMCAwIDQgNCAwIDAgNCAwIC0yIC0yIDIgLTIgMiAyIC0yIDIgMyAxIDIgMyA0IDEgCjQgMiAxIDAuMDA1CjQgMCAwIDggMCAwIDggNCAwIDQgNCAwIC0yIC0yIDIgLTIgMiAyIC0yIDIgMyAxIDIgMyA0IDEgCgpUU2hhcGVzIDE4ClZlCjFlLTA3CjAgMCAwCjAgMAoKMDEwMTEwMQoqClZlCjFlLTA3CjQgMCAwCjAgMAoKMDEwMTEwMQoqCkVkCiAxZS0wNyAxIDEgMAoxICAxIDAgMCA0CjYgIDEgMSAwCjAKCjAxMDEwMDAKKzE4IDAgLTE3IDAgKgpWZQoxZS0wNwo0IDQgMAowIDAKCjAxMDExMDEKKgpFZAogMWUtMDcgMSAxIDAKMSAgMiAwIDAgNAoyICAxIDEgMCAwIDQKMiAgMiAyIDAgMCA0CjQgQ04gMSAwIDIgMAo2ICAyIDEgMAo2ICAzIDIgMAowCgowMTAxMDAwCisxNyAwIC0xNSAwICoKVmUKMWUtMDcKMCA0IDAKMCAwCgowMTAxMTAxCioKRWQKIDFlLTA3IDEgMSAwCjEgIDMgMCAwIDQKNiAgNCAxIDAKMAoKMDEwMTAwMAorMTUgMCAtMTMgMCAqCkVkCiAxZS0wNyAxIDEgMAoxICA0IDAgMCA0CjYgIDUgMSAwCjAKCjAxMDEwMDAKKzEzIDAgLTE4IDAgKgpXaQoKMDEwMTEwMAorMTYgMCArMTQgMCArMTIgMCArMTEgMCAqCkZhCjAgIDFlLTA3IDEgMAoyICAxCjAxMDEwMDAKKzEwIDAgKgpWZQoxZS0wNwo4IDAgMAowIDAKCjAxMDExMDEKKgpFZAogMWUtMDcgMSAxIDAKMSAgNSAwIDAgNAo2ICA2IDIgMAowCgowMTAxMDAwCisxNyAwIC04IDAgKgpWZQoxZS0wNwo4IDQgMAowIDAKCjAxMDExMDEKKgpFZAogMWUtMDcgMSAxIDAKMSAgNiAwIDAgNAo2ICA3IDIgMAowCgowMTAxMDAwCis4IDAgLTYgMCAqCkVkCiAxZS0wNyAxIDEgMAoxICA3IDAgMCA0CjYgIDggMiAwCjAKCjAxMDEwMDAKKzYgMCAtMTUgMCAqCldpCgowMTAxMTAwCis3IDAgKzUgMCArNCAwIC0xNCAwICoKRmEKMCAgMWUtMDcgMiAwCjIgIDIKMDEwMTAwMAorMyAwICoKU2gKCjAxMDEwMDAKKzkgMCArMiAwICoKCisxIDAg\"},{\"type\":\"offset\",\"distance\":0.5}]"
+    },
+    {
+      "label": "polysurfaces/recapture 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "recapture 一条 undo",
+      "pass": true,
+      "detail": "3"
+    },
+    {
+      "label": "recapture undo 标签 = 重建多重曲面",
+      "pass": true,
+      "detail": "重建多重曲面"
+    },
+    {
+      "label": "recapture 面/三角计数不一致 → 422",
+      "pass": true,
+      "detail": "422"
+    },
+    {
+      "label": "recapture 422 issues 带 geo-polysurface-invalid",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "recapture 未知字段 → 400",
+      "pass": true,
+      "detail": "400"
+    },
+    {
+      "label": "recapture 非多重曲面 → 400",
+      "pass": true,
+      "detail": "400"
+    },
+    {
+      "label": "patch 几何字段仍 400（只有 recapture 可写几何）",
+      "pass": true,
+      "detail": "400"
+    },
+    {
+      "label": "保存 arch-geo.json 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "重开后 editHistory 保留",
+      "pass": true,
+      "detail": "[{\"op\":\"extract\",\"sourceId\":\"sf-9\"}]"
+    },
+    {
+      "label": "第二个多重曲面创建成功",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "客户端显示多重曲面",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "能力表 brepFillet = native-only 且当前不可用",
+      "pass": true,
+      "detail": "{\"feature\":\"brepFillet\",\"available\":false,\"nativeOnly\":true}"
+    },
+    {
+      "label": "能力表 brepBlend = native-only 且当前不可用",
+      "pass": true,
+      "detail": "{\"feature\":\"brepBlend\",\"available\":false,\"nativeOnly\":true}"
+    },
+    {
+      "label": "能力表 brepUntrim = native-only 且当前不可用",
+      "pass": true,
+      "detail": "{\"feature\":\"brepUntrim\",\"available\":false,\"nativeOnly\":true}"
+    },
+    {
+      "label": "功能区显示 cad3d.surface.fillet-edge",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "cad3d.surface.fillet-edge 明确禁用并说明 brepFillet",
+      "pass": true,
+      "detail": "{\"disabled\":true,\"title\":\"边圆角（FilletEdge）需要原生 OCCT 的 B-rep 编辑能力 brepFillet（后端未绑定该功能）：wasm 能力表为 false，K3 native 的 brep 也未绑定；本版本只登记能力表与命令禁用原因，不伪造结果。阻塞点：wasm 没有接线 BRepFilletAPI_MakeFillet；native K3 也没有 B-rep 编辑绑定。\",\"visible\":true}"
+    },
+    {
+      "label": "功能区显示 cad3d.surface.blend-edge",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "cad3d.surface.blend-edge 明确禁用并说明 brepBlend",
+      "pass": true,
+      "detail": "{\"disabled\":true,\"title\":\"边混接（BlendEdge）需要原生 OCCT 的 B-rep 编辑能力 brepBlend（后端未绑定该功能）：wasm 能力表为 false，K3 native 的 brep 也未绑定；本版本只登记能力表与命令禁用原因，不伪造结果。阻塞点：wasm 没有接线 BRepFilletAPI 的变半径/混合过渡；native 未绑定。\",\"visible\":true}"
+    },
+    {
+      "label": "功能区显示 cad3d.surface.untrim-face",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "cad3d.surface.untrim-face 明确禁用并说明 brepUntrim",
+      "pass": true,
+      "detail": "{\"disabled\":true,\"title\":\"面反修剪（Untrim 面）需要原生 OCCT 的 B-rep 编辑能力 brepUntrim（后端未绑定该功能）：wasm 能力表为 false，K3 native 的 brep 也未绑定；本版本只登记能力表与命令禁用原因，不伪造结果。阻塞点：面级反修剪要\\\"取 B-Rep 面的底层曲面 + 重建未修剪边界\\\"，属 native B-rep 编辑；K3 的 untrim 是控制网语义（rebuildFace），不是 B-Rep 面的反修剪。\",\"visible\":true}"
+    },
+    {
+      "label": "面中心可投影到屏幕",
+      "pass": true,
+      "detail": "{\"x\":722.2526583230463,\"y\":398.7398774345419}"
+    },
+    {
+      "label": "Split 选择阶段同时接受面/边",
+      "pass": true,
+      "detail": "[\"poly-face\",\"poly-edge\"]"
+    },
+    {
+      "label": "提示行有面/边/完成/取消 chips",
+      "pass": true,
+      "detail": "[\"边\",\"面\",\"完成 Enter\",\"取消 Esc\"]"
+    },
+    {
+      "label": "选择阶段点中 1 张面",
+      "pass": true,
+      "detail": "[{\"objectId\":\"sf-1\",\"faceIndex\":0,\"kind\":\"poly-face\"}]"
+    },
+    {
+      "label": "Split 被引用时失败保留（原对象/对象数/历史都不变）",
+      "pass": true,
+      "detail": "4 / 1"
+    },
+    {
+      "label": "删除 offset-surface 后原对象不再被引用",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "按面分割得到 2 个对象",
+      "pass": true,
+      "detail": "2"
+    },
+    {
+      "label": "每个分割对象 1 张面",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "分割结果记录 editHistory(sourceId=原对象)",
+      "pass": true,
+      "detail": "[[{\"op\":\"split\",\"sourceId\":\"sf-1\",\"faces\":[0]}],[{\"op\":\"split\",\"sourceId\":\"sf-1\",\"faces\":[1]}]]"
+    },
+    {
+      "label": "分割结果不带 sources（同事务删除原对象）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "Split 一条 undo",
+      "pass": true,
+      "detail": "3 / base 2"
+    },
+    {
+      "label": "撤销后原对象与对象数恢复",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "找到两面共边（按边分割的输入）",
+      "pass": true,
+      "detail": "{\"objectId\":\"sf-1\",\"edgeIndex\":1}"
+    },
+    {
+      "label": "按边分割得到 2 个对象",
+      "pass": true,
+      "detail": "2"
+    },
+    {
+      "label": "按边分割结果同样带 editHistory",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "Rebuild 播报重建结果",
+      "pass": true,
+      "detail": "已重建多重曲面 sf-1：2 面，面积 32.000 m²；一条 undo。"
+    },
+    {
+      "label": "重建后面积不变（刷新几何而不是改设计）",
+      "pass": true,
+      "detail": "32"
+    },
+    {
+      "label": "Rebuild 多选拒绝 = 零写入",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "ExtractSrf 结果记录 editHistory(op=extract)",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "炸开后 2 个面对象",
+      "pass": true,
+      "detail": "2"
+    },
+    {
+      "label": "炸开结果不带 sources 但保留 editHistory(sourceId)",
+      "pass": true,
+      "detail": "[[{\"op\":\"explode\",\"sourceId\":\"sf-1\",\"faces\":[0]}],[{\"op\":\"explode\",\"sourceId\":\"sf-1\",\"faces\":[1]}]]"
+    },
+    {
+      "label": "0 pageerror",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "0 非预期 console error",
+      "pass": true,
+      "detail": "[]"
+    },
+    {
+      "label": "0 原生 dialog",
+      "pass": true,
+      "detail": ""
+    }
+  ],
+  "fatal": null
+}
