@@ -228,7 +228,12 @@ test('sync：spec → create → tessellate 请求序列，缓存 surfaceId/area
 
   const record = harness.session.get('sf-1')
   assert.equal(record.mesh.positions.length, 12)
-  assert.deepEqual(record.mesh.indices, [0, 1, 2, 0, 2, 3])
+  // P289：视口 addSurfaceMesh 用 BufferAttribute 直接吃网格，HTTP JSON 的普通
+  // 数组会在 rebuild 时抛错（整层曲线消失）。会话层必须归一化成 TypedArray。
+  assert.equal(record.mesh.positions instanceof Float32Array, true, 'positions 是 Float32Array')
+  assert.equal(record.mesh.indices instanceof Uint32Array, true, 'indices 是 Uint32Array')
+  assert.equal(record.mesh.normals instanceof Float32Array, true, 'normals 是 Float32Array')
+  assert.deepEqual(Array.from(record.mesh.indices), [0, 1, 2, 0, 2, 3])
   assert.equal(record.mesh.edges.length, 1)
   assert.equal(record.info.faceCount, 6)
 })
@@ -758,4 +763,109 @@ test('analyze：网格重建（定义变化）会清空上一版分析缓存', a
   harness.setDocument(moved)
   await harness.session.sync(moved)
   assert.equal(harness.session.getInfo('sf-1').analysis, null, '旧网格的结论不能留在新几何上')
+})
+
+/* ─────────────── P289 命令行实时预览（临时面 create → tessellate → dispose） ─────────────── */
+
+/** 预览用最小 fetch：记录请求；create 分配 surface-77，dispose 立刻回收。 */
+function makePreviewHarness(overrides = {}) {
+  const calls = []
+  const surfaces = new Set()
+  const fetchImpl = async (path, init = {}) => {
+    const method = init.method ?? 'GET'
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
+    calls.push({ path: path.split('?')[0], method, body })
+    if (path === GEO_SURFACE_ENDPOINTS.create) {
+      if (typeof overrides.create === 'function') return overrides.create(body)
+      surfaces.add('surface-77')
+      return response(200, {
+        ok: true,
+        surface: { surfaceId: 'surface-77', kind: body.kind, area: 5, faceCount: 1 },
+      })
+    }
+    if (path === GEO_SURFACE_ENDPOINTS.tessellate) {
+      if (typeof overrides.tessellate === 'function') return overrides.tessellate(body)
+      return response(200, { ok: true, mesh: MESH, faceCount: 1 })
+    }
+    if (path === GEO_SURFACE_ENDPOINTS.dispose) {
+      surfaces.delete(body.surfaceId)
+      return response(200, { ok: true, disposed: true })
+    }
+    return response(404, { ok: false, error: { code: 'geo-not-found', message: '没有路由' } })
+  }
+  return { session: createGeoSurfaceSession({ fetchImpl }), calls, surfaces }
+}
+
+test('preview：create → tessellate → dispose；临时面不登记进文档曲面状态', async () => {
+  const harness = makePreviewHarness()
+  const result = await harness.session.preview({
+    kind: 'planar',
+    points: [
+      [0, 0, 0],
+      [1, 0, 0],
+      [1, 1, 0],
+    ],
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.mesh.positions.length, MESH.positions.length)
+  assert.equal(result.area, 5)
+  assert.equal(result.faceCount, 1)
+  assert.deepEqual(
+    harness.calls.map((call) => `${call.method} ${call.path}`),
+    [
+      `POST ${GEO_SURFACE_ENDPOINTS.create}`,
+      `POST ${GEO_SURFACE_ENDPOINTS.tessellate}`,
+      `POST ${GEO_SURFACE_ENDPOINTS.dispose}`,
+    ],
+  )
+  // 请求体就是内核 spec / 临时面 id：没有文档层字段。
+  assert.equal(harness.calls[0].body.kind, 'planar')
+  assert.deepEqual(harness.calls[1].body, { surfaceId: 'surface-77' })
+  assert.deepEqual(harness.calls[2].body, { surfaceId: 'surface-77' })
+  assert.equal(harness.surfaces.size, 0, '预览面用完必须释放')
+  assert.deepEqual(harness.session.state(), [], '预览不进入文档曲面状态')
+  assert.equal(await harness.session.get('sf-1'), undefined)
+})
+
+test('preview：create 失败不发 tessellate；tessellate 失败也释放临时面', async () => {
+  const createFailed = makePreviewHarness({
+    create: () => response(422, { ok: false, error: { code: 'solid-invalid-parameter', message: '平面面点不共面' } }),
+  })
+  const failed = await createFailed.session.preview({ kind: 'planar', points: [] })
+  assert.equal(failed.ok, false)
+  assert.equal(failed.message, '平面面点不共面')
+  assert.deepEqual(
+    createFailed.calls.map((call) => call.path),
+    [GEO_SURFACE_ENDPOINTS.create],
+  )
+
+  const tessellateFailed = makePreviewHarness({
+    tessellate: () => response(422, { ok: false, error: { code: 'solid-operation-failed', message: '三角化失败' } }),
+  })
+  const tessellated = await tessellateFailed.session.preview({ kind: 'extrude', profile: [], vector: [0, 0, 1] })
+  assert.equal(tessellated.ok, false)
+  assert.equal(tessellated.message, '三角化失败')
+  assert.deepEqual(
+    tessellateFailed.calls.map((call) => call.path),
+    [
+      GEO_SURFACE_ENDPOINTS.create,
+      GEO_SURFACE_ENDPOINTS.tessellate,
+      GEO_SURFACE_ENDPOINTS.dispose,
+    ],
+    'tessellate 失败也要 dispose，不能在内核里留孤儿面',
+  )
+  assert.equal(tessellateFailed.surfaces.size, 0)
+})
+
+test('preview：畸形 spec 本地拒绝（零请求）；released 会话给出可读原因', async () => {
+  const harness = makePreviewHarness()
+  const invalid = await harness.session.preview(null)
+  assert.equal(invalid.ok, false)
+  assert.equal(harness.calls.length, 0)
+
+  harness.session.release()
+  const released = await harness.session.preview({ kind: 'planar', points: [[0, 0, 0]] })
+  assert.equal(released.ok, false)
+  assert.match(released.message, /已释放/)
+  assert.equal(harness.calls.length, 0)
 })

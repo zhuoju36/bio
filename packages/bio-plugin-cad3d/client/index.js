@@ -225,7 +225,6 @@ import {
   openControlPoleDialog,
   openSurfaceDraftDialog,
   openSurfaceSectionDialog,
-  openSurfaceCreateDialog,
   openSurfaceEdgeDialog,
   openSurfaceFilletEdgeDialog,
   openSurfaceJoinDialog,
@@ -343,17 +342,14 @@ import {
   buildPolySurfacePayload,
   buildSewPayload,
   buildShellSurfacePayload,
-  buildSurfaceCreatePayload,
   buildTrimCurvePayload,
   createGeoSurfaceCommands,
   createGeoSurfaceCreateCommands,
-  describeSurfaceCreateSelection,
   resolveEdgeSurfaceSpec,
   resolveNetworkSurfaceSpec,
-  resolveSurfaceCreateSelection,
   resolveTrimCutterPolygons,
   selectedSurfaceObjects,
-  surfaceCreateReadyReason,
+  SURFACE_CREATE_COMMAND_IDS,
   surfaceEditReason,
   surfaceEdgeReason,
   surfaceEdgeSelection,
@@ -365,6 +361,7 @@ import {
   trimPlaneOf,
 } from './geo-surface-commands.js'
 import { createGeoSurfaceSession } from './geo-surface-session.js'
+import { createGeoSurfacePromptSession } from './geo-surface-prompt.js'
 import {
   SURFACE_ANALYSIS_LABELS,
   SURFACE_DRAFT_DIRECTION_LABELS,
@@ -3171,6 +3168,12 @@ export default {
      * P235：新宿主提供 `registerDockTab` 时，命令栏搬到底部共享 dock 的
      * 「命令」标签；旧宿主没有 dock API，仍退回视口内浮层命令行。
      */
+    /**
+     * P289 曲面命令行提示会话。先声明、后赋值：命令栏的 beforeSubmit/beforeEscape
+     * 在下面创建，但用户输入只会在 apply() 结束后到达——用 `let` + 空值兜底比
+     * 依赖“const 后置声明”更不容易在重构时踩 TDZ。
+     */
+    let surfacePromptSession = null
     const dockSupported = typeof api.registerDockTab === 'function'
     const commandDockTab =
       doc === null || !dockSupported
@@ -3185,16 +3188,24 @@ export default {
             beforeSubmit: (text) => {
               const selected = selectionController?.submitInput?.(text)
               if (selected !== null && selected !== undefined) return selected
-              return drawController?.submitInput?.(text) ?? null
+              const drawn = drawController?.submitInput?.(text)
+              if (drawn !== null && drawn !== undefined) return drawn
+              // P289：曲面命令的参数/选项提示（Enter 接受默认、Esc 取消）。
+              return surfacePromptSession?.submitInput?.(text) ?? null
             },
             beforeEscape: () =>
               selectionController?.cancel?.({ silent: true }) === true ||
-              drawController?.cancel?.({ silent: true }) === true,
+              drawController?.cancel?.({ silent: true }) === true ||
+              surfacePromptSession?.cancel?.({ silent: true }) === true,
             // P256/C4：选择阶段空输入 Backspace = 撤回最后一个候选（对象/子对象
-            // 通道各自 LIFO），零写入；没有候选时交回绘制会话的“撤上一点”。
+            // 通道各自 LIFO），零写入；没有候选时交回绘制会话的“撤上一点”，
+            // P289 曲面提示会话则回退一个参数步骤。
             onBackspace: () =>
               selectionController?.backspace?.() === true ||
-              drawController?.backspace?.() === true,
+              drawController?.backspace?.() === true ||
+              surfacePromptSession?.backspace?.() === true,
+            // P289：输入框逐字符预览（曲面命令键入数值时实时刷新内核预览）。
+            onInput: (text) => surfacePromptSession?.inputPreview?.(text) ?? false,
           })
     let disposeCommandDock = null
     if (commandDockTab !== null) disposeCommandDock = api.registerDockTab(commandDockTab)
@@ -5891,51 +5902,66 @@ export default {
       actions: controlNetActions,
     })
 
-    /* ──────────────── 按曲线创建曲面（P238） ──────────────── */
+    /* ──────────────── 按曲线创建曲面（P238 → P289 命令行提示） ──────────────── */
 
     /**
-     * 打开一条按曲线创建命令：输入 = **当前选择**，对话框只收数值参数/选项。
+     * 曲面命令的命令行提示会话（P289）。
      *
-     * 为什么在 `perform` 里重新读选择而不是用打开对话框时的快照：对话框非模态，
-     * 用户可以在视口里继续 Ctrl/⌘ 加选、Shift 调整顺序；提交时按"此刻高亮的
-     * 曲线"生成最符合直觉，也避免拿已删除的 id 发请求。非法选择在对话框内联
-     * 报错（零请求），不退回命令层弹 toast 后关窗。
+     * 旧的 `openSurfaceCreate` 打开非模态对话框收参数；现在六种命令都走
+     * `geo-surface-prompt.js` 的状态机：选择交给 C0/C2 的 awaitSelection
+     * （预选直接通过），参数/选项在 dock 提示行里逐步问，Enter 接受默认、
+     * Esc 零写入取消，参数变化实时刷新内核预览。
      *
-     * 成功后 `geoSession.create` 已经选中新对象；这里再显式 select 一次，把
-     * "创建后选中曲面"写成命令契约而不是依赖会话实现细节。
+     * 为什么这里注入 `surfaceSession.preview`：预览要在**写文档之前**让内核建
+     * 一张临时面（create → tessellate → dispose），与文档曲面用的是同一条
+     * `/api/geo/surface` 契约；预览失败只写提示行注记，不阻止用户提交。
      */
-    async function openSurfaceCreate(kind) {
-      const state = geoSession.getState()
-      const ready = surfaceCreateReadyReason(state, kind)
-      if (ready !== null) return { ok: false, message: ready }
-      const review = resolveSurfaceCreateSelection(state, kind)
-      return openSurfaceCreateDialog(api, {
-        kind,
-        selectionText: describeSurfaceCreateSelection(state, kind),
-        initialError: review.ok ? null : review.message,
-        perform: async (values) => {
-          const current = geoSession.getState()
-          const currentReady = surfaceCreateReadyReason(current, kind)
-          if (currentReady !== null) return { ok: false, message: currentReady }
-          const currentSelection = resolveSurfaceCreateSelection(current, kind)
-          if (!currentSelection.ok) return currentSelection
-          const built = buildSurfaceCreatePayload(kind, currentSelection.selection, values)
-          if (!built.ok) return built
-          const result = await geoSession.create(built.payload)
-          if (!result.ok) return result
-          if (typeof result.id === 'string' && result.id !== '') geoSession.select(result.id)
-          return { ok: true, id: result.id, payload: built.payload }
-        },
-      })
-    }
+    surfacePromptSession = createGeoSurfacePromptSession({
+      getGeoState: () => geoSession.getState(),
+      getCPlane: () => activeCPlane,
+      setPrompt: (prompt) => commandDockTab?.setPrompt?.(prompt),
+      clearPrompt: () => commandDockTab?.clearPrompt?.(),
+      notify,
+      record: (kind, text) => commandDockTab?.appendMessage?.(kind, text) === true,
+      setPreview: (preview) => geoOverlay?.setSurfacePreview?.(preview) ?? null,
+      previewSpec: (spec) => surfaceSession.preview(spec),
+      createSurface: async (payload) => {
+        const result = await geoSession.create(payload)
+        // 创建后选中新曲面：写成命令契约，不依赖会话实现细节。
+        if (result?.ok === true && typeof result.id === 'string' && result.id !== '') {
+          geoSession.select(result.id)
+        }
+        return result
+      },
+      refreshRibbon: () => api.refreshRibbon?.(),
+      subscribeGeo: (listener) => geoSession.subscribe(listener),
+      isCommandToken: (text) => {
+        try {
+          return parseCommandInput(text, { aliases: commandLineAliases() }).kind === 'command'
+        } catch {
+          return false
+        }
+      },
+      // “重新选择”：清空选择再触发同一条命令 → 没有预选，自然进入
+      // awaitSelection（不写文档，只改选择）。kind 由会话在 reset 前传进来。
+      reselect: (kind) => {
+        // geoSession 只有 select(id|null)，没有 selectNone：清选择就是 select(null)。
+        geoSession.select(null)
+        const commandId = kind === null ? null : SURFACE_CREATE_COMMAND_IDS[kind]
+        const command = commandId === null ? undefined : commandRegistry.get(commandId)
+        return command === undefined
+          ? { ok: false, message: '重新选择失败：命令未注册。' }
+          : command.run()
+      },
+    })
 
     const surfaceCreateActions = {
-      planar: () => openSurfaceCreate('planar'),
-      extrude: () => openSurfaceCreate('extrude'),
-      revolve: () => openSurfaceCreate('revolve'),
-      loft: () => openSurfaceCreate('loft'),
-      sweep: () => openSurfaceCreate('sweep'),
-      patch: () => openSurfaceCreate('patch'),
+      planar: () => surfacePromptSession.start('planar'),
+      extrude: () => surfacePromptSession.start('extrude'),
+      revolve: () => surfacePromptSession.start('revolve'),
+      loft: () => surfacePromptSession.start('loft'),
+      sweep: () => surfacePromptSession.start('sweep'),
+      patch: () => surfacePromptSession.start('patch'),
     }
 
     const surfaceCreateCommands = createGeoSurfaceCreateCommands({
@@ -8642,6 +8668,17 @@ export default {
           // P256/C4：不管从功能区、命令栏还是别名进来，都把这条命令记成
           // 「上一命令」——视口 Space / 空 Enter 重复的就是它。
           rememberCommand(command.id)
+          // P289：新命令接管交互。曲面提示会话可能正在等参数/画预览，先静默
+          // 结束它（零写入），否则两套提示与键盘监听会同时生效。
+          if (surfacePromptSession?.isActive?.() === true) {
+            surfacePromptSession.cancel({ silent: true })
+          }
+          // P289：曲面命令的提示/选择都写在命令栏里。底部 dock 可能停在 AI
+          // 标签（AI 面板会 activate 自己），先把「命令」标签打开再启动，否则
+          // 用户点了按钮却看不到提示。只对六条曲面创建命令生效，不改其它命令。
+          if (Object.values(SURFACE_CREATE_COMMAND_IDS).includes(command.id)) {
+            commandDockTab?.open?.()
+          }
           if (spec === undefined) {
             if (selectionController?.isActive?.() === true) {
               selectionController.cancel({ silent: true })
@@ -9216,6 +9253,15 @@ export default {
         // 绘制器已释放：Esc 仍要能清空输入
       }
       try {
+        // P289：曲面命令行提示会话取消 = 丢弃预览 + 清提示行，零写入。
+        if (surfacePromptSession?.isActive?.() === true) {
+          surfacePromptSession.cancel()
+          cancelled = true
+        }
+      } catch {
+        // 会话已释放：Esc 仍要能清空输入
+      }
+      try {
         if (pickController.isActive()) {
           pickController.cancel()
           cancelled = true
@@ -9264,6 +9310,13 @@ export default {
       // dock 走自己的 beforeSubmit；这里覆盖浮层命令行与调试钩子 `commandLine.run`。
       if (drawController?.isActive?.() === true) {
         const intercepted = drawController.submitInput(raw)
+        if (intercepted !== null && intercepted !== undefined) {
+          return { ...intercepted, close: false }
+        }
+      }
+      // P289：曲面命令的参数/选项提示会话。
+      if (surfacePromptSession?.isActive?.() === true) {
+        const intercepted = surfacePromptSession.submitInput(raw)
         if (intercepted !== null && intercepted !== undefined) {
           return { ...intercepted, close: false }
         }
@@ -9346,6 +9399,7 @@ export default {
       try {
         if (selectionController?.isActive?.() === true) return true
         if (drawController?.isActive?.() === true) return true
+        if (surfacePromptSession?.isActive?.() === true) return true
         if (pickController.isActive()) return true
       } catch {
         return true
@@ -10129,6 +10183,10 @@ export default {
       currentLayer: () => currentLayer(geoSession.getState().document) ?? null,
       selectLayer: (id) => geoSession.selectLayer(typeof id === 'string' ? id : null),
       surfaceState: () => surfaceSession.state(),
+      /** P289：曲面命令行提示会话（步骤/默认值/选项/预览是否进视口）。 */
+      surfacePrompt: () => surfacePromptSession?.state?.() ?? null,
+      /** P289：视口里的曲面预览图层（证明预览网格真的进了渲染层）。 */
+      surfacePreview: () => geoOverlay?.surfacePreviewInfo?.() ?? null,
       /** P259：多重曲面的文档自带显示网格（不依赖内核）。 */
       polySurfaceState: () => {
         const data = buildDrawData(geoSession.getState().document)

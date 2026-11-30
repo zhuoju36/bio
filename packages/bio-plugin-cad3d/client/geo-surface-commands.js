@@ -1623,25 +1623,38 @@ export const SURFACE_CREATE_LABELS = Object.freeze({
 /** 闭合轮廓的 kind 口径（与 bio-geo `GeoClosedCurveKind` 一致）。 */
 const CLOSED_CURVE_KINDS = Object.freeze(['circle', 'ellipse', 'polyline', 'spline'])
 
-/** 已在 C2 接入 awaitSelection 的按曲线创建命令（其余保持旧入口）。 */
+/** 已在 C2 接入 awaitSelection 的按曲线创建命令（P289：六种全部接入）。 */
 export const MIGRATED_SURFACE_CREATE_KINDS = Object.freeze([
+  'planar',
   'extrude',
   'revolve',
   'loft',
   'sweep',
+  'patch',
 ])
 
 /**
- * 按曲线创建命令的选择计划（P254/C2）。
+ * 按曲线创建命令的选择计划（P254/C2 + P289）。
  *
  * 只声明**结构性**输入（曲线 kind 与数量），不在这里判“闭合/共面/点数一致”：
- * 那些是几何合法性，继续由 `resolveSurfaceCreateSelection` 在对话框内联报错
- * （零写入）。这样 p238 的“预选一条开放曲线 → 打开对话框并内联报错”口径
- * 不变，同时无选择时命令可以进入 awaitSelection。
+ * 那些是几何合法性，继续由 `resolveSurfaceCreateSelection` 复核并**原地**在
+ * 命令行提示里报错（零写入）。这样“预选一条开放曲线 → 命令启动并内联报错”
+ * 的口径不变，同时无选择时命令可以进入 awaitSelection。
  *
- * 顺序有语义：loft 的截面顺序、sweep 的轨道/轮廓都按选择先后传给 builder。
+ * 顺序有语义：loft 的截面顺序、sweep 的轨道/轮廓、patch 的边界环顺序都按选择
+ * 先后传给 builder。
+ *
+ * P289：planar/patch 也纳入选择阶段——Rhino 里命令先启动、再提示选曲线；
+ * “没选就点不了”的旧习惯被移除，patch 的数量口径收紧到恰好 4 条（创建契约）。
  */
 export const SURFACE_CREATE_SELECTION = Object.freeze({
+  planar: Object.freeze({
+    label: '闭合平面曲线',
+    kinds: Object.freeze([...GEO_CURVE_KINDS]),
+    min: 1,
+    max: 1,
+    action: '创建平面面',
+  }),
   extrude: Object.freeze({
     label: '闭合轮廓曲线',
     kinds: Object.freeze([...GEO_CURVE_KINDS]),
@@ -1669,13 +1682,20 @@ export const SURFACE_CREATE_SELECTION = Object.freeze({
     max: 2,
     action: '扫掠',
   }),
+  patch: Object.freeze({
+    label: '边界曲线（按环顺序，4 条）',
+    kinds: Object.freeze([...GEO_CURVE_KINDS]),
+    min: 4,
+    max: 4,
+    action: '补面',
+  }),
 })
 
 /**
  * 按曲线创建命令的**状态**前提（不含选择）：忙 / 未加载。
  *
- * 带 selection 计划的命令用它算 enabled；`surfaceCreateReadyReason` 仍是
- * 打开对话框时的完整前置（含无选择），也是 planar/patch 的旧口径。
+ * P289：六种命令都用它算 enabled / disabledReason——选择不再是“按钮是否可点”
+ * 的闸门，命令启动后由 awaitSelection + 命令行提示接管。
  *
  * @param {object} geoState
  * @returns {string|null}
@@ -1827,27 +1847,11 @@ export function surfaceCreateEmptySelectionMessage(kind) {
 }
 
 /**
- * 命令能否打开对话框：只拦"根本无从下手"的状态（忙/未加载/没选/对象已删）。
- *
- * 选中了非曲线、曲线不闭合、截面点数不一致等**具体非法选择**不在命令层拦：
- * 命令打开对话框并在表单里内联说明（零写入），用户不用猜为什么按钮是灰的。
- */
-export function surfaceCreateReadyReason(geoState, kind) {
-  if (geoState?.busy === true) return '正在执行几何操作，请稍候。'
-  if (geoState?.loaded !== true) {
-    if (typeof geoState?.lastError === 'string' && geoState.lastError !== '') {
-      return geoState.lastError
-    }
-    return '几何文档尚未加载。'
-  }
-  const { ids, missing } = selectedCurveObjects(geoState)
-  if (missing.length > 0) return '选中的对象已不存在，请重新选择。'
-  if (ids.length === 0) return surfaceCreateEmptySelectionMessage(kind)
-  return null
-}
-
-/**
  * 复核一次选择能否生成指定曲面；非法时给可操作原因（不抛异常）。
+ *
+ * P289 起这是命令唯一的“准备就绪”闸门：命令本身始终可启动（先提示选曲线），
+ * 选择的具体合法性（闭合/共面/点数/数量）在这里复核，原因由命令行提示会话
+ * **原地**显示——零写入，不再有“按钮灰着但不解释”的状态。
  *
  * @returns {{ok:true, selection:object} | {ok:false, message:string}}
  */
@@ -1986,6 +1990,8 @@ export function resolveSurfaceCreateSelection(geoState, kind) {
           rail: open[0].id,
           profile: closed[0].id,
           profilePolygon: closedPolygonOf(document, closed[0]),
+          // 预览/内核 spec 需要轨道的采样点：与 `openWirePointsOf` 同一口径。
+          railPoints: openWirePointsOf(document, open[0]),
         },
       }
     }
@@ -1995,13 +2001,16 @@ export function resolveSurfaceCreateSelection(geoState, kind) {
           `四边补面需要 2–4 条边界曲线（当前 ${ids.length} 条）；创建时需要恰好 4 条。`,
         )
       }
+      const boundaryPoints = []
       for (let index = 0; index < objects.length; index += 1) {
         const boundary = objects[index]
-        if (openWirePointsOf(document, boundary) === null) {
+        const points = openWirePointsOf(document, boundary)
+        if (points === null) {
           return createFail(
             `四边补面的第 ${index + 1} 条边界 ${String(boundary.id)} 解析不出至少 2 个顶点。`,
           )
         }
+        boundaryPoints.push(points)
       }
       if (ids.length !== 4) {
         return createFail(
@@ -2009,7 +2018,15 @@ export function resolveSurfaceCreateSelection(geoState, kind) {
             '四边；请再选边界（选择顺序就是环顺序）。',
         )
       }
-      return { ok: true, selection: { kind, boundaries: objects.map((object) => object.id) } }
+      return {
+        ok: true,
+        selection: {
+          kind,
+          boundaries: objects.map((object) => object.id),
+          // 环顺序就是选择顺序：预览按这个顺序建 patch 面，用户改选即刻反映。
+          boundaryPoints,
+        },
+      }
     }
     default:
       return createFail(`未知的曲面创建 kind：${String(kind)}。`)
@@ -2247,9 +2264,86 @@ export function buildSurfaceCreatePayload(kind, selection, values = {}) {
   }
 }
 
-/* ──────────────── 按曲线创建的命令表（P238） ──────────────── */
+/**
+ * 选择 + 参数 → **内核** `GeoSurfaceSpec`（P289 实时预览用）。
+ *
+ * 与 `buildSurfaceCreatePayload` 的关系：payload 是文档层 v4 请求体（引用曲线
+ * id，服务端再解析成点列）；预览需要在**写文档之前**让内核先建一张临时面，
+ * 所以这里把选择里已经算好的多边形/采样点直接映射成内核 spec。
+ *
+ * 与 `bio-geo` 的 `resolveBaseSurface` 逐字段对齐（同一份判别联合）：
+ *  - planar → points；extrude → profile + vector；revolve → profile + 轴 + 弧度；
+ *  - loft → sections；sweep → profile + path；patch → boundaries。
+ *
+ * 失败口径与 payload 相同：本地确定性校验（零方向/零距离/越界角）返回原因，
+ * 调用方把原因留在提示行、不发预览请求。
+ *
+ * @param {'planar'|'extrude'|'revolve'|'loft'|'sweep'|'patch'} kind
+ * @param {object} selection `resolveSurfaceCreateSelection` 的 selection
+ * @param {object} [values] 参数（dx/dy/dz/distance/ox/oy/oz/angleDegrees）
+ * @returns {{ok:true, spec:object} | {ok:false, message:string}}
+ */
+export function buildSurfacePreviewSpec(kind, selection, values = {}) {
+  if (!isRecord(selection) || selection.kind !== kind) {
+    return createFail('曲面选择已失效，请重新选择。')
+  }
+  switch (kind) {
+    case 'planar': {
+      const points = Array.isArray(selection.polygons) ? selection.polygons[0] : undefined
+      if (!Array.isArray(points) || points.length < 3) return createFail('平面面缺少边界多边形。')
+      return { ok: true, spec: { kind: 'planar', points } }
+    }
+    case 'extrude': {
+      const profile = selection.polygon
+      if (!Array.isArray(profile) || profile.length < 3) return createFail('拉伸面缺少轮廓多边形。')
+      const vector = buildExtrudeVector(values)
+      if (!vector.ok) return vector
+      return { ok: true, spec: { kind: 'extrude', profile, vector: vector.vector } }
+    }
+    case 'revolve': {
+      const profile = selection.polygon
+      if (!Array.isArray(profile) || profile.length < 3) return createFail('旋转面缺少轮廓多边形。')
+      const axis = buildRevolveAxis({
+        ...values,
+        angleDegrees: values.angleDegrees ?? values.angle,
+      })
+      if (!axis.ok) return axis
+      return {
+        ok: true,
+        spec: {
+          kind: 'revolve',
+          profile,
+          axisOrigin: axis.axisOrigin,
+          axisDirection: axis.axisDirection,
+          angle: axis.angle,
+        },
+      }
+    }
+    case 'loft': {
+      const sections = Array.isArray(selection.polygons) ? selection.polygons : []
+      if (sections.length < 2) return createFail('放样面至少需要 2 条截面多边形。')
+      return { ok: true, spec: { kind: 'loft', sections } }
+    }
+    case 'sweep': {
+      const profile = selection.profilePolygon
+      const path = selection.railPoints
+      if (!Array.isArray(profile) || profile.length < 3) return createFail('扫掠面缺少轮廓多边形。')
+      if (!Array.isArray(path) || path.length < 2) return createFail('扫掠面缺少轨道采样点。')
+      return { ok: true, spec: { kind: 'sweep', profile, path } }
+    }
+    case 'patch': {
+      const boundaries = Array.isArray(selection.boundaryPoints) ? selection.boundaryPoints : []
+      if (boundaries.length < 2 || boundaries.length > 4) {
+        return createFail('四边补面需要 2–4 条边界多边形。')
+      }
+      return { ok: true, spec: { kind: 'patch', boundaries } }
+    }
+    default:
+      return createFail(`未知的曲面创建 kind：${String(kind)}。`)
+  }
+}
 
-function createIcons() {
+/* ──────────────── 按曲线创建的命令表（P238） ──────────────── */function createIcons() {
   return {
     surface: svg('<path d="M4 16l4-9 12 3-4 9-12-3z"/><path d="M8 7l12 3M4 16l12 3"/>'),
     extrude: svg('<path d="M4 15l4-8h9l-4 8H4z"/><path d="M8 7v8M17 7v8M4 15l3-2M17 7l-3 2"/>'),
@@ -2261,22 +2355,23 @@ function createIcons() {
 }
 
 const SURFACE_CREATE_HINTS = Object.freeze({
-  planar: '选中 1 条闭合平面曲线，创建平面面（引用曲线，改曲线后重建）；一条 undo',
-  extrude: '选中 1 条闭合轮廓曲线，给方向与距离；生成 extrude-surface（profile/vector）；一条 undo',
-  revolve: '选中 1 条闭合轮廓曲线，给轴与角度；生成 revolve-surface；一条 undo',
-  loft: '按顺序选中 ≥2 条闭合截面曲线；生成 loft-surface（sections）；一条 undo',
-  sweep: '选中 1 条开放轨道 + 1 条闭合轮廓；生成 sweep-surface（rail/profile）；一条 undo',
-  patch: '按环顺序选中 4 条边界曲线；生成 patch-surface（boundaries）；一条 undo',
+  planar: '命令启动后提示选择 1 条闭合平面曲线，Enter 创建平面面（引用曲线，改曲线后重建）；一条 undo',
+  extrude: '命令启动后逐步提示轮廓 / 方向 / 距离（默认 CPlane 法向、1 m）；Enter 接受默认，Esc 零写入取消',
+  revolve: '命令启动后逐步提示轮廓 / 轴起点 / 轴方向 / 角度（默认 Z 法向、360°）；Enter 接受默认',
+  loft: '命令启动后提示按顺序选择 ≥2 条闭合截面曲线，确认后创建 loft-surface；一条 undo',
+  sweep: '命令启动后提示选择 1 条开放轨道 + 1 条闭合轮廓，确认后创建 sweep-surface',
+  patch: '命令启动后提示按环顺序选择 4 条边界曲线，确认后创建 patch-surface',
 })
 
 /**
- * 构造按曲线创建曲面的命令表（P238）。
+ * 构造按曲线创建曲面的命令表（P238；P289 改为命令行逐步提示）。
  *
  * @param {object} options
  * @param {() => object} options.getGeoState 几何文档会话快照（document/selectedIds/loaded/busy）
  * @param {(message:string, kind?:string)=>void} [options.notify]
  * @param {() => void} [options.refreshRibbon]
- * @param {Record<string, () => Promise<object>|object>} options.actions 每条 kind 的对话框入口
+ * @param {Record<string, () => Promise<object>|object>} options.actions 每条 kind 的
+ *   命令行提示会话入口（返回 `{awaitSelection:true, prompt}` 时命令栏保持打开）
  */
 export function createGeoSurfaceCreateCommands({
   getGeoState,
@@ -2288,22 +2383,67 @@ export function createGeoSurfaceCreateCommands({
   const refresh = typeof refreshRibbon === 'function' ? refreshRibbon : () => {}
   const icons = createIcons()
 
-  async function run(kind) {
+  /**
+   * 执行一条命令的提示会话入口。
+   *
+   * 关键约束：`run` 在**同步**路径上必须把 `{awaitSelection, prompt}` 直接返回，
+   * 因为命令栏（`executeCommandById`）只在 `command.run()` 的同步返回值里读
+   * 这个字段来决定“保持命令栏打开、显示提示行”。提示会话入口本身是同步的，
+   * 所以这里不能用 `async` 包一层把回执变成 Promise。
+   */
+  function run(kind) {
+    let result
     try {
-      const result = await actions[kind]()
-      if (result !== null && typeof result === 'object' && result.ok === false) {
-        report(
-          typeof result.message === 'string' && result.message !== ''
-            ? result.message
-            : `${SURFACE_CREATE_LABELS[kind] ?? '曲面'}创建失败。`,
-          'error',
-        )
-      }
+      result = actions[kind]()
     } catch (error) {
       report(error instanceof Error ? error.message : String(error), 'error')
-    } finally {
       refresh()
+      return { ok: false }
     }
+    if (result !== null && typeof result === 'object' && typeof result.then === 'function') {
+      // 异步入口（老宿主/测试注入 Promise）：先交回执，收尾在 then 里做。
+      return Promise.resolve(result).then(
+        (resolved) => finishRun(kind, resolved),
+        (error) => {
+          report(error instanceof Error ? error.message : String(error), 'error')
+          refresh()
+          return { ok: false }
+        },
+      )
+    }
+    return finishRun(kind, result)
+  }
+
+  function finishRun(kind, result) {
+    // 会话已启动（等用户输入/已画出预览）不是失败：原因写在提示行里，
+    // 不再额外弹 toast（否则同一条错误会出现两次）。
+    if (
+      result !== null &&
+      typeof result === 'object' &&
+      result.ok === false &&
+      result.active !== true
+    ) {
+      report(
+        typeof result.message === 'string' && result.message !== ''
+          ? result.message
+          : `${SURFACE_CREATE_LABELS[kind] ?? '曲面'}启动失败。`,
+        'error',
+      )
+    }
+    refresh()
+    if (result !== null && typeof result === 'object') {
+      // `awaitSelection` 是命令栏的“等待用户输入”回执：output 显示提示行、
+      // 命令栏不关闭，Enter/Esc 继续落回本会话。
+      if (result.awaitSelection === true) {
+        return {
+          ok: result.ok !== false,
+          awaitSelection: true,
+          prompt: typeof result.prompt === 'string' ? result.prompt : '',
+        }
+      }
+      return { ok: result.ok !== false }
+    }
+    return { ok: true }
   }
 
   return SURFACE_CREATE_KINDS.map((kind, index) => {
@@ -2317,19 +2457,13 @@ export function createGeoSurfaceCreateCommands({
       order: 430 + index,
       size: 'small',
       icon: icons[kind],
-      // C2：extrude/revolve/loft/sweep 的选择移到执行阶段（无选择也可启动，
-      // 进入 awaitSelection）；planar/patch 仍保持“先选曲线再点”的旧口径。
-      enabled: () =>
-        selection === undefined
-          ? surfaceCreateReadyReason(getGeoState(), kind) === null
-          : surfaceCreateCommandReason(getGeoState()) === null,
-      disabledReason: () =>
-        selection === undefined
-          ? (surfaceCreateReadyReason(getGeoState(), kind) ?? '')
-          : (surfaceCreateCommandReason(getGeoState()) ?? ''),
+      // P289：六种都先把“选择”移到执行阶段（Rhino 口径：命令先启动，再提示
+      // 选曲线）；有预选时直接进入参数提示，无预选时进入 awaitSelection。
+      enabled: () => surfaceCreateCommandReason(getGeoState()) === null,
+      disabledReason: () => surfaceCreateCommandReason(getGeoState()) ?? '',
       run: () => run(kind),
       hint: SURFACE_CREATE_HINTS[kind],
-      ...(selection === undefined ? {} : { selection }),
+      selection,
     }
   })
 }

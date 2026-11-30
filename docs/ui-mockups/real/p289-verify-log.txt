@@ -1,0 +1,143 @@
+# P289 曲面命令行提示 真机验收日志（2026-11-30T13:50:46.943Z）
+
+演示服务 PID=440390（端口 5295，数据 /tmp/p289-arch-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5295
+PASS 演示服务就绪
+PASS profile = arch-scheme：arch-scheme
+PASS 能力 cad3d = true
+PASS API 创建全部夹具曲线：{"square0":"cv-1","square3":"cv-2","circle":"cv-3","openPolyline":"cv-4","revolveProfile":"cv-5","openLine":"cv-6","pickSquare":"cv-7","patch1":"cv-8","patch2":"cv-9","patch3":"cv-10","patch4":"cv-11"}
+PASS 夹具曲线使用 cv- 前缀：cv-1
+PASS 页面加载并同步 11 个夹具对象
+PASS 底部 dock 切到「命令」标签（提示行/输入框可见）
+PASS 启动时适应窗口（全部夹具在画面内）：{"ok":true}
+PASS 曲面页显示 6 条命令行提示命令
+PASS 旧点选建面命令保留在功能区（兼容）
+PASS 无选择时曲面命令仍可启动（Rhino 口径：先启动再提示选曲线）：{"disabled":false,"title":"平面面…（命令启动后提示选择 1 条闭合平面曲线，Enter 创建平面面（引用曲线，改曲线后重建）；一条 undo）","visible":true}
+PASS 无选择不再用“先选中…”把按钮变灰：平面面…（命令启动后提示选择 1 条闭合平面曲线，Enter 创建平面面（引用曲线，改曲线后重建）；一条 undo）
+PASS 切到 AI 标签后命令输入框不可见
+PASS 曲面命令启动自动切回「命令」标签（提示行可见）
+PASS 自动切标签后 Esc 仍零写入取消
+PASS 平面面没有参数步骤：直接到确认：0
+PASS 预选优先：不再进入选择阶段
+PASS dock 提示行显示“确认创建”：平面面：确认创建（边界 cv-1；Enter 创建，Esc 取消）
+PASS dock 提示行给出 Enter 语义：平面面：确认创建（边界 cv-1；Enter 创建，Esc 取消）
+PASS 提示行有「取消 Esc」chip：["取消 Esc"]
+PASS 平面面不显示实体/闭合（v4 schema 没有 options）：["取消 Esc"]
+PASS 平面面预览网格进了视口（只画不拾取）：{"visible":true,"kind":"planar","triangleCount":2,"vertexCount":4,"objectCount":1}
+截图 /tmp/p289-01-planar-prompt.png
+PASS 平面面 kind = planar-surface
+PASS 平面面 boundaries = 预选曲线（顺序不变）：["cv-1"]
+PASS 创建后选中新曲面
+PASS 平面面一次 create = 一条 undo
+PASS 提交后清掉预览
+PASS 提交后会话结束
+截图 /tmp/p289-02-planar-created.png
+PASS undo 撤销平面面（一条命令一条记录）
+PASS redo 恢复平面面
+PASS 拉伸第一步 = 方向：direction
+PASS 拉伸共 2 个参数步骤（方向、距离）：2
+PASS 方向默认 = 当前 CPlane 法向（World XY → +Z）：{"dx":0,"dy":0,"dz":1,"distance":1,"closed":false,"solid":false}
+PASS 方向 chips 提供 X/Y/Z/法向：["实体 否","闭合 否","X","Y","Z","法向","取消 Esc"]
+PASS 选项 chips 提供实体/闭合（透传 options）：["实体 否","闭合 否","X","Y","Z","法向","取消 Esc"]
+PASS 拉伸预览进视口
+PASS 键入 x 后进入距离步骤：distance
+PASS 键入 x 把方向设为 X 轴：{"dx":1,"dy":0,"dz":0,"distance":1,"closed":false,"solid":false}
+PASS 输入数值不改步骤（Enter 才推进）：distance
+PASS 键入距离时预览仍在
+PASS 拉伸面 kind = extrude-surface
+PASS 拉伸面 profile = 预选曲线
+PASS 拉伸方向 X × 距离 2 → vector [2,0,0]：[2,0,0]
+PASS 拉伸面一条 undo
+PASS 点「实体」chip 切换 options.solid=true
+PASS Enter 接受默认：方向 +Z、距离 1 m：[0,0,1]
+PASS options.solid 随对象保存（透传）：{"solid":true}
+PASS 旋转第一步 = 轴起点：axis-origin
+PASS dock 提示行显示轴起点与默认值：旋转面（第 1/3 步）旋转轴起点（x,y,z） <0, 0, 0>（轮廓 cv-5；实体 否 / 闭合 否；Enter 下一步，Esc 取消）
+PASS 轴起点后进入轴方向：axis
+PASS 轴方向后进入角度：angle
+PASS 角度默认 360°：旋转面（第 3/3 步）旋转角（°） <360°>（轮廓 cv-5；实体 否 / 闭合 否；Enter 创建，Esc 取消）
+PASS 旋转预览进视口
+PASS 旋转面 kind = revolve-surface
+PASS 键入 180° → 文档 π 弧度：3.141592653589793
+PASS 轴起点/方向按键入值写入（1,2,0 / Z 轴）：[[1,2,0],[0,0,1]]
+PASS 旋转面一条 undo
+PASS 放样提示行显示截面顺序（→ 分隔）：放样面：确认创建（截面 cv-1 → cv-2；实体 否 / 闭合 否；Enter 创建，Esc 取消）
+PASS 放样提供「闭合」选项 chip（透传 options.closed）：["实体 否","闭合 否","取消 Esc"]
+PASS 放样预览进视口
+PASS 放样面 kind = loft-surface
+PASS 放样 sections 保持选择顺序：["cv-1","cv-2"]
+PASS 放样面一条 undo
+PASS 扫掠提示行按闭合性显示轨道 / 轮廓：扫掠面：确认创建（轨道 cv-4 / 轮廓 cv-3；实体 否 / 闭合 否；Enter 创建，Esc 取消）
+PASS 扫掠预览进视口
+PASS 扫掠 rail/profile 按闭合性识别（轨道先选也正确）：["sweep-surface","cv-4","cv-3"]
+PASS 扫掠面一条 undo
+PASS 四边补面提示行显示边界环顺序：四边补面：确认创建（边界 cv-8 → cv-9 → cv-10 → cv-11；实体 否 / 闭合 否；Enter 创建，Esc 取消）
+PASS 四边补面预览进视口
+PASS 四边补面 boundaries 保持环顺序：["cv-8","cv-9","cv-10","cv-11"]
+PASS 四边补面一条 undo
+PASS 选择阶段尚未进入参数提示
+PASS 选择阶段的 dock 提示行说明要选什么：拉伸面：请选择闭合轮廓曲线（需 1 个，已选 0 个）— 点选/框选，Shift 加选、Ctrl 减选；Enter 完成，Esc 取消
+PASS 视口点选把曲线加进选择候选：["cv-7"]
+PASS 选择完成后回到曲面参数提示（方向步骤）
+PASS 确认态 Esc 结束会话
+PASS 确认态 Esc 零写入
+PASS 确认态 Esc 不产生 undo
+PASS Esc 清掉预览
+PASS Esc 写进命令历史
+PASS 选择阶段 Esc 恢复进入前选择（零写入）
+PASS 距离 0 报错后会话仍开着
+PASS 距离 0 原地报错（提示行）：拉伸面：拉伸距离必须大于 0（米）。（原地修改后重试；Esc 取消）
+PASS 非法输入不推进步骤：distance
+PASS 非数字输入原地报错：拉伸面：「abc」不是有效数字。（原地修改后重试；Esc 取消）
+PASS 非法参数零写入
+PASS 非法参数零 undo
+PASS 改对参数后正常创建（会话不丢）
+PASS 开放轮廓 → 选择不可用态：selection-error
+PASS 选择原因原地显示（不退回 toast）：拉伸面：选择不可用——拉伸面的轮廓 cv-6 不是闭合曲线：只接受 circle / ellipse，或 closed:true 的 polyline / spline。（点「重新选择」或 Esc 取消）
+PASS 选择不可用态提供「重新选择」chip
+PASS 非法选择零写入
+PASS 非法选择零 undo
+PASS 重新选择后结束了参数会话
+PASS 切到 Front 工作平面：{"ok":true,"cplane":{"name":"Front","origin":[0,0,0],"xAxis":[1,0,0],"yAxis":[0,0,1],"normal":[0,-1,0],"label":"Front"}}
+PASS Front 平面下拉伸方向默认 = 平面法向 [0,-1,0]：{"dx":0,"dy":-1,"dz":0,"distance":1,"closed":false,"solid":false}
+PASS 恢复 World XY 工作平面
+PASS 平面面键入 solid 原地报错（不伪造选项）：平面面：平面面 v4 schema 没有 options 字段；实体/闭合对它不适用。（原地修改后重试；Esc 取消）
+PASS 平面面非法选项零写入
+PASS 命令历史回显命令启动（曲面的命令栏回显）：底部共享命令栏已就绪：输入 ? 查看命令；Enter 执行，空格重复，Ctrl+L 清屏，F2 展开。
+平面面：确认创建（Esc 取消）
+已取消当前命令。
+平面面：确认创建（Esc 取消）
+正在创建平面面…
+已创建平面面 sf-1（一条 undo）。
+u
+已执行：撤销
+r
+已执行：重做
+拉伸面：第 1/2 步 拉伸方向（Esc 取消）
+拉伸方向 = X 轴；请输入拉伸距离（m）。
+拉伸距离 = 2
+PASS 命令历史记录创建结果：方向（Esc 取消）
+拉伸方向 = X 轴；请输入拉伸距离（m）。
+拉伸距离必须大于 0（米）。
+「abc」不是有效数字。
+拉伸距离 = 1 m；正在创建拉伸面…
+已创建拉伸面 sf-8（一条 undo）。
+拉伸面：选择不可用（Esc 取消）
+「拉伸面」进入选择阶段：预选 0 个，请点选/框选。
+已取消拉伸面，重新选择曲线。
+已取消「拉伸面」选择（未写入文档），恢复进入前的选择。
+已取消当前命令。
+拉伸面：第 1/2 步 拉伸方向（Esc 取消）
+已取消当前命令。
+平面面：确认创建（Esc 取消）
+平面面 v4 schema 没有 options 字段；实体/闭合对它不适用。
+已取消当前命令。
+PASS 所有会话结束后命令栏恢复默认提示：输入命令 / 别名 / 坐标；? 查看帮助，Space 重复上一命令
+截图 /tmp/p289-03-final.png
+PASS 0 pageerror
+PASS 0 非预期 console error：[]
+PASS 0 原生 dialog
+
+断言：105/105 通过
+
+RESULT: PASS

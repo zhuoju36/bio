@@ -21,6 +21,7 @@ import {
   buildExtrudeVector,
   buildRevolveAxis,
   buildSurfaceCreatePayload,
+  buildSurfacePreviewSpec,
   createGeoSurfaceCreateCommands,
   describeSurfaceCreateSelection,
   normalizeSurfaceOptions,
@@ -28,7 +29,6 @@ import {
   resolveSurfaceCreateSelection,
   selectedCurveObjects,
   surfaceCreateCommandReason,
-  surfaceCreateReadyReason,
   surfaceOptionsFromFields,
 } from '../geo-surface-commands.js'
 
@@ -194,61 +194,55 @@ test('命令表：六个固定 id、曲面「创建」组、顺序 = 声明顺�
   }
 })
 
-test('启用原因：忙/未加载/无选择/已删除，非法类型放行到对话框内联', () => {
+test('启用原因：忙/未加载禁用；选择不再是启用闸门（P289 命令先启动再提示选择）', () => {
   assert.equal(
-    surfaceCreateReadyReason(makeState([]), 'planar'),
-    '先选中 1 条闭合平面曲线（圆/椭圆/闭合多段线/闭合样条）。',
-  )
-  assert.equal(
-    surfaceCreateReadyReason(makeState([], { busy: true }), 'planar'),
+    surfaceCreateCommandReason(makeState([], { busy: true })),
     '正在执行几何操作，请稍候。',
   )
   assert.equal(
-    surfaceCreateReadyReason(makeState([], { loaded: false, lastError: '几何服务暂时不可用。' }), 'planar'),
+    surfaceCreateCommandReason(makeState([], { loaded: false, lastError: '几何服务暂时不可用。' })),
     '几何服务暂时不可用。',
   )
-  assert.equal(
-    surfaceCreateReadyReason(makeState(['cv-square-0', 'cv-999']), 'planar'),
-    '选中的对象已不存在，请重新选择。',
-  )
-  // 选了非曲线不拦命令：打开对话框内联报原因（零写入）。
-  assert.equal(surfaceCreateReadyReason(makeState(['pt-1']), 'planar'), null)
-  // 选中数不够也不拦（对话框会说明差什么）。
-  assert.equal(surfaceCreateReadyReason(makeState(['cv-square-0']), 'loft'), null)
-  assert.equal(
-    SURFACE_CREATE_KINDS.every((kind) => surfaceCreateReadyReason(makeState([]), kind) !== null),
-    true,
-  )
+  assert.equal(surfaceCreateCommandReason(makeState([])), null)
+  // 无选择时六条命令仍可启动：没有选择就进入 awaitSelection，而不是灰按钮。
+  const none = makeCommands(makeState([]))
+  for (const kind of SURFACE_CREATE_KINDS) {
+    const command = none.byId.get(SURFACE_CREATE_COMMAND_IDS[kind])
+    assert.equal(command.enabled(), true, kind)
+    assert.equal(command.disabledReason(), '', kind)
+    assert.ok(command.selection !== undefined, `${kind} 有 selection 元数据`)
+  }
 })
 
-test('C2：extrude/revolve/loft/sweep 无选择时仍可启动选择阶段；planar/patch 保持旧口径', () => {
+test('P289：六种按曲线创建命令全部接入 awaitSelection（预选优先、无选择可启动）', () => {
   const none = makeCommands(makeState([]))
+  assert.deepEqual([...MIGRATED_SURFACE_CREATE_KINDS], [...SURFACE_CREATE_KINDS])
   for (const kind of MIGRATED_SURFACE_CREATE_KINDS) {
     const command = none.byId.get(SURFACE_CREATE_COMMAND_IDS[kind])
     assert.equal(command.enabled(), true, kind)
     assert.equal(command.disabledReason(), '', kind)
     assert.ok(command.selection !== undefined, `${kind} 有 selection 元数据`)
   }
-  // 结构性输入：extrude/revolve 恰 1 条曲线；loft ≥2；sweep 恰 2。
+  // 结构性输入：planar/extrude/revolve 恰 1 条；loft ≥2；sweep 恰 2；patch 恰 4。
+  assert.equal(SURFACE_CREATE_SELECTION.planar.min, 1)
+  assert.equal(SURFACE_CREATE_SELECTION.planar.max, 1)
   assert.equal(SURFACE_CREATE_SELECTION.extrude.max, 1)
   assert.equal(SURFACE_CREATE_SELECTION.revolve.max, 1)
   assert.equal(SURFACE_CREATE_SELECTION.loft.min, 2)
   assert.equal(SURFACE_CREATE_SELECTION.sweep.min, 2)
   assert.equal(SURFACE_CREATE_SELECTION.sweep.max, 2)
-  // 未迁移的两条仍由“先选曲线”的旧 enabled 口径禁用（p238 断言不变）。
-  for (const kind of ['planar', 'patch']) {
-    const command = none.byId.get(SURFACE_CREATE_COMMAND_IDS[kind])
-    assert.equal(command.enabled(), false, kind)
-    assert.match(command.disabledReason(), /先选中|先按/, kind)
-    assert.equal(command.selection, undefined, `${kind} 未迁移`)
-  }
-  // 忙/未加载仍禁用（与选择无关的前提）。
-  assert.equal(surfaceCreateCommandReason(makeState([], { busy: true })), '正在执行几何操作，请稍候。')
-  assert.equal(
-    surfaceCreateCommandReason(makeState([], { loaded: false, lastError: '几何服务暂时不可用。' })),
-    '几何服务暂时不可用。',
+  // patch 创建需要恰好 4 条：选择阶段就收紧，避免“选 2 条再被原地拒绝”。
+  assert.equal(SURFACE_CREATE_SELECTION.patch.min, 4)
+  assert.equal(SURFACE_CREATE_SELECTION.patch.max, 4)
+  // 选择复核仍给出具体几何原因（供命令行提示会话原地显示，零写入）。
+  assert.match(
+    resolveSurfaceCreateSelection(makeState(['cv-line']), 'extrude').message,
+    /不是闭合曲线/,
   )
-  assert.equal(surfaceCreateCommandReason(makeState([])), null)
+  assert.match(
+    resolveSurfaceCreateSelection(makeState(['cv-square-0', 'cv-999']), 'planar').message,
+    /不存在/,
+  )
 })
 
 test('选择：planar 恰好 1 条闭合共面曲线', () => {
@@ -530,27 +524,106 @@ test('方向/轴：归一化 × 距离、度 → 弧度；非法值带字段名'
   assert.equal(zeroAxis.field, 'dx')
 })
 
-test('命令 run：调用对应 action、失败原文透出、finally 刷新功能区', async () => {
+test('命令 run：调用提示会话、透出 awaitSelection 回执、失败原文透出、finally 刷新功能区', async () => {
   const harness = makeCommands(makeState(['cv-square-0']), {
     planar: () => ({ ok: false, message: '内核拒绝：边界自交' }),
+    extrude: () => ({ ok: true, active: true, awaitSelection: true, prompt: '拉伸面：方向 <0, 0, 1>' }),
   })
-  assert.equal(harness.byId.get('cad3d.surface.planar').enabled(), true)
-  await harness.byId.get('cad3d.surface.planar').run()
+  const planarResult = await harness.byId.get('cad3d.surface.planar').run()
   assert.deepEqual(harness.calls, ['planar'])
   assert.deepEqual(harness.toasts, [{ message: '内核拒绝：边界自交', kind: 'error' }])
   assert.equal(harness.refreshed(), 1)
+  assert.equal(planarResult.awaitSelection, undefined)
+
+  // 提示会话已启动：command 回执带 prompt/awaitSelection，命令栏不关闭。
+  const extrudeResult = await harness.byId.get('cad3d.surface.extrude').run()
+  assert.deepEqual(extrudeResult, {
+    ok: true,
+    awaitSelection: true,
+    prompt: '拉伸面：方向 <0, 0, 1>',
+  })
+  assert.equal(harness.refreshed(), 2)
 
   await harness.byId.get('cad3d.surface.loft').run()
-  assert.deepEqual(harness.calls, ['planar', 'loft'])
-  assert.equal(harness.toasts.length, 1, '成功由对话框 notify，命令包装器不重复播报')
-  assert.equal(harness.refreshed(), 2)
+  assert.deepEqual(harness.calls, ['planar', 'extrude', 'loft'])
+  assert.equal(harness.toasts.length, 1, '提示会话启动不重复播报')
 
   // action 抛异常：原文透出，不让 Promise 拒绝冒到宿主。
   const throwing = makeCommands(makeState(['cv-square-0']), {
     extrude: () => {
-      throw new Error('对话框打开失败')
+      throw new Error('提示会话启动失败')
     },
   })
   await throwing.byId.get('cad3d.surface.extrude').run()
-  assert.deepEqual(throwing.toasts, [{ message: '对话框打开失败', kind: 'error' }])
+  assert.deepEqual(throwing.toasts, [{ message: '提示会话启动失败', kind: 'error' }])
+})
+
+
+test('预览 spec：六种选择 → 内核 GeoSurfaceSpec（方向 × 距离、度 → 弧度、顺序不变）', () => {
+  const state = (ids) => makeState(ids)
+
+  const planar = buildSurfacePreviewSpec('planar', selectionOf(state(['cv-square-0']), 'planar'), {})
+  assert.equal(planar.ok, true)
+  assert.equal(planar.spec.kind, 'planar')
+  assert.equal(planar.spec.points.length, 4)
+
+  const extrude = buildSurfacePreviewSpec(
+    'extrude',
+    selectionOf(state(['cv-square-0']), 'extrude'),
+    { dx: 0, dy: 0, dz: 1, distance: 2 },
+  )
+  assert.equal(extrude.ok, true)
+  assert.deepEqual(extrude.spec.vector, [0, 0, 2])
+  assert.equal(extrude.spec.profile.length, 4)
+
+  const revolve = buildSurfacePreviewSpec(
+    'revolve',
+    selectionOf(state(['cv-square-0']), 'revolve'),
+    { ox: 0, oy: 0, oz: 0, dx: 0, dy: 0, dz: 1, angleDegrees: 180 },
+  )
+  assert.equal(revolve.ok, true)
+  assert.ok(Math.abs(revolve.spec.angle - Math.PI) < 1e-12)
+  assert.deepEqual(revolve.spec.axisOrigin, [0, 0, 0])
+  assert.deepEqual(revolve.spec.axisDirection, [0, 0, 1])
+
+  const loftSelection = selectionOf(state(['cv-square-0', 'cv-square-3']), 'loft')
+  const loft = buildSurfacePreviewSpec('loft', loftSelection, {})
+  assert.equal(loft.spec.sections.length, 2)
+
+  // 扫掠预览需要轨道采样点：resolve 时就把 railPoints 算好。
+  const sweepSelection = selectionOf(state(['cv-open', 'cv-circle']), 'sweep')
+  assert.ok(Array.isArray(sweepSelection.railPoints) && sweepSelection.railPoints.length >= 2)
+  const sweep = buildSurfacePreviewSpec('sweep', sweepSelection, {})
+  assert.equal(sweep.spec.kind, 'sweep')
+  assert.equal(sweep.spec.path.length, sweepSelection.railPoints.length)
+  assert.ok(Array.isArray(sweep.spec.profile) && sweep.spec.profile.length >= 3)
+
+  // patch 预览按环顺序给边界点列。
+  const patchSelection = selectionOf(
+    state(['cv-p1', 'cv-p2', 'cv-p3', 'cv-p4']),
+    'patch',
+  )
+  assert.equal(patchSelection.boundaryPoints.length, 4)
+  const patch = buildSurfacePreviewSpec('patch', patchSelection, {})
+  assert.equal(patch.spec.kind, 'patch')
+  assert.equal(patch.spec.boundaries.length, 4)
+
+  // 本地确定性校验：非法参数返回原因，不发预览请求。
+  assert.match(
+    buildSurfacePreviewSpec(
+      'extrude',
+      selectionOf(state(['cv-square-0']), 'extrude'),
+      { dx: 0, dy: 0, dz: 0, distance: 1 },
+    ).message,
+    /不能为零/,
+  )
+  assert.match(
+    buildSurfacePreviewSpec(
+      'revolve',
+      selectionOf(state(['cv-square-0']), 'revolve'),
+      { ox: 0, oy: 0, oz: 0, dx: 0, dy: 0, dz: 1, angleDegrees: 0 },
+    ).message,
+    /旋转角/,
+  )
+  assert.match(buildSurfacePreviewSpec('planar', { kind: 'extrude' }, {}).message, /已失效/)
 })
