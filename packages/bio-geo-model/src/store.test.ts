@@ -31,7 +31,10 @@ import {
 import type { ArchDocument, GeoObjectDef, GeoSurfaceOptions } from '@zhuoju36/bio-geo'
 
 import { GeoStore, GeoStoreError } from './store.ts'
-import type { GeoStoreErrorCode } from './store.ts'
+import type {
+  CreateNurbsSurfaceInput,
+  GeoStoreErrorCode,
+} from './store.ts'
 
 function expectStoreError(action: () => void, code: GeoStoreErrorCode): GeoStoreError {
   let caught: unknown
@@ -2734,4 +2737,114 @@ test('网格：createMesh 可带 quad 元数据（P288，复制/变换保留拓�
   const reopenedMesh = reopened.document.objects.find((entry) => entry.id === id)
   assert.ok(reopenedMesh !== undefined && reopenedMesh.kind === 'mesh')
   assert.deepEqual(reopenedMesh.quad, object.quad)
+})
+
+// ─────────────────────── 文档级 NURBS 曲面（P293） ───────────────────────
+
+/** 3×3 平面控制网 + clamped 均匀节点（双 2 度）。 */
+function nurbsSurfaceInput(): CreateNurbsSurfaceInput {
+  return {
+    degreeU: 2,
+    degreeV: 2,
+    poles: [
+      [[0, 0, 0], [0, 1, 0], [0, 2, 0]],
+      [[1, 0, 0], [1, 1, 0], [1, 2, 0]],
+      [[2, 0, 0], [2, 1, 0], [2, 2, 0]],
+    ],
+    knotsU: [0, 1],
+    multiplicitiesU: [3, 3],
+    knotsV: [0, 1],
+    multiplicitiesV: [3, 3],
+    closedU: false,
+    closedV: false,
+  }
+}
+
+test('P293 NURBS 曲面创建：sf- 前缀/共用 surface 计数器，一条 undo，保存重开一致', () => {
+  const store = new GeoStore()
+  const id = store.createNurbsSurface(nurbsSurfaceInput())
+  assert.equal(id, 'sf-1')
+  assert.equal(store.document.counters.surface, 1)
+  assert.equal(store.history.undoLabel, '创建 NURBS 曲面')
+  const def = findGeoObject(store.document, id)
+  assert.ok(def !== undefined && def.kind === 'nurbs-surface')
+  assert.deepEqual(def.poles, nurbsSurfaceInput().poles)
+  assert.deepEqual(def.knotsU, [0, 1])
+  assert.deepEqual(def.multiplicitiesV, [3, 3])
+  assert.equal(def.closedU, false)
+  assert.equal('weights' in def, false, '缺省 weights 不落空网格')
+
+  // 一条 undo / redo
+  store.undo()
+  assert.equal(findGeoObject(store.document, id), undefined)
+  assert.equal(store.document.counters.surface, 0)
+  store.redo()
+  assert.equal(findGeoObject(store.document, id)?.kind, 'nurbs-surface')
+
+  // 保存/重开：控制网随文档走（重开后极点坐标一致）。
+  const reopened = parseArchDocument(JSON.parse(serializeArchDocument(store.document)))
+  assert.equal(reopened.ok, true)
+  if (!reopened.ok) return
+  const reopenedDef = reopened.document.objects.find((entry) => entry.id === id)
+  assert.ok(reopenedDef !== undefined && reopenedDef.kind === 'nurbs-surface')
+  assert.deepEqual(reopenedDef.poles, nurbsSurfaceInput().poles)
+  assert.equal(reopenedDef.degreeU, 2)
+  assert.equal(reopenedDef.degreeV, 2)
+})
+
+test('P293 NURBS 曲面极点移动：一条 undo，撤销恢复旧坐标，非法网格零写入', () => {
+  const store = new GeoStore()
+  const id = store.createNurbsSurface(nurbsSurfaceInput())
+  const before = store.document
+  const poles = nurbsSurfaceInput().poles.map((row) =>
+    row.map((point): [number, number, number] => [point[0], point[1], point[2]]),
+  )
+  const movedRow = poles[1]
+  assert.ok(movedRow !== undefined)
+  movedRow[1] = [1, 1, 3]
+  store.updateNurbsSurface(id, { poles })
+  assert.equal(store.history.undoLabel, '更新 NURBS 曲面')
+  const moved = findGeoObject(store.document, id)
+  assert.ok(moved !== undefined && moved.kind === 'nurbs-surface')
+  assert.deepEqual(moved.poles[1]?.[1], [1, 1, 3])
+  // 表面签名/包围盒跟随新极点（文档层不缓存几何）。
+  const bounds = documentBounds(store.document)
+  assert.deepEqual(bounds?.max, [2, 2, 3])
+
+  store.undo()
+  assert.deepEqual(findGeoObject(store.document, id)?.kind, 'nurbs-surface')
+  const restored = findGeoObject(store.document, id)
+  assert.ok(restored !== undefined && restored.kind === 'nurbs-surface')
+  assert.deepEqual(restored.poles[1]?.[1], [1, 1, 0])
+
+  // 非法（重数之和对不上）零写入：文档与历史都不变。
+  const snapshot = serializeArchDocument(store.document)
+  const depth = store.history.depth
+  assert.throws(() =>
+    store.updateNurbsSurface(id, { multiplicitiesU: [2, 2] }),
+  )
+  assert.equal(serializeArchDocument(store.document), snapshot)
+  assert.equal(store.history.depth, depth)
+  void before
+})
+
+test('P293 NURBS 曲面校验：非 clamped 节点/权形状错误拒绝且零写入', () => {
+  const store = new GeoStore()
+  assert.throws(() =>
+    store.createNurbsSurface({
+      ...nurbsSurfaceInput(),
+      knotsU: [0, 0.5, 1],
+      multiplicitiesU: [2, 1, 2],
+      degreeU: 1,
+    }),
+  )
+  assert.equal(store.document.objects.length, 0)
+  assert.equal(store.history.depth, 0)
+  assert.throws(() =>
+    store.createNurbsSurface({
+      ...nurbsSurfaceInput(),
+      weights: [[1, 1, 1], [1, 1, 1]],
+    }),
+  )
+  assert.equal(store.document.objects.length, 0)
 })

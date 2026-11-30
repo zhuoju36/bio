@@ -54,6 +54,7 @@ import type {
   GeoMeshQuadDef,
   GeoMeshQuadInput,
   GeoNurbsCurveDef,
+  GeoNurbsSurfaceDef,
   GeoObjectDef,
   GeoObjectId,
   GeoObjectKind,
@@ -258,6 +259,44 @@ export interface UpdateNurbsCurvePatch {
 }
 
 /**
+ * 文档级 NURBS 曲面（P293）的新建输入。
+ *
+ * 与 `nurbs-curve` 同构：控制网自包含，极点直接存坐标；`weights` 缺省 = 非有理。
+ * 节点/重数由调用方给（客户端/工具按 clamped 均匀生成），写闸门统一校验。
+ */
+export interface CreateNurbsSurfaceInput {
+  degreeU: number
+  degreeV: number
+  poles: readonly (readonly Vec3[])[]
+  weights?: readonly (readonly number[])[]
+  knotsU: readonly number[]
+  multiplicitiesU: readonly number[]
+  knotsV: readonly number[]
+  multiplicitiesV: readonly number[]
+  closedU: boolean
+  closedV: boolean
+  style?: GeoStyle
+}
+
+/**
+ * NURBS 曲面的更新补丁。字段省略 = 保留原值；`poles` / `weights` / 节点是**整体
+ * 替换**（移动一个极点请先算完整网格，写闸门会校验极点数量与重数是否对得上）。
+ */
+export interface UpdateNurbsSurfacePatch {
+  degreeU?: number
+  degreeV?: number
+  poles?: readonly (readonly Vec3[])[]
+  weights?: readonly (readonly number[])[]
+  knotsU?: readonly number[]
+  multiplicitiesU?: readonly number[]
+  knotsV?: readonly number[]
+  multiplicitiesV?: readonly number[]
+  closedU?: boolean
+  closedV?: boolean
+  style?: Partial<GeoStyle>
+}
+
+/**
  * 注释对象的新建输入（P216）：按 `kind` 区分字段，与 HTTP 创建规格同形。
  *
  * 一次调用建一条注释；`id` 由 `counters.annotation` 分配（`an-N`），进入当前
@@ -332,6 +371,11 @@ export interface UpdateMeshPatch {
  *  - offset-curve 的带符号距离用 `offsetDistance`；
  *  - 网格几何直接收 TypedArray（由调用方把 base64 解码/合并好）。
  */
+/** 并集补丁里的有理权值：曲线 1D、曲面 2D（由各 kind 的 builder 收窄）。 */
+export type GeoNurbsWeightsPatch =
+  | readonly number[]
+  | readonly (readonly number[])[]
+
 export interface GeoObjectUpdatePatch {
   point?: Vec3
   /**
@@ -356,10 +400,24 @@ export interface GeoObjectUpdatePatch {
   /** NURBS 曲线：次数/极点/权/节点/重数/周期标志（字段缺省 = 保留原值）。 */
   degree?: number
   controlPoints?: readonly GeoPointInput[]
-  weights?: readonly number[]
+  /**
+   * 有理权值。并集补丁里曲线是 1D 数组、曲面（P293）是 2D 网格；各 kind 的
+   * builder 自己收窄——`nurbs-curve` 收到 2D 会报 `geo-invalid-patch`，反之亦然。
+   */
+  weights?: GeoNurbsWeightsPatch
   knots?: readonly number[]
   multiplicities?: readonly number[]
   periodic?: boolean
+  /** 文档级 NURBS 曲面（P293）：U/V 次数、极点网格、节点/重数、闭合标志。 */
+  degreeU?: number
+  degreeV?: number
+  poles?: readonly (readonly Vec3[])[]
+  knotsU?: readonly number[]
+  multiplicitiesU?: readonly number[]
+  knotsV?: readonly number[]
+  multiplicitiesV?: readonly number[]
+  closedU?: boolean
+  closedV?: boolean
   /**
    * 平面面：v4 用 `boundaries`（曲线 id 或旧点数组）；`origin/u/v` 是 v3 旧补丁
    * 的三点定义，三项必须同时给。
@@ -593,6 +651,27 @@ export type GeoObjectCreateInput =
       readonly knots: readonly number[]
       readonly multiplicities: readonly number[]
       readonly periodic: boolean
+      readonly style?: GeoStyle
+    }
+  | {
+      /**
+       * 文档级 NURBS 曲面（P293）：控制网自包含、不引用曲线。
+       *
+       * `poles` 必须已按 clamped 均匀节点建好（`knotsU/multiplicitiesU/...` 由
+       * 调用方给出，通常是客户端/工具用 `clampedUniformKnots` 生成）；写闸门会
+       * 逐项校验（含"节点必须是 clamped 均匀"这一本阶段限制）。
+       */
+      readonly kind: 'nurbs-surface'
+      readonly degreeU: number
+      readonly degreeV: number
+      readonly poles: readonly (readonly Vec3[])[]
+      readonly weights?: readonly (readonly number[])[]
+      readonly knotsU: readonly number[]
+      readonly multiplicitiesU: readonly number[]
+      readonly knotsV: readonly number[]
+      readonly multiplicitiesV: readonly number[]
+      readonly closedU: boolean
+      readonly closedV: boolean
       readonly style?: GeoStyle
     }
   | {
@@ -960,6 +1039,31 @@ function buildCreateDefinition(
 ): BuiltCreateDefinition {
   const style = mergeStyle(undefined, input.style)
   switch (input.kind) {
+    case 'nurbs-surface': {
+      // 控制网自包含：没有曲线要解析，直接深拷贝网格/权（撤销快照不能共享数组）。
+      const base: GeoNurbsSurfaceDef = {
+        kind: 'nurbs-surface',
+        id,
+        layerId,
+        degreeU: input.degreeU,
+        degreeV: input.degreeV,
+        poles: input.poles.map((row) => row.map(cloneVec)),
+        knotsU: [...input.knotsU],
+        multiplicitiesU: [...input.multiplicitiesU],
+        knotsV: [...input.knotsV],
+        multiplicitiesV: [...input.multiplicitiesV],
+        closedU: input.closedU,
+        closedV: input.closedV,
+      }
+      const definition =
+        input.weights === undefined
+          ? withStyle<GeoNurbsSurfaceDef>(base, style)
+          : withStyle<GeoNurbsSurfaceDef>(
+              { ...base, weights: input.weights.map((row) => [...row]) },
+              style,
+            )
+      return { definition, extraCurves: [] }
+    }
     case 'planar-surface': {
       const boundaries = resolvePlanarSurfaceInput(
         document,
@@ -1591,6 +1695,8 @@ function withLayerId(object: GeoObjectDef, layerId: GeoLayerId): GeoObjectDef {
       return { ...object, layerId }
     case 'nurbs-curve':
       return { ...object, layerId }
+    case 'nurbs-surface':
+      return { ...object, layerId }
     case 'planar-surface':
       return { ...object, layerId }
     case 'extrude-surface':
@@ -1659,6 +1765,8 @@ function withObjectId(object: GeoObjectDef, id: GeoObjectId): GeoObjectDef {
     case 'offset-curve':
       return { ...object, id }
     case 'nurbs-curve':
+      return { ...object, id }
+    case 'nurbs-surface':
       return { ...object, id }
     case 'planar-surface':
       return { ...object, id }
@@ -1731,6 +1839,7 @@ function withRemappedObjectRefs(
     case 'ellipse':
     case 'spline':
     case 'nurbs-curve':
+    case 'nurbs-surface':
     case 'mesh':
     case 'block-definition':
     case 'block-instance':
@@ -1977,6 +2086,23 @@ function offsetCurveDefOf(
  * 换了个数但没同时给 weights/knots/multiplicities 时，这里不自动伸缩（猜错只会
  * 产生一条“看起来能用”的曲线），交给写闸门的重数/长度校验报错。
  */
+/**
+ * 并集补丁的 `weights` → 曲线 1D 权值。
+ *
+ * 曲面（`nurbs-surface`）的权是 2D 网格；把它更新到曲线上是调用方错误，必须显式
+ * 拒绝（静默取第一行会得到一条形状不同的曲线）。
+ */
+function curveWeightsOf(weights: GeoNurbsWeightsPatch | undefined): number[] | undefined {
+  if (weights === undefined) return undefined
+  if (weights.some((entry) => Array.isArray(entry))) {
+    throw new GeoStoreError(
+      'geo-invalid-patch',
+      'nurbs-curve.weights 必须是 1D 数组；2D 网格只属于 nurbs-surface',
+    )
+  }
+  return [...(weights as readonly number[])]
+}
+
 function nurbsCurveDefOf(
   target: GeoNurbsCurveDef,
   patch: UpdateNurbsCurvePatch,
@@ -1996,9 +2122,64 @@ function nurbsCurveDefOf(
       patch.multiplicities === undefined ? target.multiplicities : [...patch.multiplicities],
     periodic: patch.periodic ?? target.periodic,
   }
-  if (patch.weights !== undefined) base.weights = [...patch.weights]
+  const weights = curveWeightsOf(patch.weights)
+  if (weights !== undefined) base.weights = weights
   else if (target.weights !== undefined) base.weights = [...target.weights]
   return withStyle<GeoNurbsCurveDef>(base, mergeStyle(target.style, patch.style))
+}
+
+/**
+ * 合并文档级 NURBS 曲面补丁（P293）：字段省略 = 保留原值。
+ *
+ * 极点/权/节点是**整体替换**（不是逐点增量）：移动一个极点的调用方给出完整网格，
+ * 写闸门按同一份口径校验"极点数量与重数是否对得上"。只想改一个极点请用
+ * `updateNurbsSurface` 的便捷路径或客户端纯函数先算完整网格。
+ *
+ * `weights` 的"有无"仍是语义：补丁不给就保留原状态；给了 2D 网格就整体替换。
+ */
+function nurbsSurfaceDefOf(
+  target: GeoNurbsSurfaceDef,
+  patch: GeoObjectUpdatePatch,
+): GeoNurbsSurfaceDef {
+  const poles =
+    patch.poles === undefined
+      ? target.poles.map((row) => row.map(cloneVec))
+      : patch.poles.map((row) => row.map(cloneVec))
+  const weightsPatch = patch.weights as GeoNurbsWeightsPatch | undefined
+  let weights: readonly (readonly number[])[] | undefined
+  if (weightsPatch !== undefined) {
+    if (!weightsPatch.every((entry) => Array.isArray(entry))) {
+      throw new GeoStoreError(
+        'geo-invalid-patch',
+        'nurbs-surface.weights 必须是 2D 网格（number[][]）；1D 数组只属于 nurbs-curve',
+      )
+    }
+    weights = (weightsPatch as readonly (readonly number[])[]).map((row) => [...row])
+  } else if (target.weights !== undefined) {
+    weights = target.weights.map((row) => [...row])
+  }
+  const base: GeoNurbsSurfaceDef = {
+    kind: 'nurbs-surface',
+    id: target.id,
+    layerId: target.layerId,
+    degreeU: patch.degreeU ?? target.degreeU,
+    degreeV: patch.degreeV ?? target.degreeV,
+    poles,
+    knotsU: patch.knotsU === undefined ? [...target.knotsU] : [...patch.knotsU],
+    multiplicitiesU:
+      patch.multiplicitiesU === undefined
+        ? [...target.multiplicitiesU]
+        : [...patch.multiplicitiesU],
+    knotsV: patch.knotsV === undefined ? [...target.knotsV] : [...patch.knotsV],
+    multiplicitiesV:
+      patch.multiplicitiesV === undefined
+        ? [...target.multiplicitiesV]
+        : [...patch.multiplicitiesV],
+    closedU: patch.closedU ?? target.closedU,
+    closedV: patch.closedV ?? target.closedV,
+  }
+  if (weights !== undefined) base.weights = weights
+  return withStyle<GeoNurbsSurfaceDef>(base, mergeStyle(target.style, patch.style))
 }
 
 /** 更新结果：新定义 + 旧点数组替换时新建的曲线 / 被替换下来的孤儿折线。 */
@@ -2390,6 +2571,28 @@ function updateSurfaceOf(
   document: ArchDocument,
 ): UpdatedObject {
   switch (target.kind) {
+    case 'nurbs-surface':
+      return {
+        definition: nurbsSurfaceDefOf(target, {
+          ...(patch.degreeU === undefined ? {} : { degreeU: patch.degreeU }),
+          ...(patch.degreeV === undefined ? {} : { degreeV: patch.degreeV }),
+          ...(patch.poles === undefined ? {} : { poles: patch.poles }),
+          ...(patch.weights === undefined ? {} : { weights: patch.weights }),
+          ...(patch.knotsU === undefined ? {} : { knotsU: patch.knotsU }),
+          ...(patch.multiplicitiesU === undefined
+            ? {}
+            : { multiplicitiesU: patch.multiplicitiesU }),
+          ...(patch.knotsV === undefined ? {} : { knotsV: patch.knotsV }),
+          ...(patch.multiplicitiesV === undefined
+            ? {}
+            : { multiplicitiesV: patch.multiplicitiesV }),
+          ...(patch.closedU === undefined ? {} : { closedU: patch.closedU }),
+          ...(patch.closedV === undefined ? {} : { closedV: patch.closedV }),
+          ...(patch.style === undefined ? {} : { style: patch.style }),
+        }),
+        extraCurves: [],
+        removedIds: [],
+      }
     case 'planar-surface':
       return planarSurfaceDefOf(
         target,
@@ -2772,6 +2975,19 @@ const UPDATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
     'periodic',
     'style',
   ],
+  'nurbs-surface': [
+    'degreeU',
+    'degreeV',
+    'poles',
+    'weights',
+    'knotsU',
+    'multiplicitiesU',
+    'knotsV',
+    'multiplicitiesV',
+    'closedU',
+    'closedV',
+    'style',
+  ],
   'planar-surface': ['boundaries', 'origin', 'u', 'v', 'options', 'style'],
   'extrude-surface': ['profile', 'vector', 'options', 'style'],
   'revolve-surface': ['profile', 'axisOrigin', 'axisDirection', 'angle', 'options', 'style'],
@@ -2853,7 +3069,9 @@ function updateDefOf(
         nurbsCurveDefOf(target, {
           ...(patch.degree === undefined ? {} : { degree: patch.degree }),
           ...(patch.controlPoints === undefined ? {} : { controlPoints: patch.controlPoints }),
-          ...(patch.weights === undefined ? {} : { weights: patch.weights }),
+          ...(patch.weights === undefined
+            ? {}
+            : { weights: (patch.weights as readonly number[]) }),
           ...(patch.knots === undefined ? {} : { knots: patch.knots }),
           ...(patch.multiplicities === undefined
             ? {}
@@ -2862,6 +3080,7 @@ function updateDefOf(
           ...(patch.style === undefined ? {} : { style: patch.style }),
         }, document),
       )
+    case 'nurbs-surface':
     case 'planar-surface':
     case 'extrude-surface':
     case 'revolve-surface':
@@ -2910,6 +3129,7 @@ export const UPDATE_LABELS: Readonly<Record<GeoObjectKind, string>> = {
   'trimmed-curve': '更新修剪曲线',
   'offset-curve': '更新偏移曲线',
   'nurbs-curve': '更新 NURBS 曲线',
+  'nurbs-surface': '更新 NURBS 曲面',
   'planar-surface': '更新面',
   'extrude-surface': '更新拉伸曲面',
   'revolve-surface': '更新旋转曲面',
@@ -4237,12 +4457,58 @@ export class GeoStore {
     return id
   }
 
-  /** 更新 NURBS 曲线字段；补丁语义见 {@link UpdateNurbsCurvePatch}。 */
+  /** 更新 NURBS 曲线字段;补丁语义见 {@link UpdateNurbsCurvePatch}。 */
   updateNurbsCurve(id: GeoObjectId, patch: UpdateNurbsCurvePatch): void {
     const target = this.#require(id)
     if (target.kind !== 'nurbs-curve') throw kindMismatch(id, 'NURBS 曲线')
     this.#commit(UPDATE_LABELS['nurbs-curve'], (document) =>
       replaceObject(document, id, nurbsCurveDefOf(target, patch, this.#document)),
+    )
+  }
+
+  // ───────────────────── 文档级 NURBS 曲面（P293） ─────────────────────
+  //
+  // 与 nurbs-curve 同一份取舍：控制网自包含，一次公开写 = 一条 undo，校验失败
+  // 零写入。区别是显示/编辑走 native sidecar（wasm 没有控制网能力），但**文档
+  // 语义不依赖内核**：没有 sidecar 也能保存/重开/撤销这份控制网。
+
+  /** 新建 NURBS 曲面；id 是 `sf-N`，共用 `counters.surface`。 */
+  createNurbsSurface(input: CreateNurbsSurfaceInput): GeoObjectId {
+    const id = nextGeoObjectId('nurbs-surface', this.#document.counters)
+    const built = buildCreateDefinition(
+      {
+        kind: 'nurbs-surface',
+        degreeU: input.degreeU,
+        degreeV: input.degreeV,
+        poles: input.poles,
+        ...(input.weights === undefined ? {} : { weights: input.weights }),
+        knotsU: input.knotsU,
+        multiplicitiesU: input.multiplicitiesU,
+        knotsV: input.knotsV,
+        multiplicitiesV: input.multiplicitiesV,
+        closedU: input.closedU,
+        closedV: input.closedV,
+        ...(input.style === undefined ? {} : { style: input.style }),
+      },
+      id,
+      this.#document.currentLayerId,
+      this.#document,
+      this.#document.counters,
+    )
+    this.#commit('创建 NURBS 曲面', (document) => ({
+      ...document,
+      objects: [...document.objects, built.definition],
+      counters: withCounterBumped(document.counters, 'nurbs-surface'),
+    }))
+    return id
+  }
+
+  /** 更新 NURBS 曲面字段；补丁语义见 {@link UpdateNurbsSurfacePatch}。 */
+  updateNurbsSurface(id: GeoObjectId, patch: UpdateNurbsSurfacePatch): void {
+    const target = this.#require(id)
+    if (target.kind !== 'nurbs-surface') throw kindMismatch(id, 'NURBS 曲面')
+    this.#commit(UPDATE_LABELS['nurbs-surface'], (document) =>
+      replaceObject(document, id, nurbsSurfaceDefOf(target, patch)),
     )
   }
 
