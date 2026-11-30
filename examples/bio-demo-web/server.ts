@@ -278,6 +278,7 @@ import { recordEditRequest, stateWithHistory } from './src/struct-history.ts'
 import { structDefinitionTools } from './src/struct-tools-definitions.ts'
 import { structEditTools } from './src/struct-tools-edit.ts'
 import { structProjectTools } from './src/struct-tools-project.ts'
+import { structSessionTools } from './src/struct-tools-session.ts'
 import { helpTools, listManualTopics } from './src/struct-tools-help.ts'
 import {
   STRUCT_EVENT_NAMES,
@@ -812,16 +813,42 @@ const structDefinitionToolHandles = structDefinitionTools({
 }).map((tool) => host.bio.tools.register(tool))
 
 /**
- * 项目级 AI 工具（保存 / 打开 / 导出结果 / 导出模型）也在宿主登记。
+ * 项目级 AI 工具（保存 / 打开 / 新建工作区 / 导出结果 / 导出模型）也在宿主登记。
  *
- * 它们读写的是**磁盘项目**，依赖宿主的 `DocumentSession` 归属与工作区根解析器
- * （`workspaceProjects`），见 `src/struct-tools-project.ts` 文件头。能力过滤口径
- * 与编辑类相同：`struct.*` 命名空间，cad-only 下不可见、不可调。
+ * 它们读写的是**磁盘项目**，依赖宿主的 `DocumentSession` 归属与工作区根
+ * （`workspaceProjects` / `workspaceRoots`），见 `src/struct-tools-project.ts` 文件头。
+ * 能力过滤口径与编辑类相同：`struct.*` 命名空间，cad-only 下不可见、不可调。
  */
 const structProjectToolHandles = structProjectTools({
   analysis: currentStructAnalysis,
   session: () => documentSession,
   projects: () => workspaceProjects,
+  roots: () => workspaceRoots,
+}).map((tool) => host.bio.tools.register(tool))
+
+/**
+ * 模型锁 AI 工具（`struct.set_model_lock` / `struct.unlock_model`）在宿主登记。
+ *
+ * 锁态与结果清空都是宿主能力：`setLock` 注入唯一写锁入口 `setServerModelLock`
+ * （顺带推 `struct/lock-changed`），`clearResults` 复用结果持久化门面（内存 + 磁盘
+ * 一起删，与 `POST /api/struct/results/clear` 同源）。`isSolving` 与
+ * `respondSolveInProgress` 同一判据，避免工具只看到主线程求解、漏掉 worker/sidecar
+ * 在途时与解锁竞争。见 `src/struct-tools-session.ts` 文件头。
+ */
+const structSessionToolHandles = structSessionTools({
+  analysis: currentStructAnalysis,
+  session: () => documentSession,
+  setLock: (locked) => setServerModelLock(locked),
+  clearResults: (analysis) => resultPersistence.clearResults(analysis),
+  isSolving: () => {
+    try {
+      return solveBackend.isRunning() || host.ctx.structAnalysis.solving === true
+    } catch {
+      // 装配切换中：读不到就按"没在求解"处理，与 respondSolveInProgress 的
+      // read 路径保持一致；真正的写入口仍会在服务层再拒绝一次。
+      return false
+    }
+  },
 }).map((tool) => host.bio.tools.register(tool))
 
 /**
@@ -953,6 +980,7 @@ function shutdown(): void {
   for (const handle of structEditToolHandles) handle()
   for (const handle of structDefinitionToolHandles) handle()
   for (const handle of structProjectToolHandles) handle()
+  for (const handle of structSessionToolHandles) handle()
   // 原生控制网 sidecar 是长驻子进程：先释放 session 再关进程，避免留下孤儿。
   void nativeSurfaceService.close().catch(() => {})
   server.close()
