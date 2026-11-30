@@ -1,8 +1,9 @@
 /**
  * 结构编排的工具表（ADR-0016）。
  *
- * 把 `ctx.structAnalysis` 的编排能力暴露成**模型与脚本可调用**的三个工具：
- * `struct.run`（跑一遍）、`struct.check`（规范验算）、`struct.query_result`（查当前结果状态）。
+ * 把 `ctx.structAnalysis` 的编排能力暴露成**模型与脚本可调用**的工具表：
+ * `struct.run`（跑一遍）、`struct.check`（规范验算）、`struct.query_result`（查当前结果状态）、
+ * `struct.validate`（只读校验当前文档、返回 issues）等。
  *
  * ## 这里**不含**结构计算
  *
@@ -16,11 +17,11 @@
  *     为什么不能拿旧结果凑合；编排层拒绝的消息**原样透传**（并发、工况名拼错、
  *     未登记的验算 id 都已自带修法，改写只会丢信息）。
  *
- * ## 三个工具都是 `impact: 'read'`
+ * ## 这些工具都是 `impact: 'read'`
  *
  * 它们不改文档：`run` 是幂等重算（结果不入文档，ADR-0017 §一），
- * `check` 只读结果，`query_result` 只读状态。因此**都不需要确认闸门**——
- * 确认只该为"用户拿不回来的操作"而弹（ADR-0016 §八）。
+ * `check` 只读结果，`query_result` 只读状态，`validate` 只读文档自洽性。
+ * 因此**都不需要确认闸门**——确认只该为"用户拿不回来的操作"而弹（ADR-0016 §八）。
  *
  * ## 一条刻意的取舍：不返回原始数组，但**分平动/转动**
  *
@@ -84,6 +85,7 @@ import type {
   CheckResult,
   CheckSummary,
   CaseResult,
+  DocumentIssue,
   ElementLocalEndForces,
   SolveResult,
 } from '@zhuoju36/bio-struct-analysis'
@@ -133,6 +135,18 @@ const CAPACITY_TOOL_NAME = 'struct.capacity'
 
 /** 阶段化求解工具名。 */
 const RUN_STAGED_TOOL = 'struct.run_staged'
+
+/** 文档校验工具名（错误文案与定义处用同一份）。 */
+const VALIDATE_TOOL = 'struct.validate'
+
+/**
+ * `struct.validate` 最多回多少条 issues。
+ *
+ * 一份被批量改坏的文档可能有几百条 error；全塞进上下文既挤掉后续推理，
+ * 也读不出重点。200 条足以覆盖"先修哪几类"的决策，其余用 `truncated` +
+ * `total` 如实说明，不把截断伪装成"只有这些"。
+ */
+const VALIDATE_ISSUE_LIMIT = 200
 
 /* ────────────────────────────── 极值摘要 ────────────────────────────── */
 
@@ -3325,14 +3339,215 @@ function runStagedTool(deps: StructToolDeps): ToolDescriptor {
   })
 }
 
+/* ────────────────────────────── struct.validate ────────────────────────────── */
+
+/** 工具输出里的问题条目：`subject` 统一成字符串（实体 id 与字段路径都能放）。 */
+interface IssueSummary {
+  readonly code: string
+  readonly severity: 'error' | 'warning'
+  readonly message: string
+  readonly subject?: string
+}
+
+/** `issue.subject` 是 number（实体 id）或 string（字段路径）；统一成可读字符串。 */
+function subjectText(subject: DocumentIssue['subject']): string | undefined {
+  if (subject === undefined) return undefined
+  return typeof subject === 'number' ? `#${subject}` : subject
+}
+
+/** 校验报告 → 一句**可操作**的结论（说清"先修什么、修完干什么"）。 */
+function validateNote(input: {
+  readonly ok: boolean
+  readonly errorCount: number
+  readonly warningCount: number
+  readonly total: number
+  readonly shown: number
+  readonly analysisBlocked: boolean
+}): string {
+  const counts =
+    `${input.errorCount} 条 error、${input.warningCount} 条 warning` +
+    (input.shown < input.total ? `（issues 只列前 ${input.shown}/${input.total} 条）` : '')
+  if (input.ok) {
+    return (
+      `文档自洽：${counts}。可以 struct.run；要判断"满足规范"仍必须 struct.check（计算 ≠ 验算）。` +
+      (input.analysisBlocked
+        ? '注意：文档是宽松打开的，分析禁令仍在——改完要重新 struct.open 才能求解。'
+        : '')
+    )
+  }
+  return (
+    `文档有 ${input.errorCount} 条 error：${counts}。` +
+    '先按 issues 的 code + subject 逐项修（改完重新 struct.validate 复核）；' +
+    '有 error 时 struct.run 会拒绝，不要先跑求解。' +
+    (input.analysisBlocked
+      ? '当前是宽松打开，分析禁令在打开时就已判定；修好后需重新 struct.open 才能恢复求解。'
+      : '')
+  )
+}
+
+/**
+ * `struct.validate`：**只读**校验当前文档，返回 issues。
+ *
+ * ## 为什么调用 `check()` 而不是读上次事件的 `documentIssues()`
+ *
+ * `documentIssues()` 是"最近一次 open/edit 之后"的展示口径快照；
+ * 而模型问"现在坏在哪"要的是**此刻**的结论。`check()` 用当前注入的特化注册表
+ * 现算一份（与 `struct.run` 求解前那次校验同一份实现），不写文档、不发事件、
+ * 不进撤销栈。两者平时一致，但特化插件在 open 之后才装载时只有前者是新的。
+ *
+ * ## 为什么只校验"当前文档"而不接受 document 参数
+ *
+ * 打开候选文档是 `struct.open`（或 `POST /api/struct/document/open`）的事；
+ * 让校验工具也接受整份文档会造出第二条"打开"路径，并让工具参数大到模型放不下。
+ * 需要校验磁盘上的文件时先 `struct.open`，校验后再决定是否编辑。
+ *
+ * ## 为什么只列前 200 条
+ *
+ * 见 {@link VALIDATE_ISSUE_LIMIT}：`truncated` + `total` 如实说明截断，
+ * 不把"没列出来"伪装成"不存在"。计数永远按**全部** issues 统计。
+ */
+function validateTool(deps: StructToolDeps): ToolDescriptor {
+  return defineTool({
+    name: VALIDATE_TOOL,
+    impact: 'read',
+    execution: 'server',
+    description:
+      '只读校验**当前已打开**的结构文档：按当前装配的特化插件现算问题清单，' +
+      '返回 error / warning 计数与前若干条 issues（code / severity / message / subject）。' +
+      '不改文档、不进撤销栈、不需要用户确认。' +
+      '用途：改完模型后确认"还有没有 error"、打开坏文档后定位修哪里。' +
+      '有 error 时 struct.run 会拒绝；要判断"满足规范"请用 struct.check（计算 ≠ 验算）。' +
+      '没有打开文档时返回可操作错误，而不是"没有问题"。',
+    parameters: {},
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          ok: {
+            type: 'boolean',
+            required: true,
+            description: '是否没有 error 级问题（warning 不影响；与校验器 report.ok 同义）',
+          },
+          errorCount: { type: 'number', required: true, description: 'error 级问题条数（全量）' },
+          warningCount: {
+            type: 'number',
+            required: true,
+            description: 'warning 级问题条数（全量，不阻止只读查看）',
+          },
+          total: { type: 'number', required: true, description: '问题总条数（全量）' },
+          truncated: {
+            type: 'boolean',
+            required: true,
+            description: 'issues 是否被截断（true = 只列了前若干条，计数仍是全量）',
+          },
+          analysisBlocked: {
+            type: 'boolean',
+            required: true,
+            description: '当前是否为宽松打开（分析被禁止；修好后要重新 struct.open）',
+          },
+          issues: {
+            type: 'array',
+            required: true,
+            description: '问题清单（最多前 200 条）',
+            items: {
+              type: 'object',
+              properties: {
+                code: { type: 'string', required: true, description: '稳定机器码，便于定位与检索' },
+                severity: {
+                  type: 'string',
+                  required: true,
+                  enum: ['error', 'warning'],
+                  description: 'error 阻止求解；warning 是降级信息',
+                },
+                message: { type: 'string', required: true, description: '可操作的说明：缺什么、怎么补' },
+                subject: {
+                  type: 'string',
+                  description: '相关对象：实体 id（形如 #12）或字段路径',
+                },
+              },
+            },
+          },
+          note: { type: 'string', required: true, description: '一句话结论与下一步' },
+        },
+      },
+      render: (_args, value) => [
+        {
+          type: 'text',
+          text: value.ok
+            ? `文档校验通过：0 条 error、${value.warningCount} 条 warning`
+            : `文档有 ${value.errorCount} 条 error、${value.warningCount} 条 warning` +
+              (value.truncated ? `（issues 只列前 ${value.issues.length}/${value.total} 条）` : ''),
+        },
+      ],
+    },
+    execute() {
+      let report
+      try {
+        report = deps.analysis.check()
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (message.includes('还没有打开文档')) {
+          throw new Error(
+            `当前没有打开的结构文档，无法校验：请先 struct.open 打开一个工作区项目` +
+              `（或从界面打开），再调用 ${VALIDATE_TOOL}；没有文档时"没有问题"不是正确答案。`,
+          )
+        }
+        throw error
+      }
+
+      let analysisBlocked = false
+      try {
+        analysisBlocked = deps.analysis.analysisBlocked() === true
+      } catch {
+        // 分析禁令是附加信息：读不到不影响校验结果本身，按"未知"报 false。
+      }
+
+      const all = report.issues
+      let errorCount = 0
+      for (const issue of all) {
+        if (issue.severity === 'error') errorCount += 1
+      }
+      const warningCount = all.length - errorCount
+      const shown = all.slice(0, VALIDATE_ISSUE_LIMIT)
+      const issues: readonly IssueSummary[] = shown.map((issue) => {
+        const subject = subjectText(issue.subject)
+        return {
+          code: issue.code,
+          severity: issue.severity,
+          message: issue.message,
+          ...(subject === undefined ? {} : { subject }),
+        }
+      })
+
+      return {
+        ok: report.ok,
+        errorCount,
+        warningCount,
+        total: all.length,
+        truncated: all.length > issues.length,
+        analysisBlocked,
+        issues,
+        note: validateNote({
+          ok: report.ok,
+          errorCount,
+          warningCount,
+          total: all.length,
+          shown: issues.length,
+          analysisBlocked,
+        }),
+      }
+    },
+  })
+}
+
 /* ────────────────────────────── 组装 ────────────────────────────── */
 
 /**
  * 组装结构工具表。
  *
- * 顺序是**稳定**的（`run` → `check` → `query_result`）：模型侧的工具定义一变，
- * KV 缓存就从第一个变化的 schema token 起失效（ADR-0016 §七），
- * 因此同一组依赖每次必须给出同样的顺序。
+ * 顺序是**稳定**的（`get_document` → `run` → `check` → `query_result` → …）：
+ * 模型侧的工具定义一变，KV 缓存就从第一个变化的 schema token 起失效
+ * （ADR-0016 §七），因此同一组依赖每次必须给出同样的顺序。
  */
 export function structTools(deps: StructToolDeps): readonly ToolDescriptor[] {
   return [
@@ -3342,5 +3557,6 @@ export function structTools(deps: StructToolDeps): readonly ToolDescriptor[] {
     queryResultTool(deps),
     capacityTool(deps),
     runStagedTool(deps),
+    validateTool(deps),
   ]
 }
