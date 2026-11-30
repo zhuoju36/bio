@@ -161,7 +161,7 @@ function undoSteps(harness: Harness): number {
 
 /* ────────────────────────────── 参数 / 只读 ────────────────────────────── */
 
-test('工具表：17 个编辑工具，名字与顺序稳定；三个只读 + 十二个可逆 + undo/redo', () => {
+test('工具表：29 个编辑工具，名字与顺序稳定；三个只读 + 二十六个可逆（含 undo/redo）', () => {
   const harness = createHarness()
   assert.deepEqual(
     harness.tools.map((tool) => `${tool.name}:${tool.impact}`),
@@ -179,6 +179,17 @@ test('工具表：17 个编辑工具，名字与顺序稳定；三个只读 + �
       'struct.update_members:reversible',
       'struct.delete_members:reversible',
       'struct.add_member:reversible',
+      'struct.add_joint:reversible',
+      'struct.delete_joint:reversible',
+      'struct.add_support:reversible',
+      'struct.update_support:reversible',
+      'struct.delete_support:reversible',
+      'struct.add_link:reversible',
+      'struct.update_link:reversible',
+      'struct.delete_link:reversible',
+      'struct.add_rigid_link:reversible',
+      'struct.update_rigid_link:reversible',
+      'struct.delete_rigid_link:reversible',
       'struct.add_load:reversible',
       'struct.add_span_point_load:reversible',
       'struct.remove_load:reversible',
