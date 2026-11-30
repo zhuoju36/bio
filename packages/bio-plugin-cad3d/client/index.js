@@ -212,7 +212,6 @@ import {
   openNurbsKnotInsertDialog,
   openNurbsKnotRemoveDialog,
   openNurbsWeightDialog,
-  openPointDialog,
   openRevolveSurfaceDialog,
   openSectionDialog,
   openSelectFilterDialog,
@@ -3597,6 +3596,32 @@ export default {
           if (pickController.isActive()) pickController.cancel()
           return drawController.start('polyline')
         },
+        // P267：点/圆/椭圆/弧/样条/控制点曲线与 line/polyline 共用同一个绘制
+        // 状态机；命令 id 不变，功能区入口改为交互式。
+        startDrawPoint: () => {
+          if (pickController.isActive()) pickController.cancel()
+          return drawController.start('point')
+        },
+        startDrawCircle: () => {
+          if (pickController.isActive()) pickController.cancel()
+          return drawController.start('circle')
+        },
+        startDrawArc: () => {
+          if (pickController.isActive()) pickController.cancel()
+          return drawController.start('arc')
+        },
+        startDrawEllipse: () => {
+          if (pickController.isActive()) pickController.cancel()
+          return drawController.start('ellipse')
+        },
+        startDrawSpline: () => {
+          if (pickController.isActive()) pickController.cancel()
+          return drawController.start('spline')
+        },
+        startDrawNurbs: () => {
+          if (pickController.isActive()) pickController.cancel()
+          return drawController.start('nurbs')
+        },
       },
     })
 
@@ -3605,9 +3630,9 @@ export default {
       notify,
       refreshRibbon: () => api.refreshRibbon?.(),
       actions: {
-        pointDialog: () => openPointDialog(api, { session: geoSession }),
-        startLine: () => pickController.startLine(),
-        startPolyline: () => pickController.startPolyline(),
+        // P267：点/直线/多段线/圆/弧/椭圆/样条/控制点曲线的主入口已改为
+        // 交互式绘制（`createGeoDrawCommands`）；这里保留的拾取动作只服务
+        // 曲面、注释、测量等仍按“点选已有点/网格”工作的命令。
         startSurface: () => pickController.startSurface(),
         startExtrudeSurface: () => pickController.startExtrudeSurface(),
         startRevolveSurface: () => pickController.startRevolveSurface(),
@@ -3738,11 +3763,6 @@ export default {
             parameter: built.parameter,
           }
         },
-        startCircle: () => pickController.startCircle(),
-        startArc: () => pickController.startArc(),
-        startEllipse: () => pickController.startEllipse(),
-        startSpline: () => pickController.startSpline(),
-        startNurbs: () => pickController.startNurbs(),
         /** 权重编辑：命令层先定“哪条曲线 + 第几个极点”，对话框只收权重。 */
         nurbsWeight: () => {
           const target = nurbsWeightTarget(geoSession.getState())
@@ -8252,6 +8272,8 @@ export default {
     if (doc !== null) doc.addEventListener('keydown', onClipboardKeyDown)
     // P256/C4：视口 Space = 重复上一命令（命令栏里由 dock 自己处理，不重复触发）。
     if (doc !== null) doc.addEventListener('keydown', onViewportRepeatKeyDown)
+    // P267：视口/body 聚焦时 Delete/Backspace 删除选中（与 delete 命令同一条 undo）。
+    if (doc !== null) doc.addEventListener('keydown', onViewportDeleteKeyDown)
 
     /** 命令 id 是否真实存在：注册表 + 只读的状态命令（不在功能区注册）。 */
     function commandExists(commandId) {
@@ -8882,6 +8904,46 @@ export default {
       event.preventDefault?.()
       event.stopPropagation?.()
       repeatLastCommand()
+    }
+
+    /**
+     * Delete/Backspace 删除选中对象（P267）。
+     *
+     * 与命令 `cad3d.geo.delete` 走同一个命令描述符/同一个 deleteSelected 动作，
+     * 因此是一条 undo、组/子对象/引用保护语义完全一致。守卫顺序：
+     *  - 输入框/对话框聚焦时 Backspace 属于文本编辑，不抢；
+     *  - 只有视口/body 聚焦时才响应（避免在左栏列表里误删）；
+     *  - 绘制/拾取/命令选择阶段由各自会话消费键盘，不并发删除。
+     *
+     * 无选择时给提示而不是进入“选择阶段”：用户按 Delete 的意图是删除，
+     * 不是启动一条等待选择的命令。
+     */
+    function onViewportDeleteKeyDown(event) {
+      if (event?.defaultPrevented === true) return
+      const key = event?.key
+      if (key !== 'Delete' && key !== 'Backspace') return
+      if (event?.ctrlKey === true || event?.metaKey === true || event?.altKey === true) return
+      if (shortcutBlockedReason(event.target) !== null) return
+      if (!viewportKeyboardTarget(event.target)) return
+      if (interactiveSessionBusy()) return
+      // 正在拖 Gumball / 控制点时，Delete 属于那次拖拽的键位语义，不能顺手
+      // 把正在拖的对象删掉。
+      if (geoOverlay?.gumballDragInfo?.() != null || geoOverlay?.controlPointDragInfo?.() != null) {
+        return
+      }
+      const sub = subSelection.snapshot()
+      const hasSubObjects = sub.mode === true && sub.selections.length > 0
+      if (!hasSubObjects && selectedObjectIds(geoSession.getState()).length === 0) {
+        event.preventDefault?.()
+        event.stopPropagation?.()
+        notify('没有选中对象：先在视口点选对象，再按 Delete 删除。', 'warn')
+        return
+      }
+      const command = commandRegistry.get('cad3d.geo.delete')
+      if (command === undefined) return
+      event.preventDefault?.()
+      event.stopPropagation?.()
+      void command.run()
     }
 
     /** 状态栏常驻项：文案/颜色是函数，会话变化后只需 handle.update()。 */
@@ -9852,6 +9914,8 @@ export default {
       // NURBS（阶段 B）：摘要 + 采样折线 + 控制点组/控制网，验收不必再读内部结构。
       // 实际画出的曲线（非模型数据）：验收确认 NURBS 确实进入绘制层。
       drawnCurves: () => geoOverlay?.curveInfo?.() ?? null,
+      /** P267：视口实际画出的多段线（顶点/线段数），验证据此确认偶数段没丢。 */
+      polylineRender: () => geoOverlay?.polylineRenderInfo?.() ?? null,
       // 注释（P217）：实际画出的标签/线段 + 文档摘要 + 只读测量结果。
       annotations: () => geoOverlay?.annotationInfo?.() ?? null,
       annotation: (objectId) => {
@@ -10194,6 +10258,7 @@ export default {
       // P210：Ctrl/⌘+C/X/V 的文档级监听同样要摘掉。
       doc?.removeEventListener?.('keydown', onClipboardKeyDown)
       doc?.removeEventListener?.('keydown', onViewportRepeatKeyDown)
+      doc?.removeEventListener?.('keydown', onViewportDeleteKeyDown)
       clearCPlaneDetailHint()
       viewControlsCleanupView?.controls?.removeEventListener?.(
         'change',

@@ -1,0 +1,137 @@
+演示服务 PID=100170（端口 5298，数据 /tmp/p267-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5298
+PASS 演示服务就绪（arch-scheme）
+PASS bio-ui dist 含 P235 dock 模块
+PASS 功能区有「直线（绘制）」按钮
+PASS 功能区有「多段线（绘制）」按钮
+PASS 功能区有「点（绘制）」按钮（cad3d.geo.point）
+PASS 功能区有「圆（绘制）」按钮（cad3d.geo.circle）
+PASS 功能区有「弧（绘制）」按钮（cad3d.geo.arc）
+PASS 功能区有「椭圆（绘制）」按钮（cad3d.geo.ellipse）
+PASS 功能区有「样条（绘制）」按钮（cad3d.geo.spline）
+PASS 功能区有「控制点曲线（绘制）」按钮（cad3d.geo.nurbs）
+PASS 旧「先建点再选点」直线按钮已从功能区移除
+PASS 旧「先建点再选点」多段线按钮已从功能区移除
+PASS 曲线创建命令位于「曲线」页
+PASS ?circle 帮助指向交互式圆命令：圆（绘制）（cad3d.geo.circle）；别名：c / circle
+PASS 创建直线 A：进入 line 模式：line
+PASS 创建后选中直线 A
+PASS 空白单击清空选择：[]
+PASS 点中对象仍选中：["cv-1"]
+PASS Shift 修饰键事件不报错（语义回归见下）
+PASS 创建直线 B：进入 line 模式：line
+PASS 直线 B 的终点在框外（交叉测试前提）：{"x":836.5034161263442,"y":389.6874886213447}
+PASS 空白处按下拖动出现框选矩形
+PASS 窗口框选（左→右）选中完全包含的直线 A
+PASS 窗口框选不包含只穿过边界的直线 B
+PASS 右→左拖框使用交叉选择样式
+PASS 交叉框选（右→左）选中 A 与穿过边界的 B：["cv-1","cv-2"]
+截图 /tmp/p267-01-box-select.png
+PASS Shift 追加选择第二个对象：["cv-1","cv-2"]
+PASS Ctrl 点击切换掉已选对象：["cv-1"]
+PASS Delete 删除选中对象
+PASS Delete 只产生一条 undo：3
+PASS 删除后清空选择
+undo：Delete 撤销
+PASS 一条 undo 恢复被 Delete 删除的对象
+PASS delete 命令与 Delete 键共用一条 undo 口径
+undo：delete 命令撤销
+PASS delete 命令同样一条 undo 恢复
+PASS 无选择按 Delete 给出提示：没有选中对象：先在视口点选对象，再按 Delete 删除。
+PASS 无选择按 Delete 不产生 undo
+PASS 输入框聚焦时 Delete/Backspace 不误删对象
+undo：清空框选测试直线 B
+undo：清空框选测试直线 A
+PASS 启动多段线逐段预览：进入 polyline 模式：polyline
+PASS 多段线第 1 次点击写入 1 个顶点：[[0,0,0]]
+PASS 多段线第 1 段绘制中有实时预览（1 段）：{"path":2,"points":2}
+PASS 多段线第 2 次点击写入 2 个顶点：[[0,0,0],[1,0,0]]
+PASS 多段线第 2 段绘制中有实时预览（2 段）：{"path":3,"points":3}
+PASS 多段线第 3 次点击写入 3 个顶点：[[0,0,0],[1,0,0],[1,1,0]]
+PASS 多段线第 3 段绘制中有实时预览（3 段）：{"path":4,"points":4}
+PASS 多段线第 4 次点击写入 4 个顶点：[[0,0,0],[1,0,0],[1,1,0],[0,1,0]]
+PASS 多段线第 4 段绘制中有实时预览（4 段）：{"path":5,"points":5}
+PASS 多段线第 5 次点击写入 5 个顶点：[[0,0,0],[1,0,0],[1,1,0],[0,1,0],[0,2,0]]
+PASS 多段线创建为 polyline 对象
+PASS 多段线写入 5 个顶点：[[0,0,0],[1,0,0],[1,1,0],[0,1,0],[0,2,0]]
+PASS 多段线开放（未闭合）
+PASS 视口画出 5 顶点 / 4 线段（偶数段不丢）：{"id":"cv-1","vertexCount":5,"segmentCount":4}
+PASS 多段线只占一条 undo：1
+截图 /tmp/p267-02-polyline.png
+undo：撤销多段线
+PASS 启动点绘制：进入 point 模式：point
+PASS 点绘制预览只显示位置标记（不画假线段）：{"visible":true,"points":[[1,1,0]],"path":[],"closed":false,"mode":"point","cursor":[1,1,0],"objectCount":1}
+PASS 创建的是点对象
+PASS 点坐标直写并落在点击位置：[1,1,0]
+PASS 点创建后选中
+PASS 点只占一条 undo：1
+undo：撤销点
+PASS 启动圆绘制：进入 circle 模式：circle
+PASS 圆绘制中有闭合采样预览：{"path":64,"closed":true}
+PASS 圆预览采样点半径都等于圆心到光标的距离：[1,1,1]
+PASS 创建的是圆对象
+PASS 圆坐标直写：中心/半径（不引用点对象）：{"center":[0,0,0],"radius":1}
+PASS 圆法向来自当前工作平面
+PASS 圆只占一条 undo：1
+截图 /tmp/p267-03-circle.png
+undo：撤销圆
+PASS 启动椭圆绘制：进入 ellipse 模式：ellipse
+PASS 椭圆第三点前有闭合预览：{"path":64}
+PASS 创建的是椭圆对象
+PASS 椭圆半轴来自中心到两个轴端点的距离：{"major":2,"minor":1}
+PASS 椭圆满足长半轴 ≥ 短半轴约束
+PASS 椭圆只占一条 undo：1
+undo：撤销椭圆
+PASS 启动三点弧：进入 arc 模式：arc
+PASS 三点弧第二点后有真实弧线预览：{"path":33}
+PASS 创建的是弧对象
+PASS 三点弧坐标直写 start/through/end：{"start":[-1,0,0],"through":[0,1,0],"end":[1,0,0]}
+PASS 三点弧只占一条 undo：1
+undo：撤销三点弧
+PASS 启动圆心起终点弧：进入 arc 模式：arc
+PASS 弧提示行提供「圆心起终点」切换选项
+PASS 点击切换为圆心起终点口径
+PASS 圆心模式创建的是弧对象
+PASS 圆心起终点弧换算成 start/end 坐标：{"start":[1,0,0],"end":[0,1,0]}
+PASS 圆心起终点弧的 through 落在四分之一弧中点：[0.7071067811865476,0.7071067811865475,0]
+undo：撤销圆心起终点弧
+PASS 启动样条绘制：进入 spline 模式：spline
+PASS 样条有真实采样曲线预览（不是标记连线）：{"path":17}
+PASS 创建的是样条对象
+PASS 样条坐标直写 3 个拟合点：[[0,0,0],[1,1,0],[2,0,0]]
+PASS 样条只占一条 undo：1
+undo：撤销样条
+PASS 启动控制点曲线：进入 nurbs 模式：nurbs
+PASS 控制点曲线有真实 NURBS 采样预览：{"path":65}
+PASS 创建的是 NURBS 曲线对象
+PASS 控制点曲线坐标直写 3 个极点：[[0,0,0],[1,1,0],[2,0,0]]
+PASS NURBS 次数/节点按极点数自动推导（2 次 clamped uniform）：{"degree":2,"knots":[0,1],"mults":[3,3]}
+PASS 控制点曲线只占一条 undo：1
+截图 /tmp/p267-04-spline-nurbs.png
+undo：撤销控制点曲线
+PASS 启动圆（Esc 测试）：进入 circle 模式：circle
+PASS Esc 结束绘制会话
+PASS Esc 取消零写入（对象数不变）
+PASS Esc 取消不产生 undo
+PASS Esc 后预览清除
+PASS 启动样条（Esc 测试）：进入 spline 模式：spline
+PASS 样条 Esc 取消零写入
+PASS 启动圆（非法输入测试）：进入 circle 模式：circle
+PASS 非法坐标在命令历史内联报错：「a」不是有效数字；坐标只接受有限数值。
+PASS 非法输入留在绘制态并显示原因
+PASS 非法输入零写入
+PASS 创建 Delete 验收直线：进入 line 模式：line
+PASS Backspace 与 Delete 同一条 undo 口径
+undo：撤销键盘删除
+截图 /tmp/p267-05-final.png
+PASS 0 pageerror
+PASS 0 非预期 console error
+PASS 0 原生 dialog
+PASS 曲线创建全程没有产生点对象
+
+断言：110/110 通过
+
+# P267 验收日志（选择/框选/Delete + 交互式曲线创建）
+- 时间：2026-11-30T04:27:15.126Z
+- 端口：5298（BIO_PROFILE=arch-scheme）
+- 结论：PASS（110/110，失败 0）

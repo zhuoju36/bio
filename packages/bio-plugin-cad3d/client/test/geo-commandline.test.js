@@ -27,7 +27,7 @@ import {
 
 /** 题目点名要求的别名 → 命令 id（顺序无关）。 */
 const REQUIRED_ALIASES = Object.freeze({
-  // P236：line/pl 指向交互式绘制；旧点选命令仍可用完整 id 执行。
+  // P236/P267：line/pl 与曲线创建短名都指向交互式绘制；旧点选命令已移除。
   l: 'cad3d.draw.line',
   line: 'cad3d.draw.line',
   pl: 'cad3d.draw.polyline',
@@ -40,6 +40,7 @@ const REQUIRED_ALIASES = Object.freeze({
   ellipse: 'cad3d.geo.ellipse',
   s: 'cad3d.geo.spline',
   spline: 'cad3d.geo.spline',
+  nurbs: 'cad3d.geo.nurbs',
   p: 'cad3d.geo.point',
   point: 'cad3d.geo.point',
   m: 'cad3d.edit.move',
