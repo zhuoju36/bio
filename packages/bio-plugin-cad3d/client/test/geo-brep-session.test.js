@@ -734,3 +734,98 @@ test('P261 extractFace：一次 POST 带 brepBase64/faceId，返回单面快照�
   assert.equal(calls.length, 1)
   session.release?.()
 })
+
+test('P266 extractFaces/splitFaces：多面走一个请求，面号升序去重；坏参数零请求', async () => {
+  const snapshot = (faceCount) => ({
+    ok: true,
+    brepBase64: 'AAAA',
+    topology: { solid: false, faces: Array.from({ length: faceCount }, () => ({ area: 16, triangleCount: 2 })), edges: [] },
+    mesh: { positionsBase64: 'AA==', indicesBase64: 'AA==', triangleCount: faceCount * 2, vertexCount: 4 },
+    area: 16 * faceCount,
+    bounds: { min: [0, 0, 0], max: [4, 4, 0] },
+    valid: true,
+  })
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_BREP_ENDPOINTS.extractFaces]: () => response(200, snapshot(2)),
+    [GEO_BREP_ENDPOINTS.split]: () =>
+      response(200, {
+        ok: true,
+        parts: [
+          { faceIds: [0], snapshot: snapshot(1) },
+          { faceIds: [1], snapshot: snapshot(1) },
+        ],
+      }),
+  })
+  const session = createGeoBrepSession({ fetchImpl })
+  const extracted = await session.extractFaces('AAAA', [2, 0])
+  assert.equal(extracted.ok, true)
+  // 面号本地升序：请求体与文档 editHistory 的 faces 口径一致。
+  assert.deepEqual(calls[0].body, { bytesBase64: 'AAAA', faceIds: [0, 2] })
+
+  const split = await session.splitFaces('AAAA', [[1], [0]])
+  assert.equal(split.ok, true)
+  assert.equal(split.parts.length, 2)
+  assert.deepEqual(split.parts[0].faceIds, [0])
+  assert.equal(split.parts[1].topology.faces.length, 1)
+  assert.deepEqual(calls[1].body, { bytesBase64: 'AAAA', faceGroups: [[1], [0]] })
+
+  const before = calls.length
+  assert.equal((await session.extractFaces('', [0])).ok, false)
+  assert.equal((await session.extractFaces('AAAA', [])).ok, false)
+  assert.equal((await session.extractFaces('AAAA', [1, 1])).ok, false)
+  assert.equal((await session.splitFaces('AAAA', [])).ok, false)
+  assert.equal(calls.length, before, '坏参数不发请求')
+  session.release?.()
+})
+
+test('P266 recaptureSnapshot：restore → snapshot → dispose 一次走完，临时 id 不外泄', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_BREP_ENDPOINTS.restore]: () =>
+      response(200, {
+        ok: true,
+        result: { brepId: 'brep-restore-1', kind: 'polysurface', area: 32, bounds: { min: [0, 0, 0], max: [8, 4, 0] }, faceCount: 2, valid: true },
+      }),
+    [GEO_BREP_ENDPOINTS.snapshot]: () =>
+      response(200, {
+        ok: true,
+        brepBase64: 'BBBB',
+        topology: { solid: false, faces: [{ area: 16, triangleCount: 2 }, { area: 16, triangleCount: 2 }], edges: [] },
+        mesh: { positionsBase64: 'AA==', indicesBase64: 'AA==', triangleCount: 4, vertexCount: 4 },
+        area: 32,
+        bounds: { min: [0, 0, 0], max: [8, 4, 0] },
+        valid: true,
+      }),
+    [GEO_BREP_ENDPOINTS.dispose]: () => response(200, { ok: true, disposed: true }),
+  })
+  const session = createGeoBrepSession({ fetchImpl })
+  const captured = await session.recaptureSnapshot('AAAA')
+  assert.equal(captured.ok, true)
+  assert.equal(captured.snapshot.brepBase64, 'BBBB')
+  assert.deepEqual(
+    calls.map((call) => call.path),
+    [GEO_BREP_ENDPOINTS.restore, GEO_BREP_ENDPOINTS.snapshot, GEO_BREP_ENDPOINTS.dispose],
+  )
+  // 临时结果不进结果列表（重建不产生可显示的 brep 结果）。
+  assert.equal(session.state().results.length, 0)
+  assert.equal((await session.recaptureSnapshot('')).ok, false)
+  session.release?.()
+})
+
+test('P266 recaptureSnapshot：捕获失败也释放临时 brep-N（不留内核垃圾）', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_BREP_ENDPOINTS.restore]: () =>
+      response(200, { ok: true, result: { brepId: 'brep-restore-2', kind: 'polysurface', area: 0, bounds: { min: [0, 0, 0], max: [0, 0, 0] }, faceCount: 0, valid: false } }),
+    [GEO_BREP_ENDPOINTS.snapshot]: () =>
+      response(422, { ok: false, error: { code: 'solid-operation-failed', message: 'BRep 读取失败' } }),
+    [GEO_BREP_ENDPOINTS.dispose]: () => response(200, { ok: true, disposed: true }),
+  })
+  const session = createGeoBrepSession({ fetchImpl })
+  const captured = await session.recaptureSnapshot('AAAA')
+  assert.equal(captured.ok, false)
+  assert.equal(captured.message, 'BRep 读取失败')
+  assert.deepEqual(
+    calls.map((call) => call.path),
+    [GEO_BREP_ENDPOINTS.restore, GEO_BREP_ENDPOINTS.snapshot, GEO_BREP_ENDPOINTS.dispose],
+  )
+  session.release?.()
+})

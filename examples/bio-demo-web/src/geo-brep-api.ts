@@ -88,6 +88,8 @@ export type GeoBrepAction =
   | 'chain'
   | 'snapshot'
   | 'extract-face'
+  | 'extract-faces'
+  | 'split'
   | 'restore'
 
 /** 本路由的路径前缀（`server.ts` 与路由判定共用，避免两处字符串漂移）。 */
@@ -122,6 +124,22 @@ export interface GeoBrepService {
    * payload 用。
    */
   extractFace(body: unknown): Promise<GeoBrepApiResponse>
+  /**
+   * 提取**一组面**（P266 面级 Split 的组成步骤）：`{bytesBase64, faceIds, splitAt?}`。
+   *
+   * 与 `extractFace` 同一条 restore → captureGeoBrepFaces → dispose 路径，区别
+   * 只是一次取多张面（缝成一个壳再快照）。响应仍与 `/snapshot` 同形。
+   */
+  extractFaces(body: unknown): Promise<GeoBrepApiResponse>
+  /**
+   * 面级分割：`{bytesBase64, faceGroups}` → 每组的快照（一组一个对象）。
+   *
+   * 一次 restore 覆盖全部分组、最后统一 dispose：分成 N 份而不是让客户端
+   * 对每组各调一次，避免同一份 B-Rep 被读 N 次（几十张面时差一个数量级）。
+   * `parts[i].faceIds` 原样回显该组请求的面号（升序），客户端据此记录
+   * `editHistory`。组数、重叠、越界都在参数层拒绝（400）。
+   */
+  splitFaces(body: unknown): Promise<GeoBrepApiResponse>
   /** 从快照字节还原：`{bytesBase64}` → 新 `brep-N`（P259）。 */
   restore(body: unknown): Promise<GeoBrepApiResponse>
 }
@@ -470,6 +488,121 @@ export function createGeoBrepService(kernel: GeoBrepKernel): GeoBrepService {
     }
   }
 
+  /** `faceIds` 解析：非空、每项非负整数、不重复。 */
+  function readFaceIds(value: unknown, field: string): Parsed<readonly number[]> {
+    if (!Array.isArray(value) || value.length === 0) {
+      return {
+        ok: false,
+        response: badRequest(`${field} 必须是非空面号数组（0 基，来自 /snapshot 拓扑）`, field),
+      }
+    }
+    const seen = new Set<number>()
+    const ids: number[] = []
+    for (const item of value) {
+      if (typeof item !== 'number' || !Number.isInteger(item) || item < 0) {
+        return {
+          ok: false,
+          response: badRequest(`${field} 的每一项都必须是非负整数（当前 ${String(item)}）`, field),
+        }
+      }
+      if (seen.has(item)) {
+        return { ok: false, response: badRequest(`${field} 不能重复（${item} 出现了两次）`, field) }
+      }
+      seen.add(item)
+      ids.push(item)
+    }
+    return { ok: true, value: [...ids].sort((left, right) => left - right) }
+  }
+
+  /** restore → 捕获 → dispose 的公共骨架（临时 brep-N 不出现在响应里）。 */
+  async function withRestoredBrep<T>(
+    body: unknown,
+    run: (brepId: string) => Promise<T>,
+  ): Promise<Parsed<T>> {
+    const decoded = readBrepBytes(body)
+    if (!decoded.ok) return decoded
+    let restored: GeoBrepResult
+    try {
+      restored = await kernel.restoreGeoBrep(decoded.value)
+    } catch (error) {
+      const failure = kernelFailure(error)
+      return { ok: false, response: failure }
+    }
+    try {
+      return { ok: true, value: await run(restored.brepId) }
+    } catch (error) {
+      return { ok: false, response: kernelFailure(error) }
+    } finally {
+      try {
+        await kernel.disposeGeoBrep(restored.brepId)
+      } catch {
+        // dispose 失败不改变响应：worker 重启会清空 id 表。
+      }
+    }
+  }
+
+  /**
+   * 提取一组面（P266）：`{bytesBase64, faceIds}` → 缝合后的快照。
+   *
+   * 为什么不是 N 次 `extract-face`：多张面作为**一个壳**提取才有意义（共边合并、
+   * 边相邻面正确）；逐面提取得到的是 N 个单面对象，那正是 ExtractSrf 与
+   * Explode 的语义，不是"分割的一块"。
+   */
+  async function extractFaces(body: unknown): Promise<GeoBrepApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const faceIds = readFaceIds(body['faceIds'], 'faceIds')
+    if (!faceIds.ok) return faceIds.response
+    const captured = await withRestoredBrep(body, (brepId) =>
+      kernel.captureGeoBrepFaces(brepId, faceIds.value),
+    )
+    if (!captured.ok) return captured.response
+    return success(snapshotPayload(captured.value))
+  }
+
+  /**
+   * 面级分割（P266）：`{bytesBase64, faceGroups}` → `{parts:[{faceIds, snapshot}]}`。
+   *
+   * 契约：每组必须非空、互不重叠；组之间**不必**覆盖全部面（"炸开一部分"是
+   * 合法用法）。越界与重叠在 `captureGeoBrepFaces` / 参数层拒绝。分割出来的
+   * 每一组都走同一条"缝合再快照"路径，所以结果里组内共边是合并的。
+   */
+  async function splitFaces(body: unknown): Promise<GeoBrepApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const groupsValue = body['faceGroups']
+    if (!Array.isArray(groupsValue) || groupsValue.length === 0) {
+      return badRequest('faceGroups 必须是非空数组（每组是一组面号）', 'faceGroups')
+    }
+    const groups: (readonly number[])[] = []
+    for (let index = 0; index < groupsValue.length; index += 1) {
+      const group = readFaceIds(groupsValue[index], `faceGroups[${index}]`)
+      if (!group.ok) return group.response
+      groups.push(group.value)
+    }
+    const seen = new Set<number>()
+    for (let index = 0; index < groups.length; index += 1) {
+      const group = groups[index] ?? []
+      for (const faceId of group) {
+        if (seen.has(faceId)) {
+          return badRequest(
+            `faceGroups 之间不能重叠：面 ${faceId} 在多个组里出现（第 ${index} 组）`,
+            `faceGroups[${index}]`,
+          )
+        }
+        seen.add(faceId)
+      }
+    }
+    const split = await withRestoredBrep(body, async (brepId) => {
+      const parts: { faceIds: readonly number[]; snapshot: Record<string, unknown> }[] = []
+      for (const group of groups) {
+        const captured = await kernel.captureGeoBrepFaces(brepId, group)
+        parts.push({ faceIds: group, snapshot: snapshotPayload(captured) })
+      }
+      return parts
+    })
+    if (!split.ok) return split.response
+    return success({ parts: split.value })
+  }
+
   return {
     apply,
     tessellate,
@@ -480,6 +613,8 @@ export function createGeoBrepService(kernel: GeoBrepKernel): GeoBrepService {
     chain,
     snapshot,
     extractFace,
+    extractFaces,
+    splitFaces,
     restore,
   }
 }
@@ -527,7 +662,7 @@ export type GeoBrepRoute =
 
 const ROUTES_HINT =
   '只提供 POST /api/solid/brep、/tessellate、/dispose、/sew、/trim、/trim-curves、/chain、' +
-  '/snapshot、/extract-face、/restore'
+  '/snapshot、/extract-face、/extract-faces、/split、/restore'
 
 /**
  * 判定 `POST /api/solid/brep[...]`。
@@ -557,6 +692,8 @@ export function resolveGeoBrepRoute(method: string, pathname: string): GeoBrepRo
       action === 'chain' ||
       action === 'snapshot' ||
       action === 'extract-face' ||
+      action === 'extract-faces' ||
+      action === 'split' ||
       action === 'restore'
     ) {
       return { kind: 'action', action }
@@ -602,6 +739,10 @@ export async function dispatchGeoBrepAction(
       return service.snapshot(body)
     case 'extract-face':
       return service.extractFace(body)
+    case 'extract-faces':
+      return service.extractFaces(body)
+    case 'split':
+      return service.splitFaces(body)
     case 'restore':
       return service.restore(body)
     default:

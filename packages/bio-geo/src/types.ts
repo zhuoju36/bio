@@ -579,6 +579,31 @@ export interface GeoPolySurfaceMesh {
 }
 
 /**
+ * 面级编辑的一步（P266）：记录"这张多重曲面是从哪个对象的哪几张面派生的"。
+ *
+ * 为什么单独存 `editHistory` 而不是复用 `sources`：
+ *  - `sources` 是**引用**（`refsOf` 会把它算进删除保护）。ExtractSrf 保留来源
+ *    没问题，但 Split/Explode 要在**同一事务**里删除原对象，`sources` 会被
+ *    删除保护拦成 409（P261 因此让炸开结果丢掉了来源历史）。
+ *  - `editHistory` 是**溯源信息**，不参与引用/删除保护，原对象删掉后仍可读；
+ *    面板能回答"它来自谁、由哪几张面派生"，重建命令也能据此复核来源是否还在。
+ *
+ * 语义限制（如实）：历史是**记录**，不是重放。改来源对象不会自动改本对象
+ * （几何真值仍是 `brepBase64`），要跟随来源请重新提取/分割。
+ */
+export interface GeoPolySurfaceEditStep {
+  /**
+   * 派生操作。P266 只写这三种（都是面级编辑）；新增操作时同步校验器的白名单，
+   * 不提前收录"以后可能要做"的 op（避免能力表/文档宣称不存在的功能）。
+   */
+  readonly op: 'split' | 'extract' | 'explode'
+  /** 派生时的来源对象 id（可为已删除对象；只用于溯源，不参与删除保护）。 */
+  readonly sourceId: GeoObjectId
+  /** 本对象由来源的哪几张面（0 基、升序）派生；`explode`/`extract`/`split` 记录。 */
+  readonly faces?: readonly number[]
+}
+
+/**
  * 多重曲面文档对象：多面 B-rep 的持久化快照。
  *
  * `sources` 是捕获时的来源曲面（Join/Sew 的输入）；从 BRep 快照恢复/导入的
@@ -613,6 +638,13 @@ export interface GeoPolySurfaceDef {
    * 不会把样式混进几何校验。
    */
   faceColors?: Readonly<Record<string, string>>
+  /**
+   * 面级编辑溯源（P266，可选）：ExtractSrf / Explode / Split 等把操作记在这里。
+   *
+   * 与 `sources` 的区别见 {@link GeoPolySurfaceEditStep}：这里是只读历史，
+   * **不**进 `refsOf`，因此同一事务里删掉原对象不会触发删除保护。
+   */
+  editHistory?: readonly GeoPolySurfaceEditStep[]
   style?: GeoStyle
 }
 

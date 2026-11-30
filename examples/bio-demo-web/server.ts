@@ -1004,6 +1004,10 @@ function geoBodyResponse(action: string, body: unknown): GeoApiResponse | undefi
       return geoService.createBatch(body)
     case 'update':
       return geoService.update(body)
+    // 多重曲面重建（P266）：{id, brepBase64, topology, mesh, area, bounds, valid}。
+    // 面级编辑后把内核重新捕获的快照整体写回，一条 undo；几何字段只在这里可写。
+    case 'polysurfaces/recapture':
+      return geoService.recapturePolySurface(body)
     // M7：批量更新（一次变换 = 一条 undo）。必须排在单条 update 之后，二者
     // 路径不同（`update/batch` 不会被 `update` 前缀误吃，靠的是精确匹配）。
     case 'update/batch':
@@ -3863,7 +3867,8 @@ async function handleRequest(
           code: 'geo-unknown-route',
           message:
             `接口不存在：${url.pathname}。` +
-            '/api/geo/* 只提供 state、surface-spec、curve-spec、objects、objects/batch、update、update/batch、delete、' +
+            '/api/geo/* 只提供 state、surface-spec、curve-spec、objects、objects/batch、update、update/batch、' +
+        'polysurfaces/recapture、delete、' +
             'layers、layers/update、layers/delete、layers/current、layers/assign、block/explode、' +
             'block/edit/open、block/edit/save、block/edit/cancel、' +
             'import-3dm、export-3dm、script、ai/tools、ai/call、' +

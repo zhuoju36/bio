@@ -1,4 +1,4 @@
-演示服务 PID=57161（端口 5398，数据 /tmp/p259-arch-data）
+演示服务 PID=72916（端口 5398，数据 /tmp/p259-arch-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5398
 PASS 演示服务就绪
 PASS 能力 cad3d = true

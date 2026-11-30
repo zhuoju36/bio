@@ -33,7 +33,7 @@ import { SolidKernelClient } from './solid-kernel.ts'
 import { SOLID_WORKER_OPS } from './solid-worker-protocol.ts'
 
 describe('worker 协议：body + 几何 shape + 几何曲面 + 精确曲线 + B-rep 编辑', () => {
-  test('操作表包含 body / 5 个 shape / 3 个 surface / 14 个 curve / 7 个 brep 操作，且无重复', () => {
+  test('操作表包含 body / 5 个 shape / 3 个 surface / 14 个 curve / 9 个 brep 操作，且无重复', () => {
     for (const op of [
       'status',
       'create',
@@ -93,11 +93,17 @@ describe('worker 协议：body + 几何 shape + 几何曲面 + 精确曲线 + B-
       'brep-chain',
       'brep-tessellate',
       'brep-dispose',
+      // P259/P261/P266 的捕获类 brep 操作（快照/单面/多面）。
+      'brep-capture',
+      'brep-capture-face',
+      'brep-capture-faces',
+      'surface-capture',
+      'brep-restore',
     ]) {
       assert.equal((SOLID_WORKER_OPS as readonly string[]).includes(op), true, `缺 brep op ${op}`)
     }
     assert.equal(new Set(SOLID_WORKER_OPS).size, SOLID_WORKER_OPS.length)
-    assert.equal(SOLID_WORKER_OPS.length, 41)
+    assert.equal(SOLID_WORKER_OPS.length, 43)
   })
 
   test('B-rep 操作种类与解析器一致，畸形参数矩阵在 worker 前被判 400', () => {

@@ -444,6 +444,44 @@ describe('parseGeoBrepChain（曲面重建链）', () => {
       }
     }
   })
+
+  test('P266：brep 底步骤必须在链首，且 base64/大小受限', () => {
+    const bytesBase64 = Buffer.from('fake-brep-bytes').toString('base64')
+    assert.deepEqual(
+      parseGeoBrepChain({ steps: [{ type: 'brep', bytesBase64 }, { type: 'offset', distance: 0.5 }] }),
+      { ok: true, spec: { steps: [{ type: 'brep', bytesBase64 }, { type: 'offset', distance: 0.5 }] } },
+    )
+    assert.deepEqual(
+      parseGeoBrepChain({ steps: [{ type: 'brep', bytesBase64 }, { type: 'shell', thickness: 0.1 }] }),
+      {
+        ok: true,
+        spec: { steps: [{ type: 'brep', bytesBase64 }, { type: 'shell', thickness: 0.1 }] },
+      },
+    )
+    const malformed: readonly { readonly value: unknown; readonly field: string }[] = [
+      // brep 不是链首（前面已经压了一个曲面）。
+      {
+        value: { steps: [{ type: 'surface', spec }, { type: 'brep', bytesBase64 }, { type: 'sew', sourceCount: 2 }] },
+        field: 'steps[1].type',
+      },
+      { value: { steps: [{ type: 'brep' }] }, field: 'steps[0].bytesBase64' },
+      { value: { steps: [{ type: 'brep', bytesBase64: '' }] }, field: 'steps[0].bytesBase64' },
+      {
+        value: { steps: [{ type: 'brep', bytesBase64: 'not base64!!' }, { type: 'offset', distance: 0.5 }] },
+        field: 'steps[0].bytesBase64',
+      },
+      // 只有 brep 底、没有产生新结果的步骤：链尾不合规。
+      { value: { steps: [{ type: 'brep', bytesBase64 }] }, field: 'steps' },
+    ]
+    for (const { value, field } of malformed) {
+      const parsed = parseGeoBrepChain(value)
+      assert.equal(parsed.ok, false, `应拒绝 ${JSON.stringify(value)}`)
+      if (!parsed.ok) {
+        assert.equal(parsed.error.code, 'solid-invalid-parameter')
+        assert.equal(parsed.error.field, field)
+      }
+    }
+  })
 })
 
 /** 一个合法的闭合修剪边界（不与上面共享可变数组）。 */
