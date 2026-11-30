@@ -13,6 +13,7 @@ import { test } from 'node:test'
 
 import {
   SURFACE_JOIN_SELECTION,
+  SURFACE_POLY_FILLET_SELECTION,
   SURFACE_TRIM_CURVE_KEEPS,
   SURFACE_TRIM_CURVE_SELECTION,
   SURFACE_TRIM_KEEP_SIDES,
@@ -38,6 +39,7 @@ import {
   surfaceHistoryBaseReason,
   surfaceHistoryReason,
   surfaceHistorySelection,
+  surfacePolyFilletReason,
   surfacePolySurfaceReason,
   trimPlaneOf,
 } from '../geo-surface-commands.js'
@@ -118,7 +120,12 @@ function kernelState(overrides = {}) {
   }
 }
 
-function makeHarness({ state = geoState(), kernel = kernelState(), actions = {} } = {}) {
+function makeHarness({
+  state = geoState(),
+  kernel = kernelState(),
+  native = null,
+  actions = {},
+} = {}) {
   const toasts = []
   const calls = []
   const defaults = {
@@ -170,6 +177,7 @@ function makeHarness({ state = geoState(), kernel = kernelState(), actions = {} 
   const commands = createGeoSurfaceCommands({
     getGeoState: () => state,
     getKernelState: () => kernel,
+    getNativeBrepState: () => native,
     notify: (message, kind) => toasts.push({ message, kind }),
     actions: { ...defaults, ...actions },
   })
@@ -703,4 +711,83 @@ test('P259 多重曲面：≥1 个曲面可用、payload 带 BRep/拓扑/网格�
   assert.equal(buildPolySurfacePayload(['sf-1'], { ...snapshot, brepBase64: '' }).ok, false)
   assert.equal(buildPolySurfacePayload(['sf-1'], { ...snapshot, mesh: null }).ok, false)
   assert.equal(buildPolySurfacePayload(['sf-1', 'sf-1'], snapshot).ok, false)
+})
+
+/* ─────────────────── P269：边圆角能力闸门 ─────────────────── */
+
+test('surfacePolyFilletReason：没查过/不可用都禁用且文案带 brepFillet，可用才 null', () => {
+  const geo = geoState()
+  const kernel = kernelState()
+  assert.match(
+    surfacePolyFilletReason(geo, kernel, null),
+    /正在读取.*brepFillet/,
+    '没查完不能假装可用',
+  )
+  const unavailable = {
+    nativeStatus: {
+      available: false,
+      brepFillet: false,
+      reason: 'BIO_OCCT_NATIVE_BIN 未设置',
+    },
+  }
+  const reason = surfacePolyFilletReason(geo, kernel, unavailable)
+  assert.match(reason, /brepFillet/)
+  assert.match(reason, /BIO_OCCT_NATIVE_BIN/)
+  assert.match(reason, /wasm 后端恒为 false/)
+  assert.equal(
+    surfacePolyFilletReason(geo, kernel, {
+      nativeStatus: { available: true, brepFillet: true },
+    }),
+    null,
+  )
+  // available 但该构建没声明 filletBrepEdges → 仍禁用。
+  assert.match(
+    surfacePolyFilletReason(geo, kernel, {
+      nativeStatus: { available: true, brepFillet: false, reason: '旧构建' },
+    }),
+    /brepFillet/,
+  )
+  // 文档未加载优先于能力。
+  assert.match(
+    surfacePolyFilletReason(geoState({ loaded: false }), kernel, {
+      nativeStatus: { available: true, brepFillet: true },
+    }),
+    /尚未加载/,
+  )
+})
+
+test('边圆角命令：能力缺失始终禁用（原因带 brepFillet），能力可用时启用', () => {
+  const disabled = makeHarness()
+  const fillet = disabled.byId.get('cad3d.surface.fillet-edge')
+  assert.equal(fillet.enabled(), false)
+  assert.match(fillet.disabledReason(), /brepFillet/)
+
+  const enabled = makeHarness({
+    native: { nativeStatus: { available: true, brepFillet: true } },
+  })
+  const live = enabled.byId.get('cad3d.surface.fillet-edge')
+  assert.equal(live.enabled(), true)
+  assert.equal(live.disabledReason(), '')
+  assert.equal(typeof live.run, 'function')
+  // 选择计划：只接受多重曲面的边，且必须进入子对象档。
+  assert.equal(live.selection, SURFACE_POLY_FILLET_SELECTION)
+  assert.deepEqual(live.selection.subObjects.kinds, ['poly-edge'])
+  assert.equal(live.selection.subObjects.required, true)
+})
+
+test('边圆角命令 run：调用 filletPolySurfaceEdges 并 finally 刷新功能区', async () => {
+  const calls = []
+  const { byId, toasts } = makeHarness({
+    native: { nativeStatus: { available: true, brepFillet: true } },
+    actions: {
+      filletPolySurfaceEdges: async () => {
+        calls.push('fillet')
+        return { ok: false, message: '半径过大' }
+      },
+    },
+  })
+  await byId.get('cad3d.surface.fillet-edge').run()
+  assert.deepEqual(calls, ['fillet'])
+  assert.equal(toasts.at(-1).message, '半径过大')
+  assert.equal(toasts.at(-1).kind, 'error')
 })
