@@ -1,0 +1,77 @@
+演示服务 PID=68105（端口 5299，数据 /tmp/p265-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5299
+PASS 演示服务就绪（arch-scheme）
+PASS AI 面板在 dock 的 AI 标签里
+PASS 输入框可见
+PASS 输入条可见内容只有输入框：[{"tag":"INPUT","cls":"bio-ai-input","hidden":false}]
+PASS 没有发送/停止/计划模式/队列模式/状态按钮：0
+PASS 没有上下文 chip / 单位提示：0
+PASS 没有折叠条状态按钮
+PASS 没有斜杠提示文案
+PASS 输入条不残留计划模式按钮文案
+PASS 输入框有 aria-label：用自然语言操作模型
+PASS 输入框是 combobox 且下拉初始收起
+PASS 下拉 role=listbox
+PASS 首字符 / 立即打开下拉
+PASS / 打开时 aria-expanded=true
+PASS 至少 /plan /steer /stop /clear /help 五条命令：["/plan","/steer","/stop","/clear","/help"]
+PASS 每个命令项 role=option
+PASS 默认高亮第一项 /plan
+PASS aria-activedescendant 指向高亮项
+PASS ↓ 把高亮移到 /steer
+PASS ↑ 把高亮移回 /plan
+PASS /pl 过滤到唯一 /plan：["/plan切换计划模式：先产出计划并审批（当前：关闭）"]
+PASS Enter 执行后下拉关闭
+PASS 执行命令后输入框清空
+PASS /plan 打开计划模式
+PASS 对话区显示计划模式状态
+PASS 斜杠命令没有进入模型上下文
+PASS 再次打开下拉显示计划模式当前状态
+PASS /plan 再执行一次关闭计划模式
+PASS 关闭状态也写进对话
+PASS /steer 切换入队模式为下一步注入
+PASS 对话区显示入队模式状态
+PASS /help 列出全部命令
+PASS Esc 前下拉已打开
+PASS Esc 关闭下拉
+PASS Esc 不清空输入内容
+PASS Esc 不取消 turn
+PASS Esc 不收起会话抽屉
+PASS 未知斜杠命令给出提示
+PASS 未知命令不会留在输入框误发
+PASS 未知命令没有发给模型
+PASS 发送后输入框清空
+PASS 用户气泡可见
+PASS Enter 只发一次模型请求
+PASS 模型请求里的 user 文本是自然语言，不是斜杠命令
+PASS 字号与命令输入框一致：11px vs 11px
+PASS 行高与命令输入框一致：17.6px vs 17.6px
+PASS 内边距与命令输入框一致：1px 2px vs 1px 2px
+PASS 边框与命令输入框一致：0px/none vs 0px/none
+PASS 字体族与命令输入框一致
+PASS 输入框高度与命令输入框一致：19.59375 vs 19.59375
+PASS AI 输入行与命令输入行同高：20.59375 vs 20.59375
+PASS AI 标签与命令标签内容区同高：195 vs 195
+PASS running 时 aria-busy=true
+PASS Enter 入队遵循 /steer 的下一步注入语义：排队 1 条（1 条下步注入 / 0 条结束后发送）
+PASS running 时也没有停止按钮
+PASS /stop 中止当前 turn
+PASS /clear 后对话区为空
+PASS /clear 同时清空队列
+PASS /clear 状态行显示已清空
+PASS /clear 后模型上下文只含新消息：["清空后新消息"]
+截图 /tmp/p265-01-ai-input-only.png
+截图 /tmp/p265-02-slash-menu.png
+截图 /tmp/p265-03-command-input.png
+截图 /tmp/p265-04-ai-after-clear.png
+截图 p265-01…04
+PASS 0 pageerror
+PASS 0 非预期 console error
+PASS 0 原生 dialog
+
+断言：63/63 通过
+
+# P265 验收日志（AI 输入框只留输入框 + 斜杠命令）
+- 时间：2026-11-30T03:02:22.087Z
+- 端口：5299（BIO_PROFILE=arch-scheme，假模型）
+- 结论：PASS（63/63，失败 0）
