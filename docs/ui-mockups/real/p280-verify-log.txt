@@ -1,0 +1,724 @@
+演示服务 PID=362925（端口 5425，数据 /tmp/p280-arch-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5425
+PASS 演示服务就绪
+PASS 能力 cad3d = true
+PASS API 创建夹具曲线：{"squareA":"cv-1","squareB":"cv-2","cutter":"cv-3","netSouth":"cv-4","netEast":"cv-5","netNorth":"cv-6","netWest":"cv-7"}
+PASS API 创建两条共享边的 4×4 平面面：200/200
+PASS 页面加载并同步几何文档
+PASS 三维内核就绪（曲面历史命令的前提）
+PASS 工具表 97 条（77 + P280 的 20）：97
+PASS P280 的 20 条工具全部在册：all
+PASS 拓扑/块清单工具 = read：{"polysurface":"read","blocks":"read"}
+PASS P280 写工具 = reversible（一条 undo）：{"cad.join_surfaces":"reversible","cad.trim_surface_by_curve":"reversible","cad.untrim_surface":"reversible","cad.offset_surface":"reversible","cad.shell_surface":"reversible","cad.network_surface":"reversible","cad.fillet_polysurface_edges":"reversible","cad.get_polysurface":"read","cad.capture_polysurface":"reversible","cad.extract_polysurface_faces":"reversible","cad.explode_polysurface":"reversible","cad.split_polysurface":"reversible","cad.rebuild_polysurface":"reversible","cad.list_blocks":"read","cad.create_block":"reversible","cad.insert_block":"reversible","cad.explode_block":"reversible","cad.open_block_definition":"reversible","cad.save_block_edit":"reversible","cad.cancel_block_edit":"reversible"}
+PASS 关键工具 required 声明完整：{"join":["objectIds"],"trimCurve":["objectId","cutterIds","keep"],"createBlock":["name","objectIds"]}
+PASS cad.create_planar_surface → ok：{"ok":true,"value":{"ids":["pt-1","pt-2","pt-3","sf-3"],"created":4,"history":{"canUndo":true,"canRedo":false,"depth":10,"undoLabel":"批量创建几何对象"},"surfaceId":"sf-3","createdPoints":3,"version":4}}
+PASS 平面面工具建 3 点 + 1 面（旧路径另补边界折线）：5
+PASS 返回的 surfaceId 是 planar-surface：planar-surface
+PASS 平面面 = 一条 undo
+PASS cad.join_surfaces → ok：{"ok":true,"value":{"ids":["sf-4"],"created":1,"history":{"canUndo":true,"canRedo":false,"depth":11,"undoLabel":"创建缝合曲面"},"id":"sf-4","kind":"joined-surface","sources":["sf-1","sf-2"],"area":32,"faceCount":2,"version":4}}
+PASS join 写成 joined-surface 文档对象：joined-surface
+PASS join 保留 sources 历史：["sf-1","sf-2"]
+PASS join 面积 32（两条 4×4 面）：32
+PASS join 面数 2：2
+PASS join = 一条 undo
+PASS join 只新增 1 个对象
+PASS cad.trim_surface_by_curve → ok：{"ok":true,"value":{"ids":["sf-5"],"created":1,"history":{"canUndo":true,"canRedo":false,"depth":12,"undoLabel":"创建修剪曲面"},"id":"sf-5","kind":"trimmed-surface","source":"sf-1","cutters":["cv-3"],"keep":"inside","area":3.1365484905459393,"ver
+PASS trim 写成 trimmed-surface：trimmed-surface
+PASS trim 保留 source
+PASS trim 保留 cutters
+PASS trim 保留侧 inside：inside
+PASS trim inside 面积 = 64 边形面积：3.1365484905459393
+PASS trim = 一条 undo
+PASS trim 不改来源曲面
+PASS cad.untrim_surface → ok：{"ok":true,"value":{"ids":[],"created":0,"history":{"canUndo":true,"canRedo":false,"depth":13,"undoLabel":"删除几何对象"},"deleted":"sf-5","source":"sf-1","version":4}}
+PASS untrim 删除 trimmed-surface
+PASS untrim 保留来源曲面
+PASS untrim = 一条 undo
+PASS cad.offset_surface → ok：{"ok":true,"value":{"ids":["sf-6"],"created":1,"history":{"canUndo":true,"canRedo":false,"depth":14,"undoLabel":"创建偏移曲面"},"id":"sf-6","kind":"offset-surface","source":"sf-1","distance":0.5,"area":16,"version":4}}
+PASS offset 写成 offset-surface：offset-surface
+PASS offset 记录 source/distance
+PASS offset 面积 16：16
+PASS offset = 一条 undo
+PASS cad.shell_surface → ok：{"ok":true,"value":{"ids":["sf-7"],"created":1,"history":{"canUndo":true,"canRedo":false,"depth":15,"undoLabel":"创建壳曲面"},"id":"sf-7","kind":"shell-surface","source":"sf-1","thickness":0.1,"area":33.599999999999994,"volume":1.599999999999999
+PASS shell 写成 shell-surface：shell-surface
+PASS shell 记录 source/thickness
+PASS shell 返回内核体积（不伪造：没有体积就不补 0）：{"volume":1.5999999999999999,"area":33.599999999999994}
+PASS shell = 一条 undo
+PASS cad.network_surface → ok（native surfaceNetwork 可用）：{"ok":true,"value":{"ids":["sf-8"],"created":1,"history":{"canUndo":true,"canRedo":false,"depth":16,"undoLabel":"创建多重曲面"},"id":"sf-8","kind":"polysurface","curveCount":4,"area":0.9999999999999774,"valid":true,"mode":"network-2x2","version":
+PASS network 写成 polysurface：polysurface
+PASS 2×2 曲线网面积 1：0.9999999999999774
+PASS 曲线网 valid = true
+PASS network = 一条 undo
+PASS network 只新增 1 个对象
+PASS cad.capture_polysurface → ok：{"ok":true,"value":{"ids":["sf-9"],"created":1,"history":{"canUndo":true,"canRedo":false,"depth":17,"undoLabel":"创建多重曲面"},"id":"sf-9","kind":"polysurface","sources":["sf-1","sf-2"],"faceCount":2,"edgeCount":8,"area":32,"valid":true,"version
+PASS 捕获写成 polysurface：polysurface
+PASS capture = 一条 undo
+PASS polysurface 持久化 B-Rep 字节
+PASS cad.get_polysurface → ok：{"ok":true,"value":{"id":"sf-9","layerId":"ly-1","area":32,"valid":true,"solid":false,"faceCount":2,"edgeCount":8,"faces":[{"index":0,"area":16},{"index":1,"area":16}],"edges":[{"index":0,"faceIndices
+PASS get_polysurface faceCount = 2：2
+PASS get_polysurface 给出边拓扑：8
+PASS get_polysurface 如实给出 solid 标志（两面 = 开放壳）：false
+PASS cad.rebuild_polysurface → ok：{"ok":true,"value":{"ids":["sf-9"],"created":1,"history":{"canUndo":true,"canRedo":false,"depth":18,"undoLabel":"重建多重曲面"},"id":"sf-9","faceCount":2,"previousFaceCount":2,"faceCountChanged":false,"area":32,"previousArea":32,"version":4}}
+PASS rebuild 写回同一个对象：sf-9
+PASS rebuild 面积不变：32
+PASS rebuild = 一条 undo
+PASS cad.extract_polysurface_faces → ok：{"ok":true,"value":{"ids":["sf-10"],"created":1,"history":{"canUndo":true,"canRedo":false,"depth":19,"undoLabel":"批量创建几何对象"},"kind":"polysurface","sourceId":"sf-9","faceIndices":[0],"version":4}}
+PASS 提取 1 张面 = 1 个对象
+PASS 提取保留来源多重曲面
+PASS extract = 一条 undo
+PASS extract 只新增 1 个对象
+PASS 再次捕获（供 split）：{"ok":true,"value":{"ids":["sf-11"],"created":1,"history":{"canUndo":true,"canRedo":false,"depth":20,"undoLabel":"创建多重曲面"},"id":"sf-11","kind":"polysurface","so
+PASS cad.split_polysurface → ok：{"ok":true,"value":{"ids":["sf-12","sf-13"],"created":2,"history":{"canUndo":true,"canRedo":false,"depth":21,"undoLabel":"运行几何脚本"},"kind":"polysurface","sourceId":"sf-11","count":2,"version":4}}
+PASS 按面分割成 2 块：2
+PASS split 同事务删除原多重曲面
+PASS split = 一条 undo
+PASS split 净增 1 个对象（2 块 - 1 来源）
+PASS 再次捕获（供 explode）：{"ok":true,"value":{"ids":["sf-14"],"created":1,"history":{"canUndo":true,"canRedo":false,"depth":22,"undoLabel":"创建多重曲面"},"id":"sf-14","kind":"polysurface","so
+PASS cad.explode_polysurface → ok：{"ok":true,"value":{"ids":["sf-15","sf-16"],"created":2,"history":{"canUndo":true,"canRedo":false,"depth":23,"undoLabel":"运行几何脚本"},"kind":"polysurface","sources":["sf-14"],"count":2,"version":4}}
+PASS 炸开成 2 个面对象：2
+PASS explode 删除原对象
+PASS explode = 一条 undo
+PASS explode 净增 1 个对象（2 面 - 1 来源）
+PASS cad.list_blocks → ok：{"ok":true,"value":{"definitionCount":0,"instanceCount":0,"definitions":[],"instances":[],"editing":null}}
+PASS cad.create_block → ok：{"ok":true,"value":{"ids":["blk-1"],"created":1,"history":{"canUndo":true,"canRedo":false,"depth":24,"undoLabel":"创建块定义"},"id":"blk-1","definitionId":"blk-1","instanceId":null,"name":"P280块","replaced":false,"version":4}}
+PASS create_block 返回定义 id：blk-1
+PASS replace=false 只建定义
+PASS 文档里有 block-definition
+PASS create_block = 一条 undo
+PASS cad.insert_block → ok：{"ok":true,"value":{"ids":["bin-2"],"created":1,"history":{"canUndo":true,"canRedo":false,"depth":25,"undoLabel":"创建块实例"},"id":"bin-2","definitionId":"blk-1","name":"P280块","insert":[10,10,0],"version":4}}
+PASS 插入写成 block-instance：block-instance
+PASS 实例引用定义 id
+PASS insert_block = 一条 undo
+PASS list_blocks 统计定义数：1
+PASS list_blocks 统计实例数：1
+PASS cad.open_block_definition → ok：{"ok":true,"value":{"ids":[],"created":0,"history":{"canUndo":false,"canRedo":false,"depth":0},"definitionId":"blk-1","name":"P280块","objectCount":4,"blockEdit":{"definitionId":"blk-1","name":"P280块",
+PASS open 进入块编辑模式
+PASS cad.save_block_edit → ok：{"ok":true,"value":{"ids":[],"created":0,"history":{"canUndo":true,"canRedo":false,"depth":26,"undoLabel":"编辑块定义"},"definitionId":"blk-1","name":"P280块改","objectCount":4,"blockEdit":null,"version":4}}
+PASS save 改名生效：P280块改
+PASS 文档里的定义已改名
+PASS save_block_edit = 一条 undo
+PASS 再次打开块定义：{"ok":true,"value":{"ids":[],"created":0,"history":{"canUndo":false,"canRedo":false,"depth":0},"definitionId":"blk-1","name":"P280块改","objectCount":4,"blockEdit
+PASS cad.cancel_block_edit → ok：{"ok":true,"value":{"ids":[],"created":0,"history":{"canUndo":true,"canRedo":false,"depth":26,"undoLabel":"编辑块定义"},"cancelled":true,"definitionId":"blk-1","bloc
+PASS cancel 丢弃编辑
+PASS cancel 不产生 undo
+PASS cad.explode_block → ok：{"ok":true,"value":{"ids":["sf-17","sf-18","cv-9","cv-10"],"created":4,"history":{"canUndo":true,"canRedo":false,"depth":27,"undoLabel":"炸开块实例"},"deleted":"bin-2","count":4,"warnings":[],"version":4}}
+PASS 炸开返回 created 对象
+PASS 炸开删除块实例
+PASS explode_block = 一条 undo
+PASS 炸开产生展开后的普通对象：3
+PASS 为 replace 建两张新面
+PASS create_block replace → ok：{"ok":true,"value":{"ids":["blk-3","bin-4"],"created":2,"history":{"canUndo":true,"canRedo":false,"depth":30,"undoLabel":"运行几何脚本"},"definitionId":"blk-3","instanceId":"bin-4","name":"P280替换块","replaced":true,"replacedObjects":["sf-19","sf-2
+PASS replace 模式标记 replaced
+PASS replace 返回实例 id
+PASS replace 删除原对象 A
+PASS replace 删除原对象 B
+PASS replace = 一条 undo
+PASS 为边圆角捕获多重曲面：{"ok":true,"value":{"ids":["sf-21"],"created":1,"history":{"canUndo":true,"canRedo":false,"depth":31,"undoLabel":"创建多重曲面"},"id":"sf-21","kind":"polysurface","so
+PASS 边圆角失败给原文原因：边 0 有 1 张不同相邻面（倒圆角要求恰好 2 张）；开放边界/接缝/非流形边不支持。
+PASS 边圆角失败零写入
+截图 /tmp/p280-ai-cad-surfaces.png
+PASS 0 pageerror
+PASS 0 非预期 console error
+PASS 0 原生 dialog
+P280 验收：119/119 通过
+
+{
+  "checks": [
+    {
+      "label": "演示服务就绪",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "能力 cad3d = true",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "API 创建夹具曲线",
+      "pass": true,
+      "detail": "{\"squareA\":\"cv-1\",\"squareB\":\"cv-2\",\"cutter\":\"cv-3\",\"netSouth\":\"cv-4\",\"netEast\":\"cv-5\",\"netNorth\":\"cv-6\",\"netWest\":\"cv-7\"}"
+    },
+    {
+      "label": "API 创建两条共享边的 4×4 平面面",
+      "pass": true,
+      "detail": "200/200"
+    },
+    {
+      "label": "页面加载并同步几何文档",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "三维内核就绪（曲面历史命令的前提）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "工具表 97 条（77 + P280 的 20）",
+      "pass": true,
+      "detail": "97"
+    },
+    {
+      "label": "P280 的 20 条工具全部在册",
+      "pass": true,
+      "detail": "all"
+    },
+    {
+      "label": "拓扑/块清单工具 = read",
+      "pass": true,
+      "detail": "{\"polysurface\":\"read\",\"blocks\":\"read\"}"
+    },
+    {
+      "label": "P280 写工具 = reversible（一条 undo）",
+      "pass": true,
+      "detail": "{\"cad.join_surfaces\":\"reversible\",\"cad.trim_surface_by_curve\":\"reversible\",\"cad.untrim_surface\":\"reversible\",\"cad.offset_surface\":\"reversible\",\"cad.shell_surface\":\"reversible\",\"cad.network_surface\":\"reversible\",\"cad.fillet_polysurface_edges\":\"reversible\",\"cad.get_polysurface\":\"read\",\"cad.capture_polysurface\":\"reversible\",\"cad.extract_polysurface_faces\":\"reversible\",\"cad.explode_polysurface\":\"reversible\",\"cad.split_polysurface\":\"reversible\",\"cad.rebuild_polysurface\":\"reversible\",\"cad.list_blocks\":\"read\",\"cad.create_block\":\"reversible\",\"cad.insert_block\":\"reversible\",\"cad.explode_block\":\"reversible\",\"cad.open_block_definition\":\"reversible\",\"cad.save_block_edit\":\"reversible\",\"cad.cancel_block_edit\":\"reversible\"}"
+    },
+    {
+      "label": "关键工具 required 声明完整",
+      "pass": true,
+      "detail": "{\"join\":[\"objectIds\"],\"trimCurve\":[\"objectId\",\"cutterIds\",\"keep\"],\"createBlock\":[\"name\",\"objectIds\"]}"
+    },
+    {
+      "label": "cad.create_planar_surface → ok",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":{\"ids\":[\"pt-1\",\"pt-2\",\"pt-3\",\"sf-3\"],\"created\":4,\"history\":{\"canUndo\":true,\"canRedo\":false,\"depth\":10,\"undoLabel\":\"批量创建几何对象\"},\"surfaceId\":\"sf-3\",\"createdPoints\":3,\"version\":4}}"
+    },
+    {
+      "label": "平面面工具建 3 点 + 1 面（旧路径另补边界折线）",
+      "pass": true,
+      "detail": "5"
+    },
+    {
+      "label": "返回的 surfaceId 是 planar-surface",
+      "pass": true,
+      "detail": "planar-surface"
+    },
+    {
+      "label": "平面面 = 一条 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "cad.join_surfaces → ok",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":{\"ids\":[\"sf-4\"],\"created\":1,\"history\":{\"canUndo\":true,\"canRedo\":false,\"depth\":11,\"undoLabel\":\"创建缝合曲面\"},\"id\":\"sf-4\",\"kind\":\"joined-surface\",\"sources\":[\"sf-1\",\"sf-2\"],\"area\":32,\"faceCount\":2,\"version\":4}}"
+    },
+    {
+      "label": "join 写成 joined-surface 文档对象",
+      "pass": true,
+      "detail": "joined-surface"
+    },
+    {
+      "label": "join 保留 sources 历史",
+      "pass": true,
+      "detail": "[\"sf-1\",\"sf-2\"]"
+    },
+    {
+      "label": "join 面积 32（两条 4×4 面）",
+      "pass": true,
+      "detail": "32"
+    },
+    {
+      "label": "join 面数 2",
+      "pass": true,
+      "detail": "2"
+    },
+    {
+      "label": "join = 一条 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "join 只新增 1 个对象",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "cad.trim_surface_by_curve → ok",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":{\"ids\":[\"sf-5\"],\"created\":1,\"history\":{\"canUndo\":true,\"canRedo\":false,\"depth\":12,\"undoLabel\":\"创建修剪曲面\"},\"id\":\"sf-5\",\"kind\":\"trimmed-surface\",\"source\":\"sf-1\",\"cutters\":[\"cv-3\"],\"keep\":\"inside\",\"area\":3.1365484905459393,\"ver"
+    },
+    {
+      "label": "trim 写成 trimmed-surface",
+      "pass": true,
+      "detail": "trimmed-surface"
+    },
+    {
+      "label": "trim 保留 source",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "trim 保留 cutters",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "trim 保留侧 inside",
+      "pass": true,
+      "detail": "inside"
+    },
+    {
+      "label": "trim inside 面积 = 64 边形面积",
+      "pass": true,
+      "detail": "3.1365484905459393"
+    },
+    {
+      "label": "trim = 一条 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "trim 不改来源曲面",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "cad.untrim_surface → ok",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":{\"ids\":[],\"created\":0,\"history\":{\"canUndo\":true,\"canRedo\":false,\"depth\":13,\"undoLabel\":\"删除几何对象\"},\"deleted\":\"sf-5\",\"source\":\"sf-1\",\"version\":4}}"
+    },
+    {
+      "label": "untrim 删除 trimmed-surface",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "untrim 保留来源曲面",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "untrim = 一条 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "cad.offset_surface → ok",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":{\"ids\":[\"sf-6\"],\"created\":1,\"history\":{\"canUndo\":true,\"canRedo\":false,\"depth\":14,\"undoLabel\":\"创建偏移曲面\"},\"id\":\"sf-6\",\"kind\":\"offset-surface\",\"source\":\"sf-1\",\"distance\":0.5,\"area\":16,\"version\":4}}"
+    },
+    {
+      "label": "offset 写成 offset-surface",
+      "pass": true,
+      "detail": "offset-surface"
+    },
+    {
+      "label": "offset 记录 source/distance",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "offset 面积 16",
+      "pass": true,
+      "detail": "16"
+    },
+    {
+      "label": "offset = 一条 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "cad.shell_surface → ok",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":{\"ids\":[\"sf-7\"],\"created\":1,\"history\":{\"canUndo\":true,\"canRedo\":false,\"depth\":15,\"undoLabel\":\"创建壳曲面\"},\"id\":\"sf-7\",\"kind\":\"shell-surface\",\"source\":\"sf-1\",\"thickness\":0.1,\"area\":33.599999999999994,\"volume\":1.599999999999999"
+    },
+    {
+      "label": "shell 写成 shell-surface",
+      "pass": true,
+      "detail": "shell-surface"
+    },
+    {
+      "label": "shell 记录 source/thickness",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "shell 返回内核体积（不伪造：没有体积就不补 0）",
+      "pass": true,
+      "detail": "{\"volume\":1.5999999999999999,\"area\":33.599999999999994}"
+    },
+    {
+      "label": "shell = 一条 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "cad.network_surface → ok（native surfaceNetwork 可用）",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":{\"ids\":[\"sf-8\"],\"created\":1,\"history\":{\"canUndo\":true,\"canRedo\":false,\"depth\":16,\"undoLabel\":\"创建多重曲面\"},\"id\":\"sf-8\",\"kind\":\"polysurface\",\"curveCount\":4,\"area\":0.9999999999999774,\"valid\":true,\"mode\":\"network-2x2\",\"version\":"
+    },
+    {
+      "label": "network 写成 polysurface",
+      "pass": true,
+      "detail": "polysurface"
+    },
+    {
+      "label": "2×2 曲线网面积 1",
+      "pass": true,
+      "detail": "0.9999999999999774"
+    },
+    {
+      "label": "曲线网 valid = true",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "network = 一条 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "network 只新增 1 个对象",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "cad.capture_polysurface → ok",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":{\"ids\":[\"sf-9\"],\"created\":1,\"history\":{\"canUndo\":true,\"canRedo\":false,\"depth\":17,\"undoLabel\":\"创建多重曲面\"},\"id\":\"sf-9\",\"kind\":\"polysurface\",\"sources\":[\"sf-1\",\"sf-2\"],\"faceCount\":2,\"edgeCount\":8,\"area\":32,\"valid\":true,\"version"
+    },
+    {
+      "label": "捕获写成 polysurface",
+      "pass": true,
+      "detail": "polysurface"
+    },
+    {
+      "label": "capture = 一条 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "polysurface 持久化 B-Rep 字节",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "cad.get_polysurface → ok",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":{\"id\":\"sf-9\",\"layerId\":\"ly-1\",\"area\":32,\"valid\":true,\"solid\":false,\"faceCount\":2,\"edgeCount\":8,\"faces\":[{\"index\":0,\"area\":16},{\"index\":1,\"area\":16}],\"edges\":[{\"index\":0,\"faceIndices"
+    },
+    {
+      "label": "get_polysurface faceCount = 2",
+      "pass": true,
+      "detail": "2"
+    },
+    {
+      "label": "get_polysurface 给出边拓扑",
+      "pass": true,
+      "detail": "8"
+    },
+    {
+      "label": "get_polysurface 如实给出 solid 标志（两面 = 开放壳）",
+      "pass": true,
+      "detail": "false"
+    },
+    {
+      "label": "cad.rebuild_polysurface → ok",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":{\"ids\":[\"sf-9\"],\"created\":1,\"history\":{\"canUndo\":true,\"canRedo\":false,\"depth\":18,\"undoLabel\":\"重建多重曲面\"},\"id\":\"sf-9\",\"faceCount\":2,\"previousFaceCount\":2,\"faceCountChanged\":false,\"area\":32,\"previousArea\":32,\"version\":4}}"
+    },
+    {
+      "label": "rebuild 写回同一个对象",
+      "pass": true,
+      "detail": "sf-9"
+    },
+    {
+      "label": "rebuild 面积不变",
+      "pass": true,
+      "detail": "32"
+    },
+    {
+      "label": "rebuild = 一条 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "cad.extract_polysurface_faces → ok",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":{\"ids\":[\"sf-10\"],\"created\":1,\"history\":{\"canUndo\":true,\"canRedo\":false,\"depth\":19,\"undoLabel\":\"批量创建几何对象\"},\"kind\":\"polysurface\",\"sourceId\":\"sf-9\",\"faceIndices\":[0],\"version\":4}}"
+    },
+    {
+      "label": "提取 1 张面 = 1 个对象",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "提取保留来源多重曲面",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "extract = 一条 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "extract 只新增 1 个对象",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "再次捕获（供 split）",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":{\"ids\":[\"sf-11\"],\"created\":1,\"history\":{\"canUndo\":true,\"canRedo\":false,\"depth\":20,\"undoLabel\":\"创建多重曲面\"},\"id\":\"sf-11\",\"kind\":\"polysurface\",\"so"
+    },
+    {
+      "label": "cad.split_polysurface → ok",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":{\"ids\":[\"sf-12\",\"sf-13\"],\"created\":2,\"history\":{\"canUndo\":true,\"canRedo\":false,\"depth\":21,\"undoLabel\":\"运行几何脚本\"},\"kind\":\"polysurface\",\"sourceId\":\"sf-11\",\"count\":2,\"version\":4}}"
+    },
+    {
+      "label": "按面分割成 2 块",
+      "pass": true,
+      "detail": "2"
+    },
+    {
+      "label": "split 同事务删除原多重曲面",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "split = 一条 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "split 净增 1 个对象（2 块 - 1 来源）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "再次捕获（供 explode）",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":{\"ids\":[\"sf-14\"],\"created\":1,\"history\":{\"canUndo\":true,\"canRedo\":false,\"depth\":22,\"undoLabel\":\"创建多重曲面\"},\"id\":\"sf-14\",\"kind\":\"polysurface\",\"so"
+    },
+    {
+      "label": "cad.explode_polysurface → ok",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":{\"ids\":[\"sf-15\",\"sf-16\"],\"created\":2,\"history\":{\"canUndo\":true,\"canRedo\":false,\"depth\":23,\"undoLabel\":\"运行几何脚本\"},\"kind\":\"polysurface\",\"sources\":[\"sf-14\"],\"count\":2,\"version\":4}}"
+    },
+    {
+      "label": "炸开成 2 个面对象",
+      "pass": true,
+      "detail": "2"
+    },
+    {
+      "label": "explode 删除原对象",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "explode = 一条 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "explode 净增 1 个对象（2 面 - 1 来源）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "cad.list_blocks → ok",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":{\"definitionCount\":0,\"instanceCount\":0,\"definitions\":[],\"instances\":[],\"editing\":null}}"
+    },
+    {
+      "label": "cad.create_block → ok",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":{\"ids\":[\"blk-1\"],\"created\":1,\"history\":{\"canUndo\":true,\"canRedo\":false,\"depth\":24,\"undoLabel\":\"创建块定义\"},\"id\":\"blk-1\",\"definitionId\":\"blk-1\",\"instanceId\":null,\"name\":\"P280块\",\"replaced\":false,\"version\":4}}"
+    },
+    {
+      "label": "create_block 返回定义 id",
+      "pass": true,
+      "detail": "blk-1"
+    },
+    {
+      "label": "replace=false 只建定义",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "文档里有 block-definition",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "create_block = 一条 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "cad.insert_block → ok",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":{\"ids\":[\"bin-2\"],\"created\":1,\"history\":{\"canUndo\":true,\"canRedo\":false,\"depth\":25,\"undoLabel\":\"创建块实例\"},\"id\":\"bin-2\",\"definitionId\":\"blk-1\",\"name\":\"P280块\",\"insert\":[10,10,0],\"version\":4}}"
+    },
+    {
+      "label": "插入写成 block-instance",
+      "pass": true,
+      "detail": "block-instance"
+    },
+    {
+      "label": "实例引用定义 id",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "insert_block = 一条 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "list_blocks 统计定义数",
+      "pass": true,
+      "detail": "1"
+    },
+    {
+      "label": "list_blocks 统计实例数",
+      "pass": true,
+      "detail": "1"
+    },
+    {
+      "label": "cad.open_block_definition → ok",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":{\"ids\":[],\"created\":0,\"history\":{\"canUndo\":false,\"canRedo\":false,\"depth\":0},\"definitionId\":\"blk-1\",\"name\":\"P280块\",\"objectCount\":4,\"blockEdit\":{\"definitionId\":\"blk-1\",\"name\":\"P280块\","
+    },
+    {
+      "label": "open 进入块编辑模式",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "cad.save_block_edit → ok",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":{\"ids\":[],\"created\":0,\"history\":{\"canUndo\":true,\"canRedo\":false,\"depth\":26,\"undoLabel\":\"编辑块定义\"},\"definitionId\":\"blk-1\",\"name\":\"P280块改\",\"objectCount\":4,\"blockEdit\":null,\"version\":4}}"
+    },
+    {
+      "label": "save 改名生效",
+      "pass": true,
+      "detail": "P280块改"
+    },
+    {
+      "label": "文档里的定义已改名",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "save_block_edit = 一条 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "再次打开块定义",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":{\"ids\":[],\"created\":0,\"history\":{\"canUndo\":false,\"canRedo\":false,\"depth\":0},\"definitionId\":\"blk-1\",\"name\":\"P280块改\",\"objectCount\":4,\"blockEdit"
+    },
+    {
+      "label": "cad.cancel_block_edit → ok",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":{\"ids\":[],\"created\":0,\"history\":{\"canUndo\":true,\"canRedo\":false,\"depth\":26,\"undoLabel\":\"编辑块定义\"},\"cancelled\":true,\"definitionId\":\"blk-1\",\"bloc"
+    },
+    {
+      "label": "cancel 丢弃编辑",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "cancel 不产生 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "cad.explode_block → ok",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":{\"ids\":[\"sf-17\",\"sf-18\",\"cv-9\",\"cv-10\"],\"created\":4,\"history\":{\"canUndo\":true,\"canRedo\":false,\"depth\":27,\"undoLabel\":\"炸开块实例\"},\"deleted\":\"bin-2\",\"count\":4,\"warnings\":[],\"version\":4}}"
+    },
+    {
+      "label": "炸开返回 created 对象",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "炸开删除块实例",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "explode_block = 一条 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "炸开产生展开后的普通对象",
+      "pass": true,
+      "detail": "3"
+    },
+    {
+      "label": "为 replace 建两张新面",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "create_block replace → ok",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":{\"ids\":[\"blk-3\",\"bin-4\"],\"created\":2,\"history\":{\"canUndo\":true,\"canRedo\":false,\"depth\":30,\"undoLabel\":\"运行几何脚本\"},\"definitionId\":\"blk-3\",\"instanceId\":\"bin-4\",\"name\":\"P280替换块\",\"replaced\":true,\"replacedObjects\":[\"sf-19\",\"sf-2"
+    },
+    {
+      "label": "replace 模式标记 replaced",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "replace 返回实例 id",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "replace 删除原对象 A",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "replace 删除原对象 B",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "replace = 一条 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "为边圆角捕获多重曲面",
+      "pass": true,
+      "detail": "{\"ok\":true,\"value\":{\"ids\":[\"sf-21\"],\"created\":1,\"history\":{\"canUndo\":true,\"canRedo\":false,\"depth\":31,\"undoLabel\":\"创建多重曲面\"},\"id\":\"sf-21\",\"kind\":\"polysurface\",\"so"
+    },
+    {
+      "label": "边圆角失败给原文原因",
+      "pass": true,
+      "detail": "边 0 有 1 张不同相邻面（倒圆角要求恰好 2 张）；开放边界/接缝/非流形边不支持。"
+    },
+    {
+      "label": "边圆角失败零写入",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "0 pageerror",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "0 非预期 console error",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "0 原生 dialog",
+      "pass": true,
+      "detail": ""
+    }
+  ],
+  "fatal": null
+}
