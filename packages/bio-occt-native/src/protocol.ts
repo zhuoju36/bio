@@ -74,6 +74,7 @@ export const NATIVE_SIDECAR_METHODS = [
   'setSurfacePole',
   'rebuildFace',
   'meshToBrep',
+  'filletBrepEdges',
   'createBody',
   'booleanBody',
   'transformBody',
@@ -148,6 +149,14 @@ export interface NativeSidecarCapabilities {
    * `sidecar-capability-missing`，不会发出未知方法。
    */
   readonly meshToBrep: boolean
+  /**
+   * 任意 B-Rep 的**选定边倒圆角**（P269，FilletEdge）。
+   *
+   * 与 `filletBox` 不同：本项接受 BRep 字节 + 边号/全选 + 半径，结果返回完整
+   * 新 BRep 快照（`topology`/`mesh`/`area`/`valid`），供 polysurface 写回。
+   * 缺失按 false 处理（旧 sidecar 没有该方法）。
+   */
+  readonly filletBrepEdges: boolean
   /** `SolidKernel` 的 body 构造/布尔/变换/网格/查询/dispose 是否已绑定。 */
   readonly bodyCreate: boolean
   readonly bodyBoolean: boolean
@@ -303,6 +312,47 @@ export interface NativeMeshBrepResult {
   readonly bounds: SolidBBox
   readonly mesh: MeshData
   readonly topology: NativeMeshBrepTopology
+}
+
+/**
+ * 边圆角结果拓扑（P269）：在 P262 拓扑上多给**逐面三角数**。
+ *
+ * `faceTriangleCounts[i]` 与 `faceAreas[i]` 一一对应，二者相加必须分别等于
+ * 显示网格的三角形数/面数；P261 的面选择靠它把三角形映射回面号。
+ */
+export interface NativeBrepFilletTopology extends NativeMeshBrepTopology {
+  readonly faceTriangleCounts: readonly number[]
+}
+
+/**
+ * 任意 B-Rep 选定边倒圆角的结果（`filletBrepEdges`，P269）。
+ *
+ * 语义与 `meshToBrep` 的结果同口径：`bytes` 是可被 `restoreGeoBrep` 读回的
+ * OCCT BREP 文本，`mesh`/`topology` 是**新形状**的显示网格与拓扑摘要。客户端
+ * 可以把整个结果直接当 `polysurface` 的几何部分写回（一条 undo）。
+ *
+ * `selectedEdgeCount` / `radius` 原样回传，用于通知与验收（"选了几条边、半径
+ * 多大"），不是结果几何的一部分。
+ */
+export interface NativeBrepFilletResult {
+  readonly shapeId: string
+  readonly bytes: Uint8Array
+  readonly byteLength: number
+  readonly faceCount: number
+  readonly edgeCount: number
+  readonly vertexCount: number
+  /** 结果是否含 solid（实体或含实体的 compound）。 */
+  readonly solid: boolean
+  readonly valid: boolean
+  readonly area: number
+  /** 仅实体给出；GProp 体积。 */
+  readonly volume?: number
+  readonly bounds: SolidBBox
+  readonly mesh: MeshData
+  readonly topology: NativeBrepFilletTopology
+  /** 实际参与倒圆角的边数（`selectAll` 时为输入形状的全部唯一边）。 */
+  readonly selectedEdgeCount: number
+  readonly radius: number
 }
 
 /**
@@ -553,6 +603,7 @@ function parseCapabilities(value: unknown): NativeSidecarCapabilities {
   // 调用前查能力项，不会把未知方法发给旧 binary。
   const optionalKeys = [
     'meshToBrep',
+    'filletBrepEdges',
     'brepExport',
     'stlExport',
     'stepImport',
@@ -1114,5 +1165,113 @@ export function parseMeshBrepResult(
     bounds: parseBounds(record['bounds']),
     mesh,
     topology: { solid, faceAreas, edges },
+  }
+}
+
+/**
+ * 校验 `filletBrepEdges` 结果（P269）。
+ *
+ * sidecar 是另一个程序的边界：BRep 字节长度、面/边/顶点计数、逐面面积与
+ * 逐面三角数、网格自洽、边拓扑都在这里判。`valid` 只是旁证，不能替代客户端的
+ * 长度/索引校验；任何一项对不上都按协议错误拒绝，宁可失败也不把畸形快照
+ * 写进 `polysurface`。
+ */
+export function parseBrepFilletResult(
+  value: unknown,
+  maxTriangles = 5_000_000,
+  maxBytes = NATIVE_MESH_BREP_MAX_BYTES,
+): NativeBrepFilletResult {
+  const record = requireRecord(value, 'filletBrepEdges 结果')
+  const brepBase64 = requireString(record['brepBase64'], 'brepBase64')
+  const bytes = decodeBase64(brepBase64, 'brepBase64')
+  if (bytes.length > maxBytes) {
+    throw protocolError(
+      `filletBrepEdges 返回 ${bytes.length} B BRep（上限 ${maxBytes} B）；` +
+        '请减小输入形状或减少圆角边。',
+    )
+  }
+  const byteLength = requireInteger(record['byteLength'], 'byteLength', 1)
+  if (byteLength !== bytes.length) {
+    throw protocolError(
+      `byteLength ${byteLength} 与 brepBase64 解码长度 ${bytes.length} 不一致。`,
+    )
+  }
+  const faceCount = requireInteger(record['faceCount'], 'faceCount', 1)
+  const edgeCount = requireInteger(record['edgeCount'], 'edgeCount', 0)
+  const vertexCount = requireInteger(record['vertexCount'], 'vertexCount', 3)
+  const solid = requireBoolean(record['solid'], 'solid')
+  const valid = requireBoolean(record['valid'], 'valid')
+  const area = requireNonNegativeFinite(record['area'], 'area')
+  const selectedEdgeCount = requireInteger(record['selectedEdgeCount'], 'selectedEdgeCount', 1)
+  if (selectedEdgeCount > edgeCount) {
+    throw protocolError(
+      `selectedEdgeCount ${selectedEdgeCount} 超过输入形状的边数 ${edgeCount}。`,
+    )
+  }
+  const radius = requireNonNegativeFinite(record['radius'], 'radius')
+  if (!(radius > 0)) {
+    throw protocolError(`filletBrepEdges.radius 必须是正有限数（收到 ${String(radius)}）。`)
+  }
+
+  const topologyRecord = requireRecord(record['topology'], 'topology')
+  const topologySolid = requireBoolean(topologyRecord['solid'], 'topology.solid')
+  if (topologySolid !== solid) {
+    throw protocolError(`topology.solid ${String(topologySolid)} 与 solid ${String(solid)} 不一致。`)
+  }
+  const faceAreas = requireNumberArray(topologyRecord['faceAreas'], 'topology.faceAreas').map(
+    (faceArea, index) => requireNonNegativeFinite(faceArea, `topology.faceAreas[${index}]`),
+  )
+  if (faceAreas.length !== faceCount) {
+    throw protocolError(
+      `topology.faceAreas 长度 ${faceAreas.length} 与 faceCount ${faceCount} 不一致。`,
+    )
+  }
+  const faceTriangleCounts = requireNumberArray(
+    topologyRecord['faceTriangleCounts'],
+    'topology.faceTriangleCounts',
+  ).map((count, index) =>
+    requireInteger(count, `topology.faceTriangleCounts[${index}]`, 0),
+  )
+  if (faceTriangleCounts.length !== faceCount) {
+    throw protocolError(
+      `topology.faceTriangleCounts 长度 ${faceTriangleCounts.length} 与 faceCount ${faceCount} 不一致。`,
+    )
+  }
+  const edges = parseMeshBrepEdges(topologyRecord['edges'], faceCount, edgeCount)
+
+  const mesh = parseWireMesh(record['mesh'], faceCount, maxTriangles)
+  const triangleCount = mesh.indices.length / 3
+  if (triangleCount === 0) {
+    throw protocolError('filletBrepEdges 的显示网格为空（结果 B-Rep 应该可三角化）。')
+  }
+  const countedTriangles = faceTriangleCounts.reduce((sum, count) => sum + count, 0)
+  if (countedTriangles !== triangleCount) {
+    throw protocolError(
+      `topology.faceTriangleCounts 之和 ${countedTriangles} 与网格三角形数 ${triangleCount} 不一致。`,
+    )
+  }
+  const volumeRaw = record['volume']
+  if (volumeRaw !== undefined && !solid) {
+    throw protocolError('volume 只在 solid=true 时给出（开口 shell 没有体积）。')
+  }
+
+  return {
+    shapeId: requireString(record['shapeId'], 'shapeId'),
+    bytes,
+    byteLength,
+    faceCount,
+    edgeCount,
+    vertexCount,
+    solid,
+    valid,
+    area,
+    ...(volumeRaw === undefined
+      ? {}
+      : { volume: requireNonNegativeFinite(volumeRaw, 'volume') }),
+    bounds: parseBounds(record['bounds']),
+    mesh,
+    topology: { solid, faceAreas, faceTriangleCounts, edges },
+    selectedEdgeCount,
+    radius,
   }
 }

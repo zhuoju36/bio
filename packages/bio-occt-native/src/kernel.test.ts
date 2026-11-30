@@ -25,6 +25,7 @@ import type { NativeOcctKernelTransport } from './kernel.ts'
 import type {
   NativeBodyInfo,
   NativeBodyTessellation,
+  NativeBrepFilletResult,
   NativeControlNet,
   NativeFaceResult,
   NativeMeshBrepResult,
@@ -44,6 +45,7 @@ const HANDSHAKE_CAPS: NativeSidecarCapabilities = {
   setSurfacePole: true,
   rebuildFace: true,
   meshToBrep: true,
+  filletBrepEdges: true,
   brepImport: true,
   brepExport: true,
   stlExport: true,
@@ -313,6 +315,8 @@ describe('NativeOcctKernel 能力表', () => {
       assert.equal(caps.occtVersion, 'occt@7.9.1-test')
       assert.equal(caps.surfaceControlNet, true)
       assert.equal(caps.untrim, true)
+      // P269：边圆角能力由握手 filletBrepEdges 推导（true when handshake）。
+      assert.equal(caps.brepFillet, true)
       assert.equal(caps.curve, false)
       assert.equal(caps.surface, false)
       assert.equal(caps.brep, false)
@@ -343,6 +347,23 @@ describe('NativeOcctKernel 能力表', () => {
     try {
       assert.equal(kernel.capabilities.surfaceControlNet, false)
       assert.equal(kernel.capabilities.untrim, false)
+      assert.equal(kernel.capabilities.brepFillet, true, '未覆写的能力项仍按握手 true')
+    } finally {
+      await kernel.close()
+    }
+  })
+
+  test('握手未声明 filletBrepEdges：brepFillet=false（wasm/false 口径，不猜）', async () => {
+    const { transport } = makeTransport({})
+    const degraded: NativeOcctKernelTransport = {
+      ...transport,
+      async start() {
+        return handshake({ filletBrepEdges: false })
+      },
+    }
+    const kernel = await NativeOcctKernel.open(degraded)
+    try {
+      assert.equal(kernel.capabilities.brepFillet, false)
     } finally {
       await kernel.close()
     }
@@ -864,6 +885,86 @@ describe('NativeOcctKernel MeshToNURBS（P262）', () => {
       )
     } finally {
       await kernel.close()
+    }
+  })
+})
+
+describe('NativeOcctKernel 边圆角（P269）', () => {
+  const result: NativeBrepFilletResult = {
+    shapeId: 'shape-1',
+    bytes: Uint8Array.from([1, 2, 3]),
+    byteLength: 3,
+    faceCount: 8,
+    edgeCount: 2,
+    vertexCount: 8,
+    solid: true,
+    valid: true,
+    area: 5.8,
+    volume: 0.9,
+    bounds: { min: [0, 0, 0], max: [1, 1, 1] },
+    mesh: {
+      positions: Float32Array.from([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]),
+      normals: Float32Array.from([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
+      indices: Uint32Array.from([0, 1, 2, 0, 1, 3]),
+      faceOfTriangle: Uint32Array.from([0, 0]),
+      edges: [],
+    },
+    topology: {
+      solid: true,
+      faceAreas: [0.5, 0.5],
+      faceTriangleCounts: [1, 1],
+      edges: [
+        { points: new Float32Array([0, 0, 0, 1, 0, 0]), faceIndices: Uint32Array.from([0, 1]) },
+        { points: new Float32Array([1, 0, 0, 1, 1, 0]), faceIndices: Uint32Array.from([0, 1]) },
+      ],
+    },
+    selectedEdgeCount: 2,
+    radius: 0.1,
+  }
+
+  test('握手声明 filletBrepEdges：委托传输层并原样返回快照', async () => {
+    const { transport } = makeTransport()
+    let calls = 0
+    const extended: NativeOcctKernelTransport = {
+      ...transport,
+      async filletBrepEdges(_sessionId, spec) {
+        calls += 1
+        assert.deepEqual(spec.edgeIndices, [0, 1])
+        assert.equal(spec.radius, 0.1)
+        return result
+      },
+    }
+    const kernel = await NativeOcctKernel.open(extended)
+    try {
+      assert.equal(kernel.capabilities.brepFillet, true)
+      const filled = await kernel.filletBrepEdges({ bytes: Uint8Array.from([1]), radius: 0.1, edgeIndices: [0, 1] })
+      assert.equal(filled.faceCount, 8)
+      assert.equal(calls, 1)
+    } finally {
+      await kernel.close()
+    }
+  })
+
+  test('握手未声明 filletBrepEdges / 传输层缺失：solid-kernel-unavailable 且不调用', async () => {
+    const { transport } = makeTransport()
+    for (const degraded of [
+      {
+        ...transport,
+        async start() {
+          return handshake({ filletBrepEdges: false })
+        },
+      },
+      { ...transport, filletBrepEdges: undefined },
+    ] as NativeOcctKernelTransport[]) {
+      const kernel = await NativeOcctKernel.open(degraded)
+      try {
+        await assert.rejects(
+          kernel.filletBrepEdges({ bytes: Uint8Array.from([1]), radius: 0.1, selectAll: true }),
+          expectKernelError('solid-kernel-unavailable'),
+        )
+      } finally {
+        await kernel.close()
+      }
     }
   })
 })

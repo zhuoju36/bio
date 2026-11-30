@@ -36,6 +36,15 @@ constexpr std::size_t kMaxLineChars = 64U * 1024U * 1024U;
  */
 constexpr int kMaxMeshToBrepTriangles = 10'000;
 
+/**
+ * 边圆角（P269）输入的 BRep 文本字节上限：16 MiB。
+ *
+ * 文档层 `polysurface.brepBase64` 解码后上限是 8 MiB；这里放宽一倍给
+ * "导入一个已有 BRep 后直接圆角"的调用方，但仍低于协议单行 64 M 字符
+ * （base64 后约 21 MiB 字符）。超过上限报 `sidecar-limit-exceeded`，不进 OCCT。
+ */
+constexpr std::size_t kMaxBrepEditBytes = 16U * 1024U * 1024U;
+
 /** 一个会话里的句柄表；句柄 id 只在本次进程生命周期内有效。 */
 struct Session {
   std::map<std::string, TopoDS_Shape> shapes;
@@ -69,6 +78,8 @@ class Sidecar {
   json setSurfacePole(const json& params);
   json rebuildFace(const json& params);
   json meshToBrep(const json& params);
+  /** P269：任意 B-Rep 的选定边倒圆角（FilletEdge）。 */
+  json filletBrepEdges(const json& params);
 
   /* K3：完整 SolidKernel 核心方法（body 句柄与 shapes 分开）。 */
   json createBody(const json& params);

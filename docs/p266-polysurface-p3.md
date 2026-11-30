@@ -2,7 +2,8 @@
 
 > 状态：**能落地部分完成**（2026-11-30）。Split（按面/按边）、面级编辑溯源
 > `editHistory`、多重曲面重建、多面 OffsetSrf/Shell（复用 S4）落地；
-> FilletEdge / BlendEdge / 面级 Untrim 只登记能力表并**明确禁用**（native 未绑定）。
+> FilletEdge 由 **P269** 原生落地（见 [p269-polysurface-fillet.md](p269-polysurface-fillet.md)）；
+> BlendEdge / 面级 Untrim 仍登记能力表并**明确禁用**（native 未绑定）。
 > 前置：[p259-polysurface.md](p259-polysurface.md)（P1 持久多重曲面）、
 > [p261-polysurface-subobject.md](p261-polysurface-subobject.md)（P2 面/边子对象）、
 > [p257-surface-advanced.md](p257-surface-advanced.md)（S4 偏移/壳/翻转）、
@@ -34,7 +35,7 @@ ExtractSrf/Explode。P3 回答三个 P1/P2 留下的问题：
 | OffsetSrf / Shell（多面） | ✅ 落地（复用 S4） | 重建链 `brep` 底步骤 |
 | ExtractSrf / Explode | ✅ 回归 + 补溯源 | P2 能力不变，结果加 `editHistory` |
 | Untrim（面级） | ❌ 明确禁用 | 需要 native B-rep 面反修剪（`brepUntrim`） |
-| FilletEdge / BlendEdge | ❌ 明确禁用 | 需要 native B-rep 边圆角/混接（`brepFillet` / `brepBlend`） |
+| FilletEdge / BlendEdge | ✅ FilletEdge（P269） / ❌ BlendEdge | P269 起 `brepFillet` 由原生 sidecar 绑定（`filletBrepEdges`）；`brepBlend` 仍禁用。详见 [p269-polysurface-fillet.md](p269-polysurface-fillet.md) |
 
 ## 2. 文档契约（v4 纯增量，不升 version）
 
@@ -145,7 +146,7 @@ restore 一次"少一个数量级的 IO。组必须非空、互不重叠；组�
 |---|---|---|
 | `cad3d.surface.split`（分割多重曲面…） | 多重曲面**面或边** ≥1（`subObjects.required`，两种 kind） | 按面：选中面/其余面两块；按边：剪开后取连通分量。**同一事务**建结果 + 删原对象，一条 undo |
 | `cad3d.surface.polysurface-rebuild`（重建多重曲面…） | 恰 1 个多重曲面 | restore→capture 写回同一对象（刷新 B-Rep/拓扑/网格/面积/包围盒），一条 undo；多选拒绝 |
-| `cad3d.surface.fillet-edge`（边圆角…） | — | **始终禁用**，原因复述 `brepFillet` 能力表结论 |
+| `cad3d.surface.fillet-edge`（边圆角…） | 多重曲面边 ≥1 | **P269 起**：原生 sidecar 声明 `filletBrepEdges` 时启用（选边 → 半径 → 预览并写回，一条 undo）；无 binary/旧构建仍禁用并复述 `brepFillet` 原因 |
 | `cad3d.surface.blend-edge`（边混接…） | — | **始终禁用**，原因复述 `brepBlend` |
 | `cad3d.surface.untrim-face`（反修剪面…） | — | **始终禁用**，原因复述 `brepUntrim` |
 
@@ -163,7 +164,7 @@ C3 集成：Split 用 `selection.subObjects.kinds = ['poly-face','poly-edge']`�
 
 | 能力项 | wasm | native（K3） | 说明 |
 |---|---|---|---|
-| `brepFillet`（边圆角 FilletEdge） | ❌ | ❌（brep 未绑定） | wasm 没有接线 `BRepFilletAPI_MakeFillet` |
+| `brepFillet`（边圆角 FilletEdge） | ❌ | ✅（P269；sidecar 声明 `filletBrepEdges` 时） | wasm 仍为 false；native 真正调用 `BRepFilletAPI_MakeFillet`，见 p269 |
 | `brepBlend`（边混接 BlendEdge） | ❌ | ❌ | 变半径/混接过渡同样未接线 |
 | `brepUntrim`（面级反修剪） | ❌ | ❌ | 要"取 B-Rep 面的底层曲面 + 重建未修剪边界"；K3 的 `untrim` 是控制网语义（`rebuildFace`），不是 B-Rep 面反修剪 |
 

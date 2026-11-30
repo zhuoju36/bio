@@ -69,12 +69,14 @@ import { isNativeOcctSidecarError } from './errors.ts'
 import type {
   CreateBsplineSurfaceSpec,
   NativeBodyTessellationOptions,
+  NativeBrepFilletSpec,
   NativeMeshBrepSpec,
 } from './client.ts'
 import type {
   NativeBodyInfo,
   NativeBodyQueryResult,
   NativeBodyTessellation,
+  NativeBrepFilletResult,
   NativeControlNet,
   NativeExportResult,
   NativeFaceResult,
@@ -119,6 +121,14 @@ export interface NativeOcctKernelTransport {
    * 缺失明确拒绝，而不是把未知方法发出去。
    */
   meshToBrep?(sessionId: string, spec: NativeMeshBrepSpec): Promise<NativeMeshBrepResult>
+  /**
+   * 任意 B-Rep 的选定边倒圆角（P269）。可选：旧传输替身没有它时，内核按能力
+   * 缺失明确拒绝，而不是把未知方法发出去。
+   */
+  filletBrepEdges?(
+    sessionId: string,
+    spec: NativeBrepFilletSpec,
+  ): Promise<NativeBrepFilletResult>
   /* K3 body 方法：可选是为了让旧内存替身继续编译；能力缺失时内核明确拒绝。 */
   createBody?(sessionId: string, spec: CreateBodySpec): Promise<NativeBodyInfo>
   booleanBody?(
@@ -405,6 +415,28 @@ export class NativeOcctKernel implements SolidKernel, GeoSurfaceControlNetKernel
         )
       }
       return transport.meshToBrep(this.#sessionId, spec)
+    })
+  }
+
+  /**
+   * 任意 B-Rep 的选定边倒圆角（P269，native-only 扩展）。
+   *
+   * 与 `meshToBrep` 同属"传输层扩展"：调用方先查 `capabilities.brepFillet`
+   * （本类从握手 `filletBrepEdges` 推导）。旧 sidecar 或缺传输替身时以
+   * `solid-kernel-unavailable` 明确拒绝，不返回空 BRep。
+   */
+  async filletBrepEdges(spec: NativeBrepFilletSpec): Promise<NativeBrepFilletResult> {
+    return this.#call(async () => {
+      const transport = this.#transport
+      if (transport.filletBrepEdges === undefined || !this.#nativeCapabilities.filletBrepEdges) {
+        throw solidError(
+          'solid-kernel-unavailable',
+          '该 sidecar 构建未绑定边圆角（filletBrepEdges / brepFillet）；' +
+            '请按 native/occt-sidecar/README.md 重新构建 sidecar。',
+          'brepFillet',
+        )
+      }
+      return transport.filletBrepEdges(this.#sessionId, spec)
     })
   }
 
@@ -809,6 +841,8 @@ function capabilitiesFromHandshake(handshake: NativeSidecarHandshake): KernelCap
       caps.createBsplineSurface && caps.readSurfaceControlNet && caps.setSurfacePole,
     // K3 的 untrim 是"从曲面重建自然参数域面"，依赖 sidecar 的 rebuildFace。
     untrim: caps.rebuildFace,
+    // P269：边圆角（brepFillet）只在 sidecar 真的声明 filletBrepEdges 时绑定。
+    brepFillet: caps.filletBrepEdges === true,
   })
 }
 

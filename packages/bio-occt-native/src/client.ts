@@ -71,6 +71,7 @@ import {
   parseBodyInfoResult,
   parseBodyQueryResult,
   parseBodyTessellationResult,
+  parseBrepFilletResult,
   parseControlNet,
   parseDisposedResult,
   parseExportResult,
@@ -87,6 +88,7 @@ import type {
   NativeBodyInfo,
   NativeBodyQueryResult,
   NativeBodyTessellation,
+  NativeBrepFilletResult,
   NativeControlNet,
   NativeExportResult,
   NativeFaceResult,
@@ -183,6 +185,42 @@ export interface NativeMeshBrepSpec {
   readonly mergeCoplanar?: boolean
   /** 缝合容差（米，缺省 1e-6）：顶点必须落在这个距离内才会共享边。 */
   readonly tolerance?: number
+  /** 结果 B-Rep 三角化的弦高（米，缺省 sidecar 的 0.01）。 */
+  readonly deflection?: number
+}
+
+/**
+ * `filletBrepEdges` 参数（P269）：任意 B-Rep 的**选定边**倒圆角。
+ *
+ * `bytes` 是 OCCT BREP 文本字节（例如 `polysurface.brepBase64` 解码后、或
+ * `exportBody('brep')` 的结果）。`edgeIndices` 是 0 基边号，顺序与
+ * `topology.edges` / `TopExp::MapShapes(TopAbs_EDGE)` 一致；`selectAll: true`
+ * 表示全部唯一边（用于盒体 12 棱统一切）。二者必须**恰好给一个**。
+ *
+ * 只支持单一半径；变半径/混接（BlendEdge）不在本方法范围，调用方应换能力。
+ */
+export interface NativeEdgeSelector {
+  /**
+   * 至少 2 个世界坐标点（首/尾；建议再带一个中点）。
+   *
+   * 用于跨内核选择同一条几何边：文档 `topology.edges` 可能按面重复导出
+   * （一条边出现两次），直接传边号会在 sidecar 的唯一边表里错位。
+   */
+  readonly points: readonly Vec3[]
+  /** 匹配容差（米，缺省 1e-3，范围 (0,1]）。 */
+  readonly tolerance?: number
+}
+
+export interface NativeBrepFilletSpec {
+  readonly bytes: Uint8Array | readonly number[]
+  /** 圆角半径（米，> 0）。 */
+  readonly radius: number
+  /** 0 基边号（调用方与 sidecar 的唯一边表一致时用）。 */
+  readonly edgeIndices?: readonly number[]
+  /** 几何边选择器（跨内核稳定；与 edgeIndices 互斥）。 */
+  readonly edgeSelectors?: readonly NativeEdgeSelector[]
+  /** 全部唯一边；与前两者互斥。 */
+  readonly selectAll?: boolean
   /** 结果 B-Rep 三角化的弦高（米，缺省 sidecar 的 0.01）。 */
   readonly deflection?: number
 }
@@ -994,6 +1032,37 @@ export class NativeOcctSidecar {
     })
   }
 
+  /**
+   * 任意 B-Rep 的选定边倒圆角（P269，FilletEdge）。
+   *
+   * 真正调用 sidecar 的 `BRepFilletAPI_MakeFillet`，返回**新** BRep 的完整
+   * 快照（字节/拓扑/显示网格/面积/体积/valid），可直接当 `polysurface` 的
+   * 几何部分写回（一条 undo）。失败（半径过大/边无 2 相邻面/结果无效）以
+   * `NativeOcctSidecarError` 抛出，message 是 sidecar 的可操作原文。
+   *
+   * 旧 sidecar（握手 `capabilities.filletBrepEdges` 缺失/false）不会收到本
+   * 方法：这里先报 `sidecar-capability-missing`。
+   */
+  async filletBrepEdges(
+    sessionId: string,
+    spec: NativeBrepFilletSpec,
+  ): Promise<NativeBrepFilletResult> {
+    const params = assertBrepFilletSpec(spec)
+    params['sessionId'] = assertId(sessionId, 'sessionId')
+    return this.#enqueue(async () => {
+      const handshake = this.#handshake
+      if (handshake?.capabilities.filletBrepEdges !== true) {
+        throw new NativeOcctSidecarError(
+          'sidecar-capability-missing',
+          '该 sidecar 构建未声明 filletBrepEdges 能力（旧 binary）；' +
+            '请按 native/occt-sidecar/README.md 重新构建 sidecar。',
+        )
+      }
+      const result = await this.#send('filletBrepEdges', params, this.#options.timeoutMs)
+      return parseBrepFilletResult(result, this.#maxTriangles())
+    })
+  }
+
   /* ─────────────────── body（K3 完整 SolidKernel 核心） ─────────────────── */
 
   /** 建基本体 body；返回 bodyId、质量属性与面数。 */
@@ -1372,6 +1441,101 @@ function assertIndex(value: number, what: string): number {
     throwInvalid(`${what} 必须是 >= 0 的整数（收到 ${String(value)}）。`)
   }
   return value
+}
+
+/**
+ * 校验 `filletBrepEdges` 输入并压成协议参数。
+ *
+ * BRep 字节按 base64 传输（与 importBody/exportBody 同口径）。边号/半径先在
+ * 客户端判一次，能在进 OCCT 之前给出更早、更具体的错误；sidecar 仍会再判
+ * （它才是资源上限与几何可行性的权威）。
+ */
+function assertBrepFilletSpec(spec: NativeBrepFilletSpec): Record<string, unknown> {
+  const bytes = spec.bytes instanceof Uint8Array ? spec.bytes : Uint8Array.from(spec.bytes)
+  if (bytes.length === 0) {
+    throwInvalid('filletBrepEdges 需要非空 BRep 字节（OCCT BREP 文本）。')
+  }
+  if (bytes.length > NATIVE_BODY_IMPORT_MAX_BYTES) {
+    throw new NativeOcctSidecarError(
+      'sidecar-limit-exceeded',
+      `BRep 字节 ${bytes.length} B 超过导入上限 ${NATIVE_BODY_IMPORT_MAX_BYTES} B；` +
+        '请先简化/分割形状。',
+    )
+  }
+  const radius = spec.radius
+  if (typeof radius !== 'number' || !Number.isFinite(radius) || radius <= 0) {
+    throwInvalid(`radius 必须是正有限数（收到 ${String(radius)}）。`)
+  }
+  if (radius > 1.0e3) {
+    throwInvalid(`radius 过大（${String(radius)} m > 1000 m）；请检查单位。`)
+  }
+  const hasEdges = spec.edgeIndices !== undefined && spec.edgeIndices.length > 0
+  const hasSelectors = spec.edgeSelectors !== undefined && spec.edgeSelectors.length > 0
+  const selectAll = spec.selectAll === true
+  if ((hasEdges ? 1 : 0) + (hasSelectors ? 1 : 0) + (selectAll ? 1 : 0) !== 1) {
+    throwInvalid(
+      'filletBrepEdges 需要 edgeIndices（非空）、edgeSelectors（非空）或 selectAll=true，' +
+        '三者恰好给一个。',
+    )
+  }
+  const params: Record<string, unknown> = {
+    bytesBase64: Buffer.from(bytes).toString('base64'),
+    radius,
+  }
+  if (hasEdges) {
+    const edgeIndices = spec.edgeIndices ?? []
+    const seen = new Set<number>()
+    for (let index = 0; index < edgeIndices.length; index += 1) {
+      const value = edgeIndices[index]
+      if (value === undefined || !Number.isInteger(value) || value < 0) {
+        throwInvalid(`edgeIndices[${index}] 必须是 >= 0 的整数（收到 ${String(value)}）。`)
+      }
+      if (seen.has(value)) {
+        throwInvalid(`edgeIndices[${index}]=${value} 重复；同一条边只能选一次。`)
+      }
+      seen.add(value)
+    }
+    params['edgeIndices'] = [...edgeIndices]
+  } else if (hasSelectors) {
+    const selectors = spec.edgeSelectors ?? []
+    const serialized: { points: number[][]; tolerance?: number }[] = []
+    for (let index = 0; index < selectors.length; index += 1) {
+      const selector = selectors[index]
+      if (selector === undefined || !Array.isArray(selector.points) || selector.points.length < 2) {
+        throwInvalid(`edgeSelectors[${index}].points 至少需要 2 个 Vec3。`)
+      }
+      const points: number[][] = []
+      for (let pointIndex = 0; pointIndex < selector.points.length; pointIndex += 1) {
+        const point = selector.points[pointIndex]
+        if (
+          point === undefined ||
+          point.length !== 3 ||
+          !point.every((value: number) => typeof value === 'number' && Number.isFinite(value))
+        ) {
+          throwInvalid(`edgeSelectors[${index}].points[${pointIndex}] 必须是 3 个有限数。`)
+        }
+        points.push([point[0], point[1], point[2]])
+      }
+      if (selector.tolerance !== undefined) {
+        if (
+          typeof selector.tolerance !== 'number' ||
+          !Number.isFinite(selector.tolerance) ||
+          selector.tolerance <= 0 ||
+          selector.tolerance > 1
+        ) {
+          throwInvalid(`edgeSelectors[${index}].tolerance 必须在 (0, 1] 米内。`)
+        }
+        serialized.push({ points, tolerance: selector.tolerance })
+      } else {
+        serialized.push({ points })
+      }
+    }
+    params['edgeSelectors'] = serialized
+  } else {
+    params['selectAll'] = true
+  }
+  if (spec.deflection !== undefined) params['deflection'] = assertDeflection(spec.deflection)
+  return params
 }
 
 /**
