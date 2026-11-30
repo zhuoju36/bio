@@ -1,4 +1,4 @@
-演示服务 PID=291467（端口 5306，数据 /tmp/p281-arch-data）
+演示服务 PID=605448（端口 5306，数据 /tmp/p281-arch-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5306
 PASS 演示服务就绪（arch-scheme）：http://127.0.0.1:5306/
 PASS API 创建 ms-cube（闭合立方体）：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,
@@ -10,7 +10,7 @@ PASS API 创建点夹具（非网格拒绝用）：{"ok":true,"document":{"forma
 页面已加载：三维视口 + 几何面板 + 几何会话
 PASS 页面同步 6 个夹具（5 网格 + 1 点）：6
 PASS aiTools() 返回数组
-PASS 工具表 77 条（52 + 15 网格 + 10 SDF）：77
+PASS 工具表 ≥77 条（52 + 15 网格 + 10 SDF；当前 102）：102
 PASS 工具表全部以 cad. 命名
 PASS 阶段 4 的 15 条网格工具全部在册：all
 PASS 阶段 4 的 10 条 SDF 工具全部在册：all
@@ -105,7 +105,7 @@ PASS SDF 平移成功：{"ok":true,"value":{"objectId":"sdf-3","op":"translate",
 PASS SDF 变换替换根节点（id 不变）
 PASS SDF 设置分辨率 96 成功：{"ok":true,"value":{"resolution":96,"documentBacked":false}}
 PASS SDF 分辨率=96：96
-PASS SDF 预览成功：{"ok":true,"value":{"objectId":"sdf-3","vertexCount":72560,"triangleCount":145116,"resolution":96,"cells":128,"meshMs":643.3036140000004,"cached":false}}
+PASS SDF 预览成功：{"ok":true,"value":{"objectId":"sdf-3","vertexCount":72560,"triangleCount":145116,"resolution":96,"cells":128,"meshMs":680.1716519999991,"cached":false}}
 PASS SDF 预览三角数 > 0：145116
 PASS SDF 预览不写文档
 PASS SDF 预览不占 undo
@@ -132,6 +132,6 @@ PASS 0 原生 dialog
 断言：121/121 通过
 
 # P281 验收日志（网格编辑/布尔/分析 + SDF 建体/布尔/转网格 AI 工具）
-- 时间：2026-11-30T09:39:33.079Z
+- 时间：2026-11-30T21:27:15.457Z
 - 端口：5306（BIO_PROFILE=arch-scheme）
 - 结论：PASS（121/121，失败 0）
