@@ -31,6 +31,26 @@ export const MESH_EDGE_SUB_SELECTION = 'mesh-edge'
 /** 子对象模式的三档（顺序即命令/状态栏展示顺序）。 */
 export const MESH_SUB_MODES = Object.freeze(['vertex', 'edge', 'face'])
 
+/**
+ * P261：多重曲面的面 / 边子对象 kind。
+ *
+ * 与网格的 `mesh-*` 分开而不是复用：身份与高亮来源不同（B-Rep 面有精确面积、
+ * 边是内核折线），合法性看的是**所属对象是不是 polysurface**；共用 kind 会让
+ * 命令选择层不得不每次回查对象类型，错误提示也会把“网格面”说成“多重曲面面”。
+ */
+export const POLY_FACE_SUB_SELECTION = 'poly-face'
+/** 多重曲面边子对象 kind（P261）。 */
+export const POLY_EDGE_SUB_SELECTION = 'poly-edge'
+
+/** 所有子对象 kind（选择元数据 `kinds` 的合法全集）。 */
+export const SUB_SELECTION_KINDS = Object.freeze([
+  MESH_VERTEX_SUB_SELECTION,
+  MESH_EDGE_SUB_SELECTION,
+  MESH_FACE_SUB_SELECTION,
+  POLY_FACE_SUB_SELECTION,
+  POLY_EDGE_SUB_SELECTION,
+])
+
 /** 模式 → 中文名。 */
 export const MESH_SUB_MODE_LABELS = Object.freeze({
   vertex: '顶点',
@@ -43,14 +63,36 @@ export function meshSubModeOfKind(kind) {
   if (kind === MESH_VERTEX_SUB_SELECTION) return 'vertex'
   if (kind === MESH_EDGE_SUB_SELECTION) return 'edge'
   if (kind === MESH_FACE_SUB_SELECTION) return 'face'
+  if (kind === POLY_FACE_SUB_SELECTION) return 'face'
+  if (kind === POLY_EDGE_SUB_SELECTION) return 'edge'
   return null
 }
 
-/** 模式 → 选择 kind；未知返回 null。 */
+/** kind 是否属于多重曲面子对象（P261）。 */
+export function isPolySurfaceSubKind(kind) {
+  return kind === POLY_FACE_SUB_SELECTION || kind === POLY_EDGE_SUB_SELECTION
+}
+
+/** 模式 → 网格选择 kind；未知返回 null（P200 旧口径保留）。 */
 export function meshSubSelectionKindOfMode(mode) {
   if (mode === 'vertex') return MESH_VERTEX_SUB_SELECTION
   if (mode === 'edge') return MESH_EDGE_SUB_SELECTION
   if (mode === 'face') return MESH_FACE_SUB_SELECTION
+  return null
+}
+
+/**
+ * 在命令允许的 kind 列表里找某档对应的 kind（P261）。
+ *
+ * 网格命令允许 `mesh-face`、多重曲面命令允许 `poly-face`，两者都叫“面”；
+ * 提示行 chips 必须按**命令允许的** kind 显示，不能固定映射到 `mesh-*`，
+ * 否则多重曲面命令的选择阶段永远没有档位可切。
+ */
+export function subSelectionKindForMode(kinds, mode) {
+  if (!Array.isArray(kinds) || normalizeSubMode(mode) === null) return null
+  for (const kind of kinds) {
+    if (meshSubModeOfKind(kind) === mode) return kind
+  }
   return null
 }
 
@@ -128,10 +170,14 @@ export function meshTriangleVertices(positions, indices, triangleIndex) {
 
 /**
  * 规范化子选择：
- *  - 面：`{objectId, faceIndex, triangleIndex, kind:'mesh-face'}`（kind 缺省按面）；
- *  - 顶点：`{objectId, vertexIndex, kind:'mesh-vertex'}`；
- *  - 边：`{objectId, edgeIndex?, vertexA, vertexB, kind:'mesh-edge'}`，索引或端点
- *    至少给一组。
+ *  - 网格面：`{objectId, faceIndex, triangleIndex, kind:'mesh-face'}`（kind 缺省按面）；
+ *  - 网格顶点：`{objectId, vertexIndex, kind:'mesh-vertex'}`；
+ *  - 网格边：`{objectId, edgeIndex?, vertexA, vertexB, kind:'mesh-edge'}`，索引或端点
+ *    至少给一组；
+ *  - 多重曲面面（P261）：`{objectId, faceIndex, kind:'poly-face'}`，面号是
+ *    `topology.faces` 的 B-Rep 面号（不是三角形序号）；
+ *  - 多重曲面边：`{objectId, edgeIndex, kind:'poly-edge'}`，边号是
+ *    `topology.edges` 的 0 基索引。
  *
  * 非法输入返回 null（调用方据此清空/跳过，而不是把半截对象塞进状态）。
  */
@@ -159,6 +205,14 @@ export function normalizeSubSelection(value) {
       normalized.vertexB = vertexB
     }
     return normalized
+  }
+  if (kind === POLY_FACE_SUB_SELECTION) {
+    if (!isNonNegativeInteger(value.faceIndex)) return null
+    return { objectId, faceIndex: value.faceIndex, kind: POLY_FACE_SUB_SELECTION }
+  }
+  if (kind === POLY_EDGE_SUB_SELECTION) {
+    if (!isNonNegativeInteger(value.edgeIndex)) return null
+    return { objectId, edgeIndex: value.edgeIndex, kind: POLY_EDGE_SUB_SELECTION }
   }
   if (kind !== MESH_FACE_SUB_SELECTION) return null
   if (!isNonNegativeInteger(value.faceIndex)) return null
@@ -204,6 +258,12 @@ export function subSelectionKey(selection) {
     const high = Math.max(normalized.vertexA, normalized.vertexB)
     return `${normalized.objectId}|edge|${low}-${high}`
   }
+  if (normalized.kind === POLY_FACE_SUB_SELECTION) {
+    return `${normalized.objectId}|polyface|${normalized.faceIndex}`
+  }
+  if (normalized.kind === POLY_EDGE_SUB_SELECTION) {
+    return `${normalized.objectId}|polyedge|${normalized.edgeIndex}`
+  }
   return `${normalized.objectId}|face|${normalized.faceIndex}|${normalized.triangleIndex}`
 }
 
@@ -230,6 +290,12 @@ export function subSelectionLabel(selection) {
           ? String(normalized.edgeIndex)
           : `${normalized.vertexA}-${normalized.vertexB}`
     return `子对象：${normalized.objectId} 边 ${identity}`
+  }
+  if (normalized.kind === POLY_FACE_SUB_SELECTION) {
+    return `子对象：${normalized.objectId} 面 ${normalized.faceIndex}`
+  }
+  if (normalized.kind === POLY_EDGE_SUB_SELECTION) {
+    return `子对象：${normalized.objectId} 边 ${normalized.edgeIndex}`
   }
   return `子对象：${normalized.objectId} 面 ${normalized.faceIndex}`
 }
@@ -317,7 +383,7 @@ export function collectMeshEditTarget(selections) {
         edge.vertexB = selection.vertexB
       }
       edges.push(edge)
-    } else {
+    } else if (selection.kind === MESH_FACE_SUB_SELECTION) {
       record.triangleIndices.push(selection.triangleIndex)
       faces.push({
         objectId: selection.objectId,
@@ -325,6 +391,8 @@ export function collectMeshEditTarget(selections) {
         triangleIndex: selection.triangleIndex,
       })
     }
+    // 多重曲面子对象（poly-face/poly-edge）不是网格编辑输入：跳过，不塞进
+    // 顶点/边/三角索引（否则 M1 Weld 会把 B-Rep 面号当三角形序号用）。
   }
   return {
     ok: true,

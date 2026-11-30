@@ -54,6 +54,7 @@ import {
 } from '@zhuoju36/bio-solid'
 import type {
   GeoBrepKernel,
+  GeoBrepResult,
   SolidKernelError,
   TessellationLod,
   TessellationOptions,
@@ -86,6 +87,7 @@ export type GeoBrepAction =
   | 'trim-curves'
   | 'chain'
   | 'snapshot'
+  | 'extract-face'
   | 'restore'
 
 /** 本路由的路径前缀（`server.ts` 与路由判定共用，避免两处字符串漂移）。 */
@@ -112,6 +114,14 @@ export interface GeoBrepService {
   chain(body: unknown): Promise<GeoBrepApiResponse>
   /** 捕获多重曲面快照：`{brepId}` 或 `{surfaceId}` → BRep/拓扑/网格（P259）。 */
   snapshot(body: unknown): Promise<GeoBrepApiResponse>
+  /**
+   * 提取一张面（P261 ExtractSrf）：`{bytesBase64, faceId}` → 单面快照。
+   *
+   * 服务端自己 restore → captureGeoBrepFace → dispose（临时 `brep-N` 不留在
+   * 结果列表里），响应形状与 `/snapshot` 相同，客户端直接当 polysurface 创建
+   * payload 用。
+   */
+  extractFace(body: unknown): Promise<GeoBrepApiResponse>
   /** 从快照字节还原：`{bytesBase64}` → 新 `brep-N`（P259）。 */
   restore(body: unknown): Promise<GeoBrepApiResponse>
 }
@@ -228,6 +238,7 @@ function snapshotPayload(snapshot: {
   readonly topology: {
     readonly solid: boolean
     readonly faceAreas: readonly number[]
+    readonly faceTriangleCounts: readonly number[]
     readonly edges: readonly {
       readonly points: Float32Array
       readonly faceIndices: Uint32Array
@@ -250,7 +261,10 @@ function snapshotPayload(snapshot: {
     brepBase64: Buffer.from(snapshot.bytes).toString('base64'),
     topology: {
       solid: snapshot.topology.solid,
-      faces: snapshot.topology.faceAreas.map((area) => ({ area })),
+      faces: snapshot.topology.faceAreas.map((area, index) => {
+        const triangleCount = snapshot.topology.faceTriangleCounts[index]
+        return triangleCount === undefined ? { area } : { area, triangleCount }
+      }),
       edges: snapshot.topology.edges.map((edge) => ({
         points: pointArray(edge.points),
         faceIndices: Array.from(edge.faceIndices),
@@ -412,28 +426,90 @@ export function createGeoBrepService(kernel: GeoBrepKernel): GeoBrepService {
 
   /** 从快照字节还原（P259）：`{bytesBase64}` → 新 `brep-N`。 */
   async function restore(body: unknown): Promise<GeoBrepApiResponse> {
-    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
-    const text = body['bytesBase64']
-    if (typeof text !== 'string' || text.length === 0) {
-      return badRequest('bytesBase64 必须是非空字符串', 'bytesBase64')
-    }
-    let bytes: Uint8Array
+    const decoded = readBrepBytes(body)
+    if (!decoded.ok) return decoded.response
     try {
-      bytes = Uint8Array.from(Buffer.from(text, 'base64'))
-    } catch {
-      return badRequest('bytesBase64 不是合法 base64', 'bytesBase64')
-    }
-    if (bytes.length === 0) {
-      return badRequest('bytesBase64 解码后为空', 'bytesBase64')
-    }
-    try {
-      return success({ result: await kernel.restoreGeoBrep(bytes) })
+      return success({ result: await kernel.restoreGeoBrep(decoded.value) })
     } catch (error) {
       return kernelFailure(error)
     }
   }
 
-  return { apply, tessellate, dispose, sew, trim, trimCurves, chain, snapshot, restore }
+  /**
+   * 提取一张面（P261 ExtractSrf）：`{bytesBase64, faceId}` → 单面快照。
+   *
+   * 内部三步都用同一个串行内核通道：restore 出临时 brep-N → 捕获指定面 →
+   * 无论捕获成败都 dispose 临时结果。临时 id 不返回给客户端，避免调用方以为
+   * 结果列表里多了一个可显示对象。
+   */
+  async function extractFace(body: unknown): Promise<GeoBrepApiResponse> {
+    const decoded = readBrepBytes(body)
+    if (!decoded.ok) return decoded.response
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const faceId = body['faceId']
+    if (typeof faceId !== 'number' || !Number.isInteger(faceId) || faceId < 0) {
+      return badRequest('faceId 必须是非负整数（0 基面号）', 'faceId')
+    }
+    let restored: GeoBrepResult
+    try {
+      restored = await kernel.restoreGeoBrep(decoded.value)
+    } catch (error) {
+      return kernelFailure(error)
+    }
+    try {
+      return success(snapshotPayload(await kernel.captureGeoBrepFace(restored.brepId, faceId)))
+    } catch (error) {
+      return kernelFailure(error)
+    } finally {
+      // 临时 brep-N 必须释放；dispose 失败不改变响应（worker 重启会清空它）。
+      try {
+        await kernel.disposeGeoBrep(restored.brepId)
+      } catch {
+        // 同上。
+      }
+    }
+  }
+
+  return {
+    apply,
+    tessellate,
+    dispose,
+    sew,
+    trim,
+    trimCurves,
+    chain,
+    snapshot,
+    extractFace,
+    restore,
+  }
+}
+
+/**
+ * `{bytesBase64}` → 字节。空/非法 base64 回 400；BRep 内容是否有效由内核
+ * restore 判（422），HTTP 层不猜 OCCT 文本格式。
+ */
+function readBrepBytes(
+  body: unknown,
+):
+  | { readonly ok: true; readonly value: Uint8Array }
+  | { readonly ok: false; readonly response: GeoBrepApiResponse } {
+  if (!isRecord(body)) {
+    return { ok: false, response: badRequest('请求体必须是 JSON 对象', 'body') }
+  }
+  const text = body['bytesBase64']
+  if (typeof text !== 'string' || text.length === 0) {
+    return { ok: false, response: badRequest('bytesBase64 必须是非空字符串', 'bytesBase64') }
+  }
+  let bytes: Uint8Array
+  try {
+    bytes = Uint8Array.from(Buffer.from(text, 'base64'))
+  } catch {
+    return { ok: false, response: badRequest('bytesBase64 不是合法 base64', 'bytesBase64') }
+  }
+  if (bytes.length === 0) {
+    return { ok: false, response: badRequest('bytesBase64 解码后为空', 'bytesBase64') }
+  }
+  return { ok: true, value: bytes }
 }
 
 /** 未知路径/操作/方法：统一 404 `geo-brep-unknown-route`。 */
@@ -451,7 +527,7 @@ export type GeoBrepRoute =
 
 const ROUTES_HINT =
   '只提供 POST /api/solid/brep、/tessellate、/dispose、/sew、/trim、/trim-curves、/chain、' +
-  '/snapshot、/restore'
+  '/snapshot、/extract-face、/restore'
 
 /**
  * 判定 `POST /api/solid/brep[...]`。
@@ -480,6 +556,7 @@ export function resolveGeoBrepRoute(method: string, pathname: string): GeoBrepRo
       action === 'trim-curves' ||
       action === 'chain' ||
       action === 'snapshot' ||
+      action === 'extract-face' ||
       action === 'restore'
     ) {
       return { kind: 'action', action }
@@ -523,6 +600,8 @@ export async function dispatchGeoBrepAction(
       return service.chain(body)
     case 'snapshot':
       return service.snapshot(body)
+    case 'extract-face':
+      return service.extractFace(body)
     case 'restore':
       return service.restore(body)
     default:

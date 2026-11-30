@@ -102,6 +102,46 @@ describe('polysurface BRep snapshot/restore（P259）', () => {
     assert.equal(restoredSnapshot.faceCount, snapshot.faceCount)
   })
 
+  test('P261 captureGeoBrepFace：逐面三角形计数 + 单面精确提取/还原', async () => {
+    const joined = await buildChain([
+      { type: 'surface', spec: { kind: 'planar', points: square(20, 0) } },
+      { type: 'surface', spec: { kind: 'planar', points: square(24, 0) } },
+      { type: 'sew', sourceCount: 2 },
+    ])
+    const snapshot = await kernel.captureGeoBrep(joined.brepId)
+    // 逐面三角形计数必须铺满显示网格（客户端靠前缀和做面选择映射）。
+    assert.equal(snapshot.topology.faceTriangleCounts.length, 2)
+    const sum = snapshot.topology.faceTriangleCounts.reduce((total, count) => total + count, 0)
+    assert.equal(
+      sum,
+      snapshot.mesh.indices.length / 3,
+      '逐面 triangleCount 之和 = 显示网格三角形数',
+    )
+
+    const face = await kernel.captureGeoBrepFace(joined.brepId, 0)
+    assert.equal(face.faceCount, 1, '提取结果 1 面')
+    assert.equal(face.topology.faceAreas.length, 1)
+    assert.equal(face.topology.faceTriangleCounts.length, 1)
+    close(face.area, 16, 1e-9, '提取面面积')
+    assert.equal(face.bytes.length > 0, true, '提取面 BRep 字节非空')
+    assert.equal(face.valid, true, '提取面 valid')
+
+    const restored = await kernel.restoreGeoBrep(face.bytes)
+    breps.add(restored.brepId)
+    close(restored.area, 16, 1e-9, '提取面还原面积')
+    assert.equal(restored.faceCount, 1)
+
+    // 越界面号是参数错误（400），不是内核崩溃。
+    await assert.rejects(
+      () => kernel.captureGeoBrepFace(joined.brepId, 9),
+      (error: unknown) => {
+        const code = (error as { code?: string }).code
+        assert.equal(code, 'solid-invalid-parameter')
+        return true
+      },
+    )
+  })
+
   test('单张基础曲面 captureGeoSurface：1 面/面积 16', async () => {
     const planar = await createSurface({ kind: 'planar', points: square(10, 0) })
     const snapshot = await kernel.captureGeoSurface(planar.surfaceId)

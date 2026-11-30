@@ -32,6 +32,13 @@ import {
   meshVertexPosition,
 } from './geo-mesh-topology.js'
 import { meshFaceFromTriangle } from './geo-subobject.js'
+import {
+  POLY_EDGE_KIND,
+  POLY_FACE_KIND,
+  polyEdgeMidpoint,
+  polyFaceCentroid,
+  polyFaceTriangleRange,
+} from './geo-polysurface-subobject.js'
 
 /** 屏幕坐标容差（px）：矩形边界上的点算命中，避免浮点把擦边对象漏掉。 */
 const RECT_TOLERANCE_PX = 0.5
@@ -318,6 +325,128 @@ export function selectMeshSubObjectsInRect(
           faceIndex,
           triangleIndex,
         })
+        hit = true
+      }
+    }
+    if (hit) objectIds.push(objectId)
+  }
+
+  return {
+    selections,
+    objectIds,
+    mode: rect.crossing ? 'crossing' : 'window',
+    rect,
+  }
+}
+
+/**
+ * 多重曲面子对象框选（P261）：面 / 边；顶点不在 P2 能力内（B-Rep 顶点不是
+ * 显示网格顶点，硬凑会把"网格顶点"误报成"多重曲面顶点"）。
+ *
+ * 口径与网格框选一致：
+ *  - 窗口选择（左→右）：边 = 折线中点落在框内；面 = 面的重心落在框内；
+ *  - 交叉选择（右→左）：边 = 任一端点/线段穿过框；面 = 重心或任一条**该面的
+ *    边界边**穿过框。
+ *
+ * 面重心用显示网格该面的顶点平均（`polyFaceCentroid`），窗口判断是"代表点"
+ * 近似而不是"整面完全包含"——与 P240 网格面同一口径，注释里已写明。
+ *
+ * @param {object} document
+ * @param {readonly number[]|{elements:number[]}} viewProjection 列主序 4×4
+ * @param {number} width
+ * @param {number} height
+ * @param {{start:{x:number,y:number}, end:{x:number,y:number}}} drag 画布内 CSS 坐标
+ * @param {'vertex'|'edge'|'face'} kind
+ * @param {{tolerance?:number}} [options]
+ * @returns {{selections:object[], objectIds:string[], mode:'window'|'crossing',
+ *   rect:object|null, reason?:string}}
+ */
+export function selectPolySurfaceSubObjectsInRect(
+  document,
+  viewProjection,
+  width,
+  height,
+  drag,
+  kind,
+  options = {},
+) {
+  const rect = rectFromDrag(drag?.start, drag?.end)
+  if (!isArchDocument(document) || rect === null) {
+    return { selections: [], objectIds: [], mode: 'window', rect }
+  }
+  if (kind !== 'face' && kind !== 'edge') {
+    return {
+      selections: [],
+      objectIds: [],
+      mode: 'window',
+      rect,
+      reason: '多重曲面子对象只支持面 / 边（P261 未落地顶点选择）。',
+    }
+  }
+  const tolerance = Number.isFinite(options.tolerance) ? options.tolerance : RECT_TOLERANCE_PX
+  const selections = []
+  const objectIds = []
+
+  const project = (point) => {
+    if (!Array.isArray(point)) return null
+    return projectPointToScreen(point, viewProjection, width, height)
+  }
+  const pointHit = (screen) => screen !== null && pointInRect(screen.x, screen.y, rect, tolerance)
+  const segmentHit = (a, b) =>
+    a !== null && b !== null && segmentIntersectsRect(a, b, rect, tolerance)
+
+  for (const object of document.objects) {
+    if (!isRecord(object) || typeof object.id !== 'string' || object.kind !== 'polysurface') {
+      continue
+    }
+    const style = effectiveGeoStyle(document, object)
+    if (!style.visible || style.locked) continue
+    const topology = isRecord(object.topology) ? object.topology : null
+    if (topology === null) continue
+    const objectId = object.id
+    let hit = false
+
+    if (kind === 'edge') {
+      const edges = Array.isArray(topology.edges) ? topology.edges : []
+      for (let edgeIndex = 0; edgeIndex < edges.length; edgeIndex += 1) {
+        const edge = edges[edgeIndex]
+        if (!isRecord(edge) || !Array.isArray(edge.points) || edge.points.length < 2) continue
+        const midpoint = polyEdgeMidpoint(edge.points)
+        const center = midpoint === null ? null : project(midpoint)
+        let selected = pointHit(center)
+        if (!selected && rect.crossing) {
+          for (let index = 1; index < edge.points.length && !selected; index += 1) {
+            selected = segmentHit(project(edge.points[index - 1]), project(edge.points[index]))
+          }
+        }
+        if (!selected) continue
+        selections.push({ objectId, kind: POLY_EDGE_KIND, edgeIndex })
+        hit = true
+      }
+    } else {
+      const geometry = decodeMeshGeometry(object.mesh)
+      if (geometry === null) continue
+      const { positions, indices } = geometry
+      const faces = Array.isArray(topology.faces) ? topology.faces : []
+      const edges = Array.isArray(topology.edges) ? topology.edges : []
+      for (let faceIndex = 0; faceIndex < faces.length; faceIndex += 1) {
+        const range = polyFaceTriangleRange(topology, faceIndex)
+        const centroid = range === null ? null : polyFaceCentroid(positions, indices, range)
+        const center = centroid === null ? null : project(centroid)
+        let selected = pointHit(center)
+        // 交叉模式：该面的任一条边界边穿过矩形也算命中（面可能很大，重心在框外）。
+        if (!selected && rect.crossing) {
+          for (const edge of edges) {
+            if (!isRecord(edge) || !Array.isArray(edge.points)) continue
+            if (!Array.isArray(edge.faceIndices) || !edge.faceIndices.includes(faceIndex)) continue
+            for (let index = 1; index < edge.points.length && !selected; index += 1) {
+              selected = segmentHit(project(edge.points[index - 1]), project(edge.points[index]))
+            }
+            if (selected) break
+          }
+        }
+        if (!selected) continue
+        selections.push({ objectId, kind: POLY_FACE_KIND, faceIndex })
         hit = true
       }
     }
