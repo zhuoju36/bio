@@ -82,6 +82,10 @@ export const SOLID_WORKER_OPS = [
   'brep-chain',
   'brep-tessellate',
   'brep-dispose',
+  // 多重曲面（P259）：捕获精确定义/拓扑/网格，或从 BRep 字节还原。
+  'brep-capture',
+  'surface-capture',
+  'brep-restore',
 ] as const
 
 /** 操作名。 */

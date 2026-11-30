@@ -23,7 +23,7 @@
 
 import {
   isArchDocument,
-  isSurfaceObject,
+  isKernelSurfaceObject,
   surfaceDefinitionSignature,
 } from './geo-model.js'
 import { GEO_BREP_ENDPOINTS } from './geo-brep-session.js'
@@ -505,7 +505,7 @@ export function createGeoSurfaceSession(options = {}) {
       return { ok: false, code: 'surface-released', message: '曲面内核会话已释放。' }
     }
     const objects = isArchDocument(document)
-      ? document.objects.filter((object) => isSurfaceObject(object))
+      ? document.objects.filter((object) => isKernelSurfaceObject(object))
       : []
     const targetIds = new Set(objects.map((object) => object.id))
 
@@ -582,7 +582,7 @@ export function createGeoSurfaceSession(options = {}) {
           message: `未找到曲面对象 ${objectId}（可能已被删除）。`,
         }
       }
-      if (!isSurfaceObject(object)) {
+      if (!isKernelSurfaceObject(object)) {
         return {
           ok: false,
           code: 'surface-not-found',
@@ -675,7 +675,7 @@ export function createGeoSurfaceSession(options = {}) {
       let failed = 0
       for (const objectId of Array.isArray(objectIds) ? objectIds : []) {
         const object = snapshot.objects.find((candidate) => candidate.id === objectId)
-        if (object === undefined || !isSurfaceObject(object)) {
+        if (object === undefined || !isKernelSurfaceObject(object)) {
           failed += 1
           continue
         }

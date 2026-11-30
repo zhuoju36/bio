@@ -10,6 +10,8 @@ import {
   GEO_ANNOTATION_MAX_PRECISION,
   GEO_ANNOTATION_MAX_TEXT_LENGTH,
   GEO_MESH_MAX_BYTES,
+  GEO_POLYSURFACE_MAX_BREP_BYTES,
+  GEO_POLYSURFACE_MAX_EDGE_POINTS,
   isKernelCurveKind,
   isSurfaceKind,
   KERNEL_CURVE_KINDS,
@@ -75,6 +77,10 @@ export const GEO_ISSUE_CODES = [
   'geo-offset-surface-invalid',
   /** 壳曲面的来源不是曲面、壁厚非正/非有限或成环（S4）。 */
   'geo-shell-surface-invalid',
+  /** 多重曲面的 BRep/拓扑/网格/包围盒字段不合法（P259）。 */
+  'geo-polysurface-invalid',
+  /** 多重曲面的 BRep 或显示网格解码后超过上限（P259）。 */
+  'geo-polysurface-too-large',
   /** 曲面生成选项不是扁平的有限标量键值袋。 */
   'geo-surface-options-invalid',
   /** 网格 base64/长度/索引/计数不合法（HTTP 422，带 issues）。 */
@@ -152,6 +158,7 @@ const KIND_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms' | 'an' | 'blk
   'joined-surface': 'sf',
   'offset-surface': 'sf',
   'shell-surface': 'sf',
+  polysurface: 'sf',
   mesh: 'ms',
   'linear-dimension': 'an',
   text: 'an',
@@ -182,6 +189,7 @@ const GEO_OBJECT_KINDS = [
   'joined-surface',
   'offset-surface',
   'shell-surface',
+  'polysurface',
   'mesh',
   'linear-dimension',
   'text',
@@ -1357,6 +1365,322 @@ function decodeMeshBytes(
   return bytes
 }
 
+/** 多重曲面的 Vec3 字段（边折线点）：只校验形状，不要求非零。 */
+function readPolySurfacePoint(
+  value: unknown,
+  path: string,
+  objectId: GeoObjectId | undefined,
+  issues: GeoIssue[],
+): Vec3 | undefined {
+  if (!isVec3(value)) {
+    pushIssue(
+      issues,
+      'geo-polysurface-invalid',
+      '点必须是三个有限数字组成的 [x,y,z]（米）',
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  return value
+}
+
+/**
+ * 多重曲面校验（P259）：BRep 字节/拓扑/显示网格/包围盒逐项检查。
+ *
+ * BRep 是**不可解释的二进制快照**：文档层只能校验"是可解码的非空 base64、
+ * 不超过上限"，几何有效性以内核 `valid` 字段与 restore 结果为准。拓扑/网格
+ * 是文档层可完全校验的部分，坏字段直接报可定位的 issue，不静默丢弃。
+ */
+function validatePolySurfaceObject(
+  raw: Record<string, unknown>,
+  path: string,
+  objectId: GeoObjectId | undefined,
+  issues: GeoIssue[],
+  collection: ObjectCollection,
+): void {
+  const sourcesValue = raw['sources']
+  const sources: GeoObjectId[] = []
+  if (!Array.isArray(sourcesValue)) {
+    pushIssue(
+      issues,
+      'geo-polysurface-invalid',
+      'polysurface.sources 必须是曲面 id 数组（可为空；从 BRep 快照恢复时没有来源）',
+      `${path}.sources`,
+      objectId,
+    )
+  } else {
+    const seen = new Set<GeoObjectId>()
+    for (let index = 0; index < sourcesValue.length; index += 1) {
+      const ref = readRef(sourcesValue[index], `${path}.sources[${index}]`, issues, objectId)
+      if (ref === undefined) continue
+      if (ref === objectId) {
+        pushIssue(
+          issues,
+          'geo-polysurface-invalid',
+          `多重曲面 ${String(objectId)} 不能把自己作为来源（会形成自引用环）`,
+          `${path}.sources[${index}]`,
+          objectId,
+        )
+        continue
+      }
+      if (seen.has(ref)) {
+        pushIssue(
+          issues,
+          'geo-polysurface-invalid',
+          `polysurface.sources 里 ${ref} 重复；同一个来源只记录一次`,
+          `${path}.sources[${index}]`,
+          objectId,
+        )
+        continue
+      }
+      seen.add(ref)
+      collection.surfaceRefChecks.push({
+        ref,
+        path: `${path}.sources[${index}]`,
+        objectId,
+        code: 'geo-polysurface-invalid',
+        label: `多重曲面来源[${index}]`,
+      })
+      sources.push(ref)
+    }
+    if (sources.length > 0 && objectId !== undefined && !collection.surfaceSourceLinks.has(objectId)) {
+      collection.surfaceSourceLinks.set(objectId, {
+        refs: sources,
+        path: `${path}.sources`,
+        code: 'geo-polysurface-invalid',
+      })
+    }
+  }
+
+  const brepValue = raw['brepBase64']
+  if (typeof brepValue !== 'string' || brepValue.length === 0) {
+    pushIssue(
+      issues,
+      'geo-polysurface-invalid',
+      'polysurface.brepBase64 必须是非空字符串（OCCT BREP 字节的 base64）',
+      `${path}.brepBase64`,
+      objectId,
+    )
+  } else {
+    const bytes = decodeBase64(brepValue)
+    if (bytes === undefined) {
+      pushIssue(
+        issues,
+        'geo-polysurface-invalid',
+        'polysurface.brepBase64 不是合法 base64（只接受标准字母表，可选 = padding，不能有空白）',
+        `${path}.brepBase64`,
+        objectId,
+      )
+    } else if (bytes.byteLength === 0) {
+      pushIssue(
+        issues,
+        'geo-polysurface-invalid',
+        'polysurface.brepBase64 解码后为空；BRep 快照不能是 0 字节',
+        `${path}.brepBase64`,
+        objectId,
+      )
+    } else if (bytes.byteLength > GEO_POLYSURFACE_MAX_BREP_BYTES) {
+      pushIssue(
+        issues,
+        'geo-polysurface-too-large',
+        `polysurface.brepBase64 解码后 ${bytes.byteLength} 字节超过上限 ` +
+          `${GEO_POLYSURFACE_MAX_BREP_BYTES} 字节；请拆分或改用来源历史对象（joined-surface）`,
+        `${path}.brepBase64`,
+        objectId,
+      )
+    }
+  }
+
+  const topologyValue = raw['topology']
+  let faceCount: number | undefined
+  if (!isRecord(topologyValue)) {
+    pushIssue(
+      issues,
+      'geo-polysurface-invalid',
+      'polysurface.topology 必须是 {solid, faces, edges} 对象',
+      `${path}.topology`,
+      objectId,
+    )
+  } else {
+    if (typeof topologyValue['solid'] !== 'boolean') {
+      pushIssue(
+        issues,
+        'geo-polysurface-invalid',
+        'polysurface.topology.solid 必须是布尔值（内核判定是否封闭实体）',
+        `${path}.topology.solid`,
+        objectId,
+      )
+    }
+    const facesValue = topologyValue['faces']
+    if (!Array.isArray(facesValue) || facesValue.length === 0) {
+      pushIssue(
+        issues,
+        'geo-polysurface-invalid',
+        'polysurface.topology.faces 必须是非空数组（至少 1 张面）',
+        `${path}.topology.faces`,
+        objectId,
+      )
+    } else {
+      faceCount = facesValue.length
+      for (let index = 0; index < facesValue.length; index += 1) {
+        const face = facesValue[index]
+        if (!isRecord(face) || !isFiniteNumber(face['area']) || face['area'] < 0) {
+          pushIssue(
+            issues,
+            'geo-polysurface-invalid',
+            `topology.faces[${index}].area 必须是大于等于 0 的有限数`,
+            `${path}.topology.faces[${index}].area`,
+            objectId,
+          )
+        }
+      }
+    }
+
+    const edgesValue = topologyValue['edges']
+    if (!Array.isArray(edgesValue)) {
+      pushIssue(
+        issues,
+        'geo-polysurface-invalid',
+        'polysurface.topology.edges 必须是边数组',
+        `${path}.topology.edges`,
+        objectId,
+      )
+    } else {
+      let totalPoints = 0
+      for (let index = 0; index < edgesValue.length; index += 1) {
+        const edge = edgesValue[index]
+        if (!isRecord(edge)) {
+          pushIssue(
+            issues,
+            'geo-polysurface-invalid',
+            `topology.edges[${index}] 必须是 {points, faceIndices} 对象`,
+            `${path}.topology.edges[${index}]`,
+            objectId,
+          )
+          continue
+        }
+        const pointsValue = edge['points']
+        if (!Array.isArray(pointsValue) || pointsValue.length < 2) {
+          pushIssue(
+            issues,
+            'geo-polysurface-invalid',
+            `topology.edges[${index}].points 至少需要 2 个点（当前 ` +
+              `${Array.isArray(pointsValue) ? pointsValue.length : '非数组'}）`,
+            `${path}.topology.edges[${index}].points`,
+            objectId,
+          )
+        } else {
+          totalPoints += pointsValue.length
+          if (totalPoints > GEO_POLYSURFACE_MAX_EDGE_POINTS) {
+            pushIssue(
+              issues,
+              'geo-polysurface-too-large',
+              `topology 边折线总点数超过上限 ${GEO_POLYSURFACE_MAX_EDGE_POINTS}；` +
+                '请降低捕获精度或拆分对象',
+              `${path}.topology.edges`,
+              objectId,
+            )
+            break
+          }
+          for (let pointIndex = 0; pointIndex < pointsValue.length; pointIndex += 1) {
+            readPolySurfacePoint(
+              pointsValue[pointIndex],
+              `${path}.topology.edges[${index}].points[${pointIndex}]`,
+              objectId,
+              issues,
+            )
+          }
+        }
+        const facesField = edge['faceIndices']
+        if (!Array.isArray(facesField)) {
+          pushIssue(
+            issues,
+            'geo-polysurface-invalid',
+            `topology.edges[${index}].faceIndices 必须是面索引数组`,
+            `${path}.topology.edges[${index}].faceIndices`,
+            objectId,
+          )
+          continue
+        }
+        for (let faceIndex = 0; faceIndex < facesField.length; faceIndex += 1) {
+          const value = facesField[faceIndex]
+          if (
+            !Number.isInteger(value) ||
+            (faceCount !== undefined && (value < 0 || value >= faceCount))
+          ) {
+            pushIssue(
+              issues,
+              'geo-polysurface-invalid',
+              `topology.edges[${index}].faceIndices[${faceIndex}] 必须是 [0, ` +
+                `${faceCount ?? '?'}) 的整数（实际 ${String(value)}）`,
+              `${path}.topology.edges[${index}].faceIndices[${faceIndex}]`,
+              objectId,
+            )
+          }
+        }
+      }
+    }
+  }
+
+  const meshValue = raw['mesh']
+  if (!isRecord(meshValue)) {
+    pushIssue(
+      issues,
+      'geo-polysurface-invalid',
+      'polysurface.mesh 必须是 {positionsBase64, indicesBase64, triangleCount, vertexCount} 对象',
+      `${path}.mesh`,
+      objectId,
+    )
+  } else {
+    // 复用网格契约（base64/计数/索引/上限），错误码仍是 geo-mesh-*：它确实是
+    // 一份网格，只是嵌在多重曲面里。
+    validateMeshObject(meshValue, `${path}.mesh`, objectId, issues)
+  }
+
+  const area = raw['area']
+  if (!isFiniteNumber(area) || area < 0) {
+    pushIssue(
+      issues,
+      'geo-polysurface-invalid',
+      `polysurface.area 必须是大于等于 0 的有限数（m²，当前 ${String(area)}）`,
+      `${path}.area`,
+      objectId,
+    )
+  }
+  const boundsValue = raw['bounds']
+  if (!isRecord(boundsValue) || !isVec3(boundsValue['min']) || !isVec3(boundsValue['max'])) {
+    pushIssue(
+      issues,
+      'geo-polysurface-invalid',
+      'polysurface.bounds 必须是 {min:[x,y,z], max:[x,y,z]} 的有限包围盒（m）',
+      `${path}.bounds`,
+      objectId,
+    )
+  } else {
+    const min = boundsValue['min'] as Vec3
+    const max = boundsValue['max'] as Vec3
+    if (min[0] > max[0] || min[1] > max[1] || min[2] > max[2]) {
+      pushIssue(
+        issues,
+        'geo-polysurface-invalid',
+        `polysurface.bounds 的 min 不能大于 max（当前 min=[${min.join(', ')}]、max=[${max.join(', ')}]）`,
+        `${path}.bounds`,
+        objectId,
+      )
+    }
+  }
+  if (typeof raw['valid'] !== 'boolean') {
+    pushIssue(
+      issues,
+      'geo-polysurface-invalid',
+      'polysurface.valid 必须是布尔值（BRepCheck_Analyzer 的结果）',
+      `${path}.valid`,
+      objectId,
+    )
+  }
+}
+
 /**
  * 网格对象校验（畸形输入不抛）。
  *
@@ -1878,8 +2202,8 @@ function collectObjects(
         `未知对象类型：${String(kindValue)}（支持 point / line / polyline / planar-surface / ` +
           'circle / arc / ellipse / spline / trimmed-curve / offset-curve / nurbs-curve / ' +
           'extrude-surface / revolve-surface / loft-surface / sweep-surface / patch-surface / ' +
-          'trimmed-surface / joined-surface / mesh / linear-dimension / text / leader / level / ' +
-          'block-definition / block-instance）',
+          'trimmed-surface / joined-surface / offset-surface / shell-surface / polysurface / ' +
+          'mesh / linear-dimension / text / leader / level / block-definition / block-instance）',
         `${path}.kind`,
       )
     } else if (kind === 'block-definition' && scope.definitionId !== undefined) {
@@ -2622,6 +2946,10 @@ function collectObjects(
             })
           }
         }
+        break
+      }
+      case 'polysurface': {
+        validatePolySurfaceObject(raw, path, id, issues, collection)
         break
       }
       case 'linear-dimension': {

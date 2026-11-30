@@ -39,6 +39,7 @@ import type {
   GeoObjectDef,
   GeoObjectId,
   GeoObjectKind,
+  GeoPolySurfaceTopology,
   GeoStyle,
   GeoSurfaceOptions,
   GeoTrimKeep,
@@ -438,6 +439,18 @@ const CREATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   'joined-surface': ['kind', 'sources', 'style'],
   'offset-surface': ['kind', 'source', 'distance', 'options', 'style'],
   'shell-surface': ['kind', 'source', 'thickness', 'options', 'style'],
+  // 多重曲面（P259）：几何是内核 capture 的 BRep 快照；mesh 以 base64 传输。
+  polysurface: [
+    'kind',
+    'sources',
+    'brepBase64',
+    'topology',
+    'mesh',
+    'area',
+    'bounds',
+    'valid',
+    'style',
+  ],
   // 网格服务端从 base64 推算计数；triangleCount/vertexCount 允许传但**不信任**。
   mesh: [
     'kind',
@@ -490,6 +503,8 @@ const PATCH_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   // S4：来源不可改（换来源可能成环）；偏移距离/壳壁厚与翻转选项可改。
   'offset-surface': ['distance', 'options', 'style'],
   'shell-surface': ['thickness', 'options', 'style'],
+  // 多重曲面的几何是 BRep 快照，改几何必须重新 capture；patch 只改样式。
+  polysurface: ['style'],
   // 计数由服务端从 base64 重算，patch 不接受 triangleCount/vertexCount。
   mesh: ['positionsBase64', 'indicesBase64', 'normalsBase64', 'style'],
   'linear-dimension': ['start', 'end', 'offset', 'textOverride', 'precision', 'style'],
@@ -539,6 +554,7 @@ const GEO_OBJECT_KINDS = [
   'joined-surface',
   'offset-surface',
   'shell-surface',
+  'polysurface',
   'mesh',
   'linear-dimension',
   'text',
@@ -682,6 +698,17 @@ type CreateSpec =
       readonly source: GeoObjectId
       readonly thickness: number
       readonly options?: GeoSurfaceOptions
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'polysurface'
+      readonly sources: readonly GeoObjectId[]
+      readonly brepBase64: string
+      readonly topology: GeoPolySurfaceTopology
+      readonly mesh: GeoMeshInput
+      readonly area: number
+      readonly bounds: { readonly min: Vec3; readonly max: Vec3 }
+      readonly valid: boolean
       readonly style?: GeoStyle
     }
   | {
@@ -1209,6 +1236,86 @@ function parseOptionalAnnotationNumber(
   return okay(number.value)
 }
 
+/**
+ * 多重曲面拓扑（P259）：`{solid, faces:[{area}], edges:[{points, faceIndices}]}`。
+ *
+ * 只做**形状**校验；面面积与包围盒的数值合法性/边索引越界由文档校验器统一判
+ * 422（那里能给出对象 id 与字段路径）。这里提前拒绝"解不开的 JSON 形状"，
+ * 避免把 `topology: "..."` 这种输入带进 store。
+ */
+function parsePolySurfaceTopology(
+  value: unknown,
+  field: string,
+): ParseResult<GeoPolySurfaceTopology> {
+  if (!isRecord(value)) {
+    return fail(`${field} 必须是 {solid, faces, edges} 对象`, field)
+  }
+  if (typeof value['solid'] !== 'boolean') {
+    return fail(`${field}.solid 必须是布尔值`, `${field}.solid`)
+  }
+  const facesValue = value['faces']
+  if (!Array.isArray(facesValue) || facesValue.length === 0) {
+    return fail(`${field}.faces 必须是非空数组（至少 1 张面）`, `${field}.faces`)
+  }
+  const faces: { area: number }[] = []
+  for (let index = 0; index < facesValue.length; index += 1) {
+    const face = facesValue[index]
+    if (!isRecord(face) || typeof face['area'] !== 'number' || !Number.isFinite(face['area'])) {
+      return fail(`${field}.faces[${index}].area 必须是有限数`, `${field}.faces[${index}].area`)
+    }
+    faces.push({ area: face['area'] })
+  }
+  const edgesValue = value['edges']
+  if (!Array.isArray(edgesValue)) {
+    return fail(`${field}.edges 必须是边数组`, `${field}.edges`)
+  }
+  const edges: { points: Vec3[]; faceIndices: number[] }[] = []
+  for (let index = 0; index < edgesValue.length; index += 1) {
+    const edge = edgesValue[index]
+    if (!isRecord(edge)) {
+      return fail(`${field}.edges[${index}] 必须是 {points, faceIndices} 对象`, `${field}.edges[${index}]`)
+    }
+    const pointsValue = edge['points']
+    if (!Array.isArray(pointsValue) || pointsValue.length < 2) {
+      return fail(
+        `${field}.edges[${index}].points 至少需要 2 个点`,
+        `${field}.edges[${index}].points`,
+      )
+    }
+    const points: Vec3[] = []
+    for (let pointIndex = 0; pointIndex < pointsValue.length; pointIndex += 1) {
+      const point = parseVec3(pointsValue[pointIndex], `${field}.edges[${index}].points[${pointIndex}]`)
+      if (!point.ok) return point
+      points.push(point.value)
+    }
+    const facesField = edge['faceIndices']
+    if (!Array.isArray(facesField)) {
+      return fail(
+        `${field}.edges[${index}].faceIndices 必须是面索引数组`,
+        `${field}.edges[${index}].faceIndices`,
+      )
+    }
+    const faceIndices: number[] = []
+    for (let faceIndex = 0; faceIndex < facesField.length; faceIndex += 1) {
+      const current = facesField[faceIndex]
+      if (
+        typeof current !== 'number' ||
+        !Number.isInteger(current) ||
+        current < 0 ||
+        current >= faces.length
+      ) {
+        return fail(
+          `${field}.edges[${index}].faceIndices[${faceIndex}] 必须是 [0, ${faces.length}) 的整数`,
+          `${field}.edges[${index}].faceIndices[${faceIndex}]`,
+        )
+      }
+      faceIndices.push(current)
+    }
+    edges.push({ points, faceIndices })
+  }
+  return okay({ solid: value['solid'], faces, edges })
+}
+
 function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
   if (!isRecord(body)) return fail('请求体必须是 JSON 对象', 'body')
   // 明确拒绝而不是忽略：客户端若传 layerId，说明它期待“直接建到某层”，
@@ -1225,7 +1332,8 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
     return fail(
       `kind 必须是 point / line / polyline / circle / arc / ellipse / spline / ` +
         `trimmed-curve / offset-curve / nurbs-curve / planar-surface / extrude-surface / ` +
-        `revolve-surface / loft-surface / sweep-surface / patch-surface / mesh / ` +
+        `revolve-surface / loft-surface / sweep-surface / patch-surface / ` +
+        `trimmed-surface / joined-surface / offset-surface / shell-surface / polysurface / mesh / ` +
         `linear-dimension / text / leader / level / block-definition / block-instance，` +
         `实际是 ${String(kindValue)}`,
       'kind',
@@ -1569,6 +1677,53 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
         ...(options.value === undefined ? {} : { options: options.value }),
         ...(style === undefined ? {} : { style }),
       })
+    }
+    case 'polysurface': {
+      const sourcesValue = body['sources']
+      let sources: readonly GeoObjectId[] = []
+      if (sourcesValue !== undefined) {
+        const parsedSources = parseObjectIdArray(sourcesValue, 'sources')
+        if (!parsedSources.ok) return parsedSources
+        sources = parsedSources.value
+      }
+      const brepBase64 = body['brepBase64']
+      if (typeof brepBase64 !== 'string' || brepBase64.length === 0) {
+        return fail('brepBase64 必须是非空字符串（OCCT BREP 字节的 base64）', 'brepBase64')
+      }
+      const topology = parsePolySurfaceTopology(body['topology'], 'topology')
+      if (!topology.ok) return topology
+      const meshRecord = body['mesh']
+      if (!isRecord(meshRecord)) {
+        return fail('mesh 必须是包含 positionsBase64/indicesBase64 的对象', 'mesh')
+      }
+      const mesh = parseMeshGeometry(meshRecord)
+      if (!mesh.ok) return mesh
+      const area = body['area']
+      if (typeof area !== 'number' || !Number.isFinite(area) || area < 0) {
+        return fail('area 必须是大于等于 0 的有限数（m²）', 'area')
+      }
+      const boundsValue = body['bounds']
+      if (!isRecord(boundsValue)) {
+        return fail('bounds 必须是 {min, max} 包围盒对象', 'bounds')
+      }
+      const min = parseVec3(boundsValue['min'], 'bounds.min')
+      if (!min.ok) return min
+      const max = parseVec3(boundsValue['max'], 'bounds.max')
+      if (!max.ok) return max
+      if (body['valid'] !== undefined && typeof body['valid'] !== 'boolean') {
+        return fail('valid 必须是布尔值（缺省按 false 处理）', 'valid')
+      }
+      const base = {
+        kind,
+        sources,
+        brepBase64,
+        topology: topology.value,
+        mesh: mesh.value,
+        area,
+        bounds: { min: min.value, max: max.value },
+        valid: body['valid'] === true,
+      } as const
+      return okay(style === undefined ? base : { ...base, style })
     }
     case 'linear-dimension': {
       const start = parseId(body['start'], 'start')
@@ -2608,6 +2763,17 @@ export function createGeoService(options: GeoApiOptions): GeoService {
         return store.createOffsetSurface(spec.source, spec.distance, spec.style, spec.options)
       case 'shell-surface':
         return store.createShellSurface(spec.source, spec.thickness, spec.style, spec.options)
+      case 'polysurface':
+        return store.createPolySurface({
+          sources: spec.sources,
+          brepBase64: spec.brepBase64,
+          topology: spec.topology,
+          mesh: spec.mesh,
+          area: spec.area,
+          bounds: spec.bounds,
+          valid: spec.valid,
+          ...(spec.style === undefined ? {} : { style: spec.style }),
+        })
       case 'linear-dimension':
       case 'text':
       case 'leader':

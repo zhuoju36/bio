@@ -36,6 +36,8 @@ export const GEO_BREP_ENDPOINTS = Object.freeze({
   trim: '/api/solid/brep/trim',
   trimCurves: '/api/solid/brep/trim-curves',
   chain: '/api/solid/brep/chain',
+  snapshot: '/api/solid/brep/snapshot',
+  restore: '/api/solid/brep/restore',
 })
 
 /** 六种实体 B-rep 编辑（内核 `GeoBrepOp['kind']`；`apply` 只接受这些）。 */
@@ -1057,6 +1059,33 @@ export function createGeoBrepSession(options = {}) {
   }
 
   /**
+   * 捕获多重曲面快照（P259）：`{brepId}` 或 `{surfaceId}` → BRep/拓扑/网格。
+   *
+   * 不登记结果、不改显示状态；成功时返回服务端 payload（含 base64），命令层
+   * 直接把它转成 `polysurface` 创建请求。失败原文透出，不伪造快照。
+   */
+  function snapshot(body) {
+    return queue(async () => {
+      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (!isRecord(body)) {
+        return fail('快照需要 {brepId} 或 {surfaceId}。', 'brep-invalid-parameter', {
+          field: 'body',
+        })
+      }
+      const response = await requestJson(GEO_BREP_ENDPOINTS.snapshot, body)
+      if (!response.ok) return rejectLocal(response)
+      const payload = response.payload
+      if (typeof payload.brepBase64 !== 'string' || !isRecord(payload.topology)) {
+        return fail(
+          '快照响应缺少 brepBase64/topology，无法持久化多重曲面。',
+          'brep-invalid-response',
+        )
+      }
+      return { ok: true, ...payload }
+    })
+  }
+
+  /**
    * 取结果网格（`faceOfTriangle` / `edges` 用于面选择与显示）。
    *
    * 成功一次就缓存：同一结果的视口重绘/面板查询不再发请求。失败的网格
@@ -1223,6 +1252,7 @@ export function createGeoBrepSession(options = {}) {
     trimByCurves,
     buildChain,
     previewChain,
+    snapshot,
     tessellate,
     dispose,
     clearAll,
