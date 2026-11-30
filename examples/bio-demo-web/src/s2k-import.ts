@@ -30,8 +30,11 @@
  *  - **beta（`FRAME LOCAL AXES` 的 `Angle`）**：SAP 的局部 2/3 轴是"默认基再
  *    绕 1 轴转 Angle"。本仓库的 `local-y/z` 是**几何轴**（`frameAxes`，与截面
  *    `beta` 无关，见 `bio-struct-model/src/derive.ts` 的说明）。所以：
- *    - 全局方向 / Gravity 荷载：直接投影到几何 `e2/e3`，**不**旋转 beta
+ *    - 全局方向荷载：直接投影到几何 `e2/e3`，**不**旋转 beta
  *      （旋转会把一份全局竖向荷载转成斜向，样例里 Angle=180 的构件会反向）；
+ *    - `Dir=Gravity`：直接写成文档层 `direction: 'gravity'`（q > 0 向下），
+ *      不再折成全局 −Z / `global-Z` 再看投影；竖杆 / 斜杆的轴向分量由派生层
+ *      折算成等效端节点力（IR `equivalentLoads`），导入阶段不丢分量；
  *    - `Dir=Local 2/3` 荷载：先把 SAP 的旋转轴按 beta 求出方向向量，再投影到
  *      几何 `e2/e3`（等价于"从 SAP 局部轴解释荷载、换算回全局、再分解"）。
  *
@@ -2068,27 +2071,43 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       )
       continue
     }
+    const qAN = qA * scale.lineLoadToNm
+    const qBN = qB * scale.lineLoadToNm
+    const bucket = patternLoads.get(patternId)
+    if (bucket === undefined) continue
+    if (qAN === 0 && qBN === 0) continue
+    if (direction.kind === 'gravity') {
+      // SAP 的 `Dir=Gravity` 是**沿世界重力方向的集度**（正值向下）；文档层的
+      // `direction: 'gravity'` 同口径（q > 0 向下），所以直接转写、不再折成
+      // 全局 −Z 向量再投影到局部轴。
+      //
+      // 这条路径对竖杆 / 斜杆同样成立：重力在杆轴上的分量由派生层拆成
+      // **等效端节点力**（IR `equivalentLoads` 记录），导入阶段不再整条跳过。
+      // 旧行为（`global-Z` + 负 q）会把方向信息伪装成全局 Z，竖杆只能丢弃；
+      // 现在方向本身携带"向下"，往返也回到 `gravity`。
+      bucket.push(lineLoad(geometry.memberId, 'gravity', qAN, qBN))
+      loadCount += 1
+      continue
+    }
     const axes = frameAxes(geometry.p1, geometry.p2)
     const u = axes.e2
     const v = axes.e3
     let unit: Vector3
     if (direction.kind === 'global') {
-      // 全局 / 重力方向：直接投影到几何轴，**不**旋转 beta（见文件头）。
+      // 全局方向：直接投影到几何轴，**不**旋转 beta（见文件头）。
       unit = direction.vector
     } else {
       unit = sapDirectionInBio(direction.axis, { e1: axes.e1, u, v }, geometry.beta)
     }
-    const qAN = qA * scale.lineLoadToNm
-    const qBN = qB * scale.lineLoadToNm
     const alongX = (value: number): number => value * (unit[0] * axes.e1[0] + unit[1] * axes.e1[1] + unit[2] * axes.e1[2])
     const qxMax = Math.max(Math.abs(alongX(qAN)), Math.abs(alongX(qBN)))
     const qMax = Math.max(Math.abs(qAN), Math.abs(qBN))
-    if (qMax === 0) continue
     if (qxMax > 1e-9 * qMax) {
       frameLoadAxial += 1
       collector.skip(
         'frame-load-axial',
-        '该分布荷载包含沿杆轴的分量（局部 x），本程序的线荷载只有局部 y/z；整条荷载未导入，不静默丢分量。',
+        '该分布荷载包含沿杆轴的分量（非 Gravity 的全局方向投射到竖杆 / 斜杆，或 Local 1），' +
+          '本程序的线荷载只有局部 y/z；整条荷载未导入，不静默丢分量。改用 Dir=Gravity 可导入（轴向分量按等效端节点力施加）。',
         frameLabel,
       )
       continue
@@ -2101,8 +2120,6 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     const qyB = qBN * dot
     const qzA = qAN * dotZ
     const qzB = qBN * dotZ
-    const bucket = patternLoads.get(patternId)
-    if (bucket === undefined) continue
     // 分量阈值按**相对量级**取：单位向量点积的浮点尾差（~1e-17）不该生成
     // 一条 q≈0 的线荷载——那会让"荷载条数"虚高，也会给求解器送去无意义的
     // 零荷载。
@@ -2127,8 +2144,8 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   if (frameLoadAxial > 0) {
     collector.warn(
       'frame-load-axial',
-      `${frameLoadAxial} 条框架分布荷载含轴向分量（斜杆 / 竖杆上的竖向荷载、或 Local 1）；` +
-        '本程序的线荷载只有局部 y/z，整条未导入。可改用等效节点力。',
+      `${frameLoadAxial} 条框架分布荷载含轴向分量（非 Gravity 的全局方向投射到竖杆 / 斜杆，或 Local 1）；` +
+        '本程序的线荷载只有局部 y/z，整条未导入。改用 Dir=Gravity 可导入（轴向分量由派生层按等效端节点力施加）。',
       'loads',
     )
   }
@@ -2144,7 +2161,10 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
 
   // ── 面均布荷载 ──
   const areaLoads = useTable(parsed, used, 'AREA LOADS - UNIFORM')
-  const surfaceByKey = new Map<string, { member: number; direction: 'global-Z' | 'local-z'; q: number }>()
+  const surfaceByKey = new Map<
+    string,
+    { member: number; direction: 'global-Z' | 'local-z' | 'gravity'; q: number }
+  >()
   let areaLoadUnsupported = 0
   let areaLoadUnknownArea = 0
   for (const row of areaLoads?.rows ?? []) {
@@ -2174,12 +2194,15 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       collector.skip('area-load-unsupported', '面均布荷载的数值缺失或为 0；跳过。', areaLabel)
       continue
     }
-    let direction: 'global-Z' | 'local-z' | undefined
+    let direction: 'global-Z' | 'local-z' | 'gravity' | undefined
     let q = 0
-    if (coordSys === 'GLOBAL' && dir === 'gravity') {
-      // Gravity 是"向下"：文档层的 global-Z 正方向向上，所以取负号。
-      direction = 'global-Z'
-      q = -value * scale.surfaceLoadToNm2
+    if (dir === 'gravity') {
+      // SAP 的 Gravity 是**沿世界重力方向的集度**（正值向下），文档层
+      // `direction: 'gravity'` 同口径（q > 0 向下），直接转写。
+      // 不再伪装成 `global-Z` + 负 q：那样竖墙上的 gravity 会因"法向投影为 0"
+      // 在派生期失败，而重力在竖墙面内是真实存在的面内牵引。
+      direction = 'gravity'
+      q = value * scale.surfaceLoadToNm2
     } else if (coordSys === 'LOCAL' && dir === '3') {
       direction = 'local-z'
       q = value * scale.surfaceLoadToNm2
@@ -2188,7 +2211,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       areaLoadUnsupported += 1
       collector.skip(
         'area-load-unsupported',
-        '面均布荷载只支持 Dir=Gravity（全局 Z 向下）与 Local 3（局部法向）；其它方向本期不导入。',
+        '面均布荷载只支持 Dir=Gravity（世界重力方向）与 Local 3（局部法向）；其它方向本期不导入。',
         areaLabel,
       )
       continue
@@ -2583,7 +2606,12 @@ function toleranceZero(value: number | undefined, target: number): boolean {
 }
 
 /** 线荷载：i 端集度 `q`，两端不同时写 `q2`。 */
-function lineLoad(member: number, direction: 'local-y' | 'local-z', q: number, q2: number): LineLoad {
+function lineLoad(
+  member: number,
+  direction: 'local-y' | 'local-z' | 'gravity',
+  q: number,
+  q2: number,
+): LineLoad {
   const same = Math.abs(q - q2) <= 1e-9 * Math.max(1, Math.abs(q), Math.abs(q2))
   return {
     kind: 'line',
@@ -2596,19 +2624,21 @@ function lineLoad(member: number, direction: 'local-y' | 'local-z', q: number, q
 
 /** 框架分布荷载的方向（内部）。 */
 type FrameLoadDirection =
+  | { readonly kind: 'gravity' }
   | { readonly kind: 'global'; readonly vector: Vector3 }
   | { readonly kind: 'local'; readonly axis: 1 | 2 | 3 }
 
 /**
  * 方向解析：
- *  - `Gravity` → 全局 −Z；
+ *  - `Gravity` → **世界重力方向**（文档层 `direction: 'gravity'`，q > 0 向下）；
+ *    不再折成全局 −Z 再投影，竖杆 / 斜杆的轴向分量交给派生层按等效端节点力处理；
  *  - `CoordSys=GLOBAL` + `Dir=X/Y/Z`（或 1/2/3）→ 全局轴正向；
  *  - `CoordSys=Local` + `Dir=1/2/3` → SAP 局部轴（1 是轴向，后续会被拒）。
  */
 function frameLoadDirection(row: S2kRow): FrameLoadDirection | undefined {
   const coordSys = (labelOf(row, 'CoordSys') ?? 'GLOBAL').toUpperCase()
   const dir = (labelOf(row, 'Dir') ?? '').trim().toUpperCase()
-  if (dir === 'GRAVITY') return { kind: 'global', vector: [0, 0, -1] }
+  if (dir === 'GRAVITY') return { kind: 'gravity' }
   if (coordSys === 'GLOBAL') {
     const index = dir === 'X' || dir === '1' ? 0 : dir === 'Y' || dir === '2' ? 1 : dir === 'Z' || dir === '3' ? 2 : undefined
     if (index === undefined) return undefined

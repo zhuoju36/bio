@@ -1249,6 +1249,112 @@ test('round-trip（mm）：坐标 / 材料 / 截面 / 荷载与 m 单位导出�
   assertRel(rect.properties?.A, 0.15, 'mm 导出重导入矩形面积')
 })
 
+/* ───────────────────── gravity 往返（P286） ───────────────────── */
+
+/** 只有 gravity 荷载的最小文档：水平 / 竖杆 / 斜杆线荷载 + 水平板 / 竖墙面荷载。 */
+function gravityDocument(): ProjectDocument {
+  return makeDocument({
+    members: [
+      { id: 2001, kind: 'frame', points: [[0, 0, 0], [6, 0, 0]], sectionId: 10, materialId: 1 },
+      { id: 2002, kind: 'frame', points: [[0, 0, 0], [0, 0, 4]], sectionId: 10, materialId: 1 },
+      { id: 2003, kind: 'frame', points: [[0, 0, 0], [3, 0, 4]], sectionId: 10, materialId: 1 },
+      {
+        id: 2011,
+        kind: 'surface',
+        points: [[0, 0, 3], [6, 4, 3]],
+        corners: [[0, 0, 3], [6, 0, 3], [6, 4, 3], [0, 4, 3]],
+        sectionId: 18,
+        materialId: 2,
+      },
+      {
+        id: 2012,
+        kind: 'surface',
+        points: [[0, 0, 0], [6, 0, 4]],
+        corners: [[0, 0, 0], [6, 0, 0], [6, 0, 4], [0, 0, 4]],
+        sectionId: 18,
+        materialId: 2,
+      },
+    ],
+    patterns: [
+      {
+        id: 1,
+        name: 'D',
+        kind: 'dead',
+        selfWeightMultiplier: 0,
+        loads: [
+          { kind: 'line', member: 2001, direction: 'gravity', q: 10_000, q2: 20_000 },
+          { kind: 'line', member: 2002, direction: 'gravity', q: 12_000 },
+          { kind: 'line', member: 2003, direction: 'gravity', q: 15_000 },
+          { kind: 'surface', member: 2011, direction: 'gravity', q: 5000 },
+          { kind: 'surface', member: 2012, direction: 'gravity', q: 3000 },
+        ],
+      },
+    ],
+    supports: [],
+    groups: [],
+    links: [],
+    rigidLinks: [],
+    isolatedNodes: [],
+  })
+}
+
+test('gravity 往返：线 / 面荷载都写 Dir=Gravity（正集度），重导入回到 gravity 且 q 保真', () => {
+  const document = gravityDocument()
+  const exported = documentToS2k(document)
+  const parsed = parseS2k(exported.text)
+  const plan = planS2kImport(parsed, { name: 'gravity-roundtrip' })
+  const imported = plan.document
+
+  // ── 导出文本：5 条 Dir=Gravity，全部 CoordSys=GLOBAL 且集度为正 ──
+  const frameRows = rowsOf(exported.text, 'FRAME LOADS - DISTRIBUTED')
+  assert.equal(frameRows.length, 3)
+  for (const row of frameRows) {
+    assert.equal(field(row, 'CoordSys'), 'GLOBAL')
+    assert.equal(field(row, 'Dir'), 'Gravity', 'gravity 不再伪装成 Local 2/3 或 global-Z')
+    assert.ok(num(row, 'FOverLA') > 0, 'SAP Gravity 正值向下')
+  }
+  const areaRows = rowsOf(exported.text, 'AREA LOADS - UNIFORM')
+  assert.equal(areaRows.length, 2)
+  for (const row of areaRows) {
+    assert.equal(field(row, 'CoordSys'), 'GLOBAL')
+    assert.equal(field(row, 'Dir'), 'Gravity')
+    assert.ok(num(row, 'UnifLoad') > 0)
+  }
+
+  // ── 重导入：方向回到 gravity，q / q2 保真（按构件几何匹配，id 会重发） ──
+  const importedLoads = imported.patterns[0]?.loads ?? []
+  const byMember = new Map(
+    importedLoads.map((load) => {
+      const member = imported.members.find((candidate) => candidate.id === load.member)
+      assert.ok(member !== undefined)
+      return [memberKeyOf(imported, member.id), load] as const
+    }),
+  )
+  const originalLine = document.patterns[0]?.loads.filter((load) => load.kind === 'line') ?? []
+  for (const original of originalLine) {
+    if (original.kind !== 'line') continue
+    const key = memberKeyOf(document, original.member)
+    const load = byMember.get(key)
+    assert.ok(load !== undefined && load.kind === 'line', `缺少 ${key} 的线荷载`)
+    assert.equal(load.direction, 'gravity', 'gravity 线荷载往返后仍是 gravity')
+    assertRel(load.q, original.q, `${key} q`)
+    assertRel(load.q2 ?? load.q, original.q2 ?? original.q, `${key} q2`)
+  }
+  const originalSurface = document.patterns[0]?.loads.filter((load) => load.kind === 'surface') ?? []
+  for (const original of originalSurface) {
+    if (original.kind !== 'surface') continue
+    const key = memberKeyOf(document, original.member)
+    const load = byMember.get(key)
+    assert.ok(load !== undefined && load.kind === 'surface', `缺少 ${key} 的面荷载`)
+    assert.equal(load.direction, 'gravity', 'gravity 面荷载往返后仍是 gravity')
+    assertRel(load.q, original.q, `${key} q`)
+  }
+  // 竖墙 / 竖杆的 gravity 不再被跳过：计数里没有方向类 warning。
+  const codes = new Set(plan.report.skipped.map((group) => group.code))
+  assert.equal(codes.has('frame-load-axial'), false)
+  assert.equal(codes.has('area-load-unsupported'), false)
+})
+
 /* ───────────────────── round-trip 辅助（内部） ───────────────────── */
 
 interface LineAggregate {
@@ -1274,7 +1380,13 @@ function memberKeyOf(document: ProjectDocument, memberId: number): string {
   return points.map((point) => nodeKey(point)).join('~')
 }
 
-/** 线荷载按 `pattern + 构件几何 + direction` 求和（beta≠0 的 SAP 拆分会被合并回来）。 */
+/**
+ * 线荷载按 `pattern + 构件几何 + direction` 求和（beta≠0 的 SAP 拆分会被合并回来）。
+ *
+ * `gravity` 归一成 `global-Z` 的符号约定（q 向下为负）再比较：导出把
+ * `gravity` 写成 `Dir=Gravity`、`global-Z` 也写 `Dir=Gravity`，重导入后
+ * **两者都回到 `gravity`**——物理荷载相同，方向名以 gravity 为准。
+ */
 function lineAggregates(
   document: ProjectDocument,
   filter?: ExportFilter,
@@ -1284,12 +1396,20 @@ function lineAggregates(
     if (filter !== undefined && !filter.patternIds.has(pattern.id)) continue
     for (const load of pattern.loads) {
       if (load.kind !== 'line') continue
-      if (load.direction !== 'local-y' && load.direction !== 'local-z') continue
+      if (load.direction === 'global-Z') continue
+      if (load.direction !== 'local-y' && load.direction !== 'local-z' && load.direction !== 'gravity') {
+        continue
+      }
       if (filter !== undefined && !filter.frameIds.has(load.member)) continue
-      const key = `${pattern.name}|${memberKeyOf(document, load.member)}|${load.direction}`
+      // gravity 与 global-Z 是同一物理方向的两种写法：都归一成 gravity，
+      // 且 q 在文档里已经同口径（gravity 向下为正）。
+      const direction = load.direction
+      const q = load.q
+      const q2 = load.q2 ?? load.q
+      const key = `${pattern.name}|${memberKeyOf(document, load.member)}|${direction}`
       const existing = map.get(key) ?? { q: 0, q2: 0 }
-      existing.q += load.q
-      existing.q2 += load.q2 ?? load.q
+      existing.q += q
+      existing.q2 += q2
       map.set(key, existing)
     }
   }
@@ -1328,7 +1448,12 @@ function nodalAggregates(
   return map
 }
 
-/** 面荷载按 `pattern + area + direction` 求和（同一样式同方向多条会累加）。 */
+/**
+ * 面荷载按 `pattern + area + 归一方向` 求和（同一样式同方向多条会累加）。
+ *
+ * `gravity` 与 `global-Z` 都导出成 `Dir=Gravity`、重导入后都回到 `gravity`，
+ * 所以统一按 `gravity` 的符号口径（向下为正）聚合；`local-z` 单独保留。
+ */
 function surfaceAggregates(
   document: ProjectDocument,
   filter?: ExportFilter,
@@ -1338,10 +1463,24 @@ function surfaceAggregates(
     if (filter !== undefined && !filter.patternIds.has(pattern.id)) continue
     for (const load of pattern.loads) {
       if (load.kind !== 'surface') continue
-      if (load.direction !== 'global-Z' && load.direction !== 'local-z') continue
+      let direction: 'gravity' | 'local-z'
+      let q: number
+      if (load.direction === 'gravity') {
+        direction = 'gravity'
+        q = load.q
+      } else if (load.direction === 'global-Z') {
+        // global-Z 的正向是 +Z；重力口径向下为正，所以取负。
+        direction = 'gravity'
+        q = -load.q
+      } else if (load.direction === 'local-z') {
+        direction = 'local-z'
+        q = load.q
+      } else {
+        continue
+      }
       if (filter !== undefined && !filter.surfaceIds.has(load.member)) continue
-      const key = `${pattern.name}|${memberKeyOf(document, load.member)}|${load.direction}`
-      map.set(key, (map.get(key) ?? 0) + load.q)
+      const key = `${pattern.name}|${memberKeyOf(document, load.member)}|${direction}`
+      map.set(key, (map.get(key) ?? 0) + q)
     }
   }
   return map
