@@ -98,10 +98,9 @@ if (!exists(PACKAGING_SCRIPT)) {
 const PACKAGING_DOC = 'docs/native-occt-packaging.md'
 if (!exists(PACKAGING_DOC)) problems.push(`缺少打包/发布文档 ${PACKAGING_DOC}。`)
 const WORKFLOW = '.github/workflows/native-occt-package.yml'
+// workflow 是可选的：发行流程可以只走本地脚本；缺失时只提示，不判失败。
 if (!exists(WORKFLOW)) {
-  problems.push(
-    `缺少可选 CI workflow ${WORKFLOW}（手动触发；仓库默认不联网构建）。`,
-  )
+  console.log(`  可选 CI workflow ${WORKFLOW} 不存在（本地打包仍可用）。`)
 }
 console.log('检查 2/8：打包脚本/文档/workflow 存在性。')
 
@@ -190,7 +189,7 @@ if (intent !== null) {
 console.log('检查 6/8：发布意图清单声明 npm 发布边界。')
 
 // ── 7. workflow 只能手动触发 ──────────────────────────────────────
-const workflow = readText(WORKFLOW)
+const workflow = exists(WORKFLOW) ? readText(WORKFLOW) : null
 if (workflow !== null) {
   if (!workflow.includes('workflow_dispatch')) {
     problems.push(`${WORKFLOW} 缺少 workflow_dispatch（打包会下载 OCCT，必须显式触发）。`)
