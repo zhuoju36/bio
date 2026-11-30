@@ -337,6 +337,125 @@ describe('原生 OCCT sidecar 真机', () => {
     )
   })
 
+  /* ───────────────────── P274：曲线网建面（NetworkSrf） ───────────────────── */
+
+  test('曲线网 2×2（2 U + 2 V）：面积 1 / 1 面 / valid / B 样条', async () => {
+    const result = await client.networkSurface(sessionId, {
+      curves: [
+        [[0, 0, 0], [1, 0, 0]],
+        [[0, 1, 0], [1, 1, 0]],
+        [[0, 0, 0], [0, 1, 0]],
+        [[1, 0, 0], [1, 1, 0]],
+      ],
+      uCount: 2,
+    })
+    assert.equal(result.mode, 'network-2x2')
+    assert.equal(result.curveCount, 4)
+    assert.equal(result.uCurveCount, 2)
+    assert.equal(result.vCurveCount, 2)
+    assert.equal(result.closed, true)
+    assert.equal(result.surfaceType, 'bspline')
+    assert.equal(result.faceCount, 1)
+    assert.equal(result.valid, true)
+    assert.equal(result.solid, false)
+    assert.ok(Math.abs(result.area - 1) < 1e-9, `面积 ${String(result.area)}`)
+    assert.equal(result.edgeCount, 4)
+    assert.ok(result.degreeU >= 1 && result.degreeV >= 1)
+    assert.ok(result.mesh.indices.length / 3 > 0)
+    assert.ok(result.bytes.length > 0)
+    assert.equal(result.topology.faceAreas.length, 1)
+    assert.ok(Math.abs((result.topology.faceAreas[0] ?? 0) - 1) < 1e-9)
+  })
+
+  test('曲线网 4 边（无分组）：面积 1 / boundary-4；3 边：面积 0.5 / boundary-3', async () => {
+    const four = await client.networkSurface(sessionId, {
+      curves: [
+        [[0, 0, 0], [1, 0, 0]],
+        [[1, 0, 0], [1, 1, 0]],
+        [[1, 1, 0], [0, 1, 0]],
+        [[0, 1, 0], [0, 0, 0]],
+      ],
+    })
+    assert.equal(four.mode, 'boundary-4')
+    assert.equal(four.closed, true)
+    assert.ok(Math.abs(four.area - 1) < 1e-9, `面积 ${String(four.area)}`)
+
+    const three = await client.networkSurface(sessionId, {
+      curves: [
+        [[0, 0, 0], [1, 0, 0]],
+        [[1, 0, 0], [0, 1, 0]],
+        [[0, 1, 0], [0, 0, 0]],
+      ],
+    })
+    assert.equal(three.mode, 'boundary-3')
+    assert.equal(three.curveCount, 3)
+    assert.equal(three.valid, true)
+    assert.ok(Math.abs(three.area - 0.5) < 1e-9, `面积 ${String(three.area)}`)
+  })
+
+  test('曲线网 2 条截面：loft-2 / 面积 2 / 非闭环', async () => {
+    const result = await client.networkSurface(sessionId, {
+      curves: [
+        [[0, 0, 0], [2, 0, 0]],
+        [[0, 1, 0], [2, 1, 0]],
+      ],
+    })
+    assert.equal(result.mode, 'loft-2')
+    assert.equal(result.closed, false)
+    assert.equal(result.uCurveCount, 2)
+    assert.equal(result.vCurveCount, 0)
+    assert.equal(result.valid, true)
+    assert.ok(Math.abs(result.area - 2) < 1e-9, `面积 ${String(result.area)}`)
+  })
+
+  test('端点不接 / 分叉 / 闭合曲线：明确失败，不返回面', async () => {
+    await assert.rejects(
+      client.networkSurface(sessionId, {
+        curves: [
+          [[0, 0, 0], [1, 0, 0]],
+          [[1, 0, 0], [0, 1, 0]],
+          [[0, 1, 0], [3, 3, 0]],
+        ],
+      }),
+      (error: unknown) => {
+        assert.ok(isNativeOcctSidecarError(error))
+        assert.equal(error.code, 'sidecar-operation-failed')
+        assert.match(String((error as Error).message), /不闭合/)
+        return true
+      },
+    )
+    await assert.rejects(
+      client.networkSurface(sessionId, {
+        curves: [
+          [[0, 0, 0], [1, 0, 0]],
+          [[0, 0, 0], [0, 1, 0]],
+          [[0, 0, 0], [-1, 0, 0]],
+          [[0, 0, 0], [0, -1, 0]],
+        ],
+      }),
+      (error: unknown) => {
+        assert.ok(isNativeOcctSidecarError(error))
+        assert.equal(error.code, 'sidecar-operation-failed')
+        assert.match(String((error as Error).message), /分叉/)
+        return true
+      },
+    )
+    await assert.rejects(
+      client.networkSurface(sessionId, {
+        curves: [
+          [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 0, 0]],
+          [[0, 0, 0], [1, 0, 0]],
+        ],
+      }),
+      (error: unknown) => {
+        assert.ok(isNativeOcctSidecarError(error))
+        assert.equal(error.code, 'sidecar-invalid-parameter')
+        assert.match(String((error as Error).message), /闭合/)
+        return true
+      },
+    )
+  })
+
   test('崩溃重启：在途请求拒绝、下一条调用自动重启、旧 session 失效', async () => {
     const crashClient = new NativeOcctSidecar({
       binPath: nativeBin() ?? '',

@@ -67,6 +67,7 @@ import {
   NATIVE_SIDECAR_DEFAULT_TIMEOUT_MS,
   NATIVE_SIDECAR_MAX_LINE_CHARS,
   NATIVE_SIDECAR_MAX_MESH_TO_BREP_TRIANGLES,
+  NATIVE_SIDECAR_MAX_NETWORK_CURVE_POINTS,
   encodeRequestLine,
   parseBodyInfoResult,
   parseBodyQueryResult,
@@ -78,6 +79,7 @@ import {
   parseFaceResult,
   parseHandshakeResult,
   parseMeshBrepResult,
+  parseNetworkSurfaceResult,
   parseResponseLine,
   parseSessionResult,
   parseStatusResult,
@@ -93,6 +95,7 @@ import type {
   NativeExportResult,
   NativeFaceResult,
   NativeMeshBrepResult,
+  NativeNetworkSurfaceResult,
   NativeSidecarCapabilities,
   NativeSidecarHandshake,
   NativeSidecarMethod,
@@ -222,6 +225,24 @@ export interface NativeBrepFilletSpec {
   /** 全部唯一边；与前两者互斥。 */
   readonly selectAll?: boolean
   /** 结果 B-Rep 三角化的弦高（米，缺省 sidecar 的 0.01）。 */
+  readonly deflection?: number
+}
+
+/**
+ * `networkSurface` 参数（P274 NetworkSrf）：2–4 条折线，U/V 两组。
+ *
+ * `curves` 是折线数组（每条 >= 2 个点，世界坐标/米）。`uCount` 是 U 方向曲线
+ * 数：4 条时给 2 表示 2×2 曲线网（两条 U + 两条 V）；3 条时给 1 或 2；2 条时
+ * 省略或给 2（两张截面放样）。3/4 条曲线必须能首尾相接成单闭环，端点容差用
+ * `tolerance`（米，缺省 1e-3）。闭合曲线会被拒绝（用「平面面」/「按曲线修剪」）。
+ */
+export interface NativeNetworkSurfaceSpec {
+  readonly curves: readonly (readonly Vec3[])[]
+  /** U 方向曲线数（决定 2×2 曲线网分组；见类注释）。 */
+  readonly uCount?: number
+  /** 端点闭合容差（米，缺省 1e-3，(0,1]）。 */
+  readonly tolerance?: number
+  /** 结果面三角化的弦高（米，缺省 sidecar 的 0.01）。 */
   readonly deflection?: number
 }
 
@@ -1063,6 +1084,35 @@ export class NativeOcctSidecar {
     })
   }
 
+  /**
+   * 曲线网建面（P274 NetworkSrf）：2–4 条曲线 → 一张 B 样条面。
+   *
+   * 3/4 条曲线首先在 sidecar 里按端点接成**单闭环**（容差 `tolerance`），再用
+   * `GeomFill_ConstrainedFilling`（Coons 填充）建面；2 条曲线用
+   * `GeomFill_NSections`（两张截面放样）。返回完整 BRep 快照，可直接写成
+   * `polysurface` 文档对象。端点不接/分叉/结果无效由 sidecar 判 422，客户端
+   * 原生能力未声明时先报 `sidecar-capability-missing`。
+   */
+  async networkSurface(
+    sessionId: string,
+    spec: NativeNetworkSurfaceSpec,
+  ): Promise<NativeNetworkSurfaceResult> {
+    const params = assertNetworkSurfaceSpec(spec)
+    params['sessionId'] = assertId(sessionId, 'sessionId')
+    return this.#enqueue(async () => {
+      const handshake = this.#handshake
+      if (handshake?.capabilities.networkSurface !== true) {
+        throw new NativeOcctSidecarError(
+          'sidecar-capability-missing',
+          '该 sidecar 构建未声明 networkSurface 能力（旧 binary）；' +
+            '请按 native/occt-sidecar/README.md 重新构建 sidecar。',
+        )
+      }
+      const result = await this.#send('networkSurface', params, this.#options.timeoutMs)
+      return parseNetworkSurfaceResult(result, this.#maxTriangles())
+    })
+  }
+
   /* ─────────────────── body（K3 完整 SolidKernel 核心） ─────────────────── */
 
   /** 建基本体 body；返回 bodyId、质量属性与面数。 */
@@ -1533,6 +1583,87 @@ function assertBrepFilletSpec(spec: NativeBrepFilletSpec): Record<string, unknow
     params['edgeSelectors'] = serialized
   } else {
     params['selectAll'] = true
+  }
+  if (spec.deflection !== undefined) params['deflection'] = assertDeflection(spec.deflection)
+  return params
+}
+
+/**
+ * 校验 `networkSurface` 输入并序列化成 JSON。
+ *
+ * 只做**客户端能判**的形状约束（2–4 条、每条 >=2 点、有限坐标、分组计数）；
+ * "端点接不接/是否单闭环/面是否有效"是几何事实，由 sidecar 的 OCCT 判定并返回
+ * 422 —— 客户端不复制一份闭环算法，避免两套判断漂移。
+ */
+function assertNetworkSurfaceSpec(spec: NativeNetworkSurfaceSpec): Record<string, unknown> {
+  if (!Array.isArray(spec.curves)) {
+    throwInvalid('networkSurface 需要 curves 数组（2–4 条折线）。')
+  }
+  const count = spec.curves.length
+  if (count < 2 || count > 4) {
+    throwInvalid(`networkSurface 需要 2–4 条曲线（收到 ${count} 条）。`)
+  }
+  const curves: number[][][] = []
+  for (let index = 0; index < count; index += 1) {
+    const curve = spec.curves[index]
+    if (!Array.isArray(curve) || curve.length < 2) {
+      throwInvalid(`curves[${index}] 至少需要 2 个点（收到 ${curve?.length ?? 0} 个）。`)
+    }
+    if (curve.length > NATIVE_SIDECAR_MAX_NETWORK_CURVE_POINTS) {
+      throw new NativeOcctSidecarError(
+        'sidecar-limit-exceeded',
+        `curves[${index}] 有 ${curve.length} 个点，超过单条曲线上限 ${NATIVE_SIDECAR_MAX_NETWORK_CURVE_POINTS}；` +
+          '请先抽稀。',
+      )
+    }
+    const points: number[][] = []
+    for (let pointIndex = 0; pointIndex < curve.length; pointIndex += 1) {
+      const point = curve[pointIndex]
+      if (point === undefined || point.length !== 3) {
+        throwInvalid(`curves[${index}][${pointIndex}] 必须是 [x, y, z]。`)
+      }
+      const [x, y, z] = point
+      if (
+        typeof x !== 'number' ||
+        typeof y !== 'number' ||
+        typeof z !== 'number' ||
+        !Number.isFinite(x) ||
+        !Number.isFinite(y) ||
+        !Number.isFinite(z)
+      ) {
+        throwInvalid(`curves[${index}][${pointIndex}] 必须是 3 个有限数值。`)
+      }
+      points.push([x, y, z])
+    }
+    curves.push(points)
+  }
+
+  const params: Record<string, unknown> = { curves }
+  if (spec.uCount !== undefined) {
+    const uCount = spec.uCount
+    if (!Number.isInteger(uCount)) {
+      throwInvalid(`uCount 必须是整数（收到 ${String(uCount)}）。`)
+    }
+    let min = 1
+    let max = count - 1
+    if (count === 2) {
+      min = 2
+      max = 2
+    }
+    if (uCount < min || uCount > max) {
+      throwInvalid(
+        `uCount 对 ${count} 条曲线必须是 ${min}..${max}（收到 ${uCount}）；` +
+          (count === 4 ? '4 条时给 2 表示 2×2 曲线网（两条 U + 两条 V）。' : ''),
+      )
+    }
+    params['uCount'] = uCount
+  }
+  if (spec.tolerance !== undefined) {
+    const tolerance = spec.tolerance
+    if (!Number.isFinite(tolerance) || tolerance <= 0 || tolerance > 1) {
+      throwInvalid(`tolerance 必须在 (0, 1] 米内（收到 ${String(tolerance)}）。`)
+    }
+    params['tolerance'] = tolerance
   }
   if (spec.deflection !== undefined) params['deflection'] = assertDeflection(spec.deflection)
   return params
