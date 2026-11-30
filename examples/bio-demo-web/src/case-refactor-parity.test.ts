@@ -486,7 +486,7 @@ test('对拍②续算链（文档级，几何非线性）：B = A + 50% 与 C(�
   assert.ok(worst < 1e-6, `两阶段与一次性的末态必须一致（相对差 < 1e-6），实际 ${worst}`)
 })
 
-test('对拍⑤依赖图：续算链真的执行；链上前置失败 → 下游 could-not-start + 前置未完成', async () => {
+test('对拍⑤依赖图：续算链真的执行；链上前置失败 → 下游 could-not-start + 前置未完成', { skip: FEMRS_SKIP }, async () => {
   // 场景 1：一切正常 → A（链头）与 B（续算）都完成，B 有真实结果。
   const okWorkbench = dependencyWorkbench(dependencySolver({}))
   okWorkbench.open(continuationDocument())
