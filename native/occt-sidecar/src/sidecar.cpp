@@ -12,6 +12,7 @@
 
 #include "sidecar.hpp"
 
+#include "base64.hpp"
 #include "errors.hpp"
 
 #include <Standard_Failure.hxx>
@@ -118,6 +119,39 @@ void requireShapeCapacity(const Session& session) {
   }
 }
 
+void requireBodyCapacity(const Session& session) {
+  if (static_cast<int>(session.bodies.size()) >= kMaxShapesPerSession) {
+    fail("sidecar-limit-exceeded",
+         "会话内 body 数达到上限 " + std::to_string(kMaxShapesPerSession) +
+             "；请先 dispose 不再需要的 body。");
+  }
+}
+
+TopoDS_Shape& requireBodyShape(Session& session, const std::string& bodyId) {
+  const auto found = session.bodies.find(bodyId);
+  if (found == session.bodies.end()) {
+    fail("sidecar-shape-not-found",
+         "body " + bodyId + " 不存在或已 dispose。");
+  }
+  return found->second;
+}
+
+std::vector<double> requireSizeArray(const json& params) {
+  if (!params.contains("size") || !params["size"].is_array()) {
+    fail("sidecar-invalid-parameter", "缺少 size（数值数组，单位米）。");
+  }
+  const json& raw = params["size"];
+  if (raw.empty()) {
+    fail("sidecar-invalid-parameter", "size 不能为空。");
+  }
+  std::vector<double> values;
+  values.reserve(raw.size());
+  for (std::size_t index = 0; index < raw.size(); ++index) {
+    values.push_back(requireNumber(raw[index], "size[" + std::to_string(index) + "]"));
+  }
+  return values;
+}
+
 }  // namespace
 
 Sidecar::Sidecar() : startedAt_(std::chrono::steady_clock::now()) {}
@@ -133,9 +167,24 @@ json Sidecar::handshakeJson() const {
       {"setSurfacePole", true},
       {"rebuildFace", true},
       {"meshToBrep", true},
-      {"brepImport", false},
-      // K2 只绑最小几何；完整 SolidKernel（曲线/曲面/布尔/IO）在 K3。
-      {"solidKernel", false},
+      // BREP/STL 不依赖 DataExchange：BRepTools 在 ModelingData、STL 由
+      // BRepMesh 三角化直接写。STEP/IGES 属于 DataExchange，最小构建没编，
+      // 这里明确报 false，不让调用方按参数错误排查。
+      {"brepImport", true},
+      {"brepExport", true},
+      {"stlExport", true},
+      {"stepImport", false},
+      {"igesImport", false},
+      {"stepExport", false},
+      {"igesExport", false},
+      // K3：完整 SolidKernel 核心方法（body 构造/布尔/变换/网格/查询/IO/dispose）。
+      {"bodyCreate", true},
+      {"bodyBoolean", true},
+      {"bodyTransform", true},
+      {"bodyTessellate", true},
+      {"bodyQuery", true},
+      {"bodyDispose", true},
+      {"solidKernel", true},
   };
   const json limits = {
       {"maxSessions", kMaxSessions},
@@ -371,6 +420,127 @@ json Sidecar::meshToBrep(const json& params) {
   return std::move(result.payload);
 }
 
+/* ─────────────────── K3：body（完整 SolidKernel 核心） ─────────────────── */
+
+json Sidecar::createBody(const json& params) {
+  Session& session = requireSession(params);
+  requireBodyCapacity(session);
+  const std::string kind = requireString(params, "kind", "kind");
+  const std::vector<double> size = requireSizeArray(params);
+  const std::array<double, 3> position = optionalVec3(params, "position", {0.0, 0.0, 0.0});
+  const TopoDS_Shape shape = makePrimitive(kind, size, position);
+  ++session.bodySequence;
+  const std::string bodyId = "body-" + std::to_string(session.bodySequence);
+  session.bodies[bodyId] = shape;
+  return bodyInfoJson(bodyId, shape);
+}
+
+json Sidecar::booleanBody(const json& params) {
+  Session& session = requireSession(params);
+  requireBodyCapacity(session);
+  const std::string op = requireString(params, "op", "op");
+  const std::string a = requireString(params, "a", "a");
+  const std::string b = requireString(params, "b", "b");
+  if (a == b) {
+    fail("sidecar-invalid-parameter", "布尔运算的两个 body 不能相同（a === b）。");
+  }
+  const TopoDS_Shape result = booleanShapes(op, requireBodyShape(session, a),
+                                            requireBodyShape(session, b));
+  ++session.bodySequence;
+  const std::string bodyId = "body-" + std::to_string(session.bodySequence);
+  session.bodies[bodyId] = result;
+  return bodyInfoJson(bodyId, result);
+}
+
+json Sidecar::transformBody(const json& params) {
+  Session& session = requireSession(params);
+  const std::string bodyId = requireString(params, "bodyId", "bodyId");
+  const TopoDS_Shape transformed = transformShape(requireBodyShape(session, bodyId), params);
+  session.bodies[bodyId] = transformed;
+  return bodyInfoJson(bodyId, transformed);
+}
+
+json Sidecar::tessellateBody(const json& params) {
+  const Session& session = requireSession(params);
+  const std::string bodyId = requireString(params, "bodyId", "bodyId");
+  const auto found = session.bodies.find(bodyId);
+  if (found == session.bodies.end()) {
+    fail("sidecar-shape-not-found", "body " + bodyId + " 不存在或已 dispose。");
+  }
+  const double deflection = optionalNumber(params, "deflection", kDefaultDeflection);
+  const double angle = optionalNumber(params, "angle", 0.5);
+  return tessellateBodyJson(found->second, bodyId, deflection, angle, kMaxTriangles);
+}
+
+json Sidecar::queryBody(const json& params) {
+  const Session& session = requireSession(params);
+  const std::string bodyId = requireString(params, "bodyId", "bodyId");
+  const auto found = session.bodies.find(bodyId);
+  if (found == session.bodies.end()) {
+    fail("sidecar-shape-not-found", "body " + bodyId + " 不存在或已 dispose。");
+  }
+  if (!params.contains("query")) {
+    fail("sidecar-invalid-parameter", "缺少 query（{kind: mass|bbox|valid|ray}）。");
+  }
+  return queryBodyJson(found->second, params["query"]);
+}
+
+json Sidecar::disposeBody(const json& params) {
+  Session& session = requireSession(params);
+  const std::string bodyId = requireString(params, "bodyId", "bodyId");
+  return {{"disposed", session.bodies.erase(bodyId) > 0}};
+}
+
+json Sidecar::importBody(const json& params) {
+  Session& session = requireSession(params);
+  requireBodyCapacity(session);
+  const std::string format = requireString(params, "format", "format");
+  if (format != "brep") {
+    // STEP/IGES 需要 DataExchange 模块；最小构建没编它们。明确报"格式不支持"
+    // 比让调用方以为文件坏了更可操作。
+    fail("sidecar-unsupported-format",
+         "该 sidecar 构建未编译 DataExchange，不支持 " + format +
+             " 导入；只支持 brep（BRepTools 文本）。");
+  }
+  const std::string bytesBase64 = requireString(params, "bytesBase64", "bytesBase64");
+  const std::string text = base64Decode(bytesBase64);
+  const TopoDS_Shape shape = importBrepText(text);
+  ++session.bodySequence;
+  const std::string bodyId = "body-" + std::to_string(session.bodySequence);
+  session.bodies[bodyId] = shape;
+  return bodyInfoJson(bodyId, shape);
+}
+
+json Sidecar::exportBody(const json& params) {
+  Session& session = requireSession(params);
+  const std::string bodyId = requireString(params, "bodyId", "bodyId");
+  const std::string format = requireString(params, "format", "format");
+  const TopoDS_Shape& shape = requireBodyShape(session, bodyId);
+  std::string bytes;
+  std::string extension;
+  if (format == "brep") {
+    bytes = exportBrepText(shape);
+    extension = "brep";
+  } else if (format == "stl") {
+    const double deflection = optionalNumber(params, "deflection", kDefaultDeflection);
+    const double angle = optionalNumber(params, "angle", 0.5);
+    bytes = exportStlBinary(shape, deflection, angle, kMaxTriangles);
+    extension = "stl";
+  } else if (format == "step" || format == "iges") {
+    fail("sidecar-unsupported-format",
+         "该 sidecar 构建未编译 DataExchange，不支持 " + format +
+             " 导出；只支持 brep / stl。");
+  } else {
+    fail("sidecar-invalid-parameter",
+         "未知导出格式：" + format + "（可选 brep / stl；step / iges 本构建不支持）。");
+  }
+  return {
+      {"bytesBase64", base64Encode(bytes)},
+      {"byteLength", bytes.size()},
+      {"filename", bodyId + "." + extension},
+  };
+}
+
 json Sidecar::handle(const std::string& method, const json& params) {
   if (method == "handshake") {
     handshaked_ = true;
@@ -393,6 +563,14 @@ json Sidecar::handle(const std::string& method, const json& params) {
   if (method == "setSurfacePole") return setSurfacePole(params);
   if (method == "rebuildFace") return rebuildFace(params);
   if (method == "meshToBrep") return meshToBrep(params);
+  if (method == "createBody") return createBody(params);
+  if (method == "booleanBody") return booleanBody(params);
+  if (method == "transformBody") return transformBody(params);
+  if (method == "tessellateBody") return tessellateBody(params);
+  if (method == "queryBody") return queryBody(params);
+  if (method == "disposeBody") return disposeBody(params);
+  if (method == "importBody") return importBody(params);
+  if (method == "exportBody") return exportBody(params);
   fail("sidecar-invalid-parameter", "未知方法 " + method + "。");
 }
 

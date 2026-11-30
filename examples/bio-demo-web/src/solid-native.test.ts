@@ -53,6 +53,18 @@ function fakeTransport(): NativeOcctKernelTransport {
       rebuildFace: true,
       meshToBrep: true,
       brepImport: false,
+      brepExport: false,
+      stlExport: false,
+      stepImport: false,
+      igesImport: false,
+      stepExport: false,
+      igesExport: false,
+      bodyCreate: false,
+      bodyBoolean: false,
+      bodyTransform: false,
+      bodyTessellate: false,
+      bodyQuery: false,
+      bodyDispose: false,
       solidKernel: false,
     },
     limits: {
@@ -220,7 +232,7 @@ describe('NativeOcctKernelFactory 骨架', () => {
         : `${NATIVE_BIN_ENV}=${nativeBin} 不存在`
 
   test(
-    '真机：工厂 create 返回最小内核（status/capabilities 可读、可关闭）',
+    '真机：工厂 create 返回原生内核（status/capabilities/body 可读、可关闭）',
     { skip: skip ?? false },
     async () => {
       const factory = new NativeOcctKernelFactory({ sidecarOptions: { timeoutMs: 30_000 } })
@@ -232,6 +244,10 @@ describe('NativeOcctKernelFactory 骨架', () => {
         assert.equal(kernel.capabilities.backend, 'native')
         assert.equal(kernel.capabilities.surfaceControlNet, true)
         assert.equal(kernel.capabilities.untrim, true)
+        // K3 完整核心：工厂返回的内核可直接建体/释放。
+        const box = await kernel.create({ kind: 'box', size: [1, 1, 1] })
+        assert.equal(box.faceCount, 6)
+        assert.equal(await kernel.dispose(box.bodyId), true)
       } finally {
         await kernel.close()
       }

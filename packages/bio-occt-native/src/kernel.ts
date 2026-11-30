@@ -1,19 +1,19 @@
 /**
- * 最小 `SolidKernel` 适配（K3）：把原生 sidecar 的控制网 / 未修剪面能力接到
- * `bio-solid` 契约上。
+ * 原生 `SolidKernel` 适配（K3）：body 核心契约 + 控制网 / 未修剪面扩展。
  *
- * ## 为什么是"最小"而不是"完整"
+ * ## 绑定范围
  *
- * K2 的 sidecar 只绑了箱/球网格化、B 样条控制网与未修剪面；曲线、曲面构造、
- * 布尔、变换、IO 都没有。K3 不在客户端伪造这些方法的成功——`create` /
- * `boolean` / `transform` / `tessellate` / `query` / `import` / `export` /
- * `dispose` 全部以 `solid-kernel-unavailable` 明确拒绝，并指向真正可用的
- * 控制网/未修剪面方法。
+ * K3 的 sidecar 已绑 `SolidKernel` 的**核心方法**：`create`（箱/球/柱/锥）、
+ * `boolean`（union/cut/common）、`transform`、`tessellate`、`query`
+ * （mass/bbox/valid/ray）、`import`/`export`（BREP、STL；STEP/IGES 因
+ * sidecar 未编 DataExchange 明确报 `solid-unsupported-format`）与 `dispose`。
  *
- * `status` / `capabilities` / `close` 是真实绑定：
- * - `capabilities` 从握手逐项推导（`surfaceControlNet` / `untrim`），不写死；
- * - `status` 读 sidecar 的 session/shape 计数，body 数恒为 0（没有 body 方法）；
- * - `close` 先 dispose session 再关进程，幂等。
+ * 能力表仍按**实际绑定**推导：
+ * - `status` / `capabilities` / `close` + body 方法是一组；
+ * - `surfaceControlNet` / `untrim` 来自握手；
+ * - `curve` / `surface` / `brep` 等原生扩展仍未绑定，保持 false，不在客户端
+ *   伪造成功（旧 sidecar 没报 `solidKernel` 时，body 方法仍以
+ *   `solid-kernel-unavailable` 明确拒绝）。
  *
  * ## 控制网 / 未修剪面
  *
@@ -25,6 +25,10 @@
 import { readFileSync } from 'node:fs'
 
 import {
+  BOOLEAN_OPS,
+  IMPORT_FORMATS,
+  IO_FORMATS,
+  PRIMITIVE_KINDS,
   errorFromUnknown,
   isSolidKernelError,
   nativeKernelCapabilities,
@@ -33,6 +37,7 @@ import {
 } from '@zhuoju36/bio-solid'
 import type {
   BooleanOp,
+  BooleanResult,
   BodyId,
   CreateBodyResult,
   CreateBodySpec,
@@ -61,9 +66,17 @@ import type {
 } from '@zhuoju36/bio-solid'
 
 import { isNativeOcctSidecarError } from './errors.ts'
-import type { CreateBsplineSurfaceSpec, NativeMeshBrepSpec } from './client.ts'
 import type {
+  CreateBsplineSurfaceSpec,
+  NativeBodyTessellationOptions,
+  NativeMeshBrepSpec,
+} from './client.ts'
+import type {
+  NativeBodyInfo,
+  NativeBodyQueryResult,
+  NativeBodyTessellation,
   NativeControlNet,
+  NativeExportResult,
   NativeFaceResult,
   NativeMeshBrepResult,
   NativeSidecarCapabilities,
@@ -106,6 +119,32 @@ export interface NativeOcctKernelTransport {
    * 缺失明确拒绝，而不是把未知方法发出去。
    */
   meshToBrep?(sessionId: string, spec: NativeMeshBrepSpec): Promise<NativeMeshBrepResult>
+  /* K3 body 方法：可选是为了让旧内存替身继续编译；能力缺失时内核明确拒绝。 */
+  createBody?(sessionId: string, spec: CreateBodySpec): Promise<NativeBodyInfo>
+  booleanBody?(
+    sessionId: string,
+    op: BooleanOp,
+    a: BodyId,
+    b: BodyId,
+  ): Promise<NativeBodyInfo>
+  transformBody?(sessionId: string, spec: TransformSpec): Promise<NativeBodyInfo>
+  tessellateBody?(
+    sessionId: string,
+    bodyId: BodyId,
+    options?: NativeBodyTessellationOptions,
+  ): Promise<NativeBodyTessellation>
+  queryBody?(
+    sessionId: string,
+    bodyId: BodyId,
+    query: SolidQuery,
+  ): Promise<NativeBodyQueryResult>
+  importBody?(
+    sessionId: string,
+    format: ImportFormat,
+    bytes: Uint8Array,
+  ): Promise<NativeBodyInfo>
+  exportBody?(sessionId: string, bodyId: BodyId, format: IoFormat): Promise<NativeExportResult>
+  disposeBody?(sessionId: string, bodyId: BodyId): Promise<boolean>
   close(): Promise<void>
   readonly pid?: number | undefined
 }
@@ -125,9 +164,9 @@ export interface NativeOcctKernelStatus extends SolidKernelStatus {
 }
 
 /**
- * 最小原生 OCCT 内核。
+ * 原生 OCCT 内核（K3）。
  *
- * 只实现 sidecar 已绑定的方法；其余 `SolidKernel` 方法明确拒绝。实例通过
+ * 只实现 sidecar 已绑定的方法；未绑定的能力明确拒绝。实例通过
  * {@link NativeOcctKernel.open} 创建（启动、握手、建 session 是同一个原子步骤，
  * 避免调用方拿到一个 session 还没建的半成品）。
  */
@@ -136,11 +175,18 @@ export class NativeOcctKernel implements SolidKernel, GeoSurfaceControlNetKernel
   readonly #sessionId: string
   readonly #version: string
   readonly #capabilities: KernelCapabilities
-  /** 握手自报的 sidecar 能力（含 `KernelCapabilities` 之外的 P262 扩展项）。 */
+  /** 握手自报的 sidecar 能力（含 `KernelCapabilities` 之外的 P262/K3 扩展项）。 */
   readonly #nativeCapabilities: NativeSidecarCapabilities
   readonly #loadMs: number
   readonly #surfaces = new Set<string>()
   readonly #faces = new Set<string>()
+  /**
+   * 本内核创建的 body id。
+   *
+   * 只用于 `status().bodies/bodyIds` 与 dispose 后的计数；body 句柄本体在
+   * sidecar 的 session 里。这样旧 sidecar（没有 body 方法）仍报 0。
+   */
+  readonly #bodies = new Set<string>()
   #closed = false
   #closePromise: Promise<void> | null = null
 
@@ -222,8 +268,8 @@ export class NativeOcctKernel implements SolidKernel, GeoSurfaceControlNetKernel
           heapBytes: 0,
           rssBytes: readRssBytes(this.#transport.pid),
         },
-        bodies: 0,
-        bodyIds: [],
+        bodies: this.#bodies.size,
+        bodyIds: [...this.#bodies],
         loadMs: this.#loadMs,
         uptimeMs: status.uptimeMs,
         sessions: status.sessions,
@@ -243,6 +289,7 @@ export class NativeOcctKernel implements SolidKernel, GeoSurfaceControlNetKernel
   close(): Promise<void> {
     if (this.#closePromise !== null) return this.#closePromise
     this.#closed = true
+    this.#bodies.clear()
     this.#closePromise = (async () => {
       try {
         await this.#transport.disposeSession(this.#sessionId)
@@ -361,41 +408,146 @@ export class NativeOcctKernel implements SolidKernel, GeoSurfaceControlNetKernel
     })
   }
 
-  /* ─────────────── 未绑定的 SolidKernel 方法（明确拒绝） ─────────────── */
+  /* ─────────────── `SolidKernel` 核心 body 方法（K3） ─────────────── */
 
-  async create(_spec: CreateBodySpec): Promise<CreateBodyResult> {
-    throw this.#unavailable('create', 'body 构造（箱/球/柱/锥）')
+  async create(spec: CreateBodySpec): Promise<CreateBodyResult> {
+    return this.#call(async () => {
+      assertCreateSpec(spec)
+      this.#requireBodyCapability('create', 'bodyCreate')
+      const transport = this.#transport
+      if (transport.createBody === undefined) {
+        throw this.#unavailable('create', '传输层没有 createBody')
+      }
+      const result = await transport.createBody(this.#sessionId, spec)
+      this.#bodies.add(result.bodyId)
+      return { bodyId: result.bodyId, mass: result.mass, faceCount: result.faceCount }
+    })
   }
 
-  async boolean(_op: BooleanOp, _a: BodyId, _b: BodyId): Promise<never> {
-    throw this.#unavailable('boolean', 'B-Rep 布尔')
+  async boolean(op: BooleanOp, a: BodyId, b: BodyId): Promise<BooleanResult> {
+    return this.#call(async () => {
+      assertBooleanSpec(op, a, b)
+      this.#requireBodyCapability('boolean', 'bodyBoolean')
+      const transport = this.#transport
+      if (transport.booleanBody === undefined) {
+        throw this.#unavailable('boolean', '传输层没有 booleanBody')
+      }
+      const result = await transport.booleanBody(this.#sessionId, op, a, b)
+      this.#bodies.add(result.bodyId)
+      return { bodyId: result.bodyId, mass: result.mass, faceCount: result.faceCount }
+    })
   }
 
-  async transform(_spec: TransformSpec): Promise<TransformResult> {
-    throw this.#unavailable('transform', '变换')
+  async transform(spec: TransformSpec): Promise<TransformResult> {
+    return this.#call(async () => {
+      assertTransformSpec(spec)
+      this.#requireBodyCapability('transform', 'bodyTransform')
+      const transport = this.#transport
+      if (transport.transformBody === undefined) {
+        throw this.#unavailable('transform', '传输层没有 transformBody')
+      }
+      const result = await transport.transformBody(this.#sessionId, spec)
+      return { bodyId: result.bodyId, mass: result.mass, faceCount: result.faceCount }
+    })
   }
 
   async tessellate(
-    _bodyId: BodyId,
-    _options?: TessellationOptions,
+    bodyId: BodyId,
+    options?: TessellationOptions,
   ): Promise<TessellationResult> {
-    throw this.#unavailable('tessellate', 'body 网格化')
+    return this.#call(async () => {
+      assertNonEmpty(bodyId, 'bodyId')
+      // 与 wasm 同一条口径：显式 chord/angle 优先于 lod；非法 LOD/数值在这里
+      // 拒绝，不把 `NaN` 发到 sidecar 再变成 OCCT 异常。
+      const resolved = resolveTessellationOptions(options)
+      if (!resolved.ok) throw resolved.error
+      this.#requireBodyCapability('tessellate', 'bodyTessellate')
+      const transport = this.#transport
+      if (transport.tessellateBody === undefined) {
+        throw this.#unavailable('tessellate', '传输层没有 tessellateBody')
+      }
+      const result = await transport.tessellateBody(this.#sessionId, bodyId, {
+        chord: resolved.value.chord,
+        angle: resolved.value.angle,
+      })
+      return {
+        mesh: result.mesh,
+        faceCount: result.faceCount,
+        triangleCount: result.triangleCount,
+      }
+    })
   }
 
-  async query(_bodyId: BodyId, _query: SolidQuery): Promise<SolidQueryResult> {
-    throw this.#unavailable('query', 'body 查询/射线')
+  async query(bodyId: BodyId, query: SolidQuery): Promise<SolidQueryResult> {
+    return this.#call(async () => {
+      assertNonEmpty(bodyId, 'bodyId')
+      assertQuerySpec(query)
+      this.#requireBodyCapability('query', 'bodyQuery')
+      const transport = this.#transport
+      if (transport.queryBody === undefined) {
+        throw this.#unavailable('query', '传输层没有 queryBody')
+      }
+      return transport.queryBody(this.#sessionId, bodyId, query)
+    })
   }
 
-  async import(_format: ImportFormat, _bytes: Uint8Array): Promise<ImportResult> {
-    throw this.#unavailable('import', 'STEP/IGES/BREP 导入')
+  async import(format: ImportFormat, bytes: Uint8Array): Promise<ImportResult> {
+    return this.#call(async () => {
+      if (!(IMPORT_FORMATS as readonly string[]).includes(format)) {
+        throw solidError(
+          'solid-unsupported-format',
+          `不支持的导入格式：${String(format)}（本期 step / iges / brep；STL 只导出）。`,
+          'format',
+        )
+      }
+      if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
+        throw solidError('solid-invalid-parameter', '导入字节不能为空（Uint8Array）。', 'bytes')
+      }
+      this.#requireSolidKernel('import')
+      this.#requireImportFormat(format)
+      const transport = this.#transport
+      if (transport.importBody === undefined) {
+        throw this.#unavailable('import', '传输层没有 importBody')
+      }
+      const result = await transport.importBody(this.#sessionId, format, bytes)
+      this.#bodies.add(result.bodyId)
+      return { bodyId: result.bodyId, mass: result.mass, faceCount: result.faceCount }
+    })
   }
 
-  async export(_bodyId: BodyId, _format: IoFormat): Promise<ExportResult> {
-    throw this.#unavailable('export', 'STEP/IGES/STL/BREP 导出')
+  async export(bodyId: BodyId, format: IoFormat): Promise<ExportResult> {
+    return this.#call(async () => {
+      assertNonEmpty(bodyId, 'bodyId')
+      if (!(IO_FORMATS as readonly string[]).includes(format)) {
+        throw solidError(
+          'solid-unsupported-format',
+          `不支持的导出格式：${String(format)}（本期 step / iges / stl / brep）。`,
+          'format',
+        )
+      }
+      this.#requireSolidKernel('export')
+      this.#requireExportFormat(format)
+      const transport = this.#transport
+      if (transport.exportBody === undefined) {
+        throw this.#unavailable('export', '传输层没有 exportBody')
+      }
+      const result = await transport.exportBody(this.#sessionId, bodyId, format)
+      return { bytes: result.bytes, filename: result.filename }
+    })
   }
 
-  async dispose(_bodyId: BodyId): Promise<boolean> {
-    throw this.#unavailable('dispose', 'body 释放（本内核没有 body）')
+  async dispose(bodyId: BodyId): Promise<boolean> {
+    return this.#call(async () => {
+      assertNonEmpty(bodyId, 'bodyId')
+      this.#requireBodyCapability('dispose', 'bodyDispose')
+      const transport = this.#transport
+      if (transport.disposeBody === undefined) {
+        throw this.#unavailable('dispose', '传输层没有 disposeBody')
+      }
+      const disposed = await transport.disposeBody(this.#sessionId, bodyId)
+      if (disposed) this.#bodies.delete(bodyId)
+      return disposed
+    })
   }
 
   /* ─────────────────────────── 内部 ─────────────────────────── */
@@ -418,14 +570,234 @@ export class NativeOcctKernel implements SolidKernel, GeoSurfaceControlNetKernel
     }
   }
 
+  #requireSolidKernel(method: string): void {
+    if (this.#nativeCapabilities.solidKernel !== true) {
+      throw this.#unavailable(
+        method,
+        '该 sidecar 构建未声明 solidKernel（K3 之前的旧 binary）',
+      )
+    }
+  }
+
+  #requireBodyCapability(
+    method: string,
+    capability: keyof NativeSidecarCapabilities,
+  ): void {
+    this.#requireSolidKernel(method)
+    if (this.#nativeCapabilities[capability] !== true) {
+      throw this.#unavailable(method, `握手未声明 ${capability} 能力`)
+    }
+  }
+
+  #requireImportFormat(format: ImportFormat): void {
+    if (format === 'step' || format === 'iges') {
+      const available =
+        format === 'step'
+          ? this.#nativeCapabilities.stepImport
+          : this.#nativeCapabilities.igesImport
+      if (!available) {
+        // 这是**格式**不可用，不是内核不可用：HTTP 400 比 503 更能指向
+        // "换格式"而不是"换部署"。
+        throw solidError(
+          'solid-unsupported-format',
+          `该 sidecar 构建未编译 DataExchange，不支持 ${format} 导入；` +
+            '只支持 brep（BRepTools 文本）。',
+          'format',
+        )
+      }
+      return
+    }
+    if (this.#nativeCapabilities.brepImport !== true) {
+      throw this.#unavailable('import', '握手未声明 brepImport 能力')
+    }
+  }
+
+  #requireExportFormat(format: IoFormat): void {
+    if (format === 'step' || format === 'iges') {
+      const available =
+        format === 'step'
+          ? this.#nativeCapabilities.stepExport
+          : this.#nativeCapabilities.igesExport
+      if (!available) {
+        throw solidError(
+          'solid-unsupported-format',
+          `该 sidecar 构建未编译 DataExchange，不支持 ${format} 导出；` +
+            '只支持 brep / stl。',
+          'format',
+        )
+      }
+      return
+    }
+    const capability = format === 'brep' ? 'brepExport' : 'stlExport'
+    if (this.#nativeCapabilities[capability] !== true) {
+      throw this.#unavailable('export', `握手未声明 ${capability} 能力`)
+    }
+  }
+
   #unavailable(method: string, detail: string): SolidKernelError {
     return solidError(
       'solid-kernel-unavailable',
-      `原生 OCCT 最小内核未绑定 ${method}（${detail}）。` +
-        'sidecar 当前提供 status / 控制网读改 / 未修剪面重建 / MeshToNURBS 转换；' +
-        '曲线、曲面构造、B-rep、布尔与 IO 请用 wasm 后端。',
+      `原生 OCCT 内核未绑定 ${method}（${detail}）。` +
+        '请确认 sidecar 构建已声明该能力（native/occt-sidecar/README.md）；' +
+        '曲线、曲面构造等未绑定的扩展能力请用 wasm 后端。',
       method,
     )
+  }
+}
+
+/* ─────────────────────────── 参数校验（契约边界） ─────────────────────────── */
+
+function assertNonEmpty(value: string, field: string): void {
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw solidError('solid-invalid-parameter', `${field} 必须是非空字符串。`, field)
+  }
+}
+
+function assertVec3Value(value: readonly number[] | undefined, field: string): void {
+  if (
+    value === undefined ||
+    value.length !== 3 ||
+    !Number.isFinite(value[0]) ||
+    !Number.isFinite(value[1]) ||
+    !Number.isFinite(value[2])
+  ) {
+    throw solidError('solid-invalid-parameter', `${field} 必须是 3 个有限数值。`, field)
+  }
+}
+
+function assertCreateSpec(spec: CreateBodySpec): void {
+  if (!(PRIMITIVE_KINDS as readonly string[]).includes(spec.kind)) {
+    throw solidError(
+      'solid-invalid-parameter',
+      `未知基本体 kind：${String(spec.kind)}（可选 box / cylinder / cone / sphere）。`,
+      'kind',
+    )
+  }
+  if (!Array.isArray(spec.size)) {
+    throw solidError('solid-invalid-parameter', 'size 必须是数值数组。', 'size')
+  }
+  const needed =
+    spec.kind === 'box' ? 3 : spec.kind === 'cylinder' ? 2 : spec.kind === 'cone' ? 3 : 1
+  if (spec.size.length < needed) {
+    throw solidError(
+      'solid-invalid-parameter',
+      `kind=${spec.kind} 需要至少 ${needed} 个 size 分量（收到 ${spec.size.length}）。`,
+      'size',
+    )
+  }
+  for (let index = 0; index < needed; index += 1) {
+    const value = spec.size[index]
+    if (value === undefined || !Number.isFinite(value)) {
+      throw solidError(
+        'solid-invalid-parameter',
+        `size[${index}] 必须是有限数值（收到 ${String(value)}）。`,
+        `size[${index}]`,
+      )
+    }
+    const allowZero = spec.kind === 'cone' && index === 1
+    if (allowZero ? value < 0 : value <= 0) {
+      throw solidError(
+        'solid-invalid-parameter',
+        `size[${index}] 必须${allowZero ? '非负' : '大于 0'}（收到 ${value}）。`,
+        `size[${index}]`,
+      )
+    }
+  }
+  if (spec.position !== undefined) assertVec3Value(spec.position, 'position')
+}
+
+function assertBooleanSpec(op: BooleanOp, a: BodyId, b: BodyId): void {
+  if (!(BOOLEAN_OPS as readonly string[]).includes(op)) {
+    throw solidError(
+      'solid-invalid-parameter',
+      `未知布尔运算：${String(op)}（可选 union / cut / common）。`,
+      'op',
+    )
+  }
+  assertNonEmpty(a, 'a')
+  assertNonEmpty(b, 'b')
+  if (a === b) {
+    throw solidError('solid-invalid-parameter', '布尔运算的两个 body 不能相同（b）。', 'b')
+  }
+}
+
+function assertTransformSpec(spec: TransformSpec): void {
+  assertNonEmpty(spec.bodyId, 'bodyId')
+  let hasTransform = false
+  if (spec.translate !== undefined) {
+    assertVec3Value(spec.translate, 'translate')
+    hasTransform = true
+  }
+  if (spec.rotate !== undefined) {
+    assertVec3Value(spec.rotate.axis, 'rotate.axis')
+    if (!Number.isFinite(spec.rotate.angle)) {
+      throw solidError(
+        'solid-invalid-parameter',
+        `rotate.angle 必须是有限数（收到 ${String(spec.rotate.angle)}）。`,
+        'rotate.angle',
+      )
+    }
+    const axis = spec.rotate.axis
+    if (Math.hypot(axis[0], axis[1], axis[2]) <= 0) {
+      throw solidError('solid-invalid-parameter', 'rotate.axis 不能是零向量。', 'rotate.axis')
+    }
+    if (spec.rotate.center !== undefined) assertVec3Value(spec.rotate.center, 'rotate.center')
+    hasTransform = true
+  }
+  if (spec.scale !== undefined) {
+    if (!Number.isFinite(spec.scale) || spec.scale <= 0) {
+      throw solidError(
+        'solid-invalid-parameter',
+        `scale 必须是有限正数（收到 ${String(spec.scale)}）。`,
+        'scale',
+      )
+    }
+    hasTransform = true
+  }
+  if (!hasTransform) {
+    throw solidError(
+      'solid-invalid-parameter',
+      'transform 至少需要 translate / rotate / scale 之一。',
+      'translate',
+    )
+  }
+}
+
+function assertQuerySpec(query: SolidQuery): void {
+  switch (query.kind) {
+    case 'mass':
+      if (query.withInertia !== undefined && typeof query.withInertia !== 'boolean') {
+        throw solidError(
+          'solid-invalid-parameter',
+          'query.withInertia 给出时必须是布尔值。',
+          'query.withInertia',
+        )
+      }
+      return
+    case 'bbox':
+    case 'valid':
+      return
+    case 'ray': {
+      assertVec3Value(query.ray.origin, 'query.ray.origin')
+      assertVec3Value(query.ray.direction, 'query.ray.direction')
+      const direction = query.ray.direction
+      if (Math.hypot(direction[0], direction[1], direction[2]) <= 0) {
+        throw solidError(
+          'solid-invalid-parameter',
+          'query.ray.direction 不能是零向量。',
+          'query.ray.direction',
+        )
+      }
+      return
+    }
+    default: {
+      const unknownQuery: { kind?: unknown } = query
+      throw solidError(
+        'solid-invalid-parameter',
+        `未知查询 kind：${String(unknownQuery.kind)}（可选 mass / bbox / valid / ray）。`,
+        'query.kind',
+      )
+    }
   }
 }
 
@@ -465,6 +837,12 @@ function toKernelError(error: unknown): SolidKernelError {
       case 'sidecar-internal-error':
       case 'sidecar-protocol-invalid':
         return solidError('solid-operation-failed', error.message)
+      case 'sidecar-import-failed':
+        return solidError('solid-import-failed', error.message)
+      case 'sidecar-export-failed':
+        return solidError('solid-export-failed', error.message)
+      case 'sidecar-unsupported-format':
+        return solidError('solid-unsupported-format', error.message)
       case 'sidecar-missing':
       case 'sidecar-start-failed':
         return solidError('geometry-native-unavailable', error.message)

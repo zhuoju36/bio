@@ -124,10 +124,10 @@ export async function selectGeometryKernel(
   })
   const probed = await nativeFactory.probe()
 
-  // `native` 显式指定时尊重配置（工厂 create 返回 K3 最小内核，未绑定的
-  // SolidKernel 方法会明确拒绝）；`auto` 不能选一个还跑不了完整 SolidKernel
-  // 的后端：sidecar 仍报 `contract:'minimal'`，此时继续用 wasm，并把原因写进
-  // reason。
+  // `native` 显式指定时尊重配置（工厂 create 返回 K3 内核，未绑定的扩展
+  // 方法会明确拒绝）；`auto` 不能选一个还跑不了完整 SolidKernel 核心的后端：
+  // 旧 sidecar 仍报 `contract:'minimal'`，此时继续用 wasm，并把原因写进
+  // reason；K3 完整 sidecar 报 `solidKernel=true`，auto 才会选 native。
   if (probed.ok && (runtime === 'native' || probed.contract !== 'minimal')) {
     return {
       runtime,
@@ -136,14 +136,14 @@ export async function selectGeometryKernel(
       reason:
         `${GEOMETRY_RUNTIME_ENV}=${runtime}：原生后端探测通过` +
         (probed.occtVersion === undefined ? '' : `（${probed.occtVersion}）`) +
-        (probed.contract === 'minimal' ? '（K3 最小内核：控制网/未修剪面；完整 SolidKernel 仍未绑定）' : ''),
+        (probed.contract === 'minimal' ? '（旧 sidecar：只绑控制网/未修剪面，完整 SolidKernel 核心未绑定）' : ''),
     }
   }
 
   if (runtime === 'auto') {
     const detail =
       probed.ok
-        ? 'sidecar 可握手，但只绑定控制网/未修剪面（K3 最小内核；完整 SolidKernel 仍未绑定）'
+        ? 'sidecar 可握手，但只绑定控制网/未修剪面（旧 sidecar / 旧 binary；完整 SolidKernel 核心未绑定）'
         : `原生后端不可用（${probed.reason ?? '原因未知'}）`
     return {
       runtime,

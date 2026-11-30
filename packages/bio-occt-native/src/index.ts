@@ -1,11 +1,12 @@
 /**
  * `@zhuoju36/bio-occt-native`：原生 OCCT sidecar 的线协议与 Node 客户端（K2/K3）。
  *
- * K2 的边界：只承诺 **handshake + session + 最小几何**（箱/球网格化、B 样条
- * 控制网读写、未修剪面重建、整箱倒圆角）。K3 把这些能力适配成
- * {@link NativeOcctKernel}：它实现 `SolidKernel` 的 status/capabilities/close
- * 与 `GeoSurfaceControlNetKernel` 的控制网/未修剪面，其余 `SolidKernel` 方法
- * 明确拒绝——本包不返回"接口全有但假成功"的内核。
+ * K2 提供 **handshake + session + 最小几何**（箱/球网格化、B 样条控制网读写、
+ * 未修剪面重建、整箱倒圆角）。K3 在传输之上把 {@link NativeOcctKernel} 扩成
+ * `SolidKernel` 的**核心 body 契约**：create（箱/球/柱/锥）、布尔、变换、
+ * 网格化、查询、BREP/STL IO 与 dispose；控制网/未修剪面继续走
+ * `GeoSurfaceControlNetKernel`。STEP/IGES 需要 DataExchange，最小构建明确
+ * 报 `solid-unsupported-format`；曲线/曲面构造/B-rep 编辑仍不绑定。
  */
 
 export {
@@ -14,12 +15,17 @@ export {
   NATIVE_SIDECAR_MAX_LINE_CHARS,
   NATIVE_SIDECAR_MAX_MESH_TO_BREP_TRIANGLES,
   NATIVE_MESH_BREP_MAX_BYTES,
+  NATIVE_BODY_IMPORT_MAX_BYTES,
   NATIVE_SIDECAR_METHODS,
   NATIVE_SIDECAR_PROTOCOL_VERSION,
   encodeRequestLine,
   encodeResponseLine,
+  parseBodyInfoResult,
+  parseBodyQueryResult,
+  parseBodyTessellationResult,
   parseControlNet,
   parseDisposedResult,
+  parseExportResult,
   parseFaceResult,
   parseHandshakeResult,
   parseMeshBrepResult,
@@ -31,7 +37,11 @@ export {
   parseTessellationResult,
 } from './protocol.ts'
 export type {
+  NativeBodyInfo,
+  NativeBodyQueryResult,
+  NativeBodyTessellation,
   NativeControlNet,
+  NativeExportResult,
   NativeFaceResult,
   NativeMeshBrepEdge,
   NativeMeshBrepResult,
@@ -62,6 +72,7 @@ export { NativeOcctSidecar, probeNativeSidecar } from './client.ts'
 export type {
   CreateBsplineSurfaceSpec,
   FilletBoxSpec,
+  NativeBodyTessellationOptions,
   NativeMeshBrepSpec,
   NativeOcctSidecarOptions,
   NativeSidecarProbeResult,
