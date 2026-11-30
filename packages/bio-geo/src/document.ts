@@ -34,6 +34,7 @@ import type {
   GeoPatchSurfaceDef,
   GeoPlanarSurfaceDef,
   GeoPolylineDef,
+  GeoPolySurfaceDef,
   GeoRevolveSurfaceDef,
   GeoShellSurfaceDef,
   GeoSplineDef,
@@ -869,6 +870,46 @@ export function cloneGeoObject(object: GeoObjectDef): GeoObjectDef {
         thickness: object.thickness,
       }
       if (object.options !== undefined) base.options = cloneOptions(object.options)
+      return style === undefined ? base : { ...base, style }
+    }
+    case 'polysurface': {
+      // BRep/网格 base64 是不可变字符串；拓扑里的点/面索引要深拷贝，否则
+      // 块定义复制/文档快照会共享同一份数组（后续原地修改会串味）。
+      const topology: GeoPolySurfaceDef['topology'] = {
+        solid: object.topology.solid,
+        faces: object.topology.faces.map((face) => ({ area: face.area })),
+        edges: object.topology.edges.map((edge) => ({
+          points: edge.points.map(cloneVec),
+          faceIndices: [...edge.faceIndices],
+        })),
+      }
+      const mesh: GeoPolySurfaceDef['mesh'] =
+        object.mesh.normalsBase64 === undefined
+          ? {
+              positionsBase64: object.mesh.positionsBase64,
+              indicesBase64: object.mesh.indicesBase64,
+              triangleCount: object.mesh.triangleCount,
+              vertexCount: object.mesh.vertexCount,
+            }
+          : {
+              positionsBase64: object.mesh.positionsBase64,
+              indicesBase64: object.mesh.indicesBase64,
+              normalsBase64: object.mesh.normalsBase64,
+              triangleCount: object.mesh.triangleCount,
+              vertexCount: object.mesh.vertexCount,
+            }
+      const base: GeoPolySurfaceDef = {
+        kind: 'polysurface',
+        id: object.id,
+        layerId,
+        sources: [...object.sources],
+        brepBase64: object.brepBase64,
+        topology,
+        mesh,
+        area: object.area,
+        bounds: { min: cloneVec(object.bounds.min), max: cloneVec(object.bounds.max) },
+        valid: object.valid,
+      }
       return style === undefined ? base : { ...base, style }
     }
     case 'linear-dimension': {

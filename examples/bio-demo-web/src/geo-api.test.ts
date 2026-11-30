@@ -4764,3 +4764,113 @@ test('S4 偏移/壳曲面：文档创建、surface-spec 返回重建链、翻转
   assert.equal(removed.status, 409)
   assert.equal(errorOf(removed).code, 'geo-in-use')
 })
+
+test('多重曲面（P259）：BRep 快照 + 拓扑 + 网格经 HTTP 落文档，保存/重开与 3dm 告警', () => {
+  const { dir, service } = makeService()
+  const boundary = service.create({
+    kind: 'polyline',
+    points: [
+      [0, 0, 0],
+      [4, 0, 0],
+      [4, 2, 0],
+      [0, 2, 0],
+    ],
+    closed: true,
+  })
+  assert.equal(boundary.status, 200)
+  const boundaryId = boundary.body['id'] as string
+  const base = service.create({ kind: 'planar-surface', boundaries: [boundaryId] })
+  assert.equal(base.status, 200)
+  const baseId = base.body['id'] as string
+  const mesh = encodeMesh(
+    Float32Array.from([0, 0, 0, 4, 0, 0, 4, 2, 0, 0, 2, 0]),
+    Uint32Array.from([0, 1, 2, 0, 2, 3]),
+    Float32Array.from([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
+  )
+  const brepBase64 = Buffer.from('ISO-10303-21;\nFAKE BREP\n').toString('base64')
+  const created = service.create({
+    kind: 'polysurface',
+    sources: [baseId],
+    brepBase64,
+    topology: {
+      solid: false,
+      faces: [{ area: 8 }],
+      edges: [
+        { points: [[0, 0, 0], [4, 0, 0]], faceIndices: [0] },
+        { points: [[4, 0, 0], [4, 2, 0]], faceIndices: [0] },
+      ],
+    },
+    mesh,
+    area: 8,
+    bounds: { min: [0, 0, 0], max: [4, 2, 0] },
+    valid: true,
+    style: { name: '组合面' },
+  })
+  assert.equal(created.status, 200)
+  const id = created.body['id'] as string
+  assert.match(id, /^sf-\d+$/)
+  assert.equal((created.body['history'] as HistoryView).undoLabel, '创建多重曲面')
+  const document = created.body['document'] as ArchDocument
+  const object = findGeoObject(document, id)
+  assert.ok(object?.kind === 'polysurface')
+  assert.deepEqual(object.sources, [baseId])
+  assert.equal(object.brepBase64, brepBase64)
+  assert.equal(object.area, 8)
+  assert.equal(object.topology.faces.length, 1)
+  assert.equal(object.mesh.triangleCount, 2)
+  assert.equal(object.style?.name, '组合面')
+
+  // 保存 → 新服务打开：BRep/拓扑/网格/引用都保留，历史清空。
+  const saved = service.save()
+  assert.equal(saved.status, 200)
+  const reopened = createGeoService({ dataDir: dir })
+  const opened = reopened.open()
+  assert.equal(opened.status, 200)
+  const reopenedObject = findGeoObject(opened.body['document'] as ArchDocument, id)
+  assert.ok(reopenedObject?.kind === 'polysurface')
+  assert.equal(reopenedObject.brepBase64, brepBase64)
+  assert.equal(reopenedObject.mesh.vertexCount, 4)
+  assert.equal((opened.body['history'] as HistoryView).depth, 0)
+
+  // 3dm 导出：落地为网格并告警，不伪装成 Rhino Brep。
+  const exported = reopened.export3dm()
+  assert.equal(exported.status, 200)
+  const warnings = exported.body['warnings'] as string[]
+  assert.ok(
+    warnings.some((warning) => warning.includes('多重曲面') && warning.includes('brepBase64')),
+    warnings.join(' / '),
+  )
+
+  // 坏 BRep base64 由写闸门拒成 422（形状合法、内容不合法）。
+  const bad = service.create({
+    kind: 'polysurface',
+    sources: [baseId],
+    brepBase64: '***not-base64***',
+    topology: {
+      solid: false,
+      faces: [{ area: 8 }],
+      edges: [{ points: [[0, 0, 0], [4, 0, 0]], faceIndices: [0] }],
+    },
+    mesh,
+    area: 8,
+    bounds: { min: [0, 0, 0], max: [4, 2, 0] },
+    valid: true,
+  })
+  assert.equal(bad.status, 422)
+  const badError = bad.body['error'] as ErrorView
+  assert.equal(badError.code, 'geo-invalid-document')
+  assert.ok(
+    Array.isArray(badError.issues) &&
+      badError.issues.some((issue) => issue.code === 'geo-polysurface-invalid'),
+    JSON.stringify(badError.issues),
+  )
+
+  // patch 只允许样式；几何字段不在白名单里（400），不会误改快照。
+  const patched = service.update({ id, patch: { style: { color: '#112233' } } })
+  assert.equal(patched.status, 200)
+  const patchedObject = findGeoObject(service.store.document, id)
+  assert.ok(patchedObject?.kind === 'polysurface')
+  assert.equal(patchedObject.style?.color, '#112233')
+  const geometryPatch = service.update({ id, patch: { brepBase64: 'AAAA' } })
+  assert.equal(geometryPatch.status, 400)
+})

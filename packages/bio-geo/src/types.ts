@@ -62,6 +62,7 @@ export type GeoObjectKind =
   | 'joined-surface'
   | 'offset-surface'
   | 'shell-surface'
+  | 'polysurface'
   | 'mesh'
   | 'linear-dimension'
   | 'text'
@@ -514,6 +515,93 @@ export interface GeoShellSurfaceDef {
 }
 
 /**
+ * 多重曲面（Polysurface，P259）：**持久化的多面 B-rep 文档对象**。
+ *
+ * 与 `joined-surface` 的区别：Join 只保存来源历史，显示/面积靠重建链实时重放；
+ * 本对象把执行结果（OCCT BREP 字节 + face/edge 拓扑 + 显示网格）**落进文档**，
+ * 保存/重开后不需要来源曲面仍在、也不需要重新执行 Join/Sew。
+ *
+ * 为什么同时存三份：
+ *  - `brepBase64` 是精确的多面 B-rep（OCCT `BRepTools.Write` 字节），是几何的
+ *    唯一真值，可交给内核 `restore` 后继续编辑/导出；
+ *  - `topology` 是 face/edge 摘要（面积、边折线、相邻面），显示边界线、属性面板
+ *    与统计不依赖内核，也能回答"这张多重曲面由几张面/几条边组成"；
+ *  - `mesh` 是三角化显示网格（base64），保存/重开直接画，不要求内核在线。
+ *
+ * 限制（如实）：BRep 是 OCCT 私有文本格式，不是 Rhino/STEP 的交换格式；其它
+ * CAD 读不了，3dm 导出目前只能落地三角网格（见 `bio-3dm` 告警）。
+ */
+export interface GeoPolySurfaceFaceInfo {
+  /** 面面积（m²，内核精确积分）。 */
+  readonly area: number
+}
+
+/**
+ * 一条 B-rep 边：折线点 + 相邻面索引。
+ *
+ * `points` 至少 2 个点；`faceIndices` 是 `topology.faces` 的 0 基索引，seam 边
+ * 会在同一张面上出现两次，因此相邻面数量不一定是 2。
+ */
+export interface GeoPolySurfaceEdgeInfo {
+  readonly points: readonly Vec3[]
+  readonly faceIndices: readonly number[]
+}
+
+/** 多面 B-rep 的 face/edge 拓扑摘要（从内核结果捕获，随文档持久化）。 */
+export interface GeoPolySurfaceTopology {
+  /** 内核判定是否为封闭实体（体积 > 容差）。 */
+  readonly solid: boolean
+  /** 面列表（顺序与内核 `TopExp_Explorer` 的面序号一致）。 */
+  readonly faces: readonly GeoPolySurfaceFaceInfo[]
+  /** 边列表（带相邻面；用于显示边界与拓扑检查）。 */
+  readonly edges: readonly GeoPolySurfaceEdgeInfo[]
+}
+
+/** 多重曲面的显示网格（字段与 `GeoMeshDef` 同口径，只是嵌在对象里）。 */
+export interface GeoPolySurfaceMesh {
+  readonly positionsBase64: string
+  readonly indicesBase64: string
+  readonly normalsBase64?: string
+  readonly triangleCount: number
+  readonly vertexCount: number
+}
+
+/**
+ * 多重曲面文档对象：多面 B-rep 的持久化快照。
+ *
+ * `sources` 是捕获时的来源曲面（Join/Sew 的输入）；从 BRep 快照恢复/导入的
+ * 对象可以为空。来源只用于历史/删除保护，几何本身以 `brepBase64` 为准——改来源
+ * 曲面不会改变本对象（这与 joined-surface 的"实时重放"语义相反，也是本对象
+ * 能持久化精确 B-rep 的前提）。
+ */
+export interface GeoPolySurfaceDef {
+  kind: 'polysurface'
+  id: GeoObjectId
+  layerId: GeoLayerId
+  /** 历史来源曲面 id（可为空；不参与几何重算）。 */
+  sources: readonly GeoObjectId[]
+  /** OCCT `BRepTools.Write` 字节的 base64；多面 B-rep 的精确快照。 */
+  brepBase64: string
+  /** face/edge 拓扑摘要（显示/统计/选择不依赖内核）。 */
+  topology: GeoPolySurfaceTopology
+  /** 三角化显示网格（保存/重开直接画）。 */
+  mesh: GeoPolySurfaceMesh
+  /** 精确表面积（m²，内核 `GProp` 积分）。 */
+  area: number
+  /** 精确 B-rep 包围盒（m）。 */
+  bounds: { readonly min: Vec3; readonly max: Vec3 }
+  /** `BRepCheck_Analyzer` 的有效性（不是"没抛异常"）。 */
+  valid: boolean
+  style?: GeoStyle
+}
+
+/** 多重曲面 BRep 字节上限（解码后）：8 MB。 */
+export const GEO_POLYSURFACE_MAX_BREP_BYTES = 8 * 1024 * 1024
+
+/** 多重曲面边折线点数上限：防止手改坏文档生成超大 JSON。 */
+export const GEO_POLYSURFACE_MAX_EDGE_POINTS = 200_000
+
+/**
  * 单对象网格的解码字节上限（positions + indices + normals 之和）：16 MB。
  *
  * 文档/HTTP 以 base64 传输，膨胀约 4/3；限制的是**解码后**的字节数，因为
@@ -741,6 +829,7 @@ export type GeoSurfaceObjectDef =
   | GeoJoinedSurfaceDef
   | GeoOffsetSurfaceDef
   | GeoShellSurfaceDef
+  | GeoPolySurfaceDef
 
 export type GeoSurfaceKind = GeoSurfaceObjectDef['kind']
 
@@ -756,6 +845,7 @@ const GEO_SURFACE_KINDS: readonly GeoSurfaceKind[] = [
   'joined-surface',
   'offset-surface',
   'shell-surface',
+  'polysurface',
 ]
 
 /** 全部曲面 kind 的只读清单；客户端标签/过滤器与服务端共用一份顺序。 */
