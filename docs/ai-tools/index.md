@@ -15,11 +15,11 @@
 | [荷载、工况与组合：方向、单位与温度 α 缺省链](loads-cases-combinations.md) | 先分清“样式（pattern）→ 工况（case）→ 组合（combination）”三层；AI 能读三层，也能建改删样式/工况/组合，删除仍被引用的对象会被拒绝。 | 20 |
 | [支座、连接与刚性连接：自由度掩码与实体边界](supports-links-rigidlinks.md) | 支座锚在构件端，Link 是两点弹簧，刚性连接是两点 MPC；三类边界条件与节点都有 AI 增改删工具，先查引用再写，一次调用一步 undo。 | 19 |
 | [分析与结果：工况类型、能力边界、读取与过期](analysis-results.md) | 先 `struct.query_result` 判断有没有可用结果，再 `struct.run` 重算；结果按 inputHash 绑定，过期数值一律不得引用。 | 8 |
-| [编组与施工阶段：显式集合、按组赋值与只激活构件](groups-stages.md) | 编组是显式集合（构件 id、连接 id、节点坐标引用）；施工阶段按组展开时只激活构件，含连接/节点引用的组会被拒绝。 | 5 |
+| [编组与施工阶段：显式集合、按组赋值与只激活构件](groups-stages.md) | 编组是显式集合（构件 id、连接 id、节点坐标引用）；施工阶段按组展开时只激活构件，含连接/节点引用的组会被拒绝。AI 能增改删编组、按组赋值与编辑阶段。 | 15 |
 | [导入导出与项目文件：DXF、CSV、保存/打开与单位](import-export.md) | 项目保存/打开与 CSV 导出有 AI 工具；DXF 导入导出目前走工作台或 HTTP 端点。写盘类操作不可撤销，必须用户确认。 | 7 |
 | [错误与排障：常见拒绝、错误码与下一步](errors-troubleshooting.md) | 工具失败是**领域结果**，不是异常：读 `{ ok:false, error, issues }` 修正后重试；同一个坏调用不要重复三次。 | 13 |
 
-## 工具 → 主题（57 个）
+## 工具 → 主题（66 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -56,7 +56,7 @@
 | `struct.add_load` | reversible | 在指定荷载样式末尾**追加一条荷载**（nodal / line / surface / temperature / strain / displacement 六种 Loa… | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md) |
 | `struct.add_span_point_load` | reversible | 在框架构件**跨内**施加集中力：位置在构件上一按比例 a/L（0–1，i→j）给出 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md) |
 | `struct.remove_load` | reversible | 按「样式 id + 数组下标」删除一条荷载 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md) |
-| `struct.undo` | reversible | 撤销**应用内历史**的最近一步（与 Ctrl+Z 是同一份服务端历史，不是另一套栈） | [overview](overview.md)、[geometry-move](geometry-move.md)、[loads-cases-combinations](loads-cases-combinations.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md)、[errors-troubleshooting](errors-troubleshooting.md) |
+| `struct.undo` | reversible | 撤销**应用内历史**的最近一步（与 Ctrl+Z 是同一份服务端历史，不是另一套栈） | [overview](overview.md)、[geometry-move](geometry-move.md)、[loads-cases-combinations](loads-cases-combinations.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md)、[groups-stages](groups-stages.md)、[errors-troubleshooting](errors-troubleshooting.md) |
 | `struct.redo` | reversible | 重做**应用内历史**的最近一步（与 Ctrl+Y / Ctrl+Shift+Z 是同一份服务端历史） | [overview](overview.md)、[geometry-move](geometry-move.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md) |
 | `struct.list_definitions` | read | 列出文档里的**定义**：材料（含 E / ν / 密度）、框架截面（形状 + 参数）、面截面（厚度）、荷载样式（含荷载条目）、荷载工况（类型 + 引用样式）、荷载组合（种类… | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[members-sections-materials](members-sections-materials.md)、[loads-cases-combinations](loads-cases-combinations.md) |
 | `struct.add_material` | reversible | 新建一条**材料定义**（文档层 SI：E / fy / hardening 单位 Pa，density kg/m³，alphaT 1/K） | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[members-sections-materials](members-sections-materials.md) |
@@ -74,6 +74,15 @@
 | `struct.add_combination` | reversible | 新建一条**荷载组合**（按名字识别；工况引用与系数在写入前校验） | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md) |
 | `struct.update_combination` | reversible | 修改一条**荷载组合**（补丁语义：缺键保持原值；给 factors 时是完整替换） | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md) |
 | `struct.delete_combination` | reversible | 删除一条**荷载组合**（没有别的实体引用组合，因此无删除守卫） | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md) |
+| `struct.list_groups` | read | 列出当前文档的**显式编组**（id / 名称 / membership / 父组 / 三类成员计数与节点坐标）与**施工阶段计划**（每条 staged-construct… | [groups-stages](groups-stages.md) |
+| `struct.add_group` | reversible | 新建一个**显式编组**（membership: explicit，用户显式选择集） | [groups-stages](groups-stages.md) |
+| `struct.update_group` | reversible | **补丁式**修改一个显式编组：只给要改的键（name / kind / parentId / order / attributes / nodeRefs） | [groups-stages](groups-stages.md) |
+| `struct.delete_group` | reversible | 删除一个显式编组 | [groups-stages](groups-stages.md) |
+| `struct.assign_group` | reversible | 把构件 / 连接 / 节点引用加入（mode=add）或移出（mode=remove）一个**显式编组** | [groups-stages](groups-stages.md) |
+| `struct.batch_assign_group` | reversible | **按组批量赋值**：把同一个属性值一次应用到显式编组的全部**适用**构件 | [groups-stages](groups-stages.md) |
+| `struct.add_stage` | reversible | 在施工阶段序列末尾新增一个阶段（施工顺序 = 数组顺序） | [groups-stages](groups-stages.md) |
+| `struct.update_stage` | reversible | **补丁式**修改一个施工阶段：name / activates / deactivates / activateGroups / deactivateGroups / lo… | [groups-stages](groups-stages.md) |
+| `struct.delete_stage` | reversible | 按 stageName 删除一个施工阶段（一条命令 = 一步撤销） | [groups-stages](groups-stages.md) |
 | `struct.save` | irreversible | 把**当前打开的项目**写回它在磁盘上的 project.json（与界面「保存」同一套原子写：同目录临时文件 + rename；只覆盖该项目自己的 project.json… | [overview](overview.md)、[import-export](import-export.md)、[errors-troubleshooting](errors-troubleshooting.md) |
 | `struct.open` | irreversible | 打开一个工作区项目并把它交给结构工作台（与界面打开工作区**同一条链**：读文档 → 版本门 → 宽松打开 editable → 登记归属） | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[import-export](import-export.md)、[errors-troubleshooting](errors-troubleshooting.md) |
 | `struct.export_results` | irreversible | 把**当前求解结果**导出成 CSV（与「文件 → 导出结果」同一份格式化：BOM + CRLF + 12 位有效数字；位移 / 端力 / 反力 / 平衡四张表） | [overview](overview.md)、[analysis-results](analysis-results.md)、[import-export](import-export.md)、[errors-troubleshooting](errors-troubleshooting.md) |
