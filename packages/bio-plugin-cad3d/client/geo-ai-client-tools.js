@@ -205,6 +205,12 @@ import {
   surfaceArea,
 } from './geo-model.js'
 import { brepSelectionReason } from './geo-brep-commands.js'
+import {
+  buildNurbsSurfaceFields,
+  isNurbsSurfaceObject,
+  movedPoles,
+  nurbsSurfaceSummary,
+} from './geo-nurbs-surface.js'
 import { normalizeFaceIds } from './geo-brep-session.js'
 import { MESH_FILL_MAX_EDGES, MESH_SMOOTH_METHODS } from './geo-mesh-session.js'
 import {
@@ -561,6 +567,7 @@ const ID_RULES = Object.freeze({
   'loft-surface': { prefix: 'sf', field: 'surface' },
   'sweep-surface': { prefix: 'sf', field: 'surface' },
   'patch-surface': { prefix: 'sf', field: 'surface' },
+  'nurbs-surface': { prefix: 'sf', field: 'surface' },
 })
 
 /** 文档计数器副本；缺字段按 0（坏文档也不让试算崩）。 */
@@ -1770,7 +1777,115 @@ async function createSurfaceObject(session, payload) {
 }
 
 /**
- * 平面面：一条批量里建 3 个引用点 + 1 个 `planar-surface`（一条 undo）。
+ * 文档级 NURBS 曲面（P293）：极点网格 + 次数 → clamped 均匀节点 → 一条 undo。
+ *
+ * 与 S5 临时控制网不同：本工具**写文档**（可保存/重开/撤销），显示/重建由 native
+ * sidecar 完成。节点不手填：由 `buildNurbsSurfaceFields` 按极点数量/次数生成，
+ * 保证与服务端校验器、native 生成口径一致。
+ */
+async function createNurbsSurface(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const poles = args.poles
+  const rows = Array.isArray(poles) ? poles.length : 0
+  const columns = Array.isArray(poles?.[0]) ? poles[0].length : 0
+  const degreeU =
+    args.degreeU === undefined ? Math.min(2, Math.max(0, rows - 1)) : args.degreeU
+  const degreeV =
+    args.degreeV === undefined ? Math.min(2, Math.max(0, columns - 1)) : args.degreeV
+  const built = buildNurbsSurfaceFields({
+    poles,
+    degreeU,
+    degreeV,
+    ...(args.weights === undefined ? {} : { weights: args.weights }),
+    closedU: args.closedU === true,
+    closedV: args.closedV === true,
+  })
+  if (built.ok !== true) return fail(built.message, [built.message])
+  const result = await session.create({ kind: 'nurbs-surface', ...built.fields })
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const id = typeof result.id === 'string' && result.id !== '' ? result.id : null
+  return surfaceCreateValue(
+    { document: result.document, history: result.history, ids: id === null ? [] : [id] },
+    id,
+    { kind: 'nurbs-surface', poleRows: rows, poleColumns: columns },
+  )
+}
+
+/**
+ * 移动 NURBS 曲面极点（P293）：每个 {u,v,point} 都是 0 基下标；整批只产生**一条
+ * undo**。越界/非有限坐标整批拒绝（不静默 clamp），返回可逐条修正的问题清单。
+ */
+async function editSurfacePoles(session, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const objectId = typeof args.objectId === 'string' ? args.objectId : ''
+  const object = objectsOf(document).find((candidate) => candidate?.id === objectId)
+  if (object === undefined) {
+    return fail(`对象 ${objectId} 不存在；先用 cad.list_objects 查看可用 id。`, [
+      `objectId：${objectId} 不存在`,
+    ])
+  }
+  if (!isNurbsSurfaceObject(object)) {
+    return fail(`对象 ${objectId} 是 ${String(object.kind)}，不是 NURBS 曲面（nurbs-surface）。`, [
+      'objectId：不是 nurbs-surface',
+    ])
+  }
+  const moves = Array.isArray(args.moves) ? args.moves : []
+  if (moves.length === 0) {
+    return fail('moves 不能为空：每项 {u, v, point} 表示把一个极点移到 point。', ['moves：空'])
+  }
+  const issues = []
+  const normalized = []
+  for (let index = 0; index < moves.length; index += 1) {
+    const move = moves[index]
+    if (!isRecord(move)) {
+      issues.push(`moves[${index}]：必须是对象 {u,v,point}`)
+      continue
+    }
+    if (!Number.isInteger(move.u) || move.u < 0) {
+      issues.push(`moves[${index}].u：必须是 >=0 的整数（0 基极点行）`)
+      continue
+    }
+    if (!Number.isInteger(move.v) || move.v < 0) {
+      issues.push(`moves[${index}].v：必须是 >=0 的整数（0 基极点列）`)
+      continue
+    }
+    const point = move.point
+    if (
+      !Array.isArray(point) ||
+      point.length !== 3 ||
+      !point.every((entry) => typeof entry === 'number' && Number.isFinite(entry))
+    ) {
+      issues.push(`moves[${index}].point：必须是 [x, y, z] 三个有限数（米）`)
+      continue
+    }
+    normalized.push({ u: move.u, v: move.v, position: [point[0], point[1], point[2]] })
+  }
+  if (issues.length > 0) return fail(`极点移动参数有误：${issues.join('；')}。`, issues)
+  const poles = movedPoles(object.poles, normalized)
+  if (poles === null) {
+    return fail('极点下标越界（超出当前极点网格）；先用 cad.get_state 或 list_objects 确认对象。', [
+      'moves：下标越界',
+    ])
+  }
+  const result = await session.update(objectId, { poles })
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const fresh = objectsOf(result.document ?? document).find(
+    (candidate) => candidate?.id === objectId,
+  )
+  return ok(
+    changeValue(result.document, result.history, [objectId], {
+      objectId,
+      moved: normalized.length,
+      poles,
+      summary: fresh === undefined ? null : nurbsSurfaceSummary(fresh),
+    }),
+  )
+}
+
+/** 平面面：一条批量里建 3 个引用点 + 1 个 `planar-surface`（一条 undo）。
  *
  * 退化（origin/u/v 共线或过近）在客户端先拦：服务端 `geo-surface-degenerate`
  * 会整批回滚，但错误里没有“哪三点”的上下文；这里用文档容差同一口径判断。
@@ -4941,6 +5056,80 @@ export function createCadClientTools(options = {}) {
       execute: (args) => createPatchSurface(session, args),
     }),
     /* ── 阶段 2：曲面编辑（P202） ── */
+    define({
+      name: 'cad.create_nurbs_surface',
+      title: '创建 NURBS 曲面',
+      description:
+        '创建**文档级** NURBS 曲面（可保存/重开/撤销）：poles 是 [x,y,z] 的二维网格（poles[u][v]，至少 2×2），' +
+        'degreeU/degreeV 缺省 2（必须小于对应方向极点数）；节点不手填，按 clamped 均匀规则由极点数/次数生成。' +
+        '写文档、一条 undo；显示/重建由原生 sidecar 完成（wasm 没有 B 样条构造入口）。',
+      parameters: {
+        poles: {
+          type: 'array',
+          required: true,
+          items: { type: 'array', items: { type: 'array', items: { type: 'number' } } },
+          description: '极点网格 [[[x,y,z], ...], ...]：poles[u][v]，至少 2 行 × 2 列',
+        },
+        degreeU: {
+          type: 'number',
+          description: 'U 方向次数（1..3，缺省 2；必须小于极点行数）',
+        },
+        degreeV: {
+          type: 'number',
+          description: 'V 方向次数（1..3，缺省 2；必须小于极点列数）',
+        },
+        weights: {
+          type: 'array',
+          items: { type: 'array', items: { type: 'array', items: { type: 'number' } } },
+          description: '有理权值网格（与 poles 同形、全为正数；缺省 = 非有理曲面）',
+        },
+        closedU: {
+          type: 'boolean',
+          description: 'U 方向闭合（要求第 0 行与最后一行极点重合；缺省 false）',
+        },
+        closedV: {
+          type: 'boolean',
+          description: 'V 方向闭合（要求第 0 列与最后一列极点重合；缺省 false）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => createNurbsSurface(session, args),
+    }),
+    define({
+      name: 'cad.edit_surface_poles',
+      title: '移动 NURBS 曲面极点',
+      description:
+        '移动 1 张文档级 NURBS 曲面的极点：moves 每项 {u, v, point}（u/v 是 0 基下标，point 是 [x,y,z] 米）；' +
+        '整批只产生一条 undo，越界/非有限坐标整批拒绝。写文档后由原生 sidecar 重建面（只改坐标走 setPole，不新建曲面）。',
+      parameters: {
+        objectId: {
+          type: 'string',
+          required: true,
+          acceptsId: true,
+          description: 'NURBS 曲面对象 id（sf-*，见 cad.list_objects）',
+        },
+        moves: {
+          type: 'array',
+          required: true,
+          items: {
+            type: 'object',
+            properties: {
+              u: { type: 'number', required: true, description: '极点行下标（0 基）' },
+              v: { type: 'number', required: true, description: '极点列下标（0 基）' },
+              point: {
+                type: 'array',
+                required: true,
+                items: { type: 'number' },
+                description: '新坐标 [x, y, z]（米）',
+              },
+            },
+          },
+          description: '极点移动列表 [{u, v, point}, ...]（至少 1 项）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => editSurfacePoles(session, args),
+    }),
     define({
       name: 'cad.sew_surfaces',
       title: '缝合曲面',

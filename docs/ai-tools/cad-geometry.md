@@ -74,6 +74,14 @@
 
 选择语义与命令层同一套：AI 按 id 点名时会临时拼成选择快照，跑同一份 `surfaceHistoryReason` / `surfaceEditReason` 判定，所以“按钮点不了”和“工具做不了”给同一句话。`network_surface` / `fillet_polysurface_edges` 在 wasm 或 native 能力未声明时直接返回能力项名与原文原因，**不发假请求、不伪造结果**。
 
+### 5.2 文档级 NURBS 曲面（P293）
+
+> 与 S5 的原生临时控制网（`/api/native/surface/*`，不写文档）不同：这两条工具写的是**可保存/重开/撤销**的 `nurbs-surface` 文档对象。
+
+- `cad.create_nurbs_surface`：`poles` 是 `[x,y,z]` 的二维网格（`poles[u][v]`，至少 2×2），`degreeU`/`degreeV` 缺省 2（必须小于对应方向极点数）；节点不手填，按 clamped 均匀规则由极点数量/次数生成。`weights`（与 poles 同形、全正）可选；`closedU`/`closedV` 要求首尾极点行/列重合。只产生**一条 undo**。
+- `cad.edit_surface_poles`：`objectId` + `moves`（每项 `{u, v, point}`，0 基下标、米）；整批写成一个完整极点网格，只产生**一条 undo**；越界/非有限坐标整批拒绝，不做静默 clamp。
+- 显示/重建由 native sidecar 完成（wasm 曲面内核没有 B 样条构造入口）：只改极点坐标时客户端走 `setPole` 增量重建，不新建 sidecar 曲面。native 不可用时文档数据仍然可创建/保存，但视口不画面并显示可读原因；**插入/删除极点、权重编辑、任意节点向量与把一般曲面转 NURBS 明确未做**。
+
 ## 6. 多重曲面（持久化 B-Rep）
 
 - `cad.get_polysurface`：只读持久化摘要——面积、valid、solid、面数与逐面面积、边数与逐边相邻面号（0 基），以及 sources/editHistory/bounds。面号/边号是下面三条工具的输入；不回 B-Rep 字节。
@@ -111,4 +119,4 @@
 
 ## 相关工具（真实名）
 
-cad.get_state、cad.list_objects、cad.create_point、cad.create_line、cad.create_circle、cad.create_spline、cad.create_extrude_surface、cad.delete_objects、cad.run_script、cad.get_selection、cad.create_arc、cad.create_ellipse、cad.offset_curve、cad.trim_curve、cad.split_curve、cad.join_curves、cad.project_point、cad.intersect_curves、cad.move_objects、cad.rotate_objects、cad.scale_objects、cad.copy_objects、cad.list_layers、cad.create_layer、cad.update_layer、cad.set_current_layer、cad.assign_layer、cad.delete_layer、cad.select_objects、cad.create_planar_surface、cad.create_revolve_surface、cad.create_loft_surface、cad.create_sweep_surface、cad.create_patch_surface、cad.sew_surfaces、cad.trim_surface、cad.join_surfaces、cad.trim_surface_by_curve、cad.untrim_surface、cad.offset_surface、cad.shell_surface、cad.network_surface、cad.fillet_polysurface_edges、cad.get_polysurface、cad.capture_polysurface、cad.extract_polysurface_faces、cad.explode_polysurface、cad.split_polysurface、cad.rebuild_polysurface、cad.list_blocks、cad.create_block、cad.insert_block、cad.explode_block、cad.open_block_definition、cad.save_block_edit、cad.cancel_block_edit、cad.fillet_body、cad.chamfer_body、cad.shell_body、cad.offset_body、cad.thicken_body、cad.section_bodies、cad.list_bodies、cad.export_3dm、cad.import_3dm
+cad.get_state、cad.list_objects、cad.create_point、cad.create_line、cad.create_circle、cad.create_spline、cad.create_extrude_surface、cad.delete_objects、cad.run_script、cad.get_selection、cad.create_arc、cad.create_ellipse、cad.offset_curve、cad.trim_curve、cad.split_curve、cad.join_curves、cad.project_point、cad.intersect_curves、cad.move_objects、cad.rotate_objects、cad.scale_objects、cad.copy_objects、cad.list_layers、cad.create_layer、cad.update_layer、cad.set_current_layer、cad.assign_layer、cad.delete_layer、cad.select_objects、cad.create_planar_surface、cad.create_revolve_surface、cad.create_loft_surface、cad.create_sweep_surface、cad.create_patch_surface、cad.sew_surfaces、cad.trim_surface、cad.join_surfaces、cad.trim_surface_by_curve、cad.untrim_surface、cad.offset_surface、cad.shell_surface、cad.network_surface、cad.fillet_polysurface_edges、cad.create_nurbs_surface、cad.edit_surface_poles、cad.get_polysurface、cad.capture_polysurface、cad.extract_polysurface_faces、cad.explode_polysurface、cad.split_polysurface、cad.rebuild_polysurface、cad.list_blocks、cad.create_block、cad.insert_block、cad.explode_block、cad.open_block_definition、cad.save_block_edit、cad.cancel_block_edit、cad.fillet_body、cad.chamfer_body、cad.shell_body、cad.offset_body、cad.thicken_body、cad.section_bodies、cad.list_bodies、cad.export_3dm、cad.import_3dm

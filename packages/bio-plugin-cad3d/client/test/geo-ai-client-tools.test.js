@@ -91,6 +91,10 @@ function createMockSession({
       calls.push({ method: 'create', payload })
       return { ok: true, id: createId, document, history: { ...HISTORY } }
     },
+    async update(id, patch) {
+      calls.push({ method: 'update', id, patch })
+      return { ok: true, id, document, history: { ...HISTORY } }
+    },
     async updateBatch(patches) {
       calls.push({ method: 'updateBatch', patches })
       return {
@@ -646,12 +650,12 @@ async function call(byName, name, args) {
 
 /* ───────────────────────── 工具表形状 ───────────────────────── */
 
-test('工具表：98 条、全部 cad.*、字段形状符合 ClientToolDescriptor', () => {
+test('工具表：100 条、全部 cad.*、字段形状符合 ClientToolDescriptor', () => {
   const { tools } = table({ session: createMockSession() })
   assert.equal(
     tools.length,
-    98,
-    `工具数应为 98（52 + 阶段 4 的 25 条网格/SDF + 阶段 5 的 20 条曲面/多重曲面/块 + P288 四边重网格），实际 ${tools.length}`,
+    100,
+    `工具数应为 100（98 + P293 的 2 条 NURBS 曲面工具），实际 ${tools.length}`,
   )
   for (const tool of tools) {
     assert.equal(typeof tool.name, 'string')
@@ -713,6 +717,9 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
       'cad.create_loft_surface',
       'cad.create_sweep_surface',
       'cad.create_patch_surface',
+      // P293：文档级 NURBS 曲面（可保存/撤销）
+      'cad.create_nurbs_surface',
+      'cad.edit_surface_poles',
       // 阶段 2：曲面编辑
       'cad.sew_surfaces',
       'cad.trim_surface',
@@ -3826,7 +3833,7 @@ test('纯度：无 window/document 也能导入并执行（不访问 DOM）', as
   assert.equal(typeof globalThis.document, 'undefined')
   const session = createMockSession({ document: makeMeshDocument() })
   const { tools, byName } = table({ session, meshSession: createMockMeshSession() })
-  assert.equal(tools.length, 98)
+  assert.equal(tools.length, 100)
   const result = await call(byName, 'cad.get_state')
   assert.equal(result.ok, true)
   assert.equal(result.value.units, 'm')
@@ -3883,4 +3890,104 @@ test('v4 曲面工具：接受曲线 id（extrude/planar），开放曲线给可
   assert.equal(openProfile.ok, false)
   assert.match(openProfile.error, /开放曲线|closed/)
   assert.equal(session.calls.length, callsBefore)
+})
+
+// ─────────────────────── 文档级 NURBS 曲面（P293） ───────────────────────
+
+const NURBS_POLES = [
+  [[0, 0, 0], [0, 1, 0], [0, 2, 0]],
+  [[1, 0, 0], [1, 1, 0], [1, 2, 0]],
+  [[2, 0, 0], [2, 1, 0], [2, 2, 0]],
+]
+
+function nurbsSurfaceObject() {
+  return {
+    kind: 'nurbs-surface',
+    id: 'sf-1',
+    layerId: 'ly-1',
+    degreeU: 2,
+    degreeV: 2,
+    poles: NURBS_POLES.map((row) => row.map((point) => [...point])),
+    knotsU: [0, 1],
+    multiplicitiesU: [3, 3],
+    knotsV: [0, 1],
+    multiplicitiesV: [3, 3],
+    closedU: false,
+    closedV: false,
+  }
+}
+
+test('P293 cad.create_nurbs_surface：clamped 节点由极点/次数生成，一条 undo', async () => {
+  const session = createMockSession({ createId: 'sf-1' })
+  const { byName } = table({ session })
+  const result = await call(byName, 'cad.create_nurbs_surface', {
+    poles: NURBS_POLES,
+    degreeU: 2,
+    degreeV: 2,
+  })
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.equal(result.value.surfaceId, 'sf-1')
+  const create = session.calls.find((entry) => entry.method === 'create')
+  assert.ok(create !== undefined)
+  assert.equal(create.payload.kind, 'nurbs-surface')
+  assert.deepEqual(create.payload.poles, NURBS_POLES)
+  assert.deepEqual(create.payload.knotsU, [0, 1])
+  assert.deepEqual(create.payload.multiplicitiesU, [3, 3])
+  assert.deepEqual(create.payload.knotsV, [0, 1])
+  assert.deepEqual(create.payload.multiplicitiesV, [3, 3])
+  assert.equal(create.payload.closedU, false)
+  // 不手填节点：参数里没有 knots 字段透传。
+  assert.equal('knots' in create.payload, false)
+
+  // 缺省次数 2（3×3 极点）
+  const defaults = await call(byName, 'cad.create_nurbs_surface', { poles: NURBS_POLES })
+  assert.equal(defaults.ok, true)
+  // 极点少于 2×2 / 次数超过极点数 → 语义错误，不发请求
+  const before = session.calls.length
+  const bad = await call(byName, 'cad.create_nurbs_surface', { poles: [[[0, 0, 0]]] })
+  assert.equal(bad.ok, false)
+  assert.equal(session.calls.length, before, '非法参数不应发 create 请求')
+})
+
+test('P293 cad.edit_surface_poles：整批写极点、一条 undo，越界/不存在明确报错', async () => {
+  const session = createMockSession({
+    document: makeDocument([nurbsSurfaceObject()], { surface: 1 }),
+  })
+  const { byName } = table({ session })
+  const result = await call(byName, 'cad.edit_surface_poles', {
+    objectId: 'sf-1',
+    moves: [
+      { u: 1, v: 1, point: [1, 1, 5] },
+      { u: 2, v: 2, point: [2, 2, 5] },
+    ],
+  })
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.equal(result.value.objectId, 'sf-1')
+  assert.equal(result.value.moved, 2)
+  const update = session.calls.find((entry) => entry.method === 'update')
+  assert.ok(update !== undefined)
+  assert.equal(update.id, 'sf-1')
+  assert.deepEqual(update.patch.poles[1][1], [1, 1, 5])
+  assert.deepEqual(update.patch.poles[2][2], [2, 2, 5])
+  // 未动的极点保持不变（整体替换但只改给定下标）
+  assert.deepEqual(update.patch.poles[0][0], [0, 0, 0])
+
+  // 下标越界：整批拒绝，不发 update
+  const before = session.calls.length
+  const outOfRange = await call(byName, 'cad.edit_surface_poles', {
+    objectId: 'sf-1',
+    moves: [{ u: 9, v: 9, point: [0, 0, 0] }],
+  })
+  assert.equal(outOfRange.ok, false)
+  assert.equal(session.calls.length, before)
+  // 不存在的对象 / 非 NURBS 对象
+  const missing = await call(byName, 'cad.edit_surface_poles', {
+    objectId: 'sf-9',
+    moves: [{ u: 0, v: 0, point: [0, 0, 0] }],
+  })
+  assert.equal(missing.ok, false)
+  assert.match(missing.error, /不存在/)
+  // 空 moves
+  const empty = await call(byName, 'cad.edit_surface_poles', { objectId: 'sf-1', moves: [] })
+  assert.equal(empty.ok, false)
 })
