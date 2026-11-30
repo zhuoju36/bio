@@ -13,7 +13,7 @@
 3. **bundle 包 = 装配补丁层**：`packages/bundle/<name>` 携带 `cordis.patch.yml`（DSH）
    / `bio.patch.yml`（本项目），profile 由若干 bundle 层叠加；插件管理器从 npm 安装 bundle。
 
-## 2. bio 的 npm 包拓扑
+## 2. BiO 的 npm 包拓扑
 
 ### 2.1 发布包（public）
 

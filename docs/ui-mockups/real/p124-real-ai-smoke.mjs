@@ -220,7 +220,7 @@ try {
   note('── 用例 1：普通对话流式 ──')
   const stream = await postStream({
     messages: [
-      { role: 'system', content: '你是 bio 的模型助手。' },
+      { role: 'system', content: '你是 BiO 的模型助手。' },
       { role: 'user', content: '用一句话说明结构模型里"模型"和"结果"为什么要分开。' },
     ],
   })
@@ -243,7 +243,7 @@ try {
     {
       role: 'system',
       content:
-        '你是 bio 的模型助手。**你必须通过工具读取文档，不允许直接回答**：收到读文档请求时，先调用 struct.get_document。',
+        '你是 BiO 的模型助手。**你必须通过工具读取文档，不允许直接回答**：收到读文档请求时，先调用 struct.get_document。',
     },
     { role: 'user', content: '必须调用 struct.get_document（只读工具）读取当前结构模型，然后用一句话告诉我构件总数。' },
   ]

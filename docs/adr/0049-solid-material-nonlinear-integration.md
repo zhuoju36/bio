@@ -1,4 +1,4 @@
-# ADR-0049 bio 接入：实体材料非线性（J2 / `hex8-j2`）
+# ADR-0049 BiO 接入：实体材料非线性（J2 / `hex8-j2`）
 
 - 状态：**accepted（2026-11-27，CTO 决策；实现并验收于本分支 `feat-p52b-bio`）**
 - 关联：ADR-0017（三层数据）、ADR-0024（工况即分析）、ADR-0030（P5.1 实体）、
@@ -17,11 +17,11 @@ P5.1（ADR-0030）交付线性实体（`hex8` / `tet4`）；P5.2（ADR-0040）�
 派生只会把非线性工况的 8 顶点体块选成 `hex8-tl`，文档层没有"屈服强度 / 硬化"
 的位置，`solidStresses` 的结果契约也没有等效塑性应变。
 
-内核 P5.2b 已就绪且自带基准（`scripts/smoke-solid-p52b.mjs`），但 bio 侧没有任何
+内核 P5.2b 已就绪且自带基准（`scripts/smoke-solid-p52b.mjs`），但 BiO 侧没有任何
 入口：用户在材料对话框填不了 `fy`，工况对话框选不了"材料非线性"，派生、IR 校验、
 适配层都不知道 `hex8-j2`，结果表也没有 εp。
 
-本 ADR 定义 bio 侧的接入边界。**不做**的事见 §9（tet4 材料非线性、几何 + 材料
+本 ADR 定义 BiO 侧的接入边界。**不做**的事见 §9（tet4 材料非线性、几何 + 材料
 耦合、框架 / 面材料非线性、损伤 / 混凝土本构、随动硬化、实体阶段 / 时程、
 `hex8_tl` 应力恢复）。
 
@@ -166,9 +166,9 @@ IR 校验再按**单元类型 × 分析类型**判一次（手写 IR 绕过派�
   入口，与其它工况共用时必然有一条算错。拆成两份模型是唯一诚实的做法。
 - **结果字段按单元类型透出**：线性实体的结果对象逐位不变，避免"没有塑性"被
   显示成 0 / 弹性（那是"不适用"，不是"没屈服"）。
-- **内核位移控制基准与 bio 力控制的差异**：bio 对实体强制位移是 fail-closed，
+- **内核位移控制基准与 BiO 力控制的差异**：BiO 对实体强制位移是 fail-closed，
   所以 `hex8_j2` 的基准对拍（σ=fy、εp=ε−fy/E）在集成测试里直接用内核
-  `prescribeNode` 复现；bio 入口用弧长 / 硬化覆盖可收敛的工程路径。
+  `prescribeNode` 复现；BiO 入口用弧长 / 硬化覆盖可收敛的工程路径。
 
 ## 被否方案
 
@@ -197,5 +197,5 @@ IR 校验再按**单元类型 × 分析类型**判一次（手写 IR 绕过派�
 - [ADR-0030](0030-solid-elements.md)：P5.1 实体（hex8 / tet4）契约与能力边界
 - [ADR-0040](0040-solid-p5.2-integration.md)：P5.2 几何非线性实体 / 面压力 / 温度 / MPC
 - [P5.2b 交付说明](../p5.2b-material-nonlinear-delivery.md)
-- bio 侧实体能力清单：[docs/solid-elements.md](../solid-elements.md)
+- BiO 侧实体能力清单：[docs/solid-elements.md](../solid-elements.md)
 - 内核文档：`femrs/docs/solid-elements.md` §9（J2 本构与基准）

@@ -166,7 +166,7 @@ expect(
 expect(topBefore.ribbonTabCount === 8, '功能区 8 个选项卡仍在', String(topBefore.ribbonTabCount))
 expect(topBefore.ribbonGroupCount > 0, '功能区分组仍在', String(topBefore.ribbonGroupCount))
 expect(topBefore.ribbonCheckCount > 0, '勾选槽 `.bio-ribbon-check` 仍在', String(topBefore.ribbonCheckCount))
-expect(topBefore.brand === 'bio', '品牌字标仍在功能区选项卡条最左', topBefore.brand)
+expect(topBefore.brand === 'BiO', '品牌字标仍在功能区选项卡条最左', topBefore.brand)
 expect(topBefore.collapseButton === true, '功能区折叠按钮仍在')
 expect(topBefore.activeTab === '文件', '默认选项卡仍是「文件」', topBefore.activeTab)
 

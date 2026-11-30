@@ -74,7 +74,7 @@ globalThis.__bioMessages = {
 
 const shell = createShell({
   root: document.getElementById('root'),
-  title: 'bio',
+  title: 'BiO',
   subtitle: 'Building-in-One',
 })
 
@@ -996,7 +996,7 @@ async function assemble() {
 
   const subtitle = document.querySelector('.bio-rail-subtitle')
   if (subtitle) subtitle.textContent = `Building-in-One · ${profile.profile.name}`
-  document.title = `bio · ${profile.profile.name}`
+  document.title = `BiO · ${profile.profile.name}`
 
   // 切换专业的入口：只要服务端给出多于一个 profile 就注册。放在能力分支之外
   // ——cad-only 下没有结构工作台，但同样需要切回结构的入口。

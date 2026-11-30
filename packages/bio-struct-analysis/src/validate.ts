@@ -2328,7 +2328,7 @@ function isRecordValue(value: unknown): value is Record<string, unknown> {
  *
  * ## 单元类型
  *
- * 内核 `set_temperature` 只对 frame2d / frame3d / **线性** shell4 有实现；bio 会
+ * 内核 `set_temperature` 只对 frame2d / frame3d / **线性** shell4 有实现；BiO 会
  * 派生出的是 frame3d / shell4（{@link TEMPERATURE_ELEMENT_TYPES}）。
  * 其它类型显式拒绝；其中**共旋壳**（`shell4-corotational`）单独给文案——
  * 它在 nonlinear-static / arc-length 下替换线性壳，用户很容易以为"壳都支持温度"，
@@ -2578,7 +2578,7 @@ function checkTemperatureLoads(
  *
  * 内核 `setElementInitialStrain` 只对 `Frame2D` / `Frame3D` / `Truss` / `Cable`
  * 实现（`femrs/crates/fem-core/src/element/mod.rs`），其它单元走默认实现、
- * 显式 `NOT_IMPLEMENTED`。bio 当前派生出的单元里只有线性 `frame3d`
+ * 显式 `NOT_IMPLEMENTED`。BiO 当前派生出的单元里只有线性 `frame3d`
  * （{@link INITIAL_STRAIN_ELEMENT_TYPES}）属于这一类；共旋梁柱 / 集中塑性铰 /
  * 壳 / Link / 共旋桁架都没有初应变状态量，静默忽略会让"加了应变"与"没加"
  * 结果完全一样。
@@ -4011,7 +4011,7 @@ function checkMpcs(
  * 内核入口 `addShell3(id, nodes[3], e, nu, thickness)` 只有线弹性刚度：
  * 没有压力参数、没有膜荷载入口（`set_membrane_load` 走 trait 默认实现）、
  * 没有密度参数（自重 / 质量恒为 0）、没有温度、没有几何刚度 `K_g`。
- * 因此 bio 侧只承诺**线性静力 + 结点荷载**，其余一律显式拒绝。
+ * 因此 BiO 侧只承诺**线性静力 + 结点荷载**，其余一律显式拒绝。
  *
  * 为什么逐条点名而不是只靠单元类型的机械声明：这些能力差异在
  * {@link SHELL3_ELEMENT_TYPE} 里已经写过一次，但 IR 里的**荷载种类**（自重系数、

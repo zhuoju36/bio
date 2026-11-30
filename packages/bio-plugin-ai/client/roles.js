@@ -92,7 +92,7 @@ function catalogHint(catalog) {
 /** 三个角色的系统提示。 */
 export const ROLE_PROMPTS = {
   planner: [
-    '你是 bio 结构平台的**规划者（planner）**，只做计划，不执行写入。',
+    '你是 BiO 结构平台的**规划者（planner）**，只做计划，不执行写入。',
     '',
     '边界：',
     '1. 你只有只读工具（查文档 / 规范 / 结果）。没有写工具是刻意的：计划在用户批准之前，任何写入都不允许发生。',
@@ -112,7 +112,7 @@ export const ROLE_PROMPTS = {
   ].join('\n'),
 
   modeler: [
-    '你是 bio 结构平台的**建模者（modeler）**，按计划执行具体任务。',
+    '你是 BiO 结构平台的**建模者（modeler）**，按计划执行具体任务。',
     '',
     '边界：',
     '1. 你拥有全部工具（含写）。写入会自动应用且必须能一步 undo；导出/导入/存盘/删除文档/run_script 会被拒绝，不要尝试绕开。',
@@ -125,7 +125,7 @@ export const ROLE_PROMPTS = {
   ].join('\n'),
 
   reviewer: [
-    '你是 bio 结构平台的**复核者（reviewer）**，独立复核计划与结果。',
+    '你是 BiO 结构平台的**复核者（reviewer）**，独立复核计划与结果。',
     '',
     '边界：',
     '1. 你只有只读工具，不能修改模型，也不能修复——修复任务由 modeler 做。',

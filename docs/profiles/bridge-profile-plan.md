@@ -22,7 +22,7 @@
 - **femrs 内核已有**：影响线/移动荷载包络（`influence.rs`，wasm `solveInfluenceLines`/
   `solveMovingEnvelope`）、只受拉索+初始应变预应力（`cable.rs`，wasm `addCable`，阶段可用）、
   frame/shell/plate/membrane/solid、模态/屈曲/P-Δ/非线性/弧长/时程/温度/MPC/弹簧支座。
-- **bio 契约已有但未接线**：`moving-load` 工况类型；`prestress`/`moving` 荷载样式在派生层
+- **BiO 契约已有但未接线**：`moving-load` 工况类型；`prestress`/`moving` 荷载样式在派生层
   仍显式拒绝（`NOT_IMPLEMENTED_PATTERN_KINDS`）。
 
 ## 3. 复用需扩展

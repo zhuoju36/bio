@@ -1,6 +1,6 @@
 # 安全策略（SECURITY）
 
-> 适用范围：本仓库（bio 平台 + 示例应用）的代码、脚本与依赖。
+> 适用范围：本仓库（BiO 平台 + 示例应用）的代码、脚本与依赖。
 > 相关文件：[`PRIVACY.md`](PRIVACY.md)、[`DISCLAIMER.md`](DISCLAIMER.md)、
 > [`CONTRIBUTING.md`](CONTRIBUTING.md)。
 > 最后修订：2026-11-29（P223）。

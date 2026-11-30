@@ -31,14 +31,14 @@
 |---|---|---|---|
 | 内核梁 | `X, Y, Z` | `ex, ey, ez` | `crates/fem-core/src/element/frame3d.rs:5`（模块文档）、`1091–1121`（`transform`） |
 | 内核壳 | `X, Y, Z` | `e1, e2, e3` | `crates/fem-core/src/element/shell4.rs:6`（模块文档）、`382–419`（`local_frame`） |
-| bio 截面轴 | —— | `u, v`（props 里叫 `bDir/hDir`） | `packages/bio-struct-model/src/derive.ts:1839–1858`（`geometricSectionFrame`）、`1410–1411`（写进 props） |
+| BiO 截面轴 | —— | `u, v`（props 里叫 `bDir/hDir`） | `packages/bio-struct-model/src/derive.ts:1839–1858`（`geometricSectionFrame`）、`1410–1411`（写进 props） |
 | 荷载方向字面量 | `global-X/Y/Z` | `local-x/y/z` | `packages/bio-struct-analysis/src/document.ts:992–999`（`LOAD_DIRECTIONS`）；到单元分量的映射见 `derive.ts:2454–2458` |
 
-> `crates/...` 是相邻的 femrs 内核仓库路径；其余路径相对 bio 仓库根。
+> `crates/...` 是相邻的 femrs 内核仓库路径；其余路径相对 BiO 仓库根。
 
 问题不是"有三套名字"本身——分层不同、名字不同是正常的。问题是**同一个概念在三处各有一个名字，而且没有一处说明它们如何对应**：
 
-1. **截面平面内的两根轴**：内核叫局部 `y/z`，bio 叫 `u/v`，props 里又叫 `bDir/hDir`。`u/v` 是**轮廓轴（b/h）**，`bDir/hDir` 是设计者摆放后的方向（`beta` 已叠加，`derive.ts:1804–1828`）；它们**不总是**等于内核的 `ey/ez`——`beta ≠ 0` 时 `bDir/hDir` 相对 `ey/ez` 转过一个角，斜杆时连"垂直于杆轴"都不成立（§5.3）。中间靠一次投影连接：
+1. **截面平面内的两根轴**：内核叫局部 `y/z`，BiO 叫 `u/v`，props 里又叫 `bDir/hDir`。`u/v` 是**轮廓轴（b/h）**，`bDir/hDir` 是设计者摆放后的方向（`beta` 已叠加，`derive.ts:1804–1828`）；它们**不总是**等于内核的 `ey/ez`——`beta ≠ 0` 时 `bDir/hDir` 相对 `ey/ez` 转过一个角，斜杆时连"垂直于杆轴"都不成立（§5.3）。中间靠一次投影连接：
 
    ```text
    Iy = Iu·(ey·u)² + Iv·(ey·v)²
@@ -274,7 +274,7 @@ Iv' = Iy·(e2·v)² + Iz·(e3·v)² + 2·Iyz·(e2·v)(e3·v)
 
 | 项 | 是否改 | 理由 |
 |---|---|---|
-| 内核 `ex/ey/ez → e1/e2/e3` | **改** | 纯内部改名，现有测试（bio 全量 `pnpm test` + femrs `cargo test`）兜底；**前提是只改名字，不改轴的构造**。§5.1 的规则若按字面实施就不是改名，必须单独决策 |
+| 内核 `ex/ey/ez → e1/e2/e3` | **改** | 纯内部改名，现有测试（BiO 全量 `pnpm test` + femrs `cargo test`）兜底；**前提是只改名字，不改轴的构造**。§5.1 的规则若按字面实施就不是改名，必须单独决策 |
 | 荷载字面量 `local-x/y/z → local-1/2/3` | **最后改** | 唯一动用户数据的项。需要 `conventions` 升版（`document.ts:47` 的 `'bio/v1'`）+ 文档迁移；在此之前先把语义问题（§5.6 的 `local-1`）定下来 |
 | `Iu/Iv`、`bDir/hDir`、`Iyz`、`Asu/Asv` | **不改** | 语义清楚、已进 IR 与哈希；改名只增加迁移成本，不减少歧义。`bDir/hDir` 与 `u/v` 的对应关系写进 §2.5 的映射表即可 |
 | 投影逻辑复制（`solver.ts` / `stress.ts`，含派生层的第四份） | **已改** | 抽成共享几何模块，消掉重复实现。**共享模块已在 `bio-struct-analysis/src/geometry.ts`（不新增包）**：它不反向依赖求解器，`stress.ts` 与 `bio-struct-solver-femrs` 都能用（后者已依赖 analysis）；避免为几个纯函数引入一层新分层 |
@@ -304,7 +304,7 @@ Iv' = Iy·(e2·v)² + Iz·(e3·v)² + 2·Iyz·(e2·v)(e3·v)
 
 ### 5.1 梁局部轴：参考向量规则与现行内核**不等价**（阻断性）
 
-现行内核（`crates/fem-core/src/element/frame3d.rs:1104–1121`；bio 侧逐行复刻于 `packages/bio-struct-solver-femrs/src/solver.ts:3203–3226` 与 `packages/bio-struct-analysis/src/stress.ts:1213–1233`）：
+现行内核（`crates/fem-core/src/element/frame3d.rs:1104–1121`；BiO 侧逐行复刻于 `packages/bio-struct-solver-femrs/src/solver.ts:3203–3226` 与 `packages/bio-struct-analysis/src/stress.ts:1213–1233`）：
 
 ```text
 ex = (p2−p1)/|p2−p1|
@@ -379,7 +379,7 @@ e2 = normalize(e3 × e1)
 - 凹四边形 / 自交四边形的法向可能翻转或退化，内核只挡「全共线 / 1-2 零边长」，不挡凹，也**不挡「恰好三点共线」**（实测此时仍返回有限刚度，数学上对角线叉积非零）；**属已知理想化，未补测试**。
 - **翘曲壳的 `R` 非正交**（实测：一角抬 0.1 时 `|e1·e3| = 4.99e-2`、`det R = 0.99876`）。内核仍用这个非正交 `R` 做 `TᵀKT`，节点力用投影平面——**这是有意的理想化，不是待修的 bug**；已在 `shell4.rs` 模块文档注明。
 
-**测试现状**：femrs `pressure_direction_follows_node_order` 钉住绕序与正压力方向，`warped_quad_pressure_matches_gauss_reference` 钉住翘曲四边形；bio 侧没有壳局部轴的显式测试。**待补**：壳的右手性（`e2 = e3×e1`、`det R = +1`）。
+**测试现状**：femrs `pressure_direction_follows_node_order` 钉住绕序与正压力方向，`warped_quad_pressure_matches_gauss_reference` 钉住翘曲四边形；BiO 侧没有壳局部轴的显式测试。**待补**：壳的右手性（`e2 = e3×e1`、`det R = +1`）。
 
 ### 5.3 斜杆的 `bDir/hDir` 不是截面平面内的正交基（**静默错刚度**，已修）
 
@@ -568,5 +568,5 @@ v = normalize(ex × u)        // = 内核局部 z（ez）
 - [ADR-0018](0018-norm-checks-as-plugins.md)（规范验算消费截面内力与端力，符号必须与求解侧一致）
 - [struct-data-inventory.md](../struct-data-inventory.md) §4.1（符号约定必须固定）
 - femrs 内核：`crates/fem-core/src/element/frame3d.rs`（局部轴、`Iyz`、端力）、`crates/fem-core/src/element/shell4.rs`（壳局部轴、压力方向）
-- bio 侧：`packages/bio-struct-analysis/src/{document,section-shapes,stress,element-types}.ts`、`packages/bio-struct-model/src/{derive,section}.ts`、`packages/bio-struct-solver-femrs/src/solver.ts`
+- BiO 侧：`packages/bio-struct-analysis/src/{document,section-shapes,stress,element-types}.ts`、`packages/bio-struct-model/src/{derive,section}.ts`、`packages/bio-struct-solver-femrs/src/solver.ts`
 - 待落地（按 §四 顺序）：共享几何模块与三条恒等式测试；§5.3 斜杆修复或显式拒绝；§5.1 梁轴规则收口；内核 `e1/e2/e3` 改名；荷载字面量改名 + `conventions` 升版

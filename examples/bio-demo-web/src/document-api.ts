@@ -84,7 +84,7 @@ function csvResponse(fileName: string, csv: string): ApiResponse {
   }
 }
 
-/** 下载 JSON 时文件名后缀：`.bio.json` 标明这是 bio 的工程文档，不是任意 JSON。 */
+/** 下载 JSON 时文件名后缀：`.bio.json` 标明这是 BiO 的工程文档，不是任意 JSON。 */
 const DOCUMENT_SUFFIX = '.bio.json'
 
 /* ─────────────────────────── 当前文档下载 ─────────────────────────── */

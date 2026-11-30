@@ -644,7 +644,7 @@ export function isQuadSurfaceElementType(type: string): boolean {
  *
  * 内核入口 `addShell3(id, nodes[3], e, nu, thickness)`
  * （`femrs/crates/fem-wasm/src/lib.rs`，映射到 `fem_core::element::shell3::Shell3::new`），
- * 自 ADR-0025 起在内核里存在，**P6.2 才把它接进 bio**（面导入需要三角面）。
+ * 自 ADR-0025 起在内核里存在，**P6.2 才把它接进 BiO**（面导入需要三角面）。
  *
  * ## 签名反推：能做什么、不能做什么
  *
@@ -1121,9 +1121,9 @@ export const FRAME3D_COROTATIONAL_ELEMENT_TYPE: ElementTypeSpec = {
  *    `elementLoads` 都报 error——所以这是一项"类型声明的分量语义"，不是
  *    "非线性里可以施加 udl"的许可（与 `frame3d-corotational` 同一个立场）。
  *
- * ## 能力边界（内核显式报错，bio 在派生/校验/适配层提前拦）
+ * ## 能力边界（内核显式报错，BiO 在派生/校验/适配层提前拦）
  *
- * | 能力 | 状态 | bio 侧处理 |
+ * | 能力 | 状态 | BiO 侧处理 |
  * |---|---|---|
  * | `Iyz ≠ 0` | ❌ `NOT_IMPLEMENTED` | 派生层拒绝 `beta≠0` / 斜主轴截面 |
  * | 端部刚域偏移 | ❌（wasm 不暴露参数，内核报 `NOT_IMPLEMENTED`） | 文档校验 + 适配层拒绝 |

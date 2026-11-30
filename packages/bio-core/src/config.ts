@@ -7,7 +7,7 @@
  * （`@standard-schema/spec`），不是某个具体库的类型。因此任何满足该
  * interface 的对象都能直接当插件 Config 用——包括这份 120 行的实现。
  *
- * 这保住了 bio 的**契约包零运行时依赖**约定（ADR-0004），
+ * 这保住了 BiO 的**契约包零运行时依赖**约定（ADR-0004），
  * 同时不牺牲"设置页从 schema 派生"的能力（ADR-0013）。
  *
  * ```ts
@@ -97,7 +97,7 @@ export type ConfigResult =
   | { readonly value: Record<string, unknown>; readonly issues?: undefined }
   | { readonly issues: readonly ConfigIssue[] }
 
-/** bio 的配置 schema：既是 StandardSchemaV1，也能描述成表单。 */
+/** BiO 的配置 schema：既是 StandardSchemaV1，也能描述成表单。 */
 export interface BioConfigSchema {
   readonly '~standard': {
     readonly version: 1

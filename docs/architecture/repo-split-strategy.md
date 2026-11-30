@@ -6,7 +6,7 @@
 ## 1. 现状
 
 - 单 monorepo `bio/`：21 个包全部 `private`，`pnpm-workspace.yaml` 只有 `packages/*` + `examples/*`。
-- 内核在**独立仓库**：`femrs`（Rust→wasm）、`draft-rs`（Rust→wasm），bio 侧通过适配包与
+- 内核在**独立仓库**：`femrs`（Rust→wasm）、`draft-rs`（Rust→wasm），BiO 侧通过适配包与
   `FEMRS_MODULE`/`DRAFT_MODULE` 产物路径连接。
 - profile 是**数据**（`examples/bio-demo-web/src/profiles.ts` 的 `BioProfile`/`ProfileLayer`），
   不是代码分支；当前 `struct` / `cad-only` 两个 profile 共用全部包。

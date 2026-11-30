@@ -2,7 +2,7 @@
 
 - **状态**：已接受（用户裁决：表格波形 + 地面运动一起做）
 - **日期**：2026-11-25
-- **影响**：femrs 内核（`TimeSeries` 新变体 + 瞬态荷载装配）、wasm 绑定、bio schema/校验/派生/编排、工作台工况对话框、i18n
+- **影响**：femrs 内核（`TimeSeries` 新变体 + 瞬态荷载装配）、wasm 绑定、BiO schema/校验/派生/编排、工作台工况对话框、i18n
 
 ## 背景
 
@@ -76,7 +76,7 @@ f_eff(t) = f_nodal(t) − M · r · a_g(t)
 
 **第 3、4 条是主判据**：`-M·r·a_g` 写错（符号、影响向量、质量矩阵用错）时，前两条仍会过，只有解析解能抓住。
 
-## bio 侧接线
+## BiO 侧接线
 
 - schema：`DocumentTimeSeriesLoad.kind` 增加 `'table'`（`points: {t, a}[]`）；工况 `spec` 增加 `groundMotion?: { dof: 'UX'|'UY'|'UZ', points | 闭式 }`；
 - 派生：映射到内核（表格过边界 + 地面运动）；

@@ -81,7 +81,7 @@ Hex8/Tri3/Quad4 相同的行布局；新增
 `tet4_skewed_patch_stress`、`tet4_rotated_geometry_matches_analytic_stress`
 回归（旧代码 FAILED，修复后 < 1e-9），wasm 已重建。
 
-bio 侧回归：`solid.integration.test.ts` 的
+BiO 侧回归：`solid.integration.test.ts` 的
 `tet4 剪切畸变 patch（6 个非对角 Jacobian 的四面体）`——
 6 个四面体的 `J` 都不是对角阵，换回旧 wasm 会失败。
 

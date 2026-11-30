@@ -269,7 +269,7 @@ await client.close()
   不修改 OCCT 源码。构建脚本从 GitHub codeload 下载固定 tag，并校验
   sha256；仓库**不提交** OCCT 源码或二进制。
 - **可替换库**：部署方可用自己的 OCCT 构建替换 `/opt/occt/lib`
-  （`-DOpenCASCADE_DIR=…` 重新构建 sidecar），无需改 bio 源码；安装
+  （`-DOpenCASCADE_DIR=…` 重新构建 sidecar），无需改 BiO 源码；安装
   RPATH 同时包含 `$ORIGIN/../lib` 与构建时 OCCT 路径。
 - **许可全文**：分发 sidecar 产物时随附 OCCT 的 `LICENSE_LGPL_21.txt` /
   `OCCT_LGPL_EXCEPTION.txt`（来自上游仓库），并保留版权声明与源码获取

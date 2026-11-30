@@ -35,7 +35,7 @@ export interface FemrsStaticResult {
    * - `frame3d` / `frame2d`：**局部**坐标 12 元组（`local = T · f_int`，节点作用在单元上的力）；
    * - `shell4` / `link` / 共旋单元：**全局**节点分量（元组长度也不同，壳是 24）。
    *
-   * bio 适配层会逐单元标 `bases/types`（`ElementLocalEndForces`），下游**必须**读这两个字段，
+   * BiO 适配层会逐单元标 `bases/types`（`ElementLocalEndForces`），下游**必须**读这两个字段，
    * 禁止假设全表同一口径。符号约定抄自内核 rustdoc（`fem-core/src/analysis.rs`）：
    * 端力 = **节点作用在单元上的力**（`f_int = K·u − f_equiv`），单元作用在节点上取其相反数；
    * frame3d 轴力 `N = −local[0] = +local[6]`（拉正），扭矩 `T = −local[3] = +local[9]`。
@@ -106,7 +106,7 @@ export interface FemrsStaticResult {
  * 字段与 {@link FemrsStaticResult} 对齐（位移 / 反力 / 弹簧反力 / 端力三件套），
  * 外加几何刚度回代的迭代诊断。端力口径与线性路径**相同**：
  * `frame3d` 是局部 12 元组、`shell4` / `link` 是全局节点分量
- * （内核 `finalize` 用同一个 `local_end_forces`），所以 bio 侧按线性路径标注。
+ * （内核 `finalize` 用同一个 `local_end_forces`），所以 BiO 侧按线性路径标注。
  */
 export interface FemrsPDeltaResult {
   /** 最终（或最后一轮稳定）构形的全局位移，长度 = 总自由度数。 */
@@ -262,7 +262,7 @@ export interface FemrsTransientResult {
 /**
  * **几何非线性静力结果**（`solveNonlinear`；对应内核 `solve_nonlinear_js`）。
  *
- * 字段命名与线性 {@link FemrsStaticResult} 对齐，便于 bio 侧共用结果读取代码；
+ * 字段命名与线性 {@link FemrsStaticResult} 对齐，便于 BiO 侧共用结果读取代码；
  * 增量 / 收敛信息是本结果独有的。
  */
 export interface FemrsNonlinearResult {
@@ -291,7 +291,7 @@ export interface FemrsNonlinearResult {
    *    （`Σ相邻单元端力 = 外荷载`）；
    *  - 若模型里混用了线性 `addFrame3D`，该单元仍是**局部** 12 元组。
    *
-   * 因此 bio 适配层把整张表放进 `CaseResult.globalEndForces`，而**不是**
+   * 因此 BiO 适配层把整张表放进 `CaseResult.globalEndForces`，而**不是**
    * `localEndForces`——后者会被应力恢复按局部 12 元组解释。非线性模型里
    * 混用线性 frame3d 会被适配层显式拒绝（见 `#buildGeometry`），所以这张表
    * 在 `SolveResult` 里确实全是全局分量。
@@ -341,7 +341,7 @@ export interface FemrsNonlinearResult {
    * **是否疑似跳支**：结果可能落在跳跃后的平衡分支上。
    *
    * 载荷控制下越过极限点时为 `true`；纯位移控制下只有位移增量突跳才置位。
-   * `true` 时 bio 侧应把结果判为不可用。
+   * `true` 时 BiO 侧应把结果判为不可用。
    *
    * **可选**：旧内核没有该字段（未知），不是 `false`。
    */
@@ -447,7 +447,7 @@ export interface FemrsModel {
    *    `ry` 与 `rz`（掩码 `0x30`），轴力与扭转仍传递。
    *  - `releaseI` / `releaseJ`：i / j 端的 **6 位释放掩码**（bit 0..5 =
    *    `ux,uy,uz,rx,ry,rz`，即轴力、两向剪力、扭矩、两向弯矩）。这是本版新增的
-   *    完整入口；与 `hinge1/hinge2` 同时给出时内核取**并集**。bio 适配层统一用
+   *    完整入口；与 `hinge1/hinge2` 同时给出时内核取**并集**。BiO 适配层统一用
    *    掩码表达释放，`hinge1/hinge2` 传 `false`。
    *  - 机构限制：两端同时释放同名平动（`ux/uy/uz`）或扭转 `rx` → `INVALID_MODEL`；
    *    两端弯曲释放允许；部分单元释放（梁端铰 + 柱刚接）允许。
@@ -540,7 +540,7 @@ export interface FemrsModel {
    *
    * ⚠️ **截面高度限制**：内核 `frame3d` 的梯度需要 `h_z`，优先
    * {@link setFrameSectionDepth}；未给出时按矩形等效 `h_z = sqrt(12·Iy/A)` 反算
-   * （只对矩形精确）。bio 适配层因此对**有非零梯度**的 frame3d 先调
+   * （只对矩形精确）。BiO 适配层因此对**有非零梯度**的 frame3d 先调
    * `setFrameSectionDepth(id, 真实 h)`，再把真实 `dtGradient` 原样传入
    * （见 `solver.ts` 的 `#applyTemperatures`）；**不要**再缩放 `dtGradient`。
    *
@@ -599,7 +599,7 @@ export interface FemrsModel {
    *
    *  - 弹性部分与 {@link addFrame3D} **逐位一致**（Timoshenko，`G = E/(2(1+ν))`、
    *    剪切面积缺省 `κ·A`）；本绑定**没有** `as_y/as_z` 参数，非矩形截面的
-   *    剪切面积传不进来（bio 适配层据此显式拒绝不等价的情形）；
+   *    剪切面积传不进来（BiO 适配层据此显式拒绝不等价的情形）；
    *  - `nu` 是**必传** `f64`（不像 `addFrame3D` 是 `Option<f64>`）。传 `undefined`
    *    会被 JS→wasm 变成 NaN，刚度矩阵立刻非有限——适配层必须显式给缺省；
    *  - `myI / mzI / myJ / mzJ`：i / j 端绕**局部 y / z** 的塑性弯矩容量（N·m）。
@@ -647,7 +647,7 @@ export interface FemrsModel {
    *    做静力凝聚；铰接处拆节点建模）；
    *  - `udlY`/`udlZ`：**必须省略或 0**，非零报 `NOT_IMPLEMENTED`（随动/死荷载的
    *    分布力在共旋构形下要单独定义；改用 `addLoad` 施加等效节点力）。
-   *    bio 适配层自"非线性 / 弧长放开单元荷载"起就是这样做的：把 IR 的 udl / ramp
+   *    BiO 适配层自"非线性 / 弧长放开单元荷载"起就是这样做的：把 IR 的 udl / ramp
    *    按**参考构形**折算成 Hermite 一致节点力（死荷载）再 `addLoad`，并在端力恢复时
    *    扣掉同一份固端力（见 `solver.ts` 的 `frameDeadLoadOf` / `elementEndForcesOf`）；
    *  - `density`：**必须省略或 0**，非零报 `NOT_IMPLEMENTED`（非线性求解没有重力项）；

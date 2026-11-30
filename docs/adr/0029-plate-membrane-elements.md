@@ -3,7 +3,7 @@
 - **状态**：**已接受（P4.1 范围）**；**P4.2 已超出本 ADR 的"仅轴对齐 / 线性"边界**，见 [ADR-0041](0041-plate-membrane-p4.2-integration.md)
   （CTO 2026-11-26 裁决：独立 IR 类型 + 内核 ShellBehavior；P4.1 只支持轴对齐面、线性静力/模态；纯板/纯膜不保留人工 θz；零刚度自动约束；非法温度分量显式拒绝；倾斜面/非线性归 P4.2）
 - **日期**：2026-11-26
-- **影响**：femrs 内核（单元刚度构成、零刚度自由度处理、wasm 导出）、bio IR 单元类型、派生与校验、适配层、界面解锁、验收基准
+- **影响**：femrs 内核（单元刚度构成、零刚度自由度处理、wasm 导出）、BiO IR 单元类型、派生与校验、适配层、界面解锁、验收基准
 - **关联**：[ADR-0017](0017-struct-core-and-specializations.md)、[ADR-0021](0021-sign-conventions.md) §5.2、[ADR-0025](0025-triangular-shell-element.md)、`docs/struct-data-inventory.md`
 
 ---
@@ -332,7 +332,7 @@ IR 用 `plate4` / `membrane4` 两个独立类型；femrs 内部用
 
 ## 4. 验收基准与容差
 
-所有基准必须**同时**在单元级（femrs）与适配层（bio IR）各跑一遍；下面的
+所有基准必须**同时**在单元级（femrs）与适配层（BiO IR）各跑一遍；下面的
 容差是「相对误差」上限。原型已实现 1–7 与 18 的单元级版本（见审计报告）；
 17 是派生/IR 层校验，P4.1 实现时补。
 
@@ -373,7 +373,7 @@ IR 用 `plate4` / `membrane4` 两个独立类型；femrs 内部用
 | **B2** | 派生 | `derive.ts`：`elementTypeFor` 返回 `plate4`/`membrane4`；`propsFor` 复用壳 props；删除 fail-closed；面荷载只投影到该类型支持的分量 | 派生不再抛 not-implemented；非法荷载派生期报错 |
 | **B3** | 适配层 | `bio-struct-solver-femrs/src/solver.ts`：构造 `addPlate4`/`addMembrane4`；分析类型门禁（P-Δ/屈曲/非线性/时程显式拒绝）；结果端力 24 分量 | 线性静力/模态经 IR 可解 |
 | **U1** | 界面/文档 | 解锁「未实现（P4 内核）」；`struct-data-inventory.md` 状态；结果诊断显示 auto-constrained | 用户可看到并选择 plate/membrane |
-| **V1** | 验收 | femrs 基准 1–18 + bio 端到端（IR、模态、结果） | 审计 pass；不改变 shell 既有结果 |
+| **V1** | 验收 | femrs 基准 1–18 + BiO 端到端（IR、模态、结果） | 审计 pass；不改变 shell 既有结果 |
 
 **P4.2（另立 ADR/任务，不在本期承诺）**：
 
@@ -394,7 +394,7 @@ IR 用 `plate4` / `membrane4` 两个独立类型；femrs 内部用
 | V1 验收 | 1–2 | 两仓对拍、基准 |
 | **合计** | **9–16 人日** | 不含 P4.2（倾斜面/非线性另计 5–8 人日）；含评审约 2–3 周 |
 
-**关键判断**：如果 CTO 只接受「单元 + wasm + bio 映射」而不接受零刚度自动
+**关键判断**：如果 CTO 只接受「单元 + wasm + BiO 映射」而不接受零刚度自动
 约束，则纯板/纯膜模型**不可用**（纯板/纯膜必奇异），P4 不能算完成。自动
 约束不是可选项，是验收前提。
 

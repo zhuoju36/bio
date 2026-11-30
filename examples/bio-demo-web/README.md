@@ -1,4 +1,4 @@
-# bio 最小可交互 UI
+# BiO 最小可交互 UI
 
 左栏选工作区、主屏与右侧留给插件面板——外壳与面板分离。
 
@@ -43,7 +43,7 @@ cargo build -p draft-io --target wasm32-unknown-unknown --release
 wasm-bindgen --target nodejs --out-dir pkg --out-name draft_io \
   target/wasm32-unknown-unknown/release/draft_io.wasm
 
-# bio 仓库
+# BiO 仓库
 DRAFT_MODULE=/path/to/draft-rs/pkg/draft_io.js BIO_PROFILE=cad-only pnpm run demo:web
 ```
 

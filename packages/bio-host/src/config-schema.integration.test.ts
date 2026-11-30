@@ -11,7 +11,7 @@ declare module 'cordis' {
   }
 }
 
-test('cordis 接受 bio 的零依赖 schema 作为 Component.Config', async () => {
+test('cordis 接受 BiO 的零依赖 schema 作为 Component.Config', async () => {
   const host = createHost()
   await host.start()
 

@@ -82,7 +82,7 @@ export const MODEL_TOOL_NAME_MAX = 64
 
 /** 系统提示词：这些字决定了模型会不会乱猜 id、会不会假装已经改完。 */
 export const DEFAULT_SYSTEM_PROMPT = [
-  '你是 bio 的模型助手，通过工具操作用户**当前打开**的结构模型。',
+  '你是 BiO 的模型助手，通过工具操作用户**当前打开**的结构模型。',
   '',
   '工作规则：',
   '1. 改模型前先查状态 / 当前选择（例如 struct_query_result、struct_query_selection）；要定位构件就用只读工具拿 id。',

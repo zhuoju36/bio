@@ -12,7 +12,7 @@ pnpm run demo:plugin
 输出：
 
 ```
-插件服务： 你好，bio（契约版本 0.1.0）
+插件服务： 你好，BiO（契约版本 0.1.0）
 收到事件数： 1
 事件载荷： { discipline: 'arch', guids: [...], reason: 'user' }
 卸载后 ctx.hello： undefined

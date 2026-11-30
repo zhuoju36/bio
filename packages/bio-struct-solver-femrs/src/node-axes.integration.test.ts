@@ -93,7 +93,7 @@ const SPRING_AXES: SupportAxes = {
 /**
  * 让构件派生为"只受轴力的杆"的规则。
  *
- * 适配层**没有**线性 `truss` 单元（内核有 `addTruss`，但 bio 的默认派生规则
+ * 适配层**没有**线性 `truss` 单元（内核有 `addTruss`，但 BiO 的默认派生规则
  * 显式拒绝 truss 构件，见 `derive.ts` 的 DEFAULT_RULES），而解析解要求单元
  * 只有轴向刚度。`link` 的 6 个**全局**对角刚度正好能表达它：k1 = EA/L、
  * k2 = 0，其余分量取同量级只为把无荷载的 u_z / 转动自由度钉住，避免奇异——

@@ -4296,7 +4296,7 @@ test(
     // 悬臂端挠度 qL⁴/(8EI)，I = b·h³/12 = 1.3333e-4；取 q 使 δ/L = 1e-6。
     const q = -26.666666666666668
     const nonlinear = await solver.solve(nonlinearBeamModel({ n, length, q, analysisType: 'nonlinear-static', useElementLoads: true })).then(toLegacyResult)
-    // 线性对照必须用**同一根 Euler–Bernoulli 梁**：bio 的线性 frame3d 默认是
+    // 线性对照必须用**同一根 Euler–Bernoulli 梁**：BiO 的线性 frame3d 默认是
     // Timoshenko（有剪切变形），与共旋单元的 Euler–Bernoulli 假定不同；
     // 给 Asu/Asv = Infinity 让内核把剪切项关掉，才能逐位比较"几何非线性是否退化"。
     const beamBase = nonlinearBeamModel({

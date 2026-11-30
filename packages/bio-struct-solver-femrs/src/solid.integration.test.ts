@@ -105,8 +105,8 @@ function symmetryRestraints(): Restraint[] {
 /**
  * hex8 单轴拉伸 patch：对称面法向约束 + x=1 面 4 个结点各施加 t·A/4 的轴向力。
  *
- * 用**结点力**而不是指定位移：bio 层对实体结点的强制位移是 fail-closed
- * （ADR-0030 D6），而真机数值验收要求走同一条 bio 入口。均布拉力在单位面积上
+ * 用**结点力**而不是指定位移：BiO 层对实体结点的强制位移是 fail-closed
+ * （ADR-0030 D6），而真机数值验收要求走同一条 BiO 入口。均布拉力在单位面积上
  * 就是 σxx = t；hex8 对均匀应力场是精确的（patch test）。
  */
 function hex8UniaxialModel(): { readonly model: AnalysisModel; readonly traction: number } {
