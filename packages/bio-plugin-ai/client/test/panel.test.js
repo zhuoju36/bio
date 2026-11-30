@@ -199,7 +199,7 @@ test('布局（P265）：输入条只有输入框，按钮/chip/状态/斜杠提
 
   // 三段各自的容器
   assert.equal(findByClass(container, 'bio-ai-assistant').length, 1)
-  assert.equal(findByClass(container, 'bio-ai-proposal').length, 1)
+  assert.equal(findByClass(container, 'bio-ai-proposal').length, 0, 'P273 不再有提案卡')
   assert.equal(findByClass(container, 'bio-ai-drawer').length, 1)
 
   // 没有工具时如实提示（完整解释留在上下文面板）
@@ -508,11 +508,11 @@ test('设置保存后：监听 bio:settings-changed 重读状态，不需要刷�
 
 /* ────────────────────────────── 提案卡 ────────────────────────────── */
 
-test('提案：变更工具只产生提案卡，不调用工具；取消后卡片消失、工具仍未被调用', async () => {
+test('自动应用（P273）：写工具直接执行，没有提案卡/确认按钮，摘要进对话', async () => {
   const tools = fakeTools([{ name: 'struct.update_member', impact: 'reversible' }])
   const { chat } = scriptedChat([
     callReply(toolCall('c1', 'struct.update_member', { memberId: 2, material: 'C40' })),
-    textReply('好的，已取消，没有改模型。'),
+    textReply('已把 1 个构件的材料改为 C40。'),
   ])
   const { container } = mountPanel({
     chat,
@@ -524,66 +524,78 @@ test('提案：变更工具只产生提案卡，不调用工具；取消后卡�
   const input = findByClass(container, 'bio-ai-input')[0]
   await sendCommand(form, input, '把 2 号柱材料改成 C40')
 
-  const card = findByClass(container, 'bio-ai-proposal')[0]
-  assert.doesNotMatch(card.className, /is-hidden/, '提案事件后卡片必须出现')
-  assert.match(card.textContent, /待确认变更/)
-  assert.match(card.textContent, /构件 #2/)
-  assert.match(card.textContent, /inputHash 变化/)
-  assert.equal(tools.calls.length, 0, '提案阶段绝不能调用变更工具')
-
-  // 查看证据：展开模型发出的原始调用 JSON
-  card.dispatch('click') // 卡片本身不是按钮，不该有副作用
-  buttonIn(card, 'evidence').dispatch('click')
-  assert.doesNotMatch(
-    findByClass(card, 'bio-ai-proposal-evidence')[0].className,
-    /is-hidden/,
-    '查看证据应展开原始 JSON',
-  )
-  assert.match(findByTag(card, 'pre')[0].textContent, /struct\.update_member/)
-  assert.match(findByTag(card, 'pre')[0].textContent, /memberId/)
-
-  buttonIn(card, 'cancel').dispatch('click')
-  await flush()
-
-  assert.match(card.className, /is-hidden/, '取消后提案卡必须消失')
-  assert.equal(tools.calls.length, 0, '取消后仍然不能调用工具')
-  assert.match(container.textContent, /已取消，没有修改模型/)
-  assert.match(container.textContent, /好的，已取消，没有改模型。/)
+  assert.equal(findByClass(container, 'bio-ai-proposal').length, 0, '没有提案卡')
+  assert.equal(findByClass(container, 'bio-ai-confirm').length, 0, '没有确认气泡')
+  assert.equal(findByClass(container, 'bio-ai-tool').length, 0, '不画逐个工具卡')
+  assert.equal(tools.calls.length, 1, '写工具在第一步就执行')
+  assert.deepEqual(tools.calls[0].options, { confirmed: true })
+  assert.match(container.textContent, /已把 1 个构件的材料改为 C40。/)
 })
 
-test('提案：Enter（或应用按钮）才真正调用工具，并把结果写进对话', async () => {
+test('自动应用（P273）：写工具失败也不生成提案/确认，错误回给模型', async () => {
   const tools = fakeTools([{ name: 'struct.update_member', impact: 'reversible' }])
-  const { chat } = scriptedChat([
+  tools.call = async (name, args, options) => {
+    tools.calls.push({ name, args, options })
+    return { ok: false, error: '构件不存在：2' }
+  }
+  const { chat, requests } = scriptedChat([
     callReply(toolCall('c1', 'struct.update_member', { memberId: 2, material: 'C40' })),
-    textReply('已把 1 个构件的材料改为 C40。'),
+    textReply('构件不存在，请先确认 id。'),
   ])
-  const { container, document } = mountPanel({
+  const { container } = mountPanel({
     chat,
     getTools: () => tools,
     storage: createMemoryStorage(),
   })
-
   const form = findByTag(container, 'form')[0]
   const input = findByClass(container, 'bio-ai-input')[0]
   await sendCommand(form, input, '把 2 号柱材料改成 C40')
-  const card = findByClass(container, 'bio-ai-proposal')[0]
-  assert.doesNotMatch(card.className, /is-hidden/)
 
-  // 焦点不在输入框时 Enter = 应用
-  document.dispatch('keydown', { key: 'Enter', target: document.body })
-  await flush()
+  assert.equal(findByClass(container, 'bio-ai-proposal').length, 0)
+  assert.equal(findByClass(container, 'bio-ai-confirm').length, 0)
+  assert.equal(tools.calls.length, 1)
+  const toolMessage = (requests[1]?.messages ?? []).find((message) => message.role === 'tool')
+  assert.ok(toolMessage, '失败也要回配对的 tool 消息')
+  assert.match(toolMessage.content, /构件不存在/)
+  assert.match(container.textContent, /构件不存在，请先确认 id。/)
+})
 
-  assert.equal(tools.calls.length, 1, '应用后才第一次调用变更工具')
-  assert.equal(tools.calls[0].name, 'struct.update_member')
-  assert.deepEqual(tools.calls[0].args, { memberId: 2, material: 'C40' })
-  assert.deepEqual(
-    tools.calls[0].options,
-    { confirmed: true },
-    '应用提案卡就是用户确认：可逆变更必须把 confirmed 带给服务端网关（否则 403）',
+test('轮末摘要：不画工具卡，只显示按对象类型统计的 diff 计数', async () => {
+  const tools = fakeTools([{ name: 'cad.create_point', impact: 'reversible' }])
+  const documentState = { objects: [], layers: [{ id: 'ly-1', name: '默认图层' }], depth: 0 }
+  tools.call = async (name, args, options) => {
+    tools.calls.push({ name, args, options })
+    documentState.objects = [
+      ...documentState.objects,
+      { id: `pt-${documentState.objects.length + 1}`, kind: 'point', point: args.point },
+    ]
+    documentState.depth += 1
+    return { ok: true, value: { ok: true }, content: [{ type: 'text', text: '已创建点' }] }
+  }
+  const { chat } = scriptedChat([
+    callReply(toolCall('c1', 'cad.create_point', { point: [0, 0, 0] })),
+    textReply('创建了一个点。'),
+  ])
+  const { container } = mountPanel({
+    chat,
+    getTools: () => tools,
+    getDocument: () => ({
+      document: { objects: documentState.objects, layers: documentState.layers },
+      history: { depth: documentState.depth, canUndo: documentState.depth > 0 },
+    }),
+    storage: createMemoryStorage(),
+  })
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  await sendCommand(form, input, '在原点画一个点')
+
+  assert.equal(findByClass(container, 'bio-ai-tool').length, 0, '不画工具卡')
+  const summary = findByClass(container, 'bio-ai-msg').find((row) =>
+    row.className.split(/\s+/).includes('is-summary'),
   )
-  assert.match(card.className, /is-hidden/)
-  assert.match(container.textContent, /struct\.update_member/)
-  assert.match(container.textContent, /已把 1 个构件的材料改为 C40。/)
+  assert.ok(summary, '轮末必须有摘要行')
+  assert.equal(summary.textContent.replace(/^✦/, '').trim(), '已创建：点 1；可用 undo 撤销。')
+  assert.doesNotMatch(summary.textContent, /pt-|point|\[0,0,0\]/, '摘要不贴 kind/id/坐标/JSON')
 })
 
 /* ────────────────────────────── 无工具 ────────────────────────────── */
@@ -648,7 +660,7 @@ test('发送（P265）：Enter 发送，抽屉展开；运行中再 Enter 仍按
   assert.equal(findByClass(container, 'bio-ai-queue-item').length, 0, 'followup 必须被取走并自动发送')
 })
 
-test('工具成功：工具行带 ok/只读标签；助手回复同屏可见', async () => {
+test('工具成功：不画工具行，只保留助手回复（P273）', async () => {
   const tools = fakeTools([{ name: 'struct.get_document', impact: 'read' }])
   const { chat } = scriptedChat([
     callReply(toolCall('c1', 'struct.get_document', {})),
@@ -664,10 +676,7 @@ test('工具成功：工具行带 ok/只读标签；助手回复同屏可见', a
   const input = findByClass(container, 'bio-ai-input')[0]
   await sendCommand(form, input, '读一下文档')
 
-  const toolRow = findByClass(container, 'bio-ai-tool')[0]
-  assert.ok(toolRow, '工具调用必须留下可见的一行')
-  assert.match(toolRow.textContent, /struct\.get_document/)
-  assert.match(toolRow.textContent, /只读，未修改模型/, '只读工具也要成功反馈')
+  assert.equal(findByClass(container, 'bio-ai-tool').length, 0, 'P273 不渲染逐个工具卡/工具事件')
   assert.ok(container.textContent.includes('文档读取完成：4 个构件、3 个荷载样式。'))
   assert.doesNotMatch(findByClass(container, 'bio-ai-drawer')[0].className, /is-hidden/)
 })
@@ -720,7 +729,7 @@ test('失败：错误原文进红色气泡与状态行（不吞错误）', async
   assert.equal(status.title, 'AI 代理返回 502：上游模型不可用', '悬停能看到错误原文')
 })
 
-test('无正文：只有工具调用时补「✓ 已完成（N 个工具调用）」，不是发送后没反应', async () => {
+test('无正文：只有工具调用时补「✓ 已完成」，不是发送后没反应', async () => {
   const tools = fakeTools([{ name: 'struct.get_document', impact: 'read' }])
   const { chat } = scriptedChat([callReply(toolCall('c1', 'struct.get_document', {})), textReply('')])
   const { container } = mountPanel({
@@ -737,7 +746,7 @@ test('无正文：只有工具调用时补「✓ 已完成（N 个工具调用�
     row.className.split(/\s+/).includes('is-done'),
   )
   assert.ok(marker, '模型没写正文时必须出现完成标记')
-  assert.match(marker.textContent, /已完成（1 个工具调用）/)
+  assert.match(marker.textContent, /✓ 已完成/)
 })
 
 test('收起抽屉：运行与结果都不抢焦点；重新展开能看到完整对话', async () => {
@@ -838,9 +847,51 @@ test('历史：↑/↓ 在输入框为空时召回上一条/下一条命令（�
   inputAgain.dispatch('keydown', { key: 'ArrowUp' })
   assert.equal(inputAgain.value, '第二条')
 
-  const saved = JSON.parse(storage.getItem('bio-ai.command-history.v1'))
+  const saved = JSON.parse(storage.getItem('bio-ai.command-history.v1.default'))
   assert.deepEqual(saved, ['第一条', '第二条'])
   assert.ok(saved.length <= 50)
+})
+
+test('命令历史按 profile 隔离（P273）：同一浏览器里两个专业不互相召回', async () => {
+  const storage = createMemoryStorage()
+  const tools = fakeTools([{ name: 'struct.query_result', impact: 'read' }])
+  const { chat } = scriptedChat([textReply('完成')])
+  const arch = mountPanel({
+    chat,
+    getTools: () => tools,
+    storage,
+    getProfile: () => ({ profile: { id: 'arch-scheme' } }),
+  })
+  await sendCommand(
+    findByTag(arch.container, 'form')[0],
+    findByClass(arch.container, 'bio-ai-input')[0],
+    'arch 指令',
+  )
+  arch.unmount()
+  assert.deepEqual(
+    JSON.parse(storage.getItem('bio-ai.command-history.v1.arch-scheme')),
+    ['arch 指令'],
+  )
+  assert.equal(storage.getItem('bio-ai.command-history.v1.struct'), null)
+
+  const struct = mountPanel({
+    chat,
+    getTools: () => tools,
+    storage,
+    getProfile: () => ({ profile: { id: 'struct' } }),
+  })
+  const structInput = findByClass(struct.container, 'bio-ai-input')[0]
+  structInput.dispatch('keydown', { key: 'ArrowUp' })
+  assert.equal(structInput.value, '', 'struct 不召回 arch 的指令')
+  await sendCommand(findByTag(struct.container, 'form')[0], structInput, 'struct 指令')
+  assert.deepEqual(
+    JSON.parse(storage.getItem('bio-ai.command-history.v1.struct')),
+    ['struct 指令'],
+  )
+  assert.deepEqual(
+    JSON.parse(storage.getItem('bio-ai.command-history.v1.arch-scheme')),
+    ['arch 指令'],
+  )
 })
 
 /* ────────────────────────────── 键盘 ────────────────────────────── */

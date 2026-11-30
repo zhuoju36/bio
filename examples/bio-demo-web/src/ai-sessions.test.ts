@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { AiSessionError, AiSessionStore, createSessionId, isValidSessionId } from './ai-sessions.ts'
+import { AiSessionError, AiSessionStore, createSessionId, isValidProfileId, isValidSessionId } from './ai-sessions.ts'
 
 /**
  * 会话 / 事件日志的测试。
@@ -253,6 +253,31 @@ test('会话 id：只用允许字符；createSessionId 可被 pattern 接受；�
     assert.equal(store.has(id), false)
     store.create(id)
     assert.equal(store.has(id), true)
+  } finally {
+    await dispose()
+  }
+})
+
+test('会话按 profile 隔离（P273）：id 带 profile 段，快照与落盘都记住 profileId', async () => {
+  assert.equal(isValidProfileId('arch-scheme'), true)
+  assert.equal(isValidProfileId('struct'), true)
+  assert.equal(isValidProfileId('../evil'), false)
+  const structId = createSessionId('struct')
+  assert.match(structId, /^s-struct-[0-9a-f]{16}$/)
+  assert.equal(isValidSessionId(structId), true)
+  assert.equal(createSessionId('arch-scheme').startsWith('s-arch-scheme-'), true)
+  assert.equal(createSessionId().startsWith('s-anon-'), true)
+
+  const { store, dispose, dir } = await withStore()
+  try {
+    const snapshot = store.create(undefined, 'struct')
+    assert.equal(snapshot.profileId, 'struct')
+    assert.match(snapshot.id, /^s-struct-/)
+    store.setMessages(snapshot.id, [{ role: 'user', content: '结构你好' }])
+    await store.flush()
+    const reloaded = new AiSessionStore({ dir })
+    await reloaded.load()
+    assert.equal(reloaded.get(snapshot.id)?.profileId, 'struct')
   } finally {
     await dispose()
   }

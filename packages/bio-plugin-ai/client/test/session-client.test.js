@@ -9,8 +9,10 @@ import { test } from 'node:test'
 
 import {
   SESSION_STORAGE_KEY,
+  SESSION_STORAGE_KEY_PREFIX,
   createMemoryStorage,
   createSessionClient,
+  sessionStorageKey,
 } from '../session-client.js'
 
 /** 记录请求、按路由返回预设响应的假 fetch。 */
@@ -152,4 +154,51 @@ test('没有会话时 append/events/plan 不发请求；没有 fetch 时 ensure 
 
   const offline = createSessionClient({ fetch: null, storage: createMemoryStorage() })
   assert.equal(await offline.ensure(), null)
+})
+
+test('profile 隔离（P273）：storage 键与创建请求都带 profile，两个专业互不可见', async () => {
+  assert.equal(sessionStorageKey('struct'), `${SESSION_STORAGE_KEY_PREFIX}.struct`)
+  assert.equal(sessionStorageKey('arch-scheme'), `${SESSION_STORAGE_KEY_PREFIX}.arch-scheme`)
+  assert.equal(sessionStorageKey(''), SESSION_STORAGE_KEY)
+  assert.equal(sessionStorageKey('bad profile!'), SESSION_STORAGE_KEY, '非法 id 兜底 default')
+
+  const storage = createMemoryStorage()
+  const structFetch = fakeFetch({
+    'POST /api/ai/session': { body: sessionBody('s-struct-aaaaaaaa') },
+  })
+  const archFetch = fakeFetch({
+    'POST /api/ai/session': { body: sessionBody('s-arch-scheme-bbbbbbbb') },
+  })
+  const struct = createSessionClient({ fetch: structFetch.fetchImpl, storage, profileId: 'struct' })
+  const arch = createSessionClient({
+    fetch: archFetch.fetchImpl,
+    storage,
+    profileId: 'arch-scheme',
+  })
+  assert.equal(struct.storageKey, `${SESSION_STORAGE_KEY_PREFIX}.struct`)
+  assert.equal(arch.storageKey, `${SESSION_STORAGE_KEY_PREFIX}.arch-scheme`)
+
+  await struct.create()
+  await arch.create()
+  assert.deepEqual(structFetch.calls[0].body, { profileId: 'struct' })
+  assert.deepEqual(archFetch.calls[0].body, { profileId: 'arch-scheme' })
+  assert.equal(storage.getItem(`${SESSION_STORAGE_KEY_PREFIX}.struct`), 's-struct-aaaaaaaa')
+  assert.equal(
+    storage.getItem(`${SESSION_STORAGE_KEY_PREFIX}.arch-scheme`),
+    's-arch-scheme-bbbbbbbb',
+  )
+
+  // 新客户端的会话请求也带 profile，服务端据此拒绝跨专业 id。
+  const eventsFetch = fakeFetch({
+    'GET /api/ai/session/s-arch-scheme-bbbbbbbb/events': {
+      body: { events: [], cursor: 0, trimmedThrough: 0, truncated: false },
+    },
+  })
+  const resumed = createSessionClient({
+    fetch: eventsFetch.fetchImpl,
+    storage,
+    profileId: 'arch-scheme',
+  })
+  await resumed.ensure()
+  assert.match(eventsFetch.calls[0].url, /profileId=arch-scheme/)
 })

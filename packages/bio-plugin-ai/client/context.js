@@ -18,6 +18,19 @@
  * `selection` 选项）。
  */
 
+/**
+ * 工具影响面 → 界面标签（P273 起从已删除的 `proposal.js` 移到这里）。
+ *
+ * 影响面只用于工具清单的 title/颜色提示；写工具已自动应用，不再有
+ * “确认/提案”语义。
+ */
+export const IMPACT_LABELS = Object.freeze({
+  read: '只读',
+  reversible: '可撤销写',
+  irreversible: '不可恢复（模型会拒绝）',
+  unknown: '影响面未知',
+})
+
 /** 判断"可能是 getter / 函数 / 值"的字段并安全读取。 */
 function readField(target, key) {
   if (target === null || target === undefined) return undefined

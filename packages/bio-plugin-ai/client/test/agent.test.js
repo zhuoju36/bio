@@ -139,18 +139,8 @@ test('空参写调用：不生成提案卡、不调用工具，可操作错误�
   assert.match(payload.error, /缺少参数/)
 })
 
-test('合法写调用：生成提案（影响文案来自 preview），应用后才真正调工具', async () => {
-  const tools = fakeTools({
-    preview: async () => ({
-      target: '整个模型',
-      changes: [
-        { field: 'px', to: '0' },
-        { field: 'py', to: '0' },
-        { field: 'pz', to: '1' },
-      ],
-      impact: '将平移 2 个构件（Δt = (0, 0, 1) m）；一条命令 = 一步撤销',
-    }),
-  })
+test('合法写调用：自动应用（无提案/无确认），工具带 confirmed=true', async () => {
+  const tools = fakeTools()
   const events = []
   let step = 0
   const agent = createAgent({
@@ -163,19 +153,135 @@ test('合法写调用：生成提案（影响文案来自 preview），应用后
     },
   })
 
-  const paused = await agent.run('整个模型向上移动 1m', { onEvent: (event) => events.push(event) })
-  assert.equal(paused.status, 'proposal')
-  assert.equal(tools.calls.length, 0, '提案阶段不执行工具')
-  const proposal = events.find((event) => event.type === 'proposal')?.proposal
-  assert.ok(proposal)
-  assert.equal(proposal.impactText, '将平移 2 个构件（Δt = (0, 0, 1) m）；一条命令 = 一步撤销')
-  assert.deepEqual(proposal.changes.map((change) => change.field), ['px', 'py', 'pz'])
-
-  const applied = await agent.apply()
-  assert.equal(applied.status, 'done')
-  assert.equal(tools.calls.length, 1)
+  const result = await agent.run('整个模型向上移动 1m', { onEvent: (event) => events.push(event) })
+  assert.equal(result.status, 'done')
+  assert.equal(tools.calls.length, 1, '写工具在第一步就执行（不再等应用）')
   assert.equal(tools.calls[0].name, 'struct.translate_members')
   assert.deepEqual(tools.calls[0].args, { dx: 0, dy: 0, dz: 1 })
+  assert.deepEqual(tools.calls[0].options, { confirmed: true }, 'confirmed 由策略层注入，模型不能自己放行')
+  assert.equal(events.filter((event) => event.type === 'proposal').length, 0, '不再有提案事件')
+  assert.equal(events.filter((event) => event.type === 'confirm').length, 0, '不再有确认事件')
+  assert.equal(result.writesApplied, 1)
+})
+
+test('安全边界：导出 / run_script / 会话态 / 非文档命名空间一律拒绝，工具一次都不调', async () => {
+  const declarations = [
+    { name: 'cad.export_3dm', impact: 'reversible' },
+    { name: 'cad.run_script', impact: 'reversible' },
+    { name: 'cad.select_objects', impact: 'reversible' },
+    { name: 'file.write', impact: 'reversible' },
+    { name: 'cad.delete_objects', impact: 'irreversible' },
+  ]
+  const tools = fakeTools({ declarations })
+  const events = []
+  const requests = []
+  let step = 0
+  const agent = createAgent({
+    tools,
+    chat: async (request) => {
+      requests.push(request)
+      step += 1
+      if (step === 1) {
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            tool_calls: ['cad_export_3dm', 'cad_run_script', 'cad_select_objects', 'file_write'].map(
+              (name, index) => ({
+                id: `c${index}`,
+                type: 'function',
+                function: { name, arguments: '{}' },
+              }),
+            ),
+          },
+        }
+      }
+      return textReply('这些操作被拒绝了。')
+    },
+  })
+
+  const result = await agent.run('导出并清空', { onEvent: (event) => events.push(event) })
+  assert.equal(result.status, 'done')
+  assert.equal(tools.calls.length, 0, '被拒绝的调用不能碰工具')
+  assert.equal(events.filter((event) => event.type === 'tool' && event.rejected === true).length, 4)
+  const toolMessages = (requests[1]?.messages ?? []).filter((message) => message.role === 'tool')
+  assert.equal(toolMessages.length, 4, '每个被拒绝的调用都要回一条配对的 tool 消息')
+  for (const message of toolMessages) {
+    const payload = JSON.parse(message.content)
+    assert.equal(payload.ok, false)
+    assert.equal(payload.rejected, true)
+    assert.match(payload.error, /已拒绝/)
+  }
+
+  // cad.delete_objects 是唯一例外：声明 irreversible，但由文档 store 的 undo
+  // 兜底，属于“可 undo 的文档写”，自动应用并带 confirmed。
+  let deleteStep = 0
+  const deleteTools = fakeTools({ declarations })
+  const deleteAgent = createAgent({
+    tools: deleteTools,
+    chat: async () => {
+      deleteStep += 1
+      return deleteStep === 1
+        ? callReply('cad_delete_objects', { ids: ['cv-1'] })
+        : textReply('删掉了。')
+    },
+  })
+  const deleted = await deleteAgent.run('删掉这个圆')
+  assert.equal(deleted.status, 'done')
+  assert.equal(deleteTools.calls.length, 1)
+  assert.equal(deleteTools.calls[0].name, 'cad.delete_objects')
+  assert.deepEqual(deleteTools.calls[0].options, { confirmed: true })
+  assert.equal(deleteTools.calls[0].args.ids[0], 'cv-1')
+})
+
+test('上下文预算：工具结果截断、被省略的历史进系统提示、动态上下文每步刷新', async () => {
+  const declarations = [{ name: 'struct.get_document', impact: 'read' }]
+  const bigValue = { members: Array.from({ length: 400 }, (_, index) => ({ id: index, name: `M${index}` })) }
+  const tools = fakeTools({ declarations })
+  tools.call = async (name, args, options) => {
+    tools.calls.push({ name, args, options })
+    return { ok: true, value: bigValue, content: [{ type: 'text', text: '大结果' }] }
+  }
+  const requests = []
+  const prompts = []
+  let step = 0
+  const agent = createAgent({
+    tools,
+    maxSteps: 4,
+    buildSystemPrompt: ({ step: current }) => {
+      prompts.push(current)
+      return `系统提示 v${current}`
+    },
+    chat: async (request) => {
+      requests.push(request)
+      step += 1
+      if (step === 1) {
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            tool_calls: [
+              { id: 'c1', type: 'function', function: { name: 'struct_get_document', arguments: '{}' } },
+            ],
+          },
+        }
+      }
+      return textReply('读完了。')
+    },
+  })
+
+  await agent.run('读一下文档')
+  assert.deepEqual(prompts.slice(0, 2), [1, 2], '每次模型调用前重建系统提示（动态上下文刷新）')
+
+  const toolMessage = (requests[1]?.messages ?? []).find((message) => message.role === 'tool')
+  assert.ok(toolMessage)
+  assert.ok(toolMessage.content.length < 8192, '工具结果必须落在预算内')
+  const payload = JSON.parse(toolMessage.content)
+  assert.equal(payload.truncated, true)
+  assert.equal(typeof payload.head, 'string')
+  assert.equal(typeof payload.tail, 'string')
+  assert.ok(payload.originalChars > 8192)
+  assert.ok(!toolMessage.content.includes('M200'), '中间被裁剪的原始大 JSON 不能进历史')
 })
 
 test('只读工具不受必填校验影响：空参仍直接执行（结果里另有领域错误）', async () => {

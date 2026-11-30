@@ -33,6 +33,20 @@ import type {
 /** 会话 id 的合法形状（同时用于文件名，必须排除路径分隔符与 `..`）。 */
 export const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{6,64}$/
 
+/**
+ * profile id 的合法形状（写进会话 id 与文件内容）。
+ *
+ * 会话按专业隔离：id 里带 profile 段（`s-struct-<hex>`），并且落盘的
+ * `profileId` 会在路由层与请求的 `?profileId=` 对账——两个专业不会因为
+ * 本地存储被复制/手改而互相读到对方的会话。
+ */
+export const PROFILE_ID_PATTERN = /^[A-Za-z0-9_-]{1,32}$/
+
+/** 是否是合法 profile id。 */
+export function isValidProfileId(value: unknown): value is string {
+  return typeof value === 'string' && PROFILE_ID_PATTERN.test(value)
+}
+
 /** 事件类型。前 13 个是规格要求，后 4 个用于队列 / 复核 / 会话备注。 */
 export const AI_EVENT_TYPES = [
   'turn_started',
@@ -83,6 +97,8 @@ export interface LastTurnState {
 /** 快照（GET /api/ai/session/:id）。 */
 export interface AiSessionSnapshot {
   readonly id: string
+  /** 创建该会话的 profile；旧会话（P273 之前）可能没有这个字段。 */
+  readonly profileId?: string
   readonly createdAt: string
   readonly updatedAt: string
   /** `running` = 有在途 step；`stopped` = 最近一次 turn 被停止；否则 `idle`。 */
@@ -154,6 +170,8 @@ const MESSAGE_LIMIT = 400
 /** 内部记录：对外只给快照，避免路由/测试改到内部状态。 */
 interface SessionRecord {
   id: string
+  /** 创建时绑定的 profile id（P273：会话按专业隔离）。 */
+  profileId?: string
   createdAt: string
   updatedAt: string
   messages: ChatMessage[]
@@ -178,12 +196,18 @@ export function isValidSessionId(value: unknown): value is string {
   return typeof value === 'string' && SESSION_ID_PATTERN.test(value)
 }
 
-/** 生成一个会话 id（`s-` + 16 位十六进制，满足上面的 pattern）。 */
-export function createSessionId(): string {
+/**
+ * 生成一个会话 id：`s-<profile>-<16 位十六进制>`（无 profile 时为 `s-anon-…`）。
+ *
+ * 把 profile 写进 id 本身就是一层隔离：即使某处错误地复用了另一个专业的
+ * localStorage id，服务端也能从 id / 记录里的 `profileId` 识别出不匹配。
+ */
+export function createSessionId(profileId?: string): string {
   const bytes = new Uint8Array(8)
   globalThis.crypto.getRandomValues(bytes)
   const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('')
-  return `s-${hex}`
+  const segment = isValidProfileId(profileId) ? profileId.toLowerCase() : 'anon'
+  return `s-${segment}-${hex}`
 }
 
 /** 事件类型是否已知（未知类型仍然保存——向前兼容，只是单测里可断言）。 */
@@ -272,6 +296,7 @@ function recordFromDisk(raw: unknown, fallbackId: string): SessionRecord | null 
   events.sort((left, right) => left.seq - right.seq)
   const record: SessionRecord = {
     id,
+    ...(isValidProfileId(parsed['profileId']) ? { profileId: parsed['profileId'] } : {}),
     createdAt: typeof parsed['createdAt'] === 'string' ? parsed['createdAt'] : new Date(0).toISOString(),
     updatedAt: typeof parsed['updatedAt'] === 'string' ? parsed['updatedAt'] : new Date(0).toISOString(),
     messages: normalizeMessages(parsed['messages']),
@@ -347,7 +372,7 @@ export class AiSessionStore {
   }
 
   /** 创建（或按 id 恢复）一个会话。id 非法时抛 `invalid-id`。 */
-  create(id?: string): AiSessionSnapshot {
+  create(id?: string, profileId?: string): AiSessionSnapshot {
     if (id !== undefined) {
       if (!isValidSessionId(id)) {
         throw new AiSessionError('invalid-id', '会话 id 只能包含字母、数字、下划线与短横线，长度 6–64。')
@@ -359,10 +384,12 @@ export class AiSessionStore {
         return this.snapshot(existing.id)
       }
     }
-    const sessionId = id ?? createSessionId()
+    const normalizedProfile = isValidProfileId(profileId) ? profileId : undefined
+    const sessionId = id ?? createSessionId(normalizedProfile)
     const at = this.now().toISOString()
     const record: SessionRecord = {
       id: sessionId,
+      ...(normalizedProfile === undefined ? {} : { profileId: normalizedProfile }),
       createdAt: at,
       updatedAt: at,
       messages: [],
@@ -739,6 +766,7 @@ export class AiSessionStore {
     const payload = JSON.stringify({
       version: 1,
       id: record.id,
+      profileId: record.profileId ?? null,
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
       messages: record.messages,
@@ -780,6 +808,7 @@ export class AiSessionStore {
           : 'idle'
     return {
       id: record.id,
+      ...(record.profileId === undefined ? {} : { profileId: record.profileId }),
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
       status,
