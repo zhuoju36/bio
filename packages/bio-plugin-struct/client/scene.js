@@ -22,7 +22,6 @@ import {
   arrowsOnQuad,
   forceArrow,
   helixPoints,
-  memberFrame,
   normalize,
   plateSolid,
   supportAxesTriad,
@@ -359,30 +358,127 @@ export function gradientTexture(top = '#0d1218', bottom = '#0b1015') {
 }
 
 /**
- * 构件截面盒（真三维尺寸）。
+ * 由二维截面轮廓构造**单位长度**棱柱的几何缓存。
  *
- * `BoxGeometry(x=length, y=b, z=h)` + 以 `(axis, width, height)` 为列的旋转矩阵：
- * 盒子的局部 x 沿杆轴、y 沿截面宽（`bDir`）、z 沿截面高。于是 300×600 的梁
- * 在 3D 里是 0.3 宽、0.6 深，而不是一个正方形。
+ * 为什么是单位长度而不是“按每根构件长度建几何”：
+ *  - 同一份截面的几何可以给成千上万根构件复用（100k 构件只多几千个
+ *    `Mesh`，几何只有“不同截面”那么多份）；
+ *  - 长度用 `mesh.scale.z` 表达，three 的法线矩阵会自动按非均匀缩放修正，
+ *    侧面/端面法线仍然正确；
+ *  - 缓存键是 `profile.key`（形状 + 参数 + outline），参数顺序不同不会重复建。
  *
- * @param {{id:number, from:number[], to:number[], bDir?:number[]}} member
- * @param {{b:number, h:number}} size
- * @param {THREE.Material} material
- * @returns {{mesh: THREE.Mesh, frame: object}|null}
+ * 圆环 / 箱形用 `Shape + holes`（孔洞朝向在 `section-profile.js` 里已统一成
+ * 顺时针），三角化交给 three 的 Earcut；H / 槽钢 / 角钢 / Z 是凹多边形，
+ * 沿轮廓挤出，不再用外接矩形近似。
+ *
+ * 缓存上限之外**不驱逐**：正在被 `Mesh` 引用的几何被 dispose 会让画面突然
+ * 缺构件。超过上限时新轮廓不缓存（`shared=false`，随 Mesh 一起释放），
+ * 保证“缓存满”只损失复用、不破坏正在显示的模型。
+ *
+ * @param {{maxEntries?: number}} [options]
+ * @returns {{geometry: (profile: object) => THREE.BufferGeometry,
+ *            size: () => number, dispose: () => void}}
  */
-export function buildMemberMesh(member, size, material) {
-  const frame = memberFrame(member)
-  if (frame === null || !(frame.length > 1e-6)) return null
-  const geometry = new THREE.BoxGeometry(frame.length, size.b, size.h)
+export function createSectionGeometryCache(options = {}) {
+  const maxEntries =
+    Number.isFinite(options.maxEntries) && options.maxEntries > 0
+      ? Math.floor(options.maxEntries)
+      : 512
+  const entries = new Map()
+
+  const build = (profile) => {
+    if (
+      profile === null ||
+      typeof profile !== 'object' ||
+      !Array.isArray(profile.outline) ||
+      profile.outline.length < 3
+    ) {
+      return null
+    }
+    const shape = new THREE.Shape(
+      profile.outline.map((point) => new THREE.Vector2(point[0], point[1])),
+    )
+    if (Array.isArray(profile.holes) && profile.holes.length > 0) {
+      shape.holes = profile.holes.map(
+        (ring) => new THREE.Path(ring.map((point) => new THREE.Vector2(point[0], point[1]))),
+      )
+    }
+    const geometry = new THREE.ExtrudeGeometry(shape, {
+      depth: 1,
+      bevelEnabled: false,
+      steps: 1,
+      curveSegments: 1,
+    })
+    // 单位棱柱沿 +z 从 0 挤到 1；平移半格让中点在原点，`mesh.scale.z = 杆长`
+    // 之后两端正好落在 frame.from / frame.to。
+    geometry.translate(0, 0, -0.5)
+    geometry.computeBoundingBox()
+    geometry.computeBoundingSphere()
+    geometry.userData.shared = true
+    return geometry
+  }
+
+  return {
+    geometry(profile) {
+      const key = profile !== null && typeof profile === 'object' ? profile.key : undefined
+      if (typeof key !== 'string' || key === '') {
+        // 没有稳定键的轮廓不进缓存；几何随 Mesh 一起释放。
+        const geometry = build(profile)
+        if (geometry !== null) geometry.userData.shared = false
+        return geometry
+      }
+      const cached = entries.get(key)
+      if (cached !== undefined) return cached
+      const geometry = build(profile)
+      if (geometry === null) return null
+      if (entries.size < maxEntries) {
+        entries.set(key, geometry)
+      } else {
+        // 缓存满：这次不缓存，交给 Mesh 自己释放（不驱逐正在使用的几何）。
+        geometry.userData.shared = false
+      }
+      return geometry
+    },
+    size: () => entries.size,
+    dispose() {
+      for (const geometry of entries.values()) geometry.dispose()
+      entries.clear()
+    },
+  }
+}
+
+/**
+ * 实体构件：按**真实截面轮廓**沿杆轴挤出的棱柱。
+ *
+ * 局部坐标映射与旧盒子一致：`x` 沿截面宽（`bDir`）、`y` 沿截面高（`hDir`）、
+ * `z` 沿杆轴；剖面已在 `section-profile.js` 平移成形心，因此形心落在杆轴上。
+ * `frame` 由 `geometry.js` 的 `memberSolidFrame` 给出，已经吃了 i/j 端部
+ * 全局偏移并按 beta 定了截面朝向；这里只负责“轮廓 → 几何 → 摆放”。
+ *
+ * @param {object|null} frame {@link memberFrame} 的实体版（含偏移后的端点）
+ * @param {object|null} profile `section-profile.js` 的二维轮廓
+ * @param {THREE.Material} material
+ * @param {ReturnType<typeof createSectionGeometryCache>} geometries 几何缓存
+ * @returns {{mesh: THREE.Mesh, frame: object}|null} 零长 / 无轮廓时 `null`
+ */
+export function buildMemberMesh(frame, profile, material, geometries) {
+  if (frame === null || typeof frame !== 'object') return null
+  if (!(frame.length > 1e-6)) return null
+  const geometry = geometries.geometry(profile)
+  if (geometry === null) return null
   const mesh = new THREE.Mesh(geometry, material)
   mesh.position.set(frame.center[0], frame.center[1], frame.center[2])
   const basis = new THREE.Matrix4().makeBasis(
-    new THREE.Vector3(...frame.basis.axis),
     new THREE.Vector3(...frame.basis.width),
     new THREE.Vector3(...frame.basis.height),
+    new THREE.Vector3(...frame.basis.axis),
   )
   mesh.quaternion.setFromRotationMatrix(basis)
-  mesh.userData.memberId = member.id
+  mesh.scale.set(1, 1, frame.length)
+  if (profile !== null && typeof profile === 'object') {
+    if (typeof profile.shape === 'string') mesh.userData.sectionShape = profile.shape
+    if (typeof profile.key === 'string') mesh.userData.sectionKey = profile.key
+  }
   return { mesh, frame }
 }
 
@@ -800,6 +896,15 @@ export function buildForceFlag(flag, palette) {
  * @param {THREE.Material} cloudMaterial
  */
 export function paintUtilization(mesh, color, cloudMaterial) {
+  // 截面几何是**按截面缓存共享**的：云图把构件颜色烘焙进 position 同长的
+  // color attribute，如果直接写共享几何，会给所有同截面构件一起染色。
+  // 云图路径先克隆一份“这一根自己的”几何（不共享、随 Mesh 释放）；普通
+  // 材质路径仍共用缓存，不受影响。
+  if (mesh.geometry.userData?.shared === true) {
+    const cloned = mesh.geometry.clone()
+    cloned.userData.shared = false
+    mesh.geometry = cloned
+  }
   const position = mesh.geometry.getAttribute('position')
   if (position === undefined) return
   const colors = new Float32Array(position.count * 3)
@@ -899,7 +1004,7 @@ export function planeQuaternion(plane) {
  * 线框构件批次：**一个 `LineSegments`** 装下全部构件（每根 2 个顶点）。
  *
  * 10 万构件 = 20 万顶点、一份 `Float32Array`、一次 draw call——这是"点线
- * 模式能打开大模型"的全部秘密。绝不在这里按构件建 `BoxGeometry`。
+ * 模式能打开大模型"的全部秘密。绝不在这里按构件建实体几何。
  *
  * @param {readonly object[]} members `wire.js` 的构件描述符（端点 + 柱/梁类型）
  * @param {{selectedId?:number|null, inactiveIds?:Iterable<number>, kindOf?:Function,
