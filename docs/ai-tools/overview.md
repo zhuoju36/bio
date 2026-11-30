@@ -20,7 +20,8 @@
 ## 3. 工具全景（按用途，真实名）
 
 - 手册：`help.list`、`help.get`。
-- 读文档/定位：`struct.get_document`、`struct.get_member`、`struct.list_joints`、`struct.list_loads`、`struct.query_result`。
+- 读文档/定位：`struct.get_document`、`struct.get_member`、`struct.list_joints`、`struct.list_loads`、`struct.list_definitions`、`struct.query_result`。
+- 定义（材料/截面/样式/工况/组合）：`struct.add_material` / `struct.update_material` / `struct.delete_material`、`struct.add_section` / `struct.update_section` / `struct.delete_section`、`struct.add_load_pattern` / `struct.update_load_pattern` / `struct.delete_load_pattern`、`struct.add_load_case` / `struct.update_load_case` / `struct.delete_load_case`、`struct.add_combination` / `struct.update_combination` / `struct.delete_combination`。
 - 几何移动与旋转：`struct.translate_members`（整体或指定构件平移；可选 `mode` 联动/拆开）、`struct.move_joint`（移动一个坐标簇）、`struct.rotate_members`（绕任意轴旋转，角度用度）。
 - 构件：`struct.add_member`、`struct.update_member`、`struct.update_members`、`struct.delete_members`。
 - 荷载：`struct.add_load`、`struct.add_span_point_load`（跨内集中力，自动打断构件）、`struct.remove_load`。
@@ -32,8 +33,9 @@
 
 1. `struct.query_result`：有没有结果、是否过期、能否分析。避免引用旧数值。
 2. `struct.get_document`：构件 id、工况/组合清单、各类计数；需要时用 `include` 附加节点/支座/荷载汇总。
-3. 按目标再用 `struct.get_member` / `struct.list_joints` / `struct.list_loads` 拿准确旧值与坐标。
-4. 写之前想清楚“一条命令 = 一步撤销”；批量与整体操作优先用专用批量工具。
+3. 要改定义（材料/截面/样式/工况/组合）时先 `struct.list_definitions` 拿真实 id / 名字 / 参数，不要猜 id 或尺寸。
+4. 按目标再用 `struct.get_member` / `struct.list_joints` / `struct.list_loads` 拿准确旧值与坐标。
+5. 写之前想清楚“一条命令 = 一步撤销”；批量与整体操作优先用专用批量工具。
 
 ## 5. 写操作语义（确认、撤销、锁定）
 
@@ -52,4 +54,4 @@
 
 ## 相关工具（真实名）
 
-`help.list`、`help.get`、`struct.get_document`、`struct.get_member`、`struct.list_joints`、`struct.list_loads`、`struct.query_result`、`struct.run`、`struct.check`、`struct.translate_members`、`struct.rotate_members`、`struct.move_joint`、`struct.update_member`、`struct.update_members`、`struct.add_member`、`struct.delete_members`、`struct.add_load`、`struct.remove_load`、`struct.undo`、`struct.redo`、`struct.open`、`struct.save`、`struct.export_results`、`struct.export_model`、`struct.run_staged`、`struct.capacity`
+`help.list`、`help.get`、`struct.get_document`、`struct.get_member`、`struct.list_joints`、`struct.list_loads`、`struct.list_definitions`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.query_result`、`struct.run`、`struct.check`、`struct.translate_members`、`struct.rotate_members`、`struct.move_joint`、`struct.update_member`、`struct.update_members`、`struct.add_member`、`struct.delete_members`、`struct.add_load`、`struct.remove_load`、`struct.undo`、`struct.redo`、`struct.open`、`struct.save`、`struct.export_results`、`struct.export_model`、`struct.run_staged`、`struct.capacity`
