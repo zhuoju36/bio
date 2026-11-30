@@ -39,8 +39,11 @@ constexpr int kMaxMeshToBrepTriangles = 10'000;
 /** 一个会话里的句柄表；句柄 id 只在本次进程生命周期内有效。 */
 struct Session {
   std::map<std::string, TopoDS_Shape> shapes;
+  /** K3 body：与 shapes 分开命名空间（`body-N`），dispose 只释放这里。 */
+  std::map<std::string, TopoDS_Shape> bodies;
   std::map<std::string, Handle(Geom_BSplineSurface)> surfaces;
   int shapeSequence = 0;
+  int bodySequence = 0;
   int surfaceSequence = 0;
   int faceSequence = 0;
 };
@@ -66,6 +69,16 @@ class Sidecar {
   json setSurfacePole(const json& params);
   json rebuildFace(const json& params);
   json meshToBrep(const json& params);
+
+  /* K3：完整 SolidKernel 核心方法（body 句柄与 shapes 分开）。 */
+  json createBody(const json& params);
+  json booleanBody(const json& params);
+  json transformBody(const json& params);
+  json tessellateBody(const json& params);
+  json queryBody(const json& params);
+  json disposeBody(const json& params);
+  json importBody(const json& params);
+  json exportBody(const json& params);
 
   Session& requireSession(const json& params);
   const Session& requireSession(const json& params) const;

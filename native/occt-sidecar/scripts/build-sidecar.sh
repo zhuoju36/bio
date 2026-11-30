@@ -61,5 +61,5 @@ echo "[sidecar] 完成：$(ls -lh "${BIN}" | awk '{print $5}')  ${BIN}"
 echo
 echo "运行真机测试："
 echo "  BIO_OCCT_NATIVE_BIN=${BIN} node --test packages/bio-occt-native/src/native.integration.test.ts"
-echo "启用原生后端（K2 只到探测/最小几何，完整 SolidKernel 在 K3）："
+echo "启用原生后端（K3：完整 SolidKernel 核心已绑定）："
 echo "  BIO_GEOMETRY_RUNTIME=native BIO_OCCT_NATIVE_BIN=${BIN} pnpm run demo:web"

@@ -12,19 +12,26 @@
 
 #include "geometry.hpp"
 
+#include "base64.hpp"
 #include "errors.hpp"
 
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCone.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
@@ -33,9 +40,11 @@
 #include <GCPnts_QuasiUniformDeflection.hxx>
 #include <GProp_GProps.hxx>
 #include <Geom_BSplineSurface.hxx>
+#include <IntCurvesFace_ShapeIntersector.hxx>
 #include <Poly_Triangle.hxx>
 #include <Poly_Triangulation.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
+#include <Standard_Failure.hxx>
 #include <TColStd_Array1OfInteger.hxx>
 #include <TColStd_Array1OfReal.hxx>
 #include <TColStd_Array2OfReal.hxx>
@@ -50,6 +59,10 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Shell.hxx>
+#include <gp_Ax1.hxx>
+#include <gp_Dir.hxx>
+#include <gp_Lin.hxx>
+#include <gp_Mat.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
@@ -57,6 +70,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <sstream>
 #include <string>
@@ -90,6 +104,14 @@ void requireDeflection(double deflection) {
   requirePositive(deflection, "deflection");
   if (deflection > 1.0e3) {
     fail("sidecar-invalid-parameter", "deflection 过大（> 1000 m），请检查单位。");
+  }
+}
+
+/** 角度偏差必须在 (0, π) 内：0 会让 BRepMesh 永远细分，π 以上没有意义。 */
+void requireAngle(double angle) {
+  constexpr double kPi = 3.14159265358979323846;
+  if (!std::isfinite(angle) || angle <= 0.0 || angle >= kPi) {
+    fail("sidecar-invalid-parameter", "angle 必须在 (0, π) 内（弧度）。");
   }
 }
 
@@ -142,9 +164,13 @@ struct MeshResult {
   int faceCount;
 };
 
-MeshResult buildMesh(const TopoDS_Shape& shape, double deflection, int maxTriangles) {
+MeshResult buildMesh(const TopoDS_Shape& shape,
+                     double deflection,
+                     double angle,
+                     int maxTriangles) {
   requireDeflection(deflection);
-  BRepMesh_IncrementalMesh mesher(shape, deflection, Standard_False, 0.5, Standard_False);
+  requireAngle(angle);
+  BRepMesh_IncrementalMesh mesher(shape, deflection, Standard_False, angle, Standard_False);
   if (!mesher.IsDone()) {
     fail("sidecar-operation-failed", "BRepMesh 三角剖分失败（形状可能退化）。");
   }
@@ -256,7 +282,7 @@ json tessellationResult(const TopoDS_Shape& shape,
                         bool withVolume,
                         int maxTriangles,
                         const std::string& shapeId) {
-  MeshResult meshed = buildMesh(shape, deflection, maxTriangles);
+  MeshResult meshed = buildMesh(shape, deflection, 0.5, maxTriangles);
   const Bounds bounds = computeBounds(shape);
   const std::size_t triangleCount = static_cast<std::size_t>(meshed.mesh["indices"].size()) / 3;
   json result = {
@@ -676,39 +702,6 @@ TriangleMeshData parseTriangleMesh(const json& mesh, int maxTriangles) {
   return result;
 }
 
-/** 标准 base64（BRep 文本是 UTF-8/ASCII 字节；协议只传 JSON 字符串）。 */
-std::string base64Encode(const std::string& bytes) {
-  static constexpr char kTable[] =
-      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  std::string encoded;
-  encoded.reserve(((bytes.size() + 2) / 3) * 4);
-  std::size_t index = 0;
-  while (index + 2 < bytes.size()) {
-    const auto b0 = static_cast<unsigned char>(bytes[index]);
-    const auto b1 = static_cast<unsigned char>(bytes[index + 1]);
-    const auto b2 = static_cast<unsigned char>(bytes[index + 2]);
-    encoded.push_back(kTable[b0 >> 2]);
-    encoded.push_back(kTable[((b0 & 0x03) << 4) | (b1 >> 4)]);
-    encoded.push_back(kTable[((b1 & 0x0f) << 2) | (b2 >> 6)]);
-    encoded.push_back(kTable[b2 & 0x3f]);
-    index += 3;
-  }
-  const std::size_t rest = bytes.size() - index;
-  if (rest == 1) {
-    const auto b0 = static_cast<unsigned char>(bytes[index]);
-    encoded.push_back(kTable[b0 >> 2]);
-    encoded.push_back(kTable[(b0 & 0x03) << 4]);
-    encoded.append("==");
-  } else if (rest == 2) {
-    const auto b0 = static_cast<unsigned char>(bytes[index]);
-    const auto b1 = static_cast<unsigned char>(bytes[index + 1]);
-    encoded.push_back(kTable[b0 >> 2]);
-    encoded.push_back(kTable[((b0 & 0x03) << 4) | (b1 >> 4)]);
-    encoded.push_back(kTable[(b1 & 0x0f) << 2]);
-    encoded.push_back('=');
-  }
-  return encoded;
-}
 
 /**
  * 唯一子形状计数（不是遍历次数）。
@@ -813,7 +806,493 @@ json edgePolyline(const TopoDS_Edge& edge, double deflection) {
   return points;
 }
 
+/**
+ * 网格边折线 + 相邻面（0 基，与 `faceOfTriangle` 的 face 顺序一致）。
+ *
+ * 与 `meshToBrep` 的 topology.edges 是同一条思路；body tessellate 也要让
+ * 调用方能画硬边/做拾取，否则前端只能拿到三角形、拿不到 B-Rep 边。
+ */
+json meshEdgesJson(const TopoDS_Shape& shape, double deflection) {
+  TopTools_DataMapOfShapeInteger faceIndex;
+  int nextFaceIndex = 0;
+  for (TopExp_Explorer explorer(shape, TopAbs_FACE); explorer.More(); explorer.Next()) {
+    faceIndex.Bind(explorer.Current(), nextFaceIndex);
+    ++nextFaceIndex;
+  }
+  TopTools_IndexedMapOfShape edgeMap;
+  TopExp::MapShapes(shape, TopAbs_EDGE, edgeMap);
+  TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+  TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+
+  json edges = json::array();
+  for (int index = 1; index <= edgeMap.Extent(); ++index) {
+    const TopoDS_Edge& edge = TopoDS::Edge(edgeMap(index));
+    std::vector<int> adjacent;
+    if (edgeFaces.Contains(edge)) {
+      for (const TopoDS_Shape& face : edgeFaces.FindFromKey(edge)) {
+        if (faceIndex.IsBound(face)) adjacent.push_back(faceIndex.Find(face));
+      }
+    }
+    std::sort(adjacent.begin(), adjacent.end());
+    edges.push_back({
+        {"points", edgePolyline(edge, deflection)},
+        {"faceIds", adjacent},
+    });
+  }
+  return edges;
+}
+
 }  // namespace
+
+/* ─────────────────────── body（K3 完整 SolidKernel 核心） ─────────────────────── */
+
+namespace {
+
+double requireArrayNumber(const json& value, const std::string& what) {
+  if (!value.is_number()) {
+    fail("sidecar-invalid-parameter", what + " 必须是数值。");
+  }
+  const double number = value.get<double>();
+  requireFinite(number, what);
+  return number;
+}
+
+std::array<double, 3> requirePoint(const json& value, const std::string& what) {
+  if (!value.is_array() || value.size() != 3) {
+    fail("sidecar-invalid-parameter", what + " 必须是 3 个数值的数组。");
+  }
+  std::array<double, 3> point{};
+  for (std::size_t index = 0; index < 3; ++index) {
+    point[index] = requireArrayNumber(value[index], what);
+  }
+  return point;
+}
+
+int topoFaceIndex(const TopoDS_Shape& shape, const TopoDS_Face& target) {
+  int index = 0;
+  for (TopExp_Explorer explorer(shape, TopAbs_FACE); explorer.More(); explorer.Next()) {
+    const TopoDS_Face face = TopoDS::Face(explorer.Current());
+    if (face.IsSame(target)) return index;
+    ++index;
+  }
+  return -1;
+}
+
+void appendUint16LE(std::string& out, std::uint16_t value) {
+  out.push_back(static_cast<char>(value & 0xff));
+  out.push_back(static_cast<char>((value >> 8) & 0xff));
+}
+
+void appendUint32LE(std::string& out, std::uint32_t value) {
+  out.push_back(static_cast<char>(value & 0xff));
+  out.push_back(static_cast<char>((value >> 8) & 0xff));
+  out.push_back(static_cast<char>((value >> 16) & 0xff));
+  out.push_back(static_cast<char>((value >> 24) & 0xff));
+}
+
+void appendFloatLE(std::string& out, double value) {
+  const float single = static_cast<float>(value);
+  std::uint32_t bits = 0;
+  static_assert(sizeof(float) == sizeof(std::uint32_t), "STL 需要 32 位 float");
+  std::memcpy(&bits, &single, sizeof(bits));
+  appendUint32LE(out, bits);
+}
+
+}  // namespace
+
+TopoDS_Shape makePrimitive(const std::string& kind,
+                           const std::vector<double>& size,
+                           const std::array<double, 3>& position) {
+  for (const double value : position) requireFinite(value, "position");
+  auto requireSize = [&size](std::size_t index, bool allowZero) -> double {
+    if (index >= size.size()) {
+      fail("sidecar-invalid-parameter", "size 的分量不足（按 kind 需要更多项）。");
+    }
+    const double value = size[index];
+    requireFinite(value, "size");
+    if (allowZero ? value < 0.0 : value <= 0.0) {
+      fail("sidecar-invalid-parameter",
+           std::string("size[") + std::to_string(index) + "] 必须" +
+               (allowZero ? "非负" : "大于 0") + "。");
+    }
+    return value;
+  };
+
+  TopoDS_Shape shape;
+  if (kind == "box") {
+    const double dx = requireSize(0, false);
+    const double dy = requireSize(1, false);
+    const double dz = requireSize(2, false);
+    shape = BRepPrimAPI_MakeBox(dx, dy, dz).Shape();
+  } else if (kind == "cylinder") {
+    const double radius = requireSize(0, false);
+    const double height = requireSize(1, false);
+    shape = BRepPrimAPI_MakeCylinder(radius, height).Shape();
+  } else if (kind == "cone") {
+    const double radius1 = requireSize(0, false);
+    const double radius2 = requireSize(1, true);
+    const double height = requireSize(2, false);
+    shape = BRepPrimAPI_MakeCone(radius1, radius2, height).Shape();
+  } else if (kind == "sphere") {
+    const double radius = requireSize(0, false);
+    shape = BRepPrimAPI_MakeSphere(radius).Shape();
+  } else {
+    fail("sidecar-invalid-parameter",
+         "未知基本体 kind：" + kind + "（可选 box / cylinder / cone / sphere）。");
+  }
+  if (shape.IsNull()) {
+    fail("sidecar-operation-failed", "基本体构造返回空形状：" + kind + "。");
+  }
+
+  const bool moved = position[0] != 0.0 || position[1] != 0.0 || position[2] != 0.0;
+  if (moved) {
+    gp_Trsf transform;
+    transform.SetTranslation(gp_Vec(position[0], position[1], position[2]));
+    BRepBuilderAPI_Transform builder(shape, transform, Standard_True);
+    if (!builder.IsDone()) {
+      fail("sidecar-operation-failed", "基本体建后平移失败。");
+    }
+    shape = builder.Shape();
+    if (shape.IsNull()) {
+      fail("sidecar-operation-failed", "基本体建后平移得到空形状。");
+    }
+  }
+  return shape;
+}
+
+json massJson(const TopoDS_Shape& shape, bool withInertia) {
+  if (shape.IsNull()) fail("sidecar-shape-not-found", "形状句柄为空。");
+  GProp_GProps volumeProps;
+  BRepGProp::VolumeProperties(shape, volumeProps);
+  const double volume = volumeProps.Mass();
+  if (!std::isfinite(volume) || volume < 0.0) {
+    fail("sidecar-operation-failed", "体积积分得到非法值。");
+  }
+  GProp_GProps surfaceProps;
+  BRepGProp::SurfaceProperties(shape, surfaceProps);
+  const double area = surfaceProps.Mass();
+  if (!std::isfinite(area) || area < 0.0) {
+    fail("sidecar-operation-failed", "面积积分得到非法值。");
+  }
+
+  const gp_Pnt centre = volumeProps.CentreOfMass();
+  json mass = {
+      {"volume", volume},
+      {"area", area},
+      {"centroid", json::array({centre.X(), centre.Y(), centre.Z()})},
+      {"bounds", boundsJson(computeBounds(shape))},
+  };
+  if (withInertia) {
+    // GProp 的 MatrixOfInertia 是相对质心的 3×3；行主序摊平 9 个数
+    // （与 `SolidKernel.query.mass` 的 `inertia` 口径一致）。
+    const gp_Mat matrix = volumeProps.MatrixOfInertia();
+    json values = json::array();
+    for (int row = 1; row <= 3; ++row) {
+      for (int column = 1; column <= 3; ++column) {
+        values.push_back(matrix.Value(row, column));
+      }
+    }
+    mass["inertia"] = std::move(values);
+  }
+  return mass;
+}
+
+json bodyInfoJson(const std::string& bodyId, const TopoDS_Shape& shape) {
+  return {
+      {"bodyId", bodyId},
+      {"faceCount", countSubShapes(shape, TopAbs_FACE)},
+      {"mass", massJson(shape, false)},
+  };
+}
+
+TopoDS_Shape booleanShapes(const std::string& op,
+                           const TopoDS_Shape& a,
+                           const TopoDS_Shape& b) {
+  if (a.IsNull() || b.IsNull()) {
+    fail("sidecar-shape-not-found", "布尔输入含空形状。");
+  }
+  TopoDS_Shape result;
+  if (op == "union") {
+    BRepAlgoAPI_Fuse operation(a, b);
+    operation.Build();
+    if (!operation.IsDone()) {
+      fail("sidecar-operation-failed", "布尔并集未完成（输入可能退化）。");
+    }
+    result = operation.Shape();
+  } else if (op == "cut") {
+    BRepAlgoAPI_Cut operation(a, b);
+    operation.Build();
+    if (!operation.IsDone()) {
+      fail("sidecar-operation-failed", "布尔差集未完成（输入可能退化）。");
+    }
+    result = operation.Shape();
+  } else if (op == "common") {
+    BRepAlgoAPI_Common operation(a, b);
+    operation.Build();
+    if (!operation.IsDone()) {
+      fail("sidecar-operation-failed", "布尔交集未完成（输入可能退化）。");
+    }
+    result = operation.Shape();
+  } else {
+    fail("sidecar-invalid-parameter",
+         "未知布尔运算：" + op + "（可选 union / cut / common）。");
+  }
+  // 交集为空 / 被完全切除时 OCCT 返回空 compound；不把它登记成"体积 0 的
+  // body"——调用方无法从 faceCount=0 区分"合法空体"与"算错了"。
+  if (result.IsNull() || countSubShapes(result, TopAbs_FACE) == 0) {
+    fail("sidecar-operation-failed", "布尔结果为空（输入可能不相交或完全被切除）。");
+  }
+  return result;
+}
+
+TopoDS_Shape transformShape(const TopoDS_Shape& shape, const json& spec) {
+  if (!spec.is_object()) {
+    fail("sidecar-invalid-parameter", "transform 参数必须是对象。");
+  }
+  gp_Trsf result;
+  bool hasTransform = false;
+
+  if (spec.contains("translate") && !spec["translate"].is_null()) {
+    const std::array<double, 3> translate = requirePoint(spec["translate"], "translate");
+    gp_Trsf step;
+    step.SetTranslation(gp_Vec(translate[0], translate[1], translate[2]));
+    result.Multiply(step);
+    hasTransform = true;
+  }
+  if (spec.contains("rotate") && !spec["rotate"].is_null()) {
+    const json& rotate = spec["rotate"];
+    if (!rotate.is_object()) {
+      fail("sidecar-invalid-parameter", "rotate 必须是对象 {axis, angle, center?}。");
+    }
+    if (!rotate.contains("axis") || !rotate.contains("angle")) {
+      fail("sidecar-invalid-parameter", "rotate 需要 axis 与 angle。");
+    }
+    const std::array<double, 3> axis = requirePoint(rotate["axis"], "rotate.axis");
+    const double length = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+    if (!(length > 0.0)) {
+      fail("sidecar-invalid-parameter", "rotate.axis 不能是零向量。");
+    }
+    const double angle = requireArrayNumber(rotate["angle"], "rotate.angle");
+    std::array<double, 3> center{0.0, 0.0, 0.0};
+    if (rotate.contains("center") && !rotate["center"].is_null()) {
+      center = requirePoint(rotate["center"], "rotate.center");
+    }
+    const gp_Ax1 axisLine(toPnt(center),
+                          gp_Dir(axis[0] / length, axis[1] / length, axis[2] / length));
+    gp_Trsf step;
+    step.SetRotation(axisLine, angle);
+    result.Multiply(step);
+    hasTransform = true;
+  }
+  if (spec.contains("scale") && !spec["scale"].is_null()) {
+    const double scale = requireArrayNumber(spec["scale"], "scale");
+    if (!(scale > 0.0)) {
+      fail("sidecar-invalid-parameter", "scale 必须是有限正数。");
+    }
+    gp_Trsf step;
+    step.SetScaleFactor(scale);
+    result.Multiply(step);
+    hasTransform = true;
+  }
+  if (!hasTransform) {
+    fail("sidecar-invalid-parameter",
+         "transform 至少需要 translate / rotate / scale 之一。");
+  }
+  BRepBuilderAPI_Transform builder(shape, result, Standard_True);
+  builder.Build();
+  if (!builder.IsDone()) {
+    fail("sidecar-operation-failed", "BRepBuilderAPI_Transform 未完成。");
+  }
+  const TopoDS_Shape transformed = builder.Shape();
+  if (transformed.IsNull()) {
+    fail("sidecar-operation-failed", "变换结果为空形状。");
+  }
+  return transformed;
+}
+
+json tessellateBodyJson(const TopoDS_Shape& shape,
+                        const std::string& bodyId,
+                        double deflection,
+                        double angle,
+                        int maxTriangles) {
+  MeshResult meshed = buildMesh(shape, deflection, angle, maxTriangles);
+  const Bounds bounds = computeBounds(shape);
+  meshed.mesh["edges"] = meshEdgesJson(shape, deflection);
+  const std::size_t triangleCount = meshed.mesh["indices"].size() / 3;
+  return {
+      {"bodyId", bodyId},
+      {"faceCount", meshed.faceCount},
+      {"triangleCount", triangleCount},
+      {"mesh", std::move(meshed.mesh)},
+      {"bounds", boundsJson(bounds)},
+      {"area", surfaceArea(shape)},
+  };
+}
+
+json queryBodyJson(const TopoDS_Shape& shape, const json& query) {
+  if (!query.is_object()) {
+    fail("sidecar-invalid-parameter", "query 必须是对象。");
+  }
+  if (!query.contains("kind") || !query["kind"].is_string()) {
+    fail("sidecar-invalid-parameter", "query.kind 必须是字符串。");
+  }
+  const std::string kind = query["kind"].get<std::string>();
+  if (kind == "mass") {
+    const bool withInertia = query.contains("withInertia") && query["withInertia"].is_boolean() &&
+                             query["withInertia"].get<bool>();
+    return {{"kind", "mass"}, {"mass", massJson(shape, withInertia)}};
+  }
+  if (kind == "bbox") {
+    return {{"kind", "bbox"}, {"bounds", boundsJson(computeBounds(shape))}};
+  }
+  if (kind == "valid") {
+    // 与 wasm 的 `query.valid` 同口径：直接问 BRepCheck，而不是"没抛异常"。
+    const BRepCheck_Analyzer analyzer(shape);
+    return {{"kind", "valid"}, {"valid", analyzer.IsValid()}};
+  }
+  if (kind == "ray") {
+    if (!query.contains("ray") || !query["ray"].is_object()) {
+      fail("sidecar-invalid-parameter", "query.ray 必须是对象 {origin, direction}。");
+    }
+    const json& ray = query["ray"];
+    if (!ray.contains("origin") || !ray.contains("direction")) {
+      fail("sidecar-invalid-parameter", "query.ray 需要 origin 与 direction。");
+    }
+    const std::array<double, 3> origin = requirePoint(ray["origin"], "ray.origin");
+    const std::array<double, 3> direction = requirePoint(ray["direction"], "ray.direction");
+    const double length = std::sqrt(direction[0] * direction[0] + direction[1] * direction[1] +
+                                    direction[2] * direction[2]);
+    if (!(length > 0.0)) {
+      fail("sidecar-invalid-parameter", "ray.direction 不能是零向量。");
+    }
+    const gp_Lin line(toPnt(origin), gp_Dir(direction[0] / length, direction[1] / length,
+                                            direction[2] / length));
+    IntCurvesFace_ShapeIntersector intersector;
+    // 只取向前的交点（参数 >= 0）：契约的 distance 是沿射线的米数，背后命中
+    // 不是"在这条射线上"。
+    intersector.Load(shape, 1.0e-7);
+    intersector.Perform(line, 0.0, 1.0e12);
+    if (!intersector.IsDone() || intersector.NbPnt() == 0) {
+      return {{"kind", "ray"}, {"hit", nullptr}};
+    }
+    intersector.SortResult();
+    const TopoDS_Face hitFace = intersector.Face(1);
+    const gp_Pnt hitPoint = intersector.Pnt(1);
+    const int faceId = topoFaceIndex(shape, hitFace);
+    if (faceId < 0) {
+      fail("sidecar-operation-failed", "射线命中的面不在该 body 的面表里。");
+    }
+    json hit = {
+        {"faceId", faceId},
+        {"point", json::array({hitPoint.X(), hitPoint.Y(), hitPoint.Z()})},
+        {"distance", intersector.WParameter(1)},
+    };
+    return {{"kind", "ray"}, {"hit", std::move(hit)}};
+  }
+  fail("sidecar-invalid-parameter",
+       "未知查询 kind：" + kind + "（可选 mass / bbox / valid / ray）。");
+}
+
+TopoDS_Shape importBrepText(const std::string& text) {
+  if (text.empty()) {
+    fail("sidecar-invalid-parameter", "BREP 字节为空。");
+  }
+  TopoDS_Shape shape;
+  BRep_Builder builder;
+  try {
+    std::istringstream stream(text);
+    BRepTools::Read(shape, stream, builder);
+  } catch (const Standard_Failure& error) {
+    fail("sidecar-import-failed",
+         std::string("BREP 读取失败：") + error.GetMessageString());
+  }
+  if (shape.IsNull() || countSubShapes(shape, TopAbs_FACE) == 0) {
+    fail("sidecar-import-failed", "BREP 读取失败（文件可能损坏或不是 BREP 文本）。");
+  }
+  return shape;
+}
+
+std::string exportBrepText(const TopoDS_Shape& shape) {
+  std::ostringstream stream;
+  // 与 meshToBrep 同口径用 VERSION_1：wasm 侧较旧的 OCCT 也能读回。
+  BRepTools::Write(shape, stream, Standard_False, Standard_False,
+                   TopTools_FormatVersion_VERSION_1);
+  std::string bytes = stream.str();
+  if (bytes.empty()) {
+    fail("sidecar-export-failed", "BRepTools::Write 没有写出任何字节。");
+  }
+  return bytes;
+}
+
+std::string exportStlBinary(const TopoDS_Shape& shape,
+                            double deflection,
+                            double angle,
+                            int maxTriangles) {
+  requireDeflection(deflection);
+  requireAngle(angle);
+  BRepMesh_IncrementalMesh mesher(shape, deflection, Standard_False, angle, Standard_False);
+  if (!mesher.IsDone()) {
+    fail("sidecar-export-failed", "STL 导出前的三角剖分失败。");
+  }
+
+  std::vector<TopoDS_Face> faces;
+  std::vector<TopLoc_Location> locations;
+  std::int64_t triangleCount = 0;
+  for (TopExp_Explorer explorer(shape, TopAbs_FACE); explorer.More(); explorer.Next()) {
+    const TopoDS_Face face = TopoDS::Face(explorer.Current());
+    TopLoc_Location location;
+    const Handle(Poly_Triangulation) triangulation = BRep_Tool::Triangulation(face, location);
+    if (triangulation.IsNull()) {
+      fail("sidecar-export-failed", "三角剖分后仍有面没有网格（OCCT 内部不一致）。");
+    }
+    triangleCount += triangulation->NbTriangles();
+    if (triangleCount > maxTriangles) {
+      fail("sidecar-limit-exceeded",
+           "STL 三角形数超过上限 " + std::to_string(maxTriangles) + "；请降低细分。");
+    }
+    faces.push_back(face);
+    locations.push_back(location);
+  }
+  if (triangleCount <= 0) {
+    fail("sidecar-export-failed", "形状没有可导出的三角形。");
+  }
+
+  std::string out(80, '\0');
+  appendUint32LE(out, static_cast<std::uint32_t>(triangleCount));
+  for (std::size_t faceIndex = 0; faceIndex < faces.size(); ++faceIndex) {
+    const TopoDS_Face& face = faces[faceIndex];
+    TopLoc_Location& location = locations[faceIndex];
+    const Handle(Poly_Triangulation) triangulation = BRep_Tool::Triangulation(face, location);
+    const gp_Trsf& transform = location.Transformation();
+    const bool reversed = face.Orientation() == TopAbs_REVERSED;
+    for (int triangleIndex = 1; triangleIndex <= triangulation->NbTriangles(); ++triangleIndex) {
+      const Poly_Triangle triangle = triangulation->Triangle(triangleIndex);
+      int n1 = 1;
+      int n2 = 2;
+      int n3 = 3;
+      triangle.Get(n1, n2, n3);
+      const gp_Pnt p1 = triangulation->Node(n1).Transformed(transform);
+      const gp_Pnt p2 = triangulation->Node(n2).Transformed(transform);
+      const gp_Pnt p3 = triangulation->Node(n3).Transformed(transform);
+      gp_Vec normal = gp_Vec(p1, p2).Crossed(gp_Vec(p1, p3));
+      if (reversed) normal.Reverse();
+      const double length = normal.Magnitude();
+      const double nx = length > 0.0 ? normal.X() / length : 0.0;
+      const double ny = length > 0.0 ? normal.Y() / length : 0.0;
+      const double nz = length > 0.0 ? normal.Z() / length : 0.0;
+      appendFloatLE(out, nx);
+      appendFloatLE(out, ny);
+      appendFloatLE(out, nz);
+      for (const gp_Pnt& point : {p1, p2, p3}) {
+        appendFloatLE(out, point.X());
+        appendFloatLE(out, point.Y());
+        appendFloatLE(out, point.Z());
+      }
+      appendUint16LE(out, 0);
+    }
+  }
+  return out;
+}
 
 MeshBrepResult meshToBrep(const json& mesh,
                           bool mergeCoplanar,
@@ -940,7 +1419,7 @@ MeshBrepResult meshToBrep(const json& mesh,
     }
   }
 
-  const MeshResult meshed = buildMesh(shape, deflection, maxTriangles * 4 + 64);
+  const MeshResult meshed = buildMesh(shape, deflection, 0.5, maxTriangles * 4 + 64);
   const Bounds bounds = computeBounds(shape);
   const double area = surfaceArea(shape);
   const int inputTriangleCount = static_cast<int>(input.triangles.size());
