@@ -75,6 +75,7 @@ export const NATIVE_SIDECAR_METHODS = [
   'rebuildFace',
   'meshToBrep',
   'filletBrepEdges',
+  'networkSurface',
   'createBody',
   'booleanBody',
   'transformBody',
@@ -95,6 +96,15 @@ export type NativeSidecarMethod = (typeof NATIVE_SIDECAR_METHODS)[number]
  * 就到顶，见 `docs/p262-mesh-to-nurbs.md`。
  */
 export const NATIVE_SIDECAR_MAX_MESH_TO_BREP_TRIANGLES = 10_000
+
+/**
+ * 曲线网单条曲线的采样点上限（P274）。
+ *
+ * 与 sidecar 的 `kMaxNetworkCurvePoints` 同值：插值曲线是稠密求解，客户端
+ * 先拒绝能给出更早的可读错误；sidecar 仍会再判一次。建筑边界曲线的采样点
+ * 通常远小于 5000。
+ */
+export const NATIVE_SIDECAR_MAX_NETWORK_CURVE_POINTS = 5000
 
 /**
  * 单次 BRep 响应的字节上限（32 MB）。
@@ -157,6 +167,15 @@ export interface NativeSidecarCapabilities {
    * 缺失按 false 处理（旧 sidecar 没有该方法）。
    */
   readonly filletBrepEdges: boolean
+  /**
+   * 2–4 条曲线的曲线网建面（P274，NetworkSrf）。
+   *
+   * 输入是 U/V 两组折线（2–4 条）；sidecar 用 `GeomFill_NSections`（2 条）
+   * / `GeomFill_ConstrainedFilling`（3–4 条）生成 B 样条面，返回完整 BRep
+   * 快照。缺失按 false 处理：旧 sidecar 没有该方法，客户端在调用前就报
+   * `sidecar-capability-missing`，不会发未知方法。
+   */
+  readonly networkSurface: boolean
   /** `SolidKernel` 的 body 构造/布尔/变换/网格/查询/dispose 是否已绑定。 */
   readonly bodyCreate: boolean
   readonly bodyBoolean: boolean
@@ -353,6 +372,49 @@ export interface NativeBrepFilletResult {
   /** 实际参与倒圆角的边数（`selectAll` 时为输入形状的全部唯一边）。 */
   readonly selectedEdgeCount: number
   readonly radius: number
+}
+
+/** 曲线网建面的输入分组模式（P274；与 sidecar 返回的 `mode` 同口径）。 */
+export type NativeNetworkSurfaceMode =
+  | 'loft-2'
+  | 'boundary-3'
+  | 'boundary-4'
+  | 'network-2x2'
+
+/**
+ * 曲线网建面结果（`networkSurface`，P274 NetworkSrf）。
+ *
+ * `bytes` 是 OCCT BREP 文本，可直接交给 `restoreGeoBrep` / 写成
+ * `polysurface` 文档对象；`mesh`/`topology` 是**结果面**的显示网格与拓扑。
+ * `solid` 恒为 false（曲线网建的是一张面，不是实体），因此没有体积。
+ */
+export interface NativeNetworkSurfaceResult {
+  readonly shapeId: string
+  readonly bytes: Uint8Array
+  readonly byteLength: number
+  readonly faceCount: number
+  readonly edgeCount: number
+  readonly vertexCount: number
+  readonly solid: false
+  /** 曲线网必须返回有效面；sidecar 无效时已经 422，不会返回 valid=false。 */
+  readonly valid: boolean
+  readonly area: number
+  readonly bounds: SolidBBox
+  readonly mesh: MeshData
+  readonly topology: NativeBrepFilletTopology
+  /** 输入曲线数（2–4）。 */
+  readonly curveCount: number
+  /** U 方向曲线数（`uCount`；2 条截面时是 2）。 */
+  readonly uCurveCount: number
+  /** V 方向曲线数（`curveCount - uCurveCount`）。 */
+  readonly vCurveCount: number
+  readonly mode: NativeNetworkSurfaceMode
+  /** 3/4 条按单闭环建面时为 true；2 条截面放样为 false。 */
+  readonly closed: boolean
+  /** OCCT 曲面类型；当前实现固定是 B 样条面。 */
+  readonly surfaceType: 'bspline'
+  readonly degreeU: number
+  readonly degreeV: number
 }
 
 /**
@@ -604,6 +666,7 @@ function parseCapabilities(value: unknown): NativeSidecarCapabilities {
   const optionalKeys = [
     'meshToBrep',
     'filletBrepEdges',
+    'networkSurface',
     'brepExport',
     'stlExport',
     'stepImport',
@@ -1273,5 +1336,158 @@ export function parseBrepFilletResult(
     topology: { solid, faceAreas, faceTriangleCounts, edges },
     selectedEdgeCount,
     radius,
+  }
+}
+
+/**
+ * 校验 `networkSurface` 结果（P274）。
+ *
+ * 与 `parseBrepFilletResult` 同口径：sidecar 是另一个进程，字节长度/拓扑
+ * 计数/面下标/网格自洽都在客户端再判一次；`valid` 只作旁证。曲线网建的是一张
+ * 面，`solid` 必须为 false；模式/分组计数必须自洽，不接受"4 条曲线却报
+ * network-2x2 但 U/V=3/1"这种前后矛盾的结果。
+ */
+export function parseNetworkSurfaceResult(
+  value: unknown,
+  maxTriangles = 5_000_000,
+  maxBytes = NATIVE_MESH_BREP_MAX_BYTES,
+): NativeNetworkSurfaceResult {
+  const record = requireRecord(value, 'networkSurface 结果')
+  const modeRaw = requireString(record['mode'], 'mode')
+  if (modeRaw !== 'loft-2' && modeRaw !== 'boundary-3' && modeRaw !== 'boundary-4' && modeRaw !== 'network-2x2') {
+    throw protocolError(
+      `networkSurface.mode 未知：${modeRaw}（只支持 loft-2 / boundary-3 / boundary-4 / network-2x2）。`,
+    )
+  }
+  const mode = modeRaw
+  const curveCount = requireInteger(record['curveCount'], 'curveCount', 2)
+  if (curveCount > 4) {
+    throw protocolError(`curveCount ${curveCount} 超过 4（曲线网只接受 2–4 条曲线）。`)
+  }
+  const uCurveCount = requireInteger(record['uCurveCount'], 'uCurveCount', 0)
+  const vCurveCount = requireInteger(record['vCurveCount'], 'vCurveCount', 0)
+  if (uCurveCount + vCurveCount !== curveCount) {
+    throw protocolError(
+      `uCurveCount ${uCurveCount} + vCurveCount ${vCurveCount} 不等于 curveCount ${curveCount}。`,
+    )
+  }
+  const closed = requireBoolean(record['closed'], 'closed')
+  if (mode === 'loft-2') {
+    if (curveCount !== 2 || uCurveCount !== 2 || vCurveCount !== 0 || closed !== false) {
+      throw protocolError(
+        `loft-2 结果必须满足 curveCount=2 / U=2 / V=0 / closed=false（收到 ${curveCount}/${uCurveCount}/${vCurveCount}/${String(closed)}）。`,
+      )
+    }
+  } else {
+    if (closed !== true) {
+      throw protocolError(`${mode} 结果必须 closed=true。`)
+    }
+    if (mode === 'boundary-3' && curveCount !== 3) {
+      throw protocolError(`boundary-3 的 curveCount 必须是 3（收到 ${curveCount}）。`)
+    }
+    if (mode === 'boundary-4' && curveCount !== 4) {
+      throw protocolError(`boundary-4 的 curveCount 必须是 4（收到 ${curveCount}）。`)
+    }
+    if (mode === 'network-2x2' && (curveCount !== 4 || uCurveCount !== 2 || vCurveCount !== 2)) {
+      throw protocolError(
+        `network-2x2 结果必须满足 curveCount=4 / U=2 / V=2（收到 ${curveCount}/${uCurveCount}/${vCurveCount}）。`,
+      )
+    }
+  }
+  const surfaceType = requireString(record['surfaceType'], 'surfaceType')
+  if (surfaceType !== 'bspline') {
+    throw protocolError(`networkSurface.surfaceType 必须是 bspline（收到 ${surfaceType}）。`)
+  }
+  const degreeU = requireInteger(record['degreeU'], 'degreeU', 1)
+  const degreeV = requireInteger(record['degreeV'], 'degreeV', 1)
+
+  const brepBase64 = requireString(record['brepBase64'], 'brepBase64')
+  const bytes = decodeBase64(brepBase64, 'brepBase64')
+  if (bytes.length > maxBytes) {
+    throw protocolError(
+      `networkSurface 返回 ${bytes.length} B BRep（上限 ${maxBytes} B）；` +
+        '请减少曲线采样点或简化输入。',
+    )
+  }
+  const byteLength = requireInteger(record['byteLength'], 'byteLength', 1)
+  if (byteLength !== bytes.length) {
+    throw protocolError(
+      `byteLength ${byteLength} 与 brepBase64 解码长度 ${bytes.length} 不一致。`,
+    )
+  }
+  const faceCount = requireInteger(record['faceCount'], 'faceCount', 1)
+  const edgeCount = requireInteger(record['edgeCount'], 'edgeCount', 1)
+  const vertexCount = requireInteger(record['vertexCount'], 'vertexCount', 2)
+  const solid = requireBoolean(record['solid'], 'solid')
+  if (solid) {
+    throw protocolError('networkSurface 结果是一张面，solid 必须为 false。')
+  }
+  const valid = requireBoolean(record['valid'], 'valid')
+  if (!valid) {
+    throw protocolError('networkSurface 返回 valid=false；sidecar 本应报 422，不能把无效面当成功。')
+  }
+  const area = requireNonNegativeFinite(record['area'], 'area')
+  if (!(area > 0)) {
+    throw protocolError(`networkSurface.area 必须是正有限数（收到 ${String(area)}）。`)
+  }
+
+  const topologyRecord = requireRecord(record['topology'], 'topology')
+  const topologySolid = requireBoolean(topologyRecord['solid'], 'topology.solid')
+  if (topologySolid) {
+    throw protocolError('networkSurface.topology.solid 必须为 false。')
+  }
+  const faceAreas = requireNumberArray(topologyRecord['faceAreas'], 'topology.faceAreas').map(
+    (faceArea, index) => requireNonNegativeFinite(faceArea, `topology.faceAreas[${index}]`),
+  )
+  if (faceAreas.length !== faceCount) {
+    throw protocolError(
+      `topology.faceAreas 长度 ${faceAreas.length} 与 faceCount ${faceCount} 不一致。`,
+    )
+  }
+  const faceTriangleCounts = requireNumberArray(
+    topologyRecord['faceTriangleCounts'],
+    'topology.faceTriangleCounts',
+  ).map((count, index) =>
+    requireInteger(count, `topology.faceTriangleCounts[${index}]`, 0),
+  )
+  if (faceTriangleCounts.length !== faceCount) {
+    throw protocolError(
+      `topology.faceTriangleCounts 长度 ${faceTriangleCounts.length} 与 faceCount ${faceCount} 不一致。`,
+    )
+  }
+  const edges = parseMeshBrepEdges(topologyRecord['edges'], faceCount, edgeCount)
+  const mesh = parseWireMesh(record['mesh'], faceCount, maxTriangles)
+  const triangleCount = mesh.indices.length / 3
+  if (triangleCount === 0) {
+    throw protocolError('networkSurface 的显示网格为空（结果面应该可三角化）。')
+  }
+  const countedTriangles = faceTriangleCounts.reduce((sum, count) => sum + count, 0)
+  if (countedTriangles !== triangleCount) {
+    throw protocolError(
+      `topology.faceTriangleCounts 之和 ${countedTriangles} 与网格三角形数 ${triangleCount} 不一致。`,
+    )
+  }
+
+  return {
+    shapeId: requireString(record['shapeId'], 'shapeId'),
+    bytes,
+    byteLength,
+    faceCount,
+    edgeCount,
+    vertexCount,
+    solid: false,
+    valid,
+    area,
+    bounds: parseBounds(record['bounds']),
+    mesh,
+    topology: { solid: false, faceAreas, faceTriangleCounts, edges },
+    curveCount,
+    uCurveCount,
+    vCurveCount,
+    mode,
+    closed,
+    surfaceType: 'bspline',
+    degreeU,
+    degreeV,
   }
 }

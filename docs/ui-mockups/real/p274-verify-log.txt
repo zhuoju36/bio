@@ -1,0 +1,65 @@
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5412
+PASS 演示服务就绪（无 binary）
+PASS 无 binary：GET /api/native/surface/status 200：200
+PASS 无 binary：available=false：{"ok":true,"available":false,"brepFillet":false,"meshToBrep":false,"surfaceNetwork":false,"reason":"原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。"}
+PASS 无 binary：surfaceNetwork=false：false
+PASS 无 binary：原因含 BIO_OCCT_NATIVE_BIN 与构建指引
+PASS 无 binary：POST network 503：503
+PASS 无 binary：503 code = geometry-native-unavailable：{"code":"geometry-native-unavailable","message":"原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。"}
+PASS wasm 能力表：surfaceNetwork 仍 nativeOnly 且不可用：{"feature":"surfaceNetwork","available":false,"nativeOnly":true}
+PASS 无 binary：功能区显示「网格曲面」命令
+PASS 无 binary：「网格曲面」命令禁用：{"disabled":true,"title":"曲线网建面（NetworkSrf）需要原生 OCCT 能力 surfaceNetwork（wasm 后端恒为 false，只有 native sidecar 握手声明 networkSurface 才可用）；当前不可用：原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。","visible":true}
+PASS 无 binary：禁用原因含 surfaceNetwork 与 native：曲线网建面（NetworkSrf）需要原生 OCCT 能力 surfaceNetwork（wasm 后端恒为 false，只有 native sidecar 握手声明 networkSurface 才可用）；当前不可用：原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。
+PASS 无 binary：0 pageerror
+PASS 能力表：native handshake 后 KernelCapabilities.surfaceNetwork = true：true
+PASS kernel 直调：mode = network-2x2：network-2x2
+PASS kernel 直调：2×2 面积 = 1：0.9999999999999774
+PASS kernel 直调：1 面 / valid
+PASS kernel 直调：4 边 / B 样条次数：4 / 1x1
+PASS kernel 直调：显示网格与 BRep 字节非空
+PASS sidecar 握手：networkSurface = true：true
+PASS sidecar：4 边闭环 boundary-4 / 面积 1：boundary-4 / 0.9999999999999774
+PASS sidecar：3 边三角 boundary-3 / 面积 0.5：boundary-3 / 0.49999999999999484
+PASS sidecar：2 条截面 loft-2 / 非闭环 / 面积 2：loft-2 / 2
+PASS sidecar：端点不接 → sidecar-operation-failed / 不闭合：sidecar-operation-failed / 曲线网不闭合：curves[0] 的起点没有与任何其它曲线的端点相接（容差 0.001000 m）；请让相邻边界端点相接，或增大 tolerance。
+PASS sidecar：端点分叉 → sidecar-operation-failed / 分叉：sidecar-operation-failed / 曲线网端点分叉：curves[0] 的起点附近有 4 个端点重合（简单闭环要求恰好 2 个）；请移开重叠曲线或缩小 tolerance。
+PASS sidecar：闭合曲线 → sidecar-invalid-parameter / 闭合：sidecar-invalid-parameter / curves[0] 首尾重合（闭合曲线不能作为曲线网边界）；请使用开放曲线，闭合边界请改用「平面面」或「按曲线修剪」。
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5412
+PASS 演示服务就绪（有 binary）
+PASS 有 binary：status 200：200
+PASS 有 binary：available=true
+PASS 有 binary：surfaceNetwork=true（原生实际绑定）：true
+PASS 有 binary：status 带 sidecar OCCT 版本：7.9.1
+PASS 有 binary：API 创建方形/三角/不闭合曲线夹具：{"square":["cv-1","cv-2","cv-3","cv-4"],"triangle":["cv-5","cv-6","cv-7"],"open":["cv-8","cv-9","cv-10"]}
+PASS HTTP：2×2 建面 200：200
+PASS HTTP：2×2 分组与 mode：{"mode":"network-2x2","curveCount":4,"u":2,"v":2}
+PASS HTTP：2×2 面积 1 / valid：0.9999999999999774 / true
+PASS HTTP：单面 / 非实体 / 逐面拓扑
+PASS HTTP：快照带 BRep 与显示网格（可写 polysurface）
+PASS HTTP：4 边闭环 boundary-4 / 面积 1：boundary-4 / 0.9999999999999774
+PASS HTTP：3 边三角 boundary-3 / 面积 0.5：boundary-3 / 0.49999999999999484
+PASS HTTP：2 条截面 loft-2 / 面积 2：loft-2 / 2
+PASS HTTP：端点不接 422：422
+PASS HTTP：422 原文含“不闭合”：{"code":"solid-operation-failed","message":"曲线网不闭合：curves[0] 的起点没有与任何其它曲线的端点相接（容差 0.001000 m）；请让相邻边界端点相接，或增大 tolerance。"}
+PASS HTTP：失败不返回快照（不伪造）
+PASS HTTP：端点分叉 422 / 分叉：422 / 曲线网端点分叉：curves[0] 的起点附近有 4 个端点重合（简单闭环要求恰好 2 个）；请移开重叠曲线或缩小 tolerance。
+PASS HTTP：1 条曲线 400：400
+PASS HTTP：400 code = native-surface-invalid：{"code":"native-surface-invalid","message":"curves 必须是 2–4 条曲线（收到 1 条）","field":"curves"}
+PASS HTTP：uCount 越界 400：400
+PASS 有 binary：「网格曲面」命令启用：{"disabled":false,"title":"网格曲面…（NetworkSrf：选中 2–4 条开放曲线，原生 sidecar 用 GeomFill（2 条截面放样 / 3–4 条 Coons 填充）建 B 样条面；结果写成 polysurface 文档对象（一条 undo，端点不接/面无效 422，不伪造））"}
+PASS UI：选中 4 条方形曲线：["cv-1","cv-2","cv-3","cv-4"]
+PASS UI：2×2 polysurface 面积 1：0.9999999999999774
+PASS UI：2×2 polysurface valid=true
+PASS UI：polysurface 逐面拓扑 1 面：1
+PASS UI：2×2 写文档 = 一条 undo：10 → 11
+PASS UI：通知含 2×2 分组与面积：已用 2U × 2V（network-2x2） 建面 → polysurface sf-1；面积 1.000 m²，valid=true；一条 undo。
+PASS UI：3 边三角 polysurface 面积 0.5：0.4999999999999946
+PASS UI：3 边新增 1 个对象
+PASS UI：不闭合失败原文透出：已用 2U × 2V（network-2x2） 建面 → polysurface sf-1；面积 1.000 m²，valid=true；一条 undo。 | 已用 2U × 1V（boundary-3） 建面 → polysurface sf-2；面积 0.500 m²，valid=true；一条 undo。 | 曲线网不闭合：curves[0] 的起点没有与任何其它曲线的端点相接（容差 0.001000 m）；请让相邻边界端点相接，或增大 tolerance。
+PASS UI：失败零写入（对象数不变）：12 → 12
+PASS UI：0 pageerror
+PASS UI：0 原生 dialog
+PASS UI：0 非预期 console error
+截图 /tmp/p274-network-srf.png
+
+P274 验收：60/60 通过，0 失败

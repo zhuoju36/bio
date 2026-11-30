@@ -1,4 +1,4 @@
-演示服务 PID=73444（端口 5397，数据 /tmp/p257-arch-data）
+演示服务 PID=198086（端口 5397，数据 /tmp/p257-arch-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5397
 PASS 演示服务就绪
 PASS 能力 cad3d = true
@@ -25,7 +25,7 @@ PASS cad3d.surface.fillet-srf title 明示 native 阻塞：曲面圆角（Fillet
 PASS cad3d.surface.match-srf 始终禁用（native-only）
 PASS cad3d.surface.match-srf title 明示 native 阻塞：匹配曲面（MatchSrf）需要原生 OCCT 能力 surfaceMatch（当前 wasm 后端为 false）；本版本只登记能力表/API 契约，不伪造结果。切到 native 并绑定该功能后再启用。
 PASS cad3d.surface.network-srf 始终禁用（native-only）
-PASS cad3d.surface.network-srf title 明示 native 阻塞：网格曲面（NetworkSrf）需要原生 OCCT 能力 surfaceNetwork（当前 wasm 后端为 false）；本版本只登记能力表/API 契约，不伪造结果。切到 native 并绑定该功能后再启用。
+PASS cad3d.surface.network-srf title 明示 native 阻塞：旧入口 cad3d.surface.network-srf 已由 cad3d.surface.network 接管（P274 native 能力 surfaceNetwork）；本入口始终禁用，不伪造结果；无 binary 时新入口的 disabledReason 会给出 BIO_OCCT_NATIVE_BIN 原因。
 PASS 1 个曲面：偏移曲面命令可用
 PASS 偏移对话框说明写文档历史与 undo
 PASS 创建 offset-surface 文档对象：sf-3

@@ -171,6 +171,9 @@ json Sidecar::handshakeJson() const {
       // 是两件事：filletBox 只接受尺寸、对 12 条箱棱统一切；本项接受 BRep
       // 字节 + 边号/全选，是 polysurface 面级编辑要用的能力。
       {"filletBrepEdges", true},
+      // P274：2–4 条曲线的曲线网建面（NetworkSrf）。wasm 内核没有这条能力；
+      // 只有 sidecar 声明 `networkSurface` 时，`surfaceNetwork` 才在能力表为 true。
+      {"networkSurface", true},
       // BREP/STL 不依赖 DataExchange：BRepTools 在 ModelingData、STL 由
       // BRepMesh 三角化直接写。STEP/IGES 属于 DataExchange，最小构建没编，
       // 这里明确报 false，不让调用方按参数错误排查。
@@ -492,6 +495,94 @@ json Sidecar::filletBrepEdges(const json& params) {
   return std::move(result.payload);
 }
 
+/* ─────────────────────── 曲线网建面（P274 NetworkSrf） ─────────────────────── */
+
+json Sidecar::networkSurface(const json& params) {
+  Session& session = requireSession(params);
+  requireShapeCapacity(session);
+  if (!params.contains("curves") || !params["curves"].is_array()) {
+    fail("sidecar-invalid-parameter", "缺少 curves（2–4 条折线的数组，每条至少 2 个点）。");
+  }
+  const json& rawCurves = params["curves"];
+  const int curveCount = static_cast<int>(rawCurves.size());
+  if (curveCount < 2 || curveCount > 4) {
+    fail("sidecar-invalid-parameter",
+         "curves 必须是 2–4 条（收到 " + std::to_string(curveCount) + " 条）。");
+  }
+  std::vector<std::vector<std::array<double, 3>>> curves;
+  curves.reserve(static_cast<std::size_t>(curveCount));
+  for (int index = 0; index < curveCount; ++index) {
+    const json& raw = rawCurves[static_cast<std::size_t>(index)];
+    const std::string label = "curves[" + std::to_string(index) + "]";
+    if (!raw.is_array() || raw.size() < 2) {
+      fail("sidecar-invalid-parameter", label + " 至少需要 2 个点。");
+    }
+    if (static_cast<int>(raw.size()) > kMaxNetworkCurvePoints) {
+      fail("sidecar-limit-exceeded",
+           label + " 有 " + std::to_string(raw.size()) + " 个点，超过单条曲线上限 " +
+               std::to_string(kMaxNetworkCurvePoints) + "；请先抽稀。");
+    }
+    std::vector<std::array<double, 3>> points;
+    points.reserve(raw.size());
+    for (std::size_t pointIndex = 0; pointIndex < raw.size(); ++pointIndex) {
+      points.push_back(requireVec3(
+          raw[pointIndex], label + "[" + std::to_string(pointIndex) + "]"));
+    }
+    curves.push_back(std::move(points));
+  }
+
+  bool hasGroups = false;
+  int uCount = -1;
+  if (params.contains("uCount") && !params["uCount"].is_null()) {
+    if (!params["uCount"].is_number_integer()) {
+      fail("sidecar-invalid-parameter", "uCount 必须是整数（U 方向曲线数）。");
+    }
+    hasGroups = true;
+    uCount = params["uCount"].get<int>();
+  }
+
+  std::string mode;
+  int uCurveCount = 2;
+  int vCurveCount = 0;
+  if (curveCount == 2) {
+    if (hasGroups && uCount != 2) {
+      fail("sidecar-invalid-parameter",
+           "2 条曲线按两张截面放样（U=2 / V=0）；uCount 只能省略或为 2。");
+    }
+    mode = "loft-2";
+    uCurveCount = 2;
+    vCurveCount = 0;
+  } else if (curveCount == 3) {
+    if (hasGroups && (uCount < 1 || uCount > 2)) {
+      fail("sidecar-invalid-parameter", "3 条曲线时 uCount 必须是 1 或 2。");
+    }
+    mode = "boundary-3";
+    uCurveCount = hasGroups ? uCount : 2;
+    vCurveCount = 3 - uCurveCount;
+  } else {
+    if (hasGroups && (uCount < 1 || uCount > 3)) {
+      fail("sidecar-invalid-parameter", "4 条曲线时 uCount 必须是 1..3。");
+    }
+    uCurveCount = hasGroups ? uCount : 2;
+    vCurveCount = 4 - uCurveCount;
+    mode = hasGroups && uCount == 2 ? "network-2x2" : "boundary-4";
+  }
+
+  const double tolerance = optionalNumber(params, "tolerance", 1.0e-3);
+  if (!std::isfinite(tolerance) || tolerance <= 0.0 || tolerance > 1.0) {
+    fail("sidecar-invalid-parameter", "tolerance 必须在 (0, 1] 米内。");
+  }
+  const double deflection = optionalNumber(params, "deflection", kDefaultDeflection);
+
+  ++session.shapeSequence;
+  const std::string shapeId = "shape-" + std::to_string(session.shapeSequence);
+  // 不登记结果到 shapes：本方法返回完整 BRep 字节，结果由调用方持久化；
+  // 登记一份只会白占会话形状配额（与 filletBrepEdges 同口径）。
+  NetworkSurfaceResult result = bio::occt::buildNetworkSurface(
+      curves, mode, uCurveCount, vCurveCount, tolerance, deflection, kMaxTriangles, shapeId);
+  return std::move(result.payload);
+}
+
 /* ─────────────────── K3：body（完整 SolidKernel 核心） ─────────────────── */
 
 json Sidecar::createBody(const json& params) {
@@ -636,6 +727,7 @@ json Sidecar::handle(const std::string& method, const json& params) {
   if (method == "rebuildFace") return rebuildFace(params);
   if (method == "meshToBrep") return meshToBrep(params);
   if (method == "filletBrepEdges") return filletBrepEdges(params);
+  if (method == "networkSurface") return networkSurface(params);
   if (method == "createBody") return createBody(params);
   if (method == "booleanBody") return booleanBody(params);
   if (method == "transformBody") return transformBody(params);

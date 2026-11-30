@@ -39,6 +39,7 @@
 | 曲线（`GeoCurveKernel`） | ❌ | 未绑定；wasm 后端可用 |
 | 曲面构造（拉伸/旋转/放样/扫掠/patch） | ❌ | 未绑定；控制网是**另一种**曲面入口 |
 | B-rep 编辑（圆角/抽壳/修剪/缝合…） | ⚠️ 部分 | P269 绑定**选定边倒圆角**（`filletBrepEdges`，`brepFillet`）；抽壳/修剪/缝合等仍未绑定 |
+| 曲线网建面（NetworkSrf） | ✅ | P274 绑定 `networkSurface`（`surfaceNetwork`）；2 条截面放样 / 3–4 条闭环 Coons 填充，返回 B 样条面 BRep 快照 |
 | STEP/IGES 导入导出 | ❌ | sidecar 最小构建关掉 DataExchange；握手逐项 false |
 | 修剪历史 / 曲面混合 | ❌ | 未绑定；能力表 false |
 
@@ -62,7 +63,8 @@
 | `surfaceControlNet` | true | `createBsplineSurface && readSurfaceControlNet && setSurfacePole` |
 | `trimHistory` | false | 未绑定 |
 | `untrim` | true | `rebuildFace`（限定语义，见 §6） |
-| `surfaceBlend` / `surfaceFillet` / `surfaceMatch` / `surfaceNetwork` | false | 未绑定 |
+| `surfaceBlend` / `surfaceFillet` / `surfaceMatch` | false | 未绑定 |
+| `surfaceNetwork` | true | `networkSurface`（P274 曲线网建面） |
 
 **为什么 body 方法不在 `KernelCapabilities` 里**：这张表是"核心契约之外的
 可协商功能粒度"（曲线/曲面/B-rep/控制网…）；create/boolean/tessellate 是
@@ -81,6 +83,7 @@
 | `stepImport` / `igesImport` / `stepExport` / `igesExport` | **false** | 最小构建未编 DataExchange |
 | `meshToBrep` | true | P262 |
 | `filletBrepEdges` | true | P269（任意 B-Rep 选定边倒圆角；`brepFillet` 能力由它推导） |
+| `networkSurface` | true | P274（2–4 条曲线的曲线网建面；`surfaceNetwork` 能力由它推导） |
 | 控制网/未修剪面各项 | true | K3 早期 |
 
 旧 sidecar 缺 K3 新增项时，客户端按 false 处理（协议信封不变，

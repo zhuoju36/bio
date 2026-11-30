@@ -21,6 +21,7 @@ import {
   buildEdgeSurfacePayload,
   buildFlipPatch,
   buildJoinPayload,
+  buildNetworkSurfacePayload,
   buildOffsetSurfacePayload,
   buildPolySurfacePayload,
   buildSewPayload,
@@ -30,6 +31,7 @@ import {
   isClosedCurveObject,
   isGeneratedSurfaceObject,
   resolveEdgeSurfaceSpec,
+  resolveNetworkSurfaceSpec,
   resolveTrimCutterPolygons,
   surfaceEdgeReason,
   surfaceEdgeSelection,
@@ -38,6 +40,8 @@ import {
   surfaceEditReason,
   surfaceHistoryBaseReason,
   surfaceHistoryReason,
+  surfaceNetworkReason,
+  surfaceNetworkSelection,
   surfaceHistorySelection,
   surfacePolyFilletReason,
   surfacePolySurfaceReason,
@@ -124,6 +128,7 @@ function makeHarness({
   state = geoState(),
   kernel = kernelState(),
   native = null,
+  nativeSurface = null,
   actions = {},
 } = {}) {
   const toasts = []
@@ -173,11 +178,16 @@ function makeHarness({
       calls.push('seam')
       return { ok: true }
     },
+    networkSrf: async () => {
+      calls.push('networkSrf')
+      return { ok: true }
+    },
   }
   const commands = createGeoSurfaceCommands({
     getGeoState: () => state,
     getKernelState: () => kernel,
     getNativeBrepState: () => native,
+    getNativeSurfaceState: () => nativeSurface,
     notify: (message, kind) => toasts.push({ message, kind }),
     actions: { ...defaults, ...actions },
   })
@@ -213,6 +223,7 @@ test('命令表：S3+S4 固定 id + 建模页「曲面编辑」组', () => {
       'cad3d.surface.blend',
       'cad3d.surface.fillet-srf',
       'cad3d.surface.match-srf',
+      'cad3d.surface.network',
       'cad3d.surface.network-srf',
     ],
   )
@@ -636,7 +647,6 @@ test('S4 能力阻塞命令：始终禁用且原因是 native-only 能力表结�
     ['cad3d.surface.blend', 'surfaceBlend'],
     ['cad3d.surface.fillet-srf', 'surfaceFillet'],
     ['cad3d.surface.match-srf', 'surfaceMatch'],
-    ['cad3d.surface.network-srf', 'surfaceNetwork'],
   ]) {
     const command = byId.get(id)
     assert.ok(command !== undefined, id)
@@ -790,4 +800,156 @@ test('边圆角命令 run：调用 filletPolySurfaceEdges 并 finally 刷新功�
   assert.deepEqual(calls, ['fillet'])
   assert.equal(toasts.at(-1).message, '半径过大')
   assert.equal(toasts.at(-1).kind, 'error')
+})
+
+test('P274 NetworkSrf 能力原因：只有原生握手声明 surfaceNetwork 才启用', () => {
+  const geo = geoState()
+  const kernel = kernelState()
+  // 还没查完：禁用并说明在读取，不能假装可用。
+  assert.match(surfaceNetworkReason(geo, kernel, null), /正在读取/)
+  assert.match(surfaceNetworkReason(geo, kernel, null), /surfaceNetwork/)
+  assert.match(surfaceNetworkReason(geo, kernel, null), /native/i)
+
+  // 无 binary / 旧构建：原因原样透出，命令禁用。
+  const unavailable = surfaceNetworkReason(geo, kernel, {
+    nativeStatus: {
+      available: false,
+      surfaceNetwork: false,
+      reason: 'BIO_OCCT_NATIVE_BIN 未设置',
+    },
+  })
+  assert.match(unavailable, /surfaceNetwork/)
+  assert.match(unavailable, /native/i)
+  assert.match(unavailable, /BIO_OCCT_NATIVE_BIN/)
+
+  // available=true 但该构建未绑定 networkSurface：仍禁用，不拿 available 冒充。
+  const notBound = surfaceNetworkReason(geo, kernel, {
+    nativeStatus: { available: true, surfaceNetwork: false, reason: '旧 sidecar' },
+  })
+  assert.match(notBound, /旧 sidecar/)
+
+  // 实际绑定：可用（null）。
+  assert.equal(
+    surfaceNetworkReason(geo, kernel, {
+      nativeStatus: { available: true, surfaceNetwork: true },
+    }),
+    null,
+  )
+  // 忙 / 文档未加载优先于能力判断。
+  assert.match(surfaceNetworkReason(geoState({ busy: true }), kernel, {
+    nativeStatus: { available: true, surfaceNetwork: true },
+  }), /请稍候/)
+  assert.match(surfaceNetworkReason(geoState({ loaded: false }), kernel, null), /尚未加载/)
+})
+
+test('P274 NetworkSrf 命令：能力可用时启用并调用 networkSrf 动作', async () => {
+  const curves = [
+    { kind: 'polyline', id: 'cv-11', points: [[0, 0, 0], [1, 0, 0]], closed: false },
+    { kind: 'polyline', id: 'cv-12', points: [[0, 1, 0], [1, 1, 0]], closed: false },
+    { kind: 'polyline', id: 'cv-13', points: [[0, 0, 0], [0, 1, 0]], closed: false },
+    { kind: 'polyline', id: 'cv-14', points: [[1, 0, 0], [1, 1, 0]], closed: false },
+  ]
+  const doc = makeDocument([...curves])
+  const { byId, calls } = makeHarness({
+    state: geoState({ document: doc, selectedIds: curves.map((curve) => curve.id) }),
+    nativeSurface: { nativeStatus: { available: true, surfaceNetwork: true } },
+  })
+  const command = byId.get('cad3d.surface.network')
+  assert.ok(command !== undefined)
+  assert.equal(command.enabled(), true)
+  assert.equal(command.disabledReason(), '')
+  await command.run()
+  assert.deepEqual(calls, ['networkSrf'])
+
+  const disabled = makeHarness({ state: geoState({ document: doc }) }).byId.get(
+    'cad3d.surface.network',
+  )
+  assert.equal(disabled.enabled(), false)
+  assert.match(disabled.disabledReason(), /surfaceNetwork/)
+  assert.match(disabled.disabledReason(), /native/i)
+
+  // 旧 id 保留为兼容入口：始终禁用，p257/p238 的断言口径不变。
+  const legacy = byId.get('cad3d.surface.network-srf')
+  assert.ok(legacy !== undefined)
+  assert.equal(legacy.enabled(), false)
+  assert.match(legacy.disabledReason(), /surfaceNetwork/)
+  assert.match(legacy.disabledReason(), /native/i)
+})
+
+test('P274 resolveNetworkSurfaceSpec：2/3/4 条开放曲线；4 条给 uCount=2', () => {
+  const makeCurve = (id, points) => ({ kind: 'polyline', id, points, closed: false })
+  const four = [
+    makeCurve('cv-21', [[0, 0, 0], [1, 0, 0]]),
+    makeCurve('cv-22', [[0, 1, 0], [1, 1, 0]]),
+    makeCurve('cv-23', [[0, 0, 0], [0, 1, 0]]),
+    makeCurve('cv-24', [[1, 0, 0], [1, 1, 0]]),
+  ]
+  const fourSpec = resolveNetworkSurfaceSpec(
+    geoState({ document: makeDocument(four), selectedIds: four.map((curve) => curve.id) }),
+  )
+  assert.equal(fourSpec.ok, true)
+  assert.equal(fourSpec.spec.curves.length, 4)
+  assert.equal(fourSpec.spec.uCount, 2)
+
+  const threeSpec = resolveNetworkSurfaceSpec(
+    geoState({
+      document: makeDocument(four.slice(0, 3)),
+      selectedIds: four.slice(0, 3).map((curve) => curve.id),
+    }),
+  )
+  assert.equal(threeSpec.ok, true)
+  assert.equal(threeSpec.spec.uCount, undefined)
+
+  const twoSpec = resolveNetworkSurfaceSpec(
+    geoState({
+      document: makeDocument(four.slice(0, 2)),
+      selectedIds: four.slice(0, 2).map((curve) => curve.id),
+    }),
+  )
+  assert.equal(twoSpec.ok, true)
+  assert.equal(twoSpec.spec.curves.length, 2)
+
+  // 闭合曲线：明确拒绝（不猜建面方向）。
+  const closed = { kind: 'polyline', id: 'cv-30', points: [[0, 0, 0], [1, 0, 0], [0, 0, 0]], closed: true }
+  const closedResult = resolveNetworkSurfaceSpec(
+    geoState({ document: makeDocument([closed, four[1]]), selectedIds: ['cv-30', 'cv-22'] }),
+  )
+  assert.equal(closedResult.ok, false)
+  assert.match(closedResult.message, /闭合/)
+
+  for (const ids of [[], ['cv-21'], ['sf-1', 'cv-22']]) {
+    const result = resolveNetworkSurfaceSpec(
+      geoState({ document: makeDocument(four), selectedIds: ids }),
+    )
+    assert.equal(result.ok, false, JSON.stringify(ids))
+  }
+})
+
+test('P274 buildNetworkSurfacePayload：sources 为空、BRep/拓扑/网格必填、valid 必 true', () => {
+  const snapshot = {
+    brepBase64: 'QUJD',
+    topology: { solid: false, faces: [{ area: 1, triangleCount: 2 }], edges: [] },
+    mesh: { positionsBase64: 'AAAA', indicesBase64: 'AAAA', triangleCount: 2, vertexCount: 4 },
+    area: 1,
+    bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+    valid: true,
+  }
+  const built = buildNetworkSurfacePayload(snapshot)
+  assert.equal(built.ok, true)
+  assert.equal(built.payload.kind, 'polysurface')
+  assert.deepEqual(built.payload.sources, [])
+  assert.equal(built.payload.brepBase64, 'QUJD')
+  assert.equal(built.payload.valid, true)
+
+  for (const bad of [
+    null,
+    { ...snapshot, brepBase64: '' },
+    { ...snapshot, topology: null },
+    { ...snapshot, mesh: null },
+    { ...snapshot, area: 0 },
+    { ...snapshot, bounds: null },
+    { ...snapshot, valid: false },
+  ]) {
+    assert.equal(buildNetworkSurfacePayload(bad).ok, false, JSON.stringify(bad))
+  }
 })
