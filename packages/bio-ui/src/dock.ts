@@ -48,12 +48,13 @@ export const DOCK_DEFAULT_WIDTH = 260
 /**
  * 已知标签的默认高度/宽度。
  *
- * 命令栏是"历史 + 输入"，230px 够看几轮回执；AI 是"会话 + 提案 + 输入"，
- * 给 360px 才不会一有提案就把对话挤没。两者用户都可拖、可记。
+ * 命令栏与 AI 共用同一高度（默认 230px）：切换标签时底栏不跳，输入框/
+ * 提示区/历史区在视觉上保持同一基线。高度是 dock 级共享值，不再按标签
+ * 分别记忆；宽度仍按标签各自记忆。
  */
 const DOCK_TAB_DEFAULTS: Readonly<Record<string, { height: number; width: number }>> = {
   command: { height: 230, width: 220 },
-  ai: { height: 360, width: 336 },
+  ai: { height: 230, width: 336 },
 }
 
 /** 某个标签的默认高度（未登记的 key 用通用值）。 */
@@ -541,9 +542,17 @@ export function createDock(options: CreateDockOptions): DockHandle {
     }
   }
 
-  const heightOf = (entryKey: string): number => {
-    const value = heights.get(entryKey)
-    return clampDockHeight(value ?? defaultDockTabHeight(entryKey), viewportHeight())
+  const heightOf = (_entryKey: string): number => {
+    // 高度是共享值：优先命令标签（规范键），否则用当前标签/默认值。
+    const value = heights.get('command') ?? heights.get(_entryKey)
+    return clampDockHeight(
+      value ?? defaultDockTabHeight('command'),
+      viewportHeight(),
+    )
+  }
+
+  const setAllHeights = (height: number): void => {
+    for (const entry of entries) heights.set(entry.key, height)
   }
 
   const widthOf = (entryKey: string): number => {
@@ -816,18 +825,23 @@ export function createDock(options: CreateDockOptions): DockHandle {
     return collapsed
   }
 
+  let preMaxHeight: number | null = null
   function toggleMaximized(): boolean {
     if (entries.length === 0) return false
-    maximized = !maximized
     const entry = entries.find((candidate) => candidate.key === activeKey)
-    if (entry !== undefined) {
+    if (!maximized) {
+      preMaxHeight = heightOf(activeKey)
       const large = Math.max(320, Math.round(viewportHeight() * 0.55))
-      const normal = heightOf(entry.key)
-      heights.set(entry.key, clampDockHeight(maximized ? large : normal, viewportHeight()))
-      if (!maximized) heights.set(entry.key, normal)
-      persist()
+      setAllHeights(clampDockHeight(large, viewportHeight()))
+      maximized = true
+    } else {
+      setAllHeights(preMaxHeight ?? defaultDockTabHeight('command'))
+      preMaxHeight = null
+      maximized = false
     }
+    void entry
     collapsed = false
+    persist()
     render()
     options.onChange?.()
     return maximized
@@ -861,7 +875,7 @@ export function createDock(options: CreateDockOptions): DockHandle {
     const mouse = event as MouseEvent
     const y = typeof mouse.clientY === 'number' ? mouse.clientY : dragStart.y
     const next = clampDockHeight(dragStart.height - (y - dragStart.y), viewportHeight())
-    heights.set(dragStart.key, next)
+    setAllHeights(next)
     applyHeight()
   }
   const onSplitterUp = (): void => {
