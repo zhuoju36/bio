@@ -138,7 +138,9 @@ class FakeGeoBrepKernel implements GeoBrepKernel {
   }[] = []
   readonly chains: (readonly GeoBrepChainStep[])[] = []
   readonly tessellations: { brepId: string; options: TessellationOptions | undefined }[] = []
-  readonly captured: { kind: 'brep' | 'surface' | 'face'; id: string }[] = []
+  readonly captured: { kind: 'brep' | 'surface' | 'face' | 'faces'; id: string }[] = []
+  /** 多面提取：记录面号集合（P266）。 */
+  readonly capturedFaces: { brepId: string; faceIds: readonly number[] }[] = []
   readonly restored: Uint8Array[] = []
   readonly disposed: string[] = []
   /** true = 模拟"已经 dispose 过"（内核回 false）。 */
@@ -232,6 +234,16 @@ class FakeGeoBrepKernel implements GeoBrepKernel {
   async captureGeoBrepFace(brepId: string, faceId: number): Promise<GeoBrepSnapshot> {
     this.#guard()
     this.captured.push({ kind: 'face', id: `${brepId}#${faceId}` })
+    return FAKE_SNAPSHOT
+  }
+
+  async captureGeoBrepFaces(
+    brepId: string,
+    faceIds: readonly number[],
+  ): Promise<GeoBrepSnapshot> {
+    this.#guard()
+    this.captured.push({ kind: 'faces', id: brepId })
+    this.capturedFaces.push({ brepId, faceIds: [...faceIds] })
     return FAKE_SNAPSHOT
   }
 
@@ -708,6 +720,57 @@ describe('B-rep 路由判定', () => {
     assert.equal(errorOf(badBytes).field, 'bytesBase64')
     assert.equal(kernel.restored.length, 0)
     assert.equal(kernel.captured.length, 0)
+  })
+
+  test('extract-faces：一组面 → restore 一次、按组捕获、dispose 临时 brep-N（P266）', async () => {
+    const { kernel, service } = makeService()
+    const bytesBase64 = Buffer.from('fake-brep-bytes').toString('base64')
+    const response = await service.extractFaces({ bytesBase64, faceIds: [1] })
+    assert.equal(response.status, 200)
+    assert.equal(typeof response.body['brepBase64'], 'string')
+    assert.deepEqual(kernel.capturedFaces, [{ brepId: 'brep-restore-1', faceIds: [1] }])
+    // 面号本地升序：调用方给 [1] 与内核/文档口径一致。
+    assert.deepEqual(kernel.disposed, ['brep-restore-1'])
+    assert.equal(response.body['result'], undefined)
+  })
+
+  test('extract-faces：空/重复/负数面号 → 400，且不进内核', async () => {
+    const { kernel, service } = makeService()
+    const bytesBase64 = Buffer.from('fake-brep-bytes').toString('base64')
+    for (const faceIds of [[], [1, 1], [-1], ['0']]) {
+      const response = await service.extractFaces({ bytesBase64, faceIds })
+      assert.equal(response.status, 400, JSON.stringify(faceIds))
+      assert.equal(errorOf(response).field, 'faceIds')
+    }
+    const badBytes = await service.extractFaces({ bytesBase64: '', faceIds: [0] })
+    assert.equal(badBytes.status, 400)
+    assert.equal(kernel.restored.length, 0)
+  })
+
+  test('split：每组一个快照、一次 restore；重叠/空组 → 400（P266）', async () => {
+    const { kernel, service } = makeService()
+    const bytesBase64 = Buffer.from('fake-brep-bytes').toString('base64')
+    const response = await service.splitFaces({ bytesBase64, faceGroups: [[0], [1]] })
+    assert.equal(response.status, 200)
+    const parts = response.body['parts'] as { faceIds: number[]; snapshot: unknown }[]
+    assert.equal(parts.length, 2)
+    assert.deepEqual(parts[0]?.faceIds, [0])
+    assert.deepEqual(parts[1]?.faceIds, [1])
+    assert.equal(kernel.restored.length, 1)
+    assert.deepEqual(
+      kernel.capturedFaces.map((entry) => entry.faceIds),
+      [[0], [1]],
+    )
+    assert.deepEqual(kernel.disposed, ['brep-restore-1'])
+
+    const overlap = await service.splitFaces({ bytesBase64, faceGroups: [[0, 1], [1]] })
+    assert.equal(overlap.status, 400)
+    assert.equal(errorOf(overlap).code, 'solid-invalid-parameter')
+    const empty = await service.splitFaces({ bytesBase64, faceGroups: [] })
+    assert.equal(empty.status, 400)
+    assert.equal(errorOf(empty).field, 'faceGroups')
+    // 被拒的请求不再进内核（restore 次数保持 1）。
+    assert.equal(kernel.restored.length, 1)
   })
 
   test('snapshot：两个都给/都不给 → 400，且不进内核', async () => {

@@ -304,6 +304,9 @@ const LAYOUT = [
       'cad3d.surface.extract-face',
       'cad3d.surface.explode',
       'cad3d.surface.face-color-clear',
+      // P266：面级分割 + 面级编辑后重建（一条 undo）。
+      'cad3d.surface.split',
+      'cad3d.surface.polysurface-rebuild',
       'cad3d.surface.trim-curve',
       'cad3d.surface.untrim',
     ],
@@ -325,6 +328,10 @@ const LAYOUT = [
       'cad3d.surface.fillet-srf',
       'cad3d.surface.match-srf',
       'cad3d.surface.network-srf',
+      // P266：面级 B-rep 三项只登记能力表，始终禁用（native 未绑定）。
+      'cad3d.surface.fillet-edge',
+      'cad3d.surface.blend-edge',
+      'cad3d.surface.untrim-face',
     ],
   },
   {

@@ -38,6 +38,8 @@ export const GEO_BREP_ENDPOINTS = Object.freeze({
   chain: '/api/solid/brep/chain',
   snapshot: '/api/solid/brep/snapshot',
   extractFace: '/api/solid/brep/extract-face',
+  extractFaces: '/api/solid/brep/extract-faces',
+  split: '/api/solid/brep/split',
   restore: '/api/solid/brep/restore',
 })
 
@@ -106,6 +108,49 @@ function messageOf(error) {
 
 function fail(message, code = 'brep-request-failed', extra = {}) {
   return { ok: false, code, message, ...extra }
+}
+
+/**
+ * 面号列表规范化（P266）：非空、非负整数、不重复，返回**升序**副本。
+ *
+ * 升序是刻意约定：内核按升序缝合、`editHistory.faces` 也按升序记录，界面
+ * 与文档里"同一组面"的表示不会因为用户点选顺序不同而变化。
+ */
+function normalizeFaceIndexList(value) {
+  if (!Array.isArray(value) || value.length === 0) {
+    return fail('面号列表必须是非空数组。', 'brep-invalid-parameter', { field: 'faceIds' })
+  }
+  const seen = new Set()
+  const faceIds = []
+  for (const item of value) {
+    if (!Number.isInteger(item) || item < 0) {
+      return fail(
+        `面号必须是非负整数（当前 ${String(item)}）。`,
+        'brep-invalid-parameter',
+        { field: 'faceIds' },
+      )
+    }
+    if (seen.has(item)) {
+      return fail(`面号不能重复（${item} 出现了两次）。`, 'brep-invalid-parameter', {
+        field: 'faceIds',
+      })
+    }
+    seen.add(item)
+    faceIds.push(item)
+  }
+  faceIds.sort((left, right) => left - right)
+  return { ok: true, faceIds }
+}
+
+/** 快照响应形状复核：缺 brepBase64/topology 不能当成功写入文档。 */
+function normalizeSnapshotResponse(payload) {
+  if (!isRecord(payload) || typeof payload.brepBase64 !== 'string' || !isRecord(payload.topology)) {
+    return fail(
+      '快照响应缺少 brepBase64/topology，无法写入多重曲面。',
+      'brep-invalid-response',
+    )
+  }
+  return { ok: true, snapshot: payload }
 }
 
 /**
@@ -1060,6 +1105,43 @@ export function createGeoBrepSession(options = {}) {
   }
 
   /**
+   * 重建用的一体化捕获（P266）：`restore → snapshot → dispose` 三步。
+   *
+   * 为什么收成一个方法：三步都走同一个串行队列，调用方（「重建多重曲面…」）
+   * 只关心"这份 B-Rep 字节现在被捕获成什么"，不该自己管理临时 `brep-N` 的
+   * 生命周期——漏一次 dispose 就会永久占住内核内存。临时结果**不登记**到
+   * 结果列表（不显示、不参与 tessellate 缓存）。
+   *
+   * 失败时同样释放临时结果；返回与 `/snapshot` 同形的 HTTP 快照。
+   */
+  function recaptureSnapshot(brepBase64) {
+    return queue(async () => {
+      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (typeof brepBase64 !== 'string' || brepBase64 === '') {
+        return fail('重建需要多重曲面的 brepBase64。', 'brep-invalid-parameter', {
+          field: 'brepBase64',
+        })
+      }
+      const restored = await requestJson(GEO_BREP_ENDPOINTS.restore, {
+        bytesBase64: brepBase64,
+      })
+      if (!restored.ok) return rejectLocal(restored)
+      const brepId = restored.payload?.result?.brepId
+      if (typeof brepId !== 'string' || brepId === '') {
+        return fail('还原响应缺少 brepId，无法捕获重建快照。', 'brep-invalid-response')
+      }
+      try {
+        const response = await requestJson(GEO_BREP_ENDPOINTS.snapshot, { brepId })
+        if (!response.ok) return rejectLocal(response)
+        return normalizeSnapshotResponse(response.payload)
+      } finally {
+        const disposed = await requestJson(GEO_BREP_ENDPOINTS.dispose, { brepId })
+        if (!disposed.ok) setLastError(disposed.message)
+      }
+    })
+  }
+
+  /**
    * 捕获多重曲面快照（P259）：`{brepId}` 或 `{surfaceId}` → BRep/拓扑/网格。
    *
    * 不登记结果、不改显示状态；成功时返回服务端 payload（含 base64），命令层
@@ -1119,6 +1201,76 @@ export function createGeoBrepSession(options = {}) {
         )
       }
       return { ok: true, ...payload }
+    })
+  }
+
+  /**
+   * 提取**一组面**（P266）：`POST /api/solid/brep/extract-faces`。
+   *
+   * 面号集合在本地先做形态校验（非空、非负整数、不重复、升序），让"空组/
+   * 重复面号"零请求就被拒；越界面号交给内核（它知道 B-Rep 实际有几张面）。
+   */
+  function extractFaces(brepBase64, faceIndices) {
+    return queue(async () => {
+      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (typeof brepBase64 !== 'string' || brepBase64 === '') {
+        return fail('提取面组需要多重曲面的 brepBase64。', 'brep-invalid-parameter', {
+          field: 'brepBase64',
+        })
+      }
+      const normalized = normalizeFaceIndexList(faceIndices)
+      if (!normalized.ok) return normalized
+      const response = await requestJson(GEO_BREP_ENDPOINTS.extractFaces, {
+        bytesBase64: brepBase64,
+        faceIds: normalized.faceIds,
+      })
+      if (!response.ok) return rejectLocal(response)
+      return normalizeSnapshotResponse(response.payload)
+    })
+  }
+
+  /**
+   * 面级分割（P266）：`POST /api/solid/brep/split`。
+   *
+   * 一次请求拿回所有分组的快照（服务端只 restore 一次）；`parts[i].faceIds`
+   * 原样回显请求的面号，客户端据此写 `editHistory`。分组在本地先判形态。
+   */
+  function splitFaces(brepBase64, faceGroups) {
+    return queue(async () => {
+      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (typeof brepBase64 !== 'string' || brepBase64 === '') {
+        return fail('分割多重曲面需要它的 brepBase64。', 'brep-invalid-parameter', {
+          field: 'brepBase64',
+        })
+      }
+      if (!Array.isArray(faceGroups) || faceGroups.length === 0) {
+        return fail('分割至少需要 1 组面。', 'brep-invalid-parameter', { field: 'faceGroups' })
+      }
+      const groups = []
+      for (let index = 0; index < faceGroups.length; index += 1) {
+        const normalized = normalizeFaceIndexList(faceGroups[index])
+        if (!normalized.ok) return normalized
+        groups.push(normalized.faceIds)
+      }
+      const response = await requestJson(GEO_BREP_ENDPOINTS.split, {
+        bytesBase64: brepBase64,
+        faceGroups: groups,
+      })
+      if (!response.ok) return rejectLocal(response)
+      const partsValue = response.payload.parts
+      if (!Array.isArray(partsValue)) {
+        return fail('分割响应缺少 parts 数组。', 'brep-invalid-response')
+      }
+      const parts = []
+      for (const part of partsValue) {
+        if (!isRecord(part) || !Array.isArray(part.faceIds)) {
+          return fail('分割响应的 part 缺少 faceIds。', 'brep-invalid-response')
+        }
+        const normalized = normalizeSnapshotResponse(part.snapshot)
+        if (normalized.ok !== true) return normalized
+        parts.push({ faceIds: part.faceIds.map((value) => Number(value)), ...normalized.snapshot })
+      }
+      return { ok: true, parts }
     })
   }
 
@@ -1291,6 +1443,9 @@ export function createGeoBrepSession(options = {}) {
     previewChain,
     snapshot,
     extractFace,
+    extractFaces,
+    splitFaces,
+    recaptureSnapshot,
     tessellate,
     dispose,
     clearAll,

@@ -33,6 +33,7 @@ import { parentPort, workerData } from 'node:worker_threads'
 import {
   SOLID_MAX_IMPORT_BYTES,
   crossVec3,
+  decodeBase64,
   dotVec3,
   errorFromUnknown,
   isFiniteNumber,
@@ -3284,6 +3285,12 @@ function applySurfaceChain(
         stack.push(makeGeoSurface(oc, step.spec))
         continue
       }
+      if (step.type === 'brep') {
+        // P266：以持久化多重曲面的 B-Rep 字节作链底（S4 偏移/壳作用在多面 B-Rep 上）。
+        // `parseGeoBrepChain` 已经校验过非空/合法 base64/8 MB 上限，这里只解码。
+        stack.push(readShapeBrep(oc, decodeBase64(step.bytesBase64, `steps[${index}].bytesBase64`)))
+        continue
+      }
       if (step.type === 'trim') {
         const source = stack.pop()
         if (source === undefined) {
@@ -3487,6 +3494,96 @@ function opBrepCaptureFace(oc: OcctModule, payload: unknown): unknown {
     `faceId ${faceIdValue} 超出面数（${brepId} 共 ${index} 张面）`,
     'faceId',
   )
+}
+
+/**
+ * 多张面捕获（P266 面级 Split）：按面号取子集，缝回一个壳后做同一份快照。
+ *
+ * 为什么不直接把这些面装进 `TopoDS_Compound`：复合体保留的是"每张面各自
+ * 独立"的拓扑，共边不会被合并，分割结果里每张面都是孤岛（边相邻面、后续
+ * 面级编辑都会失真）。`BRepBuilderAPI_Sewing` 才是把面缝成壳的正确路径，也是
+ * Join/Sew 已经用的那条。
+ *
+ * 面号集合先校验再进 OCCT：空集合、重复、负数、越界都在参数层拒绝；越界
+ * **不静默丢弃**（丢弃会让"分割"少一块，用户会看到一个面积不对的结果）。
+ */
+function opBrepCaptureFaces(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const brepId = requireString(record, 'brepId')
+  const rawIds = record.faceIds
+  if (!Array.isArray(rawIds) || rawIds.length === 0) {
+    throw solidError(
+      'solid-invalid-parameter',
+      'faceIds 必须是非空的面号数组（0 基，来自 captureGeoBrep 拓扑）',
+      'faceIds',
+    )
+  }
+  const wanted = new Set<number>()
+  for (const value of rawIds) {
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+      throw solidError(
+        'solid-invalid-parameter',
+        `faceIds 的每一项都必须是非负整数（当前 ${String(value)}）`,
+        'faceIds',
+      )
+    }
+    if (wanted.has(value)) {
+      throw solidError(
+        'solid-invalid-parameter',
+        `faceIds 不能重复（${value} 出现了两次）`,
+        'faceIds',
+      )
+    }
+    wanted.add(value)
+  }
+  const shape = brepEntry(brepId).shape
+  const explorer = new oc.TopExp_Explorer_2(
+    shape,
+    oc.TopAbs_ShapeEnum.TopAbs_FACE,
+    oc.TopAbs_ShapeEnum.TopAbs_SHAPE,
+  )
+  const faces: OcctShape[] = []
+  let index = 0
+  try {
+    while (explorer.More()) {
+      const rawFace = explorer.Current()
+      if (wanted.has(index)) {
+        const face = oc.TopoDS.Face_1(rawFace)
+        safeDelete(rawFace)
+        faces.push(face)
+      } else {
+        safeDelete(rawFace)
+      }
+      index += 1
+      explorer.Next()
+    }
+  } finally {
+    safeDelete(explorer)
+  }
+  if (faces.length !== wanted.size) {
+    // 逐个求最大值：面号集合可能很大，`Math.max(...wanted)` 在大集合上会爆栈。
+    let largest = -1
+    for (const value of wanted) if (value > largest) largest = value
+    for (const face of faces) safeDelete(face)
+    throw solidError(
+      'solid-invalid-parameter',
+      `faceIds 里有越界面号（最大 ${largest}，${brepId} 共 ${index} 张面）`,
+      'faceIds',
+    )
+  }
+  let sewn: OcctShape
+  try {
+    sewn = applySew(oc, faces, DEFAULT_SEW_TOLERANCE)
+  } catch (error) {
+    for (const face of faces) safeDelete(face)
+    throw error
+  }
+  try {
+    return snapshotShape(oc, sewn)
+  } finally {
+    safeDelete(sewn)
+    for (const face of faces) safeDelete(face)
+  }
 }
 
 function opBrepRestore(oc: OcctModule, payload: unknown): unknown {
@@ -5241,6 +5338,8 @@ async function dispatch(request: SolidWorkerRequest): Promise<unknown> {
       return opBrepCapture(oc, request.payload)
     case 'brep-capture-face':
       return opBrepCaptureFace(oc, request.payload)
+    case 'brep-capture-faces':
+      return opBrepCaptureFaces(oc, request.payload)
     case 'surface-capture':
       return opSurfaceCapture(oc, request.payload)
     case 'brep-restore':

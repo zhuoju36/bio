@@ -4874,3 +4874,93 @@ test('多重曲面（P259）：BRep 快照 + 拓扑 + 网格经 HTTP 落文档�
   const geometryPatch = service.update({ id, patch: { brepBase64: 'AAAA' } })
   assert.equal(geometryPatch.status, 400)
 })
+
+test('多重曲面重建（P266）：recapture 一条 undo、保留样式/溯源、坏字段 400', () => {
+  const { service } = makeService()
+  const mesh = encodeMesh(
+    Float32Array.from([0, 0, 0, 4, 0, 0, 4, 2, 0, 0, 2, 0]),
+    Uint32Array.from([0, 1, 2, 0, 2, 3]),
+    Float32Array.from([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
+  )
+  const brepBase64 = Buffer.from('ISO-10303-21;\nFAKE BREP\n').toString('base64')
+  const created = service.create({
+    kind: 'polysurface',
+    sources: [],
+    brepBase64,
+    topology: {
+      solid: false,
+      faces: [{ area: 8, triangleCount: 2 }],
+      edges: [{ points: [[0, 0, 0], [4, 0, 0]], faceIndices: [0] }],
+    },
+    mesh,
+    area: 8,
+    bounds: { min: [0, 0, 0], max: [4, 2, 0] },
+    valid: true,
+    editHistory: [{ op: 'split', sourceId: 'sf-9', faces: [0] }],
+    style: { name: '面块', color: '#112233' },
+  })
+  assert.equal(created.status, 200)
+  const id = created.body['id'] as string
+  const beforeDepth = (created.body['history'] as HistoryView).depth
+  const rebuiltMesh = encodeMesh(
+    Float32Array.from([0, 0, 0, 4, 0, 0, 4, 2, 0, 0, 2, 0]),
+    Uint32Array.from([0, 1, 2, 0, 2, 3]),
+  )
+  const rebuilt = service.recapturePolySurface({
+    id,
+    brepBase64: Buffer.from('ISO-10303-21;\nREBUILT\n').toString('base64'),
+    topology: {
+      solid: false,
+      faces: [{ area: 8, triangleCount: 2 }],
+      edges: [{ points: [[0, 0, 0], [4, 0, 0]], faceIndices: [0] }],
+    },
+    mesh: rebuiltMesh,
+    area: 8,
+    bounds: { min: [0, 0, 0], max: [4, 2, 0] },
+    valid: true,
+  })
+  assert.equal(rebuilt.status, 200)
+  assert.equal((rebuilt.body['history'] as HistoryView).depth, beforeDepth + 1)
+  assert.equal((rebuilt.body['history'] as HistoryView).undoLabel, '重建多重曲面')
+  const object = findGeoObject(service.store.document, id)
+  assert.ok(object?.kind === 'polysurface')
+  assert.notEqual(object.brepBase64, brepBase64)
+  assert.deepEqual(object.editHistory, [{ op: 'split', sourceId: 'sf-9', faces: [0] }])
+  assert.equal(object.style?.name, '面块')
+
+  // 撤销：几何/快照回到重建前，历史标签不对应也仍然一致。
+  const undone = service.undo()
+  assert.equal(undone.status, 200)
+  const original = findGeoObject(service.store.document, id)
+  assert.ok(original?.kind === 'polysurface')
+  assert.equal(original.brepBase64, brepBase64)
+
+  // 形状/语义错误：未知字段 400、非多重曲面 400、面数不一致 422（零写入）。
+  assert.equal(service.recapturePolySurface({ id, extra: 1 }).status, 400)
+  const point = service.create({ kind: 'point', point: [0, 0, 0] })
+  const pointId = point.body['id'] as string
+  assert.equal(
+    service.recapturePolySurface({
+      id: pointId,
+      brepBase64,
+      topology: { solid: false, faces: [{ area: 1 }], edges: [] },
+      mesh,
+      area: 1,
+      bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+      valid: true,
+    }).status,
+    400,
+  )
+  assert.equal(
+    service.recapturePolySurface({
+      id,
+      brepBase64,
+      topology: { solid: false, faces: [{ area: 8, triangleCount: 1 }], edges: [] },
+      mesh,
+      area: 8,
+      bounds: { min: [0, 0, 0], max: [4, 2, 0] },
+      valid: true,
+    }).status,
+    422,
+  )
+})
