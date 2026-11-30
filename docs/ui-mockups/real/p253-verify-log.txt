@@ -1,5 +1,5 @@
-演示服务 PID=4121275（端口 5303，数据 /tmp/p253-arch-data）
-SERVER bio 最小 UI 已启动: http://127.0.0.1:5303
+演示服务 PID=284927（端口 5303，数据 /tmp/p253-arch-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5303
 PASS 演示服务就绪（arch-scheme）：http://127.0.0.1:5303/
 PASS API 创建 ms-cube（1 m 立方体（闭合））：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,
 PASS API 创建 ms-plane（2×2 开口平面）：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,
@@ -78,6 +78,6 @@ PASS 0 原生 dialog
 断言：57/57 通过
 
 # P253 验收日志（网格 M5：只读分析 / 显示）
-- 时间：2026-11-29T20:45:47.527Z
+- 时间：2026-11-30T09:34:56.246Z
 - 端口：5303（BIO_PROFILE=arch-scheme）
 - 结论：PASS（57/57，失败 0）
