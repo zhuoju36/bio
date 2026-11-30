@@ -1,4 +1,4 @@
-演示服务 PID=4166048（端口 5291，数据 /tmp/p235-arch-data）
+演示服务 PID=65605（端口 5291，数据 /tmp/p235-arch-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5291
 PASS 演示服务就绪（arch-scheme）
 PASS bio-ui dist 含 P235 dock 模块
@@ -36,14 +36,14 @@ PASS 命令运行中可切到 AI 标签
 PASS 切到 AI 后命令仍在运行（徽标未消失）
 PASS 状态栏显示「命令运行中」：命令运行中
 PASS 切换标签没有取消命令（undo 已生效）
-PASS 拖动底栏分隔条写入每标签高度：{"command":292}
+PASS 拖动底栏分隔条写入每标签高度：{"ai":292,"command":292}
 PASS 拖动 AI 上下文分隔条写入每标签宽度：{"ai":257}
 PASS 切到 AI 后 persisted active=ai：ai
 PASS 收起后内容区隐藏
 PASS 收起状态写 localStorage
 PASS 刷新后仍展开（收起状态已恢复为展开）
 PASS 刷新后恢复上次激活的 AI 标签
-PASS AI 标签高度使用自己的默认/持久化值（360）：360
+PASS AI 标签与命令标签共用同一持久化高度：292 vs 292
 PASS AI 上下文栏宽度刷新后恢复：257 vs 257
 PASS AI 提案等待确认徽标
 PASS 状态栏显示「等待确认」：等待确认
@@ -109,6 +109,6 @@ PASS 0 原生 dialog
 断言：81/81 通过
 
 # P235 验收日志（底部双标签 dock：命令 / AI）
-- 时间：2026-11-30T00:13:58.464Z
+- 时间：2026-11-30T02:58:28.171Z
 - 端口：5291（BIO_PROFILE=arch-scheme，假模型）
 - 结论：PASS（81/81，失败 0）
