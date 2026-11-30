@@ -72,6 +72,19 @@ export const COMMANDLINE_ALIASES = Object.freeze({
   gumball: 'cad3d.gumball.toggle',
   cpm: 'cad3d.controlpoints.move',
   cpmove: 'cad3d.controlpoints.move',
+  // P298：曲线编辑（Rhino 习惯的短名；t/sp/int 不与其他已注册别名冲突）。
+  divide: 'cad3d.geo.curve-divide',
+  div: 'cad3d.geo.curve-divide',
+  dividedist: 'cad3d.geo.curve-divide-distance',
+  dd: 'cad3d.geo.curve-divide-distance',
+  t: 'cad3d.geo.curve-trim',
+  trim: 'cad3d.geo.curve-trim',
+  sp: 'cad3d.geo.curve-split',
+  split: 'cad3d.geo.curve-split',
+  int: 'cad3d.geo.curve-intersect',
+  intersect: 'cad3d.geo.curve-intersect',
+  ex: 'cad3d.geo.curve-extend',
+  extend: 'cad3d.geo.curve-extend',
 })
 
 /** 命令 id → 别名列表（`?` 列表与状态输出共用）。 */

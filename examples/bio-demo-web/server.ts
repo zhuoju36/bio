@@ -4035,7 +4035,7 @@ async function handleRequest(
             'layers、layers/update、layers/delete、layers/current、layers/assign、block/explode、' +
             'block/edit/open、block/edit/save、block/edit/cancel、' +
             'import-3dm、export-3dm、import-dxf、export-dxf、script、ai/tools、ai/call、' +
-            'curve、curve/trim、curve/offset、curve/intersect、curve/project、curve/dispose、' +
+            'curve、curve/trim、curve/offset、curve/intersect、curve/project、curve/divide、curve/dispose、' +
             'undo、redo、save、open、new。',
         },
       })

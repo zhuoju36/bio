@@ -18,6 +18,7 @@ import {
   subtractVec3,
 } from './geometry.ts'
 import type {
+  GeoCurveDivideRequest,
   GeoCurvePoleEdit,
   GeoCurveSpec,
   GeoCurveWeightEdit,
@@ -405,6 +406,91 @@ export function parseGeoCurveTrimRange(
     )
   }
   return { ok: true, value: { start: from.value, end: to.value } }
+}
+
+/** 等分请求的上限（段数/点数）：防止一次创建十万个点把界面拖垮。 */
+export const GEO_CURVE_DIVIDE_MAX_SEGMENTS = 10000
+
+/** 等分解析结果（与其它曲线参数解析同口径：失败是值，不抛异常）。 */
+export type GeoCurveDivideParseResult =
+  | { readonly ok: true; readonly request: GeoCurveDivideRequest }
+  | { readonly ok: false; readonly error: SolidKernelError }
+
+/**
+ * 解析 `divideGeoCurve` 的请求：`{segments}` 与 `{distance}` **恰好一个**。
+ *
+ * 两套等分语义不能同时生效：同时给会让调用方以为“既按段又按距”都生效。
+ * 段数必须是 ≥2 的整数（1 段=整条曲线，Rhino 也拒绝）；间距必须是有限正数。
+ */
+export function parseGeoCurveDivideRequest(value: unknown): GeoCurveDivideParseResult {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return fail(
+      solidError(
+        'solid-invalid-parameter',
+        '等分请求必须是对象 {segments} 或 {distance}',
+        'request',
+      ),
+    )
+  }
+  const record = value as Record<string, unknown>
+  const hasSegments = record['segments'] !== undefined
+  const hasDistance = record['distance'] !== undefined
+  if (hasSegments === hasDistance) {
+    return fail(
+      solidError(
+        'solid-invalid-parameter',
+        'segments 与 distance 必须且只能给一个（定数等分或定距等分）',
+        hasSegments ? 'distance' : 'segments',
+      ),
+    )
+  }
+  if (hasSegments) {
+    const segments = record['segments']
+    if (!isFiniteNumber(segments) || !Number.isInteger(segments)) {
+      return fail(
+        solidError(
+          'solid-invalid-parameter',
+          `segments 必须是整数（段数，当前 ${String(segments)}）`,
+          'segments',
+        ),
+      )
+    }
+    if (segments < 2) {
+      return fail(
+        solidError(
+          'solid-invalid-parameter',
+          `segments 至少为 2（当前 ${segments}）；1 段就是整条曲线，不需要等分`,
+          'segments',
+        ),
+      )
+    }
+    if (segments > GEO_CURVE_DIVIDE_MAX_SEGMENTS) {
+      return fail(
+        solidError(
+          'solid-invalid-parameter',
+          `segments 最多 ${GEO_CURVE_DIVIDE_MAX_SEGMENTS}（当前 ${segments}）`,
+          'segments',
+        ),
+      )
+    }
+    return { ok: true, request: { segments } }
+  }
+  const distance = record['distance']
+  if (!isFiniteNumber(distance)) {
+    return fail(
+      solidError('solid-invalid-parameter', 'distance 必须是有限数（米）', 'distance'),
+    )
+  }
+  if (!(distance > 0)) {
+    return fail(
+      solidError(
+        'solid-invalid-parameter',
+        `distance 必须大于 0（当前 ${String(distance)}）`,
+        'distance',
+      ),
+    )
+  }
+  return { ok: true, request: { distance } }
 }
 
 /**

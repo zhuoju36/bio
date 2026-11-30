@@ -5133,6 +5133,14 @@ export function createGeoViewportOverlay(session, view, options = {}) {
    * 所以 `segment = index >> 1` 在分块内 O(1) 反查记录表。点同理（`index`
    * 就是点序号）。非合批对象仍走 `userData.geoId/geoKind`。
    */
+  /** 射线命中点的世界坐标（P298：曲线修剪/延伸需要点选位置）。 */
+  function intersectionPointOf(intersection) {
+    const point = intersection?.point
+    if (point === undefined || point === null) return null
+    if (![point.x, point.y, point.z].every((value) => Number.isFinite(value))) return null
+    return [point.x, point.y, point.z]
+  }
+
   function resolveBatchIntersection(intersection) {
     const userData = intersection.object?.userData ?? {}
     if (userData.bioCurvePick !== undefined) {
@@ -5141,7 +5149,13 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       if (!Number.isInteger(index) || index < 0) return null
       const record = curveBatch?.built?.records?.[chunk.recordIndex[index >> 1]]
       if (record === undefined) return null
-      return { id: record.id, kind: record.kind, distance: intersection.distance }
+      const point = intersectionPointOf(intersection)
+      return {
+        id: record.id,
+        kind: record.kind,
+        distance: intersection.distance,
+        ...(point === null ? {} : { point }),
+      }
     }
     if (userData.bioPointPick !== undefined) {
       const chunk = userData.bioPointPick.chunk
@@ -5149,11 +5163,23 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       if (!Number.isInteger(index) || index < 0) return null
       const record = curveBatch?.built?.pointRecords?.[chunk.recordIndex[index]]
       if (record === undefined) return null
-      return { id: record.id, kind: record.kind, distance: intersection.distance }
+      const point = intersectionPointOf(intersection)
+      return {
+        id: record.id,
+        kind: record.kind,
+        distance: intersection.distance,
+        ...(point === null ? {} : { point }),
+      }
     }
     const { geoId, geoKind } = userData
     if (typeof geoId !== 'string' || typeof geoKind !== 'string') return null
-    return { id: geoId, kind: geoKind, distance: intersection.distance }
+    const point = intersectionPointOf(intersection)
+    return {
+      id: geoId,
+      kind: geoKind,
+      distance: intersection.distance,
+      ...(point === null ? {} : { point }),
+    }
   }
 
   /** 屏幕坐标拾取；返回 `{id, kind, distance}` 或 null。 */
@@ -6073,11 +6099,29 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       if (!isPoint3(point)) continue
       path.push([point[0], point[1], point[2]])
     }
-    if (points.length === 0 && path.length === 0) {
+    // P298：曲线修剪会把一条曲线拆成多段，预览需要多条互不相连的折线；
+    // `paths` 为空时退回单条 `path`，旧调用方语义不变。
+    const pathList = []
+    if (Array.isArray(preview.paths)) {
+      for (const candidate of preview.paths) {
+        if (!Array.isArray(candidate)) continue
+        const row = []
+        for (const point of candidate) {
+          if (!isPoint3(point)) continue
+          row.push([point[0], point[1], point[2]])
+        }
+        if (row.length >= 2) pathList.push(row)
+      }
+    }
+    if (pathList.length === 0 && path.length >= 2) pathList.push(path)
+    // 空预览的判定要同时看 points 与 paths：只给 paths（修剪保留段）的预览
+    // 不能被“points/path 都空”提前清掉（实测会静默无预览）。
+    if (points.length === 0 && pathList.length === 0) {
       drawPreviewState = {
         visible: false,
         points: [],
         path: [],
+        paths: [],
         closed: false,
         mode: null,
         cursor: null,
@@ -6086,9 +6130,10 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       return null
     }
     const closed = preview.closed === true && path.length >= 2
-    const linePoints = path.map((point) => new THREE.Vector3(point[0], point[1], point[2]))
-    if (closed) linePoints.push(linePoints[0].clone())
-    if (linePoints.length >= 2) {
+    for (const row of pathList) {
+      const linePoints = row.map((point) => new THREE.Vector3(point[0], point[1], point[2]))
+      const isClosed = closed && row === path
+      if (isClosed) linePoints.push(linePoints[0].clone())
       const geometry = new THREE.BufferGeometry().setFromPoints(linePoints)
       const material = new THREE.LineBasicMaterial({
         color: colors.selected,
@@ -6124,6 +6169,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       visible: true,
       points,
       path,
+      paths: pathList,
       closed,
       mode: typeof preview.mode === 'string' ? preview.mode : null,
       cursor: isPoint3(preview.cursor) ? [...preview.cursor] : null,
@@ -6139,6 +6185,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       points: drawPreviewState.points.map((point) => [...point]),
       path: Array.isArray(drawPreviewState.path)
         ? drawPreviewState.path.map((point) => [...point])
+        : [],
+      paths: Array.isArray(drawPreviewState.paths)
+        ? drawPreviewState.paths.map((row) => row.map((point) => [...point]))
         : [],
       closed: drawPreviewState.closed === true,
       mode: drawPreviewState.mode,

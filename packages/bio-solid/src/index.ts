@@ -85,6 +85,8 @@ export {
   GEO_CURVE_KINDS,
   NURBS_MAX_DEGREE,
   SPLINE_MAX_FIT_POINTS,
+  GEO_CURVE_DIVIDE_MAX_SEGMENTS,
+  parseGeoCurveDivideRequest,
   parseGeoCurveOffsetDistance,
   parseGeoCurveKnotInsert,
   parseGeoCurveKnotRemoval,
@@ -96,6 +98,7 @@ export {
   parseGeoNurbsCurveSpec,
 } from './geo-curve.ts'
 export type {
+  GeoCurveDivideParseResult,
   GeoCurveKnotInsertParameters,
   GeoCurveKnotRemovalParameters,
   GeoCurveParametersParseResult,

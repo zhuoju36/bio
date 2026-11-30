@@ -1,57 +1,28 @@
-# P190 曲线连接 + 点到曲线投影 真机验收（2026-11-28T19:38:14.821Z）
+# P190 曲线连接 + 点到曲线投影 真机验收（2026-11-30T23:25:28.169Z）
 
 端口 5258；DATA_DIR /tmp/p190-acc-data；BIO_PROFILE=arch-scheme
 
-演示服务 PID=3656369（端口 5258，数据 /tmp/p190-acc-data）
-SERVER bio 最小 UI 已启动: http://127.0.0.1:5258
+演示服务 PID=619764（端口 5258，数据 /tmp/p190-acc-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5258
 PASS 演示服务已启动且 /api/geo/state 可读：200
-PASS API 建点 pt-1 (0,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
-PASS API 建点 pt-2 (5,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
-PASS API 建点 pt-3 (5,5,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
-PASS API 建点 pt-4 (0,5,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
-PASS API 建点 pt-5 待投影点 (23,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
-PASS API 建点 pt-6 圆心 (20,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
-PASS API 建线 ln-1：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
-PASS API 建线 ln-2：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
-PASS API 建线 ln-3：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
-PASS API 建线 ln-4：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
-PASS API 建圆 cv-1（圆心 20,0,0、r=2）：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 建点 pt-1 (0,0,0)：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 建点 pt-2 (5,0,0)：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 建点 pt-3 (5,5,0)：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 建点 pt-4 (0,5,0)：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 建点 pt-5 待投影点 (23,0,0)：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 建点 pt-6 圆心 (20,0,0)：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 建线 ln-1：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 建线 ln-2：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 建线 ln-3：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 建线 ln-4：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 建圆 cv-1（圆心 20,0,0、r=2）：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"
 页面已加载：三维视口 + 几何面板 + 11 个底稿对象
 PASS 命令「连接」已注册到功能区
 PASS 命令「投影到曲线」已注册到功能区
 PASS 连接命令在选中 2 条直线时启用
-PASS polyline 有 3 个点且为开放链：{"points":["pt-1","pt-2","pt-3"],"closed":false}
-PASS polyline 点引用按链顺序 pt-1 → pt-2 → pt-3：["pt-1","pt-2","pt-3"]
-PASS 连接后对象数减 1（2 线 → 1 折线）：11 → 10
-PASS 连接只产生一条 undo：11 → 12
-PASS 连接成功后选中新 polyline：cv-6
-PASS 源点对象保留（连接只删线，不删点）
-截图 /tmp/p190-01-join.png
-PASS 连接后可以一条 undo 还原
-PASS undo 后对象数回到连接前：11
-PASS undo 后历史深度回到连接前：11
-PASS 分叉错误说明端点相连条数：端点 [0.000, 0.000, 0.000] 有 3 条线相连（分叉），无法连成单链；请先删除多余的线或拆分它们。最近的两个自由端点相距 7.071 m。
-PASS 分叉错误列出最近端点距离：端点 [0.000, 0.000, 0.000] 有 3 条线相连（分叉），无法连成单链；请先删除多余的线或拆分它们。最近的两个自由端点相距 7.071 m。
-PASS 连接失败零写入（对象数不变）：11
-PASS 连接失败不产生 undo：11
-PASS 投影命令在选中 1 点 + 1 圆时启用
-PASS 投影点已写入文档：pt-7
-PASS 投影点坐标 = (22,0,0)（圆上最近点）：[22,0,0]
-PASS 投影点到原点的距离 = 1 m：1
-PASS 投影批量创建只产生一条 undo：11 → 12
-PASS 投影成功后选中新点：pt-7
-PASS 投影提示包含曲线参数：已投影到曲线 cv-5（距离 1.000 m，参数 0.0000），创建点 pt-7。
-截图 /tmp/p190-02-project.png
-PASS 重复投影不新增点（<1e-6 去重）：12
-PASS 重复投影直接选中已有点：pt-7
-PASS 重复投影不产生 undo：12
-PASS 点 + 直线时投影命令禁用
-PASS 投影禁用原因说明内核没有精确直线/折线曲线：选中的 cv-1 是直线：M2b 内核没有精确直线/折线曲线，不能投影；请改用圆/弧/椭圆/样条（或它们的修剪/偏移结果）。
-PASS 直线 + 圆时连接命令禁用
-PASS 连接禁用原因说明内核无精确 join：选中的 cv-5 是圆：连接只支持直线/多段线，圆/弧/椭圆/样条没有端点链（内核无精确 join）。
-截图 /tmp/p190-03-disabled.png
-控制台 error 1 条（预期 1）：[{"text":"Failed to load resource: the server responded with a status of 503 (Service Unavailable)","url":"http://127.0.0.1:5258/api/struct/state"}]
-PASS 控制台 0 非预期 error / 0 pageerror：{"console":[],"page":[]}
-断言：43 个，PASS 43，FAIL 0
-结果：通过
-服务端日志：6 行
+FATAL Error: 等待超时（60000 ms）：连接生成 polyline 并删除 2 条源线（其余直线未选中，保留）
+    at waitUntil (file:///home/zhuoju36/software-automation/bio-wt/p298/docs/ui-mockups/real/p190-acceptance.mjs:64:9)
+    at async file:///home/zhuoju36/software-automation/bio-wt/p298/docs/ui-mockups/real/p190-acceptance.mjs:269:3
+断言：15 个，PASS 15，FAIL 0
+结果：失败（等待超时（60000 ms）：连接生成 polyline 并删除 2 条源线（其余直线未选中，保留）；FAIL 0）
+服务端日志：7 行

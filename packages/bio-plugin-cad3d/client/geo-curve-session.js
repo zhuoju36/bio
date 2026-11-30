@@ -35,6 +35,7 @@ export const GEO_CURVE_ENDPOINTS = Object.freeze({
   trim: '/api/geo/curve/trim',
   offset: '/api/geo/curve/offset',
   intersect: '/api/geo/curve/intersect',
+  divide: '/api/geo/curve/divide',
   project: '/api/geo/curve/project',
   insertKnot: '/api/geo/curve/insert-knot',
   removeKnot: '/api/geo/curve/remove-knot',
@@ -681,6 +682,145 @@ export function createGeoCurveSession(options = {}) {
   }
 
   /**
+   * 内核曲线 × 文档直线/折线（解析曲线）的精确求交（P298）。
+   *
+   * line/polyline 没有内核对象，按段生成 **2 点样条**（OCCT 上就是一条精确
+   * 直线段）临时建内核曲线，逐段与目标内核曲线求交，再把段内参数映射回整条
+   * 解析曲线的归一化弧长参数。临时曲线在 finally 里全部 dispose，不进文档。
+   *
+   * @param {string} objectId 内核曲线对象 id
+   * @param {Array<{spec: object, startParameter: number, endParameter: number}>} segments
+   *   解析曲线分段（按顺序，参数是整条曲线上的归一化弧长参数）
+   */
+  function intersectObjectWithSegments(objectId, segments) {
+    return queue(async () => {
+      const document = lastDocument
+      if (released) return fail('曲线内核会话已释放。', 'curve-released')
+      if (!isArchDocument(document)) return fail('几何文档尚未加载。', 'curve-not-loaded')
+      const object = findObject(document, objectId)
+      if (object === undefined) return fail(`未找到几何对象 ${objectId}。`, 'curve-not-found')
+      if (!GEO_KERNEL_CURVE_KINDS.includes(object.kind)) {
+        return fail(
+          `曲线 ${object.id} 是 ${object.kind}：这条路径要求一侧是内核曲线。`,
+          'curve-not-kernelizable',
+        )
+      }
+      const list = Array.isArray(segments) ? segments : []
+      if (list.length === 0) return fail('解析曲线没有可求交的线段。', 'curve-invalid-parameter')
+      const ensured = await ensureInDocument(document, object)
+      if (!ensured.ok) return ensured
+      if (released) return fail('曲线内核会话已释放。', 'curve-released')
+      const temporary = []
+      const intersections = []
+      try {
+        for (const segment of list) {
+          const spec = segment?.spec
+          if (spec === null || typeof spec !== 'object') {
+            return fail('解析曲线分段缺少内核 spec。', 'curve-invalid-parameter')
+          }
+          const created = await requestJson(GEO_CURVE_ENDPOINTS.create, { payload: spec })
+          if (!created.ok) return created
+          const curve = isRecord(created.payload.curve) ? created.payload.curve : null
+          if (curve === null || typeof curve.curveId !== 'string' || curve.curveId === '') {
+            return fail('临时曲线缺少 curveId。', 'curve-invalid-response')
+          }
+          temporary.push(curve.curveId)
+          const result = await requestJson(GEO_CURVE_ENDPOINTS.intersect, {
+            payload: { a: ensured.curveId, b: curve.curveId },
+          })
+          if (!result.ok) return result
+          const startParameter = Number(segment.startParameter)
+          const endParameter = Number(segment.endParameter)
+          for (const hit of normalizeIntersections(result.payload.intersections)) {
+            const local = hit.parameterB
+            const parameterAnalytic =
+              startParameter + local * (endParameter - startParameter)
+            intersections.push({
+              point: hit.point,
+              parameterKernel: hit.parameterA,
+              parameterAnalytic: Math.min(1, Math.max(0, parameterAnalytic)),
+              separation: hit.separation,
+            })
+          }
+        }
+      } finally {
+        for (const curveId of temporary) await disposeCurve(curveId)
+      }
+      // 相邻段共享端点：同一位置的交点只保留一次。
+      const seen = new Set()
+      const deduped = []
+      for (const hit of intersections) {
+        const key = hit.point.map((value) => Math.round(value * 1e6) / 1e6).join(',')
+        if (seen.has(key)) continue
+        seen.add(key)
+        deduped.push(hit)
+      }
+      deduped.sort((left, right) => left.parameterKernel - right.parameterKernel)
+      return { ok: true, intersections: deduped }
+    })
+  }
+
+  /**
+   * 定数/定距等分（P298）：只读，返回点 + 归一化参数，不写文档。
+   *
+   * 与 `intersectObjects` 同一前置：line/polyline 没有内核曲线，明确回
+   * `curve-not-kernelizable`（由命令层用文档几何做解析等分）；其余 kind 先
+   * `ensureInDocument` 再调 `POST /api/geo/curve/divide`。内核失败原样返回。
+   */
+  function divideObject(objectId, request) {
+    return queue(async () => {
+      const document = lastDocument
+      if (released) return fail('曲线内核会话已释放。', 'curve-released')
+      if (!isArchDocument(document)) return fail('几何文档尚未加载。', 'curve-not-loaded')
+      if (typeof objectId !== 'string' || objectId === '') {
+        return fail('等分需要曲线的对象 id。', 'curve-invalid-parameter')
+      }
+      if (request === null || typeof request !== 'object') {
+        return fail('等分需要 {segments} 或 {distance} 之一。', 'curve-invalid-parameter')
+      }
+      const hasSegments = request.segments !== undefined
+      const hasDistance = request.distance !== undefined
+      if (hasSegments === hasDistance) {
+        return fail(
+          'segments 与 distance 必须且只能给一个（定数等分或定距等分）。',
+          'curve-invalid-parameter',
+        )
+      }
+      if (hasSegments) {
+        const segments = request.segments
+        if (!Number.isInteger(segments) || segments < 2) {
+          return fail('等分段的 segments 必须是 ≥2 的整数。', 'curve-invalid-parameter')
+        }
+      } else if (!(Number.isFinite(request.distance) && request.distance > 0)) {
+        return fail('定距等分的 distance 必须是 >0 的有限数（米）。', 'curve-invalid-parameter')
+      }
+      const object = findObject(document, objectId)
+      if (object === undefined) return fail(`未找到几何对象 ${objectId}。`, 'curve-not-found')
+      if (!GEO_KERNEL_CURVE_KINDS.includes(object.kind)) {
+        return fail(
+          `曲线 ${object.id} 是 ${object.kind}：内核没有精确直线/折线曲线，不能走内核等分。`,
+          'curve-not-kernelizable',
+        )
+      }
+      const ensured = await ensureInDocument(document, object)
+      if (!ensured.ok) return ensured
+      if (released) return fail('曲线内核会话已释放。', 'curve-released')
+      const result = await requestJson(GEO_CURVE_ENDPOINTS.divide, {
+        payload: { curveId: ensured.curveId, request },
+      })
+      if (!result.ok) return result
+      const division = isRecord(result.payload.division) ? result.payload.division : null
+      if (division === null || !Array.isArray(division.points)) {
+        return fail(
+          '曲线内核返回的等分结果不完整（缺 points）。',
+          'curve-invalid-response',
+        )
+      }
+      return { ok: true, division, curveId: ensured.curveId }
+    })
+  }
+
+  /**
    * 点到曲线投影（P190/M2b 收尾）：先 `ensureInDocument` 把文档曲线变成内核
    * curveId（复用 base 缓存），再 `POST /api/geo/curve/project`。
    *
@@ -932,6 +1072,8 @@ export function createGeoCurveSession(options = {}) {
     sync,
     retry,
     intersectObjects,
+    intersectObjectWithSegments,
+    divideObject,
     projectPointToCurve,
     insertKnot,
     removeKnot,
