@@ -77,6 +77,9 @@
       "path": "packages/bio-plugin-struct-tools"
     },
     {
+      "path": "packages/bio-plugin-steel-design"
+    },
+    {
       "path": "packages/bio-plugin-files"
     },
     {

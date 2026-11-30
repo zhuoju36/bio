@@ -1,0 +1,225 @@
+PASS M0 独立 Ribbon「钢结构」存在：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构 / 工具
+PASS M0 页签顺序：视图 < 钢结构 < 工具
+PASS M0 独立页签 8 条命令：steel.run,steel.results,steel.cloud,steel.export,steel.limits,steel.preferences,steel.groups,steel.overrides
+PASS M0 命令存在：steel.preferences
+PASS M0 命令存在：steel.groups
+PASS M0 命令存在：steel.overrides
+PASS M0 命令存在：steel.run
+PASS M0 命令存在：steel.results
+PASS M0 命令存在：steel.cloud
+PASS M0 命令存在：steel.export
+PASS M0 命令存在：steel.limits
+PASS M5 命令表没有 struct.run_steel_design
+PASS M0 客户端 bundle 独立下发（/plugins/.../index.js）：200
+PASS M0 客户端纯函数模块可加载：200
+PASS M1 GET /api/steel/state 200
+PASS M1 state 返回 4 根框架构件（默认门式刚架）：4
+PASS M1 规范版本固定 GB 50017-2017
+PASS M1 默认抗震等级 = 非抗震（不误套构造限值）
+PASS M1 首选项表单字段 ≥15
+PASS M1 首选项保存后 API 读回 1.15：1.15
+PASS M1 sidecar 文件落盘且人可读
+PASS M1 非法首选项 400（dcLimit 不得比规范更松）：{"ok":false,"error":{"code":"steel-design-error","message":"首选项校验失败：首选项.dcLimit = 2 大于上限 1，已用默认值 1"}}
+PASS M1 设计组保存
+PASS M1 设计组包含 1 根构件：1
+PASS M1 覆盖项表含 默认/组/覆盖/生效/来源 五列：字段|默认|设计组|构件覆盖|生效|来源|覆盖值|恢复继承
+PASS M1 覆盖字段行 ≥17
+PASS M1 构件继承解析 200
+PASS M1 构件覆盖 Kx 生效
+PASS M1 覆盖来源 = override
+PASS M1 未覆盖字段仍继承首选项
+PASS M1 恢复继承（只清 Kx）
+PASS M1 恢复后 Kx 回到首选项 1
+PASS M2 打开 steel-frame 夹具（3 根 H 型钢框架构件）
+PASS M2 真机 femrs 求解完成
+PASS M4 面板显示 3 根构件
+PASS M2 验算结果已缓存
+PASS M2 3 根构件全部进入设计站
+PASS M2 每根 7 站（端部+5 内点）× 3 = 21：21
+PASS M2 组合包络 2 条组合
+PASS M2 判据条数 > 20：86
+PASS M2 Q355 t=16 → fy=355 / f=305 MPa
+PASS M2 截面特性 A/Wx 有限正数
+PASS M2 回转半径/长细比有限
+PASS M2 截面分类 S1–S4（S5 首版拒绝）
+PASS M2 每根构件 7 站
+PASS M2 每站都有 2 条组合
+PASS M2 N/Mx/My 全部有限
+PASS M3 含 GB 50017-2017 8.2.5-2（双向压弯平面外）
+PASS M3 含 GB 50017-2017 8.2.5-1（平面内）
+PASS M3 含 GB 50017-2017 7.3.1（轴压局部稳定构造）
+PASS M3 梁由 8.2.5-2 控制
+PASS M3 左柱控制 D/C≈0.8672（真实求解）：0.8672043268061204
+PASS M3 横梁控制 D/C≈0.2044（真实求解）：0.20435090910562226
+PASS M3 非抗震组合 γRE=1：1
+PASS M3 控制项带条文号：GB 50017-2017 7.3.1
+PASS M2 构件警告为可读字符串
+PASS M3 报告限制含 GB 55006 强制底线
+PASS M3 报告限制含 S5 拒绝
+PASS M3 层间位移明确 skipped（体系验算后置）
+PASS M4 控制项表 3 行：3
+PASS M4 控制项显示 8.2.5-2
+PASS M4 控制项显示 7.3.1
+PASS M4 结果表 3×7×2=42 行
+PASS M4 构件筛选后 14 行（7 站×2 组合）
+PASS M4 状态筛选 fail = 0 行（全部通过）
+PASS M4 D/C 云图 3 条构件线
+PASS M4 导出支持 Markdown
+PASS M4 导出 CSV 文件下载：steel-design-2026-11-30T17-21-28-691Z.csv
+PASS M4 体系/限制页显示层间位移提示
+PASS M4 报告 CSV API 200
+PASS M4 CSV 含构件编号/D-C 列
+PASS M4 CSV 含控制判据条文
+PASS M4 Markdown 含依据与限制
+PASS M4 HTML 报告可打印
+PASS M5 AI 工具表 11 条 steel.*：11
+PASS M5 AI 工具表没有 run_steel_design
+PASS M5 AI 工具表没有运行验算
+PASS M5 工具存在：steel.get_state
+PASS M5 工具存在：steel.query_results
+PASS M5 工具存在：steel.get_report
+PASS M5 工具存在：steel.update_preferences
+PASS M5 工具存在：steel.list_design_groups
+PASS M5 工具存在：steel.save_design_group
+PASS M5 工具存在：steel.delete_design_group
+PASS M5 工具存在：steel.get_member_design
+PASS M5 工具存在：steel.set_member_override
+PASS M5 工具存在：steel.clear_member_override
+PASS M5 工具存在：steel.list_supported
+PASS M5 AI steel.get_state 可读状态
+PASS M5 AI steel.query_results 读到已运行结果
+PASS M5 AI 结果摘要 3 根构件
+PASS M5 AI steel.get_report 返回 Markdown
+PASS M5 写盘工具未确认 → 403（确认闸门）：{"error":{"code":"tool-confirmation-required","message":"工具 steel.update_preferences 会写盘 / 覆盖文件（impa
+PASS M5 写盘工具确认后可改首选项
+PASS M3 S5 覆盖项写入成功（保存阶段不拒绝）
+PASS M3 S5 覆盖后运行验算返回 200（逐根跳过，不是 500）
+PASS M3 S5 构件整根跳过并说明 8.4.2 未实现
+PASS M0/M5 基础结构包无 steel-design import
+PASS M5 基础文档 schema 仍在（无 steel 必填字段）
+PASS M5 基础文档未被写入 steelDesign 参数
+PASS M0 插件管理里出现 steel-design
+PASS M5 禁用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"plugins":
+PASS M5 禁用后 /api/steel/state 503（无残留路由）
+PASS M5 禁用后基础结构 /api/struct/state 仍正常
+PASS M5 禁用后 Ribbon 无「钢结构」残留
+PASS M5 重新启用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"plugins":[{"id":"bio-plugin-ai","name":"AI 助手","e
+PASS M5 重新启用后 Ribbon 恢复
+PASS M5 重新启用后 sidecar 参数仍在（未污染文档）
+PASS M2 无结果/无文档时给出可操作失败（不是 500）：400
+PASS M2 错误消息说明先求解/打开文档
+PASS 真机 0 pageerror
+
+合计：111/111 通过
+
+PASS M0 独立 Ribbon「钢结构」存在：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构 / 工具
+PASS M0 页签顺序：视图 < 钢结构 < 工具
+PASS M0 独立页签 8 条命令：steel.run,steel.results,steel.cloud,steel.export,steel.limits,steel.preferences,steel.groups,steel.overrides
+PASS M0 命令存在：steel.preferences
+PASS M0 命令存在：steel.groups
+PASS M0 命令存在：steel.overrides
+PASS M0 命令存在：steel.run
+PASS M0 命令存在：steel.results
+PASS M0 命令存在：steel.cloud
+PASS M0 命令存在：steel.export
+PASS M0 命令存在：steel.limits
+PASS M5 命令表没有 struct.run_steel_design
+PASS M0 客户端 bundle 独立下发（/plugins/.../index.js）：200
+PASS M0 客户端纯函数模块可加载：200
+PASS M1 GET /api/steel/state 200
+PASS M1 state 返回 4 根框架构件（默认门式刚架）：4
+PASS M1 规范版本固定 GB 50017-2017
+PASS M1 默认抗震等级 = 非抗震（不误套构造限值）
+PASS M1 首选项表单字段 ≥15
+PASS M1 首选项保存后 API 读回 1.15：1.15
+PASS M1 sidecar 文件落盘且人可读
+PASS M1 非法首选项 400（dcLimit 不得比规范更松）：{"ok":false,"error":{"code":"steel-design-error","message":"首选项校验失败：首选项.dcLimit = 2 大于上限 1，已用默认值 1"}}
+PASS M1 设计组保存
+PASS M1 设计组包含 1 根构件：1
+PASS M1 覆盖项表含 默认/组/覆盖/生效/来源 五列：字段|默认|设计组|构件覆盖|生效|来源|覆盖值|恢复继承
+PASS M1 覆盖字段行 ≥17
+PASS M1 构件继承解析 200
+PASS M1 构件覆盖 Kx 生效
+PASS M1 覆盖来源 = override
+PASS M1 未覆盖字段仍继承首选项
+PASS M1 恢复继承（只清 Kx）
+PASS M1 恢复后 Kx 回到首选项 1
+PASS M2 打开 steel-frame 夹具（3 根 H 型钢框架构件）
+PASS M2 真机 femrs 求解完成
+PASS M4 面板显示 3 根构件
+PASS M2 验算结果已缓存
+PASS M2 3 根构件全部进入设计站
+PASS M2 每根 7 站（端部+5 内点）× 3 = 21：21
+PASS M2 组合包络 2 条组合
+PASS M2 判据条数 > 20：86
+PASS M2 Q355 t=16 → fy=355 / f=305 MPa
+PASS M2 截面特性 A/Wx 有限正数
+PASS M2 回转半径/长细比有限
+PASS M2 截面分类 S1–S4（S5 首版拒绝）
+PASS M2 每根构件 7 站
+PASS M2 每站都有 2 条组合
+PASS M2 N/Mx/My 全部有限
+PASS M3 含 GB 50017-2017 8.2.5-2（双向压弯平面外）
+PASS M3 含 GB 50017-2017 8.2.5-1（平面内）
+PASS M3 含 GB 50017-2017 7.3.1（轴压局部稳定构造）
+PASS M3 梁由 8.2.5-2 控制
+PASS M3 左柱控制 D/C≈0.8672（真实求解）：0.8672043268061204
+PASS M3 横梁控制 D/C≈0.2044（真实求解）：0.20435090910562226
+PASS M3 非抗震组合 γRE=1：1
+PASS M3 控制项带条文号：GB 50017-2017 7.3.1
+PASS M2 构件警告为可读字符串
+PASS M3 报告限制含 GB 55006 强制底线
+PASS M3 报告限制含 S5 拒绝
+PASS M3 层间位移明确 skipped（体系验算后置）
+PASS M4 控制项表 3 行：3
+PASS M4 控制项显示 8.2.5-2
+PASS M4 控制项显示 7.3.1
+PASS M4 结果表 3×7×2=42 行
+PASS M4 构件筛选后 14 行（7 站×2 组合）
+PASS M4 状态筛选 fail = 0 行（全部通过）
+PASS M4 D/C 云图 3 条构件线
+PASS M4 导出支持 Markdown
+PASS M4 导出 CSV 文件下载：steel-design-2026-11-30T17-21-28-691Z.csv
+PASS M4 体系/限制页显示层间位移提示
+PASS M4 报告 CSV API 200
+PASS M4 CSV 含构件编号/D-C 列
+PASS M4 CSV 含控制判据条文
+PASS M4 Markdown 含依据与限制
+PASS M4 HTML 报告可打印
+PASS M5 AI 工具表 11 条 steel.*：11
+PASS M5 AI 工具表没有 run_steel_design
+PASS M5 AI 工具表没有运行验算
+PASS M5 工具存在：steel.get_state
+PASS M5 工具存在：steel.query_results
+PASS M5 工具存在：steel.get_report
+PASS M5 工具存在：steel.update_preferences
+PASS M5 工具存在：steel.list_design_groups
+PASS M5 工具存在：steel.save_design_group
+PASS M5 工具存在：steel.delete_design_group
+PASS M5 工具存在：steel.get_member_design
+PASS M5 工具存在：steel.set_member_override
+PASS M5 工具存在：steel.clear_member_override
+PASS M5 工具存在：steel.list_supported
+PASS M5 AI steel.get_state 可读状态
+PASS M5 AI steel.query_results 读到已运行结果
+PASS M5 AI 结果摘要 3 根构件
+PASS M5 AI steel.get_report 返回 Markdown
+PASS M5 写盘工具未确认 → 403（确认闸门）：{"error":{"code":"tool-confirmation-required","message":"工具 steel.update_preferences 会写盘 / 覆盖文件（impa
+PASS M5 写盘工具确认后可改首选项
+PASS M3 S5 覆盖项写入成功（保存阶段不拒绝）
+PASS M3 S5 覆盖后运行验算返回 200（逐根跳过，不是 500）
+PASS M3 S5 构件整根跳过并说明 8.4.2 未实现
+PASS M0/M5 基础结构包无 steel-design import
+PASS M5 基础文档 schema 仍在（无 steel 必填字段）
+PASS M5 基础文档未被写入 steelDesign 参数
+PASS M0 插件管理里出现 steel-design
+PASS M5 禁用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"plugins":
+PASS M5 禁用后 /api/steel/state 503（无残留路由）
+PASS M5 禁用后基础结构 /api/struct/state 仍正常
+PASS M5 禁用后 Ribbon 无「钢结构」残留
+PASS M5 重新启用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"plugins":[{"id":"bio-plugin-ai","name":"AI 助手","e
+PASS M5 重新启用后 Ribbon 恢复
+PASS M5 重新启用后 sidecar 参数仍在（未污染文档）
+PASS M2 无结果/无文档时给出可操作失败（不是 500）：400
+PASS M2 错误消息说明先求解/打开文档
+PASS 真机 0 pageerror

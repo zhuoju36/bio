@@ -94,6 +94,9 @@ export const RULES = Object.freeze({
 const COLOR_WHITELIST = new Set([
   'packages/bio-ui/src/tokens.ts',
   'packages/bio-ui/src/styles.ts',
+  // 钢结构设计报告是**独立可打印 HTML**（导出到用户磁盘、脱离应用主题），
+  // 不能依赖 --bio-* 变量；颜色只用于报告自身的通过/失败语义，不影响应用界面。
+  'packages/bio-plugin-steel-design/src/report.ts',
 ])
 
 /**
@@ -119,7 +122,11 @@ const INLINE_STYLE_WHITELIST = new Map([
  * 插件面板的 fallback（宿主没提供 `injectStylesOnce` 时）进基线：它属于
  * P0 之前的兼容路径，新代码必须走注入器。
  */
-const STYLE_TAG_WHITELIST = new Set(['packages/bio-ui/src/inject-styles.ts'])
+const STYLE_TAG_WHITELIST = new Set([
+  'packages/bio-ui/src/inject-styles.ts',
+  // 钢结构对话框：宿主提供 injectStylesOnce 时走它；没有时退化为 <style>（旧宿主/测试）。
+  'packages/bio-plugin-steel-design/client/ui.js',
+])
 
 /** 扫描目录（相对仓库根）；packages 只取每个包的 src/client。 */
 const SCAN_LABEL =

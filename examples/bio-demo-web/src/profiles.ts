@@ -141,6 +141,18 @@ const STRUCT_LAYER = {
       capabilities: ['struct.tools'],
     },
     {
+      id: 'bio-plugin-steel-design',
+      entry: '@zhuoju36/bio-plugin-steel-design',
+      name: '钢结构设计',
+      trustLevel: 'official' as const,
+      // 只提供设计参数/验算服务（sidecar 不写基础文档）；读 workbench 的只读结果。
+      provides: ['steelDesign'],
+      capabilities: ['struct.steel-design'],
+      requires: ['bio-plugin-struct-workbench'],
+      // 独立 Ribbon「钢结构」+ 右栏结果面板；禁用后客户端模块不加载。
+      client: './client/index.js',
+    },
+    {
       id: 'bio-plugin-files',
       entry: '@zhuoju36/bio-plugin-files',
       name: '文件管理器',

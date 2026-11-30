@@ -1,0 +1,217 @@
+/**
+ * 钢结构客户端的对话框/表单**最小 UI kit**。
+ *
+ * 为什么不 import `bio-ui`：客户端插件是宿主原样下发的浏览器模块，唯一契约
+ * 是 `ClientPluginApi`；`bio-ui` 原语由宿主通过 facade 注入，但钢结构插件的
+ * 对话框很简单（表单 + 表格），自己建 DOM 更省一层依赖，也避免与宿主的
+ * 对话框实现互相耦合。
+ *
+ * 样式只用 `--bio-*` token（UI 规范硬规则）：颜色、间距、字号、控件高、
+ * 圆角、阴影全部走变量；不写死色值/魔法字号。
+ */
+
+const STYLE_ID = 'bio-steel-design.styles'
+
+export const STEEL_STYLES = `
+.bio-steel-mask{position:fixed;inset:0;background:var(--bio-overlay);z-index:40;display:flex;align-items:center;justify-content:center;padding:var(--bio-space-5)}
+.bio-steel-dialog{background:var(--bio-panel);color:var(--bio-text);border:1px solid var(--bio-line);border-radius:var(--bio-radius-lg);box-shadow:var(--bio-shadow-strong);width:760px;max-width:96vw;max-height:88vh;display:flex;flex-direction:column;font:var(--bio-font-sm)/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+.bio-steel-dialog.is-wide{width:1080px}
+.bio-steel-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:var(--bio-space-3);padding:var(--bio-space-3) var(--bio-space-4);border-bottom:1px solid var(--bio-line)}
+.bio-steel-title{font-size:var(--bio-font-md);font-weight:600}
+.bio-steel-close{border:0;background:transparent;color:var(--bio-muted);font-size:var(--bio-font-lg);cursor:pointer;line-height:1;padding:var(--bio-space-1) var(--bio-space-2);border-radius:var(--bio-radius-sm)}
+.bio-steel-close:hover{background:var(--bio-hover);color:var(--bio-text)}
+.bio-steel-body{flex:1 1 auto;overflow:auto;padding:var(--bio-space-4);min-height:0}
+.bio-steel-foot{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:var(--bio-space-2);padding:var(--bio-space-3) var(--bio-space-4);border-top:1px solid var(--bio-line)}
+.bio-steel-btn{height:var(--bio-control-md);padding:0 var(--bio-space-3);border:1px solid var(--bio-line);border-radius:var(--bio-radius-sm);background:var(--bio-control-bg);color:var(--bio-text);font:inherit;cursor:pointer}
+.bio-steel-btn:hover{background:var(--bio-hover);border-color:var(--bio-line-hover)}
+.bio-steel-btn.primary{background:var(--bio-accent);border-color:var(--bio-accent);color:var(--bio-on-accent);font-weight:600}
+.bio-steel-btn.primary:hover{background:var(--bio-accent-text-strong);color:var(--bio-on-accent)}
+.bio-steel-btn.danger{color:var(--bio-error-text);border-color:var(--bio-warn-border)}
+.bio-steel-btn:disabled{opacity:.5;cursor:not-allowed}
+.bio-steel-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--bio-space-3) var(--bio-space-4)}
+.bio-steel-field{display:flex;flex-direction:column;gap:var(--bio-space-1)}
+.bio-steel-label{font-size:var(--bio-font-xs);color:var(--bio-muted)}
+.bio-steel-input-wide{min-width:260px}
+.bio-steel-input,.bio-steel-select{height:var(--bio-control-md);padding:0 var(--bio-space-2);border:1px solid var(--bio-line);border-radius:var(--bio-radius-sm);background:var(--bio-field);color:var(--bio-text);font:inherit;min-width:0}
+.bio-steel-input:focus,.bio-steel-select:focus{outline:2px solid var(--bio-focus-ring-soft);border-color:var(--bio-accent-border)}
+.bio-steel-check{display:flex;align-items:center;gap:var(--bio-space-2);font-size:var(--bio-font-sm)}
+.bio-steel-table{width:100%;border-collapse:collapse;font-size:var(--bio-font-xs)}
+.bio-steel-table th,.bio-steel-table td{border-bottom:1px solid var(--bio-table-line);padding:var(--bio-space-1) var(--bio-space-2);text-align:left;vertical-align:middle;white-space:nowrap}
+.bio-steel-table th{position:sticky;top:0;background:var(--bio-surface);color:var(--bio-muted);font-weight:600;z-index:1}
+.bio-steel-table tr:hover td{background:var(--bio-row-hover)}
+.bio-steel-table td.num{text-align:right;font-variant-numeric:tabular-nums}
+.bio-steel-chip{display:inline-block;padding:0 var(--bio-space-2);border-radius:999px;border:1px solid var(--bio-line);font-size:var(--bio-font-xs);color:var(--bio-muted)}
+.bio-steel-chip.ok{color:var(--bio-ok);border-color:var(--bio-ok)}
+.bio-steel-chip.warn{color:var(--bio-warn);border-color:var(--bio-warn)}
+.bio-steel-chip.error{color:var(--bio-error-text);border-color:var(--bio-error)}
+.bio-steel-chip.muted{color:var(--bio-muted)}
+.bio-steel-note{color:var(--bio-muted);font-size:var(--bio-font-xs);line-height:1.55}
+.bio-steel-error{color:var(--bio-error-text);font-size:var(--bio-font-xs);margin-top:var(--bio-space-2);white-space:pre-wrap}
+.bio-steel-toolbar{display:flex;align-items:center;gap:var(--bio-space-2);flex-wrap:wrap;margin-bottom:var(--bio-space-3)}
+.bio-steel-section{margin-top:var(--bio-space-4)}
+.bio-steel-section > h4{margin:0 0 var(--bio-space-2);font-size:var(--bio-font-sm);color:var(--bio-text)}
+.bio-steel-panel{display:flex;flex-direction:column;height:100%;min-height:0;color:var(--bio-text);font:var(--bio-font-xs)/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+.bio-steel-panel-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:var(--bio-space-2);padding:var(--bio-space-2) var(--bio-space-3);border-bottom:1px solid var(--bio-line)}
+.bio-steel-panel-body{flex:1 1 auto;overflow:auto;min-height:0;padding:var(--bio-space-2) var(--bio-space-3)}
+.bio-steel-tabs{display:flex;gap:var(--bio-space-1);flex:none;padding:var(--bio-space-1) var(--bio-space-3) 0;border-bottom:1px solid var(--bio-line)}
+.bio-steel-tab{border:1px solid transparent;border-bottom:0;background:transparent;color:var(--bio-muted);font:inherit;padding:var(--bio-space-1) var(--bio-space-2);cursor:pointer;border-radius:var(--bio-radius-sm) var(--bio-radius-sm) 0 0}
+.bio-steel-tab.is-active{color:var(--bio-text);background:var(--bio-surface);border-color:var(--bio-line)}
+.bio-steel-legend{display:flex;gap:var(--bio-space-3);align-items:center;color:var(--bio-muted);font-size:var(--bio-font-xs);margin-bottom:var(--bio-space-2)}
+.bio-steel-legend i{display:inline-block;width:18px;height:3px;border-radius:2px;margin-right:var(--bio-space-1);vertical-align:middle}
+.bio-steel-cloud{width:100%;height:auto;background:var(--bio-surface);border:1px solid var(--bio-line);border-radius:var(--bio-radius-sm)}
+.bio-steel-empty{color:var(--bio-muted);padding:var(--bio-space-4);text-align:center;line-height:1.7}
+`
+
+/** 注入一次样式；宿主没有 `injectStylesOnce` 时退化为 `<style>`（测试/旧宿主）。 */
+export function ensureStyles(api, doc = globalThis.document) {
+  if (doc === undefined) return
+  if (typeof api?.injectStylesOnce === 'function') {
+    api.injectStylesOnce(STYLE_ID, STEEL_STYLES, { doc })
+    return
+  }
+  if (doc.getElementById(STYLE_ID) !== null) return
+  const style = doc.createElement('style')
+  style.id = STYLE_ID
+  style.textContent = STEEL_STYLES
+  doc.head.appendChild(style)
+}
+
+/** 建元素：`el('div', {class:'x', onclick:fn}, [child, 'text'])`。 */
+export function el(tag, props = {}, children = []) {
+  const node = document.createElement(tag)
+  for (const [key, value] of Object.entries(props)) {
+    if (value === undefined || value === null) continue
+    if (key === 'class') node.className = value
+    else if (key === 'text') node.textContent = value
+    else if (key === 'html') node.innerHTML = value
+    else if (key.startsWith('on') && typeof value === 'function') {
+      node.addEventListener(key.slice(2).toLowerCase(), value)
+    } else if (key === 'value') node.value = value
+    else if (key === 'checked') node.checked = value === true
+    else if (key === 'selected') node.selected = value === true
+    else if (key === 'disabled') {
+      // HTML 里 `disabled="false"` 仍然禁用按钮；false 必须**不写属性**。
+      if (value === true) node.setAttribute('disabled', '')
+    } else node.setAttribute(key, String(value))
+  }
+  for (const child of Array.isArray(children) ? children : [children]) {
+    if (child === null || child === undefined) continue
+    node.append(typeof child === 'string' ? document.createTextNode(child) : child)
+  }
+  return node
+}
+
+/** 带标签的字段。 */
+export function field(label, control, hint) {
+  return el('label', { class: 'bio-steel-field' }, [
+    el('span', { class: 'bio-steel-label', text: label }),
+    control,
+    hint === undefined ? null : el('span', { class: 'bio-steel-note', text: hint }),
+  ])
+}
+
+/** 对话框：返回 `{root, close, body, footer}`。Esc / 遮罩点击关闭。 */
+export function openDialog(api, options) {
+  ensureStyles(api)
+  const doc = document
+  const titleId = `bio-steel-dialog-title-${Date.now()}`
+  const closeButton = el('button', { class: 'bio-steel-close', type: 'button', 'aria-label': '关闭', text: '×' })
+  const body = el('div', { class: 'bio-steel-body' })
+  const footer = el('div', { class: 'bio-steel-foot' })
+  const dialog = el(
+    'div',
+    {
+      class: options.wide === true ? 'bio-steel-dialog is-wide' : 'bio-steel-dialog',
+      role: 'dialog',
+      'aria-modal': 'true',
+      'aria-labelledby': titleId,
+    },
+    [
+      el('div', { class: 'bio-steel-head' }, [
+        el('div', { class: 'bio-steel-title', id: titleId, text: options.title }),
+        closeButton,
+      ]),
+      body,
+      footer,
+    ],
+  )
+  const mask = el('div', { class: 'bio-steel-mask' }, [dialog])
+  const previousActive = doc.activeElement
+  const close = () => {
+    doc.removeEventListener('keydown', onKeyDown, true)
+    mask.remove()
+    if (previousActive instanceof HTMLElement) previousActive.focus()
+  }
+  const onKeyDown = (event) => {
+    if (event.key === 'Escape') {
+      event.stopPropagation()
+      close()
+    }
+  }
+  closeButton.addEventListener('click', close)
+  mask.addEventListener('mousedown', (event) => {
+    if (event.target === mask) close()
+  })
+  doc.addEventListener('keydown', onKeyDown, true)
+  doc.body.appendChild(mask)
+  if (options.content !== undefined) body.append(options.content)
+  return { root: dialog, body, footer, close }
+}
+
+/** 在 footer 里加按钮。 */
+export function addButton(footer, label, onClick, options = {}) {
+  const button = el('button', {
+    class: `bio-steel-btn${options.primary === true ? ' primary' : ''}${options.danger === true ? ' danger' : ''}`,
+    type: 'button',
+    text: label,
+    disabled: options.disabled === true,
+  })
+  button.addEventListener('click', async () => {
+    if (button.disabled) return
+    try {
+      await onClick(button)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      options.onError?.(message)
+    }
+  })
+  footer.append(button)
+  return button
+}
+
+/** 错误条：返回一个可更新的节点。 */
+export function errorBox() {
+  const node = el('div', { class: 'bio-steel-error', hidden: 'hidden' })
+  return {
+    node,
+    show(message) {
+      node.hidden = false
+      node.textContent = message
+    },
+    clear() {
+      node.hidden = true
+      node.textContent = ''
+    },
+  }
+}
+
+/** 数值输入（可空；空字符串返回 null）。 */
+export function numberInput(value, options = {}) {
+  return el('input', {
+    class: 'bio-steel-input',
+    type: 'number',
+    step: options.step ?? 'any',
+    min: options.min,
+    max: options.max,
+    value: value === null || value === undefined ? '' : String(value),
+  })
+}
+
+/** 下拉。 */
+export function selectInput(value, options) {
+  const select = el('select', { class: 'bio-steel-select' }, [])
+  for (const option of options) {
+    select.append(el('option', { value: option.value, text: option.label, selected: String(value) === option.value }))
+  }
+  return select
+}
