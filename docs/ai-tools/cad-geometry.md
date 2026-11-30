@@ -1,6 +1,6 @@
-# 三维 CAD 几何：文档对象、曲线、曲面、实体与 3dm 交换
+# 三维 CAD 几何：文档对象、曲线、曲面、多重曲面、块与 3dm 交换
 
-> 先 `cad.get_state` 读当前文档，再按“点/曲线 → 曲面 → 实体”的顺序建；所有创建/编辑都记**一条 undo**，失败零写入，服务端原因原文返回。
+> 先 `cad.get_state` 读当前文档，再按“点/曲线 → 曲面 → 多重曲面/块”推进；创建/编辑都记**一条 undo**，失败零写入；native-only 能力未握手时原文拒绝，不伪造。
 
 ## 1. 文档与对象模型
 
@@ -62,19 +62,48 @@
 
 曲面创建是一条 undo；缝合/修剪的结果只活在 B-rep 会话（`brep-*`），源曲面保留，可释放而无需撤销文档。
 
-## 6. 实体（B-rep）
+### 5.1 曲面历史编辑（写文档对象，一条 undo）
+
+- `cad.join_surfaces`：≥2 个曲面 → `joined-surface`（`sources` 历史，删除保护仍生效）；写文档前先内核预览同一条重建链，失败零写入。与 `cad.sew_surfaces` 的区别是**持久化历史对象** vs 临时 `brep-*`。
+- `cad.trim_surface_by_curve`：1 个曲面 + ≥1 条闭合共面边界曲线 → `trimmed-surface`；`keep` 为 `inside` / `outside`，保留 `source`/`cutters`。
+- `cad.untrim_surface`：删除 `trimmed-surface` 的修剪历史，来源曲面从未被改、原样保留。
+- `cad.offset_surface`：`offset-surface`（source + distance，非零；正沿法向）。
+- `cad.shell_surface`：`shell-surface`（source + thickness > 0，面/壳加厚成实体）。
+- `cad.network_surface`：2 条截面放样 / 3–4 条闭环 Coons 填充 → `polysurface`；只接受**开放**曲线，走 native sidecar。
+- `cad.fillet_polysurface_edges`：多重曲面选中边 → 半径 → 写回同一个对象（保留样式/溯源），走 native sidecar。
+
+选择语义与命令层同一套：AI 按 id 点名时会临时拼成选择快照，跑同一份 `surfaceHistoryReason` / `surfaceEditReason` 判定，所以“按钮点不了”和“工具做不了”给同一句话。`network_surface` / `fillet_polysurface_edges` 在 wasm 或 native 能力未声明时直接返回能力项名与原文原因，**不发假请求、不伪造结果**。
+
+## 6. 多重曲面（持久化 B-Rep）
+
+- `cad.get_polysurface`：只读持久化摘要——面积、valid、solid、面数与逐面面积、边数与逐边相邻面号（0 基），以及 sources/editHistory/bounds。面号/边号是下面三条工具的输入；不回 B-Rep 字节。
+- `cad.capture_polysurface`：≥1 个曲面（含 Join/修剪历史面）的精确 B-Rep、face/edge 拓扑与显示网格 → `polysurface` 文档对象；多张面先按 Join 同链缝成临时 `brep-N` 再整体捕获，临时结果随即释放。已经是 `polysurface` 的对象会被拒绝。
+- `cad.extract_polysurface_faces`：选中面逐一提取成新 `polysurface`（来源保留、sources 记录来源），一条 `createBatch` 一条 undo。
+- `cad.explode_polysurface`：按面炸开成多个对象，**同事务**删除原对象；结果用 `editHistory` 记录 explode 溯源。
+- `cad.split_polysurface`：`faceIndices` 分“选中面 / 其余面”；`edgeIndices` 按剪开的边取连通分量；两种输入恰好给一种。给全部面等于没分割，会拒绝。
+- `cad.rebuild_polysurface`：重新捕获并写回**同一个**对象（面级编辑后刷新）；面数变化会如实报告，不静默覆盖成看起来一样的对象。
+
+## 7. 块
+
+- `cad.list_blocks`：定义（id/名称/对象数/被实例引用数）与实例（definitionId/insert/rotation/scale），以及当前正在编辑哪个定义。
+- `cad.create_block`：`replace=false`（缺省）只建定义、原对象留在模型空间；`replace=true` 在同一事务里建“定义 + 实例”并删除原对象。定义与实例 id 按 `counters.block` 预测并逐项对账，不一致会撤销并报错。
+- `cad.insert_block`：`definitionId` 必须是已存在的 `block-definition`；`insert` 米制插入点，`rotation` 度，`scale` 三轴（分量 > 0）。
+- `cad.explode_block`：把实例展开成普通几何并删除实例；非等比缩放/缺定义/成环由服务端 422 原文拒绝。
+- 定义编辑：`cad.open_block_definition` → 在局部几何上编辑 → `cad.save_block_edit`（可选改名，写回是一条 undo）或 `cad.cancel_block_edit`（丢弃、不产生 undo）。编辑期间块库级写工具（创建/插入/炸开/打开另一个定义）按命令层同一句话拒绝；几何编辑工具不受影响。
+
+## 8. 实体（B-rep）
 
 - `cad.list_bodies` 列出实体会话里的 bodyId（体积/质量/面数/三角数）与当前选中实体。**bodyId 不是文档对象 id**。
 - 六种编辑：`cad.fillet_body`（圆角）、`cad.chamfer_body`（倒角）、`cad.shell_body`（抽壳）、`cad.offset_body`（偏移）、`cad.thicken_body`（加厚）、`cad.section_bodies`（截面）。
 - 每个工具一次只处理一个操作，结果登记为 `brep-*` 并做三角化以便视口显示；不替换源 body、不写文档。内核拒绝（如“thicken 需要面/壳体”）时把 message 原文返回。
 
-## 7. 3dm 交换
+## 9. 3dm 交换
 
 - `cad.export_3dm`：把当前文档导出为 `model.3dm` 并触发浏览器下载；只回 `{filename, bytes, warnings}`，**base64 不进上下文**。只读文档、可重复执行。
 - `cad.import_3dm`：解析 3dm 并**整份替换当前文档**。旧文档与撤销历史都会丢失，`impact: irreversible`，AI 面板会先要求用户确认；失败原因（例如文件头校验失败）原文返回。
 - 交换字节上限：解码后 ≤ 8 MB。
 
-## 8. 失败与确认口径
+## 10. 失败与确认口径
 
 - `impact: read` 直接执行；`reversible`（改内存文档、一条 undo）自动执行；`irreversible`（替换文档/删除）必须确认。
 - 失败统一返回 `{ ok:false, error }`；参数问题可能附 `issues`。**同一个坏调用不要连试三次**，按 `error` 修正参数或改走只读工具确认现状。
@@ -82,4 +111,4 @@
 
 ## 相关工具（真实名）
 
-cad.get_state、cad.list_objects、cad.create_point、cad.create_line、cad.create_circle、cad.create_spline、cad.create_extrude_surface、cad.delete_objects、cad.run_script、cad.get_selection、cad.create_arc、cad.create_ellipse、cad.offset_curve、cad.trim_curve、cad.split_curve、cad.join_curves、cad.project_point、cad.intersect_curves、cad.move_objects、cad.rotate_objects、cad.scale_objects、cad.copy_objects、cad.list_layers、cad.create_layer、cad.update_layer、cad.set_current_layer、cad.assign_layer、cad.delete_layer、cad.select_objects、cad.create_planar_surface、cad.create_revolve_surface、cad.create_loft_surface、cad.create_sweep_surface、cad.create_patch_surface、cad.sew_surfaces、cad.trim_surface、cad.fillet_body、cad.chamfer_body、cad.shell_body、cad.offset_body、cad.thicken_body、cad.section_bodies、cad.list_bodies、cad.export_3dm、cad.import_3dm
+cad.get_state、cad.list_objects、cad.create_point、cad.create_line、cad.create_circle、cad.create_spline、cad.create_extrude_surface、cad.delete_objects、cad.run_script、cad.get_selection、cad.create_arc、cad.create_ellipse、cad.offset_curve、cad.trim_curve、cad.split_curve、cad.join_curves、cad.project_point、cad.intersect_curves、cad.move_objects、cad.rotate_objects、cad.scale_objects、cad.copy_objects、cad.list_layers、cad.create_layer、cad.update_layer、cad.set_current_layer、cad.assign_layer、cad.delete_layer、cad.select_objects、cad.create_planar_surface、cad.create_revolve_surface、cad.create_loft_surface、cad.create_sweep_surface、cad.create_patch_surface、cad.sew_surfaces、cad.trim_surface、cad.join_surfaces、cad.trim_surface_by_curve、cad.untrim_surface、cad.offset_surface、cad.shell_surface、cad.network_surface、cad.fillet_polysurface_edges、cad.get_polysurface、cad.capture_polysurface、cad.extract_polysurface_faces、cad.explode_polysurface、cad.split_polysurface、cad.rebuild_polysurface、cad.list_blocks、cad.create_block、cad.insert_block、cad.explode_block、cad.open_block_definition、cad.save_block_edit、cad.cancel_block_edit、cad.fillet_body、cad.chamfer_body、cad.shell_body、cad.offset_body、cad.thicken_body、cad.section_bodies、cad.list_bodies、cad.export_3dm、cad.import_3dm
