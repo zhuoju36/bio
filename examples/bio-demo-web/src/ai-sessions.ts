@@ -47,7 +47,7 @@ export function isValidProfileId(value: unknown): value is string {
   return typeof value === 'string' && PROFILE_ID_PATTERN.test(value)
 }
 
-/** 事件类型。前 13 个是规格要求，后 4 个用于队列 / 复核 / 会话备注。 */
+/** 事件类型。前 13 个是规格要求，后 5 个用于队列 / 复核 / 规则记录 / 会话备注。 */
 export const AI_EVENT_TYPES = [
   'turn_started',
   'step_started',
@@ -65,6 +65,7 @@ export const AI_EVENT_TYPES = [
   'queue_changed',
   'steer_injected',
   'review_verdict',
+  'rules_applied',
   'session_note',
 ] as const
 export type AiEventType = (typeof AI_EVENT_TYPES)[number]
@@ -94,6 +95,29 @@ export interface LastTurnState {
   readonly finishedAt?: string
 }
 
+/** 一条实际注入的规则包记录（P291：按 turn 记录 `{id,version,sha256}`）。 */
+export interface AiRuleRecord {
+  readonly id: string
+  readonly version: string
+  readonly sha256: string
+}
+
+/**
+ * 最近一次 turn 生效的规则包（快照里可读；事件 `rules_applied` 的投影）。
+ *
+ * `truncated` / `omitted` 是排障用的“为什么某条规则没完整进 system”：
+ * 规则段有字符预算，超出会被截断或省略，不能静默。
+ */
+export interface AiRulesAppliedState {
+  readonly turnId?: string
+  readonly profile?: string
+  readonly rules: readonly AiRuleRecord[]
+  readonly truncated: readonly string[]
+  readonly omitted: readonly string[]
+  readonly chars?: number
+  readonly at: string
+}
+
 /** 快照（GET /api/ai/session/:id）。 */
 export interface AiSessionSnapshot {
   readonly id: string
@@ -111,6 +135,8 @@ export interface AiSessionSnapshot {
   readonly planReason?: string
   readonly taskStatus: Readonly<Record<string, TaskStatus>>
   readonly lastTurn: LastTurnState | null
+  /** 最近一次 turn 生效的规则包；旧会话（P291 之前）没有这个字段时为 null。 */
+  readonly lastRules: AiRulesAppliedState | null
   readonly events: {
     readonly cursor: number
     readonly trimmedThrough: number
@@ -181,6 +207,7 @@ interface SessionRecord {
   planIssues: PlanIssue[]
   taskStatus: Record<string, TaskStatus>
   lastTurn: LastTurnState | null
+  lastRules: AiRulesAppliedState | null
   events: AiSessionEvent[]
   nextSeq: number
   trimmedThrough: number
@@ -272,6 +299,62 @@ function normalizeMessages(value: unknown): ChatMessage[] {
   return out.slice(-MESSAGE_LIMIT)
 }
 
+/** 规则记录里单个字段的清洗：只接受非空字符串，长度截到 200。 */
+function ruleText(value: unknown): string {
+  return typeof value === 'string' ? value.trim().slice(0, 200) : ''
+}
+
+/** `rules_applied` 事件 data → 快照可读的规则记录；畸形输入返回 null。 */
+function rulesAppliedOf(value: unknown, at: string): AiRulesAppliedState | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+  const data = value as Record<string, unknown>
+  const rawRules = Array.isArray(data['rules']) ? data['rules'] : []
+  const rules: AiRuleRecord[] = []
+  for (const raw of rawRules) {
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const entry = raw as Record<string, unknown>
+    const id = ruleText(entry['id'])
+    if (id === '') continue
+    rules.push({
+      id,
+      version: ruleText(entry['version']),
+      sha256: ruleText(entry['sha256']),
+    })
+    if (rules.length >= 64) break
+  }
+  const truncated = (Array.isArray(data['truncated']) ? data['truncated'] : [])
+    .map(ruleText)
+    .filter((id) => id !== '')
+  const omitted = (Array.isArray(data['omitted']) ? data['omitted'] : [])
+    .map(ruleText)
+    .filter((id) => id !== '')
+  const turnId = ruleText(data['turnId'])
+  const profile = ruleText(data['profile'])
+  const chars = Number.isInteger(data['chars']) ? (data['chars'] as number) : undefined
+  // 事件回放给 `at`（服务端事件时间）；从磁盘恢复时 data 里有落盘的 at，优先它。
+  const storedAt = ruleText(data['at']) !== '' ? ruleText(data['at']) : at
+  return {
+    ...(turnId === '' ? {} : { turnId }),
+    ...(profile === '' ? {} : { profile }),
+    rules,
+    truncated,
+    omitted,
+    ...(chars === undefined ? {} : { chars }),
+    at: storedAt,
+  }
+}
+
+/** 快照里的规则记录按值拷贝，避免调用方改到内部状态。 */
+function cloneRulesApplied(value: AiRulesAppliedState | null): AiRulesAppliedState | null {
+  if (value === null) return null
+  return {
+    ...value,
+    rules: value.rules.map((rule) => ({ ...rule })),
+    truncated: [...value.truncated],
+    omitted: [...value.omitted],
+  }
+}
+
 /** 从磁盘 JSON 还原记录；缺字段用默认值（旧文件 / 手工改坏也能起来）。 */
 function recordFromDisk(raw: unknown, fallbackId: string): SessionRecord | null {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
@@ -309,6 +392,10 @@ function recordFromDisk(raw: unknown, fallbackId: string): SessionRecord | null 
         ? ({ ...(parsed['taskStatus'] as Record<string, TaskStatus>) } as Record<string, TaskStatus>)
         : {},
     lastTurn: (parsed['lastTurn'] ?? null) as LastTurnState | null,
+    lastRules:
+      parsed['lastRules'] === null || parsed['lastRules'] === undefined
+        ? null
+        : rulesAppliedOf(parsed['lastRules'], new Date(0).toISOString()),
     events,
     nextSeq: typeof parsed['nextSeq'] === 'number' ? parsed['nextSeq'] : (events.at(-1)?.seq ?? 0) + 1,
     trimmedThrough:
@@ -399,6 +486,7 @@ export class AiSessionStore {
       planIssues: [],
       taskStatus: {},
       lastTurn: null,
+      lastRules: null,
       events: [],
       nextSeq: 1,
       trimmedThrough: 0,
@@ -726,6 +814,12 @@ export class AiSessionStore {
         }
         break
       }
+      case 'rules_applied': {
+        // 规则记录只影响快照里的“本轮用了哪些规则”，不改 turn 状态机。
+        const applied = rulesAppliedOf(data, event.at)
+        if (applied !== null) record.lastRules = applied
+        break
+      }
       case 'task_changed': {
         const taskId = typeof data?.['taskId'] === 'string' ? data['taskId'] : undefined
         const status = data?.['status']
@@ -775,6 +869,7 @@ export class AiSessionStore {
       planReason: record.planReason ?? null,
       taskStatus: record.taskStatus,
       lastTurn: record.lastTurn,
+      lastRules: record.lastRules,
       events: record.events,
       nextSeq: record.nextSeq,
       trimmedThrough: record.trimmedThrough,
@@ -819,6 +914,7 @@ export class AiSessionStore {
       ...(record.planReason === undefined ? {} : { planReason: record.planReason }),
       taskStatus: { ...record.taskStatus },
       lastTurn: lastTurn === null ? null : { ...lastTurn },
+      lastRules: cloneRulesApplied(record.lastRules),
       events: {
         cursor: record.nextSeq - 1,
         trimmedThrough: record.trimmedThrough,
