@@ -66,14 +66,14 @@
 - 参数键与必填项以工具 schema 的说明为准（来自派生层同一份形状注册表）；未知键会显式拒绝，不要臆造 `t_w`。
 - 更新时 `params` 是**完整参数表**（不是逐键合并）：换形状必须同时给全套参数，否则旧键会变成未知键。
 - 删除仍被**同类构件**引用的截面会拒绝并给引用数（框架截面只看框架构件、面截面只看面构件）；先改 `sectionId`。
-- 改截面尺寸会让引用构件的刚度与结果失效，改完重新 `struct.run`。
+- 改截面尺寸会让引用构件的刚度与结果失效，改完请用户重新求解。
 
 ## 8. 与求解/验算的关系
 
-- 任何影响求解的字段变化都会让旧结果过期；改完要重新 `struct.run` 再读结果。
+- 任何影响求解的字段变化都会让旧结果过期；改完要请用户重新求解再读结果。
 - 截面/材料的物理参数变化同样进 `inputHash`；不要拿旧结果配新截面汇报。
 - 改完跑 `struct.check` 时若结果过期会失败，先重算。
 
 ## 相关工具（真实名）
 
-`struct.list_definitions`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.get_document`、`struct.get_member`、`struct.add_member`、`struct.update_member`、`struct.update_members`、`struct.delete_members`、`struct.run`、`struct.check`、`struct.query_result`
+`struct.list_definitions`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.get_document`、`struct.get_member`、`struct.add_member`、`struct.update_member`、`struct.update_members`、`struct.delete_members`、`struct.check`、`struct.query_result`

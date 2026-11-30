@@ -112,15 +112,15 @@
 ### 6.4 共同约定
 
 - 每次写**恰好记 1 步历史**（失败 / 无变化不记），应用内 Ctrl+Z 与 `struct.undo` 共用同一份历史。
-- 写后旧求解结果过期；要读结果/验算前先 `struct.run`。
+- 写后旧求解结果过期；要读结果/验算前先请用户点击求解。
 - 锁定态一律拒绝写（先解锁）。
 
 ## 7. 求解与结果
 
-- `struct.run` 默认解全部工况与组合；`caseName` 只调试单个工况，拼错会列出可用名称。
+- 求解（用户触发）默认解全部工况与组合；`caseName` 只调试单个工况，拼错会列出可用名称。
 - 引用了未解工况的组合会被跳过并如实记录，不要把它当成“已算”。
 - 改荷载后旧结果过期，先重算再读结果/验算。
 
 ## 相关工具（真实名）
 
-`struct.list_definitions`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.get_document`、`struct.list_loads`、`struct.add_load`、`struct.add_span_point_load`、`struct.remove_load`、`struct.get_member`、`struct.run`、`struct.query_result`、`struct.check`
+`struct.list_definitions`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.get_document`、`struct.list_loads`、`struct.add_load`、`struct.add_span_point_load`、`struct.remove_load`、`struct.get_member`、`struct.query_result`、`struct.check`

@@ -31,7 +31,7 @@
 - 求解进行中：写操作被拒（`solve-in-progress`）；等求解结束或停止求解，不要反复重试。
 - 锁只有两个 AI 入口：`struct.set_model_lock`（锁定）与 `struct.unlock_model`（解锁）。两者都是 `irreversible`（不在 `struct.undo` 里），需要用户确认，AI 面板不会自动应用；**不要**为了继续写而擅自解锁。
 - 解锁会先删除**可用**求解结果（`POST /api/struct/results/clear` 同源）再解锁；结果删除不可撤销。没有可用结果（含 stale）时直接解锁、不删东西。求解进行中解锁会被拒绝（不清结果、不动锁）。
-- “先解锁再重试”不是万能：锁定期间用户可能正在看结果，确认后再写；解锁后要数值必须重新 `struct.run`。
+- “先解锁再重试”不是万能：锁定期间用户可能正在看结果，确认后再写；解锁后要数值必须请用户重新求解。
 
 ## 5. 没有文档 / 文档打不开
 
@@ -62,8 +62,8 @@
 
 ## 8. 结果与导出类
 
-- `stale=true`：结果过期，只报过期不返回旧值；重新 `struct.run`。
-- `struct.check` 失败：结果过期或没有成功结果；先 `struct.run`。全部跳过时 verdict=none，不得说通过。
+- `stale=true`：结果过期，只报过期不返回旧值；请用户重新求解（AI 不调用求解工具）。
+- `struct.check` 失败：结果过期或没有成功结果；先请用户点击求解。全部跳过时 verdict=none，不得说通过。
 - 导出结果失败：没结果/过期/多工况未指定 `case`；先重算并指定工况。
 - 路径被拒：绝对路径、`..`、反斜杠、隐藏目录、父目录不存在、指向 `project.json`；改用相对路径。
 
@@ -76,4 +76,4 @@
 
 ## 相关工具（真实名）
 
-`struct.query_result`、`struct.get_document`、`struct.validate`、`struct.list_joints`、`struct.get_member`、`struct.run`、`struct.check`、`struct.undo`、`struct.save`、`struct.export_results`、`struct.export_model`、`struct.set_model_lock`、`struct.unlock_model`、`help.list`、`help.get`
+`struct.query_result`、`struct.get_document`、`struct.validate`、`struct.list_joints`、`struct.get_member`、`struct.check`、`struct.undo`、`struct.save`、`struct.export_results`、`struct.export_model`、`struct.set_model_lock`、`struct.unlock_model`、`help.list`、`help.get`

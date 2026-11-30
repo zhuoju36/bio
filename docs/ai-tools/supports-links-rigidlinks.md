@@ -116,7 +116,7 @@
 
 ## 相关工具（真实名）
 
-`struct.get_document`、`struct.list_joints`、`struct.get_member`、`struct.query_result`、`struct.run`、
+`struct.get_document`、`struct.list_joints`、`struct.get_member`、`struct.query_result`、
 `struct.add_joint`、`struct.delete_joint`、`struct.move_joint`、
 `struct.add_support`、`struct.update_support`、`struct.delete_support`、
 `struct.add_link`、`struct.update_link`、`struct.delete_link`、

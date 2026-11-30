@@ -17,7 +17,7 @@
 ## 2. 校验文档（`struct.validate`）
 
 - 改完模型、或打开一份宽松打开的坏文档后，先 `struct.validate`：它按当前特化插件**现算** issues，返回 `ok` / `errorCount` / `warningCount` / `issues`（code / severity / message / subject）。
-- 有 error 时 `struct.run` 会拒绝；按 `subject`（如 `#12`）定位构件，按 `code` 判断修法，修完再 `struct.validate` 复核。
+- 有 error 时求解会被拒绝；按 `subject`（如 `#12`）定位构件，按 `code` 判断修法，修完再 `struct.validate` 复核。
 - `analysisBlocked=true` 表示文档是宽松打开的、分析禁令仍在；修好后要重新 `struct.open` 才能恢复求解。
 - 只读：不改文档、不进撤销栈、不需要确认。要判断"满足规范"仍用 `struct.check`（计算 ≠ 验算）。
 
@@ -55,11 +55,11 @@
 - 工况按**名字**识别、不支持改名；组合按名字识别、允许改名。工况的 `loads` 按**样式名**引用，不是样式 id。
 - 删除仍被引用的样式（被工况引用）或工况（被组合 / 续算链引用）会拒绝并列出引用；先改引用再删。
 - 只读清单：`struct.get_document` 的 `cases` / `combinations`，或 `struct.list_definitions` 的完整定义。
-- 工况名是求解与导出的入口；写 `struct.run` 的 `caseName` 前先确认拼写。
+- 工况名是求解与导出的入口；请用户求解前，确认工况名拼写（求解不是 AI 的动作）。
 
 ## 8. 求解与结果
 
-- `struct.run` 跑全部工况与组合，返回 inputHash、派生指纹与各工况摘要；`caseName` 只调试用。
+- 用户点击求解后，结果按 inputHash、派生指纹与各工况摘要给出；AI 只读取这些结果，不触发求解。
 - 求解前确认：文档无 error、支座/荷载齐全、截面材料引用有效。失败时读错误码，不要重试同一个坏模型。
 - 结果读取与过期判定见 `analysis-results`。
 
@@ -76,4 +76,4 @@
 
 ## 相关工具（真实名）
 
-`struct.create_workspace`、`struct.open`、`struct.validate`、`struct.get_document`、`struct.list_definitions`、`struct.add_support`、`struct.update_support`、`struct.delete_support`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.query_result`、`struct.add_member`、`struct.list_loads`、`struct.add_load`、`struct.remove_load`、`struct.run`、`struct.check`、`struct.list_joints`、`struct.get_member`
+`struct.create_workspace`、`struct.open`、`struct.validate`、`struct.get_document`、`struct.list_definitions`、`struct.add_support`、`struct.update_support`、`struct.delete_support`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.query_result`、`struct.add_member`、`struct.list_loads`、`struct.add_load`、`struct.remove_load`、`struct.check`、`struct.list_joints`、`struct.get_member`
