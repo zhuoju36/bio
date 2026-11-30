@@ -1,5 +1,5 @@
-演示服务 PID=4166048（端口 5291，数据 /tmp/p235-arch-data）
-SERVER bio 最小 UI 已启动: http://127.0.0.1:5291
+演示服务 PID=58447（端口 15291，数据 /tmp/p235-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:15291
 PASS 演示服务就绪（arch-scheme）
 PASS bio-ui dist 含 P235 dock 模块
 PASS 底部只有两个共享标签：[">命令","✦AI"]
@@ -7,9 +7,10 @@ PASS 标签依次为命令 / AI：[">命令","✦AI"]
 PASS 默认激活命令标签
 PASS AI 面板整体在 dock 的 AI 标签里
 PASS 命令标签有自己的内容区
-PASS 底栏默认展开且高度 > 100px：{"top":717,"bottom":948,"height":231}
-PASS 状态栏在 dock 下方：948 / 973
-PASS 法律声明仍在最底部区域（dock 下方）：948
+PASS 底栏默认展开且高度 > 100px：{"top":742,"bottom":973,"height":231}
+PASS 状态栏在 dock 下方：973 / 973
+PASS 状态栏在最底部（P264 移除常驻条后不再有 24px 的附加条）：1000 / 1000
+PASS 底部不再有法律声明常驻条
 PASS 原来的 38px AI 条不再占高（让位给 dock）
 PASS 命令标签有可输入的命令栏
 PASS 提示/选项行有可点击 chips：5
@@ -106,9 +107,9 @@ PASS 0 pageerror
 PASS 0 非预期 console error
 PASS 0 原生 dialog
 
-断言：81/81 通过
+断言：82/82 通过
 
 # P235 验收日志（底部双标签 dock：命令 / AI）
-- 时间：2026-11-30T00:13:58.464Z
-- 端口：5291（BIO_PROFILE=arch-scheme，假模型）
-- 结论：PASS（81/81，失败 0）
+- 时间：2026-11-30T02:27:43.236Z
+- 端口：15291（BIO_PROFILE=arch-scheme，假模型）
+- 结论：PASS（82/82，失败 0）
