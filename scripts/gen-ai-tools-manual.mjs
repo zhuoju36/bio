@@ -55,6 +55,10 @@ export const REQUIRED_TOPICS = [
   'groups-stages',
   'import-export',
   'errors-troubleshooting',
+  // 三维 CAD（P281）：几何对象/曲线/曲面/实体 → 网格 → SDF，各自独立成篇。
+  'cad-geometry',
+  'cad-mesh',
+  'cad-sdf',
 ]
 
 /**
@@ -87,6 +91,8 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
       import('../examples/bio-demo-web/src/struct-tools-project.ts'),
       import('../examples/bio-demo-web/src/struct-tools-session.ts'),
       import('../examples/bio-demo-web/src/struct-tools-help.ts'),
+      // 三维 CAD 的客户端工具表（纯函数；只读 name/impact/description，不执行）。
+      import('../packages/bio-plugin-cad3d/client/geo-ai-client-tools.js'),
     ])
   } catch (error) {
     throw new Error(
@@ -103,6 +109,7 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     projectModule,
     sessionModule,
     helpModule,
+    cadModule,
   ] = modules
   const noAnalysis = () => undefined
   const noSession = () => ({})
@@ -125,6 +132,9 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
       isSolving: () => false,
     }),
     ...helpModule.helpTools({ docsDir }),
+    // 客户端工具工厂的 execute 不会在这里被调用；空 options 只影响工具表本身，
+    // 不影响 name/impact/description（手册校验只读这三个字段）。
+    ...cadModule.createCadClientTools({}),
   ].map((tool) => ({
     name: tool.name,
     impact: tool.impact,

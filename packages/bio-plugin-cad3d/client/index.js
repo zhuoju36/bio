@@ -1109,6 +1109,8 @@ export default {
         surfaceSession,
         brepSession,
         meshSession,
+        // P281：SDF 工具操作的是页面会话里的树（不进文档）；toMesh 才写一条 undo。
+        sdfSession,
         // B-rep 工具的 bodyId 来自实体会话（不是文档对象）；list_bodies 读同一快照。
         getBodies: () => session.getState(),
         // 修剪平面 = 当前工作平面 + offset；activeCPlane 在下方声明，handler 调用时已就绪。
