@@ -5794,8 +5794,10 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       return
     }
     if (down === null) {
-      // 悬停（没有按下/拖拽）：更新捕捉标记，拾取前用户能看到会吸到哪里。
-      updateSnapIndicator(event.clientX, event.clientY)
+      // 悬停不捕捉：只有命令正在取点（或绘制）时才显示捕捉标记；普通选择/
+      // 浏览时鼠标保持自由，不吸附到端点/格点。
+      if (isPicking()) updateSnapIndicator(event.clientX, event.clientY)
+      else hideSnap()
       return
     }
     if (event.pointerId !== down.pointerId) return
@@ -5902,10 +5904,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       return
     }
     const hit = pickAt(event.clientX, event.clientY)
-    // 拾取命令前先捕捉：全部几何类型 + 网格都能作为构造点。命中带对象 id 时
-    // 直接用那个点；否则交给命令层在该坐标建一个构造点（文档模型要求点对象）。
-    // 即使不在拾取模式也算一次捕捉：它是垂足/切点的“上一次拾取点”参考。
-    const snapHit = updateSnapIndicator(event.clientX, event.clientY)
+    // 只有命令需要取点时才捕捉；普通选择不吸附。捕捉命中带对象 id 时直接
+    // 用那个点，否则交给命令层在坐标处建构造点。
+    const snapHit = isPicking() ? updateSnapIndicator(event.clientX, event.clientY) : null
     if (snapHit !== null) snapReferencePoint = [...snapHit.point]
     const pickHit =
       !isPicking() || snapHit === null
