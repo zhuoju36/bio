@@ -255,11 +255,11 @@ export const ASSISTANT_STYLES = `
 /* 抽屉底部的合规提示（P224）：常驻一行，不参与对话滚动，也不逐轮追加。 */
 .bio-ai-legal-note {
   flex: none;
-  padding: 5px 14px;
-  border-top: 1px solid var(--bio-line);
+  /* 与命令输入框下方提示行完全同一套排版。 */
+  padding: 0 var(--bio-space-2) var(--bio-space-1);
+  border-top: none;
   color: var(--bio-muted);
-  font-size: 11px;
-  line-height: 1.4;
+  font: 10.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

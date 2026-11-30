@@ -451,7 +451,14 @@ export function createCommandDockTab(doc, options = {}) {
       customPrompt !== null && typeof customPrompt.text === 'string' && customPrompt.text !== ''
         ? customPrompt.text
         : defaultPrompt()
-    if (promptText !== null) promptText.textContent = text
+    const isCustomPrompt = customPrompt !== null
+    // 默认说明已经移到输入框下方；上方这行只在命令自定义提示（P236 选项）时
+    // 显示，避免与下方说明重复。默认 chips 仍保留，方便点击常用选项。
+    if (promptText !== null) {
+      promptText.textContent = text
+      promptText.hidden = !isCustomPrompt
+    }
+    if (prompt !== null) prompt.hidden = !isCustomPrompt && chipsOf().length === 0
     if (promptChips !== null) {
       // 行内 chips：命令自己声明的选项优先（P236 交互命令），否则给最常用的
       // 几条默认选项——提示/选项行在空输入时也"点得动"，不是一段静态说明。
@@ -907,6 +914,8 @@ export function createCommandDockTab(doc, options = {}) {
         historyToggle.textContent = collapsed ? '历史 ▸' : '历史 ▾'
         historyToggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true')
       })
+      // 历史折叠按钮随默认提示行一起隐藏；历史区本身仍可滚动。
+      historyToggle.hidden = true
       prompt.append(promptText, promptChips, historyToggle)
 
       const inputRow = doc.createElement('div')
