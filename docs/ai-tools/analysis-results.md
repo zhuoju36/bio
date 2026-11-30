@@ -7,7 +7,7 @@
 - 已实现：`linear-static`、`nonlinear-static`、`staged-construction`、`modal`、`response-spectrum`、`buckling`、`time-history`。
 - 已声明但未实现：`moving-load`、`steady-state`、`psd`、`hyperstatic`——文档可保存，**分析时显式拒绝**，不要当成能算。
 - P-Δ 与弧长法不是独立工况类型，是 `nonlinear-static` 的数值手段；pushover 本期不做。
-- 当前 AI 工具面没有建改工况的工具；用工作台或 HTTP。AI 读取 `struct.get_document` 的 `cases` 清单。
+- 工况/组合可写：`struct.add_load_case` / `update_load_case` / `delete_load_case`、`struct.add_combination` / `update_combination` / `delete_combination`（按名字引用，先 `struct.list_definitions`）。AI 读取 `struct.get_document` 的 `cases` 清单。
 
 ## 2. 单元与分析路径边界（会被显式拒绝，别凭记忆断言）
 
@@ -56,7 +56,15 @@
 - `struct.capacity` 只读返回规范插件的塑性铰容量提案与一致性（unset/differs/consistent）；回填请走工作台命令，不在 AI 工具面。
 - 计算 ≠ 验算；没有真实验算结果，不得写“满足规范”。
 
-## 7. 施工阶段求解（`struct.run_staged`）
+## 7. 模型锁与结果（`struct.set_model_lock` / `struct.unlock_model`）
+
+- 锁用来保护一份已经算过的结果：锁定期间改文档入口被拒，查看与求解不受影响；锁是**进程级服务端会话态**，不随文档保存。
+- 解锁沿用传统结构软件语义：有**可用结果**时先删除全部求解结果（内存 + 持久化文件）再解锁——结果按 `inputHash` 绑定，解锁就是为了改模型，旧结果必然失效。
+- 解锁失败分两种，都如实报告：清结果失败 → 模型保持锁定、结果原样；清结果成功但解锁没生效 → 结果已删、锁仍在（再调一次解锁）。
+- 没有可用结果（含 stale）时直接解锁、不删东西；求解进行中拒绝解锁（不清结果、不动锁）。
+- 两个工具都是 `irreversible`（不在 `struct.undo` 里），需要用户确认；解锁后要数值必须重新 `struct.run`，要验算重新 `struct.check`。
+
+## 8. 施工阶段求解（`struct.run_staged`）
 
 - 逐阶段解增量问题并累加阶段末总量；与 `struct.run` 分槽缓存、互不顶替。
 - 只支持 `linear` 路径；没有施工阶段或类型不对会显式失败（非线性阶段化未实现）。
@@ -65,4 +73,4 @@
 
 ## 相关工具（真实名）
 
-`struct.query_result`、`struct.run`、`struct.run_staged`、`struct.check`、`struct.capacity`、`struct.get_document`、`struct.export_results`、`struct.export_model`
+`struct.query_result`、`struct.run`、`struct.run_staged`、`struct.check`、`struct.capacity`、`struct.get_document`、`struct.export_results`、`struct.export_model`、`struct.validate`、`struct.set_model_lock`、`struct.unlock_model`
