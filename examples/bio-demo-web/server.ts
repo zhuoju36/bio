@@ -83,6 +83,11 @@ import {
   dispatchGeoSurfaceAction,
   resolveGeoSurfaceRoute,
 } from './src/geo-surface-api.ts'
+import { surfaceAnalysisResponse } from './src/surface-analysis.ts'
+import {
+  NATIVE_SURFACE_PATH,
+  createNativeSurfaceService,
+} from './src/native-surface-api.ts'
 import {
   GEO_BREP_PATH,
   createGeoBrepService,
@@ -506,6 +511,15 @@ const geoShapeService = createGeoShapeService(solidKernel)
  */
 const geoSurfaceService = createGeoSurfaceService(solidKernel)
 /**
+ * 原生曲面控制网服务（S5/P258）：**独立的懒 sidecar**，与文档几何后端无关。
+ *
+ * 文档后端是 wasm 时也可以有原生控制网（`surfaceControlNet` 在 wasm 恒为
+ * false，控制网只存在于原生 sidecar 的 B 样条曲面上）。是否可用只取决于
+ * `BIO_OCCT_NATIVE_BIN`；没有 binary 时每个操作 503 `geometry-native-unavailable`
+ * 并给出可读原因，不返回默认控制网/网格。
+ */
+const nativeSurfaceService = createNativeSurfaceService({ env: process.env })
+/**
  * 曲线内核服务（P174/M2b）：trimmed/offset 的求交要真正调 OCCT，而文档层只
  * 保存“源 + 参数”。与 shape/surface 共用同一个 worker；请求校验、错误映射与
  * 路由判定在 `src/geo-api.ts`（纯函数，可单测），本文件只做读 body / 写帧。
@@ -923,6 +937,8 @@ function shutdown(): void {
   structEvents.close()
   for (const handle of structEditToolHandles) handle()
   for (const handle of structProjectToolHandles) handle()
+  // 原生控制网 sidecar 是长驻子进程：先释放 session 再关进程，避免留下孤儿。
+  void nativeSurfaceService.close().catch(() => {})
   server.close()
 }
 process.once('SIGINT', shutdown)
@@ -3537,6 +3553,88 @@ async function handleRequest(
     // 与 `/api/struct/*` 并列：路由只做 HTTP 适配（读 body、调用纯函数、写
     // JSON），对象/撤销/保存的契约与错误码全在 `src/geo-api.ts`。
     //
+    /*
+     * 原生曲面控制网（S5/P258）：/api/native/surface 与其子路径。
+     *
+     * 独立于 `/api/geo/*` 与 `/api/solid/*` 的后端选择：它只要求
+     * `BIO_OCCT_NATIVE_BIN` 指向一个握手成功、声明了控制网能力的 sidecar。
+     * 没有 binary → 503 `geometry-native-unavailable`（原因可读）；GET /status
+     * 是 200 的可用性视图，UI 据此禁用命令并显示原因。
+     */
+    if (
+      url.pathname === NATIVE_SURFACE_PATH ||
+      url.pathname.startsWith(`${NATIVE_SURFACE_PATH}/`)
+    ) {
+      if (capabilities.cad3d !== true) {
+        json(response, 503, {
+          ok: false,
+          error: { code: 'geo-disabled', message: '当前 profile 没有装配三维 CAD 插件。' },
+        })
+        return
+      }
+      if (url.pathname === `${NATIVE_SURFACE_PATH}/status` && request.method === 'GET') {
+        const status = await nativeSurfaceService.status()
+        json(response, 200, { ok: true, ...status })
+        return
+      }
+      if (request.method !== 'POST') {
+        json(response, 404, {
+          ok: false,
+          error: {
+            code: 'native-surface-unknown-route',
+            message:
+              `接口不存在：${request.method} ${url.pathname}。` +
+              '原生曲面只提供 GET /status 与 POST /api/native/surface、/read、/pole、/untrim、/close。',
+          },
+        })
+        return
+      }
+      const action =
+        url.pathname === NATIVE_SURFACE_PATH
+          ? 'create'
+          : url.pathname.slice(`${NATIVE_SURFACE_PATH}/`.length)
+      const text = await readBody(request)
+      let nativeBody: unknown
+      try {
+        nativeBody = text.trim() === '' ? {} : JSON.parse(text)
+      } catch {
+        json(response, 400, {
+          ok: false,
+          error: {
+            code: 'native-surface-invalid',
+            message: '请求体不是合法 JSON',
+            field: 'body',
+          },
+        })
+        return
+      }
+      const nativeResult =
+        action === 'create'
+          ? await nativeSurfaceService.create(nativeBody)
+          : action === 'read'
+            ? await nativeSurfaceService.read(nativeBody)
+            : action === 'pole'
+              ? await nativeSurfaceService.pole(nativeBody)
+              : action === 'untrim'
+                ? await nativeSurfaceService.untrim(nativeBody)
+                : action === 'close'
+                  ? await nativeSurfaceService.close()
+                  : {
+                      status: 404,
+                      body: {
+                        ok: false,
+                        error: {
+                          code: 'native-surface-unknown-route',
+                          message:
+                            `未知的原生曲面操作：${action}。` +
+                            '只提供 /read、/pole、/untrim、/close。',
+                        },
+                      },
+                    }
+      json(response, nativeResult.status, nativeResult.body)
+      return
+    }
+
     // 能力门禁**先于路由**：没有 cad3d 的 profile 上，连未知的 `/api/geo/*`
     // 也应回 `geo-disabled`，而不是让客户端把"路由不存在"误读成"服务端是旧
     // 版本"（`/api/geo` 是 P169 才出现的接口）。
@@ -3623,6 +3721,29 @@ async function handleRequest(
         }
         const result = await geoShapeResponse(request, action)
         json(response, result.status, result.body)
+        return
+      }
+      // 曲面只读分析（S5/P258）：必须在 `surface` 前缀分发之前消费，否则
+      // `analyze` 会被当成未知的 surface 操作。请求体带网格（无状态），
+      // 分析公式全部来自 `bio-mesh`，只读、不产生内核对象。
+      if (url.pathname === '/api/geo/surface/analyze' && request.method === 'POST') {
+        const text = await readBody(request)
+        let analysisBody: unknown
+        try {
+          analysisBody = text.trim() === '' ? {} : JSON.parse(text)
+        } catch {
+          json(response, 400, {
+            ok: false,
+            error: {
+              code: 'geo-invalid-parameter',
+              message: '请求体不是合法 JSON',
+              field: 'body',
+            },
+          })
+          return
+        }
+        const analysisResult = surfaceAnalysisResponse(analysisBody)
+        json(response, analysisResult.status, analysisResult.body)
         return
       }
       // 几何曲面（M3）：同样要排在下面的 `/api/geo/*` POST 分发之前，否则

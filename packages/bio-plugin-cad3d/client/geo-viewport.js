@@ -94,6 +94,10 @@ import {
   attachZebraShader,
   detachZebraShader,
 } from './geo-zebra.js'
+import {
+  controlNetPoles as nativeControlNetPoles,
+  controlNetSegments as nativeControlNetSegments,
+} from './geo-control-net.js'
 
 /** 需要用连续折线（`THREE.Line`）绘制的新曲线；直线/多段线保持 LineSegments。 */
 const SAMPLED_CURVE_KINDS = Object.freeze([
@@ -299,6 +303,37 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         op: null,
         triangleCount: 0,
         vertexCount: 0,
+        objectCount: 0,
+      }),
+      // S5/P258：原生控制网与曲面分析覆盖层同理（没有视口时保持可调用）。
+      setControlNet: () => ({
+        visible: false,
+        surfaceId: null,
+        poleCount: 0,
+        segmentCount: 0,
+        objectCount: 0,
+      }),
+      controlNetInfo: () => ({
+        visible: false,
+        surfaceId: null,
+        poleCount: 0,
+        segmentCount: 0,
+        objectCount: 0,
+      }),
+      setControlNetEditable: (on) => on === true,
+      controlNetMarkers: () => [],
+      controlNetDragInfo: () => null,
+      pickControlNetPoleAt: () => null,
+      setSurfaceAnalysis: () => ({
+        visible: false,
+        objectId: null,
+        mode: null,
+        objectCount: 0,
+      }),
+      surfaceAnalysisInfo: () => ({
+        visible: false,
+        objectId: null,
+        mode: null,
         objectCount: 0,
       }),
       // P253/M5：只读分析覆盖层与网格显示开关同理（没有视口时保持可调用）。
@@ -807,6 +842,546 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     return {
       ...meshAnalysisState,
       objectCount: meshAnalysisGroup.children.length,
+    }
+  }
+
+  /* ───────────── S5/P258：曲面只读分析覆盖层（曲率 / 拔模 / 断面） ───────────── */
+
+  /**
+   * 曲面分析覆盖层：与网格分析**同一套颜色语义**，只是几何来源不同。
+   *
+   * 网格分析从 `meshGeometryById`（文档网格对象）取几何；曲面分析从
+   * `surfaceSession.get(objectId).mesh`（内核 tessellate 的结果）取——这正是
+   * 视口画那张曲面用的同一份网格，所以着色不会与曲面错位。
+   *
+   * 断面只画线段（`segments` 每 6 个数一段），统计不画（只进面板）。
+   */
+  const surfaceAnalysisGroup = new THREE.Group()
+  surfaceAnalysisGroup.name = 'bio-geo-surface-analysis'
+  scene.add(surfaceAnalysisGroup)
+  let surfaceAnalysisState = {
+    visible: false,
+    objectId: null,
+    mode: null,
+    kind: null,
+    vertexValueCount: 0,
+    faceValueCount: 0,
+    min: null,
+    max: null,
+    segmentCount: 0,
+    totalLength: null,
+  }
+
+  function disposeSurfaceAnalysisObjects() {
+    for (const child of [...surfaceAnalysisGroup.children]) {
+      surfaceAnalysisGroup.remove(child)
+      child.geometry?.dispose?.()
+      child.material?.dispose?.()
+    }
+  }
+
+  function surfaceAnalysisInfo() {
+    return {
+      ...surfaceAnalysisState,
+      objectCount: surfaceAnalysisGroup.children.length,
+    }
+  }
+
+  /**
+   * 设置/清除曲面分析覆盖层。
+   *
+   * `analysis` 形状：`{objectId, mode:'curvature'|'draft'|'section', values?,
+   * min?, max?, segments?, segmentCount?, totalLength?}`；null/缺网格时只清空
+   * （返回可见性快照，不抛）。
+   */
+  function setSurfaceAnalysis(analysis) {
+    disposeSurfaceAnalysisObjects()
+    const reset = {
+      visible: false,
+      objectId: null,
+      mode: null,
+      kind: null,
+      vertexValueCount: 0,
+      faceValueCount: 0,
+      min: null,
+      max: null,
+      segmentCount: 0,
+      totalLength: null,
+    }
+    if (analysis === null || typeof analysis !== 'object') {
+      surfaceAnalysisState = reset
+      view.requestRender?.()
+      return surfaceAnalysisInfo()
+    }
+    const objectId = typeof analysis.objectId === 'string' ? analysis.objectId : null
+    const record = objectId === null ? undefined : surfaceSession?.get?.(objectId)
+    const mode = typeof analysis.mode === 'string' ? analysis.mode : null
+    const mesh = record?.mesh
+    if (
+      mesh === undefined ||
+      mesh === null ||
+      !Array.isArray(mesh.positions) ||
+      !Array.isArray(mesh.indices) ||
+      mode === null
+    ) {
+      surfaceAnalysisState = { ...reset, objectId }
+      view.requestRender?.()
+      return surfaceAnalysisInfo()
+    }
+    const positions = mesh.positions
+    const indices = mesh.indices
+
+    if (mode === 'curvature') {
+      const values = Array.isArray(analysis.values) ? analysis.values : []
+      const min = Number.isFinite(analysis.min) ? analysis.min : 0
+      const max = Number.isFinite(analysis.max) ? analysis.max : 0
+      const span = max - min
+      const vertexCount = Math.floor(positions.length / 3)
+      const colors = []
+      for (let vertex = 0; vertex < vertexCount; vertex += 1) {
+        const value = Number.isFinite(values[vertex]) ? values[vertex] : min
+        const t = span > 1e-12 ? (value - min) / span : 0.5
+        const color = curvatureColor(t)
+        colors.push(color[0], color[1], color[2])
+      }
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(Array.from(positions), 3))
+      geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
+      geometry.setIndex(indices)
+      geometry.computeVertexNormals()
+      const material = new THREE.MeshBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+      const object = new THREE.Mesh(geometry, material)
+      object.renderOrder = 4
+      object.userData.bioSurfaceAnalysis = 'curvature'
+      surfaceAnalysisGroup.add(object)
+      surfaceAnalysisState = {
+        ...reset,
+        visible: true,
+        objectId,
+        mode,
+        kind: typeof analysis.curvature === 'string' ? analysis.curvature : 'gaussian',
+        vertexValueCount: values.length,
+        min,
+        max,
+        segmentCount: 1,
+      }
+    } else if (mode === 'draft') {
+      const values = Array.isArray(analysis.values) ? analysis.values : []
+      const draftPositions = []
+      const draftColors = []
+      const triangleCount = Math.floor(indices.length / 3)
+      for (let triangle = 0; triangle < triangleCount; triangle += 1) {
+        const ia = indices[triangle * 3]
+        const ib = indices[triangle * 3 + 1]
+        const ic = indices[triangle * 3 + 2]
+        if (ia === undefined || ib === undefined || ic === undefined) continue
+        const color = draftColor(values[triangle])
+        for (const vertex of [ia, ib, ic]) {
+          draftPositions.push(
+            positions[vertex * 3],
+            positions[vertex * 3 + 1],
+            positions[vertex * 3 + 2],
+          )
+          draftColors.push(color[0], color[1], color[2])
+        }
+      }
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(draftPositions, 3))
+      geometry.setAttribute('color', new THREE.Float32BufferAttribute(draftColors, 3))
+      const material = new THREE.MeshBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.88,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+      const object = new THREE.Mesh(geometry, material)
+      object.renderOrder = 4
+      object.userData.bioSurfaceAnalysis = 'draft'
+      surfaceAnalysisGroup.add(object)
+      surfaceAnalysisState = {
+        ...reset,
+        visible: true,
+        objectId,
+        mode,
+        kind: 'draft',
+        faceValueCount: values.length,
+        min: Number.isFinite(analysis.min) ? analysis.min : null,
+        max: Number.isFinite(analysis.max) ? analysis.max : null,
+        segmentCount: 1,
+      }
+    } else if (mode === 'section') {
+      const segments = Array.isArray(analysis.segments) ? analysis.segments : []
+      const linePositions = []
+      for (let index = 0; index + 5 < segments.length; index += 6) {
+        linePositions.push(
+          segments[index],
+          segments[index + 1],
+          segments[index + 2],
+          segments[index + 3],
+          segments[index + 4],
+          segments[index + 5],
+        )
+      }
+      if (linePositions.length >= 6) {
+        const geometry = new THREE.BufferGeometry()
+        geometry.setAttribute(
+          'position',
+          new THREE.Float32BufferAttribute(linePositions, 3),
+        )
+        const material = new THREE.LineBasicMaterial({
+          color: colors.selected,
+          transparent: true,
+          opacity: 0.95,
+        })
+        const lines = new THREE.LineSegments(geometry, material)
+        lines.renderOrder = 6
+        lines.userData.bioSurfaceAnalysis = 'section'
+        surfaceAnalysisGroup.add(lines)
+      }
+      surfaceAnalysisState = {
+        ...reset,
+        visible: true,
+        objectId,
+        mode,
+        kind: 'section',
+        segmentCount:
+          Number.isFinite(analysis.segmentCount) ? analysis.segmentCount : linePositions.length / 6,
+        totalLength: Number.isFinite(analysis.totalLength) ? analysis.totalLength : null,
+      }
+    } else {
+      surfaceAnalysisState = { ...reset, objectId }
+    }
+    view.requestRender?.()
+    return surfaceAnalysisInfo()
+  }
+
+  /* ───────── S5/P258：原生控制网覆盖层（未修剪 B 样条面 + 极点 + 控制网） ───────── */
+
+  /**
+   * 控制网覆盖层是**独立 Group**，不参与文档选择/拾取优先级：
+   *  - 曲面（未修剪面）用半透明 `MeshStandardMaterial` 画，只做视觉参考；
+   *  - 控制网线段青绿色、极点用与控制点相同的小方块纹理（视觉上"这是可拖的
+   *    极点"，不是普通顶点）；
+   *  - 极点标记**可拾取**，但只在 `controlNetEditable` 为真时由命令层开启；
+   *    拖动只做本地预览，松开时才回调命令层发 SetPole（一条请求/一次重建面）。
+   */
+  const controlNetGroup = new THREE.Group()
+  controlNetGroup.name = 'bio-geo-control-net'
+  scene.add(controlNetGroup)
+  let controlNetNet = null
+  let controlNetFaceState = null
+  let controlNetState = {
+    visible: false,
+    surfaceId: null,
+    degreeU: null,
+    degreeV: null,
+    rational: false,
+    poleCount: 0,
+    segmentCount: 0,
+    triangleCount: 0,
+    area: null,
+    editable: false,
+  }
+  let controlNetPoleEntries = []
+  let controlNetMarkerSet = null
+  let controlNetPreview = null
+  let controlNetDrag = null
+  let controlNetTexture = null
+  let controlNetEditable = false
+
+  function disposeControlNetObjects() {
+    for (const child of [...controlNetGroup.children]) {
+      controlNetGroup.remove(child)
+      child.geometry?.dispose?.()
+      child.material?.dispose?.()
+    }
+    controlNetMarkerSet = null
+    controlNetPoleEntries = []
+  }
+
+  function controlNetInfo() {
+    return { ...controlNetState, objectCount: controlNetGroup.children.length }
+  }
+
+  /**
+   * 重画控制网覆盖层。
+   *
+   * `controlNetPreview` 只覆盖被拖极点的坐标（其余仍读控制网），所以拖动时
+   * 画面是"真的控制网 + 一个本地预览"，松手前不需要服务端往返。
+   */
+  function renderControlNet() {
+    disposeControlNetObjects()
+    const reset = {
+      visible: false,
+      surfaceId: null,
+      degreeU: null,
+      degreeV: null,
+      rational: false,
+      poleCount: 0,
+      segmentCount: 0,
+      triangleCount: 0,
+      area: null,
+      editable: controlNetEditable,
+    }
+    if (controlNetNet === null) {
+      controlNetState = reset
+      view.requestRender?.()
+      return controlNetInfo()
+    }
+    const net = controlNetNet
+    if (controlNetFaceState !== null && controlNetFaceState.mesh !== null) {
+      const mesh = controlNetFaceState.mesh
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(mesh.positions, 3))
+      geometry.setIndex(mesh.indices)
+      geometry.computeVertexNormals()
+      const material = new THREE.MeshStandardMaterial({
+        color: colors.surface,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.55,
+        depthWrite: false,
+        metalness: 0.05,
+        roughness: 0.7,
+        flatShading: true,
+      })
+      const object = new THREE.Mesh(geometry, material)
+      object.renderOrder = 2
+      object.userData.bioControlNetFace = true
+      controlNetGroup.add(object)
+    }
+    const segments = nativeControlNetSegments(net, controlNetPreview)
+    if (segments.length > 0) {
+      const linePositions = []
+      for (const segment of segments) {
+        linePositions.push(
+          segment[0][0], segment[0][1], segment[0][2],
+          segment[1][0], segment[1][1], segment[1][2],
+        )
+      }
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(linePositions, 3))
+      const material = new THREE.LineBasicMaterial({
+        color: colors.control,
+        transparent: true,
+        opacity: 0.95,
+      })
+      const lines = new THREE.LineSegments(geometry, material)
+      lines.renderOrder = 6
+      lines.userData.bioControlNet = true
+      controlNetGroup.add(lines)
+    }
+    const poles = nativeControlNetPoles(net, controlNetPreview)
+    controlNetPoleEntries = poles
+    if (poles.length > 0) {
+      const markerPositions = []
+      for (const pole of poles) markerPositions.push(pole.position[0], pole.position[1], pole.position[2])
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(markerPositions, 3))
+      const material = pointMaterial(colors.control, 10, 0.98)
+      if (controlNetTexture === null) controlNetTexture = controlPointMarkerTexture()
+      if (controlNetTexture !== null) {
+        material.map = controlNetTexture
+        material.needsUpdate = true
+      }
+      material.depthTest = false
+      registerPointMaterial(material)
+      const markers = new THREE.Points(geometry, material)
+      markers.renderOrder = 7
+      markers.userData.bioControlNetPole = true
+      controlNetGroup.add(markers)
+      controlNetMarkerSet = {
+        object: markers,
+        entries: poles.map((pole) => ({ u: pole.u, v: pole.v, position: [...pole.position] })),
+      }
+    }
+    controlNetState = {
+      visible: true,
+      surfaceId: net.surfaceId,
+      degreeU: net.degreeU,
+      degreeV: net.degreeV,
+      rational: net.rational === true,
+      poleCount: poles.length,
+      segmentCount: segments.length,
+      triangleCount:
+        controlNetFaceState !== null && controlNetFaceState.mesh !== null
+          ? Math.floor(controlNetFaceState.mesh.indices.length / 3)
+          : 0,
+      area: controlNetFaceState !== null && Number.isFinite(controlNetFaceState.area)
+        ? controlNetFaceState.area
+        : null,
+      editable: controlNetEditable,
+    }
+    view.requestRender?.()
+    return controlNetInfo()
+  }
+
+  /** 显示/清除控制网（null 只清空；返回可见性快照，不抛）。 */
+  function setControlNet(payload) {
+    if (payload === null || typeof payload !== 'object') {
+      controlNetNet = null
+      controlNetFaceState = null
+      controlNetPreview = null
+      controlNetDrag = null
+      return renderControlNet()
+    }
+    controlNetNet = payload.net ?? null
+    controlNetFaceState = payload.face ?? null
+    controlNetPreview = null
+    return renderControlNet()
+  }
+
+  /** 极点是否可拖（命令层在"显示控制网"后开启；关闭/切文档时关掉）。 */
+  function setControlNetEditable(on) {
+    controlNetEditable = on === true
+    if (!controlNetEditable) {
+      controlNetPreview = null
+      controlNetDrag = null
+    }
+    controlNetState = { ...controlNetState, editable: controlNetEditable }
+    return controlNetInfo()
+  }
+
+  /** 极点标记（世界坐标 + 屏幕坐标；验收用真实鼠标事件前先拿到位置）。 */
+  function controlNetMarkers() {
+    const markers = []
+    for (const entry of controlNetPoleEntries) {
+      const screen = projectPoint(entry.position)
+      markers.push({
+        u: entry.u,
+        v: entry.v,
+        position: [...entry.position],
+        screen: screen === null ? null : [screen.x, screen.y],
+      })
+    }
+    return markers
+  }
+
+  /** 命中一个极点标记（返回 `{u,v,position}`；没有标记/没命中为 null）。 */
+  function pickControlNetPoleAt(clientX, clientY) {
+    if (controlNetMarkerSet === null) return null
+    const rect = element.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return null
+    pointerNdc.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -(((clientY - rect.top) / rect.height) * 2 - 1),
+    )
+    camera.updateMatrixWorld()
+    raycaster.setFromCamera(pointerNdc, camera)
+    raycaster.params.Points.threshold = 10 * worldPerPixel()
+    raycaster.params.Line.threshold = 0
+    const intersections = raycaster.intersectObjects([controlNetMarkerSet.object], false)
+    const first = intersections[0]
+    if (first === undefined || !Number.isInteger(first.index)) return null
+    const entry = controlNetMarkerSet.entries[first.index]
+    if (entry === undefined) return null
+    return { u: entry.u, v: entry.v, position: [...entry.position] }
+  }
+
+  /**
+   * 开始拖极点：拖动平面过极点、法向为相机视线（与文档控制点同一取舍）——
+   * 任意视图下都不会因为平面近乎平行而"飞掉"。
+   */
+  function beginControlNetPoleDrag(entry, event, ray) {
+    const cameraDirection = new THREE.Vector3()
+    camera.getWorldDirection(cameraDirection)
+    const startPlanePoint = rayPlanePoint(
+      ray,
+      new THREE.Vector3(...entry.position),
+      cameraDirection,
+    )
+    if (startPlanePoint === null) return false
+    controlNetDrag = {
+      entry: { u: entry.u, v: entry.v, position: [...entry.position] },
+      pointerId: event.pointerId,
+      startPosition: [...entry.position],
+      startPlanePoint,
+      cameraDirection,
+      lastClientX: event.clientX,
+      lastClientY: event.clientY,
+      position: [...entry.position],
+      moved: false,
+      controlsEnabled: view.controls?.enabled !== false,
+    }
+    if (view.controls !== undefined && view.controls !== null) view.controls.enabled = false
+    element.setPointerCapture?.(event.pointerId)
+    element.focus?.()
+    controlNetPreview = {
+      u: entry.u,
+      v: entry.v,
+      position: [...entry.position],
+    }
+    setHint(
+      `控制网极点 (${entry.u}, ${entry.v})：拖动预览（松开提交 SetPole 并重建面；Esc 取消）`,
+    )
+    return true
+  }
+
+  function updateControlNetPoleDrag(event) {
+    const drag = controlNetDrag
+    if (drag === null || event.pointerId !== drag.pointerId) return false
+    drag.lastClientX = event.clientX
+    drag.lastClientY = event.clientY
+    const ray = pointerRay(event.clientX, event.clientY)
+    if (ray === null) return false
+    const hit = rayPlanePoint(ray, drag.startPlanePoint, drag.cameraDirection)
+    if (hit === null) return false
+    let position = [hit.x, hit.y, hit.z]
+    if (event.shiftKey === true) position = lockControlPointAxis(position, drag.startPosition)
+    drag.position = position
+    drag.moved =
+      Math.hypot(
+        position[0] - drag.startPosition[0],
+        position[1] - drag.startPosition[1],
+        position[2] - drag.startPosition[2],
+      ) > 1e-9
+    controlNetPreview = {
+      u: drag.entry.u,
+      v: drag.entry.v,
+      position: [...position],
+    }
+    setHint(
+      `控制网极点 (${drag.entry.u}, ${drag.entry.v})：` +
+        `(${position.map((value) => value.toFixed(3)).join(', ')}) m` +
+        '（松开提交 SetPole；Esc 取消）',
+    )
+    renderControlNet()
+    return true
+  }
+
+  /** 结束拖动：`commit=true` 才回调命令层发 SetPole；取消只清预览。 */
+  function finishControlNetPoleDrag(commit) {
+    const drag = controlNetDrag
+    if (drag === null) return null
+    controlNetDrag = null
+    controlNetPreview = null
+    restoreControls(drag.controlsEnabled)
+    setHint('')
+    renderControlNet()
+    const committed = commit === true && drag.moved === true
+    if (committed) {
+      void Promise.resolve(
+        options.onSetControlNetPole?.(drag.entry, [...drag.position]),
+      ).catch(() => {})
+      return { ...drag, committed: true }
+    }
+    return { ...drag, committed: false }
+  }
+
+  function controlNetDragInfo() {
+    if (controlNetDrag === null) return null
+    return {
+      u: controlNetDrag.entry.u,
+      v: controlNetDrag.entry.v,
+      moved: controlNetDrag.moved === true,
+      position: [...controlNetDrag.position],
     }
   }
 
@@ -4496,6 +5071,19 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
     // 拾取命令进行中：点选的是“构造点”，控制点/Gumball/框选都不抢指针。
     if (!isPicking()) {
+      // S5：原生控制网极点优先于文档控制点/Gumball——它是当前正在编辑的
+      // 一张临时曲面，点它就是想拖它（只在命令层开启 editable 时生效）。
+      if (controlNetEditable) {
+        const netEntry = pickControlNetPoleAt(event.clientX, event.clientY)
+        if (netEntry !== null) {
+          const ray = pointerRay(event.clientX, event.clientY)
+          if (ray !== null && beginControlNetPoleDrag(netEntry, event, ray)) {
+            down = null
+            event.preventDefault?.()
+            return
+          }
+        }
+      }
       // 控制点标记优先于 Gumball：两者可能重叠（曲线中心/端点），而
       // PointsOn 时用户点的就是控制点。
       const controlEntry = pickControlPointAt(event.clientX, event.clientY)
@@ -4538,6 +5126,10 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   }
 
   const onPointerMove = (event) => {
+    if (controlNetDrag !== null) {
+      if (updateControlNetPoleDrag(event)) event.preventDefault?.()
+      return
+    }
     if (controlPointDrag !== null) {
       if (updateControlPointDrag(event)) event.preventDefault?.()
       return
@@ -4619,6 +5211,12 @@ export function createGeoViewportOverlay(session, view, options = {}) {
 
   const onPointerUp = (event) => {
     if (event.button !== 0) return
+    if (controlNetDrag !== null) {
+      if (event.pointerId !== controlNetDrag.pointerId) return
+      finishControlNetPoleDrag(true)
+      event.preventDefault?.()
+      return
+    }
     if (controlPointDrag !== null) {
       if (event.pointerId !== controlPointDrag.pointerId) return
       finishControlPointDrag(true)
@@ -4735,6 +5333,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
 
   /** 指针被系统取消（切窗口/触控中断）：放弃预览与框选，不留半拖拽状态。 */
   const onPointerCancel = () => {
+    if (controlNetDrag !== null) finishControlNetPoleDrag(false)
     if (controlPointDrag !== null) finishControlPointDrag(false)
     if (gumballDrag !== null) finishGumballDrag(gumballDrag, false)
     if (boxDrag !== null) {
@@ -4808,6 +5407,12 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   }
 
   const onKeyDown = (event) => {
+    if (controlNetDrag !== null && event.key === 'Escape') {
+      event.preventDefault?.()
+      event.stopPropagation?.()
+      finishControlNetPoleDrag(false)
+      return
+    }
     if (controlPointDrag !== null && event.key === 'Escape') {
       event.preventDefault?.()
       event.stopPropagation?.()
@@ -4978,6 +5583,15 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     // P246/M1 网格编辑预览（Weld/Unweld/清理/法向/补洞的“确认后长什么样”）。
     setMeshEditPreview,
     meshEditPreviewInfo,
+    // S5/P258 曲面只读分析覆盖层（曲率/拔模/断面）与原生控制网（极点可拖）。
+    setSurfaceAnalysis,
+    surfaceAnalysisInfo,
+    setControlNet,
+    controlNetInfo,
+    setControlNetEditable,
+    controlNetMarkers,
+    controlNetDragInfo,
+    pickControlNetPoleAt,
     // P253/M5 网格只读分析覆盖层（曲率/拔模/边/法向）与显示开关（背面/线框/平滑）。
     setMeshAnalysis,
     meshAnalysisInfo,
