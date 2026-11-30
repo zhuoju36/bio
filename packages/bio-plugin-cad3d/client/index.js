@@ -256,6 +256,11 @@ import {
   normalizeSubMode,
 } from './geo-subobject.js'
 import {
+  applyFaceColors,
+  buildExtractedPolySurfacePayload,
+  collectPolySurfaceSelectionTarget,
+} from './geo-polysurface-subobject.js'
+import {
   blockDefinitionInstanceCount,
   blockDefinitionsIn,
   blockInstanceTransform,
@@ -2576,6 +2581,38 @@ export default {
     }
 
     /**
+     * 多重曲面子对象拾取（P261）：面 = 三角形 → B-Rep 面号（文档逐面
+     * triangleCount）；边 = 内核边折线的屏幕最近点。顶点不在 P2 能力内。
+     */
+    function polySurfaceSubSelectionForHit(hit, pointer, subMode, object) {
+      if (hit === null || hit === undefined || hit.kind !== 'polysurface') return null
+      if (typeof hit.id !== 'string') return null
+      const pick =
+        geoOverlay?.pickPolySurfaceSubObjectAt?.(
+          pointer?.clientX ?? Number.NaN,
+          pointer?.clientY ?? Number.NaN,
+          subMode,
+          hit.id,
+        ) ?? null
+      if (pick === null) return null
+      if (subMode === 'face') {
+        return { objectId: hit.id, kind: 'poly-face', faceIndex: pick.faceIndex }
+      }
+      if (subMode === 'edge') {
+        return { objectId: hit.id, kind: 'poly-edge', edgeIndex: pick.edgeIndex }
+      }
+      return null
+    }
+
+    /** 子对象拾取统一入口：按命中对象的家族分派到网格 / 多重曲面解析。 */
+    function subSelectionForHit(hit, pointer, subMode, object) {
+      if (hit?.kind === 'polysurface') {
+        return polySurfaceSubSelectionForHit(hit, pointer, subMode, object)
+      }
+      return meshSubSelectionForHit(hit, pointer, subMode, object)
+    }
+
+    /**
      * 子对象模式单击（P200/P240）：按当前档位命中顶点/边/三角面，返回 true
      * 表示这次点击已被消费。
      *
@@ -2591,7 +2628,29 @@ export default {
       const state = geoSession.getState()
       const additive = modifiers.additive === true
       const append = modifiers.append === true
-      if (hit === null || hit === undefined || hit.kind !== 'mesh' || typeof hit.id !== 'string') {
+      // 多重曲面边在剪影/面外沿时射线打不到三角面（pickAt=null），但边折线
+      // 仍在屏幕上；边档位先按“屏幕最近折线”兜底，不要求先命中面。
+      if (
+        subSelection.snapshot().subMode === 'edge' &&
+        pointer !== null &&
+        (hit === null || hit === undefined)
+      ) {
+        const edgePick =
+          geoOverlay?.pickPolySurfaceSubObjectAt?.(
+            pointer?.clientX ?? Number.NaN,
+            pointer?.clientY ?? Number.NaN,
+            'edge',
+          ) ?? null
+        if (edgePick !== null && typeof edgePick.id === 'string') {
+          hit = { id: edgePick.id, kind: 'polysurface' }
+        }
+      }
+      if (
+        hit === null ||
+        hit === undefined ||
+        (hit.kind !== 'mesh' && hit.kind !== 'polysurface') ||
+        typeof hit.id !== 'string'
+      ) {
         // Ctrl/Shift 点空白不应把已有子选择清掉（与对象选择一致）。
         if (!additive && !append) subSelection.clearSelection()
         return false
@@ -2610,16 +2669,29 @@ export default {
       }
       const subMode = subSelection.snapshot().subMode
       const label = MESH_SUB_MODE_LABELS[subMode] ?? '子对象'
-      const selection = meshSubSelectionForHit(hit, pointer, subMode, object)
+      // P261：多重曲面没有“顶点子对象”可展示（B-Rep 顶点不是显示网格顶点），
+      // 明说能力边界而不是悄悄退化成对象选择。
+      if (hit.kind === 'polysurface' && subMode === 'vertex') {
+        geoSession.select(objectId)
+        subSelection.clearSelection()
+        notify('多重曲面子对象只支持面 / 边（P2），顶点选择请用网格。', 'warn')
+        return true
+      }
+      const selection = subSelectionForHit(hit, pointer, subMode, object)
       if (selection === null) {
-        // 射线命中了网格却没落在可拾取的子对象上（面片很薄/指针在内部）：
+        // 射线命中了对象却没落在可拾取的子对象上（面片很薄/指针在内部）：
         // 退化成对象选择，并明说“没有点中”，不伪造一个子对象。
         geoSession.select(objectId)
         subSelection.clearSelection()
-        notify(`没有点中${label}，只选中了对象。`, 'warn')
+        notify(
+          hit.kind === 'polysurface' && subMode === 'face'
+            ? '没有点中面：这份多重曲面缺少逐面 triangleCount（P259 旧对象），' +
+                '请重新生成多重曲面；已选中对象。'
+            : `没有点中${label}，只选中了对象。`,
+          'warn',
+        )
         return true
       }
-      const pick = { triangleIndex: selection.triangleIndex }
       const applied = subSelection.applySubSelection(selection, modifiers)
       // 对象也在选择里：Gumball/属性面板仍然工作，只是额外高亮子对象。
       geoSession.select(objectId)
@@ -2627,7 +2699,8 @@ export default {
         notify(`已取消 ${objectId} 的${label}选择（剩余 ${applied.count} 个）。`, 'info')
       } else {
         const suffix =
-          subMode === 'face' && meshFaceFromTriangle(object.faceOfTriangle, pick.triangleIndex)?.mapped !== true
+          selection.kind === 'mesh-face' &&
+          meshFaceFromTriangle(object.faceOfTriangle, selection.triangleIndex)?.mapped !== true
             ? '（三角形序号）'
             : ''
         notify(
@@ -2652,6 +2725,24 @@ export default {
         return
       }
       const state = geoSession.getState()
+      // P261：边档位允许“射线没命中面、但屏幕落在边折线上”的选取（剪影边）。
+      const subSnapshot = subSelection.snapshot()
+      if (
+        subSnapshot.mode === true &&
+        subSnapshot.subMode === 'edge' &&
+        pointer !== null &&
+        (hit === null || hit === undefined)
+      ) {
+        const edgePick =
+          geoOverlay?.pickPolySurfaceSubObjectAt?.(
+            pointer?.clientX ?? Number.NaN,
+            pointer?.clientY ?? Number.NaN,
+            'edge',
+          ) ?? null
+        if (edgePick !== null && typeof edgePick.id === 'string') {
+          hit = { id: edgePick.id, kind: 'polysurface' }
+        }
+      }
       if (hit === null || hit === undefined || typeof hit.id !== 'string') {
         selectionController.handlePick(hit ?? null, modifiers, [])
         return
@@ -2664,11 +2755,20 @@ export default {
         notify('被选择过滤器排除。', 'warn')
         return
       }
-      if (subEnabled && subModeState.mode === true && hit.kind === 'mesh') {
+      if (
+        subEnabled &&
+        subModeState.mode === true &&
+        (hit.kind === 'mesh' || hit.kind === 'polysurface')
+      ) {
         const label = MESH_SUB_MODE_LABELS[subModeState.subMode] ?? '子对象'
-        const selection = meshSubSelectionForHit(hit, pointer, subModeState.subMode, picked)
+        const selection = subSelectionForHit(hit, pointer, subModeState.subMode, picked)
         if (selection === null) {
-          notify(`没有点中${label}，请再点一次网格表面。`, 'warn')
+          notify(
+            hit.kind === 'polysurface' && subModeState.subMode === 'face'
+              ? '没有点中面：这份多重曲面缺少逐面 triangleCount（P259 旧对象），请重新生成后再按面选择。'
+              : `没有点中${label}，请再点一次表面。`,
+            'warn',
+          )
           return
         }
         selectionController.handleSubPick(selection, modifiers)
@@ -2826,14 +2926,14 @@ export default {
           return object !== undefined && objectMatchesFilter(object, selectionFilters.get())
         })
         if (filtered.length < raw.length) {
-          notify(`框选排除 ${raw.length - filtered.length} 个被过滤器排除的网格。`, 'warn')
+          notify(`框选排除 ${raw.length - filtered.length} 个被过滤器排除的子对象。`, 'warn')
         }
         const handled = selectionController.handleSubBox(filtered, modifiers, mode)
         const applied = Array.isArray(handled?.subSelections) ? handled.subSelections : []
         const label = MESH_SUB_MODE_LABELS[sessionState.subMode] ?? '子对象'
         const modeLabel = mode === 'crossing' ? '交叉选择' : '窗口选择'
         geoOverlay?.setHint?.(
-          `${modeLabel}：${raw.length} 个网格${label}（当前 ${applied.length} 个）`,
+          `${modeLabel}：${raw.length} 个子对象${label}（当前 ${applied.length} 个）`,
         )
         if (boxHintTimer !== null) clearTimeout(boxHintTimer)
         boxHintTimer = setTimeout(() => {
@@ -2859,7 +2959,7 @@ export default {
       const label = MESH_SUB_MODE_LABELS[subMode] ?? '子对象'
       const modeLabel = mode === 'crossing' ? '交叉选择' : '窗口选择'
       geoOverlay?.setHint?.(
-        `${modeLabel}：${raw.length} 个网格${label}（当前 ${next.count} 个）`,
+        `${modeLabel}：${raw.length} 个子对象${label}（当前 ${next.count} 个）`,
       )
       if (boxHintTimer !== null) clearTimeout(boxHintTimer)
       boxHintTimer = setTimeout(() => {
@@ -3215,6 +3315,8 @@ export default {
           void runSurfaceAnalysisFor(objectId, kind)
           return { ok: true }
         },
+        // P261：多重曲面「逐面颜色」输入/清除（faceColors patch，一条 undo）。
+        setPolyFaceColor: (color) => applyPolyFaceColor(color),
       },
     })
     const disposers = [
@@ -4357,6 +4459,100 @@ export default {
       return { ok: true, result: preview.result }
     }
 
+    /**
+     * 当前子选择里的多重曲面**面**目标（P261 ExtractSrf/逐面颜色共用）。
+     *
+     * 只看 poly-face；poly-edge 不参与面命令（命令的 selection.kinds 也只允许
+     * poly-face，正常的命令选择阶段不会混入边）。
+     */
+    function polyFaceSelectionTargets() {
+      const state = geoSession.getState()
+      const selections = subSelection.snapshot().selections
+      const target = collectPolySurfaceSelectionTarget(selections)
+      if (target.faces.length === 0) {
+        return {
+          ok: false,
+          message: '先选中至少一张多重曲面的面（子对象模式 · 面）。',
+        }
+      }
+      const objects = new Map()
+      for (const group of target.byObject) {
+        if (group.faceIndices.length === 0) continue
+        const object = findObject(state.document, group.objectId)
+        if (object === undefined || object.kind !== 'polysurface') {
+          return { ok: false, message: `选中的子对象 ${group.objectId} 不是多重曲面，请重新选择。` }
+        }
+        objects.set(group.objectId, object)
+      }
+      return { ok: true, faces: target.faces, byObject: target.byObject, objects }
+    }
+
+    /**
+     * 逐面提取内核快照 → polysurface 创建 payload（P261）。
+     *
+     * `keepSources` 给 ExtractSrf 用：新对象记录来源多重曲面，删除保护仍生效。
+     * Explode 必须为 false——它要在**同一事务**里删除原对象，而 `sources` 引用
+     * 会被删除保护判成 409（见 P261 文档限制）。
+     */
+    async function extractFacePayloads(target, keepSources) {
+      const payloads = []
+      for (const group of target.byObject) {
+        if (group.faceIndices.length === 0) continue
+        const object = target.objects.get(group.objectId)
+        if (object === undefined) continue
+        for (const faceIndex of group.faceIndices) {
+          const snapshot = await brepSession.extractFace(object.brepBase64, faceIndex)
+          if (snapshot.ok !== true) {
+            return {
+              ok: false,
+              message:
+                typeof snapshot.message === 'string' && snapshot.message !== ''
+                  ? `提取 ${object.id} 第 ${faceIndex} 张面失败：${snapshot.message}`
+                  : `提取 ${object.id} 第 ${faceIndex} 张面失败。`,
+            }
+          }
+          const built = buildExtractedPolySurfacePayload(
+            keepSources ? object.id : '',
+            snapshot,
+          )
+          if (built.ok !== true) return built
+          payloads.push(built.payload)
+        }
+      }
+      return { ok: true, payloads }
+    }
+
+    /**
+     * 给当前选中的多重曲面面写颜色覆盖（P261）：`null` = 清除覆盖。
+     *
+     * 每个对象一条 patch（服务端整表替换），整批一条 undo；返回失败原文。
+     */
+    async function applyPolyFaceColor(color) {
+      const target = polyFaceSelectionTargets()
+      if (target.ok !== true) return target
+      const patches = []
+      for (const group of target.byObject) {
+        if (group.faceIndices.length === 0) continue
+        const object = target.objects.get(group.objectId)
+        if (object === undefined) continue
+        const applied = applyFaceColors(object.faceColors, group.faceIndices, color)
+        if (applied.ok !== true) return applied
+        patches.push({ id: object.id, patch: { faceColors: applied.faceColors } })
+      }
+      if (patches.length === 0) {
+        return { ok: false, message: '先选中至少一张多重曲面的面。' }
+      }
+      const result = await geoSession.updateBatch(patches)
+      if (result.ok !== true) return result
+      notify(
+        color === null
+          ? `已清除 ${patches.length} 个多重曲面的选中面颜色（一条 undo）。`
+          : `已设置 ${patches.length} 个多重曲面的选中面颜色 ${color}（一条 undo）。`,
+        'info',
+      )
+      return { ok: true, patches, faceColors: color }
+    }
+
     const surfaceActions = {
       sew: async () => {
         const target = requiredSurfaceObjects('sew')
@@ -4779,6 +4975,80 @@ export default {
         )
         return { ok: true, id: object.id, seamCount }
       },
+
+      /**
+       * ExtractSrf（P261）：把选中的多重曲面**面**逐一提取成新的 polysurface
+       * 文档对象。每张面 = 一个对象（Rhino 的 ExtractSrf 语义）；来源多重曲面
+       * 保留，新对象 sources 记录它（删除保护仍生效）；整批一条 undo。
+       */
+      extractFace: async () => {
+        const target = polyFaceSelectionTargets()
+        if (target.ok !== true) return target
+        const built = await extractFacePayloads(target, true)
+        if (built.ok !== true) return built
+        const created = await geoSession.createBatch(built.payloads)
+        if (created.ok !== true) return created
+        subSelection.clearSelection()
+        notify(
+          `已提取 ${built.payloads.length} 张面 → ${built.payloads.length} 个多重曲面对象；` +
+            '来源保留，一条 undo。',
+          'info',
+        )
+        return { ok: true, ids: created.ids ?? [], count: built.payloads.length }
+      },
+
+      /**
+       * Explode（P261）：选中的多重曲面按面炸开成多个对象，并在**同一事务**里
+       * 删除原对象。逐面结果不带 sources（否则引用保护会拦住同事务删除）；
+       * 一条 undo 可整体恢复。
+       */
+      explode: async () => {
+        const state = geoSession.getState()
+        const ids = Array.isArray(state.selectedIds) ? state.selectedIds : []
+        const objects = []
+        for (const id of ids) {
+          const object = findObject(state.document, id)
+          if (object === undefined || object.kind !== 'polysurface') continue
+          objects.push(object)
+        }
+        if (objects.length === 0) {
+          return { ok: false, message: '先选中至少 1 个多重曲面再炸开。' }
+        }
+        const payloads = []
+        for (const object of objects) {
+          const faceCount = Array.isArray(object.topology?.faces)
+            ? object.topology.faces.length
+            : 0
+          if (faceCount === 0) {
+            return { ok: false, message: `多重曲面 ${object.id} 没有面拓扑，无法炸开。` }
+          }
+          const target = {
+            faces: [],
+            byObject: [{ objectId: object.id, faceIndices: [], edgeIndices: [] }],
+            objects: new Map([[object.id, object]]),
+          }
+          for (let faceIndex = 0; faceIndex < faceCount; faceIndex += 1) {
+            target.byObject[0].faceIndices.push(faceIndex)
+          }
+          const built = await extractFacePayloads(target, false)
+          if (built.ok !== true) return built
+          payloads.push(...built.payloads)
+        }
+        const result = await geoSession.script([
+          { op: 'create', objects: payloads },
+          { op: 'delete', ids: objects.map((object) => object.id) },
+        ])
+        if (result.ok !== true) return result
+        subSelection.clearSelection()
+        notify(
+          `已炸开 ${objects.length} 个多重曲面 → ${payloads.length} 个面对象；原对象已删除，一条 undo。`,
+          'info',
+        )
+        return { ok: true, count: payloads.length, sources: objects.map((object) => object.id) }
+      },
+
+      /** 清除选中面的颜色覆盖（P261，只改样式，一条 undo）。 */
+      clearFaceColor: () => applyPolyFaceColor(null),
     }
 
     const surfaceCommands = createGeoSurfaceCommands({
@@ -9145,6 +9415,24 @@ export default {
             area: surface.area ?? null,
             bounds: surface.bounds ?? null,
             visible: surface.visible === true,
+            // P261：逐面区间/颜色与边相邻面（验收断言面选择映射与逐面样式）。
+            faceRangesMapped: surface.faceRangesMapped === true,
+            faces: Array.isArray(surface.faces)
+              ? surface.faces.map((face) => ({
+                  index: face.index,
+                  area: face.area,
+                  triangleStart: face.triangleStart,
+                  triangleEnd: face.triangleEnd,
+                  color: face.color ?? null,
+                }))
+              : [],
+            edges: Array.isArray(surface.edges)
+              ? surface.edges.map((edge) => ({
+                  pointCount: Array.isArray(edge.points) ? edge.points.length / 3 : 0,
+                  faceIndices: Array.isArray(edge.faceIndices) ? [...edge.faceIndices] : [],
+                }))
+              : [],
+            faceColors: describeObject(geoSession.getState().document, surface.id)?.faceColors ?? null,
           }))
       },
       curveState: () => curveSession.state(),
@@ -9291,6 +9579,9 @@ export default {
       // 子对象拾取/框选/边高亮：验收可以直接驱动，不依赖鼠标；实际交互走同一套函数。
       pickMeshSubObjectAt: (x, y, kind, objectId) =>
         geoOverlay?.pickMeshSubObjectAt?.(x, y, kind, objectId) ?? null,
+      // P261：多重曲面面/边拾取（验收直接驱动，与鼠标同一份实现）。
+      pickPolySurfaceSubObjectAt: (x, y, kind, objectId) =>
+        geoOverlay?.pickPolySurfaceSubObjectAt?.(x, y, kind, objectId) ?? null,
       /** 普通对象拾取（诊断用）：返回 {id,kind,distance,locked?}。 */
       pickAt: (x, y) => geoOverlay?.pickAt?.(x, y) ?? null,
       subObjectBoxSelect: (drag, kind, modifiers) =>

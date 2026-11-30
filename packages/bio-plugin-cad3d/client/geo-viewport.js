@@ -69,13 +69,14 @@ import {
   parseDragNumber,
   scaleFromRay,
 } from './geo-gumball.js'
-import { selectInRect, selectMeshSubObjectsInRect } from './geo-select.js'
+import { selectInRect, selectMeshSubObjectsInRect, selectPolySurfaceSubObjectsInRect } from './geo-select.js'
 import {
   formatSubSelectionState,
   meshSubModeOfKind,
   meshTriangleVertices,
   normalizeSubMode,
   normalizeSubSelectionList,
+  subSelectionKey,
 } from './geo-subobject.js'
 import {
   buildMeshTopology,
@@ -1907,6 +1908,13 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   let meshEdgeHighlightValue = null
   /** 文档网格 id → {positions, indices, topology}：子对象高亮/拾取都用它。 */
   let meshGeometryById = new Map()
+  /**
+   * 多重曲面 id → {positions, indices, faces, edges}（P261 面/边子对象用）。
+   *
+   * 与网格记录分开：面号来自文档 `topology.faces` 的逐面 triangleCount，边是
+   * 内核边折线（世界坐标），都不是 `buildMeshTopology` 能重建的东西。
+   */
+  let polySurfaceGeometryById = new Map()
 
   function disposeSubHighlight() {
     for (const child of [...subObjectGroup.children]) {
@@ -2005,6 +2013,54 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     const vertexPositions = []
     const edgePositions = []
     for (const selection of subObjectState.selections) {
+      // P261：多重曲面面/边子对象（B-Rep 面号 + 内核边折线），来源不是网格记录。
+      if (selection.kind === 'poly-face' || selection.kind === 'poly-edge') {
+        const poly = polySurfaceGeometryById.get(selection.objectId)
+        if (poly === undefined) continue
+        if (selection.kind === 'poly-edge') {
+          const points = poly.edges?.[selection.edgeIndex]?.points
+          if (!Array.isArray(points)) continue
+          for (let index = 1; index * 3 + 2 < points.length; index += 1) {
+            edgePositions.push(
+              points[(index - 1) * 3],
+              points[(index - 1) * 3 + 1],
+              points[(index - 1) * 3 + 2],
+              points[index * 3],
+              points[index * 3 + 1],
+              points[index * 3 + 2],
+            )
+          }
+          continue
+        }
+        const highlight = polyFaceHighlightGeometry(poly, selection.faceIndex)
+        if (highlight === null) continue
+        const geometry = new THREE.BufferGeometry()
+        geometry.setAttribute(
+          'position',
+          new THREE.Float32BufferAttribute(highlight.positions, 3),
+        )
+        geometry.computeVertexNormals()
+        const material = new THREE.MeshBasicMaterial({
+          color: colors.selected,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.62,
+          depthTest: false,
+          depthWrite: false,
+        })
+        const mesh = new THREE.Mesh(geometry, material)
+        mesh.renderOrder = 5
+        mesh.userData.bioSubObject = true
+        const edgeGeometry = new THREE.BufferGeometry()
+        edgeGeometry.setAttribute(
+          'position',
+          new THREE.Float32BufferAttribute(highlight.boundary, 3),
+        )
+        const outline = new THREE.LineSegments(edgeGeometry, subObjectLineMaterial())
+        outline.renderOrder = 6
+        subObjectGroup.add(mesh, outline)
+        continue
+      }
       const record = meshGeometryById.get(selection.objectId)
       if (record === undefined) continue
       if (selection.kind === 'mesh-vertex') {
@@ -2380,6 +2436,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     objectsById = new Map()
     /** 网格几何随文档重建失效；子对象/边高亮由 rebuild 末尾按状态重画。 */
     meshGeometryById = new Map()
+    polySurfaceGeometryById = new Map()
     faceMaterials = []
     pointMaterialCount = 0
     lineMaterialCount = 0
@@ -2870,6 +2927,95 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   }
 
   /**
+   * 逐面颜色 → 按颜色分组的三角形序号（P261）。同色面共用一个顶点色组；
+   * 区间缺失（P259 旧对象）或颜色非法的面跳过，保持对象色。
+   */
+  function polyFaceColorGroups(faces) {
+    if (!Array.isArray(faces)) return []
+    const groups = new Map()
+    for (const face of faces) {
+      if (!isRecord(face)) continue
+      const color =
+        typeof face.color === 'string' && /^#[0-9a-f]{6}$/i.test(face.color)
+          ? face.color
+          : null
+      if (color === null) continue
+      const start = face.triangleStart
+      const end = face.triangleEnd
+      if (!Number.isInteger(start) || !Number.isInteger(end) || end <= start) continue
+      const key = color.toLowerCase()
+      let group = groups.get(key)
+      if (group === undefined) {
+        group = { color, triangles: [] }
+        groups.set(key, group)
+      }
+      for (let triangle = start; triangle < end; triangle += 1) {
+        group.triangles.push(triangle)
+      }
+    }
+    return [...groups.values()]
+  }
+
+  /**
+   * 一张 B-Rep 面的高亮几何（P261）：半透明三角形 + **只属于这张面**的边界。
+   *
+   * 边界从该面三角形的边出现次数算（只被 1 个三角形使用 = 面边界），这样
+   * 高亮不会把面内部的三角剖分线也画成轮廓。区间缺失/越界返回 null。
+   */
+  function polyFaceHighlightGeometry(poly, faceIndex) {
+    const face = Array.isArray(poly?.faces) ? poly.faces[faceIndex] : undefined
+    const start = face?.triangleStart
+    const end = face?.triangleEnd
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) {
+      return null
+    }
+    const positions = []
+    const edgeMap = new Map()
+    const pointOf = (vertex) => {
+      const base = vertex * 3
+      if (base + 2 >= poly.positions.length) return null
+      return [poly.positions[base], poly.positions[base + 1], poly.positions[base + 2]]
+    }
+    for (let triangle = start; triangle < end; triangle += 1) {
+      const base = triangle * 3
+      if (base + 2 >= poly.indices.length) return null
+      const corners = [
+        poly.indices[base],
+        poly.indices[base + 1],
+        poly.indices[base + 2],
+      ]
+      for (const vertex of corners) {
+        const point = pointOf(vertex)
+        if (point === null) return null
+        positions.push(...point)
+      }
+      for (let offset = 0; offset < 3; offset += 1) {
+        const a = corners[offset]
+        const b = corners[(offset + 1) % 3]
+        if (!Number.isInteger(a) || !Number.isInteger(b)) continue
+        const low = Math.min(a, b)
+        const high = Math.max(a, b)
+        const key = `${low}:${high}`
+        const existing = edgeMap.get(key)
+        if (existing === undefined) {
+          const pa = pointOf(low)
+          const pb = pointOf(high)
+          if (pa === null || pb === null) continue
+          edgeMap.set(key, { count: 1, pa, pb })
+        } else {
+          existing.count += 1
+        }
+      }
+    }
+    const boundary = []
+    for (const edge of edgeMap.values()) {
+      if (edge.count !== 1) continue
+      boundary.push(...edge.pa, ...edge.pb)
+    }
+    return { positions, boundary }
+  }
+
+  /**
    * 生成曲面的内核网格：`positions/normals/indices` 直接进 BufferGeometry，
    * `edges` 单独画一条 LineSegments（可选边界线，不参与拾取）。
    *
@@ -2878,20 +3024,68 @@ export function createGeoViewportOverlay(session, view, options = {}) {
    */
   function addSurfaceMesh(definition, mesh, selected) {
     if (mesh === null || typeof mesh !== 'object') return
-    if (!Array.isArray(mesh.positions) || !Array.isArray(mesh.indices)) return
+    // 曲面网格来自内核/文档解码，可能是 Float32Array/Uint32Array；不能用
+    // `Array.isArray` 判（P259 的多重曲面就是 TypedArray，判错会整片不画）。
+    const isArrayLike = (value) =>
+      Array.isArray(value) || (value !== null && typeof value === 'object' && ArrayBuffer.isView(value))
+    if (!isArrayLike(mesh.positions) || !isArrayLike(mesh.indices)) return
     if (mesh.indices.length === 0) return
     const geometry = new THREE.BufferGeometry()
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(mesh.positions, 3))
-    if (Array.isArray(mesh.normals) && mesh.normals.length === mesh.positions.length) {
+    if (isArrayLike(mesh.normals) && mesh.normals.length === mesh.positions.length) {
       geometry.setAttribute('normal', new THREE.Float32BufferAttribute(mesh.normals, 3))
     } else {
       geometry.computeVertexNormals()
     }
-    geometry.setIndex(mesh.indices)
+    // three r187 的 setIndex 只接 Array / BufferAttribute：直接传 Uint32Array 会把
+    // 它原样存成 geometry.index（不是 BufferAttribute），渲染时 array 为 undefined。
+    geometry.setIndex(new THREE.BufferAttribute(mesh.indices, 1))
     const locked = definition.locked === true
     const base = colorFromDefinition(definition, colors.surface)
+    /**
+     * 逐面颜色（P261）：多重曲面的显示网格按面展开顶点（不同面不共享顶点），
+     * 所以一张面一个颜色的最省实现是顶点色——一次 draw call，不需要按颜色拆
+     * 多份几何。选中/锁定态仍用整体选中色/锁定色：高亮优先于逐面样式。
+     */
+    const faceColorGroups =
+      definition.kind === 'polysurface' && !locked && !selected
+        ? polyFaceColorGroups(definition.faces)
+        : []
+    if (faceColorGroups.length > 0) {
+      const baseColor = new THREE.Color(base)
+      const colorsArray = new Float32Array(mesh.positions.length)
+      for (let index = 0; index < colorsArray.length; index += 3) {
+        colorsArray[index] = baseColor.r
+        colorsArray[index + 1] = baseColor.g
+        colorsArray[index + 2] = baseColor.b
+      }
+      for (const group of faceColorGroups) {
+        const color = new THREE.Color(group.color)
+        for (const triangle of group.triangles) {
+          const start = triangle * 3
+          for (let offset = 0; offset < 3; offset += 1) {
+            const vertex = mesh.indices[start + offset]
+            if (!Number.isInteger(vertex) || vertex < 0) continue
+            const base3 = vertex * 3
+            if (base3 + 2 >= colorsArray.length) continue
+            colorsArray[base3] = color.r
+            colorsArray[base3 + 1] = color.g
+            colorsArray[base3 + 2] = color.b
+          }
+        }
+      }
+      geometry.setAttribute('color', new THREE.Float32BufferAttribute(colorsArray, 3))
+    }
     const material = new THREE.MeshBasicMaterial({
-      color: locked ? colors.locked : selected ? colors.selected : base,
+      color:
+        faceColorGroups.length > 0
+          ? 0xffffff
+          : locked
+            ? colors.locked
+            : selected
+              ? colors.selected
+              : base,
+      ...(faceColorGroups.length > 0 ? { vertexColors: true } : {}),
       side: THREE.DoubleSide,
       transparent: true,
       opacity: locked ? 0.22 : selected ? 0.55 : 0.3,
@@ -2907,6 +3101,20 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     pickables.push(object)
     registerObject(definition.id, object)
     if (definition.locked === true) lockedIds.add(definition.id)
+
+    // P261：面/边子对象拾取与高亮需要逐面三角形区间、面颜色和 B-Rep 边折线；
+    // 与网格记录分开存（面号是文档拓扑，不是网格顶点/边）。
+    if (definition.kind === 'polysurface') {
+      polySurfaceGeometryById.set(definition.id, {
+        positions: mesh.positions,
+        indices: mesh.indices,
+        normals: Array.isArray(mesh.normals) ? mesh.normals : null,
+        faces: Array.isArray(definition.faces) ? definition.faces : [],
+        edges: Array.isArray(mesh.edges) ? mesh.edges : [],
+        faceCount: Number.isInteger(definition.faceCount) ? definition.faceCount : 0,
+        rangesMapped: definition.faceRangesMapped === true,
+      })
+    }
 
     // 边界线：内核 tessellate 给的 B-Rep 边（扁平坐标），帮助在半透明面上
     // 读出曲面范围；不着色、不参与拾取。
@@ -3968,7 +4176,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
    * @returns {{id:string, triangleIndex:number, point:number[],
    *   distance:number, rect:object}|null}
    */
-  function intersectMeshAt(clientX, clientY, objectId) {
+  function intersectMeshAt(clientX, clientY, objectId, geoKinds = ['mesh']) {
     const rect = element.getBoundingClientRect()
     if (rect.width <= 0 || rect.height <= 0) return null
     if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return null
@@ -3985,7 +4193,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     const intersections = raycaster.intersectObjects(pickables, false)
     for (const intersection of intersections) {
       const { geoId, geoKind } = intersection.object?.userData ?? {}
-      if (geoKind !== 'mesh' || typeof geoId !== 'string') continue
+      if (typeof geoKind !== 'string' || !geoKinds.includes(geoKind)) continue
+      if (typeof geoId !== 'string') continue
       // 锁定/隐藏对象不参与子对象选择（隐藏对象不会出现在 pickables 里）。
       if (lockedIds.has(geoId)) continue
       if (filterId !== null && geoId !== filterId) continue
@@ -4005,6 +4214,138 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     return null
   }
 
+  /**
+   * 多重曲面边拾取（P261）：对文档里的**内核边折线**做屏幕距离判定。
+   *
+   * 不用网格三角边：B-Rep 边在低 LOD 下的折线更准（曲线边不会被三角剖分切成
+   * 锯齿），而且边选择本来就是对内核边（Extract/属性）操作。10 px 收口与网格
+   * 边一致。
+   */
+  function pickPolySurfaceEdgeAt(clientX, clientY, objectId) {
+    const rect = element.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return null
+    if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return null
+    camera.updateMatrixWorld()
+    camera.matrixWorldInverse.copy(camera.matrixWorld).invert()
+    const matrix = new THREE.Matrix4().multiplyMatrices(
+      camera.projectionMatrix,
+      camera.matrixWorldInverse,
+    )
+    const pointerX = clientX - rect.left
+    const pointerY = clientY - rect.top
+    const filterId = typeof objectId === 'string' && objectId !== '' ? objectId : null
+    let best = null
+    for (const [id, poly] of polySurfaceGeometryById) {
+      if (filterId !== null && id !== filterId) continue
+      if (lockedIds.has(id)) continue
+      const edges = Array.isArray(poly.edges) ? poly.edges : []
+      for (let edgeIndex = 0; edgeIndex < edges.length; edgeIndex += 1) {
+        const points = edges[edgeIndex]?.points
+        if (!Array.isArray(points) || points.length < 6) continue
+        const screens = []
+        for (let index = 0; index * 3 + 2 < points.length; index += 1) {
+          screens.push(
+            projectPointToScreen(
+              [points[index * 3], points[index * 3 + 1], points[index * 3 + 2]],
+              matrix.elements,
+              rect.width,
+              rect.height,
+            ),
+          )
+        }
+        for (let index = 1; index < screens.length; index += 1) {
+          const a = screens[index - 1]
+          const b = screens[index]
+          if (a === null || b === null) continue
+          const dx = b.x - a.x
+          const dy = b.y - a.y
+          const lengthSquared = dx * dx + dy * dy
+          let t = 0
+          if (lengthSquared > 1e-9) {
+            t = ((pointerX - a.x) * dx + (pointerY - a.y) * dy) / lengthSquared
+            t = Math.max(0, Math.min(1, t))
+          }
+          const screenDistance = Math.hypot(a.x + dx * t - pointerX, a.y + dy * t - pointerY)
+          if (screenDistance > MESH_SUB_EDGE_PICK_RADIUS_PX) continue
+          if (best !== null && screenDistance >= best.screenDistance) continue
+          const from = [
+            points[(index - 1) * 3],
+            points[(index - 1) * 3 + 1],
+            points[(index - 1) * 3 + 2],
+          ]
+          const to = [points[index * 3], points[index * 3 + 1], points[index * 3 + 2]]
+          const point = [
+            from[0] + (to[0] - from[0]) * t,
+            from[1] + (to[1] - from[1]) * t,
+            from[2] + (to[2] - from[2]) * t,
+          ]
+          best = {
+            id,
+            edgeIndex,
+            point,
+            screenDistance,
+            distance: camera.position.distanceTo(new THREE.Vector3(...point)),
+          }
+        }
+      }
+    }
+    if (best === null) return null
+    return {
+      id: best.id,
+      kind: 'polysurface',
+      subMode: 'edge',
+      edgeIndex: best.edgeIndex,
+      point: [...best.point],
+      screenDistance: best.screenDistance,
+      distance: best.distance,
+    }
+  }
+
+  /** 三角形序号 → 多重曲面 B-Rep 面号（用文档保存的逐面 triangleCount 区间）。 */
+  function polyFaceIndexAtTriangle(poly, triangleIndex) {
+    if (!Number.isInteger(triangleIndex) || triangleIndex < 0) return null
+    const faces = Array.isArray(poly?.faces) ? poly.faces : []
+    for (let index = 0; index < faces.length; index += 1) {
+      const face = faces[index]
+      const start = face?.triangleStart
+      const end = face?.triangleEnd
+      if (!Number.isInteger(start) || !Number.isInteger(end)) continue
+      if (triangleIndex >= start && triangleIndex < end) return index
+    }
+    return null
+  }
+
+  /**
+   * 多重曲面面拾取（P261）：Raycaster 命中的三角形 → B-Rep 面号。
+   *
+   * 面/三角形映射不可用（P259 旧对象没有 triangleCount）时返回 null，由命令层
+   * 提示“请重新生成多重曲面”，不把三角形序号冒充面号。
+   */
+  function pickPolySurfaceFaceAt(clientX, clientY, objectId) {
+    const hit = intersectMeshAt(clientX, clientY, objectId, ['polysurface'])
+    if (hit === null) return null
+    const poly = polySurfaceGeometryById.get(hit.id)
+    if (poly === undefined) return null
+    const faceIndex = polyFaceIndexAtTriangle(poly, hit.triangleIndex)
+    if (faceIndex === null) return null
+    return {
+      id: hit.id,
+      kind: 'polysurface',
+      subMode: 'face',
+      faceIndex,
+      triangleIndex: hit.triangleIndex,
+      point: [...hit.point],
+      distance: hit.distance,
+    }
+  }
+
+  /** 多重曲面子对象拾取入口（P261：面/边；顶点不在 P2 能力内）。 */
+  function pickPolySurfaceSubObjectAt(clientX, clientY, kind, objectId) {
+    if (kind === 'edge') return pickPolySurfaceEdgeAt(clientX, clientY, objectId)
+    if (kind === 'face') return pickPolySurfaceFaceAt(clientX, clientY, objectId)
+    return null
+  }
+
   /** 世界点 → 画布内 CSS 坐标；相机后方返回 null。 */
   function screenOfPoint(point) {
     const rect = element.getBoundingClientRect()
@@ -4017,7 +4358,6 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     )
     return projectPointToScreen(point, matrix.elements, rect.width, rect.height)
   }
-
   /**
    * 最近顶点拾取（P240）：先取鼠标下网格表面的交点，再找 3D 最近顶点，最后
    * 用**屏幕像素距离**收口（阈值 12 px）——3D 最近不代表屏幕最近（透视/重叠）。
@@ -4179,14 +4519,40 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       x: (point?.x ?? 0) - rect.left,
       y: (point?.y ?? 0) - rect.top,
     })
-    const result = selectMeshSubObjectsInRect(
-      session.getState().document,
+    const document = session.getState().document
+    const meshResult = selectMeshSubObjectsInRect(
+      document,
       matrix.elements,
       rect.width,
       rect.height,
       { start: local(drag.start), end: local(drag.end) },
       kind,
     )
+    // P261：同名操作同时覆盖多重曲面的面/边；两类子对象在同一个框选结果里，
+    // 命令层按 kind 各自校验（网格命令不会接受 poly-face，反之亦然）。
+    const polyResult = selectPolySurfaceSubObjectsInRect(
+      document,
+      matrix.elements,
+      rect.width,
+      rect.height,
+      { start: local(drag.start), end: local(drag.end) },
+      kind,
+    )
+    const seen = new Set()
+    const selections = []
+    for (const selection of [...meshResult.selections, ...polyResult.selections]) {
+      const key = subSelectionKey(selection)
+      if (key === '' || seen.has(key)) continue
+      seen.add(key)
+      selections.push(selection)
+    }
+    const objectIds = [...new Set([...meshResult.objectIds, ...polyResult.objectIds])]
+    const result = {
+      selections,
+      objectIds,
+      mode: meshResult.mode === 'crossing' ? 'crossing' : 'window',
+      rect: meshResult.rect ?? polyResult.rect,
+    }
     const handled = options.onSubObjectBoxSelect?.(
       result.selections,
       modifiers,
@@ -5577,6 +5943,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     // P200/P240 子对象（网格顶点/边/面）：拾取、贴高亮、框选与状态（选择状态在命令层）。
     pickMeshFaceAt,
     pickMeshSubObjectAt,
+    // P261：多重曲面面/边子对象拾取（面号来自文档逐面 triangleCount，边用内核折线）。
+    pickPolySurfaceSubObjectAt,
     pickMeshVertexAt,
     pickMeshEdgeAt,
     subObjectBoxSelect,

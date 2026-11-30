@@ -704,3 +704,33 @@ test('validateTrimCutters / validateTrimCurveKeep / validateChainSteps：本地�
   assert.equal(validateChainSteps([surface, { type: 'trim', keep: 'inside', cutters: [] }]).ok, false)
   assert.equal(validateChainSteps([]).ok, false)
 })
+
+test('P261 extractFace：一次 POST 带 brepBase64/faceId，返回单面快照；坏参数零请求', async () => {
+  const route = GEO_BREP_ENDPOINTS.extractFace
+  const snapshot = {
+    ok: true,
+    brepBase64: 'AAAA',
+    topology: { solid: false, faces: [{ area: 16, triangleCount: 2 }], edges: [] },
+    mesh: { positionsBase64: 'AA==', indicesBase64: 'AA==', triangleCount: 2, vertexCount: 4 },
+    area: 16,
+    bounds: { min: [0, 0, 0], max: [4, 4, 0] },
+    valid: true,
+  }
+  const { fetchImpl, calls } = mockFetch({ [route]: () => response(200, snapshot) })
+  const session = createGeoBrepSession({ fetchImpl })
+  const result = await session.extractFace('AAAA', 1)
+  assert.equal(result.ok, true)
+  assert.equal(result.brepBase64, 'AAAA')
+  assert.equal(result.topology.faces[0].triangleCount, 2)
+  assert.deepEqual(calls[0], {
+    path: route,
+    method: 'POST',
+    body: { bytesBase64: 'AAAA', faceId: 1 },
+  })
+
+  // 本地校验：空 base64 / 负 faceIndex 不发请求。
+  assert.equal((await session.extractFace('', 0)).ok, false)
+  assert.equal((await session.extractFace('AAAA', -1)).ok, false)
+  assert.equal(calls.length, 1)
+  session.release?.()
+})

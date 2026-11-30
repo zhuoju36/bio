@@ -1,0 +1,395 @@
+演示服务 PID=63566（端口 5399，数据 /tmp/p261-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5399
+PASS 演示服务就绪
+PASS wasm 内核预热成功
+PASS chain(2 面 + sew) 内核成功：200
+PASS snapshot(brepId) 200：200
+PASS 快照逐面带 triangleCount：[{"area":16,"triangleCount":2},{"area":16,"triangleCount":2}]
+PASS 逐面 triangleCount 之和 = 显示网格三角形数：4 / 4
+PASS 边拓扑带折线与相邻面
+PASS extract-face 200：200
+PASS 提取 1 张面：1
+PASS 提取面面积 = 16：16
+PASS 提取面也带 triangleCount
+PASS extract-face 坏 faceId → 400：400
+PASS 写 polysurface 文档对象 200：200
+PASS polysurface 使用 sf- 前缀：sf-1
+PASS faceColors patch 200：200
+PASS faceColors patch 一条 undo：2
+PASS 文档保存逐面颜色：{"0":"#FF0000"}
+PASS 文档保存逐面 triangleCount：[{"area":16,"triangleCount":2},{"area":16,"triangleCount":2}]
+PASS faceColors 面号越界 → 422：422
+PASS 越界面号 issues 带 geo-polysurface-invalid
+PASS 坏颜色值 → 400：400
+PASS patch 几何字段仍 400（只改样式/颜色）：400
+PASS 保存 arch-geo.json 200：200
+PASS 打开 arch-geo.json 200：200
+PASS 重开后逐面 triangleCount 保留：[{"area":16,"triangleCount":2},{"area":16,"triangleCount":2}]
+PASS 重开后逐面颜色保留：{"0":"#FF0000"}
+PASS 重开后显示网格保留
+PASS 客户端显示 polysurface：sf-1
+PASS 客户端有逐面三角形映射
+PASS draw data 逐面区间完整：[{"index":0,"area":16,"triangleStart":0,"triangleEnd":2,"color":"#FF0000"},{"index":1,"area":16,"triangleStart":2,"triangleEnd":4,"color":null}]
+PASS 逐面区间按面顺序连续
+PASS draw data 带逐面颜色：{"0":"#FF0000"}
+PASS 属性面板显示子对象属性区
+PASS 面板显示选中面面积 16
+PASS 面板显示逐面颜色
+PASS 面板提供逐面颜色输入
+PASS 面中心可投影到屏幕：{"x":724.7627128627598,"y":387.4902889209426}
+PASS 真实鼠标点选多重曲面面（poly-face）：[{"objectId":"sf-1","faceIndex":0,"kind":"poly-face"}]
+PASS 面高亮已绘制：2
+PASS 所属多重曲面同步进对象选择
+PASS 真实鼠标点选多重曲面边（poly-edge）：[{"objectId":"sf-1","edgeIndex":0,"kind":"poly-edge"}]
+PASS 面板显示选中边长度
+PASS 面板显示边相邻面
+PASS 框选命中 2 个多重曲面面：[{"objectId":"sf-1","faceIndex":0,"kind":"poly-face"},{"objectId":"sf-1","faceIndex":1,"kind":"poly-face"}]
+PASS 逐面颜色一条 undo
+PASS 面板刷新为新的面颜色
+PASS 撤销后恢复对象/图层色
+PASS 会话声明多重曲面面通道
+PASS 提示行有面/完成/取消 chips：["面","完成 Enter","取消 Esc"]
+PASS 进入选择阶段零写入：0
+PASS 选择阶段点中 1 个面：[{"objectId":"sf-1","faceIndex":0,"kind":"poly-face"}]
+PASS ExtractSrf 只新增 1 个对象
+PASS 提取对象 1 张面
+PASS 提取对象面积 16：16
+PASS 被过滤器排除的多重曲面不产生子对象选择
+PASS 过滤器拒绝有可读提示
+PASS 锁定多重曲面不产生子对象选择
+PASS 炸开后 2 个面对象：2
+PASS 炸开结果不带 sources（同事务删除原对象）
+PASS 每个面对象面积 16
+PASS Explode 一条 undo
+PASS 0 pageerror
+PASS 0 非预期 console error：[]
+PASS 0 原生 dialog
+截图 /tmp/p261-polysurface-subobject.png
+
+P261 验收：64/64 PASS
+
+{
+  "checks": [
+    {
+      "label": "演示服务就绪",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "wasm 内核预热成功",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "chain(2 面 + sew) 内核成功",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "snapshot(brepId) 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "快照逐面带 triangleCount",
+      "pass": true,
+      "detail": "[{\"area\":16,\"triangleCount\":2},{\"area\":16,\"triangleCount\":2}]"
+    },
+    {
+      "label": "逐面 triangleCount 之和 = 显示网格三角形数",
+      "pass": true,
+      "detail": "4 / 4"
+    },
+    {
+      "label": "边拓扑带折线与相邻面",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "extract-face 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "提取 1 张面",
+      "pass": true,
+      "detail": "1"
+    },
+    {
+      "label": "提取面面积 = 16",
+      "pass": true,
+      "detail": "16"
+    },
+    {
+      "label": "提取面也带 triangleCount",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "extract-face 坏 faceId → 400",
+      "pass": true,
+      "detail": "400"
+    },
+    {
+      "label": "写 polysurface 文档对象 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "polysurface 使用 sf- 前缀",
+      "pass": true,
+      "detail": "sf-1"
+    },
+    {
+      "label": "faceColors patch 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "faceColors patch 一条 undo",
+      "pass": true,
+      "detail": "2"
+    },
+    {
+      "label": "文档保存逐面颜色",
+      "pass": true,
+      "detail": "{\"0\":\"#FF0000\"}"
+    },
+    {
+      "label": "文档保存逐面 triangleCount",
+      "pass": true,
+      "detail": "[{\"area\":16,\"triangleCount\":2},{\"area\":16,\"triangleCount\":2}]"
+    },
+    {
+      "label": "faceColors 面号越界 → 422",
+      "pass": true,
+      "detail": "422"
+    },
+    {
+      "label": "越界面号 issues 带 geo-polysurface-invalid",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "坏颜色值 → 400",
+      "pass": true,
+      "detail": "400"
+    },
+    {
+      "label": "patch 几何字段仍 400（只改样式/颜色）",
+      "pass": true,
+      "detail": "400"
+    },
+    {
+      "label": "保存 arch-geo.json 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "打开 arch-geo.json 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "重开后逐面 triangleCount 保留",
+      "pass": true,
+      "detail": "[{\"area\":16,\"triangleCount\":2},{\"area\":16,\"triangleCount\":2}]"
+    },
+    {
+      "label": "重开后逐面颜色保留",
+      "pass": true,
+      "detail": "{\"0\":\"#FF0000\"}"
+    },
+    {
+      "label": "重开后显示网格保留",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "客户端显示 polysurface",
+      "pass": true,
+      "detail": "sf-1"
+    },
+    {
+      "label": "客户端有逐面三角形映射",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "draw data 逐面区间完整",
+      "pass": true,
+      "detail": "[{\"index\":0,\"area\":16,\"triangleStart\":0,\"triangleEnd\":2,\"color\":\"#FF0000\"},{\"index\":1,\"area\":16,\"triangleStart\":2,\"triangleEnd\":4,\"color\":null}]"
+    },
+    {
+      "label": "逐面区间按面顺序连续",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "draw data 带逐面颜色",
+      "pass": true,
+      "detail": "{\"0\":\"#FF0000\"}"
+    },
+    {
+      "label": "属性面板显示子对象属性区",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "面板显示选中面面积 16",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "面板显示逐面颜色",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "面板提供逐面颜色输入",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "面中心可投影到屏幕",
+      "pass": true,
+      "detail": "{\"x\":724.7627128627598,\"y\":387.4902889209426}"
+    },
+    {
+      "label": "真实鼠标点选多重曲面面（poly-face）",
+      "pass": true,
+      "detail": "[{\"objectId\":\"sf-1\",\"faceIndex\":0,\"kind\":\"poly-face\"}]"
+    },
+    {
+      "label": "面高亮已绘制",
+      "pass": true,
+      "detail": "2"
+    },
+    {
+      "label": "所属多重曲面同步进对象选择",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "真实鼠标点选多重曲面边（poly-edge）",
+      "pass": true,
+      "detail": "[{\"objectId\":\"sf-1\",\"edgeIndex\":0,\"kind\":\"poly-edge\"}]"
+    },
+    {
+      "label": "面板显示选中边长度",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "面板显示边相邻面",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "框选命中 2 个多重曲面面",
+      "pass": true,
+      "detail": "[{\"objectId\":\"sf-1\",\"faceIndex\":0,\"kind\":\"poly-face\"},{\"objectId\":\"sf-1\",\"faceIndex\":1,\"kind\":\"poly-face\"}]"
+    },
+    {
+      "label": "逐面颜色一条 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "面板刷新为新的面颜色",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "撤销后恢复对象/图层色",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "会话声明多重曲面面通道",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "提示行有面/完成/取消 chips",
+      "pass": true,
+      "detail": "[\"面\",\"完成 Enter\",\"取消 Esc\"]"
+    },
+    {
+      "label": "进入选择阶段零写入",
+      "pass": true,
+      "detail": "0"
+    },
+    {
+      "label": "选择阶段点中 1 个面",
+      "pass": true,
+      "detail": "[{\"objectId\":\"sf-1\",\"faceIndex\":0,\"kind\":\"poly-face\"}]"
+    },
+    {
+      "label": "ExtractSrf 只新增 1 个对象",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "提取对象 1 张面",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "提取对象面积 16",
+      "pass": true,
+      "detail": "16"
+    },
+    {
+      "label": "被过滤器排除的多重曲面不产生子对象选择",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "过滤器拒绝有可读提示",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "锁定多重曲面不产生子对象选择",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "炸开后 2 个面对象",
+      "pass": true,
+      "detail": "2"
+    },
+    {
+      "label": "炸开结果不带 sources（同事务删除原对象）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "每个面对象面积 16",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "Explode 一条 undo",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "0 pageerror",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "0 非预期 console error",
+      "pass": true,
+      "detail": "[]"
+    },
+    {
+      "label": "0 原生 dialog",
+      "pass": true,
+      "detail": ""
+    }
+  ],
+  "fatal": null
+}

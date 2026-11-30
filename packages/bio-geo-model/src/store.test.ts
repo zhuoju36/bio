@@ -2508,3 +2508,59 @@ test('多重曲面（P259）：BRep/拓扑/网格落文档、一条 undo、保�
   store.redo()
   assert.equal(findGeoObject(store.document, id)?.kind, 'polysurface')
 })
+
+test('多重曲面（P261）：逐面 triangleCount 与 faceColors patch / 保存重开', () => {
+  const store = new GeoStore()
+  const brepBase64 = Buffer.from('fake-brep-p261').toString('base64')
+  const id = store.createPolySurface({
+    brepBase64,
+    topology: {
+      solid: false,
+      faces: [
+        { area: 16, triangleCount: 1 },
+        { area: 9, triangleCount: 1 },
+      ],
+      edges: [{ points: [[0, 0, 0], [4, 0, 0]], faceIndices: [0, 1] }],
+    },
+    mesh: {
+      positions: Float32Array.from([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]),
+      indices: Uint32Array.from([0, 1, 2, 0, 2, 3]),
+      normals: Float32Array.from([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
+    },
+    area: 25,
+    bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+    valid: true,
+  })
+  const created = findGeoObject(store.document, id)
+  assert.ok(created?.kind === 'polysurface')
+  // 逐面三角形计数随文档保存（面/三角形映射的前提）。
+  assert.equal(created.topology.faces[0]?.triangleCount, 1)
+  assert.equal(created.topology.faces[1]?.triangleCount, 1)
+
+  // faceColors patch：整表替换 + 一条 undo；空对象 = 清除全部覆盖。
+  store.updatePolySurface(id, { faceColors: { '0': '#FF0000', '1': '#00FF00' } })
+  const patched = findGeoObject(store.document, id)
+  assert.ok(patched?.kind === 'polysurface')
+  if (patched?.kind === 'polysurface') {
+    assert.deepEqual(patched.faceColors, { 0: '#FF0000', 1: '#00FF00' })
+  }
+  store.undo()
+  const undone = findGeoObject(store.document, id)
+  assert.ok(undone?.kind === 'polysurface')
+  if (undone?.kind === 'polysurface') assert.equal(undone.faceColors, undefined)
+
+  store.updatePolySurface(id, { faceColors: { '0': '#FF0000' } })
+  store.updatePolySurface(id, { faceColors: {} })
+  const cleared = findGeoObject(store.document, id)
+  assert.ok(cleared?.kind === 'polysurface')
+  if (cleared?.kind === 'polysurface') assert.deepEqual(cleared.faceColors, {})
+
+  // 保存/重开：triangleCount 与 faceColors 都保留。
+  const parsed = parseArchDocument(JSON.parse(serializeArchDocument(store.document)))
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+  const reopened = findGeoObject(parsed.document, id)
+  assert.ok(reopened?.kind === 'polysurface')
+  assert.equal(reopened.topology.faces[1]?.triangleCount, 1)
+  assert.deepEqual(reopened.faceColors, {})
+})

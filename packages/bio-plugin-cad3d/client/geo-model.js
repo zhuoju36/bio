@@ -32,6 +32,10 @@ import {
 } from './geo-annotation.js'
 import { buildMeshTopology } from './geo-mesh-topology.js'
 import { nurbsPolylineLength, nurbsWeightsOf, sampleNurbsPoints } from './geo-nurbs.js'
+import {
+  faceColorOf,
+  polySurfaceFaceRanges,
+} from './geo-polysurface-subobject.js'
 
 /** 对象类型 → 中文名（面板、错误信息、拾取提示共用）。 */
 export const GEO_KIND_LABELS = Object.freeze({
@@ -2451,17 +2455,39 @@ export function buildDrawData(document) {
       if (geometry === null) continue
       const bounds = boundsOfStoredPolySurface(object)
       const faceCount = Array.isArray(object.topology?.faces) ? object.topology.faces.length : 0
+      // P261：逐面三角形区间 + 颜色覆盖。区间是面选择/面高亮/逐面上色的唯一来源；
+      // P259 旧对象没有 triangleCount 时 ranges.ok=false，面号映射降级为“不可用”。
+      const ranges = polySurfaceFaceRanges(object.topology)
+      const faces = []
+      for (let index = 0; index < faceCount; index += 1) {
+        const face = object.topology.faces[index]
+        const range = ranges.ok === true ? ranges.ranges[index] : null
+        faces.push({
+          index,
+          area: isRecord(face) && Number.isFinite(face.area) ? face.area : null,
+          triangleStart: range === null ? null : range.start,
+          triangleEnd: range === null ? null : range.end,
+          color: faceColorOf(object, index),
+        })
+      }
       const edges = []
       if (Array.isArray(object.topology?.edges)) {
         for (const edge of object.topology.edges) {
-          if (!isRecord(edge) || !Array.isArray(edge.points) || edge.points.length < 2) continue
+          // 索引必须与 topology.edges 一一对应：坏边用空折线占位，不能 continue
+          // 让后面的边号整体前移（面选择/属性按 edgeIndex 读文档）。
           const flat = []
-          for (const point of edge.points) {
-            const value = vec(point)
-            if (value === undefined) continue
-            flat.push(value[0], value[1], value[2])
+          if (isRecord(edge) && Array.isArray(edge.points) && edge.points.length >= 2) {
+            for (const point of edge.points) {
+              const value = vec(point)
+              if (value === undefined) continue
+              flat.push(value[0], value[1], value[2])
+            }
           }
-          if (flat.length >= 6) edges.push({ points: flat })
+          edges.push({
+            points: flat.length >= 6 ? flat : [],
+            faceIndices:
+              isRecord(edge) && Array.isArray(edge.faceIndices) ? [...edge.faceIndices] : [],
+          })
         }
       }
       data.surfaces.push({
@@ -2471,6 +2497,8 @@ export function buildDrawData(document) {
         indices: geometry.indices,
         ...(geometry.normals === undefined ? {} : { normals: geometry.normals }),
         edges,
+        faces,
+        faceRangesMapped: ranges.ok === true,
         area: Number.isFinite(object.area) ? object.area : null,
         bounds,
         faceCount,
@@ -3098,6 +3126,16 @@ export function describeObject(document, id, extras = {}) {
     summary.valid = object.valid === true
     summary.solid = object.topology?.solid === true
     summary.polySurface = true
+    // P261：逐面颜色覆盖（验收/调试读；面板从子对象属性区渲染）。
+    summary.faceColors =
+      object.faceColors !== undefined && isRecord(object.faceColors)
+        ? { ...object.faceColors }
+        : null
+    summary.faceTriangleCounts = Array.isArray(object.topology?.faces)
+      ? object.topology.faces.map((face) =>
+          Number.isInteger(face?.triangleCount) ? face.triangleCount : null,
+        )
+      : []
   } else if (isSurfaceObject(object)) {
     summary.profileCount = surfaceProfileCount(document, object)
     const geometry = surfaceGeometryOf(document, object)

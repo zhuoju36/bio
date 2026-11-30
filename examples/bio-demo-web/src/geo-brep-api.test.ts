@@ -80,6 +80,8 @@ const FAKE_SNAPSHOT: GeoBrepSnapshot = {
   topology: {
     solid: false,
     faceAreas: [3, 3],
+    // P261：逐面三角形数（FAKE_MESH 两个三角形各属一张面）。
+    faceTriangleCounts: [1, 1],
     edges: [
       { points: Float32Array.from([0, 0, 0, 1, 0, 0]), faceIndices: Uint32Array.from([0]) },
       { points: Float32Array.from([1, 0, 0, 1, 1, 0]), faceIndices: Uint32Array.from([1]) },
@@ -136,7 +138,7 @@ class FakeGeoBrepKernel implements GeoBrepKernel {
   }[] = []
   readonly chains: (readonly GeoBrepChainStep[])[] = []
   readonly tessellations: { brepId: string; options: TessellationOptions | undefined }[] = []
-  readonly captured: { kind: 'brep' | 'surface'; id: string }[] = []
+  readonly captured: { kind: 'brep' | 'surface' | 'face'; id: string }[] = []
   readonly restored: Uint8Array[] = []
   readonly disposed: string[] = []
   /** true = 模拟"已经 dispose 过"（内核回 false）。 */
@@ -224,6 +226,12 @@ class FakeGeoBrepKernel implements GeoBrepKernel {
   async captureGeoSurface(surfaceId: string): Promise<GeoBrepSnapshot> {
     this.#guard()
     this.captured.push({ kind: 'surface', id: surfaceId })
+    return FAKE_SNAPSHOT
+  }
+
+  async captureGeoBrepFace(brepId: string, faceId: number): Promise<GeoBrepSnapshot> {
+    this.#guard()
+    this.captured.push({ kind: 'face', id: `${brepId}#${faceId}` })
     return FAKE_SNAPSHOT
   }
 
@@ -667,6 +675,39 @@ describe('B-rep 路由判定', () => {
     const fromSurface = await service.snapshot({ surfaceId: 'surface-1' })
     assert.equal(fromSurface.status, 200)
     assert.deepEqual(kernel.captured[1], { kind: 'surface', id: 'surface-1' })
+  })
+
+  test('extract-face：restore → 捕获指定面 → dispose 临时 brep-N（P261）', async () => {
+    const { kernel, service } = makeService()
+    const bytesBase64 = Buffer.from('fake-brep-bytes').toString('base64')
+    const response = await service.extractFace({ bytesBase64, faceId: 1 })
+    assert.equal(response.status, 200)
+    assert.equal(typeof response.body['brepBase64'], 'string')
+    const topology = response.body['topology'] as {
+      faces: { area: number; triangleCount?: number }[]
+    }
+    assert.equal(topology.faces.length, 2)
+    // 逐面三角形计数随快照返回（客户端靠它做面选择映射）。
+    assert.equal(topology.faces[0]?.triangleCount, 1)
+    assert.equal(topology.faces[1]?.triangleCount, 1)
+    assert.equal(kernel.restored.length, 1)
+    assert.deepEqual(kernel.captured.at(-1), { kind: 'face', id: 'brep-restore-1#1' })
+    // 临时结果必须释放；id 不返回给客户端。
+    assert.deepEqual(kernel.disposed, ['brep-restore-1'])
+    assert.equal(response.body['result'], undefined)
+  })
+
+  test('extract-face：非法 faceId/空字节 → 400 且不进内核', async () => {
+    const { kernel, service } = makeService()
+    const bytesBase64 = Buffer.from('fake-brep-bytes').toString('base64')
+    const badFace = await service.extractFace({ bytesBase64, faceId: -1 })
+    assert.equal(badFace.status, 400)
+    assert.equal(errorOf(badFace).field, 'faceId')
+    const badBytes = await service.extractFace({ bytesBase64: '', faceId: 0 })
+    assert.equal(badBytes.status, 400)
+    assert.equal(errorOf(badBytes).field, 'bytesBase64')
+    assert.equal(kernel.restored.length, 0)
+    assert.equal(kernel.captured.length, 0)
   })
 
   test('snapshot：两个都给/都不给 → 400，且不进内核', async () => {

@@ -717,6 +717,10 @@ export class SolidKernelClient
     return this.#enqueue<GeoBrepSnapshot>('surface-capture', { surfaceId })
   }
 
+  async captureGeoBrepFace(brepId: string, faceId: number): Promise<GeoBrepSnapshot> {
+    return this.#enqueue<GeoBrepSnapshot>('brep-capture-face', { brepId, faceId })
+  }
+
   async restoreGeoBrep(bytes: Uint8Array): Promise<GeoBrepResult> {
     return this.#enqueue<GeoBrepResult>('brep-restore', { bytes })
   }
