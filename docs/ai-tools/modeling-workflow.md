@@ -22,16 +22,20 @@
 
 ## 3. 几何（AI 可写，但能力有限）
 
-- `struct.add_member` **只支持新建 frame（两点框架构件）**；面、体块、连接、刚性连接要用工作台或导入。
+- `struct.add_member` **只支持新建 frame（两点框架构件）**；面、体块要用工作台或导入。
 - 端点会按 1e-6 m 容差对齐到已有节点；落点上的孤立节点在同一步被取代。
+- 需要“先落点、后连构件”时用 `struct.add_joint`（孤立节点）；`struct.delete_joint` 只删孤立节点且检查引用。
 - 先想清楚“节点是坐标簇”：同一坐标上的柱顶/梁端会共享节点；移动一个节点会带走所有引用。
 - 新建一根构件 = 一步撤销；批量新建请一次一条命令，不要留下半成品。
 
-## 4. 支座（AI 只读）
+## 4. 支座与连接（AI 可写）
 
-- 当前工具面**没有支座编辑工具**；支座在工作台/HTTP 端点编辑。
-- AI 能读：`struct.get_document` 的 `counts.supports` 与 `include:['supports']` 汇总，`struct.list_joints` 里锚在节点上的支座。
+- 支座锚在**构件端**：`struct.add_support` 用 `member + end`（不是结点 id），`struct.update_support` 是补丁式、`struct.delete_support` 按 id 删。孤立节点不能直接加支座——先连构件。
+- 弹簧 / 沉降 / 局部轴的单位与约束见 `supports-links-rigidlinks`：弹簧 `N/m`、`N·m/rad`；沉降 `m`、`rad` 且是模型级基线。
+- 两点线性弹簧用 `struct.add_link`（坐标对 + 6 个全局对角刚度，0 = 不连接）；真刚接用 `struct.add_rigid_link`（MPC），不要用大刚度 Link 冒充。
+- AI 也能读：`struct.get_document` 的 `counts.supports` 与 `include:['supports']` 汇总，`struct.list_joints` 里锚在节点上的支座。
 - 读不到某个节点的支座，不等于“没约束”：模型级支座可能锚在另一根共享同坐标的构件端上。
+- 删除节点 / 连接前先看引用；被引用的节点删除会整条拒绝（见 `supports-links-rigidlinks` §5）。
 
 ## 5. 荷载样式（AI 可写）
 
@@ -64,4 +68,8 @@
 
 ## 相关工具（真实名）
 
-`struct.open`、`struct.get_document`、`struct.query_result`、`struct.add_member`、`struct.list_loads`、`struct.add_load`、`struct.remove_load`、`struct.run`、`struct.check`、`struct.list_joints`、`struct.get_member`
+`struct.open`、`struct.get_document`、`struct.query_result`、`struct.add_member`、`struct.add_joint`、
+`struct.delete_joint`、`struct.add_support`、`struct.update_support`、`struct.delete_support`、
+`struct.add_link`、`struct.update_link`、`struct.delete_link`、`struct.add_rigid_link`、
+`struct.update_rigid_link`、`struct.delete_rigid_link`、`struct.list_loads`、`struct.add_load`、
+`struct.remove_load`、`struct.run`、`struct.check`、`struct.list_joints`、`struct.get_member`

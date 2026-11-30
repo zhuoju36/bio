@@ -119,6 +119,48 @@ test('removeIsolatedNode：按下标删除；撤销插回原下标（顺序可�
   assert.throws(() => store.removeIsolatedNode(-1), /越界/)
 })
 
+test('removeIsolatedNode：仍被构件 / Link / 刚性连接 / 编组引用时整条拒绝（不占撤销步）', () => {
+  const point: readonly [number, number, number] = [0, 3, 0]
+  const store = StructModelStore.from({
+    ...baseDocument(),
+    nextId: 11,
+    isolatedNodes: [point],
+    links: [{ id: 8, positions: [point, [6, 3, 0]], stiffness: [0, 0, 1e6, 0, 0, 0] }],
+    rigidLinks: [{ id: 9, positions: [point, [6, 0, 0]], dofs: 7 }],
+    groups: [
+      {
+        id: 10,
+        kind: 'point',
+        name: '锚点组',
+        membership: 'explicit',
+        nodeRefs: [point],
+        attributes: {},
+      },
+    ],
+  })
+  const before = store.snapshot()
+  assert.throws(
+    () => store.removeIsolatedNode(0),
+    (error: unknown) =>
+      error instanceof Error &&
+      /连接 8/.test(error.message) &&
+      /刚性连接 9/.test(error.message) &&
+      /编组 10/.test(error.message),
+    '错误里必须点名全部引用方，用户才知道先删什么',
+  )
+  assert.deepEqual(store.snapshot(), before, '失败的删除不改文档')
+  assert.equal(store.undo(), false, '失败的删除不占撤销步')
+
+  // 解除引用后同一个结点可以删除；删除仍然可撤销。
+  store.removeLink(8)
+  store.removeRigidLink(9)
+  store.removeGroup(10)
+  store.removeIsolatedNode(0)
+  assert.deepEqual(store.isolatedNodes(), [])
+  store.undo()
+  assert.deepEqual(store.isolatedNodes(), [point], '撤销把结点按原下标插回')
+})
+
 test('addMember(consumeIsolatedNodes)：新建构件与被端点取代的孤立结点同一步撤销', () => {
   const store = storeWith([
     [0, 3, 0],
