@@ -35,6 +35,7 @@
 export * from './model.ts'
 export * from './releases.ts'
 export * from './geometry.ts'
+export * from './surface-quality.ts'
 export * from './element-types.ts'
 export * from './validate.ts'
 export * from './solver.ts'

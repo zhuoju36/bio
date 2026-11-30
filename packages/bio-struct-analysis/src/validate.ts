@@ -37,6 +37,12 @@ import type {
   ReleaseDof,
 } from './model.ts'
 import { parseReleaseEnd, releaseMechanismIssues } from './releases.ts'
+import {
+  SURFACE_SOLVER_PLANARITY_TOLERANCE,
+  describeSurfacePlanarity,
+  inspectSurface,
+  surfacePlanarityExceedsSolverTolerance,
+} from './surface-quality.ts'
 import type { ElementTypeRegistry, ElementTypeSpec } from './element-types.ts'
 /** 一条校验问题。 */
 export interface ValidationIssue {
@@ -3340,24 +3346,14 @@ function unsupportedComponentMessage(
 /* ─────────────── P4.1 / P4.2 纯板 / 纯膜：平面性与路径校验 ─────────────── */
 
 /**
- * 平面性容差（与内核同一数值）。
- *
- * 内核把翘曲四边形投影到自己的局部平面（`Shell4` 的近似）；纯板 / 纯膜**没有**
- * 这个近似——它们的方向约束只对平面有定义，翘曲面在装配时报
- * `INCLINED_SURFACE_NOT_SUPPORTED`。IR 层用同一个阈值，避免"IR 通过、内核拒绝"
- * 或更糟的反向情况。
- */
-const SURFACE_PLANARITY_TOL = 1e-9
-
-/**
  * 检查纯板 / 纯膜单元的**面法向**（四边形：平面性；三角形：零面积）。
  *
  * ## P4.2 起倾斜面是合法的
  *
  * P4.1 要求法向沿 ±X/±Y/±Z；P4.2 的内核为倾斜纯板 / 纯膜的结点自动生成局部基
- * （用户无需输入），因此**倾斜 / 竖直面现在允许**。这里删除轴对齐判定，只保留
- * 内核仍然拒绝的**翘曲（非平面）四边形**：方向约束按面法向定义，而翘曲面没有
- * 单一法向。
+ * （用户无需输入、结果里透出 `autoLocalAxes`），因此**倾斜 / 竖直面现在允许**。
+ * 这里删除轴对齐判定，只保留内核仍然拒绝的**翘曲（非平面）四边形**：方向约束
+ * 按面法向定义，而翘曲面没有单一法向。
  *
  * ## 为什么 IR 层也要查一遍
  *
@@ -3365,14 +3361,17 @@ const SURFACE_PLANARITY_TOL = 1e-9
  * 是"打开文档就能看见"的那一层。手写 IR / 第三方工具绕过派生时，翘曲面不能等到
  * 用户点求解才暴露。
  *
- * ## 判据（与内核逐条对齐）
+ * ## 判据与阈值来自 `surface-quality.ts`（单一来源）
  *
- *  - 三角形（P4.2b）：三点必共面，只查零面积 / 共线
- *    （`|(p2−p1)×(p3−p1)|` 相对最长边可忽略）；
- *  - 四边形：法向 `e3 = normalize((p3−p1)×(p4−p2))` 非退化，且平面性
- *    `|e1·e3| ≤ 1e-9`（`e1 = normalize(p2−p1)`）。
+ *  - 四边形：`e3 = normalize((p3−p1)×(p4−p2))`、`e1 = normalize(p2−p1)`，
+ *    平面性 `|e1·e3| ≤ 1e-9`（与 femrs `shell4.rs` 的 `AXIS_ALIGN_TOL` 同式同值）；
+ *  - 三角形（P4.2b）：三点必共面，只查零面积 / 共线；
+ *  - 自交四边形（"蝴蝶结"）：内核不会拒绝，但 Q4 的 Jacobian 在自交处变号，
+ *    刚度不可解释；IR 层与文档 / 派生同口径拒绝。
  *
  * 不抛异常：坐标缺失 / 退化 / 非有限都变成问题条目继续。
+ * **重复点不在 IR 层判**：那是文档层"两个角点会不会合并成同一结点"的问题，
+ * 派生已经处理；IR 结点是独立的，合并语义不在这一层。
  */
 function checkPlateMembraneSurface(
   element: AnalysisElement,
@@ -3398,83 +3397,52 @@ function checkPlateMembraneSurface(
     }
     points.push([coords[0], coords[1], coords[2]])
   }
-  if (points.length === 3) {
-    // 三角形：三点必共面，**没有翘曲判定**；只查零面积 / 共线（内核 DEGENERATE_ELEMENT）。
-    const [t1, t2, t3] = points as [
-      [number, number, number],
-      [number, number, number],
-      [number, number, number],
-    ]
-    const d1: [number, number, number] = [t2[0] - t1[0], t2[1] - t1[1], t2[2] - t1[2]]
-    const d2: [number, number, number] = [t3[0] - t1[0], t3[1] - t1[1], t3[2] - t1[2]]
-    const nx = d1[1] * d2[2] - d1[2] * d2[1]
-    const ny = d1[2] * d2[0] - d1[0] * d2[2]
-    const nz = d1[0] * d2[1] - d1[1] * d2[0]
-    const doubleArea = Math.hypot(nx, ny, nz)
-    const scale = Math.max(Math.hypot(d1[0], d1[1], d1[2]), Math.hypot(d2[0], d2[1], d2[2]))
-    if (!Number.isFinite(doubleArea) || scale <= 0 || doubleArea <= 1e-12 * scale * scale) {
+  const quality = inspectSurface(points)
+  let degenerateReported = false
+  for (const pathology of quality.pathologies) {
+    if (pathology.severity !== 'error') continue
+    // IR 层不判"结点坐标重复"（见函数头）；其余 error 级病态与派生 / 文档同口径。
+    if (pathology.code === 'duplicate-corners') continue
+    if (pathology.code === 'self-intersecting') {
       add(
-        'surface-orientation-degenerate',
-        `单元 ${element.id}（${element.type}）的三个角点共线或面积为零` +
-          `（2×面积 = ${formatFinite(doubleArea)}，最长边 = ${formatFinite(scale)}）：` +
-          '三角纯板 / 纯膜的法向无法确定（内核报 DEGENERATE_ELEMENT）。请修正角点坐标。',
+        'surface-self-intersecting',
+        `单元 ${element.id}（${element.type}）的 ${pathology.message}`,
         element.id,
       )
+      continue
     }
-    return
-  }
-  const [p1, p2, p3, p4] = points as [
-    [number, number, number],
-    [number, number, number],
-    [number, number, number],
-    [number, number, number],
-  ]
-  // 与内核 `local_frame` 同一公式：法向由两条对角线叉积定向。
-  const d1: [number, number, number] = [p3[0] - p1[0], p3[1] - p1[1], p3[2] - p1[2]]
-  const d2: [number, number, number] = [p4[0] - p2[0], p4[1] - p2[1], p4[2] - p2[2]]
-  const nx = d1[1] * d2[2] - d1[2] * d2[1]
-  const ny = d1[2] * d2[0] - d1[0] * d2[2]
-  const nz = d1[0] * d2[1] - d1[1] * d2[0]
-  const normalLength = Math.hypot(nx, ny, nz)
-  if (!Number.isFinite(normalLength) || normalLength <= 0) {
+    degenerateReported = true
     add(
       'surface-orientation-degenerate',
-      `单元 ${element.id}（${element.type}）的法向长度为 ${String(normalLength)}：` +
-        '四个角点共线 / 重合 / 坐标非有限，无法确定面法向。请修正构件几何后再求解。',
+      `单元 ${element.id}（${element.type}）的 ${pathology.message}`,
       element.id,
     )
-    return
   }
-  const e3: [number, number, number] = [nx / normalLength, ny / normalLength, nz / normalLength]
-  const edge: [number, number, number] = [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]]
-  const edgeLength = Math.hypot(edge[0], edge[1], edge[2])
-  if (!Number.isFinite(edgeLength) || edgeLength <= 0) {
+  const planarity = quality.planarity
+  // 重复点被 IR 层跳过，但若它让 1→2 边长度为零 / 法向无法确定，内核会报
+  // DEGENERATE_ELEMENT——这一层必须自己补一条，不能让"IR 通过、内核拒绝"。
+  if (planarity === undefined && !degenerateReported) {
     add(
       'surface-orientation-degenerate',
-      `单元 ${element.id}（${element.type}）的 1→2 边长度为零：无法确定局部 e1。` +
-        '请检查角点顺序与坐标。',
+      `单元 ${element.id}（${element.type}）的角点 1→2 边长度为零或三点 / 四点无法确定` +
+        '面法向与局部 e1（内核会报 DEGENERATE_ELEMENT）。请检查结点坐标与角点顺序。',
       element.id,
     )
-    return
   }
-  const e1: [number, number, number] = [edge[0] / edgeLength, edge[1] / edgeLength, edge[2] / edgeLength]
-  const planarity = Math.abs(e3[0] * e1[0] + e3[1] * e1[1] + e3[2] * e1[2])
-  if (planarity > SURFACE_PLANARITY_TOL) {
+  // 三角形三点恒共面；平面度只对四边形有意义（与内核 `p4_geometry` 同一路径）。
+  if (points.length !== 4 || planarity === undefined) return
+  if (surfacePlanarityExceedsSolverTolerance(planarity)) {
     add(
       'surface-warped-unsupported',
       `[INCLINED_SURFACE_NOT_SUPPORTED] 单元 ${element.id}（${element.type}）不是平面四边形：` +
-        `|e1·e3| = ${formatFinite(planarity)} > ${SURFACE_PLANARITY_TOL.toExponential(0)}。` +
+        `${describeSurfacePlanarity(planarity)} > ` +
+        `${SURFACE_SOLVER_PLANARITY_TOLERANCE.toExponential(0)}。` +
         'P4.2 的自动结点局部基按**面法向**定义，翘曲面没有单一法向；' +
         '请改用 shell（完整壳会做翘曲理想化）或细分网格。' +
         '倾斜 / 竖直**平面**已支持（不再要求轴对齐）。',
       element.id,
     )
   }
-}
-
-/** 有限数格式化（校验消息要稳定、可复现；避免 `-0` 与超长小数）。 */
-function formatFinite(value: number): string {
-  return Number.isFinite(value) ? value.toExponential(6) : String(value)
 }
 
 /**
