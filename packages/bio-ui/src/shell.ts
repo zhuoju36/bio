@@ -353,16 +353,8 @@ export function createShell(options: ShellOptions): Shell {
   const railTop = h('div', 'bio-rail-top')
   const workspaceSelect = h('select', 'bio-workspace-select')
   workspaceSelect.addEventListener('change', () => selectWorkspace(workspaceSelect.value))
-  const railActions = h('div', 'bio-rail-actions')
-  const leftCollapseButton = h('button', 'bio-icon-button', '−')
-  leftCollapseButton.type = 'button'
-  leftCollapseButton.title = t('panel.collapse', {
-    label: slotLabel('left'),
-    shortcut: SHORTCUT_LABELS.left,
-  })
-  leftCollapseButton.addEventListener('click', () => toggleCollapsed('left'))
-  railActions.append(leftCollapseButton)
-  railTop.append(workspaceSelect, railActions)
+  // 左栏不再提供“收起左栏”按钮：收起走状态栏/快捷键，顶行只留工作区选择。
+  railTop.append(workspaceSelect)
 
   const leftActivity = h('nav', 'bio-left-activity')
   const leftBody = h('div', 'bio-slot-body')
@@ -954,10 +946,7 @@ export function createShell(options: ShellOptions): Shell {
    * 统一处理），要么是注册时快照——那是插件自己的决定，外壳不替它猜。
    */
   const applyStaticTexts = (): void => {
-    leftCollapseButton.title = t('panel.collapse', {
-      label: slotLabel('left'),
-      shortcut: SHORTCUT_LABELS.left,
-    })
+
     for (const [slotId, button] of slotCollapseButtons) {
       button.title = t('panel.collapse', {
         label: slotLabel(slotId),

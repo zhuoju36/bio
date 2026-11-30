@@ -715,28 +715,10 @@ export function createGeoBrowserPanel(session, options = {}) {
             ? context.workspaceId
             : '未选择工作区'
 
-      /* ── 顶部：工作台 / 工作区（折叠按钮在平台顶行） ─────────── */
-      const head = doc.createElement('div')
-      head.className = 'bio-browser-head'
-      const profileRow = doc.createElement('div')
-      profileRow.className = 'bio-browser-profile'
-      profileRow.setAttribute('data-role', 'browser-profile')
-      profileRow.setAttribute('data-profile-name', profileName)
-      profileRow.title = `当前工作台：${profileName}`
-      const profileTag = doc.createElement('span')
-      profileTag.className = 'bio-browser-profile-tag'
-      profileTag.textContent = '工作台'
-      const profileLabel = doc.createElement('span')
-      profileLabel.className = 'bio-browser-profile-name'
-      profileLabel.textContent = profileName
-      profileRow.append(profileTag, profileLabel)
-      const workspaceRow = doc.createElement('div')
-      workspaceRow.className = 'bio-browser-workspace'
-      workspaceRow.setAttribute('data-role', 'browser-workspace')
-      workspaceRow.textContent = `工作区：${workspaceName}`
-      workspaceRow.title = workspaceName
-      head.append(profileRow, workspaceRow)
-      root.append(head)
+      // 左栏不再显示“工作台 / 工作区”标签行：页面标题栏/状态栏已表达上下文，
+      // 这里把高度留给项目树本身。
+      void profileName
+      void workspaceName
 
       /* ── 中部页签 ─────────────────────────────────────────── */
       const tabs = doc.createElement('nav')
