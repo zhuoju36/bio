@@ -15,6 +15,8 @@
  * 修复任务也派给 modeler（见 runtime.js）。
  */
 
+import { isAiSolveTool } from '@zhuoju36/bio-core'
+
 import { classifyImpact } from './agent.js'
 
 /** 角色显示名。 */
@@ -162,6 +164,8 @@ export function filterReadOnlyTools(tools) {
     }
   })()
   const allowed = (name) => {
+    // 求解不是“只读角色可以顺手做的事”：planner/reviewer 拿不到、也不得调用。
+    if (isAiSolveTool(name)) return false
     for (const declaration of declarations) {
       if (declaration.name === name && typeof declaration.impact === 'string') {
         return declaration.impact === 'read'
@@ -324,7 +328,13 @@ export function toolCatalog(tools) {
   }
   if (!Array.isArray(listed)) return []
   return listed
-    .filter((item) => item !== null && typeof item === 'object' && typeof item.name === 'string')
+    .filter(
+      (item) =>
+        item !== null &&
+        typeof item === 'object' &&
+        typeof item.name === 'string' &&
+        !isAiSolveTool(item.name),
+    )
     .map((item) => ({
       name: item.name,
       impact: typeof item.impact === 'string' ? item.impact : classifyImpact(item.name, listed).impact,

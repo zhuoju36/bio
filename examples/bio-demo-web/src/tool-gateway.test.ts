@@ -25,8 +25,28 @@ import {
 } from './tool-gateway.ts'
 
 const STRUCT_READ = defineTool({
+  name: 'struct.query_result',
+  description: '查结果状态',
+  impact: 'read',
+  parameters: {},
+  execute: () => ({ ok: true }),
+})
+
+/**
+ * 求解工具：仍注册在宿主工具表里（用户/命令行走 /api/solve*），但 AI 网关
+ * 必须把它从列表里隐藏、并在直调时 403。不能因为影响面是 read 就当作普通只读。
+ */
+const STRUCT_SOLVE_RUN = defineTool({
   name: 'struct.run',
-  description: '跑一遍',
+  description: '跑一遍求解',
+  impact: 'read',
+  parameters: {},
+  execute: () => ({ ok: true }),
+})
+
+const STRUCT_SOLVE_STAGED = defineTool({
+  name: 'struct.run_staged',
+  description: '逐阶段求解',
   impact: 'read',
   parameters: {},
   execute: () => ({ ok: true }),
@@ -85,6 +105,8 @@ const CAPS_CAD_ONLY: ProfileCapabilities = {
 
 const TOOLS: readonly ToolDescriptor[] = [
   STRUCT_READ,
+  STRUCT_SOLVE_RUN,
+  STRUCT_SOLVE_STAGED,
   STRUCT_EDIT,
   STRUCT_IRREVERSIBLE,
   CAD_SERVER_TOOL,
@@ -95,12 +117,35 @@ test('过滤：struct profile 只列 struct 服务端工具（客户端 CAD / �
   const listed = listServerTools(TOOLS, CAPS_STRUCT)
   assert.deepEqual(
     listed.map((tool) => tool.name),
-    ['struct.run', 'struct.update_member', 'struct.export_project'],
+    ['struct.query_result', 'struct.update_member', 'struct.export_project'],
   )
   for (const tool of listed) {
     assert.equal(tool.source, 'server')
     assert.equal(tool.owner, 'struct')
     assert.equal(tool.title, tool.name)
+  }
+})
+
+test('过滤：求解工具不出现在 /api/tools（struct.run / struct.run_staged 从 AI 工具表删除）', () => {
+  const listed = listServerTools(TOOLS, CAPS_STRUCT)
+  const names = listed.map((tool) => tool.name)
+  assert.equal(names.includes('struct.run'), false, 'struct.run 不得暴露给 AI')
+  assert.equal(names.includes('struct.run_staged'), false, 'struct.run_staged 不得暴露给 AI')
+  // 只读/验算/容量类工具仍应在表里：求解被拦截，不等于把结果读取也砍掉。
+  assert.ok(names.includes('struct.query_result'))
+})
+
+test('调用：求解工具直调 403 tool-solve-user-only，原因可读且不执行', () => {
+  for (const name of ['struct.run', 'struct.run_staged']) {
+    const resolved = resolveToolCall({ name, arguments: {}, confirmed: true }, TOOLS, CAPS_STRUCT)
+    assert.equal(resolved.ok, false, `${name} 必须被拒绝`)
+    if (resolved.ok) continue
+    assert.equal(resolved.status, 403)
+    assert.equal(resolved.code, 'tool-solve-user-only')
+    assert.equal(resolved.field, 'name')
+    assert.match(resolved.message, /求解必须由用户点击\/命令触发/)
+    assert.match(resolved.message, /AI 只做求解前建模与求解后数据处理/)
+    assert.match(resolved.message, /不得伪造求解结果/)
   }
 })
 
@@ -133,20 +178,20 @@ test('过滤：help.* 手册工具随 structAnalysis 能力暴露，cad-only 下
 
 test('调用：合法只读工具通过校验，参数原样交给执行层', () => {
   const resolved = resolveToolCall(
-    { name: 'struct.run', arguments: { mode: 'linear' } },
+    { name: 'struct.query_result', arguments: { mode: 'linear' } },
     TOOLS,
     CAPS_STRUCT,
   )
   assert.equal(resolved.ok, true)
   if (resolved.ok) {
-    assert.equal(resolved.name, 'struct.run')
+    assert.equal(resolved.name, 'struct.query_result')
     assert.deepEqual(resolved.args, { mode: 'linear' })
     assert.equal(resolved.tool, STRUCT_READ)
   }
 })
 
 test('调用：省略 arguments 等价空对象', () => {
-  const resolved = resolveToolCall({ name: 'struct.run' }, TOOLS, CAPS_STRUCT)
+  const resolved = resolveToolCall({ name: 'struct.query_result' }, TOOLS, CAPS_STRUCT)
   assert.equal(resolved.ok, true)
   if (resolved.ok) assert.deepEqual(resolved.args, {})
 })
@@ -162,7 +207,7 @@ test('调用：未知工具 404（含已注销 / 别 profile 的工具）', () =
 })
 
 test('调用：能力不符 403（不信任客户端声称工具可用）', () => {
-  const resolved = resolveToolCall({ name: 'struct.run' }, TOOLS, CAPS_CAD_ONLY)
+  const resolved = resolveToolCall({ name: 'struct.query_result' }, TOOLS, CAPS_CAD_ONLY)
   assert.equal(resolved.ok, false)
   if (!resolved.ok) {
     assert.equal(resolved.status, 403)
@@ -233,7 +278,7 @@ test('调用：confirmed 只认顶层 true——写进 arguments 的不是确认
 })
 
 test('调用：只读工具的 confirmed 恒为 false（请求体写了也不影响）', () => {
-  const resolved = resolveToolCall({ name: 'struct.run', confirmed: true }, TOOLS, CAPS_STRUCT)
+  const resolved = resolveToolCall({ name: 'struct.query_result', confirmed: true }, TOOLS, CAPS_STRUCT)
   assert.equal(resolved.ok, true)
   if (resolved.ok) assert.equal(resolved.confirmed, false)
 })
@@ -288,7 +333,7 @@ test('调用：缺少工具名 / 请求体不是对象 / 参数不是对象都�
   if (!notObject.ok) assert.equal(notObject.code, 'tool-call-invalid')
 
   const badArgs = resolveToolCall(
-    { name: 'struct.run', arguments: ['oops'] },
+    { name: 'struct.query_result', arguments: ['oops'] },
     TOOLS,
     CAPS_STRUCT,
   )

@@ -8,11 +8,17 @@
  * | 来源 | 谁执行 | 例子 |
  * |---|---|---|
  * | 客户端注册表 | 浏览器（用户眼前的图 / 选择集） | `cad.move`、`cad.get_state` |
- * | 服务端 `/api/tools` | Node（无头编排、求解、文档读取） | `struct.run`、`struct.get_document` |
+ * | 服务端 `/api/tools` | Node（无头编排、文档读取、验算） | `struct.query_result`、`struct.get_document` |
  *
  * 合并层只做三件事：并集、名字冲突检查、按来源分派 `call()`。
  * 影响面（`impact`）与确认逻辑**不在这里**——`agent.js` 已经按声明判定，
  * 这里把服务端/客户端声明原样带上去，不多一份判断。
+ *
+ * ## 求解不进 AI 表
+ *
+ * `struct.run` / `struct.run_staged` 即使出现在任一侧清单里也会被过滤掉：
+ * 求解只能由用户点击/命令触发（见 `@zhuoju36/bio-core` 的 `ai-policy`）。
+ * `call()` 仍按真实名兜底拒绝，避免旧对话/脚本绕过工具表直调。
  *
  * ## 降级必须说清楚
  *
@@ -27,7 +33,11 @@
  * 而不是让后加载的一方悄悄覆盖。
  */
 
-import { argsJsonSchema } from '@zhuoju36/bio-core'
+import {
+  AI_SOLVE_BLOCKED_REASON,
+  argsJsonSchema,
+  isAiSolveTool,
+} from '@zhuoju36/bio-core'
 
 import { t } from './i18n.js'
 
@@ -146,6 +156,9 @@ export function createMergedTools(options = {}) {
     for (const descriptor of clientList()) {
       const name = typeof descriptor.name === 'string' ? descriptor.name : ''
       if (name === '' || seen.has(name)) continue
+      // 求解工具**不进 AI 工具表**（无论哪一侧声明）：客户端注册表也不该
+      // 能替 AI 绕过这条边界。
+      if (isAiSolveTool(name)) continue
       seen.add(name)
       out.push({
         ...descriptor,
@@ -159,6 +172,7 @@ export function createMergedTools(options = {}) {
     for (const entry of serverEntries) {
       const name = typeof entry.name === 'string' ? entry.name : ''
       if (name === '') continue
+      if (isAiSolveTool(name)) continue
       if (seen.has(name)) {
         conflicts.push(name)
         continue
@@ -329,10 +343,12 @@ export function createMergedTools(options = {}) {
     functions() {
       const bySource = new Map()
       for (const fn of clientFunctions()) {
-        if (typeof fn.name === 'string') bySource.set(fn.name, fn)
+        if (typeof fn.name !== 'string' || isAiSolveTool(fn.name)) continue
+        bySource.set(fn.name, fn)
       }
       for (const entry of serverEntries) {
         if (typeof entry.name !== 'string') continue
+        if (isAiSolveTool(entry.name)) continue
         // 冲突时客户端优先（与 list() 同一取舍）
         if (bySource.has(entry.name)) continue
         bySource.set(entry.name, serverFunction(entry))
@@ -375,6 +391,15 @@ export function createMergedTools(options = {}) {
     },
 
     async call(name, args, callOptions = {}) {
+      // 表里已经过滤掉求解工具；这里再兜一次，保证**直接按键名调用**也读得到
+      // 可读原因，而不是“工具不存在”。真正的执行拦在服务端网关与策略层。
+      if (isAiSolveTool(name)) {
+        return {
+          ok: false,
+          error: `已拒绝：${AI_SOLVE_BLOCKED_REASON} 本次没有执行求解。`,
+          rejected: true,
+        }
+      }
       const entry = merged().find((candidate) => candidate.name === name)
       if (entry === undefined) {
         const available = mergedTools
