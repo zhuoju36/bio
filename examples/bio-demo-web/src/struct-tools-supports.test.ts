@@ -1,0 +1,495 @@
+/**
+ * **节点 / 支座 / Link / 刚性连接的 AI 工具**契约测试（P277）。
+ *
+ * 这些用例锁的是用户真正会撞到的行为：
+ *
+ *  - 节点是**坐标簇**：`delete_joint` 只删孤立节点，被构件 / Link / 刚性连接 /
+ *    编组引用时整条拒绝，错误里点名引用方；
+ *  - 支座 / Link / 刚性连接的增改删各占**恰好一步**历史，失败不写文档、不占步；
+ *  - 非法自由度掩码、全 0 刚度、负刚度、缺弹簧、自连接等都由领域层拒绝，
+ *    不是工具层悄悄放行；
+ *  - 同一能力在 **HTTP 请求层**（`restraintsRequest` / `linksRequest` /
+ *    `rigidLinksRequest` / `nodesRequest`）与工具层给出同一结论。
+ *
+ * 服务面用真的 `StructWorkbench`（不装求解器）：撤销记账、文档校验与派生
+ * warning 都走生产代码；HTTP 请求函数与 `POST /api/struct/*` 是同一份入口。
+ */
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { newGuid, runTool } from '@zhuoju36/bio-sdk'
+import type { ToolDescriptor } from '@zhuoju36/bio-sdk'
+import {
+  CheckRegistry,
+  CONVENTIONS,
+  FORMAT_VERSION,
+  LibraryRegistryImpl,
+  MetricRegistry,
+  StructSpecializationRegistry,
+  StructSolverRegistryImpl,
+} from '@zhuoju36/bio-struct-analysis'
+import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import { StructWorkbench } from '@zhuoju36/bio-plugin-struct-workbench'
+
+import { DocumentSession } from './current-document.ts'
+import {
+  linksRequest,
+  nodesRequest,
+  restraintsRequest,
+  rigidLinksRequest,
+} from './struct-edit.ts'
+import { structEditTools } from './struct-tools-edit.ts'
+
+/* ────────────────────────────── 夹具 ────────────────────────────── */
+
+const SECTION_1 = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
+const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
+
+/** 两根梁（共享 6 个节点中的两个）+ 空支座/连接；可直接派生。 */
+function baseDocument(): ProjectDocument {
+  return {
+    formatVersion: FORMAT_VERSION,
+    guid: newGuid(),
+    name: 'AI 边界条件工具',
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: [],
+    codes: [],
+    // 所有实体 id 的最大值 + 1；新建实体从这里分配。
+    nextId: 11,
+    members: [
+      {
+        id: 1,
+        kind: 'frame',
+        name: 'B1',
+        sectionId: SECTION_1.id,
+        materialId: C30.id,
+        points: [
+          [0, 0, 0],
+          [6, 0, 0],
+        ],
+      },
+      {
+        id: 2,
+        kind: 'frame',
+        name: 'B2',
+        sectionId: SECTION_1.id,
+        materialId: C30.id,
+        points: [
+          [0, 4, 0],
+          [6, 4, 0],
+        ],
+      },
+    ],
+    frameSections: [SECTION_1],
+    surfaceSections: [],
+    materials: [C30],
+    groups: [],
+    supports: [],
+    patterns: [],
+    loadCases: [],
+    loadCombinations: [],
+    analysisConfig: {
+      discretization: {},
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+    },
+  }
+}
+
+interface Harness {
+  readonly workbench: StructWorkbench
+  readonly session: DocumentSession
+  readonly tools: readonly ToolDescriptor[]
+}
+
+function createHarness(document: ProjectDocument = baseDocument()): Harness {
+  const workbench = new StructWorkbench({
+    solvers: new StructSolverRegistryImpl(),
+    specializations: new StructSpecializationRegistry(),
+    metrics: new MetricRegistry(),
+    checks: new CheckRegistry(),
+    libraries: new LibraryRegistryImpl(),
+    emitDocumentChanged: () => {},
+    emitResultChanged: () => {},
+  })
+  workbench.open(document, { mode: 'editable' })
+  const session = new DocumentSession()
+  return {
+    workbench,
+    session,
+    tools: structEditTools({ analysis: () => workbench, session: () => session }),
+  }
+}
+
+function toolNamed(harness: Harness, name: string): ToolDescriptor {
+  const tool = harness.tools.find((candidate) => candidate.name === name)
+  assert.notEqual(tool, undefined, `工具表里应有 ${name}`)
+  if (tool === undefined) throw new Error(`缺少工具 ${name}`)
+  return tool
+}
+
+type ToolResult =
+  | { readonly ok: true; readonly value: Record<string, unknown> }
+  | { readonly ok: false; readonly error: string; readonly issues?: readonly string[] }
+
+async function call(
+  harness: Harness,
+  name: string,
+  args: Record<string, unknown> = {},
+): Promise<ToolResult> {
+  const outcome = await runTool(toolNamed(harness, name), args, {
+    callId: `test-${name}`,
+    caller: 'agent',
+    confirmed: true,
+  })
+  if (!outcome.ok) return outcome
+  return { ok: true, value: outcome.value as Record<string, unknown> }
+}
+
+function documentOf(harness: Harness): ProjectDocument {
+  return harness.workbench.document()
+}
+
+function undoSteps(harness: Harness): number {
+  return harness.session.historyState().undoSteps
+}
+
+function numberField(value: Record<string, unknown>, key: string): number {
+  const field = value[key]
+  assert.equal(typeof field, 'number', `${key} 应为数字`)
+  if (typeof field !== 'number') throw new Error(`${key} 不是数字`)
+  return field
+}
+
+/* ────────────────────────────── 工具表 ────────────────────────────── */
+
+test('工具表：11 个节点/支座/连接写工具全部 reversible 且服务端执行', () => {
+  const harness = createHarness()
+  for (const name of [
+    'struct.add_joint',
+    'struct.delete_joint',
+    'struct.add_support',
+    'struct.update_support',
+    'struct.delete_support',
+    'struct.add_link',
+    'struct.update_link',
+    'struct.delete_link',
+    'struct.add_rigid_link',
+    'struct.update_rigid_link',
+    'struct.delete_rigid_link',
+  ]) {
+    const tool = toolNamed(harness, name)
+    assert.equal(tool.impact, 'reversible', `${name} 必须可一步撤销`)
+    assert.equal(tool.execution, 'server', `${name} 必须在服务端执行`)
+  }
+})
+
+/* ────────────────────────────── 节点 ────────────────────────────── */
+
+test('add_joint：写入孤立节点、返回下标；重复坐标 / 构件端点拒绝且不记步', async () => {
+  const harness = createHarness()
+  const before = undoSteps(harness)
+
+  const created = await call(harness, 'struct.add_joint', { point: [3, 0, 2] })
+  assert.equal(created.ok, true, created.ok ? '' : created.error)
+  if (created.ok) {
+    assert.equal(created.value.index, 0)
+    assert.equal(created.value.recorded, true)
+    assert.equal(created.value.canUndo, true)
+  }
+  assert.deepEqual(documentOf(harness).isolatedNodes, [[3, 0, 2]])
+  assert.equal(undoSteps(harness), before + 1, '一次成功新建 = 一步历史')
+
+  const duplicate = await call(harness, 'struct.add_joint', { point: [3, 0, 2] })
+  assert.equal(duplicate.ok, false)
+  if (!duplicate.ok) assert.match(duplicate.error, /已经存在/)
+  const onMemberEnd = await call(harness, 'struct.add_joint', { point: [0, 0, 0] })
+  assert.equal(onMemberEnd.ok, false)
+  if (!onMemberEnd.ok) assert.match(onMemberEnd.error, /构件 1 的端点重合/)
+  assert.equal(undoSteps(harness), before + 1, '失败的新建不占撤销步')
+})
+
+test('delete_joint：被 Link 引用时整条拒绝；解除引用后删除并可 undo', async () => {
+  const harness = createHarness()
+  await call(harness, 'struct.add_joint', { point: [3, 3, 0] })
+  const linked = await call(harness, 'struct.add_link', {
+    link: { positions: [[3, 3, 0], [6, 3, 0]], stiffness: [0, 0, 1e6, 0, 0, 0] },
+  })
+  assert.equal(linked.ok, true, linked.ok ? '' : linked.error)
+  const linkId = linked.ok ? numberField(linked.value, 'id') : 0
+
+  const blocked = await call(harness, 'struct.delete_joint', { point: [3, 3, 0] })
+  assert.equal(blocked.ok, false, '仍被连接引用时必须拒绝')
+  if (!blocked.ok) assert.match(blocked.error, /连接 \d+/)
+  assert.deepEqual(documentOf(harness).isolatedNodes, [[3, 3, 0]], '失败的删除不改文档')
+  const stepsAfterBlocked = undoSteps(harness)
+
+  const removedLink = await call(harness, 'struct.delete_link', { id: linkId })
+  assert.equal(removedLink.ok, true, removedLink.ok ? '' : removedLink.error)
+  const removed = await call(harness, 'struct.delete_joint', { point: [3, 3, 0] })
+  assert.equal(removed.ok, true, removed.ok ? '' : removed.error)
+  if (removed.ok) {
+    assert.equal(removed.value.index, 0)
+    assert.equal(removed.value.recorded, true)
+  }
+  assert.equal(documentOf(harness).isolatedNodes, undefined, '最后一个孤立节点删除后键一起消失')
+  assert.equal(undoSteps(harness), stepsAfterBlocked + 2, '删连接 + 删节点各一步')
+
+  const undo = await call(harness, 'struct.undo')
+  assert.equal(undo.ok, true, undo.ok ? '' : undo.error)
+  assert.deepEqual(documentOf(harness).isolatedNodes, [[3, 3, 0]], '撤销恢复节点')
+
+  const missing = await call(harness, 'struct.delete_joint', { point: [6, 0, 0] })
+  assert.equal(missing.ok, false, '构件端点不是孤立节点，不能单独删')
+  if (!missing.ok) assert.match(missing.error, /没有孤立节点/)
+})
+
+/* ────────────────────────────── 支座 ────────────────────────────── */
+
+test('支座：add/update/delete 各一步 undo；预设-掩码冲突与缺构件拒绝', async () => {
+  const harness = createHarness()
+  const before = undoSteps(harness)
+
+  const added = await call(harness, 'struct.add_support', {
+    support: { member: 1, end: 'i', preset: 'pinned', settlement: [0, 0, -0.01, 0, 0, 0] },
+  })
+  assert.equal(added.ok, true, added.ok ? '' : added.error)
+  const supportId = added.ok ? numberField(added.value, 'id') : 0
+  assert.equal(documentOf(harness).supports.length, 1)
+  assert.equal(documentOf(harness).supports[0]?.preset, 'pinned')
+  assert.deepEqual(documentOf(harness).supports[0]?.settlement, [0, 0, -0.01, 0, 0, 0])
+  assert.equal(undoSteps(harness), before + 1)
+
+  const updated = await call(harness, 'struct.update_support', {
+    id: supportId,
+    patch: { preset: 'fixed' },
+    clear: ['settlement'],
+  })
+  assert.equal(updated.ok, true, updated.ok ? '' : updated.error)
+  const updatedSupport = documentOf(harness).supports[0]
+  assert.equal(updatedSupport?.preset, 'fixed')
+  assert.equal(updatedSupport?.settlement, undefined, 'clear 必须真的清除可选字段')
+  assert.equal(undoSteps(harness), before + 2)
+
+  const mismatch = await call(harness, 'struct.update_support', {
+    id: supportId,
+    patch: { preset: 'pinned', fixed: 63 },
+  })
+  assert.equal(mismatch.ok, false, '预设与掩码不一致必须拒绝')
+  if (!mismatch.ok) assert.match(mismatch.error, /唯一映射|两套真相/)
+  assert.equal(undoSteps(harness), before + 2, '失败不占撤销步')
+
+  const missingMember = await call(harness, 'struct.add_support', {
+    support: { member: 99, end: 'i', preset: 'fixed' },
+  })
+  assert.equal(missingMember.ok, false)
+  if (!missingMember.ok) assert.match(missingMember.error, /support-member-invalid/)
+
+  const springWithoutStiffness = await call(harness, 'struct.add_support', {
+    support: { member: 2, end: 'i', preset: 'spring' },
+  })
+  assert.equal(springWithoutStiffness.ok, false, '弹性支座必须给刚度')
+  if (!springWithoutStiffness.ok) assert.match(springWithoutStiffness.error, /support-springs-missing/)
+
+  const removed = await call(harness, 'struct.delete_support', { id: supportId })
+  assert.equal(removed.ok, true, removed.ok ? '' : removed.error)
+  assert.deepEqual(documentOf(harness).supports, [])
+  assert.equal(undoSteps(harness), before + 3)
+
+  const undo = await call(harness, 'struct.undo')
+  assert.equal(undo.ok, true, undo.ok ? '' : undo.error)
+  assert.equal(documentOf(harness).supports.length, 1, '撤销恢复被删支座')
+})
+
+/* ────────────────────────────── Link ────────────────────────────── */
+
+test('Link：add/update/delete；全 0 刚度 / 负刚度 / 少分量拒绝且不写', async () => {
+  const harness = createHarness()
+  const before = undoSteps(harness)
+
+  const added = await call(harness, 'struct.add_link', {
+    link: { positions: [[0, 0, 4], [6, 0, 4]], stiffness: [0, 0, 1e6, 0, 0, 0] },
+  })
+  assert.equal(added.ok, true, added.ok ? '' : added.error)
+  const linkId = added.ok ? numberField(added.value, 'id') : 0
+  assert.equal(documentOf(harness).links?.length, 1)
+  assert.deepEqual(documentOf(harness).links?.[0]?.stiffness, [0, 0, 1e6, 0, 0, 0])
+  assert.equal(undoSteps(harness), before + 1)
+
+  const updated = await call(harness, 'struct.update_link', {
+    id: linkId,
+    patch: { stiffness: [1e6, 0, 0, 0, 0, 0], name: 'K1' },
+  })
+  assert.equal(updated.ok, true, updated.ok ? '' : updated.error)
+  assert.equal(documentOf(harness).links?.[0]?.name, 'K1')
+  assert.deepEqual(documentOf(harness).links?.[0]?.stiffness, [1e6, 0, 0, 0, 0, 0])
+
+  const cleared = await call(harness, 'struct.update_link', {
+    id: linkId,
+    patch: {},
+    clear: ['name'],
+  })
+  assert.equal(cleared.ok, true, cleared.ok ? '' : cleared.error)
+  assert.equal(documentOf(harness).links?.[0]?.name, undefined, 'clear:name 清掉名称')
+  assert.equal(undoSteps(harness), before + 3)
+
+  for (const stiffness of [
+    [0, 0, 0, 0, 0, 0],
+    [0, -1, 0, 0, 0, 0],
+    [0, 0, 1e6, 0, 0],
+  ]) {
+    const rejected = await call(harness, 'struct.update_link', {
+      id: linkId,
+      patch: { stiffness },
+    })
+    assert.equal(rejected.ok, false, `刚度 ${JSON.stringify(stiffness)} 必须拒绝`)
+  }
+  assert.equal(undoSteps(harness), before + 3, '非法刚度不占撤销步，也不改文档')
+
+  const removed = await call(harness, 'struct.delete_link', { id: linkId })
+  assert.equal(removed.ok, true, removed.ok ? '' : removed.error)
+  assert.equal(documentOf(harness).links?.length, 0)
+  const undo = await call(harness, 'struct.undo')
+  assert.equal(undo.ok, true, undo.ok ? '' : undo.error)
+  assert.deepEqual(documentOf(harness).links?.[0]?.stiffness, [1e6, 0, 0, 0, 0, 0], '撤销恢复改后的连接')
+})
+
+test('Link 派生 warning：悬空端点随成功响应返回，不静默', async () => {
+  const harness = createHarness()
+  const added = await call(harness, 'struct.add_link', {
+    link: { positions: [[20, 0, 0], [21, 0, 0]], stiffness: [0, 0, 1e6, 0, 0, 0] },
+  })
+  assert.equal(added.ok, true, added.ok ? '' : added.error)
+  if (added.ok) {
+    assert.equal(Array.isArray(added.value.warnings), true, '警告必须是数组')
+    const warnings = added.value.warnings
+    assert.equal(Array.isArray(warnings), true)
+    if (Array.isArray(warnings)) {
+      assert.ok(warnings.length > 0, '悬空端点必须产生 warning')
+      assert.ok(
+        warnings.some((warning) => (warning as { code?: string }).code === 'link-dangling-endpoint'),
+        'warning 里应包含 link-dangling-endpoint',
+      )
+    }
+  }
+})
+
+/* ────────────────────────────── 刚性连接 ────────────────────────────── */
+
+test('刚性连接：add/update/delete；非法自由度 / 自连接拒绝；clear:dofs 回到自动', async () => {
+  const harness = createHarness()
+  const before = undoSteps(harness)
+
+  const added = await call(harness, 'struct.add_rigid_link', {
+    rigidLink: { positions: [[6, 0, 0], [6, 4, 0]], dofs: 7 },
+  })
+  assert.equal(added.ok, true, added.ok ? '' : added.error)
+  const rigidId = added.ok ? numberField(added.value, 'id') : 0
+  assert.equal(documentOf(harness).rigidLinks?.length, 1)
+  assert.equal(documentOf(harness).rigidLinks?.[0]?.dofs, 7)
+  assert.equal(undoSteps(harness), before + 1)
+
+  const updated = await call(harness, 'struct.update_rigid_link', {
+    id: rigidId,
+    patch: { dofs: 63, name: 'MPC1' },
+  })
+  assert.equal(updated.ok, true, updated.ok ? '' : updated.error)
+  assert.equal(documentOf(harness).rigidLinks?.[0]?.dofs, 63)
+  assert.equal(documentOf(harness).rigidLinks?.[0]?.name, 'MPC1')
+
+  const auto = await call(harness, 'struct.update_rigid_link', {
+    id: rigidId,
+    patch: {},
+    clear: ['dofs'],
+  })
+  assert.equal(auto.ok, true, auto.ok ? '' : auto.error)
+  assert.equal(documentOf(harness).rigidLinks?.[0]?.dofs, undefined, 'clear:dofs 回到自动')
+  assert.equal(undoSteps(harness), before + 3)
+
+  const illegalDofs = await call(harness, 'struct.add_rigid_link', {
+    rigidLink: { positions: [[6, 0, 0], [6, 4, 0]], dofs: 64 },
+  })
+  assert.equal(illegalDofs.ok, false, 'dofs 超出 1–63 必须拒绝')
+
+  const selfConnection = await call(harness, 'struct.add_rigid_link', {
+    rigidLink: { positions: [[6, 0, 0], [6, 0, 0]], dofs: 7 },
+  })
+  assert.equal(selfConnection.ok, false, '自连接必须拒绝')
+  if (!selfConnection.ok) assert.match(selfConnection.error, /self-connection/)
+  assert.equal(undoSteps(harness), before + 3, '非法自由度 / 自连接都不占撤销步')
+
+  const removed = await call(harness, 'struct.delete_rigid_link', { id: rigidId })
+  assert.equal(removed.ok, true, removed.ok ? '' : removed.error)
+  assert.equal(documentOf(harness).rigidLinks?.length, 0)
+})
+
+/* ────────────────────────────── HTTP 请求层 ────────────────────────────── */
+
+test('HTTP 同一能力：nodes 删除被引用拒绝；restraints/links/rigid-links 增改删一致', () => {
+  const harness = createHarness()
+  const created = nodesRequest(harness.workbench, { action: 'create', point: [3, 3, 0] })
+  assert.equal(created.ok, true, created.ok ? '' : JSON.stringify(created.issues))
+  const linked = linksRequest(harness.workbench, {
+    action: 'create',
+    link: { positions: [[3, 3, 0], [6, 3, 0]], stiffness: [0, 0, 1e6, 0, 0, 0] },
+  })
+  assert.equal(linked.ok, true, linked.ok ? '' : JSON.stringify(linked.issues))
+
+  const before = documentOf(harness)
+  const blocked = nodesRequest(harness.workbench, { action: 'remove', index: 0 })
+  assert.equal(blocked.ok, false, 'HTTP 层也必须检查引用')
+  if (!blocked.ok) {
+    assert.equal(blocked.issues[0]?.code, 'node-remove-failed')
+    assert.match(blocked.issues[0]?.message ?? '', /引用/)
+  }
+  assert.deepEqual(documentOf(harness), before, '被拒绝的 HTTP 删除不改文档')
+
+  const support = restraintsRequest(harness.workbench, {
+    action: 'create',
+    support: { member: 1, end: 'j', preset: 'fixed' },
+  })
+  assert.equal(support.ok, true, support.ok ? '' : JSON.stringify(support.issues))
+  const supportId = support.ok ? support.id ?? 0 : 0
+  const supportUpdated = restraintsRequest(harness.workbench, {
+    action: 'update',
+    id: supportId,
+    patch: { preset: 'pinned' },
+  })
+  assert.equal(supportUpdated.ok, true, supportUpdated.ok ? '' : JSON.stringify(supportUpdated.issues))
+  const supportRemoved = restraintsRequest(harness.workbench, {
+    action: 'remove',
+    id: supportId,
+  })
+  assert.equal(supportRemoved.ok, true, 'HTTP 支座删除应成功')
+  assert.equal(documentOf(harness).supports.length, 0)
+
+  const linkId = linked.ok ? linked.id ?? 0 : 0
+  const linkUpdated = linksRequest(harness.workbench, {
+    action: 'update',
+    id: linkId,
+    patch: { stiffness: [1e6, 0, 0, 0, 0, 0] },
+  })
+  assert.equal(linkUpdated.ok, true, linkUpdated.ok ? '' : JSON.stringify(linkUpdated.issues))
+  const linkRemoved = linksRequest(harness.workbench, { action: 'remove', id: linkId })
+  assert.equal(linkRemoved.ok, true)
+
+  // 网络层删除所有连接后，孤立节点才允许删。
+  const nodeRemoved = nodesRequest(harness.workbench, { action: 'remove', index: 0 })
+  assert.equal(nodeRemoved.ok, true, nodeRemoved.ok ? '' : JSON.stringify(nodeRemoved.issues))
+
+  const rigid = rigidLinksRequest(harness.workbench, {
+    action: 'create',
+    rigidLink: { positions: [[6, 0, 0], [6, 4, 0]], dofs: 7 },
+  })
+  assert.equal(rigid.ok, true, rigid.ok ? '' : JSON.stringify(rigid.issues))
+  const rigidId = rigid.ok ? rigid.id ?? 0 : 0
+  const rigidUpdated = rigidLinksRequest(harness.workbench, {
+    action: 'update',
+    id: rigidId,
+    patch: { dofs: 63 },
+  })
+  assert.equal(rigidUpdated.ok, true, rigidUpdated.ok ? '' : JSON.stringify(rigidUpdated.issues))
+  const rigidRemoved = rigidLinksRequest(harness.workbench, { action: 'remove', id: rigidId })
+  assert.equal(rigidRemoved.ok, true)
+  assert.equal(documentOf(harness).rigidLinks?.length, 0)
+})
