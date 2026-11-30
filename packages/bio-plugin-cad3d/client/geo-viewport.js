@@ -107,6 +107,13 @@ import {
   controlNetPoles as nativeControlNetPoles,
   controlNetSegments as nativeControlNetSegments,
 } from './geo-control-net.js'
+import {
+  CurveBatchBuilder,
+  centerOfFlat,
+  flattenSegmentPairs,
+  flattenSegments,
+  geometryPlanHash,
+} from './geo-curve-batch.js'
 
 /** 需要用连续折线（`THREE.Line`）绘制的新曲线；直线/多段线保持 LineSegments。 */
 const SAMPLED_CURVE_KINDS = Object.freeze([
@@ -204,6 +211,14 @@ const FALLBACK_COLORS = Object.freeze({
 
 /** 顶点/边子对象拾取的屏幕收口半径（px）：比点/线对象拾取更紧，避免误选。 */
 const MESH_SUB_PICK_RADIUS_PX = 12
+
+/**
+ * 合批阈值（P295）：小文档继续走"每对象一个 three 对象"的既有路径，
+ * 让全部小夹具真机验收与基线行为**完全一致**；只有对象数达到阈值才合批。
+ * 10 万曲线文档远超阈值，收益在规模侧。
+ */
+const CURVE_BATCH_THRESHOLD = 256
+const POINT_BATCH_THRESHOLD = 128
 const MESH_SUB_EDGE_PICK_RADIUS_PX = 10
 
 function readTokenColor(doc, token, fallback) {
@@ -1790,6 +1805,15 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     root.add(sprite)
     pickables.push(sprite)
     registerObject(annotation.id, sprite)
+    registerLegacyStyle(annotation, [
+      {
+        material,
+        base: colorFromDefinition(annotation, colors.text),
+        baseOpacity: 1,
+        selectedOpacity: 1,
+        lockedOpacity: 0.5,
+      },
+    ])
     annotationRenderInfo.labels.push({
       id: annotation.id,
       kind: annotation.kind,
@@ -1861,13 +1885,35 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   }
 
   /**
+   * 释放上一次画出的控制点对象（控制网线 + 标记）。
+   *
+   * 快路径（文档没变、只换选择）会重画控制点；不清旧对象会在画面上叠出
+   * 一份旧标记，也会把几何/材质留在 `owned` 里直到下一次整层重建。
+   */
+  function clearControlPointObjects() {
+    for (const object of controlPointObjects) {
+      root.remove(object)
+      const geometry = object.geometry
+      const material = object.material
+      geometry?.dispose?.()
+      for (const item of Array.isArray(material) ? material : [material]) item?.dispose?.()
+      if (geometry !== undefined) owned = owned.filter((resource) => resource !== geometry)
+      for (const item of Array.isArray(material) ? material : [material]) {
+        if (item !== undefined) owned = owned.filter((resource) => resource !== item)
+      }
+    }
+    controlPointObjects = []
+    controlPointMarkerSets = []
+  }
+
+  /**
    * 重画控制点覆盖层：控制网（细线、低透明度）+ 控制点小方块。
    *
    * 只画可见且未锁定的对象（隐藏/锁定不显示），焦点对象来自
    * `controlPointFocusObjectIds`（选中对象 + 引用选中点的对象 + 多选集合曲线）。
    */
   function renderControlPoints(document, selectedIdList) {
-    controlPointMarkerSets = []
+    clearControlPointObjects()
     controlPointRenderInfo = {
       enabled: controlPointMode,
       objectIds: [],
@@ -1973,6 +2019,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       lines.userData.bioControlPointNet = true
       track(geometry, material)
       root.add(lines)
+      controlPointObjects.push(lines)
     }
     const markerTexture = controlPointMarkerTexture()
     const addMarkers = (positions, entries, color, size, selected) => {
@@ -1991,6 +2038,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       markers.userData.bioControlPointMarker = true
       track(geometry, material)
       root.add(markers)
+      controlPointObjects.push(markers)
       controlPointMarkerSets.push({ object: markers, entries, selected: selected === true })
       controlPointRenderInfo.markerCount += positions.length / 3
     }
@@ -2681,6 +2729,33 @@ export function createGeoViewportOverlay(session, view, options = {}) {
    * Gumball 拖拽时直接平移这些对象做实时预览，避免每帧重采样整份文档。
    */
   let objectsById = new Map()
+  /**
+   * 大文档的曲线/点合批（P295）；小文档为 null（走既有逐对象路径）。
+   * 合批对象不进 `owned`：文档重建时可以复用几何，只改颜色。
+   */
+  let curveBatch = null
+  /** 上一次合批的几何指纹；文档变化但几何未变时复用分块与拾取代理。 */
+  let lastCurvePlanHash = null
+  let lastPointPlanHash = null
+  /** 上一次重建对应的文档引用：引用相同 = 只有选择/控制点/标注状态变化。 */
+  let lastDocument = null
+  /**
+   * 逐对象路径（小文档/块图元）的样式登记，选中变化时就地改材质颜色，
+   * 不需要整层重建。`vertexColorIds` 里的对象（逐面颜色多重曲面）不能就地
+   * 改色，选中变化时回退整层重建。
+   */
+  let legacyStyleById = new Map()
+  let vertexColorIds = new Set()
+  /** 控制点覆盖层对象（控制网线 + 标记），快路径重画时按这个清单释放。 */
+  let controlPointObjects = []
+  /** 合批调试快照：计划规模、是否复用几何、整层重建 vs 只刷新的次数。 */
+  let lastBatchPlanCounts = { curves: 0, points: 0, curveObjects: 0 }
+  let lastBatchPlanReused = false
+  let fullRebuildCount = 0
+  let selectionRefreshCount = 0
+  let lastSelectionUpdates = 0
+  /** 圆/弧/样条采样缓存（P295）：跨文档重建复用，键含 LOD 段数。 */
+  const curveSampleCache = new Map()
   let disposed = false
   /** 当前选择（来自会话快照）；Gumball、框选与预览共用。 */
   let selectedIdList = []
@@ -2735,6 +2810,10 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     pickables = []
     lockedIds = new Set()
     objectsById = new Map()
+    legacyStyleById = new Map()
+    vertexColorIds = new Set()
+    controlPointObjects = []
+    controlPointMarkerSets = []
     /** 网格几何随文档重建失效；子对象/边高亮由 rebuild 末尾按状态重画。 */
     meshGeometryById = new Map()
     polySurfaceGeometryById = new Map()
@@ -2777,6 +2856,75 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     owned.push(geometry)
     if (Array.isArray(material)) owned.push(...material.filter(Boolean))
     else if (material) owned.push(material)
+  }
+
+  /**
+   * 逐对象路径的样式登记（P295）。
+   *
+   * 选中只改颜色/透明度/点尺寸时需要知道"未选中时的基色与不透明度"，这些值
+   * 只有创建材质的那一刻最清楚，所以在创建处登记，不在事后反推。
+   */
+  function registerLegacyStyle(definition, entries) {
+    const id = definition?.id
+    if (typeof id !== 'string') return
+    let record = legacyStyleById.get(id)
+    if (record === undefined) {
+      record = { locked: definition.locked === true, entries: [] }
+      legacyStyleById.set(id, record)
+    }
+    if (definition.locked === true) record.locked = true
+    for (const entry of entries) {
+      if (entry === null || entry === undefined || entry.material === undefined) continue
+      record.entries.push(entry)
+    }
+  }
+
+  /** 把一组样式登记应用到某个选择态（锁定优先于选中，与创建时同一口径）。 */
+  function applyLegacyStyle(record, selected) {
+    const locked = record.locked === true
+    for (const entry of record.entries) {
+      const material = entry.material
+      if (material === null || material === undefined) continue
+      const color = locked ? colors.locked : selected ? colors.selected : entry.base
+      if (material.color?.setHex !== undefined) material.color.setHex(color)
+      if (Number.isFinite(entry.baseOpacity)) {
+        material.opacity = locked
+          ? entry.lockedOpacity
+          : selected
+            ? entry.selectedOpacity
+            : entry.baseOpacity
+      }
+      if (Number.isFinite(entry.baseSize)) {
+        material.size = locked ? entry.lockedSize : selected ? entry.selectedSize : entry.baseSize
+      }
+    }
+  }
+
+  /* ── 大文档合批（P295） ─────────────────────────────────────── */
+
+  function disposeBatches() {
+    if (curveBatch === null) return
+    for (const object of curveBatch.built?.objects ?? []) root.remove(object)
+    curveBatch.dispose()
+    curveBatch = null
+    lastCurvePlanHash = null
+    lastPointPlanHash = null
+  }
+
+  /** 把（复用的）合批对象重新挂回场景：`clearOverlay` 会清空 root 子节点。 */
+  function attachBatchObjects() {
+    if (curveBatch?.built === null || curveBatch?.built === undefined) return
+    for (const object of curveBatch.built.objects) root.add(object)
+  }
+
+  /** 合批材质也要登记：剖切、斑马线/显示模式的"不作用于点线"计数口径不变。 */
+  function registerBatchMaterials() {
+    if (curveBatch?.lineMaterial !== null && curveBatch?.lineMaterial !== undefined) {
+      registerLineMaterial(curveBatch.lineMaterial)
+    }
+    if (curveBatch?.pointMaterial !== null && curveBatch?.pointMaterial !== undefined) {
+      registerPointMaterial(curveBatch.pointMaterial)
+    }
   }
 
   /* ── 材质状态：剖切 / 显示模式 / 斑马线（M7） ───────────────── */
@@ -3041,6 +3189,18 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     root.add(object)
     pickables.push(object)
     registerObject(definition.id, object)
+    registerLegacyStyle(definition, [
+      {
+        material,
+        base,
+        baseSize: 7,
+        selectedSize: 11,
+        lockedSize: 5,
+        baseOpacity: 0.95,
+        selectedOpacity: 0.95,
+        lockedOpacity: 0.5,
+      },
+    ])
     if (definition.locked === true) lockedIds.add(definition.id)
   }
 
@@ -3070,6 +3230,15 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     root.add(object)
     pickables.push(object)
     registerObject(definition.id, object)
+    registerLegacyStyle(definition, [
+      {
+        material,
+        base,
+        baseOpacity: 0.9,
+        selectedOpacity: 1,
+        lockedOpacity: 0.45,
+      },
+    ])
     if (definition.locked === true) lockedIds.add(definition.id)
   }
 
@@ -3102,6 +3271,15 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     root.add(object)
     pickables.push(object)
     registerObject(definition.id, object)
+    registerLegacyStyle(definition, [
+      {
+        material,
+        base,
+        baseOpacity: 0.9,
+        selectedOpacity: 1,
+        lockedOpacity: 0.45,
+      },
+    ])
     if (definition.locked === true) lockedIds.add(definition.id)
     return { vertexCount: vertices.length, segmentCount: vertices.length - 1 }
   }
@@ -3155,6 +3333,22 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     track(edgeGeometry, edgeMaterial)
     root.add(outline)
     registerObject(definition.id, outline)
+    registerLegacyStyle(definition, [
+      {
+        material,
+        base,
+        baseOpacity: 0.26,
+        selectedOpacity: 0.55,
+        lockedOpacity: 0.22,
+      },
+      {
+        material: edgeMaterial,
+        base,
+        baseOpacity: 0.55,
+        selectedOpacity: 0.95,
+        lockedOpacity: 0.4,
+      },
+    ])
   }
 
   /**
@@ -3225,6 +3419,15 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     root.add(object)
     pickables.push(object)
     registerObject(definition.id, object)
+    registerLegacyStyle(definition, [
+      {
+        material,
+        base,
+        baseOpacity: 1,
+        selectedOpacity: 1,
+        lockedOpacity: 0.4,
+      },
+    ])
     if (locked) lockedIds.add(definition.id)
   }
 
@@ -3447,6 +3650,25 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     track(edgeGeometry, edgeMaterial)
     root.add(outline)
     registerObject(definition.id, outline)
+    registerLegacyStyle(definition, [
+      {
+        material,
+        base,
+        baseOpacity: faceColorGroups.length > 0 ? 0.3 : 0.3,
+        selectedOpacity: 0.55,
+        lockedOpacity: 0.22,
+      },
+      {
+        material: edgeMaterial,
+        base,
+        baseOpacity: 0.55,
+        selectedOpacity: 0.95,
+        lockedOpacity: 0.4,
+      },
+    ])
+    // 逐面顶点色的对象不能只改材质色：选中时基线的做法是丢掉顶点色重画。
+    // 快路径遇到它时回退整层重建（这类对象通常只有个位数）。
+    if (faceColorGroups.length > 0) vertexColorIds.add(definition.id)
   }
 
   /**
@@ -3532,12 +3754,243 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
   }
 
-  /** 把会话快照同步成覆盖层对象；M1a 对象数量小，整层重建最简单也最稳。 */
-  function rebuild(snapshot) {
+  /** 从快照归一化选择：`selectedIds` 是事实来源，旧快照只有 `selectedId`。 */
+  function normalizeSelection(snapshot) {
+    return Array.isArray(snapshot?.selectedIds)
+      ? snapshot.selectedIds.filter((id) => typeof id === 'string')
+      : typeof snapshot?.selectedId === 'string'
+        ? [snapshot.selectedId]
+        : []
+  }
+
+  /** 需要合批的可见曲线条数（线/多段线/采样曲线；块图元不算）。 */
+  function countBatchableCurves(data) {
+    let count = 0
+    for (const line of data.lines) if (line.visible) count += 1
+    for (const polyline of data.polylines) if (polyline.visible) count += 1
+    for (const curve of data.curves) {
+      if (!SAMPLED_CURVE_KINDS.includes(curve.kind)) continue
+      if (curve.visible) count += 1
+    }
+    return count
+  }
+
+  /**
+   * 大文档的合批计划（P295）：把可见曲线/点转成"每段 2 顶点"的扁平数组，
+   * 同时算出几何指纹、曲线/多段线渲染摘要。
+   *
+   * 计划本身不创建 three 对象；指纹与上一次相同（文档只改了颜色/锁定/图层名
+   * 等非几何字段）时，直接复用上次的分块几何，只重刷颜色。
+   */
+  function buildBatchPlan(data, isSelected, batchCurves, batchPoints) {
+    const segmentEntries = []
+    const pointEntries = []
+    const curveInfo = { count: 0, ids: [], kinds: [] }
+    const polylineInfo = { count: 0, entries: [] }
+    const annotationSegments = []
+    if (batchCurves) {
+      for (const line of data.lines) {
+        if (!line.visible) continue
+        const vertices = line.vertices
+        if (!Array.isArray(vertices) || vertices.length < 2) continue
+        const flat = flattenSegmentPairs(vertices)
+        if (flat.length === 0) continue
+        segmentEntries.push({
+          id: line.id,
+          kind: line.kind,
+          locked: line.locked === true,
+          selected: isSelected(line),
+          base: colorFromDefinition(line, colors.line),
+          flat,
+          center: centerOfFlat(flat),
+        })
+      }
+      for (const polyline of data.polylines) {
+        if (!polyline.visible) continue
+        // 多段线顶点是连续的；合批后仍然按"每段 2 顶点"展开，拾取 index>>1
+        // 才能一一反查（见 geo-curve-batch.js 的布局说明）。
+        const vertices = closedCurveVertices(polyline.vertices, polyline.closed)
+        if (vertices.length < 2) continue
+        const flat = flattenSegments(vertices)
+        segmentEntries.push({
+          id: polyline.id,
+          kind: polyline.kind,
+          locked: polyline.locked === true,
+          selected: isSelected(polyline),
+          base: colorFromDefinition(polyline, colors.line),
+          flat,
+          center: centerOfFlat(flat),
+        })
+        polylineInfo.count += 1
+        polylineInfo.entries.push({
+          id: polyline.id,
+          vertexCount: vertices.length,
+          segmentCount: vertices.length - 1,
+        })
+      }
+      for (const curve of data.curves) {
+        if (!SAMPLED_CURVE_KINDS.includes(curve.kind)) continue
+        if (!curve.visible) continue
+        curveInfo.count += 1
+        curveInfo.ids.push(curve.id)
+        curveInfo.kinds.push(curve.kind)
+        const vertices = closedCurveVertices(curve.segments, curve.closed)
+        if (vertices.length < 2) continue
+        const flat = flattenSegments(vertices)
+        segmentEntries.push({
+          id: curve.id,
+          kind: curve.kind,
+          locked: curve.locked === true,
+          selected: isSelected(curve),
+          base: colorFromDefinition(curve, colors.line),
+          flat,
+          center: centerOfFlat(flat),
+        })
+      }
+      // 注释引线也进合批（标签文字仍是逐 Sprite：一张文字一张纹理），
+      // 避免大文档里"每条注释一个 LineSegments"。
+      for (const annotation of data.annotations) {
+        if (!annotation.visible) continue
+        if (!Array.isArray(annotation.segments) || annotation.segments.length === 0) continue
+        const flat = flattenSegmentPairs(annotation.segments)
+        if (flat.length === 0) continue
+        segmentEntries.push({
+          id: annotation.id,
+          kind: annotation.kind,
+          locked: annotation.locked === true,
+          selected: isSelected(annotation),
+          base: colorFromDefinition(annotation, colors.line),
+          flat,
+          center: centerOfFlat(flat),
+        })
+        annotationSegments.push({
+          id: annotation.id,
+          kind: annotation.kind,
+          count: annotation.segments.length,
+        })
+      }
+    }
+    if (batchPoints) {
+      for (const point of data.points) {
+        if (!point.visible) continue
+        pointEntries.push({
+          id: point.id,
+          kind: 'point',
+          locked: point.locked === true,
+          selected: isSelected(point),
+          base: colorFromDefinition(point, colors.point),
+          position: point.position,
+          center: point.position,
+        })
+      }
+    }
+    return {
+      segmentEntries,
+      pointEntries,
+      curveInfo,
+      polylineInfo,
+      annotationSegments,
+      curveCount: segmentEntries.length,
+      pointCount: pointEntries.length,
+      hash: geometryPlanHash(segmentEntries, pointEntries),
+    }
+  }
+
+  /** 建立/复用合批；`force` 为 true 时不看指纹，直接重建。 */
+  function syncBatches(plan, selectedSet, force) {
+    const reuse =
+      force !== true &&
+      curveBatch !== null &&
+      plan.hash === lastCurvePlanHash &&
+      lastPointPlanHash !== null
+    if (reuse) {
+      curveBatch.syncStyles(plan.segmentEntries, plan.pointEntries, selectedSet)
+      attachBatchObjects()
+      return { reused: true }
+    }
+    disposeBatches()
+    const builder = new CurveBatchBuilder({
+      background: scene.background?.getHex?.() ?? 0x0b1015,
+      selected: colors.selected,
+      locked: colors.locked,
+      ...(Number.isInteger(options.pickBlockSegments)
+        ? { pickBlockSegments: options.pickBlockSegments }
+        : {}),
+    })
+    for (const entry of plan.segmentEntries) builder.addSegments(entry)
+    for (const entry of plan.pointEntries) builder.addPoint(entry)
+    builder.build()
+    curveBatch = builder
+    attachBatchObjects()
+    lastCurvePlanHash = plan.hash
+    lastPointPlanHash = 0
+    return { reused: false }
+  }
+
+  /**
+   * 文档引用没变时的快路径（P295）：只有选择/控制点/标注状态变化。
+   *
+   * 合批文档只重写变化对象的顶点色（不重建几何）；逐对象路径就地改材质
+   * 颜色/透明度/点尺寸（多边形逐面顶点色对象回退整层重建）。
+   */
+  function refreshSnapshotState(snapshot) {
+    const document = snapshot?.document ?? null
+    const nextSelected = normalizeSelection(snapshot)
+    const previousSet = new Set(selectedIdList)
+    const nextSet = new Set(nextSelected)
+    const changedIds = []
+    for (const id of previousSet) if (!nextSet.has(id)) changedIds.push(id)
+    for (const id of nextSet) if (!previousSet.has(id)) changedIds.push(id)
+    selectedIdList = nextSelected
+    selectionRefreshCount += 1
+    if (changedIds.length > 0) {
+      if (changedIds.some((id) => vertexColorIds.has(id))) {
+        rebuild(snapshot, { force: true })
+        return
+      }
+      lastSelectionUpdates = curveBatch?.updateSelection(nextSet, changedIds) ?? 0
+      for (const id of changedIds) {
+        const record = legacyStyleById.get(id)
+        if (record === undefined) continue
+        applyLegacyStyle(record, nextSet.has(id) && record.locked !== true)
+      }
+      // 注释标签的 `selected` 是渲染摘要的一部分（P217 验收直接读它），
+      // 快路径不重建 Sprites，但摘要要跟选择一起更新。
+      for (const label of annotationRenderInfo.labels) {
+        label.selected = nextSet.has(label.id) && label.locked !== true
+      }
+    }
+    // 控制点/子对象/边高亮/手柄都在选择态里，文档没变也要按新状态重画；
+    // 它们都是个位数对象，重画代价与选择变化无关。
+    renderControlPoints(document, selectedIdList)
+    renderSubSelection()
+    renderMeshEdgeHighlight()
+    rebuildGumball(snapshot)
+    sizeAnnotationLabels()
+    view.requestRender?.()
+  }
+
+  /**
+   * 把会话快照同步成覆盖层对象。
+   *
+   * 小文档（曲线 < 256 条、点 < 128 个）继续走"每对象一个 three 对象"的
+   * 既有路径，行为与 P169–P293 的语义完全一致；大文档才合批。文档引用相同
+   * 时只刷新选择/高亮状态，不动几何。
+   */
+  function rebuild(snapshot, options = {}) {
     if (disposed) return
-    clearOverlay()
     const document = snapshot?.document
+    const sameDocument =
+      document !== null && document !== undefined && document === lastDocument
+    if (sameDocument && options.force !== true) {
+      refreshSnapshotState(snapshot)
+      return
+    }
+    clearOverlay()
     if (document === null || document === undefined) {
+      lastDocument = null
+      disposeBatches()
+      fullRebuildCount += 1
       snapDocument = null
       snapCandidateList = []
       snapReferencePoint = null
@@ -3558,19 +4011,30 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       view.requestRender?.()
       return
     }
-    const data = buildDrawData(document)
+    lastDocument = document
+    fullRebuildCount += 1
+    // 合批视图给采样加缓存与 LOD：圆/弧/椭圆的段数按当前屏幕尺寸收缩，
+    // 亚像素曲线直接剔除（采样缓存按 id + 指纹复用，不改文档）。
+    // 小文档保持基线的 64 段采样（验收脚本里的圆/弧/NURBS 像素与段数口径
+    // 不变）；只有达到合批阈值的文档才启用 LOD 与亚像素剔除。
+    const useCurveLod =
+      Array.isArray(document.objects) && document.objects.length >= CURVE_BATCH_THRESHOLD
+    const data = buildDrawData(document, {
+      curveCache: curveSampleCache,
+      curveMaxSegments: useCurveLod
+        ? (object) => curveDisplaySegments(document, object)
+        : undefined,
+      curveCull: useCurveLod ? (object) => curveIsSubPixel(document, object) : undefined,
+    })
     curveRenderInfo = { count: 0, ids: [], kinds: [] }
     polylineRenderInfo = { count: 0, entries: [] }
     // 捕捉候选随文档变化重建；旧标记立即失效（对象可能已被移动/删除）。
+    // 候选列表本身按指针位置**惰性**重算（`updateSnapIndicator`），这里不再
+    // 对整份文档预生成——10 万曲线时那次预生成是一次全量采样，纯属浪费。
     snapDocument = isArchDocument(document) ? document : null
-    snapCandidateList = snapCandidates(snapDocument)
+    snapCandidateList = []
     hideSnap()
-    // 多选（M7）：selectedIds 是唯一事实来源，旧快照只有 selectedId 时退化成单选。
-    selectedIdList = Array.isArray(snapshot?.selectedIds)
-      ? snapshot.selectedIds.filter((id) => typeof id === 'string')
-      : typeof snapshot?.selectedId === 'string'
-        ? [snapshot.selectedId]
-        : []
+    selectedIdList = normalizeSelection(snapshot)
     const selectedSet = new Set(selectedIdList)
     // 锁定对象的置灰样式优先于选中高亮：先选中再锁定（或直接锁定）时，
     // 不能让高亮色把"不可操作"的信号盖掉。
@@ -3600,41 +4064,88 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
     // 块实例：定义几何已展开成世界坐标图元，整块注册在实例 id 上。
     renderBlocks(data.blocks, isSelected)
-    for (const line of data.lines) {
-      if (!line.visible) continue
-      addSegments(line, line.vertices, isSelected(line))
-    }
-    for (const polyline of data.polylines) {
-      if (!polyline.visible) continue
-      // 多段线的 vertices 是**连续顶点**；`addSegments` 按“端点对”两两消费，
-      // 会把 1-2、3-4… 的偶数段全部丢掉（P267 实测：4 点只画出 2 段）。
-      // 用连续折线 addCurve；闭合由 closedCurveVertices 补回边。
-      const drawn = addCurve(
-        { ...polyline, segments: polyline.vertices, closed: polyline.closed === true },
-        isSelected(polyline),
-      )
-      if (drawn !== null) {
-        polylineRenderInfo.count += 1
-        polylineRenderInfo.entries.push({ id: polyline.id, ...drawn })
+
+    // 大文档合批（P295）。小文档继续逐对象路径，保证既有验收口径不变。
+    const batchCurves = countBatchableCurves(data) >= CURVE_BATCH_THRESHOLD
+    const batchPoints =
+      data.points.filter((point) => point.visible).length >= POINT_BATCH_THRESHOLD
+    let batchPlan = null
+    if (batchCurves || batchPoints) {
+      const plan = buildBatchPlan(data, isSelected, batchCurves, batchPoints)
+      batchPlan = plan
+      const synced = syncBatches(plan, selectedSet, options.force === true)
+      // 锁定对象仍画但仍不可选：合批对象没有 per-object userData，锁定 id 要在
+      // 计划层登记，pickAt 才能把命中归到 locked 桶（给"图层已锁定"提示）。
+      for (const entry of plan.segmentEntries) {
+        if (entry.locked === true) lockedIds.add(entry.id)
       }
+      for (const entry of plan.pointEntries) {
+        if (entry.locked === true) lockedIds.add(entry.id)
+      }
+      registerBatchMaterials()
+      lastBatchPlanCounts = {
+        curves: plan.curveCount,
+        points: plan.pointCount,
+        curveObjects: plan.curveInfo.count + plan.polylineInfo.count,
+      }
+      lastBatchPlanReused = synced.reused
+      curveRenderInfo = plan.curveInfo
+      polylineRenderInfo = plan.polylineInfo
+    } else {
+      lastBatchPlanCounts = { curves: 0, points: 0, curveObjects: 0 }
+      lastBatchPlanReused = false
     }
-    for (const curve of data.curves) {
-      if (!SAMPLED_CURVE_KINDS.includes(curve.kind)) continue
-      if (!curve.visible) continue
-      addCurve(curve, isSelected(curve))
-      curveRenderInfo.count += 1
-      curveRenderInfo.ids.push(curve.id)
-      curveRenderInfo.kinds.push(curve.kind)
+    if (!batchCurves) {
+      for (const line of data.lines) {
+        if (!line.visible) continue
+        addSegments(line, line.vertices, isSelected(line))
+      }
+      for (const polyline of data.polylines) {
+        if (!polyline.visible) continue
+        // 多段线的 vertices 是**连续顶点**；`addSegments` 按“端点对”两两消费，
+        // 会把 1-2、3-4… 的偶数段全部丢掉（P267 实测：4 点只画出 2 段）。
+        // 用连续折线 addCurve；闭合由 closedCurveVertices 补回边。
+        const drawn = addCurve(
+          { ...polyline, segments: polyline.vertices, closed: polyline.closed === true },
+          isSelected(polyline),
+        )
+        if (drawn !== null) {
+          polylineRenderInfo.count += 1
+          polylineRenderInfo.entries.push({ id: polyline.id, ...drawn })
+        }
+      }
+      for (const curve of data.curves) {
+        if (!SAMPLED_CURVE_KINDS.includes(curve.kind)) continue
+        if (!curve.visible) continue
+        addCurve(curve, isSelected(curve))
+        curveRenderInfo.count += 1
+        curveRenderInfo.ids.push(curve.id)
+        curveRenderInfo.kinds.push(curve.kind)
+      }
     }
     // 注释（P217）：线段沿用 addSegments（可拾取），文字标签用 Sprite。
     // 画在点之前，点仍然压在最上面（引用点优先于它引用的标注）。
-    for (const annotation of data.annotations) {
-      if (!annotation.visible) continue
-      addAnnotation(annotation, isSelected(annotation))
+    // 大文档里引线已进合批几何，这里只补标签与渲染摘要；小文档保持逐对象。
+    if (batchCurves) {
+      annotationRenderInfo.segments =
+        batchPlan === null ? [] : batchPlan.annotationSegments.map((entry) => ({ ...entry }))
+      for (const annotation of data.annotations) {
+        if (!annotation.visible) continue
+        addAnnotationLabel(annotation, isSelected(annotation))
+        annotationRenderInfo.count += 1
+        annotationRenderInfo.ids.push(annotation.id)
+      }
+    } else {
+      for (const annotation of data.annotations) {
+        if (!annotation.visible) continue
+        addAnnotation(annotation, isSelected(annotation))
+      }
     }
-    for (const point of data.points) {
-      if (!point.visible) continue
-      addPoint(point, isSelected(point))
+    if (!batchPoints) {
+      for (const point of data.points) {
+        if (!point.visible) continue
+        addPoint(point, isSelected(point))
+      }
     }
     // 标签世界尺寸依赖当前相机（屏幕像素型/最小 10 px 兜底）。
     sizeAnnotationLabels()
@@ -3656,6 +4167,69 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     let distance = target ? camera.position.distanceTo(target) : camera.position.length()
     if (!Number.isFinite(distance) || distance <= 0) distance = 1
     return (2 * Math.tan(fov / 2) * distance) / height
+  }
+
+  /**
+   * 曲线世界半径的粗估（LOD/子像素剔除用，只读文档字段，不做采样）。
+   *
+   * 圆/椭圆/弧/样条/NURBS 用半径或控制点包围盒；trimmed/offset 追源曲线。
+   * 估不出来时返回 undefined → 不 LOD、不剔除，保持默认 64 段。
+   */
+  function curveDisplayRadius(document, def, depth = 0) {
+    if (def === null || def === undefined || depth > 8) return undefined
+    const pointsRadius = (points) => {
+      if (!Array.isArray(points) || points.length === 0) return undefined
+      let min = [Infinity, Infinity, Infinity]
+      let max = [-Infinity, -Infinity, -Infinity]
+      for (const point of points) {
+        if (!Array.isArray(point)) return undefined
+        for (let axis = 0; axis < 3; axis += 1) {
+          if (!Number.isFinite(point[axis])) return undefined
+          if (point[axis] < min[axis]) min[axis] = point[axis]
+          if (point[axis] > max[axis]) max[axis] = point[axis]
+        }
+      }
+      return Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]) / 2
+    }
+    switch (def.kind) {
+      case 'circle':
+        return Number.isFinite(def.radius) && def.radius > 0 ? def.radius : undefined
+      case 'ellipse':
+        return Number.isFinite(def.majorRadius) && def.majorRadius > 0
+          ? def.majorRadius
+          : undefined
+      case 'arc':
+        return pointsRadius([def.start, def.through, def.end].filter(Array.isArray))
+      case 'spline':
+        return pointsRadius(Array.isArray(def.fitPoints) ? def.fitPoints.filter(Array.isArray) : [])
+      case 'nurbs-curve':
+        return pointsRadius(
+          Array.isArray(def.controlPoints) ? def.controlPoints.filter(Array.isArray) : [],
+        )
+      case 'trimmed-curve':
+      case 'offset-curve': {
+        const source = findObject(document, def.source)
+        return source === undefined ? undefined : curveDisplayRadius(document, source, depth + 1)
+      }
+      default:
+        return undefined
+    }
+  }
+
+  /** 屏幕尺寸 LOD：每约 6 px 一段，8–64 段；估不出半径时用默认段数。 */
+  function curveDisplaySegments(document, def) {
+    const radius = curveDisplayRadius(document, def)
+    if (!Number.isFinite(radius)) return undefined
+    const pixels = (2 * radius) / worldPerPixel()
+    if (!Number.isFinite(pixels) || pixels <= 0) return undefined
+    return Math.min(64, Math.max(8, Math.ceil(pixels / 6)))
+  }
+
+  /** 亚像素剔除：投影直径 < 0.5 px 的采样曲线不画（不写文档、不改选择）。 */
+  function curveIsSubPixel(document, def) {
+    const radius = curveDisplayRadius(document, def)
+    if (!Number.isFinite(radius)) return false
+    return (2 * radius) / worldPerPixel() < 0.5
   }
 
   /** 控制点模式开关：返回生效值；重绘由订阅 `controlPoints` 状态触发。 */
@@ -3998,14 +4572,18 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   /** 平移预览：整体平移受影响的绘制对象（不改文档、不发请求）。 */
   function applyTranslatePreview(delta, affectedIds) {
     gumballPreview.copy(delta)
+    const matrix = new THREE.Matrix4().makeTranslation(delta.x, delta.y, delta.z)
     for (const id of affectedIds) {
       const objects = objectsById.get(id)
-      if (objects === undefined) continue
-      for (const object of objects) {
-        object.position.copy(delta)
-        object.quaternion.identity()
-        object.scale.set(1, 1, 1)
+      if (objects !== undefined) {
+        for (const object of objects) {
+          object.position.copy(delta)
+          object.quaternion.identity()
+          object.scale.set(1, 1, 1)
+        }
       }
+      // 合批对象没有独立 Object3D：直接改它那几段的顶点位置。
+      curveBatch?.writePreview(id, matrix)
     }
     sizeGumball()
     view.requestRender?.()
@@ -4020,14 +4598,20 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     gumballPreview.set(0, 0, 0)
     const quaternion = new THREE.Quaternion().setFromAxisAngle(axis, angle)
     const offset = center.clone().sub(center.clone().applyQuaternion(quaternion))
+    const matrix = new THREE.Matrix4()
+      .makeTranslation(center.x, center.y, center.z)
+      .multiply(new THREE.Matrix4().makeRotationFromQuaternion(quaternion))
+      .multiply(new THREE.Matrix4().makeTranslation(-center.x, -center.y, -center.z))
     for (const id of affectedIds) {
       const objects = objectsById.get(id)
-      if (objects === undefined) continue
-      for (const object of objects) {
-        object.quaternion.copy(quaternion)
-        object.position.copy(offset)
-        object.scale.set(1, 1, 1)
+      if (objects !== undefined) {
+        for (const object of objects) {
+          object.quaternion.copy(quaternion)
+          object.position.copy(offset)
+          object.scale.set(1, 1, 1)
+        }
       }
+      curveBatch?.writePreview(id, matrix)
     }
     sizeGumball()
     view.requestRender?.()
@@ -4037,14 +4621,20 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   function applyScalePreview(center, factor, affectedIds) {
     gumballPreview.set(0, 0, 0)
     const offset = center.clone().multiplyScalar(1 - factor)
+    const matrix = new THREE.Matrix4()
+      .makeTranslation(center.x, center.y, center.z)
+      .multiply(new THREE.Matrix4().makeScale(factor, factor, factor))
+      .multiply(new THREE.Matrix4().makeTranslation(-center.x, -center.y, -center.z))
     for (const id of affectedIds) {
       const objects = objectsById.get(id)
-      if (objects === undefined) continue
-      for (const object of objects) {
-        object.quaternion.identity()
-        object.position.copy(offset)
-        object.scale.setScalar(factor)
+      if (objects !== undefined) {
+        for (const object of objects) {
+          object.quaternion.identity()
+          object.position.copy(offset)
+          object.scale.setScalar(factor)
+        }
       }
+      curveBatch?.writePreview(id, matrix)
     }
     sizeGumball()
     view.requestRender?.()
@@ -4054,12 +4644,14 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     gumballPreview.set(0, 0, 0)
     for (const id of affectedIds) {
       const objects = objectsById.get(id)
-      if (objects === undefined) continue
-      for (const object of objects) {
-        object.position.set(0, 0, 0)
-        object.quaternion.identity()
-        object.scale.set(1, 1, 1)
+      if (objects !== undefined) {
+        for (const object of objects) {
+          object.position.set(0, 0, 0)
+          object.quaternion.identity()
+          object.scale.set(1, 1, 1)
+        }
       }
+      curveBatch?.restorePreview(id)
     }
     sizeGumball()
     view.requestRender?.()
@@ -4534,6 +5126,36 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
   }
 
+  /**
+   * 合批代理的射线命中 → 对象 id。
+   *
+   * 合批几何"第 i 段 = 顶点 2i、2i+1"，`Raycaster` 返回的 `index` 是顶点序号，
+   * 所以 `segment = index >> 1` 在分块内 O(1) 反查记录表。点同理（`index`
+   * 就是点序号）。非合批对象仍走 `userData.geoId/geoKind`。
+   */
+  function resolveBatchIntersection(intersection) {
+    const userData = intersection.object?.userData ?? {}
+    if (userData.bioCurvePick !== undefined) {
+      const chunk = userData.bioCurvePick.chunk
+      const index = intersection.index
+      if (!Number.isInteger(index) || index < 0) return null
+      const record = curveBatch?.built?.records?.[chunk.recordIndex[index >> 1]]
+      if (record === undefined) return null
+      return { id: record.id, kind: record.kind, distance: intersection.distance }
+    }
+    if (userData.bioPointPick !== undefined) {
+      const chunk = userData.bioPointPick.chunk
+      const index = intersection.index
+      if (!Number.isInteger(index) || index < 0) return null
+      const record = curveBatch?.built?.pointRecords?.[chunk.recordIndex[index]]
+      if (record === undefined) return null
+      return { id: record.id, kind: record.kind, distance: intersection.distance }
+    }
+    const { geoId, geoKind } = userData
+    if (typeof geoId !== 'string' || typeof geoKind !== 'string') return null
+    return { id: geoId, kind: geoKind, distance: intersection.distance }
+  }
+
   /** 屏幕坐标拾取；返回 `{id, kind, distance}` 或 null。 */
   function pickAt(clientX, clientY) {
     const rect = element.getBoundingClientRect()
@@ -4549,14 +5171,17 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     raycaster.params.Points.threshold = 9 * unit
     raycaster.params.Line.threshold = 7 * unit
 
-    const intersections = raycaster.intersectObjects(pickables, false)
+    const targetObjects =
+      curveBatch?.built === null || curveBatch?.built === undefined
+        ? pickables
+        : [...pickables, ...curveBatch.built.pickables]
+    const intersections = raycaster.intersectObjects(targetObjects, false)
     const unlocked = []
     const locked = []
     for (const intersection of intersections) {
-      const { geoId, geoKind } = intersection.object?.userData ?? {}
-      if (typeof geoId !== 'string' || typeof geoKind !== 'string') continue
-      const hit = { id: geoId, kind: geoKind, distance: intersection.distance }
-      if (lockedIds.has(geoId)) locked.push(hit)
+      const hit = resolveBatchIntersection(intersection)
+      if (hit === null) continue
+      if (lockedIds.has(hit.id)) locked.push(hit)
       else unlocked.push(hit)
     }
     // 锁定对象不参与选择；但如果鼠标底下只有锁定对象，返回它并带 `locked:true`，
@@ -6535,7 +7160,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   // 内核网格异步就绪/更新时单独重绘：几何会话不会因为 mesh 变化而 emit。
   const unsubscribeSurface =
     typeof surfaceSession?.subscribe === 'function'
-      ? surfaceSession.subscribe(() => rebuild(session.getState()))
+      ? surfaceSession.subscribe(() => rebuild(session.getState(), { force: true }))
       : () => {}
   // 控制点模式开关变化 → 重画覆盖层（开关状态本身不在文档里）。
   const unsubscribeControlPoints =
@@ -6570,6 +7195,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       setPicking(false)
       if (typeof removeBoundsProvider === 'function') removeBoundsProvider()
       clearOverlay()
+      disposeBatches()
       // 标签纹理跨重建缓存；覆盖层销毁时才释放（仍在用的 Sprite 已随 clearOverlay 移除）。
       for (const entry of labelTextureCache.values()) entry.texture?.dispose?.()
       labelTextureCache.clear()
@@ -6711,6 +7337,28 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     meshAnalysisInfo,
     setMeshDisplayOptions,
     meshDisplayInfo,
+    // P295：大文档合批快照（验收断言"10 万曲线只画少量 LineSegments"）。
+    batchInfo: () => {
+      const info = curveBatch?.info?.() ?? {
+        chunks: 0,
+        segmentCount: 0,
+        pointCount: 0,
+        pickProxies: 0,
+        segmentObjects: 0,
+        pointObjects: 0,
+      }
+      return {
+        batched: curveBatch !== null,
+        ...info,
+        curveCount: lastBatchPlanCounts.curves,
+        pointCount: lastBatchPlanCounts.points,
+        curveObjects: lastBatchPlanCounts.curveObjects,
+        planReused: lastBatchPlanReused,
+        fullRebuildCount,
+        selectionRefreshCount,
+        lastSelectionUpdates,
+      }
+    },
     // 供测试/调试读当前优先级表，不参与绘制。
     priority: GEO_PICK_PRIORITY,
   }
