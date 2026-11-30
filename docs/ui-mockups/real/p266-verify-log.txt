@@ -1,5 +1,5 @@
-演示服务 PID=87448（端口 5400，数据 /tmp/p266-arch-data）
-SERVER bio 最小 UI 已启动: http://127.0.0.1:5400
+演示服务 PID=136758（端口 5461，数据 /tmp/p266-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5461
 PASS 演示服务就绪
 PASS wasm 内核预热成功
 PASS chain(2 面 + sew) 内核成功：200
@@ -44,7 +44,7 @@ PASS 能力表 brepFillet = native-only 且当前不可用：{"feature":"brepFil
 PASS 能力表 brepBlend = native-only 且当前不可用：{"feature":"brepBlend","available":false,"nativeOnly":true}
 PASS 能力表 brepUntrim = native-only 且当前不可用：{"feature":"brepUntrim","available":false,"nativeOnly":true}
 PASS 功能区显示 cad3d.surface.fillet-edge
-PASS cad3d.surface.fillet-edge 明确禁用并说明 brepFillet：{"disabled":true,"title":"边圆角（FilletEdge）需要原生 OCCT 的 B-rep 编辑能力 brepFillet（后端未绑定该功能）：wasm 能力表为 false，K3 native 的 brep 也未绑定；本版本只登记能力表与命令禁用原因，不伪造结果。阻塞点：wasm 没有接线 BRepFilletAPI_MakeFillet；native K3 也没有 B-rep 编辑绑定。","visible":true}
+PASS cad3d.surface.fillet-edge 明确禁用并说明 brepFillet：{"disabled":true,"title":"边圆角（FilletEdge）需要原生 OCCT 能力 brepFillet（wasm 后端恒为 false，只有 sidecar 握手声明 filletBrepEdges 才可用）；当前不可用：原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。","visible":true}
 PASS 功能区显示 cad3d.surface.blend-edge
 PASS cad3d.surface.blend-edge 明确禁用并说明 brepBlend：{"disabled":true,"title":"边混接（BlendEdge）需要原生 OCCT 的 B-rep 编辑能力 brepBlend（后端未绑定该功能）：wasm 能力表为 false，K3 native 的 brep 也未绑定；本版本只登记能力表与命令禁用原因，不伪造结果。阻塞点：wasm 没有接线 BRepFilletAPI 的变半径/混合过渡；native 未绑定。","visible":true}
 PASS 功能区显示 cad3d.surface.untrim-face
@@ -302,7 +302,7 @@ P266 验收：73/73 PASS
     {
       "label": "cad3d.surface.fillet-edge 明确禁用并说明 brepFillet",
       "pass": true,
-      "detail": "{\"disabled\":true,\"title\":\"边圆角（FilletEdge）需要原生 OCCT 的 B-rep 编辑能力 brepFillet（后端未绑定该功能）：wasm 能力表为 false，K3 native 的 brep 也未绑定；本版本只登记能力表与命令禁用原因，不伪造结果。阻塞点：wasm 没有接线 BRepFilletAPI_MakeFillet；native K3 也没有 B-rep 编辑绑定。\",\"visible\":true}"
+      "detail": "{\"disabled\":true,\"title\":\"边圆角（FilletEdge）需要原生 OCCT 能力 brepFillet（wasm 后端恒为 false，只有 sidecar 握手声明 filletBrepEdges 才可用）；当前不可用：原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。\",\"visible\":true}"
     },
     {
       "label": "功能区显示 cad3d.surface.blend-edge",

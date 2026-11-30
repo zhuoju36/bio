@@ -9,14 +9,14 @@
  *
  * 检查项：
  *  1. `native/occt-sidecar` 的**已跟踪文件**里没有二进制/归档/构建产物；
- *  2. 打包脚本存在且可执行；打包文档与 CI workflow 存在；
+ *  2. 打包脚本存在且可执行；打包文档存在（CI workflow 可选）；
  *  3. npm 客户端包（`@zhuoju36/bio-occt-native`）的 `files` 不含原生目录/
  *     二进制/归档（npm 只发布 JS 客户端，二进制走 release 附件）；
  *  4. `THIRD_PARTY_LICENSES.md` 记录 OCCT 7.9.1 与 nlohmann/json，并链接
  *     打包文档；`NOTICE` 提到原生 sidecar；
  *  5. `.gitignore` 忽略 tar.gz/zip 归档；
  *  6. 发布意图清单包含 `@zhuoju36/bio-occt-native`（发布边界写在案）；
- *  7. workflow 只能手动触发（`workflow_dispatch`），不得在 push/PR 上自动
+ *  7. 若提供 workflow：只能手动触发（`workflow_dispatch`），不得在 push/PR 上自动
  *     下载 OCCT 源码构建（网络行为必须显式）；
  *  8. 打包文档覆盖关键事实：MANIFEST.json、SHA256SUMS、BIO_OCCT_NATIVE_BIN、
  *     linux-x64、LGPL 可替换性。
@@ -98,12 +98,13 @@ if (!exists(PACKAGING_SCRIPT)) {
 const PACKAGING_DOC = 'docs/native-occt-packaging.md'
 if (!exists(PACKAGING_DOC)) problems.push(`缺少打包/发布文档 ${PACKAGING_DOC}。`)
 const WORKFLOW = '.github/workflows/native-occt-package.yml'
-if (!exists(WORKFLOW)) {
-  problems.push(
-    `缺少可选 CI workflow ${WORKFLOW}（手动触发；仓库默认不联网构建）。`,
-  )
+// 该 workflow 是**可选**的：仓库默认不联网构建，d3b4a73f 也已移除需要 workflow
+// scope 的打包 workflow。存在时在 §7 校验"手动触发 + 调用打包脚本"，缺失不阻塞。
+if (exists(WORKFLOW)) {
+  console.log(`检查 2/8：打包脚本/文档存在；发现可选 workflow ${WORKFLOW}。`)
+} else {
+  console.log('检查 2/8：打包脚本/文档存在；未提供可选打包 workflow（不阻塞）。')
 }
-console.log('检查 2/8：打包脚本/文档/workflow 存在性。')
 
 // ── 3. npm 包的发布边界 ────────────────────────────────────────────
 const PACKAGE_JSON = 'packages/bio-occt-native/package.json'
@@ -190,7 +191,7 @@ if (intent !== null) {
 console.log('检查 6/8：发布意图清单声明 npm 发布边界。')
 
 // ── 7. workflow 只能手动触发 ──────────────────────────────────────
-const workflow = readText(WORKFLOW)
+const workflow = exists(WORKFLOW) ? readText(WORKFLOW) : null
 if (workflow !== null) {
   if (!workflow.includes('workflow_dispatch')) {
     problems.push(`${WORKFLOW} 缺少 workflow_dispatch（打包会下载 OCCT，必须显式触发）。`)
