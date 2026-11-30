@@ -1177,6 +1177,23 @@ export default {
       doc.body.append(threeDmFileInput)
     }
 
+    /**
+     * DXF 曲线导入的常驻隐藏文件框（P294）。
+     *
+     * 与 3dm 分开：DXF 导入是**追加曲线**（一条 undo、保留旧对象），3dm 是
+     * 整份替换；两者语义不同，共用一个 input 会让用户选错文件后无法判断
+     * 刚才到底做了什么。
+     */
+    let dxfFileInput = null
+    if (doc !== null && typeof doc.createElement === 'function') {
+      dxfFileInput = doc.createElement('input')
+      dxfFileInput.type = 'file'
+      dxfFileInput.accept = '.dxf,.DXF'
+      dxfFileInput.className = 'bio-cad3d-file'
+      dxfFileInput.setAttribute('data-role', 'cad3d-dxf-file')
+      doc.body.append(dxfFileInput)
+    }
+
     /** 当前主屏视口（面板重挂时替换）；命令只拿这个惰性取值器。 */
     let view = null
     /** 几何覆盖层（挂在当前视口上；视口重挂时先释放再重建）。 */
@@ -3560,6 +3577,39 @@ export default {
       if (message !== null) notify(message, 'warn')
     }
 
+    /** DXF 导入/导出跳过的实体：按原始类型聚合，**不静默丢**（P294）。 */
+    function notifyDxfSkipped(skipped) {
+      if (!Array.isArray(skipped) || skipped.length === 0) return
+      const counts = new Map()
+      for (const entry of skipped) {
+        const label =
+          typeof entry?.rawType === 'string' && entry.rawType !== ''
+            ? entry.rawType
+            : typeof entry?.kind === 'string'
+              ? entry.kind
+              : '未知'
+        counts.set(label, (counts.get(label) ?? 0) + 1)
+      }
+      const summary = [...counts.entries()]
+        .sort((left, right) => right[1] - left[1])
+        .slice(0, 4)
+        .map(([label, count]) => `${label}×${count}`)
+        .join('、')
+      const firstReason =
+        typeof skipped[0]?.reason === 'string' && skipped[0].reason !== ''
+          ? `；原因：${skipped[0].reason}`
+          : ''
+      notify(`DXF 跳过 ${skipped.length} 个实体：${summary}${firstReason}`, 'warn')
+    }
+
+    /** DXF 转换提示（图层未映射/样条按折线/块引用等）：逐条显示，最多 3 条。 */
+    function notifyDxfNotes(notes) {
+      if (!Array.isArray(notes)) return
+      for (const note of notes.slice(0, 3)) {
+        if (typeof note === 'string' && note !== '') notify(note, 'warn')
+      }
+    }
+
     /**
      * 节点插入/删除的**一条事务**：内核编辑 → 极点增删/更新 + 曲线补丁。
      *
@@ -4069,6 +4119,60 @@ export default {
           }
           notify(`已导出 3dm：${result.filename}。${EXPORT_LEGAL_NOTICE}`, 'info')
           notifyThreeDmWarnings(result.warnings)
+          return result
+        },
+        /**
+         * DXF 导入（P294）：上传 .dxf → 服务端转成曲线并**追加**到当前文档
+         * （一条 undo）。成功后选中新曲线并 fit，让用户马上看到导入了什么；
+         * skipped/notes 逐条提示（不支持的实体不静默丢）。
+         */
+        importDxf: async () => {
+          const editing = blockEditActiveMessage()
+          if (editing !== null) return { ok: false, message: editing }
+          const preselected = await readSelectedFile(dxfFileInput ?? undefined)
+          const file = preselected ?? (await pickFile(doc, dxfFileInput))
+          if (file === null) return { ok: true, cancelled: true }
+          if (file.error !== undefined) {
+            return {
+              ok: false,
+              message:
+                file.error instanceof Error ? file.error.message : String(file.error),
+            }
+          }
+          if (typeof file.dataBase64 !== 'string' || file.dataBase64 === '') {
+            return {
+              ok: false,
+              message: `读取 DXF 文件「${file.name}」失败：内容为空。`,
+            }
+          }
+          const result = await geoSession.importDxf(file.dataBase64)
+          if (!result.ok) return result
+          view?.fit?.()
+          notify(`已导入 DXF 曲线 ${result.count} 条（一条 undo）。`, 'info')
+          notifyDxfNotes(result.notes)
+          notifyDxfSkipped(result.skipped)
+          return result
+        },
+        /** DXF 导出（P294）：当前文档曲线 → 下载 model.dxf；只读文档。 */
+        exportDxf: async () => {
+          const editing = blockEditActiveMessage()
+          if (editing !== null) return { ok: false, message: editing }
+          const result = await geoSession.exportDxf()
+          if (!result.ok) return result
+          try {
+            downloadFile(doc, result.filename, {
+              dataBase64: result.bytesBase64,
+              mime: 'application/dxf',
+            })
+          } catch (error) {
+            return {
+              ok: false,
+              message: `下载 DXF 文件失败：${error instanceof Error ? error.message : String(error)}`,
+            }
+          }
+          notify(`已导出 DXF：${result.filename}。${EXPORT_LEGAL_NOTICE}`, 'info')
+          notifyDxfNotes(result.notes)
+          notifyDxfSkipped(result.skipped)
           return result
         },
         // 脚本/AI 工具（M8/P185）：对话框自己发请求并内联错误；这里只负责把
@@ -10889,6 +10993,7 @@ export default {
       stepFileInput?.remove()
       meshFileInput?.remove()
       threeDmFileInput?.remove()
+      dxfFileInput?.remove()
       if (globalThis.__cad3dGeo === debugHook) delete globalThis.__cad3dGeo
       for (const dispose of disposers) dispose()
     }

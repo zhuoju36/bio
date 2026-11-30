@@ -172,7 +172,7 @@ function harness(overrides = {}) {
   }
 }
 
-test('命令表：建模页「几何」组，二十七个命令的 id/标题/顺序固定（P190 加连接/投影，阶段 B 加 NURBS，P221 加节点编辑，P267 移除点选创建）', () => {
+test('命令表：建模页「几何」组，二十九个命令的 id/标题/顺序固定（P190 加连接/投影，阶段 B 加 NURBS，P221 加节点编辑，P267 移除点选创建）', () => {
   const { commands } = harness()
   assert.deepEqual(
     commands.map((command) => [
@@ -208,6 +208,8 @@ test('命令表：建模页「几何」组，二十七个命令的 id/标题/顺
       ['cad3d.geo.new', '新建', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.import-3dm', '导入 3dm…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.export-3dm', '导出 3dm…', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.import-dxf', '导入 DXF…', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.export-dxf', '导出 DXF…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.script', '运行脚本…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.ai-tools', 'AI 工具…', 'model', 'cad3d-geo', '几何'],
     ],
@@ -216,7 +218,7 @@ test('命令表：建模页「几何」组，二十七个命令的 id/标题/顺
     commands.map((command) => command.order),
     [
       71, 72, 73, 74, 75, 76, 77, 78, 79, 79.5, 80, 85, 86, 87, 88, 89, 90, 100, 110, 120, 130,
-      140, 150, 160, 170, 175, 180,
+      140, 150, 160, 170, 172, 174, 175, 180,
     ],
   )
   assert.ok(
@@ -258,6 +260,8 @@ test('点数为 0：保存/打开/新建/3dm 交换可用；按点创建的曲�
   // 导入替换文档、导出空文档（1 层 0 对象）都是合法操作：只受“未加载/忙”约束。
   assert.equal(byId('cad3d.geo.import-3dm').enabled(), true)
   assert.equal(byId('cad3d.geo.export-3dm').enabled(), true)
+  assert.equal(byId('cad3d.geo.import-dxf').enabled(), true)
+  assert.equal(byId('cad3d.geo.export-dxf').enabled(), true)
 
   for (const [id, reason] of [
     ['cad3d.geo.surface', /3 个点/],
@@ -2002,14 +2006,30 @@ test('3dm 交换命令：导入/导出调用 action；失败原文由命令包�
         calls.push('export3dm')
         return { ok: false, message: '导出 3dm 失败：编码器未就绪', code: 'geo-3dm-export-failed' }
       },
+      importDxf: async () => {
+        calls.push('importDxf')
+        return { ok: false, message: 'DXF 解析失败：DXF 读取器初始化失败', code: 'geo-dxf-parse-failed' }
+      },
+      exportDxf: async () => {
+        calls.push('exportDxf')
+        return {
+          ok: false,
+          message: '未配置 DXF 内核：请设置 DXF_MODULE',
+          code: 'dxf-module-missing',
+        }
+      },
     }),
   })
   await commands.find((command) => command.id === 'cad3d.geo.import-3dm').run()
   await commands.find((command) => command.id === 'cad3d.geo.export-3dm').run()
-  assert.deepEqual(calls, ['import3dm', 'export3dm'])
+  await commands.find((command) => command.id === 'cad3d.geo.import-dxf').run()
+  await commands.find((command) => command.id === 'cad3d.geo.export-dxf').run()
+  assert.deepEqual(calls, ['import3dm', 'export3dm', 'importDxf', 'exportDxf'])
   assert.deepEqual(notified, [
     { message: '不是有效的 3dm 文件', kind: 'error' },
     { message: '导出 3dm 失败：编码器未就绪', kind: 'error' },
+    { message: 'DXF 解析失败：DXF 读取器初始化失败', kind: 'error' },
+    { message: '未配置 DXF 内核：请设置 DXF_MODULE', kind: 'error' },
   ])
 })
 
