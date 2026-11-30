@@ -42,6 +42,65 @@ function cubeEncoded(offsetX = 0) {
   return encodeMeshGeometry(positions, Uint32Array.from(CUBE_INDICES))
 }
 
+/** Uint32 数组 → 文档同口径的小端 base64（四边拓扑用）。 */
+function encodeUint32Base64(values) {
+  const bytes = Buffer.alloc(values.length * 4)
+  values.forEach((value, index) => bytes.writeUInt32LE(value, index * 4))
+  return bytes.toString('base64')
+}
+
+const QUAD_CUBE = {
+  faceOffsets: [0, 4, 8, 12, 16, 20, 24],
+  faceVertices: [0, 3, 2, 1, 4, 5, 6, 7, 0, 1, 5, 4, 1, 2, 6, 5, 2, 3, 7, 6, 3, 0, 4, 7],
+}
+
+function quadPayload() {
+  return {
+    faceOffsetsBase64: encodeUint32Base64(QUAD_CUBE.faceOffsets),
+    faceVerticesBase64: encodeUint32Base64(QUAD_CUBE.faceVertices),
+    faceCount: 6,
+    quadCount: 6,
+  }
+}
+
+function quadQuality() {
+  return {
+    backend: 'autoremesher-wasm@4a49f82',
+    elapsedMs: 21,
+    targetEdgeLength: 0.25,
+    targetQuadCount: 6,
+    inputWatertight: true,
+    vertexCount: 8,
+    faceCount: 6,
+    quadCount: 6,
+    triangleCount: 0,
+    nGonCount: 0,
+    quadRatio: 1,
+    faceSizeHistogram: [{ size: 4, count: 6 }],
+    interiorVertexCount: 8,
+    irregularInteriorVertices: 8,
+    irregularInteriorRatio: 1,
+    boundaryEdges: 0,
+    boundaryEdgeLength: 0,
+    inputBoundaryEdgeLength: 0,
+    nonManifoldEdges: 0,
+    manifold: true,
+    watertight: true,
+    meanEdgeLength: 1,
+    edgeLengthDeviation: 0,
+    targetDeviation: 0,
+    area: 6,
+    inputArea: 6,
+    areaError: 0,
+    volume: 1,
+    inputVolume: 1,
+    volumeError: 0,
+    faceLoss: 0,
+    checks: [{ id: 'quad-coverage', label: '四边覆盖率', pass: true, actual: 1, limit: 0.9, unit: 'ratio' }],
+    warnings: [],
+  }
+}
+
 function cubeMesh(id, offsetX = 0) {
   return { kind: 'mesh', id, layerId: 'ly-1', ...cubeEncoded(offsetX), style: { name: id } }
 }
@@ -422,6 +481,34 @@ function makeHarness({ document, geoSession, overrides = {} } = {}) {
             targetTriangleCount: payload.targetTriangleCount ?? null,
             iterations: 5,
             warnings: ['闭合实体体积相对误差 3.17% 超过 1%'],
+          },
+        },
+      }
+    },
+    [GEO_MESH_ENDPOINTS.quadremesh]: ({ payload }) => {
+      const source = meshes.get(payload.meshId)
+      const meshId = nextMesh({
+        positionsBase64: source.positionsBase64,
+        indicesBase64: source.indicesBase64,
+      })
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          info: infoOf(meshId, { vertexCount: 8, triangleCount: 12 }),
+          quad: quadPayload(),
+          quality: quadQuality(),
+          stats: {
+            targetEdgeLength: payload.targetEdgeLength,
+            targetQuadCount: 6,
+            inputTriangles: 12,
+            quadCount: 6,
+            quadRatio: 1,
+            boundaryEdges: 0,
+            nonManifoldEdges: 0,
+            watertight: true,
+            elapsedMs: 21,
+            warnings: ['内部奇异点占比 100.00%'],
           },
         },
       }
@@ -1114,6 +1201,7 @@ test('编辑端点映射：M1 六种 + M2 减面/平滑/重建都有独立端点
     'simplify',
     'smooth',
     'remesh',
+    'quadremesh',
     'boundary',
   ])
   assert.equal(GEO_MESH_ENDPOINTS.weld, '/api/mesh/weld')
@@ -1124,6 +1212,7 @@ test('编辑端点映射：M1 六种 + M2 减面/平滑/重建都有独立端点
   assert.equal(GEO_MESH_ENDPOINTS.simplify, '/api/mesh/simplify')
   assert.equal(GEO_MESH_ENDPOINTS.smooth, '/api/mesh/smooth')
   assert.equal(GEO_MESH_ENDPOINTS.remesh, '/api/mesh/remesh')
+  assert.equal(GEO_MESH_ENDPOINTS.quadremesh, '/api/mesh/quadremesh')
   assert.equal(GEO_MESH_ENDPOINTS.boundary, '/api/mesh/boundary')
 })
 
@@ -1889,4 +1978,82 @@ test('analyzeObject 坏响应：analysis 不是对象时报 mesh-invalid-respons
   assert.equal(result.ok, false)
   assert.equal(result.code, 'mesh-invalid-response')
   assert.equal(session.getInfo('ms-1').analysis, null)
+})
+
+/* ─────────────────── P288：四边重网格（预览 → 应用、质量报告、quad 元数据） ─────────────────── */
+
+test('quadremesh：预览不写文档；应用把 quad 拓扑一起写进 patch（一条 undo）', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  const session = harness.session
+  await session.sync(document)
+
+  const preview = await session.previewEdit('ms-1', 'quadremesh', {
+    targetEdgeLength: 0.25,
+    targetQuadCount: 100,
+  })
+  assert.equal(preview.ok, true)
+  assert.equal(preview.preview, true)
+  assert.equal(preview.quality.quadRatio, 1)
+  assert.equal(preview.quad.faceCount, 6)
+  const request = harness.callsTo(GEO_MESH_ENDPOINTS.quadremesh)[0]
+  assert.deepEqual(request.payload, {
+    meshId: 'mesh-1',
+    targetEdgeLength: 0.25,
+    targetQuadCount: 100,
+  })
+  assert.equal(geo.calls.filter((call) => call.method === 'update').length, 0, '预览不写文档')
+  const pending = session.pendingEdit()
+  assert.equal(pending.op, 'quadremesh')
+  assert.equal(pending.quality.quadCount, 6)
+  assert.equal(pending.quad, undefined, 'pending 快照不暴露大 base64')
+
+  const applied = await session.applyEdit('ms-1')
+  assert.equal(applied.ok, true)
+  assert.equal(applied.op, 'quadremesh')
+  assert.equal(applied.quad.faceCount, 6)
+  const update = geo.calls.filter((call) => call.method === 'update')
+  assert.equal(update.length, 1, '应用只写一次文档')
+  assert.equal(update[0].patch.quad.faceCount, 6)
+  assert.equal(update[0].patch.quad.quadCount, 6)
+  assert.equal(update[0].patch.quad.faceOffsetsBase64, quadPayload().faceOffsetsBase64)
+  // 显示网格仍是三角：positions/indices 都写，四边只作附属元数据。
+  assert.equal(typeof update[0].patch.positionsBase64, 'string')
+  assert.equal(typeof update[0].patch.indicesBase64, 'string')
+  assert.equal(session.pendingEdit(), null)
+})
+
+test('quadremesh：缺目标边长零请求；服务端缺 quad 拓扑按 mesh-invalid-response 处理', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  const session = harness.session
+  await session.sync(document)
+
+  const missing = await session.previewEdit('ms-1', 'quadremesh', {})
+  assert.equal(missing.ok, false)
+  assert.equal(missing.code, 'mesh-invalid-parameter')
+  assert.equal(harness.callsTo(GEO_MESH_ENDPOINTS.quadremesh).length, 0)
+
+  const bad = makeHarness({
+    document,
+    geoSession: geo,
+    overrides: {
+      [GEO_MESH_ENDPOINTS.quadremesh]: ({ payload }) => ({
+        status: 200,
+        body: {
+          ok: true,
+          info: infoOf('mesh-2', { vertexCount: 8, triangleCount: 12 }),
+          quality: quadQuality(),
+          stats: { targetEdgeLength: payload.targetEdgeLength },
+        },
+      }),
+    },
+  })
+  await bad.session.sync(document)
+  const result = await bad.session.previewEdit('ms-1', 'quadremesh', { targetEdgeLength: 0.25 })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'mesh-invalid-response')
+  assert.equal(geo.calls.filter((call) => call.method === 'update').length, 0)
 })

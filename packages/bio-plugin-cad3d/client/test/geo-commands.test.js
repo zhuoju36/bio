@@ -1720,6 +1720,7 @@ test('网格命令表：二十二个固定 id/标题/组/顺序，未加载/忙�
       ['cad3d.geo.mesh-join', '合并网格…', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-simplify', '减面…', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-remesh', '重网格…', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-quadremesh', '四边重网格…', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-repair', '修复网格', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-weld', '焊接网格…', 'model', 'cad3d-geo-mesh', '网格'],
       ['cad3d.geo.mesh-unweld', '拆分网格…', 'model', 'cad3d-geo-mesh', '网格'],
@@ -1739,7 +1740,7 @@ test('网格命令表：二十二个固定 id/标题/组/顺序，未加载/忙�
   )
   assert.deepEqual(
     commands.map((command) => command.order),
-    [300, 310, 311, 312, 313, 320, 325, 330, 331, 332, 333, 334, 335, 336, 337, 340, 341, 342, 343, 344, 345, 350],
+    [300, 310, 311, 312, 313, 320, 325, 326, 330, 331, 332, 333, 334, 335, 336, 337, 340, 341, 342, 343, 344, 345, 350],
   )
   assert.ok(
     commands.every((command) => typeof command.icon === 'string' && command.icon.includes('<svg')),
@@ -1811,6 +1812,7 @@ test('网格命令启用（C3）：选择移入 selection 元数据，无选择�
     'cad3d.geo.mesh-boolean',
     'cad3d.geo.mesh-simplify',
     'cad3d.geo.mesh-remesh',
+    'cad3d.geo.mesh-quadremesh',
     'cad3d.geo.mesh-repair',
     'cad3d.geo.mesh-split',
     'cad3d.geo.mesh-trim',

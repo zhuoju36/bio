@@ -414,6 +414,7 @@ const LAYOUT = [
       'cad3d.geo.mesh-join',
       'cad3d.geo.mesh-simplify',
       'cad3d.geo.mesh-remesh',
+      'cad3d.geo.mesh-quadremesh',
       'cad3d.geo.mesh-repair',
     ],
   },

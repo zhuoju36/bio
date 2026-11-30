@@ -646,12 +646,12 @@ async function call(byName, name, args) {
 
 /* ───────────────────────── 工具表形状 ───────────────────────── */
 
-test('工具表：97 条、全部 cad.*、字段形状符合 ClientToolDescriptor', () => {
+test('工具表：98 条、全部 cad.*、字段形状符合 ClientToolDescriptor', () => {
   const { tools } = table({ session: createMockSession() })
   assert.equal(
     tools.length,
-    97,
-    `工具数应为 97（52 + 阶段 4 的 25 条网格/SDF + 阶段 5 的 20 条曲面/多重曲面/块），实际 ${tools.length}`,
+    98,
+    `工具数应为 98（52 + 阶段 4 的 25 条网格/SDF + 阶段 5 的 20 条曲面/多重曲面/块 + P288 四边重网格），实际 ${tools.length}`,
   )
   for (const tool of tools) {
     assert.equal(typeof tool.name, 'string')
@@ -753,6 +753,7 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
       'cad.mesh_simplify',
       'cad.mesh_repair',
       'cad.mesh_remesh',
+      'cad.mesh_quadremesh',
       'cad.mesh_export',
       'cad.mesh_import',
       // 阶段 4（P281）：网格编辑 / 切割 / 分析
@@ -877,6 +878,7 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
     'cad.mesh_simplify',
     'cad.mesh_repair',
     'cad.mesh_remesh',
+    'cad.mesh_quadremesh',
     'cad.mesh_export',
     'cad.mesh_import',
     'cad.export_3dm',
@@ -996,6 +998,7 @@ test('参数表：必填项按工具语义声明（ParamShape 的 required）', 
   assert.deepEqual(requiredOf('cad.mesh_simplify'), ['objectId', 'ratio'])
   assert.deepEqual(requiredOf('cad.mesh_repair'), ['objectId'])
   assert.deepEqual(requiredOf('cad.mesh_remesh'), ['objectId'])
+  assert.deepEqual(requiredOf('cad.mesh_quadremesh'), ['objectId', 'targetEdgeLength'])
   assert.deepEqual(requiredOf('cad.mesh_export'), ['format', 'objectId'])
   assert.deepEqual(requiredOf('cad.mesh_import'), ['bytesBase64', 'format'])
   assert.deepEqual(requiredOf('cad.export_3dm'), [])
@@ -3055,6 +3058,90 @@ test('mesh_remesh：可选参数只下发真给了的字段；内核失败原文
   assert.equal(failure.error, '迭代次数必须是 1–100 的整数')
 })
 
+test('mesh_quadremesh：目标边长必填、提示面数只下发、quality 只回标量', async () => {
+  const session = createMockSession({ document: makeMeshDocument() })
+  const quality = {
+    backend: 'autoremesher-wasm@4a49f82',
+    elapsedMs: 320,
+    targetEdgeLength: 0.25,
+    targetQuadCount: 96,
+    faceCount: 96,
+    quadCount: 94,
+    triangleCount: 2,
+    nGonCount: 0,
+    quadRatio: 94 / 96,
+    boundaryEdges: 0,
+    nonManifoldEdges: 0,
+    volumeError: 0.01,
+    areaError: 0.02,
+    checks: [{ id: 'quad-coverage', label: '四边覆盖率', pass: true, actual: 94 / 96, limit: 0.9, unit: 'ratio' }],
+  }
+  const meshSession = createMockMeshSession({
+    edit: {
+      ok: true,
+      id: 'ms-1',
+      op: 'quadremesh',
+      info: { meshId: 'mesh-x', vertexCount: 100, triangleCount: 96, volume: 1, area: 6, manifold: true },
+      quality,
+      quad: { faceOffsetsBase64: 'AA==', faceVerticesBase64: 'AA==' },
+      beforeTriangleCount: 12,
+      triangleCount: 96,
+      warnings: ['立方体角点存在奇异点', '', 5],
+    },
+  })
+  const { byName } = table({ session, meshSession })
+  const result = await call(byName, 'cad.mesh_quadremesh', {
+    objectId: 'ms-1',
+    targetEdgeLength: 0.25,
+    targetQuadCount: 1000,
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.value.quadCount, 94)
+  assert.equal(result.value.faceCount, 96)
+  assert.equal(result.value.quadRatio, 94 / 96)
+  assert.equal(result.value.targetEdgeLength, 0.25)
+  assert.equal(result.value.elapsedMs, 320)
+  assert.equal(result.value.beforeTriangleCount, 12)
+  assert.equal(result.value.triangleCount, 96)
+  assert.deepEqual(result.value.warnings, ['立方体角点存在奇异点'])
+  assert.ok(Math.abs(result.value.hintDeviation - (1000 - 94) / 1000) < 1e-12)
+  // 大数组/未知字段不进上下文：quality.checks 不回。
+  assert.equal(Object.hasOwn(result.value, 'checks'), false)
+  assert.deepEqual(meshSession.calls[0], {
+    method: 'editObject',
+    objectId: 'ms-1',
+    op: 'quadremesh',
+    options: { targetEdgeLength: 0.25, targetQuadCount: 1000 },
+  })
+
+  // 没有目标边长：零请求。
+  const missing = await call(byName, 'cad.mesh_quadremesh', { objectId: 'ms-1' })
+  assert.equal(missing.ok, false)
+  assert.match(missing.error, /targetEdgeLength/)
+  assert.equal(meshSession.calls.length, 1)
+
+  // 提示面数非法：零请求。
+  const badHint = await call(byName, 'cad.mesh_quadremesh', {
+    objectId: 'ms-1',
+    targetEdgeLength: 0.25,
+    targetQuadCount: 0,
+  })
+  assert.equal(badHint.ok, false)
+  assert.equal(meshSession.calls.length, 1)
+
+  // wasm 未部署：会话失败原文透传（503 由宿主映射，不在工具层改写）。
+  const disabled = createMockMeshSession({
+    edit: { ok: false, code: 'mesh-unavailable', message: '未找到 AutoRemesher wasm（BIO_QUADREMESH_WASM）' },
+  })
+  const unavailable = await call(
+    table({ session, meshSession: disabled }).byName,
+    'cad.mesh_quadremesh',
+    { objectId: 'ms-1', targetEdgeLength: 0.25 },
+  )
+  assert.equal(unavailable.ok, false)
+  assert.match(unavailable.error, /AutoRemesher wasm/)
+})
+
 test('mesh_export：枚举校验 + 注入下载；返回值不含 base64 字节', async () => {
   const session = createMockSession({ document: makeMeshDocument() })
   const meshSession = createMockMeshSession()
@@ -3739,7 +3826,7 @@ test('纯度：无 window/document 也能导入并执行（不访问 DOM）', as
   assert.equal(typeof globalThis.document, 'undefined')
   const session = createMockSession({ document: makeMeshDocument() })
   const { tools, byName } = table({ session, meshSession: createMockMeshSession() })
-  assert.equal(tools.length, 97)
+  assert.equal(tools.length, 98)
   const result = await call(byName, 'cad.get_state')
   assert.equal(result.ok, true)
   assert.equal(result.value.units, 'm')

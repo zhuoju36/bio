@@ -50,6 +50,7 @@ export const GEO_MESH_ENDPOINTS = Object.freeze({
   simplify: '/api/mesh/simplify',
   smooth: '/api/mesh/smooth',
   remesh: '/api/mesh/remesh',
+  quadremesh: '/api/mesh/quadremesh',
   repair: '/api/mesh/repair',
   weld: '/api/mesh/weld',
   unweld: '/api/mesh/unweld',
@@ -87,6 +88,7 @@ export const MESH_EDIT_OPS = Object.freeze([
   'simplify',
   'smooth',
   'remesh',
+  'quadremesh',
   'boundary',
 ])
 
@@ -100,6 +102,7 @@ export const MESH_EDIT_LABELS = Object.freeze({
   simplify: '减面',
   smooth: '平滑',
   remesh: '重建',
+  quadremesh: '四边重网格',
   boundary: '边界',
   // M3/P250：切割 / 修剪 / 合并是「产新网格或替换原对象」的组合操作，
   // 共享 M1/M2 的预览 → 应用通道，但几何结果可能不止一个。
@@ -147,6 +150,7 @@ const EDIT_ENDPOINTS = Object.freeze({
   simplify: GEO_MESH_ENDPOINTS.simplify,
   smooth: GEO_MESH_ENDPOINTS.smooth,
   remesh: GEO_MESH_ENDPOINTS.remesh,
+  quadremesh: GEO_MESH_ENDPOINTS.quadremesh,
 })
 
 /** 平滑方法白名单（与 `bio-mesh` 的 `MESH_SMOOTH_METHODS` 同值；浏览器不 import TS）。 */
@@ -310,6 +314,90 @@ function normalizeEditStats(value) {
     if (warnings.length > 0) stats.warnings = warnings
   }
   return stats
+}
+
+/** 四边拓扑响应（P288）：只收服务端回的两份 base64；缺一即坏响应。 */
+function normalizeMeshQuad(value) {
+  if (!isRecord(value)) return null
+  if (
+    typeof value.faceOffsetsBase64 !== 'string' ||
+    value.faceOffsetsBase64 === '' ||
+    typeof value.faceVerticesBase64 !== 'string' ||
+    value.faceVerticesBase64 === ''
+  ) {
+    return null
+  }
+  const quad = {
+    faceOffsetsBase64: value.faceOffsetsBase64,
+    faceVerticesBase64: value.faceVerticesBase64,
+  }
+  if (Number.isFinite(value.faceCount)) quad.faceCount = value.faceCount
+  if (Number.isFinite(value.quadCount)) quad.quadCount = value.quadCount
+  return quad
+}
+
+/** 质量报告里需要展示的数字字段（服务端报告是 JSON；未知字段丢弃）。 */
+const QUAD_QUALITY_NUMBER_KEYS = Object.freeze([
+  'elapsedMs',
+  'targetEdgeLength',
+  'targetQuadCount',
+  'vertexCount',
+  'faceCount',
+  'quadCount',
+  'triangleCount',
+  'nGonCount',
+  'quadRatio',
+  'interiorVertexCount',
+  'irregularInteriorVertices',
+  'irregularInteriorRatio',
+  'boundaryEdges',
+  'boundaryEdgeLength',
+  'inputBoundaryEdgeLength',
+  'nonManifoldEdges',
+  'meanEdgeLength',
+  'edgeLengthDeviation',
+  'targetDeviation',
+  'area',
+  'inputArea',
+  'areaError',
+  'volume',
+  'inputVolume',
+  'volumeError',
+  'faceLoss',
+])
+
+/** 四边重网格质量报告：标量 + `checks`（展示用；坏条目丢弃，不抛）。 */
+function normalizeQuadQuality(value) {
+  if (!isRecord(value)) return null
+  const quality = {}
+  for (const key of QUAD_QUALITY_NUMBER_KEYS) {
+    if (Number.isFinite(value[key])) quality[key] = value[key]
+  }
+  if (typeof value.backend === 'string') quality.backend = value.backend
+  if (typeof value.inputWatertight === 'boolean') quality.inputWatertight = value.inputWatertight
+  if (typeof value.manifold === 'boolean') quality.manifold = value.manifold
+  if (typeof value.watertight === 'boolean') quality.watertight = value.watertight
+  if (Array.isArray(value.checks)) {
+    quality.checks = value.checks
+      .filter(
+        (check) =>
+          isRecord(check) &&
+          typeof check.id === 'string' &&
+          typeof check.label === 'string' &&
+          typeof check.pass === 'boolean' &&
+          Number.isFinite(check.actual) &&
+          Number.isFinite(check.limit),
+      )
+      .map((check) => ({
+        id: check.id,
+        label: check.label,
+        pass: check.pass,
+        actual: check.actual,
+        limit: check.limit,
+        unit: check.unit === 'count' ? 'count' : 'ratio',
+      }))
+  }
+  return Object.keys(quality).length > 0 ? quality : null
 }
 
 /**
@@ -913,6 +1001,30 @@ function normalizeEditRequest(op, options) {
     }
     return { ok: true, payload }
   }
+  if (op === 'quadremesh') {
+    // 契约是 targetEdgeLength（米）；目标面数只是**提示**，不参与规划、不承诺。
+    const target = source.targetEdgeLength
+    if (typeof target !== 'number' || !Number.isFinite(target) || target <= 0) {
+      return fail(
+        `四边重网格需要目标边长（米，> 0；当前 ${String(target)}）。`,
+        'mesh-invalid-parameter',
+        { field: 'targetEdgeLength' },
+      )
+    }
+    payload.targetEdgeLength = target
+    const hint = source.targetQuadCount
+    if (hint !== undefined && hint !== null) {
+      if (typeof hint !== 'number' || !Number.isInteger(hint) || hint < 1) {
+        return fail(
+          `目标面数提示必须是 ≥1 的整数（当前 ${String(hint)}）；它只用于对照，不是合同。`,
+          'mesh-invalid-parameter',
+          { field: 'targetQuadCount' },
+        )
+      }
+      payload.targetQuadCount = hint
+    }
+    return { ok: true, payload }
+  }
   if (op === 'boundary') return { ok: true, payload }
   return fail(`未知网格编辑操作「${String(op)}」。`, 'mesh-invalid-parameter')
 }
@@ -1222,6 +1334,11 @@ export function createGeoMeshSession(options = {}) {
       vertexCount: info?.vertexCount,
       beforeVertexCount: pendingEdit.beforeVertexCount,
       beforeTriangleCount: pendingEdit.beforeTriangleCount,
+      // P288：四边重网格的质量报告（其它编辑为 null）随预览一起给面板/提示行。
+      quality: pendingEdit.quality ?? null,
+      quadFaceCount: Number.isFinite(pendingEdit.quality?.faceCount)
+        ? pendingEdit.quality.faceCount
+        : null,
       // M3/P250：切割/合并的结果可能有多个部分；UI 预览层按 parts 逐个画。
       parts: parts.map((part) => ({
         info: part.info,
@@ -2258,6 +2375,17 @@ export function createGeoMeshSession(options = {}) {
       if (info !== null) await disposeKernelMesh(info.meshId)
       return fail('网格内核返回的编辑结果缺少 info/stats。', 'mesh-invalid-response')
     }
+    // P288：四边重网格额外带 quad 拓扑（base64）与质量报告；缺 quad 视为坏响应，
+    // 否则写进文档的只有三角化显示网格、四边拓扑会“静默丢失”。
+    const quad = op === 'quadremesh' ? normalizeMeshQuad(response.payload.quad) : null
+    const quality = op === 'quadremesh' ? normalizeQuadQuality(response.payload.quality) : null
+    if (op === 'quadremesh' && quad === null) {
+      await disposeKernelMesh(info.meshId)
+      return fail(
+        '四边重网格结果缺少 quad 拓扑元数据（faceOffsetsBase64 / faceVerticesBase64）。',
+        'mesh-invalid-response',
+      )
+    }
     const read = await readAndDispose(info.meshId)
     if (!read.ok) return read
 
@@ -2274,9 +2402,11 @@ export function createGeoMeshSession(options = {}) {
         options: normalized.payload,
         info,
         stats,
+        quad,
+        quality,
         encoded: read.encoded,
         mesh: read.mesh,
-        parts: [{ info, stats, encoded: read.encoded, mesh: read.mesh }],
+        parts: [{ info, stats, quad, quality, encoded: read.encoded, mesh: read.mesh }],
         definitionHash: signature,
         beforeVertexCount,
         beforeTriangleCount,
@@ -2289,6 +2419,8 @@ export function createGeoMeshSession(options = {}) {
         op,
         info,
         stats,
+        quad,
+        quality,
         mesh: read.mesh,
         ...counts,
       }
@@ -2296,7 +2428,9 @@ export function createGeoMeshSession(options = {}) {
 
     const bound = requireGeoSession()
     if (bound.error !== undefined) return bound.error
-    const updated = await bound.session.update(objectId, encodedPayload(read.encoded))
+    const writePayload = encodedPayload(read.encoded)
+    if (quad !== null) writePayload.quad = quad
+    const updated = await bound.session.update(objectId, writePayload)
     if (!updated.ok) return updated
     bound.session.select(objectId)
     return {
@@ -2305,6 +2439,8 @@ export function createGeoMeshSession(options = {}) {
       op,
       info,
       stats,
+      quad,
+      quality,
       measure: measureFromInfo(info),
       ...counts,
     }
@@ -2440,8 +2576,13 @@ export function createGeoMeshSession(options = {}) {
         }
       }
 
-      const updated = await bound.session.update(objectId, encodedPayload(firstPart.encoded))
+      const writePayload = encodedPayload(firstPart.encoded)
+      if (firstPart.quad !== undefined && firstPart.quad !== null) {
+        writePayload.quad = firstPart.quad
+      }
+      const updated = await bound.session.update(objectId, writePayload)
       if (!updated.ok) return updated
+      const quality = applied.quality ?? firstPart.quality ?? null
       pendingEdit = null
       emit()
       bound.session.select(objectId)
@@ -2452,6 +2593,8 @@ export function createGeoMeshSession(options = {}) {
         op: applied.op,
         info: firstPart.info,
         stats: applied.stats,
+        quad: firstPart.quad ?? null,
+        quality,
         measure: measureFromInfo(firstPart.info),
         beforeVertexCount,
         beforeTriangleCount,

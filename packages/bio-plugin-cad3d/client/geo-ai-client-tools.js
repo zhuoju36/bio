@@ -3630,6 +3630,76 @@ async function meshRemesh(session, meshSession, args) {
   return ok(value)
 }
 
+/**
+ * 四边重网格（P288）：直接应用并更新原对象（一条 undo）。
+ *
+ * 契约是 `targetEdgeLength`；`targetQuadCount` 只是提示，不参与规划。客户端
+ * 不缓存质量报告的大数组——只回计数/覆盖率/耗时/警告，避免把整份报告塞进上下文。
+ */
+async function meshQuadremesh(session, meshSession, args) {
+  const loaded = requireDocument(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const target = requireMeshObject(loaded.document, args.objectId, 'objectId')
+  if (target.error !== undefined) return fail(target.error)
+  if (
+    typeof args.targetEdgeLength !== 'number' ||
+    !Number.isFinite(args.targetEdgeLength) ||
+    args.targetEdgeLength <= 0
+  ) {
+    return fail(
+      `targetEdgeLength 必须是 >0 的有限数（米；当前 ${JSON.stringify(args.targetEdgeLength)}）。`,
+      ['targetEdgeLength：必须是正数'],
+    )
+  }
+  const options = { targetEdgeLength: args.targetEdgeLength }
+  if (args.targetQuadCount !== undefined && args.targetQuadCount !== null) {
+    if (
+      typeof args.targetQuadCount !== 'number' ||
+      !Number.isInteger(args.targetQuadCount) ||
+      args.targetQuadCount < 1
+    ) {
+      return fail(
+        `targetQuadCount 必须是 ≥1 的整数（当前 ${JSON.stringify(args.targetQuadCount)}；只作提示）。`,
+        ['targetQuadCount：≥1 的整数'],
+      )
+    }
+    options.targetQuadCount = args.targetQuadCount
+  }
+  const missing = meshSessionMissingReason(meshSession, 'editObject')
+  if (missing !== null) return fail(missing)
+  const result = await meshSession.editObject(args.objectId, 'quadremesh', options)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const quality = isRecord(result.quality) ? result.quality : {}
+  const value = { objectId: args.objectId }
+  for (const field of [
+    'targetEdgeLength',
+    'targetQuadCount',
+    'faceCount',
+    'quadCount',
+    'triangleCount',
+    'quadRatio',
+    'boundaryEdges',
+    'nonManifoldEdges',
+    'elapsedMs',
+    'volumeError',
+    'areaError',
+  ]) {
+    if (Number.isFinite(quality[field])) value[field] = quality[field]
+  }
+  if (Number.isFinite(result.beforeTriangleCount)) {
+    value.beforeTriangleCount = result.beforeTriangleCount
+  }
+  if (Number.isFinite(result.triangleCount)) value.triangleCount = result.triangleCount
+  if (Number.isFinite(result.info?.triangleCount)) {
+    value.triangleCount = result.info.triangleCount
+  }
+  value.warnings = warningList(result.warnings)
+  if (Number.isFinite(args.targetQuadCount) && Number.isFinite(value.quadCount)) {
+    value.hintDeviation = Math.abs(value.quadCount - args.targetQuadCount) / args.targetQuadCount
+  }
+  return ok(value)
+}
+
 /** 网格导出：内核产出字节 → 注入的下载函数落成文件；只回 {filename,bytes}。 */
 async function meshExport(session, meshSession, download, args) {
   const loaded = requireDocument(session)
@@ -5366,6 +5436,26 @@ export function createCadClientTools(options = {}) {
       },
       impact: 'reversible',
       execute: (args) => meshRemesh(session, meshSession, args),
+    }),
+    define({
+      name: 'cad.mesh_quadremesh',
+      title: '网格四边重网格',
+      description:
+        '按目标边长做 quad-dominant 重网格并**更新原对象**（一条 undo），保留 3–6 边面与四边拓扑元数据。targetEdgeLength 是主参数（米，>0，必填）；targetQuadCount 只作对照提示，**不承诺**面数。返回四边/面数、覆盖率、边界边、耗时与 warnings；未部署 wasm 时返回 503 原文。',
+      parameters: {
+        objectId: meshObjectIdRef,
+        targetEdgeLength: {
+          type: 'number',
+          required: true,
+          description: '目标边长（米，> 0；必填）',
+        },
+        targetQuadCount: {
+          type: 'number',
+          description: '目标面数提示（≥1 的整数；只用于对照，不承诺）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => meshQuadremesh(session, meshSession, args),
     }),
     define({
       name: 'cad.mesh_export',
