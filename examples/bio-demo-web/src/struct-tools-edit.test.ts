@@ -161,7 +161,7 @@ function undoSteps(harness: Harness): number {
 
 /* ────────────────────────────── 参数 / 只读 ────────────────────────────── */
 
-test('工具表：29 个编辑工具，名字与顺序稳定；三个只读 + 二十六个可逆（含 undo/redo）', () => {
+test('工具表：31 个编辑工具，名字与顺序稳定；三个只读 + 二十八个可逆（含 undo/redo）', () => {
   const harness = createHarness()
   assert.deepEqual(
     harness.tools.map((tool) => `${tool.name}:${tool.impact}`),
@@ -177,8 +177,10 @@ test('工具表：29 个编辑工具，名字与顺序稳定；三个只读 + �
       'struct.mirror_copy:reversible',
       'struct.update_member:reversible',
       'struct.update_members:reversible',
+      'struct.update_surface_member:reversible',
       'struct.delete_members:reversible',
       'struct.add_member:reversible',
+      'struct.add_surface_member:reversible',
       'struct.add_joint:reversible',
       'struct.delete_joint:reversible',
       'struct.add_support:reversible',
@@ -1281,4 +1283,164 @@ test('锁定：几何移动工具被拒，list_joints 只读仍可用', async ()
   const list = await call(harness, 'struct.list_joints', { limit: 1 })
   assert.equal(list.ok, true)
   harness.session.setLocked(false)
+})
+
+/* ───────────────────── 面构件 AI 工具（add / update） ───────────────────── */
+
+const AI_SURFACE_SECTION = { id: 11, name: '板 150', params: { thickness: 0.15 } }
+const AI_SURFACE_TRIANGLE = [
+  [0, 0, 0],
+  [4, 0, 0],
+  [4, 3, 0],
+]
+const AI_SURFACE_QUAD = [
+  [0, 0, 3],
+  [5, 0, 3],
+  [5, 4, 3],
+  [0, 4, 3],
+]
+
+function aiSurfaceDocument(): ProjectDocument {
+  return { ...baseDocument(), nextId: 12, surfaceSections: [AI_SURFACE_SECTION] }
+}
+
+test('struct.add_surface_member：建三角面、一条 undo、get_member 返回 corners / surface', async () => {
+  const harness = createHarness(aiSurfaceDocument())
+  const beforeUndo = undoSteps(harness)
+  const created = await call(harness, 'struct.add_surface_member', {
+    points: AI_SURFACE_TRIANGLE,
+    surfaceSectionId: 11,
+    materialId: 1,
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok) return
+  const value = created.value
+  assert.equal(value.kind, 'surface')
+  assert.equal(value.cornerCount, 3)
+  assert.equal(value.triangle, true)
+  assert.equal(value.recorded, true)
+  assert.equal(value.canUndo, true)
+  assert.equal(undoSteps(harness), beforeUndo + 1, '一次调用恰好一条历史')
+  const id = Number(value.id)
+  const member = harness.workbench.document().members.find((candidate) => candidate.id === id)
+  assert.equal(member?.kind, 'surface')
+  assert.equal(member?.corners?.length, 3)
+  assert.deepEqual(member?.points, [
+    [0, 0, 0],
+    [4, 3, 0],
+  ])
+  assert.equal(harness.documentChangedCount() > 0, true, '工具编辑必须发 document-changed')
+
+  const read = await call(harness, 'struct.get_member', { id })
+  assert.equal(read.ok, true)
+  if (!read.ok) return
+  const readMember = read.value['member'] as Record<string, unknown>
+  assert.equal((readMember['corners'] as unknown[]).length, 3)
+  assert.equal(readMember['surface'], undefined, '缺省 shell 不是文档字段')
+})
+
+test('struct.add_surface_member：四角面 + plate；退化 / 非共面 / 错误截面零写入不记步', async () => {
+  const harness = createHarness(aiSurfaceDocument())
+  const created = await call(harness, 'struct.add_surface_member', {
+    points: AI_SURFACE_QUAD,
+    surfaceSectionId: 11,
+    materialId: 1,
+    name: 'AI 楼板',
+    surface: { behavior: 'plate' },
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok) return
+  const id = Number(created.value.id)
+  assert.equal(created.value.cornerCount, 4)
+  assert.equal(created.value.triangle, false)
+  const member = harness.workbench.document().members.find((candidate) => candidate.id === id)
+  assert.equal(member?.surface?.behavior, 'plate')
+  assert.equal(member?.name, 'AI 楼板')
+
+  const before = harness.workbench.document()
+  const beforeUndo = undoSteps(harness)
+  for (const args of [
+    { points: [[0, 0, 0], [4, 0, 0], [4, 0, 0]], surfaceSectionId: 11, materialId: 1 },
+    { points: [[0, 0, 0], [4, 0, 0], [4, 4, 1], [0, 4, 0]], surfaceSectionId: 11, materialId: 1 },
+    { points: AI_SURFACE_TRIANGLE, surfaceSectionId: 1, materialId: 1 },
+    { points: [[0, 0, 0], [1, 0, 0]], surfaceSectionId: 11, materialId: 1 },
+  ]) {
+    const rejected = await call(harness, 'struct.add_surface_member', args)
+    assert.equal(rejected.ok, false)
+    assert.deepEqual(harness.workbench.document(), before, '失败零写入')
+    assert.equal(undoSteps(harness), beforeUndo, '失败不记步')
+  }
+})
+
+test('struct.update_surface_member：改截面 / 材料 / 名称 / 角点 / 面行为，一条 undo', async () => {
+  const harness = createHarness(aiSurfaceDocument())
+  const created = await call(harness, 'struct.add_surface_member', {
+    points: AI_SURFACE_TRIANGLE,
+    surfaceSectionId: 11,
+    materialId: 1,
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok) return
+  const id = Number(created.value.id)
+  const beforeUndo = undoSteps(harness)
+  const updated = await call(harness, 'struct.update_surface_member', {
+    id,
+    points: AI_SURFACE_QUAD,
+    surfaceSectionId: 11,
+    name: '改名面',
+    surface: { behavior: 'membrane' },
+  })
+  assert.equal(updated.ok, true)
+  if (!updated.ok) return
+  assert.equal(updated.value.cornerCount, 4)
+  assert.equal(updated.value.triangle, false)
+  assert.equal(undoSteps(harness), beforeUndo + 1)
+  const member = harness.workbench.document().members.find((candidate) => candidate.id === id)
+  assert.equal(member?.corners?.length, 4)
+  assert.equal(member?.name, '改名面')
+  assert.equal(member?.surface?.behavior, 'membrane')
+  assert.deepEqual(member?.points, [
+    [0, 0, 3],
+    [5, 4, 3],
+  ])
+
+  // 空补丁 / 不存在的 id / 退化角点都显式失败且不记步。
+  const afterUndo = undoSteps(harness)
+  const after = harness.workbench.document()
+  for (const args of [
+    { id },
+    { id: 999, surfaceSectionId: 11 },
+    { id, points: [[0, 0, 0], [1, 0, 0]] },
+  ]) {
+    const rejected = await call(harness, 'struct.update_surface_member', args)
+    assert.equal(rejected.ok, false)
+    assert.deepEqual(harness.workbench.document(), after)
+    assert.equal(undoSteps(harness), afterUndo)
+  }
+})
+
+test('struct.delete_members：删除面构件回归（一条 undo）', async () => {
+  const harness = createHarness(aiSurfaceDocument())
+  const created = await call(harness, 'struct.add_surface_member', {
+    points: AI_SURFACE_TRIANGLE,
+    surfaceSectionId: 11,
+    materialId: 1,
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok) return
+  const id = Number(created.value.id)
+  const beforeUndo = undoSteps(harness)
+  const removed = await call(harness, 'struct.delete_members', { ids: [id] })
+  assert.equal(removed.ok, true)
+  assert.equal(undoSteps(harness), beforeUndo + 1)
+  assert.equal(
+    harness.workbench.document().members.some((member) => member.id === id),
+    false,
+  )
+  const undone = await call(harness, 'struct.undo')
+  assert.equal(undone.ok, true)
+  assert.equal(
+    harness.workbench.document().members.some((member) => member.id === id),
+    true,
+  )
 })

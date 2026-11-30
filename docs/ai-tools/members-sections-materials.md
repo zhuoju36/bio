@@ -1,11 +1,12 @@
 # 构件、截面与材料：新建、更新、删除与引用
 
-> 构件是几何与截面/材料的引用；改引用前先读旧值，删除前先看引用。AI 能建改删材料/截面定义与 frame 构件，面/体块需在工作台或导入。
+> 构件是几何与截面/材料的引用；改引用前先读旧值，删除前先看引用。AI 能建改删材料/截面定义、frame 构件与面构件（三角面 / 四角面）；体块仍需在工作台或导入。
 
 ## 1. 构件长什么样
 
 - `kind` 分三类：`frame`（两点梁柱支撑）、`surface`（面）、`solid`（体块）。梁/柱/墙/板是特化角色，不是 kind。
-- frame 几何在 `points`（两个端点）；面/体块的角点/顶点在其它字段，AI 工具面暂不新建。
+- frame 几何在 `points`（两个端点）；面构件的 3 / 4 个角点在 `corners`，锚点 `points` 由 `[corners[0], corners[2]]` 派生。
+- `struct.get_document` 的构件摘要对 face 返回 `corners` 与 `surfaceBehavior`；`struct.get_member` 返回 `corners` 与 `surface`。
 - 截面与材料用 `sectionId` / `materialId` 正整数引用；引用必须指向当前文档里存在的定义。
 - 可选字段：`name`、`beta`（截面绕杆轴转角）、端部释放、细分段数、面行为、变截面（`taper` + `taperSegments`）。变截面只对 frame 有意义，与 `sectionId` 同时给出时以 taper 为准（校验器给 warning，引用不删除）。
 
@@ -28,6 +29,12 @@
 - 变截面写 `taper:{kind:'linear'|'stepped',stations:[{at:0,sectionId},{at:1,sectionId}]}`（至少 2 个桩号、严格升序、必须精确含 0 与 1）；`taperSegments` 是 1–64 的整数且必须与 taper 同时存在。清除写 `taper:null` 与 `taperSegments:null`，不要删 `sectionId`。
 - 把字段改成原值通常不记历史；不要据此判断“调用没生效”。
 
+### 3b. 修改面构件（`struct.update_surface_member`）
+
+- 补丁字段：`points`（整体替换 3 / 4 个角点，不能只换一个点）、`surfaceSectionId`、`materialId`、`name`、`surface`；缺键保持原值。
+- 改角点时锚点同步重算；退化 / 非共面 / 自交同样拒绝且不写文档。
+- 改面截面 / 材料 / 行为后旧结果过期，需要重新 `struct.run`。
+
 ## 4. 删除（`struct.delete_members`）
 
 - 默认**不级联**：构件仍被支座/样式荷载/时程荷载引用时整批拒绝，并列出引用。
@@ -43,6 +50,13 @@
 | `member-section-invalid` / `member-material-invalid` | 不是正整数 | 用正整数 id，不要传 0/字符串 |
 | `section-kind-surface-used-by-frame` | 面截面给了框架构件 | 换框架截面；面构件用面截面 |
 | `member-degenerate` | 零长度构件（两端重合） | 给不同坐标；检查平移/节点移动是否造成端点重合 |
+| `member-corners-missing` | 面构件缺 3 / 4 个角点 | 用 `struct.add_surface_member` / `update_surface_member` 给 `points` |
+| `member-corners-duplicate` | 两个角点落在同一结点容差内 | 换位置；不要重复点同一个点 |
+| `member-corners-degenerate` | 角点共线 / 面积 0 | 重选不共线的 3 / 4 个角点 |
+| `member-corners-non-planar` | 四角面不共面 | 放到同一工作平面；曲面壳不在支持范围 |
+| `member-corners-self-intersecting` | 四角面自交（蝴蝶结） | 按周边顺序重排角点 |
+| `member-section-thickness-missing` | 面截面没有正厚度 | 给面截面补 `params.thickness`，或改用 `behavior:none` |
+| `member-corners-triangle-behavior-unsupported` | 三角面选了只导荷 | 三角面只用 shell / plate / membrane，或补成四角面 |
 | `member-field-unsupported` | 补丁里有不支持的字段 | 按报错列出的可用字段改 |
 | `member-release-invalid` | 端部释放自由度非法 | 只用 ux/uy/uz/rx/ry/rz |
 | `id-invalid` / `ids-invalid` | 构件 id 非法/空数组/重复 | 用正整数、非空、去重 |
@@ -76,4 +90,4 @@
 
 ## 相关工具（真实名）
 
-`struct.list_definitions`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.get_document`、`struct.get_member`、`struct.add_member`、`struct.update_member`、`struct.update_members`、`struct.delete_members`、`struct.run`、`struct.check`、`struct.query_result`
+`struct.list_definitions`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.get_document`、`struct.get_member`、`struct.add_member`、`struct.add_surface_member`、`struct.update_member`、`struct.update_members`、`struct.update_surface_member`、`struct.delete_members`、`struct.run`、`struct.check`、`struct.query_result`

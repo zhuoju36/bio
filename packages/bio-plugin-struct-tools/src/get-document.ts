@@ -43,6 +43,8 @@ export interface MemberSummary {
   readonly materialId?: number
   /** 控制点（米）：框架两个端点，面两个对角角点。 */
   readonly points: readonly (readonly [number, number, number])[]
+  /** 面构件角点（3 = 三角面，4 = 四角面）；框架 / 体块没有。 */
+  readonly corners?: readonly (readonly [number, number, number])[]
   readonly surfaceBehavior?: string
 }
 
@@ -156,6 +158,7 @@ function memberSummary(member: ProjectDocument['members'][number]): MemberSummar
     ...(member.sectionId === undefined ? {} : { sectionId: member.sectionId }),
     ...(member.materialId === undefined ? {} : { materialId: member.materialId }),
     points: member.points.map(pointOf),
+    ...(Array.isArray(member.corners) ? { corners: member.corners.map(pointOf) } : {}),
     ...(member.surface?.behavior === undefined
       ? {}
       : { surfaceBehavior: member.surface.behavior }),

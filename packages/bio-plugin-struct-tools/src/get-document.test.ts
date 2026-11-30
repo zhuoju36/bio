@@ -309,3 +309,35 @@ test('工具：未打开文档时把编排层的错误原样回给模型', async
   assert.equal(outcome.ok, false)
   if (!outcome.ok) assert.match(outcome.error, /还没有打开文档/)
 })
+
+test('摘面构件：corners 与 surfaceBehavior 一起返回，AI 不用再猜几何', () => {
+  const base = document()
+  const surface = {
+    id: 5,
+    kind: 'surface' as const,
+    name: '板 B1',
+    sectionId: 9,
+    materialId: 3,
+    points: [[0, 0, 0], [4, 3, 0]] as const,
+    corners: [[0, 0, 0], [4, 0, 0], [4, 3, 0]] as const,
+    surface: { behavior: 'plate' as const },
+  }
+  const doc: ProjectDocument = {
+    ...base,
+    nextId: 21,
+    members: [...base.members, surface],
+    surfaceSections: [{ id: 9, name: '板 150', params: { thickness: 0.15 } }],
+  }
+  const summary = summarizeDocument(doc, { kind: 'surface' })
+  assert.equal(summary.members.items.length, 1)
+  assert.deepEqual(summary.members.items[0]?.corners, [
+    [0, 0, 0],
+    [4, 0, 0],
+    [4, 3, 0],
+  ])
+  assert.equal(summary.members.items[0]?.surfaceBehavior, 'plate')
+  assert.deepEqual(summary.members.items[0]?.points, [
+    [0, 0, 0],
+    [4, 3, 0],
+  ])
+})
