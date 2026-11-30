@@ -441,9 +441,11 @@ const STYLES = `
 }
 .bio-cad3d-notice {
   position: absolute;
-  left: var(--bio-space-3);
-  top: var(--bio-space-3);
-  max-width: calc(100% - var(--bio-space-8));
+  /* 左上角 14px 起是 92px 的坐标轴 gizmo（P294）：提示条从它右边开始，
+     避免两个浮层叠在一起；没有内核时这里是唯一的文字说明。 */
+  left: 118px;
+  top: 14px;
+  max-width: calc(100% - 132px);
   padding: var(--bio-space-2) var(--bio-space-3);
   border: 1px solid var(--bio-line);
   border-radius: var(--bio-radius-sm);
@@ -455,19 +457,6 @@ const STYLES = `
 }
 .bio-cad3d-notice[hidden] {
   display: none;
-}
-.bio-cad3d-hud {
-  position: absolute;
-  left: var(--bio-space-3);
-  bottom: var(--bio-space-3);
-  padding: var(--bio-space-1) var(--bio-space-2);
-  border: 1px solid var(--bio-line);
-  border-radius: var(--bio-radius-sm);
-  background: var(--bio-panel);
-  color: var(--bio-muted);
-  font: 11px/1.5 ui-sans-serif, system-ui, sans-serif;
-  pointer-events: none;
-  z-index: 2;
 }
 .bio-cad3d-file {
   display: none;
@@ -10133,7 +10122,8 @@ export default {
      *  - `commandLine` 命令行控制（open/close/isOpen/run/history，M7；
      *    P199 增加 `dropdown()` 补全快照、`aliases()` 自定义别名、`lastCommand()`）；
      *  - `zoomExtents()` / `setView(name)` / `cameraState()` / `setCameraState(state)`
-     *    取景、标准视图与相机快照（P212）；
+     *    取景、标准视图与相机快照（P212）；`viewportDiagnostics()` 读左上角
+     *    坐标轴 gizmo 的落点（P294；与渲染共用一份 `gizmoLayout`）；
      *  - `groupNames()` / `groupOfSelection()` / `groupMembers(name)` /
      *    `groupSelection(name)` / `ungroupSelection()` / `selectGroup()` 编组（P212）；
      *  - `namedView()` / `saveView(name)` / `loadView(name)` / `deleteView(name)` /
@@ -10704,6 +10694,8 @@ export default {
           message: '三维视口尚未就绪。',
         },
       setView: (name) => (view === null ? null : view.setView?.(name) ?? null),
+      /** P294：视口布局只读快照（坐标轴 gizmo 落点/画布尺寸；调试与验收用）。 */
+      viewportDiagnostics: () => (view === null ? null : view.viewportDiagnostics?.() ?? null),
       // P212 命名视图：本机存储槽 + 当前加载名；三个入口与命令同一函数。
       namedView: () => ({
         activeName: activeViewName,
