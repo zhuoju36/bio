@@ -70,6 +70,8 @@ export const COMMANDLINE_ALIASES = Object.freeze({
   cplane: 'cad3d.cplane.status',
   gb: 'cad3d.gumball.toggle',
   gumball: 'cad3d.gumball.toggle',
+  cpm: 'cad3d.controlpoints.move',
+  cpmove: 'cad3d.controlpoints.move',
 })
 
 /** 命令 id → 别名列表（`?` 列表与状态输出共用）。 */

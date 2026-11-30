@@ -5,7 +5,7 @@
  *  - 11 个标签页的顺序（文件 → 编辑 → 视图 → 曲线 → 曲面 → 实体 → 网格 →
  *    SDF → 注释 → 变换 → 工具），「注释」页（P217）有 4 组 7 条命令、
  *    「SDF」页（P245）有 5 组 19 条命令；
- *  - 206 条命令（203 条 CAD + 3 条宿主）全局唯一，每条只出现在一个组；
+ *  - 207 条命令（204 条 CAD + 3 条宿主）全局唯一，每条只出现在一个组；
  *  - 每个页签的分组标题与组顺序；
  *  - 布局覆盖后命令表不再有 `model` 页；
  *  - 漏命令/多命令/宿主命令误注册都会抛错（不会静默丢按钮）。
@@ -189,23 +189,23 @@ test('布局：11 个页签，顺序固定，SDF 在网格之后、注释页 4 �
 })
 
 test('布局：全部命令全局唯一，每条只属于一个组', () => {
-  assert.equal(RIBBON_COMMAND_COUNT, 206)
+  assert.equal(RIBBON_COMMAND_COUNT, 207)
   const ids = [...RIBBON_LAYOUT.keys()]
-  assert.equal(new Set(ids).size, 206)
+  assert.equal(new Set(ids).size, 207)
   for (const [id, entry] of RIBBON_LAYOUT) {
     assert.equal(typeof entry.tab, 'string', id)
     assert.equal(typeof entry.group, 'string', id)
     assert.equal(typeof entry.groupLabel, 'string', id)
     assert.ok(Number.isFinite(entry.order), id)
   }
-  // CAD 插件实际注册 203 条；其余 3 条是宿主（文件/系统组）命令。
+  // CAD 插件实际注册 204 条；其余 3 条是宿主（文件/系统组）命令。
   const host = ids.filter((id) => RIBBON_LAYOUT.get(id)?.host === true)
   assert.deepEqual(host.sort(), [
     'bio.file.new-project',
     'bio.file.settings',
     'bio.profile.switch',
   ])
-  assert.equal(ids.length - host.length, 203)
+  assert.equal(ids.length - host.length, 204)
 })
 
 test('布局：每页分组标题与顺序符合产品定义', () => {
@@ -344,6 +344,7 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
       'cad3d.controlpoints.on',
       'cad3d.controlpoints.off',
       'cad3d.controlpoints.toggle',
+      'cad3d.controlpoints.move',
       'cad3d.controlpoints.insert',
       'cad3d.controlpoints.delete',
     ],
@@ -570,17 +571,17 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
 
   // 所有命令恰好一次：按组值求和 = 全部 CAD 命令。
   const all = Object.values(expected).flat()
-  assert.equal(all.length, 206)
-  assert.equal(new Set(all).size, 206)
+  assert.equal(all.length, 207)
+  assert.equal(new Set(all).size, 207)
 })
 
 test('布局覆盖：全部 CAD 命令换到新页签，model 页不再出现', () => {
   const commands = cadCommands()
-  assert.equal(commands.length, 203)
-  assert.equal(new Set(commands.map((command) => command.id)).size, 203)
+  assert.equal(commands.length, 204)
+  assert.equal(new Set(commands.map((command) => command.id)).size, 204)
 
   const laidOut = applyCadRibbonLayout(commands)
-  assert.equal(laidOut.length, 203)
+  assert.equal(laidOut.length, 204)
   assert.deepEqual(
     laidOut.map((command) => command.id),
     commands.map((command) => command.id),

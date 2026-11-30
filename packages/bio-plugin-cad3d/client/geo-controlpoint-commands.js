@@ -28,6 +28,9 @@ const ICONS = {
   'control-point-delete': svg(
     '<path d="M3 17c4-1 7-7 9-7s5 6 9 5"/><circle cx="3" cy="17" r="1.6"/><circle cx="12" cy="10" r="1.6"/><circle cx="21" cy="15" r="1.6"/><path d="M9.5 4.5l5 5M14.5 4.5l-5 5"/>',
   ),
+  'control-point-move': svg(
+    '<path d="M12 3v18M3 12h18" stroke-dasharray="2 2"/><path d="M8 7l4-4 4 4M8 17l4 4 4-4M7 8l-4 4 4 4M17 8l4 4-4 4"/><rect x="9.5" y="9.5" width="5" height="5" fill="currentColor" stroke="none"/>',
+  ),
 }
 
 /** 命令组的统一前提：忙/未加载。 */
@@ -138,6 +141,21 @@ export function createGeoControlPointCommands({
   }
 
   const deleteReason = (state) => controlPointEditReason(state, mode().enabled)
+  const moveReason = (state) => {
+    const base = baseStateReason(state)
+    if (base !== '') return base
+    if (mode().enabled !== true) return '先打开控制点（命令「打开控制点」）。'
+    if (Array.isArray(state.controlPointSelectionSet) && state.controlPointSelectionSet.length > 0) {
+      return ''
+    }
+    const focus = controlPointFocus(
+      state.document,
+      state.selectedIds,
+      state.controlPointSelection ?? null,
+    )
+    if (focus.ok === true && focus.pointIndex !== null) return ''
+    return '先选中一个或多个控制点，再执行「移动控制点」。'
+  }
 
   return [
     command('cad3d.controlpoints.on', '打开控制点', 10, 'control-points-on', () =>
@@ -149,6 +167,13 @@ export function createGeoControlPointCommands({
     command('cad3d.controlpoints.toggle', '切换控制点', 30, 'control-points-toggle', () =>
       actions.toggle(),
     ),
+    command('cad3d.controlpoints.move', '移动控制点', 35, 'control-point-move', () =>
+      actions.move(),
+    {
+      // P292：多选/单点都可，坐标从命令栏输入（dx,dy,dz / @dx,dy / w x,y,z）。
+      extraEnabled: (state) => moveReason(state) === '',
+      extraReason: moveReason,
+    }),
     command('cad3d.controlpoints.insert', '插入控制点', 40, 'control-point-insert', () =>
       actions.insert(),
     {
