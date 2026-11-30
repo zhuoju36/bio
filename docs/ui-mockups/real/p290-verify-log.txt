@@ -1,0 +1,72 @@
+演示服务 PID=455163（端口 5423，数据 /tmp/p290-struct-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5423
+演示服务已启动：http://127.0.0.1:5423/
+PASS 演示服务启动
+PASS 夹具：8 根文档构件（含 beta / 偏移 / 变截面 / 暂不支持的组合截面）：8
+PASS 打开夹具文档（strict）：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
+PASS /api/state 下发 11 个派生单元：11
+PASS /api/state 的几何来自工作台文档：workbench
+PASS 文档含 6 条框架截面：6
+PASS 截面形状覆盖 rect / h / circle / box / composite（后者走降级）：rect,h,circle,box,composite
+PASS /api/state 有 beta 构件
+PASS beta=30° 的派生 bDir = [0, cos, sin]（已绕杆轴转）：[0,0.8660254037844387,0.49999999999999994]
+PASS /api/state 同时下发 hDir = [0, -sin, cos]：[0,-0.49999999999999994,0.8660254037844387]
+PASS /api/state 透出 i/j 全局偏移：[0.3,0,0] / [0,0.2,0]
+PASS 浏览器：画布与功能区加载完成
+PASS 画布尺寸有效：{"x":283,"y":122,"width":1002,"height":615}
+PASS 默认仍是点线模式：wire
+PASS 点线模式不建实体 Mesh（性能契约保留）：0
+PASS 实体 Mesh 数 = 11（7 常截面 + 4 变截面段）：11
+PASS 矩形实体 7 根（含变截面 4 段与组合截面降级盒子）：{"rect":7,"h":2,"circle":1,"box":1}
+PASS H 型钢实体 2 根：{"rect":7,"h":2,"circle":1,"box":1}
+PASS 圆截面实体 1 根：{"rect":7,"h":2,"circle":1,"box":1}
+PASS 箱形实体 1 根：{"rect":7,"h":2,"circle":1,"box":1}
+PASS 截面几何缓存按参数复用（不同截面参数各一份）：9
+PASS 组合截面 composite 明确登记为“暂无三维轮廓”：{"composite":1}
+PASS 没有截面参数非法
+PASS 只有组合截面 1 根走兜底轮廓
+PASS 矩形：面积 0.18 m²、0.3×0.6（不是正方形）：{"key":"rect|b:number:0.3,h:number:0.6|","area":0.18,"width":0.3,"height":0.6,"pointCount":4,"holeCount":0}
+PASS H：12 点凹轮廓、无孔（不是外接矩形）：{"key":"h|b:number:0.2,h:number:0.4,tf:number:0.015,tw:number:0.01|","area":0.009700000000000007,"width":0.2,"height":0.4,"pointCount":12,"holeCount":0}
+PASS H：面积 = 翼缘 + 腹板：0.009700000000000007
+PASS H：实际几何顶点数 > 24（旧盒子只有 24）：132
+PASS 圆：32 段（足够分段，不是方块）：{"key":"circle|d:number:0.4|","area":0.12485780609032207,"width":0.4,"height":0.4,"pointCount":32,"holeCount":0}
+PASS 圆：面积 = 32 段内接多边形：0.12485780609032207
+PASS 箱形：1 条内孔（Shape + holes，不是实心矩形）：{"key":"box|b:number:0.3,h:number:0.5,t:number:0.02|","area":0.030399999999999983,"width":0.3,"height":0.5,"pointCount":4,"holeCount":1}
+PASS 箱形：净面积 = 外矩形 − 内矩形：0.030399999999999983
+PASS beta：实体宽向 = [0, cos30, sin30]（绕杆轴转，不是世界 [0,1,0]）：[0,0.8660254037844387,0.49999999999999994]
+PASS beta：实体高向 = [0, -sin30, cos30]：[0,-0.49999999999999994,0.8660254037844387]
+PASS beta：H 截面几何真的被建出来（顶点数 > 24）：132
+PASS offset：i 端 = 节点 + [0.3, 0, 0]：[12.3,0,0]
+PASS offset：j 端 = 节点 + [0, 0.2, 0]（不是整体平移）：[12,0.2,4]
+PASS offset：中心按偏移后的新轴线重算：[12.15,0.1,2]
+PASS offset：杆长按偏移后的端点重算：4.016217125604641
+PASS 组合截面：按外接矩形降级绘制，并保留 sourceShape=composite：{"key":"rect-fallback|b:0.3|h:0.5","area":0.15,"width":0.3,"height":0.5,"pointCount":4,"holeCount":0}
+PASS 画布明确提示“组合截面暂无三维轮廓、按外接矩形显示”：["1 根构件的截面形状（composite）暂无三维轮廓，按外接矩形显示","1 根变截面构件按派生分段常截面显示（每段取段中点截面；连续渐变未细分）"]
+PASS 变截面：按派生 4 段绘制：4
+PASS 变截面：每段都是真实矩形截面
+PASS 变截面：段高在两端截面之间插值：0.6375,0.7125,0.7875,0.8625
+PASS 画布提示变截面“按分段常截面显示”的限制：["1 根构件的截面形状（composite）暂无三维轮廓，按外接矩形显示","1 根变截面构件按派生分段常截面显示（每段取段中点截面；连续渐变未细分）"]
+PASS 包围盒可读
+PASS 包围盒覆盖偏移后的 i 端面（x ≥ 12.3）：{"min":[-0.15000000596046448,-0.4312500059604645,-0.25],"max":[20.150000005960464,8.150000005960464,4.026130108909404]}
+PASS 包围盒覆盖全部构件：{"min":[-0.15000000596046448,-0.4312500059604645,-0.25],"max":[20.150000005960464,8.150000005960464,4.026130108909404]}
+PASS 包围盒覆盖降级构件的兜底实体（x ≥ 20.15）：{"min":[-0.15000000596046448,-0.4312500059604645,-0.25],"max":[20.150000005960464,8.150000005960464,4.026130108909404]}
+PASS 实体截图已生成（>50 KB）：/tmp/p290-01-solid-sections.png 251008
+PASS 诊断给出构件中心的屏幕投影（拾取探针）
+PASS 点击拾取命中箱梁 #4
+PASS 选中集合恰好 1 个实体 Mesh：1
+PASS 选中高亮/包围盒用的是新截面几何（顶点数 > 24）：96
+PASS 箱形选中放大截图已生成：/tmp/p290-02-box-selected.png
+PASS 缩放到选中后画面确实变化（包围盒来自新几何）
+PASS beta H 梁 #5 可拾取并缩放
+PASS H 型钢 / beta 放大截图已生成：/tmp/p290-03-h-beta.png
+PASS beta H 梁选中集合是 1 个实体：1
+PASS beta H 梁选中几何是截面轮廓（顶点数 > 24）：132
+PASS 切回点线后实体几何清零（保留线框模式）：0
+PASS 点线与实体画面不同（实体确实换了显示）：6fcd35738233513b vs 0c295fced1955b4d
+PASS /api/struct/state 快照仍是 8 根文档构件：{"document":{"formatVersion":6,"guid":"1aHhehpnnFpRc886H_Goiu","name":"P290 实体截面验收","units":"SI","conventions":"bio/v1","specializations":[],"codes":[],"nextId"
+PASS 工作台文档截面定义完整（6 条）
+PASS 0 pageerror
+PASS 0 console error
+PASS 回归：模型树 / 画布 / 功能区均已加载
+
+P290 真机验收：67/67 PASS，exit=0
