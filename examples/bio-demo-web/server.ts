@@ -5835,7 +5835,7 @@ const server = createServer(async (request, response) => {
 })
 
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`bio 最小 UI 已启动: http://127.0.0.1:${PORT}`)
+  console.log(`BiO 最小 UI 已启动: http://127.0.0.1:${PORT}`)
   console.log(`求解结果目录: ${resolveResultsRoot(DATA_DIR)}`)
   // 启动时按配额清一次旧结果（每 guid 保留 N 个 inputHash、全局字节上限）。
   // 异步执行：GC 失败不该阻塞监听，也不该让服务起不来（失败在门面里 warning）。

@@ -2153,7 +2153,7 @@ export const workbenchMessages = {
     'workbench.file.import-replaces': "导入会替换当前文档（本轮无合并）。",
     'workbench.file.unknown-error': "<无法显示的错误>",
     'workbench.file.import-replaces-notice': '导入会替换当前文档（本轮无合并）。',
-    'workbench.file.description': 'bio 工程文件',
+    'workbench.file.description': 'BiO 工程文件',
     'workbench.file.no-issues-listed': '（服务端未列出具体问题）',
     'workbench.file.more-lines': "另有 {count} 条",
     'workbench.file.selected-file': "所选文件",
@@ -4807,7 +4807,7 @@ export const workbenchMessages = {
     'workbench.file.import-replaces': "Import replaces the current document (no merging in this round).", // needs-review
     'workbench.file.unknown-error': "<error cannot be displayed>", // needs-review
     'workbench.file.import-replaces-notice': 'Import replaces the current document (no merging in this round).', // needs-review
-    'workbench.file.description': 'bio project file', // needs-review
+    'workbench.file.description': 'BiO project file', // needs-review
     'workbench.file.no-issues-listed': '(the server listed no specific issues)', // needs-review
     'workbench.file.more-lines': "{count} more", // needs-review
     'workbench.file.selected-file': "the selected file", // needs-review

@@ -306,7 +306,7 @@ class S2kWriter {
 
   constructor(filename: string) {
     // 文件头与 SAP 同形但不写真实时间（见文件头说明：逐字节可复现）。
-    this.#lines.push(`File ${filename} was saved on export by bio (P7.18 s2k export)`)
+    this.#lines.push(`File ${filename} was saved on export by BiO (P7.18 s2k export)`)
     this.#lines.push('')
   }
 

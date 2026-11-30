@@ -352,7 +352,7 @@ function createHarness(
     layoutStore: store,
     ...(options.localeStore !== undefined ? { localeStore: options.localeStore } : {}),
     ...(options.themeStore !== undefined ? { themeStore: options.themeStore } : {}),
-    title: options.title ?? 'bio',
+    title: options.title ?? 'BiO',
     ...(options.subtitle !== undefined ? { subtitle: options.subtitle } : {}),
     ...(options.slotLayout !== undefined ? { slotLayout: options.slotLayout } : {}),
   })
@@ -2065,14 +2065,14 @@ test('功能区：内容区带横向滚动标记（不换行、高度仍是 118 
 })
 
 test('品牌：title 画在功能区选项卡条最左，副标题只做 tooltip；左栏不再有品牌标题', () => {
-  const { root } = createHarness({ title: 'bio', subtitle: 'Building-in-One' })
+  const { root } = createHarness({ title: 'BiO', subtitle: 'Building-in-One' })
   const ribbon = byClassOne(root, 'bio-shell-ribbon')
   const tabBar = byClassOne(root, 'bio-shell-ribbon-tabs')
   const brand = byClassOne(root, 'bio-shell-ribbon-brand')
   assert.ok(ribbon !== undefined)
   assert.ok(tabBar !== undefined)
   assert.ok(brand !== undefined, '传了 title 才有品牌字标')
-  assert.equal(brand.textContent, 'bio')
+  assert.equal(brand.textContent, 'BiO')
   assert.equal(brand.title, 'Building-in-One', '副标题不占版面，只做 tooltip')
   assert.equal(tabBar.childNodes[0], brand, '品牌字标在选项卡条最左侧')
 

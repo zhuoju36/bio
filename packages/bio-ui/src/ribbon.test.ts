@@ -1215,13 +1215,13 @@ test('功能区：样式钉住 28+90 的高度与折叠时的 [hidden] 内容区
 })
 
 test('功能区：品牌字标画在选项卡条最左，选项卡增删后仍在最左；无 tooltip 时不写 title', () => {
-  const harness = createHarness({ brand: { label: 'bio', title: 'Building-in-One' } })
+  const harness = createHarness({ brand: { label: 'BiO', title: 'Building-in-One' } })
   seedTabs(harness)
   const bar = byClassOne(harness.root, 'bio-shell-ribbon-tabs')
   const brand = byClassOne(harness.root, 'bio-shell-ribbon-brand')
   assert.ok(bar !== undefined)
   assert.ok(brand !== undefined)
-  assert.equal(brand.textContent, 'bio')
+  assert.equal(brand.textContent, 'BiO')
   assert.equal(brand.title, 'Building-in-One')
   assert.equal(bar.childNodes[0], brand, '品牌字标在选项卡最左')
 
@@ -1231,7 +1231,7 @@ test('功能区：品牌字标画在选项卡条最左，选项卡增删后仍�
   off()
   assert.equal(bar.childNodes[0], brand, '注销选项卡后品牌字标仍在最左')
 
-  const fresh = createHarness({ brand: { label: 'bio' } })
+  const fresh = createHarness({ brand: { label: 'BiO' } })
   assert.equal(
     byClassOne(fresh.root, 'bio-shell-ribbon-brand')?.getAttribute('title'),
     null,

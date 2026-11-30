@@ -117,7 +117,7 @@ export function composeBundles(input: BioBundleComposeInput): BioBundleCompositi
           diagnostics.push(
             makeDiagnostic(
               'engine.incompatible',
-              `${manifest.id} 要求 bio ${range}，当前 bioVersion=${bioVersion} 不满足。`,
+              `${manifest.id} 要求 BiO ${range}，当前 bioVersion=${bioVersion} 不满足。`,
               { bundle: manifest.id },
             ),
           )
