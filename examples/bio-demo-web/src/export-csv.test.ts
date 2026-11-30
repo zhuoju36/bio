@@ -214,6 +214,53 @@ test('modelCsv：结点数/构件数/荷载行与文档一致，截面与材料�
   ])
 })
 
+test('modelCsv：gravity 点 / 线 / 面荷载按 direction 原样输出（不伪装 global-Z）', () => {
+  const base = portalFrame()
+  const frame = base.members.find((member) => member.kind === 'frame')
+  assert.ok(frame !== undefined)
+  const frameId = frame.id
+  const withGravity: ProjectDocument = {
+    ...base,
+    members: [
+      ...base.members,
+      {
+        id: 99,
+        kind: 'surface',
+        points: [
+          [0, 0, 0],
+          [6, 4, 0],
+        ],
+        corners: [
+          [0, 0, 0],
+          [6, 0, 0],
+          [6, 4, 0],
+          [0, 4, 0],
+        ],
+      },
+    ],
+    patterns: [
+      {
+        id: 900,
+        name: 'G',
+        kind: 'dead',
+        loads: [
+          { kind: 'nodal', member: frameId, end: 'i', direction: 'gravity', q: 1000 },
+          { kind: 'line', member: frameId, direction: 'gravity', q: 12_000 },
+          { kind: 'surface', member: 99, direction: 'gravity', q: 3000 },
+        ],
+      },
+    ],
+  }
+  const rows = sectionsOf(modelCsv(withGravity)).get('荷载')?.slice(1) ?? []
+  // 三种 gravity 荷载都保留 `gravity` 方向名与正集度（q > 0 向下），
+  // 不在 CSV 层改写成 global-Z 或负值。
+  assert.deepEqual(rows, [
+    `G,${frameId}(i),结点荷载,gravity,1000,N`,
+    `G,${frameId},线荷载,gravity,12000,N/m`,
+    'G,99,面荷载,gravity,3000,N/m²',
+  ])
+})
+
 test('modelCsv：名称里的逗号/引号被转义，不会把列数撑开', () => {
   const document = portalFrame()
   const frameSections = document.frameSections.map((section, index) =>

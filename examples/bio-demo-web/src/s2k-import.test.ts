@@ -319,8 +319,10 @@ test('单位换算：N/m 下坐标 m、E N/m²→Pa、力 N、线荷载 N/m', ()
   approx(frame.points[1]?.[0], 6, '梁端 x')
   const load = document.patterns[0]?.loads[0]
   assert.ok(load !== undefined && load.kind === 'line')
-  // Gravity 向下：沿局部 z 为负（水平梁 local z = 全局 +Z）。
-  approx(load.q, -1000, 'line q')
+  // Gravity 直接写成文档层 `direction: 'gravity'`（q > 0 向下），
+  // 不再折成 local-z 的负集度——方向本身携带"向下"。
+  assert.equal(load.direction, 'gravity')
+  approx(load.q, 1000, 'line q')
 })
 
 /* ───────────────────────── 材料 / 截面 ───────────────────────── */
@@ -705,7 +707,7 @@ test('荷载：结点力分量换算、同节点同样式合并、无端点 / �
   assert.ok(codes.has('joint-load-coordsys'))
 })
 
-test('荷载：Gravity 线荷载投影到局部 z（向下为负）；斜杆 / 竖杆的轴向分量整条跳过', () => {
+test('荷载：Gravity 线荷载直接写成 direction=gravity（水平 / 竖杆 / 斜杆都导入，q>0 向下）', () => {
   const text = loadModel([
     [
       'FRAME LOADS - DISTRIBUTED',
@@ -718,15 +720,29 @@ test('荷载：Gravity 线荷载投影到局部 z（向下为负）；斜杆 / �
   ])
   const result = plan(text)
   const loads = result.document.patterns[0]?.loads ?? []
-  assert.equal(loads.length, 1, '只有水平杆（Frame 1）能表达；竖杆 / 斜杆整条跳过')
-  const line = loads[0]
-  assert.ok(line !== undefined && line.kind === 'line')
-  assert.equal(line.member, 1)
-  assert.equal(line.direction, 'local-z')
-  approx(line.q, -10000, 'i 端集度')
-  approx(line.q2, -20000, 'j 端集度（梯形）')
+  assert.equal(loads.length, 3, '水平 / 竖杆 / 斜杆的 Gravity 都导入（不再整条跳过）')
+  for (const load of loads) {
+    assert.ok(load.kind === 'line')
+    assert.equal(load.direction, 'gravity', 'SAP Gravity → 文档 gravity（不再伪装 local-z / global-Z）')
+    assert.ok(load.q > 0, 'Gravity 的 q > 0 向下')
+  }
+  const horizontal = loads[0]
+  assert.ok(horizontal !== undefined && horizontal.kind === 'line')
+  assert.equal(horizontal.member, 1)
+  approx(horizontal.q, 10000, '水平杆 i 端集度')
+  approx(horizontal.q2, 20000, '水平杆 j 端集度（梯形）')
+  const vertical = loads[1]
+  assert.ok(vertical !== undefined && vertical.kind === 'line')
+  assert.equal(vertical.member, 2)
+  approx(vertical.q, 10000, '竖杆集度')
+  assert.equal(vertical.q2, undefined, '两端相同不写 q2')
+  const inclined = loads[2]
+  assert.ok(inclined !== undefined && inclined.kind === 'line')
+  assert.equal(inclined.member, 3)
+  approx(inclined.q, 10000, '斜杆集度')
+  // 导入阶段不再因"轴向分量"整条丢弃。
   const codes = new Set(result.report.skipped.map((group) => group.code))
-  assert.ok(codes.has('frame-load-axial'))
+  assert.equal(codes.has('frame-load-axial'), false)
 })
 
 test('荷载：Local 3 / Local 2 按 SAP 局部轴映射到本仓库 local-y / local-z，并叠加 beta', () => {
@@ -768,7 +784,7 @@ test('荷载：部分长度（RelDistA/B 不是 0/1）整条跳过，不静默�
   assert.ok(result.report.skipped.some((group) => group.code === 'frame-load-partial'))
 })
 
-test('荷载：面均布 Gravity → global-Z 负值；Local 3 → local-z 正值；其它方向 warning', () => {
+test('荷载：面均布 Gravity → direction=gravity 正集度；Local 3 → local-z 正值；其它方向 warning', () => {
   const text = s2kOf([
     ['MATERIAL PROPERTIES 01 - GENERAL', MATERIAL_GENERAL],
     ['MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES', MATERIAL_BASIC],
@@ -792,8 +808,9 @@ test('荷载：面均布 Gravity → global-Z 负值；Local 3 → local-z 正�
   assert.equal(d.length, 1)
   const gravity = d[0]
   assert.ok(gravity !== undefined && gravity.kind === 'surface')
-  assert.equal(gravity.direction, 'global-Z')
-  approx(gravity.q, -2000, 'Gravity 面荷载')
+  // SAP 的 Gravity 正值向下，与文档 gravity 同口径：直接转写，不再折成 global-Z 负值。
+  assert.equal(gravity.direction, 'gravity')
+  approx(gravity.q, 2000, 'Gravity 面荷载')
   assert.equal(w.length, 1, 'Local 1（全局 1）方向不支持，跳过')
   const local = w[0]
   assert.ok(local !== undefined && local.kind === 'surface')

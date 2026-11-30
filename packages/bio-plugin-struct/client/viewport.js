@@ -2392,6 +2392,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             notes.loads.push(`线荷载方向 ${String(load.direction)} 无法在三维里表达，已跳过`)
             continue
           }
+          // gravity 在竖杆 / 斜杆上的轴向分量由派生层按**等效端节点力**施加
+          // （内核 frame3d 没有轴向分布荷载入口）。箭头照旧画世界重力方向，
+          // 但必须让用户知道"杆件内力图不含这段连续分布"——这是等效，不是原生
+          // 分布荷载。水平杆的轴向分量为 0，不提示。
+          if (load.direction === 'gravity' && G.dot(directionVector, basis.axis) !== 0) {
+            notes.loads.push(
+              `构件 #${String(load.member)} 的 gravity 线荷载轴向分量按**等效端节点力**施加` +
+                '（总荷载与节点平衡一致；杆件轴向内力分布是近似值）',
+            )
+          }
           const q = Number.isFinite(load.q) ? load.q : 0
           const magnitude = Math.abs(q * scale)
           if (!(magnitude > 0) || !(maxima.line > 0)) continue

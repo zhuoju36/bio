@@ -5,6 +5,8 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import type { AnalysisModel, CaseResult } from '@zhuoju36/bio-struct-analysis'
+import { deriveAnalysisModel } from '@zhuoju36/bio-struct-model'
+import type { StructModel } from '@zhuoju36/bio-struct-model'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
@@ -290,4 +292,61 @@ test('真机：gravityElements 缺省 = 全部单元，反力 = 两类自重之�
   const total = DENSITY * GRAVITY * (0.3 * 0.6 * 6 + 0.2 * 12)
   close(sumByDof(all, 2), total, '全部自重 = 杆件 + 壳')
   t.diagnostic(`全部自重 ΣRz=${sumByDof(all, 2).toFixed(6)} N（期望 ${total.toFixed(6)}）`)
+})
+
+/**
+ * 真机：竖杆的 gravity 线荷载（P286）。
+ *
+ * 内核 `frame3d` 没有轴向分布荷载入口，派生把轴向分量折算成**等效端节点力**
+ * （IR `equivalentLoads`）。本用例走完整的"文档 → 派生 IR → 求解"链路，钉住：
+ *
+ *  - 等效端力真的进入了求解（不是只写进 IR 标签）；
+ *  - 总荷载不丢：ΣRz = q·L（等效端力与真实自重总合力一致）；
+ *  - 派生 warning 明确说这是静力等效。
+ */
+test('真机：竖杆 gravity 线荷载按等效端节点力求解，ΣRz = q·L（总荷载不丢）', { skip: SKIP }, async (t) => {
+  const modulePath = FEMRS_PATH
+  if (modulePath === undefined) { t.skip('未找到 femrs 产物'); return }
+  const solver = new FemrsSolver({ load: createNodeLoader({ modulePath }) })
+
+  const document: StructModel = {
+    name: '竖杆 gravity 线荷载',
+    frameSections: [{ id: 2, name: '柱 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    surfaceSections: [],
+    materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3e10, density: 2500 }],
+    members: [{ id: 1, kind: 'frame', sectionId: 2, materialId: 3, points: [[0, 0, 0], [0, 0, 4]] }],
+    supports: [
+      { id: 1, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed', fixed: 0b111111 },
+    ],
+    patterns: [
+      { id: 20, name: '恒载', kind: 'dead', loads: [{ kind: 'line', member: 1, direction: 'gravity', q: 10_000 }] },
+    ],
+    loadCases: [
+      {
+        name: '工况',
+        type: 'linear-static',
+        loads: [{ pattern: '恒载', factor: 1 }],
+        spec: { type: 'linear-static' },
+      },
+    ],
+  }
+  const derivation = deriveAnalysisModel(document)
+  const derivedCase = derivation.model.cases?.[0]
+  assert.ok(derivedCase !== undefined)
+  // 竖杆的横向分量为 0，轴向分量按等效端节点力：L = 4、q = 10000 → 两端各 20000 N。
+  assert.equal((derivedCase.elementLoads ?? []).length, 0, '竖杆不应产生全零 ElementLoad')
+  assert.equal((derivedCase.forces ?? []).length, 2, '两端各一条等效端力')
+  const totalForce = (derivedCase.forces ?? []).reduce((sum, force) => sum + force.value, 0)
+  close(Math.abs(totalForce), 10_000 * 4, 'IR 等效端力的总合力 = q·L')
+  assert.equal((derivedCase.equivalentLoads ?? []).length, 1)
+  assert.ok(
+    derivation.warnings.some((warning) => warning.code === 'line-load-gravity-axial-equivalent'),
+    '派生结果必须带等效说明 warning',
+  )
+
+  const result = toLegacyResult(await solver.solve(derivation.model))
+  const reactions = caseOf(result, '工况').reactions
+  assert.ok(reactions !== undefined)
+  close(sumByDof(reactions, 2), 10_000 * 4, '支座 ΣRz = q·L')
+  t.diagnostic(`竖杆 gravity 线荷载 ΣRz=${sumByDof(reactions, 2).toFixed(6)} N（期望 40000）`)
 })

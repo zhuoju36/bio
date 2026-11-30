@@ -104,6 +104,7 @@ import type {
   ElementLoad,
   ElementReleases,
   ElementTemperature,
+  EquivalentNodalLoad,
   FrameAxes,
   GroundMotionLoad,
   Group,
@@ -4272,6 +4273,10 @@ function appendLineLoad(
   memberToElements: ReadonlyMap<number, readonly number[]>,
   elementById: ReadonlyMap<number, AnalysisElement>,
   coords: NodeCoordinateMap,
+  dofs: number,
+  forces: LoadEntry[],
+  equivalentLoads: EquivalentNodalLoad[],
+  warnings: DerivationWarning[],
   elementLoads: ElementLoad[],
 ): void {
   const label =
@@ -4386,24 +4391,36 @@ function appendLineLoad(
 
   if (direction === 'gravity') {
     /**
-     * `gravity`：力向量 = `q × GRAVITY_VECTOR`（q > 0 向下），逐单元投影到
-     * 内核局部 **y/z**。
+     * `gravity`：力向量 = `q × GRAVITY_VECTOR`（q > 0 向下），逐单元**完整分解**到
+     * 单元局部轴 `e1/e2/e3`：
+     *
+     *  - 横向 `qy/qz` 直接写进 `ElementLoad`（内核 `setFrameLoad` 的 y/z 入口）；
+     *  - 轴向 `qx` 没有内核分布荷载入口，折算成**等效端节点力**（一致节点荷载），
+     *    写进 IR 的 `forces`，并在 `equivalentLoads` 里逐段记录。
      *
      * ## 为什么可以在这里投影，而 `global-*` 仍然拒绝
      *
      * 方向是**世界常量** `(0,0,−1)`，不是用户给的任意全局向量；局部轴由
      * `frameAxes`（与内核 `frame3d::transform` 同式的唯一共享实现，ADR-0021 §5.4）
-     * 按**单元自己的两个结点**算出。派生层不需要"猜适配层的轴约定"，只需要
-     * 这一份共享实现——`global-*` 之所以拒绝，是因为任意全局向量还要决定
-     * 面内 / 轴向怎么分，而重力只关心横向 qy/qz。
+     * 按**单元自己的两个结点**算出。派生层不需要"猜适配层的轴约定"。
      *
-     * ## 轴向分量显式失败（不静默丢）
+     * ## 轴向：等效端节点力（不是静默丢弃）
      *
-     * frame3d 的分布荷载入口只有横向 qy/qz。竖杆（重力沿杆轴）与斜杆（重力
-     * 同时有轴向与横向分量）会丢掉轴向部分，得到"看起来正常却偏小"的结果，
-     * 所以显式失败 `line-load-gravity-axial-unsupported`。水平杆的 e1 ⊥ 重力，
-     * qy 恒为 0、qz = ∓q，与 `global-Z` + 负集度等价。
+     * 对沿局部 +x、按 `qx(s) = qx1 + (qx2−qx1)·s/L` 线性变化的轴向分布力，一致
+     * 节点荷载为 `F_i = L(2qx1+qx2)/6`、`F_j = L(qx1+2qx2)/6`（均布时各 `qL/2`）。
+     * 这是一次**静力等效**，只保证节点平衡与总荷载一致——杆件自身的轴向内力
+     * 分布（固定端力部分）不进入内核。所以必须：
+     *
+     *  - 把每个等效力写进 `forces`（求解真的施加它，绝不静默丢轴向分量）；
+     *  - 在 `equivalentLoads` 里写清 `(构件, 单元, 长度, qx1, qx2, 端力)`；
+     *  - 在派生 `warnings` 里留一条可读说明（结果标签 / 计算书据此披露等效）。
+     *
+     * 水平杆的 e1 ⊥ 重力（`qx = 0`），只走横向 qy/qz，IR 与改造前逐位一致；
+     * 竖杆 / 斜杆才产生等效记录。模型每结点自由度不足 3 个时，重力在 z 上的
+     * 等效端力没有对应自由度，显式失败（不做静默截断）。
      */
+    /** 本构件针对 `gravity` 的等效记录；先按段收集，全部成功后再写进工况。 */
+    const memberEquivalents: EquivalentNodalLoad[] = []
     for (const elementId of elements) {
       const element = elementById.get(elementId)
       if (element === undefined) {
@@ -4417,7 +4434,7 @@ function appendLineLoad(
       if (p1 === undefined || p2 === undefined || element.nodes.length !== 2) {
         throw new Error(
           `line-load-gravity-axis-unsupported: ${label} 派生到的单元 ${elementId}（${element.type}）` +
-            `有 ${String(element.nodes.length)} 个结点或结点坐标缺失：线荷载的局部横向投影需要` +
+            `有 ${String(element.nodes.length)} 个结点或结点坐标缺失：线荷载的局部分解需要` +
             '一根两端点单元（frame3d）。请检查派生规则 / 单元类型。',
         )
       }
@@ -4430,28 +4447,100 @@ function appendLineLoad(
             `（${error instanceof Error ? error.message : String(error)}）：无法确定杆轴与局部横向轴。`,
         )
       }
-      const axial = dot3(GRAVITY_VECTOR, axes.e1)
-      if (Math.abs(axial) > 1e-9) {
-        throw new Error(
-          `line-load-gravity-axial-unsupported: ${label} 的方向 gravity 在单元 ${elementId} 的杆轴上有分量 ` +
-            `${formatNumber(axial * scaled)} N/m（杆轴与重力不垂直）：` +
-            'frame3d 的分布荷载只有局部横向 qy/qz，没有轴向分布荷载入口；' +
-            '静默丢掉轴向分量会得到偏小的结果。' +
-            '请改用结点集中力（NodalLoad 的 gravity 形式，按 q × 杆长分配给两端），' +
-            '或只对水平构件使用 gravity 线荷载。',
-        )
+
+      // 局部三分量（N/m，已乘样式系数）：q = scaled·(G·e1, G·e2, G·e3)。
+      const qx1 = scaled * dot3(GRAVITY_VECTOR, axes.e1)
+      const qy1 = scaled * dot3(GRAVITY_VECTOR, axes.e2)
+      const qz1 = scaled * dot3(GRAVITY_VECTOR, axes.e3)
+      const qx2 = scaled2 * dot3(GRAVITY_VECTOR, axes.e1)
+      const qy2 = scaled2 * dot3(GRAVITY_VECTOR, axes.e2)
+      const qz2 = scaled2 * dot3(GRAVITY_VECTOR, axes.e3)
+
+      // 横向：只有真的非零才写 ElementLoad（竖杆只有轴向时不能造一条全零荷载）。
+      const hasTransverse = qy1 !== 0 || qz1 !== 0 || (hasRamp && (qy2 !== 0 || qz2 !== 0))
+      if (hasTransverse) {
+        const components = Array.from({ length: FRAME3D_LOAD_COMPONENTS.length }, () => 0)
+        components[LOCAL_LOAD_COMPONENT['local-y']!] = qy1
+        components[LOCAL_LOAD_COMPONENT['local-z']!] = qz1
+        if (!hasRamp) {
+          elementLoads.push({ element: elementId, components })
+        } else {
+          const ramp = Array.from({ length: FRAME3D_LOAD_COMPONENTS.length }, () => 0)
+          ramp[LOCAL_LOAD_COMPONENT['local-y']!] = qy2
+          ramp[LOCAL_LOAD_COMPONENT['local-z']!] = qz2
+          elementLoads.push({ element: elementId, components, ramp })
+        }
       }
-      const components = Array.from({ length: FRAME3D_LOAD_COMPONENTS.length }, () => 0)
-      components[LOCAL_LOAD_COMPONENT['local-y']!] = scaled * dot3(GRAVITY_VECTOR, axes.e2)
-      components[LOCAL_LOAD_COMPONENT['local-z']!] = scaled * dot3(GRAVITY_VECTOR, axes.e3)
-      if (!hasRamp) {
-        elementLoads.push({ element: elementId, components })
-        continue
+
+      // 轴向：折算成一致节点荷载的两个端力。
+      if (qx1 !== 0 || qx2 !== 0) {
+        const length = Math.hypot(p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2])
+        if (!Number.isFinite(length) || length <= 0) {
+          throw new Error(
+            `line-load-gravity-axis-unsupported: ${label} 派生到的单元 ${elementId} 长度 ` +
+              `${String(length)} 非法：等效端力需要正的有限单元长度。请修正构件几何。`,
+          )
+        }
+        const endForceI = (length * (2 * qx1 + qx2)) / 6
+        const endForceJ = (length * (qx1 + 2 * qx2)) / 6
+        if (!Number.isFinite(endForceI) || !Number.isFinite(endForceJ)) {
+          throw new Error(
+            `load-factor-overflow: ${label} 的 gravity 轴向分量折算成等效端力后不是有限数值` +
+              `（单元 ${elementId}，L=${formatNumber(length)} m，qx1=${formatNumber(qx1)}、` +
+              `qx2=${formatNumber(qx2)}）；请缩小荷载或系数。`,
+          )
+        }
+        const nodeForces: LoadEntry[] = []
+        for (const [node, force] of [
+          [node1!, endForceI],
+          [node2!, endForceJ],
+        ] as const) {
+          for (let dof = 0; dof < 3; dof += 1) {
+            const value = force * axes.e1[dof]!
+            if (value === 0) continue
+            if (dof >= dofs) {
+              throw new Error(
+                `line-load-gravity-equivalent-dof-unsupported: ${label} 的 gravity 轴向分量折算出的` +
+                  `等效端力在自由度 ${dof}（全局 ${['X', 'Y', 'Z'][dof]}）上有分量 ` +
+                  `${formatNumber(value)} N，但模型每结点只有 dofs=${dofs} 个自由度。` +
+                  '重力在世界 Z 向，至少需要 3 个平动自由度才能表达；请把规则 dofs 设为 3 或 6，' +
+                  '或改用能落在模型平面内的荷载方向——派生不做静默截断，少施加一个分量会让结果偏小。',
+              )
+            }
+            nodeForces.push({ node, dof, value })
+          }
+        }
+        if (nodeForces.length > 0) {
+          forces.push(...nodeForces)
+          memberEquivalents.push({
+            kind: 'line-axial',
+            member: line.member,
+            element: elementId,
+            length,
+            qx1,
+            ...(hasRamp ? { qx2 } : {}),
+            nodeForces,
+          })
+        }
       }
-      const ramp = Array.from({ length: FRAME3D_LOAD_COMPONENTS.length }, () => 0)
-      ramp[LOCAL_LOAD_COMPONENT['local-y']!] = scaled2 * dot3(GRAVITY_VECTOR, axes.e2)
-      ramp[LOCAL_LOAD_COMPONENT['local-z']!] = scaled2 * dot3(GRAVITY_VECTOR, axes.e3)
-      elementLoads.push({ element: elementId, components, ramp })
+    }
+    if (memberEquivalents.length > 0) {
+      equivalentLoads.push(...memberEquivalents)
+      let totalAxial = 0
+      for (const equivalent of memberEquivalents) {
+        const qx2Equivalent = equivalent.qx2 ?? equivalent.qx1
+        totalAxial += ((equivalent.qx1 + qx2Equivalent) / 2) * equivalent.length
+      }
+      warnings.push({
+        code: 'line-load-gravity-axial-equivalent',
+        member: line.member,
+        message:
+          `${label} 的方向 gravity 在杆轴上有分量：frame3d 没有轴向分布荷载入口，` +
+          `已按每段的**一致等效端节点力**施加（总轴力 ${formatNumber(totalAxial)} N，` +
+          `${memberEquivalents.length} 段，逐段记录在 IR 的 equivalentLoads / forces 里）。` +
+          '这是静力等效：节点平衡与总荷载一致，杆件自身的轴向内力分布是近似值，' +
+          '不包含沿杆长连续分布的那部分（内力图 / 应力恢复按端部集中力读）。',
+      })
     }
     return
   }
@@ -4651,6 +4740,7 @@ interface ShellSurfaceLoad {
  * | `local-x` | `q1 = p` | — |
  * | `local-y` | `q2 = p` | — |
  * | `local-z` | `q3 = p`（局部法向压力） | — |
+ * | `gravity` | 完整投影：`q1 = p·e1`、`q2 = p·e2`、`q3 = p·e3`（`p = q·(0,0,-1)`） | 局部系退化时显式失败；plate / membrane 的能力检查照旧 |
  * | `global-Z` | `q3 = p_z · e3[2]`（只取法向，历史语义不变） | `|n_z| < 1e-6`（竖向墙面）显式失败 |
  * | `global-X` | 完整投影：`q1 = p·e1[0]`、`q2 = p·e2[0]`、`q3 = p·e3[0]` | 局部系退化时显式失败 |
  * | `global-Y` | 完整投影：`q1 = p·e1[1]`、`q2 = p·e2[1]`、`q3 = p·e3[1]` | 同上 |
@@ -4792,32 +4882,41 @@ function appendSurfaceLoad(
       break
     case 'gravity': {
       /**
-       * `gravity`：力向量 = `q × GRAVITY_VECTOR`（q > 0 向下），**只取壳法向
-       * 分量**：`q3 = q × (GRAVITY_VECTOR · e3) = −q·n_z`。
+       * `gravity`：力向量 = `q × GRAVITY_VECTOR`（q > 0 向下），按壳局部系
+       * **完整分解**到 `e1/e2/e3`：
        *
-       * 为什么只取法向（与 `global-Z` 同一口径）：面荷载的语义是"压在面上的
-       * 法向压力"；重力的面内分量对一块板/墙意味着什么（自重沿板面拉/压）是
-       * 另一个建模决策，不在本方向里静默折算。水平板 `n_z = ±1` 时
-       * `q3 = ∓q`：法向朝上的板得到向下压力、法向朝下的板得到沿其法向的
-       * 向下压力——**两种角点顺序下都物理向下**，这正是 gravity 相对
-       * `global-Z`（需要用户写对负号）的价值。
+       * ```text
+       * q1 = q·(GRAVITY_VECTOR·e1)     面内牵引（膜荷载）
+       * q2 = q·(GRAVITY_VECTOR·e2)     面内牵引（膜荷载）
+       * q3 = q·(GRAVITY_VECTOR·e3)     法向压力 = −q·n_z
+       * ```
        *
-       * 竖墙 `|n_z| ≈ 0` 时法向投影为 0：与既有 `global-Z` 完全同一条失败
-       * 路径（`surface-load-projection-degenerate`），不静默当 0——否则整片墙的
-       * 面荷载会消失而结果看起来正常。
+       * ## 为什么不能只取法向（P283 的边界）
+       *
+       * 水平板 `n_z = ±1` 时 `q1 = q2 = 0`、`q3 = ∓q`——与只取法向逐位一致，
+       * 所以水平板（含反转角点顺序）的 IR / 结果不变。但**竖墙**的世界重力
+       * 整个落在墙面内（`n_z ≈ 0`）：只取法向会投影成 0 并显式失败，等于宣布
+       * "竖墙上不能施加重力面荷载"，而物理上自重确实沿墙面往下拉。完整投影
+       * 把这份重力放进面内牵引 `q1/q2`，走内核 `setShellMembraneLoad`——每个
+       * 分量都有入口，总荷载不再丢。
+       *
+       * ## 板 / 膜的能力边界仍由既有规则裁决
+       *
+       * 本分支只负责**投影**；`plate`（无膜刚度）投影出非零面内分量 → 既有
+       * `surface-load-plate-in-plane-unsupported`；`membrane`（无弯曲刚度）
+       * 投影出非零法向分量 → 既有 `surface-load-membrane-normal-unsupported`。
+       * 两者都是显式失败，不静默丢分量（水平板 / 竖墙按各自行为选对即可）。
+       *
+       * ## 角点顺序
+       *
+       * 与 `global-X/Y` 同一口径：按真实 `corners` 的 1→2→3→4 顺序投影。
+       * 反转角点会让 `e3/e2` 反号，于是 `q2/q3` 反号——但世界力向量不变，
+       * 物理方向仍是向下（水平板两种绕序都得到向下压力）。
        */
-      const { e3 } = surfaceLocalFrame(element, coords)
-      const nz = e3[2]
-      if (Math.abs(nz) < SHELL_MIN_NORMAL_Z) {
-        throw new Error(
-          `surface-load-projection-degenerate: ${label} 的方向 gravity 投影到该壳单元法向后约为 0` +
-            `（n_z=${formatNumber(nz)}，|n_z| < ${SHELL_MIN_NORMAL_Z}）：` +
-            '世界重力在竖墙面内，法向分量为 0，没有可施加的面压力。' +
-            '请改用局部方向（local-z，沿墙法向）或用 global-X / global-Y 按壳局部系完整投影；' +
-            '若这里静默按 0 处理，整片墙的面荷载会消失，而结果看起来完全正常。',
-        )
-      }
-      q3 = q * (GRAVITY_VECTOR[0] * e3[0] + GRAVITY_VECTOR[1] * e3[1] + GRAVITY_VECTOR[2] * e3[2])
+      const frame = surfaceLocalFrame(element, coords)
+      q1 = q * dot3(GRAVITY_VECTOR, frame.e1)
+      q2 = q * dot3(GRAVITY_VECTOR, frame.e2)
+      q3 = q * dot3(GRAVITY_VECTOR, frame.e3)
       break
     }
     case 'global-Z': {
@@ -6468,6 +6567,14 @@ interface DerivedLoadCases {
   readonly gravityPatternsByCase: ReadonlyMap<string, readonly string[]>
   /** 荷载派生产生的信息（施加点映射变化 / 旧式结点锚点）；见 {@link DerivationInfo}。 */
   readonly infos: readonly DerivationInfo[]
+  /**
+   * 荷载派生产生的**非阻断警告**（当前：gravity 线荷载的轴向分量按等效端节点力
+   * 施加——节点平衡一致，但杆件轴向内力分布是近似值）。
+   *
+   * 与 `infos` 分开：警告会经 `DerivedSummary` 下发给客户端"结果可能不是你
+   * 以为的那一份"提示，而 info 只是映射变化说明。
+   */
+  readonly warnings: readonly DerivationWarning[]
 }
 
 /**
@@ -6956,15 +7063,19 @@ function resolveCaseMassSource(args: {
  * **不**折进 `elementLoads.components`：温度是约束应变，`components` 是 N/m。
  * 温差按样式系数缩放，α 的缺省链与截面高度规则见 {@link appendTemperatureLoad}。
  *
- * **面荷载**在本层折算成壳单元的法向压力标量（`global-Z` 投影到单元法向、
- * `local-z` 直接取），同一壳的多条声明在**一个工况内逐条累加**，最后每个壳单元
- * 只产出一条 `ElementLoad`（见 {@link appendSurfaceLoad}）。
+ * **面荷载**在本层折算成壳单元的局部三分量 `[q1,q2,q3]`（`local-*` 直接取、
+ * `global-X/Y` 与 `gravity` 按壳局部系完整投影、`global-Z` 只取法向），同一壳的
+ * 多条声明在**一个工况内逐条累加**，最后每个壳单元只产出一条 `ElementLoad`
+ * （见 {@link appendSurfaceLoad}）。
  * **`behavior: 'load-only'` 的虚面**不派生壳：它的面荷载按单向 / 双向板规则
  * 换算成周边梁 / 柱的**真实折线**线荷载（双向板三角形 / 梯形，见
  * {@link appendLoadOnlySurfaceLoad}），同一根梁被多条声明加载时按两端集度累加，
  * 最后每个梁单元产出一条带 `ramp` 的 `ElementLoad`。
  * **全局方向线荷载仍然显式失败**：它需要单元局部轴（见 {@link LOCAL_LOAD_COMPONENT}），
  * 而派生层拿不到适配层的轴约定。静默丢弃任何一条都会得到"看起来正常、实际偏小"的结果。
+ * **`gravity` 线荷载**是例外：世界重力是常量，派生层用共享 `frameAxes` 完整分解；
+ * 横向进 `ElementLoad`、轴向折算成等效端节点力（IR `equivalentLoads` + `forces`），
+ * 见 {@link appendLineLoad}。
  *
  * **时程荷载**（`time-history` 的 `spec.loads`）原样转写进 IR 的 `timeSeries`（见
  * {@link deriveTimeSeries}）：时程分析的荷载不走样式展开，它是直接作用在
@@ -7154,6 +7265,8 @@ function deriveLoadCases(
   const seenNames = new Set<string>()
   /** 非阻断信息；随 DerivationResult 返回（见 DerivationInfo）。 */
   const infos: DerivationInfo[] = []
+  /** 荷载展开的非阻断警告（目前只有 gravity 线荷载的轴向等效）。 */
+  const loadWarnings: DerivationWarning[] = []
   /** 命名质量源（按名字，第一条同名生效；重名由文档校验器报）。 */
   const massSourceByName = new Map<string, MassSourceDef>()
   for (const massSource of massSources) {
@@ -7293,6 +7406,14 @@ function deriveLoadCases(
 
     const forces: LoadEntry[] = []
     const elementLoads: ElementLoad[] = []
+    /**
+     * 本工况的**等效端节点力**溯源（当前只有 gravity 线荷载的轴向分量）。
+     *
+     * 等效出来的力已同步写进 `forces`（求解只读那里）；本数组让 IR 自己说清
+     * "哪条荷载、哪段单元、折算成多少"，供审计 / 计算书 / 结果标签使用。
+     * 全是空时**不写键**（IR 的"没有等效"就是缺省，旧模型 `inputHash` 逐位不变）。
+     */
+    const equivalentLoads: EquivalentNodalLoad[] = []
     /** `(单元, 面)` → 本工况累计的实体面压力（N/m²；同面多条按 q 线性叠加）。 */
     const facePressures = new Map<string, ElementFacePressure>()
     /** 单元 id → 本工况的**唯一**温度荷载（内核 setElementTemperature 是覆盖语义）。 */
@@ -7431,6 +7552,10 @@ function deriveLoadCases(
               memberToElements,
               elementById,
               nodeCoords,
+              dofs,
+              forces,
+              equivalentLoads,
+              loadWarnings,
               elementLoads,
             )
             break
@@ -7602,6 +7727,9 @@ function deriveLoadCases(
       name,
       forces,
       elementLoads,
+      // 等效端节点力的溯源：空时不写键（"没有等效"就是缺省，旧模型哈希逐位不变）。
+      // 与 `forces` 同时出现：求解只读 `forces`，本字段只回答"它们从哪来"。
+      ...(equivalentLoads.length === 0 ? {} : { equivalentLoads: [...equivalentLoads] }),
       // 面压力单独一个字段（面编号定方向，没有局部三分量语义）；空 Map 时不写键，
       // 没有面压力的模型 IR / inputHash 逐位不变。
       ...(facePressures.size === 0 ? {} : { facePressures: [...facePressures.values()] }),
@@ -7630,7 +7758,7 @@ function deriveLoadCases(
     if (gravityTotal !== 0) gravityPatternsByCase.set(name, gravitySources)
   }
 
-  return { cases, gravityPatternsByCase, infos }
+  return { cases, gravityPatternsByCase, infos, warnings: loadWarnings }
 }
 
 /**
@@ -9521,7 +9649,7 @@ function deriveStageLoadCase(
     spec: { type: 'linear-static' },
   }
   // deriveLoadCases 会校验样式种类（prestress / moving → 显式失败）。
-  const { cases } = deriveLoadCases(
+  const { cases, warnings: stageLoadWarnings } = deriveLoadCases(
     [synthetic],
     ctx.patterns,
     ctx.members,
@@ -9535,6 +9663,9 @@ function deriveStageLoadCase(
     ctx.anchorContext,
     ctx.dofs,
   )
+  // 阶段工况的荷载警告同样并入派生结果：阶段里的 gravity 线荷载轴向等效
+  // 也是"内力分布近似"，不能因为走的是阶段路径就静默。
+  ctx.warnings.push(...stageLoadWarnings)
   const derived = cases[0]
   if (derived === undefined) {
     throw new Error(
@@ -10991,6 +11122,10 @@ export function deriveAnalysisModel(
     massSources,
   )
   const { gravityPatternsByCase } = derivedCases
+  // 荷载展开的非阻断警告并入总表（例如 gravity 线荷载轴向分量按等效端节点力：
+  // 节点平衡一致，但杆件轴向内力分布是近似值）。派生结果 / 快照 / 结果标签
+  // 都从这里读，不存在"只写进 IR 却没人提醒"的静默路径。
+  warnings.push(...derivedCases.warnings)
   assertSelfWeightMaterials(materialUse, derivedCases.cases, gravityPatternsByCase)
   assertShell3SelfWeight(elements, derivedCases.cases, gravityPatternsByCase)
   let cases = derivedCases.cases
