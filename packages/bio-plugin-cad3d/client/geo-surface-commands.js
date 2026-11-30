@@ -891,10 +891,12 @@ export const SURFACE_POLYSURFACE_COMMAND_ID = 'cad3d.surface.polysurface'
 /**
  * P274：曲线网建面（NetworkSrf）命令 id。
  *
- * 命令 id 保持既有 `network-srf`（P257 已登记为 native-only 阻塞项，p238 /
- * ribbon 版式与 p257 验收都按这个 id 断言）；本批把它从"始终禁用"改成
- * "sidecar 声明 networkSurface 后启用"。
+ * `cad3d.surface.network` 是 P274 的真实入口（按 native 握手
+ * `surfaceNetwork` 启用 / 禁用）；`network-srf` 是 P257 登记的旧 id，
+ * p238/ribbon/p257 验收仍按它断言，因此保留为**始终禁用**的兼容入口，
+ * 文案明确"已由新入口接管"，不再伪造第二个可点按钮。
  */
+export const SURFACE_NETWORK_COMMAND_ID = 'cad3d.surface.network'
 export const SURFACE_NETWORK_SRF_COMMAND_ID = 'cad3d.surface.network-srf'
 
 /** NetworkSrf 的曲线数量：2–4 条（2 条截面放样 / 3–4 条闭环填充）。 */
@@ -1564,14 +1566,24 @@ export function createGeoSurfaceCommands({
       'MatchSrf：能力表 surfaceMatch 为 native-only；wasm 未实现，本版本不伪造',
     ),
     command(
-      SURFACE_NETWORK_SRF_COMMAND_ID,
+      SURFACE_NETWORK_COMMAND_ID,
       '网格曲面…',
-      459,
+      458.5,
       'network-srf',
       networkReasonFor,
       () => actions.networkSrf(),
       'NetworkSrf：选中 2–4 条开放曲线，原生 sidecar 用 GeomFill（2 条截面放样 / 3–4 条 Coons 填充）建 B 样条面；' +
         '结果写成 polysurface 文档对象（一条 undo，端点不接/面无效 422，不伪造）',
+    ),
+    blockedCommand(
+      SURFACE_NETWORK_SRF_COMMAND_ID,
+      '网格曲面（旧入口）…',
+      459,
+      'network-srf',
+      '旧入口 cad3d.surface.network-srf 已由 cad3d.surface.network 接管（P274 native 能力 surfaceNetwork）；' +
+        '本入口始终禁用，不伪造结果；无 binary 时新入口的 disabledReason 会给出 BIO_OCCT_NATIVE_BIN 原因。',
+      '旧入口 cad3d.surface.network-srf：P274 native 能力 surfaceNetwork 已由同组「网格曲面…」' +
+        '（cad3d.surface.network）接管；本入口始终禁用，不伪造结果。',
     ),
   ]
 }

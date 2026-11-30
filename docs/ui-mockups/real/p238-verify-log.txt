@@ -1,5 +1,5 @@
 # P238 按曲线创建曲面真机验收日志
-时间：2026-11-30T08:01:41.427Z
+时间：2026-11-30T08:21:50.450Z
 端口：5292（BIO_PROFILE=arch-scheme）
 结果：PASS（91 / 91）
 
@@ -15,7 +15,7 @@ PASS 页面加载并同步 14 个夹具对象
 PASS 曲面页有「创建」组：6
 PASS 曲面页显示 6 条新创建命令
 PASS 旧点选建面命令保留在功能区（兼容）
-PASS 新命令排在旧点选命令之前（主入口）：["cad3d.surface.planar","cad3d.surface.extrude","cad3d.surface.revolve","cad3d.surface.loft","cad3d.surface.sweep","cad3d.surface.patch","cad3d.geo.surface","cad3d.geo.extrude-surface","cad3d.geo.revolve-surface","cad3d.geo.loft-surface","cad3d.geo.sweep-surface","cad3d.geo.patch-surface","cad3d.surface.sew","cad3d.surface.trim","cad3d.surface.join","cad3d.surface.polysurface","cad3d.surface.extract-face","cad3d.surface.explode","cad3d.surface.face-color-clear","cad3d.surface.split","cad3d.surface.polysurface-rebuild","cad3d.surface.trim-curve","cad3d.surface.untrim","cad3d.surface.offset-srf","cad3d.surface.shell","cad3d.surface.edge-srf","cad3d.surface.flip","cad3d.surface.rebuild","cad3d.surface.seam","cad3d.surface.blend","cad3d.surface.fillet-srf","cad3d.surface.match-srf","cad3d.surface.network-srf","cad3d.surface.fillet-edge","cad3d.surface.blend-edge","cad3d.surface.untrim-face","cad3d.surface.control-net","cad3d.surface.control-pole","cad3d.surface.control-net-rebuild","cad3d.surface.control-net-off","cad3d.surface.analysis-curvature","cad3d.surface.analysis-draft","cad3d.surface.analysis-section","cad3d.surface.analysis-stats","cad3d.surface.analysis-off"]
+PASS 新命令排在旧点选命令之前（主入口）：["cad3d.surface.planar","cad3d.surface.extrude","cad3d.surface.revolve","cad3d.surface.loft","cad3d.surface.sweep","cad3d.surface.patch","cad3d.geo.surface","cad3d.geo.extrude-surface","cad3d.geo.revolve-surface","cad3d.geo.loft-surface","cad3d.geo.sweep-surface","cad3d.geo.patch-surface","cad3d.surface.sew","cad3d.surface.trim","cad3d.surface.join","cad3d.surface.polysurface","cad3d.surface.extract-face","cad3d.surface.explode","cad3d.surface.face-color-clear","cad3d.surface.split","cad3d.surface.polysurface-rebuild","cad3d.surface.trim-curve","cad3d.surface.untrim","cad3d.surface.offset-srf","cad3d.surface.shell","cad3d.surface.edge-srf","cad3d.surface.flip","cad3d.surface.rebuild","cad3d.surface.seam","cad3d.surface.blend","cad3d.surface.fillet-srf","cad3d.surface.match-srf","cad3d.surface.network","cad3d.surface.network-srf","cad3d.surface.fillet-edge","cad3d.surface.blend-edge","cad3d.surface.untrim-face","cad3d.surface.control-net","cad3d.surface.control-pole","cad3d.surface.control-net-rebuild","cad3d.surface.control-net-off","cad3d.surface.analysis-curvature","cad3d.surface.analysis-draft","cad3d.surface.analysis-section","cad3d.surface.analysis-stats","cad3d.surface.analysis-off"]
 PASS 无选择时新命令禁用并给可行动原因：先选中 1 条闭合平面曲线（圆/椭圆/闭合多段线/闭合样条）。
 PASS 平面面对话框显示所选闭合曲线：选中曲线：1. cv-5（polyline）。平面面 = 1 条闭合平面曲线（外边界）。内核 planar 只支持单环；多选会内联报错、零写入。 平面面 v4 schema 没有 options 字段，因此不提供生成选项。
 PASS 平面面不显示生成选项（v4 schema 没有 options 字段）

@@ -223,6 +223,7 @@ test('命令表：S3+S4 固定 id + 建模页「曲面编辑」组', () => {
       'cad3d.surface.blend',
       'cad3d.surface.fillet-srf',
       'cad3d.surface.match-srf',
+      'cad3d.surface.network',
       'cad3d.surface.network-srf',
     ],
   )
@@ -853,7 +854,7 @@ test('P274 NetworkSrf 命令：能力可用时启用并调用 networkSrf 动作'
     state: geoState({ document: doc, selectedIds: curves.map((curve) => curve.id) }),
     nativeSurface: { nativeStatus: { available: true, surfaceNetwork: true } },
   })
-  const command = byId.get('cad3d.surface.network-srf')
+  const command = byId.get('cad3d.surface.network')
   assert.ok(command !== undefined)
   assert.equal(command.enabled(), true)
   assert.equal(command.disabledReason(), '')
@@ -861,11 +862,18 @@ test('P274 NetworkSrf 命令：能力可用时启用并调用 networkSrf 动作'
   assert.deepEqual(calls, ['networkSrf'])
 
   const disabled = makeHarness({ state: geoState({ document: doc }) }).byId.get(
-    'cad3d.surface.network-srf',
+    'cad3d.surface.network',
   )
   assert.equal(disabled.enabled(), false)
   assert.match(disabled.disabledReason(), /surfaceNetwork/)
   assert.match(disabled.disabledReason(), /native/i)
+
+  // 旧 id 保留为兼容入口：始终禁用，p257/p238 的断言口径不变。
+  const legacy = byId.get('cad3d.surface.network-srf')
+  assert.ok(legacy !== undefined)
+  assert.equal(legacy.enabled(), false)
+  assert.match(legacy.disabledReason(), /surfaceNetwork/)
+  assert.match(legacy.disabledReason(), /native/i)
 })
 
 test('P274 resolveNetworkSurfaceSpec：2/3/4 条开放曲线；4 条给 uCount=2', () => {

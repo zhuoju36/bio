@@ -4,7 +4,8 @@
 > **原生实际绑定**：sidecar 的 `networkSurface` 方法用 OCCT `GeomFill_NSections`
 > （2 条截面）与 `GeomFill_ConstrainedFilling`（3–4 条闭环 Coons 填充）生成
 > B 样条面，返回 BRep/面积/valid/网格；HTTP、Node 客户端与
-> `cad3d.surface.network-srf` 命令全部走同一条链路。
+> `cad3d.surface.network` 命令全部走同一条链路（旧 id `cad3d.surface.network-srf`
+> 保留为始终禁用的兼容入口，见 §2.4）。
 > 关联：[p257-surface-advanced.md](p257-surface-advanced.md)、
 > [native-occt-k3.md](native-occt-k3.md)、[p269-polysurface-fillet.md](p269-polysurface-fillet.md)。
 
@@ -87,7 +88,7 @@ result.bytes      // OCCT BREP 文本，可 restoreGeoBrep
 `NativeOcctKernel.buildNetworkSurface(spec)` 是内核扩展方法。旧 sidecar 未声明
 能力时，客户端在发请求前报 `sidecar-capability-missing` / `solid-kernel-unavailable`。
 
-### 2.4 命令 `cad3d.surface.network-srf`
+### 2.4 命令 `cad3d.surface.network`
 
 - 选中 2–4 条**开放**曲线 → 命令可用（能力来自原生 status，不要求 wasm 内核）；
 - 4 条传 `uCount:2`（2×2 曲线网）；3 条单闭环；2 条截面放样；
@@ -96,6 +97,9 @@ result.bytes      // OCCT BREP 文本，可 restoreGeoBrep
 - 失败：toast 原文，文档零写入（不建残对象）；
 - 无 binary：按钮禁用，`disabledReason` 带 `surfaceNetwork` 与 `native` 原文，
   不发请求、不伪造面。
+- **兼容旧 id**：`cad3d.surface.network-srf`（P257 登记的占位命令）保留在
+  「高级编辑」组，始终禁用并在原因里指向新入口；p257/p238 的旧断言不破。
+  P274 不删除旧 id，但唯一可点入口是 `cad3d.surface.network`。
 
 ## 3. 实测数字（真机 OCCT 7.9.1）
 
