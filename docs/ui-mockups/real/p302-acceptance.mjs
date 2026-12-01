@@ -10,7 +10,7 @@
  *  ③ Ribbon 曲线页去掉「（绘制）」但命令 id 不变；
  *  ④ UI 文字默认不可选中，AI 对话/命令历史例外；
  *  ⑤ 文件页只剩一个「新建」大按钮，新增「另存为」并验证真实落盘路径；
- *  ⑥ 三维交换组 STL 导入/导出是小按钮；
+ *  ⑥ 三维交换组**没有**新增 STL 入口（P308 移除 P302 新增的两条小按钮）；
  *  ⑦ 管理页独立承载图层/编组/块；
  *  ⑧ 视图页独立「可见性」组承载隐藏/隔离/显示全部/显示选中；
  *  ⑨ 顶部栏加高后，窄窗横向滚动时一列仍完整显示三个小按钮；
@@ -201,27 +201,18 @@ async function main() {
       'cad3d.geo.export-3dm',
       'cad3d.geo.import-dxf',
       'cad3d.geo.export-dxf',
-      'cad3d.import.stl',
-      'cad3d.export.stl',
     ]
     expect(
       exchangeRequired.every((id) => exchangeIds.includes(id)),
-      '三维交换组包含 STEP / 3dm / DXF / STL',
+      '三维交换组包含 STEP / 3dm / DXF',
       exchangeIds.join(','),
     )
+    // P308：P302 新增的 STL 小按钮整条移除（用户要求"只改小"，不是新增入口）；
+    // 网格页既有的导入/导出仍在，不在这个三维交换组里重复。
     const stlButtons = initial.buttons.filter(
       (button) => button.id === 'cad3d.import.stl' || button.id === 'cad3d.export.stl',
     )
-    expect(
-      stlButtons.length === 2 && stlButtons.every((button) => button.size === 'small'),
-      'STL 导入/导出是小按钮',
-      JSON.stringify(stlButtons.map((button) => [button.id, button.size])),
-    )
-    expect(
-      stlButtons.every((button) => Math.round(button.height) === 22),
-      'STL 小按钮高度 = 22px',
-      JSON.stringify(stlButtons.map((button) => button.height)),
-    )
+    expect(stlButtons.length === 0, '三维交换组不含新增的 STL 入口', JSON.stringify(stlButtons.map((button) => button.id)))
     const stepButtons = initial.buttons.filter(
       (button) => button.id === 'cad3d.import.step' || button.id === 'cad3d.export.step',
     )
@@ -348,22 +339,32 @@ async function main() {
     expect(select.history === 'text', '命令历史保留可选中')
 
     /* ── 4. 左栏顶边 / 快捷键 ───────────────────────────── */
+    // 右栏自 7f948799 起固定有「属性/分析/结果/工作区」标题行（标签栏），
+    // 所以"顶边对齐"的口径是**左栏内容 ↔ 右栏标题行**；右栏内容体在标题行
+    // 之下（这正是 P303 右栏四标签的布局），不再拿体区顶边去比。
     const leftRight = await page.evaluate(() => {
       const top = document.querySelector('.bio-rail-top')
       const left = document.querySelector('.bio-slot-left .bio-slot-body')
-      const right = document.querySelector('.bio-slot-right .bio-slot-body')
+      const rightHead = document.querySelector('.bio-slot-right .bio-slot-head')
+      const rightBody = document.querySelector('.bio-slot-right .bio-slot-body')
       return {
         topHeight: top?.getBoundingClientRect().height ?? 0,
         topHidden: top?.hidden === true,
         leftTop: left?.getBoundingClientRect().top ?? 0,
-        rightTop: right?.getBoundingClientRect().top ?? 0,
+        rightHeadTop: rightHead?.getBoundingClientRect().top ?? 0,
+        rightBodyTop: rightBody?.getBoundingClientRect().top ?? 0,
       }
     })
     expect(leftRight.topHidden || leftRight.topHeight === 0, '没有工作区时左栏顶行不占空白', JSON.stringify(leftRight))
     expect(
-      Math.abs(leftRight.leftTop - leftRight.rightTop) <= 1,
-      '左/右栏内容顶边对齐',
-      `${leftRight.leftTop} / ${leftRight.rightTop}`,
+      Math.abs(leftRight.leftTop - leftRight.rightHeadTop) <= 1,
+      '左栏内容与右栏标题行顶边对齐',
+      `${leftRight.leftTop} / ${leftRight.rightHeadTop}`,
+    )
+    expect(
+      leftRight.rightBodyTop > leftRight.rightHeadTop,
+      '右栏标题行（标签栏）占位、内容体在其下',
+      `${leftRight.rightBodyTop} / ${leftRight.rightHeadTop}`,
     )
 
     const beforeShortcut = await page.evaluate(() => ({

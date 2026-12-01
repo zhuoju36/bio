@@ -1,0 +1,96 @@
+演示服务 PID=755057（端口 5460，数据 /tmp/p308-acc-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5460
+演示服务已启动：http://127.0.0.1:5460/
+PASS 演示服务启动（BIO_PROFILE=struct）
+PASS Ribbon「钢结构」页签存在
+PASS 右栏没有「钢结构设计」标签（加载后）：属性 / 分析 / 结果
+PASS 钢结构客户端 bundle 独立下发：200
+PASS Ribbon「钢结构」8 条命令：steel.run,steel.results,steel.cloud,steel.export,steel.limits,steel.preferences,steel.groups,steel.overrides
+PASS 运行/结果/云图/限制/导出都从 Ribbon 进入：steel.run,steel.results,steel.cloud,steel.export,steel.limits,steel.preferences,steel.groups,steel.overrides
+PASS 打开 steel-frame 夹具（3 根 H 型钢构件）
+PASS 真机 femrs 求解完成
+PASS 钢结构状态读到 3 根构件（求解已就绪）：3
+PASS steel.run 打开结果**对话框**（不是右栏面板）
+PASS 对话框有 控制项/结果表/D-C 云图/体系限制 四个页签
+PASS 结果对话框打开时右栏仍无钢结构标签：属性 / 分析 / 结果 / 工作区
+PASS 控制项表 3 行
+PASS 结果表 3×7×2=42 行（沿用原逻辑）
+PASS 关闭对话框后无残留
+PASS 关闭后画布/右栏没有结果面板残留
+PASS steel.results 打开结果表对话框（42 行）
+PASS steel.cloud 对话框 D/C 云图 3 条构件线
+PASS steel.limits 打开体系/限制对话框（层间位移提示）
+PASS 导出对话框仍在（CSV/Markdown/HTML）
+PASS 切回门式刚架夹具（恒载 / 风载）
+PASS 求解后结果当前工况 = 恒载（文档顺序）：恒载
+PASS 尚无预览工况（不冒充用户选择）
+PASS 打开点荷载：画布真的画出点荷载符号
+PASS 荷载页下拉写 previewCaseName = 风载：风载
+PASS 切荷载显示工况**不改变**结果当前工况（caseName 仍恒载）：恒载
+PASS 画布荷载按预览工况风载展开（loadDiagnostics.caseName）：风载
+PASS 切预览后画布真的重画为风载（方向分布 重力0/全局1）：{"gravity":0,"global":1,"local":0,"unknown":0}
+PASS 结果页下拉切到基本组合
+PASS 切结果工况**不改变**荷载预览工况：风载
+PASS 画布荷载仍按风载预览（与结果工况解耦）：风载
+PASS 刷新后 previewCaseName 仍是风载（localStorage）：风载
+PASS 刷新后结果工况不来自预览偏好（两条状态不串联）：恒载
+PASS 旧偏好 caseName → previewCaseName 迁移：恒载
+PASS 迁移后荷载显示用迁移值：恒载
+PASS 钢结构 / 荷载预览段 0 console error
+PASS 切换到 modeling profile（三维 CAD）：{"ok":true,"profile":{"id":"modeling","name":"三维建模","description":"纯三维建模：AI + 三维 CAD；插件组合与建筑方案一致，不含建筑专业语义"},"clientModules":[{"id":"bio-plugin-ai","client":"/pl
+PASS Ribbon 无新增「导入 STL…」入口
+PASS Ribbon 无新增「导出 STL…」入口
+PASS STEP 导入入口保留
+PASS 3DM 入口保留
+PASS DXF 入口保留
+PASS modeling profile Ribbon 已装配：文件,编辑,管理,视图,曲线,曲面,实体,网格,SDF,注释,变换,工具
+PASS 真机 0 pageerror
+PASS 0 非预期 console error（profile 切换 503 除外）
+
+合计：45/45 通过
+
+PASS 演示服务启动（BIO_PROFILE=struct）
+PASS Ribbon「钢结构」页签存在
+PASS 右栏没有「钢结构设计」标签（加载后）
+PASS 钢结构客户端 bundle 独立下发
+PASS Ribbon「钢结构」8 条命令
+PASS 运行/结果/云图/限制/导出都从 Ribbon 进入
+PASS 打开 steel-frame 夹具（3 根 H 型钢构件）
+PASS 真机 femrs 求解完成
+PASS 钢结构状态读到 3 根构件（求解已就绪）
+PASS steel.run 打开结果**对话框**（不是右栏面板）
+PASS 对话框有 控制项/结果表/D-C 云图/体系限制 四个页签
+PASS 结果对话框打开时右栏仍无钢结构标签
+PASS 控制项表 3 行
+PASS 结果表 3×7×2=42 行（沿用原逻辑）
+PASS 关闭对话框后无残留
+PASS 关闭后画布/右栏没有结果面板残留
+PASS steel.results 打开结果表对话框（42 行）
+PASS steel.cloud 对话框 D/C 云图 3 条构件线
+PASS steel.limits 打开体系/限制对话框（层间位移提示）
+PASS 导出对话框仍在（CSV/Markdown/HTML）
+PASS 切回门式刚架夹具（恒载 / 风载）
+PASS 求解后结果当前工况 = 恒载（文档顺序）
+PASS 尚无预览工况（不冒充用户选择）
+PASS 打开点荷载：画布真的画出点荷载符号
+PASS 荷载页下拉写 previewCaseName = 风载
+PASS 切荷载显示工况**不改变**结果当前工况（caseName 仍恒载）
+PASS 画布荷载按预览工况风载展开（loadDiagnostics.caseName）
+PASS 切预览后画布真的重画为风载（方向分布 重力0/全局1）
+PASS 结果页下拉切到基本组合
+PASS 切结果工况**不改变**荷载预览工况
+PASS 画布荷载仍按风载预览（与结果工况解耦）
+PASS 刷新后 previewCaseName 仍是风载（localStorage）
+PASS 刷新后结果工况不来自预览偏好（两条状态不串联）
+PASS 旧偏好 caseName → previewCaseName 迁移
+PASS 迁移后荷载显示用迁移值
+PASS 钢结构 / 荷载预览段 0 console error
+PASS 切换到 modeling profile（三维 CAD）
+PASS Ribbon 无新增「导入 STL…」入口
+PASS Ribbon 无新增「导出 STL…」入口
+PASS STEP 导入入口保留
+PASS 3DM 入口保留
+PASS DXF 入口保留
+PASS modeling profile Ribbon 已装配
+PASS 真机 0 pageerror
+PASS 0 非预期 console error（profile 切换 503 除外）

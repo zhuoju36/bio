@@ -194,37 +194,5 @@ export function createCad3dCommands({ getState, notify, refreshRibbon, actions }
         hint: '把当前三维模型导出为 STEP 文件',
       },
     ),
-    // P302：三维交换组里的 STL 用小按钮；复用网格导入/导出提示会话，
-    // 只是把 format 预置为 stl（导入仍按扩展名兜底，导出可直接 Enter）。
-    command(
-      'cad3d.import.stl',
-      '导入 STL…',
-      'file',
-      'cad3d-exchange',
-      '三维交换',
-      60,
-      'import',
-      () => actions.importStl(),
-      {
-        size: 'small',
-        requiresKernel: false,
-        hint: '选择 .stl 文件，导入为网格文档对象（一条 undo）',
-      },
-    ),
-    command(
-      'cad3d.export.stl',
-      '导出 STL…',
-      'file',
-      'cad3d-exchange',
-      '三维交换',
-      70,
-      'export',
-      () => actions.exportStl(),
-      {
-        size: 'small',
-        requiresKernel: false,
-        hint: '选中 1 个网格，导出为 STL（文件名用内核返回名）',
-      },
-    ),
   ]
 }
