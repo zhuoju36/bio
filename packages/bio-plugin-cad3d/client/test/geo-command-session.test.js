@@ -89,6 +89,7 @@ function harness(initialSelection = []) {
     runs: [],
     notified: [],
     refreshed: 0,
+    dockOpened: 0,
   }
   box.subState = { mode: false, subMode: 'face', selections: [] }
   box.state.selectedIds = [...initialSelection]
@@ -123,6 +124,12 @@ function harness(initialSelection = []) {
     setPrompt: (prompt) => calls.prompts.push(prompt),
     clearPrompt: () => {
       calls.cleared += 1
+    },
+    // P309：进入选择阶段要把底部 dock 切到「命令」标签（提示/选项/输入都在
+    // 那一栏）；这里只记录调用，DOM 动作由真机验收覆盖。
+    openDock: () => {
+      calls.dockOpened += 1
+      return true
     },
     getViewport: () => ({ setHint: (text) => calls.hints.push(text) }),
     notify: (message, kind) => calls.notified.push({ message, kind }),
@@ -295,6 +302,25 @@ test('进入选择阶段：保存原选择、写 dock 提示、选择非空但�
   assert.equal(startedEmpty.count, 0)
   assert.match(empty.calls.prompts.at(-1).text, /请选择几何对象/)
   assert.equal(empty.controller.state().error, '')
+})
+
+test('P309：进入选择阶段自动打开「命令」标签；未进入/忙碌时不打开', () => {
+  const box = harness([])
+  assert.equal(box.calls.dockOpened, 0)
+  startDelete(box)
+  assert.equal(box.calls.dockOpened, 1, 'awaitSelection 一进入就切命令标签（提示/选项可见）')
+  box.controller.cancel()
+
+  // 忙碌时 start 提前返回，不能把 dock 从用户当前标签切走。
+  box.state.busy = true
+  const busy = startDelete(box)
+  assert.equal(busy.ok, false)
+  assert.equal(box.calls.dockOpened, 1, '忙碌拒绝启动不切标签')
+  // 缺命令 id 同样不进入、不切标签。
+  box.state.busy = false
+  const invalid = box.controller.start({ title: '删除', spec: DELETE_SPEC })
+  assert.equal(invalid.ok, false)
+  assert.equal(box.calls.dockOpened, 1, '缺命令 id 不切标签')
 })
 
 test('点选：无修饰替换、Shift 加选、Ctrl 减选；空白无修饰清空', () => {
