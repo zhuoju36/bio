@@ -1,0 +1,79 @@
+演示服务启动（BIO_PROFILE=struct）：http://127.0.0.1:41789/
+PASS ① 门式刚架打开（模型树 / 画布就绪）
+PASS ① 分析 → 求解完成（run 且 stale=false）
+PASS ① 底栏结果表走统一 Table
+PASS ① 底栏结果表仍是虚拟窗口：bio-ui-table bio-ui-table--virtual bio-ui-table--columns bio-ui-table--sticky
+PASS ① 底栏结果表启用列布局：bio-ui-table bio-ui-table--virtual bio-ui-table--columns bio-ui-table--sticky
+PASS ① 底栏结果表保留 6 列：6
+PASS ① colgroup = 6 数据列 + 1 填充列：7
+PASS ① 每列都有分隔线与列菜单：6/6
+PASS ① 填充列吸收剩余宽度：4
+PASS ① 单级表头仍是粘性表头（列布局不覆盖 position）：sticky
+PASS ① 底栏表只挂可见窗口行：3
+PASS ① 找到工况列
+PASS ① 拖拽第一列 +50px 生效：140 → 190
+PASS ① 列布局持久化 schema version=1：1
+PASS ① 持久化列宽 = 实际列宽：{"case":190,"maxDisplacement":180,"displacementAt":160,"maxMoment":180,"momentAt":160,"reaction":180}
+PASS ① 初始无隐藏列
+PASS ① 列菜单列出全部叶子列：✓工况 / ✓最大位移 / ✓位置 / ✓最大弯矩 / ✓位置 / ✓支座反力
+PASS ① 菜单隐藏「支座反力」后少一列：5
+PASS ① 数据行同步少一个单元格：6
+PASS ① 隐藏列写入持久化：["reaction"]
+PASS ① 刷新后结果表重新挂载
+PASS ① 刷新后列宽保持：190 → 190
+PASS ① 刷新后隐藏列保持：case,maxDisplacement,displacementAt,maxMoment,momentAt
+PASS ① 菜单可重新显示隐藏列：6
+PASS ① 显示后列 key 回到结果表
+PASS ① 拖拽向左夹到 minWidth=48：48
+PASS ① 双击分隔线自适应（48 → 内容宽度）：95
+PASS ① 自适应后单元格内容不再被裁切
+PASS ① 键盘 Enter 走「增加列宽」+16px：190 → 206
+PASS ① 菜单选择后关闭 aria-expanded=false
+PASS ① 菜单关闭后焦点回到列菜单按钮：case
+PASS ① 多次列操作后仍是虚拟窗口：3
+PASS ① 列操作后列数恢复：6
+PASS ① struct 阶段 0 pageerror / console error
+演示服务启动（BIO_PROFILE=struct）：http://127.0.0.1:44761/
+PASS ② colgroup = 3 数据列 + 1 填充列：4
+PASS ② 恰好一个填充列：1
+PASS ② 列宽不写内联 width 属性/样式（只用 CSS 变量）：0
+PASS ② 初始列宽经 --bio-table-col-width 下发：160px,200px,220px,
+PASS ② 每列分隔线/菜单齐全：3/3
+PASS ② 10k 行只挂可见窗口行：20
+PASS ② 拖拽 +60px 后列宽精确为 220：220
+PASS ② 持久化 schema version=1：1
+PASS ② 持久化列宽 px：{"name":220,"force":200,"note":220}
+PASS ② 第二列拖大后仍是显式像素宽：800
+PASS ② 溢出时其余列不被压成 0：[220,800,220]
+PASS ② 列宽之和超出容器时横向滚动：1240/900
+PASS ② 表宽随列宽之和增长：1240/900
+PASS ② 拖到负值夹到 minWidth=48：48
+PASS ② 拖到超远夹到 maxWidth=960：960
+PASS ② 备注列先压到 minWidth=48
+PASS ② 双击自适应在 min/max 之间：282
+PASS ② 自适应后备注内容不裁切：282/282
+PASS ② 菜单隐藏「内力」后表头少一列：2
+PASS ② 数据行同步少一个单元格（含填充单元格）：3
+PASS ② hiddenColumns API 返回隐藏列：["force"]
+PASS ② 隐藏列后仍是虚拟窗口：22
+PASS ② API 隐藏全部时至少保留一列：2/1
+PASS ② 隐藏列重绘后焦点仍在原行：r5000
+PASS ② 重绘后仍是窗口行：25
+PASS ② 键盘菜单「增加列宽」+16px：160 → 176
+PASS ② 键盘选择后菜单关闭
+PASS ② 键盘菜单关闭后焦点回到按钮
+PASS ② 重建后隐藏列恢复：["note"]
+PASS ② 重建后列宽恢复：333
+PASS ② 重建后 col 变量恢复：176px,333px,
+PASS ② 重建后可见列数恢复：2
+PASS ② 多级表头分组列 colspan=2：2
+PASS ② 顶层叶子列 rowspan=2：2
+PASS ② 多级表头 + 虚拟窗口只挂可见行：21
+PASS ② 多级表头只有叶子列可排序：3
+PASS ② 多级表头叶子列排序生效：0
+PASS ② 多级表头叶子列 aria-sort=ascending：ascending
+PASS ② 隐藏分组内叶子列后 colspan 回到 1：null/3/3
+PASS ② 隐藏分组 key 展开成叶子列：["ux","uy"]
+PASS ② harness 阶段 0 pageerror / console error
+
+P329 真机验收：75 / 75 通过
