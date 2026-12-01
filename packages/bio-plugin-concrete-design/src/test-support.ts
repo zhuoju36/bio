@@ -1,0 +1,206 @@
+/**
+ * 测试夹具：一份最小但**结构正确**的混凝土框架文档 + 求解结果 + 派生模型。
+ *
+ * 只用于测试。刻意不调用 `StructModelStore` / 求解器：设计站要验证的是
+ * 「读已有结果 → 采样 → 公式」，不是再派生一遍；用假结果可以把端力/组合
+ * 钉到精确的手算输入上。
+ *
+ * 文档对象用 `as unknown as ProjectDocument` 收窄：本夹具只填设计站真正读的
+ * 字段，不复制整份 schema（那会让夹具随 schema 升版漂移，且与设计逻辑无关）。
+ */
+
+import { FORMAT_VERSION, CONVENTIONS } from '@building-in-one/bio-struct-analysis'
+import type {
+  AnalysisElement,
+  AnalysisModel,
+  AnalysisNode,
+  CaseResult,
+  DocumentMember,
+  FrameSectionDef,
+  MaterialDef,
+  ProjectDocument,
+  SolveResult,
+} from '@building-in-one/bio-struct-analysis'
+
+import type { ConcreteAnalysisPort, ConcreteAnalysisRun, ConcreteDerivedModel } from './design.ts'
+
+/** 12 元组端力（局部坐标，i 端 + j 端）。 */
+export type LocalTuple = readonly [
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+]
+
+/** 夹具选项。 */
+export interface TestDocumentOptions {
+  readonly columnSection?: FrameSectionDef
+  readonly beamSection?: FrameSectionDef
+  readonly material?: MaterialDef
+  readonly columnLength?: number
+  readonly beamLength?: number
+  readonly combinations?: readonly string[]
+}
+
+const RECT_COLUMN: FrameSectionDef = { id: 10, name: '矩形 500×500', shape: 'rect', params: { b: 0.5, h: 0.5 } }
+const RECT_BEAM: FrameSectionDef = { id: 11, name: '矩形 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }
+const CONCRETE_C30: MaterialDef = { id: 20, name: 'C30', kind: 'concrete', E: 3e10, nu: 0.2, density: 2500 }
+
+/** 一根竖向柱 + 一根水平梁。 */
+export function testDocument(options: TestDocumentOptions = {}): ProjectDocument {
+  const columnLength = options.columnLength ?? 3
+  const beamLength = options.beamLength ?? 6
+  const frameSections: FrameSectionDef[] = [
+    options.columnSection ?? RECT_COLUMN,
+    options.beamSection ?? RECT_BEAM,
+  ]
+  const materials: MaterialDef[] = [options.material ?? CONCRETE_C30]
+  const members: DocumentMember[] = [
+    {
+      id: 1,
+      kind: 'frame',
+      name: '柱-1',
+      points: [
+        [0, 0, 0],
+        [0, 0, columnLength],
+      ],
+      sectionId: 10,
+      materialId: 20,
+    },
+    {
+      id: 2,
+      kind: 'frame',
+      name: '梁-1',
+      points: [
+        [0, 0, columnLength],
+        [beamLength, 0, columnLength],
+      ],
+      sectionId: 11,
+      materialId: 20,
+    },
+  ]
+  return {
+    formatVersion: FORMAT_VERSION,
+    guid: 'test-concrete-doc',
+    name: '混凝土手算例题',
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: [],
+    codes: ['GB 50010-2010'],
+    nextId: 30,
+    members,
+    frameSections,
+    surfaceSections: [],
+    materials,
+    groups: [],
+    supports: [],
+    patterns: [],
+    loadCases: [],
+    loadCombinations: (options.combinations ?? ['C1', 'C2']).map((name) => ({
+      name,
+      kind: 'linear-add' as const,
+      factors: {},
+    })),
+    analysisConfig: {
+      discretization: { segmentsPerMember: 1 },
+      assumptions: { shearDeformation: false, geometricallyNonlinear: false },
+    },
+  } as unknown as ProjectDocument
+}
+
+function endForcesTable(column: LocalTuple, beam: LocalTuple): CaseResult['localEndForces'] {
+  return {
+    values: Float64Array.from([...column, ...beam]),
+    offsets: Uint32Array.from([0, 12, 24]),
+    elementIds: Uint32Array.from([1, 2]),
+    bases: ['local', 'local'],
+    types: ['frame3d', 'frame3d'],
+  }
+}
+
+/**
+ * 组合 C1：
+ *  - 柱：N=−800 kN、Mx=+300 kN·m（两端同号 = 单曲率，3m 柱长细比 20.8 < 22 可通过 6.2.3）；
+ *  - 梁：Mx=+200 kN·m（两端同号、无剪力，M 沿杆长常量）。
+ *
+ * 端力元组 → 截面内力：i 端 N=−tuple[0]、My=−tuple[4]；j 端 N=tuple[6]、My=tuple[10]；
+ * 柱取 N=−800 kN（tuple[0]=+800e3）、Mx=+300，故 i/j 端 tuple[4]/tuple[10]=−300e3/+300e3。
+ * 梁取 Mx=+200，故 i 端 tuple[4]=−200e3、j 端 tuple[10]=+200e3（同号）。
+ */
+const C1_COLUMN: LocalTuple = [800e3, 0, 0, 0, -300e3, 0, -800e3, 0, 0, 0, 300e3, 0]
+const C1_BEAM: LocalTuple = [0, 0, 0, 0, -200e3, 0, 0, 0, 0, 0, 200e3, 0]
+
+/** 组合 C2：柱轴力更小、梁弯矩更小，便于观察包络。 */
+const C2_COLUMN: LocalTuple = [600e3, 0, 0, 0, -200e3, 0, -600e3, 0, 0, 0, 200e3, 0]
+const C2_BEAM: LocalTuple = [0, 0, 0, 0, -100e3, 0, 0, 0, 0, 0, 100e3, 0]
+
+/** 假求解结果：两条组合。 */
+export function testRun(inputHash = 'hash-concrete-1', column: LocalTuple = C1_COLUMN, beam: LocalTuple = C1_BEAM): ConcreteAnalysisRun {
+  const result: SolveResult = {
+    cases: {},
+    combinations: {
+      C1: { localEndForces: endForcesTable(column, beam) },
+      C2: { localEndForces: endForcesTable(C2_COLUMN, C2_BEAM) },
+    },
+    provenance: { solverId: 'test', inputHash, elapsedMs: 1, ranAt: new Date(0).toISOString() },
+    statuses: {},
+    problems: {},
+  } as unknown as SolveResult
+  return { inputHash, result }
+}
+
+/** 假派生模型：两个 frame3d 单元，共享中间结点。 */
+export function testDerived(columnLength = 3, beamLength = 6): ConcreteDerivedModel {
+  const nodes: AnalysisNode[] = [
+    { id: 1, coords: [0, 0, 0] },
+    { id: 2, coords: [0, 0, columnLength] },
+    { id: 3, coords: [beamLength, 0, columnLength] },
+  ]
+  const elements: AnalysisElement[] = [
+    { id: 1, type: 'frame3d', nodes: [1, 2] },
+    { id: 2, type: 'frame3d', nodes: [2, 3] },
+  ]
+  const model: AnalysisModel = { dofs: 6, nodes, elements }
+  return {
+    model,
+    memberToElements: new Map([
+      [1, [1]],
+      [2, [2]],
+    ]),
+  }
+}
+
+/** 可变分析端口：测试里可以替换结果/文档以验证过期与错误路径。 */
+export function fakeAnalysis(options: {
+  readonly document?: ProjectDocument
+  readonly run?: ConcreteAnalysisRun | undefined
+  readonly derived?: ConcreteDerivedModel | undefined
+} = {}): ConcreteAnalysisPort & {
+  documentValue: ProjectDocument
+  runValue: ConcreteAnalysisRun | undefined
+  derivedValue: ConcreteDerivedModel | undefined
+} {
+  const port = {
+    documentValue: options.document ?? testDocument(),
+    runValue: 'run' in options ? options.run : testRun(),
+    derivedValue: 'derived' in options ? options.derived : testDerived(),
+    document() {
+      return port.documentValue
+    },
+    result() {
+      return port.runValue
+    },
+    derivedModel() {
+      return port.derivedValue
+    },
+  }
+  return port
+}

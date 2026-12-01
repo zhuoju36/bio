@@ -1,0 +1,984 @@
+/**
+ * 设计站编排：**读结构模型 + 分析结果 + 组合 → 逐构件/逐站/逐组合验算**。
+ *
+ * ## 只读公开结果，不求解
+ *
+ * 本模块接收一个窄接口 {@link ConcreteAnalysisPort}（由插件在
+ * `ctx.structAnalysis` 上取 document/result/derivedModel），**不调用 `run()`**：
+ * 运行验算只能由用户点 Ribbon「运行验算」触发（HTTP `/api/concrete/run`），
+ * AI 工具不暴露本入口（任务硬约束）。
+ *
+ * ## 结果绑定
+ *
+ * 结果与 `AnalysisRun.inputHash` 绑定：文档/荷载/组合一变，
+ * `analysis.result()` 会返回 `undefined`（工作台的过期判定），本模块随即抛
+ * 可操作错误。不拿旧结果凑合。
+ *
+ * ## 首版范围（入口显式拒绝，不静默近似）
+ *
+ *  - 只做 `kind === 'frame'` 的两结点构件；
+ *  - 截面只做文档 `shape: 'rect'` 或覆盖项 b/h；圆形、型钢混凝土、T/I 形、
+ *    箱形、组合截面一律整根跳过并给原因；
+ *  - 材料必须是 `kind: 'concrete'`；
+ *  - 只做单向受弯/单向偏心受压：弱轴弯矩或弱轴剪力超过强轴 5% 的站显式
+ *    skipped；梁轴力为显著拉力、柱轴力为拉/零也 skipped；
+ *  - 二阶效应未实现：柱长细比超过 GB 50010-2010 6.2.3 条件时，该组合
+ *    **整条跳过**并给原因；不静默用一阶内力配筋；
+ *  - 节点、抗扭、疲劳、裂缝、挠度、预应力、型钢混凝土列入 systemChecks。
+ */
+
+import { frameAxes, localBasisEndForces } from '@building-in-one/bio-struct-analysis'
+import type {
+  AnalysisModel,
+  CaseResult,
+  DocumentMember,
+  FrameSectionDef,
+  MaterialDef,
+  ProjectDocument,
+  SolveResult,
+} from '@building-in-one/bio-struct-analysis'
+
+import { foldChecks, runChecksForStation, systemChecks } from './checks.ts'
+import type { CheckMember, StationForces } from './checks.ts'
+import {
+  beamMaxAreaByXiB,
+  beamMaxLongitudinalRatio,
+  beamMinLongitudinalRatio,
+  beamStirrupLimits,
+  columnMaxLongitudinalRatio,
+  columnMinLongitudinalRatio,
+  columnStirrupLimits,
+} from './codes.ts'
+import type { CheckStatus, ConcreteCheckResult } from './types.ts'
+import {
+  alpha1Of,
+  beta1Of,
+  concreteStrength,
+  epsilonCuOf,
+  rebarStrength,
+  xiBOf,
+} from './materials.ts'
+import type { ConcreteStrength, RebarStrength } from './materials.ts'
+import {
+  concreteGradeNumber,
+  isHrb400,
+  rectSpecOfDocumentParams,
+  resolveMemberDesign,
+} from './preferences.ts'
+import { recommendLongitudinalBars, recommendStirrups } from './recommend.ts'
+import { findFrameSection, resolveRectSection, withEffectiveDepth } from './sections.ts'
+import type { RectSection, SectionOutcome } from './sections.ts'
+import { detectSeismicCombination } from './seismic.ts'
+import {
+  combinationLineLoads,
+  sampleStationForces,
+  sectionForcesFromTuple,
+} from './stations.ts'
+import type { SamplingOutcome, SectionEndForces } from './stations.ts'
+import type {
+  BarRecommendation,
+  ConcreteDesignResult,
+  ConcreteDesignSummary,
+  ConcreteMemberResult,
+  ConcreteMemberSummary,
+  ConcretePreferences,
+  ConcreteSidecar,
+  ConcreteStationResult,
+  DesignFields,
+  GoverningCheck,
+  SeismicGrade,
+  SkippedMember,
+  StationCombinationResult,
+  StirrupRecommendation,
+} from './types.ts'
+
+/** `analysis.result()` 的最小结构（不 import workbench 的类型，保持解耦）。 */
+export interface ConcreteAnalysisRun {
+  readonly inputHash: string
+  readonly result: SolveResult
+}
+
+/** 派生模型的最小结构。 */
+export interface ConcreteDerivedModel {
+  readonly model: AnalysisModel
+  readonly memberToElements: ReadonlyMap<number, readonly number[]>
+}
+
+/**
+ * 本插件对结构编排服务的**窄依赖**。
+ *
+ * 用结构化类型而不是 `StructAnalysisService`：插件只需要四个只读方法，
+ * 依赖整张服务面会把插件与工作台的演进绑死；更重要的是——不 import
+ * workbench 包，基础结构包就不可能反向 import 本插件（解耦硬约束）。
+ */
+export interface ConcreteAnalysisPort {
+  document(): ProjectDocument
+  result(): ConcreteAnalysisRun | undefined
+  derivedModel(): ConcreteDerivedModel | undefined
+}
+
+/** 一次验算的可选参数。 */
+export interface RunDesignOptions {
+  /** 只验算这些构件（缺省 = 全部 frame 构件）。 */
+  readonly memberIds?: readonly number[]
+  /** 只验算这些组合（缺省 = 文档全部组合）。 */
+  readonly combinationNames?: readonly string[]
+}
+
+/** 验算入口失败：可操作错误。 */
+export class ConcreteDesignError extends Error {
+  override readonly name = 'ConcreteDesignError'
+}
+
+/** 单构件上下文（与组合无关）。 */
+interface MemberContext {
+  readonly member: DocumentMember
+  readonly name: string
+  readonly role: 'beam' | 'column'
+  readonly section: RectSection
+  readonly documentSection: FrameSectionDef | undefined
+  readonly concrete: ConcreteStrength
+  readonly rebar: RebarStrength
+  readonly stirrup: RebarStrength
+  readonly resolved: ReturnType<typeof resolveMemberDesign>
+  readonly seismicGrade: SeismicGrade
+  readonly dcLimit: number
+  readonly highRise: boolean
+  readonly structuralSystem: ConcretePreferences['structuralSystem']
+  readonly warnings: readonly string[]
+}
+
+/** 组合的端力表：elementId → 12 元组。 */
+type EndForceTable = ReadonlyMap<number, ArrayLike<number>>
+
+function lengthOf(member: DocumentMember): number | undefined {
+  const [a, b] = member.points
+  if (a === undefined || b === undefined) return undefined
+  const length = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2])
+  return Number.isFinite(length) && length > 0 ? length : undefined
+}
+
+function roleOf(member: DocumentMember): 'column' | 'beam' {
+  const [a, b] = member.points
+  if (a === undefined || b === undefined) return 'beam'
+  const dz = Math.abs(b[2] - a[2])
+  const length = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2])
+  return length > 0 && dz / length >= 0.9 ? 'column' : 'beam'
+}
+
+function findMaterial(document: ProjectDocument, member: DocumentMember): MaterialDef | undefined {
+  if (member.materialId === undefined) return undefined
+  return document.materials.find((candidate) => candidate.id === member.materialId)
+}
+
+/** 从结果里取逐单元局部端力表。 */
+function endForcesOf(caseResult: CaseResult): { readonly table?: EndForceTable; readonly reason?: string } {
+  const local = localBasisEndForces(caseResult)
+  if (local.table === undefined) {
+    return { reason: local.missing ?? '求解结果没有局部端力' }
+  }
+  const table = new Map<number, ArrayLike<number>>()
+  const { values, offsets, elementIds } = local.table
+  for (let index = 0; index < elementIds.length; index++) {
+    const start = offsets[index]
+    const end = offsets[index + 1]
+    if (start === undefined || end === undefined) continue
+    table.set(elementIds[index]!, values.subarray(start, end))
+  }
+  return { table }
+}
+
+/** 元素长度与局部轴。 */
+function elementGeometry(
+  model: AnalysisModel,
+  elementId: number,
+): { readonly ok: true; readonly axes: ReturnType<typeof frameAxes>; readonly length: number } | { readonly ok: false; readonly reason: string } {
+  const element = model.elements.find((candidate) => candidate.id === elementId)
+  if (element === undefined) {
+    return { ok: false, reason: `派生模型里找不到单元 ${elementId}` }
+  }
+  if (element.nodes.length !== 2) {
+    return {
+      ok: false,
+      reason: `单元 ${elementId} 有 ${element.nodes.length} 个结点；混凝土设计首版只支持两结点 frame3d 单元`,
+    }
+  }
+  const [ni, nj] = element.nodes
+  const nodeI = model.nodes.find((candidate) => candidate.id === ni)
+  const nodeJ = model.nodes.find((candidate) => candidate.id === nj)
+  if (nodeI === undefined || nodeJ === undefined) {
+    return { ok: false, reason: `单元 ${elementId} 引用的结点不在派生模型里` }
+  }
+  const length = Math.hypot(
+    nodeJ.coords[0] - nodeI.coords[0],
+    nodeJ.coords[1] - nodeI.coords[1],
+    nodeJ.coords[2] - nodeI.coords[2],
+  )
+  if (!Number.isFinite(length) || length <= 0) {
+    return { ok: false, reason: `单元 ${elementId} 长度非法（${String(length)}）` }
+  }
+  try {
+    return { ok: true, axes: frameAxes(nodeI.coords, nodeJ.coords), length }
+  } catch (error) {
+    return {
+      ok: false,
+      reason: `单元 ${elementId} 无法构造局部轴：${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
+}
+
+/** 由文档截面 / 覆盖字段解析设计截面。 */
+function resolveSection(
+  documentSection: FrameSectionDef | undefined,
+  fields: DesignFields,
+  hasExplicitBH: boolean,
+): SectionOutcome {
+  return resolveRectSection(
+    documentSection,
+    hasExplicitBH ? { b: fields.b ?? null, h: fields.h ?? null } : undefined,
+  )
+}
+
+/** 单构件入口检查：任何不满足范围的项都返回原因（整根跳过）。 */
+function prepareMember(
+  document: ProjectDocument,
+  member: DocumentMember,
+  state: ConcreteSidecar,
+): { readonly ok: true; readonly context: MemberContext } | { readonly ok: false; readonly reason: string } {
+  if (member.kind !== 'frame') {
+    return { ok: false, reason: `构件 ${member.id} 不是框架构件（kind=${member.kind}），混凝土设计只做一维框架构件` }
+  }
+  if (member.points.length !== 2) {
+    return { ok: false, reason: `构件 ${member.id} 有 ${member.points.length} 个控制点；框架构件必须恰好两个` }
+  }
+  if (member.beta !== undefined && Math.abs(member.beta) > 1e-12) {
+    return {
+      ok: false,
+      reason:
+        `构件 ${member.id} 的截面转角 beta=${member.beta} rad ≠ 0：首版无法仅从分析结果确定截面强/弱轴` +
+        '与局部端力的投影关系，无法给出可信的 Mx/My。请把 beta 改回 0。',
+    }
+  }
+  if (member.taper !== undefined) {
+    return { ok: false, reason: `构件 ${member.id} 是变截面（taper）：首版不验算变截面构件（截面属性沿杆长变化）。` }
+  }
+  const length = lengthOf(member)
+  if (length === undefined) {
+    return { ok: false, reason: `构件 ${member.id} 的几何长度非法（两端重合或坐标非有限）` }
+  }
+  const documentSection = findFrameSection(document, member)
+  const documentRect = rectSpecOfDocumentParams(documentSection?.shape, documentSection?.params)
+  const resolved = resolveMemberDesign(
+    member.id,
+    state.preferences,
+    state.groups,
+    state.memberOverrides,
+    documentRect,
+  )
+  // b/h 是否来自覆盖/组：源是 preference 表示"用文档截面"；null 是显式自动，
+  // 也回落到文档截面。只覆盖 b 或只覆盖 h 时，另一个用文档值补齐。
+  const explicitB = resolved.sources['b'] !== 'preference' && resolved.b !== null
+  const explicitH = resolved.sources['h'] !== 'preference' && resolved.h !== null
+  const hasExplicitBH = explicitB || explicitH
+  const overrideFields = hasExplicitBH
+    ? { b: resolved.b ?? documentRect?.b ?? null, h: resolved.h ?? documentRect?.h ?? null }
+    : undefined
+  const sectionOutcome = resolveSection(documentSection, overrideFields ?? {}, hasExplicitBH)
+  if (!sectionOutcome.ok) return { ok: false, reason: `构件 ${member.id}：${sectionOutcome.reason}` }
+  const withDepth = withEffectiveDepth(sectionOutcome.section, resolved.asMm)
+  if (!withDepth.ok) return { ok: false, reason: `构件 ${member.id}：${withDepth.reason}` }
+  const material = findMaterial(document, member)
+  if (material === undefined) {
+    return {
+      ok: false,
+      reason: '构件没有引用材料（materialId 缺失或指向不存在的材料）；请先指定混凝土材料。',
+    }
+  }
+  if (material.kind !== 'concrete') {
+    return {
+      ok: false,
+      reason:
+        `材料「${material.name}」的类型是 ${JSON.stringify(material.kind)}，不是 concrete；` +
+        '混凝土设计只适用于钢筋混凝土构件；钢结构请用钢结构设计插件。',
+    }
+  }
+  const concrete = concreteStrength(resolved.concreteGrade)
+  if (concrete === undefined) {
+    return {
+      ok: false,
+      reason:
+        `混凝土等级 ${JSON.stringify(resolved.concreteGrade)} 不在 GB 50010-2010 表 4.1.4 的 ` +
+        'C20–C60 范围内；请在首选项/覆盖项里选择表内等级（不猜、不向 C60 靠）。',
+    }
+  }
+  const rebar = rebarStrength(resolved.longitudinalGrade)
+  if (rebar === undefined) {
+    return {
+      ok: false,
+      reason:
+        `纵筋牌号 ${JSON.stringify(resolved.longitudinalGrade)} 不在首版支持的 HPB300/HRB400/HRB500 内；` +
+        '请在首选项/覆盖项里选择表内牌号（HRB335 等首版不收录）。',
+    }
+  }
+  const stirrup = rebarStrength(resolved.stirrupGrade)
+  if (stirrup === undefined) {
+    return {
+      ok: false,
+      reason:
+        `箍筋牌号 ${JSON.stringify(resolved.stirrupGrade)} 不在首版支持的 HPB300/HRB400/HRB500 内。`,
+    }
+  }
+  const warnings: string[] = []
+  const materialGrade = /^C\d+$/i.exec(material.name.trim())
+  if (materialGrade !== null && materialGrade[0].toUpperCase() !== resolved.concreteGrade) {
+    warnings.push(
+      `材料名「${material.name}」与首选项/覆盖项的混凝土等级 ${resolved.concreteGrade} 不一致；` +
+        '强度按首选项/覆盖项取值（文档材料只用于识别是否混凝土）。',
+    )
+  }
+  if (resolved.sources['b'] !== 'preference' || resolved.sources['h'] !== 'preference') {
+    warnings.push('截面 b/h 来自设计组/构件覆盖项，与文档截面不同；分析结果仍按文档截面。')
+  }
+  if (resolved.seismicGrade !== '非抗震') {
+    warnings.push(
+      '角柱/框支柱未识别：柱最小配筋率按 GB/T 50011-2010 表 6.3.7-1 中柱/边柱取值；' +
+        '若为角柱/框支柱，应按角柱行提高。',
+    )
+  }
+  if (state.preferences.highRise) {
+    warnings.push('高层开关已打开：柱构造限值按 GB/T 50011-2010 与 JGJ 3-2010 取较严者。')
+  }
+  return {
+    ok: true,
+    context: {
+      member,
+      name: member.name ?? `构件 ${member.id}`,
+      role: roleOf(member),
+      section: withDepth.section,
+      documentSection,
+      concrete,
+      rebar,
+      stirrup,
+      resolved,
+      seismicGrade: resolved.seismicGrade,
+      dcLimit: resolved.dcLimit,
+      highRise: state.preferences.highRise,
+      structuralSystem: state.preferences.structuralSystem,
+      warnings,
+    },
+  }
+}
+
+/** 一个构件的站记录（在组合循环里累积）。 */
+interface StationRecord {
+  readonly station: number
+  readonly ratio: number
+  readonly byCombination: Map<string, StationForces>
+}
+
+/** 组合上下文。 */
+interface CombinationContext {
+  readonly seismic: { readonly hasSeismic: boolean; readonly basis: readonly string[] }
+  readonly warnings: readonly string[]
+}
+
+/** 汇总。 */
+function summarize(
+  members: readonly ConcreteMemberResult[],
+  combinationCount: number,
+  skippedMemberCount: number,
+): ConcreteDesignSummary {
+  let checkCount = 0
+  let passCount = 0
+  let failCount = 0
+  let skipCount = 0
+  let stationCount = 0
+  let maxDc: number | null = null
+  let maxDcMemberId: number | null = null
+  let maxDcCombination: string | null = null
+  for (const member of members) {
+    for (const station of member.stations) {
+      stationCount++
+      for (const combination of station.combinations) {
+        for (const check of combination.checks) {
+          checkCount++
+          if (check.status === 'pass') passCount++
+          else if (check.status === 'fail') failCount++
+          else skipCount++
+          if (check.dc !== null && (maxDc === null || check.dc > maxDc)) {
+            maxDc = check.dc
+            maxDcMemberId = member.memberId
+            maxDcCombination = combination.combination
+          }
+        }
+      }
+    }
+  }
+  return {
+    memberCount: members.length,
+    checkedMemberCount: members.filter((member) => member.governing !== null).length,
+    stationCount,
+    combinationCount,
+    checkCount,
+    passCount,
+    failCount,
+    skipCount,
+    maxDc,
+    maxDcMemberId,
+    maxDcCombination,
+    skippedMemberCount,
+  }
+}
+
+/** 控制项（取 D/C 最大的 check）。 */
+function governingOf(
+  memberId: number,
+  station: number,
+  ratio: number,
+  combination: string,
+  seismic: boolean,
+  gammaRE: number,
+  check: ConcreteCheckResult,
+): GoverningCheck {
+  return {
+    memberId,
+    station,
+    ratio,
+    combination,
+    checkId: check.id,
+    checkLabel: check.label,
+    provision: check.provision,
+    dc: check.dc ?? 0,
+    demand: { value: check.demand ?? Number.NaN },
+    capacity: { value: check.capacity ?? Number.NaN },
+    seismic,
+    gammaRE,
+  }
+}
+
+/** 由包络所需面积给出纵筋/箍筋建议。 */
+function recommendationsOf(input: {
+  readonly context: MemberContext
+  readonly maxAsMm2: number
+  readonly maxAsvPerM: number
+}): {
+  readonly longitudinalBars: BarRecommendation | null
+  readonly stirrups: StirrupRecommendation | null
+  readonly warnings: readonly string[]
+} {
+  const { context, maxAsMm2, maxAsvPerM } = input
+  const warnings: string[] = []
+  const bMm = context.section.b * 1000
+  const hMm = context.section.h * 1000
+  const bars = recommendLongitudinalBars({
+    role: context.role,
+    asRequiredMm2: maxAsMm2,
+    bMm,
+    hMm,
+    coverMm: context.resolved.coverMm,
+  })
+  if (bars === null && maxAsMm2 > 0) {
+    warnings.push(
+      `纵筋建议：单层/周边布置放不下 ${maxAsMm2.toFixed(0)} mm²（净间距不足）；` +
+        '首版不做双层/并筋，请加大截面或人工布置。',
+    )
+  }
+  const longDia = bars?.diameterMm ?? 20
+  const limits =
+    context.role === 'beam'
+      ? beamStirrupLimits({
+          grade: context.seismicGrade,
+          hMm,
+          longitudinalDiameterMm: longDia,
+          vExceedsConcrete: true,
+        })
+      : columnStirrupLimits({
+          grade: context.seismicGrade,
+          shortSideMm: Math.min(bMm, hMm),
+          longitudinalDiameterMm: longDia,
+        })
+  const stirrups = recommendStirrups({
+    asvPerSRequired: maxAsvPerM,
+    bMm,
+    maxSpacingMm: limits.maxSpacingMm,
+    minDiameterMm: limits.minDiameterMm,
+    role: context.role,
+  })
+  if (stirrups === null && maxAsvPerM > 0) {
+    warnings.push(
+      `箍筋建议：按 Asv/s=${maxAsvPerM.toFixed(4)} m²/m 与最大间距 ${limits.maxSpacingMm.toFixed(0)} mm ` +
+        '找不到满足的方案（间距会小于 50mm）；请加大截面或调整箍筋牌号/肢数。',
+    )
+  }
+  return { longitudinalBars: bars, stirrups, warnings }
+}
+
+/**
+ * 跑一次设计验算。
+ *
+ * @throws {@link ConcreteDesignError} 未打开文档 / 没有有效求解结果 / 没有组合 /
+ *         派生模型缺失 / 没有任何可验算构件（每种都给可操作原因）。
+ */
+export function runConcreteDesign(
+  analysis: ConcreteAnalysisPort,
+  state: ConcreteSidecar,
+  options: RunDesignOptions = {},
+): ConcreteDesignResult {
+  let document: ProjectDocument
+  try {
+    document = analysis.document()
+  } catch (error) {
+    throw new ConcreteDesignError(
+      '混凝土验算需要先打开结构文档：' + (error instanceof Error ? error.message : String(error)),
+    )
+  }
+  const run = analysis.result()
+  if (run === undefined) {
+    throw new ConcreteDesignError(
+      '没有可用的求解结果（或结果已过期）：混凝土验算读的是**分析结果的内力**，' +
+        '请先在「分析」页运行求解；模型修改后结果会失效，必须重新求解。' +
+        '本插件不会替你求解，也不会用旧结果凑合。',
+    )
+  }
+  const derived = analysis.derivedModel()
+  if (derived === undefined) {
+    throw new ConcreteDesignError(
+      '当前文档派不出可分析模型（可能被标记为只能编辑、或存在 error 级校验问题）；' +
+        '混凝土验算需要派生后的 frame3d 单元与端力。请先修复文档并重新求解。',
+    )
+  }
+  if (derived.model.dofs !== 6) {
+    throw new ConcreteDesignError(
+      `派生模型的每结点自由度是 ${derived.model.dofs}，混凝土梁柱验算需要 6 自由度三维刚架。`,
+    )
+  }
+  const allCombinations = document.loadCombinations.map((combination) => combination.name)
+  const requested =
+    options.combinationNames === undefined
+      ? allCombinations
+      : allCombinations.filter((name) => options.combinationNames?.includes(name))
+  if (requested.length === 0) {
+    throw new ConcreteDesignError(
+      '文档没有荷载组合（或请求的组合都不在文档里）：混凝土设计按组合包络出 D/C，' +
+        '请先在「定义 → 荷载组合」里定义组合，或生成规范组合。',
+    )
+  }
+  const warnings: string[] = []
+  const seismicMap = new Map<string, { readonly hasSeismic: boolean; readonly basis: readonly string[] }>()
+  for (const name of requested) {
+    const detected = detectSeismicCombination(document, name)
+    seismicMap.set(name, detected)
+    if (detected.hasSeismic) warnings.push(`组合 ${name} 含地震作用：${detected.basis.join('；')}`)
+  }
+  const frameMembers = document.members
+    .filter((member) => member.kind === 'frame')
+    .filter((member) => options.memberIds === undefined || options.memberIds.includes(member.id))
+    .sort((a, b) => a.id - b.id)
+  if (frameMembers.length === 0) {
+    throw new ConcreteDesignError(
+      '文档里没有可验算的框架构件（kind=frame）：混凝土设计只做一维框架梁/柱；' +
+        '面/体块构件请用对应规范或后续版本。',
+    )
+  }
+  const skippedMembers: SkippedMember[] = []
+  const members: ConcreteMemberResult[] = []
+  for (const member of frameMembers) {
+    const prepared = prepareMember(document, member, state)
+    if (!prepared.ok) {
+      skippedMembers.push({ memberId: member.id, name: member.name ?? `构件 ${member.id}`, reason: prepared.reason })
+      continue
+    }
+    const context = prepared.context
+    const elementIds = derived.memberToElements.get(member.id)
+    if (elementIds === undefined || elementIds.length === 0) {
+      skippedMembers.push({
+        memberId: member.id,
+        name: context.name,
+        reason: `构件 ${member.id} 没有派生出 frame3d 单元（可能被其它派生规则排除），无法取端力。`,
+      })
+      continue
+    }
+    const stationRecords = new Map<string, StationRecord>()
+    const comboContexts = new Map<string, CombinationContext>()
+    const comboFailures: string[] = []
+    const slendernessSkips: string[] = []
+    for (const combinationName of requested) {
+      const caseResult = run.result.combinations[combinationName]
+      if (caseResult === undefined) {
+        comboFailures.push(`组合 ${combinationName} 没有求解结果（可能被跳过）`)
+        continue
+      }
+      const forcesResult = endForcesOf(caseResult)
+      if (forcesResult.table === undefined) {
+        comboFailures.push(`组合 ${combinationName}：${forcesResult.reason ?? '没有局部端力'}`)
+        continue
+      }
+      const elementSamples: {
+        readonly elementId: number
+        readonly sample: Extract<SamplingOutcome, { ok: true }>
+        readonly end: { readonly i: SectionEndForces; readonly j: SectionEndForces }
+        readonly length: number
+      }[] = []
+      let failure: string | undefined
+      for (const elementId of elementIds) {
+        const tuple = forcesResult.table.get(elementId)
+        if (tuple === undefined) {
+          failure = `单元 ${elementId} 没有局部端力（可能是壳/桁架单元或结果缺段）`
+          break
+        }
+        let end: { readonly i: SectionEndForces; readonly j: SectionEndForces }
+        try {
+          end = { i: sectionForcesFromTuple(tuple, 'i'), j: sectionForcesFromTuple(tuple, 'j') }
+        } catch (error) {
+          failure = `单元 ${elementId} 端力元组非法：${error instanceof Error ? error.message : String(error)}`
+          break
+        }
+        const geometry = elementGeometry(derived.model, elementId)
+        if (!geometry.ok) {
+          failure = geometry.reason
+          break
+        }
+        const loads = combinationLineLoads(document, member.id, combinationName, geometry.axes)
+        const sample = sampleStationForces({
+          length: geometry.length,
+          endForces: end,
+          load: loads.load,
+          warnings: loads.warnings,
+        })
+        if (!sample.ok) {
+          failure = `单元 ${elementId}：${sample.reason}`
+          break
+        }
+        elementSamples.push({ elementId, sample, end, length: geometry.length })
+      }
+      if (failure !== undefined) {
+        comboFailures.push(`组合 ${combinationName}：${failure}`)
+        continue
+      }
+      const first = elementSamples[0]
+      const last = elementSamples[elementSamples.length - 1]
+      if (first === undefined || last === undefined) {
+        comboFailures.push(`组合 ${combinationName}：构件没有可用单元`)
+        continue
+      }
+      // 柱二阶效应（GB 50010-2010 6.2.3）：λ=lc/i，i=h/√12（矩形强轴）；
+      // M1/M2 同号（单曲率）取正、异号（双曲率）取负。λ > 34−12(M1/M2)
+      // 时需按 6.2.4 计算 Cm-ηns，首版未实现，显式跳过该组合。
+      if (context.role === 'column') {
+        const iRadius = context.section.h / Math.sqrt(12)
+        const lambda = lengthOf(member)! / iRadius
+        const mI = Math.abs(first.end.i.My)
+        const mJ = Math.abs(last.end.j.My)
+        const larger = Math.max(mI, mJ)
+        const smaller = Math.min(mI, mJ)
+        const sameSign = first.end.i.My * last.end.j.My >= 0
+        const ratio = larger > 1e-9 ? (sameSign ? smaller / larger : -smaller / larger) : 1
+        const limit = 34 - 12 * ratio
+        const nCompression = Math.max(0, -first.end.i.N, -last.end.j.N)
+        const mu = nCompression / (context.concrete.fc * context.section.b * context.section.h)
+        if (mu > 0.9) {
+          slendernessSkips.push(
+            `组合 ${combinationName}：柱轴压比 µ=${mu.toFixed(3)} > 0.9，GB 50010-2010 6.2.3 要求考虑二阶效应；首版未实现 Cm-ηns，整条组合跳过。`,
+          )
+          continue
+        }
+        if (lambda > limit) {
+          slendernessSkips.push(
+            `组合 ${combinationName}：柱长细比 lc/i=${lambda.toFixed(1)} > 34−12(M1/M2)=${limit.toFixed(1)}` +
+              `（i=h/√12=${iRadius.toFixed(3)}m，M1/M2=${ratio.toFixed(2)}），GB 50010-2010 6.2.3 要求按 6.2.4 考虑二阶效应；` +
+              '首版未实现 Cm-ηns，整条组合跳过（不静默用一阶内力配筋）。',
+          )
+          continue
+        }
+      }
+      comboContexts.set(combinationName, {
+        seismic: seismicMap.get(combinationName) ?? { hasSeismic: false, basis: [] },
+        warnings: elementSamples.flatMap((entry) => entry.sample.warnings),
+      })
+      let offset = 0
+      for (const entry of elementSamples) {
+        for (const stationForces of entry.sample.stations) {
+          const absolute = offset + stationForces.station
+          const ratio = absolute / (lengthOf(member) ?? absolute)
+          const key = absolute.toFixed(6)
+          let record = stationRecords.get(key)
+          if (record === undefined) {
+            record = { station: absolute, ratio, byCombination: new Map() }
+            stationRecords.set(key, record)
+          }
+          record.byCombination.set(combinationName, {
+            station: absolute,
+            ratio,
+            N: stationForces.N,
+            Mx: stationForces.Mx,
+            My: stationForces.My,
+            Vy: stationForces.Vy,
+            Vz: stationForces.Vz,
+          })
+        }
+        offset += entry.length
+      }
+    }
+    if (stationRecords.size === 0) {
+      skippedMembers.push({
+        memberId: member.id,
+        name: context.name,
+        reason:
+          '没有任何组合能给出可用的沿杆长内力：' +
+          ([...slendernessSkips, ...comboFailures].length === 0
+            ? '未知原因'
+            : [...slendernessSkips, ...comboFailures].slice(0, 3).join('；')),
+      })
+      continue
+    }
+    const checkMember: CheckMember = {
+      memberId: member.id,
+      name: context.name,
+      role: context.role,
+      sectionLabel: context.section.label,
+      b: context.section.b,
+      h: context.section.h,
+      h0: context.section.h0,
+      asMm: context.resolved.asMm,
+      coverMm: context.resolved.coverMm,
+      concrete: context.concrete,
+      rebar: context.rebar,
+      stirrup: context.stirrup,
+      seismicGrade: context.seismicGrade,
+      structuralSystem: context.structuralSystem,
+      highRise: context.highRise,
+      dcLimit: context.dcLimit,
+      defaultLongitudinalRatio: state.preferences.defaultLongitudinalRatio,
+      defaultStirrupRatio: state.preferences.defaultStirrupRatio,
+    }
+    const stationResults: ConcreteStationResult[] = []
+    let governing: GoverningCheck | null = null
+    let maxAsMm2 = 0
+    let maxAsvPerM = 0
+    for (const record of [...stationRecords.values()].sort((a, b) => a.station - b.station)) {
+      const combinationResults: StationCombinationResult[] = []
+      for (const combinationName of requested) {
+        const forces = record.byCombination.get(combinationName)
+        if (forces === undefined) continue
+        const comboContext = comboContexts.get(combinationName)
+        if (comboContext === undefined) continue
+        const outcome = runChecksForStation({
+          member: checkMember,
+          forces,
+          combination: combinationName,
+          seismic: comboContext.seismic.hasSeismic,
+          considerSeismic: state.preferences.considerSeismic,
+        })
+        const folded = foldChecks(outcome.checks)
+        combinationResults.push({
+          combination: combinationName,
+          seismic: comboContext.seismic.hasSeismic,
+          gammaRE: outcome.gammaRE,
+          N: forces.N,
+          Mx: forces.Mx,
+          My: forces.My,
+          Vz: forces.Vz,
+          Vy: forces.Vy,
+          asRequired: outcome.asRequired,
+          asRequiredTotal: outcome.asRequiredTotal,
+          asvRequired: outcome.asvRequired,
+          rho: outcome.rho,
+          checks: outcome.checks,
+          dc: folded.dc,
+          governingCheckId: folded.governingCheckId,
+        })
+        for (const check of outcome.checks) {
+          if (check.dc === null || !Number.isFinite(check.dc)) continue
+          if (governing === null || check.dc > governing.dc) {
+            governing = governingOf(
+              member.id,
+              forces.station,
+              forces.ratio,
+              combinationName,
+              comboContext.seismic.hasSeismic,
+              outcome.gammaRE,
+              check,
+            )
+          }
+        }
+        if (outcome.asRequiredTotal !== null && Number.isFinite(outcome.asRequiredTotal)) {
+          maxAsMm2 = Math.max(maxAsMm2, outcome.asRequiredTotal * 1e6)
+        }
+        if (outcome.asvRequired !== null && Number.isFinite(outcome.asvRequired)) {
+          maxAsvPerM = Math.max(maxAsvPerM, outcome.asvRequired)
+        }
+      }
+      stationResults.push({
+        station: record.station,
+        ratio: record.ratio,
+        combinations: combinationResults,
+      })
+    }
+    const recommendation = recommendationsOf({ context, maxAsMm2, maxAsvPerM })
+    const finalWarnings = [...context.warnings, ...recommendation.warnings]
+    for (const failure of comboFailures) finalWarnings.push(failure)
+    for (const skip of slendernessSkips) finalWarnings.push(skip)
+    const rhoMin =
+      context.role === 'beam'
+        ? beamMinLongitudinalRatio(context.seismicGrade, context.concrete.ft, context.rebar.fy)
+        : columnMinLongitudinalRatio({
+            grade: context.seismicGrade,
+            fyk: context.rebar.fyk,
+            concreteGradeNumber: concreteGradeNumber(context.concrete.grade),
+            structuralSystem: context.structuralSystem,
+            highRise: context.highRise,
+            steelIsHrb400: isHrb400(context.rebar.grade),
+          })
+    const rhoMax =
+      context.role === 'beam'
+        ? (beamMaxLongitudinalRatio(context.seismicGrade) ??
+          (beamMaxAreaByXiB(
+            alpha1Of(context.concrete.fcuK),
+            context.concrete.fc,
+            context.section.b,
+            xiBOf(
+              context.rebar.fy,
+              context.rebar.Es,
+              epsilonCuOf(context.concrete.fcuK),
+              beta1Of(context.concrete.fcuK),
+            ),
+            context.section.h0,
+            context.rebar.fy,
+          ) /
+            (context.section.b * context.section.h0)) *
+            100)
+        : columnMaxLongitudinalRatio(context.seismicGrade)
+    members.push({
+      memberId: member.id,
+      name: context.name,
+      ...(context.resolved.groupName === undefined ? {} : { groupName: context.resolved.groupName }),
+      role: context.role,
+      points: [
+        [member.points[0]![0], member.points[0]![1], member.points[0]![2]],
+        [member.points[1]![0], member.points[1]![1], member.points[1]![2]],
+      ],
+      sectionLabel: context.section.label,
+      b: context.section.b,
+      h: context.section.h,
+      h0: context.section.h0,
+      asMm: context.resolved.asMm,
+      coverMm: context.resolved.coverMm,
+      concreteGrade: context.concrete.grade,
+      fc: context.concrete.fc,
+      ft: context.concrete.ft,
+      longitudinalGrade: context.rebar.grade,
+      fy: context.rebar.fy,
+      stirrupGrade: context.stirrup.grade,
+      fyv: context.stirrup.fy,
+      seismicGrade: context.seismicGrade,
+      rhoMin,
+      rhoMax,
+      longitudinalBars: recommendation.longitudinalBars,
+      stirrups: recommendation.stirrups,
+      governing,
+      stations: stationResults,
+      warnings: finalWarnings,
+    })
+  }
+  if (members.length === 0) {
+    throw new ConcreteDesignError(
+      '没有构件通过首版适用范围（全部被跳过）：' +
+        skippedMembers.map((entry) => `构件 ${entry.memberId}：${entry.reason}`).join('；') +
+        '。请修正材料/截面/beta/变截面等，或等后续版本实现。',
+    )
+  }
+  const summary = summarize(members, requested.length, skippedMembers.length)
+  const notes = [
+    '规范依据：GB 50010-2010（2015年版）6.2.10（梁抗弯）、6.2.17（柱对称偏压）、' +
+      '6.3.1/6.3.4/6.3.12（受剪）、6.2.6/6.2.7（α1/β1/ξb）、8.5.1（最小配筋率）、' +
+      '9.2/9.3（梁柱构造）；GB 55008-2021 4.4.2/4.4.6/4.4.8/4.4.9（强制底线）；' +
+      'GB/T 50011-2010（2024年版）6.3.3/6.3.4/6.3.6/6.3.7/6.3.8/6.3.9 与表 5.4.2（γRE）；' +
+      'JGJ 3-2010 6.3.2/6.4.2/6.4.3/6.4.4/6.4.7（高层构造，首选项打开时）。',
+    `求解结果绑定：inputHash=${run.inputHash}；结果只读当前工作台的最近一次成功求解，不重新求解。`,
+    '设计参数存插件 sidecar（按文档 guid），基础文档 schema/版本未改；禁用本插件后基础建模/分析/结果不受影响。',
+    'D/C 口径：需求/能力。正截面/斜截面用**首选项默认配筋率作为假定实配**，' +
+      '因此 D/C>1 表示默认配筋率不够或截面不足；实际配筋以结果表所需 As/Asv-s 为准。' +
+      '最小配筋率判据的能力也取假定实配，计算配筋低于 ρmin 时按 ρmin 控制并在 inputs.minGoverns 标记。',
+    '抗震调整：只在组合被识别为含地震作用且首选项「考虑抗震调整」打开时乘 γRE；' +
+      '梁受弯 0.75、柱偏压（轴压比<0.15）0.75/（≥0.15）0.80、受剪 0.85（GB/T 50011-2010 表 5.4.2）。',
+    '首版范围：矩形梁/矩形柱，单筋梁抗弯、对称配筋柱偏心受压、矩形截面受剪、' +
+      '最小/最大配筋率、直径/间距、抗震等级调整；梁轴力只允许小值（>0.1fcA 的拉力显式跳过）。',
+    '未验算项（显式不适用）：圆形/型钢混凝土/预应力/组合截面、T/I 形、双向偏心/双向受弯、' +
+      '二阶效应（长细比超限时整条组合跳过）、节点/锚固、抗扭/抗冲切/局部受压、疲劳、裂缝/挠度、' +
+      '板/墙/基础、非线性分析。',
+    '保护层下限按一类环境梁柱 20mm 取值（首版不采集环境类别）；实际工程应按 GB 50010-2010 表 8.2.1 核对。' +
+      '角柱/框支柱未识别，柱最小配筋率按中柱/边柱取值。',
+    '受剪：梁按一般受弯构件 αcv=0.7（集中荷载独立梁的 1.75/(λ+1) 未单独识别，0.7 对 λ≥1.5 偏安全）；' +
+      '柱按 6.3.12，λ=M/(V·h0) 取 1–3、N 取 ≤0.3fcA。',
+  ]
+  return {
+    documentGuid: document.guid,
+    inputHash: run.inputHash,
+    generatedAt: new Date().toISOString(),
+    preferences: state.preferences,
+    members,
+    skippedMembers,
+    summary,
+    combinations: requested.filter((name) =>
+      members.some((member) =>
+        member.stations.some((station) =>
+          station.combinations.some((combination) => combination.combination === name),
+        ),
+      ),
+    ),
+    systemChecks: systemChecks(),
+    notes,
+  }
+}
+
+/** 构件摘要（`GET /api/concrete/state` 用；不依赖求解结果）。 */
+export function memberSummaries(
+  document: ProjectDocument,
+  state: ConcreteSidecar,
+): readonly ConcreteMemberSummary[] {
+  const result: ConcreteMemberSummary[] = []
+  for (const member of document.members) {
+    if (member.kind !== 'frame') continue
+    const documentSection = findFrameSection(document, member)
+    const documentRect = rectSpecOfDocumentParams(documentSection?.shape, documentSection?.params)
+    const resolved = resolveMemberDesign(
+      member.id,
+      state.preferences,
+      state.groups,
+      state.memberOverrides,
+      documentRect,
+    )
+    const material = findMaterial(document, member)
+    result.push({
+      id: member.id,
+      name: member.name ?? `构件 ${member.id}`,
+      kind: member.kind,
+      sectionName: documentSection?.name ?? null,
+      materialName: material?.name ?? null,
+      length: lengthOf(member) ?? 0,
+      ...(resolved.groupId === undefined ? {} : { groupId: resolved.groupId }),
+      ...(resolved.groupName === undefined ? {} : { groupName: resolved.groupName }),
+    })
+  }
+  return result.sort((a, b) => a.id - b.id)
+}
+
+/** 供服务层判断结果是否过期：结果 inputHash 与当前求解是否一致。 */
+export function inputHashOf(analysis: ConcreteAnalysisPort): string | undefined {
+  try {
+    return analysis.result()?.inputHash
+  } catch {
+    return undefined
+  }
+}
+
+/** 导出给测试：判断某个判据是否可作为控制项。 */
+export function isControlling(status: CheckStatus, dc: number | null): boolean {
+  return status !== 'skipped' && dc !== null && Number.isFinite(dc)
+}
+
+/** 导出给测试：把一组 DesignFields 合并成覆盖值（后写覆盖前写）。 */
+export function mergeDesignFields(base: DesignFields, over: DesignFields): DesignFields {
+  return { ...base, ...over }
+}
+
