@@ -82,6 +82,12 @@ function messageOf(error: unknown): string {
  * 既不说是哪个内核，也不说怎么构建。
  */
 export async function loadFemrsModule(modulePath: string): Promise<FemrsModule> {
+  if (!modulePath || modulePath.trim() === '') {
+    throw new SolveKernelUnavailableError(
+      '未配置 femrs 的 WASM 内核（FEMRS_MODULE 为空）。' +
+        '请安装 @building-in-one/fem-wasm，或设置 FEMRS_MODULE 环境变量指向 femrs.js。',
+    )
+  }
   const path = isAbsolute(modulePath) ? modulePath : resolve(process.cwd(), modulePath)
   if (!existsSync(path)) {
     throw new SolveKernelUnavailableError(
