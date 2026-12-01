@@ -49,7 +49,12 @@ function handshake(id) {
       // filletBrepEdges / networkSurface 能力项。
       ...(mode === 'old-capabilities'
         ? {}
-        : { meshToBrep: true, filletBrepEdges: true, networkSurface: true }),
+        : {
+            meshToBrep: true,
+            filletBrepEdges: true,
+            networkSurface: true,
+            matchSurface: true,
+          }),
       brepImport: false,
       solidKernel: false,
     },
@@ -126,6 +131,64 @@ function brepFillet(shapeId) {
     },
     selectedEdgeCount: 2,
     radius: 0.1,
+  }
+}
+
+/**
+ * 一个最小的曲面匹配结果（P306）；极点原样回传（假 sidecar 不改变几何），
+ * 偏差/边界是占位值——单测只验证传输与解析，不声称真机精度。
+ */
+function matchSurface(shapeId, params) {
+  const source = params['source'] !== null && typeof params['source'] === 'object' ? params['source'] : {}
+  const poles = Array.isArray(source['poles']) ? source['poles'] : [[[0, 0, 0], [0, 1, 0]], [[1, 0, 0], [1, 1, 0]]]
+  return {
+    shapeId,
+    brepBase64: FAKE_BREP.toString('base64'),
+    byteLength: FAKE_BREP.length,
+    faceCount: 1,
+    edgeCount: 4,
+    vertexCount: 4,
+    solid: false,
+    valid: true,
+    area: 1,
+    bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+    mesh: {
+      positions: [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0],
+      normals: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1],
+      indices: [0, 1, 2, 0, 2, 3],
+      faceOfTriangle: [0, 0],
+    },
+    topology: {
+      solid: false,
+      faceAreas: [1],
+      faceTriangleCounts: [2],
+      edges: [
+        { points: [0, 0, 0, 1, 0, 0], faceIndices: [0] },
+        { points: [1, 0, 0, 1, 1, 0], faceIndices: [0] },
+        { points: [1, 1, 0, 0, 1, 0], faceIndices: [0] },
+        { points: [0, 1, 0, 0, 0, 0], faceIndices: [0] },
+      ],
+    },
+    surfaceType: 'bspline',
+    degreeU: typeof source['degreeU'] === 'number' ? source['degreeU'] : 1,
+    degreeV: typeof source['degreeV'] === 'number' ? source['degreeV'] : 1,
+    poles,
+    sourceSide: typeof params['sourceSide'] === 'string' ? params['sourceSide'] : 'v0',
+    targetSide: typeof params['targetSide'] === 'string' ? params['targetSide'] : 'v0',
+    continuity: typeof params['continuity'] === 'string' ? params['continuity'] : 'G0',
+    orientation: 'forward',
+    changed: true,
+    deviation: {
+      samples: 33,
+      maxPosition: 1e-15,
+      maxNormalAngleDeg: 0,
+      maxCurvatureDelta: 1e-15,
+      positionTolerance: 1e-6,
+      angleToleranceDeg: 1e-3,
+      curvatureTolerance: 1e-4,
+    },
+    matchedEdge: { points: [0, 0, 0, 1, 0, 0] },
+    targetEdge: { points: [0, 0, 0, 1, 0, 0] },
   }
 }
 
@@ -410,6 +473,15 @@ lines.on('line', (line) => {
       const shapeId = `shape-${session.shapes.size + 1}`
       session.shapes.add(shapeId)
       ok(id, networkSurface(shapeId, params))
+      return
+    }
+    case 'matchSurface': {
+      if (mode === 'hang') return
+      const session = sessionOf(id, params)
+      if (session === undefined) return
+      const shapeId = `shape-${session.shapes.size + 1}`
+      session.shapes.add(shapeId)
+      ok(id, matchSurface(shapeId, params))
       return
     }
     default:
