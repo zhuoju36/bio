@@ -64,6 +64,8 @@ const NAMESPACE_CAPABILITY: Readonly<Record<string, keyof ProfileCapabilities>> 
   // 钢结构设计工具（P296）：读/写插件 sidecar、查用户已运行的结果；
   // 与结构工作台同属 structAnalysis 能力（没有工作台就没有文档/结果可读）。
   steel: 'structAnalysis',
+  // 混凝土设计工具（P327）：同属 structAnalysis 能力。
+  concrete: 'structAnalysis',
 }
 
 /**

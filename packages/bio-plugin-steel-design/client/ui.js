@@ -249,6 +249,11 @@ export function openDialog(api, options) {
       ...(options.onClose === undefined ? {} : { onClose: options.onClose }),
       className: 'bio-steel-dialog-shell',
     })
+    // 兼容 P318 之前的验收/样式选择器：平台壳的类名是 `bio-steel-dialog-shell`，
+    // 不是本文件 fallback 的 `bio-steel-dialog`/`bio-steel-foot`。补上语义类，
+    // 让对话框在两种宿主下都能被 `.bio-steel-dialog` / `.bio-steel-foot` 选中。
+    shell.root.classList.add('bio-steel-dialog')
+    shell.footer.classList.add('bio-steel-foot')
     return {
       root: shell.root,
       body: shell.body,

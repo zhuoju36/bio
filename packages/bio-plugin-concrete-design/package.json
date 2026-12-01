@@ -1,0 +1,47 @@
+{
+  "name": "@building-in-one/bio-plugin-concrete-design",
+  "version": "0.1.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "混凝土结构设计插件（GB 50010-2010 / GB 55008-2021 / GB/T 50011-2010 / JGJ 3-2010）：首选项 + 设计组 + 构件覆盖项，独立 Ribbon「混凝土」",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "packages/bio-plugin-concrete-design"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/packages/bio-plugin-concrete-design#readme",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": "./client/index.js",
+    "./client/*": "./client/*"
+  },
+  "files": [
+    "dist",
+    "client",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test src/*.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  },
+  "dependencies": {
+    "@building-in-one/bio-sdk": "workspace:*",
+    "@building-in-one/bio-struct-analysis": "workspace:*"
+  },
+  "peerDependencies": {
+    "cordis": "^4.0.0-rc.13"
+  }
+}

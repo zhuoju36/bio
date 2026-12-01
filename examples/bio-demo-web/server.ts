@@ -27,6 +27,9 @@ import type {} from '@building-in-one/bio-plugin-struct-workbench'
 import { handleSteelApi } from '@building-in-one/bio-plugin-steel-design'
 import type { SteelDesignService } from '@building-in-one/bio-plugin-steel-design'
 import type {} from '@building-in-one/bio-plugin-steel-design'
+import { handleConcreteApi } from '@building-in-one/bio-plugin-concrete-design'
+import type { ConcreteDesignService } from '@building-in-one/bio-plugin-concrete-design'
+import type {} from '@building-in-one/bio-plugin-concrete-design'
 import type { SolveLogEntry, StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 import {
   caseRequest,
@@ -4551,6 +4554,48 @@ async function handleRequest(
         }
       }
       const result = handleSteelApi(steel, {
+        method: request.method ?? 'GET',
+        pathname: url.pathname,
+        search: url.searchParams,
+        body,
+      })
+      json(response, result.status, result.json)
+      return
+    }
+
+    // ── 混凝土设计（P327）：首选项/设计组/覆盖项/运行验算/报告 ──────
+    //
+    // 独立插件自有 sidecar（不写 ProjectDocument）。`POST /api/concrete/run` 是
+    // **唯一**会做验算的入口，只由用户点 Ribbon「运行验算」触发；AI 工具表
+    // 没有对应工具。插件未装配时明确 503，而不是让界面读到一个空壳服务。
+    if (url.pathname === '/api/concrete' || url.pathname.startsWith('/api/concrete/')) {
+      const concrete = (host.ctx as unknown as { readonly concreteDesign?: ConcreteDesignService }).concreteDesign
+      if (concrete === undefined) {
+        json(response, 503, {
+          ok: false,
+          error: {
+            code: 'concrete-design-unavailable',
+            message:
+              `当前 profile（${profileId}）没有装配混凝土设计插件` +
+              '（bio-plugin-concrete-design）；请在 profile 清单里启用它，或切换到含混凝土设计的 profile。',
+          },
+        })
+        return
+      }
+      let body: unknown
+      if (request.method === 'POST') {
+        const text = await readBody(request)
+        try {
+          body = text.trim() === '' ? {} : JSON.parse(text)
+        } catch {
+          json(response, 400, {
+            ok: false,
+            error: { code: 'concrete-invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+          })
+          return
+        }
+      }
+      const result = handleConcreteApi(concrete, {
         method: request.method ?? 'GET',
         pathname: url.pathname,
         search: url.searchParams,

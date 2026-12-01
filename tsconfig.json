@@ -80,6 +80,9 @@
       "path": "packages/bio-plugin-steel-design"
     },
     {
+      "path": "packages/bio-plugin-concrete-design"
+    },
+    {
       "path": "packages/bio-plugin-files"
     },
     {
