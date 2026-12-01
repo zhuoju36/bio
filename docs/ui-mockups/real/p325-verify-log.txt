@@ -1,0 +1,103 @@
+演示服务启动（BIO_PROFILE=struct）：http://127.0.0.1:43693/
+PASS ① 对话框验收文档已打开（几何就绪）
+PASS ① 「阵列」走统一壳（标题/正文/页脚/role）：{"shell":true,"body":true,"footer":2,"title":"阵列选中构件","role":"dialog"}
+PASS ① 「阵列」宽度落在档位内（bio-dialog--wide=720，实测 722）：722
+PASS ① 「阵列」页脚按钮走 Button 原语：2/2
+PASS ① 「阵列」Esc 关窗：0
+PASS ① 「镜像」走统一壳（标题/正文/页脚/role）：{"shell":true,"body":true,"footer":2,"title":"镜像复制选中对象","role":"dialog"}
+PASS ① 「镜像」宽度落在档位内（bio-dialog--standard=520，实测 522）：522
+PASS ① 「镜像」页脚按钮走 Button 原语：2/2
+PASS ① 「镜像」Esc 关窗：0
+PASS ① 「复制」走统一壳（标题/正文/页脚/role）：{"shell":true,"body":true,"footer":2,"title":"复制选中对象","role":"dialog"}
+PASS ① 「复制」宽度落在档位内（bio-dialog--standard=520，实测 522）：522
+PASS ① 「复制」页脚按钮走 Button 原语：2/2
+PASS ① 「复制」Esc 关窗：0
+PASS ① 「编组」走统一壳（标题/正文/页脚/role）：{"shell":true,"body":true,"footer":2,"title":"新建编组","role":"dialog"}
+PASS ① 「编组」宽度落在档位内（bio-dialog--compact=400，实测 402）：402
+PASS ① 「编组」页脚按钮走 Button 原语：2/2
+PASS ① 「编组」Esc 关窗：0
+  跳过（当前禁用）：struct.group.batch-assign — 文档里还没有通用编组；先点「新建编组」。
+PASS ① 「工况」走统一壳（标题/正文/页脚/role）：{"shell":true,"body":true,"footer":4,"title":"新建荷载工况","role":"dialog"}
+PASS ① 「工况」宽度落在档位内（bio-dialog--wide=720，实测 722）：722
+PASS ① 「工况」页脚按钮走 Button 原语：4/4
+PASS ① 「工况」Esc 关窗：0
+PASS ① 「荷载组合」走统一壳（标题/正文/页脚/role）：{"shell":true,"body":true,"footer":4,"title":"新建荷载组合","role":"dialog"}
+PASS ① 「荷载组合」宽度落在档位内（bio-dialog--wide=720，实测 722）：722
+PASS ① 「荷载组合」页脚按钮走 Button 原语：4/4
+PASS ① 「荷载组合」Esc 关窗：0
+PASS ① 「材料」走统一壳（标题/正文/页脚/role）：{"shell":true,"body":true,"footer":3,"title":"定义材料","role":"dialog"}
+PASS ① 「材料」宽度落在档位内（bio-dialog--wide=720，实测 722）：722
+PASS ① 「材料」页脚按钮走 Button 原语：3/3
+PASS ① 「材料」Esc 关窗：0
+PASS ① 「框架截面」走统一壳（标题/正文/页脚/role）：{"shell":true,"body":true,"footer":3,"title":"定义框架截面","role":"dialog"}
+PASS ① 「框架截面」宽度落在档位内（bio-dialog--xwide=900，实测 902）：902
+PASS ① 「框架截面」页脚按钮走 Button 原语：3/3
+PASS ① 「框架截面」Esc 关窗：0
+PASS ① 「质量源」走统一壳（标题/正文/页脚/role）：{"shell":true,"body":true,"footer":3,"title":"定义质量源","role":"dialog"}
+PASS ① 「质量源」宽度落在档位内（bio-dialog--xwide=900，实测 902）：902
+PASS ① 「质量源」页脚按钮走 Button 原语：3/3
+PASS ① 「质量源」Esc 关窗：0
+PASS ① 「时程函数」走统一壳（标题/正文/页脚/role）：{"shell":true,"body":true,"footer":3,"title":"定义时程函数","role":"dialog"}
+PASS ① 「时程函数」宽度落在档位内（bio-dialog--xwide=900，实测 902）：902
+PASS ① 「时程函数」页脚按钮走 Button 原语：3/3
+PASS ① 「时程函数」Esc 关窗：0
+PASS ① 「导出 DXF」走统一壳（标题/正文/页脚/role）：{"shell":true,"body":true,"footer":2,"title":"导出 DXF（结构模型 → 二维图纸）","role":"dialog"}
+PASS ① 「导出 DXF」宽度落在档位内（bio-dialog--standard=520，实测 522）：522
+PASS ① 「导出 DXF」页脚按钮走 Button 原语：2/2
+PASS ① 「导出 DXF」Esc 关窗：0
+PASS ① 「导出 S2K」走统一壳（标题/正文/页脚/role）：{"shell":true,"body":true,"footer":2,"title":"导出 SAP2000 (.s2k)","role":"dialog"}
+PASS ① 「导出 S2K」宽度落在档位内（bio-dialog--standard=520，实测 522）：522
+PASS ① 「导出 S2K」页脚按钮走 Button 原语：2/2
+PASS ① 「导出 S2K」Esc 关窗：0
+PASS ① 至少打开 10 个结构工作台对话框：12
+PASS ① 对话框说明统一由壳渲染（镜像：非空 description）：镜像只是复制方式：副本拿新 id、原件不动；框架交换 i/j（端部释放 / 偏心跟着换端）、面反转角点序；实体内镜像会被拒绝。一条命令 = 一步撤销。
+PASS ① 同一命令重复打开只有一份窗口（单实例）：1
+PASS ① 对话框正文是滚动容器（overflow:auto，长内容可滚）：auto {"scrollHeight":634,"clientHeight":634,"scrollWidth":720,"clientWidth":720}
+PASS ① 长内容对话框无横向滚动：{"scrollHeight":634,"clientHeight":634,"scrollWidth":720,"clientWidth":720}
+PASS ① struct 阶段 0 pageerror / console error
+演示服务启动（BIO_PROFILE=cad-only）：http://127.0.0.1:46371/
+PASS ② 2D 命令坞存在（data-role=cad-command-dock）
+PASS ② 命令坞走 CommandDock 壳（.bio-ui-command-dock）
+PASS ② 保留业务类名 .bio-cad-cmd
+PASS ② 输入框保留 data-role=cad-command-input
+PASS ② 历史区 role=log：log
+PASS ② 命令提示行显示「指定起点」：线段：指定起点
+PASS ② 提示行带完成/取消 chips：2
+PASS ② 非法颜色被拒绝（不是静默接受）
+PASS ② 图层改色成功：图层「梁」颜色：#12ab34
+PASS ② 图层快照读到规范化颜色：#12ab34
+PASS ② 图层面板有颜色色块
+PASS ② 色块显示文档里的图层颜色：#12ab34
+PASS ② 另存为 DXF 成功：已另存为：/tmp/p325-acc-cad/data/drafts/p325-color-1796143009709.dxf
+PASS ② 服务端可重新打开刚保存的 DXF
+PASS ② DXF 图层表保留真彩色（#12ab34）：{"name":"梁","rgb":"#12ab34"}
+PASS ② 重开后图层表仍有「梁」：["0","轴网","柱","梁","标注"]
+PASS ② 刷新后重新打开该图纸成功：已打开：/tmp/p325-acc-cad/data/drafts/p325-color-1796143009709.dxf
+PASS ② 重开图纸后图层颜色仍在（不是会话级）：#12ab34
+PASS ② 壳：compact 档宽度统一：402
+PASS ② 壳：说明行由壳渲染：测尺寸/滚动/错误条/焦点
+PASS ② 壳：正文是滚动容器：auto
+PASS ② 壳：长正文可滚动（scrollHeight > clientHeight）
+PASS ② 壳：错误条是平台 role=alert 条：true alert
+PASS ② 壳：打开后焦点进入窗口
+PASS ② 壳：关闭后焦点回到打开者（focus restore）
+PASS ② cad-only 阶段 0 非预期 pageerror / console error
+演示服务启动（BIO_PROFILE=arch-scheme）：http://127.0.0.1:36273/
+PASS ③ 功能区找到「剖切…」命令
+PASS ③ 几何对话框走平台壳（.bio-dialog-shell）
+PASS ③ 保留 CAD3D 作用域类 .bio-geo-dialog
+PASS ③ 几何对话框用 compact 档宽度：402
+PASS ③ 几何对话框说明由壳渲染：以当前工作平面（World XY）为剖切面，隐藏剖切面负侧的部分。
+PASS ③ 不再自建 .bio-geo-inline-error
+PASS ③ 平台错误条节点存在
+PASS ③ 平台错误条显示可操作原因：偏移（m） 不是有效数字，请输入米制小数。
+PASS ③ 平台错误条 role=alert：alert
+PASS ③ 出错字段 aria-invalid=true：true
+PASS ③ 非法输入不关窗（改完可重试）
+PASS ③ 非法输入零写入（对象数不变）：0 → 0
+PASS ③ 改正后应用剖切并关窗
+PASS ③ 同一几何对话框只有一个窗口（单实例）：1
+PASS ③ Esc 关闭几何对话框
+PASS ③ arch-scheme 阶段 0 pageerror / console error
+
+P325 真机验收：97 / 97 通过

@@ -1,5 +1,5 @@
 DXF 内核：/home/zhuoju36/software-automation/draft-rs/pkg/draft_io.js
-演示服务 PID=984178（端口 5296，数据 /tmp/p294-arch-data）
+演示服务 PID=1168924（端口 5296，数据 /tmp/p294-arch-data）
 SERVER[5296] BiO 最小 UI 已启动: http://127.0.0.1:5296
 PASS 演示服务就绪
 PASS profile = arch-scheme
@@ -60,7 +60,7 @@ PASS SPLINE 导入为精确 NURBS 曲线：["line","polyline","circle","arc","sp
 PASS 下载文件名 model.dxf：model.dxf
 PASS 下载的 DXF 非空：51641 B
 PASS 下载内容是可识别的 DXF
-PASS 导出成功提示：已导入 DXF 曲线 5 条（一条 undo）。 | DXF 图层（默认图层）未映射成文档图层：导入对象全部落在当前图层；需要分层请在导入后新建图层并分配。 | 已导入 DXF 曲线 1 条（一条 undo）。 | DXF 未声明 $INS
+PASS 导出成功提示：DXF 未声明 $INSUNITS（0 = 无单位），按米导入；若图纸实际是毫米，请在原软件里设置单位后重新导出。 | SPLINE 无拟合点，已按控制点 + 节点向量落成精确 NURBS 曲线。 | DXF 图层（0）未映射成文档图层：导
 PASS AI 工具表含 cad.import_dxf
 PASS AI 工具表含 cad.export_dxf
 PASS cad.import_dxf impact=reversible：reversible
@@ -126,7 +126,7 @@ PASS SPLINE 导入为精确 NURBS 曲线：["line","polyline","circle","arc","sp
 PASS 下载文件名 model.dxf：model.dxf
 PASS 下载的 DXF 非空：51641 B
 PASS 下载内容是可识别的 DXF
-PASS 导出成功提示：已导入 DXF 曲线 5 条（一条 undo）。 | DXF 图层（默认图层）未映射成文档图层：导入对象全部落在当前图层；需要分层请在导入后新建图层并分配。 | 已导入 DXF 曲线 1 条（一条 undo）。 | DXF 未声明 $INS
+PASS 导出成功提示：DXF 未声明 $INSUNITS（0 = 无单位），按米导入；若图纸实际是毫米，请在原软件里设置单位后重新导出。 | SPLINE 无拟合点，已按控制点 + 节点向量落成精确 NURBS 曲线。 | DXF 图层（0）未映射成文档图层：导
 PASS AI 工具表含 cad.import_dxf
 PASS AI 工具表含 cad.export_dxf
 PASS cad.import_dxf impact=reversible：reversible
