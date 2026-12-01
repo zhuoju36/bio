@@ -92,7 +92,9 @@ const STRUCT_LAYER = {
       id: 'bio-plugin-struct-solver-femrs',
       // 求解器包没有默认导出，清单 entry 统一要求默认导出组件，
       // 所以经应用侧的一行适配入口装配（见 src/femrs-plugin.ts）。
-      entry: './src/femrs-plugin.ts',
+      entry: import.meta.url.endsWith('.ts')
+        ? './src/femrs-plugin.ts'
+        : './dist/src/femrs-plugin.js',
       name: 'femrs 求解器',
       trustLevel: 'official' as const,
       provides: ['structSolvers'],

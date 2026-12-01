@@ -341,7 +341,10 @@ const AI_RULES_DIR = resolveBundledOrDocsDir(HERE, 'ai-rules', 'BIO_AI_RULES_DIR
 const aiRulesLoader = createAiRulesLoader({ dir: AI_RULES_DIR })
 const PORT = Number(process.env['PORT'] ?? 5199)
 /** 实例数据目录（ADR-0012 §七：设置是实例数据，不在仓库里）。 */
-const DATA_DIR = process.env['BIO_DATA_DIR'] ?? join(homedir(), '.bio')
+const DATA_DIR =
+  process.env['BIO_DATA_DIR']?.trim() ||
+  process.env['DATA_DIR']?.trim() ||
+  join(homedir(), '.bio')
 
 /**
  * 求解结果的**服务端权威**存储（P150）。
@@ -470,12 +473,12 @@ if (femrsPath) {
   process.env['FEMRS_MODULE'] = femrsPath
 }
 if (!femrsPath) {
-  console.error('找不到 femrs WASM 产物。请安装 @building-in-one/fem-wasm，或先在 fem-rs 仓库执行：')
-  console.error('  cargo build -p fem-wasm --target wasm32-unknown-unknown --release')
-  console.error('  wasm-bindgen --target nodejs --out-dir crates/fem-wasm/pkg --out-name femrs \\')
-  console.error('    target/wasm32-unknown-unknown/release/fem_wasm.wasm')
-  console.error('或用 FEMRS_MODULE 环境变量指定 femrs.js 的路径。')
-  process.exit(1)
+  // 允许无 femrs WASM 启动（Option A：三维建模 / 建筑方案 / 图纸 / 结构建模与钢结构面板照常可用；
+  // 真正触发结构求解时再通过 FEMRS_MODULE 给出明确缺失提示）。
+  console.warn(
+    '[bio-server] 未检测到 femrs WASM 产物：三维建模与建筑方案可正常使用；' +
+      '如需结构有限元求解，请设置 FEMRS_MODULE 环境变量指向 femrs.js 或安装 @building-in-one/fem-wasm。',
+  )
 }
 
 /**
@@ -1717,6 +1720,13 @@ function startBackendSolve(
     readonly onReady?: (info: { readonly loadMs: number }) => void
   } = {},
 ): SolveBackendJob {
+  if (!femrsPath) {
+    throw new SolveBackendError(
+      SOLVE_WORKER_WASM_MISSING,
+      '未检测到 femrs WASM 内核（未配置 FEMRS_MODULE）。' +
+        '三维建模与建筑方案可正常使用；如需结构求解，请设置 FEMRS_MODULE 环境变量指向 femrs.js 或安装 @building-in-one/fem-wasm。',
+    )
+  }
   return solveBackend.start(
     {
       document: prepared.document,
@@ -5727,6 +5737,7 @@ async function handleRequest(
       }
 
       let prepared: PreparedSolveRequest
+      let job: SolveBackendJob
       try {
         // 求解链路的唯一入口：**文档**（P9 起文档在主线程解析，求解在后端）。
         // 请求体里的 `document` 走同一道版本门（v1 自动升级，响应带 migratedFrom）；
@@ -5741,12 +5752,11 @@ async function handleRequest(
         // 主线程仍要打开这份文档：`/api/state`、结果面板、导出读的是工作台当前
         // 文档与结果缓存。这一步只做严格打开/检查，不求解。
         openSolveDocument(host.ctx.structAnalysis, prepared, documentSession)
+        job = startBackendSolve(prepared)
       } catch (error) {
         respondBackendSolveError(response, error)
         return
       }
-
-      const job = startBackendSolve(prepared)
       // 客户端断开（关闭页面 / 取消 fetch）→ 终止后端：否则后台会继续为一份
       // 没人接收的结果占满 CPU，且在途登记会让后续请求一直 409。
       response.on('close', () => {
