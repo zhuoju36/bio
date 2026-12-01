@@ -133,6 +133,8 @@ node native/occt-sidecar/scripts/package-sidecar.mjs --version 0.1.0
 | `meshToBrep` | `{sessionId, mesh:{positions,indices}, mergeCoplanar?, tolerance?, deflection?}` | 多面 B-Rep 快照（P262，见 [p262-mesh-to-nurbs.md](p262-mesh-to-nurbs.md)） |
 | `filletBrepEdges` | `{sessionId, bytesBase64, radius, edgeIndices?/edgeSelectors?/selectAll?, deflection?}` | 新 BRep 快照（P269，见 [p269-polysurface-fillet.md](p269-polysurface-fillet.md)） |
 | `untrimBrepFace` | `{sessionId, bytesBase64, faceId, tolerance?, deflection?}` | 新 BRep 快照 + 目标面号/自然 UV 界/壳开闭（P307，见 [p307-face-untrim.md](p307-face-untrim.md)） |
+| `blendBrepEdges` | `{sessionId, bytesBase64, continuity:'G1'\|'G2', radius\|radiusLaw, edgeIndices?/edgeSelectors?/selectAll?, angularTolerance?, deflection?}` | 边混接新 BRep 快照（P305，见 [p305-blend.md](p305-blend.md)） |
+| `blendBrepSurfaces` | `{sessionId, bytesBase64, continuity:'G0'\|'G1', output:'shell'\|'face', edgeIndices?/edgeSelectors?（恰好 2 条）, tolerance?, deflection?}` | 面混接快照（P305，见 [p305-blend.md](p305-blend.md)） |
 | `networkSurface` | `{sessionId, curves[2..4][points], uCount?, tolerance?, deflection?}` | B 样条面 BRep 快照（P274，见 [p274-network-surface.md](p274-network-surface.md)） |
 | `createBody` | `{sessionId, kind, size, position?}` | `{bodyId, faceCount, mass}`（K3） |
 | `booleanBody` | `{sessionId, op, a, b}` | `{bodyId, faceCount, mass}`（K3） |

@@ -63,6 +63,14 @@ export const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
   deformationScaleMode: 'auto',
   /** 用户指定倍数。默认 1 = 真实位移（自适应模式下不参与计算）。 */
   scale: 1,
+  /**
+   * 荷载页预览工况（P308）：只决定"画哪条工况的荷载符号"。
+   *
+   * 与结果页的 `caseName` 是**两个独立选择**，所以它只存在显示偏好里
+   * （localStorage、不进文档、不参与求解）；`null` = 尚未选过，显示时回落到
+   * `caseName` / 文档第一条工况。
+   */
+  previewCaseName: null,
 })
 
 const BOOLEAN_KEYS = ['showGravity', 'showLabels', 'showSupports', 'showGrid']
@@ -78,6 +86,10 @@ const LOAD_TOGGLE_KEYS = ['showPointLoads', 'showFrameLoads', 'showSurfaceLoads'
  * 旧偏好迁移：P7.3 的布尔 `colorByGroup === true` 等价于 `colorMode === 'group'`。
  * 写回只写 `colorMode`（单一真相源），不再保留布尔字段。
  *
+ * P308 的荷载预览工况同理：旧偏好没有 `previewCaseName`（荷载页与结果页共用
+ * `caseName`），读到历史/手改的 `caseName` 时迁移成独立的 `previewCaseName`；
+ * 否则升级后用户上次看的荷载工况会悄悄退回第一条。
+ *
  * @param {unknown} raw `JSON.parse` 的结果或任意对象
  * @returns {{displayMode:'wire'|'solid', surfaceDisplayMode:'wire'|'filled'|'hidden',
  *            showPointLoads:boolean, showFrameLoads:boolean, showSurfaceLoads:boolean,
@@ -86,7 +98,8 @@ const LOAD_TOGGLE_KEYS = ['showPointLoads', 'showFrameLoads', 'showSurfaceLoads'
  *            showLabels:boolean, showSupports:boolean, showGrid:boolean,
  *            colorMode:'default'|'material'|'section'|'type'|'group',
  *            pointerProfile:'rhino'|'sap',
- *            deformationScaleMode:'auto'|'custom', scale:number}}
+ *            deformationScaleMode:'auto'|'custom', scale:number,
+ *            previewCaseName:string|null}}
  */
 export function normalizeDisplaySettings(raw) {
   const source = raw !== null && typeof raw === 'object' ? raw : {}
@@ -129,6 +142,12 @@ export function normalizeDisplaySettings(raw) {
   }
   if (typeof source.scale === 'number' && Number.isFinite(source.scale) && source.scale > 0) {
     settings.scale = source.scale
+  }
+  // 荷载预览工况：新字段优先；旧偏好没有独立字段时把共用 `caseName` 迁过来。
+  // 空串/非字符串都当"没选过"，写回时只保留 `previewCaseName`。
+  const previewCase = source.previewCaseName ?? source.caseName
+  if (typeof previewCase === 'string' && previewCase.trim() !== '') {
+    settings.previewCaseName = previewCase
   }
   return settings
 }

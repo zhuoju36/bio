@@ -69,6 +69,8 @@ import { isNativeOcctSidecarError } from './errors.ts'
 import type {
   CreateBsplineSurfaceSpec,
   NativeBodyTessellationOptions,
+  NativeBrepBlendEdgeSpec,
+  NativeBrepBlendSurfaceSpec,
   NativeBrepFilletSpec,
   NativeBrepUntrimSpec,
   NativeMeshBrepSpec,
@@ -78,6 +80,8 @@ import type {
   NativeBodyInfo,
   NativeBodyQueryResult,
   NativeBodyTessellation,
+  NativeBrepBlendEdgeResult,
+  NativeBrepBlendSurfaceResult,
   NativeBrepFilletResult,
   NativeBrepUntrimResult,
   NativeControlNet,
@@ -141,6 +145,20 @@ export interface NativeOcctKernelTransport {
     sessionId: string,
     spec: NativeBrepUntrimSpec,
   ): Promise<NativeBrepUntrimResult>
+  /**
+   * 边混接（P305 BlendEdge）。可选：旧传输替身按能力缺失明确拒绝。
+   */
+  blendBrepEdges?(
+    sessionId: string,
+    spec: NativeBrepBlendEdgeSpec,
+  ): Promise<NativeBrepBlendEdgeResult>
+  /**
+   * 面混接（P305 Surface Blend）。可选：旧传输替身按能力缺失明确拒绝。
+   */
+  blendBrepSurfaces?(
+    sessionId: string,
+    spec: NativeBrepBlendSurfaceSpec,
+  ): Promise<NativeBrepBlendSurfaceResult>
   /**
    * 曲线网建面（P274 NetworkSrf）。可选：旧传输替身没有它时，内核按能力
    * 缺失明确拒绝，而不是把未知方法发出去。
@@ -482,6 +500,56 @@ export class NativeOcctKernel implements SolidKernel, GeoSurfaceControlNetKernel
       return transport.untrimBrepFace(this.#sessionId, spec)
     })
   }
+
+  /**
+   * 边混接（P305 BlendEdge，native-only 扩展）。
+   *
+   * 调用方先查 `capabilities.brepBlend`（本类从握手 `blendBrepEdges` 推导）。
+   * 旧 sidecar 或缺传输替身时以 `solid-kernel-unavailable` 明确拒绝。
+   */
+  async blendBrepEdges(spec: NativeBrepBlendEdgeSpec): Promise<NativeBrepBlendEdgeResult> {
+    return this.#call(async () => {
+      const transport = this.#transport
+      if (transport.blendBrepEdges === undefined || !this.#nativeCapabilities.blendBrepEdges) {
+        throw solidError(
+          'solid-kernel-unavailable',
+          '该 sidecar 构建未绑定边混接（blendBrepEdges / brepBlend）；' +
+            '请按 native/occt-sidecar/README.md 重新构建 sidecar。',
+          'brepBlend',
+        )
+      }
+      return transport.blendBrepEdges(this.#sessionId, spec)
+    })
+  }
+
+  /**
+   * 面混接（P305 Surface Blend，native-only 扩展）。
+   *
+   * 调用方先查 `capabilities.surfaceBlend`（本类从握手 `blendBrepSurfaces`
+   * 推导）。G2 由 sidecar 明确拒绝；G1 未达相切阈值时同样失败，不返回
+   * "名义 G1"的面。
+   */
+  async blendBrepSurfaces(
+    spec: NativeBrepBlendSurfaceSpec,
+  ): Promise<NativeBrepBlendSurfaceResult> {
+    return this.#call(async () => {
+      const transport = this.#transport
+      if (
+        transport.blendBrepSurfaces === undefined ||
+        !this.#nativeCapabilities.blendBrepSurfaces
+      ) {
+        throw solidError(
+          'solid-kernel-unavailable',
+          '该 sidecar 构建未绑定面混接（blendBrepSurfaces / surfaceBlend）；' +
+            '请按 native/occt-sidecar/README.md 重新构建 sidecar。',
+          'surfaceBlend',
+        )
+      }
+      return transport.blendBrepSurfaces(this.#sessionId, spec)
+    })
+  }
+
+
 
   /**
    * 曲线网建面（P274 NetworkSrf，native-only 扩展）。
@@ -912,6 +980,9 @@ function capabilitiesFromHandshake(handshake: NativeSidecarHandshake): KernelCap
     surfaceNetwork: caps.networkSurface === true,
     // P307：面级反修剪（brepUntrim）只在 sidecar 真的声明 untrimBrepFace 时绑定。
     brepUntrim: caps.untrimBrepFace === true,
+    // P305：边混接/面混接只在 sidecar 真的声明方法时绑定。
+    brepBlend: caps.blendBrepEdges === true,
+    surfaceBlend: caps.blendBrepSurfaces === true,
   })
 }
 

@@ -47,6 +47,10 @@ import type {
   Vec3,
 } from '@building-in-one/bio-solid'
 import type {
+  NativeBrepBlendEdgeResult,
+  NativeBrepBlendEdgeSpec,
+  NativeBrepBlendSurfaceResult,
+  NativeBrepBlendSurfaceSpec,
   NativeBrepFilletResult,
   NativeBrepFilletSpec,
   NativeBrepUntrimResult,
@@ -95,6 +99,10 @@ export interface NativeSurfaceKernel {
   filletBrepEdges(spec: NativeBrepFilletSpec): Promise<NativeBrepFilletResult>
   /** B-Rep 单张面的反修剪（P307）；旧 sidecar 由调用方先查能力。 */
   untrimBrepFace(spec: NativeBrepUntrimSpec): Promise<NativeBrepUntrimResult>
+  /** 边混接 BlendEdge（P305）；旧 sidecar 由调用方先查能力。 */
+  blendBrepEdges(spec: NativeBrepBlendEdgeSpec): Promise<NativeBrepBlendEdgeResult>
+  /** 面混接 Surface Blend（P305）；旧 sidecar 由调用方先查能力。 */
+  blendBrepSurfaces(spec: NativeBrepBlendSurfaceSpec): Promise<NativeBrepBlendSurfaceResult>
   /** 2–4 条曲线的曲线网建面（P274 NetworkSrf）；旧 sidecar 由调用方先查能力。 */
   buildNetworkSurface(spec: NativeNetworkSurfaceSpec): Promise<NativeNetworkSurfaceResult>
   close(): Promise<void>
@@ -130,6 +138,10 @@ export interface NativeSurfaceAvailability {
    * `false`，命令禁用并显示原因。能力表 `brepUntrim` 由它推导。
    */
   readonly brepUntrim?: boolean
+  /** 该构建是否声明边混接 BlendEdge（P305，握手 `blendBrepEdges`）。 */
+  readonly brepBlend?: boolean
+  /** 该构建是否声明面混接 Surface Blend（P305，握手 `blendBrepSurfaces`）。 */
+  readonly surfaceBlend?: boolean
   /**
    * 该构建是否声明曲线网建面（P274 NetworkSrf，`networkSurface`）。
    *
@@ -728,6 +740,441 @@ export function parseBrepFilletRequest(value: unknown): Parsed<ParsedBrepFilletR
   }
 }
 
+/** 边混接请求（P305）：BRep 字节 + 边选择 + 连续性 + 常量/两端/变半径。 */
+export interface ParsedBrepBlendEdgeRequest {
+  readonly bytesBase64: string
+  readonly continuity: 'G1' | 'G2'
+  readonly radius?: number
+  readonly radiusLaw?:
+    | { readonly type: 'two-radii'; readonly startRadius: number; readonly endRadius: number }
+    | {
+        readonly type: 'variable'
+        readonly points: readonly { readonly t: number; readonly radius: number }[]
+      }
+  readonly edgeIndices?: readonly number[]
+  readonly edgeSelectors?: readonly {
+    readonly points: readonly Vec3[]
+    readonly tolerance?: number
+  }[]
+  readonly selectAll?: boolean
+  readonly angularTolerance?: number
+  readonly deflection?: number
+}
+
+/** 面混接请求（P305）：BRep 字节 + 恰好 2 条开放边界边 + G0/G1 + 输出面/壳。 */
+export interface ParsedBrepBlendSurfaceRequest {
+  readonly bytesBase64: string
+  readonly continuity: 'G0' | 'G1'
+  readonly output: 'face' | 'shell'
+  readonly edgeIndices?: readonly number[]
+  readonly edgeSelectors?: readonly {
+    readonly points: readonly Vec3[]
+    readonly tolerance?: number
+  }[]
+  readonly tolerance?: number
+  readonly deflection?: number
+}
+
+/** 解析合法的 base64 BRep 字节（与 FilletEdge 同口径：16 MiB 上限）。 */
+function parseBrepBytesBase64(value: unknown): Parsed<string> {
+  if (typeof value !== 'string' || value === '') {
+    return {
+      ok: false,
+      response: badRequest('bytesBase64 必须是非空字符串（OCCT BREP 字节的 base64）', 'bytesBase64'),
+    }
+  }
+  if (value.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(value)) {
+    return { ok: false, response: badRequest('bytesBase64 不是合法 base64', 'bytesBase64') }
+  }
+  const decodedLength = Buffer.from(value, 'base64').length
+  if (decodedLength === 0) {
+    return { ok: false, response: badRequest('bytesBase64 解码后为空字节', 'bytesBase64') }
+  }
+  if (decodedLength > NATIVE_BREP_EDIT_MAX_BYTES) {
+    return {
+      ok: false,
+      response: badRequest(
+        `BRep 字节 ${String(decodedLength)} B 超过编辑上限 ${String(NATIVE_BREP_EDIT_MAX_BYTES)} B`,
+        'bytesBase64',
+      ),
+    }
+  }
+  return { ok: true, value }
+}
+
+/** 解析边选择（edgeIndices / edgeSelectors / selectAll 恰好一个）。 */
+function parseBrepEdgeSelection(
+  value: Record<string, unknown>,
+  allowSelectAll: boolean,
+): Parsed<{
+  edgeIndices?: readonly number[]
+  edgeSelectors?: readonly { points: readonly Vec3[]; tolerance?: number }[]
+  selectAll?: boolean
+}> {
+  let selectAll: boolean | undefined
+  if (value['selectAll'] !== undefined && value['selectAll'] !== null) {
+    if (typeof value['selectAll'] !== 'boolean') {
+      return { ok: false, response: badRequest('selectAll 必须是布尔值', 'selectAll') }
+    }
+    selectAll = value['selectAll']
+  }
+  let edgeIndices: number[] | undefined
+  if (value['edgeIndices'] !== undefined && value['edgeIndices'] !== null) {
+    const raw = value['edgeIndices']
+    if (!Array.isArray(raw) || raw.length === 0) {
+      return {
+        ok: false,
+        response: badRequest('edgeIndices 必须是非空的 0 基边号数组', 'edgeIndices'),
+      }
+    }
+    const seen = new Set<number>()
+    edgeIndices = []
+    for (let index = 0; index < raw.length; index += 1) {
+      const entry = raw[index]
+      if (typeof entry !== 'number' || !Number.isInteger(entry) || entry < 0) {
+        return {
+          ok: false,
+          response: badRequest(
+            `edgeIndices[${String(index)}] 必须是 >= 0 的整数`,
+            `edgeIndices[${String(index)}]`,
+          ),
+        }
+      }
+      if (seen.has(entry)) {
+        return {
+          ok: false,
+          response: badRequest(
+            `edgeIndices[${String(index)}]=${String(entry)} 重复；同一条边只能选一次`,
+            `edgeIndices[${String(index)}]`,
+          ),
+        }
+      }
+      seen.add(entry)
+      edgeIndices.push(entry)
+    }
+  }
+  let edgeSelectors: { points: Vec3[]; tolerance?: number }[] | undefined
+  if (value['edgeSelectors'] !== undefined && value['edgeSelectors'] !== null) {
+    const raw = value['edgeSelectors']
+    if (!Array.isArray(raw) || raw.length === 0) {
+      return {
+        ok: false,
+        response: badRequest('edgeSelectors 必须是非空数组', 'edgeSelectors'),
+      }
+    }
+    edgeSelectors = []
+    for (let index = 0; index < raw.length; index += 1) {
+      const selector = raw[index]
+      if (!isRecord(selector) || !Array.isArray(selector['points']) || selector['points'].length < 2) {
+        return {
+          ok: false,
+          response: badRequest(
+            `edgeSelectors[${String(index)}].points 至少需要 2 个 Vec3`,
+            `edgeSelectors[${String(index)}].points`,
+          ),
+        }
+      }
+      const points: Vec3[] = []
+      for (let pointIndex = 0; pointIndex < selector['points'].length; pointIndex += 1) {
+        const point = readFiniteVec3(selector['points'][pointIndex])
+        if (point === null) {
+          return {
+            ok: false,
+            response: badRequest(
+              `edgeSelectors[${String(index)}].points[${String(pointIndex)}] 必须是 3 个有限数`,
+              `edgeSelectors[${String(index)}].points[${String(pointIndex)}]`,
+            ),
+          }
+        }
+        points.push(point)
+      }
+      const tolerance = selector['tolerance']
+      if (tolerance !== undefined && tolerance !== null) {
+        if (
+          typeof tolerance !== 'number' ||
+          !Number.isFinite(tolerance) ||
+          tolerance <= 0 ||
+          tolerance > 1
+        ) {
+          return {
+            ok: false,
+            response: badRequest(
+              `edgeSelectors[${String(index)}].tolerance 必须在 (0, 1] 米内`,
+              `edgeSelectors[${String(index)}].tolerance`,
+            ),
+          }
+        }
+        edgeSelectors.push({ points, tolerance })
+      } else {
+        edgeSelectors.push({ points })
+      }
+    }
+  }
+  const modes =
+    (edgeIndices === undefined ? 0 : 1) +
+    (edgeSelectors === undefined ? 0 : 1) +
+    (selectAll === true ? 1 : 0)
+  if (modes !== 1) {
+    return {
+      ok: false,
+      response: badRequest(
+        allowSelectAll
+          ? 'edgeIndices（非空）、edgeSelectors（非空）与 selectAll=true 必须恰好给一个'
+          : 'edgeIndices（非空）或 edgeSelectors（非空）必须恰好给一个（面混接不接受 selectAll）',
+        edgeIndices !== undefined ? 'edgeSelectors' : 'edgeIndices',
+      ),
+    }
+  }
+  return {
+    ok: true,
+    value: {
+      ...(edgeIndices === undefined ? {} : { edgeIndices }),
+      ...(edgeSelectors === undefined ? {} : { edgeSelectors }),
+      ...(selectAll === undefined ? {} : { selectAll }),
+    },
+  }
+}
+
+/**
+ * 边混接请求（P305）：HTTP 层只判形状；闭合边两端半径/G2 可行性由 sidecar
+ * 的 OCCT 判定并把原文透出。
+ */
+export function parseBrepBlendEdgeRequest(
+  value: unknown,
+): Parsed<ParsedBrepBlendEdgeRequest> {
+  if (!isRecord(value)) return { ok: false, response: badRequest('请求体必须是 JSON 对象', 'body') }
+  const bytes = parseBrepBytesBase64(value['bytesBase64'])
+  if (!bytes.ok) return bytes
+  const continuity = value['continuity'] ?? 'G1'
+  if (continuity !== 'G1' && continuity !== 'G2') {
+    return {
+      ok: false,
+      response: badRequest('continuity 只支持 G1 / G2（G2 指 fillet 曲面内部 C2）', 'continuity'),
+    }
+  }
+  const hasRadius = value['radius'] !== undefined && value['radius'] !== null
+  const hasLaw = value['radiusLaw'] !== undefined && value['radiusLaw'] !== null
+  if (hasRadius === hasLaw) {
+    return {
+      ok: false,
+      response: badRequest('radius（常量）与 radiusLaw（两端不同/变半径）必须恰好给一个', 'radius'),
+    }
+  }
+  let radius: number | undefined
+  let radiusLaw: ParsedBrepBlendEdgeRequest['radiusLaw']
+  if (hasRadius) {
+    const raw = value['radius']
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+      return { ok: false, response: badRequest('radius 必须是正有限数（米）', 'radius') }
+    }
+    if (raw > 1.0e3) {
+      return { ok: false, response: badRequest('radius 过大（> 1000 m），请检查单位', 'radius') }
+    }
+    radius = raw
+  } else {
+    const law = value['radiusLaw']
+    if (!isRecord(law)) {
+      return { ok: false, response: badRequest('radiusLaw 必须是对象', 'radiusLaw') }
+    }
+    const type = law['type']
+    if (type === 'two-radii') {
+      const startRadius = law['startRadius']
+      const endRadius = law['endRadius']
+      if (
+        typeof startRadius !== 'number' ||
+        !Number.isFinite(startRadius) ||
+        startRadius <= 0 ||
+        startRadius > 1.0e3
+      ) {
+        return {
+          ok: false,
+          response: badRequest(
+            'radiusLaw.startRadius 必须是 (0, 1000] 米内的正有限数',
+            'radiusLaw.startRadius',
+          ),
+        }
+      }
+      if (
+        typeof endRadius !== 'number' ||
+        !Number.isFinite(endRadius) ||
+        endRadius <= 0 ||
+        endRadius > 1.0e3
+      ) {
+        return {
+          ok: false,
+          response: badRequest(
+            'radiusLaw.endRadius 必须是 (0, 1000] 米内的正有限数',
+            'radiusLaw.endRadius',
+          ),
+        }
+      }
+      radiusLaw = { type: 'two-radii', startRadius, endRadius }
+    } else if (type === 'variable') {
+      const rawPoints = law['points']
+      if (!Array.isArray(rawPoints) || rawPoints.length < 2) {
+        return {
+          ok: false,
+          response: badRequest('radiusLaw.points 至少需要 2 个 {t, radius}', 'radiusLaw.points'),
+        }
+      }
+      if (rawPoints.length > 64) {
+        return {
+          ok: false,
+          response: badRequest('radiusLaw.points 最多 64 个控制点', 'radiusLaw.points'),
+        }
+      }
+      const points: { t: number; radius: number }[] = []
+      for (let index = 0; index < rawPoints.length; index += 1) {
+        const point = rawPoints[index]
+        if (!isRecord(point)) {
+          return {
+            ok: false,
+            response: badRequest(
+              `radiusLaw.points[${String(index)}] 必须是 {t, radius}`,
+              `radiusLaw.points[${String(index)}]`,
+            ),
+          }
+        }
+        const t = point['t']
+        const r = point['radius']
+        if (
+          typeof t !== 'number' ||
+          !Number.isFinite(t) ||
+          t < 0 ||
+          t > 1 ||
+          typeof r !== 'number' ||
+          !Number.isFinite(r) ||
+          r <= 0
+        ) {
+          return {
+            ok: false,
+            response: badRequest(
+              `radiusLaw.points[${String(index)}] 的 t 必须在 [0,1]、radius 必须 > 0`,
+              `radiusLaw.points[${String(index)}]`,
+            ),
+          }
+        }
+        points.push({ t, radius: r })
+      }
+      radiusLaw = { type: 'variable', points }
+    } else {
+      return {
+        ok: false,
+        response: badRequest('radiusLaw.type 只支持 two-radii / variable', 'radiusLaw.type'),
+      }
+    }
+  }
+  const selection = parseBrepEdgeSelection(value, true)
+  if (!selection.ok) return selection
+  let angularTolerance: number | undefined
+  if (value['angularTolerance'] !== undefined && value['angularTolerance'] !== null) {
+    const raw = value['angularTolerance']
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0 || raw > 1) {
+      return {
+        ok: false,
+        response: badRequest('angularTolerance 必须在 (0, 1] rad 内', 'angularTolerance'),
+      }
+    }
+    angularTolerance = raw
+  }
+  let deflection: number | undefined
+  if (value['deflection'] !== undefined && value['deflection'] !== null) {
+    const raw = value['deflection']
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+      return { ok: false, response: badRequest('deflection 必须是正有限数（米）', 'deflection') }
+    }
+    deflection = raw
+  }
+  return {
+    ok: true,
+    value: {
+      bytesBase64: bytes.value,
+      continuity,
+      ...(radius === undefined ? {} : { radius }),
+      ...(radiusLaw === undefined ? {} : { radiusLaw }),
+      ...selection.value,
+      ...(angularTolerance === undefined ? {} : { angularTolerance }),
+      ...(deflection === undefined ? {} : { deflection }),
+    },
+  }
+}
+
+/** 面混接请求（P305）：G0/G1 + 恰好 2 条开放边界边；G2 明确拒绝。 */
+export function parseBrepBlendSurfaceRequest(
+  value: unknown,
+): Parsed<ParsedBrepBlendSurfaceRequest> {
+  if (!isRecord(value)) return { ok: false, response: badRequest('请求体必须是 JSON 对象', 'body') }
+  const bytes = parseBrepBytesBase64(value['bytesBase64'])
+  if (!bytes.ok) return bytes
+  const continuity = value['continuity'] ?? 'G0'
+  if (continuity !== 'G0' && continuity !== 'G1') {
+    return {
+      ok: false,
+      response: badRequest(
+        'continuity 只支持 G0 / G1；G2 面混接明确不支持（没有验证过曲率误差）',
+        'continuity',
+      ),
+    }
+  }
+  const output = value['output'] ?? 'shell'
+  if (output !== 'face' && output !== 'shell') {
+    return {
+      ok: false,
+      response: badRequest('output 只支持 "face" 或 "shell"', 'output'),
+    }
+  }
+  const selection = parseBrepEdgeSelection(value, false)
+  if (!selection.ok) return selection
+  if (selection.value.edgeIndices !== undefined && selection.value.edgeIndices.length !== 2) {
+    return {
+      ok: false,
+      response: badRequest(
+        `面混接需要恰好 2 条边界边（收到 ${String(selection.value.edgeIndices.length)} 条）`,
+        'edgeIndices',
+      ),
+    }
+  }
+  if (selection.value.edgeSelectors !== undefined && selection.value.edgeSelectors.length !== 2) {
+    return {
+      ok: false,
+      response: badRequest(
+        `面混接需要恰好 2 个边选择器（收到 ${String(selection.value.edgeSelectors.length)} 个）`,
+        'edgeSelectors',
+      ),
+    }
+  }
+  let tolerance: number | undefined
+  if (value['tolerance'] !== undefined && value['tolerance'] !== null) {
+    const raw = value['tolerance']
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0 || raw > 1) {
+      return {
+        ok: false,
+        response: badRequest('tolerance 必须在 (0, 1] 米内', 'tolerance'),
+      }
+    }
+    tolerance = raw
+  }
+  let deflection: number | undefined
+  if (value['deflection'] !== undefined && value['deflection'] !== null) {
+    const raw = value['deflection']
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+      return { ok: false, response: badRequest('deflection 必须是正有限数（米）', 'deflection') }
+    }
+    deflection = raw
+  }
+  return {
+    ok: true,
+    value: {
+      bytesBase64: bytes.value,
+      continuity,
+      output,
+      ...selection.value,
+      ...(tolerance === undefined ? {} : { tolerance }),
+      ...(deflection === undefined ? {} : { deflection }),
+    },
+  }
+}
+
 /**
  * 面级反修剪请求（P307）：BRep 字节 + 0 基面号 + 可选缝合容差/弦高。
  *
@@ -803,8 +1250,7 @@ export function parseBrepUntrimRequest(value: unknown): Parsed<ParsedBrepUntrimR
   }
 }
 
-/**
- * 曲线网建面请求（P274）：2–4 条折线 + 可选 U 分组/容差/弦高。
+/** 曲线网建面请求（P274）：2–4 条折线 + 可选 U 分组/容差/弦高。
  *
  * 只做 HTTP 层形状校验；"端点接不接、是否单闭环、面是否有效"是几何事实，
  * 由 sidecar 的 OCCT 判定并返回 422 —— 这里不复制闭环算法，避免两套判断漂移。
@@ -922,6 +1368,62 @@ function vec3Array(points: Float32Array): number[][] {  const result: number[][]
  * 网格用 base64 typed-array（与 P259 的 `mesh` 口径一致），不是数字数组。
  */
 export function brepFilletSnapshotJson(result: NativeBrepFilletResult): Record<string, unknown> {
+  return {
+    ...brepEditSnapshotBase(result),
+    selectedEdgeCount: result.selectedEdgeCount,
+    radius: result.radius,
+  }
+}
+
+/** 边混接结果 → `polysurface` 几何部分（P305；与 FilletEdge 快照同形 + 连续/半径规律）。 */
+export function brepBlendEdgeSnapshotJson(
+  result: NativeBrepBlendEdgeResult,
+): Record<string, unknown> {
+  return {
+    ...brepEditSnapshotBase(result),
+    shapeId: result.shapeId,
+    selectedEdgeCount: result.selectedEdgeCount,
+    continuity: result.continuity,
+    angularTolerance: result.angularTolerance,
+    radiusMode: result.radiusMode,
+    ...(result.radius === undefined ? {} : { radius: result.radius }),
+    ...(result.startRadius === undefined ? {} : { startRadius: result.startRadius }),
+    ...(result.endRadius === undefined ? {} : { endRadius: result.endRadius }),
+    ...(result.radiusLaw === undefined ? {} : { radiusLaw: result.radiusLaw }),
+  }
+}
+
+/**
+ * 面混接结果 → 可写回 `polysurface` 的文档快照（P305）。
+ *
+ * `output="face"` 时 `solid=false`；`shell` 缝合闭合时可能是 solid（有体积）。
+ * `g0Error`/`g1Error` 是 OCCT 实测误差，前端如实展示，不把"名义 G1"当保证。
+ */
+export function brepBlendSurfaceSnapshotJson(
+  result: NativeBrepBlendSurfaceResult,
+): Record<string, unknown> {
+  return {
+    ...brepEditSnapshotBase(result),
+    shapeId: result.shapeId,
+    continuity: result.continuity,
+    output: result.output,
+    blendFaceCount: result.blendFaceCount,
+    g0Error: result.g0Error,
+    g1Error: result.g1Error,
+    sewn: result.sewn,
+    boundaryEdgeCount: result.boundaryEdgeCount,
+    sourceFaceCount: result.sourceFaceCount,
+    tolerance: result.tolerance,
+  }
+}
+
+/** B-Rep 编辑快照的公共部分（FilletEdge / BlendEdge / Surface Blend 共用）。 */
+function brepEditSnapshotBase(
+  result:
+    | NativeBrepFilletResult
+    | NativeBrepBlendEdgeResult
+    | NativeBrepBlendSurfaceResult,
+): Record<string, unknown> {
   const encoded = encodeMesh(result.mesh.positions, result.mesh.indices, result.mesh.normals)
   return {
     brepBase64: Buffer.from(result.bytes).toString('base64'),
@@ -946,8 +1448,6 @@ export function brepFilletSnapshotJson(result: NativeBrepFilletResult): Record<s
     edgeCount: result.edgeCount,
     vertexCount: result.vertexCount,
     solid: result.solid,
-    selectedEdgeCount: result.selectedEdgeCount,
-    radius: result.radius,
   }
 }
 
@@ -1092,6 +1592,10 @@ export interface NativeSurfaceService {
   filletEdges(body: unknown): Promise<GeoShapeApiResponse>
   /** B-Rep 单张面的反修剪（P307）；无 binary 时 503 + 可读原因。 */
   untrimFace(body: unknown): Promise<GeoShapeApiResponse>
+  /** 边混接 BlendEdge（P305）；无 binary 时 503 + 可读原因。 */
+  blendEdges(body: unknown): Promise<GeoShapeApiResponse>
+  /** 面混接 Surface Blend（P305）；无 binary 时 503 + 可读原因。 */
+  blendSurfaces(body: unknown): Promise<GeoShapeApiResponse>
   /** 2–4 条曲线的曲线网建面（P274 NetworkSrf）；无 binary 时 503 + 可读原因。 */
   networkSurface(body: unknown): Promise<GeoShapeApiResponse>
   close(): Promise<GeoShapeApiResponse>
@@ -1141,6 +1645,8 @@ export function createNativeSurfaceService(
         available: false,
         brepFillet: false,
         brepUntrim: false,
+        brepBlend: false,
+        surfaceBlend: false,
         meshToBrep: false,
         surfaceNetwork: false,
         reason: missing,
@@ -1152,6 +1658,8 @@ export function createNativeSurfaceService(
         available: false,
         brepFillet: false,
         brepUntrim: false,
+        brepBlend: false,
+        surfaceBlend: false,
         meshToBrep: false,
         surfaceNetwork: false,
         reason: missingBinReason(),
@@ -1163,6 +1671,8 @@ export function createNativeSurfaceService(
         available: false,
         brepFillet: false,
         brepUntrim: false,
+        brepBlend: false,
+        surfaceBlend: false,
         meshToBrep: false,
         surfaceNetwork: false,
         reason:
@@ -1182,22 +1692,36 @@ export function createNativeSurfaceService(
     // P307：面级反修剪也是 native-only；只有握手声明 untrimBrepFace 才让
     // `cad3d.surface.untrim-face` 可用。
     const brepUntrim = caps?.untrimBrepFace === true
+    // P305：边混接/面混接同样是 native-only；只有握手明确声明才报可用。
+    const brepBlend = caps?.blendBrepEdges === true
+    const surfaceBlend = caps?.blendBrepSurfaces === true
     // P274：曲线网建面同样是 native-only；握手声明 networkSurface 才绑定
     // 能力表 surfaceNetwork，并允许 cad3d.surface.network-srf 发请求。
     const surfaceNetwork = caps?.networkSurface === true
-    if (!controlNet && !meshToBrep && !brepFillet && !brepUntrim && !surfaceNetwork) {
+    if (
+      !controlNet &&
+      !meshToBrep &&
+      !brepFillet &&
+      !brepUntrim &&
+      !brepBlend &&
+      !surfaceBlend &&
+      !surfaceNetwork
+    ) {
       return {
         available: false,
         brepFillet: false,
         brepUntrim: false,
+        brepBlend: false,
+        surfaceBlend: false,
         meshToBrep: false,
         surfaceNetwork: false,
         reason:
           `native sidecar（${target}）握手成功，但该构建未声明控制网能力` +
           '（createBsplineSurface / readSurfaceControlNet / setSurfacePole 需要同时为 true），' +
           '也未声明 meshToBrep（P262 MeshToNURBS）、filletBrepEdges（P269 边圆角）、' +
-          'untrimBrepFace（P307 面级反修剪）或 networkSurface（P274 曲线网建面）；' +
-          '换一个 K3/K4 构建，或继续用 wasm 的解析曲面。',
+          'untrimBrepFace（P307 面级反修剪）、blendBrepEdges/blendBrepSurfaces（P305 ' +
+          '边/面混接）或 networkSurface（P274 曲线网建面）；换一个 K3/K4 构建，' +
+          '或继续用 wasm 的解析曲面。',
       }
     }
     return {
@@ -1207,6 +1731,8 @@ export function createNativeSurfaceService(
       meshToBrep,
       brepFillet,
       brepUntrim,
+      brepBlend,
+      surfaceBlend,
       surfaceNetwork,
     }
   }
@@ -1404,6 +1930,74 @@ export function createNativeSurfaceService(
   }
 
   /**
+   * 边混接 BlendEdge（P305）。
+   *
+   * 与 filletEdges 同一契约：服务端**不写文档**，只把原生快照返回给客户端
+   * （客户端自己 recapture，一条 undo）。连续性/半径规律由 sidecar 的真实
+   * OCCT 调用决定；G2 不可行、闭合边给两端半径等失败都是 422 原文。
+   */
+  async function blendEdges(body: unknown): Promise<GeoShapeApiResponse> {
+    const request = parseBrepBlendEdgeRequest(body)
+    if (!request.ok) return request.response
+    return withKernel(async (active) => {
+      const result = await active.blendBrepEdges({
+        bytes: Buffer.from(request.value.bytesBase64, 'base64'),
+        continuity: request.value.continuity,
+        ...(request.value.radius === undefined ? {} : { radius: request.value.radius }),
+        ...(request.value.radiusLaw === undefined
+          ? {}
+          : { radiusLaw: request.value.radiusLaw }),
+        ...(request.value.edgeIndices === undefined
+          ? {}
+          : { edgeIndices: request.value.edgeIndices }),
+        ...(request.value.edgeSelectors === undefined
+          ? {}
+          : { edgeSelectors: request.value.edgeSelectors }),
+        ...(request.value.selectAll === undefined ? {} : { selectAll: request.value.selectAll }),
+        ...(request.value.angularTolerance === undefined
+          ? {}
+          : { angularTolerance: request.value.angularTolerance }),
+        ...(request.value.deflection === undefined
+          ? {}
+          : { deflection: request.value.deflection }),
+      })
+      return success({ snapshot: brepBlendEdgeSnapshotJson(result) })
+    })
+  }
+
+  /**
+   * 面混接 Surface Blend（P305）。
+   *
+   * 服务端不写文档：输出 `face`（只返回混接面）或 `shell`（与输入缝合，
+   * 闭合时可能是 solid）。G1 未达相切阈值时 sidecar 返回 422（含实测角误差），
+   * HTTP 层不改写、不降级为 G0。
+   */
+  async function blendSurfaces(body: unknown): Promise<GeoShapeApiResponse> {
+    const request = parseBrepBlendSurfaceRequest(body)
+    if (!request.ok) return request.response
+    return withKernel(async (active) => {
+      const result = await active.blendBrepSurfaces({
+        bytes: Buffer.from(request.value.bytesBase64, 'base64'),
+        continuity: request.value.continuity,
+        output: request.value.output,
+        ...(request.value.edgeIndices === undefined
+          ? {}
+          : { edgeIndices: request.value.edgeIndices }),
+        ...(request.value.edgeSelectors === undefined
+          ? {}
+          : { edgeSelectors: request.value.edgeSelectors }),
+        ...(request.value.tolerance === undefined
+          ? {}
+          : { tolerance: request.value.tolerance }),
+        ...(request.value.deflection === undefined
+          ? {}
+          : { deflection: request.value.deflection }),
+      })
+      return success({ snapshot: brepBlendSurfaceSnapshotJson(result) })
+    })
+  }
+
+  /**
    * 2–4 条曲线的曲线网建面（P274 NetworkSrf）。
    *
    * 与 filletEdges 一样是"原生临时几何"入口：输入是曲线折线，输出是 BRep
@@ -1420,7 +2014,20 @@ export function createNativeSurfaceService(
     })
   }
 
-  return { status, create, read, pole, untrim, meshToBrep, filletEdges, untrimFace, networkSurface, close }
+  return {
+    status,
+    create,
+    read,
+    pole,
+    untrim,
+    meshToBrep,
+    filletEdges,
+    untrimFace,
+    blendEdges,
+    blendSurfaces,
+    networkSurface,
+    close,
+  }
 }
 
 /** 文件存在判断（默认实现单独抽出，便于测试注入）。 */

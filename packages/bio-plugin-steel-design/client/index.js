@@ -1,7 +1,7 @@
 /**
- * 钢结构设计插件的**客户端模块**：独立 Ribbon「钢结构」+ 右栏结果面板。
+ * 钢结构设计插件的**客户端模块**：独立 Ribbon「钢结构」，结果走对话框。
  *
- * 这是 M0 的「独立 Ribbon 标签 + 空面板」到 M4 的完整界面入口：
+ * 这是 M0 的「独立 Ribbon 标签」到 M4 的完整界面入口：
  *
  * | 命令 | 行为 |
  * |---|---|
@@ -9,16 +9,17 @@
  * | `steel.groups` | 设计组（组名 + 构件集合 + 组级覆盖） |
  * | `steel.overrides` | 构件覆盖项（三层继承表 + 恢复） |
  * | `steel.run` | **运行验算**（只由用户点击；AI 工具不暴露） |
- * | `steel.results` | 打开右栏结果面板 |
- * | `steel.cloud` | 打开结果面板并切 D/C 云图 |
+ * | `steel.results` | 打开结果对话框（结果表页签） |
+ * | `steel.cloud` | 打开同一结果对话框的 D/C 云图页签 |
  * | `steel.export` | 导出 CSV / Markdown / HTML |
  *
- * 禁用插件后这些命令、面板、Ribbon 标签一起消失（客户端模块不加载），
- * 基础结构插件完全不受影响。
+ * **不注册右栏面板**（P308 用户裁决）：结果只在对话框里看，右栏不出现
+ * 「钢结构设计」标签。禁用插件后这些命令、对话框与 Ribbon 标签一起消失
+ * （客户端模块不加载），基础结构插件完全不受影响。
  */
 
-import { openCloudDialog, openExportDialog, openGroupsDialog, openMemberPickerDialog, openPreferencesDialog } from './dialogs.js'
-import { createSteelPanel, runSteelDesign, STEEL_PANEL_ID } from './panel.js'
+import { openExportDialog, openGroupsDialog, openMemberPickerDialog, openPreferencesDialog } from './dialogs.js'
+import { openSteelResultsDialog, runSteelDesign } from './panel.js'
 import { ensureStyles } from './ui.js'
 
 export const PLUGIN_ID = 'bio-plugin-steel-design'
@@ -49,16 +50,25 @@ const ICON_EXPORT =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 19h16"/></svg>'
 
-function showTab(api, tab) {
-  api.shell.openPanel(STEEL_PANEL_ID)
-  window.dispatchEvent(new CustomEvent('bio:steel-show-tab', { detail: { tab } }))
+/**
+ * 打开结果对话框。失败不抛给功能区：错误原因写进对话框/通知。
+ *
+ * @param {object} api
+ * @param {'governing'|'table'|'cloud'|'system'} tab
+ */
+function showResults(api, tab) {
+  try {
+    openSteelResultsDialog(api, { tab })
+  } catch (error) {
+    api.notify?.(`打开钢结构结果失败：${error instanceof Error ? error.message : String(error)}`, 'error')
+  }
 }
 
 export default {
   id: PLUGIN_ID,
   apply(api) {
-    if (api === null || typeof api !== 'object' || typeof api.registerPanel !== 'function') {
-      throw new Error('bio-plugin-steel-design: host facade must provide api.registerPanel(panel)')
+    if (api === null || typeof api !== 'object' || typeof api.shell?.registerRibbonTab !== 'function') {
+      throw new Error('bio-plugin-steel-design: host facade must provide api.shell.registerRibbonTab(command)')
     }
     ensureStyles(api)
     const disposers = []
@@ -130,8 +140,8 @@ export default {
       hint: '用户点击触发；读最近一次成功求解结果，不做求解',
       run: async () => {
         await runSteelDesign(api)
-        // 失败也打开面板：错误原因写在面板里，比只看一条 toast 更容易排查。
-        showTab(api, 'governing')
+        // 失败也打开对话框：错误原因写在对话框里，比只看一条 toast 更容易排查。
+        showResults(api, 'governing')
       },
     })
     command({
@@ -143,7 +153,7 @@ export default {
       size: 'large',
       icon: ICON_RESULT,
       hint: '构件/站/组合/N/Mx/My/D-C/控制判据/条文',
-      run: () => showTab(api, 'table'),
+      run: () => showResults(api, 'table'),
     })
     command({
       id: 'steel.cloud',
@@ -153,11 +163,7 @@ export default {
       size: 'large',
       icon: ICON_CLOUD,
       hint: '按构件控制 D/C 着色的立面/平面投影（宽对话框）',
-      run: () => {
-        openCloudDialog(api).catch((error) =>
-          api.notify?.(`打开 D/C 云图失败：${error instanceof Error ? error.message : String(error)}`, 'error'),
-        )
-      },
+      run: () => showResults(api, 'cloud'),
     })
     command({
       id: 'steel.export',
@@ -180,10 +186,9 @@ export default {
       order: 40,
       size: 'small',
       icon: ICON_LIMITS,
-      hint: '首版支持/不适用清单；运行验算后也可在结果面板「体系/限制」查看',
-      run: () => showTab(api, 'system'),
+      hint: '首版支持/不适用清单；运行验算后也可在结果对话框「体系/限制」查看',
+      run: () => showResults(api, 'system'),
     })
-    disposers.push(api.registerPanel(createSteelPanel(api)))
     return () => {
       for (const dispose of disposers.reverse()) {
         try {

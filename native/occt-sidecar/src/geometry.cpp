@@ -27,6 +27,7 @@
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
+#include <BRepOffsetAPI_MakeFilling.hxx>
 #include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -57,6 +58,7 @@
 #include <TColStd_Array1OfReal.hxx>
 #include <TColStd_Array2OfReal.hxx>
 #include <TColGeom_SequenceOfCurve.hxx>
+#include <TColgp_Array1OfPnt2d.hxx>
 #include <TColgp_Array2OfPnt.hxx>
 #include <TColgp_HArray1OfPnt.hxx>
 #include <TopAbs_Orientation.hxx>
@@ -70,11 +72,13 @@
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shell.hxx>
+#include <TopoDS_Vertex.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Lin.hxx>
 #include <gp_Mat.hxx>
 #include <gp_Pnt.hxx>
+#include <gp_Pnt2d.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
 
@@ -1501,6 +1505,15 @@ namespace {
 constexpr double kMaxFilletRadius = 1.0e3;
 
 /**
+ * 面混接 G1 允许的最大法向角误差（rad，≈ 2.9°）。
+ *
+ * `BRepOffsetAPI_MakeFilling::G1Error()` 是实测最大法向夹角，不是"请求了 G1
+ * 就等于满足"。实测某些边界环（开口盒顶面）解与支撑面成 90°，必须如实拒绝；
+ * 这里不用一个更宽的阈值把"接近"说成"相切"。
+ */
+constexpr double kMaxSurfaceBlendG1Error = 0.05;
+
+/**
  * 倒圆角结果的完整快照（与 `meshToBrep` 的拓扑/网格口径一致）。
  *
  * 客户端要把结果直接写回 `polysurface`（brepBase64 + topology + mesh +
@@ -1513,10 +1526,9 @@ json filletSnapshotJson(const TopoDS_Shape& shape,
                         double deflection,
                         int maxTriangles,
                         const std::string& shapeId,
-                        int selectedEdgeCount,
-                        double radius,
                         bool isSolid,
-                        double solidVolume) {
+                        double solidVolume,
+                        const json& details = json::object()) {
   MeshResult meshed = buildMesh(shape, deflection, 0.5, maxTriangles);
   const Bounds bounds = computeBounds(shape);
   const double area = surfaceArea(shape);
@@ -1599,9 +1611,10 @@ json filletSnapshotJson(const TopoDS_Shape& shape,
         {"faceAreas", std::move(faceAreas)},
         {"faceTriangleCounts", std::move(faceTriangleCounts)},
         {"edges", std::move(edges)}}},
-      {"selectedEdgeCount", selectedEdgeCount},
-      {"radius", radius},
   };
+  if (details.is_object()) {
+    for (const auto& entry : details.items()) result[entry.key()] = entry.value();
+  }
   if (isSolid) result["volume"] = solidVolume;
   return result;
 }
@@ -1716,21 +1729,19 @@ std::vector<int> resolveEdgeSelectors(const TopoDS_Shape& shape, const json& sel
   return resolved;
 }
 
-BrepFilletResult filletBrepEdges(const TopoDS_Shape& shape,
-                                 const std::vector<int>& edgeIndices,
-                                 bool selectAllEdges,
-                                 double radius,
-                                 double deflection,
-                                 int maxTriangles,
-                                 const std::string& shapeId) {
-  if (shape.IsNull()) {
-    fail("sidecar-shape-not-found", "边圆角输入形状为空。");
-  }
-  requirePositive(radius, "radius");
-  if (radius > kMaxFilletRadius) {
-    fail("sidecar-invalid-parameter", "radius 过大（> 1000 m），请检查单位。");
-  }
-  requireDeflection(deflection);
+namespace {
+
+/**
+ * 解析"按边号 / 全选"两种选择方式，并校验每条被选边恰好有 2 张不同相邻面。
+ *
+ * P269（FilletEdge）与 P305（BlendEdge）共用：两者都要求流形边（相邻面恰
+ * 好 2 张）——开放边界边没有第二张面，圆角/混接曲面无从生成。选择器
+ * （`edgeSelectors`）在 sidecar 层已经解析成边号，这里只处理 0 基索引。
+ */
+std::vector<int> collectEdgeSelection(const TopoDS_Shape& shape,
+                                      const std::vector<int>& edgeIndices,
+                                      bool selectAllEdges,
+                                      const std::string& operation) {
   if (selectAllEdges && !edgeIndices.empty()) {
     fail("sidecar-invalid-parameter", "selectAll 与 edgeIndices 只能给一个。");
   }
@@ -1738,12 +1749,11 @@ BrepFilletResult filletBrepEdges(const TopoDS_Shape& shape,
     fail("sidecar-invalid-parameter",
          "至少选择 1 条边（edgeIndices 非空，或 selectAll=true）。");
   }
-
   TopTools_IndexedMapOfShape edgeMap;
   TopExp::MapShapes(shape, TopAbs_EDGE, edgeMap);
   const int edgeCount = edgeMap.Extent();
   if (edgeCount == 0) {
-    fail("sidecar-operation-failed", "输入形状没有边，不能倒圆角。");
+    fail("sidecar-operation-failed", "输入形状没有边，不能" + operation + "。");
   }
 
   std::vector<int> selected;  // 0 基
@@ -1767,7 +1777,7 @@ BrepFilletResult filletBrepEdges(const TopoDS_Shape& shape,
   }
 
   // 每个被选边必须有恰好 2 张**不同**的相邻面：开放边界/接缝/非流形边无法
-  // 倒圆角。提前判并说清楚，比让 BRepFilletAPI 失败后只回 "未完成" 更可操作。
+  // 生成过渡面。提前判并说清楚，比让 OCCT 失败后只回 "未完成" 更可操作。
   TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
   TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
   for (const int index : selected) {
@@ -1779,9 +1789,34 @@ BrepFilletResult filletBrepEdges(const TopoDS_Shape& shape,
     if (adjacent.Extent() != 2) {
       fail("sidecar-operation-failed",
            "边 " + std::to_string(index) + " 有 " + std::to_string(adjacent.Extent()) +
-               " 张不同相邻面（倒圆角要求恰好 2 张）；开放边界/接缝/非流形边不支持。");
+               " 张不同相邻面（" + operation + "要求恰好 2 张）；开放边界/接缝/非流形边不支持。");
     }
   }
+  return selected;
+}
+
+}  // namespace
+
+BrepFilletResult filletBrepEdges(const TopoDS_Shape& shape,
+                                 const std::vector<int>& edgeIndices,
+                                 bool selectAllEdges,
+                                 double radius,
+                                 double deflection,
+                                 int maxTriangles,
+                                 const std::string& shapeId) {
+  if (shape.IsNull()) {
+    fail("sidecar-shape-not-found", "边圆角输入形状为空。");
+  }
+  requirePositive(radius, "radius");
+  if (radius > kMaxFilletRadius) {
+    fail("sidecar-invalid-parameter", "radius 过大（> 1000 m），请检查单位。");
+  }
+  requireDeflection(deflection);
+  const std::vector<int> selected =
+      collectEdgeSelection(shape, edgeIndices, selectAllEdges, "倒圆角");
+
+  TopTools_IndexedMapOfShape edgeMap;
+  TopExp::MapShapes(shape, TopAbs_EDGE, edgeMap);
 
   TopoDS_Shape result;
   try {
@@ -1841,9 +1876,467 @@ BrepFilletResult filletBrepEdges(const TopoDS_Shape& shape,
     }
   }
 
-  return {result, filletSnapshotJson(result, deflection, maxTriangles, shapeId,
-                                     static_cast<int>(selected.size()), radius, isSolid,
-                                     solidVolume)};
+  return {result,
+          filletSnapshotJson(result, deflection, maxTriangles, shapeId, isSolid, solidVolume,
+                             {{"selectedEdgeCount", static_cast<int>(selected.size())},
+                              {"radius", radius}})};
+}
+
+/* ───────── P305：BlendEdge（边混接）与 Surface Blend（面混接） ───────── */
+
+namespace {
+
+/** 统一实体判定 + 体积积分（负体积时尝试规范化朝向）。 */
+void resolveSolidMetrics(TopoDS_Shape& shape,
+                         const std::string& operation,
+                         bool& isSolid,
+                         double& volume) {
+  isSolid = shape.ShapeType() == TopAbs_SOLID || countSubShapes(shape, TopAbs_SOLID) > 0;
+  volume = 0;
+  if (!isSolid) return;
+  GProp_GProps props;
+  BRepGProp::VolumeProperties(shape, props);
+  volume = props.Mass();
+  if (volume < 0) {
+    bool windingNormalized = false;
+    if (!makeOutwardSolid(shape, windingNormalized)) {
+      fail("sidecar-operation-failed", operation + "结果体积为负且无法规范化朝向。");
+    }
+    GProp_GProps normalized;
+    BRepGProp::VolumeProperties(shape, normalized);
+    volume = normalized.Mass();
+  }
+  if (!(volume > 0)) {
+    fail("sidecar-operation-failed",
+         operation + "结果被判为实体但体积不是正数；请检查输入形状是否退化。");
+  }
+}
+
+/** 半径规律的可读描述（失败原文/结果元数据共用）。 */
+std::string radiusSpecText(const BlendRadiusSpec& radii) {
+  switch (radii.kind) {
+    case BlendRadiusSpec::Kind::Constant:
+      return "radius=" + std::to_string(radii.radius) + " m";
+    case BlendRadiusSpec::Kind::TwoRadii:
+      return "start=" + std::to_string(radii.startRadius) + " m, end=" +
+             std::to_string(radii.endRadius) + " m（两端不同）";
+    case BlendRadiusSpec::Kind::Variable: {
+      std::string text = "沿边变半径（" + std::to_string(radii.points.size()) + " 个控制点）";
+      return text;
+    }
+  }
+  return "radius 规律未知";
+}
+
+void validateRadius(double radius, const std::string& label) {
+  requirePositive(radius, label);
+  if (radius > kMaxFilletRadius) {
+    fail("sidecar-invalid-parameter", label + " 过大（> 1000 m），请检查单位。");
+  }
+}
+
+}  // namespace
+
+BrepFilletResult blendBrepEdges(const TopoDS_Shape& shape,
+                                const std::vector<int>& edgeIndices,
+                                bool selectAllEdges,
+                                const BlendRadiusSpec& radii,
+                                const std::string& continuity,
+                                double angularTolerance,
+                                double deflection,
+                                int maxTriangles,
+                                const std::string& shapeId) {
+  if (shape.IsNull()) {
+    fail("sidecar-shape-not-found", "边混接输入形状为空。");
+  }
+  requireDeflection(deflection);
+
+  GeomAbs_Shape internalContinuity = GeomAbs_C1;
+  if (continuity == "G1") {
+    internalContinuity = GeomAbs_C1;
+  } else if (continuity == "G2") {
+    internalContinuity = GeomAbs_C2;
+  } else {
+    fail("sidecar-invalid-parameter",
+         "continuity 只支持 G1 / G2（收到 \"" + continuity +
+             "\"）。圆角横截面本身只保证与支撑面相切；G2 映射到 OCCT "
+             "BRepFilletAPI_MakeFillet 的**内部** C2 连续，不承诺到支撑面的曲率连续；"
+             "C0/G3/CN 不支持，明确拒绝而不是降级。");
+  }
+  if (!(angularTolerance > 0) || angularTolerance > 1.0) {
+    fail("sidecar-invalid-parameter",
+         "angularTolerance 必须在 (0, 1] rad 内（默认 0.01）。");
+  }
+
+  const char* radiusMode = "constant";
+  switch (radii.kind) {
+    case BlendRadiusSpec::Kind::Constant:
+      validateRadius(radii.radius, "radius");
+      radiusMode = "constant";
+      break;
+    case BlendRadiusSpec::Kind::TwoRadii:
+      validateRadius(radii.startRadius, "startRadius");
+      validateRadius(radii.endRadius, "endRadius");
+      radiusMode = "two-radii";
+      break;
+    case BlendRadiusSpec::Kind::Variable: {
+      if (radii.points.size() < 2) {
+        fail("sidecar-invalid-parameter",
+             "变半径需要在 radiusLaw.points 里给至少 2 个 {t, radius} 控制点。");
+      }
+      if (radii.points.size() > 64) {
+        fail("sidecar-invalid-parameter", "变半径控制点最多 64 个；请先抽稀。");
+      }
+      double previous = -1.0;
+      for (std::size_t index = 0; index < radii.points.size(); ++index) {
+        const auto& [t, radius] = radii.points[index];
+        if (!(t > previous) || t < 0.0 || t > 1.0) {
+          fail("sidecar-invalid-parameter",
+               "radiusLaw.points 的 t 必须严格递增且在 [0,1] 内（第 " +
+                   std::to_string(index) + " 个点 t=" + std::to_string(t) + "）。");
+        }
+        previous = t;
+        validateRadius(radius, "radiusLaw.points[" + std::to_string(index) + "].radius");
+      }
+      if (std::abs(radii.points.front().first) > 1.0e-9 ||
+          std::abs(radii.points.back().first - 1.0) > 1.0e-9) {
+        fail("sidecar-invalid-parameter",
+             "变半径控制点必须覆盖整条边：首点 t=0、末点 t=1（OCCT 的半径规律按边的"
+             "相对参数 [0,1] 插值）。");
+      }
+      radiusMode = "variable";
+      break;
+    }
+  }
+
+  const std::vector<int> selected =
+      collectEdgeSelection(shape, edgeIndices, selectAllEdges, "边混接");
+  TopTools_IndexedMapOfShape edgeMap;
+  TopExp::MapShapes(shape, TopAbs_EDGE, edgeMap);
+
+  // OCCT 的两端不同半径重载用边的首/末顶点做线性规律：闭合边（首末同一
+  // 顶点）没有两个端点，提前拒绝并给出替代方案，不让 OCCT 抛一句泛泛的异常。
+  if (radii.kind == BlendRadiusSpec::Kind::TwoRadii) {
+    for (const int index : selected) {
+      const TopoDS_Edge& edge = TopoDS::Edge(edgeMap(index + 1));
+      TopoDS_Vertex first;
+      TopoDS_Vertex last;
+      TopExp::Vertices(edge, first, last);
+      if (first.IsNull() || last.IsNull() || first.IsSame(last)) {
+        fail("sidecar-operation-failed",
+             "边 " + std::to_string(index) +
+                 " 是闭合边（首末顶点相同），不能使用“两端不同半径”；请改用常量半径或"
+                 "“沿边变半径”（radiusLaw.points 首末都给同一半径即可）。");
+      }
+    }
+  }
+
+  TopoDS_Shape result;
+  try {
+    BRepFilletAPI_MakeFillet fillet(shape);
+    fillet.SetContinuity(internalContinuity, angularTolerance);
+    for (const int index : selected) {
+      const TopoDS_Edge& edge = TopoDS::Edge(edgeMap(index + 1));
+      switch (radii.kind) {
+        case BlendRadiusSpec::Kind::Constant:
+          fillet.Add(radii.radius, edge);
+          break;
+        case BlendRadiusSpec::Kind::TwoRadii:
+          fillet.Add(radii.startRadius, radii.endRadius, edge);
+          break;
+        case BlendRadiusSpec::Kind::Variable: {
+          const int count = static_cast<int>(radii.points.size());
+          TColgp_Array1OfPnt2d law(1, count);
+          for (int point = 0; point < count; ++point) {
+            law.SetValue(point + 1,
+                         gp_Pnt2d(radii.points[static_cast<std::size_t>(point)].first,
+                                  radii.points[static_cast<std::size_t>(point)].second));
+          }
+          fillet.Add(law, edge);
+          break;
+        }
+      }
+    }
+    fillet.Build();
+    if (!fillet.IsDone()) {
+      fail("sidecar-operation-failed",
+           "边混接失败（OCCT BRepFilletAPI_MakeFillet 未完成）：continuity=" + continuity +
+               "、" + radiusSpecText(radii) + "；失败轮廓 " +
+               std::to_string(fillet.NbFaultyContours()) + " 条、失败顶点 " +
+               std::to_string(fillet.NbFaultyVertices()) +
+               " 个。请减小半径、减少所选边，或把 continuity 降为 G1。");
+    }
+    result = fillet.Shape();
+  } catch (const Standard_Failure& error) {
+    const std::string detail = error.GetMessageString();
+    fail("sidecar-operation-failed",
+         std::string("边混接时 OCCT 抛出异常：") +
+             (detail.empty() ? "（无异常文本）" : detail) + "；continuity=" + continuity +
+             "、" + radiusSpecText(radii) +
+             "。请减小半径、减少所选边，或把 continuity 降为 G1。");
+  }
+  if (result.IsNull()) {
+    fail("sidecar-operation-failed", "边混接返回空形状。");
+  }
+  if (!BRepCheck_Analyzer(result).IsValid()) {
+    fail("sidecar-operation-failed",
+         "边混接结果未通过 BRepCheck_Analyzer（几何无效，未返回结果）；请减小半径、"
+         "减少所选边，或把 continuity 降为 G1。");
+  }
+
+  bool isSolid = false;
+  double solidVolume = 0;
+  resolveSolidMetrics(result, "边混接", isSolid, solidVolume);
+
+  json details = {
+      {"selectedEdgeCount", static_cast<int>(selected.size())},
+      {"continuity", continuity},
+      {"angularTolerance", angularTolerance},
+      {"radiusMode", radiusMode},
+  };
+  if (radii.kind == BlendRadiusSpec::Kind::Constant) {
+    details["radius"] = radii.radius;
+  } else if (radii.kind == BlendRadiusSpec::Kind::TwoRadii) {
+    details["startRadius"] = radii.startRadius;
+    details["endRadius"] = radii.endRadius;
+  } else {
+    json points = json::array();
+    for (const auto& [t, radius] : radii.points) {
+      points.push_back({{"t", t}, {"radius", radius}});
+    }
+    details["radiusLaw"] = {{"type", "variable"}, {"points", std::move(points)}};
+  }
+  return {result,
+          filletSnapshotJson(result, deflection, maxTriangles, shapeId, isSolid, solidVolume,
+                             details)};
+}
+
+BrepFilletResult blendBrepSurfaces(const TopoDS_Shape& shape,
+                                   const std::vector<int>& edgeIndices,
+                                   const std::string& continuity,
+                                   const std::string& output,
+                                   double tolerance,
+                                   double deflection,
+                                   int maxTriangles,
+                                   const std::string& shapeId) {
+  if (shape.IsNull()) {
+    fail("sidecar-shape-not-found", "面混接输入形状为空。");
+  }
+  requireDeflection(deflection);
+  if (!(tolerance > 0) || tolerance > 1.0) {
+    fail("sidecar-invalid-parameter",
+         "tolerance 必须在 (0, 1] m 内（默认 1e-4；建筑构件通常 1e-4~1e-3）。");
+  }
+
+  GeomAbs_Shape order = GeomAbs_C0;
+  if (continuity == "G0") {
+    order = GeomAbs_C0;
+  } else if (continuity == "G1") {
+    order = GeomAbs_G1;
+  } else if (continuity == "G2") {
+    fail("sidecar-invalid-parameter",
+         "面混接本批只支持 G0 / G1。G2 需要 BRepOffsetAPI_MakeFilling 的曲率约束，"
+         "本实现没有对任意边界验证 G2 误差，明确拒绝而不是给出未经证实的连续性。");
+  } else {
+    fail("sidecar-invalid-parameter",
+         "continuity 只支持 G0 / G1（收到 \"" + continuity + "\"）；G2 明确不支持。");
+  }
+  if (output != "face" && output != "shell") {
+    fail("sidecar-invalid-parameter",
+         "output 只支持 \"face\"（只返回混接面）或 \"shell\"（与输入形状缝合）。");
+  }
+
+  if (edgeIndices.size() != 2) {
+    fail("sidecar-invalid-parameter",
+         "面混接需要恰好 2 条边界边（收到 " + std::to_string(edgeIndices.size()) + " 条）。");
+  }
+  TopTools_IndexedMapOfShape edgeMap;
+  TopExp::MapShapes(shape, TopAbs_EDGE, edgeMap);
+  const int edgeCount = edgeMap.Extent();
+  if (edgeIndices[0] == edgeIndices[1]) {
+    fail("sidecar-invalid-parameter", "面混接的两条边界边不能是同一条边。");
+  }
+  for (std::size_t index = 0; index < edgeIndices.size(); ++index) {
+    if (edgeIndices[index] < 0 || edgeIndices[index] >= edgeCount) {
+      fail("sidecar-invalid-parameter",
+           "edgeIndices[" + std::to_string(index) + "]=" + std::to_string(edgeIndices[index]) +
+               " 越界（该形状共 " + std::to_string(edgeCount) + " 条边，0 基）。");
+    }
+  }
+
+  TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+  TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+  auto adjacentFaces = [&](const TopoDS_Edge& edge) {
+    TopTools_IndexedMapOfShape adjacent;
+    if (edgeFaces.Contains(edge)) {
+      for (const TopoDS_Shape& face : edgeFaces.FindFromKey(edge)) adjacent.Add(face);
+    }
+    return adjacent;
+  };
+
+  std::vector<TopoDS_Face> supports(2);
+  for (std::size_t index = 0; index < 2; ++index) {
+    const TopoDS_Edge& edge = TopoDS::Edge(edgeMap(edgeIndices[index] + 1));
+    const TopTools_IndexedMapOfShape adjacent = adjacentFaces(edge);
+    if (adjacent.Extent() != 1) {
+      fail("sidecar-operation-failed",
+           "边 " + std::to_string(edgeIndices[index]) + " 有 " +
+               std::to_string(adjacent.Extent()) +
+               " 张不同相邻面；面混接的两条边必须都是**开放边界边**（相邻面恰好 1 张），"
+               "切向才唯一；相邻面 2 张的实体棱请改用边混接（BlendEdge）。");
+    }
+    supports[index] = TopoDS::Face(adjacent(1));
+  }
+
+  // 找包含这两条边的**自由边界环**。只给两条边时 OCCT 自动补的自由边不会
+  // 并进 wire（实测 fill 面 BRepCheck 无效）；真实语义应当是"混接面填满这个
+  // 开口"，所以把同一自由边界环的所有边都加成边界约束：两条选中边按请求的
+  // G0/G1，其余边只作 C0 边界。两条选边不在同一环上则明确拒绝。
+  std::vector<int> freeEdges;
+  for (int index = 0; index < edgeCount; ++index) {
+    if (adjacentFaces(TopoDS::Edge(edgeMap(index + 1))).Extent() == 1) {
+      freeEdges.push_back(index);
+    }
+  }
+  auto sameVertex = [](const TopoDS_Vertex& left, const TopoDS_Vertex& right) {
+    if (left.IsNull() || right.IsNull()) return false;
+    if (left.IsSame(right)) return true;
+    return BRep_Tool::Pnt(left).Distance(BRep_Tool::Pnt(right)) <= 1.0e-7;
+  };
+  std::vector<bool> inLoop(static_cast<std::size_t>(edgeCount), false);
+  std::vector<int> loop;
+  std::vector<int> stack{edgeIndices[0]};
+  inLoop[static_cast<std::size_t>(edgeIndices[0])] = true;
+  while (!stack.empty()) {
+    const int current = stack.back();
+    stack.pop_back();
+    loop.push_back(current);
+    TopoDS_Vertex first;
+    TopoDS_Vertex last;
+    TopExp::Vertices(TopoDS::Edge(edgeMap(current + 1)), first, last);
+    for (const int candidate : freeEdges) {
+      if (inLoop[static_cast<std::size_t>(candidate)]) continue;
+      TopoDS_Vertex candidateFirst;
+      TopoDS_Vertex candidateLast;
+      TopExp::Vertices(TopoDS::Edge(edgeMap(candidate + 1)), candidateFirst, candidateLast);
+      const bool touches = sameVertex(first, candidateFirst) ||
+                           sameVertex(first, candidateLast) ||
+                           sameVertex(last, candidateFirst) || sameVertex(last, candidateLast);
+      if (touches) {
+        inLoop[static_cast<std::size_t>(candidate)] = true;
+        stack.push_back(candidate);
+      }
+    }
+  }
+  if (!inLoop[static_cast<std::size_t>(edgeIndices[1])]) {
+    fail("sidecar-operation-failed",
+         "两条边界边不在同一个自由边界环上（边 " + std::to_string(edgeIndices[0]) +
+             " 与边 " + std::to_string(edgeIndices[1]) +
+             " 没有通过端点连通）；面混接需要同一个开口的两条对边。");
+  }
+  // Add 顺序影响 MakeFilling 的初值/解；按边号升序加入，保证同一输入可复现
+  // （BFS 只用来找环，不用它的遍历顺序当 wire 顺序）。
+  std::sort(loop.begin(), loop.end());
+
+  TopoDS_Shape fillShape;
+  double g0Error = 0;
+  double g1Error = 0;
+  try {
+    BRepOffsetAPI_MakeFilling filling(3, 15, 3, Standard_False, 1.0e-5, tolerance, 0.01, 0.1, 8, 9);
+    for (const int index : loop) {
+      const TopoDS_Edge& edge = TopoDS::Edge(edgeMap(index + 1));
+      const bool selected = index == edgeIndices[0] || index == edgeIndices[1];
+      if (selected && order == GeomAbs_G1) {
+        filling.Add(edge, supports[index == edgeIndices[0] ? 0 : 1], GeomAbs_G1, Standard_True);
+      } else {
+        filling.Add(edge, GeomAbs_C0, Standard_True);
+      }
+    }
+    filling.Build();
+    if (!filling.IsDone()) {
+      fail("sidecar-operation-failed",
+           "面混接失败（OCCT BRepOffsetAPI_MakeFilling 未完成）：continuity=" + continuity +
+               "、tolerance=" + std::to_string(tolerance) +
+               " m。边界环可能方向不一致或相切约束冲突；请改用 G0 或重新选择边界。");
+    }
+    fillShape = filling.Shape();
+    if (fillShape.IsNull()) {
+      fail("sidecar-operation-failed", "面混接返回空形状。");
+    }
+    g0Error = filling.G0Error();
+    g1Error = order == GeomAbs_G1 ? filling.G1Error() : 0.0;
+  } catch (const Standard_Failure& error) {
+    const std::string detail = error.GetMessageString();
+    fail("sidecar-operation-failed",
+         std::string("面混接时 OCCT 抛出异常：") +
+             (detail.empty() ? "（无异常文本）" : detail) + "；continuity=" + continuity +
+             "、tolerance=" + std::to_string(tolerance) +
+             " m。请改用 G0 或重新选择边界。");
+  }
+  // MakeFilling 的"未完成=失败"之外还有"完成但约束没满足"：G1 时实测有的
+  // 边界环（例如开口盒的顶面四边）解出的面与支撑面成 90°，G1Error≈π/2。
+  // 这里按实测误差判定，不把"请求了 G1"当成"得到 G1"。
+  if (g0Error > std::max(1.0e-3, tolerance * 10.0)) {
+    fail("sidecar-operation-failed",
+         "面混接结果没有贴住边界（G0Error=" + std::to_string(g0Error) +
+             " m）；请重新选择边界或增大 tolerance。");
+  }
+  if (order == GeomAbs_G1 && g1Error > kMaxSurfaceBlendG1Error) {
+    fail("sidecar-operation-failed",
+         "面混接的 G1 相切约束没有被满足（最大法向角误差 " + std::to_string(g1Error) +
+             " rad ≈ " + std::to_string(g1Error * 57.29577951308232) +
+             "°；上限 " + std::to_string(kMaxSurfaceBlendG1Error) +
+             " rad）。这个边界环上 OCCT 的填充解与支撑面相切不可行；请改用 G0，"
+             "或换两条开放边界边。");
+  }
+  if (!BRepCheck_Analyzer(fillShape).IsValid()) {
+    fail("sidecar-operation-failed",
+         "面混接结果未通过 BRepCheck_Analyzer（几何无效，未返回结果）；请改用 G0 或"
+         "重新选择边界。");
+  }
+
+  const int blendFaceCount = countSubShapes(fillShape, TopAbs_FACE);
+  TopoDS_Shape result = fillShape;
+  bool sewn = false;
+  if (output == "shell") {
+    BRepBuilderAPI_Sewing sewing(tolerance);
+    sewing.Add(shape);
+    sewing.Add(fillShape);
+    sewing.Perform();
+    const TopoDS_Shape sewed = sewing.SewedShape();
+    if (sewed.IsNull()) {
+      fail("sidecar-operation-failed",
+           "面混接面已生成，但与输入形状缝合失败（BRepBuilderAPI_Sewing 返回空）；"
+           "请增大 tolerance，或改用 output=\"face\" 只取混接面。");
+    }
+    // 缝合后如果恰好一张闭合壳，提升为 solid（与 meshToBrep 同口径）。
+    result = promoteClosedShell(sewed);
+    sewn = true;
+    if (!BRepCheck_Analyzer(result).IsValid()) {
+      fail("sidecar-operation-failed",
+           "面混接缝合结果未通过 BRepCheck_Analyzer（几何无效，未返回结果）；"
+           "请增大 tolerance，或改用 output=\"face\"。");
+    }
+  }
+
+  bool isSolid = false;
+  double solidVolume = 0;
+  resolveSolidMetrics(result, "面混接", isSolid, solidVolume);
+
+  json details = {
+      {"continuity", continuity},
+      {"output", output},
+      {"blendFaceCount", blendFaceCount},
+      {"g0Error", g0Error},
+      {"g1Error", g1Error},
+      {"sewn", sewn},
+      {"boundaryEdgeCount", static_cast<int>(loop.size())},
+      {"sourceFaceCount", countSubShapes(shape, TopAbs_FACE)},
+      {"tolerance", tolerance},
+  };
+  return {result,
+          filletSnapshotJson(result, deflection, maxTriangles, shapeId, isSolid, solidVolume,
+                             details)};
 }
 
 /* ─────────────── 面级反修剪（P307：B-Rep 单面 Untrim） ─────────────── */

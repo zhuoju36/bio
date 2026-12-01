@@ -112,6 +112,127 @@ int requireIndex(const json& params, const char* key) {
   return value;
 }
 
+/**
+ * 解析"边号 / 几何选择器 / 全选"三种选择方式（P269/P305 共用）。
+ *
+ * P269 的 `filletBrepEdges` 与 P305 的 `blendBrepEdges` 都接受三种输入；
+ * 面混接（`blendBrepSurfaces`）只接受恰好 2 条边，所以 `allowSelectAll` 为
+ * false 时全选会被明确拒绝。
+ */
+struct EdgeSelectionInput {
+  std::vector<int> edgeIndices;
+  bool selectAll = false;
+  bool hasSelectors = false;
+  json selectors;
+};
+
+EdgeSelectionInput parseEdgeSelectionInput(const json& params, bool allowSelectAll) {
+  EdgeSelectionInput input;
+  if (params.contains("edgeIndices") && !params["edgeIndices"].is_null()) {
+    if (!params["edgeIndices"].is_array()) {
+      fail("sidecar-invalid-parameter", "edgeIndices 必须是 0 基边号数组。");
+    }
+    for (std::size_t index = 0; index < params["edgeIndices"].size(); ++index) {
+      const json& value = params["edgeIndices"][index];
+      if (!value.is_number_integer()) {
+        fail("sidecar-invalid-parameter",
+             "edgeIndices[" + std::to_string(index) + "] 必须是整数（0 基）。");
+      }
+      const int edgeIndex = value.get<int>();
+      if (edgeIndex < 0) {
+        fail("sidecar-invalid-parameter",
+             "edgeIndices[" + std::to_string(index) + "] 必须 >= 0（0 基）。");
+      }
+      input.edgeIndices.push_back(edgeIndex);
+    }
+  }
+  if (params.contains("selectAll") && !params["selectAll"].is_null()) {
+    if (!params["selectAll"].is_boolean()) {
+      fail("sidecar-invalid-parameter", "selectAll 必须是布尔值。");
+    }
+    input.selectAll = params["selectAll"].get<bool>();
+  }
+  input.hasSelectors =
+      params.contains("edgeSelectors") && !params["edgeSelectors"].is_null();
+  if (input.hasSelectors) input.selectors = params["edgeSelectors"];
+  const int selectionModes = (input.edgeIndices.empty() ? 0 : 1) + (input.hasSelectors ? 1 : 0) +
+                             (input.selectAll ? 1 : 0);
+  if (selectionModes != 1) {
+    fail("sidecar-invalid-parameter",
+         "edgeIndices（非空）、edgeSelectors（非空）、selectAll=true 必须恰好给一个。");
+  }
+  if (input.selectAll && !allowSelectAll) {
+    fail("sidecar-invalid-parameter",
+         "该操作需要恰好 2 条边，不接受 selectAll=true；请明确给 edgeIndices 或 edgeSelectors。");
+  }
+  return input;
+}
+
+/**
+ * 解析 BlendEdge 的半径规律（P305）：`radius` 与 `radiusLaw` 恰好给一个。
+ *
+ * ```jsonc
+ * { "radius": 0.05 }                                       // 常量
+ * { "radiusLaw": { "type": "two-radii", "startRadius": 0.02, "endRadius": 0.05 } }
+ * { "radiusLaw": { "type": "variable",
+ *                  "points": [{ "t": 0, "radius": 0.02 }, { "t": 0.5, "radius": 0.05 },
+ *                             { "t": 1, "radius": 0.02 }] } }
+ * ```
+ *
+ * 范围/单调性由几何层再校验一次（它才是 OCCT 参数的权威）。
+ */
+BlendRadiusSpec parseBlendRadiusSpec(const json& params) {
+  const bool hasRadius = params.contains("radius") && !params["radius"].is_null();
+  const bool hasLaw = params.contains("radiusLaw") && !params["radiusLaw"].is_null();
+  if (hasRadius == hasLaw) {
+    fail("sidecar-invalid-parameter",
+         "radius（常量）与 radiusLaw（两端不同/沿边变半径）必须恰好给一个。");
+  }
+  BlendRadiusSpec spec;
+  if (hasRadius) {
+    spec.kind = BlendRadiusSpec::Kind::Constant;
+    spec.radius = requireNumber(params["radius"], "radius");
+    return spec;
+  }
+  const json& law = params["radiusLaw"];
+  if (!law.is_object()) {
+    fail("sidecar-invalid-parameter",
+         "radiusLaw 必须是 {type: \"two-radii\"|\"variable\", …} 对象。");
+  }
+  const std::string type = requireString(law, "type", "radiusLaw.type");
+  if (type == "two-radii") {
+    if (!law.contains("startRadius") || !law.contains("endRadius")) {
+      fail("sidecar-invalid-parameter",
+           "radiusLaw.type=\"two-radii\" 需要 startRadius 与 endRadius（米）。");
+    }
+    spec.kind = BlendRadiusSpec::Kind::TwoRadii;
+    spec.startRadius = requireNumber(law["startRadius"], "radiusLaw.startRadius");
+    spec.endRadius = requireNumber(law["endRadius"], "radiusLaw.endRadius");
+    return spec;
+  }
+  if (type == "variable") {
+    if (!law.contains("points") || !law["points"].is_array()) {
+      fail("sidecar-invalid-parameter",
+           "radiusLaw.type=\"variable\" 需要 points 数组 [{t, radius}, …]。");
+    }
+    spec.kind = BlendRadiusSpec::Kind::Variable;
+    const json& points = law["points"];
+    for (std::size_t index = 0; index < points.size(); ++index) {
+      const json& point = points[index];
+      const std::string label = "radiusLaw.points[" + std::to_string(index) + "]";
+      if (!point.is_object() || !point.contains("t") || !point.contains("radius")) {
+        fail("sidecar-invalid-parameter", label + " 必须是 {t, radius} 对象。");
+      }
+      spec.points.emplace_back(requireNumber(point["t"], label + ".t"),
+                               requireNumber(point["radius"], label + ".radius"));
+    }
+    return spec;
+  }
+  fail("sidecar-invalid-parameter",
+       "radiusLaw.type 只支持 \"two-radii\" / \"variable\"（收到 \"" + type + "\"）。");
+  return spec;
+}
+
 void requireShapeCapacity(const Session& session) {
   if (static_cast<int>(session.shapes.size()) >= kMaxShapesPerSession) {
     fail("sidecar-limit-exceeded",
@@ -175,6 +296,12 @@ json Sidecar::handshakeJson() const {
       // 语义"从未修剪曲面重建面"）是两件事：本项接受 BRep 字节 + 面号，取该面
       // 底层 B 样条曲面按自然参数域重建并替换，结果返回完整新快照。
       {"untrimBrepFace", true},
+      // P305：边混接（BlendEdge）与面混接（Surface Blend）。前者是
+      // BRepFilletAPI_MakeFillet 的变半径/两端不同/G1·G2 能力；后者是
+      // BRepOffsetAPI_MakeFilling 的两边界 G0/G1 过渡面。两项都是真实 OCCT
+      // 调用，能力项缺失时客户端按 false 禁用，不会静默降级。
+      {"blendBrepEdges", true},
+      {"blendBrepSurfaces", true},
       // P274：2–4 条曲线的曲线网建面（NetworkSrf）。wasm 内核没有这条能力；
       // 只有 sidecar 声明 `networkSurface` 时，`surfaceNetwork` 才在能力表为 true。
       {"networkSurface", true},
@@ -527,6 +654,83 @@ json Sidecar::untrimBrepFace(const json& params) {
   return std::move(result.payload);
 }
 
+/* ───────────── P305：边混接（BlendEdge）与面混接（Surface Blend） ───────────── */
+
+json Sidecar::blendBrepEdges(const json& params) {
+  Session& session = requireSession(params);
+  const std::string bytesBase64 = requireString(params, "bytesBase64", "bytesBase64");
+  const std::string text = base64Decode(bytesBase64);
+  if (text.size() > kMaxBrepEditBytes) {
+    fail("sidecar-limit-exceeded",
+         "BRep 字节 " + std::to_string(text.size()) + " B 超过边混接上限 " +
+             std::to_string(kMaxBrepEditBytes) + " B；请先简化/分割形状。");
+  }
+  const BlendRadiusSpec radii = parseBlendRadiusSpec(params);
+  std::string continuity = "G1";
+  if (params.contains("continuity") && !params["continuity"].is_null()) {
+    continuity = requireString(params, "continuity", "continuity");
+  }
+  const double angularTolerance = optionalNumber(params, "angularTolerance", 0.01);
+  const double deflection = optionalNumber(params, "deflection", kDefaultDeflection);
+  EdgeSelectionInput selection = parseEdgeSelectionInput(params, true);
+
+  const TopoDS_Shape shape = importBrepText(text);
+  // 几何选择器在本地形状上解析成唯一边号（与 P269 同口径）。
+  if (selection.hasSelectors) {
+    selection.edgeIndices = resolveEdgeSelectors(shape, selection.selectors);
+  }
+  ++session.shapeSequence;
+  const std::string shapeId = "shape-" + std::to_string(session.shapeSequence);
+  // 结果由调用方持久化，不登记到会话（避免白占形状配额）。
+  BrepFilletResult result =
+      bio::occt::blendBrepEdges(shape, selection.edgeIndices, selection.selectAll, radii, continuity,
+                                angularTolerance, deflection, kMaxTriangles, shapeId);
+  return std::move(result.payload);
+}
+
+json Sidecar::blendBrepSurfaces(const json& params) {
+  Session& session = requireSession(params);
+  const std::string bytesBase64 = requireString(params, "bytesBase64", "bytesBase64");
+  const std::string text = base64Decode(bytesBase64);
+  if (text.size() > kMaxBrepEditBytes) {
+    fail("sidecar-limit-exceeded",
+         "BRep 字节 " + std::to_string(text.size()) + " B 超过面混接上限 " +
+             std::to_string(kMaxBrepEditBytes) + " B；请先简化/分割形状。");
+  }
+  std::string continuity = "G0";
+  if (params.contains("continuity") && !params["continuity"].is_null()) {
+    continuity = requireString(params, "continuity", "continuity");
+  }
+  std::string output = "shell";
+  if (params.contains("output") && !params["output"].is_null()) {
+    output = requireString(params, "output", "output");
+  }
+  const double tolerance = optionalNumber(params, "tolerance", 1.0e-4);
+  const double deflection = optionalNumber(params, "deflection", kDefaultDeflection);
+  EdgeSelectionInput selection = parseEdgeSelectionInput(params, false);
+  if (selection.edgeIndices.size() != 2 && !selection.hasSelectors) {
+    fail("sidecar-invalid-parameter",
+         "面混接需要恰好 2 条边界边（收到 " + std::to_string(selection.edgeIndices.size()) +
+             " 条）。");
+  }
+
+  const TopoDS_Shape shape = importBrepText(text);
+  if (selection.hasSelectors) {
+    selection.edgeIndices = resolveEdgeSelectors(shape, selection.selectors);
+  }
+  if (selection.edgeIndices.size() != 2) {
+    fail("sidecar-invalid-parameter",
+         "面混接需要恰好 2 条**不同**的边界边（选择器解析后为 " +
+             std::to_string(selection.edgeIndices.size()) + " 条）。");
+  }
+  ++session.shapeSequence;
+  const std::string shapeId = "shape-" + std::to_string(session.shapeSequence);
+  BrepFilletResult result = bio::occt::blendBrepSurfaces(
+      shape, selection.edgeIndices, continuity, output, tolerance, deflection, kMaxTriangles,
+      shapeId);
+  return std::move(result.payload);
+}
+
 /* ─────────────────────── 曲线网建面（P274 NetworkSrf） ─────────────────────── */
 
 json Sidecar::networkSurface(const json& params) {
@@ -760,6 +964,8 @@ json Sidecar::handle(const std::string& method, const json& params) {
   if (method == "meshToBrep") return meshToBrep(params);
   if (method == "filletBrepEdges") return filletBrepEdges(params);
   if (method == "untrimBrepFace") return untrimBrepFace(params);
+  if (method == "blendBrepEdges") return blendBrepEdges(params);
+  if (method == "blendBrepSurfaces") return blendBrepSurfaces(params);
   if (method == "networkSurface") return networkSurface(params);
   if (method == "createBody") return createBody(params);
   if (method == "booleanBody") return booleanBody(params);

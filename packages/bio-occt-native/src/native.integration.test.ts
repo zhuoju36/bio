@@ -21,6 +21,7 @@ import { after, before, describe, test } from 'node:test'
 import { validateMesh } from '@building-in-one/bio-solid'
 
 import { NativeOcctSidecar, isNativeOcctSidecarError } from './index.ts'
+import type { NativeBrepBlendSurfaceSpec } from './index.ts'
 
 function nativeBin(): string | undefined {
   const raw = process.env['BIO_OCCT_NATIVE_BIN']
@@ -332,6 +333,120 @@ describe('原生 OCCT sidecar 真机', () => {
         const message = String((error as Error).message)
         assert.match(message, /相邻面/)
         assert.match(message, /开放边界|接缝|非流形/)
+        return true
+      },
+    )
+  })
+
+  /* ───────────── P305：BlendEdge（边混接）与 Surface Blend（面混接） ───────────── */
+
+  test('blendBrepEdges：常量/两端不同/沿边变半径 + G1/G2 都真正跑 MakeFillet', async () => {
+    const body = await client.createBody(sessionId, { kind: 'box', size: [1, 1, 1] })
+    const exported = await client.exportBody(sessionId, body.bodyId, 'brep')
+    const bytes = exported.bytes
+
+    const constant = await client.blendBrepEdges(sessionId, {
+      bytes,
+      radius: 0.1,
+      edgeIndices: [0],
+      continuity: 'G1',
+    })
+    assert.equal(constant.faceCount, 7)
+    assert.equal(constant.continuity, 'G1')
+    assert.equal(constant.radiusMode, 'constant')
+    assert.equal(constant.radius, 0.1)
+    assert.equal(constant.solid, true)
+    assert.equal(constant.valid, true)
+
+    const twoRadii = await client.blendBrepEdges(sessionId, {
+      bytes,
+      radiusLaw: { type: 'two-radii', startRadius: 0.02, endRadius: 0.05 },
+      edgeIndices: [0],
+      continuity: 'G1',
+    })
+    assert.equal(twoRadii.faceCount, 7)
+    assert.equal(twoRadii.radiusMode, 'two-radii')
+    assert.equal(twoRadii.startRadius, 0.02)
+    assert.equal(twoRadii.endRadius, 0.05)
+
+    const variable = await client.blendBrepEdges(sessionId, {
+      bytes,
+      radiusLaw: {
+        type: 'variable',
+        points: [
+          { t: 0, radius: 0.02 },
+          { t: 0.5, radius: 0.05 },
+          { t: 1, radius: 0.02 },
+        ],
+      },
+      edgeIndices: [0],
+      continuity: 'G2',
+    })
+    assert.equal(variable.faceCount, 7)
+    assert.equal(variable.continuity, 'G2')
+    assert.equal(variable.radiusMode, 'variable')
+    assert.equal(variable.radiusLaw?.points.length, 3)
+    assert.equal(variable.valid, true)
+    assert.match(Buffer.from(variable.bytes).toString('utf8'), /CASCADE Topology/)
+  })
+
+  test('blendBrepSurfaces：两条开放边界边 G1 → 缝合实体；G0 只出面；G2 明确拒绝', async () => {
+    const v = await client.meshToBrep(sessionId, {
+      positions: [
+        0, 0, 1, 1, 0, 1,
+        0, -1, 0.2, 1, -1, 0.2,
+        0, 1, 0.2, 1, 1, 0.2,
+      ],
+      indices: [0, 1, 3, 0, 3, 2, 0, 4, 5, 0, 5, 1],
+    })
+    assert.equal(v.faceCount, 2)
+    const freeEdges = v.topology.edges
+      .map((edge, index) => ({ edge, index }))
+      .filter((entry) => entry.edge.faceIndices.length === 1)
+      .map((entry) => entry.index)
+    assert.equal(freeEdges.length, 6, `freeEdges=${freeEdges.join(',')}`)
+    const pair = [freeEdges[1], freeEdges[4]] as [number, number]
+
+    const shell = await client.blendBrepSurfaces(sessionId, {
+      bytes: v.bytes,
+      edgeIndices: pair,
+      continuity: 'G1',
+      output: 'shell',
+    })
+    assert.equal(shell.continuity, 'G1')
+    assert.equal(shell.output, 'shell')
+    assert.equal(shell.sewn, true)
+    assert.equal(shell.blendFaceCount, 1)
+    assert.equal(shell.solid, true)
+    assert.equal(shell.valid, true)
+    assert.ok(shell.g1Error < 0.05, `g1Error=${shell.g1Error}`)
+    assert.equal(shell.faceCount, 3)
+
+    const face = await client.blendBrepSurfaces(sessionId, {
+      bytes: v.bytes,
+      edgeIndices: pair,
+      continuity: 'G0',
+      output: 'face',
+    })
+    assert.equal(face.output, 'face')
+    assert.equal(face.sewn, false)
+    assert.equal(face.solid, false)
+    assert.equal(face.faceCount, 1)
+    assert.equal(face.blendFaceCount, 1)
+    assert.equal(face.g1Error, 0)
+
+    // 客户端类型只允许 G0/G1；这里故意绕过类型校验，验证 sidecar 对 G2 的
+    // 明确拒绝（HTTP/UI 层同样在参数校验阶段拒绝）。
+    const g2Spec = {
+      bytes: v.bytes,
+      edgeIndices: pair,
+      continuity: 'G2',
+      output: 'shell',
+    } as unknown as NativeBrepBlendSurfaceSpec
+    await assert.rejects(
+      client.blendBrepSurfaces(sessionId, g2Spec),
+      (error: unknown) => {
+        assert.equal(isNativeOcctSidecarError(error) ? error.code : undefined, 'sidecar-invalid-parameter')
         return true
       },
     )
