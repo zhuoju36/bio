@@ -71,10 +71,10 @@ const near = (actual, expected, tolerance = 1e-9) =>
 
 /* ────────────────────────────── 工具表 ────────────────────────────── */
 
-test('工具表：62 个客户端工具（P1 的 15 + P314/P317 补齐），全部点分小写并声明在客户端执行', () => {
+test('工具表：63 个客户端工具（P1 的 15 + P314/P317/P325 补齐），全部点分小写并声明在客户端执行', () => {
   const { bridge } = bridgeOver()
   const tools = bridge.list()
-  assert.equal(tools.length, 62)
+  assert.equal(tools.length, 63)
   for (const tool of tools) {
     assert.match(tool.name, /^cad\.[a-z_]+$/)
     assert.equal(tool.execution, 'client')
@@ -141,7 +141,7 @@ test('工具表：62 个客户端工具（P1 的 15 + P314/P317 补齐），全�
 test('functions() 投影出模型的 function schema', () => {
   const { bridge } = bridgeOver()
   const functions = bridge.functions()
-  assert.equal(functions.length, 62)
+  assert.equal(functions.length, 63)
   const move = functions.find((fn) => fn.name === 'cad.move')
   assert.ok(move)
   assert.equal(move.parameters.type, 'object')
@@ -479,5 +479,5 @@ test('换视口时新桥不继承旧桥的工具（dispose 后登记会撞错）
   bridge.dispose()
   assert.equal(bridge.list().length, 0)
   const second = createToolBridge(fakeViewport())
-  assert.equal(second.list().length, 62)
+  assert.equal(second.list().length, 63)
 })

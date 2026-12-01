@@ -9,8 +9,9 @@
  * 各专业按图层取用（§7 "提取规则归专业" 的入口）。面板除显示外还提供：
  *
  *  - 行内 **重命名**（双击图层名，Enter/blur 提交、Esc 取消，错误原地提示）；
- *  - 行内 **颜色**（点色块弹出小色板，不弹模态框；颜色是会话级显示覆盖，
- *    因为图纸契约的图层表只有名字——见 `viewport.js` 的 `layerColors`）；
+ *  - 行内 **颜色**（点色块弹出小色板，不弹模态框；P325 起颜色是**图纸数据**
+ *    ——随 DXF 图层表保存/重开，见 `viewport.js` 的 `setLayerColor`）；
+ *  - 行内颜色按当前值显示（文档给的颜色优先，没有才用默认色板）；
  *  - 可见性 eye、当前图层（点击图层名或 ◎ 按钮）；
  *  - 新建图层（名称去重，空名/重复名行内报错，不弹原生对话框）。
  *
@@ -659,7 +660,7 @@ export function createDraftLayersPanel(api = null) {
         endEditing()
       }
 
-      /** 提交颜色：失败原地提示；颜色是会话级显示覆盖，不写文档。 */
+      /** 提交颜色：失败原地提示；P325 起写进文档（保存随 DXF 图层表写出）。 */
       const commitColor = (color) => {
         if (editing === null || editing.kind !== 'color') return
         const view = viewport()
