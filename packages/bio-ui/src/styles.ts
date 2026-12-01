@@ -17,6 +17,7 @@
  * 拼在字符串开头；下面的规则只写 `var(--bio-*)`，不再手写 hex/rgba。
  * 新增颜色请改 `tokens.ts`，不要在这里加。
  */
+import { TOAST_STYLES } from './toast.ts'
 import { themeCss } from './tokens.ts'
 
 export const SHELL_STYLES = `${themeCss()}
@@ -940,56 +941,8 @@ export const SHELL_STYLES = `${themeCss()}
   flex: none;
 }
 
-/* ── 提示 ────────────────────────────────────────────── */
-
-.bio-toasts {
-  /* P312：短提示统一到三维视图顶部中间（原来在右下角，容易被右栏/状态栏吃掉）。
-   * 固定定位挂在外壳根上；水平居中 + 功能区下方 10px，落在主画布上沿。 */
-  position: fixed;
-  top: 142px;
-  left: 50%;
-  right: auto;
-  bottom: auto;
-  transform: translateX(-50%);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  max-width: min(560px, calc(100vw - 48px));
-  z-index: 40;
-  pointer-events: none;
-}
-
-.bio-toast {
-  padding: 8px 12px;
-  border-radius: 4px;
-  border: 1px solid var(--bio-line);
-  background: var(--bio-toast-bg);
-  color: var(--bio-text);
-  font-size: 12px;
-  box-shadow: 0 6px 20px var(--bio-shadow);
-  transition: opacity 0.24s ease, transform 0.24s ease;
-}
-
-.bio-toast-info {
-  border-color: var(--bio-ok);
-  color: var(--bio-ok);
-}
-
-.bio-toast-warn {
-  border-color: var(--bio-warn);
-  color: var(--bio-warn);
-}
-
-.bio-toast-error {
-  border-color: var(--bio-error);
-  color: var(--bio-error-text);
-}
-
-.bio-toast.is-leaving {
-  opacity: 0;
-  transform: translateY(-4px);
-}
+/* ── 提示（P318：宿主与队列的样式统一在 toast.ts） ──────── */
+${TOAST_STYLES}
 
 /* ── 画布顶部居中短回声（结构视口 .bio-vtoast） ─────────── */
 /*
