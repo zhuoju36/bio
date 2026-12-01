@@ -117,7 +117,9 @@
 5. **CAD3D 命令坞未迁**：`geo-commandline-dock.js`（~1100 行）含执行器列表、
    右侧面板与逐行执行结果，交互面比 2D 大；本轮先抽壳并只接 2D。
    （P325 复核：仍未迁——富候选行/侧栏/竖分隔条超出 `CommandDock` 当前契约，
-   需要先扩壳；原因与下一步见 `docs/design-system-p325-coverage.md` §6。）
+   需要先扩壳；原因与下一步见 `docs/design-system-p325-coverage.md` §6。
+   **P328 已完成**：`CommandDock` 加富候选与宿主布局，CAD3D 命令坞迁移并与旧宿主
+   双路径并存，见 `docs/design-system-p328-cad3d-commanddock.md`。）
 6. **Table 只做基础 DataGrid**：没有列宽拖拽、列显隐、多级表头、单元格编辑、
    行拖拽排序；排序只支持单列。
 7. **CommandDock 不含执行行**：2D 的"候选执行行/右键菜单"仍由视口提供；

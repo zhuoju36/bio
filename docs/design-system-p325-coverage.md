@@ -30,6 +30,9 @@
      手册 254 → 255 条）；无头 `open_dxf → save_dxf` 也保留颜色。
 3. **C 未做（如实）**：`geo-commandline-dock.js` 仍是自建实现。原因与下一步见 §6，
    本轮**没有**给 CAD3D 命令坞抽壳。
+   **（P328 已完成迁移）**：富候选与宿主布局契约加在 `bio-ui CommandDock` 上，
+   CAD3D 命令坞走壳并保留执行器侧栏；见
+   [`design-system-p328-cad3d-commanddock.md`](design-system-p328-cad3d-commanddock.md)。
 4. **真机验收**：`p325-acceptance.mjs` **97 / 97 PASS**（三段 profile，
    0 非预期 pageerror / console error），日志 `p325-verify-log.txt`。
 5. **测试**：bio-ui 402、bio-draft 18（另 +7 项真实 draft-io 集成，见 §5）、
@@ -158,7 +161,8 @@ export function openWorkbenchDialog(api, o)   // 壳优先，旧窗口退路，�
 
 ## 4. 未迁移 / 限制（如实）
 
-1. **C：CAD3D 命令坞未迁**（本轮决定）。`geo-commandline-dock.js`（1122 行）
+1. **C：CAD3D 命令坞未迁**（本轮决定；**P328 已完成**，见 §6 与
+   [`design-system-p328-cad3d-commanddock.md`](design-system-p328-cad3d-commanddock.md)）。`geo-commandline-dock.js`（1122 行）
    的历史/提示/chips/状态/输入/补全要迁到 `bio-ui CommandDock`，但 3D 的
    **候选行是富行**（`data-role="cad3d-commandline-choice"` + 别名/命令 id/标题),
    `bio-ui CommandDock` 的补全只返回字符串；P302 又刻意移除了上方提示行、
@@ -211,7 +215,7 @@ AI，`ribbon-layout.js` 里 `hidden: true`）。在 main（`1627aa00`）上复�
 > p294 首次运行因同机并行任务（另一个 worktree 的 p326 验收）导致演示服务
 > 180s 内未就绪而失败；单独复跑 62/62 通过。
 
-## 6. C 的下一步（建议）
+## 6. C 的下一步（建议；P328 已实现 1–4）
 
 1. 先给 `bio-ui CommandDock` 增加**富补全**契约：`completion` 返回
    `{ value, label, aliases?, description?, data? }`，渲染时写

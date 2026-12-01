@@ -1,4 +1,4 @@
-演示服务 PID=1169887（端口 5315，数据 /tmp/p297-arch-data）
+演示服务 PID=1255212（端口 5315，数据 /tmp/p297-arch-data）
 PASS quadremesh wasm 可用（/tmp/p260-quad-wasm 或 BIO_QUADREMESH_WASM）：/tmp/p260-quad-wasm
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5315
 PASS 演示服务就绪（arch-scheme）：http://127.0.0.1:5315/
@@ -66,7 +66,7 @@ PASS 四边重网格命令在功能区可见可点
 PASS 四边重网格启动在目标边长步骤
 PASS 四边重网格默认目标边长 > 0：0.07745966692414834
 PASS 目标边长输入后到目标面数提示步骤：targetQuadCount
-PASS 四边重网格预览给质量报告（面数/覆盖率）：面 860（四边 860、三角 0、多边 0），四边覆盖率 100.0%，边界边 0，体积偏差 0.17%，耗时 776 ms
+PASS 四边重网格预览给质量报告（面数/覆盖率）：面 860（四边 860、三角 0、多边 0），四边覆盖率 100.0%，边界边 0，体积偏差 0.17%，耗时 529 ms
 PASS 四边重网格预览不写文档
 PASS 四边重网格预览进视口
 截图 /tmp/p297-04-quadremesh-preview.png
@@ -76,10 +76,8 @@ PASS undo 移除 quad 元数据：null
 FAIL 导入网格命令在功能区可见可点
 FATAL 等待超时（90000 ms）：网格提示会话：import
 Error: 等待超时（90000 ms）：网格提示会话：import
-    at waitUntil (file:///home/zhuoju36/software-automation/bio-wt/p325/docs/ui-mockups/real/p297-acceptance.mjs:98:9)
-    at runNextTicks (node:internal/process/task_queues:65:5)
-    at process.processTimers (node:internal/timers:568:9)
-    at async file:///home/zhuoju36/software-automation/bio-wt/p325/docs/ui-mockups/real/p297-acceptance.mjs:750:24
+    at waitUntil (file:///home/zhuoju36/software-automation/bio-wt/p328/docs/ui-mockups/real/p297-acceptance.mjs:98:9)
+    at async file:///home/zhuoju36/software-automation/bio-wt/p328/docs/ui-mockups/real/p297-acceptance.mjs:750:24
 —— 服务端最近日志 ——
 [bio-demo] 工作区根 1 个；默认根 /tmp/p297-arch-workspace；配置 /tmp/p297-arch-data/workspace-roots.json
 [bio-demo] 几何后端：wasm（BIO_GEOMETRY_RUNTIME=auto：原生后端不可用（未设置 BIO_OCCT_NATIVE_BIN（原生 sidecar 路径）），按 auto 约定使用 wasm（原因在此记录，非静默降级））

@@ -1,4 +1,4 @@
-演示服务启动（BIO_PROFILE=struct）：http://127.0.0.1:34429/
+演示服务启动（BIO_PROFILE=struct）：http://127.0.0.1:36683/
 PASS ① 服务端 profile = struct：struct
 PASS ① 门式刚架打开（模型树 / 画布就绪）
 PASS ① 材料分区走统一 Tree（.bio-tree-definitions [role=tree]）
@@ -23,7 +23,7 @@ PASS ① 底栏表渲染数据行：3
 PASS ① 底栏表只挂可见窗口行：3
 PASS ① 底栏表初始有一个 roving tab stop：1
 PASS ① struct 阶段 0 pageerror / console error
-演示服务启动（BIO_PROFILE=struct）：http://127.0.0.1:33507/
+演示服务启动（BIO_PROFILE=struct）：http://127.0.0.1:36209/
 PASS ② Table 10k 行 aria-rowcount：10001
 PASS ② Table 只挂可见窗口行：20
 PASS ② Table DOM 节点常数级：76

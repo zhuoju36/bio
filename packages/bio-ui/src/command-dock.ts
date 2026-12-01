@@ -1,5 +1,5 @@
 /**
- * CommandDock（P319）——命令坞的**壳**：历史流、当前提示、chips、状态行、
+ * CommandDock（P319 / P328）——命令坞的**壳**：历史流、当前提示、chips、状态行、
  * 输入行与补全接口。
  *
  * ## 为什么要先"抽壳"
@@ -20,10 +20,31 @@
  * | 提示 | `setPrompt({ text, active, chips })`；`active=false` 收起；chips 是按钮 |
  * | 状态 | `setStatus(text)` 一行说明（视口未就绪、正在执行…） |
  * | 输入 | Enter 提交、Esc 取消、↑/↓ 回看历史（默认只回看 `echo`）、Tab 补全、Ctrl/⌘+L 清屏 |
- * | 补全 | `completion(text)` 返回候选；唯一候选直接填入，多候选列成 `listbox` |
+ * | 补全 | `completion(text)` 返回候选（字符串或富候选）；唯一候选直接填入，多候选列成 `listbox` |
  *
  * 历史回看只取 `recallKinds`（默认 `['echo']`）：结果/错误行不该被 ↑ 重新
  * 提交——那会把一条报错原文当成命令再执行一次。
+ *
+ * ## P328 扩展：富候选与宿主布局
+ *
+ * 3D 命令坞（`bio-plugin-cad3d`）的候选行要显示「别名 / 命令 id / 标题」，
+ * 提示与 chips 又要落在右侧「提示/选项」栏而不是输入框上方（P302 的产品
+ * 决定）。所以这一版加了四件事，默认值都保持 2D 行为不变：
+ *
+ *  1. **富候选**：`completion` 可以返回 `string` 或
+ *     `{ value, label, title?, aliases?, id?, kind?, detail?, icon? }`；
+ *     富行的稳定值仍是 `value`，Tab/点击/Enter 都写 `value`；
+ *  2. **过滤**：`filterCommandCandidates(list, query)` 按 `value/label/aliases`
+ *     做大小写不敏感的子串匹配（`title` 不参与，标题匹配交给调用方的排序）；
+ *  3. **自动补全**：`completionOnInput` 打开"边打边列"（旧 3D 行为）；这种
+ *     列表是**提示态**，Enter 仍提交当前文本，只有用 ↑/↓/Home/End 显式移动到
+ *     某一行后 Enter 才选中该行；Tab 打开的列表是**选择态**，Enter 直接选中；
+ *  4. **宿主布局**：`promptTarget` / `chipsHost` 把提示文本与 chips 渲染到调用方
+ *     给的容器（右侧栏），壳内提示行不再插入 DOM；`optionDataRole` /
+ *     `chipDataRole` 让业务定位器（`data-role`）继续有效。
+ *
+ * 选择回调 `onPick(candidate)` 用于"点击/Enter 选中后立即执行"的业务（3D 的
+ * 候选点击即执行），Tab 只回填不触发它。
  */
 
 import { t } from './i18n.ts'
@@ -47,12 +68,45 @@ export interface CommandMessage {
   readonly text: string
 }
 
+/**
+ * 一条补全候选（富候选）。
+ *
+ * 字符串候选等价于 `{ value }`：渲染成一行纯文本，行为与 P319 完全一致。
+ * 富候选按「图标 slot / 主标签 / 别名 / 命令 id / 标题 / 说明」渲染成一行；
+ * 选中时写回输入框的永远是 `value`（稳定值），不是用户看到的任意一段文本。
+ */
+export interface CommandCandidate {
+  /** 稳定值：选中后写回输入框、`onPick` 收到的都是它。 */
+  readonly value: string
+  /** 主标签（缺省显示 `value`）。 */
+  readonly label?: string
+  /** 命令标题。 */
+  readonly title?: string
+  /** 别名词条：显示为一段、参与过滤匹配。 */
+  readonly aliases?: readonly string[]
+  /** 稳定 id（命令 id）：写成 `data-command-id`。 */
+  readonly id?: string
+  /** 业务类别：写成 `data-kind`，并加 `is-<kind>` 类。 */
+  readonly kind?: string
+  /** 说明文字（最后一段，弱化显示）。 */
+  readonly detail?: string
+  /** 图标 slot 的文本（emoji / 单字符）；缺省时留一个空槽位。 */
+  readonly icon?: string
+}
+
+/** 候选入参：字符串或富候选。 */
+export type CommandCandidateInput = string | CommandCandidate
+
 /** 提示行上的 chip。 */
 export interface CommandChip {
   readonly label: string
   readonly title?: string
   /** 供调用方在回调里区分 chip（`finish` / `cancel` …）。 */
   readonly action?: string
+  /** 选中态（设置 `aria-pressed`）。 */
+  readonly pressed?: boolean
+  /** 业务类名（`data-role` 之外的视觉类，如 `bio-cmd-dock-chip`）。 */
+  readonly className?: string
   readonly onClick?: (action: string | undefined) => void
 }
 
@@ -62,6 +116,14 @@ export interface CommandPrompt {
   /** `false` 收起提示行（命令结束）；缺省显示。 */
   readonly active?: boolean
   readonly chips?: readonly CommandChip[]
+}
+
+/** 补全列表的当前状态（验收 / 旧调试钩子用）。 */
+export interface CommandCompletionState {
+  readonly open: boolean
+  /** 活动项下标；列表收起时为 -1。 */
+  readonly index: number
+  readonly candidates: readonly CommandCandidate[]
 }
 
 /** {@link CommandDock} 的创建参数。 */
@@ -80,12 +142,28 @@ export interface CommandDockProps {
   readonly submitOnSpace?: boolean
   /** 每条历史记录追加的业务类名（既有定位器，如 `bio-cad-cmd-entry`）。 */
   readonly entryClassName?: string
-  /** Tab 补全候选。 */
-  readonly completion?: (text: string) => readonly string[]
+  /** Tab 补全候选；返回字符串或富候选。 */
+  readonly completion?: (text: string) => readonly CommandCandidateInput[]
+  /** 键入时自动按 `completion` 刷新候选（旧 3D 命令坞行为）。 */
+  readonly completionOnInput?: boolean
+  /** 候选行的 `data-role`（保留业务定位器，如 `cad3d-commandline-choice`）。 */
+  readonly optionDataRole?: string
+  /** chips 的 `data-role`（保留业务定位器，如 `command-chip`）。 */
+  readonly chipDataRole?: string
+  /** 提示文本宿主：给定时壳内提示行不插入 DOM，文本写进该容器。 */
+  readonly promptTarget?: HTMLElement
+  /** chips 宿主：给定时 chips 渲染进该容器（如右侧「提示/选项」栏）。 */
+  readonly chipsHost?: HTMLElement
   readonly onSubmit?: (text: string) => void
   readonly onCancel?: () => void
   /** 每次键入（含程序写入）后回调，值已同步到输入框。 */
   readonly onInput?: (text: string) => void
+  /** Enter / 点击选中候选后回调（Tab 只回填，不触发）。 */
+  readonly onPick?: (candidate: CommandCandidate) => void
+  /** 空输入按 Backspace：返回 true 表示调用方接管（绘制会话撤上一点等）。 */
+  readonly onBackspace?: () => boolean
+  /** Ctrl/⌘+L 清空历史后回调（调用方要同步自己的历史缓冲）。 */
+  readonly onClearHistory?: () => void
   readonly className?: string
 }
 
@@ -97,10 +175,16 @@ export interface CommandDockUpdate {
   readonly placeholder?: string | undefined
   readonly submitOnSpace?: boolean | undefined
   readonly entryClassName?: string | undefined
-  readonly completion?: ((text: string) => readonly string[]) | null | undefined
+  readonly completion?: ((text: string) => readonly CommandCandidateInput[]) | null | undefined
+  readonly completionOnInput?: boolean | undefined
+  readonly optionDataRole?: string | undefined
+  readonly chipDataRole?: string | undefined
   readonly onSubmit?: ((text: string) => void) | null | undefined
   readonly onCancel?: (() => void) | null | undefined
   readonly onInput?: ((text: string) => void) | null | undefined
+  readonly onPick?: ((candidate: CommandCandidate) => void) | null | undefined
+  readonly onBackspace?: (() => boolean) | null | undefined
+  readonly onClearHistory?: (() => void) | null | undefined
   readonly className?: string | undefined
 }
 
@@ -109,10 +193,14 @@ export interface CommandDockHandle {
   readonly element: HTMLElement
   /** 输入框（迁移期给既有 `data-role`/`fill` 定位器用）。 */
   readonly input: HTMLInputElement
+  /** 输入行容器（迁移期给既有 `.xx-input-row` 类名用）。 */
+  readonly inputRow: HTMLElement
   /** 历史容器（`role="log"`）。 */
   readonly historyElement: HTMLElement
-  /** 提示行容器（可能 `hidden`）。 */
+  /** 提示行容器（可能 `hidden`；给了 `promptTarget` 时不在 DOM 里）。 */
   readonly promptElement: HTMLElement
+  /** 补全列表容器（`role="listbox"`）。 */
+  readonly completionElement: HTMLElement
   /** 追加一条历史；空文本忽略。 */
   appendHistory(entry: CommandMessage): void
   history(): readonly CommandMessage[]
@@ -125,9 +213,13 @@ export interface CommandDockHandle {
   setValue(text: string): void
   readonly value: string
   focus(): void
-  /** 直接打开候选列表（点击补全按钮等场景）。 */
-  setCompletions(candidates: readonly string[]): void
+  /** 直接打开候选列表（点击补全按钮等场景）；这是**提示态**列表，Enter 仍提交文本。 */
+  setCompletions(candidates: readonly CommandCandidateInput[]): void
   closeCompletions(): void
+  /** 当前补全状态（旧调试钩子 `dropdown()` 用）。 */
+  completionState(): CommandCompletionState
+  /** 等同 Enter：提交当前文本（或传入的文本）。 */
+  submit(text?: string): void
   update(props: CommandDockUpdate): void
   destroy(): void
 }
@@ -273,6 +365,50 @@ export const COMMAND_DOCK_STYLES = `
   box-shadow: inset 0 0 0 2px var(--bio-focus-ring);
 }
 
+/* 富候选行（P328）：一行可含图标 slot / 主标签 / 别名 / 命令 id / 标题 / 说明。 */
+.bio-ui-command-option.is-rich {
+  display: flex;
+  align-items: baseline;
+  gap: var(--bio-space-2);
+  white-space: nowrap;
+}
+
+.bio-ui-command-option-icon {
+  flex: 0 0 auto;
+  width: 1em;
+  text-align: center;
+  color: var(--bio-muted);
+}
+
+.bio-ui-command-option-label {
+  flex: 0 0 auto;
+  color: var(--bio-accent-text);
+}
+
+.bio-ui-command-option-aliases,
+.bio-ui-command-option-id,
+.bio-ui-command-option-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bio-ui-command-option-aliases,
+.bio-ui-command-option-id {
+  color: var(--bio-muted);
+}
+
+.bio-ui-command-option-title {
+  flex: 1 1 auto;
+  color: var(--bio-text);
+}
+
+.bio-ui-command-option-detail {
+  flex: 0 1 auto;
+  color: var(--bio-text-dim);
+  font-size: var(--bio-font-xs);
+}
+
 .bio-ui-command-inputrow {
   display: flex;
   flex: 0 0 auto;
@@ -285,6 +421,10 @@ export const COMMAND_DOCK_STYLES = `
 .bio-ui-command-label {
   flex: 0 0 auto;
   color: var(--bio-muted);
+}
+
+.bio-ui-command-label[hidden] {
+  display: none;
 }
 
 .bio-ui-command-input {
@@ -331,6 +471,67 @@ export function commandMessagePresentation(entry: CommandMessage): {
   }
 }
 
+/** 把候选入参归一成富候选；空值返回 `null`（调用方过滤掉）。 */
+export function normaliseCommandCandidate(
+  input: CommandCandidateInput | null | undefined,
+): CommandCandidate | null {
+  if (typeof input === 'string') return input === '' ? null : { value: input }
+  if (input === null || typeof input !== 'object') return null
+  const label =
+    typeof input.label === 'string' && input.label !== '' ? input.label : undefined
+  const value =
+    typeof input.value === 'string' && input.value !== ''
+      ? input.value
+      : label
+  if (value === undefined || value === '') return null
+  const aliases = Array.isArray(input.aliases)
+    ? input.aliases.filter((alias): alias is string => typeof alias === 'string' && alias !== '')
+    : []
+  return {
+    value,
+    ...(label === undefined ? {} : { label }),
+    ...(typeof input.title === 'string' && input.title !== '' ? { title: input.title } : {}),
+    ...(aliases.length === 0 ? {} : { aliases }),
+    ...(typeof input.id === 'string' && input.id !== '' ? { id: input.id } : {}),
+    ...(typeof input.kind === 'string' && input.kind !== '' ? { kind: input.kind } : {}),
+    ...(typeof input.detail === 'string' && input.detail !== '' ? { detail: input.detail } : {}),
+    ...(typeof input.icon === 'string' && input.icon !== '' ? { icon: input.icon } : {}),
+  }
+}
+
+/** 归一化一批候选（空串/非法条目丢弃）。 */
+export function normaliseCommandCandidates(
+  candidates: readonly CommandCandidateInput[] | undefined | null,
+): CommandCandidate[] {
+  if (!Array.isArray(candidates)) return []
+  const result: CommandCandidate[] = []
+  for (const item of candidates) {
+    const normalised = normaliseCommandCandidate(item)
+    if (normalised !== null) result.push(normalised)
+  }
+  return result
+}
+
+/**
+ * 按输入过滤候选：`value` / `label` / `aliases` 任一包含查询串即保留
+ * （大小写不敏感，空白查询返回全部）。
+ *
+ * `title` 不参与：3D 的排序器已经按标题匹配并给出 `score`，壳再做一次
+ * "只认 value/label/aliases"的过滤会把"只有标题命中"的行误删。
+ */
+export function filterCommandCandidates(
+  candidates: readonly CommandCandidateInput[],
+  query: string,
+): CommandCandidate[] {
+  const normalised = normaliseCommandCandidates(candidates)
+  const needle = typeof query === 'string' ? query.trim().toLowerCase() : ''
+  if (needle === '') return normalised
+  return normalised.filter((candidate) => {
+    const fields = [candidate.value, candidate.label ?? '', ...(candidate.aliases ?? [])]
+    return fields.some((field) => field.toLowerCase().includes(needle))
+  })
+}
+
 export function CommandDock(props: CommandDockProps, options?: PatternOptions): CommandDockHandle {
   const runtime = createPatternRuntime(options, 'bio-ui.command-dock', COMMAND_DOCK_STYLES)
   const { doc } = runtime
@@ -344,16 +545,27 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
   let submitOnSpace = props.submitOnSpace === true
   let entryClassName = props.entryClassName ?? ''
   let completion = props.completion
+  let completionOnInput = props.completionOnInput === true
+  let optionDataRole = props.optionDataRole ?? ''
+  let chipDataRole = props.chipDataRole ?? ''
   let onSubmit = props.onSubmit
   let onCancel = props.onCancel
   let onInput = props.onInput
+  let onPick = props.onPick
+  let onBackspace = props.onBackspace
+  let onClearHistory = props.onClearHistory
   let className = props.className ?? ''
 
   const historyEntries: CommandMessage[] = []
   let historyCursor = -1
   let draftInput = ''
   let completionActive = -1
-  let candidates: readonly string[] = []
+  /** 列表怎么打开的：`request` = Tab/显式请求（Enter 选），`hint` = 边打边列（Enter 提交）。 */
+  let completionMode: 'request' | 'hint' = 'request'
+  /** 用户是否用 ↑/↓/Home/End 显式移动过活动项（移动过就是"要选它"）。 */
+  let completionNavigated = false
+  let candidates: CommandCandidate[] = []
+  let composing = false
 
   const element = makeElement(doc, 'div', 'bio-ui-command-dock')
   element.setAttribute('role', 'group')
@@ -373,6 +585,14 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
   const chips = makeElement(doc, 'span', 'bio-ui-command-chips')
   promptRow.append(promptText, chips)
 
+  /** 提示文本写到哪：给了宿主就写宿主（壳内提示行不入 DOM）。 */
+  const promptTarget = props.promptTarget
+  const promptTextTarget: HTMLElement = promptTarget ?? promptText
+  const chipsHost = props.chipsHost
+  const chipsTarget: HTMLElement = chipsHost ?? chips
+  /** 去重：宿主容器里只清自己渲染过的 chip，不误删宿主自己的内容。 */
+  const renderedChips = new Set<HTMLElement>()
+
   const statusRow = makeElement(doc, 'div', 'bio-ui-command-status')
   statusRow.hidden = true
 
@@ -383,6 +603,7 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
 
   const inputRow = makeElement(doc, 'div', 'bio-ui-command-inputrow')
   const labelElement = makeElement(doc, 'span', 'bio-ui-command-label', label)
+  if (label === '') labelElement.hidden = true
   const input = makeElement(doc, 'input', 'bio-ui-command-input')
   const listId = nextId('bio-ui-command-list')
   completionList.id = listId
@@ -400,7 +621,11 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
   hintElement.hidden = hint === ''
   inputRow.append(labelElement, input, hintElement)
 
-  element.append(historyElement, promptRow, statusRow, completionList, inputRow)
+  // 有提示宿主（右侧栏布局）时不渲染壳内提示行：P302 移除了输入框上方的
+  // 提示/选项行，壳不能借着迁移又把它加回去。
+  const showPromptRow = promptTarget === undefined && chipsHost === undefined
+  if (showPromptRow) element.append(historyElement, promptRow, statusRow, completionList, inputRow)
+  else element.append(historyElement, statusRow, completionList, inputRow)
 
   const syncValue = (text: string): void => {
     input.value = text
@@ -414,6 +639,8 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
       'div',
       `bio-ui-command-entry ${presentation.className}${entryClassName === '' ? '' : ` ${entryClassName}`}`,
     )
+    row.setAttribute('data-role', 'command-message')
+    if (entry.kind !== undefined) row.setAttribute('data-kind', entry.kind)
     row.textContent = `${presentation.prefix}${entry.text}`
     historyElement.append(row)
     while (childElements(historyElement).length > historyLimit) {
@@ -425,20 +652,28 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
   }
 
   const renderChips = (list: readonly CommandChip[] | undefined): void => {
-    clearChildren(chips)
+    // 只清自己渲染过的按钮：chips 宿主可能是侧栏容器，里面还有标题等节点。
+    for (const rendered of renderedChips) rendered.remove()
+    renderedChips.clear()
     for (const chip of Array.isArray(list) ? list : []) {
       const button = makeElement(doc, 'button', 'bio-ui-command-chip')
+      if (typeof chip.className === 'string') addExtraClasses(button, chip.className)
       button.type = 'button'
       button.textContent = chip.label
       if (chip.title !== undefined) button.title = chip.title
+      if (chipDataRole !== '') button.setAttribute('data-role', chipDataRole)
+      button.setAttribute('aria-pressed', chip.pressed === true ? 'true' : 'false')
       button.addEventListener('click', () => chip.onClick?.(chip.action))
-      chips.append(button)
+      chipsTarget.append(button)
+      renderedChips.add(button)
     }
   }
 
   const closeCompletions = (): void => {
     candidates = []
     completionActive = -1
+    completionMode = 'request'
+    completionNavigated = false
     completionList.hidden = true
     clearChildren(completionList)
     input.setAttribute('aria-expanded', 'false')
@@ -446,9 +681,49 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
     input.removeAttribute('aria-activedescendant')
   }
 
+  const renderRichOption = (
+    option: HTMLElement,
+    candidate: CommandCandidate,
+  ): void => {
+    const isRich =
+      candidate.label !== undefined ||
+      candidate.title !== undefined ||
+      candidate.id !== undefined ||
+      candidate.detail !== undefined ||
+      candidate.icon !== undefined ||
+      (candidate.aliases !== undefined && candidate.aliases.length > 0)
+    if (!isRich) {
+      option.textContent = candidate.value
+      return
+    }
+    option.classList.add('is-rich')
+    const icon = makeElement(doc, 'span', 'bio-ui-command-option-icon')
+    icon.setAttribute('aria-hidden', 'true')
+    if (candidate.icon !== undefined) icon.textContent = candidate.icon
+    option.append(icon)
+    const primary = candidate.label ?? candidate.value
+    option.append(makeElement(doc, 'span', 'bio-ui-command-option-label', primary))
+    const aliasList = (candidate.aliases ?? []).filter((alias) => alias !== primary)
+    if (aliasList.length > 0) {
+      option.append(
+        makeElement(doc, 'span', 'bio-ui-command-option-aliases', aliasList.join(' / ')),
+      )
+    }
+    if (candidate.id !== undefined) {
+      option.append(makeElement(doc, 'span', 'bio-ui-command-option-id', candidate.id))
+    }
+    if (candidate.title !== undefined) {
+      option.append(makeElement(doc, 'span', 'bio-ui-command-option-title', candidate.title))
+    }
+    if (candidate.detail !== undefined) {
+      option.append(makeElement(doc, 'span', 'bio-ui-command-option-detail', candidate.detail))
+    }
+    if (candidate.kind !== undefined) option.classList.add(`is-${candidate.kind}`)
+  }
+
   const syncCompletions = (): void => {
     clearChildren(completionList)
-    const options: HTMLElement[] = []
+    const optionElements: HTMLElement[] = []
     if (!completionList.hidden) {
       for (let index = 0; index < candidates.length; index += 1) {
         const candidate = candidates[index]
@@ -458,15 +733,22 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
         option.id = `${listId}-option-${index}`
         option.setAttribute('role', 'option')
         option.setAttribute('aria-selected', index === completionActive ? 'true' : 'false')
-        option.textContent = candidate
-        option.addEventListener('click', () => chooseCompletion(index))
+        option.setAttribute('data-value', candidate.value)
+        // 既有定位器（3D 的 data-command-id / data-alias）继续可查。
+        if (candidate.id !== undefined) option.setAttribute('data-command-id', candidate.id)
+        if (candidate.label !== undefined) option.setAttribute('data-alias', candidate.label)
+        if (candidate.kind !== undefined) option.setAttribute('data-kind', candidate.kind)
+        else option.removeAttribute('data-kind')
+        if (optionDataRole !== '') option.setAttribute('data-role', optionDataRole)
+        renderRichOption(option, candidate)
+        option.addEventListener('click', () => chooseCompletion(index, true))
         completionList.append(option)
-        options.push(option)
+        optionElements.push(option)
       }
     }
     // `aria-activedescendant` 让焦点留在输入框里、活动项由组合框声明；
     // 只改 DOM 焦点（把焦点挪到 option）会让"继续打字"失效。
-    const active = options[completionActive]
+    const active = optionElements[completionActive]
     if (active === undefined) {
       input.removeAttribute('aria-activedescendant')
       return
@@ -478,36 +760,60 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
     scrollable.scrollIntoView?.({ block: 'nearest' })
   }
 
-  const openCompletions = (list: readonly string[]): void => {
-    candidates = list
-    completionActive = 0
+  const openCompletions = (
+    list: readonly CommandCandidate[],
+    mode: 'request' | 'hint',
+  ): void => {
+    candidates = [...list]
+    completionActive = list.length === 0 ? -1 : 0
+    completionMode = mode
+    completionNavigated = false
     completionList.hidden = list.length === 0
     input.setAttribute('aria-expanded', list.length === 0 ? 'false' : 'true')
     syncCompletions()
   }
 
-  const chooseCompletion = (index: number): void => {
+  const chooseCompletion = (index: number, confirm: boolean): void => {
     const candidate = candidates[index]
     if (candidate === undefined) return
-    syncValue(candidate)
+    syncValue(candidate.value)
     closeCompletions()
     input.focus()
+    if (confirm) onPick?.(candidate)
+  }
+
+  const completionFrom = (text: string): CommandCandidate[] => {
+    if (completion === undefined) return []
+    try {
+      return normaliseCommandCandidates(completion(text))
+    } catch {
+      return []
+    }
+  }
+
+  const refreshTypedCompletions = (): void => {
+    if (composing) return
+    const list = completionFrom(input.value)
+    if (list.length === 0) {
+      closeCompletions()
+      return
+    }
+    openCompletions(list, 'hint')
   }
 
   const requestCompletion = (): void => {
-    if (completion === undefined) return
-    const list = completion(input.value)
+    const list = completionFrom(input.value)
     if (list.length === 0) {
       closeCompletions()
       return
     }
     if (list.length === 1) {
       const only = list[0]
-      if (only !== undefined) syncValue(only)
+      if (only !== undefined) syncValue(only.value)
       closeCompletions()
       return
     }
-    openCompletions(list)
+    openCompletions(list, 'request')
   }
 
   const recallEntries = (): readonly string[] =>
@@ -529,13 +835,15 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
     onInput?.(text)
   }
 
-  const submit = (text = input.value): void => {
+  const submitCurrent = (text?: string): void => {
+    if (typeof text === 'string') input.value = text
+    const value = input.value
     input.value = ''
     historyCursor = -1
     draftInput = ''
     closeCompletions()
     onInput?.('')
-    onSubmit?.(text)
+    onSubmit?.(value)
   }
 
   const cancel = (): void => {
@@ -547,67 +855,110 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
     onCancel?.()
   }
 
+  /**
+   * 吃掉一次按键：shell 输入框里处理过的键不再冒泡。
+   *
+   * 上层还有窗口级监听（AI 面板的 Esc 收起抽屉、视口的 Esc 清空选择）。
+   * 命令坞的 Esc 已经处理过下拉/取消，继续冒泡会把整条底栏收起来
+   * （P240/P328 实测）；旧 3D 命令坞一直显式 stopPropagation。
+   */
+  const consume = (event: Event): void => {
+    event.preventDefault()
+    const stoppable = event as Event & { stopPropagation?: () => void }
+    stoppable.stopPropagation?.()
+  }
+
   input.addEventListener('keydown', (event) => {
-    const key = (event as KeyboardEvent).key
-    const modifiers = event as KeyboardEvent
-    if ((modifiers.ctrlKey || modifiers.metaKey) && key.toLowerCase() === 'l') {
-      event.preventDefault()
+    const keyboard = event as KeyboardEvent
+    if (keyboard.isComposing === true || composing) return
+    const key = keyboard.key
+    if ((keyboard.ctrlKey || keyboard.metaKey) && key.toLowerCase() === 'l') {
+      consume(event)
       clearHistory()
+      onClearHistory?.()
       return
     }
     if (completionList.hidden !== true) {
       if (key === 'ArrowDown' || key === 'ArrowUp') {
-        event.preventDefault()
+        consume(event)
         if (candidates.length === 0) return
         const delta = key === 'ArrowDown' ? 1 : -1
         completionActive = Math.max(0, Math.min(candidates.length - 1, completionActive + delta))
+        completionNavigated = true
+        syncCompletions()
+        return
+      }
+      if (key === 'Home' || key === 'End') {
+        consume(event)
+        if (candidates.length === 0) return
+        completionActive = key === 'Home' ? 0 : candidates.length - 1
+        completionNavigated = true
         syncCompletions()
         return
       }
       if (key === 'Tab') {
-        event.preventDefault()
-        chooseCompletion(completionActive)
+        consume(event)
+        chooseCompletion(completionActive, false)
         return
       }
       if (key === 'Enter') {
-        // 候选列表开着时 Enter 选候选，而不是把半截命令提交执行（P324 A3）。
-        event.preventDefault()
-        chooseCompletion(completionActive)
+        consume(event)
+        // 提示态（边打边列）且用户没移动过：Enter 提交当前文本，不抢执行；
+        // 选择态（Tab 打开）或用户按过 ↑/↓/Home/End：Enter 选中活动项。
+        if (completionMode === 'request' || completionNavigated) {
+          chooseCompletion(completionActive, true)
+          return
+        }
+        submitCurrent()
         return
       }
       if (key === 'Escape') {
-        event.preventDefault()
+        consume(event)
         closeCompletions()
         return
       }
     }
     if (key === 'Enter') {
-      event.preventDefault()
-      submit()
+      consume(event)
+      submitCurrent()
       return
     }
     if (key === ' ' && submitOnSpace && input.value.trim() === '') {
-      event.preventDefault()
-      submit('')
+      consume(event)
+      submitCurrent('')
       return
     }
+    if (key === 'Backspace' && input.value === '' && onBackspace !== undefined) {
+      // 交互绘制/选择阶段（P242/P256）：空输入 Backspace 由调用方接管。
+      let handled = false
+      try {
+        handled = onBackspace() === true
+      } catch {
+        handled = false
+      }
+      if (handled) {
+        consume(event)
+        closeCompletions()
+        return
+      }
+    }
     if (key === 'Escape') {
-      event.preventDefault()
+      consume(event)
       cancel()
       return
     }
     if (key === 'ArrowUp') {
-      event.preventDefault()
+      consume(event)
       recall(1)
       return
     }
     if (key === 'ArrowDown') {
-      event.preventDefault()
+      consume(event)
       recall(-1)
       return
     }
     if (key === 'Tab') {
-      event.preventDefault()
+      consume(event)
       requestCompletion()
     }
   })
@@ -616,6 +967,15 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
     // 用户继续打字后旧候选已过期：收起列表，Enter 回到"提交当前文本"。
     if (!completionList.hidden) closeCompletions()
     onInput?.(input.value)
+    if (completionOnInput) refreshTypedCompletions()
+  })
+  input.addEventListener('compositionstart', () => {
+    composing = true
+    closeCompletions()
+  })
+  input.addEventListener('compositionend', () => {
+    composing = false
+    if (completionOnInput) refreshTypedCompletions()
   })
 
   function clearHistory(): void {
@@ -628,8 +988,10 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
   return {
     element,
     input,
+    inputRow,
     historyElement,
     promptElement: promptRow,
+    completionElement: completionList,
     appendHistory(entry: CommandMessage): void {
       const text = typeof entry.text === 'string' ? entry.text : ''
       if (text.trim() === '') return
@@ -644,15 +1006,15 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
     clearHistory,
     setPrompt(prompt: CommandPrompt | null): void {
       if (prompt === null) {
-        promptRow.hidden = true
-        promptText.textContent = ''
+        if (showPromptRow) promptRow.hidden = true
+        promptTextTarget.textContent = ''
         renderChips([])
         return
       }
       const active = prompt.active !== false
-      promptRow.hidden = !active
-      promptText.textContent = prompt.text
-      renderChips(prompt.chips)
+      if (showPromptRow) promptRow.hidden = !active
+      promptTextTarget.textContent = prompt.text
+      renderChips(active ? prompt.chips : [])
     },
     setStatus(text: string | null): void {
       statusRow.hidden = text === null || text === ''
@@ -671,11 +1033,25 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
     focus(): void {
       input.focus()
     },
-    setCompletions(list: readonly string[]): void {
-      if (list.length === 0) closeCompletions()
-      else openCompletions(list)
+    setCompletions(list: readonly CommandCandidateInput[]): void {
+      const normalised = normaliseCommandCandidates(list)
+      if (normalised.length === 0) closeCompletions()
+      else openCompletions(normalised, 'hint')
     },
     closeCompletions,
+    completionState(): CommandCompletionState {
+      return {
+        open: completionList.hidden !== true,
+        index: completionList.hidden === true ? -1 : completionActive,
+        candidates: candidates.map((candidate) => ({
+          ...candidate,
+          ...(candidate.aliases === undefined ? {} : { aliases: [...candidate.aliases] }),
+        })),
+      }
+    },
+    submit(text?: string): void {
+      submitCurrent(text)
+    },
     update(patch: CommandDockUpdate): void {
       if (patch.ariaLabel !== undefined) {
         ariaLabel = patch.ariaLabel
@@ -685,6 +1061,7 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
       if (patch.label !== undefined) {
         label = patch.label
         labelElement.textContent = label
+        labelElement.hidden = label === ''
       }
       if (patch.hint !== undefined) {
         hint = patch.hint
@@ -697,12 +1074,22 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
       }
       if (patch.submitOnSpace !== undefined) submitOnSpace = patch.submitOnSpace
       if (patch.entryClassName !== undefined) entryClassName = patch.entryClassName
+      if (patch.completionOnInput !== undefined) completionOnInput = patch.completionOnInput
+      if (patch.optionDataRole !== undefined) optionDataRole = patch.optionDataRole
+      if (patch.chipDataRole !== undefined) chipDataRole = patch.chipDataRole
       if (patch.completion !== undefined) {
         completion = patch.completion === null ? undefined : patch.completion
       }
       if (patch.onSubmit !== undefined) onSubmit = patch.onSubmit === null ? undefined : patch.onSubmit
       if (patch.onCancel !== undefined) onCancel = patch.onCancel === null ? undefined : patch.onCancel
       if (patch.onInput !== undefined) onInput = patch.onInput === null ? undefined : patch.onInput
+      if (patch.onPick !== undefined) onPick = patch.onPick === null ? undefined : patch.onPick
+      if (patch.onBackspace !== undefined) {
+        onBackspace = patch.onBackspace === null ? undefined : patch.onBackspace
+      }
+      if (patch.onClearHistory !== undefined) {
+        onClearHistory = patch.onClearHistory === null ? undefined : patch.onClearHistory
+      }
       if (patch.className !== undefined) {
         className = setExtraClasses(element, className, patch.className)
       }
