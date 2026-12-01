@@ -116,8 +116,78 @@ export function splitMaxAbsComponent(values, dofs, label = t('workbench.displace
   }
 }
 
-/** 结果表：表头写清量纲；数字由 `units.js` 负责归零 / 缺值。 */
-function renderTable(headers, rows) {
+/**
+ * 结果表的原语帧（P319）：每次绘制销毁上一帧的 Table 句柄。
+ *
+ * 结果面板的重绘由 store 通知驱动，视图函数仍是纯函数；句柄生命周期只能放在
+ * 「这一次挂载」的帧里。与属性面板不同，结果表是**临时**的（选择变化就换
+ * 一组行），不做跨绘制缓存：缓存只会留下上一根构件的表。
+ */
+function createResultsPrimitiveFrame() {
+  let frame = []
+  return {
+    beginPaint() {
+      for (const instance of frame) {
+        try {
+          instance?.destroy?.()
+        } catch (error) {
+          console.warn('[bio-workbench-client] primitive dispose failed (results)', error)
+        }
+      }
+      frame = []
+    },
+    mount(build, slot) {
+      const instance = build(slot.ownerDocument)
+      frame.push(instance)
+      slot.append(instance.element)
+    },
+  }
+}
+
+/** 结果表的列定义：第一列是分量名（左对齐、不排序），数值列右对齐、可排序。 */
+function resultTableColumns(headers) {
+  return headers.map((label, index) => ({
+    key: `c${index}`,
+    label,
+    value: (row) => row[index],
+    align: index === 0 ? 'left' : 'right',
+    numeric: index > 0,
+    sortable: index > 0,
+  }))
+}
+
+/**
+ * 结果表：表头写清量纲；数字由 `units.js` 负责归零 / 缺值。
+ *
+ * 宿主提供 `api.ui.Table` 时走统一表格（排序/语义/空态由原语给），否则退回
+ * 原来的 vnode `<table>`——旧宿主与单测替身不需要这个原语。
+ */
+function renderTable(view, headers, rows) {
+  const frame = view?.ui?.primitives
+  const ui = view?.api?.ui
+  if (frame !== undefined && typeof ui?.Table === 'function') {
+    return h('div', {
+      class: 'bio-ui-slot',
+      ref: (slot) =>
+        frame.mount(
+          (doc) =>
+            ui.Table(
+              {
+                columns: resultTableColumns(headers),
+                rows,
+                rowKey: (_row, index) => `row-${index}`,
+                ariaLabel: headers.join(' / '),
+                state: rows.length === 0 ? 'empty' : 'ready',
+                emptyTitle: t('workbench.selected-results.no-end-forces'),
+                stickyHeader: false,
+                className: 'bio-result-table',
+              },
+              { doc },
+            ),
+          slot,
+        ),
+    })
+  }
   return h(
     'table',
     { class: 'bio-result-table', style: TABLE_STYLE },
@@ -214,7 +284,7 @@ function renderStateNotice(results) {
 }
 
 /** 一个派生单元的局部端力表：分量 × i 端 / j 端。 */
-function renderFrameElement(element) {
+function renderFrameElement(view, element) {
   return h(
     'section',
     {
@@ -232,6 +302,7 @@ function renderFrameElement(element) {
       `${element.type} · ${element.basis}`,
     ),
     renderTable(
+      view,
       [
         t('workbench.selected-results.component'),
         t('workbench.selected-results.i-end'),
@@ -243,7 +314,7 @@ function renderFrameElement(element) {
 }
 
 /** 面构件摘要：不把全局 24 分量硬凑成梁端 6 分量。 */
-function renderSurfaceRows(rows) {
+function renderSurfaceRows(view, rows) {
   if (rows.length === 0) return null
   return h(
     'div',
@@ -254,6 +325,7 @@ function renderSurfaceRows(rows) {
       t('workbench.selected-results.surface-summary'),
     ),
     renderTable(
+      view,
       [
         t('workbench.selected-results.element'),
         t('workbench.selected-results.type'),
@@ -271,7 +343,7 @@ function renderSurfaceRows(rows) {
 }
 
 /** 结点位移 / 反力两段；缺数据时只写原因，不补 0。 */
-function renderNodeBlock(title, block, note) {
+function renderNodeBlock(view, title, block, note) {
   const rows = block === undefined || !Array.isArray(block.rows) ? [] : block.rows
   if (rows.length === 0) {
     const text = note ?? block?.problem
@@ -296,13 +368,14 @@ function renderNodeBlock(title, block, note) {
     { class: 'bio-selected-node-block' },
     h('h4', { style: SUBHEADING_STYLE }, title),
     renderTable(
+      view,
       [t('workbench.selected-results.component'), t('workbench.selected-results.value')],
       rows.map((row) => [row.label, row.value]),
     ),
   )
 }
 
-function renderReady(results) {
+function renderReady(view, results) {
   const target = results.target
   const header = [
     renderTarget(target),
@@ -339,16 +412,18 @@ function renderReady(results) {
       ? [
           ...(results.surfaceRows.length === 0
             ? []
-            : [renderSurfaceRows(results.surfaceRows)]),
-          ...results.rows.map(renderFrameElement),
+            : [renderSurfaceRows(view, results.surfaceRows)]),
+          ...results.rows.map((element) => renderFrameElement(view, element)),
         ]
       : [
           renderNodeBlock(
+            view,
             t('workbench.selected-results.displacements'),
             results.displacements,
             undefined,
           ),
           renderNodeBlock(
+            view,
             t('workbench.selected-results.reactions'),
             results.reactions,
             results.reactions?.note,
@@ -370,9 +445,11 @@ function renderReady(results) {
 
 /** 纯函数：视图状态 → 结果面板 vnode。 */
 export function renderResults(view) {
+  // 原语帧按绘制批次清理：先销毁上一帧的 Table，再画这一帧。
+  view?.ui?.primitives?.beginPaint?.()
   const results = buildSelectedResult(view)
   if (results.state !== 'ready') return renderStateNotice(results)
-  return renderReady(results)
+  return renderReady(view, results)
 }
 
 /**
@@ -403,6 +480,9 @@ export function createResultsPanel(store) {
     store,
     // 面板不再有"当前曲线画哪个自由度"的界面状态：时程曲线已从本面板移除。
     render: renderResults,
+    // P319：结果表走统一 Table 时的句柄帧（跨重绘保留，帧内按绘制销毁）。
+    keepUi: true,
+    createUi: () => ({ primitives: createResultsPrimitiveFrame() }),
   })
 }
 

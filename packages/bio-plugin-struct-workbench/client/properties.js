@@ -3312,6 +3312,45 @@ function ephemeralSlot(host, build, apply) {
   })
 }
 
+/**
+ * 属性检查器槽位（P319）：把"属性 / 值"只读表交给统一的 PropertyInspector。
+ *
+ * 不放进 `REQUIRED_PRIMITIVES`：旧宿主 / 单测替身没有这个原语时，本函数退回
+ * 原来的 vnode 表格（`renderPropertiesTable`），面板照常可用。这与 P318 的
+ * "缺一个就整块退回"不同——属性表是面板主体，退回单块比整面板退回更平滑。
+ *
+ * 缓存键与行内容一起进 `key`：多选交集变了就重建，同一个选择的重绘只 update。
+ */
+function inspectorSlot(host, ui, key, rows) {
+  if (typeof ui?.PropertyInspector !== 'function') return renderPropertiesTable(rows)
+  const items = (Array.isArray(rows) ? rows : []).map((item, index) => ({
+    id: `row-${index}`,
+    label: String(item?.label ?? ''),
+    // 值列当前已经按单位格式化好（`3e7 kPa`），检查器只负责显示，不再换算。
+    value: item?.value === undefined || item?.value === null ? '' : String(item.value),
+    readonly: true,
+  }))
+  return cachedSlot(
+    host,
+    `inspector:${key}:${items.map((item) => `${item.label}|${item.value}`).join('\u0001')}`,
+    (doc) =>
+      ui.PropertyInspector(
+        {
+          groups: [{ id: key, rows: items }],
+          ariaLabel: t('workbench.properties'),
+          fieldLabel: t('workbench.properties.table.field'),
+          valueLabel: t('workbench.properties.table.value'),
+          tableClassName: 'bio-properties-table',
+        },
+        { doc },
+      ),
+    (entry) =>
+      entry.update({
+        groups: [{ id: key, rows: items }],
+      }),
+  )
+}
+
 /** 面板自己的少量样式（全部 token；不含裸色值、不新增 CSS 文件）。 */
 const PROPERTIES_STYLES_ID = 'bio-workbench.properties'
 const PROPERTIES_STYLES = `
@@ -3832,7 +3871,7 @@ function renderPropertiesWithPrimitives(view, ui, host) {
   const panelChildren = []
   if (active === 'geometry') {
     if ((tabs.geometry ?? []).length > 0) {
-      panelChildren.push(renderPropertiesTable(tabs.geometry ?? []))
+      panelChildren.push(inspectorSlot(host, ui, 'geometry', tabs.geometry ?? []))
     } else if (properties.multiEmpty === true) {
       panelChildren.push(
         h('p', { class: 'bio-properties-message bio-properties-multi-empty' }, t('workbench.properties.multi-empty')),
@@ -3887,7 +3926,7 @@ function renderPropertiesWithPrimitives(view, ui, host) {
     }
   } else if (active === 'physical') {
     if ((tabs.physical ?? []).length > 0) {
-      panelChildren.push(renderPropertiesTable(tabs.physical ?? []))
+      panelChildren.push(inspectorSlot(host, ui, 'physical', tabs.physical ?? []))
     } else if (properties.multiEmpty === true) {
       panelChildren.push(
         h('p', { class: 'bio-properties-message bio-properties-multi-empty' }, t('workbench.properties.multi-empty')),

@@ -111,6 +111,16 @@ export const MODEL_TREE_STYLES = `
   flex: 1 1 auto;
 }
 
+/* P319：材料分区（Tree 原语）是虚拟列表上方的一块独立滚动区。定义条目通常
+ * 只有几个；给它 40% 的上限是为了在"材料特别多"时也不挤掉下面的主要节点区。 */
+.bio-tree-definitions {
+  flex: 0 0 auto;
+  max-height: 40%;
+  overflow: auto;
+  padding: var(--bio-space-1) var(--bio-space-2) 0;
+  border-bottom: 1px solid var(--bio-line);
+}
+
 /* 标题行：左侧标题、右侧「全部展开 / 全部折叠」两端布局。
    h3 本身已经是块级元素，这里只把它改成 flex 容器，不额外包一层。 */
 .bio-model-tree-heading {
@@ -1906,6 +1916,78 @@ function renderTreeHeading(view, state) {
 }
 
 /** 纯函数：视图状态 → 模型树 vnode。 */
+/**
+ * 材料分区 → Tree 节点。
+ *
+ * 行为与虚拟列表里的材料组保持一致：
+ *  - 组头可折叠（点击组头 / 点箭头 / →← 键）→ `view.ui.toggleGroup`；
+ *  - 材料行只读可点：选中引用它的构件并过滤构件表（`handleTreeRowClick`）；
+ *  - 空组说明行可点进「定义 → 材料…」对话框（与其它定义组一致）。
+ */
+function definitionsTreeProps(group, view) {
+  const items = []
+  const total = Number(group?.items?.length ?? 0)
+  for (let index = 0; index < total; index += 1) items.push(group.items[index])
+  const expanded = view?.ui?.isCollapsed?.(group) !== true
+  const children = items.length === 0
+    ? [
+        {
+          id: `${group.key}:empty`,
+          label: String(group.empty ?? ''),
+          selectable: false,
+          renameable: false,
+          className: 'bio-tree-note',
+          dataset: { 'data-item-kind': 'note' },
+        },
+      ]
+    : items.map((item) => ({
+        id: `${group.key}:${String(item?.id ?? 0)}`,
+        label: String(item?.label ?? ''),
+        ...(typeof item?.detail === 'string' ? { detail: item.detail } : {}),
+        ...(typeof item?.title === 'string' ? { title: item.title } : {}),
+        icon: '◇',
+        dataset: {
+          'data-item-kind': String(item?.kind ?? 'material'),
+          'data-item-id': String(item?.id ?? 0),
+        },
+        className: 'bio-tree-item',
+      }))
+  const badge = groupBadgeText(group)
+  return {
+    nodes: [
+      {
+        id: group.key,
+        label: String(group.label ?? ''),
+        ...(badge === undefined ? {} : { badge }),
+        selectable: false,
+        dataset: { 'data-group-header': group.key },
+        className: 'bio-tree-group-header',
+        children,
+      },
+    ],
+    ariaLabel: String(group.label ?? ''),
+    selectionMode: 'single',
+    expanded: expanded ? [group.key] : [],
+    selected: items
+      .filter((item) => item?.selected === true)
+      .map((item) => `${group.key}:${String(item?.id ?? 0)}`),
+    onExpandedChange: () => view?.ui?.toggleGroup?.(group),
+    onActivate: (node) => {
+      if (node.id === group.key) {
+        view?.ui?.toggleGroup?.(group)
+        return
+      }
+      if (node.id === `${group.key}:empty`) {
+        handleTreeRowClick({ kind: 'note', text: group.empty, action: group.emptyAction }, view)
+        return
+      }
+      const index = items.findIndex((item) => `${group.key}:${String(item?.id ?? 0)}` === node.id)
+      const item = items[index]
+      if (item !== undefined) handleTreeRowClick({ kind: 'item', item, depth: 1 }, view)
+    },
+  }
+}
+
 export function renderModelTree(view) {
   // 注入只做一次（WeakSet 按文档）；没有注入器的旧宿主只失去观感。
   // 这里用全局 document 覆盖"空树"分支——它没有 mountTree 的滚动容器可取 doc。
@@ -1931,7 +2013,17 @@ export function renderModelTree(view) {
   view?.ui?.autoExpandForSelection?.(view.selection)
 
   const collapsed = (group) => view?.ui?.isCollapsed?.(group) === true
-  const rows = flattenModelTree(model, {
+  // P319：宿主提供统一 Tree 时，材料分区（第一个组）走 Tree；其余组仍走
+  // 虚拟列表——10 万构件的拍平/懒加载契约不变。没有 Tree 的旧宿主保持原样。
+  const definitionsGroup =
+    typeof view?.api?.ui?.Tree === 'function'
+      ? model.groups.find((group) => group?.key === 'materials')
+      : undefined
+  const listModel =
+    definitionsGroup === undefined
+      ? model
+      : { ...model, groups: model.groups.filter((group) => group !== definitionsGroup) }
+  const rows = flattenModelTree(listModel, {
     isCollapsed: collapsed,
     limitFor: (group) => view?.ui?.limitFor?.(group?.key) ?? TREE_LIST_LIMIT,
   })
@@ -1972,6 +2064,19 @@ export function renderModelTree(view) {
             t('workbench.tree.show-all-stages'),
           ),
         ),
+    definitionsGroup === undefined
+      ? null
+      : h('div', {
+          class: 'bio-tree-definitions',
+          dataset: { treeDefinitions: definitionsGroup.key },
+          ref: (element) =>
+            view?.ui?.mountDefinitions?.(
+              element,
+              (doc) =>
+                view.api.ui.Tree(definitionsTreeProps(definitionsGroup, view), { doc }),
+              (tree) => tree.update(definitionsTreeProps(definitionsGroup, view)),
+            ),
+        }),
     h('div', {
       class: 'bio-tree-scroll',
       dataset: { treeScroll: '1' },
@@ -2030,6 +2135,21 @@ function selectionIdentityOf(selection) {
 }
 
 /**
+ * 当前焦点所在的树行 id（焦点可能在行内的按钮/重命名输入框上，要往上找）。
+ *
+ * 只用于"重绘后把焦点还回同一行"；拿不到时返回 `null`，调用方不猜。
+ */
+function focusedTreeRowId(ownerDocument) {
+  let node = ownerDocument?.activeElement ?? null
+  for (let guard = 0; guard < 32 && node !== null; guard += 1) {
+    const id = node?.dataset?.treeId
+    if (typeof id === 'string' && id !== '') return id
+    node = node?.parentNode ?? null
+  }
+  return null
+}
+
+/**
  * 面板自己的折叠/懒加载/滚动状态：只重画这一个面板，不广播给别的面板。
  *
  * ## 折叠状态的三层（P7.7）
@@ -2066,6 +2186,8 @@ function createModelTreeUi(repaint, store) {
   /** 上一次选择身份：同一次选择重复重绘时不再自动展开。 */
   let lastSelectionIdentity = null
   let currentList = null
+  /** P319：材料分区的 Tree 句柄（每次绘制由 mountDefinitions 换新）。 */
+  let definitionsTree = null
   let identityInitialized = false
   let lastIdentity = null
 
@@ -2088,6 +2210,8 @@ function createModelTreeUi(repaint, store) {
       limits.clear()
       allMode = null
       lastSelectionIdentity = null
+      // 文档换了：材料 Tree 的展开/选中都来自旧文档，销毁后按新状态重建。
+      destroyDefinitions()
       scrollTops.set('tree', 0)
     }
   }
@@ -2110,6 +2234,17 @@ function createModelTreeUi(repaint, store) {
       console.error('[bio-workbench-client] 模型树虚拟列表销毁失败', error)
     }
     currentList = null
+  }
+
+  /** 销毁上一帧的材料 Tree（每次绘制都会换一个新的）。 */
+  const destroyDefinitions = () => {
+    if (definitionsTree === null) return
+    try {
+      definitionsTree.destroy()
+    } catch (error) {
+      console.error('[bio-workbench-client] 模型树材料分区销毁失败', error)
+    }
+    definitionsTree = null
   }
 
   return {
@@ -2199,8 +2334,54 @@ function createModelTreeUi(repaint, store) {
       const saved = scrollTops.get('tree') ?? 0
       if (saved > 0) list.scrollToIndex(Math.floor(saved / TREE_ROW_HEIGHT))
     },
+    /**
+     * P319：材料分区用统一 Tree 渲染（展开/折叠/键盘/选中）。
+     *
+     * 定义组（材料 / 截面）是"先定义、后实例"的导航起点，默认展开、条目少；
+     * 它被单独放在虚拟列表**之前**，因此顺序不变、虚拟列表的滚动不受影响。
+     * 每次绘制换一个 Tree 句柄：句柄的展开/选中都是受控的（来自面板/ui 状态），
+     * 重建不会丢用户操作。
+     */
+    /**
+     * P319：材料分区用统一 Tree 渲染（受控展开/选中）。
+     *
+     * 句柄**跨重绘复用**：每次绘制只 `update()`，不重建根节点。否则键盘
+     * 展开/折叠一次焦点就掉到 body，第二次按键失效；Tree.update 内部会在
+     * "焦点原本在树里"时把焦点还给同一行。
+     */
+    mountDefinitions(host, build, update) {
+      if (host === null || host === undefined) return
+      const ownerDocument = host.ownerDocument
+        ?? (typeof globalThis.document === 'object' ? globalThis.document : undefined)
+      if (ownerDocument === undefined) return
+      // 面板每帧都换一个新的容器节点，Tree 根节点要"搬"过去；移动焦点元素会
+      // 让它失焦。先记下当前焦点行，移动+更新之后再按 id 还回去。
+      const focusedRow = focusedTreeRowId(ownerDocument)
+      if (definitionsTree === null) {
+        definitionsTree = build(ownerDocument)
+      } else {
+        update(definitionsTree)
+      }
+      // 新容器每帧都是新节点；append 会把已有根节点移过来（节点身份不变）。
+      host.append(definitionsTree.element)
+      if (focusedRow !== null) {
+        const row = definitionsTree.element.querySelector(
+          `[data-tree-id="${String(focusedRow).replace(/["\\]/g, '\\$&')}"]`,
+        )
+        // 此刻整棵新面板还挂在**游离**容器里（renderDom 先建树、paint 末尾才
+        // replaceChildren），对游离节点 focus() 不会生效。等这一帧的挂载完成
+        // 后再聚焦；若期间又被替换（节点已断开）就放弃。
+        if (row !== null && typeof row.focus === 'function') {
+          queueMicrotask(() => {
+            if (row.isConnected === false) return
+            row.focus()
+          })
+        }
+      }
+    },
     dispose() {
       destroyCurrent()
+      destroyDefinitions()
     },
   }
 }
