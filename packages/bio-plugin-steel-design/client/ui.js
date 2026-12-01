@@ -96,13 +96,32 @@ export function el(tag, props = {}, children = []) {
   }
   for (const child of Array.isArray(children) ? children : [children]) {
     if (child === null || child === undefined) continue
-    node.append(typeof child === 'string' ? document.createTextNode(child) : child)
+    // P318：原语句柄（NumberInput 等）也可以直接当子节点传——它们的根节点
+    // 在 `.element` 上；裸 DOM 节点保持原样。
+    if (typeof child === 'string') node.append(document.createTextNode(child))
+    else node.append(child.element ?? child)
   }
   return node
 }
 
-/** 带标签的字段。 */
-export function field(label, control, hint) {
+/**
+ * 带标签的字段。
+ *
+ * P318：有 `api.ui.Field` 时用统一字段排版（label/hint/error 的间距与
+ * `label[for]` / `aria-describedby` 关联只定义一次）；旧宿主退回本文件的
+ * label 结构。原语句柄（NumberInput 等）可直接当 `control` 传入。
+ */
+export function field(api, label, control, hint) {
+  const ui = api !== null && typeof api === 'object' ? api.ui : undefined
+  if (ui !== null && typeof ui === 'object' && typeof ui.Field === 'function') {
+    const handle = ui.Field({
+      label,
+      control: control?.element ?? control,
+      ...(hint === undefined ? {} : { hint }),
+    })
+    handle.element.classList.add('bio-steel-field')
+    return handle.element
+  }
   return el('label', { class: 'bio-steel-field' }, [
     el('span', { class: 'bio-steel-label', text: label }),
     control,
@@ -110,9 +129,43 @@ export function field(label, control, hint) {
   ])
 }
 
-/** 对话框：返回 `{root, close, body, footer}`。Esc / 遮罩点击关闭。 */
+/** 平台对话框壳打开序号（同一次会话里给每次打开一个唯一 id）。 */
+let steelDialogSequence = 0
+
+/**
+ * 对话框：返回 `{root, close, body, footer}`。Esc / 遮罩点击关闭。
+ *
+ * P318：宿主提供 `api.openDialogShell` 时走平台统一壳（标题/说明/正文/页脚/
+ * 错误条/尺寸档/焦点/单实例都由 bio-ui 负责）；旧宿主仍退回本文件的模态
+ * 实现，行为（Esc、遮罩点击、焦点归还、`onClose` 只执行一次）保持一致。
+ */
 export function openDialog(api, options) {
   ensureStyles(api)
+  if (
+    api !== null &&
+    typeof api === 'object' &&
+    typeof api.openDialogShell === 'function'
+  ) {
+    steelDialogSequence += 1
+    const shell = api.openDialogShell({
+      id: options.id ?? `bio-steel.dialog.${steelDialogSequence}`,
+      title: options.title,
+      size: options.wide === true ? 'wide' : 'standard',
+      modal: true,
+      ...(options.content === undefined ? {} : { content: options.content }),
+      ...(options.onClose === undefined ? {} : { onClose: options.onClose }),
+      className: 'bio-steel-dialog-shell',
+    })
+    return {
+      root: shell.root,
+      body: shell.body,
+      footer: shell.footer,
+      close: () => shell.close(),
+      setError: (message) => shell.setError(message),
+      shell,
+    }
+  }
+
   const doc = document
   const titleId = `bio-steel-dialog-title-${Date.now()}`
   const closeButton = el('button', { class: 'bio-steel-close', type: 'button', 'aria-label': '关闭', text: '×' })
@@ -164,8 +217,33 @@ export function openDialog(api, options) {
   return { root: dialog, body, footer, close }
 }
 
-/** 在 footer 里加按钮。 */
-export function addButton(footer, label, onClick, options = {}) {
+/**
+ * 在 footer 里加按钮。
+ *
+ * P318：有 `api.ui.Button` 时用统一原语（变体/尺寸/焦点环/禁用态只有一套），
+ * 旧宿主仍是本文件的 `.bio-steel-btn`。返回原生按钮，旧调用点若需要
+ * `disabled` 仍可直接改元素属性。
+ */
+export function addButton(api, footer, label, onClick, options = {}) {
+  const ui = api !== null && typeof api === 'object' ? api.ui : undefined
+  if (ui !== null && typeof ui === 'object' && typeof ui.Button === 'function') {
+    const variant = options.primary === true ? 'primary' : options.danger === true ? 'danger' : 'secondary'
+    const handle = ui.Button({
+      label,
+      variant,
+      size: 'sm',
+      disabled: options.disabled === true,
+      onClick: async () => {
+        try {
+          await onClick()
+        } catch (error) {
+          options.onError?.(error instanceof Error ? error.message : String(error))
+        }
+      },
+    })
+    footer.append(handle.element)
+    return handle.element
+  }
   const button = el('button', {
     class: `bio-steel-btn${options.primary === true ? ' primary' : ''}${options.danger === true ? ' danger' : ''}`,
     type: 'button',
@@ -201,8 +279,26 @@ export function errorBox() {
   }
 }
 
-/** 数值输入（可空；空字符串返回 null）。 */
-export function numberInput(value, options = {}) {
+/**
+ * 数值输入（可空；空值读出来是 null）。
+ *
+ * P318：宿主提供 `api.ui.NumberInput` 时返回原语句柄（步进按钮 + 单位后缀 +
+ * min/max 就地校验）。句柄的 `.value` 读数是 number|null，与旧实现"空字符串"
+ * 的语义对齐（调用点已改为 `null` 判空）。旧宿主退回原生 number input。
+ */
+export function numberInput(api, value, options = {}) {
+  const ui = api !== null && typeof api === 'object' ? api.ui : undefined
+  if (ui !== null && typeof ui === 'object' && typeof ui.NumberInput === 'function') {
+    return ui.NumberInput({
+      value: value === null || value === undefined ? null : value,
+      ...(options.min === undefined ? {} : { min: options.min }),
+      ...(options.max === undefined ? {} : { max: options.max }),
+      ...(typeof options.step === 'number' ? { step: options.step } : {}),
+      ...(typeof options.precision === 'number' ? { precision: options.precision } : {}),
+      ...(options.unit === undefined ? {} : { unit: options.unit }),
+      ...(options.ariaLabel === undefined ? {} : { ariaLabel: options.ariaLabel }),
+    })
+  }
   return el('input', {
     class: 'bio-steel-input',
     type: 'number',
