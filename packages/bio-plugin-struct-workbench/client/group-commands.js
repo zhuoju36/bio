@@ -188,7 +188,9 @@ export function createGroupCommands({ api, source, store }) {
       tab: 'model',
       group: 'groups',
       groupLabel: () => t('workbench.group.groups'),
-      order: 40,
+      order: 60,
+      // P313：编组组改小按钮（用户指定）。
+      size: 'small',
       icon,
       enabled: allowed,
       disabledReason,
@@ -219,7 +221,8 @@ export function createGroupCommands({ api, source, store }) {
       tab: 'model',
       group: 'groups',
       groupLabel: () => t('workbench.group.groups'),
-      order: 41,
+      order: 61,
+      size: 'small',
       icon,
       enabled: () => allowed() && selectedGroup() !== undefined,
       disabledReason: () => {
@@ -244,7 +247,8 @@ export function createGroupCommands({ api, source, store }) {
       tab: 'model',
       group: 'groups',
       groupLabel: () => t('workbench.group.groups'),
-      order: 42,
+      order: 62,
+      size: 'small',
       icon,
       enabled: () => allowed() && selectedGroup() !== undefined,
       disabledReason: () => {
@@ -274,7 +278,8 @@ export function createGroupCommands({ api, source, store }) {
       tab: 'model',
       group: 'groups',
       groupLabel: () => t('workbench.group.groups'),
-      order: 43,
+      order: 63,
+      size: 'small',
       icon,
       enabled: () => allowed() && selectedObjectCount() > 0 && documentGroups().length > 0,
       disabledReason: () => {
@@ -305,7 +310,8 @@ export function createGroupCommands({ api, source, store }) {
       tab: 'model',
       group: 'groups',
       groupLabel: () => t('workbench.group.groups'),
-      order: 44,
+      order: 64,
+      size: 'small',
       icon,
       enabled: () => allowed() && selectedGroup() !== undefined,
       disabledReason: () => {
@@ -335,7 +341,8 @@ export function createGroupCommands({ api, source, store }) {
       tab: 'model',
       group: 'groups',
       groupLabel: () => t('workbench.group.groups'),
-      order: 45,
+      order: 65,
+      size: 'small',
       icon,
       enabled: () => allowed() && documentGroups().length > 0,
       disabledReason: () => {
@@ -365,7 +372,8 @@ export function createGroupCommands({ api, source, store }) {
       tab: 'model',
       group: 'groups',
       groupLabel: () => t('workbench.group.groups'),
-      order: 46,
+      order: 66,
+      size: 'small',
       icon,
       enabled: () => allowed() && groupsContainingSelection().length > 0,
       disabledReason: () => {

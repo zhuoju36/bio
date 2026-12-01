@@ -27,6 +27,10 @@ export const DISPLAY_STORAGE_KEY = 'bio-plugin-struct.display.v1'
 export const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
   displayMode: 'wire',
   /**
+   * 点显示开关（P313）：默认显示结点。与框架显示模式独立；本地偏好。
+   */
+  showNodes: true,
+  /**
    * 面的独立显示模式（P157）：`wire` 线框（默认，保持原外观）/
    * `filled` 填充 / `hidden` 隐藏。与 `displayMode` 互不影响。
    */
@@ -73,7 +77,7 @@ export const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
   previewCaseName: null,
 })
 
-const BOOLEAN_KEYS = ['showGravity', 'showLabels', 'showSupports', 'showGrid']
+const BOOLEAN_KEYS = ['showNodes', 'showGravity', 'showLabels', 'showSupports', 'showGrid']
 
 /** 荷载显示的三个独立开关（P304）；旧偏好只有总开关 `showLoads`。 */
 const LOAD_TOGGLE_KEYS = ['showPointLoads', 'showFrameLoads', 'showSurfaceLoads']
@@ -91,7 +95,8 @@ const LOAD_TOGGLE_KEYS = ['showPointLoads', 'showFrameLoads', 'showSurfaceLoads'
  * 否则升级后用户上次看的荷载工况会悄悄退回第一条。
  *
  * @param {unknown} raw `JSON.parse` 的结果或任意对象
- * @returns {{displayMode:'wire'|'solid', surfaceDisplayMode:'wire'|'filled'|'hidden',
+ * @returns {{displayMode:'wire'|'solid'|'hidden', showNodes:boolean,
+ *            surfaceDisplayMode:'wire'|'filled'|'hidden',
  *            showPointLoads:boolean, showFrameLoads:boolean, showSurfaceLoads:boolean,
  *            loadDirectionFilter:'all'|'gravity'|'global'|'local',
  *            showGravity:boolean,
@@ -104,7 +109,11 @@ const LOAD_TOGGLE_KEYS = ['showPointLoads', 'showFrameLoads', 'showSurfaceLoads'
 export function normalizeDisplaySettings(raw) {
   const source = raw !== null && typeof raw === 'object' ? raw : {}
   const settings = { ...DEFAULT_DISPLAY_SETTINGS }
-  if (source.displayMode === 'wire' || source.displayMode === 'solid') {
+  if (
+    source.displayMode === 'wire' ||
+    source.displayMode === 'solid' ||
+    source.displayMode === 'hidden'
+  ) {
     settings.displayMode = source.displayMode
   }
   // 面显示模式：旧偏好没有这个字段（P157 之前）时按默认 `wire`，保持原外观；

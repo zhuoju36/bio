@@ -399,7 +399,9 @@ test('命令：镜像复制在「变换」组；空选 / 只选节点时禁用�
   const mirror = harness.commands.find((command) => command.id === 'struct.model.transform.mirror')
   assert.ok(mirror !== undefined)
   assert.equal(mirror.group, 'transform')
-  assert.equal(mirror.order, 24)
+  // P313：变换组整体后移到 50s，镜像 order 54；组内按钮统一改小按钮。
+  assert.equal(mirror.order, 54)
+  assert.equal(mirror.size, 'small')
   assert.equal(mirror.title(), translate('zh-CN', 'workbench.mirror.title-command'))
   assert.equal(mirror.enabled(), false)
   assert.match(mirror.disabledReason(), /选中/)

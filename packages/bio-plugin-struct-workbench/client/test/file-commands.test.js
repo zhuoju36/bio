@@ -1405,13 +1405,13 @@ test('i18n：英文下文件页命令标题是 Open / Save / Save as，切回中
 
   setLocale('en-US')
   try {
-    assert.equal(titleOf(open), 'Open…')
-    assert.equal(titleOf(saveAs), 'Save as…')
+    assert.equal(titleOf(open), 'Open')
+    assert.equal(titleOf(saveAs), 'Save as')
   } finally {
     setLocale('zh-CN')
   }
-  assert.equal(titleOf(open), '打开…')
-  assert.equal(titleOf(saveAs), '另存为…')
+  assert.equal(titleOf(open), '打开')
+  assert.equal(titleOf(saveAs), '另存为')
 })
 
 /* ────────────────────────────── 导出 DXF（P6.4） ────────────────────────────── */

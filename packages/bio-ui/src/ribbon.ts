@@ -118,10 +118,10 @@ export type RibbonGroupLabel = string | (() => string)
  * 这是国内结构软件（SAP2000 中文版 / MIDAS / YJK / PKPM）共同的阅读顺序：
  * 先"画"，再"定义"，再"加荷载"，然后"算"和"看"，工具类放最后。
  *
- * 每页的 `order` 是**固定槽位**（10/20/…/80，工具 1000），插件页签用槽位之间的
- * 空隙插入自己的页签——CAD 的「编辑」在 15、「曲线」在 85…「变换」在 90，
+ * 每页的 `order` 是**固定槽位**（10/20/…/80），插件页签用槽位之间的空隙
+ * 插入自己的页签——CAD 的「编辑」在 15、「曲线」在 85…「变换」在 90，
  * 于是 cad-only / arch-scheme 下的阅读顺序是文件 → 编辑 → 视图 → 曲线 → …
- * → 工具，而 struct profile 仍只有平台页签、顺序与从前完全一致。
+ * 而 struct profile 仍只有平台页签、顺序与从前完全一致。
  */
 export const PLATFORM_RIBBON_TABS: readonly RibbonTabSpec[] = [
   /**
@@ -151,13 +151,6 @@ export const PLATFORM_RIBBON_TABS: readonly RibbonTabSpec[] = [
   { id: 'analysis', title: () => t('ribbon.tab.analyze'), order: 60 },
   { id: 'result', title: () => t('ribbon.tab.result'), order: 70 },
   { id: 'view', title: () => t('ribbon.tab.view'), order: 80 },
-  /**
-   * 「工具」是平台常驻入口：即使当前 profile 没有插件往里注册命令也保留。
-   *
-   * `keepEmpty` 是**平台级**空选项卡的例外（见 {@link RibbonTabSpec.keepEmpty}）。
-   * 专业插件要展示"暂无命令"的页签请用 {@link RibbonTabSpec.empty}。
-   */
-  { id: 'tools', title: () => t('ribbon.tab.tools'), order: 1000, keepEmpty: true },
 ]
 
 /**

@@ -23,7 +23,7 @@
  *
  * ## 「视图」页真命令
  *
- * 13 条 `struct.view.*` 命令在这里注册（`view-commands.js` 只生成描述符，
+ * 23 条 `struct.view.*` 命令在这里注册（`view-commands.js` 只生成描述符，
  * 纯逻辑可测）。它们调用的视口能力来自 `viewportCommands` 模块级注册表——
  * 视口与 store 都在本包内，**不跨包调用**；`viewport.js` 不 import 本文件，
  * 所以 index → view-commands / viewport 是单向依赖，没有循环 import。
@@ -33,7 +33,8 @@
  *
  * ## 「建模」页的点画命令
  *
- * 三条 `struct.model.member|node|support` 由 `model-commands.js` 生成，入口是
+ * 六条 `struct.model.*`（框架 / 三角面 / 四角面 / 节点 / 支座 / 连接）由
+ * `model-commands.js` 生成，入口是
  * `viewportCommands.toggleDraw(mode)`：进入绘制态后按钮的**勾选槽**显示 ✓
  * （标题始终是工具名），同 id 再点退出。绘制态是视口会话态，所以由
  * `viewportCommands.onDrawModeChange` 触发注册器 sync——勾选态变化只
@@ -137,7 +138,7 @@ export default {
       viewport: viewportCommands,
       report: toastResult,
     })
-    // 「结果」页（8 条结果视图 + 结果表 + 报告占位，按物理量分为
+    // 「结果」页（12 条结果视图 + 结果表 + 报告占位，按物理量分为
     // 「变形与模态 / 内力 / 应力 / 输出」四组）：与视图命令共用注册器逻辑
     // （标题变了才重注册；同 id 骨架占位只告警一次）。
     // 「荷载 · 显示」（P304）：三个独立开关 + 工况/方向下拉。命令注册在荷载页
@@ -160,7 +161,7 @@ export default {
       commands: () => modeCommands.commands,
       label: '「结果 · 振型」',
     })
-    // 「建模」页三条点画命令（构件 / 节点 / 支座）。标题现读视口绘制态：
+    // 「建模」页六条点画命令（框架 / 面 / 节点 / 支座 / 连接）。标题现读视口绘制态：
     // 绘制中按钮的勾选槽显示 ✓；同 id 再次点击退出（见 model-commands.js）。
     const modelCommands = createModelCommandRegistrar({
       api,

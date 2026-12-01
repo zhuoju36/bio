@@ -598,9 +598,9 @@ const LAYOUT = [
     commands: ['cad3d.geo.move'],
   },
 
-  /* ── 工具 ─────────────────────────────────────────────────── */
+  /* ── 管理 · 自动化（P313：平台「工具」页已删除，脚本 / AI 工具并入管理页）── */
   {
-    tab: 'tools',
+    tab: 'manage',
     group: 'cad3d-automation',
     groupLabel: '自动化',
     commands: ['cad3d.geo.script', 'cad3d.geo.ai-tools'],

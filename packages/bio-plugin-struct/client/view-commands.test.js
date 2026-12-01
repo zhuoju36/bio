@@ -1,5 +1,5 @@
 /**
- * 「视图」页 16 条 + 「建模」页 3 条工作平面命令的单元测试（node --test，替身 store / 视口 / 宿主 api）。
+ * 「视图」页 23 条 + 「建模」页 3 条工作平面命令的单元测试（node --test，替身 store / 视口 / 宿主 api）。
  *
  * 这里钉住四个决策点：
  *
@@ -58,6 +58,8 @@ function createStore(initial = {}) {
     showLabels: false,
     showSupports: false,
     showGrid: true,
+    showNodes: true,
+    colorMode: 'default',
     colorByGroup: false,
     // 隐藏集合相关：选中集合 + 瞬态隐藏集合（命令的唯一写入口是 setHiddenMembers）
     selectedMembers: [],
@@ -82,6 +84,12 @@ function createStore(initial = {}) {
     get showGrid() {
       return values.showGrid
     },
+    get showNodes() {
+      return values.showNodes
+    },
+    get colorMode() {
+      return values.colorMode
+    },
     get colorByGroup() {
       return values.colorByGroup
     },
@@ -104,6 +112,22 @@ function createStore(initial = {}) {
     toggleDisplayMode() {
       calls.push('toggleDisplayMode')
       values.displayMode = values.displayMode === 'wire' ? 'solid' : 'wire'
+    },
+    setDisplayMode(mode) {
+      calls.push(`setDisplayMode:${String(mode)}`)
+      if (mode === 'wire' || mode === 'solid' || mode === 'hidden') values.displayMode = mode
+    },
+    setShowNodes(value) {
+      calls.push(`setShowNodes:${String(value)}`)
+      values.showNodes = Boolean(value)
+    },
+    setColorMode(mode) {
+      calls.push(`setColorMode:${String(mode)}`)
+      values.colorMode = mode
+      values.colorByGroup = mode === 'group'
+    },
+    refreshDocument() {
+      calls.push('refreshDocument')
     },
     setSurfaceDisplayMode(mode) {
       calls.push(`setSurfaceDisplayMode:${String(mode)}`)
@@ -250,32 +274,43 @@ const byId = (commands, id) => {
 /** 组 id 是稳定键；显示文本从词条读（测试不硬编码语言）。 */
 const GROUP_LABEL_KEYS = {
   display: 'struct.group.display',
+  color: 'struct.group.color',
+  points: 'struct.group.point',
+  frame: 'struct.group.frame',
   view: 'struct.group.view',
   [SURFACE_GROUP]: 'struct.group.surface',
   workplane: 'struct.group.workplane',
 }
 
 const EXPECTED = [
-  ['struct.view.display-mode', 'display', 10],
-  ['struct.view.labels', 'display', 12],
-  ['struct.view.supports', 'display', 13],
-  ['struct.view.grid', 'display', 14],
-  // 显示/隐藏选中构件：动作命令，按选中/隐藏状态 enable/disable（没有勾选态）。
-  ['struct.view.hide-selected', 'display', 15],
-  ['struct.view.show-selected', 'display', 16],
-  ['struct.view.show-all', 'display', 17],
-  // 按组着色（P7.3）：显示方案开关，勾选态读 store.colorByGroup。
-  ['struct.view.color-by-group', 'display', 18],
-  ['struct.view.perspective', 'view', 20],
-  ['struct.view.elevation', 'view', 21],
-  ['struct.view.plan', 'view', 22],
-  ['struct.view.zoom-fit', 'view', 23],
+  // 「显示」组：图层开关 + 显示/隐藏选中（不再有「点线/实体」开关）。
+  ['struct.view.labels', 'display', 10],
+  ['struct.view.supports', 'display', 11],
+  ['struct.view.grid', 'display', 12],
+  ['struct.view.hide-selected', 'display', 13],
+  ['struct.view.show-selected', 'display', 14],
+  ['struct.view.show-all', 'display', 15],
+  // P313 新「着色」组：四个互斥模式。
+  ['struct.view.color.material', 'color', 20],
+  ['struct.view.color.section', 'color', 21],
+  ['struct.view.color.type', 'color', 22],
+  ['struct.view.color.group', 'color', 23],
+  // P313 新「点显示」「框架显示」组，排在「面显示」之前。
+  ['struct.view.points.show', 'points', 40],
+  ['struct.view.points.hide', 'points', 41],
+  ['struct.view.frame.wire', 'frame', 42],
+  ['struct.view.frame.solid', 'frame', 43],
+  ['struct.view.frame.hidden', 'frame', 44],
+  ['struct.view.perspective', 'view', 30],
+  ['struct.view.elevation', 'view', 31],
+  ['struct.view.plan', 'view', 32],
+  ['struct.view.zoom-fit', 'view', 33],
   // P304：「还原视图」大按钮（F4），排在视图组最后。
-  ['struct.view.reset', 'view', 24],
-  // 面显示（P157）：独立分组三个互斥模式，默认线框；组序 30 > 视图组 24。
-  ['struct.view.surface.wire', 'surface', 30],
-  ['struct.view.surface.filled', 'surface', 31],
-  ['struct.view.surface.hidden', 'surface', 32],
+  ['struct.view.reset', 'view', 34],
+  // 面显示（P157）：独立分组三个互斥模式，默认线框。
+  ['struct.view.surface.wire', 'surface', 50],
+  ['struct.view.surface.filled', 'surface', 51],
+  ['struct.view.surface.hidden', 'surface', 52],
 ]
 
 /** 大按钮（P304「还原视图」）：56×70，不参与"全是 small"的断言。 */
@@ -291,7 +326,7 @@ const ACTION_COMMAND_IDS = new Set([
 test('16 条视图命令 + 3 条工作平面命令：分组/顺序/执行契约', () => {
   const { commands } = build()
   const viewCommands = commands.filter((command) => command.tab === 'view')
-  assert.equal(viewCommands.length, 16)
+  assert.equal(viewCommands.length, 23)
   assert.deepEqual(
     viewCommands.map((command) => [command.id, command.group, command.order]),
     EXPECTED,
@@ -301,8 +336,8 @@ test('16 条视图命令 + 3 条工作平面命令：分组/顺序/执行契约'
     workplaneCommands.map((command) => [command.id, command.group, command.order]),
     [
       ['struct.model.workplane.xy', 'workplane', 10],
-      ['struct.model.workplane.yz', 'workplane', 20],
-      ['struct.model.workplane.zx', 'workplane', 30],
+      ['struct.model.workplane.yz', 'workplane', 11],
+      ['struct.model.workplane.zx', 'workplane', 12],
     ],
   )
   for (const command of viewCommands) {
@@ -338,9 +373,15 @@ test('16 条视图命令 + 3 条工作平面命令：分组/顺序/执行契约'
     assert.equal(command.checked(), command.id === 'struct.model.workplane.xy', '替身视口默认 XY，只有 XY 勾选')
     assert.equal(typeof command.run, 'function')
   }
-  // 顺序在组内单调递增，bio-ui 按 order 排按钮。
-  const orders = EXPECTED.map(([, , order]) => order)
-  assert.deepEqual(orders, [...orders].sort((a, b) => a - b))
+  // 组序由组内最小 order 决定：显示 → 着色 → 视图 → 点显示 → 框架显示 → 面显示。
+  const groupRank = new Map()
+  for (const [, group, order] of EXPECTED) {
+    groupRank.set(group, Math.min(groupRank.get(group) ?? Number.POSITIVE_INFINITY, order))
+  }
+  assert.deepEqual(
+    [...groupRank.entries()].sort((left, right) => left[1] - right[1]).map(([group]) => group),
+    ['display', 'color', 'view', 'points', 'frame', 'surface'],
+  )
 })
 
 test('快捷键只进 tooltip：command.shortcut 有值，但 run 不绑定键盘', () => {
@@ -351,7 +392,6 @@ test('快捷键只进 tooltip：command.shortcut 有值，但 run 不绑定键�
       .map((command) => [command.id, command.shortcut]),
   )
   assert.deepEqual(shortcuts, {
-    'struct.view.display-mode': 'M',
     'struct.view.hide-selected': 'H',
     'struct.view.show-selected': 'Shift+H',
     'struct.view.show-all': 'Shift+A',
@@ -366,6 +406,7 @@ test('快捷键只进 tooltip：command.shortcut 有值，但 run 不绑定键�
 test('displayModeTitle / workplaneTitle：文案是本插件唯一来源', () => {
   assert.equal(displayModeLabel('wire'), '点线')
   assert.equal(displayModeLabel('solid'), '实体')
+  assert.equal(displayModeLabel('hidden'), '隐藏')
   assert.equal(displayModeLabel('bogus'), '点线')
   assert.equal(displayModeTitle('wire'), '显示模式：点线')
   assert.equal(displayModeTitle('solid'), '显示模式：实体')
@@ -387,22 +428,72 @@ test('displayModeTitle / workplaneTitle：文案是本插件唯一来源', () =>
 
 /* ────────────────────────────── 行为 ────────────────────────────── */
 
-test('display-mode：调 toggleDisplayMode，标题与提示条文案跟着新状态走', () => {
+test('框架显示三态（P313）：线 / 实体 / 隐藏互斥，写 displayMode 并回执', () => {
   const { store, reports, commands } = build()
-  const command = byId(commands, 'struct.view.display-mode')
-  assert.equal(titleOf(command), zh('struct.display.title', { mode: zh('struct.display.wire') }))
-  assert.equal(command.run(), '已切换到实体显示')
-  assert.deepEqual(store.calls, ['toggleDisplayMode'])
-  assert.deepEqual(reports, ['已切换到实体显示'])
+  const wire = byId(commands, 'struct.view.frame.wire')
+  const solid = byId(commands, 'struct.view.frame.solid')
+  const hidden = byId(commands, 'struct.view.frame.hidden')
+  assert.equal(titleOf(wire), zh('struct.view.frame.wire'))
+  assert.equal(titleOf(solid), zh('struct.view.frame.solid'))
+  assert.equal(titleOf(hidden), zh('struct.view.frame.hidden'))
+  assert.equal(checkedOf(wire), true, '默认线')
+  assert.equal(checkedOf(solid), false)
+  assert.equal(checkedOf(hidden), false)
 
-  // 重新生成（= 重新注册）后才拿到新标题：bio-ui 不重建旧按钮的文字。
-  const next = createViewCommands({ store, viewport: createViewport() })
-  assert.equal(
-    titleOf(byId(next, 'struct.view.display-mode')),
-    zh('struct.display.title', { mode: zh('struct.display.solid') }),
-  )
-  assert.equal(byId(next, 'struct.view.display-mode').run(), '已切换到点线显示')
+  assert.equal(solid.run(), zh('struct.view.frame.toast', { mode: zh('struct.view.frame.solid') }))
+  assert.equal(store.displayMode, 'solid')
+  assert.equal(checkedOf(solid), true)
+  assert.equal(checkedOf(wire), false)
+  assert.deepEqual(store.calls, ['setDisplayMode:solid'])
+  assert.deepEqual(reports, [zh('struct.view.frame.toast', { mode: zh('struct.view.frame.solid') })])
+
+  assert.equal(hidden.run(), zh('struct.view.frame.toast', { mode: zh('struct.view.frame.hidden') }))
+  assert.equal(store.displayMode, 'hidden')
+  assert.equal(checkedOf(hidden), true)
+  assert.equal(checkedOf(solid), false)
+
+  assert.equal(wire.run(), zh('struct.view.frame.toast', { mode: zh('struct.view.frame.wire') }))
   assert.equal(store.displayMode, 'wire')
+  assert.equal(checkedOf(wire), true)
+})
+
+test('点显示（P313）：显示 / 隐藏勾选态现读 store.showNodes，隐藏后不再建结点批次', () => {
+  const { store, commands } = build()
+  const show = byId(commands, 'struct.view.points.show')
+  const hide = byId(commands, 'struct.view.points.hide')
+  assert.equal(checkedOf(show), true, '默认显示结点')
+  assert.equal(checkedOf(hide), false)
+  assert.equal(hide.run(), zh('struct.view.points.toast', { mode: zh('struct.view.points.hide') }))
+  assert.equal(store.showNodes, false)
+  assert.equal(checkedOf(hide), true)
+  assert.equal(checkedOf(show), false)
+  assert.deepEqual(store.calls, ['setShowNodes:false'])
+  assert.equal(show.run(), zh('struct.view.points.toast', { mode: zh('struct.view.points.show') }))
+  assert.equal(store.showNodes, true)
+})
+
+test('着色（P313）：按材料 / 按截面 / 按类型 / 按组互斥，写 colorMode', () => {
+  const { store, commands, reports } = build()
+  const material = byId(commands, 'struct.view.color.material')
+  const section = byId(commands, 'struct.view.color.section')
+  const type = byId(commands, 'struct.view.color.type')
+  const group = byId(commands, 'struct.view.color.group')
+  assert.equal(checkedOf(material), false)
+  assert.equal(material.run(), zh('struct.view.colorMode.toast', { mode: zh('struct.view.colorMode.material') }))
+  assert.equal(store.colorMode, 'material')
+  assert.equal(checkedOf(material), true)
+  assert.deepEqual(store.calls, ['setColorMode:material'])
+  assert.deepEqual(reports, [zh('struct.view.colorMode.toast', { mode: zh('struct.view.colorMode.material') })])
+  section.run()
+  assert.equal(checkedOf(section), true)
+  assert.equal(checkedOf(material), false)
+  type.run()
+  assert.equal(store.colorMode, 'type')
+  // 按组：额外重拉一次文档，保证刚改的组色立即生效。
+  store.calls.length = 0
+  group.run()
+  assert.equal(store.colorMode, 'group')
+  assert.deepEqual(store.calls, ['setColorMode:group', 'refreshDocument'])
 })
 
 test('面显示三态：写 surfaceDisplayMode、互斥勾选、不碰框架 displayMode', () => {
@@ -672,7 +763,7 @@ test('createViewCommands：缺 store / 视口直接给出可操作错误（装�
 
 /* ────────────────────────────── 注册器 ────────────────────────────── */
 
-test('注册器：首次 sync 注册 19 条；状态没变时重复 sync 不重建按钮', () => {
+test('注册器：首次 sync 注册 26 条；状态没变时重复 sync 不重建按钮', () => {
   const api = createApi()
   const store = createStore()
   const registrar = createViewCommandRegistrar({
@@ -682,11 +773,11 @@ test('注册器：首次 sync 注册 19 条；状态没变时重复 sync 不重�
     warn: () => assert.fail('正常注册不应告警'),
   })
   registrar.sync()
-  assert.equal(api.registered.size, 19)
-  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 19)
+  assert.equal(api.registered.size, 26)
+  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 26)
 
   registrar.sync()
-  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 19, '不该无谓重注册')
+  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 26, '不该无谓重注册')
 
   registrar.dispose()
   assert.equal(api.registered.size, 0, 'dispose 必须注销所有命令')
@@ -705,12 +796,16 @@ test('注册器：report 注入后回执只走该通道（index.js 把它接到�
   registrar.sync()
   api.registered.get('struct.view.zoom-fit').run()
   api.registered.get('struct.view.labels').run()
-  api.registered.get('struct.view.display-mode').run()
-  assert.deepEqual(reports, ['已缩放到全部', '已显示标签', '已切换到实体显示'])
+  api.registered.get('struct.view.frame.solid').run()
+  assert.deepEqual(reports, [
+    '已缩放到全部',
+    '已显示标签',
+    zh('struct.view.frame.toast', { mode: zh('struct.view.frame.solid') }),
+  ])
   registrar.dispose()
 })
 
-test('注册器：勾选态变化只 refresh（不重注册），标题真变了才重注册', () => {
+test('注册器：勾选态变化只 refresh（不重注册），按钮集合不变', () => {
   const api = createApi()
   const store = createStore()
   const registrar = createViewCommandRegistrar({ api, store, viewport: createViewport() })
@@ -720,24 +815,12 @@ test('注册器：勾选态变化只 refresh（不重注册），标题真变了
   store.setShowLabels(true)
   registrar.sync()
 
-  assert.deepEqual(api.calls.slice(19), [], '勾选态变化不应注销/重注册任何命令')
+  assert.deepEqual(api.calls.slice(26), [], '勾选态变化不应注销/重注册任何命令')
   assert.equal(api.refreshes.length, 1, '勾选态变化应调用一次 ribbon.refresh()')
   assert.equal(api.registered.get('struct.view.labels').checked(), true)
   assert.equal(titleOf(api.registered.get('struct.view.labels')), zh('struct.view.showLabels'))
-  assert.equal(api.registered.size, 19)
+  assert.equal(api.registered.size, 26)
 
-  // 标题真的变了（显示模式）：仍然走"注销 + 重注册"，功能区文字才更新。
-  store.toggleDisplayMode()
-  registrar.sync()
-  assert.deepEqual(api.calls.slice(19), [
-    'unregister:struct.view.display-mode',
-    'register:struct.view.display-mode',
-  ])
-  assert.equal(api.refreshes.length, 1, '标题变化由重注册完成，不需要额外 refresh')
-  assert.equal(
-    titleOf(api.registered.get('struct.view.display-mode')),
-    zh('struct.display.title', { mode: zh('struct.display.solid') }),
-  )
   registrar.dispose()
 })
 
@@ -752,7 +835,7 @@ test('注册器：可用性（enabled）变化只 refresh（不重注册），�
   // 选中构件：标题没变、也没有勾选态，只有 enabled 从 false → true。
   store.selectMembers([1])
   registrar.sync()
-  assert.deepEqual(api.calls.slice(19), [], '可用性变化不能重建按钮')
+  assert.deepEqual(api.calls.slice(26), [], '可用性变化不能重建按钮')
   assert.equal(api.refreshes.length, 1, '必须让功能区重算 aria-disabled / tooltip')
   assert.equal(hide.enabled(), true)
   assert.equal(titleOf(hide), zh('struct.view.hideSelected'))
@@ -777,7 +860,7 @@ test('注册器：工作平面变化只 refresh 勾选态，不重建三个按�
   // 模拟 W / 相机预设 / 换工作区后 index 重跑 sync：轴变了，checked 变化只 refresh。
   viewport.setWorkplane('yz')
   registrar.sync()
-  assert.deepEqual(api.calls.slice(19), [])
+  assert.deepEqual(api.calls.slice(26), [])
   assert.ok(api.refreshes.length >= 1)
   assert.equal(api.registered.get('struct.model.workplane.xy').checked(), false)
   assert.equal(api.registered.get('struct.model.workplane.yz').checked(), true)
@@ -796,21 +879,21 @@ test('注册器：同 id 骨架占位仍在时只告警一次，并点名"合并
   })
 
   registrar.sync()
-  assert.equal(warnings.length, 1, '16 条冲突应合成一条告警，不要刷屏')
-  assert.match(warnings[0], /16 条/)
+  assert.equal(warnings.length, 1, '23 条冲突应合成一条告警，不要刷屏')
+  assert.match(warnings[0], /23 条/)
   assert.match(warnings[0], /ribbon-skeleton\.js/)
   assert.match(warnings[0], /合并/)
-  assert.equal(api.registered.size, 19, '占位按钮原样保留，不冒充已经接好')
+  assert.equal(api.registered.size, 26, '占位按钮原样保留，不冒充已经接好')
   assert.equal(api.registered.get('struct.view.reset').title, '规划中')
 
   registrar.sync()
   assert.equal(warnings.length, 1, '已知占位冲突不重复告警/重试')
   registrar.dispose()
-  assert.equal(api.registered.size, 16, 'dispose 不能误删骨架占位的命令')
+  assert.equal(api.registered.size, 23, 'dispose 不能误删骨架占位的命令')
 })
 
-test('注册器：只冲突一部分时，其余 16 条照常注册（失败不拖垮整体）', () => {
-  const api = createApi([{ id: 'struct.view.display-mode', title: '规划中' }])
+test('注册器：只冲突一部分时，其余 25 条照常注册（失败不拖垮整体）', () => {
+  const api = createApi([{ id: 'struct.view.labels', title: '规划中' }])
   const warnings = []
   const registrar = createViewCommandRegistrar({
     api,
@@ -821,9 +904,9 @@ test('注册器：只冲突一部分时，其余 16 条照常注册（失败不�
   registrar.sync()
   assert.equal(warnings.length, 1)
   assert.match(warnings[0], /1 条/)
-  assert.equal(api.registered.size, 19)
-  assert.equal(api.registered.get('struct.view.display-mode').title, '规划中')
-  assert.equal(titleOf(api.registered.get('struct.view.labels')), zh('struct.view.showLabels'))
+  assert.equal(api.registered.size, 26)
+  assert.equal(api.registered.get('struct.view.labels').title, '规划中')
+  assert.equal(titleOf(api.registered.get('struct.view.grid')), zh('struct.view.grid'))
   registrar.dispose()
 })
 
@@ -834,14 +917,14 @@ test('注册器：宿主没有 registerRibbonCommand 时在装配期就报错，
   )
 })
 
-/* ─────────────────────────── 「结果」页 9 条视图命令 ─────────────────────────── */
+/* ─────────────────────────── 「结果」页 12 条视图命令 ─────────────────────────── */
 
 /**
- * 13 个结果视图：[命令 id, store 枚举, 按钮标题, 框架应力分量?]
- * （顺序即 order 9–34）。框架应力按分量拆成 4 个按钮，共用 frameStress 视图。
+ * 12 个结果视图：[命令 id, store 枚举, 按钮标题, 框架应力分量?]
+ * （顺序即 order 10–34）。框架应力按分量拆成 4 个按钮，共用 frameStress 视图。
+ * P313：不再有「原始」按钮（与还原视图重复）。
  */
 const RESULT_VIEW_COMMANDS = [
-  ['struct.result.none', 'none', '原始'],
   ['struct.result.deformation', 'deformation', '变形'],
   ['struct.result.moment-my', 'momentY', '弯矩 M_y'],
   ['struct.result.moment-mz', 'momentZ', '弯矩 M_z'],
@@ -879,9 +962,8 @@ const resultTitleOf = titleOf
 test('结果视图：9 条命令注册，id / tab / group / order 与用户裁决一致', () => {
   const commands = createResultCommands({ store: createResultStore() })
   const byId = new Map(commands.map((command) => [command.id, command]))
-  assert.equal(byId.size, 18, '13 个视图（框架应力 4 个分量按钮）+ 放大/着色/原始构形 3 个命令 + 结果表 + 报告占位')
+  assert.equal(byId.size, 17, '12 个视图（框架应力 4 个分量按钮）+ 放大/着色/原始构形 3 个命令 + 结果表 + 报告占位')
   const expected = [
-    ['struct.result.none', RESULT_GROUP_DEFORMATION, 9],
     ['struct.result.deformation', RESULT_GROUP_DEFORMATION, 10],
     ['struct.result.moment-my', RESULT_GROUP_FORCE, 20],
     ['struct.result.moment-mz', RESULT_GROUP_FORCE, 21],
@@ -962,30 +1044,6 @@ test('结果视图：勾选态随当前视图变化（checked()），点击调 s
   assert.equal(store.frameStressComponent, 'vonMises')
 })
 
-test('原始模型：切到 none 后 store.resultView 为 none、勾选态转移；切回变形恢复', () => {
-  const store = createResultStore('deformation')
-  const commands = createResultCommands({ store })
-  const byId = new Map(commands.map((command) => [command.id, command]))
-  const none = byId.get('struct.result.none')
-  const deformation = byId.get('struct.result.deformation')
-
-  assert.equal(resultTitleOf(none), '原始')
-  assert.equal(checkedOf(none), false)
-  assert.equal(none.run(), '结果视图：原始')
-  assert.equal(store.resultView, 'none', '点「原始模型」必须落到 store 的 none 枚举')
-  assert.equal(checkedOf(none), true)
-  assert.equal(resultTitleOf(none), '原始', '勾选态不写进标题')
-  assert.equal(checkedOf(deformation), false)
-  assert.equal(resultTitleOf(deformation), '变形')
-
-  // 其它视图切回正常：勾选只会出现在当前视图上。
-  assert.equal(deformation.run(), '结果视图：变形')
-  assert.equal(store.resultView, 'deformation')
-  assert.equal(checkedOf(deformation), true)
-  assert.equal(checkedOf(none), false)
-})
-
-
 /* ─────────────────────────── 语言切换（R2） ─────────────────────────── */
 
 test('i18n：分组标题随语言变化，但 group 稳定 id 不变（切语言不拆组）', () => {
@@ -1008,10 +1066,10 @@ test('i18n：分组标题随语言变化，但 group 稳定 id 不变（切语�
   assert.deepEqual(commands.map((command) => command.group), before)
 })
 
-test('i18n：原始模型的三个词条中英都在（缺英文会让界面漏字）', () => {
+test('i18n：结果视图词条中英都在（缺英文会让界面漏字）', () => {
   // 词条 key 与取值同源：messages.js 是唯一来源，功能区/设置/视口都只引 key。
   for (const key of [
-    'struct.result.none',
+    'struct.result.deformation',
     'struct.settings.resultView.none',
     'struct.viewport.view.none',
   ]) {
@@ -1028,14 +1086,12 @@ test('i18n：英文下结果视图标题是纯名称（无 ✓），勾选态仍
   const byId = new Map(commands.map((command) => [command.id, command]))
   const moment = byId.get('struct.result.moment-my')
   const deformation = byId.get('struct.result.deformation')
-  const none = byId.get('struct.result.none')
 
   setLocale('en-US')
   try {
     assert.equal(titleOf(moment), 'Bending M_y', '标题不带勾选前缀；M_y 是符号不翻译')
     assert.equal(checkedOf(moment), true, '勾选态与语言无关，仍由当前视图决定')
     assert.equal(titleOf(deformation), 'Deformed')
-    assert.equal(titleOf(none), 'Original')
   } finally {
     setLocale('zh-CN')
   }
@@ -1076,14 +1132,15 @@ test('全局：所有注册命令的标题（字符串或函数求值）都不�
   assert.equal(checkedOf(momentZ), true)
 })
 
-test('color-by-group：勾选态读 store.colorByGroup，run 切换并回执当前状态', () => {
-  const { store, commands, reports } = build()
-  const command = byId(commands, 'struct.view.color-by-group')
-  assert.equal(checkedOf(command), false, '默认关闭')
-  assert.equal(command.run(), zh('struct.view.colorByGroup.on'))
-  assert.equal(store.colorByGroup, true)
-  assert.deepEqual(store.calls, ['setColorByGroup:true'])
-  assert.deepEqual(reports, [zh('struct.view.colorByGroup.on')])
-  assert.equal(command.run(), zh('struct.view.colorByGroup.off'))
-  assert.equal(store.colorByGroup, false)
+test('着色按钮：没有旧的 color-by-group 命令，勾选态统一读 store.colorMode', () => {
+  const { commands } = build()
+  assert.equal(
+    commands.some((command) => command.id === 'struct.view.color-by-group'),
+    false,
+    'P313 起「按组」并入着色组，旧开关不再注册',
+  )
+  const group = byId(commands, 'struct.view.color.group')
+  assert.equal(checkedOf(group), false, '默认 default 不勾选')
+  group.run()
+  assert.equal(checkedOf(group), true)
 })

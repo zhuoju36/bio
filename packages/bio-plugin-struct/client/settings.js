@@ -55,6 +55,7 @@ const VIEW_OPTIONS = [
 const DISPLAY_MODE_OPTIONS = [
   ['wire', '点线（默认，适合大模型）'],
   ['solid', '实体（按真实截面尺寸）'],
+  ['hidden', '隐藏（不画框架，只留节点/面）'],
 ]
 
 /**
@@ -90,7 +91,7 @@ export const displaySettings = {
         notifyInfo(t('struct.view.displayMode.toast', { mode: displayModeLabel(value) }))
       },
     })
-    modeSelect.element.title = 'M 切换显示模式。切到实体不改变荷载/标签/支座开关。'
+    modeSelect.element.title = 'M 在点线 / 实体之间切换；隐藏需在功能区「框架显示」里显式选择。切显示不改变荷载/标签/支座开关。'
     handles.push(modeSelect)
     const mode = FormRow({
       label: '显示模式（快捷键 M）',
