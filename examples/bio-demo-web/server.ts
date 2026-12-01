@@ -3998,6 +3998,25 @@ async function handleRequest(
           case 'save':
             writeGeoApiResponse(response, geoService.save())
             return
+          case 'save-as': {
+            // 另存为需要文件名：与其它“无载荷”动作不同，这里要先解析 JSON。
+            let body: unknown
+            try {
+              body = text.trim() === '' ? {} : JSON.parse(text)
+            } catch {
+              json(response, 400, {
+                ok: false,
+                error: {
+                  code: 'geo-invalid-parameter',
+                  message: '请求体不是合法 JSON；另存为需要 {"name":"<文件名>"}。',
+                  field: 'body',
+                },
+              })
+              return
+            }
+            writeGeoApiResponse(response, geoService.saveAs(body))
+            return
+          }
           case 'open':
             writeGeoApiResponse(response, geoService.open())
             return
@@ -4033,7 +4052,7 @@ async function handleRequest(
             '/api/geo/* 只提供 state、surface-spec、curve-spec、objects、objects/batch、update、update/batch、' +
         'polysurfaces/recapture、delete、' +
             'layers、layers/update、layers/delete、layers/current、layers/assign、block/explode、' +
-            'block/edit/open、block/edit/save、block/edit/cancel、' +
+            'block/edit/open、block/edit/save、block/edit/cancel、save-as、' +
             'import-3dm、export-3dm、import-dxf、export-dxf、script、ai/tools、ai/call、' +
             'curve、curve/trim、curve/offset、curve/intersect、curve/project、curve/divide、curve/dispose、' +
             'undo、redo、save、open、new。',

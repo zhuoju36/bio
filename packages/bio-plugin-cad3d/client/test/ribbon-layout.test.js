@@ -2,10 +2,10 @@
  * Ribbon 布局测试（Node，不加载 DOM / three）。
  *
  * 钉住 P213/P245 的核心契约：
- *  - 11 个标签页的顺序（文件 → 编辑 → 视图 → 曲线 → 曲面 → 实体 → 网格 →
+ *  - 12 个标签页的顺序（文件 → 编辑 → 管理 → 视图 → 曲线 → 曲面 → 实体 → 网格 →
  *    SDF → 注释 → 变换 → 工具），「注释」页（P217）有 4 组 7 条命令、
  *    「SDF」页（P245）有 5 组 19 条命令；
- *  - 214 条命令（211 条 CAD + 3 条宿主）全局唯一，每条只出现在一个组；
+ *  - 217 条命令（214 条 CAD + 3 条宿主）全局唯一，每条只出现在一个组；
  *  - 每个页签的分组标题与组顺序；
  *  - 布局覆盖后命令表不再有 `model` 页；
  *  - 漏命令/多命令/宿主命令误注册都会抛错（不会静默丢按钮）。
@@ -130,11 +130,12 @@ function groupsOf(tab) {
   return [...groups.values()].sort((a, b) => a.rank - b.rank)
 }
 
-test('布局：11 个页签，顺序固定，SDF 在网格之后、注释页 4 组 7 命令且无空态', () => {
+test('布局：12 个页签，顺序固定，SDF 在网格之后、注释页 4 组 7 命令且无空态', () => {
   const platform = ['file', 'view', 'tools']
   const cadTabs = CAD_RIBBON_TABS.map((tab) => tab.id)
   assert.deepEqual(cadTabs, [
     'edit',
+    'manage',
     'curve',
     'surface',
     'solid',
@@ -156,6 +157,7 @@ test('布局：11 个页签，顺序固定，SDF 在网格之后、注释页 4 �
   assert.deepEqual(ordered, [
     'file',
     'edit',
+    'manage',
     'view',
     'curve',
     'surface',
@@ -195,23 +197,23 @@ test('布局：11 个页签，顺序固定，SDF 在网格之后、注释页 4 �
 })
 
 test('布局：全部命令全局唯一，每条只属于一个组', () => {
-  assert.equal(RIBBON_COMMAND_COUNT, 214)
+  assert.equal(RIBBON_COMMAND_COUNT, 217)
   const ids = [...RIBBON_LAYOUT.keys()]
-  assert.equal(new Set(ids).size, 214)
+  assert.equal(new Set(ids).size, 217)
   for (const [id, entry] of RIBBON_LAYOUT) {
     assert.equal(typeof entry.tab, 'string', id)
     assert.equal(typeof entry.group, 'string', id)
     assert.equal(typeof entry.groupLabel, 'string', id)
     assert.ok(Number.isFinite(entry.order), id)
   }
-  // CAD 插件实际注册 211 条；其余 3 条是宿主（文件/系统组）命令。
+  // CAD 插件实际注册 214 条；其余 3 条是宿主（文件/系统组）命令。
   const host = ids.filter((id) => RIBBON_LAYOUT.get(id)?.host === true)
   assert.deepEqual(host.sort(), [
     'bio.file.new-project',
     'bio.file.settings',
     'bio.profile.switch',
   ])
-  assert.equal(ids.length - host.length, 211)
+  assert.equal(ids.length - host.length, 214)
 })
 
 test('布局：每页分组标题与顺序符合产品定义', () => {
@@ -225,17 +227,20 @@ test('布局：每页分组标题与顺序符合产品定义', () => {
       ['选择', 'cad3d-select'],
       ['剪贴板', 'cad3d-clipboard'],
       ['修改', 'cad3d-modify'],
-      ['编组', 'cad3d-group'],
-      ['块', 'cad3d-block'],
       ['历史', 'cad3d-history'],
       ['控制点', 'cad3d-controlpoints'],
       ['捕捉', 'cad3d-snap'],
+    ],
+    manage: [
+      ['编组', 'cad3d-group'],
+      ['块', 'cad3d-block'],
       ['图层', 'cad3d-layer'],
     ],
     view: [
       ['视图', 'cad3d-view'],
       ['命名视图', 'cad3d-view-named'],
       ['显示分析', 'cad3d-view-display'],
+      ['可见性', 'cad3d-visibility'],
       ['工作平面', 'cad3d-cplane'],
     ],
     curve: [
@@ -299,9 +304,10 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
   const expected = {
     'file/file': [
       'bio.file.new-project',
-      'cad3d.geo.new',
       'cad3d.geo.open',
       'cad3d.geo.save',
+      'cad3d.geo.save-as',
+      'cad3d.geo.new',
     ],
     'file/cad3d-exchange': [
       'cad3d.import.step',
@@ -310,6 +316,8 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
       'cad3d.geo.export-3dm',
       'cad3d.geo.import-dxf',
       'cad3d.geo.export-dxf',
+      'cad3d.import.stl',
+      'cad3d.export.stl',
     ],
     'file/system': ['bio.profile.switch', 'bio.file.settings'],
     'edit/cad3d-select': [
@@ -327,27 +335,7 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
       'cad3d.edit.paste-clipboard',
       'cad3d.edit.clipboard-clear',
     ],
-    'edit/cad3d-modify': [
-      'cad3d.geo.delete',
-      'cad3d.edit.hide',
-      'cad3d.edit.isolate',
-      'cad3d.edit.show-all',
-      'cad3d.edit.show-selected',
-    ],
-    'edit/cad3d-group': [
-      'cad3d.edit.group',
-      'cad3d.edit.ungroup',
-      'cad3d.edit.select-group',
-    ],
-    'edit/cad3d-block': [
-      'cad3d.block.create',
-      'cad3d.block.insert',
-      'cad3d.block.explode',
-      'cad3d.block.edit',
-      'cad3d.block.editDefinition',
-      'cad3d.block.saveEdit',
-      'cad3d.block.cancelEdit',
-    ],
+    'edit/cad3d-modify': ['cad3d.geo.delete'],
     'edit/cad3d-history': ['cad3d.geo.undo', 'cad3d.geo.redo'],
     'edit/cad3d-controlpoints': [
       'cad3d.controlpoints.on',
@@ -363,7 +351,21 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
       'cad3d.snap.oneshot',
       'cad3d.snap.grid',
     ],
-    'edit/cad3d-layer': [
+    'manage/cad3d-group': [
+      'cad3d.edit.group',
+      'cad3d.edit.ungroup',
+      'cad3d.edit.select-group',
+    ],
+    'manage/cad3d-block': [
+      'cad3d.block.create',
+      'cad3d.block.insert',
+      'cad3d.block.explode',
+      'cad3d.block.edit',
+      'cad3d.block.editDefinition',
+      'cad3d.block.saveEdit',
+      'cad3d.block.cancelEdit',
+    ],
+    'manage/cad3d-layer': [
       'cad3d.geo.layer-new',
       'cad3d.geo.layer-rename',
       'cad3d.geo.layer-color',
@@ -387,6 +389,12 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
       'cad3d.view.display',
       'cad3d.view.section',
       'cad3d.view.zebra',
+    ],
+    'view/cad3d-visibility': [
+      'cad3d.edit.hide',
+      'cad3d.edit.isolate',
+      'cad3d.edit.show-all',
+      'cad3d.edit.show-selected',
     ],
     'view/cad3d-cplane': [
       'cad3d.cplane.world',
@@ -587,17 +595,17 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
 
   // 所有命令恰好一次：按组值求和 = 全部 CAD 命令。
   const all = Object.values(expected).flat()
-  assert.equal(all.length, 214)
-  assert.equal(new Set(all).size, 214)
+  assert.equal(all.length, 217)
+  assert.equal(new Set(all).size, 217)
 })
 
 test('布局覆盖：全部 CAD 命令换到新页签，model 页不再出现', () => {
   const commands = cadCommands()
-  assert.equal(commands.length, 211)
-  assert.equal(new Set(commands.map((command) => command.id)).size, 211)
+  assert.equal(commands.length, 214)
+  assert.equal(new Set(commands.map((command) => command.id)).size, 214)
 
   const laidOut = applyCadRibbonLayout(commands)
-  assert.equal(laidOut.length, 211)
+  assert.equal(laidOut.length, 214)
   assert.deepEqual(
     laidOut.map((command) => command.id),
     commands.map((command) => command.id),
@@ -608,6 +616,7 @@ test('布局覆盖：全部 CAD 命令换到新页签，model 页不再出现', 
     'curve',
     'edit',
     'file',
+    'manage',
     'mesh',
     'sdf',
     'solid',

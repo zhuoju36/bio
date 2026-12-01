@@ -93,6 +93,8 @@ const ICONS = {
   undo: svg('<path d="M9 7L4 12l5 5"/><path d="M4 12h9a6 6 0 0 1 0 12h-2"/>'),
   redo: svg('<path d="M15 7l5 5-5 5"/><path d="M20 12h-9a6 6 0 0 0 0 12h2"/>'),
   save: svg('<path d="M5 3h11l3 3v15H5V3z"/><path d="M8 3v6h8V3M8 21v-7h8v7"/>'),
+  'save-as':
+    svg('<path d="M5 3h11l3 3v15H5V3z"/><path d="M8 3v6h8V3M8 21v-7h8v7"/><path d="M16.5 14.5l4 4M20.5 14.5l-4 4"/>'),
   open: svg('<path d="M3 7h7l2 2h9v11H3V7z"/><path d="M3 12h18"/>'),
   new: svg('<path d="M6 3h8l4 4v14H6V3z"/><path d="M14 3v4h4M12 11v6M9 14h6"/>'),
   // 3dm 交换：文件箭头向下=导入、向上=导出（与网格/STEP 的语义一致）。
@@ -836,6 +838,8 @@ export function createGeoMeshCommands({ getState, notify, refreshRibbon, actions
       groupLabel: '网格',
       order,
       size: options.size ?? 'small',
+      // P302：命令保留（命令行/别名仍可用），功能区不渲染重复入口。
+      ...(options.hidden === true ? { hidden: true } : {}),
       icon: ICONS[icon],
       enabled: () => {
         const state = getState()
@@ -2141,6 +2145,8 @@ export function createGeoCommands({ getState, notify, refreshRibbon, actions }) 
       groupLabel: '几何',
       order,
       size: options.size ?? 'small',
+      // P302：命令保留（命令行/别名仍可用），功能区不渲染重复入口。
+      ...(options.hidden === true ? { hidden: true } : {}),
       icon: ICONS[icon],
       enabled: () => {
         const state = getState()
@@ -2405,13 +2411,21 @@ export function createGeoCommands({ getState, notify, refreshRibbon, actions }) 
       extraReason: () => '没有可重做的几何操作。',
     }),
     command('cad3d.geo.save', '保存', 130, 'save', () => actions.save(), {
-      hint: '把几何文档保存到服务端数据目录',
+      hint: '把几何文档保存到服务端数据目录（固定路径 arch-geo.json）',
+    }),
+    // P302：另存为写服务端数据目录下的**用户命名文件**，返回真实绝对路径；
+    // 失败（非法文件名/磁盘写失败）用服务端原文，不伪造“已保存”。
+    command('cad3d.geo.save-as', '另存为…', 135, 'save-as', () => actions.saveAs(), {
+      hint: '把当前几何文档另存为指定文件名的 JSON；成功后提示真实保存路径',
     }),
     command('cad3d.geo.open', '打开', 140, 'open', () => actions.open(), {
       hint: '读取上次保存的几何文档',
     }),
+    // P302：文件页已有宿主「新建」大按钮，小「新建」不再显示；命令本身保留
+    // （命令行 `new` 与旧验收仍可用），避免改变命令语义。
     command('cad3d.geo.new', '新建', 150, 'new', () => actions.newDocument(), {
       hint: '新建空几何文档（清空撤销历史）',
+      hidden: true,
     }),
     // 3dm 交换（M6/P183）：与保存/打开/新建同一组（cad3d-geo）。
     // 导入会**整体替换**当前文档并清空历史（整份文档交换的语义，不是一次

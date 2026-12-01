@@ -234,6 +234,7 @@ import {
   openNurbsKnotRemoveDialog,
   openNurbsWeightDialog,
   openRevolveSurfaceDialog,
+  openSaveAsDialog,
   openSectionDialog,
   openSelectFilterDialog,
   openSnapSettingsDialog,
@@ -3663,6 +3664,20 @@ export default {
           }
           return session.importStep(file)
         },
+        importStl: () => {
+          // 复用网格导入提示会话，只把格式预置为 stl；文件选择仍走真实
+          // `<input type=file>`，没有旁路。
+          if (meshPromptSession === null) {
+            return { ok: false, message: '网格命令会话尚未就绪，请稍后重试。' }
+          }
+          return meshPromptSession.start('import', { values: { format: 'stl' } })
+        },
+        exportStl: () => {
+          if (meshPromptSession === null) {
+            return { ok: false, message: '网格命令会话尚未就绪，请稍后重试。' }
+          }
+          return meshPromptSession.start('export', { values: { format: 'stl' } })
+        },
         exportStep: async () => {
           const result = await session.exportStep()
           if (!result.ok) return result
@@ -4163,6 +4178,11 @@ export default {
           const path = result.path === '' ? 'arch-geo.json' : result.path
           notify(`几何文档已保存：${path}`, 'info')
           return result
+        },
+        saveAs: () => {
+          const editing = blockEditActiveMessage()
+          if (editing !== null) return { ok: false, message: editing }
+          return openSaveAsDialog(api, { session: geoSession })
         },
         open: () => {
           const editing = blockEditActiveMessage()

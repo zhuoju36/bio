@@ -97,6 +97,7 @@ import {
   nearestMeshVertex,
 } from './geo-mesh-topology.js'
 import { pickSnapCandidate, snapCandidates, snapLabel, snapRadius } from './geo-snap.js'
+import { worldPerPixelAt } from './gizmo-layout.js'
 import { collectAffectedIds, selectionCenter } from './geo-transform.js'
 import {
   ZEBRA_STRIPE_FREQUENCY,
@@ -4159,11 +4160,50 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     view.requestRender?.()
   }
 
-  function worldPerPixel() {
+  /**
+   * 世界单位 / 像素：给定世界点按**该点投影深度**换算；不传点时退回 orbit
+   * target 的透视距离（标签等旧调用点保持原行为）。
+   *
+   * P302：Gumball 必须用物体所在深度，否则"物体不在轨道中心"时手柄会随
+   * 相机远近变大变小。透视相机的深度沿视线方向取，正交相机按可视高度。
+   */
+  function worldPerPixel(worldPoint) {
     const rect = element.getBoundingClientRect()
     const height = rect.height > 0 ? rect.height : element.clientHeight || 1
-    const fov = ((camera.fov ?? 45) * Math.PI) / 180
     const target = view.controls?.target
+    const zoom = Number.isFinite(camera.zoom) && camera.zoom > 0 ? camera.zoom : 1
+    const projection = camera.isOrthographicCamera === true ? 'orthographic' : 'perspective'
+    let distanceAlongView = 0
+    if (projection === 'perspective') {
+      const reference =
+        worldPoint !== undefined && worldPoint !== null
+          ? worldPoint
+          : target !== undefined && target !== null
+            ? target
+            : null
+      if (reference !== null) {
+        const forward = new THREE.Vector3()
+        camera.getWorldDirection(forward)
+        const delta = reference.clone().sub(camera.position)
+        distanceAlongView = Math.abs(delta.dot(forward))
+      }
+      if (!(distanceAlongView > 1e-9)) {
+        distanceAlongView = target ? camera.position.distanceTo(target) : camera.position.length()
+      }
+      if (!Number.isFinite(distanceAlongView) || distanceAlongView <= 0) distanceAlongView = 1
+    }
+    const value = worldPerPixelAt({
+      projection,
+      distanceAlongView,
+      fovDeg: camera.fov ?? 45,
+      orthographicSpan:
+        projection === 'orthographic' ? camera.top - camera.bottom : undefined,
+      viewportHeight: height,
+      zoom,
+    })
+    if (value > 0) return value
+    // 退路：坏相机状态（NaN fov/zoom）时保持旧的近似公式，绝不把 NaN 写进 scale。
+    const fov = ((Number.isFinite(camera.fov) ? camera.fov : 45) * Math.PI) / 180
     let distance = target ? camera.position.distanceTo(target) : camera.position.length()
     if (!Number.isFinite(distance) || distance <= 0) distance = 1
     return (2 * Math.tan(fov / 2) * distance) / height
@@ -4428,11 +4468,14 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     return { group, handles }
   }
 
-  /** 按当前相机距离重设 Gumball 世界尺寸，保持约 80 px 的屏幕大小。 */
+  /**
+   * 按当前相机在**手柄所在深度**重设世界尺寸，保持 80 px 的屏幕大小。
+   *
+   * 先把组移到当前中心再取 worldPerPixel：用组位置（含拖拽预览）算深度，
+   * 相机平移/拉近时屏幕尺寸不变；用轨道 target 会在物体偏离中心时失真。
+   */
   function sizeGumball() {
     if (gumballGroup === null) return
-    const size = Math.max(worldPerPixel() * GUMBALL_SIZE_PX, 1e-9)
-    gumballGroup.scale.setScalar(size)
     if (gumballCenter !== null) {
       gumballGroup.position.set(
         gumballCenter.x + gumballPreview.x,
@@ -4440,6 +4483,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         gumballCenter.z + gumballPreview.z,
       )
     }
+    const size = Math.max(worldPerPixel(gumballGroup.position) * GUMBALL_SIZE_PX, 1e-9)
+    gumballGroup.scale.setScalar(size)
   }
 
   /**
