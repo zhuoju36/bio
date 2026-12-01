@@ -221,6 +221,48 @@ export type {
   ColorSwatchTone,
   ColorSwatchUpdate,
 } from './color-swatch.ts'
+export { Tree, canRenameNode, collectExpandableIds } from './tree.ts'
+export type {
+  TreeHandle,
+  TreeNode,
+  TreeNodeAction,
+  TreeProps,
+  TreeSelectionMode,
+  TreeUpdate,
+} from './tree.ts'
+export { Table } from './table.ts'
+export type {
+  TableAlign,
+  TableColumn,
+  TableHandle,
+  TableProps,
+  TableSelectionMode,
+  TableSort,
+  TableSortDirection,
+  TableState,
+  TableUpdate,
+} from './table.ts'
+export { CommandDock, commandMessagePresentation } from './command-dock.ts'
+export type {
+  CommandChip,
+  CommandDockHandle,
+  CommandDockProps,
+  CommandDockUpdate,
+  CommandMessage,
+  CommandMessageKind,
+  CommandPrompt,
+} from './command-dock.ts'
+export { PropertyInspector } from './property-inspector.ts'
+export type {
+  PropertyGroup,
+  PropertyInspectorHandle,
+  PropertyInspectorProps,
+  PropertyInspectorUpdate,
+  PropertyRow,
+  PropertyRowKind,
+  PropertySelectOption,
+  PropertyValue,
+} from './property-inspector.ts'
 export { renderConfigForm } from './config-form.ts'
 export type { ConfigFormHandle, ConfigFormOptions } from './config-form.ts'
 export type { SettingsSectionContext, SettingsUi } from './types.ts'
