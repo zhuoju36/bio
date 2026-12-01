@@ -1,4 +1,4 @@
-演示服务 PID=859424（端口 5397，数据 /tmp/p311-arch-data）
+演示服务 PID=1146015（端口 5397，数据 /tmp/p311-arch-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5397
 PASS 演示服务就绪（arch-scheme）
 PASS 无 drawer head（整行移除）
@@ -31,13 +31,14 @@ PASS /compact 不调用模型（本地命令）
 PASS 发送后占用百分比不下降（刷新自真实字符数）：3.1k / 24k · 13% → 10.7k / 24k · 45%
 PASS 压缩前占用达到/超过 100%（超过 24k 预算）：64.7k / 24k · 270%
 PASS 超阈值时占用变色（is-danger）：bio-ai-context-meter is-danger
-PASS 超阈值时文字颜色真的变化（不是只有 class）：rgb(125, 139, 154) → rgb(255, 107, 107)
+PASS 超阈值时文字颜色真的变化（不是只有 class）：rgb(93, 111, 128) → rgb(199, 53, 42)
 PASS /compact 输出保留轮次（2 轮）
 PASS /compact 输出压缩条数（轮数）：压缩 2 轮
 PASS /compact 输出估算 tokens 的前后值
 PASS /compact 说明会话快照同步
-PASS /compact 后占用百分比下降：64.7k / 24k · 270% → 46.7k / 24k · 195%
-PASS /compact 不调用模型、不写文档
+PASS /compact 后占用百分比下降：64.7k / 24k · 270% → 46.8k / 24k · 195%
+PASS /compact 不发起普通对话 turn、不写文档
+PASS /compact 只发一次语义摘要请求（不重复压缩）：0 → 1
 截图 /tmp/p311-02-context-compacted.png
 PASS 刷新后恢复第 2 轮（乙）
 PASS 刷新后恢复第 3 轮（丙）
@@ -54,10 +55,10 @@ PASS 0 pageerror
 PASS 0 非预期 console error
 PASS 0 原生 dialog
 
-断言：50/50 通过
+断言：51/51 通过
 
 # P311 验收日志（AI 输入区：无 head / ✦ 前缀 / 模型右置 / 法律说明 / 上下文占用 / compact）
-- 时间：2026-12-01T11:17:28.104Z
+- 时间：2026-12-01T16:19:03.047Z
 - 端口：5397（BIO_PROFILE=arch-scheme，假模型）
 - 占用口径：字符（Unicode code point）估算，system + 保存中的历史 / 24k；token 按 4 字符 ≈ 1 token 粗估，不是 tokenizer
-- 结论：PASS（50/50，失败 0）
+- 结论：PASS（51/51，失败 0）
