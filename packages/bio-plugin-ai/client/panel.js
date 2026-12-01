@@ -723,9 +723,16 @@ export function createAssistantPanel(options = {}) {
             : level === 'danger'
               ? 'bio-ai-context-meter is-danger'
               : 'bio-ai-context-meter'
+        const measuredSuffix =
+          available && typeof usage.measuredPromptTokens === 'number' && usage.measuredPromptTokens > 0
+            ? `；最近实测 ${usage.measuredPromptTokens} prompt tokens` +
+              (typeof usage.cacheHitTokens === 'number' && typeof usage.cacheHitPercent === 'number'
+                ? `（KV-Cache 命中 ${usage.cacheHitTokens}，${usage.cacheHitPercent}%）`
+                : '')
+            : ''
         contextMeter.title = available
           ? `上下文占用 ${usage.chars} 字符（system ${usage.systemChars} + 历史 ${usage.historyChars}），` +
-            `预算 ${usage.budgetChars} 字符；约 ${usage.tokens} tokens（按 4 字符 ≈ 1 token 估算，不是 tokenizer）。` +
+            `预算 ${usage.budgetChars} 字符；约 ${usage.tokens} tokens（按 4 字符 ≈ 1 token 估算，不是 tokenizer）${measuredSuffix}。` +
             '历史为保存中的未裁剪长度；发请求时按 P273 预算按轮裁剪，/compact 可主动压缩。'
           : '上下文占用暂不可用'
       }
@@ -1551,6 +1558,14 @@ export function createAssistantPanel(options = {}) {
             // 界面只显示，不自己估。计划角色 turn 有自己的历史，不能拿来冒充
             // "这段对话的上下文占用"，所以只采用队长（无 role）的数字。
             if (progress.role === undefined) renderContextUsage(progress)
+            break
+          case 'context_overflow_recovery':
+            if (progress.role === undefined) {
+              appendNotice(
+                `上下文超出模型窗口，已自动收紧压缩（${progress.beforeChars} → ${progress.afterChars} 字符）并重试。`,
+                'is-warn',
+              )
+            }
             break
           case 'turn_finished':
             setInputBusy(false)

@@ -51,6 +51,7 @@ import {
   contextUsageOf,
   messagesChars,
   modelHistoryOf,
+  normalizeUsageSnapshot,
 } from './context-budget.js'
 import {
   diffDocumentSnapshots,
@@ -80,7 +81,11 @@ import {
   toolCatalog,
 } from './roles.js'
 import { t } from './i18n.js'
-import { buildDomainSystemPrompt, buildDynamicContext } from './prompts/struct-domain.js'
+import {
+  buildDomainSystemPrompt,
+  buildDynamicContext,
+  buildSplitSystemPrompt,
+} from './prompts/struct-domain.js'
 
 /** 单轮默认 step 上限（与 agent 默认一致）。 */
 const DEFAULT_MAX_STEPS = 32
@@ -154,6 +159,7 @@ export function createSessionRuntime(options = {}) {
       ? options.roleMaxSteps
       : DEFAULT_ROLE_MAX_STEPS
   const now = typeof options.now === 'function' ? options.now : () => Date.now()
+  const contextPlacement = options.contextPlacement === 'tail' ? 'tail' : 'system'
 
   const queue = createCommandQueue({
     onChange: (items) => {
@@ -197,6 +203,8 @@ export function createSessionRuntime(options = {}) {
      * 模型前情”的那一段。
      */
     historySummary: '',
+    /** 最近一次模型调用返回的真实 token / KV-Cache 统计（上游未返回时为 null）。 */
+    lastUsage: null,
     interrupted: false,
     sessionAvailable: session !== null,
   }
@@ -458,10 +466,8 @@ export function createSessionRuntime(options = {}) {
   }
 
   /**
-   * 拼系统提示词：静态层 + 领域段 + 角色段 + **每步刷新**的动态上下文。
-   *
-   * `agent` 在每个 step 前调用它（见 agent.js 的 `buildSystemPrompt`），所以
-   * 模型第二步就能看到第一步写完的文档状态；历史压缩摘要也在这里补一行。
+   * 拼系统提示词：支持 `system`（默认，动态段拼在 system 末尾）与 `tail`（DSH KV-Cache 优化，
+   * 静态规则冻结在 system，动态上下文与历史摘要以独立尾随上下文发送）。
    */
   const systemPromptFor = (parts, info = {}, rules = null) => {
     const summary = typeof info.summary === 'string' ? info.summary : ''
@@ -472,20 +478,49 @@ export function createSessionRuntime(options = {}) {
     })
   }
 
+  /** 角色与队长共用的 agent 提示配置（避免两处各自拼 `contextPlacement`）。 */
+  const buildAgentPromptConfig = ({ getToolsForTurn, basePrompt, rolePrompt, turnRules }) => ({
+    contextPlacement,
+    buildSystemPrompt: (info) => {
+      const fresh = contextSnapshotFor(getToolsForTurn())
+      const parts = {
+        ...(basePrompt === undefined ? {} : { basePrompt }),
+        ...(rolePrompt === undefined ? {} : { rolePrompt }),
+        ...(turnRules !== null && turnRules.text !== '' ? { rulesPrompt: turnRules.text } : {}),
+        ...(typeof info.summary === 'string' && info.summary !== '' ? { historyNote: info.summary } : {}),
+        dynamicContext: fresh.dynamicContext,
+        profile: fresh.profile,
+        profileCapabilities: fresh.profileCapabilities,
+      }
+      if (contextPlacement === 'tail') {
+        return buildSplitSystemPrompt(parts).staticSystemPrompt
+      }
+      return buildDomainSystemPrompt(parts)
+    },
+    ...(contextPlacement !== 'tail'
+      ? {}
+      : {
+          buildTailContext: (info) => {
+            const fresh = contextSnapshotFor(getToolsForTurn())
+            return buildSplitSystemPrompt({
+              ...(typeof info.summary === 'string' && info.summary !== ''
+                ? { historyNote: info.summary }
+                : {}),
+              dynamicContext: fresh.dynamicContext,
+              profile: fresh.profile,
+              profileCapabilities: fresh.profileCapabilities,
+            }).tailContextMessage
+          },
+        }),
+  })
+
   /**
-   * 当前上下文占用估算（P311）：system 提示 + **保存中的**模型历史。
-   *
-   * 这里刻意用未裁剪的历史：P273 的自动裁剪只在请求时发生，用户看到的是
-   * “现在存了多少上下文”，超过 24k 字符预算时请求会按轮裁剪（工具提示里
-   * 写明这一点），/compact 则把它真正降下来。
-   *
-   * 数字是**字符口径**（Unicode code point），不是 tokenizer：界面只显示
-   * “Xk / 24k · N%”，/compact 输出里的 token 数按 4 字符 ≈ 1 token 粗估。
-   * 估算失败（宿主上下文 getter 抛错等）返回 `available:false`，界面显示 `—`，
-   * 不拿 0 冒充“没有占用”。
+   * 当前上下文占用估算（P311）：system 提示 + **保存中的**模型历史，
+   * 若上一步拿到了上游真实 token / KV-Cache 用量则一并带回。
    */
   const contextUsageNow = () => {
     const historyChars = messagesChars(state.history)
+    const measured = state.lastUsage ?? undefined
     try {
       const fresh = contextSnapshotFor(toolsNow())
       const rules = resolveRulesForProfile()
@@ -496,17 +531,24 @@ export function createSessionRuntime(options = {}) {
             dynamicContext: fresh.dynamicContext,
             profile: fresh.profile,
             profileCapabilities: fresh.profileCapabilities,
+            ...(state.historySummary === '' ? {} : { historyNote: state.historySummary }),
           },
           {},
           rules,
         ),
       )
-      return contextUsageOf({ systemChars, historyChars, budgetChars: HISTORY_BUDGET.maxChars })
+      return contextUsageOf({
+        systemChars,
+        historyChars,
+        budgetChars: HISTORY_BUDGET.maxChars,
+        ...(measured === undefined ? {} : { measured }),
+      })
     } catch {
       return contextUsageOf({
         historyChars,
         budgetChars: HISTORY_BUDGET.maxChars,
         available: false,
+        ...(measured === undefined ? {} : { measured }),
       })
     }
   }
@@ -527,20 +569,11 @@ export function createSessionRuntime(options = {}) {
           ...(chatOptions?.onDelta === undefined ? {} : { onDelta: chatOptions.onDelta }),
         }),
       getTools: () => roleTools,
-      // 每步重建：角色 turn 也会写文档（modeler），下一步的动态上下文必须刷新。
-      buildSystemPrompt: (info) => {
-        const fresh = contextSnapshotFor(roleTools)
-        return systemPromptFor(
-          {
-            rolePrompt: roleSystemPrompt(role, toolNamesHint()),
-            dynamicContext: fresh.dynamicContext,
-            profile: fresh.profile,
-            profileCapabilities: fresh.profileCapabilities,
-          },
-          info,
-          turnRules,
-        )
-      },
+      ...buildAgentPromptConfig({
+        getToolsForTurn: () => roleTools,
+        rolePrompt: roleSystemPrompt(role, toolNamesHint()),
+        turnRules,
+      }),
       maxSteps: roleMaxSteps,
     })
     emit({ type: 'role_started', role, label: ROLE_LABELS[role], labelText: ROLE_LABELS[role], taskId })
@@ -576,15 +609,11 @@ export function createSessionRuntime(options = {}) {
           ...(chatOptions?.onDelta === undefined ? {} : { onDelta: chatOptions.onDelta }),
         }),
       getTools: toolsNow,
-      // 动态上下文每步刷新（P273）：写完之后下一步就能读到新文档摘要。
-      buildSystemPrompt: (info) => {
-        const fresh = contextSnapshotFor(toolsNow())
-        return systemPromptFor(
-          { basePrompt: DEFAULT_SYSTEM_PROMPT, dynamicContext: fresh.dynamicContext, profile: fresh.profile, profileCapabilities: fresh.profileCapabilities },
-          info,
-          turnRules,
-        )
-      },
+      ...buildAgentPromptConfig({
+        getToolsForTurn: toolsNow,
+        basePrompt: DEFAULT_SYSTEM_PROMPT,
+        turnRules,
+      }),
       maxSteps,
     })
     const turnId = `turn-${++state.turnSeq}`
@@ -699,6 +728,33 @@ export function createSessionRuntime(options = {}) {
       emit({ ...event, ...context })
       return
     }
+    if (event.type === 'context_usage') {
+      if (context.role === undefined) {
+        const measured = normalizeUsageSnapshot({
+          promptTokens: event.measuredPromptTokens,
+          completionTokens: event.measuredCompletionTokens,
+          cacheHitTokens: event.cacheHitTokens,
+          cacheMissTokens: event.cacheMissTokens,
+        })
+        if (measured !== undefined) state.lastUsage = measured
+      }
+      emit({ ...event, ...context })
+      return
+    }
+    if (event.type === 'context_overflow_recovery') {
+      emit({ ...event, ...context })
+      append([
+        {
+          type: 'session_note',
+          ...(context.role === undefined ? {} : { role: context.role }),
+          data: {
+            turnId: context.turnId,
+            text: `上下文超限自动压缩重试（第 ${event.attempt} 次）：${event.beforeChars} → ${event.afterChars} 字符。`,
+          },
+        },
+      ])
+      return
+    }
     emit({ ...event, ...context })
   }
 
@@ -755,9 +811,14 @@ export function createSessionRuntime(options = {}) {
         counts: countsOfDiff(diff),
       })
     }
+    if (result?.usage !== undefined) {
+      const normalized = normalizeUsageSnapshot(result.usage)
+      if (normalized !== undefined) state.lastUsage = normalized
+    }
+    const usageNow = contextUsageNow()
     if (!stopped) {
       // 停止事件由服务端 stop 端点写（避免同一件事两条 turn_stopped）；
-      // 其余情况写一条 turn_finished，带上 diff 摘要与 undo 对账结果。
+      // 其余情况写一条 turn_finished，带上 diff 摘要、undo 对账与上下文用量审计元数据。
       append([
         {
           type: status === 'error' ? 'session_note' : 'turn_finished',
@@ -768,13 +829,19 @@ export function createSessionRuntime(options = {}) {
             changed,
             summary,
             rules: state.lastRules?.applied ?? [],
+            ...(state.lastUsage === null ? {} : { usage: state.lastUsage }),
+            context: {
+              chars: usageNow.chars,
+              budgetChars: usageNow.budgetChars,
+              placement: contextPlacement,
+            },
           },
         },
       ])
     }
     syncMessages()
     // P311：历史变了，输入框下方的占用百分比随发送刷新（真实字符数，非猜测）。
-    emit({ type: 'context_usage', ...contextUsageNow() })
+    emit({ type: 'context_usage', ...usageNow })
     setStatus(stopped ? 'stopped' : 'idle')
     emit({
       type: 'turn_finished',
@@ -786,6 +853,7 @@ export function createSessionRuntime(options = {}) {
       summary,
       undoAudit: { ...state.undoAudit },
       rules: state.lastRules?.applied ?? [],
+      ...(state.lastUsage === null ? {} : { usage: state.lastUsage }),
     })
     state.turnDocBefore = null
     if (!stopped && status !== 'error' && (status === 'done' || status === 'limit')) {
@@ -1528,6 +1596,7 @@ export function createSessionRuntime(options = {}) {
     if (state.status === 'running') return false
     state.history = []
     state.historySummary = ''
+    state.lastUsage = null
     state.plan = null
     state.planStatus = null
     state.planReason = undefined
@@ -1564,25 +1633,23 @@ export function createSessionRuntime(options = {}) {
    *
    * @returns {{status:string, beforeChars?:number, afterChars?:number, ...}}
    */
-  const compact = () => {
-    if (state.status === 'running') return { status: 'busy' }
-    const result = compactHistory(state.history, {
-      toolBudget: TOOL_RESULT_BUDGET,
-      historyBudget: HISTORY_BUDGET,
-    })
-    if (result.status !== 'compacted') {
-      // 失败 / 未超预算都保持原样：不写 history、不写会话快照。
-      return result
-    }
+  const applyCompactedResult = (result, summaryOverride) => {
     state.history = result.messages
-    if (typeof result.summary === 'string' && result.summary !== '') {
-      state.historySummary = result.summary
+    const summaryText =
+      typeof summaryOverride === 'string' && summaryOverride.trim() !== ''
+        ? summaryOverride.trim()
+        : typeof result.summary === 'string'
+          ? result.summary
+          : ''
+    if (summaryText !== '') {
+      state.historySummary = summaryText
     }
     // 会话快照跟着压缩：否则刷新后又会把完整对话恢复回来，等于没压。
     syncMessages()
     const usage = contextUsageNow()
     const { messages: _compactedMessages, ...summary } = result
-    emit({ type: 'context_compacted', ...summary, usage })
+    const finalSummary = summaryText === '' ? result.summary : summaryText
+    emit({ type: 'context_compacted', ...summary, summary: finalSummary, usage })
     emit({ type: 'context_usage', ...usage })
     append([
       {
@@ -1594,7 +1661,54 @@ export function createSessionRuntime(options = {}) {
         },
       },
     ])
-    return { ...result, usage }
+    return { ...result, summary: finalSummary, usage }
+  }
+
+  /**
+   * 用户主动压缩上下文（P311 `/compact`）。同步返回结果，失败零写入。
+   */
+  const compact = () => {
+    if (state.status === 'running') return { status: 'busy' }
+    const result = compactHistory(state.history, {
+      toolBudget: TOOL_RESULT_BUDGET,
+      historyBudget: HISTORY_BUDGET,
+    })
+    if (result.status !== 'compacted') {
+      return result
+    }
+    return applyCompactedResult(result)
+  }
+
+  /**
+   * 带可选 LLM 语义摘要回调的异步压缩（DSH `compaction-basic` 风格）：
+   * 先按 P273 预算压缩，若提供了 `summarize` 回调且压缩成功，则异步请求语义摘要；
+   * 回调失败或返回空串时自动退回包含工程实体引用的确定性摘要。
+   */
+  const compactAsync = async (compactOptions = {}) => {
+    if (state.status === 'running') return { status: 'busy' }
+    const result = compactHistory(state.history, {
+      toolBudget: TOOL_RESULT_BUDGET,
+      historyBudget: HISTORY_BUDGET,
+    })
+    if (result.status !== 'compacted') return result
+
+    let semanticSummary = ''
+    if (typeof compactOptions.summarize === 'function' && result.droppedTurns > 0) {
+      try {
+        const droppedCount = Math.max(0, state.history.length - result.messages.length)
+        const raw = await compactOptions.summarize({
+          droppedMessages: state.history.slice(0, droppedCount),
+          droppedTurns: result.droppedTurns,
+          deterministicSummary: result.summary,
+        })
+        if (typeof raw === 'string' && raw.trim() !== '') {
+          semanticSummary = `【历史压缩】${raw.trim().slice(0, 1000)}`
+        }
+      } catch {
+        // 摘要模型调用失败时静默退回确定性摘要，保证 /compact 本身成功
+      }
+    }
+    return applyCompactedResult(result, semanticSummary)
   }
 
   const whenSettled = async () => {
@@ -1617,7 +1731,9 @@ export function createSessionRuntime(options = {}) {
     clearConversation,
     /** P311：用户主动压缩上下文（`/compact`）。同步返回结果，失败零写入。 */
     compact,
-    /** P311：当前上下文占用估算（system + 保存中的历史，字符口径）。 */
+    /** DSH：支持异步语义摘要回调的上下文压缩（失败自动回退确定性摘要）。 */
+    compactAsync,
+    /** P311：当前上下文占用估算（system + 保存中的历史，含可选实测 token/缓存命中）。 */
     contextUsage: contextUsageNow,
     setPlanMode,
     requestPlan,

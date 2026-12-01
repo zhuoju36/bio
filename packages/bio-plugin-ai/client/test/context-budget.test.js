@@ -18,8 +18,11 @@ import {
   codePointLength,
   compactHistory,
   contextUsageOf,
+  extractEntityHints,
   formatContextUsage,
+  isContextOverflowError,
   modelHistoryOf,
+  normalizeUsageSnapshot,
   trimHistory,
   truncateText,
 } from '../context-budget.js'
@@ -201,4 +204,66 @@ test('compactHistory：复用 P273（24k / 最近 2 轮 / 工具结果 8192）�
   }
   // 纯函数：不修改入参。
   assert.equal(messages.length, 16)
+})
+
+test('DSH：extractEntityHints 与 formatHistorySummary 保留工程实体引用并过滤标签', () => {
+  const messages = [
+    { role: 'user', content: `建立截面与荷载 ${'a'.repeat(12000)}` },
+    {
+      role: 'assistant',
+      content: null,
+      tool_calls: [{ id: 'c1', type: 'function', function: { name: 'struct.create_section', arguments: '{}' } }],
+    },
+    {
+      role: 'tool',
+      tool_call_id: 'c1',
+      content: JSON.stringify({
+        ok: true,
+        result: {
+          sectionId: 'H400x200<evil>',
+          materialId: 'Q355B',
+          caseName: 'DEAD',
+        },
+      }),
+    },
+    { role: 'user', content: `第二轮 ${'b'.repeat(12000)}` },
+    { role: 'assistant', content: '好' },
+    { role: 'user', content: '第三轮：继续' },
+    { role: 'assistant', content: '收到' },
+  ]
+  const trimmed = trimHistory(messages, { maxChars: 13000, minRecentTurns: 2 })
+  assert.equal(trimmed.droppedTurns, 1)
+  assert.match(trimmed.summary, /涉及对象：H400x200 evil、Q355B、DEAD/)
+  assert.equal(trimmed.summary.includes('<evil>'), false)
+  const hints = extractEntityHints([{ messages: messages.slice(0, 3) }])
+  assert.deepEqual(hints, ['H400x200 evil', 'Q355B', 'DEAD'])
+})
+
+test('DSH：isContextOverflowError 与实测 token/KV-Cache 用量统计', () => {
+  assert.equal(isContextOverflowError(new Error('400 context_length_exceeded')), true)
+  assert.equal(isContextOverflowError('This model maximum context length is 65536 tokens'), true)
+  assert.equal(isContextOverflowError(new Error('413 Payload Too Large')), true)
+  assert.equal(isContextOverflowError(new Error('network timeout')), false)
+
+  const normalized = normalizeUsageSnapshot({
+    prompt_tokens: 2000,
+    completion_tokens: 80,
+    prompt_cache_hit_tokens: 1500,
+    prompt_cache_miss_tokens: 500,
+  })
+  assert.deepEqual(normalized, {
+    promptTokens: 2000,
+    completionTokens: 80,
+    cacheHitTokens: 1500,
+    cacheMissTokens: 500,
+  })
+  const usage = contextUsageOf({
+    systemChars: 6000,
+    historyChars: 4000,
+    budgetChars: 24000,
+    measured: normalized,
+  })
+  assert.equal(usage.measuredPromptTokens, 2000)
+  assert.equal(usage.cacheHitTokens, 1500)
+  assert.equal(usage.cacheHitPercent, 75)
 })

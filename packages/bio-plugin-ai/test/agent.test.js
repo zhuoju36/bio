@@ -672,3 +672,55 @@ test('一轮结束后可以继续下一轮（自动应用不再有 pending 状�
   assert.equal(second.status, 'done')
   assert.equal(tools.calls.length, 1)
 })
+
+test('DSH：contextPlacement=tail 保持静态 system 前缀恒定，并在超限时自动收紧压缩重试', async () => {
+  let docCount = 1
+  let attempts = 0
+  const events = []
+  const requests = []
+  const tools = fakeTools({ entries: READ_ONLY })
+  const agent = createAgent({
+    tools,
+    contextPlacement: 'tail',
+    buildSystemPrompt: () => 'STATIC-SYSTEM-PREFIX',
+    buildTailContext: () => `【动态上下文】对象 ${docCount}`,
+    historyBudget: { maxChars: 60000, minRecentTurns: 2 },
+    chat: async (req) => {
+      requests.push(req)
+      attempts += 1
+      if (attempts === 1) {
+        throw new Error('400 context_length_exceeded: maximum context length exceeded')
+      }
+      docCount = 2
+      return {
+        message: { role: 'assistant', content: '压缩恢复后已完成' },
+        finishReason: 'stop',
+        usage: { promptTokens: 420, completionTokens: 20, cacheHitTokens: 360, cacheMissTokens: 60 },
+      }
+    },
+  })
+
+  const longHistory = [
+    { role: 'user', content: `第一轮 ${'x'.repeat(8000)}` },
+    { role: 'assistant', content: `第一轮回复 ${'y'.repeat(8000)}` },
+    { role: 'user', content: `第二轮 ${'z'.repeat(8000)}` },
+    { role: 'assistant', content: '第二轮回复' },
+  ]
+  const res = await agent.run('当前请求', {
+    history: longHistory,
+    onEvent: (event) => events.push(event),
+  })
+  assert.equal(res.status, 'done')
+  assert.equal(res.text, '压缩恢复后已完成')
+  assert.equal(attempts, 2, '超限后自动压缩并重试 1 次成功')
+  assert.deepEqual(res.usage, {
+    promptTokens: 420,
+    completionTokens: 20,
+    cacheHitTokens: 360,
+    cacheMissTokens: 60,
+  })
+  assert.ok(events.some((e) => e.type === 'context_overflow_recovery' && e.attempt === 1))
+  assert.equal(requests[0].messages[0].content, 'STATIC-SYSTEM-PREFIX')
+  assert.equal(requests[1].messages[0].content, 'STATIC-SYSTEM-PREFIX')
+  assert.equal(requests[1].messages.at(-1).content, '【动态上下文】对象 1')
+})
