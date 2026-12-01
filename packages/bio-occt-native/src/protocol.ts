@@ -76,6 +76,8 @@ export const NATIVE_SIDECAR_METHODS = [
   'meshToBrep',
   'filletBrepEdges',
   'untrimBrepFace',
+  'blendBrepEdges',
+  'blendBrepSurfaces',
   'networkSurface',
   'createBody',
   'booleanBody',
@@ -178,6 +180,16 @@ export interface NativeSidecarCapabilities {
    * 处理（旧 sidecar 没有该方法）。
    */
   readonly untrimBrepFace: boolean
+  /**
+   * 边混接（P305，BlendEdge）：`BRepFilletAPI_MakeFillet` 的变半径/两端不同
+   * 半径与 G1/G2 内部连续性。缺失按 false 处理。
+   */
+  readonly blendBrepEdges: boolean
+  /**
+   * 面混接（P305，Surface Blend）：两条开放边界边之间的 G0/G1 过渡面，
+   * 由 `BRepOffsetAPI_MakeFilling` 真正计算。缺失按 false 处理。
+   */
+  readonly blendBrepSurfaces: boolean
   /**
    * 2–4 条曲线的曲线网建面（P274，NetworkSrf）。
    *
@@ -434,6 +446,77 @@ export interface NativeBrepUntrimResult {
   readonly sewTolerance: number
   /** 是否采用缝合后的形状（false = 面序会变化，退回单面替换结果）。 */
   readonly sewApplied: boolean
+}
+
+/** BlendEdge 的半径规律（P305；与 sidecar 的 `radiusMode` 一致）。 */
+export type NativeBlendRadiusMode = 'constant' | 'two-radii' | 'variable'
+
+/**
+ * 边混接结果（`blendBrepEdges`，P305 BlendEdge）。
+ *
+ * 与 `NativeBrepFilletResult` 同形（可直接写回 `polysurface`），额外把
+ * 连续性/半径规律原样带回：`continuity` 是请求的 `G1`/`G2`（G2 指 fillet
+ * 曲面**内部** C2，不是到支撑面的曲率连续），`radiusMode` 区分常量/两端
+ * 不同/沿边变半径。sidecar 失败时不会返回半个结果。
+ */
+export interface NativeBrepBlendEdgeResult {
+  readonly shapeId: string
+  readonly bytes: Uint8Array
+  readonly byteLength: number
+  readonly faceCount: number
+  readonly edgeCount: number
+  readonly vertexCount: number
+  readonly solid: boolean
+  readonly valid: boolean
+  readonly area: number
+  readonly volume?: number
+  readonly bounds: SolidBBox
+  readonly mesh: MeshData
+  readonly topology: NativeBrepFilletTopology
+  readonly selectedEdgeCount: number
+  readonly continuity: 'G1' | 'G2'
+  readonly angularTolerance: number
+  readonly radiusMode: NativeBlendRadiusMode
+  readonly radius?: number
+  readonly startRadius?: number
+  readonly endRadius?: number
+  readonly radiusLaw?: {
+    readonly type: 'variable'
+    readonly points: readonly { readonly t: number; readonly radius: number }[]
+  }
+}
+
+/**
+ * 面混接结果（`blendBrepSurfaces`，P305 Surface Blend）。
+ *
+ * `output="shell"` 时 `bytes` 是混接面与输入形状缝合后的壳/实体；
+ * `output="face"` 时只是混接面。`blendFaceCount` 是新生成的混接面数；
+ * `g0Error`/`g1Error` 是 OCCT 实测最大边界距离/法向角误差（rad），
+ * 不是"请求了 G1 就一定满足"的声明——sidecar 在超阈值时已经拒绝。
+ */
+export interface NativeBrepBlendSurfaceResult {
+  readonly shapeId: string
+  readonly bytes: Uint8Array
+  readonly byteLength: number
+  readonly faceCount: number
+  readonly edgeCount: number
+  readonly vertexCount: number
+  readonly solid: boolean
+  readonly valid: boolean
+  readonly area: number
+  readonly volume?: number
+  readonly bounds: SolidBBox
+  readonly mesh: MeshData
+  readonly topology: NativeBrepFilletTopology
+  readonly continuity: 'G0' | 'G1'
+  readonly output: 'face' | 'shell'
+  readonly blendFaceCount: number
+  readonly g0Error: number
+  readonly g1Error: number
+  readonly sewn: boolean
+  readonly boundaryEdgeCount: number
+  readonly sourceFaceCount: number
+  readonly tolerance: number
 }
 
 /** 曲线网建面的输入分组模式（P274；与 sidecar 返回的 `mode` 同口径）。 */
@@ -729,6 +812,8 @@ function parseCapabilities(value: unknown): NativeSidecarCapabilities {
     'meshToBrep',
     'filletBrepEdges',
     'untrimBrepFace',
+    'blendBrepEdges',
+    'blendBrepSurfaces',
     'networkSurface',
     'brepExport',
     'stlExport',
@@ -1295,25 +1380,42 @@ export function parseMeshBrepResult(
 }
 
 /**
- * 校验 `filletBrepEdges` 结果（P269）。
+ * B-Rep 编辑快照的公共校验（P269 FilletEdge / P305 BlendEdge / Surface Blend）。
  *
  * sidecar 是另一个程序的边界：BRep 字节长度、面/边/顶点计数、逐面面积与
  * 逐面三角数、网格自洽、边拓扑都在这里判。`valid` 只是旁证，不能替代客户端的
  * 长度/索引校验；任何一项对不上都按协议错误拒绝，宁可失败也不把畸形快照
  * 写进 `polysurface`。
  */
-export function parseBrepFilletResult(
+interface NativeBrepSnapshotCore {
+  readonly shapeId: string
+  readonly bytes: Uint8Array
+  readonly byteLength: number
+  readonly faceCount: number
+  readonly edgeCount: number
+  readonly vertexCount: number
+  readonly solid: boolean
+  readonly valid: boolean
+  readonly area: number
+  readonly volume?: number
+  readonly bounds: SolidBBox
+  readonly mesh: MeshData
+  readonly topology: NativeBrepFilletTopology
+}
+
+function parseBrepSnapshotCore(
   value: unknown,
-  maxTriangles = 5_000_000,
-  maxBytes = NATIVE_MESH_BREP_MAX_BYTES,
-): NativeBrepFilletResult {
-  const record = requireRecord(value, 'filletBrepEdges 结果')
+  label: string,
+  maxTriangles: number,
+  maxBytes: number,
+): NativeBrepSnapshotCore {
+  const record = requireRecord(value, `${label} 结果`)
   const brepBase64 = requireString(record['brepBase64'], 'brepBase64')
   const bytes = decodeBase64(brepBase64, 'brepBase64')
   if (bytes.length > maxBytes) {
     throw protocolError(
-      `filletBrepEdges 返回 ${bytes.length} B BRep（上限 ${maxBytes} B）；` +
-        '请减小输入形状或减少圆角边。',
+      `${label} 返回 ${bytes.length} B BRep（上限 ${maxBytes} B）；` +
+        '请减小输入形状或减少所选边。',
     )
   }
   const byteLength = requireInteger(record['byteLength'], 'byteLength', 1)
@@ -1328,16 +1430,6 @@ export function parseBrepFilletResult(
   const solid = requireBoolean(record['solid'], 'solid')
   const valid = requireBoolean(record['valid'], 'valid')
   const area = requireNonNegativeFinite(record['area'], 'area')
-  const selectedEdgeCount = requireInteger(record['selectedEdgeCount'], 'selectedEdgeCount', 1)
-  if (selectedEdgeCount > edgeCount) {
-    throw protocolError(
-      `selectedEdgeCount ${selectedEdgeCount} 超过输入形状的边数 ${edgeCount}。`,
-    )
-  }
-  const radius = requireNonNegativeFinite(record['radius'], 'radius')
-  if (!(radius > 0)) {
-    throw protocolError(`filletBrepEdges.radius 必须是正有限数（收到 ${String(radius)}）。`)
-  }
 
   const topologyRecord = requireRecord(record['topology'], 'topology')
   const topologySolid = requireBoolean(topologyRecord['solid'], 'topology.solid')
@@ -1368,7 +1460,7 @@ export function parseBrepFilletResult(
   const mesh = parseWireMesh(record['mesh'], faceCount, maxTriangles)
   const triangleCount = mesh.indices.length / 3
   if (triangleCount === 0) {
-    throw protocolError('filletBrepEdges 的显示网格为空（结果 B-Rep 应该可三角化）。')
+    throw protocolError(`${label} 的显示网格为空（结果 B-Rep 应该可三角化）。`)
   }
   const countedTriangles = faceTriangleCounts.reduce((sum, count) => sum + count, 0)
   if (countedTriangles !== triangleCount) {
@@ -1397,8 +1489,166 @@ export function parseBrepFilletResult(
     bounds: parseBounds(record['bounds']),
     mesh,
     topology: { solid, faceAreas, faceTriangleCounts, edges },
+  }
+}
+
+/** 校验 `filletBrepEdges` 结果（P269 FilletEdge）。 */
+export function parseBrepFilletResult(
+  value: unknown,
+  maxTriangles = 5_000_000,
+  maxBytes = NATIVE_MESH_BREP_MAX_BYTES,
+): NativeBrepFilletResult {
+  const core = parseBrepSnapshotCore(value, 'filletBrepEdges', maxTriangles, maxBytes)
+  const record = requireRecord(value, 'filletBrepEdges 结果')
+  const selectedEdgeCount = requireInteger(record['selectedEdgeCount'], 'selectedEdgeCount', 1)
+  if (selectedEdgeCount > core.edgeCount) {
+    throw protocolError(
+      `selectedEdgeCount ${selectedEdgeCount} 超过输入形状的边数 ${core.edgeCount}。`,
+    )
+  }
+  const radius = requireNonNegativeFinite(record['radius'], 'radius')
+  if (!(radius > 0)) {
+    throw protocolError(`filletBrepEdges.radius 必须是正有限数（收到 ${String(radius)}）。`)
+  }
+  return { ...core, selectedEdgeCount, radius }
+}
+
+/** 校验 `blendBrepEdges` 结果（P305 BlendEdge）。 */
+export function parseBrepBlendEdgeResult(
+  value: unknown,
+  maxTriangles = 5_000_000,
+  maxBytes = NATIVE_MESH_BREP_MAX_BYTES,
+): NativeBrepBlendEdgeResult {
+  const core = parseBrepSnapshotCore(value, 'blendBrepEdges', maxTriangles, maxBytes)
+  const record = requireRecord(value, 'blendBrepEdges 结果')
+  const continuityRaw = requireString(record['continuity'], 'continuity')
+  if (continuityRaw !== 'G1' && continuityRaw !== 'G2') {
+    throw protocolError(
+      `blendBrepEdges.continuity 必须是 G1/G2（收到 ${String(continuityRaw)}）。`,
+    )
+  }
+  const selectedEdgeCount = requireInteger(record['selectedEdgeCount'], 'selectedEdgeCount', 1)
+  if (selectedEdgeCount > core.edgeCount) {
+    throw protocolError(
+      `selectedEdgeCount ${selectedEdgeCount} 超过输入形状的边数 ${core.edgeCount}。`,
+    )
+  }
+  const angularTolerance = requireNonNegativeFinite(
+    record['angularTolerance'],
+    'angularTolerance',
+  )
+  if (!(angularTolerance > 0)) {
+    throw protocolError(
+      `blendBrepEdges.angularTolerance 必须是正有限数（收到 ${String(angularTolerance)}）。`,
+    )
+  }
+  const modeRaw = requireString(record['radiusMode'], 'radiusMode')
+  if (modeRaw !== 'constant' && modeRaw !== 'two-radii' && modeRaw !== 'variable') {
+    throw protocolError(
+      `blendBrepEdges.radiusMode 未知：${String(modeRaw)}（只支持 constant / two-radii / variable）。`,
+    )
+  }
+  const radiusMode = modeRaw as NativeBlendRadiusMode
+  if (radiusMode === 'constant') {
+    const radius = requireNonNegativeFinite(record['radius'], 'radius')
+    if (!(radius > 0)) {
+      throw protocolError(`blendBrepEdges.radius 必须是正有限数（收到 ${String(radius)}）。`)
+    }
+    return { ...core, selectedEdgeCount, continuity: continuityRaw, angularTolerance, radiusMode, radius }
+  }
+  if (radiusMode === 'two-radii') {
+    const startRadius = requireNonNegativeFinite(record['startRadius'], 'startRadius')
+    const endRadius = requireNonNegativeFinite(record['endRadius'], 'endRadius')
+    if (!(startRadius > 0) || !(endRadius > 0)) {
+      throw protocolError('blendBrepEdges 的 startRadius/endRadius 必须是正有限数。')
+    }
+    return {
+      ...core,
+      selectedEdgeCount,
+      continuity: continuityRaw,
+      angularTolerance,
+      radiusMode,
+      startRadius,
+      endRadius,
+    }
+  }
+  const law = requireRecord(record['radiusLaw'], 'radiusLaw')
+  if (law['type'] !== 'variable') {
+    throw protocolError('blendBrepEdges.radiusLaw.type 必须是 "variable"。')
+  }
+  const rawPoints = law['points']
+  if (!Array.isArray(rawPoints) || rawPoints.length < 2) {
+    throw protocolError('blendBrepEdges.radiusLaw.points 至少需要 2 个 {t, radius}。')
+  }
+  const points = rawPoints.map((entry, index) => {
+    const point = requireRecord(entry, `radiusLaw.points[${index}]`)
+    const t = requireNonNegativeFinite(point['t'], `radiusLaw.points[${index}].t`)
+    const radius = requireNonNegativeFinite(point['radius'], `radiusLaw.points[${index}].radius`)
+    if (t > 1 || !(radius > 0)) {
+      throw protocolError(
+        `radiusLaw.points[${index}] 的 t 必须在 [0,1]、radius 必须 > 0。`,
+      )
+    }
+    return { t, radius }
+  })
+  return {
+    ...core,
     selectedEdgeCount,
-    radius,
+    continuity: continuityRaw,
+    angularTolerance,
+    radiusMode,
+    radiusLaw: { type: 'variable', points },
+  }
+}
+
+/** 校验 `blendBrepSurfaces` 结果（P305 Surface Blend）。 */
+export function parseBrepBlendSurfaceResult(
+  value: unknown,
+  maxTriangles = 5_000_000,
+  maxBytes = NATIVE_MESH_BREP_MAX_BYTES,
+): NativeBrepBlendSurfaceResult {
+  const core = parseBrepSnapshotCore(value, 'blendBrepSurfaces', maxTriangles, maxBytes)
+  const record = requireRecord(value, 'blendBrepSurfaces 结果')
+  const continuityRaw = requireString(record['continuity'], 'continuity')
+  if (continuityRaw !== 'G0' && continuityRaw !== 'G1') {
+    throw protocolError(
+      `blendBrepSurfaces.continuity 必须是 G0/G1（收到 ${String(continuityRaw)}）。`,
+    )
+  }
+  const outputRaw = requireString(record['output'], 'output')
+  if (outputRaw !== 'face' && outputRaw !== 'shell') {
+    throw protocolError(
+      `blendBrepSurfaces.output 必须是 face/shell（收到 ${String(outputRaw)}）。`,
+    )
+  }
+  const output = outputRaw as 'face' | 'shell'
+  const blendFaceCount = requireInteger(record['blendFaceCount'], 'blendFaceCount', 1)
+  const g0Error = requireNonNegativeFinite(record['g0Error'], 'g0Error')
+  const g1Error = requireNonNegativeFinite(record['g1Error'], 'g1Error')
+  const sewn = requireBoolean(record['sewn'], 'sewn')
+  if (output === 'shell' && sewn !== true) {
+    throw protocolError('blendBrepSurfaces output="shell" 时 sewn 必须为 true。')
+  }
+  if (output === 'face' && sewn !== false) {
+    throw protocolError('blendBrepSurfaces output="face" 时 sewn 必须为 false。')
+  }
+  const boundaryEdgeCount = requireInteger(record['boundaryEdgeCount'], 'boundaryEdgeCount', 2)
+  const sourceFaceCount = requireInteger(record['sourceFaceCount'], 'sourceFaceCount', 1)
+  const tolerance = requireNonNegativeFinite(record['tolerance'], 'tolerance')
+  if (!(tolerance > 0)) {
+    throw protocolError(`blendBrepSurfaces.tolerance 必须是正有限数（收到 ${String(tolerance)}）。`)
+  }
+  return {
+    ...core,
+    continuity: continuityRaw,
+    output,
+    blendFaceCount,
+    g0Error,
+    g1Error,
+    sewn,
+    boundaryEdgeCount,
+    sourceFaceCount,
+    tolerance,
   }
 }
 

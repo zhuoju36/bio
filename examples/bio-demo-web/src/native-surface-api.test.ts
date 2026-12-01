@@ -13,6 +13,8 @@ import type {
 } from '@building-in-one/bio-solid'
 
 import type {
+  NativeBrepBlendEdgeResult,
+  NativeBrepBlendSurfaceResult,
   NativeBrepFilletResult,
   NativeBrepFilletSpec,
   NativeBrepUntrimResult,
@@ -56,6 +58,8 @@ const SIDECAR_CAPS = {
   meshToBrep: true,
   filletBrepEdges: true,
   untrimBrepFace: true,
+  blendBrepEdges: true,
+  blendBrepSurfaces: true,
   networkSurface: true,
   brepImport: false,
   brepExport: false,
@@ -376,6 +380,12 @@ function fakeKernel(
       }
       return fakeBrepUntrim()
     },
+    async blendBrepEdges(): Promise<NativeBrepBlendEdgeResult> {
+      throw solidError('solid-operation-failed', 'blendBrepEdges 未在控制网测试中使用')
+    },
+    async blendBrepSurfaces(): Promise<NativeBrepBlendSurfaceResult> {
+      throw solidError('solid-operation-failed', 'blendBrepSurfaces 未在控制网测试中使用')
+    },
     async buildNetworkSurface(spec: NativeNetworkSurfaceSpec) {
       state.calls.push(
         `network:${spec.curves.length}:${spec.uCount ?? '-'}:${spec.curves[0]?.length ?? 0}`,
@@ -478,6 +488,8 @@ describe('原生曲面可用性（无 binary 明确原因）', () => {
           meshToBrep: false,
           filletBrepEdges: false,
           untrimBrepFace: false,
+          blendBrepEdges: false,
+          blendBrepSurfaces: false,
           networkSurface: false,
         } as never,
       }),

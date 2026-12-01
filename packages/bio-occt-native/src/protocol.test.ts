@@ -15,6 +15,8 @@ import {
   parseBodyInfoResult,
   parseBodyQueryResult,
   parseBodyTessellationResult,
+  parseBrepBlendEdgeResult,
+  parseBrepBlendSurfaceResult,
   parseBrepFilletResult,
   parseBrepUntrimResult,
   parseControlNet,
@@ -687,6 +689,174 @@ describe('面级反修剪结果校验（P307）', () => {
     for (const value of cases) {
       assert.throws(
         () => parseBrepUntrimResult(value),
+        (error: unknown) => sidecarCode(error) === 'sidecar-protocol-invalid',
+        JSON.stringify(value).slice(0, 160),
+      )
+    }
+  })
+})
+
+describe('边混接/面混接结果校验（P305）', () => {
+  const BREP = Buffer.from('CASCADE Topology V1\nfake-brep\n', 'utf8')
+
+  function snapshot(overrides = {}) {
+    return {
+      shapeId: 'shape-1',
+      brepBase64: BREP.toString('base64'),
+      byteLength: BREP.length,
+      faceCount: 2,
+      edgeCount: 2,
+      vertexCount: 4,
+      solid: false,
+      valid: true,
+      area: 1,
+      bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+      mesh: {
+        positions: [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0],
+        normals: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1],
+        indices: [0, 1, 2, 0, 2, 3],
+        faceOfTriangle: [0, 0],
+      },
+      topology: {
+        solid: false,
+        faceAreas: [0.5, 0.5],
+        faceTriangleCounts: [1, 1],
+        edges: [
+          { points: [0, 0, 0, 1, 0, 0], faceIndices: [0, 1] },
+          { points: [1, 0, 0, 1, 1, 0], faceIndices: [0, 1] },
+        ],
+      },
+      ...overrides,
+    }
+  }
+
+  test('BlendEdge：常量 / 两端不同 / 变半径三种元数据都解码', () => {
+    const constant = parseBrepBlendEdgeResult({
+      ...snapshot(),
+      selectedEdgeCount: 1,
+      continuity: 'G1',
+      angularTolerance: 0.01,
+      radiusMode: 'constant',
+      radius: 0.1,
+    })
+    assert.equal(constant.continuity, 'G1')
+    assert.equal(constant.radiusMode, 'constant')
+    assert.equal(constant.radius, 0.1)
+
+    const two = parseBrepBlendEdgeResult({
+      ...snapshot(),
+      selectedEdgeCount: 1,
+      continuity: 'G1',
+      angularTolerance: 0.01,
+      radiusMode: 'two-radii',
+      startRadius: 0.02,
+      endRadius: 0.05,
+    })
+    assert.equal(two.startRadius, 0.02)
+    assert.equal(two.endRadius, 0.05)
+
+    const variable = parseBrepBlendEdgeResult({
+      ...snapshot(),
+      selectedEdgeCount: 1,
+      continuity: 'G2',
+      angularTolerance: 0.01,
+      radiusMode: 'variable',
+      radiusLaw: {
+        type: 'variable',
+        points: [
+          { t: 0, radius: 0.02 },
+          { t: 0.5, radius: 0.05 },
+          { t: 1, radius: 0.02 },
+        ],
+      },
+    })
+    assert.equal(variable.continuity, 'G2')
+    assert.equal(variable.radiusLaw?.points.length, 3)
+  })
+
+  test('BlendEdge：G3 / 缺半径 / 负变半径点都按协议错误拒绝', () => {
+    const base = {
+      ...snapshot(),
+      selectedEdgeCount: 1,
+      angularTolerance: 0.01,
+    }
+    const cases = [
+      { ...base, continuity: 'G3', radiusMode: 'constant', radius: 0.1 },
+      { ...base, continuity: 'G1', radiusMode: 'constant' },
+      { ...base, continuity: 'G1', radiusMode: 'two-radii', startRadius: 0.02 },
+      {
+        ...base,
+        continuity: 'G1',
+        radiusMode: 'variable',
+        radiusLaw: { type: 'variable', points: [{ t: 0, radius: -1 }] },
+      },
+      { ...base, continuity: 'G1', radiusMode: 'variable', radiusLaw: { type: 'variable', points: [] } },
+    ]
+    for (const value of cases) {
+      assert.throws(
+        () => parseBrepBlendEdgeResult(value),
+        (error: unknown) => sidecarCode(error) === 'sidecar-protocol-invalid',
+        JSON.stringify(value).slice(0, 160),
+      )
+    }
+  })
+
+  test('Surface Blend：G1/壳元数据解码；G2/面壳 sewn 矛盾/负误差拒绝', () => {
+    const valid = parseBrepBlendSurfaceResult({
+      ...snapshot(),
+      continuity: 'G1',
+      output: 'shell',
+      blendFaceCount: 1,
+      g0Error: 1e-5,
+      g1Error: 0.02,
+      sewn: true,
+      boundaryEdgeCount: 6,
+      sourceFaceCount: 2,
+      tolerance: 1e-4,
+    })
+    assert.equal(valid.continuity, 'G1')
+    assert.equal(valid.output, 'shell')
+    assert.equal(valid.g1Error, 0.02)
+    assert.equal(valid.blendFaceCount, 1)
+
+    const face = parseBrepBlendSurfaceResult({
+      ...snapshot(),
+      continuity: 'G0',
+      output: 'face',
+      blendFaceCount: 1,
+      g0Error: 1e-5,
+      g1Error: 0,
+      sewn: false,
+      boundaryEdgeCount: 2,
+      sourceFaceCount: 2,
+      tolerance: 1e-4,
+    })
+    assert.equal(face.output, 'face')
+    assert.equal(face.sewn, false)
+
+    const base = {
+      ...snapshot(),
+      continuity: 'G0',
+      output: 'shell',
+      blendFaceCount: 1,
+      g0Error: 1e-5,
+      g1Error: 0,
+      sewn: true,
+      boundaryEdgeCount: 2,
+      sourceFaceCount: 2,
+      tolerance: 1e-4,
+    }
+    const cases = [
+      { ...base, continuity: 'G2' },
+      { ...base, output: 'compound' },
+      { ...base, sewn: false },
+      { ...base, g1Error: -1 },
+      { ...base, blendFaceCount: 0 },
+      { ...base, boundaryEdgeCount: 1 },
+    ]
+    for (const value of cases) {
+      assert.throws(
+        () => parseBrepBlendSurfaceResult(value),
         (error: unknown) => sidecarCode(error) === 'sidecar-protocol-invalid',
         JSON.stringify(value).slice(0, 160),
       )

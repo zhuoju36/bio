@@ -1,7 +1,7 @@
-SERVER bio 最小 UI 已启动: http://127.0.0.1:5402
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5412
 PASS 演示服务就绪（无 binary）
 PASS 无 binary：GET /api/native/brep/status 200：200
-PASS 无 binary：available=false：{"ok":true,"available":false,"brepFillet":false,"meshToBrep":false,"reason":"原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。"}
+PASS 无 binary：available=false：{"ok":true,"available":false,"brepFillet":false,"brepBlend":false,"surfaceBlend":false,"meshToBrep":false,"surfaceNetwork":false,"reason":"原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。"}
 PASS 无 binary：brepFillet=false：false
 PASS 无 binary：原因含 BIO_OCCT_NATIVE_BIN 与构建指引
 PASS 无 binary：POST fillet-edges 503：503
@@ -12,10 +12,10 @@ PASS 无 binary：禁用原因含 brepFillet 与 BIO_OCCT_NATIVE_BIN：边圆角
 PASS 无 binary：0 pageerror
 PASS 能力表：native handshake 后 KernelCapabilities.brepFillet = true：true
 PASS native kernel 直调 filletBrepEdges：26 面 / valid：26 / true
-SERVER bio 最小 UI 已启动: http://127.0.0.1:5402
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5412
 PASS 演示服务就绪（有 binary：真实 sidecar）
 PASS 有 binary：native status 200：200
-PASS 有 binary：available=true：{"ok":true,"available":true,"binPath":"/tmp/bio-occt-sidecar-p269/bin/bio-occt-sidecar","occtVersion":"7.9.1","meshToBrep":true,"brepFillet":true}
+PASS 有 binary：available=true：{"ok":true,"available":true,"binPath":"/tmp/bio-occt-sidecar-p305/bin/bio-occt-sidecar","occtVersion":"7.9.1","meshToBrep":true,"brepFillet":true,"brepBlend":true,"surfaceBlend":true,"surfaceNetwork":true}
 PASS 有 binary：brepFillet=true（握手声明）
 PASS 有 binary：occtVersion 可读：7.9.1
 PASS wasm 文档内核：brepFillet 仍 false（能力表不随 binary 谎报）：{"feature":"brepFillet","available":false,"nativeOnly":true}
@@ -48,7 +48,7 @@ PASS 几何选择器：0/11 是同一条几何边 → selectedEdgeCount=1：1
 PASS 几何选择器：4 个选择器 → 2 条唯一边：200 / 2
 PASS 客户端显示 6 面盒体多重曲面
 PASS 有 binary：「边圆角」命令按能力启用：{"disabled":false,"title":"边圆角…（FilletEdge：选中多重曲面的边 → 半径 → 原生 BRepFilletAPI 预览并写回同一个对象；一条 undo，失败保留原对象（wasm 无此能力，只有原生 sidecar 声明 filletBrepEdges 时启用））","visible":true}
-PASS 边中点可投影到屏幕：{"x":596.9249451937665,"y":314.8002931774084}
+PASS 边中点可投影到屏幕：{"x":599.9668160036239,"y":321.66532906070256}
 PASS 真实鼠标点选多重曲面边：[{"objectId":"sf-1","edgeIndex":0,"kind":"poly-edge"}]
 PASS 选中边 → 命令打开半径对话框
 PASS 对话框有半径输入（data-geo-param=radius）
@@ -87,7 +87,7 @@ PASS 0 原生 dialog
     {
       "label": "无 binary：available=false",
       "pass": true,
-      "detail": "{\"ok\":true,\"available\":false,\"brepFillet\":false,\"meshToBrep\":false,\"reason\":\"原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。\"}"
+      "detail": "{\"ok\":true,\"available\":false,\"brepFillet\":false,\"brepBlend\":false,\"surfaceBlend\":false,\"meshToBrep\":false,\"surfaceNetwork\":false,\"reason\":\"原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。\"}"
     },
     {
       "label": "无 binary：brepFillet=false",
@@ -152,7 +152,7 @@ PASS 0 原生 dialog
     {
       "label": "有 binary：available=true",
       "pass": true,
-      "detail": "{\"ok\":true,\"available\":true,\"binPath\":\"/tmp/bio-occt-sidecar-p269/bin/bio-occt-sidecar\",\"occtVersion\":\"7.9.1\",\"meshToBrep\":true,\"brepFillet\":true}"
+      "detail": "{\"ok\":true,\"available\":true,\"binPath\":\"/tmp/bio-occt-sidecar-p305/bin/bio-occt-sidecar\",\"occtVersion\":\"7.9.1\",\"meshToBrep\":true,\"brepFillet\":true,\"brepBlend\":true,\"surfaceBlend\":true,\"surfaceNetwork\":true}"
     },
     {
       "label": "有 binary：brepFillet=true（握手声明）",
@@ -317,7 +317,7 @@ PASS 0 原生 dialog
     {
       "label": "边中点可投影到屏幕",
       "pass": true,
-      "detail": "{\"x\":596.9249451937665,\"y\":314.8002931774084}"
+      "detail": "{\"x\":599.9668160036239,\"y\":321.66532906070256}"
     },
     {
       "label": "真实鼠标点选多重曲面边",

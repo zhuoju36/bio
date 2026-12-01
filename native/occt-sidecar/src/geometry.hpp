@@ -110,6 +110,71 @@ UntrimFaceResult untrimBrepFace(const TopoDS_Shape& shape,
                                 const std::string& shapeId);
 
 /**
+ * BlendEdge（P305）的半径规律：常量 / 两端不同 / 沿边多点变半径。
+ *
+ * 三条规律都映射到 `BRepFilletAPI_MakeFillet` 的真实重载，不做近似：
+ *  - Constant → `Add(radius, edge)`；
+ *  - TwoRadii → `Add(R1, R2, edge)`（线性变化，只对有两个不同端点的边有效）；
+ *  - Variable → `Add(TColgp_Array1OfPnt2d{ (t, radius) … }, edge)`（t∈[0,1]，
+ *    首尾必须是 0/1；OCCT 用这些点插值半径规律）。
+ */
+struct BlendRadiusSpec {
+  enum class Kind { Constant, TwoRadii, Variable };
+  Kind kind = Kind::Constant;
+  double radius = 0.0;
+  double startRadius = 0.0;
+  double endRadius = 0.0;
+  /** (t, radius)，仅 Variable 使用；t 严格递增且在 [0,1]。 */
+  std::vector<std::pair<double, double>> points;
+};
+
+/**
+ * 边混接（BlendEdge，P305）。
+ *
+ * 与 `filletBrepEdges` 的区别不是"换一个名字"：本方法把
+ * `BRepFilletAPI_MakeFillet` 的 `SetContinuity`、两端不同半径、沿边变半径
+ * 三条真实能力接出来。`continuity` 是 `"G1"` / `"G2"`：
+ *  - `G1` → `SetContinuity(GeomAbs_C1, angularTolerance)`；
+ *  - `G2` → `SetContinuity(GeomAbs_C2, angularTolerance)`；
+ *  - 其它（C0/G3/CN）**明确拒绝**：圆角横截面本身只保证与支撑面相切，
+ *    OCCT 的 C2 指 fillet 曲面**内部**连续，不承诺到支撑面的曲率连续。
+ *
+ * 失败（闭合边给两端半径、半径过大、相邻圆角吞并、结果无效）一律可操作
+ * 错误原文，不返回半成品。
+ */
+BrepFilletResult blendBrepEdges(const TopoDS_Shape& shape,
+                                const std::vector<int>& edgeIndices,
+                                bool selectAllEdges,
+                                const BlendRadiusSpec& radii,
+                                const std::string& continuity,
+                                double angularTolerance,
+                                double deflection,
+                                int maxTriangles,
+                                const std::string& shapeId);
+
+/**
+ * 面混接（Surface Blend，P305）：两条边界边之间的 G0/G1 过渡面。
+ *
+ * 真正调用 `BRepOffsetAPI_MakeFilling`：每条边作为一条边界约束，G1 时把
+ * 该边唯一相邻面的相切约束一起加进去；两条边不连通的部分由 OCCT 自动补
+ * 自由边界。`output`：
+ *  - `"face"` → 只返回混接面（compound/face）；
+ *  - `"shell"` → 把混接面与输入形状缝合成一个壳/实体（默认）。
+ *
+ * `G1` 只接受**开放边界边**（相邻面恰好 1 张）：相邻面 2 张时"切到哪张面"
+ * 没有唯一解，明确拒绝，不静默挑一张；`G2` 明确拒绝（MakeFilling 虽然能加
+ * G2 约束，但本批没有对任意边界验证过误差，不承诺）。
+ */
+BrepFilletResult blendBrepSurfaces(const TopoDS_Shape& shape,
+                                   const std::vector<int>& edgeIndices,
+                                   const std::string& continuity,
+                                   const std::string& output,
+                                   double tolerance,
+                                   double deflection,
+                                   int maxTriangles,
+                                   const std::string& shapeId);
+
+/**
  * 把**几何边选择器**解析成 0 基边号（P269）。
  *
  * 文档里的 `topology.edges` 可能按"逐面导出"重复（一条几何边出现两次，
