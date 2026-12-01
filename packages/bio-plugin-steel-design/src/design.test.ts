@@ -160,3 +160,24 @@ test('S5 覆盖项：该构件整根跳过（8.4.2 有效截面法未实现）�
   assert.ok(skipped !== undefined)
   assert.match(skipped.reason, /S5/)
 })
+
+test('组合语义：envelope 组合不能沿杆长还原线荷载 → 显式跳过并给可操作原因（不线性累加）', () => {
+  const base = testDocument()
+  const document = {
+    ...base,
+    loadCombinations: base.loadCombinations.map((combination) => ({
+      ...combination,
+      kind: 'envelope' as const,
+    })),
+  } as typeof base
+  assert.throws(
+    () => runSteelDesign(fakeAnalysis({ document }), STATE),
+    (error: unknown) => {
+      assert.ok(error instanceof SteelDesignError)
+      assert.match(error.message, /全部被跳过/)
+      assert.match(error.message, /envelope/)
+      assert.match(error.message, /linear-add/)
+      return true
+    },
+  )
+})

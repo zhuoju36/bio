@@ -12,6 +12,7 @@ import { test } from 'node:test'
 import { frameAxes } from '@building-in-one/bio-struct-analysis'
 
 import {
+  combinationLineLoads,
   emptyDistributedLoad,
   sampleStationForces,
   sectionForcesFromTuple,
@@ -96,4 +97,72 @@ test('非法长度/站数显式失败', () => {
     }).ok,
     false,
   )
+})
+
+/* ───────────── 组合线荷载：只有 linear-add 能线性累加 ───────────── */
+
+/** 最小文档：两条线荷载工况 + 一条组合（kind 由用例决定）。 */
+function loadDocument(kind: 'linear-add' | 'envelope' | 'absolute-add' | 'srss') {
+  return {
+    patterns: [
+      {
+        id: 1,
+        name: '恒载',
+        kind: 'dead',
+        loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -1000 }],
+      },
+      {
+        id: 2,
+        name: '活载',
+        kind: 'live',
+        loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -2000 }],
+      },
+    ],
+    loadCases: [
+      { name: 'D', type: 'linear-static', loads: [{ pattern: '恒载' }], spec: { type: 'linear-static' } },
+      { name: 'L', type: 'linear-static', loads: [{ pattern: '活载' }], spec: { type: 'linear-static' } },
+    ],
+    loadCombinations: [{ name: 'C', kind, factors: { D: 1.2, L: 1.4 } }],
+  } as unknown as Parameters<typeof combinationLineLoads>[0]
+}
+
+const LOAD_AXES = frameAxes([0, 0, 0], [6, 0, 0])
+
+test('组合线荷载：linear-add 按系数线性累加（回归）', () => {
+  const result = combinationLineLoads(loadDocument('linear-add'), 1, 'C', LOAD_AXES)
+  assert.equal(result.failure, undefined)
+  // 1.2×(−1000) + 1.4×(−2000) = −4000 N/m。
+  assert.ok(Math.abs(result.load.qz1 + 4000) < 1e-12, `qz1=${result.load.qz1}`)
+  assert.ok(Math.abs(result.load.qz2 + 4000) < 1e-12)
+  assert.equal(result.load.explicit, true)
+})
+
+test('组合线荷载：envelope 不得直接线性累加 → 显式 failure，不返回假荷载', () => {
+  const result = combinationLineLoads(loadDocument('envelope'), 1, 'C', LOAD_AXES)
+  assert.ok(result.failure !== undefined, 'envelope 必须显式拒绝')
+  assert.match(result.failure, /envelope/)
+  assert.match(result.failure, /linear-add/)
+  // 不返回"看起来能用"的线性累加结果。
+  assert.equal(result.load.explicit, false)
+  assert.equal(result.load.qz1, 0)
+})
+
+test('组合线荷载：absolute-add 同样显式拒绝（逐分量绝对值不是线荷载叠加）', () => {
+  const result = combinationLineLoads(loadDocument('absolute-add'), 1, 'C', LOAD_AXES)
+  assert.ok(result.failure !== undefined)
+  assert.match(result.failure, /absolute-add/)
+  assert.equal(result.load.explicit, false)
+})
+
+test('组合线荷载：srss 显式拒绝（频域组合不落到静力线荷载）', () => {
+  const result = combinationLineLoads(loadDocument('srss'), 1, 'C', LOAD_AXES)
+  assert.ok(result.failure !== undefined)
+  assert.match(result.failure, /srss/)
+})
+
+test('组合线荷载：组合不存在时保留原行为（warning + 按无线荷载处理，不升级为 failure）', () => {
+  const result = combinationLineLoads(loadDocument('linear-add'), 1, '不存在', LOAD_AXES)
+  assert.equal(result.failure, undefined)
+  assert.equal(result.load.explicit, false)
+  assert.match(result.warnings.join('；'), /不在文档 loadCombinations/)
 })
