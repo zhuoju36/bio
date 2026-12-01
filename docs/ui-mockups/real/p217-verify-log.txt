@@ -1,4 +1,4 @@
-演示服务 PID=619919（端口 5278，数据 /tmp/p217-arch-data）
+演示服务 PID=642760（端口 5278，数据 /tmp/p217-arch-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5278
 PASS 演示服务就绪
 PASS API 初始化 2 个点：200
@@ -87,7 +87,12 @@ pt-1 → pt-2
 原生 sidecar 的临时 B 样条曲面：不写文档、不占 undo；关命令会释放 sidecar 曲面与进程。
 PASS 属性面板显示精度 3
 PASS 属性面板给出变换不适用原因
-FAIL 选中注释时移动命令禁用并说明移动引用点：移动…（输入 dx/dy/dz（m），一次批量更新 = 一条 undo；选中对象保留；无选择时进入选择）
+PASS 选中注释时移动命令仍可用（C1 selection 元数据）：移动…（输入 dx/dy/dz（m），一次批量更新 = 一条 undo；选中对象保留；无选择时进入选择）
+PASS 移动命令提示无选择时进入选择：移动…（输入 dx/dy/dz（m），一次批量更新 = 一条 undo；选中对象保留；无选择时进入选择）
+PASS 移动选择阶段保留注释作为候选：["an-1"]
+PASS 移动选择阶段说明标注对象不能移动：选中的 an-1 是标注对象，不能移动；请重新选择几何对象。
+PASS 注释选择阶段零写入：3 → 3
+PASS 取消后恢复注释选择
 截图 /tmp/p217-02-dimension.png
 PASS 编辑对话框预填精度 3
 PASS 编辑对话框预填偏移 dz 0.5
@@ -147,5 +152,5 @@ PASS 0 pageerror
 PASS 0 非预期 console error：[]
 PASS 0 原生 dialog
 
-端口：5278（BIO_PROFILE=arch-scheme） · 断言：88 / 89 · 失败：1
+端口：5278（BIO_PROFILE=arch-scheme） · 断言：94 / 94 · 失败：0
 截图目录：/tmp
