@@ -36,15 +36,19 @@ import { resolve, sep } from 'node:path'
 import { defineTool } from '@building-in-one/bio-sdk'
 import type { ToolDescriptor } from '@building-in-one/bio-sdk'
 
+import { resolveBundledOrDocsDir, resolvePackageRoot } from './runtime-paths.ts'
+
 /* ────────────────────────────── 常量与依赖 ────────────────────────────── */
 
 /**
- * 手册目录的默认位置：仓库 `docs/ai-tools`。
- *
- * 本文件在 `examples/bio-demo-web/src`（构建后 `dist`）——两者到仓库根都是
- * 三层，所以 `../../..` 在两个运行形态下都成立，不需要额外的配置注入。
+ * 手册目录的默认位置：优先 `BIO_AI_TOOLS_DIR` 与包内 `assets/ai-tools`，
+ * 仓库开发态回落到 `docs/ai-tools`（兼容源码运行与 `dist/` 构建产物）。
  */
-export const DEFAULT_MANUAL_DIR = resolve(import.meta.dirname, '../../..', 'docs', 'ai-tools')
+export const DEFAULT_MANUAL_DIR = resolveBundledOrDocsDir(
+  resolvePackageRoot(import.meta.url),
+  'ai-tools',
+  'BIO_AI_TOOLS_DIR',
+)
 
 /**
  * 单篇手册返回给模型的最大字符数。

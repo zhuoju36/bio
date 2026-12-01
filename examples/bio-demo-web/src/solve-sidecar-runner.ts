@@ -32,6 +32,7 @@ import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { SolveBackendError, nextSolveJobId } from './solve-backend.ts'
 import type { SolveBackendHooks, SolveBackendJob } from './solve-backend.ts'
+import { resolvePackageRoot, resolveSiblingScript } from './runtime-paths.ts'
 import {
   SOLVE_SIDECAR_CRASHED,
   SOLVE_SIDECAR_MAX_LINE_CHARS,
@@ -119,10 +120,10 @@ export class SolveSidecarBackend {
   #sequence = 0
 
   constructor(options: SolveSidecarOptions = {}) {
-    const script = options.sidecarScript ?? new URL('./solve-sidecar.ts', import.meta.url)
-    // 默认 cwd = examples/bio-demo-web（src 的上一级）：与 `node server.ts` 的
-    // 启动目录一致，相对路径（例如某些依赖的 fixture）不会因 spawn 而漂移。
-    this.#cwd = options.cwd ?? fileURLToPath(new URL('..', import.meta.url))
+    const script = options.sidecarScript ?? resolveSiblingScript(import.meta.url, 'solve-sidecar')
+    // 默认 cwd = 应用包根目录：与 `node server.ts` / `node dist/server.js` 的
+    // 包根目录一致，相对路径（例如某些依赖的 fixture）不会因 spawn 而漂移。
+    this.#cwd = options.cwd ?? resolvePackageRoot(import.meta.url)
     this.#scriptPath =
       typeof script === 'string'
         ? isAbsolute(script)
