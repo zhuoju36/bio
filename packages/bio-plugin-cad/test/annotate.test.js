@@ -1,9 +1,11 @@
 /**
- * 标注几何（P314）的纯逻辑测试。
+ * 标注几何的纯逻辑测试（P314 → P317）。
  *
- * 关键决策：标注不是伪造的 DXF DIMENSION，而是**真实图元**（LINE/ARC/TEXT）
- * 的组合。因此测试直接检查落下来的图元种类与测量文字，而不是某个 `dimension`
- * 字段。
+ * 关键决策（P317）：
+ *  - 线性/对齐标注是**一个真实的 DXF DIMENSION 图元**（dimType + 三个定义点）；
+ *  - 半径/直径/角度仍是 LINE/ARC/TEXT 组合（schema 暂无这些 DIMENSION 子类型）。
+ *
+ * 因此线性/对齐断言看 `dimType`/`points3d`/`text`，其余断言看落下的图元种类。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -29,35 +31,41 @@ test('数值文字：整数不带小数点、小数最多两位', () => {
   assert.equal(formatMeasurement(Number.POSITIVE_INFINITY), '—')
 })
 
-test('线性标注：尺寸线/两条界线/箭头/测量文字，全部落到标注层', () => {
+test('线性标注：一个真实 DIMENSION 图元（三个定义点 + 实测值 + 文字）', () => {
   const entities = buildLinearDimension({
     p1: [0, 0],
     p2: [100, 0],
     linePoint: [50, 40],
   })
-  assert.deepEqual(textOf(entities), ['100'])
-  assert.ok(entities.filter((entity) => entity.kind === 'line').length >= 5, '界线+尺寸线+箭头')
-  for (const entity of entities) assert.equal(entity.layer, ANNOTATION_LAYER)
-  const text = entities.find((entity) => entity.kind === 'text')
-  assert.ok(text.points[1] > 0, '文字在尺寸线上方（正偏移）')
+  assert.equal(entities.length, 1)
+  const [dimension] = entities
+  assert.equal(dimension.kind, 'dimension')
+  assert.equal(dimension.dimType, 'linear')
+  assert.equal(dimension.layer, ANNOTATION_LAYER)
+  assert.deepEqual(dimension.points3d, [0, 0, 0, 100, 0, 0, 50, 40, 0])
+  assert.equal(dimension.text, '100')
+  assert.equal(dimension.measurement, 100)
 })
 
 test('线性标注：长边决定量 X 还是量 Y；重合点构不成标注', () => {
   const vertical = buildLinearDimension({ p1: [0, 0], p2: [0, 200], linePoint: [50, 100] })
-  assert.deepEqual(textOf(vertical), ['200'])
+  assert.equal(vertical[0].text, '200')
   const horizontal = buildLinearDimension({ p1: [0, 0], p2: [300, 10], linePoint: [150, 100] })
-  assert.deepEqual(textOf(horizontal), ['300'])
+  assert.equal(horizontal[0].text, '300')
   assert.deepEqual(buildLinearDimension({ p1: [5, 5], p2: [5, 5], linePoint: [9, 9] }), [])
 })
 
-test('对齐标注：长度取两点距离（不是水平投影）', () => {
+test('对齐标注：dimType=aligned，长度取两点距离（不是水平投影）', () => {
   const entities = buildLinearDimension({
     p1: [0, 0],
     p2: [30, 40],
     linePoint: [-20, 20],
     aligned: true,
   })
-  assert.deepEqual(textOf(entities), ['50'])
+  assert.equal(entities[0].kind, 'dimension')
+  assert.equal(entities[0].dimType, 'aligned')
+  assert.equal(entities[0].text, '50')
+  assert.equal(entities[0].measurement, 50)
 })
 
 test('半径/直径：文字前缀与真实圆半径一致', () => {

@@ -103,6 +103,7 @@ const MODEL_SPACE_ONLY = new Set([
   'tool:arc',
   'tool:rectangle',
   'tool:polyline',
+  'tool:blockInsert',
   'tool:break',
   'tool:trim',
   'tool:extend',
@@ -143,6 +144,7 @@ const LAYOUT_SPACE_ONLY = new Set([
   'cmd:viewportFit',
   'cmd:layoutRename',
   'cmd:layoutDelete',
+  'cmd:layoutExport',
 ])
 
 /** 需要先选中一个视口才能执行的命令。 */
@@ -187,7 +189,15 @@ function disabledReasonOf(commandId, state) {
   if (state === null || state.ready !== true) return viewportNotReady()
   if (commandId === 'cmd:undo' && state.canUndo !== true) return t('cad.ribbon.undo.empty')
   if (commandId === 'cmd:redo' && state.canRedo !== true) return t('cad.ribbon.redo.empty')
-  if (commandId === 'cmd:explode' && !(state.selectedPolylines > 0)) {
+  if (commandId === 'cmd:blockCreate' && !(state.selected > 0)) return needSelection()
+  if (commandId === 'cmd:blockInsert' && !(state.blockCount > 0)) {
+    return '还没有块定义：先选中图元用「创建块」'
+  }
+  if (
+    commandId === 'cmd:explode' &&
+    !(state.selectedPolylines > 0) &&
+    !(state.selectedBlocks > 0)
+  ) {
     return t('cad.ribbon.explode.need-polyline')
   }
   if (commandId === 'cmd:clipboardPaste' && state.clipboard !== true) return '剪贴板为空：先复制图元'

@@ -4,6 +4,7 @@
  * 全是纯函数，因此可以被 Node 的单元测试覆盖——
  * 绘图工具最容易错的地方（弧的圆心、角度区间、中点）都在这里。
  */
+import { dimensionBounds, dimensionDistance } from '../dimensions.js'
 
 /** 两点距离。 */
 export function distance(x1, y1, x2, y2) {
@@ -199,6 +200,17 @@ export function distanceToEntity(entity, x, y) {
     case 'text':
       if (p.length < 2) return Infinity
       return Math.hypot(x - p[0], y - p[1])
+    case 'dimension':
+      // DIMENSION 没有 `points`：命中距离由展开后的显示几何给出。
+      return dimensionDistance(entity, x, y)
+    case 'insert': {
+      // INSERT 的显示几何是块定义展开（preview 由视口维护）。
+      let best = Infinity
+      for (const piece of entity.preview ?? []) {
+        best = Math.min(best, distanceToEntity(piece, x, y))
+      }
+      return best
+    }
     default:
       return Infinity
   }
@@ -306,6 +318,10 @@ export function angleInArcRange(angle, startAngle, endAngle) {
  * @returns `{ minX, minY, maxX, maxY } | null`
  */
 export function entityBounds(entity) {
+  if (entity.kind === 'dimension') return dimensionBounds(entity)
+  if (entity.kind === 'insert') {
+    return boundsOfPieces(entity.preview ?? [])
+  }
   const points = entity.points ?? []
   let minX = Infinity
   let minY = Infinity
@@ -327,6 +343,25 @@ export function entityBounds(entity) {
     if (x > maxX) maxX = x
     if (y < minY) minY = y
     if (y > maxY) maxY = y
+    seen = true
+  }
+  return seen ? { minX, minY, maxX, maxY } : null
+}
+
+/** 一组显示 piece 的合并包围盒（块插入用）。 */
+function boundsOfPieces(pieces) {
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  let seen = false
+  for (const piece of pieces) {
+    const bounds = entityBounds(piece)
+    if (bounds === null) continue
+    minX = Math.min(minX, bounds.minX)
+    minY = Math.min(minY, bounds.minY)
+    maxX = Math.max(maxX, bounds.maxX)
+    maxY = Math.max(maxY, bounds.maxY)
     seen = true
   }
   return seen ? { minX, minY, maxX, maxY } : null
