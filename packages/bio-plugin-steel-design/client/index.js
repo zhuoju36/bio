@@ -20,6 +20,7 @@
 
 import { openExportDialog, openGroupsDialog, openMemberPickerDialog, openPreferencesDialog } from './dialogs.js'
 import { openSteelResultsDialog, runSteelDesign } from './panel.js'
+import { registerSteelUtilizationProvider } from './result-color.js'
 import { ensureStyles } from './ui.js'
 
 export const PLUGIN_ID = 'bio-plugin-steel-design'
@@ -72,6 +73,11 @@ export default {
     }
     ensureStyles(api)
     const disposers = []
+    // P326：把「每构件包络最大 D/C」注册成基础视口的**通用结果云图**。
+    // 基础结构插件只认 `result-color.js` 的公开契约，不 import 本插件；
+    // 禁用本插件后客户端模块不加载，这个 provider 自然消失（基础视口回到
+    // 普通构件色）。注册在前：功能区第一次 sync 就能出现「结果云图」按钮。
+    disposers.push(registerSteelUtilizationProvider())
     disposers.push(
       api.shell.registerRibbonTab({
         id: STEEL_TAB_ID,
