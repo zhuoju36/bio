@@ -8,6 +8,7 @@ import type {
   DraftDocument,
   DraftEntity,
   DraftGroup,
+  DraftLayerColor,
   DraftLayout,
   DraftLoop,
   DraftQuery,
@@ -19,6 +20,8 @@ import type {
 interface RawDrawing {
   readonly format: 'dxf' | 'dwg'
   readonly layers: readonly string[]
+  /** P325：图层颜色（后端给 `{name, aci?, rgb}`）。 */
+  readonly layerColors?: readonly RawLayerColor[]
   readonly entities: readonly RawEntity[]
   readonly bbox: readonly [number, number, number, number] | null
   readonly skipped: number
@@ -27,6 +30,14 @@ interface RawDrawing {
   readonly layouts?: readonly RawLayout[]
   readonly xrefs?: readonly RawXref[]
   readonly groups?: readonly RawGroup[]
+}
+
+/** 后端返回的图层颜色（P325）。 */
+interface RawLayerColor {
+  readonly name?: unknown
+  readonly aci?: unknown
+  /** `#rrggbb`（后端总是给；索引色已按 ACAD 标准色表换算） */
+  readonly rgb?: unknown
 }
 
 interface RawEntity {
@@ -419,6 +430,39 @@ function toLayouts(value: unknown): readonly DraftLayout[] {
   return layouts
 }
 
+/** `#rrggbb`（大小写都收，统一成小写）。 */
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/
+
+/**
+ * 图层颜色（P325）：坏条目单丢，图层本身不受影响。
+ *
+ * 降级口径与其它后端字段一致——**颜色坏了丢颜色，不丢图层**：图纸还是能打开，
+ * 该层回落到默认色板。`aci` 非法时只丢 `aci`，`rgb` 仍然可用。
+ */
+function toLayerColors(value: unknown): readonly DraftLayerColor[] {
+  if (!Array.isArray(value)) return []
+  const colors: DraftLayerColor[] = []
+  const seen = new Set<string>()
+  for (const entry of value) {
+    if (entry === null || typeof entry !== 'object') continue
+    const raw = entry as RawLayerColor
+    if (typeof raw.name !== 'string' || raw.name === '') continue
+    if (typeof raw.rgb !== 'string' || !HEX_COLOR.test(raw.rgb)) continue
+    if (seen.has(raw.name)) continue
+    seen.add(raw.name)
+    const aci =
+      typeof raw.aci === 'number' && Number.isInteger(raw.aci) && raw.aci >= 1 && raw.aci <= 255
+        ? raw.aci
+        : undefined
+    colors.push({
+      name: raw.name,
+      rgb: raw.rgb.toLowerCase(),
+      ...(aci === undefined ? {} : { aci }),
+    })
+  }
+  return colors
+}
+
 /** 外部参照：名字/路径是硬字段，缺一个就丢该项。 */
 function toXrefs(value: unknown): readonly DraftXref[] {
   if (!Array.isArray(value)) return []
@@ -499,6 +543,7 @@ export function createDocumentFromJson(json: string): DraftDocument {
   return {
     format: raw?.format === 'dwg' ? 'dwg' : 'dxf',
     layers: Array.isArray(raw?.layers) ? raw.layers.filter((name) => typeof name === 'string') : [],
+    layerColors: toLayerColors(raw?.layerColors),
     bbox: toBBox(raw?.bbox ?? null),
     skipped: typeof raw?.skipped === 'number' && Number.isFinite(raw.skipped) ? raw.skipped : 0,
     ...(insunits === undefined ? {} : { insunits }),
@@ -594,6 +639,7 @@ export function createDraftService(backend: DraftBackend): DraftService {
       if (input.entities.length === 0) throw new Error('没有可写出的图元')
       const json = JSON.stringify({
         layers: input.layers,
+        ...(input.layerColors === undefined ? {} : { layerColors: input.layerColors }),
         entities: input.entities.map(entityToJson),
         ...(input.blocks === undefined ? {} : { blocks: input.blocks.map(blockToJson) }),
         ...(input.layouts === undefined ? {} : { layouts: input.layouts }),
@@ -615,6 +661,7 @@ export function createDraftService(backend: DraftBackend): DraftService {
 export function createMemoryBackend(drawing: {
   format?: 'dxf' | 'dwg'
   layers?: readonly string[]
+  layerColors?: readonly DraftLayerColor[]
   entities: readonly DraftEntity[]
   insunits?: number
   blocks?: readonly DraftBlock[]
@@ -631,6 +678,7 @@ export function createMemoryBackend(drawing: {
   const payload: RawDrawing = {
     format: drawing.format ?? 'dxf',
     layers: drawing.layers ?? [...new Set(entities.map((e) => e.layer))],
+    ...(drawing.layerColors === undefined ? {} : { layerColors: drawing.layerColors }),
     entities,
     // `RawEntity` 的 loops 是后端宽类型（内层是 number[]），computeBBox 只读
     // 前两个分量；形状在运行时校验，这里用收窄断言而不是复制一份类型。

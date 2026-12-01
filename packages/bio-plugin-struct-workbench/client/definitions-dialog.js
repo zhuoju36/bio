@@ -32,6 +32,7 @@
  * 保存成功（应用/确定）后不再问。
  */
 
+import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 
 import {
@@ -190,7 +191,7 @@ function messageOf(error) {
 export function createDialogFrame(api, options) {
   // P155：确认统一走平台消息对话框（api.ui.confirm），不再退回原生 confirm。
   const confirmFn = resolveConfirm(api, options.confirm)
-  const handle = api.openDialog({
+  const handle = openWorkbenchDialog(api, {
     id: options.id,
     title: options.title,
     // P155：尺寸统一走档位（compact/standard/wide/xwide），不再让每个调用方
@@ -383,8 +384,8 @@ function renderDefinitionList(frame, definitions, usage, kind, currentId, onSele
  * @returns {object | undefined} 平台对话框句柄；宿主不支持编辑时返回 undefined
  */
 export function openMaterialDialog(api, options = {}) {
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
-    throw new Error('openMaterialDialog 需要 api.openDialog：请在客户端插件 facade 上转发平台对话框能力。')
+  if (!canOpenDialog(api)) {
+    throw new Error('openMaterialDialog 需要对话框能力（api.openDialogShell / api.openDialog）：请在客户端插件 facade 上转发平台对话框能力。')
   }
   const source = resolveSource(api, options)
   if (source === undefined || typeof source.definitions !== 'function' || typeof source.saveMaterial !== 'function') {
@@ -951,8 +952,8 @@ async function resolveShapes(input) {
  * @returns {object | undefined} 平台对话框句柄；宿主不支持编辑时返回 undefined
  */
 export function openSectionDialog(api, options = {}) {
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
-    throw new Error('openSectionDialog 需要 api.openDialog：请在客户端插件 facade 上转发平台对话框能力。')
+  if (!canOpenDialog(api)) {
+    throw new Error('openSectionDialog 需要对话框能力（api.openDialogShell / api.openDialog）：请在客户端插件 facade 上转发平台对话框能力。')
   }
   const source = resolveSource(api, options)
   if (source === undefined || typeof source.definitions !== 'function' || typeof source.saveSection !== 'function') {

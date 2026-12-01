@@ -506,6 +506,14 @@ interface DialogRecord {
   readonly description: HTMLElement
   readonly errorStrip: HTMLElement
   readonly statusStrip: HTMLElement
+  /**
+   * 打开窗口前的焦点元素（P325）。
+   *
+   * 关闭后把焦点还给它：Ribbon 按钮 / 模型树行 / 属性输入框都是"打开了一个
+   * 窗口"的位置，焦点不回去键盘用户就得从头 Tab 过来。窗口从别处被打开时
+   * 这里是 null（不抢焦点）。
+   */
+  readonly opener: HTMLElement | null
   readonly resizeTarget: DialogResizeTarget | null
   /** 窗口壳自己创建的原语句柄（关闭时释放 DOM/监听/样式引用计数）。 */
   readonly primitives: readonly PrimitiveHandle[]
@@ -786,6 +794,7 @@ export function openDialog(options: DialogOptions): DialogHandle {
     description,
     errorStrip,
     statusStrip,
+    opener,
     resizeTarget,
     primitives: [closeButton],
     restoreFocus,
@@ -1143,7 +1152,7 @@ function closeRecord(
   if (record.backdrop !== null) record.backdrop.remove()
   record.root.remove()
 
-  // 4) 从注册表/叠放顺序删除
+  // 5) 从注册表/叠放顺序删除
   dialogs.delete(record.options.id)
   stack = stack.filter((id) => id !== record.options.id)
   if (dialogs.size === 0) teardownLayer()

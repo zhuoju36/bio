@@ -32,6 +32,7 @@
  * DOM 只在 `openDxfExportDialog` 里。
  */
 
+import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 
 /** 平台对话框 id（同一时刻只开一个）。 */
@@ -388,7 +389,7 @@ export function openDxfExportDialog(options = {}) {
   const downloadFile = options.downloadFile
   const formatIssues =
     typeof options.formatIssues === 'function' ? options.formatIssues : () => ''
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+  if (!canOpenDialog(api)) {
     return Promise.resolve({ exported: false, available: false })
   }
   if (client === null || typeof client !== 'object' || typeof client.exportDxf !== 'function') {
@@ -419,7 +420,7 @@ export function openDxfExportDialog(options = {}) {
   }
 
   try {
-    handle = api.openDialog({
+    handle = openWorkbenchDialog(api, {
       id: DXF_EXPORT_DIALOG_ID,
       title: t('workbench.dxfExport.title'),
       size: 'standard',

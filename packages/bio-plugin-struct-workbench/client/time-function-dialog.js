@@ -25,6 +25,7 @@
  * 服务端错误原样显示在 footer，**不关闭窗口**。
  */
 
+import { canOpenDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 
 import { TIME_SERIES_KIND_OPTIONS, createTableEditor } from './case-dialog.js'
@@ -369,9 +370,9 @@ export function renderTimeFunctionPreview(doc, host, draft, kit) {
  *   `timeFunction` 给出时打开后直接选中该函数（模型树点击行用）。
  */
 export function openTimeFunctionDialog(api, options = {}) {
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+  if (!canOpenDialog(api)) {
     throw new Error(
-      'openTimeFunctionDialog 需要 api.openDialog：请在客户端插件 facade 上转发平台对话框能力。',
+      'openTimeFunctionDialog 需要对话框能力（api.openDialogShell / api.openDialog）：请在客户端插件 facade 上转发平台对话框能力。',
     )
   }
   const source =

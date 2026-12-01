@@ -25,6 +25,7 @@
  * Node 测试用 `dom-stub.js` 的替身文档即可驱动。
  */
 
+import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 import { createDialogKit } from './load-editor-dialog.js'
 
@@ -162,7 +163,7 @@ export function unlockDialogText(description) {
  * @returns {Promise<{ available: boolean, confirmed: boolean, error?: unknown }>}
  */
 export function openUnlockDialog(api, run) {
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+  if (!canOpenDialog(api)) {
     return Promise.resolve({ available: false, confirmed: false })
   }
   const description = describeResultSet(run)
@@ -187,7 +188,7 @@ export function openUnlockDialog(api, run) {
   }
 
   try {
-    handle = api.openDialog({
+    handle = openWorkbenchDialog(api, {
       id: UNLOCK_DIALOG_ID,
       title: t('workbench.lock.unlock'),
       size: 'standard',

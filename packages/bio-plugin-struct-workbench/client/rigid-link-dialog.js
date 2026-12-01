@@ -24,6 +24,7 @@
  * 这一点，避免用户把"绑了 6 个自由度"误读成"刚接传弯矩"。
  */
 
+import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 
 import { createDialogKit, ensureDialogFormStyles, messageOf } from './load-editor-dialog.js'
@@ -125,8 +126,8 @@ export function rigidLinkMaskPayload(value) {
  * }} [options]
  */
 export function openRigidLinkDialog(api, options = {}) {
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
-    throw new Error('openRigidLinkDialog 需要 api.openDialog：请在客户端插件 facade 上转发平台对话框能力。')
+  if (!canOpenDialog(api)) {
+    throw new Error('openRigidLinkDialog 需要对话框能力（api.openDialogShell / api.openDialog）：请在客户端插件 facade 上转发平台对话框能力。')
   }
   const source =
     options.source ??
@@ -186,7 +187,7 @@ export function openRigidLinkDialog(api, options = {}) {
   let closed = false
   let saving = false
 
-  const handle = api.openDialog({
+  const handle = openWorkbenchDialog(api, {
     id: RIGID_LINK_DIALOG_ID,
     title: editing ? `编辑刚性连接 #${String(link?.id ?? '?')}` : '新建刚性连接',
     ...DIALOG_SIZE,

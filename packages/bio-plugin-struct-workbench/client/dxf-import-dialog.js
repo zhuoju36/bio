@@ -40,6 +40,7 @@
  * 里；Node 测试用 `dom-stub.js` 驱动。
  */
 
+import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 import { toDisplayLength, toSILengthFromMillimetres } from './units.js'
 
@@ -648,7 +649,7 @@ export function openDxfImportDialog(options = {}) {
     typeof options.formatIssues === 'function'
       ? options.formatIssues
       : () => ''
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+  if (!canOpenDialog(api)) {
     return Promise.resolve({ imported: false, available: false })
   }
   if (client === null || typeof client !== 'object' || typeof client.importDxf !== 'function') {
@@ -685,7 +686,7 @@ export function openDxfImportDialog(options = {}) {
   }
 
   try {
-    handle = api.openDialog({
+    handle = openWorkbenchDialog(api, {
       id: DXF_IMPORT_DIALOG_ID,
       title: t('workbench.dxf.title'),
       size: 'xwide',

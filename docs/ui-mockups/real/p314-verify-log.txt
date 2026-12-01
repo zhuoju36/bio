@@ -64,7 +64,7 @@ PASS 另存为写出真实 DXF 文件：/tmp/p314-acc-data/drafts/p314-plan.dxf
 PASS 落盘 DXF 非空：63332 bytes
 PASS 另存为后当前文件路径更新：p314-plan.dxf
 PASS 另存为成功后对话框关闭
-PASS 保存写回当前真实文件：1796141928479.6501 → 1796141928878.7297
+PASS 保存写回当前真实文件：1796142692653.0317 → 1796142693034.129
 PASS 保存后路径不变
 PASS 打开对话框列出图纸目录里的 DXF：1
 PASS 打开成功后对话框关闭
@@ -72,7 +72,7 @@ PASS 打开后当前文件 = 选中文件
 PASS 打开后图纸有图元：92
 PASS 打开缺失文件给出可操作错误：图纸不存在：/tmp/p314-acc-data/drafts/missing-file.dxf。请把 DXF 放进图纸目录（/tmp/p314-acc-data/drafts），或先用「另存为」保存一张。
 PASS 附着参照对话框列出图纸目录文件：1
-PASS 外部参照真实附着成功：[{"id":"xref-1","name":"p314-plan.dxf","path":"/tmp/p314-acc-data/drafts/p314-plan.dxf","mtime":"2026-12-01T16:18:48.879Z","missing":false,"visible":true,"entityCount":92}]
+PASS 外部参照真实附着成功：[{"id":"xref-1","name":"p314-plan.dxf","path":"/tmp/p314-acc-data/drafts/p314-plan.dxf","mtime":"2026-12-01T16:31:33.034Z","missing":false,"visible":true,"entityCount":92}]
 PASS 外部参照读到真实图元：92
 PASS 外部参照路径是真实文件：/tmp/p314-acc-data/drafts/p314-plan.dxf
 PASS 卸载参照（只隐藏）
@@ -108,7 +108,7 @@ PASS 删除当前布局后回到模型空间：model
 PASS 属性面板显示图层下拉
 PASS 属性面板改图层生效：墙
 PASS 属性面板改文字内容生效
-PASS CAD 客户端 AI 工具 = 62 个：62
+PASS CAD 客户端 AI 工具 = 63 个：63
 PASS AI 工具有 cad.create_entities
 PASS AI 工具有 cad.annotate
 PASS AI 工具有 cad.layers

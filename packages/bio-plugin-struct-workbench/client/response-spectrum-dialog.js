@@ -27,6 +27,7 @@
  * 派生层同一份实现。服务端错误原样显示在 footer，**不关闭窗口**。
  */
 
+import { canOpenDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 
 import { createDialogFrame, setSubmitEnabled } from './definitions-dialog.js'
@@ -196,8 +197,8 @@ export function responseSpectrumSummary(spectrum, usageCount = 0) {
  * @param {{source?: object, spectrum?: object, confirm?: Function, onSaved?: Function}} [options]
  */
 export function openResponseSpectrumDialog(api, options = {}) {
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
-    throw new Error('openResponseSpectrumDialog 需要 api.openDialog：请在客户端插件 facade 上转发平台对话框能力。')
+  if (!canOpenDialog(api)) {
+    throw new Error('openResponseSpectrumDialog 需要对话框能力（api.openDialogShell / api.openDialog）：请在客户端插件 facade 上转发平台对话框能力。')
   }
   const source =
     options.source ?? (api.structWorkbench !== null && typeof api.structWorkbench === 'object'

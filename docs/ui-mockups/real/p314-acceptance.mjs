@@ -804,7 +804,8 @@ async function main() {
     const tools = await page.evaluate(() =>
       (window.__draftTools?.list() ?? []).map((tool) => ({ name: tool.name, impact: tool.impact })),
     )
-    expect(tools.length === 62, 'CAD 客户端 AI 工具 = 62 个', String(tools.length))
+    // P325 起 = 63：新增 cad.set_layer_color（图层颜色成为图纸文档数据）。
+    expect(tools.length === 63, 'CAD 客户端 AI 工具 = 63 个', String(tools.length))
     for (const name of [
       'cad.create_entities',
       'cad.annotate',

@@ -59,6 +59,7 @@
  * `api` 上的既有能力）。
  */
 
+import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
 import { openDxfExportDialog, exportSummaryOf } from './dxf-export-dialog.js'
 import { openS2kExportDialog, s2kExportSummaryOf } from './s2k-export-dialog.js'
@@ -1194,9 +1195,9 @@ function dialogButton(doc, label, { primary = false, className = '' } = {}) {
  * `finish` 幂等，取消/关闭/确认三条路径只会 settle 一次。
  */
 function openDialogOrUndefined(api, options) {
-  if (typeof api?.openDialog !== 'function') return undefined
+  if (!canOpenDialog(api)) return undefined
   try {
-    return api.openDialog(options)
+    return openWorkbenchDialog(api, options)
   } catch (error) {
     return { error }
   }

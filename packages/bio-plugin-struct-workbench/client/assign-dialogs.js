@@ -29,6 +29,7 @@
  * 复用 `properties.js` 的 `parseAngleInput` / `parseMillimetreInput`。
  */
 
+import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 import { SURFACE_BEHAVIOR_LABELS } from './labels.js'
 import { createDialogKit } from './load-editor-dialog.js'
@@ -420,7 +421,7 @@ export function supportsOfNodes(document, nodeIds, nodes) {
  * @returns {Promise<object | undefined>} 成功 `{ ok: true, ... }`；取消 undefined
  */
 async function openAssignDialog(api, spec) {
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+  if (!canOpenDialog(api)) {
     api?.notify?.(t('workbench.assign.dialog-unavailable'), 'error')
     return undefined
   }
@@ -431,7 +432,7 @@ async function openAssignDialog(api, spec) {
   })
   let handle
   try {
-    handle = api.openDialog({
+    handle = openWorkbenchDialog(api, {
       id: spec.id,
       title: spec.title,
       size: spec.size ?? 'standard',
