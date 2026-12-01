@@ -30,12 +30,18 @@ import type {
   NativeControlNet,
   NativeFaceResult,
   NativeMeshBrepResult,
+  NativeMatchSurfaceResult,
   NativeNetworkSurfaceResult,
   NativeSidecarCapabilities,
   NativeSidecarHandshake,
   NativeSurfaceResult,
 } from './protocol.ts'
-import type { CreateBsplineSurfaceSpec, NativeBodyTessellationOptions } from './client.ts'
+import type {
+  CreateBsplineSurfaceSpec,
+  NativeBodyTessellationOptions,
+  NativeMatchSurfaceNet,
+  NativeMatchSurfaceSpec,
+} from './client.ts'
 
 const HANDSHAKE_CAPS: NativeSidecarCapabilities = {
   status: true,
@@ -52,6 +58,7 @@ const HANDSHAKE_CAPS: NativeSidecarCapabilities = {
   blendBrepEdges: false,
   blendBrepSurfaces: false,
   networkSurface: true,
+  matchSurface: true,
   brepImport: true,
   brepExport: true,
   stlExport: true,
@@ -334,7 +341,8 @@ describe('NativeOcctKernel 能力表', () => {
       // 避免每次新增 native-only 能力都手工改这份数组（旧写法在 main 上已经过期）。
       assert.deepEqual(caps.nativeOnly, [...NATIVE_ONLY_FEATURES])
       assert.equal(caps.surfaceFillet, false)
-      assert.equal(caps.surfaceMatch, false)
+      // P306：surfaceMatch 由握手 matchSurface 推导（当前 HANDSHAKE_CAPS=true）。
+      assert.equal(caps.surfaceMatch, true)
       // P274：surfaceNetwork 由握手 networkSurface 推导（当前 HANDSHAKE_CAPS=true）。
       assert.equal(caps.surfaceNetwork, true)
       assert.equal(kernel.version, 'occt@7.9.1-test')
@@ -1187,6 +1195,136 @@ describe('NativeOcctKernel 曲线网建面（P274 surfaceNetwork）', () => {
         kernel.buildNetworkSurface({ curves: [[[0, 0, 0], [1, 0, 0]], [[0, 1, 0], [1, 1, 0]]] }),
         expectKernelError('solid-kernel-unavailable'),
       )
+    } finally {
+      await kernel.close()
+    }
+  })
+})
+
+describe('NativeOcctKernel 曲面匹配（P306 surfaceMatch）', () => {
+  const matchResult: NativeMatchSurfaceResult = {
+    shapeId: 'shape-match-1',
+    bytes: Uint8Array.from([1, 2, 3]),
+    byteLength: 3,
+    faceCount: 1,
+    edgeCount: 4,
+    vertexCount: 4,
+    solid: false,
+    valid: true,
+    area: 1,
+    bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+    mesh: {
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]),
+      normals: new Float32Array(12),
+      indices: Uint32Array.from([0, 1, 2, 0, 2, 3]),
+      faceOfTriangle: Uint32Array.from([0, 0]),
+      edges: [],
+    },
+    topology: {
+      solid: false,
+      faceAreas: [1],
+      faceTriangleCounts: [2],
+      edges: [],
+    },
+    surfaceType: 'bspline',
+    degreeU: 2,
+    degreeV: 1,
+    poles: [
+      [[0, 0, 0], [0, 1, 0]],
+      [[1, 0, 0], [1, 1, 0]],
+      [[2, 0, 0], [2, 1, 0]],
+    ],
+    sourceSide: 'v0',
+    targetSide: 'v1',
+    continuity: 'G1',
+    orientation: 'forward',
+    changed: true,
+    deviation: {
+      samples: 33,
+      maxPosition: 1e-15,
+      maxNormalAngleDeg: 0,
+      maxCurvatureDelta: 1e-15,
+      positionTolerance: 1e-6,
+      angleToleranceDeg: 1e-3,
+      curvatureTolerance: 1e-4,
+    },
+    matchedEdge: [
+      [0, 0, 0],
+      [1, 0, 0],
+    ],
+    targetEdge: [
+      [0, 1, 0],
+      [1, 1, 0],
+    ],
+  }
+  const net: NativeMatchSurfaceNet = {
+    poles: [
+      [[0, 0, 0], [0, 1, 0]],
+      [[1, 0, 0], [1, 1, 0]],
+      [[2, 0, 0], [2, 1, 0]],
+    ],
+    degreeU: 2,
+    degreeV: 1,
+  }
+  const spec: NativeMatchSurfaceSpec = {
+    source: net,
+    target: net,
+    sourceSide: 'v0',
+    targetSide: 'v1',
+    continuity: 'G1',
+    samples: 17,
+  }
+
+  test('握手声明 matchSurface：surfaceMatch=true 且委托传输层', async () => {
+    const { transport } = makeTransport()
+    let calls = 0
+    const extended: NativeOcctKernelTransport = {
+      ...transport,
+      async matchSurface(_sessionId, spec) {
+        calls += 1
+        assert.equal(spec.continuity, 'G1')
+        assert.equal(spec.sourceSide, 'v0')
+        assert.equal(spec.targetSide, 'v1')
+        return matchResult
+      },
+    }
+    const kernel = await NativeOcctKernel.open(extended)
+    try {
+      assert.equal(kernel.capabilities.surfaceMatch, true)
+      const result = await kernel.matchSurface(spec)
+      assert.equal(result.orientation, 'forward')
+      assert.equal(result.poles.length, 3)
+      assert.equal(result.deviation.maxPosition, 1e-15)
+      assert.equal(calls, 1)
+    } finally {
+      await kernel.close()
+    }
+  })
+
+  test('握手未声明 matchSurface：surfaceMatch=false 且明确拒绝', async () => {
+    const { transport } = makeTransport()
+    const degraded: NativeOcctKernelTransport = {
+      ...transport,
+      async start() {
+        return handshake({ matchSurface: false })
+      },
+    }
+    const kernel = await NativeOcctKernel.open(degraded)
+    try {
+      assert.equal(kernel.capabilities.surfaceMatch, false)
+      await assert.rejects(kernel.matchSurface(spec), expectKernelError('solid-kernel-unavailable'))
+    } finally {
+      await kernel.close()
+    }
+  })
+
+  test('传输层缺失 matchSurface：能力仍按握手，但调用明确拒绝', async () => {
+    const { transport } = makeTransport()
+    const { matchSurface: _omitted, ...withoutMatch } = transport
+    const kernel = await NativeOcctKernel.open(withoutMatch)
+    try {
+      assert.equal(kernel.capabilities.surfaceMatch, true)
+      await assert.rejects(kernel.matchSurface(spec), expectKernelError('solid-kernel-unavailable'))
     } finally {
       await kernel.close()
     }

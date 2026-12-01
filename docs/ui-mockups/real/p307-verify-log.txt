@@ -1,7 +1,7 @@
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5407
 PASS 演示服务就绪（无 binary）
 PASS 无 binary：GET /api/native/brep/status 200：200
-PASS 无 binary：available=false：{"ok":true,"available":false,"brepFillet":false,"brepUntrim":false,"meshToBrep":false,"surfaceNetwork":false,"reason":"原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。"}
+PASS 无 binary：available=false：{"ok":true,"available":false,"brepFillet":false,"brepUntrim":false,"brepBlend":false,"surfaceBlend":false,"meshToBrep":false,"surfaceNetwork":false,"surfaceMatch":false,"reason":"原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。"}
 PASS 无 binary：brepUntrim=false：false
 PASS 无 binary：原因含 BIO_OCCT_NATIVE_BIN 与构建指引
 PASS 无 binary：POST untrim-face 503：503
@@ -13,7 +13,7 @@ PASS 无 binary：0 pageerror
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5407
 PASS 演示服务就绪（有 binary：真实 sidecar）
 PASS 有 binary：native status 200：200
-PASS 有 binary：available=true：{"ok":true,"available":true,"binPath":"/tmp/bio-occt-sidecar-p307/bin/bio-occt-sidecar","occtVersion":"7.9.1","meshToBrep":true,"brepFillet":true,"brepUntrim":true,"surfaceNetwork":true}
+PASS 有 binary：available=true：{"ok":true,"available":true,"binPath":"/tmp/bio-occt-sidecar-p307f/bin/bio-occt-sidecar","occtVersion":"7.9.1","meshToBrep":true,"brepFillet":true,"brepUntrim":true,"brepBlend":true,"surfaceBlend":true,"surfaceNetwork":true,"surfaceMatch":true}
 PASS 有 binary：brepUntrim=true（握手声明）
 PASS 有 binary：occtVersion 可读：7.9.1
 PASS wasm 文档内核：brepUntrim 仍 false（能力表不随 binary 谎报）：{"feature":"brepUntrim","available":false,"nativeOnly":true}
@@ -77,10 +77,13 @@ PASS 有 binary：0 原生 dialog
 P307 面级 Untrim 验收：72/72 通过，0 失败
 
 
-===== 回归（2026-12-01，本 worktree 实测） =====
+===== P305/P306 合并后最终验证（2026-12-01）=====
+p305 66/66 PASS（BlendEdge/Surface Blend 真机）
+p306 59/59 PASS（MatchSrf 真机 native 模式）
+p307 72/72 PASS（面级 Untrim 真机）
 p257 77/77 PASS
 p290 67/67 PASS
-p293 PASS（pageerror 0 / 非预期 console error 0）
-p296 111/111 PASS
-p235 73/73 PASS（首次运行因异步 undo 徽标时序抖动 70/73；原始 f1e034ab 源码基线也 73/73，复跑 73/73）
-p266 51/53 + FATAL（既有问题：提示行 chip 选择器在 P235/P301 后已不存在；暂存本批全部改动、用 f1e034ab 原始源码复跑结果相同 51/53 + FATAL，与本批无关）
+p296 114/114 PASS
+p235 73/73 PASS
+工具手册/index：192 工具 / 14 主题
+客户端工具表：106 条；ribbon 命令：216 条

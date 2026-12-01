@@ -136,6 +136,7 @@ node native/occt-sidecar/scripts/package-sidecar.mjs --version 0.1.0
 | `blendBrepEdges` | `{sessionId, bytesBase64, continuity:'G1'\|'G2', radius\|radiusLaw, edgeIndices?/edgeSelectors?/selectAll?, angularTolerance?, deflection?}` | 边混接新 BRep 快照（P305，见 [p305-blend.md](p305-blend.md)） |
 | `blendBrepSurfaces` | `{sessionId, bytesBase64, continuity:'G0'\|'G1', output:'shell'\|'face', edgeIndices?/edgeSelectors?（恰好 2 条）, tolerance?, deflection?}` | 面混接快照（P305，见 [p305-blend.md](p305-blend.md)） |
 | `networkSurface` | `{sessionId, curves[2..4][points], uCount?, tolerance?, deflection?}` | B 样条面 BRep 快照（P274，见 [p274-network-surface.md](p274-network-surface.md)） |
+| `matchSurface` | `{sessionId, source, target, sourceSide, targetSide, continuity, samples?, deflection?}` | 匹配后的极点/快照/实测偏差（P306，见 [p306-match-srf.md](p306-match-srf.md)） |
 | `createBody` | `{sessionId, kind, size, position?}` | `{bodyId, faceCount, mass}`（K3） |
 | `booleanBody` | `{sessionId, op, a, b}` | `{bodyId, faceCount, mass}`（K3） |
 | `transformBody` | `{sessionId, bodyId, translate?, rotate?, scale?}` | `{bodyId, faceCount, mass}`（K3） |

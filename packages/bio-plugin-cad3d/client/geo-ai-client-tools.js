@@ -233,14 +233,18 @@ import {
   buildJoinPayload,
   buildNetworkSurfacePayload,
   buildOffsetSurfacePayload,
+  buildMatchSurfacePatch,
   buildPolySurfacePayload,
   buildSewPayload,
   buildShellSurfacePayload,
   buildTrimCurvePayload,
+  matchSurfaceReport,
   resolveNetworkSurfaceSpec,
+  resolveSurfaceMatchSpec,
   resolveTrimCutterPolygons,
   surfaceEditReason,
   surfaceBlendReason,
+  surfaceMatchReason,
   surfaceHistoryReason,
   surfaceNetworkReason,
   surfacePolyBlendReason,
@@ -2825,6 +2829,92 @@ async function networkSurface(session, nativeSurfaceSession, getKernelState, get
   if (snapshot.valid === true) extra.valid = true
   if (typeof snapshot.mode === 'string') extra.mode = snapshot.mode
   return surfaceHistoryValue(created, id, extra)
+}
+
+async function matchSurface(
+  session,
+  nativeSurfaceSession,
+  getKernelState,
+  getNativeSurfaceState,
+  args,
+) {
+  const loaded = documentForTool(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  for (const [field, value] of [
+    ['sourceId', args.sourceId],
+    ['targetId', args.targetId],
+  ]) {
+    if (typeof value !== 'string' || value === '') return fail(`${field} 必须是非空对象 id。`)
+    const object = findObject(document, value)
+    if (object === undefined) {
+      return fail(`${field} 引用的对象 ${value} 不存在；请先用 cad.list_objects 查看可用 id。`)
+    }
+    if (!isNurbsSurfaceObject(object)) {
+      return fail(
+        `${field} 引用的 ${value} 是 ${object.kind}，不是 NURBS 控制网面（nurbs-surface）；` +
+          '曲面匹配只改控制网极点，不接受参数曲面/多重曲面。',
+      )
+    }
+  }
+  if (args.sourceId === args.targetId) {
+    return fail('sourceId 与 targetId 不能是同一个对象（匹配需要一条目标边）。')
+  }
+  const synthetic = surfaceSelectionState(document, [args.sourceId, args.targetId])
+  const reason = surfaceMatchReason(
+    synthetic,
+    kernelStateOf(getKernelState),
+    nativeSurfaceStateOf(getNativeSurfaceState),
+  )
+  if (reason !== null) return fail(reason)
+  const resolved = resolveSurfaceMatchSpec(synthetic, {
+    continuity: args.continuity,
+    sourceSide: args.sourceSide,
+    targetSide: args.targetSide,
+  })
+  if (resolved.ok !== true) return fail(resolved.message)
+  if (nativeSurfaceSession === null || typeof nativeSurfaceSession.matchSurface !== 'function') {
+    return fail('原生曲面会话尚未就绪：无法执行曲面匹配，请稍后重试。')
+  }
+  const result = await nativeSurfaceSession.matchSurface(resolved.spec)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const snapshot = result.snapshot
+  const patch = buildMatchSurfacePatch(resolved.source, snapshot)
+  if (patch.ok !== true) return fail(patch.message)
+  const deviation = isRecord(snapshot.deviation) ? snapshot.deviation : {}
+  const extra = {
+    sourceId: resolved.source.id,
+    targetId: resolved.target.id,
+    continuity: resolved.spec.continuity,
+    sourceSide: resolved.spec.sourceSide,
+    targetSide: resolved.spec.targetSide,
+    orientation: snapshot.orientation,
+    changed: snapshot.changed === true,
+    ...(Number.isFinite(deviation.maxPosition) ? { maxPosition: deviation.maxPosition } : {}),
+    ...(Number.isFinite(deviation.maxNormalAngleDeg)
+      ? { maxNormalAngleDeg: deviation.maxNormalAngleDeg }
+      : {}),
+    ...(Number.isFinite(deviation.maxCurvatureDelta)
+      ? { maxCurvatureDelta: deviation.maxCurvatureDelta }
+      : {}),
+    summary: matchSurfaceReport(snapshot),
+  }
+  if (snapshot.changed === false) {
+    const state = stateOf(session)
+    return ok(changeValue(state?.document, state?.history, [], extra))
+  }
+  // keepTarget=false：在同一条 undo 里更新源面并删除目标对象。删除受引用保护，
+  // 被其它对象引用时服务端拒绝，整条事务零写入（不会出现"源面改了、目标没删"）。
+  const keepTarget = args.keepTarget !== false
+  const result2 = keepTarget
+    ? await session.update(resolved.source.id, patch.patch)
+    : await session.script([
+        { op: 'update', patches: [{ id: resolved.source.id, patch: patch.patch }] },
+        { op: 'delete', ids: [resolved.target.id] },
+      ])
+  if (result2?.ok !== true) return passthrough(result2 ?? {})
+  if (typeof session.select === 'function' && keepTarget) session.select(resolved.source.id)
+  return surfaceHistoryValue(result2, resolved.source.id, extra)
 }
 
 async function filletPolysurfaceEdges(session, brepSession, getKernelState, args) {
@@ -5584,6 +5674,52 @@ export function createCadClientTools(options = {}) {
       impact: 'reversible',
       execute: (args) =>
         networkSurface(session, nativeSurfaceSession, getKernelState, getNativeSurfaceState, args),
+    }),
+    define({
+      name: 'cad.match_surface',
+      title: '曲面匹配（原生 MatchSrf）',
+      description:
+        '把 1 个非有理 NURBS 控制网面（sourceId）的边界按 G0/G1/G2 精确匹配到另一个 NURBS 面（targetId）的边界。' +
+        '两侧沿边次数/极点数目必须相同（G1/G2 还需跨边界方向同规格），否则返回原文原因、不做近似；' +
+        '成功后只改源面极点（一条 undo），keepTarget=false 时同一条 undo 里删除目标对象。' +
+        '结果带实测偏差：最大缝隙（米）、法向夹角（度）、主曲率差（1/m）。',
+      parameters: {
+        sourceId: {
+          type: 'string',
+          required: true,
+          description: '被匹配/修改的 NURBS 控制网面 id（nurbs-surface）',
+        },
+        targetId: {
+          type: 'string',
+          required: true,
+          description: '目标 NURBS 控制网面 id（nurbs-surface，保持不改）',
+        },
+        sourceSide: {
+          type: 'string',
+          enum: ['u0', 'u1', 'v0', 'v1'],
+          required: true,
+          description: '源面的边界边：四条自然等参边之一',
+        },
+        targetSide: {
+          type: 'string',
+          enum: ['u0', 'u1', 'v0', 'v1'],
+          required: true,
+          description: '目标面的边界边：四条自然等参边之一',
+        },
+        continuity: {
+          type: 'string',
+          enum: ['G0', 'G1', 'G2'],
+          required: true,
+          description: '连续级别：G0 位置 / G1 切向 / G2 曲率',
+        },
+        keepTarget: {
+          type: 'boolean',
+          description: '是否保留目标面（缺省 true；false = 同一条 undo 里删除目标对象）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) =>
+        matchSurface(session, nativeSurfaceSession, getKernelState, getNativeSurfaceState, args),
     }),
     define({
       name: 'cad.fillet_polysurface_edges',

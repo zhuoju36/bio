@@ -57,6 +57,7 @@ function fakeTransport(): NativeOcctKernelTransport {
       blendBrepEdges: true,
       blendBrepSurfaces: true,
       networkSurface: true,
+      matchSurface: true,
       brepImport: false,
       brepExport: false,
       stlExport: false,

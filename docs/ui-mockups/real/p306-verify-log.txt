@@ -1,0 +1,73 @@
+演示服务 PID=811274（端口 5431，数据 /tmp/p306-arch-data，native=/tmp/bio-occt-sidecar-p307f/bin/bio-occt-sidecar）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5431
+页面已加载：三维视口 + 几何面板
+PASS HTTP 建源面（4×4 / 双 3 度）→ 200：200
+PASS 源面 id 是 sf- 前缀：sf-1
+PASS 源面创建是一条 undo：创建 NURBS 曲面
+PASS HTTP 建目标面 → 200：200
+PASS 目标面 id 是 sf- 前缀：sf-2
+PASS 建两张面 = 两条 undo（服务端历史）：2
+PASS 源面初始边界在 y=3：[0,3,0]
+PASS status 报告 surfaceMatch=true：{"available":true,"surfaceMatch":true}
+PASS native：匹配曲面命令可用：匹配曲面…（MatchSrf：选中 2 个非有理 NURBS 控制网面（第一个 = 被修改的源面，第二个 = 目标面），把源面边界按 G0/G1/G2 精确匹配到目标边界；只支持沿边同规格（G1/G2 还需跨边界同规格），其它显式拒绝；失败零写入，成功改源面极点（一条 undo））
+PASS 选中 2 个 NURBS 面：匹配命令可用：匹配曲面…（MatchSrf：选中 2 个非有理 NURBS 控制网面（第一个 = 被修改的源面，第二个 = 目标面），把源面边界按 G0/G1/G2 精确匹配到目标边界；只支持沿边同规格（G1/G2 还需跨边界同规格），其它显式拒绝；失败零写入，成功改源面极点（一条 undo））
+PASS 对话框说明带源/目标对象 id：匹配曲面
+
+把 sf-1（nurbs-surface） 的边界匹配到 sf-2（nurbs-surface） 的边界。
+
+✕
+
+只支持非有理 NURBS 控制网面，且两侧沿边次数/极点数目相同（G1/G2 还需跨边界方向同规格）：匹配直接复
+PASS 对话框列出 G0/G1/G2
+PASS 对话框说明一条 undo
+PASS 对话框有 data-geo-param=continuity
+PASS 对话框有 data-geo-param=sourceSide
+PASS 对话框有 data-geo-param=targetSide
+PASS 对话框有 data-geo-param=keepTarget
+截图 /tmp/p306-01-match-dialog.png
+PASS G0 undo 标签 = 更新 NURBS 曲面：更新 NURBS 曲面
+PASS G0：源面 V=1 边界整行极点对齐目标边界（y=4、z=0）：[3,4,0]
+PASS G0：第二行极点不动（只对齐位置）：[0,2,0]
+PASS G0 toast 报告连续级别与一条 undo：已匹配 sf-1 ← sf-2：G0 位置匹配 V=1 边 ← V=0 边：最大缝隙 4.965e-16 m（G0 只对齐位置，法向夹角 63.434949°）。；目标面保留；一条 undo。
+PASS undo 成功：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"
+PASS undo：源面边界恢复 y=3：[0,3,0]
+PASS redo 成功：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"
+PASS redo：边界重新对齐 y=4
+PASS G1：边界仍对齐 y=4：[0,4,0]
+PASS G1：第二行极点 = 目标第二行（y=3.75、z=0.5）：[0,3.75,0.5]
+PASS G1 toast 报告切向匹配：已匹配 sf-1 ← sf-2：G1 切向匹配 V=1 边 ← V=0 边：最大缝隙 4.965e-16 m，法向夹角 0°。；目标面保留；一条 undo。
+截图 /tmp/p306-02-matched-g1.png
+PASS 页面会话建 G2 用源/目标面
+PASS cad.match_surface G2 → ok：{"ok":true,"value":{"ids":["sf-3"],"created":1,"history":{"canUndo":true,"canRedo":false,"depth":7,"undoLabel":"更新 NURBS 曲面"},"id":"sf-3","sourceId":"sf-3","targetId":"sf-4","continuity":"G2","sourceS
+PASS AI 结果回连续级别 G2："G2"
+PASS AI 结果回实测最大缝隙 < 1e-9：4.965068306494546e-16
+PASS AI 结果回主曲率差 < 1e-9：8.881784197001252e-16
+PASS G2 一条 undo：更新 NURBS 曲面
+PASS G2 历史深度 +1：7
+PASS G2：第三行极点 = 目标第三行（y=3、z=1）：[0,3,1]
+PASS 页面会话建 3×3 源面
+PASS 规格不同：AI 工具明确失败：{"ok":false,"error":"无法精确匹配边界：v1 沿 U 方向为 3 个极点 / 2 度，v0 沿 U 方向为 4 个极点 / 3 度；精确 G0 要求沿边次数与极点数目都相同（本实现不做升阶/节点插入）。"}
+PASS 规格不同：返回可操作原文（含极点/次数）：无法精确匹配边界：v1 沿 U 方向为 3 个极点 / 2 度，v0 沿 U 方向为 4 个极点 / 3 度；精确 G0 要求沿边次数与极点数目都相同（本实现不做升阶/节点插入）。
+PASS 失败零写入（历史深度不变）：8
+PASS 失败：源面极点不变：[0,2,0]
+PASS 页面会话建 keepTarget 用源/目标面
+PASS keepTarget=false：仍是一条 undo：11
+PASS keepTarget=false：toast 明示目标面已删除：已匹配 sf-6 ← sf-7：G1 切向匹配 V=1 边 ← V=0 边：最大缝隙 4.965e-16 m，法向夹角 0°。；目标面已删除（同一条 undo）；一条 undo。
+PASS keepTarget=false：源面已匹配
+PASS undo：源面边界恢复且目标面回来
+PASS POST /api/native/surface/match → 200：200
+PASS HTTP snapshot 带边选择
+PASS HTTP snapshot 带 4×4 匹配后极点：4
+PASS HTTP snapshot 带实测缝隙：4.965068306494546e-16
+PASS HTTP 非法边 → 400：400
+PASS HTTP 400 带 field=sourceSide：sourceSide
+PASS HTTP 有理曲面 → 400：400
+PASS HTTP 规格不同 → 422：422
+PASS HTTP 422 保留 sidecar 原文：无法精确匹配边界：v1 沿 U 方向为 3 个极点 / 2 度，v0 沿 U 方向为 4 个极点 / 3 度；精确 G0 要求沿边次数与极点数目都相同（本实现不做升阶/节点插入）。
+PASS 0 pageerror
+PASS 0 非预期 console error：[]
+PASS 0 原生 dialog
+PASS 无额外 4xx/5xx 响应
+
+结果：59/59 PASS，0 FAIL
+模式：native（/tmp/bio-occt-sidecar-p307f/bin/bio-occt-sidecar）

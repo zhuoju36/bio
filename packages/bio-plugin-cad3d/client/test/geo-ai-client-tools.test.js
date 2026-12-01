@@ -3,7 +3,7 @@
  * （Node，无 DOM / 无 three）。
  *
  * 重点钉住：
- *  - 工具表 105 条（52 + 阶段 4 的 25 条网格/SDF + 阶段 5 的 20 条曲面/多重曲面/块 + P294 的 2 条 DXF + P305 的 2 条混接 + P307 的面级反修剪）、
+ *  - 工具表 106 条（52 + 阶段 4 的 25 条网格/SDF + 阶段 5 的 20 条曲面/多重曲面/块 + P294 的 2 条 DXF + P305 的 2 条混接 + P306 的 1 条曲面匹配 + P307 的面级反修剪）、
  *    全部 `cad.*`、impact 分类与必填参数形状；
  *  - 创建类工具走哪个会话 API、请求体长什么样、返回值是不是只有摘要；
  *  - 删除与 `cad.import_3dm` 的 `impact` 必须是 `irreversible`（确认由注册表/
@@ -685,13 +685,13 @@ async function call(byName, name, args) {
 
 /* ───────────────────────── 工具表形状 ───────────────────────── */
 
-test('工具表：105 条、全部 cad.*、字段形状符合 ClientToolDescriptor', () => {
+test('工具表：106 条、全部 cad.*、字段形状符合 ClientToolDescriptor', () => {
   const { tools } = table({ session: createMockSession() })
   assert.equal(
     tools.length,
-    105,
-    105,
-    `工具数应为 105（102 + P305 的 2 条混接工具 + P307 的面级反修剪），实际 ${tools.length}`,
+    106,
+    106,
+    `工具数应为 106（102 + P305 的 2 条混接工具 + P306 的曲面匹配 + P307 的面级反修剪），实际 ${tools.length}`,
   )
   for (const tool of tools) {
     assert.equal(typeof tool.name, 'string')
@@ -766,6 +766,7 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
       'cad.offset_surface',
       'cad.shell_surface',
       'cad.network_surface',
+      'cad.match_surface',
       'cad.fillet_polysurface_edges',
       'cad.blend_polysurface_edges',
       'cad.blend_polysurface_surfaces',
@@ -905,6 +906,7 @@ test('工具表：名称清单稳定，impact 按“可恢复性”分类', () =
     'cad.offset_surface',
     'cad.shell_surface',
     'cad.network_surface',
+    'cad.match_surface',
     'cad.fillet_polysurface_edges',
     'cad.blend_polysurface_edges',
     'cad.blend_polysurface_surfaces',
@@ -1020,6 +1022,13 @@ test('参数表：必填项按工具语义声明（ParamShape 的 required）', 
   assert.deepEqual(requiredOf('cad.offset_surface'), ['distance', 'objectId'])
   assert.deepEqual(requiredOf('cad.shell_surface'), ['objectId', 'thickness'])
   assert.deepEqual(requiredOf('cad.network_surface'), ['curveIds'])
+  assert.deepEqual(requiredOf('cad.match_surface'), [
+    'continuity',
+    'sourceId',
+    'sourceSide',
+    'targetId',
+    'targetSide',
+  ])
   assert.deepEqual(requiredOf('cad.fillet_polysurface_edges'), ['edgeIndices', 'objectId', 'radius'])
   // 阶段 4：多重曲面。
   assert.deepEqual(requiredOf('cad.get_polysurface'), ['objectId'])
@@ -3993,7 +4002,7 @@ test('纯度：无 window/document 也能导入并执行（不访问 DOM）', as
   assert.equal(typeof globalThis.document, 'undefined')
   const session = createMockSession({ document: makeMeshDocument() })
   const { tools, byName } = table({ session, meshSession: createMockMeshSession() })
-  assert.equal(tools.length, 105)
+  assert.equal(tools.length, 106)
   const result = await call(byName, 'cad.get_state')
   assert.equal(result.ok, true)
   assert.equal(result.value.units, 'm')

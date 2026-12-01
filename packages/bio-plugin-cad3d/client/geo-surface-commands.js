@@ -56,6 +56,11 @@ import {
   sampleCurveObject,
 } from './geo-model.js'
 import { normalizeCPlane } from './geo-cplane.js'
+import {
+  isNurbsSurfaceObject,
+  nurbsSurfaceNativeSpec,
+  poleGridShape,
+} from './geo-nurbs-surface.js'
 
 /** 曲面编辑操作（与内核 `GeoBrepSurfaceOpKind` 一致）。 */
 export const SURFACE_EDIT_KINDS = Object.freeze(['sew', 'trim'])
@@ -1257,6 +1262,316 @@ export function buildNetworkSurfacePayload(snapshot) {
   }
 }
 
+/* ─────────────────────── 曲面匹配（P306 MatchSrf） ─────────────────────── */
+
+/**
+ * P306：曲面匹配命令 id。
+ *
+ * `cad3d.surface.match` 是真实入口（按 native 握手 `matchSurface` 启用/禁用）；
+ * P257 登记的 `cad3d.surface.match-srf` 保持**始终禁用**（p257 验收按它断言
+ * native 阻塞），文案指向新入口，不再伪造第二个可点按钮。
+ */
+export const SURFACE_MATCH_COMMAND_ID = 'cad3d.surface.match'
+export const SURFACE_MATCH_LEGACY_COMMAND_ID = 'cad3d.surface.match-srf'
+
+/** 四条自然边界等参边（未修剪 B 样条面没有任意裁剪边）。 */
+export const SURFACE_MATCH_SIDES = Object.freeze(['v0', 'v1', 'u0', 'u1'])
+
+/** 匹配连续级别；G2 只在两侧跨边界方向同规格时可精确做到。 */
+export const SURFACE_MATCH_CONTINUITIES = Object.freeze(['G0', 'G1', 'G2'])
+
+const SURFACE_MATCH_SIDE_LABELS = Object.freeze({
+  v0: 'V=0 边',
+  v1: 'V=1 边',
+  u0: 'U=0 边',
+  u1: 'U=1 边',
+})
+
+const SURFACE_MATCH_CONTINUITY_LABELS = Object.freeze({
+  G0: 'G0 位置',
+  G1: 'G1 切向',
+  G2: 'G2 曲率',
+})
+
+/** 边/连续级别的中文标签（对话框 select 用；值仍是契约枚举）。 */
+export function surfaceMatchSideLabel(side) {
+  return SURFACE_MATCH_SIDE_LABELS[side] ?? String(side)
+}
+
+export function surfaceMatchContinuityLabel(continuity) {
+  return SURFACE_MATCH_CONTINUITY_LABELS[continuity] ?? String(continuity)
+}
+
+/**
+ * 匹配选择：恰好 2 个 `nurbs-surface`（第一个 = 被修改的源面，第二个 = 目标面）。
+ *
+ * 与 NetworkSrf 的选择分层一致：命令层只判数量/类型，几何规格（次数/极点是否
+ * 同规格、能不能精确匹配）由 native sidecar 判定并返回可操作 422。
+ */
+export function surfaceMatchSelection(geoState) {
+  const document = geoState?.document
+  const ids = Array.isArray(geoState?.selectedIds)
+    ? geoState.selectedIds
+    : typeof geoState?.selectedId === 'string'
+      ? [geoState.selectedId]
+      : []
+  const surfaces = []
+  const others = []
+  const missing = []
+  for (const id of ids) {
+    const object = findObject(document, id)
+    if (object === undefined) missing.push(String(id))
+    else if (isNurbsSurfaceObject(object)) surfaces.push(object)
+    else others.push(object)
+  }
+  return { surfaces, others, missing }
+}
+
+/**
+ * MatchSrf 为什么不可用；可用时返回 null。
+ *
+ * 与 NetworkSrf 同口径：只看原生 sidecar 实际声明的 `matchSurface`（不看 wasm
+ * 内核）。没有 binary / 旧构建时禁用，`disabledReason` 带 `surfaceMatch` 与
+ * native 原文，命令不发请求、不伪造匹配。
+ */
+export function surfaceMatchReason(geoState, kernelState, nativeState) {
+  if (geoState?.busy === true) return '正在执行几何操作，请稍候。'
+  if (geoState?.loaded !== true) {
+    if (typeof geoState?.lastError === 'string' && geoState.lastError !== '') {
+      return geoState.lastError
+    }
+    return '几何文档尚未加载。'
+  }
+  // kernelState 不参与判断：匹配完全走原生 sidecar，wasm 内核是否 ready
+  // 与它无关；保留形参只为与其它命令工厂同签名。
+  void kernelState
+  const native = nativeState?.nativeStatus ?? nativeState ?? null
+  if (native === null || native === undefined) {
+    return '正在读取原生曲面匹配能力（surfaceMatch；首次查询可能启动 native sidecar）…'
+  }
+  if (native.available !== true || native.surfaceMatch !== true) {
+    const detail =
+      typeof native.reason === 'string' && native.reason.trim() !== ''
+        ? native.reason.trim()
+        : 'native sidecar 未报告可用的 matchSurface 能力。'
+    return (
+      '曲面匹配（MatchSrf）需要原生 OCCT 能力 surfaceMatch（wasm 后端恒为 false，' +
+      '只有 native sidecar 握手声明 matchSurface 才可用）；当前不可用：' +
+      detail
+    )
+  }
+  return null
+}
+
+/**
+ * 当前选择 + 选项 → 原生 `matchSurface` 请求体。
+ *
+ * 只支持**非有理 NURBS 控制网面**（`nurbs-surface`）：精确匹配依赖极点整行就是
+ * 边界等参曲线的控制点；参数曲面（拉伸/旋转/放样…）没有可改的控制网，显式
+ * 拒绝而不是把边界采样后拟合成一张"看起来匹配"的面。
+ *
+ * @param {object} geoState `geoSession.getState()`
+ * @param {{continuity?: 'G0'|'G1'|'G2', sourceSide?: string, targetSide?: string}} [options]
+ */
+export function resolveSurfaceMatchSpec(geoState, options = {}) {
+  const continuity = options.continuity ?? 'G1'
+  const sourceSide = options.sourceSide ?? 'v0'
+  const targetSide = options.targetSide ?? 'v0'
+  if (!SURFACE_MATCH_CONTINUITIES.includes(continuity)) {
+    return fail(
+      `连续级别必须是 G0/G1/G2（收到 ${String(continuity)}）。`,
+      'surface-edit-invalid',
+    )
+  }
+  for (const [field, side] of [
+    ['源边', sourceSide],
+    ['目标边', targetSide],
+  ]) {
+    if (!SURFACE_MATCH_SIDES.includes(side)) {
+      return fail(
+        `${field}必须是 u0/u1/v0/v1（曲面四条自然边界等参曲线；收到 ${String(side)}）。`,
+        'surface-edit-invalid',
+      )
+    }
+  }
+  const { surfaces, others, missing } = surfaceMatchSelection(geoState)
+  if (missing.length > 0) return fail('选中的对象已不存在，请重新选择。', 'surface-edit-invalid')
+  if (others.length > 0) {
+    return fail(
+      `曲面匹配只接受 NURBS 控制网面（nurbs-surface）；选中的 ${String(others[0].id)} 是 ` +
+        `${String(others[0].kind)}。参数曲面（拉伸/旋转/放样/补面/多重曲面）没有可改的控制网，` +
+        '本命令不做采样拟合，请改用 NURBS 曲面。',
+      'surface-edit-invalid',
+    )
+  }
+  if (surfaces.length !== 2) {
+    return fail(
+      `曲面匹配需要恰好 2 个 NURBS 控制网面（当前 ${surfaces.length} 个）：先选被匹配/修改的` +
+        '源面，再选目标面。',
+      'surface-edit-invalid',
+    )
+  }
+  const [source, target] = surfaces
+  for (const object of surfaces) {
+    if (object.weights !== undefined) {
+      return fail(
+        `曲面 ${object.id} 是有理（加权）NURBS 曲面；精确匹配只支持非有理控制网` +
+          '（有理权值会改变极点与边界控制点的对应关系），请先移除权值。',
+        'surface-edit-invalid',
+      )
+    }
+  }
+  const sourceSpec = nurbsSurfaceNativeSpec(source)
+  const targetSpec = nurbsSurfaceNativeSpec(target)
+  if (sourceSpec === null || targetSpec === null) {
+    return fail(
+      '控制网数据不完整（缺极点/次数，或极点网格不是矩形）；请先修复曲面再匹配。',
+      'surface-edit-invalid',
+    )
+  }
+  return {
+    ok: true,
+    spec: { source: sourceSpec, target: targetSpec, sourceSide, targetSide, continuity },
+    source,
+    target,
+  }
+}
+
+/**
+ * 建议一组边界：按两侧边界极点的端点+中点距离找最贴近的一对（含反向）。
+ *
+ * 只是**对话框默认值**，不是匹配结论：两侧极点数量不同、端点距离一样近时
+ * 给出空对象（让用户自己选）。选错也只会导致 sidecar 明确拒绝或匹配到别的边，
+ * 不会静默改坏几何——真正的判定始终在原生侧。
+ */
+export function suggestMatchSides(source, target) {
+  const boundaryOf = (object, side) => {
+    const poles = object?.poles
+    const shape = poleGridShape(poles)
+    if (shape === null) return null
+    const points = []
+    if (side === 'v0' || side === 'v1') {
+      const column = side === 'v0' ? 0 : shape.columns - 1
+      for (let u = 0; u < shape.rows; u += 1) points.push(poles[u][column])
+    } else {
+      const row = side === 'u0' ? 0 : shape.rows - 1
+      for (let v = 0; v < shape.columns; v += 1) points.push(poles[row][v])
+    }
+    return points
+  }
+  const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+  let best = null
+  for (const sourceSide of SURFACE_MATCH_SIDES) {
+    const left = boundaryOf(source, sourceSide)
+    if (left === null) continue
+    for (const targetSide of SURFACE_MATCH_SIDES) {
+      const right = boundaryOf(target, targetSide)
+      if (right === null || right.length !== left.length) continue
+      let forward = 0
+      let reversed = 0
+      for (let index = 0; index < left.length; index += 1) {
+        forward += distance(left[index], right[index])
+        reversed += distance(left[index], right[right.length - 1 - index])
+      }
+      const cost = Math.min(forward, reversed)
+      if (best === null || cost < best.cost) {
+        best = { sourceSide, targetSide, cost }
+      }
+    }
+  }
+  return best
+}
+
+/**
+ * 原生匹配快照 → 源曲面的 update 补丁（只改极点，行列/次数不变）。
+ *
+ * 匹配只改极点，文档里的节点向量是 clamped 均匀生成、与极点数量绑定，因此
+ * 一条 `update({poles})` 即可写回（一条 undo）。网格/面积/BRep 由原生会话按
+ * 新极点重建；服务端不写文档。
+ */
+export function buildMatchSurfacePatch(source, snapshot) {
+  if (!isRecord(snapshot)) {
+    return fail('曲面匹配需要原生快照（poles/brepBase64/网格）。', 'surface-edit-invalid')
+  }
+  if (typeof snapshot.brepBase64 !== 'string' || snapshot.brepBase64 === '') {
+    return fail('原生匹配快照缺少 brepBase64；无法持久化精确 B-Rep。', 'surface-edit-invalid')
+  }
+  if (snapshot.valid !== true) {
+    return fail('原生匹配快照 valid 不为 true；不能把无效面写进文档。', 'surface-edit-invalid')
+  }
+  const poles = snapshot.poles
+  const shape = poleGridShape(poles)
+  if (shape === null) {
+    return fail('原生匹配快照的 poles 不是矩形网格。', 'surface-edit-invalid')
+  }
+  const sourceShape = poleGridShape(source?.poles)
+  if (
+    sourceShape !== null &&
+    (shape.rows !== sourceShape.rows || shape.columns !== sourceShape.columns)
+  ) {
+    return fail(
+      `原生匹配结果的极点网格（${shape.rows} × ${shape.columns}）与源曲面 ` +
+        `（${sourceShape.rows} × ${sourceShape.columns}）不一致；匹配不应改变极点数量。`,
+      'surface-edit-invalid',
+    )
+  }
+  const cloned = []
+  for (let u = 0; u < poles.length; u += 1) {
+    const row = poles[u]
+    if (!Array.isArray(row) || row.length !== shape.columns) {
+      return fail(`原生匹配快照 poles[${u}] 列数不一致。`, 'surface-edit-invalid')
+    }
+    const parsedRow = []
+    for (let v = 0; v < row.length; v += 1) {
+      const point = row[v]
+      if (
+        !Array.isArray(point) ||
+        point.length !== 3 ||
+        !point.every((entry) => typeof entry === 'number' && Number.isFinite(entry))
+      ) {
+        return fail(`原生匹配快照 poles[${u}][${v}] 不是 3 个有限数值。`, 'surface-edit-invalid')
+      }
+      parsedRow.push([point[0], point[1], point[2]])
+    }
+    cloned.push(parsedRow)
+  }
+  return { ok: true, patch: { poles: cloned }, shape }
+}
+
+/** 偏差数字的可读格式：小于 1e-3 用科学计数法，否则保留 6 位。 */
+function formatMatchNumber(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  if (value === 0) return '0'
+  if (Math.abs(value) < 1e-3) return value.toExponential(3)
+  return formatNumber(value, 6)
+}
+
+/**
+ * 匹配结果 → 一条如实的中文摘要（通知/对话框/AI 都用它，避免多处漂移）。
+ *
+ * 只报**实测**偏差：G0 是边界到目标曲面的最大投影距离，G1 是法向夹角，G2 是
+ * 主曲率差；不承诺"完全贴合"——数字就是结论。
+ */
+export function matchSurfaceReport(snapshot) {
+  const deviation = isRecord(snapshot?.deviation) ? snapshot.deviation : {}
+  const continuity = SURFACE_MATCH_CONTINUITIES.includes(snapshot?.continuity)
+    ? snapshot.continuity
+    : 'G0'
+  const sideText =
+    `${surfaceMatchSideLabel(snapshot?.sourceSide)} ← ${surfaceMatchSideLabel(snapshot?.targetSide)}`
+  const orientation = snapshot?.orientation === 'reversed' ? '（反向对齐）' : ''
+  const position = formatMatchNumber(deviation.maxPosition)
+  const angle = formatMatchNumber(deviation.maxNormalAngleDeg)
+  const curvature = formatMatchNumber(deviation.maxCurvatureDelta)
+  if (continuity === 'G2') {
+    return `${surfaceMatchContinuityLabel('G2')}匹配 ${sideText}${orientation}：最大缝隙 ${position} m，法向夹角 ${angle}°，主曲率差 ${curvature} 1/m。`
+  }
+  if (continuity === 'G1') {
+    return `${surfaceMatchContinuityLabel('G1')}匹配 ${sideText}${orientation}：最大缝隙 ${position} m，法向夹角 ${angle}°。`
+  }
+  return `${surfaceMatchContinuityLabel('G0')}匹配 ${sideText}${orientation}：最大缝隙 ${position} m（G0 只对齐位置，法向夹角 ${angle}°）。`
+}
+
 /** `{kind:'offset-surface', source, distance}`。 */
 export function buildOffsetSurfacePayload(sourceId, distance) {  if (typeof sourceId !== 'string' || sourceId === '') {
     return fail('偏移曲面需要来源曲面 id（sf-N）。', 'surface-edit-invalid')
@@ -1393,6 +1708,8 @@ export function createGeoSurfaceCommands({
   const historyReasonFor = (mode) => () => surfaceHistoryReason(getGeoState(), getKernelState(), mode)
   const networkReasonFor = () =>
     surfaceNetworkReason(getGeoState(), getKernelState(), nativeSurfaceStateOf())
+  const matchReasonFor = () =>
+    surfaceMatchReason(getGeoState(), getKernelState(), nativeSurfaceStateOf())
 
   /** 能力阻塞命令：始终禁用，disabledReason 就是能力表结论，不发请求。 */
   const blockedCommand = (id, title, order, icon, reason, hint) => ({
@@ -1783,6 +2100,17 @@ export function createGeoSurfaceCommands({
       () => actions.networkSrf(),
       'NetworkSrf：选中 2–4 条开放曲线，原生 sidecar 用 GeomFill（2 条截面放样 / 3–4 条 Coons 填充）建 B 样条面；' +
         '结果写成 polysurface 文档对象（一条 undo，端点不接/面无效 422，不伪造）',
+    ),
+    command(
+      SURFACE_MATCH_COMMAND_ID,
+      '匹配曲面…',
+      458.6,
+      'match-srf',
+      matchReasonFor,
+      () => actions.matchSrf(),
+      'MatchSrf：选中 2 个非有理 NURBS 控制网面（第一个 = 被修改的源面，第二个 = 目标面），' +
+        '把源面边界按 G0/G1/G2 精确匹配到目标边界；只支持沿边同规格（G1/G2 还需跨边界同规格），' +
+        '其它显式拒绝；失败零写入，成功改源面极点（一条 undo）',
     ),
     blockedCommand(
       SURFACE_NETWORK_SRF_COMMAND_ID,

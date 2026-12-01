@@ -1,7 +1,7 @@
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5405
 PASS 演示服务就绪（无 binary）
 PASS 无 binary：GET /api/native/brep/status 200：200
-PASS 无 binary：available=false：{"ok":true,"available":false,"brepFillet":false,"brepBlend":false,"surfaceBlend":false,"meshToBrep":false,"surfaceNetwork":false,"reason":"原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。"}
+PASS 无 binary：available=false：{"ok":true,"available":false,"brepFillet":false,"brepUntrim":false,"brepBlend":false,"surfaceBlend":false,"meshToBrep":false,"surfaceNetwork":false,"surfaceMatch":false,"reason":"原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。"}
 PASS 无 binary：brepBlend=false：false
 PASS 无 binary：surfaceBlend=false：false
 PASS 无 binary：原因含 BIO_OCCT_NATIVE_BIN 与构建指引
@@ -19,7 +19,7 @@ PASS native kernel 直调 blendBrepEdges：7 面 / valid：7 / true
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5405
 PASS 演示服务就绪（有 binary：真实 sidecar）
 PASS 有 binary：native status 200：200
-PASS 有 binary：available / brepBlend / surfaceBlend 都为 true：{"ok":true,"available":true,"binPath":"/tmp/bio-occt-sidecar-p305/bin/bio-occt-sidecar","occtVersion":"7.9.1","meshToBrep":true,"brepFillet":true,"brepBlend":true,"surfaceBlend":true,"surfaceNetwork":true}
+PASS 有 binary：available / brepBlend / surfaceBlend 都为 true：{"ok":true,"available":true,"binPath":"/tmp/bio-occt-sidecar-p307f/bin/bio-occt-sidecar","occtVersion":"7.9.1","meshToBrep":true,"brepFillet":true,"brepUntrim":true,"brepBlend":true,"surfaceBlend":true,"surfaceNetwork":true,"surfaceMatch":true}
 PASS wasm 文档内核：brepBlend / surfaceBlend 仍 false（能力表不随 binary 谎报）：{"wasmBrepBlend":{"feature":"brepBlend","available":false,"nativeOnly":true},"wasmSurfaceBlend":{"feature":"surfaceBlend","available":false,"nativeOnly":true}}
 PASS BlendEdge 常量 R0.1 200：200
 PASS BlendEdge 常量：7 面（6 → 7）：7
@@ -86,7 +86,7 @@ PASS 0 原生 dialog
     {
       "label": "无 binary：available=false",
       "pass": true,
-      "detail": "{\"ok\":true,\"available\":false,\"brepFillet\":false,\"brepBlend\":false,\"surfaceBlend\":false,\"meshToBrep\":false,\"surfaceNetwork\":false,\"reason\":\"原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。\"}"
+      "detail": "{\"ok\":true,\"available\":false,\"brepFillet\":false,\"brepUntrim\":false,\"brepBlend\":false,\"surfaceBlend\":false,\"meshToBrep\":false,\"surfaceNetwork\":false,\"surfaceMatch\":false,\"reason\":\"原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。\"}"
     },
     {
       "label": "无 binary：brepBlend=false",
@@ -171,7 +171,7 @@ PASS 0 原生 dialog
     {
       "label": "有 binary：available / brepBlend / surfaceBlend 都为 true",
       "pass": true,
-      "detail": "{\"ok\":true,\"available\":true,\"binPath\":\"/tmp/bio-occt-sidecar-p305/bin/bio-occt-sidecar\",\"occtVersion\":\"7.9.1\",\"meshToBrep\":true,\"brepFillet\":true,\"brepBlend\":true,\"surfaceBlend\":true,\"surfaceNetwork\":true}"
+      "detail": "{\"ok\":true,\"available\":true,\"binPath\":\"/tmp/bio-occt-sidecar-p307f/bin/bio-occt-sidecar\",\"occtVersion\":\"7.9.1\",\"meshToBrep\":true,\"brepFillet\":true,\"brepUntrim\":true,\"brepBlend\":true,\"surfaceBlend\":true,\"surfaceNetwork\":true,\"surfaceMatch\":true}"
     },
     {
       "label": "wasm 文档内核：brepBlend / surfaceBlend 仍 false（能力表不随 binary 谎报）",
