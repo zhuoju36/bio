@@ -8,8 +8,10 @@
  *  ① 注册：`window.__cad3dGeo.aiTools()` 返回 ≥10 个 `cad.*`，impact 分类正确，
  *    必填参数形状来自 ParamShape（数组 + required，不是手写 JSON Schema）；
  *  ② 读工具：`cad.get_state` / `cad.list_objects` / `cad.get_selection`；
- *  ③ 创建：点、线（自动端点、线长 5、一条 undo）、圆（自动圆心）、样条、
- *    拉伸面（矩形轮廓 2×3 周长 10 × 向量 4 = 侧面积 40）；
+ *  ③ 创建（v4 语义）：点；线（端点坐标直写、只返回 1 个对象、线长 5、一条 undo）；
+ *    圆（圆心坐标直写、只返回 1 个对象）；样条（拟合点坐标直写）；
+ *    拉伸面（4 点闭合轮廓 2×3 周长 10 × 向量 4 = 侧面积 40；服务端在同一提交里
+ *    生成轮廓折线曲线，`profile` 指向该曲线）；
  *  ④ 删除：未确认被注册表拦下（requiresConfirmation + impact=irreversible，
  *    文档不动）；带 `{confirmed:true}` 后删除成功且只增加一条 undo；
  *  ⑤ 脚本：`cad.run_script` 建 2 点，一条 undo，undo 后对象数还原；
@@ -277,8 +279,8 @@ try {
   const initialState = await callAiTool('cad.get_state')
   expect(initialState.ok === true, 'cad.get_state 经注册表调用成功')
   expect(
-    initialState.value?.units === 'm' && initialState.value?.version === 2,
-    'get_state 返回 units=m / version=2',
+    initialState.value?.units === 'm' && initialState.value?.version === 4,
+    'get_state 返回 units=m / version=4（v4 坐标曲线文档）',
     JSON.stringify({ units: initialState.value?.units, version: initialState.value?.version }),
   )
   expect(
@@ -326,34 +328,37 @@ try {
   const lineCall = await callAiTool('cad.create_line', { start: [0, 0, 0], end: [3, 4, 0] })
   expect(lineCall.ok === true, 'cad.create_line → ok')
   expect(
-    Array.isArray(lineCall.value?.ids) && lineCall.value.ids.length === 3,
-    'create_line 返回 3 个 id（2 点 + 1 线）',
+    Array.isArray(lineCall.value?.ids) && lineCall.value.ids.length === 1,
+    'create_line 返回 1 个 id（v4 直线自带端点坐标）',
     JSON.stringify(lineCall.value?.ids),
   )
   let stateAfterLine = await geoState()
   const lineDef = kindObjects(stateAfterLine, 'line')[0]
-  const startDef = lineDef === undefined ? undefined : findObject(stateAfterLine, lineDef.start)
-  const endDef = lineDef === undefined ? undefined : findObject(stateAfterLine, lineDef.end)
   const lineLength =
-    startDef === undefined || endDef === undefined
-      ? Number.NaN
-      : Math.hypot(
-          endDef.point[0] - startDef.point[0],
-          endDef.point[1] - startDef.point[1],
-          endDef.point[2] - startDef.point[2],
+    Array.isArray(lineDef?.start) && Array.isArray(lineDef?.end)
+      ? Math.hypot(
+          lineDef.end[0] - lineDef.start[0],
+          lineDef.end[1] - lineDef.start[1],
+          lineDef.end[2] - lineDef.start[2],
         )
-  expect(approx(lineLength, 5), 'create_line 线长 = 5', String(lineLength))
+      : Number.NaN
+  expect(
+    lineDef?.id === lineCall.value?.ids?.[0],
+    'create_line 返回的 id 就是文档里的直线',
+    JSON.stringify({ id: lineDef?.id, ids: lineCall.value?.ids }),
+  )
+  expect(approx(lineLength, 5), 'create_line 线长 = 5（start/end 坐标计算）', String(lineLength))
   expect(
     (await depthOf()) === initialDepth + 2,
-    'create_line 只产生一条 undo（端点与线同一批）',
+    'create_line 只产生一条 undo（一条直线对象）',
     `depth=${await depthOf()}`,
   )
 
   const circleCall = await callAiTool('cad.create_circle', { center: [20, 0, 0], radius: 2 })
   expect(circleCall.ok === true, 'cad.create_circle → ok')
   expect(
-    Array.isArray(circleCall.value?.ids) && circleCall.value.ids.length === 2,
-    'create_circle 返回 2 个 id（圆心 + 圆）',
+    Array.isArray(circleCall.value?.ids) && circleCall.value.ids.length === 1,
+    'create_circle 返回 1 个 id（v4 圆心自带坐标）',
     JSON.stringify(circleCall.value?.ids),
   )
   const circleIds = circleCall.value?.ids ?? []
@@ -363,14 +368,13 @@ try {
     'create_circle 圆的半径 = 2',
     JSON.stringify({ radius: circleDef?.radius, ids: circleIds }),
   )
-  const circleCenterDef =
-    circleDef === undefined ? undefined : findObject(await geoState(), circleDef.center)
   expect(
-    Array.isArray(circleCenterDef?.point) &&
-      approx(circleCenterDef.point[0], 20) &&
-      approx(circleCenterDef.point[1], 0),
-    'create_circle 自动创建的圆心 = [20,0,0]',
-    JSON.stringify(circleCenterDef?.point),
+    Array.isArray(circleDef?.center) &&
+      approx(circleDef.center[0], 20) &&
+      approx(circleDef.center[1], 0) &&
+      approx(circleDef.center[2], 0),
+    'create_circle 圆心坐标 = [20,0,0]',
+    JSON.stringify(circleDef?.center),
   )
 
   const splineCall = await callAiTool('cad.create_spline', {
@@ -385,11 +389,12 @@ try {
   const splineDef = kindObjects(await geoState(), 'spline')[0]
   expect(
     splineDef !== undefined && splineDef.fitPoints.length === 3,
-    'create_spline 引用 3 个拟合点',
+    'create_spline 拟合点坐标 = 3（v4 样条自带坐标）',
     JSON.stringify(splineDef?.fitPoints),
   )
 
   // 矩形轮廓 2×3（周长 10），沿 +Z 拉伸 4 → 侧面积 40。
+  // v4：旧点 id 数组入参由服务端在同一提交里转成闭合折线曲线，profile 指向它。
   const profileCoordinates = [
     [0, 10, 0],
     [2, 10, 0],
@@ -407,16 +412,28 @@ try {
     vector: [0, 0, 4],
   })
   expect(extrudeCall.ok === true, 'cad.create_extrude_surface → ok')
+  expect(
+    Array.isArray(extrudeCall.value?.ids) && extrudeCall.value.ids.length === 1,
+    'create_extrude_surface 返回 1 个曲面 id',
+    JSON.stringify(extrudeCall.value?.ids),
+  )
   const stateAfterExtrude = await geoState()
   const extrudeDef = kindObjects(stateAfterExtrude, 'extrude-surface')[0]
+  const profileCurve =
+    typeof extrudeDef?.profile === 'string'
+      ? findObject(stateAfterExtrude, extrudeDef.profile)
+      : undefined
   expect(
-    extrudeDef !== undefined && extrudeDef.profile.length === 4,
-    '拉伸面 profile 引用 4 个点',
-    JSON.stringify(extrudeDef?.profile),
+    typeof extrudeDef?.profile === 'string' && profileCurve?.kind === 'polyline',
+    '拉伸面 profile 指向同批生成的轮廓折线曲线',
+    JSON.stringify({ profile: extrudeDef?.profile, kind: profileCurve?.kind }),
   )
-  const profilePoints = (extrudeDef?.profile ?? []).map(
-    (id) => findObject(stateAfterExtrude, id)?.point,
+  expect(
+    profileCurve?.closed === true && profileCurve?.points?.length === 4,
+    '轮廓折线是闭合的 4 点曲线',
+    JSON.stringify({ closed: profileCurve?.closed, points: profileCurve?.points }),
   )
+  const profilePoints = Array.isArray(profileCurve?.points) ? profileCurve.points : []
   let perimeter = 0
   for (let index = 0; index < profilePoints.length; index += 1) {
     const current = profilePoints[index]
