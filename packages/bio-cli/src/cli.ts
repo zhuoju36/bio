@@ -113,6 +113,7 @@ async function main(): Promise<void> {
       ...wasmEnv,
       BIO_PROFILE: args.profile,
       PORT: String(args.port),
+      BIO_DATA_DIR: dataDir,
       DATA_DIR: dataDir,
     }
 
