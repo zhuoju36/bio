@@ -30,7 +30,7 @@ PASS 左栏内容与右栏标题行顶边对齐：132 / 132
 PASS 右栏标题行（标签栏）占位、内容体在其下：163 / 132
 PASS F9/F10/F11 与方括号不再切换栏位：{"left":"flex","bottom":"none","right":"flex"}
 PASS 状态栏「左栏」按钮仍可折叠（不依赖快捷键）：none
-PASS 命令栏移除上方提示/选项行：["bio-cmd-dock-main","bio-cmd-dock-completion bio-cad3d-commandline-completion","bio-cmd-dock-input-row","bio-cmd-dock-hint"]
+PASS 命令栏移除上方提示/选项行：["bio-cmd-dock-main","bio-cmd-dock-hint"]
 PASS 自定义命令提示统一走下方说明文字：指定圆心（选项：中心 · 取消）
 PASS 客户端会话创建测试点：pt-1
 PASS 选中点后显示 Gumball
