@@ -107,6 +107,11 @@ export class StubElement {
     return this.childNodes[0] ?? null
   }
 
+  /** 真 DOM 的 `children`：只要元素子节点（命令坞按它裁剪历史）。 */
+  get children(): StubElement[] {
+    return this.childNodes.filter((node): node is StubElement => node instanceof StubElement)
+  }
+
   get textContent(): string {
     return this.ownText + this.childNodes.map((child) => child.textContent).join('')
   }
@@ -130,6 +135,11 @@ export class StubElement {
 
   getAttribute(name: string): string | null {
     return this.attributes.get(name) ?? null
+  }
+
+  replaceChildren(...nodes: Array<StubElement | StubText | string>): void {
+    for (const child of [...this.childNodes]) child.remove()
+    this.append(...nodes)
   }
 
   append(...nodes: Array<StubElement | StubText | string>): void {

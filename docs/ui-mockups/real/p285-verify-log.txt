@@ -1,4 +1,4 @@
-演示服务 PID=859063（端口 5398，数据 /tmp/p285-arch-data）
+演示服务 PID=1264161（端口 5398，数据 /tmp/p285-arch-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5398
 PASS 演示服务就绪（arch-scheme）
 PASS P311：drawer head 已移除（不再是字号基准）
@@ -52,6 +52,6 @@ PASS 0 非预期 console error
 PASS 0 原生 dialog
 
 # P285 验收日志（AI / 命令 / CAD 对话框字号统一）
-- 时间：2026-12-01T11:16:52.268Z
+- 时间：2026-12-01T23:47:47.299Z
 - 端口：5398（BIO_PROFILE=arch-scheme，假模型）
 - 结论：PASS（46/46，失败 0）

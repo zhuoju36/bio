@@ -3572,6 +3572,9 @@ export default {
             run: (text) => submitCommandLine(text),
             complete: (text) => commandLineCompletion(text),
             cancel: () => cancelActiveCommand(),
+            // P328：宿主提供统一命令坞壳时走 bio-ui CommandDock（历史/提示/
+            // chips/输入/补全），命令执行仍由本文件的 run/cancel 负责。
+            ui: api.ui,
             // P236/P242：绘制与命令选择会话接管输入/空 Enter/Backspace/Esc；
             // 都未激活时回调返回 null/false，dock 继续走普通命令语义。
             // P242 的选择阶段优先：Enter 完成选择、Esc 取消且零写入。
