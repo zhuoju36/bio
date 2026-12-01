@@ -905,6 +905,66 @@ function createRowFactory(ownerDocument, table, view) {
   }
 }
 
+/** 宿主是否提供统一 Table 模式组件（P324 B3）。 */
+function resolveTablePattern(view) {
+  const ui = view?.api?.ui
+  return typeof ui?.Table === 'function' ? ui : undefined
+}
+
+/** 判断 activeElement 是否在某个容器内（替身没有 contains）。 */
+function withinNode(root, node) {
+  let current = node
+  for (let guard = 0; guard < 64; guard += 1) {
+    if (current === null || current === undefined) return false
+    if (current === root) return true
+    current = current.parentNode
+  }
+  return false
+}
+
+/**
+ * 现有表格模型（`{columns,rowCount,rowAt}`）→ bio-ui Table 的列定义。
+ *
+ * 只换呈现：文本/单位/数值对齐/问题严重度色全部沿用 `buildRow` 的 cells；
+ * 行点击语义交给 `onRowClick`，不做组件内置选中。
+ */
+function patternColumnsFor(table) {
+  return table.columns.map((column, index) => ({
+    key: typeof column.key === 'string' ? column.key : `c${index}`,
+    label: String(column.label ?? ''),
+    value: (row) => row?.cells?.[index]?.text ?? '',
+    numeric: column.numeric === true,
+    align: column.numeric === true ? 'right' : 'left',
+    sortable: false,
+    ...(column.width === undefined ? {} : { width: column.width }),
+    cellClassName: (_value, row) => {
+      const cell = row?.cells?.[index]
+      const classes = []
+      if (cell?.numeric === true) classes.push('bio-num')
+      if (row?.kind === 'issue' && index === 0) {
+        classes.push(row.severity === 'error' ? 'bio-issue-error' : 'bio-issue-warning')
+      }
+      return classes.join(' ')
+    },
+    cellTitle: (_value, row) => row?.cells?.[index]?.title ?? '',
+    cellStyle: (_value, row) => {
+      const cell = row?.cells?.[index]
+      // 问题严重度由类名给色；其余分类色是 labels.js 的运行时值。
+      if (row?.kind === 'issue' && index === 0) return {}
+      return typeof cell?.tone === 'string' && cell.tone !== '' ? { color: cell.tone } : {}
+    },
+  }))
+}
+
+function patternRowClassName(row) {
+  const classes = []
+  if (row?.selected === true) classes.push('is-selected')
+  if (row?.kind === 'issue') {
+    classes.push(row.severity === 'error' ? 'is-issue-error' : 'is-issue-warning')
+  }
+  return classes.join(' ')
+}
+
 /** 原生 `<tr>` 占位行：高度 = 未渲染行数 × 行高，撑出滚动条。 */
 function createSpacerFactory(ownerDocument, columnCount) {
   return () => {
@@ -1030,6 +1090,13 @@ const TABLES_STYLES = `
 .bio-table td.bio-issue-warning { color: var(--bio-warn); }
 .bio-table td.bio-num { text-align: right; }
 .bio-table-spacer-cell { padding: 0; border: 0; height: 0; }
+/* P324：底栏表格迁到 bio-ui Table 后，问题严重度/选中行类名仍沿用。 */
+.bio-table-content > .bio-ui-table { height: 100%; }
+.bio-ui-table-el tr.is-issue-error td { background: color-mix(in srgb, var(--bio-error) 14%, var(--bio-bg)); }
+.bio-ui-table-el tr.is-issue-warning td { background: color-mix(in srgb, var(--bio-warn) 12%, var(--bio-bg)); }
+.bio-ui-table-el td.bio-issue-error { color: var(--bio-error); }
+.bio-ui-table-el td.bio-issue-warning { color: var(--bio-warn); }
+.bio-ui-table-el td.bio-num { text-align: right; }
 `
 
 const tablesStyledDocuments = new WeakSet()
@@ -1141,7 +1208,9 @@ function renderTablesWithPrimitives(view, ui, frame) {
       },
       table.empty !== undefined
         ? primitiveSlot(frame, (doc) => buildEmptyCard(ui, doc, table.empty))
-        : renderTableShell(table),
+        : resolveTablePattern(view) !== undefined
+          ? null
+          : renderTableShell(table),
     ),
   )
 }
@@ -1258,12 +1327,93 @@ function createTablesUi(repaint, fixedTab = null) {
       return currentList
     },
     mountTable(host, table, tab, view) {
+      const ownerDocument = host?.ownerDocument
+        ?? (typeof globalThis.document === 'object' ? globalThis.document : undefined)
+      // 重挂前记下"焦点原本在表格里"：Table 模式下焦点在行上，重绘会换 DOM。
+      const activeBefore = ownerDocument?.activeElement ?? null
+      const hadFocus = host !== null && host !== undefined && withinNode(host, activeBefore)
       destroyCurrent()
       if (table.empty !== undefined) return
       if (host === null || host === undefined) return
-      const ownerDocument = host.ownerDocument
-        ?? (typeof globalThis.document === 'object' ? globalThis.document : undefined)
       if (ownerDocument === undefined) return
+
+      const tablePattern = resolveTablePattern(view)
+      if (tablePattern !== undefined) {
+        const handle = tablePattern.Table(
+          {
+            columns: patternColumnsFor(table),
+            // 惰性行源：只为可见行构造 cells（10 万行也不物化）。
+            rows: [],
+            lazy: {
+              rowCount: table.rowCount,
+              rowAt: (index) => table.rowAt(index),
+              rowKeyAt: (index) => `row-${index}`,
+            },
+            rowKey: (_row, index) => `row-${index}`,
+            ariaLabel: table.columns.map((column) => String(column.label ?? '')).join(' / '),
+            virtualize: true,
+            rowHeight: TABLE_ROW_HEIGHT,
+            overscan: TABLE_OVERSCAN,
+            fallbackViewportHeight: TABLE_FALLBACK_VIEWPORT,
+            rowClassName: patternRowClassName,
+            rowDataset: (row) => ({
+              rowKind: row?.kind ?? 'unknown',
+              rowId: String(row?.id ?? ''),
+            }),
+            onRowClick: (row) => {
+              // P159 之后只有「校验问题」行可点击（跳到出问题的构件/截面）。
+              if (row?.kind === 'issue' && row.selection !== undefined) {
+                view?.onSelect?.(row.selection)
+              }
+            },
+          },
+          { doc: ownerDocument },
+        )
+        currentList = handle
+        host.append(handle.element)
+        const saved = scrollTops.get(tab) ?? 0
+        if (saved > 0) handle.scrollTop(saved)
+        // ↑/↓ 游标：组件把焦点移到下一行；选中问题行后父面板重绘，重绘后
+        // 按游标把焦点还给新表（Table 每次挂载都是新实例）。
+        host.tabIndex = 0
+        const onKeyDown = (event) => {
+          const key = event?.key
+          if (key !== 'ArrowDown' && key !== 'ArrowUp') return
+          if (table.rowCount === 0) return
+          event.preventDefault?.()
+          // Table 的行 keydown 先把焦点移到相邻行（事件随后冒泡到这里）；
+          // 以真实焦点行为准，避免组件游标与组件焦点各走一步。
+          const activeKey = ownerDocument.activeElement?.dataset?.rowKey
+          const activeIndex =
+            typeof activeKey === 'string' && activeKey.startsWith('row-')
+              ? Number(activeKey.slice(4))
+              : Number.NaN
+          const base = cursors.has(tab) ? cursors.get(tab) : -1
+          const candidate = Number.isInteger(activeIndex)
+            ? activeIndex
+            : base + (key === 'ArrowDown' ? 1 : -1)
+          const next = Math.max(0, Math.min(table.rowCount - 1, candidate))
+          cursors.set(tab, next)
+          const row = table.rowAt(next)
+          if (row === undefined) return
+          handle.focus(`row-${next}`)
+          if (row.kind === 'issue' && row.selection !== undefined) view?.onSelect?.(row.selection)
+        }
+        host.addEventListener('keydown', onKeyDown)
+        currentCleanup = () => {
+          host.removeEventListener('keydown', onKeyDown)
+        }
+        if (hadFocus && cursors.has(tab)) {
+          const key = `row-${cursors.get(tab)}`
+          // 此刻整块还在游离容器里，focus 不生效；挂载完成后再还焦点。
+          queueMicrotask(() => {
+            if (handle.element.isConnected === false) return
+            handle.focus(key)
+          })
+        }
+        return
+      }
+
       const tbody = findFirstByTag(host, 'tbody')
       if (tbody === undefined) return
 
