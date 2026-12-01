@@ -98,10 +98,12 @@ test('ribbon：AutoCAD 的「开始」分组齐全（绘图/修改/图层/块/�
   for (const expected of ['绘图', '修改', '图层', '块', '组', '特性', '剪贴板']) {
     assert.ok(labels.includes(expected), `开始页缺分组「${expected}」`)
   }
-  // 块：后端能力不足也必须出现在页签里（按钮置灰 + 原因），不能假装没有这个功能。
+  // 块：创建/插入都必须是真实命令（P317 后端已支持 BLOCK/INSERT），不再置灰。
   const block = home.groups.find((group) => group.label === '块')
-  assert.ok(block.buttons.length > 0)
-  assert.ok(block.buttons.every((button) => typeof button.unavailable === 'string'))
+  assert.ok(block.buttons.length >= 2)
+  assert.ok(block.buttons.every((button) => button.unavailable === undefined))
+  assert.ok(block.buttons.some((button) => button.id === 'cmd:blockCreate'))
+  assert.ok(block.buttons.some((button) => button.id === 'cmd:blockInsert'))
 })
 
 test('捕捉/正交：已从功能区移到状态栏（hidden，但注册表仍在）', () => {

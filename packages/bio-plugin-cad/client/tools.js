@@ -58,6 +58,14 @@ export const TOOLS = {
     hint: '连续点击，回车结束',
     steps: ['指定起点', '指定下一点（回车结束）'],
   },
+  blockInsert: {
+    id: 'blockInsert',
+    label: '插入块',
+    hint: '指定块插入点',
+    steps: ['指定块插入点'],
+    /** 命令型工具：点交给「插入块」命令，由它落真实 INSERT */
+    command: true,
+  },
   break: {
     id: 'break',
     label: '打断',
@@ -156,6 +164,7 @@ export const TOOLS = {
     id: 'text',
     label: '单行文字',
     hint: '点插入点，然后在命令栏输入文字并回车',
+    annotation: true,
     /** 点在位后要等文字输入，不立即产出图元。 */
     awaitsText: true,
     steps: ANNOTATION_STEPS.text,
@@ -209,6 +218,7 @@ export const TOOLS = {
 export function requiredPoints(toolId) {
   switch (toolId) {
     case 'point':
+    case 'blockInsert':
       return 1
     case 'line':
     case 'circle':

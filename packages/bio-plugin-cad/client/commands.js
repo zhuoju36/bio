@@ -124,14 +124,6 @@ function batchScope(ctx) {
 const sceneKey = (ctx) =>
   `${ctx.editor.version}:${[...ctx.editor.hiddenLayers].sort().join(',')}`
 
-/** 后端能力不足的统一原因（块：draft-rs 没有 BLOCK/INSERT 表）。 */
-export const BLOCK_UNAVAILABLE_REASON =
-  'draft-rs 没有读写 DXF BLOCK/INSERT 表的能力：不能创建或插入块（不伪造块定义）。可用「编组」把图元作为选择集。'
-
-/** 布局不写 DXF 的统一原因（导出布局按钮用）。 */
-export const LAYOUT_UNAVAILABLE_REASON =
-  'draft-rs 没有读写 DXF LAYOUT/VIEWPORT 表的能力：布局只存在于当前会话，无法导出布局（不伪造布局）。'
-
 export const COMMANDS = {
   // ── 绘制（会话型：点序在 tools.js） ─────────────────────────
   'tool:point': { label: '点', hint: '指定点位置', icon: 'point', tab: 'home', group: 'draw', kind: 'session' },
@@ -280,13 +272,20 @@ export const COMMANDS = {
     tab: 'home',
     group: 'modify',
     kind: 'immediate',
+    hint: '把选中多段线炸成线段 / 把块插入炸成普通图元',
     run(ctx) {
       const targets = ctx.editor.entities.filter(
         (entity) => ctx.editor.selection.has(entity.id) && entity.kind === 'polyline',
       )
       let total = 0
       for (const entity of targets) total += ctx.editor.explode(entity.id)
-      return total > 0 ? ok(`已炸开 ${total} 段`) : noChange('请先选中多段线')
+      // 块插入：展开成块定义里的普通图元（真实 INSERT → 几何）。
+      const blockResult = ctx.api?.explodeBlockSelection?.()
+      if (blockResult?.ok === true) {
+        return ok(`${total > 0 ? `已炸开 ${total} 段；` : ''}${blockResult.message}`)
+      }
+      if (total > 0) return ok(`已炸开 ${total} 段`)
+      return noChange(blockResult?.message ?? '请先选中多段线或块插入')
     },
   },
   'cmd:undo': {
@@ -610,29 +609,74 @@ export const COMMANDS = {
     },
   },
 
-  // ── 块（后端能力不足：明确禁用） ───────────────────────────
+  // ── 块（DXF BLOCK / INSERT；真实定义与插入） ───────────────
   'cmd:blockCreate': {
     label: '创建块',
-    hint: '把选中图元定义成块',
+    hint: '把选中图元定义成块，并用一个块插入替换选中集',
     icon: 'blockCreate',
     tab: 'home',
     group: 'block',
     kind: 'immediate',
-    unavailable: BLOCK_UNAVAILABLE_REASON,
-    run() {
-      return noChange(BLOCK_UNAVAILABLE_REASON)
+    async run(ctx) {
+      if (ctx.editor.selection.size === 0) return noChange('请先选中要定义成块的图元')
+      let name = null
+      if (typeof ctx.ui?.prompt === 'function') {
+        name = await ctx.ui.prompt({
+          title: '创建块',
+          label: '块名',
+          value: `块${(ctx.api?.blocks?.() ?? []).length + 1}`,
+        })
+        if (name === null) return noChange('已取消')
+      }
+      const result = ctx.api?.createBlock?.(name)
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '创建块失败')
     },
   },
   'cmd:blockInsert': {
     label: '插入块',
-    hint: '插入块定义',
+    hint: '先点插入点，再选块名（块定义来自本图）',
     icon: 'blockInsert',
     tab: 'home',
     group: 'block',
     kind: 'immediate',
-    unavailable: BLOCK_UNAVAILABLE_REASON,
-    run() {
-      return noChange(BLOCK_UNAVAILABLE_REASON)
+    run(ctx) {
+      const available = ctx.api?.blocks?.() ?? []
+      if (available.length === 0) {
+        return noChange('还没有块定义：先选中图元用「创建块」')
+      }
+      ctx.startTool?.('blockInsert')
+      return ok('点击插入点…')
+    },
+  },
+  // 点序命令：点一次插入点后，弹块名选择并落一个真实 INSERT。
+  'tool:blockInsert': {
+    label: '插入块',
+    hint: '指定块插入点',
+    icon: 'blockInsert',
+    tab: 'home',
+    group: 'block',
+    // 点序实现：功能区按钮走 `cmd:blockInsert`，这条只由它启动，不再重复出现。
+    hidden: true,
+    kind: 'points',
+    points: 1,
+    async run(ctx, points) {
+      const available = ctx.api?.blocks?.() ?? []
+      if (available.length === 0) return noChange('还没有块定义：先选中图元用「创建块」')
+      const [x, y] = points?.[0] ?? []
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return noChange('没有有效的插入点')
+      let name = available[0].name
+      if (typeof ctx.ui?.prompt === 'function') {
+        const value = await ctx.ui.prompt({
+          title: '插入块',
+          label: '块名',
+          message: `已有：${available.map((block) => block.name).join('、')}`,
+          value: name,
+        })
+        if (value === null) return noChange('已取消')
+        name = value
+      }
+      const result = ctx.api?.insertBlock?.(name, x, y)
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '插入块失败')
     },
   },
 
@@ -977,14 +1021,14 @@ export const COMMANDS = {
   },
   'cmd:layoutExport': {
     label: '导出布局',
-    hint: '把布局写入 DXF',
+    hint: '把布局与视口真实写入 DXF 并下载',
     icon: 'export',
     tab: 'layout',
     group: 'layout',
     kind: 'immediate',
-    unavailable: LAYOUT_UNAVAILABLE_REASON,
-    run() {
-      return noChange(LAYOUT_UNAVAILABLE_REASON)
+    async run(ctx) {
+      const result = await ctx.api?.exportLayout?.()
+      return result?.ok === true ? ok(result.message) : noChange(result?.message ?? '导出布局失败')
     },
   },
   'cmd:viewportNew': {

@@ -11,6 +11,7 @@
  * 这条规则经常被做错成"框到就选"或"全包才选"，用户会立刻感觉不对。
  * 因此这里全程是纯函数，可被单元测试钉死。
  */
+import { dimensionPieces } from './dimensions.js'
 import { arcPolyline, rectangleCorners } from './geometry.js'
 
 /** 由拖拽的两个角点归一化出矩形。 */
@@ -81,8 +82,34 @@ export function segmentIntersectsRect(x1, y1, x2, y2, rect) {
   return t0 <= t1
 }
 
+/** 一组显示 piece 的全部特征点（DIMENSION / INSERT 用）。 */
+function piecePoints(pieces) {
+  const points = []
+  for (const piece of pieces) {
+    const p = piece.points ?? []
+    for (let index = 0; index + 1 < p.length; index += 2) points.push([p[index], p[index + 1]])
+  }
+  return points
+}
+
+/** 一组显示 piece 的全部线段（圆/弧先离散）。 */
+function pieceSegments(pieces) {
+  const segments = []
+  for (const piece of pieces) segments.push(...toPolylines(piece))
+  return segments
+}
+
+/** DIMENSION / INSERT 的显示 piece（其余 kind 返回 null）。 */
+function displayPieces(entity) {
+  if (entity.kind === 'dimension') return dimensionPieces(entity)
+  if (entity.kind === 'insert') return entity.preview ?? []
+  return null
+}
+
 /** 取图元用于判定的一组折线段（圆、弧先离散）。 */
 function toPolylines(entity) {
+  const pieces = displayPieces(entity)
+  if (pieces !== null) return pieceSegments(pieces)
   const p = entity.points ?? []
   if (entity.kind === 'line') {
     return p.length >= 4 ? [[p[0], p[1], p[2], p[3]]] : []
@@ -118,6 +145,8 @@ function toPolylines(entity) {
 
 /** 图元的所有特征点（用于"完全落在框内"的判定与包围盒）。 */
 export function entityPoints(entity) {
+  const pieces = displayPieces(entity)
+  if (pieces !== null) return piecePoints(pieces)
   const p = entity.points ?? []
   if (entity.kind === 'circle' || entity.kind === 'arc') {
     if (p.length < 3) return []

@@ -12,6 +12,7 @@
  * 纸面/视口的颜色全部来自 `--bio-*` token（经 `getComputedStyle` 读）：
  * 画布不能用 CSS 变量而是 JS 色值，硬编码色值会绕过主题，也会触发样式门禁。
  */
+import { dimensionPieces } from '../dimensions.js'
 import { modelToPaper } from '../layouts.js'
 import { arcPolyline } from '../geometry.js'
 import { TOOLS } from '../tools.js'
@@ -152,6 +153,16 @@ export function strokeEntity(context, toScreen, scale, entity, color, dashed) {
     context.textAlign = 'center'
     context.textBaseline = 'middle'
     context.fillText(entity.text ?? '', x, y)
+  } else if (entity.kind === 'dimension') {
+    // DXF DIMENSION 的显示几何由 dimensions.js 现算（与命中/框选同一份）。
+    for (const piece of dimensionPieces(entity)) {
+      strokeEntity(context, toScreen, scale, piece, color, dashed)
+    }
+  } else if (entity.kind === 'insert') {
+    // INSERT 的显示几何是块定义的展开（preview 由视口在每次变更后刷新）。
+    for (const piece of entity.preview ?? []) {
+      strokeEntity(context, toScreen, scale, piece, color, dashed)
+    }
   }
   context.setLineDash([])
 }
@@ -232,6 +243,7 @@ function modelEntities(editor, xrefs) {
 function drawLayoutSpace(context, deps) {
   const {
     layout, layoutView, paperToScreen, editor, xrefs, selectedViewportId, hover, width, height,
+    paperEntities,
   } = deps
   const { native, references } = modelEntities(editor, xrefs)
   const pageFill = tokenColor(context, '--bio-panel', colorOf('0'))
@@ -293,6 +305,10 @@ function drawLayoutSpace(context, deps) {
       context.fillRect(right - 4, bottom - 4, 8, 8)
     }
   }
+  // 图纸空间自己的图元（标题栏、表格线等）：直接按纸面坐标画，不属于任何视口。
+  for (const entity of paperEntities ?? []) {
+    strokeEntity(context, paperToScreen, layoutView.scale, entity, colorOf(entity.layer), false)
+  }
   // 悬停提示：布局空间里告诉用户拖拽/缩放怎么用（不画十字光标）
   if (hover !== undefined && hover.worldX !== undefined && layout.viewports.length === 0) {
     context.fillStyle = tokenColor(context, '--bio-muted', colorOf('0'))
@@ -307,7 +323,7 @@ export function drawScene(deps) {
     context, width, height, scale, error, drawing, editor, session, hover, lastSnap,
     pendingTarget, selectionBox, drag, tool, snapOptions, snapEnabled, gridEnabled,
     hoverGrip, toScreen, hud, status, statusOverride,
-    space, layout, layoutView, selectedViewportId, xrefs, paperToScreen,
+    space, layout, layoutView, selectedViewportId, xrefs, paperToScreen, paperEntities,
   } = deps
 
   const w = width()
@@ -340,6 +356,7 @@ export function drawScene(deps) {
       hover,
       width,
       height,
+      paperEntities,
     })
   } else {
     const { native, references } = modelEntities(editor, xrefs)

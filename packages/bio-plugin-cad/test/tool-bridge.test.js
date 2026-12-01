@@ -71,10 +71,10 @@ const near = (actual, expected, tolerance = 1e-9) =>
 
 /* ────────────────────────────── 工具表 ────────────────────────────── */
 
-test('工具表：57 个客户端工具（P1 的 15 + P314 补齐），全部点分小写并声明在客户端执行', () => {
+test('工具表：62 个客户端工具（P1 的 15 + P314/P317 补齐），全部点分小写并声明在客户端执行', () => {
   const { bridge } = bridgeOver()
   const tools = bridge.list()
-  assert.equal(tools.length, 57)
+  assert.equal(tools.length, 62)
   for (const tool of tools) {
     assert.match(tool.name, /^cad\.[a-z_]+$/)
     assert.equal(tool.execution, 'client')
@@ -141,7 +141,7 @@ test('工具表：57 个客户端工具（P1 的 15 + P314 补齐），全部点
 test('functions() 投影出模型的 function schema', () => {
   const { bridge } = bridgeOver()
   const functions = bridge.functions()
-  assert.equal(functions.length, 57)
+  assert.equal(functions.length, 62)
   const move = functions.find((fn) => fn.name === 'cad.move')
   assert.ok(move)
   assert.equal(move.parameters.type, 'object')
@@ -176,7 +176,16 @@ test('影响面正确：读工具只读；文件写盘/换文档是 irreversible
     listed
       .filter((tool) => tool.impact === 'read')
       .map((tool) => tool.name),
-    ['cad.get_state', 'cad.query_entities', 'cad.intersections', 'cad.layers', 'cad.layouts', 'cad.xref_list', 'cad.xref_reload'],
+    [
+      'cad.get_state',
+      'cad.query_entities',
+      'cad.intersections',
+      'cad.layers',
+      'cad.layouts',
+      'cad.blocks',
+      'cad.xref_list',
+      'cad.xref_reload',
+    ],
   )
 })
 
@@ -470,5 +479,5 @@ test('换视口时新桥不继承旧桥的工具（dispose 后登记会撞错）
   bridge.dispose()
   assert.equal(bridge.list().length, 0)
   const second = createToolBridge(fakeViewport())
-  assert.equal(second.list().length, 57)
+  assert.equal(second.list().length, 62)
 })

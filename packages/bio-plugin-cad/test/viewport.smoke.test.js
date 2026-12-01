@@ -337,7 +337,7 @@ test('视口：布局/视口、外部参照、文件读写与命令栏逐步输�
     const textEntity = api.editor.entities.find((entity) => entity.kind === 'text')
     assert.equal(textEntity?.text, '标高 3.000')
 
-    /* 线性标注：落成真实线段 + 文字图元（不是伪造 DIMENSION） */
+    /* 线性标注：落成一个真实 DXF DIMENSION（P317），显示几何按需展开 */
     const beforeDim = api.editor.entities.length
     api.setTool('dimLinear')
     api.clickWorld([
@@ -345,13 +345,12 @@ test('视口：布局/视口、外部参照、文件读写与命令栏逐步输�
       [100, 0],
       [50, 40],
     ])
-    assert.ok(api.editor.entities.length > beforeDim + 3, '标注应创建尺寸线/界线/文字')
-    assert.ok(
-      api.editor.entities.some(
-        (entity) => entity.kind === 'text' && entity.text === '100',
-      ),
-      '线性标注文字应是测量值 100',
-    )
+    assert.equal(api.editor.entities.length, beforeDim + 1, '线性标注应落成一个 dimension 图元')
+    const dimension = api.editor.entities.at(-1)
+    assert.equal(dimension.kind, 'dimension')
+    assert.equal(dimension.dimType, 'linear')
+    assert.equal(dimension.text, '100', '线性标注文字应是测量值 100')
+    assert.deepEqual(dimension.points3d, [0, 0, 0, 100, 0, 0, 50, 40, 0])
 
     /* 图层：新建 → 当前层 → 可见性 */
     assert.equal(api.createLayer('测试层').ok, true)

@@ -5,7 +5,7 @@
  *  - 布局/视口矩形始终夹在纸面内（NaN、负宽高、越界不让画到纸外）；
  *  - 视口比例解析接受 `1:100` 与 `0.01` 两种写法，0/负数被拒绝；
  *  - 模型→纸面→模型互逆（渲染、拾取、比例显示共用同一套换算）；
- *  - draft-rs 无 LAYOUT 表的口径写在唯一一句原因里（导出按钮与文档共用）。
+ *  - 布局/视口的 DXF 落点写在唯一一句说明里（导出按钮与文档共用）。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -15,7 +15,7 @@ import {
   createLayout,
   createViewport,
   fitViewportToBounds,
-  layoutDxfWriteReason,
+  layoutPersistenceNote,
   layoutNameTaken,
   modelToPaper,
   normalizeLayoutName,
@@ -48,7 +48,7 @@ test('布局：名称规整/重名判定；新建布局带唯一 id 与默认纸
 test('视口：默认铺满纸面并夹在页面内；非法矩形不产生 NaN', () => {
   const layout = createLayout('布局1')
   const viewport = createViewport(layout)
-  assert.equal(viewport.id, 1)
+  assert.equal(viewport.id, 2, '用户视口从 2 开始（1 是 DXF 图纸空间整体视口）')
   assert.ok(viewport.width > 0 && viewport.height > 0)
   assert.ok(viewport.x >= 0 && viewport.y >= 0)
   assert.ok(viewport.x + viewport.width <= layout.page.width)
@@ -122,8 +122,8 @@ test('视口比例：1:n 与小数两种写法；非法值拒绝，标签可读'
   assert.equal(viewportScaleLabel({ scale: 0 }), '—')
 })
 
-test('不写 DXF 的口径只有一句（导出按钮/文档/AI 共用）', () => {
-  assert.match(layoutDxfWriteReason(), /draft-rs/)
-  assert.match(layoutDxfWriteReason(), /LAYOUT/)
-  assert.match(layoutDxfWriteReason(), /不伪造/)
+test('写 DXF 的口径只有一句（导出按钮/文档/AI 共用）', () => {
+  assert.match(layoutPersistenceNote(), /LAYOUT/)
+  assert.match(layoutPersistenceNote(), /VIEWPORT/)
+  assert.match(layoutPersistenceNote(), /视口/)
 })
