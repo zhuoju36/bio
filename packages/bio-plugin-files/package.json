@@ -1,7 +1,9 @@
 {
   "name": "@building-in-one/bio-plugin-files",
   "version": "0.1.0",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "文件管理器（只读）：右栏展示工作区目录与文件，不做任何写操作",
   "license": "MIT OR Apache-2.0",
   "repository": {

@@ -1,7 +1,9 @@
 {
   "name": "@building-in-one/bio-plugin-ai",
   "version": "0.1.0",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "AI 助手：把工具表交给模型，驱动图纸编辑（ADR-0016）",
   "license": "MIT OR Apache-2.0",
   "repository": {

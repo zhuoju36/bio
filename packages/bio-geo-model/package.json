@@ -1,7 +1,9 @@
 {
   "name": "@building-in-one/bio-geo-model",
   "version": "0.1.0",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "建筑几何文档存储：写操作校验、级联删除、快照式撤销/重做",
   "license": "MIT OR Apache-2.0",
   "repository": {

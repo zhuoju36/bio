@@ -1,7 +1,9 @@
 {
   "name": "@building-in-one/bio-plugin-struct-tools",
   "version": "0.1.0",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "结构编排的工具表（ADR-0016）：把 ctx.structAnalysis 暴露成模型/脚本可调用的只读工具",
   "license": "MIT OR Apache-2.0",
   "repository": {

@@ -1,7 +1,9 @@
 {
   "name": "@building-in-one/bio-struct-analysis",
   "version": "0.1.0",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "结构域分析模型 IR 契约（结点/单元/约束/荷载工况/组合）与单元类型注册表",
   "license": "MIT OR Apache-2.0",
   "repository": {

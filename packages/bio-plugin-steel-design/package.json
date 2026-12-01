@@ -1,7 +1,9 @@
 {
   "name": "@building-in-one/bio-plugin-steel-design",
   "version": "0.1.0",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "钢结构设计插件（GB 50017-2017 压弯/拉弯）：首选项 + 设计组 + 构件覆盖项，独立 Ribbon「钢结构」",
   "license": "MIT OR Apache-2.0",
   "repository": {

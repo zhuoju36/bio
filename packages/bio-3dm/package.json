@@ -1,7 +1,9 @@
 {
   "name": "@building-in-one/bio-3dm",
   "version": "0.1.0",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "3dm（Rhino/OpenNURBS）交换格式：导入为 ArchDocument v2、导出为 3dm 字节（rhino3dm wasm）",
   "license": "MIT OR Apache-2.0",
   "repository": {

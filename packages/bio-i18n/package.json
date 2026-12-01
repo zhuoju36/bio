@@ -1,7 +1,9 @@
 {
   "name": "@building-in-one/bio-i18n",
   "version": "0.1.0",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "国际化基础设施：内置平台外壳词条、命名空间 catalog、占位符格式化与缺失词条记录",
   "license": "MIT OR Apache-2.0",
   "repository": {
@@ -15,9 +17,18 @@
   },
   "type": "module",
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" }
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
   },
-  "files": ["dist", "LICENSE", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"],
+  "files": [
+    "dist",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "node --test src/*.test.ts",

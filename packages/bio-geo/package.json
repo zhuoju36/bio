@@ -1,7 +1,9 @@
 {
   "name": "@building-in-one/bio-geo",
   "version": "0.1.0",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "三维几何对象层契约：ArchDocument 数据结构、校验、查询与纯几何计算（零依赖）",
   "license": "MIT OR Apache-2.0",
   "repository": {

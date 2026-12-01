@@ -1,7 +1,9 @@
 {
   "name": "@building-in-one/bio-sdf",
   "version": "0.1.0",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "libfive wasm SDF 内核：f-rep 建树、树校验与 Dual Contouring 提网格",
   "license": "MIT OR Apache-2.0",
   "repository": {
@@ -25,7 +27,10 @@
     "vendor",
     "NOTICE",
     "README.md",
-    "scripts"
+    "scripts",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",

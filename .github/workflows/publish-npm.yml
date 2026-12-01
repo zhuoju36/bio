@@ -1,4 +1,4 @@
-name: Publish npm (Pilot)
+name: Publish npm
 
 on:
   workflow_dispatch:
@@ -56,7 +56,10 @@ jobs:
               if (pkg.private === true) continue;
               console.log("Preparing publishable package:", pkg.name + "@" + pkg.version);
               for (const file of legalFiles) {
-                fs.copyFileSync(file, path.join("packages", dir, file));
+                const dest = path.join("packages", dir, file);
+                if (!fs.existsSync(dest)) {
+                  fs.copyFileSync(file, dest);
+                }
               }
             }
           '

@@ -1,7 +1,9 @@
 {
   "name": "@building-in-one/bio-struct-solver-femrs",
   "version": "0.1.0",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "femrs 求解器适配：分析模型 IR → femrs WASM 内核 → 带溯源的结果",
   "license": "MIT OR Apache-2.0",
   "repository": {

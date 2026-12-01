@@ -1,7 +1,9 @@
 {
   "name": "@building-in-one/bio-struct-orchestrator",
   "version": "0.1.0",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "结构专业：按工况依赖图执行求解（ADR-0024 编排层）",
   "license": "MIT OR Apache-2.0",
   "repository": {
@@ -15,9 +17,18 @@
   },
   "type": "module",
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" }
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
   },
-  "files": ["dist", "LICENSE", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"],
+  "files": [
+    "dist",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "node --test src/*.test.ts",

@@ -1,7 +1,9 @@
 {
   "name": "@building-in-one/bio-occt-native",
   "version": "0.1.0",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "原生 OCCT sidecar 的 Node 客户端与线协议（K2/K3）：启动/握手/session/最小几何，以及控制网/未修剪面的最小 SolidKernel 适配",
   "license": "MIT OR Apache-2.0",
   "repository": {
@@ -15,9 +17,18 @@
   },
   "type": "module",
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" }
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
   },
-  "files": ["dist", "LICENSE", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"],
+  "files": [
+    "dist",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "node --test src/*.test.ts",
