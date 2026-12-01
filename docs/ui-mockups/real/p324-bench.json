@@ -1,0 +1,34 @@
+{
+  "generatedAt": "2026-12-01T16:23:20.771Z",
+  "node": "v24.19.0",
+  "rows": 10000,
+  "nodes": 10000,
+  "table": {
+    "before": {
+      "buildMs": 104.92,
+      "domCount": 30014,
+      "sortMs": 112.53,
+      "afterSortDom": 30014,
+      "focusLastMs": 0.3
+    },
+    "after": {
+      "buildMs": 6.08,
+      "domCount": 73,
+      "sortMs": 25.2,
+      "afterSortDom": 73,
+      "focusLastMs": 0.2
+    }
+  },
+  "tree": {
+    "before": {
+      "buildMs": 169.27,
+      "domCount": 80011,
+      "focusLastMs": 154.65
+    },
+    "after": {
+      "buildMs": 0.41,
+      "domCount": 11,
+      "focusLastMs": 0.81
+    }
+  }
+}
