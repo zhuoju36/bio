@@ -285,3 +285,39 @@ test('畸形的视图名被白名单拒绝：不改 resultView、不提示', () 
   assert.equal(notices.length, 0)
   assert.equal(requests.length, 0)
 })
+
+/* ─────────── AI 只加样式后：悬空的当前工况必须在重绘前清掉 ─────────── */
+
+test('reconcileCaseName：新文档里没有该工况且没有结果时清空，有结果时保留', () => {
+  resetStore()
+  store.document = {
+    patterns: [{ id: 10, name: '恒载', kind: 'dead', loads: [] }],
+    loadCases: [],
+    loadCombinations: [],
+  }
+  store.caseName = '恒载'
+  assert.equal(store.reconcileCaseName(), true, '悬空工况被清掉')
+  assert.equal(store.caseName, null)
+
+  // 文档里有同名工况：保留用户的选择。
+  store.document = { loadCases: [{ name: '恒载' }], loadCombinations: [] }
+  store.caseName = '恒载'
+  assert.equal(store.reconcileCaseName(), false)
+  assert.equal(store.caseName, '恒载')
+
+  // 时程工况不在静力 cases 里，但 timeHistories 有键：不能清。
+  store.document = { loadCases: [], loadCombinations: [] }
+  store.timeHistories = { 'TH-1': {} }
+  store.caseName = 'TH-1'
+  assert.equal(store.reconcileCaseName(), false)
+  assert.equal(store.caseName, 'TH-1')
+
+  // 有结果、但结果工况名不在文档里：这是真正的"结果与文档对不上"，
+  // 保留名字让视口如实报告，不静默清掉。
+  store.timeHistories = null
+  store.solution = { cases: [{ name: '恒载' }] }
+  store.document = { loadCases: [], loadCombinations: [] }
+  store.caseName = '恒载'
+  assert.equal(store.reconcileCaseName(), false)
+  assert.equal(store.caseName, '恒载')
+})

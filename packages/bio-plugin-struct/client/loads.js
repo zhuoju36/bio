@@ -220,16 +220,30 @@ export function memberLineLoads(entries, memberId, basis, length) {
  *   kind:'case'|'combination'|null,
  *   entries: {load:object, factor:number, patternId:number|null, patternName:string}[],
  *   selfWeightMultiplier:number,
- *   error:string|null
+ *   error:string|null,
+ *   code:'document-missing'|'no-selection'|'missing-selection'|null
  * }}
  */
 export function expandCaseLoads(document, caseName) {
-  const empty = { kind: null, entries: [], selfWeightMultiplier: 0, error: null }
+  // `code` 把"没选工况"与"选中的工况已不在文档里"分开。视口对前者用中性
+  // 提示，对后者才需要用户重选；只靠 error 文本时，两种状态都长得像
+  // "当前结果缺引用"，AI 只加了一个荷载样式也会被误报成结果坏了。
+  const empty = {
+    kind: null,
+    entries: [],
+    selfWeightMultiplier: 0,
+    error: null,
+    code: null,
+  }
   if (document === null || typeof document !== 'object') {
-    return { ...empty, error: '尚未读取结构工作台文档，无法展开荷载。' }
+    return {
+      ...empty,
+      error: '尚未读取结构工作台文档，无法展开荷载。',
+      code: 'document-missing',
+    }
   }
   if (typeof caseName !== 'string' || caseName.length === 0) {
-    return { ...empty, error: '当前没有选中的工况。' }
+    return { ...empty, error: '当前没有选中的工况。', code: 'no-selection' }
   }
 
   const patterns = asArray(document.patterns)
@@ -306,6 +320,7 @@ export function expandCaseLoads(document, caseName) {
       entries,
       selfWeightMultiplier,
       error: problems.length === 0 ? null : problems.join('；'),
+      code: null,
     }
   }
 
@@ -345,16 +360,26 @@ export function expandCaseLoads(document, caseName) {
       entries,
       selfWeightMultiplier,
       error: problems.length === 0 ? null : problems.join('；'),
+      code: null,
     }
   }
 
   const available = [...cases, ...combinations]
     .map((item) => (typeof item?.name === 'string' ? item.name : ''))
     .filter((name) => name.length > 0)
+  // 名字恰好是一个**荷载样式**时，用户/AI 很可能刚建了样式却还没建工况：
+  // 这不是"当前结果缺引用"，也不是文档坏了。明确指出下一步（建工况）而不是
+  // 让人以为要重新求解。
+  const patternMatched =
+    typeof patternByName.get === 'function' && patternByName.has(caseName)
   return {
     ...empty,
+    code: 'missing-selection',
     error:
-      `当前结果「${caseName}」不在文档的 loadCases / loadCombinations 中` +
+      (patternMatched
+        ? `「${caseName}」是荷载样式，不是工况或组合；它还没有被任何工况引用，` +
+          '所以暂时没有可显示的当前荷载。请在「定义」页新建荷载工况并引用它。'
+        : `「${caseName}」不在文档的工况（loadCases）/ 组合（loadCombinations）中`) +
       (available.length > 0 ? `（可用：${available.join(' / ')}）` : ''),
   }
 }

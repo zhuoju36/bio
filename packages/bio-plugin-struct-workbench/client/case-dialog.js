@@ -58,6 +58,7 @@ import {
   createDialogKit,
   ensureDialogFormStyles,
   messageOf,
+  onDocumentChanged,
   resolveSource,
 } from './load-editor-dialog.js'
 import { memberKindLabel } from './labels.js'
@@ -2157,6 +2158,8 @@ export function openCaseDialog(api, options = {}) {
       : draftFromCase(existing)
   let editingName = typeof existing?.name === 'string' ? existing.name : undefined
   let saving = false
+  let closed = false
+  let disposeDocumentChanged = () => {}
 
   const handle = api.openDialog({
     id: CASE_DIALOG_ID,
@@ -2169,7 +2172,11 @@ export function openCaseDialog(api, options = {}) {
     // 荷载行 / 预览；wide 档的 600 只够看一个阶段，用户会以为"只有一个阶段"。
     // 给足高度，仍然可滚动（长阶段序列不受影响）。
     height: 720,
-    onClose: () => {},
+    onClose: () => {
+      closed = true
+      disposeDocumentChanged()
+      disposeDocumentChanged = () => {}
+    },
   })
   const doc = handle.body.ownerDocument ?? handle.root.ownerDocument
   // 两栏：左=文档里**现有工况列表**（验收要求"打开对话框就看到工况列表"），
@@ -2284,6 +2291,14 @@ export function openCaseDialog(api, options = {}) {
   const footerError = kit.element('span', 'bio-dialog-footer-error case-footer-error')
   footerError.hidden = true
   const footerActions = kit.element('div', 'bio-dialog-footer-actions')
+  const deleteButton = kit.button({
+    label: t('workbench.case.dialog.delete'),
+    className: 'case-delete',
+    variant: 'danger',
+    onClick: () => {
+      void removeCase()
+    },
+  })
   const cancelButton = kit.button({
     label: t('dialog.cancel'),
     className: 'case-cancel',
@@ -2304,7 +2319,12 @@ export function openCaseDialog(api, options = {}) {
       void save(true)
     },
   })
-  footerActions.append(cancelButton.element, applyButton.element, okButton.element)
+  footerActions.append(
+    deleteButton.element,
+    cancelButton.element,
+    applyButton.element,
+    okButton.element,
+  )
   handle.footer.append(footerError, footerActions)
 
   /** 出错控件登记：field → 控件包装，供 `setInvalid` 标红。 */
@@ -3856,6 +3876,7 @@ export function openCaseDialog(api, options = {}) {
     const enabled = !saving && errors.length === 0
     applyButton.setDisabled(!enabled)
     okButton.setDisabled(!enabled)
+    deleteButton.setDisabled(saving || editingName === undefined)
     applyButton.setLabel(saving ? t('workbench.dialog.saving') : t('dialog.apply'))
     okButton.setLabel(saving ? t('workbench.dialog.saving') : t('dialog.ok'))
     return errors
@@ -3888,6 +3909,53 @@ export function openCaseDialog(api, options = {}) {
    * 服务端错误在 footer 原样显示、**不关窗**：用户需要看到"哪条引用悬空"并就地
    * 修好。成功后「应用」把窗口切成"编辑刚保存的工况"，连续修改时不会重复新建。
    */
+  /** 删除当前工况：被组合 / 续算链引用时服务端拒绝，窗口保持打开说明原因。 */
+  async function removeCase() {
+    if (editingName === undefined || saving) return
+    const confirm = resolveConfirm(api, options.confirm)
+    if (
+      (await confirm(
+        t('workbench.case.dialog.delete-confirm', { name: editingName }),
+        {
+          title: t('workbench.case.dialog.delete-title'),
+          tone: 'danger',
+          confirmLabel: t('workbench.case.dialog.delete'),
+          detail: t('workbench.case.dialog.delete-detail'),
+        },
+      )) !== true
+    ) {
+      return
+    }
+    saving = true
+    footerError.hidden = true
+    refresh()
+    let result
+    try {
+      result = await source.saveCase({ action: 'remove', caseName: editingName })
+    } catch (error) {
+      result = { ok: false, error: { message: messageOf(error) } }
+    }
+    saving = false
+    if (result === null || typeof result !== 'object' || result.ok !== true) {
+      footerError.textContent = result?.error?.message ?? t('workbench.case.dialog.save-failed')
+      footerError.hidden = false
+      refresh()
+      return
+    }
+    if (typeof source.reload === 'function') {
+      try {
+        await source.reload()
+      } catch {
+        // 删除已成功；重读失败由下一次事件补偿。
+      }
+    }
+    api.setStatus?.(t('workbench.case.dialog.deleted', { name: editingName }))
+    options.onSaved?.(undefined)
+    startNewCase()
+    renderList()
+    refresh()
+  }
+
   async function save(closeAfter) {
     if (saving) return
     const errors = refresh()
@@ -3965,6 +4033,21 @@ export function openCaseDialog(api, options = {}) {
   renderLoads()
   renderParams()
   refresh()
+
+  // 外部写入（AI 新建样式 / 工况）后刷新列表与样式下拉；保留当前草稿与类型参数，
+  // 否则用户填到一半的表单会被一次 AI 写入整份覆盖。
+  disposeDocumentChanged = onDocumentChanged(source, () => {
+    if (closed || saving) return
+    try {
+      const next = source.document()
+      if (next !== null && typeof next === 'object') currentDocument = next
+    } catch {
+      return
+    }
+    renderList()
+    renderLoads()
+    refresh()
+  })
 
   return handle
 }

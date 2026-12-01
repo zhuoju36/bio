@@ -20,7 +20,7 @@
 ## 3. 工具全景（按用途，真实名）
 
 - 手册：`help.list`、`help.get`。
-- 读文档/定位：`struct.get_document`、`struct.get_member`、`struct.list_joints`、`struct.list_loads`、`struct.list_definitions`、`struct.query_result`、`struct.validate`（只读文档校验，返回 issues）。
+- 读文档/定位：`struct.get_document`（小文档摘要）、`struct.get_document_sample`（计数 + 前 N 个样本 + 字段特征）、`struct.get_document_stats`（分组/范围/异常）、`struct.query_document`（筛选/排序/分页）、`struct.get_member`、`struct.list_joints`、`struct.list_loads`、`struct.list_definitions`、`struct.query_result`、`struct.validate`（只读文档校验，返回 issues）。
 - 定义（材料/截面/样式/工况/组合）：`struct.add_material` / `struct.update_material` / `struct.delete_material`、`struct.add_section` / `struct.update_section` / `struct.delete_section`、`struct.add_load_pattern` / `struct.update_load_pattern` / `struct.delete_load_pattern`、`struct.add_load_case` / `struct.update_load_case` / `struct.delete_load_case`、`struct.add_combination` / `struct.update_combination` / `struct.delete_combination`。
 - 几何移动与旋转：`struct.translate_members`（整体或指定构件平移；可选 `mode` 联动/拆开）、`struct.move_joint`（移动一个坐标簇）、`struct.rotate_members`（绕任意轴旋转，角度用度）。
 - 构件：`struct.add_member`、`struct.update_member`、`struct.update_members`、`struct.delete_members`。
@@ -33,7 +33,7 @@
 ## 4. 读取顺序（先读后写，证据不足就停在只读阶段）
 
 1. `struct.query_result`：有没有结果、是否过期、能否分析。避免引用旧数值。
-2. `struct.get_document`：构件 id、工况/组合清单、各类计数；需要时用 `include` 附加节点/支座/荷载汇总。
+2. **先看规模再读对象**：大文档先 `struct.get_document_sample` 看计数/前 N 个样本/字段特征，再用 `struct.get_document_stats` 看分组/范围/异常，最后用 `struct.query_document` 按特征筛选。小文档才用 `struct.get_document`：构件 id、工况/组合清单、各类计数；需要时用 `include` 附加节点/支座/荷载汇总。文档超过 **500 构件或 1000 条荷载**时 `struct.get_document` 会拒绝并提示这三个入口，不要循环分页绕过。
 3. 改完模型或打开一份坏文档后，用 `struct.validate` 看**现在**还有没有 error（返回 issues 与计数）；有 error 时不要求解（求解由用户触发）。
 4. 要改定义（材料/截面/样式/工况/组合）时先 `struct.list_definitions` 拿真实 id / 名字 / 参数，不要猜 id 或尺寸。
 5. 按目标再用 `struct.get_member` / `struct.list_joints` / `struct.list_loads` 拿准确旧值与坐标。
@@ -51,10 +51,11 @@
 ## 6. 常见误用
 
 - 用逐根 `struct.update_member` 拼“整体平移/节点移动”：会碎成 N 步历史，且共享节点会被拆开。见 `geometry-move`。
-- 编造 id / 坐标 / 工况名：先 `struct.get_document` 或对应查询工具，不要猜。
+- 编造 id / 坐标 / 工况名：先 `struct.get_document_sample` / `struct.query_document` / 对应查询工具，不要猜；大文档不要一上来读整份。
+- 用 `struct.get_document` 读 9800 构件：会被拒绝；先 sample/stats，再让用户给出按什么特征/分组看。
 - 改完直接引用旧结果：先请用户点击求解重算，再读结果；AI 不自己调用求解工具。
 - 凭记忆断言“满足规范”：必须调用 `struct.check` 并读到 pass/skipped 的真实结论。
 
 ## 相关工具（真实名）
 
-`help.list`、`help.get`、`struct.get_document`、`struct.get_member`、`struct.list_joints`、`struct.list_loads`、`struct.list_definitions`、`struct.validate`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.query_result`、`struct.check`、`struct.translate_members`、`struct.rotate_members`、`struct.move_joint`、`struct.update_member`、`struct.update_members`、`struct.add_member`、`struct.delete_members`、`struct.add_load`、`struct.remove_load`、`struct.undo`、`struct.redo`、`struct.create_workspace`、`struct.open`、`struct.save`、`struct.export_results`、`struct.export_model`、`struct.set_model_lock`、`struct.unlock_model`、`struct.capacity`
+`help.list`、`help.get`、`struct.get_document`、`struct.get_document_sample`、`struct.get_document_stats`、`struct.query_document`、`struct.get_member`、`struct.list_joints`、`struct.list_loads`、`struct.list_definitions`、`struct.validate`、`struct.add_material`、`struct.update_material`、`struct.delete_material`、`struct.add_section`、`struct.update_section`、`struct.delete_section`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.query_result`、`struct.check`、`struct.translate_members`、`struct.rotate_members`、`struct.move_joint`、`struct.update_member`、`struct.update_members`、`struct.add_member`、`struct.delete_members`、`struct.add_load`、`struct.remove_load`、`struct.undo`、`struct.redo`、`struct.create_workspace`、`struct.open`、`struct.save`、`struct.export_results`、`struct.export_model`、`struct.set_model_lock`、`struct.unlock_model`、`struct.capacity`
