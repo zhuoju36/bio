@@ -14,6 +14,7 @@ import { test } from 'node:test'
 import {
   SURFACE_JOIN_SELECTION,
   SURFACE_POLY_FILLET_SELECTION,
+  SURFACE_POLY_UNTRI_M_SELECTION,
   SURFACE_TRIM_CURVE_KEEPS,
   SURFACE_TRIM_CURVE_SELECTION,
   SURFACE_TRIM_KEEP_SIDES,
@@ -45,6 +46,7 @@ import {
   surfaceHistorySelection,
   surfacePolyFilletReason,
   surfacePolySurfaceReason,
+  surfacePolyUntrimReason,
   trimPlaneOf,
 } from '../geo-surface-commands.js'
 
@@ -799,6 +801,85 @@ test('边圆角命令 run：调用 filletPolySurfaceEdges 并 finally 刷新功�
   await byId.get('cad3d.surface.fillet-edge').run()
   assert.deepEqual(calls, ['fillet'])
   assert.equal(toasts.at(-1).message, '半径过大')
+  assert.equal(toasts.at(-1).kind, 'error')
+})
+
+/* ─────────────────── P307：面级反修剪能力闸门 ─────────────────── */
+
+test('surfacePolyUntrimReason：没查过/不可用都禁用且文案带 brepUntrim，可用才 null', () => {
+  const geo = geoState()
+  const kernel = kernelState()
+  assert.match(
+    surfacePolyUntrimReason(geo, kernel, null),
+    /正在读取.*brepUntrim/,
+    '没查完不能假装可用',
+  )
+  const unavailable = {
+    nativeStatus: {
+      available: false,
+      brepUntrim: false,
+      reason: 'BIO_OCCT_NATIVE_BIN 未设置',
+    },
+  }
+  const reason = surfacePolyUntrimReason(geo, kernel, unavailable)
+  assert.match(reason, /brepUntrim/)
+  assert.match(reason, /BIO_OCCT_NATIVE_BIN/)
+  assert.match(reason, /wasm 后端恒为 false/)
+  assert.equal(
+    surfacePolyUntrimReason(geo, kernel, {
+      nativeStatus: { available: true, brepUntrim: true },
+    }),
+    null,
+  )
+  // available 但该构建没声明 untrimBrepFace → 仍禁用。
+  assert.match(
+    surfacePolyUntrimReason(geo, kernel, {
+      nativeStatus: { available: true, brepUntrim: false, reason: '旧构建' },
+    }),
+    /brepUntrim/,
+  )
+  // 文档未加载优先于能力。
+  assert.match(
+    surfacePolyUntrimReason(geoState({ loaded: false }), kernel, {
+      nativeStatus: { available: true, brepUntrim: true },
+    }),
+    /尚未加载/,
+  )
+})
+
+test('面反修剪命令：能力缺失始终禁用（原因带 brepUntrim），能力可用时启用', () => {
+  const disabled = makeHarness()
+  const untrim = disabled.byId.get('cad3d.surface.untrim-face')
+  assert.equal(untrim.enabled(), false)
+  assert.match(untrim.disabledReason(), /brepUntrim/)
+
+  const enabled = makeHarness({
+    native: { nativeStatus: { available: true, brepUntrim: true } },
+  })
+  const live = enabled.byId.get('cad3d.surface.untrim-face')
+  assert.equal(live.enabled(), true)
+  assert.equal(live.disabledReason(), '')
+  assert.equal(typeof live.run, 'function')
+  // 选择计划：只接受多重曲面的面，且必须进入子对象档。
+  assert.equal(live.selection, SURFACE_POLY_UNTRI_M_SELECTION)
+  assert.deepEqual(live.selection.subObjects.kinds, ['poly-face'])
+  assert.equal(live.selection.subObjects.required, true)
+})
+
+test('面反修剪命令 run：调用 untrimPolySurfaceFace 并 finally 刷新功能区', async () => {
+  const calls = []
+  const { byId, toasts } = makeHarness({
+    native: { nativeStatus: { available: true, brepUntrim: true } },
+    actions: {
+      untrimPolySurfaceFace: async () => {
+        calls.push('untrimFace')
+        return { ok: false, message: '第 0 张面是平面，只支持 B 样条面' }
+      },
+    },
+  })
+  await byId.get('cad3d.surface.untrim-face').run()
+  assert.deepEqual(calls, ['untrimFace'])
+  assert.equal(toasts.at(-1).message, '第 0 张面是平面，只支持 B 样条面')
   assert.equal(toasts.at(-1).kind, 'error')
 })
 
