@@ -591,15 +591,15 @@ try {
   }, '钢结构验算完成', 150000)
   expect(steelResult.result.summary.memberCount > 0, 'P315-11 钢结构验算产出逐构件结果', String(steelResult.result.summary.memberCount))
   // `运行验算` 成功后会自己打开结果对话框：先关掉，再从「结果表」入口验证表头。
-  await waitUntil(async () => (await page.locator('.bio-steel-mask').count()) > 0, '运行后结果对话框')
-  await page.locator('.bio-steel-close').first().click()
-  await waitUntil(async () => (await page.locator('.bio-steel-mask').count()) === 0, '关闭运行后结果对话框', 15000)
+  await waitUntil(async () => (await page.locator('.bio-steel-dialog').count()) > 0, '运行后结果对话框')
+  await page.locator('.bio-steel-dialog .bio-dialog-close').first().click()
+  await waitUntil(async () => (await page.locator('.bio-steel-dialog').count()) === 0, '关闭运行后结果对话框', 15000)
   await command('steel.results').click()
   await waitUntil(async () => (await page.locator('.bio-steel-table').count()) > 0, '钢结构结果对话框')
   const steelHeaderKm = await page.locator('.bio-steel-table thead').first().innerText()
   expect(/N\(kN\)/.test(steelHeaderKm) && /kN·m/.test(steelHeaderKm), 'P315-11 钢结构结果表表头按缺省 kN / kN·m', steelHeaderKm.replace(/\s+/g, ' ').slice(0, 80))
-  await page.locator('.bio-steel-close').first().click()
-  await waitUntil(async () => (await page.locator('.bio-steel-mask').count()) === 0, '关闭钢结构结果', 15000)
+  await page.locator('.bio-steel-dialog .bio-dialog-close').first().click()
+  await waitUntil(async () => (await page.locator('.bio-steel-dialog').count()) === 0, '关闭钢结构结果', 15000)
 
   const steelUnits = await openSettingsAndSetUnits('N-mm')
   expect(steelUnits.stress === 'MPa', 'P315-12 钢结构单位系统切到 N-mm（兆帕）')
@@ -611,8 +611,8 @@ try {
   expect(/N·mm/.test(steelHeaderNmm), 'P315-12 钢结构结果表弯矩列换到 N·mm', steelHeaderNmm.replace(/\s+/g, ' ').slice(0, 80))
   const steelBody = await page.locator('.bio-steel-table tbody').first().innerText()
   expect(steelBody.trim() !== '', 'P315-12 钢结构结果表数值行存在（按新单位重绘）', steelBody.slice(0, 80))
-  await page.locator('.bio-steel-close').first().click()
-  await waitUntil(async () => (await page.locator('.bio-steel-mask').count()) === 0, '关闭钢结构结果（新单位）', 15000)
+  await page.locator('.bio-steel-dialog .bio-dialog-close').first().click()
+  await waitUntil(async () => (await page.locator('.bio-steel-dialog').count()) === 0, '关闭钢结构结果（新单位）', 15000)
 
   /* ── 6. 面显示隐藏 → 面与面结果；部分显示时色标保留 ── */
   await bootPage('plate', true)
