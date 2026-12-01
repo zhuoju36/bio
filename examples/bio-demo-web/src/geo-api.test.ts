@@ -52,6 +52,7 @@ import {
   GEO_DOCUMENT_FILENAME,
   createGeoCurveService,
   createGeoService,
+  dispatchGeoCurveAction,
   resolveGeoCurveRoute,
 } from './geo-api.ts'
 import type { GeoApiResponse, GeoService } from './geo-api.ts'
@@ -5136,4 +5137,35 @@ test('P293 PATCH 极点：一条 undo；非法网格 422 零写入；形状错�
     controlNet: [],
   })
   assert.equal(extra.status, 400)
+})
+
+test('等分全链路契约：/api/geo/curve/divide → route(divide) → dispatch → kernel.divideGeoCurve', async () => {
+  // 客户端 `geo-curve-session` 的端点常量与这条字符串一致（client test 锁住），
+  // 服务端路由与 dispatch 也必须落在同一个 action 名上；任何一处改名都会在这里失败。
+  assert.deepEqual(resolveGeoCurveRoute('POST', '/api/geo/curve/divide'), {
+    kind: 'action',
+    action: 'divide',
+  })
+  const calls: unknown[][] = []
+  const service = createGeoCurveService(makeCurveKernel(calls))
+  const dispatched = await dispatchGeoCurveAction(service, 'divide', {
+    curveId: 'curve-1',
+    request: { segments: 4 },
+  })
+  assert.equal(dispatched.status, 200)
+  assert.equal(dispatched.body['ok'], true)
+  const division = dispatched.body['division'] as { points: unknown[]; segments: number }
+  assert.equal(division.segments, 4)
+  assert.deepEqual(calls[0], ['divide', 'curve-1', { segments: 4 }])
+
+  // 未知 action 的错误原文保留“未知的曲线内核操作”，不会静默 200。
+  const unknown = await dispatchGeoCurveAction(service, 'divide-distance', {
+    curveId: 'curve-1',
+    request: { distance: 1 },
+  })
+  assert.equal(unknown.status, 404)
+  assert.match(
+    (unknown.body['error'] as { message: string }).message,
+    /未知的曲线内核操作：divide-distance/,
+  )
 })
