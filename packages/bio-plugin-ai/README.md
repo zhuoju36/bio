@@ -76,21 +76,21 @@ Expected a string that matches the pattern '^[a-zA-Z0-9_-]+$'.
 | 策略判定（`document-policy.js`） | 例子 | 行为 |
 |---|---|---|
 | `read` | `get_state` · `list_objects` · `query_result` | 直接执行，结果回给模型 |
-| `write`（只限 `cad.*` / `struct.*` 文档层） | `create_line` · `update_layer` · `move_objects` · `delete_objects` | **自动应用**；运行时对账文档 store 的 undo 深度必须恰好 +1 |
+| `write`（只限 `cad.*` / `struct.*` 文档层） | `create_line` · `update_layer` · `move_objects` · `delete_objects` | **自动应用**；运行时对账文档 store 的 undo 深度必须恰好 +1，轮末汇总 `undoSteps` 并支持 `undoLastTurn()` 复合撤销 |
 | `reject` | `export_3dm` · `import_3dm` · `save_dxf` · `run_script` · `select_objects` · 非文档命名空间 | **不执行**，可操作错误回给模型（没有确认卡） |
 
 `delete_objects` 是唯一例外：它对通用调用方声明 `irreversible`（要确认），但它走
 文档 store 的删除事务、`undo` 能恢复；AI 侧按“可 undo 的文档写”自动应用，并把
 `confirmed:true` 由策略层显式注入（模型不能自己放行）。
+轮末若本轮存在可撤销写入，摘要条下方会提供**一键「撤销本轮」**（多步写入标出步数），在确认文档历史深度未被轮后手动操作改变后一次性回退整轮修改。
 
-## 上下文（P273，对齐 DSH）
+## 上下文与 AI Harness（P273 + DSH 对齐）
 
 每次模型调用前都会：
 
-- **重建 system**：静态规则 + 领域段 + 角色段 + `【动态上下文】`（文档摘要/选择/锁/工具表）；
-  动态上下文按**步**刷新，写完文档的下一步就能看到新状态；
-- **按“轮”裁剪历史**：超预算时丢最旧的整轮，并在 system 里留
-  `【历史压缩】…`（确定性摘要，不额外调模型）；当前轮的 assistant/tool 配对不会被拆开；
+- **KV-Cache 前缀分离（默认 `contextPlacement: 'tail'`）**：静态规则包 + 领域段 + 角色段 + 防注入边界固定在 `messages[0]`，同一会话跨 step 与跨轮保持逐字一致以提升缓存命中；`【动态上下文】`（`<untrusted_context>` 隔离块：文档摘要/选择/锁/工具表）与 `【历史压缩】` 独立置于当前 `user` 指令之前（保留 `contextPlacement: 'system'` 作为向后兼容选项）；
+- **实测 token / KV-Cache 统计与自适应预算**：消费上游 `usage.prompt_tokens` / `prompt_cache_hit_tokens`，在上下文指示器展示实测 token 与缓存命中率；当实测 token 超过软上限时，`budgetWithMeasuredUsage` 按真实密度自动收紧字符预算，命中超限报错时自动收紧重试（Overflow Auto-Recovery）；
+- **按“轮”裁剪、实体保留压缩与语义 `/compact`**：超 24k 预算时丢最旧整轮（至少保留最近 2 轮，不拆 `assistant.tool_calls` 与 `tool` 配对），抽取对象/截面/材料/荷载/报错引用生成摘要；`/compact` 通过 `compactAsync({ summarize })` 优先请求模型语义浓缩，离线、未配置 key 或失败时自动退回本地确定性摘要；
 - **工具结果截断**：超过 8192 字符时换成仍合法的 JSON（头 4096 / 尾 1024 + 裁剪说明），
   不把原始大 JSON 塞进历史。
 
@@ -103,7 +103,6 @@ Expected a string that matches the pattern '^[a-zA-Z0-9_-]+$'.
 - 演示应用切换专业是**整页重载**，旧面板/队列/计划/未读状态随旧页面丢弃，
   新页面只恢复当前 profile 的会话。
 
-## 软依赖 CAD
 ## 软依赖 CAD
 
 清单里对 CAD 只有 `recommends`：没有图纸能力时这个插件照常加载，
@@ -163,9 +162,8 @@ export MOONSHOT_API_KEY="sk-..."          # 也接受 KIMI_API_KEY
 ## 测试
 
 ```
-node --test packages/bio-plugin-ai/test/*.test.js       # 工具调用循环 + 模型侧工具名
-node --test packages/bio-plugin-ai/src/*.test.ts        # 17 个：返回体归一化 + 服务商解析
-node --test packages/bio-plugin-ai/client/test/*.test.js # 面板 DOM / 运行时 / 上下文预算 / 文档 diff / 安全边界
+pnpm --filter @building-in-one/bio-plugin-ai test           # 工具调用循环 + 面板 DOM / 运行时 / 上下文预算 / 复合撤销
+node --test packages/bio-plugin-ai/src/*.test.ts           # 服务端归一化 / 流聚合 / 服务商解析 / 假 provider
 ```
 
 循环用假模型 + 假工具跑，不需要网络也不需要浏览器；归一化用假 `fetch` 跑，
