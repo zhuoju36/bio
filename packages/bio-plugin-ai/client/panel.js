@@ -289,6 +289,13 @@ export function createAssistantPanel(options = {}) {
       /** 本轮 turn_summary 已显示的计数文本（turn_finished 时不重复补 marker）。 */
       let summaryText = null
       let doneTimer = null
+      /**
+       * P323：撤销按钮必须绑定它所属的 turnId。新 turn 一开始，旧按钮就禁用；
+       * 点击时把 turnId 交给运行时校验，避免“点旧按钮撤销新的一轮”。
+       */
+      let activeUndoAction = null
+      /** 计划批准/恢复在途：按钮连点只允许一个请求（运行时还有一层互斥）。 */
+      let planActionInFlight = false
       /** AI 面板卸载函数（dock 激活订阅）。 */
       let disposeActive = () => {}
       /** 斜杠下拉：是否打开、当前高亮项、过滤结果、Esc 守卫与浮层定位清理。 */
@@ -889,6 +896,16 @@ export function createAssistantPanel(options = {}) {
       const enqueueOrSend = async (text) => {
         const mode = composeMode
         const result = await runtime.submit(text, mode)
+        if (result.status === 'busy') {
+          // 计划审批/执行期间不插普通对话：明确告诉用户，不静默吞掉这条消息。
+          appendNotice(
+            result.reason === 'plan-approval'
+              ? '计划正在审批或执行中，等这一轮结束再发送。'
+              : 'AI 正在处理，等当前这一轮结束再发送。',
+            'is-warn',
+          )
+          return
+        }
         if (result.status === 'queued') {
           input.value = ''
           resetRecall()
@@ -1400,8 +1417,12 @@ export function createAssistantPanel(options = {}) {
 
       const approvePlanFromPanel = async () => {
         if (planDraft === null) return
+        // P323：连点只发一次批准；运行时另有 planExecutionLock 兜底。
+        if (planActionInFlight) return
+        planActionInFlight = true
         setStatus('执行计划…')
         setBar('busy', t('ai.state.executing'))
+        setInputBusy(true)
         try {
           const result = await runtime.approvePlan(planDraft)
           if (result !== null && result !== undefined && result.ok === false && result.error !== undefined) {
@@ -1410,6 +1431,10 @@ export function createAssistantPanel(options = {}) {
         } catch (error) {
           appendError(messageOf(error))
         } finally {
+          planActionInFlight = false
+          // 批准后可能直接进入 DAG（running）：这时由运行时的 status 事件
+          // 收尾，外层 finally 不能把 busy 误清。
+          if (runtime.status !== 'running') setInputBusy(false)
           refreshContext()
         }
       }
@@ -1427,11 +1452,21 @@ export function createAssistantPanel(options = {}) {
       }
 
       const resumePlanFromPanel = async () => {
+        if (planActionInFlight) return
+        planActionInFlight = true
         setStatus('恢复计划…')
         setBar('busy', t('ai.state.executing'))
-        const result = await runtime.resumePlan()
-        if (result.ok !== true) appendError(result.error ?? '恢复失败')
-        refreshContext()
+        setInputBusy(true)
+        try {
+          const result = await runtime.resumePlan()
+          if (result.ok !== true) appendError(result.error ?? '恢复失败')
+        } catch (error) {
+          appendError(messageOf(error))
+        } finally {
+          planActionInFlight = false
+          if (runtime.status !== 'running') setInputBusy(false)
+          refreshContext()
+        }
       }
 
       /**
@@ -1488,6 +1523,71 @@ export function createAssistantPanel(options = {}) {
 
       /* ── 运行时事件 → 界面 ── */
 
+      /** 旧 turn 的撤销按钮随新轮次失效：禁用并标注过期，不静默消失。 */
+      const retireUndoAction = () => {
+        const action = activeUndoAction
+        if (action === null) return
+        activeUndoAction = null
+        const button = action.button
+        if (button === null || button === undefined || button.disabled) return
+        button.disabled = true
+        button.textContent = '撤销本轮（已过期）'
+        button.title = '之后又开始了新的 turn，这一轮不能再从这里撤销；请用 Ctrl+Z 手动撤销。'
+      }
+
+      /**
+       * 画「撤销本轮」按钮，绑定 `turnId`。
+       *
+       * P323：按钮只对**产生它的那一轮**有效；运行时按 turnId 校验，过期返回
+       * `stale-turn`。部分回滚失败时按 `remainingSteps` 更新按钮文案（还能再撤
+       * 几步），不把失败说成成功。
+       */
+      const renderTurnUndoAction = (progress) => {
+        if (progress?.canUndoTurn !== true) return
+        if (!Number.isInteger(progress.undoSteps) || progress.undoSteps <= 0) return
+        const turnId = typeof progress.turnId === 'string' ? progress.turnId : ''
+        const actionRow = el('div', 'bio-ai-turn-actions')
+        const label =
+          progress.undoSteps > 1 ? `撤销本轮 (${progress.undoSteps} 步)` : '撤销本轮'
+        const undoBtn = el('button', 'bio-ai-btn is-ghost bio-ai-inline-btn', label)
+        undoBtn.type = 'button'
+        const action = { row: actionRow, button: undoBtn, turnId }
+        activeUndoAction = action
+        undoBtn.addEventListener('click', () => {
+          if (undoBtn.disabled) return
+          undoBtn.disabled = true
+          void runtime.undoLastTurn(turnId).then((undoResult) => {
+            if (disposed) return
+            if (undoResult?.ok === true) {
+              if (activeUndoAction === action) activeUndoAction = null
+              actionRow.remove()
+              appendNotice(`已撤销本轮 ${undoResult.undoneSteps} 步修改。`, 'is-done')
+              refreshContext()
+              return
+            }
+            if (undoResult?.code === 'stale-turn') {
+              retireUndoAction()
+              appendNotice(undoResult.message ?? '撤销入口已过期。', 'is-warn')
+              return
+            }
+            const remaining =
+              typeof undoResult?.remainingSteps === 'number' ? undoResult.remainingSteps : null
+            if (remaining === 0) {
+              undoBtn.disabled = true
+              undoBtn.textContent = '撤销本轮（已回退）'
+            } else if (remaining !== null && remaining > 0) {
+              undoBtn.disabled = false
+              undoBtn.textContent = remaining > 1 ? `撤销本轮 (${remaining} 步)` : '撤销本轮'
+            } else {
+              undoBtn.disabled = false
+            }
+            appendNotice(undoResult?.message ?? '撤销本轮修改失败。', 'is-warn')
+          })
+        })
+        actionRow.append(undoBtn)
+        appendChat(actionRow)
+      }
+
       const handleRuntimeEvent = (progress) => {
         if (disposed || progress === null || typeof progress !== 'object') return
         switch (progress.type) {
@@ -1495,6 +1595,8 @@ export function createAssistantPanel(options = {}) {
             setInputBusy(progress.status === 'running' || progress.status === 'stopped')
             break
           case 'turn_started':
+            // 新轮次开始：上一轮的撤销按钮立即失效（turnId 已对不上）。
+            retireUndoAction()
             if (progress.role === undefined || progress.role === 'planner') {
               if (typeof progress.text === 'string' && progress.text !== '') appendUser(progress.text)
             }
@@ -1545,33 +1647,9 @@ export function createAssistantPanel(options = {}) {
             if (typeof progress.text === 'string' && progress.text !== '') {
               appendSummary(progress.text)
               summaryText = progress.text
-              if (progress.canUndoTurn === true && Number.isInteger(progress.undoSteps) && progress.undoSteps > 0) {
-                const actionRow = el('div', 'bio-ai-turn-actions')
-                const label =
-                  progress.undoSteps > 1 ? `撤销本轮 (${progress.undoSteps} 步)` : '撤销本轮'
-                const undoBtn = el('button', 'bio-ai-btn is-ghost bio-ai-inline-btn', label)
-                undoBtn.type = 'button'
-                undoBtn.addEventListener('click', () => {
-                  if (undoBtn.disabled) return
-                  undoBtn.disabled = true
-                  void runtime.undoLastTurn().then((undoResult) => {
-                    if (disposed) return
-                    if (undoResult?.ok === true) {
-                      actionRow.remove()
-                      appendNotice(
-                        `已撤销本轮 ${undoResult.undoneSteps} 步修改。`,
-                        'is-done',
-                      )
-                      refreshContext()
-                      return
-                    }
-                    undoBtn.disabled = false
-                    appendNotice(undoResult?.message ?? '撤销本轮修改失败。', 'is-warn')
-                  })
-                })
-                actionRow.append(undoBtn)
-                appendChat(actionRow)
-              }
+              // 上一轮的按钮已经过期；有新轮次就禁用旧按钮、再画新的。
+              retireUndoAction()
+              renderTurnUndoAction(progress)
             }
             break
           case 'assistant':
@@ -1852,14 +1930,19 @@ export function createAssistantPanel(options = {}) {
         } catch (error) {
           appendError(messageOf(error))
         } finally {
-          setInputBusy(false)
+          // P323：followup 可能在 `runtime.submit` 返回前就已经作为新 turn 启动。
+          // 这时外层 send 的 finally 不能再把 busy 清成 false——否则界面显示空闲、
+          // `/stop` 也以为没有运行中的 turn，实际模型还在跑。
+          if (runtime.status !== 'running') setInputBusy(false)
           refreshContext()
         }
       }
 
       const stopRun = async () => {
         sendToken += 1
-        if (!busy) return
+        // busy 可能因上面的异步收尾短暂失准；以运行时状态兜底，保证 followup
+        // 期间 `/stop` 仍然真的去 abort。
+        if (!busy && runtime.status !== 'running') return
         try {
           await runtime.stop('用户停止')
         } catch (error) {
@@ -2025,8 +2108,13 @@ export function createAssistantPanel(options = {}) {
        * 列表里，会得到"清空后又冒出一半回复"的怪状态。
        */
       const clearConversation = () => {
-        if (busy) {
-          appendNotice('运行中不能清空会话；先输入 /stop。', 'is-warn')
+        if (busy || runtime.compacting === true) {
+          appendNotice(
+            runtime.compacting === true
+              ? '上下文压缩尚未完成，先等它结束再清空。'
+              : '运行中不能清空会话；先输入 /stop。',
+            'is-warn',
+          )
           return
         }
         runtime.clearConversation()
@@ -2085,7 +2173,7 @@ export function createAssistantPanel(options = {}) {
           return
         }
         if (name === '/stop') {
-          if (!busy) {
+          if (!busy && runtime.status !== 'running') {
             appendNotice('当前没有运行中的 turn。', 'is-warn')
             return
           }
@@ -2142,7 +2230,12 @@ export function createAssistantPanel(options = {}) {
                 }
           const result = await runtime.compactAsync(summarize === undefined ? {} : { summarize })
           if (result.status === 'busy') {
-            appendNotice('运行中不能压缩上下文；先输入 /stop。', 'is-warn')
+            appendNotice(
+              result.reason === 'compacting'
+                ? '已有上下文压缩在进行，等它完成。'
+                : '运行中不能压缩上下文；先输入 /stop。',
+              'is-warn',
+            )
             return
           }
           if (result.status === 'empty') {
