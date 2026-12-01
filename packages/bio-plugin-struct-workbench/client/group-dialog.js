@@ -26,6 +26,7 @@
  * 显示服务端的 422 文案，而不是假装成功。
  */
 
+import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { GROUP_COLOR_PATTERN, normalizeGroupColorInput } from './group-color.js'
 import { t } from './i18n.js'
 import { createDialogKit } from './load-editor-dialog.js'
@@ -155,7 +156,7 @@ function normalizedName(value) {
  * @returns {Promise<{ ok: boolean, id?: number } | undefined>}
  */
 async function openGroupDialog(api, options) {
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+  if (!canOpenDialog(api)) {
     api?.notify?.(t('workbench.group.dialog-unavailable'), 'error')
     return undefined
   }
@@ -172,10 +173,9 @@ async function openGroupDialog(api, options) {
   })
   let handle
   try {
-    // P318：优先平台统一对话框壳（标题/说明/正文/页脚/错误条/尺寸/关闭/焦点）；
+    // P325：优先平台统一对话框壳（标题/说明/正文/页脚/错误条/尺寸/关闭/焦点）；
     // 单测替身只实现 openDialog 时退回它，两者句柄成员同形。
-    const open = typeof api.openDialogShell === 'function' ? api.openDialogShell : api.openDialog
-    handle = open({
+    handle = openWorkbenchDialog(api, {
       id: GROUP_DIALOG_IDS[options.mode],
       title: options.title,
       size: DIALOG_SIZE,

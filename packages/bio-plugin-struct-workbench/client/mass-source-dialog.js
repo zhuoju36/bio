@@ -23,6 +23,7 @@
  * 同一份实现。服务端错误原样显示在 footer，**不关闭窗口**。
  */
 
+import { canOpenDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 
 import {
@@ -329,9 +330,9 @@ function currentDocumentOf(source) {
  *   `massSource` 给出时打开后直接选中该源（模型树点击行用）。
  */
 export function openMassSourceDialog(api, options = {}) {
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+  if (!canOpenDialog(api)) {
     throw new Error(
-      'openMassSourceDialog 需要 api.openDialog：请在客户端插件 facade 上转发平台对话框能力。',
+      'openMassSourceDialog 需要对话框能力（api.openDialogShell / api.openDialog）：请在客户端插件 facade 上转发平台对话框能力。',
     )
   }
   const source =

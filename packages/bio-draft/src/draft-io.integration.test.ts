@@ -16,6 +16,10 @@ import { createDraftNodeBackend } from './node-backend.ts'
  */
 const HERE = dirname(fileURLToPath(import.meta.url))
 const CANDIDATES = [
+  // 开发机/CI 显式指定（worktree 布局下 draft-rs 不一定在仓库旁边）。
+  ...(typeof process.env.DRAFT_MODULE === 'string' && process.env.DRAFT_MODULE !== ''
+    ? [resolve(process.env.DRAFT_MODULE)]
+    : []),
   resolve(HERE, '../../../draft-rs/pkg/draft_io.js'),
   resolve(HERE, '../../../../draft-rs/pkg/draft_io.js'),
   resolve(process.cwd(), '../draft-rs/pkg/draft_io.js'),
@@ -132,4 +136,28 @@ test('集成：未支持的图元类型必须报错，不能静默丢弃', { ski
       }),
     /不支持写出/,
   )
+})
+
+test('集成：图层颜色随 DXF 往返（P325）', { skip: SKIP }, async () => {
+  const backend = createDraftNodeBackend({ modulePath: MODULE_PATH! })
+  const service = createDraftService(backend)
+  // 夹具里的图层色是索引色（梁 ACI 7 / 柱 ACI 1），读出来应带可显示的 rgb。
+  const document = await service.open(readFileSync(FIXTURE))
+  const colors = new Map(document.layerColors.map((color) => [color.name, color]))
+  assert.ok(colors.has('梁'), `应读出梁的图层色: ${[...colors.keys()].join(',')}`)
+  assert.equal(colors.get('梁')!.rgb, '#ffffff')
+  assert.equal(colors.get('梁')!.aci, 7, '索引色原样保留');
+
+  // 改一个颜色（自定义 RGB）→ 写回 → 再读：颜色与索引色语义都不丢。
+  const updated = [{ name: '梁', rgb: '#12ab34' }, ...document.layerColors.filter((c) => c.name !== '梁')]
+  const bytes = await service.save({
+    layers: document.layers,
+    layerColors: updated,
+    entities: document.entities(),
+  })
+  const reloaded = await service.open(bytes)
+  const beam = reloaded.layerColors.find((color) => color.name === '梁')
+  assert.deepEqual(beam, { name: '梁', rgb: '#12ab34' }, '真彩色写入后读回一致')
+  const pillar = reloaded.layerColors.find((color) => color.name === '柱')
+  assert.equal(pillar?.aci, 1, '没改的索引色仍然按索引色写回')
 })

@@ -127,9 +127,12 @@ export const draftViewportPanel = {
     /** 图层表：[{name}]；隐藏集合仍在 editor.hiddenLayers（单一真相）。 */
     let layerNames = []
     /**
-     * P316：图层显示色（会话级）。图纸契约的图层表只有名字（DXF 后端不保留
-     * 图层色），所以颜色是**显示覆盖**：只影响本会话的绘制，不写文档/文件；
-     * 没有覆盖时仍用 paint.js 的默认色板。
+     * 图层颜色（显示用 Map，名字 → `#rrggbb`）。
+     *
+     * P325 起颜色是**文档数据**，不再是会话级显示覆盖：真源是
+     * `drawing.layerColors`（打开文件时从 DXF 图层表读入，保存时写回），
+     * 这个 Map 只是"按名字 O(1) 查色"的索引，绘制/图层面板都读它。
+     * 没有颜色的图层仍用 `paint.js` 的默认色板。
      */
     const layerColors = new Map()
     /** 当前图层：新图元落到这里（editor.inkLayer 的同一次写入）。 */
@@ -581,7 +584,7 @@ export const draftViewportPanel = {
         context, width, height, scale: view.scale, error, drawing, editor, session,
         hover, lastSnap, pendingTarget: pending.id, selectionBox, drag, tool, snapOptions,
         snapEnabled, gridEnabled, hoverGrip, toScreen, hud, status, statusOverride,
-        // P316：图层显示色（会话级覆盖；缺省由 paint.js 的色板决定）
+        // P325：图层颜色来自文档（缺省由 paint.js 的色板决定）
         layerColors: Object.fromEntries(layerColors),
         // P314：布局空间、外部参照与视口
         space,
@@ -1471,6 +1474,13 @@ export const draftViewportPanel = {
         layerColors.delete(previous)
         layerColors.set(named, color)
       }
+      // P325：颜色是文档数据，改名必须同步颜色条目的图层名，否则保存后
+      // 颜色会挂在旧名下（读回来就丢了）。
+      if (drawing !== null && Array.isArray(drawing.layerColors)) {
+        drawing.layerColors = drawing.layerColors.map((entry) =>
+          entry.name === previous ? { ...entry, name: named } : entry,
+        )
+      }
       if (drawing !== null && Array.isArray(drawing.layers)) {
         drawing.layers = [...layerNames]
       }
@@ -1479,17 +1489,29 @@ export const draftViewportPanel = {
       return { ok: true, message: `图层「${previous}」已重命名为「${named}」` }
     }
 
-    /** P316：设置图层显示色；只写会话级显示覆盖，不写文档。 */
+    /**
+     * P325：设置图层颜色并写进文档。
+     *
+     * 以前只写会话级显示覆盖，保存/重开就丢；现在写 `drawing.layerColors`，
+     * 保存时随 DXF 的图层表写出。用户从色板选的是自定义 RGB，因此清掉旧
+     * 条目的 `aci`（索引色跟随 CAD 配色表，与这个 RGB 不是一回事）。
+     */
     function setLayerColor(name, color) {
       syncLayerNames()
       if (!layerNames.includes(name)) return { ok: false, message: `图层「${name}」不存在` }
-      const value = typeof color === 'string' ? color.trim() : ''
-      if (!/^#[0-9a-fA-F]{6}$/.test(value)) {
+      const value = typeof color === 'string' ? color.trim().toLowerCase() : ''
+      if (!/^#[0-9a-f]{6}$/.test(value)) {
         return { ok: false, message: '图层颜色需要 #rrggbb 格式' }
       }
-      layerColors.set(name, value.toLowerCase())
+      layerColors.set(name, value)
+      if (drawing !== null) {
+        const existing = Array.isArray(drawing.layerColors) ? drawing.layerColors : []
+        const next = existing.filter((entry) => entry.name !== name)
+        next.push({ name, rgb: value })
+        drawing.layerColors = next
+      }
       refresh()
-      return { ok: true, message: `图层「${name}」颜色：${value.toLowerCase()}` }
+      return { ok: true, message: `图层「${name}」颜色：${value}` }
     }
 
     function setSelectedLayer(layer) {
@@ -2343,6 +2365,8 @@ export const draftViewportPanel = {
       const indexOfId = new Map(editor.entities.map((entity, index) => [entity.id, index]))
       return {
         layers: layerNames,
+        // P325：颜色是文档数据，随保存写出（后端按 aci / rgb 写图层表）。
+        layerColors: Array.isArray(drawing?.layerColors) ? drawing.layerColors : [],
         entities,
         blocks: blocks.map((block) => ({
           name: block.name,
@@ -2444,6 +2468,26 @@ export const draftViewportPanel = {
       editor.load({ ...payload, entities: model })
       editor.hiddenLayers.clear()
       layerColors.clear()
+      // P325：颜色随文件来。旧文件没有 `layerColors` → 空表，用默认色板。
+      // 这里同时把文档里的颜色数组规整一遍，保存时原样交回后端。
+      drawing.layerColors = (Array.isArray(payload.layerColors) ? payload.layerColors : [])
+        .filter(
+          (entry) =>
+            entry !== null &&
+            typeof entry === 'object' &&
+            typeof entry.name === 'string' &&
+            entry.name !== '' &&
+            typeof entry.rgb === 'string' &&
+            /^#[0-9a-fA-F]{6}$/.test(entry.rgb),
+        )
+        .map((entry) => ({
+          name: entry.name,
+          rgb: entry.rgb.toLowerCase(),
+          ...(Number.isInteger(entry.aci) && entry.aci >= 1 && entry.aci <= 255
+            ? { aci: entry.aci }
+            : {}),
+        }))
+      for (const entry of drawing.layerColors) layerColors.set(entry.name, entry.rgb)
       layerNames = []
       // Node 测试桩没有 location：裁掉这一层而不是让整次打开失败。
       let hideParam = null
@@ -2937,6 +2981,7 @@ export const draftViewportPanel = {
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
             layers: drawing?.layers ?? [],
+            layerColors: Array.isArray(drawing?.layerColors) ? drawing.layerColors : [],
             entities: editor.entities.map((entity) => ({
               kind: entity.kind,
               layer: entity.layer,

@@ -1188,6 +1188,10 @@ export function cadClientTools(api) {
                   visible: { type: 'boolean', required: true },
                   count: { type: 'number', integer: true, required: true },
                   current: { type: 'boolean', required: true },
+                  color: {
+                    type: 'string',
+                    description: '图层颜色 #rrggbb；没有设置时缺省（用默认色板）',
+                  },
                 },
               },
             },
@@ -1198,7 +1202,14 @@ export function cadClientTools(api) {
             type: 'text',
             text:
               `当前图层：${value.currentLayer}；` +
-              value.layers.map((layer) => `${layer.name}(${layer.count}${layer.visible ? '' : ',隐藏'})`).join('、'),
+              value.layers
+                .map(
+                  (layer) =>
+                    `${layer.name}(${layer.count}${layer.visible ? '' : ',隐藏'}${
+                      typeof layer.color === 'string' && layer.color !== '' ? `,${layer.color}` : ''
+                    })`,
+                )
+                .join('、'),
           },
         ],
       },
@@ -1212,6 +1223,10 @@ export function cadClientTools(api) {
             visible: layer.visible,
             count: layer.count,
             current: layer.name === state.currentLayer,
+            // P325：颜色是文档数据；没有设置时给空串，由默认色板兜底。
+            ...(typeof layer.color === 'string' && layer.color !== ''
+              ? { color: layer.color }
+              : {}),
           })),
         }
       },
@@ -1270,6 +1285,30 @@ export function cadClientTools(api) {
       output: { schema: actionSchema(), render: renderAction },
       execute(args) {
         return actionValue(api.setLayerVisible(args.layer, args.visible))
+      },
+    }),
+
+    defineTool({
+      name: 'cad.set_layer_color',
+      impact: 'reversible',
+      description:
+        '设置图层颜色（`#rrggbb`）。P325 起颜色是**图纸数据**：随「保存」写进 ' +
+        'DXF 图层表，重开同一张图的同事看到同样的颜色；不想保留时把颜色设回即可。',
+      execution: 'client',
+      parameters: {
+        layer: { type: 'string', required: true, description: '图层名' },
+        color: {
+          type: 'string',
+          required: true,
+          description: '颜色 `#rrggbb`（大小写不敏感；6 位十六进制）',
+        },
+      },
+      output: { schema: actionSchema(), render: renderAction },
+      execute(args) {
+        if (typeof api.setLayerColor !== 'function') {
+          throw new Error('图层颜色不可用：图纸视口尚未就绪')
+        }
+        return actionValue(api.setLayerColor(args.layer, args.color))
       },
     }),
 

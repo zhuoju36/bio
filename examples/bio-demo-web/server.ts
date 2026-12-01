@@ -3219,6 +3219,8 @@ async function handleRequest(
           elapsedMs: Date.now() - started,
           format: document.format,
           layers: document.layers,
+          // P325：图层颜色是文档数据（图表层颜色），随图纸一起交给客户端。
+          layerColors: document.layerColors,
           bbox: document.bbox,
           skipped: document.skipped,
           entities: document.entities(),
@@ -3249,6 +3251,7 @@ async function handleRequest(
       let payload: {
         name?: unknown
         layers?: unknown
+        layerColors?: unknown
         entities?: unknown
         blocks?: unknown
         layouts?: unknown
@@ -3275,6 +3278,9 @@ async function handleRequest(
       try {
         bytes = await host.ctx.cad.save({
           layers: Array.isArray(payload.layers) ? (payload.layers as string[]) : [],
+          ...(Array.isArray(payload.layerColors)
+            ? { layerColors: payload.layerColors as never }
+            : {}),
           entities: payload.entities as never,
           ...(Array.isArray(payload.blocks) ? { blocks: payload.blocks as never } : {}),
           ...(Array.isArray(payload.layouts) ? { layouts: payload.layouts as never } : {}),
@@ -3360,6 +3366,7 @@ async function handleRequest(
           backend: host.ctx.cad.backend,
           version: host.ctx.cad.version,
           layers: document.layers,
+          layerColors: document.layerColors,
           skipped: document.skipped,
           entities: document.entities(),
           blocks: document.blocks,
@@ -3398,6 +3405,7 @@ async function handleRequest(
         elapsedMs: Date.now() - started,
         format: document.format,
         layers: document.layers,
+        layerColors: document.layerColors,
         bbox: document.bbox,
         skipped: document.skipped,
         entities: document.entities(),
@@ -3416,6 +3424,7 @@ async function handleRequest(
       }
       const payload = (await readJsonBody(request)) as {
         layers?: string[]
+        layerColors?: unknown[]
         entities?: unknown[]
         blocks?: unknown[]
         layouts?: unknown[]
@@ -3430,6 +3439,9 @@ async function handleRequest(
       try {
         const bytes = await host.ctx.cad.save({
           layers: payload.layers ?? [],
+          ...(Array.isArray(payload.layerColors)
+            ? { layerColors: payload.layerColors as never }
+            : {}),
           entities: payload.entities as never,
           ...(Array.isArray(payload.blocks) ? { blocks: payload.blocks as never } : {}),
           ...(Array.isArray(payload.layouts) ? { layouts: payload.layouts as never } : {}),

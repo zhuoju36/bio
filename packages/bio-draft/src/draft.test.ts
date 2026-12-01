@@ -317,3 +317,79 @@ test('契约：块/布局/编组的畸形字段降级而不是抛异常', async 
   assert.equal(handMade.xrefs[0]!.path, '', '非法 path 降级为空串')
   assert.deepEqual(handMade.groups[0]!.entities, [0], '越界/非整数成员被过滤')
 })
+
+test('契约：图层颜色进入文档，且能原样交给写出（P325）', async () => {
+  const backend = createMemoryBackend({
+    entities: [{ kind: 'line', rawType: 'LINE', layer: '梁', points: [0, 0, 1, 1] }],
+    layers: ['0', '梁'],
+    layerColors: [
+      { name: '梁', rgb: '#FF0000', aci: 1 },
+      { name: '0', rgb: '#ffffff', aci: 7 },
+    ],
+  })
+  const document = await createDraftService(backend).open(new Uint8Array([1]))
+
+  assert.deepEqual(
+    document.layerColors.map((color) => color.name),
+    ['梁', '0'],
+    '按后端顺序给颜色',
+  )
+  const beam = document.layerColors[0]!
+  assert.equal(beam.rgb, '#ff0000', '显示色统一小写（大小写不敏感）')
+  assert.equal(beam.aci, 1, '索引色原样保留，写出时才能还原')
+
+  const written: string[] = []
+  const capture = {
+    name: 'capture',
+    version: '0',
+    read: () => '{}',
+    write: (json: string) => {
+      written.push(json)
+      return new Uint8Array([1])
+    },
+  }
+  await createDraftService(capture).save({
+    layers: document.layers,
+    layerColors: document.layerColors,
+    entities: document.entities(),
+  })
+  const payload = JSON.parse(written[0]!) as { layerColors?: unknown[] }
+  assert.equal(payload.layerColors?.length, 2, '颜色随 save 一起写进后端载荷')
+})
+
+test('契约：旧文档（没有 layerColors）照常打开，颜色为空', async () => {
+  // 旧后端/旧文件只有 layers：不能因为缺字段报错——这是升级后的必需路径。
+  const document = createDocumentFromJson(
+    JSON.stringify({
+      format: 'dxf',
+      layers: ['0', '梁'],
+      entities: [{ kind: 'line', raw_type: 'LINE', layer: '梁', points: [0, 0, 1, 1] }],
+      bbox: [0, 0, 1, 1],
+      skipped: 0,
+    }),
+  )
+  assert.deepEqual(document.layers, ['0', '梁'])
+  assert.deepEqual(document.layerColors, [], '旧文件没有颜色 → 空数组，UI 用默认色板')
+})
+
+test('契约：畸形图层颜色降级（丢颜色不丢图层/文档）', () => {
+  const document = createDocumentFromJson(
+    JSON.stringify({
+      format: 'dxf',
+      layers: ['0', '梁', '柱'],
+      layerColors: [
+        { name: '梁', rgb: 'red', aci: 1 },
+        { name: '', rgb: '#ff0000' },
+        { name: '柱', rgb: '#00FF00', aci: 999 },
+        { name: '柱', rgb: '#0000ff' },
+        { name: 7, rgb: '#ffffff' },
+        null,
+      ],
+      entities: [{ kind: 'line', raw_type: 'LINE', layer: '梁', points: [0, 0, 1, 1] }],
+    }),
+  )
+  // 名字合法 + rgb 合法的条目才保留；重名只留第一条；越界 aci 丢掉但颜色还在
+  assert.deepEqual(document.layerColors, [{ name: '柱', rgb: '#00ff00' }])
+  assert.deepEqual(document.layers, ['0', '梁', '柱'], '图层表不受坏颜色影响')
+  assert.equal(document.entities().length, 1)
+})

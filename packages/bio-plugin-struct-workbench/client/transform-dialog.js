@@ -28,6 +28,7 @@
  * 东西——预览从来不是编辑。
  */
 
+import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 import { createDialogKit } from './load-editor-dialog.js'
 import { deriveNodes, memberPoints, readPoint } from './nodes.js'
@@ -350,7 +351,7 @@ function setVariant(button, variant) {
  * @returns {{ close: () => void } | undefined}
  */
 export function openTransformDialog(api, options = {}) {
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+  if (!canOpenDialog(api)) {
     api?.notify?.(t('workbench.transform.dialog-unavailable'), 'error')
     return undefined
   }
@@ -394,7 +395,7 @@ export function openTransformDialog(api, options = {}) {
   let settled = false
   let applying = false
   try {
-    handle = api.openDialog({
+    handle = openWorkbenchDialog(api, {
       id: TRANSFORM_DIALOG_ID,
       title: t('workbench.transform.title'),
       description: t('workbench.transform.dialog-hint'),

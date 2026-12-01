@@ -55,6 +55,8 @@ const DRAWING = {
   version: '1',
   format: 'dxf',
   layers: ['梁', '柱'],
+  // P325：图层颜色随图纸来（索引色 1 会显示成 #ff0000）
+  layerColors: [{ name: '梁', rgb: '#ff0000', aci: 1 }],
   bbox: { minX: 0, minY: 0, maxX: 100, maxY: 100 },
   skipped: 0,
   entities: [
@@ -68,9 +70,12 @@ const DRAWING = {
 
 /** 视口派发到 window 的状态事件（外壳功能区靠它触发刷新）。 */
 const stateEvents = []
+/** 写盘请求体（P325：图层颜色要随保存写出）。 */
+const savedBodies = []
 
 function installDom() {
   stateEvents.length = 0
+  savedBodies.length = 0
   globalThis.document = {
     createElement: (tag) => new Element(tag),
     getElementById: () => null,
@@ -156,6 +161,7 @@ function installDom() {
       }
     }
     if (url === '/api/draft/save-as' || url === '/api/draft/save-to') {
+      savedBodies.push(body)
       return {
         ok: true,
         json: async () => ({
@@ -361,6 +367,24 @@ test('视口：布局/视口、外部参照、文件读写与命令栏逐步输�
       false,
     )
     api.setLayerVisible('测试层', true)
+
+    /* P325：图层颜色是文档数据 —— 打开时读入、改色写文档、保存随图纸写出 */
+    assert.equal(
+      api.layers().layers.find((layer) => layer.name === '梁')?.color,
+      '#ff0000',
+      '打开图纸时图层颜色来自文档',
+    )
+    assert.equal(api.setLayerColor('梁', '#00FF00').ok, true)
+    assert.equal(
+      api.layers().layers.find((layer) => layer.name === '梁')?.color,
+      '#00ff00',
+      '改色后图层快照读回归一化的小写颜色',
+    )
+    assert.equal(api.setLayerColor('梁', 'red').ok, false, '非法颜色被拒绝并给原因')
+    const savedAs = await api.saveFileAs('colored.dxf')
+    assert.equal(savedAs.ok, true)
+    const savedBeam = savedBodies.at(-1)?.layerColors?.find((entry) => entry.name === '梁')
+    assert.deepEqual(savedBeam, { name: '梁', rgb: '#00ff00' }, '保存载荷带图层颜色（新色无索引色）')
 
     /* 布局：新建布局 → 自带视口 → 增/改/删视口 → 切回模型 */
     const created = api.createLayout('布局A')

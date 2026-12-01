@@ -61,6 +61,7 @@
  * 本对话框明确说"不能施加节点荷载"，不给假入口（见 `load-target.js`）。
  */
 
+import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 import { resolveConfirm } from './dialog-confirm.js'
 
@@ -2621,8 +2622,8 @@ export function createDialogKit(api, doc) {
  * }} [options]
  */
 export function openLoadEditorDialog(api, options = {}) {
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
-    throw new Error('openLoadEditorDialog 需要 api.openDialog：请在客户端插件 facade 上转发平台对话框能力。')
+  if (!canOpenDialog(api)) {
+    throw new Error('openLoadEditorDialog 需要对话框能力（api.openDialogShell / api.openDialog）：请在客户端插件 facade 上转发平台对话框能力。')
   }
   const source = resolveSource(api, options)
   if (
@@ -2717,7 +2718,7 @@ export function openLoadEditorDialog(api, options = {}) {
   let closed = false
   let dirty = false
 
-  const handle = api.openDialog({
+  const handle = openWorkbenchDialog(api, {
     // 五个施加入口各一个 id：同一 id 的 `openDialog` 只会把旧窗口提到最前，
     // 不会按新命令重建类型。通用 id 留给底栏荷载表的「编辑」入口。
     id: editing === null && lockType ? applyDialogIdFor(draft.type) : LOAD_DIALOG_IDS.apply,
@@ -3926,8 +3927,8 @@ export function openLoadEditorDialog(api, options = {}) {
  *   onSaved?: (id: number) => void, confirm?: (message: string) => boolean}} [options]
  */
 export function openPatternDialog(api, options = {}) {
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
-    throw new Error('openPatternDialog 需要 api.openDialog。')
+  if (!canOpenDialog(api)) {
+    throw new Error('openPatternDialog 需要对话框能力（api.openDialogShell / api.openDialog）。')
   }
   const source = resolveSource(api, options)
   if (
@@ -3968,7 +3969,7 @@ export function openPatternDialog(api, options = {}) {
     }
   }
 
-  const handle = api.openDialog({
+  const handle = openWorkbenchDialog(api, {
     id: LOAD_DIALOG_IDS.pattern,
     title: '定义荷载样式',
     size: 'wide',
@@ -4422,7 +4423,7 @@ function openReferenceDialog(api, options) {
   let editingId = typeof existing?.id === 'number' ? existing.id : null
   let saving = false
 
-  const handle = api.openDialog({
+  const handle = openWorkbenchDialog(api, {
     id: options.dialogId,
     title: editingId === null ? options.createTitle : options.editTitle,
     ...SIMPLE_DIALOG_SIZE,

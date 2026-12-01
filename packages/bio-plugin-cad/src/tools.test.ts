@@ -3,7 +3,12 @@ import { test } from 'node:test'
 
 import { ToolRegistryImpl, runTool } from '@building-in-one/bio-sdk'
 import type { ToolDescriptor, ToolExecution } from '@building-in-one/bio-sdk'
-import type { DraftDocument, DraftEntity, DraftGeometryEntity } from '@building-in-one/bio-draft'
+import type {
+  DraftDocument,
+  DraftEntity,
+  DraftGeometryEntity,
+  DraftSaveInput,
+} from '@building-in-one/bio-draft'
 
 import { DrawingStore } from './drawings.ts'
 import { cadTools } from './tools.ts'
@@ -61,6 +66,10 @@ function fakeGeometry(): CadGeometry {
 const FAKE_DOCUMENT: DraftDocument = {
   format: 'dxf',
   layers: ['梁', '轴网'],
+  layerColors: [
+    { name: '梁', rgb: '#ff0000', aci: 1 },
+    { name: '轴网', rgb: '#00ff00' },
+  ],
   bbox: null,
   skipped: 2,
   blocks: [],
@@ -76,9 +85,13 @@ const FAKE_DOCUMENT: DraftDocument = {
 function fakeFiles() {
   const reads: string[] = []
   const writes: { path: string; bytes: Uint8Array }[] = []
+  const saves: DraftSaveInput[] = []
   const files: CadFiles = {
     open: () => Promise.resolve(FAKE_DOCUMENT),
-    save: () => Promise.resolve(new Uint8Array([1, 2, 3, 4])),
+    save: (input) => {
+      saves.push(input)
+      return Promise.resolve(new Uint8Array([1, 2, 3, 4]))
+    },
     read: (path) => {
       reads.push(path)
       return Promise.resolve(new Uint8Array([0]))
@@ -88,7 +101,7 @@ function fakeFiles() {
       return Promise.resolve()
     },
   }
-  return { files, reads, writes }
+  return { files, reads, writes, saves }
 }
 
 const execution: ToolExecution = { callId: 'test', caller: 'agent' }
@@ -293,6 +306,8 @@ test('打开与保存：字节进出、skipped 如实上报', async () => {
     fake.writes.map((write) => write.path),
     ['/tmp/out.dxf'],
   )
+  // P325：图层颜色随 open → save 保留（无头图纸也不丢图纸数据）
+  assert.deepEqual(fake.saves[0]?.layerColors, FAKE_DOCUMENT.layerColors)
 })
 
 /* ────────────────────────────── 查询 ────────────────────────────── */

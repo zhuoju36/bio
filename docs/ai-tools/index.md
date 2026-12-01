@@ -21,10 +21,10 @@
 | [三维 CAD 几何：文档对象、曲线、曲面、多重曲面、块与 3dm/DXF 交换](cad-geometry.md) | 先 `cad.get_state` 读当前文档，再按“点/曲线 → 曲面 → 多重曲面/块”推进；创建/编辑都记**一条 undo**，失败零写入；native-only 能力未握手时原文拒绝，不伪造。 | 73 |
 | [三维网格：编辑、布尔/切割/修剪/合并、边线与只读分析](cad-mesh.md) | 网格操作的目标是**文档网格 id**（`ms-*`，见 `cad.list_objects`），不是 B-rep 的 `bodyId`；每个写工具只改一次文档 = 一条 undo，失败零写入，内核原因原文返回。 | 25 |
 | [SDF 客户端树：建基元、组合、变换、分辨率、预览与转网格](cad-sdf.md) | SDF 树只在**当前页面会话**里：不进几何文档 schema、没有 undo、刷新即丢；只有 `cad.sdf_to_mesh` 会把结果写成文档网格（一条 undo）。转出的是 Dual Contouring 近似网格，不是 B-rep 实体。 | 15 |
-| [二维图纸（cad.*，cad-only）](cad-2d.md) | 二维图纸用 `cad.*` 工具改"用户眼前这张图"：先 `cad.get_state`，再建/改/标注；每次写调用都是**一步撤销**，保存是真实 DXF 文件路径。 | 62 |
+| [二维图纸（cad.*，cad-only）](cad-2d.md) | 二维图纸用 `cad.*` 工具改"用户眼前这张图"：先 `cad.get_state`，再建/改/标注；每次写调用都是**一步撤销**，保存是真实 DXF 文件路径。 | 63 |
 | [钢结构设计：首选项、设计组、构件覆盖项与查结果](steel-design.md) | 钢结构设计插件（`bio-plugin-steel-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「钢结构 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
 
-## 工具 → 主题（254 个）
+## 工具 → 主题（255 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -242,6 +242,7 @@
 | `cad.layers` | read | 读图层：名称、图元数、可见性、当前图层 | [cad-2d](cad-2d.md) |
 | `cad.set_layer` | reversible | 把选中（或 ids）图元改到指定图层；一次撤销可还原 | [cad-2d](cad-2d.md) |
 | `cad.set_layer_visibility` | reversible | 显示/隐藏一个图层（隐藏的层不参与绘制、选择与捕捉） | [cad-2d](cad-2d.md) |
+| `cad.set_layer_color` | reversible | 设置图层颜色（`#rrggbb`） | [cad-2d](cad-2d.md) |
 | `cad.set_snap` | reversible | 设置对象捕捉：enabled 是总开关；其余键（endpoint/midpoint/intersection/center/quadrant/perpendicular/ta… | [cad-2d](cad-2d.md) |
 | `cad.set_ortho` | reversible | 正交模式（F8）：打开后从上一个点起只走水平/垂直 | [cad-2d](cad-2d.md) |
 | `cad.set_grid` | reversible | 栅格显示（F7） | [cad-2d](cad-2d.md) |

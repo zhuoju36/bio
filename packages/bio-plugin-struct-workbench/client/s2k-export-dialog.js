@@ -25,6 +25,7 @@
  * `node --test` 直接断言；DOM 只在 `openS2kExportDialog` 里。
  */
 
+import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t as defaultT } from './i18n.js'
 
 /** 平台对话框 id（同一时刻只开一个）。 */
@@ -264,7 +265,7 @@ export function openS2kExportDialog(options = {}) {
   const download = options.download
   const formatIssues =
     typeof options.formatIssues === 'function' ? options.formatIssues : () => ''
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+  if (!canOpenDialog(api)) {
     return Promise.resolve({ exported: false, available: false })
   }
   if (client === null || typeof client !== 'object' || typeof client.exportS2k !== 'function') {
@@ -294,7 +295,7 @@ export function openS2kExportDialog(options = {}) {
   }
 
   try {
-    handle = api.openDialog({
+    handle = openWorkbenchDialog(api, {
       id: S2K_EXPORT_DIALOG_ID,
       title: t('workbench.s2kExport.title'),
       size: 'standard',

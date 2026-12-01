@@ -21,6 +21,7 @@
  * 原文；取消不写任何东西。
  */
 
+import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 import { createDialogKit } from './load-editor-dialog.js'
 import { selectionTargets } from './transform-dialog.js'
@@ -198,7 +199,7 @@ export function describeArrayPreview(result) {
  * @returns {{ close: () => void } | undefined}
  */
 export function openArrayDialog(api, options = {}) {
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+  if (!canOpenDialog(api)) {
     api?.notify?.(t('workbench.array.dialog-unavailable'), 'error')
     return undefined
   }
@@ -240,7 +241,7 @@ export function openArrayDialog(api, options = {}) {
   let applying = false
   let previewTimer = null
   try {
-    handle = api.openDialog({
+    handle = openWorkbenchDialog(api, {
       id: ARRAY_DIALOG_ID,
       title: t('workbench.array.title'),
       description: t('workbench.array.dialog-hint'),
