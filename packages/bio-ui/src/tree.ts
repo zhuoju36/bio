@@ -105,6 +105,20 @@ export interface TreeProps {
   readonly onActivate?: (node: TreeNode) => void
   readonly onRename?: (id: string, label: string, node: TreeNode) => void
   readonly className?: string
+  /**
+   * 虚拟窗口：只渲染可见节点 + `overscan` 缓冲行，行高固定为 {@link rowHeight}。
+   *
+   * 大模型树（1 万节点以上）必须开它。虚拟模式把可见节点拍平成
+   * `role=treeitem`（`aria-level` 表达层级），不再输出嵌套 `<ul role=group>`；
+   * 展开/折叠、键盘、选中、行内重命名语义与非虚拟模式一致。
+   */
+  readonly virtualize?: boolean
+  /** 虚拟模式行高（px），缺省 24。 */
+  readonly rowHeight?: number
+  /** 虚拟模式上下各多渲染几行，缺省 6。 */
+  readonly overscan?: number
+  /** 虚拟模式拿不到布局高度时的兜底视口高度，缺省 320。 */
+  readonly fallbackViewportHeight?: number
 }
 
 /** {@link Tree.update} 的参数：只传入的字段生效。 */
@@ -299,6 +313,32 @@ export const TREE_STYLES = `
   color: var(--bio-text);
   font: inherit;
 }
+
+/* 虚拟窗口：可见窗口内是拍平的 treeitem，层级用 --bio-tree-depth 左缩进。 */
+.bio-ui-tree--virtual {
+  position: relative;
+}
+
+.bio-ui-tree-virtual {
+  position: relative;
+  width: 100%;
+}
+
+.bio-ui-tree-virtual-rows {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+}
+
+.bio-ui-tree--virtual .bio-ui-tree-item {
+  height: var(--bio-tree-row-height, 24px);
+}
+
+.bio-ui-tree--virtual .bio-ui-tree-row {
+  height: 100%;
+  padding-left: calc(var(--bio-space-2) + var(--bio-tree-depth, 0) * 12px);
+}
 `
 
 /** 可见行：DFS 顺序（折叠的子节点不参与键盘导航）。 */
@@ -312,6 +352,16 @@ interface VisibleNode {
 
 function hasChildren(node: TreeNode): boolean {
   return Array.isArray(node.children) && node.children.length > 0
+}
+
+function treePositiveNumber(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback
+}
+
+function treeNonNegativeInteger(value: number | undefined, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  const integer = Math.trunc(value)
+  return integer >= 0 ? integer : fallback
 }
 
 function findNode(nodes: readonly TreeNode[], id: string): TreeNode | undefined {
@@ -379,6 +429,10 @@ export function Tree(props: TreeProps, options?: PatternOptions): TreeHandle {
   let onActivate = props.onActivate
   let onRename = props.onRename
   let className = props.className ?? ''
+  const virtualize = props.virtualize === true
+  const rowHeight = treePositiveNumber(props.rowHeight, 24)
+  const overscan = treeNonNegativeInteger(props.overscan, 6)
+  const fallbackViewportHeight = treePositiveNumber(props.fallbackViewportHeight, 320)
 
   let selectedControlled = props.selected !== undefined
   let expandedControlled = props.expanded !== undefined
@@ -386,13 +440,17 @@ export function Tree(props: TreeProps, options?: PatternOptions): TreeHandle {
   let expanded = new Set<string>(props.expanded ?? props.defaultExpanded ?? [])
   let activeId: string | null = null
   let renamingId: string | null = null
-  /** 最后一次聚焦的行 id；`update()` 重绘后据此恢复焦点。 */
-  let focusedId: string | null = null
   let visible: VisibleNode[] = []
   let itemElements = new Map<string, HTMLElement>()
+  /** 行内重命名期间收到的更新：先攒着，结束重命名后一次应用。 */
+  let pendingUpdates: TreeUpdate[] = []
 
   const element = makeElement(doc, 'div', 'bio-ui-tree')
   element.setAttribute('role', 'tree')
+  if (virtualize) {
+    element.classList.add('bio-ui-tree--virtual')
+    element.style.setProperty('--bio-tree-row-height', `${rowHeight}px`)
+  }
   addExtraClasses(element, className)
 
   const applyLabels = (): void => {
@@ -409,6 +467,35 @@ export function Tree(props: TreeProps, options?: PatternOptions): TreeHandle {
     if (target !== null) target.focus()
   }
 
+  const viewportHeight = (): number =>
+    treePositiveNumber(element.clientHeight, fallbackViewportHeight)
+
+  /**
+   * 把某个可见节点滚进视口。
+   *
+   * 只改 `scrollTop`，不重绘；调用方在本函数之后统一 `render()`，虚拟窗口
+   * 才会按新滚动位置算可见区间。
+   */
+  function ensureVisibleId(id: string): void {
+    if (!virtualize) return
+    const index = visible.findIndex((entry) => entry.node.id === id)
+    if (index < 0) return
+    const top = element.scrollTop
+    const first = Math.floor(top / rowHeight)
+    const count = Math.max(1, Math.ceil(viewportHeight() / rowHeight))
+    if (index < first) element.scrollTop = index * rowHeight
+    else if (index >= first + count) element.scrollTop = (index - count + 1) * rowHeight
+  }
+
+  /** 设活动行 → 滚进视口 → 重绘 → 聚焦（键盘/展开/重命名都用它）。 */
+  function focusById(id: string): void {
+    if (!visible.some((entry) => entry.node.id === id)) return
+    activeId = id
+    ensureVisibleId(id)
+    render()
+    focusActive()
+  }
+
   const setSelected = (next: Set<string>, node: TreeNode | undefined): void => {
     if (!selectedControlled) selected = next
     onSelectionChange?.([...next], node)
@@ -416,14 +503,18 @@ export function Tree(props: TreeProps, options?: PatternOptions): TreeHandle {
 
   const expandNode = (node: TreeNode, next: boolean): void => {
     if (next === expanded.has(node.id)) return
+    // 鼠标点展开箭头时焦点不一定在树里：这时**不**要把焦点抢过来；只有
+    // 键盘/焦点在树内才在重绘后还给同一行（P324 审计 A2）。
+    const wasFocused = isWithin(element, doc.activeElement)
     onExpandedChange?.(node.id, next, node)
     if (expandedControlled) return
     if (next) expanded.add(node.id)
     else expanded.delete(node.id)
+    if (wasFocused) {
+      focusById(node.id)
+      return
+    }
     render()
-    // 展开/折叠会重建行 DOM；焦点原本就在这一行时还给同一行，否则键盘
-    // 展开一次后焦点就掉到 body，第二次按键失效。
-    focusActive()
   }
 
   const activate = (node: TreeNode): void => {
@@ -458,6 +549,7 @@ export function Tree(props: TreeProps, options?: PatternOptions): TreeHandle {
     if (node === undefined || !canRename(node)) return
     renamingId = id
     activeId = id
+    ensureVisibleId(id)
     render()
     const input = findRenameInput()
     if (input !== null) {
@@ -489,15 +581,52 @@ export function Tree(props: TreeProps, options?: PatternOptions): TreeHandle {
     renamingId = null
     const label = value.trim()
     if (node !== undefined && label !== '' && label !== node.label) onRename?.(id, label, node)
-    render()
-    focusActive()
+    flushPendingUpdates()
+    focusById(id)
   }
 
   function cancelRename(): void {
     if (renamingId === null) return
+    const id = renamingId
     renamingId = null
+    flushPendingUpdates()
+    focusById(id)
+  }
+
+  /**
+   * 失焦提交：**不**整树重绘，只把输入框原位换成标签。
+   *
+   * 浏览器事件顺序是 mousedown → blur → mouseup → click：blur 里重绘会把
+   * 用户正要点的行/按钮一起删掉，点击丢失、焦点也被抢回树里（P324 审计 A2）。
+   * 原位替换让点击目标继续存活，焦点自然落到用户点的元素上。
+   */
+  function finishRenameInPlace(value: string): void {
+    if (renamingId === null) return
+    const id = renamingId
+    const node = findNode(nodes, id)
+    renamingId = null
+    const label = value.trim()
+    if (node !== undefined && label !== '' && label !== node.label) onRename?.(id, label, node)
+    const input = findRenameInput()
+    if (input !== null && node !== undefined) {
+      const span = makeElement(doc, 'span', 'bio-ui-tree-label')
+      span.textContent = label === '' ? node.label : label
+      const parent = input.parentNode as HTMLElement | null
+      if (parent !== null) {
+        parent.insertBefore(span, input)
+        input.remove()
+      }
+    }
+    flushPendingUpdates()
+  }
+
+  /** 行内重命名期间挂起的 update：结束后一次应用并重绘。 */
+  function flushPendingUpdates(): void {
+    if (pendingUpdates.length === 0) return
+    const patches = pendingUpdates
+    pendingUpdates = []
+    for (const patch of patches) applyPatch(patch)
     render()
-    focusActive()
   }
 
   function moveActive(delta: number): void {
@@ -507,34 +636,26 @@ export function Tree(props: TreeProps, options?: PatternOptions): TreeHandle {
     const clamped = Math.max(0, Math.min(visible.length - 1, index))
     const entry = visible[clamped]
     if (entry === undefined) return
-    activeId = entry.node.id
-    render()
-    focusActive()
+    focusById(entry.node.id)
   }
 
   function focusEdge(which: 'first' | 'last'): void {
     if (visible.length === 0) return
     const entry = which === 'first' ? visible[0] : visible[visible.length - 1]
     if (entry === undefined) return
-    activeId = entry.node.id
-    render()
-    focusActive()
+    focusById(entry.node.id)
   }
 
   function moveToChild(node: TreeNode): void {
     if (!hasChildren(node) || !expanded.has(node.id)) return
     const child = node.children?.[0]
     if (child === undefined) return
-    activeId = child.id
-    render()
-    focusActive()
+    focusById(child.id)
   }
 
   function moveToParent(parentId: string | undefined): void {
     if (parentId === undefined) return
-    activeId = parentId
-    render()
-    focusActive()
+    focusById(parentId)
   }
 
   function handleKeyDown(event: KeyboardEvent, node: TreeNode, entry: VisibleNode): void {
@@ -574,8 +695,7 @@ export function Tree(props: TreeProps, options?: PatternOptions): TreeHandle {
         event.preventDefault()
         if (node.disabled === true) return
         selectNode(node, selectionMode === 'multiple')
-        render()
-        focusActive()
+        focusById(node.id)
         return
       case 'F2':
         event.preventDefault()
@@ -608,6 +728,7 @@ export function Tree(props: TreeProps, options?: PatternOptions): TreeHandle {
     }
     li.dataset.treeId = node.id
     li.dataset.depth = String(depth)
+    if (virtualize) li.style.setProperty('--bio-tree-depth', String(depth))
     if (node.title !== undefined && node.title !== '') li.title = node.title
 
     const row = makeElement(doc, 'div', 'bio-ui-tree-row')
@@ -642,7 +763,8 @@ export function Tree(props: TreeProps, options?: PatternOptions): TreeHandle {
         }
       })
       input.addEventListener('blur', () => {
-        if (renamingId === node.id) commitRename(input.value)
+        // 原位提交，不重绘：见 finishRenameInPlace 的说明。
+        if (renamingId === node.id) finishRenameInPlace(input.value)
       })
       row.append(arrow, icon, input)
     } else {
@@ -676,7 +798,7 @@ export function Tree(props: TreeProps, options?: PatternOptions): TreeHandle {
     row.append(detail, badge, actions)
     li.append(row)
 
-    if (entry.hasChildren && entry.expanded) {
+    if (entry.hasChildren && entry.expanded && !virtualize) {
       li.append(renderGroup(node.children ?? [], node.id, depth + 1))
     }
 
@@ -692,15 +814,15 @@ export function Tree(props: TreeProps, options?: PatternOptions): TreeHandle {
         (event as MouseEvent).ctrlKey === true || (event as MouseEvent).metaKey === true
       selectNode(node, additive)
       activate(node)
-      render()
-      focusActive()
+      // 点击后用 focusById：虚拟窗口可能要滚动到该行，普通重绘 + focusActive
+      // 在行不在窗口时会聚焦失败。
+      focusById(node.id)
     })
     li.addEventListener('dblclick', () => {
       if (canRename(node)) beginRenameInternal(node.id)
     })
     li.addEventListener('keydown', (event) => handleKeyDown(event as KeyboardEvent, node, entry))
     li.addEventListener('focus', () => {
-      focusedId = node.id
       activeId = node.id
     })
     itemElements.set(node.id, li)
@@ -730,6 +852,9 @@ export function Tree(props: TreeProps, options?: PatternOptions): TreeHandle {
   }
 
   function render(): void {
+    // 记录滚动位置：虚拟窗口重建时若内容高度先归零，浏览器会把 scrollTop
+    // 夹回 0，必须显式还回去。
+    const scrollTop = element.scrollTop
     clearChildren(element)
     itemElements = new Map()
     visible = []
@@ -737,8 +862,93 @@ export function Tree(props: TreeProps, options?: PatternOptions): TreeHandle {
     if (activeId === null && visible.length > 0) {
       activeId = visible[0]?.node.id ?? null
     }
-    element.append(renderGroup(nodes, undefined, 0))
+    if (!virtualize) {
+      element.append(renderGroup(nodes, undefined, 0))
+      element.scrollTop = scrollTop
+      return
+    }
+    renderVirtual(scrollTop)
+    element.scrollTop = scrollTop
   }
+
+  /** 虚拟窗口：只挂可见节点，拍平成 treeitem，层级用 aria-level/缩进表达。 */
+  function renderVirtual(scrollTop: number): void {
+    const total = visible.length
+    const content = makeElement(doc, 'div', 'bio-ui-tree-virtual')
+    content.setAttribute('role', 'presentation')
+    content.style.setProperty('height', `${total * rowHeight}px`)
+    const rows = makeElement(doc, 'div', 'bio-ui-tree-virtual-rows')
+    rows.setAttribute('role', 'presentation')
+    const first = Math.floor(scrollTop / rowHeight)
+    const count = Math.max(1, Math.ceil(viewportHeight() / rowHeight))
+    const start = Math.max(0, Math.min(total, first - overscan))
+    const end = Math.max(start, Math.min(total, first + count + overscan))
+    // 窗口不是从第 0 行开始时，行容器要下移到 start 处；否则滚动后行仍画在
+    // 顶部，既遮住占位内容，焦点元素的 scrollIntoView 还会把滚动位置拉回 0。
+    rows.style.setProperty('top', `${start * rowHeight}px`)
+    for (let index = start; index < end; index += 1) {
+      const entry = visible[index]
+      if (entry !== undefined) rows.append(itemElement(entry))
+    }
+    content.append(rows)
+    element.append(content)
+  }
+
+  /** 把一个 update patch 写进组件状态（调用方负责随后 render）。 */
+  function applyPatch(patch: TreeUpdate): void {
+    if (patch.nodes !== undefined) nodes = patch.nodes
+    if (patch.ariaLabel !== undefined) ariaLabel = patch.ariaLabel
+    if (patch.selectionMode !== undefined) selectionMode = patch.selectionMode
+    if (patch.selected !== undefined) {
+      selectedControlled = true
+      selected = new Set(patch.selected)
+    }
+    if (patch.expanded !== undefined) {
+      expandedControlled = true
+      expanded = new Set(patch.expanded)
+    }
+    if (patch.onSelectionChange !== undefined) {
+      onSelectionChange = patch.onSelectionChange === null ? undefined : patch.onSelectionChange
+    }
+    if (patch.onExpandedChange !== undefined) {
+      onExpandedChange = patch.onExpandedChange === null ? undefined : patch.onExpandedChange
+    }
+    if (patch.onActivate !== undefined) {
+      onActivate = patch.onActivate === null ? undefined : patch.onActivate
+    }
+    if (patch.onRename !== undefined) {
+      onRename = patch.onRename === null ? undefined : patch.onRename
+    }
+    if (patch.className !== undefined) {
+      className = setExtraClasses(element, className, patch.className)
+    }
+    applyLabels()
+  }
+
+  /**
+   * 滚动时只重算可见窗口，不重新收集可见节点（10 万节点也不该在滚动事件里
+   * 走全表）；焦点若在窗口内还给它。
+   */
+  function renderWindow(): void {
+    if (!virtualize) return
+    const active = doc.activeElement
+    const activeRowId =
+      active !== null && isWithin(element, active)
+        ? (active as HTMLElement).dataset?.treeId
+        : undefined
+    const top = element.scrollTop
+    clearChildren(element)
+    itemElements = new Map()
+    renderVirtual(top)
+    element.scrollTop = top
+    if (activeRowId !== undefined) itemElements.get(activeRowId)?.focus()
+  }
+
+  const handleScroll = (): void => {
+    if (!virtualize || renamingId !== null) return
+    renderWindow()
+  }
+  if (virtualize) element.addEventListener('scroll', handleScroll)
 
   render()
 
@@ -753,41 +963,39 @@ export function Tree(props: TreeProps, options?: PatternOptions): TreeHandle {
       return [...expanded]
     },
     update(patch: TreeUpdate): void {
-      const wasFocused = focusedId !== null && isWithin(element, doc.activeElement)
-      if (patch.nodes !== undefined) nodes = patch.nodes
-      if (patch.ariaLabel !== undefined) ariaLabel = patch.ariaLabel
-      if (patch.selectionMode !== undefined) selectionMode = patch.selectionMode
-      if (patch.selected !== undefined) {
-        selectedControlled = true
-        selected = new Set(patch.selected)
+      // 重命名期间不重绘：输入框会被整树重建，用户刚输入的文本/焦点都会丢
+      // （P324 审计 A2）。更新先攒着，提交或取消后一次应用。
+      if (renamingId !== null) {
+        pendingUpdates.push(patch)
+        return
       }
-      if (patch.expanded !== undefined) {
-        expandedControlled = true
-        expanded = new Set(patch.expanded)
-      }
-      if (patch.onSelectionChange !== undefined) {
-        onSelectionChange = patch.onSelectionChange === null ? undefined : patch.onSelectionChange
-      }
-      if (patch.onExpandedChange !== undefined) {
-        onExpandedChange = patch.onExpandedChange === null ? undefined : patch.onExpandedChange
-      }
-      if (patch.onActivate !== undefined) {
-        onActivate = patch.onActivate === null ? undefined : patch.onActivate
-      }
-      if (patch.onRename !== undefined) {
-        onRename = patch.onRename === null ? undefined : patch.onRename
-      }
-      if (patch.className !== undefined) {
-        className = setExtraClasses(element, className, patch.className)
-      }
-      applyLabels()
+      const activeBefore = doc.activeElement
+      const focusedRowId =
+        activeBefore !== null && isWithin(element, activeBefore)
+          ? (activeBefore as HTMLElement).dataset?.treeId
+          : undefined
+      const wasFocused = focusedRowId !== undefined || isWithin(element, activeBefore)
+      applyPatch(patch)
       render()
-      if (wasFocused) focusActive()
+      if (wasFocused) {
+        // 以真实焦点行的 id 为准（`activeId` 可能还没收到 focus 事件）；
+        // 行被新数据删掉时落到第一行，别让焦点掉到 body。
+        const targetId = focusedRowId !== undefined ? focusedRowId : activeId
+        if (targetId !== null && itemElements.has(targetId)) {
+          activeId = targetId
+          focusActive()
+        } else if (visible.length > 0) {
+          activeId = visible[0]?.node.id ?? null
+          render()
+          focusActive()
+        }
+      }
     },
     focus(id?: string): void {
       if (id !== undefined) {
         if (findNode(nodes, id) === undefined) return
         activeId = id
+        ensureVisibleId(id)
         render()
       }
       focusActive()
@@ -798,6 +1006,7 @@ export function Tree(props: TreeProps, options?: PatternOptions): TreeHandle {
     destroy(): void {
       if (destroyed) return
       destroyed = true
+      if (virtualize) element.removeEventListener('scroll', handleScroll)
       element.remove()
       runtime.disposeStyles?.()
     },
