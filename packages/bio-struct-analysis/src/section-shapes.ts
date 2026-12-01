@@ -483,8 +483,11 @@ function rectMomentOfInertia(width: number, height: number): number {
  * 标准近似 `J = a·b³/3·(1 − 0.63·b/a)` 里 `a` 必须是**长边**、`b` 是短边。
  * 直接照抄 `b·h³/3·(1 − 0.63b/h)` 在 `h < b`（扁梁）时会把长边当短边，
  * 扭转刚度偏小一半以上，所以这里先排序。
+ *
+ * 导出给 `bio-struct-model` 的 `rectanglePrincipalMoments` 复用：矩形截面的
+ * `J` 只有这一份公式，避免"按 b/h 手算"与"截面 registry"两个入口分叉。
  */
-function rectTorsionConstant(b: number, h: number): number {
+export function rectTorsionConstant(b: number, h: number): number {
   const long = Math.max(b, h)
   const short = Math.min(b, h)
   return (long * short ** 3 / 3) * (1 - 0.63 * (short / long))

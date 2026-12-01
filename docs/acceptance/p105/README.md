@@ -102,11 +102,13 @@ legacy `spec.massSource`（`dead` / `dead+live`）语义与旧文档结果不变
 结论：`rX/rY/rZ` 分量进入 femrs 质量矩阵；`kg·m²` 单位与内核 `add_nodal_mass`
 的「comp 3..5 = 转动自由度」语义一致，文档/适配层无需改单位。
 
-> 观察（不属本期改动）：femrs 适配层在只给 `b/h` 的手工 IR 上用
+> 观察（P321 已修复）：femrs 适配层在只给 `b/h` 的手工 IR 上曾用
 > `J ≈ 0.229·b·h³` 的旧近似，约为 Saint-Venant 扭转常数的 4 倍；派生管线从截面
 > registry 取 `J`（300×600 矩形为 0.003699 m⁴）。因此手工 IR 的**绝对**扭转频率
-> 与真机不同，但「J×4 → 频率÷2」的比值对拍不受影响。本期未改该近似（超出质量源
-> 范围）。
+> 与真机不同，但「J×4 → 频率÷2」的比值对拍不受影响。P321 起
+> `rectanglePrincipalMoments` 改为与截面 registry 同一份
+> `rectTorsionConstant`（长边³×短边，b/h 互换严格对称），手工 IR 里的字面常量
+> 仍保留在旧测试中作为**输入基准**，不代表当前适配层公式。
 
 ## 4. 真机验收（demo server 5149，headless Chromium 1600×1000）
 
