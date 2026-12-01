@@ -182,3 +182,108 @@ test('服务面：直接调用 runSteelDesign 与服务面 run 同口径', () =>
     cleanup()
   }
 })
+
+/* ───────── 结果缓存必须绑定设计输入，而不只是分析 inputHash ───────── */
+
+test('服务面：改首选项 K/L/β/D-C/抗震等级后 result() 立即过期（不返回旧结果）', () => {
+  const { dir, cleanup } = tempDir()
+  try {
+    const service = new SteelDesignService({ analysis: fakeAnalysis(), dataDir: dir })
+    const patches = [
+      { defaultKx: 1.5 },
+      { defaultLx: 5 },
+      { defaultBetaMx: 0.85 },
+      { dcLimit: 0.9 },
+      { seismicGrade: '二级' as const },
+    ]
+    for (const patch of patches) {
+      service.run()
+      assert.ok(service.result() !== null, `改 ${JSON.stringify(patch)} 前应有有效结果`)
+      service.updatePreferences(patch)
+      assert.equal(service.result(), null, `改 ${JSON.stringify(patch)} 后不得返回旧结果`)
+      assert.equal(service.snapshot().resultStale, true)
+    }
+  } finally {
+    cleanup()
+  }
+})
+
+test('服务面：改设计组 / 构件覆盖后 result() 立即过期', () => {
+  const { dir, cleanup } = tempDir()
+  try {
+    const service = new SteelDesignService({ analysis: fakeAnalysis(), dataDir: dir })
+    service.run()
+    service.saveGroup({ id: 'g1', name: '首层柱', memberIds: [1], overrides: {} })
+    assert.equal(service.result(), null, '新建设计组改变三层继承，旧结果必须过期')
+
+    service.run()
+    service.setMemberOverride(1, { Kx: 2, Lx: 5, betaMx: 0.9, dcLimit: 0.95 })
+    assert.equal(service.result(), null, '改构件覆盖后旧结果必须过期')
+
+    service.run()
+    service.clearMemberOverride(1)
+    assert.equal(service.result(), null, '清除构件覆盖后旧结果必须过期')
+  } finally {
+    cleanup()
+  }
+})
+
+test('服务面：改文档牌号（Q355→Q235）后 result() 过期，即使分析 inputHash 没变', () => {
+  const { dir, cleanup } = tempDir()
+  try {
+    const analysis = fakeAnalysis()
+    const service = new SteelDesignService({ analysis, dataDir: dir })
+    service.run()
+    assert.equal(service.result()?.members[0]?.fy, 355e6)
+
+    const beforeHash = analysis.result()?.inputHash
+    const material = analysis.documentValue.materials[0]
+    assert.ok(material !== undefined)
+    analysis.documentValue = {
+      ...analysis.documentValue,
+      materials: [{ ...material, name: 'Q235' }],
+    }
+    // 模拟真实情形：牌号名不进分析 IR（E 相同），求解结果仍被判为"同一份"。
+    assert.equal(analysis.result()?.inputHash, beforeHash, '本用例刻意不改 inputHash')
+    assert.equal(service.result(), null, '牌号变化必须让旧验算过期')
+    assert.equal(service.snapshot().resultStale, true)
+
+    const rerun = service.run()
+    assert.equal(rerun.members[0]?.fy, 235e6, '重跑后应按新牌号取 fy')
+    assert.equal(service.result()?.members[0]?.fy, 235e6)
+  } finally {
+    cleanup()
+  }
+})
+
+test('服务面：改文档截面后 result() 过期', () => {
+  const { dir, cleanup } = tempDir()
+  try {
+    const analysis = fakeAnalysis()
+    const service = new SteelDesignService({ analysis, dataDir: dir })
+    service.run()
+    const section = analysis.documentValue.frameSections[0]
+    assert.ok(section !== undefined)
+    analysis.documentValue = {
+      ...analysis.documentValue,
+      frameSections: [{ ...section, params: { ...section.params, h: 0.5 } }],
+    }
+    assert.equal(service.result(), null, '截面尺寸变化必须让旧验算过期')
+  } finally {
+    cleanup()
+  }
+})
+
+test('服务面：保存同一组首选项不会误判过期（指纹按规范化输入，不含 updatedAt）', () => {
+  const { dir, cleanup } = tempDir()
+  try {
+    const service = new SteelDesignService({ analysis: fakeAnalysis(), dataDir: dir })
+    service.run()
+    const before = service.result()
+    assert.ok(before !== null)
+    service.updatePreferences({ defaultKx: 1 })
+    assert.equal(service.result(), before, '输入未变时应复用同一份结果')
+  } finally {
+    cleanup()
+  }
+})
