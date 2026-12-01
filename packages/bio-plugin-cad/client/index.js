@@ -175,6 +175,8 @@ export default {
     const commandDock = createCadCommandDock({
       viewportOf: () => window.__draftViewportApi ?? null,
       notify: (message) => api.notify(message, 'error'),
+      // P319：宿主提供统一命令坞壳（api.ui.CommandDock）时先走壳。
+      ui: api.ui,
     })
     const onTyping = (event) => {
       const text = event.detail?.text

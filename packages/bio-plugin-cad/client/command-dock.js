@@ -152,7 +152,7 @@ export function commandMessagePresentation(entry) {
  * @param {() => object | null} options.viewportOf 当前视口（换工作区会重挂）
  * @param {(message: string, kind?: string) => void} [options.notify] 视口不在时的出口
  */
-export function createCadCommandDock({ viewportOf, notify = () => {} }) {
+export function createCadCommandDock({ viewportOf, notify = () => {}, ui: platformUi = null }) {
   /** 挂载后的 UI 句柄（卸载时清空）。 */
   let ui = null
 
@@ -170,6 +170,9 @@ export function createCadCommandDock({ viewportOf, notify = () => {} }) {
     focusOnTyping: true,
 
     mount(container, context) {
+      // P319：宿主提供统一命令坞壳时先走壳（只统一呈现与输入，命令执行
+      // 仍由视口负责）；旧宿主 / 单测替身仍走下面的原实现。
+      if (typeof platformUi?.CommandDock === 'function') return mountShell(container, context)
       container.textContent = ''
       const root = document.createElement('div')
       root.className = 'bio-cad-cmd'
@@ -420,6 +423,152 @@ export function createCadCommandDock({ viewportOf, notify = () => {} }) {
     badge() {
       return { kind: 'idle' }
     },
+  }
+
+
+  /**
+   * P319：用 `bio-ui` 的 CommandDock 壳。
+   *
+   * 迁移边界：历史/提示/状态/输入行/chips/↑↓ 历史/Tab 补全由壳负责；
+   * 命令**执行**仍经 `viewport.runCommandLine`，取消仍调 `cancelCommand`。
+   * 既有定位器（`data-role="cad-command-*"`、`.bio-cad-cmd-entry`）原样保留，
+   * p314 的 `fill + press('Enter')` 与历史断言不需要改。
+   *
+   * 与旧实现的差异只有一处：多候选补全从"打印一行提示"变成可选列表；
+   * 唯一候选仍是直接补全。
+   */
+  function mountShell(container, context) {
+    container.textContent = ''
+    const ownerDocument =
+      container.ownerDocument ??
+      (typeof globalThis.document === 'object' ? globalThis.document : undefined)
+    if (ownerDocument === undefined) return () => {}
+
+    const targetViewport = () => (typeof viewportOf === 'function' ? viewportOf() : null)
+    let mounted = null
+
+    const submit = (text) => {
+      const target = targetViewport()
+      if (target === null || typeof target.runCommandLine !== 'function') {
+        const message = '图纸视口尚未就绪：请先打开一张图纸再输入命令'
+        notify(message, 'error')
+        mounted?.append('error', message)
+        return
+      }
+      const result = target.runCommandLine(typeof text === 'string' ? text : '')
+      if (result !== undefined && result !== null && typeof result.message === 'string' && result.ok !== true) {
+        mounted?.append('error', result.message)
+      }
+    }
+    const cancel = () => {
+      const target = targetViewport()
+      if (target !== null && typeof target.cancelCommand === 'function') target.cancelCommand()
+    }
+
+    const dock = platformUi.CommandDock(
+      {
+        ariaLabel: '命令输入',
+        label: '命令:',
+        hint: 'Enter 执行 · Esc 取消 · ↑ 历史 · Tab 补全',
+        submitOnSpace: true,
+        entryClassName: 'bio-cad-cmd-entry',
+        completion: (text) => completionCandidates(text),
+        onSubmit: (text) => submit(text),
+        onCancel: () => cancel(),
+        className: 'bio-cad-cmd',
+      },
+      { doc: ownerDocument },
+    )
+    dock.element.dataset.role = 'cad-command-dock'
+    dock.historyElement.dataset.role = 'cad-command-history'
+    dock.historyElement.classList.add('bio-cad-cmd-history')
+    dock.promptElement.dataset.role = 'cad-command-prompt'
+    dock.promptElement.classList.add('bio-cad-cmd-prompt')
+    dock.input.dataset.role = 'cad-command-input'
+    dock.input.classList.add('bio-cad-cmd-input')
+    container.append(dock.element)
+
+    const append = (kind, text) => {
+      const value = typeof text === 'string' ? text : ''
+      if (value.trim() === '') return
+      dock.appendHistory({ kind, text: value })
+    }
+    const setPrompt = (text, active) => {
+      const isActive = active === true
+      dock.setPrompt({
+        text: String(text ?? ''),
+        active: isActive,
+        chips: isActive
+          ? [
+              { label: '完成', action: 'finish', onClick: () => submit('') },
+              { label: '取消', action: 'cancel', onClick: () => cancel() },
+            ]
+          : [],
+      })
+    }
+
+    mounted = {
+      append,
+      setPrompt,
+      destroy: () => dock.destroy(),
+    }
+    // 供 focus/typeText/activateText 走同一份句柄。
+    ui = {
+      container,
+      context,
+      input: dock.input,
+      append,
+      setPrompt,
+    }
+
+    const onMessage = (event) => {
+      const detail = event.detail ?? {}
+      append(typeof detail.kind === 'string' ? detail.kind : 'result', String(detail.text ?? ''))
+    }
+    const onPrompt = (event) => {
+      const detail = event.detail ?? {}
+      setPrompt(String(detail.text ?? ''), detail.active === true)
+      if (detail.active === true) {
+        try {
+          context.expand?.()
+          context.activate?.()
+        } catch {
+          // 旧宿主的 dock 上下文没有这两个方法：提示仍然显示在标签里。
+        }
+      }
+    }
+    const onTyping = (event) => {
+      const text = event.detail?.text
+      if (typeof text !== 'string' || text === '') return
+      try {
+        context.expand?.()
+        context.activate?.()
+      } catch {
+        // 同上：退化为只写输入框。
+      }
+      dock.setValue(dock.value + text)
+      dock.focus()
+    }
+    window.addEventListener('bio:draft-command-message', onMessage)
+    window.addEventListener('bio:draft-command-prompt', onPrompt)
+    window.addEventListener('bio:draft-typing', onTyping)
+
+    // 首次挂载就把当前命令状态补齐（面板可能比命令晚挂）。
+    const target = targetViewport()
+    if (target !== null && typeof target.commandPrompt === 'function') {
+      const prompt = target.commandPrompt()
+      if (prompt !== null && typeof prompt === 'object') {
+        setPrompt(String(prompt.text ?? ''), prompt.active === true)
+      }
+    }
+
+    return () => {
+      window.removeEventListener('bio:draft-command-message', onMessage)
+      window.removeEventListener('bio:draft-command-prompt', onPrompt)
+      window.removeEventListener('bio:draft-typing', onTyping)
+      ui = null
+      mounted?.destroy()
+    }
   }
 
   return tab

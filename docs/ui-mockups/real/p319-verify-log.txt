@@ -1,0 +1,65 @@
+演示服务启动（BIO_PROFILE=struct）：http://127.0.0.1:40165/
+PASS ① 服务端 profile = struct：struct
+PASS ① 门式刚架打开（模型树 / 画布就绪）
+PASS ① 材料分区走统一 Tree（.bio-tree-definitions [role=tree]）
+PASS ① 材料组在 DOM 里只有一份（虚拟列表不重复画）：1
+PASS ① 材料组头保留 data-group-header 定位器
+PASS ① 材料组默认折叠（aria-expanded=false）：false
+PASS ① 组头 aria-level=1：1
+PASS ① 键盘 → 展开材料组：true
+PASS ① 展开后出现材料行：1
+PASS ① 键盘 ← 折叠材料组：false
+PASS ① 折叠后材料行不可见：0
+PASS ① 材料行可点（Tree 行）
+PASS ① 属性面板走 PropertyInspector（.bio-ui-inspector）
+PASS ① 属性表仍是语义 table（业务定位类名保留）
+PASS ① 表头「属性 / 值」：属性值实体多种名称多种种类框架截面多种尺寸多种β0°偏心i (0, 0, 0) 
+PASS ① 属性表有数据行：8
+PASS ① 求解返回 200
+PASS ① 结构结果表走 Table 原语（.bio-ui-table）
+PASS ① 结果表列定义：分量：["分量","i 端↕","j 端↕"]
+PASS ① 结果表数值列可排序：2
+PASS ① 结果表有数据行：6
+PASS ① 点表头排序：aria-sort=ascending：ascending
+PASS ① 排序后行序发生变化：["轴力 N-30 kN-30 kN","弯矩 M_z-11.7093 kN·m24.0965 kN·m","剪力 V_z0 kN0 kN","扭矩 T0 kN·m0 kN·m","弯矩 M_y0 kN·m0 kN·m","剪力 V_y8.95146 kN8.95146 kN"]
+PASS ① struct 阶段 0 pageerror / console error
+演示服务启动（BIO_PROFILE=cad-only）：http://127.0.0.1:33437/
+PASS ② 服务端 profile = cad-only：cad-only
+PASS ② CAD 命令坞存在（data-role=cad-command-dock）
+PASS ② 命令坞走 CommandDock 壳（.bio-ui-command-dock）
+PASS ② 保留业务类名 bio-cad-cmd：true
+PASS ② 输入框保留 data-role=cad-command-input
+PASS ② 历史区 role=log：log
+PASS ② 命令提示行显示（shell prompt）
+PASS ② 提示文案「指定起点」：线段：指定起点完成取消
+PASS ② 提示行带「完成 / 取消」chips：2
+PASS ② 提示推进到「指定下一点」：线段：指定下一点完成取消
+PASS ② 坐标逐步输入落成一条线：63 → 64
+PASS ② 未知命令进历史并报错：> 命令: 线段 | > 命令: 线段 | ✦ 线段：已创建 1 个图元 | ✕ 未知命令：not-a-command（可输入 line / circle / dimlinear，或按 Tab 补全）
+PASS ② Esc 取消后提示行收起
+PASS ② cad-only 的 struct 快照探测是预期 503（struct 插件未装配）：HTTP 503 http://127.0.0.1:33437/api/struct/state
+PASS ② cad-only 阶段 0 非预期 pageerror / console error
+演示服务启动（BIO_PROFILE=struct）：http://127.0.0.1:39529/
+PASS ③ Tree role=tree
+PASS ③ Tree 组头 aria-expanded=true：true
+PASS ③ Tree 渲染 3 行（组 + 2 子）：3
+PASS ③ Tree 行字号 12px（与模型树一致的密度）：12px
+PASS ③ Tree ↓ 键把焦点移到子行（aria-level=2）：2
+PASS ③ Tree beginRename 出现行内输入框
+PASS ③ Tree 行内重命名提交（去掉首尾空白）：[["a","C30 新"]]
+PASS ③ Table 是语义 table
+PASS ③ Table 表头 sticky：sticky
+PASS ③ Table 表头排序 aria-sort=ascending：ascending
+PASS ③ Table 排序后第一行是 B（-3 < 12）：B-3 kN
+PASS ③ Table 单选行 aria-selected=true：true
+PASS ③ Table 空态 role=status：status
+PASS ③ Table 空态显示业务文案
+PASS ③ PropertyInspector number 提交 700：[["depth",700]]
+PASS ③ PropertyInspector 错误行 is-invalid
+PASS ③ PropertyInspector 错误 role=alert：alert
+PASS ③ CommandDock Tab 补全列出 2 个候选：2
+PASS ③ CommandDock Enter 提交文本：["LINE 0,0"]
+PASS ③ CommandDock 错误历史行 is-error
+PASS ③ harness 阶段 0 pageerror / console error
+
+P319 真机验收：60 / 60 通过
