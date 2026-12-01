@@ -11,6 +11,7 @@ import {
 import type {
   DocumentLoadCase,
   ProjectDocument,
+  ResponseSpectrumCaseSpec,
   ResponseSpectrumDef,
 } from '@building-in-one/bio-struct-analysis'
 
@@ -81,7 +82,7 @@ function spectrumCase(spectrumId: number): DocumentLoadCase {
       combination: 'srss',
       damping: 0.05,
       spectrumId,
-    } as DocumentLoadCase['spec'],
+    } as ResponseSpectrumCaseSpec,
   }
 }
 
@@ -111,7 +112,9 @@ test('store：谱 CRUD 可撤销；改名后 spectrumId 不变；被工况引用
   // 改名安全：工况按 id 引用，改名后引用不悬空。
   store.updateResponseSpectrum(id, { ...spectrumDefinition(), name: '改名后的谱' })
   assert.equal(store.getResponseSpectrum(id)?.name, '改名后的谱')
-  assert.equal(store.snapshot().loadCases[1]?.spec.spectrumId, id)
+  const renamedCase = store.snapshot().loadCases[1]
+  if (renamedCase?.type !== 'response-spectrum') throw new Error('用例夹具应保持 response-spectrum')
+  assert.equal(renamedCase.spec.spectrumId, id)
 
   // 撤销改名 / 新建都可恢复。
   store.undo()
@@ -138,7 +141,7 @@ test('store：点列 / 阻尼 / 单位 / 重名在入口显式拒绝（与文档
     /damping/,
   )
   assert.throws(
-    () => store.updateResponseSpectrum(id, { ...spectrumDefinition(), unit: 'N' }),
+    () => store.updateResponseSpectrum(id, { ...spectrumDefinition(), unit: 'N' as never }),
     /unit/,
   )
 })
@@ -169,14 +172,14 @@ test('派生：spectrumId 解析成内联点列；换谱点列改变 inputHash�
   assert.notEqual(hashAnalysisModel(second.model), firstHash)
 
   // 缺失谱：打开就被文档校验拒绝（不是等求解才失败）。
-  const dangling = baseDocument()
-  dangling.loadCases = [MODAL, spectrumCase(999)]
+  const dangling = { ...baseDocument(), loadCases: [MODAL, spectrumCase(999)] }
   assert.throws(() => StructModelStore.from(dangling), /case-spectrum-not-found/)
 })
 
 test('打开：legacy 内联谱被迁移成命名谱，派生结果与迁移前一致', () => {
-  const direct = baseDocument()
-  direct.loadCases = [
+  const direct: ProjectDocument = {
+    ...baseDocument(),
+    loadCases: [
     MODAL,
     {
       name: '旧反应谱',
@@ -196,17 +199,19 @@ test('打开：legacy 内联谱被迁移成命名谱，派生结果与迁移前�
         },
       },
     },
-  ]
+    ],
+  }
   const directHash = hashAnalysisModel(deriveAnalysisModel(direct).model)
 
   const opened = StructModelStore.open(direct)
   assert.ok(opened.issues.some((issue) => issue.code === 'document-migrated'))
   const migrated = opened.store.snapshot()
   assert.equal(migrated.responseSpectra?.length, 1)
-  assert.equal(migrated.loadCases[1]?.spec.spectrum, undefined)
-  assert.equal(
-    migrated.loadCases[1]?.spec.spectrumId,
-    migrated.responseSpectra?.[0]?.id,
-  )
+  const migratedCase = migrated.loadCases[1]
+  if (migratedCase?.type !== 'response-spectrum') {
+    throw new Error('迁移后的工况类型变了；用例夹具应保持 response-spectrum')
+  }
+  assert.equal(migratedCase.spec.spectrum, undefined)
+  assert.equal(migratedCase.spec.spectrumId, migrated.responseSpectra?.[0]?.id)
   assert.equal(hashAnalysisModel(opened.store.derive().model), directHash)
 })
