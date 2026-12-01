@@ -98,7 +98,7 @@ const CURVE_POINT_FIELDS = Object.freeze({
 
 function pointCoordinates(document, value) {
   if (typeof value !== 'string' || !Array.isArray(document?.objects)) return undefined
-  const object = document.objects.find((candidate) => candidate?.id === value)
+  const object = findObject(document, value)
   if (object?.kind !== 'point' || !Array.isArray(object.point)) return undefined
   const point = object.point
   if (point.length !== 3 || !point.every((entry) => Number.isFinite(entry))) return undefined
@@ -221,6 +221,12 @@ function emptyState() {
     busy: false,
     status: 'idle',
     lastError: null,
+    /**
+     * 最近一次成功写入的**形状提示**（P301）。只在客户端内部用于“删除只脏更新”
+     * 优化：`{kind:'delete', ids}` 告诉视口“新文档 = 旧文档减掉这些对象”，
+     * 视口据此跳过全量重建。其它写操作/undo/load 都置 null，退化为通用重建。
+     */
+    lastMutation: null,
   }
 }
 
@@ -308,6 +314,10 @@ export function createGeoSession(options = {}) {
       busy: state.busy,
       status: state.status,
       lastError: state.lastError,
+      lastMutation:
+        state.lastMutation === null
+          ? null
+          : { kind: state.lastMutation.kind, ids: [...state.lastMutation.ids] },
       objectCount: objectCount(state.document),
     }
   }
@@ -345,7 +355,7 @@ export function createGeoSession(options = {}) {
   }
 
   /** 把非 2xx / `{ok:false}` 折成带原文的失败；409 额外保留 referrers。 */
-  function failureFromResponse(status, body) {
+  function failureFromResponse(status, body, path = '') {
     const error = isRecord(body) && isRecord(body.error) ? body.error : {}
     const code =
       typeof error.code === 'string' && error.code !== ''
@@ -391,6 +401,18 @@ export function createGeoSession(options = {}) {
     if (code === 'geo-layer-in-use' && objectIds.length > 0 && !message.includes(objectIds[0])) {
       message = `${message}（对象：${objectIds.join(', ')}）`
     }
+    // P301：旧服务端（P294 之前）没有 `/api/geo/import-dxf`，会回 404
+    // `geo-unknown-route`。原文“接口不存在”对用户没有可操作性，且很容易被
+    // 当成“功能没做”；DXF 端点单独换成可执行的排查说明（重启服务端）。
+    if (
+      status === 404 &&
+      (path === GEO_ENDPOINTS.importDxf || path === GEO_ENDPOINTS.exportDxf)
+    ) {
+      const action = path === GEO_ENDPOINTS.importDxf ? '导入' : '导出'
+      message =
+        `DXF ${action}接口不可用：服务端没有 ${path}（可能仍在运行 P294 之前的旧版本，` +
+        '或当前 profile 没有装配该路由）。请重启演示服务后重试；重启后仍失败请检查服务端日志。'
+    }
     const result = { ok: false, code, message, status, referrers }
     if (objectIds.length > 0) result.objectIds = objectIds
     if (layerId !== undefined) result.layerId = layerId
@@ -428,9 +450,9 @@ export function createGeoSession(options = {}) {
     } catch {
       body = null
     }
-    if (!response.ok) return failureFromResponse(response.status, body)
+    if (!response.ok) return failureFromResponse(response.status, body, path)
     if (!isRecord(body) || body.ok !== true) {
-      return failureFromResponse(response.status, body)
+      return failureFromResponse(response.status, body, path)
     }
     return { ok: true, payload: body }
   }
@@ -441,7 +463,7 @@ export function createGeoSession(options = {}) {
    */
   function isSelectable(document, id) {
     if (id === null || !isArchDocument(document)) return false
-    const object = document.objects.find((candidate) => candidate?.id === id)
+    const object = findObject(document, id)
     if (object === undefined) return false
     const style = effectiveGeoStyle(document, object)
     return style.visible && !style.locked
@@ -487,12 +509,21 @@ export function createGeoSession(options = {}) {
    * 用响应里的 document/history 整体替换状态。
    *
    * @param {object} payload
-   * @param {{select?:string|null, keepSelection?:boolean}} [selection]
+   * @param {{select?:string|null, keepSelection?:boolean,
+   *   mutation?:{kind:string, ids:string[]}}} [selection]
    */
   function applyDocument(payload, selection = {}) {
     if (!isArchDocument(payload?.document)) {
       return fail('几何服务返回的文档无法识别。', 'geo-invalid-response')
     }
+    // 形状提示只对“这次响应”有效：任何其它写入/undo/load 都不能让视口继续
+    // 按上一次删除做增量更新（否则会少画刚恢复/新建的对象）。
+    state.lastMutation =
+      selection.mutation !== undefined &&
+      Array.isArray(selection.mutation.ids) &&
+      selection.mutation.ids.every((id) => typeof id === 'string')
+        ? { kind: selection.mutation.kind, ids: [...selection.mutation.ids] }
+        : null
     const previousSelection = [...state.selectedIds]
     state.document = payload.document
     state.history = normalizeHistory(payload.history)
@@ -898,7 +929,10 @@ export function createGeoSession(options = {}) {
         return result
       }
       const deleted = result.payload.deleted ?? id
-      const applied = applyDocument(result.payload, { keepSelection: true })
+      const applied = applyDocument(result.payload, {
+        keepSelection: true,
+        mutation: { kind: 'delete', ids: [String(deleted)] },
+      })
       if (!applied.ok) return applied
       return { ok: true, deleted, document: state.document, history: state.history }
     })
@@ -1245,7 +1279,24 @@ export function createGeoSession(options = {}) {
     return withBusy(async () => {
       const result = await requestJson(GEO_ENDPOINTS.script, { payload: { actions } })
       if (!result.ok) return result
-      const applied = applyDocument(result.payload, { keepSelection: true })
+      // 纯删除脚本（多选删除）同样给视口一个增量提示；混合脚本/其它 op 退回
+      // 通用重建，避免把“删除 + 新建”误当成只有删除。
+      const deleteIds = []
+      let pureDelete = true
+      for (const action of actions) {
+        if (action?.op !== 'delete') {
+          pureDelete = false
+          break
+        }
+        const list = Array.isArray(action.ids) ? action.ids : []
+        deleteIds.push(...list.filter((entry) => typeof entry === 'string'))
+      }
+      const applied = applyDocument(result.payload, {
+        keepSelection: true,
+        ...(pureDelete && deleteIds.length > 0
+          ? { mutation: { kind: 'delete', ids: deleteIds } }
+          : {}),
+      })
       if (!applied.ok) return applied
       const ids = Array.isArray(result.payload.ids)
         ? result.payload.ids.filter((id) => typeof id === 'string' && id !== '')

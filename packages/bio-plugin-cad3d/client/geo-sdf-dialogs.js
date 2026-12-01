@@ -144,6 +144,30 @@ function primitiveParams(kind, values) {
 }
 
 /**
+ * 自动预览（P301）：建/改 SDF 树后立刻把网格画到视口。
+ *
+ * 不 await：对话框的成功提示不能被一次较慢的内核网格阻塞。失败时把内核
+ * 原文（`sdf-mesh-empty` / 单独平面 422 等）用 warn 提示，状态栏/预览状态仍
+ * 保留 `previewError`，用户知道“为什么没显示”。
+ */
+function autoPreview(api, session) {
+  if (typeof session?.preview !== 'function') return
+  void session
+    .preview()
+    .then((result) => {
+      if (result?.ok === false) {
+        api?.notify?.(`SDF 预览失败：${String(result.message ?? '未知原因')}`, 'warn')
+      }
+    })
+    .catch((error) => {
+      api?.notify?.(
+        `SDF 预览失败：${error instanceof Error ? error.message : String(error)}`,
+        'warn',
+      )
+    })
+}
+
+/**
  * 打开基元创建对话框。
  *
  * @param {object} api
@@ -191,6 +215,10 @@ export function openSdfPrimitiveDialog(api, options = {}) {
     onSuccess: (result) => {
       const name = typeof result?.object?.name === 'string' ? result.object.name : result?.id
       api.notify?.(`已创建 SDF 对象 ${name}（仅客户端会话，未写入文档）。`, 'info')
+      // P301：建完就预览。原来要再点「预览网格」才在视口出现，用户会以为
+      // “SDF 对象没有显示”；失败把内核原文提示出来（例如单独平面不能出网格），
+      // 不伪造几何。
+      autoPreview(api, session)
     },
     actionText: `创建 SDF ${label}`,
     submitText: '创建',
@@ -290,6 +318,7 @@ export function openSdfCombineDialog(api, options = {}) {
     onSuccess: (result) => {
       const name = typeof result?.object?.name === 'string' ? result.object.name : result?.id
       api.notify?.(`已创建 SDF ${label} ${name}（源对象保留）。`, 'info')
+      autoPreview(api, session)
     },
     actionText: `创建 SDF ${label}`,
     submitText: '创建',
@@ -407,6 +436,7 @@ export function openSdfTransformDialog(api, options = {}) {
     onSuccess: (result) => {
       const name = typeof result?.object?.name === 'string' ? result.object.name : result?.id
       api.notify?.(`已对 ${name} 应用 SDF ${label}。`, 'info')
+      autoPreview(api, session)
     },
     actionText: `应用 SDF ${label}`,
     submitText: '应用',

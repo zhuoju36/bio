@@ -30,6 +30,7 @@ import {
   distance,
   effectiveGeoStyle,
   findLayer,
+  findObject,
   formatNumber,
   formatVolume,
   layersOf,
@@ -1077,9 +1078,7 @@ export function createGeoMeshCommands({ getState, notify, refreshRibbon, actions
 export function selectedObject(state) {
   const id = state?.selectedId
   if (typeof id !== 'string' || id === '') return undefined
-  const objects = state?.document?.objects
-  if (!Array.isArray(objects)) return undefined
-  return objects.find((object) => object?.id === id)
+  return findObject(state?.document, id)
 }
 
 /** 当前全部选中的对象 id（多选；旧快照没有 selectedIds 时退回单选的 selectedId）。 */
@@ -1093,11 +1092,11 @@ export function selectedObjectIds(state) {
 
 /** 当前全部选中的对象定义（按选择顺序；找不到的 id 跳过）。 */
 export function selectedObjects(state) {
-  const objects = state?.document?.objects
-  if (!Array.isArray(objects)) return []
+  const document = state?.document
+  if (!Array.isArray(document?.objects)) return []
   const result = []
   for (const id of selectedObjectIds(state)) {
-    const object = objects.find((candidate) => candidate?.id === id)
+    const object = findObject(document, id)
     if (object !== undefined) result.push(object)
   }
   return result

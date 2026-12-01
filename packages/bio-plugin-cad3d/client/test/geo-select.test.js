@@ -13,10 +13,11 @@ import {
   rectFromDrag,
   selectableObjectIds,
   selectInRect,
+  selectInRectIndexed,
   selectMeshSubObjectsInRect,
   selectPolySurfaceSubObjectsInRect,
 } from '../geo-select.js'
-import { encodeMeshGeometry } from '../geo-model.js'
+import { effectiveGeoStyle, encodeMeshGeometry, objectOutline } from '../geo-model.js'
 
 const LAYER = { id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }
 const ORTHO = [0.1, 0, 0, 0, 0, 0.1, 0, 0, 0, 0, 0.1, 0, 0, 0, 0, 1]
@@ -383,4 +384,99 @@ test('多重曲面子对象框选（P261）：面重心 / 边折线中点，顶�
   )
   assert.deepEqual(vertices.selections, [])
   assert.match(vertices.reason, /只支持面 \/ 边/)
+})
+
+
+/** 与视口 buildBoxIndex 同口径：按文档顺序，曲线用扁平坐标、其余用轮廓。 */
+function boxIndexFor(document) {
+  const entries = []
+  for (const object of document.objects) {
+    const style = effectiveGeoStyle(document, object)
+    if (!style.visible) continue
+    const outline = objectOutline(document, object)
+    if (outline === null) continue
+    entries.push({
+      id: object.id,
+      locked: style.locked === true,
+      points: outline.points,
+      closed: outline.closed === true,
+    })
+  }
+  return entries
+}
+
+test('selectInRectIndexed：与 selectInRect 同一窗口/交叉语义（轮廓索引）', () => {
+  const document = fixture()
+  const entries = boxIndexFor(document)
+  for (const drag of [
+    { start: { x: 0, y: 0 }, end: { x: 200, y: 100 } }, // 窗口：全选
+    { start: { x: 200, y: 100 }, end: { x: 0, y: 0 } }, // 交叉：全选
+    { start: { x: 95, y: 25 }, end: { x: 115, y: 45 } }, // 窗口：圆
+    { start: { x: 115, y: 45 }, end: { x: 95, y: 25 } }, // 交叉：圆
+    { start: { x: 125, y: 45 }, end: { x: 130, y: 55 } }, // 空白
+  ]) {
+    const expected = selectInRect(document, ORTHO, WIDTH, HEIGHT, drag)
+    const actual = selectInRectIndexed(entries, ORTHO, WIDTH, HEIGHT, drag)
+    assert.deepEqual(actual.ids, expected.ids, JSON.stringify(drag))
+    assert.equal(actual.mode, expected.mode)
+  }
+})
+
+test('selectInRectIndexed：扁平合批坐标与连续轮廓同结果；锁定/隐藏跳过', () => {
+  // 两条线：A 在屏幕内 (100,50)-(130,50)；B 完全在屏幕外；C 锁定。
+  const entries = [
+    { id: 'a', flat: [0, 0, 0, 3, 0, 0] },
+    { id: 'b', flat: [20, 0, 0, 23, 0, 0] },
+    { id: 'c', flat: [0, 1, 0, 3, 1, 0], locked: true },
+  ]
+  const windowDrag = { start: { x: 95, y: 45 }, end: { x: 135, y: 55 } }
+  assert.deepEqual(
+    selectInRectIndexed(entries, ORTHO, WIDTH, HEIGHT, windowDrag).ids,
+    ['a'],
+  )
+  const crossingDrag = { start: { x: 135, y: 55 }, end: { x: 95, y: 45 } }
+  assert.deepEqual(
+    selectInRectIndexed(entries, ORTHO, WIDTH, HEIGHT, crossingDrag).ids,
+    ['a'],
+  )
+  // 闭合折线补最后一条边：三角形底边只有闭合后才与底部小框相交。
+  const closedTriangle = [
+    { id: 'tri', points: [[0, 0, 0], [2, 0, 0], [1, 1, 0]], closed: true },
+  ]
+  const beneath = { start: { x: 125, y: 58 }, end: { x: 95, y: 55 } }
+  assert.deepEqual(selectInRectIndexed(closedTriangle, ORTHO, WIDTH, HEIGHT, beneath).ids, [])
+  assert.deepEqual(
+    selectInRectIndexed(closedTriangle, ORTHO, WIDTH, HEIGHT, {
+      start: { x: 125, y: 52 },
+      end: { x: 95, y: 48 },
+    }).ids,
+    ['tri'],
+  )
+})
+
+test('selectInRectIndexed：相机后方点整条跳过；提前命中也不能把跨界对象选进来', () => {
+  // 让世界 x=10 及以后落在相机后方（w = 1 - 0.1x）：x=0,5 在前，x=15 在后。
+  const perspective = [0.1, 0, 0, 0, 0, 0.1, 0, 0, 0, 0, 0.1, 0, 0, 0, 0, 1]
+  perspective[3] = -0.1 // 列主序：clipW = -0.1x + 1
+  const document = makeDocument([
+    { kind: 'polyline', id: 'behind', points: [[0, 0, 0], [15, 0, 0]] },
+    { kind: 'polyline', id: 'front', points: [[0, 0, 0], [5, 0, 0]] },
+  ])
+  const entries = boxIndexFor(document)
+  const drag = { start: { x: 200, y: 100 }, end: { x: 0, y: 0 } }
+  const expected = selectInRect(document, perspective, WIDTH, HEIGHT, drag)
+  const actual = selectInRectIndexed(entries, perspective, WIDTH, HEIGHT, drag)
+  assert.deepEqual(actual.ids, expected.ids)
+  assert.deepEqual(actual.ids, ['front'])
+
+  // 第一个点在框内、后面一个点在相机后：旧实现整条跳过；索引的提前退出
+  // 也必须做同样的“剩余点 w<=0”检查（否则会把这条看起来命中的对象选进来）。
+  const earlyExit = [
+    { id: 'crossing', flat: [0, 0, 0, 30, 0, 0] },
+  ]
+  const earlyDrag = { start: { x: 120, y: 60 }, end: { x: 80, y: 40 } }
+  assert.deepEqual(
+    selectInRectIndexed(earlyExit, perspective, WIDTH, HEIGHT, earlyDrag).ids,
+    [],
+  )
 })

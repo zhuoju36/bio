@@ -9,7 +9,12 @@
  * 三处用同一句话解释“为什么点不了”。
  */
 
-import { blockDefinitionsIn, isBlockDefinition, isBlockInstance } from './geo-model.js'
+import {
+  blockDefinitionsIn,
+  findObject,
+  isBlockDefinition,
+  isBlockInstance,
+} from './geo-model.js'
 
 function svg(body) {
   return (
@@ -69,10 +74,8 @@ function blockEditActiveReason(state) {
 function selectedObjects(state) {
   const document = state?.document
   const ids = Array.isArray(state?.selectedIds) ? state.selectedIds : []
-  const objects = Array.isArray(document?.objects) ? document.objects : []
-  return ids
-    .map((id) => objects.find((object) => object?.id === id))
-    .filter((object) => object !== undefined)
+  if (!Array.isArray(document?.objects)) return []
+  return ids.map((id) => findObject(document, id)).filter((object) => object !== undefined)
 }
 
 /** 创建块：至少一个可见/未锁定的模型空间对象，且不能直接选块定义。 */

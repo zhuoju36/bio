@@ -18,7 +18,13 @@
  */
 
 import { GEO_ANNOTATION_KINDS } from './geo-annotation.js'
-import { GEO_CURVE_KINDS, GEO_SURFACE_KINDS, findLayer, isArchDocument } from './geo-model.js'
+import {
+  GEO_CURVE_KINDS,
+  GEO_SURFACE_KINDS,
+  findLayer,
+  findObject,
+  isArchDocument,
+} from './geo-model.js'
 
 /** 「生成曲面」过滤桶覆盖的五种曲面（`planar-surface` 单独一项）。 */
 const GENERATED_SURFACE_KINDS = GEO_SURFACE_KINDS.filter((kind) => kind !== 'planar-surface')
@@ -139,7 +145,7 @@ export function filterIds(document, ids, filters) {
   const seen = new Set()
   for (const id of ids) {
     if (typeof id !== 'string' || id === '' || seen.has(id)) continue
-    const object = document.objects.find((candidate) => candidate?.id === id)
+    const object = findObject(document, id)
     if (object === undefined) continue
     if (!objectMatchesFilter(object, normalized)) continue
     seen.add(id)

@@ -188,6 +188,195 @@ export function selectInRect(document, viewProjection, width, height, drag, opti
 }
 
 /**
+ * 批量框选（P301）：用视口预先建好的“对象轮廓索引”跑同一套窗口/交叉语义。
+ *
+ * 为什么不在每次框选时 `document.objects` 全量 + `objectOutline`：10 万曲线
+ * 一次框选要重新采样/分配轮廓（实测 200–480 ms）。索引在文档重建时建一次，
+ * 曲线直接引用合批计划里的扁平坐标（无采样、无复制），框选只做投影与矩形
+ * 判定。
+ *
+ * 每条索引：
+ *  - `{id, locked, flat}`：连续的 `[x,y,z]` 坐标；曲线/多段线/点都适用。
+ *    段按相邻两点判定（合批布局里共享顶点会重复一次，不影响包含/相交）。
+ *  - `{id, locked, points, closed}`：曲面/网格/块的轮廓点（与
+ *    `objectOutline` 同口径），`closed` 时补最后一条回边。
+ *
+ * `locked` 的条目直接跳过（与 `selectInRect` 的“可见未锁定”一致）；隐藏对象
+ * 根本不进索引。相机后方的点无法判断“完全包含”，整条跳过（同一口径）。
+ *
+ * @param {ReadonlyArray<object>} entries
+ * @param {readonly number[]|{elements:number[]}} viewProjection 列主序 4×4
+ * @param {number} width
+ * @param {number} height
+ * @param {{start:{x:number,y:number}, end:{x:number,y:number}}} drag
+ * @param {{tolerance?:number}} [options]
+ * @returns {{ids:string[], mode:'window'|'crossing', rect:object|null}}
+ */
+export function selectInRectIndexed(
+  entries,
+  viewProjection,
+  width,
+  height,
+  drag,
+  options = {},
+) {
+  const rect = rectFromDrag(drag?.start, drag?.end)
+  const e = Array.isArray(viewProjection)
+    ? viewProjection
+    : viewProjection?.elements
+  if (
+    !Array.isArray(entries) ||
+    rect === null ||
+    !Array.isArray(e) ||
+    e.length < 16 ||
+    !(width > 0) ||
+    !(height > 0)
+  ) {
+    return { ids: [], mode: 'window', rect }
+  }
+  const tolerance = Number.isFinite(options.tolerance) ? options.tolerance : RECT_TOLERANCE_PX
+  const left = rect.left - tolerance
+  const right = rect.right + tolerance
+  const top = rect.top - tolerance
+  const bottom = rect.bottom + tolerance
+  const ids = []
+  // 复用屏幕坐标缓冲：10 万曲线 × 平均 2.8 段，逐点 new 对象会把 GC 拖成主成本。
+  let screen = new Float64Array(512)
+  let screenCount = 0
+  const ensure = (points) => {
+    const needed = points * 2
+    if (needed <= screen.length) return
+    let size = screen.length
+    while (size < needed) size *= 2
+    const next = new Float64Array(size)
+    next.set(screen)
+    screen = next
+  }
+  for (const entry of entries) {
+    if (!isRecord(entry) || typeof entry.id !== 'string') continue
+    if (entry.locked === true) continue
+    const flat = entry.flat
+    const points = entry.points
+    const useFlat = Array.isArray(flat) || ArrayBuffer.isView(flat)
+    if (!useFlat && !Array.isArray(points)) continue
+    const total = useFlat ? Math.floor(flat.length / 3) : points.length
+    if (total === 0) continue
+    ensure(total)
+    screenCount = 0
+    let behind = false
+    let insideCount = 0
+    let firstInside = -1
+    for (let index = 0; index < total; index += 1) {
+      let x
+      let y
+      let z
+      if (useFlat) {
+        const base = index * 3
+        x = flat[base]
+        y = flat[base + 1]
+        z = flat[base + 2]
+      } else {
+        const point = points[index]
+        if (!Array.isArray(point)) {
+          behind = true
+          break
+        }
+        x = point[0]
+        y = point[1]
+        z = point[2]
+      }
+      const clipX = e[0] * x + e[4] * y + e[8] * z + e[12]
+      const clipY = e[1] * x + e[5] * y + e[9] * z + e[13]
+      const clipW = e[3] * x + e[7] * y + e[11] * z + e[15]
+      // 与 `projectPointToScreen` 同口径：非有限/相机后方 → 整条跳过。
+      if (
+        !Number.isFinite(clipX) ||
+        !Number.isFinite(clipY) ||
+        !Number.isFinite(clipW) ||
+        !(clipW > 0)
+      ) {
+        behind = true
+        break
+      }
+      const sx = ((clipX / clipW) * 0.5 + 0.5) * width
+      const sy = (0.5 - (clipY / clipW) * 0.5) * height
+      screen[screenCount * 2] = sx
+      screen[screenCount * 2 + 1] = sy
+      screenCount += 1
+      const inside = sx >= left && sx <= right && sy >= top && sy <= bottom
+      if (inside) {
+        insideCount += 1
+        if (firstInside < 0) firstInside = index
+      }
+      if (rect.crossing && inside) {
+        // 交叉选择已经命中：剩余点只需要确认没有“相机后方”的（与旧实现
+        // 一致——旧实现遇到任何 clipW<=0 就跳过整条对象，不能因为提前退出
+        // 把一条跨界曲线误选进来）。只算 w，不做完整投影。
+        for (let rest = index + 1; rest < total; rest += 1) {
+          let rx
+          let ry
+          let rz
+          if (useFlat) {
+            const base = rest * 3
+            rx = flat[base]
+            ry = flat[base + 1]
+            rz = flat[base + 2]
+          } else {
+            const point = points[rest]
+            if (!Array.isArray(point)) {
+              behind = true
+              break
+            }
+            rx = point[0]
+            ry = point[1]
+            rz = point[2]
+          }
+          const w = e[3] * rx + e[7] * ry + e[11] * rz + e[15]
+          if (!Number.isFinite(w) || !(w > 0)) {
+            behind = true
+            break
+          }
+        }
+        break
+      }
+    }
+    if (behind || screenCount === 0) continue
+    if (rect.crossing) {
+      let selected = firstInside >= 0
+      if (!selected) {
+        const closed = useFlat ? false : entry.closed === true
+        const count = screenCount
+        const segmentCount = closed ? count : count - 1
+        for (let index = 0; index < segmentCount; index += 1) {
+          const next = (index + 1) % count
+          if (
+            segmentIntersectsRect(
+              {
+                x: screen[index * 2],
+                y: screen[index * 2 + 1],
+              },
+              {
+                x: screen[next * 2],
+                y: screen[next * 2 + 1],
+              },
+              rect,
+              tolerance,
+            )
+          ) {
+            selected = true
+            break
+          }
+        }
+      }
+      if (selected) ids.push(entry.id)
+      continue
+    }
+    if (insideCount === screenCount) ids.push(entry.id)
+  }
+  return { ids, mode: rect.crossing ? 'crossing' : 'window', rect }
+}
+
+/**
  * 网格子对象框选（P240）：顶点 / 边中心 / 面重心落在屏幕矩形内。
  *
  * 与对象框选共用同一套窗口/交叉语义与“可见未锁定”闸门：

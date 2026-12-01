@@ -1377,3 +1377,79 @@ test('applyDocument：控制点被删/曲线变短后集合自动归一化', asy
     pointIndex: 0,
   })
 })
+
+test('DXF：旧服务端 404 换成可执行的“重启服务端”说明，不显示“接口不存在”', async () => {
+  const { fetchImpl } = mockFetch({
+    [GEO_ENDPOINTS.importDxf]: () =>
+      response(404, {
+        ok: false,
+        error: { code: 'geo-unknown-route', message: '接口不存在：/api/geo/import-dxf' },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  const result = await session.importDxf('AAAA')
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'geo-unknown-route')
+  // 原文“接口不存在”被替换成可操作说明（旧版本/未装配 → 重启）。
+  assert.doesNotMatch(result.message, /^接口不存在/)
+  assert.match(result.message, /旧版本/)
+  assert.match(result.message, /重启演示服务/)
+  assert.match(result.message, /\/api\/geo\/import-dxf/)
+})
+
+test('DXF：draft wasm 不可用的 503 原文照常透出（含怎么配）', async () => {
+  const { fetchImpl } = mockFetch({
+    [GEO_ENDPOINTS.importDxf]: () =>
+      response(503, {
+        ok: false,
+        error: {
+          code: 'dxf-module-missing',
+          message: '未配置 DXF 内核：请设置 DXF_MODULE 指向 draft-rs 的 WASM 产物。',
+          field: 'dxf',
+        },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  const result = await session.importDxf('AAAA')
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'dxf-module-missing')
+  assert.match(result.message, /DXF_MODULE/)
+  assert.doesNotMatch(result.message, /接口不存在/)
+})
+
+test('删除的 lastMutation 提示：remove 给 delete，后续其它写入/加载清空', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.delete]: () =>
+      response(200, {
+        ok: true,
+        deleted: 'pt-1',
+        document: { ...EMPTY_DOCUMENT },
+        history: { canUndo: true, canRedo: false, depth: 1 },
+      }),
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, {
+        ok: true,
+        document: { ...EMPTY_DOCUMENT },
+        history: { canUndo: false, canRedo: false, depth: 0 },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  assert.equal(session.getState().lastMutation, null)
+  await session.load()
+  const removed = await session.remove('pt-1')
+  assert.equal(removed.ok, true)
+  // 视口据此只脏更新受影响分块（P301）；ids 必须是字符串。
+  assert.deepEqual(session.getState().lastMutation, {
+    kind: 'delete',
+    ids: ['pt-1'],
+  })
+  assert.deepEqual(calls[1], {
+    path: '/api/geo/delete',
+    method: 'POST',
+    body: { id: 'pt-1' },
+    headers: { accept: 'application/json', 'content-type': 'application/json' },
+  })
+  // 再 load 一次（清空提示），证明其它路径不会让视口继续按删除增量更新。
+  await session.load()
+  assert.equal(session.getState().lastMutation, null)
+})
