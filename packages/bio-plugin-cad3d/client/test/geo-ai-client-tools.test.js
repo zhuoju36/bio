@@ -1845,6 +1845,50 @@ test('join_curves：先建 polyline 再删源线，同一脚本事务（一条 u
   assert.equal(circleSession.calls.length, 0)
 })
 
+test('join_curves：v4 坐标直线直接连接（不要求点引用）', async () => {
+  // P231/v4 起 line/polyline 自带坐标；join 必须走同一套坐标排链，
+  // 否则 UI「连接」在真实文档上会报“缺少起点/终点引用”而拒绝。
+  const coordinateDocument = {
+    ...makeDocument(
+      [
+        { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: [0, 0, 0], end: [5, 0, 0] },
+        { kind: 'line', id: 'cv-2', layerId: 'ly-1', start: [5, 0, 0], end: [5, 5, 0] },
+      ],
+      { curve: 2 },
+    ),
+    version: 4,
+  }
+  const session = createMockSession({ document: coordinateDocument })
+  const { byName } = table({ session })
+  const result = await call(byName, 'cad.join_curves', { ids: ['cv-1', 'cv-2'] })
+  assert.equal(result.ok, true)
+  assert.deepEqual(session.calls, [
+    {
+      method: 'script',
+      actions: [
+        {
+          op: 'create',
+          objects: [
+            {
+              kind: 'polyline',
+              points: [
+                [0, 0, 0],
+                [5, 0, 0],
+                [5, 5, 0],
+              ],
+              closed: false,
+            },
+          ],
+        },
+        { op: 'delete', ids: ['cv-1', 'cv-2'] },
+      ],
+    },
+  ])
+  assert.equal(result.value.pointCount, 3)
+  assert.equal(result.value.closed, false)
+  assert.equal(result.value.id, 'cv-9')
+})
+
 test('project_point：内核最近点 → 新建点；与已有点重合不新增', async () => {
   const document = makeDocument(
     [pt('pt-1', [23, 0, 0]), pt('pt-c', [20, 0, 0]), circle('cv-1', 'pt-c')],

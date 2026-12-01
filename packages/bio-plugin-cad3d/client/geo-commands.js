@@ -1736,21 +1736,41 @@ function nearestClusterPair(clusters, indices) {
 }
 
 /**
+ * 连接顶点：v4 曲线自带坐标，旧文档/旧命令仍可能给 `pt-N` 点 id。
+ *
+ * 返回 `{ id, point }`：点引用直接用 `pt-N` 当顶点标签；坐标顶点用规范化
+ * 坐标串当标签（只用于结果计数/重复检查，不是文档 id）。非法输入返回 null。
+ */
+function joinVertexOf(value, pointCoordinates) {
+  const coordinates = finiteVec3(value)
+  if (coordinates !== null) return { id: `@${coordinates.join(',')}`, point: coordinates }
+  if (typeof value !== 'string' || value === '') return null
+  const point = pointCoordinates.get(value)
+  if (point === undefined) return null
+  return { id: value, point }
+}
+
+/**
  * 把选中的直线/多段线按端点（距离 ≤ 1e-6）连成一条单链。
  *
- * 纯函数：只读 `defs`（选中的对象定义，按选择顺序）与 `points`（点对象数组，
- * 用来解析点引用坐标），**不写文档**。成功返回链顺序上的点引用与 closed：
+ * 纯函数：只读 `defs`（选中的对象定义，按选择顺序）与 `points`（文档对象数组，
+ * 用来解析旧点引用），**不写文档**。v4 直线/折线的顶点是 `[x,y,z]` 坐标；
+ * v1–v3 的点 id 引用仍兼容（P231 迁移前建立的旧入口/旧文档）。成功返回链顺序
+ * 上的顶点标签、坐标与 closed：
  *
  * ```
  * { ok:true, pointIds:[pt-1, pt-2, pt-3], points:[[...]], closed:false }
  * ```
+ *
+ * `pointIds` 在坐标顶点上是 `@x,y,z` 标签，不是文档对象 id；真正写入文档的是
+ * `points`（`buildJoinScriptActions` 只读它）。
  *
  * 失败返回 `{ok:false, code, message}`，message 是可操作的：
  *  - 分叉（同一端点 >2 条线 / 端点落在另一条折线中间）说明位置与条数；
  *  - 断口说明自由端点数与**最近的两个自由端点距离**；
  *  - 闭合折线/首尾自重合/点数不足/引用缺失分别给原因。
  *
- * 方向翻转与链排序都在这里完成：调用方只需按 `pointIds` 顺序建一条 polyline，
+ * 方向翻转与链排序都在这里完成：调用方只需按 `points` 顺序建一条 polyline，
  * 闭合时 `closed=true` 且**不重复首点**（bio-geo 的闭合折线自动首尾相接）。
  */
 export function joinPolylines(defs, points) {
@@ -1779,12 +1799,9 @@ export function joinPolylines(defs, points) {
         'join-kind',
       )
     }
-    let vertexIds
+    let vertexInputs
     if (def.kind === 'line') {
-      if (typeof def.start !== 'string' || typeof def.end !== 'string') {
-        return joinFailure(`直线 ${def.id} 缺少起点/终点引用。`, 'join-invalid-input')
-      }
-      vertexIds = [def.start, def.end]
+      vertexInputs = [def.start, def.end]
     } else {
       if (def.closed === true) {
         return joinFailure(
@@ -1793,20 +1810,20 @@ export function joinPolylines(defs, points) {
         )
       }
       if (!Array.isArray(def.points) || def.points.length < 2) {
-        return joinFailure(`多段线 ${def.id} 的点引用不足（至少 2 个）。`, 'join-invalid-input')
+        return joinFailure(`多段线 ${def.id} 的顶点不足（至少 2 个）。`, 'join-invalid-input')
       }
-      vertexIds = def.points
+      vertexInputs = def.points
     }
     const vertices = []
-    for (const pointId of vertexIds) {
-      const coordinates = typeof pointId === 'string' ? pointCoordinates.get(pointId) : undefined
-      if (coordinates === undefined) {
+    for (const vertexInput of vertexInputs) {
+      const vertex = joinVertexOf(vertexInput, pointCoordinates)
+      if (vertex === null) {
         return joinFailure(
-          `对象 ${def.id} 引用的点 ${String(pointId)} 不存在或坐标非法；连接前的文档不完整。`,
+          `对象 ${def.id} 的顶点 ${String(vertexInput)} 不存在或坐标非法；连接前的文档不完整。`,
           'join-missing-point',
         )
       }
-      vertices.push({ id: pointId, point: coordinates })
+      vertices.push(vertex)
     }
     edges.push({ id: def.id, vertices })
   }
