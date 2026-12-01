@@ -48,7 +48,6 @@ const REJECT_NAME_PATTERNS = [
   /(?:^|[._])(?:import|import_3dm|import_dxf|import_s2k)(?:$|[._])/,
   /(?:^|[._])(?:file|files|workspace|project|projects|settings|plugin|plugins)(?:$|[._])/,
   /(?:^|[._])(?:undo|redo)(?:$|[._])/,
-  /(?:^|[._])(?:select|selection|fit_view|zoom)(?:$|[._])/,
   /(?:^|[._])run_script(?:$|[._])/,
   /(?:^|[._])(?:delete_document|delete_drawing|delete_project|new_project|open_project)(?:$|[._])/,
 ]
