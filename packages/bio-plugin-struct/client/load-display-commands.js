@@ -14,10 +14,11 @@
  *
  * ## 工况 / 方向过滤
  *
- * - 工况下拉：选项来自文档 `loadCases`（组合随后），当前值优先 `caseName`，
- *   没有显式选中时回落到第一条工况（与视口 `loadDisplayCaseName()` 同口径）；
- *   选择写 `store.setCase` 并广播 `bio:struct-case-changed`，让结果页的工况
- *   下拉跟同一份状态，不出现两个"当前工况"。
+ * - 工况下拉（P308）：**只读写荷载预览工况 `store.previewCaseName`**，不写
+ *   结果页的 `caseName`。选项来自文档 `loadCases`（组合随后），当前值优先
+ *   预览选择，没有时回落到 `caseName` / 第一条工况（与 `loadDisplayCaseName()`
+ *   同口径）。结果页的工况下拉有自己的状态——切荷载显示工况不会改变结果
+ *   当前工况，反之亦然。
  * - 方向下拉：`all` = **当前荷载方向**（每条荷载按自己的方向画，不额外过滤）
  *   / `gravity` 重力 / `global` 全局轴 / `local` 局部轴。过滤逻辑在
  *   `loads.js` 的纯函数 `loadDisplayAllowed`，视口与单测共用。
@@ -135,11 +136,10 @@ const ICONS = {
  *   store: object,
  *   report?: (message: string) => void,
  *   api?: { shell?: { ribbon?: { refresh?: () => void } } },
- *   targetWindow?: EventTarget,
  * }} options
  * @returns {object[]} bio-ui 的 `RibbonCommand` 数组（含两个 dropdown）
  */
-export function createLoadDisplayCommands({ store, report = () => {}, api, targetWindow } = {}) {
+export function createLoadDisplayCommands({ store, report = () => {}, api } = {}) {
   if (store === null || typeof store !== 'object') {
     throw new Error('createLoadDisplayCommands 需要结构数据层 store（读/写荷载显示状态）')
   }
@@ -180,12 +180,9 @@ export function createLoadDisplayCommands({ store, report = () => {}, api, targe
       else if (typeof store.setLoadVisibility === 'function') {
         store.setLoadVisibility({ [entry.patchKey]: next })
       }
-      // 打开某一类时如果还没有当前工况，把文档第一条写进 store：否则
-      // 开关打开了、画布上却一条箭头都没有（见 store.loadDisplayCaseName）。
-      if (next && (store.caseName === null || store.caseName === undefined)) {
-        const fallback = loadCaseNames(store.document)[0] ?? loadCombinationNames(store.document)[0]
-        if (fallback !== undefined) store.setCase?.(fallback)
-      }
+      // 打开某一类时画布要立刻有箭头：`loadDisplayCaseName()` 自己会回落到
+      // 第一条工况。这里**不写** `caseName`（那会切掉结果当前工况），也不
+      // 伪造一次"用户选了预览工况"——预览选择只在用户动下拉时产生。
       refreshRibbon()
       return say(
         t(next ? 'struct.view.toggle.shown' : 'struct.view.toggle.hidden', {
@@ -214,9 +211,9 @@ export function createLoadDisplayCommands({ store, report = () => {}, api, targe
       // 只接受当前候选项里的值：过期名字写进 store 会让按钮显示一个文档里
       // 根本不存在的工况（菜单只可能点到现有项，脚本调用才可能越界）。
       if (!loadCaseChoices(store.document).some((choice) => choice.value === value)) return
-      store.setCase?.(value)
-      // 结果页的工况下拉监听这条事件；广播它，两个下拉不会出现两个"当前工况"。
-      broadcastCaseChanged(value, targetWindow)
+      // 只写荷载预览；**不广播** `bio:struct-case-changed`——结果页按自己的
+      // `caseName` 显示，不能被荷载页的选择带走。
+      store.setPreviewCase?.(value)
       refreshRibbon()
       return say(t('struct.load.display.case.toast', { case: value }))
     },
@@ -258,26 +255,3 @@ export function createLoadDisplayCommands({ store, report = () => {}, api, targe
   return [...toggles, caseCommand, directionCommand]
 }
 
-/**
- * 广播「工况已切换」。
- *
- * 与 `store.js` 的 `broadcastCaseChanged` 同一事件名 / 同一载荷；这里不直接
- * import store（命令模块要能在纯单测里用替身 store），失败静默——切换本身
- * 已经写进 store。
- *
- * @param {string} caseName
- * @param {EventTarget|undefined} targetWindow
- */
-function broadcastCaseChanged(caseName, targetWindow) {
-  const target = targetWindow === undefined ? globalThis.window : targetWindow
-  if (target === null || target === undefined || typeof target.dispatchEvent !== 'function') {
-    return false
-  }
-  if (typeof CustomEvent !== 'function') return false
-  try {
-    target.dispatchEvent(new CustomEvent('bio:struct-case-changed', { detail: { caseName } }))
-    return true
-  } catch {
-    return false
-  }
-}

@@ -300,7 +300,23 @@ export const store = {
    * `'sap'`（旧方案：左键拖=旋转）。本地界面偏好，见 `persist.js`。
    */
   pointerProfile: storedDisplay.pointerProfile,
+  /**
+   * 结果页/求解用的当前工况（`/api/solve` 的 `cases` / 时程键）。
+   *
+   * **不是**荷载显示工况：荷载页读写 `previewCaseName`（P308 用户裁决），
+   * 两个选择互不影响。
+   */
   caseName: null,
+  /**
+   * 荷载页预览工况（P308）：只决定画哪条工况的荷载符号。
+   *
+   * 为什么与 `caseName` 分开：切荷载显示工况不该改变结果当前工况（会让
+   * 变形/内力图突然换一份结果），切结果工况也不该改变荷载预览。`null` =
+   * 尚未选过，`loadDisplayCaseName()` 回落到 `caseName` / 第一条工况。
+   * 本地界面偏好，随显示偏好进 `localStorage`（页签切换/刷新不丢），
+   * 不写文档、不参与求解。
+   */
+  previewCaseName: storedDisplay.previewCaseName,
   /**
    * 变形放大模式：`'auto'` 自适应（默认）/ `'custom'` 用户指定。
    *
@@ -703,6 +719,8 @@ export const store = {
         // 快照换了文档：上一份文档的当前工况若已不存在，清掉选择。
         // 放在 applySnapshotRun 之后，让"快照自带结果"的工况名先进入候选集合。
         this.reconcileCaseName()
+        // 荷载预览只认文档工况/组合；换了文档也要清掉悬空预览。
+        this.reconcilePreviewCaseName()
       }
     } catch (error) {
       if (token !== this.documentToken || workspaceId !== this.workspaceId) return
@@ -768,6 +786,7 @@ export const store = {
       // "当前结果不在 loadCases / loadCombinations 中"——AI 只加一个样式时
       // 这就是一条与事实无关的警告。
       this.reconcileCaseName()
+      this.reconcilePreviewCaseName()
       this.setStatus(
         hadResult
           ? '模型已修改：结果已失效，按 F5 重新求解'
@@ -952,6 +971,25 @@ export const store = {
   },
 
   /**
+   * 设置荷载页的**预览工况**（P308）。
+   *
+   * 只改 `previewCaseName`：不动 `caseName` / `resultStep` / `frameStress`，
+   * 所以求解结果、结果页当前工况、云图都不会因为这个选择变化；画布按
+   * `loadDisplayCaseName()` 重画荷载箭头。空串 / 非字符串直接忽略。
+   *
+   * @param {unknown} name
+   * @returns {boolean} 是否真的改了（同值不 emit）
+   */
+  setPreviewCase(name) {
+    if (typeof name !== 'string' || name.trim() === '') return false
+    if (this.previewCaseName === name) return false
+    this.previewCaseName = name
+    this.persistDisplay()
+    this.emit()
+    return true
+  },
+
+  /**
    * 当前选中的工况/组合在**新文档**里是否仍然存在；不存在就清空选择。
    *
    * 为什么不能只在求解响应里校正：文档事件（AI 加一个荷载样式、改材料、
@@ -988,6 +1026,26 @@ export const store = {
     this.caseName = null
     this.resultStep = 1
     this.clearFrameStress()
+    return true
+  },
+
+  /**
+   * 荷载预览工况在新文档里是否仍存在；不存在就清空（回落到第一条工况）。
+   *
+   * 只按**文档**的工况/组合校验：预览只用于画荷载，不认求解结果 / 时程键
+   * （那是结果页 `reconcileCaseName` 的口径）。坏文档不抛，保持原选择。
+   *
+   * @returns {boolean} 是否真的清掉了预览（调用方负责 emit）
+   */
+  reconcilePreviewCaseName() {
+    const name = this.previewCaseName
+    if (typeof name !== 'string' || name === '') return false
+    const document = this.document
+    if (document === null || typeof document !== 'object') return false
+    const names = new Set([...loadCaseNames(document), ...loadCombinationNames(document)])
+    if (names.has(name)) return false
+    this.previewCaseName = null
+    this.persistDisplay()
     return true
   },
 
@@ -1227,16 +1285,20 @@ export const store = {
   },
 
   /**
-   * 荷载显示用的**当前工况名**：显式选中优先，否则回落到文档第一条工况。
+   * 荷载显示用的**当前工况名**：预览工况优先，其次结果工况，最后文档第一条。
    *
-   * 为什么需要回退：未求解时 `caseName` 是 `null`（结果侧没有可选项），但
-   * 荷载符号不依赖求解——用户打开荷载开关就该看到第一条工况的荷载。这里
-   * **不写回** `caseName`：回退是显示层的默认值，不是"用户选了工况"，
-   * 结果视图仍按"未选工况 / 无结果"处理，两者语义不能混。
+   * P308 起荷载页读写独立的 `previewCaseName`；`caseName` 只作为"没有预览
+   * 选择时的兼容回落"（老工作区 / 刚打开尚未点过荷载工况下拉）。都没有时
+   * 回落到文档第一条工况——荷载符号不依赖求解，用户打开开关就该看到东西。
+   *
+   * 这里**不写回**任何字段：回退是显示层的默认值，不是"用户选了工况"。
    *
    * @returns {string|null}
    */
   loadDisplayCaseName() {
+    if (typeof this.previewCaseName === 'string' && this.previewCaseName !== '') {
+      return this.previewCaseName
+    }
     if (typeof this.caseName === 'string' && this.caseName !== '') return this.caseName
     const document = this.document
     const cases = loadCaseNames(document)
@@ -1334,6 +1396,7 @@ export const store = {
       pointerProfile: this.pointerProfile,
       deformationScaleMode: this.deformationScaleMode,
       scale: this.scale,
+      previewCaseName: this.previewCaseName,
     })
   },
 
