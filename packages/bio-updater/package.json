@@ -1,0 +1,41 @@
+{
+  "name": "@building-in-one/bio-updater",
+  "version": "0.1.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "BiO 自动更新检查与受控升级服务（零遥测、本地缓存、备份回滚）",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhuoju36/bio.git",
+    "directory": "packages/bio-updater"
+  },
+  "homepage": "https://github.com/zhuoju36/bio/tree/main/packages/bio-updater#readme",
+  "bugs": {
+    "url": "https://github.com/zhuoju36/bio/issues"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test src/*.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  }
+}

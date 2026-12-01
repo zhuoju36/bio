@@ -29,6 +29,7 @@
     "@building-in-one/bio-plugin-struct-workbench",
     "@building-in-one/bio-sdf",
     "@building-in-one/bio-sdk",
+    "@building-in-one/bio-server",
     "@building-in-one/bio-settings",
     "@building-in-one/bio-solid",
     "@building-in-one/bio-struct-analysis",
@@ -36,6 +37,7 @@
     "@building-in-one/bio-struct-model",
     "@building-in-one/bio-struct-orchestrator",
     "@building-in-one/bio-struct-solver-femrs",
-    "@building-in-one/bio-ui"
+    "@building-in-one/bio-ui",
+    "@building-in-one/bio-updater"
   ]
 }

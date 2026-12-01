@@ -45,6 +45,8 @@ import { createSdfKernel } from '@building-in-one/bio-sdf'
 import { createHost } from '@building-in-one/bio-host'
 import { createProfileRuntime, installLoader, resolvePluginClient } from '@building-in-one/bio-host'
 import { createSettingsFromRuntime } from '@building-in-one/bio-host'
+import { RESTART_EXIT_CODE, checkForUpdates } from '@building-in-one/bio-updater'
+import type { UpdateStatus } from '@building-in-one/bio-updater'
 import { StructModelStore } from '@building-in-one/bio-struct-model'
 import {
   listServerTools,
@@ -1889,6 +1891,34 @@ function activeProjectRootId(): string | undefined {
  * 注意：**所有** `/api/*` 在进入具体路由前先过一次"服务是否可用"的兜底，
  * 否则切换期间（`active = null`）会有 handler 去访问已 dispose 的服务。
  */
+const BIO_SERVER_VERSION = (() => {
+  try {
+    const pkg = JSON.parse(
+      createRequire(import.meta.url)('./package.json') ? JSON.stringify(createRequire(import.meta.url)('./package.json')) : '{}',
+    ) as { version?: string }
+    return pkg.version ?? '0.1.0'
+  } catch {
+    return '0.1.0'
+  }
+})()
+
+const AUTO_UPDATE_CHECK_ENABLED = process.env['BIO_AUTO_UPDATE_CHECK'] !== '0'
+let cachedUpdateStatus: UpdateStatus | undefined
+
+function runUpdateCheck(force: boolean): Promise<UpdateStatus> {
+  return checkForUpdates({
+    packageName: '@building-in-one/bio',
+    currentVersion: BIO_SERVER_VERSION,
+    enabled: force ? true : AUTO_UPDATE_CHECK_ENABLED,
+    cachePath: join(DATA_DIR, 'update-cache.json'),
+    ...(process.env['NPM_REGISTRY']?.trim() ? { registry: process.env['NPM_REGISTRY'].trim() } : {}),
+    force,
+  }).then((status) => {
+    cachedUpdateStatus = status
+    return status
+  })
+}
+
 async function handleRequest(
   request: import('node:http').IncomingMessage,
   response: import('node:http').ServerResponse,
@@ -1896,6 +1926,54 @@ async function handleRequest(
   const url = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`)
 
   try {
+    // ── 健康检查与系统更新端点（供 CLI / 桌面端 / 设置页调用）────
+    if (url.pathname === '/api/health') {
+      json(response, 200, {
+        ok: true,
+        version: BIO_SERVER_VERSION,
+        profile: activeBaseProfile()?.id ?? null,
+      })
+      return
+    }
+
+    if (url.pathname === '/api/system/update') {
+      if (request.method !== 'GET') {
+        json(response, 405, {
+          error: { code: 'method-not-allowed', message: '/api/system/update 只接受 GET。' },
+        })
+        return
+      }
+      const status = cachedUpdateStatus ?? (await runUpdateCheck(false))
+      json(response, 200, status)
+      return
+    }
+
+    if (url.pathname === '/api/system/update/check') {
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: { code: 'method-not-allowed', message: '/api/system/update/check 只接受 POST。' },
+        })
+        return
+      }
+      const status = await runUpdateCheck(true)
+      json(response, 200, status)
+      return
+    }
+
+    if (url.pathname === '/api/system/update/restart') {
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: { code: 'method-not-allowed', message: '/api/system/update/restart 只接受 POST。' },
+        })
+        return
+      }
+      json(response, 202, { ok: true, restarting: true, exitCode: RESTART_EXIT_CODE })
+      setTimeout(() => {
+        server.close(() => process.exit(RESTART_EXIT_CODE))
+      }, 100)
+      return
+    }
+
     // ── profile 切换（必须放在通用 503 兜底之前）────────────────
     //
     // 切换端点自己会制造 `profile-switching` 状态；若它也被兜底拦住，第二次

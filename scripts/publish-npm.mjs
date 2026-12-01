@@ -16,7 +16,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const repoRoot = resolve(fileURLToPath(new URL('.', import.meta.url)), '..')
-const packagesDir = join(repoRoot, 'packages')
+const workspaceRoots = [join(repoRoot, 'packages'), join(repoRoot, 'examples')]
 const REGISTRY = (process.env.NPM_REGISTRY || 'https://registry.npmjs.org').replace(/\/+$/, '')
 
 const args = process.argv.slice(2)
@@ -38,13 +38,16 @@ function sleep(ms) {
 
 function loadPublishablePackages() {
   const byName = new Map()
-  for (const dirName of readdirSync(packagesDir).sort()) {
-    const dir = join(packagesDir, dirName)
-    const pkgPath = join(dir, 'package.json')
-    if (!existsSync(pkgPath)) continue
-    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
-    if (pkg.private === true) continue
-    byName.set(pkg.name, { name: pkg.name, version: pkg.version, dir, pkg })
+  for (const rootDir of workspaceRoots) {
+    if (!existsSync(rootDir)) continue
+    for (const dirName of readdirSync(rootDir).sort()) {
+      const dir = join(rootDir, dirName)
+      const pkgPath = join(dir, 'package.json')
+      if (!existsSync(pkgPath)) continue
+      const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+      if (pkg.private === true) continue
+      byName.set(pkg.name, { name: pkg.name, version: pkg.version, dir, pkg })
+    }
   }
 
   // Kahn 拓扑排序（同层按包名字母序保证确定性）
