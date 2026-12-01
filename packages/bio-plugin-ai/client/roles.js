@@ -18,6 +18,7 @@
 import { isAiSolveTool } from '@building-in-one/bio-core'
 
 import { classifyImpact } from './agent.js'
+import { classifyToolAccess } from './document-policy.js'
 
 /** 角色显示名。 */
 export const ROLE_LABELS = {
@@ -166,12 +167,18 @@ export function filterReadOnlyTools(tools) {
   const allowed = (name) => {
     // 求解不是“只读角色可以顺手做的事”：planner/reviewer 拿不到、也不得调用。
     if (isAiSolveTool(name)) return false
-    for (const declaration of declarations) {
-      if (declaration.name === name && typeof declaration.impact === 'string') {
-        return declaration.impact === 'read'
+    const impact = (() => {
+      for (const declaration of declarations) {
+        if (declaration.name === name && typeof declaration.impact === 'string') {
+          return declaration.impact
+        }
       }
-    }
-    return classifyImpact(name, declarations).impact === 'read'
+      return classifyImpact(name, declarations).impact
+    })()
+    if (impact !== 'read') return false
+    // 只读角色也必须过完整策略：声明 read 的导出（cad.export_dxf）或会话态
+    // 工具不能因为“只读”就出现在只读工具表里。
+    return classifyToolAccess(name, impact).access === 'read'
   }
   const readOnly = {
     list() {

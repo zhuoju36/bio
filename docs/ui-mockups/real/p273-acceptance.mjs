@@ -466,8 +466,11 @@ try {
     (message) => message.role === 'user' && String(message.content ?? '').includes('【动态上下文】'),
   )
   const tailText = String(tailMessage?.content ?? '')
+  // 领域段本身会*提到*「【动态上下文】」这个词（告诉模型去读它），所以不能
+  // 只按短语判；要判的是动态上下文**区块**（`【动态上下文】\n<untrusted_context>`）
+  // 没有进入静态 system 前缀。
   expect(
-    !systemText.includes('【动态上下文】'),
+    !/【动态上下文】\s*<untrusted_context>/.test(systemText),
     'KV-Cache 优化：动态上下文不写进静态系统提示前缀',
   )
   if (previousRequest) {
