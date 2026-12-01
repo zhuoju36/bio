@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { newGuid } from '@zhuoju36/bio-sdk'
+import { newGuid } from '@building-in-one/bio-sdk'
 import {
   CheckRegistry,
   CONVENTIONS,
@@ -10,13 +10,13 @@ import {
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   MaterialDef,
   ProjectDocument,
   FrameSectionDef,
-} from '@zhuoju36/bio-struct-analysis'
-import type { StructModelStore } from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-struct-analysis'
+import type { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { PlasticHingeCapacityRegistryImpl } from './services.ts'
 import type {

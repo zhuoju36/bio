@@ -16,7 +16,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 
 import {
   DocumentSession,

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { after, describe, test } from 'node:test'
 
-import { computeArea } from '@zhuoju36/bio-mesh'
+import { computeArea } from '@building-in-one/bio-mesh'
 
 import { createSdfKernel } from './index.ts'
 import type { SdfNode } from './index.ts'

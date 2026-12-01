@@ -1,5 +1,5 @@
 /**
- * `@zhuoju36/bio-ui` —— UI 外壳（L5 机制层）。
+ * `@building-in-one/bio-ui` —— UI 外壳（L5 机制层）。
  *
  * 只提供几样东西：
  *

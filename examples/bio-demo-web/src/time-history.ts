@@ -42,7 +42,7 @@
  *   不一致的机会。
  */
 
-import type { SolveResult, TimeHistoryOutcome } from '@zhuoju36/bio-struct-analysis'
+import type { SolveResult, TimeHistoryOutcome } from '@building-in-one/bio-struct-analysis'
 
 /**
  * 随响应传输的位移历史标量总量上限（`(steps + 1) × 总自由度`）。

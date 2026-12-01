@@ -1,4 +1,4 @@
-# @zhuoju36/bio-bundle
+# @building-in-one/bio-bundle
 
 bundle 组合契约：**清单校验 + base/addon 组合 + 确定性 lock**（P230 第一步）。
 
@@ -8,7 +8,7 @@ bundle 组合契约：**清单校验 + base/addon 组合 + 确定性 lock**（P2
   不参与排序、不授予权限、不自动允许覆盖。
 
 ```ts
-import { composeBundles, validateBioBundle } from '@zhuoju36/bio-bundle'
+import { composeBundles, validateBioBundle } from '@building-in-one/bio-bundle'
 
 const composition = composeBundles({ base, addons, bioVersion: '0.1.0' })
 if (!composition.ok) {

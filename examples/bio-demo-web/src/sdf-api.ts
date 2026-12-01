@@ -25,8 +25,8 @@
  * 按 code 显示不同下一步。
  */
 
-import { sdfErrorFromUnknown, validateSdfMeshRequest } from '@zhuoju36/bio-sdf'
-import type { SdfBounds, SdfErrorCode, SdfKernel, SdfNode } from '@zhuoju36/bio-sdf'
+import { sdfErrorFromUnknown, validateSdfMeshRequest } from '@building-in-one/bio-sdf'
+import type { SdfBounds, SdfErrorCode, SdfKernel, SdfNode } from '@building-in-one/bio-sdf'
 
 import type { GeoShapeApiResponse } from './geo-shape-api.ts'
 

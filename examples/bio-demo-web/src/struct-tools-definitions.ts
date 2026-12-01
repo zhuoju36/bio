@@ -1,7 +1,7 @@
 /**
  * **结构文档定义层 AI 工具**（材料 / 截面 / 荷载样式 / 工况 / 组合）。
  *
- * ## 为什么这组工具在宿主、而不在 `@zhuoju36/bio-plugin-struct-tools`
+ * ## 为什么这组工具在宿主、而不在 `@building-in-one/bio-plugin-struct-tools`
  *
  * 与编辑类工具（`struct-tools-edit.ts`）同一个理由：定义也是文档的一部分，
  * 每次写必须与**应用内撤销/重做共享同一份历史**（`DocumentSession`），
@@ -36,8 +36,8 @@
  * 写后对账深度（`runtime.js`）能发现绕过 store 的写。
  */
 
-import { defineTool } from '@zhuoju36/bio-sdk'
-import type { ParamShape, ToolDescriptor, ValueSpec } from '@zhuoju36/bio-sdk'
+import { defineTool } from '@building-in-one/bio-sdk'
+import type { ParamShape, ToolDescriptor, ValueSpec } from '@building-in-one/bio-sdk'
 import {
   CASE_TYPES,
   COMBINATION_CATEGORIES,
@@ -46,14 +46,14 @@ import {
   MATERIAL_KINDS,
   SECTION_SHAPE_KINDS,
   createBuiltinSectionShapeRegistry,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type { DefinitionMutation } from './definitions.ts'
-import type { StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
+import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 import {
   caseRequest,
   combinationRequest,
   patternRequest,
-} from '@zhuoju36/bio-plugin-struct-workbench'
+} from '@building-in-one/bio-plugin-struct-workbench'
 
 import type { DocumentSession } from './current-document.ts'
 import {

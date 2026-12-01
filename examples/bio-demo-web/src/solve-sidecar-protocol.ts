@@ -40,7 +40,7 @@
  * 请求方向的文档是纯 JSON（`ProjectDocument` 不含 TypedArray），不走这套编解码。
  */
 
-import type { AnalysisRun, SolveLogEntry } from '@zhuoju36/bio-plugin-struct-workbench'
+import type { AnalysisRun, SolveLogEntry } from '@building-in-one/bio-plugin-struct-workbench'
 
 import type { SolveWorkerInput } from './solve-worker-protocol.ts'
 import { parseSolveWorkerInput } from './solve-worker-protocol.ts'

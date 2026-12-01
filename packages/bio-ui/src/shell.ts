@@ -1,4 +1,4 @@
-import { subscribeLocale } from '@zhuoju36/bio-i18n'
+import { subscribeLocale } from '@building-in-one/bio-i18n'
 
 import type {
   PanelDescriptor,

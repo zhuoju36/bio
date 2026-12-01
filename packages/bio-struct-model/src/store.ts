@@ -1,6 +1,6 @@
-import { CommandStack, DependencyGraph, newGuid } from '@zhuoju36/bio-core'
-import { defineCommand } from '@zhuoju36/bio-core'
-import type { CommandEntry } from '@zhuoju36/bio-core'
+import { CommandStack, DependencyGraph, newGuid } from '@building-in-one/bio-core'
+import { defineCommand } from '@building-in-one/bio-core'
+import type { CommandEntry } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
   COMBINATION_CATEGORIES,
@@ -28,7 +28,7 @@ import {
   sectionCategoryOfMemberKind,
   timeFunctionWaveformIssues,
   validateProjectDocument,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisConfig,
   DocumentIssue,
@@ -55,7 +55,7 @@ import type {
   SurfaceCorners,
   SurfaceSectionDef,
   TimeFunction,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 /**
  * 两个点是否落在同一结点容差内——**与 `nodeKey` 同语义**，但不分配字符串。

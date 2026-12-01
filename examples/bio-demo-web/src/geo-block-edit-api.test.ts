@@ -14,8 +14,8 @@ import { after, test } from 'node:test'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
-import { blockInstanceBounds, findGeoObject } from '@zhuoju36/bio-geo'
-import type { ArchDocument, GeoBlockDefinitionDef, GeoObjectDef, Vec3 } from '@zhuoju36/bio-geo'
+import { blockInstanceBounds, findGeoObject } from '@building-in-one/bio-geo'
+import type { ArchDocument, GeoBlockDefinitionDef, GeoObjectDef, Vec3 } from '@building-in-one/bio-geo'
 
 import { createGeoService } from './geo-api.ts'
 import type { GeoApiResponse, GeoService } from './geo-api.ts'

@@ -19,8 +19,8 @@ import type {
   CaseResult,
   ModalOutcome,
   ModalParticipation,
-} from '@zhuoju36/bio-struct-analysis'
-import type { AnalysisRun } from '@zhuoju36/bio-plugin-struct-workbench'
+} from '@building-in-one/bio-struct-analysis'
+import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
 
 import {
   MODES_MAX_SCALARS,

@@ -37,8 +37,8 @@
  * 派生是纯函数，所以同一份文档的缓存命中与重算结果逐字相同。
  */
 
-import { StructModelStore } from '@zhuoju36/bio-struct-model'
-import type { DerivationWarning } from '@zhuoju36/bio-struct-model'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
+import type { DerivationWarning } from '@building-in-one/bio-struct-model'
 
 /**
  * 一条派生 warning 的传输形状。

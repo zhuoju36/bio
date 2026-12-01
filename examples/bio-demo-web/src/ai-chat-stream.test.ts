@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { AiService, ChatOptions, ChatReply, ChatRequest } from '@zhuoju36/bio-plugin-ai'
+import type { AiService, ChatOptions, ChatReply, ChatRequest } from '@building-in-one/bio-plugin-ai'
 
 import {
   createNdjsonWriter,

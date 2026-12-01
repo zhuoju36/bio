@@ -15,7 +15,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { encodeIfcGuid } from '@zhuoju36/bio-core'
+import { encodeIfcGuid } from '@building-in-one/bio-core'
 
 import { CONVENTIONS, FORMAT_VERSION } from './document.ts'
 import type { ProjectDocument, SurfaceCorners } from './document.ts'

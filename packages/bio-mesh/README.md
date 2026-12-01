@@ -1,4 +1,4 @@
-# @zhuoju36/bio-mesh
+# @building-in-one/bio-mesh
 
 网格内核**契约**与纯函数（M5a / P173），零运行时依赖。
 
@@ -8,7 +8,7 @@
   faceOfTriangle / edges），但本包不依赖 `bio-solid`：网格子系统要在内核、
   浏览器与测试里独立复用。
 - `MeshKernel` 是 SPI：建网格、布尔、减面、修复、测量、导入导出与释放。
-  实现见 `@zhuoju36/bio-mesh-manifold`（manifold-3d wasm）。
+  实现见 `@building-in-one/bio-mesh-manifold`（manifold-3d wasm）。
 - 错误是**值**（`{code, message, field?}`），不是 `Error` 子类；码表见
   `MESH_ERROR_CODES`。
 
@@ -36,7 +36,7 @@ Botsch–Kobbelt 风格，纯函数：一轮迭代依次做 split（长边中点
 实体的棱/角按二面角识别为特征，合并时保持特征位置，避免"削角"导致体积偏小。
 
 ```ts
-import { remeshMesh } from '@zhuoju36/bio-mesh'
+import { remeshMesh } from '@building-in-one/bio-mesh'
 const result = remeshMesh(mesh, { targetEdgeLength: 0.25 })
 // result.mesh / targetEdgeLength / inputTriangles / outputTriangles / iterations / warnings
 ```

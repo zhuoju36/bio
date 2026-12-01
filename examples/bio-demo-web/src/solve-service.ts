@@ -34,12 +34,12 @@ import {
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
-} from '@zhuoju36/bio-struct-analysis'
-import type { StructSpecialization } from '@zhuoju36/bio-struct-analysis'
-import { StructWorkbench } from '@zhuoju36/bio-plugin-struct-workbench'
-import { MULTISTORY_SPECIALIZATION } from '@zhuoju36/bio-plugin-struct-multistory'
-import { FemrsSolver, createNodeLoader } from '@zhuoju36/bio-struct-solver-femrs'
-import type { FemrsModule } from '@zhuoju36/bio-struct-solver-femrs'
+} from '@building-in-one/bio-struct-analysis'
+import type { StructSpecialization } from '@building-in-one/bio-struct-analysis'
+import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
+import { MULTISTORY_SPECIALIZATION } from '@building-in-one/bio-plugin-struct-multistory'
+import { FemrsSolver, createNodeLoader } from '@building-in-one/bio-struct-solver-femrs'
+import type { FemrsModule } from '@building-in-one/bio-struct-solver-femrs'
 
 import { SOLVE_WORKER_SPECIALIZATION_MISSING } from './solve-worker-protocol.ts'
 

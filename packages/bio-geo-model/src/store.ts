@@ -28,7 +28,7 @@ import {
   validateArchDocument,
   withCounterBumped,
   withLayerCounterBumped,
-} from '@zhuoju36/bio-geo'
+} from '@building-in-one/bio-geo'
 import type {
   ArchDocument,
   BlockExpansion,
@@ -82,7 +82,7 @@ import type {
   GeoTrimmedSurfaceDef,
   LayerDef,
   Vec3,
-} from '@zhuoju36/bio-geo'
+} from '@building-in-one/bio-geo'
 
 /**
  * 曲线几何点的新旧两种输入（P231）。

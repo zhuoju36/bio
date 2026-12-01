@@ -16,7 +16,7 @@
  *
  * 起服务读 `/api/tools` 需要端口、profile 与装配环境，CI 里又慢又不稳；工具工厂
  * 是**纯函数**（`execute` 不被调用），直接 import 就能拿到同一份 name/impact/
- * description。为此注册表模块经 `@zhuoju36/bio-sdk` 的 dist 解析，所以本脚本
+ * description。为此注册表模块经 `@building-in-one/bio-sdk` 的 dist 解析，所以本脚本
  * **要求先 `pnpm run build`**（`pnpm test` 本来就先 build）。缺构建时给出明确提示，
  * 不让错误看起来像“手册漂移”。
  *
@@ -114,7 +114,7 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
   } catch (error) {
     throw new Error(
       `加载工具注册表失败（${error instanceof Error ? error.message : String(error)}）。` +
-        '本脚本通过 workspace dist 解析 @zhuoju36/*，请先运行 pnpm run build 再试；' +
+        '本脚本通过 workspace dist 解析 @building-in-one/*，请先运行 pnpm run build 再试；' +
         '构建缺失不是手册漂移。',
     )
   }

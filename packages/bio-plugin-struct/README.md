@@ -1,4 +1,4 @@
-# @zhuoju36/bio-plugin-struct
+# @building-in-one/bio-plugin-struct
 
 结构专业的**图纸提取**插件。
 
@@ -32,9 +32,9 @@ DraftDocument ──extract()──▶ ExtractionResult{ members, used, skipped,
 
 | 能力 | 归属 |
 |---|---|
-| 派生分析模型（`(doc) => IR`） | `@zhuoju36/bio-struct-model` 的 `StructModelStore.derive()` |
-| 检查 → 派生 → 选求解器 → 求解 → 缓存 | `@zhuoju36/bio-plugin-struct-workbench` 的 `ctx.structAnalysis` |
-| 楼层分组 / 层指标（多高层特化） | `@zhuoju36/bio-plugin-struct-multistory` |
+| 派生分析模型（`(doc) => IR`） | `@building-in-one/bio-struct-model` 的 `StructModelStore.derive()` |
+| 检查 → 派生 → 选求解器 → 求解 → 缓存 | `@building-in-one/bio-plugin-struct-workbench` 的 `ctx.structAnalysis` |
+| 楼层分组 / 层指标（多高层特化） | `@building-in-one/bio-plugin-struct-multistory` |
 
 `derive` / `solve` **曾经**挂在 `ctx.struct` 上（仅为兼容旧调用方保留），
 已在 T7c 删除。若某处仍在调用它们，那是漏改的旧路径，应改为上表的入口。
@@ -52,7 +52,7 @@ DraftDocument ──extract()──▶ ExtractionResult{ members, used, skipped,
 
 它通过 `recommends: ['bio-plugin-cad']` **软依赖** CAD 基础插件：装了就能从图纸
 提取构件，没装也能手工建模（ADR-0011 §四）。提取本身不需要任何 wasm 内核——
-求解内核归 `@zhuoju36/bio-struct-solver-femrs`。
+求解内核归 `@building-in-one/bio-struct-solver-femrs`。
 
 客户端面板（`client/`：视口）保留。原「构件与截面」面板已按用户裁决移除——
 右栏「属性」段只保留工作台属性面板，组内一个面板就不会出现段标题下拉。

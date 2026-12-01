@@ -6,9 +6,9 @@
  *  2. **清单驱动** —— `host.load([...])`，按 `requires` 拓扑序装载，
  *     并做契约版本兼容性检查与可信级别登记。
  *
- * 运行：`npm run demo -w @zhuoju36/bio-example-hello-plugin`
+ * 运行：`npm run demo -w @building-in-one/bio-example-hello-plugin`
  */
-import { createHost, newGuid, pluginContext } from '@zhuoju36/bio-sdk'
+import { createHost, newGuid, pluginContext } from '@building-in-one/bio-sdk'
 
 /** 仓库根目录：workspace 包都链接在这里。 */
 const WORKSPACE_ROOT = new URL('../../../', import.meta.url).pathname
@@ -56,7 +56,7 @@ await manifestHost.start()
 const outcomes = await manifestHost.load([
   {
     id: 'hello',
-    entry: '@zhuoju36/bio-example-hello-plugin',
+    entry: '@building-in-one/bio-example-hello-plugin',
     name: '问候插件',
     trustLevel: 'official',
     capabilities: ['demo.greet'],
@@ -64,7 +64,7 @@ const outcomes = await manifestHost.load([
   },
   {
     id: 'too-new',
-    entry: '@zhuoju36/bio-example-hello-plugin',
+    entry: '@building-in-one/bio-example-hello-plugin',
     sdkRange: '^99.0.0',
   },
 ])

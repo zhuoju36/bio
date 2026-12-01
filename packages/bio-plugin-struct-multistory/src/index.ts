@@ -1,5 +1,5 @@
 /**
- * `@zhuoju36/bio-plugin-struct-multistory` —— **第一个真正落地的特化插件**。
+ * `@building-in-one/bio-plugin-struct-multistory` —— **第一个真正落地的特化插件**。
  *
  * 它存在的意义有两层：
  *
@@ -32,14 +32,14 @@
  *    由调用方的可撤销命令发号并写回 `nextId`。
  */
 
-import { Service } from '@zhuoju36/bio-sdk'
-import type { Context, Disposable } from '@zhuoju36/bio-sdk'
-import type { StructSpecialization } from '@zhuoju36/bio-struct-analysis'
+import { Service } from '@building-in-one/bio-sdk'
+import type { Context, Disposable } from '@building-in-one/bio-sdk'
+import type { StructSpecialization } from '@building-in-one/bio-struct-analysis'
 // 空类型导入：`ctx.structSpecializations` / `ctx.structMetrics` 这两个槽位的
 // 类型由 workbench 的 `declare module 'cordis'` 提供，必须让它进入本文件的作用域。
 // `import type` 在运行时被擦除，所以本插件**不**在运行时依赖 workbench——
 // 装配时槽位由装配根创建，本插件只 inject 名字（cordis 的字符串依赖）。
-import type {} from '@zhuoju36/bio-plugin-struct-workbench'
+import type {} from '@building-in-one/bio-plugin-struct-workbench'
 
 import { storeyDriftRatioMetric, storeyMemberCountMetric } from './metrics.ts'
 import { storeyKind } from './storey.ts'

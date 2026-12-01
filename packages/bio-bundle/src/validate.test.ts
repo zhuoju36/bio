@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { PluginManifest, ProfileLayer } from '@zhuoju36/bio-core'
+import type { PluginManifest, ProfileLayer } from '@building-in-one/bio-core'
 
 import type { BioBundleManifest } from './types.ts'
 import { validateBioBundle } from './validate.ts'
 
 function plugin(id: string, extra: Partial<PluginManifest> = {}): PluginManifest {
-  return { id, entry: `@zhuoju36/${id}`, ...extra }
+  return { id, entry: `@building-in-one/${id}`, ...extra }
 }
 
 function layer(bundle: string, manifests: readonly PluginManifest[]): ProfileLayer {
@@ -24,8 +24,8 @@ const BASE: BioBundleManifest = {
   version: '0.1.0',
   publisher: { id: 'bio', name: 'BiO 官方', official: true, verified: true },
   layers: [
-    layer('@zhuoju36/bio-bundle-ai', [plugin('bio-plugin-ai')]),
-    layer('@zhuoju36/bio-bundle-arch', [plugin('bio-plugin-cad3d')]),
+    layer('@building-in-one/bio-bundle-ai', [plugin('bio-plugin-ai')]),
+    layer('@building-in-one/bio-bundle-arch', [plugin('bio-plugin-cad3d')]),
   ],
   capabilities: ['cad3d', 'ai.chat'],
   permissions: ['ui.ribbon', 'cad.write'],
@@ -41,10 +41,10 @@ const ADDON: BioBundleManifest = {
   version: '0.2.0',
   publisher: { id: 'acme' },
   extends: { bundle: 'arch-scheme', range: '>=0.1.0' },
-  layers: [layer('@zhuoju36/bio-bundle-ai', [plugin('bio-plugin-ai-office')])],
+  layers: [layer('@building-in-one/bio-bundle-ai', [plugin('bio-plugin-ai-office')])],
   capabilities: ['office.layout'],
   permissions: ['ui.ribbon', 'profile.override'],
-  overrides: ['@zhuoju36/bio-bundle-ai'],
+  overrides: ['@building-in-one/bio-bundle-ai'],
   order: 10,
 }
 
@@ -104,7 +104,7 @@ test('校验：layers 必须是数组、layer id 不能为空', () => {
 test('校验：同一个 bundle 内 layer id 唯一', () => {
   const duplicated = {
     ...BASE,
-    layers: [layer('@zhuoju36/bio-bundle-ai', []), layer('@zhuoju36/bio-bundle-ai', [])],
+    layers: [layer('@building-in-one/bio-bundle-ai', []), layer('@building-in-one/bio-bundle-ai', [])],
   }
   assert.ok(pathsOf(duplicated).includes('layers[1].bundle'))
 })
@@ -112,15 +112,15 @@ test('校验：同一个 bundle 内 layer id 唯一', () => {
 test('校验：同一个 bundle 内 manifest id 唯一', () => {
   const sameLayer = {
     ...BASE,
-    layers: [layer('@zhuoju36/bio-bundle-ai', [plugin('bio-plugin-ai'), plugin('bio-plugin-ai')])],
+    layers: [layer('@building-in-one/bio-bundle-ai', [plugin('bio-plugin-ai'), plugin('bio-plugin-ai')])],
   }
   assert.ok(pathsOf(sameLayer).includes('layers[0].manifests[1].id'))
 
   const crossLayer = {
     ...BASE,
     layers: [
-      layer('@zhuoju36/bio-bundle-ai', [plugin('bio-plugin-ai')]),
-      layer('@zhuoju36/bio-bundle-arch', [plugin('bio-plugin-ai')]),
+      layer('@building-in-one/bio-bundle-ai', [plugin('bio-plugin-ai')]),
+      layer('@building-in-one/bio-bundle-arch', [plugin('bio-plugin-ai')]),
     ],
   }
   assert.ok(pathsOf(crossLayer).includes('layers[1].manifests[0].id'))
@@ -129,7 +129,7 @@ test('校验：同一个 bundle 内 manifest id 唯一', () => {
 test('校验：插件 manifest 必须有 id 和 entry', () => {
   const invalid = {
     ...BASE,
-    layers: [layer('@zhuoju36/bio-bundle-ai', [{ id: '', entry: '' } as PluginManifest])],
+    layers: [layer('@building-in-one/bio-bundle-ai', [{ id: '', entry: '' } as PluginManifest])],
   }
   const paths = pathsOf(invalid)
   assert.ok(paths.includes('layers[0].manifests[0].id'))

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { newGuid } from '@zhuoju36/bio-sdk'
+import { newGuid } from '@building-in-one/bio-sdk'
 import {
   CheckRegistry,
   CONVENTIONS,
@@ -14,7 +14,7 @@ import {
   staticResultOf,
   firstOutcomeOfKind,
   primaryAnalysisTypeOf,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   AnalysisType,
@@ -39,9 +39,9 @@ import type {
   StructSolverRegistry,
   StructSolverService,
   TimeHistoryOutcome,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
-import type { StructModelStore } from '@zhuoju36/bio-struct-model'
+import type { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import type {
   AnalysisRun,

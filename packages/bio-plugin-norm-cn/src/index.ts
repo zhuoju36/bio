@@ -1,5 +1,5 @@
 /**
- * `@zhuoju36/bio-plugin-norm-cn` —— 中国建筑规范验算插件（样板）。
+ * `@building-in-one/bio-plugin-norm-cn` —— 中国建筑规范验算插件（样板）。
  *
  * 按 [ADR-0018](../../../docs/adr/0018-norm-checks-as-plugins.md)：
  *
@@ -25,14 +25,14 @@
  * 本包只写限值数值与判据口径，不含条文正文/表格（ADR-0018 §三、ADR-0004）。
  */
 
-import { Service } from '@zhuoju36/bio-sdk'
-import type { Context, Disposable } from '@zhuoju36/bio-sdk'
-import type { CheckSpec } from '@zhuoju36/bio-struct-analysis'
+import { Service } from '@building-in-one/bio-sdk'
+import type { Context, Disposable } from '@building-in-one/bio-sdk'
+import type { CheckSpec } from '@building-in-one/bio-struct-analysis'
 // 空类型导入：`ctx.structChecks` / `ctx.structPlasticHingeCapacities` 的类型由
 // workbench 的 `declare module 'cordis'` 提供。`import type` 在运行时被擦除，
 // 所以本插件**不**在运行时依赖 workbench——装配时槽位由装配根创建，
 // 本插件只 inject 名字（cordis 的字符串依赖）。
-import type { PlasticHingeCapacityProvider } from '@zhuoju36/bio-plugin-struct-workbench'
+import type { PlasticHingeCapacityProvider } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { proposePlasticHinges } from './capacity-proposals.ts'
 

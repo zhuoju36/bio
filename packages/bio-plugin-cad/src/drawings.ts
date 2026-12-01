@@ -21,7 +21,7 @@ import type {
   DraftPiece,
   DraftSplit,
   EntityKind,
-} from '@zhuoju36/bio-draft'
+} from '@building-in-one/bio-draft'
 
 /** 新建图元的输入：没有 id，由容器分配。 */
 export interface DrawingEntityInput {

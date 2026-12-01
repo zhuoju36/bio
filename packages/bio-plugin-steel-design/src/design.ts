@@ -25,7 +25,7 @@
 import {
   frameAxes,
   localBasisEndForces,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   CaseResult,
@@ -34,7 +34,7 @@ import type {
   MaterialDef,
   ProjectDocument,
   SolveResult,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import { classifySection } from './classification.ts'
 import type { SectionClassification } from './classification.ts'

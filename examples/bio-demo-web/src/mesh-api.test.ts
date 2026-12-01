@@ -29,7 +29,7 @@
 import assert from 'node:assert/strict'
 import { after, describe, test } from 'node:test'
 
-import { encodeBase64 } from '@zhuoju36/bio-solid'
+import { encodeBase64 } from '@building-in-one/bio-solid'
 import {
   buildMeshData,
   collectEdgeUses,
@@ -40,7 +40,7 @@ import {
   planQuadRemesh,
   quadMeshStats,
   quadRemeshQualityWarnings,
-} from '@zhuoju36/bio-mesh'
+} from '@building-in-one/bio-mesh'
 import type {
   AutoRemesherQuadRemeshBackend,
   AutoRemesherQuadRemeshResult,
@@ -51,9 +51,9 @@ import type {
   MeshMeasure,
   MeshRepairResult,
   QuadMeshData,
-} from '@zhuoju36/bio-mesh'
-import { createManifoldMeshKernel } from '@zhuoju36/bio-mesh-manifold'
-import { GEO_MESH_MAX_BYTES } from '@zhuoju36/bio-geo'
+} from '@building-in-one/bio-mesh'
+import { createManifoldMeshKernel } from '@building-in-one/bio-mesh-manifold'
+import { GEO_MESH_MAX_BYTES } from '@building-in-one/bio-geo'
 
 import {
   createLazyMeshKernel,

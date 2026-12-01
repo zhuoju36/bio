@@ -34,9 +34,9 @@
  * **不猜**（猜错会让整张图缩放错误，比报错更难发现）。
  */
 
-import { sampleCurve } from '@zhuoju36/bio-geo'
-import type { ArchDocument, GeoObjectDef, Vec3 } from '@zhuoju36/bio-geo'
-import type { DraftEntity, DraftDocument } from '@zhuoju36/bio-draft'
+import { sampleCurve } from '@building-in-one/bio-geo'
+import type { ArchDocument, GeoObjectDef, Vec3 } from '@building-in-one/bio-geo'
+import type { DraftEntity, DraftDocument } from '@building-in-one/bio-draft'
 
 /* ───────────────────────────── 单位 ───────────────────────────── */
 

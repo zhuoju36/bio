@@ -35,9 +35,9 @@
  * 长度实际很小）。
  */
 
-import { hashAnalysisModel } from '@zhuoju36/bio-struct-analysis'
-import type { AnalysisModel, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
-import type { AnalysisRun, StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
+import { hashAnalysisModel } from '@building-in-one/bio-struct-analysis'
+import type { AnalysisModel, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { AnalysisRun, StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { caseResultsFailureOf } from './case-results.ts'
 import type { CaseResultsFailure } from './case-results.ts'

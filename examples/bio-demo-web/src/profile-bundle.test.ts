@@ -9,9 +9,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { composeBundles } from '@zhuoju36/bio-bundle'
-import { ARCH_SCHEME_BUNDLE, createArchSchemeProfile } from '@zhuoju36/bio-bundle-arch-scheme'
-import type { BioProfile } from '@zhuoju36/bio-core'
+import { composeBundles } from '@building-in-one/bio-bundle'
+import { ARCH_SCHEME_BUNDLE, createArchSchemeProfile } from '@building-in-one/bio-bundle-arch-scheme'
+import type { BioProfile } from '@building-in-one/bio-core'
 
 import { ARCH_SCHEME_PROFILE, MODELING_PROFILE, PROFILES, findProfile } from './profiles.ts'
 
@@ -22,11 +22,11 @@ const LEGACY_ARCH_SCHEME_PROFILE: BioProfile = {
   description: '建筑方案三维设计：三维 CAD + AI 助手；不含结构 / CAD2D',
   layers: [
     {
-      bundle: '@zhuoju36/bio-bundle-ai',
+      bundle: '@building-in-one/bio-bundle-ai',
       manifests: [
         {
           id: 'bio-plugin-ai',
-          entry: '@zhuoju36/bio-plugin-ai',
+          entry: '@building-in-one/bio-plugin-ai',
           name: 'AI 助手',
           trustLevel: 'official',
           provides: ['ai'],
@@ -36,11 +36,11 @@ const LEGACY_ARCH_SCHEME_PROFILE: BioProfile = {
       ],
     },
     {
-      bundle: '@zhuoju36/bio-bundle-arch',
+      bundle: '@building-in-one/bio-bundle-arch',
       manifests: [
         {
           id: 'bio-plugin-cad3d',
-          entry: '@zhuoju36/bio-plugin-cad3d',
+          entry: '@building-in-one/bio-plugin-cad3d',
           name: '三维 CAD',
           trustLevel: 'official',
           provides: ['cad3d'],
@@ -65,7 +65,7 @@ test('demo：arch-scheme 由 base bundle 组合，与旧手写 profile 逐字段
 test('demo：arch-scheme 的层顺序仍是 AI → 三维 CAD（装配报告顺序）', () => {
   assert.deepEqual(
     ARCH_SCHEME_PROFILE.layers.map((layer) => layer.bundle),
-    ['@zhuoju36/bio-bundle-ai', '@zhuoju36/bio-bundle-arch'],
+    ['@building-in-one/bio-bundle-ai', '@building-in-one/bio-bundle-arch'],
   )
   assert.deepEqual(
     ARCH_SCHEME_PROFILE.layers.flatMap((layer) => layer.manifests.map((manifest) => manifest.id)),

@@ -34,13 +34,13 @@
  *  - 422 工况不存在、或该工况不是静力结果（模态/时程/屈曲/反应谱没有端力）；
  *  - 200 成功（没有框架构件时 `members: []`，并在 `skipped`/`notes` 说明）。
  */
-import { caseResultOf, frameStressComponents } from '@zhuoju36/bio-struct-analysis'
+import { caseResultOf, frameStressComponents } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   CaseResult,
   FrameStressComponentValues,
-} from '@zhuoju36/bio-struct-analysis'
-import type { AnalysisRun } from '@zhuoju36/bio-plugin-struct-workbench'
+} from '@building-in-one/bio-struct-analysis'
+import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
 
 /** 端点路径（客户端 `store.ensureFrameStress()` 与验收脚本共用）。 */
 export const FRAME_STRESS_ENDPOINT = '/api/struct/frame-stress'

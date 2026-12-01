@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { createMemoryStore } from '@zhuoju36/bio-settings'
-import type { BioProfile } from '@zhuoju36/bio-core'
+import { createMemoryStore } from '@building-in-one/bio-settings'
+import type { BioProfile } from '@building-in-one/bio-core'
 
 import { createHost } from './host.ts'
 import { createProfileRuntime, installLoader } from './loader-adapter.ts'
@@ -137,7 +137,7 @@ test('装配：fiber 构造失败不会被报成已装配', async () => {
     layers: [
       {
         bundle: 'bad',
-        manifests: [{ id: 'bio-plugin-cad', entry: '@zhuoju36/bio-plugin-cad' }],
+        manifests: [{ id: 'bio-plugin-cad', entry: '@building-in-one/bio-plugin-cad' }],
       },
     ],
   })

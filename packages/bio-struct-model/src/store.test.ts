@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { newGuid } from '@zhuoju36/bio-core'
+import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
   hashAnalysisModel,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentIssue,
   DocumentLoadCase,
@@ -22,7 +22,7 @@ import type {
   Support,
   SupportAxes,
   SupportPreset,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import type { DerivationResult } from './derive.ts'
 import type { StructModel } from './model.ts'

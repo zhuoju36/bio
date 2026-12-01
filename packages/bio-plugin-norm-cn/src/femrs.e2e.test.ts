@@ -6,18 +6,18 @@ import { fileURLToPath } from 'node:url'
 
 import { Context } from 'cordis'
 
-import { newGuid } from '@zhuoju36/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
+import { newGuid } from '@building-in-one/bio-sdk'
+import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   LoadPattern,
   MaterialDef,
   ProjectDocument,
   FrameSectionDef,
-} from '@zhuoju36/bio-struct-analysis'
-import { MultistoryPlugin } from '@zhuoju36/bio-plugin-struct-multistory'
-import { FemrsSolverPlugin } from '@zhuoju36/bio-struct-solver-femrs'
-import structWorkbenchPlugin from '@zhuoju36/bio-plugin-struct-workbench'
+} from '@building-in-one/bio-struct-analysis'
+import { MultistoryPlugin } from '@building-in-one/bio-plugin-struct-multistory'
+import { FemrsSolverPlugin } from '@building-in-one/bio-struct-solver-femrs'
+import structWorkbenchPlugin from '@building-in-one/bio-plugin-struct-workbench'
 
 import { FRAME_DRIFT_RATIO_CHECK_ID, FRAME_DRIFT_RATIO_LIMIT, NormCnPlugin } from './index.ts'
 

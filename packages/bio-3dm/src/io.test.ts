@@ -20,8 +20,8 @@ import {
   hasGeoErrors,
   meshVolume,
   validateArchDocument,
-} from '@zhuoju36/bio-geo'
-import type { ArchDocument, GeoCounters, GeoObjectDef } from '@zhuoju36/bio-geo'
+} from '@building-in-one/bio-geo'
+import type { ArchDocument, GeoCounters, GeoObjectDef } from '@building-in-one/bio-geo'
 import type { File3dm, Layer, NurbsCurve, ObjectAttributes } from 'rhino3dm'
 
 import { Bio3dmError, export3dm, import3dm } from './index.ts'

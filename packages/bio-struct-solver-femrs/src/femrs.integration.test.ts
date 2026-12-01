@@ -4,8 +4,8 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { StructModelStore, rectanglePrincipalMoments } from '@zhuoju36/bio-struct-model'
-import { elementStressExtremes } from '@zhuoju36/bio-struct-analysis'
+import { StructModelStore, rectanglePrincipalMoments } from '@building-in-one/bio-struct-model'
+import { elementStressExtremes } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisElement,
   AnalysisModel,
@@ -14,11 +14,11 @@ import type {
   Restraint,
   FrameSectionDef,
   SectionProperties,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
-import type { StructMember, StructModel } from '@zhuoju36/bio-struct-model'
+import type { StructMember, StructModel } from '@building-in-one/bio-struct-model'
 import { toLegacyResult } from './test-support.ts'
 
 /**

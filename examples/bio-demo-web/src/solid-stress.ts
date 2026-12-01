@@ -23,7 +23,7 @@
 import type {
   ElementSolidStress,
   ElementSolidStressSkip,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 /** 单点应力：`sigma` 顺序 `[σxx, σyy, σzz, τxy, τyz, τzx]`（Pa，拉为正）。 */
 export interface SolvedSolidStressPoint {

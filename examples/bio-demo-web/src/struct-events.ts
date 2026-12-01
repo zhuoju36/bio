@@ -23,11 +23,11 @@
  * 单测可以直接向 Hub 投递事件，不需要起 HTTP 服务。
  */
 
-import type { DocumentIssue } from '@zhuoju36/bio-struct-analysis'
+import type { DocumentIssue } from '@building-in-one/bio-struct-analysis'
 import type {
   StructDocumentChangedPayload,
   StructResultChangedPayload,
-} from '@zhuoju36/bio-plugin-struct-workbench'
+} from '@building-in-one/bio-plugin-struct-workbench'
 
 /**
  * 三条事件名。

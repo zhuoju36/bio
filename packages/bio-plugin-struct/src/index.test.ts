@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { createMemoryBackend, createDraftService } from '@zhuoju36/bio-draft'
-import type { DraftDocument, DraftEntity } from '@zhuoju36/bio-draft'
-import { createHost } from '@zhuoju36/bio-sdk'
+import { createMemoryBackend, createDraftService } from '@building-in-one/bio-draft'
+import type { DraftDocument, DraftEntity } from '@building-in-one/bio-draft'
+import { createHost } from '@building-in-one/bio-sdk'
 
 import StructPlugin from './index.ts'
 import type { StructService } from './index.ts'

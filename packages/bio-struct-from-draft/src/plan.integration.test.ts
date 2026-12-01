@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { createDraftNodeBackend, createDraftService } from '@zhuoju36/bio-draft'
+import { createDraftNodeBackend, createDraftService } from '@building-in-one/bio-draft'
 
 import { extractMembers } from './extract.ts'
 
@@ -64,7 +64,7 @@ test('端到端：真实结构平面图 → 结构模型', { skip: SKIP }, async
 })
 
 test('端到端：提取出的构件可被结构模型接受', { skip: SKIP }, async () => {
-  const { StructModelStore } = await import('@zhuoju36/bio-struct-model')
+  const { StructModelStore } = await import('@building-in-one/bio-struct-model')
   const service = createDraftService(createDraftNodeBackend({ modulePath: MODULE_PATH! }))
   const document = await service.open(readFileSync(PLAN))
   const { members } = extractMembers(document)

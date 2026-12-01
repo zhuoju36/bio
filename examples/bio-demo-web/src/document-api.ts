@@ -15,10 +15,10 @@
  * 所有失败统一成 `{ error: { code, message, field } }`，message 是中文可操作文本。
  */
 
-import type { DocumentIssue, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
-import { StructSpecializationRegistry, validateProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import type { DocumentIssue, ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { StructSpecializationRegistry, validateProjectDocument } from '@building-in-one/bio-struct-analysis'
 // 编排服务的类型住在 workbench；`import type` 运行时擦除，与 solve.ts 同一约定。
-import type { StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
+import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { loadProjectDocument } from './document.ts'
 import {

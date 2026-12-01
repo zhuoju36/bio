@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { hashAnalysisModel, hashStagedAnalysis } from '@zhuoju36/bio-struct-analysis'
+import { hashAnalysisModel, hashStagedAnalysis } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   Group,
@@ -18,7 +18,7 @@ import type {
   MaterialDef,
   FrameSectionDef,
   Support,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import { deriveAnalysisModel } from './derive.ts'
 import type { DerivedStage } from './derive.ts'

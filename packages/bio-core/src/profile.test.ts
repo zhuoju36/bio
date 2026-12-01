@@ -8,11 +8,11 @@ import type { PluginManifest } from './plugins.ts'
 const manifest = (
   id: string,
   extra: Partial<PluginManifest> = {},
-): PluginManifest => ({ id, entry: `@zhuoju36/bio-${id}`, ...extra })
+): PluginManifest => ({ id, entry: `@building-in-one/bio-${id}`, ...extra })
 
 /** CAD 基线：每个专业 profile 都含。 */
 const CAD_BASELINE: ProfileLayer = {
-  bundle: '@zhuoju36/bio-bundle-cad',
+  bundle: '@building-in-one/bio-bundle-cad',
   manifests: [
     manifest('bio-cad', { provides: ['draft.editor'] }),
     manifest('bio-draft', { provides: ['sheet.io'] }),
@@ -22,7 +22,7 @@ const CAD_BASELINE: ProfileLayer = {
 
 /** 结构专业 bundle。 */
 const STRUCT: ProfileLayer = {
-  bundle: '@zhuoju36/bio-bundle-struct',
+  bundle: '@building-in-one/bio-bundle-struct',
   manifests: [
     manifest('bio-struct-model', { requires: ['bio-struct-analysis'] }),
     manifest('bio-struct-analysis', {}),
@@ -56,7 +56,7 @@ test('组合：CAD 基线进入每个专业 profile（不需要 baseline 标记�
     const { manifests } = composeProfile({
       id,
       name: id,
-      layers: [CAD_BASELINE, { bundle: `@zhuoju36/bio-bundle-${id}`, manifests: [] }],
+      layers: [CAD_BASELINE, { bundle: `@building-in-one/bio-bundle-${id}`, manifests: [] }],
     })
     assert.ok(
       manifests.some((m) => m.id === 'bio-cad'),
@@ -158,6 +158,6 @@ test('originOfLayer：能查到条目最终来自哪一层', () => {
     { bundle: '院级定制', manifests: [manifest('bio-ui', { config: { theme: 'dark' } })] },
   ])
   assert.equal(originOfLayer(profile, 'bio-ui'), '院级定制')
-  assert.equal(originOfLayer(profile, 'bio-cad'), '@zhuoju36/bio-bundle-cad')
+  assert.equal(originOfLayer(profile, 'bio-cad'), '@building-in-one/bio-bundle-cad')
   assert.equal(originOfLayer(profile, '不存在'), undefined)
 })

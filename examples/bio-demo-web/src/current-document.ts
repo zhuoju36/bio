@@ -44,9 +44,9 @@
  * `open()` 恢复。撤销点的作用域、限制与理由见 `struct-undo.ts`。
  */
 
-import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
-import { StructModelStore } from '@zhuoju36/bio-struct-model'
-import type { DerivationResult } from '@zhuoju36/bio-struct-model'
+import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
+import type { DerivationResult } from '@building-in-one/bio-struct-model'
 
 import { loadProjectDocument } from './document.ts'
 import { buildWorkspace, listWorkspaces } from './model.ts'

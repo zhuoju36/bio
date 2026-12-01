@@ -1,5 +1,5 @@
 /**
- * `@zhuoju36/bio-sdf` —— libfive wasm SDF 内核（P226）。
+ * `@building-in-one/bio-sdf` —— libfive wasm SDF 内核（P226）。
  *
  * 上层只依赖本包的 `SdfNode` / `SdfKernel` / `MeshData` 契约；libfive 的 wasm
  * 模块、MPL 许可与 vendor 产物都关在包内。默认实现走 Node worker（超时可终止），

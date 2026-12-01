@@ -1,5 +1,5 @@
 /**
- * `@zhuoju36/bio-struct-from-draft` —— 结构专业：从图纸提取构件。
+ * `@building-in-one/bio-struct-from-draft` —— 结构专业：从图纸提取构件。
  *
  * 实现 ADR-0011 §7 的分工：**图纸在平台，提取规则在专业**。
  *

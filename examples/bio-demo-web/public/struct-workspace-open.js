@@ -64,7 +64,7 @@
  * 不需要起 HTTP 服务或浏览器。
  */
 
-import { t } from '@zhuoju36/bio-i18n'
+import { t } from '@building-in-one/bio-i18n'
 
 /**
  * 这个演示里打开工作台用的两个端点与打开模式。

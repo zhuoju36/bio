@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { translate } from '@zhuoju36/bio-i18n'
+import { translate } from '@building-in-one/bio-i18n'
 
 import {
   S2K_IMPORT_DIALOG_ID,

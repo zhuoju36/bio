@@ -16,8 +16,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { TimeHistoryOutcome } from '@zhuoju36/bio-struct-analysis'
-import type { AnalysisRun } from '@zhuoju36/bio-plugin-struct-workbench'
+import type { TimeHistoryOutcome } from '@building-in-one/bio-struct-analysis'
+import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { serializeAnalysisRun } from './struct-snapshot.ts'
 import {

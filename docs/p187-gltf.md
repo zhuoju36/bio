@@ -10,7 +10,7 @@
 importGltf(bytes): { document: ArchDocument; warnings: string[] }
 exportGltf(document): { bytes: Uint8Array; mimeType: 'model/gltf-binary'; warnings: string[] } // GLB
 ```
-- 新包 `@zhuoju36/bio-gltf`；无新增第三方依赖（仅 workspace bio-geo）；
+- 新包 `@building-in-one/bio-gltf`；无新增第三方依赖（仅 workspace bio-geo）；
 - 坏字节/截断 GLB/坏 base64/外部 .bin → `bio-gltf-invalid`；不支持 primitive/扩展 warning 跳过。
 
 ## 2. 映射

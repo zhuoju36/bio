@@ -6,7 +6,7 @@
  * 对象类型不支持”属于部分成功，写在 `warnings` 里，不阻断整份文档。
  */
 
-import type { ArchDocument } from '@zhuoju36/bio-geo'
+import type { ArchDocument } from '@building-in-one/bio-geo'
 
 /** 导入结果：合法 ArchDocument v2 + 逐条可读的告警。 */
 export interface Import3dmResult {

@@ -41,8 +41,8 @@ import type {
   ToolDescriptor,
   ToolImpact,
   ToolOutcome,
-} from '@zhuoju36/bio-core'
-import { AI_SOLVE_BLOCKED_REASON, isAiSolveTool } from '@zhuoju36/bio-core'
+} from '@building-in-one/bio-core'
+import { AI_SOLVE_BLOCKED_REASON, isAiSolveTool } from '@building-in-one/bio-core'
 
 import type { ProfileCapabilities } from './profile-switch.ts'
 
@@ -69,7 +69,7 @@ const NAMESPACE_CAPABILITY: Readonly<Record<string, keyof ProfileCapabilities>> 
 /**
  * AI 不得调用的求解工具：列表里隐藏、调用时显式 403（404 会让人以为拼错名）。
  *
- * 名单与拒绝文案来自 `@zhuoju36/bio-core` 的 `ai-policy`——客户端策略层、
+ * 名单与拒绝文案来自 `@building-in-one/bio-core` 的 `ai-policy`——客户端策略层、
  * AI 合并表、服务端网关共用一份，避免某处漏掉后 AI 仍能求解。
  * 用户 / 命令行的求解走 `/api/solve*` 与工作台，不经过这个网关。
  */

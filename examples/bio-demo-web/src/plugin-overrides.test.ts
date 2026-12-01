@@ -21,8 +21,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import type { BioProfile, PluginManifest } from '@zhuoju36/bio-core'
-import type { ApplyReport } from '@zhuoju36/bio-host'
+import type { BioProfile, PluginManifest } from '@building-in-one/bio-core'
+import type { ApplyReport } from '@building-in-one/bio-host'
 
 import {
   EMPTY_PLUGIN_OVERRIDES,

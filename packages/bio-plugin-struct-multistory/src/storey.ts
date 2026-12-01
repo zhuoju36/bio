@@ -54,7 +54,7 @@ import type {
   JsonValue,
   Point3,
   ProjectDocument,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 /**
  * 楼层标高容差（米）。

@@ -31,7 +31,7 @@
  *
  * 参数表用 `bio-core` 的 `ParamShape`（`{type, required, description, items}`），
  * 与注册表的 `argsJsonSchema` 投影规则一致，**不手写 JSON Schema**。但本文件
- * 不 import `@zhuoju36/bio-core`：`bio-plugin-cad3d` 的客户端模块由服务端原样
+ * 不 import `@building-in-one/bio-core`：`bio-plugin-cad3d` 的客户端模块由服务端原样
  * 下发，包依赖里没有 `bio-core`，import 它会让浏览器解析失败。参数校验因此用
  * 下面的小校验器，语义与 `runTool` 一致：缺参数/坏类型返回**问题清单**，不抛异常。
  *

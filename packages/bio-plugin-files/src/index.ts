@@ -1,5 +1,5 @@
 /**
- * `@zhuoju36/bio-plugin-files` —— 文件管理器的**服务端半边**。
+ * `@building-in-one/bio-plugin-files` —— 文件管理器的**服务端半边**。
  *
  * 本插件的能力全在客户端面板里（`client/index.js`）：通过宿主 facade 的
  * `api.registerPanel` 挂到右栏，数据来自演示服务的只读端点

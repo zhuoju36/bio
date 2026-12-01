@@ -25,9 +25,9 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { GeoStore } from '@zhuoju36/bio-geo-model'
-import { emptyArchDocument } from '@zhuoju36/bio-geo'
-import type { ArchDocument, GeoObjectDef } from '@zhuoju36/bio-geo'
+import { GeoStore } from '@building-in-one/bio-geo-model'
+import { emptyArchDocument } from '@building-in-one/bio-geo'
+import type { ArchDocument, GeoObjectDef } from '@building-in-one/bio-geo'
 
 import {
   GEO_DXF_EXPORT_ENDPOINT,

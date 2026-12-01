@@ -62,8 +62,8 @@ import {
   isCaseType,
   isNotImplementedCaseType,
   continuationChainClassOf,
-} from '@zhuoju36/bio-struct-analysis'
-import { runAnalysis } from '@zhuoju36/bio-struct-orchestrator'
+} from '@building-in-one/bio-struct-analysis'
+import { runAnalysis } from '@building-in-one/bio-struct-orchestrator'
 import type {
   AnalysisCase,
   AnalysisElement,
@@ -106,10 +106,10 @@ import type {
   SolidStressPoint,
   TimeHistoryOutcome,
   TimeSeriesPoint,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
-import { rectanglePrincipalMoments } from '@zhuoju36/bio-struct-model'
-import type { PrincipalMoments, Vector3 } from '@zhuoju36/bio-struct-model'
+import { rectanglePrincipalMoments } from '@building-in-one/bio-struct-model'
+import type { PrincipalMoments, Vector3 } from '@building-in-one/bio-struct-model'
 
 import type {
   FemrsArcLengthResult,

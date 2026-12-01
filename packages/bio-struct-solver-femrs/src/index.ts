@@ -1,5 +1,5 @@
 /**
- * `@zhuoju36/bio-struct-solver-femrs` —— femrs 求解器适配（L3 能力服务）。
+ * `@building-in-one/bio-struct-solver-femrs` —— femrs 求解器适配（L3 能力服务）。
  *
  * 把分析模型 IR 转换成 femrs 的调用序列，返回带**溯源信息**的结果。
  *

@@ -4,7 +4,7 @@
  * 定位见 ADR-0054 §3：wasm 与 native 是**同一 `SolidKernel` 契约的两个后端**，
  * 上层只经 `SolidKernelFactory` 切换。K2 落了真实传输（spawn / NDJSON 握手 /
  * session / 超时与崩溃重启）；K3 在传输之上提供
- * `@zhuoju36/bio-occt-native` 的 `NativeOcctKernel`——**核心 body 契约完整**
+ * `@building-in-one/bio-occt-native` 的 `NativeOcctKernel`——**核心 body 契约完整**
  * 的 `SolidKernel`：create（箱/球/柱/锥）、布尔、变换、网格化、查询、
  * BREP/STL IO、dispose、status/capabilities/close 都真实绑定；曲面控制网与
  * 未修剪面走 `GeoSurfaceControlNetKernel` 扩展。曲线/曲面构造/B-rep 编辑与
@@ -25,17 +25,17 @@
 
 import { existsSync } from 'node:fs'
 
-import { messageOf, solidError } from '@zhuoju36/bio-solid'
-import type { SolidKernelFactory } from '@zhuoju36/bio-solid'
+import { messageOf, solidError } from '@building-in-one/bio-solid'
+import type { SolidKernelFactory } from '@building-in-one/bio-solid'
 import {
   NativeOcctKernel,
   NativeOcctSidecar,
   probeNativeSidecar as probeWithClient,
-} from '@zhuoju36/bio-occt-native'
+} from '@building-in-one/bio-occt-native'
 import type {
   NativeOcctSidecarOptions,
   NativeSidecarCapabilities,
-} from '@zhuoju36/bio-occt-native'
+} from '@building-in-one/bio-occt-native'
 
 /** 原生 sidecar 可执行文件的环境变量。 */
 export const NATIVE_BIN_ENV = 'BIO_OCCT_NATIVE_BIN'

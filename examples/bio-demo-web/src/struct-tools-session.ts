@@ -45,9 +45,9 @@
  * 同工作区规则）。因此工具只要求 `structAnalysis` 能力存在，不要求已打开文档。
  */
 
-import { defineTool } from '@zhuoju36/bio-sdk'
-import type { ToolDescriptor } from '@zhuoju36/bio-sdk'
-import type { StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
+import { defineTool } from '@building-in-one/bio-sdk'
+import type { ToolDescriptor } from '@building-in-one/bio-sdk'
+import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
 import type { DocumentSession } from './current-document.ts'
 

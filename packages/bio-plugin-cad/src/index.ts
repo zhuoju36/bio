@@ -1,8 +1,8 @@
 import { readFile, writeFile } from 'node:fs/promises'
 
-import { Service } from '@zhuoju36/bio-sdk'
-import type { Context } from '@zhuoju36/bio-sdk'
-import { defineConfig } from '@zhuoju36/bio-core'
+import { Service } from '@building-in-one/bio-sdk'
+import type { Context } from '@building-in-one/bio-sdk'
+import { defineConfig } from '@building-in-one/bio-core'
 import type {
   DraftBreakResult,
   DraftDocument,
@@ -13,8 +13,8 @@ import type {
   DraftSaveInput,
   DraftService,
   DraftSplitResult,
-} from '@zhuoju36/bio-draft'
-import { createDraftNodeBackend, createDraftService, createGeomNodeBackend } from '@zhuoju36/bio-draft'
+} from '@building-in-one/bio-draft'
+import { createDraftNodeBackend, createDraftService, createGeomNodeBackend } from '@building-in-one/bio-draft'
 
 import { DrawingStore } from './drawings.ts'
 import { cadTools } from './tools.ts'

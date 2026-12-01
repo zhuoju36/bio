@@ -152,7 +152,7 @@ Spacer(props?: SpacerProps, options?: PrimitiveOptions): SpacerHandle
   [`ui-kit.js`](../../examples/bio-demo-web/public/ui-kit.js)；
 - 地址：产品演示服务下 `/ui-kit.html`（默认端口 5199），不依赖 profile/API；
 - 导入：`/vendor/bio-ui/index.js`（服务端下发 `packages/bio-ui/dist`），
-  importmap 映射 `@zhuoju36/bio-core` / `@zhuoju36/bio-i18n`；
+  importmap 映射 `@building-in-one/bio-core` / `@building-in-one/bio-i18n`；
 - 区块：按钮 → 字段与输入 → 卡片/状态/命令区 → 深色组合示例 → 事件日志；
 - 覆盖状态：normal / hover / focus / disabled / loading / error / invalid /
   selected（checkbox 勾选、switch 开、select 有值、chip 5 tone）；
@@ -178,7 +178,7 @@ token 实际值、disabled/loading 不回调、loading 结束后恢复、passwor
 
 ```bash
 node docs/ui-mockups/real/p97-acceptance.mjs      # 自起静态服务（5197）
-pnpm --filter @zhuoju36/bio-example-demo-web start # 或产品演示服务（5199）
+pnpm --filter @building-in-one/bio-example-demo-web start # 或产品演示服务（5199）
 ```
 
 产品演示服务下也已实测（`PORT=5198 BIO_DATA_DIR=/tmp/... node server.ts`）：

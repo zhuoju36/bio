@@ -16,8 +16,8 @@
  * 等相应契约落地后作为**可选字段**追加，不影响现有实现。
  */
 
-import { createDisposable } from '@zhuoju36/bio-core'
-import type { Disposable, ValueSpec } from '@zhuoju36/bio-core'
+import { createDisposable } from '@building-in-one/bio-core'
+import type { Disposable, ValueSpec } from '@building-in-one/bio-core'
 
 import type { Group, ProjectDocument } from './document.ts'
 

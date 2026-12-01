@@ -7,7 +7,7 @@
  * 已经漂移。清单里的 hash 与 P219 spike 的产物一致，重编 wasm 时按
  * `vendor/libfive/SOURCE_OFFER.md` 的步骤更新本清单。
  *
- * 用法：`pnpm --filter @zhuoju36/bio-sdf run check:wasm`
+ * 用法：`pnpm --filter @building-in-one/bio-sdf run check:wasm`
  */
 
 import { createHash } from 'node:crypto'

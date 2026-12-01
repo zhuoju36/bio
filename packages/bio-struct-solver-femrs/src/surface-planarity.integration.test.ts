@@ -1,7 +1,7 @@
 /**
  * 面平面度边界的**真机内核**验收（P287）。
  *
- * 判据与阈值必须与 `@zhuoju36/bio-struct-analysis` 的 `surface-quality.ts` 一致：
+ * 判据与阈值必须与 `@building-in-one/bio-struct-analysis` 的 `surface-quality.ts` 一致：
  *  - `|e1·e3| ≤ 1e-9`：纯板 / 纯膜可以进内核；
  *  - `|e1·e3| > 1e-9`：内核 `addPlate4` 直接报 `INCLINED_SURFACE_NOT_SUPPORTED`；
  *  - 完整壳（`shell4`）不受平面度约束：任何翘曲都按投影计算。
@@ -19,7 +19,7 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import type { AnalysisModel } from '@zhuoju36/bio-struct-analysis'
+import type { AnalysisModel } from '@building-in-one/bio-struct-analysis'
 
 import type { FemrsModule } from './module.ts'
 import { createNodeLoader } from './node-loader.ts'

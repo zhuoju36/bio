@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { newGuid } from '@zhuoju36/bio-core'
+import { newGuid } from '@building-in-one/bio-core'
 
 import { CONVENTIONS, FORMAT_VERSION, StructSpecializationRegistry } from './index.ts'
 import type {

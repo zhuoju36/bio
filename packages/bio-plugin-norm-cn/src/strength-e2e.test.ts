@@ -6,8 +6,8 @@ import { fileURLToPath } from 'node:url'
 
 import { Context } from 'cordis'
 
-import { newGuid } from '@zhuoju36/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION, caseResultOf } from '@zhuoju36/bio-struct-analysis'
+import { newGuid } from '@building-in-one/bio-sdk'
+import { CONVENTIONS, FORMAT_VERSION, caseResultOf } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   LoadPattern,
@@ -15,9 +15,9 @@ import type {
   ProjectDocument,
   FrameSectionDef,
   Support,
-} from '@zhuoju36/bio-struct-analysis'
-import { FemrsSolverPlugin } from '@zhuoju36/bio-struct-solver-femrs'
-import structWorkbenchPlugin from '@zhuoju36/bio-plugin-struct-workbench'
+} from '@building-in-one/bio-struct-analysis'
+import { FemrsSolverPlugin } from '@building-in-one/bio-struct-solver-femrs'
+import structWorkbenchPlugin from '@building-in-one/bio-plugin-struct-workbench'
 
 import {
   BENDING_STRENGTH_CHECK_ID,

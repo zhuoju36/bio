@@ -42,7 +42,7 @@
  * 用户可见的决策点，应该被纯单测覆盖，而不是只能靠起真机服务验证。
  */
 
-import { encodeMesh } from '@zhuoju36/bio-geo'
+import { encodeMesh } from '@building-in-one/bio-geo'
 import {
   errorFromUnknown,
   httpStatusOf,
@@ -51,14 +51,14 @@ import {
   parseGeoBrepSew,
   parseGeoBrepTrim,
   parseGeoBrepTrimCurves,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 import type {
   GeoBrepKernel,
   GeoBrepResult,
   SolidKernelError,
   TessellationLod,
   TessellationOptions,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 
 import { meshToJson } from './geo-shape-api.ts'
 import type { GeoShapeApiResponse } from './geo-shape-api.ts'

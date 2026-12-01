@@ -57,7 +57,7 @@ import {
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
-import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 
 import {
   WorkspaceProjectError,

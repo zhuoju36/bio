@@ -14,7 +14,7 @@
  * ## 二、依赖用指标 id，不用代码依赖
  *
  * 本文件用**字面量** `'storey.drift-ratio'` 声明需求，**不 import**
- * `@zhuoju36/bio-plugin-struct-multistory`（ADR-0018 §四）。两边的包互不 import，
+ * `@building-in-one/bio-plugin-struct-multistory`（ADR-0018 §四）。两边的包互不 import，
  * 插件数才是 N+M 而不是 N×M；两个包各自把 id 写成常量，靠一次跨包对拍用例
  * （见 `index.test.ts`）防字面量漂移，而不是靠代码依赖。
  *
@@ -27,7 +27,7 @@ import type {
   CheckResult,
   CheckSpec,
   MetricResult,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 /** 规范标识，写进每条结论的 `code`/计算书出处。 */
 export const GB50011_CODE = 'GB 50011-2010'
@@ -152,7 +152,7 @@ function toCheckResult(metric: MetricResult): CheckResult {
  * ## 为什么"没有指标"给一条整体 `skipped`，而不是什么都不给
  *
  * 拿不到任何 `storey.drift-ratio` 结果只有两种可能：没装提供它的特化插件
- * （例如 `@zhuoju36/bio-plugin-struct-multistory`），或模型里没有楼层分组。
+ * （例如 `@building-in-one/bio-plugin-struct-multistory`），或模型里没有楼层分组。
  * 两者都意味着**这一条条文没有判定**：
  *
  *  - 什么都不给：`CheckResult[]` 里少一条，界面与计算书就少一行，
@@ -188,7 +188,7 @@ export const storeyDriftRatioLimitCheck: CheckSpec = {
           criterion: FRAME_DRIFT_RATIO_CRITERION,
           skipReason:
             `没有任何 ${STOREY_DRIFT_RATIO_METRIC_ID} 指标结果，无法按 ${GB50011_PROVISION} 判定：` +
-            '需要提供层间位移角的特化插件（如 @zhuoju36/bio-plugin-struct-multistory），' +
+            '需要提供层间位移角的特化插件（如 @building-in-one/bio-plugin-struct-multistory），' +
             '且模型里要有楼层分组。请装配对应特化、重新 run() 之后再验算。',
           inputs: baseInputs(),
           codeVersion: GB50011_CODE_VERSION,

@@ -31,7 +31,7 @@ import type {
   SolidRay,
   TessellationOptions,
   Vec3,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 
 /** worker 支持的操作名（与 `solid-kernel.ts` 一一对应）。 */
 export const SOLID_WORKER_OPS = [

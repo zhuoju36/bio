@@ -22,8 +22,8 @@
  * 那一步会把类型化数组退化成普通对象，正是响应序列化要避免的形态。
  */
 
-import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
-import type { AnalysisRun, SolveLogEntry } from '@zhuoju36/bio-plugin-struct-workbench'
+import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { AnalysisRun, SolveLogEntry } from '@building-in-one/bio-plugin-struct-workbench'
 
 /** 请求方（主线程）交给 worker 的全部输入。 */
 export interface SolveWorkerInput {

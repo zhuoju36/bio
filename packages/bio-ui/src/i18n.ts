@@ -24,12 +24,12 @@
  * `Field + Select`，不再自拼 label/select。
  */
 
-import { DEFAULT_LOCALE, getLocale, isLocale, setLocale, t } from '@zhuoju36/bio-i18n'
-import type { Locale } from '@zhuoju36/bio-i18n'
+import { DEFAULT_LOCALE, getLocale, isLocale, setLocale, t } from '@building-in-one/bio-i18n'
+import type { Locale } from '@building-in-one/bio-i18n'
 import type { SettingsSection } from './types.ts'
 import './messages.ts'
 
-export { t } from '@zhuoju36/bio-i18n'
+export { t } from '@building-in-one/bio-i18n'
 
 /** `localStorage` 里保存界面语言的 key。 */
 export const LOCALE_STORAGE_KEY = 'bio-ui.locale.v1'

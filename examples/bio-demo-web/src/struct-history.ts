@@ -43,7 +43,7 @@
  * 让上限在任何文档形状下都说得通。
  */
 
-import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 import {
   arrayCommandLabel,
   cloneCommandLabel,
@@ -53,7 +53,7 @@ import {
   previewMirrorCopy,
   previewTransform,
   transformCommandLabel,
-} from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-struct-model'
 
 import type { DocumentOrigin, DocumentSession } from './current-document.ts'
 

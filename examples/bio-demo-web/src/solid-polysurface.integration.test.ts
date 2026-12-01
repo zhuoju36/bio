@@ -20,7 +20,7 @@ import type {
   GeoSurfaceInfo,
   GeoSurfaceSpec,
   Vec3,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 
 import { SolidKernelClient } from './solid-kernel.ts'
 

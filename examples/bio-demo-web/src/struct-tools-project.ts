@@ -66,11 +66,11 @@ import {
 } from 'node:fs'
 import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'node:path'
 
-import { defineTool } from '@zhuoju36/bio-sdk'
-import type { ToolDescriptor } from '@zhuoju36/bio-sdk'
-import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
-import { canonicalizeIr } from '@zhuoju36/bio-struct-analysis'
-import type { StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
+import { defineTool } from '@building-in-one/bio-sdk'
+import type { ToolDescriptor } from '@building-in-one/bio-sdk'
+import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { canonicalizeIr } from '@building-in-one/bio-struct-analysis'
+import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
 import type { DocumentSession } from './current-document.ts'
 import { readWorkbenchDocument, resolveCurrentDocument } from './current-document.ts'

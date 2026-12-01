@@ -9,7 +9,7 @@
  * 中文是源（与接线前逐字一致）；英文机翻并标 `needs-review`。
  */
 
-import { registerCatalog } from '@zhuoju36/bio-i18n'
+import { registerCatalog } from '@building-in-one/bio-i18n'
 
 export const aiMessages = {
   'zh-CN': {

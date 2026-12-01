@@ -1,5 +1,5 @@
 {
-  "name": "@zhuoju36/bio-sdf",
+  "name": "@building-in-one/bio-sdf",
   "version": "0.1.0",
   "private": true,
   "description": "libfive wasm SDF 内核：f-rep 建树、树校验与 Dual Contouring 提网格",
@@ -35,6 +35,6 @@
     "check:wasm": "node scripts/check-wasm.mjs"
   },
   "dependencies": {
-    "@zhuoju36/bio-mesh": "workspace:*"
+    "@building-in-one/bio-mesh": "workspace:*"
   }
 }

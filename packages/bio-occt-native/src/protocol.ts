@@ -32,8 +32,8 @@
  * 不等于就拒绝启动（K3 换协议时宁可明确失败，也不要按旧字段猜）。
  */
 
-import { messageOf } from '@zhuoju36/bio-solid'
-import type { MassProperties, MeshData, MeshEdge, RayHit, SolidBBox, Vec3 } from '@zhuoju36/bio-solid'
+import { messageOf } from '@building-in-one/bio-solid'
+import type { MassProperties, MeshData, MeshEdge, RayHit, SolidBBox, Vec3 } from '@building-in-one/bio-solid'
 
 import { NativeOcctSidecarError } from './errors.ts'
 import { NATIVE_SIDECAR_PROTOCOL_VERSION } from './protocol-version.ts'
@@ -43,7 +43,7 @@ import { NATIVE_SIDECAR_PROTOCOL_VERSION } from './protocol-version.ts'
  *
  * 常量本体在 `protocol-version.ts`：发布打包脚本要在没有 `dist/` 的机器上
  * 读取同一个值，不能依赖本模块（本模块 import 了 `bio-solid`）。这里再导出
- * 一次，保持 `@zhuoju36/bio-occt-native` 的公开出口不变。
+ * 一次，保持 `@building-in-one/bio-occt-native` 的公开出口不变。
  */
 export { NATIVE_SIDECAR_PROTOCOL_VERSION } from './protocol-version.ts'
 

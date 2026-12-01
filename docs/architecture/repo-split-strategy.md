@@ -36,9 +36,9 @@
 - 保持 `packages/*`，新增：
   - `scripts/check-boundaries.mjs`：禁止 `base`（bio-core/host/sdk/ui/i18n/settings/draft）import
     任何 `bio-struct-*`/`bio-bridge-*`；禁止专业包互相 import 内部实现（只允许契约包）。
-  - profile manifest 收敛为**真正的包**：`@zhuoju36/bio-profile-struct` 导出 `BioProfile` 与
+  - profile manifest 收敛为**真正的包**：`@building-in-one/bio-profile-struct` 导出 `BioProfile` 与
     clientModules 列表；`examples/bio-demo-web` 只消费 profile 包。
-  - bundle 从字符串变成**真包**：`@zhuoju36/bio-bundle-struct` 声明依赖版本（`workspace:*` 或 semver），
+  - bundle 从字符串变成**真包**：`@building-in-one/bio-bundle-struct` 声明依赖版本（`workspace:*` 或 semver），
     profile 层引用它；发布时 bundle 锁版本。
 - CI：`pnpm --filter ...[HEAD^]` 只跑受影响包；验收按 profile 分 job（struct/cad）。
 - 目录可以先不动；等第二个专业（桥梁）真正落地时再一次性分组。

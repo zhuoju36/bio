@@ -9,7 +9,7 @@ import {
   SHELL4_ELEMENT_TYPE,
   staticResultOf,
   validateAnalysisModel,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisElement,
   CaseOutcome,
@@ -24,7 +24,7 @@ import type {
   FrameSectionDef,
   SurfaceSectionDef,
   Support,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import { DEFAULT_RULES, deriveAnalysisModel } from './derive.ts'
 import type { DerivationResult, DerivationRules } from './derive.ts'
@@ -1352,8 +1352,8 @@ interface FemrsSolverModule {
     readonly derivationFingerprint?: string
   }) => {
     solve(
-      model: import('@zhuoju36/bio-struct-analysis').AnalysisModel,
-    ): Promise<import('@zhuoju36/bio-struct-analysis').SolveResult>
+      model: import('@building-in-one/bio-struct-analysis').AnalysisModel,
+    ): Promise<import('@building-in-one/bio-struct-analysis').SolveResult>
   }
 }
 

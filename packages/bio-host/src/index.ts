@@ -1,5 +1,5 @@
 /**
- * `@zhuoju36/bio-host` —— Cordis 适配层与宿主装配。
+ * `@building-in-one/bio-host` —— Cordis 适配层与宿主装配。
  *
  * 本包是平台与 Cordis 之间**唯一**的耦合点：
  *
@@ -7,7 +7,7 @@
  *  - `ctx.bio` 暴露平台契约；
  *  - 平台事件表被合并进 Cordis 的事件系统。
  *
- * 插件**不应**直接依赖本包，而应依赖 `@zhuoju36/bio-sdk`——
+ * 插件**不应**直接依赖本包，而应依赖 `@building-in-one/bio-sdk`——
  * 见 [ADR-0002](../../docs/adr/0002-cordis-adapter-layer.md)。
  */
 export * from './events.ts'

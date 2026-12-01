@@ -9,9 +9,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { SdfKernelException } from '@zhuoju36/bio-sdf'
-import type { MeshData } from '@zhuoju36/bio-mesh'
-import type { SdfKernel, SdfMesh, SdfNode } from '@zhuoju36/bio-sdf'
+import { SdfKernelException } from '@building-in-one/bio-sdf'
+import type { MeshData } from '@building-in-one/bio-mesh'
+import type { SdfKernel, SdfMesh, SdfNode } from '@building-in-one/bio-sdf'
 
 import {
   SDF_PATH,

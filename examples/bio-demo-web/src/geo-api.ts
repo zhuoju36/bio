@@ -31,7 +31,7 @@ import {
   serializeArchDocument,
   validateArchDocument,
   withCounterBumped,
-} from '@zhuoju36/bio-geo'
+} from '@building-in-one/bio-geo'
 import type {
   GeoCounters,
   GeoIssue,
@@ -47,8 +47,8 @@ import type {
   GeoSurfaceOptions,
   GeoTrimKeep,
   Vec3,
-} from '@zhuoju36/bio-geo'
-import { GeoStore, GeoStoreError, UPDATE_LABELS } from '@zhuoju36/bio-geo-model'
+} from '@building-in-one/bio-geo'
+import { GeoStore, GeoStoreError, UPDATE_LABELS } from '@building-in-one/bio-geo-model'
 import type {
   CreateLayerInput,
   GeoObjectUpdate,
@@ -57,13 +57,13 @@ import type {
   PlanarSurfaceInput,
   SurfaceCurveInput,
   UpdateLayerPatch,
-} from '@zhuoju36/bio-geo-model'
+} from '@building-in-one/bio-geo-model'
 import {
   Bio3dmError,
   export3dm as export3dmFile,
   import3dm as import3dmFile,
-} from '@zhuoju36/bio-3dm'
-import type { Export3dmResult, Import3dmResult } from '@zhuoju36/bio-3dm'
+} from '@building-in-one/bio-3dm'
+import type { Export3dmResult, Import3dmResult } from '@building-in-one/bio-3dm'
 import {
   errorFromUnknown,
   httpStatusOf,
@@ -74,8 +74,8 @@ import {
   parseGeoCurveSpec,
   parseGeoCurveTrimRange,
   parseGeoNurbsCurveSpec,
-} from '@zhuoju36/bio-solid'
-import type { GeoCurveKernel, GeoCurveKnotEditResult } from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
+import type { GeoCurveKernel, GeoCurveKnotEditResult } from '@building-in-one/bio-solid'
 
 import type { GeoDxfCreateInput } from './geo-dxf.ts'
 

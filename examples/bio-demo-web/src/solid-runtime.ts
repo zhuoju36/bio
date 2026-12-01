@@ -21,7 +21,7 @@
  * `solidKernelClientOptionsFromEnv` 解析 `BIO_SOLID_*`。
  */
 
-import { solidError } from '@zhuoju36/bio-solid'
+import { solidError } from '@building-in-one/bio-solid'
 
 import { SolidKernelClientFactory, solidKernelClientOptionsFromEnv } from './solid-kernel.ts'
 import type { SolidKernelClientOptions } from './solid-kernel.ts'

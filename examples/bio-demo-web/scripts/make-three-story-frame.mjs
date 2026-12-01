@@ -92,12 +92,12 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { encodeIfcGuid } from '@zhuoju36/bio-core'
+import { encodeIfcGuid } from '@building-in-one/bio-core'
 import {
   StructSpecializationRegistry,
   validateProjectDocument,
-} from '@zhuoju36/bio-struct-analysis'
-import { StructModelStore, generateFrame } from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-struct-analysis'
+import { StructModelStore, generateFrame } from '@building-in-one/bio-struct-model'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
@@ -445,7 +445,7 @@ function addCommonPatterns(editable, frame, slabIds, frameIds, out) {
 /**
  * 主样本：真实 120mm 壳板 + 6 类可共存的工况（不含施工阶段，见文件头）。
  *
- * @returns {{ store: import('@zhuoju36/bio-struct-model').StructModelStore, document: object, summary: object }}
+ * @returns {{ store: import('@building-in-one/bio-struct-model').StructModelStore, document: object, summary: object }}
  */
 function buildMainDocument() {
   const frame = buildFrame({
@@ -640,7 +640,7 @@ function buildMainDocument() {
  * 荷载是「恒 + 活折算」7 kN/m² 的面荷载（不含构件自重）：内核非线性入口没有
  * 重力项（`loadcase-gravity-in-nonlinear`），带自重的工况会被显式拒绝。
  *
- * @returns {{ store: import('@zhuoju36/bio-struct-model').StructModelStore, document: object, summary: object }}
+ * @returns {{ store: import('@building-in-one/bio-struct-model').StructModelStore, document: object, summary: object }}
  */
 function buildNonlinearDocument() {
   // 不传 floorDead：避免 generateFrame 顺手建一条线性静力「恒载」工况——
@@ -708,7 +708,7 @@ function buildNonlinearDocument() {
  *  - 代价：虚面没有壳刚度 / 质量，三阶段样本的楼面是"荷载板"而不是"结构板"；
  *    真实 120mm 壳板由主样本演示。两者分工在文档里写明。
  *
- * @returns {{ store: import('@zhuoju36/bio-struct-model').StructModelStore, document: object, summary: object }}
+ * @returns {{ store: import('@building-in-one/bio-struct-model').StructModelStore, document: object, summary: object }}
  */
 function buildStagedDocument() {
   // generateFrame 不生成板（want.slabs=false），框架仍然由生成器负责；

@@ -24,7 +24,7 @@
  *    失败、可刷新页面"。这是唯一允许的降级路径，且必须可见。
  */
 
-import { registerCatalog, t } from '@zhuoju36/bio-i18n'
+import { registerCatalog, t } from '@building-in-one/bio-i18n'
 
 import { loadRootsSnapshot, pickRootId } from './workspace-roots.js'
 

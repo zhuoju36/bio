@@ -41,8 +41,8 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 
-import type { BioProfile, PluginManifest, ProfileLayer } from '@zhuoju36/bio-core'
-import type { ApplyReport } from '@zhuoju36/bio-host'
+import type { BioProfile, PluginManifest, ProfileLayer } from '@building-in-one/bio-core'
+import type { ApplyReport } from '@building-in-one/bio-host'
 
 /** 持久化文件名（在 `DATA_DIR` 下）。 */
 export const PLUGIN_OVERRIDES_FILE = 'plugin-overrides.json'

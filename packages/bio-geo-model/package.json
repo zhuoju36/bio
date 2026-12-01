@@ -1,5 +1,5 @@
 {
-  "name": "@zhuoju36/bio-geo-model",
+  "name": "@building-in-one/bio-geo-model",
   "version": "0.1.0",
   "private": true,
   "description": "建筑几何文档存储：写操作校验、级联删除、快照式撤销/重做",
@@ -28,7 +28,7 @@
     "NOTICE"
   ],
   "dependencies": {
-    "@zhuoju36/bio-geo": "workspace:*"
+    "@building-in-one/bio-geo": "workspace:*"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

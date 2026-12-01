@@ -21,12 +21,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { hashAnalysisModel, migrateProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import { hashAnalysisModel, migrateProjectDocument } from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentMember,
   ProjectDocument,
   FrameSectionDef,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import { DEFAULT_RULES, deriveAnalysisModel } from './derive.ts'
 import { StructModelStore } from './store.ts'

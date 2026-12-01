@@ -51,7 +51,7 @@
  * 单例，测试传假内核 / 已装载的真内核）。装载失败不缓存，修好部署后下一次请求可重试。
  */
 
-import { decodeBase64, encodeBase64 } from '@zhuoju36/bio-solid'
+import { decodeBase64, encodeBase64 } from '@building-in-one/bio-solid'
 import {
   DEFAULT_DRAFT_TOLERANCE_DEG,
   MAX_FILL_EDGES,
@@ -71,7 +71,7 @@ import {
   errorFromUnknown,
   httpStatusOf,
   messageOf,
-} from '@zhuoju36/bio-mesh'
+} from '@building-in-one/bio-mesh'
 import type {
   AutoRemesherQuadRemeshResult,
   FillHolesOptions,
@@ -97,8 +97,8 @@ import type {
   UnweldOptions,
   Vec3,
   WeldOptions,
-} from '@zhuoju36/bio-mesh'
-import { GEO_MESH_MAX_BYTES, decodeMeshBase64 } from '@zhuoju36/bio-geo'
+} from '@building-in-one/bio-mesh'
+import { GEO_MESH_MAX_BYTES, decodeMeshBase64 } from '@building-in-one/bio-geo'
 
 import { meshToJson } from './geo-shape-api.ts'
 import type { GeoShapeApiResponse } from './geo-shape-api.ts'

@@ -55,8 +55,8 @@ v  = rotate(e3, e1, β)                          // 截面竖向（水平梁 = +
 局部 = [dot(g,e1), dot(g,u), dot(g,v)]
 ```
 
-- **复用来源**：`@zhuoju36/bio-struct-analysis` 的 `geometry.frameAxes` 定义
-  `e1/e2/e3`；`@zhuoju36/bio-struct-model` 的 `derive.defaultSectionFrame` 是
+- **复用来源**：`@building-in-one/bio-struct-analysis` 的 `geometry.frameAxes` 定义
+  `e1/e2/e3`；`@building-in-one/bio-struct-model` 的 `derive.defaultSectionFrame` 是
   `u = e2`、`v = e3` 再绕 `e1` 转 `+β`（右手定则）。
 - 浏览器插件无法 import TS 包（原始 ESM 下发），所以
   `client/offsets-local.js` 是一份**公式镜像**；`client/test/offsets-local.test.js`

@@ -25,8 +25,8 @@ import type {
   ProjectDocument,
   FrameSectionDef,
   SixDof,
-} from '@zhuoju36/bio-struct-analysis'
-import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 
 import {
   documentToDraftJson,

@@ -6,7 +6,7 @@ import type { Context } from 'cordis'
 
 import { createHost } from './host.ts'
 import { CONTRACT_VERSION } from './services.ts'
-import type { ChangePayload } from '@zhuoju36/bio-core'
+import type { ChangePayload } from '@building-in-one/bio-core'
 
 /** 测试插件：声明依赖、注册服务、响应平台事件。 */
 class ProbeService extends Service {

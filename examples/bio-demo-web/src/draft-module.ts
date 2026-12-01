@@ -32,8 +32,8 @@ import { accessSync, constants, realpathSync, statSync } from 'node:fs'
 import type { Stats } from 'node:fs'
 import { extname, isAbsolute } from 'node:path'
 
-import { composeProfile } from '@zhuoju36/bio-core'
-import type { BioProfile } from '@zhuoju36/bio-core'
+import { composeProfile } from '@building-in-one/bio-core'
+import type { BioProfile } from '@building-in-one/bio-core'
 
 /** 主环境变量：与 `bio-plugin-cad` 的约定一致（配置留空时读它）。 */
 export const DRAFT_MODULE_ENV = 'DRAFT_MODULE'

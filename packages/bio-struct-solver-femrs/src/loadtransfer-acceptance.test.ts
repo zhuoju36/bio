@@ -34,19 +34,19 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { frameAxes } from '@zhuoju36/bio-struct-analysis'
+import { frameAxes } from '@building-in-one/bio-struct-analysis'
 import type {
   CaseResult,
   ElementLoad,
   MaterialDef,
   FrameSectionDef,
-} from '@zhuoju36/bio-struct-analysis'
-import { DEFAULT_RULES, deriveAnalysisModel } from '@zhuoju36/bio-struct-model'
-import type { DerivationResult, DerivationRules, StructModel } from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-struct-analysis'
+import { DEFAULT_RULES, deriveAnalysisModel } from '@building-in-one/bio-struct-model'
+import type { DerivationResult, DerivationRules, StructModel } from '@building-in-one/bio-struct-model'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
-import type { AnalysisModel } from '@zhuoju36/bio-struct-analysis'
+import type { AnalysisModel } from '@building-in-one/bio-struct-analysis'
 import { toLegacyResult } from './test-support.ts'
 
 

@@ -15,10 +15,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { createDocumentFromJson, createMemoryBackend } from '@zhuoju36/bio-draft'
-import type { DraftDocument, DraftEntity } from '@zhuoju36/bio-draft'
-import { emptyArchDocument } from '@zhuoju36/bio-geo'
-import type { ArchDocument, GeoObjectDef } from '@zhuoju36/bio-geo'
+import { createDocumentFromJson, createMemoryBackend } from '@building-in-one/bio-draft'
+import type { DraftDocument, DraftEntity } from '@building-in-one/bio-draft'
+import { emptyArchDocument } from '@building-in-one/bio-geo'
+import type { ArchDocument, GeoObjectDef } from '@building-in-one/bio-geo'
 
 import {
   GEO_DXF_INSUNITS,

@@ -34,7 +34,7 @@ import {
   nativeKernelCapabilities,
   resolveTessellationOptions,
   solidError,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 import type {
   BooleanOp,
   BooleanResult,
@@ -63,7 +63,7 @@ import type {
   TransformResult,
   TransformSpec,
   Vec3,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 
 import { isNativeOcctSidecarError } from './errors.ts'
 import type {

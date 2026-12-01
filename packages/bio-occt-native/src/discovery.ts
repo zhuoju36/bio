@@ -76,7 +76,7 @@ export interface NativeDiscoverySpec {
   readonly platform?: string
   /** 架构标识，缺省 `process.arch`（仅真实解析时）。 */
   readonly arch?: string
-  /** 包根目录（`@zhuoju36/bio-occt-native` 的安装目录）。 */
+  /** 包根目录（`@building-in-one/bio-occt-native` 的安装目录）。 */
   readonly packageRoot?: string
 }
 

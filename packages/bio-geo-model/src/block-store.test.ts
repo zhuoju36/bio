@@ -14,8 +14,8 @@ import {
   parseArchDocument,
   serializeArchDocument,
   validateArchDocument,
-} from '@zhuoju36/bio-geo'
-import type { GeoObjectDef, Vec3 } from '@zhuoju36/bio-geo'
+} from '@building-in-one/bio-geo'
+import type { GeoObjectDef, Vec3 } from '@building-in-one/bio-geo'
 
 import { GeoStore, GeoStoreError } from './store.ts'
 import type { GeoStoreErrorCode } from './store.ts'

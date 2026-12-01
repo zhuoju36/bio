@@ -1,5 +1,5 @@
 /**
- * `@zhuoju36/bio-sdf` 的公开契约：SDF 文档树、网格结果与错误码。
+ * `@building-in-one/bio-sdf` 的公开契约：SDF 文档树、网格结果与错误码。
  *
  * 定位：本包只做**几何内核**（f-rep 建树 + Dual Contouring 提网格），不做
  * HTTP、UI 或文档对象。调用方拿到的是 `bio-mesh` 的 {@link MeshData}，因此
@@ -13,7 +13,7 @@
  *  3. **错误是值**：`{code, message, field?}`，可跨 worker 原样传输。
  */
 
-import type { MeshData } from '@zhuoju36/bio-mesh'
+import type { MeshData } from '@building-in-one/bio-mesh'
 
 /** 三维点 / 向量：`[x, y, z]`（米）。 */
 export type Vec3 = readonly [number, number, number]

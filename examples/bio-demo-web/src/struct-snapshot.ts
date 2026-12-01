@@ -31,7 +31,7 @@
  * 只把数字标灰、却留着旧结果，等于换个地方继续展示过期数字。
  */
 
-import { firstOutcomeOfKind, staticResultOf } from '@zhuoju36/bio-struct-analysis'
+import { firstOutcomeOfKind, staticResultOf } from '@building-in-one/bio-struct-analysis'
 import type {
   CaseResult,
   CheckResult,
@@ -39,12 +39,12 @@ import type {
   DocumentIssue,
   ProjectDocument,
   Provenance,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisRun,
   SkippedCombination,
   StructAnalysisService,
-} from '@zhuoju36/bio-plugin-struct-workbench'
+} from '@building-in-one/bio-plugin-struct-workbench'
 
 import type { DerivedWarning, DerivationCache } from './derived-warnings.ts'
 import { defaultDerivationCache } from './derived-warnings.ts'

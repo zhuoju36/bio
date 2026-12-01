@@ -3,16 +3,16 @@ import { test } from 'node:test'
 
 import { Context } from 'cordis'
 
-import { newGuid } from '@zhuoju36/bio-sdk'
-import { CheckRegistry, CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
-import type { MaterialDef, ProjectDocument, FrameSectionDef } from '@zhuoju36/bio-struct-analysis'
-import structWorkbenchPlugin from '@zhuoju36/bio-plugin-struct-workbench'
+import { newGuid } from '@building-in-one/bio-sdk'
+import { CheckRegistry, CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import type { MaterialDef, ProjectDocument, FrameSectionDef } from '@building-in-one/bio-struct-analysis'
+import structWorkbenchPlugin from '@building-in-one/bio-plugin-struct-workbench'
 import type {
   FillPlasticHingesOptions,
   PlasticHingeProposalResult,
   PlasticHingeProposalsOptions,
   StructAnalysisService,
-} from '@zhuoju36/bio-plugin-struct-workbench'
+} from '@building-in-one/bio-plugin-struct-workbench'
 
 import { NormCnPlugin, PLASTIC_HINGE_CAPACITY_PROVIDER_ID } from './index.ts'
 

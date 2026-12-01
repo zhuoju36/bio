@@ -14,8 +14,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { hashAnalysisModel } from '@zhuoju36/bio-struct-analysis'
-import type { DocumentLoadCase, LoadPattern, TimeFunction } from '@zhuoju36/bio-struct-analysis'
+import { hashAnalysisModel } from '@building-in-one/bio-struct-analysis'
+import type { DocumentLoadCase, LoadPattern, TimeFunction } from '@building-in-one/bio-struct-analysis'
 
 import { deriveAnalysisModel } from './derive.ts'
 import type { StructModel } from './model.ts'

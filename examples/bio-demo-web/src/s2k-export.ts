@@ -71,7 +71,7 @@ import {
   frameAxes,
   nodeKey,
   supportPresetFixed,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   ComputedSection,
   DocumentMember,
@@ -87,7 +87,7 @@ import type {
   SectionShape,
   Support,
   SurfaceSectionDef,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import { safeFileName } from './export-csv.ts'
 import { unitScaleOf } from './s2k-import.ts'

@@ -45,7 +45,7 @@ import {
   IO_FORMATS,
   PRIMITIVE_KINDS,
   messageOf,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 import type {
   BooleanOp,
   CreateBodySpec,
@@ -54,7 +54,7 @@ import type {
   SolidQuery,
   TransformSpec,
   Vec3,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 
 import { NativeOcctSidecarError, isNativeSidecarErrorCode } from './errors.ts'
 import {

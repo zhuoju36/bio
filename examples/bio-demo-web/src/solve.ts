@@ -1,13 +1,13 @@
 import { gzipSync } from 'node:zlib'
 
-import { firstOutcomeOfKind, staticResultOf } from '@zhuoju36/bio-struct-analysis'
+import { firstOutcomeOfKind, staticResultOf } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   CaseResult,
   ProjectDocument,
   Provenance,
   SolveResult,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 // 编排服务面的类型住在 workbench（`ctx.structAnalysis` 就是它）；`import type` 运行时被擦除，
 // 所以这里只表达"我要的是编排服务"，不引入对工作台实现的运行时依赖。
 import type {
@@ -15,8 +15,8 @@ import type {
   SolveLogEntry,
   SolveLogSink,
   StructAnalysisService,
-} from '@zhuoju36/bio-plugin-struct-workbench'
-import { StructModelStore } from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-plugin-struct-workbench'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import type { DocumentOrigin, DocumentSession } from './current-document.ts'
 import { resolveCurrentDocument } from './current-document.ts'

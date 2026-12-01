@@ -38,7 +38,7 @@ import {
   alertDialog,
 } from '/vendor/bio-ui/index.js'
 
-import { subscribeLocale, t } from '@zhuoju36/bio-i18n'
+import { subscribeLocale, t } from '@building-in-one/bio-i18n'
 
 import {
   modelSettings,
@@ -264,7 +264,7 @@ const api = {
   params,
   // 非模态对话框（平台能力，见 packages/bio-ui/src/dialog.ts）。
   //
-  // 为什么走 facade 而不是让插件 `import '@zhuoju36/bio-ui'`：客户端插件是
+  // 为什么走 facade 而不是让插件 `import '@building-in-one/bio-ui'`：客户端插件是
   // 服务端原样下发的浏览器模块（`/plugins/<id>/*.js`），只 import 相对路径，
   // 不参与本仓的 TS 工程/打包；它们的**唯一**契约就是这个 api 对象。
   // 所以在 facade 上转发三个函数，插件用 `api.openDialog({...})` 即可，

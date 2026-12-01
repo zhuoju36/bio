@@ -45,8 +45,8 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 
-import type { BioProfile, PluginManifest } from '@zhuoju36/bio-core'
-import type { ApplyReport } from '@zhuoju36/bio-host'
+import type { BioProfile, PluginManifest } from '@building-in-one/bio-core'
+import type { ApplyReport } from '@building-in-one/bio-host'
 
 import { PROFILES } from './profiles.ts'
 

@@ -40,7 +40,7 @@ import type {
   MaterialDef,
   ProjectDocument,
   FrameSectionDef,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import { plasticMomentCapacityOutcome } from './capacity.ts'
 import { hingeAxesAlignment, PLASTIC_HINGE_CAPACITY_TOLERANCE } from './strength-checks.ts'

@@ -1,7 +1,7 @@
 /**
  * `bio-sdf` 基准：球 / 盒 / 布尔（res=64）。
  *
- * 用法：`pnpm --filter @zhuoju36/bio-sdf run bench`
+ * 用法：`pnpm --filter @building-in-one/bio-sdf run bench`
  * 或仓库根：`node packages/bio-sdf/bench/bench.ts`
  *
  * 只跑进程内内核（`mode:'inline'`），避免把 worker 启动/消息往返算进 mesh 时间；
@@ -14,7 +14,7 @@ import {
   computeVolume,
   countBoundaryEdges,
   countNonManifoldEdges,
-} from '@zhuoju36/bio-mesh'
+} from '@building-in-one/bio-mesh'
 
 import { createSdfKernel } from '../src/index.ts'
 import type { SdfBounds, SdfMesh, SdfNode } from '../src/index.ts'

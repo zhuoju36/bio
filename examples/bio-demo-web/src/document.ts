@@ -1,5 +1,5 @@
-import { FORMAT_VERSION, migrateProjectDocument } from '@zhuoju36/bio-struct-analysis'
-import type { DocumentIssue, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import { FORMAT_VERSION, migrateProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type { DocumentIssue, ProjectDocument } from '@building-in-one/bio-struct-analysis'
 
 /**
  * 文档加载：**版本门 + v4 → v5 迁移**（ADR-0028，术语 P1）。

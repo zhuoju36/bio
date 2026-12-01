@@ -40,7 +40,7 @@
 
 ## 2. 契约包（不是插件）
 
-### `@zhuoju36/bio-struct-analysis` —— 分析模型 IR
+### `@building-in-one/bio-struct-analysis` —— 分析模型 IR
 
 **这是整个结构域最重要的一个契约。** 没有它，模型插件与求解器插件会互相绑死：
 换个求解器就要改模型，或每个求解器配一个模型。
@@ -181,9 +181,9 @@ interface AnalysisModel {
 
 | 阶段 | 内容 | 可见成果 |
 |---|---|---|
-| **P2-b** | `struct/analysis` 契约包（IR + 单元类型注册表） | ✅ 已落地：`@zhuoju36/bio-struct-analysis` |
-| **P2-c** | `struct-model` 最小实现（构件 → IR 派生、依赖图 + 撤销） | ✅ `@zhuoju36/bio-struct-model` |
-| **P2-d** | `struct-solver-femrs`（provenance + 逐工况/组合） | ✅ `@zhuoju36/bio-struct-solver-femrs`，悬臂梁真机对拍通过 |
+| **P2-b** | `struct/analysis` 契约包（IR + 单元类型注册表） | ✅ 已落地：`@building-in-one/bio-struct-analysis` |
+| **P2-c** | `struct-model` 最小实现（构件 → IR 派生、依赖图 + 撤销） | ✅ `@building-in-one/bio-struct-model` |
+| **P2-d** | `struct-solver-femrs`（provenance + 逐工况/组合） | ✅ `@building-in-one/bio-struct-solver-femrs`，悬臂梁真机对拍通过 |
 | **P3** | `struct-ifc`（IDS + 投影器 + CI 校验） | 能导出 IFC |
 | **P4** | 一个横向核对规则（结构 ↔ 建筑） | **能报矛盾** |
 | 后续 | `struct-load` / `check` / `rebar` / `draw`（用户侧） | 完整专业能力 |

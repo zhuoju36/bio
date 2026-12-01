@@ -15,13 +15,13 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import { newGuid } from '@zhuoju36/bio-core'
+import { newGuid } from '@building-in-one/bio-core'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
   hashAnalysisModel,
   staticResultOf,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   DocumentMember,
@@ -29,7 +29,7 @@ import type {
   LoadPattern,
   ProjectDocument,
   FrameSectionDef,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import { deriveAnalysisModel } from './derive.ts'
 import { StructModelStore } from './store.ts'
@@ -484,7 +484,7 @@ const E2E_SKIP =
       : false
 
 interface E2ESolver {
-  solve(model: AnalysisModel): Promise<import('@zhuoju36/bio-struct-analysis').SolveResult>
+  solve(model: AnalysisModel): Promise<import('@building-in-one/bio-struct-analysis').SolveResult>
 }
 interface E2EModule {
   readonly FemrsSolver: new (options: {

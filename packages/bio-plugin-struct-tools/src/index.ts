@@ -1,5 +1,5 @@
 /**
- * `@zhuoju36/bio-plugin-struct-tools` —— 结构编排的**工具表**（ADR-0016）。
+ * `@building-in-one/bio-plugin-struct-tools` —— 结构编排的**工具表**（ADR-0016）。
  *
  * 插件的全部职责只有一件：把 `structTools()` 造出来的四个工具登记进
  * `ctx.bio.tools`，并在卸载时注销。
@@ -21,12 +21,12 @@
  * 表现为"改完配置插件起不来"，而根因在两轮之前。
  */
 
-import { Service } from '@zhuoju36/bio-sdk'
-import type { Context } from '@zhuoju36/bio-sdk'
+import { Service } from '@building-in-one/bio-sdk'
+import type { Context } from '@building-in-one/bio-sdk'
 // 空类型导入：`ctx.structAnalysis` 的类型由 workbench 的 `declare module 'cordis'` 提供。
 // `import type` 在运行时被擦除，因此本插件**不**在运行时依赖 workbench——
 // 槽位由装配根创建，本插件只 inject 名字（cordis 的字符串依赖）。
-import type {} from '@zhuoju36/bio-plugin-struct-workbench'
+import type {} from '@building-in-one/bio-plugin-struct-workbench'
 
 import { structTools } from './tools.ts'
 
@@ -43,7 +43,7 @@ export * from './get-document.ts'
  * `inject: ['structAnalysis', 'bio']`：
  *
  *  - `structAnalysis` 是能力本体，服务没起来就没有可登记的工具；
- *  - `bio` 是工具表所在的门面（`@zhuoju36/bio-plugin-cad` 用的也是这个槽位名）。
+ *  - `bio` 是工具表所在的门面（`@building-in-one/bio-plugin-cad` 用的也是这个槽位名）。
  *    少任何一个，cordis 都不会启动本插件——"装上了但工具不在"比"没装"更难查。
  */
 export class StructToolsPlugin extends Service {

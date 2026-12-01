@@ -9,7 +9,7 @@ import type {
   AnalysisModel,
   ElementLocalEndForces,
   LoadCase,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'

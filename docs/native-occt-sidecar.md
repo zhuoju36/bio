@@ -215,7 +215,7 @@ node native/occt-sidecar/scripts/package-sidecar.mjs --version 0.1.0
 `packages/bio-occt-native`：
 
 ```ts
-import { NativeOcctSidecar, probeNativeSidecar } from '@zhuoju36/bio-occt-native'
+import { NativeOcctSidecar, probeNativeSidecar } from '@building-in-one/bio-occt-native'
 
 const probe = await probeNativeSidecar('/opt/bio-occt/bin/bio-occt-sidecar')
 if (!probe.ok) throw new Error(probe.reason)

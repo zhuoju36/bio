@@ -11,13 +11,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { firstOutcomeOfKind } from '@zhuoju36/bio-struct-analysis'
+import { firstOutcomeOfKind } from '@building-in-one/bio-struct-analysis'
 import type {
   BucklingOutcome,
   ModalOutcome,
   ProjectDocument,
   SolveResult,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import { portalFrameDocument } from './struct-wiring-test-helpers.ts'
 import { FEMRS_PATH, FEMRS_SKIP, createTestWorkbench } from './struct-wiring-test-helpers.ts'

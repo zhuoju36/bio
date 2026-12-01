@@ -17,8 +17,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { newGuid, runTool } from '@zhuoju36/bio-sdk'
-import type { ToolDescriptor } from '@zhuoju36/bio-sdk'
+import { newGuid, runTool } from '@building-in-one/bio-sdk'
+import type { ToolDescriptor } from '@building-in-one/bio-sdk'
 import {
   CheckRegistry,
   CONVENTIONS,
@@ -27,10 +27,10 @@ import {
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
-} from '@zhuoju36/bio-struct-analysis'
-import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
-import { StructWorkbench } from '@zhuoju36/bio-plugin-struct-workbench'
-import { StructModelStore } from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { StructWorkbench } from '@building-in-one/bio-plugin-struct-workbench'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { DocumentSession } from './current-document.ts'
 import { buildWorkspace } from './model.ts'
@@ -48,7 +48,7 @@ import {
   caseRequest,
   combinationRequest,
   patternRequest,
-} from '@zhuoju36/bio-plugin-struct-workbench'
+} from '@building-in-one/bio-plugin-struct-workbench'
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
 

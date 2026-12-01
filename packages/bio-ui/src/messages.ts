@@ -11,7 +11,7 @@
  * 等界面文案稳定后再补机翻，避免把错误信息的英文也钉死在 catalog 里。
  */
 
-import { registerCatalog } from '@zhuoju36/bio-i18n'
+import { registerCatalog } from '@building-in-one/bio-i18n'
 
 export const bioUiMessages = {
   'zh-CN': {

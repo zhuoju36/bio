@@ -1,5 +1,5 @@
 {
-  "name": "@zhuoju36/bio-struct-analysis",
+  "name": "@building-in-one/bio-struct-analysis",
   "version": "0.1.0",
   "private": true,
   "description": "结构域分析模型 IR 契约（结点/单元/约束/荷载工况/组合）与单元类型注册表",
@@ -28,7 +28,7 @@
     "NOTICE"
   ],
   "dependencies": {
-    "@zhuoju36/bio-core": "workspace:*"
+    "@building-in-one/bio-core": "workspace:*"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

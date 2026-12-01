@@ -15,11 +15,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { DocumentIssue } from '@zhuoju36/bio-struct-analysis'
+import type { DocumentIssue } from '@building-in-one/bio-struct-analysis'
 import type {
   StructDocumentChangedPayload,
   StructResultChangedPayload,
-} from '@zhuoju36/bio-plugin-struct-workbench'
+} from '@building-in-one/bio-plugin-struct-workbench'
 
 import type { StructEventSource } from './struct-events.ts'
 import {

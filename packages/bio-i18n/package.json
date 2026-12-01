@@ -1,5 +1,5 @@
 {
-  "name": "@zhuoju36/bio-i18n",
+  "name": "@building-in-one/bio-i18n",
   "version": "0.1.0",
   "private": true,
   "description": "国际化基础设施：内置平台外壳词条、命名空间 catalog、占位符格式化与缺失词条记录",

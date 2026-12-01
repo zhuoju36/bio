@@ -27,7 +27,7 @@
  * `{ ok:false, error }`。HTTP 层负责状态码（200 / 400 / 503）与 JSON。
  */
 
-import type { StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
+import type { StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
 /** 一条错误（与工况结果端点同形，客户端可以共用一套显示逻辑）。 */
 export interface ClearResultsError {

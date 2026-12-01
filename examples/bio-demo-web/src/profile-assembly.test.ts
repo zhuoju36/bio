@@ -19,14 +19,14 @@ import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import type { BioProfile } from '@zhuoju36/bio-core'
-import { createMemoryBackend, createDraftService } from '@zhuoju36/bio-draft'
-import type { DraftDocument, DraftEntity } from '@zhuoju36/bio-draft'
-import { createHost, createProfileRuntime, installLoader } from '@zhuoju36/bio-host'
+import type { BioProfile } from '@building-in-one/bio-core'
+import { createMemoryBackend, createDraftService } from '@building-in-one/bio-draft'
+import type { DraftDocument, DraftEntity } from '@building-in-one/bio-draft'
+import { createHost, createProfileRuntime, installLoader } from '@building-in-one/bio-host'
 // 只为把插件的 `declare module 'cordis'` 带进本文件作用域（`import type` 运行时被擦除）：
 // `ctx.struct` 来自旧插件，`ctx.structAnalysis` 来自工作台。
-import type { StructService } from '@zhuoju36/bio-plugin-struct'
-import type {} from '@zhuoju36/bio-plugin-struct-workbench'
+import type { StructService } from '@building-in-one/bio-plugin-struct'
+import type {} from '@building-in-one/bio-plugin-struct-workbench'
 
 import { ARCH_SCHEME_PROFILE, CAD_ONLY_PROFILE, STRUCT_PROFILE } from './profiles.ts'
 import { capabilitiesOf } from './profile-switch.ts'

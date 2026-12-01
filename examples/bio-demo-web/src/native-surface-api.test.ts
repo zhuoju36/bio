@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
-import { solidError } from '@zhuoju36/bio-solid'
+import { solidError } from '@building-in-one/bio-solid'
 import type {
   GeoBsplineSurfaceSpec,
   GeoSurfaceControlNet,
@@ -10,7 +10,7 @@ import type {
   GeoUntrimmedFace,
   KernelCapabilities,
   MeshData,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 
 import type {
   NativeBrepFilletResult,
@@ -19,7 +19,7 @@ import type {
   NativeMeshBrepSpec,
   NativeNetworkSurfaceResult,
   NativeNetworkSurfaceSpec,
-} from '@zhuoju36/bio-occt-native'
+} from '@building-in-one/bio-occt-native'
 
 import {
   brepFilletSnapshotJson,

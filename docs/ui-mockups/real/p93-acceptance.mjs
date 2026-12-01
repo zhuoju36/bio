@@ -76,14 +76,14 @@ async function startSolveHarness() {
   const requireFromDemo = createRequire(resolve(DEMO_DIR, 'server.ts'))
   const importFromDemo = async (specifier) =>
     import(pathToFileURL(requireFromDemo.resolve(specifier)).href)
-  const { StructWorkbench } = await importFromDemo('@zhuoju36/bio-plugin-struct-workbench')
+  const { StructWorkbench } = await importFromDemo('@building-in-one/bio-plugin-struct-workbench')
   const {
     CheckRegistry,
     LibraryRegistryImpl,
     MetricRegistry,
     StructSpecializationRegistry,
     StructSolverRegistryImpl,
-  } = await importFromDemo('@zhuoju36/bio-struct-analysis')
+  } = await importFromDemo('@building-in-one/bio-struct-analysis')
   const { buildWorkspace } = await import(
     new URL('../../../examples/bio-demo-web/src/model.ts', import.meta.url).href
   )

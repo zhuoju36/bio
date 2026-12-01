@@ -10,7 +10,7 @@
  * 自己的标题——显示为「工作区」/「Workspace」，与属性/分析/结果同列。
  *
  * 不 import `bio-ui`：客户端插件是服务端原样下发的浏览器模块，唯一契约是
- * 宿主 facade；import map 里只有相对路径、`three` 与 `@zhuoju36/bio-i18n`。
+ * 宿主 facade；import map 里只有相对路径、`three` 与 `@building-in-one/bio-i18n`。
  */
 
 import { createWorkspaceFilesPanel } from './file-panel.js'

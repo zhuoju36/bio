@@ -13,8 +13,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { createDraftService, createMemoryBackend } from '@zhuoju36/bio-draft'
-import type { DraftEntity } from '@zhuoju36/bio-draft'
+import { createDraftService, createMemoryBackend } from '@building-in-one/bio-draft'
+import type { DraftEntity } from '@building-in-one/bio-draft'
 
 import {
   DXF_UNIT_SCALE,

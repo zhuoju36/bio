@@ -1,5 +1,5 @@
 /**
- * `@zhuoju36/bio-occt-native`：原生 OCCT sidecar 的线协议与 Node 客户端（K2/K3）。
+ * `@building-in-one/bio-occt-native`：原生 OCCT sidecar 的线协议与 Node 客户端（K2/K3）。
  *
  * K2 提供 **handshake + session + 最小几何**（箱/球网格化、B 样条控制网读写、
  * 未修剪面重建、整箱倒圆角）。K3 在传输之上把 {@link NativeOcctKernel} 扩成

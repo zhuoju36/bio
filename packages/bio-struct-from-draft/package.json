@@ -1,5 +1,5 @@
 {
-  "name": "@zhuoju36/bio-struct-from-draft",
+  "name": "@building-in-one/bio-struct-from-draft",
   "version": "0.1.0",
   "private": true,
   "description": "结构专业：从图纸提取构件（二维图纸 → 结构模型）",
@@ -24,8 +24,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
-    "@zhuoju36/bio-draft": "workspace:*",
-    "@zhuoju36/bio-struct-analysis": "workspace:*",
-    "@zhuoju36/bio-struct-model": "workspace:*"
+    "@building-in-one/bio-draft": "workspace:*",
+    "@building-in-one/bio-struct-analysis": "workspace:*",
+    "@building-in-one/bio-struct-model": "workspace:*"
   }
 }

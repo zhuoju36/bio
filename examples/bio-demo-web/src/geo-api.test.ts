@@ -35,18 +35,18 @@ import {
   serializeArchDocument,
   splineFitPoints,
   surfaceArea,
-} from '@zhuoju36/bio-geo'
-import type { ArchDocument, GeoObjectDef } from '@zhuoju36/bio-geo'
+} from '@building-in-one/bio-geo'
+import type { ArchDocument, GeoObjectDef } from '@building-in-one/bio-geo'
 
-import { export3dm, import3dm } from '@zhuoju36/bio-3dm'
+import { export3dm, import3dm } from '@building-in-one/bio-3dm'
 
-import { solidError } from '@zhuoju36/bio-solid'
+import { solidError } from '@building-in-one/bio-solid'
 import type {
   GeoCurveKernel,
   GeoCurveKnotEditResult,
   GeoCurveProjection,
   GeoCurveSpec,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 
 import {
   GEO_DOCUMENT_FILENAME,

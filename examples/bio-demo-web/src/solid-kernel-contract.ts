@@ -20,14 +20,14 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
 
-import { isSolidKernelError, validateMesh } from '@zhuoju36/bio-solid'
+import { isSolidKernelError, validateMesh } from '@building-in-one/bio-solid'
 import type {
   GeoCurveKernel,
   GeoSurfaceKernel,
   SolidBBox,
   SolidKernel,
   Vec3,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 
 /** 被测内核必须同时具备 body / 曲线 / 曲面三条基础路径。 */
 export type ContractKernel = SolidKernel & GeoCurveKernel & GeoSurfaceKernel

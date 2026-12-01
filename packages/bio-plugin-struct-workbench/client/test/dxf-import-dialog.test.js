@@ -24,7 +24,7 @@ import {
   readDxfFile,
   reportLines,
 } from '../dxf-import-dialog.js'
-import { translate } from '@zhuoju36/bio-i18n'
+import { translate } from '@building-in-one/bio-i18n'
 import { collectElements, createStubDocument } from './dom-stub.js'
 
 const zh = (key, values) => translate('zh-CN', key, values)

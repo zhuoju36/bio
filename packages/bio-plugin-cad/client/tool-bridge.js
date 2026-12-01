@@ -6,7 +6,7 @@
  * `runTool`，因此浏览器里的行为与服务端完全一致（ADR-0016）。
  */
 
-import { ToolRegistryImpl, argsJsonSchema, runTool } from '@zhuoju36/bio-core'
+import { ToolRegistryImpl, argsJsonSchema, runTool } from '@building-in-one/bio-core'
 
 import { cadClientTools } from './tool-table.js'
 

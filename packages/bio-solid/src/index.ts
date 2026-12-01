@@ -1,5 +1,5 @@
 /**
- * `@zhuoju36/bio-solid` —— 三维实体内核契约（L2 基础专业）。
+ * `@building-in-one/bio-solid` —— 三维实体内核契约（L2 基础专业）。
  *
  * 与 `bio-draft` 同一定位（ADR-0011 / ADR-0054）：**零运行时依赖**，
  * 只有类型、纯函数与 SPI；具体内核（OCCT wasm worker / 原生 sidecar）

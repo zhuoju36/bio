@@ -791,7 +791,7 @@ export function openMaterialDialog(api, options = {}) {
     const choices = libraryChoices(libraries.libraries, 'material')
     if (choices.length === 0) {
       api.notify?.(
-        '当前 profile 没有装配可用的材料库插件（如 @zhuoju36/bio-plugin-library-cn），' +
+        '当前 profile 没有装配可用的材料库插件（如 @building-in-one/bio-plugin-library-cn），' +
           '所以「从库导入」没有条目可选。',
         'info',
       )
@@ -1737,7 +1737,7 @@ export function openSectionDialog(api, options = {}) {
     const choices = libraryChoices(libraries.libraries, 'section')
     if (choices.length === 0) {
       api.notify?.(
-        '当前 profile 没有装配可用的截面库插件（如 @zhuoju36/bio-plugin-library-cn），' +
+        '当前 profile 没有装配可用的截面库插件（如 @building-in-one/bio-plugin-library-cn），' +
           '所以「从库导入」没有条目可选。',
         'info',
       )

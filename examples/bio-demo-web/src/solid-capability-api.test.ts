@@ -17,8 +17,8 @@ import {
   NATIVE_ONLY_FEATURES,
   nativeKernelCapabilities,
   wasmKernelCapabilities,
-} from '@zhuoju36/bio-solid'
-import type { SolidKernelStatus } from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
+import type { SolidKernelStatus } from '@building-in-one/bio-solid'
 
 import {
   checkCapability,

@@ -15,7 +15,7 @@
  * 这个文件只做**映射**，不碰编辑器、不碰 DOM：命令仍由 `commands.js` 的
  * 注册表执行，绘图逻辑一行没变。
  */
-import { t } from '@zhuoju36/bio-i18n'
+import { t } from '@building-in-one/bio-i18n'
 
 import { COMMANDS, buildRibbonTabs } from './commands.js'
 import { iconOf } from './icons.js'

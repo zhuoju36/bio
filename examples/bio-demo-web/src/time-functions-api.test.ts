@@ -15,8 +15,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
-import { StructModelStore } from '@zhuoju36/bio-struct-model'
+import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { buildWorkspace } from './model.ts'
 import { definitionsSnapshot, timeFunctionDefinitionRequest } from './definitions.ts'

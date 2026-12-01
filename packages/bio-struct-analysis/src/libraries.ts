@@ -58,8 +58,8 @@
  * **显式失败**——随便返回一个会让"导入材料"读错库，而且错得很难发现。
  */
 
-import { createDisposable } from '@zhuoju36/bio-core'
-import type { Disposable } from '@zhuoju36/bio-core'
+import { createDisposable } from '@building-in-one/bio-core'
+import type { Disposable } from '@building-in-one/bio-core'
 
 import { MATERIAL_KINDS } from './document.ts'
 import {

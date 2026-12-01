@@ -13,8 +13,8 @@
  * 这份表只做参数整形、id 解析与结果归纳。
  */
 
-import { defineTool } from '@zhuoju36/bio-sdk'
-import type { ToolContent, ToolDescriptor } from '@zhuoju36/bio-sdk'
+import { defineTool } from '@building-in-one/bio-sdk'
+import type { ToolContent, ToolDescriptor } from '@building-in-one/bio-sdk'
 import type {
   DraftBreakResult,
   DraftDocument,
@@ -24,7 +24,7 @@ import type {
   DraftSaveInput,
   DraftSplitResult,
   EntityKind,
-} from '@zhuoju36/bio-draft'
+} from '@building-in-one/bio-draft'
 
 import { entityBBox } from './drawings.ts'
 import type { DrawingEntityInput, DrawingRecord, DrawingStore } from './drawings.ts'

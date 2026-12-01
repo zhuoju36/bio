@@ -16,8 +16,8 @@ import {
   isSolidKernelError,
   raycastMesh,
   validateMesh,
-} from '@zhuoju36/bio-solid'
-import type { SolidBBox } from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
+import type { SolidBBox } from '@building-in-one/bio-solid'
 
 import { SolidKernelClient } from './solid-kernel.ts'
 

@@ -19,13 +19,13 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
 
-import { isSolidKernelError, validateMesh } from '@zhuoju36/bio-solid'
+import { isSolidKernelError, validateMesh } from '@building-in-one/bio-solid'
 import type {
   GeoSurfaceInfo,
   GeoSurfaceSpec,
   SolidBBox,
   SolidKernelError,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 
 import { SolidKernelClient } from './solid-kernel.ts'
 

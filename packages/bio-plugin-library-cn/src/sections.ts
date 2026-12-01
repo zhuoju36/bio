@@ -51,7 +51,7 @@
  * 与材料库同一口径：文档实体名是稳定标识，不是可编辑的显示字符串。
  */
 
-import type { LibrarySpec, SectionLibraryEntry } from '@zhuoju36/bio-struct-analysis'
+import type { LibrarySpec, SectionLibraryEntry } from '@building-in-one/bio-struct-analysis'
 
 /**
  * 本库全部截面条目（**顺序即选择器展示顺序**）。

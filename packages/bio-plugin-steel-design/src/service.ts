@@ -16,7 +16,7 @@
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 
 import { memberSummaries, runSteelDesign, SteelDesignError } from './design.ts'
 import type { RunDesignOptions, SteelAnalysisPort } from './design.ts'

@@ -5,7 +5,7 @@ import type {
   MaterialDef,
   FrameSectionDef,
   SectionProperties,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import {
   elasticMomentCapacity,

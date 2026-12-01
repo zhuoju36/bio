@@ -6,15 +6,15 @@ import { fileURLToPath } from 'node:url'
 
 import { Context } from 'cordis'
 
-import { BioService, newGuid, runTool } from '@zhuoju36/bio-sdk'
-import type { ToolDescriptor, ToolExecution, ToolOutcome } from '@zhuoju36/bio-sdk'
+import { BioService, newGuid, runTool } from '@building-in-one/bio-sdk'
+import type { ToolDescriptor, ToolExecution, ToolOutcome } from '@building-in-one/bio-sdk'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
   elementStressExtremes,
   envelopeElementForces,
   staticResultOf,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   CaseResult,
   DocumentLoadCase,
@@ -25,10 +25,10 @@ import type {
   FrameSectionDef,
   SixDof,
   Support,
-} from '@zhuoju36/bio-struct-analysis'
-import structWorkbenchPlugin from '@zhuoju36/bio-plugin-struct-workbench'
-import { FRAME_DRIFT_RATIO_CHECK_ID, NormCnPlugin } from '@zhuoju36/bio-plugin-norm-cn'
-import { FemrsSolverPlugin } from '@zhuoju36/bio-struct-solver-femrs'
+} from '@building-in-one/bio-struct-analysis'
+import structWorkbenchPlugin from '@building-in-one/bio-plugin-struct-workbench'
+import { FRAME_DRIFT_RATIO_CHECK_ID, NormCnPlugin } from '@building-in-one/bio-plugin-norm-cn'
+import { FemrsSolverPlugin } from '@building-in-one/bio-struct-solver-femrs'
 
 import StructToolsPlugin from './index.ts'
 

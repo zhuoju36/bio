@@ -26,8 +26,8 @@ import {
   parseGeoBrepSew,
   parseGeoBrepTrim,
   parseGeoShapeSpec,
-} from '@zhuoju36/bio-solid'
-import type { GeoShapeSpec, GeoSurfaceSpec } from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
+import type { GeoShapeSpec, GeoSurfaceSpec } from '@building-in-one/bio-solid'
 
 import { SolidKernelClient } from './solid-kernel.ts'
 import { SOLID_WORKER_OPS } from './solid-worker-protocol.ts'

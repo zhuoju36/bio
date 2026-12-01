@@ -1,5 +1,5 @@
 {
-  "name": "@zhuoju36/bio-3dm",
+  "name": "@building-in-one/bio-3dm",
   "version": "0.1.0",
   "private": true,
   "description": "3dm（Rhino/OpenNURBS）交换格式：导入为 ArchDocument v2、导出为 3dm 字节（rhino3dm wasm）",
@@ -33,7 +33,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
-    "@zhuoju36/bio-geo": "workspace:*",
+    "@building-in-one/bio-geo": "workspace:*",
     "rhino3dm": "8.35.0"
   }
 }

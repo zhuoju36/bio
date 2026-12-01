@@ -23,14 +23,14 @@ import {
   messageOf,
   requireKernelFeature,
   solidError,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 import type {
   KernelBackend,
   KernelCapabilities,
   KernelFeature,
   SolidKernelError,
   SolidKernelStatus,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 
 /**
  * `/api/solid/status` 成功体：worker 状态 + 后端 + 能力表。

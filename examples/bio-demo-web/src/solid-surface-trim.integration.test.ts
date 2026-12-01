@@ -20,7 +20,7 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
 
-import { isSolidKernelError } from '@zhuoju36/bio-solid'
+import { isSolidKernelError } from '@building-in-one/bio-solid'
 import type {
   GeoBrepChainStep,
   GeoBrepResult,
@@ -28,7 +28,7 @@ import type {
   GeoSurfaceSpec,
   SolidKernelError,
   Vec3,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 
 import { SolidKernelClient } from './solid-kernel.ts'
 

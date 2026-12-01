@@ -1,5 +1,5 @@
-import { Service } from '@zhuoju36/bio-sdk'
-import type { ChangePayload, PluginContext } from '@zhuoju36/bio-sdk'
+import { Service } from '@building-in-one/bio-sdk'
+import type { ChangePayload, PluginContext } from '@building-in-one/bio-sdk'
 
 /**
  * 最小专业插件。
@@ -35,7 +35,7 @@ export class HelloService extends Service {
   }
 }
 
-declare module '@zhuoju36/bio-sdk' {
+declare module '@building-in-one/bio-sdk' {
   interface PluginContext {
     hello?: HelloService
   }

@@ -12,8 +12,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { defineTool } from '@zhuoju36/bio-core'
-import type { ToolDescriptor } from '@zhuoju36/bio-core'
+import { defineTool } from '@building-in-one/bio-core'
+import type { ToolDescriptor } from '@building-in-one/bio-core'
 
 import type { ProfileCapabilities } from './profile-switch.ts'
 import {

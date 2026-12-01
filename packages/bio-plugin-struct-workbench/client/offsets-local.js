@@ -24,8 +24,8 @@
  * ```
  *
  * 这套基**逐位复刻**服务端的两处既有实现：
- *  - `@zhuoju36/bio-struct-analysis` 的 `geometry.frameAxes`（`e1/e2/e3`）；
- *  - `@zhuoju36/bio-struct-model` 的 `derive.defaultSectionFrame`
+ *  - `@building-in-one/bio-struct-analysis` 的 `geometry.frameAxes`（`e1/e2/e3`）；
+ *  - `@building-in-one/bio-struct-model` 的 `derive.defaultSectionFrame`
  *    （`u = e2`、`v = e3`，再绕 `e1` 按右手定则转 `+β`）。
  *
  * ## 为什么这里有一份而不是直接 import

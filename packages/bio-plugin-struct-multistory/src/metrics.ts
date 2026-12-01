@@ -44,7 +44,7 @@
  * （ADR-0018），本包不提供。
  */
 
-import { staticResultOf } from '@zhuoju36/bio-struct-analysis'
+import { staticResultOf } from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   CaseResult,
@@ -55,7 +55,7 @@ import type {
   MetricTarget,
   ProjectDocument,
   SolveResult,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import { STOREY_ELEVATION_TOLERANCE, storeyGeometry, storeyKind, storeyMembers } from './storey.ts'
 

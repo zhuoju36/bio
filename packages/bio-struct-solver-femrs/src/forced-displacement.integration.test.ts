@@ -16,7 +16,7 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import type { AnalysisCase, AnalysisModel, Restraint } from '@zhuoju36/bio-struct-analysis'
+import type { AnalysisCase, AnalysisModel, Restraint } from '@building-in-one/bio-struct-analysis'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'

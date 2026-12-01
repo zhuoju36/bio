@@ -18,8 +18,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { GRAVITY_VECTOR, STANDARD_GRAVITY, validateAnalysisModel } from '@zhuoju36/bio-struct-analysis'
-import type { AnalysisModel, Load, Point3 } from '@zhuoju36/bio-struct-analysis'
+import { GRAVITY_VECTOR, STANDARD_GRAVITY, validateAnalysisModel } from '@building-in-one/bio-struct-analysis'
+import type { AnalysisModel, Load, Point3 } from '@building-in-one/bio-struct-analysis'
 
 import { deriveAnalysisModel } from './derive.ts'
 import type { StructModel } from './model.ts'

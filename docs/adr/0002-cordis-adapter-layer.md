@@ -21,7 +21,7 @@
 
 **Cordis 作为 L0 运行时的实现，放在平台契约之下。**
 
-- 对外承诺的是 `@zhuoju36/bio-core` 的契约，**不是** Cordis 的 API；
+- 对外承诺的是 `@building-in-one/bio-core` 的契约，**不是** Cordis 的 API；
 - 插件通过 `ctx.bio.*` 访问平台能力，不直接触碰 Cordis 内部 API；
 - Cordis 版本**锁定**在经过验证的 minor 版本，升级需走 `rfcs/` 流程。
 

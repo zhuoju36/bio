@@ -1,5 +1,5 @@
-import { createDisposable } from '@zhuoju36/bio-core'
-import type { Disposable } from '@zhuoju36/bio-core'
+import { createDisposable } from '@building-in-one/bio-core'
+import type { Disposable } from '@building-in-one/bio-core'
 
 import type { AnalysisType } from './document.ts'
 import { collectRequiredTypes } from './element-types.ts'

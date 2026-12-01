@@ -1,6 +1,6 @@
-import { Service } from '@zhuoju36/bio-sdk'
-import type { Context } from '@zhuoju36/bio-sdk'
-import { defineConfig } from '@zhuoju36/bio-core'
+import { Service } from '@building-in-one/bio-sdk'
+import type { Context } from '@building-in-one/bio-sdk'
+import { defineConfig } from '@building-in-one/bio-core'
 
 import { createFakeProvider, loadFakeScriptFromFile } from './fake-provider.ts'
 import type { FakeProvider } from './fake-provider.ts'

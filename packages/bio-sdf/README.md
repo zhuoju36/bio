@@ -1,4 +1,4 @@
-# `@zhuoju36/bio-sdf`
+# `@building-in-one/bio-sdf`
 
 libfive wasm SDF 内核：用 **f-rep（函数表示）** 建树，再用 **Dual Contouring**
 提出水密三角网格。产物是与 [`bio-mesh`](../bio-mesh) 同构的 `MeshData`，下游的
@@ -14,7 +14,7 @@ libfive wasm SDF 内核：用 **f-rep（函数表示）** 建树，再用 **Dual
 ## 快速开始
 
 ```ts
-import { createSdfKernel } from '@zhuoju36/bio-sdf'
+import { createSdfKernel } from '@building-in-one/bio-sdf'
 
 const kernel = await createSdfKernel() // 默认 Node worker，解析时 wasm 已就绪
 
@@ -146,11 +146,11 @@ interface SdfMesh {
 ## 开发
 
 ```bash
-pnpm --filter @zhuoju36/bio-sdf run build
-pnpm --filter @zhuoju36/bio-sdf run typecheck
-pnpm --filter @zhuoju36/bio-sdf test
-pnpm --filter @zhuoju36/bio-sdf run check:wasm
-pnpm --filter @zhuoju36/bio-sdf run bench
+pnpm --filter @building-in-one/bio-sdf run build
+pnpm --filter @building-in-one/bio-sdf run typecheck
+pnpm --filter @building-in-one/bio-sdf test
+pnpm --filter @building-in-one/bio-sdf run check:wasm
+pnpm --filter @building-in-one/bio-sdf run bench
 ```
 
 wasm 版本：`vendor/libfive/dist/libfive_sdf.wasm` 841,166 B

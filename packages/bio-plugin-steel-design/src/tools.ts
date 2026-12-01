@@ -17,8 +17,8 @@
  * 在多轮里反复调用、更容易漏字段。
  */
 
-import { defineTool } from '@zhuoju36/bio-sdk'
-import type { ToolDescriptor, ValueSpec } from '@zhuoju36/bio-sdk'
+import { defineTool } from '@building-in-one/bio-sdk'
+import type { ToolDescriptor, ValueSpec } from '@building-in-one/bio-sdk'
 
 import type { SteelDesignService } from './service.ts'
 import {

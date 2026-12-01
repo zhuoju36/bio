@@ -1,4 +1,4 @@
-import type { ConfigDescribe, ConfigField } from '@zhuoju36/bio-core'
+import type { ConfigDescribe, ConfigField } from '@building-in-one/bio-core'
 
 /**
  * 配置表单渲染器 —— **共享组件层**的第一个成员。

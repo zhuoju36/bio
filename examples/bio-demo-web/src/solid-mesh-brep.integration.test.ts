@@ -16,7 +16,7 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { after, before, describe, test } from 'node:test'
 
-import { NativeOcctSidecar } from '@zhuoju36/bio-occt-native'
+import { NativeOcctSidecar } from '@building-in-one/bio-occt-native'
 
 import { SolidKernelClient } from './solid-kernel.ts'
 

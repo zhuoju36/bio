@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { defineTool } from '@zhuoju36/bio-core'
+import { defineTool } from '@building-in-one/bio-core'
 
 import { DraftEditor } from '../client/editor.js'
 import { createToolBridge } from '../client/tool-bridge.js'

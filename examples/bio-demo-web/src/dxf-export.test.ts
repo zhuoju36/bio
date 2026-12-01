@@ -19,10 +19,10 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { createDraftNodeBackend, createDraftService } from '@zhuoju36/bio-draft'
-import type { DraftDocument } from '@zhuoju36/bio-draft'
-import type { Point3, ProjectDocument, SixDof } from '@zhuoju36/bio-struct-analysis'
-import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
+import { createDraftNodeBackend, createDraftService } from '@building-in-one/bio-draft'
+import type { DraftDocument } from '@building-in-one/bio-draft'
+import type { Point3, ProjectDocument, SixDof } from '@building-in-one/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
 
 import {
   DXF_EXPORT_ENDPOINT,

@@ -1,5 +1,5 @@
 /**
- * `@zhuoju36/bio-bundle` —— bundle 组合契约（P230 第一步）。
+ * `@building-in-one/bio-bundle` —— bundle 组合契约（P230 第一步）。
  *
  * 对外只有三件事：
  *
@@ -28,4 +28,4 @@ export { composeBundles } from './compose.ts'
 export { PERMISSION_PROFILE_OVERRIDE, validateBioBundle } from './validate.ts'
 
 // 装配产物是 bio-core 的 BioProfile/ProfileLayer；组合器只做拼接，不引入新模型。
-export type { BioProfile, PluginManifest, ProfileLayer } from '@zhuoju36/bio-core'
+export type { BioProfile, PluginManifest, ProfileLayer } from '@building-in-one/bio-core'

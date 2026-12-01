@@ -99,7 +99,7 @@ DRAFT_MODULE=/path/to/draft-rs/pkg/draft_io.js BIO_PROFILE=cad-only pnpm run dem
 
 | 层 | 本示例中的东西 | 归属 |
 |---|---|---|
-| **机制层** | 左栏、槽位、标签页、设置抽屉、状态栏、提示 | `@zhuoju36/bio-ui`（核心机制包） |
+| **机制层** | 左栏、槽位、标签页、设置抽屉、状态栏、提示 | `@building-in-one/bio-ui`（核心机制包） |
 | **共享组件层** | （尚未抽出，见下方"为什么不早抽"） | — |
 | **专业内容层** | 结构视口、平衡校核、设置分区 | 插件 `client/*.js`（面板 + 区域贡献） |
 

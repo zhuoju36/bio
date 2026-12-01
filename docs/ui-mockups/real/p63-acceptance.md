@@ -99,7 +99,7 @@ HTTP 404
 
 ## 3. 客户端面板
 
-- 插件：`@zhuoju36/bio-plugin-files`，profile 清单 `client: './client/index.js'`；
+- 插件：`@building-in-one/bio-plugin-files`，profile 清单 `client: './client/index.js'`；
 - 面板：`bio-plugin-files.workspace`，`slot: 'right'`，`group: 'files'`，
   `order: 40`；`files` 不是平台已登记分组，段标题回退为面板标题「工作区」；
 - 头部：面板标题、绝对根路径（超长中段省略，`title` 完整路径）、「刷新」；

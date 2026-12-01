@@ -1,5 +1,5 @@
-import { Service, defineConfig } from '@zhuoju36/bio-sdk'
-import type { Context } from '@zhuoju36/bio-sdk'
+import { Service, defineConfig } from '@building-in-one/bio-sdk'
+import type { Context } from '@building-in-one/bio-sdk'
 import type {
   AnalysisModel,
   AnalysisType,
@@ -9,7 +9,7 @@ import type {
   StagedSolveResult,
   StructSolverRegistry,
   StructSolverService,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FEMRS_SUPPORTED_ANALYSIS_TYPES, FEMRS_SUPPORTED_TYPES, FemrsSolver } from './solver.ts'
@@ -61,7 +61,7 @@ export interface FemrsSolverPluginConfig {
  * 本插件只要求一个能力：`ctx.structSolvers` 是注册表。
  *
  * 不 `declare module 'cordis'` 的原因很实际：本包不直接依赖 cordis
- * （插件只依赖 `@zhuoju36/bio-sdk`），模块增强会因找不到模块而报 TS2664。
+ * （插件只依赖 `@building-in-one/bio-sdk`），模块增强会因找不到模块而报 TS2664。
  * 用局部窄化 + 一次断言，同时把"依赖方向"写在类型上：
  * 求解器插件依赖的是**注册表契约**，不是 workbench。
  */

@@ -9,8 +9,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { frameAxes } from '@zhuoju36/bio-struct-analysis'
-import { defaultSectionFrame } from '@zhuoju36/bio-struct-model'
+import { frameAxes } from '@building-in-one/bio-struct-analysis'
+import { defaultSectionFrame } from '@building-in-one/bio-struct-model'
 
 import {
   globalOffsetToLocal,

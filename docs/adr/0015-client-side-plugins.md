@@ -31,14 +31,14 @@ shell.registerPanel(viewportPanel)
 ```jsonc
 // 插件包的 package.json
 {
-  "name": "@zhuoju36/bio-plugin-cad",
+  "name": "@building-in-one/bio-plugin-cad",
   "exports": { ".": "./dist/index.js", "./client": "./client/index.js" }
 }
 ```
 
 ```jsonc
 // profile 清单
-{ "id": "bio-plugin-cad", "entry": "@zhuoju36/bio-plugin-cad", "client": "./client/index.js" }
+{ "id": "bio-plugin-cad", "entry": "@building-in-one/bio-plugin-cad", "client": "./client/index.js" }
 ```
 
 `client` **相对插件包根**（不是应用根）——它是插件自己的产物。

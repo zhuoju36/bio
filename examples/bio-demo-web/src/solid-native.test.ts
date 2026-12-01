@@ -6,7 +6,7 @@
  * 且 message 能指出下一步；探测通过且打开成功时，返回的是真实
  * `NativeOcctKernel`（最小内核），不再以"K3 未实现"拒绝。
  *
- * 真机几何在 `@zhuoju36/bio-occt-native` 的 `kernel.integration.test.ts`，
+ * 真机几何在 `@building-in-one/bio-occt-native` 的 `kernel.integration.test.ts`，
  * 本文件用内存传输替身，不替代它们。
  */
 
@@ -14,12 +14,12 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { describe, test } from 'node:test'
 
-import { isSolidKernelError } from '@zhuoju36/bio-solid'
-import { NativeOcctKernel } from '@zhuoju36/bio-occt-native'
+import { isSolidKernelError } from '@building-in-one/bio-solid'
+import { NativeOcctKernel } from '@building-in-one/bio-occt-native'
 import type {
   NativeOcctKernelTransport,
   NativeSidecarHandshake,
-} from '@zhuoju36/bio-occt-native'
+} from '@building-in-one/bio-occt-native'
 
 import {
   NATIVE_BIN_ENV,

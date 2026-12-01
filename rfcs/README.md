@@ -1,6 +1,6 @@
 # RFC 流程
 
-BiO 的对外契约（`@zhuoju36/bio-core` 的类型、服务接口、事件名、profile 机制）
+BiO 的对外契约（`@building-in-one/bio-core` 的类型、服务接口、事件名、profile 机制）
 一旦发布就可能被第三方插件依赖。因此**改变契约必须走流程**，不能靠直接改代码。
 
 > 原则出自 `docs/ARCHITECTURE.md` 的 P4「契约优先于实现」：

@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import type { ChatMessage } from '@zhuoju36/bio-plugin-ai'
+import type { ChatMessage } from '@building-in-one/bio-plugin-ai'
 
 import {
   validatePlan,

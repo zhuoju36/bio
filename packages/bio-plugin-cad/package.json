@@ -1,5 +1,5 @@
 {
-  "name": "@zhuoju36/bio-plugin-cad",
+  "name": "@building-in-one/bio-plugin-cad",
   "version": "0.1.0",
   "private": true,
   "description": "CAD 基础插件：图纸读写与文档（L2 基础专业）",
@@ -36,10 +36,10 @@
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
-    "@zhuoju36/bio-core": "workspace:*",
-    "@zhuoju36/bio-draft": "workspace:*",
-    "@zhuoju36/bio-i18n": "workspace:*",
-    "@zhuoju36/bio-sdk": "workspace:*"
+    "@building-in-one/bio-core": "workspace:*",
+    "@building-in-one/bio-draft": "workspace:*",
+    "@building-in-one/bio-i18n": "workspace:*",
+    "@building-in-one/bio-sdk": "workspace:*"
   },
   "peerDependencies": {
     "cordis": "^4.0.0-rc.13"

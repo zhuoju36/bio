@@ -1,7 +1,7 @@
 /**
  * 支座六自由度的**显示**纯函数（模型树与属性面板共用）。
  *
- * 浏览器插件是服务端原样下发的 ESM，import 不到 `@zhuoju36/bio-struct-analysis`，
+ * 浏览器插件是服务端原样下发的 ESM，import 不到 `@building-in-one/bio-struct-analysis`，
  * 所以预设 → 掩码在这里有一份只读镜像；`properties-axes.test.js` 与服务端
  * `SUPPORT_PRESET_FIXED` 对拍，漂移先红。
  *

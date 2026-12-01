@@ -24,7 +24,7 @@ AI 面板
 
 ## 2. 契约
 
-### 2.1 客户端注册表（`@zhuoju36/bio-ui`）
+### 2.1 客户端注册表（`@building-in-one/bio-ui`）
 
 ```ts
 api.tools.register(descriptor) -> () => void   // 注销；重名/非法名抛错

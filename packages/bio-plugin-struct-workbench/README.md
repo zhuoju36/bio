@@ -1,4 +1,4 @@
-# @zhuoju36/bio-plugin-struct-workbench
+# @building-in-one/bio-plugin-struct-workbench
 
 结构工作台的**编排**插件（[ADR-0017 §十](../../../docs/adr/0017-struct-core-and-specializations.md)）。
 它只做编排，**不含任何 UI 组件**——界面是 T10 的事，同一段编排要被界面、CLI

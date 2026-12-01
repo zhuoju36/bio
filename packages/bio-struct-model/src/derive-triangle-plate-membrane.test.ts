@@ -21,7 +21,7 @@ import type {
   MaterialDef,
   Point3,
   SurfaceSectionDef,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 
 import { deriveAnalysisModel } from './derive.ts'
 import type { DerivationResult } from './derive.ts'
@@ -412,7 +412,7 @@ test('派生：共旋三角板 / 膜任何温度都显式拒绝（点名"共旋�
  * 对同一夹具算出的值就是这四个。
  */
 test('派生：旧四角面 / 三角壳 IR 哈希冻结（P4.2b 不改旧路径）', async () => {
-  const { hashAnalysisModel } = await import('@zhuoju36/bio-struct-analysis')
+  const { hashAnalysisModel } = await import('@building-in-one/bio-struct-analysis')
   const cases = {
     patterns: [{ id: 10, name: '恒载样式', kind: 'dead' as const, loads: [] }],
     loadCases: [

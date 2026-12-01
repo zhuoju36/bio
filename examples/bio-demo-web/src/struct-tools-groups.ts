@@ -41,11 +41,11 @@
  * 只读。锁定态由 `runEdit` 统一拒绝；本文件不另写锁定判断。
  */
 
-import { defineTool } from '@zhuoju36/bio-sdk'
-import type { ToolDescriptor } from '@zhuoju36/bio-sdk'
-import type { ProjectDocument, StagedConstructionStage } from '@zhuoju36/bio-struct-analysis'
-import { stageRequest } from '@zhuoju36/bio-plugin-struct-workbench'
-import type { StageMutation, StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
+import { defineTool } from '@building-in-one/bio-sdk'
+import type { ToolDescriptor } from '@building-in-one/bio-sdk'
+import type { ProjectDocument, StagedConstructionStage } from '@building-in-one/bio-struct-analysis'
+import { stageRequest } from '@building-in-one/bio-plugin-struct-workbench'
+import type { StageMutation, StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 
 import type { DocumentSession } from './current-document.ts'
 import { groupBatchAssignRequest, groupsRequest } from './struct-edit.ts'

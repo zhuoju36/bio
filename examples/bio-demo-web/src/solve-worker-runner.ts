@@ -28,7 +28,7 @@
 
 import { Worker } from 'node:worker_threads'
 
-import type { AnalysisRun } from '@zhuoju36/bio-plugin-struct-workbench'
+import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
 
 import {
   SOLVE_CANCELLED,

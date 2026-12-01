@@ -15,20 +15,20 @@ import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cpus, homedir, loadavg } from 'node:os'
 
-import type { DraftGeometryEntity } from '@zhuoju36/bio-draft'
-import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
-import type {} from '@zhuoju36/bio-plugin-ai'
-import type {} from '@zhuoju36/bio-plugin-cad'
-import type {} from '@zhuoju36/bio-plugin-struct'
+import type { DraftGeometryEntity } from '@building-in-one/bio-draft'
+import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import type {} from '@building-in-one/bio-plugin-ai'
+import type {} from '@building-in-one/bio-plugin-cad'
+import type {} from '@building-in-one/bio-plugin-struct'
 // `ctx.structAnalysis` 的类型由 workbench 的 `declare module 'cordis'` 提供，
 // 运行时的荷载/定义编辑端点也从同一个包取（与 `src/definitions.ts` 同分层）；
 // 装配本身由 profile 清单负责。
-import type {} from '@zhuoju36/bio-plugin-struct-workbench'
+import type {} from '@building-in-one/bio-plugin-struct-workbench'
 // 钢结构设计插件（P296）：独立包；这里只做 HTTP 适配与类型增强。
-import { handleSteelApi } from '@zhuoju36/bio-plugin-steel-design'
-import type { SteelDesignService } from '@zhuoju36/bio-plugin-steel-design'
-import type {} from '@zhuoju36/bio-plugin-steel-design'
-import type { SolveLogEntry, StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
+import { handleSteelApi } from '@building-in-one/bio-plugin-steel-design'
+import type { SteelDesignService } from '@building-in-one/bio-plugin-steel-design'
+import type {} from '@building-in-one/bio-plugin-steel-design'
+import type { SolveLogEntry, StructAnalysisService } from '@building-in-one/bio-plugin-struct-workbench'
 import {
   caseRequest,
   combinationRequest,
@@ -37,16 +37,16 @@ import {
   patternRequest,
   stageLockedError,
   stageRequest,
-} from '@zhuoju36/bio-plugin-struct-workbench'
-import { runTool } from '@zhuoju36/bio-core'
-import type { BioProfile } from '@zhuoju36/bio-core'
-import { createFileStore } from '@zhuoju36/bio-settings'
-import { createManifoldMeshKernel } from '@zhuoju36/bio-mesh-manifold'
-import { createSdfKernel } from '@zhuoju36/bio-sdf'
-import { createHost } from '@zhuoju36/bio-host'
-import { createProfileRuntime, installLoader, resolvePluginClient } from '@zhuoju36/bio-host'
-import { createSettingsFromRuntime } from '@zhuoju36/bio-host'
-import { StructModelStore } from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-plugin-struct-workbench'
+import { runTool } from '@building-in-one/bio-core'
+import type { BioProfile } from '@building-in-one/bio-core'
+import { createFileStore } from '@building-in-one/bio-settings'
+import { createManifoldMeshKernel } from '@building-in-one/bio-mesh-manifold'
+import { createSdfKernel } from '@building-in-one/bio-sdf'
+import { createHost } from '@building-in-one/bio-host'
+import { createProfileRuntime, installLoader, resolvePluginClient } from '@building-in-one/bio-host'
+import { createSettingsFromRuntime } from '@building-in-one/bio-host'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
 import {
   listServerTools,
   resolveToolCall,
@@ -232,7 +232,7 @@ import {
   encodeBase64,
   httpStatusOf,
   solidError,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 import type {
   BodyId,
   BooleanOp,
@@ -245,7 +245,7 @@ import type {
   SolidRay,
   TessellationOptions,
   TransformSpec,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 import { asSolidError } from './src/solid-kernel.ts'
 import type { SolidKernelClient } from './src/solid-kernel.ts'
 import {
@@ -403,7 +403,7 @@ const BIO_UI_DIST = join(HERE, '../../packages/bio-ui/dist')
 /** 核心包：浏览器侧复用 core 的 CommandStack，不重写撤销栈。 */
 const BIO_CORE_DIST = join(HERE, '../../packages/bio-core/dist')
 /**
- * 国际化包：bio-ui 与客户端插件都按裸模块名 `@zhuoju36/bio-i18n` import，
+ * 国际化包：bio-ui 与客户端插件都按裸模块名 `@building-in-one/bio-i18n` import，
  * 页面 importmap 把它映射到 `/vendor/bio-i18n/index.js`。这里下发**同一份**
  * 构建产物——浏览器里只有一个 catalog 实例，`registerCatalog` 注册的插件词条
  * 与 `setLocale` 才是同一份状态（各下发一份会让切语言只影响一半界面）。
@@ -414,7 +414,7 @@ const BIO_I18N_DIST = join(HERE, '../../packages/bio-i18n/dist')
  *
  * 定义对话框要按 schema 生成参数行、并在每次输入后即时算特性，因此浏览器必须
  * 拿到同一份形状公式。这里把它按 `/vendor/bio-struct-analysis/` 静态下发：
- * 该包的 dist 只依赖 `@zhuoju36/bio-core`（页面 importmap 已映射），没有
+ * 该包的 dist 只依赖 `@building-in-one/bio-core`（页面 importmap 已映射），没有
  * Node 专用导入，可以直接在浏览器里跑。**不能让前端自己写一套公式**——
  * 预览数字与派生结果必须出自同一份代码。
  */
@@ -5865,7 +5865,7 @@ async function handleRequest(
       if (url.pathname === '/api/struct/libraries') {
         // 库注册表由同一个 workbench 插件 provide；理论上与 structAnalysis 同生同灭，
         // 但仍按"读不到就是没有"处理，而不是让一次属性访问把进程带崩。
-        let registry: import('@zhuoju36/bio-struct-analysis').LibraryRegistry | undefined
+        let registry: import('@building-in-one/bio-struct-analysis').LibraryRegistry | undefined
         try {
           registry = host.ctx.structLibraries
         } catch {

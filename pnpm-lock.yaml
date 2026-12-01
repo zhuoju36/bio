@@ -8,12 +8,12 @@ importers:
 
   .:
     devDependencies:
+      '@building-in-one/bio-example-hello-plugin':
+        specifier: workspace:*
+        version: link:examples/bio-example-hello-plugin
       '@types/node':
         specifier: ^22.10.0
         version: 22.20.5
-      '@zhuoju36/bio-example-hello-plugin':
-        specifier: workspace:*
-        version: link:examples/bio-example-hello-plugin
       c8:
         specifier: ^12.0.0
         version: 12.0.0
@@ -23,91 +23,91 @@ importers:
 
   examples/bio-demo-web:
     dependencies:
-      '@zhuoju36/bio-3dm':
+      '@building-in-one/bio-3dm':
         specifier: workspace:*
         version: link:../../packages/bio-3dm
-      '@zhuoju36/bio-bundle':
+      '@building-in-one/bio-bundle':
         specifier: workspace:*
         version: link:../../packages/bio-bundle
-      '@zhuoju36/bio-bundle-arch-scheme':
+      '@building-in-one/bio-bundle-arch-scheme':
         specifier: workspace:*
         version: link:../../packages/bio-bundle-arch-scheme
-      '@zhuoju36/bio-core':
+      '@building-in-one/bio-core':
         specifier: workspace:*
         version: link:../../packages/bio-core
-      '@zhuoju36/bio-draft':
+      '@building-in-one/bio-draft':
         specifier: workspace:*
         version: link:../../packages/bio-draft
-      '@zhuoju36/bio-geo':
+      '@building-in-one/bio-geo':
         specifier: workspace:*
         version: link:../../packages/bio-geo
-      '@zhuoju36/bio-geo-model':
+      '@building-in-one/bio-geo-model':
         specifier: workspace:*
         version: link:../../packages/bio-geo-model
-      '@zhuoju36/bio-host':
+      '@building-in-one/bio-host':
         specifier: workspace:*
         version: link:../../packages/bio-host
-      '@zhuoju36/bio-i18n':
+      '@building-in-one/bio-i18n':
         specifier: workspace:*
         version: link:../../packages/bio-i18n
-      '@zhuoju36/bio-mesh':
+      '@building-in-one/bio-mesh':
         specifier: workspace:*
         version: link:../../packages/bio-mesh
-      '@zhuoju36/bio-mesh-manifold':
+      '@building-in-one/bio-mesh-manifold':
         specifier: workspace:*
         version: link:../../packages/bio-mesh-manifold
-      '@zhuoju36/bio-occt-native':
+      '@building-in-one/bio-occt-native':
         specifier: workspace:*
         version: link:../../packages/bio-occt-native
-      '@zhuoju36/bio-plugin-ai':
+      '@building-in-one/bio-plugin-ai':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-ai
-      '@zhuoju36/bio-plugin-cad':
+      '@building-in-one/bio-plugin-cad':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-cad
-      '@zhuoju36/bio-plugin-cad3d':
+      '@building-in-one/bio-plugin-cad3d':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-cad3d
-      '@zhuoju36/bio-plugin-files':
+      '@building-in-one/bio-plugin-files':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-files
-      '@zhuoju36/bio-plugin-steel-design':
+      '@building-in-one/bio-plugin-steel-design':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-steel-design
-      '@zhuoju36/bio-plugin-struct':
+      '@building-in-one/bio-plugin-struct':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-struct
-      '@zhuoju36/bio-plugin-struct-multistory':
+      '@building-in-one/bio-plugin-struct-multistory':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-struct-multistory
-      '@zhuoju36/bio-plugin-struct-tools':
+      '@building-in-one/bio-plugin-struct-tools':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-struct-tools
-      '@zhuoju36/bio-plugin-struct-workbench':
+      '@building-in-one/bio-plugin-struct-workbench':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-struct-workbench
-      '@zhuoju36/bio-sdf':
+      '@building-in-one/bio-sdf':
         specifier: workspace:*
         version: link:../../packages/bio-sdf
-      '@zhuoju36/bio-sdk':
+      '@building-in-one/bio-sdk':
         specifier: workspace:*
         version: link:../../packages/bio-sdk
-      '@zhuoju36/bio-settings':
+      '@building-in-one/bio-settings':
         specifier: workspace:*
         version: link:../../packages/bio-settings
-      '@zhuoju36/bio-solid':
+      '@building-in-one/bio-solid':
         specifier: workspace:*
         version: link:../../packages/bio-solid
-      '@zhuoju36/bio-struct-analysis':
+      '@building-in-one/bio-struct-analysis':
         specifier: workspace:*
         version: link:../../packages/bio-struct-analysis
-      '@zhuoju36/bio-struct-from-draft':
+      '@building-in-one/bio-struct-from-draft':
         specifier: workspace:*
         version: link:../../packages/bio-struct-from-draft
-      '@zhuoju36/bio-struct-model':
+      '@building-in-one/bio-struct-model':
         specifier: workspace:*
         version: link:../../packages/bio-struct-model
-      '@zhuoju36/bio-struct-solver-femrs':
+      '@building-in-one/bio-struct-solver-femrs':
         specifier: workspace:*
         version: link:../../packages/bio-struct-solver-femrs
       opencascade.js:
@@ -119,13 +119,13 @@ importers:
 
   examples/bio-example-hello-plugin:
     dependencies:
-      '@zhuoju36/bio-sdk':
+      '@building-in-one/bio-sdk':
         specifier: workspace:*
         version: link:../../packages/bio-sdk
 
   packages/bio-3dm:
     dependencies:
-      '@zhuoju36/bio-geo':
+      '@building-in-one/bio-geo':
         specifier: workspace:*
         version: link:../bio-geo
       rhino3dm:
@@ -134,19 +134,19 @@ importers:
 
   packages/bio-bundle:
     dependencies:
-      '@zhuoju36/bio-core':
+      '@building-in-one/bio-core':
         specifier: workspace:*
         version: link:../bio-core
 
   packages/bio-bundle-arch-scheme:
     dependencies:
-      '@zhuoju36/bio-bundle':
+      '@building-in-one/bio-bundle':
         specifier: workspace:*
         version: link:../bio-bundle
-      '@zhuoju36/bio-plugin-ai':
+      '@building-in-one/bio-plugin-ai':
         specifier: workspace:*
         version: link:../bio-plugin-ai
-      '@zhuoju36/bio-plugin-cad3d':
+      '@building-in-one/bio-plugin-cad3d':
         specifier: workspace:*
         version: link:../bio-plugin-cad3d
 
@@ -158,27 +158,27 @@ importers:
 
   packages/bio-geo-model:
     dependencies:
-      '@zhuoju36/bio-geo':
+      '@building-in-one/bio-geo':
         specifier: workspace:*
         version: link:../bio-geo
 
   packages/bio-gltf:
     dependencies:
-      '@zhuoju36/bio-geo':
+      '@building-in-one/bio-geo':
         specifier: workspace:*
         version: link:../bio-geo
 
   packages/bio-host:
     dependencies:
+      '@building-in-one/bio-core':
+        specifier: workspace:*
+        version: link:../bio-core
+      '@building-in-one/bio-settings':
+        specifier: workspace:*
+        version: link:../bio-settings
       '@cordisjs/plugin-loader':
         specifier: 1.0.0-rc.9
         version: 1.0.0-rc.9(cordis@4.0.0-rc.13)
-      '@zhuoju36/bio-core':
-        specifier: workspace:*
-        version: link:../bio-core
-      '@zhuoju36/bio-settings':
-        specifier: workspace:*
-        version: link:../bio-settings
       cordis:
         specifier: 4.0.0-rc.13
         version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
@@ -189,7 +189,7 @@ importers:
 
   packages/bio-mesh-manifold:
     dependencies:
-      '@zhuoju36/bio-mesh':
+      '@building-in-one/bio-mesh':
         specifier: workspace:*
         version: link:../bio-mesh
       manifold-3d:
@@ -201,19 +201,19 @@ importers:
 
   packages/bio-occt-native:
     dependencies:
-      '@zhuoju36/bio-solid':
+      '@building-in-one/bio-solid':
         specifier: workspace:*
         version: link:../bio-solid
 
   packages/bio-plugin-ai:
     dependencies:
-      '@zhuoju36/bio-core':
+      '@building-in-one/bio-core':
         specifier: workspace:*
         version: link:../bio-core
-      '@zhuoju36/bio-i18n':
+      '@building-in-one/bio-i18n':
         specifier: workspace:*
         version: link:../bio-i18n
-      '@zhuoju36/bio-sdk':
+      '@building-in-one/bio-sdk':
         specifier: workspace:*
         version: link:../bio-sdk
       cordis:
@@ -222,16 +222,16 @@ importers:
 
   packages/bio-plugin-cad:
     dependencies:
-      '@zhuoju36/bio-core':
+      '@building-in-one/bio-core':
         specifier: workspace:*
         version: link:../bio-core
-      '@zhuoju36/bio-draft':
+      '@building-in-one/bio-draft':
         specifier: workspace:*
         version: link:../bio-draft
-      '@zhuoju36/bio-i18n':
+      '@building-in-one/bio-i18n':
         specifier: workspace:*
         version: link:../bio-i18n
-      '@zhuoju36/bio-sdk':
+      '@building-in-one/bio-sdk':
         specifier: workspace:*
         version: link:../bio-sdk
       cordis:
@@ -246,7 +246,7 @@ importers:
 
   packages/bio-plugin-files:
     dependencies:
-      '@zhuoju36/bio-i18n':
+      '@building-in-one/bio-i18n':
         specifier: workspace:*
         version: link:../bio-i18n
       cordis:
@@ -255,54 +255,54 @@ importers:
 
   packages/bio-plugin-library-cn:
     dependencies:
-      '@zhuoju36/bio-sdk':
+      '@building-in-one/bio-sdk':
         specifier: workspace:*
         version: link:../bio-sdk
-      '@zhuoju36/bio-struct-analysis':
+      '@building-in-one/bio-struct-analysis':
         specifier: workspace:*
         version: link:../bio-struct-analysis
       cordis:
         specifier: ^4.0.0-rc.13
         version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
     devDependencies:
-      '@zhuoju36/bio-plugin-struct-workbench':
+      '@building-in-one/bio-plugin-struct-workbench':
         specifier: workspace:*
         version: link:../bio-plugin-struct-workbench
-      '@zhuoju36/bio-struct-model':
+      '@building-in-one/bio-struct-model':
         specifier: workspace:*
         version: link:../bio-struct-model
-      '@zhuoju36/bio-struct-solver-femrs':
+      '@building-in-one/bio-struct-solver-femrs':
         specifier: workspace:*
         version: link:../bio-struct-solver-femrs
 
   packages/bio-plugin-norm-cn:
     dependencies:
-      '@zhuoju36/bio-sdk':
+      '@building-in-one/bio-sdk':
         specifier: workspace:*
         version: link:../bio-sdk
-      '@zhuoju36/bio-struct-analysis':
+      '@building-in-one/bio-struct-analysis':
         specifier: workspace:*
         version: link:../bio-struct-analysis
       cordis:
         specifier: ^4.0.0-rc.13
         version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
     devDependencies:
-      '@zhuoju36/bio-plugin-struct-multistory':
+      '@building-in-one/bio-plugin-struct-multistory':
         specifier: workspace:*
         version: link:../bio-plugin-struct-multistory
-      '@zhuoju36/bio-plugin-struct-workbench':
+      '@building-in-one/bio-plugin-struct-workbench':
         specifier: workspace:*
         version: link:../bio-plugin-struct-workbench
-      '@zhuoju36/bio-struct-solver-femrs':
+      '@building-in-one/bio-struct-solver-femrs':
         specifier: workspace:*
         version: link:../bio-struct-solver-femrs
 
   packages/bio-plugin-steel-design:
     dependencies:
-      '@zhuoju36/bio-sdk':
+      '@building-in-one/bio-sdk':
         specifier: workspace:*
         version: link:../bio-sdk
-      '@zhuoju36/bio-struct-analysis':
+      '@building-in-one/bio-struct-analysis':
         specifier: workspace:*
         version: link:../bio-struct-analysis
       cordis:
@@ -311,25 +311,25 @@ importers:
 
   packages/bio-plugin-struct:
     dependencies:
-      '@zhuoju36/bio-core':
+      '@building-in-one/bio-core':
         specifier: workspace:*
         version: link:../bio-core
-      '@zhuoju36/bio-draft':
+      '@building-in-one/bio-draft':
         specifier: workspace:*
         version: link:../bio-draft
-      '@zhuoju36/bio-i18n':
+      '@building-in-one/bio-i18n':
         specifier: workspace:*
         version: link:../bio-i18n
-      '@zhuoju36/bio-sdk':
+      '@building-in-one/bio-sdk':
         specifier: workspace:*
         version: link:../bio-sdk
-      '@zhuoju36/bio-struct-analysis':
+      '@building-in-one/bio-struct-analysis':
         specifier: workspace:*
         version: link:../bio-struct-analysis
-      '@zhuoju36/bio-struct-from-draft':
+      '@building-in-one/bio-struct-from-draft':
         specifier: workspace:*
         version: link:../bio-struct-from-draft
-      '@zhuoju36/bio-struct-model':
+      '@building-in-one/bio-struct-model':
         specifier: workspace:*
         version: link:../bio-struct-model
       cordis:
@@ -338,76 +338,76 @@ importers:
 
   packages/bio-plugin-struct-multistory:
     dependencies:
-      '@zhuoju36/bio-sdk':
+      '@building-in-one/bio-sdk':
         specifier: workspace:*
         version: link:../bio-sdk
-      '@zhuoju36/bio-struct-analysis':
+      '@building-in-one/bio-struct-analysis':
         specifier: workspace:*
         version: link:../bio-struct-analysis
       cordis:
         specifier: ^4.0.0-rc.13
         version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
     devDependencies:
-      '@zhuoju36/bio-plugin-struct-workbench':
+      '@building-in-one/bio-plugin-struct-workbench':
         specifier: workspace:*
         version: link:../bio-plugin-struct-workbench
 
   packages/bio-plugin-struct-tools:
     dependencies:
-      '@zhuoju36/bio-sdk':
+      '@building-in-one/bio-sdk':
         specifier: workspace:*
         version: link:../bio-sdk
-      '@zhuoju36/bio-struct-analysis':
+      '@building-in-one/bio-struct-analysis':
         specifier: workspace:*
         version: link:../bio-struct-analysis
       cordis:
         specifier: ^4.0.0-rc.13
         version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
     devDependencies:
-      '@zhuoju36/bio-plugin-norm-cn':
+      '@building-in-one/bio-plugin-norm-cn':
         specifier: workspace:*
         version: link:../bio-plugin-norm-cn
-      '@zhuoju36/bio-plugin-struct-workbench':
+      '@building-in-one/bio-plugin-struct-workbench':
         specifier: workspace:*
         version: link:../bio-plugin-struct-workbench
-      '@zhuoju36/bio-struct-solver-femrs':
+      '@building-in-one/bio-struct-solver-femrs':
         specifier: workspace:*
         version: link:../bio-struct-solver-femrs
 
   packages/bio-plugin-struct-workbench:
     dependencies:
-      '@zhuoju36/bio-i18n':
+      '@building-in-one/bio-i18n':
         specifier: workspace:*
         version: link:../bio-i18n
-      '@zhuoju36/bio-sdk':
+      '@building-in-one/bio-sdk':
         specifier: workspace:*
         version: link:../bio-sdk
-      '@zhuoju36/bio-struct-analysis':
+      '@building-in-one/bio-struct-analysis':
         specifier: workspace:*
         version: link:../bio-struct-analysis
-      '@zhuoju36/bio-struct-model':
+      '@building-in-one/bio-struct-model':
         specifier: workspace:*
         version: link:../bio-struct-model
       cordis:
         specifier: ^4.0.0-rc.13
         version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
     devDependencies:
-      '@zhuoju36/bio-struct-solver-femrs':
+      '@building-in-one/bio-struct-solver-femrs':
         specifier: workspace:*
         version: link:../bio-struct-solver-femrs
 
   packages/bio-sdf:
     dependencies:
-      '@zhuoju36/bio-mesh':
+      '@building-in-one/bio-mesh':
         specifier: workspace:*
         version: link:../bio-mesh
 
   packages/bio-sdk:
     dependencies:
-      '@zhuoju36/bio-core':
+      '@building-in-one/bio-core':
         specifier: workspace:*
         version: link:../bio-core
-      '@zhuoju36/bio-host':
+      '@building-in-one/bio-host':
         specifier: workspace:*
         version: link:../bio-host
       cordis:
@@ -416,7 +416,7 @@ importers:
 
   packages/bio-settings:
     dependencies:
-      '@zhuoju36/bio-core':
+      '@building-in-one/bio-core':
         specifier: workspace:*
         version: link:../bio-core
 
@@ -424,58 +424,58 @@ importers:
 
   packages/bio-struct-analysis:
     dependencies:
-      '@zhuoju36/bio-core':
+      '@building-in-one/bio-core':
         specifier: workspace:*
         version: link:../bio-core
 
   packages/bio-struct-from-draft:
     dependencies:
-      '@zhuoju36/bio-draft':
+      '@building-in-one/bio-draft':
         specifier: workspace:*
         version: link:../bio-draft
-      '@zhuoju36/bio-struct-analysis':
+      '@building-in-one/bio-struct-analysis':
         specifier: workspace:*
         version: link:../bio-struct-analysis
-      '@zhuoju36/bio-struct-model':
+      '@building-in-one/bio-struct-model':
         specifier: workspace:*
         version: link:../bio-struct-model
 
   packages/bio-struct-model:
     dependencies:
-      '@zhuoju36/bio-core':
+      '@building-in-one/bio-core':
         specifier: workspace:*
         version: link:../bio-core
-      '@zhuoju36/bio-struct-analysis':
+      '@building-in-one/bio-struct-analysis':
         specifier: workspace:*
         version: link:../bio-struct-analysis
 
   packages/bio-struct-orchestrator:
     dependencies:
-      '@zhuoju36/bio-struct-analysis':
+      '@building-in-one/bio-struct-analysis':
         specifier: workspace:*
         version: link:../bio-struct-analysis
 
   packages/bio-struct-solver-femrs:
     dependencies:
-      '@zhuoju36/bio-sdk':
+      '@building-in-one/bio-sdk':
         specifier: workspace:*
         version: link:../bio-sdk
-      '@zhuoju36/bio-struct-analysis':
+      '@building-in-one/bio-struct-analysis':
         specifier: workspace:*
         version: link:../bio-struct-analysis
-      '@zhuoju36/bio-struct-model':
+      '@building-in-one/bio-struct-model':
         specifier: workspace:*
         version: link:../bio-struct-model
-      '@zhuoju36/bio-struct-orchestrator':
+      '@building-in-one/bio-struct-orchestrator':
         specifier: workspace:*
         version: link:../bio-struct-orchestrator
 
   packages/bio-ui:
     dependencies:
-      '@zhuoju36/bio-core':
+      '@building-in-one/bio-core':
         specifier: workspace:*
         version: link:../bio-core
-      '@zhuoju36/bio-i18n':
+      '@building-in-one/bio-i18n':
         specifier: workspace:*
         version: link:../bio-i18n
 
@@ -567,7 +567,6 @@ packages:
     resolution: {integrity: sha512-Y3dgX/6lE2QhQb+Gxy0WZxfg9MEm/JBjamZpS2IklP7xIQoKN4hzAm7KcMVGtaVDt3neE9OKBC7vAfonA/Lr1A==}
     cpu: [arm64]
     os: [linux]
-    libc: [glibc]
 
   '@img/sharp-libvips-linux-arm@1.3.4':
     resolution: {integrity: sha512-LmRtTsOHuvM2+wlO2Db37dx5MiZhB0FvSunciw48YjdOkZz9KAiRbm8ujeMOA1INqmei5NapFxYEK1D1ZSidmw==}
@@ -597,13 +596,11 @@ packages:
     resolution: {integrity: sha512-GJ//SSXbnwSDes02umB3nDJLFcQzw8a18V8fyhqr6tV515tOEMdImjjxj1AoafMRz56F3PHgftnj1QEKSU1zkw==}
     cpu: [x64]
     os: [linux]
-    libc: [glibc]
 
   '@img/sharp-libvips-linuxmusl-arm64@1.3.4':
     resolution: {integrity: sha512-hvulFwtjUcagsis6BBxHwGFwWoNZjgYmULGVrZcyfNbjA8hKILbRxGg15/7w5HDyXHXUos/j6baAWqnCyQ2DWA==}
     cpu: [arm64]
     os: [linux]
-    libc: [musl]
 
   '@img/sharp-libvips-linuxmusl-x64@1.3.4':
     resolution: {integrity: sha512-6zXKeE/p39I1AmA3cJG35eyBGNqNddLnUXjhwBnsGjFPWqf5VKkDBEqaEkPDoTEtkxwi2vv8Tcr2mDyP4So7Fg==}

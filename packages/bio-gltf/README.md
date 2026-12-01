@@ -1,10 +1,10 @@
-# @zhuoju36/bio-gltf
+# @building-in-one/bio-gltf
 
 glTF 2.0 / GLB 交换格式：**导入为 `ArchDocument` v2、导出为 GLB 字节**。
 只做格式转换，不碰 UI / HTTP；上层（cad3d、服务层）拿同一对同步函数。
 
 ```ts
-import { importGltf, exportGltf } from '@zhuoju36/bio-gltf'
+import { importGltf, exportGltf } from '@building-in-one/bio-gltf'
 
 const { document, warnings } = importGltf(bytes)   // GLB 或 glTF JSON → ArchDocument v2
 const { bytes: out, mimeType } = exportGltf(document) // ArchDocument v2 → GLB
@@ -117,7 +117,7 @@ POINTS 对象与 LINES 顶点坐标完全重合时，折线复用该点对象（
 
 | 依赖 | 版本 | 许可 | 说明 |
 |---|---|---|---|
-| [`@zhuoju36/bio-geo`](../bio-geo) | workspace | MIT（本仓库） | 只取 `ArchDocument` 契约、`sampleCurve`、`encodeMesh`、校验器 |
+| [`@building-in-one/bio-geo`](../bio-geo) | workspace | MIT（本仓库） | 只取 `ArchDocument` 契约、`sampleCurve`、`encodeMesh`、校验器 |
 
 未使用 `three`、`@gltf-transform/core` 或任何 glTF 解析库；base64 解码为
 `src/base64.ts` 的纯 JS 实现（与 `bio-geo` 同口径：非法字符返回

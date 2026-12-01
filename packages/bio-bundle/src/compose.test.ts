@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { PluginManifest, ProfileLayer } from '@zhuoju36/bio-core'
+import type { PluginManifest, ProfileLayer } from '@building-in-one/bio-core'
 
 import type {
   BioBundleExtends,
@@ -18,12 +18,12 @@ import type {
 } from './types.ts'
 import { composeBundles } from './compose.ts'
 
-const AI_LAYER_ID = '@zhuoju36/bio-bundle-ai'
-const CAD_LAYER_ID = '@zhuoju36/bio-bundle-arch'
-const OFFICE_LAYER_ID = '@zhuoju36/bio-bundle-office'
+const AI_LAYER_ID = '@building-in-one/bio-bundle-ai'
+const CAD_LAYER_ID = '@building-in-one/bio-bundle-arch'
+const OFFICE_LAYER_ID = '@building-in-one/bio-bundle-office'
 
 function plugin(id: string, extra: Partial<PluginManifest> = {}): PluginManifest {
-  return { id, entry: `@zhuoju36/${id}`, ...extra }
+  return { id, entry: `@building-in-one/${id}`, ...extra }
 }
 
 function layer(bundle: string, manifests: readonly PluginManifest[]): ProfileLayer {
@@ -169,28 +169,28 @@ test('compose：addon 按 order 升序叠加，未声明时按输入顺序', () 
   const late = addon({
     id: 'late-addon',
     order: 20,
-    layers: [layer('@zhuoju36/bio-bundle-late', [plugin('bio-plugin-late')])],
+    layers: [layer('@building-in-one/bio-bundle-late', [plugin('bio-plugin-late')])],
   })
   const early = addon({
     id: 'early-addon',
     order: -5,
-    layers: [layer('@zhuoju36/bio-bundle-early', [plugin('bio-plugin-early')])],
+    layers: [layer('@building-in-one/bio-bundle-early', [plugin('bio-plugin-early')])],
   })
 
   const ordered = composeBundles({ base: base(), addons: [late, early] })
   assert.deepEqual(ordered.applied, ['arch-scheme', 'early-addon', 'late-addon'])
   assert.deepEqual(
     ordered.profile?.layers.map((entry) => entry.bundle),
-    [AI_LAYER_ID, CAD_LAYER_ID, '@zhuoju36/bio-bundle-early', '@zhuoju36/bio-bundle-late'],
+    [AI_LAYER_ID, CAD_LAYER_ID, '@building-in-one/bio-bundle-early', '@building-in-one/bio-bundle-late'],
   )
 
   const implicitA = addon({
     id: 'a-addon',
-    layers: [layer('@zhuoju36/bio-bundle-a', [plugin('bio-plugin-a')])],
+    layers: [layer('@building-in-one/bio-bundle-a', [plugin('bio-plugin-a')])],
   })
   const implicitB = addon({
     id: 'b-addon',
-    layers: [layer('@zhuoju36/bio-bundle-b', [plugin('bio-plugin-b')])],
+    layers: [layer('@building-in-one/bio-bundle-b', [plugin('bio-plugin-b')])],
   })
   const inputOrder = composeBundles({ base: base(), addons: [implicitB, implicitA] })
   assert.deepEqual(inputOrder.applied, ['arch-scheme', 'b-addon', 'a-addon'])
@@ -256,11 +256,11 @@ test('compose：重复 layer id 拒绝（未声明 overrides）', () => {
 test('compose：两个 addon 之间的 layer id 重复也拒绝', () => {
   const first = addon({
     id: 'first-addon',
-    layers: [layer('@zhuoju36/bio-bundle-shared', [plugin('bio-plugin-first')])],
+    layers: [layer('@building-in-one/bio-bundle-shared', [plugin('bio-plugin-first')])],
   })
   const second = addon({
     id: 'second-addon',
-    layers: [layer('@zhuoju36/bio-bundle-shared', [plugin('bio-plugin-second')])],
+    layers: [layer('@building-in-one/bio-bundle-shared', [plugin('bio-plugin-second')])],
   })
   const composition = composeBundles({ base: base(), addons: [first, second] })
 
@@ -299,8 +299,8 @@ test('compose：overrides 指向不存在的 layer 拒绝', () => {
     base: base(),
     addons: [
       addon({
-        layers: [layer('@zhuoju36/bio-bundle-nope', [plugin('bio-plugin-nope')])],
-        overrides: ['@zhuoju36/bio-bundle-nope'],
+        layers: [layer('@building-in-one/bio-bundle-nope', [plugin('bio-plugin-nope')])],
+        overrides: ['@building-in-one/bio-bundle-nope'],
         permissions: ['profile.override'],
       }),
     ],
@@ -407,7 +407,7 @@ test('compose：bundle id 重复拒绝', () => {
     base: base(),
     addons: [
       addon({ id: 'same-addon' }),
-      addon({ id: 'same-addon', layers: [layer('@zhuoju36/bio-bundle-x', [plugin('x')])] }),
+      addon({ id: 'same-addon', layers: [layer('@building-in-one/bio-bundle-x', [plugin('x')])] }),
     ],
   })
 
@@ -487,12 +487,12 @@ test('compose：lock 确定性（同一输入逐字节一致；显式 order 下�
   const early = addon({
     id: 'early-addon',
     order: 1,
-    layers: [layer('@zhuoju36/bio-bundle-early', [plugin('bio-plugin-early')])],
+    layers: [layer('@building-in-one/bio-bundle-early', [plugin('bio-plugin-early')])],
   })
   const late = addon({
     id: 'late-addon',
     order: 2,
-    layers: [layer('@zhuoju36/bio-bundle-late', [plugin('bio-plugin-late')])],
+    layers: [layer('@building-in-one/bio-bundle-late', [plugin('bio-plugin-late')])],
   })
 
   const first = composeBundles({ base: base(), addons: [early, late] })

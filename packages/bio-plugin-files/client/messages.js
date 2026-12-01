@@ -12,7 +12,7 @@
  * 服务端的 `WORKSPACE_FILES_MAX_ENTRIES` 同值，两边一起改。
  */
 
-import { registerCatalog } from '@zhuoju36/bio-i18n'
+import { registerCatalog } from '@building-in-one/bio-i18n'
 
 /** 文件管理器词条：locale → key → 文案。 */
 export const filesMessages = {

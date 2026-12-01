@@ -1,5 +1,5 @@
 {
-  "name": "@zhuoju36/bio-plugin-files",
+  "name": "@building-in-one/bio-plugin-files",
   "version": "0.1.0",
   "private": true,
   "description": "文件管理器（只读）：右栏展示工作区目录与文件，不做任何写操作",
@@ -34,7 +34,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
-    "@zhuoju36/bio-i18n": "workspace:*"
+    "@building-in-one/bio-i18n": "workspace:*"
   },
   "peerDependencies": {
     "cordis": "^4.0.0-rc.13"

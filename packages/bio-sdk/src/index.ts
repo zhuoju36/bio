@@ -1,14 +1,14 @@
 /**
- * `@zhuoju36/bio-sdk` —— 插件唯一需要依赖的包。
+ * `@building-in-one/bio-sdk` —— 插件唯一需要依赖的包。
  *
- * 插件作者应当**只**依赖本包，而不是 `cordis` 或 `@zhuoju36/bio-host`：
+ * 插件作者应当**只**依赖本包，而不是 `cordis` 或 `@building-in-one/bio-host`：
  *
- *  - 平台契约（`@zhuoju36/bio-core`）在此转出，插件无需了解其包名；
+ *  - 平台契约（`@building-in-one/bio-core`）在此转出，插件无需了解其包名；
  *  - 运行时所需的最小 Cordis 表面（`Service`、`Context`…）在此转出；
  *  - 平台门面服务类型（`BioService`）在此转出。
  *
  * 这样做的意义在于 **ADR-0002**：Cordis 尚处 RC、上游明说 API 可能变动。
- * 当 Cordis 升级时，只需在本包与 `@zhuoju36/bio-host` 内消化变更，
+ * 当 Cordis 升级时，只需在本包与 `@building-in-one/bio-host` 内消化变更，
  * 插件代码不受影响——前提是插件没有直接依赖 `cordis`。
  */
 
@@ -27,7 +27,7 @@ export type { Component, Context, Fiber } from 'cordis'
  * 也就不会依赖 Cordis 的模块标识符（该标识符将来可能变）：
  *
  * ```ts
- * declare module '@zhuoju36/bio-sdk' {
+ * declare module '@building-in-one/bio-sdk' {
  *   interface PluginContext {
  *     hello?: HelloService
  *   }
@@ -52,7 +52,7 @@ export function pluginContext(ctx: Context): PluginContext {
 
 /* ── 平台契约 ───────────────────────────────────────────────────── */
 
-export * from '@zhuoju36/bio-core'
+export * from '@building-in-one/bio-core'
 
 /* ── 平台门面 ───────────────────────────────────────────────────── */
 
@@ -61,10 +61,10 @@ export {
   CONTRACT_VERSION,
   HOST_VERSION,
   PLATFORM_CAPABILITIES,
-} from '@zhuoju36/bio-host'
-export type { BioOptions, PlatformCapability } from '@zhuoju36/bio-host'
+} from '@building-in-one/bio-host'
+export type { BioOptions, PlatformCapability } from '@building-in-one/bio-host'
 
 /* ── 宿主装配（插件通常不需要；写示例或嵌入宿主时用） ─────────────── */
 
-export { createHost, usePlugin } from '@zhuoju36/bio-host'
-export type { Host, HostOptions } from '@zhuoju36/bio-host'
+export { createHost, usePlugin } from '@building-in-one/bio-host'
+export type { Host, HostOptions } from '@building-in-one/bio-host'

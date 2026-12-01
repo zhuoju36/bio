@@ -3,11 +3,11 @@ import { test } from 'node:test'
 
 import { Context, Service } from 'cordis'
 
-import { newGuid } from '@zhuoju36/bio-sdk'
+import { newGuid } from '@building-in-one/bio-sdk'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   AnalysisModel,
   MaterialDef,
@@ -15,8 +15,8 @@ import type {
   FrameSectionDef,
   SolveResult,
   StructSolverService,
-} from '@zhuoju36/bio-struct-analysis'
-import { FemrsSolverPlugin } from '@zhuoju36/bio-struct-solver-femrs'
+} from '@building-in-one/bio-struct-analysis'
+import { FemrsSolverPlugin } from '@building-in-one/bio-struct-solver-femrs'
 
 import structWorkbenchPlugin from './index.ts'
 import type { AnalysisRun, StructDocumentChangedPayload } from './services.ts'

@@ -13,8 +13,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { CaseStatus } from '@zhuoju36/bio-struct-analysis'
-import type { AnalysisRun } from '@zhuoju36/bio-plugin-struct-workbench'
+import type { CaseStatus } from '@building-in-one/bio-struct-analysis'
+import type { AnalysisRun } from '@building-in-one/bio-plugin-struct-workbench'
 
 import { caseResultsRequest } from './case-results.ts'
 

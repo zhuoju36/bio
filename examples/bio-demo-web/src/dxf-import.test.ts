@@ -18,12 +18,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { newGuid } from '@zhuoju36/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
-import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
-import { createDraftService, createMemoryBackend } from '@zhuoju36/bio-draft'
-import type { DraftDocument, DraftEntity } from '@zhuoju36/bio-draft'
-import { StructModelStore } from '@zhuoju36/bio-struct-model'
+import { newGuid } from '@building-in-one/bio-core'
+import { CONVENTIONS, FORMAT_VERSION } from '@building-in-one/bio-struct-analysis'
+import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
+import { createDraftService, createMemoryBackend } from '@building-in-one/bio-draft'
+import type { DraftDocument, DraftEntity } from '@building-in-one/bio-draft'
+import { StructModelStore } from '@building-in-one/bio-struct-model'
 import {
   MAX_DXF_BYTES,
   dxfImportRequest,

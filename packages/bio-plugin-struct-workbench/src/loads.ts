@@ -47,7 +47,7 @@ import {
   nodeKey,
   StructSpecializationRegistry,
   validateProjectDocument,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   CombinationCategory,
   CombinationKind,
@@ -60,8 +60,8 @@ import type {
   Point3,
   ProjectDocument,
   StagedConstructionStage,
-} from '@zhuoju36/bio-struct-analysis'
-import type { SplitMemberResult, StructModelStore } from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-struct-analysis'
+import type { SplitMemberResult, StructModelStore } from '@building-in-one/bio-struct-model'
 
 /**
  * 本模块**真正用到**的服务面（`ctx.structAnalysis` 与测试替身都满足）。

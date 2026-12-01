@@ -1,6 +1,6 @@
-import { composeBundles } from '@zhuoju36/bio-bundle'
-import { ARCH_SCHEME_BUNDLE } from '@zhuoju36/bio-bundle-arch-scheme'
-import type { BioProfile } from '@zhuoju36/bio-core'
+import { composeBundles } from '@building-in-one/bio-bundle'
+import { ARCH_SCHEME_BUNDLE } from '@building-in-one/bio-bundle-arch-scheme'
+import type { BioProfile } from '@building-in-one/bio-core'
 
 /**
  * 演示用的专业 profile。
@@ -16,11 +16,11 @@ import type { BioProfile } from '@zhuoju36/bio-core'
 
 /** CAD 基线：只被 `cad-only` 装配（ADR-0011 的"零号专业"）。 */
 const CAD_BASELINE = {
-  bundle: '@zhuoju36/bio-bundle-cad',
+  bundle: '@building-in-one/bio-bundle-cad',
   manifests: [
     {
       id: 'bio-plugin-cad',
-      entry: '@zhuoju36/bio-plugin-cad',
+      entry: '@building-in-one/bio-plugin-cad',
       name: '图纸',
       trustLevel: 'official' as const,
       provides: ['cad'],
@@ -45,11 +45,11 @@ const CAD_BASELINE = {
  * （P230）。两处内容必须一致，由 `profile-bundle.test.ts` 钉住。
  */
 const AI_LAYER = {
-  bundle: '@zhuoju36/bio-bundle-ai',
+  bundle: '@building-in-one/bio-bundle-ai',
   manifests: [
     {
       id: 'bio-plugin-ai',
-      entry: '@zhuoju36/bio-plugin-ai',
+      entry: '@building-in-one/bio-plugin-ai',
       name: 'AI 助手',
       trustLevel: 'official' as const,
       provides: ['ai'],
@@ -73,11 +73,11 @@ const AI_LAYER = {
  * 那两个方法已在 T7c 删除——派生归 `StructModelStore`，求解归 `ctx.structAnalysis`。
  */
 const STRUCT_LAYER = {
-  bundle: '@zhuoju36/bio-bundle-struct',
+  bundle: '@building-in-one/bio-bundle-struct',
   manifests: [
     {
       id: 'bio-plugin-struct-workbench',
-      entry: '@zhuoju36/bio-plugin-struct-workbench',
+      entry: '@building-in-one/bio-plugin-struct-workbench',
       name: '结构工作台',
       trustLevel: 'official' as const,
       // 装配根一次提供四张表/编排服务；能力插件只 inject + register。
@@ -107,7 +107,7 @@ const STRUCT_LAYER = {
     },
     {
       id: 'bio-plugin-struct-multistory',
-      entry: '@zhuoju36/bio-plugin-struct-multistory',
+      entry: '@building-in-one/bio-plugin-struct-multistory',
       name: '多高层特化',
       trustLevel: 'official' as const,
       // 特化只登记分组种类与体系指标，不参与派生（ADR-0017 §一§四）。
@@ -117,7 +117,7 @@ const STRUCT_LAYER = {
     },
     {
       id: 'bio-plugin-struct',
-      entry: '@zhuoju36/bio-plugin-struct',
+      entry: '@building-in-one/bio-plugin-struct',
       name: '结构（提取）',
       trustLevel: 'official' as const,
       provides: ['struct'],
@@ -132,7 +132,7 @@ const STRUCT_LAYER = {
     },
     {
       id: 'bio-plugin-struct-tools',
-      entry: '@zhuoju36/bio-plugin-struct-tools',
+      entry: '@building-in-one/bio-plugin-struct-tools',
       name: '结构工具表',
       trustLevel: 'official' as const,
       // 只登记工具（ADR-0016），不提供业务服务：依赖编排服务，不依赖求解器。
@@ -142,7 +142,7 @@ const STRUCT_LAYER = {
     },
     {
       id: 'bio-plugin-steel-design',
-      entry: '@zhuoju36/bio-plugin-steel-design',
+      entry: '@building-in-one/bio-plugin-steel-design',
       name: '钢结构设计',
       trustLevel: 'official' as const,
       // 只提供设计参数/验算服务（sidecar 不写基础文档）；读 workbench 的只读结果。
@@ -154,7 +154,7 @@ const STRUCT_LAYER = {
     },
     {
       id: 'bio-plugin-files',
-      entry: '@zhuoju36/bio-plugin-files',
+      entry: '@building-in-one/bio-plugin-files',
       name: '文件管理器',
       trustLevel: 'official' as const,
       // 纯客户端面板插件：服务端不注册任何能力，数据来自 server.ts 的只读
@@ -191,7 +191,7 @@ export const CAD_ONLY_PROFILE: BioProfile = {
 /**
  * 建筑方案：**由官方 base bundle 组合**（P230）。
  *
- * `@zhuoju36/bio-bundle-arch-scheme` 是清单的单一事实来源：层顺序（AI →
+ * `@building-in-one/bio-bundle-arch-scheme` 是清单的单一事实来源：层顺序（AI →
  * 三维 CAD）、manifest 字段、描述都在包里；这里只调用通用组合器，不再手写
  * `CAD3D_LAYER` / `ARCH_SCHEME_PROFILE`。官方 profile 与第三方 addon 因此走
  * **同一条组合路径**——官方身份不构成隐式特权。

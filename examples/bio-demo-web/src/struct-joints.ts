@@ -12,8 +12,8 @@
  * "有哪些节点、谁引用它、锚了哪些支座/结点荷载"。
  */
 
-import { memberAnchorPoints, nodeKey } from '@zhuoju36/bio-struct-analysis'
-import type { MemberEnd, Point3, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import { memberAnchorPoints, nodeKey } from '@building-in-one/bio-struct-analysis'
+import type { MemberEnd, Point3, ProjectDocument } from '@building-in-one/bio-struct-analysis'
 
 /** 一个构件在某个节点上的引用明细。 */
 export interface JointMemberReference {

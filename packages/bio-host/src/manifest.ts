@@ -3,8 +3,8 @@ import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, resolve as resolvePath } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import { TRUST_LEVELS, satisfies } from '@zhuoju36/bio-core'
-import type { PluginManifest, TrustLevel } from '@zhuoju36/bio-core'
+import { TRUST_LEVELS, satisfies } from '@building-in-one/bio-core'
+import type { PluginManifest, TrustLevel } from '@building-in-one/bio-core'
 
 import { CONTRACT_VERSION } from './services.ts'
 import type { Host } from './host.ts'

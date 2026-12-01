@@ -55,7 +55,7 @@ const fakeWindow = {
 
 const { createWorkspaceOpener } = await import('../public/struct-workspace-open.js')
 const { store, installResultNotice } = await import(
-  '@zhuoju36/bio-plugin-struct/client/store.js'
+  '@building-in-one/bio-plugin-struct/client/store.js'
 )
 
 interface StructStoreView {

@@ -32,13 +32,13 @@
  * profile 照常启动，只有这条命令返回 503 并说明怎么构建 / 怎么配。
  */
 
-import { createDraftNodeBackend, createDraftService } from '@zhuoju36/bio-draft'
-import type { DraftDocument } from '@zhuoju36/bio-draft'
+import { createDraftNodeBackend, createDraftService } from '@building-in-one/bio-draft'
+import type { DraftDocument } from '@building-in-one/bio-draft'
 import {
   StructSpecializationRegistry,
   allocateEntityId,
   validateProjectDocument,
-} from '@zhuoju36/bio-struct-analysis'
+} from '@building-in-one/bio-struct-analysis'
 import type {
   DocumentIssue,
   DocumentLink,
@@ -46,10 +46,10 @@ import type {
   Point3,
   ProjectDocument,
   SixDof,
-} from '@zhuoju36/bio-struct-analysis'
-import { DxfRulesError, planDxfImport } from '@zhuoju36/bio-struct-from-draft'
-import type { DxfImportPlan, DxfImportRules } from '@zhuoju36/bio-struct-from-draft'
-import type { StructModelStore } from '@zhuoju36/bio-struct-model'
+} from '@building-in-one/bio-struct-analysis'
+import { DxfRulesError, planDxfImport } from '@building-in-one/bio-struct-from-draft'
+import type { DxfImportPlan, DxfImportRules } from '@building-in-one/bio-struct-from-draft'
+import type { StructModelStore } from '@building-in-one/bio-struct-model'
 
 import { resolveDxfModule } from './dxf-module.ts'
 

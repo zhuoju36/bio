@@ -143,7 +143,7 @@ Enter/Space、Esc）、右键菜单、夹点/框选/捕捉/正交/撤销重做/F
 | `bio-plugin-cad` | `ribbon-commands.test.js` 8 项（id/页签/分组/title/icon/hint/size/order、checked、enabled、无视口、run 映射、profile gating、构造错误）；`apply-ribbon.test.js` 3 项（cad-only 装配、struct 不注册、老宿主告警）；`viewport.smoke.test.js` +1（`executeCommand`/`commandState`/状态事件） |
 | `pnpm typecheck` | 通过（含 21 个 test tsconfig 检查） |
 | `pnpm build` | 通过 |
-| i18n 覆盖率 | **63.7%**（门槛 63.3%）；CAD 新增文案进 `client/messages.js`（命名空间 `cad`），`bio-plugin-cad` 增加 `@zhuoju36/bio-i18n` workspace 依赖 |
+| i18n 覆盖率 | **63.7%**（门槛 63.3%）；CAD 新增文案进 `client/messages.js`（命名空间 `cad`），`bio-plugin-cad` 增加 `@building-in-one/bio-i18n` workspace 依赖 |
 
 真机 `p90-acceptance.mjs` **50 / 50**：
 

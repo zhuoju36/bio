@@ -29,7 +29,7 @@ import type {
   SolidBBox,
   SolidRay,
   TessellationOptions,
-} from '@zhuoju36/bio-solid'
+} from '@building-in-one/bio-solid'
 
 import {
   createGeoShapeService,

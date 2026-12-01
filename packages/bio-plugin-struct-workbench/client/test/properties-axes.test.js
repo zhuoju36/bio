@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { SUPPORT_PRESET_FIXED } from '@zhuoju36/bio-struct-analysis'
+import { SUPPORT_PRESET_FIXED } from '@building-in-one/bio-struct-analysis'
 
 import { t } from '../i18n.js'
 import {

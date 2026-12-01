@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { getLocale, setLocale } from '@zhuoju36/bio-i18n'
+import { getLocale, setLocale } from '@building-in-one/bio-i18n'
 
 import {
   LOCALE_STORAGE_KEY,

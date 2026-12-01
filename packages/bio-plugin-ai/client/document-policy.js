@@ -32,7 +32,7 @@
  * **调用方**给自己划的边界：模型能做的事必须能一句话解释、能一步撤销。
  */
 
-import { AI_SOLVE_BLOCKED_REASON, isAiSolveTool } from '@zhuoju36/bio-core'
+import { AI_SOLVE_BLOCKED_REASON, isAiSolveTool } from '@building-in-one/bio-core'
 
 /** 允许修改文档的命名空间。 */
 const DOCUMENT_NAMESPACES = ['cad', 'struct']

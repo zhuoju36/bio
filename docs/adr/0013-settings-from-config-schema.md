@@ -135,7 +135,7 @@ BiO 有自己的 `composeProfile` + `loadPlugins`，**两套条目模型并列�
 | cordis 接受性验证 | ✅ 已实测（4 个集成测试） |
 | 表单描述 `describe()`（JSON 可序列化） | ✅ 已实现 |
 | `volatile` 查询 `isVolatile()` | ✅ 已实现 |
-| `ctx.settings` 服务（describe/update/mutate/revision） | ✅ 已实现（`@zhuoju36/bio-settings`，20 个测试） |
+| `ctx.settings` 服务（describe/update/mutate/revision） | ✅ 已实现（`@building-in-one/bio-settings`，20 个测试） |
 | 按路径编辑 `mutate` | ✅ 已实现 |
 | 文件持久化（`~/.bio/settings/<ns>.json`） | ✅ 已实现（临时文件 + 改名，不留半截 JSON） |
 | 设置 UI（导航 + 内容栏，schema 派生表单） | ✅ 已实现（`bio-ui` 的 `renderConfigForm`） |
