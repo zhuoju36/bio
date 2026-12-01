@@ -998,3 +998,66 @@ test('P311 /compact：超预算时保留最近 2 轮、输出 before/after 与�
   assert.ok(!lastSynced.some((message) => typeof message.content === 'string' && message.content.startsWith('a')),
     '最旧一轮已从会话快照移除')
 })
+
+test('DSH runtime：tail 动静分离、实测 token/缓存透传与 compactAsync 语义摘要', async () => {
+  const appended = []
+  let objectCount = 1
+  const session = {
+    append: async (events) => {
+      appended.push(...events)
+      return null
+    },
+    syncMessages: () => {},
+    stop: async () => ({ ok: true }),
+  }
+  const { runtime, requests, events } = harness({
+    handler: async () => ({
+      message: { role: 'assistant', content: `回复 ${objectCount++}` },
+      finishReason: 'stop',
+      usage: { promptTokens: 1000, completionTokens: 30, cacheHitTokens: 800, cacheMissTokens: 200 },
+    }),
+    runtimeOptions: {
+      session,
+      contextPlacement: 'tail',
+      getContext: () => ({
+        workspaceName: 'portal-frame',
+        selectionCount: objectCount,
+      }),
+    },
+  })
+
+  await runtime.submit(`r1 ${'x'.repeat(9000)}`)
+  await runtime.whenSettled()
+  await runtime.submit(`r2 ${'y'.repeat(9000)}`)
+  await runtime.whenSettled()
+  await runtime.submit(`r3 ${'z'.repeat(9000)}`)
+  await runtime.whenSettled()
+
+  const sys0 = requests[0].request.messages[0].content
+  const sys1 = requests[1].request.messages[0].content
+  assert.equal(sys0, sys1, 'contextPlacement=tail 下静态 system 在多轮之间保持逐字一致')
+  assert.equal(sys0.includes('【动态上下文】\n<untrusted_context>'), false)
+  assert.match(requests[1].request.messages.at(-1).content, /【动态上下文】\n<untrusted_context>/)
+
+  const usage = runtime.contextUsage()
+  assert.equal(usage.measuredPromptTokens, 1000)
+  assert.equal(usage.cacheHitTokens, 800)
+  assert.equal(usage.cacheHitPercent, 80)
+
+  const finishedAudit = appended.filter((item) => item.type === 'turn_finished').at(-1)
+  assert.deepEqual(finishedAudit?.data?.usage, {
+    promptTokens: 1000,
+    completionTokens: 30,
+    cacheHitTokens: 800,
+    cacheMissTokens: 200,
+  })
+  assert.equal(finishedAudit?.data?.context?.placement, 'tail')
+
+  // compactAsync：语义摘要优先，失败自动回退确定性摘要
+  const compacted = await runtime.compactAsync({
+    summarize: async () => '已建 H400x200 截面与 DEAD 恒载。',
+  })
+  assert.equal(compacted.status, 'compacted')
+  assert.match(compacted.summary, /已建 H400x200 截面/)
+  assert.ok(events.some((e) => e.type === 'context_compacted'))
+})

@@ -370,6 +370,25 @@ export function buildDomainSystemPrompt(parts = {}) {
 }
 
 /**
+ * 动静分离的系统提示词构造（对齐 DSH Prefix KV-Cache 工程实践）。
+ *
+ * 将跨步/跨轮不变的静态规则（base + rules + domain + role + untrusted 边界）
+ * 固定在 `staticSystemPrompt`，将每步会变化的动态上下文与历史摘要放入
+ * `tailContextMessage`，使前缀缓存得以跨多轮连续命中。
+ *
+ * @param {object} parts 同 {@link buildDomainSystemPrompt}
+ * @returns {{ staticSystemPrompt: string, tailContextMessage: string }}
+ */
+export function buildSplitSystemPrompt(parts = {}) {
+  const source = parts !== null && typeof parts === 'object' ? parts : {}
+  const domainPrompt = selectDomainPrompt(source)
+  return {
+    staticSystemPrompt: assembleStaticParts(domainPrompt, source),
+    tailContextMessage: assembleTailContextParts(source),
+  }
+}
+
+/**
  * 结构领域专用拼装（保留给既有测试 / 外部调用）。
  *
  * 刻意不按 profile 改变：直接显式调用本函数的调用方要的就是结构领域段；
@@ -407,18 +426,28 @@ export const UNTRUSTED_DATA_RULE = [
  * 已经过 `sanitizeRulesText`（控制字符 / 伪装 system 标签），不会提前闭合后面的
  * 数据区。
  */
-function assembleSystemPrompt(domainPrompt, source) {
-  const text = (value) => (typeof value === 'string' && value.trim() !== '' ? value.trim() : '')
-  const dynamic = text(source.dynamicContext)
+function cleanPromptText(value) {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : ''
+}
+
+function assembleStaticParts(domainPrompt, source) {
+  return [
+    cleanPromptText(source.basePrompt),
+    cleanPromptText(source.rulesPrompt),
+    domainPrompt,
+    cleanPromptText(source.rolePrompt),
+    UNTRUSTED_DATA_RULE,
+  ]
+    .filter((part) => part !== '')
+    .join('\n\n')
+}
+
+function assembleTailContextParts(source) {
+  const dynamic = cleanPromptText(source.dynamicContext)
   // 历史压缩摘要独立成段：模型要能分辨“这是被省略的旧对话”，而不是把摘要
   // 当成当前文档事实。空摘要整段省略。
-  const historyNote = text(source.historyNote)
+  const historyNote = cleanPromptText(source.historyNote)
   return [
-    text(source.basePrompt),
-    text(source.rulesPrompt),
-    domainPrompt,
-    text(source.rolePrompt),
-    UNTRUSTED_DATA_RULE,
     // 历史摘要来自用户/模型历史，同样不可信：只截短并包进数据区，不原样
     // 当作系统事实；被省略轮次的用户原话可能自带注入文本。
     historyNote === '' ? '' : wrapUntrustedContext(historyNote, { maxChars: 1200 }),
@@ -426,6 +455,12 @@ function assembleSystemPrompt(domainPrompt, source) {
       ? ''
       : `【动态上下文】\n${wrapUntrustedContext(dynamic, { maxChars: UNTRUSTED_CONTEXT_MAX_CHARS })}`,
   ]
+    .filter((part) => part !== '')
+    .join('\n\n')
+}
+
+function assembleSystemPrompt(domainPrompt, source) {
+  return [assembleStaticParts(domainPrompt, source), assembleTailContextParts(source)]
     .filter((part) => part !== '')
     .join('\n\n')
 }

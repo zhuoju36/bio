@@ -109,6 +109,7 @@ export async function consumeChatStream(response, options = {}) {
   let failure = null
   let toolCalls = []
   let finishReason = ''
+  let usage
   const handle = (event) => {
     if (onEvent !== undefined) {
       try {
@@ -132,9 +133,11 @@ export async function consumeChatStream(response, options = {}) {
         break
       case 'step_end':
         if (typeof event.finishReason === 'string') finishReason = event.finishReason
+        if (event.usage !== null && typeof event.usage === 'object') usage = event.usage
         break
       case 'done': {
         const message = event.message
+        if (event.usage !== null && typeof event.usage === 'object') usage = event.usage
         reply = {
           message:
             message !== null && typeof message === 'object'
@@ -144,6 +147,7 @@ export async function consumeChatStream(response, options = {}) {
             typeof event.finishReason === 'string' && event.finishReason !== ''
               ? event.finishReason
               : finishReason || 'stop',
+          ...(usage === undefined ? {} : { usage }),
         }
         break
       }

@@ -58,10 +58,13 @@ import {
   TOOL_RESULT_BUDGET,
   boundedToolPayload,
   codePointLength,
+  compactHistory,
   contextUsageOf,
   historyNoteOf,
+  isContextOverflowError,
   messagesChars,
   modelHistoryOf,
+  normalizeUsageSnapshot,
   trimHistory,
 } from './context-budget.js'
 import {
@@ -581,8 +584,12 @@ export function createAgent(options) {
     typeof options.buildSystemPrompt === 'function'
       ? options.buildSystemPrompt
       : () => staticPrompt
+  const contextPlacement = options.contextPlacement === 'tail' ? 'tail' : 'system'
+  const buildTailContext =
+    typeof options.buildTailContext === 'function' ? options.buildTailContext : null
   const toolBudget = options.toolResultBudget ?? TOOL_RESULT_BUDGET
   const historyBudget = options.historyBudget ?? HISTORY_BUDGET
+  const MAX_OVERFLOW_RECOVERIES = 2
 
   /** 当前 turn 的状态（停止检查、steer 注入、消息历史都在这里）。 */
   let session = null
@@ -762,6 +769,25 @@ export function createAgent(options) {
     return null
   }
 
+  const emitContextUsage = (state, systemChars, sentHistoryChars) => {
+    const storedHistoryChars = messagesChars(state.messages.slice(1))
+    const budgetChars =
+      Number.isInteger(historyBudget?.maxChars) && historyBudget.maxChars > 0
+        ? historyBudget.maxChars
+        : HISTORY_BUDGET.maxChars
+    state.onEvent({
+      type: 'context_usage',
+      ...contextUsageOf({
+        systemChars,
+        historyChars: storedHistoryChars,
+        budgetChars,
+        ...(state.lastUsage === undefined ? {} : { measured: state.lastUsage }),
+      }),
+      droppedTurns: state.droppedTurns,
+      sentHistoryChars,
+    })
+  }
+
   /**
    * 每次模型调用前的上下文刷新：重建 system、按预算裁剪**请求副本**。
    *
@@ -770,43 +796,41 @@ export function createAgent(options) {
    * 仍是完整历史，会话快照与下一轮上下文不会因为一次预算裁剪而丢轮次。
    *
    * 裁剪以“轮”为单位（见 `context-budget.js`），当前 turn 不会被拆开；
-   * 被省略的轮次把摘要回填到系统提示。
+   * 被省略的轮次把摘要回填到系统提示（或在 `tail` 模式下作为尾随上下文注入，
+   * 保证前缀 KV-Cache 稳定命中）。
    *
-   * @returns 本次请求的消息数组（system + 裁剪后的历史）
+   * @returns 本次请求的消息数组（system + 裁剪后的历史 [+ 可选尾随上下文]）
    */
-  const refreshPrompt = (state) => {
-    const trimmed = trimHistory(state.messages.slice(1), historyBudget)
+  const refreshPrompt = (state, budgetOverride) => {
+    const activeBudget = budgetOverride ?? state.effectiveHistoryBudget ?? historyBudget
+    const trimmed = trimHistory(state.messages.slice(1), activeBudget)
     if (trimmed.summary !== '') state.historySummary = trimmed.summary
     const historyChars = messagesChars(trimmed.messages)
     const summary = historyNoteOf(state.historySummary)
     state.droppedTurns = trimmed.droppedTurns
+    const promptInfo = {
+      step: state.steps,
+      droppedTurns: trimmed.droppedTurns,
+      historyChars,
+      summary,
+    }
     state.messages[0] = {
       role: 'system',
-      content: buildSystemPrompt({
-        step: state.steps,
-        droppedTurns: trimmed.droppedTurns,
-        historyChars,
-        summary,
-      }),
+      content: buildSystemPrompt(promptInfo),
     }
+    const tailText =
+      contextPlacement === 'tail' && buildTailContext !== null ? buildTailContext(promptInfo) : ''
+    const cleanTail = typeof tailText === 'string' && tailText.trim() !== '' ? tailText.trim() : ''
     // P311：把“当前保存的历史 + system 提示”字符数交给界面做占用显示。
-    // 历史用**未裁剪**的存储量（`/compact` 与 P273 自动裁剪都会让它下降），
-    // 不是这次请求里按预算裁过的副本；字符口径，不是 tokenizer。
-    const systemChars = codePointLength(state.messages[0].content)
-    const storedHistoryChars = messagesChars(state.messages.slice(1))
-    state.onEvent({
-      type: 'context_usage',
-      ...contextUsageOf({
-        systemChars,
-        historyChars: storedHistoryChars,
-        budgetChars:
-          Number.isInteger(historyBudget?.maxChars) && historyBudget.maxChars > 0
-            ? historyBudget.maxChars
-            : HISTORY_BUDGET.maxChars,
-      }),
-      droppedTurns: trimmed.droppedTurns,
-      sentHistoryChars: historyChars,
-    })
+    const systemChars =
+      codePointLength(state.messages[0].content) +
+      (cleanTail === '' ? 0 : codePointLength(cleanTail))
+    state.lastSystemChars = systemChars
+    state.lastSentHistoryChars = historyChars
+    emitContextUsage(state, systemChars, historyChars)
+    if (cleanTail !== '') {
+      return [state.messages[0], ...trimmed.messages, { role: 'user', content: cleanTail }]
+    }
     return [state.messages[0], ...trimmed.messages]
   }
 
@@ -846,6 +870,39 @@ export function createAgent(options) {
     }
   }
 
+  /** 上下文超限应急压缩（DSH overflow recovery）：收紧预算并重压缩历史，至少保留最新 1 轮。 */
+  const tryRecoverOverflow = (state, attempt) => {
+    const baseMax =
+      Number.isInteger(state.effectiveHistoryBudget?.maxChars) &&
+      state.effectiveHistoryBudget.maxChars > 0
+        ? state.effectiveHistoryBudget.maxChars
+        : HISTORY_BUDGET.maxChars
+    const tightMax = Math.max(2000, Math.floor(baseMax / 2))
+    const tightToolBudget = { thresholdChars: 2048, headChars: 1024, tailChars: 512 }
+    const tightHistoryBudget = { maxChars: tightMax, minRecentTurns: 1 }
+    const beforeChars = messagesChars(state.messages.slice(1))
+    const compacted = compactHistory(state.messages.slice(1), {
+      toolBudget: tightToolBudget,
+      historyBudget: tightHistoryBudget,
+    })
+    state.effectiveHistoryBudget = tightHistoryBudget
+    if (compacted.status === 'compacted' && Array.isArray(compacted.messages)) {
+      state.messages = [state.messages[0], ...compacted.messages]
+      if (typeof compacted.summary === 'string' && compacted.summary !== '') {
+        state.historySummary = compacted.summary
+      }
+      state.onEvent({
+        type: 'context_overflow_recovery',
+        attempt,
+        beforeChars,
+        afterChars: compacted.afterChars,
+        droppedTurns: compacted.droppedTurns,
+      })
+      return true
+    }
+    return false
+  }
+
   /** 循环主体：对话 → 工具 → 再对话，直到结论或上限。 */
   const continueLoop = async (state) => {
     while (state.steps < maxSteps) {
@@ -853,25 +910,49 @@ export function createAgent(options) {
       injectSteers(state)
       state.steps += 1
       state.onEvent({ type: 'step', step: state.steps })
-      // 每步刷新 system（动态上下文）与历史预算：模型看到的“当前状态”必须
-      // 是这一步的状态，而不是 turn 开始时的那份快照。
-      const requestMessages = refreshPrompt(state)
 
-      // 传副本：调用方（或测试）拿到的请求不应该被后续 push 追改，
-      // 否则"当时发出去的是什么"会变成不可复现的问题。
-      const reply = await chat(
-        {
-          messages: [...requestMessages],
-          tools: state.schemas.length === 0 ? undefined : state.schemas,
-          ...(state.role === undefined ? {} : { role: state.role }),
-        },
-        {
-          ...(state.signal === undefined ? {} : { signal: state.signal }),
-          onDelta: (text) => {
-            if (typeof text === 'string' && text !== '') state.onEvent({ type: 'delta', text })
-          },
-        },
-      )
+      let reply
+      let overflowAttempts = 0
+      for (;;) {
+        // 每步刷新上下文与历史预算：模型看到的“当前状态”必须
+        // 是这一步的状态，而不是 turn 开始时的那份快照。
+        const requestMessages = refreshPrompt(state)
+        try {
+          // 传副本：调用方（或测试）拿到的请求不应该被后续 push 追改，
+          // 否则"当时发出去的是什么"会变成不可复现的问题。
+          reply = await chat(
+            {
+              messages: [...requestMessages],
+              tools: state.schemas.length === 0 ? undefined : state.schemas,
+              ...(state.role === undefined ? {} : { role: state.role }),
+            },
+            {
+              ...(state.signal === undefined ? {} : { signal: state.signal }),
+              onDelta: (text) => {
+                if (typeof text === 'string' && text !== '') state.onEvent({ type: 'delta', text })
+              },
+            },
+          )
+          break
+        } catch (error) {
+          if (state.signal?.aborted === true) throw error
+          if (
+            isContextOverflowError(error) &&
+            overflowAttempts < MAX_OVERFLOW_RECOVERIES &&
+            tryRecoverOverflow(state, overflowAttempts + 1)
+          ) {
+            overflowAttempts += 1
+            continue
+          }
+          throw error
+        }
+      }
+
+      const stepUsage = normalizeUsageSnapshot(reply?.usage)
+      if (stepUsage !== undefined) {
+        state.lastUsage = stepUsage
+        emitContextUsage(state, state.lastSystemChars ?? 0, state.lastSentHistoryChars ?? 0)
+      }
       if (state.signal?.aborted === true) {
         const message = reply?.message ?? reply
         const content = message?.content ?? null
@@ -896,7 +977,13 @@ export function createAgent(options) {
         const text = content ?? ''
         state.onEvent({ type: 'assistant', text })
         session = null
-        return { status: 'done', text, messages: state.messages, writesApplied: state.writesApplied }
+        return {
+          status: 'done',
+          text,
+          messages: state.messages,
+          writesApplied: state.writesApplied,
+          ...(state.lastUsage === undefined ? {} : { usage: state.lastUsage }),
+        }
       }
 
       const paused = await processCalls(state, calls)
@@ -906,7 +993,13 @@ export function createAgent(options) {
     const text = `已达到单轮 ${maxSteps} 次工具调用的上限，先停在这里。可以让我继续。`
     state.onEvent({ type: 'assistant', text })
     session = null
-    return { status: 'limit', text, messages: state.messages, writesApplied: state.writesApplied }
+    return {
+      status: 'limit',
+      text,
+      messages: state.messages,
+      writesApplied: state.writesApplied,
+      ...(state.lastUsage === undefined ? {} : { usage: state.lastUsage }),
+    }
   }
 
   return {
@@ -984,10 +1077,18 @@ export function createAgent(options) {
         role: runOptions.role,
         writesApplied: 0,
         droppedTurns: 0,
+        lastUsage: undefined,
+        effectiveHistoryBudget: undefined,
+        lastSystemChars: 0,
+        lastSentHistoryChars: 0,
         historySummary:
           typeof runOptions.historySummary === 'string' ? runOptions.historySummary : '',
       }
-      return continueLoop(session)
+      try {
+        return await continueLoop(session)
+      } finally {
+        session = null
+      }
     },
   }
 }

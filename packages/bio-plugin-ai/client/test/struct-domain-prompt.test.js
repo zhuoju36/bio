@@ -16,6 +16,7 @@ import { ROLE_PROMPTS, roleSystemPrompt } from '../roles.js'
 import {
   STRUCT_DOMAIN_PROMPT,
   buildDynamicContext,
+  buildSplitSystemPrompt,
   buildStructSystemPrompt,
 } from '../prompts/struct-domain.js'
 
@@ -141,4 +142,24 @@ test('planner / modeler / reviewer 三个角色的系统提示都含领域段（
     assert.match(assembled, /节点 joint/, `${role} 缺领域段`)
     assert.ok(assembled.includes(ROLE_PROMPTS[role]), `${role} 角色段保留`)
   }
+})
+
+test('buildSplitSystemPrompt：动静分离保证静态前缀稳定（KV-Cache 友好）', () => {
+  const first = buildSplitSystemPrompt({
+    basePrompt: '通用规则',
+    rulesPrompt: '规则包',
+    dynamicContext: '对象 1',
+    historyNote: '【历史压缩】省略 1 轮',
+  })
+  const second = buildSplitSystemPrompt({
+    basePrompt: '通用规则',
+    rulesPrompt: '规则包',
+    dynamicContext: '对象 25',
+    historyNote: '【历史压缩】省略 2 轮',
+  })
+  assert.equal(first.staticSystemPrompt, second.staticSystemPrompt, '动态变化不影响静态 system')
+  assert.equal(first.staticSystemPrompt.includes('【动态上下文】\n<untrusted_context>'), false)
+  assert.match(second.tailContextMessage, /【动态上下文】\n<untrusted_context>/)
+  assert.match(second.tailContextMessage, /对象 25/)
+  assert.match(second.tailContextMessage, /省略 2 轮/)
 })

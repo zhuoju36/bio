@@ -208,10 +208,51 @@ function formatCharCount(chars) {
 }
 
 /**
- * 上下文占用（P311）：system 提示 + 历史的字符数，对 P273 的 24k 预算取占比。
+ * 归一化模型返回的真实 token 与 KV-Cache 用量。
  *
- * 只做字符口径的估算：不调用 tokenizer，不伪造 tokenizer 结果。`available:false`
- * 表示数字不可用（界面显示 `—`），而不是“占用为 0”。
+ * @param {unknown} raw
+ * @returns {{promptTokens:number,completionTokens:number,cacheHitTokens?:number,cacheMissTokens?:number}|undefined}
+ */
+export function normalizeUsageSnapshot(raw) {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const nonNegInt = (value) =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined
+  const promptTokens = nonNegInt(raw.promptTokens ?? raw.prompt_tokens)
+  const completionTokens = nonNegInt(raw.completionTokens ?? raw.completion_tokens)
+  if (promptTokens === undefined && completionTokens === undefined) return undefined
+  const cacheHitTokens = nonNegInt(
+    raw.cacheHitTokens ?? raw.prompt_cache_hit_tokens ?? raw.prompt_tokens_details?.cached_tokens,
+  )
+  const cacheMissTokens = nonNegInt(raw.cacheMissTokens ?? raw.prompt_cache_miss_tokens)
+  return {
+    promptTokens: promptTokens ?? 0,
+    completionTokens: completionTokens ?? 0,
+    ...(cacheHitTokens === undefined ? {} : { cacheHitTokens }),
+    ...(cacheMissTokens === undefined ? {} : { cacheMissTokens }),
+  }
+}
+
+/**
+ * 判断异常是否属于“上下文超限 / 请求过长”（DSH overflow recovery 判据）。
+ *
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+export function isContextOverflowError(error) {
+  const text =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+        ? error
+        : String(error ?? '')
+  return /context[_\s-]?length[_\s-]?exceeded|maximum context length|exceeds? (?:the )?(?:model|maximum) (?:context|token)|too many tokens|reduce the length of the messages|prompt is too long|request too large|\b413\b/i.test(
+    text,
+  )
+}
+
+/**
+ * 上下文占用（P311）：system 提示 + 历史的字符数，对 P273 的 24k 预算取占比，
+ * 若有上游实测 token / KV-Cache 命中数则一并附带。
  */
 export function contextUsageOf(usage = {}) {
   const source = usage !== null && typeof usage === 'object' ? usage : {}
@@ -233,6 +274,13 @@ export function contextUsageOf(usage = {}) {
       : percent >= CONTEXT_USAGE_WARN_PERCENT
         ? 'warn'
         : 'ok'
+  const measured = normalizeUsageSnapshot(source.measured)
+  const cacheHitPercent =
+    measured !== undefined &&
+    measured.cacheHitTokens !== undefined &&
+    measured.promptTokens > 0
+      ? Math.min(100, Math.round((measured.cacheHitTokens / measured.promptTokens) * 100))
+      : undefined
   return {
     available,
     chars,
@@ -242,6 +290,15 @@ export function contextUsageOf(usage = {}) {
     percent,
     level,
     tokens: estimateTokens(chars),
+    ...(measured !== undefined && measured.promptTokens > 0
+      ? { measuredPromptTokens: measured.promptTokens }
+      : {}),
+    ...(measured !== undefined && measured.completionTokens > 0
+      ? { measuredCompletionTokens: measured.completionTokens }
+      : {}),
+    ...(measured?.cacheHitTokens !== undefined ? { cacheHitTokens: measured.cacheHitTokens } : {}),
+    ...(measured?.cacheMissTokens !== undefined ? { cacheMissTokens: measured.cacheMissTokens } : {}),
+    ...(cacheHitPercent !== undefined ? { cacheHitPercent } : {}),
   }
 }
 
@@ -347,17 +404,98 @@ export function trimHistory(messages, budget = HISTORY_BUDGET) {
   }
 }
 
-/** 被省略轮次 → 一行确定性摘要（最多列 4 轮的首句，不复制正文）。 */
+const ENTITY_HINT_KEYS = [
+  'sectionId',
+  'materialId',
+  'patternId',
+  'caseName',
+  'combinationName',
+  'memberId',
+  'objectId',
+  'id',
+  'name',
+]
+
+function sanitizeHintToken(value) {
+  if (typeof value !== 'string') return ''
+  return value
+    .replace(/[\x00-\x1f\x7f<>\x60]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 48)
+}
+
+function collectEntityRefsFromObject(node, seen, depth = 0) {
+  if (node === null || typeof node !== 'object' || depth > 3 || seen.size >= 16) return
+  if (Array.isArray(node)) {
+    for (const item of node.slice(0, 8)) {
+      collectEntityRefsFromObject(item, seen, depth + 1)
+    }
+    return
+  }
+  for (const key of ENTITY_HINT_KEYS) {
+    const clean = sanitizeHintToken(node[key])
+    if (clean !== '') seen.add(clean)
+  }
+  for (const [key, value] of Object.entries(node)) {
+    if (seen.size >= 16) break
+    if (typeof value === 'object' && value !== null && key !== 'truncated') {
+      collectEntityRefsFromObject(value, seen, depth + 1)
+    }
+  }
+}
+
+/**
+ * 从被省略轮次的成功工具结果中提取工程实体标识符（截面/材料/工况/构件 id 等），
+ * 防止长期建模压缩后模型遗忘此前已建立的名称与 ID。
+ *
+ * @param {readonly {messages: readonly object[]}[]} dropped
+ * @param {{maxItems?:number,maxChars?:number}} [options]
+ * @returns {string[]}
+ */
+export function extractEntityHints(dropped, options = {}) {
+  const maxItems = Number.isInteger(options?.maxItems) && options.maxItems > 0 ? options.maxItems : 8
+  const maxChars = Number.isInteger(options?.maxChars) && options.maxChars > 0 ? options.maxChars : 200
+  const seen = new Set()
+  for (const turn of Array.isArray(dropped) ? dropped : []) {
+    for (const message of Array.isArray(turn?.messages) ? turn.messages : []) {
+      if (message?.role !== 'tool' || typeof message.content !== 'string') continue
+      try {
+        const parsed = JSON.parse(message.content)
+        if (parsed?.ok !== true || parsed?.result === undefined) continue
+        collectEntityRefsFromObject(parsed.result, seen)
+      } catch {
+        // 截断或非 JSON 载荷静默跳过
+      }
+      if (seen.size >= maxItems) break
+    }
+    if (seen.size >= maxItems) break
+  }
+  const result = []
+  let usedChars = 0
+  for (const item of seen) {
+    if (result.length >= maxItems) break
+    if (usedChars + item.length > maxChars && result.length > 0) break
+    result.push(item)
+    usedChars += item.length + 1
+  }
+  return result
+}
+
+/** 被省略轮次 → 一行确定性摘要（保留最近 4 轮主题及关键工程实体引用）。 */
 function formatHistorySummary(dropped, droppedChars, keptTurns) {
   const leads = dropped
     .map((turn) => leadOf(turn))
     .filter((text) => text !== '')
     .slice(0, 4)
+  const entities = extractEntityHints(dropped)
   const head =
     `${HISTORY_NOTE_TITLE}较早的 ${dropped.length} 轮对话已按上下文预算省略` +
     `（约 ${droppedChars} 字符），最近 ${keptTurns} 轮逐字保留。`
-  if (leads.length === 0) return head
-  return `${head}被省略轮次的用户主题：${leads.join('；')}。需要旧细节时重新向用户确认或重新查询，不要凭记忆编造。`
+  const entityClause = entities.length === 0 ? '' : `涉及对象：${entities.join('、')}。`
+  if (leads.length === 0 && entityClause === '') return head
+  const topicClause = leads.length === 0 ? '' : `被省略轮次的用户主题：${leads.join('；')}。`
+  return `${head}${topicClause}${entityClause}需要旧细节时重新向用户确认或重新查询，不要凭记忆编造。`
 }
 
 /**

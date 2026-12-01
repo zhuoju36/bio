@@ -221,15 +221,51 @@ export interface ChatRequest {
   readonly tools?: readonly ToolSchema[]
 }
 
+/** 供应商返回的一次调用 token 用量（含 DeepSeek KV-Cache 命中统计）。 */
+export interface ProviderUsage {
+  readonly promptTokens: number
+  readonly completionTokens: number
+  readonly cacheHitTokens?: number
+  readonly cacheMissTokens?: number
+}
+
+interface RawProviderUsage {
+  readonly prompt_tokens?: number
+  readonly completion_tokens?: number
+  readonly prompt_cache_hit_tokens?: number
+  readonly prompt_cache_miss_tokens?: number
+  readonly prompt_tokens_details?: { readonly cached_tokens?: number }
+}
+
+/** 归一化 OpenAI / DeepSeek 兼容接口的 usage 统计，保留缓存命中字段。 */
+export function normalizeProviderUsage(raw: RawProviderUsage | undefined): ProviderUsage | undefined {
+  if (raw === undefined || raw === null || typeof raw !== 'object') return undefined
+  const hit =
+    typeof raw.prompt_cache_hit_tokens === 'number' && raw.prompt_cache_hit_tokens >= 0
+      ? raw.prompt_cache_hit_tokens
+      : typeof raw.prompt_tokens_details?.cached_tokens === 'number' &&
+          raw.prompt_tokens_details.cached_tokens >= 0
+        ? raw.prompt_tokens_details.cached_tokens
+        : undefined
+  const miss =
+    typeof raw.prompt_cache_miss_tokens === 'number' && raw.prompt_cache_miss_tokens >= 0
+      ? raw.prompt_cache_miss_tokens
+      : undefined
+  return {
+    promptTokens: typeof raw.prompt_tokens === 'number' && raw.prompt_tokens >= 0 ? raw.prompt_tokens : 0,
+    completionTokens:
+      typeof raw.completion_tokens === 'number' && raw.completion_tokens >= 0 ? raw.completion_tokens : 0,
+    ...(hit === undefined ? {} : { cacheHitTokens: hit }),
+    ...(miss === undefined ? {} : { cacheMissTokens: miss }),
+  }
+}
+
 /** 一轮回复。 */
 export interface ChatReply {
   readonly message: ChatMessage
   /** 供应商的结束原因，原样带回（`stop` / `tool_calls` / `length`…）。 */
   readonly finishReason: string
-  readonly usage?: {
-    readonly promptTokens: number
-    readonly completionTokens: number
-  }
+  readonly usage?: ProviderUsage
 }
 
 /** 一次「测试连接」的结果（HTTP 层统一 200，成功与否看 `ok`）。 */
@@ -316,10 +352,7 @@ interface ProviderResponse {
     }
     readonly finish_reason?: string
   }[]
-  readonly usage?: {
-    readonly prompt_tokens?: number
-    readonly completion_tokens?: number
-  }
+  readonly usage?: RawProviderUsage
 }
 
 /** 请求超时：模型偶尔会卡住，卡住时必须能报错而不是永远转圈。 */
@@ -410,6 +443,7 @@ export async function requestChatCompletion(options: CompletionOptions): Promise
     throw new Error('模型接口没有返回任何候选（choices 为空）')
   }
 
+  const normalizedUsage = normalizeProviderUsage(payload.usage)
   return {
     message: {
       role: 'assistant',
@@ -419,14 +453,7 @@ export async function requestChatCompletion(options: CompletionOptions): Promise
         : { tool_calls: choice.message.tool_calls }),
     },
     finishReason: choice.finish_reason ?? 'stop',
-    ...(payload.usage === undefined
-      ? {}
-      : {
-          usage: {
-            promptTokens: payload.usage.prompt_tokens ?? 0,
-            completionTokens: payload.usage.completion_tokens ?? 0,
-          },
-        }),
+    ...(normalizedUsage === undefined ? {} : { usage: normalizedUsage }),
   }
 }
 

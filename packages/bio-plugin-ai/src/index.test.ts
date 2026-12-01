@@ -280,3 +280,30 @@ test('verify：没有 API Key 时不发请求，返回可操作的错误', async
   assert.equal(calls.length, 0)
 })
 
+test('usage：归一化 DeepSeek KV-Cache 命中与未命中统计', async () => {
+  const { fetchImpl } = fakeFetch({
+    json: {
+      choices: [{ message: { role: 'assistant', content: '已核查' }, finish_reason: 'stop' }],
+      usage: {
+        prompt_tokens: 1200,
+        completion_tokens: 45,
+        prompt_cache_hit_tokens: 960,
+        prompt_cache_miss_tokens: 240,
+      },
+    },
+  })
+  const reply = await requestChatCompletion({
+    baseUrl: 'https://api.deepseek.com/v1',
+    apiKey: 'sk-test',
+    model: 'deepseek-chat',
+    request: { messages },
+    fetchImpl,
+  })
+  assert.deepEqual(reply.usage, {
+    promptTokens: 1200,
+    completionTokens: 45,
+    cacheHitTokens: 960,
+    cacheMissTokens: 240,
+  })
+})
+

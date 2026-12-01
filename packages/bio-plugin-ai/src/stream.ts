@@ -1,4 +1,5 @@
-import type { ChatMessage, ChatReply, ToolCall } from './index.ts'
+import { normalizeProviderUsage } from './index.ts'
+import type { ChatMessage, ChatReply, ProviderUsage, ToolCall } from './index.ts'
 
 /**
  * OpenAI 兼容接口的**流式**归一化（`stream: true` + SSE）。
@@ -111,6 +112,9 @@ interface StreamPayload {
   readonly usage?: {
     readonly prompt_tokens?: number
     readonly completion_tokens?: number
+    readonly prompt_cache_hit_tokens?: number
+    readonly prompt_cache_miss_tokens?: number
+    readonly prompt_tokens_details?: { readonly cached_tokens?: number }
   }
 }
 
@@ -135,7 +139,7 @@ export async function aggregateChatStream(
 ): Promise<ChatReply> {
   let content = ''
   let finishReason = ''
-  let usage: { promptTokens: number; completionTokens: number } | undefined
+  let usage: ProviderUsage | undefined
   const slots = new Map<number, ToolCallSlot>()
 
   for await (const payload of payloads) {
@@ -147,10 +151,7 @@ export async function aggregateChatStream(
       throw new Error(`模型流返回了不是 JSON 的片段：${payload.slice(0, 200)}`)
     }
     if (parsed.usage !== undefined) {
-      usage = {
-        promptTokens: parsed.usage.prompt_tokens ?? 0,
-        completionTokens: parsed.usage.completion_tokens ?? 0,
-      }
+      usage = normalizeProviderUsage(parsed.usage)
     }
     const choice = parsed.choices?.[0]
     if (choice === undefined) continue
