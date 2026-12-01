@@ -89,7 +89,7 @@ test('结果面板：单选结点 → 位移 / 反力两段', () => {
   assert.match(root.textContent, /结点 #2/)
   assert.match(root.textContent, /位移/)
   assert.match(root.textContent, /反力/)
-  assert.match(root.textContent, /1 mm/)
+  assert.match(root.textContent, /0\.001 m/)
   assert.match(root.textContent, /1 kN/)
 })
 
@@ -98,7 +98,7 @@ test('结果面板：结果已过期 → 只说明过期（保留目标名），
   assert.equal(root.dataset.state, 'expired')
   assert.match(root.textContent, /构件 #1/)
   assert.match(root.textContent, /结果已过期/)
-  assert.doesNotMatch(root.textContent, /100 kN|1 mm|平动最大值|规范验算/)
+  assert.doesNotMatch(root.textContent, /100 kN|0\.001 m|平动最大值|规范验算/)
 })
 
 test('结果面板：多选时也不显示旧的规范验算判据', () => {

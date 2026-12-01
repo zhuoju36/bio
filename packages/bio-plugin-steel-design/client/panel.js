@@ -28,6 +28,15 @@ import {
   summaryText,
 } from './logic.js'
 import { addButton, el, ensureStyles, openDialog } from './ui.js'
+import {
+  forceUnit,
+  forceValue,
+  lengthUnit,
+  lengthValue,
+  momentUnit,
+  momentValue,
+  subscribeUnitSystem,
+} from '../../bio-plugin-struct/client/units.js'
 
 /** 结果变化事件：运行验算结束后广播，任何打开着的结果对话框据此刷新。 */
 export const STEEL_CHANGED_EVENT = 'bio:steel-changed'
@@ -255,11 +264,11 @@ export function createSteelResultsView(api) {
       tableBody.append(
         el('tr', {}, [
           el('td', { text: `#${row.memberId}` }),
-          el('td', { class: 'num', text: formatNumber(row.station, 2) }),
+          el('td', { class: 'num', text: formatNumber(lengthValue(row.station), 2) }),
           el('td', { text: row.combination }),
-          el('td', { class: 'num', text: formatNumber(row.N / 1000, 2) }),
-          el('td', { class: 'num', text: formatNumber(row.Mx / 1000, 3) }),
-          el('td', { class: 'num', text: formatNumber(row.My / 1000, 3) }),
+          el('td', { class: 'num', text: formatNumber(forceValue(row.N), 2) }),
+          el('td', { class: 'num', text: formatNumber(momentValue(row.Mx), 3) }),
+          el('td', { class: 'num', text: formatNumber(momentValue(row.My), 3) }),
           el('td', {}, [chip(formatDc(row.dc), toneOf(row))]),
           el('td', { text: row.checkId ?? '—' }),
           el('td', { text: row.provision ?? '—' }),
@@ -279,11 +288,11 @@ export function createSteelResultsView(api) {
       el('thead', {}, [
         el('tr', {}, [
           el('th', { text: '构件' }),
-          el('th', { text: '站(m)' }),
+          el('th', { text: `站(${lengthUnit()})` }),
           el('th', { text: '组合' }),
-          el('th', { text: 'N(kN)' }),
-          el('th', { text: 'Mx(kN·m)' }),
-          el('th', { text: 'My(kN·m)' }),
+          el('th', { text: `N(${forceUnit()})` }),
+          el('th', { text: `Mx(${momentUnit()})` }),
+          el('th', { text: `My(${momentUnit()})` }),
           el('th', { text: 'D/C' }),
           el('th', { text: '控制判据' }),
           el('th', { text: '条文' }),
@@ -407,6 +416,8 @@ export function createSteelResultsView(api) {
   const onChanged = () => {
     reload().catch((failure) => setError(failure instanceof Error ? failure.message : String(failure)))
   }
+  // 单位系统是显示层：切单位只重绘数值与表头，不重新验算。
+  const offUnits = subscribeUnitSystem(() => render())
   window.addEventListener(STEEL_CHANGED_EVENT, onChanged)
   window.addEventListener('bio:struct-solved', onChanged)
   window.addEventListener('bio:struct-set-case', onChanged)
@@ -428,6 +439,7 @@ export function createSteelResultsView(api) {
     dispose() {
       if (disposed) return
       disposed = true
+      offUnits()
       window.removeEventListener(STEEL_CHANGED_EVENT, onChanged)
       window.removeEventListener('bio:struct-solved', onChanged)
       window.removeEventListener('bio:struct-set-case', onChanged)

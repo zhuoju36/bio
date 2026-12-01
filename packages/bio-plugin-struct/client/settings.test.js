@@ -111,9 +111,10 @@ const TOGGLE_INDEX = Object.freeze({
 const SELECT_INDEX = Object.freeze({
   displayMode: 0,
   surfaceMode: 1,
-  pointerProfile: 2,
-  colorMode: 3,
-  resultView: 4,
+  unitSystem: 2,
+  pointerProfile: 3,
+  colorMode: 4,
+  resultView: 5,
 })
 
 test('显示开关：勾选/取消都回执一句（名词取词条，不是硬编码英文）', () => {

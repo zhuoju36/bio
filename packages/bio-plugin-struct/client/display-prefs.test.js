@@ -40,6 +40,18 @@ test('显示偏好：colorMode 默认 default，五种方式往返', () => {
   assert.equal(persistence.load().colorMode, 'material')
 })
 
+test('显示偏好：体块显示模式默认 show，往返，坏值回落', () => {
+  assert.equal(DEFAULT_DISPLAY_SETTINGS.solidDisplayMode, 'show')
+  assert.equal(normalizeDisplaySettings({ solidDisplayMode: 'hidden' }).solidDisplayMode, 'hidden')
+  for (const bad of ['wire', 'Show', '', null, 1, {}]) {
+    assert.equal(normalizeDisplaySettings({ solidDisplayMode: bad }).solidDisplayMode, 'show')
+  }
+  const storage = memoryStorage()
+  const persistence = createDisplayPersistence(storage)
+  persistence.save({ ...DEFAULT_DISPLAY_SETTINGS, solidDisplayMode: 'hidden' })
+  assert.equal(persistence.load().solidDisplayMode, 'hidden')
+})
+
 test('显示偏好：旧 colorByGroup:true 迁移到 colorMode:group；写回只写 colorMode', () => {
   assert.equal(normalizeDisplaySettings({ colorByGroup: true }).colorMode, 'group')
   assert.equal(normalizeDisplaySettings({ colorByGroup: false }).colorMode, 'default')

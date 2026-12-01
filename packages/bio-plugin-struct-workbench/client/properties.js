@@ -389,12 +389,12 @@ export function sectionDimensions(section) {
   const height = finiteNumber(params['h'])
   if (section?.shape === 'rect' && b !== undefined && height !== undefined) {
     return t('workbench.rect-dimensions', {
-      width: toDisplayLength(b),
-      height: toDisplayLength(height),
+      width: `${millimetreText(b)} mm`,
+      height: `${millimetreText(height)} mm`,
     })
   }
 
-  return entries.map(([key, value]) => `${key} ${toDisplayLength(value)}`).join(' · ')
+  return entries.map(([key, value]) => `${key} ${millimetreText(value)} mm`).join(' · ')
 }
 
 function row(label, value) {

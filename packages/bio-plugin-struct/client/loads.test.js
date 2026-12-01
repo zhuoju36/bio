@@ -202,22 +202,23 @@ test('resolveNodalPoint：i/j 两个端点，坏引用返回 null', () => {
   assert.equal(resolveNodalPoint({ member: 2, end: 'i' }, null), null)
 })
 
-test('formatMagnitude：N/kN 换算与符号', () => {
-  assert.equal(formatMagnitude(60_000, 'N'), '60.0 kN')
+test('formatMagnitude：按当前单位系统换算（缺省 kN-m）', () => {
+  // 数值与单位都来自 units.js：换单位系统会同时改数值与单位符号。
+  assert.equal(formatMagnitude(60_000, 'N'), '60 kN')
   assert.equal(formatMagnitude(-2500, 'N'), '-2.5 kN')
-  assert.equal(formatMagnitude(500, 'N'), '500 N')
+  assert.equal(formatMagnitude(500, 'N'), '0.5 kN')
   assert.equal(formatMagnitude(12_500, 'N/m'), '12.5 kN/m')
-  assert.equal(formatMagnitude(0.5, 'N'), '0.5 N')
-  assert.equal(formatMagnitude(0, 'N/m²'), '0 N/m²')
+  assert.equal(formatMagnitude(0.5, 'N'), '5e-4 kN')
+  assert.equal(formatMagnitude(0, 'N/m²'), '0 kN/m²')
   assert.equal(formatMagnitude(Number.NaN, 'N'), '—')
   assert.equal(formatMagnitude(125_000, 'N·m'), '125 kN·m')
 })
 
 test('loadLabel：结点力、线荷载、面荷载、温度与零荷载', () => {
-  assert.equal(loadLabel({ kind: 'nodal', components: { fz: -60_000 } }, 1), '60.0 kN')
+  assert.equal(loadLabel({ kind: 'nodal', components: { fz: -60_000 } }, 1), '60 kN')
   // 组合系数 1.2：标签按放大后的值显示，与箭头长度同一口径
-  assert.equal(loadLabel({ kind: 'nodal', components: { fz: -60_000 } }, 1.2), '72.0 kN')
-  assert.equal(loadLabel({ kind: 'line', direction: 'local-y', q: 12_000 }, 1), 'q 12.0 kN/m')
+  assert.equal(loadLabel({ kind: 'nodal', components: { fz: -60_000 } }, 1.2), '72 kN')
+  assert.equal(loadLabel({ kind: 'line', direction: 'local-y', q: 12_000 }, 1), 'q 12 kN/m')
   assert.equal(loadLabel({ kind: 'surface', direction: 'global-Z', q: 3500 }, 1), 'p 3.5 kN/m²')
   assert.equal(loadLabel({ kind: 'temperature', dtUniform: 15 }, 1), 'ΔT 15.0 K')
   assert.equal(loadLabel({ kind: 'nodal', components: { fz: 0 } }, 1), null)

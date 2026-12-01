@@ -410,9 +410,9 @@ test('P158 结点：位移 / 反力按 (nodeId−1)*dofs 取，标签与单位�
     result.displacements.rows.map((row) => row.label),
     ['uX', 'uY', 'uZ', 'rX', 'rY', 'rZ'],
   )
-  assert.equal(result.displacements.rows[0].value, '1 mm')
-  assert.equal(result.displacements.rows[1].value, '2 mm')
-  assert.equal(result.displacements.rows[2].value, '3 mm')
+  assert.equal(result.displacements.rows[0].value, '0.001 m')
+  assert.equal(result.displacements.rows[1].value, '0.002 m')
+  assert.equal(result.displacements.rows[2].value, '0.003 m')
   assert.equal(result.displacements.rows[3].value, '0.02 rad')
   assert.equal(result.displacements.rows[5].value, '0.04 rad')
   assert.deepEqual(
@@ -425,7 +425,7 @@ test('P158 结点：位移 / 反力按 (nodeId−1)*dofs 取，标签与单位�
   const text = textOf({ selectionSet: { members: [], nodes: [2] } })
   assert.match(text, /结点 #2/)
   assert.match(text, /工况「恒载」/)
-  assert.match(text, /1 mm/)
+  assert.match(text, /0\.001 m/)
   assert.match(text, /6 kN·m/)
 })
 

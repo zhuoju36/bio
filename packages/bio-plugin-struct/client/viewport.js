@@ -119,6 +119,7 @@ import {
 import { buildModelDisplay, buildSurfaceDisplay, displayPath } from './display.js'
 import { modelColorMap } from './model-color.js'
 import { formatCoordinate, formatReadout, isNegligible, zeroText } from './display-number.js'
+import { stressUnit, subscribeUnitSystem } from './units.js'
 import {
   createFatLineLayer,
   mergeFatLineSegments,
@@ -210,6 +211,7 @@ import {
 } from './selection-actions.js'
 import { store } from './store.js'
 import { createReusableResultBatch } from './result-reuse.js'
+import { solidDisplayPath } from './solid-display.js'
 import { surfaceDisplayPath, surfaceMeshData } from './surface-display.js'
 import { WIRE_NODE_PICK_PIXELS, curveSegments, wirePickThresholds } from './wire.js'
 import { buildScreenPointIndex, buildScreenSegmentIndex } from './spatial-index.js'
@@ -256,6 +258,18 @@ import {
  * 订阅者（`index.js`）不该跟着重订；实例只负责在状态真的变了时 `notify`。
  */
 let activeViewportCommands = null
+
+/**
+ * 单位系统切换的**重绘信号**（显示层状态，不进 store）。
+ *
+ * 用户在设置里切单位后：结果层要按新单位重画（变形色标 / 框架应力刻度 /
+ * 荷载标签），但**不重新求解**。用模块级计数器而不是 store 字段：单位属于
+ * 本地显示偏好，与模型/结果无关；放 store 会让"改显示"触发一次全量 emit。
+ */
+let unitSystemRevision = 0
+subscribeUnitSystem(() => {
+  unitSystemRevision += 1
+})
 
 /** 工作平面变化监听（模块级，跨视口实例存活）。 */
 const workplaneListeners = new Set()
@@ -1633,6 +1647,25 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return 'frame'
     }
 
+    /**
+     * 构件类别是否正在显示（P315 可见性联动）。
+     *
+     * 框架 / 面 / 体块各有一个显示模式；**结果层必须与基础几何同一口径**，
+     * 否则会把模型藏掉却留下结果线（用户看到的"凭空多出一根变形线"）。
+     * 结点不在此列：`showNodes` 独立控制。
+     */
+    const memberCategoryVisible = (member) => {
+      if (isPlateMember(member)) return surfaceDisplayPath(store.surfaceDisplayMode) !== 'hidden'
+      const kind = memberKindOf(member)
+      if (kind === 'solid') return solidDisplayPath(store.solidDisplayMode) !== 'hidden'
+      return displayPath(store.displayMode) !== 'hidden'
+    }
+    /** 是否有任一结果类别可见（色标 / 图例据此决定显示或隐藏）。 */
+    const anyResultCategoryVisible = () =>
+      displayPath(store.displayMode) !== 'hidden' ||
+      solidDisplayPath(store.solidDisplayMode) !== 'hidden' ||
+      surfaceDisplayPath(store.surfaceDisplayMode) !== 'hidden'
+
     const baseMaterialFor = (mesh) => {
       // 模型着色：未激活 / 选中仍走原来的材质（前者是幽灵、后者是选中色），
       // 其余构件按当前着色方式；颜色材质按颜色缓存（见 `colorMaterialFor`）。
@@ -2261,6 +2294,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             kindName: 'surface',
           })
         } else {
+          // 体块显示 = 隐藏：体块几何一条不建（结果层由 `memberCategoryVisible` 同步过滤）。
+          if (memberKindOf(member) === 'solid' && solidDisplayPath(store.solidDisplayMode) === 'hidden') {
+            continue
+          }
           const size = sectionSizeOf(member)
           if (!Array.isArray(member.from) || !Array.isArray(member.to)) {
             invalidMembers += 1
@@ -3160,6 +3197,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const hidden = hiddenMemberSet()
       for (const member of geometry?.members ?? []) {
         if (hidden.has(member.id)) continue
+        // 显示模式藏掉的类别，结果层也不画（框架 / 面 / 体块各自判定）。
+        if (!memberCategoryVisible(member)) continue
         if (isPlateMember(member)) {
           // 隐藏模式：面在变形图里也不画（轮廓 + 填充都不画）。拾取表里本来
           // 就没有变形面，所以"隐藏 = 不可拾取"自然成立。
@@ -3393,7 +3432,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         endDisplacements: caseResult.elementEndDisplacements,
       })
 
-      if (range !== null) {
+      if (range !== null && drawn.renderedNodes > 0) {
         deformationLegend = { range, nodes: drawn.renderedNodes, mode }
       }
       return drawn
@@ -3483,6 +3522,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         mode: contour,
       })
 
+      if (drawn.renderedNodes === 0) return drawn
       modeLegend = {
         range,
         order,
@@ -3552,6 +3592,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           : t('struct.viewport.frameStress.empty')
         return undefined
       }
+      // 框架显示 = 隐藏：框架应力图与色标一起不画（面 / 体块不画这张图）。
+      if (displayPath(store.displayMode) === 'hidden') {
+        frameStressMessage = null
+        frameStressLegend = null
+        return undefined
+      }
       const component = isFrameStressComponent(store.frameStressComponent)
         ? store.frameStressComponent
         : 'axial'
@@ -3574,6 +3620,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const hidden = hiddenMemberSet()
       for (const member of store.geometry?.members ?? []) {
         if (hidden.has(member.id)) continue
+        if (!memberCategoryVisible(member)) continue
         if (isPlateMember(member)) continue
         const payloadMember = byMember.get(member.id)
         if (payloadMember === undefined) continue
@@ -3728,6 +3775,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
       for (const member of store.geometry?.members ?? []) {
         if (hidden.has(member.id)) continue
+        // 框架隐藏时内力旗面一起消失：不能让"看不见的构件"还挂着弯矩图。
+        if (!memberCategoryVisible(member)) continue
         if (isPlateMember(member)) continue
         let stations = null
         /** 整根构件的归一化基数：分段绘制时各段共用，振幅比例不失真。 */
@@ -4305,7 +4354,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           gradient: legendGradientCss(modeLegend.range),
           note: t('struct.viewport.mode.note', { order: modeLegend.order, hz }),
         })
-      } else if (store.resultView === 'stress' && cloudValues !== null) {
+      } else if (store.resultView === 'stress' && cloudValues !== null && anyResultCategoryVisible()) {
         const mid = (cloudValues.min + cloudValues.max) / 2
         paintColorbar({
           title: t('struct.viewport.stress.title'),
@@ -4317,12 +4366,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           gradient: legendGradientCss({ min: cloudValues.min, max: cloudValues.max }),
         })
       } else if (store.resultView === 'frameStress' && frameStressLegend !== null) {
-        // 色标标题写明**当前分量**与单位（MPa；payload 是 Pa）。刻度 3 位有效数字，
-        // 与 `frame-stress.js` 的纯函数同源（验收脚本可独立复算）。
+        // 色标标题写明**当前分量**与单位（按当前单位系统；payload 是 Pa）。
+        // 刻度 3 位有效数字，与 `frame-stress.js` 的纯函数同源（验收可独立复算）。
         const { range, component } = frameStressLegend
         paintColorbar({
           title: t('struct.viewport.frameStress.title', {
             component: t(FRAME_STRESS_COMPONENT_KEYS[component]),
+            unit: stressUnit(),
           }),
           ticks: frameStressLegendTicks(range, component),
           gradient: legendGradientCss(range),
@@ -7446,6 +7496,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const scaleChanged =
         store.scale !== last.scale || store.deformationScaleMode !== last.deformationScaleMode
       const viewChanged = store.resultView !== last.resultView
+      const unitsChanged = unitSystemRevision !== last.unitSystemRevision
       // 着色方式是**显示层**状态：变了只重建模型/图例，不重算结果、不求解。
       const colorModeChanged = store.colorMode !== last.colorMode
       // 只有"进入/离开原始模型视图且当前不是默认色"才需要重建模型换色；
@@ -7483,6 +7534,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const gravityToggle = store.showGravity !== last.showGravity
       const ghostToggle = store.showUndeformed !== last.showUndeformed
       const modeChanged = store.displayMode !== last.displayMode
+      // 体块显示（P315）：隐藏/显示体块要重建模型与结果层；结点仍独立。
+      const solidModeChanged = store.solidDisplayMode !== last.solidDisplayMode
       const nodesToggle = (store.showNodes !== false) !== last.showNodes
       // 面显示模式（P157）：纯视图状态，只重画面层，不重建框架、不重新求解。
       const surfaceModeChanged = store.surfaceDisplayMode !== last.surfaceDisplayMode
@@ -7507,6 +7560,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         selectionKey: selectionKeyOf(),
         showUndeformed: store.showUndeformed,
         displayMode: store.displayMode,
+        solidDisplayMode: store.solidDisplayMode,
         showNodes: store.showNodes !== false,
         showPointLoads: store.showPointLoads,
         showFrameLoads: store.showFrameLoads,
@@ -7531,6 +7585,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         inactive: inactiveKey,
         hidden: hiddenSignature,
         cloud,
+        unitSystemRevision,
       }
 
       // 云图颜色是**烘焙进几何**的：换了工况/结果而仍处于应力视图时，
@@ -7562,6 +7617,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           hiddenChanged ||
           cloudNeedsModelRebuild ||
           modeChanged ||
+          solidModeChanged ||
           nodesToggle ||
           colorModeChanged ||
           colorViewChanged
@@ -7591,7 +7647,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             bucklingChanged ||
             modeOrderChanged ||
             resultStepChanged ||
-            timeHistoriesChanged
+            timeHistoriesChanged ||
+            unitsChanged
           if (resultsRebuilt) rebuildResults()
           if (surfaceModeChanged) {
             // 面层用上一次整模型重建的视觉行重画：框架/节点/支座一条都不重建
@@ -7613,7 +7670,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             loadToggles ||
             loadDirectionChanged ||
             gravityToggle ||
-            labelsToggle
+            labelsToggle ||
+            unitsChanged
           )
             rebuildLoads()
           // 支座/网格不重建模型：勾一下开关不该重算 10 万构件的线框几何。

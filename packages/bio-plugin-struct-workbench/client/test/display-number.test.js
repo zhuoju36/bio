@@ -80,11 +80,11 @@ test('单位换算在 SI 阈值上归零，零值统一带单位写成 0.000 <un
   // 2.9e-11 N 的水平反力残差：显示为 0.000 kN，而不是 2.9e-14 kN
   assert.equal(toDisplayForce(2.9e-11), '0.000 kN')
   assert.equal(toDisplayMoment(-1e-12), '0.000 kN·m')
-  assert.equal(toDisplayLength(2.9e-11), '0.000 mm')
+  assert.equal(toDisplayLength(2.9e-11), '0.000 m')
   assert.equal(toDisplayRotation(-1e-12), '0.000 rad')
   assert.equal(toDisplayMeasure(2.9e-11, 'N'), '0.000 kN')
-  // 真实小量不归零：0.0001 m = 0.1 mm
-  assert.equal(toDisplayLength(0.0001), '0.1 mm')
+  // 真实小量不归零：0.0001 m 在缺省 m 口径下仍是 0.0001 m
+  assert.equal(toDisplayLength(0.0001), '1e-4 m')
   // 非有限值仍显示破折号（不伪装成 0）
   assert.equal(toDisplayForce(Number.NaN), '—')
   assert.equal(toDisplayMoment(Number.POSITIVE_INFINITY), '—')

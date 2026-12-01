@@ -93,7 +93,7 @@ test('结果表：每工况最大位移/位置/最大弯矩/位置/支座反力'
   )
   assert.deepEqual(rowOf(table, t('workbench.dead')), [
     t('workbench.dead'),
-    '0.075 mm',
+    '7.5e-5 m',
     '结点 1',
     '48.19 kN·m',
     '单元 #101',
@@ -101,7 +101,7 @@ test('结果表：每工况最大位移/位置/最大弯矩/位置/支座反力'
   ])
   assert.deepEqual(rowOf(table, t('workbench.wind')), [
     t('workbench.wind'),
-    '2.1 mm',
+    '0.0021 m',
     '结点 1',
     '48.19 kN·m',
     '单元 #101',
@@ -153,7 +153,7 @@ test('结果表：极小残差按 0.000 显示（2.9e-11 N → 0.000 kN，不出
   const run = { ...base, result: { ...base.result, cases } }
   const table = buildResultTable({ document: sampleDocument(), run, stale: false })
   const row = rowOf(table, t('workbench.dead'))
-  assert.equal(row[1], '0.000 mm')
+  assert.equal(row[1], '0.000 m')
   assert.equal(row[5], '0.000 kN')
 })
 
@@ -328,7 +328,7 @@ test('底栏面板：默认落在结果表；切换标签后渲染对应表格',
     assert.equal(tabButton(container, 'members'), undefined, '没有构件表标签')
     assert.equal(tabButton(container, 'loads'), undefined, '没有荷载表标签')
     assert.match(container.textContent, /恒载/)
-    assert.match(container.textContent, /0\.075 mm/)
+    assert.match(container.textContent, /7\.5e-5 m/)
     assert.match(container.textContent, /48\.19 kN·m/)
     assert.doesNotMatch(container.textContent, /构件表|荷载表/)
 
@@ -397,7 +397,7 @@ test('底栏面板：结果表过期时不显示旧数字', () => {
   const unmount = createTablesPanel(store).mount(container, { workspaceId: null, flash() {} })
   try {
     assert.match(container.textContent, /结果已过期/)
-    assert.doesNotMatch(container.textContent, /0\.075 mm|48\.19 kN·m|90 kN/)
+    assert.doesNotMatch(container.textContent, /7\.5e-5 m|48\.19 kN·m|90 kN/)
   } finally {
     unmount()
   }

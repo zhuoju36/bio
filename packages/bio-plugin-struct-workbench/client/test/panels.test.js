@@ -273,7 +273,7 @@ test('底栏表格：三个标签渲染固定 JSON 的数据（结果/校验/消
 
   // 默认标签是结果表：概览数字直接可见；构件表/荷载表不再有入口。
   assert.match(container.textContent, /结果表/)
-  assert.match(container.textContent, /0\.075 mm/)
+  assert.match(container.textContent, /7\.5e-5 m/)
   assert.match(container.textContent, /48\.19 kN·m/)
   assert.match(container.textContent, /90 kN/)
   assert.doesNotMatch(container.textContent, /构件表|荷载表/)

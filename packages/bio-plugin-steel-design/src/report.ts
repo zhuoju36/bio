@@ -5,13 +5,51 @@
  * 条文号；报告头原样保留 `SteelDesignResult.notes`（规范依据、限制、绑定
  * inputHash）。这样别人拿到报告能复核，而不是只看到一个「通过」。
  *
- * 单位：文档层 SI；报告按工程习惯显示 kN / kN·m（换算只在导出这一层发生）。
+ * 单位：文档层 SI；报告按**调用方给的显示单位系统**换算（缺省 kN-m，与既有
+ * 导出逐字一致）。单位只在导出这一层换算，结果数据本身仍是 SI。
  */
 
 import type { SteelDesignResult, SteelMemberResult } from './types.ts'
 
 /** 报告格式。 */
 export type ReportFormat = 'csv' | 'markdown' | 'html'
+
+/**
+ * 报告显示单位：只选**力 + 长度**，应力 / 弯矩 / 面荷载按同一规则派生。
+ *
+ * 缺省 `{ force:'kN', length:'m' }`：与引入单位系统之前的导出逐字一致。
+ */
+export interface ReportUnits {
+  readonly force: 'kN' | 'N'
+  readonly length: 'm' | 'mm'
+}
+
+/** 缺省报告单位（kN-m）。 */
+export const DEFAULT_REPORT_UNITS: ReportUnits = Object.freeze({ force: 'kN', length: 'm' })
+
+/** 单位换算系数（文档 SI → 报告显示）。 */
+function unitFactors(units: ReportUnits): {
+  readonly force: number
+  readonly length: number
+  readonly moment: number
+} {
+  const force = units.force === 'N' ? 1 : 1 / 1000
+  const length = units.length === 'mm' ? 1000 : 1
+  return { force, length, moment: force * length }
+}
+
+/** 表头里的单位名（`N(kN)` / `站(mm)` / `Mx(kN·m)`）。 */
+function unitLabels(units: ReportUnits): {
+  readonly force: string
+  readonly length: string
+  readonly moment: string
+} {
+  return {
+    force: units.force,
+    length: units.length,
+    moment: `${units.force}·${units.length}`,
+  }
+}
 
 /** 导出结果。 */
 export interface ReportFile {
@@ -86,18 +124,18 @@ function csvCell(value: string | number | null): string {
   return /[",\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text
 }
 
-function csvOf(result: SteelDesignResult): string {
+function csvOf(result: SteelDesignResult, units: ReportUnits): string {
   const header = [
     '构件编号',
     '构件名',
     '截面',
     '牌号',
-    '站(m)',
+    `站(${unitLabels(units).length})`,
     '相对位置',
     '组合',
-    'N(kN)',
-    'Mx(kN·m)',
-    'My(kN·m)',
+    `N(${unitLabels(units).force})`,
+    `Mx(${unitLabels(units).moment})`,
+    `My(${unitLabels(units).moment})`,
     'D/C',
     '控制判据',
     '条文',
@@ -113,12 +151,12 @@ function csvOf(result: SteelDesignResult): string {
         row.member.name,
         row.member.sectionLabel,
         row.member.grade,
-        number(row.station, 3),
+        number(row.station * unitFactors(units).length, 3),
         engineering(row.ratio),
         row.combination,
-        number(row.N / 1000, 2),
-        number(row.Mx / 1000, 3),
-        number(row.My / 1000, 3),
+        number(row.N * unitFactors(units).force, 2),
+        number(row.Mx * unitFactors(units).moment, 3),
+        number(row.My * unitFactors(units).moment, 3),
         row.dc === null ? '' : number(row.dc, 4),
         row.checkId,
         row.provision,
@@ -168,7 +206,7 @@ function csvOf(result: SteelDesignResult): string {
   return `${lines.join('\n')}\n`
 }
 
-function markdownOf(result: SteelDesignResult): string {
+function markdownOf(result: SteelDesignResult, units: ReportUnits): string {
   const lines: string[] = []
   lines.push(`# 钢结构设计验算报告（${result.generatedAt}）`)
   lines.push('')
@@ -193,7 +231,9 @@ function markdownOf(result: SteelDesignResult): string {
   lines.push('')
   lines.push('## 控制项（每根构件）')
   lines.push('')
-  lines.push('| 构件 | 截面 | 牌号 | 控制站(m) | 组合 | 判据 | 条文 | D/C |')
+  lines.push(
+    `| 构件 | 截面 | 牌号 | 控制站(${unitLabels(units).length}) | 组合 | 判据 | 条文 | D/C |`,
+  )
   lines.push('|---|---|---|---|---|---|---|---|')
   for (const member of result.members) {
     if (member.governing === null) {
@@ -202,7 +242,7 @@ function markdownOf(result: SteelDesignResult): string {
     }
     const g = member.governing
     lines.push(
-      `| ${member.memberId} ${member.name} | ${member.sectionLabel} | ${member.grade} | ${number(g.station, 3)} | ` +
+      `| ${member.memberId} ${member.name} | ${member.sectionLabel} | ${member.grade} | ${number(g.station * unitFactors(units).length, 3)} | ` +
         `${g.combination} | ${g.checkLabel} (\`${g.checkId}\`) | ${g.provision} | ${number(g.dc, 4)} |`,
     )
   }
@@ -225,12 +265,17 @@ function markdownOf(result: SteelDesignResult): string {
   lines.push('')
   lines.push('## 逐站结果（控制判据）')
   lines.push('')
-  lines.push('| 构件 | 站(m) | 组合 | N(kN) | Mx(kN·m) | My(kN·m) | D/C | 控制判据 | 条文 | 状态 |')
+  lines.push(
+    `| 构件 | 站(${unitLabels(units).length}) | 组合 | N(${unitLabels(units).force}) | ` +
+      `Mx(${unitLabels(units).moment}) | My(${unitLabels(units).moment}) | D/C | 控制判据 | 条文 | 状态 |`,
+  )
   lines.push('|---|---|---|---|---|---|---|---|---|---|')
   for (const row of rowsOf(result)) {
     lines.push(
-      `| ${row.member.memberId} | ${number(row.station, 3)} | ${row.combination} | ${number(row.N / 1000, 2)} | ` +
-        `${number(row.Mx / 1000, 3)} | ${number(row.My / 1000, 3)} | ${row.dc === null ? '—' : number(row.dc, 4)} | ` +
+      `| ${row.member.memberId} | ${number(row.station * unitFactors(units).length, 3)} | ${row.combination} | ` +
+        `${number(row.N * unitFactors(units).force, 2)} | ` +
+        `${number(row.Mx * unitFactors(units).moment, 3)} | ${number(row.My * unitFactors(units).moment, 3)} | ` +
+        `${row.dc === null ? '—' : number(row.dc, 4)} | ` +
         `${row.checkId ?? '—'} | ${row.provision ?? '—'} | ${row.status} |`,
     )
   }
@@ -250,7 +295,7 @@ function escapeHtml(text: string): string {
     .replaceAll('"', '&quot;')
 }
 
-function htmlOf(result: SteelDesignResult): string {
+function htmlOf(result: SteelDesignResult, units: ReportUnits): string {
   const rows = rowsOf(result)
   const memberRows = result.members
     .map((member) => {
@@ -258,7 +303,7 @@ function htmlOf(result: SteelDesignResult): string {
       return (
         `<tr><td>${member.memberId}</td><td>${escapeHtml(member.name)}</td><td>${escapeHtml(member.sectionLabel)}</td>` +
         `<td>${member.grade}</td><td>${member.sectionClass}</td><td>${number(member.lambdaX, 1)} / ${number(member.lambdaY, 1)}</td>` +
-        `<td>${g === null ? '—' : number(g.station, 3)}</td><td>${g === null ? '—' : escapeHtml(g.combination)}</td>` +
+        `<td>${g === null ? '—' : number(g.station * unitFactors(units).length, 3)}</td><td>${g === null ? '—' : escapeHtml(g.combination)}</td>` +
         `<td>${g === null ? '—' : escapeHtml(g.checkLabel)}</td><td>${g === null ? '—' : escapeHtml(g.provision)}</td>` +
         `<td class="${g !== null && g.dc > 1 ? 'fail' : 'ok'}">${g === null ? '—' : number(g.dc, 4)}</td></tr>`
       )
@@ -268,8 +313,11 @@ function htmlOf(result: SteelDesignResult): string {
     .map(
       (row) =>
         `<tr class="${row.status === 'fail' ? 'fail' : row.status === 'skipped' ? 'skip' : ''}">` +
-        `<td>${row.member.memberId}</td><td>${number(row.station, 3)}</td><td>${escapeHtml(row.combination)}</td>` +
-        `<td>${number(row.N / 1000, 2)}</td><td>${number(row.Mx / 1000, 3)}</td><td>${number(row.My / 1000, 3)}</td>` +
+        `<td>${row.member.memberId}</td><td>${number(row.station * unitFactors(units).length, 3)}</td>` +
+        `<td>${escapeHtml(row.combination)}</td>` +
+        `<td>${number(row.N * unitFactors(units).force, 2)}</td>` +
+        `<td>${number(row.Mx * unitFactors(units).moment, 3)}</td>` +
+        `<td>${number(row.My * unitFactors(units).moment, 3)}</td>` +
         `<td>${row.dc === null ? '—' : number(row.dc, 4)}</td><td>${row.checkId ?? '—'}</td><td>${row.provision ?? '—'}</td>` +
         `<td>${row.status}</td></tr>`,
     )
@@ -307,13 +355,13 @@ function htmlOf(result: SteelDesignResult): string {
 <tr><th>通过 / 失败 / 跳过</th><td>${result.summary.passCount} / ${result.summary.failCount} / ${result.summary.skipCount}</td><th>最大 D/C</th><td>${result.summary.maxDc === null ? '—' : number(result.summary.maxDc, 4)}${result.summary.maxDcMemberId === null ? '' : `（构件 ${result.summary.maxDcMemberId}，组合 ${escapeHtml(result.summary.maxDcCombination ?? '—')}）`}</td></tr>
 </tbody></table>
 <h2>控制项（每根构件）</h2>
-<table><thead><tr><th>构件</th><th>名称</th><th>截面</th><th>牌号</th><th>截面分类</th><th>λx / λy</th><th>控制站(m)</th><th>组合</th><th>控制判据</th><th>条文</th><th>D/C</th></tr></thead><tbody>
+<table><thead><tr><th>构件</th><th>名称</th><th>截面</th><th>牌号</th><th>截面分类</th><th>λx / λy</th><th>控制站(${unitLabels(units).length})</th><th>组合</th><th>控制判据</th><th>条文</th><th>D/C</th></tr></thead><tbody>
 ${memberRows}
 </tbody></table>
 ${skipped === '' ? '' : `<h2>整根跳过的构件</h2><ul>${skipped}</ul>`}
 <h2>体系级/超范围项</h2><ul>${system}</ul>
 <h2>逐站结果（控制判据）</h2>
-<table><thead><tr><th>构件</th><th>站(m)</th><th>组合</th><th>N(kN)</th><th>Mx(kN·m)</th><th>My(kN·m)</th><th>D/C</th><th>控制判据</th><th>条文</th><th>状态</th></tr></thead><tbody>
+<table><thead><tr><th>构件</th><th>站(${unitLabels(units).length})</th><th>组合</th><th>N(${unitLabels(units).force})</th><th>Mx(${unitLabels(units).moment})</th><th>My(${unitLabels(units).moment})</th><th>D/C</th><th>控制判据</th><th>条文</th><th>状态</th></tr></thead><tbody>
 ${stationRows}
 </tbody></table>
 <h2>依据与限制（原样保留）</h2><ul>${notes}</ul>
@@ -322,13 +370,17 @@ ${stationRows}
 }
 
 /** 构造报告文件。 */
-export function buildReport(result: SteelDesignResult, format: ReportFormat): ReportFile {
+export function buildReport(
+  result: SteelDesignResult,
+  format: ReportFormat,
+  units: ReportUnits = DEFAULT_REPORT_UNITS,
+): ReportFile {
   const stamp = result.generatedAt.replaceAll(/[:.]/g, '-')
   if (format === 'csv') {
     return {
       format,
       filename: `steel-design-${stamp}.csv`,
-      content: csvOf(result),
+      content: csvOf(result, units),
       mime: 'text/csv; charset=utf-8',
     }
   }
@@ -336,14 +388,14 @@ export function buildReport(result: SteelDesignResult, format: ReportFormat): Re
     return {
       format,
       filename: `steel-design-${stamp}.md`,
-      content: markdownOf(result),
+      content: markdownOf(result, units),
       mime: 'text/markdown; charset=utf-8',
     }
   }
   return {
     format,
     filename: `steel-design-${stamp}.html`,
-    content: htmlOf(result),
+    content: htmlOf(result, units),
     mime: 'text/html; charset=utf-8',
   }
 }
