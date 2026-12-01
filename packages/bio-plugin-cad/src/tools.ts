@@ -82,12 +82,22 @@ const CREATABLE_KINDS = ['line', 'circle', 'arc', 'polyline', 'point', 'text'] a
 /**
  * 可查询的图元种类。
  *
- * 含 `other`（读进来的图纸里会有它），也含 P6.2 新增的三种**面来源**
- * （`polyline3d` / `face3d` / `hatch`）：它们不能由 `create_entity` 造出来
+ * 含 `other`（读进来的图纸里会有它），也含 P6.2 的三种**面来源**
+ * （`polyline3d` / `face3d` / `hatch`）与 P317 的块/标注/视口
+ * （`insert` / `dimension` / `viewport`）：它们不能由 `create_entity` 造出来
  * （`CREATABLE_KINDS` 只有带二维 `points` 的六种），但打开真实图纸后**确实
  * 存在**——查询工具不能对一个契约里已登记的 kind 报"未知种类"。
  */
-const ALL_KINDS = [...CREATABLE_KINDS, 'polyline3d', 'face3d', 'hatch', 'other'] as const
+const ALL_KINDS = [
+  ...CREATABLE_KINDS,
+  'polyline3d',
+  'face3d',
+  'hatch',
+  'insert',
+  'dimension',
+  'viewport',
+  'other',
+] as const
 
 /** `query` 默认与上限。上限存在的意义是保护上下文，不是性能。 */
 const DEFAULT_LIMIT = 50

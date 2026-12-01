@@ -1339,8 +1339,8 @@ export function cadClientTools(api) {
       impact: 'reversible',
       description:
         '创建标注：text(文字)、linear(线性)、aligned(对齐)、radius(半径)、diameter(直径)、' +
-        'angular(角度)、leader(引线)。标注落成真实的线段/圆弧/文字图元（draft-rs 无 DXF DIMENSION），' +
-        '不与被标注对象关联。',
+        'angular(角度)、leader(引线)。linear/aligned 落成**真实 DXF DIMENSION**（往返不丢）；' +
+        'radius/diameter/angular 暂无 DXF 子类型支持，落成线段/圆弧/文字图元。不与几何关联（DIMASSOC=0）。',
       execution: 'client',
       parameters: {
         kind: {
@@ -1469,8 +1469,8 @@ export function cadClientTools(api) {
       name: 'cad.group',
       impact: 'reversible',
       description:
-        '编组（当前会话的选择集）：create 从选中创建、select 选中整组、ungroup 解除。' +
-        '编组不写 DXF（draft-rs 无 GROUP 字典），几何照常保存。',
+        '编组（DXF ACAD_GROUP）：create 从选中创建、select 选中整组、ungroup 解除。' +
+        '编组随保存写入 DXF 字典（成员是图元下标），几何照常保存。',
       execution: 'client',
       parameters: {
         action: { type: 'string', required: true, enum: ['create', 'select', 'ungroup'] },
@@ -1496,7 +1496,7 @@ export function cadClientTools(api) {
       name: 'cad.layouts',
       impact: 'read',
       description:
-        '读布局与视口：当前空间、布局页、每个视口的矩形/比例/选中项。布局只存在于当前会话（draft-rs 无 LAYOUT 表）。',
+        '读布局与视口：当前空间、布局页、每个视口的矩形/比例/选中项。布局与视口随保存写入 DXF 的 LAYOUT / VIEWPORT。',
       execution: 'client',
       parameters: {},
       output: {
@@ -1599,7 +1599,7 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.delete_layout',
       impact: 'reversible',
-      description: '删除布局（不可恢复；布局只在当前会话）。id 省略时删当前布局。',
+      description: '删除布局（不可恢复；布局随保存写入 DXF LAYOUT）。id 省略时删当前布局。',
       execution: 'client',
       parameters: { layoutId: { type: 'string' } },
       output: { schema: actionSchema(), render: renderAction },
@@ -1682,12 +1682,118 @@ export function cadClientTools(api) {
       },
     }),
 
+    /* ────────────────────── 块（BLOCK / INSERT） ────────────────────── */
+    defineTool({
+      name: 'cad.blocks',
+      impact: 'read',
+      description:
+        '读块定义（DXF BLOCKS）：名称、图元数、说明。匿名块（*D1 等标注/填充产物）不列出。',
+      execution: 'client',
+      parameters: {},
+      output: {
+        schema: {
+          type: 'object',
+          properties: {
+            blocks: {
+              type: 'array',
+              required: true,
+              items: {
+                type: 'object',
+                properties: {
+                  name: { type: 'string', required: true },
+                  entityCount: { type: 'number', integer: true, required: true },
+                  description: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+        render: (_args, value) => [
+          {
+            type: 'text',
+            text:
+              value.blocks.length === 0
+                ? '还没有块定义'
+                : `块定义 ${value.blocks.length} 个：` +
+                  value.blocks.map((block) => `${block.name}（${block.entityCount} 图元）`).join('、'),
+          },
+        ],
+      },
+      execute() {
+        return { blocks: api.blocks?.() ?? [] }
+      },
+    }),
+
+    defineTool({
+      name: 'cad.block_create',
+      impact: 'reversible',
+      description:
+        '把选中图元定义成块（DXF BLOCK），并用一个真实 INSERT 替换选中集。' +
+        '块名省略时自动编号；重名/空选中会被拒绝。',
+      execution: 'client',
+      parameters: { name: { type: 'string', description: '块名；省略自动编号' } },
+      output: { schema: actionSchema(), render: renderAction },
+      execute(args) {
+        const result = actionValue(api.createBlock?.(args.name))
+        api.refresh()
+        return result
+      },
+    }),
+
+    defineTool({
+      name: 'cad.block_insert',
+      impact: 'reversible',
+      description:
+        '在 (x, y) 插入一个块定义（真实 DXF INSERT，带块名/比例/旋转）。' +
+        '块不存在时给出已有块名清单。',
+      execution: 'client',
+      parameters: {
+        name: { type: 'string', required: true, description: '块定义名' },
+        x: { type: 'number', required: true, description: '插入点 X（模型坐标）' },
+        y: { type: 'number', required: true, description: '插入点 Y（模型坐标）' },
+      },
+      output: { schema: actionSchema(), render: renderAction },
+      execute(args) {
+        const result = actionValue(api.insertBlock?.(args.name, args.x, args.y))
+        api.refresh()
+        return result
+      },
+    }),
+
+    defineTool({
+      name: 'cad.block_explode',
+      impact: 'reversible',
+      description: '炸开选中的块插入：按插入变换展开块定义里的图元，INSERT 被替换成普通图元。',
+      execution: 'client',
+      parameters: {},
+      output: { schema: actionSchema(), render: renderAction },
+      execute() {
+        const result = actionValue(api.explodeBlockSelection?.())
+        api.refresh()
+        return result
+      },
+    }),
+
+    defineTool({
+      name: 'cad.export_layout',
+      impact: 'reversible',
+      description:
+        '导出布局：把当前图纸（含 LAYOUT / VIEWPORT）写成 DXF 并触发下载。' +
+        '布局与视口是真实 DXF 对象，不是会话数据。',
+      execution: 'client',
+      parameters: {},
+      output: { schema: actionSchema(), render: renderAction },
+      async execute() {
+        return actionValue(await api.exportLayout?.())
+      },
+    }),
+
     /* ────────────────────── 外部参照（真实文件） ────────────────────── */
     defineTool({
       name: 'cad.xref_attach',
       impact: 'reversible',
       description:
-        '附着外部参照：从图纸目录读一张真实 DXF，只读显示并参与捕捉。文件缺失会给出可操作错误。',
+        '附着外部参照：从图纸目录读一张真实 DXF，只读显示并参与捕捉；参照表（路径/插入点/比例/旋转）随保存写入 DXF。文件缺失会给出可操作错误。',
       execution: 'client',
       parameters: { name: { type: 'string', required: true, description: '图纸目录里的 DXF 文件名' } },
       output: { schema: actionSchema(), render: renderAction },
@@ -1764,7 +1870,7 @@ export function cadClientTools(api) {
     defineTool({
       name: 'cad.xref_unload',
       impact: 'reversible',
-      description: '卸载外部参照（只隐藏，不删文件/记录）；name 省略时卸载全部。',
+      description: '卸载外部参照（会话级：只隐藏，不删记录；DXF 不携带 xref 卸载位，重开后自动加载）；name 省略时卸载全部。',
       execution: 'client',
       parameters: { name: { type: 'string' } },
       output: { schema: actionSchema(), render: renderAction },

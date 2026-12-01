@@ -21,6 +21,7 @@ import {
   buildRadiusDimension,
   buildText,
 } from './annotate.js'
+import { expandInsert, entitiesRelativeTo, findBlock } from './blocks.js'
 import { resolveCommandInput } from './command-line.js'
 import { contextMenuItems, createContextMenu } from './context-menu.js'
 import { DraftEditor } from './editor.js'
@@ -30,7 +31,6 @@ import {
   createViewport as createLayoutViewport,
   DEFAULT_PAGE,
   fitViewportToBounds,
-  layoutDxfWriteReason,
   modelToPaper,
   normalizeLayoutName,
   parseViewportScale,
@@ -128,7 +128,7 @@ export const draftViewportPanel = {
     let layerNames = []
     /** 当前图层：新图元落到这里（editor.inkLayer 的同一次写入）。 */
     let currentLayer = '梁'
-    /** 布局页（会话级；不写 DXF，见 layouts.js 的理由）。 */
+    /** 布局页（DXF LAYOUT；随保存写出，见 layouts.js）。 */
     let layouts = []
     /** 当前空间：'model' 或布局 id。 */
     let space = 'model'
@@ -140,9 +140,13 @@ export const draftViewportPanel = {
     /** 外部参照：[{id,name,path,entities,layers,mtime,missing,visible}]。 */
     let xrefs = []
     let xrefSequence = 0
+    /** 块定义（DXF BLOCKS）：[{name, basePoint, description, anonymous, entities}]。 */
+    let blocks = []
+    /** 图纸空间自己的图元（标题栏等；带 layout 字段，不属于模型空间）。 */
+    let paperEntities = []
     /** 剪贴板：图元输入的副本（会话级）。 */
     let clipboard = []
-    /** 编组：[{name, ids}]（会话级选择集）。 */
+    /** 编组：[{name, ids}]（随保存写入 DXF GROUP）。 */
     let groups = []
     let groupSequence = 0
     /** 文字/引线在等输入内容：`{anchor, tool}`。 */
@@ -151,15 +155,6 @@ export const draftViewportPanel = {
     let currentFile = null
     /** 命令栏最近一次提示（供 dock 首屏补齐）。 */
     let promptState = { text: '', active: false }
-    /** 外部参照/布局/编组不写 DXF 的提醒（每次保存结果里带一句）。 */
-    const sessionOnlyWarning = () => {
-      const parts = []
-      if (layouts.length > 0) parts.push('布局')
-      if (xrefs.length > 0) parts.push('外部参照')
-      if (groups.length > 0) parts.push('编组')
-      return parts.length === 0 ? '' : `（注意：${parts.join('、')}只存在于当前会话，不写入 DXF）`
-    }
-
     const width = () => area.clientWidth || 1
     const height = () => area.clientHeight || 1
 
@@ -278,8 +273,13 @@ export const draftViewportPanel = {
       }
       tool = next
       const commandId = `tool:${next}`
+      // 注释类工具落「标注」层（没有该层才退回当前层）；其余落当前层。
+      const sessionLayer =
+        TOOLS[next]?.annotation === true && layerNames.includes('标注')
+          ? '标注'
+          : editor.inkLayer
       // 只有 session / points 型命令需要点序会话；pointer 型点一次立即执行
-      session = needsPointSession(commandId) ? createToolSession(next, editor.inkLayer) : null
+      session = needsPointSession(commandId) ? createToolSession(next, sessionLayer) : null
       // 换工具就丢掉"已选第一条线"与未提交的文字输入。
       pending.id = null
       pendingText = null
@@ -460,6 +460,8 @@ export const draftViewportPanel = {
       fit,
       draw,
       exportDxf,
+      /** 由命令启动一个点序工具（块插入：先点插入点，再选块名）。 */
+      startTool: (name) => setTool(name),
       postJson,
       encodeEntities,
       decodeBreak,
@@ -581,6 +583,7 @@ export const draftViewportPanel = {
         selectedViewportId,
         xrefs: xrefEntitiesForPick(),
         paperToScreen,
+        paperEntities,
       })
 
     /**
@@ -605,6 +608,9 @@ export const draftViewportPanel = {
         snapOptions: { ...snapOptions },
         selected: editor.selection.size,
         selectedPolylines: editor.selectedPolylines(),
+        selectedBlocks: editor.entities.filter(
+          (entity) => entity.kind === 'insert' && editor.selection.has(entity.id),
+        ).length,
         canUndo: editor.stack.canUndo,
         canRedo: editor.stack.canRedo,
         entityCount: editor.entities.length,
@@ -618,6 +624,7 @@ export const draftViewportPanel = {
         selectedViewport: selectedViewport?.id ?? null,
         xrefCount: xrefs.length,
         groupCount: groups.length,
+        blockCount: blockSummaries().length,
         clipboardCount: clipboard.length,
         clipboard: clipboard.length > 0,
       }
@@ -650,6 +657,10 @@ export const draftViewportPanel = {
     }
 
     const refresh = () => {
+      // 块插入的显示几何是派生数据：图元/块定义一变就重算（不写进文件）。
+      if (blocks.length > 0 || editor.entities.some((entity) => entity.kind === 'insert')) {
+        refreshInsertPreviews()
+      }
       draw()
       refreshPrompt()
       renderLayoutStrip()
@@ -1283,10 +1294,41 @@ export const draftViewportPanel = {
         link.download = 'bio-export.dxf'
         link.click()
         setTimeout(() => URL.revokeObjectURL(link.href), 1000)
-        const warning = sessionOnlyWarning()
-        return ok(`已导出 ${payload.bytes} 字节${warning}`)
+        return ok(`已导出 ${payload.bytes} 字节`)
       } catch (failure) {
         return noChange(`导出失败：${failure.message}`)
+      }
+    }
+
+    /** 导出布局：把当前图纸（含 LAYOUT/VIEWPORT）写成 DXF 并下载。 */
+    async function exportLayout() {
+      const layout = activeLayout() ?? layouts[0] ?? null
+      if (layout === null) return { ok: false, message: '还没有布局：先点布局页签的「+」新建一个' }
+      resolveAutoFit(layout)
+      try {
+        const response = await fetch('/api/draft/save', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(drawingPayload()),
+        })
+        const payload = await response.json()
+        if (!response.ok) throw new Error(payload.error ?? `导出布局失败（HTTP ${response.status}）`)
+        const binary = atob(payload.data)
+        const bytes = new Uint8Array(binary.length)
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+        const blob = new Blob([bytes], { type: 'application/dxf' })
+        const link = document.createElement('a')
+        link.href = URL.createObjectURL(blob)
+        const safe = layout.name.replace(/[\\/:*?"<>|]+/g, '-')
+        link.download = `layout-${safe || 'layout'}.dxf`
+        link.click()
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+        return {
+          ok: true,
+          message: `已导出布局「${layout.name}」（${layout.viewports.length} 个视口，${payload.bytes} 字节）`,
+        }
+      } catch (failure) {
+        return { ok: false, message: `导出布局失败：${failure.message}` }
       }
     }
 
@@ -1713,6 +1755,7 @@ export const draftViewportPanel = {
         name: payload.name ?? name,
         path: payload.path,
         entities: payload.entities ?? [],
+        blocks: payload.blocks ?? [],
         layers: payload.layers ?? [],
         mtime: payload.mtime ?? null,
         missing: false,
@@ -1742,6 +1785,7 @@ export const draftViewportPanel = {
       }
       const payload = fetched.payload
       ref.entities = payload.entities ?? []
+      ref.blocks = payload.blocks ?? []
       ref.layers = payload.layers ?? []
       ref.mtime = payload.mtime ?? null
       ref.path = payload.path ?? ref.path
@@ -1797,12 +1841,15 @@ export const draftViewportPanel = {
       if (ref.missing === true) {
         return { ok: false, message: `外部参照「${name}」文件缺失，无法绑定；请先重载或重新附着` }
       }
-      const inputs = ref.entities.map((entity) => ({
-        kind: entity.kind,
-        layer: entity.layer,
-        points: [...entity.points],
-        ...(entity.text !== undefined ? { text: entity.text } : {}),
-      }))
+      // 参照里的块插入展开成普通图元；其余图元保留全部字段（含标注/布局）。
+      const inputs = []
+      for (const entity of ref.entities) {
+        if (entity.kind === 'insert') {
+          inputs.push(...expandInsert(entity, ref.blocks ?? []))
+          continue
+        }
+        inputs.push(entityPayload(entity))
+      }
       const ids = editor.addEntities(inputs, `绑定参照 ${ref.name}`)
       xrefs = xrefs.filter((item) => item.name !== name)
       emitMessage('info', `已绑定外部参照「${name}」：${ids.length} 个图元成为普通图元`)
@@ -1828,6 +1875,13 @@ export const draftViewportPanel = {
       for (const ref of xrefs) {
         if (ref.visible !== true || ref.missing === true) continue
         for (const entity of ref.entities) {
+          // 参照文件里的块插入也要看得见：按参照自带的块定义展开。
+          if (entity.kind === 'insert') {
+            for (const piece of expandInsert(entity, ref.blocks ?? [])) {
+              out.push({ ...piece, xrefId: ref.id })
+            }
+            continue
+          }
           out.push({ ...entity, xrefId: ref.id })
         }
       }
@@ -1836,13 +1890,8 @@ export const draftViewportPanel = {
 
     /* ── 剪贴板 ───────────────────────────────────────────── */
 
-    const toInputsOf = (entities) =>
-      entities.map((entity) => ({
-        kind: entity.kind,
-        layer: entity.layer,
-        points: [...entity.points],
-        ...(entity.text !== undefined ? { text: entity.text } : {}),
-      }))
+    // 剪贴板保留全部字段（P317 的 insert/dimension 带 blockName/dimType 等）。
+    const toInputsOf = (entities) => entities.map(entityPayload)
 
     function clipboardCopy() {
       const selected = editor.selectedEntities()
@@ -1875,7 +1924,7 @@ export const draftViewportPanel = {
       return { ok: true, message: `已粘贴 ${ids.length} 个图元（偏移 ${offset}）` }
     }
 
-    /* ── 编组（会话级选择集） ─────────────────────────────── */
+    /* ── 编组（DXF GROUP；随保存写出） ─────────────────────── */
 
     function groupSummaries() {
       return groups.map((group) => ({
@@ -1910,6 +1959,140 @@ export const draftViewportPanel = {
       if (group === undefined) return { ok: false, message: `编组「${name}」不存在` }
       groups = groups.filter((item) => item.name !== name)
       return { ok: true, message: `已解除编组「${name}」（图元不变）` }
+    }
+
+    /* ── 块（DXF BLOCK / INSERT / 炸开） ───────────────────── */
+
+    /** 块清单（匿名块是标注/填充的产物，不给用户插入）。 */
+    function blockSummaries() {
+      return blocks
+        .filter((block) => block.anonymous !== true && !block.name.startsWith('*'))
+        .map((block) => ({
+          name: block.name,
+          entityCount: block.entities.length,
+          description: block.description ?? '',
+        }))
+    }
+
+    /** 把选中图元定义成块，并用一个 INSERT 替换选中集。 */
+    function createBlock(name) {
+      const selected = editor.selectedEntities()
+      if (selected.length === 0) return { ok: false, message: '请先选中要定义成块的图元' }
+      const trimmed =
+        typeof name === 'string' && name.trim() !== '' ? name.trim() : `块${blocks.length + 1}`
+      if (trimmed.length > 64) return { ok: false, message: '块名最多 64 个字符' }
+      if (blocks.some((block) => block.name.toLowerCase() === trimmed.toLowerCase())) {
+        return { ok: false, message: `块「${trimmed}」已存在` }
+      }
+      // 插入基点取选中集的包围盒中心（不弹点：块创建不打断用户当前操作）。
+      let minX = Infinity
+      let minY = Infinity
+      let maxX = -Infinity
+      let maxY = -Infinity
+      for (const entity of selected) {
+        const bounds = entityBounds(entity)
+        if (bounds === null) continue
+        minX = Math.min(minX, bounds.minX)
+        minY = Math.min(minY, bounds.minY)
+        maxX = Math.max(maxX, bounds.maxX)
+        maxY = Math.max(maxY, bounds.maxY)
+      }
+      const base = Number.isFinite(minX)
+        ? [(minX + maxX) / 2, (minY + maxY) / 2]
+        : [0, 0]
+      blocks.push({
+        name: trimmed,
+        basePoint: [base[0], base[1], 0],
+        entities: entitiesRelativeTo(selected, base).map(entityPayload),
+      })
+      // 选中集换成一个 INSERT：先删后插（各自一条撤销），与 AutoCAD 的
+      // BLOCK 命令结果一致（定义 + 实例）。
+      editor.deleteSelected()
+      const ids = editor.addEntities(
+        [
+          {
+            kind: 'insert',
+            layer: currentLayer,
+            blockName: trimmed,
+            points: [base[0], base[1]],
+            points3d: [base[0], base[1], 0],
+          },
+        ],
+        `插入块 ${trimmed}`,
+      )
+      editor.setSelection(ids)
+      refreshInsertPreviews()
+      return {
+        ok: true,
+        message: `已创建块「${trimmed}」（${blocks[blocks.length - 1].entities.length} 个图元）并插入`,
+      }
+    }
+
+    /** 在指定点插入一个已定义的块。 */
+    function insertBlock(name, x, y) {
+      const block = findBlock(blocks, name)
+      if (block === null) {
+        const available = blockSummaries().map((item) => item.name)
+        return {
+          ok: false,
+          message:
+            available.length === 0
+              ? `块「${name}」不存在：还没有块定义（先选中图元用「创建块」）`
+              : `块「${name}」不存在；已有：${available.join('、')}`,
+        }
+      }
+      const ids = editor.addEntities(
+        [
+          {
+            kind: 'insert',
+            layer: currentLayer,
+            blockName: block.name,
+            points: [x, y],
+            points3d: [x, y, 0],
+          },
+        ],
+        `插入块 ${block.name}`,
+      )
+      editor.setSelection(ids)
+      refreshInsertPreviews()
+      return { ok: true, message: `已插入块「${block.name}」（${ids.length} 个实例）` }
+    }
+
+    /** 炸开选中的块插入：块定义里的图元按插入变换展开成普通图元。 */
+    function explodeBlockSelection() {
+      const targets = editor.entities.filter(
+        (entity) => entity.kind === 'insert' && editor.selection.has(entity.id),
+      )
+      if (targets.length === 0) return { ok: false, message: '请先选中要炸开的块插入' }
+      let total = 0
+      let missing = 0
+      for (const insert of targets) {
+        const pieces = expandInsert(insert, blocks)
+        if (pieces.length === 0) {
+          missing += 1
+          continue
+        }
+        // 展开出的图元沿用块定义里的图层；插入本身被替换掉（一条撤销）。
+        editor.addEntities(pieces, `炸开块 ${insert.blockName}`)
+        total += pieces.length
+        editor.setSelection([insert.id])
+        editor.deleteSelected()
+      }
+      refreshInsertPreviews()
+      if (total === 0) {
+        return {
+          ok: false,
+          message:
+            missing > 0
+              ? '块定义不存在（悬空引用）：无法炸开，请重新定义或删除该插入'
+              : '选中的块插入没有可炸开的几何',
+        }
+      }
+      return {
+        ok: true,
+        message: `已炸开 ${targets.length - missing} 个块插入：${total} 个图元` +
+          (missing > 0 ? `（${missing} 个因块定义缺失跳过）` : ''),
+      }
     }
 
     /* ── 文字 / 引线输入 ──────────────────────────────────── */
@@ -2031,25 +2214,168 @@ export const draftViewportPanel = {
 
     /* ── 文件读写（真实路径） ─────────────────────────────── */
 
-    /** 当前图纸的保存载荷：图层表 + 图元（text 原样带上）。 */
+    /** 保存时要丢掉的纯客户端字段（不写进 DXF）。 */
+    const PAYLOAD_SKIP = new Set(['id', 'preview', 'xrefId', 'derived', 'derivedFrom'])
+
+    /**
+     * 编辑器图元 → 保存载荷。
+     *
+     * 用"跳过客户端字段"而不是白名单：P6.2/P317 的可选字段会持续增加，
+     * 白名单迟早漏一个（漏一个就等于保存时静默丢掉）。
+     */
+    function entityPayload(entity) {
+      const out = {
+        kind: entity.kind,
+        layer: entity.layer,
+        points: [...(entity.points ?? [])],
+      }
+      for (const [key, value] of Object.entries(entity)) {
+        if (PAYLOAD_SKIP.has(key) || value === undefined) continue
+        if (key === 'kind' || key === 'layer' || key === 'points') continue
+        out[key] = value
+      }
+      // INSERT 的插入点以二维 `points` 为准（夹点/粘贴只改 points）；points3d
+      // 必须跟着重算，否则保存时会把粘贴前的位置写进文件。
+      if (entity.kind === 'insert' && out.points.length >= 2) {
+        out.points3d = [out.points[0], out.points[1], 0]
+      }
+      return out
+    }
+
+    /** 布局视口 → 真实 DXF VIEWPORT 图元（纸面坐标 + 模型视图中心/高度）。 */
+    function viewportPayload(layout, viewport) {
+      const scale = viewport.scale > 0 ? viewport.scale : 1
+      return {
+        kind: 'viewport',
+        layer: '0',
+        layout: layout.name,
+        points: [viewport.x + viewport.width / 2, viewport.y + viewport.height / 2],
+        width: viewport.width,
+        height: viewport.height,
+        viewCenter: [viewport.centerX, viewport.centerY],
+        viewHeight: viewport.height / scale,
+        viewportId: viewport.id,
+        ...(viewport.locked === true ? { locked: true } : {}),
+      }
+    }
+
+    /** 文件名（外部参照在图纸目录里只认纯文件名）。 */
+    const baseName = (path) =>
+      typeof path === 'string' ? path.split(/[\\/]/).pop() ?? path : ''
+
+    /** 当前图纸的保存载荷：图层 + 图元（模型/图纸空间）+ 块/布局/参照/编组。 */
     function drawingPayload() {
       syncLayerNames()
+      const entities = editor.entities.map(entityPayload)
+      for (const layout of layouts) {
+        // 未解析的 autoFit 视口先按模型范围解析，否则写出的 viewHeight 是 0。
+        resolveAutoFit(layout)
+        for (const viewport of layout.viewports) entities.push(viewportPayload(layout, viewport))
+      }
+      for (const paper of paperEntities) entities.push(entityPayload(paper))
+      // 编组成员：编辑器 id → 顶层 entities 下标（前面先写模型图元，下标一致）。
+      const indexOfId = new Map(editor.entities.map((entity, index) => [entity.id, index]))
       return {
         layers: layerNames,
-        entities: editor.entities.map((entity) => ({
-          kind: entity.kind,
-          layer: entity.layer,
-          points: [...entity.points],
-          ...(entity.text !== undefined ? { text: entity.text } : {}),
+        entities,
+        blocks: blocks.map((block) => ({
+          name: block.name,
+          basePoint: block.basePoint,
+          ...(block.description ? { description: block.description } : {}),
+          ...(block.anonymous === true ? { anonymous: true } : {}),
+          entities: block.entities.map(entityPayload),
+        })),
+        layouts: layouts.map((layout, index) => ({
+          name: layout.name,
+          tabOrder: index + 1,
+          paperWidth: layout.page.width,
+          paperHeight: layout.page.height,
+        })),
+        xrefs: xrefs.map((ref) => ({
+          name: ref.name,
+          path: ref.path ?? ref.name,
+          insertPoint: [0, 0, 0],
+          scale: [1, 1, 1],
+          rotation: 0,
+          ...(ref.visible === false || ref.missing === true ? { unloaded: true } : {}),
+        })),
+        groups: groups.map((group) => ({
+          name: group.name,
+          ...(group.description ? { description: group.description } : {}),
+          entities: group.ids
+            .map((id) => indexOfId.get(id))
+            .filter((index) => index !== undefined),
         })),
       }
     }
 
-    /** 载入一份完整图纸（打开文件/首次读取共用；重置会话级状态）。 */
-    function applyLoadedDrawing(payload, file = null) {
+    /** 从 DXF 布局表造一个编辑器布局页（纸张尺寸未知时退回 A3）。 */
+    function layoutFromDxf(raw) {
+      const width = raw.paperWidth > 0 ? raw.paperWidth : DEFAULT_PAGE.width
+      const height = raw.paperHeight > 0 ? raw.paperHeight : DEFAULT_PAGE.height
+      const layout = createLayout(raw.name, { width, height })
+      // 载入的名字不截断（24 字上限只约束新建），保持文件原样。
+      layout.name = raw.name
+      return layout
+    }
+
+    /** DXF VIEWPORT 图元 → 编辑器视口模型。 */
+    function viewportFromDxf(entity) {
+      const width = entity.width > 0 ? entity.width : 100
+      const height = entity.height > 0 ? entity.height : 80
+      const center = entity.points ?? []
+      const cx = center[0] ?? 0
+      const cy = center[1] ?? 0
+      const viewHeight = entity.viewHeight > 0 ? entity.viewHeight : 0
+      const scale = viewHeight > 0 ? height / viewHeight : 0
+      return {
+        id: entity.viewportId ?? 2,
+        x: cx - width / 2,
+        y: cy - height / 2,
+        width,
+        height,
+        centerX: entity.viewCenter?.[0] ?? 0,
+        centerY: entity.viewCenter?.[1] ?? 0,
+        scale,
+        autoFit: !(scale > 0),
+      }
+    }
+
+    /** 插入的显示几何缓存（块定义变了/图元变了就重算；不写进文件）。 */
+    function refreshInsertPreviews() {
+      for (const entity of editor.entities) {
+        if (entity.kind === 'insert') entity.preview = expandInsert(entity, blocks)
+        else if (entity.preview !== undefined) delete entity.preview
+      }
+    }
+
+    /** 载入一份完整图纸（打开文件/首次读取共用；重置会话状态）。 */
+    async function applyLoadedDrawing(payload, file = null) {
       drawing = payload
       currentFile = file
-      editor.load(payload)
+      const source = Array.isArray(payload.entities) ? payload.entities : []
+      // 按 `layout` 拆成模型空间 / 图纸空间；VIEWPORT 单独抽出来变成布局的视口。
+      const model = []
+      const paper = []
+      const viewportEntities = []
+      /** 顶层 entities 下标 → 模型图元在编辑器里的序号（-1 = 不是模型图元）。 */
+      const modelPosition = new Array(source.length).fill(-1)
+      for (let index = 0; index < source.length; index += 1) {
+        const entity = source[index]
+        if (entity === null || typeof entity !== 'object') continue
+        if (entity.kind === 'viewport') {
+          viewportEntities.push(entity)
+          continue
+        }
+        if (typeof entity.layout === 'string' && entity.layout !== '') {
+          paper.push(entity)
+          continue
+        }
+        modelPosition[index] = model.length
+        model.push(entity)
+      }
+
+      editor.load({ ...payload, entities: model })
       editor.hiddenLayers.clear()
       layerNames = []
       // Node 测试桩没有 location：裁掉这一层而不是让整次打开失败。
@@ -2065,12 +2391,78 @@ export const draftViewportPanel = {
         }
       }
       initLayers()
-      // 布局/外部参照/编组属于"这份图纸的会话状态"：换图纸后不能沿用。
-      layouts = []
+
+      blocks = (Array.isArray(payload.blocks) ? payload.blocks : []).map((block) => ({
+        name: block.name,
+        basePoint: block.basePoint ?? [0, 0, 0],
+        ...(block.description ? { description: block.description } : {}),
+        ...(block.anonymous === true ? { anonymous: true } : {}),
+        entities: Array.isArray(block.entities) ? block.entities : [],
+      }))
+
+      layouts = (Array.isArray(payload.layouts) ? payload.layouts : []).map(layoutFromDxf)
+      for (const entity of viewportEntities) {
+        if (typeof entity.layout !== 'string') continue
+        const layout = layouts.find((page) => page.name === entity.layout)
+        if (layout === undefined) continue
+        layout.viewports.push(viewportFromDxf(entity))
+      }
+      paperEntities = paper
+
+      groups = (Array.isArray(payload.groups) ? payload.groups : [])
+        .map((group) => {
+          const ids = []
+          for (const index of group.entities ?? []) {
+            const position = modelPosition[index]
+            if (position === undefined || position < 0) continue
+            const entity = editor.entities[position]
+            if (entity !== undefined) ids.push(entity.id)
+          }
+          return {
+            name: group.name,
+            ...(group.description ? { description: group.description } : {}),
+            ids,
+          }
+        })
+        .filter((group) => group.ids.length > 0 || (group.name ?? '') !== '')
+
+      // 外部参照：先登记记录，再按图纸目录里的文件名真实读取；缺失只标 missing。
+      xrefs = []
+      for (const raw of Array.isArray(payload.xrefs) ? payload.xrefs : []) {
+        const ref = {
+          id: `xref-${++xrefSequence}`,
+          name: raw.name,
+          path: raw.path ?? raw.name,
+          entities: [],
+          blocks: [],
+          layers: [],
+          mtime: null,
+          missing: false,
+          visible: true,
+        }
+        xrefs.push(ref)
+        if (raw.unloaded === true) {
+          ref.visible = false
+          continue
+        }
+        const fetched = await fetchXref(baseName(ref.path) || raw.name)
+        if (fetched.ok === true) {
+          ref.entities = fetched.payload.entities ?? []
+          ref.blocks = fetched.payload.blocks ?? []
+          ref.layers = fetched.payload.layers ?? []
+          ref.mtime = fetched.payload.mtime ?? null
+          ref.path = fetched.payload.path ?? ref.path
+        } else {
+          ref.missing = true
+          ref.visible = false
+          emitMessage('error', `外部参照「${raw.name}」缺失：${fetched.message}`)
+        }
+      }
+      xrefSequence = Math.max(xrefSequence, xrefs.length)
+
+      refreshInsertPreviews()
       space = 'model'
       selectedViewportId = null
-      xrefs = []
-      groups = []
       clipboard = []
       pendingText = null
       session?.cancel()
@@ -2095,9 +2487,8 @@ export const draftViewportPanel = {
         if (!response.ok) {
           return { ok: false, message: payload.error ?? `打开失败（HTTP ${response.status}）` }
         }
-        applyLoadedDrawing(payload, { name: payload.name ?? name, path: payload.path ?? null })
-        const warning = sessionOnlyWarning()
-        emitMessage('info', `已打开图纸：${payload.path ?? name}${warning}`)
+        await applyLoadedDrawing(payload, { name: payload.name ?? name, path: payload.path ?? null })
+        emitMessage('info', `已打开图纸：${payload.path ?? name}`)
         return {
           ok: true,
           message: `已打开：${payload.path ?? name}`,
@@ -2136,11 +2527,10 @@ export const draftViewportPanel = {
         currentFile = { name: payload.name ?? name, path: payload.path ?? null }
         // 保存后「保存」按钮从"先另存为"变成可用：派发状态事件让功能区重算。
         refresh()
-        const warning = sessionOnlyWarning()
-        emitMessage('info', `${action}：${payload.path}${warning}`)
+        emitMessage('info', `${action}：${payload.path}`)
         return {
           ok: true,
-          message: `${action}：${payload.path}${warning}`,
+          message: `${action}：${payload.path}`,
           path: payload.path ?? null,
           name: payload.name ?? name,
         }
@@ -2318,7 +2708,14 @@ export const draftViewportPanel = {
       clipboardCopy,
       clipboardCut,
       clipboardPaste,
-      /** 编组（会话内选择集）。 */
+      /** 块（DXF BLOCK / INSERT / 炸开）。 */
+      blocks: blockSummaries,
+      createBlock,
+      insertBlock,
+      explodeBlockSelection,
+      /** 布局导出（真实 DXF，含 LAYOUT / VIEWPORT）。 */
+      exportLayout,
+      /** 编组（DXF GROUP，随保存写出）。 */
       groups: groupSummaries,
       createGroup,
       selectGroup,

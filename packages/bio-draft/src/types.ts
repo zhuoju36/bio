@@ -29,6 +29,9 @@ export const DRAFT_ENTITY_KINDS = [
   'polyline3d',
   'face3d',
   'hatch',
+  'insert',
+  'dimension',
+  'viewport',
   'other',
 ] as const
 
@@ -110,6 +113,114 @@ export interface DraftEntity {
    * 它只表示"这里的坐标是近似"，**不**表示离散精度可调：弦步长固定 10°。
    */
   readonly arcApprox?: true
+
+  // ── 块 / 布局 / 标注 / 视口（P317） ─────────────────────────
+  /** 所属布局名（仅图纸空间图元）；缺省 = 模型空间。 */
+  readonly layout?: string
+  /** `insert` 引用的块名。 */
+  readonly blockName?: string
+  /** `insert` 的 X/Y/Z 比例；全 1 时省略。 */
+  readonly scale?: readonly [number, number, number]
+  /** `insert` 的旋转角（弧度）/ `dimension` 的尺寸线方向。 */
+  readonly rotation?: number
+  /** `insert` 的块属性（ATTRIB）。 */
+  readonly attributes?: readonly DraftAttribute[]
+  /** `dimension` 的子类型（P317 只保证线性 / 对齐）。 */
+  readonly dimType?: DraftDimensionType
+  /** `dimension` 的文字中点（WCS）。 */
+  readonly textPoint?: readonly [number, number, number]
+  /** `dimension` 的实测值（DXF 组码 42）。 */
+  readonly measurement?: number
+  /** `dimension` 的标注样式名。 */
+  readonly style?: string
+  /** `dimension` 的文字附着点（1–9）。 */
+  readonly attachment?: number
+  /** `dimension` 的文字旋转角（弧度）。 */
+  readonly textRotation?: number
+  /** `viewport` 的纸面宽 / 高。 */
+  readonly width?: number
+  readonly height?: number
+  /** `viewport` 的模型视图中心。 */
+  readonly viewCenter?: readonly [number, number]
+  /** `viewport` 的模型可见高度（模型单位）。 */
+  readonly viewHeight?: number
+  /** `viewport` 的 DXF 视口编号（≥2；1 是纸框，不出现）。 */
+  readonly viewportId?: number
+  /** `viewport` 是否被锁定。 */
+  readonly locked?: boolean
+}
+
+/** 块属性（INSERT 上的 ATTRIB）。 */
+export interface DraftAttribute {
+  readonly tag: string
+  readonly value: string
+}
+
+/**
+ * DIMENSION 的子类型。
+ *
+ * P317 只保证 `linear` 与 `aligned`：其它子类型（半径 / 直径 / 角度 / 坐标 /
+ * 弧长）读入时归 `other` 并计入 `skipped`，写出会显式报错。
+ */
+export type DraftDimensionType = 'linear' | 'aligned'
+
+/**
+ * 块定义（DXF BLOCKS 段的一个 BLOCK…ENDBLK）。
+ *
+ * `entities` 与顶层图元同构，但**只属于这个块**：它们不参与模型空间渲染，
+ * 只有被 `insert` 引用时才显示。
+ */
+export interface DraftBlock {
+  readonly name: string
+  /** 插入基点 `[x, y, z]`。 */
+  readonly basePoint: readonly [number, number, number]
+  readonly description?: string
+  /** 匿名块（`*D1` / `*U2` 等，通常由标注/填充生成）；UI 不应列它。 */
+  readonly anonymous?: boolean
+  readonly entities: readonly DraftEntity[]
+}
+
+/** 图纸空间布局（DXF LAYOUT；不含 `Model`）。 */
+export interface DraftLayout {
+  readonly name: string
+  readonly tabOrder: number
+  /** 纸张宽度（mm，来自 PlotSettings）；未知为 0。 */
+  readonly paperWidth: number
+  /** 纸张高度（mm）；未知为 0。 */
+  readonly paperHeight: number
+  readonly flags?: number
+  readonly plotRotation?: number
+}
+
+/**
+ * 外部参照（带 xref 标志的块记录 + 指向它的第一个 INSERT 的变换）。
+ *
+ * 参照内容不在本文件里：调用方按 `path` 另行读取。写入只登记参照表，
+ * 不把被参照文件的图元合并进来（那等于"绑定"）。
+ */
+export interface DraftXref {
+  /** 块记录名（也是参照名） */
+  readonly name: string
+  /** 参照文件路径（DXF 组码 1） */
+  readonly path: string
+  readonly insertPoint?: readonly [number, number, number]
+  readonly scale?: readonly [number, number, number]
+  readonly rotation?: number
+  readonly overlay?: boolean
+  readonly unloaded?: boolean
+}
+
+/**
+ * 命名编组（DXF ACAD_GROUP 字典）。
+ *
+ * `entities` 是**顶层图元数组的下标**（0 起），不是 DXF 句柄：句柄在写出时
+ * 会重新分配，下标在"读入 → 写出 → 再读入"里稳定。
+ */
+export interface DraftGroup {
+  readonly name: string
+  readonly description?: string
+  readonly unselectable?: boolean
+  readonly entities: readonly number[]
 }
 
 /** 二维包围盒。 */
@@ -159,6 +270,14 @@ export interface DraftDocument {
    * **契约不做映射**：它只如实转达文件里的数。
    */
   readonly insunits?: number
+  /** 块定义（BLOCKS）；没有时为 `[]`。 */
+  readonly blocks: readonly DraftBlock[]
+  /** 图纸空间布局（不含 `Model`）；没有时为 `[]`。 */
+  readonly layouts: readonly DraftLayout[]
+  /** 外部参照表；没有时为 `[]`。 */
+  readonly xrefs: readonly DraftXref[]
+  /** 命名编组；没有时为 `[]`。 */
+  readonly groups: readonly DraftGroup[]
   /** 按条件取图元。 */
   entities(query?: DraftQuery): readonly DraftEntity[]
 }
@@ -196,6 +315,14 @@ export interface DraftSaveInput {
   readonly layers: readonly string[]
   /** 要写出的图元。 */
   readonly entities: readonly DraftEntity[]
+  /** 块定义；缺省不写。 */
+  readonly blocks?: readonly DraftBlock[]
+  /** 布局；缺省时只写模型空间（后端会保留默认布局）。 */
+  readonly layouts?: readonly DraftLayout[]
+  /** 外部参照表；缺省不写。 */
+  readonly xrefs?: readonly DraftXref[]
+  /** 命名编组；成员是 `entities` 的下标。 */
+  readonly groups?: readonly DraftGroup[]
 }
 
 /** 图纸服务（挂到 `ctx.draft`）。 */

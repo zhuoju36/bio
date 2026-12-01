@@ -404,6 +404,24 @@ function extendArcPoints(target, x, y, boundaries) {
 }
 
 /**
+ * 把图元输入规范成编辑器图元：**保留所有字段**，只重写 id/points。
+ *
+ * P6.2 起图元带可选字段（points3d / loops / …），P317 又加了
+ * insert / dimension / viewport 的字段。旧实现只挑 kind/layer/points/text，
+ * 会在载入/新增时把新字段悄悄丢掉——保存后就真的没了。这里用展开保留，
+ * 只对 `points` 做拷贝（避免调用方数组被原地改）。
+ */
+function normalizeEntityInput(input, id, defaultLayer) {
+  return {
+    ...input,
+    id,
+    layer: input.layer ?? defaultLayer,
+    points: Array.isArray(input.points) ? [...input.points] : [],
+    ...(input.text !== undefined ? { text: input.text } : {}),
+  }
+}
+
+/**
  * 图纸编辑器。
  *
  * 状态变化通过 `version` 递增通知视图，视图不必自己比对数据。
@@ -440,13 +458,7 @@ export class DraftEditor {
 
   /** 载入图纸，清空历史。 */
   load(drawing) {
-    this.entities = drawing.entities.map((entity) => ({
-      id: this.nextId++,
-      kind: entity.kind,
-      layer: entity.layer,
-      points: [...entity.points],
-      ...(entity.text !== undefined ? { text: entity.text } : {}),
-    }))
+    this.entities = drawing.entities.map((entity) => normalizeEntityInput(entity, this.nextId++))
     this.layers = drawing.layers
     this.selection.clear()
     this.stack.clear()
@@ -550,13 +562,7 @@ export class DraftEditor {
    * @returns 新图元的 id
    */
   addEntities(inputs, label = '绘制') {
-    const created = inputs.map((input) => ({
-      id: this.nextId++,
-      layer: input.layer ?? this.inkLayer,
-      kind: input.kind,
-      points: [...input.points],
-      ...(input.text !== undefined ? { text: input.text } : {}),
-    }))
+    const created = inputs.map((input) => normalizeEntityInput(input, this.nextId++, this.inkLayer))
     if (created.length === 0) return []
 
     const ids = new Set(created.map((entity) => entity.id))

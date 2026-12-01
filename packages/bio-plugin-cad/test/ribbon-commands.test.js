@@ -163,10 +163,14 @@ test('布局页签：布局/视口/空间三组齐全', () => {
   assert.ok(layout.some((command) => command.id === 'cad.cmd.viewportNew'))
   assert.ok(layout.some((command) => command.id === 'cad.cmd.spaceModel'))
   assert.ok(layout.some((command) => command.id === 'cad.cmd.spaceLayout'))
-  // 布局导出：后端能力不足，按钮必须在但禁用且给原因
-  const exportLayout = find(commands, 'cmd:layoutExport')
-  assert.equal(exportLayout.enabled(), false)
-  assert.match(exportLayout.disabledReason(), /LAYOUT/)
+  // 布局导出：后端已支持 LAYOUT/VIEWPORT，布局空间里可用（模型空间提示先切过去）
+  const inModel = find(commands, 'cmd:layoutExport')
+  assert.equal(inModel.enabled(), false)
+  assert.match(inModel.disabledReason(), /布局空间/)
+  const inLayout = build({
+    viewport: fakeViewport(state({ space: 'layout', spaceName: '布局1', layout: { id: 'layout-1', name: '布局1', page: { width: 420, height: 297 }, viewports: [] } })),
+  })
+  assert.equal(find(inLayout.commands, 'cmd:layoutExport').enabled(), true)
 })
 
 test('文件页：打开/保存/另存为 + 外部参照', () => {
@@ -198,9 +202,17 @@ test('enabled：选择/撤销栈/空间/后端能力决定可用性，并给出�
   assert.equal(find(idle.commands, 'cmd:undo').enabled(), false)
   assert.match(find(idle.commands, 'cmd:undo').disabledReason(), /没有可撤销的操作/)
   assert.equal(find(idle.commands, 'tool:line').enabled(), true)
-  // 块：后端没有 BLOCK/INSERT 表 → 永远禁用 + 原因
+  // 块：没有选中图元不能定义块；没有块定义不能插入（原因可操作）
   assert.equal(find(idle.commands, 'cmd:blockCreate').enabled(), false)
-  assert.match(find(idle.commands, 'cmd:blockCreate').disabledReason(), /BLOCK\/INSERT/)
+  assert.match(find(idle.commands, 'cmd:blockCreate').disabledReason(), /请先选中对象/)
+  assert.equal(find(idle.commands, 'cmd:blockInsert').enabled(), false)
+  assert.match(find(idle.commands, 'cmd:blockInsert').disabledReason(), /还没有块定义/)
+  const withBlocks = build({
+    viewport: fakeViewport(state({ selected: 2, blockCount: 1, selectedBlocks: 1 })),
+  })
+  assert.equal(find(withBlocks.commands, 'cmd:blockCreate').enabled(), true)
+  assert.equal(find(withBlocks.commands, 'cmd:blockInsert').enabled(), true)
+  assert.equal(find(withBlocks.commands, 'cmd:explode').enabled(), true)
   // 保存：夹具没有文件路径 → 提示先另存为
   const noPath = build({ viewport: fakeViewport(state({ fileName: null })) })
   assert.equal(find(noPath.commands, 'cmd:fileSave').enabled(), false)

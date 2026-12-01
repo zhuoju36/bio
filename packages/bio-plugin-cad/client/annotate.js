@@ -1,74 +1,40 @@
 /**
- * 标注几何（纯逻辑）：把"用户点的几个点"变成**真实图元**。
+ * 标注几何（纯逻辑）。
  *
- * 为什么是 LINE / ARC / TEXT 的组合，而不是一个 `dimension` 图元：
- * draft-rs 的读写契约里没有 DXF DIMENSION（读入落在 `other`，写出会明确
- * 报"类型不支持"）。把标注做不成 DXF DIMENSION 时，两条路只有一条是诚实的：
+ * ## 线性 / 对齐：一个真实的 DIMENSION 图元
  *
- *  - 伪造一个 `dimension` kind，保存时静默丢掉或偷偷写 LINE——两条都在骗人；
- *  - **现在这条**：标注就是它显示出来的那些线段、箭头、弧与文字。它们是
- *    真实的 LINE / ARC / TEXT，DXF 原样可读可写，编辑/删除/夹点全都按普通
- *    图元工作。
+ * P317 起 draft-rs 的 DXF schema 支持线性/对齐 DIMENSION，因此
+ * `buildLinearDimension` 返回**一个** `kind: 'dimension'` 图元（三个定义点 +
+ * 子类型 + 文字/实测值），保存进 DXF 的是 DIMENSION 本身。显示几何由
+ * `dimensions.js` 现算，不进图元、不进文件。
  *
- * 代价也写清楚：标注**不关联**被标注对象（AutoCAD 的 DIMASSOC=0 口径）——
- * 改几何不会自动更新尺寸值，需要删掉重标。这一点比"假装关联"诚实。
+ * ## 半径 / 直径 / 角度：仍是真实 LINE/ARC/TEXT 组合
+ *
+ * DIMENSION 的其它子类型（radius / diameter / angular…）P317 的 schema
+ * **还没有**支持（读入归 `other`，写出报错）。这两类标注因此保持 P314 的
+ * 做法：落成它显示出来的那些线段、箭头、弧与文字——不伪造一个保存会丢的
+ * `dimension` 子类型。
+ *
+ * 所有标注都**不关联**被标注对象（AutoCAD 的 DIMASSOC=0 口径）：改几何不会
+ * 自动更新尺寸值，需要删掉重标。这一点比"假装关联"诚实。
  *
  * 文字位置按被测量长度给偏移，避免压住尺寸线；渲染器的文字是屏幕固定
  * 字号（不随缩放变），所以这里只控制**世界坐标位置**，不控制字高。
  */
 import { distance, normalizeAngle } from './geometry.js'
+import { arrowHead, arrowSize, formatMeasurement, line, textOffset, unit } from './dimensions.js'
+
+export { formatMeasurement }
 
 /** 标注默认图层：与演示图纸的「标注」层一致；没有这个层时由视口补建。 */
 export const ANNOTATION_LAYER = '标注'
 
-/** 箭头长度：按测量长度的 4% 取，夹在 [20, 120]（图纸单位）。 */
-function arrowSize(length) {
-  return Math.min(Math.max(length * 0.04, 20), 120)
-}
-
-/** 文字离尺寸线的偏移（图纸单位）：随长度略增，避免压线。 */
-function textOffset(length) {
-  return Math.min(Math.max(length * 0.06, 60), 240)
-}
-
-/** 数值 → 标注文字：整数不带小数点，否则最多两位。 */
-export function formatMeasurement(value) {
-  if (!Number.isFinite(value)) return '—'
-  const rounded = Math.round(value * 100) / 100
-  return Number.isInteger(rounded) ? String(rounded) : String(rounded)
-}
-
-/** 单位向量；退化时返回 null（构不成方向）。 */
-function unit(x, y) {
-  const length = Math.hypot(x, y)
-  if (!(length > 1e-9)) return null
-  return [x / length, y / length]
-}
-
-/** 一条线段输入。 */
-function line(x1, y1, x2, y2, layer) {
-  return { kind: 'line', layer, points: [x1, y1, x2, y2] }
-}
-
 /**
- * 尺寸线端点箭头：两条线组成 V，尖端在 (x, y)，方向 dir 指向线外。
+ * 线性 / 对齐标注：返回**一个真实的 DIMENSION 图元**。
  *
- * 把"从尖端往回 size"的向量绕尖端转 ±30° 得到两条边；旋转用显式 cos/sin，
- * 不引入新依赖。
- */
-function arrowHead(x, y, dir, size, layer) {
-  const backX = -dir[0] * size
-  const backY = -dir[1] * size
-  const spread = Math.PI / 6
-  const cos = Math.cos(spread)
-  const sin = Math.sin(spread)
-  const left = [x + backX * cos - backY * sin, y + backX * sin + backY * cos]
-  const right = [x + backX * cos + backY * sin, y - backX * sin + backY * cos]
-  return [line(x, y, left[0], left[1], layer), line(x, y, right[0], right[1], layer)]
-}
-
-/**
- * 线性 / 对齐标注。
+ * DXF 里 `first_point` / `second_point` 是两条尺寸界线的原点，
+ * `definition_point` 是尺寸线经过的点（决定方向与偏移）。三者都进
+ * `points3d`；`dimType` 区分 linear / aligned。
  *
  * @param {object} options
  * @param {[number, number]} options.p1 第一条尺寸界线原点
@@ -77,63 +43,44 @@ function arrowHead(x, y, dir, size, layer) {
  * @param {boolean} options.aligned true = 对齐（平行于两点连线），false = 线性（水平/垂直）
  * @param {string} options.layer
  * @param {string} [options.text] 文字替代（缺省用测量值）
- * @returns {object[]} 新图元
+ * @returns {object[]} 新图元（0 或 1 个 `dimension`）
  */
-export function buildLinearDimension({ p1, p2, linePoint, aligned = false, layer = ANNOTATION_LAYER, text }) {
+export function buildLinearDimension({
+  p1,
+  p2,
+  linePoint,
+  aligned = false,
+  layer = ANNOTATION_LAYER,
+  text,
+}) {
   const [x1, y1] = p1
   const [x2, y2] = p2
   const dx = x2 - x1
   const dy = y2 - y1
-  let dir
+  // 退化输入（两点重合 / 构不成方向）不产生图元。
+  if (!(Math.hypot(dx, dy) > 1e-9)) return []
   if (aligned) {
-    dir = unit(dx, dy)
-    if (dir === null) return []
-  } else {
-    // 线性标注：沿两点之间**较长的那条轴**量（水平的边量 X、竖直的边量 Y），
-    // 与 AutoCAD DIMLINEAR 的默认阅读习惯一致；尺寸线位置只决定偏移方向。
-    dir = Math.abs(dx) >= Math.abs(dy) ? unit(dx, 0) : unit(0, dy)
-    if (dir === null) return []
+    if (unit(dx, dy) === null) return []
+  } else if (unit(dx, 0) === null && unit(0, dy) === null) {
+    return []
   }
-  const project = (x, y) => {
-    const t = (x - linePoint[0]) * dir[0] + (y - linePoint[1]) * dir[1]
-    return [linePoint[0] + dir[0] * t, linePoint[1] + dir[1] * t]
-  }
-  const d1 = project(x1, y1)
-  const d2 = project(x2, y2)
-  const length = distance(d1[0], d1[1], d2[0], d2[1])
-  if (!(length > 1e-9)) return []
-  const normal = unit(-dir[1], dir[0])
-  if (normal === null) return []
-  const size = arrowSize(length)
-  const offset = textOffset(length)
-  const mid = [(d1[0] + d2[0]) / 2, (d1[1] + d2[1]) / 2]
-  // 尺寸界线：从原点到尺寸线，再向外延伸 2 倍箭头长度（AutoCAD 习惯）。
-  // 延伸方向 = 原点到尺寸线的方向；原点到尺寸线重合时退回尺寸线法向。
-  const extension = (from, to) =>
-    unit(to[0] - from[0], to[1] - from[1]) ?? normal
-  const ext1 = extension([x1, y1], d1)
-  const ext2 = extension([x2, y2], d2)
-  const entities = [
-    line(x1, y1, d1[0] + ext1[0] * size * 2, d1[1] + ext1[1] * size * 2, layer),
-    line(x2, y2, d2[0] + ext2[0] * size * 2, d2[1] + ext2[1] * size * 2, layer),
-    // 尺寸线
-    line(d1[0], d1[1], d2[0], d2[1], layer),
-  ]
-  entities.push(
-    ...arrowHead(d1[0], d1[1], [-dir[0], -dir[1]], size, layer),
-    ...arrowHead(d2[0], d2[1], dir, size, layer),
-  )
-  const measured = aligned ? distance(x1, y1, x2, y2) : Math.abs(
-    (x2 - x1) * dir[0] + (y2 - y1) * dir[1],
-  )
+  const measured = aligned
+    ? distance(x1, y1, x2, y2)
+    : Math.abs(Math.abs(dx) >= Math.abs(dy) ? dx : dy)
+  if (!(measured > 1e-9)) return []
   const label = text ?? formatMeasurement(measured)
-  entities.push({
-    kind: 'text',
-    layer,
-    points: [mid[0] + normal[0] * offset, mid[1] + normal[1] * offset],
-    text: label,
-  })
-  return entities
+  return [
+    {
+      kind: 'dimension',
+      layer,
+      dimType: aligned ? 'aligned' : 'linear',
+      points3d: [x1, y1, 0, x2, y2, 0, linePoint[0], linePoint[1], 0],
+      text: label,
+      measurement: measured,
+      style: 'Standard',
+      attachment: 5,
+    },
+  ]
 }
 
 /**
