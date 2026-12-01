@@ -21,6 +21,8 @@ import type { AiVerifyResult } from '@building-in-one/bio-plugin-ai'
 /** 端点需要的服务面。 */
 export interface AiVerifyService {
   readonly configured: boolean
+  /** baseUrl 安全校验失败原因（可选；缺省视为通过）。 */
+  readonly baseUrlError?: string | undefined
   verify(): Promise<AiVerifyResult>
 }
 
@@ -41,6 +43,17 @@ function messageOf(error: unknown): string {
  * 「未配置」这种话帮不上忙。
  */
 export async function aiVerifyResponse(ai: AiVerifyService): Promise<AiVerifyResponse> {
+  // 坏 baseUrl 的原因比“未配置 key”更接近用户要改的东西，优先报。
+  if (ai.baseUrlError !== undefined && ai.baseUrlError !== '') {
+    return {
+      status: 400,
+      body: {
+        ok: false,
+        latencyMs: 0,
+        error: `接口地址不可用：${ai.baseUrlError}`,
+      },
+    }
+  }
   if (!ai.configured) {
     return {
       status: 400,
