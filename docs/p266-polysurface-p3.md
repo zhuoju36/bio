@@ -1,17 +1,21 @@
 # P266 Polysurface P3：面级编辑（Split / Untrim / FilletEdge / 偏移壳 / 重建）
 
-> 状态：**能落地部分完成**（2026-11-30）。Split（按面/按边）、面级编辑溯源
-> `editHistory`、多重曲面重建、多面 OffsetSrf/Shell（复用 S4）落地；
-> FilletEdge 由 **P269** 原生落地（见 [p269-polysurface-fillet.md](p269-polysurface-fillet.md)）；
-> BlendEdge / 面级 Untrim 仍登记能力表并**明确禁用**（native 未绑定）。
+> 状态：**本批能力保持，后续 native 能力已落地**（2026-12-01 复核）。Split（按
+> 面/按边）、面级编辑溯源 `editHistory`、多重曲面重建、多面 OffsetSrf/Shell
+> （复用 S4）落地；FilletEdge 由 **P269**、BlendEdge 由 **P305**、面级 Untrim
+> 由 **P307**、MatchSrf 由 **P306** 原生落地（见
+> [p269](p269-polysurface-fillet.md) / [p305](p305-blend.md) /
+> [p306](p306-match-srf.md) / [p307](p307-face-untrim.md)）；本验收仍按
+> **无 native binary** 的 wasm 构建跑，因此这三项能力仍断言「native-only 且当前
+> 不可用」——这是能力表的真实值，不是 P266 的能力回退。
 > 前置：[p259-polysurface.md](p259-polysurface.md)（P1 持久多重曲面）、
 > [p261-polysurface-subobject.md](p261-polysurface-subobject.md)（P2 面/边子对象）、
 > [p257-surface-advanced.md](p257-surface-advanced.md)（S4 偏移/壳/翻转）、
 > [p255-selection-c3.md](p255-selection-c3.md)（C3 子对象命令通道）、
 > [native-occt-k3.md](native-occt-k3.md)（K3 能力表）。
-> 验收：`docs/ui-mockups/real/p266-acceptance.mjs`（**73/73**，0 pageerror /
+> 验收：`docs/ui-mockups/real/p266-acceptance.mjs`（**84/84**，0 pageerror /
 > 0 非预期 console error / 0 原生 dialog）。
-> 回归：p261 **64/64**、p259 **84/84**、p257 **77/77**、p235 **82/82**。
+> 回归：p235 / p289 / p290 / p301 / p305 / p306 / p307（结果见 §7）。
 
 ## 1. 本批目标与结论
 
@@ -24,8 +28,9 @@ ExtractSrf/Explode。P3 回答三个 P1/P2 留下的问题：
 2. **多面对象能不能用 S4 的偏移/壳**：能，靠给重建链加一个 `brep` 底步骤，
    把持久化 B-Rep 直接交给 `offset`/`shell` 链，不另立一套文档对象；
 3. **面级 Split / Untrim / FilletEdge 哪些能真做**：Split 能（多面缝合 + 一次
-   restore）；Untrim / FilletEdge / BlendEdge 需要 native B-rep 编辑，
-   **明确禁用**，不拿曲面圆角或网格近似冒充。
+   restore）；Untrim / FilletEdge / BlendEdge 需要 native B-rep 编辑，本批
+   **明确禁用、不拿曲面圆角或网格近似冒充**；后续 P269/P305/P307 才在原
+   生 sidecar 上逐项落地（wasm 仍为 false）。
 
 | 能力 | 本批结果 | 依据 |
 |---|---|---|
@@ -34,8 +39,8 @@ ExtractSrf/Explode。P3 回答三个 P1/P2 留下的问题：
 | 多重曲面重建 `rebuild` | ✅ 落地 | restore→capture 写回同一对象，一条 undo |
 | OffsetSrf / Shell（多面） | ✅ 落地（复用 S4） | 重建链 `brep` 底步骤 |
 | ExtractSrf / Explode | ✅ 回归 + 补溯源 | P2 能力不变，结果加 `editHistory` |
-| Untrim（面级） | ❌ 明确禁用 | 需要 native B-rep 面反修剪（`brepUntrim`） |
-| FilletEdge / BlendEdge | ✅ FilletEdge（P269） / ❌ BlendEdge | P269 起 `brepFillet` 由原生 sidecar 绑定（`filletBrepEdges`）；`brepBlend` 仍禁用。详见 [p269-polysurface-fillet.md](p269-polysurface-fillet.md) |
+| Untrim（面级） | ✅ P307 原生落地（wasm 仍禁用） | 面级 `brepUntrim` 由原生 sidecar 绑定（`untrimBrepFace`）；plane 面 422。详见 [p307-face-untrim.md](p307-face-untrim.md) |
+| FilletEdge / BlendEdge | ✅ P269 / P305 原生落地（wasm 仍禁用） | `brepFillet` / `brepBlend` 由原生 sidecar 绑定（`filletBrepEdges` / `blendBrepEdges`），MatchSrf 见 P306。详见 [p269](p269-polysurface-fillet.md) / [p305](p305-blend.md) / [p306](p306-match-srf.md) |
 
 ## 2. 文档契约（v4 纯增量，不升 version）
 
@@ -147,8 +152,8 @@ restore 一次"少一个数量级的 IO。组必须非空、互不重叠；组�
 | `cad3d.surface.split`（分割多重曲面…） | 多重曲面**面或边** ≥1（`subObjects.required`，两种 kind） | 按面：选中面/其余面两块；按边：剪开后取连通分量。**同一事务**建结果 + 删原对象，一条 undo |
 | `cad3d.surface.polysurface-rebuild`（重建多重曲面…） | 恰 1 个多重曲面 | restore→capture 写回同一对象（刷新 B-Rep/拓扑/网格/面积/包围盒），一条 undo；多选拒绝 |
 | `cad3d.surface.fillet-edge`（边圆角…） | 多重曲面边 ≥1 | **P269 起**：原生 sidecar 声明 `filletBrepEdges` 时启用（选边 → 半径 → 预览并写回，一条 undo）；无 binary/旧构建仍禁用并复述 `brepFillet` 原因 |
-| `cad3d.surface.blend-edge`（边混接…） | — | **始终禁用**，原因复述 `brepBlend` |
-| `cad3d.surface.untrim-face`（反修剪面…） | — | **始终禁用**，原因复述 `brepUntrim` |
+| `cad3d.surface.blend-edge`（边混接…） | 多重曲面边 ≥1 | **P305 起**：原生 sidecar 声明 `blendBrepEdges` 时启用（G1/G2 + 变半径，一条 undo）；无 binary/旧构建仍禁用并复述 `brepBlend` 原因 |
+| `cad3d.surface.untrim-face`（反修剪面…） | 多重曲面面 1 张 | **P307 起**：原生 sidecar 声明 `untrimBrepFace` 时启用（取底层 B 样条面重建未修剪边界，一条 undo）；无 binary/旧构建仍禁用并复述 `brepUntrim` 原因 |
 
 C3 集成：Split 用 `selection.subObjects.kinds = ['poly-face','poly-edge']`，
 提示行同时给出「面」「边」两档 chips；一次只接受**一种**输入（面/边混选没有
@@ -160,17 +165,18 @@ C3 集成：Split 用 `selection.subObjects.kinds = ['poly-face','poly-edge']`�
 
 ## 5. 能力表（真实值）
 
-新增三项，全部 native-only、当前构建 false：
+新增三项，全部 native-only；**当前 wasm 构建为 false**（本验收未提供
+`BIO_OCCT_NATIVE_BIN`，所以仍断言不可用）：
 
 | 能力项 | wasm | native（K3） | 说明 |
 |---|---|---|---|
 | `brepFillet`（边圆角 FilletEdge） | ❌ | ✅（P269；sidecar 声明 `filletBrepEdges` 时） | wasm 仍为 false；native 真正调用 `BRepFilletAPI_MakeFillet`，见 p269 |
-| `brepBlend`（边混接 BlendEdge） | ❌ | ❌ | 变半径/混接过渡同样未接线 |
-| `brepUntrim`（面级反修剪） | ❌ | ❌ | 要"取 B-Rep 面的底层曲面 + 重建未修剪边界"；K3 的 `untrim` 是控制网语义（`rebuildFace`），不是 B-Rep 面反修剪 |
+| `brepBlend`（边混接 BlendEdge） | ❌ | ✅（P305；sidecar 声明 `blendBrepEdges` 时） | wasm 仍为 false；native 调用 `BRepFilletAPI_MakeFillet` 做变半径/混接过渡，见 p305 |
+| `brepUntrim`（面级反修剪） | ❌ | ✅（P307；sidecar 声明 `untrimBrepFace` 时） | wasm 仍为 false；native 取底层 `Geom_Surface` 重建未修剪边界，平面面 422，见 p307 |
 
 `GET /api/solid/status` 的 `features` 逐项给出 `{feature, available, nativeOnly}`，
-验收逐项断言；三个命令的 `disabledReason` 直接复述能力表结论（并写清"wasm 为
-false + K3 native 也没绑定"两条），**不伪造结果**，也不在 wasm 上做近似。
+验收逐项断言；三个命令的 `disabledReason` 直接复述能力表结论（无 binary 时写清
+"wasm 为 false + 原生 sidecar 未握手"两条），**不伪造结果**，也不在 wasm 上做近似。
 
 ## 6. 实测数字（真机 wasm）
 
@@ -200,32 +206,71 @@ false + K3 native 也没绑定"两条），**不伪造结果**，也不在 wasm 
 - ExtractSrf 结果 `editHistory` = `[{op:'extract', …}]`；Explode 结果
   `sources: []` 但 `editHistory` = `[{op:'explode', sourceId:'sf-1', faces:[i]}]`。
 
-## 7. 回归
+### 6.1 P302/P309 交互口径迁移（2026-12-01）
+
+P266 原始验收写于 P302 之前。P302 把提示/选项合并进底部 dock，选择命令的
+提示、chips 与输入框都只在「命令」标签里；P301 又调整了选择/拾取性能与优先
+级。直接复跑得到 **51/53 + FATAL**，逐项定位如下（**不是**面/边子对象拾取
+回归）：
+
+| 现象 | 根因 | 处理 |
+|---|---|---|
+| `command-prompt-chip` 查不到 chips | P302 把提示行按钮统一改成 `data-role="command-chip"`（dock 右侧「提示/选项」栏） | 验收改选择器；断言字段仍为面/边/完成/取消 |
+| 点「完成」失败：命令行输入框不可见 | 底部 dock 默认停在 AI 标签；选择命令进入 `awaitSelection` 时没有像 P289 曲面命令那样自动切回「命令」标签 | **产品修复**：`geo-command-session` 新增 `openDock` 回调，`awaitSelection` 启动即打开命令标签；`index.js` 接到 `commandDockTab.open()`；`geo-command-session.test.js` 新增「进入即打开、忙碌/缺 id 不打开」单测 |
+| 点面 `subCount = 0` | 首段为验证删除保护保留了 `offset-surface` 引用者（z=0.5，正好盖住基准面）。P301 拾取优先级是「面/偏移面同级、距离近者赢」，鼠标下有偏移面时 `pickAt` 返回它；Split 只接受多重曲面子对象，于是按对象候选拒绝 | **脚本口径**：先隐藏引用者（真实用户做法，引用关系不变）再点面；并新增断言「隐藏引用者后 `pickAt` 回到多重曲面」，证明子对象拾取本身正常 |
+| 删除保护超时 | 上一条导致选择候选为空，Enter 没有可执行输入 | 随点面修复消失；删除保护仍按「sf-1 被 1 个对象引用」拦下，零写入 |
+
+修复后的验收把两条提交路径都覆盖：
+
+- 第一次 Split：输入框 Enter 完成 → 删除保护失败保留（原对象/引用者/对象数/
+  undo 深度全不变）；
+- 删引用者后第二次：`command-chip`「完成 Enter」提交 → 2 个面块 + 一条 undo；
+- 取消：真实鼠标点中 1 张面后点「取消 Esc」chip → 会话退出、对象数/历史/
+  原对象全不变（零写入）；
+- 按边分割也改成真实鼠标点共边（先点「边」chip 切档），不再直接写
+  `setMeshSubSelections`；面/边两条子对象通道都由真实指针进入。
+
+「点面不选子对象」的结论：**面/边子对象在当前命令选择阶段可点选**（单张
+多重曲面时真实鼠标点面稳定得到 1 个 `poly-face`）。P266 场景的 0 候选来自
+上述遮挡对象，属于验收场景/脚本口径，不是产品回归；产品侧只补了「提示
+可见性」这一个真实 UX 缺陷。
+
+## 7. 回归（2026-12-01，P309 worktree）
 
 | 脚本 | 结果 |
 |---|---|
-| `p266-acceptance.mjs` | **73/73** |
-| `p261-acceptance.mjs`（P2 面/边子对象） | **64/64** |
-| `p259-acceptance.mjs`（P1 持久多重曲面） | **84/84** |
-| `p257-acceptance.mjs`（S4 偏移/壳/EdgeSrf） | **77/77** |
-| `p235-acceptance.mjs`（底部 dock） | **82/82** |
+| `p266-acceptance.mjs` | **84/84**（exit 0，脚本主动结束句柄） |
+| `p235-acceptance.mjs`（底部 dock / 命令栏） | **73/73** |
+| `p289-acceptance.mjs`（曲面命令命令行提示） | **105/105** |
+| `p290-acceptance.mjs`（结构实体截面视图） | **67/67** |
+| `p301-acceptance.mjs`（选择/框选/删除/DXF/SDF） | **65/65** |
+| `p305-acceptance.mjs`（BlendEdge / Surface Blend，native） | **66/66** |
+| `p306-acceptance.mjs`（MatchSrf，native） | **59/59**（见下注） |
+| `p307-acceptance.mjs`（面级 Untrim，native） | **72/72**（见下注） |
 
-p235 说明：本分支基于 `a893169c`，其中 p235 的高度断言仍是 ca713410 之前的
-"AI 标签默认 360"；ca713410 起命令与 AI 共用同一高度，该断言在基线上必然失败
-（P265 已在 main 上改成"共用同一持久化高度"）。本批把同一口径同步到分支
-（**只改验收脚本**，不动 dock 实现），复跑 82/82。这不是 P3 引入的回归。
+p306/p307 注：两个脚本在**打印完结果、写完 verify log 之后**事件循环仍被
+native sidecar 的子进程句柄挂住（本次改动前就是这样）；为了保证回归链继续，
+打印结果后用 SIGTERM 收尾，结果以落盘日志为准（59/59、72/72）。这与 P266
+的脚本迁移无关；P266 自己用 `process.exit` 退出，exit 0。
 
-`pnpm test`：1430 tests / 1420 pass / 0 fail / 10 skipped；
-`pnpm run build` 0、`pnpm run typecheck` 0、`pnpm run check:styles` 新增违规 0。
+门禁（同一份工作区）：
+
+- `pnpm run build` → 0
+- `pnpm run typecheck` → 0（含 brand / wording / tsconfig / native-packaging /
+  design-token 自检）
+- `pnpm run check:styles` → 0 新增违规
+- `node --test packages/bio-plugin-cad3d/client/test/*.test.js` → 1145/1145
+  pass / 0 fail
 
 ## 8. 已知限制（如实）
 
-- **Untrim（面级）未落地**：只做能力表 + 命令禁用。真正的面级反修剪要 native
-  B-rep 编辑（取底层 `Geom_Surface` + 重建未修剪边界）；平面面的自然参数域是
-  ±1e100，wasm 上"恢复未修剪边界"没有可解释的有限范围——不做近似。曲面级
-  「恢复修剪…」（删除 trimmed-surface 历史）仍是 P257 的既有入口，语义不同。
-- **FilletEdge / BlendEdge 未落地**：FilletSrf 的既有 native-only 结论同样适用，
-  但这是**边**（B-rep）操作；K3 native 的 `brep` 能力为 false，所以两边都禁用。
+- **Untrim（面级）wasm 不可用**：wasm 构建仍保持能力表 false + 命令禁用；
+  P307 已在原生 sidecar 上真正落地（取底层 `Geom_Surface` + 重建未修剪边界），
+  平面面明确 422。wasm 上"恢复未修剪边界"没有可解释的有限范围——不做近似。
+  曲面级「恢复修剪…」（删除 trimmed-surface 历史）仍是 P257 的既有入口，语义不同。
+- **FilletEdge / BlendEdge 的 wasm 侧仍禁用**：P269 / P305 只在原生 sidecar
+  握手时启用（`filletBrepEdges` / `blendBrepEdges`）；无 binary 时两条命令仍
+  明确禁用并复述能力项，不伪造结果。
 - **Split 不级联删除引用者**：原对象被 `offset-surface` 等引用时直接失败（零写入），
   不自动删除下游。用户需要先删引用者（可撤销）。
 - **Split 结果不带 `sources`**：与 Explode 同因（同事务删除原对象）。溯源由
@@ -241,6 +286,13 @@ p235 说明：本分支基于 `a893169c`，其中 p235 的高度断言仍是 ca7
   重复边可能少配，分组可能偏保守（宁少不多）。
 - **`editHistory` 上限 32 步**：更长的链通常是脚本写坏文档，报 issue 拒绝。
 - **多步选择计划仍不启用子对象通道**：C4 的既有边界不变；Split/Rebuild 都是单步。
+- **引用者会挡住被引用面的拾取（P301 起）**：`offset-surface`/`shell-surface` 与
+  `polysurface` 同属曲面拾取优先级，鼠标下谁更近谁赢；偏移面正好盖在基准面上时，
+  点面会先命中偏移面，而 Split 只接受多重曲面子对象，于是提示「只接受多重曲面
+  面/边」。这是拾取优先级 + 场景遮挡，不是子对象通道失效：隐藏引用者后同一
+  坐标稳定命中多重曲面（P266 验收已把这条锁成断言）。若要让命令自动穿透不
+  可操作的历史曲面，需要另立「子对象命令只按允许 kind 过滤命中」的交互 RFC，
+  不在本批范围内。
 
 ## 9. 验证命令
 
@@ -256,15 +308,18 @@ node --test examples/bio-demo-web/src/geo-brep-api.test.ts
 node --test examples/bio-demo-web/src/geo-api.test.ts
 node --test examples/bio-demo-web/src/solid-worker.test.ts
 node docs/ui-mockups/real/p266-acceptance.mjs
-# 回归
-node docs/ui-mockups/real/p261-acceptance.mjs
-node docs/ui-mockups/real/p259-acceptance.mjs
-node docs/ui-mockups/real/p257-acceptance.mjs
+# 回归（P309 同一 worktree）
 node docs/ui-mockups/real/p235-acceptance.mjs
+node docs/ui-mockups/real/p289-acceptance.mjs
+node docs/ui-mockups/real/p290-acceptance.mjs
+node docs/ui-mockups/real/p301-acceptance.mjs
+node docs/ui-mockups/real/p305-acceptance.mjs
+node docs/ui-mockups/real/p306-acceptance.mjs
+node docs/ui-mockups/real/p307-acceptance.mjs
 ```
 
 ## 10. 提交
 
-- `feat(geo)：polysurface 面级编辑溯源、brep 链底与重建契约（P266）`
-- `feat(cad3d)：面级分割/重建命令、多面偏移壳与能力阻塞（P266）`
-- `test(p266)：面级验收 73/73、真机多面分割/偏移壳与 p261/p259/p257/p235 回归`
+- `fix(cad3d)：选择阶段自动激活「命令」标签，提示不再写进 AI 标签（P309）`
+- `test(p266)：面级验收迁移到 P302/P309 交互口径，84/84 PASS`
+- `test(p266)：回归 p235/p289/p290/p301/p305/p306/p307 与门禁日志（P309）`

@@ -18,6 +18,20 @@
  *     ExtractSrf / Explode 回归（结果同样记录 editHistory）；
  *  ⑤ 0 pageerror / 0 非预期 console error / 0 原生 dialog。
  *
+ * P302/P309 迁移（只改验收口径，不放宽产品断言）：
+ *  - 提示行 chips 的 data-role 从 `command-prompt-chip` 改为 `command-chip`
+ *    （P302 把提示/选项合并到 dock 右侧「提示/选项」栏）；
+ *  - 提示/选项/输入只在底部 dock 的「命令」标签里。P309 起选择命令进入
+ *    awaitSelection 会自动切到该标签；脚本先切到 AI 标签再启动命令，断言
+ *    「命令」标签被自动打开、输入框可见，然后点 chips 完成/取消；
+ *  - P266 首段为验证删除保护保留了 `offset-surface` 引用者（z=0.5，正好盖住
+ *    基准面）。P301 选择优先级（面/偏移面同级、按距离近者赢）会把点击判给
+ *    偏移面而不是多重曲面——这不是子对象拾取回归（下方会先断言隐藏引用者后
+ *    底层多重曲面成为拾取目标，再用真实鼠标点面）。脚本按真实用户做法先隐藏
+ *    引用者：引用关系仍在，删除保护断言不变；
+ *  - 面/边子对象都用真实鼠标点选；完成/取消用 `command-chip` 驱动，Enter 仍
+ *    覆盖一次（两条提交路径都验）。
+ *
  * 断言 ≥ 25。日志写 p266-verify-log.txt。
  */
 import { spawn } from 'node:child_process'
@@ -489,14 +503,38 @@ try {
     await ribbonButton(commandId).first().click()
     await wait(300)
   }
+  const commandInput = page.locator('[data-role="cad3d-commandline"]')
+  const commandDockButton = page.locator('.bio-dock-tab[data-dock-tab="command"]')
+  const aiDockButton = page.locator('.bio-dock-tab[data-dock-tab="ai"]')
+  /**
+   * 底部共享 dock 默认可能停在 AI 标签（AI 面板初始化会 activate 自己的标签）。
+   * P302 起提示/选项/输入都在「命令」标签里：先切过去，再点 chips / 按 Enter。
+   */
+  const activateCommandDock = async () => {
+    if ((await commandInput.isVisible()) === true) return true
+    if ((await commandDockButton.count()) === 0) return false
+    await commandDockButton.first().click()
+    await wait(200)
+    return (await commandInput.isVisible()) === true
+  }
+  const promptChips = () => page.locator('[data-role="command-chip"]').allInnerTexts()
+  const clickChip = async (text) => {
+    const chip = page
+      .locator('[data-role="command-chip"]')
+      .filter({ hasText: text })
+      .first()
+    await chip.click()
+    await wait(400)
+  }
   const submitSelection = async () => {
-    const input = page.locator('[data-role="cad3d-commandline"]')
-    if ((await input.count()) > 0) {
-      await input.click()
+    // 与真实用户一致：先让「命令」标签可见，再在输入框里按 Enter 完成选择。
+    await activateCommandDock()
+    if ((await commandInput.isVisible()) === true) {
+      await commandInput.click()
       await page.keyboard.press('Enter')
-    } else {
-      await page.keyboard.press('Enter')
+      return
     }
+    await page.keyboard.press('Enter')
   }
 
   await waitUntil(async () => (await geoState()).loaded === true, '几何文档加载完成')
@@ -504,6 +542,12 @@ try {
   await wait(500)
   await waitUntil(async () => (await objectsOf()).some((object) => object.id === polysurfaceId), '客户端同步多重曲面')
   expect(true, '客户端显示多重曲面')
+  // P302：底部 dock 默认停在 AI 标签；「命令」标签里的提示/选项/输入才是
+  // 选择命令的交互面。先确认两个标签都存在，后面用它验证自动切换。
+  expect(
+    (await commandDockButton.count()) > 0 && (await aiDockButton.count()) > 0,
+    '底部 dock 有「命令」「AI」两个标签',
+  )
 
   /* 能力表：P266 三项 native-only 且当前不可用 */
   const capabilityStatus = await getJson('/api/solid/status')
@@ -533,8 +577,44 @@ try {
   }
 
   /* Split（按面）：无选择 → awaitSelection 子对象面通道 → 点面 → Enter */
+  // 引用者 offset-surface 在 z=0.5，正好盖住基准面：P301 的拾取优先级把点击
+  // 判给它（面/偏移面同级、距离近者赢），而 Split 只接受多重曲面子对象。
+  // 真实用户做法是先把挡住的引用者隐藏（引用关系不变，删除保护仍会拦下）。
+  if ((await aiDockButton.count()) > 0) {
+    await aiDockButton.first().click()
+    await wait(200)
+  }
+  expect(
+    (await commandInput.isVisible()) !== true,
+    '先切到 AI 标签：选择提示/输入此时不可见（P302 dock 语义）',
+  )
+  await waitUntil(
+    async () => (await objectsOf()).some((object) => object.id === offsetDocId),
+    '客户端同步 offset-surface 引用者',
+  )
+  await api((id) => {
+    const geo = window.__cad3dGeo
+    geo.selectMany([id])
+    geo.hideSelected()
+  }, offsetDocId)
+  await waitUntil(async () => {
+    const hidden = await api(() => window.__cad3dGeo.visibility().hiddenIds)
+    return hidden.includes(offsetDocId)
+  }, '隐藏 offset-surface 引用者')
+  await api(() => {
+    const geo = window.__cad3dGeo
+    geo.selectNone()
+    geo.clearSubSelection()
+    geo.setSubObjectMode(false)
+  })
   const faceScreen = await api(() => window.__cad3dGeo.projectPoint([2, 2, 0]))
   expect(faceScreen !== null, '面中心可投影到屏幕', JSON.stringify(faceScreen))
+  const exposedHit = await api(({ x, y }) => window.__cad3dGeo.pickAt(x, y), faceScreen)
+  expect(
+    exposedHit?.id === polysurfaceId,
+    '隐藏引用者后点击目标回到多重曲面（证明不是面/边子对象拾取回归）',
+    JSON.stringify(exposedHit),
+  )
   const beforeSplitCount = (await objectsOf()).length
   const beforeSplitDepth = await historyDepth()
   await api(() => {
@@ -554,12 +634,14 @@ try {
     'Split 选择阶段同时接受面/边',
     JSON.stringify(splitStarted.subKinds),
   )
-  const chips = await api(() =>
-    [...document.querySelectorAll('[data-role="command-prompt-chip"]')].map((chip) => chip.textContent),
+  expect(
+    (await commandInput.isVisible()) === true,
+    '启动选择命令自动切回「命令」标签（提示/选项/输入可见）',
   )
+  const chips = await promptChips()
   expect(
     ['面', '边', '完成 Enter', '取消 Esc'].every((label) => chips.some((chip) => chip.includes(label))),
-    '提示行有面/边/完成/取消 chips',
+    '提示/选项栏有面/边/完成/取消 chips',
     JSON.stringify(chips),
   )
   await page.mouse.move(faceScreen.x, faceScreen.y, { steps: 4 })
@@ -567,8 +649,10 @@ try {
   await wait(400)
   const picked = await commandSession()
   expect(
-    picked.subCount === 1 && picked.subSelections[0].kind === 'poly-face',
-    '选择阶段点中 1 张面',
+    picked.subCount === 1 &&
+      picked.subSelections[0].kind === 'poly-face' &&
+      picked.subSelections[0].objectId === polysurfaceId,
+    '选择阶段真实鼠标点中 1 张面',
     JSON.stringify(picked.subSelections),
   )
   // 先验「失败保留」：sf-1 还被 offset-surface 引用 → 删除保护拦下，零写入。
@@ -580,8 +664,9 @@ try {
   expect(
     (await objectsOf()).length === beforeSplitCount &&
       (await objectsOf()).some((object) => object.id === polysurfaceId) &&
+      (await objectsOf()).some((object) => object.id === offsetDocId) &&
       (await historyDepth()) === beforeSplitDepth,
-    'Split 被引用时失败保留（原对象/对象数/历史都不变）',
+    'Split 被引用时失败保留（原对象/引用者/对象数/历史都不变）',
     `${(await objectsOf()).length} / ${await historyDepth()}`,
   )
 
@@ -607,10 +692,21 @@ try {
     const current = await commandSession()
     return current?.active === true ? current : 0
   }, 'Split 重新进入选择阶段')
+  expect(
+    (await commandInput.isVisible()) === true,
+    '再次进入选择阶段「命令」标签仍可见',
+  )
   await page.mouse.move(faceScreen.x, faceScreen.y, { steps: 4 })
   await page.mouse.click(faceScreen.x, faceScreen.y)
   await wait(400)
-  await submitSelection()
+  const retriedPick = await commandSession()
+  expect(
+    retriedPick.subCount === 1 && retriedPick.subSelections[0].kind === 'poly-face',
+    '重试时再次点中 1 张面',
+    JSON.stringify(retriedPick.subSelections),
+  )
+  // 第二条提交路径：点「完成 Enter」chip（第一条用输入框 Enter）。
+  await clickChip('完成')
   await waitUntil(
     async () =>
       (await objectsOf()).length === baseCount + 1 &&
@@ -649,6 +745,40 @@ try {
   )
   expect(true, '撤销后原对象与对象数恢复')
 
+  /* 取消 Esc chip：点中面后取消，零写入（chips 的第二条出口） */
+  await api(() => {
+    const geo = window.__cad3dGeo
+    geo.setSubObjectMode(false)
+    geo.clearSubSelection()
+    geo.selectMany([])
+  })
+  const beforeCancelDepth = await historyDepth()
+  const beforeCancelCount = (await objectsOf()).length
+  await clearToasts()
+  await clickCommand('cad3d.surface.split')
+  await waitUntil(async () => {
+    const current = await commandSession()
+    return current?.active === true ? current : 0
+  }, '取消用例：Split 进入选择阶段')
+  await page.mouse.move(faceScreen.x, faceScreen.y, { steps: 4 })
+  await page.mouse.click(faceScreen.x, faceScreen.y)
+  await wait(400)
+  const cancelPick = await commandSession()
+  expect(
+    cancelPick.subCount === 1 && cancelPick.subSelections[0].kind === 'poly-face',
+    '取消前已点中 1 张面',
+    JSON.stringify(cancelPick.subSelections),
+  )
+  await clickChip('取消')
+  await waitUntil(async () => (await commandSession())?.active !== true, '取消 Esc 退出选择阶段')
+  expect(
+    (await historyDepth()) === beforeCancelDepth &&
+      (await objectsOf()).length === beforeCancelCount &&
+      (await objectsOf()).some((object) => object.id === polysurfaceId),
+    '取消 Esc 零写入（对象数/历史/原对象都不变）',
+    `${(await objectsOf()).length} / ${await historyDepth()}`,
+  )
+
   /* Split（按边）：选中共边 → 连通分量分成两块 */
   const commonEdge = await api(() => {
     const object = window.__cad3dGeo
@@ -659,18 +789,47 @@ try {
     return index >= 0 ? { objectId: object.id, edgeIndex: index } : null
   })
   expect(commonEdge !== null, '找到两面共边（按边分割的输入）', JSON.stringify(commonEdge))
+  const commonEdgePoint = await api((edge) => {
+    const object = window.__cad3dGeo
+      .state()
+      .document.objects.find((item) => item.id === edge.objectId)
+    const points = object?.topology?.edges?.[edge.edgeIndex]?.points
+    if (!Array.isArray(points) || points.length < 2) return null
+    // 取折线中间一段的段中点：端点会落在两条边/两个面上，拾取可能选中相邻
+    // 边；段中点才是这条共边本身。
+    const segment = Math.max(0, Math.min(points.length - 2, Math.floor((points.length - 1) / 2)))
+    const a = points[segment]
+    const b = points[segment + 1]
+    if (!Array.isArray(a) || !Array.isArray(b)) return null
+    return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]
+  }, commonEdge)
+  expect(commonEdgePoint !== null, '共边上可取到世界坐标（真实鼠标点边输入）', JSON.stringify(commonEdgePoint))
   const beforeEdgeSplitCount = (await objectsOf()).length
-  await api(
-    (edge) => {
-      const geo = window.__cad3dGeo
-      geo.setSubObjectMode(true)
-      geo.setSubMode('edge')
-      geo.setMeshSubSelections([{ objectId: edge.objectId, kind: 'poly-edge', edgeIndex: edge.edgeIndex }])
-    },
-    commonEdge,
-  )
+  await api(() => {
+    const geo = window.__cad3dGeo
+    geo.setSubObjectMode(false)
+    geo.clearSubSelection()
+    geo.selectMany([])
+  })
   await clearToasts()
   await clickCommand('cad3d.surface.split')
+  await waitUntil(async () => {
+    const current = await commandSession()
+    return current?.active === true ? current : 0
+  }, '按边分割进入选择阶段')
+  await clickChip('边')
+  const edgeScreen = await api((point) => window.__cad3dGeo.projectPoint(point), commonEdgePoint)
+  expect(edgeScreen !== null, '共边可投影到屏幕', JSON.stringify(edgeScreen))
+  await page.mouse.move(edgeScreen.x, edgeScreen.y, { steps: 4 })
+  await page.mouse.click(edgeScreen.x, edgeScreen.y)
+  await wait(400)
+  const edgePicked = await commandSession()
+  expect(
+    edgePicked.subCount === 1 && edgePicked.subSelections[0].kind === 'poly-edge',
+    '选择阶段真实鼠标点中 1 条边',
+    JSON.stringify(edgePicked.subSelections),
+  )
+  await clickChip('完成')
   await waitUntil(
     async () => (await objectsOf()).length === beforeEdgeSplitCount + 1,
     '按边分割把对象拆成两块',

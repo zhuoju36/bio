@@ -1,5 +1,5 @@
-演示服务 PID=136758（端口 5461，数据 /tmp/p266-arch-data）
-SERVER bio 最小 UI 已启动: http://127.0.0.1:5461
+演示服务 PID=827266（端口 5415，数据 /tmp/p266-arch-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5415
 PASS 演示服务就绪
 PASS wasm 内核预热成功
 PASS chain(2 面 + sew) 内核成功：200
@@ -40,28 +40,39 @@ PASS 保存 arch-geo.json 200：200
 PASS 重开后 editHistory 保留：[{"op":"extract","sourceId":"sf-9"}]
 PASS 第二个多重曲面创建成功：200
 PASS 客户端显示多重曲面
+PASS 底部 dock 有「命令」「AI」两个标签
 PASS 能力表 brepFillet = native-only 且当前不可用：{"feature":"brepFillet","available":false,"nativeOnly":true}
 PASS 能力表 brepBlend = native-only 且当前不可用：{"feature":"brepBlend","available":false,"nativeOnly":true}
 PASS 能力表 brepUntrim = native-only 且当前不可用：{"feature":"brepUntrim","available":false,"nativeOnly":true}
 PASS 功能区显示 cad3d.surface.fillet-edge
 PASS cad3d.surface.fillet-edge 明确禁用并说明 brepFillet：{"disabled":true,"title":"边圆角（FilletEdge）需要原生 OCCT 能力 brepFillet（wasm 后端恒为 false，只有 sidecar 握手声明 filletBrepEdges 才可用）；当前不可用：原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。","visible":true}
 PASS 功能区显示 cad3d.surface.blend-edge
-PASS cad3d.surface.blend-edge 明确禁用并说明 brepBlend：{"disabled":true,"title":"边混接（BlendEdge）需要原生 OCCT 的 B-rep 编辑能力 brepBlend（后端未绑定该功能）：wasm 能力表为 false，K3 native 的 brep 也未绑定；本版本只登记能力表与命令禁用原因，不伪造结果。阻塞点：wasm 没有接线 BRepFilletAPI 的变半径/混合过渡；native 未绑定。","visible":true}
+PASS cad3d.surface.blend-edge 明确禁用并说明 brepBlend：{"disabled":true,"title":"边混接（BlendEdge）需要原生 OCCT 能力 brepBlend（wasm 后端恒为 false，只有 sidecar 握手声明 blendBrepEdges 才可用）；当前不可用：原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。","visible":true}
 PASS 功能区显示 cad3d.surface.untrim-face
-PASS cad3d.surface.untrim-face 明确禁用并说明 brepUntrim：{"disabled":true,"title":"面反修剪（Untrim 面）需要原生 OCCT 的 B-rep 编辑能力 brepUntrim（后端未绑定该功能）：wasm 能力表为 false，K3 native 的 brep 也未绑定；本版本只登记能力表与命令禁用原因，不伪造结果。阻塞点：面级反修剪要\"取 B-Rep 面的底层曲面 + 重建未修剪边界\"，属 native B-rep 编辑；K3 的 untrim 是控制网语义（rebuildFace），不是 B-Rep 面的反修剪。","visible":true}
-PASS 面中心可投影到屏幕：{"x":722.2526583230463,"y":398.7398774345419}
+PASS cad3d.surface.untrim-face 明确禁用并说明 brepUntrim：{"disabled":true,"title":"面级反修剪（Untrim 面）需要原生 OCCT 能力 brepUntrim（wasm 后端恒为 false，只有 sidecar 握手声明 untrimBrepFace 才可用）；当前不可用：原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。","visible":true}
+PASS 先切到 AI 标签：选择提示/输入此时不可见（P302 dock 语义）
+PASS 面中心可投影到屏幕：{"x":723.2566801389316,"y":404.24004202910214}
+PASS 隐藏引用者后点击目标回到多重曲面（证明不是面/边子对象拾取回归）：{"id":"sf-1","kind":"polysurface","distance":17.07593818382356}
 PASS Split 选择阶段同时接受面/边：["poly-face","poly-edge"]
-PASS 提示行有面/边/完成/取消 chips：["边","面","完成 Enter","取消 Esc"]
-PASS 选择阶段点中 1 张面：[{"objectId":"sf-1","faceIndex":0,"kind":"poly-face"}]
-PASS Split 被引用时失败保留（原对象/对象数/历史都不变）：4 / 1
+PASS 启动选择命令自动切回「命令」标签（提示/选项/输入可见）
+PASS 提示/选项栏有面/边/完成/取消 chips：["边","面","完成 Enter","取消 Esc"]
+PASS 选择阶段真实鼠标点中 1 张面：[{"objectId":"sf-1","faceIndex":0,"kind":"poly-face"}]
+PASS Split 被引用时失败保留（原对象/引用者/对象数/历史都不变）：4 / 2
 PASS 删除 offset-surface 后原对象不再被引用：200
+PASS 再次进入选择阶段「命令」标签仍可见
+PASS 重试时再次点中 1 张面：[{"objectId":"sf-1","faceIndex":0,"kind":"poly-face"}]
 PASS 按面分割得到 2 个对象：2
 PASS 每个分割对象 1 张面
 PASS 分割结果记录 editHistory(sourceId=原对象)：[[{"op":"split","sourceId":"sf-1","faces":[0]}],[{"op":"split","sourceId":"sf-1","faces":[1]}]]
 PASS 分割结果不带 sources（同事务删除原对象）
-PASS Split 一条 undo：3 / base 2
+PASS Split 一条 undo：4 / base 3
 PASS 撤销后原对象与对象数恢复
+PASS 取消前已点中 1 张面：[{"objectId":"sf-1","faceIndex":0,"kind":"poly-face"}]
+PASS 取消 Esc 零写入（对象数/历史/原对象都不变）：3 / 3
 PASS 找到两面共边（按边分割的输入）：{"objectId":"sf-1","edgeIndex":1}
+PASS 共边上可取到世界坐标（真实鼠标点边输入）：[4,2,0]
+PASS 共边可投影到屏幕：{"x":784,"y":434.50000000000006}
+PASS 选择阶段真实鼠标点中 1 条边：[{"objectId":"sf-1","edgeIndex":1,"kind":"poly-edge"}]
 PASS 按边分割得到 2 个对象：2
 PASS 按边分割结果同样带 editHistory
 PASS Rebuild 播报重建结果：已重建多重曲面 sf-1：2 面，面积 32.000 m²；一条 undo。
@@ -75,7 +86,7 @@ PASS 0 非预期 console error：[]
 PASS 0 原生 dialog
 截图 /tmp/p266-polysurface-p3.png
 
-P266 验收：73/73 PASS
+P266 验收：84/84 PASS
 
 {
   "checks": [
@@ -280,6 +291,11 @@ P266 验收：73/73 PASS
       "detail": ""
     },
     {
+      "label": "底部 dock 有「命令」「AI」两个标签",
+      "pass": true,
+      "detail": ""
+    },
+    {
       "label": "能力表 brepFillet = native-only 且当前不可用",
       "pass": true,
       "detail": "{\"feature\":\"brepFillet\",\"available\":false,\"nativeOnly\":true}"
@@ -312,7 +328,7 @@ P266 验收：73/73 PASS
     {
       "label": "cad3d.surface.blend-edge 明确禁用并说明 brepBlend",
       "pass": true,
-      "detail": "{\"disabled\":true,\"title\":\"边混接（BlendEdge）需要原生 OCCT 的 B-rep 编辑能力 brepBlend（后端未绑定该功能）：wasm 能力表为 false，K3 native 的 brep 也未绑定；本版本只登记能力表与命令禁用原因，不伪造结果。阻塞点：wasm 没有接线 BRepFilletAPI 的变半径/混合过渡；native 未绑定。\",\"visible\":true}"
+      "detail": "{\"disabled\":true,\"title\":\"边混接（BlendEdge）需要原生 OCCT 能力 brepBlend（wasm 后端恒为 false，只有 sidecar 握手声明 blendBrepEdges 才可用）；当前不可用：原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。\",\"visible\":true}"
     },
     {
       "label": "功能区显示 cad3d.surface.untrim-face",
@@ -322,12 +338,22 @@ P266 验收：73/73 PASS
     {
       "label": "cad3d.surface.untrim-face 明确禁用并说明 brepUntrim",
       "pass": true,
-      "detail": "{\"disabled\":true,\"title\":\"面反修剪（Untrim 面）需要原生 OCCT 的 B-rep 编辑能力 brepUntrim（后端未绑定该功能）：wasm 能力表为 false，K3 native 的 brep 也未绑定；本版本只登记能力表与命令禁用原因，不伪造结果。阻塞点：面级反修剪要\\\"取 B-Rep 面的底层曲面 + 重建未修剪边界\\\"，属 native B-rep 编辑；K3 的 untrim 是控制网语义（rebuildFace），不是 B-Rep 面的反修剪。\",\"visible\":true}"
+      "detail": "{\"disabled\":true,\"title\":\"面级反修剪（Untrim 面）需要原生 OCCT 能力 brepUntrim（wasm 后端恒为 false，只有 sidecar 握手声明 untrimBrepFace 才可用）；当前不可用：原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。\",\"visible\":true}"
+    },
+    {
+      "label": "先切到 AI 标签：选择提示/输入此时不可见（P302 dock 语义）",
+      "pass": true,
+      "detail": ""
     },
     {
       "label": "面中心可投影到屏幕",
       "pass": true,
-      "detail": "{\"x\":722.2526583230463,\"y\":398.7398774345419}"
+      "detail": "{\"x\":723.2566801389316,\"y\":404.24004202910214}"
+    },
+    {
+      "label": "隐藏引用者后点击目标回到多重曲面（证明不是面/边子对象拾取回归）",
+      "pass": true,
+      "detail": "{\"id\":\"sf-1\",\"kind\":\"polysurface\",\"distance\":17.07593818382356}"
     },
     {
       "label": "Split 选择阶段同时接受面/边",
@@ -335,24 +361,39 @@ P266 验收：73/73 PASS
       "detail": "[\"poly-face\",\"poly-edge\"]"
     },
     {
-      "label": "提示行有面/边/完成/取消 chips",
+      "label": "启动选择命令自动切回「命令」标签（提示/选项/输入可见）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "提示/选项栏有面/边/完成/取消 chips",
       "pass": true,
       "detail": "[\"边\",\"面\",\"完成 Enter\",\"取消 Esc\"]"
     },
     {
-      "label": "选择阶段点中 1 张面",
+      "label": "选择阶段真实鼠标点中 1 张面",
       "pass": true,
       "detail": "[{\"objectId\":\"sf-1\",\"faceIndex\":0,\"kind\":\"poly-face\"}]"
     },
     {
-      "label": "Split 被引用时失败保留（原对象/对象数/历史都不变）",
+      "label": "Split 被引用时失败保留（原对象/引用者/对象数/历史都不变）",
       "pass": true,
-      "detail": "4 / 1"
+      "detail": "4 / 2"
     },
     {
       "label": "删除 offset-surface 后原对象不再被引用",
       "pass": true,
       "detail": "200"
+    },
+    {
+      "label": "再次进入选择阶段「命令」标签仍可见",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "重试时再次点中 1 张面",
+      "pass": true,
+      "detail": "[{\"objectId\":\"sf-1\",\"faceIndex\":0,\"kind\":\"poly-face\"}]"
     },
     {
       "label": "按面分割得到 2 个对象",
@@ -377,7 +418,7 @@ P266 验收：73/73 PASS
     {
       "label": "Split 一条 undo",
       "pass": true,
-      "detail": "3 / base 2"
+      "detail": "4 / base 3"
     },
     {
       "label": "撤销后原对象与对象数恢复",
@@ -385,9 +426,34 @@ P266 验收：73/73 PASS
       "detail": ""
     },
     {
+      "label": "取消前已点中 1 张面",
+      "pass": true,
+      "detail": "[{\"objectId\":\"sf-1\",\"faceIndex\":0,\"kind\":\"poly-face\"}]"
+    },
+    {
+      "label": "取消 Esc 零写入（对象数/历史/原对象都不变）",
+      "pass": true,
+      "detail": "3 / 3"
+    },
+    {
       "label": "找到两面共边（按边分割的输入）",
       "pass": true,
       "detail": "{\"objectId\":\"sf-1\",\"edgeIndex\":1}"
+    },
+    {
+      "label": "共边上可取到世界坐标（真实鼠标点边输入）",
+      "pass": true,
+      "detail": "[4,2,0]"
+    },
+    {
+      "label": "共边可投影到屏幕",
+      "pass": true,
+      "detail": "{\"x\":784,\"y\":434.50000000000006}"
+    },
+    {
+      "label": "选择阶段真实鼠标点中 1 条边",
+      "pass": true,
+      "detail": "[{\"objectId\":\"sf-1\",\"edgeIndex\":1,\"kind\":\"poly-edge\"}]"
     },
     {
       "label": "按边分割得到 2 个对象",
