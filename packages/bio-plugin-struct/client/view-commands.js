@@ -70,6 +70,7 @@ import { CONTOUR_MODES, isContourMode } from './deformation-contour.js'
 import { formatDeformationScale, openDeformationScaleDialog } from './deformation-scale.js'
 import { t } from './i18n.js'
 import { RESULT_FORCE_VIEWS } from './loads.js'
+import { labelOfResultColorProvider, listResultColorProviders } from './result-color.js'
 import { solidDisplayPath } from './solid-display.js'
 import { surfaceDisplayPath } from './surface-display.js'
 import {
@@ -763,7 +764,16 @@ export const RESULT_GROUP_DEFORMATION = 'deformation'
 export const RESULT_GROUP_FORCE = 'internal-force'
 export const RESULT_GROUP_STRESS = 'stress'
 export const RESULT_GROUP_FRAME_STRESS = 'frame-stress'
+/**
+ * 跨包结果云图（P326）：由 `result-color.js` 的 provider 注册表**动态**生成，
+ * 每个 provider 一条小按钮。order 段位落在框架应力（31–34）之后、输出（40）
+ * 之前；组只有存在 provider 时才出现（没有 provider 时功能区里连组都没有）。
+ */
+export const RESULT_GROUP_COLOR = 'result-color'
 export const RESULT_GROUP_OUTPUT = 'output'
+
+/** 结果云图命令 id：`struct.result.color.<providerId>`（provider id 由插件自定）。 */
+const RESULT_COLOR_COMMAND_PREFIX = 'struct.result.color.'
 
 /**
  * 内力视图的按钮标题 key。
@@ -1199,11 +1209,61 @@ export function createResultCommands({
     planned: '后续阶段',
   }
 
+  /**
+   * 跨包结果云图按钮：注册表里有几个 provider 就生成几条。
+   *
+   * 为什么是**动态**命令而不是固定一条"结果云图"：基础包不知道有几个专业
+   * 插件、各自叫什么；注册表是唯一真相源。禁用钢插件后它注册的 provider
+   * 消失，这里下一次 `sync()` 就把按钮注销掉（`createRibbonCommandRegistrar`
+   * 会注销不再出现的 id），功能区自然回到没有「结果云图」组的状态。
+   *
+   * 走的是同一套结果视图状态：勾选 = `resultView === 'resultColor'` 且
+   * provider 匹配，所以与位移/内力/框架应力天然互斥（同一时刻只有一个视图）。
+   */
+  const providerCommands = () =>
+    listResultColorProviders().map((provider, index) => {
+      const label = () => labelOfResultColorProvider(provider)
+      return {
+        id: `${RESULT_COLOR_COMMAND_PREFIX}${provider.id}`,
+        size: 'small',
+        title: label,
+        checked: () =>
+          store.resultView === 'resultColor' && store.resultColorProviderId === provider.id,
+        tab: RESULT_TAB,
+        group: RESULT_GROUP_COLOR,
+        groupLabel: () => t('struct.group.resultColor'),
+        // 36 起：在「框架应力」（31–34）之后、「输出」（40）之前。
+        order: 36 + index,
+        icon: ICONS.stress,
+        run() {
+          // 先选 provider 再切视图：首帧着色与色条标题都用对提供者。
+          store.setResultColorProvider?.(provider.id)
+          store.setResultView('resultColor')
+          const available =
+            typeof store.hasAvailableResult === 'function'
+              ? store.hasAvailableResult('resultColor')
+              : false
+          if (available) {
+            return say(t('struct.result.color.toast', { label: label() }))
+          }
+          // 没有可用结果时给**可操作**的提示（provider 自己知道该去点哪个
+          // 按钮，例如「先运行钢结构验算」），不是一句泛泛的"暂无结果"。
+          return say(
+            typeof provider.emptyHint === 'string' && provider.emptyHint !== ''
+              ? provider.emptyHint
+              : t('struct.viewport.resultColor.empty', { label: label() }),
+            'warn',
+          )
+        },
+      }
+    })
+
   return [
     ...viewCommands,
     scaleMode,
     contour,
     undeformed,
+    ...providerCommands(),
     table,
     reportCommand,
   ]

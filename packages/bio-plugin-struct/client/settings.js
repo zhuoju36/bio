@@ -46,6 +46,9 @@ const VIEW_OPTIONS = [
   ...Object.entries(RESULT_FORCE_VIEWS).map(([view]) => [view, `struct.result.${view}`]),
   ['stress', 'struct.viewport.view.stress'],
   ['frameStress', 'struct.settings.resultView.frameStress'],
+  // 跨包结果云图（P326）：真正可用的提供者由其它插件注册；这里保留入口，
+  // 没有提供者时切过去视口会明确说"未选择提供者"，不会画一张假云图。
+  ['resultColor', 'struct.settings.resultView.resultColor'],
   ['mode', 'struct.viewport.view.mode'],
 ]
 
