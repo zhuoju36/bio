@@ -1,7 +1,9 @@
 {
   "name": "@building-in-one/bio-mesh-manifold",
   "version": "0.1.0",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "bio-mesh 的 manifold-3d wasm 适配：网格布尔、测量与 meshoptimizer 减面",
   "license": "MIT OR Apache-2.0",
   "repository": {

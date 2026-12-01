@@ -1,7 +1,9 @@
 {
   "name": "@building-in-one/bio-plugin-library-cn",
   "version": "0.1.0",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "内置 GB 常用材料/截面库（样板）：只含物理量与几何，导入即快照（ADR-0019）",
   "license": "MIT OR Apache-2.0",
   "repository": {

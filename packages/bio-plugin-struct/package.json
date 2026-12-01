@@ -1,7 +1,9 @@
 {
   "name": "@building-in-one/bio-plugin-struct",
   "version": "0.1.0",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "结构专业插件：从图纸提取构件（派生与求解属于 bio-struct-model / workbench）",
   "license": "MIT OR Apache-2.0",
   "repository": {

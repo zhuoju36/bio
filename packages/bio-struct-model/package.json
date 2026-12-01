@@ -1,7 +1,9 @@
 {
   "name": "@building-in-one/bio-struct-model",
   "version": "0.1.0",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "结构专业模型：构件 → 分析模型 IR 的派生规则、纵向依赖图、撤销栈",
   "license": "MIT OR Apache-2.0",
   "repository": {

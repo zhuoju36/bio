@@ -1,7 +1,9 @@
 {
   "name": "@building-in-one/bio-plugin-cad3d",
   "version": "0.1.0",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "三维 CAD 插件：主屏 three.js 视口 + 三维建模命令；内核 HTTP 由宿主/P8.0 提供",
   "license": "MIT OR Apache-2.0",
   "repository": {

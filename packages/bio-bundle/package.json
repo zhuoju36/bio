@@ -1,7 +1,9 @@
 {
   "name": "@building-in-one/bio-bundle",
   "version": "0.1.0",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "bundle 组合契约：清单校验、base + addon 组合、lock 解析（P230 第一步）",
   "license": "MIT OR Apache-2.0",
   "repository": {
