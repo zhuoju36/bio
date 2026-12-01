@@ -13,7 +13,7 @@ import {
   resolveCaseSpectrumSpec,
   validateProjectDocument,
 } from './index.ts'
-import type { DocumentLoadCase, ProjectDocument } from './index.ts'
+import type { DocumentLoadCase, ProjectDocument, ResponseSpectrumCaseSpec } from './index.ts'
 
 /**
  * 命名反应谱库（P315）的**定义校验 / 引用解析 / 迁移**单测。
@@ -104,7 +104,7 @@ function spectrumCase(overrides: Record<string, unknown> = {}): DocumentLoadCase
       damping: 0.05,
       spectrumId: 9,
       ...overrides,
-    } as DocumentLoadCase['spec'],
+    } as ResponseSpectrumCaseSpec,
   }
 }
 
@@ -320,6 +320,9 @@ test('迁移：v6 的内联谱 → 命名谱定义 + spectrumId；点列逐位�
     { period: 2, value: 0.2 },
   ])
   const migratedCase = document.loadCases[1]!
+  if (migratedCase.type !== 'response-spectrum') {
+    throw new Error('迁移后的工况类型变了；用例夹具应保持 response-spectrum')
+  }
   assert.equal(migratedCase.spec.spectrum, undefined)
   assert.equal(migratedCase.spec.spectrumId, spectra[0]!.id)
   assert.equal(document.nextId, 11)
@@ -345,7 +348,11 @@ test('迁移：引用谱 / 非法点列保持 legacy 原样（不"修好"坏数�
   }
   const migrated = migrateProjectDocument(baseDocument([MODAL_CASE, referenceCase]))
   assert.equal(migrated.document.responseSpectra, undefined)
-  assert.equal(migrated.document.loadCases[1]!.spec.spectrumId, undefined)
+  const keptCase = migrated.document.loadCases[1]!
+  if (keptCase.type !== 'response-spectrum') {
+    throw new Error('迁移后的工况类型变了；用例夹具应保持 response-spectrum')
+  }
+  assert.equal(keptCase.spec.spectrumId, undefined)
   // legacy 具名引用仍可保存（校验按旧规则接受），派生时才显式拒绝。
   assert.equal(validateProjectDocument(migrated.document, REGISTRIES).ok, true)
 })
