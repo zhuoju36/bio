@@ -399,16 +399,8 @@ export function createShell(options: ShellOptions): Shell {
     if (id === 'bottom' || id === 'top') slotRoot.append(body)
     else slotRoot.append(header, body)
 
-    // 折叠按钮只在右栏标题行里给：底栏没有标题行，左栏有平台顶行自己的按钮。
-    if (id === 'right') {
-      const collapseButton = h('button', 'bio-icon-button', '−')
-      collapseButton.type = 'button'
-      const slotId: ResizableSlotId = id
-      collapseButton.title = t('panel.collapse', { label: slotLabel(slotId) })
-      collapseButton.addEventListener('click', () => toggleCollapsed(slotId))
-      slotCollapseButtons.set(slotId, collapseButton)
-      actions.append(collapseButton)
-    }
+    // P312 用户要求：左/右/底栏都不再放「收起」按钮，收起/展开只由状态栏
+    // 开关控制（按钮仍留在 `slotCollapseButtons` 里供文案刷新/测试读）。
 
     return {
       id,
@@ -1077,6 +1069,13 @@ export function createShell(options: ShellOptions): Shell {
     rightSplitter.classList.toggle('is-hidden', !slotVisible('right'))
     bottomSplitter.classList.toggle('is-hidden', !slotVisible('bottom'))
     for (const [slotId, button] of statusToggleButtons) {
+      // P312：底栏折叠状态由 dock 自己持有（命令/AI 标签的高度记忆）；状态栏
+      // 开关是它的唯一入口，激活态看 dock，不看空的 bottom 槽位。
+      if (slotId === 'bottom' && dock.hasTabs()) {
+        button.classList.toggle('is-active', !dock.isCollapsed())
+        button.disabled = false
+        continue
+      }
       button.classList.toggle('is-active', slotVisible(slotId))
       button.disabled = !slotHasPanels(slotId)
     }
@@ -1109,6 +1108,14 @@ export function createShell(options: ShellOptions): Shell {
 
   /** 折叠/展开一个可折叠槽位（没有面板时不动作，避免展开一条空栏）。 */
   const toggleCollapsed = (slotId: ResizableSlotId): void => {
+    // P312：底栏的命令/AI 标签在 dock 里；状态栏「底栏」开关必须先折 dock，
+    // 不能只折一个空的 bottom 槽位（那样看起来“按钮没反应”）。
+    if (slotId === 'bottom' && dock.hasTabs()) {
+      dock.toggleCollapsed()
+      dockStatusHandle?.update()
+      applyVisibility()
+      return
+    }
     if (!slotHasPanels(slotId)) return
     // 窄屏默认收起时，第一次按 `[` / 状态栏开关是“展开”，而不是把已折叠的
     // 持久化状态再折一次（否则窄屏用户按一下没反应）。
@@ -1830,6 +1837,7 @@ export function createShell(options: ShellOptions): Shell {
   const renderStatusToggles = (): void => {
     for (const slotId of COLLAPSIBLE_SLOTS) {
       const button = h('button', 'bio-status-toggle', slotLabel(slotId))
+      button.dataset['role'] = `status-toggle-${slotId}`
       button.type = 'button'
       button.title = t('panel.toggleTitle', { label: slotLabel(slotId) })
       button.addEventListener('click', () => toggleCollapsed(slotId))
@@ -2021,13 +2029,7 @@ export function createShell(options: ShellOptions): Shell {
 
   // ── 快捷键：只保留 dock/功能区自己的组合键；栏位折叠不绑键盘（P302） ──
   /** 焦点在输入控件/可编辑区时，普通字符属于文本输入，不能抢。 */
-  const isEditableKeyTarget = (target: EventTarget | null): boolean => {
-    const element = target as HTMLElement | null
-    if (element === null || element === undefined) return false
-    const tagName = typeof element.tagName === 'string' ? element.tagName.toLowerCase() : ''
-    if (tagName === 'input' || tagName === 'textarea' || tagName === 'select') return true
-    return element.isContentEditable === true
-  }
+
 
   const onKeyDown = (event: Event): void => {
     const keyboard = event as KeyboardEvent
@@ -2060,17 +2062,6 @@ export function createShell(options: ShellOptions): Shell {
     if (keyboard.key === 'Escape') {
       if (settingsOpen) closeSettings()
       return
-    }
-
-    // F2：命令标签最大化/还原（焦点在命令输入框里时由输入框自己处理，
-    // 这里是"焦点不在输入框但命令标签是当前标签"的兜底）。
-    if (keyboard.key === 'F2' && dock.hasTabs() && !isEditableKeyTarget(keyboard.target)) {
-      if (dock.activeTabKey() === 'command') {
-        if (typeof keyboard.preventDefault === 'function') keyboard.preventDefault()
-        dock.toggleMaximized()
-        dockStatusHandle?.update()
-        return
-      }
     }
 
     // P302：栏位折叠/展开**不绑键盘快捷键**（用户要求，避免与插件/输入法
