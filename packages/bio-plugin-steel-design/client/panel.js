@@ -36,7 +36,7 @@ import {
   momentUnit,
   momentValue,
   subscribeUnitSystem,
-} from '../../bio-plugin-struct/client/units.js'
+} from '../bio-plugin-struct/units.js'
 
 /** 结果变化事件：运行验算结束后广播，任何打开着的结果对话框据此刷新。 */
 export const STEEL_CHANGED_EVENT = 'bio:steel-changed'
