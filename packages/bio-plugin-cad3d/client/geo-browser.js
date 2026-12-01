@@ -119,19 +119,16 @@ export const GEO_BROWSER_STYLES = `
 }
 .bio-browser-tabs {
   flex: none;
-  display: flex;
-  gap: 1px;
-  padding: var(--bio-space-1) var(--bio-space-2);
+  box-sizing: border-box;
+  height: 29px;
+  padding: 0 var(--bio-space-2);
   border-bottom: 1px solid var(--bio-line);
   overflow-x: auto;
 }
-/* P312：度量/激活色由 bio-ui 的共享标签页规则给；这里只保留左栏布局约束。 */
+/* P316：度量/激活色由 bio-ui 的共享 .bio-tab 给；这里只保留左栏横向
+ * 排布（标签不压缩，窄栏横滚）。 */
 .bio-browser-tab {
   flex: none;
-}
-.bio-browser-tabs .bio-browser-tab:hover {
-  background: var(--bio-hover);
-  color: var(--bio-text);
 }
 .bio-browser-block-list {
   display: flex;
@@ -255,6 +252,7 @@ export const GEO_BROWSER_STYLES = `
   letter-spacing: 0.04em;
 }
 .bio-browser-layer-head {
+  position: relative;
   display: flex;
   align-items: center;
   gap: var(--bio-space-1);
@@ -625,19 +623,61 @@ export const GEO_BROWSER_STYLES = `
   font: inherit;
   font-size: var(--bio-font-xs);
 }
-.bio-geo-layer-color-input {
+.bio-geo-layer-name-input.is-invalid {
+  border-color: var(--bio-error);
+}
+.bio-browser-layer-error {
+  margin: 0;
+  padding: 0 var(--bio-space-1) 2px var(--bio-space-4);
+  color: var(--bio-error-text);
+  font-size: var(--bio-font-xs);
+}
+.bio-browser-layer-error[hidden] {
+  display: none;
+}
+.bio-geo-layer-palette {
   position: absolute;
-  right: 8px;
-  bottom: 2px;
-  width: 22px;
+  z-index: 8;
+  top: calc(100% - 2px);
+  left: var(--bio-space-4);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  width: 138px;
+  padding: 6px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-md);
+  background: var(--bio-field);
+  box-shadow: 0 6px 18px var(--bio-shadow-strong);
+}
+.bio-geo-palette-swatch {
+  width: 18px;
   height: 18px;
   padding: 0;
   border: 1px solid var(--bio-line);
   border-radius: 3px;
-  background: transparent;
+  background: var(--bio-swatch-color, var(--bio-text-dim));
   cursor: pointer;
 }
-.bio-geo-layer-row {
+.bio-geo-palette-swatch:hover {
+  border-color: var(--bio-accent-border);
+}
+.bio-geo-palette-label {
+  width: 100%;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+}
+.bio-geo-layer-color-input {
+  width: 100%;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-control-bg);
+  cursor: pointer;
+}
+.bio-geo-layer-row,
+.bio-browser-layer-head {
   position: relative;
 }
 `
@@ -717,6 +757,12 @@ export function createGeoBrowserPanel(session, options = {}) {
   const collapsedLayers = new Set()
   /** P312：图层行内编辑状态（会话 emit 重建 DOM 后要恢复同一个输入框）。 */
   let inlineLayerEdit = null
+  /**
+   * P316：编辑框是否已经在 DOM 里。编辑期间会话 emit（尤其是 updateLayer 的
+   * busy/unbusy）不再整体重绘，否则正在输入/取色的控件会被替换掉（实测
+   * Playwright 连续 fill 会一直踩到 detached）；提交/取消后统一收尾重绘。
+   */
+  let inlineEditRendered = false
 
   /** 撤销历史缓存：只在浏览器会话里保留最近 20 条标签（见纯逻辑模块）。 */
   const historyCache = createUndoHistoryCache()
@@ -763,20 +809,21 @@ export function createGeoBrowserPanel(session, options = {}) {
 
       /* ── 中部页签 ─────────────────────────────────────────── */
       const tabs = doc.createElement('nav')
-      tabs.className = 'bio-browser-tabs'
+      tabs.className = 'bio-tab-bar bio-browser-tabs'
       tabs.setAttribute('role', 'tablist')
       tabs.setAttribute('aria-label', '项目浏览器')
       const tabButtons = new Map()
       for (const tab of BROWSER_TABS) {
         const button = doc.createElement('button')
         button.type = 'button'
-        button.className = 'bio-tab-base bio-browser-tab'
+        button.className = 'bio-tab bio-browser-tab'
         button.setAttribute('role', 'tab')
         button.setAttribute('data-browser-tab', tab.key)
         button.textContent = tab.title
         button.addEventListener('click', () => {
           activeTab = tab.key
           inlineLayerEdit = null
+          inlineEditRendered = false
           render()
         })
         tabButtons.set(tab.key, button)
@@ -1606,16 +1653,52 @@ export function createGeoBrowserPanel(session, options = {}) {
       }
 
       /**
-       * P312：图层名/颜色内联编辑（不弹对话框）。
+       * P312/P316：图层名/颜色内联编辑（不弹对话框）。
        *
        * 左栏会随会话 emit 整体重绘（选中、忙闲、实体状态都会触发）；如果编辑
        * 框只挂在 DOM 上，下一次 render 就会把它冲掉——用户看到“点一下闪一下”。
        * 所以编辑态放在 `inlineLayerEdit`，每次 render 后由 `applyInlineEdit`
-       * 原位重建输入框，并把已输入内容与光标恢复。
+       * 原位重建输入框/色板，并把已输入内容、光标与滚动位置恢复。
+       *
+       * 校验失败**不写文档**：错误显示在行下（`data-layer-inline-error`），
+       * 输入框留在原地（不重绘、不关编辑态），用户改完可直接再提交。
        */
+      function showInlineLayerError(edit, message) {
+        edit.error = message
+        const rowEl = body.querySelector(`[data-geo-layer-id="${edit.layerId}"]`)
+        if (rowEl === null) return
+        let errorEl = body.querySelector('[data-layer-inline-error]')
+        if (errorEl === null) {
+          errorEl = doc.createElement('p')
+          errorEl.className = 'bio-browser-layer-error'
+          errorEl.setAttribute('data-layer-inline-error', edit.layerId)
+          rowEl.after(errorEl)
+        }
+        errorEl.hidden = false
+        errorEl.textContent = message
+        const input = rowEl.querySelector('.bio-geo-layer-name-input')
+        if (input !== null) input.classList.add('is-invalid')
+      }
+
+      /** 结束行内编辑并重绘一次（成功/取消/外点关闭共用）。 */
+      function endInlineEdit() {
+        inlineLayerEdit = null
+        inlineEditRendered = false
+        render()
+      }
+
       function startLayerRename(layer, rowEl) {
         if (rowEl === null || rowEl === undefined) return
-        inlineLayerEdit = { kind: 'name', layerId: layer.id, draft: layer.name, original: layer.name }
+        inlineEditRendered = false
+        inlineLayerEdit = {
+          kind: 'name',
+          layerId: layer.id,
+          draft: layer.name,
+          original: layer.name,
+          error: null,
+          selectionStart: 0,
+          selectionEnd: layer.name.length,
+        }
         render()
       }
 
@@ -1625,17 +1708,23 @@ export function createGeoBrowserPanel(session, options = {}) {
           notify('几何会话尚未就绪，无法修改图层颜色。', 'error')
           return
         }
-        inlineLayerEdit = { kind: 'color', layerId: layer.id, draft: '' }
+        if (inlineLayerEdit !== null && inlineLayerEdit.kind === 'color' && inlineLayerEdit.layerId === layer.id) {
+          endInlineEdit()
+          return
+        }
+        inlineEditRendered = false
+        inlineLayerEdit = { kind: 'color', layerId: layer.id, error: null }
         render()
       }
 
-      /** 重绘后把行内编辑框放回对应图层行；提交/取消后清掉编辑态。 */
+      /** 重绘后把行内编辑框/色板放回对应图层行；提交/取消后清掉编辑态。 */
       function applyInlineEdit() {
         const edit = inlineLayerEdit
         if (edit === null) return
         const rowEl = body.querySelector(`[data-geo-layer-id="${edit.layerId}"]`)
         if (rowEl === null) {
           inlineLayerEdit = null
+          inlineEditRendered = false
           return
         }
         const doc2 = doc
@@ -1643,6 +1732,7 @@ export function createGeoBrowserPanel(session, options = {}) {
           const nameEl = rowEl.querySelector('.bio-geo-layer-name')
           if (nameEl === null) {
             inlineLayerEdit = null
+            inlineEditRendered = false
             return
           }
           const input = doc2.createElement('input')
@@ -1650,9 +1740,19 @@ export function createGeoBrowserPanel(session, options = {}) {
           input.className = 'bio-geo-layer-name-input'
           input.value = edit.draft
           input.setAttribute('data-layer-inline-name', edit.layerId)
+          if (edit.error !== null) input.classList.add('is-invalid')
           nameEl.replaceWith(input)
+          if (edit.error !== null) {
+            const errorEl = doc2.createElement('p')
+            errorEl.className = 'bio-browser-layer-error'
+            errorEl.setAttribute('data-layer-inline-error', edit.layerId)
+            errorEl.textContent = edit.error
+            rowEl.after(errorEl)
+          }
           input.addEventListener('input', () => {
             edit.draft = input.value
+            edit.selectionStart = input.selectionStart
+            edit.selectionEnd = input.selectionEnd
           })
           input.addEventListener('keydown', (event) => {
             event.stopPropagation()
@@ -1661,74 +1761,132 @@ export function createGeoBrowserPanel(session, options = {}) {
               void commitInlineName(input.value)
             } else if (event.key === 'Escape') {
               event.preventDefault()
-              inlineLayerEdit = null
-              render()
+              endInlineEdit()
             }
           })
           input.addEventListener('blur', () => void commitInlineName(input.value))
           input.focus()
-          const caret = Math.min(edit.draft.length, input.value.length)
+          const start = Math.min(edit.selectionStart ?? 0, input.value.length)
+          const end = Math.min(edit.selectionEnd ?? input.value.length, input.value.length)
           try {
-            input.setSelectionRange(caret, caret)
+            input.setSelectionRange(start, end)
           } catch {
             // 旧环境不支持 setSelectionRange；不影响提交。
           }
           return
         }
-        const existing = rowEl.querySelector('.bio-geo-layer-color-input')
+        const existing = rowEl.querySelector('[data-layer-palette]')
         if (existing !== null) return
+        const palette = doc2.createElement('div')
+        palette.className = 'bio-geo-layer-palette'
+        palette.setAttribute('data-layer-palette', '')
+        palette.setAttribute('data-layer-palette-layer', edit.layerId)
+        const layer = layerRows(session.getState().document).find((row) => row.id === edit.layerId)
+        const style = globalThis.getComputedStyle?.(root)
+        const token = (name) => style?.getPropertyValue(name)?.trim() ?? ''
+        const presets = [
+          ['--bio-accent', '强调'],
+          ['--bio-ok', '绿'],
+          ['--bio-warn', '黄'],
+          ['--bio-error', '红'],
+          ['--bio-text-dim', '深灰'],
+          ['--bio-muted', '灰'],
+        ]
+        for (const [name, label] of presets) {
+          const color = token(name)
+          if (color === '') continue
+          const option = doc2.createElement('button')
+          option.type = 'button'
+          option.className = 'bio-geo-palette-swatch'
+          option.title = label
+          option.setAttribute('aria-label', `${label}（${color}）`)
+          option.style.setProperty('--bio-swatch-color', color)
+          option.addEventListener('click', () => void commitInlineColor(edit, color))
+          palette.append(option)
+        }
+        const label = doc2.createElement('span')
+        label.className = 'bio-geo-palette-label'
+        label.textContent = '自定义颜色'
         const input = doc2.createElement('input')
         input.type = 'color'
         input.className = 'bio-geo-layer-color-input'
         input.setAttribute('data-layer-inline-color', edit.layerId)
-        const layer = layerRows(session.getState().document).find((row) => row.id === edit.layerId)
-        const themeAccent =
-          globalThis.getComputedStyle?.(doc.documentElement)?.getPropertyValue('--bio-accent')?.trim() ?? ''
-        const initialColor =
+        const fallback =
           typeof layer?.color === 'string' && layer.color !== ''
             ? layer.color
-            : themeAccent !== ''
-              ? themeAccent
-              : ''
-        if (initialColor !== '') input.value = initialColor
+            : token('--bio-accent')
+        if (/^#[0-9a-fA-F]{6}$/.test(fallback)) input.value = fallback
         input.title = '选择图层颜色（立即应用，一条 undo）'
-        rowEl.append(input)
         input.addEventListener('keydown', (event) => {
           event.stopPropagation()
           if (event.key === 'Escape') {
-            inlineLayerEdit = null
-            render()
+            event.preventDefault()
+            endInlineEdit()
           }
         })
-        input.addEventListener('change', async () => {
-          const color = input.value
-          inlineLayerEdit = null
-          const result = await session.updateLayer(edit.layerId, { color })
-          if (result?.ok !== true) {
-            notify(result?.message ?? `修改图层 ${edit.layerId} 颜色失败。`, 'error')
-          }
-          render()
-        })
-        input.focus()
+        input.addEventListener('change', () => void commitInlineColor(edit, input.value))
+        palette.append(label, input)
+        rowEl.append(palette)
+        if (edit.error !== null) showInlineLayerError(edit, edit.error)
+        palette.focus?.()
+      }
+
+      async function commitInlineColor(edit, color) {
+        if (inlineLayerEdit === null) return
+        const value = typeof color === 'string' ? color.trim() : ''
+        if (!/^#[0-9a-fA-F]{6}$/.test(value)) {
+          showInlineLayerError(edit, '图层颜色需要 #rrggbb 格式')
+          return
+        }
+        const result = await session.updateLayer(edit.layerId, { color: value })
+        if (result?.ok !== true) {
+          showInlineLayerError(edit, result?.message ?? '修改图层颜色失败')
+          return
+        }
+        endInlineEdit()
       }
 
       async function commitInlineName(value) {
         const edit = inlineLayerEdit
         if (edit === null || edit.kind !== 'name') return
         const name = typeof value === 'string' ? value.trim() : ''
-        inlineLayerEdit = null
         if (name === '') {
-          notify('图层名不能为空。', 'warn')
-          render()
+          showInlineLayerError(edit, '图层名不能为空')
           return
         }
-        if (name !== edit.original) {
-          const result = await session.updateLayer(edit.layerId, { name })
-          if (result?.ok !== true) {
-            notify(result?.message ?? `重命名图层 ${edit.layerId} 失败。`, 'error')
-          }
+        if (name === edit.original) {
+          endInlineEdit()
+          return
         }
-        render()
+        if (name.length > 64) {
+          showInlineLayerError(edit, '图层名最多 64 个字符')
+          return
+        }
+        if (/[\u0000-\u001f\u007f]/.test(name)) {
+          showInlineLayerError(edit, '图层名不能包含控制字符')
+          return
+        }
+        // 本地先做重名预检（服务端不区分大小写）：常见输入错误不必发一条
+        // 必然 400 的请求，页面也不会在控制台留下资源错误。
+        const layers = Array.isArray(session.getState().document?.layers)
+          ? session.getState().document.layers
+          : []
+        const duplicate = layers.some(
+          (layer) =>
+            layer?.id !== edit.layerId &&
+            typeof layer?.name === 'string' &&
+            layer.name.trim().toLowerCase() === name.toLowerCase(),
+        )
+        if (duplicate) {
+          showInlineLayerError(edit, `图层名「${name}」已存在（不区分大小写）`)
+          return
+        }
+        const result = await session.updateLayer(edit.layerId, { name })
+        if (result?.ok !== true) {
+          showInlineLayerError(edit, result?.message ?? '重命名图层失败')
+          return
+        }
+        endInlineEdit()
       }
 
       function makeLayerRow(state, layer) {
@@ -2646,6 +2804,9 @@ export function createGeoBrowserPanel(session, options = {}) {
           search,
           visibilityFilter,
           modelLimit,
+          // P316：收起/展开是视图状态，不写文档；不放进 key 的话 render 的
+          // 同键早退会吞掉这次点击（实测点图层头没有反应）。
+          [...collapsedLayers].sort().join(','),
           filters !== null && typeof filters.get === 'function' ? JSON.stringify(filters.get()) : '',
           visibility !== null && typeof visibility.get === 'function'
             ? JSON.stringify(visibility.get())
@@ -2668,6 +2829,7 @@ export function createGeoBrowserPanel(session, options = {}) {
       }
 
       function render() {
+        if (inlineLayerEdit !== null && inlineEditRendered) return
         const state = session.getState()
         const key = fullRenderKey(state)
         if (
@@ -2685,6 +2847,8 @@ export function createGeoBrowserPanel(session, options = {}) {
           button.classList.toggle('is-active', key === activeTab)
           button.setAttribute('aria-selected', key === activeTab ? 'true' : 'false')
         }
+        // P316：编辑提交/外部 emit 会整体重绘；滚动位置必须原样恢复。
+        const scrollTop = body.scrollTop
         body.textContent = ''
         if (activeTab === 'model') renderModelTab(state)
         else if (activeTab === 'layers') renderLayersTab(state)
@@ -2692,8 +2856,22 @@ export function createGeoBrowserPanel(session, options = {}) {
         else if (activeTab === 'blocks') renderBlocksTab(state)
         else if (activeTab === 'annotations') renderAnnotationsTab(state)
         else renderViewsTab()
+        body.scrollTop = scrollTop
         applyInlineEdit()
+        inlineEditRendered = inlineLayerEdit !== null
         renderHistory(historySnapshot)
+      }
+
+      /* ── 色板外点关闭（会话级监听，随面板卸载） ───────────── */
+      function onDocumentPointerDown(event) {
+        if (inlineLayerEdit === null || inlineLayerEdit.kind !== 'color') return
+        const target = event.target
+        const inside =
+          typeof target?.closest === 'function'
+            ? target.closest('[data-layer-palette],[data-layer-action="color"]')
+            : null
+        if (inside !== null && inside !== undefined) return
+        endInlineEdit()
       }
 
       /* ── 键盘：Esc 清选择 / F2 重命名 ─────────────────────── */
@@ -2751,6 +2929,7 @@ export function createGeoBrowserPanel(session, options = {}) {
           ? options.subscribeRefresh(render)
           : () => {}
       doc.addEventListener('keydown', onDocumentKeyDown)
+      doc.addEventListener('pointerdown', onDocumentPointerDown, true)
       root.addEventListener('keydown', onRootKeyDown)
       render()
 
@@ -2762,6 +2941,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         unsubscribeVisibility()
         unsubscribeRefresh()
         doc.removeEventListener('keydown', onDocumentKeyDown)
+        doc.removeEventListener('pointerdown', onDocumentPointerDown, true)
         root.removeEventListener('keydown', onRootKeyDown)
         closeMenu()
         root.remove()
