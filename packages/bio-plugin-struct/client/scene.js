@@ -19,6 +19,7 @@ import { LineSegmentsGeometry } from '/vendor/jsm/lines/LineSegmentsGeometry.js'
 import { FAT_LINE } from './fat-line.js'
 import { perpendicularUnit, supportDofSymbols } from './support-symbols.js'
 import {
+  arrowLineSegments,
   arrowsOnQuad,
   forceArrow,
   helixPoints,
@@ -103,10 +104,9 @@ export function createPalette() {
     axisX: make(new THREE.MeshBasicMaterial({ color: 0xff5a5a })),
     axisY: make(new THREE.MeshBasicMaterial({ color: 0x4dd25a })),
     axisZ: make(new THREE.MeshBasicMaterial({ color: 0x5a9bff })),
-    loadNodal: make(new THREE.MeshStandardMaterial({ color: 0xff8a5c, metalness: 0.1, roughness: 0.6 })),
-    loadLine: make(new THREE.MeshStandardMaterial({ color: 0xffc857, metalness: 0.1, roughness: 0.6 })),
-    loadSurface: make(new THREE.MeshStandardMaterial({ color: 0x7bd7ff, metalness: 0.1, roughness: 0.6 })),
-    loadGravity: make(new THREE.MeshStandardMaterial({ color: 0x8b9aa8, metalness: 0.1, roughness: 0.7 })),
+    // P313：荷载箭头改线段后用**顶点色**（按量值着色），整批共享一个材质。
+    // 旧的实体箭头材质已移除：荷载层不再建 Mesh，避免大规模模型的 draw call。
+    loadArrows: make(new THREE.LineBasicMaterial({ vertexColors: true })),
     deformed: make(
       new THREE.LineBasicMaterial({
         color: 0xffb454,
@@ -721,6 +721,53 @@ export function buildArrow(arrow, material, palette) {
   head.position.set(0, shaftLength + headLength / 2, 0)
   group.add(head)
   return group
+}
+
+/**
+ * 批量把箭头变成**一个**带顶点色的 `LineSegments`（P313 荷载箭头）。
+ *
+ * 与 {@link buildArrowRow} 的区别只在渲染成本：这里一条荷载（一排箭头 /
+ * 一片面荷载）只产生 1 个 draw call，不再是一支箭头 2 个 Mesh。颜色由调用方
+ * 按荷载量值算好（同一条荷载内的箭头同色），写进顶点色 attribute。
+ *
+ * @param {{tip?:number[], origin?:number[], direction:number[], length:number}[]} arrows
+ * @param {[number, number, number]} color 线性 0..1 的 RGB
+ * @param {ReturnType<typeof createPalette>} palette
+ * @returns {THREE.LineSegments|null} 没有有效线段时返回 null（不建空对象）
+ */
+export function buildArrowLineRow(arrows, color, palette) {
+  if (!Array.isArray(arrows) || arrows.length === 0) return null
+  const rgb = Array.isArray(color) && color.length === 3 ? color : [0.96, 0.84, 0.2]
+  const points = []
+  const colors = []
+  for (const arrow of arrows) {
+    for (const [from, to] of arrowLineSegments(arrow)) {
+      points.push(from[0], from[1], from[2], to[0], to[1], to[2])
+      colors.push(rgb[0], rgb[1], rgb[2], rgb[0], rgb[1], rgb[2])
+    }
+  }
+  if (points.length === 0) return null
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(points), 3))
+  geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(colors), 3))
+  const object = new THREE.LineSegments(geometry, palette.loadArrows)
+  object.userData.loadArrow = true
+  return object
+}
+
+/**
+ * 单支荷载箭头（线框）：结点荷载 / 自重共用。
+ *
+ * @param {number[]} point 尖端（荷载作用点）
+ * @param {number[]} dir 力的单位方向
+ * @param {number} length
+ * @param {[number, number, number]} color 线性 0..1
+ * @param {ReturnType<typeof createPalette>} palette
+ * @returns {THREE.LineSegments|null}
+ */
+export function buildNodalArrowLine(point, dir, length, color, palette) {
+  const arrow = forceArrow({ point, dir, length })
+  return arrow === null ? null : buildArrowLineRow([arrow], color, palette)
 }
 
 /**

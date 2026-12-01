@@ -14,6 +14,7 @@
  *    可用的退化结果，**不抛异常**：视口不能因为一条坏构件整屏白掉。
  */
 import { nominalSectionSize } from './section-profile.js'
+import { perpendicularUnit } from './support-symbols.js'
 
 /** 浮点比较阈值：米制模型下 1e-9 远小于任何有工程意义的尺寸。 */
 const EPS = 1e-9
@@ -649,6 +650,45 @@ export function forceArrow({ point, dir, length }) {
   const direction = normalize(dir)
   if (!Number.isFinite(length) || length <= 0) return null
   return { tip: [...point], origin: sub(point, mul(direction, length)), direction, length }
+}
+
+/**
+ * 一个三维箭头 → **线段**（P313：荷载箭头不再用圆柱+圆锥实体几何）。
+ *
+ * 大规模模型的荷载箭头是 draw call 大户：每支实体箭头 = 2 个 Mesh，一条
+ * 均布线荷载最多 14 支、一块面荷载最多 25 支；10 万构件时荷载层能压过
+ * 模型层的成本。线段箭头只需一个 `LineSegments` 批次，颜色写顶点色，
+ * 形状仍是可辨认的箭头（杆 + 四支倒刺）。
+ *
+ * 返回的是**世界坐标的点对列表**：`[[段起点, 段终点], ...]`。视口只负责
+ * 把它们塞进一个 BufferGeometry，不在 three 里再算方向。
+ *
+ * @param {{tip?:number[], origin?:number[], direction:number[], length:number}} arrow
+ * @returns {number[][][]} 线段对；坏输入返回空数组
+ */
+export function arrowLineSegments(arrow) {
+  if (arrow === null || typeof arrow !== 'object') return []
+  const origin = arrow.origin
+  const direction = arrow.direction
+  const length = arrow.length
+  if (!isVec3(origin) || !isVec3(direction)) return []
+  if (!(norm(direction) > EPS)) return []
+  if (!Number.isFinite(length) || length <= 0) return []
+  const dir = normalize(direction)
+  const tip = isVec3(arrow.tip) ? arrow.tip : add(origin, mul(dir, length))
+  // 头部占箭头的 42%（与旧的实体箭头同一比例），倒刺长度按箭头长度缩放。
+  const headLength = Math.min(length * 0.42, length)
+  const base = sub(tip, mul(dir, headLength))
+  const radius = Math.max(length * 0.06, 0.02)
+  const e1 = perpendicularUnit(dir)
+  const e2 = cross(dir, e1)
+  const segments = [[origin, base]]
+  for (const axis of [e1, e2]) {
+    for (const sign of [1, -1]) {
+      segments.push([tip, add(base, mul(axis, radius * sign))])
+    }
+  }
+  return segments
 }
 
 /** 色标停靠点：蓝 → 绿 → 黄 → 红（利用率/应力云图）。 */
