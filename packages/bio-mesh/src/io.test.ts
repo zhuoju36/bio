@@ -170,6 +170,68 @@ describe('PLY', () => {
       parsePly(encodeText('ply\nformat binary_little_endian 1.0\nend_header\n')),
     )
   })
+
+  test('P322 0 属性自定义 element：数据区直接跳过，不按 count 空转', () => {
+    // 10,000,000 行的无属性 element 不消费任何数据。旧实现会 for 到一千万次；
+    // 现在必须直接跳过并正常读出后面的 vertex/face。
+    const text = [
+      'ply',
+      'format ascii 1.0',
+      'element custom 10000000',
+      'element vertex 3',
+      'property float x',
+      'property float y',
+      'property float z',
+      'element face 1',
+      'property list uchar int vertex_indices',
+      'end_header',
+      '0 0 0',
+      '1 0 0',
+      '0 1 0',
+      '3 0 1 2',
+      '',
+    ].join('\n')
+    const parsed = parsePly(encodeText(text))
+    assert.equal(parsed.positions.length / 3, 3)
+    assert.equal(parsed.indices.length / 3, 1)
+  })
+
+  test('P322 element count 上限：十亿级行数在头解析时就拒绝', () => {
+    expectMeshError('mesh-operation-failed', () =>
+      parsePly(
+        encodeText(
+          [
+            'ply',
+            'format ascii 1.0',
+            'element custom 1000000000',
+            'element vertex 3',
+            'property float x',
+            'property float y',
+            'property float z',
+            'end_header',
+            '0 0 0',
+            '1 0 0',
+            '0 1 0',
+            '',
+          ].join('\n'),
+        ),
+      ),
+    )
+    expectMeshError('mesh-operation-failed', () =>
+      parsePly(
+        encodeText(
+          ['ply', 'format ascii 1.0', 'element vertex 5000001', 'property float x', 'end_header', ''].join('\n'),
+        ),
+      ),
+    )
+    expectMeshError('mesh-operation-failed', () =>
+      parsePly(
+        encodeText(
+          ['ply', 'format ascii 1.0', 'element face 5000001', 'property list uchar int vertex_indices', 'end_header', ''].join('\n'),
+        ),
+      ),
+    )
+  })
 })
 
 describe('写出前的结构校验', () => {

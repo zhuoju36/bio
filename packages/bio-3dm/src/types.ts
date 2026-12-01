@@ -8,6 +8,17 @@
 
 import type { ArchDocument } from '@building-in-one/bio-geo'
 
+/**
+ * 3dm 导入的原始字节上限（64 MiB，P322）。
+ *
+ * `rhino3dm` 的解析在**同步**函数里完成，恶意/损坏文件可以让内部对象表按
+ * 文件大小成倍放大；上游 HTTP 层通常有 body 限制，但 `import3dm` 是公开 API，
+ * 必须在解析前自己判一次。64 MiB 与 `SOLID_MAX_IMPORT_BYTES`、演示服务的
+ * 3dm 上传口径一致；超过报 `bio-3dm-invalid`（不是"文件坏了"，是"文件太大，
+ * 本导入器不处理"）。
+ */
+export const BIO_3DM_MAX_IMPORT_BYTES = 64 * 1024 * 1024
+
 /** 导入结果：合法 ArchDocument v2 + 逐条可读的告警。 */
 export interface Import3dmResult {
   document: ArchDocument

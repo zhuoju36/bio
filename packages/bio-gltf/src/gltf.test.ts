@@ -722,3 +722,130 @@ test('块对象：导出逐条 warning 跳过，不报错也不伪造几何（P2
   const imported = importGltf(exported.bytes)
   assert.equal(imported.document.objects.length, 0)
 })
+
+// ---------------------------------------------------------------------------
+// P322：资源放大 / 恶意输入
+// ---------------------------------------------------------------------------
+
+/** 一段纯 JSON glTF（无几何）字节。 */
+function jsonGltf(value: Record<string, unknown>): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify({ asset: { version: '2.0' }, ...value }))
+}
+
+test('P322 负/小数 byteLength：解析前明确拒绝，不静默读错区间', () => {
+  const negative = jsonGltf({
+    buffers: [{ byteLength: -1, uri: 'data:application/octet-stream;base64,AAAA' }],
+  })
+  assert.throws(
+    () => importGltf(negative),
+    (error: unknown) =>
+      error instanceof BioGltfError &&
+      error.code === 'bio-gltf-invalid' &&
+      error.message.includes('byteLength') &&
+      error.message.includes('非负整数'),
+  )
+  const fractional = jsonGltf({
+    buffers: [{ byteLength: 1.5, uri: 'data:application/octet-stream;base64,AAAA' }],
+  })
+  assert.throws(
+    () => importGltf(fractional),
+    (error: unknown) => error instanceof BioGltfError && error.message.includes('非负整数'),
+  )
+})
+
+test('P322 菱形 DAG：节点展开次数有全局预算，不再指数递归', () => {
+  // 65 层、每层两个相同 child：无预算时展开 2^64 次；预算命中后立即停止。
+  const nodes = Array.from({ length: 65 }, (_, index) =>
+    index < 64 ? { children: [index + 1, index + 1] } : {},
+  )
+  const imported = importGltf(
+    jsonGltf({ scene: 0, scenes: [{ nodes: [0] }], nodes }),
+  )
+  assert.equal(imported.document.objects.length, 0, 'DAG 里没有几何，不应凭空产出对象')
+  assert.ok(
+    imported.warnings.some((warning) => warning.includes('展开次数达到全局上限')),
+    imported.warnings.join('；'),
+  )
+  assertValid(imported.document)
+})
+
+test('P322 MODE_POINTS：点对象数量有上限，超出后告警并停止放大', () => {
+  const vertexCount = 10
+  const positions = new Float32Array(vertexCount * 3)
+  const indexCount = 20_001
+  const indexBytes = new Uint8Array(indexCount * 4)
+  const indexView = new DataView(indexBytes.buffer)
+  for (let index = 0; index < indexCount; index += 1) {
+    indexView.setUint32(index * 4, index % vertexCount, true)
+  }
+  const binary = new Uint8Array(positions.byteLength + indexBytes.byteLength)
+  binary.set(new Uint8Array(positions.buffer), 0)
+  binary.set(indexBytes, positions.byteLength)
+
+  const imported = importGltf(
+    jsonGltf({
+      scene: 0,
+      scenes: [{ nodes: [0] }],
+      nodes: [{ mesh: 0 }],
+      meshes: [
+        {
+          primitives: [
+            { attributes: { POSITION: 0 }, mode: 0, indices: 1 },
+          ],
+        },
+      ],
+      accessors: [
+        { bufferView: 0, componentType: 5126, count: vertexCount, type: 'VEC3' },
+        { bufferView: 1, componentType: 5125, count: indexCount, type: 'SCALAR' },
+      ],
+      bufferViews: [
+        { buffer: 0, byteOffset: 0, byteLength: positions.byteLength },
+        { buffer: 0, byteOffset: positions.byteLength, byteLength: indexBytes.byteLength },
+      ],
+      buffers: [
+        {
+          byteLength: binary.length,
+          uri: `data:application/octet-stream;base64,${Buffer.from(binary).toString('base64')}`,
+        },
+      ],
+    }),
+  )
+  assert.equal(imported.document.objects.length, 20_000)
+  assert.ok(
+    imported.warnings.some((warning) => warning.includes('点对象数达到全局上限')),
+    imported.warnings.join('；'),
+  )
+  assertValid(imported.document)
+})
+
+test('P322 顶点预算：同一 accessor 被大量节点复用也会在全局顶点数上停住', () => {
+  const vertexCount = 1_000
+  const positions = new Float32Array(vertexCount * 3)
+  for (let index = 0; index < vertexCount; index += 1) {
+    positions[index * 3] = index
+  }
+  const rootCount = 1_001
+  const imported = importGltf(
+    jsonGltf({
+      scene: 0,
+      scenes: [{ nodes: new Array<number>(rootCount).fill(0) }],
+      nodes: [{ mesh: 0 }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+      accessors: [{ bufferView: 0, componentType: 5126, count: vertexCount, type: 'VEC3' }],
+      bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: positions.byteLength }],
+      buffers: [
+        {
+          byteLength: positions.byteLength,
+          uri: `data:application/octet-stream;base64,${Buffer.from(positions.buffer).toString('base64')}`,
+        },
+      ],
+    }),
+  )
+  // 全局顶点上限 1,000,000：第 1001 次实例会越过预算，因此只产出 1000 个网格。
+  assert.equal(imported.document.objects.length, 1_000)
+  assert.ok(
+    imported.warnings.some((warning) => warning.includes('累计顶点数达到全局上限')),
+    imported.warnings.join('；'),
+  )
+  assertValid(imported.document)
+})
