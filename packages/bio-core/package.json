@@ -1,7 +1,9 @@
 {
   "name": "@building-in-one/bio-core",
   "version": "0.1.0",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "BiO 平台契约：标识体系、空间索引、专业模型、协调服务、IFC profile",
   "license": "MIT OR Apache-2.0",
   "repository": {
