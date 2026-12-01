@@ -327,3 +327,95 @@ export function danglingEndpointWarnings(_document, link) {
   )
 }
 
+
+/* ─────────────────────── 连接的三维弹簧标记（P313）───────────────────────
+ *
+ * 连接（半刚性节点 / 隔震垫 / 垫块）在画布上原来只有一条直线，与框架构件
+ * 看不出区别。P313 用户裁决：在连接线**中间**加一段弹簧，与框架区分。
+ *
+ * 弹簧做成纯函数返回折线点，视口只负责加点；几何决策（多长、几圈、幅度、
+ * 正交基）留在这里，Node 测试可以逐项钉住，不需要 three / WebGL。
+ */
+
+/** 弹簧默认圈数：太多会糊成一团，太少不像弹簧。 */
+export const LINK_SPRING_COILS = 4
+/** 弹簧段的取样段数（每圈至少 8 段，曲线才圆滑）。 */
+const LINK_SPRING_SEGMENTS = 32
+
+function finitePoint(point) {
+  return (
+    Array.isArray(point) &&
+    point.length >= 3 &&
+    point.slice(0, 3).every((value) => typeof value === 'number' && Number.isFinite(value))
+  )
+}
+
+/**
+ * 连接线中段的三维弹簧折线。
+ *
+ * 直线段保留两端锚点，弹簧只占中间一段（默认约 42% 长度、上限 1.2 m）：
+ * 用户仍能看清连接连的是哪两个点。弹簧的轴向半径按连接长度缩放并夹在
+ * [30mm, 180mm]，短连接不至于缩成一个点、长连接也不会甩出模型。
+ *
+ * @param {number[]} from 端点 1（米）
+ * @param {number[]} to 端点 2（米）
+ * @param {{coils?:number, segments?:number, amplitude?:number}} [options]
+ * @returns {number[][]} 折线点（至少两个点；坏输入返回 `[]`）
+ */
+export function linkSpringPolyline(from, to, options = {}) {
+  if (!finitePoint(from) || !finitePoint(to)) return []
+  const a = from.slice(0, 3)
+  const b = to.slice(0, 3)
+  const delta = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
+  const length = Math.hypot(delta[0], delta[1], delta[2])
+  if (!(length > 1e-6)) return []
+  const dir = delta.map((value) => value / length)
+  // 任选一个与轴不平行的参考轴，再叉乘得到正交基（与 support-symbols 同法）。
+  const reference =
+    Math.abs(dir[0]) <= Math.abs(dir[1]) && Math.abs(dir[0]) <= Math.abs(dir[2])
+      ? [1, 0, 0]
+      : Math.abs(dir[1]) <= Math.abs(dir[2])
+        ? [0, 1, 0]
+        : [0, 0, 1]
+  const e1 = [
+    dir[1] * reference[2] - dir[2] * reference[1],
+    dir[2] * reference[0] - dir[0] * reference[2],
+    dir[0] * reference[1] - dir[1] * reference[0],
+  ]
+  const e1Length = Math.hypot(e1[0], e1[1], e1[2])
+  if (!(e1Length > 1e-9)) return []
+  const u = e1.map((value) => value / e1Length)
+  const v = [
+    dir[1] * u[2] - dir[2] * u[1],
+    dir[2] * u[0] - dir[0] * u[2],
+    dir[0] * u[1] - dir[1] * u[0],
+  ]
+  const springLength = Math.min(length * 0.42, Math.max(0.12, length * 0.22), 1.2)
+  const amplitude =
+    typeof options.amplitude === 'number' && Number.isFinite(options.amplitude) && options.amplitude > 0
+      ? options.amplitude
+      : Math.min(0.18, Math.max(0.03, length * 0.06))
+  const coils =
+    Number.isFinite(options.coils) && options.coils > 0 ? options.coils : LINK_SPRING_COILS
+  const segments =
+    Number.isFinite(options.segments) && options.segments >= 8
+      ? Math.floor(options.segments)
+      : LINK_SPRING_SEGMENTS
+  const startDistance = (length - springLength) / 2
+  const start = a.map((value, index) => value + dir[index] * startDistance)
+  const points = [a.slice(), start.slice()]
+  for (let index = 1; index <= segments; index += 1) {
+    const t = index / segments
+    const angle = t * coils * Math.PI * 2
+    const along = t * springLength
+    const offset = Math.cos(angle) * amplitude
+    const offsetV = Math.sin(angle) * amplitude
+    points.push([
+      start[0] + dir[0] * along + u[0] * offset + v[0] * offsetV,
+      start[1] + dir[1] * along + u[1] * offset + v[1] * offsetV,
+      start[2] + dir[2] * along + u[2] * offset + v[2] * offsetV,
+    ])
+  }
+  points.push(b.slice())
+  return points
+}
