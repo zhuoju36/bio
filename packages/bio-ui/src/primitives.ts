@@ -28,6 +28,11 @@
  * 显式 `update(partial)` 比引入一套 vdom 更小、更好测，也符合仓库
  * "先跑通最小实现"的约定（AGENTS.md §0）。
  */
+import type { ColorPalette, ColorSwatch } from './color-swatch.ts'
+import type { EmptyState } from './empty-state.ts'
+import type { createMenu } from './menu.ts'
+import type { createPopover } from './popover.ts'
+import type { attachTooltip } from './tooltip.ts'
 import { t } from './i18n.ts'
 import { injectStylesOnce } from './inject-styles.ts'
 import type { StylesDisposer } from './inject-styles.ts'
@@ -47,7 +52,7 @@ export interface PrimitiveHandle<E extends HTMLElement = HTMLElement> {
 }
 
 /**
- * 13 个原语的集合，供需要整体注入的宿主使用（设置分区上下文等）。
+ * 原语集合，供需要整体注入的宿主使用（设置分区上下文等）。
  *
  * 用 `typeof` 而不是再写一遍签名：原语增删字段时这里自动跟随，不会漂移。
  */
@@ -65,6 +70,17 @@ export interface UiPrimitives {
   readonly FormRow: typeof FormRow
   readonly Toolbar: typeof Toolbar
   readonly Spacer: typeof Spacer
+  readonly NumberInput: typeof NumberInput
+  readonly SearchBox: typeof SearchBox
+  readonly ColorSwatch: typeof ColorSwatch
+  readonly ColorPalette: typeof ColorPalette
+  readonly EmptyState: typeof EmptyState
+  /** 挂工具提示：`Tooltip(anchor, { label })`。 */
+  readonly Tooltip: typeof attachTooltip
+  /** 建菜单：`Menu({ items, anchor })`。 */
+  readonly Menu: typeof createMenu
+  /** 建浮层：`Popover({ anchor, content })`。 */
+  readonly Popover: typeof createPopover
 }
 
 /* ── 运行时与 DOM 小工具 ───────────────────────────────────── */
@@ -918,6 +934,576 @@ export function TextInput(
       input.removeEventListener('input', handleInput)
       input.removeEventListener('change', handleChange)
       if (revealButton !== null) revealButton.removeEventListener('click', handleReveal)
+      element.remove()
+      runtime.disposeStyles?.()
+    },
+  }
+}
+
+/* ── NumberInput（步进 / 单位后缀 / 校验） ─────────────────── */
+
+/** {@link NumberInput} 的创建参数。 */
+export interface NumberInputProps {
+  readonly id?: string
+  readonly name?: string
+  readonly value?: number | string | null
+  readonly min?: number
+  readonly max?: number
+  /** 步进值（步进按钮与 ↑/↓ 键）；缺省 1。 */
+  readonly step?: number
+  /** 显示精度（提交/失焦时格式化的小数位）；缺省保留输入值。 */
+  readonly precision?: number
+  /** 单位后缀（`m` / `mm` / `%` / `kN·m`）；只显示，不参与解析。 */
+  readonly unit?: string
+  readonly placeholder?: string
+  readonly disabled?: boolean
+  readonly readOnly?: boolean
+  /** 外部校验态（业务提交失败时标记红框）；本地校验会自动设置。 */
+  readonly invalid?: boolean
+  readonly ariaLabel?: string
+  /** 是否渲染步进按钮；缺省 true。 */
+  readonly stepper?: boolean
+  readonly className?: string
+  readonly onInput?: (value: number | null, text: string) => void
+  readonly onChange?: (value: number | null, text: string) => void
+  /** 提交（Enter / 失焦 / 步进）：只在**没有校验错误**时触发。 */
+  readonly onCommit?: (value: number | null) => void
+}
+
+/** {@link NumberInput.update} 的参数；`value: null` 清空。 */
+export interface NumberInputUpdate {
+  readonly id?: string | undefined
+  readonly name?: string | undefined
+  readonly value?: number | string | null | undefined
+  readonly min?: number | null | undefined
+  readonly max?: number | null | undefined
+  readonly step?: number | undefined
+  readonly precision?: number | null | undefined
+  readonly unit?: string | null | undefined
+  readonly placeholder?: string | null | undefined
+  readonly disabled?: boolean | undefined
+  readonly readOnly?: boolean | undefined
+  readonly invalid?: boolean | undefined
+  readonly ariaLabel?: string | null | undefined
+  readonly stepper?: boolean | undefined
+  readonly className?: string | undefined
+  readonly onInput?: ((value: number | null, text: string) => void) | null | undefined
+  readonly onChange?: ((value: number | null, text: string) => void) | null | undefined
+  readonly onCommit?: ((value: number | null) => void) | null | undefined
+}
+
+export interface NumberInputHandle extends PrimitiveHandle {
+  /** 真正的 `<input type="number">`（`Field` 关联、聚焦、读取原生值都用它）。 */
+  readonly input: HTMLInputElement
+  /** 单位后缀元素；没有 `unit` 时隐藏。 */
+  readonly unit: HTMLElement
+  /** 校验错误行（`role="alert"`）；没有错误时隐藏。 */
+  readonly error: HTMLElement
+  /** 当前解析出的数值；空/非法为 null。 */
+  readonly value: number | null
+  /** 当前校验错误文案；通过为 null。 */
+  readonly message: string | null
+  /** 外部设置值（不会触发回调）。 */
+  setValue(value: number | string | null): void
+  /** 外部设置错误文案（业务提交失败时）；传 null 清除。 */
+  setError(message: string | null): void
+  /** 按当前 text 重新校验并更新红框。 */
+  validate(): boolean
+  update(props: NumberInputUpdate): void
+}
+
+interface NumberInputState {
+  min: number | null
+  max: number | null
+  step: number
+  precision: number | null
+  unit: string | null
+  disabled: boolean
+  readOnly: boolean
+  invalid: boolean
+  stepper: boolean
+  className: string
+  onInput: ((value: number | null, text: string) => void) | null
+  onChange: ((value: number | null, text: string) => void) | null
+  onCommit: ((value: number | null) => void) | null
+}
+
+/**
+ * 数字输入：步进按钮 + 单位后缀 + 就地校验。
+ *
+ * 为什么需要它而不是 `TextInput({ type: 'number' })`：业务里大量出现"数值 +
+ * 单位"（K/L 系数、跨度 m、比例 1:100、D/C 限值 %）。用纯文本输入时，单位
+ * 只能写进标签（`默认 Lx（m）`），校验只能等提交；用原生 number 又完全没有
+ * 步进与错误语义。这里把三件事收在一起，且**不吞掉用户的非法输入**：输入
+ * `abc` 不静默变 0，而是就地标红并说明原因。
+ *
+ * 键盘：↑/↓ 按 `step` 增减（阻止页面滚动）、Enter 提交、Esc 回到上一次提交值。
+ * 无障碍：`aria-invalid` + `aria-describedby` 指向错误行；步进按钮有可读名称。
+ */
+export function NumberInput(
+  props: NumberInputProps,
+  options?: PrimitiveOptions,
+): NumberInputHandle {
+  const runtime = createRuntime(options)
+  const { doc } = runtime
+
+  const state: NumberInputState = {
+    min: finiteOrNull(props.min),
+    max: finiteOrNull(props.max),
+    step: typeof props.step === 'number' && Number.isFinite(props.step) && props.step > 0 ? props.step : 1,
+    precision: typeof props.precision === 'number' && Number.isFinite(props.precision) && props.precision >= 0
+      ? Math.floor(props.precision)
+      : null,
+    unit: props.unit !== undefined && props.unit !== '' ? props.unit : null,
+    disabled: props.disabled === true,
+    readOnly: props.readOnly === true,
+    invalid: props.invalid === true,
+    stepper: props.stepper !== false,
+    className: props.className ?? '',
+    onInput: props.onInput ?? null,
+    onChange: props.onChange ?? null,
+    onCommit: props.onCommit ?? null,
+  }
+
+  const element = makeElement(doc, 'div', 'bio-ui-number')
+  const row = makeElement(doc, 'div', 'bio-ui-number-row')
+  const input = makeElement(doc, 'input', 'bio-ui-number-control')
+  input.type = 'number'
+  input.setAttribute('inputmode', 'decimal')
+  input.autocomplete = 'off'
+  if (props.id !== undefined) input.id = props.id
+  if (props.name !== undefined) input.name = props.name
+  if (props.placeholder !== undefined) input.placeholder = props.placeholder
+  if (props.ariaLabel !== undefined) input.setAttribute('aria-label', props.ariaLabel)
+
+  const unitElement = makeElement(doc, 'span', 'bio-ui-number-unit')
+  unitElement.setAttribute('aria-hidden', 'true')
+  const errorElement = makeElement(doc, 'p', 'bio-ui-number-error')
+  errorElement.id = nextId('bio-ui-number-error')
+  errorElement.setAttribute('role', 'alert')
+  errorElement.hidden = true
+
+  const steppers = makeElement(doc, 'div', 'bio-ui-number-steppers')
+  const downButton = makeElement(doc, 'button', 'bio-ui-number-step')
+  downButton.type = 'button'
+  downButton.textContent = '−'
+  downButton.setAttribute('aria-label', t('bio-ui.number.2'))
+  const upButton = makeElement(doc, 'button', 'bio-ui-number-step')
+  upButton.type = 'button'
+  upButton.textContent = '+'
+  upButton.setAttribute('aria-label', t('bio-ui.number.1'))
+  steppers.append(downButton, upButton)
+
+  row.append(input)
+  if (state.unit !== null) row.append(unitElement)
+  if (state.stepper) row.append(steppers)
+  element.append(row, errorElement)
+  addExtraClasses(element, state.className)
+
+  let message: string | null = null
+  /** 业务/外部校验错误：与本地解析错误分开，合法输入不该悄悄清掉它。 */
+  let externalError: string | null = null
+  let lastCommitted: string | null = null
+  let destroyed = false
+
+  const activeMessage = (): string | null => message ?? externalError
+
+  const parse = (text: string): { value: number | null; error: string | null } => {
+    const trimmed = text.trim()
+    if (trimmed === '') return { value: null, error: null }
+    const value = Number(trimmed)
+    if (!Number.isFinite(value)) return { value: null, error: t('bio-ui.number.3') }
+    if (state.min !== null && value < state.min) {
+      return { value, error: t('bio-ui.number.4', { p0: String(state.min) }) }
+    }
+    if (state.max !== null && value > state.max) {
+      return { value, error: t('bio-ui.number.5', { p0: String(state.max) }) }
+    }
+    return { value, error: null }
+  }
+
+  const format = (value: number | null): string => {
+    if (value === null) return ''
+    if (state.precision !== null) return value.toFixed(state.precision)
+    return String(Number(value.toPrecision(12)))
+  }
+
+  const syncError = (): void => {
+    const displayed = activeMessage()
+    const invalid = state.invalid || displayed !== null
+    element.classList.toggle('is-invalid', invalid)
+    if (invalid) input.setAttribute('aria-invalid', 'true')
+    else input.removeAttribute('aria-invalid')
+    errorElement.hidden = displayed === null || displayed === ''
+    errorElement.textContent = displayed ?? ''
+    if (errorElement.hidden) input.removeAttribute('aria-describedby')
+    else input.setAttribute('aria-describedby', errorElement.id)
+  }
+
+  const syncUnit = (): void => {
+    unitElement.textContent = state.unit ?? ''
+    unitElement.hidden = state.unit === null
+  }
+
+  const syncStepper = (): void => {
+    const show = state.stepper
+    steppers.hidden = !show
+    if (!show) return
+    const parsed = parse(input.value).value
+    const minBlocked = state.disabled || state.readOnly || (state.min !== null && parsed !== null && parsed <= state.min)
+    const maxBlocked = state.disabled || state.readOnly || (state.max !== null && parsed !== null && parsed >= state.max)
+    downButton.disabled = minBlocked
+    upButton.disabled = maxBlocked
+  }
+
+  const syncDisabled = (): void => {
+    input.disabled = state.disabled
+    input.readOnly = state.readOnly
+    element.classList.toggle('is-disabled', state.disabled)
+    syncStepper()
+  }
+
+  const emitInput = (): void => {
+    const parsed = parse(input.value)
+    message = parsed.error
+    syncError()
+    state.onInput?.(parsed.value, input.value)
+    syncStepper()
+  }
+
+  const commit = (): void => {
+    const parsed = parse(input.value)
+    message = state.invalid ? message : parsed.error
+    syncError()
+    if (message !== null) return
+    if (state.precision !== null) input.value = format(parsed.value)
+    lastCommitted = input.value
+    // 提交的是**格式化后**的值：precision 2 时用户输入 1.2345 应提交 1.23，
+    // 否则界面显示与业务收到的是两个数。
+    state.onCommit?.(parse(input.value).value)
+  }
+
+  const step = (direction: 1 | -1): void => {
+    if (state.disabled || state.readOnly) return
+    const parsed = parse(input.value)
+    if (parsed.error !== null) return
+    let next = (parsed.value ?? 0) + direction * state.step
+    if (state.min !== null) next = Math.max(state.min, next)
+    if (state.max !== null) next = Math.min(state.max, next)
+    // 浮点步进的 0.30000000000000004 问题：按 step 的小数位收一下。
+    next = Number(next.toPrecision(12))
+    // 已经在上/下限时再按同方向不产生"没有变化的变化"：否则业务会收到
+    // 一次多余 input/change（也会把表单标记成已修改）。
+    if (next === parsed.value) return
+    input.value = format(next)
+    message = null
+    syncError()
+    state.onInput?.(next, input.value)
+    state.onChange?.(next, input.value)
+    lastCommitted = input.value
+    syncStepper()
+    state.onCommit?.(next)
+  }
+
+  const handleInput = (): void => emitInput()
+  const handleChange = (): void => {
+    const parsed = parse(input.value)
+    state.onChange?.(parsed.value, input.value)
+  }
+  const handleBlur = (): void => commit()
+  const handleKeyDown = (event: Event): void => {
+    const keyboard = event as KeyboardEvent
+    if (keyboard.key === 'ArrowUp') {
+      keyboard.preventDefault?.()
+      step(1)
+      return
+    }
+    if (keyboard.key === 'ArrowDown') {
+      keyboard.preventDefault?.()
+      step(-1)
+      return
+    }
+    if (keyboard.key === 'Enter') {
+      keyboard.preventDefault?.()
+      commit()
+      return
+    }
+    if (keyboard.key === 'Escape' && lastCommitted !== null) {
+      input.value = lastCommitted
+      message = null
+      syncError()
+      syncStepper()
+    }
+  }
+  const handleDown = (): void => step(-1)
+  const handleUp = (): void => step(1)
+
+  input.addEventListener('input', handleInput)
+  input.addEventListener('change', handleChange)
+  input.addEventListener('blur', handleBlur)
+  input.addEventListener('keydown', handleKeyDown)
+  downButton.addEventListener('click', handleDown)
+  upButton.addEventListener('click', handleUp)
+
+  input.value = props.value === undefined || props.value === null ? '' : format(parse(String(props.value)).value)
+  lastCommitted = input.value
+
+  syncUnit()
+  syncDisabled()
+  syncError()
+  syncStepper()
+
+  return {
+    element,
+    input,
+    unit: unitElement,
+    error: errorElement,
+    get value(): number | null {
+      return parse(input.value).value
+    },
+    get message(): string | null {
+      return activeMessage()
+    },
+    setValue(next: number | string | null): void {
+      input.value = next === null ? '' : format(parse(String(next)).value)
+      message = null
+      lastCommitted = input.value
+      syncError()
+      syncStepper()
+    },
+    setError(text: string | null): void {
+      externalError = text === null || text === '' ? null : text
+      syncError()
+    },
+    validate(): boolean {
+      const parsed = parse(input.value)
+      message = parsed.error
+      syncError()
+      syncStepper()
+      return activeMessage() === null && !state.invalid
+    },
+    update(patch: NumberInputUpdate): void {
+      if (patch.id !== undefined) input.id = patch.id
+      if (patch.name !== undefined) input.name = patch.name
+      if (patch.placeholder !== undefined) input.placeholder = patch.placeholder ?? ''
+      if (patch.ariaLabel !== undefined) {
+        if (patch.ariaLabel === null) input.removeAttribute('aria-label')
+        else input.setAttribute('aria-label', patch.ariaLabel)
+      }
+      if (patch.min !== undefined) state.min = finiteOrNull(patch.min)
+      if (patch.max !== undefined) state.max = finiteOrNull(patch.max)
+      if (patch.step !== undefined && Number.isFinite(patch.step) && patch.step > 0) state.step = patch.step
+      if (patch.precision !== undefined) {
+        state.precision = typeof patch.precision === 'number' && Number.isFinite(patch.precision) && patch.precision >= 0
+          ? Math.floor(patch.precision)
+          : null
+      }
+      if (patch.unit !== undefined) state.unit = patch.unit === null || patch.unit === '' ? null : patch.unit
+      if (patch.disabled !== undefined) state.disabled = patch.disabled
+      if (patch.readOnly !== undefined) state.readOnly = patch.readOnly
+      if (patch.invalid !== undefined) state.invalid = patch.invalid
+      if (patch.stepper !== undefined) state.stepper = patch.stepper
+      if (patch.className !== undefined) {
+        state.className = setExtraClasses(element, state.className, patch.className)
+      }
+      if (patch.onInput !== undefined) state.onInput = patch.onInput
+      if (patch.onChange !== undefined) state.onChange = patch.onChange
+      if (patch.onCommit !== undefined) state.onCommit = patch.onCommit
+      if (patch.value !== undefined) {
+        input.value = patch.value === null ? '' : format(parse(String(patch.value)).value)
+        message = null
+        lastCommitted = input.value
+      }
+      // 步进按钮常驻 DOM，只切 hidden：重建会丢焦点，也违背 update 的稳定契约。
+      syncUnit()
+      syncDisabled()
+      syncError()
+      syncStepper()
+    },
+    destroy(): void {
+      if (destroyed) return
+      destroyed = true
+      input.removeEventListener('input', handleInput)
+      input.removeEventListener('change', handleChange)
+      input.removeEventListener('blur', handleBlur)
+      input.removeEventListener('keydown', handleKeyDown)
+      downButton.removeEventListener('click', handleDown)
+      upButton.removeEventListener('click', handleUp)
+      element.remove()
+      runtime.disposeStyles?.()
+    },
+  }
+}
+
+function finiteOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+/* ── SearchBox ────────────────────────────────────────────── */
+
+/** {@link SearchBox} 的创建参数。 */
+export interface SearchBoxProps {
+  readonly id?: string
+  readonly name?: string
+  readonly value?: string
+  readonly placeholder?: string
+  readonly ariaLabel?: string
+  readonly disabled?: boolean
+  readonly className?: string
+  readonly onInput?: (value: string) => void
+  /** Enter 或点右侧搜索图标时触发。 */
+  readonly onSearch?: (value: string) => void
+  /** 点清空按钮 / 按 Esc 清空时触发（在 `onInput('')` 之后）。 */
+  readonly onClear?: () => void
+}
+
+/** {@link SearchBox.update} 的参数；`value: null` 清空。 */
+export interface SearchBoxUpdate {
+  readonly id?: string | undefined
+  readonly name?: string | undefined
+  readonly value?: string | null | undefined
+  readonly placeholder?: string | null | undefined
+  readonly ariaLabel?: string | null | undefined
+  readonly disabled?: boolean | undefined
+  readonly className?: string | undefined
+  readonly onInput?: ((value: string) => void) | null | undefined
+  readonly onSearch?: ((value: string) => void) | null | undefined
+  readonly onClear?: (() => void) | null | undefined
+}
+
+export interface SearchBoxHandle extends PrimitiveHandle {
+  readonly input: HTMLInputElement
+  readonly clearButton: HTMLButtonElement
+  readonly value: string
+  setValue(value: string | null): void
+  update(props: SearchBoxUpdate): void
+}
+
+/**
+ * 搜索框：放大镜前缀 + 一键清空 + Enter 提交。
+ *
+ * 与 `TextInput` 的差别不是外观，而是**语义**：`type="search"` 让移动端键盘
+ * 出现"搜索"键，清空按钮只在有内容时出现，Esc 清空而不是关掉外层窗口。
+ * 3D 浏览器此前用裸 `input[type=search]` 自己拼这段逻辑，迁移后行为一致。
+ */
+export function SearchBox(
+  props: SearchBoxProps,
+  options?: PrimitiveOptions,
+): SearchBoxHandle {
+  const runtime = createRuntime(options)
+  const { doc } = runtime
+
+  const state = {
+    disabled: props.disabled === true,
+    className: props.className ?? '',
+    onInput: props.onInput ?? null,
+    onSearch: props.onSearch ?? null,
+    onClear: props.onClear ?? null,
+  }
+
+  const element = makeElement(doc, 'div', 'bio-ui-search')
+  const icon = makeElement(doc, 'span', 'bio-ui-search-icon')
+  icon.setAttribute('aria-hidden', 'true')
+  icon.textContent = '⌕'
+  const input = makeElement(doc, 'input', 'bio-ui-search-input')
+  input.type = 'search'
+  input.autocomplete = 'off'
+  input.spellcheck = false
+  if (props.id !== undefined) input.id = props.id
+  if (props.name !== undefined) input.name = props.name
+  if (props.placeholder !== undefined) input.placeholder = props.placeholder
+  input.setAttribute('aria-label', props.ariaLabel ?? t('bio-ui.search.1'))
+  const clearButton = makeElement(doc, 'button', 'bio-ui-search-clear')
+  clearButton.type = 'button'
+  clearButton.setAttribute('aria-label', t('bio-ui.search.2'))
+  clearButton.textContent = '✕'
+  clearButton.hidden = true
+
+  element.append(icon, input, clearButton)
+  addExtraClasses(element, state.className)
+
+  const sync = (): void => {
+    const hasValue = input.value !== ''
+    element.classList.toggle('has-value', hasValue)
+    clearButton.hidden = !hasValue
+    clearButton.disabled = state.disabled
+    input.disabled = state.disabled
+    element.classList.toggle('is-disabled', state.disabled)
+  }
+
+  const emit = (): void => {
+    sync()
+    state.onInput?.(input.value)
+  }
+
+  const search = (): void => {
+    sync()
+    state.onSearch?.(input.value)
+  }
+
+  const clear = (): void => {
+    if (input.value === '') return
+    input.value = ''
+    sync()
+    state.onInput?.('')
+    input.focus()
+    state.onClear?.()
+  }
+
+  const handleInput = (): void => emit()
+  const handleKeyDown = (event: Event): void => {
+    const keyboard = event as KeyboardEvent
+    if (keyboard.key === 'Enter') {
+      keyboard.preventDefault?.()
+      search()
+      return
+    }
+    if (keyboard.key === 'Escape') {
+      keyboard.preventDefault?.()
+      clear()
+    }
+  }
+  const handleClear = (): void => clear()
+
+  input.addEventListener('input', handleInput)
+  input.addEventListener('keydown', handleKeyDown)
+  clearButton.addEventListener('click', handleClear)
+
+  input.value = props.value ?? ''
+  sync()
+
+  return {
+    element,
+    input,
+    clearButton,
+    get value(): string {
+      return input.value
+    },
+    setValue(value: string | null): void {
+      input.value = value ?? ''
+      sync()
+    },
+    update(patch: SearchBoxUpdate): void {
+      if (patch.id !== undefined) input.id = patch.id
+      if (patch.name !== undefined) input.name = patch.name
+      if (patch.placeholder !== undefined) input.placeholder = patch.placeholder ?? ''
+      if (patch.ariaLabel !== undefined) {
+        input.setAttribute('aria-label', patch.ariaLabel ?? t('bio-ui.search.1'))
+      }
+      if (patch.disabled !== undefined) state.disabled = patch.disabled
+      if (patch.className !== undefined) {
+        state.className = setExtraClasses(element, state.className, patch.className)
+      }
+      if (patch.onInput !== undefined) state.onInput = patch.onInput
+      if (patch.onSearch !== undefined) state.onSearch = patch.onSearch
+      if (patch.onClear !== undefined) state.onClear = patch.onClear
+      if (patch.value !== undefined) input.value = patch.value ?? ''
+      sync()
+    },
+    destroy(): void {
+      input.removeEventListener('input', handleInput)
+      input.removeEventListener('keydown', handleKeyDown)
+      clearButton.removeEventListener('click', handleClear)
       element.remove()
       runtime.disposeStyles?.()
     },
