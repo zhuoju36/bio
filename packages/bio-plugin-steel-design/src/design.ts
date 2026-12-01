@@ -665,6 +665,12 @@ export function runSteelDesign(
           break
         }
         const loads = combinationLineLoads(document, member.id, combinationName, geometry.axes)
+        if (loads.failure !== undefined) {
+          // 组合语义不支持线荷载还原：显式跳过该组合，不把非线性的端力组合
+          // 与线性累加的线荷载拼成一条假平衡曲线。
+          failure = loads.failure
+          break
+        }
         const sample = sampleStationForces({
           length: geometry.length,
           endForces: end,
