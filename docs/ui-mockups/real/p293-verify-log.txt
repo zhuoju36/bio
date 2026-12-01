@@ -1,4 +1,4 @@
-演示服务 PID=506949（端口 5423，数据 /tmp/p293-arch-data，native=/tmp/bio-occt-sidecar/bin/bio-occt-sidecar）
+演示服务 PID=789481（端口 5423，数据 /tmp/p293-arch-data，native=/tmp/bio-occt-sidecar-p306/bin/bio-occt-sidecar）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5423
 页面已加载：三维视口 + 几何面板
 PASS POST kind:nurbs-surface → 200：200
@@ -10,7 +10,7 @@ PASS 创建是一条 undo：创建 NURBS 曲面
 PASS 历史深度 +1：1
 PASS 非 clamped 节点 → 422：422
 PASS 422 零写入（历史深度不变）：1
-PASS 功能区显示「NURBS」组：自动化 / 文件 / 三维交换 / 系统 / 创建 / B-rep 编辑 / 结果 / 清理 / 视图 / 命名视图 / 显示分析 / 工作平面 / 创建 / 编辑 / 创建 / 按点选创建 / 编辑 / 高级编辑 / NURBS / 控制网 / 分析 / 变换 / 镜像/阵列 / 点 / 选择 / 剪贴板 / 修改 / 编组 / 块 / 历史 / 控制点 / 捕捉 / 图层 / 交换 / 编辑 / 清理 / 查看 / 创建 / 组合 / 变换 / 网格 / 设置 / 尺寸 / 文字 / 符号 / 测量
+PASS 功能区显示「NURBS」组：自动化 / 文件 / 三维交换 / 系统 / 创建 / B-rep 编辑 / 结果 / 清理 / 视图 / 命名视图 / 显示分析 / 可见性 / 工作平面 / 创建 / 编辑 / 创建 / 按点选创建 / 编辑 / 高级编辑 / NURBS / 控制网 / 分析 / 变换 / 镜像/阵列 / 点 / 选择 / 剪贴板 / 修改 / 历史 / 控制点 / 捕捉 / 编组 / 块 / 图层 / 交换 / 编辑 / 清理 / 查看 / 创建 / 组合 / 变换 / 网格 / 设置 / 尺寸 / 文字 / 符号 / 测量
 PASS 功能区显示 cad3d.surface.nurbs
 PASS 功能区显示 cad3d.surface.control-pole-edit
 PASS 命令创建出 sf- 对象：sf-2
@@ -35,14 +35,14 @@ PASS 进入控制点编辑（记录对象 id）：sf-2
 PASS 覆盖层显示 9 个极点：9
 PASS 初始未选极点
 截图 /tmp/p293-01-control-poles.png
-PASS 极点有屏幕坐标（可被鼠标命中）：[665.2619379066398,393.0027338746262]
+PASS 极点有屏幕坐标（可被鼠标命中）：[667.9298044964443,398.448066078414]
 PASS 单击选中 1 个极点：[{"u":0,"v":0}]
 PASS Shift 单击加选到 2 个极点：[{"u":0,"v":0},{"u":2,"v":2}]
 截图 /tmp/p293-02-pole-multiselect.png
 PASS 拖动 = 一条 undo（深度 +1）
 PASS undo 标签 = 更新 NURBS 曲面：更新 NURBS 曲面
-PASS 被拖极点坐标变化：[-1.8303466663503167,-0.2624980297927628,0.6940372224592313]
-PASS 另一个选中极点一起移动（多极点同拖）：[2.1696533336496833,1.7375019702072372,0.6940372224592313]
+PASS 被拖极点坐标变化：[-1.8274468955558145,-0.24989125503092247,0.7059013384193182]
+PASS 另一个选中极点一起移动（多极点同拖）：[2.1725531044441855,1.7501087449690775,0.7059013384193182]
 PASS 未选中极点不变
 PASS 拖动后曲面网格仍就绪
 截图 /tmp/p293-03-pole-dragged.png
@@ -52,7 +52,7 @@ PASS 框选选中全部 9 个极点：9
 截图 /tmp/p293-04-pole-boxselect.png
 PASS 退出控制点编辑
 PASS 退出后覆盖层清空
-PASS 保存 ok：{"ok":true,"path":"/tmp/p293-arch-data/arch-geo.json","savedAt":"2026-11-30T15:32:14.115Z","document":{"format":"bio-arc
+PASS 保存 ok：{"ok":true,"path":"/tmp/p293-arch-data/arch-geo.json","savedAt":"2026-12-01T06:23:00.092Z","document":{"format":"bio-arc
 PASS 打开 ok：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
 PASS 打开后历史清空：0
 PASS 重开后控制网曲面仍在且 id 不变

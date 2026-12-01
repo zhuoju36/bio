@@ -19,6 +19,8 @@ import { accessSync, constants, existsSync } from 'node:fs'
 import { after, before, describe, test } from 'node:test'
 
 import { validateMesh } from '@building-in-one/bio-solid'
+import type { Vec3 } from '@building-in-one/bio-solid'
+import type { NativeMatchSurfaceNet } from './index.ts'
 
 import { NativeOcctSidecar, isNativeOcctSidecarError } from './index.ts'
 import type { NativeBrepBlendSurfaceSpec } from './index.ts'
@@ -92,6 +94,9 @@ describe('原生 OCCT sidecar 真机', () => {
     assert.equal(handshake.capabilities.stlExport, true)
     // P269：任意 B-Rep 选定边倒圆角已绑定。
     assert.equal(handshake.capabilities.filletBrepEdges, true)
+    // P274/P306：曲线网建面与曲面匹配已绑定。
+    assert.equal(handshake.capabilities.networkSurface, true)
+    assert.equal(handshake.capabilities.matchSurface, true)
     assert.equal(handshake.capabilities.stepImport, false)
     assert.equal(handshake.capabilities.igesExport, false)
     assert.ok(handshake.limits.maxTriangles > 0)
@@ -568,6 +573,213 @@ describe('原生 OCCT sidecar 真机', () => {
         assert.match(String((error as Error).message), /闭合/)
         return true
       },
+    )
+  })
+
+  /* ───────────────────── P306：曲面匹配（MatchSrf） ───────────────────── */
+
+
+  /** 4×4 控制网（双 3 度）：源面 z=0 平面，目标面从 y=4 竖起的抛物面。 */
+  const matchGrid = (f: (u: number, v: number) => Vec3): Vec3[][] =>
+    Array.from({ length: 4 }, (_, u) => Array.from({ length: 4 }, (_, v) => f(u, v)))
+  const matchSource: NativeMatchSurfaceNet = {
+    poles: matchGrid((u, v) => [u, v, 0]),
+    degreeU: 3,
+    degreeV: 3,
+  }
+  const matchTarget: NativeMatchSurfaceNet = {
+    // 目标边界 v=0 正好是源边界 v=1（y=4、z=0、x 递增，反向对应）。
+    // 反向对应是为了验证 orientation 自动判定。
+    poles: matchGrid((u, v) => [3 - u, 4 - 0.25 * v * v, 0.5 * v]),
+    degreeU: 3,
+    degreeV: 3,
+  }
+
+  test('曲面匹配 G0：位置精确（投影缝隙 <1e-9）、切向未对齐、valid、B 样条', async () => {
+    const result = await client.matchSurface(sessionId, {
+      source: matchSource,
+      target: matchTarget,
+      sourceSide: 'v1',
+      targetSide: 'v0',
+      continuity: 'G0',
+    })
+    assert.equal(result.changed, true)
+    assert.equal(result.orientation, 'reversed')
+    assert.ok(result.deviation.maxPosition < 1e-9, `gap=${result.deviation.maxPosition}`)
+    assert.ok(
+      result.deviation.maxNormalAngleDeg > 1,
+      `G0 不应声称切向匹配（angle=${result.deviation.maxNormalAngleDeg}）`,
+    )
+    assert.equal(result.valid, true)
+    assert.equal(result.solid, false)
+    assert.equal(result.faceCount, 1)
+    assert.ok(result.area > 0)
+    assert.equal(result.poles.length, 4)
+    assert.equal(result.poles[0]?.length, 4)
+    assert.deepEqual(validateMesh(result.mesh, result.faceCount), [])
+  })
+
+  test('曲面匹配 G1：法向夹角 0、位置精确、结果极点可回写', async () => {
+    const result = await client.matchSurface(sessionId, {
+      source: matchSource,
+      target: matchTarget,
+      sourceSide: 'v1',
+      targetSide: 'v0',
+      continuity: 'G1',
+    })
+    assert.ok(result.deviation.maxPosition < 1e-9)
+    assert.ok(
+      result.deviation.maxNormalAngleDeg < 1e-4,
+      `angle=${result.deviation.maxNormalAngleDeg}`,
+    )
+    // 源自 v1 的第二行极点应等于目标 v0 的第二行（反向映射：源 u=0 ↔ 目标 u=3）。
+    assert.deepEqual(
+      result.poles[0]?.[2]?.map((value) => Math.round(value * 1e9) / 1e9),
+      [0, 3.75, 0.5],
+    )
+    assert.equal(result.valid, true)
+  })
+
+  test('曲面匹配 G2：主曲率差 <1e-9、法向夹角 0', async () => {
+    const result = await client.matchSurface(sessionId, {
+      source: matchSource,
+      target: matchTarget,
+      sourceSide: 'v1',
+      targetSide: 'v0',
+      continuity: 'G2',
+    })
+    assert.ok(result.deviation.maxPosition < 1e-9)
+    assert.ok(result.deviation.maxNormalAngleDeg < 1e-4)
+    assert.ok(
+      result.deviation.maxCurvatureDelta < 1e-9,
+      `curvature=${result.deviation.maxCurvatureDelta}`,
+    )
+    assert.equal(result.valid, true)
+  })
+
+  test('曲面匹配：源/目标边界本来就一致时 changed=false（不假装改动）', async () => {
+    const same = {
+      poles: matchGrid((u, v) => [u, v, 0]),
+      degreeU: 3,
+      degreeV: 3,
+    }
+    const result = await client.matchSurface(sessionId, {
+      source: same,
+      target: same,
+      sourceSide: 'v0',
+      targetSide: 'v0',
+      continuity: 'G2',
+    })
+    assert.equal(result.changed, false)
+    assert.equal(result.orientation, 'forward')
+    assert.ok(result.deviation.maxPosition < 1e-9)
+  })
+
+  test('曲面匹配：沿边规格不同 → 422 原文（不做升阶/节点插入）', async () => {
+    const wider = {
+      poles: matchGrid((u, v) => [u, 4 - 0.25 * v * v, 0.5 * v]).concat([
+        [[9, 9, 9], [9, 9, 9], [9, 9, 9], [9, 9, 9]],
+      ]),
+      degreeU: 3,
+      degreeV: 3,
+    }
+    await assert.rejects(
+      client.matchSurface(sessionId, {
+        source: matchSource,
+        target: wider,
+        sourceSide: 'v1',
+        targetSide: 'v1',
+        continuity: 'G0',
+      }),
+      (error: unknown) => {
+        assert.ok(isNativeOcctSidecarError(error))
+        assert.equal(error.code, 'sidecar-operation-failed')
+        assert.match(String((error as Error).message), /无法精确匹配边界/)
+        assert.match(String((error as Error).message), /极点/)
+        return true
+      },
+    )
+  })
+
+  test('曲面匹配：G1 跨边界规格不同 → 422；G2 跨边界不足 3 行 → 422', async () => {
+    // 沿边（U：3 极点 / 2 度）相同，跨边界源 2 极点 / 1 度、目标 3 极点 / 2 度：
+    // G1 无法把目标的一阶导数函数精确复制到源的空间里。
+    const source3x2: NativeMatchSurfaceNet = {
+      poles: [
+        [[0, 0, 0], [0, 1, 0]],
+        [[1, 0, 0], [1, 1, 0]],
+        [[2, 0, 0], [2, 1, 0]],
+      ],
+      degreeU: 2,
+      degreeV: 1,
+    }
+    const target3x3: NativeMatchSurfaceNet = {
+      poles: [
+        [[0, 0, 0], [0, 1, 0], [0, 2, 0]],
+        [[1, 0, 0], [1, 1, 0], [1, 2, 0]],
+        [[2, 0, 0], [2, 1, 0], [2, 2, 0]],
+      ],
+      degreeU: 2,
+      degreeV: 2,
+    }
+    await assert.rejects(
+      client.matchSurface(sessionId, {
+        source: source3x2,
+        target: target3x3,
+        sourceSide: 'v0',
+        targetSide: 'v0',
+        continuity: 'G1',
+      }),
+      (error: unknown) => {
+        assert.ok(isNativeOcctSidecarError(error))
+        assert.equal(error.code, 'sidecar-operation-failed')
+        assert.match(String((error as Error).message), /跨边界/)
+        return true
+      },
+    )
+    // 两侧跨边界都是 2 极点：切向可做，但曲率需要第三行极点。
+    const target3x2 = { ...source3x2, poles: source3x2.poles.map((row) => row.map((point) => point)) }
+    await assert.rejects(
+      client.matchSurface(sessionId, {
+        source: source3x2,
+        target: target3x2,
+        sourceSide: 'v0',
+        targetSide: 'v0',
+        continuity: 'G2',
+      }),
+      (error: unknown) => {
+        assert.ok(isNativeOcctSidecarError(error))
+        assert.equal(error.code, 'sidecar-operation-failed')
+        assert.match(String((error as Error).message), /G2/)
+        return true
+      },
+    )
+  })
+
+  // 下面两条用 `as never` 故意构造越界枚举：要验证的是客户端在发请求前
+  // 就拦住（类型系统之外还有运行期校验），不是类型允许这些值。
+  test('曲面匹配：非法边/连续级别都在发请求前明确拒绝', async () => {
+    await assert.rejects(
+      client.matchSurface(sessionId, {
+        source: matchSource,
+        target: matchTarget,
+        sourceSide: 'e0' as never,
+        targetSide: 'v0',
+        continuity: 'G0',
+      }),
+      (error: unknown) =>
+        isNativeOcctSidecarError(error) && error.code === 'sidecar-invalid-parameter',
+    )
+    await assert.rejects(
+      client.matchSurface(sessionId, {
+        source: matchSource,
+        target: matchTarget,
+        sourceSide: 'v1',
+        targetSide: 'v0',
+        continuity: 'C1' as never,
+      }),
+      (error: unknown) =>
+        isNativeOcctSidecarError(error) && error.code === 'sidecar-invalid-parameter',
     )
   })
 

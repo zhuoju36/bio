@@ -82,6 +82,7 @@ import {
   parseFaceResult,
   parseHandshakeResult,
   parseMeshBrepResult,
+  parseMatchSurfaceResult,
   parseNetworkSurfaceResult,
   parseResponseLine,
   parseSessionResult,
@@ -101,6 +102,9 @@ import type {
   NativeExportResult,
   NativeFaceResult,
   NativeMeshBrepResult,
+  NativeMatchSurfaceResult,
+  NativeMatchSurfaceSide,
+  NativeMatchSurfaceContinuity,
   NativeNetworkSurfaceResult,
   NativeSidecarCapabilities,
   NativeSidecarHandshake,
@@ -325,6 +329,33 @@ export interface NativeNetworkSurfaceSpec {
   readonly uCount?: number
   /** 端点闭合容差（米，缺省 1e-3，(0,1]）。 */
   readonly tolerance?: number
+  /** 结果面三角化的弦高（米，缺省 sidecar 的 0.01）。 */
+  readonly deflection?: number
+}
+
+/** 匹配用的非有理控制网（P306）：无 weights，与 sidecar 精确匹配口径一致。 */
+export interface NativeMatchSurfaceNet {
+  /** `poles[u][v]`，u 行 / v 列；次数必须与极点数目自洽。 */
+  readonly poles: readonly (readonly Vec3[])[]
+  readonly degreeU: number
+  readonly degreeV: number
+}
+
+/**
+ * `matchSurface` 参数（P306 MatchSrf）：两张非有理 B 样条面的边界匹配。
+ *
+ * `source` 是**被修改**的面，`target` 保持不动；`sourceSide`/`targetSide` 是
+ * 四条自然边界等参曲线之一（u0/u1/v0/v1）。`continuity` 取 G0/G1/G2；G1/G2
+ * 需要两侧跨边界方向同规格，否则 sidecar 明确拒绝（不做近似）。
+ */
+export interface NativeMatchSurfaceSpec {
+  readonly source: NativeMatchSurfaceNet
+  readonly target: NativeMatchSurfaceNet
+  readonly sourceSide: NativeMatchSurfaceSide
+  readonly targetSide: NativeMatchSurfaceSide
+  readonly continuity: NativeMatchSurfaceContinuity
+  /** 匹配边实测采样数（5–201，缺省 33）。 */
+  readonly samples?: number
   /** 结果面三角化的弦高（米，缺省 sidecar 的 0.01）。 */
   readonly deflection?: number
 }
@@ -1284,6 +1315,33 @@ export class NativeOcctSidecar {
     })
   }
 
+  /**
+   * 曲面匹配（P306 MatchSrf）：把 source 的一条自然边界匹配到 target 的边界。
+   *
+   * 只做**可精确匹配**的范围：两侧沿边次数/极点数目相同（G0），G1/G2 还要求
+   * 跨边界方向同规格。超出范围由 sidecar 返回可操作的 422 原文，客户端不
+   * 做最小二乘近似。结果 `poles` 是匹配后的源控制网（行列/次数不变）。
+   */
+  async matchSurface(
+    sessionId: string,
+    spec: NativeMatchSurfaceSpec,
+  ): Promise<NativeMatchSurfaceResult> {
+    const params = assertMatchSurfaceSpec(spec)
+    params['sessionId'] = assertId(sessionId, 'sessionId')
+    return this.#enqueue(async () => {
+      const handshake = this.#handshake
+      if (handshake?.capabilities.matchSurface !== true) {
+        throw new NativeOcctSidecarError(
+          'sidecar-capability-missing',
+          '该 sidecar 构建未声明 matchSurface 能力（旧 binary）；' +
+            '请按 native/occt-sidecar/README.md 重新构建 sidecar。',
+        )
+      }
+      const result = await this.#send('matchSurface', params, this.#options.timeoutMs)
+      return parseMatchSurfaceResult(result, this.#maxTriangles())
+    })
+  }
+
   /* ─────────────────── body（K3 完整 SolidKernel 核心） ─────────────────── */
 
   /** 建基本体 body；返回 bodyId、质量属性与面数。 */
@@ -2079,6 +2137,96 @@ function assertNetworkSurfaceSpec(spec: NativeNetworkSurfaceSpec): Record<string
       throwInvalid(`tolerance 必须在 (0, 1] 米内（收到 ${String(tolerance)}）。`)
     }
     params['tolerance'] = tolerance
+  }
+  if (spec.deflection !== undefined) params['deflection'] = assertDeflection(spec.deflection)
+  return params
+}
+
+/**
+ * 校验 `matchSurface` 输入并序列化成 JSON。
+ *
+ * 只判客户端能判的形状（极点矩形/有限、次数与极点数目自洽、side/continuity
+ * 枚举、采样数范围）；“两侧规格是否相同、能不能精确匹配”是几何事实，由
+ * sidecar 判定并返回可操作 422（客户端不复制一份规格判断，避免两处漂移）。
+ */
+function assertMatchSurfaceSpec(spec: NativeMatchSurfaceSpec): Record<string, unknown> {
+  const serializeNet = (net: unknown, what: string): Record<string, unknown> => {
+    if (net === null || typeof net !== 'object') {
+      throwInvalid(`${what} 必须是 {poles, degreeU, degreeV} 控制网。`)
+    }
+    const record = net as NativeMatchSurfaceNet
+    if (!Array.isArray(record.poles) || record.poles.length < 2) {
+      throwInvalid(`${what}.poles 必须是至少 2 行的二维 Vec3 数组。`)
+    }
+    const rows = record.poles.length
+    let columns = -1
+    const poles: number[][][] = []
+    for (let u = 0; u < rows; u += 1) {
+      const row = record.poles[u]
+      if (!Array.isArray(row) || row.length < 2) {
+        throwInvalid(`${what}.poles[${u}] 必须是至少 2 列的 Vec3 数组。`)
+      }
+      if (columns === -1) columns = row.length
+      else if (row.length !== columns) {
+        throwInvalid(`${what}.poles 不是矩形网格（第 ${u} 行 ${row.length} 列，期望 ${columns} 列）。`)
+      }
+      const parsedRow: number[][] = []
+      for (let v = 0; v < row.length; v += 1) {
+        const point = row[v]
+        if (point === undefined || point.length !== 3) {
+          throwInvalid(`${what}.poles[${u}][${v}] 必须是 [x, y, z]。`)
+        }
+        const [x, y, z] = point
+        if (
+          typeof x !== 'number' ||
+          typeof y !== 'number' ||
+          typeof z !== 'number' ||
+          !Number.isFinite(x) ||
+          !Number.isFinite(y) ||
+          !Number.isFinite(z)
+        ) {
+          throwInvalid(`${what}.poles[${u}][${v}] 必须是 3 个有限数值。`)
+        }
+        parsedRow.push([x, y, z])
+      }
+      poles.push(parsedRow)
+    }
+    const degreeU = record.degreeU
+    const degreeV = record.degreeV
+    if (!Number.isInteger(degreeU) || degreeU < 1 || degreeU > 25 || rows < degreeU + 1) {
+      throwInvalid(`${what}.degreeU 必须是 1..25 且小于极点行数（收到 ${String(degreeU)}）。`)
+    }
+    if (!Number.isInteger(degreeV) || degreeV < 1 || degreeV > 25 || columns < degreeV + 1) {
+      throwInvalid(`${what}.degreeV 必须是 1..25 且小于极点列数（收到 ${String(degreeV)}）。`)
+    }
+    return { poles, degreeU, degreeV }
+  }
+  const source = serializeNet(spec.source, 'source')
+  const target = serializeNet(spec.target, 'target')
+  for (const [key, side] of [
+    ['sourceSide', spec.sourceSide],
+    ['targetSide', spec.targetSide],
+  ] as const) {
+    if (side !== 'u0' && side !== 'u1' && side !== 'v0' && side !== 'v1') {
+      throwInvalid(`${key} 必须是 u0/u1/v0/v1（收到 ${String(side)}）。`)
+    }
+  }
+  if (spec.continuity !== 'G0' && spec.continuity !== 'G1' && spec.continuity !== 'G2') {
+    throwInvalid(`continuity 必须是 G0/G1/G2（收到 ${String(spec.continuity)}）。`)
+  }
+  const params: Record<string, unknown> = {
+    source,
+    target,
+    sourceSide: spec.sourceSide,
+    targetSide: spec.targetSide,
+    continuity: spec.continuity,
+  }
+  if (spec.samples !== undefined) {
+    const samples = spec.samples
+    if (!Number.isInteger(samples) || samples < 5 || samples > 201) {
+      throwInvalid(`samples 必须是 5..201 的整数（收到 ${String(samples)}）。`)
+    }
+    params['samples'] = samples
   }
   if (spec.deflection !== undefined) params['deflection'] = assertDeflection(spec.deflection)
   return params

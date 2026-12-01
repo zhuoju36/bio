@@ -1,8 +1,10 @@
 # P257 S4 高级曲面编辑（能落地部分）
 
 > 状态：**完成（2026-11-30）**。OffsetSrf / Shell / Flip / EdgeSrf 落地；
-> NetworkSrf 由 P274 原生 sidecar 落地；BlendSrf / FilletSrf / MatchSrf 只登记
-> 能力表与 API 契约，明确 native 阻塞，不伪造结果。
+> NetworkSrf 由 P274 原生 sidecar 落地；BlendSrf / FilletSrf 只登记能力表与
+> API 契约，明确 native 阻塞，不伪造结果。**MatchSrf 已由 P306 原生落地**
+> （见 [p306-match-srf.md](p306-match-srf.md)，新入口 `cad3d.surface.match`；
+> 本页的 `cad3d.surface.match-srf` 占位命令保持始终禁用）。
 > 关联：[p172-surfaces.md](p172-surfaces.md)、[p244-surface-trim.md](p244-surface-trim.md)、
 > [native-occt-k3.md](native-occt-k3.md)、[roadmap-rhino-parity.md](roadmap-rhino-parity.md)。
 > 验收：`docs/ui-mockups/real/p257-acceptance.mjs`（**77/77**）；回归 p238 **91/91**、
@@ -79,7 +81,7 @@
 | `brep`（偏移/壳/缝合/修剪） | ✅ | 规划中 | `offset-surface` / `shell-surface` 走它 |
 | `surfaceBlend`（BlendSrf） | ❌ | native-only | 命令始终禁用 |
 | `surfaceFillet`（FilletSrf） | ❌ | native-only | 命令始终禁用 |
-| `surfaceMatch`（MatchSrf） | ❌ | native-only | 命令始终禁用 |
+| `surfaceMatch`（MatchSrf） | ❌ | ✅（P306） | 握手 `matchSurface`；新入口 `cad3d.surface.match` |
 | `surfaceNetwork`（NetworkSrf） | ❌ | ✅（P274） | 原生 sidecar 绑定 `networkSurface` 后可用 |
 | `surfaceControlNet` / `trimHistory` / `untrim` | ❌ | native-only | K3 只绑定控制网/untrim 的有限语义 |
 

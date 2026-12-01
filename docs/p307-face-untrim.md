@@ -160,13 +160,15 @@ Untrim 要"取 B-Rep 面的底层曲面 + 重建未修剪边界"，K3 的 `untri
   native kernel 直调、真实鼠标点面 → 写回同一个对象（一条 undo）、
   逐面颜色/样式不变、无面选择（面选择阶段）/多面选择（可操作错误）、
   undo 恢复、0 pageerror / 0 非预期 console error / 0 原生 dialog。
-- 回归（本批实测）：
-  - p257 **77/77 PASS**、p290 **67/67 PASS**、p293 **PASS**、
-    p296 **111/111 PASS**、p235 **73/73 PASS**；
-  - p266 **51/53 + FATAL（既有问题，与本批无关）**：失败断言是
-    `[data-role="command-prompt-chip"]` 选择器与点面选择 —— P235/P301 把提示行
-    搬进共享 dock 后该选择器已不存在；**同一提交在 f1e034ab 原始源码（暂存
-    本批全部改动后）复跑结果完全相同 51/53 + FATAL**，证明不是 P307 引入。
-    p266 需要单独按新 dock 更新脚本后才能恢复 73/73，本批不改历史验收脚本。
+- 与 P305/P306 共存（main a055d235 + feat-p306 合并后）：
+  - P305 BlendEdge/Surface Blend 真机 **66/66 PASS**；
+  - P306 MatchSrf 真机 **59/59 PASS**；
+  - 三条 native 扩展的 sidecar RPC 同进程可用（`untrimBrepFace` +
+    `blendBrepEdges`/`blendBrepSurfaces` + `matchSurface`），能力表分别绑定
+    `brepUntrim` / `brepBlend`+`surfaceBlend` / `surfaceMatch`；
+  - 工具手册/index **192 工具**；客户端工具表 **106 条**；ribbon 命令 **216 条**
+    （P305 移除 2 条 STL 入口 + P306 新增 match + P307 保留 untrim-face）。
+- 回归（本批实测）：p257 **77/77 PASS**、p290 **67/67 PASS**、
+  p296 **114/114 PASS**、p235 **73/73 PASS**。
 - 构建闸门：`pnpm run build`、`pnpm run typecheck`、`pnpm run check:styles`、
   `pnpm run check:ai-tools` 全 0。

@@ -42,7 +42,9 @@
 #include <GCPnts_QuasiUniformDeflection.hxx>
 #include <GProp_GProps.hxx>
 #include <GeomAPI_Interpolate.hxx>
+#include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <GeomAdaptor_Curve.hxx>
+#include <GeomLProp_SLProps.hxx>
 #include <GeomFill_ConstrainedFilling.hxx>
 #include <GeomFill_NSections.hxx>
 #include <GeomFill_SimpleBound.hxx>
@@ -3162,5 +3164,560 @@ NetworkSurfaceResult buildNetworkSurface(
                                      static_cast<int>(cleaned.size()), uCount, vCount,
                                      deflection, maxTriangles)};
 }
+
+/* ─────────────────────── 曲面匹配（P306 MatchSrf） ─────────────────────── */
+
+namespace {
+
+constexpr double kMatchPi = 3.14159265358979323846;
+/** G0 内部容差（米）：精确复制后只应剩浮点噪声。 */
+constexpr double kMatchPositionTolerance = 1.0e-6;
+/** G1 法向夹角容差（度）。 */
+constexpr double kMatchAngleToleranceDeg = 1.0e-3;
+/** G2 主曲率差容差（1/m）。 */
+constexpr double kMatchCurvatureTolerance = 1.0e-4;
+
+/** 非有理 clamped B 样条控制网：与 `makeBsplineSurface` 的非有理分支同口径。 */
+struct MatchControlNet {
+  int rows = 0;
+  int columns = 0;
+  int degreeU = 0;
+  int degreeV = 0;
+  std::vector<std::vector<gp_Pnt>> poles;
+};
+
+/**
+ * 解析控制网（poles + 双次数）。
+ *
+ * 明确拒绝 `weights`：精确匹配依赖"极点整行 = 边界等参曲线控制点"，
+ * 有理权值下复制极点不会得到同一条边界曲线（权值仍在源曲面上），
+ * 强行做就是我们最不想要的假匹配。
+ */
+MatchControlNet parseMatchControlNet(const json& value, const std::string& what) {
+  if (!value.is_object()) {
+    fail("sidecar-invalid-parameter", what + " 必须是 {poles, degreeU, degreeV} 对象。");
+  }
+  if (value.contains("weights") && !value["weights"].is_null()) {
+    fail("sidecar-invalid-parameter",
+         what + " 含 weights（有理曲面）：精确匹配需要非有理 B 样条控制网"
+                "（有理权值会改变极点与边界控制点的对应关系，本方法不做近似）。");
+  }
+  if (!value.contains("poles") || !value["poles"].is_array()) {
+    fail("sidecar-invalid-parameter", what + ".poles 必须是二维 Vec3 数组。");
+  }
+  const json& rawPoles = value["poles"];
+  const int rows = static_cast<int>(rawPoles.size());
+  if (rows < 2 || !rawPoles[0].is_array() || rawPoles[0].empty()) {
+    fail("sidecar-invalid-parameter", what + ".poles 至少 2 行 × 2 列。");
+  }
+  const int columns = static_cast<int>(rawPoles[0].size());
+  if (rows > 64 || columns > 64) {
+    fail("sidecar-limit-exceeded", what + " 极点行列数不能超过 64。");
+  }
+  if (!value.contains("degreeU") || !value["degreeU"].is_number_integer() ||
+      !value.contains("degreeV") || !value["degreeV"].is_number_integer()) {
+    fail("sidecar-invalid-parameter", what + ".degreeU / degreeV 必须是整数。");
+  }
+  const int degreeU = value["degreeU"].get<int>();
+  const int degreeV = value["degreeV"].get<int>();
+  if (degreeU < 1 || degreeU > 25 || rows < degreeU + 1) {
+    fail("sidecar-invalid-parameter", what + ".degreeU 必须在 1..25 且小于极点行数。");
+  }
+  if (degreeV < 1 || degreeV > 25 || columns < degreeV + 1) {
+    fail("sidecar-invalid-parameter", what + ".degreeV 必须在 1..25 且小于极点列数。");
+  }
+  MatchControlNet net;
+  net.rows = rows;
+  net.columns = columns;
+  net.degreeU = degreeU;
+  net.degreeV = degreeV;
+  net.poles.assign(static_cast<std::size_t>(rows), {});
+  for (int u = 0; u < rows; ++u) {
+    const json& row = rawPoles[static_cast<std::size_t>(u)];
+    if (!row.is_array() || static_cast<int>(row.size()) != columns) {
+      fail("sidecar-invalid-parameter",
+           what + ".poles 第 " + std::to_string(u) + " 行列数不一致。");
+    }
+    net.poles[static_cast<std::size_t>(u)].reserve(static_cast<std::size_t>(columns));
+    for (int v = 0; v < columns; ++v) {
+      const std::array<double, 3> point =
+          parsePole(row[static_cast<std::size_t>(v)],
+                    what + ".poles[" + std::to_string(u) + "][" + std::to_string(v) + "]");
+      net.poles[static_cast<std::size_t>(u)].push_back(toPnt(point));
+    }
+  }
+  return net;
+}
+
+/** 由控制网重建非有理 clamped 曲面（节点与 createBsplineSurface 同口径）。 */
+Handle(Geom_BSplineSurface) matchSurfaceFromNet(const MatchControlNet& net) {
+  TColgp_Array2OfPnt poleArray(1, net.rows, 1, net.columns);
+  for (int u = 0; u < net.rows; ++u) {
+    for (int v = 0; v < net.columns; ++v) {
+      poleArray.SetValue(u + 1, v + 1, net.poles[static_cast<std::size_t>(u)][static_cast<std::size_t>(v)]);
+    }
+  }
+  const KnotSpec uknotsSpec = clampedKnots(net.rows, net.degreeU);
+  const KnotSpec vknotsSpec = clampedKnots(net.columns, net.degreeV);
+  TColStd_Array1OfReal uknots(1, static_cast<int>(uknotsSpec.values.size()));
+  TColStd_Array1OfInteger umults(1, static_cast<int>(uknotsSpec.multiplicities.size()));
+  TColStd_Array1OfReal vknots(1, static_cast<int>(vknotsSpec.values.size()));
+  TColStd_Array1OfInteger vmults(1, static_cast<int>(vknotsSpec.multiplicities.size()));
+  for (int index = 0; index < static_cast<int>(uknotsSpec.values.size()); ++index) {
+    uknots.SetValue(index + 1, uknotsSpec.values[static_cast<std::size_t>(index)]);
+    umults.SetValue(index + 1, uknotsSpec.multiplicities[static_cast<std::size_t>(index)]);
+  }
+  for (int index = 0; index < static_cast<int>(vknotsSpec.values.size()); ++index) {
+    vknots.SetValue(index + 1, vknotsSpec.values[static_cast<std::size_t>(index)]);
+    vmults.SetValue(index + 1, vknotsSpec.multiplicities[static_cast<std::size_t>(index)]);
+  }
+  return new Geom_BSplineSurface(poleArray, uknots, vknots, umults, vmults, net.degreeU,
+                                 net.degreeV, Standard_False, Standard_False);
+}
+
+/**
+ * 边界侧解析结果。
+ *
+ * `alongU=true` 表示沿边方向是 U（即固定 v 的 v0/v1 边）；否则沿边方向是 V
+ * （固定 u 的 u0/u1 边）。`atEnd` 表示固定方向取参数上端。
+ */
+struct MatchSide {
+  std::string raw;
+  bool alongU = false;
+  bool atEnd = false;
+  int alongCount = 0;
+  int alongDegree = 0;
+  int crossCount = 0;
+  int crossDegree = 0;
+};
+
+MatchSide parseMatchSide(const std::string& raw,
+                         const MatchControlNet& net,
+                         const std::string& what) {
+  MatchSide side;
+  side.raw = raw;
+  if (raw == "v0" || raw == "v1") {
+    side.alongU = true;
+    side.atEnd = raw == "v1";
+    side.alongCount = net.rows;
+    side.alongDegree = net.degreeU;
+    side.crossCount = net.columns;
+    side.crossDegree = net.degreeV;
+    return side;
+  }
+  if (raw == "u0" || raw == "u1") {
+    side.alongU = false;
+    side.atEnd = raw == "u1";
+    side.alongCount = net.columns;
+    side.alongDegree = net.degreeV;
+    side.crossCount = net.rows;
+    side.crossDegree = net.degreeU;
+    return side;
+  }
+  fail("sidecar-invalid-parameter",
+       what + " 必须是 u0/u1/v0/v1（曲面的四条自然边界等参曲线）；收到 " + raw + "。");
+}
+
+const char* matchSideAxis(const MatchSide& side) { return side.alongU ? "U" : "V"; }
+
+/** 取边界极点：row 为跨边界方向的第 offset 行（0 = 边界本身）。 */
+gp_Pnt& matchSidePole(MatchControlNet& net, const MatchSide& side, int along, int offset) {
+  if (side.alongU) {
+    const int v = side.atEnd ? net.columns - 1 - offset : offset;
+    return net.poles[static_cast<std::size_t>(along)][static_cast<std::size_t>(v)];
+  }
+  const int u = side.atEnd ? net.rows - 1 - offset : offset;
+  return net.poles[static_cast<std::size_t>(u)][static_cast<std::size_t>(along)];
+}
+
+/** 在边界上按归一化参数 t∈[0,1] 取点与一阶导数（U/V 参数域取自曲面自身）。 */
+void matchBoundaryD1(const Handle(Geom_BSplineSurface)& surface,
+                     const MatchSide& side,
+                     double t,
+                     gp_Pnt& point,
+                     gp_Vec& dU,
+                     gp_Vec& dV) {
+  Standard_Real u1 = 0.0;
+  Standard_Real u2 = 0.0;
+  Standard_Real v1 = 0.0;
+  Standard_Real v2 = 0.0;
+  surface->Bounds(u1, u2, v1, v2);
+  if (side.alongU) {
+    const double u = u1 + t * (u2 - u1);
+    const double v = side.atEnd ? v2 : v1;
+    surface->D1(u, v, point, dU, dV);
+    return;
+  }
+  const double v = v1 + t * (v2 - v1);
+  const double u = side.atEnd ? u2 : u1;
+  surface->D1(u, v, point, dU, dV);
+}
+
+json pointJson(const gp_Pnt& point) {
+  return json::array({point.X(), point.Y(), point.Z()});
+}
+
+/** 匹配后曲面快照：与曲线网建面同口径（BRep + 网格 + 拓扑 + 面积/包围盒）。 */
+json matchSnapshotJson(const TopoDS_Face& face,
+                       const Handle(Geom_BSplineSurface)& surface,
+                       const MatchControlNet& matchedNet,
+                       const MatchSide& sourceSide,
+                       const MatchSide& targetSide,
+                       const std::string& continuity,
+                       bool orientationReversed,
+                       bool changed,
+                       const json& deviation,
+                       const json& matchedEdge,
+                       const json& targetEdge,
+                       double deflection,
+                       int maxTriangles,
+                       const std::string& shapeId) {
+  MeshResult meshed = buildMesh(face, deflection, 0.5, maxTriangles);
+  const Bounds bounds = computeBounds(face);
+  const double area = surfaceArea(face);
+  if (!(area > 0)) {
+    fail("sidecar-operation-failed", "曲面匹配后的面积不是正数（几何退化）。");
+  }
+  BRepCheck_Analyzer analyzer(face);
+  if (!analyzer.IsValid()) {
+    fail("sidecar-operation-failed",
+         "曲面匹配结果未通过 BRepCheck_Analyzer；请检查两侧边界是否自交/退化。");
+  }
+  const int faceCount = countSubShapes(face, TopAbs_FACE);
+  const int edgeCount = countSubShapes(face, TopAbs_EDGE);
+  const int vertexCount = countSubShapes(face, TopAbs_VERTEX);
+
+  json faceAreas = json::array();
+  json faceTriangleCounts = json::array();
+  std::vector<int> triangleCounts(static_cast<std::size_t>(faceCount), 0);
+  for (const auto& faceIndex : meshed.mesh["faceOfTriangle"]) {
+    const int index = faceIndex.get<int>();
+    if (index >= 0 && index < faceCount) ++triangleCounts[static_cast<std::size_t>(index)];
+  }
+  int currentFace = 0;
+  for (TopExp_Explorer explorer(face, TopAbs_FACE); explorer.More(); explorer.Next()) {
+    GProp_GProps props;
+    BRepGProp::SurfaceProperties(TopoDS::Face(explorer.Current()), props);
+    faceAreas.push_back(props.Mass());
+    faceTriangleCounts.push_back(triangleCounts[static_cast<std::size_t>(currentFace)]);
+    ++currentFace;
+  }
+
+  json edges = json::array();
+  {
+    TopTools_DataMapOfShapeInteger faceIndices;
+    int nextFaceIndex = 0;
+    for (TopExp_Explorer explorer(face, TopAbs_FACE); explorer.More(); explorer.Next()) {
+      faceIndices.Bind(explorer.Current(), nextFaceIndex);
+      ++nextFaceIndex;
+    }
+    TopTools_IndexedMapOfShape edgeMap;
+    TopExp::MapShapes(face, TopAbs_EDGE, edgeMap);
+    TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+    TopExp::MapShapesAndAncestors(face, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+    for (int index = 1; index <= edgeMap.Extent(); ++index) {
+      const TopoDS_Edge& edge = TopoDS::Edge(edgeMap(index));
+      std::vector<int> adjacent;
+      if (edgeFaces.Contains(edge)) {
+        for (const TopoDS_Shape& adjacentFace : edgeFaces.FindFromKey(edge)) {
+          if (faceIndices.IsBound(adjacentFace)) {
+            adjacent.push_back(faceIndices.Find(adjacentFace));
+          }
+        }
+      }
+      std::sort(adjacent.begin(), adjacent.end());
+      edges.push_back({{"points", edgePolyline(edge, deflection)}, {"faceIndices", adjacent}});
+    }
+  }
+
+  const std::string brep = exportBrepText(face);
+  {
+    const TopoDS_Shape restored = importBrepText(brep);
+    if (countSubShapes(restored, TopAbs_FACE) != faceCount ||
+        std::abs(surfaceArea(restored) - area) > 1.0e-7 * std::max(1.0, area)) {
+      fail("sidecar-operation-failed",
+           "曲面匹配的 BRep 字节读回后面数/面积与写入前不一致（序列化问题）。");
+    }
+  }
+
+  json poleRows = json::array();
+  for (int u = 0; u < matchedNet.rows; ++u) {
+    json row = json::array();
+    for (int v = 0; v < matchedNet.columns; ++v) {
+      row.push_back(pointJson(matchedNet.poles[static_cast<std::size_t>(u)][static_cast<std::size_t>(v)]));
+    }
+    poleRows.push_back(std::move(row));
+  }
+
+  return {
+      {"shapeId", shapeId},
+      {"brepBase64", base64Encode(brep)},
+      {"byteLength", brep.size()},
+      {"faceCount", faceCount},
+      {"edgeCount", edgeCount},
+      {"vertexCount", vertexCount},
+      {"solid", false},
+      {"valid", true},
+      {"area", area},
+      {"bounds", boundsJson(bounds)},
+      {"mesh", std::move(meshed.mesh)},
+      {"topology",
+       {{"solid", false},
+        {"faceAreas", std::move(faceAreas)},
+        {"faceTriangleCounts", std::move(faceTriangleCounts)},
+        {"edges", std::move(edges)}}},
+      {"surfaceType", "bspline"},
+      {"degreeU", surface->UDegree()},
+      {"degreeV", surface->VDegree()},
+      {"poles", std::move(poleRows)},
+      {"sourceSide", sourceSide.raw},
+      {"targetSide", targetSide.raw},
+      {"continuity", continuity},
+      {"orientation", orientationReversed ? "reversed" : "forward"},
+      {"changed", changed},
+      {"deviation", deviation},
+      {"matchedEdge", {{"points", std::move(matchedEdge)}}},
+      {"targetEdge", {{"points", std::move(targetEdge)}}},
+  };
+}
+
+}  // namespace
+
+MatchSurfaceResult matchSurface(const json& sourceNet,
+                                const json& targetNet,
+                                const std::string& sourceSideRaw,
+                                const std::string& targetSideRaw,
+                                const std::string& continuity,
+                                int samples,
+                                double deflection,
+                                int maxTriangles,
+                                const std::string& shapeId) {
+  requireDeflection(deflection);
+  MatchControlNet source = parseMatchControlNet(sourceNet, "source");
+  // 目标只读，但极点访问器同时服务"读目标/写源"；复制一份小的控制网
+  // 比在调用点做 const_cast 更清楚（控制网上限 64×64）。
+  MatchControlNet target = parseMatchControlNet(targetNet, "target");
+  const MatchControlNet original = source;
+
+  const MatchSide sourceSide = parseMatchSide(sourceSideRaw, source, "sourceSide");
+  const MatchSide targetSide = parseMatchSide(targetSideRaw, target, "targetSide");
+
+  int levels = 0;
+  if (continuity == "G0") {
+    levels = 1;
+  } else if (continuity == "G1") {
+    levels = 2;
+  } else if (continuity == "G2") {
+    levels = 3;
+  } else {
+    fail("sidecar-invalid-parameter",
+         "continuity 必须是 G0 / G1 / G2（G2 只在两侧跨边界规格相同时可精确匹配）；收到 " +
+             continuity + "。");
+  }
+
+  // 沿边方向必须同规格：边界等参曲线的次数与极点数组就是它的控制点，
+  // 次数/极点数不同意味着曲线不在同一 B 样条空间里，复制极点无法重合。
+  if (sourceSide.alongCount != targetSide.alongCount ||
+      sourceSide.alongDegree != targetSide.alongDegree) {
+    fail("sidecar-operation-failed",
+         "无法精确匹配边界：" + sourceSide.raw + " 沿 " + matchSideAxis(sourceSide) +
+             " 方向为 " + std::to_string(sourceSide.alongCount) + " 个极点 / " +
+             std::to_string(sourceSide.alongDegree) + " 度，" + targetSide.raw + " 沿 " +
+             matchSideAxis(targetSide) + " 方向为 " + std::to_string(targetSide.alongCount) +
+             " 个极点 / " + std::to_string(targetSide.alongDegree) +
+             " 度；精确 G0 要求沿边次数与极点数目都相同（本实现不做升阶/节点插入）。");
+  }
+  if (levels >= 2 &&
+      (sourceSide.crossCount != targetSide.crossCount ||
+       sourceSide.crossDegree != targetSide.crossDegree)) {
+    fail("sidecar-operation-failed",
+         "无法精确做到 " + continuity + "：源曲面跨边界方向（" +
+             std::string(sourceSide.alongU ? "V" : "U") + "）为 " +
+             std::to_string(sourceSide.crossCount) + " 个极点 / " +
+             std::to_string(sourceSide.crossDegree) + " 度，目标曲面跨边界方向（" +
+             std::string(targetSide.alongU ? "V" : "U") + "）为 " +
+             std::to_string(targetSide.crossCount) + " 个极点 / " +
+             std::to_string(targetSide.crossDegree) +
+             " 度；切向/曲率精确匹配要求跨边界方向同规格。可先用 G0（位置）匹配，"
+             "或把两侧控制网改成相同次数与行列数。");
+  }
+  if (levels >= 3 && sourceSide.crossCount < 3) {
+    fail("sidecar-operation-failed",
+         "无法精确做到 G2：跨边界方向只有 " + std::to_string(sourceSide.crossCount) +
+             " 个极点，没有第三行极点可复制（曲率匹配需要三行）。请改用 G0/G1。");
+  }
+
+  const int alongCount = sourceSide.alongCount;
+  const bool orientationReversed = [&]() {
+    const gp_Pnt& s0 = matchSidePole(source, sourceSide, 0, 0);
+    const gp_Pnt& sN = matchSidePole(source, sourceSide, alongCount - 1, 0);
+    const gp_Pnt& t0 = matchSidePole(target, targetSide, 0, 0);
+    const gp_Pnt& tN = matchSidePole(target, targetSide, alongCount - 1, 0);
+    const double forward = s0.Distance(t0) + sN.Distance(tN);
+    const double reversed = s0.Distance(tN) + sN.Distance(t0);
+    return reversed < forward;
+  }();
+
+  // 整行复制：目标行 → 源行。第二/三行使用同一个方向映射，保证切向/曲率
+  // 对应关系与边界一致。
+  for (int offset = 0; offset < levels; ++offset) {
+    for (int along = 0; along < alongCount; ++along) {
+      const int targetAlong = orientationReversed ? alongCount - 1 - along : along;
+      matchSidePole(source, sourceSide, along, offset) =
+          matchSidePole(target, targetSide, targetAlong, offset);
+    }
+  }
+
+  bool changed = false;
+  for (int u = 0; u < source.rows && !changed; ++u) {
+    for (int v = 0; v < source.columns; ++v) {
+      if (original.poles[static_cast<std::size_t>(u)][static_cast<std::size_t>(v)].Distance(
+              source.poles[static_cast<std::size_t>(u)][static_cast<std::size_t>(v)]) > 1.0e-12) {
+        changed = true;
+        break;
+      }
+    }
+  }
+
+  const Handle(Geom_BSplineSurface) matched = matchSurfaceFromNet(source);
+  const Handle(Geom_BSplineSurface) targetSurface = matchSurfaceFromNet(target);
+
+  const int sampleCount =
+      std::min(std::max(samples, 5), 201);
+  double maxPosition = 0.0;
+  double maxAngleDeg = 0.0;
+  double maxCurvatureDelta = 0.0;
+  int angleSamples = 0;
+  int curvatureSamples = 0;
+  json matchedEdge = json::array();
+  json targetEdge = json::array();
+  GeomLProp_SLProps matchedProps(matched, 2, 1.0e-9);
+  GeomLProp_SLProps targetProps(targetSurface, 2, 1.0e-9);
+
+  for (int index = 0; index <= sampleCount; ++index) {
+    const double t = static_cast<double>(index) / static_cast<double>(sampleCount);
+    gp_Pnt point;
+    gp_Vec dU;
+    gp_Vec dV;
+    matchBoundaryD1(matched, sourceSide, t, point, dU, dV);
+    matchedEdge.push_back(point.X());
+    matchedEdge.push_back(point.Y());
+    matchedEdge.push_back(point.Z());
+
+    gp_Pnt targetPoint;
+    gp_Vec targetDU;
+    gp_Vec targetDV;
+    matchBoundaryD1(targetSurface, targetSide, orientationReversed ? 1.0 - t : t, targetPoint,
+                    targetDU, targetDV);
+    targetEdge.push_back(targetPoint.X());
+    targetEdge.push_back(targetPoint.Y());
+    targetEdge.push_back(targetPoint.Z());
+
+    const GeomAPI_ProjectPointOnSurf projector(point, targetSurface);
+    if (!projector.IsDone() || projector.NbPoints() < 1) {
+      fail("sidecar-operation-failed",
+           "匹配边界第 " + std::to_string(index) + " 个采样点无法投影到目标曲面（Extrema 未收敛）。");
+    }
+    maxPosition = std::max(maxPosition, projector.LowerDistance());
+    Standard_Real targetU = 0.0;
+    Standard_Real targetV = 0.0;
+    projector.LowerDistanceParameters(targetU, targetV);
+
+    const gp_Vec matchedNormal = dU.Crossed(dV);
+    gp_Pnt projectedPoint;
+    gp_Vec projectedDU;
+    gp_Vec projectedDV;
+    targetSurface->D1(targetU, targetV, projectedPoint, projectedDU, projectedDV);
+    const gp_Vec targetNormal = projectedDU.Crossed(projectedDV);
+    double normalDot = 1.0;
+    if (matchedNormal.Magnitude() > 1.0e-12 && targetNormal.Magnitude() > 1.0e-12) {
+      normalDot = matchedNormal.Normalized().Dot(targetNormal.Normalized());
+      const double cosine = std::abs(normalDot);
+      const double clamped = std::min(1.0, std::max(0.0, cosine));
+      maxAngleDeg = std::max(maxAngleDeg, std::acos(clamped) * 180.0 / kMatchPi);
+      ++angleSamples;
+    }
+
+    Standard_Real matchedU = 0.0;
+    Standard_Real matchedV = 0.0;
+    {
+      Standard_Real u1 = 0.0;
+      Standard_Real u2 = 0.0;
+      Standard_Real v1 = 0.0;
+      Standard_Real v2 = 0.0;
+      matched->Bounds(u1, u2, v1, v2);
+      if (sourceSide.alongU) {
+        matchedU = u1 + t * (u2 - u1);
+        matchedV = sourceSide.atEnd ? v2 : v1;
+      } else {
+        matchedV = v1 + t * (v2 - v1);
+        matchedU = sourceSide.atEnd ? u2 : u1;
+      }
+    }
+    matchedProps.SetParameters(matchedU, matchedV);
+    targetProps.SetParameters(targetU, targetV);
+    if (matchedProps.IsCurvatureDefined() && targetProps.IsCurvatureDefined()) {
+      // 匹配可能把跨边界导数反向（切平面对但法向相反）。主曲率是几何不变量、
+      // 随法向整体取反且主方向互换：dot<0 时源 max 对应目标 -min、源 min 对应
+      // 目标 -max。直接比较同名值会在"法向相反"的匹配上误报曲率不连续。
+      const double matchedMax = matchedProps.MaxCurvature();
+      const double matchedMin = matchedProps.MinCurvature();
+      const double targetMax = targetProps.MaxCurvature();
+      const double targetMin = targetProps.MinCurvature();
+      double deltaMax = 0.0;
+      double deltaMin = 0.0;
+      if (normalDot >= 0.0) {
+        deltaMax = std::abs(matchedMax - targetMax);
+        deltaMin = std::abs(matchedMin - targetMin);
+      } else {
+        deltaMax = std::abs(matchedMax + targetMin);
+        deltaMin = std::abs(matchedMin + targetMax);
+      }
+      maxCurvatureDelta = std::max({maxCurvatureDelta, deltaMax, deltaMin});
+      ++curvatureSamples;
+    }
+  }
+
+  if (angleSamples == 0) {
+    fail("sidecar-operation-failed",
+         "匹配边界的法向无法计算（曲面在该边界退化）；无法验证切向连续性。");
+  }
+  if (maxPosition > kMatchPositionTolerance) {
+    fail("sidecar-operation-failed",
+         "匹配后边界到目标曲面的最大距离 " + std::to_string(maxPosition) +
+             " m 超过容差 " + std::to_string(kMatchPositionTolerance) +
+             " m（内部校验失败，未返回近似结果）。");
+  }
+  if (levels >= 2 && maxAngleDeg > kMatchAngleToleranceDeg) {
+    fail("sidecar-operation-failed",
+         "匹配后法向最大夹角 " + std::to_string(maxAngleDeg) + "° 超过容差 " +
+             std::to_string(kMatchAngleToleranceDeg) + "°（内部校验失败）。");
+  }
+  if (levels >= 3 && (curvatureSamples == 0 || maxCurvatureDelta > kMatchCurvatureTolerance)) {
+    fail("sidecar-operation-failed",
+         curvatureSamples == 0
+             ? "匹配后主曲率无法计算，无法验证 G2；请改用 G0/G1。"
+             : "匹配后主曲率最大差 " + std::to_string(maxCurvatureDelta) + " 1/m 超过容差 " +
+                   std::to_string(kMatchCurvatureTolerance) + " 1/m（内部校验失败）。");
+  }
+
+  const TopoDS_Face face = makeFaceFromSurface(matched, 1.0e-7);
+  const json deviation = {
+      {"samples", sampleCount + 1},
+      {"maxPosition", maxPosition},
+      {"maxNormalAngleDeg", maxAngleDeg},
+      {"maxCurvatureDelta", maxCurvatureDelta},
+      {"positionTolerance", kMatchPositionTolerance},
+      {"angleToleranceDeg", kMatchAngleToleranceDeg},
+      {"curvatureTolerance", kMatchCurvatureTolerance},
+  };
+  return {
+      face,
+      matchSnapshotJson(face, matched, source, sourceSide, targetSide, continuity,
+                        orientationReversed, changed, deviation, matchedEdge, targetEdge,
+                        deflection, maxTriangles, shapeId),
+  };
+}
+
 
 }  // namespace bio::occt
