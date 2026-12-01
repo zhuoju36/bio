@@ -571,7 +571,6 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
       'cad3d.edit.copy',
     ],
     'transform/cad3d-mirror-array': ['cad3d.edit.mirror', 'cad3d.edit.array'],
-    'transform/cad3d-point': ['cad3d.geo.move'],
     'manage/cad3d-automation': ['cad3d.geo.script', 'cad3d.geo.ai-tools'],
   }
   const actual = new Map()
