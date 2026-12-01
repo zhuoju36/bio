@@ -270,21 +270,23 @@ export function createSteelResultsView(api) {
 
   const patternTableProps = (rows) => ({
     columns: [
-      { key: 'member', label: '构件', value: (row) => `#${row.memberId}`, sortable: false },
+      { key: 'member', label: '构件', value: (row) => `#${row.memberId}`, sortable: false, width: '9%' },
       {
         key: 'station',
         label: `站(${lengthUnit()})`,
         value: (row) => formatNumber(lengthValue(row.station), 2),
         numeric: true,
         sortValue: (row) => Number(lengthValue(row.station)),
+        width: '9%',
       },
-      { key: 'combination', label: '组合', value: (row) => row.combination, sortable: false },
+      { key: 'combination', label: '组合', value: (row) => row.combination, sortable: false, width: '13%' },
       {
         key: 'N',
         label: `N(${forceUnit()})`,
         value: (row) => formatNumber(forceValue(row.N), 2),
         numeric: true,
         sortValue: (row) => Number(forceValue(row.N)),
+        width: '11%',
       },
       {
         key: 'Mx',
@@ -292,6 +294,7 @@ export function createSteelResultsView(api) {
         value: (row) => formatNumber(momentValue(row.Mx), 3),
         numeric: true,
         sortValue: (row) => Number(momentValue(row.Mx)),
+        width: '11%',
       },
       {
         key: 'My',
@@ -299,6 +302,7 @@ export function createSteelResultsView(api) {
         value: (row) => formatNumber(momentValue(row.My), 3),
         numeric: true,
         sortValue: (row) => Number(momentValue(row.My)),
+        width: '11%',
       },
       {
         key: 'dc',
@@ -307,14 +311,18 @@ export function createSteelResultsView(api) {
         numeric: true,
         sortValue: (row) => (typeof row.dc === 'number' ? row.dc : null),
         cellClassName: (_value, row) => `is-dc is-${toneOf(row)}`,
+        width: '8%',
       },
-      { key: 'check', label: '控制判据', value: (row) => row.checkId ?? '—', sortable: false },
-      { key: 'provision', label: '条文', value: (row) => row.provision ?? '—', sortable: false },
-      { key: 'status', label: '状态', value: (row) => statusLabel(row.status), sortable: false },
+      { key: 'check', label: '控制判据', value: (row) => row.checkId ?? '—', sortable: false, width: '12%' },
+      { key: 'provision', label: '条文', value: (row) => row.provision ?? '—', sortable: false, width: '11%' },
+      { key: 'status', label: '状态', value: (row) => statusLabel(row.status), sortable: false, width: '5%' },
     ],
     rows,
     rowKey: (row, index) => `row-${index}`,
     ariaLabel: '钢结构设计逐站结果',
+    // P329：逐站大表启用列宽拖拽/列显隐，并按 tableId 持久化。
+    tableId: 'steel.station-results',
+    resizableColumns: true,
     virtualize: true,
     rowHeight: 26,
     overscan: 6,

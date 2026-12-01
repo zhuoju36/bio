@@ -1351,6 +1351,9 @@ function createTablesUi(repaint, fixedTab = null) {
             },
             rowKey: (_row, index) => `row-${index}`,
             ariaLabel: table.columns.map((column) => String(column.label ?? '')).join(' / '),
+            // P329：列宽拖拽/表头列菜单/列显隐按标签分别持久化。
+            tableId: `workbench.tables.${tab}`,
+            resizableColumns: true,
             virtualize: true,
             rowHeight: TABLE_ROW_HEIGHT,
             overscan: TABLE_OVERSCAN,

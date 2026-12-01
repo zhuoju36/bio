@@ -231,11 +231,24 @@ export type {
   TreeSelectionMode,
   TreeUpdate,
 } from './tree.ts'
-export { Table } from './table.ts'
+export {
+  TABLE_COLUMN_WIDTH_MAX,
+  TABLE_COLUMN_WIDTH_MIN,
+  TABLE_LAYOUT_SCHEMA_VERSION,
+  TABLE_LAYOUT_STORAGE_PREFIX,
+  Table,
+  clampColumnWidth,
+  createMemoryTableLayoutStore,
+  normalizeHiddenColumns,
+  parsePersistedTableLayout,
+  tableLayoutStorageKey,
+} from './table.ts'
 export type {
   TableAlign,
   TableColumn,
   TableHandle,
+  TableLayoutStore,
+  TablePersistedLayout,
   TableProps,
   TableSelectionMode,
   TableSort,
