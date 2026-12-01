@@ -128,6 +128,63 @@ export const ICONS = {
     '<rect x="9" y="9" width="6" height="6"/>'),
   /** 导出：向下箭头到托盘 */
   export: svg('<path d="M12 3v10M8 9l4 4 4-4M4 17v3h16v-3"/>'),
+  /** 打开：文件夹 */
+  open: svg('<path d="M3 7h7l2 2h9v10H3z"/><path d="M3 7V5h6l2 2"/>'),
+  /** 保存：软盘 */
+  save: svg('<path d="M4 4h13l3 3v13H4z"/><path d="M8 4v6h8V4M8 14h8v6H8z"/>'),
+  /** 另存为：软盘 + 铅笔 */
+  saveAs: svg('<path d="M4 4h10l2 2v13H4z"/><path d="M8 4v5h6V4"/><path d="M13 21l7-7 2 2-7 7-3 1z"/>'),
+  /** 图层：叠放的层 */
+  layers: svg('<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>'),
+  /** 新建图层：层 + 加号 */
+  layerNew: svg('<path d="M12 3l8 4.5-8 4.5-8-4.5z"/><path d="M3 12l8 4.5 4-2.3"/><path d="M18 15v6M15 18h6"/>'),
+  /** 当前图层：层 + 勾 */
+  layerCurrent: svg('<path d="M12 3l8 4.5-8 4.5-8-4.5z"/><path d="M3 12l8 4.5 3-1.7"/><path d="M15 17l2 2 4-4"/>'),
+  /** 更改图层：层 + 箭头 */
+  layerAssign: svg('<path d="M12 3l8 4.5-8 4.5-8-4.5z"/><path d="M3 12l8 4.5"/><path d="M15 14v6M12 17l3 3 3-3"/>'),
+  /** 显示/隐藏：眼睛 */
+  layerVisibility: svg('<path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.5"/>'),
+  /** 块：立方体 */
+  blockCreate: svg('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12L4 7.5M12 12v9"/>'),
+  blockInsert: svg('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12L4 7.5M12 12v9"/><path d="M18 17l2 2 4-4"/>'),
+  /** 组：两个方框 + 括线 */
+  groupCreate: svg('<rect x="4" y="4" width="6" height="6"/><rect x="14" y="14" width="6" height="6"/><path d="M4 14v6h6M20 10V4h-6"/>'),
+  groupSelect: svg('<rect x="3" y="3" width="18" height="18" rx="1"/><rect x="7" y="7" width="10" height="10"/>'),
+  groupUngroup: svg('<rect x="3" y="3" width="8" height="8"/><rect x="13" y="13" width="8" height="8"/><path d="M15 3l6 6M21 3l-6 6"/>'),
+  groupManager: svg('<rect x="3" y="5" width="18" height="14" rx="1"/><path d="M3 9h18M9 9v10"/>'),
+  /** 特性：滑块 */
+  properties: svg('<path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="7" cy="17" r="2"/>'),
+  matchProperties: svg('<path d="M4 5h8v8H4z"/><path d="M12 19h8v-8"/><path d="M14 12l6-6"/>'),
+  /** 复制（剪贴板）：两张纸 */
+  clone: svg('<rect x="9" y="9" width="11" height="11" rx="1"/><path d="M15 9V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h4"/>'),
+  paste: svg('<path d="M9 4h6v3H9z"/><path d="M9 5H6v16h12V5h-3"/><path d="M9 13h6M9 17h4"/>'),
+  /** 标注：尺寸线 */
+  dimLinear: svg('<path d="M4 8v8M20 8v8"/><path d="M4 12h16"/><path d="M7 9l-3 3 3 3M17 9l3 3-3 3"/>'),
+  dimAligned: svg('<path d="M5 19L19 5"/><path d="M3 15l2 2M17 7l2-2"/><path d="M6 12l3 3M12 6l3 3"/>'),
+  dimRadius: svg('<circle cx="12" cy="12" r="8"/><path d="M12 12l5-5"/><path d="M12 12h4v-4"/>'),
+  dimDiameter: svg('<circle cx="12" cy="12" r="8"/><path d="M5 19L19 5"/><path d="M5 15l4 4M15 5l4 4"/>'),
+  dimAngular: svg('<path d="M4 19l7-12 9 12"/><path d="M8 19a5 5 0 0 1 6 0"/>'),
+  /** 文字：T */
+  text: svg('<path d="M5 5h14v3M12 5v14M8 19h8"/>'),
+  /** 引线：折线 + 文字块 */
+  leader: svg('<path d="M3 19l6-8 4 2 6-7"/><circle cx="3" cy="19" r="1.4"/><path d="M14 16h7v4h-7z"/>'),
+  /** 布局：页面 + 视口 */
+  layoutNew: svg('<rect x="3" y="4" width="18" height="16" rx="1"/><rect x="6" y="7" width="12" height="10"/><path d="M14 18v-4M12 16h4v4"/>'),
+  layoutRename: svg('<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M6 8h7M6 12h5"/><path d="M14 17l5-5 2 2-5 5-3 1z"/>'),
+  layoutDelete: svg('<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M8 8h8M12 8v8M8 12h8"/>'),
+  layoutManager: svg('<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M3 8h18M9 8v12M9 12h12"/>'),
+  viewportNew: svg('<rect x="3" y="4" width="18" height="16" rx="1"/><rect x="7" y="8" width="10" height="8"/><path d="M17 12h4M19 10v4"/>'),
+  viewportDelete: svg('<rect x="3" y="4" width="18" height="16" rx="1"/><rect x="7" y="8" width="10" height="8"/><path d="M17 9l4 4M21 9l-4 4"/>'),
+  viewportScale: svg('<rect x="3" y="4" width="18" height="16" rx="1"/><rect x="7" y="8" width="10" height="8"/><path d="M17 15l4-4M18 11h3v3"/>'),
+  viewportFit: svg('<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M7 9V7h2M17 15v2h-2M7 15v2h2M17 9V7h-2"/>'),
+  spaceModel: svg('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12L4 7.5M12 12v9"/>'),
+  spaceLayout: svg('<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M3 8h18"/>'),
+  spaceToggle: svg('<path d="M4 12h16"/><path d="M4 6h7M4 18h7M13 6h7M13 18h7"/>'),
+  /** 外部参照：文件 + 箭头 */
+  xrefAttach: svg('<path d="M5 3h9l5 5v13H5z"/><path d="M14 3v5h5"/><path d="M8 14l4-3 4 3-4 3z"/>'),
+  xrefManage: svg('<path d="M5 3h9l5 5v13H5z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h6"/>'),
+  xrefReload: svg('<path d="M5 3h9l5 5v13H5z"/><path d="M14 3v5h5"/><path d="M10 13a3 3 0 1 1-1 5"/><path d="M8 15v3h3"/>'),
+  xrefUnload: svg('<path d="M5 3h9l5 5v13H5z"/><path d="M14 3v5h5"/><path d="M9 12h6M9 16h6"/>'),
 }
 
 /** 取图标；未知 id 返回一个占位方框（宁可显示空框，也不要崩）。 */

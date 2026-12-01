@@ -13,9 +13,32 @@
  * 这里只负责把点击喂进去、把结果画出来。
  */
 import { COMMANDS, needsPointSession, noChange, ok, resultText } from './commands.js'
+import {
+  buildAngularDimension,
+  buildDiameterDimension,
+  buildLeader,
+  buildLinearDimension,
+  buildRadiusDimension,
+  buildText,
+} from './annotate.js'
+import { resolveCommandInput } from './command-line.js'
 import { contextMenuItems, createContextMenu } from './context-menu.js'
 import { DraftEditor } from './editor.js'
 import { entityBounds, translateEntity } from './geometry.js'
+import {
+  createLayout,
+  createViewport as createLayoutViewport,
+  DEFAULT_PAGE,
+  fitViewportToBounds,
+  layoutDxfWriteReason,
+  modelToPaper,
+  normalizeLayoutName,
+  parseViewportScale,
+  removeViewport as removeLayoutViewport,
+  updateViewport as updateLayoutViewport,
+  viewportAt,
+  viewportScaleLabel,
+} from './layouts.js'
 import { drawScene } from './viewport/paint.js'
 import { decodeBreak, decodeSplits, encodeEntities } from './parcel.js'
 import { PARAM_DEFAULTS } from './params.js'
@@ -57,6 +80,12 @@ export const draftViewportPanel = {
       'background:rgba(13,18,24,.82);border:1px solid #26313d;color:#7d8b9a;font-size:11px'
     area.append(status)
 
+    // ── 布局页签条（P314）：模型 / 各布局 / 新建布局 ────────────
+    const layoutStrip = document.createElement('div')
+    layoutStrip.className = 'bio-cad-space-strip'
+    layoutStrip.dataset.role = 'cad-space-strip'
+    wrapper.append(layoutStrip)
+
     // ── 状态 ──────────────────────────────────────────────────
     const editor = new DraftEditor()
     const view = { scale: 1, offsetX: 0, offsetY: 0 }
@@ -93,6 +122,44 @@ export const draftViewportPanel = {
     let drawing = null
     let error = null
 
+    /* ── P314：图层 / 布局 / 外部参照 / 剪贴板 / 编组 / 文字输入 ── */
+
+    /** 图层表：[{name}]；隐藏集合仍在 editor.hiddenLayers（单一真相）。 */
+    let layerNames = []
+    /** 当前图层：新图元落到这里（editor.inkLayer 的同一次写入）。 */
+    let currentLayer = '梁'
+    /** 布局页（会话级；不写 DXF，见 layouts.js 的理由）。 */
+    let layouts = []
+    /** 当前空间：'model' 或布局 id。 */
+    let space = 'model'
+    /** 布局空间的视图变换（与模型空间的 `view` 分开保存，切换不丢缩放）。 */
+    const layoutView = { scale: 1, offsetX: 0, offsetY: 0 }
+    let selectedViewportId = null
+    /** 布局里拖动/缩放视口的状态。 */
+    let layoutDrag = null
+    /** 外部参照：[{id,name,path,entities,layers,mtime,missing,visible}]。 */
+    let xrefs = []
+    let xrefSequence = 0
+    /** 剪贴板：图元输入的副本（会话级）。 */
+    let clipboard = []
+    /** 编组：[{name, ids}]（会话级选择集）。 */
+    let groups = []
+    let groupSequence = 0
+    /** 文字/引线在等输入内容：`{anchor, tool}`。 */
+    let pendingText = null
+    /** 当前文件（真实路径，由打开/另存为给出；没有路径时「保存」会提示先另存为）。 */
+    let currentFile = null
+    /** 命令栏最近一次提示（供 dock 首屏补齐）。 */
+    let promptState = { text: '', active: false }
+    /** 外部参照/布局/编组不写 DXF 的提醒（每次保存结果里带一句）。 */
+    const sessionOnlyWarning = () => {
+      const parts = []
+      if (layouts.length > 0) parts.push('布局')
+      if (xrefs.length > 0) parts.push('外部参照')
+      if (groups.length > 0) parts.push('编组')
+      return parts.length === 0 ? '' : `（注意：${parts.join('、')}只存在于当前会话，不写入 DXF）`
+    }
+
     const width = () => area.clientWidth || 1
     const height = () => area.clientHeight || 1
 
@@ -106,18 +173,121 @@ export const draftViewportPanel = {
       return [(px - view.offsetX) / view.scale, (-py - view.offsetY) / view.scale]
     }
 
+    /** 布局页坐标 → 屏幕（纸面原点在左下角，与模型坐标同向）。 */
+    const paperToScreen = (px, py) => {
+      const page = activeLayout()?.page ?? DEFAULT_PAGE
+      return [
+        width() / 2 + (px - page.width / 2) * layoutView.scale + layoutView.offsetX,
+        height() / 2 - (py - page.height / 2) * layoutView.scale + layoutView.offsetY,
+      ]
+    }
+    /** 屏幕 → 布局页坐标。 */
+    const screenToPaper = (screenX, screenY) => {
+      const page = activeLayout()?.page ?? DEFAULT_PAGE
+      const px = screenX - width() / 2
+      const py = screenY - height() / 2
+      return [
+        page.width / 2 + (px - layoutView.offsetX) / layoutView.scale,
+        page.height / 2 - (py - layoutView.offsetY) / layoutView.scale,
+      ]
+    }
+    /** 当前空间下"世界/纸面坐标 → 屏幕"：命令与指针都只认这一个。 */
+    const spaceToScreen = (x, y) => (space === 'model' ? toScreen(x, y) : paperToScreen(x, y))
+    const screenToSpace = (screenX, screenY) =>
+      space === 'model' ? toWorld(screenX, screenY) : screenToPaper(screenX, screenY)
+
+    const activeLayout = () => (space === 'model' ? null : layouts.find((page) => page.id === space) ?? null)
+    const currentPage = () => activeLayout() ?? layouts[0] ?? null
+
     // 右键菜单是本面板自己的交互（不属于功能区）；命令仍走同一张注册表。
     const contextMenu = createContextMenu()
 
+    /** 派发一条命令栏消息（底部 dock 的命令标签订阅）。 */
+    function emitMessage(kind, text) {
+      if (typeof text !== 'string' || text.trim() === '') return
+      try {
+        window.dispatchEvent(new CustomEvent('bio:draft-command-message', { detail: { kind, text } }))
+      } catch {
+        // 无 CustomEvent 的老环境/Node 测试：命令栏只是收不到历史，不影响绘图
+      }
+    }
+
+    /** 派发当前命令提示（active=false 表示回到空闲）。 */
+    function emitPrompt(prompt) {
+      promptState = prompt
+      try {
+        window.dispatchEvent(new CustomEvent('bio:draft-command-prompt', { detail: prompt }))
+      } catch {
+        // 同上
+      }
+    }
+
+    /**
+     * 当前命令的逐步提示。
+     *
+     * 点序会话按 `TOOLS[tool].steps` 取"第几个点该点哪里"；没有 steps 的
+     * 工具退回 hint（例如修剪/延伸这类一次点击的命令）。
+     */
+    function computePrompt() {
+      if (pendingText !== null) {
+        return { text: '输入文字内容，回车确认（Esc 取消）', active: true, step: 'text' }
+      }
+      if (space === 'layout') {
+        return {
+          text: selectedViewportId === null
+            ? '布局空间：点击视口查看/修改；拖拽移动、右下角改大小（模型几何只读）'
+            : `布局空间：视口 #${selectedViewportId} 已选中（Del 删除，拖拽移动）`,
+          active: true,
+          step: 'layout',
+        }
+      }
+      const info = TOOLS[tool]
+      if (info === undefined) return { text: '', active: false }
+      if (session === null || (tool === 'select' && pendingText === null)) {
+        return { text: '', active: false }
+      }
+      const steps = info.steps
+      const placed = session.started ? session.pending.length : 0
+      const stepText =
+        Array.isArray(steps) && steps.length > 0
+          ? steps[Math.min(placed, steps.length - 1)]
+          : info.hint ?? ''
+      return {
+        text: `${info.label}：${stepText}`,
+        active: true,
+        tool,
+        step: placed,
+        placed,
+      }
+    }
+
+    /** prompt 事件与状态事件一起刷新：dock 的提示行跟着工具/点序走。 */
+    function refreshPrompt() {
+      emitPrompt(computePrompt())
+    }
+
     function setTool(next) {
+      // 布局空间只读模型几何：绘图/编辑命令在这里没有落点（AutoCAD 的图纸
+      // 空间允许注释，但本插件的标注与编辑都按模型坐标工作，硬做会写错空间）。
+      // 明确拒绝并说明去哪做，而不是在纸面坐标系里画出一堆模型坐标图元。
+      if (space !== 'model' && next !== 'select') {
+        const label = TOOLS[next]?.label ?? next
+        flashStatus(`布局空间不支持「${label}」：请先切到模型空间（状态栏或布局页签）`)
+        emitMessage('error', `布局空间不支持「${label}」：请先切到模型空间（状态栏或布局页签）`)
+        return
+      }
       tool = next
       const commandId = `tool:${next}`
       // 只有 session / points 型命令需要点序会话；pointer 型点一次立即执行
       session = needsPointSession(commandId) ? createToolSession(next, editor.inkLayer) : null
-      // 换工具就丢掉"已选第一条线"；按钮的勾选态由 refresh() 派发状态事件，
-      // 外壳功能区据此重算 checked（这里不再持有 ribbon 实例）。
+      // 换工具就丢掉"已选第一条线"与未提交的文字输入。
       pending.id = null
+      pendingText = null
       canvas.style.cursor = next === 'select' ? 'default' : 'crosshair'
+      if (next !== 'select') {
+        emitMessage('echo', `命令: ${TOOLS[next]?.label ?? next}`)
+      }
+      refreshPrompt()
       refresh()
     }
 
@@ -130,9 +300,17 @@ export const draftViewportPanel = {
       const entry = COMMANDS[command]
       if (entry === undefined) return
 
+      // 后端能力不足的命令：功能区已置灰，这里兜住命令栏/脚本/AI 的调用。
+      if (typeof entry.unavailable === 'string') {
+        flashStatus(entry.unavailable)
+        emitMessage('error', entry.unavailable)
+        return
+      }
+
       if (entry.kind === 'toggle') {
         const active = !entry.get(commandContext())
         entry.set(commandContext(), active)
+        emitMessage('info', `${entry.label}：${active ? '开' : '关'}`)
         refresh()
         return
       }
@@ -141,6 +319,7 @@ export const draftViewportPanel = {
         setTool(command.slice('tool:'.length))
         return
       }
+      emitMessage('echo', `命令: ${entry.label}`)
       void Promise.resolve(entry.run(commandContext())).then((result) => {
         if (result === undefined) return
         flashStatus(resultText(result))
@@ -152,6 +331,8 @@ export const draftViewportPanel = {
     let statusTimer = 0
     function flashStatus(text) {
       statusOverride = text
+      // 同一条文案也进命令栏历史：画布上的浮层 1.8s 后消失，历史留下来可回查。
+      emitMessage('result', text)
       clearTimeout(statusTimer)
       statusTimer = setTimeout(() => {
         statusOverride = null
@@ -244,6 +425,14 @@ export const draftViewportPanel = {
       editor,
       params,
       pending,
+      /** 插件 facade（对话框/面板切换）；换工作区重挂时由 index.js 重新指向。 */
+      get api() {
+        return api
+      },
+      /** 宿主注入的对话框入口（见 index.js 的 `window.__draftCadUi`）。 */
+      get ui() {
+        return globalThis.window?.__draftCadUi ?? null
+      },
       snapOptions,
       get snapEnabled() {
         return snapEnabled
@@ -284,6 +473,7 @@ export const draftViewportPanel = {
     const runRegistered = (commandId, payload) => {
       const result = COMMANDS[commandId].run(commandContext(), payload)
       flashStatus(resultText(result))
+      refreshPrompt()
       refresh()
       return result
     }
@@ -322,11 +512,23 @@ export const draftViewportPanel = {
     /** 统一处理工具会话的产出：绘制落图元，点序命令交给注册表。 */
     function commit(result) {
       if (result.discardedReason) flashStatus(result.discardedReason)
-      if (result.entities.length > 0) editor.addEntities(result.entities, TOOLS[tool].label)
+      if (result.awaitingText === true) {
+        // 文字/引线：点已收齐，停在"等输入"，由命令栏的文字提交落图元。
+        pendingText = { anchor: result.anchor, tool }
+        refreshPrompt()
+        emitMessage('hint', pendingText.tool === 'leader' ? '请输入引线文字，回车确认' : '请输入文字内容，回车确认')
+        refresh()
+        return
+      }
+      if (result.entities.length > 0) {
+        const ids = editor.addEntities(result.entities, TOOLS[tool].label)
+        emitMessage('info', `${TOOLS[tool]?.label ?? tool}：已创建 ${ids.length} 个图元`)
+      }
       if (result.points !== undefined && result.points.length > 0) {
         const commandId = `tool:${tool}`
         if (COMMANDS[commandId]?.run !== undefined) runRegistered(commandId, result.points)
       }
+      refreshPrompt()
     }
 
     // ── 视图 ──────────────────────────────────────────────────
@@ -351,6 +553,10 @@ export const draftViewportPanel = {
     }
 
     const fit = () => {
+      if (space !== 'model') {
+        fitLayoutView()
+        return
+      }
       const bbox = computeBBox()
       if (!bbox) return
       const spanX = Math.max(bbox.maxX - bbox.minX, 1e-6)
@@ -367,6 +573,14 @@ export const draftViewportPanel = {
         context, width, height, scale: view.scale, error, drawing, editor, session,
         hover, lastSnap, pendingTarget: pending.id, selectionBox, drag, tool, snapOptions,
         snapEnabled, gridEnabled, hoverGrip, toScreen, hud, status, statusOverride,
+        // P314：布局空间、外部参照与视口
+        space,
+        layouts,
+        layout: activeLayout(),
+        layoutView,
+        selectedViewportId,
+        xrefs: xrefEntitiesForPick(),
+        paperToScreen,
       })
 
     /**
@@ -376,6 +590,11 @@ export const draftViewportPanel = {
      * 不需要知道编辑器内部结构，测试也能直接构造一份快照。
      */
     function commandState() {
+      const layout = activeLayout()
+      const selectedViewport =
+        layout === null
+          ? null
+          : layout.viewports.find((viewport) => viewport.id === selectedViewportId) ?? null
       return {
         ready: true,
         drawingLoaded: drawing !== null,
@@ -389,6 +608,18 @@ export const draftViewportPanel = {
         canUndo: editor.stack.canUndo,
         canRedo: editor.stack.canRedo,
         entityCount: editor.entities.length,
+        // ── P314 ──
+        // `space` 给"语义空间"（model/layout），`spaceId` 才是具体布局 id：
+        // 功能区/状态栏/属性面板只关心"是不是布局"，拿 id 去比会永远不相等。
+        space: space === 'model' ? 'model' : 'layout',
+        spaceId: space === 'model' ? null : space,
+        spaceName: layout?.name ?? '模型空间',
+        fileName: currentFile?.name ?? null,
+        selectedViewport: selectedViewport?.id ?? null,
+        xrefCount: xrefs.length,
+        groupCount: groups.length,
+        clipboardCount: clipboard.length,
+        clipboard: clipboard.length > 0,
       }
     }
 
@@ -420,6 +651,8 @@ export const draftViewportPanel = {
 
     const refresh = () => {
       draw()
+      refreshPrompt()
+      renderLayoutStrip()
       // 选择/撤销栈/捕捉/当前工具/图纸装载都会走到这里：外壳按钮的
       // enabled 与勾选态因此实时跟随，不需要用户切页签才更新。
       notifyStateChanged()
@@ -448,7 +681,18 @@ export const draftViewportPanel = {
 
     const syncHover = (event) => {
       const { screenX, screenY } = localPoint(event)
-      const [worldX, worldY] = toWorld(screenX, screenY)
+      // 布局空间用纸面坐标：同一个 hover 字段既可以是模型点，也可以是纸面点，
+      // 指针处理按 space 分支解释（不在纸面上做捕捉/夹点）。
+      const [worldX, worldY] = screenToSpace(screenX, screenY)
+      if (space !== 'model') {
+        lastSnap = null
+        hoverGrip = null
+        hover.x = screenX
+        hover.y = screenY
+        hover.worldX = worldX
+        hover.worldY = worldY
+        return { screenX, screenY, worldX, worldY }
+      }
       // 捕捉容差按屏幕像素给，换算到世界坐标
       const tolerance = 10 / view.scale
       const options = snapEnabled
@@ -460,7 +704,10 @@ export const draftViewportPanel = {
         pendingPoints.length > 0
           ? { x: pendingPoints[pendingPoints.length - 1][0], y: pendingPoints[pendingPoints.length - 1][1] }
           : null
-      const resolved = resolvePoint(editor.visibleEntities(), worldX, worldY, tolerance, options, from)
+      // 外部参照是真实引用几何：参与捕捉（AutoCAD 的参照默认可捕捉），
+      // 但不参与选择/编辑——它们不在 editor.entities 里。
+      const snapTargets = [...editor.visibleEntities(), ...xrefEntitiesForPick()]
+      const resolved = resolvePoint(snapTargets, worldX, worldY, tolerance, options, from)
       let x = resolved.x
       let y = resolved.y
       // 正交：从一个已有点出发时只走水平/垂直（捕捉命中时让捕捉优先）
@@ -517,18 +764,56 @@ export const draftViewportPanel = {
         }
         lastMiddleDown = now
         const point = localPoint(event)
+        const layoutSpace = space !== 'model'
         drag = {
           mode: 'pan',
           startX: point.screenX,
           startY: point.screenY,
-          originX: view.offsetX,
-          originY: view.offsetY,
+          originX: layoutSpace ? layoutView.offsetX : view.offsetX,
+          originY: layoutSpace ? layoutView.offsetY : view.offsetY,
         }
         canvas.setPointerCapture(event.pointerId)
         return
       }
 
       const { screenX, screenY, worldX, worldY } = syncHover(event)
+
+      // ── 布局空间：选择/移动/缩放视口（模型几何只读） ──────────
+      if (space !== 'model') {
+        const layout = activeLayout()
+        if (layout === null) return
+        const [paperX, paperY] = screenToPaper(screenX, screenY)
+        const hit = viewportAt(layout, paperX, paperY)
+        if (hit === null) {
+          selectedViewportId = null
+          refresh()
+          return
+        }
+        selectedViewportId = hit.id
+        // 右下角 8px 是缩放把柄；其余区域拖动=移动视口。
+        const [handleX, handleY] = paperToScreen(hit.x + hit.width, hit.y)
+        const nearHandle = Math.abs(screenX - handleX) <= 8 && Math.abs(screenY - handleY) <= 8
+        drag = nearHandle
+          ? {
+              mode: 'viewport-resize',
+              id: hit.id,
+              startX: screenX,
+              startY: screenY,
+              originWidth: hit.width,
+              originHeight: hit.height,
+            }
+          : {
+              mode: 'viewport-move',
+              id: hit.id,
+              startX: screenX,
+              startY: screenY,
+              originX: hit.x,
+              originY: hit.y,
+            }
+        canvas.setPointerCapture(event.pointerId)
+        refresh()
+        return
+      }
 
       // 指针型命令（修剪/延伸/圆角/倒角/等分）：点一次执行一次
       const pointerEntry = COMMANDS[`tool:${tool}`]
@@ -622,8 +907,29 @@ export const draftViewportPanel = {
         return
       }
       if (drag.mode === 'pan') {
-        view.offsetX = drag.originX + (screenX - drag.startX)
-        view.offsetY = drag.originY - (screenY - drag.startY)
+        if (space === 'model') {
+          view.offsetX = drag.originX + (screenX - drag.startX)
+          view.offsetY = drag.originY - (screenY - drag.startY)
+        } else {
+          layoutView.offsetX = drag.originX + (screenX - drag.startX)
+          layoutView.offsetY = drag.originY - (screenY - drag.startY)
+        }
+        draw()
+        return
+      }
+      if (drag.mode === 'viewport-move' || drag.mode === 'viewport-resize') {
+        const layout = activeLayout()
+        if (layout === null) return
+        const dx = (screenX - drag.startX) / layoutView.scale
+        const dy = -(screenY - drag.startY) / layoutView.scale
+        const patch =
+          drag.mode === 'viewport-move'
+            ? { x: drag.originX + dx, y: drag.originY + dy }
+            : { width: drag.originWidth + dx, height: drag.originHeight + dy }
+        const updated = updateLayoutViewport(layout, drag.id, patch)
+        if (updated !== null) {
+          layouts = layouts.map((page) => (page.id === updated.id ? updated : page))
+        }
         draw()
         return
       }
@@ -671,6 +977,13 @@ export const draftViewportPanel = {
     const onPointerUp = (event) => {
       if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId)
       if (drag === null) return
+
+      // 布局视口的拖动/缩放已经在 pointermove 里落到模型；这里只收尾。
+      if (drag.mode === 'viewport-move' || drag.mode === 'viewport-resize') {
+        drag = null
+        refresh()
+        return
+      }
 
       if (drag.mode === 'grip') {
         const grip = drag.grip
@@ -756,11 +1069,24 @@ export const draftViewportPanel = {
     const onWheel = (event) => {
       event.preventDefault()
       const { screenX, screenY } = localPoint(event)
+      const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12
+      if (space !== 'model') {
+        // 纸面缩放：保持光标下的纸面点不动。
+        const [paperX, paperY] = screenToPaper(screenX, screenY)
+        const nextScale = Math.max(layoutView.scale * factor, 0.02)
+        const page = activeLayout()?.page ?? DEFAULT_PAGE
+        layoutView.scale = nextScale
+        layoutView.offsetX =
+          screenX - width() / 2 - (paperX - page.width / 2) * nextScale
+        layoutView.offsetY =
+          screenY - height() / 2 + (paperY - page.height / 2) * nextScale
+        draw()
+        return
+      }
       const px = screenX - width() / 2
       const py = screenY - height() / 2
       const worldX = (px - view.offsetX) / view.scale
       const worldY = (-py - view.offsetY) / view.scale
-      const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12
       const nextScale = view.scale * factor
       view.offsetX = px - worldX * nextScale
       view.offsetY = -py - worldY * nextScale
@@ -807,11 +1133,16 @@ export const draftViewportPanel = {
           refresh()
           return
         }
+        if (drag !== null && (drag.mode === 'viewport-move' || drag.mode === 'viewport-resize')) {
+          drag = null
+          refresh()
+          return
+        }
         // 第一次 Esc 取消当前命令，再按一次清空选择（AutoCAD 习惯）
-        if (tool !== 'select' || session !== null) {
-          session?.cancel()
-          pending.id = null
-          setTool('select')
+        if (pendingText !== null || tool !== 'select' || session !== null) {
+          cancelCommand()
+        } else if (space !== 'model' && selectedViewportId !== null) {
+          cancelCommand()
         } else {
           editor.clearSelection()
           refresh()
@@ -820,7 +1151,12 @@ export const draftViewportPanel = {
       }
 
       if (event.key === 'Enter' || event.key === ' ') {
-        if (session !== null && session.started) {
+        // 等文字时 Enter 不结束命令：文字由命令栏输入并回车提交。
+        if (pendingText !== null) {
+          event.preventDefault()
+          return
+        }
+        if (space === 'model' && session !== null && session.started) {
           event.preventDefault()
           commit(session.finish())
           refresh()
@@ -829,6 +1165,7 @@ export const draftViewportPanel = {
         // 空闲时 Enter / 空格重复上一个命令（AutoCAD 习惯）
         if (lastCommand !== null) {
           event.preventDefault()
+          emitMessage('echo', `命令: ${COMMANDS[lastCommand]?.label ?? lastCommand}`)
           handleCommand(lastCommand)
         }
         return
@@ -842,7 +1179,25 @@ export const draftViewportPanel = {
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
         event.preventDefault()
-        void runImmediate('cmd:export')
+        void runImmediate('cmd:fileSave')
+        return
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c') {
+        event.preventDefault()
+        clipboardCopy()
+        refresh()
+        return
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'x') {
+        event.preventDefault()
+        clipboardCut()
+        refresh()
+        return
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'v') {
+        event.preventDefault()
+        clipboardPaste()
+        refresh()
         return
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
@@ -859,9 +1214,34 @@ export const draftViewportPanel = {
         return
       }
       if (event.key === 'Delete' || event.key === 'Backspace') {
+        // 布局空间：Delete 删除选中的视口（AutoCAD 的 ERASE 对纸面对象同义）。
+        if (space !== 'model') {
+          if (selectedViewportId === null) return
+          event.preventDefault()
+          deleteViewportById(selectedViewportId)
+          return
+        }
         if (editor.selection.size === 0) return
         event.preventDefault()
         if (editor.deleteSelected() > 0) refresh()
+        return
+      }
+      // 视口里敲普通字符 = 键盘唤起命令栏（AutoCAD 习惯）：交给底部 dock 的
+      // 命令标签，由它切标签 + 聚焦输入框。带修饰键的组合留给快捷键。
+      if (
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        typeof event.key === 'string' &&
+        event.key.length === 1 &&
+        event.key !== ' '
+      ) {
+        try {
+          window.dispatchEvent(new CustomEvent('bio:draft-typing', { detail: { text: event.key } }))
+          event.preventDefault()
+        } catch {
+          // 无 CustomEvent：退化为不抢键
+        }
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -890,15 +1270,7 @@ export const draftViewportPanel = {
         const response = await fetch('/api/draft/save', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            layers: drawing?.layers ?? [],
-            entities: editor.entities.map((entity) => ({
-              kind: entity.kind,
-              layer: entity.layer,
-              points: entity.points,
-              ...(entity.text !== undefined ? { text: entity.text } : {}),
-            })),
-          }),
+          body: JSON.stringify(drawingPayload()),
         })
         const payload = await response.json()
         if (!response.ok) throw new Error(payload.error ?? `导出失败（HTTP ${response.status}）`)
@@ -911,10 +1283,915 @@ export const draftViewportPanel = {
         link.download = 'bio-export.dxf'
         link.click()
         setTimeout(() => URL.revokeObjectURL(link.href), 1000)
-        return ok(`已导出 ${payload.bytes} 字节`)
+        const warning = sessionOnlyWarning()
+        return ok(`已导出 ${payload.bytes} 字节${warning}`)
       } catch (failure) {
         return noChange(`导出失败：${failure.message}`)
       }
+    }
+
+    /* ══════════════ P314：图层 / 布局 / 外部参照 / 剪贴板 / 编组 ══════════════ */
+
+    /** 图层名去重收集：图纸自带 + 新建 + 图元实际用到（防止表里缺层）。 */
+    function syncLayerNames() {
+      const names = []
+      const push = (name) => {
+        if (typeof name === 'string' && name !== '' && !names.includes(name)) names.push(name)
+      }
+      push('0')
+      for (const name of layerNames) push(name)
+      for (const name of drawing?.layers ?? []) push(name)
+      for (const entity of editor.entities) push(entity.layer)
+      layerNames = names
+    }
+
+    /** 载入图纸后重建图层与当前层（当前层不存在时退回第一个非 0 层）。 */
+    function initLayers() {
+      layerNames = []
+      syncLayerNames()
+      if (!layerNames.includes(currentLayer)) {
+        currentLayer = layerNames.find((name) => name !== '0') ?? '0'
+      }
+      editor.inkLayer = currentLayer
+    }
+
+    /** 图层面板/属性面板读的状态快照。 */
+    function layerState() {
+      syncLayerNames()
+      const counts = new Map()
+      for (const entity of editor.entities) {
+        counts.set(entity.layer, (counts.get(entity.layer) ?? 0) + 1)
+      }
+      return {
+        drawing,
+        currentLayer,
+        entityCount: editor.entities.length,
+        layers: layerNames.map((name) => ({
+          name,
+          visible: !editor.hiddenLayers.has(name),
+          count: counts.get(name) ?? 0,
+        })),
+      }
+    }
+
+    /** 名称合法性：空、过长、重名都拒绝并给可操作原因。 */
+    function validateLayerName(name) {
+      const trimmed = typeof name === 'string' ? name.trim() : ''
+      if (trimmed === '') return { ok: false, message: '图层名不能为空' }
+      if (trimmed.length > 64) return { ok: false, message: '图层名最多 64 个字符' }
+      syncLayerNames()
+      if (layerNames.includes(trimmed)) {
+        return { ok: false, message: `图层「${trimmed}」已存在` }
+      }
+      return { ok: true, name: trimmed }
+    }
+
+    function createLayer(name) {
+      const checked = validateLayerName(name)
+      if (checked.ok !== true) return checked
+      layerNames.push(checked.name)
+      layerNames = [...new Set(layerNames)]
+      currentLayer = checked.name
+      editor.inkLayer = currentLayer
+      emitMessage('info', `已新建图层「${currentLayer}」并设为当前层`)
+      refresh()
+      return { ok: true, message: `已新建图层「${currentLayer}」并设为当前层` }
+    }
+
+    function setLayerVisible(name, visible) {
+      syncLayerNames()
+      if (!layerNames.includes(name)) return { ok: false, message: `图层「${name}」不存在` }
+      if (visible === true) editor.hiddenLayers.delete(name)
+      else editor.hiddenLayers.add(name)
+      // 隐藏的层不参与选择/捕捉：清掉该层上的选中项，避免"看不见却能动"。
+      if (visible !== true && editor.selection.size > 0) {
+        const ids = editor.entities
+          .filter((entity) => entity.layer === name && editor.selection.has(entity.id))
+          .map((entity) => entity.id)
+        if (ids.length > 0) editor.removeSelection(ids)
+      }
+      refresh()
+      return { ok: true, message: `图层「${name}」已${visible === true ? '显示' : '隐藏'}` }
+    }
+
+    function setCurrentLayer(name) {
+      syncLayerNames()
+      if (!layerNames.includes(name)) return { ok: false, message: `图层「${name}」不存在` }
+      currentLayer = name
+      editor.inkLayer = name
+      emitMessage('info', `当前图层：${name}`)
+      refresh()
+      return { ok: true, message: `当前图层：${name}` }
+    }
+
+    function setSelectedLayer(layer) {
+      syncLayerNames()
+      if (!layerNames.includes(layer)) return { ok: false, message: `图层「${layer}」不存在` }
+      const result = editor.setLayerForSelected(layer)
+      if (result.changed === true) {
+        syncLayerNames()
+        refresh()
+        return { ok: true, message: `已把 ${result.touched} 个图元改到图层「${layer}」` }
+      }
+      return { ok: false, message: result.reason ?? '更改图层失败' }
+    }
+
+    /** 显示/隐藏选中图元所在图层（未选中时：全部隐藏则全显，否则全隐）。 */
+    function toggleSelectedLayers() {
+      syncLayerNames()
+      const selected = editor.selectedEntities()
+      const targets =
+        selected.length > 0
+          ? [...new Set(selected.map((entity) => entity.layer))]
+          : layerNames
+      if (targets.length === 0) return { ok: false, message: '没有可切换的图层' }
+      const allHidden = targets.every((name) => editor.hiddenLayers.has(name))
+      for (const name of targets) {
+        if (allHidden) editor.hiddenLayers.delete(name)
+        else editor.hiddenLayers.add(name)
+      }
+      refresh()
+      return {
+        ok: true,
+        message: `${targets.length} 个图层已${allHidden ? '显示' : '隐藏'}`,
+      }
+    }
+
+    /* ── 布局 / 视口 / 空间 ─────────────────────────────────── */
+
+    /** 模型图元的包围盒（布局视口 autoFit 与保存都用它）。 */
+    const modelBounds = () => computeBBox()
+
+    function resolveAutoFit(layout) {
+      const bbox = modelBounds()
+      layout.viewports = layout.viewports.map((viewport) =>
+        viewport.autoFit === true ? fitViewportToBounds(layout, viewport, bbox) : viewport,
+      )
+    }
+
+    /** 布局页整体适应窗口（纸面居中）。 */
+    function fitLayoutView() {
+      const layout = activeLayout()
+      if (layout === null) return
+      const padding = 0.88
+      layoutView.scale = Math.min(
+        (width() * padding) / layout.page.width,
+        (height() * padding) / layout.page.height,
+      )
+      if (!(layoutView.scale > 0)) layoutView.scale = 1
+      layoutView.offsetX = 0
+      layoutView.offsetY = 0
+    }
+
+    /** 首次进入布局时补一个默认视口（AutoCAD 新建布局也自带一个）。 */
+    function ensureViewport(layout) {
+      if (layout.viewports.length === 0) {
+        layout.viewports = [createLayoutViewport(layout)]
+      }
+      resolveAutoFit(layout)
+      return layout
+    }
+
+    function enterSpace(id) {
+      const layout = layouts.find((page) => page.id === id)
+      if (layout === undefined) return { ok: false, message: '布局不存在（可能已被删除）' }
+      ensureViewport(layout)
+      space = layout.id
+      selectedViewportId = null
+      pendingText = null
+      pending.id = null
+      session?.cancel()
+      session = null
+      tool = 'select'
+      canvas.style.cursor = 'default'
+      fitLayoutView()
+      emitMessage('info', `已切换到布局「${layout.name}」`)
+      refresh()
+      return { ok: true, message: `已切换到布局「${layout.name}」` }
+    }
+
+    function setSpaceTo(id) {
+      if (id === 'model') {
+        space = 'model'
+        selectedViewportId = null
+        layoutDrag = null
+        pendingText = null
+        fit()
+        emitMessage('info', '已切换到模型空间')
+        refresh()
+        return { ok: true, message: '已切换到模型空间' }
+      }
+      return enterSpace(id)
+    }
+
+    function toggleSpace() {
+      if (space === 'model') {
+        if (layouts.length === 0) {
+          const created = createLayout('布局1', DEFAULT_PAGE)
+          layouts.push(created)
+        }
+        const target = layouts[0]
+        return enterSpace(target.id)
+      }
+      return setSpaceTo('model')
+    }
+
+    function layoutSummary(layout) {
+      return {
+        id: layout.id,
+        name: layout.name,
+        page: { width: layout.page.width, height: layout.page.height },
+        viewports: layout.viewports.map((viewport) => ({
+          id: viewport.id,
+          x: viewport.x,
+          y: viewport.y,
+          width: viewport.width,
+          height: viewport.height,
+          scale: viewport.scale,
+          scaleLabel: viewportScaleLabel(viewport),
+          autoFit: viewport.autoFit === true,
+        })),
+      }
+    }
+
+    function layoutState() {
+      const layout = activeLayout()
+      const selected =
+        layout === null
+          ? null
+          : layout.viewports.find((viewport) => viewport.id === selectedViewportId) ?? null
+      return {
+        space,
+        spaceName: layout?.name ?? '模型空间',
+        layouts: layouts.map(layoutSummary),
+        layout: layout === null ? null : layoutSummary(layout),
+        selectedViewport:
+          selected === null
+            ? null
+            : {
+                id: selected.id,
+                x: selected.x,
+                y: selected.y,
+                width: selected.width,
+                height: selected.height,
+                scale: selected.scale,
+                scaleLabel: viewportScaleLabel(selected),
+              },
+        scaleLabel: selected === null ? '—' : viewportScaleLabel(selected),
+      }
+    }
+
+    function createLayoutPage(name) {
+      const normalized = normalizeLayoutName(name) ?? `布局${layouts.length + 1}`
+      if (layouts.some((layout) => layout.name.toLowerCase() === normalized.toLowerCase())) {
+        return { ok: false, message: `布局「${normalized}」已存在` }
+      }
+      const layout = createLayout(normalized, DEFAULT_PAGE)
+      ensureViewport(layout)
+      layouts.push(layout)
+      const entered = enterSpace(layout.id)
+      return entered.ok === true
+        ? { ok: true, message: `已新建布局「${layout.name}」` }
+        : entered
+    }
+
+    function renameLayoutPage(id, name) {
+      const layout = layouts.find((page) => page.id === id)
+      if (layout === undefined) return { ok: false, message: '布局不存在（可能已被删除）' }
+      const normalized = normalizeLayoutName(name)
+      if (normalized === null) return { ok: false, message: '布局名不能为空' }
+      if (
+        layouts.some(
+          (page) => page.id !== id && page.name.toLowerCase() === normalized.toLowerCase(),
+        )
+      ) {
+        return { ok: false, message: `布局「${normalized}」已存在` }
+      }
+      layout.name = normalized
+      refresh()
+      return { ok: true, message: `布局已重命名为「${normalized}」` }
+    }
+
+    function deleteLayoutPage(id) {
+      const layout = layouts.find((page) => page.id === id)
+      if (layout === undefined) return { ok: false, message: '布局不存在（可能已被删除）' }
+      layouts = layouts.filter((page) => page.id !== id)
+      if (space === id) {
+        space = 'model'
+        selectedViewportId = null
+        fit()
+      }
+      // 布局不写盘（draft-rs 无 LAYOUT 表）：删除即不可恢复，说明白。
+      emitMessage('hint', `已删除布局「${layout.name}」（布局只在当前会话，删除不可恢复）`)
+      refresh()
+      return { ok: true, message: `已删除布局「${layout.name}」` }
+    }
+
+    function createViewportForLayout() {
+      const layout = activeLayout()
+      if (layout === null) {
+        return { ok: false, message: '请先切换到布局空间（状态栏或「布局」页签）' }
+      }
+      const offset = (layout.viewports.length % 5) * 12
+      const viewport = createLayoutViewport(layout, {
+        x: 30 + offset,
+        y: 30 + offset,
+        width: Math.max(layout.page.width - 80 - offset, 40),
+        height: Math.max(layout.page.height - 80 - offset, 40),
+        autoFit: true,
+      })
+      layout.viewports = [...layout.viewports, viewport]
+      resolveAutoFit(layout)
+      selectedViewportId = viewport.id
+      emitMessage('info', `已新建视口 #${viewport.id}`)
+      refresh()
+      return { ok: true, message: `已新建视口 #${viewport.id}` }
+    }
+
+    function updateViewportById(id, patch) {
+      const layout = activeLayout()
+      if (layout === null) return { ok: false, message: '请先切换到布局空间' }
+      const viewportId = id ?? selectedViewportId
+      if (viewportId === null || viewportId === undefined) {
+        return { ok: false, message: '请先在布局里选中一个视口' }
+      }
+      const changes = {}
+      for (const key of ['x', 'y', 'width', 'height']) {
+        if (patch[key] === undefined) continue
+        const value = Number(patch[key])
+        if (!Number.isFinite(value)) {
+          return { ok: false, message: `${key} 不是有效数字` }
+        }
+        changes[key] = value
+      }
+      if (patch.scaleText !== undefined) {
+        const scale = parseViewportScale(String(patch.scaleText))
+        if (scale === null) {
+          return { ok: false, message: `比例「${patch.scaleText}」无效：请输入 1:100 或 0.01` }
+        }
+        changes.scale = scale
+        changes.autoFit = false
+      }
+      const updated = updateLayoutViewport(layout, viewportId, changes)
+      if (updated === null) return { ok: false, message: `视口 #${viewportId} 不存在` }
+      layouts = layouts.map((page) => (page.id === updated.id ? updated : page))
+      selectedViewportId = viewportId
+      refresh()
+      return { ok: true, message: `已更新视口 #${viewportId}` }
+    }
+
+    function deleteViewportById(id) {
+      const layout = activeLayout()
+      if (layout === null) return { ok: false, message: '请先切换到布局空间' }
+      const viewportId = id ?? selectedViewportId
+      if (viewportId === null || viewportId === undefined) {
+        return { ok: false, message: '请先在布局里选中一个视口' }
+      }
+      const updated = removeLayoutViewport(layout, viewportId)
+      if (updated === null) return { ok: false, message: `视口 #${viewportId} 不存在` }
+      layouts = layouts.map((page) => (page.id === updated.id ? updated : page))
+      if (selectedViewportId === viewportId) selectedViewportId = null
+      refresh()
+      return { ok: true, message: `已删除视口 #${viewportId}` }
+    }
+
+    function selectViewportById(id) {
+      const layout = activeLayout()
+      if (layout === null) return { ok: false, message: '请先切换到布局空间' }
+      if (!layout.viewports.some((viewport) => viewport.id === id)) {
+        return { ok: false, message: `视口 #${id} 不存在` }
+      }
+      selectedViewportId = id
+      refresh()
+      return { ok: true, message: `已选中视口 #${id}` }
+    }
+
+    function fitSelectedViewport() {
+      const layout = activeLayout()
+      if (layout === null) return { ok: false, message: '请先切换到布局空间' }
+      const viewportId = selectedViewportId
+      if (viewportId === null) return { ok: false, message: '请先在布局里选中一个视口' }
+      const viewport = layout.viewports.find((item) => item.id === viewportId)
+      if (viewport === undefined) return { ok: false, message: `视口 #${viewportId} 不存在` }
+      const fitted = fitViewportToBounds(layout, viewport, modelBounds())
+      layout.viewports = layout.viewports.map((item) =>
+        item.id === viewportId ? fitted : item,
+      )
+      refresh()
+      return { ok: true, message: `视口 #${viewportId} 已适应模型范围` }
+    }
+
+    /* ── 外部参照（真实文件引用） ─────────────────────────── */
+
+    async function fetchXref(name) {
+      try {
+        const response = await fetch('/api/draft/xref', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ name }),
+        })
+        const payload = await response.json().catch(() => ({}))
+        if (!response.ok) {
+          return { ok: false, message: payload.error ?? `读取外部参照失败（HTTP ${response.status}）` }
+        }
+        return { ok: true, payload }
+      } catch (failure) {
+        return { ok: false, message: `读取外部参照失败：${failure.message}` }
+      }
+    }
+
+    async function attachXref(name) {
+      const fetched = await fetchXref(name)
+      if (fetched.ok !== true) return fetched
+      const payload = fetched.payload
+      const existing = xrefs.find((ref) => ref.path === payload.path)
+      if (existing !== undefined) {
+        return { ok: false, message: `外部参照「${name}」已经附着过了` }
+      }
+      xrefs.push({
+        id: `xref-${++xrefSequence}`,
+        name: payload.name ?? name,
+        path: payload.path,
+        entities: payload.entities ?? [],
+        layers: payload.layers ?? [],
+        mtime: payload.mtime ?? null,
+        missing: false,
+        visible: true,
+      })
+      emitMessage('info', `已附着外部参照「${name}」：${payload.entities?.length ?? 0} 个图元`)
+      refresh()
+      return {
+        ok: true,
+        message: `已附着外部参照「${name}」：${payload.entities?.length ?? 0} 个图元（${payload.path}）`,
+      }
+    }
+
+    async function reloadXref(name) {
+      const ref = xrefs.find((item) => item.name === name)
+      if (ref === undefined) return { ok: false, message: `外部参照「${name}」不存在` }
+      const fetched = await fetchXref(name)
+      if (fetched.ok !== true) {
+        // 缺失时保留记录并标 missing：用户可以在管理器里重新附着/修文件。
+        ref.missing = true
+        ref.visible = false
+        refresh()
+        return {
+          ok: false,
+          message: `${fetched.message}。文件：${ref.path ?? name}；请确认文件未被移动/删除，或重新附着。`,
+        }
+      }
+      const payload = fetched.payload
+      ref.entities = payload.entities ?? []
+      ref.layers = payload.layers ?? []
+      ref.mtime = payload.mtime ?? null
+      ref.path = payload.path ?? ref.path
+      ref.missing = false
+      ref.visible = true
+      emitMessage('info', `已重载外部参照「${name}」：${ref.entities.length} 个图元`)
+      refresh()
+      return { ok: true, message: `已重载外部参照「${name}」：${ref.entities.length} 个图元` }
+    }
+
+    async function reloadAllXrefs() {
+      if (xrefs.length === 0) return { ok: false, message: '还没有外部参照' }
+      const failures = []
+      for (const ref of xrefs) {
+        const result = await reloadXref(ref.name)
+        if (result.ok !== true) failures.push(result.message)
+      }
+      if (failures.length > 0) return { ok: false, message: failures.join('；') }
+      return { ok: true, message: `已重载 ${xrefs.length} 个外部参照` }
+    }
+
+    function setXrefVisible(name, visible) {
+      const ref = xrefs.find((item) => item.name === name)
+      if (ref === undefined) return { ok: false, message: `外部参照「${name}」不存在` }
+      ref.visible = visible === true
+      if (ref.visible) ref.missing = false
+      refresh()
+      return { ok: true, message: `外部参照「${name}」已${ref.visible ? '启用' : '卸载'}` }
+    }
+
+    function setAllXrefsVisible(visible) {
+      if (xrefs.length === 0) return { ok: false, message: '还没有外部参照' }
+      for (const ref of xrefs) {
+        ref.visible = visible === true
+        if (ref.visible) ref.missing = false
+      }
+      refresh()
+      return { ok: true, message: `${xrefs.length} 个外部参照已${visible ? '启用' : '卸载'}` }
+    }
+
+    function detachXref(name) {
+      const ref = xrefs.find((item) => item.name === name)
+      if (ref === undefined) return { ok: false, message: `外部参照「${name}」不存在` }
+      xrefs = xrefs.filter((item) => item.name !== name)
+      refresh()
+      return { ok: true, message: `已移除外部参照「${name}」` }
+    }
+
+    /** 绑定：把参照图元变成普通图元（一次撤销）。参照记录随即移除。 */
+    function bindXref(name) {
+      const ref = xrefs.find((item) => item.name === name)
+      if (ref === undefined) return { ok: false, message: `外部参照「${name}」不存在` }
+      if (ref.missing === true) {
+        return { ok: false, message: `外部参照「${name}」文件缺失，无法绑定；请先重载或重新附着` }
+      }
+      const inputs = ref.entities.map((entity) => ({
+        kind: entity.kind,
+        layer: entity.layer,
+        points: [...entity.points],
+        ...(entity.text !== undefined ? { text: entity.text } : {}),
+      }))
+      const ids = editor.addEntities(inputs, `绑定参照 ${ref.name}`)
+      xrefs = xrefs.filter((item) => item.name !== name)
+      emitMessage('info', `已绑定外部参照「${name}」：${ids.length} 个图元成为普通图元`)
+      refresh()
+      return { ok: true, message: `已绑定「${name}」：${ids.length} 个图元（现在可编辑/保存）` }
+    }
+
+    function xrefSummaries() {
+      return xrefs.map((ref) => ({
+        id: ref.id,
+        name: ref.name,
+        path: ref.path,
+        mtime: ref.mtime,
+        missing: ref.missing === true,
+        visible: ref.visible !== false,
+        entityCount: ref.entities.length,
+      }))
+    }
+
+    /** 渲染/捕捉用的参照图元：不可见或缺失的参照不参与。 */
+    function xrefEntitiesForPick() {
+      const out = []
+      for (const ref of xrefs) {
+        if (ref.visible !== true || ref.missing === true) continue
+        for (const entity of ref.entities) {
+          out.push({ ...entity, xrefId: ref.id })
+        }
+      }
+      return out
+    }
+
+    /* ── 剪贴板 ───────────────────────────────────────────── */
+
+    const toInputsOf = (entities) =>
+      entities.map((entity) => ({
+        kind: entity.kind,
+        layer: entity.layer,
+        points: [...entity.points],
+        ...(entity.text !== undefined ? { text: entity.text } : {}),
+      }))
+
+    function clipboardCopy() {
+      const selected = editor.selectedEntities()
+      if (selected.length === 0) return { ok: false, message: '没有选中的图元' }
+      clipboard = toInputsOf(selected)
+      return { ok: true, message: `已复制 ${clipboard.length} 个图元到剪贴板` }
+    }
+
+    function clipboardCut() {
+      const selected = editor.selectedEntities()
+      if (selected.length === 0) return { ok: false, message: '没有选中的图元' }
+      clipboard = toInputsOf(selected)
+      editor.deleteSelected()
+      return { ok: true, message: `已剪切 ${clipboard.length} 个图元` }
+    }
+
+    /** 粘贴偏移：每次粘贴都再偏一点，连续粘贴不会完全重叠。 */
+    const PASTE_STEP = 300
+    let pasteCount = 0
+    function clipboardPaste() {
+      if (clipboard.length === 0) return { ok: false, message: '剪贴板为空' }
+      pasteCount += 1
+      const offset = PASTE_STEP * pasteCount
+      const inputs = clipboard.map((entity) => ({
+        ...entity,
+        points: translateEntity({ ...entity, points: entity.points }, offset, -offset).points,
+      }))
+      const ids = editor.addEntities(inputs, '粘贴')
+      editor.setSelection(ids)
+      return { ok: true, message: `已粘贴 ${ids.length} 个图元（偏移 ${offset}）` }
+    }
+
+    /* ── 编组（会话级选择集） ─────────────────────────────── */
+
+    function groupSummaries() {
+      return groups.map((group) => ({
+        name: group.name,
+        count: group.ids.filter((id) => editor.entities.some((entity) => entity.id === id)).length,
+      }))
+    }
+
+    function createGroup(name) {
+      const selected = editor.selection.size
+      if (selected === 0) return { ok: false, message: '请先选中要编组的图元' }
+      const trimmed = typeof name === 'string' && name.trim() !== '' ? name.trim() : `编组${++groupSequence}`
+      if (groups.some((group) => group.name === trimmed)) {
+        return { ok: false, message: `编组「${trimmed}」已存在` }
+      }
+      groups.push({ name: trimmed, ids: [...editor.selection] })
+      return { ok: true, message: `已创建编组「${trimmed}」（${selected} 个图元）` }
+    }
+
+    function selectGroup(name) {
+      const group = groups.find((item) => item.name === name)
+      if (group === undefined) return { ok: false, message: `编组「${name}」不存在` }
+      const known = new Set(editor.entities.map((entity) => entity.id))
+      const ids = group.ids.filter((id) => known.has(id))
+      editor.setSelection(ids)
+      refresh()
+      return { ok: true, message: `已选择编组「${name}」（${ids.length} 个图元）` }
+    }
+
+    function ungroup(name) {
+      const group = groups.find((item) => item.name === name)
+      if (group === undefined) return { ok: false, message: `编组「${name}」不存在` }
+      groups = groups.filter((item) => item.name !== name)
+      return { ok: true, message: `已解除编组「${name}」（图元不变）` }
+    }
+
+    /* ── 文字 / 引线输入 ──────────────────────────────────── */
+
+    const annotationLayerName = () => (layerNames.includes('标注') ? '标注' : currentLayer)
+
+    function commitPendingText(text) {
+      if (pendingText === null) return { ok: false, message: '当前没有等待输入的文字' }
+      const value = typeof text === 'string' ? text.trim() : ''
+      if (value === '') return { ok: false, message: '文字内容不能为空（Esc 取消）' }
+      const { anchor, tool: sourceTool } = pendingText
+      const layer = annotationLayerName()
+      const entities =
+        sourceTool === 'leader'
+          ? buildLeader({ points: anchor, label: value, layer })
+          : buildText({ point: anchor[0], text: value, layer })
+      pendingText = null
+      if (entities.length === 0) return { ok: false, message: '无法创建文字图元（点无效）' }
+      const ids = editor.addEntities(entities, sourceTool === 'leader' ? '引线标注' : '单行文字')
+      setTool('select')
+      emitMessage('info', `已创建 ${ids.length} 个${sourceTool === 'leader' ? '引线标注' : '文字'}图元`)
+      refresh()
+      return { ok: true, message: `已创建 ${ids.length} 个${sourceTool === 'leader' ? '引线标注' : '文字'}图元` }
+    }
+
+    /* ── 命令栏（底部 dock 的命令标签） ───────────────────── */
+
+    function lastPendingPoint() {
+      if (pendingText !== null) {
+        const anchor = pendingText.anchor
+        return anchor.length > 0 ? anchor[anchor.length - 1] : null
+      }
+      if (session !== null && session.started) {
+        const points = session.pending
+        return points.length > 0 ? points[points.length - 1] : null
+      }
+      return null
+    }
+
+    /**
+     * 执行命令栏的一行输入。
+     *
+     * 返回 `{ ok, message }`：dock 只在 `ok===false` 时额外写一条错误
+     * （其余反馈已经通过 `bio:draft-command-message` 事件写进历史）。
+     */
+    function runCommandLine(text) {
+      const raw = typeof text === 'string' ? text : ''
+      const resolved = resolveCommandInput(raw, {
+        awaitingText: pendingText !== null,
+        lastPoint: lastPendingPoint(),
+        sessionActive: session !== null,
+      })
+      if (resolved.kind === 'empty') {
+        if (pendingText !== null) {
+          emitMessage('error', '请先输入文字内容（Esc 取消）')
+          return { ok: false }
+        }
+        if (session !== null && session.started) {
+          commit(session.finish())
+          return { ok: true }
+        }
+        if (lastCommand !== null) {
+          emitMessage('echo', `命令: ${COMMANDS[lastCommand]?.label ?? lastCommand}`)
+          handleCommand(lastCommand)
+          return { ok: true }
+        }
+        return { ok: true }
+      }
+      if (resolved.kind === 'text') {
+        const result = commitPendingText(resolved.text)
+        if (result.ok !== true) emitMessage('error', result.message)
+        return result
+      }
+      if (resolved.kind === 'point') {
+        if (space !== 'model') {
+          emitMessage('error', '布局空间不能输入模型坐标；请先切到模型空间')
+          return { ok: false }
+        }
+        if (session === null) {
+          emitMessage('error', '当前没有等待点的命令；先输入 line / circle 等命令')
+          return { ok: false }
+        }
+        commit(session.click(resolved.point[0], resolved.point[1]))
+        return { ok: true }
+      }
+      if (resolved.kind === 'command') {
+        if (COMMANDS[resolved.commandId] === undefined) {
+          emitMessage('error', `未知命令：${resolved.commandId}`)
+          return { ok: false }
+        }
+        emitMessage('echo', `命令: ${COMMANDS[resolved.commandId].label}`)
+        handleCommand(resolved.commandId)
+        return { ok: true }
+      }
+      emitMessage('error', `未知命令：${resolved.text}（可输入 line / circle / dimlinear，或按 Tab 补全）`)
+      return { ok: false }
+    }
+
+    function cancelCommand() {
+      if (pendingText !== null) {
+        pendingText = null
+        emitMessage('hint', '已取消文字输入')
+        setTool('select')
+        return { ok: true, message: '已取消' }
+      }
+      if (session !== null || tool !== 'select') {
+        session?.cancel()
+        pending.id = null
+        setTool('select')
+        return { ok: true, message: '已取消当前命令' }
+      }
+      if (space !== 'model' && selectedViewportId !== null) {
+        selectedViewportId = null
+        refresh()
+        return { ok: true, message: '已取消视口选择' }
+      }
+      return { ok: true, message: '没有正在执行的命令' }
+    }
+
+    /* ── 文件读写（真实路径） ─────────────────────────────── */
+
+    /** 当前图纸的保存载荷：图层表 + 图元（text 原样带上）。 */
+    function drawingPayload() {
+      syncLayerNames()
+      return {
+        layers: layerNames,
+        entities: editor.entities.map((entity) => ({
+          kind: entity.kind,
+          layer: entity.layer,
+          points: [...entity.points],
+          ...(entity.text !== undefined ? { text: entity.text } : {}),
+        })),
+      }
+    }
+
+    /** 载入一份完整图纸（打开文件/首次读取共用；重置会话级状态）。 */
+    function applyLoadedDrawing(payload, file = null) {
+      drawing = payload
+      currentFile = file
+      editor.load(payload)
+      editor.hiddenLayers.clear()
+      layerNames = []
+      // Node 测试桩没有 location：裁掉这一层而不是让整次打开失败。
+      let hideParam = null
+      try {
+        hideParam = new URLSearchParams(globalThis.location?.search ?? '').get('hide')
+      } catch {
+        hideParam = null
+      }
+      if (hideParam !== null && hideParam !== undefined) {
+        for (const layer of hideParam.split(',').map((item) => item.trim()).filter(Boolean)) {
+          editor.hiddenLayers.add(layer)
+        }
+      }
+      initLayers()
+      // 布局/外部参照/编组属于"这份图纸的会话状态"：换图纸后不能沿用。
+      layouts = []
+      space = 'model'
+      selectedViewportId = null
+      xrefs = []
+      groups = []
+      clipboard = []
+      pendingText = null
+      session?.cancel()
+      pending.id = null
+      setTool('select')
+      fit()
+      try {
+        window.dispatchEvent(new CustomEvent('bio:draft-loaded', { detail: payload }))
+      } catch {
+        // Node 测试/老环境没有 CustomEvent：面板靠 state 事件刷新
+      }
+    }
+
+    async function openFile(name) {
+      try {
+        const response = await fetch('/api/draft/open', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ name }),
+        })
+        const payload = await response.json().catch(() => ({}))
+        if (!response.ok) {
+          return { ok: false, message: payload.error ?? `打开失败（HTTP ${response.status}）` }
+        }
+        applyLoadedDrawing(payload, { name: payload.name ?? name, path: payload.path ?? null })
+        const warning = sessionOnlyWarning()
+        emitMessage('info', `已打开图纸：${payload.path ?? name}${warning}`)
+        return {
+          ok: true,
+          message: `已打开：${payload.path ?? name}`,
+          path: payload.path ?? null,
+          name: payload.name ?? name,
+        }
+      } catch (failure) {
+        return { ok: false, message: `打开失败：${failure.message}` }
+      }
+    }
+
+    async function saveFile() {
+      if (currentFile === null || typeof currentFile.name !== 'string') {
+        return { ok: false, message: '当前图纸没有文件路径：请先用「另存为」保存到图纸目录' }
+      }
+      return saveTo(currentFile.name, 'save-to', '已保存')
+    }
+
+    async function saveFileAs(name) {
+      const fileName = typeof name === 'string' ? name.trim() : ''
+      if (fileName === '') return { ok: false, message: '文件名不能为空' }
+      return saveTo(fileName, 'save-as', '已另存为')
+    }
+
+    async function saveTo(name, endpoint, action) {
+      try {
+        const response = await fetch(`/api/draft/${endpoint}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ name, ...drawingPayload() }),
+        })
+        const payload = await response.json().catch(() => ({}))
+        if (!response.ok) {
+          return { ok: false, message: payload.error ?? `${action}失败（HTTP ${response.status}）` }
+        }
+        currentFile = { name: payload.name ?? name, path: payload.path ?? null }
+        // 保存后「保存」按钮从"先另存为"变成可用：派发状态事件让功能区重算。
+        refresh()
+        const warning = sessionOnlyWarning()
+        emitMessage('info', `${action}：${payload.path}${warning}`)
+        return {
+          ok: true,
+          message: `${action}：${payload.path}${warning}`,
+          path: payload.path ?? null,
+          name: payload.name ?? name,
+        }
+      } catch (failure) {
+        return { ok: false, message: `${action}失败：${failure.message}` }
+      }
+    }
+
+    /* ── 命令栏提示的对外入口（dock 首屏补齐） ─────────────── */
+
+    function commandPrompt() {
+      return computePrompt()
+    }
+
+    /* ── 布局页签条（视口底部） ───────────────────────────── */
+
+    function renderLayoutStrip() {
+      layoutStrip.textContent = ''
+      const modelTab = document.createElement('button')
+      modelTab.type = 'button'
+      modelTab.className = `bio-cad-space-tab${space === 'model' ? ' is-active' : ''}`
+      modelTab.dataset.role = 'cad-space-tab'
+      modelTab.dataset.space = 'model'
+      modelTab.textContent = '模型'
+      modelTab.title = '模型空间（编辑几何）'
+      modelTab.addEventListener('click', () => setSpaceTo('model'))
+      layoutStrip.append(modelTab)
+      for (const layout of layouts) {
+        const tab = document.createElement('button')
+        tab.type = 'button'
+        tab.className = `bio-cad-space-tab${space === layout.id ? ' is-active' : ''}`
+        tab.dataset.role = 'cad-space-tab'
+        tab.dataset.space = layout.id
+        tab.textContent = layout.name
+        tab.title = `布局「${layout.name}」（只读模型几何；布局不写 DXF）`
+        tab.addEventListener('click', () => setSpaceTo(layout.id))
+        layoutStrip.append(tab)
+      }
+      const add = document.createElement('button')
+      add.type = 'button'
+      add.className = 'bio-cad-space-tab is-add'
+      add.dataset.role = 'cad-space-add'
+      add.textContent = '+'
+      add.title = '新建布局'
+      add.addEventListener('click', () => {
+        const created = createLayout('', DEFAULT_PAGE)
+        layouts.push(created)
+        enterSpace(created.id)
+        renderLayoutStrip()
+      })
+      layoutStrip.append(add)
     }
 
     const api = {
@@ -990,6 +2267,133 @@ export const draftViewportPanel = {
       executeCommand,
       /** 外壳功能区读的可用性/勾选快照。 */
       commandState,
+
+      /* ── P314 对外能力（面板 / 状态栏 / 对话框 / AI 工具共用） ── */
+
+      /** 图层快照：`{ drawing, currentLayer, entityCount, layers[] }`。 */
+      layers: layerState,
+      createLayer,
+      setLayerVisible,
+      setCurrentLayer,
+      setSelectedLayer,
+      toggleSelectedLayers,
+      /** 读取当前选中图元的属性（右栏面板 + AI 工具）。 */
+      selectionInfo() {
+        const entities = editor.selectedEntities().map((entity) => ({
+          id: entity.id,
+          kind: entity.kind,
+          layer: entity.layer,
+          points: [...entity.points],
+          ...(entity.text !== undefined ? { text: entity.text } : {}),
+        }))
+        const group =
+          entities.length > 0
+            ? groups.find((item) => entities.every((entity) => item.ids.includes(entity.id)))?.name ?? null
+            : null
+        return { count: entities.length, entities, group }
+      },
+      /** 修改文字图元内容（右栏属性面板）。 */
+      setTextContent(id, text) {
+        const result = editor.setTextContent(id, text)
+        refresh()
+        return result.changed === true
+          ? { ok: true, message: result.reason ?? '已修改文字' }
+          : { ok: false, message: result.reason ?? '修改文字失败' }
+      },
+
+      /** 布局/空间快照（布局管理器、属性面板、AI 工具）。 */
+      layoutState,
+      createLayout: createLayoutPage,
+      renameLayout: renameLayoutPage,
+      deleteLayout: deleteLayoutPage,
+      createViewport: createViewportForLayout,
+      updateViewport: updateViewportById,
+      deleteViewport: deleteViewportById,
+      selectViewport: selectViewportById,
+      fitViewport: fitSelectedViewport,
+      setSpace: setSpaceTo,
+      toggleSpace,
+
+      /** 剪贴板（会话内）。 */
+      clipboardCopy,
+      clipboardCut,
+      clipboardPaste,
+      /** 编组（会话内选择集）。 */
+      groups: groupSummaries,
+      createGroup,
+      selectGroup,
+      ungroup,
+      /** 外部参照（真实文件引用）。 */
+      xrefs: xrefSummaries,
+      attachXref,
+      reloadXref,
+      reloadAllXrefs,
+      setXrefVisible,
+      setAllXrefsVisible,
+      detachXref,
+      bindXref,
+      /** 文件读写（真实路径；失败原文返回）。 */
+      openFile,
+      saveFile,
+      saveFileAs,
+      /** 视图与模型范围快照（验收/调试用于选可见点；业务不用）。 */
+      viewInfo() {
+        return {
+          bbox: modelBounds(),
+          view: { scale: view.scale, offsetX: view.offsetX, offsetY: view.offsetY },
+          layoutView: { ...layoutView },
+          canvas: { width: width(), height: height() },
+        }
+      },
+      /**
+       * 世界/纸面坐标 → 页面 CSS 坐标（画布左上角为 0,0 的屏幕位置）。
+       *
+       * 验收脚本与外部调试用它把"图纸点"变成真实鼠标点击；业务代码不用它。
+       */
+      worldToScreen(x, y) {
+        const [screenX, screenY] = spaceToScreen(x, y)
+        const rect = canvas.getBoundingClientRect?.() ?? { left: 0, top: 0 }
+        return { x: rect.left + screenX, y: rect.top + screenY }
+      },
+      /** 命令栏入口：dock 标签与 AI 工具共用。 */
+      commandPrompt,
+      runCommandLine,
+      cancelCommand,
+      /** 捕捉/正交/栅格的状态栏写入（显式设值，避免"再切一次"的歧义）。 */
+      setSnapEnabled(value) {
+        snapEnabled = value === true
+        refresh()
+        return { ok: true, message: `对象捕捉已${snapEnabled ? '打开' : '关闭'}` }
+      },
+      setSnapOption(key, value) {
+        if (!(key in snapOptions)) return { ok: false, message: `未知捕捉项：${key}` }
+        snapOptions[key] = value === true
+        refresh()
+        return { ok: true, message: `捕捉项 ${key} 已${value === true ? '打开' : '关闭'}` }
+      },
+      setOrtho(value) {
+        orthoEnabled = value === true
+        emitMessage('info', `正交：${orthoEnabled ? '开' : '关'}`)
+        refresh()
+        return { ok: true, message: `正交已${orthoEnabled ? '打开' : '关闭'}` }
+      },
+      setGrid(value) {
+        gridEnabled = value === true
+        refresh()
+        return { ok: true, message: `栅格已${gridEnabled ? '打开' : '关闭'}` }
+      },
+      /** 标注/测量构造器（AI 工具与命令共用同一份几何）。 */
+      annotate: {
+        buildLinearDimension,
+        buildAlignedDimension: (options) =>
+          buildLinearDimension({ ...options, aligned: true }),
+        buildRadiusDimension,
+        buildDiameterDimension,
+        buildAngularDimension,
+        buildLeader,
+        buildText,
+      },
+
       /** 供测试与外部脚本：当前交互状态快照。 */
       state() {
         return {
@@ -1119,16 +2523,9 @@ export const draftViewportPanel = {
         return response.json()
       })
       .then((payload) => {
-        drawing = payload
-        editor.load(payload)
-        const hideParam = new URLSearchParams(location.search).get('hide')
-        if (hideParam) {
-          for (const layer of hideParam.split(',').map((s) => s.trim()).filter(Boolean)) {
-            editor.hiddenLayers.add(layer)
-          }
-        }
-        fit()
-        window.dispatchEvent(new CustomEvent('bio:draft-loaded', { detail: payload }))
+        // 首屏图纸（夹具）没有可写回的文件路径：currentFile = null，
+        // 「保存」会提示先「另存为」——不猜一个不存在的路径。
+        applyLoadedDrawing(payload, null)
       })
       .catch((failure) => {
         error = `图纸加载失败：${failure.message}`

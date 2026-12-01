@@ -1,12 +1,16 @@
+/*
+ * 见下方正文：保留原文件头注释的语义，P314 扩展为多页签映射。
+ */
 /**
- * CAD 命令 → **平台外壳功能区**的映射。
+ * CAD 命令 → **平台外壳功能区**的映射（P314 多页签版）。
  *
  * 为什么不再由视口自己画 ribbon：外壳顶部已经有一条整宽功能区（`bio-ui` 的
  * `createRibbon`），CAD 面板里再画一条 AutoCAD 风格 ribbon，用户就会同时看到
  * 两套功能区——这是 P90 要修的缺陷。现在：
  *
- *  - CAD 通过 `api.registerRibbonTab` 增加自己的「开始」页签（id `cad.start`，
- *    与平台的 file/model/... 不冲突）；
+ *  - CAD 通过 `api.registerRibbonTab` 增加三个页签：**开始**（`cad.start`）、
+ *    **布局**（`cad.layout`）、**注释**（`cad.annotate`）；文件页是平台的，
+ *    CAD 只往里加「图纸 / 外部参照」两组按钮；
  *  - 每个按钮通过 `api.registerRibbonCommand` 注册，`run` 调
  *    `window.__draftViewportApi.executeCommand(原命令 id)`；
  *  - `checked` / `enabled` 读视口的 `commandState()` 快照，视口每次状态变化
@@ -22,18 +26,35 @@ import { iconOf } from './icons.js'
 // 词条在模块加载时注册（CAD 页签/禁用原因的文案，见 messages.js）。
 import './messages.js'
 
-/** CAD 自己的页签：id 以插件命名空间开头，和平台 id 不会撞。 */
+/** 开始页签 id（与平台的 file/model/... 不冲突）。 */
 export const CAD_RIBBON_TAB_ID = 'cad.start'
 /** 页签标题是函数：切语言后外壳 `refresh()` 会重新求值。 */
 export const CAD_RIBBON_TAB_TITLE = () => t('cad.ribbon.tab.start')
 /**
  * 平台页签里「文件」永远排第一（`bio-ui` 的硬规则），所以 CAD 的「开始」
  * 排在文件之后、其它平台页签（默认 order 100）之前。
- *
- * cad-only 下 CAD 是主工作区，AutoCAD 的「开始」是绘图入口；struct profile
- * 根本不注册这个页签。
  */
 export const CAD_RIBBON_TAB_ORDER = 10
+
+/** 命令注册表的页签 id → 外壳页签 id（`file` 是平台页签）。 */
+export const SHELL_TAB_OF = Object.freeze({
+  home: CAD_RIBBON_TAB_ID,
+  layout: 'cad.layout',
+  annotate: 'cad.annotate',
+  file: 'file',
+})
+
+/**
+ * CAD 自有的页签（文件页由平台注册，这里不重复注册）。
+ *
+ * order 取"页签之间的空隙"：开始 10（紧随文件）→ 布局 18 → 注释 19，
+ * 都排在平台默认 100 之前。
+ */
+export const CAD_RIBBON_TABS = [
+  { id: CAD_RIBBON_TAB_ID, title: CAD_RIBBON_TAB_TITLE, order: CAD_RIBBON_TAB_ORDER },
+  { id: 'cad.layout', title: () => t('cad.ribbon.tab.layout'), order: 18 },
+  { id: 'cad.annotate', title: () => t('cad.ribbon.tab.annotate'), order: 19 },
+]
 
 /** 平台要求命令 id 形如 `<plugin-id>.<name>`：`tool:line` → `cad.tool.line`。 */
 export function shellCommandId(commandId) {
@@ -57,6 +78,7 @@ export function cadRibbonAllowed(profile) {
 /** 需要至少选中一个图元才能执行的命令。 */
 const SELECTION_REQUIRED = new Set([
   'cmd:delete',
+  'cmd:explode',
   'tool:move',
   'tool:copy',
   'tool:mirror',
@@ -66,6 +88,68 @@ const SELECTION_REQUIRED = new Set([
   'cmd:array',
   'cmd:batchTrim',
   'cmd:batchExtend',
+  'cmd:clipboardCopy',
+  'cmd:clipboardCut',
+  'cmd:matchProperties',
+  'cmd:layerAssign',
+  'cmd:groupCreate',
+])
+
+/** 只能在模型空间执行的绘图/编辑命令（布局空间只读模型几何）。 */
+const MODEL_SPACE_ONLY = new Set([
+  'tool:point',
+  'tool:line',
+  'tool:circle',
+  'tool:arc',
+  'tool:rectangle',
+  'tool:polyline',
+  'tool:break',
+  'tool:trim',
+  'tool:extend',
+  'tool:fillet',
+  'tool:chamfer',
+  'tool:move',
+  'tool:copy',
+  'tool:mirror',
+  'tool:rotate',
+  'tool:scale',
+  'tool:arrayPolar',
+  'tool:divide',
+  'tool:measure',
+  'tool:dimLinear',
+  'tool:dimAligned',
+  'tool:dimRadius',
+  'tool:dimDiameter',
+  'tool:dimAngular',
+  'tool:text',
+  'tool:leader',
+  'cmd:delete',
+  'cmd:explode',
+  'cmd:undo',
+  'cmd:redo',
+  'cmd:array',
+  'cmd:breakIntersections',
+  'cmd:batchTrim',
+  'cmd:batchExtend',
+  'cmd:clipboardPaste',
+  'cmd:groupCreate',
+])
+
+/** 只能在布局空间执行的视口命令。 */
+const LAYOUT_SPACE_ONLY = new Set([
+  'cmd:viewportNew',
+  'cmd:viewportDelete',
+  'cmd:viewportScale',
+  'cmd:viewportFit',
+  'cmd:layoutRename',
+  'cmd:layoutDelete',
+])
+
+/** 需要先选中一个视口才能执行的命令。 */
+const VIEWPORT_SELECTION_REQUIRED = new Set([
+  'cmd:viewportDelete',
+  'cmd:viewportScale',
+  'cmd:viewportFit',
 ])
 
 const viewportNotReady = () => t('cad.ribbon.viewport-not-ready')
@@ -95,14 +179,29 @@ function isChecked(commandId, state) {
  * 不可用原因；`null` = 可用。
  *
  * 视口未挂载时**所有按钮都禁用**（但照常显示），tooltip 说明"图纸视口尚未
- * 就绪"——这比让按钮可点、点了再报错更早把原因摆到用户眼前。
+ * 就绪"；后端能力不足（块）或当前空间不支持该命令时同样给出可操作原因。
  */
 function disabledReasonOf(commandId, state) {
+  const entry = COMMANDS[commandId]
+  if (typeof entry?.unavailable === 'string') return entry.unavailable
   if (state === null || state.ready !== true) return viewportNotReady()
   if (commandId === 'cmd:undo' && state.canUndo !== true) return t('cad.ribbon.undo.empty')
   if (commandId === 'cmd:redo' && state.canRedo !== true) return t('cad.ribbon.redo.empty')
   if (commandId === 'cmd:explode' && !(state.selectedPolylines > 0)) {
     return t('cad.ribbon.explode.need-polyline')
+  }
+  if (commandId === 'cmd:clipboardPaste' && state.clipboard !== true) return '剪贴板为空：先复制图元'
+  if (commandId === 'cmd:fileSave' && state.fileName === null) {
+    return '当前图纸没有文件路径：请先用「另存为」保存'
+  }
+  if (MODEL_SPACE_ONLY.has(commandId) && state.space === 'layout') {
+    return '布局空间只读模型几何：请先切到模型空间（状态栏或布局标签）'
+  }
+  if (LAYOUT_SPACE_ONLY.has(commandId) && state.space === 'model') {
+    return '请先切换到布局空间（状态栏或布局标签）'
+  }
+  if (VIEWPORT_SELECTION_REQUIRED.has(commandId) && state.selectedViewport === null) {
+    return '请先在布局里选中一个视口（点击布局页里的视口框）'
   }
   if (SELECTION_REQUIRED.has(commandId) && !(state.selected > 0)) return needSelection()
   return null
@@ -143,36 +242,40 @@ export function createCadRibbonCommands({ viewportOf, notify }) {
   }
 
   const commands = []
-  const [home] = buildRibbonTabs()
-  const groups = home?.groups ?? []
-  groups.forEach((group, groupIndex) => {
-    group.buttons.forEach((button, index) => {
-      const commandId = button.id
-      const entry = COMMANDS[commandId]
-      if (entry === undefined) return
-      // 勾选槽：开关命令 + 工具命令（当前工具）。工具本身仍是大按钮，
-      // 只有开关类收成小按钮（AutoCAD 的开关条更紧凑）。
-      const hasCheck = entry.kind === 'toggle' || commandId.startsWith('tool:')
-      commands.push({
-        id: shellCommandId(commandId),
-        title: entry.label,
-        tab: CAD_RIBBON_TAB_ID,
-        group: group.id,
-        groupLabel: group.label,
-        // 组顺序 × 100 + 组内顺序：外壳按组内最小 order 排组、按 order 排按钮。
-        order: groupIndex * 100 + index,
-        // AutoCAD 习惯：动作/工具是大按钮（图标在上），开关类是小按钮。
-        size: entry.kind === 'toggle' ? 'small' : 'large',
-        icon: iconOf(entry.icon ?? commandId),
-        ...(entry.hint !== undefined ? { hint: entry.hint } : {}),
-        ...(hasCheck ? { checked: () => isChecked(commandId, readState()) } : {}),
-        enabled: () => disabledReasonOf(commandId, readState()) === null,
-        disabledReason: () => disabledReasonOf(commandId, readState()) ?? '',
-        run: () => {
-          runCommand(commandId)
-        },
+  for (const tab of buildRibbonTabs()) {
+    const shellTab = SHELL_TAB_OF[tab.id]
+    if (shellTab === undefined) continue
+    // 文件页与平台共用：CAD 的组排在宿主「新建」(5) 之后、「系统」(90) 之前。
+    const baseOf = (groupIndex) =>
+      tab.id === 'file' ? 10 + groupIndex * 30 : groupIndex * 100
+    tab.groups.forEach((group, groupIndex) => {
+      group.buttons.forEach((button, index) => {
+        const commandId = button.id
+        const entry = COMMANDS[commandId]
+        if (entry === undefined) return
+        // 勾选槽：开关命令 + 工具命令（当前工具）。工具本身仍是大按钮，
+        // 只有开关类收成小按钮（AutoCAD 的开关条更紧凑）。
+        const hasCheck = entry.kind === 'toggle' || commandId.startsWith('tool:')
+        commands.push({
+          id: shellCommandId(commandId),
+          title: entry.label,
+          tab: shellTab,
+          group: group.id,
+          groupLabel: group.label,
+          order: baseOf(groupIndex) + index,
+          // AutoCAD 习惯：动作/工具是大按钮（图标在上），开关类是小按钮。
+          size: entry.kind === 'toggle' ? 'small' : 'large',
+          icon: iconOf(entry.icon ?? commandId),
+          ...(entry.hint !== undefined ? { hint: entry.hint } : {}),
+          ...(hasCheck ? { checked: () => isChecked(commandId, readState()) } : {}),
+          enabled: () => disabledReasonOf(commandId, readState()) === null,
+          disabledReason: () => disabledReasonOf(commandId, readState()) ?? '',
+          run: () => {
+            runCommand(commandId)
+          },
+        })
       })
     })
-  })
+  }
   return commands
 }

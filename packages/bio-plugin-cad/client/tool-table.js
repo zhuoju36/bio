@@ -29,7 +29,17 @@
 
 import { defineTool } from '@building-in-one/bio-core'
 
+import {
+  ANNOTATION_LAYER,
+  buildAngularDimension,
+  buildDiameterDimension,
+  buildLeader,
+  buildLinearDimension,
+  buildRadiusDimension,
+  buildText,
+} from './annotate.js'
 import { entityBounds } from './geometry.js'
+import { intersectionsAmong } from './intersect.js'
 
 /** 单次结果里最多列出的 id 数（保护上下文，不是性能）。 */
 const ID_CAP = 100
@@ -166,6 +176,54 @@ function filterEntities(entities, { layers, kinds, bbox }) {
     }
     return true
   })
+}
+
+/**
+ * 动作类输出（图层/布局/参照/剪贴板…）：一句人话 + 是否成功。
+ *
+ * 与 `changeSchema()` 的区别：这些操作不一定改图元（例如切空间、卸载参照），
+ * 用 `touched/created` 描述会逼着实现编数字。
+ */
+function actionSchema(extra = {}) {
+  return {
+    type: 'object',
+    properties: {
+      ok: { type: 'boolean', required: true, description: '操作是否成功' },
+      message: { type: 'string', required: true, description: '一句可读的结果/原因' },
+      ...extra,
+    },
+  }
+}
+
+/** 动作结果 → 一句人话。 */
+const renderAction = (_args, value) => [{ type: 'text', text: String(value.message ?? '') }]
+
+/** 视口 api 的 `{ok,message}` 结果 → 抛错（工具失败让调用方看到可操作原因）。 */
+function requireOk(result) {
+  if (result === null || result === undefined) {
+    throw new Error('图纸视口尚未就绪：请先打开一张图纸')
+  }
+  if (result.ok !== true) throw new Error(result.message ?? '操作失败')
+  return result
+}
+
+/** 视口 api 的 `{ok,message}` 结果 → 动作输出（成功路径）。 */
+function actionValue(result, fallback = '已完成') {
+  const checked = requireOk(result)
+  return { ok: true, message: checked.message ?? fallback }
+}
+
+/** 图元 → 几何内核输入。 */
+const geometryOf = (entity) => ({
+  id: entity.id,
+  kind: entity.kind,
+  layer: entity.layer,
+  points: entity.points,
+})
+
+/** 目标图元：显式 ids 优先，否则当前选中；两者都空时给可操作错误。 */
+function scopedEntities(editor, ids) {
+  return targets({ editor }, ids)
 }
 
 /**
@@ -703,5 +761,1143 @@ export function cadClientTools(api) {
         return { fitted: true }
       },
     }),
+
+    /* ────────────────────── P314：绘图能力补齐 ────────────────────── */
+    defineTool({
+      name: 'cad.create_entities',
+      impact: 'reversible',
+      description:
+        '按世界坐标创建图元：line=[x0,y0,x1,y1]；circle=[cx,cy,r]；arc=[cx,cy,r,起始弧度,结束弧度]；' +
+        'polyline=顶点序列；point/text=[x,y]；rectangle=[x1,y1,x2,y2]（落成四条线）。' +
+        'text 必须同时给 text。一次调用 = 一条撤销。',
+      execution: 'client',
+      parameters: {
+        kind: {
+          type: 'string',
+          required: true,
+          enum: ['line', 'circle', 'arc', 'polyline', 'point', 'text', 'rectangle'],
+          description: '图元种类',
+        },
+        points: {
+          type: 'array',
+          required: true,
+          items: { type: 'number' },
+          description: '扁平世界坐标（各 kind 的分量约定见描述）',
+        },
+        layer: { type: 'string', description: '目标图层；省略用当前绘图层' },
+        text: { type: 'string', description: '文字内容（kind=text 时必填）' },
+      },
+      output: { schema: changeSchema(), render: renderChange('创建') },
+      execute(args) {
+        const editor = requireEditor(api)
+        const layer = args.layer ?? editor.inkLayer
+        const points = [...args.points]
+        const need = (count, shape) => {
+          if (points.length < count) {
+            throw new Error(`${args.kind} 需要 ${shape}，实际 ${points.length} 个分量`)
+          }
+        }
+        let inputs
+        if (args.kind === 'rectangle') {
+          need(4, '[x1,y1,x2,y2]')
+          const [x1, y1, x2, y2] = points
+          const corners = [
+            [x1, y1],
+            [x2, y1],
+            [x2, y2],
+            [x1, y2],
+          ]
+          inputs = corners.map((corner, index) => {
+            const next = corners[(index + 1) % 4]
+            return { kind: 'line', layer, points: [corner[0], corner[1], next[0], next[1]] }
+          })
+        } else if (args.kind === 'line') {
+          need(4, '[x0,y0,x1,y1]')
+          inputs = [{ kind: 'line', layer, points: points.slice(0, 4) }]
+        } else if (args.kind === 'circle') {
+          need(3, '[cx,cy,r]')
+          if (!(points[2] > 0)) throw new Error('圆的半径必须大于 0')
+          inputs = [{ kind: 'circle', layer, points: points.slice(0, 3) }]
+        } else if (args.kind === 'arc') {
+          need(5, '[cx,cy,r,start,end]')
+          if (!(points[2] > 0)) throw new Error('圆弧的半径必须大于 0')
+          inputs = [{ kind: 'arc', layer, points: points.slice(0, 5) }]
+        } else if (args.kind === 'polyline') {
+          need(4, '至少两个顶点')
+          inputs = [{ kind: 'polyline', layer, points }]
+        } else if (args.kind === 'point') {
+          need(2, '[x,y]')
+          inputs = [{ kind: 'point', layer, points: points.slice(0, 2) }]
+        } else {
+          need(2, '[x,y]')
+          if (typeof args.text !== 'string' || args.text.trim() === '') {
+            throw new Error('kind=text 时必须给非空 text')
+          }
+          inputs = [{ kind: 'text', layer, points: points.slice(0, 2), text: args.text }]
+        }
+        const ids = editor.addEntities(inputs, '创建图元')
+        api.refresh()
+        return report(editor, { created: ids.length, newIds: ids })
+      },
+    }),
+
+    /* ────────────────────── 修改 ────────────────────── */
+    defineTool({
+      name: 'cad.break',
+      impact: 'reversible',
+      description:
+        '打断一个图元：给 at=[x,y] 在点处打断（含该点的那一段被切开）；' +
+        '给 between=[[x1,y1],[x2,y2]] 删掉两点之间的部分。id 必须显式给。',
+      execution: 'client',
+      parameters: {
+        id: { type: 'number', required: true, integer: true, description: '目标图元 id' },
+        at: { type: 'array', items: { type: 'number' }, description: '[x,y] 单点打断' },
+        between: {
+          type: 'array',
+          items: { type: 'array', items: { type: 'number' } },
+          description: '[[x1,y1],[x2,y2]] 两点打断（同一点 = 只断不删）',
+        },
+      },
+      output: {
+        schema: changeSchema({
+          pieces: { type: 'number', integer: true, required: true, description: '保留段数' },
+        }),
+        render: (_args, value) =>
+          value.pieces > 0
+            ? [{ type: 'text', text: `已打断，保留 ${value.pieces} 段` }]
+            : [{ type: 'text', text: '此位置无法打断' }],
+      },
+      execute(args) {
+        const editor = requireEditor(api)
+        const entity = knownEntities(editor, [args.id])[0]
+        let result
+        if (Array.isArray(args.between) && args.between.length === 2) {
+          const [[ax, ay], [bx, by]] = args.between
+          result = editor.breakBetween(entity.id, ax, ay, bx, by)
+        } else if (Array.isArray(args.at) && args.at.length === 2) {
+          result = editor.breakAt(entity.id, args.at[0], args.at[1])
+        } else {
+          throw new Error('需要 at=[x,y] 或 between=[[x,y],[x,y]]')
+        }
+        if (result.changed !== true) throw new Error(result.reason ?? '此位置无法打断')
+        api.refresh()
+        return report(editor, { touched: 1, created: result.pieces > 1 ? result.pieces - 1 : 0, pieces: result.pieces })
+      },
+    }),
+
+    defineTool({
+      name: 'cad.trim',
+      impact: 'reversible',
+      description:
+        '修剪：删除 id 图元上包含 [x,y] 的那一段；边界默认取其余可见图元，也可用 boundaryIds 指定。',
+      execution: 'client',
+      parameters: {
+        id: { type: 'number', required: true, integer: true },
+        x: { type: 'number', required: true },
+        y: { type: 'number', required: true },
+        boundaryIds: { type: 'array', items: { type: 'number', integer: true }, description: '边界图元 id；省略 = 其余可见图元' },
+      },
+      output: { schema: changeSchema(), render: renderChange('修剪') },
+      execute(args) {
+        const editor = requireEditor(api)
+        const entity = knownEntities(editor, [args.id])[0]
+        const boundaries =
+          args.boundaryIds === undefined
+            ? editor.visibleEntities().filter((candidate) => candidate.id !== entity.id)
+            : knownEntities(editor, args.boundaryIds)
+        const result = editor.trim(entity.id, args.x, args.y, boundaries)
+        if (result.changed !== true) throw new Error(result.reason ?? '此位置无法修剪')
+        api.refresh()
+        return report(editor, { touched: 1, created: Math.max(result.pieces - 1, 0) })
+      },
+    }),
+
+    defineTool({
+      name: 'cad.extend',
+      impact: 'reversible',
+      description: '延伸：把 id 图元靠近 [x,y] 的那一端延伸到最近的边界；边界规则同 cad.trim。',
+      execution: 'client',
+      parameters: {
+        id: { type: 'number', required: true, integer: true },
+        x: { type: 'number', required: true },
+        y: { type: 'number', required: true },
+        boundaryIds: { type: 'array', items: { type: 'number', integer: true } },
+      },
+      output: { schema: changeSchema(), render: renderChange('延伸') },
+      execute(args) {
+        const editor = requireEditor(api)
+        const entity = knownEntities(editor, [args.id])[0]
+        const boundaries =
+          args.boundaryIds === undefined
+            ? editor.visibleEntities().filter((candidate) => candidate.id !== entity.id)
+            : knownEntities(editor, args.boundaryIds)
+        const result = editor.extend(entity.id, args.x, args.y, boundaries)
+        if (result.changed !== true) throw new Error(result.reason ?? '此位置无法延伸')
+        api.refresh()
+        return report(editor, { touched: 1 })
+      },
+    }),
+
+    defineTool({
+      name: 'cad.fillet',
+      impact: 'reversible',
+      description: '两条线的圆角；半径取参数（0 = 只收角）。',
+      execution: 'client',
+      parameters: {
+        firstId: { type: 'number', required: true, integer: true },
+        secondId: { type: 'number', required: true, integer: true },
+        radius: { type: 'number', required: true, description: '圆角半径（图纸单位，≥0）' },
+      },
+      output: { schema: changeSchema(), render: renderChange('圆角') },
+      execute(args) {
+        const editor = requireEditor(api)
+        const [first, second] = knownEntities(editor, [args.firstId, args.secondId])
+        const result = editor.fillet(first.id, second.id, args.radius)
+        if (result.changed !== true) throw new Error(result.reason ?? '无法圆角')
+        api.refresh()
+        return report(editor, { touched: 2 })
+      },
+    }),
+
+    defineTool({
+      name: 'cad.chamfer',
+      impact: 'reversible',
+      description: '两条线的倒角；距离取参数。',
+      execution: 'client',
+      parameters: {
+        firstId: { type: 'number', required: true, integer: true },
+        secondId: { type: 'number', required: true, integer: true },
+        distance: { type: 'number', required: true, description: '倒角距离（图纸单位，>0）' },
+      },
+      output: { schema: changeSchema(), render: renderChange('倒角') },
+      execute(args) {
+        const editor = requireEditor(api)
+        const [first, second] = knownEntities(editor, [args.firstId, args.secondId])
+        const result = editor.chamfer(first.id, second.id, args.distance)
+        if (result.changed !== true) throw new Error(result.reason ?? '无法倒角')
+        api.refresh()
+        return report(editor, { touched: 2 })
+      },
+    }),
+
+    defineTool({
+      name: 'cad.explode',
+      impact: 'reversible',
+      description: '把选中（或 ids 指定）的多段线炸成线段；返回生成的段数。',
+      execution: 'client',
+      parameters: {
+        ids: { type: 'array', items: { type: 'number', integer: true }, description: '目标多段线 id；省略 = 当前选中' },
+      },
+      output: { schema: changeSchema(), render: renderChange('炸开') },
+      execute(args) {
+        const editor = requireEditor(api)
+        const scope = scopedEntities(editor, args.ids).filter((entity) => entity.kind === 'polyline')
+        if (scope.length === 0) throw new Error('目标里没有多段线')
+        let segments = 0
+        for (const entity of scope) segments += editor.explode(entity.id)
+        api.refresh()
+        return report(editor, { touched: scope.length, created: segments })
+      },
+    }),
+
+    defineTool({
+      name: 'cad.divide',
+      impact: 'reversible',
+      description: '定数等分：在 id 图元上按 segments 段放等分点。',
+      execution: 'client',
+      parameters: {
+        id: { type: 'number', required: true, integer: true },
+        segments: { type: 'number', required: true, integer: true, minimum: 2, description: '段数（≥2）' },
+      },
+      output: { schema: changeSchema(), render: renderChange('等分') },
+      execute(args) {
+        const editor = requireEditor(api)
+        const entity = knownEntities(editor, [args.id])[0]
+        const ids = editor.divideEntity(entity.id, args.segments)
+        if (ids.length === 0) throw new Error('这个图元没有可等分的长度')
+        api.refresh()
+        return report(editor, { touched: 1, created: ids.length, newIds: ids })
+      },
+    }),
+
+    defineTool({
+      name: 'cad.measure',
+      impact: 'reversible',
+      description: '定距等分：在 id 图元上按 distance 放等分点。',
+      execution: 'client',
+      parameters: {
+        id: { type: 'number', required: true, integer: true },
+        distance: { type: 'number', required: true, description: '间距（图纸单位，>0）' },
+      },
+      output: { schema: changeSchema(), render: renderChange('等分') },
+      execute(args) {
+        const editor = requireEditor(api)
+        const entity = knownEntities(editor, [args.id])[0]
+        const ids = editor.measureEntity(entity.id, args.distance)
+        if (ids.length === 0) throw new Error('这个图元没有可等分的长度')
+        api.refresh()
+        return report(editor, { touched: 1, created: ids.length, newIds: ids })
+      },
+    }),
+
+    defineTool({
+      name: 'cad.intersections',
+      impact: 'read',
+      description: '求选中（或 ids 指定）图元两两之间的交点；只读，不改图。',
+      execution: 'client',
+      parameters: {
+        ids: { type: 'array', items: { type: 'number', integer: true } },
+        limit: { type: 'number', integer: true, minimum: 1, maximum: 200, description: '最多返回几个交点，缺省 50' },
+      },
+      output: {
+        schema: {
+          type: 'object',
+          properties: {
+            count: { type: 'number', integer: true, required: true },
+            points: {
+              type: 'array',
+              required: true,
+              items: {
+                type: 'object',
+                properties: {
+                  x: { type: 'number', required: true },
+                  y: { type: 'number', required: true },
+                  a: { type: 'number', integer: true, required: true },
+                  b: { type: 'number', integer: true, required: true },
+                },
+              },
+            },
+          },
+        },
+        render: (_args, value) =>
+          value.count === 0
+            ? [{ type: 'text', text: '没有交点' }]
+            : [{ type: 'text', text: `${value.count} 个交点：` + value.points.map((point) => `(${point.x}, ${point.y})`).join('、') }],
+      },
+      execute(args) {
+        const editor = requireEditor(api)
+        const scope = args.ids === undefined && editor.selection.size === 0
+          ? editor.visibleEntities()
+          : scopedEntities(editor, args.ids)
+        const found = intersectionsAmong(scope)
+        const limit = Math.min(args.limit ?? 50, 200)
+        return {
+          count: found.length,
+          points: found.slice(0, limit).map((point) => ({
+            x: Math.round(point.x * 1000) / 1000,
+            y: Math.round(point.y * 1000) / 1000,
+            a: point.a,
+            b: point.b,
+          })),
+        }
+      },
+    }),
+
+    defineTool({
+      name: 'cad.break_at_intersections',
+      impact: 'reversible',
+      description: '在全部交点处打断（走 draft-geom 内核）；不给 ids 时处理可见图元，给了就只处理这些。',
+      execution: 'client',
+      parameters: {
+        ids: { type: 'array', items: { type: 'number', integer: true } },
+      },
+      output: {
+        schema: changeSchema({
+          intersections: { type: 'number', integer: true, required: true },
+          pieces: { type: 'number', integer: true, required: true },
+        }),
+        render: (_args, value) =>
+          value.intersections === 0
+            ? [{ type: 'text', text: '没有交点' }]
+            : [{ type: 'text', text: `${value.intersections} 个交点 · 打断 ${value.touched} 个图元成 ${value.pieces} 段` }],
+      },
+      async execute(args) {
+        const editor = requireEditor(api)
+        const scope = scopedEntities(editor, args.ids)
+        if (scope.length < 2) throw new Error('至少需要两个图元')
+        const entities = scope.map(geometryOf)
+        let result
+        try {
+          const response = await fetch('/api/draft/break-at-intersections', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ entities }),
+          })
+          if (!response.ok) throw new Error(`HTTP ${response.status}`)
+          result = await response.json()
+        } catch (failure) {
+          throw new Error(
+            `批量求交不可用：${failure instanceof Error ? failure.message : String(failure)}`,
+          )
+        }
+        const pieces = result.splits.reduce((sum, split) => sum + split.pieces.length, 0)
+        const replaced = editor.applyReplacements(result.splits, '交点打断')
+        api.refresh()
+        return report(editor, {
+          touched: replaced,
+          created: Math.max(pieces - replaced, 0),
+          intersections: result.intersections,
+          pieces,
+        })
+      },
+    }),
+
+    defineTool({
+      name: 'cad.batch_trim',
+      impact: 'reversible',
+      description: '批量修剪：选中（或 ids）是目标，其余可见图元是边界；走 draft-geom 内核。',
+      execution: 'client',
+      parameters: { ids: { type: 'array', items: { type: 'number', integer: true } } },
+      output: { schema: changeSchema({ skipped: { type: 'number', integer: true, required: true } }), render: renderChange('批量修剪') },
+      async execute(args) {
+        return runBatchEdit(api, args.ids, 'trim')
+      },
+    }),
+
+    defineTool({
+      name: 'cad.batch_extend',
+      impact: 'reversible',
+      description: '批量延伸：把选中（或 ids）图元的两端延伸到最近边界；走 draft-geom 内核。',
+      execution: 'client',
+      parameters: { ids: { type: 'array', items: { type: 'number', integer: true } } },
+      output: { schema: changeSchema({ skipped: { type: 'number', integer: true, required: true } }), render: renderChange('批量延伸') },
+      async execute(args) {
+        return runBatchEdit(api, args.ids, 'extend')
+      },
+    }),
+
+    /* ────────────────────── 图层 ────────────────────── */
+    defineTool({
+      name: 'cad.layers',
+      impact: 'read',
+      description: '读图层：名称、图元数、可见性、当前图层。只读。',
+      execution: 'client',
+      parameters: {},
+      output: {
+        schema: {
+          type: 'object',
+          properties: {
+            currentLayer: { type: 'string', required: true },
+            layers: {
+              type: 'array',
+              required: true,
+              items: {
+                type: 'object',
+                properties: {
+                  name: { type: 'string', required: true },
+                  visible: { type: 'boolean', required: true },
+                  count: { type: 'number', integer: true, required: true },
+                  current: { type: 'boolean', required: true },
+                },
+              },
+            },
+          },
+        },
+        render: (_args, value) => [
+          {
+            type: 'text',
+            text:
+              `当前图层：${value.currentLayer}；` +
+              value.layers.map((layer) => `${layer.name}(${layer.count}${layer.visible ? '' : ',隐藏'})`).join('、'),
+          },
+        ],
+      },
+      execute() {
+        const state = api.layers?.()
+        if (state === null || state === undefined) throw new Error('图层状态不可用')
+        return {
+          currentLayer: state.currentLayer,
+          layers: state.layers.map((layer) => ({
+            name: layer.name,
+            visible: layer.visible,
+            count: layer.count,
+            current: layer.name === state.currentLayer,
+          })),
+        }
+      },
+    }),
+
+    defineTool({
+      name: 'cad.create_layer',
+      impact: 'reversible',
+      description: '新建图层并设为当前图层。重名/空名会失败并给原因。',
+      execution: 'client',
+      parameters: { name: { type: 'string', required: true } },
+      output: { schema: actionSchema(), render: renderAction },
+      execute(args) {
+        return actionValue(api.createLayer(args.name))
+      },
+    }),
+
+    defineTool({
+      name: 'cad.set_current_layer',
+      impact: 'reversible',
+      description: '切换当前图层：之后新建的图元落到该层。',
+      execution: 'client',
+      parameters: { name: { type: 'string', required: true } },
+      output: { schema: actionSchema(), render: renderAction },
+      execute(args) {
+        return actionValue(api.setCurrentLayer(args.name))
+      },
+    }),
+
+    defineTool({
+      name: 'cad.set_layer',
+      impact: 'reversible',
+      description: '把选中（或 ids）图元改到指定图层；一次撤销可还原。',
+      execution: 'client',
+      parameters: {
+        layer: { type: 'string', required: true },
+        ids: { type: 'array', items: { type: 'number', integer: true } },
+      },
+      output: { schema: actionSchema(), render: renderAction },
+      execute(args) {
+        const editor = requireEditor(api)
+        if (args.ids !== undefined) targets({ editor }, args.ids)
+        return actionValue(api.setSelectedLayer(args.layer))
+      },
+    }),
+
+    defineTool({
+      name: 'cad.set_layer_visibility',
+      impact: 'reversible',
+      description: '显示/隐藏一个图层（隐藏的层不参与绘制、选择与捕捉）。',
+      execution: 'client',
+      parameters: {
+        layer: { type: 'string', required: true },
+        visible: { type: 'boolean', required: true },
+      },
+      output: { schema: actionSchema(), render: renderAction },
+      execute(args) {
+        return actionValue(api.setLayerVisible(args.layer, args.visible))
+      },
+    }),
+
+    /* ────────────────────── 捕捉 / 正交 / 栅格 ────────────────────── */
+    defineTool({
+      name: 'cad.set_snap',
+      impact: 'reversible',
+      description:
+        '设置对象捕捉：enabled 是总开关；其余键（endpoint/midpoint/intersection/center/quadrant/' +
+        'perpendicular/tangent/nearest）按传入值单独设置，没传的保持原样。',
+      execution: 'client',
+      parameters: {
+        enabled: { type: 'boolean' },
+        endpoint: { type: 'boolean' },
+        midpoint: { type: 'boolean' },
+        intersection: { type: 'boolean' },
+        center: { type: 'boolean' },
+        quadrant: { type: 'boolean' },
+        perpendicular: { type: 'boolean' },
+        tangent: { type: 'boolean' },
+        nearest: { type: 'boolean' },
+      },
+      output: { schema: actionSchema(), render: renderAction },
+      execute(args) {
+        if (args.enabled !== undefined) api.setSnapEnabled?.(args.enabled)
+        const keys = ['endpoint', 'midpoint', 'intersection', 'center', 'quadrant', 'perpendicular', 'tangent', 'nearest']
+        const changed = []
+        for (const key of keys) {
+          if (args[key] === undefined) continue
+          requireOk(api.setSnapOption?.(key, args[key]))
+          changed.push(`${key}=${args[key] ? '开' : '关'}`)
+        }
+        if (args.enabled === undefined && changed.length === 0) {
+          throw new Error('没有要设置的捕捉项；至少给 enabled 或一个捕捉项')
+        }
+        return { ok: true, message: `捕捉已更新：${changed.join('、') || `总开关 ${args.enabled ? '开' : '关'}`}` }
+      },
+    }),
+
+    defineTool({
+      name: 'cad.set_ortho',
+      impact: 'reversible',
+      description: '正交模式（F8）：打开后从上一个点起只走水平/垂直。',
+      execution: 'client',
+      parameters: { enabled: { type: 'boolean', required: true } },
+      output: { schema: actionSchema(), render: renderAction },
+      execute(args) {
+        return actionValue(api.setOrtho?.(args.enabled))
+      },
+    }),
+
+    defineTool({
+      name: 'cad.set_grid',
+      impact: 'reversible',
+      description: '栅格显示（F7）。',
+      execution: 'client',
+      parameters: { enabled: { type: 'boolean', required: true } },
+      output: { schema: actionSchema(), render: renderAction },
+      execute(args) {
+        return actionValue(api.setGrid?.(args.enabled))
+      },
+    }),
+
+    /* ────────────────────── 注释 / 标注 ────────────────────── */
+    defineTool({
+      name: 'cad.annotate',
+      impact: 'reversible',
+      description:
+        '创建标注：text(文字)、linear(线性)、aligned(对齐)、radius(半径)、diameter(直径)、' +
+        'angular(角度)、leader(引线)。标注落成真实的线段/圆弧/文字图元（draft-rs 无 DXF DIMENSION），' +
+        '不与被标注对象关联。',
+      execution: 'client',
+      parameters: {
+        kind: {
+          type: 'string',
+          required: true,
+          enum: ['text', 'linear', 'aligned', 'radius', 'diameter', 'angular', 'leader'],
+        },
+        layer: { type: 'string', description: '标注图层；省略用「标注」层（没有就用当前层）' },
+        text: { type: 'string', description: 'text / leader 的文字内容' },
+        p1: { type: 'array', items: { type: 'number' }, description: 'linear/aligned 第一条尺寸界线原点' },
+        p2: { type: 'array', items: { type: 'number' }, description: 'linear/aligned 第二条尺寸界线原点' },
+        linePoint: { type: 'array', items: { type: 'number' }, description: 'linear/aligned 尺寸线位置' },
+        center: { type: 'array', items: { type: 'number' }, description: 'radius/diameter 圆心' },
+        radius: { type: 'number', description: 'radius/diameter 半径' },
+        point: { type: 'array', items: { type: 'number' }, description: 'radius/diameter 圆周上的点（决定引线方向）；text 的插入点' },
+        vertex: { type: 'array', items: { type: 'number' }, description: 'angular 顶点' },
+        legA: { type: 'array', items: { type: 'number' }, description: 'angular 第一条边的方向点' },
+        legB: { type: 'array', items: { type: 'number' }, description: 'angular 第二条边的方向点' },
+        points: {
+          type: 'array',
+          items: { type: 'array', items: { type: 'number' } },
+          description: 'leader 的引线点（≥2）',
+        },
+      },
+      output: { schema: changeSchema(), render: renderChange('标注') },
+      execute(args) {
+        const editor = requireEditor(api)
+        const layer = args.layer ?? (api.layers?.()?.layers?.some((item) => item.name === ANNOTATION_LAYER) ? ANNOTATION_LAYER : editor.inkLayer)
+        const needPoint = (name, value) => {
+          if (!Array.isArray(value) || value.length < 2 || !Number.isFinite(value[0]) || !Number.isFinite(value[1])) {
+            throw new Error(`${name} 需要 [x,y]`)
+          }
+          return [value[0], value[1]]
+        }
+        let entities
+        if (args.kind === 'text') {
+          if (typeof args.text !== 'string' || args.text.trim() === '') {
+            throw new Error('kind=text 时必须给非空 text')
+          }
+          entities = buildText({ point: needPoint('point', args.point), text: args.text, layer })
+        } else if (args.kind === 'linear' || args.kind === 'aligned') {
+          entities = buildLinearDimension({
+            p1: needPoint('p1', args.p1),
+            p2: needPoint('p2', args.p2),
+            linePoint: needPoint('linePoint', args.linePoint),
+            aligned: args.kind === 'aligned',
+            layer,
+            ...(typeof args.text === 'string' ? { text: args.text } : {}),
+          })
+        } else if (args.kind === 'radius' || args.kind === 'diameter') {
+          const center = needPoint('center', args.center)
+          if (!(args.radius > 0)) throw new Error('radius 必须大于 0')
+          const point = needPoint('point', args.point)
+          entities =
+            args.kind === 'radius'
+              ? buildRadiusDimension({ center, radius: args.radius, point, layer })
+              : buildDiameterDimension({ center, radius: args.radius, point, layer })
+        } else if (args.kind === 'angular') {
+          entities = buildAngularDimension({
+            vertex: needPoint('vertex', args.vertex),
+            legA: needPoint('legA', args.legA),
+            legB: needPoint('legB', args.legB),
+            layer,
+          })
+        } else {
+          if (!Array.isArray(args.points) || args.points.length < 2) {
+            throw new Error('leader 需要至少两个引线点 points=[[x,y],…]')
+          }
+          if (typeof args.text !== 'string' || args.text.trim() === '') {
+            throw new Error('leader 需要非空 text')
+          }
+          entities = buildLeader({ points: args.points, label: args.text, layer })
+        }
+        if (entities.length === 0) throw new Error('这些参数构不成有效标注')
+        const ids = editor.addEntities(entities, '标注')
+        api.refresh()
+        return report(editor, { created: ids.length, newIds: ids })
+      },
+    }),
+
+    defineTool({
+      name: 'cad.update_text',
+      impact: 'reversible',
+      description: '修改一个文字图元的内容（一次撤销可还原）。',
+      execution: 'client',
+      parameters: {
+        id: { type: 'number', required: true, integer: true },
+        text: { type: 'string', required: true },
+      },
+      output: { schema: changeSchema(), render: renderChange('修改文字') },
+      execute(args) {
+        const editor = requireEditor(api)
+        const entity = knownEntities(editor, [args.id])[0]
+        if (entity.kind !== 'text') throw new Error(`图元 ${args.id} 不是文字`)
+        const result = editor.setTextContent(args.id, args.text)
+        if (result.changed !== true) throw new Error(result.reason ?? '修改文字失败')
+        api.refresh()
+        return report(editor, { touched: 1 })
+      },
+    }),
+
+    /* ────────────────────── 剪贴板 / 编组 ────────────────────── */
+    defineTool({
+      name: 'cad.clipboard',
+      impact: 'reversible',
+      description: '剪贴板：copy 复制选中、cut 剪切选中、paste 偏移粘贴。剪贴板是当前会话内存。',
+      execution: 'client',
+      parameters: {
+        action: { type: 'string', required: true, enum: ['copy', 'cut', 'paste'] },
+      },
+      output: { schema: actionSchema(), render: renderAction },
+      execute(args) {
+        const method =
+          args.action === 'copy'
+            ? api.clipboardCopy
+            : args.action === 'cut'
+              ? api.clipboardCut
+              : api.clipboardPaste
+        const result = actionValue(method?.())
+        api.refresh()
+        return result
+      },
+    }),
+
+    defineTool({
+      name: 'cad.group',
+      impact: 'reversible',
+      description:
+        '编组（当前会话的选择集）：create 从选中创建、select 选中整组、ungroup 解除。' +
+        '编组不写 DXF（draft-rs 无 GROUP 字典），几何照常保存。',
+      execution: 'client',
+      parameters: {
+        action: { type: 'string', required: true, enum: ['create', 'select', 'ungroup'] },
+        name: { type: 'string', description: '编组名；create 省略时自动编号' },
+      },
+      output: { schema: actionSchema(), render: renderAction },
+      execute(args) {
+        if (args.action === 'create') return actionValue(api.createGroup(args.name))
+        if (typeof args.name !== 'string' || args.name === '') {
+          throw new Error('select/ungroup 需要 name')
+        }
+        if (args.action === 'select') {
+          const result = actionValue(api.selectGroup(args.name))
+          api.refresh()
+          return result
+        }
+        return actionValue(api.ungroup(args.name))
+      },
+    }),
+
+    /* ────────────────────── 布局 / 视口 / 空间 ────────────────────── */
+    defineTool({
+      name: 'cad.layouts',
+      impact: 'read',
+      description:
+        '读布局与视口：当前空间、布局页、每个视口的矩形/比例/选中项。布局只存在于当前会话（draft-rs 无 LAYOUT 表）。',
+      execution: 'client',
+      parameters: {},
+      output: {
+        schema: {
+          type: 'object',
+          properties: {
+            space: { type: 'string', required: true },
+            spaceName: { type: 'string', required: true },
+            layouts: {
+              type: 'array',
+              required: true,
+              items: {
+                type: 'object',
+                properties: {
+                  id: { type: 'string', required: true },
+                  name: { type: 'string', required: true },
+                  viewports: {
+                    type: 'array',
+                    required: true,
+                    items: {
+                      type: 'object',
+                      properties: {
+                        id: { type: 'number', integer: true, required: true },
+                        width: { type: 'number', required: true },
+                        height: { type: 'number', required: true },
+                        scaleLabel: { type: 'string', required: true },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            selectedViewport: { type: 'number', integer: true },
+          },
+        },
+        render: (_args, value) => [
+          {
+            type: 'text',
+            text:
+              `当前空间：${value.spaceName}；布局 ` +
+              (value.layouts.length === 0
+                ? '（无）'
+                : value.layouts
+                    .map((layout) => `${layout.name}[${layout.viewports.length} 视口]`)
+                    .join('、')),
+          },
+        ],
+      },
+      execute() {
+        const state = api.layoutState?.()
+        if (state === null || state === undefined) throw new Error('布局状态不可用')
+        return {
+          space: state.space,
+          spaceName: state.spaceName,
+          layouts: state.layouts.map((layout) => ({
+            id: layout.id,
+            name: layout.name,
+            viewports: layout.viewports.map((viewport) => ({
+              id: viewport.id,
+              width: viewport.width,
+              height: viewport.height,
+              scaleLabel: viewport.scaleLabel,
+            })),
+          })),
+          ...(state.selectedViewport === null ? {} : { selectedViewport: state.selectedViewport.id }),
+        }
+      },
+    }),
+
+    defineTool({
+      name: 'cad.create_layout',
+      impact: 'reversible',
+      description: '新建布局页（自动带一个铺满纸面的视口）并切换过去。布局不写 DXF。',
+      execution: 'client',
+      parameters: { name: { type: 'string' } },
+      output: { schema: actionSchema(), render: renderAction },
+      execute(args) {
+        return actionValue(api.createLayout?.(args.name))
+      },
+    }),
+
+    defineTool({
+      name: 'cad.rename_layout',
+      impact: 'reversible',
+      description: '重命名布局；id 省略时改当前布局。',
+      execution: 'client',
+      parameters: {
+        name: { type: 'string', required: true },
+        layoutId: { type: 'string' },
+      },
+      output: { schema: actionSchema(), render: renderAction },
+      execute(args) {
+        const state = api.layoutState?.()
+        const id = args.layoutId ?? state?.layout?.id
+        if (typeof id !== 'string') throw new Error('当前不在布局空间，需要给 layoutId')
+        return actionValue(api.renameLayout?.(id, args.name))
+      },
+    }),
+
+    defineTool({
+      name: 'cad.delete_layout',
+      impact: 'reversible',
+      description: '删除布局（不可恢复；布局只在当前会话）。id 省略时删当前布局。',
+      execution: 'client',
+      parameters: { layoutId: { type: 'string' } },
+      output: { schema: actionSchema(), render: renderAction },
+      execute(args) {
+        const state = api.layoutState?.()
+        const id = args.layoutId ?? state?.layout?.id
+        if (typeof id !== 'string') throw new Error('当前不在布局空间，需要给 layoutId')
+        return actionValue(api.deleteLayout?.(id))
+      },
+    }),
+
+    defineTool({
+      name: 'cad.create_viewport',
+      impact: 'reversible',
+      description: '在当前布局新建视口（默认铺满纸面、按模型范围自动定比例）。',
+      execution: 'client',
+      parameters: {},
+      output: { schema: actionSchema(), render: renderAction },
+      execute() {
+        return actionValue(api.createViewport?.())
+      },
+    }),
+
+    defineTool({
+      name: 'cad.update_viewport',
+      impact: 'reversible',
+      description:
+        '改视口矩形/比例（图纸单位）：x/y/width/height/scale（如 "1:100" 或 0.01）。id 省略时改选中视口。',
+      execution: 'client',
+      parameters: {
+        id: { type: 'number', integer: true },
+        x: { type: 'number' },
+        y: { type: 'number' },
+        width: { type: 'number' },
+        height: { type: 'number' },
+        scale: { type: 'string', description: '1:100 或 0.01' },
+      },
+      output: { schema: actionSchema(), render: renderAction },
+      execute(args) {
+        const patch = {}
+        for (const key of ['x', 'y', 'width', 'height']) {
+          if (args[key] !== undefined) patch[key] = args[key]
+        }
+        if (args.scale !== undefined) patch.scaleText = args.scale
+        if (Object.keys(patch).length === 0) throw new Error('没有要修改的字段')
+        return actionValue(api.updateViewport?.(args.id, patch))
+      },
+    }),
+
+    defineTool({
+      name: 'cad.delete_viewport',
+      impact: 'reversible',
+      description: '删除视口；id 省略时删选中视口。',
+      execution: 'client',
+      parameters: { id: { type: 'number', integer: true } },
+      output: { schema: actionSchema(), render: renderAction },
+      execute(args) {
+        return actionValue(api.deleteViewport?.(args.id))
+      },
+    }),
+
+    defineTool({
+      name: 'cad.set_space',
+      impact: 'reversible',
+      description: '切换模型空间 / 布局空间。space=layout 时可给 layoutId；不给就用当前/第一个布局。',
+      execution: 'client',
+      parameters: {
+        space: { type: 'string', required: true, enum: ['model', 'layout'] },
+        layoutId: { type: 'string' },
+      },
+      output: { schema: actionSchema(), render: renderAction },
+      execute(args) {
+        if (args.space === 'model') return actionValue(api.setSpace?.('model'))
+        if (args.layoutId !== undefined) return actionValue(api.setSpace?.(args.layoutId))
+        const state = api.layoutState?.()
+        if (state?.layout !== null && state?.layout !== undefined) {
+          return actionValue(api.setSpace?.(state.layout.id))
+        }
+        return actionValue(api.createLayout?.('布局1'))
+      },
+    }),
+
+    /* ────────────────────── 外部参照（真实文件） ────────────────────── */
+    defineTool({
+      name: 'cad.xref_attach',
+      impact: 'reversible',
+      description:
+        '附着外部参照：从图纸目录读一张真实 DXF，只读显示并参与捕捉。文件缺失会给出可操作错误。',
+      execution: 'client',
+      parameters: { name: { type: 'string', required: true, description: '图纸目录里的 DXF 文件名' } },
+      output: { schema: actionSchema(), render: renderAction },
+      async execute(args) {
+        return actionValue(await api.attachXref?.(args.name))
+      },
+    }),
+
+    defineTool({
+      name: 'cad.xref_list',
+      impact: 'read',
+      description: '列出已附着的外部参照（路径/图元数/是否缺失/是否卸载）。只读。',
+      execution: 'client',
+      parameters: {},
+      output: {
+        schema: {
+          type: 'object',
+          properties: {
+            xrefs: {
+              type: 'array',
+              required: true,
+              items: {
+                type: 'object',
+                properties: {
+                  name: { type: 'string', required: true },
+                  path: { type: 'string', required: true },
+                  entityCount: { type: 'number', integer: true, required: true },
+                  missing: { type: 'boolean', required: true },
+                  visible: { type: 'boolean', required: true },
+                },
+              },
+            },
+          },
+        },
+        render: (_args, value) =>
+          value.xrefs.length === 0
+            ? [{ type: 'text', text: '还没有外部参照' }]
+            : [
+                {
+                  type: 'text',
+                  text: value.xrefs
+                    .map((ref) => `${ref.name}(${ref.entityCount}${ref.missing ? ',缺失' : ref.visible ? '' : ',卸载'})`)
+                    .join('、'),
+                },
+              ],
+      },
+      execute() {
+        return {
+          xrefs: (api.xrefs?.() ?? []).map((ref) => ({
+            name: ref.name,
+            path: ref.path,
+            entityCount: ref.entityCount,
+            missing: ref.missing,
+            visible: ref.visible,
+          })),
+        }
+      },
+    }),
+
+    defineTool({
+      name: 'cad.xref_reload',
+      impact: 'read',
+      description: '重载外部参照（重新读磁盘文件）；name 省略时重载全部。缺失会标记并给出文件路径。',
+      execution: 'client',
+      parameters: { name: { type: 'string' } },
+      output: { schema: actionSchema(), render: renderAction },
+      async execute(args) {
+        return actionValue(
+          args.name === undefined ? await api.reloadAllXrefs?.() : await api.reloadXref?.(args.name),
+        )
+      },
+    }),
+
+    defineTool({
+      name: 'cad.xref_unload',
+      impact: 'reversible',
+      description: '卸载外部参照（只隐藏，不删文件/记录）；name 省略时卸载全部。',
+      execution: 'client',
+      parameters: { name: { type: 'string' } },
+      output: { schema: actionSchema(), render: renderAction },
+      execute(args) {
+        return actionValue(
+          args.name === undefined
+            ? api.setAllXrefsVisible?.(false)
+            : api.setXrefVisible?.(args.name, false),
+        )
+      },
+    }),
+
+    defineTool({
+      name: 'cad.xref_detach',
+      impact: 'reversible',
+      description: '移除外部参照记录（不删磁盘文件）。',
+      execution: 'client',
+      parameters: { name: { type: 'string', required: true } },
+      output: { schema: actionSchema(), render: renderAction },
+      execute(args) {
+        return actionValue(api.detachXref?.(args.name))
+      },
+    }),
+
+    defineTool({
+      name: 'cad.xref_bind',
+      impact: 'reversible',
+      description:
+        '绑定外部参照：把参照图元变成普通图元（可编辑、可保存），参照记录移除；一次撤销可还原。',
+      execution: 'client',
+      parameters: { name: { type: 'string', required: true } },
+      output: { schema: actionSchema(), render: renderAction },
+      execute(args) {
+        return actionValue(api.bindXref?.(args.name))
+      },
+    }),
+
+    /* ────────────────────── 文件（真实路径） ────────────────────── */
+    defineTool({
+      name: 'cad.file_open',
+      impact: 'irreversible',
+      description:
+        '从图纸目录打开一张 DXF，替换当前图纸（未保存改动会丢失，没有撤销）。' +
+        '文件名相对图纸目录，不接受路径。',
+      execution: 'client',
+      parameters: { name: { type: 'string', required: true } },
+      output: {
+        schema: actionSchema({ path: { type: 'string', description: '真实绝对路径' } }),
+        render: renderAction,
+      },
+      async execute(args) {
+        const result = await api.openFile?.(args.name)
+        const value = actionValue(result)
+        return { ...value, ...(result?.path === null || result?.path === undefined ? {} : { path: result.path }) }
+      },
+    }),
+
+    defineTool({
+      name: 'cad.file_save',
+      impact: 'irreversible',
+      description:
+        '保存到当前文件（真实 DXF 路径）。当前图纸来自夹具/未另存过时失败，提示先另存为。',
+      execution: 'client',
+      parameters: {},
+      output: {
+        schema: actionSchema({ path: { type: 'string' } }),
+        render: renderAction,
+      },
+      async execute() {
+        const result = await api.saveFile?.()
+        const value = actionValue(result)
+        return { ...value, ...(result?.path === null || result?.path === undefined ? {} : { path: result.path }) }
+      },
+    }),
+
+    defineTool({
+      name: 'cad.file_save_as',
+      impact: 'irreversible',
+      description: '另存为：写入图纸目录（真实绝对路径），同名覆盖。扩展名缺省补 .dxf。',
+      execution: 'client',
+      parameters: { name: { type: 'string', required: true } },
+      output: {
+        schema: actionSchema({ path: { type: 'string' } }),
+        render: renderAction,
+      },
+      async execute(args) {
+        const result = await api.saveFileAs?.(args.name)
+        const value = actionValue(result)
+        return { ...value, ...(result?.path === null || result?.path === undefined ? {} : { path: result.path }) }
+      },
+    }),
   ]
+}
+
+/**
+ * 批量修剪 / 延伸（走服务端 draft-geom；目标与边界都由图元决定）。
+ *
+ * 与界面命令使用同一个端点与同一条 `applyReplacements`，因此 AI 与按钮
+ * 的结果一致（不会出现"AI 剪出来跟点按钮不一样"）。
+ */
+async function runBatchEdit(api, ids, kind) {
+  const editor = requireEditor(api)
+  const scope = scopedEntities(editor, ids)
+  const boundaries = editor
+    .visibleEntities()
+    .filter((entity) => !scope.some((target) => target.id === entity.id))
+  if (scope.length === 0) throw new Error('请先选中要处理的图元（其余可见图元作为边界）')
+  if (boundaries.length === 0) throw new Error('选中之外没有可作边界的图元')
+  let result
+  try {
+    const response = await fetch(kind === 'trim' ? '/api/draft/trim' : '/api/draft/extend', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        targets: scope.map(geometryOf),
+        boundaries: boundaries.map(geometryOf),
+      }),
+    })
+    const payload = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(payload.error ?? `HTTP ${response.status}`)
+    result = payload
+  } catch (failure) {
+    throw new Error(
+      `${kind === 'trim' ? '批量修剪' : '批量延伸'}不可用：` +
+        `${failure instanceof Error ? failure.message : String(failure)}`,
+    )
+  }
+  const pieces = result.splits.reduce((sum, split) => sum + split.pieces.length, 0)
+  const replaced = editor.applyReplacements(result.splits, kind === 'trim' ? '批量修剪' : '批量延伸')
+  api.refresh()
+  return report(editor, {
+    touched: replaced,
+    created: Math.max(pieces - replaced, 0),
+    skipped: result.skipped ?? 0,
+  })
 }

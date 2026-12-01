@@ -59,6 +59,8 @@ export const REQUIRED_TOPICS = [
   'cad-geometry',
   'cad-mesh',
   'cad-sdf',
+  // 二维图纸（P314）：绘图/修改/图层/标注/布局/外部参照/文件。
+  'cad-2d',
   // 钢结构设计（P296）：独立插件，首选项/设计组/覆盖项/查结果；运行验算只能用户触发。
   'steel-design',
 ]
@@ -108,6 +110,10 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
       import('../examples/bio-demo-web/src/struct-tools-help.ts'),
       // 三维 CAD 的客户端工具表（纯函数；只读 name/impact/description，不执行）。
       import('../packages/bio-plugin-cad3d/client/geo-ai-client-tools.js'),
+      // 二维图纸的客户端工具表（P314）。与三维是**并列 profile**（cad-only vs
+      // arch-scheme），所以两边同名的 `cad.get_state` / `cad.create_line` 是
+      // 同一份能力的两种实现；下面的并集按名字去重，不视为注册表撞名。
+      import('../packages/bio-plugin-cad/client/tool-table.js'),
       // 钢结构设计（P296）：工具工厂只做闭包，execute 不在这里调用。
       import('../packages/bio-plugin-steel-design/src/tools.ts'),
     ])
@@ -127,6 +133,7 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     sessionModule,
     helpModule,
     cadModule,
+    cad2dModule,
     steelToolsModule,
   ] = modules
   const noAnalysis = () => undefined
@@ -153,18 +160,26 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     // 客户端工具工厂的 execute 不会在这里被调用；空 options 只影响工具表本身，
     // 不影响 name/impact/description（手册校验只读这三个字段）。
     ...cadModule.createCadClientTools({}),
+    // 二维：`cadClientTools({})` 的 execute 不会被调用（只读 name/impact/description）。
+    ...cad2dModule.cadClientTools({}),
     ...steelToolsModule.steelTools({ service: {} }),
   ].map((tool) => ({
     name: tool.name,
     impact: tool.impact,
     description: tool.description,
   }))
-  const seen = new Set()
+  // 二维/三维 CAD 是并列 profile，同名的两条是同一能力的两种实现；
+  // 手册按名字覆盖一次即可，因此这里按名字去重（同 profile 内的重名仍由
+  // 注册表自己拦，不归本脚本管）。
+  const seen = new Map()
+  const unique = []
   for (const tool of tools) {
-    if (seen.has(tool.name)) throw new Error(`工具注册表出现重复工具名：${tool.name}`)
-    seen.add(tool.name)
+    if (!seen.has(tool.name)) {
+      seen.set(tool.name, tool)
+      unique.push(tool)
+    }
   }
-  return tools
+  return unique
 }
 
 /* ────────────────────────────── 主题文件 ────────────────────────────── */

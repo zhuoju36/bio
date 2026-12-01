@@ -67,18 +67,47 @@ test('注册表：点序工具的 requiredPoints 与 tools.js 一致', () => {
   }
 })
 
-test('ribbon：从注册表派生，每个条目恰好出现一次', () => {
+test('ribbon：从注册表派生 4 个页签，可见条目恰好出现一次', () => {
   const tabs = buildRibbonTabs()
-  assert.equal(tabs.length, 1)
-  const buttons = tabs[0].groups.flatMap((group) => group.buttons)
+  assert.deepEqual(
+    tabs.map((tab) => tab.id),
+    ['file', 'home', 'layout', 'annotate'],
+    '页签按 order 排序：文件(5) → 开始(10) → 布局(18) → 注释(19)',
+  )
+  const buttons = tabs.flatMap((tab) => tab.groups.flatMap((group) => group.buttons))
   const ids = buttons.map((button) => button.id)
   assert.equal(new Set(ids).size, ids.length, '按钮 id 不能重复')
-  for (const id of Object.keys(COMMANDS)) {
-    assert.ok(ids.includes(id), `${id} 没有出现在 ribbon 里`)
+  for (const [id, entry] of Object.entries(COMMANDS)) {
+    assert.equal(ids.includes(id), entry.hidden !== true, `${id} 的出现与否与 hidden 不一致`)
   }
-  for (const group of tabs[0].groups) {
-    assert.ok(RIBBON_GROUPS.some((item) => item.id === group.id), `未知分组 ${group.id}`)
-    assert.ok(group.label.length > 0)
+  for (const tab of tabs) {
+    for (const group of tab.groups) {
+      const known = RIBBON_GROUPS.find(
+        (item) => item.id === group.id && item.tab === tab.id,
+      )
+      assert.ok(known !== undefined, `未知分组 ${tab.id}/${group.id}`)
+      assert.ok(group.label.length > 0)
+    }
+  }
+})
+
+test('ribbon：AutoCAD 的「开始」分组齐全（绘图/修改/图层/块/组/特性/剪贴板）', () => {
+  const home = buildRibbonTabs().find((tab) => tab.id === 'home')
+  assert.ok(home !== undefined)
+  const labels = home.groups.map((group) => group.label)
+  for (const expected of ['绘图', '修改', '图层', '块', '组', '特性', '剪贴板']) {
+    assert.ok(labels.includes(expected), `开始页缺分组「${expected}」`)
+  }
+  // 块：后端能力不足也必须出现在页签里（按钮置灰 + 原因），不能假装没有这个功能。
+  const block = home.groups.find((group) => group.label === '块')
+  assert.ok(block.buttons.length > 0)
+  assert.ok(block.buttons.every((button) => typeof button.unavailable === 'string'))
+})
+
+test('捕捉/正交：已从功能区移到状态栏（hidden，但注册表仍在）', () => {
+  for (const id of ['cmd:osnap', 'cmd:ortho', 'snap:endpoint', 'snap:nearest']) {
+    assert.equal(COMMANDS[id].hidden, true, `${id} 应该 hidden（状态栏入口）`)
+    assert.equal(COMMANDS[id].kind, 'toggle')
   }
 })
 
@@ -87,13 +116,15 @@ test('ribbon：新增一个命令只需加注册表条目', () => {
     label: '测试命令',
     hint: '仅测试用',
     icon: 'select',
+    tab: 'home',
     group: 'view',
     kind: 'immediate',
     run: () => ok('测试'),
   }
   try {
     const tabs = buildRibbonTabs()
-    const view = tabs[0].groups.find((group) => group.id === 'view')
+    const home = tabs.find((tab) => tab.id === 'home')
+    const view = home.groups.find((group) => group.id === 'view')
     assert.ok(view.buttons.some((button) => button.id === 'cmd:__test__'))
   } finally {
     delete COMMANDS['cmd:__test__']
