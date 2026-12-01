@@ -40,8 +40,10 @@ import {
   surfaceEditReason,
   surfaceHistoryBaseReason,
   surfaceHistoryReason,
+  surfaceBlendReason,
   surfaceNetworkReason,
   surfaceNetworkSelection,
+  surfacePolyBlendReason,
   surfaceHistorySelection,
   surfacePolyFilletReason,
   surfacePolySurfaceReason,
@@ -641,10 +643,9 @@ test('S4 payload：偏移距离非零、壁厚为正、EdgeSrf 2–4 条、翻�
   assert.equal(back.nextFlipped, false)
 })
 
-test('S4 能力阻塞命令：始终禁用且原因是 native-only 能力表结论（不伪造）', () => {
+test('S4 能力阻塞命令：fillet-srf / match-srf 仍禁用（不伪造）', () => {
   const { byId } = makeHarness()
   for (const [id, feature] of [
-    ['cad3d.surface.blend', 'surfaceBlend'],
     ['cad3d.surface.fillet-srf', 'surfaceFillet'],
     ['cad3d.surface.match-srf', 'surfaceMatch'],
   ]) {
@@ -654,8 +655,46 @@ test('S4 能力阻塞命令：始终禁用且原因是 native-only 能力表结�
     assert.match(command.disabledReason(), new RegExp(feature), id)
     assert.match(command.disabledReason(), /native/i, id)
   }
-  assert.match(surfaceNativeBlockedReason('surfaceBlend', '混接曲面'), /surfaceBlend/)
-  assert.match(surfaceNativeBlockedReason('surfaceBlend', '混接曲面'), /不伪造/)
+  assert.match(surfaceNativeBlockedReason('surfaceFillet', '曲面圆角'), /surfaceFillet/)
+  assert.match(surfaceNativeBlockedReason('surfaceFillet', '曲面圆角'), /不伪造/)
+})
+
+test('P305 边混接/面混接：原生能力闸门（未查→禁用；能力缺失→禁用；握手→启用）', () => {
+  // 还没查过原生状态：禁用并显示"正在读取…"，不假装可用。
+  const pending = makeHarness()
+  const pendingEdge = pending.byId.get('cad3d.surface.blend-edge')
+  const pendingSurface = pending.byId.get('cad3d.surface.blend')
+  assert.ok(pendingEdge !== undefined && pendingSurface !== undefined)
+  assert.equal(pendingEdge.enabled(), false)
+  assert.match(pendingEdge.disabledReason(), /brepBlend/)
+  assert.match(pendingEdge.disabledReason(), /正在读取/)
+  assert.equal(pendingSurface.enabled(), false)
+  assert.match(pendingSurface.disabledReason(), /surfaceBlend/)
+  assert.match(pendingSurface.disabledReason(), /正在读取/)
+
+  // 有 binary 但该构建未声明能力：禁用并给出能力项名。
+  const missing = makeHarness({
+    native: { nativeStatus: { available: true, brepBlend: false, surfaceBlend: false } },
+  })
+  assert.equal(missing.byId.get('cad3d.surface.blend-edge').enabled(), false)
+  assert.match(missing.byId.get('cad3d.surface.blend-edge').disabledReason(), /brepBlend/)
+  assert.match(missing.byId.get('cad3d.surface.blend-edge').disabledReason(), /blendBrepEdges/)
+  assert.equal(missing.byId.get('cad3d.surface.blend').enabled(), false)
+  assert.match(missing.byId.get('cad3d.surface.blend').disabledReason(), /surfaceBlend/)
+
+  // 握手声明：两条命令都启用（几何可行性/选择由动作层再判）。
+  const enabled = makeHarness({
+    native: { nativeStatus: { available: true, brepBlend: true, surfaceBlend: true } },
+  })
+  assert.equal(enabled.byId.get('cad3d.surface.blend-edge').enabled(), true)
+  assert.equal(enabled.byId.get('cad3d.surface.blend').enabled(), true)
+  assert.equal(surfacePolyBlendReason(geoState(), kernelState(), {
+    nativeStatus: { available: true, brepBlend: true },
+  }), null)
+  assert.equal(surfaceBlendReason(geoState(), kernelState(), {
+    nativeStatus: { available: true, surfaceBlend: true },
+  }), null)
+  assert.equal(surfacePolyBlendReason(geoState(), kernelState(), null)?.includes('brepBlend'), true)
 })
 
 

@@ -256,6 +256,43 @@ export function faceColorOf(object, faceIndex) {
  *   edges:{objectId:string,edgeIndex:number}[],
  *   byObject:{objectId:string,faceIndices:number[],edgeIndices:number[]}[]}}
  */
+/**
+ * 文档边号 → 原生 sidecar 的**几何边选择器**（P269/P305 共用）。
+ *
+ * 文档 `topology.edges` 由显示内核导出，可能把一条几何边按相邻面重复成两条；
+ * sidecar 的唯一边表（`TopExp::MapShapes`）用文档边号会错位。这里把选中边的
+ * 首/中/尾点打包成选择器，让 sidecar 在本地形状上匹配（容差 0.02 m，对应
+ * 文档边折线的 1 cm 左右弦高）。
+ *
+ * @returns {{ok: true, selectors: {points: number[][], tolerance: number}[]}
+ *   | {ok: false, message: string}}
+ */
+export function buildPolyEdgeSelectors(object, edgeIndices) {
+  const edges = Array.isArray(object?.topology?.edges) ? object.topology.edges : []
+  const selectors = []
+  for (const edgeIndex of edgeIndices) {
+    const edge = edges[edgeIndex]
+    const points = Array.isArray(edge?.points) ? edge.points : []
+    if (points.length < 2) {
+      return {
+        ok: false,
+        message:
+          `边 ${String(edgeIndex)} 缺少折线端点，无法在原生侧定位；` +
+          '请刷新/重建该多重曲面后再试。',
+      }
+    }
+    const sample = (index) => {
+      const point = points[index]
+      return [point[0], point[1], point[2]]
+    }
+    const selectorPoints = [sample(0)]
+    if (points.length > 2) selectorPoints.push(sample(Math.floor(points.length / 2)))
+    selectorPoints.push(sample(points.length - 1))
+    selectors.push({ points: selectorPoints, tolerance: 0.02 })
+  }
+  return { ok: true, selectors }
+}
+
 export function collectPolySurfaceSelectionTarget(selections) {
   const list = Array.isArray(selections) ? selections : []
   const byObject = new Map()

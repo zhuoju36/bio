@@ -169,6 +169,10 @@ export const GEO_SURFACE_OFFSET_DIALOG_ID = 'bio-plugin-cad3d.surface.offset-srf
 export const GEO_SURFACE_SHELL_DIALOG_ID = 'bio-plugin-cad3d.surface.shell'
 /** P269 边圆角（FilletEdge）：先预览（原生计算），成功才写回。 */
 export const GEO_SURFACE_FILLET_EDGE_DIALOG_ID = 'bio-plugin-cad3d.surface.fillet-edge'
+/** P305 边混接（BlendEdge）：连续性 + 常量/两端/变半径。 */
+export const GEO_SURFACE_BLEND_EDGE_DIALOG_ID = 'bio-plugin-cad3d.surface.blend-edge'
+/** P305 面混接（Surface Blend）：两条边界边的 G0/G1 过渡面。 */
+export const GEO_SURFACE_BLEND_SURFACE_DIALOG_ID = 'bio-plugin-cad3d.surface.blend'
 export const GEO_SURFACE_EDGE_DIALOG_ID = 'bio-plugin-cad3d.surface.edge-srf'
 
 /** S5 曲面分析/原生控制网对话框稳定 id（P258）。 */
@@ -2458,6 +2462,280 @@ export function openSurfaceFilletEdgeDialog(api, options = {}) {
     },
     perform: (values) => options.perform(values.value),
     actionText: '边圆角',
+    submitText: '预览并应用',
+    busyText: '预览中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/** BlendEdge 的半径规律选项（P305）。 */
+export const SURFACE_BLEND_RADIUS_MODES = Object.freeze(['constant', 'two-radii', 'variable'])
+export const SURFACE_BLEND_RADIUS_MODE_LABELS = Object.freeze({
+  constant: '常量半径',
+  'two-radii': '两端不同半径',
+  variable: '沿边变半径（控制点）',
+})
+
+/** 解析 "t:r, t:r" 文本为变半径控制点；格式错返回 null。 */
+function parseBlendRadiusPoints(text) {
+  if (typeof text !== 'string' || text.trim() === '') return null
+  const points = []
+  for (const token of text.split(/[,，;；\n]+/)) {
+    const trimmed = token.trim()
+    if (trimmed === '') continue
+    const parts = trimmed.split(':')
+    if (parts.length !== 2) return null
+    const t = Number(parts[0].trim())
+    const radius = Number(parts[1].trim())
+    if (!Number.isFinite(t) || !Number.isFinite(radius)) return null
+    points.push({ t, radius })
+  }
+  return points.length >= 2 ? points : null
+}
+
+/**
+ * 打开「边混接…」（BlendEdge，P305）：连续性 + 半径规律。
+ *
+ * `data-geo-dialog="surface-blend-edge"`、`data-geo-param="continuity" /
+ * "radiusMode" / "radius" / "endRadius" / "radiusLaw"` 是验收脚本的稳定
+ * 定位点。动作层在提交时复核选择与原生能力，失败只显示原文、零写入。
+ */
+export function openSurfaceBlendEdgeDialog(api, options = {}) {
+  const edgeCount = Number.isInteger(options.edgeCount) ? options.edgeCount : 0
+  const objectLabel =
+    typeof options.objectLabel === 'string' && options.objectLabel !== ''
+      ? options.objectLabel
+      : '多重曲面'
+  const shell = openDialogShell(api, {
+    id: GEO_SURFACE_BLEND_EDGE_DIALOG_ID,
+    title: '边混接',
+    description: `${objectLabel}：为选中的 ${String(edgeCount)} 条边做混接。`,
+    dialogKind: 'surface-blend-edge',
+    actionText: '边混接',
+    hintText:
+      'BlendEdge 使用 OCCT BRepFilletAPI_MakeFillet：连续性 G1/G2 映射为该算法的'
+      + '曲面内部连续性（G2 不承诺与支撑面曲率连续）；半径可常量、两端不同或沿边'
+      + '变半径。闭合边不能用“两端不同”，请改用常量或变半径。失败保留原对象。',
+    fields: [
+      {
+        label: '连续性',
+        param: 'continuity',
+        control: 'select',
+        value: 'G1',
+        options: [
+          { value: 'G1', label: 'G1（相切）' },
+          { value: 'G2', label: 'G2（曲面内部 C2，不承诺支撑面曲率）' },
+        ],
+      },
+      {
+        label: '半径规律',
+        param: 'radiusMode',
+        control: 'select',
+        value: 'constant',
+        options: SURFACE_BLEND_RADIUS_MODES.map((mode) => ({
+          value: mode,
+          label: SURFACE_BLEND_RADIUS_MODE_LABELS[mode] ?? mode,
+        })),
+      },
+      { label: '起点半径（m）', param: 'radius', value: options.defaultValue ?? '0.1' },
+      { label: '终点半径（m，两端不同时用）', param: 'endRadius', value: '0.05' },
+      {
+        label: '变半径控制点（t:半径，逗号分隔）',
+        param: 'radiusLaw',
+        control: 'textarea',
+        value: '0:0.02, 0.5:0.05, 1:0.02',
+      },
+    ],
+    submitText: '预览并应用',
+    busyText: '预览中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'continuity',
+        label: '连续性',
+        parse: (text) => (text === 'G1' || text === 'G2' ? text : undefined),
+      },
+      {
+        key: 'radiusMode',
+        label: '半径规律',
+        parse: (text) => (SURFACE_BLEND_RADIUS_MODES.includes(text) ? text : undefined),
+      },
+      {
+        key: 'radius',
+        label: '起点半径',
+        // 空值给 0：只用变半径时这个输入不参与，不能因为它是空就拦住提交；
+        // 需要它的半径规律会在 validate 里报"必须大于 0"。
+        parse: (text) => {
+          if (typeof text !== 'string' || text.trim() === '') return 0
+          const value = Number(text.trim())
+          return Number.isFinite(value) ? value : undefined
+        },
+      },
+      {
+        key: 'endRadius',
+        label: '终点半径',
+        parse: (text) => {
+          if (typeof text !== 'string' || text.trim() === '') return 0
+          const value = Number(text.trim())
+          return Number.isFinite(value) ? value : undefined
+        },
+      },
+      {
+        key: 'radiusLaw',
+        label: '变半径控制点',
+        parse: (text) => (typeof text === 'string' ? text : undefined),
+      },
+    ],
+    validate: (values) => {
+      if (values.continuity !== 'G1' && values.continuity !== 'G2') {
+        return { message: '连续性只支持 G1 / G2。', index: 0 }
+      }
+      if (!SURFACE_BLEND_RADIUS_MODES.includes(values.radiusMode)) {
+        return { message: '半径规律只支持常量 / 两端不同 / 沿边变半径。', index: 1 }
+      }
+      if (values.radiusMode === 'constant') {
+        if (typeof values.radius !== 'number' || !(values.radius > 0)) {
+          return { message: '常量半径必须大于 0（米）。', index: 2 }
+        }
+        return null
+      }
+      if (values.radiusMode === 'two-radii') {
+        if (
+          typeof values.radius !== 'number' ||
+          !(values.radius > 0) ||
+          typeof values.endRadius !== 'number' ||
+          !(values.endRadius > 0)
+        ) {
+          return { message: '两端不同半径需要起点/终点半径都大于 0（米）。', index: 2 }
+        }
+        return null
+      }
+      const points = parseBlendRadiusPoints(values.radiusLaw)
+      if (points === null) {
+        return {
+          message: '变半径控制点格式应为“t:半径, t:半径”（至少 2 个，t ∈ [0,1]）。',
+          index: 4,
+        }
+      }
+      let previous = -1
+      for (const point of points) {
+        if (point.t < 0 || point.t > 1 || point.t <= previous || !(point.radius > 0)) {
+          return {
+            message: '变半径控制点的 t 必须严格递增且在 [0,1]，半径必须大于 0。',
+            index: 4,
+          }
+        }
+        previous = point.t
+      }
+      if (points[0].t !== 0 || points[points.length - 1].t !== 1) {
+        return {
+          message: '变半径控制点必须覆盖整条边：首点 t=0、末点 t=1。',
+          index: 4,
+        }
+      }
+      return null
+    },
+    perform: (values) =>
+      options.perform({
+        continuity: values.continuity,
+        ...(values.radiusMode === 'constant'
+          ? { radius: values.radius }
+          : values.radiusMode === 'two-radii'
+            ? {
+                radiusLaw: {
+                  type: 'two-radii',
+                  startRadius: values.radius,
+                  endRadius: values.endRadius,
+                },
+              }
+            : { radiusLaw: { type: 'variable', points: parseBlendRadiusPoints(values.radiusLaw) } }),
+      }),
+    actionText: '边混接',
+    submitText: '预览并应用',
+    busyText: '预览中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「混接曲面…」（Surface Blend，P305）：G0/G1 + 输出面/壳。
+ *
+ * `data-geo-dialog="surface-blend"`、`data-geo-param="continuity" / "output"`
+ * 是验收脚本的稳定定位点。G2 在窗口里就不给选项（能力本身就明确拒绝）。
+ */
+export function openSurfaceBlendSurfaceDialog(api, options = {}) {
+  const edgeCount = Number.isInteger(options.edgeCount) ? options.edgeCount : 0
+  const objectLabel =
+    typeof options.objectLabel === 'string' && options.objectLabel !== ''
+      ? options.objectLabel
+      : '多重曲面'
+  const shell = openDialogShell(api, {
+    id: GEO_SURFACE_BLEND_SURFACE_DIALOG_ID,
+    title: '混接曲面',
+    description: `${objectLabel}：在选中的 ${String(edgeCount)} 条开放边界边之间生成过渡面。`,
+    dialogKind: 'surface-blend',
+    actionText: '混接曲面',
+    hintText:
+      'Surface Blend 使用 OCCT BRepOffsetAPI_MakeFilling：两条边必须是同一个自由'
+      + '边界环上的开放边界边（相邻面恰好 1 张）。G1 由支撑面相切约束计算，实测'
+      + '法向角误差超阈值时明确失败（不把“接近”说成“相切”）；G2 本批不支持。'
+      + '输出“壳”会与输入形状缝合，闭合时成为实体；输出“面”只保留混接面。',
+    fields: [
+      {
+        label: '连续性',
+        param: 'continuity',
+        control: 'select',
+        value: 'G1',
+        options: [
+          { value: 'G0', label: 'G0（只贴合边界）' },
+          { value: 'G1', label: 'G1（与支撑面相切）' },
+        ],
+      },
+      {
+        label: '输出',
+        param: 'output',
+        control: 'select',
+        value: 'shell',
+        options: [
+          { value: 'shell', label: '壳/实体（与输入缝合）' },
+          { value: 'face', label: '只有混接面' },
+        ],
+      },
+    ],
+    submitText: '预览并应用',
+    busyText: '预览中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'continuity',
+        label: '连续性',
+        parse: (text) => (text === 'G0' || text === 'G1' ? text : undefined),
+      },
+      {
+        key: 'output',
+        label: '输出',
+        parse: (text) => (text === 'face' || text === 'shell' ? text : undefined),
+      },
+    ],
+    validate: (values) => {
+      if (values.continuity !== 'G0' && values.continuity !== 'G1') {
+        return { message: '连续性只支持 G0 / G1（G2 明确不支持）。', index: 0 }
+      }
+      if (values.output !== 'face' && values.output !== 'shell') {
+        return { message: '输出只支持壳/实体或混接面。', index: 1 }
+      }
+      return null
+    },
+    perform: (values) => options.perform(values),
+    actionText: '混接曲面',
     submitText: '预览并应用',
     busyText: '预览中…',
   })

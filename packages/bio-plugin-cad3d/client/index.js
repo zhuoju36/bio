@@ -242,6 +242,8 @@ import {
   openSurfaceDraftDialog,
   openSurfaceSectionDialog,
   openSurfaceEdgeDialog,
+  openSurfaceBlendEdgeDialog,
+  openSurfaceBlendSurfaceDialog,
   openSurfaceFilletEdgeDialog,
   openSurfaceJoinDialog,
   openSurfaceScalarDialog,
@@ -280,6 +282,7 @@ import {
   applyFaceColors,
   buildExtractedPolySurfacePayload,
   buildSplitPolySurfacePayload,
+  buildPolyEdgeSelectors,
   checkPolySurfaceRebuild,
   collectPolySurfaceSelectionTarget,
   splitFaceGroupsByEdges,
@@ -388,7 +391,9 @@ import {
   surfaceEdgeSelection,
   surfaceHistoryReason,
   surfaceHistorySelection,
+  surfaceBlendReason,
   surfaceNetworkReason,
+  surfacePolyBlendReason,
   surfacePolyFilletReason,
   surfacePolySurfaceReason,
   trimPlaneOf,
@@ -6235,6 +6240,251 @@ export default {
               faceCount: rebuiltCheck.nextFaceCount,
               edgeCount: currentEdges.length,
               radius,
+              ...(Number.isFinite(snapshot.volume) ? { volume: snapshot.volume } : {}),
+            }
+          },
+        })
+      },
+
+      /**
+       * 边混接 BlendEdge（P305）：选中多重曲面的边 → 连续性/半径规律 → 原生预览 → 写回。
+       *
+       * 与 FilletEdge 的区别是真实能力：G1/G2 走 `SetContinuity`，半径支持常量/
+       * 两端不同/沿边变半径。同样只处理 1 个多重曲面；失败零写入，成功一条 undo。
+       */
+      blendPolySurfaceEdges: async () => {
+        const state = geoSession.getState()
+        const nativeState = { nativeStatus: brepSession.state().nativeStatus }
+        const capabilityReason = surfacePolyBlendReason(state, session.getState(), nativeState)
+        if (capabilityReason !== null) return { ok: false, message: capabilityReason }
+
+        const target = collectPolySurfaceSelectionTarget(subSelection.snapshot().selections)
+        if (target.faces.length > 0) {
+          return {
+            ok: false,
+            message: `边混接只接受边；当前还选了 ${target.faces.length} 张面，请只保留边再执行。`,
+          }
+        }
+        if (target.byObject.length === 0 || target.edges.length === 0) {
+          return { ok: false, message: '先选中多重曲面的边再混接。' }
+        }
+        if (target.byObject.length !== 1) {
+          return {
+            ok: false,
+            message:
+              `边混接一次只处理 1 个多重曲面（当前 ${target.byObject.length} 个）；` +
+              '请一次选一个对象上的边。',
+          }
+        }
+        const group = target.byObject[0]
+        const object = findObject(state.document, group.objectId)
+        if (object === undefined || object.kind !== 'polysurface') {
+          return {
+            ok: false,
+            message: `选中的子对象 ${String(group.objectId)} 不是多重曲面（对象可能已被删除）。`,
+          }
+        }
+        const edgeCount = Array.isArray(object.topology?.edges) ? object.topology.edges.length : 0
+        if (edgeCount === 0) return { ok: false, message: `多重曲面 ${object.id} 没有边拓扑，无法混接。` }
+        const edgeIndices = [...new Set(group.edgeIndices)].sort((left, right) => left - right)
+        const badEdge = edgeIndices.find((edgeIndex) => edgeIndex < 0 || edgeIndex >= edgeCount)
+        if (badEdge !== undefined) {
+          return {
+            ok: false,
+            message: `边号 ${badEdge} 越界（${object.id} 共 ${edgeCount} 条边，0 基）；请重新选择。`,
+          }
+        }
+        if (edgeIndices.length === 0) return { ok: false, message: '先选中至少 1 条边再混接。' }
+        const selectorResult = buildPolyEdgeSelectors(object, edgeIndices)
+        if (selectorResult.ok !== true) return selectorResult
+        const edgeSelectors = selectorResult.selectors
+
+        const recheck = () => {
+          const current = geoSession.getState()
+          const currentNative = { nativeStatus: brepSession.state().nativeStatus }
+          const reason = surfacePolyBlendReason(current, session.getState(), currentNative)
+          if (reason !== null) return { reason }
+          const currentTarget = collectPolySurfaceSelectionTarget(subSelection.snapshot().selections)
+          if (currentTarget.faces.length > 0 || currentTarget.byObject.length !== 1) {
+            return { reason: '选择已变化；请关闭对话框后重新选择同一个多重曲面的边。' }
+          }
+          const currentGroup = currentTarget.byObject[0]
+          if (currentGroup.objectId !== object.id) return { reason: '目标对象已变化；请关闭对话框后重新选择。' }
+          const currentEdges = [...new Set(currentGroup.edgeIndices)].sort((a, b) => a - b)
+          if (currentEdges.join(',') !== edgeIndices.join(',')) {
+            return { reason: '所选边已变化；请关闭对话框后重新选择。' }
+          }
+          const currentObject = findObject(current.document, object.id)
+          if (currentObject === undefined) return { reason: `多重曲面 ${object.id} 已不存在。` }
+          if (currentObject.brepBase64 !== object.brepBase64) {
+            return { reason: `多重曲面 ${object.id} 的几何已变化；请关闭对话框后重新选择边。` }
+          }
+          return { reason: null, currentObject }
+        }
+
+        return openSurfaceBlendEdgeDialog(api, {
+          edgeCount: edgeIndices.length,
+          objectLabel: `${object.id}（${String(object.kind)}，${edgeCount} 条边）`,
+          perform: async (params) => {
+            const checked = recheck()
+            if (checked.reason !== null) return { ok: false, message: checked.reason }
+            const currentObject = checked.currentObject
+            const computed = await brepSession.blendEdges(currentObject.brepBase64, {
+              edgeSelectors,
+              continuity: params.continuity,
+              ...(params.radius === undefined ? {} : { radius: params.radius }),
+              ...(params.radiusLaw === undefined ? {} : { radiusLaw: params.radiusLaw }),
+            })
+            if (computed.ok !== true) return computed
+            const snapshot = computed.snapshot
+            const rebuiltCheck = checkPolySurfaceRebuild(currentObject, snapshot)
+            if (rebuiltCheck.ok !== true) return rebuiltCheck
+            const rebuilt = await geoSession.recapturePolySurface(currentObject.id, snapshot)
+            if (rebuilt.ok !== true) return rebuilt
+            subSelection.clearSelection()
+            const modeText =
+              params.radiusLaw?.type === 'two-radii'
+                ? `两端 ${formatNumber(params.radiusLaw.startRadius)}→${formatNumber(params.radiusLaw.endRadius)} m`
+                : params.radiusLaw?.type === 'variable'
+                  ? `沿边变半径（${String(params.radiusLaw.points.length)} 点）`
+                  : `半径 ${formatNumber(params.radius)} m`
+            const volumeText = Number.isFinite(snapshot.volume)
+              ? `，体积 ${formatVolume(snapshot.volume)}`
+              : ''
+            notify(
+              `已对 ${currentObject.id} 的 ${edgeIndices.length} 条边做边混接（${params.continuity}，` +
+                `${modeText}）：${String(rebuiltCheck.nextFaceCount)} 面，` +
+                `面积 ${formatArea(rebuiltCheck.nextArea)}${volumeText}；一条 undo。`,
+              'info',
+            )
+            return {
+              ok: true,
+              id: currentObject.id,
+              faceCount: rebuiltCheck.nextFaceCount,
+              edgeCount: edgeIndices.length,
+              continuity: params.continuity,
+              ...(Number.isFinite(snapshot.volume) ? { volume: snapshot.volume } : {}),
+            }
+          },
+        })
+      },
+
+      /**
+       * 面混接 Surface Blend（P305）：同一个自由边界环上的两条开放边界边 → 过渡面。
+       *
+       * 只处理恰好 2 条边、1 个多重曲面；输出由对话框选面/壳。G1 相切未达阈值、
+       * G2、边不在同一自由边界环等失败都是 sidecar 原文，零写入。
+       */
+      blendPolySurfaceSurfaces: async () => {
+        const state = geoSession.getState()
+        const nativeState = { nativeStatus: brepSession.state().nativeStatus }
+        const capabilityReason = surfaceBlendReason(state, session.getState(), nativeState)
+        if (capabilityReason !== null) return { ok: false, message: capabilityReason }
+
+        const target = collectPolySurfaceSelectionTarget(subSelection.snapshot().selections)
+        if (target.faces.length > 0) {
+          return {
+            ok: false,
+            message: `混接曲面只接受边；当前还选了 ${target.faces.length} 张面，请只保留边再执行。`,
+          }
+        }
+        if (target.byObject.length === 0 || target.edges.length === 0) {
+          return { ok: false, message: '先选中同一个多重曲面的两条开放边界边再混接曲面。' }
+        }
+        if (target.byObject.length !== 1) {
+          return {
+            ok: false,
+            message: `混接曲面一次只处理 1 个多重曲面（当前 ${target.byObject.length} 个）。`,
+          }
+        }
+        const group = target.byObject[0]
+        const object = findObject(state.document, group.objectId)
+        if (object === undefined || object.kind !== 'polysurface') {
+          return {
+            ok: false,
+            message: `选中的子对象 ${String(group.objectId)} 不是多重曲面（对象可能已被删除）。`,
+          }
+        }
+        const edgeIndices = [...new Set(group.edgeIndices)].sort((left, right) => left - right)
+        if (edgeIndices.length !== 2) {
+          return {
+            ok: false,
+            message:
+              `混接曲面需要恰好 2 条边（当前 ${edgeIndices.length} 条）；` +
+              '请选择同一个开口上的两条开放边界边。',
+          }
+        }
+        const edgeCount = Array.isArray(object.topology?.edges) ? object.topology.edges.length : 0
+        const badEdge = edgeIndices.find((edgeIndex) => edgeIndex < 0 || edgeIndex >= edgeCount)
+        if (badEdge !== undefined) {
+          return { ok: false, message: `边号 ${badEdge} 越界（${object.id} 共 ${edgeCount} 条边）。` }
+        }
+        const selectorResult = buildPolyEdgeSelectors(object, edgeIndices)
+        if (selectorResult.ok !== true) return selectorResult
+        const edgeSelectors = selectorResult.selectors
+
+        const recheck = () => {
+          const current = geoSession.getState()
+          const currentNative = { nativeStatus: brepSession.state().nativeStatus }
+          const reason = surfaceBlendReason(current, session.getState(), currentNative)
+          if (reason !== null) return { reason }
+          const currentTarget = collectPolySurfaceSelectionTarget(subSelection.snapshot().selections)
+          if (currentTarget.faces.length > 0 || currentTarget.byObject.length !== 1) {
+            return { reason: '选择已变化；请关闭对话框后重新选择同一个多重曲面的两条边。' }
+          }
+          const currentGroup = currentTarget.byObject[0]
+          if (currentGroup.objectId !== object.id) return { reason: '目标对象已变化；请关闭对话框后重新选择。' }
+          const currentEdges = [...new Set(currentGroup.edgeIndices)].sort((a, b) => a - b)
+          if (currentEdges.join(',') !== edgeIndices.join(',')) {
+            return { reason: '所选边已变化；请关闭对话框后重新选择。' }
+          }
+          const currentObject = findObject(current.document, object.id)
+          if (currentObject === undefined) return { reason: `多重曲面 ${object.id} 已不存在。` }
+          if (currentObject.brepBase64 !== object.brepBase64) {
+            return { reason: `多重曲面 ${object.id} 的几何已变化；请关闭对话框后重新选择边。` }
+          }
+          return { reason: null, currentObject }
+        }
+
+        return openSurfaceBlendSurfaceDialog(api, {
+          edgeCount: edgeIndices.length,
+          objectLabel: `${object.id}（${String(object.kind)}，${edgeCount} 条边）`,
+          perform: async (params) => {
+            const checked = recheck()
+            if (checked.reason !== null) return { ok: false, message: checked.reason }
+            const currentObject = checked.currentObject
+            const computed = await brepSession.blendSurfaces(currentObject.brepBase64, {
+              edgeSelectors,
+              continuity: params.continuity,
+              output: params.output,
+            })
+            if (computed.ok !== true) return computed
+            const snapshot = computed.snapshot
+            const rebuiltCheck = checkPolySurfaceRebuild(currentObject, snapshot)
+            if (rebuiltCheck.ok !== true) return rebuiltCheck
+            const rebuilt = await geoSession.recapturePolySurface(currentObject.id, snapshot)
+            if (rebuilt.ok !== true) return rebuilt
+            subSelection.clearSelection()
+            const volumeText = Number.isFinite(snapshot.volume)
+              ? `，体积 ${formatVolume(snapshot.volume)}`
+              : ''
+            const errorText =
+              params.continuity === 'G1'
+                ? `，G1 实测法向角误差 ${formatNumber(snapshot.g1Error)} rad`
+                : ''
+            notify(
+              `已对 ${currentObject.id} 的 2 条边界边混接曲面（${params.continuity}，` +
+                `输出 ${params.output === 'face' ? '面' : '壳/实体'}）：` +
+                `${String(rebuiltCheck.nextFaceCount)} 面，面积 ${formatArea(rebuiltCheck.nextArea)}` +
+                `${volumeText}${errorText}；一条 undo。`,
+              'info',
+            )
+            return {
+              ok: true,
+              id: currentObject.id,
+              faceCount: rebuiltCheck.nextFaceCount,
+              continuity: params.continuity,
+              output: params.output,
               ...(Number.isFinite(snapshot.volume) ? { volume: snapshot.volume } : {}),
             }
           },
