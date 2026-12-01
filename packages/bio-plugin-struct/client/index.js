@@ -77,6 +77,7 @@ import { displaySettings } from './settings.js'
 import { installInfoNotice, listenStructInfo } from './info.js'
 import { listenResultView } from './result-view.js'
 import { createLoadDisplayCommands } from './load-display-commands.js'
+import { getResultColorProvider, subscribeResultColorProviders } from './result-color.js'
 import { installResultNotice, store } from './store.js'
 import { createResultToast } from './toast.js'
 import { VIEW_COMMAND_FEEDBACK_MS, createRibbonCommandRegistrar, createResultCommands, createViewCommandRegistrar } from './view-commands.js'
@@ -181,6 +182,26 @@ export default {
     resultCommands.sync()
     modeCommandRegistrar.sync()
     modelCommands.sync()
+    /**
+     * 跨包结果云图注册表（P326）：provider 由别的插件注册/注销，**不会**
+     * 改 store 状态，所以这里单独订阅：
+     *
+     *  - 注册表变了 → `resultCommands.sync()` 让「结果」页的云图按钮跟着
+     *    增删（注册时出现、插件禁用后消失）；
+     *  - 当前选中的 provider 被注销（插件热卸载/重载）→ 清掉选择，视图回到
+     *    原始模型；否则工具栏会留一个"勾着但永远没有数据"的按钮。
+     */
+    disposers.push(
+      subscribeResultColorProviders(() => {
+        if (
+          store.resultColorProviderId !== null &&
+          getResultColorProvider(store.resultColorProviderId) === null
+        ) {
+          store.setResultColorProvider(null)
+        }
+        resultCommands.sync()
+      }),
+    )
     disposers.push(() => {
       clearTimeout(promptTimer)
       viewCommands.dispose()

@@ -387,7 +387,8 @@ test('RESULT_FORCE_VIEWS / RESULT_VIEWS：六个内力视图的分量 / 平面 /
   }
   // 扭矩必须在说明里声明"不表示受扭侧"（用户裁决）。
   assert.match(RESULT_FORCE_VIEWS.torsion.note, /不表示受扭侧/)
-  // 视图枚举 = 原始模型（`none`）+ 6 个内力视图 + 变形 + 应力 + 模态振型（`mode`）。
+  // 视图枚举 = 原始模型（`none`）+ 6 个内力视图 + 变形 + 应力 + 模态振型
+  // （`mode`）+ 跨包结果云图（`resultColor`，P326）。
   assert.deepEqual([...RESULT_VIEWS], [
     'none',
     'deformation',
@@ -400,6 +401,7 @@ test('RESULT_FORCE_VIEWS / RESULT_VIEWS：六个内力视图的分量 / 平面 /
     'stress',
     'frameStress',
     'mode',
+    'resultColor',
   ])
 })
 
@@ -467,6 +469,8 @@ test('hasResultOverlay：`none` 没有结果图层，9 个旧视图都有（纯�
     'stress',
     'frameStress',
     'mode',
+    // P326：跨包结果云图（provider 由别的插件注册）也是"有结果图层"的视图。
+    'resultColor',
   ])
   for (const view of legacy) {
     assert.equal(hasResultOverlay(view), true, `${view} 必须有结果图层`)
