@@ -35,6 +35,19 @@ export const HISTORY_BUDGET = Object.freeze({
   minRecentTurns: 2,
 })
 
+/**
+ * 上下文占用显示的变色阈值（P311）。
+ *
+ * 达到 80% 用琥珀色提示“接近预算”，达到/超过 100% 用错误色提示“已超预算”。
+ * 口径与 P273 的裁剪预算一致：分母是 `HISTORY_BUDGET.maxChars`（字符），
+ * 分子是“system 提示 + 历史”的字符数（历史是否已按 P273 裁剪由调用方决定）。
+ */
+export const CONTEXT_USAGE_WARN_PERCENT = 80
+export const CONTEXT_USAGE_DANGER_PERCENT = 100
+
+/** 估算 token 的换算比例：4 字符 ≈ 1 token（粗估，不是 tokenizer）。 */
+export const CHARS_PER_TOKEN = 4
+
 /** 工具结果被裁剪时写进内容的标记（模型可读、可搜索）。 */
 export const TOOL_PRUNE_MARKER = '\n\n[... 工具结果中间已裁剪 ...]\n\n'
 
@@ -176,6 +189,73 @@ export function messagesChars(messages) {
 }
 
 /**
+ * 字符数 → 估算 token（4 字符 ≈ 1 token 的**粗估**，不是 tokenizer）。
+ *
+ * 中文实际大约 1–1.5 字符/token、英文约 4 字符/token，所以这个数字只能用于
+ * “量级”；界面与命令输出都明确标成“估算”。
+ */
+export function estimateTokens(chars) {
+  if (typeof chars !== 'number' || !Number.isFinite(chars) || chars <= 0) return 0
+  return Math.round(chars / CHARS_PER_TOKEN)
+}
+
+/** 千字符显示（`12345 → 12.3k`，`24000 → 24k`，不到 1k 原样）。 */
+function formatCharCount(chars) {
+  if (typeof chars !== 'number' || !Number.isFinite(chars) || chars <= 0) return '0'
+  if (chars < 1000) return String(Math.round(chars))
+  const k = Math.round((chars / 1000) * 10) / 10
+  return Number.isInteger(k) ? `${k}k` : `${k.toFixed(1)}k`
+}
+
+/**
+ * 上下文占用（P311）：system 提示 + 历史的字符数，对 P273 的 24k 预算取占比。
+ *
+ * 只做字符口径的估算：不调用 tokenizer，不伪造 tokenizer 结果。`available:false`
+ * 表示数字不可用（界面显示 `—`），而不是“占用为 0”。
+ */
+export function contextUsageOf(usage = {}) {
+  const source = usage !== null && typeof usage === 'object' ? usage : {}
+  const nonNegative = (value) =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
+  const systemChars = nonNegative(source.systemChars)
+  const historyChars = nonNegative(source.historyChars)
+  const budgetChars =
+    Number.isInteger(source.budgetChars) && source.budgetChars > 0
+      ? source.budgetChars
+      : HISTORY_BUDGET.maxChars
+  const available = source.available !== false
+  const chars = systemChars + historyChars
+  // 超过 100% 时仍显示真实百分比（例如 133%），不截到 100 假装刚好用完。
+  const percent = Math.round((chars / budgetChars) * 100)
+  const level =
+    percent >= CONTEXT_USAGE_DANGER_PERCENT
+      ? 'danger'
+      : percent >= CONTEXT_USAGE_WARN_PERCENT
+        ? 'warn'
+        : 'ok'
+  return {
+    available,
+    chars,
+    systemChars,
+    historyChars,
+    budgetChars,
+    percent,
+    level,
+    tokens: estimateTokens(chars),
+  }
+}
+
+/**
+ * 上下文占用 → 输入框下方右端的一行文本（`12.3k / 24k · 51%`）。
+ *
+ * 不可用（没有运行时 / 估算失败）时返回 `—`，不显示 0/0 假装有数据。
+ */
+export function formatContextUsage(usage) {
+  if (usage === null || typeof usage !== 'object' || usage.available !== true) return '—'
+  return `${formatCharCount(usage.chars)} / ${formatCharCount(usage.budgetChars)} · ${usage.percent}%`
+}
+
+/**
  * 把消息序列切成“轮”：每条 user 消息开启新的一轮。
  *
  * 前导消息（理论上不该有，例如恢复数据里第一条是 assistant）归入第一轮，
@@ -286,12 +366,17 @@ function formatHistorySummary(dropped, droppedChars, keptTurns) {
  *
  * @param {readonly object[]} messages agent 一轮结束时的完整消息
  * @param {{toolBudget?:object,historyBudget?:object}} [options]
- * @returns {{messages:object[], droppedTurns:number, summary:string}}
+ * @returns {{messages:object[], droppedTurns:number, droppedChars:number, keptTurns:number, summary:string, toolResultsTruncated:number}}
  */
 export function modelHistoryOf(messages, options = {}) {
   const toolBudget = options?.toolBudget ?? TOOL_RESULT_BUDGET
   const historyBudget = options?.historyBudget ?? HISTORY_BUDGET
   const out = []
+  /**
+   * 被裁剪的工具消息对象。裁剪发生在按轮省略**之前**，但 `/compact` 的输出
+   * 只应统计“保留下来的轮里”的条数——被整轮丢掉的工具结果不算数。
+   */
+  const truncatedToolMessages = new WeakSet()
   for (const message of Array.isArray(messages) ? messages : []) {
     if (message === null || typeof message !== 'object') continue
     if (message.role !== 'user' && message.role !== 'assistant' && message.role !== 'tool') continue
@@ -307,17 +392,90 @@ export function modelHistoryOf(messages, options = {}) {
       continue
     }
     if (message.role === 'tool') {
-      out.push({
+      const bounded = boundExistingToolContent(message.content, toolBudget)
+      const record = {
         role: 'tool',
         tool_call_id: typeof message.tool_call_id === 'string' ? message.tool_call_id : '',
-        content: boundExistingToolContent(message.content, toolBudget),
-      })
+        content: bounded,
+      }
+      if (bounded !== message.content) truncatedToolMessages.add(record)
+      out.push(record)
       continue
     }
     out.push({ role: 'user', content: typeof message.content === 'string' ? message.content : '' })
   }
   const trimmed = trimHistory(out, historyBudget)
-  return { messages: trimmed.messages, droppedTurns: trimmed.droppedTurns, summary: trimmed.summary }
+  let toolResultsTruncated = 0
+  for (const message of trimmed.messages) {
+    if (truncatedToolMessages.has(message)) toolResultsTruncated += 1
+  }
+  return {
+    messages: trimmed.messages,
+    droppedTurns: trimmed.droppedTurns,
+    droppedChars: trimmed.droppedChars,
+    keptTurns: trimmed.keptTurns,
+    summary: trimmed.summary,
+    toolResultsTruncated,
+  }
+}
+
+/**
+ * 用户主动压缩（P311 `/compact`）：把 P273 的“工具结果按预算裁 + 历史按轮省略”
+ * 一次性作用到当前历史。
+ *
+ * 纯函数：不修改入参、不写任何状态。调用方只有拿到 `status === 'compacted'`
+ * 才把 `messages` 写回运行时——失败 / 无需压缩的路径零写入。
+ *
+ * @param {readonly object[]} messages 当前模型历史（不含 system）
+ * @param {{toolBudget?:object,historyBudget?:object}} [options]
+ * @returns {{status:'empty'|'noop'|'compacted'|'failed', message?:string, beforeChars:number, ...}}
+ */
+export function compactHistory(messages, options = {}) {
+  if (!Array.isArray(messages)) {
+    return { status: 'failed', message: '历史不是数组，未做任何修改', beforeChars: 0 }
+  }
+  if (messages.length === 0) return { status: 'empty', beforeChars: 0 }
+  const beforeChars = messagesChars(messages)
+  let compacted
+  let failure = ''
+  try {
+    compacted = modelHistoryOf(messages, {
+      toolBudget: options?.toolBudget ?? TOOL_RESULT_BUDGET,
+      historyBudget: options?.historyBudget ?? HISTORY_BUDGET,
+    })
+  } catch (error) {
+    compacted = null
+    failure = error instanceof Error ? error.message : String(error)
+  }
+  if (compacted === null) {
+    return { status: 'failed', message: failure, beforeChars }
+  }
+  const afterChars = messagesChars(compacted.messages)
+  const base = {
+    beforeChars,
+    afterChars,
+    budgetChars:
+      Number.isInteger(options?.historyBudget?.maxChars) && options.historyBudget.maxChars > 0
+        ? options.historyBudget.maxChars
+        : HISTORY_BUDGET.maxChars,
+    beforeTokens: estimateTokens(beforeChars),
+    afterTokens: estimateTokens(afterChars),
+    beforeMessages: messages.length,
+    afterMessages: compacted.messages.length,
+    keptTurns: compacted.keptTurns,
+    droppedTurns: compacted.droppedTurns,
+    droppedMessages: Math.max(0, messages.length - compacted.messages.length),
+    toolResultsTruncated: compacted.toolResultsTruncated,
+    summary: compacted.summary,
+  }
+  if (
+    compacted.droppedTurns === 0 &&
+    compacted.toolResultsTruncated === 0 &&
+    afterChars === beforeChars
+  ) {
+    return { status: 'noop', ...base }
+  }
+  return { status: 'compacted', ...base, messages: compacted.messages }
 }
 
 /**

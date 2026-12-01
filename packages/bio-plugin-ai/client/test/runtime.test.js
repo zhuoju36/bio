@@ -891,3 +891,110 @@ test('系统提示按 profile 选择：arch-scheme 计划里 planner / modeler /
   const modelerSystem = calls.find((request) => request.role === 'modeler')?.messages[0].content ?? ''
   assert.match(modelerSystem, /建模者/)
 })
+
+/* ─────────────────── P311：上下文占用 + /compact ─────────────────── */
+
+test('P311 上下文占用：system + 保存中的历史 / 24k 字符预算，available 明确', async () => {
+  const { runtime } = harness({ handler: async () => textReply('好') })
+  const initial = runtime.contextUsage()
+  assert.equal(initial.available, true)
+  assert.equal(initial.budgetChars, 24000, '分母是 P273 的 24k 字符预算')
+  assert.ok(initial.systemChars > 0, 'system 提示本身也算占用')
+  assert.equal(initial.historyChars, 0)
+  assert.ok(initial.chars >= initial.systemChars)
+  assert.ok(initial.tokens > 0, '按 4 字符 ≈ 1 token 粗估')
+
+  await runtime.submit('你好')
+  await runtime.whenSettled()
+  const after = runtime.contextUsage()
+  assert.ok(after.historyChars > 0, '发送后历史占用增加')
+  assert.ok(after.chars > initial.chars)
+})
+
+test('P311 /compact：空历史明确返回 empty，零写入', async () => {
+  const { runtime, events } = harness({ handler: async () => textReply('好') })
+  const before = runtime.history
+  const result = runtime.compact()
+  assert.equal(result.status, 'empty')
+  assert.equal(runtime.history, before, '失败/空路径不改历史')
+  assert.equal(events.some((event) => event.type === 'context_compacted'), false)
+})
+
+test('P311 /compact：运行中拒绝（busy），turn 结束后才可压缩', async () => {
+  let release = () => {}
+  const pending = new Promise((resolve) => {
+    release = resolve
+  })
+  const { runtime } = harness({
+    handler: async () => {
+      await pending
+      return textReply('完成')
+    },
+  })
+  const running = runtime.submit('慢慢来')
+  await waitFor(() => runtime.status === 'running', 'turn 进入 running')
+  const result = runtime.compact()
+  assert.equal(result.status, 'busy')
+  release()
+  await running
+  await runtime.whenSettled()
+  assert.equal(runtime.status, 'idle')
+})
+
+test('P311 /compact：未超预算返回 noop，保留原历史', async () => {
+  const { runtime } = harness({ handler: async () => textReply('好') })
+  await runtime.submit('聊一句')
+  await runtime.whenSettled()
+  const before = runtime.history
+  const result = runtime.compact()
+  assert.equal(result.status, 'noop')
+  assert.equal(result.droppedTurns, 0)
+  assert.ok(result.beforeChars > 0)
+  assert.equal(runtime.history, before)
+})
+
+test('P311 /compact：超预算时保留最近 2 轮、输出 before/after 与会话快照同步', async () => {
+  const synced = []
+  const session = {
+    append: async () => null,
+    syncMessages: (messages) => {
+      synced.push(messages)
+    },
+    stop: async () => ({ ok: true }),
+  }
+  const { runtime, events } = harness({
+    handler: async () => textReply('好'),
+    runtimeOptions: { session },
+  })
+  // 3 轮 × 约 9k 字符：总历史超过 24k，压缩应丢掉最旧一轮。
+  for (const prefix of ['a', 'b', 'c']) {
+    await runtime.submit(`${prefix}${'x'.repeat(9000)}`)
+    await runtime.whenSettled()
+  }
+  const beforeMessages = runtime.history.length
+  const beforeChars = runtime.contextUsage().historyChars
+  const result = runtime.compact()
+  assert.equal(result.status, 'compacted')
+  assert.equal(result.keptTurns, 2, '至少保留最近 2 轮')
+  assert.equal(result.droppedTurns, 1, '只丢掉最旧一轮')
+  assert.ok(result.afterChars < result.beforeChars, '压缩后字符数下降')
+  assert.ok(result.beforeTokens > result.afterTokens, '估算 token 也下降')
+  assert.equal(result.keptTurns + result.droppedTurns, 3)
+  assert.ok(runtime.history.length < beforeMessages)
+  assert.equal(runtime.history[0].role, 'user')
+  assert.match(runtime.history[0].content, /^b/, '保留段从第 2 轮开始')
+  assert.ok(runtime.contextUsage().historyChars < beforeChars)
+
+  const compactedEvent = events.find((event) => event.type === 'context_compacted')
+  assert.ok(compactedEvent, 'emit context_compacted')
+  assert.equal(compactedEvent.status, 'compacted')
+  assert.ok(events.some((event) => event.type === 'context_usage' && event.available === true))
+  const lastSynced = synced.at(-1)
+  assert.ok(Array.isArray(lastSynced))
+  assert.ok(
+    lastSynced.length <= runtime.history.length,
+    '会话快照同步的是压缩后的纯对话（刷新后不会把旧轮恢复回来）',
+  )
+  assert.ok(!lastSynced.some((message) => typeof message.content === 'string' && message.content.startsWith('a')),
+    '最旧一轮已从会话快照移除')
+})
