@@ -22,7 +22,7 @@
 
 | # | 要求 | 实现 |
 |---|---|---|
-| 1 | 各处标签页统一 | `bio-ui/styles.ts` 定义共享 `.bio-tab-base` 度量（字号 `--bio-font-md`、内边距、激活色），左栏/底栏/功能区按钮共用该类；右栏沿用 `.bio-tab`。 |
+| 1 | 各处标签页统一 | `bio-ui/styles.ts` 定义共享 `.bio-tab-base` 度量（字号 `--bio-font-md`、内边距、激活色），左栏/底栏/功能区按钮共用该类；右栏沿用 `.bio-tab`。P316 起已进一步统一为单一 `.bio-tab`（见 `docs/p316-tabs-layers.md`），本行保留 P312 当时的记录。 |
 | 2 | 图层内联改名/颜色 | 图层行双击或 ✎ → 行内 `input`；色块 ◐ → 行内 `<input type=color>`；编辑态存 `inlineLayerEdit`，会话 emit 重建 DOM 后原位恢复（不会闪掉），提交走同一条 `updateLayer` undo，不打开对话框。 |
 | 3 | 移除底栏 F2 最大化 | 删除 `shell.ts` 的 F2 监听、`dock.toggleMaximized/isMaximized` 状态与实现、命令栏 F2 文案；F2 不再改变底栏高度（验收前后 230px）。 |
 | 4 | 变换提示对齐 Rhino / 移除移动点 | 移动/复制/旋转/缩放/镜像/阵列提示统一为「选取要…的对象：预选直接执行，否则先进入选择；…」；删除独立的「移动点」命令、动作、对话框与 Ribbon 条目（批量「移动…」保留，命令语义未改）。 |
