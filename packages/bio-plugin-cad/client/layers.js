@@ -1,5 +1,5 @@
 /**
- * 图层面板（P314：**左栏**）。
+ * 图层面板（P314：**左栏**；P316：行内编辑）。
  *
  * 为什么在左栏：AutoCAD / Revit 的图层/对象浏览器都在左侧，右侧留给
  * **选中图元的属性**（`properties.js`）。P314 之前正好反过来——图层在右栏，
@@ -8,12 +8,15 @@
  * 图纸的图层是"跨专业共享"的最小单位：轴网、柱、梁、标注分属不同图层，
  * 各专业按图层取用（§7 "提取规则归专业" 的入口）。面板除显示外还提供：
  *
- *  - 可见性开关（隐藏的层不参与绘制、选择与捕捉）；
- *  - **当前图层**（新图元落到哪一层；点击图层名切换）；
+ *  - 行内 **重命名**（双击图层名，Enter/blur 提交、Esc 取消，错误原地提示）；
+ *  - 行内 **颜色**（点色块弹出小色板，不弹模态框；颜色是会话级显示覆盖，
+ *    因为图纸契约的图层表只有名字——见 `viewport.js` 的 `layerColors`）；
+ *  - 可见性 eye、当前图层（点击图层名或 ◎ 按钮）；
  *  - 新建图层（名称去重，空名/重复名行内报错，不弹原生对话框）。
  *
  * 所有状态都在视口里；本面板只读 `viewport.layers()` 并调它的写方法，
- * 不维护第二份图层表。
+ * 不维护第二份图层表。编辑态存在本面板的闭包里，视口 emit 触发重绘后由
+ * `render()` 原位恢复输入框、光标与滚动位置——用户不会"点一下闪一下"。
  */
 
 /** 图层面板的样式（只使用 token）。 */
@@ -79,10 +82,12 @@ export const DRAFT_LAYERS_STYLES = `
   gap: 2px;
 }
 .bio-cad-layer-row {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: var(--bio-space-2);
-  padding: 3px var(--bio-space-1);
+  gap: var(--bio-space-1);
+  min-width: 0;
+  padding: 2px var(--bio-space-1);
   border: 1px solid transparent;
   border-radius: var(--bio-radius-md);
 }
@@ -93,6 +98,45 @@ export const DRAFT_LAYERS_STYLES = `
   border-color: var(--bio-accent-border);
   background: var(--bio-sel);
 }
+.bio-cad-layer-eye {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--bio-radius-sm);
+  background: transparent;
+  color: var(--bio-muted);
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+.bio-cad-layer-eye:hover {
+  background: var(--bio-control-bg);
+  color: var(--bio-text);
+}
+.bio-cad-layer-eye[aria-pressed="true"] {
+  color: var(--bio-accent-text);
+}
+.bio-cad-layer-swatch {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 1px solid var(--bio-line);
+  border-radius: 3px;
+  background: var(--bio-layer-color, var(--bio-text-dim));
+  cursor: pointer;
+}
+.bio-cad-layer-swatch:hover {
+  border-color: var(--bio-line-hover);
+}
+.bio-cad-layer-swatch.is-color-0 { background: var(--bio-muted); }
+.bio-cad-layer-swatch.is-color-1 { background: var(--bio-accent); }
+.bio-cad-layer-swatch.is-color-2 { background: var(--bio-ok); }
+.bio-cad-layer-swatch.is-color-3 { background: var(--bio-warn); }
+.bio-cad-layer-swatch.is-color-4 { background: var(--bio-error); }
+.bio-cad-layer-swatch.is-color-5 { background: var(--bio-text-dim); }
 .bio-cad-layer-name {
   flex: 1 1 auto;
   min-width: 0;
@@ -101,24 +145,101 @@ export const DRAFT_LAYERS_STYLES = `
   white-space: nowrap;
   cursor: pointer;
 }
+.bio-cad-layer-name-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 22px;
+  padding: 0 var(--bio-space-1);
+  border: 1px solid var(--bio-focus-ring);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-field);
+  color: var(--bio-text);
+  font: inherit;
+}
+.bio-cad-layer-name-input.is-invalid {
+  border-color: var(--bio-error);
+}
 .bio-cad-layer-count {
   flex: 0 0 auto;
   color: var(--bio-muted);
   font-size: var(--bio-font-xs);
 }
-.bio-cad-layer-swatch {
+.bio-cad-layer-current {
   flex: 0 0 auto;
-  width: 10px;
-  height: 10px;
-  border-radius: 2px;
-  background: var(--bio-text-dim);
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--bio-radius-sm);
+  background: transparent;
+  color: var(--bio-muted);
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
 }
-.bio-cad-layer-swatch.is-color-0 { background: var(--bio-muted); }
-.bio-cad-layer-swatch.is-color-1 { background: var(--bio-accent); }
-.bio-cad-layer-swatch.is-color-2 { background: var(--bio-ok); }
-.bio-cad-layer-swatch.is-color-3 { background: var(--bio-warn); }
-.bio-cad-layer-swatch.is-color-4 { background: var(--bio-error); }
-.bio-cad-layer-swatch.is-color-5 { background: var(--bio-text-dim); }
+.bio-cad-layer-current:hover {
+  border-color: var(--bio-line);
+  color: var(--bio-text);
+}
+.bio-cad-layer-current[disabled] {
+  color: var(--bio-accent);
+  cursor: default;
+}
+.bio-cad-layer-error {
+  margin: 0;
+  padding: 0 var(--bio-space-1) 2px 26px;
+  color: var(--bio-error-text);
+  font-size: var(--bio-font-xs);
+}
+.bio-cad-layer-error[hidden] {
+  display: none;
+}
+.bio-cad-layer-palette {
+  position: absolute;
+  z-index: 6;
+  top: calc(100% - 2px);
+  left: 20px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  width: 138px;
+  padding: 6px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-md);
+  background: var(--bio-field);
+  box-shadow: 0 6px 18px var(--bio-shadow-strong);
+}
+.bio-cad-layer-palette.is-up {
+  top: auto;
+  bottom: calc(100% - 2px);
+}
+.bio-cad-palette-swatch {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--bio-line);
+  border-radius: 3px;
+  background: var(--bio-swatch-color, var(--bio-text-dim));
+  cursor: pointer;
+}
+.bio-cad-palette-swatch:hover {
+  border-color: var(--bio-accent-border);
+}
+.bio-cad-palette-custom {
+  width: 100%;
+  height: 22px;
+  margin-top: 3px;
+  padding: 0;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-control-bg);
+  cursor: pointer;
+}
+.bio-cad-palette-label {
+  width: 100%;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+}
 .bio-cad-layers-note {
   margin: 0;
   color: var(--bio-muted);
@@ -145,6 +266,16 @@ export const DRAFT_LAYERS_STYLES = `
 export function layerColorIndex(index) {
   return ((index % 6) + 6) % 6
 }
+
+/** 色板预设：读当前主题的 token 值（不写死色值，深浅色自动跟随）。 */
+const PALETTE_TOKENS = [
+  ['--bio-accent', '强调'],
+  ['--bio-ok', '绿'],
+  ['--bio-warn', '黄'],
+  ['--bio-error', '红'],
+  ['--bio-text-dim', '深灰'],
+  ['--bio-muted', '灰'],
+]
 
 /**
  * 建图层面板。
@@ -185,22 +316,77 @@ export function createDraftLayersPanel(api = null) {
       const note = document.createElement('p')
       note.className = 'bio-cad-layers-note'
       note.textContent =
-        '点击图层名设为当前图层（新图元落到该层）；勾选框控制可见性。' +
-        '各专业按图层取用自己关心的部分——这是"提取规则归专业"的入口。'
+        '双击图层名重命名（Enter 提交、Esc 取消）；点色块改显示色；' +
+        '点击图层名或 ◎ 设为当前图层。各专业按图层取用自己关心的部分——' +
+        '这是"提取规则归专业"的入口。'
       root.append(drawingBox, createRow, errorLine, listBox, note)
       container.append(root)
 
+      /**
+       * 行内编辑态。`kind: 'name' | 'color'`；`error` 非空时在行下原地提示。
+       * 放在闭包里而不是 DOM 上：视口 emit 会整体重绘，编辑框必须能原位重建。
+       */
+      let editing = null
+      /** 编辑控件是否已在 DOM 里：编辑期间外部 emit 不整体重绘（防止输入框被冲掉）。 */
+      let editRendered = false
       const viewport = () => globalThis.window?.__draftViewportApi ?? null
-      const showError = (message) => {
+      const showCreateError = (message) => {
         errorLine.hidden = message === null
         errorLine.textContent = message ?? ''
       }
+      const tokenValue = (name) => {
+        try {
+          const value = globalThis.getComputedStyle?.(root)?.getPropertyValue(name)?.trim() ?? ''
+          return value
+        } catch {
+          return ''
+        }
+      }
+      const layerRow = (name) => listBox.querySelector(`[data-layer="${cssEscape(name)}"]`)
+      const cssEscape = (value) =>
+        typeof globalThis.CSS?.escape === 'function'
+          ? globalThis.CSS.escape(value)
+          : String(value).replace(/["\\]/g, '\\$&')
+
+      /** 在**当前 DOM** 上原地显示编辑错误：不重绘，输入框与光标都留着。 */
+      const showInlineError = (message) => {
+        if (editing === null) return
+        editing.error = message
+        const row = layerRow(editing.name)
+        if (row === null) return
+        // 错误行是列表里的独立元素（行内放不下整句错误），不是行的子节点。
+        const error = [...listBox.querySelectorAll('[data-layer-inline-error]')].find(
+          (element) => element.dataset.layerErrorFor === editing.name,
+        )
+        if (error !== undefined) {
+          error.hidden = false
+          error.textContent = message
+        }
+        const inputEl = row.querySelector('[data-layer-inline-name]')
+        if (inputEl !== null) inputEl.classList.add('is-invalid')
+      }
+
+      const clearEditing = () => {
+        editing = null
+        editRendered = false
+        for (const stale of listBox.querySelectorAll('[data-layer-inline-error]')) {
+          stale.hidden = true
+          stale.textContent = ''
+        }
+      }
+
+      /** 结束编辑并重绘一次（成功/取消/外点关闭共用）。 */
+      const endEditing = () => {
+        clearEditing()
+        render()
+      }
 
       const render = () => {
-        drawingBox.textContent = ''
-        listBox.textContent = ''
+        if (editing !== null && editRendered) return
         const view = viewport()
         if (view === null || typeof view.layers !== 'function') {
+          drawingBox.textContent = ''
+          listBox.textContent = ''
           const waiting = document.createElement('p')
           waiting.className = 'bio-cad-layers-note'
           waiting.textContent = '等待图纸…'
@@ -209,6 +395,14 @@ export function createDraftLayersPanel(api = null) {
         }
         const state = view.layers()
         if (state === null || typeof state !== 'object') return
+        // 重绘前记住滚动位置：编辑提交/外部刷新后图层行不"跳回顶部"。
+        // 面板自身不一定滚动（左栏槽位 body 也可能承担滚动），两处都记。
+        const scrollTop = root.scrollTop
+        const parentScrollTop = root.parentElement?.scrollTop ?? 0
+        const selectionStart = editing?.selectionStart ?? null
+        const selectionEnd = editing?.selectionEnd ?? null
+        drawingBox.textContent = ''
+        listBox.textContent = ''
         if (state.drawing !== null && state.drawing !== undefined) {
           const dl = document.createElement('dl')
           dl.className = 'bio-cad-layers-dl'
@@ -229,30 +423,171 @@ export function createDraftLayersPanel(api = null) {
           drawingBox.append(dl)
         }
         state.layers.forEach((layer, index) => {
+          const isCurrent = layer.name === state.currentLayer || layer.current === true
           const row = document.createElement('div')
-          row.className = `bio-cad-layer-row${layer.name === state.currentLayer ? ' is-current' : ''}`
+          row.className = `bio-cad-layer-row${isCurrent ? ' is-current' : ''}`
           row.dataset.layer = layer.name
-          const checkbox = document.createElement('input')
-          checkbox.type = 'checkbox'
-          checkbox.checked = layer.visible !== false
-          checkbox.title = '显示/隐藏图层'
-          checkbox.addEventListener('change', () => {
-            view.setLayerVisible?.(layer.name, checkbox.checked)
+          row.dataset.layerName = layer.name
+
+          const eye = document.createElement('button')
+          eye.type = 'button'
+          eye.className = 'bio-cad-layer-eye'
+          eye.setAttribute('data-layer-toggle', 'visible')
+          eye.setAttribute('aria-pressed', layer.visible !== false ? 'true' : 'false')
+          eye.setAttribute('aria-label', layer.visible !== false ? '隐藏图层' : '显示图层')
+          eye.title = layer.visible !== false ? '隐藏图层' : '显示图层'
+          eye.textContent = layer.visible !== false ? '◉' : '○'
+          eye.addEventListener('click', () => {
+            view.setLayerVisible?.(layer.name, layer.visible === false)
           })
-          const swatch = document.createElement('span')
-          swatch.className = `bio-cad-layer-swatch is-color-${layerColorIndex(index)}`
+
+          const swatch = document.createElement('button')
+          swatch.type = 'button'
+          swatch.className = 'bio-cad-layer-swatch'
+          swatch.setAttribute('data-layer-action', 'color')
+          swatch.title = `${layer.name}（点击改显示色）`
+          if (typeof layer.color === 'string' && layer.color !== '') {
+            swatch.style.setProperty('--bio-layer-color', layer.color)
+          } else {
+            swatch.classList.add(`is-color-${layerColorIndex(index)}`)
+          }
+          swatch.addEventListener('click', (event) => {
+            event.stopPropagation()
+            if (editing !== null) clearEditing()
+            editRendered = false
+            editing = { kind: 'color', name: layer.name, draft: '', error: null }
+            render()
+          })
+
           const name = document.createElement('span')
           name.className = 'bio-cad-layer-name'
+          name.dataset.layerNameText = ''
           name.textContent = layer.name
-          name.title = `${layer.name}（点击设为当前图层）`
+          name.title = `${layer.name}（单击设为当前图层，双击重命名）`
           name.addEventListener('click', () => {
+            if (editing !== null) return
             view.setCurrentLayer?.(layer.name)
           })
+          name.addEventListener('dblclick', (event) => {
+            event.preventDefault()
+            if (editing !== null) clearEditing()
+            editRendered = false
+            editing = { kind: 'name', name: layer.name, draft: layer.name, error: null }
+            render()
+          })
+
           const count = document.createElement('span')
           count.className = 'bio-cad-layer-count'
           count.textContent = String(layer.count ?? 0)
-          row.append(checkbox, swatch, name, count)
+
+          const current = document.createElement('button')
+          current.type = 'button'
+          current.className = 'bio-cad-layer-current'
+          current.setAttribute('data-layer-action', 'current')
+          current.setAttribute('aria-label', isCurrent ? '当前图层' : '设为当前图层')
+          current.title = isCurrent ? '当前图层' : '设为当前图层'
+          current.textContent = '◎'
+          current.disabled = isCurrent
+          current.addEventListener('click', () => {
+            view.setCurrentLayer?.(layer.name)
+          })
+
+          row.append(eye, swatch, name, count, current)
           listBox.append(row)
+
+          const error = document.createElement('p')
+          error.className = 'bio-cad-layer-error'
+          error.setAttribute('data-layer-inline-error', layer.name)
+          error.setAttribute('data-layer-error-for', layer.name)
+          error.hidden = true
+          listBox.append(error)
+
+          if (editing !== null && editing.name === layer.name && editing.kind === 'name') {
+            row.classList.add('is-editing')
+            const nameInput = document.createElement('input')
+            nameInput.type = 'text'
+            nameInput.className = 'bio-cad-layer-name-input'
+            nameInput.setAttribute('data-layer-inline-name', layer.name)
+            nameInput.value = editing.draft
+            if (editing.error !== null) {
+              nameInput.classList.add('is-invalid')
+              error.hidden = false
+              error.textContent = editing.error
+            }
+            nameInput.addEventListener('input', () => {
+              editing.draft = nameInput.value
+              editing.selectionStart = nameInput.selectionStart
+              editing.selectionEnd = nameInput.selectionEnd
+            })
+            nameInput.addEventListener('keydown', (event) => {
+              event.stopPropagation()
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                commitRename(nameInput.value)
+              } else if (event.key === 'Escape') {
+                event.preventDefault()
+                endEditing()
+              }
+            })
+            nameInput.addEventListener('blur', () => commitRename(nameInput.value))
+            name.replaceWith(nameInput)
+            // 重绘后恢复光标：优先用用户最后一次选择，否则全选方便直接改名。
+            const start = selectionStart ?? 0
+            const end = selectionEnd ?? editing.draft.length
+            queueMicrotask(() => {
+              if (editing === null || editing.name !== layer.name) return
+              nameInput.focus()
+              try {
+                nameInput.setSelectionRange(start, end)
+              } catch {
+                // 旧环境不支持 setSelectionRange；不影响提交。
+              }
+            })
+          }
+
+          if (editing !== null && editing.name === layer.name && editing.kind === 'color') {
+            const palette = document.createElement('div')
+            palette.className = 'bio-cad-layer-palette'
+            palette.setAttribute('data-layer-palette', '')
+            // 靠底部的行向上弹，避免被面板的 overflow 裁掉。
+            if (index >= state.layers.length - 2) palette.classList.add('is-up')
+            for (const [token, label] of PALETTE_TOKENS) {
+              const color = tokenValue(token)
+              if (color === '') continue
+              const option = document.createElement('button')
+              option.type = 'button'
+              option.className = 'bio-cad-palette-swatch'
+              option.title = label
+              option.setAttribute('aria-label', `${label}（${color}）`)
+              option.style.setProperty('--bio-swatch-color', color)
+              option.addEventListener('click', () => commitColor(color))
+              palette.append(option)
+            }
+            const label = document.createElement('span')
+            label.className = 'bio-cad-palette-label'
+            label.textContent = '自定义颜色'
+            const custom = document.createElement('input')
+            custom.type = 'color'
+            custom.className = 'bio-cad-palette-custom'
+            custom.setAttribute('data-layer-inline-color', layer.name)
+            custom.title = '选择图层显示色'
+            const fallback = typeof layer.color === 'string' && layer.color !== '' ? layer.color : tokenValue('--bio-accent')
+            if (/^#[0-9a-fA-F]{6}$/.test(fallback)) custom.value = fallback
+            custom.addEventListener('change', () => commitColor(custom.value))
+            custom.addEventListener('keydown', (event) => {
+              event.stopPropagation()
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                endEditing()
+              }
+            })
+            palette.append(label, custom)
+            row.append(palette)
+            if (editing.error !== null) {
+              error.hidden = false
+              error.textContent = editing.error
+            }
+          }
         })
         if (state.layers.length === 0) {
           const empty = document.createElement('p')
@@ -260,25 +595,79 @@ export function createDraftLayersPanel(api = null) {
           empty.textContent = '还没有图层。新建一个图层开始画图。'
           listBox.append(empty)
         }
+        root.scrollTop = scrollTop
+        if (root.parentElement !== null && root.parentElement !== undefined) {
+          root.parentElement.scrollTop = parentScrollTop
+        }
+        editRendered = editing !== null
+      }
+
+      /** 提交重命名：校验失败只改原地提示，不调视口、不写文档。 */
+      const commitRename = (value) => {
+        if (editing === null || editing.kind !== 'name') return
+        const name = typeof value === 'string' ? value.trim() : ''
+        if (name === editing.name) {
+          endEditing()
+          return
+        }
+        const view = viewport()
+        if (view === null) {
+          showInlineError('图纸视口尚未就绪')
+          return
+        }
+        if (name === '') {
+          showInlineError('图层名不能为空')
+          return
+        }
+        if (name.length > 64) {
+          showInlineError('图层名最多 64 个字符')
+          return
+        }
+        if (typeof view.renameLayer !== 'function') {
+          showInlineError('当前视口不支持重命名图层')
+          return
+        }
+        const result = view.renameLayer(editing.name, name)
+        if (result?.ok !== true) {
+          showInlineError(result?.message ?? '重命名图层失败')
+          return
+        }
+        endEditing()
+      }
+
+      /** 提交颜色：失败原地提示；颜色是会话级显示覆盖，不写文档。 */
+      const commitColor = (color) => {
+        if (editing === null || editing.kind !== 'color') return
+        const view = viewport()
+        if (view === null || typeof view.setLayerColor !== 'function') {
+          showInlineError('当前视口不支持改图层颜色')
+          return
+        }
+        const result = view.setLayerColor(editing.name, color)
+        if (result?.ok !== true) {
+          showInlineError(result?.message ?? '修改图层颜色失败')
+          return
+        }
+        endEditing()
       }
 
       const createFromInput = () => {
         const view = viewport()
         if (view === null) {
-          showError('图纸视口尚未就绪：请先打开一张图纸')
+          showCreateError('图纸视口尚未就绪：请先打开一张图纸')
           return
         }
         const name = input.value.trim()
         if (name === '') {
-          showError('图层名不能为空')
+          showCreateError('图层名不能为空')
           return
         }
         const result = view.createLayer?.(name)
         if (result?.ok === false) {
-          showError(result.message ?? '新建图层失败')
+          showCreateError(result.message ?? '新建图层失败')
           return
         }
-        showError(null)
+        showCreateError(null)
         input.value = ''
         render()
       }
@@ -290,10 +679,29 @@ export function createDraftLayersPanel(api = null) {
         }
       })
 
+      /** 色板外点 / Esc 关闭；重命名由输入框自己的 blur/Esc 处理。 */
+      const onDocumentPointerDown = (event) => {
+        if (editing === null || editing.kind !== 'color') return
+        const target = event.target
+        const inside =
+          typeof target?.closest === 'function'
+            ? target.closest('[data-layer-palette],[data-layer-action="color"]')
+            : null
+        if (inside !== null && inside !== undefined) return
+        endEditing()
+      }
+      const onDocumentKeyDown = (event) => {
+        if (event.key !== 'Escape' || editing === null || editing.kind !== 'color') return
+        event.preventDefault()
+        endEditing()
+      }
+
       const onState = () => render()
       globalThis.window?.addEventListener('bio:draft-state-change', onState)
       globalThis.window?.addEventListener('bio:draft-loaded', onState)
       globalThis.window?.addEventListener('bio:draft-layers-change', onState)
+      root.ownerDocument?.addEventListener('pointerdown', onDocumentPointerDown, true)
+      root.ownerDocument?.addEventListener('keydown', onDocumentKeyDown, true)
 
       render()
 
@@ -301,6 +709,8 @@ export function createDraftLayersPanel(api = null) {
         globalThis.window?.removeEventListener('bio:draft-state-change', onState)
         globalThis.window?.removeEventListener('bio:draft-loaded', onState)
         globalThis.window?.removeEventListener('bio:draft-layers-change', onState)
+        root.ownerDocument?.removeEventListener('pointerdown', onDocumentPointerDown, true)
+        root.ownerDocument?.removeEventListener('keydown', onDocumentKeyDown, true)
         root.remove()
       }
     },
