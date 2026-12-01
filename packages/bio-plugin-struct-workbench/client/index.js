@@ -114,23 +114,18 @@ const SECTION_ICON =
   '<path d="M4 6h16v12H4zM4 12h16M8 6v6"/></svg>'
 
 /**
- * 定义类命令的**函数式标题**：把当前文档里的定义数量标在按钮上。
+ * 定义类命令的标题。
  *
- * 用函数而不是字符串，是因为数量会随编辑变化：字符串标题只在注册时拍一张快照，
- * 改完定义要重注册才能看到新数；函数标题由 `shell.ribbon.refresh()` 重新求值
- * （app.js 在 `struct/document-changed` 时已经调用它）。
+ * P313 用户裁决：**Ribbon 按钮文字不带数量**（`材料（3）` 这种计数会让
+ * 按钮宽度随文档内容跳动，且"定义了几条"不是按钮要回答的问题）。所以标题
+ * 只是函数式取词条；函数保留是为了切语言后 `ribbon.refresh()` 能重新求值，
+ * 不需要重注册。
  *
- * 没有文档 / 数据源没连上时退化为不带计数的文字：读不到就显示"材料…"，
- * 不编造一个 0。
+ * @param {string} labelKey i18n key（例如 `workbench.define.material`）
+ * @returns {() => string}
  */
-function definitionTitle(labelKey, collection) {
-  return () => {
-    const document = store.state.document
-    const list = document === null || document === undefined ? undefined : document[collection]
-    // 文案在**渲染时**取词条：标题函数被 ribbon.refresh() 重新调用时语言已切换。
-    if (!Array.isArray(list)) return t(labelKey)
-    return t('workbench.define.with-count', { label: t(labelKey), count: list.length })
-  }
+function definitionTitle(labelKey) {
+  return () => t(labelKey)
 }
 
 /**
@@ -178,6 +173,14 @@ function registerDefinitionCommands(api, source, disposers) {
     '当前宿主没有提供时程函数编辑接口（缺 /api/struct/definitions/time-function），请在宿主桥接该端点。'
   const missingMassSourceReason =
     '当前宿主没有提供质量源编辑接口（缺 /api/struct/definitions/mass-source），请在宿主桥接该端点。'
+  // 反应谱没有独立的"命名谱定义"端点：谱数据与组合方式写在反应谱工况里。
+  // 因此入口是工况对话框（`defaultType` 预设），需要的是工况编辑能力。
+  const canEditResponseSpectrum = () =>
+    source !== undefined &&
+    typeof source.document === 'function' &&
+    typeof source.saveCase === 'function'
+  const missingResponseSpectrumReason =
+    '当前宿主没有提供工况编辑接口（缺 /api/struct/load-cases）；反应谱定义写在反应谱工况里，无法打开编辑器。'
 
   const commands = [
     {
@@ -247,6 +250,42 @@ function registerDefinitionCommands(api, source, disposers) {
         } catch (error) {
           api.notify?.(
             `质量源窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            'error',
+          )
+        }
+      },
+    },
+    {
+      // P313：定义页独立「反应谱」分组，位置在质量源（25）与时程函数（30）
+      // 之间（order 27）。平台没有命名谱库；按钮打开**反应谱工况**编辑器
+      // （类型预设 response-spectrum），谱点列 / 模态工况 / 组合方式都在那里。
+      // 宿主缺工况保存端点时禁用并给出可操作原因，不弹一个保存必失败的窗口。
+      id: 'struct.define.response-spectrum',
+      title: definitionTitle('workbench.define.response-spectrum'),
+      tab: 'define',
+      group: 'response-spectrum',
+      groupLabel: () => t('workbench.group.response-spectrum'),
+      order: 27,
+      icon: SECTION_ICON,
+      hint: t('workbench.define.response-spectrum.hint'),
+      enabled: canEditResponseSpectrum,
+      disabledReason: () => missingResponseSpectrumReason,
+      run() {
+        if (!guardModelEdit(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
+          return
+        }
+        try {
+          openCaseDialog(api, {
+            source,
+            defaultType: 'response-spectrum',
+            onSaved: () => store.refresh(),
+            selectedMemberIds: Array.isArray(store.state.selectionSet?.members)
+              ? store.state.selectionSet.members
+              : [],
+          })
+        } catch (error) {
+          api.notify?.(
+            `反应谱工况窗口打不开：${error instanceof Error ? error.message : String(error)}`,
             'error',
           )
         }
@@ -443,7 +482,9 @@ function registerGenerateCommand(api, source, disposers) {
         tab: 'model',
         group: 'generate',
         groupLabel: () => t('workbench.group.generate'),
-        order: 30,
+        // P313 建模页组序：编辑 5 → 工作平面 10 → 轴网 20 → 节点与支座 30 →
+        // 框架构件 40 → 面构件 41 → 变换 50 → 编组 60。
+        order: 20,
         size: 'large',
         icon,
         run: () => {

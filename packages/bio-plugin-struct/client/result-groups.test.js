@@ -83,7 +83,6 @@ test('结果页分组：四个物理量组 id 与成员集合', () => {
   assert.equal(grouped.names.includes('display'), false)
 
   assert.deepEqual(new Set(grouped.ids('deformation')), new Set([
-    'struct.result.none',
     'struct.result.deformation',
     'struct.result.mode',
     'struct.result.mode-order',
@@ -131,8 +130,8 @@ test('结果页分组顺序：变形与模态 → 内力 → 应力 → 框架�
   const grouped = groupOf(resultCommands())
   assert.deepEqual(grouped.names, ['deformation', 'internal-force', 'stress', 'frame-stress', 'output'])
   const ranks = grouped.names.map((name) => grouped.rank(name))
-  // 变形与模态组现在从「原始模型」的 order 9 起（变形是 10）。
-  assert.deepEqual(ranks, [9, 20, 30, 31, 40])
+  // P313 删除「原始」后，变形与模态组从「变形」的 order 10 起。
+  assert.deepEqual(ranks, [10, 20, 30, 31, 40])
   // 组序必须严格递增；相等/逆序都会让功能区换位置。
   assert.deepEqual(ranks, [...ranks].sort((a, b) => a - b))
   assert.equal(new Set(ranks).size, ranks.length, '组最小 order 不能相同')

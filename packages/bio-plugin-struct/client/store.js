@@ -337,12 +337,20 @@ export const store = {
    */
   showUndeformed: false,
   /**
-   * 显示模式：`'wire'` 点线（默认）/ `'solid'` 实体。
+   * 显示模式：`'wire'` 点线（默认）/ `'solid'` 实体 / `'hidden'` 隐藏。
    *
    * 默认 `wire` 是用户裁决：只画节点和构件的点线，不画实体截面形状。
-   * `solid` 保留原来的实体盒 + 板棱柱画法，属于可选项。
+   * `solid` 保留原来的实体盒 + 板棱柱画法；`hidden`（P313）连框架线段也
+   * 不画，结点是否显示由 `showNodes` 独立决定。
    */
   displayMode: storedDisplay.displayMode,
+  /**
+   * 点显示开关（P313）：`true`（默认）画结点、`false` 隐藏结点。
+   *
+   * 与 `displayMode` 独立：框架隐藏时结点仍可单独显示，反之亦然。属于本地
+   * 显示偏好，不进文档、不参与求解。
+   */
+  showNodes: storedDisplay.showNodes,
   /**
    * 面的独立显示模式（P157）：`'wire'` 线框（默认）/ `'filled'` 填充 /
    * `'hidden'` 隐藏。
@@ -1201,16 +1209,28 @@ export const store = {
    * 构件的线框没有任何意义。
    */
   setDisplayMode(mode) {
-    if (mode !== 'wire' && mode !== 'solid') return
+    if (mode !== 'wire' && mode !== 'solid' && mode !== 'hidden') return
     if (this.displayMode === mode) return
     this.displayMode = mode
     this.persistDisplay()
     this.emit()
   },
 
-  /** `M` 快捷键：点线 ⇄ 实体。 */
+  /**
+   * `M` 快捷键：点线 ⇄ 实体（不进入「隐藏」——隐藏是显式选择，快捷键不该
+   * 把模型变没；当前处于隐藏时按 M 回到点线，保证按键总有可见反馈）。
+   */
   toggleDisplayMode() {
     this.setDisplayMode(this.displayMode === 'wire' ? 'solid' : 'wire')
+  },
+
+  /** 点显示开关（P313）：非法输入按布尔化处理，同值不 emit。 */
+  setShowNodes(value) {
+    const next = Boolean(value)
+    if (this.showNodes === next) return
+    this.showNodes = next
+    this.persistDisplay()
+    this.emit()
   },
 
   /**
@@ -1383,6 +1403,7 @@ export const store = {
   persistDisplay() {
     displayPersistence.save({
       displayMode: this.displayMode,
+      showNodes: this.showNodes,
       surfaceDisplayMode: this.surfaceDisplayMode,
       showPointLoads: this.showPointLoads,
       showFrameLoads: this.showFrameLoads,

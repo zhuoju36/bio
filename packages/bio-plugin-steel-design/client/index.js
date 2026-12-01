@@ -76,7 +76,10 @@ export default {
       api.shell.registerRibbonTab({
         id: STEEL_TAB_ID,
         title: '钢结构',
-        order: 95,
+        // P313：钢结构页签排到**所有页签最后**。平台页签最大 order = 80，
+        // CAD 插件自己的页签落在 15–90；取一个远大于它们的槽位，换 profile
+        // 时也不会被别的插件页签挤到前面。
+        order: 1000,
         empty: {
           title: '暂无钢结构命令',
           hint: '请先装配 bio-plugin-steel-design 并在其首选项里设置设计参数。',
@@ -88,9 +91,11 @@ export default {
     }
     command({
       id: 'steel.preferences',
-      title: '首选项…',
+      title: '首选项',
       group: 'steel-settings',
       groupLabel: '设计参数',
+      // 组序 = 组内最小 order（bio-ui `orderedGroups`）。三组显式分段：
+      // 设计参数 10s → 设计 40s → 结果 50s，不靠 group id 的字母序。
       order: 10,
       size: 'large',
       icon: ICON_PREFERENCES,
@@ -103,9 +108,9 @@ export default {
     })
     command({
       id: 'steel.groups',
-      title: '设计组…',
+      title: '设计组',
       group: 'steel-settings',
-      order: 20,
+      order: 11,
       size: 'large',
       icon: ICON_GROUP,
       hint: '组名 + 构件集合 + 组级覆盖项（一个构件只属于一个组）',
@@ -117,9 +122,9 @@ export default {
     })
     command({
       id: 'steel.overrides',
-      title: '构件覆盖项…',
+      title: '构件覆盖项',
       group: 'steel-settings',
-      order: 30,
+      order: 12,
       size: 'large',
       icon: ICON_OVERRIDE,
       hint: 'K/L、Cb/Cm、β、截面分类、设计截面、抗震等级、D/C 限值（优先级最高）',
@@ -134,7 +139,7 @@ export default {
       title: '运行验算',
       group: 'steel-design',
       groupLabel: '设计',
-      order: 10,
+      order: 40,
       size: 'large',
       icon: ICON_RUN,
       hint: '用户点击触发；读最近一次成功求解结果，不做求解',
@@ -149,7 +154,7 @@ export default {
       title: '结果表',
       group: 'steel-results',
       groupLabel: '结果',
-      order: 10,
+      order: 50,
       size: 'large',
       icon: ICON_RESULT,
       hint: '构件/站/组合/N/Mx/My/D-C/控制判据/条文',
@@ -159,7 +164,7 @@ export default {
       id: 'steel.cloud',
       title: 'D/C 云图',
       group: 'steel-results',
-      order: 20,
+      order: 51,
       size: 'large',
       icon: ICON_CLOUD,
       hint: '按构件控制 D/C 着色的立面/平面投影（宽对话框）',
@@ -167,9 +172,9 @@ export default {
     })
     command({
       id: 'steel.export',
-      title: '导出报告…',
+      title: '导出报告',
       group: 'steel-results',
-      order: 30,
+      order: 52,
       size: 'small',
       icon: ICON_EXPORT,
       hint: 'CSV / Markdown / HTML（含依据、限制、逐站结果）',
@@ -183,7 +188,7 @@ export default {
       id: 'steel.limits',
       title: '范围与限制',
       group: 'steel-results',
-      order: 40,
+      order: 53,
       size: 'small',
       icon: ICON_LIMITS,
       hint: '首版支持/不适用清单；运行验算后也可在结果对话框「体系/限制」查看',

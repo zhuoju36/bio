@@ -118,3 +118,19 @@ test('store.setColorMode：白名单、同值 / 非法值不 emit、旧开关等
     store.setColorMode(original)
   }
 })
+
+test('显示偏好（P313）：框架隐藏三态 + 点显示开关往返，坏值回落默认', () => {
+  assert.equal(DEFAULT_DISPLAY_SETTINGS.showNodes, true, '默认显示结点')
+  for (const mode of ['wire', 'solid', 'hidden']) {
+    assert.equal(normalizeDisplaySettings({ displayMode: mode }).displayMode, mode)
+  }
+  assert.equal(normalizeDisplaySettings({ displayMode: 'shaded' }).displayMode, 'wire')
+  assert.equal(normalizeDisplaySettings({ showNodes: false }).showNodes, false)
+  assert.equal(normalizeDisplaySettings({ showNodes: 'no' }).showNodes, true, '非布尔回落默认')
+  const storage = memoryStorage()
+  const persistence = createDisplayPersistence(storage)
+  persistence.save({ ...normalizeDisplaySettings({}), displayMode: 'hidden', showNodes: false })
+  const loaded = persistence.load()
+  assert.equal(loaded.displayMode, 'hidden')
+  assert.equal(loaded.showNodes, false)
+})

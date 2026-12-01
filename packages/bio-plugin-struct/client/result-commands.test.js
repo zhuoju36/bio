@@ -112,9 +112,10 @@ test('requestTableTab：监听器把 handled 置 true 才算切换成功', () =>
 test('结果表 / 报告占位：id / tab / group / order 与结果页布局一致', () => {
   const commands = createResultCommands({ store: createStore() })
   const byId = new Map(commands.map((command) => [command.id, command]))
-  // 13 个视图（框架应力拆成 4 个分量按钮）+ 放大/着色/原始构形 3 个命令 +
-  // 结果表 + 报告占位。视图命令本身在 view-commands.test.js。
-  assert.equal(byId.size, 18)
+  // 12 个视图（框架应力拆成 4 个分量按钮；P313 不再有「原始」）+
+  // 放大/着色/原始构形 3 个命令 + 结果表 + 报告占位。视图命令本身在
+  // view-commands.test.js。
+  assert.equal(byId.size, 17)
 
   const table = byId.get('struct.result.table')
   assert.ok(table !== undefined)
@@ -194,33 +195,38 @@ test('注册器：切结果视图只 refresh（勾选态就地换槽），标题
     label: '「结果」',
   })
   registrar.sync()
-  assert.equal(commands.size, 18)
-  assert.equal(calls.filter((call) => call.startsWith('register:')).length, 18)
+  assert.equal(commands.size, 17)
+  assert.equal(calls.filter((call) => call.startsWith('register:')).length, 17)
   assert.equal(titleOf(commands.get('struct.result.deformation')), '变形')
   assert.equal(checkedOf(commands.get('struct.result.deformation')), true)
 
   // 状态没变：重复 sync 不重建，也不刷新。
   registrar.sync()
-  assert.equal(calls.filter((call) => call.startsWith('register:')).length, 18)
+  assert.equal(calls.filter((call) => call.startsWith('register:')).length, 17)
   assert.equal(refreshes.length, 0)
 
   // 切到弯矩 M_z：勾选态转移，但**标题全部不变** → 一条都不重注册；
   // 只调用一次 ribbon.refresh() 让功能区就地更新勾选槽（不重建按钮 = 不位移）。
   store.resultView = 'momentZ'
   registrar.sync()
-  assert.deepEqual(calls.slice(18), [], '切视图不应注销/重注册任何命令')
+  assert.deepEqual(calls.slice(17), [], '切视图不应注销/重注册任何命令')
   assert.equal(refreshes.length, 1)
   assert.equal(checkedOf(commands.get('struct.result.moment-mz')), true)
   assert.equal(checkedOf(commands.get('struct.result.deformation')), false)
   assert.equal(titleOf(commands.get('struct.result.moment-mz')), '弯矩 M_z')
   assert.equal(titleOf(commands.get('struct.result.deformation')), '变形')
 
-  // 切到没有关联表格的视图（none）同样只 refresh。
+  // 切到原始模型（none）同样只 refresh：P313 没有「原始」按钮，因此
+  // 没有任何命令被勾选（状态仍合法，由「还原视图」进入）。
   store.resultView = 'none'
   registrar.sync()
-  assert.deepEqual(calls.slice(18), [])
+  assert.deepEqual(calls.slice(17), [])
   assert.equal(refreshes.length, 2)
-  assert.equal(checkedOf(commands.get('struct.result.none')), true)
+  assert.equal(
+    [...commands.values()].some((command) => checkedOf(command) === true),
+    false,
+    'none 视图不应勾选任何结果按钮',
+  )
 
   registrar.dispose()
   assert.equal(commands.size, 0)

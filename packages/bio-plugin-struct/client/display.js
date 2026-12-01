@@ -19,18 +19,23 @@
 import { distance, isVec3 } from './geometry.js'
 import { surfaceDisplayPath } from './surface-display.js'
 
-/** 允许的显示模式；顺序即视图菜单里的顺序（点线在前 = 默认）。 */
-export const DISPLAY_MODES = Object.freeze(['wire', 'solid'])
+/**
+ * 允许的显示模式；顺序即视图菜单里的顺序（点线在前 = 默认）。
+ *
+ * P313 增加 `hidden`：框架显示组的「隐藏」——构件图元一条不建，与面的
+ * `hidden` 同一语义（数据仍在，只是不画/不拾取）。
+ */
+export const DISPLAY_MODES = Object.freeze(['wire', 'solid', 'hidden'])
 
 /** 默认显示模式：用户裁决"默认只需要用点和线显示节点和构件"。 */
 export const DEFAULT_DISPLAY_MODE = 'wire'
 
 /** 显示模式的界面名（菜单 / 图例共用一份文案）。 */
-export const DISPLAY_MODE_LABELS = Object.freeze({ wire: '点线', solid: '实体' })
+export const DISPLAY_MODE_LABELS = Object.freeze({ wire: '点线', solid: '实体', hidden: '隐藏' })
 
 /** `value` 是否是合法显示模式。 */
 export function isDisplayMode(value) {
-  return value === 'wire' || value === 'solid'
+  return value === 'wire' || value === 'solid' || value === 'hidden'
 }
 
 /**
@@ -38,10 +43,12 @@ export function isDisplayMode(value) {
  * 因为一个坏偏好去建 10 万份逐构件实体几何）。
  *
  * @param {unknown} mode
- * @returns {'wire'|'solid'}
+ * @returns {'wire'|'solid'|'hidden'}
  */
 export function displayPath(mode) {
-  return mode === 'solid' ? 'solid' : 'wire'
+  if (mode === 'solid') return 'solid'
+  if (mode === 'hidden') return 'hidden'
+  return 'wire'
 }
 
 /** 构件是不是能画成一条线（与 `wire.js` 的过滤判据一致，用来数被跳过的构件）。 */
@@ -251,7 +258,7 @@ export function buildSurfaceDisplay(input, builders) {
  *   wirePlates?: (plates: readonly object[], options: object) => object|null,
  * }} builders 真实实现由视口注入；测试用计数替身
  * @returns {{
- *   path: 'wire'|'solid',
+ *   path: 'wire'|'solid'|'hidden',
  *   surfacePath: 'wire'|'filled'|'hidden',
  *   memberObjects: object[], plateObjects: object[], inactiveObjects: object[],
  *   wire: {members:object|null, nodes:object|null, plates:object|null},
@@ -332,7 +339,7 @@ export function buildModelDisplay(input, builders) {
     groupColors,
   }
 
-  if (path === 'wire') {
+  if (path === 'wire' || path === 'hidden') {
     const memberDescriptors = []
     for (const visual of visuals) {
       const member = visual !== null && typeof visual === 'object' ? visual.member : null
@@ -350,6 +357,8 @@ export function buildModelDisplay(input, builders) {
         result.hidden += 1
         continue
       }
+      // 框架「隐藏」：构件线段一条不建（面在上面已单独收集，仍按面显示模式画）。
+      if (path === 'hidden') continue
       const inactiveHere = inactive.has(member.id) || visual.inactive === true
       if (!isWireSegment(member)) {
         result.skipped += 1
@@ -364,7 +373,7 @@ export function buildModelDisplay(input, builders) {
       })
     }
 
-    if (memberDescriptors.length > 0) {
+    if (path === 'wire' && memberDescriptors.length > 0) {
       const built = deps.wireMembers?.(memberDescriptors, {
         selectedId: selectedIds === null ? selectedId : null,
         selectedIds,
@@ -374,7 +383,10 @@ export function buildModelDisplay(input, builders) {
       })
       result.wire.members = built ?? null
     }
-    if (nodes.length > 0) {
+    // 点显示开关（P313）：默认显示；`showNodes === false` 时不建结点批次，
+    // 结点因此也不进拾取/框选。框架 `hidden` 与结点开关互相独立：可以只留
+    // 结点、也可以两者都藏。
+    if (source.showNodes !== false && nodes.length > 0) {
       const built = deps.wireNodes?.(nodes, { selectedNodeIds: source.selectedNodeIds })
       result.wire.nodes = built ?? null
     }
@@ -409,6 +421,13 @@ export function buildModelDisplay(input, builders) {
     } else {
       result.memberObjects.push(object)
     }
+  }
+  // P313 点显示：实体框架也画结点批次（与线框一致）。结点只进场景、不进
+  // `framePickables`——3D Points 的 raycast 阈值是 1 个世界单位，混进拾取
+  // 列表会抢在构件之前命中且没有 memberId，表现为"点构件选不中"。
+  if (source.showNodes !== false && nodes.length > 0) {
+    const built = deps.wireNodes?.(nodes, { selectedNodeIds: source.selectedNodeIds })
+    result.wire.nodes = built ?? null
   }
   mergeSurfaceResult(result, buildSurfaceDisplay(surfaceInput, deps))
   return result
