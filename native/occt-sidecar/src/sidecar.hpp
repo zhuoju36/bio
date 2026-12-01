@@ -82,6 +82,8 @@ class Sidecar {
   json filletBrepEdges(const json& params);
   /** P274：2–4 条曲线的曲线网建面（NetworkSrf）。 */
   json networkSurface(const json& params);
+  /** P306：两张非有理 B 样条面的边界匹配（MatchSrf，G0/G1/G2）。 */
+  json matchSurface(const json& params);
 
   /* K3：完整 SolidKernel 核心方法（body 句柄与 shapes 分开）。 */
   json createBody(const json& params);
