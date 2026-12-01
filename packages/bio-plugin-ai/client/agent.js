@@ -57,6 +57,8 @@ import {
   HISTORY_BUDGET,
   TOOL_RESULT_BUDGET,
   boundedToolPayload,
+  codePointLength,
+  contextUsageOf,
   historyNoteOf,
   messagesChars,
   modelHistoryOf,
@@ -787,6 +789,24 @@ export function createAgent(options) {
         summary,
       }),
     }
+    // P311：把“当前保存的历史 + system 提示”字符数交给界面做占用显示。
+    // 历史用**未裁剪**的存储量（`/compact` 与 P273 自动裁剪都会让它下降），
+    // 不是这次请求里按预算裁过的副本；字符口径，不是 tokenizer。
+    const systemChars = codePointLength(state.messages[0].content)
+    const storedHistoryChars = messagesChars(state.messages.slice(1))
+    state.onEvent({
+      type: 'context_usage',
+      ...contextUsageOf({
+        systemChars,
+        historyChars: storedHistoryChars,
+        budgetChars:
+          Number.isInteger(historyBudget?.maxChars) && historyBudget.maxChars > 0
+            ? historyBudget.maxChars
+            : HISTORY_BUDGET.maxChars,
+      }),
+      droppedTurns: trimmed.droppedTurns,
+      sentHistoryChars: historyChars,
+    })
     return [state.messages[0], ...trimmed.messages]
   }
 
