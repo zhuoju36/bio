@@ -347,6 +347,38 @@ try {
   expect(pointClose(newMember?.points[1], [6, 0, 0]), '第二段止于 6 m')
   expect(loadsOf(afterApply, 10).some((load) => load?.kind === 'nodal' && load.member === 1 && load.end === 'j' && closeTo(load.components?.fz, -20_000)), '荷载锚在打断点（构件 #1 j 端）', JSON.stringify(loadsOf(afterApply, 10).at(-1)))
   await shot(page, 'p136-02-split.png')
+  // 施加对话框保持打开是产品行为；要点击画布验证拾取，先关掉它。
+  if (await page.locator('.bio-dialog .load-root').count()) await closeDialog(page)
+
+  await page.evaluate(async () => {
+    const { store } = await import('/plugins/bio-plugin-struct/store.js')
+    store.setDisplayMode('solid')
+  })
+  await page.waitForTimeout(300)
+
+  const newSegmentPoint = await waitUntil(
+    async () =>
+      page.evaluate(async (id) => {
+        const { viewportCommands } = await import('/plugins/bio-plugin-struct/viewport.js')
+        const diagnostics = viewportCommands.solidDiagnostics()
+        const record = diagnostics?.records?.find((item) => item.id === id)
+        if (record === undefined) return null
+        return { x: record.screenPoint.x, y: record.screenPoint.y }
+      }, newId),
+    '新段进入实体视口拾取记录',
+    15000,
+  )
+  expect(newSegmentPoint !== null, '新段已进入实体视口拾取记录', String(newId))
+  if (newSegmentPoint !== null) {
+    const canvas = page.locator('.bio-viewport canvas')
+    await canvas.click({ position: newSegmentPoint })
+    await page.waitForTimeout(250)
+    const selected = await page.evaluate(async () => {
+      const { store } = await import('/plugins/bio-plugin-struct/store.js')
+      return Array.isArray(store.selectedMembers) ? [...store.selectedMembers] : []
+    })
+    expect(selected.includes(newId), '点击第二段可被选中', JSON.stringify(selected))
+  }
 
   /* ── ④⑤⑥ 引用迁移：支座 / j 端结点荷载 / 线荷载拆分 / 编组 / 阶段 ── */
   note('── ④⑤⑥ 引用迁移 ──')
