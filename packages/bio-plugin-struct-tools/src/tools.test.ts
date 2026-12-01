@@ -702,6 +702,9 @@ test('工具表：按 id 提供服务端只读工具（含文档摘要）', () =
     tools.map((tool) => tool.name),
     [
       'struct.get_document',
+      'struct.get_document_sample',
+      'struct.get_document_stats',
+      'struct.query_document',
       'struct.run',
       'struct.check',
       'struct.query_result',
@@ -722,7 +725,7 @@ test('工具表：按 id 提供服务端只读工具（含文档摘要）', () =
   assert.deepEqual(toolNamed(tools, 'struct.validate').parameters, {}, '校验当前文档不需要参数')
 })
 
-test('工具表：七个工具都不需要用户确认（impact=read 时不走确认闸门）', async () => {
+test('工具表：全部工具都不需要用户确认（impact=read 时不走确认闸门）', async () => {
   const harness = createHarness()
   harness.analysis.open(beamDocument())
 

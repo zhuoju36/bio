@@ -12,9 +12,12 @@
  * 1. **只读**：只调 `analysis.document()`（深副本），不碰 edit / run / 缓存。
  * 2. **不吐求解结果**：结果仍由 `struct.run` / `struct.query_result` 提供；
  *    这里只描述"输入长什么样"，避免把过期结果混进上下文。
- * 3. **大文档必须分页**：构件默认 100、上限 500；节点/支座列表另有 200 条硬上限，
- *    荷载只给按 kind/pattern 的计数。9800 构件的模型一次吐出来既塞不下，
- *    也会把真正有用的 id 埋掉。
+ * 3. **大文档不读整份**：构件默认 100、上限 500；节点/支座列表另有 200 条硬上限，
+ *    荷载只给按 kind/pattern 的计数。更重要的是，文档超过 `LARGE_DOCUMENT_LIMITS`
+ *    （500 构件 / 1000 条荷载）时本工具**直接拒绝**，让模型先走
+ *    `struct.get_document_sample` / `struct.get_document_stats` /
+ *    `struct.query_document`。9800 构件的模型一次吐出来既塞不下，也会把真正
+ *    有用的 id 埋掉。
  */
 
 import { defineTool } from '@building-in-one/bio-sdk'
@@ -29,6 +32,82 @@ export const MEMBER_PAGE_DEFAULT = 100
 export const MEMBER_PAGE_MAX = 500
 /** 节点、支座这类"短列表"的单次硬上限（它们不是分页对象，只是防止病态文档）。 */
 export const SHORT_LIST_CAP = 200
+
+/**
+ * 大文档阈值：超过任一值，`struct.get_document` **拒绝整份摘要**。
+ *
+ * 它本身是分页的，但"分页"只限制构件条目；模型真正的问题往往是"一上来就读
+ * 整份文档"。把拒绝做成硬边界，模型才会先走 sample/stats/query：先拿计数与
+ * 前 N 个样本，再按特征筛选，最后才读一页。阈值按**构件数**与**荷载条目总数**
+ * 两个规模量计——9800 根构件、或 5 条样式里挂了 5000 条荷载，都不可能靠一次
+ * 摘要读懂。
+ */
+export const LARGE_DOCUMENT_LIMITS = Object.freeze({
+  /** 构件数超过它 → get_document 拒绝。 */
+  members: 500,
+  /** 荷载条目总数（所有样式求和）超过它 → get_document 拒绝。 */
+  loads: 1000,
+})
+
+/** 文档规模（用于阈值判断与 sample/stats 的公共字段）。 */
+export interface DocumentScale {
+  readonly members: number
+  readonly loads: number
+  readonly tooLarge: boolean
+  readonly limits: typeof LARGE_DOCUMENT_LIMITS
+}
+
+/** 算文档规模；畸形集合按 0 计（不抛异常）。 */
+export function documentScale(document: ProjectDocument): DocumentScale {
+  const members = Array.isArray(document.members) ? document.members.length : 0
+  const loads = Array.isArray(document.patterns)
+    ? document.patterns.reduce(
+        (sum, pattern) =>
+          sum + (Array.isArray(pattern?.loads) ? pattern.loads.length : 0),
+        0,
+      )
+    : 0
+  return {
+    members,
+    loads,
+    tooLarge: members > LARGE_DOCUMENT_LIMITS.members || loads > LARGE_DOCUMENT_LIMITS.loads,
+    limits: LARGE_DOCUMENT_LIMITS,
+  }
+}
+
+/** 各类计数（`get_document` / sample / stats 共用同一份口径）。 */
+export function documentCounts(document: ProjectDocument): DocumentSummary['counts'] {
+  const membersByKind: Record<MemberKind, number> = { frame: 0, surface: 0, solid: 0 }
+  // `Array.isArray` 会把 readonly 数组窄成 any[]；类型断言只用于保留元素类型，
+  // 运行时元素仍逐条检查（坏文档不能因为一个 null 崩掉）。
+  const members = Array.isArray(document.members)
+    ? (document.members as readonly ProjectDocument['members'][number][])
+    : []
+  for (const member of members) {
+    if (member !== null && typeof member === 'object') {
+      const kind = member.kind
+      if (kind === 'frame' || kind === 'surface' || kind === 'solid') membersByKind[kind] += 1
+    }
+  }
+  const patterns = Array.isArray(document.patterns) ? document.patterns : []
+  return {
+    members: members.length,
+    membersByKind,
+    nodes: Array.isArray(document.isolatedNodes) ? document.isolatedNodes.length : 0,
+    supports: Array.isArray(document.supports) ? document.supports.length : 0,
+    loads: patterns.reduce(
+      (sum, pattern) => sum + (Array.isArray(pattern?.loads) ? pattern.loads.length : 0),
+      0,
+    ),
+    patterns: patterns.length,
+    cases: Array.isArray(document.loadCases) ? document.loadCases.length : 0,
+    combinations: Array.isArray(document.loadCombinations) ? document.loadCombinations.length : 0,
+    frameSections: Array.isArray(document.frameSections) ? document.frameSections.length : 0,
+    surfaceSections: Array.isArray(document.surfaceSections) ? document.surfaceSections.length : 0,
+    materials: Array.isArray(document.materials) ? document.materials.length : 0,
+    groups: Array.isArray(document.groups) ? document.groups.length : 0,
+  }
+}
 
 /** `include` 允许的附加块。 */
 export const DOCUMENT_INCLUDES = ['nodes', 'supports', 'loads'] as const
@@ -150,7 +229,7 @@ function pointOf(point: readonly [number, number, number]): readonly [number, nu
 }
 
 /** 构件 → 摘要（只带模型定位所需的字段，不带派生/结果）。 */
-function memberSummary(member: ProjectDocument['members'][number]): MemberSummary {
+export function memberSummary(member: ProjectDocument['members'][number]): MemberSummary {
   return {
     id: member.id,
     kind: member.kind,
@@ -183,16 +262,9 @@ export function summarizeDocument(
       : undefined
   const include = Array.isArray(options.include) ? options.include : []
 
-  const membersByKind: Record<MemberKind, number> = { frame: 0, surface: 0, solid: 0 }
-  for (const member of document.members) {
-    if (member.kind in membersByKind) membersByKind[member.kind] += 1
-  }
-
   const filtered =
     kind === undefined ? document.members : document.members.filter((member) => member.kind === kind)
   const page = filtered.slice(offset, offset + limit)
-
-  const totalLoads = document.patterns.reduce((sum, pattern) => sum + pattern.loads.length, 0)
 
   const summary: DocumentSummary = {
     guid: document.guid,
@@ -200,20 +272,7 @@ export function summarizeDocument(
     formatVersion: document.formatVersion,
     units: document.units,
     conventions: document.conventions,
-    counts: {
-      members: document.members.length,
-      membersByKind,
-      nodes: document.isolatedNodes?.length ?? 0,
-      supports: document.supports.length,
-      loads: totalLoads,
-      patterns: document.patterns.length,
-      cases: document.loadCases.length,
-      combinations: document.loadCombinations.length,
-      frameSections: document.frameSections.length,
-      surfaceSections: document.surfaceSections.length,
-      materials: document.materials.length,
-      groups: document.groups.length,
-    },
+    counts: documentCounts(document),
     members: {
       total: filtered.length,
       offset,
@@ -342,6 +401,15 @@ export function getDocumentTool(deps: StructToolDeps): ToolDescriptor {
     },
     execute(args) {
       const document = deps.analysis.document()
+      const scale = documentScale(document)
+      if (scale.tooLarge) {
+        throw new Error(
+          `文档过大（构件 ${scale.members} / ${scale.limits.members}，` +
+            `荷载 ${scale.loads} / ${scale.limits.loads}）：struct.get_document 不返回整份摘要。` +
+            '请先用 struct.get_document_sample 看计数与前 N 个样本、struct.get_document_stats 看分组/范围/异常，' +
+            '再用 struct.query_document 按特征筛选/排序/分页；不要一次读整份文档。',
+        )
+      }
       return summarizeDocument(document, args)
     },
   })

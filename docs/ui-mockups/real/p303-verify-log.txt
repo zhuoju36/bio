@@ -1,0 +1,55 @@
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5437
+演示服务已启动：http://127.0.0.1:5437/
+PASS 打开 P303 夹具（strict）：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
+PASS 右栏至少四个标签页：属性 / 分析 / 结果 / 钢结构设计 / 工作区
+PASS 右栏基础标签：属性 / 分析 / 结果 / 工作区（插件页签可追加在后）：属性 / 分析 / 结果 / 钢结构设计 / 工作区
+PASS 右栏不是纵向堆叠（无 stack section）
+PASS 右栏 data-layout=tabs
+PASS 默认激活「属性」
+PASS 属性面板显示选中构件：属性 分析 结果 钢结构设计 工作区 − 属性 构件 #1 · GJ-1 几何 物理 荷载 去「指定」修改 属性 值 实体 构件 #1 名称 GJ-1 种类 框架 截面 300×600 #10 尺寸 宽 300 mm × 高 600 mm 
+PASS 切换到「结果」标签
+PASS 切回「属性」后选中不丢：属性 分析 结果 钢结构设计 工作区 − 属性 构件 #1 · GJ-1 几何 物理 荷载 去「指定」修改 属性 值 实体 构件 #1 名称 GJ-1 种类 框架 截面 300×600 #10 尺寸 宽 300 mm × 高 600 mm 
+PASS 材料对话框显示现有 C30：C30（1）
+PASS AI struct.add_material 成功：""
+PASS AI 写入后材料对话框列表刷新（不关窗）
+PASS AI struct.add_section 成功：""
+PASS AI 写入后截面对话框列表刷新（不关窗）
+PASS 荷载样式是左右两栏布局
+PASS 荷载样式左侧列出文档里的样式
+PASS 荷载样式右侧有名称参数
+PASS 荷载工况是左右两栏布局
+PASS 荷载工况左侧列出文档里的工况
+PASS 荷载组合是左右两栏布局
+PASS 荷载组合左侧列出文档里的组合
+PASS AI struct.add_load_pattern 成功：""
+PASS 工具输出明确提示需要工况（下一步 struct.add_load_case）：已新建荷载样式「活载-P303」（id 23）；已记 1 步历史（可撤销：新建荷载样式「活载-P303」）；只加样式不会产生可求解的工况：需要参与计算请接着调用 struct.add_load_case 建一条工况引用它
+PASS AI 只加样式后没有“当前结果不在 loadCases”假警告
+PASS 没有 loadCases/loadCombinations 缺引用警告
+PASS 小文档 struct.get_document_sample 可用
+PASS sample 返回构件样本数组
+PASS sample 返回构件计数：1
+PASS 小文档 struct.get_document_stats 可用
+PASS stats 按 kind 分组计数：{"frame":1,"surface":0,"solid":0}
+PASS 小文档 struct.query_document 可用
+PASS query 返回总数与一页样本
+PASS 小文档 struct.get_document 仍可用
+PASS 生成 >500 构件大文档：{"document":{"formatVersion":6,"guid":"1Lm8KfOZfCAgw5u_SBw_TH","name":"新工程","units":"SI","conventions":"bio/v1","specializations":[],"codes":[],"nextId":2656,"m
+PASS 打开大文档（strict）：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
+PASS 大文档 struct.get_document 被拒绝：{"code":"tool-failed","message":"文档过大（构件 1976 / 500，荷载 0 / 1000）：struct.get_document 不返回整份摘要。请先用 struct.get_document_sample 看计数与前 N 个样本、struct.get_document_stat
+PASS 拒绝原因说明文档过大：文档过大（构件 1976 / 500，荷载 0 / 1000）：struct.get_document 不返回整份摘要。请先用 struct.get_document_sample 看计数与前 N 个样本、struct.get_document_stats 看分组/范围/异常，再用 struct.query_docum
+PASS 拒绝指向 sample 工具
+PASS 拒绝指向 stats 工具
+PASS 拒绝指向 query 工具
+PASS 大文档 struct.get_document_sample 可用
+PASS 大文档 sample 计数 > 500：1976
+PASS 大文档 sample 只回 3 个样本
+PASS 大文档 struct.get_document_stats 可用
+PASS 大文档 stats 分组计数：1976
+PASS 大文档 struct.query_document 可用
+PASS 大文档 query 只回一页（5 条）：5
+PASS 大文档 query 返回总数：1976
+PASS 0 pageerror
+PASS 0 原生 dialog
+
+P303 真机验收：50/50 通过
+日志：/home/zhuoju36/software-automation/bio-wt/p303/docs/ui-mockups/real/p303-verify-log.txt
