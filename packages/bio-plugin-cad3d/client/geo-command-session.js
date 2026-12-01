@@ -716,6 +716,9 @@ function thenable(value) {
  * @param {(on:boolean) => void} [options.setSubObjectMode] 开关子对象模式
  * @param {(kind:string, text:string) => boolean} [options.record] 往命令历史追加
  *   一条选择阶段记录（C4：进入/推进/回退/忽略/重选/撤回/失败/完成/取消）
+ * @param {() => (boolean|void)} [options.openDock] 进入选择阶段时把底部 dock 切到
+ *   「命令」标签（P302 起提示/选项/输入只在命令标签里；不切过去用户点了命令
+ *   却看不到任何提示）。与 P289 曲面命令启动自动切标签同一口径。
  */
 export function createGeoCommandSelection(options = {}) {
   const getState =
@@ -743,6 +746,7 @@ export function createGeoCommandSelection(options = {}) {
   const setSubObjectMode =
     typeof options.setSubObjectMode === 'function' ? options.setSubObjectMode : () => {}
   const recordEvent = typeof options.record === 'function' ? options.record : () => false
+  const openDock = typeof options.openDock === 'function' ? options.openDock : () => false
 
   let active = false
   let commandId = null
@@ -1336,6 +1340,13 @@ export function createGeoCommandSelection(options = {}) {
     active = true
     busy = false
     error = ''
+    // P302/P309：提示/选项/输入都在底部 dock 的「命令」标签里。先切过去再写
+    // 提示，否则从功能区启动的选择命令会把提示写进看不见的 AI 标签。
+    try {
+      openDock()
+    } catch {
+      // dock 未挂载（Node 测试）：选择会话本身照常工作。
+    }
     listen(true)
     // 进入时选择非空但不合格（例如选中圆去执行「移动点」）：直接把原因写在
     // 提示行，用户不必按一次 Enter 才知道要重选。子对象通道优先。

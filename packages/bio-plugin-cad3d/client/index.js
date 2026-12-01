@@ -3924,6 +3924,10 @@ export default {
       setSubObjectMode: (on) => subSelection.setMode(on === true),
       setPrompt: (prompt) => commandDockTab?.setPrompt?.(prompt),
       clearPrompt: () => commandDockTab?.clearPrompt?.(),
+      // P302/P309：选择阶段也把底部 dock 切到「命令」标签——提示/选项/输入都在
+      // 里面，否则从功能区启动的选择命令会把提示写进看不见的 AI 标签。与
+      // P289 曲面命令启动自动切标签同一口径。
+      openDock: () => commandDockTab?.open?.() ?? false,
       getViewport: () => geoOverlay,
       notify,
       // P256/C4：选择阶段的推进/回退/忽略/重选/撤回都进命令历史（dock 消息区），
