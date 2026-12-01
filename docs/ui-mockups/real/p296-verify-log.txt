@@ -67,7 +67,7 @@ PASS M4 构件筛选后 14 行（7 站×2 组合）
 PASS M4 状态筛选 fail = 0 行（全部通过）
 PASS M4 D/C 云图 3 条构件线
 PASS M4 导出支持 Markdown
-PASS M4 导出 CSV 文件下载：steel-design-2026-12-01T07-01-13-943Z.csv
+PASS M4 导出 CSV 文件下载：steel-design-2026-12-01T11-48-54-895Z.csv
 PASS M4 体系/限制页显示层间位移提示
 PASS M4 报告 CSV API 200
 PASS M4 CSV 含构件编号/D-C 列
@@ -184,7 +184,7 @@ PASS M4 构件筛选后 14 行（7 站×2 组合）
 PASS M4 状态筛选 fail = 0 行（全部通过）
 PASS M4 D/C 云图 3 条构件线
 PASS M4 导出支持 Markdown
-PASS M4 导出 CSV 文件下载：steel-design-2026-12-01T07-01-13-943Z.csv
+PASS M4 导出 CSV 文件下载：steel-design-2026-12-01T11-48-54-895Z.csv
 PASS M4 体系/限制页显示层间位移提示
 PASS M4 报告 CSV API 200
 PASS M4 CSV 含构件编号/D-C 列
