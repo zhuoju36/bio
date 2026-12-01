@@ -13,7 +13,8 @@
  *     覆盖文字 → 标签显示覆盖值；
  *  ⑤ 文字/引线/标高：创建、标签文字/字高/旋转、标高 Z=... m；
  *  ⑥ 只读测量：距离/角度/面积数值正确、面板显示；文档与历史零写入；
- *  ⑦ 隐藏不画、锁定不可选；变换命令对注释禁用并给出“移动引用点”的原因；
+ *  ⑦ 隐藏不画、锁定不可选；变换命令选中注释时仍可用（C1 selection 元数据），
+ *    执行期进入选择阶段并以“标注对象，不能移动”拒绝、零写入、取消恢复选择；
  *  ⑧ 保存 → 新建 → 打开：4 条注释与标签恢复；
  *  ⑨ 删除一条 = 一条 undo，撤销后 id/标签恢复；
  *  ⑩ 0 pageerror / 0 非预期 console error / 0 原生 dialog；截图 /tmp/p217-*.png。
@@ -242,6 +243,8 @@ try {
   const commandDisabled = async (id) =>
     (await commandButton(id).getAttribute('aria-disabled')) === 'true'
   const commandTitle = async (id) => (await commandButton(id).getAttribute('title')) ?? ''
+  // P242/C1：命令选择会话（awaitSelection）快照，验收直接驱动。
+  const commandSession = () => page.evaluate(() => window.__cad3dGeo.commandSession())
   const switchTab = async (tab) => {
     await page.locator(`.bio-shell-ribbon-tab[data-tab="${tab}"]`).first().click()
     await wait(300)
@@ -409,12 +412,52 @@ try {
   expect(/测量值\s*4\.000 m/.test(dimensionProps), '属性面板显示测量值 4.000 m', dimensionProps)
   expect(/精度\s*3/.test(dimensionProps), '属性面板显示精度 3')
   expect(/不适用：移动被引用点后注释自动跟随/.test(dimensionProps), '属性面板给出变换不适用原因')
+  // P242/C1（P249 起）：变换命令不再因“选中注释”而禁用——选择走 selection 元数据，
+  // 按钮可用、执行期进入选择阶段；标注对象作为非法候选被拒绝且零写入。
   expect(
-    (await commandDisabled('cad3d.edit.move')) &&
-      /标注对象/.test(await commandTitle('cad3d.edit.move')),
-    '选中注释时移动命令禁用并说明移动引用点',
+    !(await commandDisabled('cad3d.edit.move')),
+    '选中注释时移动命令仍可用（C1 selection 元数据）',
     await commandTitle('cad3d.edit.move'),
   )
+  expect(
+    /无选择时进入选择/.test(await commandTitle('cad3d.edit.move')),
+    '移动命令提示无选择时进入选择',
+    await commandTitle('cad3d.edit.move'),
+  )
+  await switchTab('transform')
+  const depthBeforeAnnotationMove = await historyDepth()
+  const moveButton = commandButton('cad3d.edit.move')
+  await moveButton.scrollIntoViewIfNeeded()
+  await moveButton.click()
+  await waitUntil(
+    async () => (await commandSession())?.active === true,
+    '选中注释点移动 → 进入选择阶段',
+    15000,
+  )
+  const moveSession = await commandSession()
+  expect(
+    moveSession.ids.length === 1 && moveSession.ids[0] === 'an-1',
+    '移动选择阶段保留注释作为候选',
+    JSON.stringify(moveSession.ids),
+  )
+  expect(
+    /标注对象，不能移动/.test(moveSession.error),
+    '移动选择阶段说明标注对象不能移动',
+    moveSession.error,
+  )
+  expect(
+    (await historyDepth()) === depthBeforeAnnotationMove,
+    '注释选择阶段零写入',
+    `${depthBeforeAnnotationMove} → ${await historyDepth()}`,
+  )
+  await page.evaluate(() => window.__cad3dGeo.commandSessionCancel())
+  await waitUntil(
+    async () => (await commandSession())?.active === false,
+    '取消移动选择阶段',
+    15000,
+  )
+  expect((await selectedId()) === 'an-1', '取消后恢复注释选择')
+  await switchTab('annotate')
   await screenshot('p217-02-dimension.png')
 
   /* ───────── ④ 编辑精度 / 跟随移动 / 覆盖文字 ───────── */

@@ -80,7 +80,7 @@
 | `node --test packages/bio-plugin-cad3d/client/test/*.test.js` | **624 pass / 0 fail**（P217 新增 15：注释解析/绘制/测量 11 + 命令表 4；P221 的 11 条与既有 598 条随 rebase 保留） |
 | `pnpm run typecheck` | 0 |
 | `pnpm run check:styles` | 新增违规 **0** |
-| `docs/ui-mockups/real/p217-acceptance.mjs` | **PASS 89 / 89** 断言，0 pageerror / 0 非预期 console error / 0 原生 dialog；截图 `/tmp/p217-01..08-*.png` |
+| `docs/ui-mockups/real/p217-acceptance.mjs` | **PASS 94 / 94** 断言（C1 变换选择语义迁移后），0 pageerror / 0 非预期 console error / 0 原生 dialog；截图 `/tmp/p217-01..08-*.png` |
 | `docs/ui-mockups/real/p222-acceptance.mjs` | **PASS 97 / 97**（P221 NURBS 节点编辑，rebase 后回归） |
 | `docs/ui-mockups/real/p225-acceptance.mjs` | **PASS 62 / 62**（P224 免责声明/导出提示，rebase 后回归） |
 | `docs/ui-mockups/real/p212-acceptance.mjs` | **PASS 86 / 86**（main 已迁移 10 标签脚本） |
@@ -88,7 +88,12 @@
 
 P217 验收覆盖：点数不足禁用原因、注释页 4 组 7 命令/无空态、尺寸标签/线段/数值、
 精度/覆盖文字编辑、移动引用点跟随、文字/引线/标高、距离/角度/面积数值与零写入、
-隐藏/锁定、保存→新建→打开恢复、删除一条 undo。
+隐藏/锁定、保存→新建→打开恢复、删除一条 undo、C1 变换命令的注释非法候选拒绝
+（按钮可用、执行期进入选择阶段、零写入、取消恢复选择）。
+
+> 脚本迁移（`fix-legacy-acceptance`）：P249/C1 起变换命令用 `selection` 元数据，
+> 选中注释时按钮不再禁用；p217 原“移动命令禁用”断言已更新为当前选择阶段语义
+> （94/94），覆盖未删、标准未降。
 
 > rebase 说明：本分支已变基到 main（含 P221 NURBS 节点命令与 P224 合规提示），
 > 注释页 7 条追加在原有 119 条之后，P221 的 `insert-knot/remove-knot` 与
