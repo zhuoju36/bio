@@ -1,8 +1,8 @@
-# P190 曲线连接 + 点到曲线投影 真机验收（2026-12-01T02:41:48.573Z）
+# P190 曲线连接 + 点到曲线投影 真机验收（2026-12-01T03:05:25.504Z）
 
 端口 5258；DATA_DIR /tmp/p190-acc-data；BIO_PROFILE=arch-scheme
 
-演示服务 PID=642598（端口 5258，数据 /tmp/p190-acc-data）
+演示服务 PID=658226（端口 5258，数据 /tmp/p190-acc-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5258
 PASS 演示服务已启动且 /api/geo/state 可读：200
 PASS API 建点 pt-1 (0,0,0)：{"ok":true,"document":{"format":"bio-arch","version":4,"units":"m","tolerance":0.000001,"layers":[{"
