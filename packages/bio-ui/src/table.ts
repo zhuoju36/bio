@@ -75,6 +75,28 @@ export interface TableColumn<T> {
   readonly width?: string
   readonly className?: string
   readonly title?: string
+  /** 单元格附加类名（如数值/严重度色）；空串表示不加。 */
+  readonly cellClassName?: (value: unknown, row: T, index: number) => string
+  /** 单元格 `title` 提示（悬停说明），缺省无。 */
+  readonly cellTitle?: (value: unknown, row: T, index: number) => string
+  /**
+   * 数据驱动的单元格样式（只经 `style.setProperty` 写入）。
+   *
+   * 仅给"运行时分类色"这类没有有限类名集合的值用；静态样式仍应走 CSS 类。
+   */
+  readonly cellStyle?: (value: unknown, row: T, index: number) => Readonly<Record<string, string>>
+}
+
+/**
+ * 惰性行源：只为可见行构造行对象（10 万行不物化）。
+ *
+ * `rows` 仍必填（向后兼容），但给了 `lazy` 时以它为数据源；`rowKeyAt` 让
+ * 行键不必构造行对象（虚拟窗口每次滚动都扫全表键时很关键）。
+ */
+export interface TableLazySource<T> {
+  readonly rowCount: number
+  rowAt(index: number): T | undefined
+  rowKeyAt?: (index: number) => string
 }
 
 /** {@link Table} 的创建参数。 */
@@ -106,6 +128,31 @@ export interface TableProps<T> {
   readonly stickyHeader?: boolean
   readonly rowLabel?: (row: T, index: number) => string
   readonly className?: string
+  /**
+   * 虚拟窗口：只渲染可见行 + `overscan` 缓冲行，行高固定为 {@link rowHeight}。
+   *
+   * 大表（1 万行以上）必须开它——否则每个数据行都是一个 `<tr>`，DOM 数与
+   * 数据量成正比。滚动、焦点、选择、排序语义与非虚拟模式一致；行高由
+   * 调用方保证（单元格单行、不换行），组件不测量真实行高。
+   */
+  readonly virtualize?: boolean
+  /** 虚拟模式的行高（px），缺省 26（与底栏表格一致）。 */
+  readonly rowHeight?: number
+  /** 虚拟模式上下各多渲染几行，缺省 6。 */
+  readonly overscan?: number
+  /** 虚拟模式拿不到布局高度时的兜底视口高度，缺省 320。 */
+  readonly fallbackViewportHeight?: number
+  /** 惰性行源；给了就忽略 `rows` 的内容（仍建议传 `[]`）。 */
+  readonly lazy?: TableLazySource<T>
+  /** 行附加类名（问题严重度等业务钩子）。 */
+  readonly rowClassName?: (row: T, index: number) => string
+  /** 行附加 `data-*`（既有脚本按行定位时保留）。 */
+  readonly rowDataset?: (row: T, index: number) => Readonly<Record<string, string>>
+  /**
+   * 行点击的业务回调。给了它就不再做内置选中切换——点击语义由调用方
+   * 决定（底栏"点问题行跳到构件"就是这种）。
+   */
+  readonly onRowClick?: (row: T, index: number) => void
 }
 
 /** {@link Table.update} 的参数：只传入的字段生效。 */
@@ -134,6 +181,8 @@ export interface TableHandle<T> {
   update(props: TableUpdate<T>): void
   readonly sortState: TableSort | null
   readonly selectedKeys: readonly string[]
+  /** 当前滚动位置（px）；传值即设置（用于面板重挂后恢复位置）。 */
+  scrollTop(value?: number): number
   focus(key?: string): void
   destroy(): void
 }
@@ -268,6 +317,24 @@ export const TABLE_STYLES = `
   white-space: nowrap;
 }
 
+/* 虚拟窗口：行高固定（由 --bio-table-row-height 传入），占位行的 height 也
+   从同一个变量换算，滚动条总高度才和数据量一致。 */
+.bio-ui-table--virtual tbody tr {
+  height: var(--bio-table-row-height, 26px);
+}
+
+.bio-ui-table--virtual tbody td {
+  padding-top: 0;
+  padding-bottom: 0;
+  line-height: var(--bio-table-row-height, 26px);
+}
+
+.bio-ui-table-spacer td {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
 .bio-ui-table-checkbox {
   margin: 0;
   accent-color: var(--bio-accent);
@@ -372,6 +439,27 @@ function compareScalars(a: number | string | null, b: number | string | null): n
   return left < right ? -1 : left > right ? 1 : 0
 }
 
+function positiveNumber(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback
+}
+
+function nonNegativeInteger(value: number | undefined, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  const integer = Math.trunc(value)
+  return integer >= 0 ? integer : fallback
+}
+
+/** 判断节点是否在 root 内（替身文档没有 `contains`）。 */
+function isWithin(root: HTMLElement, node: unknown): boolean {
+  let current: unknown = node
+  for (let guard = 0; guard < 128; guard += 1) {
+    if (current === null || current === undefined) return false
+    if (current === (root as unknown)) return true
+    current = (current as { parentNode?: unknown }).parentNode
+  }
+  return false
+}
+
 export function Table<T>(props: TableProps<T>, options?: PatternOptions): TableHandle<T> {
   const runtime = createPatternRuntime(options, 'bio-ui.table', TABLE_STYLES)
   const { doc } = runtime
@@ -397,23 +485,49 @@ export function Table<T>(props: TableProps<T>, options?: PatternOptions): TableH
   let className = props.className ?? ''
   const stickyHeader = props.stickyHeader !== false
   const caption = props.caption
+  const virtualize = props.virtualize === true
+  const rowHeight = positiveNumber(props.rowHeight, 26)
+  const overscan = nonNegativeInteger(props.overscan, 6)
+  const fallbackViewportHeight = positiveNumber(props.fallbackViewportHeight, 320)
 
+  /** 聚焦的行键；`focusedKey` 不在当前数据里时由第一行兜底 tabindex=0。 */
   let focusedKey: string | null = null
+  /** 当前排序后的原始下标（不随排序变的是"这一行是第几条数据"）。 */
+  let entries: number[] = []
+  /** 行键 → 当前排序位置；滚动重绘不再重复调 `rowKey` 扫全表。 */
+  let keyIndex = new Map<string, number>()
   let rowElements = new Map<string, HTMLTableRowElement>()
+  /** 排序按钮的元素与列 key，重绘后按 key 恢复焦点。 */
+  let sortButtons = new Map<string, HTMLButtonElement>()
+  let focusedSortKey: string | null = null
+  /** 虚拟窗口当前渲染区间（闭开区间），供键盘滚动定位。 */
+  let rangeStart = 0
+  let rangeEnd = 0
 
   const element = makeElement(doc, 'div', 'bio-ui-table')
   if (stickyHeader) element.classList.add('bio-ui-table--sticky')
+  if (virtualize) element.classList.add('bio-ui-table--virtual')
   if (props.className !== undefined) addExtraClasses(element, className)
 
   const scroll = makeElement(doc, 'div', 'bio-ui-table-scroll')
   const table = makeElement(doc, 'table', 'bio-ui-table-el')
   table.setAttribute('aria-label', ariaLabel)
+  if (virtualize) {
+    table.style.setProperty('--bio-table-row-height', `${rowHeight}px`)
+    table.style.setProperty('--bio-table-col-count', String(Math.max(1, columns.length)))
+  }
   scroll.append(table)
   element.append(scroll)
+  let tbody = makeElement(doc, 'tbody')
+
+  const lazy = props.lazy
+  const totalRows = (): number => (lazy !== undefined ? Math.max(0, lazy.rowCount) : rows.length)
+  const rowAt = (index: number): T | undefined =>
+    lazy !== undefined ? lazy.rowAt(index) : rows[index]
 
   const effectiveState = (): TableState => {
     if (state !== undefined) return state
-    return rows.length === 0 ? 'empty' : 'ready'
+    return totalRows() === 0 ? 'empty' : 'ready'
   }
 
   const cellText = (column: TableColumn<T>, row: T): string => {
@@ -431,28 +545,51 @@ export function Table<T>(props: TableProps<T>, options?: PatternOptions): TableH
     return ''
   }
 
-  const sortedRows = (): T[] => {
-    const list = [...rows]
+  /**
+   * 排序后的**原始下标**列表。
+   *
+   * `rowKey(row, index)` / `rowLabel` / `onRowActivate` 的 index 必须是数据
+   * 原始位置：调用方常拿 index 拼 key（`rowKey: (_, i) => 'r' + i`），若传
+   * 排序后的下标，排序一次 key 就和行数据错位——选中、焦点、勾选框全部对
+   * 不上。排序只改变展示顺序，不改变"这一行是第几条数据"。
+   *
+   * 惰性行源下这里只排下标，不物化行对象；比较时按需 `rowAt`（仅排序时）。
+   */
+  const sortedEntries = (): number[] => {
+    const list = Array.from({ length: totalRows() }, (_value, index) => index)
     const currentSort = sort
     if (currentSort === null) return list
     const column = columns.find((entry) => entry.key === currentSort.key)
     if (column === undefined) return list
     const direction = currentSort.direction === 'desc' ? -1 : 1
     const sortValue = column.sortValue ?? column.value
-    return list
-      .map((row, index) => ({ row, index }))
-      .sort((left, right) => {
-        const a = comparable(sortValue(left.row))
-        const b = comparable(sortValue(right.row))
-        const bothMissing = a === null && b === null
-        if (bothMissing) return left.index - right.index
-        if (a === null) return 1
-        if (b === null) return -1
-        const result = compareScalars(a, b)
-        return result === 0 ? left.index - right.index : result * direction
-      })
-      .map((entry) => entry.row)
+    return list.sort((leftIndex, rightIndex) => {
+      const leftRow = rowAt(leftIndex)
+      const rightRow = rowAt(rightIndex)
+      if (leftRow === undefined || rightRow === undefined) return leftIndex - rightIndex
+      const a = comparable(sortValue(leftRow))
+      const b = comparable(sortValue(rightRow))
+      const bothMissing = a === null && b === null
+      if (bothMissing) return leftIndex - rightIndex
+      if (a === null) return 1
+      if (b === null) return -1
+      const result = compareScalars(a, b)
+      return result === 0 ? leftIndex - rightIndex : result * direction
+    })
   }
+
+  const keyOf = (originalIndex: number): string => {
+    if (lazy?.rowKeyAt !== undefined) return lazy.rowKeyAt(originalIndex)
+    const row = rowAt(originalIndex)
+    return row === undefined ? `#${originalIndex}` : props.rowKey(row, originalIndex)
+  }
+
+  const keyAt = (sortedIndex: number): string | undefined => {
+    const original = entries[sortedIndex]
+    return original === undefined ? undefined : keyOf(original)
+  }
+
+  const indexOfKey = (key: string): number => keyIndex.get(key) ?? -1
 
   const emitSelection = (next: Set<string>): void => {
     selected = next
@@ -461,26 +598,28 @@ export function Table<T>(props: TableProps<T>, options?: PatternOptions): TableH
 
   const toggleSelection = (key: string, next?: boolean): void => {
     if (selectionMode === 'none') return
-    const wasFocused = focusedKey !== null
+    const wasFocused = focusedKey === key
     if (selectionMode === 'single') {
       emitSelection(next === false ? new Set() : new Set([key]))
-      render()
     } else {
       const set = new Set(selected)
       const shouldSelect = next ?? !set.has(key)
       if (shouldSelect) set.add(key)
       else set.delete(key)
       emitSelection(set)
-      render()
     }
-    if (wasFocused && focusedKey !== null) focusRow(focusedKey)
+    renderBody()
+    // 点行会重建可见行；焦点原本在这一行时还给它。勾选框点击不算行焦点，
+    // 不抢回车内焦点。
+    if (wasFocused) focusKey(key)
   }
 
   const selectAll = (next: boolean): void => {
     if (selectionMode !== 'multiple') return
-    const keys = rows.map((row, index) => props.rowKey(row, index))
+    const keys = Array.from({ length: totalRows() }, (_value, index) => keyOf(index))
     emitSelection(next ? new Set(keys) : new Set())
-    render()
+    // 只重画 tbody：表头的全选框不能换节点，否则点击后焦点掉到 body。
+    renderBody()
   }
 
   const emitSort = (next: TableSort | null): void => {
@@ -501,21 +640,44 @@ export function Table<T>(props: TableProps<T>, options?: PatternOptions): TableH
     emitSort({ key: column.key, direction: 'asc' })
   }
 
-  const focusRow = (key: string): void => {
+  /** 聚焦某行；行不在当前虚拟窗口时先滚过去再渲染。 */
+  const focusKey = (key: string): boolean => {
+    focusedKey = key
+    const index = indexOfKey(key)
+    if (index < 0) return false
+    ensureIndexVisible(index)
     const target = rowElements.get(key)
-    if (target !== undefined) target.focus()
+    if (target === undefined) return false
+    target.focus()
+    return true
+  }
+
+  const viewportHeight = (): number => positiveNumber(scroll.clientHeight, fallbackViewportHeight)
+
+  const ensureIndexVisible = (index: number): void => {
+    if (!virtualize) return
+    const viewport = viewportHeight()
+    const top = scroll.scrollTop
+    const first = Math.floor(top / rowHeight)
+    const visibleCount = Math.max(1, Math.ceil(viewport / rowHeight))
+    let nextTop = top
+    if (index < first) nextTop = index * rowHeight
+    else if (index >= first + visibleCount) nextTop = (index - visibleCount + 1) * rowHeight
+    if (nextTop !== top) scroll.scrollTop = nextTop
+    if (nextTop !== top || index < rangeStart || index >= rangeEnd) renderBody()
   }
 
   const moveFocus = (delta: number): void => {
-    const keys = [...rowElements.keys()]
-    if (keys.length === 0) return
-    const current = focusedKey === null ? -1 : keys.indexOf(focusedKey)
-    const index = current < 0 ? (delta > 0 ? 0 : keys.length - 1) : current + delta
-    const clamped = Math.max(0, Math.min(keys.length - 1, index))
-    const key = keys[clamped]
+    if (entries.length === 0) return
+    const current = focusedKey === null ? -1 : indexOfKey(focusedKey)
+    const index = current < 0 ? (delta > 0 ? 0 : entries.length - 1) : current + delta
+    const clamped = Math.max(0, Math.min(entries.length - 1, index))
+    const key = keyAt(clamped)
     if (key === undefined) return
     focusedKey = key
-    focusRow(key)
+    ensureIndexVisible(clamped)
+    const target = rowElements.get(key)
+    if (target !== undefined) target.focus()
   }
 
   const buildStateRow = (columnCount: number): HTMLTableRowElement => {
@@ -570,13 +732,14 @@ export function Table<T>(props: TableProps<T>, options?: PatternOptions): TableH
   const buildHead = (): HTMLTableSectionElement => {
     const thead = makeElement(doc, 'thead')
     const tr = makeElement(doc, 'tr')
+    sortButtons = new Map()
     if (selectionMode === 'multiple') {
       const th = makeElement(doc, 'th', 'bio-ui-table-select')
       th.setAttribute('scope', 'col')
       const checkbox = makeElement(doc, 'input', 'bio-ui-table-checkbox')
       checkbox.type = 'checkbox'
       checkbox.setAttribute('aria-label', t('bio-ui.table.6'))
-      const keys = rows.map((row, index) => props.rowKey(row, index))
+      const keys = Array.from({ length: totalRows() }, (_value, index) => keyOf(index))
       const allSelected = keys.length > 0 && keys.every((key) => selected.has(key))
       checkbox.checked = allSelected
       checkbox.addEventListener('change', () => selectAll(checkbox.checked))
@@ -616,6 +779,10 @@ export function Table<T>(props: TableProps<T>, options?: PatternOptions): TableH
         icon.hidden = !sorted
         button.append(label, icon)
         button.addEventListener('click', () => toggleSort(column))
+        button.addEventListener('focus', () => {
+          focusedSortKey = column.key
+        })
+        sortButtons.set(column.key, button)
         th.append(button)
       }
       tr.append(th)
@@ -624,15 +791,36 @@ export function Table<T>(props: TableProps<T>, options?: PatternOptions): TableH
     return thead
   }
 
-  const buildRow = (row: T, index: number): HTMLTableRowElement => {
-    const key = props.rowKey(row, index)
+  const buildRow = (
+    originalIndex: number,
+    sortedIndex: number,
+    hasTabStop: boolean,
+  ): HTMLTableRowElement | null => {
+    const row = rowAt(originalIndex)
+    if (row === undefined) return null
+    const key = keyOf(originalIndex)
     const tr = makeElement(doc, 'tr')
     tr.dataset.rowKey = key
-    tr.tabIndex = focusedKey === key ? 0 : -1
+    // roving tabindex：始终有一行是表格的 Tab 停靠点。初始 `focusedKey`
+    // 为 null 时若全部 -1，整张表无法用 Tab 进入（P319 审计 A1）。
+    tr.tabIndex = focusedKey === key || (!hasTabStop && sortedIndex === 0) ? 0 : -1
+    if (virtualize) {
+      // 虚拟窗口只挂可见行；aria-rowindex 让读屏知道"第几行"。
+      tr.setAttribute('aria-rowindex', String(sortedIndex + 2))
+    }
     if (selectionMode !== 'none') {
       tr.setAttribute('aria-selected', selected.has(key) ? 'true' : 'false')
     }
-    const label = rowLabel !== undefined ? rowLabel(row, index) : `#${index + 1}`
+    if (props.rowClassName !== undefined) {
+      const extra = props.rowClassName(row, originalIndex)
+      if (extra !== '') addExtraClasses(tr, extra)
+    }
+    if (props.rowDataset !== undefined) {
+      for (const [name, value] of Object.entries(props.rowDataset(row, originalIndex))) {
+        tr.setAttribute(name.startsWith('data-') ? name : `data-${name}`, String(value))
+      }
+    }
+    const label = rowLabel !== undefined ? rowLabel(row, originalIndex) : `#${originalIndex + 1}`
     if (selectionMode === 'multiple') {
       const td = makeElement(doc, 'td', 'bio-ui-table-select')
       const checkbox = makeElement(doc, 'input', 'bio-ui-table-checkbox')
@@ -648,6 +836,20 @@ export function Table<T>(props: TableProps<T>, options?: PatternOptions): TableH
       const align = alignClass(column)
       if (align !== '') td.classList.add(align)
       if (column.className !== undefined) addExtraClasses(td, column.className)
+      const raw = column.value(row)
+      if (column.cellClassName !== undefined) {
+        const extra = column.cellClassName(raw, row, originalIndex)
+        if (extra !== '') addExtraClasses(td, extra)
+      }
+      if (column.cellTitle !== undefined) {
+        const hint = column.cellTitle(raw, row, originalIndex)
+        if (hint !== '') td.title = hint
+      }
+      if (column.cellStyle !== undefined) {
+        for (const [name, value] of Object.entries(column.cellStyle(raw, row, originalIndex))) {
+          td.style.setProperty(name, String(value))
+        }
+      }
       td.textContent = cellText(column, row)
       tr.append(td)
     }
@@ -655,12 +857,17 @@ export function Table<T>(props: TableProps<T>, options?: PatternOptions): TableH
       const target = event.target as { tagName?: string } | null
       if (typeof target?.tagName === 'string' && target.tagName.toUpperCase() === 'INPUT') return
       focusedKey = key
+      if (props.onRowClick !== undefined) {
+        props.onRowClick(row, originalIndex)
+        return
+      }
       if (selectionMode !== 'none') toggleSelection(key)
     })
-    tr.addEventListener('dblclick', () => onRowActivate?.(row, index))
-    tr.addEventListener('keydown', (event) => handleKeyDown(event as KeyboardEvent, row, index))
+    tr.addEventListener('dblclick', () => onRowActivate?.(row, originalIndex))
+    tr.addEventListener('keydown', (event) => handleKeyDown(event as KeyboardEvent, row, originalIndex))
     tr.addEventListener('focus', () => {
       focusedKey = key
+      focusedSortKey = null
     })
     rowElements.set(key, tr)
     return tr
@@ -690,7 +897,85 @@ export function Table<T>(props: TableProps<T>, options?: PatternOptions): TableH
     }
   }
 
+  function buildSpacer(count: number): HTMLTableRowElement {
+    const tr = makeElement(doc, 'tr', 'bio-ui-table-spacer')
+    tr.setAttribute('aria-hidden', 'true')
+    const td = makeElement(doc, 'td')
+    td.setAttribute('colspan', String(columnCount()))
+    // 占位行只负责撑出滚动条：高度 = 行数 × 固定行高。
+    td.style.setProperty('height', `${Math.max(0, count) * rowHeight}px`)
+    tr.append(td)
+    return tr
+  }
+
+  const columnCount = (): number =>
+    Math.max(1, columns.length + (selectionMode === 'multiple' ? 1 : 0))
+
+  function renderBody(): void {
+    // 清空 tbody 会让滚动高度瞬间归零，浏览器可能把 scrollTop 夹回 0；
+    // 重建占位行后必须把用户/键盘刚设的位置还原（P324 真机验收发现）。
+    const preservedTop = scroll.scrollTop
+    clearChildren(tbody)
+    rowElements = new Map()
+    const current = effectiveState()
+    if (current !== 'ready') {
+      rangeStart = 0
+      rangeEnd = 0
+      tbody.append(buildStateRow(columnCount()))
+      return
+    }
+    const total = entries.length
+    if (!virtualize) {
+      const hasTabStop = focusedKey !== null && keyIndex.has(focusedKey)
+      for (let index = 0; index < total; index += 1) {
+        const original = entries[index]
+        if (original === undefined) continue
+        const rowElement = buildRow(original, index, hasTabStop)
+        if (rowElement !== null) tbody.append(rowElement)
+      }
+      rangeStart = 0
+      rangeEnd = total
+      return
+    }
+    // 可见区间 = 滚动位置 / 固定行高，上下各加 overscan 缓冲行。
+    const viewport = viewportHeight()
+    const first = Math.floor(preservedTop / rowHeight)
+    const visible = Math.max(1, Math.ceil(viewport / rowHeight))
+    const start = Math.max(0, Math.min(total, first - overscan))
+    const end = Math.max(start, Math.min(total, first + visible + overscan))
+    rangeStart = start
+    rangeEnd = end
+    const hasTabStop = focusedKey !== null && keyIndex.has(focusedKey)
+    if (start > 0) tbody.append(buildSpacer(start))
+    for (let index = start; index < end; index += 1) {
+      const original = entries[index]
+      if (original === undefined) continue
+      const rowElement = buildRow(original, index, hasTabStop)
+      if (rowElement !== null) tbody.append(rowElement)
+    }
+    if (end < total) tbody.append(buildSpacer(total - end))
+    if (scroll.scrollTop !== preservedTop) scroll.scrollTop = preservedTop
+  }
+
   function render(): void {
+    // 重绘前记下滚动与焦点：更新/排序后表格内容变了，但用户的位置不该被
+    // 重置到顶部，焦点也不该掉到 body（P319 审计 A1）。
+    const activeBefore = doc.activeElement
+    const rowWasFocused =
+      activeBefore !== null &&
+      isWithin(element, activeBefore) &&
+      typeof (activeBefore as HTMLElement).dataset?.rowKey === 'string'
+    const sortWasFocused = focusedSortKey !== null && activeBefore !== null && isWithin(element, activeBefore)
+    const scrollTop = scroll.scrollTop
+    const scrollLeft = scroll.scrollLeft
+
+    entries = effectiveState() === 'ready' ? sortedEntries() : []
+    keyIndex = new Map()
+    for (let index = 0; index < entries.length; index += 1) {
+      const original = entries[index]
+      if (original !== undefined) keyIndex.set(keyOf(original), index)
+    }
+
     clearChildren(table)
     rowElements = new Map()
     if (caption !== undefined && caption !== '') {
@@ -699,20 +984,26 @@ export function Table<T>(props: TableProps<T>, options?: PatternOptions): TableH
       table.append(captionElement)
     }
     table.append(buildHead())
-    const tbody = makeElement(doc, 'tbody')
-    const current = effectiveState()
-    if (current !== 'ready') {
-      tbody.append(buildStateRow(columns.length + (selectionMode === 'multiple' ? 1 : 0)))
-    } else {
-      const list = sortedRows()
-      for (let index = 0; index < list.length; index += 1) {
-        const row = list[index]
-        if (row !== undefined) tbody.append(buildRow(row, index))
-      }
-    }
+    tbody = makeElement(doc, 'tbody')
     table.append(tbody)
-    table.setAttribute('aria-busy', current === 'loading' ? 'true' : 'false')
+    table.setAttribute('aria-busy', effectiveState() === 'loading' ? 'true' : 'false')
+    if (virtualize) table.setAttribute('aria-rowcount', String(entries.length + 1))
+    renderBody()
+
+    scroll.scrollTop = scrollTop
+    scroll.scrollLeft = scrollLeft
+    if (sortWasFocused && focusedSortKey !== null) {
+      sortButtons.get(focusedSortKey)?.focus()
+    } else if (rowWasFocused && focusedKey !== null) {
+      // 行可能已不在新数据里；focusKey 找不到就不抢焦点。
+      focusKey(focusedKey)
+    }
   }
+
+  const handleScroll = (): void => {
+    if (virtualize) renderBody()
+  }
+  if (virtualize) scroll.addEventListener('scroll', handleScroll)
 
   render()
 
@@ -757,21 +1048,26 @@ export function Table<T>(props: TableProps<T>, options?: PatternOptions): TableH
       }
       render()
     },
+    scrollTop(value?: number): number {
+      if (value !== undefined) {
+        scroll.scrollTop = value
+        if (virtualize) renderBody()
+      }
+      return scroll.scrollTop
+    },
     focus(key?: string): void {
       if (key !== undefined) {
-        focusedKey = key
-        focusRow(key)
+        focusKey(key)
         return
       }
-      const first = [...rowElements.keys()][0]
-      if (first !== undefined) {
-        focusedKey = first
-        focusRow(first)
-      }
+      const first = keyAt(0)
+      if (first !== undefined) focusKey(first)
     },
     destroy(): void {
       if (destroyed) return
       destroyed = true
+      if (virtualize) scroll.removeEventListener('scroll', handleScroll)
+      rowElements = new Map()
       element.remove()
       runtime.disposeStyles?.()
     },

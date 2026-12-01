@@ -329,3 +329,144 @@ test('Tree：受控展开 + 选中回调（调用方写回）', () => {
   assert.equal(byClass(tree.element, 'bio-ui-tree-item').length, 4)
   tree.destroy()
 })
+
+/* ── P324：A2 正确性 + B2 虚拟窗口 ─────────────────────────── */
+
+test('Tree（A2）：update 后焦点仍在原来的行；折叠后焦点留在父行', () => {
+  const doc = makeDoc()
+  const tree = Tree(
+    { nodes: nodes(), ariaLabel: '树', defaultExpanded: ['group'] },
+    options(doc),
+  )
+  mount(doc, tree)
+  const m1 = item(doc, 'm1')
+  m1.focus()
+  assert.equal(stub(doc.activeElement).dataset.treeId, 'm1')
+
+  // 更新节点（父面板重绘）后，焦点应回到 m1。
+  tree.update({ nodes: nodes() })
+  assert.equal(stub(doc.activeElement).dataset.treeId, 'm1', 'update 后焦点不丢')
+
+  // 聚焦子行按 ← 回到父行；父行折叠（←）后焦点仍在父行。
+  const m2 = item(doc, 'm2')
+  m2.focus()
+  key(m2, 'ArrowLeft')
+  assert.equal(stub(doc.activeElement).dataset.treeId, 'group')
+  key(item(doc, 'group'), 'ArrowLeft')
+  assert.equal(stub(doc.activeElement).dataset.treeId, 'group', '折叠后焦点留在被折叠的行')
+  assert.equal(item(doc, 'group').tabIndex, 0)
+  tree.destroy()
+})
+
+test('Tree（A2）：行内重命名失焦提交不抢焦点、不删点击目标', () => {
+  const doc = makeDoc()
+  const renamed: Array<[string, string]> = []
+  const tree = Tree(
+    {
+      nodes: nodes(),
+      ariaLabel: '树',
+      defaultExpanded: ['group'],
+      onRename: (id, label) => renamed.push([id, label]),
+    },
+    options(doc),
+  )
+  mount(doc, tree)
+  tree.beginRename('m2')
+  const renameInput = byClass(tree.element, 'bio-ui-tree-rename')[0]
+  assert.ok(renameInput)
+  renameInput.focus()
+
+  // 用户在树外点了一个按钮：button 先拿到焦点，输入框随后 blur。
+  const outside = doc.createElement('button')
+  doc.body.append(outside)
+  outside.focus()
+  renameInput.value = 'B2-renamed'
+  renameInput.dispatch('blur')
+
+  assert.equal(stub(doc.activeElement), outside, '失焦提交后焦点留在用户点的元素上')
+  assert.deepEqual(renamed, [['m2', 'B2-renamed']])
+  assert.equal(allElements(tree.element).filter((el) => el.classList.contains('bio-ui-tree-rename')).length, 0)
+  const label = byClass(item(doc, 'm2'), 'bio-ui-tree-label')[0]
+  assert.equal(label?.textContent, 'B2-renamed', '标签原位更新')
+  tree.destroy()
+})
+
+test('Tree（A2）：行内重命名期间 update 不重绘，结束后应用', () => {
+  const doc = makeDoc()
+  const tree = Tree(
+    {
+      nodes: nodes(),
+      ariaLabel: '树',
+      defaultExpanded: ['group'],
+      defaultSelected: [],
+      onRename: () => {},
+    },
+    options(doc),
+  )
+  mount(doc, tree)
+  tree.beginRename('m1')
+  const input = byClass(tree.element, 'bio-ui-tree-rename')[0]
+  assert.ok(input)
+  const before = input
+  input.value = 'B1-new'
+
+  // 重命名期间父面板更新（例如 SSE 刷新）：不能把输入框重建掉。
+  tree.update({ selected: ['m2'] })
+  const stillThere = byClass(tree.element, 'bio-ui-tree-rename')[0]
+  assert.equal(stillThere, before, '重命名期间 update 不重绘输入框')
+  assert.equal(stub(stillThere).value, 'B1-new', '输入内容还在')
+
+  input.dispatch('keydown', { key: 'Enter' })
+  assert.equal(byClass(tree.element, 'bio-ui-tree-rename').length, 0, '回车提交结束重命名')
+  assert.equal(item(doc, 'm2').getAttribute('aria-selected'), 'true', '挂起的 update 已应用')
+  tree.destroy()
+})
+
+test('Tree（B2）：10k 节点只渲染可见窗口，滚动与 focus(id) 定位正确', () => {
+  const doc = makeDoc()
+  const children: TreeNode[] = Array.from({ length: 10_000 }, (_value, index) => ({
+    id: `n${index}`,
+    label: `节点 ${index}`,
+  }))
+  const tree = Tree(
+    {
+      nodes: [{ id: 'root', label: '全部', children }],
+      ariaLabel: '大模型树',
+      defaultExpanded: ['root'],
+      virtualize: true,
+      rowHeight: 20,
+      overscan: 2,
+      fallbackViewportHeight: 200,
+    },
+    options(doc),
+  )
+  mount(doc, tree)
+  const element = stub(tree.element)
+  assert.ok(tree.element.classList.contains('bio-ui-tree--virtual'))
+
+  const rendered = byClass(tree.element, 'bio-ui-tree-item')
+  assert.ok(rendered.length > 0 && rendered.length <= 16, `初始窗口行数 ${rendered.length}`)
+  assert.equal(rendered[0]?.dataset.treeId, 'root')
+  assert.equal(rendered[1]?.getAttribute('aria-level'), '2', '拍平后仍用 aria-level 表达层级')
+
+  element.scrollTop = 10_000 * 20
+  element.dispatch('scroll')
+  const tail = byClass(tree.element, 'bio-ui-tree-item')
+  assert.equal(tail.at(-1)?.dataset.treeId, 'n9999', '滚到底时最后一行在 DOM 里')
+  assert.ok(tail.length <= 16, `滚动后仍只保留窗口行，实际 ${tail.length}`)
+
+  tree.focus('n5000')
+  // root 占第 0 行，n5000 是第 5001 行。
+  assert.equal(element.scrollTop, 5001 * 20, 'focus 不在窗口内的节点时先滚过去')
+  assert.equal(stub(doc.activeElement).dataset.treeId, 'n5000')
+  assert.equal(
+    byClass(tree.element, 'bio-ui-tree-item').filter((row) => row.tabIndex === 0).length,
+    1,
+    '虚拟窗口里也只有一个 roving tab stop',
+  )
+
+  const listenerCount = element.listenerCount('scroll')
+  assert.equal(listenerCount, 1)
+  tree.destroy()
+  assert.equal(element.listenerCount('scroll'), 0, 'destroy 解绑 scroll')
+})
