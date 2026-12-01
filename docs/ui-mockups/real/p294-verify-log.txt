@@ -1,5 +1,5 @@
 DXF 内核：/home/zhuoju36/software-automation/draft-rs/pkg/draft_io.js
-演示服务 PID=914695（端口 5296，数据 /tmp/p294-arch-data）
+演示服务 PID=984178（端口 5296，数据 /tmp/p294-arch-data）
 SERVER[5296] BiO 最小 UI 已启动: http://127.0.0.1:5296
 PASS 演示服务就绪
 PASS profile = arch-scheme
