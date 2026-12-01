@@ -38,6 +38,7 @@ export type { CreateDockOptions, DockHandle, DockPersistedState, DockStore } fro
 export * from './regions.ts'
 export * from './namespace.ts'
 export * from './ribbon.ts'
+export * from './svg-icon.ts'
 export * from './i18n.ts'
 export { createShell } from './shell.ts'
 export { SHELL_STYLES } from './styles.ts'
