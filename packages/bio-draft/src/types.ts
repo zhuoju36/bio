@@ -223,6 +223,25 @@ export interface DraftGroup {
   readonly entities: readonly number[]
 }
 
+/**
+ * 图层颜色（P325）。
+ *
+ * 以前图层在契约里只有名字，于是 2D 的"图层颜色"只能做成**会话级显示覆盖**
+ * （刷新即丢、存盘不保留）。颜色其实是图纸数据的一部分：同事打开同一张图
+ * 应看到同一套图层色。这里把颜色并入文档契约。
+ *
+ * `rgb` 是唯一格式 `#rrggbb`（小写）。`aci` 只在源头是 DXF 索引色（组码 62）
+ * 时出现，写出时优先按它还原——索引色跟随 CAD 配色表，与真彩色不是一回事。
+ */
+export interface DraftLayerColor {
+  /** 图层名（与 `DraftDocument.layers` 里的名字一致） */
+  readonly name: string
+  /** 显示色 `#rrggbb`（小写） */
+  readonly rgb: string
+  /** DXF 索引色（1–255）；真彩色时没有 */
+  readonly aci?: number
+}
+
 /** 二维包围盒。 */
 export interface DraftBBox {
   readonly minX: number
@@ -252,6 +271,14 @@ export interface DraftDocument {
   readonly format: 'dxf' | 'dwg'
   /** 图层名（按文件顺序）。 */
   readonly layers: readonly string[]
+  /**
+   * 图层颜色（P325）；没有颜色的图层不出现（UI 用默认色板）。
+   *
+   * 与 `layers` 并行而不是把 `layers` 改成对象：既有调用方（AI 工具、导入
+   * 预览、DXF 导出）都按 `string[]` 消费图层名，改形状会把影响面扩大到
+   * 每个消费者；颜色是**新增能力**，用新增字段表达。
+   */
+  readonly layerColors: readonly DraftLayerColor[]
   /** 二维包围盒；无图元时为 `null`。 */
   readonly bbox: DraftBBox | null
   /**
@@ -313,6 +340,8 @@ export interface DraftBackend {
 export interface DraftSaveInput {
   /** 图层名。 */
   readonly layers: readonly string[]
+  /** 图层颜色（P325）；缺省时图层按后端默认色写出。 */
+  readonly layerColors?: readonly DraftLayerColor[]
   /** 要写出的图元。 */
   readonly entities: readonly DraftEntity[]
   /** 块定义；缺省不写。 */
