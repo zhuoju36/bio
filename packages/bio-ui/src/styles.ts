@@ -56,6 +56,23 @@ export const SHELL_STYLES = `${themeCss()}
   height: 100%;
   min-height: 0;
   overflow: hidden;
+  /*
+   * UI 信息文字默认不可选中（P302）：桌面工程软件里拖拽/双击按钮时不该
+   * 顺带选中旁边的标题，误选还会让画布拖拽看起来"卡了一下"。
+   *
+   * 例外只有两处，且必须显式开口：AI 对话正文（用户要复制回答）与命令
+   * 行上下文历史（用户要复制命令回执）；输入控件本身也保留文本选择，
+   * 否则输入框里的选区操作会被禁掉。
+   */
+  user-select: none;
+}
+
+.bio-shell .bio-ai-chat,
+.bio-shell .bio-cmd-dock-history,
+.bio-shell input,
+.bio-shell textarea,
+.bio-shell [contenteditable="true"] {
+  user-select: text;
 }
 
 /* ── 三行：通宽功能区 / 三栏工作行 / 通宽状态栏 ───────────────
@@ -173,7 +190,7 @@ export const SHELL_STYLES = `${themeCss()}
 
 /* ── 顶部槽位（平台功能区专用） ─────────────────────────────
  *
- * 高度归功能区自己（「.bio-shell-ribbon」展开 122px / 折叠 28px）：槽位只做
+ * 高度归功能区自己（「.bio-shell-ribbon」展开 132px / 折叠 28px）：槽位只做
  * "通宽、不参与三栏高度分配"的容器，不能再给高度——否则会与功能区抢。
  * body 要能纵向容纳功能区（flex column）、不加内边距（功能区自己贴边画
  * 选项卡条与边框），也不滚动（功能区内部已有横向滚动容器）。
@@ -352,7 +369,19 @@ export const SHELL_STYLES = `${themeCss()}
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 10px;
+  /* P302：与右栏「.bio-slot-head」同为 30px 高的标题行；工作区下拉撑满这一行。
+   * 没有工作区时外壳直接 hidden 整个顶行（见 shell.ts），不再留 16px 空带。 */
+  height: 30px;
+  padding: 0 10px;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--bio-line);
+  background: var(--bio-panel);
+}
+
+/* 作者样式的 display:flex 会覆盖 UA 的 [hidden]{display:none}；没有工作区时
+ * 顶行必须真的消失（P302：左栏顶部不留空带）。 */
+.bio-rail-top[hidden] {
+  display: none;
 }
 
 .bio-rail-actions {

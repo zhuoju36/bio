@@ -505,6 +505,27 @@ test('功能区：空选项卡不渲染（DOM 里没有按钮/面板），命令
   assert.equal(ribbon.activeTab, '', '没有可见页签时 activeTab 为空串')
 })
 
+test('功能区：hidden 命令注册但不渲染，也不撑出可见页签（P302）', () => {
+  const { root, ribbon } = createHarness()
+  const offHidden = ribbon.registerCommand(
+    command({ id: 'cad3d.geo.new', tab: 'file', group: 'file', hidden: true }),
+  )
+  assert.equal(byClass(root, 'bio-shell-ribbon-tab').length, 0, '只有隐藏命令 → 页签不可见')
+  assert.equal(byClass(root, 'bio-shell-ribbon-button').length, 0, '隐藏命令不渲染按钮')
+
+  const offVisible = ribbon.registerCommand(
+    command({ id: 'cad3d.geo.open', tab: 'file', group: 'file', title: '打开' }),
+  )
+  assert.deepEqual(
+    byClass(root, 'bio-shell-ribbon-button').map((button) => button.dataset['command']),
+    ['cad3d.geo.open'],
+    '隐藏命令和可见命令同组时只渲染可见的那条',
+  )
+  offVisible()
+  offHidden()
+  assert.equal(byClass(root, 'bio-shell-ribbon-tab').length, 0)
+})
+
 test('功能区：活动选项卡变空后回退到第一个非空页签，并把新状态写回', () => {
   const harness = createHarness()
   const { ribbon, root, states } = harness
@@ -1206,8 +1227,8 @@ test('功能区：destroy 解绑 Ctrl+F1 与选项卡键盘监听，移除 DOM �
 
 test('功能区：样式钉住 28+90 的高度与折叠时的 [hidden] 内容区（不靠 UA 样式碰运气）', () => {
   // 展开 118 = 28（选项卡）+ 90（内容），折叠 28
-  assert.match(RIBBON_STYLES, /height: 122px/)
-  assert.match(RIBBON_STYLES, /height: 94px/)
+  assert.match(RIBBON_STYLES, /height: 132px/)
+  assert.match(RIBBON_STYLES, /height: 104px/)
   assert.match(RIBBON_STYLES, /\.bio-shell-ribbon\.is-collapsed \{\s*height: 28px/)
   // 作者样式 .bio-shell-ribbon-body{display:flex} 的优先级与 UA 的 [hidden] 相同，
   // 必须显式再关一次，否则折叠后内容会溢出 28px 的根节点
@@ -1275,7 +1296,7 @@ test('功能区：内容区横向滚动样式与分组留白（组内换列、�
   assert.doesNotMatch(RIBBON_STYLES, /\.bio-shell-ribbon-group:last-child \{[^}]*border-right:\s*none/)
   // 组名与按钮之间 4–6px
   assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-group \{[^}]*gap:\s*4px/)
-  // 94px 内容区仍算得下：3（上边距）+ 70（按钮）+ 4（间隙）+ 12（组名）+ 4（下留白）+ 1（线）
+  // 104px 内容区仍算得下：3（上边距）+ 70（按钮）+ 4（间隙）+ 12（组名）+ 4（下留白）+ 1（线）
   assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-body \{[^}]*padding:\s*3px 8px 4px/)
   assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-group-label \{[^}]*flex:\s*0 0 12px/)
 })
@@ -1286,7 +1307,7 @@ test('功能区：小按钮列优先堆叠成多列，22 × 3 + 2 × 2 = 70 恰�
   assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-items \{[^}]*flex-direction:\s*column/)
   assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-items \{[^}]*flex-wrap:\s*wrap/)
   assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-items \{[^}]*align-content:\s*flex-start/)
-  // 列布局只发生在 70px 内部：122 = 28（选项卡）+ 3 + 70 + 4 + 12 + 4 + 1
+  // 列布局只发生在 70px 内部：132 = 28（选项卡）+ 104（内容区）
   assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-items \{[^}]*height:\s*70px/)
 
   // 从样式里读出数字而不是复述注释：三个小按钮 + 两个间隙必须恰好等于列高。
@@ -1295,7 +1316,7 @@ test('功能区：小按钮列优先堆叠成多列，22 × 3 + 2 × 2 = 70 恰�
   const itemsHeight = Number(/height:\s*(\d+)px/.exec(itemsRule)?.[1] ?? Number.NaN)
   const gap = Number(/gap:\s*(\d+)px/.exec(itemsRule)?.[1] ?? Number.NaN)
   const smallHeight = Number(/height:\s*(\d+)px/.exec(smallRule)?.[1] ?? Number.NaN)
-  assert.equal(itemsHeight, 70, '列高必须仍是 70px（122px 总高契约）')
+  assert.equal(itemsHeight, 70, '列高必须仍是 70px（132px 总高契约）')
   assert.equal(smallHeight, 22, '小按钮高度 24 → 22：24 时三个一列放不下（76 > 70）')
   assert.equal(gap, 2)
   assert.equal(

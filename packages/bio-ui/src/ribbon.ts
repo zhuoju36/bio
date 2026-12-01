@@ -229,6 +229,14 @@ export interface RibbonCommand {
   readonly groupLabel?: RibbonGroupLabel
   readonly order?: number
   readonly size?: RibbonButtonSize
+  /**
+   * 只注册、不在功能区渲染（P302）。
+   *
+   * 用途：命令本身仍要出现在命令行补全/别名表里（例如 CAD 的
+   * `cad3d.geo.new` 与宿主「新建」重复），但功能区只保留一个入口。
+   * 隐藏命令不参与分组/选项卡可见性计算，其余契约（id/run/enabled）不变。
+   */
+  readonly hidden?: boolean
   /** 图标：Inline SVG 字符串（24×24，`currentColor` 描边）。缺省用文字块占位。 */
   readonly icon?: string
   /**
@@ -281,7 +289,7 @@ export interface RibbonChoice {
  *
  * 为什么需要它：功能区原来的「一个命令 = 一次点击」表达不了"在一组互斥
  * 状态里选一个"——结果页的工况/组合选择器如果做成 N 个按钮，按钮数量会随
- * 求解结果变化，既不可预测也占不下 94px 的内容区。
+ * 求解结果变化，既不可预测也占不下 104px 的内容区。
  *
  * 与按钮命令的约定差异：
  *
@@ -457,6 +465,8 @@ interface CommandEntry {
   /** 占位说明来源；`undefined` 表示用兜底文案。 */
   readonly plannedSource: RibbonGroupLabel | undefined
   readonly order: number
+  /** 只注册、不渲染（见 {@link RibbonCommand.hidden}）。 */
+  readonly hidden: boolean
   /** 注册顺序：同 order 的稳定排序依据。 */
   readonly seq: number
   /** 当前渲染出来的按钮；命令所在选项卡还没激活过时为 `null`。 */
@@ -816,7 +826,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
   // ── 内容区 ──────────────────────────────────────────────────
   const body = doc.createElement('div')
   // `bio-scroll-x` 是**能力标记**：内容区横向滚动、绝不换行（换行会改变
-  // 122px 的总高度）。中间列被左右栏挤窄时（1600 屏约 1040px），7 个选项卡
+  // 132px 的总高度）。中间列被左右栏挤窄时（1600 屏约 1040px），7 个选项卡
   // 的按钮组放不下，于是整条内容区横滚，而不是把按钮折成两行。
   body.className = 'bio-shell-ribbon-body bio-scroll-x'
 
@@ -916,7 +926,9 @@ export function createRibbon(options: RibbonOptions): Ribbon {
 
   /** 该选项卡当前有没有命令（与 `keepEmpty` 一起决定是否显示）。 */
   const hasCommands = (tabId: string): boolean => {
-    for (const entry of commands.values()) if (entry.tab === tabId) return true
+    for (const entry of commands.values()) {
+      if (entry.tab === tabId && !entry.hidden) return true
+    }
     return false
   }
 
@@ -1747,7 +1759,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     renderedGroups.length = 0
     for (const tab of tabs) {
       const entries = [...commands.values()]
-        .filter((entry) => entry.tab === tab.id)
+        .filter((entry) => entry.tab === tab.id && !entry.hidden)
         .sort((a, b) => a.order - b.order || a.seq - b.seq)
       tab.panel.textContent = ''
       for (const groupEntries of orderedGroups(entries)) {
@@ -2017,6 +2029,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       groupLabelSource,
       plannedSource,
       order: readOrder(command.order, warn, t('bio-ui.ribbon.56', { p0: String(id) })),
+      hidden: command.hidden === true,
       seq,
       button: null,
       dropdown: null,
@@ -2193,12 +2206,12 @@ export const RIBBON_STYLES = `
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  /* 28（选项卡）+ **94**（内容）；折叠后 28。
+  /* 28（选项卡）+ **104**（内容）；折叠后 28。
    *
-   * 内容区从 90 加到 94 的唯一原因：组名文字原来**贴着面板下边缘**
+   * 内容区从 90 加到 94（P302 再为滚动条加到 104）的原因：组名文字原来**贴着面板下边缘**
    * （实测 label.bottom === panel.bottom，底部 padding = 0）。加 4px 底部
    * 留白，按钮尺寸与组名↔按钮的 4px 间隙都不变。 */
-  height: 122px;
+  height: 132px;
   min-height: 0;
   overflow: hidden;
   background: var(--bio-ribbon-bg);
@@ -2292,18 +2305,21 @@ export const RIBBON_STYLES = `
   border-color: var(--bio-ribbon-line);
 }
 
-/* ── 内容区（94px） ───────────────────────────────────────── */
+/* ── 内容区（104px） ───────────────────────────────────────── */
 
 .bio-shell-ribbon-body {
   flex: 1 1 auto;
-  height: 94px;
+  height: 104px;
   display: flex;
   align-items: stretch;
   gap: 0;
-  /* 垂直分配：3（上）+ 70（按钮）+ 4（间隙）+ 12（组名）+ **4（下留白）** + 1 = 94。
+  /* 垂直分配：3（上）+ 70（按钮）+ 4（间隙）+ 12（组名）+ 4（下留白）+ 1 = 94，
+   * 再为横向滚动条留 10px（P302）：94 + 10 = 104。
    *
-   * 底部这 4px 不是装饰：实测组名 label.bottom === panel.bottom，文字直接压在
-   * 面板下边缘上，看起来"没有 padding"。 */
+   * 底部 4px 不是装饰：实测组名 label.bottom === panel.bottom 时文字直接压在
+   * 面板下边缘上。滚动条出现时会从内容区底部吃掉约 8px；若内容区仍是 94，
+   * 第三个小按钮/组名会被裁掉。加高 10px 后滚动条只占留白，列仍保持 70px
+   * 高、3 个 22px 小按钮一列。 */
   padding: 3px 8px 4px;
   box-sizing: border-box;
   border-bottom: 1px solid var(--bio-ribbon-line);
@@ -2313,8 +2329,8 @@ export const RIBBON_STYLES = `
 /* 横向滚动（能力标记见 ribbon.ts 的 \`bio-scroll-x\`）。
  *
  * 功能区通宽，但窄窗口或命令很多时按钮组仍可能放不下。这里让**整条内容区
- * 横滚**，而不是把分组折到第二行——分组换行会把 94px 的内容区撑高，
- * 破坏 28 + 94 / 折叠 28 的高度契约。组内的小按钮换的是**列**（列优先
+ * 横滚**，而不是把分组折到第二行——分组换行会把 104px 的内容区撑高，
+ * 破坏 28 + 104 / 折叠 28 的高度契约。组内的小按钮换的是**列**（列优先
  * 布局），不改变高度，所以横滚与多列并不冲突：列数收窄了内容宽，仍放不下
  * 的极端情况继续横滚。
  *
@@ -2383,7 +2399,7 @@ export const RIBBON_STYLES = `
   flex: 0 0 auto;
   flex-direction: column;
   justify-content: space-between;
-  /* 4px 是组名与按钮之间的最小间隙（设计上 4–6px）；94px 内容区算得下，
+  /* 4px 是组名与按钮之间的最小间隙（设计上 4–6px）；104px 内容区算得下，
    * 不会把功能区撑高。 */
   gap: 4px;
   /* 左右 10px：组名文字离组边界/分组分隔线至少 10px，不再贴线 */
@@ -2428,7 +2444,7 @@ export const RIBBON_STYLES = `
 
 /* 分组标签贴在底部（11px）：AutoCAD/SAP2000 的显著记号。
  * 高度 12px（不是 14px）：把省下的 2px 给"按钮↔组名"的 4px 间隙，
- * 保证 70 + 4 + 12 + 3(上) + 4(下) + 1(分隔线) = 94px 的契约不变。 */
+ * 保证 70 + 4 + 12 + 3(上) + 4(下) + 1(分隔线) = 94px（内容区 104px，含 10px 滚动条余量）的契约不变。 */
 .bio-shell-ribbon-group-label {
   flex: 0 0 12px;
   text-align: center;

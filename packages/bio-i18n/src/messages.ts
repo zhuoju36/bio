@@ -112,8 +112,8 @@ export const PLATFORM_MESSAGES = {
     'status.derived': '派生 {fingerprint}',
     'status.solveMs': '求解 {ms} ms',
     'dialog.close': '关闭（Esc）',
-    'panel.collapse': '收起{label}（{shortcut}）',
-    'panel.toggleTitle': '{label}（{shortcut}）',
+    'panel.collapse': '收起{label}',
+    'panel.toggleTitle': '显示/隐藏{label}',
     'panel.resizeBottom': '拖动调整底栏高度',
     'panel.resizeWidth': '拖动调整栏宽',
     'panel.resizeSection': '拖动调整分区高度（双击恢复默认）',
@@ -192,8 +192,8 @@ export const PLATFORM_MESSAGES = {
     'status.derived': 'Derived {fingerprint}', // needs-review
     'status.solveMs': 'Solved in {ms} ms', // needs-review
     'dialog.close': 'Close (Esc)', // needs-review
-    'panel.collapse': 'Collapse {label} ({shortcut})', // needs-review
-    'panel.toggleTitle': '{label} ({shortcut})', // needs-review
+    'panel.collapse': 'Collapse {label}', // needs-review
+    'panel.toggleTitle': 'Show/hide {label}', // needs-review
     'panel.resizeBottom': 'Drag to resize the bottom panel', // needs-review
     'panel.resizeWidth': 'Drag to resize the panel', // needs-review
     'panel.resizeSection': 'Drag to resize the section (double-click to reset)', // needs-review

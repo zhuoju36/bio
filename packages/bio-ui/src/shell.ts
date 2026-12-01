@@ -70,31 +70,10 @@ const SLOT_IDS = ['top', 'left', 'main', 'right', 'bottom', 'ai'] as const satis
 const COLLAPSIBLE_SLOTS = ['left', 'right', 'bottom'] as const satisfies readonly ResizableSlotId[]
 
 /**
- * 折叠快捷键：`[` 左、`]` 右（P227），并保留 F9/F11 兼容旧肌肉记忆；
- * F10 底栏（F5 留给"求解"，外壳不绑定）。
- *
- * `[`/`]` 只在非输入控件里生效：用户在搜索框/对话框里打字时按到方括号
- * 不能把侧栏收起来。
- */
-const SHORTCUTS: Readonly<Record<string, ResizableSlotId>> = {
-  '[': 'left',
-  ']': 'right',
-  F9: 'left',
-  F10: 'bottom',
-  F11: 'right',
-}
-
-const SHORTCUT_LABELS: Readonly<Record<ResizableSlotId, string>> = {
-  left: '[',
-  right: ']',
-  bottom: 'F10',
-}
-
-/**
  * 窄屏阈值（CSS px）：低于它左栏默认收起，把宽度让给画布。
  *
  * 收起是**本次会话的运行时状态**，不写 localStorage：用户下次在大屏打开
- * 仍按自己保存的展开状态显示；在窄屏点一次 `[` 也能展开。
+ * 仍按自己保存的展开状态显示；在窄屏点一下状态栏的左栏开关也能展开。
  */
 const NARROW_LEFT_MAX_WIDTH = 1200
 
@@ -353,7 +332,7 @@ export function createShell(options: ShellOptions): Shell {
   const railTop = h('div', 'bio-rail-top')
   const workspaceSelect = h('select', 'bio-workspace-select')
   workspaceSelect.addEventListener('change', () => selectWorkspace(workspaceSelect.value))
-  // 左栏不再提供“收起左栏”按钮：收起走状态栏/快捷键，顶行只留工作区选择。
+  // 左栏不再提供“收起左栏”按钮：收起走状态栏/右栏按钮，顶行只留工作区选择。
   railTop.append(workspaceSelect)
 
   const leftActivity = h('nav', 'bio-left-activity')
@@ -425,10 +404,7 @@ export function createShell(options: ShellOptions): Shell {
       const collapseButton = h('button', 'bio-icon-button', '−')
       collapseButton.type = 'button'
       const slotId: ResizableSlotId = id
-      collapseButton.title = t('panel.collapse', {
-        label: slotLabel(slotId),
-        shortcut: SHORTCUT_LABELS[slotId],
-      })
+      collapseButton.title = t('panel.collapse', { label: slotLabel(slotId) })
       collapseButton.addEventListener('click', () => toggleCollapsed(slotId))
       slotCollapseButtons.set(slotId, collapseButton)
       actions.append(collapseButton)
@@ -948,20 +924,14 @@ export function createShell(options: ShellOptions): Shell {
   const applyStaticTexts = (): void => {
 
     for (const [slotId, button] of slotCollapseButtons) {
-      button.title = t('panel.collapse', {
-        label: slotLabel(slotId),
-        shortcut: SHORTCUT_LABELS[slotId],
-      })
+      button.title = t('panel.collapse', { label: slotLabel(slotId) })
     }
     leftSplitter.title = t('panel.resizeWidth')
     rightSplitter.title = t('panel.resizeWidth')
     bottomSplitter.title = t('panel.resizeBottom')
     for (const [slotId, button] of statusToggleButtons) {
       button.textContent = slotLabel(slotId)
-      button.title = t('panel.toggleTitle', {
-        label: slotLabel(slotId),
-        shortcut: SHORTCUT_LABELS[slotId],
-      })
+      button.title = t('panel.toggleTitle', { label: slotLabel(slotId) })
     }
     aiPlaceholder.textContent = t('ai.placeholder')
     settingsTitle.textContent = t('settings.title')
@@ -1016,12 +986,15 @@ export function createShell(options: ShellOptions): Shell {
       option.value = ''
       workspaceSelect.append(option)
       workspaceSelect.disabled = true
-      // 只藏下拉，不藏整个顶行：设置/收起按钮不能跟着没工作区一起消失
+      // P302：顶行现在只有工作区下拉（设置/收起按钮已在功能区/右栏），
+      // 没有工作区时整行一起隐藏，避免左栏顶部留下 16px 空带。
       workspaceSelect.style.display = 'none'
+      railTop.hidden = true
       return
     }
     workspaceSelect.style.display = ''
     workspaceSelect.disabled = false
+    railTop.hidden = false
     for (const workspace of workspaces) {
       const option = h('option', '', workspace.name)
       option.value = workspace.id
@@ -1831,10 +1804,7 @@ export function createShell(options: ShellOptions): Shell {
     for (const slotId of COLLAPSIBLE_SLOTS) {
       const button = h('button', 'bio-status-toggle', slotLabel(slotId))
       button.type = 'button'
-      button.title = t('panel.toggleTitle', {
-        label: slotLabel(slotId),
-        shortcut: SHORTCUT_LABELS[slotId],
-      })
+      button.title = t('panel.toggleTitle', { label: slotLabel(slotId) })
       button.addEventListener('click', () => toggleCollapsed(slotId))
       statusToggleButtons.set(slotId, button)
       statusToggles.append(button)
@@ -2022,8 +1992,8 @@ export function createShell(options: ShellOptions): Shell {
     settingsDrawer.classList.remove('is-open')
   }
 
-  // ── 快捷键（[ / ] / F9/F10/F11；F5 留给"求解"，这里不碰） ──────
-  /** 焦点在输入控件/可编辑区时，`[`/`]` 属于文本输入，不能抢。 */
+  // ── 快捷键：只保留 dock/功能区自己的组合键；栏位折叠不绑键盘（P302） ──
+  /** 焦点在输入控件/可编辑区时，普通字符属于文本输入，不能抢。 */
   const isEditableKeyTarget = (target: EventTarget | null): boolean => {
     const element = target as HTMLElement | null
     if (element === null || element === undefined) return false
@@ -2076,30 +2046,12 @@ export function createShell(options: ShellOptions): Shell {
       }
     }
 
-    const slotId = SHORTCUTS[keyboard.key]
-    if (slotId !== undefined) {
-      if (keyboard.ctrlKey || keyboard.metaKey || keyboard.altKey || keyboard.shiftKey) {
-        // 修饰键组合交给上面的 dock/功能区处理，不触发栏位折叠。
-        return
-      }
-      // 方括号是文本字符：搜索框/命令输入/对话框里的 `[`/`]` 必须原样输入。
-      if (
-        (keyboard.key === '[' || keyboard.key === ']') &&
-        isEditableKeyTarget(keyboard.target)
-      ) {
-        return
-      }
-      if (typeof keyboard.preventDefault === 'function') keyboard.preventDefault()
-      toggleCollapsed(slotId)
-      return
-    }
-
+    // P302：栏位折叠/展开**不绑键盘快捷键**（用户要求，避免与插件/输入法
+    // 冲突）；折叠只走右栏按钮与状态栏按钮。`[`/`]` 恢复为普通文本字符，
+    // 不再被外壳拦截。
     // 视口/空白处敲普通字符：自动切到命令标签并聚焦（输入框/对话框不抢）。
-    // `[`/`]` 已在上面变成栏位快捷键；`/`、反引号、冒号仍保留各自插件的入口。
     if (
       dock.hasTabs() &&
-      keyboard.key !== '[' &&
-      keyboard.key !== ']' &&
       shouldDockTyping(keyboard, doc) &&
       dock.handleTyping(keyboard.key)
     ) {
