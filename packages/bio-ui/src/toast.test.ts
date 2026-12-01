@@ -11,7 +11,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { TOAST_FADE_MS, TOAST_HOLD_MS, TOAST_MAX_VISIBLE, createToastHost } from './toast.ts'
+import {
+  TOAST_FADE_MS,
+  TOAST_HOLD_MS,
+  TOAST_MAX_VISIBLE,
+  TOAST_STYLES,
+  createToastHost,
+} from './toast.ts'
 import { StubDocument, byClass } from './test-dom.ts'
 
 interface Scheduled {
@@ -168,4 +174,12 @@ test('提示：默认上限是 5，常量与实现一致', () => {
   for (let index = 0; index < 8; index += 1) host.show(`第 ${index} 条`)
   assert.equal(host.visible.length, TOAST_MAX_VISIBLE)
   assert.equal(TOAST_MAX_VISIBLE, 5)
+})
+
+
+test('提示（A5）：离场过渡用 --bio-dur-base token，动画真的生效', () => {
+  assert.match(TOAST_STYLES, /\.bio-toast \{[^}]*transition: opacity var\(--bio-dur-base\) ease/)
+  assert.match(TOAST_STYLES, /\.bio-toast\.is-leaving \{[^}]*opacity: 0;/)
+  // 旧 token 写错成 --dur-base 时浏览器整条 transition 失效，必须钉住。
+  assert.doesNotMatch(TOAST_STYLES, /--dur-base/)
 })

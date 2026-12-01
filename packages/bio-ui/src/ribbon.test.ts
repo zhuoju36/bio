@@ -132,6 +132,10 @@ class StubElement {
     this.attributes.set(name, String(value))
   }
 
+  removeAttribute(name: string): void {
+    this.attributes.delete(name)
+  }
+
   getAttribute(name: string): string | null {
     return this.attributes.get(name) ?? null
   }
@@ -1983,4 +1987,39 @@ test('命令 tone：函数在 refresh() 时重新求值，未知值忽略', () =
   tone = undefined
   harness.ribbon.refresh()
   assert.equal(button.dataset['tone'], undefined, '没有状态色时清掉旧属性')
+})
+
+test('功能区（A6）：command.icon 经 SVG 白名单净化，script/on* 不进 DOM', () => {
+  const harness = createHarness()
+  const { root, ribbon } = harness
+  seedTabs(harness)
+
+  ribbon.registerCommand(
+    command({
+      id: 'p324.icon-ok',
+      title: '合法图标',
+      icon: '<svg viewBox="0 0 16 16"><path d="M2 8h12" stroke="currentColor"/></svg>',
+    }),
+  )
+  const okButton = commandButton(root, 'p324.icon-ok')
+  assert.ok(okButton)
+  const okIcon = byClassOne(okButton, 'bio-shell-ribbon-icon')
+  assert.ok(okIcon)
+  assert.match(okIcon.innerHTML, /^<svg /)
+  assert.match(okIcon.innerHTML, /<path d="M2 8h12" stroke="currentColor" \/>/)
+
+  ribbon.registerCommand(
+    command({
+      id: 'p324.icon-bad',
+      title: '坏图标',
+      icon: '<svg onload="alert(1)"><script>alert(1)</script></svg>',
+    }),
+  )
+  const badButton = commandButton(root, 'p324.icon-bad')
+  assert.ok(badButton)
+  const badIcon = byClassOne(badButton, 'bio-shell-ribbon-icon')
+  assert.ok(badIcon)
+  assert.equal(badIcon.innerHTML, '', '非法图标不写 innerHTML')
+  assert.equal(badIcon.textContent, '坏', '退化为标题首字')
+  assert.equal(badIcon.classList.contains('bio-shell-ribbon-icon-text'), true)
 })

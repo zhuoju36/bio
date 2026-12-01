@@ -32,6 +32,7 @@ import { t } from './i18n.ts'
 import { injectStylesOnce } from './inject-styles.ts'
 
 import { normalizeNamespacedId } from './namespace.ts'
+import { applySvgIcon, sanitizeSvgIcon } from './svg-icon.ts'
 
 /** 按钮尺寸：大按钮（图标在上、文字在下）/ 小按钮（图标 + 文字横排）。 */
 export type RibbonButtonSize = 'large' | 'small'
@@ -1532,8 +1533,15 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     // 选中值，读起来像文字被截断（实测截图确认）。没有图标就只放文字 + ▾。
     if (command.icon !== undefined && command.icon.trim() !== '') {
       const icon = doc.createElement('span')
-      icon.className = 'bio-shell-ribbon-icon bio-shell-ribbon-icon-svg'
-      icon.innerHTML = command.icon
+      icon.className = 'bio-shell-ribbon-icon'
+      // 图标串由插件提供：白名单净化后才允许进 innerHTML（P324 A6）。
+      const clean = sanitizeSvgIcon(command.icon)
+      if (clean !== '') {
+        icon.classList.add('bio-shell-ribbon-icon-svg')
+        icon.innerHTML = clean
+      } else {
+        icon.setAttribute('aria-hidden', 'true')
+      }
       button.append(icon)
     }
     caret.setAttribute('aria-hidden', 'true')
@@ -1642,9 +1650,9 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     const icon = doc.createElement('span')
     icon.className = 'bio-shell-ribbon-icon'
     if (command.icon !== undefined && command.icon.trim() !== '') {
-      icon.classList.add('bio-shell-ribbon-icon-svg')
-      // 图标是宿主/插件给的 Inline SVG；功能区只负责摆位置，不解析内容
-      icon.innerHTML = command.icon
+      // 白名单重建而不是原样 innerHTML：script/on*/foreignObject 等一律拒绝，
+      // 非法图标退化为首字（P324 A6）。
+      applySvgIcon(icon, command.icon, firstChar(resolveTitle(command, entry.id, warn)))
     } else {
       icon.classList.add('bio-shell-ribbon-icon-text')
       icon.textContent = firstChar(resolveTitle(command, entry.id, warn))

@@ -509,6 +509,8 @@ interface DialogRecord {
   readonly resizeTarget: DialogResizeTarget | null
   /** 窗口壳自己创建的原语句柄（关闭时释放 DOM/监听/样式引用计数）。 */
   readonly primitives: readonly PrimitiveHandle[]
+  /** 打开窗口时持有焦点的控件；关闭后还焦点（可能已随列表重绘被移除）。 */
+  readonly restoreFocus: HTMLElement | null
   onResize: (() => void) | null
   releaseDrag: (() => void) | null
   onSubmit: (() => void) | null
@@ -607,6 +609,10 @@ export function openDialog(options: DialogOptions): DialogHandle {
   }
 
   const doc = resolveDocument()
+  // 记下"谁打开的"：关闭后焦点回到触发控件。平台对话框只负责自己的焦点，
+  // 不记录打开者的话，键盘用户关窗后焦点会掉到 body，下一次 Tab 从页首开始
+  // （P324 审计 A4）。
+  const restoreFocus = restoreFocusTarget(doc.activeElement)
   const container = resolveContainer(doc)
   const layer = ensureLayer(doc, container)
   const viewport = resolveViewport(doc)
@@ -782,6 +788,7 @@ export function openDialog(options: DialogOptions): DialogHandle {
     statusStrip,
     resizeTarget,
     primitives: [closeButton],
+    restoreFocus,
     onResize: null,
     releaseDrag: null,
     onSubmit: null,
@@ -1053,6 +1060,32 @@ function awaitCloseGuard(record: DialogRecord, verdict: Promise<boolean>): void 
 }
 
 /**
+ * 打开者：当前持有焦点的元素。只接受有 `focus()` 的元素（`activeElement`
+ * 在部分宿主里可能是 null / 文档本身）。
+ */
+function restoreFocusTarget(active: Element | null): HTMLElement | null {
+  if (active === null || typeof active !== 'object') return null
+  const candidate = active as HTMLElement
+  return typeof candidate.focus === 'function' ? candidate : null
+}
+
+/** 关闭后还焦点：打开者可能已经随重绘被移除，`focus()` 失败不是错误。 */
+function restoreOpenerFocus(opener: HTMLElement | null): void {
+  if (opener === null) return
+  const connected = (opener as { isConnected?: boolean }).isConnected
+  try {
+    if (typeof connected === 'boolean') {
+      if (!connected) return
+    } else if (opener.parentNode === null) {
+      return
+    }
+    opener.focus()
+  } catch {
+    // 打开者节点已被拆掉：焦点回不去不是错误。
+  }
+}
+
+/**
  * 关闭一个窗口。
  *
  * `user` 表示"用户发起的关闭"（✕ / Esc / 遮罩点击）：这类关闭在处理中
@@ -1115,7 +1148,10 @@ function closeRecord(
   stack = stack.filter((id) => id !== record.options.id)
   if (dialogs.size === 0) teardownLayer()
 
-  // 5) 通知（放在最后：回调里再 openDialog 不会看到半拆状态）
+  // 5) 焦点还给打开者（在 onClose 之前：回调里若再开窗，记录的是新窗口的打开者）
+  restoreOpenerFocus(record.restoreFocus)
+
+  // 6) 通知（放在最后：回调里再 openDialog 不会看到半拆状态）
   const onClose = record.options.onClose
   if (onClose !== undefined) {
     try {

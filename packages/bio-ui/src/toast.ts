@@ -186,7 +186,7 @@ export const TOAST_STYLES = `
   color: var(--bio-text);
   font-size: var(--bio-font-sm);
   box-shadow: 0 6px 20px var(--bio-shadow);
-  transition: opacity var(--dur-base) ease, transform var(--dur-base) ease;
+  transition: opacity var(--bio-dur-base) ease, transform var(--bio-dur-base) ease;
 }
 
 .bio-toast-info {
