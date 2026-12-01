@@ -1,0 +1,349 @@
+native sidecar：/tmp/bio-occt-sidecar-p307/bin/bio-occt-sidecar
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5410
+PASS 演示服务就绪（无 native）
+PASS wasm 文档内核就绪：{"status":200,"backend":"wasm"}
+PASS 夹具：2 张平面面缝成一块：2
+PASS 写 polysurface 文档对象 200：200
+PASS 多重曲面 id 可读：sf-1
+PASS offset-surface 引用多重曲面 200（完全覆盖基准面）：200
+PASS 引用者链 = brep 底 + offset（显示网格由客户端重建）：["brep","offset"]
+PASS 客户端同步多重曲面与引用者（引用者完全盖住基准面）
+PASS 面中心可投影到屏幕：{"x":723.2566801389316,"y":404.24004202910214}
+PASS 无过滤 pickAt 仍选最近者（offset-surface 引用者）：{"id":"sf-2","kind":"offset-surface","distance":15.98957340662068}
+PASS pickAt 按 kinds=[poly-surface] 穿透引用者，命中多重曲面：{"id":"sf-1","kind":"polysurface","distance":17.07593818382356}
+PASS 穿透后的命中在引用者后面（距离更远，证明不是同一对象）：15.98957340662068 → 17.07593818382356
+PASS 真实鼠标单击（无命令/无子对象模式）仍选中 offset 引用者：["sf-2"]
+PASS Split 选择阶段接受 poly-face：["poly-face","poly-edge"]
+PASS 启动选择命令自动切到「命令」标签（提示/输入可见）
+PASS Split：引用者未隐藏时点面 subCount = 1：{"subCount":1,"channel":"sub"}
+PASS Split 子对象是多重曲面的 poly-face（不是引用者）：{"objectId":"sf-1","faceIndex":0,"kind":"poly-face"}
+PASS 面级命中映射 topology 面号（faceIndex ≠ 三角形序号）：{"faceIndex":0,"triangleIndex":1}
+PASS 取消 Esc 零写入（对象数/历史都不变）：2 / 2
+PASS ExtractSrf 选择阶段只接受 poly-face：["poly-face"]
+PASS ExtractSrf：引用者未隐藏时同样点中多重曲面面：[{"objectId":"sf-1","faceIndex":0,"kind":"poly-face"}]
+PASS ExtractSrf 取消零写入：2 / 2
+PASS 空白用例：先点中 1 张面
+PASS 点击空白：子对象候选被清空（subCount = 0）：0
+PASS 隐藏引用者后无过滤 pickAt 命中多重曲面（隐藏对象不参与拾取）：{"id":"sf-1","kind":"polysurface","distance":17.07593818382356}
+PASS 隐藏引用者后过滤 pickAt 同样命中多重曲面：{"id":"sf-1","kind":"polysurface","distance":17.07593818382356}
+PASS 锁定基准面（style.locked）200：200
+PASS 锁定对象仍可作为穿透目标返回，但带 locked:true（不可选）：{"id":"sf-1","kind":"polysurface","distance":17.07593818382356,"locked":true}
+PASS 锁定对象点击不进子选择（subCount = 0）：0
+PASS 锁定对象点击给出“图层已锁定”提示：分割多重曲面：对象 sf-1 所在图层已锁定，不能分割。 / 对象 sf-1 所在图层已锁定，不能分割。
+PASS 解锁基准面 200：200
+PASS 解锁后过滤 pickAt 回到可选的 poly-surface：{"id":"sf-1","kind":"polysurface","distance":17.07593818382356}
+PASS 无 native：native 后端 available=false（Untrim 面按能力阻塞）：false
+PASS 无 native：brepUntrim=false（不谎报可用）：false
+PASS 无 native：0 pageerror
+PASS 无 native：0 非预期 console error：[]
+PASS 无 native：0 原生 dialog
+截图 /tmp/p310-subobject-penetration.png
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5410
+PASS 演示服务就绪（有 binary：真实 sidecar）
+PASS 有 binary：brepUntrim=true（命令可用）：{"available":true,"brepUntrim":true}
+PASS Untrim 夹具：1 张按圆界修剪过的面：1
+PASS Untrim 夹具：面积 ≈ πr²（证明是修剪面，不是 16 m² 完整平面）：7.048414379882789
+PASS 写修剪面 polysurface 文档对象 200：200
+PASS offset-surface 盖住修剪面 200：200
+PASS 修剪面上可取到世界坐标采样点：[2.0750420914180037,2.0798277552577034,0]
+PASS 修剪面采样点可投影到屏幕：{"x":794.6827316721476,"y":434.3355524388477}
+PASS Untrim：无过滤 pickAt 仍命中引用者（对象级最近者优先）：{"id":"sf-2","kind":"offset-surface","distance":6.48296710334537}
+PASS Untrim：过滤 pickAt 穿透引用者命中修剪面：{"id":"sf-1","kind":"polysurface","distance":7.487159498671717}
+PASS 有 binary：功能区「反修剪面」命令可用
+PASS Untrim 面选择阶段只接受 poly-face：["poly-face"]
+PASS Untrim：引用者未隐藏时点面 subCount = 1：{"subCount":1,"channel":"sub"}
+PASS Untrim 子对象是修剪面的 poly-face（不是引用者）：{"objectId":"sf-1","faceIndex":0,"kind":"poly-face"}
+PASS Untrim 面级命中同样映射 topology 面号：{"faceIndex":0,"picked":0}
+PASS Untrim 取消零写入（选择路径已验，写回由 p307 覆盖）：2 / 2
+PASS 有 binary：0 pageerror
+PASS 有 binary：0 非预期 console error：[]
+PASS 有 binary：0 原生 dialog
+截图 /tmp/p310-untrim-penetration.png
+
+P310 验收：56/56 PASS，0 FAIL
+
+{
+  "checks": [
+    {
+      "label": "演示服务就绪（无 native）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "wasm 文档内核就绪",
+      "pass": true,
+      "detail": "{\"status\":200,\"backend\":\"wasm\"}"
+    },
+    {
+      "label": "夹具：2 张平面面缝成一块",
+      "pass": true,
+      "detail": "2"
+    },
+    {
+      "label": "写 polysurface 文档对象 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "多重曲面 id 可读",
+      "pass": true,
+      "detail": "sf-1"
+    },
+    {
+      "label": "offset-surface 引用多重曲面 200（完全覆盖基准面）",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "引用者链 = brep 底 + offset（显示网格由客户端重建）",
+      "pass": true,
+      "detail": "[\"brep\",\"offset\"]"
+    },
+    {
+      "label": "客户端同步多重曲面与引用者（引用者完全盖住基准面）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "面中心可投影到屏幕",
+      "pass": true,
+      "detail": "{\"x\":723.2566801389316,\"y\":404.24004202910214}"
+    },
+    {
+      "label": "无过滤 pickAt 仍选最近者（offset-surface 引用者）",
+      "pass": true,
+      "detail": "{\"id\":\"sf-2\",\"kind\":\"offset-surface\",\"distance\":15.98957340662068}"
+    },
+    {
+      "label": "pickAt 按 kinds=[poly-surface] 穿透引用者，命中多重曲面",
+      "pass": true,
+      "detail": "{\"id\":\"sf-1\",\"kind\":\"polysurface\",\"distance\":17.07593818382356}"
+    },
+    {
+      "label": "穿透后的命中在引用者后面（距离更远，证明不是同一对象）",
+      "pass": true,
+      "detail": "15.98957340662068 → 17.07593818382356"
+    },
+    {
+      "label": "真实鼠标单击（无命令/无子对象模式）仍选中 offset 引用者",
+      "pass": true,
+      "detail": "[\"sf-2\"]"
+    },
+    {
+      "label": "Split 选择阶段接受 poly-face",
+      "pass": true,
+      "detail": "[\"poly-face\",\"poly-edge\"]"
+    },
+    {
+      "label": "启动选择命令自动切到「命令」标签（提示/输入可见）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "Split：引用者未隐藏时点面 subCount = 1",
+      "pass": true,
+      "detail": "{\"subCount\":1,\"channel\":\"sub\"}"
+    },
+    {
+      "label": "Split 子对象是多重曲面的 poly-face（不是引用者）",
+      "pass": true,
+      "detail": "{\"objectId\":\"sf-1\",\"faceIndex\":0,\"kind\":\"poly-face\"}"
+    },
+    {
+      "label": "面级命中映射 topology 面号（faceIndex ≠ 三角形序号）",
+      "pass": true,
+      "detail": "{\"faceIndex\":0,\"triangleIndex\":1}"
+    },
+    {
+      "label": "取消 Esc 零写入（对象数/历史都不变）",
+      "pass": true,
+      "detail": "2 / 2"
+    },
+    {
+      "label": "ExtractSrf 选择阶段只接受 poly-face",
+      "pass": true,
+      "detail": "[\"poly-face\"]"
+    },
+    {
+      "label": "ExtractSrf：引用者未隐藏时同样点中多重曲面面",
+      "pass": true,
+      "detail": "[{\"objectId\":\"sf-1\",\"faceIndex\":0,\"kind\":\"poly-face\"}]"
+    },
+    {
+      "label": "ExtractSrf 取消零写入",
+      "pass": true,
+      "detail": "2 / 2"
+    },
+    {
+      "label": "空白用例：先点中 1 张面",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "点击空白：子对象候选被清空（subCount = 0）",
+      "pass": true,
+      "detail": "0"
+    },
+    {
+      "label": "隐藏引用者后无过滤 pickAt 命中多重曲面（隐藏对象不参与拾取）",
+      "pass": true,
+      "detail": "{\"id\":\"sf-1\",\"kind\":\"polysurface\",\"distance\":17.07593818382356}"
+    },
+    {
+      "label": "隐藏引用者后过滤 pickAt 同样命中多重曲面",
+      "pass": true,
+      "detail": "{\"id\":\"sf-1\",\"kind\":\"polysurface\",\"distance\":17.07593818382356}"
+    },
+    {
+      "label": "锁定基准面（style.locked）200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "锁定对象仍可作为穿透目标返回，但带 locked:true（不可选）",
+      "pass": true,
+      "detail": "{\"id\":\"sf-1\",\"kind\":\"polysurface\",\"distance\":17.07593818382356,\"locked\":true}"
+    },
+    {
+      "label": "锁定对象点击不进子选择（subCount = 0）",
+      "pass": true,
+      "detail": "0"
+    },
+    {
+      "label": "锁定对象点击给出“图层已锁定”提示",
+      "pass": true,
+      "detail": "分割多重曲面：对象 sf-1 所在图层已锁定，不能分割。 / 对象 sf-1 所在图层已锁定，不能分割。"
+    },
+    {
+      "label": "解锁基准面 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "解锁后过滤 pickAt 回到可选的 poly-surface",
+      "pass": true,
+      "detail": "{\"id\":\"sf-1\",\"kind\":\"polysurface\",\"distance\":17.07593818382356}"
+    },
+    {
+      "label": "无 native：native 后端 available=false（Untrim 面按能力阻塞）",
+      "pass": true,
+      "detail": "false"
+    },
+    {
+      "label": "无 native：brepUntrim=false（不谎报可用）",
+      "pass": true,
+      "detail": "false"
+    },
+    {
+      "label": "无 native：0 pageerror",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "无 native：0 非预期 console error",
+      "pass": true,
+      "detail": "[]"
+    },
+    {
+      "label": "无 native：0 原生 dialog",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "演示服务就绪（有 binary：真实 sidecar）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "有 binary：brepUntrim=true（命令可用）",
+      "pass": true,
+      "detail": "{\"available\":true,\"brepUntrim\":true}"
+    },
+    {
+      "label": "Untrim 夹具：1 张按圆界修剪过的面",
+      "pass": true,
+      "detail": "1"
+    },
+    {
+      "label": "Untrim 夹具：面积 ≈ πr²（证明是修剪面，不是 16 m² 完整平面）",
+      "pass": true,
+      "detail": "7.048414379882789"
+    },
+    {
+      "label": "写修剪面 polysurface 文档对象 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "offset-surface 盖住修剪面 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "修剪面上可取到世界坐标采样点",
+      "pass": true,
+      "detail": "[2.0750420914180037,2.0798277552577034,0]"
+    },
+    {
+      "label": "修剪面采样点可投影到屏幕",
+      "pass": true,
+      "detail": "{\"x\":794.6827316721476,\"y\":434.3355524388477}"
+    },
+    {
+      "label": "Untrim：无过滤 pickAt 仍命中引用者（对象级最近者优先）",
+      "pass": true,
+      "detail": "{\"id\":\"sf-2\",\"kind\":\"offset-surface\",\"distance\":6.48296710334537}"
+    },
+    {
+      "label": "Untrim：过滤 pickAt 穿透引用者命中修剪面",
+      "pass": true,
+      "detail": "{\"id\":\"sf-1\",\"kind\":\"polysurface\",\"distance\":7.487159498671717}"
+    },
+    {
+      "label": "有 binary：功能区「反修剪面」命令可用",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "Untrim 面选择阶段只接受 poly-face",
+      "pass": true,
+      "detail": "[\"poly-face\"]"
+    },
+    {
+      "label": "Untrim：引用者未隐藏时点面 subCount = 1",
+      "pass": true,
+      "detail": "{\"subCount\":1,\"channel\":\"sub\"}"
+    },
+    {
+      "label": "Untrim 子对象是修剪面的 poly-face（不是引用者）",
+      "pass": true,
+      "detail": "{\"objectId\":\"sf-1\",\"faceIndex\":0,\"kind\":\"poly-face\"}"
+    },
+    {
+      "label": "Untrim 面级命中同样映射 topology 面号",
+      "pass": true,
+      "detail": "{\"faceIndex\":0,\"picked\":0}"
+    },
+    {
+      "label": "Untrim 取消零写入（选择路径已验，写回由 p307 覆盖）",
+      "pass": true,
+      "detail": "2 / 2"
+    },
+    {
+      "label": "有 binary：0 pageerror",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "有 binary：0 非预期 console error",
+      "pass": true,
+      "detail": "[]"
+    },
+    {
+      "label": "有 binary：0 原生 dialog",
+      "pass": true,
+      "detail": ""
+    }
+  ],
+  "fatal": null
+}
