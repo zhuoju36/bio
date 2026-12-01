@@ -55,7 +55,6 @@ function createStore(initial = {}) {
   const values = {
     displayMode: 'wire',
     surfaceDisplayMode: 'wire',
-    showLoads: false,
     showLabels: false,
     showSupports: false,
     showGrid: true,
@@ -73,9 +72,6 @@ function createStore(initial = {}) {
     },
     get surfaceDisplayMode() {
       return values.surfaceDisplayMode
-    },
-    get showLoads() {
-      return values.showLoads
     },
     get showLabels() {
       return values.showLabels
@@ -116,9 +112,10 @@ function createStore(initial = {}) {
         values.surfaceDisplayMode = mode
       }
     },
-    setShowLoads(value) {
-      calls.push(`setShowLoads:${String(value)}`)
-      values.showLoads = Boolean(value)
+    // P304：视图页不再有「显示荷载」总开关；resetViewExtras 一次清附加显示。
+    resetViewExtras() {
+      calls.push('resetViewExtras')
+      return true
     },
     setShowLabels(value) {
       calls.push(`setShowLabels:${String(value)}`)
@@ -148,6 +145,7 @@ function createStore(initial = {}) {
 function createViewport({
   preset = true,
   fit = true,
+  reset = true,
   workplane = '世界 XZ（立面）',
   label = workplane,
   axis = 'xy',
@@ -182,6 +180,10 @@ function createViewport({
     fit() {
       calls.push('fit')
       return fit
+    },
+    resetView() {
+      calls.push('resetView')
+      return { changed: true, fitted: reset }
     },
     workplaneLabel() {
       return current
@@ -255,7 +257,6 @@ const GROUP_LABEL_KEYS = {
 
 const EXPECTED = [
   ['struct.view.display-mode', 'display', 10],
-  ['struct.view.loads', 'display', 11],
   ['struct.view.labels', 'display', 12],
   ['struct.view.supports', 'display', 13],
   ['struct.view.grid', 'display', 14],
@@ -269,11 +270,16 @@ const EXPECTED = [
   ['struct.view.elevation', 'view', 21],
   ['struct.view.plan', 'view', 22],
   ['struct.view.zoom-fit', 'view', 23],
+  // P304：「还原视图」大按钮（F4），排在视图组最后。
+  ['struct.view.reset', 'view', 24],
   // 面显示（P157）：独立分组三个互斥模式，默认线框；组序 30 > 视图组 24。
   ['struct.view.surface.wire', 'surface', 30],
   ['struct.view.surface.filled', 'surface', 31],
   ['struct.view.surface.hidden', 'surface', 32],
 ]
+
+/** 大按钮（P304「还原视图」）：56×70，不参与"全是 small"的断言。 */
+const LARGE_COMMAND_IDS = new Set(['struct.view.reset'])
 
 /** 动作命令（用 `enabled` 表达"现在能不能点"，不是勾选态）。 */
 const ACTION_COMMAND_IDS = new Set([
@@ -308,7 +314,11 @@ test('16 条视图命令 + 3 条工作平面命令：分组/顺序/执行契约'
       translate('zh-CN', GROUP_LABEL_KEYS[command.group]),
       `${command.id} 的分组标题应来自词条`,
     )
-    assert.equal(command.size, 'small')
+    assert.equal(
+      command.size,
+      LARGE_COMMAND_IDS.has(command.id) ? 'large' : 'small',
+      `${command.id} 的按钮尺寸`,
+    )
     assert.equal(typeof command.run, 'function', `${command.id} 必须是真命令`)
     assert.equal('planned' in command, false, `${command.id} 不能还是占位`)
     if (!ACTION_COMMAND_IDS.has(command.id)) {
@@ -349,6 +359,7 @@ test('快捷键只进 tooltip：command.shortcut 有值，但 run 不绑定键�
     'struct.view.elevation': '2',
     'struct.view.plan': '3',
     'struct.view.zoom-fit': 'F',
+    'struct.view.reset': 'F4',
   })
 })
 
@@ -433,7 +444,6 @@ test('面显示三态：写 surfaceDisplayMode、互斥勾选、不碰框架 dis
 })
 
 const TOGGLES = [
-  ['struct.view.loads', 'showLoads', 'setShowLoads', 'struct.view.showLoads', '荷载', false],
   ['struct.view.labels', 'showLabels', 'setShowLabels', 'struct.view.showLabels', '标签', false],
   ['struct.view.supports', 'showSupports', 'setShowSupports', 'struct.view.showSupports', '支座', false],
   ['struct.view.grid', 'showGrid', 'setShowGrid', 'struct.view.grid', '网格', true],
@@ -464,11 +474,21 @@ for (const [id, key, method, labelKey, noun, initial] of TOGGLES) {
 
 test('图层开关：run 现读 store，不用注册时快照（连点两次不会都变成同一个值）', () => {
   const { store, commands } = build()
-  const command = byId(commands, 'struct.view.loads')
+  const command = byId(commands, 'struct.view.labels')
   // 注册后、点击前，数据层被别处（设置面板/快捷键）改了：run 必须取当前值取反。
-  store.setShowLoads(true)
+  store.setShowLabels(true)
   command.run()
-  assert.equal(store.showLoads, false, 'run 必须基于当前值取反，而不是注册时的 false → true')
+  assert.equal(store.showLabels, false, 'run 必须基于当前值取反，而不是注册时的 false → true')
+})
+
+test('视图页没有「显示荷载」总开关（P304 移到荷载页三个独立开关）', () => {
+  const { commands } = build()
+  assert.equal(
+    commands.some((command) => command.id === 'struct.view.loads'),
+    false,
+    '视图页不应再有 struct.view.loads',
+  )
+  // 三个分类开关由 load-display-commands.js 注册在荷载页；本文件不重复注册。
 })
 
 /* ──────────────── 显示/隐藏选中构件（动作命令） ──────────────── */
@@ -600,6 +620,24 @@ test('zoom-fit：等价按 F（调用视口 fit），成功后提示"已缩放�
   assert.deepEqual(empty.reports, ['没有可缩放的模型'])
 })
 
+test('还原视图：大按钮调视口 resetView（清附加显示 + fit all），F4 只进 tooltip', () => {
+  const { viewport, reports, commands } = build()
+  const command = byId(commands, 'struct.view.reset')
+  // 标题是纯名称；勾选态不适用（一次性动作），尺寸是大按钮。
+  assert.equal(titleOf(command), zh('struct.view.reset'))
+  assert.equal(command.size, 'large')
+  assert.equal(command.shortcut, 'F4')
+  assert.equal(command.checked, undefined, '一次性动作没有勾选态')
+  assert.equal(command.run(), zh('struct.view.reset.done'))
+  assert.deepEqual(viewport.calls, ['resetView'])
+  assert.deepEqual(reports, [zh('struct.view.reset.done')])
+
+  // 视口未挂载 / 没有模型：不假装成功，给可读警告。
+  const empty = build({}, { reset: false })
+  assert.equal(byId(empty.commands, 'struct.view.reset').run(), zh('struct.view.reset.no-model'))
+  assert.deepEqual(empty.reports, [zh('struct.view.reset.no-model')])
+})
+
 test('workplane：XY/YZ/ZX 三个小按钮，checked 现读视口轴、点击直接切换并 echo', () => {
   const { viewport, reports, commands } = build({}, { axis: 'xy' })
   const xy = byId(commands, 'struct.model.workplane.xy')
@@ -666,9 +704,9 @@ test('注册器：report 注入后回执只走该通道（index.js 把它接到�
   })
   registrar.sync()
   api.registered.get('struct.view.zoom-fit').run()
-  api.registered.get('struct.view.loads').run()
+  api.registered.get('struct.view.labels').run()
   api.registered.get('struct.view.display-mode').run()
-  assert.deepEqual(reports, ['已缩放到全部', '已显示荷载', '已切换到实体显示'])
+  assert.deepEqual(reports, ['已缩放到全部', '已显示标签', '已切换到实体显示'])
   registrar.dispose()
 })
 
@@ -678,14 +716,14 @@ test('注册器：勾选态变化只 refresh（不重注册），标题真变了
   const registrar = createViewCommandRegistrar({ api, store, viewport: createViewport() })
   registrar.sync()
 
-  // 勾选态（显示荷载）变了：标题没变，不能重建按钮；只让功能区就地换槽。
-  store.setShowLoads(true)
+  // 勾选态（显示标签）变了：标题没变，不能重建按钮；只让功能区就地换槽。
+  store.setShowLabels(true)
   registrar.sync()
 
   assert.deepEqual(api.calls.slice(19), [], '勾选态变化不应注销/重注册任何命令')
   assert.equal(api.refreshes.length, 1, '勾选态变化应调用一次 ribbon.refresh()')
-  assert.equal(api.registered.get('struct.view.loads').checked(), true)
-  assert.equal(titleOf(api.registered.get('struct.view.loads')), zh('struct.view.showLoads'))
+  assert.equal(api.registered.get('struct.view.labels').checked(), true)
+  assert.equal(titleOf(api.registered.get('struct.view.labels')), zh('struct.view.showLabels'))
   assert.equal(api.registered.size, 19)
 
   // 标题真的变了（显示模式）：仍然走"注销 + 重注册"，功能区文字才更新。
@@ -763,7 +801,7 @@ test('注册器：同 id 骨架占位仍在时只告警一次，并点名"合并
   assert.match(warnings[0], /ribbon-skeleton\.js/)
   assert.match(warnings[0], /合并/)
   assert.equal(api.registered.size, 19, '占位按钮原样保留，不冒充已经接好')
-  assert.equal(api.registered.get('struct.view.loads').title, '规划中')
+  assert.equal(api.registered.get('struct.view.reset').title, '规划中')
 
   registrar.sync()
   assert.equal(warnings.length, 1, '已知占位冲突不重复告警/重试')
@@ -785,7 +823,7 @@ test('注册器：只冲突一部分时，其余 16 条照常注册（失败不�
   assert.match(warnings[0], /1 条/)
   assert.equal(api.registered.size, 19)
   assert.equal(api.registered.get('struct.view.display-mode').title, '规划中')
-  assert.equal(titleOf(api.registered.get('struct.view.loads')), zh('struct.view.showLoads'))
+  assert.equal(titleOf(api.registered.get('struct.view.labels')), zh('struct.view.showLabels'))
   registrar.dispose()
 })
 
@@ -1007,7 +1045,7 @@ test('i18n：英文下结果视图标题是纯名称（无 ✓），勾选态仍
 })
 
 test('全局：所有注册命令的标题（字符串或函数求值）都不含 ✓——勾选态只走 checked()', () => {
-  const store = createStore({ showLoads: true })
+  const store = createStore({ showLabels: true })
   const resultStore = createResultStore('momentZ')
   const modeStore = createResultStore('mode')
   // 结果/视图/振型/建模四类命令的**全部**注册来源：标题里出现任何 ✓ 都算违约。
@@ -1032,8 +1070,8 @@ test('全局：所有注册命令的标题（字符串或函数求值）都不�
     )
   }
   // 反向对照：被勾选的命令确实声明了 checked（不是把状态藏没了）。
-  const loads = commands.find((command) => command.id === 'struct.view.loads')
-  assert.equal(checkedOf(loads), true)
+  const labels = commands.find((command) => command.id === 'struct.view.labels')
+  assert.equal(checkedOf(labels), true)
   const momentZ = commands.find((command) => command.id === 'struct.result.moment-mz')
   assert.equal(checkedOf(momentZ), true)
 })

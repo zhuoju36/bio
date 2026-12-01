@@ -1409,3 +1409,136 @@ export function compressLinearStations(stations) {
   }
   return unique
 }
+
+/* ───────────────────── 荷载显示过滤（P304） ───────────────────── */
+
+/**
+ * 荷载**显示分类**：点 / 框架 / 面。
+ *
+ * 这是"画不画"的界面分类，不是求解分类：文档 `Load.kind` 仍是
+ * `nodal / line / surface / temperature`，载荷展开与求解一条都不改。
+ * 用户裁决（P304）把视图页的总开关拆成荷载页三个独立开关，所以需要一份
+ * 唯一的 kind → 分类映射，视口与命令共用，不能各写一份 if。
+ *
+ * `temperature` 不画箭头（以约束应变参与求解），返回 `null` 由调用方跳过。
+ *
+ * @param {unknown} load 文档里的 `Load`
+ * @returns {'point'|'frame'|'surface'|null}
+ */
+export function loadDisplayCategory(load) {
+  if (load === null || typeof load !== 'object') return null
+  if (load.kind === 'nodal') return 'point'
+  if (load.kind === 'line') return 'frame'
+  if (load.kind === 'surface') return 'surface'
+  return null
+}
+
+/**
+ * 方向过滤下拉的合法值（`store.loadDirectionFilter`）。
+ *
+ * `all` = 当前荷载方向（每条荷载按自己的方向画，不额外过滤）；
+ * 其余四类按方向名归类。顺序即菜单顺序。
+ */
+export const LOAD_DIRECTION_FILTERS = Object.freeze(['all', 'gravity', 'global', 'local'])
+
+/** @param {unknown} value @returns {boolean} */
+export function isLoadDirectionFilter(value) {
+  return typeof value === 'string' && LOAD_DIRECTION_FILTERS.includes(value)
+}
+
+/**
+ * 文档里的荷载工况名（顺序 = 文档声明顺序，去重、跳过坏条目）。
+ *
+ * 荷载页「显示荷载」组的工况下拉与视口的"当前工况回退"共用这一份口径：
+ * 没有显式选工况时按第一条工况画荷载，避免"三个开关都开着却什么都不显示"。
+ *
+ * @param {unknown} document `GET /api/struct/state` 的 `document`
+ * @returns {string[]}
+ */
+export function loadCaseNames(document) {
+  const cases = document !== null && typeof document === 'object' ? document.loadCases : undefined
+  const names = []
+  if (!Array.isArray(cases)) return names
+  for (const loadCase of cases) {
+    if (loadCase === null || typeof loadCase !== 'object') continue
+    const name = loadCase.name
+    if (typeof name === 'string' && name !== '' && !names.includes(name)) names.push(name)
+  }
+  return names
+}
+
+/** 文档里的荷载组合名（同一口径；组合也能被「显示荷载」展开）。 */
+export function loadCombinationNames(document) {
+  const combinations =
+    document !== null && typeof document === 'object' ? document.loadCombinations : undefined
+  const names = []
+  if (!Array.isArray(combinations)) return names
+  for (const combination of combinations) {
+    if (combination === null || typeof combination !== 'object') continue
+    const name = combination.name
+    if (typeof name === 'string' && name !== '' && !names.includes(name)) names.push(name)
+  }
+  return names
+}
+
+/**
+ * 荷载方向名 → 过滤类别。
+ *
+ * 只认**方向名的前缀**（`global-X/Y/Z`、`local-x/y/z`）与 `gravity`：
+ * 新方向名（例如将来 `local-4`）会自然落进对应类别，不会被当成"未知"。
+ * 未知方向返回 `null`——`all` 过滤下仍照常画，只有指定类别时才被排除；
+ * 这与视口"不认识的方向跳过并报告"的既有口径不冲突（这里只管过滤）。
+ *
+ * @param {unknown} direction
+ * @returns {'gravity'|'global'|'local'|null}
+ */
+export function loadDirectionCategory(direction) {
+  if (direction === 'gravity') return 'gravity'
+  if (typeof direction !== 'string') return null
+  if (direction.startsWith('global-')) return 'global'
+  if (direction.startsWith('local-')) return 'local'
+  return null
+}
+
+/**
+ * 荷载的**显示方向类别**（方向过滤下拉用）。
+ *
+ * 线 / 面荷载有显式的 `direction` 名，直接归类；结点荷载没有方向名，只有
+ * 全局力分量（`components.fx/fy/fz`），按合力方向归类：
+ *  - 只有竖直向下分量（且无水平 / 力矩）→ `gravity`（就是"重力荷载"）；
+ *  - 其余有非零力分量 → `global`（结点荷载是全局坐标）；
+ *  - 只有力矩 / 全零 → `null`（没有可过滤的平动方向，`all` 下仍画）。
+ *
+ * @param {unknown} load
+ * @returns {'gravity'|'global'|'local'|null}
+ */
+export function loadDisplayDirectionClass(load) {
+  if (load === null || typeof load !== 'object') return null
+  if (load.kind === 'nodal') {
+    const { force, magnitude } = nodalLoadForceVector(load)
+    if (!(magnitude > 0)) return null
+    const [fx, fy, fz] = force
+    const horizontal = Math.abs(fx) > 1e-9 || Math.abs(fy) > 1e-9
+    if (!horizontal && fz < 0) return 'gravity'
+    return 'global'
+  }
+  return loadDirectionCategory(load.direction)
+}
+
+/**
+ * 一条荷载在当前显示过滤下**是否要画**。
+ *
+ * @param {unknown} load 文档里的 `Load`
+ * @param {{point?:boolean, frame?:boolean, surface?:boolean, direction?:string}} filters
+ *   三个分类开关 + 方向过滤（缺省 `all`）
+ * @returns {boolean} 分类被关掉 / 方向不匹配 / 未知 kind 时为 false
+ */
+export function loadDisplayAllowed(load, filters) {
+  const category = loadDisplayCategory(load)
+  if (category === null) return false
+  const flags = filters !== null && typeof filters === 'object' ? filters : {}
+  if (flags[category] !== true) return false
+  const direction = isLoadDirectionFilter(flags.direction) ? flags.direction : 'all'
+  if (direction === 'all') return true
+  return loadDisplayDirectionClass(load) === direction
+}

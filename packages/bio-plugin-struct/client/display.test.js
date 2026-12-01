@@ -518,8 +518,35 @@ test('normalizeDisplaySettings：只认已知字段，坏值/未知模式回落�
   })
   assert.equal(normalized.displayMode, 'solid')
   assert.equal(normalized.surfaceDisplayMode, 'filled', '面显示模式独立持久化')
-  assert.equal(normalized.showLoads, true)
+  // P304：旧偏好只有总开关 `showLoads`，读取时迁移成三个独立开关都开启。
+  assert.equal(normalized.showPointLoads, true)
+  assert.equal(normalized.showFrameLoads, true)
+  assert.equal(normalized.showSurfaceLoads, true)
   assert.equal(normalized.showLabels, false, '非布尔值回落默认')
+  assert.equal(normalized.loadDirectionFilter, 'all', '方向过滤默认不过滤')
+
+  // 新偏好优先：三个分类开关各自独立，不再有总开关字段。
+  const split = normalizeDisplaySettings({
+    showPointLoads: true,
+    showFrameLoads: false,
+    showSurfaceLoads: true,
+    loadDirectionFilter: 'gravity',
+    showLoads: false,
+  })
+  assert.deepEqual(
+    [split.showPointLoads, split.showFrameLoads, split.showSurfaceLoads],
+    [true, false, true],
+    '旧总开关不能覆盖新分类开关',
+  )
+  assert.equal(split.loadDirectionFilter, 'gravity')
+  assert.equal('showLoads' in split, false, '总开关不再持久化，避免双真相源')
+  for (const bad of ['up', null, 1, '']) {
+    assert.equal(
+      normalizeDisplaySettings({ loadDirectionFilter: bad }).loadDirectionFilter,
+      'all',
+      `非法方向过滤 ${String(bad)} 回落 all`,
+    )
+  }
   assert.equal(normalized.showGravity, false)
   assert.equal(normalized.showSupports, true)
   assert.equal(normalized.showGrid, false)
@@ -589,7 +616,12 @@ test('持久化：坏 JSON / 坏字段 / 抛错的 storage 都回落默认值，
   const partial = createDisplayPersistence(memoryStorage('{"displayMode":"solid"}'))
   const loaded = partial.load()
   assert.equal(loaded.displayMode, 'solid')
-  assert.equal(loaded.showLoads, DEFAULT_DISPLAY_SETTINGS.showLoads, '缺字段保留默认值')
+  assert.equal(
+    loaded.showPointLoads,
+    DEFAULT_DISPLAY_SETTINGS.showPointLoads,
+    '缺字段保留默认值',
+  )
+  assert.equal(loaded.loadDirectionFilter, 'all')
 
   const throwing = {
     getItem() {

@@ -75,6 +75,7 @@ import { createModeCommands } from './mode-commands.js'
 import { displaySettings } from './settings.js'
 import { installInfoNotice, listenStructInfo } from './info.js'
 import { listenResultView } from './result-view.js'
+import { createLoadDisplayCommands } from './load-display-commands.js'
 import { installResultNotice, store } from './store.js'
 import { createResultToast } from './toast.js'
 import { VIEW_COMMAND_FEEDBACK_MS, createRibbonCommandRegistrar, createResultCommands, createViewCommandRegistrar } from './view-commands.js'
@@ -139,6 +140,13 @@ export default {
     // 「结果」页（8 条结果视图 + 结果表 + 报告占位，按物理量分为
     // 「变形与模态 / 内力 / 应力 / 输出」四组）：与视图命令共用注册器逻辑
     // （标题变了才重注册；同 id 骨架占位只告警一次）。
+    // 「荷载 · 显示」（P304）：三个独立开关 + 工况/方向下拉。命令注册在荷载页
+    // （`tab: 'load'`），但读写的是本包的 store / 视口状态，因此归本插件。
+    const loadDisplayCommands = createRibbonCommandRegistrar({
+      api,
+      commands: () => createLoadDisplayCommands({ store, report: toastResult, api }),
+      label: '「荷载 · 显示」',
+    })
     const resultCommands = createRibbonCommandRegistrar({
       api,
       commands: () => createResultCommands({ store, report: toastResult, api }),
@@ -160,12 +168,14 @@ export default {
       report: flash,
     })
     viewCommands.sync()
+    loadDisplayCommands.sync()
     resultCommands.sync()
     modeCommandRegistrar.sync()
     modelCommands.sync()
     disposers.push(() => {
       clearTimeout(promptTimer)
       viewCommands.dispose()
+      loadDisplayCommands.dispose()
       resultCommands.dispose()
       modeCommandRegistrar.dispose()
       modelCommands.dispose()
@@ -197,6 +207,7 @@ export default {
     disposers.push(
       store.subscribe(() => {
         viewCommands.sync()
+        loadDisplayCommands.sync()
         resultCommands.sync()
         modeCommandRegistrar.sync()
       }),
