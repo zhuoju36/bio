@@ -316,8 +316,9 @@ try {
   const canvas = page.locator('canvas').first()
   await page.waitForSelector('canvas', { timeout: 180000 })
   await waitUntil(
-    async () => (await page.locator('[data-command="struct.view.display-mode"]').count()) === 1,
-    '功能区显示模式命令注册',
+    async () =>
+      (await page.locator('[data-command="struct.view.frame.wire"]').count()) === 1,
+    '功能区框架显示命令注册（P313：显示模式并入「框架显示」组）',
     60000,
   )
   expect(true, '浏览器：画布与功能区加载完成')
