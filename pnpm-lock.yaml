@@ -153,6 +153,8 @@ importers:
         specifier: workspace:*
         version: link:../bio-plugin-cad3d
 
+  packages/bio-cli: {}
+
   packages/bio-core: {}
 
   packages/bio-draft: {}
