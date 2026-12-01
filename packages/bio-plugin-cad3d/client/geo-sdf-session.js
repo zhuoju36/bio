@@ -208,6 +208,7 @@ export function createGeoSdfSession(options = {}) {
       node: object.node,
       summary: sdfNodeSummary(object.node),
       stats: sdfNodeStats(object.node),
+      visible: object.visible !== false,
       createdAt: object.createdAt,
     }
   }
@@ -242,6 +243,7 @@ export function createGeoSdfSession(options = {}) {
       id,
       name: `${label} ${id}`,
       node,
+      visible: true,
       createdAt: Date.now(),
     }
     state.objects = [...state.objects, object]
@@ -352,6 +354,28 @@ export function createGeoSdfSession(options = {}) {
     state.revision += 1
     emit()
     return { ok: true, selectedId: id }
+  }
+
+  /**
+   * 显示/隐藏一个 SDF 对象（树里的眼睛）。
+   *
+   * SDF 树只在客户端；隐藏只影响预览显示，不删除树、不写文档。隐藏当前
+   * 选中对象时预览跟着消失（`state.preview` 保留，重新显示即可恢复）。
+   */
+  function setVisible(id, visible) {
+    if (typeof id !== 'string' || id === '') {
+      return fail('设置 SDF 可见性需要对象 id。', 'sdf-invalid-parameter')
+    }
+    const object = findObject(id)
+    if (object === null) return fail(`没有找到 SDF 对象 ${id}。`, 'sdf-not-found')
+    const next = visible === true
+    if ((object.visible !== false) === next) return { ok: true, id, visible: next }
+    state.objects = state.objects.map((entry) =>
+      entry.id === id ? { ...entry, visible: next } : entry,
+    )
+    state.revision += 1
+    emit()
+    return { ok: true, id, visible: next }
   }
 
   /** 删除 SDF 对象（只动客户端会话，不碰文档；已转换的网格对象保留）。 */
@@ -573,6 +597,7 @@ export function createGeoSdfSession(options = {}) {
     setResolution,
     setBounds,
     select,
+    setVisible,
     remove,
     clear,
     preview,

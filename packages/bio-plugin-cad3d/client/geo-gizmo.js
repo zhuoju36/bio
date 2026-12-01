@@ -67,25 +67,15 @@ function buildLabel(text, worldHeight, options = {}) {
   const context = canvas.getContext('2d')
   if (context === null) return null
   context.scale(dpr, dpr)
-  const background = options.background ?? cssToken('--bio-panel')
-  const border = options.border ?? cssToken('--bio-line')
-  const radius = 8
-  if (background !== '') {
-    context.fillStyle = background
-    context.beginPath()
-    context.moveTo(radius, 0)
-    context.arcTo(width, 0, width, height, radius)
-    context.arcTo(width, height, 0, height, radius)
-    context.arcTo(0, height, 0, 0, radius)
-    context.arcTo(0, 0, width, 0, radius)
-    context.closePath()
-    context.fill()
-  }
-  if (border !== '') {
-    context.strokeStyle = border
-    context.lineWidth = 1.5
-    context.stroke()
-  }
+  /*
+   * P312 用户要求：轴字母**底透明**。原实现用 `--bio-panel` 画不透明圆角底
+   * + 1.5px 边框，远看像一块贴纸，盖住坐标轴末端。现在画布保持透明，
+   * 只画字母；材质用 alphaTest 把 canvas 的半透明边缘裁掉，避免排序时
+   * 出现一圈灰边。`options.background` / `options.border` 仅为兼容旧调用
+   * 保留（传了也不画底色）。
+   */
+  void options.background
+  void options.border
   context.fillStyle = options.color
   context.font = `600 ${fontSize}px ui-sans-serif, system-ui, sans-serif`
   context.textBaseline = 'middle'
@@ -97,6 +87,8 @@ function buildLabel(text, worldHeight, options = {}) {
   const material = new THREE.SpriteMaterial({
     map: texture,
     transparent: true,
+    // 文字边缘用 alphaTest 裁掉，剩下的像素完全透明；不写背景色/边框。
+    alphaTest: 0.05,
     depthTest: false,
     depthWrite: false,
   })

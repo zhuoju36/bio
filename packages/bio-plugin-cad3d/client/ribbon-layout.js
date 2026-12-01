@@ -437,6 +437,9 @@ const LAYOUT = [
     tab: 'mesh',
     group: 'cad3d-mesh-exchange',
     groupLabel: '交换',
+    // P312 用户要求：网格页不再提供「导入网格 / 导出网格」Ribbon 入口。
+    // 命令本身保留给命令行/AI（不改变既有命令语义），只是不渲染按钮。
+    hidden: true,
     commands: ['cad3d.geo.mesh-import', 'cad3d.geo.mesh-export'],
   },
   {
@@ -591,12 +594,6 @@ const LAYOUT = [
     groupLabel: '镜像/阵列',
     commands: ['cad3d.edit.mirror', 'cad3d.edit.array'],
   },
-  {
-    tab: 'transform',
-    group: 'cad3d-point',
-    groupLabel: '点',
-    commands: ['cad3d.geo.move'],
-  },
 
   /* ── 工具 ─────────────────────────────────────────────────── */
   {
@@ -635,6 +632,7 @@ export const RIBBON_LAYOUT = (() => {
         group: group.group,
         groupLabel: group.groupLabel,
         order: base + (index + 1) * 10,
+        ...(group.hidden === true ? { hidden: true } : {}),
       })
     })
   })
@@ -683,6 +681,7 @@ export function applyCadRibbonLayout(commands) {
       group: entry.group,
       groupLabel: entry.groupLabel,
       order: entry.order,
+      ...(entry.hidden === true ? { hidden: true } : {}),
     }
   })
   for (const [id, entry] of RIBBON_LAYOUT) {

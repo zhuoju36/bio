@@ -291,19 +291,27 @@ export function createGeoEditCommands({
     // C1：变换不再因“没选对象”禁用；预选满足直接开对话框，否则先进入选择阶段。
     command('cad3d.edit.move', '移动…', 530, 'move', () => actions.move(), {
       selection: transformSelectionSpec('移动'),
-      hint: '输入 dx/dy/dz（m），一次批量更新 = 一条 undo；选中对象保留；无选择时进入选择',
+      hint:
+        '选取要移动的对象：预选直接执行，否则先进入选择；' +
+        '输入基点→目标点的偏移 dx/dy/dz（m），一次批量更新 = 一条 undo',
     }),
     command('cad3d.edit.rotate', '旋转…', 540, 'rotate', () => actions.rotate(), {
       selection: transformSelectionSpec('旋转'),
-      hint: '绕世界 Z 轴、选中包围盒中心旋转（角度°），一条 undo；无选择时进入选择',
+      hint:
+        '选取要旋转的对象：预选直接执行，否则先进入选择；' +
+        '绕世界 Z 轴、选择范围中心旋转（角度°），一条 undo',
     }),
     command('cad3d.edit.scale', '缩放…', 550, 'scale', () => actions.scale(), {
       selection: transformSelectionSpec('缩放'),
-      hint: '以选中包围盒中心等比缩放（系数 > 0），一条 undo；无选择时进入选择',
+      hint:
+        '选取要缩放的对象：预选直接执行，否则先进入选择；' +
+        '以选择范围中心等比缩放（系数 > 0），一条 undo',
     }),
     command('cad3d.edit.copy', '复制…', 560, 'copy', () => actions.copy(), {
       selection: transformSelectionSpec('复制'),
-      hint: '复制选中对象并偏移 dx/dy/dz（m），一次批量创建 = 一条 undo；副本被选中',
+      hint:
+        '选取要复制的对象：预选直接执行，否则先进入选择；' +
+        '复制并偏移 dx/dy/dz（m），一次批量创建 = 一条 undo；副本被选中',
     }),
     // 捕捉：状态唯一事实来源在 `geo-snap.js` 的 createSnapSettings；命令只切换。
     command('cad3d.snap.toggle', '捕捉开关', 570, 'snapshot', () => actions.toggleSnap(), {

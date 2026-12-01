@@ -226,7 +226,6 @@ import {
   openMeshRemeshDialog,
   openMeshSimplifyDialog,
   openMirrorDialog,
-  openMovePointDialog,
   openNamedViewManageDialog,
   openNamedViewSaveDialog,
   openNurbsDialog,
@@ -2689,6 +2688,12 @@ export default {
         session.selectBody(null)
         return
       }
+      // P312：SDF 预览画在实体前面且半透明；同一像素两者都命中时优先 SDF，
+      // 否则点 SDF 会选中它背后的实体并把 SDF 选择清掉（P301 回归实测）。
+      if (Number.isFinite(modifiers.clientX) && Number.isFinite(modifiers.clientY)) {
+        const front = geoOverlay?.pickAt?.(modifiers.clientX, modifiers.clientY) ?? null
+        if (front?.kind === 'sdf') return
+      }
       if (modifiers.facePick === true) {
         const state = session.getState()
         if (String(state.selectedBodyId) !== String(hit.bodyId)) {
@@ -2714,7 +2719,189 @@ export default {
         modifiers.additive === true
           ? session.toggleBodySelection(hit.bodyId)
           : session.selectBody(hit.bodyId)
-      if (!result.ok) notify(result.message, 'error')
+      if (!result.ok) {
+        notify(result.message, 'error')
+        return
+      }
+      // 实体是独立选择：清掉文档对象与 SDF，避免右栏同时显示两类对象。
+      if (geoSession.getState().selectedIds.length > 0) geoSession.select(null)
+      if (selectedSdfObject() !== null) sdfSession.select(null)
+    }
+
+    /* ── P312：实体 / SDF 的 Gumball 与框选（文档对象之外的两种选择） ── */
+
+    /** 当前实体选择（solid 会话）。 */
+    function selectedSolidBodyIds() {
+      const state = session.getState()
+      return Array.isArray(state.selectedBodyIds) ? state.selectedBodyIds : []
+    }
+
+    /** 当前 SDF 选择对象；没有选中返回 null。 */
+    function selectedSdfObject() {
+      const state = sdfSession.getState()
+      if (typeof state.selectedId !== 'string' || state.selectedId === '') return null
+      return (Array.isArray(state.objects) ? state.objects : []).find(
+        (object) => object.id === state.selectedId,
+      ) ?? null
+    }
+
+    /** 选中实体/文档对象/SDF 是互斥的三套选择：换到其中一类就清掉另外两类。 */
+    function clearExternalSelection() {
+      if (selectedSolidBodyIds().length > 0) session.selectBody(null)
+      if (selectedSdfObject() !== null) sdfSession.select(null)
+    }
+
+    /** 外部目标的 world AABB 并集中心（实体多选时合并；SDF 用预览 bounds）。 */
+    function externalCenterOf(boxes) {
+      if (!Array.isArray(boxes) || boxes.length === 0) return null
+      const min = [Infinity, Infinity, Infinity]
+      const max = [-Infinity, -Infinity, -Infinity]
+      for (const box of boxes) {
+        if (!box || !Array.isArray(box.min) || !Array.isArray(box.max)) return null
+        for (let axis = 0; axis < 3; axis += 1) {
+          if (box.min[axis] < min[axis]) min[axis] = box.min[axis]
+          if (box.max[axis] > max[axis]) max[axis] = box.max[axis]
+        }
+      }
+      if (![...min, ...max].every((value) => Number.isFinite(value))) return null
+      return [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2]
+    }
+
+    /**
+     * 视口 Gumball 的**外部目标**（P312）。
+     *
+     * 文档对象选择优先：有曲线/点/面被选中时不显示外部手柄，避免同一个
+     * Gumball 同时代表两类目标。没有文档选择时，依次看实体、SDF：
+     *  - 实体：任意一个被隐藏就不显示（“看不见的东西不能拖”）；
+     *  - SDF：只有当前对象的预览网格在视口里才显示；没有预览是明确不可用，
+     *    不画一个拖不动的假手柄。
+     */
+    function externalGumballInfo() {
+      if (geoSession.getState().selectedIds.length > 0) return null
+      // SDF 创建/组合对话框会在已有实体选择时选中新 SDF；SDF 优先，避免
+      // “刚建的 SDF 却显示实体的 Gumball”。反过来点实体时已经清掉 SDF 选择。
+      const sdfObject = selectedSdfObject()
+      if (sdfObject !== null) {
+        const preview = geoOverlay?.sdfPreviewInfo?.() ?? null
+        if (preview?.visible === true && preview.objectId === sdfObject.id) {
+          const center = externalCenterOf([preview.bounds])
+          if (center !== null) {
+            return {
+              kind: 'sdf',
+              ids: [sdfObject.id],
+              center,
+              objects: geoOverlay?.sdfPreviewObjects?.() ?? [],
+            }
+          }
+        }
+      }
+      const bodyIds = selectedSolidBodyIds()
+      if (bodyIds.length > 0) {
+        const infos = bodyIds
+          .map((id) => geoOverlay?.bodyInfo?.(id) ?? null)
+          .filter((info) => info !== null)
+        if (infos.length === 0 || infos.some((info) => info.visible !== true)) return null
+        const center = externalCenterOf(infos)
+        if (center === null) return null
+        return {
+          kind: 'solid',
+          ids: bodyIds.map(String),
+          center,
+          objects: geoOverlay?.bodyObjects?.(bodyIds) ?? [],
+        }
+      }
+      return null
+    }
+
+    /** Gumball op → `/api/solid/transform` 请求体（单轴/均匀缩放）。 */
+    function solidTransformSpec(op) {
+      if (op?.kind === 'move') return { translate: [...op.delta] }
+      if (op?.kind === 'rotate') {
+        return {
+          rotate: {
+            axis: [...op.axis],
+            angle: op.angle,
+            ...(Array.isArray(op.center) ? { center: [...op.center] } : {}),
+          },
+        }
+      }
+      if (op?.kind === 'scale') {
+        // 内核的 scale 绕原点；Gumball 绕选中中心 → 用等效平移补回中心。
+        const center = Array.isArray(op.center) ? op.center : [0, 0, 0]
+        const factor = op.factor
+        return {
+          scale: factor,
+          translate: [
+            (1 - factor) * center[0],
+            (1 - factor) * center[1],
+            (1 - factor) * center[2],
+          ],
+        }
+      }
+      return null
+    }
+
+    /** SDF 变换：绕中心旋转/缩放用 translate(-c) → 变换 → translate(c) 表示。 */
+    async function applySdfGumballTransform(id, op, center) {
+      const pivot = Array.isArray(center) ? center : [0, 0, 0]
+      if (op?.kind === 'move') {
+        return sdfSession.applyTransform('translate', id, { by: [...op.delta] })
+      }
+      const toOrigin = await sdfSession.applyTransform('translate', id, {
+        by: [-pivot[0], -pivot[1], -pivot[2]],
+      })
+      if (toOrigin.ok !== true) return toOrigin
+      let result
+      if (op?.kind === 'rotate') {
+        const angle = op.angle
+        result = await sdfSession.applyTransform('rotate', id, {
+          euler: [op.axis[0] * angle, op.axis[1] * angle, op.axis[2] * angle],
+        })
+      } else if (op?.kind === 'scale') {
+        result = await sdfSession.applyTransform('scale', id, { by: op.factor })
+      } else {
+        return { ok: false, message: '未知的 Gumball 变换类型。' }
+      }
+      if (result.ok !== true) return result
+      return sdfSession.applyTransform('translate', id, { by: [...pivot] })
+    }
+
+    /**
+     * 实体/SDF 的 Gumball 松手提交。每次提交只写一个动作用户选择的目标：
+     * 实体逐体 `transform`（内核 bodyId 不变），SDF 包一层节点后重新预览。
+     * 失败时保留服务端原文，不用“已变换”盖过去。
+     */
+    async function handleExternalTransformCommit(request) {
+      const op = request?.op
+      const ids = Array.isArray(request?.ids) ? request.ids.filter((id) => typeof id === 'string') : []
+      if (op === null || op === undefined || ids.length === 0) return
+      if (request.target === 'solid') {
+        const spec = solidTransformSpec(op)
+        if (spec === null) return
+        for (const id of ids) {
+          const result = await session.transformBody(id, spec)
+          if (result.ok !== true) {
+            notify(result.message ?? `实体 ${id} 变换失败。`, 'error')
+            return
+          }
+        }
+        return
+      }
+      if (request.target === 'sdf') {
+        for (const id of ids) {
+          const result = await applySdfGumballTransform(id, op, request.center)
+          if (result.ok !== true) {
+            notify(result.message ?? `SDF 对象 ${id} 变换失败。`, 'error')
+            return
+          }
+        }
+        const preview = await sdfSession.preview()
+        if (preview.ok !== true) {
+          notify(`SDF 变换已应用，但预览失败：${preview.message ?? '内核未返回原因'}`, 'warn')
+        }
+        return
+      }
+      notify('当前选择不支持 Gumball 变换。', 'warn')
     }
 
     /**
@@ -3084,9 +3271,10 @@ export default {
         if (selected.ok !== true) {
           notify(selected.message, 'error')
         } else {
-          // 实体/SDF 与文档对象是两套选择：清掉旧的文档选择，属性面板才不会
-          // 同时显示“上一条曲线 + 这个 SDF”。
+          // 实体/SDF 与文档对象是两套选择：清掉旧的文档/实体选择，属性面板
+          // 才不会同时显示“上一条曲线 + 这个 SDF”。
           if (geoSession.getState().selectedIds.length > 0) geoSession.select(null)
+          if (selectedSolidBodyIds().length > 0) session.selectBody(null)
           notify(`已选中 SDF 对象 ${hit.id}（客户端会话，未写入文档）。`, 'info')
         }
         return
@@ -3104,9 +3292,19 @@ export default {
       // 子对象模式（P200/P240）：先处理“点在网格子对象上”，非网格再走普通选择。
       if (subSelection.get().mode === true && handleSubObjectPick(hit, modifiers, pointer)) return
       if (hit === null || hit === undefined || typeof hit.id !== 'string') {
+        // 指针下真有实体时，这次点击已经由实体拾取处理；几何层的“空白”
+        // 判断不能反过来把刚选中的实体清掉。
+        const bodyHit =
+          pointer !== null && typeof view?.pickBody === 'function'
+            ? view.pickBody(pointer.clientX, pointer.clientY)
+            : null
+        if (bodyHit !== null) return
         geoSession.select(null)
+        clearExternalSelection()
         return
       }
+      // 文档对象与实体/SDF 互斥：选中曲线/点时清掉另外两类。
+      clearExternalSelection()
       // 选择过滤器：被排除的对象不进入选择（提示后清空，和“点空白”一致）。
       const picked = findObject(geoSession.getState().document, hit.id)
       if (picked !== undefined && !objectMatchesFilter(picked, selectionFilters.get())) {
@@ -3166,12 +3364,18 @@ export default {
       }
     }
 
-    function handleBoxSelect(ids, modifiers = {}, mode = 'window') {
+    function handleBoxSelect(ids, modifiers = {}, mode = 'window', external = null) {
       if (selectionController?.isActive?.() === true) {
         return handleCommandSelectionBox(ids, modifiers, mode)
       }
       const raw = Array.isArray(ids)
         ? ids.filter((id) => typeof id === 'string' && id !== '')
+        : []
+      const bodyHits = Array.isArray(external?.bodies)
+        ? external.bodies.filter((id) => typeof id === 'string' && id !== '')
+        : []
+      const sdfHits = Array.isArray(external?.sdfs)
+        ? external.sdfs.filter((id) => typeof id === 'string' && id !== '')
         : []
       // P212：命中组内任一对象就整组选中；展开后再过过滤器。
       const expandedRaw = expandGroupSelectionRaw(raw)
@@ -3181,21 +3385,38 @@ export default {
       const additive = modifiers.additive === true || modifiers.append === true
       const next = additive ? [...current, ...list.filter((id) => !current.includes(id))] : list
       geoSession.selectMany(next)
+      // P312：实体/SDF 与文档对象一起参与框选。替换语义下没命中的种类要清空，
+      // 否则“框空白取消选择”只清掉曲线，实体还亮着。
+      const bodyIds = additive ? [...new Set([...selectedSolidBodyIds().map(String), ...bodyHits])] : bodyHits
+      const bodyResult = session.selectBodies(bodyIds)
+      if (bodyResult.ok !== true && bodyIds.length > 0) notify(bodyResult.message, 'error')
+      if (sdfHits.length > 0) sdfSession.select(sdfHits[0])
+      else if (!additive) sdfSession.select(null)
       const label = mode === 'crossing' ? '交叉选择' : '窗口选择'
       const groupCount = expandedRaw.length - raw.length
       const groupText = groupCount > 0 ? `，编组展开 +${groupCount} 个` : ''
       const excludedText = excluded > 0 ? `，过滤器排除 ${excluded} 个` : ''
+      const externalCount = bodyHits.length + sdfHits.length
+      const externalText = externalCount > 0 ? `，实体/SDF ${externalCount} 个` : ''
       // 选择数量已经有状态栏/面板两处常驻显示；框选提示只进视口窄条，避免
       // 每次拖拽都堆一条 toast 把右栏盖住（真人复核时很挡视线）。
       geoOverlay?.setHint?.(
-        `${label}：${raw.length} 个对象${groupText}${excludedText}（当前选中 ${next.length} 个）`,
+        `${label}：${raw.length} 个对象${externalText}${groupText}${excludedText}` +
+          `（当前选中 ${next.length} 个）`,
       )
       if (boxHintTimer !== null) clearTimeout(boxHintTimer)
       boxHintTimer = setTimeout(() => {
         boxHintTimer = null
         geoOverlay?.setHint?.('')
       }, 1600)
-      return { ok: true, ids: list, selected: next, excluded }
+      return {
+        ok: true,
+        ids: list,
+        selected: next,
+        excluded,
+        bodies: bodyHits,
+        sdfs: sdfHits,
+      }
     }
 
     /**
@@ -3478,12 +3699,31 @@ export default {
               snap: pick?.snap ?? null,
             }),
           // 框选：视口在空白拖拽结束时给出命中的 id 与窗口/交叉模式。
-          onBoxSelect: (ids, modifiers, mode) => handleBoxSelect(ids, modifiers, mode),
+          onBoxSelect: (ids, modifiers, mode, external) =>
+            handleBoxSelect(ids, modifiers, mode, external),
           // 子对象框选（P240）：子对象模式下命中顶点/边/面，不改对象选择。
           onSubObjectBoxSelect: (selections, modifiers, mode) =>
             handleSubObjectBoxSelect(selections, modifiers, mode),
           // Gumball 轴拖拽松手：实时预览已结束，这里提交一次批量更新。
           onTransformCommit: (request) => handleGumballCommit(request),
+          // P312：文档对象没有选择时，Gumball 可落在实体 / SDF 上；变换写入
+          // 回到各自会话（实体 transform / SDF 重新包节点 + 预览）。
+          externalGumballProvider: () => externalGumballInfo(),
+          onExternalTransformCommit: (request) => void handleExternalTransformCommit(request),
+          // P312：实体拾取和文档拾取共用画布。空白点击时先看指针下有没有
+          // 实体：实体已经由视图自己的 pointerup 选中，几何层不能再把它清掉。
+          bodyPickAt: (clientX, clientY) => next.pickBody?.(clientX, clientY) ?? null,
+          solidBoxTargets: () =>
+            session
+              .getState()
+              .bodies.filter((body) => body.visible !== false)
+              .map((body) => {
+                const info = next.bodyInfo?.(body.bodyId)
+                return info === null || info === undefined
+                  ? null
+                  : { id: String(body.bodyId), visible: true, min: info.min, max: info.max }
+              })
+              .filter((entry) => entry !== null),
           // 捕捉状态：视口只读（开关/类型/半径由命令切换）。
           snap: snapSettings,
           // 垂足/切点参考点：命令起点/上一拾取（没有命令时视口用最近点击点）。
@@ -3591,6 +3831,9 @@ export default {
       workspaceName: api.shell?.activeWorkspace?.name ?? '',
       filters: selectionFilters,
       visibility: visibilityState,
+      // P312：模型树里的实体 / SDF 分区。
+      solidSession: session,
+      sdfSession,
       actions: {
         newLayer: layerActions.newLayer,
         renameLayer: layerActions.renameLayer,
@@ -4173,14 +4416,6 @@ export default {
             perform: (values) => applyNurbsKnotEdit('remove', target.curve.id, values),
           })
         },
-        movePoint: () => {
-          const state = geoSession.getState()
-          const target = selectedObject(state)
-          if (target === undefined || target.kind !== 'point') {
-            return { ok: false, message: '先选中一个点对象。' }
-          }
-          return openMovePointDialog(api, { session: geoSession, id: target.id })
-        },
         deleteSelected: async () => {
           // C3：有网格子对象选择时，删除的是子对象（删相邻三角），不是整个网格。
           // 走 `updateBatch`：多对象也只有一个 undo；任一对象校验失败零写入。
@@ -4218,7 +4453,33 @@ export default {
             }
           }
           const ids = selectedObjectIds(geoSession.getState())
-          if (ids.length === 0) return { ok: false, message: '先选择一个几何对象。' }
+          if (ids.length === 0) {
+            // P312：没有文档对象选择时，Delete 先删实体、再删 SDF。两类目标
+            // 都是真实可删的对象，不能报“没有选中对象”把用户挡回去。
+            const bodyIds = selectedSolidBodyIds()
+            if (bodyIds.length > 0) {
+              for (const bodyId of bodyIds) {
+                const disposed = await session.disposeBody(bodyId)
+                if (disposed.ok !== true) {
+                  notify(disposed.message ?? `删除实体 ${bodyId} 失败。`, 'error')
+                  return disposed
+                }
+              }
+              notify(`已删除 ${bodyIds.length} 个三维实体（内核 dispose）。`, 'info')
+              return { ok: true, deletedBodies: bodyIds.length, bodyIds }
+            }
+            const sdfObject = selectedSdfObject()
+            if (sdfObject !== null) {
+              const removed = sdfSession.remove(sdfObject.id)
+              if (removed.ok !== true) {
+                notify(removed.message ?? `删除 SDF 对象 ${sdfObject.id} 失败。`, 'error')
+                return removed
+              }
+              notify(`已删除 SDF 对象 ${sdfObject.id}（客户端会话，未写文档）。`, 'info')
+              return { ok: true, deletedSdf: sdfObject.id }
+            }
+            return { ok: false, message: '先选择一个几何对象、实体或 SDF 对象。' }
+          }
           // P212：编组选择会一次选中整组；多对象删除走一个脚本事务，
           // 组内点/线互相引用不算“仍被引用”，整组删除仍只有一条 undo。
           if (ids.length > 1) {
@@ -7567,7 +7828,7 @@ export default {
           session: geoSession,
           kind,
           title: '移动',
-          description: `${text}：输入偏移 dx/dy/dz（米）。`,
+          description: `${text}：选取要移动的对象后，输入基点→目标点的偏移 dx/dy/dz（米）。`,
           hintText:
             `${text}。移动的是被引用的点对象（曲线/面自动跟随）；` +
             '提交一次批量更新 = 一条撤销。',
@@ -7584,7 +7845,7 @@ export default {
           session: geoSession,
           kind,
           title: '旋转',
-          description: `${text}：绕世界 Z 轴、选中包围盒中心旋转。`,
+          description: `${text}：选取要旋转的对象后，绕世界 Z 轴、选择范围中心旋转。`,
           hintText:
             `${text}。旋转轴固定为世界 Z（Z 向上），中心是选中包围盒中心；` +
             '角度单位度，提交一次批量更新 = 一条撤销。',
@@ -7612,7 +7873,7 @@ export default {
           session: geoSession,
           kind,
           title: '缩放',
-          description: `${text}：以选中包围盒中心等比缩放。`,
+          description: `${text}：选取要缩放的对象后，以选择范围中心等比缩放。`,
           hintText:
             `${text}。以选中包围盒中心等比缩放；系数必须大于 0；` +
             '提交一次批量更新 = 一条撤销（圆半径/椭圆半轴/网格顶点都会缩放）。',
@@ -7644,7 +7905,7 @@ export default {
         session: geoSession,
         kind: 'copy',
         title: '复制',
-        description: `${text}：复制并偏移 dx/dy/dz（米）。`,
+        description: `${text}：选取要复制的对象后，复制并偏移 dx/dy/dz（米）。`,
         hintText:
           `${text}。会为副本新建点对象（线/圆的坐标来自点引用），` +
           '一次批量创建 = 一条撤销；副本进入当前图层并被选中。',
@@ -10459,6 +10720,15 @@ export default {
             }
             return originalRun()
           }
+          // P312：实体/SDF 选择不是文档对象选择。删除命令在“只选中实体或
+          // SDF”时直接执行原动作，不能因为文档选择为空就进入等曲线选择的会话。
+          if (
+            command.id === 'cad3d.geo.delete' &&
+            selectedObjectIds(geoSession.getState()).length === 0 &&
+            (selectedSolidBodyIds().length > 0 || selectedSdfObject() !== null)
+          ) {
+            return originalRun()
+          }
           const state = geoSession.getState()
           const subSelections = subSelection.snapshot().selections
           // C2 + C3 统一判定：单步计划保留子对象通道，多组计划按组拆/判。
@@ -10543,6 +10813,8 @@ export default {
 
     // P210：Ctrl/⌘ + C/X/V 走命令注册表（不绕过 enabled）；输入框/对话框内不抢。
     if (doc !== null) doc.addEventListener('keydown', onClipboardKeyDown)
+    // P312：Ctrl/⌘+A 全选对象，不让浏览器选中页面文字。
+    if (doc !== null) doc.addEventListener('keydown', onSelectAllKeyDown)
     // P256/C4：视口 Space = 重复上一命令（命令栏里由 dock 自己处理，不重复触发）。
     if (doc !== null) doc.addEventListener('keydown', onViewportRepeatKeyDown)
     // P267：视口/body 聚焦时 Delete/Backspace 删除选中（与 delete 命令同一条 undo）。
@@ -10725,11 +10997,14 @@ export default {
       }
       return {
         ok: true,
+        // P312：命令输入后不再回显“已执行：xxx”。成功本身由命令自己的
+        // 结果（notify/对话框）表达，命令栏只在**完成后**显示真实结果；
+        // 进入选择阶段时仍要显示等待提示，否则用户不知道命令在等点选。
         output: awaitSelection
           ? selectionPrompt !== ''
             ? selectionPrompt
             : `${title}：等待选择…`
-          : `已执行：${title}`,
+          : '',
         // 选择阶段还没结束：命令栏保持打开，让 Enter/Esc 落回会话。
         close: awaitSelection !== true,
         executed: true,
@@ -11269,6 +11544,24 @@ export default {
      * 无选择时给提示而不是进入“选择阶段”：用户按 Delete 的意图是删除，
      * 不是启动一条等待选择的命令。
      */
+    /**
+     * Ctrl/⌘+A：全选几何对象（P312）。
+     *
+     * 浏览器默认会把整页文字选蓝；UI 文字本来就 `user-select:none`，但输入框
+     * 以外的 Ctrl+A 仍会改变文档 Selection。这里在非编辑目标上接管快捷键：
+     * 阻止默认行为，走与命令「全选」同一个动作（过滤器/可见性/锁定口径一致）。
+     */
+    function onSelectAllKeyDown(event) {
+      if (event?.defaultPrevented === true) return
+      if (event?.ctrlKey !== true && event?.metaKey !== true) return
+      if (event?.altKey === true || event?.shiftKey === true) return
+      if (typeof event?.key !== 'string' || event.key.toLowerCase() !== 'a') return
+      if (shortcutBlockedReason(event.target) !== null) return
+      event.preventDefault?.()
+      event.stopPropagation?.()
+      editActions.selectAll()
+    }
+
     function onViewportDeleteKeyDown(event) {
       if (event?.defaultPrevented === true) return
       const key = event?.key
@@ -11295,7 +11588,12 @@ export default {
       }
       const sub = subSelection.snapshot()
       const hasSubObjects = sub.mode === true && sub.selections.length > 0
-      if (!hasSubObjects && selectedObjectIds(geoSession.getState()).length === 0) {
+      if (
+        !hasSubObjects &&
+        selectedObjectIds(geoSession.getState()).length === 0 &&
+        selectedSolidBodyIds().length === 0 &&
+        selectedSdfObject() === null
+      ) {
         event.preventDefault?.()
         event.stopPropagation?.()
         notify('没有选中对象：先在视口点选对象，再按 Delete 删除。', 'warn')
@@ -11337,6 +11635,8 @@ export default {
       statusHandle?.update?.()
       blockEditStatusHandle?.update?.()
       api.refreshRibbon?.()
+      // P312：实体选择/网格变化 → 外部 Gumball 跟着重建（文档对象选择为空时）。
+      geoOverlay?.setGumballEnabled?.(gumballState.get().enabled)
     })
 
     /**
@@ -11838,9 +12138,18 @@ export default {
      * 会话持有，视口只做 three 包装，不反向读 SDF 状态。
      */
     const unsubscribeSdf = sdfSession.subscribe((state) => {
-      geoOverlay?.setSdfPreview?.(state.preview ?? null, state.selectedId ?? null)
+      // P312：树里眼睛关掉的 SDF 对象不画预览；预览本身保留，重新显示即恢复。
+      const previewObject =
+        state.preview === null || state.preview === undefined
+          ? null
+          : (Array.isArray(state.objects) ? state.objects : []).find(
+              (object) => object.id === state.preview.objectId,
+            )
+      const hidden = previewObject !== null && previewObject.visible === false
+      geoOverlay?.setSdfPreview?.(hidden ? null : state.preview ?? null, state.selectedId ?? null)
       sdfStatusHandle?.update?.()
       api.refreshRibbon?.()
+      geoOverlay?.setGumballEnabled?.(gumballState.get().enabled)
     })
 
     /** 上一次看到的文档引用：只把"文档对象变了"算一次写，选择变化不算。 */
@@ -12487,6 +12796,15 @@ export default {
               message: '当前视口不支持框选。',
             },
       gumball: () => (geoOverlay === null ? null : geoOverlay.gumballInfo?.() ?? null),
+      /** P312：命令注册表 id 清单（验收断言“移动点/网格交换入口已移除”）。 */
+      commandIds: () => [...commandRegistry.keys()],
+      /** P312：命令提示文本（验收断言 Rhino 风格提示）。 */
+      commandHint: (commandId) => {
+        const command = commandRegistry.get(commandId)
+        return typeof command?.hint === 'string' ? command.hint : ''
+      },
+      /** P312：实体世界包围盒（Gumball 中心/框选验收）。 */
+      bodyInfo: (bodyId) => (geoOverlay === null ? null : geoOverlay.bodyInfo?.(bodyId) ?? null),
       gumballHitAt: (x, y) =>
         geoOverlay === null ? null : geoOverlay.gumballHitAt?.(x, y) ?? null,
       gumballDrag: () => (geoOverlay === null ? null : geoOverlay.gumballDragInfo?.() ?? null),
@@ -12857,6 +13175,7 @@ export default {
       globalThis.removeEventListener?.('keydown', onCPlanePickKeyDown)
       // P210：Ctrl/⌘+C/X/V 的文档级监听同样要摘掉。
       doc?.removeEventListener?.('keydown', onClipboardKeyDown)
+      doc?.removeEventListener?.('keydown', onSelectAllKeyDown)
       doc?.removeEventListener?.('keydown', onViewportRepeatKeyDown)
       doc?.removeEventListener?.('keydown', onViewportDeleteKeyDown)
       clearCPlaneDetailHint()

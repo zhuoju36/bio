@@ -521,14 +521,13 @@ test('命令表：删除/隐藏/移动点声明 selection，且加载后不再�
 
   const del = byId('cad3d.geo.delete')
   const hide = byId('cad3d.edit.hide')
-  const move = byId('cad3d.geo.move')
-  for (const command of [del, hide, move]) {
+  // P312：独立「移动点」命令已移除。
+  assert.equal(byId('cad3d.geo.move'), undefined)
+  for (const command of [del, hide]) {
     assert.equal(command.enabled(), true, command.id)
     assert.equal(command.disabledReason(), '', command.id)
     assert.equal(typeof command.selection, 'object', command.id)
   }
-  assert.deepEqual(move.selection.kinds, ['point'])
-  assert.equal(move.selection.max, 1)
   assert.equal(del.selection.min, 1)
   assert.equal(hide.selection.action, '隐藏')
 
