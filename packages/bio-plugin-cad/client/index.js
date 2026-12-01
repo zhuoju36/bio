@@ -77,39 +77,16 @@ const CAD_STYLES = [
   CAD_STATUS_STYLES,
   CAD_COMMAND_DOCK_STYLES,
   CAD_DIALOG_STYLES,
-  /* 布局页签条：视口面板底部（viewport.js 用类名，不写内联样式） */
+  /* 布局页签条：视口面板底部（viewport.js 用类名，不写内联样式）。
+   * 标签按钮的度量/激活态由 bio-ui 的共享 `.bio-tab` 给；这里只描述条本身。 */
   `.bio-cad-space-strip {
     flex: 0 0 auto;
-    display: flex;
-    align-items: center;
-    gap: var(--bio-space-1);
-    padding: 2px var(--bio-space-2);
+    box-sizing: border-box;
+    height: 29px;
+    padding: 0 var(--bio-space-2);
     border-top: 1px solid var(--bio-line);
     background: var(--bio-panel);
     overflow-x: auto;
-  }
-  .bio-cad-space-tab {
-    flex: 0 0 auto;
-    height: 22px;
-    padding: 0 var(--bio-space-2);
-    border: 1px solid var(--bio-line);
-    border-bottom-color: transparent;
-    border-radius: var(--bio-radius-md) var(--bio-radius-md) 0 0;
-    background: var(--bio-control-bg);
-    color: var(--bio-text-dim);
-    font: var(--bio-font-ui) / 1 system-ui, sans-serif;
-    cursor: pointer;
-  }
-  .bio-cad-space-tab:hover {
-    background: var(--bio-hover);
-  }
-  .bio-cad-space-tab.is-active {
-    border-color: var(--bio-accent-border);
-    background: var(--bio-panel);
-    color: var(--bio-text);
-  }
-  .bio-cad-space-tab.is-add {
-    color: var(--bio-muted);
   }`,
 ].join('\n')
 
