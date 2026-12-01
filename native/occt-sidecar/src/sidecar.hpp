@@ -26,6 +26,21 @@ constexpr int kMaxTriangles = 5'000'000;
 constexpr std::size_t kMaxLineChars = 64U * 1024U * 1024U;
 
 /**
+ * STL 导出的三角形上限（P322：受**协议单行**约束，而不是 kMaxTriangles）。
+ *
+ * 二进制 STL 每个三角形固定 50 B（12 个 float + 2 B 属性），整份文件再经
+ * base64 的 4/3 展开后放进一行 JSON：
+ *
+ *   84 + 50·N 字节  →  ceil((84+50·N)/3)·4 字符
+ *
+ * 900,000 三角 ≈ 45.0 MB / 60.0 M 字符，给 64 Mi 单行（约 67.1 M 字符）留下
+ * 7 M 字符的 JSON 信封余量。kMaxTriangles（5M）留给网格化响应——它按顶点
+ * 数组返回、不经过 50 B/三角的 STL 膨胀。超过本上限明确报
+ * `sidecar-limit-exceeded`，不生成"肯定写不完一行"的 300+ MB base64。
+ */
+constexpr int kMaxStlExportTriangles = 900'000;
+
+/**
  * MeshToNURBS 输入三角形上限（P262）。
  *
  * 逐三角建面时 BRep 文本随三角数近似线性增长（实测约 1.0 KB/三角 + 0.3 KB/边，
@@ -100,6 +115,9 @@ class Sidecar {
   json disposeBody(const json& params);
   json importBody(const json& params);
   json exportBody(const json& params);
+  /** P322：释放单个曲面/形状句柄，避免长编辑会话只能靠 disposeSession 回收。 */
+  json disposeSurface(const json& params);
+  json disposeShape(const json& params);
 
   Session& requireSession(const json& params);
   const Session& requireSession(const json& params) const;

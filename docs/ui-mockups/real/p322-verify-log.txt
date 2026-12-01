@@ -1,0 +1,36 @@
+── ① 纯函数 / 契约（真实解析器，不依赖 native binary）──
+PASS 协议方法表含 disposeSurface / disposeShape：disposeSession / disposeShape / disposeSurface / disposeBody
+PASS 客户端 STL 三角上限与 sidecar 常量一致（900,000）：900000
+PASS sidecar 文档记录新方法、STL 上限与 importBody 16 MiB 口径
+PASS bio-3dm 导入上限为 64 MiB：67108864
+PASS 3dm 超限文件在 rhino3dm 解析前拒绝（错误原文）：3dm 文件 67108865 B 超过导入上限 67108864 B（64 MiB）；请先精简模型或分块导出/导入
+PASS 正常 3dm 往返仍可用（点对象保留）：7292 B
+PASS glTF 负 byteLength 在解析前拒绝（错误原文）：buffers[0].byteLength 必须是非负整数（收到 -1）
+PASS glTF 菱形 DAG 命中全局展开预算（不再指数递归）：节点展开次数达到全局上限 100000，已停止继续展开（防止菱形 DAG 指数放大）；glTF 中没有可导入的几何对象（节点都没有可读的 mesh primitive）
+PASS 正常 glTF 点云仍导入 3 个点、零告警
+PASS PLY 0 属性 element（10,000,000 行）直接跳过，不空转：4 ms
+PASS PLY 十亿级 element count 在头解析明确拒绝：PLY element custom 声明 1000000000 行，超过上限 20000000；请先抽稀/分割网格
+PASS 正常 PLY 写→读往返不受上限影响
+PASS bio-geo 文档校验拒绝网格 Float32 NaN：mesh.positionsBase64 第 4 个 Float32 不是有限数（NaN）；网格顶点坐标必须是有限数值，NaN/Infinity 会被所有下游几何计算传播
+PASS export-dxf 未知 units 显式抛错（不静默按 m）：units 只支持 "m" / "mm"（缺省 "m"）；收到 "cm"。不静默按 m 处理：单位错误会造成 1000 倍坐标偏差。
+PASS export-dxf 合法 units=mm 正常返回空计划
+
+── ② 真机 sidecar（BIO_OCCT_NATIVE_BIN）──
+PASS 握手暴露 disposeSurface/disposeShape、maxStlExportTriangles=900000、maxLineChars=64Mi：{"disposeSurface":true,"disposeShape":true,"maxStlExportTriangles":900000,"maxLineChars":67108864}
+PASS createSession 正常：session-1
+PASS 正常箱体：6 面、体积 1
+PASS 正常箱体网格化：三角形与索引自洽：12
+PASS 正常 BREP 导出→导入往返：6 面、体积 1
+PASS 正常 STL 导出：12 三角、byteLength 与 base64 解码一致：684 B
+PASS importBody 超 16 MiB：解码前以"解码上界"拒绝（错误原文）：导入 BRep 的 base64 有 22369638 字符（解码上界 16777230 B），超过上限 16777216 B；请在发送前先简化/分块形状。
+PASS STL 三角上限：maxTriangles=6 明确报"导出上限 6"（错误原文）：STL 三角形数超过导出上限 6（二进制 STL 每三角 50 B，base64 后需放进 64 Mi 字符的协议单行）；请增大 deflection/降低细分，或分块导出。
+PASS STL maxTriangles 不能高于协议上限 900000（错误原文）：exportBody.maxTriangles 必须在 1..900000（协议单行上限）；收到 900001。
+PASS 64 MiB + 1 超长行：明确报上限，随后同进程仍能应答 status：1317 ms
+PASS disposeSurface / disposeShape 真实释放句柄：幂等且旧句柄失效：曲面 surface-1 不存在。
+PASS shutdown 正常应答
+PASS 客户端状态机：start→running、restart 仍 running、close→closed：idle→running→running→closed
+PASS restart 真正换了 sidecar 进程：1113652 → 1113653
+PASS close 后无残留进程
+
+P322 真机验收：30/30 PASS，0 FAIL，0 SKIP
+native binary：/tmp/bio-occt-sidecar-p322/bin/bio-occt-sidecar

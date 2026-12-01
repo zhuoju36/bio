@@ -57,7 +57,7 @@ import {
 } from './basis.ts'
 import { readConicNurbs } from './conic.ts'
 import { rhino } from './rhino.ts'
-import { Bio3dmError } from './types.ts'
+import { BIO_3DM_MAX_IMPORT_BYTES, Bio3dmError } from './types.ts'
 import type { Import3dmResult } from './types.ts'
 import { unitScaleOf } from './units.ts'
 
@@ -1131,6 +1131,13 @@ function importBlocks(
 export function import3dm(bytes: Uint8Array): Import3dmResult {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
     throw new Bio3dmError('bio-3dm-invalid', '3dm 输入为空或不是 Uint8Array')
+  }
+  if (bytes.byteLength > BIO_3DM_MAX_IMPORT_BYTES) {
+    throw new Bio3dmError(
+      'bio-3dm-invalid',
+      `3dm 文件 ${bytes.byteLength} B 超过导入上限 ${BIO_3DM_MAX_IMPORT_BYTES} B（64 MiB）；` +
+        '请先精简模型或分块导出/导入',
+    )
   }
   let file: File3dm | null = null
   try {

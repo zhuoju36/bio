@@ -68,6 +68,7 @@ import {
   NATIVE_SIDECAR_MAX_LINE_CHARS,
   NATIVE_SIDECAR_MAX_MESH_TO_BREP_TRIANGLES,
   NATIVE_SIDECAR_MAX_NETWORK_CURVE_POINTS,
+  NATIVE_SIDECAR_MAX_STL_EXPORT_TRIANGLES,
   encodeRequestLine,
   parseBodyInfoResult,
   parseBodyQueryResult,
@@ -410,6 +411,17 @@ function asSidecarError(
 }
 
 /**
+ * 客户端生命周期状态（P322）。
+ *
+ * `start` / `restart` / `close` 会并发到达（例如服务关停与自动重启同时发生）。
+ * 纯靠 `#closed` + `#starting` 无法覆盖"握手途中 close"与"restart 与 close
+ * 交错"：前者会留下刚 spawn 的孤儿进程，后者可能在上一个进程的 exit 事件上
+ * 等错 Promise。显式状态机把可接受的状态迁移写死，异常路径只允许回到
+ * `idle` / `closed`，不会再从 `closed` 回到 `running`。
+ */
+export type NativeOcctSidecarState = 'idle' | 'starting' | 'running' | 'closing' | 'closed'
+
+/**
  * 长驻 sidecar 客户端。
  *
  * 构造不 spawn；第一次 `start()` / 几何调用才启动子进程。
@@ -419,6 +431,8 @@ export class NativeOcctSidecar {
   readonly #pending = new Map<number, Pending>()
   #child: ChildProcessWithoutNullStreams | null = null
   #exitPromise: Promise<void> | null = null
+  /** `#exitPromise` 绑定的进程；restart/close 必须等**自己那个** child 退出。 */
+  #exitChild: ChildProcessWithoutNullStreams | null = null
   #handshake: NativeSidecarHandshake | null = null
   #starting: Promise<NativeSidecarHandshake> | null = null
   #buffer = ''
@@ -428,6 +442,10 @@ export class NativeOcctSidecar {
   #generation = 0
   #closed = false
   #queue: Promise<unknown> = Promise.resolve()
+  /** restart/close 的串行锁：两者不能交错改写 child。 */
+  #lifecycle: Promise<unknown> = Promise.resolve()
+  #closePromise: Promise<void> | null = null
+  #state: NativeOcctSidecarState = 'idle'
 
   constructor(options: NativeOcctSidecarOptions) {
     const requestedBinPath = options.binPath?.trim()
@@ -500,6 +518,11 @@ export class NativeOcctSidecar {
     return this.#child !== null && this.#handshake !== null
   }
 
+  /** 生命周期状态；`closed` 是终态（不会再 spawn）。 */
+  get state(): NativeOcctSidecarState {
+    return this.#state
+  }
+
   /* ─────────────────────────── 生命周期 ─────────────────────────── */
 
   /**
@@ -515,18 +538,45 @@ export class NativeOcctSidecar {
         'sidecar 客户端已关闭；请创建新的 NativeOcctSidecar。',
       )
     }
-    if (this.#child !== null && this.#handshake !== null) return this.#handshake
+    if (this.#child !== null && this.#handshake !== null) {
+      this.#state = 'running'
+      return this.#handshake
+    }
     if (this.#starting !== null) return this.#starting
+    this.#state = 'starting'
     const starting = this.#spawnAndHandshake()
     this.#starting = starting
     try {
-      return await starting
+      const handshake = await starting
+      if (this.#closed) {
+        // close() 在握手期间到达：丢弃刚 spawn 的进程，绝不让它成为孤儿。
+        this.#discardProcess(
+          new NativeOcctSidecarError(
+            'sidecar-start-failed',
+            '客户端在启动握手期间被关闭；sidecar 已终止。',
+          ),
+        )
+        throw new NativeOcctSidecarError(
+          'sidecar-start-failed',
+          '客户端在启动握手期间被关闭；sidecar 已终止。',
+        )
+      }
+      this.#state = 'running'
+      return handshake
+    } catch (error) {
+      if (!this.#closed && this.#state === 'starting') this.#state = 'idle'
+      throw error
     } finally {
       if (this.#starting === starting) this.#starting = null
     }
   }
 
-  /** 显式重启：终止当前进程（在途请求以 `sidecar-crashed` 拒绝），再启动新进程。 */
+  /**
+   * 显式重启：终止当前进程（在途请求以 `sidecar-crashed` 拒绝），再启动新进程。
+   *
+   * 与 `close()` 串行：并发调用不会出现"close 已置 closed、restart 又 spawn"的
+   * 僵尸进程；若 restart 排队到 close 之后，会以 `sidecar-start-failed` 拒绝。
+   */
   async restart(): Promise<NativeSidecarHandshake> {
     if (this.#closed) {
       throw new NativeOcctSidecarError(
@@ -534,50 +584,111 @@ export class NativeOcctSidecar {
         'sidecar 客户端已关闭，不能重启；请创建新的 NativeOcctSidecar。',
       )
     }
+    return this.#serialized(async () => {
+      if (this.#closed) {
+        throw new NativeOcctSidecarError(
+          'sidecar-start-failed',
+          'sidecar 客户端已关闭，不能重启；请创建新的 NativeOcctSidecar。',
+        )
+      }
+      const inflightStart = this.#starting
+      const child = this.#child
+      if (inflightStart !== null) {
+        // 握手还没结束：取消它，否则 restart 会和 start 各起一个进程。
+        this.#discardProcess(
+          new NativeOcctSidecarError('sidecar-crashed', 'sidecar 被显式重启；启动握手已取消。'),
+        )
+        await inflightStart.then(
+          () => undefined,
+          () => undefined,
+        )
+      }
+      const current = child ?? this.#child
+      this.#discardProcess(
+        new NativeOcctSidecarError('sidecar-crashed', 'sidecar 被显式重启；在途请求已取消。'),
+      )
+      if (current !== null) {
+        await this.#waitExit(current)
+        if (current.exitCode === null && current.signalCode === null) {
+          current.kill('SIGKILL')
+          await this.#waitExit(current)
+        }
+      }
+      return this.start()
+    })
+  }
+
+  /**
+   * 关闭客户端（幂等）。先 `shutdown`，再 stdin EOF，宽限期后 SIGKILL。
+   *
+   * `#closed` 在**同步入口**就置位：任何排队的 start/restart 都不会再 spawn。
+   * 握手途中 close 时先杀掉刚启动的进程，避免"close 返回后机器上还留一个
+   * sidecar"的泄漏（测试用 `process.kill(pid, 0)` 钉住）。
+   */
+  async close(): Promise<void> {
+    if (this.#closePromise !== null) return this.#closePromise
+    this.#closed = true
+    this.#state = 'closing'
+    this.#closePromise = this.#serialized(() => this.#closeInternal())
+    return this.#closePromise
+  }
+
+  async #closeInternal(): Promise<void> {
+    // 取消在途启动：握手最长可到 startupTimeoutMs（默认 10 s），不能等它。
+    const starting = this.#starting
+    if (starting !== null) {
+      this.#discardProcess(
+        new NativeOcctSidecarError(
+          'sidecar-start-failed',
+          'sidecar 在启动握手期间被关闭；进程已终止。',
+        ),
+      )
+      await starting.then(
+        () => undefined,
+        () => undefined,
+      )
+    }
     const child = this.#child
-    this.#discardProcess(
-      new NativeOcctSidecarError('sidecar-crashed', 'sidecar 被显式重启；在途请求已取消。'),
-    )
     if (child !== null) {
-      await this.#waitExit(child)
-      if (child.exitCode === null && child.signalCode === null) {
+      try {
+        await this.#send('shutdown', {}, 1_000)
+      } catch {
+        // shutdown 只是礼貌：sidecar 可能已经退出/卡住，下面 EOF + SIGKILL 兜底。
+      }
+      try {
+        child.stdin.end()
+      } catch {
+        // 管道已关闭。
+      }
+      const exited = await Promise.race([
+        this.#waitExit(child).then(() => true),
+        new Promise<boolean>((resolve) => {
+          const timer = setTimeout(() => resolve(false), this.#options.closeGraceMs)
+          timer.unref?.()
+        }),
+      ])
+      if (!exited) {
         child.kill('SIGKILL')
         await this.#waitExit(child)
       }
+      this.#discardProcess(
+        new NativeOcctSidecarError('sidecar-crashed', 'sidecar 已关闭；在途请求已取消。'),
+      )
     }
-    return this.start()
+    this.#state = 'closed'
   }
 
-  /** 关闭客户端（幂等）。先 `shutdown`，再 stdin EOF，宽限期后 SIGKILL。 */
-  async close(): Promise<void> {
-    if (this.#closed) return
-    this.#closed = true
-    const child = this.#child
-    if (child === null) return
-    try {
-      await this.#send('shutdown', {}, 1_000)
-    } catch {
-      // shutdown 只是礼貌：sidecar 可能已经退出/卡住，下面 EOF + SIGKILL 兜底。
-    }
-    try {
-      child.stdin.end()
-    } catch {
-      // 管道已关闭。
-    }
-    const exited = await Promise.race([
-      this.#waitExit(child).then(() => true),
-      new Promise<boolean>((resolve) => {
-        const timer = setTimeout(() => resolve(false), this.#options.closeGraceMs)
-        timer.unref?.()
-      }),
-    ])
-    if (!exited) {
-      child.kill('SIGKILL')
-      await this.#waitExit(child)
-    }
-    this.#discardProcess(
-      new NativeOcctSidecarError('sidecar-crashed', 'sidecar 已关闭；在途请求已取消。'),
+  /**
+   * restart/close 的串行锁（P322）：上一个任务无论成功失败都不会卡住下一个。
+   * start 不进锁——它必须能在 close/restart 期间被取消，否则关停要等满握手超时。
+   */
+  #serialized<T>(task: () => Promise<T>): Promise<T> {
+    const result = this.#lifecycle.then(task, task)
+    this.#lifecycle = result.then(
+      () => undefined,
+      () => undefined,
     )
+    return result
   }
 
   async #spawnAndHandshake(): Promise<NativeSidecarHandshake> {
@@ -624,6 +735,7 @@ export class NativeOcctSidecar {
     this.#stderrLines = []
     this.#stderrChars = 0
     this.#generation += 1
+    this.#exitChild = child
     this.#exitPromise = new Promise<void>((resolveExit) => {
       child.once('close', () => resolveExit())
     })
@@ -671,6 +783,7 @@ export class NativeOcctSidecar {
       this.#child = null
       this.#handshake = null
       this.#buffer = ''
+      if (!this.#closed && this.#state === 'running') this.#state = 'idle'
       this.#failPending(
         new NativeOcctSidecarError(
           'sidecar-crashed',
@@ -702,9 +815,13 @@ export class NativeOcctSidecar {
         code === 'sidecar-version-mismatch'
           ? failure.message
           : `sidecar 启动/握手失败：${failure.message}`
-      this.#discardProcess(
-        new NativeOcctSidecarError(code, message, failure.detail ?? this.#stderrTail()),
-      )
+      // 只在本次 spawn 的进程仍是"当前进程"时丢弃：close/restart 可能已经
+      // 替换/清理了 #child，晚到的启动失败不能误杀掉新一轮的进程。
+      if (this.#child === child) {
+        this.#discardProcess(
+          new NativeOcctSidecarError(code, message, failure.detail ?? this.#stderrTail()),
+        )
+      }
       throw new NativeOcctSidecarError(
         code,
         message,
@@ -755,6 +872,7 @@ export class NativeOcctSidecar {
     this.#child = null
     this.#handshake = null
     this.#buffer = ''
+    if (!this.#closed && this.#state === 'running') this.#state = 'idle'
     this.#failPending(error)
     if (child !== null) {
       try {
@@ -775,9 +893,10 @@ export class NativeOcctSidecar {
 
   #waitExit(child: ChildProcessWithoutNullStreams): Promise<void> {
     if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
-    // `#exitPromise` 属于当前（或刚被丢弃的）进程；restart/close 都只关心
-    // 这一个进程的退出，因此不按 child 身份再判断一次（避免 exit 先于监听）。
-    if (this.#exitPromise !== null) return this.#exitPromise
+    // P322：只复用**这个 child 自己的** exit promise。旧实现无条件复用
+    // `#exitPromise`：若 restart 等待旧进程时另一条 start() 又 spawn 了新进程，
+    // `#exitPromise` 已被覆盖，restart 会一直等新进程退出（看起来像卡死）。
+    if (this.#exitChild === child && this.#exitPromise !== null) return this.#exitPromise
     return new Promise<void>((resolveExit) => {
       child.once('close', () => resolveExit())
     })
@@ -935,6 +1054,39 @@ export class NativeOcctSidecar {
         this.#options.timeoutMs,
       )
       return parseDisposedResult(result, 'disposeSession')
+    })
+  }
+
+  /**
+   * 释放一个曲面句柄（幂等：不存在返回 false）。
+   *
+   * P322：旧 sidecar 没有该方法，会以 `sidecar-invalid-parameter` 拒绝——调用方
+   * 应把 dispose 当成可选 housekeeping，不应因失败中断编辑。
+   */
+  async disposeSurface(sessionId: string, surfaceId: string): Promise<boolean> {
+    assertId(sessionId, 'sessionId')
+    assertId(surfaceId, 'surfaceId')
+    return this.#enqueue(async () => {
+      const result = await this.#send(
+        'disposeSurface',
+        { sessionId, surfaceId },
+        this.#options.timeoutMs,
+      )
+      return parseDisposedResult(result, 'disposeSurface')
+    })
+  }
+
+  /** 释放一个 shape 句柄（如 `rebuildFace` 产出的 `face-N`；幂等）。 */
+  async disposeShape(sessionId: string, shapeId: string): Promise<boolean> {
+    assertId(sessionId, 'sessionId')
+    assertId(shapeId, 'shapeId')
+    return this.#enqueue(async () => {
+      const result = await this.#send(
+        'disposeShape',
+        { sessionId, shapeId },
+        this.#options.timeoutMs,
+      )
+      return parseDisposedResult(result, 'disposeShape')
     })
   }
 
@@ -1476,14 +1628,28 @@ export class NativeOcctSidecar {
     sessionId: string,
     bodyId: string,
     format: IoFormat,
+    maxTriangles?: number,
   ): Promise<NativeExportResult> {
     if (!(IO_FORMATS as readonly string[]).includes(format)) {
       throwInvalid(`不支持的导出格式：${String(format)}（本期 step / iges / stl / brep）。`)
     }
-    const params = {
+    const params: Record<string, unknown> = {
       sessionId: assertId(sessionId, 'sessionId'),
       bodyId: assertId(bodyId, 'bodyId'),
       format,
+    }
+    if (maxTriangles !== undefined) {
+      if (
+        !Number.isInteger(maxTriangles) ||
+        maxTriangles < 1 ||
+        maxTriangles > NATIVE_SIDECAR_MAX_STL_EXPORT_TRIANGLES
+      ) {
+        throwInvalid(
+          `maxTriangles 必须是 1..${NATIVE_SIDECAR_MAX_STL_EXPORT_TRIANGLES} 的整数` +
+            `（收到 ${String(maxTriangles)}）。`,
+        )
+      }
+      params['maxTriangles'] = maxTriangles
     }
     return this.#enqueue(async () => {
       this.#requireExportCapability(format)

@@ -2343,6 +2343,26 @@ function readPolySurfaceEditHistory(
 }
 
 /**
+ * 扫一段小端 Float32 字节，返回第一个非有限数的下标与值（P322）。
+ *
+ * 数据量已由 `GEO_MESH_MAX_BYTES` 封顶（16 MB → 最多 4M 个 float），一次线性
+ * 扫描是常数级成本；命中即停，不收集全部坏值。
+ */
+function firstNonFiniteFloat32(
+  bytes: Uint8Array,
+): { readonly index: number; readonly value: string } | undefined {
+  const count = Math.floor(bytes.byteLength / 4)
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  for (let index = 0; index < count; index += 1) {
+    const value = view.getFloat32(index * 4, true)
+    if (!Number.isFinite(value)) {
+      return { index, value: String(value) }
+    }
+  }
+  return undefined
+}
+
+/**
  * 网格对象校验（畸形输入不抛）。
  *
  * 逐项检查：base64 可解码 + 4 字节对齐、计数是非负整数、positions 长度 =
@@ -2547,6 +2567,37 @@ function validateMeshObject(
         'geo-mesh-invalid',
         `mesh.normalsBase64 解码后有 ${actual} 个 Float32（${normalsBytes.byteLength} 字节），` +
           `应等于 vertexCount*3 = ${expected}`,
+        `${path}.normalsBase64`,
+        objectId,
+      )
+    }
+  }
+
+  // P322：Float32 的 NaN / ±Infinity 必须在文档层拒绝。它们能通过长度/索引
+  // 校验，却会让渲染、包围盒、体积统计全部变成 NaN（而且 NaN 会沿着任何
+  // 下游计算传播）。只报第一条并带下标，避免一个坏网格刷出上千条 issue。
+  if (positionsBytes !== undefined) {
+    const bad = firstNonFiniteFloat32(positionsBytes)
+    if (bad !== undefined) {
+      pushIssue(
+        issues,
+        'geo-mesh-invalid',
+        `mesh.positionsBase64 第 ${bad.index} 个 Float32 不是有限数（${bad.value}）；` +
+          '网格顶点坐标必须是有限数值，NaN/Infinity 会被所有下游几何计算传播',
+        `${path}.positionsBase64`,
+        objectId,
+      )
+    }
+  }
+
+  if (normalsBytes !== undefined) {
+    const bad = firstNonFiniteFloat32(normalsBytes)
+    if (bad !== undefined) {
+      pushIssue(
+        issues,
+        'geo-mesh-invalid',
+        `mesh.normalsBase64 第 ${bad.index} 个 Float32 不是有限数（${bad.value}）；` +
+          '法向必须是有限数值',
         `${path}.normalsBase64`,
         objectId,
       )
