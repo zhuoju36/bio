@@ -1,5 +1,5 @@
 DXF 内核：/home/zhuoju36/software-automation/draft-rs/pkg/draft_io.js
-演示服务 PID=604825（端口 5296，数据 /tmp/p294-arch-data）
+演示服务 PID=707513（端口 5296，数据 /tmp/p294-arch-data）
 SERVER[5296] BiO 最小 UI 已启动: http://127.0.0.1:5296
 PASS 演示服务就绪
 PASS profile = arch-scheme
@@ -35,7 +35,7 @@ PASS 左下角 `.bio-cad3d-hud` 已删除：0
 PASS 页面不再出现「左键选择/框选」提示文本
 PASS 命令取点提示条 `.bio-cad3d-geo-hint` 仍保留
 PASS viewportDiagnostics 可调试读取
-PASS 诊断含画布尺寸：1002×615
+PASS 诊断含画布尺寸：1002×605
 PASS gizmo 尺寸 92（与结构视图一致）：92
 PASS gizmo 左边距 14：14
 PASS gizmo 上边距 14：14
@@ -104,7 +104,7 @@ PASS 左下角 `.bio-cad3d-hud` 已删除：0
 PASS 页面不再出现「左键选择/框选」提示文本
 PASS 命令取点提示条 `.bio-cad3d-geo-hint` 仍保留
 PASS viewportDiagnostics 可调试读取
-PASS 诊断含画布尺寸：1002×615
+PASS 诊断含画布尺寸：1002×605
 PASS gizmo 尺寸 92（与结构视图一致）：92
 PASS gizmo 左边距 14：14
 PASS gizmo 上边距 14：14

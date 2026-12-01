@@ -182,6 +182,13 @@ export interface GeoService {
   reset(): GeoApiResponse
   /** 原子写 `dataDir/arch-geo.json`；不改文档、不改历史。 */
   save(): GeoApiResponse
+  /**
+   * `POST /api/geo/save-as`：把当前文档原子写到 `dataDir/<name>.json`。
+   *
+   * 这是用户命名的真实落盘（返回绝对 path）；非法文件名/磁盘写失败走
+   * 400/422 可读错误，不返回假成功。
+   */
+  saveAs(body: unknown): GeoApiResponse
   /** 读文件、校验、`load`（清历史）。 */
   open(): GeoApiResponse
   /**
@@ -2837,6 +2844,38 @@ function openFailed(path: string, message: string, issues?: readonly GeoIssue[])
 }
 
 /**
+ * 「另存为」文件名解析：只接受**单个文件名**，不接受路径。
+ *
+ * 为什么不允许路径：写盘终点固定为服务端的 `dataDir`，让浏览器传 `/tmp/x`
+ * 会绕过数据目录的边界；需要换目录时应改数据目录配置，而不是让一次 UI
+ * 操作把文件写到任意位置。
+ *
+ * 规则：1–80 字符、非空、不含 `/` `\\` 与控制字符、不能是 `.` / `..`；
+ * 没有 `.json` 后缀时自动补上。坏输入返回可读原因，不抛异常。
+ */
+export function parseSaveAsName(
+  body: unknown,
+): { readonly ok: true; readonly fileName: string } | { readonly ok: false; readonly message: string } {
+  const value =
+    body !== null && typeof body === 'object' ? (body as { readonly name?: unknown }).name : undefined
+  if (typeof value !== 'string') {
+    return { ok: false, message: '另存为需要文件名：请求体为 {"name":"<文件名>"}。' }
+  }
+  const trimmed = value.trim()
+  if (trimmed === '') return { ok: false, message: '文件名不能为空。' }
+  if (trimmed === '.' || trimmed === '..') {
+    return { ok: false, message: '文件名不能是 "." 或 ".."。' }
+  }
+  if (trimmed.length > 80) return { ok: false, message: '文件名最长 80 个字符。' }
+  // 控制字符（含 NUL）会被文件系统拒绝或截断；路径分隔符越出 dataDir。
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f/\\]/.test(trimmed)) {
+    return { ok: false, message: '文件名不能包含路径分隔符或控制字符。' }
+  }
+  return { ok: true, fileName: trimmed.endsWith('.json') ? trimmed : `${trimmed}.json` }
+}
+
+/**
  * 构造几何服务：一个实例 = 一份内存文档 + 一条撤销历史 + `dataDir`。
  *
  * 保存/打开用**同步** fs：文档很小（对象层，不含网格），同步写让"写临时文件 →
@@ -4500,18 +4539,22 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     return { status: 200, body: { ok: true, ...snapshot() } }
   }
 
-  function save(): GeoApiResponse {
-    const blocked = blockEditActive()
-    if (blocked !== undefined) return blocked
+  /**
+   * 原子写一份文档 JSON：先写同目录临时文件再 rename（同分区 rename 原子，
+   * 进程被杀也不会留下写了一半的文件）。
+   *
+   * 保存与另存为共用这一份实现：两处的失败/清理语义必须完全一致，否则
+   * “另存为失败留下 .tmp”这种差异只会在磁盘满的时候才暴露。
+   */
+  function writeDocumentFile(targetPath: string): GeoApiResponse | null {
     const tempPath =
-      `${documentPath}.${process.pid}-${Date.now()}-` +
+      `${targetPath}.${process.pid}-${Date.now()}-` +
       `${Math.floor(Math.random() * 1_000_000)}.tmp`
     try {
       mkdirSync(options.dataDir, { recursive: true })
-      // 先写同目录临时文件再 rename：同分区 rename 是原子的，进程被杀也不会
-      // 留下"写了一半"的 arch-geo.json（残留的只会是 .tmp）。
       writeFileSync(tempPath, serializeArchDocument(store.document), 'utf8')
-      renameSync(tempPath, documentPath)
+      renameSync(tempPath, targetPath)
+      return null
     } catch (error) {
       try {
         unlinkSync(tempPath)
@@ -4524,17 +4567,55 @@ export function createGeoService(options: GeoApiOptions): GeoService {
           ok: false,
           error: {
             code: 'geo-save-failed',
-            message: `保存几何文档失败：${documentPath}；原始错误：${errorMessageOf(error)}`,
+            message: `保存几何文档失败：${targetPath}；原始错误：${errorMessageOf(error)}`,
           },
         },
       }
     }
+  }
+
+  function save(): GeoApiResponse {
+    const blocked = blockEditActive()
+    if (blocked !== undefined) return blocked
+    const failure = writeDocumentFile(documentPath)
+    if (failure !== null) return failure
     return {
       status: 200,
       body: {
         ok: true,
         ...snapshot(),
         path: documentPath,
+        savedAt: new Date().toISOString(),
+      },
+    }
+  }
+
+  function saveAs(body: unknown): GeoApiResponse {
+    const blocked = blockEditActive()
+    if (blocked !== undefined) return blocked
+    const name = parseSaveAsName(body)
+    if (!name.ok) {
+      return {
+        status: 400,
+        body: {
+          ok: false,
+          error: {
+            code: 'geo-invalid-parameter',
+            message: name.message,
+            field: 'name',
+          },
+        },
+      }
+    }
+    const targetPath = join(options.dataDir, name.fileName)
+    const failure = writeDocumentFile(targetPath)
+    if (failure !== null) return failure
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        ...snapshot(),
+        path: targetPath,
         savedAt: new Date().toISOString(),
       },
     }
@@ -4736,6 +4817,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     redo,
     reset,
     save,
+    saveAs,
     open,
     import3dm,
     export3dm,

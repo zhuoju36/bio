@@ -172,7 +172,7 @@ function harness(overrides = {}) {
   }
 }
 
-test('命令表：建模页「几何」组，二十九个命令的 id/标题/顺序固定（P190 加连接/投影，阶段 B 加 NURBS，P221 加节点编辑，P267 移除点选创建）', () => {
+test('命令表：建模页「几何」组，三十个命令的 id/标题/顺序固定（P190 加连接/投影，阶段 B 加 NURBS，P221 加节点编辑，P267 移除点选创建）', () => {
   const { commands } = harness()
   assert.deepEqual(
     commands.map((command) => [
@@ -207,6 +207,7 @@ test('命令表：建模页「几何」组，二十九个命令的 id/标题/顺
       ['cad3d.geo.undo', '撤销', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.redo', '重做', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.save', '保存', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.save-as', '另存为…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.open', '打开', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.new', '新建', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.import-3dm', '导入 3dm…', 'model', 'cad3d-geo', '几何'],
@@ -221,7 +222,7 @@ test('命令表：建模页「几何」组，二十九个命令的 id/标题/顺
     commands.map((command) => command.order),
     [
       71, 71.6, 71.7, 72, 73, 74, 74.5, 75, 76, 77, 78, 79, 79.5, 80, 85, 86, 87, 88, 89, 90,
-      100, 110, 120, 130, 140, 150, 160, 170, 172, 174, 175, 180,
+      100, 110, 120, 130, 135, 140, 150, 160, 170, 172, 174, 175, 180,
     ],
   )
   assert.ok(

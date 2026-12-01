@@ -6445,3 +6445,72 @@ export function openControlPoleDialog(api, options = {}) {
   })
   return { ok: true, opened: true }
 }
+
+/**
+ * 「另存为」对话框（P302）：把当前几何文档写到服务端数据目录下的用户文件。
+ *
+ * 与「保存」的区别是**文件名由用户给**，响应里的绝对路径会原样显示；因此
+ * 成功提示能让人去磁盘上核对，失败也显示服务端原文（非法文件名/磁盘满），
+ * 不把“请求发出去了”说成“已保存”。
+ */
+export function openSaveAsDialog(api, options = {}) {
+  const shell = openDialogShell(api, {
+    id: 'cad3d.geo.save-as',
+    title: '另存为',
+    description:
+      '把当前几何文档另存为服务端数据目录下的 JSON 文件；不改当前文档、不占 undo。',
+    dialogKind: 'geo-save-as',
+    actionText: '另存为',
+    hintText:
+      '文件名 1–80 字符，不能包含路径分隔符；没有 .json 后缀会自动补上。' +
+      '文件写到服务端数据目录，成功后显示真实绝对路径。',
+    fields: [
+      {
+        key: 'name',
+        label: '文件名',
+        param: 'name',
+        value: typeof options.suggestName === 'string' ? options.suggestName : 'arch-geo',
+        inputMode: 'text',
+        placeholder: '例如：方案A',
+      },
+    ],
+    submitText: '另存为',
+    busyText: '保存中…',
+    session: options.session,
+    requireMethod: 'saveAs',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'name',
+        label: '文件名',
+        parse: (text) => (typeof text === 'string' ? text.trim() : ''),
+      },
+    ],
+    validate: (values) => {
+      if (values.name === '') return { message: '文件名不能为空。', index: 0 }
+      if (values.name.length > 80) {
+        return { message: '文件名最长 80 个字符。', index: 0 }
+      }
+      if (values.name === '.' || values.name === '..' || /[\u0000-\u001f\u007f/\\]/.test(values.name)) {
+        return { message: '文件名不能包含路径分隔符或控制字符。', index: 0 }
+      }
+      return null
+    },
+    perform: (values) => options.session.saveAs(values.name),
+    onSuccess: (result) => {
+      const path = typeof result?.path === 'string' && result.path !== '' ? result.path : ''
+      api.notify?.(
+        path === '' ? '几何文档已另存为。' : `几何文档已另存为：${path}`,
+        'info',
+      )
+    },
+    actionText: '另存为',
+    submitText: '另存为',
+    busyText: '保存中…',
+  })
+  return { ok: true, opened: true }
+}

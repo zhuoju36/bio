@@ -52,6 +52,7 @@ export const GEO_ENDPOINTS = Object.freeze({
   undo: '/api/geo/undo',
   redo: '/api/geo/redo',
   save: '/api/geo/save',
+  saveAs: '/api/geo/save-as',
   open: '/api/geo/open',
   new: '/api/geo/new',
   /** 3dm 交换（M6/P183）：导入替换当前文档，导出当前文档。 */
@@ -938,6 +939,32 @@ export function createGeoSession(options = {}) {
     })
   }
 
+  /**
+   * `POST /api/geo/save-as`：把当前文档写到服务端数据目录下的用户命名文件。
+   *
+   * 响应带**真实绝对路径**（path）与 savedAt；文件名非法或磁盘写失败时
+   * 服务端原文返回，命令层不伪造“已保存”。
+   */
+  async function saveAs(name) {
+    const missing = requireDocument()
+    if (missing !== null) return missing
+    if (typeof name !== 'string' || name.trim() === '') {
+      return fail('另存为需要文件名。', 'geo-invalid-parameter')
+    }
+    if (state.busy) return fail('正在执行其它几何操作，请稍候。', 'geo-busy')
+    return withBusy(async () => {
+      const result = await requestJson(GEO_ENDPOINTS.saveAs, { payload: { name: name.trim() } })
+      if (!result.ok) return result
+      const path = typeof result.payload.path === 'string' ? result.payload.path : ''
+      const savedAt = typeof result.payload.savedAt === 'string' ? result.payload.savedAt : ''
+      if (path === '') {
+        return fail('服务端没有返回保存路径，无法确认已写入。', 'geo-save-failed')
+      }
+      state.lastError = null
+      return { ok: true, path, savedAt, document: state.document, history: state.history }
+    })
+  }
+
   /** `POST /api/geo/open`：读文件并清历史；失败保留当前文档。 */
   async function open() {
     if (state.busy) return fail('正在执行其它几何操作，请稍候。', 'geo-busy')
@@ -1493,6 +1520,7 @@ export function createGeoSession(options = {}) {
     undo,
     redo,
     save,
+    saveAs,
     open,
     new: newDocument,
     newDocument,

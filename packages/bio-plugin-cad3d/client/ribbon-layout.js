@@ -15,9 +15,9 @@
  * 的单测也就不受布局调整影响。
  *
  * **不变量**（`test/ribbon-layout.test.js` 钉住）：
- *  1. 208 条命令 id 全局唯一，每条只属于一个组；
- *  2. 页签顺序固定：文件 → 编辑 → 视图 → 曲线 → 曲面 → 实体 → 网格 → SDF →
- *     注释 → 变换 → 工具；
+ *  1. 命令 id 全局唯一，每条只属于一个组；
+ *  2. 页签顺序固定：文件 → 编辑 → 管理 → 视图 → 曲线 → 曲面 → 实体 → 网格 →
+ *     SDF → 注释 → 变换 → 工具；
  *  3. 组标题/组顺序按产品定义；组内顺序尽量沿用命令表原有 order。
  *
  * 宿主命令（`bio.*`）由 `examples/bio-demo-web/public/app.js` 注册，不经过
@@ -38,6 +38,7 @@
  */
 export const CAD_RIBBON_TABS = [
   { id: 'edit', title: '编辑', order: 15 },
+  { id: 'manage', title: '管理', order: 16 },
   { id: 'curve', title: '曲线', order: 85 },
   { id: 'surface', title: '曲面', order: 86 },
   { id: 'solid', title: '实体', order: 87 },
@@ -63,7 +64,13 @@ const LAYOUT = [
     groupLabel: '文件',
     // 与宿主「新建」(order 5) 同组：CAD 的新建/打开/保存排在它后面。
     base: 0,
-    commands: ['cad3d.geo.new', 'cad3d.geo.open', 'cad3d.geo.save'],
+    commands: [
+      'cad3d.geo.open',
+      'cad3d.geo.save',
+      'cad3d.geo.save-as',
+      // 小「新建」按钮（P302 用户要求）：命令保留给命令行，功能区不再显示。
+      'cad3d.geo.new',
+    ],
   },
   {
     tab: 'file',
@@ -78,6 +85,9 @@ const LAYOUT = [
       'cad3d.geo.export-3dm',
       'cad3d.geo.import-dxf',
       'cad3d.geo.export-dxf',
+      // 三维交换组里的 STL 也走小按钮（用户可一眼分辨整模交换与网格交换）。
+      'cad3d.import.stl',
+      'cad3d.export.stl',
     ],
   },
 
@@ -111,34 +121,7 @@ const LAYOUT = [
     tab: 'edit',
     group: 'cad3d-modify',
     groupLabel: '修改',
-    commands: [
-      'cad3d.geo.delete',
-      'cad3d.edit.hide',
-      'cad3d.edit.isolate',
-      'cad3d.edit.show-all',
-      'cad3d.edit.show-selected',
-    ],
-  },
-  {
-    tab: 'edit',
-    group: 'cad3d-group',
-    groupLabel: '编组',
-    commands: ['cad3d.edit.group', 'cad3d.edit.ungroup', 'cad3d.edit.select-group'],
-  },
-  {
-    tab: 'edit',
-    group: 'cad3d-block',
-    groupLabel: '块',
-    commands: [
-      'cad3d.block.create',
-      'cad3d.block.insert',
-      'cad3d.block.explode',
-      'cad3d.block.edit',
-      // P251/B3：块定义编辑（打开临时文档/保存回定义/取消）。
-      'cad3d.block.editDefinition',
-      'cad3d.block.saveEdit',
-      'cad3d.block.cancelEdit',
-    ],
+    commands: ['cad3d.geo.delete'],
   },
   {
     tab: 'edit',
@@ -170,8 +153,36 @@ const LAYOUT = [
       'cad3d.snap.grid',
     ],
   },
+
+  /* ── 管理（P302）：图层 / 编组 / 块 ─────────────────────────
+   *
+   * 为什么单独成页：这三组都是"对文档结构做管理"的动作，散在编辑页时
+   * 与"改几何"混在一起；拆出来以后编辑页只剩选择/剪贴板/修改/历史/
+   * 控制点/捕捉，管理页按对象类型排列。命令 id 与语义都不变。
+   */
   {
-    tab: 'edit',
+    tab: 'manage',
+    group: 'cad3d-group',
+    groupLabel: '编组',
+    commands: ['cad3d.edit.group', 'cad3d.edit.ungroup', 'cad3d.edit.select-group'],
+  },
+  {
+    tab: 'manage',
+    group: 'cad3d-block',
+    groupLabel: '块',
+    commands: [
+      'cad3d.block.create',
+      'cad3d.block.insert',
+      'cad3d.block.explode',
+      'cad3d.block.edit',
+      // P251/B3：块定义编辑（打开临时文档/保存回定义/取消）。
+      'cad3d.block.editDefinition',
+      'cad3d.block.saveEdit',
+      'cad3d.block.cancelEdit',
+    ],
+  },
+  {
+    tab: 'manage',
     group: 'cad3d-layer',
     groupLabel: '图层',
     commands: [
@@ -208,6 +219,18 @@ const LAYOUT = [
     group: 'cad3d-view-display',
     groupLabel: '显示分析',
     commands: ['cad3d.view.display', 'cad3d.view.section', 'cad3d.view.zebra'],
+  },
+  {
+    tab: 'view',
+    group: 'cad3d-visibility',
+    groupLabel: '可见性',
+    // P302：隐藏/隔离/显示全部/显示选中从编辑页移到视图页，单独一组。
+    commands: [
+      'cad3d.edit.hide',
+      'cad3d.edit.isolate',
+      'cad3d.edit.show-all',
+      'cad3d.edit.show-selected',
+    ],
   },
   {
     tab: 'view',

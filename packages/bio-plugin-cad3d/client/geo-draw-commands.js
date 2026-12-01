@@ -133,7 +133,7 @@ export function createGeoDrawCommands({ getState, notify, refreshRibbon, actions
   return [
     command(
       'cad3d.draw.line',
-      '直线（绘制）',
+      '直线',
       15,
       DRAW_LINE_ICON,
       () => start.startDrawLine?.(),
@@ -141,7 +141,7 @@ export function createGeoDrawCommands({ getState, notify, refreshRibbon, actions
     ),
     command(
       'cad3d.draw.polyline',
-      '多段线（绘制）',
+      '多段线',
       16,
       DRAW_POLYLINE_ICON,
       () => start.startDrawPolyline?.(),
@@ -149,7 +149,7 @@ export function createGeoDrawCommands({ getState, notify, refreshRibbon, actions
     ),
     command(
       'cad3d.geo.point',
-      '点（绘制）',
+      '点',
       17,
       DRAW_POINT_ICON,
       () => start.startDrawPoint?.(),
@@ -157,7 +157,7 @@ export function createGeoDrawCommands({ getState, notify, refreshRibbon, actions
     ),
     command(
       'cad3d.geo.circle',
-      '圆（绘制）',
+      '圆',
       18,
       DRAW_CIRCLE_ICON,
       () => start.startDrawCircle?.(),
@@ -165,7 +165,7 @@ export function createGeoDrawCommands({ getState, notify, refreshRibbon, actions
     ),
     command(
       'cad3d.geo.arc',
-      '弧（绘制）',
+      '弧',
       19,
       DRAW_ARC_ICON,
       () => start.startDrawArc?.(),
@@ -173,7 +173,7 @@ export function createGeoDrawCommands({ getState, notify, refreshRibbon, actions
     ),
     command(
       'cad3d.geo.ellipse',
-      '椭圆（绘制）',
+      '椭圆',
       20,
       DRAW_ELLIPSE_ICON,
       () => start.startDrawEllipse?.(),
@@ -181,7 +181,7 @@ export function createGeoDrawCommands({ getState, notify, refreshRibbon, actions
     ),
     command(
       'cad3d.geo.spline',
-      '样条（绘制）',
+      '样条',
       21,
       DRAW_SPLINE_ICON,
       () => start.startDrawSpline?.(),
@@ -189,7 +189,7 @@ export function createGeoDrawCommands({ getState, notify, refreshRibbon, actions
     ),
     command(
       'cad3d.geo.nurbs',
-      '控制点曲线（绘制）',
+      '控制点曲线',
       22,
       DRAW_NURBS_ICON,
       () => start.startDrawNurbs?.(),

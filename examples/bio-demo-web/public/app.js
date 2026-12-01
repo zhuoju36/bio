@@ -786,8 +786,8 @@ function openProfileSwitchDialog({ api, shell, profile }) {
     handle = api.openDialog({
       id: 'bio.profile.switch',
       title: '切换专业',
-      width: 460,
-      height: 340,
+      width: 620,
+      height: 278,
       modal: true,
     })
   } catch (error) {
@@ -816,7 +816,11 @@ function openProfileSwitchDialog({ api, shell, profile }) {
     ),
   )
 
-  const list = el('div', undefined, 'display:flex;flex-direction:column;gap:6px')
+  const list = el(
+    'div',
+    undefined,
+    'display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px',
+  )
   list.className = 'bio-profile-switch-list'
   body.append(list)
 
@@ -922,26 +926,65 @@ function openProfileSwitchDialog({ api, shell, profile }) {
     window.location.replace('/')
   }
 
+  /*
+   * P302：四个专业做成 Ribbon 风格的大按钮，**同一行并排**。
+   *
+   * 视觉语义按用户要求反转：当前按钮用强调色实心（亮），未选中用控件底色
+   * （暗）。颜色全部走 `--bio-*` token，浅色主题下自动变成"浅底/深强调"，
+   * 不再出现旧实现写死的深色块。图标是内联 SVG（`currentColor` 跟随按钮态），
+   * 与功能区大按钮同一套"图标在上、文字在下"的排法。
+   */
+  const PROFILE_GLYPHS = {
+    'cad-only':
+      '<path d="M4 5h16v14H4z"/><path d="M8 9h8M8 13h5"/><path d="M16 11l2 2-2 2"/>',
+    modeling:
+      '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>',
+    'arch-scheme':
+      '<path d="M4 21V8l8-5 8 5v13"/><path d="M9 21v-7h6v7"/><path d="M8 11h2M14 11h2"/>',
+    struct:
+      '<path d="M4 4h16v16H4z"/><path d="M4 10h16M10 4v16M16 4v16M4 16h16"/>',
+  }
+  const glyphFor = (id) =>
+    '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" ' +
+    'stroke="currentColor" stroke-width="1.5" stroke-linecap="round" ' +
+    'stroke-linejoin="round" aria-hidden="true">' +
+    (PROFILE_GLYPHS[id] ?? PROFILE_GLYPHS.modeling) +
+    '</svg>'
+
   for (const item of rows) {
     const current = item.id === currentId
     const row = el(
       'button',
-      current ? `${item.name}（当前）` : item.name,
-      'display:flex;align-items:center;justify-content:space-between;height:34px;' +
-        'padding:0 12px;border:1px solid ' +
-        (current ? '#2a3644' : '#33506e') +
-        ';border-radius:4px;background:' +
-        (current ? '#121a23' : '#16222e') +
+      undefined,
+      'display:flex;flex-direction:column;align-items:center;justify-content:center;' +
+        'gap:8px;height:84px;min-width:0;padding:8px 6px;box-sizing:border-box;' +
+        'border:1px solid ' +
+        (current ? 'var(--bio-accent)' : 'var(--bio-line)') +
+        ';border-radius:6px;background:' +
+        (current ? 'var(--bio-accent)' : 'var(--bio-control-bg)') +
         ';color:' +
-        (current ? '#7f95aa' : '#d8e2ec') +
-        ';font:13px system-ui,sans-serif;cursor:' +
+        (current ? 'var(--bio-on-accent)' : 'var(--bio-text-dim)') +
+        ';font:13px/1.2 system-ui,sans-serif;text-align:center;cursor:' +
         (current ? 'default' : 'pointer'),
     )
     row.type = 'button'
-    row.className = 'bio-profile-switch-row'
+    row.className = current
+      ? 'bio-profile-switch-row is-current'
+      : 'bio-profile-switch-row'
     row.dataset.profileId = item.id
     row.title = current ? '当前正在使用的专业' : `切换到 ${item.name}`
     row.disabled = current
+    row.setAttribute('aria-pressed', current ? 'true' : 'false')
+    if (current) row.setAttribute('aria-current', 'true')
+    const icon = el('span', undefined, 'display:flex;align-items:center;justify-content:center')
+    icon.innerHTML = glyphFor(item.id)
+    const label = el(
+      'span',
+      item.name,
+      'max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' +
+        (current ? 'font-weight:600' : ''),
+    )
+    row.append(icon, label)
     row.addEventListener('click', () => {
       if (current) return
       void performProfileSwitch(item.id)

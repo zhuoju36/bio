@@ -1,4 +1,4 @@
-演示服务 PID=683313（端口 5291，数据 /tmp/p235-arch-data）
+演示服务 PID=710446（端口 5291，数据 /tmp/p235-arch-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5291
 PASS 演示服务就绪（arch-scheme）
 PASS bio-ui dist 含 P235 dock 模块
@@ -13,7 +13,8 @@ PASS 状态栏在最底部（P264 移除常驻条后不再有 24px 的附加条�
 PASS 底部不再有法律声明常驻条
 PASS 原来的 38px AI 条不再占高（让位给 dock）
 PASS 命令标签有可输入的命令栏
-PASS 提示/选项行有可点击 chips：5
+PASS 命令栏不再渲染上方提示/选项行
+PASS 右侧提示/选项栏有可点击 chips：10
 PASS 命令回显进历史区：> cp | 工作平面：World XY
 PASS 命令结果进历史区：> cp | 工作平面：World XY
 PASS ? 帮助列出全部命令
@@ -25,7 +26,7 @@ PASS Tab 回填当前候选
 PASS ↑ 从历史召回上一条命令
 PASS 空格重复上一命令（历史区新增回显）
 PASS 提示/选项 chip 可点击并写入输入框
-PASS setPrompt 改写当前提示行
+PASS setPrompt 改写输入框下方说明
 PASS setPrompt 选项成为可点击 chips
 PASS 点击 P236 选项 chip 写入输入框
 PASS 历史区可重新展开
@@ -81,9 +82,9 @@ PASS 0 pageerror
 PASS 0 非预期 console error
 PASS 0 原生 dialog
 
-断言：72/72 通过
+断言：73/73 通过
 
 # P235 验收日志（底部双标签 dock：命令 / AI）
-- 时间：2026-12-01T04:46:46.615Z
+- 时间：2026-12-01T04:55:19.202Z
 - 端口：5291（BIO_PROFILE=arch-scheme，假模型）
-- 结论：PASS（72/72，失败 0）
+- 结论：PASS（73/73，失败 0）

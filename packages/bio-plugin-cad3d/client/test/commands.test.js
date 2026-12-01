@@ -2,7 +2,7 @@
  * 命令表测试（Node，不加载 DOM / three）。
  *
  * 钉住：
- *  - 六个命令的 id / 页 / 组 / 中文标题（验收脚本的选择器依赖它们）；
+ *  - 八个命令的 id / 页 / 组 / 中文标题（验收脚本的选择器依赖它们）；
  *  - 内核未就绪时全部禁用、tooltip 是服务端原文；
  *  - 失败时 `notify` 收到**原文**，成功不弹错误；
  *  - 清空/导出在空模型时禁用并给原因。
@@ -49,6 +49,14 @@ function harness(overrides = {}) {
       calls.push('exportStep')
       return { ok: true }
     },
+    importStl: () => {
+      calls.push('importStl')
+      return { ok: true }
+    },
+    exportStl: () => {
+      calls.push('exportStl')
+      return { ok: true }
+    },
   }
   const commands = createCad3dCommands({
     getState: () => state,
@@ -79,6 +87,8 @@ test('命令表：建模 / 视图 / 交换三组，中文标题与页签固定',
       ['cad3d.view.fit', '适应窗口', 'view', 'cad3d-view', '三维视图'],
       ['cad3d.import.step', '导入 STEP…', 'file', 'cad3d-exchange', '三维交换'],
       ['cad3d.export.step', '导出 STEP', 'file', 'cad3d-exchange', '三维交换'],
+      ['cad3d.import.stl', '导入 STL…', 'file', 'cad3d-exchange', '三维交换'],
+      ['cad3d.export.stl', '导出 STL…', 'file', 'cad3d-exchange', '三维交换'],
     ],
   )
   assert.ok(commands.every((command) => typeof command.icon === 'string' && command.icon.includes('<svg')))
@@ -87,6 +97,12 @@ test('命令表：建模 / 视图 / 交换三组，中文标题与页签固定',
 test('内核未就绪：全部禁用，tooltip 用服务端原文', () => {
   const { commands } = harness()
   for (const command of commands) {
+    // P302：STL 走网格交换、不经过三维实体内核，内核未就绪仍可点
+    // （几何文档/网格会话会给出自己的不可用原因）。
+    if (command.id === 'cad3d.import.stl' || command.id === 'cad3d.export.stl') {
+      assert.equal(command.enabled(), true, command.id)
+      continue
+    }
     assert.equal(command.enabled(), false, command.id)
     assert.match(command.disabledReason(), /OCCT wasm 尚未加载完成/, command.id)
   }
