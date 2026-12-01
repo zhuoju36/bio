@@ -54,7 +54,7 @@ import { CASE_TYPE_LABELS, openCaseDialog } from './case-dialog.js'
 import { openCombinationDialog } from './combination-dialog.js'
 import { createPanel } from './panel.js'
 import { store as defaultStore } from './store.js'
-import { HEADING_STYLE, LIST_STYLE, NOTE_STYLE } from './styles.js'
+import { LIST_STYLE, NOTE_STYLE } from './styles.js'
 import { h } from './vdom.js'
 
 /** 面板 id / 槽位 / 分组。 */
@@ -409,42 +409,6 @@ async function removeCaseResult(view, name) {
   view?.api?.setStatus?.(t('workbench.case-tree.result-deleted', { name }))
 }
 
-/** 删除一条工况（仍被引用时服务端拒绝并给引用清单）。 */
-async function removeCase(view, name) {
-  if (!canEditModel(view, 'tree-delete')) {
-    notifyError(view, blockedNotice('tree-delete'))
-    return
-  }
-  if (
-    !(await confirmAction(view, t('workbench.case-tree.confirm-delete-case', { name }), {
-      title: '删除工况',
-      detail: '被组合引用时服务端会拒绝并给出引用清单。可以用撤销恢复。',
-      confirmLabel: '删除',
-      tone: 'danger',
-    }))
-  ) {
-    return
-  }
-  const source = view?.source
-  if (source === null || source === undefined || typeof source.saveCase !== 'function') {
-    notifyError(view, t('workbench.case-tree.delete-case-unsupported'))
-    return
-  }
-  let result
-  try {
-    result = await source.saveCase({ action: 'remove', caseName: name })
-  } catch (error) {
-    result = { ok: false, error: { message: messageOf(error) } }
-  }
-  if (result === null || typeof result !== 'object' || result.ok !== true) {
-    notifyError(view, result?.error?.message ?? t('workbench.case-tree.delete-case-failed'))
-    return
-  }
-  if (view?.caseSelection === name) view?.onSelectCase?.(null)
-  await afterMutation(view)
-  view?.api?.setStatus?.(t('workbench.case-tree.case-deleted', { name }))
-}
-
 /** 删除一条组合。 */
 async function removeCombination(view, name) {
   if (!canEditModel(view, 'tree-delete')) {
@@ -532,27 +496,95 @@ function statusChip(badge, className) {
   return chip
 }
 
-function smallButton(className, text, onClick, title) {
+function smallButton(className, text, onClick, title, disabled = false) {
   return h(
     'button',
     {
       class: `bio-case-action ${className}`,
       title: title ?? text,
+      // P313：动作按钮常显在工况名同行最右，不再藏进右键展开行。运行中禁用，
+      // 避免连点重复派发同一工况。
+      ...(disabled ? { disabled: true, 'aria-disabled': 'true' } : {}),
       style:
         'height:20px;padding:0 6px;border:1px solid #26313d;border-radius:3px;' +
-        'background:#121922;color:#d8e2ec;font-size:11px;cursor:pointer',
-      onClick,
+        'background:#121922;color:#d8e2ec;font-size:11px;cursor:pointer' +
+        (disabled ? ';opacity:.5;cursor:default' : ''),
+      onClick: disabled ? () => {} : onClick,
     },
     text,
   )
 }
 
 /**
- * 节点行 + （展开后）依赖行 + （可选）右键动作行。
+ * 工况 / 组合行最右的动作按钮（P313 用户裁决）。
  *
- * `ui.menuName` 是"当前展开动作的节点名"：放在面板界面状态里，跨重绘保留，
- * 且只影响本面板。`ui.expanded` / `ui.toggleNode` 同理——折叠是**界面状态**，
- * 不属于文档，也不进 store（否则别的面板会跟着重画）。
+ * - 工况：**运行此工况 / 删除结果合并为同一按钮**——没有结果时显示
+ *   「运行此工况」，有结果时显示「删除结果」；同一时刻只可能有一个有意义的
+ *   动作，分成两个按钮反而要用户先判断该点哪个。
+ * - 工况不再提供「删除工况」：删工况是不可逆文档改动，仍可在工况对话框
+ *   （打开该行即进入）里删除，避免在树行上误点。
+ * - 组合：保留「删除组合」（唯一入口）。
+ *
+ * @param {object} view
+ * @param {object} node buildCaseTree 的节点
+ * @param {object} ui
+ * @returns {object[]} vnode 数组
+ */
+function rowActions(view, node, ui) {
+  if (node.kind === 'combination') {
+    return [
+      smallButton(
+        'bio-combination-delete',
+        t('workbench.case-tree.delete-combination'),
+        (event) => {
+          event?.stopPropagation?.()
+          void removeCombination(view, node.name)
+          ui.repaint()
+        },
+        t('workbench.case-tree.delete-combination-hint'),
+      ),
+    ]
+  }
+  const finished = node.status === 'finished'
+  const running = node.status === 'running'
+  if (finished) {
+    return [
+      smallButton(
+        'bio-case-delete-result',
+        t('workbench.case-tree.delete-result'),
+        (event) => {
+          event?.stopPropagation?.()
+          void removeCaseResult(view, node.name)
+          ui.repaint()
+        },
+        t('workbench.case-tree.delete-result-hint'),
+        running,
+      ),
+    ]
+  }
+  return [
+    smallButton(
+      'bio-case-run',
+      running ? t('workbench.case-tree.running') : t('workbench.case-tree.run'),
+      (event) => {
+        event?.stopPropagation?.()
+        const handled = dispatchRunCase(view, node.name)
+        if (!handled) {
+          notifyError(view, t('workbench.case-tree.no-run-handler'))
+        }
+        ui.repaint()
+      },
+      t('workbench.case-tree.run-hint'),
+      running,
+    ),
+  ]
+}
+
+/**
+ * 节点行 + （展开后）依赖行。
+ *
+ * `ui.isExpanded` / `ui.toggleNode` 是面板自己的**界面状态**，不属于文档，
+ * 也不进 store（否则别的面板会跟着重画）；动作按钮已经常显，不再有"展开动作"状态。
  */
 function renderNode(view, node, ui) {
   const selected = view?.caseSelection === node.name
@@ -597,12 +629,6 @@ function renderNode(view, node, ui) {
       style: rowStyle,
       title: node.badge.title,
       onClick: () => openNodeDialog(view, node),
-      onContextMenu: (event) => {
-        event?.preventDefault?.()
-        view?.onSelectCase?.(node.name)
-        ui.menuName = ui.menuName === node.name ? null : node.name
-        ui.repaint()
-      },
     },
     toggle,
     h(
@@ -619,6 +645,10 @@ function renderNode(view, node, ui) {
       node.typeLabel,
     ),
     statusChip(node.badge, 'bio-case-status-badge'),
+    // 动作按钮**常显**在工况名同行最右：不折叠、不依赖右键。`flex:1`
+    // 占位把按钮推到右端，树行本身仍可点开对话框。
+    h('span', { style: 'flex:1' }),
+    ...rowActions(view, node, ui),
   )
 
   const children = [row]
@@ -658,76 +688,6 @@ function renderNode(view, node, ui) {
         statusChip(targetBadge, 'bio-case-dependency-status'),
       ),
     )
-  }
-
-  if (ui.menuName === node.name) {
-    const actions = []
-    if (node.kind === 'case') {
-      actions.push(
-        smallButton(
-          'bio-case-run',
-          t('workbench.case-tree.run'),
-          (event) => {
-            event?.stopPropagation?.()
-            const handled = dispatchRunCase(view, node.name)
-            if (!handled) {
-              notifyError(view, t('workbench.case-tree.no-run-handler'))
-            }
-            ui.menuName = null
-            ui.repaint()
-          },
-          t('workbench.case-tree.run-hint'),
-        ),
-        smallButton(
-          'bio-case-delete-result',
-          t('workbench.case-tree.delete-result'),
-          (event) => {
-            event?.stopPropagation?.()
-            void removeCaseResult(view, node.name)
-            ui.menuName = null
-            ui.repaint()
-          },
-          t('workbench.case-tree.delete-result-hint'),
-        ),
-        smallButton(
-          'bio-case-delete',
-          t('workbench.case-tree.delete-case'),
-          (event) => {
-            event?.stopPropagation?.()
-            void removeCase(view, node.name)
-            ui.menuName = null
-            ui.repaint()
-          },
-          t('workbench.case-tree.delete-case-hint'),
-        ),
-      )
-    } else {
-      actions.push(
-        smallButton(
-          'bio-combination-delete',
-          t('workbench.case-tree.delete-combination'),
-          (event) => {
-            event?.stopPropagation?.()
-            void removeCombination(view, node.name)
-            ui.menuName = null
-            ui.repaint()
-          },
-          t('workbench.case-tree.delete-combination-hint'),
-        ),
-      )
-    }
-    const menuRow = h(
-      'div',
-      {
-        class: 'bio-case-menu',
-        style:
-          'display:flex;align-items:center;gap:6px;padding:2px 4px 4px 20px;' +
-          'border-left:2px solid #2f4a63',
-        onClick: (event) => event?.stopPropagation?.(),
-      },
-      ...actions,
-    )
-    children.push(menuRow)
   }
 
   return h('section', { class: `bio-case-section bio-case-section-${node.kind}` }, ...children)
@@ -803,7 +763,6 @@ function createCaseTreeUi(repaint, store) {
     }
   }
   return {
-    menuName: null,
     repaint,
     isExpanded(node) {
       syncDocument()
@@ -843,7 +802,6 @@ export function createCaseTreePanel(store) {
   render(view) {
     // 旧外壳/直接调 render 的测试可能没有 ui：按"全折叠"渲染，不在这里造状态。
     const ui = view.ui ?? {
-      menuName: null,
       repaint: () => {},
       isExpanded: () => false,
       toggleNode: () => {},
@@ -859,16 +817,11 @@ export function createCaseTreePanel(store) {
     const nodes = tree.nodes.length === 0
       ? [h('div', { class: 'bio-case-tree-empty', style: NOTE_STYLE }, t('workbench.case-tree.empty'))]
       : tree.nodes.map((node) => renderNode(view, node, ui))
+    // P313：不再渲染面板标题 / 统计说明 / 右键操作说明——右栏标签已经是
+    // 「分析」，这些文字只是重复；动作按钮已经常显在行内，操作说明也过期。
     return h(
       'div',
       { class: 'bio-case-tree', style: LIST_STYLE },
-      h('h4', { style: HEADING_STYLE }, t('workbench.case-tree.title')),
-      h('div', { class: 'bio-case-summary', style: NOTE_STYLE }, tree.summary),
-      h(
-        'div',
-        { class: 'bio-case-summary-status', style: `${NOTE_STYLE};color:#7c8b9a` },
-        t('workbench.case-tree.footer'),
-      ),
       ...nodes,
     )
   },
