@@ -179,8 +179,8 @@ async function main() {
     /* ── 1. Ribbon 页签 / 文件页 ───────────────────────────── */
     const initial = await pageRibbon(page)
     expect(
-      initial.tabs.join(',') === '文件,编辑,管理,视图,曲线,曲面,实体,网格,SDF,注释,变换,工具',
-      'Ribbon 12 页签顺序（管理在编辑之后）',
+      initial.tabs.join(',') === '文件,编辑,管理,视图,曲线,曲面,实体,网格,SDF,注释,变换',
+      'Ribbon 11 页签顺序（P313 起平台「工具」页删除）',
       initial.tabs.join(','),
     )
     expect(initial.active === '文件', '启动落在文件页', initial.active)
@@ -244,8 +244,8 @@ async function main() {
     await clickTab(page, '管理')
     const manage = await pageRibbon(page)
     expect(
-      manage.groups.map((group) => group.label).join(',') === '编组,块,图层',
-      '管理页 = 编组 / 块 / 图层 三组',
+      manage.groups.map((group) => group.label).join(',') === '编组,块,图层,自动化',
+      '管理页 = 编组 / 块 / 图层 / 自动化 四组（P313 合并）',
       manage.groups.map((group) => group.label).join(','),
     )
     expect(
@@ -269,6 +269,7 @@ async function main() {
             'cad3d.geo.layer-delete',
             'cad3d.geo.assign-layer',
           ],
+          ['cad3d.geo.script', 'cad3d.geo.ai-tools'],
         ]),
       '管理页命令归属正确',
       JSON.stringify(manage.groups.map((group) => group.ids)),

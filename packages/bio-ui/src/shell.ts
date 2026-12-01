@@ -335,7 +335,7 @@ export function createShell(options: ShellOptions): Shell {
   // 左栏不再提供“收起左栏”按钮：收起走状态栏/右栏按钮，顶行只留工作区选择。
   railTop.append(workspaceSelect)
 
-  const leftActivity = h('nav', 'bio-left-activity')
+  const leftActivity = h('nav', 'bio-tab-bar bio-left-activity')
   const leftBody = h('div', 'bio-slot-body')
   leftRoot.append(railTop, leftActivity, leftBody)
 
@@ -385,7 +385,7 @@ export function createShell(options: ShellOptions): Shell {
     // 选择器（以及"功能区在通宽宿主里"的契约测试）不用跟着改。
     if (id === 'top') slotRoot.classList.add('bio-ribbon-host')
     const header = h('div', 'bio-slot-head')
-    const tabs = h('div', 'bio-slot-tabs')
+    const tabs = h('div', 'bio-tab-bar bio-slot-tabs')
     const actions = h('div', 'bio-slot-actions')
     header.append(tabs, actions)
     const body = h('div', 'bio-slot-body')
@@ -1816,7 +1816,7 @@ export function createShell(options: ShellOptions): Shell {
     leftActivity.textContent = ''
     leftSlot.tabButtons.clear()
     for (const panel of leftSlot.panels) {
-      const button = h('button', 'bio-left-tab')
+      const button = h('button', 'bio-tab bio-left-tab')
       button.type = 'button'
       button.title = panel.title
       button.dataset['panel'] = panel.id

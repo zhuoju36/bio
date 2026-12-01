@@ -793,7 +793,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
 
   // ── 选项卡条 ────────────────────────────────────────────────
   const tabBar = doc.createElement('div')
-  tabBar.className = 'bio-shell-ribbon-tabs'
+  tabBar.className = 'bio-tab-bar bio-shell-ribbon-tabs'
   tabBar.setAttribute('role', 'tablist')
   tabBar.setAttribute('aria-orientation', 'horizontal')
 
@@ -991,7 +991,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
   }): TabEntry => {
     const button = doc.createElement('button')
     button.type = 'button'
-    button.className = 'bio-tab-base bio-shell-ribbon-tab'
+    button.className = 'bio-tab bio-shell-ribbon-tab'
     button.dataset['tab'] = spec.id
     const tabWarnings = new Set<string>()
     const initialTitle = resolveTabTitle(spec.title, spec.id, warn, tabWarnings)
@@ -2221,9 +2221,6 @@ export const RIBBON_STYLES = `
 .bio-shell-ribbon-tabs {
   flex: 0 0 28px;
   height: 28px;
-  display: flex;
-  align-items: stretch;
-  gap: 2px;
   padding: 0 8px;
   box-sizing: border-box;
   border-bottom: 1px solid var(--bio-ribbon-line);
@@ -2238,25 +2235,10 @@ export const RIBBON_STYLES = `
   overscroll-behavior-x: contain;
 }
 
+/* 标签的度量/激活态由 bio-ui styles.ts 的 .bio-tab 统一给；这里只保留
+ * 功能区自己的横向排布（不参与压缩，窄屏由选项卡条横滚）。 */
 .bio-shell-ribbon-tab {
-  height: 28px;
-  border-radius: 0;
-  background: transparent;
-  color: var(--bio-ribbon-muted);
-}
-
-.bio-shell-ribbon-tab:hover {
-  color: var(--bio-ribbon-text);
-}
-
-.bio-shell-ribbon-tab.is-active {
-  color: var(--bio-ribbon-accent);
-  border-bottom-color: var(--bio-ribbon-accent);
-}
-
-.bio-shell-ribbon-tab:focus-visible {
-  outline: 1px solid var(--bio-ribbon-accent);
-  outline-offset: -2px;
+  flex: none;
 }
 
 /* 品牌字标：选项卡条最左侧（Office 的"产品名 + 选项卡"）。

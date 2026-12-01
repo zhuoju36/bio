@@ -214,20 +214,20 @@ try {
       active: list.find((button) => button.classList.contains('is-active'))?.getAttribute('data-browser-tab'),
       heights: list.map((button) => Math.round(button.getBoundingClientRect().height)),
       fontSizes: list.map((button) => getComputedStyle(button).fontSize),
-      sharedClass: list.every((button) => button.classList.contains('bio-tab-base')),
+      sharedClass: list.every((button) => button.classList.contains('bio-tab')),
     }
   })
   expect(tabs.keys[tabs.keys.length - 1] === 'model', '左栏标签页：模型放最后', JSON.stringify(tabs.keys))
   expect(tabs.active === 'layers', '左栏默认打开「图层」页', String(tabs.active))
-  expect(tabs.sharedClass, '左栏标签共用 .bio-tab-base 组件类', JSON.stringify(tabs.sharedClass))
+  expect(tabs.sharedClass, '左栏标签共用 .bio-tab 组件类', JSON.stringify(tabs.sharedClass))
   expect(tabs.fontSizes.every((size) => size === '12.5px'), '左栏标签统一字号 12.5px', JSON.stringify(tabs.fontSizes))
   const dockRibbonTabs = await geo(() => ({
     dock: [...document.querySelectorAll('.bio-dock-tab')].map((button) => ({
-      base: button.classList.contains('bio-tab-base'),
+      base: button.classList.contains('bio-tab'),
       size: getComputedStyle(button).fontSize,
     })),
     ribbon: [...document.querySelectorAll('.bio-shell-ribbon-tab')].slice(0, 12).map((button) => ({
-      base: button.classList.contains('bio-tab-base'),
+      base: button.classList.contains('bio-tab'),
       size: getComputedStyle(button).fontSize,
     })),
   }))

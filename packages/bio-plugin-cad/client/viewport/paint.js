@@ -67,7 +67,15 @@ function gridStep(scale) {
   return power * 10
 }
 
-function colorOf(layer) {
+/**
+ * 图层实际绘制色：P316 的会话级显示覆盖优先，其次默认色板。
+ *
+ * `overrides` 来自视口的 `layerColors`（图层行内改色）；缺省时不改变原有
+ * 配色，因此旧图纸/旧截图不受影响。
+ */
+function colorOf(layer, overrides) {
+  const custom = overrides?.[layer]
+  if (typeof custom === 'string' && custom !== '') return custom
   return LAYER_COLORS[layer] ?? '#8e9aa8'
 }
 
@@ -244,11 +252,12 @@ function drawLayoutSpace(context, deps) {
   const {
     layout, layoutView, paperToScreen, editor, xrefs, selectedViewportId, hover, width, height,
     paperEntities,
+    layerColors,
   } = deps
   const { native, references } = modelEntities(editor, xrefs)
-  const pageFill = tokenColor(context, '--bio-panel', colorOf('0'))
-  const fieldFill = tokenColor(context, '--bio-field', colorOf('0'))
-  const lineColor = tokenColor(context, '--bio-line', colorOf('0'))
+  const pageFill = tokenColor(context, '--bio-panel', colorOf('0', layerColors))
+  const fieldFill = tokenColor(context, '--bio-field', colorOf('0', layerColors))
+  const lineColor = tokenColor(context, '--bio-line', colorOf('0', layerColors))
   const [pageLeft, pageTop] = paperToScreen(0, layout.page.height)
   const [pageRight, pageBottom] = paperToScreen(layout.page.width, 0)
   context.save()
@@ -285,12 +294,12 @@ function drawLayoutSpace(context, deps) {
         toViewportScreen,
         scale,
         entity,
-        highlighted ? SELECTED_COLOR : colorOf(entity.layer),
+        highlighted ? SELECTED_COLOR : colorOf(entity.layer, layerColors),
         false,
       )
     }
     // 外部参照：只读虚线，颜色走 muted token
-    const referenceColor = tokenColor(context, '--bio-muted', colorOf('0'))
+    const referenceColor = tokenColor(context, '--bio-muted', colorOf('0', layerColors))
     context.lineWidth = 1
     for (const entity of references) {
       strokeEntity(context, toViewportScreen, scale, entity, referenceColor, true)
@@ -311,7 +320,7 @@ function drawLayoutSpace(context, deps) {
   }
   // 悬停提示：布局空间里告诉用户拖拽/缩放怎么用（不画十字光标）
   if (hover !== undefined && hover.worldX !== undefined && layout.viewports.length === 0) {
-    context.fillStyle = tokenColor(context, '--bio-muted', colorOf('0'))
+    context.fillStyle = tokenColor(context, '--bio-muted', colorOf('0', layerColors))
     context.font = '13px system-ui, sans-serif'
     context.fillText('这个布局还没有视口：点功能区「新建视口」', pageLeft + 16, pageTop + 24)
   }
@@ -324,6 +333,7 @@ export function drawScene(deps) {
     pendingTarget, selectionBox, drag, tool, snapOptions, snapEnabled, gridEnabled,
     hoverGrip, toScreen, hud, status, statusOverride,
     space, layout, layoutView, selectedViewportId, xrefs, paperToScreen, paperEntities,
+    layerColors,
   } = deps
 
   const w = width()
@@ -357,6 +367,7 @@ export function drawScene(deps) {
       width,
       height,
       paperEntities,
+      layerColors,
     })
   } else {
     const { native, references } = modelEntities(editor, xrefs)
@@ -387,13 +398,13 @@ export function drawScene(deps) {
               : TRIM_COLOR
             : selected
               ? SELECTED_COLOR
-              : colorOf(entity.layer)
+              : colorOf(entity.layer, layerColors)
       strokeEntity(context, toScreen, scale, entity, color, false)
     }
 
     // 外部参照：只读虚线（不参与选择/编辑，但看得见、可捕捉）
     if (references.length > 0) {
-      const referenceColor = tokenColor(context, '--bio-muted', colorOf('0'))
+      const referenceColor = tokenColor(context, '--bio-muted', colorOf('0', layerColors))
       context.lineWidth = 1
       for (const entity of references) {
         strokeEntity(context, toScreen, scale, entity, referenceColor, true)

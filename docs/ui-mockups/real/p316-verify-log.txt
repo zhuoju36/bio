@@ -1,0 +1,161 @@
+PASS 三维·功能区：存在标签：11
+PASS 三维·功能区：全部使用 .bio-tab 共享组件类：[true,true,true,true,true,true,true,true,true,true,true]
+PASS 三维·功能区：标签高度统一 28px：["28px"]
+PASS 三维·功能区：字号统一 12.5px：["12.5px"]
+PASS 三维·功能区：横向内边距统一 0 12px：["0px 12px"]
+PASS 三维·功能区：圆角统一 0px：["0px"]
+PASS 三维·功能区：下划线统一 2px：["2px"]
+PASS 三维·功能区：激活项有可见下划线：rgb(11, 110, 168)
+PASS 三维·左栏：存在标签：6
+PASS 三维·左栏：全部使用 .bio-tab 共享组件类：[true,true,true,true,true,true]
+PASS 三维·左栏：标签高度统一 28px：["28px"]
+PASS 三维·左栏：字号统一 12.5px：["12.5px"]
+PASS 三维·左栏：横向内边距统一 0 12px：["0px 12px"]
+PASS 三维·左栏：圆角统一 0px：["0px"]
+PASS 三维·左栏：下划线统一 2px：["2px"]
+PASS 三维·左栏：激活项有可见下划线：rgb(11, 110, 168)
+PASS 三维·右栏：存在标签：1
+PASS 三维·右栏：全部使用 .bio-tab 共享组件类：[true]
+PASS 三维·右栏：标签高度统一 28px：["28px"]
+PASS 三维·右栏：字号统一 12.5px：["12.5px"]
+PASS 三维·右栏：横向内边距统一 0 12px：["0px 12px"]
+PASS 三维·右栏：圆角统一 0px：["0px"]
+PASS 三维·右栏：下划线统一 2px：["2px"]
+PASS 三维·右栏：激活项有可见下划线：rgb(11, 110, 168)
+PASS 三维·底栏：存在标签：2
+PASS 三维·底栏：全部使用 .bio-tab 共享组件类：[true,true]
+PASS 三维·底栏：标签高度统一 28px：["28px"]
+PASS 三维·底栏：字号统一 12.5px：["12.5px"]
+PASS 三维·底栏：横向内边距统一 0 12px：["0px 12px"]
+PASS 三维·底栏：圆角统一 0px：["0px"]
+PASS 三维·底栏：下划线统一 2px：["2px"]
+PASS 三维·底栏：激活项有可见下划线：rgb(11, 110, 168)
+PASS 三维·功能区标签间距 2px：2px
+PASS 三维·左栏标签间距 2px：2px
+PASS 三维·底栏标签间距 2px：2px
+PASS 深浅色标签高度一致：["28px","28px"]
+PASS 深浅色标签字号一致：["12.5px","12.5px"]
+PASS 深色激活色 = --bio-accent-text-strong：["rgb(223, 243, 255)","#dff3ff"]
+PASS 浅色激活色 = --bio-accent-text-strong：["rgb(8, 74, 112)","#084a70"]
+PASS 深浅色激活色随 token 变化：["rgb(223, 243, 255)","rgb(8, 74, 112)"]
+SHOT p316-tabs-light.png
+PASS 三维：创建两个可编辑图层：[{"id":"ly-1","name":"默认图层"},{"id":"ly-2","name":"P316-A"},{"id":"ly-3","name":"P316-B"}]
+PASS 三维：双击图层名出现行内输入
+PASS 三维：行内编辑不弹平台对话框：0
+PASS 三维：空图层名原地报错
+PASS 三维：空名校验失败不写文档：P316-A
+PASS 三维：校验失败后编辑框保留
+PASS 三维：重名原地报错
+PASS 三维：重名校验失败零写入：["P316-A","P316-B"]
+PASS 三维：Enter 提交图层改名：P316-A1
+PASS 三维：Esc 取消改名：P316-B
+PASS 三维：Esc 后关闭编辑框
+PASS 三维：blur 提交改名：P316-B1
+PASS 三维：点色块出现行内色板
+PASS 三维：色板含自定义取色控件
+PASS 三维：改色不弹模态对话框：0
+PASS 三维：色板预设写入图层颜色：["rgb(93, 211, 158)","#5dd39e"]
+PASS 三维：自定义取色写入图层颜色：#00ff88
+PASS 三维：eye 隐藏图层：false
+PASS 三维：再次 eye 恢复显示：true
+PASS 三维：锁定图层：true
+PASS 三维：解锁图层：false
+PASS 三维：设为当前图层：ly-3
+PASS 三维：改名后选择不丢：[["cv-1"],["cv-1"]]
+PASS 三维：删除图层仍弹确认对话框：1
+PASS 三维：改名后滚动位置保持：[260,260]
+PASS 三维：模型页可收起图层（前置）：[1,0]
+PASS 三维：改名后图层展开/收起状态保持：[0,0]
+SHOT p316-3d-tabs-layers.png
+PASS 二维·功能区：存在标签：4
+PASS 二维·功能区：全部使用 .bio-tab 共享组件类：[true,true,true,true]
+PASS 二维·功能区：标签高度统一 28px：["28px"]
+PASS 二维·功能区：字号统一 12.5px：["12.5px"]
+PASS 二维·功能区：横向内边距统一 0 12px：["0px 12px"]
+PASS 二维·功能区：圆角统一 0px：["0px"]
+PASS 二维·功能区：下划线统一 2px：["2px"]
+PASS 二维·功能区：激活项有可见下划线：rgb(11, 110, 168)
+PASS 二维·布局页签：存在标签：2
+PASS 二维·布局页签：全部使用 .bio-tab 共享组件类：[true,true]
+PASS 二维·布局页签：标签高度统一 28px：["28px"]
+PASS 二维·布局页签：字号统一 12.5px：["12.5px"]
+PASS 二维·布局页签：横向内边距统一 0 12px：["0px 12px"]
+PASS 二维·布局页签：圆角统一 0px：["0px"]
+PASS 二维·布局页签：下划线统一 2px：["2px"]
+PASS 二维·布局页签：激活项有可见下划线：rgb(11, 110, 168)
+PASS 二维·右栏：存在标签：1
+PASS 二维·右栏：全部使用 .bio-tab 共享组件类：[true]
+PASS 二维·右栏：标签高度统一 28px：["28px"]
+PASS 二维·右栏：字号统一 12.5px：["12.5px"]
+PASS 二维·右栏：横向内边距统一 0 12px：["0px 12px"]
+PASS 二维·右栏：圆角统一 0px：["0px"]
+PASS 二维·右栏：下划线统一 2px：["2px"]
+PASS 二维·右栏：激活项有可见下划线：rgb(11, 110, 168)
+PASS 二维·底栏：存在标签：2
+PASS 二维·底栏：全部使用 .bio-tab 共享组件类：[true,true]
+PASS 二维·底栏：标签高度统一 28px：["28px"]
+PASS 二维·底栏：字号统一 12.5px：["12.5px"]
+PASS 二维·底栏：横向内边距统一 0 12px：["0px 12px"]
+PASS 二维·底栏：圆角统一 0px：["0px"]
+PASS 二维·底栏：下划线统一 2px：["2px"]
+PASS 二维·底栏：激活项有可见下划线：rgb(11, 110, 168)
+PASS 二维：图层面板列出图层行：5
+PASS 二维：图层行有 eye/色块/当前层控件
+PASS 二维：空图层名原地报错
+PASS 二维：空名校验失败不写文档：["0","轴网","柱","梁","标注"]
+PASS 二维：重名原地报错
+PASS 二维：重名校验失败零写入：["0","轴网","柱","梁","标注"]
+PASS 二维：Enter 提交图层改名：["0","轴网P316","柱","梁","标注"]
+PASS 二维：改名同步图元归属：["轴网","轴网P316"]
+PASS 二维：改名不丢图层对象数：16
+PASS 二维：Esc 取消改名：["0","轴网P316","柱","梁","标注"]
+PASS 二维：Esc 后关闭编辑框
+PASS 二维：blur 提交改名：["0","轴网P316","柱P316","梁","标注"]
+PASS 二维：点色块出现行内色板
+PASS 二维：色板含自定义取色控件
+PASS 二维：改色不弹模态对话框：0
+PASS 二维：色板写入图层显示色：#147a4b
+PASS 二维：eye 隐藏图层
+PASS 二维：再次 eye 恢复显示
+PASS 二维：设为当前图层：梁
+PASS 二维：改名后滚动位置保持：[{"top":160,"max":622},160]
+SHOT p316-2d-layers.png
+PASS 结构·功能区：存在标签：8
+PASS 结构·功能区：全部使用 .bio-tab 共享组件类：[true,true,true,true,true,true,true,true]
+PASS 结构·功能区：标签高度统一 28px：["28px"]
+PASS 结构·功能区：字号统一 12.5px：["12.5px"]
+PASS 结构·功能区：横向内边距统一 0 12px：["0px 12px"]
+PASS 结构·功能区：圆角统一 0px：["0px"]
+PASS 结构·功能区：下划线统一 2px：["2px"]
+PASS 结构·功能区：激活项有可见下划线：rgb(11, 110, 168)
+PASS 结构·右栏：存在标签：3
+PASS 结构·右栏：全部使用 .bio-tab 共享组件类：[true,true,true]
+PASS 结构·右栏：标签高度统一 28px：["28px"]
+PASS 结构·右栏：字号统一 12.5px：["12.5px"]
+PASS 结构·右栏：横向内边距统一 0 12px：["0px 12px"]
+PASS 结构·右栏：圆角统一 0px：["0px"]
+PASS 结构·右栏：下划线统一 2px：["2px"]
+PASS 结构·右栏：激活项有可见下划线：rgb(11, 110, 168)
+PASS 结构·属性子页签：存在标签：3
+PASS 结构·属性子页签：全部使用 .bio-tab 共享组件类：[true,true,true]
+PASS 结构·属性子页签：标签高度统一 28px：["28px"]
+PASS 结构·属性子页签：字号统一 12.5px：["12.5px"]
+PASS 结构·属性子页签：横向内边距统一 0 12px：["0px 12px"]
+PASS 结构·属性子页签：圆角统一 0px：["0px"]
+PASS 结构·属性子页签：下划线统一 2px：["2px"]
+PASS 结构·属性子页签：激活项有可见下划线：rgb(11, 110, 168)
+PASS 结构·底栏：存在标签：4
+PASS 结构·底栏：全部使用 .bio-tab 共享组件类：[true,true,true,true]
+PASS 结构·底栏：标签高度统一 28px：["28px"]
+PASS 结构·底栏：字号统一 12.5px：["12.5px"]
+PASS 结构·底栏：横向内边距统一 0 12px：["0px 12px"]
+PASS 结构·底栏：圆角统一 0px：["0px"]
+PASS 结构·底栏：下划线统一 2px：["2px"]
+PASS 结构·底栏：激活项有可见下划线：rgb(11, 110, 168)
+PASS 结构：属性子页签三个（几何/物理/荷载）：3
+PASS 结构：属性子页签点击切换激活态：物理
+SHOT p316-struct-tabs.png
+PASS 0 pageerror / 0 非预期 console error：[]
+PASS 0 原生 dialog：[]
+
+P316 验收：155/155 PASS
