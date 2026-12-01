@@ -1,4 +1,4 @@
-演示服务 PID=838674（端口 5431，数据 /tmp/p306-arch-data，native=/tmp/bio-occt-sidecar-p306/bin/bio-occt-sidecar）
+演示服务 PID=922973（端口 5431，数据 /tmp/p306-arch-data，native=/tmp/bio-occt-sidecar-p306/bin/bio-occt-sidecar）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5431
 页面已加载：三维视口 + 几何面板
 PASS HTTP 建源面（4×4 / 双 3 度）→ 200：200
