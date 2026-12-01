@@ -63,6 +63,28 @@ test('显示偏好：旧 colorByGroup:true 迁移到 colorMode:group；写回只
   assert.equal(written.includes('colorByGroup'), false, '写回不再保留旧布尔字段')
 })
 
+test('显示偏好：荷载预览工况 previewCaseName 往返 + 旧 caseName 迁回', () => {
+  assert.equal(DEFAULT_DISPLAY_SETTINGS.previewCaseName, null, '没选过 = null（显示时回落）')
+  assert.equal(normalizeDisplaySettings({ previewCaseName: '风载' }).previewCaseName, '风载')
+  for (const bad of ['', '   ', 1, {}, [], null]) {
+    assert.equal(normalizeDisplaySettings({ previewCaseName: bad }).previewCaseName, null)
+  }
+  // P308 之前的偏好只有共用的 `caseName`：读时迁移成独立预览工况，写回不再保留。
+  assert.equal(normalizeDisplaySettings({ caseName: '恒载' }).previewCaseName, '恒载')
+  assert.equal(
+    normalizeDisplaySettings({ previewCaseName: '风载', caseName: '恒载' }).previewCaseName,
+    '风载',
+    '新字段优先，不形成双来源',
+  )
+
+  const storage = memoryStorage()
+  const persistence = createDisplayPersistence(storage)
+  persistence.save({ ...DEFAULT_DISPLAY_SETTINGS, previewCaseName: '风载' })
+  assert.equal(persistence.load().previewCaseName, '风载')
+  const written = String(storage.raw.get('bio-plugin-struct.display.v1'))
+  assert.ok(written.includes('"previewCaseName":"风载"'), written)
+})
+
 test('store.setColorMode：白名单、同值 / 非法值不 emit、旧开关等价委托', () => {
   const original = store.colorMode
   let events = 0

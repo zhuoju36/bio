@@ -6,9 +6,8 @@ PASS 文件页只剩一个「新建」：1
 PASS 保留的「新建」是 Ribbon 大按钮：large
 PASS 小「新建」(cad3d.geo.new) 不再渲染
 PASS 文件页有「另存为」小按钮
-PASS 三维交换组包含 STEP / 3dm / DXF / STL：bio.file.new-project,cad3d.geo.open,cad3d.geo.save,cad3d.geo.save-as,cad3d.import.step,cad3d.export.step,cad3d.geo.import-3dm,cad3d.geo.export-3dm,cad3d.geo.import-dxf,cad3d.geo.export-dxf,cad3d.import.stl,cad3d.export.stl,bio.profile.switch,bio.file.settings,bio.file.theme
-PASS STL 导入/导出是小按钮：[["cad3d.import.stl","small"],["cad3d.export.stl","small"]]
-PASS STL 小按钮高度 = 22px：[22,22]
+PASS 三维交换组包含 STEP / 3dm / DXF：bio.file.new-project,cad3d.geo.open,cad3d.geo.save,cad3d.geo.save-as,cad3d.import.step,cad3d.export.step,cad3d.geo.import-3dm,cad3d.geo.export-3dm,cad3d.geo.import-dxf,cad3d.geo.export-dxf,bio.profile.switch,bio.file.settings,bio.file.theme
+PASS 三维交换组不含新增的 STL 入口：[]
 PASS STEP 仍是 Ribbon 大按钮
 PASS 打开/保存/另存为在同一列：[["cad3d.geo.open",77],["cad3d.geo.save",77],["cad3d.geo.save-as",77]]
 PASS 顶部栏加高到 132px：132
@@ -26,8 +25,9 @@ PASS 绘制命令 id 未变（cad3d.draw.line / cad3d.draw.polyline）
 PASS UI 信息文字不可选中
 PASS AI 对话保留可选中
 PASS 命令历史保留可选中
-PASS 没有工作区时左栏顶行不占空白：{"topHeight":0,"topHidden":true,"leftTop":132,"rightTop":132}
-PASS 左/右栏内容顶边对齐：132 / 132
+PASS 没有工作区时左栏顶行不占空白：{"topHeight":0,"topHidden":true,"leftTop":132,"rightHeadTop":132,"rightBodyTop":163}
+PASS 左栏内容与右栏标题行顶边对齐：132 / 132
+PASS 右栏标题行（标签栏）占位、内容体在其下：163 / 132
 PASS F9/F10/F11 与方括号不再切换栏位：{"left":"flex","bottom":"none","right":"flex"}
 PASS 状态栏「左栏」按钮仍可折叠（不依赖快捷键）：none
 PASS 命令栏移除上方提示/选项行：["bio-cmd-dock-main","bio-cmd-dock-completion bio-cad3d-commandline-completion","bio-cmd-dock-input-row","bio-cmd-dock-hint"]
