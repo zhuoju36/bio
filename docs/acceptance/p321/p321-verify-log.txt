@@ -1,0 +1,39 @@
+PASS 真机：femrs WASM 产物存在（/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js）
+PASS 结构求解：3 个构件派生为 3 个 frame3d 单元
+PASS 结构求解：2 个工况进入派生 IR
+PASS 结构求解：3 条组合进入派生 IR
+PASS 结构求解：D / L 两工况 finished（{"D":"finished","L":"finished"}）
+PASS 结构求解：C1 / C2 / ENV 三条组合都有结果
+PASS 结构求解：C1 竖向反力 ΣRz = 1.2×60 + 1.4×30 = 114 kN（真实内核平衡）
+PASS 结构求解：C2 竖向反力 ΣRz = 60 + 30 = 90 kN
+PASS 结构求解：inputHash 为 8 位十六进制
+PASS 结构求解：provenance.solverId = femrs
+PASS 结构求解：D 工况位移非零且有限
+PASS 钢设计：3 根框架构件全部完成验算（无整根跳过）
+PASS 钢设计：结果绑定本次求解 inputHash
+PASS 钢设计：result() 立即返回刚算出的结果
+PASS 钢设计：snapshot().resultStale = false
+PASS 钢设计：ENV（envelope）组合被显式拒绝，结果里只有 C1/C2（C1,C2）
+PASS 钢设计：构件 1 的站结果不含 ENV 组合
+PASS 钢设计：C1 组合有有限 D/C
+PASS 钢设计：构件 1 有控制项
+PASS 钢设计：报告含 GB 50017-2017 与 C1
+PASS 缓存：改首选项 defaultKx（K）→ result() 过期
+PASS 缓存：改首选项 defaultLx（L）→ result() 过期
+PASS 缓存：改首选项 defaultBetaMx（β）→ result() 过期
+PASS 缓存：改首选项 dcLimit（D-C）→ result() 过期
+PASS 缓存：改首选项 seismicGrade（抗震等级）→ result() 过期
+PASS 缓存：新建设计组 → result() 过期
+PASS 缓存：改构件覆盖 Kx → result() 过期
+PASS 缓存：改文档牌号时分析 inputHash 确实没变（构造真实风险）
+PASS 缓存：改文档牌号 Q355→Q235 → result() 过期
+PASS 钢设计：重跑后按新牌号 Q235 取 fy=235 MPa
+PASS 缓存：改文档截面高度 → result() 过期
+PASS 缓存：保存相同首选项不误判过期（返回同一份结果）
+PASS 组合线荷载：linear-add 按系数累加 qz = −(1.2×1000 + 1.4×2000) = −4000 N/m
+PASS 组合线荷载：envelope 不直接线性累加，返回显式 failure
+PASS 截面：矩形 J 对 b/h 互换对称
+PASS 截面：300×600 矩形 J = 3.699e-3 m⁴（不再用 0.229·b·h³）
+
+P321 真机验收：36 / 36 PASS，0 FAIL
+数据目录：/tmp/p321-steel-data-qfhI7c

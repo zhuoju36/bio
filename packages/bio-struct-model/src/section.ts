@@ -12,7 +12,7 @@
  * 把这一步放在适配层，是为了避免"看起来算对了、其实局部轴反了"的静默错误。
  */
 
-import { projectMomentOnAxis } from '@building-in-one/bio-struct-analysis'
+import { projectMomentOnAxis, rectTorsionConstant } from '@building-in-one/bio-struct-analysis'
 
 /** 截面尺寸：宽 b、高 h（截面自身的两个方向，与全局坐标无关）。 */
 export interface SectionDimensions {
@@ -76,14 +76,19 @@ export function parseSection(text: string): SectionDimensions {
  * - `A  = b·h`
  * - `Iu = b·h³/12` —— 绕 **u 轴**（即绕宽方向的轴）= **强轴**弯曲
  * - `Iv = h·b³/12` —— 绕 **v 轴**（即绕高方向的轴）= **弱轴**弯曲
- * - `J  ≈ 0.229·b·h³`（矩形 Saint-Venant 近似，与方向无关）
+ * - `J  ≈ a·b³/3·(1 − 0.63·b/a)`（矩形 Saint-Venant 近似；`a = max(b,h)`
+ *   为长边、`b = min(b,h)` 为短边，因此对 b/h 互换**严格对称**）
  *
  * > ⚠️ 这里给的是**主惯性矩**，不是某个局部坐标系下的 Iy/Iz。
  * > 局部轴是**求解器相关**的（femrs 对水平杆件与竖杆件的局部 y 轴取法不同），
  * > 因此由**求解器适配层**按其局部轴约定投影，见 {@link projectPrincipalMoments}。
  *
  * 验算（300×600 的梁，b=0.3 宽、h=0.6 高）：
- * 强轴 `Iu = 0.3×0.6³/12 = 5.4e-3 m⁴`，弱轴 `Iv = 0.6×0.3³/12 = 1.35e-3 m⁴`。
+ * 强轴 `Iu = 0.3×0.6³/12 = 5.4e-3 m⁴`，弱轴 `Iv = 0.6×0.3³/12 = 1.35e-3 m⁴`；
+ * `J ≈ 0.6×0.3³/3×(1−0.63×0.3/0.6) = 3.699e-3 m⁴`。
+ * （旧实现写死 `0.229·b·h³`，把长边当成了立方项：300×600 时给出 4 倍偏大的
+ * 扭转常数，且 b/h 互换后结果不同。0.229 只是长宽比 2 时的级数首项系数，
+ * 不是通用常数。）
  */
 export function rectanglePrincipalMoments(dimensions: SectionDimensions): PrincipalMoments {
   const { b, h } = dimensions
@@ -91,7 +96,7 @@ export function rectanglePrincipalMoments(dimensions: SectionDimensions): Princi
     A: b * h,
     Iu: (b * h ** 3) / 12,
     Iv: (h * b ** 3) / 12,
-    J: 0.229 * b * h ** 3,
+    J: rectTorsionConstant(b, h),
   }
 }
 
