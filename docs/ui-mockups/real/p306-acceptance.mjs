@@ -721,7 +721,19 @@ try {
   } catch {
     // 收尾失败不掩盖主结果。
   }
-  if (server !== null) server.child.kill()
+  // P310：演示服务（及其 native sidecar）的 stdout/stderr 管道会在结果落盘后
+  // 继续拖住事件循环（旧脚本只设 exitCode，进程实际不退）。显式停掉子进程并
+  // 退出，保证验收脚本以确定的 0/1 结束，不依赖句柄自然释放。
+  if (server !== null) {
+    try {
+      server.child.kill('SIGTERM')
+      await wait(300)
+      server.child.kill('SIGKILL')
+      server.child.unref?.()
+    } catch {
+      // 已退出。
+    }
+  }
   const passed = checks.filter((check) => check.pass).length
   const failed = checks.length - passed
   note('')
@@ -730,5 +742,5 @@ try {
   note(`模式：${nativeAvailable ? `native（${nativeBin}）` : '无 native（显式禁用）'}`)
   writeFileSync(LOG_PATH, `${log.join('\n')}\n`, 'utf8')
   note(`日志：${LOG_PATH}`)
-  if (failed > 0 || fatal !== null) process.exitCode = 1
+  process.exit(failed > 0 || fatal !== null ? 1 : 0)
 }
