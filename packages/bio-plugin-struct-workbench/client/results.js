@@ -482,7 +482,19 @@ export function createResultsPanel(store) {
     render: renderResults,
     // P319：结果表走统一 Table 时的句柄帧（跨重绘保留，帧内按绘制销毁）。
     keepUi: true,
-    createUi: () => ({ primitives: createResultsPrimitiveFrame() }),
+    createUi: () => {
+      const primitives = createResultsPrimitiveFrame()
+      return {
+        primitives,
+        /** 面板切走时释放上一帧句柄（DOM 被 replaceChildren 移走）。 */
+        detach() {
+          primitives.beginPaint()
+        },
+        dispose() {
+          primitives.beginPaint()
+        },
+      }
+    },
   })
 }
 

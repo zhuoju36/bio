@@ -87,6 +87,8 @@ export function createSteelResultsView(api) {
   let cloudView = 'elevation-x'
   let filters = { memberId: '', status: '', combination: '', query: '' }
   let disposed = false
+  /** P324：结果表走 bio-ui Table 时的句柄；重绘/关窗前显式 destroy。 */
+  let activeTable = null
   const root = el('div', { class: 'bio-steel-panel' })
   const head = el('div', { class: 'bio-steel-panel-head' })
   const tabs = el('div', { class: 'bio-tab-bar bio-steel-tabs' })
@@ -256,9 +258,78 @@ export function createSteelResultsView(api) {
   }
 
   let tableBody = null
+
+  /** 当前筛选后的逐站行（筛选/搜索共用）。 */
+  const stationRows = () => filterRows(flattenRows(state.result), filters)
+
+  /** 统一 Table 模式组件可用时用虚拟表格；旧宿主保留原 <table>。 */
+  const tablePattern = () => {
+    const ui = api?.ui
+    return typeof ui?.Table === 'function' ? ui : null
+  }
+
+  const patternTableProps = (rows) => ({
+    columns: [
+      { key: 'member', label: '构件', value: (row) => `#${row.memberId}`, sortable: false },
+      {
+        key: 'station',
+        label: `站(${lengthUnit()})`,
+        value: (row) => formatNumber(lengthValue(row.station), 2),
+        numeric: true,
+        sortValue: (row) => Number(lengthValue(row.station)),
+      },
+      { key: 'combination', label: '组合', value: (row) => row.combination, sortable: false },
+      {
+        key: 'N',
+        label: `N(${forceUnit()})`,
+        value: (row) => formatNumber(forceValue(row.N), 2),
+        numeric: true,
+        sortValue: (row) => Number(forceValue(row.N)),
+      },
+      {
+        key: 'Mx',
+        label: `Mx(${momentUnit()})`,
+        value: (row) => formatNumber(momentValue(row.Mx), 3),
+        numeric: true,
+        sortValue: (row) => Number(momentValue(row.Mx)),
+      },
+      {
+        key: 'My',
+        label: `My(${momentUnit()})`,
+        value: (row) => formatNumber(momentValue(row.My), 3),
+        numeric: true,
+        sortValue: (row) => Number(momentValue(row.My)),
+      },
+      {
+        key: 'dc',
+        label: 'D/C',
+        value: (row) => formatDc(row.dc),
+        numeric: true,
+        sortValue: (row) => (typeof row.dc === 'number' ? row.dc : null),
+        cellClassName: (_value, row) => `is-dc is-${toneOf(row)}`,
+      },
+      { key: 'check', label: '控制判据', value: (row) => row.checkId ?? '—', sortable: false },
+      { key: 'provision', label: '条文', value: (row) => row.provision ?? '—', sortable: false },
+      { key: 'status', label: '状态', value: (row) => statusLabel(row.status), sortable: false },
+    ],
+    rows,
+    rowKey: (row, index) => `row-${index}`,
+    ariaLabel: '钢结构设计逐站结果',
+    virtualize: true,
+    rowHeight: 26,
+    overscan: 6,
+    fallbackViewportHeight: 320,
+  })
+
   const renderTableBodyOnly = () => {
+    const pattern = tablePattern()
+    if (pattern !== null) {
+      if (activeTable === null || state?.result === null || state?.result === undefined) return
+      activeTable.update({ rows: stationRows() })
+      return
+    }
     if (tableBody === null || state?.result === null || state?.result === undefined) return
-    const rows = filterRows(flattenRows(state.result), filters).slice(0, 2000)
+    const rows = stationRows().slice(0, 2000)
     tableBody.replaceChildren()
     for (const row of rows) {
       tableBody.append(
@@ -284,6 +355,12 @@ export function createSteelResultsView(api) {
       return
     }
     body.append(renderFilters())
+    const pattern = tablePattern()
+    if (pattern !== null) {
+      activeTable = pattern.Table(patternTableProps(stationRows()), { doc: root.ownerDocument })
+      body.append(activeTable.element)
+      return
+    }
     const table = el('table', { class: 'bio-steel-table' }, [
       el('thead', {}, [
         el('tr', {}, [
@@ -405,6 +482,14 @@ export function createSteelResultsView(api) {
     if (disposed) return
     renderHead()
     renderTabs()
+    if (activeTable !== null) {
+      try {
+        activeTable.destroy?.()
+      } catch {
+        // 句柄已释放/宿主差异：不能挡住重绘。
+      }
+      activeTable = null
+    }
     body.replaceChildren()
     body.append(error)
     if (tab === 'governing') renderGoverning()
@@ -440,6 +525,14 @@ export function createSteelResultsView(api) {
       if (disposed) return
       disposed = true
       offUnits()
+      if (activeTable !== null) {
+        try {
+          activeTable.destroy?.()
+        } catch {
+          // 关窗阶段不能让释放失败挡住事件解绑。
+        }
+        activeTable = null
+      }
       window.removeEventListener(STEEL_CHANGED_EVENT, onChanged)
       window.removeEventListener('bio:struct-solved', onChanged)
       window.removeEventListener('bio:struct-set-case', onChanged)

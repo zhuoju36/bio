@@ -23,6 +23,7 @@ import {
   Field,
   FormRow,
   IconButton,
+  SearchBox,
   Section,
   Select,
   Spacer,
@@ -913,4 +914,23 @@ test('原语在没有 DOM 时抛出可操作错误，而不是静默半装配', 
     if (original !== undefined) globalRecord.document = original
   })
   assert.throws(() => Button({ label: 'x' }), /需要 Document/)
+})
+
+test('SearchBox（A7）：destroy 幂等，重复销毁不误删别人的样式引用', () => {
+  const doc = new StubDocument()
+  const a = SearchBox({ ariaLabel: '搜索 A' }, { doc: doc as unknown as Document })
+  doc.body.append(stub(a.element))
+  const b = SearchBox({ ariaLabel: '搜索 B', value: '荷载' }, { doc: doc as unknown as Document })
+  doc.body.append(stub(b.element))
+  assert.ok(doc.getElementById('bio-ui.primitives') !== null, '样式已注入')
+  a.destroy()
+  a.destroy()
+  a.destroy()
+  assert.ok(
+    doc.getElementById('bio-ui.primitives') !== null,
+    '重复销毁 A 不能把 B 还在用的样式摘掉',
+  )
+  assert.equal(b.value, '荷载', 'B 仍然可用')
+  b.destroy()
+  assert.equal(doc.getElementById('bio-ui.primitives'), null, '最后一个实例释放才移除样式')
 })

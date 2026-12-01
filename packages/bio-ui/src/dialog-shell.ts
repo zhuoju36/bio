@@ -140,6 +140,16 @@ function toNodes(
   return [value as HTMLElement]
 }
 
+/** 直接子元素里第一个带指定类名的节点（替身文档没有 querySelector）。 */
+function childWithClass(parent: HTMLElement, className: string): HTMLElement | null {
+  for (const child of [...parent.childNodes]) {
+    if (child.nodeType !== 1) continue
+    const element = child as unknown as HTMLElement
+    if (element.classList?.contains(className) === true) return element
+  }
+  return null
+}
+
 /**
  * 打开一个统一壳的对话框。
  *
@@ -153,6 +163,15 @@ export function openDialogShell(options: DialogShellOptions): DialogShellHandle 
     openDialog({ id: options.id, title: options.title })
     existing.root.focus()
     return existing
+  }
+
+  let disposeStyles: StylesDisposer | undefined
+  let stylesReleased = false
+  /** 释放壳样式引用：关闭与 destroy 走同一条幂等路径（P324 A7）。 */
+  const releaseStyles = (): void => {
+    if (stylesReleased) return
+    stylesReleased = true
+    disposeStyles?.()
   }
 
   const dialog = openDialog({
@@ -172,12 +191,15 @@ export function openDialogShell(options: DialogShellOptions): DialogShellHandle 
     ...(options.onBeforeClose === undefined ? {} : { onBeforeClose: options.onBeforeClose }),
     onClose: () => {
       openShells.delete(options.id)
+      // 正常关闭也要释放壳样式引用：否则每次开关窗口都把引用计数加一并
+      // 永久泄漏（P324 A7）。
+      releaseStyles()
       options.onClose?.()
     },
   })
 
   const doc = dialog.root.ownerDocument
-  const disposeStyles: StylesDisposer | undefined = injectStylesOnce(
+  disposeStyles = injectStylesOnce(
     'bio-ui.dialog-shell',
     DIALOG_SHELL_STYLES,
     { doc },
@@ -191,21 +213,36 @@ export function openDialogShell(options: DialogShellOptions): DialogShellHandle 
   }
 
   let contentHost: HTMLElement = dialog.body
-  const nodes = toNodes(options.content)
-  if (nodes.length > 0) {
-    const wrapper = doc.createElement('div')
-    wrapper.className = 'bio-dialog-shell-body'
-    for (const node of nodes) wrapper.append(node)
-    dialog.body.append(wrapper)
-    contentHost = wrapper
+  // 单例复用保护：如果同一个窗口根节点上已经装过壳（例如两份模块实例、
+  // HMR，或 openDialogShell 的单实例表意外丢失），再 append 一次会产生
+  // 两份正文/页脚（P324 审计 A4）。以根节点上的标记为准，已装过就复用。
+  const alreadyMounted = dialog.root.dataset['shellMounted'] === '1'
+  if (!alreadyMounted) {
+    const nodes = toNodes(options.content)
+    if (nodes.length > 0) {
+      const wrapper = doc.createElement('div')
+      wrapper.className = 'bio-dialog-shell-body'
+      for (const node of nodes) wrapper.append(node)
+      dialog.body.append(wrapper)
+      contentHost = wrapper
+    }
+
+    const footerNodes = toNodes(options.footerContent)
+    for (const node of footerNodes) dialog.footer.append(node)
+  } else {
+    contentHost = childWithClass(dialog.body, 'bio-dialog-shell-body') ?? dialog.body
   }
 
-  const footerNodes = toNodes(options.footerContent)
-  for (const node of footerNodes) dialog.footer.append(node)
-
-  const actionsElement = doc.createElement('div')
-  actionsElement.className = 'bio-dialog-shell-actions'
-  dialog.footer.append(actionsElement)
+  const existingActions = childWithClass(dialog.footer, 'bio-dialog-shell-actions')
+  const actionsElement = existingActions ?? doc.createElement('div')
+  if (existingActions === null) {
+    actionsElement.className = 'bio-dialog-shell-actions'
+    dialog.footer.append(actionsElement)
+  } else {
+    // 旧壳的按钮句柄已随上个实例丢失；清掉 DOM 再由本句柄重建，避免叠加。
+    for (const child of [...actionsElement.childNodes]) child.remove()
+  }
+  dialog.root.dataset['shellMounted'] = '1'
 
   const buttons: ButtonHandle[] = []
 
@@ -302,7 +339,7 @@ export function openDialogShell(options: DialogShellOptions): DialogShellHandle 
     },
     destroy(): void {
       dialog.close()
-      disposeStyles?.()
+      releaseStyles()
     },
   }
 

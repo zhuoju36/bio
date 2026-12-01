@@ -197,3 +197,75 @@ test('CommandDock：提示行 / chips / 状态行 / update / destroy', () => {
   assert.equal(doc.getElementById('bio-ui.command-dock'), null)
   assert.equal(allElements(doc.body).includes(stub(view.element)), false)
 })
+
+/* ── P324：A3 aria-activedescendant / Enter 选补全 ───────────── */
+
+test('CommandDock（A3）：listbox 用 aria-activedescendant 同步活动项，Enter 选补全', () => {
+  const doc = new StubDocument()
+  const submissions: string[] = []
+  const view = CommandDock(
+    {
+      ariaLabel: '命令栏',
+      completion: (text) => (text.startsWith('L') ? ['LINE', 'LAYER'] : []),
+      onSubmit: (text) => submissions.push(text),
+    },
+    options(doc),
+  )
+  mount(doc, view)
+  const input = inputOf(view.element)
+  assert.equal(input.getAttribute('aria-haspopup'), 'listbox')
+
+  view.setValue('L')
+  input.dispatch('keydown', { key: 'Tab' })
+  const list = byClass(view.element, 'bio-ui-command-completion')[0]
+  assert.ok(list)
+  assert.equal(input.getAttribute('aria-controls'), list.id)
+  const firstOption = byClass(view.element, 'bio-ui-command-option')[0]
+  assert.ok(firstOption)
+  assert.equal(input.getAttribute('aria-activedescendant'), firstOption.id, '活动项 id 同步到组合框')
+  assert.equal(firstOption.getAttribute('aria-selected'), 'true')
+
+  input.dispatch('keydown', { key: 'ArrowDown' })
+  const secondOption = byClass(view.element, 'bio-ui-command-option')[1]
+  assert.ok(secondOption)
+  assert.equal(input.getAttribute('aria-activedescendant'), secondOption.id, '↓ 同步活动项')
+
+  // 列表开着时 Enter 选候选，不能把 'L' 当命令提交。
+  input.dispatch('keydown', { key: 'Enter' })
+  assert.equal(input.value, 'LAYER')
+  assert.deepEqual(submissions, [], 'Enter 只选补全，不提交')
+  assert.equal(byClass(view.element, 'bio-ui-command-completion')[0]?.hidden, true)
+  assert.equal(input.getAttribute('aria-activedescendant'), null, '收起时清掉活动项')
+  assert.equal(stub(doc.activeElement), input, '选完补全焦点仍在输入框')
+
+  // Esc 收起也清掉 activedescendant。
+  view.setValue('L')
+  input.dispatch('keydown', { key: 'Tab' })
+  assert.notEqual(input.getAttribute('aria-activedescendant'), null)
+  input.dispatch('keydown', { key: 'Escape' })
+  assert.equal(input.getAttribute('aria-activedescendant'), null)
+  view.destroy()
+})
+
+test('CommandDock（A3 回归）：程序写入新值后旧候选收起，Enter 提交新文本', () => {
+  const doc = new StubDocument()
+  const submissions: string[] = []
+  const view = CommandDock(
+    {
+      ariaLabel: '命令栏',
+      completion: (text) => (text.startsWith('L') ? ['LINE', 'LAYER'] : []),
+      onSubmit: (text) => submissions.push(text),
+    },
+    options(doc),
+  )
+  mount(doc, view)
+  const input = inputOf(view.element)
+  view.setValue('L')
+  input.dispatch('keydown', { key: 'Tab' })
+  assert.equal(byClass(view.element, 'bio-ui-command-option').length, 2)
+  view.setValue('LINE 0,0')
+  assert.equal(byClass(view.element, 'bio-ui-command-completion')[0]?.hidden, true, '旧候选收起')
+  input.dispatch('keydown', { key: 'Enter' })
+  assert.deepEqual(submissions, ['LINE 0,0'], 'Enter 提交新文本，不误选旧候选')
+  view.destroy()
+})

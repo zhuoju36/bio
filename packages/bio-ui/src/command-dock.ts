@@ -394,6 +394,7 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
   input.setAttribute('aria-autocomplete', 'list')
   input.setAttribute('aria-controls', listId)
   input.setAttribute('aria-expanded', 'false')
+  input.setAttribute('aria-haspopup', 'listbox')
   if (placeholder !== '') input.placeholder = placeholder
   const hintElement = makeElement(doc, 'span', 'bio-ui-command-hint', hint)
   hintElement.hidden = hint === ''
@@ -441,23 +442,40 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
     completionList.hidden = true
     clearChildren(completionList)
     input.setAttribute('aria-expanded', 'false')
+    // 组合框的"活动项"必须随列表一起消失，否则读屏会指向一个已不存在的 id。
+    input.removeAttribute('aria-activedescendant')
   }
 
   const syncCompletions = (): void => {
     clearChildren(completionList)
+    const options: HTMLElement[] = []
     if (!completionList.hidden) {
       for (let index = 0; index < candidates.length; index += 1) {
         const candidate = candidates[index]
         if (candidate === undefined) continue
         const option = makeElement(doc, 'button', 'bio-ui-command-option')
         option.type = 'button'
+        option.id = `${listId}-option-${index}`
         option.setAttribute('role', 'option')
         option.setAttribute('aria-selected', index === completionActive ? 'true' : 'false')
         option.textContent = candidate
         option.addEventListener('click', () => chooseCompletion(index))
         completionList.append(option)
+        options.push(option)
       }
     }
+    // `aria-activedescendant` 让焦点留在输入框里、活动项由组合框声明；
+    // 只改 DOM 焦点（把焦点挪到 option）会让"继续打字"失效。
+    const active = options[completionActive]
+    if (active === undefined) {
+      input.removeAttribute('aria-activedescendant')
+      return
+    }
+    input.setAttribute('aria-activedescendant', active.id)
+    const scrollable = active as unknown as {
+      scrollIntoView?: (options?: { block?: string }) => void
+    }
+    scrollable.scrollIntoView?.({ block: 'nearest' })
   }
 
   const openCompletions = (list: readonly string[]): void => {
@@ -551,6 +569,12 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
         chooseCompletion(completionActive)
         return
       }
+      if (key === 'Enter') {
+        // 候选列表开着时 Enter 选候选，而不是把半截命令提交执行（P324 A3）。
+        event.preventDefault()
+        chooseCompletion(completionActive)
+        return
+      }
       if (key === 'Escape') {
         event.preventDefault()
         closeCompletions()
@@ -589,6 +613,8 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
   })
   input.addEventListener('input', () => {
     historyCursor = -1
+    // 用户继续打字后旧候选已过期：收起列表，Enter 回到"提交当前文本"。
+    if (!completionList.hidden) closeCompletions()
     onInput?.(input.value)
   })
 
@@ -633,6 +659,9 @@ export function CommandDock(props: CommandDockProps, options?: PatternOptions): 
       statusRow.textContent = text ?? ''
     },
     setValue(text: string): void {
+      // 程序写入新值会让旧候选过期（否则下一次 Enter 会误选旧候选而不是
+      // 提交新文本——p319 验收抓到的回归）。
+      closeCompletions()
       syncValue(text)
       historyCursor = -1
     },

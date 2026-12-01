@@ -1,4 +1,4 @@
-PASS 演示服务启动（BIO_PROFILE=struct）：http://127.0.0.1:45207/
+PASS 演示服务启动（BIO_PROFILE=struct）：http://127.0.0.1:33457/
 PASS 外壳 + struct profile 插件加载完成
 PASS 平台短提示宿主存在（.bio-toasts）
 PASS 短提示默认顶部居中（与 P312 位置一致）：bio-toasts bio-toasts--top-center
@@ -22,7 +22,7 @@ PASS 保存成功回执走统一短提示：钢结构设计首选项已保存
 PASS toast 语义色为 info/success 档：bio-toast bio-toast-info
 PASS toast 位置在画布顶部居中（不是右下角）：671,142
 PASS 视图命令回执出现在统一 toast 中：已隐藏网格
-PASS 没落到视口自建的 .bio-vtoast（统一到平台宿主）：正在加载模型…
+PASS 没落到视口自建的 .bio-vtoast（统一到平台宿主）
 PASS 工况对话框走统一壳（case-dialog 迁移）
 PASS 工况对话框标题非空：新建荷载工况
 PASS 工况对话框使用 wide 尺寸档（不再手写 760/900）：bio-dialog bio-dialog--wide bio-dialog-shell
@@ -32,7 +32,7 @@ PASS 工况对话框 Esc 关闭
 PASS 编组对话框走统一壳（group-dialog 迁移）
 PASS 编组业务内容（.group-dialog-root）保留
 PASS struct 阶段无 pageerror
-PASS 演示服务启动（BIO_PROFILE=cad-only）：http://127.0.0.1:34247/
+PASS 演示服务启动（BIO_PROFILE=cad-only）：http://127.0.0.1:33933/
 PASS CAD2D 打开图纸对话框走统一壳（scaffold 迁移）
 PASS CAD2D 对话框标题统一渲染
 PASS CAD2D 表单字段走 Field 原语（label/hint/关联）
@@ -40,7 +40,7 @@ PASS CAD2D 对话框有页脚按钮
 PASS CAD2D 布局管理器走统一壳
 PASS 布局管理器业务内容保留（布局列表）
 PASS cad-only 阶段无 pageerror
-PASS 演示服务启动（BIO_PROFILE=arch-scheme）：http://127.0.0.1:33049/
+PASS 演示服务启动（BIO_PROFILE=arch-scheme）：http://127.0.0.1:44301/
 PASS 外壳 + arch-scheme 三维浏览器加载完成
 PASS 三维图层色块走 ColorSwatch 原语（.bio-ui-swatch）
 PASS 三维图层不再自建 .bio-browser-layer-swatch

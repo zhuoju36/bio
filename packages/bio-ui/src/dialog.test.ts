@@ -1295,3 +1295,16 @@ test('对话框 P155：视口变小时窗口完整回到视口（fitDialogGeomet
   assert.ok(Number.isFinite(broken.left) && Number.isFinite(broken.top))
   assert.ok(broken.width >= 200 && broken.height >= 160)
 })
+
+test('对话框（A4）：关闭后焦点回到打开它的控件', (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+
+  const opener = harness.doc.createElement('button')
+  stub(harness.container).append(opener)
+  opener.focus()
+  const handle = openDialog({ id: 'p324.focus-return', title: '定义截面' })
+  assert.notEqual(harness.doc.activeElement, opener, '打开时焦点进对话框')
+  handle.close()
+  assert.equal(harness.doc.activeElement, opener, '关闭后焦点回到触发控件')
+})

@@ -1483,6 +1483,7 @@ export function SearchBox(
 
   input.value = props.value ?? ''
   sync()
+  let destroyed = false
 
   return {
     element,
@@ -1513,6 +1514,10 @@ export function SearchBox(
       sync()
     },
     destroy(): void {
+      // 幂等：面板卸载与外壳销毁可能各调一次；重复 dispose 样式引用会让
+      // `injectStylesOnce` 的计数变负，别的实例的样式被提前摘掉（P324 A7）。
+      if (destroyed) return
+      destroyed = true
       input.removeEventListener('input', handleInput)
       input.removeEventListener('keydown', handleKeyDown)
       clearButton.removeEventListener('click', handleClear)
