@@ -5,6 +5,11 @@
  * 位移数组的平动/转动口径、坏结点跳过而不是补 0、色标文字的 mm 与小数位。
  * 真机外观（点/线是否真的渐变、色标落点）由截图验收，不在这里冒充。
  */
+import { setUnitSystem } from './units.js'
+
+// 本文件钉住 mm 口径（kN-mm 组合：长度 mm；色标数值与标题都带单位）。
+setUnitSystem('kN-mm')
+
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
@@ -210,7 +215,7 @@ test('formatContourValue：SI 米 → mm、三位小数；非有限数给破折�
 test('formatContourLegend：标题写清量与单位，右侧最大值带 mm，退化注明全 0', () => {
   const legend = formatContourLegend({ min: 0, max: 0.001074, degenerate: false })
   // 标题/最大值文案从词条读：测试不硬编码语言。
-  assert.equal(legend.title, translate('zh-CN', 'struct.contour.title.magnitude'))
+  assert.equal(legend.title, translate('zh-CN', 'struct.contour.title.magnitude', { unit: 'mm' }))
   assert.match(legend.title, /\|u\|/)
   assert.match(legend.title, /mm/)
   assert.equal(legend.minText, '0.000')
@@ -301,7 +306,7 @@ test('gradientVertexColors：分量模式跨 0 时中点是中性色', () => {
 test('formatContourLegend：分量模式标题带 Ux、三档刻度、右侧 ±r', () => {
   const range = contourRange([-0.001, 0.002], { mode: 'ux' })
   const legend = formatContourLegend(range)
-  assert.equal(legend.title, translate('zh-CN', 'struct.contour.title.ux'))
+  assert.equal(legend.title, translate('zh-CN', 'struct.contour.title.ux', { unit: 'mm' }))
   assert.equal(legend.minText, '-2.000')
   assert.equal(legend.midText, '0.000')
   assert.equal(legend.maxText, '+2.000')
@@ -311,7 +316,7 @@ test('formatContourLegend：分量模式标题带 Ux、三档刻度、右侧 ±r
 
   // 幅值模式：标题是 |u|、两档刻度、右侧"最大"。
   const magnitude = formatContourLegend({ min: 0, max: 0.001074, mode: 'magnitude' })
-  assert.equal(magnitude.title, translate('zh-CN', 'struct.contour.title.magnitude'))
+  assert.equal(magnitude.title, translate('zh-CN', 'struct.contour.title.magnitude', { unit: 'mm' }))
   assert.equal(magnitude.midText, null)
   assert.equal(magnitude.rightText, translate('zh-CN', 'struct.contour.max', { value: '1.074' }))
 
@@ -394,11 +399,11 @@ test('色标标题随 locale 变化（HUD 长说明已移除，色标保留）',
   const range = { min: 0, max: 0.001074, degenerate: false }
   const legend = formatContourLegend(range)
   // 已算好的色标对象不回溯改语言；新算的跟随当前 locale。
-  assert.equal(legend.title, translate('zh-CN', 'struct.contour.title.magnitude'))
+  assert.equal(legend.title, translate('zh-CN', 'struct.contour.title.magnitude', { unit: 'mm' }))
 
   setLocale('en-US')
   try {
-    assert.equal(legend.title, translate('zh-CN', 'struct.contour.title.magnitude'))
+    assert.equal(legend.title, translate('zh-CN', 'struct.contour.title.magnitude', { unit: 'mm' }))
     const enLegend = formatContourLegend(range)
     assert.equal(enLegend.title, 'Displacement vector |u| (mm)')
     assert.equal(enLegend.minText, '0.000')
@@ -406,5 +411,5 @@ test('色标标题随 locale 变化（HUD 长说明已移除，色标保留）',
   } finally {
     setLocale('zh-CN')
   }
-  assert.equal(formatContourLegend(range).title, translate('zh-CN', 'struct.contour.title.magnitude'))
+  assert.equal(formatContourLegend(range).title, translate('zh-CN', 'struct.contour.title.magnitude', { unit: 'mm' }))
 })

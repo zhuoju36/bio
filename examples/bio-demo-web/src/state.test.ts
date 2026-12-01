@@ -89,7 +89,11 @@ test('state：每个演示工作区都同时给摘要与完整文档，完整文
 
     // 正文：真正的文档实体都在，不是另一份摘要。
     assert.ok(response.projectDocument.members.length > 0, `${workspace.id} 没有构件`)
-    assert.ok(response.projectDocument.frameSections.length > 0, `${workspace.id} 没有截面`)
+    // `solid-block` 是体块显示夹具：体块不引用截面（只引用材料），因此该工作区
+    // 允许没有截面定义；其余工作区仍必须带截面。
+    if (workspace.id !== 'solid-block') {
+      assert.ok(response.projectDocument.frameSections.length > 0, `${workspace.id} 没有截面`)
+    }
     assert.ok(response.projectDocument.materials.length > 0, `${workspace.id} 没有材料`)
 
     // 过一遍真正的传输边界：JSON 里不允许有 TypedArray / Map 的残影。

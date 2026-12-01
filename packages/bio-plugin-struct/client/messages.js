@@ -112,6 +112,10 @@ export const structMessages = {
     // 视图页命令的完成回执（顶部 toast；都不需要下一步操作）。
     'struct.view.displayMode.toast': '已切换到{mode}显示',
     'struct.view.surfaceMode.toast': '面显示：{mode}',
+    'struct.group.solid': '体块显示',
+    'struct.solid.show': '显示',
+    'struct.solid.hidden': '隐藏',
+    'struct.view.solidMode.toast': '体块显示：{mode}',
     'struct.view.perspective.done': '已切换到透视视图',
     'struct.view.elevation.done': '已切换到立面视图',
     'struct.view.plan.done': '已切换到平面视图',
@@ -461,10 +465,10 @@ export const structMessages = {
     'struct.contour.menu.ux': '全局 Ux',
     'struct.contour.menu.uy': '全局 Uy',
     'struct.contour.menu.uz': '全局 Uz',
-    'struct.contour.title.magnitude': '位移矢量长度 |u| (mm)',
-    'struct.contour.title.ux': '位移 全局 Ux (mm)',
-    'struct.contour.title.uy': '位移 全局 Uy (mm)',
-    'struct.contour.title.uz': '位移 全局 Uz (mm)',
+    'struct.contour.title.magnitude': '位移矢量长度 |u| ({unit})',
+    'struct.contour.title.ux': '位移 全局 Ux ({unit})',
+    'struct.contour.title.uy': '位移 全局 Uy ({unit})',
+    'struct.contour.title.uz': '位移 全局 Uz ({unit})',
     'struct.contour.component.title': '振型 φ（主方向分量）（归一化）',
     'struct.contour.degenerate.magnitude': '位移全为 0',
     'struct.contour.degenerate.component': '振型主方向分量全为 0',
@@ -479,9 +483,9 @@ export const structMessages = {
     'struct.viewport.loadLegend.gravity': '自重按相对重量',
     'struct.viewport.stress.title': '利用率 / 应力',
     // 框架应力云图：标题/脚注写清口径；空态/错误不画假云图。
-    'struct.viewport.frameStress.title': '框架应力 · {component} (MPa)',
+    'struct.viewport.frameStress.title': '框架应力 · {component} ({unit})',
     'struct.viewport.frameStress.note':
-      '框架截面平均剪应力 |V|/A_s，不含扭转与翼缘局部剪应力；Pa 换算为 MPa',
+      '框架截面平均剪应力 |V|/A_s，不含扭转与翼缘局部剪应力；文档单位 Pa，按当前单位系统显示为 {unit}',
     'struct.viewport.frameStress.degenerate': '当前分量全为 0',
     'struct.viewport.frameStress.loading': '框架应力：正在读取…',
     'struct.viewport.frameStress.empty': '框架应力：当前工况没有可显示的框架应力数据',
@@ -596,6 +600,10 @@ export const structMessages = {
     'struct.view.workplane.not-mounted': 'Work plane unchanged (viewport is not mounted)', // needs-review
     'struct.view.displayMode.toast': 'Switched to {mode} display', // needs-review
     'struct.view.surfaceMode.toast': 'Surface display: {mode}', // needs-review
+    'struct.group.solid': 'Solid display', // needs-review
+    'struct.solid.show': 'Show', // needs-review
+    'struct.solid.hidden': 'Hide', // needs-review
+    'struct.view.solidMode.toast': 'Solid display: {mode}', // needs-review
     'struct.view.perspective.done': 'Switched to perspective view', // needs-review
     'struct.view.elevation.done': 'Switched to elevation view', // needs-review
     'struct.view.plan.done': 'Switched to plan view', // needs-review
@@ -916,10 +924,10 @@ export const structMessages = {
     'struct.contour.menu.ux': 'Global Ux', // needs-review
     'struct.contour.menu.uy': 'Global Uy', // needs-review
     'struct.contour.menu.uz': 'Global Uz', // needs-review
-    'struct.contour.title.magnitude': 'Displacement vector |u| (mm)', // needs-review
-    'struct.contour.title.ux': 'Displacement global Ux (mm)', // needs-review
-    'struct.contour.title.uy': 'Displacement global Uy (mm)', // needs-review
-    'struct.contour.title.uz': 'Displacement global Uz (mm)', // needs-review
+    'struct.contour.title.magnitude': 'Displacement vector |u| ({unit})', // needs-review
+    'struct.contour.title.ux': 'Displacement global Ux ({unit})', // needs-review
+    'struct.contour.title.uy': 'Displacement global Uy ({unit})', // needs-review
+    'struct.contour.title.uz': 'Displacement global Uz ({unit})', // needs-review
     'struct.contour.component.title': 'Mode shape φ (principal component) (normalized)', // needs-review
     'struct.contour.degenerate.magnitude': 'Displacement is all zero', // needs-review
     'struct.contour.degenerate.component': 'The mode-shape principal component is all zero', // needs-review
@@ -932,8 +940,8 @@ export const structMessages = {
     'struct.viewport.loadLegend.surface': 'Surface {value}', // needs-review
     'struct.viewport.loadLegend.gravity': 'Self-weight by relative weight', // needs-review
     'struct.viewport.stress.title': 'Utilization / stress', // needs-review
-    'struct.viewport.frameStress.title': 'Frame stress · {component} (MPa)', // needs-review
-    'struct.viewport.frameStress.note': 'Frame-section average shear |V|/A_s; torsion and local flange shear excluded; Pa shown as MPa', // needs-review
+    'struct.viewport.frameStress.title': 'Frame stress · {component} ({unit})', // needs-review
+    'struct.viewport.frameStress.note': 'Frame-section average shear |V|/A_s; torsion and local flange shear excluded; stored in Pa, shown in {unit}', // needs-review
     'struct.viewport.frameStress.degenerate': 'The current component is all zero', // needs-review
     'struct.viewport.frameStress.loading': 'Frame stress: loading…', // needs-review
     'struct.viewport.frameStress.empty': 'Frame stress: no frame-stress data for the current case', // needs-review

@@ -1335,6 +1335,17 @@ export function attachDefinitionCommands(source, options = {}) {
     }
   }
 
+  async function saveResponseSpectrum(payload) {
+    const result = await postJson('/api/struct/definitions/response-spectrum', payload)
+    if (!result.ok) return result
+    return {
+      ok: true,
+      kind: 'response-spectrum',
+      action: result.payload?.action,
+      id: result.payload?.id,
+    }
+  }
+
   async function importDefinition(payload) {
     const result = await postJson('/api/struct/definitions/import', payload)
     if (!result.ok) return result
@@ -1348,6 +1359,7 @@ export function attachDefinitionCommands(source, options = {}) {
     saveSection,
     saveTimeFunction,
     saveMassSource,
+    saveResponseSpectrum,
     importDefinition,
   })) {
     Object.defineProperty(source, name, {

@@ -186,7 +186,7 @@ function undo(harness: Harness): void {
 
 /* ─────────────────────── 工具表 / 只读清单 ─────────────────────── */
 
-test('工具表：16 个定义层工具，顺序稳定；1 个只读 + 15 个可逆', () => {
+test('工具表：20 个定义层工具，顺序稳定；2 个只读 + 18 个可逆', () => {
   const harness = createHarness()
   assert.deepEqual(
     harness.tools.map((tool) => tool.name),
@@ -197,6 +197,8 @@ test('工具表：16 个定义层工具，顺序稳定；1 个只读 + 15 个可
     [
       'read',
       ...Array.from({ length: 15 }, () => 'reversible' as const),
+      'read',
+      ...Array.from({ length: 3 }, () => 'reversible' as const),
     ],
   )
   for (const tool of harness.tools) assert.equal(tool.execution, 'server')
@@ -217,6 +219,10 @@ test('工具表：16 个定义层工具，顺序稳定；1 个只读 + 15 个可
     'struct.add_combination',
     'struct.update_combination',
     'struct.delete_combination',
+    'struct.list_response_spectra',
+    'struct.add_response_spectrum',
+    'struct.update_response_spectrum',
+    'struct.delete_response_spectrum',
   ]) {
     assert.ok(
       harness.tools.some((tool) => tool.name === name),

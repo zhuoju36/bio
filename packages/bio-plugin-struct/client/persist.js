@@ -18,6 +18,7 @@
 import { isLoadDirectionFilter } from './loads.js'
 import { isColorMode } from './model-color.js'
 import { DEFAULT_POINTER_PROFILE, isPointerProfile } from './pointer-profile.js'
+import { DEFAULT_SOLID_DISPLAY_MODE, isSolidDisplayMode } from './solid-display.js'
 import { DEFAULT_SURFACE_DISPLAY_MODE, isSurfaceDisplayMode } from './surface-display.js'
 
 /** 偏好键带版本号：字段语义变了就换键，旧值自然失效。 */
@@ -35,6 +36,11 @@ export const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
    * `filled` 填充 / `hidden` 隐藏。与 `displayMode` 互不影响。
    */
   surfaceDisplayMode: DEFAULT_SURFACE_DISPLAY_MODE,
+  /**
+   * 体块的独立显示开关（P315）：`show`（默认）/ `hidden`。
+   * 与框架 / 面显示互不影响；隐藏时体块本身与它的结果一起不画。
+   */
+  solidDisplayMode: DEFAULT_SOLID_DISPLAY_MODE,
   /**
    * 荷载显示（P304）：点荷载 / 框架荷载 / 面荷载**三个独立开关**。
    * 视图页不再有「显示荷载」总开关，荷载页「显示荷载」组分别控制。
@@ -97,6 +103,7 @@ const LOAD_TOGGLE_KEYS = ['showPointLoads', 'showFrameLoads', 'showSurfaceLoads'
  * @param {unknown} raw `JSON.parse` 的结果或任意对象
  * @returns {{displayMode:'wire'|'solid'|'hidden', showNodes:boolean,
  *            surfaceDisplayMode:'wire'|'filled'|'hidden',
+ *            solidDisplayMode:'show'|'hidden',
  *            showPointLoads:boolean, showFrameLoads:boolean, showSurfaceLoads:boolean,
  *            loadDirectionFilter:'all'|'gravity'|'global'|'local',
  *            showGravity:boolean,
@@ -120,6 +127,9 @@ export function normalizeDisplaySettings(raw) {
   // 未知值也回落 wire——坏偏好不能把面"变没"或"变实"。
   if (isSurfaceDisplayMode(source.surfaceDisplayMode)) {
     settings.surfaceDisplayMode = source.surfaceDisplayMode
+  }
+  if (isSolidDisplayMode(source.solidDisplayMode)) {
+    settings.solidDisplayMode = source.solidDisplayMode
   }
   for (const key of BOOLEAN_KEYS) {
     if (typeof source[key] === 'boolean') settings[key] = source[key]

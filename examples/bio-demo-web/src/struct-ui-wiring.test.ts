@@ -157,11 +157,11 @@ test('客户端接线：真机门式刚架快照经 store 渲染出选中结点�
     // 恒载 uZ = -1.0743182448e-3 m → -1.07432 mm（Timoshenko 含剪切变形；
     // Euler–Bernoulli 时代是 1.0152457325e-3 m）。与旧的"绝对值最大值"不同，
     // 单结点结果保留符号——用户要看的是这个结点实际往哪边动。
-    assert.equal(view.displacements?.rows[2]?.value, '-1.07432 mm')
+    assert.equal(view.displacements?.rows[2]?.value, '-0.00107432 m')
 
     const text = vnodeText(renderResults(state))
     assert.match(text, /结点 #3/)
-    assert.match(text, /1\.07432 mm/)
+    assert.match(text, /0\.00107432 m/)
     assert.match(text, /工况「恒载」/)
     assert.doesNotMatch(text, /平动最大值|规范验算|自振模态/)
 
@@ -190,7 +190,7 @@ test('客户端接线：document-changed 后数据源过期 → 结果面板不�
     // P158：没有唯一选中目标时面板只提示选择，不会显示结果。
     store.select({ kind: 'node', id: 1 })
     store.setResultCase('恒载')
-    assert.match(vnodeText(renderResults(state)), /0\.075 mm/)
+    assert.match(vnodeText(renderResults(state)), /7\.5e-5 m/)
 
     current = {
       ...current,
@@ -206,7 +206,7 @@ test('客户端接线：document-changed 后数据源过期 → 结果面板不�
     const text = vnodeText(renderResults(state))
     assert.match(text, /结果已过期/)
     // 一个数字都不能留：平动 mm、转动 rad、反力 kN 全部消失。
-    assert.doesNotMatch(text, /0\.075 mm/)
+    assert.doesNotMatch(text, /7\.5e-5 m/)
     assert.doesNotMatch(text, /\d+(\.\d+)? mm/)
     assert.doesNotMatch(text, /\d+(\.\d+)? rad/)
     assert.doesNotMatch(text, /\d+(\.\d+)? kN/)
@@ -250,7 +250,7 @@ test('桥：事件到达时先重读快照再通知，面板拿到的是新结�
     // P158：结果面板只显示唯一选中目标；选结点 1（uZ = -0.075 mm）。
     store.select({ kind: 'node', id: 1 })
     store.setResultCase('恒载')
-    assert.match(vnodeText(renderResults(state)), /0\.075 mm/)
+    assert.match(vnodeText(renderResults(state)), /7\.5e-5 m/)
 
     // 文档改了：适配器收到事件后应**先**读新快照，再通知 store。
     current = stale
@@ -260,7 +260,7 @@ test('桥：事件到达时先重读快照再通知，面板拿到的是新结�
 
     assert.equal(state.stale, true)
     assert.match(vnodeText(renderResults(state)), /结果已过期/)
-    assert.doesNotMatch(vnodeText(renderResults(state)), /0\.075 mm/)
+    assert.doesNotMatch(vnodeText(renderResults(state)), /7\.5e-5 m/)
 
     // 重算完成：result-changed 后重新出现数字（stale 复位）。
     current = fresh
@@ -269,7 +269,7 @@ test('桥：事件到达时先重读快照再通知，面板拿到的是新结�
     await flush()
 
     assert.equal(state.stale, false)
-    assert.match(vnodeText(renderResults(state)), /0\.075 mm/)
+    assert.match(vnodeText(renderResults(state)), /7\.5e-5 m/)
   } finally {
     dispose()
     source.dispose()
@@ -420,14 +420,14 @@ test('桥：reload() 读取失败时通知面板"读不到"，不保留旧数字
   try {
     store.select({ kind: 'node', id: 1 })
     store.setResultCase('恒载')
-    assert.match(vnodeText(renderResults(state)), /0\.075 mm/)
+    assert.match(vnodeText(renderResults(state)), /7\.5e-5 m/)
 
     fail = true
     await source.reload()
     assert.equal(state.document, null)
     assert.match(state.documentError ?? '', /HTTP 503/)
     // 旧数字不能留：结果面板显示"读不到/尚未求解"，不能继续显示 0.075 mm。
-    assert.doesNotMatch(vnodeText(renderResults(state)), /0\.075 mm/)
+    assert.doesNotMatch(vnodeText(renderResults(state)), /7\.5e-5 m/)
   } finally {
     dispose()
     source.dispose()

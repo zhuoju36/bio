@@ -8,12 +8,15 @@
  *    变成"某个默认分量"；
  *  - 范围按**服务端 payload** 的 i/j/peak 取：轴向保留符号（min…max），
  *    剪/vm 固定 0…max（它们是绝对值/非负数，用单边色阶）；
- *  - 色标文字把 Pa 换算成 MPa，3 位有效数字（服务端/文档一律 Pa）。
+ *  - 色标文字按当前单位系统把 Pa 换算成应力单位，3 位有效数字
+ *    （服务端/文档一律 Pa；换算只在 `units.js`）。
  *
  * 数据来源：`GET /api/struct/frame-stress?case=…` 的 200 响应
  * `{ ok, caseName, units:'Pa', members:[{member,i,j,peak}], skipped, notes }`。
  * 视口只认 store 里落地的那份 payload，本模块不请求、不缓存。
  */
+
+import { stressValue } from './units.js'
 
 /** 四个应力分量的**唯一**白名单（功能区按钮、视口、store 校验共用）。 */
 export const FRAME_STRESS_COMPONENTS = Object.freeze([
@@ -44,8 +47,6 @@ export function isFrameStressComponent(value) {
 /** 默认分量（轴向）：轴向应力是工程师最先核对的量。 */
 export const DEFAULT_FRAME_STRESS_COMPONENT = 'axial'
 
-/** 1 Pa = 1e-6 MPa：服务端与文档一律 Pa，只有显示层换算。 */
-const PA_PER_MPA = 1e6
 
 function isFiniteNumber(value) {
   return typeof value === 'number' && Number.isFinite(value)
@@ -163,9 +164,9 @@ export function frameStressLegendTicks(range, component) {
  */
 export function formatFrameStressValue(value) {
   if (!isFiniteNumber(value)) return '—'
-  const mpa = value / PA_PER_MPA
-  if (mpa === 0) return '0.000'
-  return String(Number(mpa.toPrecision(3)))
+  const shown = stressValue(value)
+  if (shown === 0) return `0.000`
+  return String(Number(shown.toPrecision(3)))
 }
 
 /**

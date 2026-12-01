@@ -255,9 +255,15 @@ try {
   expect((await commandCount('struct.define.response-spectrum')) === 1, 'P313-03 反应谱按钮存在（真实入口）')
   await selectTab('define')
   await command('struct.define.response-spectrum').click()
-  await waitUntil(async () => (await page.locator('.bio-dialog').count()) === 1, '反应谱工况对话框')
-  const caseType = await page.locator('.bio-dialog .case-type').inputValue()
-  expect(caseType === 'response-spectrum', 'P313-03 反应谱按钮打开反应谱工况编辑器', String(caseType))
+  await waitUntil(async () => (await page.locator('.bio-dialog').count()) === 1, '反应谱库对话框')
+  // P315：定义页「反应谱」改成命名谱库（左列表右参数 CRUD）；工况编辑器只按
+  // spectrumId 引用。这里断言入口打开的是谱库（对话框标题 + 名称输入）。
+  const spectrumLibraryText = await page.locator('.bio-dialog').first().innerText()
+  expect(
+    spectrumLibraryText.includes('反应谱库') && (await page.locator('.rs-name').count()) === 1,
+    'P313-03（P315 更新）反应谱按钮打开命名谱库',
+    spectrumLibraryText.slice(0, 40),
+  )
   await page.screenshot({ path: `${SCREENSHOT_DIR}/p313-03-response-spectrum.png` })
   await page.keyboard.press('Escape')
   await waitUntil(async () => (await page.locator('.bio-dialog').count()) === 0, '关闭反应谱对话框')
@@ -267,7 +273,7 @@ try {
   const viewGroups = await groupLabels('view')
   expect(
     JSON.stringify(viewGroups) ===
-      JSON.stringify(['显示', '着色', '视图', '点显示', '框架显示', '面显示']),
+      JSON.stringify(['显示', '着色', '视图', '点显示', '框架显示', '面显示', '体块显示']),
     'P313-04/05 视图页组顺序',
     viewGroups.join(' / '),
   )

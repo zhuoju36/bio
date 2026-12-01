@@ -122,7 +122,18 @@
 - 写后旧求解结果过期；要读结果/验算前先请用户点击求解。
 - 锁定态一律拒绝写（先解锁）。
 
-## 7. 求解与结果
+## 7. 命名反应谱库与工况引用
+
+反应谱的谱数据**不再内联在工况里**：文档顶层 `responseSpectra[]` 是定义库，每条谱有 `id` / `name` / `points[{period, value}]` / `damping` / `unit`（`m/s²` 或 `m`）/ 可选 `description`。反应谱工况写 `spec.spectrumId` 引用它。
+
+- `struct.list_response_spectra`：读谱库（id / 单位 / 阻尼 / 点列 / 被哪些工况引用）。
+- `struct.add_response_spectrum`：建一条谱（点列按周期严格升序、谱值 ≥ 0、阻尼 0 ≤ ζ < 1）。
+- `struct.update_response_spectrum`：补丁语义；给 `points` 是完整替换。改名安全（工况按 id 引用）。
+- `struct.delete_response_spectrum`：仍被工况引用时**拒绝**并点名工况，不级联清空。
+- 反应谱工况在 `struct.add_load_case` 的 `spec` 里写 `{ "type":"response-spectrum", "modalCase":"模态", "spectrumId": 3, "combination":"cqc", "damping":0.05 }`。
+- legacy 内联谱（`spec.spectrum`）仍可读：打开文档时由 `migrateLegacyResponseSpectra` 迁移成命名谱（点列逐位保留）。缺失的 `spectrumId` 会让派生**显式失败**，不会按空谱继续算。
+
+## 8. 求解与结果
 
 - 求解（用户触发）默认解全部工况与组合；`caseName` 只调试单个工况，拼错会列出可用名称。
 - 引用了未解工况的组合会被跳过并如实记录，不要把它当成“已算”。
@@ -130,4 +141,4 @@
 
 ## 相关工具（真实名）
 
-`struct.get_document_sample`、`struct.get_document_stats`、`struct.query_document`、`struct.list_definitions`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.get_document`、`struct.list_loads`、`struct.add_load`、`struct.add_span_point_load`、`struct.remove_load`、`struct.get_member`、`struct.query_result`、`struct.check`
+`struct.get_document_sample`、`struct.get_document_stats`、`struct.query_document`、`struct.list_definitions`、`struct.add_load_pattern`、`struct.update_load_pattern`、`struct.delete_load_pattern`、`struct.add_load_case`、`struct.update_load_case`、`struct.delete_load_case`、`struct.add_combination`、`struct.update_combination`、`struct.delete_combination`、`struct.list_response_spectra`、`struct.add_response_spectrum`、`struct.update_response_spectrum`、`struct.delete_response_spectrum`、`struct.get_document`、`struct.list_loads`、`struct.add_load`、`struct.add_span_point_load`、`struct.remove_load`、`struct.get_member`、`struct.query_result`、`struct.check`

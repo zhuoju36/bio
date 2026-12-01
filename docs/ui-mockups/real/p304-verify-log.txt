@@ -1,4 +1,4 @@
-演示服务 PID=922263（端口 5450，数据 /tmp/p304-struct-data）
+演示服务 PID=1018704（端口 5450，数据 /tmp/p304-struct-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5450
 演示服务已启动：http://127.0.0.1:5450/
 PASS 演示服务启动
@@ -69,7 +69,7 @@ PASS j 端偏移：实体端点 = 节点 + [0,0.2,0]：[8,0.2,4]
 PASS 派生 sectionId 失效时回退文档 sectionId：H 仍是 12 点轮廓：{"shape":"h","xy":12}
 PASS 文档 sectionId 也失效时回退**截面名**：H 仍是 12 点轮廓（不是外接盒）：{"shape":"h","xy":12}
 PASS 回退路径不产生"截面非法"降级：0
-PASS 实体截面截图已生成（>50 KB）：163532
+PASS 实体截面截图已生成（>50 KB）：171904
 PASS 脏视图：变形 + 荷载 + 隐藏 + 附加信息齐全
 PASS 脏视图：1 根构件被隐藏
 PASS 点「还原视图」回到原始模型（resultView=none）
@@ -91,12 +91,13 @@ PASS 窄屏：滚到按钮后仍可点击生效
 PASS 触屏：按钮 touch-action = manipulation（长按可滚动、不双击缩放）：{"touchAction":"manipulation","userSelect":"none","calloutRule":true}
 PASS 触屏：功能区禁止文本选中（长按不选字）：{"touchAction":"manipulation","userSelect":"none","calloutRule":true}
 PASS 触屏：样式表禁用长按 callout 菜单：{"touchAction":"manipulation","userSelect":"none","calloutRule":true}
-PASS 520px：选项卡条可横滚（页签不再被裁掉）：{"clientWidth":520,"scrollWidth":620,"overflowX":"auto","collapseVisible":true}
-PASS 520px：折叠按钮钉在视口内：{"clientWidth":520,"scrollWidth":620,"overflowX":"auto","collapseVisible":true}
-PASS 520px：滚到「视图」后「还原视图」完整落在视口内：{"x":463.5,"y":31,"width":56,"height":70}
-PASS 520px：荷载页横滚后「显示面荷载」仍可滚到视口内：{"x":199,"y":79,"width":122.5,"height":22}
-PASS 520px：滚到最右后「工具」页签完整可见：{"text":"工具","right":484.078125,"left":435.078125,"viewport":520}
+PASS 520px：选项卡条可横滚（页签不再被裁掉）：{"clientWidth":520,"scrollWidth":569,"overflowX":"auto","collapseVisible":true}
+PASS 520px：折叠按钮钉在视口内：{"clientWidth":520,"scrollWidth":569,"overflowX":"auto","collapseVisible":true}
+PASS 520px：滚到「视图」后「还原视图」完整落在视口内：{"x":231.5,"y":31,"width":56,"height":70}
+PASS 520px：荷载页横滚后「显示面荷载」仍可滚到视口内：{"x":265,"y":79,"width":122.5,"height":22}
+PASS 520px：滚到最右后最后一个页签完整可见：{"text":"钢结构","right":484.078125,"left":422.578125,"viewport":520}
+PASS 520px：最后一个页签是钢结构（P313 工具页已删除）：钢结构
 PASS 0 pageerror：[]
 PASS 0 console error：[]
 
-P304 真机验收：97/97 PASS
+P304 真机验收：98/98 PASS

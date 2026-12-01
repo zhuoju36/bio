@@ -1045,17 +1045,19 @@ export function analysisOptionsOf(loadCase: AnalysisCase): AnalysisOptions {
     }
     case 'response-spectrum': {
       const spec = loadCase.spec
-      if (spec.spectrum.kind !== 'inline') {
-        // 具名谱需要注册表（ADR-0024 §1 注）；注册表不在本期。
-        // 返回空参数让求解器显式失败，而不是在这里猜。
+      const spectrum = spec.spectrum
+      if (spectrum === undefined || spectrum.kind !== 'inline') {
+        // 派生层在把工况放进 IR 之前已经把 `spec.spectrumId` 解析成内联谱；
+        // 走到这里只能是"绕过派生"的调用方（或 legacy 具名谱引用）。
+        // 返回空参数让求解器显式失败，而不是在这里猜一条谱。
         return {}
       }
       const inline = {
-        points: spec.spectrum.points,
-        kind: spec.spectrum.valueKind,
-        ...(spec.spectrum.interpolation === undefined
+        points: spectrum.points,
+        kind: spectrum.valueKind,
+        ...(spectrum.interpolation === undefined
           ? {}
-          : { interpolation: spec.spectrum.interpolation }),
+          : { interpolation: spectrum.interpolation }),
       }
       return {
         responseSpectrum: {

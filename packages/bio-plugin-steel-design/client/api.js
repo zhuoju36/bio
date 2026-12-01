@@ -70,7 +70,12 @@ export const steelApi = {
   run(options = {}) {
     return request('/run', { method: 'POST', body: JSON.stringify(options) })
   },
-  report(format) {
-    return request(`/report?format=${encodeURIComponent(format)}`)
+  report(format, units) {
+    const query = new URLSearchParams({ format })
+    if (units !== undefined && units !== null) {
+      if (typeof units.force === 'string') query.set('force', units.force)
+      if (typeof units.length === 'string') query.set('length', units.length)
+    }
+    return request(`/report?${query.toString()}`)
   },
 }

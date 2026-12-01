@@ -34,6 +34,7 @@
  */
 
 import { renderDom } from './vdom.js'
+import { subscribeUnitSystem } from './units.js'
 
 /** 把任意异常折成可显示的一行文本。 */
 function messageOf(error) {
@@ -241,12 +242,16 @@ export function createPanel(options) {
         }
       }
       const unsubscribe = store.subscribe(paint)
+      // 单位系统是**显示层**状态（存 localStorage，不是文档/结果）：切换后按
+      // 新单位重绘表格与数值，不重新求解、不重新拉 state。
+      const unsubscribeUnits = subscribeUnitSystem(() => currentPaint())
       paint()
       // 面板第一次画出来时闪一下标签页：用户在别的面板上也能看到数据到了。
       context?.flash?.()
 
       return () => {
         unsubscribe()
+        unsubscribeUnits()
         if (keepUi === true) {
           // 只切走后重挂，不销毁：重建界面状态等于把用户的滚动/展开/当前页
           // 全部丢掉。`detach` 只解外部监听（下次挂载 `attach` 接回），
