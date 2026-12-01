@@ -2101,9 +2101,9 @@ export default {
 
     function selectedBlockObjects(state) {
       const document = state?.document
-      const objects = Array.isArray(document?.objects) ? document.objects : []
+      if (!Array.isArray(document?.objects)) return []
       return (Array.isArray(state?.selectedIds) ? state.selectedIds : [])
-        .map((id) => objects.find((object) => object?.id === id))
+        .map((id) => findObject(document, id))
         .filter((object) => object !== undefined)
     }
 
@@ -3017,6 +3017,21 @@ export default {
       // 单次捕捉：这次拾取之后（无论命中与否）自动关闭。视口在 onPointerUp 里
       // 已经用“单次”状态算过捕捉命中，这里只负责消费状态。
       if (snapSettings.get().oneShot === true) snapSettings.consumeOneShot()
+      // P301：SDF 预览网格可点选。SDF 树不在几何文档里，不能交给
+      // `geoSession.select`（那会把命中 id 当成文档对象过滤掉），这里直接
+      // 选中 SDF 会话对象；面板/状态栏由 sdf 订阅刷新。
+      if (hit !== null && hit.kind === 'sdf') {
+        const selected = sdfSession.select(hit.id)
+        if (selected.ok !== true) {
+          notify(selected.message, 'error')
+        } else {
+          // 实体/SDF 与文档对象是两套选择：清掉旧的文档选择，属性面板才不会
+          // 同时显示“上一条曲线 + 这个 SDF”。
+          if (geoSession.getState().selectedIds.length > 0) geoSession.select(null)
+          notify(`已选中 SDF 对象 ${hit.id}（客户端会话，未写入文档）。`, 'info')
+        }
+        return
+      }
       // 拾取模式下点选的是“构造点”，选择语义交给控制器；锁定对象的提示也由它给出。
       if (pickController.isActive() || (hit !== null && hit.locked === true)) {
         // 捕捉命中但没有点对象：先建构造点再重放这次拾取（不伪造“已选中”）。
@@ -3468,7 +3483,10 @@ export default {
         geoOverlay.setSection?.(sectionState)
         geoOverlay.setDisplayMode?.(displayMode)
         // P245：视口重挂后把当前 SDF 预览重新挂上（预览在会话里，不在文档里）。
-        geoOverlay.setSdfPreview?.(sdfSession.getState().preview)
+        geoOverlay.setSdfPreview?.(
+          sdfSession.getState().preview,
+          sdfSession.getState().selectedId,
+        )
         geoOverlay.setZebra?.(zebraEnabled)
         // P200/P240：子对象高亮不存视口里，重挂后按命令层状态重贴。
         geoOverlay.setSubSelection?.(subSelection.snapshot())
@@ -11311,7 +11329,7 @@ export default {
      * 会话持有，视口只做 three 包装，不反向读 SDF 状态。
      */
     const unsubscribeSdf = sdfSession.subscribe((state) => {
-      geoOverlay?.setSdfPreview?.(state.preview ?? null)
+      geoOverlay?.setSdfPreview?.(state.preview ?? null, state.selectedId ?? null)
       sdfStatusHandle?.update?.()
       api.refreshRibbon?.()
     })
@@ -11910,6 +11928,8 @@ export default {
       drawnCurves: () => geoOverlay?.curveInfo?.() ?? null,
       // P295：大文档合批快照（分块/段数/拾取代理/是否复用几何/重建次数）。
       batchInfo: () => geoOverlay?.batchInfo?.() ?? null,
+      /** P301：单个对象在渲染层的真实显示态（高亮/取消是否真的落到材质）。 */
+      objectVisual: (id) => geoOverlay?.objectVisual?.(id) ?? null,
       /** P267：视口实际画出的多段线（顶点/线段数），验证据此确认偶数段没丢。 */
       polylineRender: () => geoOverlay?.polylineRenderInfo?.() ?? null,
       // 注释（P217）：实际画出的标签/线段 + 文档摘要 + 只读测量结果。
