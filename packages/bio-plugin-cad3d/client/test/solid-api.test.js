@@ -45,11 +45,12 @@ function tessellation(overrides = {}) {
   }
 }
 
-test('端点常量：五个内核端点 + 两个交换端点', () => {
+test('端点常量：六个内核端点 + 两个交换端点', () => {
   assert.deepEqual(SOLID_ENDPOINTS, {
     status: '/api/solid/status',
     create: '/api/solid/create',
     boolean: '/api/solid/boolean',
+    transform: '/api/solid/transform',
     tessellate: '/api/solid/tessellate',
     dispose: '/api/solid/dispose',
     importStep: '/api/solid/import',

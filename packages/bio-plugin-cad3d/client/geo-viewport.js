@@ -329,6 +329,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       project: () => null,
       setPicking() {},
       pickAt: () => null,
+      bodyInfo: () => null,
+      bodyObjects: () => [],
       pickCPlanePoint: () => null,
       setHint() {},
       // 交互式绘制（P236）：没有视口时状态机仍可跑，但没有可画的橡皮筋。
@@ -350,7 +352,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         triangleCount: 0,
         vertexCount: 0,
         objectCount: 0,
+        bounds: null,
       }),
+      sdfPreviewObjects: () => [],
       // P246/M1：网格编辑预览没有视口时不画，但接口保持可调用（不抛异常）。
       setMeshEditPreview: () => null,
       meshEditPreviewInfo: () => ({
@@ -4521,6 +4525,14 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   let gumballTarget = 'objects'
   /** 控制点 Gumball 的选中集合（变换预览/提交都用它）。 */
   let gumballControlPointEntries = []
+  /**
+   * 外部目标（P312：实体 / SDF）：文档对象选择为空时，由命令层通过
+   * `externalGumballProvider` 提供 `{kind, ids, center}`。视口只负责画手柄、
+   * 预览与松手回调，变换写入由 index 调各自会话完成。
+   */
+  let gumballExternal = null
+  /** 外部目标预览时被临时改写的 three 对象（松手/取消要还原）。 */
+  let gumballExternalObjects = []
 
   /** 释放 Gumball 的几何/材质（整层重建时调用）。 */
   function disposeGumball() {
@@ -4690,6 +4702,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     gumballCenter = null
     gumballTarget = 'objects'
     gumballControlPointEntries = []
+    gumballExternal = null
+    gumballExternalObjects = []
     gumballPreview.set(0, 0, 0)
     // 开关关闭：只销毁覆盖层，选择高亮/文档/命令状态都不动（P270）。
     if (disposed || gumballEnabled !== true) return
@@ -4719,7 +4733,42 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         return
       }
     }
-    if (selectedIdList.length === 0) return
+    if (selectedIdList.length === 0) {
+      // P312：实体/SDF 选择不是文档对象选择；没有文档选择时由命令层给出外部
+      // 目标（中心/可见性由会话解析）。没有中心就不画——不猜位置。
+      const external =
+        typeof options.externalGumballProvider === 'function'
+          ? options.externalGumballProvider()
+          : null
+      if (
+        external === null ||
+        typeof external !== 'object' ||
+        !Array.isArray(external.center) ||
+        external.center.length < 3 ||
+        !external.center.every((value) => Number.isFinite(value))
+      ) {
+        return
+      }
+      gumballTarget = 'external'
+      gumballExternal = {
+        kind: typeof external.kind === 'string' ? external.kind : 'external',
+        ids: Array.isArray(external.ids) ? external.ids.map(String) : [],
+      }
+      gumballExternalObjects = Array.isArray(external.objects)
+        ? external.objects.filter((object) => object !== null && typeof object === 'object')
+        : []
+      gumballCenter = new THREE.Vector3(
+        external.center[0],
+        external.center[1],
+        external.center[2],
+      )
+      const built = buildGumballGeometry()
+      gumballGroup = built.group
+      gumballHandles = built.handles
+      root.add(gumballGroup)
+      sizeGumball()
+      return
+    }
     // 注释没有自己的控制点/可变换几何：选中注释时不显示 Gumball（命令层同时
     // 给出“移动被引用点后自动跟随”的禁用原因）。
     const onlyAnnotations = selectedIdList.every((id) => {
@@ -4870,6 +4919,12 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   }
 
   function clearPreview(affectedIds) {
+    if (gumballTarget === 'external') {
+      clearExternalPreview()
+      sizeGumball()
+      view.requestRender?.()
+      return
+    }
     gumballPreview.set(0, 0, 0)
     for (const id of affectedIds) {
       const objects = objectsById.get(id)
@@ -4935,7 +4990,12 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   function createGumballDrag(handle, event, ray, center) {
     const cameraDirection = new THREE.Vector3()
     camera.getWorldDirection(cameraDirection)
-    const affected = collectAffectedIds(session.getState().document, selectedIdList)
+    // 外部目标（实体/SDF）没有文档对象 id：受影响集合为空，预览直接改 three
+    // 对象的 transform，提交回到各自的会话。
+    const affected =
+      gumballTarget === 'external'
+        ? { ok: true, ids: [] }
+        : collectAffectedIds(session.getState().document, selectedIdList)
     const drag = {
       axis: handle.axis === 'screen' ? null : handle.axis,
       kind: handle.kind,
@@ -5026,7 +5086,62 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     return true
   }
 
+  /** 外部目标的平移/旋转/缩放预览：只改 three 对象，不改文档/内核。 */
+  function applyExternalPreview(drag) {
+    const objects = gumballExternalObjects
+    if (drag.kind === 'translate') {
+      for (const object of objects) {
+        object.position.set(drag.delta.x, drag.delta.y, drag.delta.z)
+        object.quaternion.identity()
+        object.scale.set(1, 1, 1)
+      }
+      gumballPreview.copy(drag.delta)
+      return
+    }
+    if (drag.kind === 'rotate') {
+      gumballPreview.set(0, 0, 0)
+      const quaternion = new THREE.Quaternion().setFromAxisAngle(
+        AXIS_VECTORS[drag.axis],
+        drag.angle,
+      )
+      const center = drag.startCenter
+      const offset = center.clone().sub(center.clone().applyQuaternion(quaternion))
+      for (const object of objects) {
+        object.quaternion.copy(quaternion)
+        object.position.copy(offset)
+        object.scale.set(1, 1, 1)
+      }
+      return
+    }
+    gumballPreview.set(0, 0, 0)
+    const factor = drag.factor
+    const center = drag.startCenter
+    const offset = center.clone().multiplyScalar(1 - factor)
+    for (const object of objects) {
+      object.quaternion.identity()
+      object.position.copy(offset)
+      object.scale.setScalar(factor)
+    }
+  }
+
+  /** 还原外部目标的 three 对象 transform（松手/取消都要还原，等会话重建）。 */
+  function clearExternalPreview() {
+    for (const object of gumballExternalObjects) {
+      object.position.set(0, 0, 0)
+      object.quaternion.identity()
+      object.scale.set(1, 1, 1)
+    }
+    gumballExternalObjects = []
+    gumballPreview.set(0, 0, 0)
+  }
+
   function applyGumballDragPreview(drag) {
+    if (gumballTarget === 'external') {
+      applyExternalPreview(drag)
+      sizeGumball()
+      view.requestRender?.()
+      return
+    }
     if (gumballTarget === 'control-points') {
       const document = session.getState()?.document ?? null
       const op = gumballCommitOp(drag)
@@ -5191,11 +5306,24 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     // 目标在拖拽开始时固定：控制点集合被其它操作改掉也不影响这一次提交的语义。
     const target = gumballTarget
     const entries = gumballControlPointEntries.map((entry) => ({ ...entry }))
+    const external = gumballExternal === null ? null : { ...gumballExternal }
     gumballTarget = 'objects'
     gumballControlPointEntries = []
+    gumballExternal = null
     if (!commit || !changed) {
       rebuild(session.getState())
       return false
+    }
+    if (target === 'external') {
+      clearExternalPreview()
+      options.onExternalTransformCommit?.({
+        op: gumballCommitOp(drag),
+        target: external?.kind ?? 'external',
+        ids: external?.ids ?? [],
+        center: drag.startCenter.toArray(),
+      })
+      rebuild(session.getState())
+      return true
     }
     if (target === 'control-points') {
       options.onControlPointTransformCommit?.({
@@ -5229,6 +5357,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       target: gumballTarget,
       controlPointCount: gumballControlPointEntries.length,
       selectedIds: [...selectedIdList],
+      ...(gumballExternal === null
+        ? {}
+        : { external: gumballExternal.kind, externalIds: [...gumballExternal.ids] }),
     }
   }
 
@@ -5305,6 +5436,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       target: gumballTarget,
       controlPointCount: gumballControlPointEntries.length,
       selectedIds: [...selectedIdList],
+      ...(gumballExternal === null
+        ? {}
+        : { external: gumballExternal.kind, externalIds: [...gumballExternal.ids] }),
     }
   }
 
@@ -5356,12 +5490,78 @@ export function createGeoViewportOverlay(session, view, options = {}) {
             rect.height,
             { start: local(drag.start), end: local(drag.end) },
           )
+    // P312：实体 / SDF 不在几何文档里，但框选必须能选中它们。用各自的世界
+    // AABB 的 8 个角投影到屏幕：窗口 = 全在框内，交叉 = 任一角在框内；角点
+    // 在相机后方（投影失败）时不命中，避免把身后的大体误选进来。
+    const boxStart = local(drag.start)
+    const boxEnd = local(drag.end)
+    const minX = Math.min(boxStart.x, boxEnd.x)
+    const maxX = Math.max(boxStart.x, boxEnd.x)
+    const minY = Math.min(boxStart.y, boxEnd.y)
+    const maxY = Math.max(boxStart.y, boxEnd.y)
+    const insideCount = (min, max) => {
+      const corners = []
+      for (const x of [min[0], max[0]]) {
+        for (const y of [min[1], max[1]]) {
+          for (const z of [min[2], max[2]]) corners.push([x, y, z])
+        }
+      }
+      let all = true
+      let any = false
+      for (const corner of corners) {
+        const projected = projectPointToScreen(
+          corner,
+          matrix.elements,
+          rect.width,
+          rect.height,
+        )
+        if (projected === null) return { all: false, any: false }
+        const inside =
+          projected.x >= minX &&
+          projected.x <= maxX &&
+          projected.y >= minY &&
+          projected.y <= maxY
+        all = all && inside
+        any = any || inside
+      }
+      return { all, any }
+    }
+    // 实体几何在 `viewport.js` 的私有 entries 里，覆盖层拿不到；命令层通过
+    // `solidBoxTargets()` 给世界 AABB（有效/可见性已由各自会话筛过）。
+    const bodyBoxHits = []
+    const bodyBoxes =
+      typeof options.solidBoxTargets === 'function' ? options.solidBoxTargets() : []
+    for (const box of Array.isArray(bodyBoxes) ? bodyBoxes : []) {
+      if (
+        box === null ||
+        typeof box !== 'object' ||
+        box.visible === false ||
+        !Array.isArray(box.min) ||
+        !Array.isArray(box.max)
+      ) {
+        continue
+      }
+      const hit = insideCount(box.min, box.max)
+      if (result.mode === 'crossing' ? hit.any : hit.all) bodyBoxHits.push(String(box.id))
+    }
+    const sdfBoxHits = []
+    if (sdfPreviewState.visible === true && sdfPreviewBounds !== null) {
+      const hit = insideCount(sdfPreviewBounds.min, sdfPreviewBounds.max)
+      if ((result.mode === 'crossing' ? hit.any : hit.all) && sdfPreviewState.objectId !== null) {
+        sdfBoxHits.push(sdfPreviewState.objectId)
+      }
+    }
     // 命令层（index）在 onBoxSelect 里过选择过滤器；把**生效后**的 id 返回给
     // 调试钩子，验收读到的就是“真正进入选择的对象”，而不是过滤前的原始命中。
-    const handled = options.onBoxSelect?.(result.ids, modifiers, result.mode)
+    const handled = options.onBoxSelect?.(result.ids, modifiers, result.mode, {
+      bodies: bodyBoxHits,
+      sdfs: sdfBoxHits,
+    })
     return {
       ok: true,
       ...result,
+      bodies: bodyBoxHits,
+      sdfs: sdfBoxHits,
       ids: Array.isArray(handled?.ids) ? handled.ids : result.ids,
       excluded: Number.isInteger(handled?.excluded) ? handled.excluded : 0,
     }
@@ -6142,6 +6342,11 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       triangleCount: sdfPreviewState.triangleCount,
       vertexCount: sdfPreviewState.vertexCount,
       objectCount: sdfPreviewGroup.children.length,
+      // P312：Gumball 外部目标/框选要世界包围盒；没有预览时为 null。
+      bounds:
+        sdfPreviewBounds === null
+          ? null
+          : { min: [...sdfPreviewBounds.min], max: [...sdfPreviewBounds.max] },
     }
   }
 
@@ -7599,6 +7804,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     },
     project,
     projectPoint,
+    // P312：实体 Gumball/框选需要世界的包围盒与 three 对象（实现在 viewport.js）。
+    bodyInfo: (bodyId) => view?.bodyInfo?.(bodyId) ?? null,
+    bodyObjects: (ids) => view?.bodyObjects?.(ids) ?? [],
     // 命名视图（P212）：相机快照的读写；存储/命令层持状态，覆盖层只负责应用。
     cameraState,
     setCameraState,
@@ -7610,6 +7818,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     // P245：SDF 预览（服务端网格）的显示/清除与状态。
     setSdfPreview,
     sdfPreviewInfo,
+    /** SDF 预览的 three 对象（Gumball 外部目标预览用；没有预览时 []）。 */
+    sdfPreviewObjects: () =>
+      sdfPreviewState.visible === true ? [...sdfPreviewGroup.children] : [],
     pickAt,
     // 三点设置工作平面：屏幕点 → 当前工作平面交点（不经过捕捉）。
     pickCPlanePoint,

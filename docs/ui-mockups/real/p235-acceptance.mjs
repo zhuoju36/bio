@@ -7,7 +7,8 @@
  * 自起演示服务（端口 5291，隔离 /tmp/p235-arch-*，BIO_PROFILE=arch-scheme）：
  *  ① 两个标签「命令 / AI」、默认激活 AI、AI 面板整体搬进 AI 标签；
  *     状态栏在最底部（P264 已移除「法律声明」常驻条，底部不再多一行）；
- *  ② 底栏高度拖动 / 收起 / F2 最大化；每标签高度/宽度写 localStorage 并刷新恢复；
+ *  ② 底栏高度拖动 / 收起（P312 起收起只由状态栏开关控制，F2 已移除）；
+ *     每标签高度/宽度写 localStorage 并刷新恢复；
  *  ③ Ctrl+1/Ctrl+2/Ctrl+~，视口普通字符自动切命令并写入；输入框/对话框不抢；
  *  ④ 命令历史（回显/提示/错误/结果，最近 100 条）、补全/Tab/↑/Space/Ctrl+L、
  *     历史折叠、「提示/选项」chips；为 P236 预留 setPrompt 且可点击；
@@ -443,7 +444,7 @@ try {
   await wait(800)
   expect((await pointCount()) === 0, '切换标签没有取消命令（undo 已生效）')
 
-  /* ───────── ④ 高度拖动 / 每标签宽高持久化 / 收起 / F2 ───────── */
+  /* ───────── ④ 高度拖动 / 每标签宽高持久化 / 收起（状态栏开关） ───────── */
   await page.keyboard.press('Control+1')
   await wait(200)
   const splitter = page.locator('[data-role="dock-splitter"]')
@@ -470,13 +471,13 @@ try {
   const savedAiWidth = saved.widths.ai
   expect(saved.active === 'ai', '切到 AI 后 persisted active=ai', String(saved.active))
 
-  await page.locator('[data-role="dock-collapse"]').click()
+  await page.locator('[data-role="status-toggle-bottom"]').click()
   await wait(250)
   expect((await page.locator('[data-role="dock-content"]').isVisible()) === false, '收起后内容区隐藏')
   saved = await dockState()
   expect(saved.collapsed === true, '收起状态写 localStorage')
 
-  await page.locator('[data-role="dock-collapse"]').click()
+  await page.locator('[data-role="status-toggle-bottom"]').click()
   await wait(250)
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.waitForSelector('[data-role="bottom-dock"]', { timeout: 120000 })
@@ -571,7 +572,7 @@ try {
   await page.keyboard.press('Control+2')
   await wait(150)
   expect((await tabButton('ai').getAttribute('aria-selected')) === 'true', 'Ctrl+2 切到 AI')
-  await page.evaluate(() => document.querySelector('[data-role="dock-collapse"]').click())
+  await page.evaluate(() => document.querySelector('[data-role="status-toggle-bottom"]').click())
   await wait(150)
   await page.keyboard.press('Control+3')
   await wait(150)
@@ -621,10 +622,10 @@ try {
   await page.keyboard.press('Control+`')
   await wait(150)
   await shot('p235-05-history-default.png')
-  await page.locator('[data-role="dock-collapse"]').click()
+  await page.locator('[data-role="status-toggle-bottom"]').click()
   await wait(200)
   await shot('p235-06-dock-collapsed.png')
-  await page.locator('[data-role="dock-collapse"]').click()
+  await page.locator('[data-role="status-toggle-bottom"]').click()
   await wait(200)
   await shot('p235-07-dock-expanded.png')
   note('截图 p235-01…07')

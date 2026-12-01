@@ -125,27 +125,13 @@ export const GEO_BROWSER_STYLES = `
   border-bottom: 1px solid var(--bio-line);
   overflow-x: auto;
 }
+/* P312：度量/激活色由 bio-ui 的共享标签页规则给；这里只保留左栏布局约束。 */
 .bio-browser-tab {
   flex: none;
-  padding: 3px var(--bio-space-2);
-  border: 1px solid transparent;
-  border-radius: var(--bio-radius-sm);
-  background: transparent;
-  color: var(--bio-muted);
-  font: inherit;
-  font-size: var(--bio-font-xs);
-  cursor: pointer;
-  white-space: nowrap;
 }
-.bio-browser-tab:hover {
-  background: var(--bio-control-bg);
-  border-color: var(--bio-line);
+.bio-browser-tabs .bio-browser-tab:hover {
+  background: var(--bio-hover);
   color: var(--bio-text);
-}
-.bio-browser-tab.is-active {
-  background: var(--bio-accent-dim);
-  border-color: var(--bio-accent-border);
-  color: var(--bio-accent-text-strong);
 }
 .bio-browser-block-list {
   display: flex;
@@ -610,6 +596,50 @@ export const GEO_BROWSER_STYLES = `
 .bio-browser-menu-item.is-danger {
   color: var(--bio-danger);
 }
+/* P312：实体 / SDF 分区（模型树底部；不是文档对象，不按图层分组） */
+.bio-browser-external-head {
+  margin-top: var(--bio-space-2);
+  padding: var(--bio-space-1) var(--bio-space-2);
+  border-top: 1px solid var(--bio-line);
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+.bio-browser-object-count {
+  flex: none;
+  margin-left: auto;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  font-variant-numeric: tabular-nums;
+}
+/* P312：图层名/颜色内联编辑（不弹对话框） */
+.bio-geo-layer-name-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 1px 4px;
+  border: 1px solid var(--bio-accent);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-field);
+  color: var(--bio-text);
+  font: inherit;
+  font-size: var(--bio-font-xs);
+}
+.bio-geo-layer-color-input {
+  position: absolute;
+  right: 8px;
+  bottom: 2px;
+  width: 22px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--bio-line);
+  border-radius: 3px;
+  background: transparent;
+  cursor: pointer;
+}
+.bio-geo-layer-row {
+  position: relative;
+}
 `
 
 function isRecord(value) {
@@ -661,9 +691,18 @@ export function createGeoBrowserPanel(session, options = {}) {
   const namedViews = isRecord(options.namedViews) ? options.namedViews : null
   const namedCPlanes = isRecord(options.namedCPlanes) ? options.namedCPlanes : null
   const cplanePresets = isRecord(options.cplanePresets) ? options.cplanePresets : null
+  // P312：实体与 SDF 不是几何文档对象；左栏模型树把它们作为独立分区渲染。
+  const solidSession =
+    isRecord(options.solidSession) && typeof options.solidSession.getState === 'function'
+      ? options.solidSession
+      : null
+  const sdfSession =
+    isRecord(options.sdfSession) && typeof options.sdfSession.getState === 'function'
+      ? options.sdfSession
+      : null
 
   /** 当前页签、搜索/筛选与分页；这些是**视图状态**，不写文档。 */
-  let activeTab = 'model'
+  let activeTab = 'layers'
   let search = ''
   let visibilityFilter = 'all'
   let lockedFilter = 'all'
@@ -676,6 +715,8 @@ export function createGeoBrowserPanel(session, options = {}) {
   let historyBusy = false
   let historySelectedDepth = null
   const collapsedLayers = new Set()
+  /** P312：图层行内编辑状态（会话 emit 重建 DOM 后要恢复同一个输入框）。 */
+  let inlineLayerEdit = null
 
   /** 撤销历史缓存：只在浏览器会话里保留最近 20 条标签（见纯逻辑模块）。 */
   const historyCache = createUndoHistoryCache()
@@ -729,12 +770,13 @@ export function createGeoBrowserPanel(session, options = {}) {
       for (const tab of BROWSER_TABS) {
         const button = doc.createElement('button')
         button.type = 'button'
-        button.className = 'bio-browser-tab'
+        button.className = 'bio-tab-base bio-browser-tab'
         button.setAttribute('role', 'tab')
         button.setAttribute('data-browser-tab', tab.key)
         button.textContent = tab.title
         button.addEventListener('click', () => {
           activeTab = tab.key
+          inlineLayerEdit = null
           render()
         })
         tabButtons.set(tab.key, button)
@@ -1122,13 +1164,18 @@ export function createGeoBrowserPanel(session, options = {}) {
           color: group.color,
           count: group.objects.length,
         }
-        headRow.append(makeLayerControls(layerLike, true))
+        headRow.append(makeLayerControls(layerLike, true, headRow))
         headRow.addEventListener('click', (event) => {
           const control = event.target?.closest?.('[data-layer-toggle],[data-layer-action]')
           if (control !== null && control !== undefined) return
           if (collapsedLayers.has(group.id)) collapsedLayers.delete(group.id)
           else collapsedLayers.add(group.id)
           render()
+        })
+        headRow.addEventListener('dblclick', (event) => {
+          const control = event.target?.closest?.('[data-layer-toggle],[data-layer-action]')
+          if (control !== null && control !== undefined) return
+          startLayerRename(layerLike, headRow)
         })
         headRow.addEventListener('dragover', (event) => {
           if (draggedId === null) return
@@ -1160,6 +1207,193 @@ export function createGeoBrowserPanel(session, options = {}) {
         const result = await session.assignLayer([objectId], layerId)
         if (!result.ok) notify(result.message, 'error')
         else notify(`已把 ${objectId} 移到图层「${layerName}」。`, 'info')
+      }
+
+      /* ── P312：实体 / SDF 分区（模型树） ─────────────────── */
+
+      function makeSolidRow(body) {
+        const bodyId = String(body.bodyId)
+        const row = doc.createElement('div')
+        row.className = 'bio-browser-object bio-browser-external'
+        row.setAttribute('role', 'button')
+        row.setAttribute('tabindex', '0')
+        row.setAttribute('data-browser-solid', '')
+        row.setAttribute('data-solid-body-id', bodyId)
+        row.title = `三维实体 ${bodyId}`
+        const solidState = solidSession === null ? null : solidSession.getState()
+        const selected = Array.isArray(solidState?.selectedBodyIds)
+          ? solidState.selectedBodyIds.map(String).includes(bodyId)
+          : false
+        if (selected) {
+          row.classList.add('is-selected')
+          row.setAttribute('aria-current', 'true')
+        }
+        const visible = body.visible !== false
+        const eye = iconButton(
+          'bio-browser-object-toggle',
+          visible ? '◉' : '○',
+          visible ? '隐藏实体' : '显示实体',
+          {
+            'data-solid-toggle': 'visible',
+            'data-solid-body-id': bodyId,
+            'aria-pressed': visible ? 'true' : 'false',
+          },
+          () => {
+            const result = solidSession?.setBodyVisible?.(body.bodyId, !visible)
+            if (result?.ok === false) notify(result.message, 'error')
+          },
+        )
+        const icon = doc.createElement('span')
+        icon.className = 'bio-browser-object-icon'
+        icon.textContent = '⬢'
+        icon.setAttribute('aria-hidden', 'true')
+        const label = doc.createElement('span')
+        label.className = 'bio-browser-object-label'
+        setText(label, bodyId)
+        const kind = doc.createElement('span')
+        kind.className = 'bio-browser-object-kind'
+        setText(kind, '实体')
+        const count = doc.createElement('span')
+        count.className = 'bio-browser-object-count'
+        setText(
+          count,
+          Number.isInteger(body.triangleCount) ? `${body.triangleCount} 三角` : '',
+        )
+        row.append(eye, icon, label, kind, count)
+        row.addEventListener('click', (event) => {
+          const control = event.target?.closest?.('[data-solid-toggle]')
+          if (control !== null && control !== undefined) return
+          const additive = event.ctrlKey === true || event.metaKey === true
+          const result = additive
+            ? solidSession?.toggleBodySelection?.(body.bodyId)
+            : solidSession?.selectBody?.(body.bodyId)
+          if (result?.ok === false) notify(result.message, 'error')
+          if (session.getState().selectedIds.length > 0) session.select(null)
+          if (sdfSession !== null && sdfSession.getState().selectedId !== null) {
+            sdfSession.select(null)
+          }
+        })
+        return row
+      }
+
+      function makeSdfRow(object) {
+        const row = doc.createElement('div')
+        row.className = 'bio-browser-object bio-browser-external'
+        row.setAttribute('role', 'button')
+        row.setAttribute('tabindex', '0')
+        row.setAttribute('data-browser-sdf', '')
+        row.setAttribute('data-sdf-object-id', object.id)
+        row.title = `SDF 对象 ${object.id}（客户端会话，未写文档）`
+        const sdfState = sdfSession === null ? null : sdfSession.getState()
+        if (sdfState?.selectedId === object.id) {
+          row.classList.add('is-selected')
+          row.setAttribute('aria-current', 'true')
+        }
+        const visible = object.visible !== false
+        const eye = iconButton(
+          'bio-browser-object-toggle',
+          visible ? '◉' : '○',
+          visible ? '隐藏 SDF 对象' : '显示 SDF 对象',
+          {
+            'data-sdf-toggle': 'visible',
+            'data-sdf-object-id': object.id,
+            'aria-pressed': visible ? 'true' : 'false',
+          },
+          () => {
+            const result = sdfSession?.setVisible?.(object.id, !visible)
+            if (result?.ok === false) notify(result.message, 'error')
+          },
+        )
+        const icon = doc.createElement('span')
+        icon.className = 'bio-browser-object-icon'
+        icon.textContent = '◍'
+        icon.setAttribute('aria-hidden', 'true')
+        const label = doc.createElement('span')
+        label.className = 'bio-browser-object-label'
+        setText(label, object.id)
+        const kind = doc.createElement('span')
+        kind.className = 'bio-browser-object-kind'
+        setText(kind, 'SDF')
+        row.append(eye, icon, label, kind)
+        row.addEventListener('click', async (event) => {
+          const control = event.target?.closest?.('[data-sdf-toggle]')
+          if (control !== null && control !== undefined) return
+          const selected = sdfSession?.select?.(object.id)
+          if (selected?.ok === false) {
+            notify(selected.message, 'error')
+            return
+          }
+          if (session.getState().selectedIds.length > 0) session.select(null)
+          if (solidSession !== null && solidSession.getState().selectedBodyIds.length > 0) {
+            solidSession.selectBody(null)
+          }
+          // 选中 SDF 但没有它的预览网格时，明确告诉用户怎么让它可操作，
+          // 不显示一个“拖不动”的 Gumball。
+          const state = sdfSession.getState()
+          if (state.preview === null || state.preview.objectId !== object.id) {
+            const preview = await sdfSession.preview()
+            if (preview?.ok !== true) {
+              notify(
+                `SDF 对象 ${object.id} 已选中，但预览不可用：` +
+                  `${preview?.message ?? '内核没有返回网格'}。` +
+                  '没有预览网格时不能框选/拖动；请先点「预览」。',
+                'warn',
+              )
+            }
+          }
+        })
+        return row
+      }
+
+      /**
+       * 模型树底部的「实体 / SDF」两个分区。
+       *
+       * 它们不是文档对象，所以不参与按图层分组；空时整段不画（不占空行）。
+       * 搜索时按 id/名称过滤；可见性过滤同样生效（隐藏的实体/SDF 行仍保留，
+       * 否则用户没有办法把它们再显示出来）。
+       */
+      function renderExternalSections() {
+        if (solidSession !== null) {
+          const bodies = Array.isArray(solidSession.getState().bodies)
+            ? solidSession.getState().bodies
+            : []
+          const rows = bodies.filter((body) => {
+            const id = String(body.bodyId)
+            if (visibilityFilter === 'hidden' && body.visible !== false) return false
+            if (visibilityFilter === 'visible' && body.visible === false) return false
+            if (search !== '' && !id.toLowerCase().includes(search.toLowerCase())) return false
+            return true
+          })
+          if (rows.length > 0) {
+            const head = doc.createElement('div')
+            head.className = 'bio-browser-external-head'
+            head.setAttribute('data-browser-section', 'solid')
+            setText(head, `三维实体 · ${rows.length}`)
+            body.append(head)
+            for (const row of rows) body.append(makeSolidRow(row))
+          }
+        }
+        if (sdfSession !== null) {
+          const objects = Array.isArray(sdfSession.getState().objects)
+            ? sdfSession.getState().objects
+            : []
+          const rows = objects.filter((object) => {
+            if (visibilityFilter === 'hidden' && object.visible !== false) return false
+            if (visibilityFilter === 'visible' && object.visible === false) return false
+            if (search !== '' && !String(object.name ?? object.id).toLowerCase().includes(search.toLowerCase())) {
+              return false
+            }
+            return true
+          })
+          if (rows.length > 0) {
+            const head = doc.createElement('div')
+            head.className = 'bio-browser-external-head'
+            head.setAttribute('data-browser-section', 'sdf')
+            setText(head, `SDF · ${rows.length}`)
+            body.append(head)
+            for (const row of rows) body.append(makeSdfRow(row))
+          }
+        }
       }
 
       function renderModelTab(state) {
@@ -1260,6 +1494,7 @@ export function createGeoBrowserPanel(session, options = {}) {
           }
         }
 
+        renderExternalSections()
         if (objects.length === 0) {
           const empty = doc.createElement('p')
           empty.className = 'bio-browser-empty'
@@ -1370,6 +1605,132 @@ export function createGeoBrowserPanel(session, options = {}) {
         if (!result.ok) notify(result.message, 'error')
       }
 
+      /**
+       * P312：图层名/颜色内联编辑（不弹对话框）。
+       *
+       * 左栏会随会话 emit 整体重绘（选中、忙闲、实体状态都会触发）；如果编辑
+       * 框只挂在 DOM 上，下一次 render 就会把它冲掉——用户看到“点一下闪一下”。
+       * 所以编辑态放在 `inlineLayerEdit`，每次 render 后由 `applyInlineEdit`
+       * 原位重建输入框，并把已输入内容与光标恢复。
+       */
+      function startLayerRename(layer, rowEl) {
+        if (rowEl === null || rowEl === undefined) return
+        inlineLayerEdit = { kind: 'name', layerId: layer.id, draft: layer.name, original: layer.name }
+        render()
+      }
+
+      function startLayerColor(layer, rowEl) {
+        if (rowEl === null || rowEl === undefined) return
+        if (typeof session.updateLayer !== 'function') {
+          notify('几何会话尚未就绪，无法修改图层颜色。', 'error')
+          return
+        }
+        inlineLayerEdit = { kind: 'color', layerId: layer.id, draft: '' }
+        render()
+      }
+
+      /** 重绘后把行内编辑框放回对应图层行；提交/取消后清掉编辑态。 */
+      function applyInlineEdit() {
+        const edit = inlineLayerEdit
+        if (edit === null) return
+        const rowEl = body.querySelector(`[data-geo-layer-id="${edit.layerId}"]`)
+        if (rowEl === null) {
+          inlineLayerEdit = null
+          return
+        }
+        const doc2 = doc
+        if (edit.kind === 'name') {
+          const nameEl = rowEl.querySelector('.bio-geo-layer-name')
+          if (nameEl === null) {
+            inlineLayerEdit = null
+            return
+          }
+          const input = doc2.createElement('input')
+          input.type = 'text'
+          input.className = 'bio-geo-layer-name-input'
+          input.value = edit.draft
+          input.setAttribute('data-layer-inline-name', edit.layerId)
+          nameEl.replaceWith(input)
+          input.addEventListener('input', () => {
+            edit.draft = input.value
+          })
+          input.addEventListener('keydown', (event) => {
+            event.stopPropagation()
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              void commitInlineName(input.value)
+            } else if (event.key === 'Escape') {
+              event.preventDefault()
+              inlineLayerEdit = null
+              render()
+            }
+          })
+          input.addEventListener('blur', () => void commitInlineName(input.value))
+          input.focus()
+          const caret = Math.min(edit.draft.length, input.value.length)
+          try {
+            input.setSelectionRange(caret, caret)
+          } catch {
+            // 旧环境不支持 setSelectionRange；不影响提交。
+          }
+          return
+        }
+        const existing = rowEl.querySelector('.bio-geo-layer-color-input')
+        if (existing !== null) return
+        const input = doc2.createElement('input')
+        input.type = 'color'
+        input.className = 'bio-geo-layer-color-input'
+        input.setAttribute('data-layer-inline-color', edit.layerId)
+        const layer = layerRows(session.getState().document).find((row) => row.id === edit.layerId)
+        const themeAccent =
+          globalThis.getComputedStyle?.(doc.documentElement)?.getPropertyValue('--bio-accent')?.trim() ?? ''
+        const initialColor =
+          typeof layer?.color === 'string' && layer.color !== ''
+            ? layer.color
+            : themeAccent !== ''
+              ? themeAccent
+              : ''
+        if (initialColor !== '') input.value = initialColor
+        input.title = '选择图层颜色（立即应用，一条 undo）'
+        rowEl.append(input)
+        input.addEventListener('keydown', (event) => {
+          event.stopPropagation()
+          if (event.key === 'Escape') {
+            inlineLayerEdit = null
+            render()
+          }
+        })
+        input.addEventListener('change', async () => {
+          const color = input.value
+          inlineLayerEdit = null
+          const result = await session.updateLayer(edit.layerId, { color })
+          if (result?.ok !== true) {
+            notify(result?.message ?? `修改图层 ${edit.layerId} 颜色失败。`, 'error')
+          }
+          render()
+        })
+        input.focus()
+      }
+
+      async function commitInlineName(value) {
+        const edit = inlineLayerEdit
+        if (edit === null || edit.kind !== 'name') return
+        const name = typeof value === 'string' ? value.trim() : ''
+        inlineLayerEdit = null
+        if (name === '') {
+          notify('图层名不能为空。', 'warn')
+          render()
+          return
+        }
+        if (name !== edit.original) {
+          const result = await session.updateLayer(edit.layerId, { name })
+          if (result?.ok !== true) {
+            notify(result?.message ?? `重命名图层 ${edit.layerId} 失败。`, 'error')
+          }
+        }
+        render()
+      }
+
       function makeLayerRow(state, layer) {
         const rowEl = doc.createElement('div')
         rowEl.className = 'bio-geo-layer-row'
@@ -1396,7 +1757,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         rowEl.addEventListener('dblclick', (event) => {
           const control = event.target?.closest?.('[data-layer-toggle],[data-layer-action]')
           if (control !== null && control !== undefined) return
-          void runAction('renameLayer', layer.id)
+          startLayerRename(layer, rowEl)
         })
 
         const selectButton = doc.createElement('button')
@@ -1427,7 +1788,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         }
         rowEl.append(selectButton)
 
-        rowEl.append(makeLayerControls(layer, false))
+        rowEl.append(makeLayerControls(layer, false, rowEl))
         return rowEl
       }
 
@@ -1437,7 +1798,7 @@ export function createGeoBrowserPanel(session, options = {}) {
        * `compact` 只保留模型树里最常用的四个（可见/锁定/当前/删除）：
        * 280px 左栏放不下重命名/改色两个额外按钮，完整操作在「图层」页签。
        */
-      function makeLayerControls(layer, compact) {
+      function makeLayerControls(layer, compact, rowEl) {
         const controls = doc.createElement('div')
         controls.className = 'bio-geo-layer-controls'
         const eye = iconButton(
@@ -1460,11 +1821,11 @@ export function createGeoBrowserPanel(session, options = {}) {
         current.disabled = layer.current === true
         controls.append(eye, lock, current)
         if (compact !== true) {
-          const rename = iconButton('bio-geo-icon-btn', '✎', '重命名图层', { 'data-layer-action': 'rename' }, () =>
-            void runAction('renameLayer', layer.id),
+          const rename = iconButton('bio-geo-icon-btn', '✎', '重命名图层（行内编辑）', { 'data-layer-action': 'rename' }, () =>
+            startLayerRename(layer, rowEl),
           )
-          const color = iconButton('bio-geo-icon-btn', '◐', '图层颜色', { 'data-layer-action': 'color' }, () =>
-            void runAction('colorLayer', layer.id),
+          const color = iconButton('bio-geo-icon-btn', '◐', '图层颜色（行内取色）', { 'data-layer-action': 'color' }, () =>
+            startLayerColor(layer, rowEl),
           )
           controls.append(rename, color)
         }
@@ -2289,6 +2650,20 @@ export function createGeoBrowserPanel(session, options = {}) {
           visibility !== null && typeof visibility.get === 'function'
             ? JSON.stringify(visibility.get())
             : '',
+          // P312：实体/SDF 的选中、可见性与网格变化也要触发整棵模型树重绘。
+          solidSession === null
+            ? ''
+            : `solid:${solidSession
+                .getState()
+                .bodies.map((body) => `${String(body.bodyId)}:${body.visible !== false ? 1 : 0}`)
+                .join(',')}|${(solidSession.getState().selectedBodyIds ?? []).join(',')}`,
+          sdfSession === null
+            ? ''
+            : `sdf:${sdfSession.getState().revision}|${sdfSession.getState().selectedId ?? ''}|` +
+              sdfSession
+                .getState()
+                .objects.map((object) => `${object.id}:${object.visible !== false ? 1 : 0}`)
+                .join(','),
         ].join('\u0000')
       }
 
@@ -2317,6 +2692,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         else if (activeTab === 'blocks') renderBlocksTab(state)
         else if (activeTab === 'annotations') renderAnnotationsTab(state)
         else renderViewsTab()
+        applyInlineEdit()
         renderHistory(historySnapshot)
       }
 
@@ -2354,6 +2730,14 @@ export function createGeoBrowserPanel(session, options = {}) {
 
       /* ── 订阅与卸载 ────────────────────────────────────────── */
       const unsubscribe = session.subscribe(render)
+      const unsubscribeSolid =
+        solidSession !== null && typeof solidSession.subscribe === 'function'
+          ? solidSession.subscribe(render)
+          : () => {}
+      const unsubscribeSdf =
+        sdfSession !== null && typeof sdfSession.subscribe === 'function'
+          ? sdfSession.subscribe(render)
+          : () => {}
       const unsubscribeFilters =
         filters !== null && typeof filters.subscribe === 'function'
           ? filters.subscribe(render)
@@ -2372,6 +2756,8 @@ export function createGeoBrowserPanel(session, options = {}) {
 
       return () => {
         unsubscribe()
+        unsubscribeSolid()
+        unsubscribeSdf()
         unsubscribeFilters()
         unsubscribeVisibility()
         unsubscribeRefresh()

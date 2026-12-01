@@ -1,0 +1,72 @@
+服务 http://127.0.0.1:37109/
+PASS 左栏标签页：模型放最后：["layers","groups","blocks","annotations","views","model"]
+PASS 左栏默认打开「图层」页：layers
+PASS 左栏标签共用 .bio-tab-base 组件类：true
+PASS 左栏标签统一字号 12.5px：["12.5px","12.5px","12.5px","12.5px","12.5px","12.5px"]
+PASS 底栏标签与左栏同一组件类：[{"base":true,"size":"12.5px"},{"base":true,"size":"12.5px"}]
+PASS 功能区页签与左栏同一组件类：12
+PASS 图层默认可见且对象已画：{"path":"legacy","locked":false,"selected":true,"colors":[11101184],"opacities":[1]}
+PASS 图层 eye 写入 store.visible=false：{"id":"ly-1","name":"默认图层","visible":false,"locked":false,"order":0}
+PASS 隐藏图层后对象不在视口（objectVisual=null）：null
+PASS 再次点 eye 恢复显示：{"path":"legacy","locked":false,"selected":false,"colors":[4215396],"opacities":[0.9]}
+PASS 双击图层名出现行内输入（不弹对话框）：true
+PASS 图层行内改名写入 store：P312-图层
+PASS 图层改名没有打开平台对话框：0
+PASS 图层颜色在行内出现取色控件（不弹对话框）：true
+PASS 图层行内改色写入 store：#00ff88
+PASS 坐标轴 gizmo 有 X/Y/Z 三个字母贴图：3
+PASS 轴字母贴图角落 alpha=0（底透明）：[0,0,0]
+PASS 轴字母材质启用 alphaTest 裁边：[0.05,0.05,0.05]
+PASS 创建实体 box：{"ok":true,"bodyId":"body-1"}
+PASS 实体出现在左栏模型树：["body-1"]
+PASS 单击选中实体：["body-1"]
+PASS 实体选中后显示 Gumball（外部目标）：{"visited":true,"target":"external"}
+PASS Gumball 目标绑定该实体 bodyId：["body-1"]
+PASS Gumball X 轴可命中：{"axis":"x","kind":"translate"}
+PASS 实体 Gumball 拖拽进入外部目标态：{"target":"external","ids":["body-1"]}
+PASS 实体 Gumball 拖拽真正写入内核（包围盒位移）：0 → 0.44331350922584534
+PASS 框选命中实体（窗口选择）：["body-1"]
+PASS 框选把实体写回产品选择：["body-1"]
+PASS 模型树眼睛隐藏实体：{"state":false,"info":false}
+PASS 隐藏实体不可拾取：null
+PASS 再次点眼睛恢复实体显示：true
+PASS Delete 删除实体（不再报“没有选中对象”）：{"bodies":[],"selected":[]}
+PASS 删除实体后选择清空：[]
+PASS 「删除」命令删除实体（命令语义不变）：[]
+PASS SDF 出现在左栏模型树：["sdf-1"]
+PASS SDF 预览网格显示在视口：{"visible":true,"objectId":"sdf-1","selected":true,"triangleCount":35292,"vertexCount":17648,"objectCount":1,"bounds":{"min":[-0.9999999403953552,-0.9999999403953552,-0.9999999403953552],"max":[0.9999999403953552,0.9999999403953552,0.9999999403953552]}}
+PASS SDF 选中后显示 Gumball（外部目标）：{"target":"external","external":"sdf"}
+PASS 框选命中 SDF：["sdf-1"]
+PASS 框选写入 SDF 选择：sdf-1
+PASS SDF Gumball Y 轴可命中：{"axis":"y","kind":"translate"}
+PASS SDF Gumball 拖拽进入 SDF 外部目标态：{"target":"external","external":"sdf"}
+PASS SDF Gumball 拖拽后重新预览（包围盒位移）：0.9999999403953552 → 1.2887779474258423
+PASS 模型树眼睛隐藏 SDF（预览消失）：{"state":false,"visible":false}
+PASS 再次点眼睛恢复 SDF 预览：true
+PASS Delete 删除 SDF 对象：{"objects":[],"selected":null}
+PASS 删除 SDF 后选择清空：null
+PASS DXF 导入追加 LINE/多段线/圆：["line","polyline","circle"]
+PASS DXF 导入后新曲线进入选择：3/3
+PASS DXF 选中曲线有高亮（objectVisual.selected）：[true,true,true]
+PASS 取消选择后 DXF 曲线恢复未选中色：{"path":"legacy","locked":false,"selected":false,"colors":[4215396],"opacities":[0.9]}
+PASS DXF 选中/未选中颜色不同：{"before":[11101184],"after":[4215396]}
+PASS Ctrl+A 全选几何对象：3
+PASS Ctrl+A 不选中页面文字：""
+PASS F2 不再把底部命令标签展开到更大高度：230 → 230
+PASS 底栏不再有收起按钮（只由状态栏控制）：0
+PASS 右栏不再有收起按钮（只由状态栏控制）：0
+PASS 状态栏按钮仍能收起底栏：clicked/true
+PASS 命令执行后不再显示“已执行：xxx”：· 底部共享命令栏已就绪：输入 ? 查看命令；Enter 执行，空格重复，Ctrl+L 清屏。
+PASS 「移动点」命令已移除：false
+PASS 移动/复制/旋转/缩放/镜像/阵列提示对齐 Rhino（选取要…对象）：{"move":"选取要移动的对象：预选直接执","copy":"选取要复制的对象：预选直接执","rotate":"选取要旋转的对象：预选直接执","scale":"选取要缩放的对象：预选直接执","mirror":"选取要镜像的对象：预选直接执","array":"选取要阵列的对象：预选直接执"}
+PASS Ribbon 网格页没有「导入网格」按钮：0
+PASS Ribbon 网格页没有「导出网格」按钮：0
+PASS 主题默认跟随系统（data-theme = prefers-color-scheme）：{"preference":"light","resolved":"light"}
+PASS 短暂信息提示移到视图顶部（不再右下角）：{"top":142,"bottom":310,"centerX":720,"viewportCenterX":720}
+PASS 提示条水平居中（视图顶部中间）：{"top":142,"bottom":310,"centerX":720,"viewportCenterX":720}
+SHOT p312-final.png
+PASS 0 pageerror
+PASS 0 原生 dialog
+PASS 0 非预期 console error：[]
+
+P312 验收：68/68 PASS

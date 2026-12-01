@@ -492,10 +492,6 @@ export interface DockTabContext {
   tabWidth(): number
   /** 写入本标签宽度（夹取后持久化）。 */
   setTabWidth(width: number): void
-  /** dock 当前是否被用户最大化（F2）。 */
-  isMaximized(): boolean
-  /** 切换最大化（F2），返回新状态。 */
-  toggleMaximized(): boolean
 }
 
 /**

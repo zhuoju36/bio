@@ -991,7 +991,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
   }): TabEntry => {
     const button = doc.createElement('button')
     button.type = 'button'
-    button.className = 'bio-shell-ribbon-tab'
+    button.className = 'bio-tab-base bio-shell-ribbon-tab'
     button.dataset['tab'] = spec.id
     const tabWarnings = new Set<string>()
     const initialTitle = resolveTabTitle(spec.title, spec.id, warn, tabWarnings)
@@ -2240,15 +2240,9 @@ export const RIBBON_STYLES = `
 
 .bio-shell-ribbon-tab {
   height: 28px;
-  padding: 0 12px;
-  border: none;
-  border-bottom: 2px solid transparent;
+  border-radius: 0;
   background: transparent;
   color: var(--bio-ribbon-muted);
-  font: inherit;
-  font-size: 12.5px;
-  cursor: pointer;
-  white-space: nowrap;
 }
 
 .bio-shell-ribbon-tab:hover {

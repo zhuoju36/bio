@@ -33,16 +33,18 @@
       (() => {
         try {
           const raw = localStorage.getItem('bio-ui.theme.v1')
+          // P312：没有显式偏好时跟随系统（与 bio-ui theme.ts 的默认一致）。
           const preference =
-            raw === 'dark' || raw === 'light' || raw === 'system' ? raw : 'dark'
+            raw === 'dark' || raw === 'light' || raw === 'system' ? raw : 'system'
           const dark =
             preference === 'system'
               ? window.matchMedia('(prefers-color-scheme: dark)').matches
               : preference === 'dark'
           document.documentElement.dataset.theme = dark ? 'dark' : 'light'
         } catch {
-          // 隐私模式/禁用存储：按历史的默认深色启动，不让首屏脚本抛错。
-          document.documentElement.dataset.theme = 'dark'
+          // 隐私模式/禁用存储：跟随系统，不让首屏脚本抛错。
+          const dark = window.matchMedia?.('(prefers-color-scheme: dark)')?.matches !== false
+          document.documentElement.dataset.theme = dark ? 'dark' : 'light'
         }
       })()
     </script>
