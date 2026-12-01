@@ -15,9 +15,14 @@ import {
   Button,
   Card,
   Checkbox,
+  ColorPalette,
+  ColorSwatch,
+  EmptyState,
   Field,
   FormRow,
   IconButton,
+  NumberInput,
+  SearchBox,
   Section,
   Select,
   Spacer,
@@ -25,6 +30,9 @@ import {
   Switch,
   TextInput,
   Toolbar,
+  attachTooltip,
+  createMenu,
+  createPopover,
   createShell,
   createClientToolRegistry,
   injectStylesOnce,
@@ -33,6 +41,7 @@ import {
   closeDialog,
   loadClientPlugins,
   openDialog,
+  openDialogShell,
   confirmDialog,
   promptDialog,
   alertDialog,
@@ -253,9 +262,24 @@ const api = {
     FormRow,
     Toolbar,
     Spacer,
+    NumberInput,
+    SearchBox,
+    ColorSwatch,
+    ColorPalette,
+    EmptyState,
+    Tooltip: attachTooltip,
+    Menu: createMenu,
+    Popover: createPopover,
     confirm: confirmDialog,
     prompt: promptDialog,
     alert: alertDialog,
+    // P318：短提示统一到外壳的 .bio-toast 宿主。插件用 `api.ui.toast` 时
+    // 位置/队列/时长/语义色与平台 `notify` 完全一致；返回 true 表示已承接，
+    // 旧宿主/无外壳时插件仍可退回自己的提示通道。
+    toast: (message, kind) => {
+      shell.notify(message, kind)
+      return true
+    },
   },
   registerPanel: (panel) => shell.registerPanel(panel),
   registerRegionContribution: (contribution) => shell.registerRegionContribution(contribution),
@@ -275,6 +299,9 @@ const api = {
   // 所以在 facade 上转发三个函数，插件用 `api.openDialog({...})` 即可，
   // 而 `ClientPluginApi` 接口本身不加新方法（对话框是平台机制，不是插件契约）。
   openDialog,
+  // P318：统一对话框壳（标题/说明/正文/页脚/错误条/尺寸/关闭/焦点）。
+  // 与 openDialog 同一口径：插件唯一的对话框契约在这个 facade 上。
+  openDialogShell,
   closeDialog,
   listDialogs,
   // 功能区（平台外壳顶部的整宽 Ribbon）。

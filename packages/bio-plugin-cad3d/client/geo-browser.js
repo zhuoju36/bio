@@ -722,8 +722,29 @@ function isEditableTarget(target) {
  *   subscribeRefresh?: (handler:()=>void)=>()=>void,
  * }} [options]
  */
+/** 图层色块：平台 ColorSwatch 优先，旧宿主退回 `.bio-browser-layer-swatch`。 */
+function makeLayerSwatch(doc, ui, color, label) {
+  if (ui !== null && typeof ui === 'object' && typeof ui.ColorSwatch === 'function') {
+    const swatch = ui.ColorSwatch({
+      color: color === '' ? null : color,
+      size: 'sm',
+      label: `${label} 颜色`,
+      title: color === '' ? '继承主题色' : color,
+    })
+    return swatch.element
+  }
+  const swatch = doc.createElement('span')
+  swatch.className = 'bio-browser-layer-swatch'
+  if (color !== '') swatch.style.setProperty('--bio-layer-color', color)
+  else swatch.classList.add('is-theme')
+  return swatch
+}
+
 export function createGeoBrowserPanel(session, options = {}) {
   const actions = isRecord(options.actions) ? options.actions : {}
+  // P318：宿主原语（SearchBox / ColorSwatch）经 options 注入；旧宿主没有
+  // `ui` 时退回本文件既有的原生控件，行为不变。
+  const ui = isRecord(options.ui) ? options.ui : null
   const notify = typeof options.notify === 'function' ? options.notify : () => {}
   const prompt = typeof options.prompt === 'function' ? options.prompt : null
   const filters = isRecord(options.filters) ? options.filters : null
@@ -1180,10 +1201,7 @@ export function createGeoBrowserPanel(session, options = {}) {
           headRow.setAttribute('aria-current', 'true')
         }
         const collapsed = collapsedLayers.has(group.id)
-        const swatch = doc.createElement('span')
-        swatch.className = 'bio-browser-layer-swatch'
-        if (group.color !== '') swatch.style.setProperty('--bio-layer-color', group.color)
-        else swatch.classList.add('is-theme')
+        const swatch = makeLayerSwatch(doc, ui, group.color ?? '', group.name ?? group.id)
         const arrow = doc.createElement('span')
         arrow.className = 'bio-browser-layer-count'
         setText(arrow, collapsed ? '▸' : '▾')
@@ -1446,20 +1464,40 @@ export function createGeoBrowserPanel(session, options = {}) {
       function renderModelTab(state) {
         const toolbar = doc.createElement('div')
         toolbar.className = 'bio-browser-toolbar'
-        const searchInput = doc.createElement('input')
-        searchInput.type = 'search'
-        searchInput.className = 'bio-browser-search'
-        searchInput.placeholder = '搜索 id / 名称 / 类型'
-        searchInput.value = search
+        const searchBox =
+          ui !== null && typeof ui.SearchBox === 'function'
+            ? ui.SearchBox({
+                value: search,
+                placeholder: '搜索 id / 名称 / 类型',
+                ariaLabel: '搜索对象',
+                onInput: (value) => {
+                  search = value
+                  searchCaret = searchInput.selectionStart ?? value.length
+                  modelLimit = MODEL_PAGE_SIZE
+                  anchorId = null
+                  render()
+                },
+              })
+            : null
+        const searchInput =
+          searchBox !== null
+            ? searchBox.input
+            : doc.createElement('input')
+        if (searchBox === null) {
+          searchInput.type = 'search'
+          searchInput.className = 'bio-browser-search'
+          searchInput.placeholder = '搜索 id / 名称 / 类型'
+          searchInput.value = search
+          searchInput.addEventListener('input', () => {
+            search = searchInput.value
+            searchCaret = searchInput.selectionStart ?? search.length
+            modelLimit = MODEL_PAGE_SIZE
+            anchorId = null
+            render()
+          })
+        }
         searchInput.setAttribute('data-role', 'browser-search')
         searchInput.setAttribute('aria-label', '搜索对象')
-        searchInput.addEventListener('input', () => {
-          search = searchInput.value
-          searchCaret = searchInput.selectionStart ?? search.length
-          modelLimit = MODEL_PAGE_SIZE
-          anchorId = null
-          render()
-        })
         searchInput.addEventListener('focus', () => {
           searchFocused = true
         })
@@ -1511,7 +1549,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         const countEl = doc.createElement('span')
         countEl.className = 'bio-browser-count'
         countEl.setAttribute('data-role', 'browser-count')
-        toolbar.append(searchInput, visibilitySelect, lockedSelect, countEl)
+        toolbar.append(searchBox !== null ? searchBox.element : searchInput, visibilitySelect, lockedSelect, countEl)
 
         const objects = filterBrowserObjects(state.document, {
           search,
@@ -1922,13 +1960,7 @@ export function createGeoBrowserPanel(session, options = {}) {
         selectButton.type = 'button'
         selectButton.className = 'bio-geo-layer-select'
         selectButton.title = '选中图层及其对象'
-        const swatch = doc.createElement('span')
-        swatch.className = 'bio-geo-layer-swatch'
-        if (typeof layer.color === 'string' && layer.color !== '') {
-          swatch.style.setProperty('--bio-layer-color', layer.color)
-        } else {
-          swatch.classList.add('is-theme')
-        }
+        const swatch = makeLayerSwatch(doc, ui, typeof layer.color === 'string' ? layer.color : '', layer.name ?? layer.id)
         const name = doc.createElement('span')
         name.className = 'bio-geo-layer-name'
         setText(name, layer.name)

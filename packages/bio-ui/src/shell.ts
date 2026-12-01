@@ -33,6 +33,8 @@ import { RegionRegistry } from './regions.ts'
 import { PLATFORM_RIBBON_TABS, createRibbon } from './ribbon.ts'
 import type { RibbonCommand, RibbonTabSpec } from './ribbon.ts'
 import { SHELL_STYLES } from './styles.ts'
+import { TOAST_FADE_MS, TOAST_HOLD_MS, createToastHost } from './toast.ts'
+import type { ToastHost, ToastTone } from './toast.ts'
 import { injectStylesOnce } from './inject-styles.ts'
 import { applyStoredLocale, createLanguageSettingsSection } from './i18n.ts'
 import { createThemeService, createThemeSettingsSection } from './theme.ts'
@@ -44,6 +46,8 @@ import {
   Field,
   FormRow,
   IconButton,
+  NumberInput,
+  SearchBox,
   Section,
   Select,
   Spacer,
@@ -52,6 +56,11 @@ import {
   TextInput,
   Toolbar,
 } from './primitives.ts'
+import { ColorPalette, ColorSwatch } from './color-swatch.ts'
+import { EmptyState } from './empty-state.ts'
+import { createMenu } from './menu.ts'
+import { attachTooltip } from './tooltip.ts'
+import { createPopover } from './popover.ts'
 
 /**
  * UI 外壳：**只做四件事**——摆放槽位、管理标签、挂载/卸载面板、
@@ -238,6 +247,14 @@ const SETTINGS_CONTEXT: SettingsSectionContext = {
     FormRow,
     Toolbar,
     Spacer,
+    NumberInput,
+    SearchBox,
+    ColorSwatch,
+    ColorPalette,
+    EmptyState,
+    Tooltip: attachTooltip,
+    Menu: createMenu,
+    Popover: createPopover,
     // P155：设置分区也用统一消息对话框（替代 settings-sections.js 里的原生 confirm）。
     confirm: messageDialogApi.confirm,
     prompt: messageDialogApi.prompt,
@@ -253,11 +270,16 @@ const SETTINGS_CONTEXT: SettingsSectionContext = {
  * `RegionContribution`）——并行开发的其他插件按那份契约写即可。
  */
 /** 平台提示停留时长（ms）。契约下限 3800；用户要求再长一些，取 4200。 */
-export const PLATFORM_TOAST_HOLD_MS = 4200
+export const PLATFORM_TOAST_HOLD_MS = TOAST_HOLD_MS
 /** 平台提示淡出/移除等待（ms）：与 `.bio-toast` 的 0.24s 过渡一致。 */
-export const PLATFORM_TOAST_FADE_MS = 240
-/** 平台提示的严重程度（info 绿 / warn 黄 / error 红）。 */
-export type ToastKind = 'info' | 'warn' | 'error'
+export const PLATFORM_TOAST_FADE_MS = TOAST_FADE_MS
+/**
+ * 平台提示的严重程度。
+ *
+ * 与 `toast.ts` 的 `ToastTone` 同一套：P318 起插件可以传 `success`（明确的
+ * 成功回执），旧值 `info/warn/error` 的语义与配色不变。
+ */
+export type ToastKind = ToastTone
 
 export function createShell(options: ShellOptions): Shell {
   const root = options.root
@@ -736,8 +758,17 @@ export function createShell(options: ShellOptions): Shell {
   }
 
   // ── 提示浮层（外壳与功能区命令共用） ──────────────────────────
-  const toasts = h('div', 'bio-toasts')
-  root.append(toasts)
+  //
+  // P318：队列/位置/时长/语义色收进 `toast.ts` 的 `createToastHost`，外壳只
+  // 负责把它挂到根节点上并把 `notify` 指过去。结构视口/插件走同一个宿主时，
+  // 用户看到的提示位置与停留时长才真正一致（此前是各造一套）。
+  const toastHost: ToastHost = createToastHost({
+    doc,
+    holdMs: PLATFORM_TOAST_HOLD_MS,
+    fadeMs: PLATFORM_TOAST_FADE_MS,
+    position: 'top-center',
+  })
+  root.append(toastHost.element)
 
   /**
    * 弹一条提示。
@@ -745,20 +776,14 @@ export function createShell(options: ShellOptions): Shell {
    * 定义在功能区之前：`createRibbon` 的 `context.notify` 要指到这里，
    * 让"命令执行了"和状态栏/toast 是同一套反馈，而不是功能区自己写 console。
    *
-   * `kind` 决定语义色（`bio-toast-info/warn/error`，CSS 用 `--bio-ok` /
-   * `--bio-warn` / `--bio-error-text` token）：普通成功/信息绿、降级警告黄、
+   * `kind` 决定语义色（`bio-toast-info/success/warn/error`，CSS 用 `--bio-ok` /
+   * `--bio-warn` / `--bio-error-text` token）：普通信息绿、成功绿、降级警告黄、
    * 失败红。P160 用户反馈停留太短看不清，hold 从 2600ms 提到 4200ms。
    */
   const notify = (message: string, kind: ToastKind = 'info'): void => {
     // 插件是 JS，可能传旧值 / 拼错的值；未知 kind 一律按 info，不能落出一个
-    // 没有 CSS 规则的 `.bio-toast-fatal`（看起来像没上色）。
-    const resolvedKind = kind === 'warn' || kind === 'error' ? kind : 'info'
-    const toast = h('div', `bio-toast bio-toast-${resolvedKind}`, message)
-    toasts.append(toast)
-    setTimeout(() => {
-      toast.classList.add('is-leaving')
-      setTimeout(() => toast.remove(), PLATFORM_TOAST_FADE_MS)
-    }, PLATFORM_TOAST_HOLD_MS)
+    // 没有 CSS 规则的 `.bio-toast-fatal`（看起来像没上色）。归一化在宿主里做。
+    toastHost.show(message, kind)
   }
 
   // ── 功能区（通宽，三栏之上） ──────────────────────────────────
@@ -2269,6 +2294,9 @@ export function createShell(options: ShellOptions): Shell {
       // 状态项按钮挂在即将清空的根节点上：清掉注册表，注销句柄之后调用
       // 不会把一个已不存在的按钮当成"还在"。
       statusItemEntries.clear()
+      // 提示宿主的计时器挂在模块级定时器上：先销毁，避免外壳拆掉后回调
+      // 再碰已移除的节点（root.textContent = '' 不会清掉定时器）。
+      toastHost.destroy()
       root.textContent = ''
       disposeStyles?.()
       disposeDockStyles?.()
