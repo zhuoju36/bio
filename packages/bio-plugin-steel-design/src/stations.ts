@@ -124,6 +124,16 @@ export function emptyDistributedLoad(): DistributedLineLoad {
 export interface CombinationLoadResult {
   readonly load: DistributedLineLoad
   readonly warnings: readonly string[]
+  /**
+   * 该组合的语义不支持"沿杆长还原线荷载"时的可操作原因。
+   *
+   * 只有 `linear-add` 能这么做：端力按组合系数线性叠加时，跨间分布荷载也按
+   * 同一组系数线性叠加，两者才同属一个平衡状态。`envelope` / `absolute-add`
+   * 是**逐分量**对结果取绝对值/包络（且 envelope 在 CaseResult 里只有单支），
+   * 不存在与这份端力自洽的单一荷载场。给 `failure` 让设计站显式跳过该组合，
+   * 而不是把线荷载也线性累加出一条"看起来闭合"的假曲线。
+   */
+  readonly failure?: string
 }
 
 /**
@@ -131,6 +141,11 @@ export interface CombinationLoadResult {
  *
  * 只接受派生层支持的三种方向：`local-x/y/z` 与 `gravity`（`global-*` 在
  * `bio-struct-model` 派生期就被拒绝，这里再挡一次并给原因）。
+ *
+ * **只对 `linear-add` 组合求和**：`envelope` / `absolute-add` / `srss` 的
+ * 组合语义是逐分量绝对值 / 包络 / 平方和，线荷载若直接线性累加，会与求解器
+ * 给出的端力不属于同一个平衡状态。这类组合返回 {@link CombinationLoadResult.failure}，
+ * 由设计站显式跳过该组合（不近似、不静默降级）。
  *
  * @param axes 该单元的 `frameAxes`（i→j）；`gravity` 需要它做三维投影。
  */
@@ -148,6 +163,27 @@ export function combinationLineLoads(
     return {
       load: emptyDistributedLoad(),
       warnings: [`组合 ${JSON.stringify(combinationName)} 不在文档 loadCombinations 里；按无线荷载处理`],
+    }
+  }
+  const kind = combination.kind ?? 'linear-add'
+  if (kind !== 'linear-add') {
+    const reason =
+      kind === 'envelope'
+        ? 'envelope 组合在分析结果里按分量取绝对值最大的单支（不是完整 ± 包络），' +
+          '端力的每个分量可能来自不同工况，不存在与这份端力自洽的单一跨间线荷载场'
+        : kind === 'absolute-add'
+          ? 'absolute-add 组合逐分量把各工况结果取绝对值后相加，线荷载按系数直接相加' +
+            '不再等于端力所对应的荷载状态'
+          : kind === 'srss'
+            ? 'srss 组合是 √ΣR² 的频域组合，不能落到静力端力/线荷载上'
+            : `组合种类 ${kind} 没有可用的线荷载还原语义`
+    return {
+      load: emptyDistributedLoad(),
+      warnings,
+      failure:
+        `组合 ${JSON.stringify(combinationName)} 的种类是 ${kind}：${reason}。` +
+        '钢结构设计站要沿杆长按平衡方程积分内力，不能把非线性的组合结果当线性组合' +
+        '直接累加线荷载。请改用 linear-add 组合，或对每个分项组合分别设计。',
     }
   }
   let qx1 = 0

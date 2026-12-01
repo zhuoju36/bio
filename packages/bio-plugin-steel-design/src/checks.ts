@@ -126,9 +126,49 @@ function makeResult(options: {
   readonly dcLimit: number
   readonly inputs: Readonly<Record<string, unknown>>
   readonly reasonWhenOver?: string
+  /**
+   * 承载力 ≤ 0 时的处置：缺省 `skip`（公式失效、无法给出有意义 D/C）。
+   *
+   * 抗震构造宽厚比必须传 `fail`：限值 `(β − η·ρ)·εk ≤ 0` 不是"算不出来"，
+   * 而是**这条构造要求已经无法满足**（轴压比超出公式适用范围）。跳过会让
+   * 一条构造强条静默消失，构件看起来仍然通过。
+   */
+  readonly capacityNonPositive?: 'skip' | 'fail'
+  /** `capacity ≤ 0` 转 fail 时的可操作原因（不传则用通用文案）。 */
+  readonly reasonWhenCapacityNonPositive?: string
 }): SteelCheckResult {
   const { demand, capacity, dcLimit } = options
-  if (!Number.isFinite(demand) || !Number.isFinite(capacity) || capacity <= 0) {
+  if (!Number.isFinite(demand)) {
+    return {
+      id: options.id,
+      label: options.label,
+      provision: options.provision,
+      mandatory: options.mandatory,
+      status: 'skipped',
+      dc: null,
+      inputs: options.inputs,
+      reason: `需求不是有限数（需求 ${String(demand)}）：规范公式无法给出有意义的 D/C，跳过而不是补 0。`,
+    }
+  }
+  if (!Number.isFinite(capacity) || capacity <= 0) {
+    if (options.capacityNonPositive === 'fail' && capacity <= 0) {
+      return {
+        id: options.id,
+        label: options.label,
+        provision: options.provision,
+        mandatory: options.mandatory,
+        status: 'fail',
+        // 有限的大数而不是 Infinity：Infinity 经 JSON 会变成 null，界面/报告
+        // 会把"明确不满足"退化成"没有 D/C"，这里必须保住它参与控制项比较。
+        dc: Number.MAX_VALUE,
+        demand,
+        capacity,
+        inputs: options.inputs,
+        reason:
+          options.reasonWhenCapacityNonPositive ??
+          `承载力 ${String(capacity)} ≤ 0：规范限值已无法满足，判 fail 而不是跳过。`,
+      }
+    }
     return {
       id: options.id,
       label: options.label,
@@ -591,6 +631,70 @@ export function axialLocalStabilityCheck(context: CheckContext): SteelCheckResul
   })
 }
 
+/**
+ * 翼缘 / 腹板抗震宽厚比：**分别判定**，取控制者写进一条结果。
+ *
+ * 为什么要分别算而不是先比 `flangeDc >= webDc` 再取：
+ *  - 腹板限值 `(β − η·ρ)·εk` 随轴压比 ρ 减小，ρ 足够大时会变成 **0 或负数**；
+ *    旧实现把 `web / webLimit` 先算出负数，再与正的 `flangeDc` 比较，
+ *    于是"腹板必然不满足"被当成"翼缘控制、腹板通过"静默放行。
+ *  - 分别判定后，任一部分超限即 fail；`inputs` 同时保留 `flangeDc`/`webDc`
+ *    与两部分各自的超限标记，报告可复核，不是只留一个"控制项"。
+ *
+ * 限值 ≤ 0 交给 {@link makeResult} 的 `capacityNonPositive: 'fail'`：构造要求
+ * 无法满足是 fail，不是 skipped。
+ */
+function flangeWebSeismicWidthThickness(options: {
+  readonly context: CheckContext
+  readonly label: string
+  readonly flangePart: string
+  readonly webPart: string
+  readonly flange: number
+  readonly web: number
+  readonly flangeLimit: number
+  readonly webLimit: number
+  readonly inputs: Readonly<Record<string, unknown>>
+  readonly capacityReason: string
+}): SteelCheckResult {
+  const { context, flange, web, flangeLimit, webLimit } = options
+  const { member } = context
+  // 限值 ≤ 0 时 D/C 记为 MAX_VALUE（有限大数）：Infinity 经 JSON 变 null，
+  // 会让报告里"明确不满足"退化成"没有 D/C"。
+  const flangeDc = flangeLimit > 0 ? flange / flangeLimit : Number.MAX_VALUE
+  const webDc = webLimit > 0 ? web / webLimit : Number.MAX_VALUE
+  const webGoverns = webDc >= flangeDc
+  const governingPart = webGoverns ? options.webPart : options.flangePart
+  const demand = webGoverns ? web : flange
+  const capacity = webGoverns ? webLimit : flangeLimit
+  const flangeOver = flangeDc > member.dcLimit
+  const webOver = webDc > member.dcLimit
+  const overParts = [flangeOver ? options.flangePart : undefined, webOver ? options.webPart : undefined]
+    .filter((part): part is string => part !== undefined)
+    .join('、')
+  return makeResult({
+    id: 'gb50011-2010.8.3.2',
+    label: options.label,
+    provision: 'GB 50011-2010 8.3.2 / JGJ 99-2015 7.4.1',
+    mandatory: ['GB 55002-2021 9.0.3'],
+    demand,
+    capacity,
+    dcLimit: member.dcLimit,
+    inputs: {
+      ...options.inputs,
+      governingRatio: governingPart,
+      flangeDc,
+      webDc,
+      flangeOver,
+      webOver,
+    },
+    reasonWhenOver:
+      `${overParts || governingPart} 超过 ${member.seismicGrade} 的限值` +
+      '（GB 50011-2010 表 8.3.2 / JGJ 99-2015 表 7.4.1）。',
+    capacityNonPositive: 'fail',
+    reasonWhenCapacityNonPositive: options.capacityReason,
+  })
+}
+
 /** 抗震构造宽厚比（GB 50011-2010 8.3.2 / JGJ 99-2015 7.4.1）。 */
 export function seismicWidthThicknessCheck(context: CheckContext): SteelCheckResult | undefined {
   const { member, forces, combination } = context
@@ -623,6 +727,10 @@ export function seismicWidthThicknessCheck(context: CheckContext): SteelCheckRes
       reasonWhenOver:
         `圆管 D/t = ${ratio.toFixed(2)} 超过 ${member.seismicGrade} 的限值 ${limit.toFixed(2)}` +
         '（GB 50011-2010 表 8.3.2 / JGJ 99-2015 表 7.4.1）。',
+      capacityNonPositive: 'fail',
+      reasonWhenCapacityNonPositive:
+        `圆管径厚比限值 ${limit.toFixed(2)} ≤ 0（εk=${epsilon.toFixed(3)}）：` +
+        '抗震构造要求已无法满足，按 fail 处理而不是跳过。',
     })
   }
   if (isColumn) {
@@ -634,26 +742,23 @@ export function seismicWidthThicknessCheck(context: CheckContext): SteelCheckRes
       const web = member.section.webRatio ?? 0
       const flangeLimit = hFlange[gradeIndex]! * epsilon
       const webLimit = hWeb[gradeIndex]! * epsilon
-      const flangeDc = flange / flangeLimit
-      const webDc = web / webLimit
-      const useFlange = flangeDc >= webDc
-      return makeResult({
-        id: 'gb50011-2010.8.3.2',
-        label: '抗震构造宽厚比（柱）',
-        provision: 'GB 50011-2010 8.3.2 / JGJ 99-2015 7.4.1',
-        mandatory: ['GB 55002-2021 9.0.3'],
-        demand: useFlange ? flange : web,
-        capacity: useFlange ? flangeLimit : webLimit,
-        dcLimit: member.dcLimit,
+      return flangeWebSeismicWidthThickness({
+        context,
+        label: '抗震构造宽厚比（H 柱）',
+        flangePart: 'H 柱翼缘 b/t',
+        webPart: 'H 柱腹板 h0/tw',
+        flange,
+        web,
+        flangeLimit,
+        webLimit,
         inputs: {
           ...inputs,
-          governingRatio: useFlange ? 'H 柱翼缘 b/t' : 'H 柱腹板 h0/tw',
           flangeLimit,
           webLimit,
         },
-        reasonWhenOver:
-          `${useFlange ? 'H 柱翼缘 b/t' : 'H 柱腹板 h0/tw'} 超过 ${member.seismicGrade} 的限值` +
-          '（GB 50011-2010 表 8.3.2 / JGJ 99-2015 表 7.4.1）。',
+        capacityReason:
+          `H 柱腹板 h0/tw 的限值 ${webLimit.toFixed(2)} ≤ 0（εk=${epsilon.toFixed(3)}）：` +
+          '抗震构造宽厚比公式给不出正限值，按不满足处理（fail），不是跳过。',
       })
     }
     const flange = member.section.flangeRatio ?? 0
@@ -670,6 +775,10 @@ export function seismicWidthThicknessCheck(context: CheckContext): SteelCheckRes
       dcLimit: member.dcLimit,
       inputs: { ...inputs, ratio: '箱形柱壁板 b/t（取翼缘/腹板较大者）', limit, flangeRatio: flange, webRatio: web },
       reasonWhenOver: `箱形柱壁板 b/t = ${demand.toFixed(2)} 超过限值 ${limit.toFixed(2)}。`,
+      capacityNonPositive: 'fail',
+      reasonWhenCapacityNonPositive:
+        `箱形柱壁板限值 ${limit.toFixed(2)} ≤ 0（εk=${epsilon.toFixed(3)}）：` +
+        '抗震构造要求已无法满足，按 fail 处理而不是跳过。',
     })
   }
   // 梁
@@ -686,50 +795,52 @@ export function seismicWidthThicknessCheck(context: CheckContext): SteelCheckRes
   if (member.shape === 'h') {
     const flange = member.section.flangeRatio ?? 0
     const flangeLimit = [9, 9, 10, 11][gradeIndex]! * epsilon
-    const flangeDc = flange / flangeLimit
-    const webDc = web / webLimit
-    const useFlange = flangeDc >= webDc
-    return makeResult({
-      id: 'gb50011-2010.8.3.2',
-      label: '抗震构造宽厚比（梁）',
-      provision: 'GB 50011-2010 8.3.2 / JGJ 99-2015 7.4.1',
-      mandatory: ['GB 55002-2021 9.0.3'],
-      demand: useFlange ? flange : web,
-      capacity: useFlange ? flangeLimit : webLimit,
-      dcLimit: member.dcLimit,
+    return flangeWebSeismicWidthThickness({
+      context,
+      label: '抗震构造宽厚比（H 梁）',
+      flangePart: 'H 梁翼缘 b/t',
+      webPart: 'H 梁腹板 h0/tw',
+      flange,
+      web,
+      flangeLimit,
+      webLimit,
       inputs: {
         ...inputs,
         axialRatioRho: rho,
-        governingRatio: useFlange ? 'H 梁翼缘 b/t' : 'H 梁腹板 h0/tw',
+        axialRatioLimit: `${base} − ${coefficient}·ρ`,
         flangeLimit,
         webLimit,
       },
-      reasonWhenOver:
-        `${useFlange ? 'H 梁翼缘 b/t' : 'H 梁腹板 h0/tw'} 超过 ${member.seismicGrade} 的限值` +
-        '（GB 50011-2010 表 8.3.2 / JGJ 99-2015 表 7.4.1）。',
+      capacityReason:
+        `H 梁腹板 h0/tw 的限值 (${base} − ${coefficient}·ρ)·εk = ${webLimit.toFixed(2)} ≤ 0` +
+        `（ρ=${rho.toFixed(4)}，εk=${epsilon.toFixed(3)}）：` +
+        '轴压比已超出 GB 50011-2010 表 8.3.2 公式的适用范围，抗震构造宽厚比无法满足，' +
+        '按 fail 处理（不是跳过）。请减小轴压比或改用更有利的截面。',
     })
   }
   const boxFlange = [30, 30, 32, 36][gradeIndex]! * epsilon
   const flange = member.section.flangeRatio ?? 0
-  const flangeDc = flange / boxFlange
-  const webDc = web / webLimit
-  const useFlange = flangeDc >= webDc
-  return makeResult({
-    id: 'gb50011-2010.8.3.2',
+  return flangeWebSeismicWidthThickness({
+    context,
     label: '抗震构造宽厚比（箱形梁）',
-    provision: 'GB 50011-2010 8.3.2 / JGJ 99-2015 7.4.1',
-    mandatory: ['GB 55002-2021 9.0.3'],
-    demand: useFlange ? flange : web,
-    capacity: useFlange ? boxFlange : webLimit,
-    dcLimit: member.dcLimit,
+    flangePart: '箱形梁翼缘 b/t',
+    webPart: '箱形梁腹板 h0/tw',
+    flange,
+    web,
+    flangeLimit: boxFlange,
+    webLimit,
     inputs: {
       ...inputs,
       axialRatioRho: rho,
-      governingRatio: useFlange ? '箱形梁翼缘 b/t' : '箱形梁腹板 h0/tw',
+      axialRatioLimit: `${base} − ${coefficient}·ρ`,
       flangeLimit: boxFlange,
       webLimit,
     },
-    reasonWhenOver: '箱形梁翼缘/腹板宽厚比超过抗震等级限值（GB 50011-2010 表 8.3.2）。',
+    capacityReason:
+      `箱形梁腹板 h0/tw 的限值 (${base} − ${coefficient}·ρ)·εk = ${webLimit.toFixed(2)} ≤ 0` +
+      `（ρ=${rho.toFixed(4)}，εk=${epsilon.toFixed(3)}）：` +
+      '轴压比已超出 GB 50011-2010 表 8.3.2 公式的适用范围，抗震构造宽厚比无法满足，' +
+      '按 fail 处理（不是跳过）。请减小轴压比或改用更有利的截面。',
   })
 }
 
