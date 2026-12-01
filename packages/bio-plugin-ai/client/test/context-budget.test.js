@@ -284,3 +284,61 @@ test('DSH：isContextOverflowError 与实测 token/KV-Cache 用量统计', () =>
   })
   assert.equal(highTokenUsage.recommendCompact, true, '实测 promptTokens 达软上限时建议 /compact')
 })
+
+/* ───────────────────── P323：精确丢弃计数 / 大文本裁剪 ───────────────────── */
+
+test('P323 codePointLength / truncateText：代理对按 code point 切，不产生半个字符', () => {
+  const emoji = '😀' // 代理对，length 2 / code point 1
+  assert.equal(codePointLength(emoji), 1)
+  assert.equal(codePointLength(`${emoji}ab`), 3)
+  assert.equal(codePointLength('中文abc'), 5)
+
+  const trimmed = truncateText(`${'头'.repeat(10)}${emoji}${'尾'.repeat(10)}`, {
+    thresholdChars: 5,
+    headChars: 2,
+    tailChars: 2,
+  })
+  assert.equal(trimmed.truncated, true)
+  assert.equal(trimmed.text.startsWith('头头'), true)
+  assert.equal(trimmed.text.endsWith('尾尾'), true)
+  // 头/尾都不能切出孤立代理项（否则 JSON/终端里会出现坏字符）。
+  assert.equal(/[\uD800-\uDBFF]$/.test(trimmed.text), false)
+  assert.equal(/^[\uDC00-\uDFFF]/.test(trimmed.text), false)
+})
+
+test('P323 droppedMessages：按原始前缀精确计数（不被畸形消息 / 工具裁剪影响）', () => {
+  const messages = [
+    { role: 'user', content: `旧一轮 ${'x'.repeat(30000)}` },
+    { role: 'assistant', content: '旧一轮完成' },
+    { role: 'user', content: '保留一轮' },
+    // 被 modelHistoryOf 过滤掉的畸形 assistant：既不在 kept（保留轮里），
+    // 也不属于“被轮次省略”的前缀。长度差会把它算进去，精确计数不能算。
+    { role: 'assistant', content: '', tool_calls: [] },
+    { role: 'assistant', content: '保留完成' },
+    { role: 'user', content: '最后一轮' },
+    { role: 'assistant', content: '最后一轮完成' },
+  ]
+  const compacted = compactHistory(messages)
+  assert.equal(compacted.status, 'compacted')
+  assert.equal(compacted.droppedTurns, 1)
+  // 旧一轮的 user + assistant 两条被省略；畸形消息在被省略轮次之后（保留轮里），
+  // 本就不在 kept 中，但也不属于“被省略的原始前缀”。
+  assert.equal(compacted.droppedMessages, 2)
+  assert.equal(compacted.beforeMessages, 7)
+  assert.ok(compacted.messages.length < compacted.beforeMessages)
+
+  // 畸形消息位于被省略轮次之前时，它属于被丢弃前缀，计数要包含。
+  const leadingMalformed = [
+    { role: 'assistant', content: '', tool_calls: [] },
+    { role: 'user', content: `旧一轮 ${'x'.repeat(30000)}` },
+    { role: 'assistant', content: '旧一轮完成' },
+    { role: 'user', content: '保留一轮' },
+    { role: 'assistant', content: '保留完成' },
+    { role: 'user', content: '最后一轮' },
+    { role: 'assistant', content: '最后一轮完成' },
+  ]
+  const second = compactHistory(leadingMalformed)
+  assert.equal(second.status, 'compacted')
+  assert.equal(second.droppedTurns, 1)
+  assert.equal(second.droppedMessages, 3, '前缀里的畸形消息也属于被省略的原始消息')
+})

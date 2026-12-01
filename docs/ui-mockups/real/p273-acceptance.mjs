@@ -290,6 +290,16 @@ try {
 
   await openAi()
   await wait(300)
+  // 「处理中」只存在于工具执行到下一步模型调用之间，轮询很容易错过。
+  // 用 MutationObserver 记录状态行出现过的所有文本，断言"曾经显示过"。
+  await page.evaluate(() => {
+    const element = document.querySelector('.bio-ai-status')
+    if (element === null) return
+    globalThis.__aiStatusLog = [element.textContent ?? '']
+    new MutationObserver(() => {
+      globalThis.__aiStatusLog.push(element.textContent ?? '')
+    }).observe(element, { childList: true, subtree: true, characterData: true })
+  })
 
   /* ───────── ① 初始状态 ───────── */
   let doc = await docState()
@@ -321,8 +331,20 @@ try {
   await aiInput().click()
   await aiInput().fill('创建两个点')
   await aiInput().press('Enter')
-  await waitUntil(async () => (await statusText()).includes('处理中'), '工具执行中状态「处理中」', 20000)
-  expect((await statusText()).includes('处理中'), '运行中只显示「处理中」，不画工具卡')
+  await waitUntil(
+    async () =>
+      await page.evaluate(() =>
+        (globalThis.__aiStatusLog ?? []).some((text) => String(text).includes('处理中')),
+      ),
+    '工具执行中状态「处理中」',
+    20000,
+  )
+  expect(
+    await page.evaluate(() =>
+      (globalThis.__aiStatusLog ?? []).some((text) => String(text).includes('处理中')),
+    ),
+    '运行中显示过「处理中」，不画工具卡',
+  )
   await waitUntil(async () => (await summaryText()) !== null, '第一轮摘要出现')
   await wait(250)
   modelState.delayFinalMs = 0
@@ -466,12 +488,11 @@ try {
     (message) => message.role === 'user' && String(message.content ?? '').includes('【动态上下文】'),
   )
   const tailText = String(tailMessage?.content ?? '')
-  // 领域段本身会*提到*「【动态上下文】」这个词（告诉模型去读它），所以不能
-  // 只按短语判；要判的是动态上下文**区块**（`【动态上下文】\n<untrusted_context>`）
-  // 没有进入静态 system 前缀。
+  // 静态领域提示里本来就有「每次回答前先读【动态上下文】」这句规则文本；
+  // 要断言的是**注入的数据块**不在静态前缀里（【动态上下文】+ untrusted 区块）。
   expect(
     !/【动态上下文】\s*<untrusted_context>/.test(systemText),
-    'KV-Cache 优化：动态上下文不写进静态系统提示前缀',
+    'KV-Cache 优化：动态上下文数据块不写进静态系统提示前缀',
   )
   if (previousRequest) {
     expect(

@@ -218,6 +218,27 @@ export function createSessionRuntime(options = {}) {
   let abort = null
   let stopRequested = false
   let activeRun = null
+  /**
+   * P323 并发互斥：
+   * - `planExecutionLock`：批准 / 恢复计划从「服务端审批」到「DAG 跑完」只允许
+   *   一个入口持有；双击批准不会并起两个执行器（两个执行器会各自建 scheduler、
+   *   同时写文档）。
+   * - `compactionLock`：`compactAsync` 等待语义摘要期间持锁；新的 turn 在
+   *   `waitForCompaction` 处等待，避免摘要回来时把新 turn 的历史覆盖掉。
+   */
+  let planExecutionLock = false
+  let compactionLock = null
+
+  /** 等当前压缩落盘（没有压缩时立即返回；压缩失败也不阻塞对话）。 */
+  const waitForCompaction = async () => {
+    const lock = compactionLock
+    if (lock === null) return
+    try {
+      await lock.promise
+    } catch {
+      // 压缩失败已经自己 emit；对话继续，不能让历史被永久锁住
+    }
+  }
   /** 尚未完成的会话事件写入（whenSettled 等它）。 */
   const pendingAppends = new Set()
 
@@ -786,6 +807,43 @@ export function createSessionRuntime(options = {}) {
     return steers.map((item) => item.content)
   }
 
+  /**
+   * 轮末文档记账（主会话 turn 与计划执行共用）。
+   *
+   * P323：`executePlan` 的写发生在角色 turn 里，原来只有主会话 turn 会记
+   * `turnDocBefore` / `lastTurnUndo`，所以计划执行完无法轮级撤销。把 diff、
+   * undo 深度与 `lastTurnUndo` 收成一处，两个入口用同一套口径：深度差为准，
+   * 深度读不到时才退回 write_audit 的累计步数。
+   *
+   * @param turnId 这次记账归属的 turn id（撤销按钮按它绑定，过期就拒绝）
+   */
+  const recordTurnAccounting = (turnId) => {
+    const docAfter = documentSnapshotNow()
+    const diff = diffDocumentSnapshots(state.turnDocBefore, docAfter)
+    state.lastDiff = diff
+    const summary = formatDiffSummary(diff)
+    const changed = diff?.changed ?? 0
+    const beforeDepth = state.turnDocBefore?.history?.depth ?? null
+    const afterDepth = docAfter?.history?.depth ?? null
+    const depthDelta =
+      beforeDepth !== null && afterDepth !== null && afterDepth > beforeDepth
+        ? afterDepth - beforeDepth
+        : 0
+    const undoSteps = depthDelta > 0 ? depthDelta : state.turnAuditUndoSteps
+    const canUndoTurn = undoSteps > 0 && canUndoDocument(documentSourceNow(), toolsNow())
+    state.lastTurnUndo =
+      undoSteps > 0
+        ? {
+            turnId,
+            beforeDepth,
+            afterDepth,
+            steps: undoSteps,
+            undone: false,
+          }
+        : null
+    return { diff, summary, changed, undoSteps, canUndoTurn }
+  }
+
   /** turn 收尾：历史、事件、消息同步，然后自动发 followup。 */
   const finishTurn = (turnId, result, text) => {
     // 旧的 turn 收尾迟到（例如停止后新 turn 已经开跑）：丢掉它的状态写入，
@@ -811,29 +869,8 @@ export function createSessionRuntime(options = {}) {
       }
     }
     // 轮末 diff：只按对象类型给数量，不贴工具 JSON、不贴坐标。
-    const docAfter = documentSnapshotNow()
-    const diff = diffDocumentSnapshots(state.turnDocBefore, docAfter)
-    state.lastDiff = diff
-    const summary = formatDiffSummary(diff)
-    const changed = diff?.changed ?? 0
-    const beforeDepth = state.turnDocBefore?.history?.depth ?? null
-    const afterDepth = docAfter?.history?.depth ?? null
-    const depthDelta =
-      beforeDepth !== null && afterDepth !== null && afterDepth > beforeDepth
-        ? afterDepth - beforeDepth
-        : 0
-    const undoSteps = depthDelta > 0 ? depthDelta : state.turnAuditUndoSteps
-    const canUndoTurn = undoSteps > 0 && canUndoDocument(documentSourceNow(), toolsNow())
-    state.lastTurnUndo =
-      undoSteps > 0
-        ? {
-            turnId,
-            beforeDepth,
-            afterDepth,
-            steps: undoSteps,
-            undone: false,
-          }
-        : null
+    const accounting = recordTurnAccounting(turnId)
+    const { diff, summary, changed, undoSteps, canUndoTurn } = accounting
     if (changed > 0) {
       emit({
         type: 'turn_summary',
@@ -941,12 +978,17 @@ export function createSessionRuntime(options = {}) {
 
   /** 开一轮普通对话。 */
   const startTurn = async (text, options = {}) => {
+    // P323：压缩正在等语义摘要时先等它落盘，避免新 turn 的写入被压缩结果覆盖。
+    await waitForCompaction()
     if (state.status === 'running') {
       return { status: 'busy' }
     }
     state.turnWrites = 0
     stopRequested = false
-    abort = new AbortController()
+    // 每次 turn 自己的 controller：followup 在上一轮 `finally` 里启动时，
+    // 上一轮不能再把 global `abort` 清空（否则 followup 期间 /stop 失去信号）。
+    const controller = new AbortController()
+    abort = controller
     setStatus('running')
     const promise = runCaptainTurn(text)
     activeRun = promise
@@ -954,7 +996,7 @@ export function createSessionRuntime(options = {}) {
       return await promise
     } finally {
       if (activeRun === promise) activeRun = null
-      abort = null
+      if (abort === controller) abort = null
     }
   }
 
@@ -967,10 +1009,14 @@ export function createSessionRuntime(options = {}) {
    * 两者只差交给 planner 的用户消息，其余状态机完全一样，分成两份实现迟早漂移。
    */
   const runPlannerTurn = async ({ userMessage, text }) => {
+    // 与普通 turn 同一条压缩互斥：压缩落盘前不重建历史/提示。
+    await waitForCompaction()
+    if (state.status === 'running') return { status: 'busy' }
     stopRequested = false
     state.turnWrites = 0
     state.planSteps = 0
-    abort = new AbortController()
+    const controller = new AbortController()
+    abort = controller
     setStatus('running')
     state.mode = 'plan'
     state.planMode = false
@@ -1040,7 +1086,7 @@ export function createSessionRuntime(options = {}) {
         return { status: 'error', error: messageOf(error) }
       } finally {
         if (activeRun === promise) activeRun = null
-        abort = null
+        if (abort === controller) abort = null
       }
     })()
     activeRun = promise
@@ -1050,6 +1096,7 @@ export function createSessionRuntime(options = {}) {
   /** 计划模式：planner 只读产出计划 → 服务端 propose → reviewer 复核。 */
   const requestPlan = async (text) => {
     if (state.status === 'running') return { status: 'busy' }
+    if (planExecutionLock) return { status: 'busy', reason: 'plan-approval' }
     return runPlannerTurn({
       userMessage: buildPlanUserMessage(text, toolCatalog(toolsNow())),
       text,
@@ -1064,6 +1111,9 @@ export function createSessionRuntime(options = {}) {
    */
   const revisePlan = async () => {
     if (state.status === 'running') return { status: 'busy', ok: false, error: '当前仍在运行，先停止再重生成计划。' }
+    if (planExecutionLock) {
+      return { status: 'busy', ok: false, error: '计划正在批准/执行，等这一轮结束再重生成。' }
+    }
     if (state.plan === null || state.planStatus !== 'returned') {
       return { status: 'idle', ok: false, error: '只有已退回的计划才能按原因重生成。' }
     }
@@ -1108,6 +1158,11 @@ export function createSessionRuntime(options = {}) {
   /** 批准计划并开始执行（面板传入编辑后的计划）。 */
   const approvePlan = async (editedPlan) => {
     if (state.status === 'running') return { ok: false, error: '当前仍在运行，先停止再批准计划。' }
+    // P323：批准 + DAG 执行是一个互斥入口。双击/连点批准时，第二个请求在
+    // 任何 await 之前就被这里挡住，不会各自建一个 scheduler 并起两个执行器。
+    if (planExecutionLock) {
+      return { ok: false, error: '计划正在批准或执行中，请等这一轮结束。' }
+    }
     // 面板编辑也可能写成模型侧下划线工具名（用户是从模型回复里抄的）：
     // 批准前按工具表反解成真实名，再交给权威校验。
     const catalog = toolCatalog(toolsNow())
@@ -1117,40 +1172,56 @@ export function createSessionRuntime(options = {}) {
       emit({ type: 'plan_invalid', issues: validation.issues, error: '计划没有通过校验' })
       return { ok: false, issues: validation.issues }
     }
-    if (session !== null) {
-      const proposed = await session.plan('propose', {
-        plan,
-        availableTools: toolCatalog(toolsNow()),
-      })
-      if (proposed === null || proposed.ok !== true) {
-        emit({ type: 'plan_invalid', issues: proposed?.issues ?? [], error: proposed?.error ?? '计划提交失败' })
-        return { ok: false, issues: proposed?.issues ?? [] }
-      }
-      const approved = await session.plan('approve', { availableTools: toolCatalog(toolsNow()) })
-      if (approved === null || approved.ok !== true) {
-        emit({ type: 'plan_invalid', issues: approved?.issues ?? [], error: approved?.error ?? '计划批准失败' })
-        return { ok: false, issues: approved?.issues ?? [] }
-      }
-    }
-    state.plan = plan
-    state.planStatus = 'approved'
-    state.planReason = undefined
-    state.scheduler = createPlanScheduler(plan)
-    state.taskStatus = Object.fromEntries(plan.tasks.map((task) => [task.id, 'pending']))
-    emit({ type: 'plan_approved', plan })
-    append([{ type: 'subagent_message', role: 'captain', data: { from: 'captain', to: 'modeler', kind: 'plan_approved', summary: plan.goal } }])
-    stopRequested = false
-    state.turnWrites = 0
-    state.planSteps = 0
-    abort = new AbortController()
-    setStatus('running')
-    const promise = executePlan()
-    activeRun = promise
+    planExecutionLock = true
     try {
-      return await promise
+      // 压缩还在等摘要时不批准执行：先让压缩落盘，避免历史被覆盖。
+      await waitForCompaction()
+      if (state.status === 'running') {
+        return { ok: false, error: '当前仍在运行，先停止再批准计划。' }
+      }
+      stopRequested = false
+      state.turnWrites = 0
+      state.planSteps = 0
+      if (session !== null) {
+        const proposed = await session.plan('propose', {
+          plan,
+          availableTools: toolCatalog(toolsNow()),
+        })
+        if (stopRequested) return { ok: false, status: 'stopped', error: '已停止，计划未执行。' }
+        if (proposed === null || proposed.ok !== true) {
+          emit({ type: 'plan_invalid', issues: proposed?.issues ?? [], error: proposed?.error ?? '计划提交失败' })
+          return { ok: false, issues: proposed?.issues ?? [] }
+        }
+        const approved = await session.plan('approve', { availableTools: toolCatalog(toolsNow()) })
+        if (stopRequested) return { ok: false, status: 'stopped', error: '已停止，计划未执行。' }
+        if (approved === null || approved.ok !== true) {
+          emit({ type: 'plan_invalid', issues: approved?.issues ?? [], error: approved?.error ?? '计划批准失败' })
+          return { ok: false, issues: approved?.issues ?? [] }
+        }
+      }
+      if (stopRequested) {
+        return { ok: false, status: 'stopped', error: '已停止，计划未执行。' }
+      }
+      state.plan = plan
+      state.planStatus = 'approved'
+      state.planReason = undefined
+      state.scheduler = createPlanScheduler(plan)
+      state.taskStatus = Object.fromEntries(plan.tasks.map((task) => [task.id, 'pending']))
+      emit({ type: 'plan_approved', plan })
+      append([{ type: 'subagent_message', role: 'captain', data: { from: 'captain', to: 'modeler', kind: 'plan_approved', summary: plan.goal } }])
+      const controller = new AbortController()
+      abort = controller
+      setStatus('running')
+      const promise = executePlan()
+      activeRun = promise
+      try {
+        return await promise
+      } finally {
+        if (activeRun === promise) activeRun = null
+        if (abort === controller) abort = null
+      }
     } finally {
-      if (activeRun === promise) activeRun = null
-      abort = null
+      planExecutionLock = false
     }
   }
 
@@ -1184,6 +1255,15 @@ export function createSessionRuntime(options = {}) {
     const plan = state.plan
     if (plan === null || state.scheduler === null) return { ok: false, error: '没有可执行的计划' }
     const scheduler = state.scheduler
+    /**
+     * P323：计划执行也按“一轮”记账。批准/恢复计划时写操作发生在角色 turn 里，
+     * 原来没有 turn 级基线，执行完没有 `lastTurnUndo`，也就没有撤销按钮。
+     * turnId 由这里分配，面板按钮与 `undoLastTurn(turnId)` 按它校验过期。
+     */
+    const planTurnId = `plan-${++state.turnSeq}`
+    state.turnDocBefore = documentSnapshotNow()
+    state.undoAudit = { checked: 0, missing: 0 }
+    state.turnAuditUndoSteps = 0
     const startedAt = now()
     const completed = new Set()
     for (const [taskId, status] of Object.entries(state.taskStatus)) {
@@ -1276,6 +1356,21 @@ export function createSessionRuntime(options = {}) {
       return { ok: false, status: 'paused', reason }
     } finally {
       setStatus('idle')
+      // 计划执行收尾：与主会话 turn 用同一套 diff/undo 记账，写完文档后
+      // 面板仍能“一键撤销本轮”。停止/暂停时也记已有写入（不谎报 0）。
+      const accounting = recordTurnAccounting(planTurnId)
+      if (accounting.changed > 0) {
+        emit({
+          type: 'turn_summary',
+          turnId: planTurnId,
+          text: accounting.summary,
+          changed: accounting.changed,
+          counts: countsOfDiff(accounting.diff),
+          undoSteps: accounting.undoSteps,
+          canUndoTurn: accounting.canUndoTurn,
+        })
+      }
+      state.turnDocBefore = null
     }
   }
 
@@ -1469,6 +1564,9 @@ export function createSessionRuntime(options = {}) {
       ])
       return { status: 'queued', item }
     }
+    // 计划正在审批 / DAG 执行时不再插一轮普通对话：否则两个执行器会同时
+    // 写文档，历史也会与计划摘要交错。调用方（面板）会把它当成忙提示。
+    if (planExecutionLock) return { status: 'busy', reason: 'plan-approval' }
     if (state.planMode) return requestPlan(content)
     return startTurn(content)
   }
@@ -1525,8 +1623,9 @@ export function createSessionRuntime(options = {}) {
       },
     ])
     syncMessages()
-    // 允许立即开始新 turn（输入框保持可用）
-    abort = null
+    // 允许立即开始新 turn（输入框保持可用）；但若等待期间已经有新 turn
+    // 启动，不能把它的 abort controller 清掉（否则 /stop 又失效）。
+    if (state.status !== 'running') abort = null
     return { status: 'stopped', text, writesApplied: writes }
   }
 
@@ -1534,27 +1633,41 @@ export function createSessionRuntime(options = {}) {
   const resumePlan = async () => {
     if (state.scheduler === null || state.plan === null) return { ok: false, error: '没有可恢复的计划' }
     if (state.status === 'running') return { ok: false, error: '当前仍在运行' }
-    if (session !== null) {
-      const resumed = await session.plan('resume')
-      if (resumed === null || resumed.ok !== true) {
-        return { ok: false, error: resumed?.error ?? '恢复失败（会话不可用）' }
-      }
+    // 与 approvePlan 共用同一个互斥：双击「继续」不会并起两个 DAG。
+    if (planExecutionLock) {
+      return { ok: false, error: '计划正在批准或执行中，请等这一轮结束。' }
     }
-    state.scheduler.resume()
-    state.planStatus = 'approved'
-    emit({ type: 'plan_resumed', plan: state.plan, tasks: state.taskStatus })
-    stopRequested = false
-    state.turnWrites = 0
-    state.planSteps = 0
-    abort = new AbortController()
-    setStatus('running')
-    const promise = executePlan()
-    activeRun = promise
+    planExecutionLock = true
     try {
-      return await promise
+      await waitForCompaction()
+      if (state.status === 'running') return { ok: false, error: '当前仍在运行' }
+      stopRequested = false
+      if (session !== null) {
+        const resumed = await session.plan('resume')
+        if (stopRequested) return { ok: false, status: 'stopped', error: '已停止，计划未恢复。' }
+        if (resumed === null || resumed.ok !== true) {
+          return { ok: false, error: resumed?.error ?? '恢复失败（会话不可用）' }
+        }
+      }
+      if (stopRequested) return { ok: false, status: 'stopped', error: '已停止，计划未恢复。' }
+      state.scheduler.resume()
+      state.planStatus = 'approved'
+      emit({ type: 'plan_resumed', plan: state.plan, tasks: state.taskStatus })
+      state.turnWrites = 0
+      state.planSteps = 0
+      const controller = new AbortController()
+      abort = controller
+      setStatus('running')
+      const promise = executePlan()
+      activeRun = promise
+      try {
+        return await promise
+      } finally {
+        if (activeRun === promise) activeRun = null
+        if (abort === controller) abort = null
+      }
     } finally {
-      if (activeRun === promise) activeRun = null
-      abort = null
+      planExecutionLock = false
     }
   }
 
@@ -1630,6 +1743,8 @@ export function createSessionRuntime(options = {}) {
    */
   const clearConversation = () => {
     if (state.status === 'running') return false
+    // 压缩在等语义摘要时清空，摘要回来会把旧历史写回来（等于复活已清空的会话）。
+    if (compactionLock !== null) return false
     state.history = []
     state.historySummary = ''
     state.lastUsage = null
@@ -1658,6 +1773,26 @@ export function createSessionRuntime(options = {}) {
   }
 
   /**
+   * 合并两段“历史压缩”摘要（P323）：旧摘要不因二次压缩而丢失。
+   *
+   * 同一段摘要重复出现时只保留一份；总长有上限，避免反复压缩把 system 提示
+   * 撑爆（确定性摘要本身通常只有几百字符，上限只是兜底）。
+   */
+  const HISTORY_SUMMARY_MAX_CHARS = 4000
+  const mergeHistorySummary = (previous, next) => {
+    const oldText = typeof previous === 'string' ? previous.trim() : ''
+    const newText = typeof next === 'string' ? next.trim() : ''
+    if (newText === '') return oldText
+    if (oldText === '') return newText
+    if (newText.includes(oldText)) return newText
+    if (oldText.includes(newText)) return oldText
+    const combined = `${oldText}\n${newText}`
+    return combined.length <= HISTORY_SUMMARY_MAX_CHARS
+      ? combined
+      : combined.slice(0, HISTORY_SUMMARY_MAX_CHARS)
+  }
+
+  /**
    * 用户主动压缩上下文（P311 `/compact`）。
    *
    * 复用 P273 的同一组预算与算法（`compactHistory` → 工具结果 8192 头/尾、
@@ -1673,20 +1808,22 @@ export function createSessionRuntime(options = {}) {
    */
   const applyCompactedResult = (result, summaryOverride) => {
     state.history = result.messages
-    const summaryText =
+    const freshSummary =
       typeof summaryOverride === 'string' && summaryOverride.trim() !== ''
         ? summaryOverride.trim()
         : typeof result.summary === 'string'
-          ? result.summary
+          ? result.summary.trim()
           : ''
-    if (summaryText !== '') {
-      state.historySummary = summaryText
-    }
+    // P323：二次压缩不能覆盖第一次的摘要。旧摘要描述的是更早被省略的轮次，
+    // 新摘要只描述这次新丢的轮次；用“保留旧的 + 追加新的”合并，模型才不会
+    // 只记得最近一次压缩、忘了更早的工程实体。
+    const mergedSummary = mergeHistorySummary(state.historySummary, freshSummary)
+    if (mergedSummary !== '') state.historySummary = mergedSummary
     // 会话快照跟着压缩：否则刷新后又会把完整对话恢复回来，等于没压。
     syncMessages()
     const usage = contextUsageNow()
     const { messages: _compactedMessages, ...summary } = result
-    const finalSummary = summaryText === '' ? result.summary : summaryText
+    const finalSummary = mergedSummary
     emit({ type: 'context_compacted', ...summary, summary: finalSummary, usage })
     emit({ type: 'context_usage', ...usage })
     append([
@@ -1707,6 +1844,7 @@ export function createSessionRuntime(options = {}) {
    */
   const compact = () => {
     if (state.status === 'running') return { status: 'busy' }
+    if (compactionLock !== null) return { status: 'busy', reason: 'compacting' }
     const result = compactHistory(state.history, {
       toolBudget: TOOL_RESULT_BUDGET,
       historyBudget: HISTORY_BUDGET,
@@ -1721,49 +1859,80 @@ export function createSessionRuntime(options = {}) {
    * 带可选 LLM 语义摘要回调的异步压缩（DSH `compaction-basic` 风格）：
    * 先按 P273 预算压缩，若提供了 `summarize` 回调且压缩成功，则异步请求语义摘要；
    * 回调失败或返回空串时自动退回包含工程实体引用的确定性摘要。
+   *
+   * P323 并发约定：
+   * - 从进入函数到摘要落盘持 `compactionLock`；第二个 `/compact` 直接返回
+   *   `busy`，不会两份结果互相覆盖；
+   * - 等待摘要期间新的 turn 会在 `waitForCompaction` 处等待，不会让新历史
+   *   被这份“基于旧历史算出来的”压缩结果覆盖；
+   * - 传给摘要回调的 `droppedMessages` 用 `compactHistory` 的精确计数，
+   *   不再用 `state.history.length - result.messages.length`（工具裁剪不删
+   *   消息、畸形消息会被过滤，数组长度差会切错前缀）。
    */
   const compactAsync = async (compactOptions = {}) => {
     if (state.status === 'running') return { status: 'busy' }
-    const result = compactHistory(state.history, {
-      toolBudget: TOOL_RESULT_BUDGET,
-      historyBudget: HISTORY_BUDGET,
-    })
-    if (result.status !== 'compacted') return result
-
-    let semanticSummary = ''
-    if (typeof compactOptions.summarize === 'function' && result.droppedTurns > 0) {
-      try {
-        const droppedCount = Math.max(0, state.history.length - result.messages.length)
-        const raw = await compactOptions.summarize({
-          droppedMessages: state.history.slice(0, droppedCount),
-          droppedTurns: result.droppedTurns,
-          deterministicSummary: result.summary,
-        })
-        if (typeof raw === 'string' && raw.trim() !== '') {
-          semanticSummary = `【历史压缩】${raw.trim().slice(0, 1000)}`
-        }
-      } catch {
-        // 摘要模型调用失败时静默退回确定性摘要，保证 /compact 本身成功
-      }
+    if (compactionLock !== null) {
+      return { status: 'busy', reason: 'compacting', message: '已有上下文压缩在进行，等它完成。' }
     }
-    return {
-      ...applyCompactedResult(result, semanticSummary),
-      semanticSummary: semanticSummary !== '',
+    let releaseLock = () => {}
+    const lock = {
+      promise: new Promise((resolve) => {
+        releaseLock = resolve
+      }),
+    }
+    compactionLock = lock
+    try {
+      const result = compactHistory(state.history, {
+        toolBudget: TOOL_RESULT_BUDGET,
+        historyBudget: HISTORY_BUDGET,
+      })
+      if (result.status !== 'compacted') return result
+
+      let semanticSummary = ''
+      if (typeof compactOptions.summarize === 'function' && result.droppedTurns > 0) {
+        try {
+          const droppedCount = Number.isInteger(result.droppedMessages)
+            ? Math.min(Math.max(0, result.droppedMessages), state.history.length)
+            : 0
+          const raw = await compactOptions.summarize({
+            droppedMessages: state.history.slice(0, droppedCount),
+            droppedTurns: result.droppedTurns,
+            deterministicSummary: result.summary,
+          })
+          if (typeof raw === 'string' && raw.trim() !== '') {
+            semanticSummary = `【历史压缩】${raw.trim().slice(0, 1000)}`
+          }
+        } catch {
+          // 摘要模型调用失败时静默退回确定性摘要，保证 /compact 本身成功
+        }
+      }
+      return {
+        ...applyCompactedResult(result, semanticSummary),
+        semanticSummary: semanticSummary !== '',
+      }
+    } finally {
+      if (compactionLock === lock) compactionLock = null
+      releaseLock()
     }
   }
 
   /**
    * 轮级复合撤销：一次性回退最近一轮 AI 修改产生的所有 undo 步。
    *
-   * 会校验当前历史深度是否与本轮结束时一致（避免误回退用户随后的手动编辑）。
+   * P323：
+   * - `turnId` 可选；旧按钮会把新建时的 turnId 带上，若之后又开始了新 turn，
+   *   直接拒绝（`stale-turn`），绝不能“点旧按钮撤销新的一轮”。
+   * - 部分回滚失败时按 `undoneSteps` 扣减 `lastTurnUndo.steps`，并把下一次的
+   *   `expectedDepth` 换成实际深度；返回值写明剩余步数，不谎报成功。
    */
-  const undoLastTurn = async () => {
+  const undoLastTurn = async (turnId) => {
     if (state.status === 'running') {
       return {
         ok: false,
         code: 'busy',
         message: '运行中不能撤销本轮修改；先停止当前任务。',
         undoneSteps: 0,
+        remainingSteps: state.lastTurnUndo?.steps ?? 0,
       }
     }
     const target = state.lastTurnUndo
@@ -1773,6 +1942,16 @@ export function createSessionRuntime(options = {}) {
         code: 'nothing-to-undo',
         message: '上一轮没有可撤销的修改。',
         undoneSteps: 0,
+        remainingSteps: 0,
+      }
+    }
+    if (typeof turnId === 'string' && turnId !== '' && target.turnId !== turnId) {
+      return {
+        ok: false,
+        code: 'stale-turn',
+        message: '这个撤销入口已过期：之后又开始了新的 turn，请只撤销最近一轮。',
+        undoneSteps: 0,
+        remainingSteps: target.steps,
       }
     }
     if (target.undone === true) {
@@ -1781,6 +1960,7 @@ export function createSessionRuntime(options = {}) {
         code: 'already-undone',
         message: '上一轮修改已撤销。',
         undoneSteps: 0,
+        remainingSteps: 0,
       }
     }
     const result = await undoDocumentSteps({
@@ -1791,7 +1971,49 @@ export function createSessionRuntime(options = {}) {
       expectedDepth: target.afterDepth,
       expectedBeforeDepth: target.beforeDepth,
     })
-    if (result.ok !== true) return result
+    if (result.ok !== true) {
+      const undone = Number.isInteger(result.undoneSteps) && result.undoneSteps > 0
+        ? result.undoneSteps
+        : 0
+      const remaining = Math.max(0, target.steps - undone)
+      const currentAfterDepth =
+        Number.isInteger(result.afterDepth) ? result.afterDepth : target.afterDepth
+      if (undone > 0) {
+        // 下一次只回退剩余步数，并从**实际**深度继续校验；剩余为 0 表示
+        // 步数已经走完（例如最终深度不符），标记 undone，避免再次点击。
+        state.lastTurnUndo = {
+          ...target,
+          steps: remaining,
+          afterDepth: currentAfterDepth,
+          undone: remaining === 0,
+        }
+        emit({
+          type: 'turn_undo_partial',
+          turnId: target.turnId,
+          undoneSteps: undone,
+          remainingSteps: remaining,
+          message: result.message,
+        })
+        append([
+          {
+            type: 'session_note',
+            data: {
+              text: `撤销本轮只完成 ${undone} 步，剩余 ${remaining} 步未回退：${result.message ?? '撤销失败'}`,
+              turnId: target.turnId,
+            },
+          },
+        ])
+      }
+      return {
+        ...result,
+        undoneSteps: undone,
+        remainingSteps: remaining,
+        message:
+          undone > 0
+            ? `已回退 ${undone} 步，剩余 ${remaining} 步未回退：${result.message ?? '撤销失败'}`
+            : result.message,
+      }
+    }
     state.lastTurnUndo = { ...target, undone: true }
     emit({
       type: 'turn_undone',
@@ -1807,7 +2029,7 @@ export function createSessionRuntime(options = {}) {
       },
     ])
     emit({ type: 'context_usage', ...contextUsageNow() })
-    return result
+    return { ...result, remainingSteps: 0 }
   }
 
   const whenSettled = async () => {
@@ -1884,6 +2106,10 @@ export function createSessionRuntime(options = {}) {
     /** 最近一轮可复合撤销的记录（无写操作时为 null）。 */
     get lastTurnUndo() {
       return state.lastTurnUndo === null ? null : { ...state.lastTurnUndo }
+    },
+    /** P323：是否有压缩正在等语义摘要（面板据此拒绝清空/再次压缩）。 */
+    get compacting() {
+      return compactionLock !== null
     },
     /** 最近一次 turn 生效的规则包记录（P291；会话快照另有服务端投影）。 */
     get lastRules() {

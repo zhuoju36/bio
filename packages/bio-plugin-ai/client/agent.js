@@ -689,14 +689,56 @@ export function createAgent(options) {
   }
 
   /**
+   * 中途中止：为**未执行**的工具调用补上配对的 `role:'tool'` 取消响应。
+   *
+   * 根因（P323）：assistant 消息里的 `tool_calls` 已经写进历史；停止发生在
+   * 任一调用之后时，原实现直接 `return stoppedResult()`，剩下几条调用只有
+   * `tool_calls`、没有 `role:'tool'` 响应。下一次对话把这份历史发出去，供应商
+   * 会判为非法（400）。因此约定：**只要 assistant 带了 N 条 tool_calls，
+   * 历史里就必须有 N 条 tool 消息**——没来得及执行的用 `cancelled:true` 补齐。
+   *
+   * @param state 当前 turn 状态
+   * @param calls assistant 消息里的完整调用列表
+   * @param fromIndex 从第几条开始补（已经执行过并配对过的不要重复补）
+   */
+  const cancelRemainingCalls = (state, calls, fromIndex) => {
+    for (let index = fromIndex; index < calls.length; index += 1) {
+      const call = calls[index]
+      const modelName = call?.function?.name ?? ''
+      const name = resolveModelToolName(modelName, state.toolNames) ?? modelName
+      const error = '已停止：这条工具调用未执行，已取消（不产生任何修改）'
+      state.messages.push(
+        toolMessage(call, { ok: false, error, cancelled: true }, toolBudget),
+      )
+      state.onEvent({
+        type: 'tool',
+        name,
+        ok: false,
+        message: error,
+        readOnly: false,
+        cancelled: true,
+      })
+    }
+  }
+
+  /**
    * 依次处理一次 assistant 消息里的工具调用。
    *
    * 只读与文档写都**立即执行**；安全边界拒绝的调用不碰文档、可操作错误回给
    * 模型。每个调用都必须回一条配对的 tool 消息（assistant 的 tool_calls 已经
    * 写进历史，缺了它下一轮请求会被供应商判为非法）。
+   *
+   * 停止时同样保持配对：当前调用若已执行就记录它自己的结果，剩余调用由
+   * `cancelRemainingCalls` 补 `cancelled` 响应，之后才返回 stopped。
    */
   const processCalls = async (state, calls) => {
-    for (const call of calls) {
+    for (let index = 0; index < calls.length; index += 1) {
+      // 进入下一条调用前已经收到停止：不再执行，但必须补齐剩余配对。
+      if (state.signal?.aborted === true) {
+        cancelRemainingCalls(state, calls, index)
+        return stoppedResult(state)
+      }
+      const call = calls[index]
       const modelName = call?.function?.name ?? ''
       const name = resolveModelToolName(modelName, state.toolNames)
 
@@ -740,7 +782,10 @@ export function createAgent(options) {
       if (access.access === 'read') {
         const outcome = await invokeRead(state, name, parsed.args, impact, state.signal)
         state.messages.push(toolMessage(call, outcome, toolBudget))
-        if (state.signal?.aborted === true) return stoppedResult(state)
+        if (state.signal?.aborted === true) {
+          cancelRemainingCalls(state, calls, index + 1)
+          return stoppedResult(state)
+        }
         continue
       }
 
@@ -765,7 +810,10 @@ export function createAgent(options) {
 
       const outcome = await invokeWrite(state, name, parsed.args, impact)
       state.messages.push(toolMessage(call, outcome, toolBudget))
-      if (state.signal?.aborted === true) return stoppedResult(state)
+      if (state.signal?.aborted === true) {
+        cancelRemainingCalls(state, calls, index + 1)
+        return stoppedResult(state)
+      }
     }
     return null
   }
