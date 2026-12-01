@@ -11,7 +11,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
 
-import { closeAllDialogs, configureDialogs } from './dialog.ts'
+import { closeAllDialogs, configureDialogs, openDialog } from './dialog.ts'
 import { closeAllDialogShells, openDialogShell } from './dialog-shell.ts'
 import { createMemoryLayoutStore, createShellLayout } from './layout.ts'
 import type { ShellLayout, ShellLayoutStore } from './layout.ts'
@@ -268,4 +268,48 @@ test('对话框壳：默认 standard 档、first-field 焦点，自定义 footer
   )
   assert.equal(order[0], 'custom-footer')
   assert.equal(order[1], 'bio-dialog-shell-actions')
+})
+
+test('对话框壳（A4）：复用已有窗口不重复 append 正文与页脚动作', (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+
+  // 窗口先由 openDialog 打开（例如旧调用点），壳随后接管同一个 id。
+  openDialog({ id: 'p324.shell-reuse', title: '编组' })
+  const handle = openDialogShell({
+    id: 'p324.shell-reuse',
+    title: '编组',
+    content: makeContent(harness.doc, '第一份正文'),
+    actions: [{ label: '取消', closeOnClick: true }],
+  })
+  assert.equal(byClass(harness.container, 'bio-dialog-shell-body').length, 1)
+  assert.equal(byClass(harness.container, 'bio-dialog-shell-actions').length, 1)
+
+  const again = openDialogShell({
+    id: 'p324.shell-reuse',
+    title: '编组（重复）',
+    content: makeContent(harness.doc, '第二份正文'),
+    actions: [{ label: '保存' }],
+  })
+  assert.equal(again, handle, '同 id 仍是同一个壳句柄')
+  assert.equal(byClass(harness.container, 'bio-dialog-shell-body').length, 1, '不挂第二份正文')
+  assert.equal(byClass(harness.container, 'bio-dialog-shell-actions').length, 1, '不挂第二份页脚')
+  assert.match(again.content.textContent ?? '', /第一份正文/)
+})
+
+test('对话框壳（A7）：关闭释放壳样式引用，重复 destroy 不把别人的样式摘掉', (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+  const first = openDialogShell({ id: 'p324.style-a', title: 'A' })
+  const second = openDialogShell({ id: 'p324.style-b', title: 'B' })
+  assert.ok(harness.doc.getElementById('bio-ui.dialog-shell') !== null)
+  first.close()
+  first.destroy()
+  first.destroy()
+  assert.ok(
+    harness.doc.getElementById('bio-ui.dialog-shell') !== null,
+    'A 重复释放不能摘掉 B 还在用的样式',
+  )
+  second.close()
+  assert.equal(harness.doc.getElementById('bio-ui.dialog-shell'), null, '最后一个壳关闭才移除样式')
 })

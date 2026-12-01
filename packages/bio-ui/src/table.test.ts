@@ -294,3 +294,183 @@ test('Table：受控排序只回调不改自身顺序（由调用方写回）', 
   assert.deepEqual(dataRows(view.element).map((row) => row[0]), ['构件 C', '构件 A', '构件 B'])
   view.destroy()
 })
+
+/* ── P324：A1 正确性 + B1 虚拟窗口 ─────────────────────────── */
+
+function rowsOf(root: HTMLElement): ReturnType<typeof stub>[] {
+  const tbody = allElements(tableOf(root)).find((element) => element.tagName === 'TBODY')
+  assert.ok(tbody, '应有 tbody')
+  return allElements(tbody).filter(
+    (element) => element.tagName === 'TR' && !element.classList.contains('bio-ui-table-spacer'),
+  )
+}
+
+test('Table（A1）：初始 roving tabindex 有一行可 Tab 进入', () => {
+  const doc = new StubDocument()
+  const view = Table(
+    { columns: columns(), rows: ROWS, rowKey: (row) => row.id, ariaLabel: '结果表' },
+    options(doc),
+  )
+  mount(doc, view)
+  const tabIndexes = rowsOf(view.element).map((row) => row.tabIndex)
+  assert.deepEqual(tabIndexes, [0, -1, -1], '初始只有第一行是 Tab 停靠点')
+  view.destroy()
+})
+
+test('Table（A1）：排序后 rowKey / 行下标仍指向原始数据', () => {
+  const doc = new StubDocument()
+  const activated: number[] = []
+  const view = Table(
+    {
+      columns: columns(),
+      rows: ROWS,
+      rowKey: (row, index) => `${row.id}:${index}`,
+      ariaLabel: '结果表',
+      rowLabel: (_row, index) => `第 ${index + 1} 行`,
+      onRowActivate: (_row, index) => activated.push(index),
+    },
+    options(doc),
+  )
+  mount(doc, view)
+  byClass(view.element, 'bio-ui-table-sort')[1]?.dispatch('click')
+  assert.deepEqual(
+    rowsOf(view.element).map((row) => row.dataset.rowKey),
+    ['b:1', 'a:0', 'c:2'],
+    '降/升序只改变展示顺序，key 里的下标是原始位置',
+  )
+  const first = rowsOf(view.element)[0]
+  assert.ok(first)
+  first.dispatch('dblclick')
+  assert.deepEqual(activated, [1], '激活回调拿到的也是原始下标 b=1')
+  view.destroy()
+})
+
+test('Table（A1）：update 后焦点、滚动、选中保持', () => {
+  const doc = new StubDocument()
+  const view = Table(
+    {
+      columns: columns(),
+      rows: ROWS,
+      rowKey: (row) => row.id,
+      ariaLabel: '结果表',
+      selectionMode: 'single',
+    },
+    options(doc),
+  )
+  mount(doc, view)
+  const scroll = byClass(view.element, 'bio-ui-table-scroll')[0]
+  assert.ok(scroll)
+  scroll.scrollTop = 37
+  const rowB = rowsOf(view.element)[1]
+  assert.ok(rowB)
+  rowB.focus()
+  rowB.dispatch('click', { target: rowB })
+
+  view.update({ rows: [...ROWS] })
+  assert.equal(scroll.scrollTop, 37, '滚动位置不回到顶部')
+  const restored = rowsOf(view.element)[1]
+  assert.equal(restored?.dataset.rowKey, 'b')
+  assert.equal(stub(doc.activeElement).dataset.rowKey, 'b', '焦点仍在原来的行')
+  assert.equal(restored?.getAttribute('aria-selected'), 'true', '选中保持')
+  view.destroy()
+})
+
+test('Table（B1）：10k 行只渲染可见窗口，滚动与 focus(key) 定位正确', () => {
+  const doc = new StubDocument()
+  const many = Array.from({ length: 10_000 }, (_value, index) => ({
+    id: `r${index}`,
+    name: `构件 ${index}`,
+    force: index,
+  }))
+  const view = Table(
+    {
+      columns: columns(),
+      rows: many,
+      rowKey: (row) => row.id,
+      ariaLabel: '大结果表',
+      virtualize: true,
+      rowHeight: 20,
+      overscan: 2,
+      fallbackViewportHeight: 200,
+    },
+    options(doc),
+  )
+  mount(doc, view)
+  const scroll = byClass(view.element, 'bio-ui-table-scroll')[0]
+  assert.ok(scroll)
+  assert.equal(tableOf(view.element).getAttribute('aria-rowcount'), '10001')
+
+  const initial = rowsOf(view.element)
+  assert.ok(initial.length > 0 && initial.length <= 16, `初始窗口行数 ${initial.length}`)
+  assert.equal(initial[0]?.dataset.rowKey, 'r0')
+
+  scroll.scrollTop = 9_999 * 20
+  scroll.dispatch('scroll')
+  const tail = rowsOf(view.element)
+  assert.equal(tail.at(-1)?.dataset.rowKey, 'r9999', '滚到底时最后一行在 DOM 里')
+  assert.ok(tail.length <= 16, `滚动后仍只保留窗口行，实际 ${tail.length}`)
+
+  view.focus('r5000')
+  assert.equal(scroll.scrollTop, 5000 * 20, 'focus 不在窗口内的行时先滚过去')
+  assert.equal(stub(doc.activeElement).dataset.rowKey, 'r5000')
+  assert.equal(
+    rowsOf(view.element).filter((row) => row.tabIndex === 0).length,
+    1,
+    '虚拟窗口里也只有一个 roving tab stop',
+  )
+  assert.ok(allElements(view.element).length < 120, '10k 行的 DOM 仍保持常量级')
+
+  const scrollListenerCount = stub(scroll).listenerCount('scroll')
+  assert.equal(scrollListenerCount, 1)
+  view.destroy()
+  assert.equal(stub(scroll).listenerCount('scroll'), 0, 'destroy 解绑 scroll')
+})
+
+test('Table（B3）：惰性行源只构造可见行，onRowClick 不触发内置选中', () => {
+  const doc = new StubDocument()
+  const rowCount = 100_000
+  let built = 0
+  const lazy = {
+    rowCount,
+    rowAt(index: number): Row | undefined {
+      if (index < 0 || index >= rowCount) return undefined
+      built += 1
+      return { id: `r${index}`, name: `行 ${index}`, force: index }
+    },
+    rowKeyAt(index: number): string {
+      return `r${index}`
+    },
+  }
+  const clicks: number[] = []
+  const changes: Array<readonly string[]> = []
+  const view = Table(
+    {
+      columns: columns(),
+      rows: [],
+      lazy,
+      rowKey: (row) => row.id,
+      ariaLabel: '惰性大表',
+      virtualize: true,
+      rowHeight: 20,
+      overscan: 2,
+      fallbackViewportHeight: 200,
+      selectionMode: 'single',
+      onSelectionChange: (keys) => changes.push(keys),
+      onRowClick: (_row, index) => clicks.push(index),
+    },
+    options(doc),
+  )
+  mount(doc, view)
+  assert.ok(built > 0 && built <= 20, `只构造可见行，实际 ${built}`)
+  assert.equal(tableOf(view.element).getAttribute('aria-rowcount'), '100001')
+  assert.equal(rowsOf(view.element)[0]?.dataset.rowKey, 'r0')
+
+  rowsOf(view.element)[1]?.dispatch('click', { target: rowsOf(view.element)[1] })
+  assert.deepEqual(clicks, [1], 'onRowClick 收到原始下标')
+  assert.deepEqual(changes, [], '给了 onRowClick 就不做内置选中')
+
+  view.scrollTop(1_999_800)
+  assert.equal(rowsOf(view.element).at(-1)?.dataset.rowKey, 'r99999')
+  assert.ok(built < 60, `滚动到底后仍只构造窗口行，实际 ${built}`)
+  view.destroy()
+})

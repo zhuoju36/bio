@@ -1,0 +1,87 @@
+演示服务启动（BIO_PROFILE=struct）：http://127.0.0.1:33445/
+PASS ① 服务端 profile = struct：struct
+PASS ① 门式刚架打开（模型树 / 画布就绪）
+PASS ① 材料分区走统一 Tree（.bio-tree-definitions [role=tree]）
+PASS ① 材料 Tree 开启虚拟窗口（.bio-ui-tree--virtual）
+PASS ① 材料 Tree 只挂可见窗口行：1
+PASS ① 材料组头保留 data-group-header 定位器
+PASS ① 材料组默认折叠（aria-expanded=false）：false
+PASS ① 组头 aria-level=1：1
+PASS ① 键盘 → 展开材料组：true
+PASS ① 展开后焦点仍在组头（虚拟窗口重绘不丢焦点）：materials
+PASS ① 键盘 ← 折叠材料组
+PASS ① 属性面板走 PropertyInspector（.bio-ui-inspector）
+PASS ① 属性表有数据行：8
+PASS ① 求解返回 200
+PASS ① 底栏有「结果表」dock 标签
+PASS ① 底栏结果表走 Table 模式组件（.bio-bottom-tables .bio-ui-table）
+PASS ① 底栏结果表开启虚拟窗口
+PASS ① 底栏表带 aria-rowcount：4
+PASS ① 底栏表保留工况列：["工况","最大位移","位置","最大弯矩","位置","支座反力"]
+PASS ① 底栏表保留最大位移列：["工况","最大位移","位置","最大弯矩","位置","支座反力"]
+PASS ① 底栏表渲染数据行：3
+PASS ① 底栏表只挂可见窗口行：3
+PASS ① 底栏表初始有一个 roving tab stop：1
+PASS ① struct 阶段 0 pageerror / console error
+演示服务启动（BIO_PROFILE=struct）：http://127.0.0.1:37847/
+PASS ② Table 10k 行 aria-rowcount：10001
+PASS ② Table 只挂可见窗口行：20
+PASS ② Table DOM 节点常数级：76
+PASS ② Table 初始第一行 r0：r0
+PASS ② Table 初始一个 roving tab stop：1
+PASS ② Table 滚到底最后一行 r9999：r9999 h=260045 c=420 top=259625
+PASS ② Table 滚动后仍只保留窗口行：19
+PASS ② Table focus(key) 定位窗口外行：r5000
+PASS ② Table focus 先滚动到该行：130000
+PASS ② Table 第一次排序升序第一行 r9999：r9999
+PASS ② Table 升序 aria-sort=ascending：ascending
+PASS ② Table 再点一次降序第一行 r0：r0
+PASS ② Table 排序 aria-sort=descending：descending
+PASS ② Table 排序后 DOM 仍是窗口行：21
+PASS ② Table update 前焦点 r7：r7
+PASS ② Table update 后焦点仍是 r7：r7
+PASS ② Table 惰性 100k 行只构造可见对象：20
+PASS ② Table 惰性行窗口行数：20
+PASS ② Table 惰性行 aria-rowcount：100001
+PASS ② Tree 虚拟模式类名
+PASS ② Tree 只挂可见窗口节点：21
+PASS ② Tree 第一行 root：root
+PASS ② Tree 拍平后 aria-level=2：2
+PASS ② Tree 滚到底最后节点 n9999：n9999
+PASS ② Tree 滚动后仍只保留窗口节点：22
+PASS ② Tree focus(id) 定位窗口外节点：n5000
+PASS ② Tree focus 先滚动到该节点：120024 before=239604 h=240026 c=420
+PASS ② Tree ↓ 键移到窗口内下一节点：n5001
+PASS ② Tree 行内重命名失焦不抢焦点
+PASS ② Tree 失焦提交结束重命名
+PASS ② Tree 失焦提交标签原位更新
+PASS ② Tree 重命名期间 update 不重绘输入框
+PASS ② Tree 重命名 Enter 提交
+PASS ② Tree 重命名回调内容：[["n0","节点 0 新"],["n1","节点 1 新"]]
+PASS ② CommandDock 补全 2 个候选：2
+PASS ② CommandDock aria-activedescendant=首项：bio-ui-command-list-1-option-0
+PASS ② CommandDock ↓ 同步活动项：bio-ui-command-list-1-option-1
+PASS ② CommandDock Enter 选补全候选：LAYER
+PASS ② CommandDock Enter 不提交半截命令：[]
+PASS ② CommandDock 收起清空 aria-activedescendant：null
+PASS ② CommandDock 收起 aria-expanded=false：false
+PASS ② CommandDock 选完补全焦点仍在输入框
+PASS ② Dialog 打开
+PASS ② Dialog 关闭焦点回到打开者
+PASS ② DialogShell 同 id 复用同一个句柄
+PASS ② DialogShell 单例不重复 append 正文：1
+PASS ② DialogShell 单例不重复 append 页脚：1
+PASS ② Toast 过渡时长取 --bio-dur-base：0.18s, 0.18s
+PASS ② Toast 过渡作用于 opacity：opacity, transform
+PASS ② sanitizeSvgIcon 拒绝 script/on*
+PASS ② sanitizeSvgIcon 保留合法 SVG
+PASS ② Ribbon 合法图标渲染成 svg
+PASS ② Ribbon 非法图标不写 SVG/script：坏
+PASS ② Ribbon 非法图标退化首字：坏
+PASS ② SearchBox 重复 destroy 不摘别人的样式
+PASS ② SearchBox 另一个实例仍可用
+PASS ② SearchBox 另一个实例仍有样式高度：18px
+PASS ② 最后一个 SearchBox 销毁移除样式
+PASS ② harness 阶段 0 pageerror / console error
+
+P324 真机验收：83 / 83 通过

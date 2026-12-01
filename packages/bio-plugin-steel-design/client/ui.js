@@ -1,16 +1,106 @@
 /**
  * 钢结构客户端的对话框/表单**最小 UI kit**。
  *
- * 为什么不 import `bio-ui`：客户端插件是宿主原样下发的浏览器模块，唯一契约
- * 是 `ClientPluginApi`；`bio-ui` 原语由宿主通过 facade 注入，但钢结构插件的
+ * 为什么不 import bio-ui：客户端插件是宿主原样下发的浏览器模块，唯一契约
+ * 是 ClientPluginApi；bio-ui 原语由宿主通过 facade 注入，但钢结构插件的
  * 对话框很简单（表单 + 表格），自己建 DOM 更省一层依赖，也避免与宿主的
  * 对话框实现互相耦合。
  *
- * 样式只用 `--bio-*` token（UI 规范硬规则）：颜色、间距、字号、控件高、
+ * 样式只用 --bio-* token（UI 规范硬规则）：颜色、间距、字号、控件高、
  * 圆角、阴影全部走变量；不写死色值/魔法字号。
  */
 
 const STYLE_ID = 'bio-steel-design.styles'
+
+/**
+ * 内联 SVG 白名单净化（P324 A6）。
+ *
+ * el(..., { html }) 原来直接写 innerHTML：插件给的字符串里若混入
+ * <script> / on* / <foreignObject> 就能在宿主页面执行脚本。钢结构
+ * 客户端不依赖 bio-ui（浏览器模块），所以这里保留一份**同样的**白名单
+ * 解析（与 bio-ui/src/svg-icon.ts 同一套规则）：只放行有限的 SVG 元素与
+ * 属性，未知标签/事件属性/协议一律拒绝，重新拼字符串而不是信任原文。
+ *
+ * @param {unknown} value
+ * @returns {string} 可安全赋给 innerHTML 的 SVG 字符串；非法输入返回 ''
+ */
+const ALLOWED_SVG_TAGS = new Set([
+  'svg', 'g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon',
+  'defs', 'lineargradient', 'radialgradient', 'stop', 'clippath', 'mask', 'title', 'desc',
+])
+const ALLOWED_SVG_ATTRS = new Set([
+  'xmlns', 'viewbox', 'width', 'height', 'x', 'y', 'x1', 'x2', 'y1', 'y2',
+  'cx', 'cy', 'r', 'rx', 'ry', 'd', 'points', 'fill', 'fill-opacity', 'fill-rule',
+  'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-opacity',
+  'stroke-dasharray', 'stroke-dashoffset', 'opacity', 'transform', 'offset',
+  'stop-color', 'stop-opacity', 'clip-path', 'mask', 'id', 'class', 'role',
+  'aria-hidden', 'focusable', 'preserveaspectratio',
+])
+
+export function sanitizeSvgMarkup(value) {
+  if (typeof value !== 'string') return ''
+  const source = value.trim()
+  if (source === '' || source.length > 20000) return ''
+  const tagPattern = /<\/?([a-zA-Z][a-zA-Z0-9]*)((?:\s+[^<>]*?)?)\s*(\/?)>/g
+  const stack = []
+  let result = ''
+  let lastIndex = 0
+  let sawRoot = false
+  let match = tagPattern.exec(source)
+  while (match !== null) {
+    const raw = match[0]
+    const name = (match[1] ?? '').toLowerCase()
+    const body = match[2] ?? ''
+    const selfClosing = match[3] === '/'
+    const closing = raw.startsWith('</')
+    if (!ALLOWED_SVG_TAGS.has(name)) return ''
+    if (source.slice(lastIndex, match.index).trim() !== '') return ''
+    lastIndex = tagPattern.lastIndex
+    if (closing) {
+      if (stack.pop() !== name) return ''
+      result += `</${name}>`
+      match = tagPattern.exec(source)
+      continue
+    }
+    if (stack.length === 0) {
+      if (name !== 'svg' || sawRoot) return ''
+      sawRoot = true
+    }
+    let rebuilt = `<${name}`
+    const attrPattern = /([a-zA-Z_:][a-zA-Z0-9_:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
+    let attr = attrPattern.exec(body)
+    while (attr !== null) {
+      const attrName = (attr[1] ?? '').toLowerCase()
+      const attrValue = attr[2] ?? attr[3] ?? ''
+      if (!ALLOWED_SVG_ATTRS.has(attrName)) return ''
+      if (!safeSvgAttributeValue(attrName, attrValue)) return ''
+      rebuilt += ` ${attrName}="${attrValue}"`
+      attr = attrPattern.exec(body)
+    }
+    const leftover = body.replace(/([a-zA-Z_:][a-zA-Z0-9_:.-]*)\s*=\s*(?:"[^"]*"|'[^']*')/g, '')
+    if (leftover.trim() !== '') return ''
+    rebuilt += selfClosing ? ' />' : '>'
+    if (!selfClosing) stack.push(name)
+    result += rebuilt
+    match = tagPattern.exec(source)
+  }
+  if (!sawRoot || stack.length !== 0) return ''
+  if (source.slice(lastIndex).trim() !== '') return ''
+  return result
+}
+
+function safeSvgAttributeValue(name, value) {
+  if (value.length > 4096) return false
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001F\u007F]/.test(value)) return false
+  if (/[<>"'\u0060]/.test(value)) return false
+  if (/(?:javascript|data|vbscript)\s*:/i.test(value)) return false
+  if (/url\s*\(/i.test(value.replace(/url\(\s*#[A-Za-z0-9_:-]+\s*\)/gi, ''))) return false
+  if (name === 'id' && !/^[A-Za-z0-9_:-]{1,128}$/.test(value)) return false
+  if (name === 'class' && !/^[A-Za-z0-9 _:-]{0,256}$/.test(value)) return false
+  return true
+}
+
 
 export const STEEL_STYLES = `
 .bio-steel-mask{position:fixed;inset:0;background:var(--bio-overlay);z-index:40;display:flex;align-items:center;justify-content:center;padding:var(--bio-space-5)}
@@ -61,7 +151,7 @@ export const STEEL_STYLES = `
 .bio-steel-empty{color:var(--bio-muted);padding:var(--bio-space-4);text-align:center;line-height:1.7}
 `
 
-/** 注入一次样式；宿主没有 `injectStylesOnce` 时退化为 `<style>`（测试/旧宿主）。 */
+/** 注入一次样式；宿主没有 injectStylesOnce 时退化为 <style>（测试/旧宿主）。 */
 export function ensureStyles(api, doc = globalThis.document) {
   if (doc === undefined) return
   if (typeof api?.injectStylesOnce === 'function') {
@@ -75,14 +165,18 @@ export function ensureStyles(api, doc = globalThis.document) {
   doc.head.appendChild(style)
 }
 
-/** 建元素：`el('div', {class:'x', onclick:fn}, [child, 'text'])`。 */
+/** 建元素：el('div', {class:'x', onclick:fn}, [child, 'text'])。 */
 export function el(tag, props = {}, children = []) {
   const node = document.createElement(tag)
   for (const [key, value] of Object.entries(props)) {
     if (value === undefined || value === null) continue
     if (key === 'class') node.className = value
     else if (key === 'text') node.textContent = value
-    else if (key === 'html') node.innerHTML = value
+    else if (key === 'html') {
+      // 只接受白名单 SVG；非法串不写 innerHTML（P324 A6）。
+      const clean = sanitizeSvgMarkup(value)
+      if (clean !== '') node.innerHTML = clean
+    }
     else if (key.startsWith('on') && typeof value === 'function') {
       node.addEventListener(key.slice(2).toLowerCase(), value)
     } else if (key === 'value') node.value = value
@@ -106,9 +200,9 @@ export function el(tag, props = {}, children = []) {
 /**
  * 带标签的字段。
  *
- * P318：有 `api.ui.Field` 时用统一字段排版（label/hint/error 的间距与
- * `label[for]` / `aria-describedby` 关联只定义一次）；旧宿主退回本文件的
- * label 结构。原语句柄（NumberInput 等）可直接当 `control` 传入。
+ * P318：有 api.ui.Field 时用统一字段排版（label/hint/error 的间距与
+ * label[for] / aria-describedby 关联只定义一次）；旧宿主退回本文件的
+ * label 结构。原语句柄（NumberInput 等）可直接当 control 传入。
  */
 export function field(api, label, control, hint) {
   const ui = api !== null && typeof api === 'object' ? api.ui : undefined
@@ -132,11 +226,11 @@ export function field(api, label, control, hint) {
 let steelDialogSequence = 0
 
 /**
- * 对话框：返回 `{root, close, body, footer}`。Esc / 遮罩点击关闭。
+ * 对话框：返回 {root, close, body, footer}。Esc / 遮罩点击关闭。
  *
- * P318：宿主提供 `api.openDialogShell` 时走平台统一壳（标题/说明/正文/页脚/
+ * P318：宿主提供 api.openDialogShell 时走平台统一壳（标题/说明/正文/页脚/
  * 错误条/尺寸档/焦点/单实例都由 bio-ui 负责）；旧宿主仍退回本文件的模态
- * 实现，行为（Esc、遮罩点击、焦点归还、`onClose` 只执行一次）保持一致。
+ * 实现，行为（Esc、遮罩点击、焦点归还、onClose 只执行一次）保持一致。
  */
 export function openDialog(api, options) {
   ensureStyles(api)
@@ -219,9 +313,9 @@ export function openDialog(api, options) {
 /**
  * 在 footer 里加按钮。
  *
- * P318：有 `api.ui.Button` 时用统一原语（变体/尺寸/焦点环/禁用态只有一套），
- * 旧宿主仍是本文件的 `.bio-steel-btn`。返回原生按钮，旧调用点若需要
- * `disabled` 仍可直接改元素属性。
+ * P318：有 api.ui.Button 时用统一原语（变体/尺寸/焦点环/禁用态只有一套），
+ * 旧宿主仍是本文件的 .bio-steel-btn。返回原生按钮，旧调用点若需要
+ * disabled 仍可直接改元素属性。
  */
 export function addButton(api, footer, label, onClick, options = {}) {
   const ui = api !== null && typeof api === 'object' ? api.ui : undefined
@@ -281,9 +375,9 @@ export function errorBox() {
 /**
  * 数值输入（可空；空值读出来是 null）。
  *
- * P318：宿主提供 `api.ui.NumberInput` 时返回原语句柄（步进按钮 + 单位后缀 +
- * min/max 就地校验）。句柄的 `.value` 读数是 number|null，与旧实现"空字符串"
- * 的语义对齐（调用点已改为 `null` 判空）。旧宿主退回原生 number input。
+ * P318：宿主提供 api.ui.NumberInput 时返回原语句柄（步进按钮 + 单位后缀 +
+ * min/max 就地校验）。句柄的 .value 读数是 number|null，与旧实现"空字符串"
+ * 的语义对齐（调用点已改为 null 判空）。旧宿主退回原生 number input。
  */
 export function numberInput(api, value, options = {}) {
   const ui = api !== null && typeof api === 'object' ? api.ui : undefined

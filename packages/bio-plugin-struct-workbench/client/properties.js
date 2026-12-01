@@ -4184,6 +4184,18 @@ export function createPropertiesUi(repaint) {
   return {
     /** 面板自己的界面状态（当前标签）与 P2 原语句柄宿主。 */
     primitives,
+    /**
+     * 面板切走时释放上一帧的临时句柄。
+     *
+     * `keepUi` 面板卸载只调 `detach`，不会走 `dispose`；不在这里释放的话，
+     * β/偏心等临时原语的文档级监听会活到下一次挂载（P324 A7）。
+     */
+    detach() {
+      primitives.beginPaint()
+    },
+    dispose() {
+      primitives.beginPaint()
+    },
     get activeTab() {
       return activeTab
     },

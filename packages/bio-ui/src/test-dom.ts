@@ -84,6 +84,12 @@ export class StubElement {
   hidden = false
   tabIndex = 0
   id = ''
+  /** 布局/滚动替身：虚拟窗口只依赖这几个量（真实 DOM 由浏览器给）。 */
+  scrollTop = 0
+  scrollLeft = 0
+  scrollHeight = 0
+  clientHeight = 0
+  clientWidth = 0
   readonly style = new StubStyle()
   readonly dataset: Record<string, string> = {}
   readonly classList: StubClassList
@@ -168,6 +174,11 @@ export class StubElement {
       type,
       (this.listeners.get(type) ?? []).filter((item) => item !== handler),
     )
+  }
+
+  /** 测试用：某事件当前挂了几个监听（验证 destroy 解绑）。 */
+  listenerCount(type: string): number {
+    return (this.listeners.get(type) ?? []).length
   }
 
   dispatch(type: string, props: Record<string, unknown> = {}): StubEvent {

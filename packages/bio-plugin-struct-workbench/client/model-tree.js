@@ -115,10 +115,21 @@ export const MODEL_TREE_STYLES = `
  * 只有几个；给它 40% 的上限是为了在"材料特别多"时也不挤掉下面的主要节点区。 */
 .bio-tree-definitions {
   flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
   max-height: 40%;
-  overflow: auto;
+  min-height: 0;
+  overflow: hidden;
   padding: var(--bio-space-1) var(--bio-space-2) 0;
   border-bottom: 1px solid var(--bio-line);
+}
+
+/* P324：Tree 虚拟窗口要自己成为滚动容器（高度受父级 max-height 约束），
+   否则行高总和把外层撑开、组件收不到 scroll 事件、窗口永不更新。 */
+.bio-tree-definitions > .bio-ui-tree {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
 }
 
 /* 标题行：左侧标题、右侧「全部展开 / 全部折叠」两端布局。
@@ -1967,6 +1978,12 @@ function definitionsTreeProps(group, view) {
     ],
     ariaLabel: String(group.label ?? ''),
     selectionMode: 'single',
+    // P324 B2：材料分区也可能有上千条（库材料/批量导入），走 Tree 虚拟窗口；
+    // 行高与既有树行一致，焦点/展开/行内重命名语义不变。
+    virtualize: true,
+    rowHeight: 24,
+    overscan: 6,
+    fallbackViewportHeight: 320,
     expanded: expanded ? [group.key] : [],
     selected: items
       .filter((item) => item?.selected === true)
