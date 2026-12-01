@@ -160,6 +160,7 @@ import type { PluginOverrides } from './src/plugin-overrides.ts'
 import {
   resolveBundledOrDocsDir,
   resolveDraftFixturesDir,
+  resolveOptionalPackageEntry,
   resolvePackageDistDir,
   resolvePackageRoot,
 } from './src/runtime-paths.ts'
@@ -456,7 +457,10 @@ for (const [label, path] of [
   }
 }
 
-const femrsPath = process.env['FEMRS_MODULE'] ?? FEMRS_CANDIDATES.find((p) => existsSync(p))
+const femrsPath =
+  process.env['FEMRS_MODULE'] ??
+  FEMRS_CANDIDATES.find((p) => existsSync(p)) ??
+  resolveOptionalPackageEntry('@building-in-one/fem-wasm', import.meta.url)
 if (femrsPath) {
   // 探测到的路径要写回环境变量：femrs 求解器插件按约定「配置留空 → 读 FEMRS_MODULE」，
   // 不写回的话，装配出来的求解器会因缺内核而起不来。
@@ -464,7 +468,7 @@ if (femrsPath) {
   process.env['FEMRS_MODULE'] = femrsPath
 }
 if (!femrsPath) {
-  console.error('找不到 femrs WASM 产物。请先在其仓库执行：')
+  console.error('找不到 femrs WASM 产物。请安装 @building-in-one/fem-wasm，或先在 fem-rs 仓库执行：')
   console.error('  cargo build -p fem-wasm --target wasm32-unknown-unknown --release')
   console.error('  wasm-bindgen --target nodejs --out-dir crates/fem-wasm/pkg --out-name femrs \\')
   console.error('    target/wasm32-unknown-unknown/release/fem_wasm.wasm')
@@ -484,7 +488,8 @@ const geomPath =
     resolve(HERE, '../../../draft-rs/pkg-geom/draft_geom.js'),
     resolve(HERE, '../../../../draft-rs/pkg-geom/draft_geom.js'),
     resolve(process.cwd(), '../draft-rs/pkg-geom/draft_geom.js'),
-  ].find((candidate) => existsSync(candidate))
+  ].find((candidate) => existsSync(candidate)) ??
+  resolveOptionalPackageEntry('@building-in-one/draft-wasm/geom', import.meta.url)
 if (geomPath) {
   process.env['DRAFT_GEOM_MODULE'] = geomPath
 } else {
@@ -683,6 +688,14 @@ const startupProfile = applyOverrides(
 // 必须在 createHost/apply 之前：否则 struct 启动看似正常，切 cad-only 才在
 // dispose 之后暴露「插件构造失败（fiber 未进入 ACTIVE）」。失败只打印**一次**
 // 完整诊断（缺什么、为什么这个 profile 需要、怎么补）并以非 0 退出。
+// 若未显式配置 DRAFT_MODULE / BIO_DRAFT_MODULE，回退探测随包分发的 @building-in-one/draft-wasm/io。
+if (!process.env[DRAFT_MODULE_ENV]?.trim() && !process.env['BIO_DRAFT_MODULE']?.trim()) {
+  const npmDraftIo = resolveOptionalPackageEntry('@building-in-one/draft-wasm/io', import.meta.url)
+  if (npmDraftIo !== undefined) {
+    process.env[DRAFT_MODULE_ENV] = npmDraftIo
+  }
+}
+
 const startupDraft = preflightDraftModule({ profile: startupProfile, phase: 'startup' })
 if (!startupDraft.ok) {
   console.error(`[bio-demo] 启动预检失败：${startupDraft.message}`)

@@ -105,6 +105,9 @@
     },
     {
       "path": "packages/bio-sdf"
+    },
+    {
+      "path": "packages/bio-cli"
     }
   ]
 }
