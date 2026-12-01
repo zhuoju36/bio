@@ -41,6 +41,7 @@ import type { SolveWorkerInput, SolveWorkerMessage } from './solve-worker-protoc
 
 import { SolveBackendError, nextSolveJobId } from './solve-backend.ts'
 import type { SolveBackendHooks, SolveBackendJob } from './solve-backend.ts'
+import { resolveSiblingScript } from './runtime-paths.ts'
 
 /**
  * 兼容别名：P164 把错误 / job / hooks 的公共形状搬到了 `solve-backend.ts`，
@@ -86,7 +87,7 @@ export class SolveWorkerRegistry {
   #sequence = 0
 
   constructor(options: { readonly workerScript?: URL; readonly timeoutMs?: number } = {}) {
-    this.#workerScript = options.workerScript ?? new URL('./solve-worker.ts', import.meta.url)
+    this.#workerScript = options.workerScript ?? resolveSiblingScript(import.meta.url, 'solve-worker')
     this.#timeoutMs = options.timeoutMs ?? SOLVE_WORKER_TIMEOUT_MS
   }
 

@@ -12,7 +12,6 @@ import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { dirname, extname, join, normalize, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { cpus, homedir, loadavg } from 'node:os'
 
 import type { DraftGeometryEntity } from '@building-in-one/bio-draft'
@@ -159,6 +158,12 @@ import {
 } from './src/plugin-overrides.ts'
 import type { PluginOverrides } from './src/plugin-overrides.ts'
 import {
+  resolveBundledOrDocsDir,
+  resolveDraftFixturesDir,
+  resolvePackageDistDir,
+  resolvePackageRoot,
+} from './src/runtime-paths.ts'
+import {
   DRAFT_MODULE_ENV,
   adoptDraftModulePath,
   preflightDraftModule,
@@ -289,7 +294,7 @@ import { structEditTools } from './src/struct-tools-edit.ts'
 import { structGroupStageTools } from './src/struct-tools-groups.ts'
 import { structProjectTools } from './src/struct-tools-project.ts'
 import { structSessionTools } from './src/struct-tools-session.ts'
-import { helpTools, listManualTopics } from './src/struct-tools-help.ts'
+import { DEFAULT_MANUAL_DIR, helpTools, listManualTopics } from './src/struct-tools-help.ts'
 import {
   STRUCT_EVENT_NAMES,
   StructEventHub,
@@ -302,16 +307,14 @@ import {
 } from './src/workspace-files.ts'
 
 
-const HERE = dirname(fileURLToPath(import.meta.url))
+const HERE = resolvePackageRoot(import.meta.url)
 const PUBLIC = join(HERE, 'public')
 /**
- * AI 工具手册目录（仓库 `docs/ai-tools`）。
- *
- * `server.ts` 在 `examples/bio-demo-web`，`../../` 即仓库根；与
- * `src/struct-tools-help.ts` 的默认路径同源，这里显式传入是为了让“服务端读哪
- * 一份手册”在装配处可见（测试会注入自己的临时目录）。
+ * AI 工具手册目录：优先 `BIO_AI_TOOLS_DIR` / 包内 `assets/ai-tools`，
+ * 仓库开发态回落到 `docs/ai-tools`。
  */
-const AI_MANUAL_DIR = join(HERE, '../../docs/ai-tools')
+const AI_MANUAL_DIR = DEFAULT_MANUAL_DIR
+const DRAFT_FIXTURES_DIR = resolveDraftFixturesDir(HERE, import.meta.url)
 
 /**
  * 手册主题数（动态上下文的一行提示用）。
@@ -328,12 +331,10 @@ function manualTopicCount(): number {
 }
 
 /**
- * AI 规则包目录（仓库 `docs/ai-rules`）。
- *
- * 与工具手册同一套“服务端读仓库资料、客户端不打包”的做法：改规则不需要
- * 重新构建客户端；加载器按 mtime + sha256 缓存，文件变了下一 turn 生效。
+ * AI 规则包目录：优先 `BIO_AI_RULES_DIR` / 包内 `assets/ai-rules`，
+ * 仓库开发态回落到 `docs/ai-rules`。
  */
-const AI_RULES_DIR = join(HERE, '../../docs/ai-rules')
+const AI_RULES_DIR = resolveBundledOrDocsDir(HERE, 'ai-rules', 'BIO_AI_RULES_DIR')
 const aiRulesLoader = createAiRulesLoader({ dir: AI_RULES_DIR })
 const PORT = Number(process.env['PORT'] ?? 5199)
 /** 实例数据目录（ADR-0012 §七：设置是实例数据，不在仓库里）。 */
@@ -398,17 +399,29 @@ const THREE_ROOT = dirname(dirname(require.resolve('three')))
 const THREE_BUILD = join(THREE_ROOT, 'build')
 const THREE_JSM = join(THREE_ROOT, 'examples/jsm')
 
-/** UI 外壳：直接取工作区里构建好的产物，演示"外壳是独立机制包"。 */
-const BIO_UI_DIST = join(HERE, '../../packages/bio-ui/dist')
+/** UI 外壳：优先通过包依赖解析，仓库未单独声明时回退到工作区包目录。 */
+const BIO_UI_DIST = resolvePackageDistDir(
+  '@building-in-one/bio-ui',
+  import.meta.url,
+  resolve(HERE, '../../packages/bio-ui'),
+)
 /** 核心包：浏览器侧复用 core 的 CommandStack，不重写撤销栈。 */
-const BIO_CORE_DIST = join(HERE, '../../packages/bio-core/dist')
+const BIO_CORE_DIST = resolvePackageDistDir(
+  '@building-in-one/bio-core',
+  import.meta.url,
+  resolve(HERE, '../../packages/bio-core'),
+)
 /**
  * 国际化包：bio-ui 与客户端插件都按裸模块名 `@building-in-one/bio-i18n` import，
  * 页面 importmap 把它映射到 `/vendor/bio-i18n/index.js`。这里下发**同一份**
  * 构建产物——浏览器里只有一个 catalog 实例，`registerCatalog` 注册的插件词条
  * 与 `setLocale` 才是同一份状态（各下发一份会让切语言只影响一半界面）。
  */
-const BIO_I18N_DIST = join(HERE, '../../packages/bio-i18n/dist')
+const BIO_I18N_DIST = resolvePackageDistDir(
+  '@building-in-one/bio-i18n',
+  import.meta.url,
+  resolve(HERE, '../../packages/bio-i18n'),
+)
 /**
  * 结构分析包：截面形状注册表（`SectionShapeSpec.params` + `compute()`）的**唯一来源**。
  *
@@ -418,7 +431,11 @@ const BIO_I18N_DIST = join(HERE, '../../packages/bio-i18n/dist')
  * Node 专用导入，可以直接在浏览器里跑。**不能让前端自己写一套公式**——
  * 预览数字与派生结果必须出自同一份代码。
  */
-const BIO_STRUCT_ANALYSIS_DIST = join(HERE, '../../packages/bio-struct-analysis/dist')
+const BIO_STRUCT_ANALYSIS_DIST = resolvePackageDistDir(
+  '@building-in-one/bio-struct-analysis',
+  import.meta.url,
+  resolve(HERE, '../../packages/bio-struct-analysis'),
+)
 
 /** femrs WASM 产物：构建物，不入库，按多个候选路径探测。 */
 const FEMRS_CANDIDATES = [
@@ -2967,7 +2984,7 @@ async function handleRequest(
         json(response, 404, { error: `未知图纸：${name}` })
         return
       }
-      const bytes = await readFile(join(HERE, '../../packages/bio-draft/test-fixtures', fixture.file))
+      const bytes = await readFile(join(DRAFT_FIXTURES_DIR, fixture.file))
       const started = Date.now()
       const document = await host.ctx.cad.open(bytes)
       json(response, 200, {
@@ -3619,7 +3636,7 @@ async function handleRequest(
         return
       }
       const started = Date.now()
-      const bytes = await readFile(join(HERE, '../../packages/bio-draft/test-fixtures', fixture.file))
+      const bytes = await readFile(join(DRAFT_FIXTURES_DIR, fixture.file))
       const document = await host.ctx.cad.open(bytes)
 
       if (!capabilities.struct) {

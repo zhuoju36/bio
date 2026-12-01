@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { pathToFileURL } from 'node:url'
+
+import {
+  resolveBundledOrDocsDir,
+  resolveDraftFixturesDir,
+  resolvePackageDistDir,
+  resolvePackageRoot,
+  resolveSiblingScript,
+} from './runtime-paths.ts'
+
+test('resolvePackageRoot resolves bio-demo-web root from both src and dist', () => {
+  const fromSrc = resolvePackageRoot(import.meta.url)
+  assert.equal(existsSync(join(fromSrc, 'package.json')), true)
+  assert.equal(existsSync(join(fromSrc, 'public', 'index.html')), true)
+
+  const distPath = pathToFileURL(join(fromSrc, 'dist', 'src', 'runtime-paths.js')).href
+  assert.equal(resolvePackageRoot(distPath), fromSrc)
+})
+
+test('resolveSiblingScript matches caller extension (.ts vs compiled .js)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-runtime-paths-'))
+  try {
+    writeFileSync(join(dir, 'caller.ts'), '')
+    writeFileSync(join(dir, 'caller.js'), '')
+    writeFileSync(join(dir, 'worker.ts'), '')
+    writeFileSync(join(dir, 'worker.js'), '')
+
+    const tsCaller = pathToFileURL(join(dir, 'caller.ts')).href
+    const jsCaller = pathToFileURL(join(dir, 'caller.js')).href
+    assert.ok(resolveSiblingScript(tsCaller, 'worker').href.endsWith('/worker.ts'))
+    assert.ok(resolveSiblingScript(jsCaller, 'worker').href.endsWith('/worker.js'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('resolvePackageDistDir resolves workspace/npm packages via Node package resolution', () => {
+  for (const pkg of [
+    '@building-in-one/bio-ui',
+    '@building-in-one/bio-core',
+    '@building-in-one/bio-i18n',
+    '@building-in-one/bio-struct-analysis',
+  ]) {
+    const distDir = resolvePackageDistDir(pkg, import.meta.url)
+    assert.equal(existsSync(join(distDir, 'index.js')), true, `${pkg} should resolve dist/index.js`)
+  }
+})
+
+test('resolveBundledOrDocsDir prefers env override, then assets/, then repo docs/', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bio-assets-'))
+  const envKey = 'BIO_TEST_ASSETS_DIR_OVERRIDE'
+  try {
+    const repoFallback = resolveBundledOrDocsDir(root, 'ai-tools', envKey)
+    assert.ok(repoFallback.endsWith(join('docs', 'ai-tools')))
+
+    const bundledDir = join(root, 'assets', 'ai-tools')
+    mkdirSync(bundledDir, { recursive: true })
+    assert.equal(resolveBundledOrDocsDir(root, 'ai-tools', envKey), bundledDir)
+
+    process.env[envKey] = '/tmp/custom-ai-tools'
+    assert.equal(resolveBundledOrDocsDir(root, 'ai-tools', envKey), '/tmp/custom-ai-tools')
+  } finally {
+    delete process.env[envKey]
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('resolveDraftFixturesDir prefers bundled assets/draft-fixtures before bio-draft package', () => {
+  const realRoot = resolvePackageRoot(import.meta.url)
+  const fromBioDraft = resolveDraftFixturesDir(realRoot, import.meta.url)
+  assert.equal(existsSync(fromBioDraft), true)
+
+  const tempRoot = mkdtempSync(join(tmpdir(), 'bio-draft-assets-'))
+  try {
+    const bundled = join(tempRoot, 'assets', 'draft-fixtures')
+    mkdirSync(bundled, { recursive: true })
+    assert.equal(resolveDraftFixturesDir(tempRoot, import.meta.url), bundled)
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true })
+  }
+})

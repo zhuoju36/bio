@@ -44,10 +44,13 @@
     "@building-in-one/bio-struct-from-draft": "workspace:*",
     "@building-in-one/bio-struct-model": "workspace:*",
     "@building-in-one/bio-struct-solver-femrs": "workspace:*",
+    "@building-in-one/bio-ui": "workspace:*",
     "opencascade.js": "1.1.1",
     "three": "^0.187.0"
   },
   "scripts": {
-    "start": "node server.ts"
+    "build": "tsc -p tsconfig.json",
+    "start": "node server.ts",
+    "start:dist": "node dist/server.js"
   }
 }

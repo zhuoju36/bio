@@ -26,6 +26,8 @@
 
 import { Worker } from 'node:worker_threads'
 
+import { resolveSiblingScript } from './runtime-paths.ts'
+
 import {
   SOLID_DEFAULT_TIMEOUT_MS,
   SOLID_MAX_BODIES,
@@ -167,7 +169,7 @@ export class SolidKernelClient
 
   constructor(options: SolidKernelClientOptions = {}) {
     this.#options = {
-      workerScript: options.workerScript ?? new URL('./solid-worker.ts', import.meta.url),
+      workerScript: options.workerScript ?? resolveSiblingScript(import.meta.url, 'solid-worker'),
       timeoutMs: options.timeoutMs ?? SOLID_DEFAULT_TIMEOUT_MS,
       startupTimeoutMs: options.startupTimeoutMs ?? 120_000,
       maxHeapBytes: options.maxHeapBytes ?? SOLID_MAX_HEAP_BYTES,
