@@ -503,6 +503,27 @@ test('保存 → 修改 → 打开：恢复 id/计数器/引用并清历史', ()
   assert.equal(createdId(nextPoint), 'pt-4')
 })
 
+test('另存为：写到用户命名文件并返回真实路径；坏文件名 400，不写盘', () => {
+  const { dir, service } = makeService()
+  createPoint(service, [1, 2, 3])
+  const saved = service.saveAs({ name: '方案A' })
+  assert.equal(saved.status, 200)
+  assert.equal(saved.body['ok'], true)
+  const target = join(dir, '方案A.json')
+  assert.equal(saved.body['path'], target)
+  const onDisk: unknown = JSON.parse(readFileSync(target, 'utf8'))
+  assert.equal((onDisk as ArchDocument).objects.length, 1)
+  // 已带 .json 后缀不重复追加。
+  assert.equal(service.saveAs({ name: '方案B.json' }).body['path'], join(dir, '方案B.json'))
+  for (const bad of [undefined, {}, { name: '' }, { name: '..' }, { name: 'a/b' }, { name: 'a\\b' }]) {
+    const rejected = service.saveAs(bad)
+    assert.equal(rejected.status, 400, JSON.stringify(bad))
+    assert.equal(errorOf(rejected).code, 'geo-invalid-parameter')
+  }
+  // 失败不落盘：目录里只有两次成功保存的文件（加上主存档不参与）。
+  assert.deepEqual(readdirSync(dir).sort(), ['方案A.json', '方案B.json'])
+})
+
 test('保存是原子写：目录里只留 arch-geo.json，没有 .tmp 残留', () => {
   const { dir, service } = makeService()
   createPoint(service, [0, 0, 0])

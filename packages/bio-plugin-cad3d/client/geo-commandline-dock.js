@@ -347,6 +347,8 @@ export function createCommandDockTab(doc, options = {}) {
   let list = null
   let promptText = null
   let promptChips = null
+  /** 输入框下方唯一一行说明（P302：上方提示/选项行已移除，统一走这里）。 */
+  let inputHint = null
   let badge = null
   let choicePending = false
   let composing = false
@@ -461,36 +463,25 @@ export function createCommandDockTab(doc, options = {}) {
         ? customPrompt.text
         : defaultPrompt()
     const isCustomPrompt = customPrompt !== null
-    // 默认说明已经移到输入框下方；上方这行只在命令自定义提示（P236 选项）时
-    // 显示，避免与下方说明重复。默认 chips 仍保留，方便点击常用选项。
-    if (promptText !== null) {
-      promptText.textContent = text
-      promptText.hidden = !isCustomPrompt
+    // P302：上方的「提示 + 选项按钮」一栏整体移除；当前命令的提示与选项统一
+    // 写进输入框下方这行说明。选项仍可点击（右侧「提示/选项」栏），这里只
+    // 把标签拼成可读文本，保证窄栏下也能看到"有哪些选项"。
+    if (inputHint !== null) {
+      const inline = isCustomPrompt ? chipsOf() : []
+      const optionText =
+        inline.length === 0
+          ? ''
+          : `（选项：${inline
+              .map((chip) =>
+                typeof chip.label === 'string' ? chip.label : String(chip.value ?? ''),
+              )
+              .join(' · ')}）`
+      inputHint.textContent = `${text}${optionText}`
+      inputHint.setAttribute('data-role', 'command-input-hint')
     }
-    if (prompt !== null) prompt.hidden = false
-    if (promptChips !== null) {
-      // 行内 chips：命令自己声明的选项优先（P236 交互命令），否则给最常用的
-      // 几条默认选项——提示/选项行在空输入时也"点得动"，不是一段静态说明。
-      promptChips.replaceChildren()
-      const inline = customPrompt !== null && Array.isArray(customPrompt.options)
-        ? customPrompt.options
-        : COMMAND_DOCK_DEFAULT_OPTIONS.slice(0, 5)
-      for (const chip of inline) {
-        const button = doc.createElement('button')
-        button.type = 'button'
-        button.className = 'bio-cmd-dock-chip'
-        button.textContent = typeof chip.label === 'string' ? chip.label : String(chip.value ?? '')
-        button.title = typeof chip.title === 'string' ? chip.title : ''
-        button.setAttribute('data-role', 'command-prompt-chip')
-        button.setAttribute('aria-pressed', chip.active === true ? 'true' : 'false')
-        button.addEventListener('mousedown', (event) => {
-          event.preventDefault()
-          if (typeof chip.run === 'function') chip.run()
-          else insertText(typeof chip.value === 'string' ? chip.value : button.textContent ?? '')
-        })
-        promptChips.append(button)
-      }
-    }
+    // 旧引用保留为 null：上方提示行已经不存在，任何残留刷新都不写 DOM。
+    promptText = null
+    promptChips = null
     if (sideHost !== null) renderChips(sideHost)
   }
 
@@ -910,31 +901,6 @@ export function createCommandDockTab(doc, options = {}) {
 
       main.append(historyHost, vsplit, sideHost)
 
-      const prompt = doc.createElement('div')
-      prompt.className = 'bio-cmd-dock-prompt'
-      prompt.setAttribute('data-role', 'command-prompt')
-      promptText = doc.createElement('span')
-      promptText.className = 'bio-cmd-dock-prompt-text'
-      promptText.setAttribute('data-role', 'command-prompt-text')
-      promptChips = doc.createElement('span')
-      promptChips.className = 'bio-cmd-dock-prompt-chips'
-      promptChips.setAttribute('data-role', 'command-prompt-chips')
-      const historyToggle = doc.createElement('button')
-      historyToggle.type = 'button'
-      historyToggle.className = 'bio-cmd-dock-chip'
-      historyToggle.setAttribute('data-role', 'command-history-toggle')
-      historyToggle.textContent = '历史 ▾'
-      historyToggle.title = '折叠/展开命令历史消息区'
-      historyToggle.addEventListener('click', () => {
-        const collapsed = !historyHost.hidden
-        historyHost.hidden = collapsed
-        historyToggle.textContent = collapsed ? '历史 ▸' : '历史 ▾'
-        historyToggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true')
-      })
-      // 历史折叠按钮随默认提示行一起隐藏；历史区本身仍可滚动。
-      historyToggle.hidden = true
-      prompt.append(promptText, promptChips, historyToggle)
-
       const inputRow = doc.createElement('div')
       inputRow.className = 'bio-cmd-dock-input-row'
       const sign = doc.createElement('span')
@@ -953,7 +919,7 @@ export function createCommandDockTab(doc, options = {}) {
       badge.setAttribute('data-role', 'command-badge')
       badge.hidden = true
       inputRow.append(sign, input, badge)
-      const inputHint = doc.createElement('div')
+      inputHint = doc.createElement('div')
       inputHint.className = 'bio-cmd-dock-hint'
       inputHint.setAttribute('data-role', 'command-input-hint')
       inputHint.textContent = '输入命令 / 别名 / 坐标；? 查看帮助，Space 重复上一命令'
@@ -965,7 +931,7 @@ export function createCommandDockTab(doc, options = {}) {
       list.setAttribute('aria-label', '命令候选')
       list.hidden = true
 
-      root.append(main, prompt, list, inputRow, inputHint)
+      root.append(main, list, inputRow, inputHint)
       container.append(root)
 
       input.addEventListener('keydown', onInputKeyDown)
@@ -998,6 +964,7 @@ export function createCommandDockTab(doc, options = {}) {
         sideHost = null
         promptText = null
         promptChips = null
+        inputHint = null
         badge = null
         mounted = false
         context = null
@@ -1139,7 +1106,11 @@ export function createCommandDockTab(doc, options = {}) {
 
     /** 当前提示/选项数据（验收与 P236 调试）。 */
     prompt() {
-      return { custom: customPrompt, text: promptText?.textContent ?? '', options: chipsOf() }
+      const text =
+        customPrompt !== null && typeof customPrompt.text === 'string' && customPrompt.text !== ''
+          ? customPrompt.text
+          : defaultPrompt()
+      return { custom: customPrompt, text, options: chipsOf() }
     },
 
     dispose() {

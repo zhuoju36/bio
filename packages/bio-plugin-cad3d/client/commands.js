@@ -11,7 +11,7 @@
  * | 实体 | 创建 | 立方体 1m / 圆柱 ⌀1m×1m |
  * | 实体 | 清理 | 清空三维模型 |
  * | 视图 | 视图 | 适应窗口 |
- * | 文件 | 三维交换 | 导入 STEP… / 导出 STEP |
+ * | 文件 | 三维交换 | 导入 STEP… / 导出 STEP / 导入 STL… / 导出 STL… |
  *
  * `enabled` 只在**内核就绪且不在忙**时为真；`disabledReason` 用状态里的
  * 服务端原文（503 时就是"内核未就绪"的原因），所以内核没起来时用户看到的是
@@ -104,8 +104,18 @@ export function createCad3dCommands({ getState, notify, refreshRibbon, actions }
     order,
     size: options.size ?? 'large',
     icon: ICONS[icon],
-    enabled: () => (options.extraEnabled?.(getState()) ?? true) && kernelReady(),
-    disabledReason: () => reason() || options.extraReason?.() || '',
+    // 网格交换（STL）不经过三维实体内核：只要当前没有实体内核操作在忙即可，
+    // 网格提示会话会自己检查几何文档是否加载。
+    enabled: () => {
+      if (options.requiresKernel === false) return getState()?.busy !== true
+      return (options.extraEnabled?.(getState()) ?? true) && kernelReady()
+    },
+    disabledReason: () => {
+      if (options.requiresKernel === false) {
+        return getState()?.busy === true ? '正在执行三维操作，请稍候。' : ''
+      }
+      return reason() || options.extraReason?.() || ''
+    },
     run: () => run(action),
   })
 
@@ -182,6 +192,38 @@ export function createCad3dCommands({ getState, notify, refreshRibbon, actions }
         extraEnabled: (state) => Array.isArray(state?.bodies) && state.bodies.length > 0,
         extraReason: () => '还没有可导出的三维模型。',
         hint: '把当前三维模型导出为 STEP 文件',
+      },
+    ),
+    // P302：三维交换组里的 STL 用小按钮；复用网格导入/导出提示会话，
+    // 只是把 format 预置为 stl（导入仍按扩展名兜底，导出可直接 Enter）。
+    command(
+      'cad3d.import.stl',
+      '导入 STL…',
+      'file',
+      'cad3d-exchange',
+      '三维交换',
+      60,
+      'import',
+      () => actions.importStl(),
+      {
+        size: 'small',
+        requiresKernel: false,
+        hint: '选择 .stl 文件，导入为网格文档对象（一条 undo）',
+      },
+    ),
+    command(
+      'cad3d.export.stl',
+      '导出 STL…',
+      'file',
+      'cad3d-exchange',
+      '三维交换',
+      70,
+      'export',
+      () => actions.exportStl(),
+      {
+        size: 'small',
+        requiresKernel: false,
+        hint: '选中 1 个网格，导出为 STL（文件名用内核返回名）',
       },
     ),
   ]

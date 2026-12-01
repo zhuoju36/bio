@@ -521,37 +521,29 @@ test('槽位：尺寸持久化值应用到 CSS 变量（宽 300 / 380 / 高 200�
   assert.equal(shellEl.style.getPropertyValue('--bio-bottom-height'), '200px')
 })
 
-// ── 快捷键 ────────────────────────────────────────────────────
+// ── 快捷键：P302 起栏位折叠不绑键盘 ───────────────────────────
 
-test('快捷键：F9 切左栏、F10 切底栏、F11 切右栏；再按展开', () => {
+test('快捷键：F9/F10/F11 不再折叠左/底/右栏（只保留状态栏按钮）', () => {
   const { doc, root, shell } = createHarness()
   shell.registerPanel(textPanel('plug.tree', 'left', '结构树'))
   shell.registerPanel(textPanel('plug.tables', 'bottom', '构件表'))
   shell.registerPanel(textPanel('plug.props', 'right', '属性'))
 
-  doc.dispatch('keydown', { key: 'F9' })
-  assert.equal(isHidden(slotRoot(root, 'left')), true)
-  doc.dispatch('keydown', { key: 'F9' })
-  assert.equal(isHidden(slotRoot(root, 'left')), false)
-
-  doc.dispatch('keydown', { key: 'F10' })
-  assert.equal(isHidden(slotRoot(root, 'bottom')), true)
-  doc.dispatch('keydown', { key: 'F11' })
-  assert.equal(isHidden(slotRoot(root, 'right')), true)
+  for (const key of ['F9', 'F10', 'F11']) {
+    doc.dispatch('keydown', { key })
+    assert.equal(isHidden(slotRoot(root, 'left')), false, key)
+    assert.equal(isHidden(slotRoot(root, 'bottom')), false, key)
+    assert.equal(isHidden(slotRoot(root, 'right')), false, key)
+  }
 })
 
-test('快捷键：P227 方括号 [ / ] 开关左右栏', () => {
+test('快捷键：方括号 [ / ] 恢复为普通文本，不再开关左右栏', () => {
   const { doc, root, shell } = createHarness()
   shell.registerPanel(textPanel('plug.tree', 'left', '项目浏览器'))
   shell.registerPanel(textPanel('plug.props', 'right', '属性'))
 
   doc.dispatch('keydown', { key: '[' })
-  assert.equal(isHidden(slotRoot(root, 'left')), true)
-  doc.dispatch('keydown', { key: '[' })
   assert.equal(isHidden(slotRoot(root, 'left')), false)
-
-  doc.dispatch('keydown', { key: ']' })
-  assert.equal(isHidden(slotRoot(root, 'right')), true)
   doc.dispatch('keydown', { key: ']' })
   assert.equal(isHidden(slotRoot(root, 'right')), false)
 })
@@ -564,16 +556,20 @@ test('快捷键：输入框里的方括号不抢（不折叠侧栏、不 prevent
   assert.equal(isHidden(slotRoot(root, 'left')), false)
 })
 
-test('响应式：视口 <1200px 时左栏默认收起，按 [ 展开（会话内，不写持久化）', () => {
+test('响应式：视口 <1200px 时左栏默认收起，状态栏按钮展开（会话内，不写持久化）', () => {
   const globals = globalThis as unknown as { innerWidth?: number }
   const original = globals.innerWidth
   globals.innerWidth = 1100
   try {
-    const { doc, root, shell } = createHarness()
+    const { root, shell } = createHarness()
     shell.registerPanel(textPanel('plug.tree', 'left', '项目浏览器'))
     assert.equal(isHidden(slotRoot(root, 'left')), true, '窄屏默认收起左栏')
-    doc.dispatch('keydown', { key: '[' })
-    assert.equal(isHidden(slotRoot(root, 'left')), false, '第一次按 [ 展开')
+    const toggle = byClass(root, 'bio-status-toggle').find(
+      (element) => element.textContent === '左栏',
+    )
+    assert.ok(toggle !== undefined)
+    toggle.dispatch('click')
+    assert.equal(isHidden(slotRoot(root, 'left')), false, '第一次点状态栏开关展开')
   } finally {
     if (original === undefined) delete globals.innerWidth
     else globals.innerWidth = original
@@ -592,17 +588,6 @@ test('快捷键：没有面板的槽位按键不动作（不凭空展开空栏�
   const { doc, root } = createHarness()
   doc.dispatch('keydown', { key: 'F10' })
   assert.equal(isHidden(slotRoot(root, 'bottom')), true)
-})
-
-test('快捷键：销毁外壳后监听器注销，按键不再改变布局', () => {
-  const { doc, root, shell, store } = createHarness()
-  shell.registerPanel(textPanel('plug.tables', 'bottom', '构件表'))
-  shell.destroy()
-
-  const before = store.get(LAYOUT_STORAGE_KEY)
-  doc.dispatch('keydown', { key: 'F10' })
-  assert.equal(store.get(LAYOUT_STORAGE_KEY), before)
-  assert.equal(root.textContent, '')
 })
 
 // ── 组合点（regions） ────────────────────────────────────────
@@ -918,7 +903,7 @@ test('契约：面板 mount 抛错被隔离，槽位显示原因且其他面板�
 })
 
 test('AI 槽：不画标签栏、常驻；面板内容由插件渲染', () => {
-  const { doc, root, shell } = createHarness()
+  const { root, shell } = createHarness()
   const aiRoot = slotRoot(root, 'ai')
   const placeholder = byClassOne(aiRoot, 'bio-ai-placeholder')
   assert.ok(placeholder !== undefined)
@@ -933,8 +918,11 @@ test('AI 槽：不画标签栏、常驻；面板内容由插件渲染', () => {
   const head = byClassOne(aiRoot, 'bio-slot-head')
   assert.equal(head?.style.display, 'none', '38px 的 AI 条不该有标签栏')
 
-  doc.dispatch('keydown', { key: 'F9' })
-  assert.equal(isHidden(aiRoot), false, 'AI 条不参与 F9 折叠')
+  const leftToggle = byClass(root, 'bio-status-toggle').find(
+    (element) => element.textContent === '左栏',
+  )
+  leftToggle?.dispatch('click')
+  assert.equal(isHidden(aiRoot), false, 'AI 条不参与栏位折叠')
 })
 
 test('AI 槽：setSlotVisible 可临时隐藏（app.js 暴露的开关）', () => {

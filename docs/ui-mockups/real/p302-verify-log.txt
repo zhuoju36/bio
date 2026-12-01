@@ -1,0 +1,66 @@
+PASS 服务端 profile = modeling：modeling
+PASS 可用专业 = 4 个：4
+PASS Ribbon 12 页签顺序（管理在编辑之后）：文件,编辑,管理,视图,曲线,曲面,实体,网格,SDF,注释,变换,工具
+PASS 启动落在文件页：文件
+PASS 文件页只剩一个「新建」：1
+PASS 保留的「新建」是 Ribbon 大按钮：large
+PASS 小「新建」(cad3d.geo.new) 不再渲染
+PASS 文件页有「另存为」小按钮
+PASS 三维交换组包含 STEP / 3dm / DXF / STL：bio.file.new-project,cad3d.geo.open,cad3d.geo.save,cad3d.geo.save-as,cad3d.import.step,cad3d.export.step,cad3d.geo.import-3dm,cad3d.geo.export-3dm,cad3d.geo.import-dxf,cad3d.geo.export-dxf,cad3d.import.stl,cad3d.export.stl,bio.profile.switch,bio.file.settings,bio.file.theme
+PASS STL 导入/导出是小按钮：[["cad3d.import.stl","small"],["cad3d.export.stl","small"]]
+PASS STL 小按钮高度 = 22px：[22,22]
+PASS STEP 仍是 Ribbon 大按钮
+PASS 打开/保存/另存为在同一列：[["cad3d.geo.open",77],["cad3d.geo.save",77],["cad3d.geo.save-as",77]]
+PASS 顶部栏加高到 132px：132
+PASS 功能区内容区 104px（含滚动条余量）：104
+PASS 管理页 = 编组 / 块 / 图层 三组：编组,块,图层
+PASS 管理页命令归属正确：[["cad3d.edit.group","cad3d.edit.ungroup","cad3d.edit.select-group"],["cad3d.block.create","cad3d.block.insert","cad3d.block.explode","cad3d.block.edit","cad3d.block.editDefinition","cad3d.block.saveEdit","cad3d.block.cancelEdit"],["cad3d.geo.layer-new","cad3d.geo.layer-rename","cad3d.geo.layer-color","cad3d.geo.layer-current","cad3d.geo.layer-delete","cad3d.geo.assign-layer"]]
+PASS 编辑页不再散落编组/块/图层：选择,剪贴板,修改,历史,控制点,捕捉
+PASS 编辑页不再有隐藏/隔离/显示全部/显示选中
+PASS 视图页有独立的「可见性」组
+PASS 可见性组包含隐藏/隔离/显示全部/显示选中：cad3d.edit.hide,cad3d.edit.isolate,cad3d.edit.show-all,cad3d.edit.show-selected
+PASS 直线按钮去掉「（绘制）」：直线
+PASS 多段线按钮去掉「（绘制）」：多段线
+PASS 曲线页没有「（绘制）」后缀
+PASS 绘制命令 id 未变（cad3d.draw.line / cad3d.draw.polyline）
+PASS UI 信息文字不可选中
+PASS AI 对话保留可选中
+PASS 命令历史保留可选中
+PASS 没有工作区时左栏顶行不占空白：{"topHeight":0,"topHidden":true,"leftTop":132,"rightTop":132}
+PASS 左/右栏内容顶边对齐：132 / 132
+PASS F9/F10/F11 与方括号不再切换栏位：{"left":"flex","bottom":"none","right":"flex"}
+PASS 状态栏「左栏」按钮仍可折叠（不依赖快捷键）：none
+PASS 命令栏移除上方提示/选项行：["bio-cmd-dock-main","bio-cmd-dock-completion bio-cad3d-commandline-completion","bio-cmd-dock-input-row","bio-cmd-dock-hint"]
+PASS 自定义命令提示统一走下方说明文字：指定圆心（选项：中心 · 取消）
+PASS 客户端会话创建测试点：pt-1
+PASS 选中点后显示 Gumball
+PASS Gumball 世界尺寸有限且标记 80px
+PASS Gumball 落在选中点（不漂移）：975.3575443150918,163.31453540776766 / 975.3575443150918,163.31453540776766
+PASS 相机 dolly 2× 生效
+PASS Gumball 世界尺寸按手柄所在深度补偿（×2 相机 ≈ ×2 世界尺寸）：1.8598788626746674/0.8868509892943228 vs 16.978359929108368/8.231932086840423
+PASS 相机拉远后屏幕投影尺寸保持（<15% 透视方向差）：70.3 / 75.2
+PASS 左上角坐标轴 gizmo 固定 92px（不随缩放）：92
+PASS 另存为打开真实对话框
+PASS 非法文件名在对话框内报错：文件名不能包含路径分隔符或控制字符。
+PASS 另存为真实落盘（文件存在）：/tmp/p302-acc-data/p302-save.json
+PASS 落盘文档包含当前对象：1
+PASS 成功提示包含真实保存路径：几何文档已另存为：/tmp/p302-acc-data/p302-save.json
+PASS 另存为成功后对话框关闭
+PASS 切换专业对话框列出 4 个专业：4
+PASS 四个专业按钮同一行并排：[["二维绘图",326],["三维建模",326],["建筑方案",326],["结构设计",326]]
+PASS 四个专业按钮是 Ribbon 风格大按钮：[84,84,84,84]
+PASS 当前专业按钮高亮且不可再次切换
+PASS 当前专业按钮用强调色实心（亮）：rgb(76, 194, 255)
+PASS 未选中专业按钮不是强调色（暗）
+PASS 选中/未选中视觉可区分
+PASS 浅色主题已应用
+PASS 浅色模式下未选中按钮是浅底（不再写死深色）：["rgb(255, 255, 255)","rgb(11, 110, 168)","rgb(255, 255, 255)","rgb(255, 255, 255)"]
+PASS 浅色模式下当前专业用强调色：rgb(11, 110, 168)
+PASS 窄窗出现横向滚动：719/680
+PASS 横向滚动时列高仍是 70px：70
+PASS 横向滚动时一列三个小按钮完整可见：[{"text":"打开","bottom":53},{"text":"保存","bottom":77},{"text":"另存为…","bottom":101}]
+PASS 0 pageerror
+PASS 0 意外 console.error
+PASS 0 原生 dialog
+
+总计 64/64 PASS

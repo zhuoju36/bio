@@ -68,8 +68,8 @@ const REQUIRED_ALIASES = Object.freeze({
 })
 
 const CATALOG = [
-  { id: 'cad3d.draw.line', title: '直线（绘制）' },
-  { id: 'cad3d.draw.polyline', title: '多段线（绘制）' },
+  { id: 'cad3d.draw.line', title: '直线' },
+  { id: 'cad3d.draw.polyline', title: '多段线' },
   { id: 'cad3d.geo.line', title: '直线' },
   { id: 'cad3d.geo.polyline', title: '多段线' },
   { id: 'cad3d.geo.circle', title: '圆…' },
@@ -214,8 +214,8 @@ test('候选输出：别名列对齐、去掉标题省略号、空结果显示�
 })
 
 const COMPLETION_CATALOG = [
-  { id: 'cad3d.draw.line', title: '直线（绘制）' },
-  { id: 'cad3d.draw.polyline', title: '多段线（绘制）' },
+  { id: 'cad3d.draw.line', title: '直线' },
+  { id: 'cad3d.draw.polyline', title: '多段线' },
   { id: 'cad3d.geo.line', title: '直线' },
   { id: 'cad3d.geo.polyline', title: '多段线' },
   { id: 'cad3d.geo.circle', title: '圆…' },

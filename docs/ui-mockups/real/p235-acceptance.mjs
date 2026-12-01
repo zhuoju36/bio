@@ -338,8 +338,13 @@ try {
     '原来的 38px AI 条不再占高（让位给 dock）',
   )
   expect((await commandInput().count()) === 1, '命令标签有可输入的命令栏')
-  const promptChipCount = await page.locator('[data-role="command-prompt-chip"]').count()
-  expect(promptChipCount >= 3, '提示/选项行有可点击 chips', String(promptChipCount))
+  // P302：上方提示/选项行已移除；可点击选项统一在右侧「提示/选项」栏。
+  expect(
+    (await page.locator('[data-role="command-prompt"]').count()) === 0,
+    '命令栏不再渲染上方提示/选项行',
+  )
+  const promptChipCount = await page.locator('[data-role="command-chip"]').count()
+  expect(promptChipCount >= 3, '右侧提示/选项栏有可点击 chips', String(promptChipCount))
 
   /* ───────── ② 命令历史：回显/结果/帮助/错误、补全/历史/重复/清屏/折叠 ───────── */
   await typeCommand('cp')
@@ -384,7 +389,7 @@ try {
   await wait(200)
   await commandInput().press('End')
   await commandInput().fill('')
-  await page.locator('[data-role="command-prompt-chip"]').first().click()
+  await page.locator('[data-role="command-chip"]').first().click()
   await wait(150)
   expect((await commandInput().inputValue()).includes('?'), '提示/选项 chip 可点击并写入输入框')
   await commandInput().fill('')
@@ -400,9 +405,12 @@ try {
     })
   })
   await wait(150)
-  expect((await page.locator('[data-role="command-prompt-text"]').innerText()).includes('P236 预留'), 'setPrompt 改写当前提示行')
-  expect((await page.locator('[data-role="command-prompt-chip"]').count()) === 2, 'setPrompt 选项成为可点击 chips')
-  await page.locator('[data-role="command-prompt-chip"]').nth(1).click()
+  expect(
+    (await page.locator('[data-role="command-input-hint"]').innerText()).includes('P236 预留'),
+    'setPrompt 改写输入框下方说明',
+  )
+  expect((await page.locator('[data-role="command-chip"]').count()) === 2, 'setPrompt 选项成为可点击 chips')
+  await page.locator('[data-role="command-chip"]').nth(1).click()
   await wait(150)
   expect((await commandInput().inputValue()).includes('mid'), '点击 P236 选项 chip 写入输入框')
   await page.evaluate(() => window.__cad3dGeo.commandLine.clearPrompt())

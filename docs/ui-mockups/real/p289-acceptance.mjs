@@ -306,7 +306,7 @@ try {
   const surfacePrompt = () => page.evaluate(() => window.__cad3dGeo.surfacePrompt())
   const surfacePreview = () => page.evaluate(() => window.__cad3dGeo.surfacePreview())
   const commandSession = () => page.evaluate(() => window.__cad3dGeo.commandSession())
-  const promptChips = () => page.locator('[data-role="command-prompt-chip"]').allInnerTexts()
+  const promptChips = () => page.locator('[data-role="command-chip"]').allInnerTexts()
   const clearToasts = () =>
     page.evaluate(() => {
       for (const toast of document.querySelectorAll('.bio-toast')) toast.remove()
@@ -360,7 +360,7 @@ try {
   }
   const clickChip = async (text) => {
     const chip = page
-      .locator('[data-role="command-prompt-chip"]')
+      .locator('[data-role="command-chip"]')
       .filter({ hasText: text })
       .first()
     await chip.click()
