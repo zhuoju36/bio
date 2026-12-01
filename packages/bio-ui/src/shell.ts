@@ -61,6 +61,10 @@ import { EmptyState } from './empty-state.ts'
 import { createMenu } from './menu.ts'
 import { attachTooltip } from './tooltip.ts'
 import { createPopover } from './popover.ts'
+import { Tree } from './tree.ts'
+import { Table } from './table.ts'
+import { CommandDock } from './command-dock.ts'
+import { PropertyInspector } from './property-inspector.ts'
 
 /**
  * UI 外壳：**只做四件事**——摆放槽位、管理标签、挂载/卸载面板、
@@ -255,6 +259,10 @@ const SETTINGS_CONTEXT: SettingsSectionContext = {
     Tooltip: attachTooltip,
     Menu: createMenu,
     Popover: createPopover,
+    Tree,
+    Table,
+    CommandDock,
+    PropertyInspector,
     // P155：设置分区也用统一消息对话框（替代 settings-sections.js 里的原生 confirm）。
     confirm: messageDialogApi.confirm,
     prompt: messageDialogApi.prompt,
