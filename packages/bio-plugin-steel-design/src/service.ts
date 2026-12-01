@@ -13,9 +13,11 @@
  * AI 工具只读（`tools.ts`），运行验算只能由用户界面触发。
  */
 
+import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
+import { canonicalizeIr } from '@building-in-one/bio-struct-analysis'
 import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 
 import { memberSummaries, runSteelDesign, SteelDesignError } from './design.ts'
@@ -54,7 +56,36 @@ export interface SteelDesignServiceOptions {
 interface CachedResult {
   readonly documentGuid: string
   readonly inputHash: string
+  /**
+   * 设计输入指纹（sidecar 三层参数 + 文档里的牌号/截面/构件）。
+   *
+   * 只看 `inputHash` 不够：钢结构设计读的 `material.name`（牌号）与
+   * `frameSections` / `members` 是文档数据，而分析 IR 只带 E、截面尺寸等求解
+   * 需要的量——把 Q355 改成 Q235（E 相同）可能**不改变** `inputHash`，旧验算
+   * 结果却会继续被 `result()` 当成有效。sidecar 的 preferences/groups/
+   * memberOverrides 更完全不进分析 IR，改 K/L/β/D-C/抗震等级/分组后同样必须过期。
+   *
+   * 用 SHA-256 + `canonicalizeIr`（对象键排序、数字规范）而不是 JSON.stringify：
+   * 同一份输入的不同键序必须得到同一个指纹，否则保存一次 sidecar 就会误判过期。
+   */
+  readonly designKey: string
   readonly result: SteelDesignResult
+}
+
+/** 设计输入指纹：sidecar 三层参数 + 文档里影响验算的牌号/截面/构件定义。 */
+function designKeyOf(document: ProjectDocument, state: SteelSidecar): string {
+  return createHash('sha256')
+    .update(
+      canonicalizeIr({
+        preferences: state.preferences,
+        groups: state.groups,
+        memberOverrides: state.memberOverrides,
+        materials: document.materials,
+        frameSections: document.frameSections,
+        members: document.members,
+      }),
+    )
+    .digest('hex')
 }
 
 /** 一次参数写入的返回。 */
@@ -125,9 +156,13 @@ export class SteelDesignService {
     const document = this.#document()
     const { state, issues } = this.#state()
     const currentHash = this.#analysis.result()?.inputHash
+    const currentDesignKey = designKeyOf(document, state)
     const cached = this.#cachedResult
     const result =
-      cached !== undefined && cached.documentGuid === document.guid && currentHash === cached.inputHash
+      cached !== undefined &&
+      cached.documentGuid === document.guid &&
+      currentHash === cached.inputHash &&
+      cached.designKey === currentDesignKey
         ? cached.result
         : null
     return {
@@ -147,9 +182,15 @@ export class SteelDesignService {
   /** 最近一次成功验算（未过期时）。 */
   result(): SteelDesignResult | null {
     const document = this.#document()
+    const { state } = this.#state()
     const currentHash = this.#analysis.result()?.inputHash
     const cached = this.#cachedResult
-    if (cached === undefined || cached.documentGuid !== document.guid || cached.inputHash !== currentHash) {
+    if (
+      cached === undefined ||
+      cached.documentGuid !== document.guid ||
+      cached.inputHash !== currentHash ||
+      cached.designKey !== designKeyOf(document, state)
+    ) {
       return null
     }
     return cached.result
@@ -292,8 +333,9 @@ export class SteelDesignService {
   /**
    * **运行验算**（用户点击触发）。
    *
-   * 只读最近一次成功求解的结果；不调用求解器。结果按 `inputHash` 缓存，
-   * 文档/结果变化后 `result()` 返回 null（过期）。
+   * 只读最近一次成功求解的结果；不调用求解器。结果按 `inputHash` +
+   * **设计输入指纹**缓存：改 sidecar（K/L/β/D-C/抗震等级/分组）或改文档牌号/
+   * 截面/构件后 `result()` 返回 null（过期），不会拿旧 D/C 凑合。
    */
   run(options: RunDesignOptions = {}): SteelDesignResult {
     const document = this.#document()
@@ -302,6 +344,7 @@ export class SteelDesignService {
     this.#cachedResult = {
       documentGuid: document.guid,
       inputHash: result.inputHash,
+      designKey: designKeyOf(document, state),
       result,
     }
     return result

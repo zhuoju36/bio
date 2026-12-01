@@ -43,7 +43,22 @@ test('截面：用非对称截面钉住主惯性矩公式', () => {
   // 弱轴（绕高方向轴）：h·b³/12 = 0.6 × 0.3³ / 12 = 1.35e-3
   assert.ok(Math.abs(moments.Iv - 1.35e-3) < 1e-12, `Iv = ${moments.Iv}`)
   assert.ok(Math.abs(moments.A - 0.18) < 1e-12)
-  assert.ok(moments.J > 0)
+  // 扭转常数：长边 0.6、短边 0.3 → 0.6×0.3³/3×(1−0.63×0.5) = 3.699e-3
+  assert.ok(Math.abs(moments.J - 3.699e-3) < 1e-9, `J = ${moments.J}`)
+})
+
+test('截面：扭转常数 J 对 b/h 互换严格对称，且不再用 0.229·b·h³ 的长边当立方项', () => {
+  const normal = rectanglePrincipalMoments({ b: 0.3, h: 0.6 })
+  const swapped = rectanglePrincipalMoments({ b: 0.6, h: 0.3 })
+  // J 是截面固有属性：宽高互换后必须得到同一个数（A/Iu/Iv 会互换）。
+  assert.equal(swapped.J, normal.J)
+  // 旧近似 0.229·b·h³ 在 300×600 给出 0.014839，是 Saint-Venant 值的 4 倍；
+  // 这里直接钉住正确量值，防止有人把"对称"理解成对称地写错。
+  assert.ok(Math.abs(normal.J - 3.699e-3) < 1e-9, `J = ${normal.J}`)
+  assert.ok(Math.abs(normal.J - 0.229 * 0.3 * 0.6 ** 3) > 1e-3, '不得退回 0.229·b·h³')
+  // 正方形是公式的连续点：b=h=0.5 时 J 仍为正且等于 0.5⁴/3×(1−0.63)。
+  const square = rectanglePrincipalMoments({ b: 0.5, h: 0.5 })
+  assert.ok(Math.abs(square.J - (0.5 ** 4 / 3) * (1 - 0.63)) < 1e-12)
 })
 
 test('截面：主惯性矩可投影到任意正交轴', () => {
