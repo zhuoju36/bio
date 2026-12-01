@@ -26,7 +26,6 @@ import type {
   GeoCounters,
   GeoLayerId,
   GeoObjectDef,
-  GeoObjectId,
   GeoPointDef,
   GeoStyle,
   LayerDef,
@@ -65,6 +64,27 @@ const INDEX_COMPONENT_TYPES = [
 
 /** 防止恶意/损坏文件让节点遍历爆栈或无限循环。 */
 const MAX_NODE_DEPTH = 64
+
+/*
+ * 全局资源预算（P322）。
+ *
+ * glTF 允许同一个节点被多个父节点引用（合法的"实例"），但恶意文件可以把它
+ * 做成菱形 DAG：每层 2 个 child、深度 64，展开次数是 2^64。递归本身有深度
+ * 上限，却防不住宽度/重复实例的指数放大，所以再加四个**全局**预算：
+ *
+ *  - 节点展开次数：把实例展开的总量压到常数；
+ *  - 累计顶点数：同一 accessor 可被任意多个节点复用，单对象 16 MB 上限
+ *    并不能限制总量；
+ *  - 对象总数 + 点对象数：MODE_POINTS 一条索引就能造一个对象，放大比约
+ *    1 B : 1 个对象，是典型的"小输入大内存"。
+ *
+ * 命中后**告警并停止继续放大**，不抛异常（与其它坏 primitive 的处理一致），
+ * 已导入的前缀仍然是完整、可校验的文档。
+ */
+const MAX_NODE_EXPANSIONS = 100_000
+const MAX_TOTAL_VERTICES = 1_000_000
+const MAX_TOTAL_OBJECTS = 50_000
+const MAX_POINT_OBJECTS = 20_000
 
 // ---------------------------------------------------------------------------
 // 基础判断
@@ -220,7 +240,25 @@ function resolveBuffers(json: Record<string, unknown>, binary: Uint8Array | unde
     if (!isRecord(entry)) {
       throw new BioGltfError('bio-gltf-invalid', `buffers[${index}] 必须是对象`)
     }
-    const byteLength = readFiniteNumber(entry['byteLength'])
+    // P322：byteLength 必须是**非负整数**。负数会被 subarray(0, n) 当成
+    // "从尾部倒数"，静默读错区间；小数则让长度校验失真。
+    const rawByteLength = entry['byteLength']
+    let byteLength: number | undefined
+    if (rawByteLength !== undefined) {
+      byteLength = readFiniteNumber(rawByteLength)
+      if (byteLength === undefined) {
+        throw new BioGltfError(
+          'bio-gltf-invalid',
+          `buffers[${index}].byteLength 必须是有限数值（收到 ${JSON.stringify(rawByteLength)}）`,
+        )
+      }
+      if (!Number.isInteger(byteLength) || byteLength < 0) {
+        throw new BioGltfError(
+          'bio-gltf-invalid',
+          `buffers[${index}].byteLength 必须是非负整数（收到 ${String(byteLength)}）`,
+        )
+      }
+    }
     const uri = entry['uri']
     let bytes: Uint8Array
     if (typeof uri === 'string') {
@@ -758,6 +796,19 @@ interface ImportContext {
   readonly nodes: readonly unknown[]
   readonly meshes: readonly unknown[]
   readonly materials: readonly unknown[]
+  /** P322：全局展开/顶点/对象预算的当前用量。 */
+  nodeExpansions: number
+  totalVertices: number
+  pointObjects: number
+  /** 同一类预算只告警一次，避免恶意文件刷出上万条 warning。 */
+  readonly budgetWarnings: Set<string>
+}
+
+/** 预算告警去重：只记第一次；返回 true 表示这是第一次（应当 push）。 */
+function warnBudgetOnce(context: ImportContext, key: string, message: string): void {
+  if (context.budgetWarnings.has(key)) return
+  context.budgetWarnings.add(key)
+  context.warnings.push(message)
 }
 
 function attachStyle<T extends object>(
@@ -781,17 +832,56 @@ function resolveLayerId(context: ImportContext, rawLayerId: unknown): GeoLayerId
   return context.defaultLayerId
 }
 
+/** 全局对象预算：返回 false 表示已满（调用方停止继续产出，不再逐条告警）。 */
+function reserveObject(context: ImportContext, kind: 'point' | 'curve' | 'mesh'): boolean {
+  if (context.objects.length >= MAX_TOTAL_OBJECTS) {
+    warnBudgetOnce(
+      context,
+      'objects',
+      `对象数达到全局上限 ${MAX_TOTAL_OBJECTS}，已停止继续导入（防止实例/点云放大）`,
+    )
+    return false
+  }
+  if (kind === 'point') {
+    if (context.pointObjects >= MAX_POINT_OBJECTS) {
+      warnBudgetOnce(
+        context,
+        'points',
+        `点对象数达到全局上限 ${MAX_POINT_OBJECTS}，已停止继续导入点（MODE_POINTS 放大限制）`,
+      )
+      return false
+    }
+    context.pointObjects += 1
+  }
+  return true
+}
+
+/** 顶点预算：返回 false 表示加入后会超上限（调用方跳过该 primitive）。 */
+function reserveVertices(context: ImportContext, vertexCount: number): boolean {
+  if (context.totalVertices + vertexCount > MAX_TOTAL_VERTICES) {
+    warnBudgetOnce(
+      context,
+      'vertices',
+      `累计顶点数达到全局上限 ${MAX_TOTAL_VERTICES}，已跳过后续几何（同一 accessor 可被多个节点复用）`,
+    )
+    return false
+  }
+  context.totalVertices += vertexCount
+  return true
+}
+
 function addPointObject(
   context: ImportContext,
   position: Vec3,
   layerId: GeoLayerId,
   style?: GeoStyle,
-): GeoObjectId {
+): boolean {
+  if (!reserveObject(context, 'point')) return false
   context.counters.point += 1
   const id = `pt-${context.counters.point}`
   const point: GeoPointDef = { kind: 'point', id, layerId, point: position }
   context.objects.push(attachStyle(point, style))
-  return id
+  return true
 }
 
 function addLineObject(
@@ -801,6 +891,7 @@ function addLineObject(
   layerId: GeoLayerId,
   style: GeoStyle | undefined,
 ): void {
+  if (!reserveObject(context, 'curve')) return
   context.counters.curve += 1
   const id = `cv-${context.counters.curve}`
   context.objects.push(
@@ -818,6 +909,7 @@ function addPolylineObject(
   layerId: GeoLayerId,
   style: GeoStyle | undefined,
 ): void {
+  if (!reserveObject(context, 'curve')) return
   context.counters.curve += 1
   const id = `cv-${context.counters.curve}`
   context.objects.push(
@@ -1103,6 +1195,7 @@ function importPrimitive(
     context.warnings.push(`${label} 的 POSITION 为空，已跳过`)
     return
   }
+  if (!reserveVertices(context, vertexCount)) return
 
   // 先把节点变换烘焙到顶点；NaN/Infinity 直接放弃整个 primitive（写进文档会破坏契约）。
   const positions = new Float32Array(vertexCount * 3)
@@ -1128,6 +1221,7 @@ function importPrimitive(
 
   if (mode === MODE_POINTS) {
     let invalid = 0
+    let emitted = 0
     for (const index of indices) {
       if (index >= vertexCount) {
         invalid += 1
@@ -1138,9 +1232,16 @@ function importPrimitive(
         positions[index * 3 + 1] ?? 0,
         positions[index * 3 + 2] ?? 0,
       ]
-      addPointObject(context, position, layerId, style)
+      // 预算命中：后面的索引也不可能再落点，直接停（不空转剩余索引）。
+      if (!addPointObject(context, position, layerId, style)) break
+      emitted += 1
     }
     if (invalid > 0) context.warnings.push(`${label} 跳过 ${invalid} 个越界点索引`)
+    if (emitted < indices.length - invalid) {
+      context.warnings.push(
+        `${label} 的点对象只导入了 ${emitted} 个（预算/上限），其余索引已跳过`,
+      )
+    }
     return
   }
 
@@ -1246,6 +1347,7 @@ function importTriangles(
     return
   }
 
+  if (!reserveObject(context, 'mesh')) return
   const encoded = encodeMesh(positions, indexArray, normals)
   context.counters.mesh += 1
   const id = `ms-${context.counters.mesh}`
@@ -1301,6 +1403,17 @@ function importNode(
   }
   if (ancestors.has(nodeIndex)) {
     context.warnings.push(`节点 ${nodeIndex} 的 children 形成环，已跳过该分支`)
+    return
+  }
+  // P322：菱形 DAG 的每个父节点都会重新展开一次子节点；深度上限挡不住
+  // 宽度上的指数放大。预算按**全局展开次数**计，命中后整棵剩余子树停止。
+  context.nodeExpansions += 1
+  if (context.nodeExpansions > MAX_NODE_EXPANSIONS) {
+    warnBudgetOnce(
+      context,
+      'expansions',
+      `节点展开次数达到全局上限 ${MAX_NODE_EXPANSIONS}，已停止继续展开（防止菱形 DAG 指数放大）`,
+    )
     return
   }
   const node = context.nodes[nodeIndex]
@@ -1412,6 +1525,10 @@ export function importGltf(bytes: Uint8Array): ImportGltfResult {
     nodes: arrayOf(json['nodes']),
     meshes: arrayOf(json['meshes']),
     materials: arrayOf(json['materials']),
+    nodeExpansions: 0,
+    totalVertices: 0,
+    pointObjects: 0,
+    budgetWarnings: new Set(),
   }
 
   for (const root of nodeRoots(json)) {

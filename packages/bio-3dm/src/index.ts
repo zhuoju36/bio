@@ -11,5 +11,5 @@
 
 export { import3dm } from './import.ts'
 export { export3dm } from './export.ts'
-export { BIO_3DM_ERROR_CODES, Bio3dmError } from './types.ts'
+export { BIO_3DM_ERROR_CODES, BIO_3DM_MAX_IMPORT_BYTES, Bio3dmError } from './types.ts'
 export type { Bio3dmErrorCode, Export3dmResult, Import3dmResult } from './types.ts'

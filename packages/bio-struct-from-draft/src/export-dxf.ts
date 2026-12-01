@@ -79,7 +79,10 @@ export interface DxfExportOptions {
   readonly scope?: DxfExportScope
   /** `scope: 'selection'` 时要导出的构件 id。 */
   readonly memberIds?: readonly number[]
-  /** 坐标单位，默认 `m`。 */
+  /**
+   * 坐标单位，缺省 `m`。给了 `m` / `mm` 以外的值**直接抛错**（P322）：
+   * 单位悄悄回落会让 1000 倍的坐标错误落进文件，比失败更难排查。
+   */
   readonly units?: DxfExportUnit
   /** 图层划分，默认 `kind`。 */
   readonly layerMode?: DxfExportLayerMode
@@ -350,7 +353,21 @@ function sortedCounts(counts: ReadonlyMap<string, number>): Record<string, numbe
 
 /* ───────────────────────────── 主函数 ───────────────────────────── */
 
-/** 归一化后的选项（未知枚举回落默认值，不抛异常）。 */
+/**
+ * 单位选项（P322）：缺省 `m`；`m` / `mm` 原样；其它值（含 JS 调用方传进来的
+ * `"cm"`、`""`、`null`）抛错，不做隐式回落。`DxfExportUnit` 在类型层已经限定，
+ * 这里防的是未经类型检查的 JSON/脚本调用。
+ */
+function normalizeUnits(value: unknown): DxfExportUnit {
+  if (value === undefined) return 'm'
+  if (value === 'm' || value === 'mm') return value
+  throw new Error(
+    `units 只支持 "m" / "mm"（缺省 "m"）；收到 ${JSON.stringify(value)}。` +
+      '不静默按 m 处理：单位错误会造成 1000 倍坐标偏差。',
+  )
+}
+
+/** 归一化后的选项（除 units 外，未知枚举回落默认值，不抛异常）。 */
 interface NormalizedOptions {
   readonly scope: DxfExportScope
   readonly memberIds: ReadonlySet<number> | null
@@ -365,7 +382,7 @@ interface NormalizedOptions {
 
 function normalizeOptions(options: DxfExportOptions | undefined): NormalizedOptions {
   const source = options !== null && typeof options === 'object' ? options : {}
-  const units: DxfExportUnit = source.units === 'mm' ? 'mm' : 'm'
+  const units = normalizeUnits(source.units)
   const layerMode: DxfExportLayerMode =
     source.layerMode === 'section' || source.layerMode === 'group' ? source.layerMode : 'kind'
   const scope: DxfExportScope = source.scope === 'selection' ? 'selection' : 'all'
@@ -882,7 +899,12 @@ function exportNodes(
   return exported
 }
 
-/** 结构模型 → 导出计划（纯函数；畸形输入只报问题，不抛异常）。 */
+/**
+ * 结构模型 → 导出计划（纯函数；畸形文档只报问题，不抛异常）。
+ *
+ * 唯一的例外是**选项**：`units` 给了未知值会抛错（P322），这是调用方 bug，
+ * 不能当成"文档里某个构件写不了"来静默降级。
+ */
 export function documentToDraftJson(
   document: ProjectDocument,
   options?: DxfExportOptions,

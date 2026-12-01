@@ -343,6 +343,25 @@ test('mm：坐标 ×1000；elevationM 仍是米', () => {
   assert.ok(result.notes.some((note) => note.includes('毫米')))
 })
 
+test('P322 units：未知值显式抛错，不静默按 m 回落', () => {
+  for (const invalid of ['cm', '', null, 1]) {
+    assert.throws(
+      () =>
+        documentToDraftJson(fixtureDocument(), {
+          units: invalid as unknown as 'm',
+        }),
+      (error: unknown) =>
+        error instanceof Error &&
+        error.message.includes('units') &&
+        error.message.includes('只支持'),
+      `units=${JSON.stringify(invalid)} 应抛错`,
+    )
+  }
+  // 缺省仍是 m（既有行为）。
+  const defaulted = exportWith({})
+  assert.ok(defaulted.layers.includes('FRAME'))
+})
+
 test('precision：默认 6 位；显式给 2 位时按 mm 取整', () => {
   const doc = fixtureDocument()
   // 1/3 m 的框架用来观察取整（几何不在夹具里，单独造一份）

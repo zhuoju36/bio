@@ -24,7 +24,7 @@ import {
 import type { ArchDocument, GeoCounters, GeoObjectDef } from '@building-in-one/bio-geo'
 import type { File3dm, Layer, NurbsCurve, ObjectAttributes } from 'rhino3dm'
 
-import { Bio3dmError, export3dm, import3dm } from './index.ts'
+import { BIO_3DM_MAX_IMPORT_BYTES, Bio3dmError, export3dm, import3dm } from './index.ts'
 import { rhino } from './rhino.ts'
 
 /** 有理二次圆/椭圆的中间权重。 */
@@ -869,4 +869,14 @@ test('多重曲面（P259）导出 3dm：落地为网格并如实告警（不伪
   assert.equal(meshObject.vertexCount, 4)
   const decoded = decodeMeshDef(meshObject)
   assert.equal(decoded.positions.length, 12)
+})
+
+test('P322 导入大小上限：超过 64 MiB 在 rhino3dm 解析前拒绝', () => {
+  assert.throws(
+    () => import3dm(new Uint8Array(BIO_3DM_MAX_IMPORT_BYTES + 1)),
+    (error: unknown) =>
+      error instanceof Bio3dmError &&
+      error.code === 'bio-3dm-invalid' &&
+      error.message.includes('超过导入上限'),
+  )
 })

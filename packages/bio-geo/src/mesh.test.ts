@@ -141,6 +141,45 @@ test('网格校验矩阵：坏 base64 / 非 4 字节对齐 / 计数 / 长度 / �
   assert.deepEqual(validateArchDocument(documentWith(base)), [])
 })
 
+test('P322 Float32 NaN / Infinity：positions 与 normals 在文档校验层拒绝', () => {
+  const nanPositions = cubeMesh().positions.slice()
+  nanPositions[4] = Number.NaN
+  const nanIssues = validateArchDocument(
+    documentWith(cubeDef(encodeMesh(nanPositions, cubeMesh().indices))),
+  )
+  assert.ok(
+    nanIssues.some(
+      (issue) => issue.code === 'geo-mesh-invalid' && issue.message.includes('NaN/Infinity'),
+    ),
+    nanIssues.map((issue) => issue.message).join('；'),
+  )
+
+  const infinitePositions = cubeMesh().positions.slice()
+  infinitePositions[7] = Number.POSITIVE_INFINITY
+  const infiniteIssues = validateArchDocument(
+    documentWith(cubeDef(encodeMesh(infinitePositions, cubeMesh().indices))),
+  )
+  assert.ok(
+    infiniteIssues.some(
+      (issue) => issue.code === 'geo-mesh-invalid' && issue.message.includes('positionsBase64'),
+    ),
+  )
+
+  const normals = new Float32Array(cubeMesh().positions.length)
+  normals[2] = Number.NaN
+  const normalIssues = validateArchDocument(
+    documentWith(cubeDef(encodeMesh(cubeMesh().positions, cubeMesh().indices, normals))),
+  )
+  assert.ok(
+    normalIssues.some(
+      (issue) => issue.code === 'geo-mesh-invalid' && issue.message.includes('normalsBase64'),
+    ),
+  )
+
+  // 合法网格不误报。
+  assert.deepEqual(validateArchDocument(documentWith(cubeDef())), [])
+})
+
 test('网格校验：单对象解码后超过 16 MB 报 geo-mesh-too-large', () => {
   // 直接造一份超过上限的 positions（避免生成一个真实的大网格）。
   const oversized = Buffer.alloc(GEO_MESH_MAX_BYTES + 4).toString('base64')
