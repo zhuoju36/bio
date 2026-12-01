@@ -79,6 +79,7 @@ import {
   nodeKey,
   parseReleaseEnd,
   releaseMechanismIssues,
+  resolveCaseSpectrumSpec,
   sectionHeight,
   solidFaceCountOf,
   solidElementTypeForVertexCount,
@@ -120,6 +121,7 @@ import type {
   LoadPattern,
   MassSourceDef,
   MaterialDef,
+  ResponseSpectrumDef,
   MemberEnd,
   NodalLoad,
   NonlinearityMode,
@@ -7199,6 +7201,14 @@ function deriveLoadCases(
    * 按名字引用它。缺省空数组让只做静力展开的调用方不必传。
    */
   massSources: readonly MassSourceDef[] = [],
+  /**
+   * 文档的**命名反应谱库**（`ProjectDocument.responseSpectra`）。
+   *
+   * 反应谱工况按 `spec.spectrumId` 引用它；派生在这里把引用**解析成内联点列**
+   * 再交给 IR（IR / 求解器只认内联谱）。缺失的 id 显式失败——绝不按空谱 /
+   * 默认谱继续算。缺省空数组让施工阶段的增量工况不必传。
+   */
+  responseSpectra: readonly ResponseSpectrumDef[] = [],
 ): DerivedLoadCases {
   // 荷载展开的最终闸口：即使将来有调用方绕过 `deriveAnalysisModel` 直接进到这里
   // （例如单独派生荷载），也不能把温度 / 预应力 / 移动荷载当外力展开。
@@ -7280,9 +7290,38 @@ function deriveLoadCases(
           '不一致时会把错误的参数块当成本工况的参数。请改成一致。',
       )
     }
+    // ── 反应谱：把 `spec.spectrumId` 解析成内联谱 ─────────────────
+    //
+    // IR / 求解器只认内联 `{ points, kind, interpolation? }`：命名谱是**文档层**
+    // 的复用机制，派生负责把它解析回来。解析失败（缺谱 / 互斥 / 非法 id）
+    // 一律显式抛错并点名工况，绝不按空谱或默认谱继续算。
+    let resolvedCase: unknown = loadCase
+    if (type === 'response-spectrum') {
+      const resolution = resolveCaseSpectrumSpec(
+        loadCase as unknown as Readonly<Record<string, unknown>>,
+        responseSpectra,
+      )
+      if (!resolution.ok) throw new Error(`${resolution.code}: ${resolution.message}`)
+      // 解析后的 spec 只保留 `spectrum`（内联形状）；去掉 spectrumId，
+      // 避免 IR 里留一个"指回文档定义"的悬空引用。点列相同 → inputHash 不变。
+      const { spectrumId: _resolvedSpectrumId, ...restSpec } = spec
+      void _resolvedSpectrumId
+      // `analysisOptionsOf`（IR → 求解参数）读的是**文档层内联谱形状**
+      // （`{ kind:'inline', points, valueKind, interpolation? }`），
+      // 所以这里把解析结果再包一层；语义与旧的内联谱逐位一致。
+      const inlineSpectrum = {
+        kind: 'inline' as const,
+        points: resolution.spec.points,
+        valueKind: resolution.spec.kind,
+        ...(resolution.spec.interpolation === undefined
+          ? {}
+          : { interpolation: resolution.spec.interpolation }),
+      }
+      resolvedCase = { ...loadCase, spec: { ...restSpec, spectrum: inlineSpectrum } }
+    }
     // 断言说明：`type` / `spec.type` 已确认是同一个已知 `CaseType`，文档校验器
     // （及上面的守卫）保证 spec 是该类型的判别联合；这里只把判别结果交给 IR。
-    const analysisCase = loadCase as unknown as AnalysisCase
+    const analysisCase = resolvedCase as unknown as AnalysisCase
 
     // 强制节点位移的支持范围：只有线性静力，以及**同为线性单元装配**的 P-Δ。
     // 非线性 / 弧长用共旋 / 塑性铰单元、阶段走 StagedFemModel，它们的内核入口
@@ -7295,20 +7334,6 @@ function deriveLoadCases(
       type === 'nonlinear-static'
         ? `nonlinear-static（${String(spec['solution'] ?? 'standard')}）`
         : type
-
-    // 反应谱的具名谱函数需要注册表（ADR-0024 §1 注）；注册表不在本期。
-    // 派生期显式拒绝，而不是让 IR 里留一个"引用了一个谁也解析不了的名字"的谱：
-    // 那会让求解器只能用空谱 / 猜测算，结果看起来完整却无据。
-    if (type === 'response-spectrum') {
-      const spectrum: unknown = spec['spectrum']
-      if (isRecord(spectrum) && spectrum['kind'] === 'reference') {
-        throw new Error(
-          `spectrum-reference-not-implemented: 反应谱工况 ${JSON.stringify(name)} 引用具名谱函数 ` +
-            `${describeValue(spectrum['name'])}；谱函数注册表尚未落地（P2 之后）。` +
-            '请把谱数据内联成 `spectrum: { kind: \'inline\', points, valueKind }` 后重新派生。',
-        )
-      }
-    }
 
     // 时程输入先解析：它们决定"loads 为空"是不是错误。
     const timeSeries = deriveTimeSeries(
@@ -9785,6 +9810,11 @@ export function deriveAnalysisModel(
     model.massSources === undefined
       ? []
       : requireCollection<MassSourceDef>(model.massSources, 'massSources')
+  // 命名反应谱库同样是可选字段：旧文档没有它，legacy 内联谱照常派生。
+  const responseSpectra =
+    model.responseSpectra === undefined
+      ? []
+      : requireCollection<ResponseSpectrumDef>(model.responseSpectra, 'responseSpectra')
   const rawLoadCasesInput =
     model.loadCases === undefined
       ? []
@@ -11072,6 +11102,7 @@ export function deriveAnalysisModel(
     dofs,
     timeFunctions,
     massSources,
+    responseSpectra,
   )
   const { gravityPatternsByCase } = derivedCases
   // 荷载展开的非阻断警告并入总表（例如 gravity 线荷载轴向分量按等效端节点力：

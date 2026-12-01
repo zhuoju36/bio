@@ -45,6 +45,8 @@ import {
   inspectTimeFunctionWaveform,
   isFrameSectionDefinition,
   massSourceDefinitionIssues,
+  responseSpectrumDefinitionIssues,
+  responseSpectrumReferenceNames,
 } from '@building-in-one/bio-struct-analysis'
 import type {
   LibraryRegistry,
@@ -53,6 +55,7 @@ import type {
   MaterialDef,
   MaterialKind,
   ProjectDocument,
+  ResponseSpectrumDef,
   FrameSectionDef,
   SectionCategory,
   SectionParamSpec,
@@ -129,6 +132,12 @@ export interface DefinitionUsage {
    * 与函数同一形状：删除保护、模型树"被 N 个工况引用"都用它。
    */
   readonly massSources: Readonly<Record<string, number>>
+  /**
+   * 命名反应谱被反应谱工况（`spec.spectrumId`）引用的次数（键是谱 id 的字符串形式）。
+   *
+   * 与质量源同一形状：删除保护、列表"被 N 个工况引用"与模型树都用它。
+   */
+  readonly responseSpectra: Readonly<Record<string, number>>
 }
 
 /** `GET /api/struct/definitions` 的载荷。 */
@@ -144,6 +153,8 @@ export interface DefinitionsSnapshot {
   readonly timeFunctions: readonly TimeFunction[]
   /** 命名质量源（模态 / 时程 / 反应谱）；旧文档没有它 → 空数组。 */
   readonly massSources: readonly MassSourceDef[]
+  /** 命名反应谱库；旧文档没有它 → 空数组（内联谱由打开路径迁移）。 */
+  readonly responseSpectra: readonly ResponseSpectrumDef[]
   readonly usage: DefinitionUsage
 }
 
@@ -311,7 +322,18 @@ export function definitionUsage(document: ProjectDocument): DefinitionUsage {
     const key = String(id)
     massSources[key] = (massSources[key] ?? 0) + 1
   }
-  return { materials, frameSections, surfaceSections, functions, massSources }
+  // 命名反应谱按 `spec.spectrumId` 引用计数；legacy 内联谱没有引用，
+  // `directions[].spectrum` 也是内联数据，都不计入。
+  const responseSpectra: Record<string, number> = {}
+  for (const loadCase of Array.isArray(document.loadCases) ? document.loadCases : []) {
+    if (!isRecord(loadCase) || loadCase['type'] !== 'response-spectrum') continue
+    const spec = isRecord(loadCase['spec']) ? loadCase['spec'] : undefined
+    const id = spec === undefined ? undefined : spec['spectrumId']
+    if (!isEntityId(id)) continue
+    const key = String(id)
+    responseSpectra[key] = (responseSpectra[key] ?? 0) + 1
+  }
+  return { materials, frameSections, surfaceSections, functions, massSources, responseSpectra }
 }
 
 /** 读一次定义快照（材料 / 截面 / 使用计数）。 */
@@ -323,6 +345,7 @@ export function definitionsSnapshot(service: DefinitionService): DefinitionsSnap
     surfaceSections: document.surfaceSections,
     timeFunctions: Array.isArray(document.timeFunctions) ? document.timeFunctions : [],
     massSources: Array.isArray(document.massSources) ? document.massSources : [],
+    responseSpectra: Array.isArray(document.responseSpectra) ? document.responseSpectra : [],
     usage: definitionUsage(document),
   }
 }
@@ -1179,6 +1202,192 @@ export function timeFunctionDefinitionRequest(
     return {
       ok: false,
       error: { code: `${action}-time-function-failed`, message: messageOf(error), field: 'timeFunction' },
+    }
+  }
+}
+
+/* ─────────────────────────── 反应谱 ─────────────────────────── */
+
+/** 一次命名反应谱编辑的结果。 */
+export type ResponseSpectrumMutation =
+  | {
+      readonly ok: true
+      readonly kind: 'response-spectrum'
+      readonly action: DefinitionAction
+      readonly id: number
+    }
+  | { readonly ok: false; readonly error: DefinitionError }
+
+/**
+ * 处理一次**命名反应谱**编辑（create / update / delete）。
+ *
+ * 与其它定义端点同一套入口约定：
+ *  - 名字非空且唯一（谱名是列表 / 报告里唯一的可读标识；工况引用走 id）；
+ *  - 定义内容（点列升序 / 值非负 / 阻尼 0–1 / 单位 m/s² 或 m / 插值方式）走
+ *    契约包的 `responseSpectrumDefinitionIssues`——与文档校验 / 派生同一份实现；
+ *  - 全部走 `service.edit()`（可撤销 + 发 document-changed + 与求解互斥）。
+ *
+ * 删除保护：仍被反应谱工况的 `spec.spectrumId` 引用时拒绝并点名工况——
+ * 级联清空引用会让工况在求解时才因缺谱失败，而不是在这里说清原因。
+ */
+export function responseSpectrumDefinitionRequest(
+  service: DefinitionService,
+  payload: unknown,
+): ResponseSpectrumMutation {
+  if (!isRecord(payload)) {
+    return { ok: false, error: { code: 'invalid-request', message: '请求体必须是对象。', field: 'body' } }
+  }
+  const action = payload['action']
+  if (action !== 'create' && action !== 'update' && action !== 'delete') {
+    return {
+      ok: false,
+      error: {
+        code: 'action-invalid',
+        message: `action 必须是 create / update / delete 之一，实际 ${describeValue(action)}。`,
+        field: 'action',
+      },
+    }
+  }
+  const document = currentDocument(service)
+  if (!document.ok) return { ok: false, error: document.error }
+  const spectra = Array.isArray(document.document.responseSpectra)
+    ? document.document.responseSpectra
+    : []
+
+  if (action === 'delete') {
+    const id = payload['id']
+    if (!isEntityId(id)) {
+      return {
+        ok: false,
+        error: { code: 'id-invalid', message: `删除反应谱需要正整数 id，实际 ${describeValue(id)}。`, field: 'id' },
+      }
+    }
+    const spectrum = spectra.find((item) => item.id === id)
+    if (spectrum === undefined) {
+      return {
+        ok: false,
+        error: { code: 'response-spectrum-not-found', message: `反应谱 id ${id} 不在当前文档中，可能已被删除。`, field: 'id' },
+      }
+    }
+    const references = responseSpectrumReferenceNames(document.document.loadCases, id)
+    if (references.length > 0) {
+      return {
+        ok: false,
+        error: {
+          code: 'response-spectrum-in-use',
+          message:
+            `反应谱「${spectrum.name}」被 ${references.length} 个反应谱工况引用` +
+            `（${references.map((name) => JSON.stringify(name)).join('、')}），不能删除。` +
+            '请先把这些工况改到别的谱，再删除它。',
+          field: 'id',
+        },
+      }
+    }
+    try {
+      service.edit((store) => {
+        store.removeResponseSpectrum(id)
+      })
+    } catch (error) {
+      return {
+        ok: false,
+        error: { code: 'response-spectrum-delete-failed', message: messageOf(error), field: 'id' },
+      }
+    }
+    return { ok: true, kind: 'response-spectrum', action, id }
+  }
+
+  const rawTargetId = action === 'update' ? payload['id'] : undefined
+  const targetId = action === 'update' && isEntityId(rawTargetId) ? rawTargetId : undefined
+  if (action === 'update' && targetId === undefined) {
+    return {
+      ok: false,
+      error: { code: 'id-invalid', message: `更新反应谱需要正整数 id，实际 ${describeValue(rawTargetId)}。`, field: 'id' },
+    }
+  }
+  const existing = targetId === undefined ? undefined : spectra.find((item) => item.id === targetId)
+  if (action === 'update' && existing === undefined) {
+    return {
+      ok: false,
+      error: {
+        code: 'response-spectrum-not-found',
+        message: `反应谱 id ${describeValue(targetId)} 不在当前文档中，可能已被删除。`,
+        field: 'id',
+      },
+    }
+  }
+
+  const raw = payload['responseSpectrum']
+  if (!isRecord(raw)) {
+    return {
+      ok: false,
+      error: {
+        code: 'response-spectrum-invalid',
+        message: '缺少 responseSpectrum 对象：请求体应形如 {"action":"create","responseSpectrum":{...}}。',
+        field: 'responseSpectrum',
+      },
+    }
+  }
+  const name = isNonEmptyString(raw['name']) ? raw['name'].trim() : ''
+  if (name === '') {
+    return {
+      ok: false,
+      error: { code: 'response-spectrum-name-invalid', message: '反应谱名称不能为空。', field: 'responseSpectrum.name' },
+    }
+  }
+  if (spectra.some((item) => item.id !== existing?.id && item.name.trim() === name)) {
+    return {
+      ok: false,
+      error: {
+        code: 'response-spectrum-name-duplicate',
+        message: `反应谱名称「${name}」已存在，请换一个名字（谱名是列表 / 报告里唯一的可读标识）。`,
+        field: 'responseSpectrum.name',
+      },
+    }
+  }
+  // 点列 / 阻尼 / 单位走契约包同一份检查：界面与校验器、派生层不会各说各话。
+  const candidate = { ...raw, name, id: existing?.id ?? 0 }
+  const issues = responseSpectrumDefinitionIssues(
+    candidate,
+    `反应谱 ${JSON.stringify(name)}`,
+    'responseSpectrum',
+  )
+  const first = issues[0]
+  if (first !== undefined) {
+    return { ok: false, error: { code: first.code, message: first.message, field: first.field } }
+  }
+  const description = raw['description']
+  const definition: Omit<ResponseSpectrumDef, 'id'> = {
+    name,
+    points: (raw['points'] as readonly { period: number; value: number }[]).map((point) => ({
+      period: point.period,
+      value: point.value,
+    })),
+    damping: raw['damping'] as number,
+    unit: raw['unit'] as ResponseSpectrumDef['unit'],
+    ...(raw['interpolation'] === 'log-log' ? { interpolation: 'log-log' as const } : {}),
+    ...(typeof description === 'string' && description.trim() !== ''
+      ? { description: description.trim() }
+      : {}),
+  }
+  try {
+    if (action === 'create') {
+      let createdId = 0
+      service.edit((store) => {
+        createdId = store.addResponseSpectrum(definition)
+      })
+      return { ok: true, kind: 'response-spectrum', action, id: createdId }
+    }
+    if (targetId === undefined) {
+      return { ok: false, error: { code: 'id-invalid', message: '更新反应谱需要正整数 id。', field: 'id' } }
+    }
+    service.edit((store) => {
+      store.updateResponseSpectrum(targetId, definition)
+    })
+    return { ok: true, kind: 'response-spectrum', action, id: targetId }
+  } catch (error) {
+    return {
+      ok: false,
+      error: { code: `${action}-response-spectrum-failed`, message: messageOf(error), field: 'responseSpectrum' },
     }
   }
 }

@@ -3579,8 +3579,26 @@ export interface ResponseSpectrumCaseSpec {
    * 反应谱在自己的求解里重新装配质量矩阵，不能假设与模态工况一致）。
    */
   readonly massSourceName?: string
-  /** 谱数据（内联点列或具名谱函数引用）。 */
-  readonly spectrum: SpectrumInput
+  /**
+   * 谱数据（内联点列或具名谱函数引用）。
+   *
+   * **legacy**：新文档请用 {@link spectrumId}；本字段保留读取与求解能力，
+   * 打开时会被 `migrateLegacyResponseSpectra` 迁移为命名谱。与
+   * {@link spectrumId} 互斥。
+   */
+  readonly spectrum?: SpectrumInput
+  /**
+   * 引用 {@link ProjectDocument.responseSpectra} 里的一条**命名反应谱**。
+   *
+   * 这是新文档的**唯一**谱输入方式：谱库是定义、工况只引用 id。与内联
+   * {@link spectrum} **互斥**——同时给出会让"到底按哪条谱算"无法从文档看出来，
+   * 校验器报 `case-spectrum-conflict`。
+   *
+   * legacy：本字段引入之前的文档仍可用内联 `spectrum`（见 {@link spectrum}），
+   * 打开时由 `migrateLegacyResponseSpectra` 机械迁移成命名谱（ID 不变、点列
+   * 逐位保留），因此求解路径只会看到引用。
+   */
+  readonly spectrumId?: number
   /** 振型组合方式。 */
   readonly combination: CaseSpectrumCombination
   /** 模态阻尼比，`0 ≤ ζ < 1`；CQC 的相关性系数用它。 */
@@ -4329,6 +4347,61 @@ export interface ResponseSpectrumSpec {
   readonly kind: 'acceleration' | 'displacement'
 }
 
+/**
+ * 命名反应谱的**谱值单位**。
+ *
+ * 只允许两种：`'m/s²'` = 伪加速度谱 `S_a`，`'m'` = 位移谱 `S_d`。
+ * 把量纲写进数据而不是只写"加速度/位移"两个字：文档里 0.5 到底是 0.5 m/s²
+ * 还是 0.5 m，直接决定响应差一个 ω² 因子，不能靠字段名的语义去猜。
+ */
+export const RESPONSE_SPECTRUM_UNITS = ['m/s²', 'm'] as const
+
+export type ResponseSpectrumUnit = (typeof RESPONSE_SPECTRUM_UNITS)[number]
+
+/**
+ * **命名反应谱库**里的一条谱（`ProjectDocument.responseSpectra[]`）。
+ *
+ * 它与 {@link ResponseSpectrumSpec} 是两种东西：
+ *  - `ResponseSpectrumSpec` 是**分析输入**（IR / 工况内联谱）：点列 + 插值 + 量纲；
+ *  - `ResponseSpectrumDef` 是**可复用定义**：多一个 id / name / damping / 描述，
+ *    工况按 `spec.spectrumId` 引用它。
+ *
+ * 为什么要拆成定义：同一条规范谱会被多条工况（多方向、多方案）引用。
+ * 内联在工况里时，"改谱"必须逐条工况改一遍，漏一条就会算出两套不一致的结果，
+ * 而且没有任何报错。定义库让"改一处、所有引用一起变"成为默认行为。
+ *
+ * `id` 与其它实体共用文档级 `nextId`（删除不复用）；`name` 是给人看的标签，
+ * 工况引用走 `id`（改名不会让引用悬空，与按名字引用的荷载样式不同）。
+ */
+export interface ResponseSpectrumDef {
+  /** 实体 id，文档内唯一；删除不复用。 */
+  readonly id: number
+  /** 谱名，文档内唯一（只用于列表 / 报告，引用走 id）。 */
+  readonly name: string
+  /** 周期-谱值点列，按周期**严格升序**；至少一个点。 */
+  readonly points: readonly ResponseSpectrumPoint[]
+  /**
+   * 该谱的阻尼比（`0 ≤ ζ < 1`）。
+   *
+   * 它是**定义级默认值**：新建反应谱工况时界面用它预填 `spec.damping`，
+   * 求解仍以工况上的 `spec.damping` 为准（同一结构可以有不同阻尼假设的工况）。
+   */
+  readonly damping: number
+  /** 谱值单位；决定 {@link points} 的 `value` 是 m/s² 还是 m。 */
+  readonly unit: ResponseSpectrumUnit
+  /**
+   * 插值方式；缺省 `'linear'`。语义同 {@link ResponseSpectrumSpec.interpolation}。
+   */
+  readonly interpolation?: ResponseSpectrumInterpolation
+  /** 备注（只做标注，不参与计算）。 */
+  readonly description?: string
+}
+
+/** 谱值单位 → IR / 求解器使用的量纲判别式。 */
+export function spectrumValueKindOfUnit(unit: ResponseSpectrumUnit): 'acceleration' | 'displacement' {
+  return unit === 'm' ? 'displacement' : 'acceleration'
+}
+
 /** 模态组合方法。 */
 export type SpectrumMethod = 'SRSS' | 'CQC' | 'ABS'
 
@@ -4555,6 +4628,14 @@ export interface ProjectDocument {
    * 旧文档的派生结果与输入哈希逐位不变。工况按 `spec.massSourceName` 引用。
    */
   readonly massSources?: readonly MassSourceDef[]
+  /**
+   * **命名反应谱库**：工况按 `spec.spectrumId` 引用这里的一条谱。
+   *
+   * **可选**：本字段引入之前的文档没有它，缺省等价于"没有命名谱"；这类文档的
+   * legacy 内联谱由打开路径的 `migrateLegacyResponseSpectra` 迁移成命名谱。
+   * 只有新式 `spec.spectrumId` 读它——谱点列不再内联在工况里。
+   */
+  readonly responseSpectra?: readonly ResponseSpectrumDef[]
   readonly loadCases: readonly DocumentLoadCase[]
   readonly loadCombinations: readonly DocumentLoadCombination[]
   // v3 的 `documentStages` 已删除：施工阶段是 `staged-construction` 工况的

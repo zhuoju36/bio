@@ -130,6 +130,7 @@ import {
   importDefinitionRequest,
   librariesSnapshot,
   massSourceDefinitionRequest,
+  responseSpectrumDefinitionRequest,
   materialDefinitionRequest,
   sectionDefinitionRequest,
   timeFunctionDefinitionRequest,
@@ -6290,6 +6291,7 @@ async function handleRequest(
       '/api/struct/definitions/surface-section',
       '/api/struct/definitions/time-function',
       '/api/struct/definitions/mass-source',
+      '/api/struct/definitions/response-spectrum',
       '/api/struct/definitions/import',
     ] as const) {
       if (url.pathname !== endpoint || request.method !== 'POST') continue
@@ -6329,7 +6331,9 @@ async function handleRequest(
               ? timeFunctionDefinitionRequest(host.ctx.structAnalysis, payload)
               : endpoint === '/api/struct/definitions/mass-source'
                 ? massSourceDefinitionRequest(host.ctx.structAnalysis, payload)
-                : undefined
+                : endpoint === '/api/struct/definitions/response-spectrum'
+                  ? responseSpectrumDefinitionRequest(host.ctx.structAnalysis, payload)
+                  : undefined
       if (attempt !== undefined) {
         // 材料 / 截面（含删除）都是文档编辑：成功后记一步，标签由
         // `describeOperation` 给出（`修改材料 C30（#2）`）。
