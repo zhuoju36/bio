@@ -10,7 +10,7 @@ PASS M0 命令存在：steel.cloud
 PASS M0 命令存在：steel.export
 PASS M0 命令存在：steel.limits
 PASS M5 命令表没有 struct.run_steel_design
-PASS P308 右栏没有钢结构设计标签：属性 / 分析 / 结果 / 工作区
+PASS P308 右栏没有钢结构设计标签：属性 / 分析 / 结果 / 工作区 / 几何 / 物理 / 荷载
 PASS M0 客户端 bundle 独立下发（/plugins/.../index.js）：200
 PASS M0 客户端纯函数模块可加载：200
 PASS M1 GET /api/steel/state 200
@@ -67,7 +67,7 @@ PASS M4 构件筛选后 14 行（7 站×2 组合）
 PASS M4 状态筛选 fail = 0 行（全部通过）
 PASS M4 D/C 云图 3 条构件线
 PASS M4 导出支持 Markdown
-PASS M4 导出 CSV 文件下载：steel-design-2026-12-01T13-14-41-118Z.csv
+PASS M4 导出 CSV 文件下载：steel-design-2026-12-01T16-04-23-679Z.csv
 PASS M4 体系/限制页显示层间位移提示
 PASS M4 报告 CSV API 200
 PASS M4 CSV 含构件编号/D-C 列
@@ -127,7 +127,7 @@ PASS M0 命令存在：steel.cloud
 PASS M0 命令存在：steel.export
 PASS M0 命令存在：steel.limits
 PASS M5 命令表没有 struct.run_steel_design
-PASS P308 右栏没有钢结构设计标签：属性 / 分析 / 结果 / 工作区
+PASS P308 右栏没有钢结构设计标签：属性 / 分析 / 结果 / 工作区 / 几何 / 物理 / 荷载
 PASS M0 客户端 bundle 独立下发（/plugins/.../index.js）：200
 PASS M0 客户端纯函数模块可加载：200
 PASS M1 GET /api/steel/state 200
@@ -184,7 +184,7 @@ PASS M4 构件筛选后 14 行（7 站×2 组合）
 PASS M4 状态筛选 fail = 0 行（全部通过）
 PASS M4 D/C 云图 3 条构件线
 PASS M4 导出支持 Markdown
-PASS M4 导出 CSV 文件下载：steel-design-2026-12-01T13-14-41-118Z.csv
+PASS M4 导出 CSV 文件下载：steel-design-2026-12-01T16-04-23-679Z.csv
 PASS M4 体系/限制页显示层间位移提示
 PASS M4 报告 CSV API 200
 PASS M4 CSV 含构件编号/D-C 列
