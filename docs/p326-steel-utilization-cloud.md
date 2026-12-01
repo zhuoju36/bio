@@ -1,0 +1,155 @@
+# P326：钢构件 D/C 应力比三维云图（通用结果云图）
+
+> 分支 `feat-steel-utilization-cloud`（基于 main `e812d8e1`）。目标：把钢构件
+> 设计结果的 **包络最大 D/C** 在三维视口里按数值着色成云图，像位移结果一样
+> 带色条/图例/切换/悬停/选中值，同时保持**基础结构包与钢结构插件解耦**。
+
+## 1. 为什么不是"基础视口读 /api/steel"
+
+如果基础视口直接读钢结构接口：
+
+- 禁用钢插件后基础包要么 404、要么留一个永远没有数据的入口；
+- 基础结构包无法在没有钢结构的工程/部署里独立发布；
+- 以后混凝土、木结构、组合结构都要再改一次基础视口。
+
+所以依赖方向是**反的**：钢插件向基础侧注册一个通用 provider，基础视口只认
+通用契约。禁用钢插件 → 客户端模块不加载 → provider 消失 → 基础视口回到
+普通构件色（真机验收 P326-08 已覆盖）。
+
+```
+bio-plugin-steel-design/client/result-color.js
+        │  registerResultColorProvider({ id, label, get(context) })
+        ▼
+bio-plugin-struct/client/result-color.js  ← 基础视口 / 功能区命令注册器
+        │  {min, max, values:Map<memberId,number>, legend, visible, details?}
+        ▼
+bio-plugin-struct/client/viewport.js     ← 顶点色 / 色条 / 悬停 / 选中
+```
+
+跨插件只 import **基础公开客户端模块** `../bio-plugin-struct/result-color.js`
+（浏览器里解析到同一个 `/plugins/bio-plugin-struct/result-color.js`，与
+`units.js` 是同一个模块实例 = 同一个注册表）。基础 6 个包的 `src/` 与
+`client/` 都不 import 钢插件（验收脚本扫描，含 client 目录）。
+
+## 2. 基础侧：`client/result-color.js`（公开 API）
+
+| 导出 | 作用 |
+|---|---|
+| `registerResultColorProvider(provider)` | 注册，返回幂等注销函数；id 重复/契约不合法抛错 |
+| `listResultColorProviders()` / `getResultColorProvider(id)` | 按 `order` + 注册顺序列出 / 按 id 取 |
+| `subscribeResultColorProviders(listener)` | 注册/注销/数据通知；视口据此重画 |
+| `notifyResultColorProvidersChanged(id)` | provider 数据变了（异步拉取完成/清空）；版本 +1 |
+| `resultColorRevision(id)` | provider 数据版本（视口云图签名用，避免每次 sync 重画） |
+| `resolveResultColorPayload(provider, context)` | `provider.get(context)` → 归一化 payload；异常按 null |
+| `normalizeResultColorPayload(raw)` / `createResultColorPayload(input)` | 归一化 / provider 一次建好后原样复用 |
+| `resultColorColor(value, payload)` | 数值 → 线性 RGB（与位移/内力同一套顺序色阶） |
+
+provider 契约：
+
+```js
+{
+  id: 'steel-utilization',
+  label: '钢结构 D/C 利用率',       // 字符串或 () => string
+  group: '钢结构',                  // 可选
+  unit: 'D/C',                      // 可选，提示用
+  order: 40,                        // 可选，功能区排序
+  emptyHint: '…',                   // 可选，没有结果时的可操作提示
+  get(context) {                    // 同步；context = {documentGuid, inputHash, caseName}
+    return {
+      min: 0, max: 0.8672,
+      values: new Map([[3, 0.8672], [4, 0.2044]]),
+      legend: { title: '…', ticks: ['0.0000', '0.4336', '0.8672'], note: '…' },
+      visible: true,
+      details: new Map([[3, { combination: '基本组合', station: 0, checkId: '…' }]]),
+    } // 或 null（没有结果 / 已过期）
+  },
+  formatValue(value) { return value.toFixed(4) }, // 可选，悬停/选中显示
+}
+```
+
+归一化口径：`values` 接受 Map / 普通对象 / `{memberId,value}[]`；非有限值、
+非正整数 id 跳过（**不当 0**）；空结果 → `null`；`min/max` 有限则采用（反了
+交换），否则按 values 自适应；`max <= min` → `degenerate`；`legend.ticks`
+由 provider 按**小到大**给（基础侧翻成色条的上→下），缺省按 3 档现算。
+
+## 3. 基础侧：视口叠加
+
+`RESULT_VIEWS` 新增 `resultColor`（与变形/内力/框架应力/云图/振型同一份
+白名单，天然互斥）。功能区「结果 → 结果云图」组按注册表**动态**生成按钮
+（`struct.result.color.<providerId>`）；没有 provider 时组和按钮都不存在。
+
+- **着色**：把 provider 的 `values` 当作构件级标量，复用既有 `wire.js` 的云图
+  顶点色通道（一个 `LineSegments` 批次）与实体模式的 `paintUtilization`；
+  色阶范围就是 payload 的 `min/max`（与位移/内力同一套蓝→红顺序色阶）。
+- **色条**：provider 的 `legend.title/ticks/note` 进右缘竖直色条；缺少 ticks
+  时用 `formatReadout` 现算 3 档。退化范围不画云图、给出说明，不用中性色
+  冒充"按值着色"。
+- **悬停/选中**：悬停复用左下角读数第二行显示 `构件 #n · 钢结构 D/C 利用率
+  0.8672 · 基本组合 · 站 0 · 条文`；选中时同一信息进左下角提示区。
+- **过期/无结果**：每个 `sync` 只问一次 provider；`null` / `visible:false` /
+  退化范围都会**清空**云图与色条，`get` 抛异常也按 null（坏插件不能把旧
+  云图留在画面上）。
+- **退出恢复**：切到其它结果视图或「还原视图」时清空 `cloudValues` 并就地
+  重写顶点色（不重建几何），构件回到默认色。
+- **性能**：点线模式整场仍是 **1 个构件批次**，provider 数据变化只重写
+  `Float32Array` 顶点色；色图签名 = 值范围 + 来源 + provider 数据版本 +
+  求解 inputHash，静态数据下不会每次 `sync` 白重画。真机 1281 根构件从点击
+  到云图就绪 753 ms（P326-09）。
+- **生命周期**：provider 注销时（插件禁用/重载）基础侧清掉当前选择并回到
+  原始模型；功能区下一次 `sync` 注销对应按钮。
+
+## 4. 钢插件：`client/result-color.js`
+
+- 注册 `steel-utilization` provider，`get` 返回每根构件的**包络最大
+  `governing.dc`**（控制组合/控制站/条文进 `details`）。
+- **过期判定**：同时比对 `documentGuid` 与求解 `inputHash`；服务端
+  `result === null` / `resultStale` 也返回 null。换文档、重新求解、改材料后
+  都不会拿旧 D/C 着色（真机验收 P326-07）。
+- 异步数据只在注册时与 `bio:steel-changed` / `bio:struct-solved` /
+  `bio:struct-set-case` / `bio:document-replaced` 事件到达时拉取；拉取失败
+  **清空**缓存而不是保留旧值。
+- 首版**按构件、不按站/单元**；面/体块不在一维框架验算范围内，没有值，
+  基础视口保留原色并提示「面/体块不参与按构件的结果云图」。
+- 色阶固定 `[0, maxDc]`（D/C 非负，绝对位置比 min–max 拉伸更有工程意义），
+  刻度 4 位小数，与结果对话框同一 `formatDc` 口径。
+
+## 5. 测试与验收
+
+单测（Node，无 three / DOM）：
+
+- `packages/bio-plugin-struct/client/result-color.test.js`：注册/注销/重复 id/
+  订阅/数据版本；Map/对象/数组归一化与坏值过滤；范围（显式/交换/自适应/
+  退化）；legend/visible/details；provider 抛异常；颜色映射边界与 NaN；
+  `createResultColorPayload` 原样复用（不重复建 Map）。
+- `packages/bio-plugin-steel-design/client/result-color.test.js`：D/C 包络、
+  details、跳过面/坏值、无结果/过期 null、documentGuid/inputHash 比对、
+  失败清空、事件去重、注册表注销。
+- `packages/bio-plugin-struct/client/loads.test.js`：`RESULT_VIEWS` /
+  `hasResultOverlay` 覆盖 `resultColor`。
+
+真机验收：`docs/ui-mockups/real/p326-acceptance.mjs`（82 断言，日志
+`p326-verify-log.txt`，截图 `p326-01…05`）：
+
+1. 基础 6 包（src + client）无 steel-design import；provider 注册；
+2. 结果页动态出现「结果云图」组与钢 D/C 按钮；未验算不画假云图；
+3. 求解 + 验算后 3 根构件按 D/C 着色（顶点色互不相同）、色条标题/最大 D/C、
+   1 个线框批次、悬停读数、选中值；
+4. 与位移视图互斥切换；「还原视图」后顶点色恢复默认；
+5. 改材料 E → 第二次求解 → 钢结果过期 → 不拿旧值着色；重新验算恢复；
+6. 禁用钢插件 → 页签/命令/provider 全部消失、基础视口正常；重新启用恢复；
+7. 1281 根钢构件：753 ms 出云图、1 个批次、颜色分层、色条可见；0 pageerror /
+   0 console error。
+
+回归：p235 / p273 / p296 / p313 / p315（日志见报告）。
+
+## 6. 已知限制（如实记录）
+
+- **实体模式**沿用既有应力云图路径：`paintUtilization` 为每根构件克隆一份
+  几何（不共享截面几何），10000 构件时请用点线模式（默认）——点线路径才是
+  "一个批次 + 就地改色"的性能契约。
+- 首版 provider 只有钢结构 D/C 一个；混凝土/组合结构可复用同一 API。
+- 色条刻度由 provider 给（D/C 4 位小数）；不同 provider 的量纲不同时不能
+  横向比较数值，只共享"低→高"的色阶语义。
+- D/C 云图不参与**面/体块**（钢结构设计只验算一维框架构件）。
+- 没有做"按站渐变"：`values` 是构件级标量，首版按构件着色。
+- 禁用插件后视图回到原始模型（不保留一个没有数据源的空云图）。
