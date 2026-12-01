@@ -1,0 +1,90 @@
+演示服务 PID=903510（端口 5470，数据 /tmp/p313-acc-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5470
+演示服务已启动：http://127.0.0.1:5470/
+PASS 演示服务启动（BIO_PROFILE=struct）
+PASS 外壳 + 钢结构插件加载完成
+PASS P313-06 平台「工具」页签已移除：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构
+PASS P313-02 钢结构页签排在最后：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构
+PASS 视图页在钢结构之前
+PASS P313-02 钢结构三组顺序：设计参数 → 设计 → 结果：设计参数 / 设计 / 结果
+PASS 钢结构首选项按钮存在
+PASS 钢结构导出按钮存在
+PASS P313-01 结果页没有「原始」按钮
+PASS 结果页保留「变形」按钮
+PASS 结果页保留「振型」按钮
+PASS 视图页「还原视图」仍存在（原始视图入口）
+PASS 定义页有 质量源 / 反应谱 / 时程函数 三组
+PASS P313-03 反应谱组在质量源与时程函数之间：材料 / 截面 / 质量源 / 反应谱 / 时程函数 / 荷载样式 / 工况与组合
+PASS P313-03 反应谱按钮存在（真实入口）
+PASS P313-03 反应谱按钮打开反应谱工况编辑器：response-spectrum
+PASS P313-04/05 视图页组顺序：显示 / 着色 / 视图 / 点显示 / 框架显示 / 面显示
+PASS P313-04 点显示 / 框架显示在面显示之前
+PASS P313-05 显示组不再有点线/实体开关
+PASS 框架显示：线
+PASS 框架显示：实体
+PASS 框架显示：隐藏
+PASS 点显示：显示
+PASS 点显示：隐藏
+PASS P313-05 着色按钮 material 存在
+PASS P313-05 着色按钮 section 存在
+PASS P313-05 着色按钮 type 存在
+PASS P313-05 着色按钮 group 存在
+PASS P313-04 点显示「隐藏」真的生效
+PASS P313-04 点显示「显示」真的生效
+PASS P313-04 框架显示「隐藏」真的生效
+PASS P313-04 框架显示「实体」真的生效
+PASS P313-04 框架显示「线」真的生效
+PASS P313-05 按材料着色生效
+PASS P313-05 按截面着色生效
+PASS P313-05 按类型着色生效
+PASS P313-05 按组着色生效
+PASS P313-07 建模页组顺序与组名：编辑 / 工作平面 / 轴网 / 节点与支座 / 框架构件 / 面构件 / 变换 / 编组
+PASS P313-07 不再有「框架与面」组名
+PASS P313-07 编组命令 struct.group.create 是小按钮：bio-shell-ribbon-button is-small
+PASS P313-07 编组命令 struct.group.rename 是小按钮：bio-shell-ribbon-button is-small is-disabled
+PASS P313-07 编组命令 struct.group.delete 是小按钮：bio-shell-ribbon-button is-small is-disabled
+PASS P313-07 变换命令 struct.model.transform.translate 是小按钮：bio-shell-ribbon-button is-small is-disabled
+PASS P313-07 变换命令 struct.model.transform.rotate 是小按钮：bio-shell-ribbon-button is-small is-disabled
+PASS P313-10 属性页没有标题
+PASS P313-10 属性页没有副标题：几何
+物理
+荷载
+去「指定」修改
+属性	值
+实体	构件 #1
+名称	C1
+种类	框架
+截面	截面 400×400 #6
+尺寸	宽 400 mm × 高 400 
+PASS P313-10 分析页没有标题
+PASS P313-10 分析页没有统计说明
+PASS P313-10 分析页没有右键操作说明
+PASS P313-09 动作按钮不折叠（没有展开行）
+PASS P313-09 动作按钮常显在工况行内：3
+PASS P313-09 没有删除工况按钮
+PASS P313-09 运行此工况 / 删除结果合并为同一按钮：bio-case-action bio-case-run
+PASS P313-08 测试连接创建成功：200
+PASS P313-08 视口画出一条连接
+PASS P313-08 连接中段是弹簧折线：{"count":1,"objectCount":1,"springSegments":1,"minPoints":35}
+PASS P313-08 弹簧折线点数 > 2（不是一条直线）：35
+PASS P313-11 荷载箭头是线段（不是实体几何）：line
+PASS P313-11 箭头按荷载批量合并（一条荷载一个 LineSegments）：1/1
+PASS P313-11 荷载量值色条数据存在
+PASS P313-11 色条范围来自真实荷载量值：{"maxima":{"nodal":60000,"line":0,"surface":0},"gravityMax":0}
+PASS P313-11 视图右侧显示荷载颜色条：荷载量值（各类归一）
+1.0
+0.5
+0
+点 60.0 kN
+PASS P313-11 色条是渐变（按量值着色）：<div style="width:200px;margin-left:-116px;text-align:right;min-height:26px;marg
+PASS portal-frame 真机 femrs 求解完成
+PASS P313-09 有结果的工况显示「删除结果」而非「运行」：2
+PASS P313-09 组合行保留「删除组合」动作
+PASS P313-09 动作按钮位于工况名同一行（不是独立菜单行）
+PASS P313-12 Ribbon 按钮文字不以省略号结尾
+PASS P313-12 Ribbon 按钮文字不显示数量
+PASS 0 pageerror：[]
+PASS 0 console error：[]
+
+P313 真机验收：71/71 PASS
+PASS 断言数 ≥50（实际 71）

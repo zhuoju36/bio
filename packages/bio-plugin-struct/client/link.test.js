@@ -24,6 +24,7 @@ import {
   installDerivedWarnings,
   isSelfConnection,
   linkNodeKey,
+  linkSpringPolyline,
   stiffnessFromInputs,
   stiffnessFromLink,
   stiffnessSummary,
@@ -313,3 +314,30 @@ test('客户端不再包含悬空判定规则：没有构件/支座结点集合�
   assert.match(body, /derivedWarnings/)
 })
 
+
+
+test('linkSpringPolyline：保留两端锚点，中段是偏离轴线的弹簧（与框架直线区分）', () => {
+  const from = [0, 0, 0]
+  const to = [6, 0, 0]
+  const points = linkSpringPolyline(from, to)
+  assert.ok(points.length > 10, '弹簧折线需要足够取样点')
+  assert.deepEqual(points[0], from, '起点必须是端点 1')
+  assert.deepEqual(points.at(-1), to, '终点必须是端点 2')
+  // 中点附近应当偏离 x 轴（弹簧半径），而不是一根直线。
+  const middle = points[Math.floor(points.length / 2)]
+  assert.ok(Math.hypot(middle[1], middle[2]) > 0.01, '中段偏离轴线')
+  for (const point of points) {
+    assert.equal(point.length, 3)
+    for (const value of point) assert.equal(Number.isFinite(value), true)
+  }
+  // 轴线方向仍单调前进：弹簧只在 y/z 上绕。
+  for (let index = 1; index < points.length; index += 1) {
+    assert.ok(points[index][0] >= points[index - 1][0] - 1e-9)
+  }
+})
+
+test('linkSpringPolyline：零长度 / 坏坐标返回空数组，不抛异常', () => {
+  assert.deepEqual(linkSpringPolyline([0, 0, 0], [0, 0, 0]), [])
+  assert.deepEqual(linkSpringPolyline(null, [1, 0, 0]), [])
+  assert.deepEqual(linkSpringPolyline([0, 0, 0], [1, Number.NaN, 0]), [])
+})

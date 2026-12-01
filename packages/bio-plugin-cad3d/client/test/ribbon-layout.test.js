@@ -130,8 +130,8 @@ function groupsOf(tab) {
   return [...groups.values()].sort((a, b) => a.rank - b.rank)
 }
 
-test('布局：12 个页签，顺序固定，SDF 在网格之后、注释页 4 组 7 命令且无空态', () => {
-  const platform = ['file', 'view', 'tools']
+test('布局：11 个页签，顺序固定，SDF 在网格之后、注释页 4 组 7 命令且无空态', () => {
+  const platform = ['file', 'view']
   const cadTabs = CAD_RIBBON_TABS.map((tab) => tab.id)
   assert.deepEqual(cadTabs, [
     'edit',
@@ -145,12 +145,12 @@ test('布局：12 个页签，顺序固定，SDF 在网格之后、注释页 4 �
     'transform',
   ])
 
-  // 页签顺序由 order 决定；平台页签的 order 在 bio-ui（文件 10 / 视图 80 /
-  // 工具 1000），插件页签在空隙里插入。
+  // 页签顺序由 order 决定；平台页签的 order 在 bio-ui（文件 10 / 视图 80），
+  // 插件页签在空隙里插入。P313 删除平台「工具」页后，CAD 的自动化命令并入
+  // 「管理」页，页签总数从 12 降到 11。
   const orderById = new Map([
     ['file', 10],
     ['view', 80],
-    ['tools', 1000],
     ...CAD_RIBBON_TABS.map((tab) => [tab.id, tab.order]),
   ])
   const ordered = [...orderById.entries()].sort((a, b) => a[1] - b[1]).map(([id]) => id)
@@ -166,9 +166,8 @@ test('布局：12 个页签，顺序固定，SDF 在网格之后、注释页 4 �
     'sdf',
     'annotate',
     'transform',
-    'tools',
   ])
-  assert.deepEqual(platform, ['file', 'view', 'tools'])
+  assert.deepEqual(platform, ['file', 'view'])
 
   const sdf = CAD_RIBBON_TABS.find((tab) => tab.id === 'sdf')
   assert.equal(sdf?.title, 'SDF')
@@ -231,11 +230,6 @@ test('布局：每页分组标题与顺序符合产品定义', () => {
       ['控制点', 'cad3d-controlpoints'],
       ['捕捉', 'cad3d-snap'],
     ],
-    manage: [
-      ['编组', 'cad3d-group'],
-      ['块', 'cad3d-block'],
-      ['图层', 'cad3d-layer'],
-    ],
     view: [
       ['视图', 'cad3d-view'],
       ['命名视图', 'cad3d-view-named'],
@@ -286,7 +280,12 @@ test('布局：每页分组标题与顺序符合产品定义', () => {
       ['镜像/阵列', 'cad3d-mirror-array'],
       ['点', 'cad3d-point'],
     ],
-    tools: [['自动化', 'cad3d-automation']],
+    manage: [
+      ['编组', 'cad3d-group'],
+      ['块', 'cad3d-block'],
+      ['图层', 'cad3d-layer'],
+      ['自动化', 'cad3d-automation'],
+    ],
   }
   for (const [tab, groups] of Object.entries(expected)) {
     // groupsOf 的顺序 = bio-ui orderedGroups 的组顺序；每项同时核对
@@ -574,7 +573,7 @@ test('布局：每组命令集合精确、无重复、无遗漏', () => {
     ],
     'transform/cad3d-mirror-array': ['cad3d.edit.mirror', 'cad3d.edit.array'],
     'transform/cad3d-point': ['cad3d.geo.move'],
-    'tools/cad3d-automation': ['cad3d.geo.script', 'cad3d.geo.ai-tools'],
+    'manage/cad3d-automation': ['cad3d.geo.script', 'cad3d.geo.ai-tools'],
   }
   const actual = new Map()
   for (const [id, entry] of RIBBON_LAYOUT) {
@@ -620,7 +619,6 @@ test('布局覆盖：全部 CAD 命令换到新页签，model 页不再出现', 
     'sdf',
     'solid',
     'surface',
-    'tools',
     'transform',
     'view',
   ])

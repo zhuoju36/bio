@@ -12,6 +12,7 @@ import {
   COLOR_STOPS,
   FLAG_NEGATIVE_COLOR,
   FLAG_POSITIVE_COLOR,
+  arrowLineSegments,
   arrowsAlong,
   arrowsOnQuad,
   colorScale,
@@ -819,4 +820,30 @@ test('sectionSize：非矩形按形状公式给名义宽高（圆 / 圆管 / T /
     h: 0.6,
     source: 'name',
   })
+})
+
+
+test('arrowLineSegments：箭头 = 杆 + 四支倒刺的线段，且全部落在箭头包围盒内', () => {
+  const arrow = forceArrow({ point: [2, 3, 4], dir: [1, 0, 0], length: 0.8 })
+  const segments = arrowLineSegments(arrow)
+  assert.equal(segments.length, 5, '1 根杆 + 4 支倒刺')
+  for (const [from, to] of segments) {
+    assert.equal(from.length, 3)
+    assert.equal(to.length, 3)
+    for (const value of [...from, ...to]) assert.equal(Number.isFinite(value), true)
+    // 线段必须落在箭头起点 → 尖端之间（倒刺最多向两侧膨出 radius）。
+    const low = arrow.origin[0] - 1e-9
+    const high = arrow.tip[0] + 1e-9
+    assert.ok(from[0] >= low && from[0] <= high)
+    assert.ok(to[0] >= low && to[0] <= high)
+  }
+  // 杆从 origin 到尖端前 headLength，方向与箭头一致。
+  assert.deepEqual(segments[0][0], arrow.origin)
+  assert.ok(segments[0][1][0] < arrow.tip[0], '杆不越过尖端')
+})
+
+test('arrowLineSegments：坏输入返回空数组，不抛异常', () => {
+  for (const bad of [null, {}, { origin: [0, 0, 0], direction: [0, 0, 0], length: 1 }]) {
+    assert.deepEqual(arrowLineSegments(bad), [])
+  }
 })

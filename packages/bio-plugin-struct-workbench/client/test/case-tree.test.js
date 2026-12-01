@@ -9,8 +9,8 @@
  *  2. **依赖边**：`continuesFrom` / `modalCase` / `referenceCase` / 组合分项
  *     各渲染成一行，缺失的前置显式标「不存在」（不静默丢弃）；
  *  3. **点击节点 → 打开对应对话框**（工况 → 工况对话框，组合 → 组合对话框）；
- *  4. **右键动作**：「运行此工况」派发 `bio:struct-run-case`（由分析命令接管）、
- *     「删除结果」调 `deleteCaseResult`、「删除工况」走 `saveCase remove`。
+ *  4. **行内动作（P313）**：「运行此工况 / 删除结果」合并为同一按钮常显最右；
+ *     删工况不再从树行入口。
  */
 
 import assert from 'node:assert/strict'
@@ -230,6 +230,13 @@ test('面板：初态全折叠，节点本身（名称/类型/状态徽标）仍
   unmount()
 })
 
+test('面板：P313 不再渲染标题 / 统计说明 / 右键操作说明', async () => {
+  const { container } = await mountTree()
+  assert.equal(container.textContent.includes(t('workbench.case-tree.footer')), false, '没有右键操作说明')
+  assert.equal(findByClass(container, 'bio-case-summary').length, 0, '没有统计说明')
+  assert.equal(findByClass(container, 'bio-case-summary-status').length, 0, '没有脚注说明')
+})
+
 test('面板：点箭头只展开该节点的依赖行，且不会打开对话框', async () => {
   const { container, opened, unmount } = await mountTree()
   const toggle = findByClass(container, 'bio-case-toggle').find(
@@ -364,29 +371,33 @@ test('面板：点击工况节点打开工况对话框，点击组合节点打�
   assert.match(opened[1].options.title, /编辑荷载组合 · 基本组合/)
 })
 
-test('面板：右键展开动作行，「删除结果」调 deleteCaseResult 并刷新', async () => {
+test('面板：动作按钮常显在工况名同行最右；有结果的工况给「删除结果」', async () => {
   const { container, source } = await mountTree()
-  nodeRow(container, t('workbench.dead')).dispatch('contextmenu', { preventDefault() {} })
-  const menu = findByClass(container, 'bio-case-menu')
-  assert.equal(menu.length, 1)
-
-  const deleteResult = findByClass(container, 'bio-case-delete-result')[0]
-  assert.ok(deleteResult !== undefined)
-  deleteResult.dispatch('click')
+  // P313：不再需要右键展开动作行。
+  assert.equal(findByClass(container, 'bio-case-menu').length, 0, '不应再有折叠动作行')
+  const row = nodeRow(container, t('workbench.dead'))
+  const buttons = findByClass(row, 'bio-case-action')
+  assert.equal(buttons.length, 1, '一行只放当前唯一有意义的动作')
+  assert.match(buttons[0].className, /bio-case-delete-result/)
+  assert.equal(buttons[0].textContent, t('workbench.case-tree.delete-result'))
+  buttons[0].dispatch('click')
   await flush()
   assert.deepEqual(source.calls.deleteCaseResult, [t('workbench.dead')])
   assert.ok(source.calls.reload >= 1)
 })
 
-test('面板：右键「删除工况」走 saveCase remove（服务端负责引用保护）', async () => {
-  const { container, source } = await mountTree()
-  nodeRow(container, t('workbench.dead')).dispatch('contextmenu', { preventDefault() {} })
-  findByClass(container, 'bio-case-delete')[0].dispatch('click')
-  await flush()
-  assert.deepEqual(source.calls.saveCase, [{ action: 'remove', caseName: t('workbench.dead') }])
+test('面板：没有结果的工况给「运行此工况」；不再有「删除工况」按钮', async () => {
+  const { container } = await mountTree()
+  const row = nodeRow(container, t('workbench.case.type.modal'))
+  const buttons = findByClass(row, 'bio-case-action')
+  assert.equal(buttons.length, 1)
+  assert.match(buttons[0].className, /bio-case-run/)
+  assert.equal(buttons[0].textContent, t('workbench.case-tree.run'))
+  // 删工况不再从树行入口（仍可在工况对话框里删）。全树不应出现这类按钮。
+  assert.equal(findByClass(container, 'bio-case-delete').length, 0)
 })
 
-test('面板：右键「运行此工况」派发 bio:struct-run-case（由分析命令接管 busy 闸门）', async () => {
+test('面板：行内「运行此工况」派发 bio:struct-run-case（由分析命令接管 busy 闸门）', async () => {
   const dispatched = []
   globalThis.window = {
     dispatchEvent(event) {
@@ -399,16 +410,25 @@ test('面板：右键「运行此工况」派发 bio:struct-run-case（由分析
     removeEventListener() {},
   }
   const { container, notifications } = await mountTree()
-  nodeRow(container, t('workbench.dead')).dispatch('contextmenu', { preventDefault() {} })
-  findByClass(container, 'bio-case-run')[0].dispatch('click')
+  const row = nodeRow(container, t('workbench.case.type.modal'))
+  findByClass(row, 'bio-case-run')[0].dispatch('click')
 
   // store 自己也会通过 window 广播施工阶段幽灵集合（另一条平台事件），
   // 所以按类型挑出本次关心的那一条，而不是断言"总共只有一个事件"。
   const runEvents = dispatched.filter((event) => event.type === RUN_CASE_EVENT)
   assert.equal(runEvents.length, 1)
-  assert.equal(runEvents[0].detail.caseName, t('workbench.dead'))
+  assert.equal(runEvents[0].detail.caseName, t('workbench.case.type.modal'))
   assert.equal(runEvents[0].detail.handled, true)
   assert.deepEqual(notifications, [], '有人接管时不该报"没有处理方"')
+})
+
+test('面板：组合行仍保留「删除组合」按钮（唯一入口）', async () => {
+  const { container, source } = await mountTree()
+  const row = nodeRow(container, t('workbench.fundamental'))
+  const buttons = findByClass(row, 'bio-case-action')
+  assert.equal(buttons.length, 1)
+  assert.match(buttons[0].className, /bio-combination-delete/)
+  assert.equal(buttons[0].textContent, t('workbench.case-tree.delete-combination'))
 })
 
 test('面板：没有删除结果的宿主接口时显式提示缺端点，不静默失败', async () => {
@@ -417,8 +437,7 @@ test('面板：没有删除结果的宿主接口时显式提示缺端点，不�
   const source = createSource(document, run)
   delete source.deleteCaseResult
   const { container, notifications } = await mountTree({ document, run, source })
-  nodeRow(container, t('workbench.dead')).dispatch('contextmenu', { preventDefault() {} })
-  findByClass(container, 'bio-case-delete-result')[0].dispatch('click')
+  findByClass(nodeRow(container, t('workbench.dead')), 'bio-case-delete-result')[0].dispatch('click')
   await flush()
   assert.match(notifications[0].message, /deleteCaseResult/)
 })

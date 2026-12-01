@@ -62,7 +62,9 @@ export const MODEL_COMMAND_SPECS = Object.freeze([
     tab: MODEL_TAB,
     group: 'members',
     groupLabel: () => t('struct.group.members'),
-    order: 10,
+    // P313 建模页组序：编辑 5 → 工作平面 10 → 轴网 20 → 节点与支座 30 →
+    // 框架构件 40 → 面构件 41 → 变换 50 → 编组 60。
+    order: 40,
     icon: MODEL_ICONS.member,
   },
   {
@@ -74,7 +76,7 @@ export const MODEL_COMMAND_SPECS = Object.freeze([
     tab: MODEL_TAB,
     group: 'surface-members',
     groupLabel: () => t('struct.group.surface-members'),
-    order: 11,
+    order: 41,
     icon: MODEL_ICONS.surfaceTriangle,
   },
   {
@@ -84,7 +86,7 @@ export const MODEL_COMMAND_SPECS = Object.freeze([
     tab: MODEL_TAB,
     group: 'surface-members',
     groupLabel: () => t('struct.group.surface-members'),
-    order: 12,
+    order: 42,
     icon: MODEL_ICONS.surfaceQuad,
   },
   {
@@ -94,7 +96,7 @@ export const MODEL_COMMAND_SPECS = Object.freeze([
     tab: MODEL_TAB,
     group: 'nodes-supports',
     groupLabel: () => t('struct.group.nodes-supports'),
-    order: 20,
+    order: 30,
     icon: MODEL_ICONS.node,
   },
   {
@@ -104,7 +106,7 @@ export const MODEL_COMMAND_SPECS = Object.freeze([
     tab: MODEL_TAB,
     group: 'nodes-supports',
     groupLabel: () => t('struct.group.nodes-supports'),
-    order: 21,
+    order: 31,
     icon: MODEL_ICONS.support,
   },
   {
@@ -115,7 +117,7 @@ export const MODEL_COMMAND_SPECS = Object.freeze([
     tab: MODEL_TAB,
     group: 'nodes-supports',
     groupLabel: () => t('struct.group.nodes-supports'),
-    order: 22,
+    order: 32,
     icon: MODEL_ICONS.link,
   },
 ])

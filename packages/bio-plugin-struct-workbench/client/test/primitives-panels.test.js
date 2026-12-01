@@ -343,7 +343,8 @@ test('属性（原语路径）：内容用语义表格，表头「属性 / 值�
   const { fakeUi, view } = propertyView()
   const root = renderDom(renderProperties(view), createStubDocument())
 
-  assert.ok(fakeUi.calls.includes('Section'), '分区标题应使用 Section')
+  // P313：标题 / 副标题已移除，不再为面板头建 Section。
+  assert.equal(fakeUi.calls.includes('Section'), false, '不再渲染面板头 Section')
   assert.equal(fakeUi.calls.includes('Field'), false, '只读面板不再有 Field 编辑块')
   assert.equal(collectElements(root, (element) => element.className === 'bio-kv').length, 0)
   const table = collectElements(

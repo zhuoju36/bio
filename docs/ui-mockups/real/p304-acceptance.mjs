@@ -18,7 +18,8 @@
  *  ⑥ 实体模式：H / 箱 / 圆 / 矩形的**真实几何顶点**（12 / 8 / 32 / 4 个截面平面
  *     唯一点），不是外接矩形；beta=30° 的局部基、i/j 偏移端点仍生效。
  *  ⑦ 窄屏 / 触屏：900px 下五个「显示荷载」按钮都能滚到并点击；520px 下选项卡条
- *     可横滚到「工具」、折叠按钮钉在视口内；按钮 touch-action / 长按菜单已禁用。
+ *     可横滚到最后一个页签（P313 起为钢结构）、折叠按钮钉在视口内；按钮
+ *     touch-action / 长按菜单已禁用。
  *  ⑧ 0 pageerror / 0 console error。
  *
  * 断言 ≥30。日志写 p304-verify-log.txt，截图写 /tmp/p304-*.png。
@@ -359,8 +360,9 @@ try {
   await page.goto(`${BASE}?workspace=${WORKSPACE}`, { waitUntil: 'load', timeout: 240000 })
   await page.waitForSelector('canvas', { timeout: 180000 })
   await waitUntil(
-    async () => (await page.locator('[data-command="struct.view.display-mode"]').count()) === 1,
-    '功能区显示模式命令注册',
+    async () =>
+      (await page.locator('[data-command="struct.view.frame.wire"]').count()) === 1,
+    '功能区框架显示命令注册（P313：点线/实体开关移到「框架显示」组）',
     60000,
   )
   await waitUntil(
@@ -853,18 +855,19 @@ try {
     '520px：荷载页横滚后「显示面荷载」仍可滚到视口内',
     JSON.stringify(surfaceRect),
   )
-  const toolsTab = await page.evaluate(() => {
+  const lastTab = await page.evaluate(() => {
     const bar = document.querySelector('.bio-shell-ribbon-tabs')
     bar.scrollLeft = bar.scrollWidth
-    const tools = [...bar.querySelectorAll('.bio-shell-ribbon-tab')].at(-1)
-    const rect = tools.getBoundingClientRect()
-    return { text: tools.textContent.trim(), right: rect.right, left: rect.left, viewport: innerWidth }
+    const last = [...bar.querySelectorAll('.bio-shell-ribbon-tab')].at(-1)
+    const rect = last.getBoundingClientRect()
+    return { text: last.textContent.trim(), right: rect.right, left: rect.left, viewport: innerWidth }
   })
   expect(
-    toolsTab.right <= toolsTab.viewport + 1 && toolsTab.left >= -1,
-    '520px：滚到最右后「工具」页签完整可见',
-    JSON.stringify(toolsTab),
+    lastTab.right <= lastTab.viewport + 1 && lastTab.left >= -1,
+    '520px：滚到最右后最后一个页签完整可见',
+    JSON.stringify(lastTab),
   )
+  expect(lastTab.text === '钢结构', '520px：最后一个页签是钢结构（P313 工具页已删除）', lastTab.text)
   await page.screenshot({ path: `${SCREENSHOT_DIR}/p304-04-narrow.png` })
   await page.setViewportSize({ width: 1600, height: 1000 })
 
