@@ -416,6 +416,20 @@ lines.on('line', (line) => {
       ok(id, { disposed })
       return
     }
+    case 'disposeShape': {
+      const session = sessionOf(id, params)
+      if (session === undefined) return
+      const disposed = session.shapes.delete(params['shapeId'])
+      ok(id, { disposed })
+      return
+    }
+    case 'disposeSurface': {
+      const session = sessionOf(id, params)
+      if (session === undefined) return
+      const disposed = session.surfaces.delete(params['surfaceId'])
+      ok(id, { disposed })
+      return
+    }
     case 'status': {
       if (mode === 'bad-line') {
         process.stdout.write('this is not json\n')
@@ -488,6 +502,8 @@ lines.on('line', (line) => {
         fail(id, 'sidecar-shape-not-found', `曲面 ${String(params['surfaceId'])} 不存在。`)
         return
       }
+      // 与真实 sidecar 同口径：重建出的面也占一个 shape 句柄（face-N）。
+      session.shapes.add('shape-face-1')
       ok(id, tessellation('shape-face-1', { faceId: 'face-1' }))
       return
     }
