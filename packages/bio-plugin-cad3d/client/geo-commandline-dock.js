@@ -1,14 +1,37 @@
 /**
- * 命令标签（P235）：底部共享 dock 里的命令历史 + 提示/选项行 + 输入。
+ * 命令标签（P235 / P328）：底部共享 dock 里的命令历史 + 提示/选项行 + 输入。
  *
  * 与视口浮层命令行（M7/P199）的区别：
  *  - 历史**常驻**：命令回显、提示、错误、结果都进消息区（最近 100 条），
  *    不再执行成功就把回执清掉；
  *  - 当前提示/选项行可点击（chips），并给 P236 的交互命令预留
  *    `setPrompt({ text, options })` / `clearPrompt()`；
- *  - 键盘沿用 Rhino 习惯：↑/↓ 历史、Tab 补全、Enter 执行、空输入 Space
+ *  - 键盘沿用 Rhino 习惯：↑↓ 历史、Tab 补全、Enter 执行、空输入 Space
  *    重复、Esc 取消/清空、Ctrl+L 清屏；
  *  - 运行中/错误徽标上报给 dock，由 dock 汇总到状态栏。
+ *
+ * ## P328：命令坞壳迁移
+ *
+ * 历史 / 提示 / chips / 输入 / 补全由 `bio-ui` 的 `CommandDock` 壳负责，本文件
+ * 只剩**命令语义**：执行（`run`）、取消（`cancel`）、交互会话拦截
+ * （`beforeSubmit` / `beforeEscape` / `onBackspace` / `onInput`）、写事务闸门、
+ * 运行中徽标、重复命令与右侧「提示/选项」栏。
+ *
+ * 保留的既有契约（P235/P289/P297/P298/P301）：
+ *  - 定位器：`data-role="command-dock|command-history|command-message|
+ *    command-chip|command-badge|command-input-hint|command-proposals|
+ *    command-vsplit"`、`[data-role="cad3d-commandline"]`、候选行的
+ *    `data-role="cad3d-commandline-choice"` + `data-command-id` / `data-alias`；
+ *  - 类名：`.bio-cmd-dock*`、`.bio-cad3d-commandline-*`；
+ *  - 键盘：Tab 回填、点击候选执行、边打边列时 Enter 提交当前文本
+ *    （不是"选候选"）、Esc 先收下拉再取消命令、空输入 Backspace 交给会话、
+ *    Ctrl+L 清屏；
+ *  - P302：输入框**上方**不再有提示/选项行；提示文本写在输入框下方的
+ *    `command-input-hint`，可点击选项在右侧栏。
+ *
+ * 富候选（P328）：候选来自 3D 命令别名 / 命令 id / 标题，交给壳渲染成
+ * 「别名 + 命令 id + 标题」一行；选择写回的稳定值仍是别名（`label`），
+ * 与旧实现 `executeRow(row.label)` 一致。
  *
  * 纯逻辑（消息环形缓冲、徽标映射）导出可单测；DOM 部分只依赖 dock 给的
  * 容器与上下文（不 import bio-ui）。
@@ -100,10 +123,15 @@ export const COMMAND_DOCK_STYLES = `
   flex-direction: row;
   overflow: hidden;
 }
+/* P328：左半是 bio-ui CommandDock 壳（列布局），右半仍是执行器/提示栏。 */
+.bio-cmd-dock-main > .bio-ui-command-dock {
+  flex: 1 1 auto;
+  min-width: 0;
+}
 .bio-cmd-dock-history[hidden] {
   display: none;
 }
-.bio-cmd-dock-history {
+.bio-cmd-dock .bio-cmd-dock-history {
   flex: 1 1 auto;
   min-width: 0;
   overflow: auto;
@@ -205,7 +233,7 @@ export const COMMAND_DOCK_STYLES = `
   flex: 0 1 auto;
   overflow: hidden;
 }
-.bio-cmd-dock-input-row {
+.bio-cmd-dock .bio-cmd-dock-input-row {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
@@ -218,12 +246,13 @@ export const COMMAND_DOCK_STYLES = `
   color: var(--bio-accent-text);
   font: var(--bio-font-ui) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
-.bio-cmd-dock-input {
+/* P328：输入行/输入框来自壳（.bio-ui-command-inputrow / -input），用业务类名
+ * 把 P285 的 28px 口径与旧配色接管回来（--bio-control-sm 未定义，壳的默认
+ * 高度在这里不成立）。 */
+.bio-cmd-dock .bio-cmd-dock-input {
   flex: 1 1 auto;
   width: 100%;
   box-sizing: border-box;
-  /* P285：与 AI 输入框同一档——11.5px / 1.6、28px 可见高度。
-   * border-box 让量到的 rect 就是 28px（含 1px 边框）。 */
   height: var(--bio-control-ui);
   padding: 0 7px;
   border: 1px solid var(--bio-line);
@@ -233,9 +262,13 @@ export const COMMAND_DOCK_STYLES = `
   color: var(--bio-text);
   font: var(--bio-font-ui) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
-.bio-cmd-dock-input:focus {
+.bio-cmd-dock .bio-cmd-dock-input:focus {
   border-color: var(--bio-accent-border);
   box-shadow: 0 0 0 2px var(--bio-focus-ring-soft);
+}
+.bio-cmd-dock .bio-ui-command-label {
+  color: var(--bio-accent-text);
+  font: var(--bio-font-ui) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 .bio-cmd-dock-hint {
   flex: 0 0 auto;
@@ -266,19 +299,35 @@ export const COMMAND_DOCK_STYLES = `
 .bio-cmd-dock-badge[hidden] {
   display: none;
 }
-.bio-cmd-dock-completion {
+/* 候选列表：浮层，不挤占历史区。旧实现挂在坞根上；壳实现挂在壳里，
+ * 因此右侧「提示/选项」栏不会被候选列表盖住（P328）。
+ * 高度夹在容器内：8 条富候选不会顶到标签条上被拦截点击（真机验收抓到的）。 */
+.bio-cmd-dock .bio-cmd-dock-completion {
   position: absolute;
-  left: var(--bio-space-2);
-  right: var(--bio-space-2);
-  bottom: 52px;
   z-index: 8;
-  max-height: 40vh;
   overflow: auto;
   border: 1px solid var(--bio-line);
   border-radius: var(--bio-radius-sm);
   background: var(--bio-panel);
   box-shadow: 0 4px 18px var(--bio-shadow);
   font: var(--bio-font-ui) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.bio-cmd-dock > .bio-cmd-dock-completion {
+  left: var(--bio-space-2);
+  right: var(--bio-space-2);
+  /* 输入行 37px + 说明行 ~21px：底边贴住输入行上沿。 */
+  bottom: 58px;
+  max-height: calc(100% - 66px);
+}
+.bio-cmd-dock-main .bio-ui-command-dock {
+  position: relative;
+}
+.bio-cmd-dock-main .bio-ui-command-dock .bio-cmd-dock-completion {
+  left: var(--bio-space-2);
+  right: var(--bio-space-2);
+  /* 壳里没有说明行（说明行在壳外），底边贴在输入行上沿即可。 */
+  bottom: 41px;
+  max-height: calc(100% - 49px);
 }
 .bio-cmd-dock-completion[hidden] {
   display: none;
@@ -330,39 +379,29 @@ export function createCommandDockTab(doc, options = {}) {
    * 命令键入「3」时立刻把拉伸预览改成 3 m），不改变 Enter 的提交语义。
    */
   const onInputText = typeof options.onInput === 'function' ? options.onInput : null
+  /** P328：宿主提供的统一命令坞壳（`api.ui.CommandDock`）；缺失时走旧实现。 */
+  const platformUi = options.ui ?? null
 
   const messages = createCommandMessages()
   const history = createCommandHistory({ limit: 100 })
   const repeat = createRepeatState()
-  const completion = createCompletionState({ limit: COMMANDLINE_COMPLETION_LIMIT })
   /** 最近一次命令执行是否报错（徽标用）。 */
   let lastError = false
   let running = false
   let mounted = false
   let context = null
-  let root = null
-  let historyHost = null
-  let sideHost = null
-  let input = null
-  let list = null
-  let promptText = null
-  let promptChips = null
-  /** 输入框下方唯一一行说明（P302：上方提示/选项行已移除，统一走这里）。 */
-  let inputHint = null
-  let badge = null
-  let choicePending = false
-  let composing = false
+  /** 当前挂载实现（壳 / 旧实现）。 */
+  let binding = null
   let customPrompt = null
   let unsubscribeMessages = null
   let busyTimer = null
   let busyStarted = 0
+  /** `submitText`/`onPick` 需要同步拿回 `submitCore` 的结果。 */
+  let submitOutcome = null
   let sideWidth = 240
 
   const setBadge = (state) => {
-    if (badge === null) return
-    badge.textContent = state.text ?? ''
-    badge.className = `bio-cmd-dock-badge is-${state.kind}`
-    badge.hidden = state.kind === 'idle'
+    binding?.setBadge(state)
     context?.updateBadge?.()
   }
 
@@ -397,180 +436,31 @@ export function createCommandDockTab(doc, options = {}) {
     if (typeof busyTimer?.unref === 'function') busyTimer.unref()
   }
 
-  const renderMessages = () => {
-    if (historyHost === null) return
-    historyHost.replaceChildren()
-    for (const entry of messages.entries()) {
-      const row = doc.createElement('div')
-      const presentation = commandMessagePresentation(entry)
-      row.className = `bio-cmd-dock-entry ${presentation.className}`
-      row.setAttribute('data-role', 'command-message')
-      row.setAttribute('data-kind', entry.kind)
-      row.textContent = `${presentation.prefix}${entry.text}`
-      historyHost.append(row)
-    }
-    historyHost.scrollTop = historyHost.scrollHeight ?? 0
-  }
-
+  /** 往历史追一条：缓冲（调试快照）与当前实现（DOM）各记一份。 */
   const pushMessage = (kind, text) => {
     messages.push(kind, text)
-    renderMessages()
+    binding?.appendHistory(kind, text)
     return text
   }
 
-  const defaultPrompt = () => {
-    if (completion.isActive()) {
-      const row = completion.current()
-      if (row !== null) return `补全：${row.label} — ${row.title}（Tab 回填 / Enter 执行）`
-    }
-    const value = typeof input?.value === 'string' ? input.value.trim() : ''
-    if (value === '') return '输入命令 / 别名 / 坐标；? 查看帮助，Space 重复上一命令'
-    return `当前输入：${value}（Enter 执行，Esc 清空）`
-  }
+  const echo = (text) => pushMessage('echo', text)
 
   const chipsOf = () => {
     if (customPrompt !== null && Array.isArray(customPrompt.options)) return customPrompt.options
     return COMMAND_DOCK_DEFAULT_OPTIONS
   }
 
-  const renderChips = (host) => {
-    if (host === null) return
-    host.replaceChildren()
-    for (const chip of chipsOf()) {
-      const button = doc.createElement('button')
-      button.type = 'button'
-      button.className = 'bio-cmd-dock-chip'
-      button.textContent = typeof chip.label === 'string' ? chip.label : String(chip.value ?? '')
-      button.title = typeof chip.title === 'string' ? chip.title : ''
-      button.setAttribute('data-role', 'command-chip')
-      button.setAttribute('aria-pressed', chip.active === true ? 'true' : 'false')
-      button.addEventListener('mousedown', (event) => {
-        event.preventDefault()
-        if (typeof chip.run === 'function') {
-          chip.run()
-          return
-        }
-        const value = typeof chip.value === 'string' ? chip.value : button.textContent ?? ''
-        insertText(value)
-      })
-      host.append(button)
-    }
+  const chipLabel = (chip) =>
+    typeof chip?.label === 'string' ? chip.label : String(chip?.value ?? '')
+
+  function clearMessages() {
+    messages.clear()
+    binding?.clearHistory()
+    pushMessage('hint', '命令历史已清空（Ctrl+L）。')
+    binding?.renderPrompt()
   }
 
-  const renderPrompt = () => {
-    const text =
-      customPrompt !== null && typeof customPrompt.text === 'string' && customPrompt.text !== ''
-        ? customPrompt.text
-        : defaultPrompt()
-    const isCustomPrompt = customPrompt !== null
-    // P302：上方的「提示 + 选项按钮」一栏整体移除；当前命令的提示与选项统一
-    // 写进输入框下方这行说明。选项仍可点击（右侧「提示/选项」栏），这里只
-    // 把标签拼成可读文本，保证窄栏下也能看到"有哪些选项"。
-    if (inputHint !== null) {
-      const inline = isCustomPrompt ? chipsOf() : []
-      const optionText =
-        inline.length === 0
-          ? ''
-          : `（选项：${inline
-              .map((chip) =>
-                typeof chip.label === 'string' ? chip.label : String(chip.value ?? ''),
-              )
-              .join(' · ')}）`
-      inputHint.textContent = `${text}${optionText}`
-      inputHint.setAttribute('data-role', 'command-input-hint')
-    }
-    // 旧引用保留为 null：上方提示行已经不存在，任何残留刷新都不写 DOM。
-    promptText = null
-    promptChips = null
-    if (sideHost !== null) renderChips(sideHost)
-  }
-
-  const renderCompletion = () => {
-    if (list === null) return
-    const snapshot = completion.snapshot()
-    list.replaceChildren()
-    if (!snapshot.active) {
-      list.hidden = true
-      list.dataset.count = '0'
-      return
-    }
-    snapshot.rows.forEach((row, index) => {
-      const choice = doc.createElement('div')
-      choice.className = 'bio-cad3d-commandline-choice'
-      choice.setAttribute('data-role', 'cad3d-commandline-choice')
-      choice.setAttribute('data-command-id', row.id)
-      choice.setAttribute('data-alias', row.label)
-      choice.setAttribute('role', 'option')
-      choice.setAttribute('aria-selected', index === snapshot.index ? 'true' : 'false')
-      const alias = doc.createElement('span')
-      alias.className = 'bio-cad3d-commandline-choice-alias'
-      alias.textContent = row.aliases.length > 0 ? row.label : '—'
-      const id = doc.createElement('span')
-      id.className = 'bio-cad3d-commandline-choice-id'
-      id.textContent = row.id
-      const title = doc.createElement('span')
-      title.className = 'bio-cad3d-commandline-choice-title'
-      title.textContent = row.title
-      choice.append(alias, id, title)
-      choice.addEventListener('mousedown', (event) => {
-        event.preventDefault()
-        executeRow(row)
-      })
-      list.append(choice)
-    })
-    list.hidden = false
-    list.dataset.count = String(snapshot.rows.length)
-  }
-
-  const clearCompletion = () => {
-    completion.clear()
-    choicePending = false
-    renderCompletion()
-    renderPrompt()
-  }
-
-  const refreshCompletion = () => {
-    if (composing) return
-    const value = typeof input?.value === 'string' ? input.value : ''
-    const trimmed = value.trim()
-    if (trimmed === '' || trimmed.startsWith('?')) {
-      clearCompletion()
-      return
-    }
-    let rows = []
-    try {
-      rows = complete(value)
-    } catch {
-      rows = []
-    }
-    completion.set(Array.isArray(rows) ? rows : [])
-    choicePending = false
-    renderCompletion()
-    renderPrompt()
-  }
-
-  const insertText = (text) => {
-    if (input === null) return
-    const value = typeof text === 'string' ? text : ''
-    const needsSpace = input.value !== '' && !input.value.endsWith(' ')
-    input.value = `${input.value}${needsSpace ? ' ' : ''}${value}`
-    input.focus?.()
-    refreshCompletion()
-    renderPrompt()
-  }
-
-  const echo = (text) => pushMessage('echo', text)
-
-  function executeRow(row) {
-    // 鼠标点候选与键盘 Enter 走**同一条**提交路径：写事务闸门、运行中徽标、
-    // 历史回显都不能因为入口不同而分叉。
-    const text = typeof row.label === 'string' && row.label !== '' ? row.label : row.id
-    if (input === null) return { ok: false, output: '', executed: false }
-    input.value = text
-    clearCompletion()
-    choicePending = false
-    return submit()
-  }
+  const renderPrompt = () => binding?.renderPrompt()
 
   /** 执行收尾：写历史消息、更新重复状态、清输入。 */
   function finish(result, text) {
@@ -580,10 +470,7 @@ export function createCommandDockTab(doc, options = {}) {
     if (typeof outcome.output === 'string' && outcome.output.trim() !== '') {
       pushMessage(outcome.ok === false ? 'error' : 'result', outcome.output)
     }
-    input.value = ''
-    clearCompletion()
-    renderPrompt()
-    input.focus?.()
+    binding?.afterSubmit()
     const pending = outcome.pending
     if (pending !== null && typeof pending === 'object' && typeof pending.then === 'function') {
       pending
@@ -603,17 +490,18 @@ export function createCommandDockTab(doc, options = {}) {
     return outcome
   }
 
-  /** 空输入重复上一命令；有输入按普通命令解析。 */
-  function submit() {
-    const raw = typeof input?.value === 'string' ? input.value : ''
-    const value = raw.trim()
-    if (completion.isActive() && choicePending) {
-      return executeRow(completion.current())
-    }
+  /**
+   * 命令提交的**唯一语义入口**（壳与旧实现共用）。
+   *
+   * 顺序与 P235 实现一致：交互会话拦截（含空 Enter）→ 空输入重复 → 帮助 →
+   * 写事务闸门 → 执行。壳只决定"什么时候把文本交进来"。
+   */
+  function submitCore(raw) {
+    const value = typeof raw === 'string' ? raw.trim() : ''
     // 交互命令（P236）优先接管：坐标输入、空 Enter 结束、C 闭合都由命令
     // 自己解释；返回 null 才继续走普通命令解析/重复上一命令。
     if (beforeSubmit !== null) {
-      const intercepted = beforeSubmit(raw)
+      const intercepted = beforeSubmit(typeof raw === 'string' ? raw : '')
       if (intercepted !== null && intercepted !== undefined) {
         return finish(intercepted, raw)
       }
@@ -637,14 +525,15 @@ export function createCommandDockTab(doc, options = {}) {
         lastError = true
         pushMessage('error', message)
         setBadge(commandBadgeState({ running: false, error: true }))
-        return { ok: false, output: message, executed: false }
+        // 壳在把文本交进来之前已经清空输入；这里请求它把草稿还回去。
+        return { ok: false, output: message, executed: false, restoreDraft: true }
       }
       if (release === null && typeof context?.activity?.acquireWrite === 'function') {
         const message = '另一个写事务正在进行，暂不可执行命令。'
         lastError = true
         pushMessage('error', message)
         setBadge(commandBadgeState({ running: false, error: true }))
-        return { ok: false, output: message, executed: false }
+        return { ok: false, output: message, executed: false, restoreDraft: true }
       }
       startBusy()
       history.push(value)
@@ -671,158 +560,793 @@ export function createCommandDockTab(doc, options = {}) {
     return finish(result, text)
   }
 
-  function onInputKeyDown(event) {
-    if (event.isComposing === true || composing) return
-    const key = event.key
-    if (key === 'Enter') {
-      event.preventDefault()
-      event.stopPropagation()
-      submit()
-      return
-    }
-    if (key === ' ') {
-      // Rhino 习惯：空输入按 Space = 重复上一命令；正文中的空格照常输入。
-      if (typeof input?.value === 'string' && input.value === '') {
-        event.preventDefault()
-        event.stopPropagation()
-        submit()
-      }
-      return
-    }
-    if (
-      key === 'Backspace' &&
-      onBackspace !== null &&
-      (typeof input?.value !== 'string' || input.value === '')
-    ) {
-      // 交互绘制（P236）：空输入 Backspace = 撤上一点，不删命令历史。
+  /**
+   * Esc 的统一语义：先让交互会话取消（零写入），再取消运行中的命令，
+   * 最后只是清空输入。壳在候选列表开着时自己先收列表，不会走到这里。
+   */
+  function handleCancel() {
+    if (beforeEscape !== null) {
       let handled = false
       try {
-        handled = onBackspace() === true
+        handled = beforeEscape() === true
       } catch {
         handled = false
       }
       if (handled) {
-        event.preventDefault()
-        event.stopPropagation()
-        clearCompletion()
-        renderPrompt()
-        return
-      }
-    }
-    if (key === 'Escape') {
-      event.preventDefault()
-      event.stopPropagation()
-      if (completion.isActive()) {
-        clearCompletion()
-        return
-      }
-      if (beforeEscape !== null) {
-        // 交互绘制（P236）：Esc 取消且零写入；是否真的取消了由命令层判断。
-        let handled = false
-        try {
-          handled = beforeEscape() === true
-        } catch {
-          handled = false
-        }
-        if (handled) {
-          input.value = ''
-          lastError = false
-          clearCompletion()
-          renderPrompt()
-          pushMessage('hint', '已取消当前命令。')
-          return
-        }
-      }
-      if (running) {
-        try {
-          cancel()
-        } catch {
-          // 取消失败不阻塞输入框恢复
-        }
-        updateRunning(false)
         lastError = false
+        binding?.clearInputForCancel()
         pushMessage('hint', '已取消当前命令。')
         return
       }
-      input.value = ''
-      clearCompletion()
-      renderPrompt()
-      return
     }
-    if (key === 'Tab') {
-      event.preventDefault()
-      if (!completion.isActive()) return
-      event.stopPropagation()
-      const row = completion.current()
-      if (row === null) return
-      input.value = row.label !== '' ? row.label : row.id
-      refreshCompletion()
-      choicePending = true
+    if (running) {
       try {
-        input.setSelectionRange(input.value.length, input.value.length)
+        cancel()
       } catch {
-        // 某些环境不支持 setSelectionRange
+        // 取消失败不阻塞输入框恢复
       }
+      updateRunning(false)
+      lastError = false
+      pushMessage('hint', '已取消当前命令。')
       return
     }
-    if ((key === 'ArrowUp' || key === 'ArrowDown') && !event.ctrlKey && !event.metaKey) {
+    binding?.clearInputForCancel()
+  }
+
+  /** 空输入 Backspace：交给选择/绘制会话；返回是否接管。 */
+  function handleBackspace() {
+    if (onBackspace === null) return false
+    let handled = false
+    try {
+      handled = onBackspace() === true
+    } catch {
+      handled = false
+    }
+    if (handled) binding?.renderPrompt()
+    return handled
+  }
+
+  /* ───────────────────────── 旧实现（无 CommandDock 的宿主） ───────────────────────── */
+
+  function mountLegacy(container) {
+    const root = doc.createElement('div')
+    root.className = 'bio-cmd-dock'
+    root.setAttribute('data-role', 'command-dock')
+
+    const main = doc.createElement('div')
+    main.className = 'bio-cmd-dock-main'
+    const historyHost = doc.createElement('div')
+    historyHost.className = 'bio-cmd-dock-history'
+    historyHost.setAttribute('data-role', 'command-history')
+    historyHost.setAttribute('role', 'log')
+    historyHost.setAttribute('aria-live', 'polite')
+
+    const vsplit = doc.createElement('div')
+    vsplit.className = 'bio-cmd-dock-vsplit'
+    vsplit.setAttribute('data-role', 'command-vsplit')
+    vsplit.title = '拖动调整命令提示栏宽度'
+
+    const sideHost = doc.createElement('aside')
+    sideHost.className = 'bio-cmd-dock-side'
+    sideHost.setAttribute('data-role', 'command-proposals')
+    const sideTitle = doc.createElement('div')
+    sideTitle.className = 'bio-cmd-dock-side-title'
+    sideTitle.textContent = '提示 / 选项'
+    sideHost.append(sideTitle)
+    const chipHost = doc.createElement('div')
+    chipHost.className = 'bio-cmd-dock-chips'
+    sideHost.append(chipHost)
+
+    // sideHost 的宽度由状态决定（setProperty 避免把尺寸写进类名）。
+    sideHost.style.setProperty('width', `${sideWidth}px`)
+
+    let drag = null
+    const onVsMove = (event) => {
+      if (drag === null) return
+      const mouse = event
+      const x = typeof mouse.clientX === 'number' ? mouse.clientX : drag.x
+      const next = Math.max(160, Math.min(460, drag.width - (x - drag.x)))
+      context?.setTabWidth?.(next)
+      sideHost.style.setProperty('width', `${next}px`)
+    }
+    const onVsUp = () => {
+      if (drag === null) return
+      drag = null
+      doc.removeEventListener('mousemove', onVsMove)
+      doc.removeEventListener('mouseup', onVsUp)
+    }
+    vsplit.addEventListener('mousedown', (event) => {
+      const mouse = event
+      mouse.preventDefault?.()
+      if (typeof mouse.clientX !== 'number') return
+      drag = { x: mouse.clientX, width: typeof context?.tabWidth === 'function' ? context.tabWidth() : sideWidth }
+      doc.addEventListener('mousemove', onVsMove)
+      doc.addEventListener('mouseup', onVsUp)
+    })
+
+    main.append(historyHost, vsplit, sideHost)
+
+    const inputRow = doc.createElement('div')
+    inputRow.className = 'bio-cmd-dock-input-row'
+    const sign = doc.createElement('span')
+    sign.className = 'bio-cmd-dock-sign'
+    sign.textContent = '>'
+    const input = doc.createElement('input')
+    input.type = 'text'
+    input.className = 'bio-cmd-dock-input bio-cad3d-commandline-input'
+    input.setAttribute('data-role', 'cad3d-commandline')
+    input.setAttribute('aria-label', '命令行')
+    input.placeholder = ''
+    input.autocomplete = 'off'
+    input.spellcheck = false
+    const badge = doc.createElement('span')
+    badge.className = 'bio-cmd-dock-badge is-idle'
+    badge.setAttribute('data-role', 'command-badge')
+    badge.hidden = true
+    inputRow.append(sign, input, badge)
+    const inputHint = doc.createElement('div')
+    inputHint.className = 'bio-cmd-dock-hint'
+    inputHint.setAttribute('data-role', 'command-input-hint')
+    inputHint.textContent = '输入命令 / 别名 / 坐标；? 查看帮助，Space 重复上一命令'
+
+    const list = doc.createElement('div')
+    list.className = 'bio-cmd-dock-completion bio-cad3d-commandline-completion'
+    list.setAttribute('data-role', 'cad3d-commandline-completion')
+    list.setAttribute('role', 'listbox')
+    list.setAttribute('aria-label', '命令候选')
+    list.hidden = true
+
+    root.append(main, list, inputRow, inputHint)
+    container.append(root)
+
+    const completion = createCompletionState({ limit: COMMANDLINE_COMPLETION_LIMIT })
+    let choicePending = false
+    let composing = false
+
+    const insertText = (text) => {
+      if (input === null) return
+      const value = typeof text === 'string' ? text : ''
+      const needsSpace = input.value !== '' && !input.value.endsWith(' ')
+      input.value = `${input.value}${needsSpace ? ' ' : ''}${value}`
+      input.focus?.()
+      refreshCompletion()
+      renderPrompt()
+    }
+
+    const defaultPrompt = () => {
       if (completion.isActive()) {
-        event.preventDefault()
-        event.stopPropagation()
-        completion.move(key === 'ArrowUp' ? -1 : 1)
-        choicePending = true
-        renderCompletion()
-        renderPrompt()
+        const row = completion.current()
+        if (row !== null) return `补全：${row.label} — ${row.title}（Tab 回填 / Enter 执行）`
+      }
+      const value = typeof input?.value === 'string' ? input.value.trim() : ''
+      if (value === '') return '输入命令 / 别名 / 坐标；? 查看帮助，Space 重复上一命令'
+      return `当前输入：${value}（Enter 执行，Esc 清空）`
+    }
+
+    const renderChips = (host) => {
+      if (host === null) return
+      host.replaceChildren()
+      for (const chip of chipsOf()) {
+        const button = doc.createElement('button')
+        button.type = 'button'
+        button.className = 'bio-cmd-dock-chip'
+        button.textContent = chipLabel(chip)
+        button.title = typeof chip.title === 'string' ? chip.title : ''
+        button.setAttribute('data-role', 'command-chip')
+        button.setAttribute('aria-pressed', chip.active === true ? 'true' : 'false')
+        button.addEventListener('mousedown', (event) => {
+          event.preventDefault()
+          if (typeof chip.run === 'function') {
+            chip.run()
+            return
+          }
+          const value = typeof chip.value === 'string' ? chip.value : button.textContent ?? ''
+          insertText(value)
+        })
+        host.append(button)
+      }
+    }
+
+    const renderPrompt = () => {
+      const text =
+        customPrompt !== null && typeof customPrompt.text === 'string' && customPrompt.text !== ''
+          ? customPrompt.text
+          : defaultPrompt()
+      const isCustomPrompt = customPrompt !== null
+      const inline = isCustomPrompt ? chipsOf() : []
+      const optionText =
+        inline.length === 0 ? '' : `（选项：${inline.map((chip) => chipLabel(chip)).join(' · ')}）`
+      inputHint.textContent = `${text}${optionText}`
+      inputHint.setAttribute('data-role', 'command-input-hint')
+      renderChips(chipHost)
+    }
+
+    const renderCompletion = () => {
+      const snapshot = completion.snapshot()
+      list.replaceChildren()
+      if (!snapshot.active) {
+        list.hidden = true
+        list.dataset.count = '0'
         return
       }
-      event.preventDefault()
-      event.stopPropagation()
-      const value = key === 'ArrowUp' ? history.previous() : history.next()
-      input.value = value ?? ''
-      clearCompletion()
-      return
+      snapshot.rows.forEach((row, index) => {
+        const choice = doc.createElement('div')
+        choice.className = 'bio-cad3d-commandline-choice'
+        choice.setAttribute('data-role', 'cad3d-commandline-choice')
+        choice.setAttribute('data-command-id', row.id)
+        choice.setAttribute('data-alias', row.label)
+        choice.setAttribute('role', 'option')
+        choice.setAttribute('aria-selected', index === snapshot.index ? 'true' : 'false')
+        const alias = doc.createElement('span')
+        alias.className = 'bio-cad3d-commandline-choice-alias'
+        alias.textContent = row.aliases.length > 0 ? row.label : '—'
+        const id = doc.createElement('span')
+        id.className = 'bio-cad3d-commandline-choice-id'
+        id.textContent = row.id
+        const title = doc.createElement('span')
+        title.className = 'bio-cad3d-commandline-choice-title'
+        title.textContent = row.title
+        choice.append(alias, id, title)
+        choice.addEventListener('mousedown', (event) => {
+          event.preventDefault()
+          executeRow(row)
+        })
+        list.append(choice)
+      })
+      list.hidden = false
+      list.dataset.count = String(snapshot.rows.length)
     }
-    if (key === 'l' && (event.ctrlKey === true || event.metaKey === true)) {
-      event.preventDefault()
-      clearMessages()
-      return
-    }
-  }
 
-  const onInput = () => {
-    if (composing) return
-    choicePending = false
-    lastError = false
-    setBadge(commandBadgeState({ running, error: false }))
-    refreshCompletion()
-    if (onInputText !== null) {
-      // 输入预览只是反馈：会话抛错/未激活都不能影响命令栏本身的输入。
+    const clearCompletion = () => {
+      completion.clear()
+      choicePending = false
+      renderCompletion()
+      renderPrompt()
+    }
+
+    function refreshCompletion() {
+      if (composing) return
+      const value = typeof input?.value === 'string' ? input.value : ''
+      const trimmed = value.trim()
+      if (trimmed === '' || trimmed.startsWith('?')) {
+        clearCompletion()
+        return
+      }
+      let rows = []
       try {
-        onInputText(typeof input?.value === 'string' ? input.value : '')
+        rows = complete(value)
       } catch {
-        // 忽略：预览失败不阻塞输入。
+        rows = []
+      }
+      completion.set(Array.isArray(rows) ? rows : [])
+      choicePending = false
+      renderCompletion()
+      renderPrompt()
+    }
+
+    function executeRow(row) {
+      // 鼠标点候选与键盘 Enter 走**同一条**提交路径：写事务闸门、运行中徽标、
+      // 历史回显都不能因为入口不同而分叉。
+      const text = typeof row?.label === 'string' && row.label !== '' ? row.label : row?.id ?? ''
+      if (input === null) return { ok: false, output: '', executed: false }
+      input.value = text
+      clearCompletion()
+      choicePending = false
+      return submitLegacy()
+    }
+
+    function submitLegacy() {
+      const raw = typeof input?.value === 'string' ? input.value : ''
+      if (completion.isActive() && choicePending) return executeRow(completion.current())
+      return submitCore(raw)
+    }
+
+    function onInputKeyDown(event) {
+      if (event.isComposing === true || composing) return
+      const key = event.key
+      if (key === 'Enter') {
+        event.preventDefault()
+        event.stopPropagation?.()
+        submitLegacy()
+        return
+      }
+      if (key === ' ') {
+        // Rhino 习惯：空输入按 Space = 重复上一命令；正文中的空格照常输入。
+        if (typeof input?.value === 'string' && input.value === '') {
+          event.preventDefault()
+          event.stopPropagation?.()
+          submitLegacy()
+        }
+        return
+      }
+      if (key === 'Backspace' && (typeof input?.value !== 'string' || input.value === '')) {
+        if (handleBackspace()) {
+          event.preventDefault()
+          event.stopPropagation?.()
+          clearCompletion()
+          renderPrompt()
+          return
+        }
+      }
+      if (key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation?.()
+        if (completion.isActive()) {
+          clearCompletion()
+          return
+        }
+        handleCancel()
+        return
+      }
+      if (key === 'Tab') {
+        event.preventDefault()
+        if (!completion.isActive()) return
+        event.stopPropagation?.()
+        const row = completion.current()
+        if (row === null) return
+        input.value = row.label !== '' ? row.label : row.id
+        refreshCompletion()
+        choicePending = true
+        try {
+          input.setSelectionRange(input.value.length, input.value.length)
+        } catch {
+          // 某些环境不支持 setSelectionRange
+        }
+        return
+      }
+      if ((key === 'ArrowUp' || key === 'ArrowDown') && !event.ctrlKey && !event.metaKey) {
+        if (completion.isActive()) {
+          event.preventDefault()
+          event.stopPropagation?.()
+          completion.move(key === 'ArrowUp' ? -1 : 1)
+          choicePending = true
+          renderCompletion()
+          renderPrompt()
+          return
+        }
+        event.preventDefault()
+        event.stopPropagation?.()
+        const value = key === 'ArrowUp' ? history.previous() : history.next()
+        input.value = value ?? ''
+        clearCompletion()
+        return
+      }
+      if (key === 'l' && (event.ctrlKey === true || event.metaKey === true)) {
+        event.preventDefault()
+        clearMessages()
       }
     }
-    renderPrompt()
+
+    const onInput = () => {
+      if (composing) return
+      choicePending = false
+      lastError = false
+      setBadge(commandBadgeState({ running, error: false }))
+      refreshCompletion()
+      if (onInputText !== null) {
+        // 输入预览只是反馈：会话抛错/未激活都不能影响命令栏本身的输入。
+        try {
+          onInputText(typeof input?.value === 'string' ? input.value : '')
+        } catch {
+          // 忽略：预览失败不阻塞输入。
+        }
+      }
+      renderPrompt()
+    }
+
+    const onCompositionStart = () => {
+      composing = true
+      clearCompletion()
+    }
+    const onCompositionEnd = () => {
+      composing = false
+      refreshCompletion()
+    }
+
+    input.addEventListener('keydown', onInputKeyDown)
+    input.addEventListener('input', onInput)
+    input.addEventListener('compositionstart', onCompositionStart)
+    input.addEventListener('compositionend', onCompositionEnd)
+
+    const appendHistory = (kind, text) => {
+      const presentation = commandMessagePresentation({ kind, text })
+      const row = doc.createElement('div')
+      row.className = `bio-cmd-dock-entry ${presentation.className}`
+      row.setAttribute('data-role', 'command-message')
+      row.setAttribute('data-kind', kind)
+      row.textContent = `${presentation.prefix}${text}`
+      historyHost.append(row)
+      while (historyHost.children.length > COMMAND_DOCK_MESSAGE_LIMIT) {
+        historyHost.children[0]?.remove()
+      }
+      historyHost.scrollTop = historyHost.scrollHeight ?? 0
+    }
+
+    return {
+      appendHistory,
+      clearHistory() {
+        historyHost.replaceChildren()
+      },
+      renderPrompt,
+      setBadge(state) {
+        badge.textContent = state.text ?? ''
+        badge.className = `bio-cmd-dock-badge is-${state.kind}`
+        badge.hidden = state.kind === 'idle'
+      },
+      afterSubmit() {
+        if (input === null) return
+        input.value = ''
+        clearCompletion()
+        renderPrompt()
+        input.focus?.()
+      },
+      clearInputForCancel() {
+        if (input !== null) input.value = ''
+        clearCompletion()
+        renderPrompt()
+      },
+      insertText,
+      setValue(text) {
+        input.value = typeof text === 'string' ? text : ''
+      },
+      submit() {
+        return submitLegacy()
+      },
+      focus() {
+        if (input === null) return false
+        try {
+          input.focus({ preventScroll: true })
+        } catch {
+          input.focus()
+        }
+        return true
+      },
+      dropdown() {
+        return completion.snapshot()
+      },
+      promptSnapshot() {
+        const text =
+          customPrompt !== null && typeof customPrompt.text === 'string' && customPrompt.text !== ''
+            ? customPrompt.text
+            : defaultPrompt()
+        return { custom: customPrompt, text, options: chipsOf() }
+      },
+      open() {
+        context?.expand?.()
+        context?.activate?.()
+        input.focus?.()
+        return true
+      },
+      close() {
+        if (input !== null) input.value = ''
+        clearCompletion()
+        input?.blur?.()
+        return true
+      },
+      isOpen() {
+        return mounted && context?.isActive?.() === true && context?.isCollapsed?.() !== true
+      },
+      destroy() {
+        input?.removeEventListener('keydown', onInputKeyDown)
+        input?.removeEventListener('input', onInput)
+        input?.removeEventListener('compositionstart', onCompositionStart)
+        input?.removeEventListener('compositionend', onCompositionEnd)
+        doc.removeEventListener('mousemove', onVsMove)
+        doc.removeEventListener('mouseup', onVsUp)
+        root.remove()
+      },
+    }
   }
 
-  const onCompositionStart = () => {
-    composing = true
-    clearCompletion()
-  }
-  const onCompositionEnd = () => {
-    composing = false
-    refreshCompletion()
-  }
+  /* ───────────────────────── P328：bio-ui CommandDock 壳 ───────────────────────── */
 
-  function clearMessages() {
-    messages.clear()
-    renderMessages()
-    pushMessage('hint', '命令历史已清空（Ctrl+L）。')
-  }
+  /**
+   * 壳只接管"呈现与输入"：历史/提示/chips/输入/补全的 DOM 与键盘都由
+   * `bio-ui CommandDock` 负责。这里保留 3D 自己的执行器侧栏（提示/选项 +
+   * 竖分隔条）以及全部命令语义。
+   */
+  function mountShell(container) {
+    const ownerDocument =
+      container.ownerDocument ?? (typeof globalThis.document === 'object' ? globalThis.document : doc)
+    // 只在宿主真的提供了命令坞壳时走到这里；否则调用方走旧实现。
+    const CommandDock = platformUi.CommandDock
 
-  const handleBuiltinChip = (value) => {
-    insertText(value)
+    const root = doc.createElement('div')
+    root.className = 'bio-cmd-dock'
+    root.setAttribute('data-role', 'command-dock')
+    const main = doc.createElement('div')
+    main.className = 'bio-cmd-dock-main'
+    const vsplit = doc.createElement('div')
+    vsplit.className = 'bio-cmd-dock-vsplit'
+    vsplit.setAttribute('data-role', 'command-vsplit')
+    vsplit.title = '拖动调整命令提示栏宽度'
+    const sideHost = doc.createElement('aside')
+    sideHost.className = 'bio-cmd-dock-side'
+    sideHost.setAttribute('data-role', 'command-proposals')
+    const sideTitle = doc.createElement('div')
+    sideTitle.className = 'bio-cmd-dock-side-title'
+    sideTitle.textContent = '提示 / 选项'
+    const chipHost = doc.createElement('div')
+    chipHost.className = 'bio-cmd-dock-chips'
+    sideHost.append(sideTitle, chipHost)
+    sideHost.style.setProperty('width', `${sideWidth}px`)
+
+    const hint = doc.createElement('div')
+    hint.className = 'bio-cmd-dock-hint'
+    hint.setAttribute('data-role', 'command-input-hint')
+
+    let drag = null
+    const onVsMove = (event) => {
+      if (drag === null) return
+      const x = typeof event.clientX === 'number' ? event.clientX : drag.x
+      const next = Math.max(160, Math.min(460, drag.width - (x - drag.x)))
+      context?.setTabWidth?.(next)
+      sideHost.style.setProperty('width', `${next}px`)
+    }
+    const onVsUp = () => {
+      if (drag === null) return
+      drag = null
+      doc.removeEventListener('mousemove', onVsMove)
+      doc.removeEventListener('mouseup', onVsUp)
+    }
+    vsplit.addEventListener('mousedown', (event) => {
+      event.preventDefault?.()
+      if (typeof event.clientX !== 'number') return
+      drag = {
+        x: event.clientX,
+        width: typeof context?.tabWidth === 'function' ? context.tabWidth() : sideWidth,
+      }
+      doc.addEventListener('mousemove', onVsMove)
+      doc.addEventListener('mouseup', onVsUp)
+    })
+
+    const toCandidates = (text) => {
+      let rows = []
+      try {
+        rows = complete(text)
+      } catch {
+        rows = []
+      }
+      return (Array.isArray(rows) ? rows : []).map((row) => ({
+        value:
+          typeof row?.label === 'string' && row.label !== ''
+            ? row.label
+            : typeof row?.id === 'string'
+              ? row.id
+              : '',
+        ...(typeof row?.label === 'string' && row.label !== '' ? { label: row.label } : {}),
+        ...(typeof row?.title === 'string' && row.title !== '' ? { title: row.title } : {}),
+        ...(Array.isArray(row?.aliases) && row.aliases.length > 0 ? { aliases: row.aliases } : {}),
+        ...(typeof row?.id === 'string' && row.id !== '' ? { id: row.id } : {}),
+        kind: 'command',
+      }))
+    }
+
+    const dock = CommandDock(
+      {
+        ariaLabel: '命令行',
+        label: '>',
+        // 键位提示由下方 `command-input-hint` 承担，输入行内不再重复一行。
+        hint: '',
+        placeholder: '',
+        historyLimit: COMMAND_DOCK_MESSAGE_LIMIT,
+        recallKinds: ['echo'],
+        submitOnSpace: true,
+        entryClassName: 'bio-cmd-dock-entry',
+        completion: (text) => toCandidates(text),
+        completionOnInput: true,
+        optionDataRole: 'cad3d-commandline-choice',
+        chipDataRole: 'command-chip',
+        promptTarget: hint,
+        chipsHost: chipHost,
+        onSubmit: (text) => {
+          const outcome = submitCore(text)
+          submitOutcome = outcome
+          if (outcome !== null && typeof outcome === 'object' && outcome.restoreDraft === true) {
+            dock.setValue(text)
+          }
+        },
+        onCancel: () => handleCancel(),
+        onPick: (candidate) => {
+          submitOutcome = submitCore(
+            candidate !== null && typeof candidate === 'object' ? candidate.value : '',
+          )
+        },
+        onBackspace: () => handleBackspace(),
+        onClearHistory: () => clearMessages(),
+      },
+      { doc: ownerDocument },
+    )
+
+    // 既有定位器/类名（P235/P285/P289/P297/P298/P301）继续成立。
+    dock.element.classList.add('bio-cmd-dock-shell')
+    dock.historyElement.classList.add('bio-cmd-dock-history')
+    dock.historyElement.setAttribute('data-role', 'command-history')
+    dock.input.classList.add('bio-cmd-dock-input', 'bio-cad3d-commandline-input')
+    dock.input.setAttribute('data-role', 'cad3d-commandline')
+    dock.input.setAttribute('aria-label', '命令行')
+    dock.inputRow.classList.add('bio-cmd-dock-input-row')
+    dock.completionElement.classList.add(
+      'bio-cmd-dock-completion',
+      'bio-cad3d-commandline-completion',
+    )
+    dock.completionElement.setAttribute('data-role', 'cad3d-commandline-completion')
+    dock.completionElement.setAttribute('aria-label', '命令候选')
+
+    const badge = doc.createElement('span')
+    badge.className = 'bio-cmd-dock-badge is-idle'
+    badge.setAttribute('data-role', 'command-badge')
+    badge.hidden = true
+    dock.inputRow.append(badge)
+
+    main.append(dock.element, vsplit, sideHost)
+    root.append(main, hint)
+    container.append(root)
+
+    let composing = false
+    const onPreview = () => {
+      if (composing) return
+      lastError = false
+      setBadge(commandBadgeState({ running, error: false }))
+      if (onInputText !== null) {
+        try {
+          onInputText(dock.value)
+        } catch {
+          // 忽略：预览失败不阻塞输入。
+        }
+      }
+      renderPrompt()
+    }
+    const onCompositionStart = () => {
+      composing = true
+    }
+    const onCompositionEnd = () => {
+      composing = false
+      renderShellCompletion()
+      renderPrompt()
+    }
+    dock.input.addEventListener('input', onPreview)
+    dock.input.addEventListener('compositionstart', onCompositionStart)
+    dock.input.addEventListener('compositionend', onCompositionEnd)
+
+    function defaultPrompt() {
+      const state = dock.completionState()
+      if (state.open && state.candidates.length > 0) {
+        const row = state.candidates[state.index]
+        if (row !== undefined) {
+          const alias = typeof row.label === 'string' && row.label !== '' ? row.label : row.value
+          return `补全：${alias} — ${row.title ?? ''}（Tab 回填 / Enter 执行）`
+        }
+      }
+      const value = dock.value.trim()
+      if (value === '') return '输入命令 / 别名 / 坐标；? 查看帮助，Space 重复上一命令'
+      return `当前输入：${value}（Enter 执行，Esc 清空）`
+    }
+
+    function renderPrompt() {
+      const isCustomPrompt = customPrompt !== null
+      const text =
+        isCustomPrompt && typeof customPrompt.text === 'string' && customPrompt.text !== ''
+          ? customPrompt.text
+          : defaultPrompt()
+      const inline = isCustomPrompt ? chipsOf() : []
+      const optionText =
+        inline.length === 0 ? '' : `（选项：${inline.map((chip) => chipLabel(chip)).join(' · ')}）`
+      dock.setPrompt({
+        text: `${text}${optionText}`,
+        active: true,
+        chips: chipsOf().map((chip) => ({
+          label: chipLabel(chip),
+          title: typeof chip.title === 'string' ? chip.title : '',
+          action: typeof chip.value === 'string' ? chip.value : chipLabel(chip),
+          pressed: chip.active === true,
+          className: 'bio-cmd-dock-chip',
+          onClick: (action) => {
+            if (typeof chip.run === 'function') {
+              chip.run()
+              return
+            }
+            insertShellText(action ?? chipLabel(chip))
+          },
+        })),
+      })
+    }
+
+    function renderShellCompletion() {
+      dock.setCompletions(toCandidates(dock.value))
+    }
+
+    function insertShellText(text) {
+      const value = typeof text === 'string' ? text : ''
+      const current = dock.value
+      const needsSpace = current !== '' && !current.endsWith(' ')
+      dock.setValue(`${current}${needsSpace ? ' ' : ''}${value}`)
+      dock.focus()
+      renderShellCompletion()
+      renderPrompt()
+    }
+
+    return {
+      appendHistory(kind, text) {
+        dock.appendHistory({ kind, text })
+      },
+      clearHistory() {
+        dock.clearHistory()
+      },
+      renderPrompt,
+      setBadge(state) {
+        badge.textContent = state.text ?? ''
+        badge.className = `bio-cmd-dock-badge is-${state.kind}`
+        badge.hidden = state.kind === 'idle'
+      },
+      afterSubmit() {
+        dock.setValue('')
+        renderPrompt()
+        dock.focus()
+      },
+      clearInputForCancel() {
+        dock.setValue('')
+        renderPrompt()
+      },
+      insertText(text) {
+        insertShellText(text)
+      },
+      setValue(text) {
+        dock.setValue(typeof text === 'string' ? text : '')
+      },
+      submit() {
+        dock.submit()
+      },
+      focus() {
+        dock.focus()
+        return true
+      },
+      dropdown() {
+        const state = dock.completionState()
+        return {
+          active: state.open,
+          index: state.index,
+          limit: COMMANDLINE_COMPLETION_LIMIT,
+          rows: state.candidates.map((candidate) => ({
+            id: candidate.id ?? candidate.value,
+            title: candidate.title ?? '',
+            aliases: [...(candidate.aliases ?? [])],
+            label: candidate.label ?? candidate.value,
+            score: 0,
+          })),
+        }
+      },
+      promptSnapshot() {
+        const text =
+          customPrompt !== null && typeof customPrompt.text === 'string' && customPrompt.text !== ''
+            ? customPrompt.text
+            : defaultPrompt()
+        return { custom: customPrompt, text, options: chipsOf() }
+      },
+      open() {
+        context?.expand?.()
+        context?.activate?.()
+        dock.focus()
+        return true
+      },
+      close() {
+        dock.setValue('')
+        dock.closeCompletions()
+        dock.input.blur()
+        return true
+      },
+      isOpen() {
+        return mounted && context?.isActive?.() === true && context?.isCollapsed?.() !== true
+      },
+      destroy() {
+        dock.input.removeEventListener('input', onPreview)
+        dock.input.removeEventListener('compositionstart', onCompositionStart)
+        dock.input.removeEventListener('compositionend', onCompositionEnd)
+        doc.removeEventListener('mousemove', onVsMove)
+        doc.removeEventListener('mouseup', onVsUp)
+        dock.destroy()
+      },
+    }
   }
 
   const tab = {
@@ -836,151 +1360,41 @@ export function createCommandDockTab(doc, options = {}) {
     mount(container, dockContext) {
       context = dockContext
       mounted = true
-      sideWidth = dockContext.tabWidth()
-      root = doc.createElement('div')
-      root.className = 'bio-cmd-dock'
-      root.setAttribute('data-role', 'command-dock')
-
-      const main = doc.createElement('div')
-      main.className = 'bio-cmd-dock-main'
-      historyHost = doc.createElement('div')
-      historyHost.className = 'bio-cmd-dock-history'
-      historyHost.setAttribute('data-role', 'command-history')
-      historyHost.setAttribute('role', 'log')
-      historyHost.setAttribute('aria-live', 'polite')
-
-      const vsplit = doc.createElement('div')
-      vsplit.className = 'bio-cmd-dock-vsplit'
-      vsplit.setAttribute('data-role', 'command-vsplit')
-      vsplit.title = '拖动调整命令提示栏宽度'
-
-      sideHost = doc.createElement('aside')
-      sideHost.className = 'bio-cmd-dock-side'
-      sideHost.setAttribute('data-role', 'command-proposals')
-      const sideTitle = doc.createElement('div')
-      sideTitle.className = 'bio-cmd-dock-side-title'
-      sideTitle.textContent = '提示 / 选项'
-      sideHost.append(sideTitle)
-      const chipHost = doc.createElement('div')
-      chipHost.className = 'bio-cmd-dock-chips'
-      sideHost.append(chipHost)
-
-      // sideHost 的宽度由状态决定（setProperty 避免把尺寸写进类名）。
-      sideHost.style.setProperty('width', `${sideWidth}px`)
-
-      let drag = null
-      const onMove = (event) => {
-        if (drag === null) return
-        const mouse = event
-        const x = typeof mouse.clientX === 'number' ? mouse.clientX : drag.x
-        const next = Math.max(
-          160,
-          Math.min(460, drag.width - (x - drag.x)),
-        )
-        dockContext.setTabWidth(next)
-        sideHost.style.setProperty('width', `${next}px`)
-      }
-      const onUp = () => {
-        if (drag === null) return
-        drag = null
-        doc.removeEventListener('mousemove', onMove)
-        doc.removeEventListener('mouseup', onUp)
-      }
-      vsplit.addEventListener('mousedown', (event) => {
-        const mouse = event
-        mouse.preventDefault?.()
-        if (typeof mouse.clientX !== 'number') return
-        drag = { x: mouse.clientX, width: dockContext.tabWidth() }
-        doc.addEventListener('mousemove', onMove)
-        doc.addEventListener('mouseup', onUp)
-      })
-
-      main.append(historyHost, vsplit, sideHost)
-
-      const inputRow = doc.createElement('div')
-      inputRow.className = 'bio-cmd-dock-input-row'
-      const sign = doc.createElement('span')
-      sign.className = 'bio-cmd-dock-sign'
-      sign.textContent = '>'
-      input = doc.createElement('input')
-      input.type = 'text'
-      input.className = 'bio-cmd-dock-input bio-cad3d-commandline-input'
-      input.setAttribute('data-role', 'cad3d-commandline')
-      input.setAttribute('aria-label', '命令行')
-      input.placeholder = ''
-      input.autocomplete = 'off'
-      input.spellcheck = false
-      badge = doc.createElement('span')
-      badge.className = 'bio-cmd-dock-badge is-idle'
-      badge.setAttribute('data-role', 'command-badge')
-      badge.hidden = true
-      inputRow.append(sign, input, badge)
-      inputHint = doc.createElement('div')
-      inputHint.className = 'bio-cmd-dock-hint'
-      inputHint.setAttribute('data-role', 'command-input-hint')
-      inputHint.textContent = '输入命令 / 别名 / 坐标；? 查看帮助，Space 重复上一命令'
-
-      list = doc.createElement('div')
-      list.className = 'bio-cmd-dock-completion bio-cad3d-commandline-completion'
-      list.setAttribute('data-role', 'cad3d-commandline-completion')
-      list.setAttribute('role', 'listbox')
-      list.setAttribute('aria-label', '命令候选')
-      list.hidden = true
-
-      root.append(main, list, inputRow, inputHint)
-      container.append(root)
-
-      input.addEventListener('keydown', onInputKeyDown)
-      input.addEventListener('input', onInput)
-      input.addEventListener('compositionstart', onCompositionStart)
-      input.addEventListener('compositionend', onCompositionEnd)
-
-      unsubscribeMessages = dockContext.activity?.subscribeCommandMessages?.((message) => {
+      sideWidth = typeof dockContext?.tabWidth === 'function' ? dockContext.tabWidth() : 240
+      binding =
+        typeof platformUi?.CommandDock === 'function'
+          ? mountShell(container)
+          : mountLegacy(container)
+      // 挂载前可能有消息（面板比命令晚挂）：先补齐，再给一条就绪提示。
+      for (const entry of messages.entries()) binding.appendHistory(entry.kind, entry.text)
+      binding.renderPrompt()
+      unsubscribeMessages = dockContext?.activity?.subscribeCommandMessages?.((message) => {
         pushMessage(message.kind, message.text)
       })
-
-      renderMessages()
-      renderPrompt()
-      pushMessage('hint', '底部共享命令栏已就绪：输入 ? 查看命令；Enter 执行，空格重复，Ctrl+L 清屏。')
+      pushMessage(
+        'hint',
+        '底部共享命令栏已就绪：输入 ? 查看命令；Enter 执行，空格重复，Ctrl+L 清屏。',
+      )
 
       return () => {
-        input?.removeEventListener('keydown', onInputKeyDown)
-        input?.removeEventListener('input', onInput)
-        input?.removeEventListener('compositionstart', onCompositionStart)
-        input?.removeEventListener('compositionend', onCompositionEnd)
-        doc.removeEventListener('mousemove', onMove)
-        doc.removeEventListener('mouseup', onUp)
         if (typeof unsubscribeMessages === 'function') unsubscribeMessages()
         unsubscribeMessages = null
-        root?.remove()
-        root = null
-        input = null
-        list = null
-        historyHost = null
-        sideHost = null
-        promptText = null
-        promptChips = null
-        inputHint = null
-        badge = null
+        binding?.destroy()
+        binding = null
         mounted = false
         context = null
       }
     },
 
     focus() {
-      if (input === null) return false
-      try {
-        input.focus({ preventScroll: true })
-      } catch {
-        input.focus()
-      }
-      return true
+      if (!mounted) return false
+      return binding?.focus() ?? false
     },
 
     typeText(text) {
-      if (input === null) return
+      if (!mounted) return
       if (typeof text !== 'string' || text === '') return
-      insertText(text)
+      binding?.insertText(text)
     },
 
     badge() {
@@ -991,31 +1405,30 @@ export function createCommandDockTab(doc, options = {}) {
 
     open() {
       if (!mounted) return false
-      context?.expand?.()
-      context?.activate?.()
-      input?.focus?.()
-      return true
+      return binding?.open() ?? false
     },
 
     close() {
-      if (input !== null) input.value = ''
-      clearCompletion()
-      input?.blur?.()
-      return true
+      if (!mounted) return true
+      return binding?.close() ?? true
     },
 
     isOpen() {
-      return mounted && context?.isActive?.() === true && context?.isCollapsed?.() !== true
+      return mounted && binding?.isOpen() === true
     },
 
     submitText(text) {
-      if (input === null) return { ok: false, output: '命令栏尚未挂载。', executed: false }
-      input.value = typeof text === 'string' ? text : ''
-      return submit()
+      if (!mounted || binding === null) {
+        return { ok: false, output: '命令栏尚未挂载。', executed: false }
+      }
+      submitOutcome = null
+      binding.setValue(typeof text === 'string' ? text : '')
+      binding.submit()
+      return submitOutcome ?? { ok: false, output: '命令栏尚未挂载。', executed: false }
     },
 
     insertText(value) {
-      insertText(value)
+      binding?.insertText(value)
     },
 
     history() {
@@ -1037,7 +1450,7 @@ export function createCommandDockTab(doc, options = {}) {
 
     /** 重复上一命令（C4 视口 Space）：走同一条 submit 路径（写事务闸门/历史/徽标）。 */
     repeatLastCommand() {
-      if (input === null) {
+      if (!mounted || binding === null) {
         return { ok: false, output: '命令栏尚未挂载。', close: false, executed: false }
       }
       const last = repeat.last()
@@ -1051,8 +1464,7 @@ export function createCommandDockTab(doc, options = {}) {
           executed: false,
         }
       }
-      input.value = last
-      return submit()
+      return this.submitText(last)
     },
 
     /**
@@ -1068,7 +1480,14 @@ export function createCommandDockTab(doc, options = {}) {
     },
 
     dropdown() {
-      return completion.snapshot()
+      return (
+        binding?.dropdown() ?? {
+          active: false,
+          index: 0,
+          limit: COMMANDLINE_COMPLETION_LIMIT,
+          rows: [],
+        }
+      )
     },
 
     messages() {
@@ -1102,15 +1521,18 @@ export function createCommandDockTab(doc, options = {}) {
 
     /** 当前提示/选项数据（验收与 P236 调试）。 */
     prompt() {
-      const text =
-        customPrompt !== null && typeof customPrompt.text === 'string' && customPrompt.text !== ''
-          ? customPrompt.text
-          : defaultPrompt()
-      return { custom: customPrompt, text, options: chipsOf() }
+      return (
+        binding?.promptSnapshot() ?? {
+          custom: customPrompt,
+          text: '',
+          options: chipsOf(),
+        }
+      )
     },
 
     dispose() {
       if (typeof unsubscribeMessages === 'function') unsubscribeMessages()
+      unsubscribeMessages = null
       if (busyTimer !== null) {
         clearTimeout(busyTimer)
         busyTimer = null
