@@ -1,0 +1,86 @@
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5407
+PASS 演示服务就绪（无 binary）
+PASS 无 binary：GET /api/native/brep/status 200：200
+PASS 无 binary：available=false：{"ok":true,"available":false,"brepFillet":false,"brepUntrim":false,"meshToBrep":false,"surfaceNetwork":false,"reason":"原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。"}
+PASS 无 binary：brepUntrim=false：false
+PASS 无 binary：原因含 BIO_OCCT_NATIVE_BIN 与构建指引
+PASS 无 binary：POST untrim-face 503：503
+PASS 无 binary：503 code = geometry-native-unavailable：{"code":"geometry-native-unavailable","message":"原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。"}
+PASS 无 binary：功能区显示「反修剪面」命令
+PASS 无 binary：「反修剪面」命令禁用：{"disabled":true,"title":"面级反修剪（Untrim 面）需要原生 OCCT 能力 brepUntrim（wasm 后端恒为 false，只有 sidecar 握手声明 untrimBrepFace 才可用）；当前不可用：原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。","visible":true}
+PASS 无 binary：禁用原因含 brepUntrim 与 BIO_OCCT_NATIVE_BIN：面级反修剪（Untrim 面）需要原生 OCCT 能力 brepUntrim（wasm 后端恒为 false，只有 sidecar 握手声明 untrimBrepFace 才可用）；当前不可用：原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。
+PASS 无 binary：0 pageerror
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5407
+PASS 演示服务就绪（有 binary：真实 sidecar）
+PASS 有 binary：native status 200：200
+PASS 有 binary：available=true：{"ok":true,"available":true,"binPath":"/tmp/bio-occt-sidecar-p307/bin/bio-occt-sidecar","occtVersion":"7.9.1","meshToBrep":true,"brepFillet":true,"brepUntrim":true,"surfaceNetwork":true}
+PASS 有 binary：brepUntrim=true（握手声明）
+PASS 有 binary：occtVersion 可读：7.9.1
+PASS wasm 文档内核：brepUntrim 仍 false（能力表不随 binary 谎报）：{"feature":"brepUntrim","available":false,"nativeOnly":true}
+PASS AI 工具表含 cad.untrim_surface_face（reversible）："cad.untrim_surface_face"
+PASS 夹具：2 面 B-Rep（1 张修剪 B 样条面 + 1 张平面）：2
+PASS 夹具：另一张平面面面积 = 2 m²：[1.5696101026209819,2]
+PASS 夹具：面 0 是被修剪的小面（面积 < 另一面）：[1.5696101026209819,2]
+PASS 夹具：可计算面 0 的世界坐标采样点：[1.0916328032811482,0.9839909871419271,0.2609848578770955]
+PASS HTTP：修剪面 untrim 200：200
+PASS HTTP：面数保持 2：2
+PASS HTTP：previousFaceArea = 原修剪面面积：1.5696101026209819 / 1.5696101026209819
+PASS HTTP：自然域面面积 > 修剪面面积：1.5696101026209819 → 9.914064509981879
+PASS HTTP：总面积 = 自然域面 + 另一张面（另一面面积不变）：11.914064509981879
+PASS HTTP：面 1 面积逐位不变（面序不变）：[9.914064509981879,2]
+PASS HTTP：naturalBounds 有限且递增：{"u":[-1.5788382637743152,1.6016648410818954],"v":[-1.5556349186104044,1.5556349186104044]}
+PASS HTTP：surfaceType = bspline
+PASS HTTP：closed 与 freeEdgeCount 自洽（自然域超出时壳开放）：false / 8
+PASS HTTP：结果 valid=true
+PASS HTTP：平面面 → 422（不伪造“已恢复”）：422
+PASS HTTP：平面面拒绝原文说明解析面自然域无界：第 1 张面的底层曲面是 平面（Geom_Plane，自然参数域无界）；自然参数域无界/无法按自然域重建，面级反修剪只支持 B 样条曲面。解析面（平面/圆柱/球面等）请先重建为 B 样条面，或使用曲面级「恢复修剪」。
+PASS HTTP：同一面二次反修剪 → 422：422
+PASS HTTP：二次反修剪原文说明已是自然参数域：第 0 张面已经是 B 样条曲面的自然参数域（未修剪），无需反修剪；未写回任何结果。
+PASS 参数错误：坏 base64 → 400 native-surface-invalid：400
+PASS 参数错误：缺 bytesBase64 → 400 native-surface-invalid：400
+PASS 参数错误：缺 faceId → 400 native-surface-invalid：400
+PASS 参数错误：faceId 负数 → 400 native-surface-invalid：400
+PASS 参数错误：faceId 非整数 → 400 native-surface-invalid：400
+PASS 参数错误：tolerance 0 → 400 native-surface-invalid：400
+PASS 参数错误：tolerance > 1 → 400 native-surface-invalid：400
+PASS 未知 native B-rep 路由 → 404
+PASS 能力表：native handshake 后 KernelCapabilities.brepUntrim = true：true
+PASS native kernel 直调 untrimBrepFace：2 面 / 自然域面积与 HTTP 一致：2 / 9.914064509981879
+PASS 写 polysurface 文档对象 200：200
+PASS 文档对象 id 可读：sf-1
+PASS 逐面颜色 patch 200（面 1 = #ff0000）：200
+PASS 客户端显示 2 面多重曲面
+PASS 有 binary：「反修剪面」命令按能力启用：{"disabled":false,"title":"反修剪面…（Untrim（面级）：选中多重曲面的 1 张面 → 原生 sidecar 取该面底层 B 样条曲面，按自然参数域重建未修剪面并替换（尽量缝合相邻面）；其它面/逐面颜色不变，一条 undo，失败保留原对象（wasm 无此能力，只有原生 sidecar 声明 untrimBrepFace 时启用））","visible":true}
+PASS 无面选择：命令进入面（poly-face）选择阶段，不执行空操作：["poly-face"]
+PASS 无面选择：选择阶段只接受「多重曲面面」：{"subKinds":["poly-face"],"label":"多重曲面面"}
+PASS 无面选择：零写入（历史深度不变）：2
+PASS 面 0 采样点可投影到屏幕：{"x":701.686792183817,"y":394.51022307971067}
+PASS 真实鼠标点选多重曲面面（poly-face）：[{"objectId":"sf-1","faceIndex":0,"kind":"poly-face"}]
+PASS 点中的是面 0（修剪面）：0
+PASS 多面选择：提示“一次只处理 1 张面”：面级反修剪一次只处理 1 张面（当前选了 2 张）；请只保留一张面再执行（一次一条 undo）。
+PASS 多面选择：零写入（历史深度不变）：2
+PASS 命令写回同一个对象（总面积变大）：11.914064509981879
+PASS 面级反修剪一条 undo
+PASS 其它面面积逐位不变：2 / 2
+PASS 逐面颜色不被破坏（面 1 仍为 #FF0000）：{"1":"#FF0000"}
+PASS 对象样式不被破坏：{"name":"P307 修剪面"}
+PASS 成功 toast 说明反修剪与一条 undo：已对 sf-1 第 0 张面做反修剪：目标面面积 1.570 m² → 9.914 m²，壳开放（8 条自由边），总面积 11.914 m²；一条 undo（失败保留原对象）。
+PASS 结果仍是 2 面（面数不变）：2
+PASS undo 恢复原对象（面积 = 反修剪前）
+PASS undo 后历史深度回到反修剪前：2
+PASS undo 后面 0 恢复为原修剪面面积：1.5696101026209819
+PASS 有 binary：0 pageerror
+PASS 有 binary：0 非预期 console error（排除故意 422/struct 背景）
+PASS 有 binary：0 原生 dialog
+截图 /tmp/p307-face-untrim.png
+
+P307 面级 Untrim 验收：72/72 通过，0 失败
+
+
+===== 回归（2026-12-01，本 worktree 实测） =====
+p257 77/77 PASS
+p290 67/67 PASS
+p293 PASS（pageerror 0 / 非预期 console error 0）
+p296 111/111 PASS
+p235 73/73 PASS（首次运行因异步 undo 徽标时序抖动 70/73；原始 f1e034ab 源码基线也 73/73，复跑 73/73）
+p266 51/53 + FATAL（既有问题：提示行 chip 选择器在 P235/P301 后已不存在；暂存本批全部改动、用 f1e034ab 原始源码复跑结果相同 51/53 + FATAL，与本批无关）
