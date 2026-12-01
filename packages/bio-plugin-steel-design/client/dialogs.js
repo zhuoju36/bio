@@ -23,7 +23,7 @@ import {
   openDialog,
   selectInput,
 } from './ui.js'
-import { forceUnit, lengthUnit } from '../../bio-plugin-struct/client/units.js'
+import { forceUnit, lengthUnit } from '../bio-plugin-struct/units.js'
 
 const LENGTH_HINT = '留空 = 取构件几何长度；单位 m'
 

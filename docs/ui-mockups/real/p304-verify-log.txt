@@ -1,4 +1,4 @@
-演示服务 PID=903089（端口 5450，数据 /tmp/p304-struct-data）
+演示服务 PID=1018704（端口 5450，数据 /tmp/p304-struct-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5450
 演示服务已启动：http://127.0.0.1:5450/
 PASS 演示服务启动
@@ -69,7 +69,7 @@ PASS j 端偏移：实体端点 = 节点 + [0,0.2,0]：[8,0.2,4]
 PASS 派生 sectionId 失效时回退文档 sectionId：H 仍是 12 点轮廓：{"shape":"h","xy":12}
 PASS 文档 sectionId 也失效时回退**截面名**：H 仍是 12 点轮廓（不是外接盒）：{"shape":"h","xy":12}
 PASS 回退路径不产生"截面非法"降级：0
-PASS 实体截面截图已生成（>50 KB）：172242
+PASS 实体截面截图已生成（>50 KB）：171904
 PASS 脏视图：变形 + 荷载 + 隐藏 + 附加信息齐全
 PASS 脏视图：1 根构件被隐藏
 PASS 点「还原视图」回到原始模型（resultView=none）

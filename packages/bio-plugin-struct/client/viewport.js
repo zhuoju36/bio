@@ -1338,6 +1338,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       dirty = true
       schedule()
     }
+    // 单位系统切换只改显示：直接走一次 `sync()`（`requestRender` 只重绘旧场景，
+    // 不会重建结果层），由 revision 变化触发结果层与色标按新单位重画（不重新求解）。
+    const unsubscribeUnits = subscribeUnitSystem(() => sync())
 
     const renderGizmo = () => {
       const width = renderer.domElement.clientWidth
@@ -1660,11 +1663,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (kind === 'solid') return solidDisplayPath(store.solidDisplayMode) !== 'hidden'
       return displayPath(store.displayMode) !== 'hidden'
     }
-    /** 是否有任一结果类别可见（色标 / 图例据此决定显示或隐藏）。 */
-    const anyResultCategoryVisible = () =>
-      displayPath(store.displayMode) !== 'hidden' ||
-      solidDisplayPath(store.solidDisplayMode) !== 'hidden' ||
-      surfaceDisplayPath(store.surfaceDisplayMode) !== 'hidden'
+    /**
+     * 是否有**实际存在且可见**的构件类别（色标 / 图例 / 结点结果点据此判断）。
+     *
+     * 只看模式不够：文档里没有体块时"体块显示=显示"不代表画面上有体块结果。
+     * 按几何里的构件逐类判断，才与"全部隐藏时色标也隐藏、部分显示时保留"一致。
+     */
+    const anyResultCategoryVisible = () => {
+      const members = store.geometry?.members ?? []
+      return members.some((member) => memberCategoryVisible(member))
+    }
 
     const baseMaterialFor = (mesh) => {
       // 模型着色：未激活 / 选中仍走原来的材质（前者是幽灵、后者是选中色），
@@ -3313,8 +3321,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         addDeformedPolyline(curvePoints, colors)
       }
 
-      if (range !== null) {
+      if (range !== null && anyResultCategoryVisible()) {
         // 位移后的结点：坏点跳过（`displacedPoint` 已告警），不画 NaN 顶点。
+        // 所有构件类别都隐藏时**结果点也不画**：结点标记（基础模型的 Points）
+        // 仍由「点显示」独立控制，但"结果云图"不该只剩几个孤立彩点 + 一条色标。
         for (const node of nodes) {
           if (node === null || typeof node !== 'object') continue
           const point = displacedPoint(node, displacements, dofs, scale, warnOnce)
@@ -7450,7 +7460,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       cloud: false,
     }
 
+    let syncCount = 0
     const sync = () => {
+      syncCount += 1
       if (disposed) return
       // 锁定后立刻退出绘制态：已经进入的绘制会话不能再落点（落点的保存也有
       // 守卫，这里是让界面先回到"看得懂"的状态）。
@@ -7783,6 +7795,20 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       })()
       const legend = deformationLegend
       return {
+        // P315 可见性联动：结果层对象数 / 图例 / 颜色条状态（验收直接读）。
+        resultView: store.resultView,
+        displayMode: store.displayMode,
+        syncCount,
+        solidDisplayMode: store.solidDisplayMode,
+        deformedLineObjects: groups.deformed.children.length,
+        deformedNodes: legend === null ? 0 : (legend.nodes ?? 0),
+        internalForceObjects: groups.internalForces.children.length,
+        frameStressLegendVisible: frameStressLegend !== null,
+        colorbarVisible: colorbar.style.display !== 'none',
+        frameBatchPoints:
+          wireObjects.members?.object?.geometry?.getAttribute?.('position')?.count ?? 0,
+        nodeBatchPoints:
+          wireObjects.nodes?.object?.geometry?.getAttribute?.('position')?.count ?? 0,
         surfaceDisplayMode: store.surfaceDisplayMode,
         surfacePath: surfaceDisplayPath(store.surfaceDisplayMode),
         scale:
@@ -8004,6 +8030,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       gridTween = null
       lastPointer = null
       unsubscribe()
+      unsubscribeUnits()
       unsubscribeLocale()
       controls.removeEventListener('change', onControlsChange)
       controls.dispose()

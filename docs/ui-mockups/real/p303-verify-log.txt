@@ -33,7 +33,7 @@ PASS stats 按 kind 分组计数：{"frame":1,"surface":0,"solid":0}
 PASS 小文档 struct.query_document 可用
 PASS query 返回总数与一页样本
 PASS 小文档 struct.get_document 仍可用
-PASS 生成 >500 构件大文档：{"document":{"formatVersion":6,"guid":"30D2hbgiX7TQSvZsuZEEiZ","name":"新工程","units":"SI","conventions":"bio/v1","specializations":[],"codes":[],"nextId":2656,"m
+PASS 生成 >500 构件大文档：{"document":{"formatVersion":6,"guid":"0fkoVkP818BAebGll30ysk","name":"新工程","units":"SI","conventions":"bio/v1","specializations":[],"codes":[],"nextId":2656,"m
 PASS 打开大文档（strict）：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
 PASS 大文档 struct.get_document 被拒绝：{"code":"tool-failed","message":"文档过大（构件 1976 / 500，荷载 0 / 1000）：struct.get_document 不返回整份摘要。请先用 struct.get_document_sample 看计数与前 N 个样本、struct.get_document_stat
 PASS 拒绝原因说明文档过大：文档过大（构件 1976 / 500，荷载 0 / 1000）：struct.get_document 不返回整份摘要。请先用 struct.get_document_sample 看计数与前 N 个样本、struct.get_document_stats 看分组/范围/异常，再用 struct.query_docum
@@ -52,4 +52,4 @@ PASS 0 pageerror
 PASS 0 原生 dialog
 
 P303 真机验收：50/50 通过
-日志：/home/zhuoju36/software-automation/bio-wt/p313/docs/ui-mockups/real/p303-verify-log.txt
+日志：/home/zhuoju36/software-automation/bio-wt/p315/docs/ui-mockups/real/p303-verify-log.txt

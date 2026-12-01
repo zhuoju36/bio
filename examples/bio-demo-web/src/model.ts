@@ -718,6 +718,50 @@ const PLATE: DocumentWorkspaceDefinition = {
 }
 
 /**
+ * 体块算例（P315）：一个 1 m × 1 m × 1 m 的 8 顶点体块（hex8 派生）。
+ *
+ * 只用于**显示层**验收（体块显示=隐藏时几何不建、结点独立、结果层过滤），
+ * 不是工程算例：单个体块只有两个锚点（i / j），没有足够约束，不做求解。
+ */
+const SOLID_BLOCK: DocumentWorkspaceDefinition = {
+  info: {
+    id: 'solid-block',
+    name: '体块显示算例',
+    description:
+      '1 m × 1 m × 1 m 的 8 顶点体块（hex8），只用于验证「体块显示」开关与节点独立；不做求解。',
+  },
+  buildDocument: () => {
+    const VERTICES: readonly Point3[] = [
+      [0, 0, 0],
+      [1, 0, 0],
+      [1, 1, 0],
+      [0, 1, 0],
+      [0, 0, 1],
+      [1, 0, 1],
+      [1, 1, 1],
+      [0, 1, 1],
+    ]
+    const store = new StructModelStore({
+      name: '体块显示算例',
+      members: [
+        {
+          id: 1,
+          kind: 'solid',
+          name: 'V1',
+          points: [VERTICES[0]!, VERTICES[7]!],
+          vertices: VERTICES,
+          materialId: 2,
+        },
+      ],
+      materials: [{ id: 2, name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 }],
+      frameSections: [],
+      surfaceSections: [],
+    })
+    return store.snapshot()
+  },
+}
+
+/**
  * 两层框架 + 3 个施工阶段，用于验证：左树阶段节点、画布幽灵/激活区分、
  * `struct.runStaged` 的结果。
  */
@@ -1144,6 +1188,7 @@ const DEFINITIONS: readonly DemoWorkspaceDefinition[] = [
   PORTAL_FRAME,
   CANTILEVER,
   PLATE,
+  SOLID_BLOCK,
   TWO_STORY_STAGED,
   SPACE_TRUSS,
   STEEL_FRAME,
