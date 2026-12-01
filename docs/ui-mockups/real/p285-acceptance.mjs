@@ -5,13 +5,13 @@
  *   node docs/ui-mockups/real/p285-acceptance.mjs
  *
  * 自起演示服务（端口 5398，隔离 /tmp/p285-arch-*，BIO_PROFILE=arch-scheme）：
- *  ① AI 面板「● 写操作自动应用 · 每一步可用 undo 撤销」标签与抽屉标题
+ *  ① AI 面板 P311 起无 drawer head；以输入行 ✦ 前缀与右侧模型信息
  *     计算字号 11.5px（基准）；
  *  ② AI 输入框字号 11.5px、可见高度 28px（box-sizing:border-box），
  *     与命令输入框逐项一致；
  *  ③ AI 正文（用户/助手气泡）、合规提示、斜杠菜单选项字号 11.5px；
  *     合规提示 11.5px/1.5；
- *  ④ 命令底栏历史/提示/输入/侧栏字号 11.5px；输入框 28px；说明行 11.5/1.5；
+ *  ④ 命令底栏历史/说明/输入/侧栏字号 11.5px；输入框 28px；说明行 11.5/1.5；
  *  ⑤ AI 输入行与命令输入行同高、AI/命令标签内容区同高，来回切标签 dock
  *     高度不跳变；
  *  ⑥ 三维 CAD「创建圆」对话框：窗口标题/说明、表单说明行/字段标签/输入框/
@@ -255,11 +255,15 @@ try {
     return value
   }
 
-  /* ───────── ① AI 标签：字号基准 11.5px ───────── */
-  const legend = await metrics('.bio-ai-legend')
-  expect(legend !== null && legend.text.includes('写操作自动应用'), 'AI 标签文案可见', legend?.text ?? '')
-  expectFont('.bio-ai-legend', 'AI 标签「写操作自动应用」字号 11.5px')
-  expectFont('.bio-ai-drawer-head', 'AI 会话标题栏字号 11.5px')
+  /* ───────── ① AI 标签：字号基准 11.5px（P311 起 head 移除） ───────── */
+  expect(
+    (await page.locator('.bio-ai-drawer-head').count()) === 0,
+    'P311：drawer head 已移除（不再是字号基准）',
+  )
+  const sign = await metrics('.bio-ai-sign')
+  expect(sign !== null && sign.text === '✦', 'AI 输入行 ✦ 前缀可见', sign?.text ?? '元素不存在')
+  expectFont('.bio-ai-sign', 'AI 输入行 ✦ 前缀字号 11.5px')
+  expectFont('.bio-ai-model', 'AI 模型信息（输入行右侧）字号 11.5px')
   const aiInputMetrics = await metrics('.bio-ai-input')
   expect(
     aiInputMetrics !== null && near(aiInputMetrics.fontSize, EXPECTED_FONT),
@@ -365,7 +369,8 @@ try {
   )
   await expectFont('.bio-cmd-dock-history', '命令历史正文字号 11.5px')
   await expectFont('.bio-cmd-dock-side', '命令侧栏字号 11.5px')
-  await expectFont('.bio-cmd-dock-prompt', '命令提示/选项行字号 11.5px')
+  // P289/P302 起命令底栏的默认提示行已移除（源码里只剩历史/说明/输入/侧栏）；
+  // 这里不再断言不存在的 .bio-cmd-dock-prompt。
   await shot('p285-02-command-dock.png')
 
   /* ───────── ③ AI/命令两行同高、切标签不跳 ───────── */
