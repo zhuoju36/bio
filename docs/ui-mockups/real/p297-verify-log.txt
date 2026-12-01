@@ -1,4 +1,4 @@
-演示服务 PID=720077（端口 5315，数据 /tmp/p297-arch-data）
+演示服务 PID=1169887（端口 5315，数据 /tmp/p297-arch-data）
 PASS quadremesh wasm 可用（/tmp/p260-quad-wasm 或 BIO_QUADREMESH_WASM）：/tmp/p260-quad-wasm
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5315
 PASS 演示服务就绪（arch-scheme）：http://127.0.0.1:5315/
@@ -66,81 +66,20 @@ PASS 四边重网格命令在功能区可见可点
 PASS 四边重网格启动在目标边长步骤
 PASS 四边重网格默认目标边长 > 0：0.07745966692414834
 PASS 目标边长输入后到目标面数提示步骤：targetQuadCount
-PASS 四边重网格预览给质量报告（面数/覆盖率）：面 860（四边 860、三角 0、多边 0），四边覆盖率 100.0%，边界边 0，体积偏差 0.17%，耗时 537 ms
+PASS 四边重网格预览给质量报告（面数/覆盖率）：面 860（四边 860、三角 0、多边 0），四边覆盖率 100.0%，边界边 0，体积偏差 0.17%，耗时 776 ms
 PASS 四边重网格预览不写文档
 PASS 四边重网格预览进视口
 截图 /tmp/p297-04-quadremesh-preview.png
 PASS 四边重网格应用一条 undo：1
 PASS 应用后文档保留 quad 拓扑元数据：{"faceCount":574,"quadCount":574}
 PASS undo 移除 quad 元数据：null
-PASS 导入网格命令在功能区可见可点
-PASS 导入启动在格式步骤：format
-PASS 格式确认后到文件选择步骤：file
-PASS 导入创建 1 个网格对象：6 → 7
-PASS 导入只产生一条 undo：1
-PASS 导入后选中新网格：ms-7
-截图 /tmp/p297-05-import.png
-PASS undo 移除导入网格
-PASS 导入格式与扩展名不符：原地报错、零写入：选择的文件「p297-import.obj」不是 STL 格式；请改格式（format）或另选文件。
-PASS 导出网格命令在功能区可见可点
-PASS 导出启动在格式步骤
-PASS 导出格式确认后到文件名步骤：downloadName
-PASS 导出用命令行指定文件名（wall.obj）：{"objectId":"ms-1","format":"obj","filename":"wall.obj","defaultFilename":"mesh-8.obj","byteLength":195}
-PASS 导出字节来自内核（OBJ 文本 > 100 B）：195
-PASS 导出只读文档（零 undo）：6
-截图 /tmp/p297-06-export.png
-PASS 命令 mesh.export path 带扩展名 → 文件名/格式都采用：{"stage":"confirm","values":{"format":"stl","downloadName":"通风口.stl"}}
-PASS 命令行导出使用指定下载名：{"objectId":"ms-1","format":"stl","filename":"通风口.stl","defaultFilename":"mesh-8.stl","byteLength":2868}
-PASS mesh.import path 明确拒绝（不伪造本地读取）：）。
-> mesh.export path 通风口.stl
-> 导出网格：第 1/2 步 导出格式（Esc 取消）
-导出网格：Enter 导出并下载，Esc 取消。
-导出网格并下载…
-✦ 已导出网格：通风口.stl（下载目录由浏览器决定）。
-> mesh.import path C:\tmp\wall.stl
-✕ 浏览器不能按本地路径读取文件（收到「C:\tmp\wall.stl」）；请用「导入网格」命令按 Enter 打开文件选择（格式按扩展名，或用 format 指定）。
-PASS 修复命令在功能区可见可点
-PASS 修复命令零参数步骤，直接确认：confirm
-PASS 修复默认三个开关全开：{"weld":true,"removeDegenerate":true,"unifyNormals":true}
-PASS 修复预览给焊接/去退化/翻转统计：焊接 28 顶点、去退化 0 三角、翻转 0 三角、非流形边 0
-PASS 修复夹具是 36 顶点的按三角展开立方体：36
-PASS 点 Weld chip 切换开关并重跑预览：网格修复：确认（ms-4；Weld 关 / RemoveDegenerate 开 / UnifyNormals 开）；预览：焊接 0 顶点、去退化 0 三角、翻转 0 三角、非流形边 0；几何无变化（无需应用，Enter 结束）（Enter 应用，Esc 取消）
-PASS 三项全关：原地报错、不产生预览、零写入：至少选择一项修复：Weld / RemoveDegenerate / UnifyNormals。
-PASS 修复应用一条 undo：1
-PASS 修复后焊接成 8 顶点 / 12 三角：{"vertexCount":8,"triangleCount":12}
-PASS undo 恢复 36 顶点
-PASS 焊接命令在功能区可见可点
-PASS 焊接默认角度 180°：{"angleDeg":180}
-PASS 键入 angle 30 设置焊接角度
-PASS Esc 取消焊接：零写入
-PASS 焊接 180° 应用：36 → 8 顶点、一条 undo：{"depth":7,"vertexCount":8}
-PASS 拆分命令在功能区可见可点
-PASS 拆分选择阶段要求网格边（C3 契约保留）：拆分网格：请选择网格边（至少 1 个，边·已选 0 个）— 点选/框选，Shift 加选、Ctrl 减选；Enter 完成，Esc 取消
-PASS 拆分默认按角 30°：{"mode":"angle","angleDeg":30}
-PASS 改按边但没选边 → 原地拒绝：按边拆分需要先在边子对象模式里选中至少一条边；或选 angle 按角度拆分。
-PASS 按角拆分应用：顶点数增加、一条 undo：{"depth":7,"vertexCount":24}
-PASS 补洞命令在功能区可见可点
-PASS 补洞默认最大边数 64：{"maxBoundaryEdges":64}
-PASS 补洞预览报告补 1 个洞：补 1 个洞、跳过 0 个，新增 4 三角
-PASS 补洞应用：三角数增加、一条 undo：10 → 14
-PASS Backspace 测试：先到 KeepInput 步骤
-PASS Backspace 回退到上一步（KeepInput → 布尔运算）：op
-PASS 第一步再 Backspace 只提示（toast）、不退出会话：["已应用网格补洞，14 三角（一条 undo，可用 u 撤销）。","网格布尔：回到「布尔运算」。","网格布尔：已经是第一步；Esc 取消。"]
-截图 /tmp/p297-07-interaction.png
-PASS simplify：不再弹旧对话框
-PASS remesh：不再弹旧对话框
-PASS weld：不再弹旧对话框
-PASS unweld：不再弹旧对话框
-PASS fillHoles：不再弹旧对话框
-PASS repair：不再弹旧对话框
-PASS 六类网格命令都从命令行提示启动：["simplify","remesh","weld","unweld","fillHoles","repair"]
-PASS 上述启动/取消全部零写入：6
-PASS 旧四边重网格对话框仍可由 legacy 钩子打开（保留兼容）：{"ok":true,"opened":true}
-PASS legacy 对话框可取消关闭
-截图 /tmp/p297-08-final.png
-PASS 0 pageerror
-PASS 0 非预期 console error：[]
-PASS 0 原生 dialog
+FAIL 导入网格命令在功能区可见可点
+FATAL 等待超时（90000 ms）：网格提示会话：import
+Error: 等待超时（90000 ms）：网格提示会话：import
+    at waitUntil (file:///home/zhuoju36/software-automation/bio-wt/p325/docs/ui-mockups/real/p297-acceptance.mjs:98:9)
+    at runNextTicks (node:internal/process/task_queues:65:5)
+    at process.processTimers (node:internal/timers:568:9)
+    at async file:///home/zhuoju36/software-automation/bio-wt/p325/docs/ui-mockups/real/p297-acceptance.mjs:750:24
 —— 服务端最近日志 ——
 [bio-demo] 工作区根 1 个；默认根 /tmp/p297-arch-workspace；配置 /tmp/p297-arch-data/workspace-roots.json
 [bio-demo] 几何后端：wasm（BIO_GEOMETRY_RUNTIME=auto：原生后端不可用（未设置 BIO_OCCT_NATIVE_BIN（原生 sidecar 路径）），按 auto 约定使用 wasm（原因在此记录，非静默降级））
@@ -150,5 +89,5 @@ BiO 最小 UI 已启动: http://127.0.0.1:5315
 profile: arch-scheme（建筑方案）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
 装配: bio-plugin-ai, bio-plugin-cad3d
 
-断言：126/126 通过（跳过 0 条）
-结果：PASS
+断言：69/70 通过（跳过 0 条）
+结果：FAIL（等待超时（90000 ms）：网格提示会话：import）
