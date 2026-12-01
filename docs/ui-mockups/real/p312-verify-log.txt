@@ -1,10 +1,10 @@
-服务 http://127.0.0.1:37109/
+服务 http://127.0.0.1:33645/
 PASS 左栏标签页：模型放最后：["layers","groups","blocks","annotations","views","model"]
 PASS 左栏默认打开「图层」页：layers
-PASS 左栏标签共用 .bio-tab-base 组件类：true
+PASS 左栏标签共用 .bio-tab 组件类：true
 PASS 左栏标签统一字号 12.5px：["12.5px","12.5px","12.5px","12.5px","12.5px","12.5px"]
 PASS 底栏标签与左栏同一组件类：[{"base":true,"size":"12.5px"},{"base":true,"size":"12.5px"}]
-PASS 功能区页签与左栏同一组件类：12
+PASS 功能区页签与左栏同一组件类：11
 PASS 图层默认可见且对象已画：{"path":"legacy","locked":false,"selected":true,"colors":[11101184],"opacities":[1]}
 PASS 图层 eye 写入 store.visible=false：{"id":"ly-1","name":"默认图层","visible":false,"locked":false,"order":0}
 PASS 隐藏图层后对象不在视口（objectVisual=null）：null

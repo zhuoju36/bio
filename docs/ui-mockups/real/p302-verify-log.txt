@@ -1,6 +1,6 @@
 PASS 服务端 profile = modeling：modeling
 PASS 可用专业 = 4 个：4
-PASS Ribbon 12 页签顺序（管理在编辑之后）：文件,编辑,管理,视图,曲线,曲面,实体,网格,SDF,注释,变换,工具
+PASS Ribbon 11 页签顺序（P313 起平台「工具」页删除）：文件,编辑,管理,视图,曲线,曲面,实体,网格,SDF,注释,变换
 PASS 启动落在文件页：文件
 PASS 文件页只剩一个「新建」：1
 PASS 保留的「新建」是 Ribbon 大按钮：large
@@ -12,8 +12,8 @@ PASS STEP 仍是 Ribbon 大按钮
 PASS 打开/保存/另存为在同一列：[["cad3d.geo.open",77],["cad3d.geo.save",77],["cad3d.geo.save-as",77]]
 PASS 顶部栏加高到 132px：132
 PASS 功能区内容区 104px（含滚动条余量）：104
-PASS 管理页 = 编组 / 块 / 图层 三组：编组,块,图层
-PASS 管理页命令归属正确：[["cad3d.edit.group","cad3d.edit.ungroup","cad3d.edit.select-group"],["cad3d.block.create","cad3d.block.insert","cad3d.block.explode","cad3d.block.edit","cad3d.block.editDefinition","cad3d.block.saveEdit","cad3d.block.cancelEdit"],["cad3d.geo.layer-new","cad3d.geo.layer-rename","cad3d.geo.layer-color","cad3d.geo.layer-current","cad3d.geo.layer-delete","cad3d.geo.assign-layer"]]
+PASS 管理页 = 编组 / 块 / 图层 / 自动化 四组（P313 合并）：编组,块,图层,自动化
+PASS 管理页命令归属正确：[["cad3d.edit.group","cad3d.edit.ungroup","cad3d.edit.select-group"],["cad3d.block.create","cad3d.block.insert","cad3d.block.explode","cad3d.block.edit","cad3d.block.editDefinition","cad3d.block.saveEdit","cad3d.block.cancelEdit"],["cad3d.geo.layer-new","cad3d.geo.layer-rename","cad3d.geo.layer-color","cad3d.geo.layer-current","cad3d.geo.layer-delete","cad3d.geo.assign-layer"],["cad3d.geo.script","cad3d.geo.ai-tools"]]
 PASS 编辑页不再散落编组/块/图层：选择,剪贴板,修改,历史,控制点,捕捉
 PASS 编辑页不再有隐藏/隔离/显示全部/显示选中
 PASS 视图页有独立的「可见性」组
