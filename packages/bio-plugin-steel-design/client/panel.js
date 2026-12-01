@@ -80,7 +80,7 @@ export function createSteelResultsView(api) {
   let disposed = false
   const root = el('div', { class: 'bio-steel-panel' })
   const head = el('div', { class: 'bio-steel-panel-head' })
-  const tabs = el('div', { class: 'bio-steel-tabs' })
+  const tabs = el('div', { class: 'bio-tab-bar bio-steel-tabs' })
   const body = el('div', { class: 'bio-steel-panel-body' })
   root.append(head, tabs, body)
   const error = el('div', { class: 'bio-steel-error', hidden: 'hidden' })
@@ -140,7 +140,7 @@ export function createSteelResultsView(api) {
       ['system', '体系/限制'],
     ]) {
       const button = el('button', {
-        class: `bio-steel-tab${tab === id ? ' is-active' : ''}`,
+        class: `bio-tab bio-steel-tab${tab === id ? ' is-active' : ''}`,
         type: 'button',
         text: label,
       })

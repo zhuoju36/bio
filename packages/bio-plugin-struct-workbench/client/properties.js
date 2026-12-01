@@ -3316,37 +3316,15 @@ function ephemeralSlot(host, build, apply) {
 const PROPERTIES_STYLES_ID = 'bio-workbench.properties'
 const PROPERTIES_STYLES = `
 .bio-properties .bio-ui-slot { min-width: 0; }
-/* 顶部三分类标签：等宽三段，激活项用强调色底 + 下边框，未激活项保持可点。 */
+/* 顶部三分类标签：标签按钮的度量/激活态由 bio-ui 的共享 .bio-tab 给；
+ * 这里只保留"等宽三段"和与下文的间距。 */
 .bio-properties-tabs {
-  display: flex;
-  align-items: stretch;
-  gap: var(--bio-space-1);
   margin: var(--bio-space-1) 0 var(--bio-space-2);
   border-bottom: 1px solid var(--bio-line);
 }
 .bio-properties-tab {
   flex: 1 1 0;
   min-width: 0;
-  height: var(--bio-control-sm);
-  padding: 0 var(--bio-space-1);
-  border: 1px solid transparent;
-  border-bottom: none;
-  border-radius: var(--bio-radius-sm) var(--bio-radius-sm) 0 0;
-  background: transparent;
-  color: var(--bio-muted);
-  font: inherit;
-  font-size: var(--bio-font-xs);
-  cursor: pointer;
-}
-.bio-properties-tab:hover { color: var(--bio-text); background: var(--bio-hover); }
-.bio-properties-tab.is-active {
-  color: var(--bio-accent-text);
-  background: var(--bio-sel);
-  border-color: var(--bio-line);
-}
-.bio-properties-tab:focus-visible {
-  outline: 2px solid var(--bio-focus-ring);
-  outline-offset: -2px;
 }
 .bio-properties-tabpanel {
   display: flex;
@@ -3740,7 +3718,7 @@ function renderTabStrip(view) {
   return h(
     'div',
     {
-      class: 'bio-properties-tabs',
+      class: 'bio-tab-bar bio-properties-tabs',
       role: 'tablist',
       ariaLabel: t('workbench.properties.tabs-label'),
     },
@@ -3749,7 +3727,7 @@ function renderTabStrip(view) {
         'button',
         {
           type: 'button',
-          class: `bio-properties-tab${tab === active ? ' is-active' : ''}`,
+          class: `bio-tab bio-properties-tab${tab === active ? ' is-active' : ''}`,
           id: propertyTabId(tab),
           role: 'tab',
           ariaSelected: tab === active ? 'true' : 'false',

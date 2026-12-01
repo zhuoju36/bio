@@ -403,7 +403,7 @@ export function createDock(options: CreateDockOptions): DockHandle {
   root.hidden = true
 
   const head = h('div', 'bio-dock-head')
-  const tabsHost = h('div', 'bio-dock-tabs')
+  const tabsHost = h('div', 'bio-tab-bar bio-dock-tabs')
   tabsHost.setAttribute('role', 'tablist')
   tabsHost.setAttribute('aria-label', '底部面板')
   const stateLabel = h('span', 'bio-dock-state')
@@ -691,7 +691,7 @@ export function createDock(options: CreateDockOptions): DockHandle {
       throw new Error(`dock 标签 key 重复：${tab.key}`)
     }
 
-    const button = h('button', 'bio-tab-base bio-dock-tab')
+    const button = h('button', 'bio-tab bio-dock-tab')
     button.type = 'button'
     button.dataset['role'] = 'dock-tab'
     button.dataset['dockTab'] = tab.key
@@ -982,27 +982,13 @@ export const DOCK_STYLES = `
   min-width: 0;
 }
 .bio-dock-tabs {
-  display: flex;
-  align-items: stretch;
-  gap: 2px;
   min-width: 0;
   height: 100%;
 }
+/* 标签度量/激活态由 bio-ui styles.ts 的 .bio-tab 统一给；这里只保留底栏
+ * 标签的宽度上限与图标/徽标排版。 */
 .bio-dock-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
   max-width: 260px;
-  border-radius: 0;
-}
-.bio-dock-tab:hover {
-  background: var(--bio-hover);
-  color: var(--bio-text);
-}
-.bio-dock-tab.is-active {
-  color: var(--bio-text);
-  border-bottom-color: var(--bio-accent);
-  background: var(--bio-panel);
 }
 .bio-dock-tab-icon {
   color: var(--bio-accent-text);
