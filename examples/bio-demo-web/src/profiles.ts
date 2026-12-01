@@ -149,7 +149,7 @@ const STRUCT_LAYER = {
       provides: ['steelDesign'],
       capabilities: ['struct.steel-design'],
       requires: ['bio-plugin-struct-workbench'],
-      // 独立 Ribbon「钢结构」+ 右栏结果面板；禁用后客户端模块不加载。
+      // 独立 Ribbon「钢结构」+ 结果对话框（不注册右栏面板）；禁用后客户端模块不加载。
       client: './client/index.js',
     },
     {
