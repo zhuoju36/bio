@@ -97,9 +97,18 @@ function createSource(document, overrides = {}) {
     saveCombination: [],
     reload: 0,
   }
+  const documentHandlers = new Set()
   const source = {
     calls,
     document: () => overrides.document?.() ?? document,
+    on(event, handler) {
+      if (event !== 'struct/document-changed' || typeof handler !== 'function') return () => {}
+      documentHandlers.add(handler)
+      return () => documentHandlers.delete(handler)
+    },
+    emitDocumentChanged(payload = { invalidated: [] }) {
+      for (const handler of [...documentHandlers]) handler(payload)
+    },
     async reload() {
       calls.reload += 1
     },
@@ -813,6 +822,8 @@ test('样式对话框：新建提交名称/种类/空荷载数组', async () => 
   const record = host.last()
   assert.equal(record.options.id, LOAD_DIALOG_IDS.pattern)
 
+  // 与材料/截面对话框一致：默认选中第一条，新建要点「+ 新建」。
+  byClass(record.root, 'load-pattern-new').dispatch('click')
   byClass(record.root, 'load-pattern-name').value = '风载 2'
   byClass(record.root, 'load-pattern-name').dispatch('input')
   byClass(record.root, 'load-pattern-kind').value = 'wind'
@@ -823,6 +834,46 @@ test('样式对话框：新建提交名称/种类/空荷载数组', async () => 
     action: 'create',
     pattern: { name: '风载 2', kind: 'wind', loads: [] },
   })
+})
+
+test('样式对话框：左侧列出全部样式，点选切换右侧参数（不再是单张小表单）', async () => {
+  const doc = createStubDocument()
+  const fixture = sampleDocument()
+  const source = createSource(fixture)
+  const { api, host } = makeApi(doc, source)
+  openPatternDialog(api, { source })
+  const record = host.last()
+  await flush()
+
+  const items = findByClass(record.root, 'load-pattern-list-item')
+  assert.equal(items.length, fixture.patterns.length, '列表显示文档里的每一条样式')
+  assert.match(record.root.textContent, /荷载样式/)
+  assert.match(byClass(record.root, 'load-pattern-name').value, /./, '默认选中第一条并回填名称')
+
+  // 点第二条：右侧名称/种类跟着换。
+  const second = fixture.patterns[1]
+  items[1].dispatch('click')
+  await flush()
+  assert.equal(byClass(record.root, 'load-pattern-name').value, second.name)
+})
+
+test('样式对话框：AI 写入后刷新左列表（有草稿时只换列表、不覆盖输入）', async () => {
+  const doc = createStubDocument()
+  const fixture = sampleDocument()
+  const source = createSource(fixture)
+  const { api, host } = makeApi(doc, source)
+  openPatternDialog(api, { source })
+  const record = host.last()
+  await flush()
+
+  byClass(record.root, 'load-pattern-name').value = '正在输入'
+  byClass(record.root, 'load-pattern-name').dispatch('input')
+  fixture.patterns.push({ id: 999, name: 'AI-样式', kind: 'live', loads: [] })
+  source.emitDocumentChanged()
+  await flush()
+
+  assert.match(record.root.textContent, /AI-样式/, 'AI 新建的样式必须出现在列表里')
+  assert.equal(byClass(record.root, 'load-pattern-name').value, '正在输入', '草稿不被覆盖')
 })
 
 test('样式对话框：删除被工况引用时显示服务端中文原因、不关窗', async () => {

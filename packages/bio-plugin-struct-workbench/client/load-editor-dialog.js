@@ -1121,6 +1121,39 @@ export function resolveSource(api, options) {
   return api?.structWorkbench
 }
 
+/**
+ * 订阅"文档已变"事件，返回解除函数。
+ *
+ * 为什么对话框要自己订阅：AI 工具 / 脚本 / 另一个窗口都会写同一份文档，而
+ * 对话框只在打开时读一次数据源。不订阅就会出现"树里已经有 AI 新建的材料/
+ * 截面，Ribbon「定义」对话框的列表还是空的"——同一份文档，两块界面不同源。
+ *
+ * 数据源是可选能力：`source.on` 不存在（旧宿主/单测替身）时返回空解除函数，
+ * 对话框照常工作，只是少了自动刷新。
+ *
+ * @param {object|undefined} source
+ * @param {(payload?: unknown) => void} handler
+ * @returns {() => void}
+ */
+export function onDocumentChanged(source, handler) {
+  if (
+    source === null ||
+    source === undefined ||
+    typeof source !== 'object' ||
+    typeof source.on !== 'function' ||
+    typeof handler !== 'function'
+  ) {
+    return () => {}
+  }
+  try {
+    const off = source.on('struct/document-changed', handler)
+    return typeof off === 'function' ? off : () => {}
+  } catch (error) {
+    console.warn('[bio-workbench-client] 订阅文档变更失败', error)
+    return () => {}
+  }
+}
+
 /** 给输入框标红 / 清除红框。 */
 export function setInvalid(element, invalid) {
   if (element === undefined || element === null) return
@@ -3873,11 +3906,20 @@ export function openLoadEditorDialog(api, options = {}) {
 /* ─────────────────────────── 样式 / 工况 / 组合 ─────────────────────────── */
 
 /**
- * 打开「样式」对话框（名称 / 种类 / 自重系数）。
+ * 打开「荷载样式」对话框：左列表 + 右参数，与材料 / 截面 / 工况定义同构。
  *
- * 荷载条目**不在这里加**：它们挂在样式下、按数组下标寻址，逐条编辑在右栏
- * 与「施加荷载」对话框里做（改一条就立即看到结果）。这里只改样式本身；
- * 「复制」由调用方传入 `copyOf`（把原样式的 `loads` 原样带过去）。
+ * ## 为什么不是一张"新建样式"小表单
+ *
+ * 样式是成组出现的（恒载 / 活载 / 风载…），用户要做的经常是"改一个、再建一个、
+ * 再删一个"。小表单只能一次建一个，改已有样式还得先从别处打开；与材料/截面
+ * 对话框的"左列表 + 右表单 + 新建/删除"不一致，也是用户报告"定义入口各长各的"
+ * 的一部分。本对话框把列表、参数、增删改和行内校验放在同一个窗口里。
+ *
+ * ## 荷载条目仍不在这里加
+ *
+ * 条目挂在样式下、按数组下标寻址，逐条编辑在「施加荷载」对话框里做（改一条就
+ * 立即看到结果）。这里只改样式本身；`loads` 原样保留，复制由 `copyOf` 传入的
+ * 原数组带过去。
  *
  * @param {object} api
  * @param {{source?: object, pattern?: object, copyOf?: object,
@@ -3902,43 +3944,67 @@ export function openPatternDialog(api, options = {}) {
   const confirm = resolveConfirm(api, options.confirm)
   const existing = options.pattern
   const copy = options.copyOf
-  const base = existing ?? copy
-  let loads = Array.isArray(base?.loads) ? base.loads : []
+
+  /** 当前文档快照里可编辑的样式（畸形条目在读取时过滤掉）。 */
+  let patterns = []
   let editingId = typeof existing?.id === 'number' ? existing.id : null
+  let draft = blankPatternDraft(existing ?? copy)
+  if (copy !== undefined && copy !== null) draft = { ...draft, name: `${String(draft.name)}（副本）` }
+  let dirty = false
   let saving = false
+  let closed = false
+  let loadToken = 0
+  let disposeDocumentChanged = () => {}
+
+  // 先同步读一次文档：对话框一打开就要看到列表与当前样式，不能等异步 reload。
+  syncPatterns()
+  if (existing === undefined || existing === null) {
+    if (copy === undefined || copy === null) {
+      const first = patterns[0]
+      if (first !== undefined) {
+        editingId = first.id
+        draft = draftOf(first)
+      }
+    }
+  }
 
   const handle = api.openDialog({
     id: LOAD_DIALOG_IDS.pattern,
-    title: editingId === null ? '新建荷载样式' : '编辑荷载样式',
-    ...SIMPLE_DIALOG_SIZE,
-    onClose: () => {},
+    title: '定义荷载样式',
+    size: 'wide',
+    height: 640,
+    onBeforeClose: () => {
+      if (!dirty || closed) return true
+      if (confirm === undefined) return true
+      return confirm('荷载样式有未保存的修改，确定关闭？')
+    },
+    onClose: () => {
+      closed = true
+      disposeDocumentChanged()
+      disposeDocumentChanged = () => {}
+    },
   })
   const doc = handle.body.ownerDocument ?? handle.root.ownerDocument
-  const root = el(doc, 'div', 'load-pattern-root')
-  root.style.cssText = 'display:flex;flex-direction:column;gap:4px;padding:10px 12px'
+  const kit = createDialogKit(api, doc)
 
-  const defaultName =
-    existing?.name ??
-    (copy?.name === undefined ? '' : `${String(copy.name)}（副本）`)
-  const nameInput = textInput(doc, 'load-pattern-name', defaultName)
-  const kindSelect = select(
-    doc,
-    'load-pattern-kind',
-    LOAD_CASE_KIND_OPTIONS,
-    base?.kind ?? 'dead',
-  )
+  // 与材料 / 截面 / 工况对话框同一套两栏骨架：左侧全量列表，右侧当前一条。
+  const layout = kit.element('div', 'bio-dialog-split load-pattern-layout')
+  const listPane = kit.element('div', 'bio-dialog-list-pane load-pattern-list-pane')
+  const listHost = kit.element('div', 'load-pattern-list')
+  listPane.append(listHost)
+  const root = kit.element('div', 'bio-dialog-form bio-dialog-form--scroll load-pattern-root')
+  layout.append(listPane, root)
+  handle.body.append(layout)
+  handle.focusInitial?.()
+
+  const nameInput = textInput(doc, 'load-pattern-name', draft.name)
+  const kindSelect = select(doc, 'load-pattern-kind', LOAD_CASE_KIND_OPTIONS, draft.kind)
   const multiplierInput = numberInput(
     doc,
     'load-pattern-multiplier',
-    base?.selfWeightMultiplier === undefined ? '' : base.selfWeightMultiplier,
+    draft.selfWeightMultiplier === undefined ? '' : String(draft.selfWeightMultiplier),
   )
-  const note = noteLine(
-    doc,
-    'load-pattern-note',
-    loads.length === 0
-      ? t('workbench.loads.pattern-empty')
-      : t('workbench.loads.pattern-has-loads', { count: loads.length }),
-  )
+  const note = noteLine(doc, 'load-pattern-note', '')
   note.style.color = '#7d8b9a'
   const errorLine = noteLine(doc, 'load-pattern-error', '')
   errorLine.style.color = '#ff9d9d'
@@ -3946,46 +4012,190 @@ export function openPatternDialog(api, options = {}) {
   root.append(
     fieldRow(doc, '名称', nameInput),
     fieldRow(doc, '种类', kindSelect),
-    fieldRow(doc, t('workbench.loads.self-weight'), multiplierInput, t('workbench.loads.self-weight-hint')),
+    fieldRow(doc, '自重系数', multiplierInput, '1 = 按材料密度施加自重，0 / 留空 = 不施加'),
     note,
     errorLine,
   )
-  handle.body.append(root)
-
-  const footerError = el(doc, 'span', 'load-footer-error')
+  const footerError = el(doc, 'span', 'load-footer-error load-pattern-footer-error')
   footerError.style.cssText = 'flex:1 1 auto;color:#ff9d9d;font:11px/1.4 system-ui,sans-serif'
   const deleteButton = el(doc, 'button', 'load-pattern-delete', t('workbench.loads.delete-pattern'))
   deleteButton.type = 'button'
   deleteButton.style.color = '#ff9d9d'
   const cancelButton = el(doc, 'button', 'load-pattern-cancel', t('dialog.cancel'))
   cancelButton.type = 'button'
+  const applyButton = el(doc, 'button', 'load-pattern-apply', t('dialog.apply'))
+  applyButton.type = 'button'
   const saveButton = el(doc, 'button', 'load-pattern-save is-primary', t('workbench.file.save'))
   saveButton.type = 'button'
-  handle.footer.append(footerError, deleteButton, cancelButton, saveButton)
+  handle.footer.append(footerError, deleteButton, cancelButton, applyButton, saveButton)
 
-  function definition() {
-    const name = nameInput.value.trim()
-    const multiplierText = multiplierInput.value.trim()
-    return {
-      name,
-      kind: kindSelect.value,
-      ...(multiplierText === ''
-        ? {}
-        : { selfWeightMultiplier: Number(multiplierText) }),
-      loads,
+  function readDocument() {
+    try {
+      const document_ = source.document()
+      return document_ !== null && typeof document_ === 'object' ? document_ : null
+    } catch {
+      return null
     }
   }
 
-  function validate() {
+  function syncPatterns() {
+    const document_ = readDocument()
+    patterns = Array.isArray(document_?.patterns)
+      ? document_.patterns.filter(
+          (item) => item !== null && typeof item === 'object' && typeof item.id === 'number',
+        )
+      : []
+  }
+
+  /** 重新读文档（先 `source.reload()` 让桥接快照跟上，再取 `document()`）。 */
+  async function reloadDocument() {
+    const token = ++loadToken
+    if (typeof source.reload === 'function') {
+      try {
+        await source.reload()
+      } catch {
+        // 读失败不挡对话框：下面按旧快照/空列表继续，用户可再点保存重试。
+      }
+    }
+    if (closed || token !== loadToken) return
+    syncPatterns()
+  }
+
+  function draftOf(pattern) {
+    return {
+      name: typeof pattern?.name === 'string' ? pattern.name : '',
+      kind: typeof pattern?.kind === 'string' ? pattern.kind : 'dead',
+      ...(typeof pattern?.selfWeightMultiplier === 'number'
+        ? { selfWeightMultiplier: pattern.selfWeightMultiplier }
+        : {}),
+      loads: Array.isArray(pattern?.loads) ? [...pattern.loads] : [],
+    }
+  }
+
+  function blankPatternDraft(sourcePattern = undefined) {
+    const base = draftOf(sourcePattern)
+    return {
+      name: base.name,
+      kind: base.kind,
+      ...(base.selfWeightMultiplier === undefined
+        ? {}
+        : { selfWeightMultiplier: base.selfWeightMultiplier }),
+      loads: base.loads,
+    }
+  }
+
+  function loadDraftIntoForm() {
+    nameInput.value = draft.name
+    kindSelect.value = LOAD_CASE_KIND_OPTIONS.some((option) => option.value === draft.kind)
+      ? draft.kind
+      : 'dead'
+    multiplierInput.value =
+      draft.selfWeightMultiplier === undefined ? '' : String(draft.selfWeightMultiplier)
+    const count = Array.isArray(draft.loads) ? draft.loads.length : 0
+    note.textContent =
+      count === 0
+        ? t('workbench.loads.pattern-empty')
+        : t('workbench.loads.pattern-has-loads', { count })
+  }
+
+  function renderList() {
+    listHost.replaceChildren()
+    const header = kit.element('div', 'bio-form-toolbar load-pattern-list-header')
+    header.append(
+      kit.element(
+        'div',
+        'bio-dialog-list-title load-pattern-list-title',
+        `荷载样式（${patterns.length}）`,
+      ),
+    )
+    const newButton = kit.button({
+      label: '+ 新建',
+      className: 'load-pattern-new',
+      size: 'sm',
+      variant: 'secondary',
+      onClick: () => startNew(),
+    })
+    header.append(newButton.element)
+    listHost.append(header)
+    if (patterns.length === 0) {
+      listHost.append(kit.note('load-pattern-list-empty', '还没有荷载样式。', 'muted'))
+      return
+    }
+    for (const pattern of patterns) {
+      const label = `${String(pattern.name ?? '未命名样式')} #${String(pattern.id)}`
+      const row = kit.button({
+        label,
+        className: `load-pattern-list-item bio-dialog-list-item${pattern.id === editingId ? ' is-active' : ''}`,
+        variant: 'ghost',
+        size: 'sm',
+        onClick: () => {
+          if (pattern.id === editingId) return
+          void selectPattern(pattern.id)
+        },
+      })
+      row.element.dataset.patternId = String(pattern.id)
+      const meta = kit.element(
+        'span',
+        'bio-dialog-list-item-type load-pattern-list-meta',
+        `${LOAD_CASE_KIND_OPTIONS.find((option) => option.value === pattern.kind)?.label ?? String(pattern.kind ?? '?')} · ${String(Array.isArray(pattern.loads) ? pattern.loads.length : 0)} 条`,
+      )
+      row.element.append(meta)
+      listHost.append(row.element)
+    }
+  }
+
+  function startNew() {
+    editingId = null
+    draft = blankPatternDraft()
+    dirty = false
+    footerError.textContent = ''
+    loadDraftIntoForm()
+    renderList()
+    refresh()
+  }
+
+  async function selectPattern(id) {
+    if (dirty && !(await confirm('当前样式的修改还没保存，切换会丢失。继续？'))) return
+    const pattern = patterns.find((item) => item.id === id)
+    if (pattern === undefined) return
+    editingId = pattern.id
+    draft = draftOf(pattern)
+    dirty = false
+    footerError.textContent = ''
+    loadDraftIntoForm()
+    renderList()
+    refresh()
+  }
+
+  function definition() {
+    const name = String(nameInput.value ?? '').trim()
+    const multiplierText = String(multiplierInput.value ?? '').trim()
+    return {
+      name,
+      kind: kindSelect.value,
+      ...(multiplierText === '' ? {} : { selfWeightMultiplier: Number(multiplierText) }),
+      loads: Array.isArray(draft.loads) ? draft.loads : [],
+    }
+  }
+
+  function validationErrors() {
     const errors = []
     const def = definition()
-    if (def.name === '') errors.push({ field: 'pattern.name', message: '样式名称不能为空。' })
+    if (def.name === '') {
+      errors.push({ field: 'name', message: '样式名称不能为空。' })
+    } else if (
+      patterns.some(
+        (pattern) => pattern.id !== editingId && String(pattern.name ?? '').trim() === def.name,
+      )
+    ) {
+      errors.push({ field: 'name', message: `样式名称「${def.name}」已存在，请换一个名字。` })
+    }
     if (
       def.selfWeightMultiplier !== undefined &&
       (!Number.isFinite(def.selfWeightMultiplier) || def.selfWeightMultiplier < 0)
     ) {
       errors.push({
-        field: 'pattern.selfWeightMultiplier',
+        field: 'multiplier',
         message: '自重系数必须是有限且 ≥ 0 的数值；不施加自重请留空。',
       })
     }
@@ -3993,31 +4203,42 @@ export function openPatternDialog(api, options = {}) {
   }
 
   function refresh() {
-    const errors = validate()
-    setInvalid(nameInput, errors.some((error) => error.field === 'pattern.name'))
-    setInvalid(
-      multiplierInput,
-      errors.some((error) => error.field === 'pattern.selfWeightMultiplier'),
-    )
+    const errors = validationErrors()
+    const nameInvalid = errors.some((error) => error.field === 'name')
+    const multiplierInvalid = errors.some((error) => error.field === 'multiplier')
+    setInvalid(nameInput, nameInvalid)
+    setInvalid(multiplierInput, multiplierInvalid)
     errorLine.textContent = errors[0]?.message ?? ''
     saveButton.disabled = saving || errors.length > 0
+    applyButton.disabled = saving || errors.length > 0
     deleteButton.disabled = saving || editingId === null
-    saveButton.textContent = saving ? t('workbench.dialog.saving') : t('workbench.file.save')
+    saveButton.textContent = saving ? t('workbench.dialog.saving') : t('dialog.ok')
+    applyButton.textContent = saving ? t('workbench.dialog.saving') : t('dialog.apply')
+    deleteButton.hidden = editingId === null
   }
 
   for (const control of [nameInput, multiplierInput]) {
-    control.addEventListener('input', () => refresh())
-    control.addEventListener('change', () => refresh())
+    control.addEventListener('input', () => {
+      dirty = true
+      refresh()
+    })
+    control.addEventListener('change', () => {
+      dirty = true
+      refresh()
+    })
   }
-  kindSelect.addEventListener('change', () => refresh())
+  kindSelect.addEventListener('change', () => {
+    dirty = true
+    refresh()
+  })
   cancelButton.addEventListener('click', () => handle.close())
 
-  async function save() {
-    if (saving) return
-    const errors = validate()
+  async function save(closeAfter) {
+    if (saving) return false
+    const errors = validationErrors()
     if (errors.length > 0) {
       refresh()
-      return
+      return false
     }
     saving = true
     footerError.textContent = ''
@@ -4037,20 +4258,29 @@ export function openPatternDialog(api, options = {}) {
     if (result === null || typeof result !== 'object' || result.ok !== true) {
       footerError.textContent = result?.error?.message ?? '保存失败，但服务端没有给出原因。'
       refresh()
-      return
+      return false
     }
-    if (typeof source.reload === 'function') {
-      try {
-        await source.reload()
-      } catch {
-        // 保存已成功；刷新失败由面板的下一次事件补偿。
-      }
-    }
-    const savedId = result.patternId ?? editingId
-    editingId = typeof savedId === 'number' ? savedId : editingId
+    await reloadDocument()
+    dirty = false
+    const savedId = typeof result.patternId === 'number' ? result.patternId : editingId
     options.onSaved?.(savedId)
     api.setStatus?.(`已保存荷载样式「${def.name}」（Ctrl+Z 撤销）`)
-    handle.close()
+    if (closeAfter) {
+      handle.close()
+      return true
+    }
+    const saved = patterns.find((pattern) => pattern.id === savedId)
+    if (saved !== undefined) {
+      editingId = saved.id
+      draft = draftOf(saved)
+      loadDraftIntoForm()
+    } else {
+      startNew()
+      return true
+    }
+    renderList()
+    refresh()
+    return true
   }
 
   async function remove() {
@@ -4078,31 +4308,104 @@ export function openPatternDialog(api, options = {}) {
     }
     saving = false
     if (result === null || typeof result !== 'object' || result.ok !== true) {
-      // 被工况引用时错误里带引用数与工况名；窗口保持打开，用户能先改引用。
       footerError.textContent = result?.error?.message ?? '删除失败，但服务端没有给出原因。'
       refresh()
       return
     }
-    if (typeof source.reload === 'function') {
-      try {
-        await source.reload()
-      } catch {
-        // 同上：删除已成功。
-      }
-    }
-    options.onSaved?.(editingId)
+    await reloadDocument()
+    options.onSaved?.(undefined)
     api.setStatus?.(`已删除荷载样式「${def.name}」（Ctrl+Z 撤销）`)
-    handle.close()
+    const first = patterns[0]
+    if (first === undefined) startNew()
+    else {
+      editingId = first.id
+      draft = draftOf(first)
+      dirty = false
+      loadDraftIntoForm()
+      renderList()
+      refresh()
+    }
   }
 
+  applyButton.addEventListener('click', () => {
+    void save(false)
+  })
   saveButton.addEventListener('click', () => {
-    void save()
+    void save(true)
   })
   deleteButton.addEventListener('click', () => {
     void remove()
   })
 
+  /* ── 初始化 ───────────────────────────────────────────── */
+
+  // 外部写入（AI 工具 / 脚本 / 另一个窗口）后必须刷新列表：这是"树里有、对话框
+  // 里没有"的根因。有未保存草稿时只换列表，不覆盖右侧输入。
+  disposeDocumentChanged = onDocumentChanged(source, () => {
+    if (closed || saving) return
+    void (async () => {
+      await reloadDocument()
+      if (closed) return
+      renderList()
+      if (dirty) {
+        // 草稿保留；但当前编辑项被外部删掉时，标题/来源要如实提示。
+        if (editingId !== null && !patterns.some((pattern) => pattern.id === editingId)) {
+          footerError.textContent = '当前编辑的样式已被删除；可继续保存为新建，或点「+ 新建」。'
+        }
+        return
+      }
+      const current = patterns.find((pattern) => pattern.id === editingId)
+      if (current !== undefined) {
+        editingId = current.id
+        draft = draftOf(current)
+        loadDraftIntoForm()
+      } else if (patterns.length > 0) {
+        editingId = patterns[0].id
+        draft = draftOf(patterns[0])
+        loadDraftIntoForm()
+      } else {
+        editingId = null
+        draft = blankPatternDraft()
+        loadDraftIntoForm()
+      }
+      renderList()
+      refresh()
+    })()
+  })
+
+  // 同步先画一次：列表与当前草稿在 openDialog 返回时就要可见。
+  loadDraftIntoForm()
+  renderList()
   refresh()
+
+  void (async () => {
+    await reloadDocument()
+    if (closed) return
+    const preferred =
+      existing?.id !== undefined
+        ? patterns.find((pattern) => pattern.id === existing.id)
+        : undefined
+    const selected = preferred ?? patterns[0]
+    if (existing !== undefined && existing !== null) {
+      editingId = typeof existing.id === 'number' ? existing.id : null
+      draft = draftOf(existing)
+    } else if (selected !== undefined) {
+      editingId = selected.id
+      draft = draftOf(selected)
+    } else {
+      editingId = null
+      draft = blankPatternDraft()
+    }
+    if (copy !== undefined && copy !== null) {
+      editingId = null
+      draft = blankPatternDraft(copy)
+      draft.name = `${String(draft.name)}（副本）`
+    }
+    loadDraftIntoForm()
+    renderList()
+    refresh()
+  })()
+
   return handle
 }
 

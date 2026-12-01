@@ -25,7 +25,13 @@
 import { t } from './i18n.js'
 
 import { CASE_TYPE_LABELS } from './case-dialog.js'
-import { createDialogKit, messageOf, resolveSource } from './load-editor-dialog.js'
+import { resolveConfirm } from './dialog-confirm.js'
+import {
+  createDialogKit,
+  messageOf,
+  onDocumentChanged,
+  resolveSource,
+} from './load-editor-dialog.js'
 
 /** 对话框稳定 id。 */
 export const COMBINATION_DIALOG_ID = 'struct-workbench.combination'
@@ -282,6 +288,8 @@ export function openCombinationDialog(api, options = {}) {
   }
   let currentDocument = source.document()
   const existing = options.combination
+  // 不自动选中第一条：从功能区「组合…」进来默认是**新建**（与改造前的语义一致），
+  // 左侧列表只是让用户能看见/切换已有组合；误点一下不该把编辑态带偏。
   let draft =
     existing === undefined || existing === null
       ? blankCombinationDraft({
@@ -290,6 +298,9 @@ export function openCombinationDialog(api, options = {}) {
       : draftFromCombination(existing)
   let editingName = typeof existing?.name === 'string' ? existing.name : undefined
   let saving = false
+  let dirty = false
+  let closed = false
+  let disposeDocumentChanged = () => {}
 
   const handle = api.openDialog({
     id: COMBINATION_DIALOG_ID,
@@ -298,13 +309,31 @@ export function openCombinationDialog(api, options = {}) {
         ? t('workbench.combination.dialog.new-title')
         : t('workbench.combination.dialog.edit-title', { name: editingName }),
     size: 'wide',
-    height: 520,
-    onClose: () => {},
+    height: 640,
+    onBeforeClose: () => {
+      if (!dirty || closed) return true
+      const confirm = resolveConfirm(api, options.confirm)
+      return confirm('荷载组合有未保存的修改，确定关闭？')
+    },
+    onClose: () => {
+      closed = true
+      disposeDocumentChanged()
+      disposeDocumentChanged = () => {}
+    },
   })
   const doc = handle.body.ownerDocument ?? handle.root.ownerDocument
   const kit = createDialogKit(api, doc)
 
   const root = kit.element('div', 'combination-dialog-root')
+
+  // 左列表 + 右参数：组合也是成组定义，改一条、建一条、删一条应在同一个窗口里。
+  const layout = kit.element('div', 'bio-dialog-split combination-dialog-layout')
+  const listPane = kit.element('div', 'bio-dialog-list-pane combination-list-pane')
+  const listHost = kit.element('div', 'combination-list')
+  listPane.append(listHost)
+  layout.append(listPane, root)
+  handle.body.append(layout)
+  handle.focusInitial?.()
 
   const nameInput = kit.text({ className: 'combination-name', value: draft.name })
   const kindSelect = kit.select({
@@ -350,6 +379,7 @@ export function openCombinationDialog(api, options = {}) {
     variant: 'secondary',
     onClick: () => {
       draft.factors = [...draft.factors, { caseName: '', factor: '1' }]
+      dirty = true
       renderFactors()
       refresh()
     },
@@ -362,13 +392,17 @@ export function openCombinationDialog(api, options = {}) {
 
   const errorLine = kit.note('combination-error', '')
   root.append(errorLine)
-  handle.body.append(root)
-
-  // P155：焦点给正文第一个输入（不是标题栏的 ✕）。几何/生成类多字段表单
-  // 不绑 Enter 提交——误按一次就移动/生成，代价太大。
-  handle.focusInitial?.()
 
   const footerError = kit.element('span', 'combination-footer-error')
+  const deleteButton = kit.button({
+    label: t('workbench.combination.dialog.delete'),
+    className: 'combination-delete',
+    size: 'sm',
+    variant: 'danger',
+    onClick: () => {
+      void remove()
+    },
+  })
   const cancelButton = kit.button({
     label: t('dialog.cancel'),
     className: 'combination-cancel',
@@ -394,7 +428,13 @@ export function openCombinationDialog(api, options = {}) {
       void save(true)
     },
   })
-  handle.footer.append(footerError, cancelButton.element, applyButton.element, okButton.element)
+  handle.footer.append(
+    footerError,
+    deleteButton.element,
+    cancelButton.element,
+    applyButton.element,
+    okButton.element,
+  )
 
   /**
    * 字段 → 控件句柄（只用于标红）。
@@ -409,6 +449,118 @@ export function openCombinationDialog(api, options = {}) {
     list.push(control)
     invalidTargets.set(field, list)
     return control
+  }
+
+  function syncDocument() {
+    try {
+      const next = source.document()
+      if (next !== null && typeof next === 'object') currentDocument = next
+    } catch {
+      // 读不到保留上一份快照；列表与校验仍按已知的工况工作。
+    }
+  }
+
+  async function reloadDocument() {
+    if (typeof source.reload === 'function') {
+      try {
+        await source.reload()
+      } catch {
+        // 写已成功/外部事件已到；重读失败由下一份快照补偿。
+      }
+    }
+    syncDocument()
+  }
+
+  function combinationsOfDocument() {
+    return Array.isArray(currentDocument?.loadCombinations)
+      ? currentDocument.loadCombinations.filter(
+          (item) => item !== null && typeof item === 'object' && typeof item.name === 'string',
+        )
+      : []
+  }
+
+  /** 左列表：重建"文档里现有组合"。 */
+  function renderList() {
+    listHost.replaceChildren()
+    const header = kit.element('div', 'bio-form-toolbar combination-list-header')
+    header.append(
+      kit.element(
+        'div',
+        'bio-dialog-list-title combination-list-title',
+        t('workbench.combination.dialog.list-title', { count: combinationsOfDocument().length }),
+      ),
+    )
+    const newButton = kit.button({
+      label: t('workbench.case.dialog.new'),
+      className: 'combination-list-new',
+      size: 'sm',
+      variant: 'secondary',
+      onClick: () => startNewCombination(),
+    })
+    header.append(newButton.element)
+    listHost.append(header)
+    const combinations = combinationsOfDocument()
+    if (combinations.length === 0) {
+      listHost.append(
+        kit.note(
+          'bio-dialog-list-empty combination-list-empty',
+          t('workbench.combination.dialog.list-empty'),
+        ),
+      )
+      return
+    }
+    for (const combination of combinations) {
+      const name = String(combination.name)
+      const row = kit.button({
+        label: name,
+        className: `bio-dialog-list-item combination-list-item${name === editingName ? ' is-active' : ''}`,
+        variant: 'ghost',
+        size: 'sm',
+        onClick: () => selectCombination(name),
+      })
+      row.element.dataset.combinationName = name
+      const kindLabel =
+        COMBINATION_KIND_LABELS[combination.kind] ?? String(combination.kind ?? '?')
+      row.element.append(
+        kit.element('span', 'bio-dialog-list-item-type combination-list-item-type', kindLabel),
+      )
+      listHost.append(row.element)
+    }
+  }
+
+  /** 新建：清空草稿，但不关窗。 */
+  function startNewCombination() {
+    editingName = undefined
+    draft = blankCombinationDraft()
+    dirty = false
+    footerError.textContent = ''
+    nameInput.setValue('')
+    kindSelect.setValue('linear-add')
+    categorySelect.setValue('')
+    renderFactors()
+    renderList()
+    refresh()
+  }
+
+  /** 点列表：载入该组合（有未保存草稿先确认）。 */
+  function selectCombination(name) {
+    if (name === editingName) return
+    const combination = combinationsOfDocument().find((item) => item.name === name)
+    if (combination === undefined) return
+    if (dirty) {
+      const confirm = resolveConfirm(api, options.confirm)
+      if (!confirm(t('workbench.combination.dialog.discard'))) return
+    }
+    editingName = name
+    draft = draftFromCombination(combination)
+    dirty = false
+    footerError.textContent = ''
+    nameInput.setValue(draft.name)
+    kindSelect.setValue(draft.kind)
+    categorySelect.setValue(draft.category)
+    renderFactors()
+    renderList()
+    refresh()
   }
 
   function readDraft() {
@@ -453,6 +605,7 @@ export function openCombinationDialog(api, options = {}) {
       bindInvalid(`factors[${index}].caseName`, caseSelect)
       const updateCase = () => {
         draft.factors[index] = { ...draft.factors[index], caseName: caseSelect.value }
+        dirty = true
         refresh()
       }
       caseSelect.native.addEventListener('input', updateCase)
@@ -464,6 +617,7 @@ export function openCombinationDialog(api, options = {}) {
       bindInvalid(`factors[${index}].factor`, factorInput)
       factorInput.native.addEventListener('input', () => {
         draft.factors[index] = { ...draft.factors[index], factor: factorInput.value }
+        dirty = true
         refresh()
       })
       const removeButton = kit.iconButton({
@@ -473,6 +627,7 @@ export function openCombinationDialog(api, options = {}) {
         variant: 'danger',
         onClick: () => {
           draft.factors = draft.factors.filter((_item, at) => at !== index)
+          dirty = true
           renderFactors()
           refresh()
         },
@@ -504,6 +659,7 @@ export function openCombinationDialog(api, options = {}) {
     errorLine.title = errors.map((error) => error.message).join('\n')
     applyButton.setDisabled(saving || errors.length > 0)
     okButton.setDisabled(saving || errors.length > 0)
+    deleteButton.setDisabled(saving || editingName === undefined)
     applyButton.setLabel(saving ? t('workbench.dialog.saving') : t('dialog.apply'))
     okButton.setLabel(saving ? t('workbench.dialog.saving') : t('dialog.ok'))
     return errors
@@ -511,16 +667,69 @@ export function openCombinationDialog(api, options = {}) {
 
   nameInput.native.addEventListener('input', () => {
     draft.name = nameInput.value
+    dirty = true
     refresh()
   })
   kindSelect.native.addEventListener('change', () => {
     draft.kind = kindSelect.value
+    dirty = true
     refresh()
   })
   categorySelect.native.addEventListener('change', () => {
     draft.category = categorySelect.value
+    dirty = true
     refresh()
   })
+
+  /** 删除当前组合：仍被其他对象引用时服务端拒绝，窗口保持打开显示原因。 */
+  async function remove() {
+    if (editingName === undefined || saving) return
+    const confirm = resolveConfirm(api, options.confirm)
+    if (
+      (await confirm(
+        t('workbench.combination.dialog.delete-confirm', { name: editingName }),
+        {
+          title: t('workbench.combination.dialog.delete-title'),
+          tone: 'danger',
+          confirmLabel: t('workbench.combination.dialog.delete'),
+          detail: t('workbench.combination.dialog.delete-detail'),
+        },
+      )) !== true
+    ) {
+      return
+    }
+    saving = true
+    footerError.textContent = ''
+    refresh()
+    let result
+    try {
+      result = await source.saveCombination({
+        action: 'remove',
+        combinationName: editingName,
+      })
+    } catch (error) {
+      result = { ok: false, error: { message: messageOf(error) } }
+    }
+    saving = false
+    if (result === null || typeof result !== 'object' || result.ok !== true) {
+      footerError.textContent =
+        result?.error?.message ?? t('workbench.case.dialog.save-failed')
+      refresh()
+      return
+    }
+    await reloadDocument()
+    options.onSaved?.(undefined)
+    api.setStatus?.(t('workbench.combination.dialog.deleted', { name: editingName }))
+    editingName = undefined
+    draft = blankCombinationDraft()
+    dirty = false
+    nameInput.setValue(draft.name)
+    kindSelect.setValue(draft.kind)
+    categorySelect.setValue(draft.category)
+    renderFactors()
+    renderList()
+    refresh()
+  }
 
   async function save(closeAfter) {
     if (saving) return
@@ -564,11 +773,10 @@ export function openCombinationDialog(api, options = {}) {
     }
     const savedName = result.combinationName ?? definition.name
     editingName = savedName
-    try {
-      currentDocument = source.document()
-    } catch {
-      // 读不到不影响保存结果。
-    }
+    await reloadDocument()
+    dirty = false
+    renderList()
+    renderFactors()
     options.onSaved?.(savedName)
     api.setStatus?.(t('workbench.combination.dialog.saved', { name: savedName }))
     try {
@@ -590,7 +798,41 @@ export function openCombinationDialog(api, options = {}) {
   }
 
   draft = readDraft()
+  dirty = false
   renderFactors()
+  renderList()
   refresh()
+
+  // AI 工具 / 脚本写文档后刷新左列表；有未保存草稿时只换列表（不覆盖右侧）。
+  disposeDocumentChanged = onDocumentChanged(source, () => {
+    if (closed || saving) return
+    void (async () => {
+      await reloadDocument()
+      if (closed) return
+      renderList()
+      if (!dirty) {
+        const current =
+          editingName === undefined
+            ? undefined
+            : combinationsOfDocument().find((item) => item.name === editingName)
+        if (current !== undefined) {
+          draft = draftFromCombination(current)
+          nameInput.setValue(draft.name)
+          kindSelect.setValue(draft.kind)
+          categorySelect.setValue(draft.category)
+        } else if (editingName !== undefined) {
+          // 当前组合被外部删掉了：退回新建状态，不把旧草稿说成仍存在。
+          editingName = undefined
+          draft = blankCombinationDraft()
+          nameInput.setValue(draft.name)
+          kindSelect.setValue(draft.kind)
+          categorySelect.setValue(draft.category)
+        }
+      }
+      renderFactors()
+      refresh()
+    })()
+  })
+
   return handle
 }
