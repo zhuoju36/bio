@@ -728,7 +728,8 @@ export function createAssistantPanel(options = {}) {
             ? `；最近实测 ${usage.measuredPromptTokens} prompt tokens` +
               (typeof usage.cacheHitTokens === 'number' && typeof usage.cacheHitPercent === 'number'
                 ? `（KV-Cache 命中 ${usage.cacheHitTokens}，${usage.cacheHitPercent}%）`
-                : '')
+                : '') +
+              (usage.recommendCompact === true ? '（建议输入 /compact 压缩）' : '')
             : ''
         contextMeter.title = available
           ? `上下文占用 ${usage.chars} 字符（system ${usage.systemChars} + 历史 ${usage.historyChars}），` +
@@ -1544,6 +1545,33 @@ export function createAssistantPanel(options = {}) {
             if (typeof progress.text === 'string' && progress.text !== '') {
               appendSummary(progress.text)
               summaryText = progress.text
+              if (progress.canUndoTurn === true && Number.isInteger(progress.undoSteps) && progress.undoSteps > 0) {
+                const actionRow = el('div', 'bio-ai-turn-actions')
+                const label =
+                  progress.undoSteps > 1 ? `撤销本轮 (${progress.undoSteps} 步)` : '撤销本轮'
+                const undoBtn = el('button', 'bio-ai-btn is-ghost bio-ai-inline-btn', label)
+                undoBtn.type = 'button'
+                undoBtn.addEventListener('click', () => {
+                  if (undoBtn.disabled) return
+                  undoBtn.disabled = true
+                  void runtime.undoLastTurn().then((undoResult) => {
+                    if (disposed) return
+                    if (undoResult?.ok === true) {
+                      actionRow.remove()
+                      appendNotice(
+                        `已撤销本轮 ${undoResult.undoneSteps} 步修改。`,
+                        'is-done',
+                      )
+                      refreshContext()
+                      return
+                    }
+                    undoBtn.disabled = false
+                    appendNotice(undoResult?.message ?? '撤销本轮修改失败。', 'is-warn')
+                  })
+                })
+                actionRow.append(undoBtn)
+                appendChat(actionRow)
+              }
             }
             break
           case 'assistant':
@@ -2070,13 +2098,49 @@ export function createAssistantPanel(options = {}) {
         }
         if (name === '/compact') {
           /*
-           * P311：用户主动压缩上下文。
+           * P311 / DSH：用户主动压缩上下文。
            *
-           * 复用运行时里的 P273 预算（compactHistory：工具结果 8192 头/尾、
-           * 历史 24k 字符、至少保留最近 2 轮）。运行中/空历史/无需压缩/失败
-           * 都给明确提示；只有成功时运行时才写回历史（失败零写入）。
+           * 优先通过当前模型通道为被折叠轮次生成语义摘要（保留对象 id、参数与错误），
+           * 模型未配置/离线/超时或测试假通道失败时自动退回本地确定性摘要，保证压缩本身成功。
            */
-          const result = runtime.compact()
+          const summarize =
+            statusSnapshot?.configured === false
+              ? undefined
+              : async ({ droppedMessages, droppedTurns, deterministicSummary }) => {
+                  if (disposed || abort.signal.aborted) return ''
+                  const snippets = (Array.isArray(droppedMessages) ? droppedMessages : [])
+                    .map((message) => {
+                      const role = typeof message?.role === 'string' ? message.role : 'unknown'
+                      const content =
+                        typeof message?.content === 'string' ? message.content.trim() : ''
+                      if (content === '') return ''
+                      return `[${role}] ${content.slice(0, 400)}`
+                    })
+                    .filter((line) => line !== '')
+                    .join('\n')
+                    .slice(0, 4000)
+                  if (snippets === '') return ''
+                  const reply = await streamChatImpl(
+                    {
+                      messages: [
+                        {
+                          role: 'system',
+                          content:
+                            '你是工程对话上下文压缩助手。请将旧对话提炼为简洁要点，务必保留所有对象 id、构件编号、数值参数、坐标、图层名与错误原因。只输出纯文本摘要。',
+                        },
+                        {
+                          role: 'user',
+                          content:
+                            `请把以下 ${droppedTurns} 轮旧对话压缩为 1-3 句中文摘要（不超过 500 字；可参考基础摘要：${deterministicSummary}）：\n\n${snippets}`,
+                        },
+                      ],
+                    },
+                    { signal: abort.signal },
+                  )
+                  const content = reply?.message?.content ?? reply?.text
+                  return typeof content === 'string' ? content.trim() : ''
+                }
+          const result = await runtime.compactAsync(summarize === undefined ? {} : { summarize })
           if (result.status === 'busy') {
             appendNotice('运行中不能压缩上下文；先输入 /stop。', 'is-warn')
             return
@@ -2101,11 +2165,12 @@ export function createAssistantPanel(options = {}) {
             result.toolResultsTruncated > 0
               ? `，另有 ${result.toolResultsTruncated} 条工具结果按 8192 字符预算裁剪`
               : ''
+          const semanticNote = result.semanticSummary === true ? '（已生成语义摘要）' : ''
           appendNotice(
             `已压缩上下文：${result.beforeChars} → ${result.afterChars} 字符` +
               `（估算 ${result.beforeTokens} → ${result.afterTokens} tokens）；` +
               `保留最近 ${result.keptTurns} 轮，压缩 ${result.droppedTurns} 轮` +
-              `（${result.beforeMessages} → ${result.afterMessages} 条消息）${toolNote}。` +
+              `（${result.beforeMessages} → ${result.afterMessages} 条消息）${toolNote}${semanticNote}。` +
               '会话快照已同步：刷新后只恢复保留的轮次。',
             'is-done',
           )

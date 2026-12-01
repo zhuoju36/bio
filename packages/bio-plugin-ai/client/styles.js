@@ -188,6 +188,16 @@ export const ASSISTANT_STYLES = `
   font-variant-numeric: tabular-nums;
 }
 
+/* 轮末复合撤销条：紧接摘要行下方，不污染摘要气泡文本本身 */
+.bio-ai-turn-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 34px;
+  font-size: var(--bio-font-ui);
+  color: var(--bio-text-dim);
+}
+
 /* ── 按钮：计划面板 / 错误气泡里的行内操作 ── */
 
 .bio-ai-btn {

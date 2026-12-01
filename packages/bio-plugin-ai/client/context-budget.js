@@ -48,6 +48,9 @@ export const CONTEXT_USAGE_DANGER_PERCENT = 100
 /** 估算 token 的换算比例：4 字符 ≈ 1 token（粗估，不是 tokenizer）。 */
 export const CHARS_PER_TOKEN = 4
 
+/** 上游实测 prompt_tokens 的默认软上限（超出时自动按真实密度收紧字符预算）。 */
+export const DEFAULT_PROMPT_TOKEN_LIMIT = 12000
+
 /** 工具结果被裁剪时写进内容的标记（模型可读、可搜索）。 */
 export const TOOL_PRUNE_MARKER = '\n\n[... 工具结果中间已裁剪 ...]\n\n'
 
@@ -275,12 +278,19 @@ export function contextUsageOf(usage = {}) {
         ? 'warn'
         : 'ok'
   const measured = normalizeUsageSnapshot(source.measured)
+  const tokenLimit =
+    Number.isInteger(source.maxPromptTokens) && source.maxPromptTokens > 0
+      ? source.maxPromptTokens
+      : DEFAULT_PROMPT_TOKEN_LIMIT
   const cacheHitPercent =
     measured !== undefined &&
     measured.cacheHitTokens !== undefined &&
     measured.promptTokens > 0
       ? Math.min(100, Math.round((measured.cacheHitTokens / measured.promptTokens) * 100))
       : undefined
+  const recommendCompact =
+    percent >= CONTEXT_USAGE_WARN_PERCENT ||
+    (measured !== undefined && measured.promptTokens >= tokenLimit)
   return {
     available,
     chars,
@@ -289,6 +299,7 @@ export function contextUsageOf(usage = {}) {
     budgetChars,
     percent,
     level,
+    recommendCompact,
     tokens: estimateTokens(chars),
     ...(measured !== undefined && measured.promptTokens > 0
       ? { measuredPromptTokens: measured.promptTokens }
@@ -300,6 +311,42 @@ export function contextUsageOf(usage = {}) {
     ...(measured?.cacheMissTokens !== undefined ? { cacheMissTokens: measured.cacheMissTokens } : {}),
     ...(cacheHitPercent !== undefined ? { cacheHitPercent } : {}),
   }
+}
+
+/**
+ * 基于上游实测 `promptTokens` 自适应收紧历史字符预算：
+ * 中文/高密度 JSON 时实际 tokenizer 往往远超 `4 字符 ≈ 1 token`，
+ * 当 `measured.promptTokens > tokenLimit` 时按实际比例缩窄 `maxChars`，避免撞上硬超限。
+ *
+ * @param {{maxChars?:number,minRecentTurns?:number,maxPromptTokens?:number}} [baseBudget]
+ * @param {unknown} [measuredUsage]
+ * @param {number} [lastSentChars]
+ */
+export function budgetWithMeasuredUsage(baseBudget = HISTORY_BUDGET, measuredUsage, lastSentChars = 0) {
+  const source = baseBudget !== null && typeof baseBudget === 'object' ? baseBudget : HISTORY_BUDGET
+  const baseMax =
+    Number.isInteger(source.maxChars) && source.maxChars > 0 ? source.maxChars : HISTORY_BUDGET.maxChars
+  const minRecentTurns =
+    Number.isInteger(source.minRecentTurns) && source.minRecentTurns > 0
+      ? source.minRecentTurns
+      : HISTORY_BUDGET.minRecentTurns
+  const measured = normalizeUsageSnapshot(measuredUsage)
+  const tokenLimit =
+    Number.isInteger(source.maxPromptTokens) && source.maxPromptTokens > 0
+      ? source.maxPromptTokens
+      : DEFAULT_PROMPT_TOKEN_LIMIT
+  if (
+    measured === undefined ||
+    measured.promptTokens <= tokenLimit ||
+    typeof lastSentChars !== 'number' ||
+    !Number.isFinite(lastSentChars) ||
+    lastSentChars <= 0
+  ) {
+    return source
+  }
+  const scaled = Math.max(2000, Math.min(baseMax, Math.floor(lastSentChars * (tokenLimit / measured.promptTokens))))
+  if (scaled >= baseMax) return source
+  return { maxChars: scaled, minRecentTurns, maxPromptTokens: tokenLimit }
 }
 
 /**
