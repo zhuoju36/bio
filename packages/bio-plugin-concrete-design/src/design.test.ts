@@ -180,7 +180,7 @@ test('默认首选项（非抗震）下不应出现 γRE 折减', () => {
 
 test('边界：覆盖项 b/h 只给一个或显式 null 时，另一个回落到文档截面', () => {
   const one = emptySidecar('test-concrete-doc')
-  one.memberOverrides['1'] = { b: 0.55, h: null }
+  ;(one.memberOverrides as unknown as Record<string, { b: number | null; h: number | null }>)['1'] = { b: 0.55, h: null }
   const result = runConcreteDesign(fakeAnalysis(), one)
   const column = result.members.find((member) => member.memberId === 1)
   assert.ok(column !== undefined)
@@ -188,7 +188,7 @@ test('边界：覆盖项 b/h 只给一个或显式 null 时，另一个回落到
   assert.equal(column.h, 0.5)
 
   const cleared = emptySidecar('test-concrete-doc')
-  cleared.memberOverrides['1'] = { b: null, h: null }
+  ;(cleared.memberOverrides as unknown as Record<string, { b: number | null; h: number | null }>)['1'] = { b: null, h: null }
   const fallback = runConcreteDesign(fakeAnalysis(), cleared)
   const columnFallback = fallback.members.find((member) => member.memberId === 1)
   assert.equal(columnFallback?.b, 0.5)
