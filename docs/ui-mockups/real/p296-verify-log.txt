@@ -10,7 +10,6 @@ PASS M0 命令存在：steel.cloud
 PASS M0 命令存在：steel.export
 PASS M0 命令存在：steel.limits
 PASS M5 命令表没有 struct.run_steel_design
-PASS P308 右栏没有钢结构设计标签：属性 / 分析 / 结果 / 工作区
 PASS M0 客户端 bundle 独立下发（/plugins/.../index.js）：200
 PASS M0 客户端纯函数模块可加载：200
 PASS M1 GET /api/steel/state 200
@@ -33,8 +32,7 @@ PASS M1 恢复继承（只清 Kx）
 PASS M1 恢复后 Kx 回到首选项 1
 PASS M2 打开 steel-frame 夹具（3 根 H 型钢框架构件）
 PASS M2 真机 femrs 求解完成
-PASS M4 结果对话框显示 3 根构件
-PASS P308 右栏无钢结构标签（结果不占右栏）
+PASS M4 面板显示 3 根构件
 PASS M2 验算结果已缓存
 PASS M2 3 根构件全部进入设计站
 PASS M2 每根 7 站（端部+5 内点）× 3 = 21：21
@@ -67,7 +65,7 @@ PASS M4 构件筛选后 14 行（7 站×2 组合）
 PASS M4 状态筛选 fail = 0 行（全部通过）
 PASS M4 D/C 云图 3 条构件线
 PASS M4 导出支持 Markdown
-PASS M4 导出 CSV 文件下载：steel-design-2026-12-01T05-40-55-280Z.csv
+PASS M4 导出 CSV 文件下载：steel-design-2026-12-01T06-05-27-439Z.csv
 PASS M4 体系/限制页显示层间位移提示
 PASS M4 报告 CSV API 200
 PASS M4 CSV 含构件编号/D-C 列
@@ -105,7 +103,6 @@ PASS M5 禁用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设
 PASS M5 禁用后 /api/steel/state 503（无残留路由）
 PASS M5 禁用后基础结构 /api/struct/state 仍正常
 PASS M5 禁用后 Ribbon 无「钢结构」残留
-PASS M5 禁用后右栏无钢结构残留
 PASS M5 重新启用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"plugins":[{"id":"bio-plugin-ai","name":"AI 助手","e
 PASS M5 重新启用后 Ribbon 恢复
 PASS M5 重新启用后 sidecar 参数仍在（未污染文档）
@@ -113,7 +110,7 @@ PASS M2 无结果/无文档时给出可操作失败（不是 500）：400
 PASS M2 错误消息说明先求解/打开文档
 PASS 真机 0 pageerror
 
-合计：114/114 通过
+合计：111/111 通过
 
 PASS M0 独立 Ribbon「钢结构」存在：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构 / 工具
 PASS M0 页签顺序：视图 < 钢结构 < 工具
@@ -127,7 +124,6 @@ PASS M0 命令存在：steel.cloud
 PASS M0 命令存在：steel.export
 PASS M0 命令存在：steel.limits
 PASS M5 命令表没有 struct.run_steel_design
-PASS P308 右栏没有钢结构设计标签：属性 / 分析 / 结果 / 工作区
 PASS M0 客户端 bundle 独立下发（/plugins/.../index.js）：200
 PASS M0 客户端纯函数模块可加载：200
 PASS M1 GET /api/steel/state 200
@@ -150,8 +146,7 @@ PASS M1 恢复继承（只清 Kx）
 PASS M1 恢复后 Kx 回到首选项 1
 PASS M2 打开 steel-frame 夹具（3 根 H 型钢框架构件）
 PASS M2 真机 femrs 求解完成
-PASS M4 结果对话框显示 3 根构件
-PASS P308 右栏无钢结构标签（结果不占右栏）
+PASS M4 面板显示 3 根构件
 PASS M2 验算结果已缓存
 PASS M2 3 根构件全部进入设计站
 PASS M2 每根 7 站（端部+5 内点）× 3 = 21：21
@@ -184,7 +179,7 @@ PASS M4 构件筛选后 14 行（7 站×2 组合）
 PASS M4 状态筛选 fail = 0 行（全部通过）
 PASS M4 D/C 云图 3 条构件线
 PASS M4 导出支持 Markdown
-PASS M4 导出 CSV 文件下载：steel-design-2026-12-01T05-40-55-280Z.csv
+PASS M4 导出 CSV 文件下载：steel-design-2026-12-01T06-05-27-439Z.csv
 PASS M4 体系/限制页显示层间位移提示
 PASS M4 报告 CSV API 200
 PASS M4 CSV 含构件编号/D-C 列
@@ -222,7 +217,6 @@ PASS M5 禁用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设
 PASS M5 禁用后 /api/steel/state 503（无残留路由）
 PASS M5 禁用后基础结构 /api/struct/state 仍正常
 PASS M5 禁用后 Ribbon 无「钢结构」残留
-PASS M5 禁用后右栏无钢结构残留
 PASS M5 重新启用插件 200：{"ok":true,"profile":{"id":"struct","name":"结构设计","description":"结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件"},"plugins":[{"id":"bio-plugin-ai","name":"AI 助手","e
 PASS M5 重新启用后 Ribbon 恢复
 PASS M5 重新启用后 sidecar 参数仍在（未污染文档）

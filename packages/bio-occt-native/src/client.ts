@@ -72,6 +72,8 @@ import {
   parseBodyInfoResult,
   parseBodyQueryResult,
   parseBodyTessellationResult,
+  parseBrepBlendEdgeResult,
+  parseBrepBlendSurfaceResult,
   parseBrepFilletResult,
   parseControlNet,
   parseDisposedResult,
@@ -90,6 +92,8 @@ import type {
   NativeBodyInfo,
   NativeBodyQueryResult,
   NativeBodyTessellation,
+  NativeBrepBlendEdgeResult,
+  NativeBrepBlendSurfaceResult,
   NativeBrepFilletResult,
   NativeControlNet,
   NativeExportResult,
@@ -225,6 +229,62 @@ export interface NativeBrepFilletSpec {
   /** 全部唯一边；与前两者互斥。 */
   readonly selectAll?: boolean
   /** 结果 B-Rep 三角化的弦高（米，缺省 sidecar 的 0.01）。 */
+  readonly deflection?: number
+}
+
+/** 边混接的半径规律（P305 BlendEdge）：常量 / 两端不同 / 沿边变半径。 */
+export type NativeBlendRadiusLaw =
+  | { readonly type: 'two-radii'; readonly startRadius: number; readonly endRadius: number }
+  | {
+      readonly type: 'variable'
+      readonly points: readonly { readonly t: number; readonly radius: number }[]
+    }
+
+/**
+ * `blendBrepEdges` 参数（P305，BlendEdge）：真正的变半径/G1·G2 边混接。
+ *
+ * 与 `filletBrepEdges` 的区别是能力本身：`continuity` 映射到
+ * `BRepFilletAPI_MakeFillet::SetContinuity`（G1→C1、G2→C2，**G2 是 fillet
+ * 曲面内部 C2，不承诺到支撑面的曲率连续**）；半径可以给常量 `radius`，或
+ * 给 `radiusLaw`（两端不同 / 沿边多点变半径）。两者恰好给一个。
+ */
+export interface NativeBrepBlendEdgeSpec {
+  readonly bytes: Uint8Array | readonly number[]
+  readonly edgeIndices?: readonly number[]
+  readonly edgeSelectors?: readonly NativeEdgeSelector[]
+  readonly selectAll?: boolean
+  /** 内部连续性：G1（缺省）/ G2。C0/G3/CN 由 sidecar 明确拒绝。 */
+  readonly continuity: 'G1' | 'G2'
+  /** 常量半径（米，> 0）；与 `radiusLaw` 恰好给一个。 */
+  readonly radius?: number
+  /** 两端不同 / 沿边变半径；与 `radius` 恰好给一个。 */
+  readonly radiusLaw?: NativeBlendRadiusLaw
+  /** G1 相切判定角容差（rad，缺省 0.01）。 */
+  readonly angularTolerance?: number
+  /** 结果 B-Rep 三角化弦高（米，缺省 0.01）。 */
+  readonly deflection?: number
+}
+
+/**
+ * `blendBrepSurfaces` 参数（P305，Surface Blend）：两条开放边界边的 G0/G1
+ * 过渡面。
+ *
+ * 输入 B-Rep 必须是一个含自由边界环的壳；两条边必须是同一个自由边界环上
+ * 的**开放边界边**（相邻面恰好 1 张）。G1 时把各自支撑面的相切约束交给
+ * `BRepOffsetAPI_MakeFilling`，`g1Error` 超过阈值时 sidecar 如实失败，不会
+ * 把"接近"说成"相切"。G2 明确拒绝。
+ */
+export interface NativeBrepBlendSurfaceSpec {
+  readonly bytes: Uint8Array | readonly number[]
+  readonly edgeIndices?: readonly number[]
+  readonly edgeSelectors?: readonly NativeEdgeSelector[]
+  /** G0 / G1（G2 明确拒绝）。 */
+  readonly continuity: 'G0' | 'G1'
+  /** `shell`（缺省，与输入缝合）或 `face`（只返回混接面）。 */
+  readonly output?: 'face' | 'shell'
+  /** 边界/缝合容差（米，缺省 1e-4，(0,1]）。 */
+  readonly tolerance?: number
+  /** 结果 B-Rep 三角化弦高（米，缺省 0.01）。 */
   readonly deflection?: number
 }
 
@@ -1085,6 +1145,60 @@ export class NativeOcctSidecar {
   }
 
   /**
+   * 边混接（P305，BlendEdge）：变半径/两端不同/G1·G2 的真实边圆角。
+   *
+   * 与 `filletBrepEdges` 走同一个 OCCT 算法，但调用 `SetContinuity` 与变半径
+   * 重载。失败（闭合边给两端半径、G2 不可行、半径过大）以 sidecar 可操作
+   * 原文抛出；结果快照可直接写回 `polysurface`（一条 undo）。
+   */
+  async blendBrepEdges(
+    sessionId: string,
+    spec: NativeBrepBlendEdgeSpec,
+  ): Promise<NativeBrepBlendEdgeResult> {
+    const params = assertBrepBlendEdgeSpec(spec)
+    params['sessionId'] = assertId(sessionId, 'sessionId')
+    return this.#enqueue(async () => {
+      const handshake = this.#handshake
+      if (handshake?.capabilities.blendBrepEdges !== true) {
+        throw new NativeOcctSidecarError(
+          'sidecar-capability-missing',
+          '该 sidecar 构建未声明 blendBrepEdges 能力（旧 binary）；' +
+            '请按 native/occt-sidecar/README.md 重新构建 sidecar。',
+        )
+      }
+      const result = await this.#send('blendBrepEdges', params, this.#options.timeoutMs)
+      return parseBrepBlendEdgeResult(result, this.#maxTriangles())
+    })
+  }
+
+  /**
+   * 面混接（P305，Surface Blend）：两条开放边界边之间的 G0/G1 过渡面。
+   *
+   * 真正调用 `BRepOffsetAPI_MakeFilling`；`output="shell"` 时与输入形状缝合，
+   * 闭合则提升为 solid。G1 相切超阈值时抛 sidecar 原文（含实测法向角误差），
+   * 不会返回"名义 G1"的面。
+   */
+  async blendBrepSurfaces(
+    sessionId: string,
+    spec: NativeBrepBlendSurfaceSpec,
+  ): Promise<NativeBrepBlendSurfaceResult> {
+    const params = assertBrepBlendSurfaceSpec(spec)
+    params['sessionId'] = assertId(sessionId, 'sessionId')
+    return this.#enqueue(async () => {
+      const handshake = this.#handshake
+      if (handshake?.capabilities.blendBrepSurfaces !== true) {
+        throw new NativeOcctSidecarError(
+          'sidecar-capability-missing',
+          '该 sidecar 构建未声明 blendBrepSurfaces 能力（旧 binary）；' +
+            '请按 native/occt-sidecar/README.md 重新构建 sidecar。',
+        )
+      }
+      const result = await this.#send('blendBrepSurfaces', params, this.#options.timeoutMs)
+      return parseBrepBlendSurfaceResult(result, this.#maxTriangles())
+    })
+  }
+
+  /**
    * 曲线网建面（P274 NetworkSrf）：2–4 条曲线 → 一张 B 样条面。
    *
    * 3/4 条曲线首先在 sidecar 里按端点接成**单闭环**（容差 `tolerance`），再用
@@ -1586,6 +1700,212 @@ function assertBrepFilletSpec(spec: NativeBrepFilletSpec): Record<string, unknow
   }
   if (spec.deflection !== undefined) params['deflection'] = assertDeflection(spec.deflection)
   return params
+}
+
+/**
+ * 校验 `blendBrepEdges` 输入并压成协议参数（P305）。
+ *
+ * 复用 FilletEdge 的字节/选择器规则；半径规律在客户端只判"形状/范围"，
+ * 闭合边不能用两端不同半径、G2 是否可行由 sidecar 的 OCCT 判定。
+ */
+function assertBrepBlendEdgeSpec(spec: NativeBrepBlendEdgeSpec): Record<string, unknown> {
+  const bytes = spec.bytes instanceof Uint8Array ? spec.bytes : Uint8Array.from(spec.bytes)
+  if (bytes.length === 0) {
+    throwInvalid('blendBrepEdges 需要非空 BRep 字节（OCCT BREP 文本）。')
+  }
+  if (bytes.length > NATIVE_BODY_IMPORT_MAX_BYTES) {
+    throw new NativeOcctSidecarError(
+      'sidecar-limit-exceeded',
+      `BRep 字节 ${bytes.length} B 超过导入上限 ${NATIVE_BODY_IMPORT_MAX_BYTES} B；` +
+        '请先简化/分割形状。',
+    )
+  }
+  const continuity = spec.continuity
+  if (continuity !== 'G1' && continuity !== 'G2') {
+    throwInvalid(`continuity 必须是 G1/G2（收到 ${String(continuity)}）。`)
+  }
+  const hasRadius = spec.radius !== undefined
+  const hasLaw = spec.radiusLaw !== undefined
+  if (hasRadius === hasLaw) {
+    throwInvalid('blendBrepEdges 的 radius（常量）与 radiusLaw（两端不同/变半径）必须恰好给一个。')
+  }
+  const params: Record<string, unknown> = {
+    bytesBase64: Buffer.from(bytes).toString('base64'),
+    continuity,
+  }
+  if (hasRadius) {
+    const radius = spec.radius
+    if (typeof radius !== 'number' || !Number.isFinite(radius) || radius <= 0) {
+      throwInvalid(`radius 必须是正有限数（收到 ${String(radius)}）。`)
+    }
+    if (radius > 1.0e3) throwInvalid(`radius 过大（${String(radius)} m > 1000 m）；请检查单位。`)
+    params['radius'] = radius
+  } else {
+    const law = spec.radiusLaw
+    if (law?.type === 'two-radii') {
+      if (
+        typeof law.startRadius !== 'number' ||
+        !Number.isFinite(law.startRadius) ||
+        law.startRadius <= 0 ||
+        typeof law.endRadius !== 'number' ||
+        !Number.isFinite(law.endRadius) ||
+        law.endRadius <= 0
+      ) {
+        throwInvalid('radiusLaw 的 startRadius/endRadius 必须是正有限数（米）。')
+      }
+      params['radiusLaw'] = {
+        type: 'two-radii',
+        startRadius: law.startRadius,
+        endRadius: law.endRadius,
+      }
+    } else if (law?.type === 'variable') {
+      if (!Array.isArray(law.points) || law.points.length < 2) {
+        throwInvalid('radiusLaw.points 至少需要 2 个 {t, radius}。')
+      }
+      const points: { t: number; radius: number }[] = []
+      for (let index = 0; index < law.points.length; index += 1) {
+        const point = law.points[index]
+        if (
+          point === undefined ||
+          typeof point.t !== 'number' ||
+          !Number.isFinite(point.t) ||
+          point.t < 0 ||
+          point.t > 1 ||
+          typeof point.radius !== 'number' ||
+          !Number.isFinite(point.radius) ||
+          point.radius <= 0
+        ) {
+          throwInvalid(`radiusLaw.points[${index}] 必须是 {t∈[0,1], radius>0}。`)
+        }
+        points.push({ t: point.t, radius: point.radius })
+      }
+      params['radiusLaw'] = { type: 'variable', points }
+    } else {
+      throwInvalid('radiusLaw.type 只支持 two-radii / variable。')
+    }
+  }
+  appendEdgeSelection(params, spec, 'blendBrepEdges')
+  if (spec.angularTolerance !== undefined) {
+    const tolerance = spec.angularTolerance
+    if (typeof tolerance !== 'number' || !Number.isFinite(tolerance) || tolerance <= 0 || tolerance > 1) {
+      throwInvalid('angularTolerance 必须在 (0, 1] rad 内。')
+    }
+    params['angularTolerance'] = tolerance
+  }
+  if (spec.deflection !== undefined) params['deflection'] = assertDeflection(spec.deflection)
+  return params
+}
+
+/** 校验 `blendBrepSurfaces` 输入并压成协议参数（P305）。 */
+function assertBrepBlendSurfaceSpec(spec: NativeBrepBlendSurfaceSpec): Record<string, unknown> {
+  const bytes = spec.bytes instanceof Uint8Array ? spec.bytes : Uint8Array.from(spec.bytes)
+  if (bytes.length === 0) {
+    throwInvalid('blendBrepSurfaces 需要非空 BRep 字节（OCCT BREP 文本）。')
+  }
+  if (bytes.length > NATIVE_BODY_IMPORT_MAX_BYTES) {
+    throw new NativeOcctSidecarError(
+      'sidecar-limit-exceeded',
+      `BRep 字节 ${bytes.length} B 超过导入上限 ${NATIVE_BODY_IMPORT_MAX_BYTES} B；` +
+        '请先简化/分割形状。',
+    )
+  }
+  if (spec.continuity !== 'G0' && spec.continuity !== 'G1') {
+    throwInvalid(`continuity 必须是 G0/G1（收到 ${String(spec.continuity)}）；G2 明确不支持。`)
+  }
+  const output = spec.output ?? 'shell'
+  if (output !== 'face' && output !== 'shell') {
+    throwInvalid(`output 必须是 face/shell（收到 ${String(output)}）。`)
+  }
+  const params: Record<string, unknown> = {
+    bytesBase64: Buffer.from(bytes).toString('base64'),
+    continuity: spec.continuity,
+    output,
+  }
+  appendEdgeSelection(params, spec, 'blendBrepSurfaces')
+  if (spec.tolerance !== undefined) {
+    const tolerance = spec.tolerance
+    if (typeof tolerance !== 'number' || !Number.isFinite(tolerance) || tolerance <= 0 || tolerance > 1) {
+      throwInvalid('tolerance 必须在 (0, 1] 米内。')
+    }
+    params['tolerance'] = tolerance
+  }
+  if (spec.deflection !== undefined) params['deflection'] = assertDeflection(spec.deflection)
+  return params
+}
+
+/**
+ * 把 edgeIndices / edgeSelectors / selectAll 压进协议参数（恰好一个），
+ * 并做客户端能判的重复/范围/坐标校验。
+ */
+function appendEdgeSelection(
+  params: Record<string, unknown>,
+  spec: {
+    readonly edgeIndices?: readonly number[]
+    readonly edgeSelectors?: readonly NativeEdgeSelector[]
+    readonly selectAll?: boolean
+  },
+  label: string,
+): void {
+  const hasEdges = spec.edgeIndices !== undefined && spec.edgeIndices.length > 0
+  const hasSelectors = spec.edgeSelectors !== undefined && spec.edgeSelectors.length > 0
+  const selectAll = spec.selectAll === true
+  if ((hasEdges ? 1 : 0) + (hasSelectors ? 1 : 0) + (selectAll ? 1 : 0) !== 1) {
+    throwInvalid(
+      `${label} 需要 edgeIndices（非空）、edgeSelectors（非空）或 selectAll=true，三者恰好给一个。`,
+    )
+  }
+  if (hasEdges) {
+    const edgeIndices = spec.edgeIndices ?? []
+    const seen = new Set<number>()
+    for (let index = 0; index < edgeIndices.length; index += 1) {
+      const value = edgeIndices[index]
+      if (value === undefined || !Number.isInteger(value) || value < 0) {
+        throwInvalid(`edgeIndices[${index}] 必须是 >= 0 的整数（收到 ${String(value)}）。`)
+      }
+      if (seen.has(value)) {
+        throwInvalid(`edgeIndices[${index}]=${value} 重复；同一条边只能选一次。`)
+      }
+      seen.add(value)
+    }
+    params['edgeIndices'] = [...edgeIndices]
+  } else if (hasSelectors) {
+    const selectors = spec.edgeSelectors ?? []
+    const serialized: { points: number[][]; tolerance?: number }[] = []
+    for (let index = 0; index < selectors.length; index += 1) {
+      const selector = selectors[index]
+      if (selector === undefined || !Array.isArray(selector.points) || selector.points.length < 2) {
+        throwInvalid(`edgeSelectors[${index}].points 至少需要 2 个 Vec3。`)
+      }
+      const points: number[][] = []
+      for (let pointIndex = 0; pointIndex < selector.points.length; pointIndex += 1) {
+        const point = selector.points[pointIndex]
+        if (
+          point === undefined ||
+          point.length !== 3 ||
+          !point.every((value: number) => typeof value === 'number' && Number.isFinite(value))
+        ) {
+          throwInvalid(`edgeSelectors[${index}].points[${pointIndex}] 必须是 3 个有限数。`)
+        }
+        points.push([point[0], point[1], point[2]])
+      }
+      if (selector.tolerance !== undefined) {
+        if (
+          typeof selector.tolerance !== 'number' ||
+          !Number.isFinite(selector.tolerance) ||
+          selector.tolerance <= 0 ||
+          selector.tolerance > 1
+        ) {
+          throwInvalid(`edgeSelectors[${index}].tolerance 必须在 (0, 1] 米内。`)
+        }
+        serialized.push({ points, tolerance: selector.tolerance })
+      } else {
+        serialized.push({ points })
+      }
+    }
+    params['edgeSelectors'] = serialized
+  } else {
+    params['selectAll'] = true
+  }
 }
 
 /**
