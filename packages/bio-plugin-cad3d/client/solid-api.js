@@ -29,6 +29,7 @@ export const SOLID_ENDPOINTS = Object.freeze({
   status: '/api/solid/status',
   create: '/api/solid/create',
   boolean: '/api/solid/boolean',
+  transform: '/api/solid/transform',
   tessellate: '/api/solid/tessellate',
   dispose: '/api/solid/dispose',
   importStep: '/api/solid/import',

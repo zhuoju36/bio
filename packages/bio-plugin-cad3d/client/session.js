@@ -69,6 +69,8 @@ export function createSolidSession(options = {}) {
       : (path, init) => globalThis.fetch(path, init)
   const notify = typeof options.notify === 'function' ? options.notify : () => {}
   const listeners = new Set()
+  /** 树/视口里被眼睛关闭的体；只影响显示与拾取，不 dispose 内核几何。 */
+  const hiddenBodyIds = new Set()
 
   const state = {
     kernel: initialKernel(),
@@ -88,7 +90,10 @@ export function createSolidSession(options = {}) {
     const selectedBodyIds = [...state.selectedBodyIds]
     return {
       kernel: state.kernel,
-      bodies: state.bodies.map((body) => ({ ...body })),
+      bodies: state.bodies.map((body) => ({
+        ...body,
+        visible: !hiddenBodyIds.has(bodyKey(body.bodyId)),
+      })),
       busy: state.busy,
       lastError: state.lastError,
       selectedBodyIds,
@@ -247,9 +252,86 @@ export function createSolidSession(options = {}) {
 
   function removeBody(bodyId) {
     const key = bodyKey(bodyId)
+    hiddenBodyIds.delete(key)
     state.bodies = state.bodies.filter((item) => bodyKey(item.bodyId) !== key)
     pruneSelection()
     emit()
+  }
+
+  /**
+   * 显示/隐藏一个体（树里的眼睛）。只改客户端显示状态：内核几何还在，
+   * 隐藏的体不画、不可拾取，但 status 的体数仍是真实值。
+   */
+  function setBodyVisible(bodyId, visible) {
+    const body = findBody(bodyId)
+    if (body === undefined) return fail(`未找到三维体 ${String(bodyId)}。`, 'solid-body-not-found')
+    const key = bodyKey(body.bodyId)
+    if (visible === true) hiddenBodyIds.delete(key)
+    else hiddenBodyIds.add(key)
+    emit()
+    return { ok: true, bodyId: body.bodyId, visible: visible === true }
+  }
+
+  /**
+   * 释放一个体（删除）：`POST /api/solid/dispose`，成功后从本地画布移除。
+   * 删除是内核操作，不是客户端隐藏；失败时保留体并透出服务端原文。
+   */
+  async function disposeBody(bodyId) {
+    if (state.busy) return fail('正在执行其它三维操作。', 'solid-busy')
+    if (state.kernel.ready !== true) return fail(state.kernel.message, 'solid-kernel-not-ready')
+    const body = findBody(bodyId)
+    if (body === undefined) return fail(`未找到三维体 ${String(bodyId)}。`, 'solid-body-not-found')
+    state.busy = true
+    emit()
+    try {
+      const disposed = await requestJson(SOLID_ENDPOINTS.dispose, { bodyId: body.bodyId })
+      if (!disposed.ok) return failFrom(disposed)
+      removeBody(body.bodyId)
+      void refreshStatus()
+      state.lastError = null
+      return { ok: true, bodyId: body.bodyId }
+    } finally {
+      state.busy = false
+      emit()
+    }
+  }
+
+  /**
+   * 变换一个体（`POST /api/solid/transform`）：内核就地替换几何、bodyId 不变。
+   * 变换后必须重新 tessellate，否则视口还画着旧网格（“数值变了画面没变”）。
+   *
+   * @param {string|number} bodyId
+   * @param {{translate?:number[], rotate?:{axis:number[],angle:number,center?:number[]}, scale?:number}} spec
+   */
+  async function transformBody(bodyId, spec) {
+    if (state.busy) return fail('正在执行其它三维操作。', 'solid-busy')
+    if (state.kernel.ready !== true) return fail(state.kernel.message, 'solid-kernel-not-ready')
+    const body = findBody(bodyId)
+    if (body === undefined) return fail(`未找到三维体 ${String(bodyId)}。`, 'solid-body-not-found')
+    if (!isRecord(spec)) return fail('变换需要参数对象。', 'solid-invalid-parameter')
+    const payload = { bodyId: body.bodyId }
+    if (Array.isArray(spec.translate)) payload.translate = spec.translate
+    if (isRecord(spec.rotate)) payload.rotate = spec.rotate
+    if (typeof spec.scale === 'number') payload.scale = spec.scale
+    if (payload.translate === undefined && payload.rotate === undefined && payload.scale === undefined) {
+      return fail('变换至少需要 translate / rotate / scale 之一。', 'solid-invalid-parameter')
+    }
+    state.busy = true
+    emit()
+    try {
+      const transformed = await requestJson(SOLID_ENDPOINTS.transform, payload)
+      if (!transformed.ok) return failFrom(transformed)
+      const tessellated = await tessellateInto(body.bodyId, {
+        mass: transformed.payload.mass,
+      })
+      if (!tessellated.ok) return tessellated
+      void refreshStatus()
+      state.lastError = null
+      return { ok: true, bodyId: body.bodyId }
+    } finally {
+      state.busy = false
+      emit()
+    }
   }
 
   /**
@@ -460,6 +542,7 @@ export function createSolidSession(options = {}) {
         if (!disposed.ok) problems.push(disposed.message)
       }
       const cleared = state.bodies.length
+      hiddenBodyIds.clear()
       state.bodies = []
       state.selectedBodyIds = []
       state.selectedFaceIds = []
@@ -602,6 +685,9 @@ export function createSolidSession(options = {}) {
     syncExistingBodies,
     create,
     deleteAll,
+    disposeBody,
+    transformBody,
+    setBodyVisible,
     importStep,
     exportStep,
     selectBody,

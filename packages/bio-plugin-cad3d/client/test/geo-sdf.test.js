@@ -439,3 +439,25 @@ test('会话：无预览时转网格会先补一次预览；文档未加载/无�
   assert.equal(blocked.ok, false)
   assert.match(blocked.message, /文档尚未加载/)
 })
+
+test('P312：SDF 树的眼睛只改 visible，选中/预览不被删除', async () => {
+  const session = createGeoSdfSession({
+    fetchImpl: async () => {
+      throw new Error('可见性测试不应发请求')
+    },
+  })
+  const created = session.addPrimitive('sphere', { r: 1 })
+  assert.equal(created.ok, true)
+  const id = created.id
+  assert.equal(session.getState().objects[0].visible, true)
+
+  const hidden = session.setVisible(id, false)
+  assert.deepEqual(hidden, { ok: true, id, visible: false })
+  assert.equal(session.getState().objects[0].visible, false)
+  assert.equal(session.getState().objects.length, 1, '隐藏不是删除')
+  assert.equal(session.getState().selectedId, id, '隐藏不改变选中')
+  assert.equal(session.setVisible('missing', false).ok, false)
+
+  session.setVisible(id, true)
+  assert.equal(session.getState().objects[0].visible, true)
+})
