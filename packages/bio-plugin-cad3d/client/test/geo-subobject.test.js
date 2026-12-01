@@ -13,6 +13,9 @@ import {
   MESH_FACE_SUB_SELECTION,
   MESH_SUB_MODES,
   MESH_VERTEX_SUB_SELECTION,
+  POLY_EDGE_SUB_SELECTION,
+  POLY_FACE_SUB_SELECTION,
+  SUB_SELECTION_OBJECT_KINDS,
   collectMeshEditTarget,
   createSubSelection,
   formatSubSelectionState,
@@ -23,6 +26,7 @@ import {
   sameSubSelection,
   subSelectionKey,
   subSelectionLabel,
+  subSelectionObjectKinds,
 } from '../geo-subobject.js'
 
 /** 两个三角形（0–1–2、2–1–3）的扁平坐标。 */
@@ -30,6 +34,34 @@ const POSITIONS = new Float32Array([
   0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0,
 ])
 const INDICES = new Uint32Array([0, 1, 2, 2, 1, 3])
+
+test('P310 子对象 kind → 允许的对象 kind：poly-* 只住多重曲面，mesh-* 只住网格', () => {
+  assert.equal(SUB_SELECTION_OBJECT_KINDS[POLY_FACE_SUB_SELECTION], 'polysurface')
+  assert.equal(SUB_SELECTION_OBJECT_KINDS[POLY_EDGE_SUB_SELECTION], 'polysurface')
+  assert.equal(SUB_SELECTION_OBJECT_KINDS[MESH_FACE_SUB_SELECTION], 'mesh')
+  // 面/边两档的 poly-* 都是同一个对象 kind（Split 面/边共用一份选择计划）。
+  assert.deepEqual(
+    subSelectionObjectKinds([POLY_FACE_SUB_SELECTION, POLY_EDGE_SUB_SELECTION], 'face'),
+    ['polysurface'],
+  )
+  assert.deepEqual(
+    subSelectionObjectKinds([POLY_FACE_SUB_SELECTION, POLY_EDGE_SUB_SELECTION], 'edge'),
+    ['polysurface'],
+  )
+  // 档位不同就只算这一档：面档不会把 mesh-edge 当成允许对象。
+  assert.deepEqual(subSelectionObjectKinds([MESH_FACE_SUB_SELECTION], 'face'), ['mesh'])
+  assert.deepEqual(subSelectionObjectKinds([MESH_EDGE_SUB_SELECTION], 'edge'), ['mesh'])
+  assert.deepEqual(subSelectionObjectKinds([MESH_FACE_SUB_SELECTION], 'edge'), [])
+  // 不给档位 = 这些 kind 涉及的全部对象 kind（去重、保持首次出现顺序）。
+  assert.deepEqual(
+    subSelectionObjectKinds([MESH_FACE_SUB_SELECTION, POLY_FACE_SUB_SELECTION]),
+    ['mesh', 'polysurface'],
+  )
+  // 空/非法输入 = 不过滤（命令层据此保持对象级“最近者优先”）。
+  assert.deepEqual(subSelectionObjectKinds(null), [])
+  assert.deepEqual(subSelectionObjectKinds([], 'face'), [])
+  assert.deepEqual(subSelectionObjectKinds(['unknown-kind'], 'face'), [])
+})
 
 test('meshFaceFromTriangle：无映射表回落三角形序号，有映射表用面号', () => {
   assert.deepEqual(meshFaceFromTriangle(undefined, 0), { faceIndex: 0, mapped: false })

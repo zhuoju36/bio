@@ -3712,6 +3712,65 @@ export function pickByPriority(hits) {
   return best === null ? null : best.hit
 }
 
+/** 命中 → 视口对外形状（`point` 等额外字段不往外带，只给调用方判断用的三件套）。 */
+function compactHit(hit) {
+  return {
+    id: hit.id,
+    kind: hit.kind,
+    distance: Number.isFinite(hit.distance) ? hit.distance : Number.POSITIVE_INFINITY,
+  }
+}
+
+/** 锁定命中只作为“底下再没有可选项”时的提示来源，带 `locked:true` 交回命令层。 */
+function lockedFallback(hit) {
+  return hit === null || hit === undefined ? null : { ...compactHit(hit), locked: true }
+}
+
+/**
+ * 按允许的对象 kind 过滤命中（P310 子对象穿透拾取）。
+ *
+ * `hits` 必须按射线距离**由近到远**排列（视口直接传 Raycaster 的交点顺序）。
+ * 不允许的 kind 直接跳过、继续看下一个命中，而不是让“最近但用不了”的对象
+ * 终止这次拾取——这正是子对象命令（Split / Untrim 面等只接受 `poly-face` /
+ * `poly-edge`）被 `offset-surface` / `shell-surface` 引用者盖住时，还能点到
+ * 底下多重曲面的原因。
+ *
+ * 口径：
+ *  - `kinds` 为空（或全是空串）= **无过滤**，退回既有优先级语义
+ *    （点 > 线/曲线 > 面 > 网格），与 `pickByPriority` 逐像素一致；
+ *  - 有过滤：允许集合内按距离近者优先（这些对象本来就同级，不存在“点压线”）；
+ *  - 锁定对象不可选：先跳过它继续往下找；只有底下再没有可选命中时才回退成
+ *    带 `locked:true` 的命中，让命令层给出“图层已锁定”提示（与无过滤一致）；
+ *  - 隐藏对象不会出现在 `hits` 里（视口不进拾取层），这里不再判可见性。
+ *
+ * @param {Array<{id?:string, kind?:string, distance?:number, locked?:boolean}>} hits
+ * @param {string[]|null|undefined} [kinds] 允许的对象 kind
+ * @returns {{id:string, kind:string, distance:number, locked?:boolean}|null}
+ */
+export function pickAllowedKinds(hits, kinds) {
+  const list = Array.isArray(hits) ? hits : []
+  const allowed = Array.isArray(kinds)
+    ? [...new Set(kinds.filter((kind) => typeof kind === 'string' && kind !== ''))]
+    : []
+  if (allowed.length === 0) {
+    // 默认语义：未锁定按优先级赢；鼠标底下只有锁定对象时才回退给锁定命中。
+    const unlocked = pickByPriority(list.filter((hit) => isRecord(hit) && hit.locked !== true))
+    if (unlocked !== null) return unlocked
+    return lockedFallback(pickByPriority(list.filter((hit) => isRecord(hit) && hit.locked === true)))
+  }
+  let lockedHit = null
+  for (const hit of list) {
+    if (!isRecord(hit) || typeof hit.id !== 'string' || hit.id === '') continue
+    if (!allowed.includes(hit.kind)) continue
+    if (hit.locked === true) {
+      if (lockedHit === null) lockedHit = hit
+      continue
+    }
+    return compactHit(hit)
+  }
+  return lockedFallback(lockedHit)
+}
+
 /* ── 显示格式 ───────────────────────────────────────────────── */
 
 /** 固定小数位（默认 3 位，米制工程习惯），并消掉 `-0.000`。 */
