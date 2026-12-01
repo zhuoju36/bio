@@ -823,6 +823,8 @@ function openDxfTool(deps: CadToolDeps & { readonly files: CadFiles }): ToolDesc
         const record = store.create({
           name: args.name ?? args.path,
           layers: document.layers,
+          // P325：图层颜色是图纸数据，无头打开也不能丢（save_dxf 会写回）。
+          layerColors: document.layerColors,
           entities: document.entities().map(toEntityInput),
         })
         return {
@@ -866,7 +868,11 @@ function saveDxfTool(deps: CadToolDeps & { readonly files: CadFiles }): ToolDesc
       const { files, store } = deps
       return (async () => {
         const record = store.require(args.drawingId)
-        const bytes = await files.save({ layers: record.layers, entities: record.entities })
+        const bytes = await files.save({
+          layers: record.layers,
+          layerColors: record.layerColors,
+          entities: record.entities,
+        })
         await files.write(args.path, bytes)
         return {
           path: args.path,

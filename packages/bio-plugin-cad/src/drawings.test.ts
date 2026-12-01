@@ -121,3 +121,26 @@ test('包围盒对圆按半径外扩，对文字等无几何图元返回 null', 
     null,
   )
 })
+
+test('图层颜色随图纸保存，指向不存在图层的条目被丢弃（P325）', () => {
+  const store = new DrawingStore()
+  const record = store.create({
+    // 只声明「梁」，颜色却给了「柱」与「梁」两条
+    layers: ['梁'],
+    layerColors: [
+      { name: '梁', rgb: '#FF0000', aci: 1 },
+      { name: '柱', rgb: '#00ff00' },
+    ],
+    entities: [{ kind: 'line', layer: '梁', points: [0, 0, 1, 0] }],
+  })
+  // 图层表会补 "0" 与图元实际用到的层，颜色不因此凭空增加
+  assert.deepEqual(record.layers, ['0', '梁'])
+  assert.deepEqual(record.layerColors, [{ name: '梁', rgb: '#ff0000', aci: 1 }])
+  assert.deepEqual(store.get(record.id)?.layerColors, record.layerColors, '视图也带颜色')
+})
+
+test('没有颜色的图纸 layerColors 为空（旧调用方兼容）', () => {
+  const store = new DrawingStore()
+  const record = store.create({ entities: [{ kind: 'line', layer: '0', points: [0, 0, 1, 0] }] })
+  assert.deepEqual(record.layerColors, [])
+})

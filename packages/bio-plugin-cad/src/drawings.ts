@@ -18,6 +18,7 @@
 import type {
   DraftBBox,
   DraftGeometryEntity,
+  DraftLayerColor,
   DraftPiece,
   DraftSplit,
   EntityKind,
@@ -38,6 +39,8 @@ export interface DrawingInput {
   readonly name?: string
   /** 图层表。省略时由图元图层推断（并保证含 `0`）。 */
   readonly layers?: readonly string[]
+  /** 图层颜色（P325，可选）；缺省 = 全部用默认色板。 */
+  readonly layerColors?: readonly DraftLayerColor[]
   readonly entities?: readonly DrawingEntityInput[]
 }
 
@@ -46,6 +49,11 @@ export interface DrawingRecord {
   readonly id: string
   readonly name: string
   readonly layers: readonly string[]
+  /**
+   * 图层颜色（P325）。打开 DXF 时从图层表读入，保存时原样写回——
+   * 无头图纸也要"打开 → 存回"不丢颜色。
+   */
+  readonly layerColors: readonly DraftLayerColor[]
   /**
    * 图元，**只读视图**。
    *
@@ -86,6 +94,7 @@ interface MutableDrawing {
   id: string
   name: string
   layers: string[]
+  layerColors: DraftLayerColor[]
   entities: DraftGeometryEntity[]
   version: number
   /** 下一个可分配的图元 id。只增不减，因此不会与既有 id 冲突。 */
@@ -176,6 +185,8 @@ export class DrawingStore {
       id: `d${++this.#sequence}`,
       name: input.name ?? `图纸 ${this.#sequence}`,
       layers: [],
+      // 只保留指向本图纸图层表的名字：颜色条目指向不存在的图层没有意义。
+      layerColors: [],
       entities: [],
       version: 1,
       nextId: 1,
@@ -191,6 +202,14 @@ export class DrawingStore {
       })
     }
     record.layers = collectLayers(input.layers, record.entities)
+    // P325：颜色按图层名对齐（名字不在图层表里的条目丢弃，不新增图层）。
+    record.layerColors = (input.layerColors ?? [])
+      .filter((color) => record.layers.includes(color.name))
+      .map((color) => ({
+        name: color.name,
+        rgb: color.rgb.toLowerCase(),
+        ...(color.aci === undefined ? {} : { aci: color.aci }),
+      }))
     this.#drawings.set(record.id, record)
     return this.#view(record)
   }
@@ -313,6 +332,7 @@ export class DrawingStore {
       id: record.id,
       name: record.name,
       layers: record.layers,
+      layerColors: record.layerColors,
       entities: record.entities,
       bbox: computeBBox(record.entities),
       version: record.version,

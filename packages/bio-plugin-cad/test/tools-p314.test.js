@@ -70,6 +70,16 @@ function fakeViewport() {
       layer.visible = visible
       return { ok: true, message: `图层「${name}」已${visible ? '显示' : '隐藏'}` }
     },
+    setLayerColor(name, color) {
+      calls.push(`setLayerColor:${name}=${color}`)
+      const layer = state.layers.find((item) => item.name === name)
+      if (layer === undefined) return { ok: false, message: `图层「${name}」不存在` }
+      if (!/^#[0-9a-fA-F]{6}$/.test(color)) {
+        return { ok: false, message: '图层颜色需要 #rrggbb 格式' }
+      }
+      layer.color = color.toLowerCase()
+      return { ok: true, message: `图层「${name}」颜色：${color.toLowerCase()}` }
+    },
     setSnapOption(key, value) {
       calls.push(`snap:${key}=${value}`)
       return { ok: true, message: `捕捉项 ${key} 已${value ? '打开' : '关闭'}` }
@@ -217,6 +227,22 @@ test('图层：读、建、改当前层、改选中层、可见性', async () =>
 
   const hidden = await ok(bridge, 'cad.set_layer_visibility', { layer: '标注', visible: false })
   assert.match(hidden.content[0].text, /隐藏/)
+})
+
+test('图层颜色：cad.set_layer_color 写文档，cad.layers 读回（P325）', async () => {
+  const { bridge, viewport } = bridgeOver()
+  const colored = await ok(bridge, 'cad.set_layer_color', { layer: '梁', color: '#FF0000' })
+  assert.match(colored.content[0].text, /#ff0000/, '结果里给规范化的颜色')
+  assert.equal(viewport.calls.includes('setLayerColor:梁=#FF0000'), true)
+
+  const read = await ok(bridge, 'cad.layers')
+  const beam = read.value.layers.find((layer) => layer.name === '梁')
+  assert.equal(beam.color, '#ff0000', 'cad.layers 应带图层颜色')
+
+  // 颜色格式不对 → 工具失败并给可操作原因（不是静默忽略）
+  const failed = await bridge.call('cad.set_layer_color', { layer: '梁', color: 'red' })
+  assert.equal(failed.ok, false)
+  assert.match(String(failed.error ?? ''), /#rrggbb/)
 })
 
 test('标注：AI 创建的线性标注是真实 DIMENSION（dimType/定义点/文字）', async () => {
