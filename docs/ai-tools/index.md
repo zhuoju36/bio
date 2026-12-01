@@ -18,12 +18,12 @@
 | [编组与施工阶段：显式集合、按组赋值与只激活构件](groups-stages.md) | 编组是显式集合（构件 id、连接 id、节点坐标引用）；施工阶段按组展开时只激活构件，含连接/节点引用的组会被拒绝。AI 能增改删编组、按组赋值与编辑阶段。 | 13 |
 | [导入导出与项目文件：新建/保存/打开、DXF、CSV 与单位](import-export.md) | 新建/打开/保存项目与 CSV 导出有 AI 工具；DXF 导入导出目前走工作台或 HTTP 端点。写盘类操作不可撤销，必须用户确认。 | 8 |
 | [错误与排障：常见拒绝、错误码与下一步](errors-troubleshooting.md) | 工具失败是**领域结果**，不是异常：读 `{ ok:false, error, issues }` 修正后重试；同一个坏调用不要重复三次。 | 15 |
-| [三维 CAD 几何：文档对象、曲线、曲面、多重曲面、块与 3dm/DXF 交换](cad-geometry.md) | 先 `cad.get_state` 读当前文档，再按“点/曲线 → 曲面 → 多重曲面/块”推进；创建/编辑都记**一条 undo**，失败零写入；native-only 能力未握手时原文拒绝，不伪造。 | 71 |
+| [三维 CAD 几何：文档对象、曲线、曲面、多重曲面、块与 3dm/DXF 交换](cad-geometry.md) | 先 `cad.get_state` 读当前文档，再按“点/曲线 → 曲面 → 多重曲面/块”推进；创建/编辑都记**一条 undo**，失败零写入；native-only 能力未握手时原文拒绝，不伪造。 | 73 |
 | [三维网格：编辑、布尔/切割/修剪/合并、边线与只读分析](cad-mesh.md) | 网格操作的目标是**文档网格 id**（`ms-*`，见 `cad.list_objects`），不是 B-rep 的 `bodyId`；每个写工具只改一次文档 = 一条 undo，失败零写入，内核原因原文返回。 | 25 |
 | [SDF 客户端树：建基元、组合、变换、分辨率、预览与转网格](cad-sdf.md) | SDF 树只在**当前页面会话**里：不进几何文档 schema、没有 undo、刷新即丢；只有 `cad.sdf_to_mesh` 会把结果写成文档网格（一条 undo）。转出的是 Dual Contouring 近似网格，不是 B-rep 实体。 | 15 |
 | [钢结构设计：首选项、设计组、构件覆盖项与查结果](steel-design.md) | 钢结构设计插件（`bio-plugin-steel-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「钢结构 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
 
-## 工具 → 主题（190 个）
+## 工具 → 主题（192 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -146,9 +146,11 @@
 | `cad.offset_surface` | reversible | 沿法向把 1 个曲面或多重曲面偏移 distance，写成 offset-surface 文档对象（source/distance 历史）；正距离沿源法向、负距离反向，不能为… | [cad-geometry](cad-geometry.md) |
 | `cad.shell_surface` | reversible | 把 1 个面/壳（或多重曲面）按壁厚加厚成实体，写成 shell-surface 文档对象（source/thickness 历史）；thickness 必须 > 0 | [cad-geometry](cad-geometry.md) |
 | `cad.network_surface` | reversible | 用 2–4 条开放曲线建 B 样条面，写成 polysurface 文档对象：2 条按截面放样、3–4 条按闭环 Coons 填充（native sidecar 的 Geom… | [cad-geometry](cad-geometry.md) |
+| `cad.match_surface` | reversible | 把 1 个非有理 NURBS 控制网面（sourceId）的边界按 G0/G1/G2 精确匹配到另一个 NURBS 面（targetId）的边界 | [cad-geometry](cad-geometry.md) |
 | `cad.fillet_polysurface_edges` | reversible | 对 1 个多重曲面选中的边倒圆角：edgeIndices 是 0 基边号（见 cad.get_polysurface），radius 单位米、必须 > 0；原生 sideca… | [cad-geometry](cad-geometry.md) |
 | `cad.blend_polysurface_edges` | reversible | 对 1 个多重曲面选中的边做边混接（BlendEdge）：continuity G1/G2 映射为原生 BRepFilletAPI_MakeFillet 的曲面内部连续性（G… | [cad-geometry](cad-geometry.md) |
 | `cad.blend_polysurface_surfaces` | reversible | 在同一个多重曲面的同一个自由边界环上选 2 条开放边界边，用原生 BRepOffsetAPI_MakeFilling 生成过渡面：continuity G0/G1（G2 明确… | [cad-geometry](cad-geometry.md) |
+| `cad.untrim_surface_face` | reversible | 对 1 个多重曲面的 1 张面做 Untrim：原生 sidecar 取该面底层 B 样条曲面，按自然参数域重建未修剪面并替换，其它面/逐面颜色不变；写回同一个对象（一条 u… | [cad-geometry](cad-geometry.md) |
 | `cad.fillet_body` | reversible | 对实体全部边倒圆角（内核 v1 不支持单边选择） | [cad-geometry](cad-geometry.md)、[cad-sdf](cad-sdf.md) |
 | `cad.chamfer_body` | reversible | 对实体全部边倒角（内核 v1 不支持单边选择） | [cad-geometry](cad-geometry.md) |
 | `cad.shell_body` | reversible | 按壁厚抽壳 | [cad-geometry](cad-geometry.md) |

@@ -3694,11 +3694,13 @@ async function handleRequest(
           ? 'meshToBrep'
           : url.pathname === `${NATIVE_BREP_PATH}/fillet-edges`
             ? 'filletEdges'
-            : url.pathname === `${NATIVE_BREP_PATH}/blend-edges`
-              ? 'blendEdges'
-              : url.pathname === `${NATIVE_BREP_PATH}/blend-surfaces`
-                ? 'blendSurfaces'
-                : null
+            : url.pathname === `${NATIVE_BREP_PATH}/untrim-face`
+              ? 'untrimFace'
+              : url.pathname === `${NATIVE_BREP_PATH}/blend-edges`
+                ? 'blendEdges'
+                : url.pathname === `${NATIVE_BREP_PATH}/blend-surfaces`
+                  ? 'blendSurfaces'
+                  : null
       if (request.method !== 'POST' || brepAction === null) {
         json(response, 404, {
           ok: false,
@@ -3708,7 +3710,8 @@ async function handleRequest(
               `接口不存在：${request.method} ${url.pathname}。` +
               '原生 B-rep 只提供 GET /api/native/brep/status、' +
               'POST /api/native/brep/mesh-to-nurbs、POST /api/native/brep/fillet-edges、' +
-              'POST /api/native/brep/blend-edges、POST /api/native/brep/blend-surfaces。',
+              'POST /api/native/brep/untrim-face、POST /api/native/brep/blend-edges、' +
+              'POST /api/native/brep/blend-surfaces。',
           },
         })
         return
@@ -3733,9 +3736,11 @@ async function handleRequest(
           ? await nativeSurfaceService.meshToBrep(nativeBody)
           : brepAction === 'filletEdges'
             ? await nativeSurfaceService.filletEdges(nativeBody)
-            : brepAction === 'blendEdges'
-              ? await nativeSurfaceService.blendEdges(nativeBody)
-              : await nativeSurfaceService.blendSurfaces(nativeBody)
+            : brepAction === 'untrimFace'
+              ? await nativeSurfaceService.untrimFace(nativeBody)
+              : brepAction === 'blendEdges'
+                ? await nativeSurfaceService.blendEdges(nativeBody)
+                : await nativeSurfaceService.blendSurfaces(nativeBody)
       json(response, nativeResult.status, nativeResult.body)
       return
     }
@@ -3771,7 +3776,7 @@ async function handleRequest(
             code: 'native-surface-unknown-route',
             message:
               `接口不存在：${request.method} ${url.pathname}。` +
-              '原生曲面只提供 GET /status 与 POST /api/native/surface、/read、/pole、/untrim、/network、/close。',
+              '原生曲面只提供 GET /status 与 POST /api/native/surface、/read、/pole、/untrim、/network、/match、/close。',
           },
         })
         return
@@ -3806,7 +3811,9 @@ async function handleRequest(
                 ? await nativeSurfaceService.untrim(nativeBody)
                 : action === 'network'
                   ? await nativeSurfaceService.networkSurface(nativeBody)
-                  : action === 'close'
+                  : action === 'match'
+                    ? await nativeSurfaceService.matchSurface(nativeBody)
+                    : action === 'close'
                     ? await nativeSurfaceService.close()
                     : {
                         status: 404,
@@ -3816,7 +3823,7 @@ async function handleRequest(
                             code: 'native-surface-unknown-route',
                             message:
                               `未知的原生曲面操作：${action}。` +
-                              '只提供 /read、/pole、/untrim、/network、/close。',
+                              '只提供 /read、/pole、/untrim、/network、/match、/close。',
                           },
                         },
                       }

@@ -246,6 +246,7 @@ import {
   openSurfaceBlendSurfaceDialog,
   openSurfaceFilletEdgeDialog,
   openSurfaceJoinDialog,
+  openSurfaceMatchDialog,
   openSurfaceScalarDialog,
   openSurfaceTrimCurveDialog,
   openSurfaceTrimDialog,
@@ -373,6 +374,7 @@ import {
   buildEdgeSurfacePayload,
   buildFlipPatch,
   buildJoinPayload,
+  buildMatchSurfacePatch,
   buildNetworkSurfacePayload,
   buildOffsetSurfacePayload,
   buildPolySurfacePayload,
@@ -381,8 +383,11 @@ import {
   buildTrimCurvePayload,
   createGeoSurfaceCommands,
   createGeoSurfaceCreateCommands,
+  matchSurfaceReport,
   resolveEdgeSurfaceSpec,
   resolveNetworkSurfaceSpec,
+  resolveSurfaceMatchSpec,
+  suggestMatchSides,
   resolveTrimCutterPolygons,
   selectedSurfaceObjects,
   SURFACE_CREATE_COMMAND_IDS,
@@ -392,10 +397,13 @@ import {
   surfaceHistoryReason,
   surfaceHistorySelection,
   surfaceBlendReason,
+  surfaceMatchReason,
+  surfaceMatchSelection,
   surfaceNetworkReason,
   surfacePolyBlendReason,
   surfacePolyFilletReason,
   surfacePolySurfaceReason,
+  surfacePolyUntrimReason,
   trimPlaneOf,
 } from './geo-surface-commands.js'
 import { createGeoSurfaceSession } from './geo-surface-session.js'
@@ -5793,6 +5801,92 @@ export default {
         return { ok: true, id: created.id }
       },
 
+      /**
+       * MatchSrf（P306）：源面边界匹配到目标面边界（G0/G1/G2）。
+       *
+       * 全部走原生 sidecar（wasm 没有 surfaceMatch）；能力未声明时
+       * `surfaceMatchReason` 已经禁用命令，这里再复核一次防命令行绕过。
+       * 服务端只算新极点/偏差，不写文档；成功才一条 update（keepTarget=false
+       * 时用一条脚本事务同时删目标），失败零写入、原文 toast。
+       */
+      matchSrf: async () => {
+        const state = geoSession.getState()
+        const reason = surfaceMatchReason(
+          state,
+          session.getState(),
+          { nativeStatus: controlNetSession.getState().status },
+        )
+        if (reason !== null) return { ok: false, message: reason }
+        const current = geoSession.getState()
+        const selection = surfaceMatchSelection(current)
+        if (selection.missing.length > 0) {
+          return { ok: false, message: '选中的对象已不存在，请重新选择。' }
+        }
+        if (selection.others.length > 0) {
+          const other = selection.others[0]
+          return {
+            ok: false,
+            message:
+              `曲面匹配只接受 NURBS 控制网面（nurbs-surface）；选中的 ${String(other.id)} 是 ` +
+              `${String(other.kind)}。`,
+          }
+        }
+        if (selection.surfaces.length !== 2) {
+          return {
+            ok: false,
+            message:
+              `曲面匹配需要恰好 2 个 NURBS 控制网面（当前 ${selection.surfaces.length} 个）：` +
+              '先选被匹配/修改的源面，再选目标面。',
+          }
+        }
+        const [source, target] = selection.surfaces
+        const suggested = suggestMatchSides(source, target)
+        return openSurfaceMatchDialog(api, {
+          sourceLabel: `${source.id}（${String(source.kind)}）`,
+          targetLabel: `${target.id}（${String(target.kind)}）`,
+          ...(suggested === null
+            ? {}
+            : { defaultValue: { continuity: 'G1', sourceSide: suggested.sourceSide, targetSide: suggested.targetSide } }),
+          perform: async (values) => {
+            const latest = geoSession.getState()
+            const latestReason = surfaceMatchReason(
+              latest,
+              session.getState(),
+              { nativeStatus: controlNetSession.getState().status },
+            )
+            if (latestReason !== null) return { ok: false, message: latestReason }
+            const resolved = resolveSurfaceMatchSpec(latest, values)
+            if (resolved.ok !== true) return resolved
+            const result = await controlNetSession.matchSurface(resolved.spec)
+            if (result.ok !== true) return result
+            const snapshot = result.snapshot
+            const patch = buildMatchSurfacePatch(resolved.source, snapshot)
+            if (patch.ok !== true) return patch
+            const report = matchSurfaceReport(snapshot)
+            if (snapshot.changed === false) {
+              notify(`${report} 两侧边界本来就一致，文档未改动、未产生 undo。`, 'info')
+              return { ok: true, id: resolved.source.id, changed: false }
+            }
+            const keepTarget = values.keepTarget !== false
+            const written = keepTarget
+              ? await geoSession.update(resolved.source.id, patch.patch)
+              : await geoSession.script([
+                  { op: 'update', patches: [{ id: resolved.source.id, patch: patch.patch }] },
+                  { op: 'delete', ids: [resolved.target.id] },
+                ])
+            if (written.ok !== true) return written
+            if (keepTarget) geoSession.select(resolved.source.id)
+            notify(
+              `已匹配 ${resolved.source.id} ← ${resolved.target.id}：${report}；` +
+                (keepTarget ? '目标面保留' : '目标面已删除（同一条 undo）') +
+                '；一条 undo。',
+              'info',
+            )
+            return { ok: true, id: resolved.source.id, changed: true, deviation: snapshot.deviation }
+          },
+        })
+      },
+
       /** Flip：options.flipped 取反，一条 update/undo。 */
       flip: async () => {
         const target = requiredSurfaceObjects('trim')
@@ -6475,6 +6569,116 @@ export default {
             }
           },
         })
+      },
+
+      /**
+       * 面级反修剪 Untrim（P307）：选中多重曲面的 1 张面 → 恢复到底层 B 样条
+       * 曲面的自然参数域 → 写回同一个对象。
+       *
+       * 语义：
+       *  - 只接受**面**（`poly-face`），一次一个多重曲面、恰好 1 张面：多面/
+       *    多对象都明确拒绝（一条命令 = 一条 undo，且面号在结果里会重排）；
+       *  - 原生 sidecar 预览（`/api/native/brep/untrim-face`）成功后才
+       *    `recapturePolySurface` 写回同一个对象（一条 undo），保留样式/来源/
+       *    逐面颜色；失败原文透出、零写入；
+       *  - 只支持 B 样条面：平面/圆柱/球面等解析面的自然域无界，sidecar 明确
+       *    拒绝（不透传"已恢复"）；自然域超出相邻面时壳会开放，如实提示
+       *    `closed=false` 与自由边数。
+       */
+      untrimPolySurfaceFace: async () => {
+        const state = geoSession.getState()
+        const nativeState = { nativeStatus: brepSession.state().nativeStatus }
+        const capabilityReason = surfacePolyUntrimReason(
+          state,
+          session.getState(),
+          nativeState,
+        )
+        if (capabilityReason !== null) return { ok: false, message: capabilityReason }
+
+        const target = collectPolySurfaceSelectionTarget(subSelection.snapshot().selections)
+        if (target.edges.length > 0) {
+          return {
+            ok: false,
+            message:
+              `面级反修剪只接受面；当前还选了 ${target.edges.length} 条边，请只保留一张面再执行。`,
+          }
+        }
+        if (target.faces.length === 0) {
+          return { ok: false, message: '先选中多重曲面的 1 张面（子对象模式 · 面）再反修剪。' }
+        }
+        if (target.faces.length > 1) {
+          return {
+            ok: false,
+            message:
+              `面级反修剪一次只处理 1 张面（当前选了 ${target.faces.length} 张）；` +
+              '请只保留一张面再执行（一次一条 undo）。',
+          }
+        }
+        if (target.byObject.length !== 1) {
+          return {
+            ok: false,
+            message:
+              `面级反修剪一次只处理 1 个多重曲面（当前 ${target.byObject.length} 个）；` +
+              '请一次选一个对象上的一张面。',
+          }
+        }
+        const group = target.byObject[0]
+        const object = findObject(state.document, group.objectId)
+        if (object === undefined || object.kind !== 'polysurface') {
+          return {
+            ok: false,
+            message: `选中的子对象 ${String(group.objectId)} 不是多重曲面（对象可能已被删除）。`,
+          }
+        }
+        const faceCount = Array.isArray(object.topology?.faces) ? object.topology.faces.length : 0
+        if (faceCount === 0) {
+          return { ok: false, message: `多重曲面 ${object.id} 没有面拓扑，无法反修剪。` }
+        }
+        const faceIndex = group.faceIndices[0]
+        if (!Number.isInteger(faceIndex) || faceIndex < 0 || faceIndex >= faceCount) {
+          return {
+            ok: false,
+            message: `面号 ${String(faceIndex)} 越界（${object.id} 共 ${faceCount} 张面，0 基）；请重新选择。`,
+          }
+        }
+
+        const computed = await brepSession.untrimFace(object.brepBase64, faceIndex)
+        if (computed.ok !== true) return computed
+        const snapshot = computed.snapshot
+        const checked = checkPolySurfaceRebuild(object, snapshot)
+        if (checked.ok !== true) return checked
+        // 预览成功后写回同一个对象：一条 undo；store 失败会整体拒绝。
+        const rebuilt = await geoSession.recapturePolySurface(object.id, snapshot)
+        if (rebuilt.ok !== true) return rebuilt
+        subSelection.clearSelection()
+        const previousArea = Number(snapshot.previousFaceArea)
+        const nextArea = Number(snapshot.newFaceArea)
+        const areaDetail =
+          Number.isFinite(previousArea) && Number.isFinite(nextArea)
+            ? `目标面面积 ${formatArea(previousArea)} → ${formatArea(nextArea)}`
+            : '目标面已恢复自然参数域'
+        const closedDetail =
+          snapshot.closed === true
+            ? '壳保持封闭'
+            : `壳开放（${Number.isFinite(snapshot.freeEdgeCount) ? String(snapshot.freeEdgeCount) : '?'} 条自由边）`
+        notify(
+          `已对 ${object.id} 第 ${faceIndex} 张面做反修剪：${areaDetail}，` +
+            `${closedDetail}，总面积 ${formatArea(checked.nextArea)}；一条 undo（失败保留原对象）。`,
+          'info',
+        )
+        return {
+          ok: true,
+          id: object.id,
+          faceIndex,
+          faceCount: checked.nextFaceCount,
+          area: checked.nextArea,
+          previousFaceArea: Number.isFinite(previousArea) ? previousArea : undefined,
+          newFaceArea: Number.isFinite(nextArea) ? nextArea : undefined,
+          closed: snapshot.closed === true,
+          freeEdgeCount: Number.isFinite(snapshot.freeEdgeCount)
+            ? snapshot.freeEdgeCount
+            : undefined,
+        }
       },
 
       /** 清除选中面的颜色覆盖（P261，只改样式，一条 undo）。 */

@@ -1,5 +1,5 @@
-演示服务 PID=772950（端口 5415，数据 /tmp/p235-arch-data）
-SERVER BiO 最小 UI 已启动: http://127.0.0.1:5415
+演示服务 PID=812444（端口 5291，数据 /tmp/p235-arch-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5291
 PASS 演示服务就绪（arch-scheme）
 PASS bio-ui dist 含 P235 dock 模块
 PASS 底部只有两个共享标签：["✦AI",">命令"]
@@ -85,6 +85,6 @@ PASS 0 原生 dialog
 断言：73/73 通过
 
 # P235 验收日志（底部双标签 dock：命令 / AI）
-- 时间：2026-12-01T06:05:47.425Z
-- 端口：5415（BIO_PROFILE=arch-scheme，假模型）
+- 时间：2026-12-01T07:01:50.851Z
+- 端口：5291（BIO_PROFILE=arch-scheme，假模型）
 - 结论：PASS（73/73，失败 0）

@@ -73,6 +73,7 @@
 - `cad.fillet_polysurface_edges`：多重曲面选中边 → 半径 → 写回同一个对象（保留样式/溯源），走 native sidecar。
 - `cad.blend_polysurface_edges`：BlendEdge（原生边混接）——G1/G2 + 常量/两端不同/沿边变半径，写回同一个对象；G2 只承诺 fillet 曲面内部 C2。
 - `cad.blend_polysurface_surfaces`：Surface Blend（原生面混接）——同一个自由边界环上的 2 条开放边界边 → G0/G1 过渡面（面/壳），G2 明确不支持；G1 实测法向角误差超阈值时如实失败。
+- `cad.untrim_surface_face`：多重曲面选中**面** → 删掉该面的修剪边界、回到底层 B 样条曲面的自然参数域，其它面/逐面颜色不变，写回同一个对象（一条 undo）。只支持 B 样条面：平面/圆柱/球面等解析面的自然域无界，sidecar 明确拒绝（不伪造“已恢复”）；自然域超出相邻面时壳会开放，返回 `closed=false` 与自由边数。`cad.untrim_surface` 是**文档级**恢复（删除 `trimmed-surface` 历史），两者不是同一件事。
 
 选择语义与命令层同一套：AI 按 id 点名时会临时拼成选择快照，跑同一份 `surfaceHistoryReason` / `surfaceEditReason` 判定，所以“按钮点不了”和“工具做不了”给同一句话。`network_surface` / `fillet_polysurface_edges` / `blend_polysurface_edges` / `blend_polysurface_surfaces` 在 wasm 或 native 能力未声明时直接返回能力项名与原文原因，**不发假请求、不伪造结果**。
 
@@ -83,6 +84,15 @@
 - `cad.create_nurbs_surface`：`poles` 是 `[x,y,z]` 的二维网格（`poles[u][v]`，至少 2×2），`degreeU`/`degreeV` 缺省 2（必须小于对应方向极点数）；节点不手填，按 clamped 均匀规则由极点数量/次数生成。`weights`（与 poles 同形、全正）可选；`closedU`/`closedV` 要求首尾极点行/列重合。只产生**一条 undo**。
 - `cad.edit_surface_poles`：`objectId` + `moves`（每项 `{u, v, point}`，0 基下标、米）；整批写成一个完整极点网格，只产生**一条 undo**；越界/非有限坐标整批拒绝，不做静默 clamp。
 - 显示/重建由 native sidecar 完成（wasm 曲面内核没有 B 样条构造入口）：只改极点坐标时客户端走 `setPole` 增量重建，不新建 sidecar 曲面。native 不可用时文档数据仍然可创建/保存，但视口不画面并显示可读原因；**插入/删除极点、权重编辑、任意节点向量与把一般曲面转 NURBS 明确未做**。
+
+### 5.3 曲面匹配（P306 MatchSrf，原生）
+
+- `cad.match_surface`：把 `sourceId` 这条**非有理 NURBS 控制网面**的边界按 `G0`（位置）/`G1`（切向）/`G2`（曲率）精确匹配到 `targetId` 的边界。`sourceSide`/`targetSide` 取四条自然等参边之一：`v0`/`v1`（沿 U 方向的边界）或 `u0`/`u1`。
+- 只支持**可精确匹配**的范围：两侧沿边方向的次数与极点数目必须相同（G0）；`G1`/`G2` 还要求跨边界方向同规格，`G2` 需要跨边界至少 3 个极点。达不到就返回原文原因（例如「v1 沿 U 方向为 3 个极点 / 2 度…精确 G0 要求…」），**不做最小二乘近似**。
+- 参数曲面（拉伸/旋转/放样/补面/多重曲面）没有可改的控制网，会明确拒绝；有理（加权）曲面同样拒绝（权值会改变极点与边界控制点的对应关系）。
+- 成功只改源面**极点**（行列/次数不变），一条 undo；`keepTarget=false` 时在同一条 undo 里删除目标对象（受引用保护，被其它对象引用则整条事务零写入）。
+- 结果回实测偏差：`maxPosition`（边界到目标曲面的最大投影距离，米）、`maxNormalAngleDeg`（法向夹角，度）、`maxCurvatureDelta`（主曲率差，1/m）。不要对用户承诺“完全贴合”，数字就是结论。
+- native 能力 `surfaceMatch`（sidecar 握手 `matchSurface`）未声明时直接返回能力项名与原文原因，不发假请求、不伪造匹配。
 
 ## 6. 多重曲面（持久化 B-Rep）
 
@@ -131,8 +141,4 @@
 
 ## 相关工具（真实名）
 
-<<<<<<< HEAD
-cad.get_state、cad.list_objects、cad.create_point、cad.create_line、cad.create_circle、cad.create_spline、cad.create_extrude_surface、cad.delete_objects、cad.run_script、cad.get_selection、cad.create_arc、cad.create_ellipse、cad.offset_curve、cad.trim_curve、cad.split_curve、cad.join_curves、cad.project_point、cad.intersect_curves、cad.move_objects、cad.rotate_objects、cad.scale_objects、cad.copy_objects、cad.list_layers、cad.create_layer、cad.update_layer、cad.set_current_layer、cad.assign_layer、cad.delete_layer、cad.select_objects、cad.create_planar_surface、cad.create_revolve_surface、cad.create_loft_surface、cad.create_sweep_surface、cad.create_patch_surface、cad.sew_surfaces、cad.trim_surface、cad.join_surfaces、cad.trim_surface_by_curve、cad.untrim_surface、cad.offset_surface、cad.shell_surface、cad.network_surface、cad.fillet_polysurface_edges、cad.blend_polysurface_edges、cad.blend_polysurface_surfaces、cad.create_nurbs_surface、cad.edit_surface_poles、cad.get_polysurface、cad.capture_polysurface、cad.extract_polysurface_faces、cad.explode_polysurface、cad.split_polysurface、cad.rebuild_polysurface、cad.list_blocks、cad.create_block、cad.insert_block、cad.explode_block、cad.open_block_definition、cad.save_block_edit、cad.cancel_block_edit、cad.fillet_body、cad.chamfer_body、cad.shell_body、cad.offset_body、cad.thicken_body、cad.section_bodies、cad.list_bodies、cad.export_3dm、cad.import_3dm
-=======
-cad.get_state、cad.list_objects、cad.create_point、cad.create_line、cad.create_circle、cad.create_spline、cad.create_extrude_surface、cad.delete_objects、cad.run_script、cad.get_selection、cad.create_arc、cad.create_ellipse、cad.offset_curve、cad.trim_curve、cad.split_curve、cad.join_curves、cad.project_point、cad.intersect_curves、cad.move_objects、cad.rotate_objects、cad.scale_objects、cad.copy_objects、cad.list_layers、cad.create_layer、cad.update_layer、cad.set_current_layer、cad.assign_layer、cad.delete_layer、cad.select_objects、cad.create_planar_surface、cad.create_revolve_surface、cad.create_loft_surface、cad.create_sweep_surface、cad.create_patch_surface、cad.sew_surfaces、cad.trim_surface、cad.join_surfaces、cad.trim_surface_by_curve、cad.untrim_surface、cad.offset_surface、cad.shell_surface、cad.network_surface、cad.fillet_polysurface_edges、cad.blend_polysurface_edges、cad.blend_polysurface_surfaces、cad.get_polysurface、cad.capture_polysurface、cad.extract_polysurface_faces、cad.explode_polysurface、cad.split_polysurface、cad.rebuild_polysurface、cad.list_blocks、cad.create_block、cad.insert_block、cad.explode_block、cad.open_block_definition、cad.save_block_edit、cad.cancel_block_edit、cad.fillet_body、cad.chamfer_body、cad.shell_body、cad.offset_body、cad.thicken_body、cad.section_bodies、cad.list_bodies、cad.export_3dm、cad.import_3dm、cad.export_dxf、cad.import_dxf
->>>>>>> feat-cad3d-gizmo-dxf
+cad.get_state、cad.list_objects、cad.create_point、cad.create_line、cad.create_circle、cad.create_spline、cad.create_extrude_surface、cad.delete_objects、cad.run_script、cad.get_selection、cad.create_arc、cad.create_ellipse、cad.offset_curve、cad.trim_curve、cad.split_curve、cad.join_curves、cad.project_point、cad.intersect_curves、cad.move_objects、cad.rotate_objects、cad.scale_objects、cad.copy_objects、cad.list_layers、cad.create_layer、cad.update_layer、cad.set_current_layer、cad.assign_layer、cad.delete_layer、cad.select_objects、cad.create_planar_surface、cad.create_revolve_surface、cad.create_loft_surface、cad.create_sweep_surface、cad.create_patch_surface、cad.sew_surfaces、cad.trim_surface、cad.join_surfaces、cad.trim_surface_by_curve、cad.untrim_surface、cad.offset_surface、cad.shell_surface、cad.network_surface、cad.fillet_polysurface_edges、cad.blend_polysurface_edges、cad.blend_polysurface_surfaces、cad.create_nurbs_surface、cad.edit_surface_poles、cad.get_polysurface、cad.capture_polysurface、cad.extract_polysurface_faces、cad.explode_polysurface、cad.split_polysurface、cad.rebuild_polysurface、cad.list_blocks、cad.create_block、cad.insert_block、cad.explode_block、cad.open_block_definition、cad.save_block_edit、cad.cancel_block_edit、cad.fillet_body、cad.chamfer_body、cad.shell_body、cad.offset_body、cad.thicken_body、cad.section_bodies、cad.list_bodies、cad.export_3dm、cad.import_3dm、cad.export_dxf、cad.import_dxf、cad.untrim_surface_face、cad.match_surface

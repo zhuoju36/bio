@@ -18,9 +18,11 @@ import {
   parseBrepBlendEdgeResult,
   parseBrepBlendSurfaceResult,
   parseBrepFilletResult,
+  parseBrepUntrimResult,
   parseControlNet,
   parseExportResult,
   parseHandshakeResult,
+  parseMatchSurfaceResult,
   parseMeshBrepResult,
   parseNetworkSurfaceResult,
   parseRequestLine,
@@ -600,6 +602,101 @@ describe('边圆角结果校验（P269）', () => {
   })
 })
 
+describe('面级反修剪结果校验（P307）', () => {
+  const BREP = Buffer.from('CASCADE Topology V1\nfake-untrim\n', 'utf8')
+
+  function untrimResult(overrides = {}) {
+    return {
+      shapeId: 'shape-untrim-1',
+      brepBase64: BREP.toString('base64'),
+      byteLength: BREP.length,
+      faceCount: 2,
+      edgeCount: 2,
+      vertexCount: 4,
+      solid: false,
+      valid: true,
+      area: 2,
+      bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+      mesh: {
+        positions: [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0],
+        normals: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1],
+        indices: [0, 1, 2, 0, 2, 3],
+        faceOfTriangle: [0, 1],
+      },
+      topology: {
+        solid: false,
+        faceAreas: [1, 1],
+        faceTriangleCounts: [1, 1],
+        edges: [
+          { points: [0, 0, 0, 1, 0, 0], faceIndices: [0] },
+          { points: [1, 0, 0, 1, 1, 0], faceIndices: [0, 1] },
+        ],
+      },
+      faceId: 0,
+      previousFaceArea: 0.5,
+      newFaceArea: 1,
+      naturalBounds: { u: [0, 1], v: [-2, 3] },
+      surfaceType: 'bspline',
+      degreeU: 3,
+      degreeV: 3,
+      closed: false,
+      freeEdgeCount: 2,
+      nonManifoldEdgeCount: 0,
+      sewTolerance: 1e-4,
+      sewApplied: true,
+      ...overrides,
+    }
+  }
+
+  test('合法结果：面号/目标面面积/自然域/开闭状态原样解码', () => {
+    const result = parseBrepUntrimResult(untrimResult())
+    assert.equal(result.shapeId, 'shape-untrim-1')
+    assert.equal(result.faceId, 0)
+    assert.equal(result.previousFaceArea, 0.5)
+    assert.equal(result.newFaceArea, 1)
+    assert.deepEqual(result.naturalBounds.u, [0, 1])
+    assert.deepEqual(result.naturalBounds.v, [-2, 3])
+    assert.equal(result.surfaceType, 'bspline')
+    assert.equal(result.closed, false)
+    assert.equal(result.freeEdgeCount, 2)
+    assert.equal(result.sewApplied, true)
+    assert.equal(result.topology.edges.length, 2)
+  })
+
+  test('封闭壳结果：closed=true 且无自由边', () => {
+    const closed = parseBrepUntrimResult(
+      untrimResult({ closed: true, freeEdgeCount: 0, nonManifoldEdgeCount: 0 }),
+    )
+    assert.equal(closed.closed, true)
+  })
+
+  test('畸形结果全部按协议错误拒绝（不返回半截快照）', () => {
+    const base = untrimResult()
+    const cases = [
+      { ...base, faceId: -1 },
+      { ...base, previousFaceArea: -0.5 },
+      { ...base, newFaceArea: 0 },
+      { ...base, naturalBounds: { u: [1, 0], v: [0, 1] } },
+      { ...base, naturalBounds: { u: [0, 1], v: [0] } },
+      { ...base, surfaceType: 'plane' },
+      { ...base, degreeU: 0 },
+      { ...base, closed: true },
+      { ...base, freeEdgeCount: -1 },
+      { ...base, sewTolerance: 0 },
+      { ...base, topology: { ...base.topology, faceTriangleCounts: [3, 0] } },
+      { ...base, byteLength: base.byteLength + 1 },
+      { ...base, brepBase64: '***' },
+    ]
+    for (const value of cases) {
+      assert.throws(
+        () => parseBrepUntrimResult(value),
+        (error: unknown) => sidecarCode(error) === 'sidecar-protocol-invalid',
+        JSON.stringify(value).slice(0, 160),
+      )
+    }
+  })
+})
+
 describe('边混接/面混接结果校验（P305）', () => {
   const BREP = Buffer.from('CASCADE Topology V1\nfake-brep\n', 'utf8')
 
@@ -882,6 +979,140 @@ describe('曲线网建面结果校验（P274）', () => {
     for (const value of cases) {
       assert.throws(
         () => parseNetworkSurfaceResult(value),
+        (error: unknown) => sidecarCode(error) === 'sidecar-protocol-invalid',
+        JSON.stringify(value).slice(0, 160),
+      )
+    }
+  })
+})
+
+describe('曲面匹配结果校验（P306）', () => {
+  const BREP = Buffer.from('CASCADE Topology V1\nfake-match\n', 'utf8')
+
+  function matchResult(overrides = {}) {
+    return {
+      shapeId: 'shape-match-1',
+      brepBase64: BREP.toString('base64'),
+      byteLength: BREP.length,
+      faceCount: 1,
+      edgeCount: 4,
+      vertexCount: 4,
+      solid: false,
+      valid: true,
+      area: 1,
+      bounds: { min: [0, 0, 0], max: [2, 2, 0] },
+      mesh: {
+        positions: [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0],
+        normals: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1],
+        indices: [0, 1, 2, 0, 2, 3],
+        faceOfTriangle: [0, 0],
+      },
+      topology: {
+        solid: false,
+        faceAreas: [1],
+        faceTriangleCounts: [2],
+        edges: [
+          { points: [0, 0, 0, 1, 0, 0], faceIndices: [0] },
+          { points: [1, 0, 0, 1, 1, 0], faceIndices: [0] },
+          { points: [1, 1, 0, 0, 1, 0], faceIndices: [0] },
+          { points: [0, 1, 0, 0, 0, 0], faceIndices: [0] },
+        ],
+      },
+      surfaceType: 'bspline',
+      degreeU: 2,
+      degreeV: 2,
+      poles: [
+        [[0, 0, 0], [0, 1, 0], [0, 2, 0]],
+        [[1, 0, 0], [1, 1, 0], [1, 2, 0]],
+        [[2, 0, 0], [2, 1, 0], [2, 2, 0]],
+      ],
+      sourceSide: 'v0',
+      targetSide: 'v1',
+      continuity: 'G1',
+      orientation: 'reversed',
+      changed: true,
+      deviation: {
+        samples: 34,
+        maxPosition: 5e-16,
+        maxNormalAngleDeg: 0,
+        maxCurvatureDelta: 8.9e-16,
+        positionTolerance: 1e-6,
+        angleToleranceDeg: 1e-3,
+        curvatureTolerance: 1e-4,
+      },
+      matchedEdge: { points: [0, 0, 0, 1, 0, 0] },
+      targetEdge: { points: [0, 1, 0, 1, 1, 0] },
+      ...overrides,
+    }
+  }
+
+  test('合法结果：极点/方向/连续级别/偏差/边界解码', () => {
+    const result = parseMatchSurfaceResult(matchResult())
+    assert.equal(result.surfaceType, 'bspline')
+    assert.equal(result.sourceSide, 'v0')
+    assert.equal(result.targetSide, 'v1')
+    assert.equal(result.continuity, 'G1')
+    assert.equal(result.orientation, 'reversed')
+    assert.equal(result.changed, true)
+    assert.equal(result.poles.length, 3)
+    assert.equal(result.poles[0]?.length, 3)
+    assert.equal(result.deviation.samples, 34)
+    assert.equal(result.deviation.maxPosition, 5e-16)
+    assert.equal(result.matchedEdge.length, 2)
+    assert.equal(result.targetEdge.length, 2)
+    assert.equal(result.byteLength, BREP.length)
+    assert.equal(result.topology.faceTriangleCounts[0], 2)
+  })
+
+  test('畸形结果全部按协议错误拒绝（不返回半截快照）', () => {
+    const base = matchResult()
+    const cases = [
+      { ...base, sourceSide: 'e0' },
+      { ...base, targetSide: 'u2' },
+      { ...base, continuity: 'C1' },
+      { ...base, orientation: 'flipped' },
+      { ...base, changed: 'yes' },
+      { ...base, surfaceType: 'plane' },
+      { ...base, degreeU: 0 },
+      { ...base, degreeU: 3 },
+      { ...base, degreeV: 3 },
+      { ...base, poles: [[[0, 0, 0], [0, 1, 0]]] },
+      {
+        ...base,
+        poles: [
+          [[0, 0, 0], [0, 1, 0], [0, 2, 0]],
+          [[1, 0, 0], [1, 1, 0]],
+          [[2, 0, 0], [2, 1, 0], [2, 2, 0]],
+        ],
+      },
+      { ...base, poles: [[[0, 0, 0], [0, 1, 0], [0, 2, 0]], [[0, 0, 0], [0, 1, 0], [0, Number.NaN]]] },
+      {
+        ...base,
+        deviation: { ...base.deviation, samples: 0 },
+      },
+      {
+        ...base,
+        deviation: { ...base.deviation, maxPosition: 1 },
+      },
+      {
+        ...base,
+        deviation: { ...base.deviation, maxNormalAngleDeg: 5 },
+      },
+      { ...base, matchedEdge: { points: [0, 0, 0] } },
+      {
+        ...base,
+        matchedEdge: { points: [0, 0, 0, 1, 0, 0] },
+        targetEdge: { points: [0, 0, 0] },
+      },
+      { ...base, solid: true },
+      { ...base, valid: false },
+      { ...base, area: 0 },
+      { ...base, byteLength: base.byteLength + 1 },
+      { ...base, brepBase64: '***' },
+    ]
+    for (const value of cases) {
+      assert.throws(
+        () => parseMatchSurfaceResult(value),
         (error: unknown) => sidecarCode(error) === 'sidecar-protocol-invalid',
         JSON.stringify(value).slice(0, 160),
       )

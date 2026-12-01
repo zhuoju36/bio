@@ -1,4 +1,4 @@
-演示服务 PID=431710（端口 5397，数据 /tmp/p257-arch-data）
+演示服务 PID=811937（端口 5397，数据 /tmp/p257-arch-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5397
 PASS 演示服务就绪
 PASS 能力 cad3d = true
@@ -19,7 +19,7 @@ PASS 功能区显示 cad3d.surface.flip
 PASS 功能区显示 cad3d.surface.rebuild
 PASS 功能区显示 cad3d.surface.seam
 PASS cad3d.surface.blend 始终禁用（native-only）
-PASS cad3d.surface.blend title 明示 native 阻塞：混接曲面（BlendSrf）需要原生 OCCT 能力 surfaceBlend（当前 wasm 后端为 false）；本版本只登记能力表/API 契约，不伪造结果。切到 native 并绑定该功能后再启用。
+PASS cad3d.surface.blend title 明示 native 阻塞：混接曲面（Surface Blend）需要原生 OCCT 能力 surfaceBlend（wasm 后端恒为 false，只有 sidecar 握手声明 blendBrepSurfaces 才可用）；当前不可用：原生曲面需要 OCCT sidecar：BIO_OCCT_NATIVE_BIN 未设置（当前进程环境里没有可用的 sidecar 路径）。原生 OCCT 后端需要 sidecar 可执行文件：设置 BIO_OCCT_NATIVE_BIN 指向它，并保证可执行、探测握手成功；只用 wasm 时保持 BIO_GEOMETRY_RUNTIME=auto（默认）或不设置。
 PASS cad3d.surface.fillet-srf 始终禁用（native-only）
 PASS cad3d.surface.fillet-srf title 明示 native 阻塞：曲面圆角（FilletSrf）需要原生 OCCT 能力 surfaceFillet（当前 wasm 后端为 false）；本版本只登记能力表/API 契约，不伪造结果。切到 native 并绑定该功能后再启用。
 PASS cad3d.surface.match-srf 始终禁用（native-only）

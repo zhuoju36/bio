@@ -292,6 +292,10 @@ json Sidecar::handshakeJson() const {
       // 是两件事：filletBox 只接受尺寸、对 12 条箱棱统一切；本项接受 BRep
       // 字节 + 边号/全选，是 polysurface 面级编辑要用的能力。
       {"filletBrepEdges", true},
+      // P307：B-Rep 单张面的反修剪（Untrim 面）。与 K3 的 `rebuildFace`（控制网
+      // 语义"从未修剪曲面重建面"）是两件事：本项接受 BRep 字节 + 面号，取该面
+      // 底层 B 样条曲面按自然参数域重建并替换，结果返回完整新快照。
+      {"untrimBrepFace", true},
       // P305：边混接（BlendEdge）与面混接（Surface Blend）。前者是
       // BRepFilletAPI_MakeFillet 的变半径/两端不同/G1·G2 能力；后者是
       // BRepOffsetAPI_MakeFilling 的两边界 G0/G1 过渡面。两项都是真实 OCCT
@@ -301,6 +305,9 @@ json Sidecar::handshakeJson() const {
       // P274：2–4 条曲线的曲线网建面（NetworkSrf）。wasm 内核没有这条能力；
       // 只有 sidecar 声明 `networkSurface` 时，`surfaceNetwork` 才在能力表为 true。
       {"networkSurface", true},
+      // P306：两张非有理 clamped B 样条面的边界匹配（MatchSrf）。只做可精确
+      // 匹配的范围（沿边/跨边界同规格）；能力表 `surfaceMatch` 由它推导。
+      {"matchSurface", true},
       // BREP/STL 不依赖 DataExchange：BRepTools 在 ModelingData、STL 由
       // BRepMesh 三角化直接写。STEP/IGES 属于 DataExchange，最小构建没编，
       // 这里明确报 false，不让调用方按参数错误排查。
@@ -622,6 +629,34 @@ json Sidecar::filletBrepEdges(const json& params) {
   return std::move(result.payload);
 }
 
+/* ─────────────── 面级反修剪（P307：B-Rep 单面 Untrim） ─────────────── */
+
+json Sidecar::untrimBrepFace(const json& params) {
+  Session& session = requireSession(params);
+  const std::string bytesBase64 = requireString(params, "bytesBase64", "bytesBase64");
+  const std::string text = base64Decode(bytesBase64);
+  if (text.size() > kMaxBrepEditBytes) {
+    fail("sidecar-limit-exceeded",
+         "BRep 字节 " + std::to_string(text.size()) + " B 超过面级反修剪上限 " +
+             std::to_string(kMaxBrepEditBytes) + " B；请先简化/分割形状。");
+  }
+  const int faceId = requireIndex(params, "faceId");
+  const double tolerance = optionalNumber(params, "tolerance", 1.0e-4);
+  if (!(tolerance > 0) || tolerance > 1.0) {
+    fail("sidecar-invalid-parameter", "tolerance 必须在 (0, 1] 米内（缝合容差）。");
+  }
+  const double deflection = optionalNumber(params, "deflection", kDefaultDeflection);
+
+  const TopoDS_Shape shape = importBrepText(text);
+  ++session.shapeSequence;
+  const std::string shapeId = "shape-" + std::to_string(session.shapeSequence);
+  // 不登记结果到 shapes：本方法返回完整 BRep 字节，结果由调用方持久化；
+  // 登记一份只会白占会话形状配额（与 filletBrepEdges 同口径）。
+  UntrimFaceResult result = bio::occt::untrimBrepFace(shape, faceId, tolerance, deflection,
+                                                      kMaxTriangles, shapeId);
+  return std::move(result.payload);
+}
+
 /* ───────────── P305：边混接（BlendEdge）与面混接（Surface Blend） ───────────── */
 
 json Sidecar::blendBrepEdges(const json& params) {
@@ -787,6 +822,36 @@ json Sidecar::networkSurface(const json& params) {
   return std::move(result.payload);
 }
 
+/* ─────────────────────── 曲面匹配（P306 MatchSrf） ─────────────────────── */
+
+json Sidecar::matchSurface(const json& params) {
+  Session& session = requireSession(params);
+  if (!params.contains("source") || !params["source"].is_object()) {
+    fail("sidecar-invalid-parameter",
+         "缺少 source（待匹配曲面的控制网 {poles, degreeU, degreeV}）。");
+  }
+  if (!params.contains("target") || !params["target"].is_object()) {
+    fail("sidecar-invalid-parameter",
+         "缺少 target（目标曲面的控制网 {poles, degreeU, degreeV}）。");
+  }
+  const std::string sourceSide = requireString(params, "sourceSide", "sourceSide");
+  const std::string targetSide = requireString(params, "targetSide", "targetSide");
+  const std::string continuity = requireString(params, "continuity", "continuity");
+  const int samples = optionalInt(params, "samples", 33);
+  if (samples < 5 || samples > 201) {
+    fail("sidecar-invalid-parameter", "samples 必须在 5..201（匹配边的实测采样数）。");
+  }
+  const double deflection = optionalNumber(params, "deflection", kDefaultDeflection);
+  ++session.shapeSequence;
+  const std::string shapeId = "shape-" + std::to_string(session.shapeSequence);
+  // 不登记结果到 shapes：本方法返回完整 BRep 快照，结果由调用方持久化
+  // （与 filletBrepEdges / networkSurface 同口径）。
+  MatchSurfaceResult result = bio::occt::matchSurface(params["source"], params["target"],
+                                                      sourceSide, targetSide, continuity, samples,
+                                                      deflection, kMaxTriangles, shapeId);
+  return std::move(result.payload);
+}
+
 /* ─────────────────── K3：body（完整 SolidKernel 核心） ─────────────────── */
 
 json Sidecar::createBody(const json& params) {
@@ -931,9 +996,11 @@ json Sidecar::handle(const std::string& method, const json& params) {
   if (method == "rebuildFace") return rebuildFace(params);
   if (method == "meshToBrep") return meshToBrep(params);
   if (method == "filletBrepEdges") return filletBrepEdges(params);
+  if (method == "untrimBrepFace") return untrimBrepFace(params);
   if (method == "blendBrepEdges") return blendBrepEdges(params);
   if (method == "blendBrepSurfaces") return blendBrepSurfaces(params);
   if (method == "networkSurface") return networkSurface(params);
+  if (method == "matchSurface") return matchSurface(params);
   if (method == "createBody") return createBody(params);
   if (method == "booleanBody") return booleanBody(params);
   if (method == "transformBody") return transformBody(params);

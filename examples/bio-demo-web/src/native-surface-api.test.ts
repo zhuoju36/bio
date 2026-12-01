@@ -17,19 +17,28 @@ import type {
   NativeBrepBlendSurfaceResult,
   NativeBrepFilletResult,
   NativeBrepFilletSpec,
+  NativeBrepUntrimResult,
+  NativeBrepUntrimSpec,
   NativeMeshBrepResult,
   NativeMeshBrepSpec,
+  NativeMatchSurfaceNet,
+  NativeMatchSurfaceResult,
+  NativeMatchSurfaceSpec,
   NativeNetworkSurfaceResult,
   NativeNetworkSurfaceSpec,
 } from '@building-in-one/bio-occt-native'
 
 import {
   brepFilletSnapshotJson,
+  brepUntrimSnapshotJson,
   createNativeSurfaceService,
+  matchSurfaceSnapshotJson,
   meshBrepToJson,
   networkSurfaceSnapshotJson,
   parseBsplineSurfaceSpec,
   parseBrepFilletRequest,
+  parseBrepUntrimRequest,
+  parseMatchSurfaceRequest,
   parseMeshBrepRequest,
   parseNetworkSurfaceRequest,
   parsePoleEdit,
@@ -53,9 +62,11 @@ const SIDECAR_CAPS = {
   rebuildFace: true,
   meshToBrep: true,
   filletBrepEdges: true,
+  untrimBrepFace: true,
   blendBrepEdges: true,
   blendBrepSurfaces: true,
   networkSurface: true,
+  matchSurface: true,
   brepImport: false,
   brepExport: false,
   stlExport: false,
@@ -201,6 +212,56 @@ function fakeBrepFillet(): NativeBrepFilletResult {
   }
 }
 
+/** 最小面级反修剪结果（P307）：2 面、目标面 0.5→1 m²；字节是占位符。 */
+function fakeBrepUntrim(): NativeBrepUntrimResult {
+  return {
+    shapeId: 'shape-untrim-1',
+    bytes: Uint8Array.from([67, 65, 83, 67, 65, 68, 69]),
+    byteLength: 7,
+    faceCount: 2,
+    edgeCount: 2,
+    vertexCount: 4,
+    solid: false,
+    valid: true,
+    area: 1.5,
+    bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+    mesh: {
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]),
+      normals: new Float32Array(12),
+      indices: Uint32Array.from([0, 1, 2, 0, 2, 3]),
+      faceOfTriangle: Uint32Array.from([0, 1]),
+      edges: [],
+    },
+    topology: {
+      solid: false,
+      faceAreas: [1, 0.5],
+      faceTriangleCounts: [1, 1],
+      edges: [
+        {
+          points: new Float32Array([0, 0, 0, 1, 0, 0]),
+          faceIndices: Uint32Array.from([0]),
+        },
+        {
+          points: new Float32Array([1, 0, 0, 1, 1, 0]),
+          faceIndices: Uint32Array.from([0, 1]),
+        },
+      ],
+    },
+    faceId: 0,
+    previousFaceArea: 0.5,
+    newFaceArea: 1,
+    naturalBounds: { u: [0, 1], v: [0, 1] },
+    surfaceType: 'bspline',
+    degreeU: 3,
+    degreeV: 3,
+    closed: false,
+    freeEdgeCount: 2,
+    nonManifoldEdgeCount: 0,
+    sewTolerance: 1e-4,
+    sewApplied: true,
+  }
+}
+
 /** 最小的曲线网建面结果（P274）：一张面、1 m²、valid；字节是占位符。 */
 function fakeNetworkSurface(
   overrides: Partial<NativeNetworkSurfaceResult> = {},
@@ -246,10 +307,79 @@ function fakeNetworkSurface(
   }
 }
 
+/** 假匹配结果：极点原样回传（服务端不改变几何），偏差是占位值。 */
+function fakeMatchSurface(
+  spec: NativeMatchSurfaceSpec,
+  overrides: Partial<NativeMatchSurfaceResult> = {},
+): NativeMatchSurfaceResult {
+  return {
+    shapeId: 'shape-match-1',
+    bytes: Uint8Array.from([67, 65, 83, 67, 65, 68, 69]),
+    byteLength: 7,
+    faceCount: 1,
+    edgeCount: 4,
+    vertexCount: 4,
+    solid: false,
+    valid: true,
+    area: 1,
+    bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+    mesh: {
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]),
+      normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
+      indices: Uint32Array.from([0, 1, 2, 0, 2, 3]),
+      faceOfTriangle: Uint32Array.from([0, 0]),
+      edges: [],
+    },
+    topology: {
+      solid: false,
+      faceAreas: [1],
+      faceTriangleCounts: [2],
+      edges: [
+        {
+          points: new Float32Array([0, 0, 0, 1, 0, 0]),
+          faceIndices: Uint32Array.from([0]),
+        },
+      ],
+    },
+    surfaceType: 'bspline',
+    degreeU: spec.source.degreeU,
+    degreeV: spec.source.degreeV,
+    poles: spec.source.poles.map((row) => row.map((point) => [point[0], point[1], point[2]])),
+    sourceSide: spec.sourceSide,
+    targetSide: spec.targetSide,
+    continuity: spec.continuity,
+    orientation: 'forward',
+    changed: true,
+    deviation: {
+      samples: 33,
+      maxPosition: 1e-15,
+      maxNormalAngleDeg: 0,
+      maxCurvatureDelta: 1e-15,
+      positionTolerance: 1e-6,
+      angleToleranceDeg: 1e-3,
+      curvatureTolerance: 1e-4,
+    },
+    matchedEdge: [
+      [0, 0, 0],
+      [1, 0, 0],
+    ],
+    targetEdge: [
+      [0, 1, 0],
+      [1, 1, 0],
+    ],
+    ...overrides,
+  }
+}
+
 /** 记录调用的假内核；`failPole` 用来验证错误映射。 */
 function fakeKernel(
   state: FakeKernelState,
-  options: { readonly failPole?: boolean; readonly failNetwork?: boolean } = {},
+  options: {
+    readonly failPole?: boolean
+    readonly failNetwork?: boolean
+    readonly failUntrim?: boolean
+    readonly failMatch?: boolean
+  } = {},
 ): NativeSurfaceKernel {
   const net = fakeNet([
     [
@@ -311,6 +441,16 @@ function fakeKernel(
       state.calls.push(`fillet:${spec.radius}:${selection}`)
       return fakeBrepFillet()
     },
+    async untrimBrepFace(spec: NativeBrepUntrimSpec) {
+      state.calls.push(`untrimFace:${spec.faceId}:${spec.tolerance ?? '-'}`)
+      if (options.failUntrim === true) {
+        throw solidError(
+          'solid-operation-failed',
+          '第 0 张面的底层曲面是 平面（Geom_Plane）；面级反修剪只支持 B 样条曲面。',
+        )
+      }
+      return fakeBrepUntrim()
+    },
     async blendBrepEdges(): Promise<NativeBrepBlendEdgeResult> {
       throw solidError('solid-operation-failed', 'blendBrepEdges 未在控制网测试中使用')
     },
@@ -344,6 +484,19 @@ function fakeKernel(
         closed: count > 2,
       })
     },
+    async matchSurface(spec: NativeMatchSurfaceSpec) {
+      state.calls.push(
+        `match:${spec.sourceSide}:${spec.targetSide}:${spec.continuity}:${spec.samples ?? '-'}`,
+      )
+      if (options.failMatch === true) {
+        throw solidError(
+          'solid-operation-failed',
+          '无法精确匹配边界：v0 沿 U 方向为 2 个极点 / 1 度，v1 沿 U 方向为 3 个极点 / 2 度；' +
+            '精确 G0 要求沿边次数与极点数目都相同（本实现不做升阶/节点插入）。',
+        )
+      }
+      return fakeMatchSurface(spec)
+    },
     async close() {
       state.closed = true
     },
@@ -357,7 +510,12 @@ function errorOf(response: GeoShapeApiResponse): { code?: unknown; message?: unk
 function makeService(
   options: Partial<NativeSurfaceServiceOptions> & {
     readonly env: Record<string, string | undefined>
-    readonly kernelOptions?: { readonly failPole?: boolean; readonly failNetwork?: boolean }
+    readonly kernelOptions?: {
+      readonly failPole?: boolean
+      readonly failNetwork?: boolean
+      readonly failUntrim?: boolean
+      readonly failMatch?: boolean
+    }
   },
 ): { service: ReturnType<typeof createNativeSurfaceService>; state: FakeKernelState; opens: () => number } {
   const state: FakeKernelState = { calls: [], closed: false }
@@ -414,9 +572,11 @@ describe('原生曲面可用性（无 binary 明确原因）', () => {
           createBsplineSurface: false,
           meshToBrep: false,
           filletBrepEdges: false,
+          untrimBrepFace: false,
           blendBrepEdges: false,
           blendBrepSurfaces: false,
           networkSurface: false,
+          matchSurface: false,
         } as never,
       }),
     })
@@ -433,6 +593,7 @@ describe('原生曲面可用性（无 binary 明确原因）', () => {
     assert.equal(status.occtVersion, '7.9.1')
     assert.equal(status.meshToBrep, true)
     assert.equal(status.brepFillet, true)
+    assert.equal(status.brepUntrim, true)
   })
 
   test('不可用时 create/read/pole/untrim 全部 503，且从不打开内核（不伪造）', async () => {
@@ -442,6 +603,14 @@ describe('原生曲面可用性（无 binary 明确原因）', () => {
       () => service.read({ surfaceId: 'surf-1' }),
       () => service.pole({ surfaceId: 'surf-1', u: 0, v: 0, point: [0, 0, 1] }),
       () => service.untrim({ surfaceId: 'surf-1' }),
+      () =>
+        service.matchSurface({
+          source: { poles: [[[0, 0, 0], [0, 1, 0]], [[1, 0, 0], [1, 1, 0]]], degreeU: 1, degreeV: 1 },
+          target: { poles: [[[0, 0, 0], [0, 1, 0]], [[1, 0, 0], [1, 1, 0]]], degreeU: 1, degreeV: 1 },
+          sourceSide: 'v0',
+          targetSide: 'v0',
+          continuity: 'G0',
+        }),
     ]) {
       const response = await run()
       assert.equal(response.status, 503)
@@ -813,6 +982,126 @@ describe('原生边圆角（P269）', () => {
   })
 })
 
+describe('原生面级反修剪（P307）', () => {
+  const brep = Buffer.from('CASCADE Topology V1\nfake\n', 'utf8').toString('base64')
+  const request = { bytesBase64: brep, faceId: 0 }
+
+  test('POST body → {snapshot}：面号/自然域/目标面面积/开闭状态带出、调用内核', async () => {
+    const { service, state } = makeService({ env: { BIO_OCCT_NATIVE_BIN: BIN } })
+    const response = await service.untrimFace(request)
+    assert.equal(response.status, 200)
+    const snapshot = response.body['snapshot'] as Record<string, unknown>
+    assert.equal(snapshot['faceCount'], 2)
+    assert.equal(snapshot['faceId'], 0)
+    assert.equal(snapshot['previousFaceArea'], 0.5)
+    assert.equal(snapshot['newFaceArea'], 1)
+    assert.equal(snapshot['closed'], false)
+    assert.equal(snapshot['freeEdgeCount'], 2)
+    assert.equal(snapshot['surfaceType'], 'bspline')
+    assert.equal(snapshot['sewApplied'], true)
+    assert.deepEqual(snapshot['naturalBounds'], { u: [0, 1], v: [0, 1] })
+    assert.equal(snapshot['brepBase64'], Buffer.from(fakeBrepUntrim().bytes).toString('base64'))
+    const topology = snapshot['topology'] as {
+      faces: { area: number; triangleCount: number }[]
+      edges: { points: number[][]; faceIndices: number[] }[]
+    }
+    assert.deepEqual(topology.faces, [
+      { area: 1, triangleCount: 1 },
+      { area: 0.5, triangleCount: 1 },
+    ])
+    assert.deepEqual(topology.edges[1]?.faceIndices, [0, 1])
+    assert.ok(state.calls.includes('untrimFace:0:-'))
+  })
+
+  test('sidecar 拒绝原文透传：422 + solid-operation-failed（不改写）', async () => {
+    const { service } = makeService({
+      env: { BIO_OCCT_NATIVE_BIN: BIN },
+      kernelOptions: { failUntrim: true },
+    })
+    const response = await service.untrimFace(request)
+    assert.equal(response.status, 422)
+    assert.equal(errorOf(response).code, 'solid-operation-failed')
+    assert.match(String(errorOf(response).message), /只支持 B 样条曲面/)
+  })
+
+  test('无 binary：503 geometry-native-unavailable，且不打开内核', async () => {
+    const { service, opens } = makeService({ env: {} })
+    const response = await service.untrimFace(request)
+    assert.equal(response.status, 503)
+    assert.equal(errorOf(response).code, 'geometry-native-unavailable')
+    assert.match(String(errorOf(response).message), /BIO_OCCT_NATIVE_BIN/)
+    assert.equal(opens(), 0)
+  })
+
+  test('非法请求：400 native-surface-invalid（不 spawn 内核）', async () => {
+    const { service, opens } = makeService({ env: { BIO_OCCT_NATIVE_BIN: BIN } })
+    for (const body of [
+      null,
+      { faceId: 0 },
+      { bytesBase64: '***', faceId: 0 },
+      { bytesBase64: brep, faceId: -1 },
+      { bytesBase64: brep, faceId: 1.5 },
+      { bytesBase64: brep, faceId: '0' },
+      { bytesBase64: brep, faceId: 0, tolerance: 0 },
+      { bytesBase64: brep, faceId: 0, tolerance: 2 },
+      { bytesBase64: brep, faceId: 0, deflection: 0 },
+    ]) {
+      const response = await service.untrimFace(body)
+      assert.equal(response.status, 400, JSON.stringify(body))
+      assert.equal(errorOf(response).code, 'native-surface-invalid')
+    }
+    assert.equal(opens(), 0)
+  })
+
+  test('解析器：faceId 非负整数、容差 (0,1]、base64 形状', () => {
+    assert.equal(parseBrepUntrimRequest(request).ok, true)
+    assert.equal(
+      parseBrepUntrimRequest({ bytesBase64: brep, faceId: 2, tolerance: 0.01 }).ok,
+      true,
+    )
+    for (const body of [
+      { bytesBase64: brep, faceId: -1 },
+      { bytesBase64: brep, faceId: 1.5 },
+      { bytesBase64: brep, faceId: '0' },
+      { bytesBase64: '', faceId: 0 },
+      { bytesBase64: 'AAAA', faceId: 0, tolerance: 0 },
+      { bytesBase64: 'AAAA', faceId: 0, tolerance: 1.5 },
+      { bytesBase64: 'AAAA', faceId: 0, deflection: -0.1 },
+    ]) {
+      assert.equal(parseBrepUntrimRequest(body).ok, false, JSON.stringify(body))
+    }
+  })
+
+  test('序列化：面号/自然域/开闭字段与 fake 结果一致', () => {
+    const json = brepUntrimSnapshotJson(fakeBrepUntrim())
+    assert.equal(json['valid'], true)
+    assert.equal(json['faceId'], 0)
+    assert.equal(json['closed'], false)
+    assert.equal(json['freeEdgeCount'], 2)
+    assert.deepEqual(json['naturalBounds'], { u: [0, 1], v: [0, 1] })
+    assert.deepEqual(
+      (json['topology'] as { faces: unknown }).faces,
+      [
+        { area: 1, triangleCount: 1 },
+        { area: 0.5, triangleCount: 1 },
+      ],
+    )
+  })
+
+  test('可用性视图：brepUntrim 由握手 untrimBrepFace 推导', async () => {
+    const enabled = await makeService({ env: { BIO_OCCT_NATIVE_BIN: BIN } }).service.status()
+    assert.equal(enabled.available, true)
+    assert.equal(enabled.brepUntrim, true)
+    const disabled = await makeService({
+      env: { BIO_OCCT_NATIVE_BIN: BIN },
+      probe: fakeProbe({
+        capabilities: { ...SIDECAR_CAPS, untrimBrepFace: false } as never,
+      }),
+    }).service.status()
+    assert.equal(disabled.brepUntrim, false)
+  })
+})
+
 describe('原生曲线网建面（P274 NetworkSrf）', () => {
   const square = [
     [[0, 0, 0], [1, 0, 0]],
@@ -980,5 +1269,132 @@ describe('原生曲线网建面（P274 NetworkSrf）', () => {
       }),
     }).service.status()
     assert.equal(disabled.surfaceNetwork, false)
+  })
+})
+
+describe('曲面匹配（P306 MatchSrf）', () => {
+  const net: NativeMatchSurfaceNet = {
+    poles: [
+      [
+        [0, 0, 0],
+        [0, 1, 0],
+      ],
+      [
+        [1, 0, 0],
+        [1, 1, 0],
+      ],
+    ],
+    degreeU: 1,
+    degreeV: 1,
+  }
+  const body = {
+    source: net,
+    target: net,
+    sourceSide: 'v0',
+    targetSide: 'v1',
+    continuity: 'G1',
+    samples: 17,
+  }
+
+  test('请求校验：合法；畸形 side/continuity/weights/极点全部 400', () => {
+    const parsed = parseMatchSurfaceRequest(body)
+    assert.equal(parsed.ok, true)
+    if (parsed.ok) {
+      assert.equal(parsed.value.sourceSide, 'v0')
+      assert.equal(parsed.value.targetSide, 'v1')
+      assert.equal(parsed.value.continuity, 'G1')
+      assert.equal(parsed.value.samples, 17)
+    }
+    for (const invalid of [
+      null,
+      { ...body, source: undefined },
+      { ...body, sourceSide: 'e0' },
+      { ...body, targetSide: 'u2' },
+      { ...body, continuity: 'C1' },
+      { ...body, source: { ...net, weights: [[1]] } },
+      { ...body, source: { ...net, poles: [[[0, 0, 0], [0, 1, 0]]] } },
+      {
+        ...body,
+        target: { ...net, poles: [[[0, 0, 0], [0, 1, 0]], [[1, 0, 0]]] },
+      },
+      { ...body, source: { ...net, degreeU: 2 } },
+      { ...body, samples: 4 },
+      { ...body, samples: 202 },
+      { ...body, deflection: 0 },
+    ]) {
+      const result = parseMatchSurfaceRequest(invalid)
+      assert.equal(result.ok, false, JSON.stringify(invalid).slice(0, 120))
+    }
+  })
+
+  test('服务端：委托内核并回 poles/偏差/方向快照', async () => {
+    const { service, state } = makeService({ env: { BIO_OCCT_NATIVE_BIN: BIN } })
+    const response = await service.matchSurface(body)
+    assert.equal(response.status, 200)
+    assert.equal(response.body['ok'], true)
+    const snapshot = response.body['snapshot'] as Record<string, unknown>
+    assert.equal(snapshot['continuity'], 'G1')
+    assert.equal(snapshot['sourceSide'], 'v0')
+    assert.equal(snapshot['targetSide'], 'v1')
+    assert.equal(snapshot['orientation'], 'forward')
+    assert.equal(snapshot['changed'], true)
+    const poles = snapshot['poles'] as number[][][]
+    assert.equal(poles.length, 2)
+    assert.deepEqual(poles[1]?.[0], [1, 0, 0])
+    const deviation = snapshot['deviation'] as Record<string, number>
+    assert.equal(deviation['samples'], 33)
+    assert.equal(deviation['maxPosition'], 1e-15)
+    assert.equal(state.calls[0], 'match:v0:v1:G1:17')
+  })
+
+  test('几何规格不匹配：422 + sidecar 原文，不返回快照', async () => {
+    const { service } = makeService({
+      env: { BIO_OCCT_NATIVE_BIN: BIN },
+      kernelOptions: { failMatch: true },
+    })
+    const response = await service.matchSurface(body)
+    assert.equal(response.status, 422)
+    assert.equal(errorOf(response).code, 'solid-operation-failed')
+    assert.match(String(errorOf(response).message), /无法精确匹配边界/)
+    assert.equal(response.body['snapshot'], undefined)
+  })
+
+  test('序列化：极点/边采样/偏差带出，mesh 是 base64 typed array', () => {
+    const json = matchSurfaceSnapshotJson(
+      fakeMatchSurface({
+        source: net,
+        target: net,
+        sourceSide: 'v0',
+        targetSide: 'v1',
+        continuity: 'G1',
+      }),
+    )
+    assert.equal(json['sourceSide'], 'v0')
+    assert.equal(json['targetSide'], 'v1')
+    assert.equal(json['continuity'], 'G1')
+    assert.equal(json['orientation'], 'forward')
+    assert.equal(json['changed'], true)
+    const deviation = json['deviation'] as Record<string, number>
+    assert.equal(deviation['samples'], 33)
+    const matchedEdge = json['matchedEdge'] as { points: number[][] }
+    assert.deepEqual(matchedEdge.points[0], [0, 0, 0])
+    assert.equal(typeof (json['mesh'] as { positionsBase64: string }).positionsBase64, 'string')
+  })
+
+  test('可用性视图：surfaceMatch 实际绑定来自握手 matchSurface', async () => {
+    const enabled = await makeService({ env: { BIO_OCCT_NATIVE_BIN: BIN } }).service.status()
+    assert.equal(enabled.available, true)
+    assert.equal(enabled.surfaceMatch, true)
+
+    const disabled = await makeService({
+      env: { BIO_OCCT_NATIVE_BIN: BIN },
+      probe: fakeProbe({
+        capabilities: {
+          ...SIDECAR_CAPS,
+          matchSurface: false,
+        } as never,
+      }),
+    }).service.status()
+    assert.equal(disabled.surfaceMatch, false)
   })
 })

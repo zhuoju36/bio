@@ -15,7 +15,11 @@ import { fileURLToPath } from 'node:url'
 
 import { isNativeOcctSidecarError } from './errors.ts'
 import { NativeOcctSidecar, probeNativeSidecar } from './client.ts'
-import type { NativeNetworkSurfaceSpec, NativeOcctSidecarOptions } from './client.ts'
+import type {
+  NativeMatchSurfaceSpec,
+  NativeNetworkSurfaceSpec,
+  NativeOcctSidecarOptions,
+} from './client.ts'
 
 const FAKE_SIDECAR = fileURLToPath(new URL('../test/fake-sidecar.mjs', import.meta.url))
 
@@ -425,6 +429,75 @@ describe('边圆角 filletBrepEdges（P269）', () => {
   })
 })
 
+describe('面级反修剪 untrimBrepFace（P307）', () => {
+  const brep = Uint8Array.from(Buffer.from('CASCADE Topology V1\nfake\n', 'utf8'))
+
+  test('faceId + 可选容差 → 解码自然域/目标面面积/开闭状态', async () => {
+    const client = createClient()
+    try {
+      const sessionId = await client.createSession()
+      const result = await client.untrimBrepFace(sessionId, {
+        bytes: brep,
+        faceId: 0,
+        tolerance: 1e-4,
+      })
+      assert.equal(result.faceId, 0)
+      assert.equal(result.previousFaceArea, 0.5)
+      assert.equal(result.newFaceArea, 1)
+      assert.deepEqual(result.naturalBounds.u, [0, 1])
+      assert.equal(result.surfaceType, 'bspline')
+      assert.equal(result.closed, false)
+      assert.equal(result.freeEdgeCount, 4)
+      assert.equal(result.sewApplied, true)
+      assert.ok(result.bytes instanceof Uint8Array)
+      assert.equal(result.topology.faceTriangleCounts.length, result.faceCount)
+      assert.equal(result.topology.faceTriangleCounts.reduce((sum, n) => sum + n, 0), 2)
+    } finally {
+      await client.close()
+    }
+  })
+
+  test('旧 sidecar 未声明能力：调用前报 sidecar-capability-missing（含能力名）', async () => {
+    const client = createClient('old-capabilities')
+    try {
+      const sessionId = await client.createSession()
+      await assert.rejects(
+        client.untrimBrepFace(sessionId, { bytes: brep, faceId: 0 }),
+        (error: unknown) => {
+          assert.equal(codeOf(error), 'sidecar-capability-missing')
+          assert.match(String((error as Error).message), /untrimBrepFace/)
+          return true
+        },
+      )
+    } finally {
+      await client.close()
+    }
+  })
+
+  test('非法输入在发请求前拒绝：空字节 / 负/非整数面号 / 坏容差', async () => {
+    const client = createClient()
+    try {
+      const sessionId = await client.createSession()
+      for (const spec of [
+        { bytes: new Uint8Array(), faceId: 0 },
+        { bytes: brep, faceId: -1 },
+        { bytes: brep, faceId: 1.5 },
+        { bytes: brep, faceId: Number.NaN },
+        { bytes: brep, faceId: 0, tolerance: 0 },
+        { bytes: brep, faceId: 0, tolerance: 2 },
+      ]) {
+        await assert.rejects(
+          client.untrimBrepFace(sessionId, spec),
+          (error: unknown) => codeOf(error) === 'sidecar-invalid-parameter',
+          JSON.stringify(spec),
+        )
+      }
+    } finally {
+      await client.close()
+    }
+  })
+})
+
 describe('曲线网建面 networkSurface（P274）', () => {
   const square: [number, number, number][][] = [
     [[0, 0, 0], [1, 0, 0]],
@@ -532,6 +605,92 @@ describe('曲线网建面 networkSurface（P274）', () => {
             )
             return true
           },
+        )
+      }
+    } finally {
+      await client.close()
+    }
+  })
+})
+
+describe('曲面匹配 matchSurface（P306）', () => {
+  const net: NativeMatchSurfaceSpec['source'] = {
+    poles: [
+      [[0, 0, 0], [0, 1, 0]],
+      [[1, 0, 0], [1, 1, 0]],
+      [[2, 0, 0], [2, 1, 0]],
+    ],
+    degreeU: 2,
+    degreeV: 1,
+  }
+  const spec: NativeMatchSurfaceSpec = {
+    source: net,
+    target: net,
+    sourceSide: 'v0',
+    targetSide: 'v1',
+    continuity: 'G1',
+    samples: 17,
+  }
+
+  test('极点/方向/偏差/边界采样如实解码', async () => {
+    const client = createClient()
+    try {
+      const sessionId = await client.createSession()
+      const result = await client.matchSurface(sessionId, spec)
+      assert.equal(result.sourceSide, 'v0')
+      assert.equal(result.targetSide, 'v1')
+      assert.equal(result.continuity, 'G1')
+      assert.equal(result.orientation, 'forward')
+      assert.equal(result.changed, true)
+      assert.equal(result.poles.length, 3)
+      assert.equal(result.deviation.samples, 33)
+      assert.equal(result.matchedEdge.length, 2)
+      assert.equal(result.targetEdge.length, 2)
+      assert.equal(result.valid, true)
+      assert.ok(result.bytes instanceof Uint8Array)
+    } finally {
+      await client.close()
+    }
+  })
+
+  test('旧 sidecar 未声明 matchSurface：调用前报 sidecar-capability-missing', async () => {
+    const client = createClient('old-capabilities')
+    try {
+      const sessionId = await client.createSession()
+      await assert.rejects(
+        client.matchSurface(sessionId, spec),
+        (error: unknown) => {
+          assert.equal(codeOf(error), 'sidecar-capability-missing')
+          assert.match(String((error as Error).message), /matchSurface/)
+          return true
+        },
+      )
+    } finally {
+      await client.close()
+    }
+  })
+
+  test('非法输入在发请求前拒绝：极点非矩形/次数/边/连续级别/采样数', async () => {
+    const client = createClient()
+    try {
+      const sessionId = await client.createSession()
+      const twoPoles = { poles: [[[0, 0, 0], [0, 1, 0]]], degreeU: 1, degreeV: 1 }
+      const invalidSpecs: unknown[] = [
+        { ...spec, source: twoPoles },
+        { ...spec, source: { ...net, degreeU: 3 } },
+        { ...spec, source: { ...net, poles: [[[0, 0, 0], [0, 1, 0]], [[1, 0, 0]]] } },
+        { ...spec, target: { ...net, degreeV: 0 } },
+        { ...spec, sourceSide: 'e0' },
+        { ...spec, targetSide: 'u2' },
+        { ...spec, continuity: 'C1' },
+        { ...spec, samples: 4 },
+        { ...spec, samples: 202 },
+      ]
+      for (const value of invalidSpecs) {
+        await assert.rejects(
+          client.matchSurface(sessionId, value as NativeMatchSurfaceSpec),
+          (error: unknown) => codeOf(error) === 'sidecar-invalid-parameter',
+          JSON.stringify(value).slice(0, 120),
         )
       }
     } finally {
