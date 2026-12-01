@@ -4,7 +4,7 @@
  * SAP2000 的「Run Analysis」在求解时弹一个模态窗口，日志逐行滚，关闭按钮
  * 在算完前不可用。本文件就是那个窗口的客户端实现：
  *
- *  - **模态**：走平台 `api.openDialog({ modal: true })`，复用它的遮罩与焦点
+ *  - **模态**：走平台 `api.openDialogShell({ modal: true })`，复用它的遮罩与焦点
  *    陷阱；求解中 `onBeforeClose` 永远返回 false（Esc / 标题栏 ✕ 都关不掉），
  *    关闭按钮被显式禁用。**P9 起有「取消求解」按钮**：宿主提供
  *    `source.runStream` + `source.cancelSolve` 时出现，点它调服务端
@@ -22,6 +22,7 @@
  * `mountSolveDialog` 里；Node 测试用 `dom-stub.js` 即可驱动。
  */
 
+import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { countIssueSeverities, formatElapsed } from './analysis-status.js'
 import { t } from './i18n.js'
 
@@ -648,7 +649,7 @@ function createStatusChip(api, doc) {
  *   finish: Function, fail: Function, close: Function, available: boolean } | undefined}
  */
 export function openSolveDialog(api, options = {}) {
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+  if (!canOpenDialog(api)) {
     return undefined
   }
   if (activeMount !== null) {
@@ -685,7 +686,7 @@ export function openSolveDialog(api, options = {}) {
 
   let handle
   try {
-    handle = api.openDialog({
+    handle = openWorkbenchDialog(api, {
       id: SOLVE_DIALOG_ID,
       title: record.projectName === ''
         ? t('workbench.solve.dialog.title-unnamed')

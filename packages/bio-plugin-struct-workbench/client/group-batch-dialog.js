@@ -22,6 +22,7 @@
  * 就能重试；关窗再弹 toast 会丢掉刚选好的值与组。
  */
 
+import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 import { createDialogKit } from './load-editor-dialog.js'
 
@@ -104,7 +105,7 @@ function messageOf(error) {
  * @returns {Promise<{ ok: boolean } | undefined>}
  */
 export async function openGroupBatchAssignDialog(api, options = {}) {
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+  if (!canOpenDialog(api)) {
     api?.notify?.(t('workbench.group.dialog-unavailable'), 'error')
     return undefined
   }
@@ -133,7 +134,7 @@ export async function openGroupBatchAssignDialog(api, options = {}) {
   })
   let handle
   try {
-    handle = api.openDialog({
+    handle = openWorkbenchDialog(api, {
       id: GROUP_BATCH_DIALOG_ID,
       title: t('workbench.group.batch-title'),
       size: 'standard',

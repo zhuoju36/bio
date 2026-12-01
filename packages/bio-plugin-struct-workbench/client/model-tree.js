@@ -37,6 +37,7 @@
  * 结点 id 只是本次视图的顺序号，不是持久身份。
  */
 
+import { canOpenDialog } from './dialog-open.js'
 import { groupColorOf } from './group-color.js'
 import { t } from './i18n.js'
 import {
@@ -1499,7 +1500,7 @@ function clearRowDataset(element) {
 /** 打开「定义 → 截面…/材料…」（树的空组提示用；编辑入口不在这里新建）。 */
 function openDefinitionDialog(kind, view) {
   const api = view?.api
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+  if (!canOpenDialog(api)) {
     return false
   }
   try {
@@ -1532,7 +1533,7 @@ function openDefinitionDialog(kind, view) {
  */
 function openTimeFunctionTreeDialog(view, timeFunction) {
   const api = view?.api
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+  if (!canOpenDialog(api)) {
     return false
   }
   try {
@@ -1560,7 +1561,7 @@ function openTimeFunctionTreeDialog(view, timeFunction) {
  */
 function openMassSourceTreeDialog(view, massSource) {
   const api = view?.api
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+  if (!canOpenDialog(api)) {
     return false
   }
   try {

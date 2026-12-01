@@ -506,6 +506,14 @@ interface DialogRecord {
   readonly description: HTMLElement
   readonly errorStrip: HTMLElement
   readonly statusStrip: HTMLElement
+  /**
+   * 打开窗口前的焦点元素（P325）。
+   *
+   * 关闭后把焦点还给它：Ribbon 按钮 / 模型树行 / 属性输入框都是"打开了一个
+   * 窗口"的位置，焦点不回去键盘用户就得从头 Tab 过来。窗口从别处被打开时
+   * 这里是 null（不抢焦点）。
+   */
+  readonly opener: HTMLElement | null
   readonly resizeTarget: DialogResizeTarget | null
   /** 窗口壳自己创建的原语句柄（关闭时释放 DOM/监听/样式引用计数）。 */
   readonly primitives: readonly PrimitiveHandle[]
@@ -607,6 +615,8 @@ export function openDialog(options: DialogOptions): DialogHandle {
   }
 
   const doc = resolveDocument()
+  // 必须在窗口挂载/聚焦之前取：窗口一出现 activeElement 就变成窗口内的控件。
+  const opener = doc.activeElement as HTMLElement | null
   const container = resolveContainer(doc)
   const layer = ensureLayer(doc, container)
   const viewport = resolveViewport(doc)
@@ -780,6 +790,7 @@ export function openDialog(options: DialogOptions): DialogHandle {
     description,
     errorStrip,
     statusStrip,
+    opener,
     resizeTarget,
     primitives: [closeButton],
     onResize: null,
@@ -1061,6 +1072,24 @@ function awaitCloseGuard(record: DialogRecord, verdict: Promise<boolean>): void 
  *
  * @returns 是否真的关了（`onBeforeClose` 阻止或窗口已不在注册表时为 false）。
  */
+/**
+ * 焦点归还：窗口关闭后把焦点还给打开它的控件（P325）。
+ *
+ * 三种情况**不抢**焦点：没有 opener（程序化打开）、opener 已经离开文档
+ * （面板被卸载）、opener 被禁用（命令当前不可用）。把焦点硬塞给一个不可用
+ * 的按钮，会让键盘用户按 Enter 什么也发生不了。
+ */
+function restoreFocus(opener: HTMLElement | null): void {
+  if (opener === null) return
+  if (opener.isConnected === false) return
+  if (opener.hidden === true) return
+  try {
+    opener.focus()
+  } catch {
+    // 自定义元素/替身没有 focus：焦点留在原地即可，不影响关闭。
+  }
+}
+
 function closeRecord(
   record: DialogRecord,
   options: { force?: boolean; user?: boolean } = {},
@@ -1110,12 +1139,16 @@ function closeRecord(
   if (record.backdrop !== null) record.backdrop.remove()
   record.root.remove()
 
-  // 4) 从注册表/叠放顺序删除
+  // 4) 焦点归还（P325）：回到打开窗口的那个控件。放在 `onClose` 之前——
+  //    如果回调里立刻开另一个窗口，那个窗口的初始焦点该是最终焦点。
+  restoreFocus(record.opener)
+
+  // 5) 从注册表/叠放顺序删除
   dialogs.delete(record.options.id)
   stack = stack.filter((id) => id !== record.options.id)
   if (dialogs.size === 0) teardownLayer()
 
-  // 5) 通知（放在最后：回调里再 openDialog 不会看到半拆状态）
+  // 6) 通知（放在最后：回调里再 openDialog 不会看到半拆状态）
   const onClose = record.options.onClose
   if (onClose !== undefined) {
     try {

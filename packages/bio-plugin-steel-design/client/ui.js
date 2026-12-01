@@ -279,6 +279,35 @@ export function errorBox() {
 }
 
 /**
+ * 把 `errorBox()` 接到对话框的错误出口（P325）。
+ *
+ * 有平台壳时错误显示在窗口顶部统一的 `role="alert"` 条里（位置/读屏顺序与
+ * 其它插件一致），正文里的 `.bio-steel-error` 节点被摘掉、不再占位；
+ * 旧窗口没有 `setError`，保持原来的内联错误条。
+ *
+ * 为什么原地改写 `error` 而不要求调用点换变量：5 个对话框里有十几个
+ * `error.show/clear` 调用，逐个改既容易漏，也把"错误显示在哪"这个壳层
+ * 决策泄漏到业务回调里。
+ */
+export function useDialogError(dialog, error) {
+  if (dialog === null || typeof dialog !== 'object' || typeof dialog.setError !== 'function') {
+    return error
+  }
+  try {
+    error.node?.remove?.()
+  } catch {
+    // 节点可能已经不在 DOM 里（重复绑定）：不影响错误显示。
+  }
+  error.node.hidden = true
+  const setError = (message) => {
+    dialog.setError(typeof message === 'string' && message !== '' ? message : null)
+  }
+  error.show = (message) => setError(typeof message === 'string' ? message : String(message ?? ''))
+  error.clear = () => setError(null)
+  return error
+}
+
+/**
  * 数值输入（可空；空值读出来是 null）。
  *
  * P318：宿主提供 `api.ui.NumberInput` 时返回原语句柄（步进按钮 + 单位后缀 +

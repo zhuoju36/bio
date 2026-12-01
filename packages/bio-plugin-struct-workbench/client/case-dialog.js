@@ -51,6 +51,7 @@
  * 「继续自」与它不同——任务书明确要求**下拉只列已存在工况并排除自己**。
  */
 
+import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 import { resolveConfirm } from './dialog-confirm.js'
 
@@ -2137,7 +2138,7 @@ export function createTableEditor(doc, options) {
  * }} [options]
  */
 export function openCaseDialog(api, options = {}) {
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+  if (!canOpenDialog(api)) {
     throw new Error(t('workbench.case.dialog.no-facade'))
   }
   const source = resolveSource(api, options)
@@ -2166,10 +2167,9 @@ export function openCaseDialog(api, options = {}) {
   let closed = false
   let disposeDocumentChanged = () => {}
 
-  // P318：优先平台统一对话框壳（标题/说明/正文/页脚/错误条/尺寸/关闭/焦点）。
+  // P325：优先平台统一对话框壳（标题/说明/正文/页脚/错误条/尺寸/关闭/焦点）；
   // 单测替身只实现 openDialog 时退回它，两者句柄成员同形。
-  const open = typeof api.openDialogShell === 'function' ? api.openDialogShell : api.openDialog
-  const handle = open({
+  const handle = openWorkbenchDialog(api, {
     id: CASE_DIALOG_ID,
     title:
       editingName === undefined

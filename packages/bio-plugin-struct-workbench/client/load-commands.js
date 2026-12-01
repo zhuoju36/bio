@@ -42,6 +42,7 @@
  * 写死会让"只装了另一本规范"或"改了 id"的 profile 静默生成错误组合。
  */
 
+import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 import { guardModelEdit } from './model-lock.js'
 
@@ -255,7 +256,7 @@ export function createLoadCommands({
 
   /** 用对话框让用户选生成器；返回 `undefined` 表示取消/宿主没有对话框。 */
   function askGeneratorInDialog(generators) {
-    if (typeof api?.openDialog !== 'function') return undefined
+    if (!canOpenDialog(api)) return undefined
     return new Promise((resolve) => {
       let settled = false
       const finish = (value) => {
@@ -266,7 +267,7 @@ export function createLoadCommands({
       let handle
       try {
         // P155：与其它对话框同一套外壳（compact 档 + 页脚按钮 + ✕/Esc）。
-        handle = api.openDialog({
+        handle = openWorkbenchDialog(api, {
           id: GENERATE_COMBINATIONS_DIALOG_ID,
           title: t('workbench.load.generate-title'),
           size: 'compact',

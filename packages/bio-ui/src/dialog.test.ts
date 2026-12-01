@@ -1295,3 +1295,36 @@ test('对话框 P155：视口变小时窗口完整回到视口（fitDialogGeomet
   assert.ok(Number.isFinite(broken.left) && Number.isFinite(broken.top))
   assert.ok(broken.width >= 200 && broken.height >= 160)
 })
+
+test('对话框：关闭后把焦点还给打开它的控件（P325）', (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+
+  const opener = harness.doc.createElement('button')
+  harness.container.append(opener)
+  opener.focus()
+
+  const handle = openDialog({ id: 'focus-return', title: '定义截面' })
+  assert.notEqual(harness.doc.activeElement, opener, '打开后焦点应进入窗口')
+
+  handle.close()
+  assert.equal(harness.doc.activeElement, opener, '关闭后焦点回到打开者（Ribbon 按钮/树行）')
+})
+
+test('对话框：打开者已离开文档或被隐藏时不抢焦点（P325）', (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+
+  const detached = harness.doc.createElement('button')
+  ;(detached as unknown as { isConnected: boolean }).isConnected = false
+  detached.focus()
+  openDialog({ id: 'focus-detached', title: '定义截面' }).close()
+  assert.notEqual(harness.doc.activeElement, detached, '已卸载的控件不该拿回焦点')
+
+  const hidden = harness.doc.createElement('button')
+  harness.container.append(hidden)
+  hidden.hidden = true
+  hidden.focus()
+  openDialog({ id: 'focus-hidden', title: '定义截面' }).close()
+  assert.notEqual(harness.doc.activeElement, hidden, '隐藏控件不该拿回焦点')
+})

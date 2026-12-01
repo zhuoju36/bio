@@ -47,6 +47,7 @@
  * guid 可能不变）回到全折叠：A 工作区打开的续算链不该在 B 工作区里出现。
  */
 
+import { canOpenDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 import { requireConfirm } from './dialog-confirm.js'
 import { blockedNotice, canEditModel } from './model-lock.js'
@@ -447,7 +448,7 @@ async function removeCombination(view, name) {
 /** 点节点：选中 + 打开对应对话框。 */
 function openNodeDialog(view, node) {
   const api = view?.api
-  if (api === null || api === undefined || typeof api.openDialog !== 'function') {
+  if (!canOpenDialog(api)) {
     notifyError(view, t('workbench.case-tree.no-dialog'))
     return
   }

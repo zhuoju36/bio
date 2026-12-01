@@ -27,6 +27,7 @@
  * DOM 只在 `openS2kImportDialog` 里。
  */
 
+import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 import { base64FromBytes } from './dxf-import-dialog.js'
 
@@ -403,7 +404,7 @@ export function openS2kImportDialog(options = {}) {
   const { api, client, store } = options
   const formatIssues =
     typeof options.formatIssues === 'function' ? options.formatIssues : () => ''
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+  if (!canOpenDialog(api)) {
     return Promise.resolve({ imported: false, available: false })
   }
   if (client === null || typeof client !== 'object' || typeof client.importS2k !== 'function') {
@@ -434,7 +435,7 @@ export function openS2kImportDialog(options = {}) {
   }
 
   try {
-    handle = api.openDialog({
+    handle = openWorkbenchDialog(api, {
       id: S2K_IMPORT_DIALOG_ID,
       title: t('workbench.s2k.title'),
       size: 'xwide',

@@ -20,6 +20,7 @@
  * 用户改一下参数就能重试；取消（含 Esc）不写任何东西。
  */
 
+import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 import { createDialogKit } from './load-editor-dialog.js'
 import {
@@ -151,7 +152,7 @@ export function describeClonePreview(result) {
  * @returns {{ close: () => void } | undefined}
  */
 export function openCloneDialog(api, options = {}) {
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+  if (!canOpenDialog(api)) {
     api?.notify?.(t('workbench.clone.dialog-unavailable'), 'error')
     return undefined
   }
@@ -202,7 +203,7 @@ export function openCloneDialog(api, options = {}) {
   let applying = false
   let previewTimer = null
   try {
-    handle = api.openDialog({
+    handle = openWorkbenchDialog(api, {
       id: CLONE_DIALOG_ID,
       title: t('workbench.clone.title'),
       description: t('workbench.clone.dialog-hint'),

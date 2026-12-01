@@ -599,7 +599,7 @@ test('施加荷载：没有对话框能力时显式报错，不静默失败', ()
   const notifications = []
   assert.throws(
     () => openLoadEditorDialog({ notify: (message) => notifications.push(message) }, {}),
-    /需要 api\.openDialog/,
+    /需要对话框能力（api\.openDialogShell \/ api\.openDialog）/,
   )
 })
 

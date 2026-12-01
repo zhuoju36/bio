@@ -22,6 +22,7 @@
  * （改类别会让旧结果过期，ADR-0024 §4）。
  */
 
+import { canOpenDialog, openWorkbenchDialog } from './dialog-open.js'
 import { t } from './i18n.js'
 
 import { CASE_TYPE_LABELS } from './case-dialog.js'
@@ -271,7 +272,7 @@ export function buildCombinationDefinition(draft) {
  * }} [options]
  */
 export function openCombinationDialog(api, options = {}) {
-  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+  if (!canOpenDialog(api)) {
     throw new Error(t('workbench.combination.dialog.no-facade'))
   }
   const source = resolveSource(api, options)
@@ -302,7 +303,7 @@ export function openCombinationDialog(api, options = {}) {
   let closed = false
   let disposeDocumentChanged = () => {}
 
-  const handle = api.openDialog({
+  const handle = openWorkbenchDialog(api, {
     id: COMBINATION_DIALOG_ID,
     title:
       editingName === undefined
