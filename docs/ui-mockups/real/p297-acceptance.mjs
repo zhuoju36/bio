@@ -377,7 +377,7 @@ try {
     const snapshot = await page.evaluate(() => window.__cad3dGeo.commandLine.prompt())
     return typeof snapshot?.text === 'string' ? snapshot.text : ''
   }
-  const promptChips = () => page.locator('[data-role="command-prompt-chip"]').allInnerTexts()
+  const promptChips = () => page.locator('[data-role="command-chip"]').allInnerTexts()
   const clearToasts = () =>
     page.evaluate(() => {
       for (const toast of document.querySelectorAll('.bio-toast')) toast.remove()
@@ -436,7 +436,7 @@ try {
   const clickChip = async (text) => {
     await activateCommandDock()
     const chip = page
-      .locator('[data-role="command-prompt-chip"]')
+      .locator('[data-role="command-chip"]')
       .filter({ hasText: text })
       .first()
     await chip.click()

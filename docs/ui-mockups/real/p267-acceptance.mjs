@@ -272,20 +272,20 @@ try {
   /* ───────── ① 命令/功能区入口：交互式是主入口，旧点选按钮消失 ───────── */
   expect(
     (await page.locator('.bio-shell-ribbon-button[data-command="cad3d.draw.line"]').count()) === 1,
-    '功能区有「直线（绘制）」按钮',
+    '功能区有「直线」按钮',
   )
   expect(
     (await page.locator('.bio-shell-ribbon-button[data-command="cad3d.draw.polyline"]').count()) ===
       1,
-    '功能区有「多段线（绘制）」按钮',
+    '功能区有「多段线」按钮',
   )
   for (const [id, title] of [
-    ['cad3d.geo.point', '点（绘制）'],
-    ['cad3d.geo.circle', '圆（绘制）'],
-    ['cad3d.geo.arc', '弧（绘制）'],
-    ['cad3d.geo.ellipse', '椭圆（绘制）'],
-    ['cad3d.geo.spline', '样条（绘制）'],
-    ['cad3d.geo.nurbs', '控制点曲线（绘制）'],
+    ['cad3d.geo.point', '点'],
+    ['cad3d.geo.circle', '圆'],
+    ['cad3d.geo.arc', '弧'],
+    ['cad3d.geo.ellipse', '椭圆'],
+    ['cad3d.geo.spline', '样条'],
+    ['cad3d.geo.nurbs', '控制点曲线'],
   ]) {
     const button = page.locator(`.bio-shell-ribbon-button[data-command="${id}"]`)
     expect((await button.count()) === 1, `功能区有「${title}」按钮（${id}）`)
@@ -304,7 +304,7 @@ try {
   expect(
     typeof helpCircle?.output === 'string' &&
       helpCircle.output.includes('cad3d.geo.circle') &&
-      helpCircle.output.includes('圆（绘制）'),
+      helpCircle.output.includes('圆'),
     '?circle 帮助指向交互式圆命令',
     String(helpCircle?.output).slice(0, 140),
   )
