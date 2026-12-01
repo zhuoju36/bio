@@ -1485,3 +1485,136 @@ test('/compact 接入模型语义摘要（失败自动回退，成功附语义�
   assert.equal(summarizeRequests.length, 1)
   assert.match(container.textContent, /（已生成语义摘要）/)
 })
+
+/* ─────────────────── P323：followup 并发 / 撤销按钮绑定 ─────────────────── */
+
+test('P323 followup 启动后 busy 不被外层 finally 误清，/stop 仍能停止在途请求', async () => {
+  let calls = 0
+  let releaseFirst = () => {}
+  let followupSignal = null
+  const { container } = mountPanel({
+    streamChat: async (request, options = {}) => {
+      calls += 1
+      if (calls === 1) {
+        return new Promise((resolve) => {
+          releaseFirst = () => resolve(textReply('第一轮完成。'))
+        })
+      }
+      followupSignal = options.signal
+      return new Promise((resolve, reject) => {
+        options.signal?.addEventListener(
+          'abort',
+          () => {
+            const error = new Error('已停止')
+            error.name = 'AbortError'
+            reject(error)
+          },
+          { once: true },
+        )
+      })
+    },
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    readStatus: async () => ({ configured: true }),
+    storage: createMemoryStorage(),
+  })
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+
+  input.value = '第一轮'
+  form.dispatch('submit')
+  await flush()
+  input.value = 'followup 任务'
+  form.dispatch('submit')
+  await flush()
+  assert.equal(findByClass(container, 'bio-ai-queue-item').length, 1, '运行中提交进入 followup 队列')
+
+  releaseFirst()
+  await flush()
+  await flush()
+  assert.equal(calls, 2, 'followup 必须自动开始第二轮')
+  assert.equal(
+    input.getAttribute('aria-busy'),
+    'true',
+    'followup 运行中 busy 不能被上一轮 send 的 finally 清成 false',
+  )
+
+  // 此时 busy 仍为 true，/stop 必须真的 abort followup 的在途请求。
+  input.value = '/stop'
+  form.dispatch('submit')
+  await flush()
+  await flush()
+  assert.equal(followupSignal?.aborted, true, '/stop 必须 abort followup 的请求')
+  assert.equal(input.getAttribute('aria-busy'), 'false')
+  assert.match(container.textContent, /已停止/)
+})
+
+test('P323 撤销按钮绑定 turnId：新 turn 开始后旧按钮禁用为「已过期」', async () => {
+  // 文档源：每写一次点就压一条 undo。
+  const documentState = { objects: [], layers: [{ id: 'ly-1', name: '默认图层' }], depth: 0 }
+  const source = () => ({
+    document: { objects: documentState.objects, layers: documentState.layers },
+    history: { depth: documentState.depth, canUndo: documentState.depth > 0 },
+    session: {
+      undo() {
+        documentState.objects = documentState.objects.slice(0, -1)
+        documentState.depth = Math.max(0, documentState.depth - 1)
+        return { ok: true }
+      },
+    },
+  })
+  const tools = {
+    list: () => [
+      { name: 'cad.create_point', impact: 'reversible' },
+      { name: 'struct.get_document', impact: 'read' },
+    ],
+    functions: () => [
+      { name: 'cad.create_point', description: '', parameters: { type: 'object', properties: {} } },
+      { name: 'struct.get_document', description: '', parameters: { type: 'object', properties: {} } },
+    ],
+    async call(name, args) {
+      if (name === 'cad.create_point') {
+        documentState.objects = [
+          ...documentState.objects,
+          { id: `pt-${documentState.objects.length + 1}`, kind: 'point', point: args.point },
+        ]
+        documentState.depth += 1
+        return { ok: true, value: {}, content: [{ type: 'text', text: '已创建点' }] }
+      }
+      return { ok: true, value: {}, content: [{ type: 'text', text: 'ok' }] }
+    },
+  }
+  let call = 0
+  const { container } = mountPanel({
+    streamChat: async () => {
+      call += 1
+      if (call % 2 === 1) return callReply(toolCall(`c${call}`, 'cad.create_point', { point: [call, 0, 0] }))
+      return textReply(`完成 ${call}`)
+    },
+    getTools: () => tools,
+    getDocument: source,
+    readStatus: async () => ({ configured: true }),
+    storage: createMemoryStorage(),
+  })
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+
+  input.value = '第一轮写一个点'
+  form.dispatch('submit')
+  await flush()
+  await flush()
+  const firstUndo = findByTag(container, 'button').find((node) => /撤销本轮/.test(node.textContent ?? ''))
+  assert.ok(firstUndo, '轮末必须出现撤销按钮')
+  assert.equal(firstUndo.disabled, false)
+
+  input.value = '第二轮再写一个点'
+  form.dispatch('submit')
+  await flush()
+  // 新 turn 一开始旧按钮就过期（turn_started 事件同步处理）。
+  assert.equal(firstUndo.disabled, true, '旧轮次的撤销按钮必须禁用')
+  assert.match(firstUndo.textContent ?? '', /已过期/)
+
+  await flush()
+  const undoButtons = findByTag(container, 'button').filter((node) => /撤销本轮/.test(node.textContent ?? ''))
+  const fresh = undoButtons.filter((node) => node.disabled !== true)
+  assert.equal(fresh.length, 1, '新轮次有自己的撤销按钮')
+})

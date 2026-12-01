@@ -1,0 +1,44 @@
+演示服务 PID=1147423（端口 5398，数据 /tmp/p323-arch-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5398
+PASS 演示服务就绪（arch-scheme）
+PASS 几何文档加载完成
+PASS AI 输入行可用
+截图 /tmp/p323-01-initial.png
+PASS 停止不回滚已执行的写（深度 +2）：2
+PASS 停止提示如实说明已生效的写
+PASS 停止后的请求历史 tool_calls 全配对：null
+PASS 停止前执行的写仍以成功 tool 结果留在历史里
+PASS 停止轮撤销按钮可定位
+截图 /tmp/p323-02-stopped.png
+PASS 停止后继续对话的请求历史仍配对
+PASS 停止后可以正常开始下一轮
+PASS 运行中提交进入 followup 队列
+PASS 被停止的 followup 回复不再写入对话（abort 生效，不等它自然结束）
+PASS 停止后队列不会偷偷补发 followup
+截图 /tmp/p323-03-followup-stop.png
+PASS 双击批准只落一次写（没有并起两个 DAG）：1
+PASS 只有一个 modeler 任务执行（工具步 + 收尾步）：2
+PASS 计划执行到 done
+PASS 计划完成后批准按钮不可再点
+截图 /tmp/p323-04-plan-locked.png
+PASS 撤销本轮把计划写一次性回退
+PASS 新 turn 开始后旧撤销按钮被禁用为过期：2
+PASS 过期前存在可用的本轮撤销按钮
+PASS /clear 清空本地会话
+PASS 长历史达到/超过 24k 预算（压缩前）：196
+PASS 等摘要期间再次 /compact 被互斥拒绝
+PASS 压缩后占用百分比下降：196% → 121%
+PASS /compact 生成了语义摘要标注
+PASS /compact 说明会话快照已同步
+PASS 被互斥拒绝的第二次 /compact 没有额外摘要请求
+PASS 二次压缩仍能正常完成
+PASS 二次压缩后仍保留第一次摘要
+PASS 二次压缩追加了第二次摘要
+截图 /tmp/p323-05-compact.png
+PASS 0 pageerror
+PASS 0 非预期 console error
+PASS 0 原生 dialog
+
+# P323 验收日志（AI 并发 / 历史配对 / 轮级撤销 / compact）
+断言 33 项：通过 33，失败 0
+结果：PASS

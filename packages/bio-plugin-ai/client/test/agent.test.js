@@ -300,3 +300,97 @@ test('只读工具不受必填校验影响：空参仍直接执行（结果里�
   assert.equal(tools.calls.length, 1)
   assert.equal(events.some((event) => event.invalidArguments === true), false)
 })
+
+/** 供应商配对校验（OpenAI 兼容）：assistant.tool_calls 的每个 id 都要有 tool 响应。 */
+function assertToolCallsPaired(messages) {
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index]
+    if (message?.role !== 'assistant' || !Array.isArray(message.tool_calls)) continue
+    for (const call of message.tool_calls) {
+      const matched = messages
+        .slice(index + 1)
+        .some((candidate) => candidate?.role === 'tool' && candidate.tool_call_id === call.id)
+      assert.ok(matched, `tool_call ${call.id} 缺少配对的 role:'tool' 响应（会被供应商判 400）`)
+    }
+  }
+}
+
+test('P323 停止中途：剩余 tool_calls 补 cancelled 的 role:tool 响应，下一轮不 400', async () => {
+  const controller = new AbortController()
+  const called = []
+  const declarations = [
+    { name: 'struct.get_a', impact: 'read' },
+    { name: 'struct.get_b', impact: 'read' },
+    { name: 'struct.get_c', impact: 'read' },
+  ]
+  const tools = {
+    list: () => declarations,
+    functions: () =>
+      declarations.map((entry) => ({
+        name: entry.name,
+        description: '',
+        parameters: { type: 'object', properties: {} },
+      })),
+    async call(name) {
+      called.push(name)
+      // 第一条只读调用执行期间用户点了停止：在途结果丢弃，剩下两条不得执行。
+      if (called.length === 1) controller.abort()
+      return { ok: true, value: { name }, content: [{ type: 'text', text: `${name} 完成` }] }
+    },
+  }
+  let step = 0
+  const firstAgent = createAgent({
+    tools,
+    chat: async () => {
+      step += 1
+      if (step === 1) {
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            tool_calls: [
+              { id: 'c1', type: 'function', function: { name: 'struct_get_a', arguments: '{}' } },
+              { id: 'c2', type: 'function', function: { name: 'struct_get_b', arguments: '{}' } },
+              { id: 'c3', type: 'function', function: { name: 'struct_get_c', arguments: '{}' } },
+            ],
+          },
+        }
+      }
+      return textReply('停止后不应再发起新的 step')
+    },
+  })
+
+  const stopped = await firstAgent.run('读三个结构查询', { signal: controller.signal })
+  assert.equal(stopped.status, 'stopped')
+  assert.deepEqual(called, ['struct.get_a'], '停止后剩余调用不得执行')
+
+  const assistantIndex = stopped.messages.findIndex(
+    (message) => message.role === 'assistant' && Array.isArray(message.tool_calls),
+  )
+  assert.ok(assistantIndex >= 0)
+  const toolMessages = stopped.messages.slice(assistantIndex + 1).filter((m) => m.role === 'tool')
+  assert.deepEqual(
+    toolMessages.map((message) => message.tool_call_id),
+    ['c1', 'c2', 'c3'],
+    '三条 tool_calls 都必须有配对响应，顺序一致',
+  )
+  assert.equal(toolMessages.length, 3, '不能只在停止点截断历史')
+  for (const message of toolMessages) {
+    const payload = JSON.parse(message.content)
+    assert.equal(payload.ok, false)
+    assert.equal(payload.cancelled, true, '未执行的调用必须明确标成 cancelled，而不是伪造成功')
+  }
+
+  // 用这份历史继续对话：配对校验通过（否则真实供应商直接 400）。
+  const requests = []
+  const secondAgent = createAgent({
+    tools,
+    chat: async (request) => {
+      requests.push(request)
+      return textReply('继续处理')
+    },
+  })
+  const next = await secondAgent.run('继续', { history: stopped.messages.slice(1) })
+  assert.equal(next.status, 'done')
+  assertToolCallsPaired(requests[0].messages)
+})

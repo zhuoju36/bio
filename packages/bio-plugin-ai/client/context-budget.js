@@ -58,6 +58,17 @@ export const TOOL_PRUNE_MARKER = '\n\n[... 工具结果中间已裁剪 ...]\n\n'
 export const HISTORY_NOTE_TITLE = '【历史压缩】'
 
 /**
+ * 是否存在代理对（surrogate pair）。
+ *
+ * P323：旧实现用 `Array.from(text)` 数中文/emoji 的 code point，对大工具
+ * 文本（一次 `list_objects` 可能就是几十万字符）会分配一个等长数组，且
+ * `truncateText → codePointLength + headOf + tailOf` 一次裁剪要分配 3 次。
+ * 绝大多数文本没有代理对，可以直接用 `text.length`；只有真有代理对时才
+ * 线性扫描，且不再建中间数组。
+ */
+const SURROGATE_PATTERN = /[\uD800-\uDFFF]/
+
+/**
  * 按 Unicode code point 数长度，避免把 emoji / 代理对切成半个。
  *
  * @param {unknown} text
@@ -65,20 +76,57 @@ export const HISTORY_NOTE_TITLE = '【历史压缩】'
  */
 export function codePointLength(text) {
   if (typeof text !== 'string' || text === '') return 0
-  return Array.from(text).length
+  if (!SURROGATE_PATTERN.test(text)) return text.length
+  let count = 0
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index)
+    if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+      const next = text.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) index += 1
+    }
+    count += 1
+  }
+  return count
 }
 
-/** 按 code point 取头部。 */
+/** 按 code point 取头部（无代理对时直接 slice，不再 Array.from）。 */
 function headOf(text, count) {
-  if (count <= 0) return ''
-  return Array.from(text).slice(0, count).join('')
+  if (count <= 0 || text === '') return ''
+  if (!SURROGATE_PATTERN.test(text)) return text.slice(0, count)
+  if (count >= codePointLength(text)) return text
+  let index = 0
+  let seen = 0
+  while (index < text.length && seen < count) {
+    const code = text.charCodeAt(index)
+    if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+      const next = text.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) index += 1
+    }
+    index += 1
+    seen += 1
+  }
+  return text.slice(0, index)
 }
 
-/** 按 code point 取尾部。 */
+/** 按 code point 取尾部（从后往前扫，避免整段 Array.from）。 */
 function tailOf(text, count) {
-  if (count <= 0) return ''
-  const points = Array.from(text)
-  return points.slice(Math.max(0, points.length - count)).join('')
+  if (count <= 0 || text === '') return ''
+  if (!SURROGATE_PATTERN.test(text)) {
+    return text.slice(Math.max(0, text.length - count))
+  }
+  if (count >= codePointLength(text)) return text
+  let index = text.length
+  let seen = 0
+  while (index > 0 && seen < count) {
+    index -= 1
+    const code = text.charCodeAt(index)
+    if (code >= 0xdc00 && code <= 0xdfff && index > 0) {
+      const previous = text.charCodeAt(index - 1)
+      if (previous >= 0xd800 && previous <= 0xdbff) index -= 1
+    }
+    seen += 1
+  }
+  return text.slice(index)
 }
 
 /**
@@ -390,8 +438,8 @@ function splitIntoTurns(messages) {
 function leadOf(turn, limit = 60) {
   const text = typeof turn.lead === 'string' ? turn.lead.trim().replace(/\s+/g, ' ') : ''
   if (text === '') return ''
-  const points = Array.from(text)
-  return points.length <= limit ? text : `${points.slice(0, limit).join('')}…`
+  if (!SURROGATE_PATTERN.test(text) && text.length <= limit) return text
+  return codePointLength(text) <= limit ? text : `${headOf(text, limit)}…`
 }
 
 /**
@@ -551,18 +599,26 @@ function formatHistorySummary(dropped, droppedChars, keptTurns) {
  *
  * @param {readonly object[]} messages agent 一轮结束时的完整消息
  * @param {{toolBudget?:object,historyBudget?:object}} [options]
- * @returns {{messages:object[], droppedTurns:number, droppedChars:number, keptTurns:number, summary:string, toolResultsTruncated:number}}
+ * @returns {{messages:object[], droppedTurns:number, droppedChars:number, keptTurns:number, summary:string, droppedMessages:number, toolResultsTruncated:number}}
  */
 export function modelHistoryOf(messages, options = {}) {
   const toolBudget = options?.toolBudget ?? TOOL_RESULT_BUDGET
   const historyBudget = options?.historyBudget ?? HISTORY_BUDGET
+  const source = Array.isArray(messages) ? messages : []
   const out = []
+  /**
+   * `out` 的每一项来自原始消息的第几条。P323：`/compact` 需要把**被省略的
+   * 原始消息**交给摘要模型；数组长度差会把“被过滤的畸形消息”算进去、把前缀
+   * 切错。这里记录来源下标，裁剪后按第一个保留项反查即可精确切分。
+   */
+  const sourceIndexes = []
   /**
    * 被裁剪的工具消息对象。裁剪发生在按轮省略**之前**，但 `/compact` 的输出
    * 只应统计“保留下来的轮里”的条数——被整轮丢掉的工具结果不算数。
    */
   const truncatedToolMessages = new WeakSet()
-  for (const message of Array.isArray(messages) ? messages : []) {
+  for (let sourceIndex = 0; sourceIndex < source.length; sourceIndex += 1) {
+    const message = source[sourceIndex]
     if (message === null || typeof message !== 'object') continue
     if (message.role !== 'user' && message.role !== 'assistant' && message.role !== 'tool') continue
     if (message.role === 'assistant') {
@@ -574,6 +630,7 @@ export function modelHistoryOf(messages, options = {}) {
         content,
         ...(calls.length === 0 ? {} : { tool_calls: calls }),
       })
+      sourceIndexes.push(sourceIndex)
       continue
     }
     if (message.role === 'tool') {
@@ -585,14 +642,27 @@ export function modelHistoryOf(messages, options = {}) {
       }
       if (bounded !== message.content) truncatedToolMessages.add(record)
       out.push(record)
+      sourceIndexes.push(sourceIndex)
       continue
     }
     out.push({ role: 'user', content: typeof message.content === 'string' ? message.content : '' })
+    sourceIndexes.push(sourceIndex)
   }
   const trimmed = trimHistory(out, historyBudget)
   let toolResultsTruncated = 0
   for (const message of trimmed.messages) {
     if (truncatedToolMessages.has(message)) toolResultsTruncated += 1
+  }
+  // 精确的“被省略原始消息数”（不是数组长度差）：
+  //  - 什么都没保留：输入里的全部消息都被省略；
+  //  - 第一个保留项来自原始第 N 条：它之前的 N 条（含被过滤的畸形消息）全丢。
+  let droppedMessages = 0
+  if (trimmed.messages.length === 0) {
+    droppedMessages = source.length
+  } else {
+    const firstKeptIndex = out.indexOf(trimmed.messages[0])
+    const originalIndex = firstKeptIndex >= 0 ? sourceIndexes[firstKeptIndex] : 0
+    droppedMessages = Number.isInteger(originalIndex) ? originalIndex : 0
   }
   return {
     messages: trimmed.messages,
@@ -600,6 +670,7 @@ export function modelHistoryOf(messages, options = {}) {
     droppedChars: trimmed.droppedChars,
     keptTurns: trimmed.keptTurns,
     summary: trimmed.summary,
+    droppedMessages,
     toolResultsTruncated,
   }
 }
@@ -649,7 +720,8 @@ export function compactHistory(messages, options = {}) {
     afterMessages: compacted.messages.length,
     keptTurns: compacted.keptTurns,
     droppedTurns: compacted.droppedTurns,
-    droppedMessages: Math.max(0, messages.length - compacted.messages.length),
+    // 精确的原始消息条数（含被过滤的畸形消息），不是 messages.length 差。
+    droppedMessages: compacted.droppedMessages,
     toolResultsTruncated: compacted.toolResultsTruncated,
     summary: compacted.summary,
   }

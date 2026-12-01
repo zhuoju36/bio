@@ -148,13 +148,29 @@ function installFakeModel(page, state) {
     })
   })
   page.route('**/api/ai/chat/stream', async (route) => {
-    state.calls += 1
     let payload = {}
     try {
       payload = JSON.parse(route.request().postData() ?? '{}')
     } catch {
       payload = {}
     }
+    const systemText = String(
+      (Array.isArray(payload.messages) ? payload.messages : []).find(
+        (message) => message?.role === 'system',
+      )?.content ?? '',
+    )
+    // P273 起 `/compact` 会额外发一次「上下文压缩助手」语义摘要请求：
+    // 它不属于普通对话 turn，单独计数，别混进 state.calls。
+    if (systemText.includes('上下文压缩助手')) {
+      state.compactCalls += 1
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/x-ndjson',
+        body: `${JSON.stringify({ type: 'done', message: { role: 'assistant', content: '压缩摘要：保留 H400x200。' }, finishReason: 'stop' })}\n`,
+      })
+      return
+    }
+    state.calls += 1
     state.requests.push(payload)
     const messages = Array.isArray(payload.messages) ? payload.messages : []
     const lastUser = [...messages].reverse().find((message) => message.role === 'user')
@@ -187,7 +203,7 @@ let page = null
 let server = null
 let fatal = null
 const nativeDialogs = []
-const modelState = { calls: 0, requests: [], slowStarted: false, releaseSlow: null }
+const modelState = { calls: 0, compactCalls: 0, requests: [], slowStarted: false, releaseSlow: null }
 
 /** 按 P273 的 24k 字符预算读百分比；读不到返回 null。 */
 const meterTextOf = async () =>
@@ -431,6 +447,7 @@ try {
     `${meterSignalBefore.color} → ${meterSignalOver.color}`,
   )
   const callsBeforeCompact = modelState.calls
+  const compactCallsBefore = modelState.compactCalls
   await sendAi('/compact')
   await waitUntil(async () => (await chatText()).includes('已压缩上下文'), '/compact 完成并输出结果', 30000)
   const chatAfterCompact = await chatText()
@@ -444,7 +461,12 @@ try {
     '/compact 后占用百分比下降',
     `${meterBeforeCompact} → ${meterAfterCompact}`,
   )
-  expect(modelState.calls === callsBeforeCompact, '/compact 不调用模型、不写文档')
+  expect(modelState.calls === callsBeforeCompact, '/compact 不发起普通对话 turn、不写文档')
+  expect(
+    modelState.compactCalls === compactCallsBefore + 1,
+    '/compact 只发一次语义摘要请求（不重复压缩）',
+    `${compactCallsBefore} → ${modelState.compactCalls}`,
+  )
   await shot('p311-02-context-compacted.png')
 
   /* ───────── ⑥ 压缩同步会话快照：刷新后只恢复保留轮次 ───────── */
