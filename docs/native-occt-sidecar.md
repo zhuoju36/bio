@@ -122,6 +122,8 @@ node native/occt-sidecar/scripts/package-sidecar.mjs --version 0.1.0
 | `shutdown` | `{}` | `{ok:true}`，随后进程退出 |
 | `createSession` | `{}` | `{sessionId}` |
 | `disposeSession` | `{sessionId}` | `{disposed}`（不存在返回 false） |
+| `disposeSurface` | `{sessionId, surfaceId}` | `{disposed}`（P322；不存在返回 false） |
+| `disposeShape` | `{sessionId, shapeId}` | `{disposed}`（P322；释放 `face-N` 等 shape 句柄） |
 | `status` | `{sessionId?}` | `{occtVersion, uptimeMs, sessions, shapes}` |
 | `tessellateBox` | `{sessionId, size:[x,y,z], origin?, deflection?}` | 网格化结果 |
 | `tessellateSphere` | `{sessionId, radius, center?, deflection?}` | 网格化结果 |
@@ -144,7 +146,7 @@ node native/occt-sidecar/scripts/package-sidecar.mjs --version 0.1.0
 | `queryBody` | `{sessionId, bodyId, query}` | `{kind, mass\|bounds\|valid\|hit}`（K3） |
 | `disposeBody` | `{sessionId, bodyId}` | `{disposed}`（K3） |
 | `importBody` | `{sessionId, format:'brep', bytesBase64}` | `{bodyId, faceCount, mass}`（K3） |
-| `exportBody` | `{sessionId, bodyId, format:'brep'\|'stl'}` | `{bytesBase64, byteLength, filename}`（K3） |
+| `exportBody` | `{sessionId, bodyId, format:'brep'\|'stl', maxTriangles?}` | `{bytesBase64, byteLength, filename}`（K3） |
 
 `mass` 是 GProp 精确积分（volume/area/centroid/bounds，可选 9 项惯性）；
 `queryBody` 的 ray 只取沿归一化方向参数 `>= 0` 的朝前命中。body 句柄是
@@ -209,9 +211,10 @@ node native/occt-sidecar/scripts/package-sidecar.mjs --version 0.1.0
 | 每个 session 形状 / 曲面 / body | 256 / 256 / 256 |
 | 网格三角形 | 5,000,000 |
 | MeshToNURBS 输入三角 | 10,000（P262；逐三角建面，BRep 约 1 KB/三角） |
-| body 导入字节（协议） | 32 MiB（base64 约 43 MiB 字符） |
+| body 导入字节（协议，`importBody` 解码前） | 16 MiB（与 BRep 编辑同口径；客户端 `NATIVE_BODY_IMPORT_MAX_BYTES` 32 MiB 只是更宽的预检） |
+| STL 导出三角形 | 900,000（P322；二进制每三角 50 B，base64 后约 60 M 字符，留给 64 Mi 单行） |
 | 极点网格 | 64 × 64 |
-| 单行 | 64 MiB |
+| 单行 | 64 MiB（P322：超长行按有界读取丢弃到行尾，不会先读爆内存） |
 
 ---
 
@@ -241,7 +244,14 @@ await client.close()
 - **超时 = 杀进程**：OCCT 同步段无法协作取消；超时后进程终止，**旧 session
   全部失效**，下一条调用自动 spawn + 重新握手；
 - **崩溃自动重启**：进程退出时在途请求以 `sidecar-crashed` 拒绝；不缓存失败；
-- **`generation`**：每次 spawn +1，测试/诊断用它确认发生过重启。
+- **`generation`**：每次 spawn +1，测试/诊断用它确认发生过重启；
+- **生命周期状态机（P322）**：`idle → starting → running → closing → closed`。
+  `close()` 在同步入口置位并取消在途握手（杀掉刚启动的进程，不留孤儿）；
+  `restart()` 与 `close()` 串行，不会出现"close 已返回、restart 又 spawn"的
+  竞态。可以用 `client.state` 观察当前状态；
+- **单句柄回收（P322）**：`disposeSurface(sessionId, surfaceId)` /
+  `disposeShape(sessionId, shapeId)` 释放单个句柄（幂等），不必为了回收
+  `rebuildFace` 的 `face-N` 而丢弃整个 session。
 
 ### 4.1 与 K1 运行时选择对接
 
@@ -263,8 +273,14 @@ await client.close()
 - 只走 **stdio**，不 bind 端口、不读网络；spawn 不经过 shell
   （`shell: false`）；
 - 可执行路径只来自部署方控制的 `BIO_OCCT_NATIVE_BIN`，不拼用户输入；
-- 入站行严格校验 + 单行 64 MiB 上限；参数范围、session/形状/三角形/极点
-  上限在进入 OCCT 前判掉；
+- 入站行严格校验 + 单行 64 MiB 上限；超长行由**有界读取器**丢弃到行尾
+  （不会先把整行读进内存）；参数范围、session/形状/三角形/极点上限在进入
+  OCCT 前判掉；
+- BRep 入参在 **base64 解码前**按编码长度上界判 16 MiB；STL 导出三角形
+  按 64 Mi 单行反推为 900,000（`exportBody.maxTriangles` 只能更低）；
+- 已知限制：`deflection` 没有下限，极小值会在三角数检查之前让 BRepMesh 先
+  消耗大量内存；客户端默认不传 `deflection`。见
+  [p322-io-resource-limits.md](p322-io-resource-limits.md) §4。
 - K2 不解析 STEP/IGES/STL 等外部文件（没有文件解析攻击面）；
 - 进程以非 root 用户运行（Dockerfile），崩溃由父进程隔离/重启。
 
