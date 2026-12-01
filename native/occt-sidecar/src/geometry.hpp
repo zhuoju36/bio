@@ -83,6 +83,33 @@ BrepFilletResult filletBrepEdges(const TopoDS_Shape& shape,
                                  const std::string& shapeId);
 
 /**
+ * 面级反修剪（P307，Untrim 单张面）：把 B-Rep 的第 `faceId` 张面换成它底层
+ * B 样条曲面的**自然参数域**面（`BRep_Tool::Surface` →
+ * `BRepBuilderAPI_MakeFace` → `BRepTools_ReShape` 单面替换 → 尽量 `Sewing`）。
+ *
+ * 明确拒绝（不伪造"已恢复"）：
+ *  - 面号越界；
+ *  - 底层曲面不是 `Geom_BSplineSurface`（解析面自然域无界，无法按自然域重建）；
+ *  - 原面已经是自然参数域（空操作）；
+ *  - 重建面/结果未通过 `BRepCheck_Analyzer`。
+ *
+ * 自然域超出原修剪边界时，无法缝合的边会成为自由边（`closed=false`），这是
+ * 反修剪的几何事实；结果仍如实返回，由调用方决定是否接受。其它面保持原
+ * TShape 不变（面序不变，逐面颜色不会串）。
+ */
+struct UntrimFaceResult {
+  TopoDS_Shape shape;
+  json payload;
+};
+
+UntrimFaceResult untrimBrepFace(const TopoDS_Shape& shape,
+                                int faceId,
+                                double sewTolerance,
+                                double deflection,
+                                int maxTriangles,
+                                const std::string& shapeId);
+
+/**
  * 把**几何边选择器**解析成 0 基边号（P269）。
  *
  * 文档里的 `topology.edges` 可能按"逐面导出"重复（一条几何边出现两次，

@@ -49,7 +49,7 @@ function handshake(id) {
       // filletBrepEdges / networkSurface 能力项。
       ...(mode === 'old-capabilities'
         ? {}
-        : { meshToBrep: true, filletBrepEdges: true, networkSurface: true }),
+        : { meshToBrep: true, filletBrepEdges: true, untrimBrepFace: true, networkSurface: true }),
       brepImport: false,
       solidKernel: false,
     },
@@ -126,6 +126,51 @@ function brepFillet(shapeId) {
     },
     selectedEdgeCount: 2,
     radius: 0.1,
+  }
+}
+
+/** 一个最小的面级反修剪结果（P307）；字节只是占位，不声称是真 BREP。 */
+function brepUntrim(shapeId) {
+  return {
+    shapeId,
+    brepBase64: FAKE_BREP.toString('base64'),
+    byteLength: FAKE_BREP.length,
+    faceCount: 2,
+    edgeCount: 4,
+    vertexCount: 4,
+    solid: false,
+    valid: true,
+    area: 2,
+    bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+    mesh: {
+      positions: [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0],
+      normals: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1],
+      indices: [0, 1, 2, 0, 2, 3],
+      faceOfTriangle: [0, 1],
+    },
+    topology: {
+      solid: false,
+      faceAreas: [1, 1],
+      faceTriangleCounts: [1, 1],
+      edges: [
+        { points: [0, 0, 0, 1, 0, 0], faceIndices: [0] },
+        { points: [1, 0, 0, 1, 1, 0], faceIndices: [0, 1] },
+        { points: [1, 1, 0, 0, 1, 0], faceIndices: [1] },
+        { points: [0, 1, 0, 0, 0, 0], faceIndices: [1] },
+      ],
+    },
+    faceId: 0,
+    previousFaceArea: 0.5,
+    newFaceArea: 1,
+    naturalBounds: { u: [0, 1], v: [0, 1] },
+    surfaceType: 'bspline',
+    degreeU: 3,
+    degreeV: 3,
+    closed: false,
+    freeEdgeCount: 4,
+    nonManifoldEdgeCount: 0,
+    sewTolerance: 1e-4,
+    sewApplied: true,
   }
 }
 
@@ -401,6 +446,18 @@ lines.on('line', (line) => {
       const shapeId = `shape-${session.shapes.size + 1}`
       session.shapes.add(shapeId)
       ok(id, brepFillet(shapeId))
+      return
+    }
+    case 'untrimBrepFace': {
+      if (mode === 'hang') return
+      if (mode === 'crash-on-op') {
+        process.exit(9)
+      }
+      const session = sessionOf(id, params)
+      if (session === undefined) return
+      const shapeId = `shape-${session.shapes.size + 1}`
+      session.shapes.add(shapeId)
+      ok(id, brepUntrim(shapeId))
       return
     }
     case 'networkSurface': {

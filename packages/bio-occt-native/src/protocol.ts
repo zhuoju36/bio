@@ -75,6 +75,7 @@ export const NATIVE_SIDECAR_METHODS = [
   'rebuildFace',
   'meshToBrep',
   'filletBrepEdges',
+  'untrimBrepFace',
   'networkSurface',
   'createBody',
   'booleanBody',
@@ -167,6 +168,16 @@ export interface NativeSidecarCapabilities {
    * 缺失按 false 处理（旧 sidecar 没有该方法）。
    */
   readonly filletBrepEdges: boolean
+  /**
+   * B-Rep **单张面的反修剪**（P307，Untrim 面）。
+   *
+   * 与 `rebuildFace`（K3，控制网语义"从未修剪曲面重建面"）是两件事：本项
+   * 接受 BRep 字节 + 0 基面号，取该面底层 B 样条曲面（`BRep_Tool::Surface`），
+   * 用 `BRepBuilderAPI_MakeFace` 按自然参数域重建，再用 `BRepTools_ReShape`
+   * 替换单面并尽量缝合；结果返回完整新快照供 polysurface 写回。缺失按 false
+   * 处理（旧 sidecar 没有该方法）。
+   */
+  readonly untrimBrepFace: boolean
   /**
    * 2–4 条曲线的曲线网建面（P274，NetworkSrf）。
    *
@@ -372,6 +383,57 @@ export interface NativeBrepFilletResult {
   /** 实际参与倒圆角的边数（`selectAll` 时为输入形状的全部唯一边）。 */
   readonly selectedEdgeCount: number
   readonly radius: number
+}
+
+/**
+ * 面级反修剪结果（`untrimBrepFace`，P307）。
+ *
+ * 与 `NativeBrepFilletResult` 同口径：`bytes` 是可被 `restoreGeoBrep` 读回的
+ * OCCT BREP 文本，`mesh`/`topology` 是结果形状的显示网格与拓扑摘要，可直接
+ * 写回 `polysurface`（一条 undo）。
+ *
+ * 额外字段说明：
+ *  - `faceId` 是输入里的 0 基面号（目标面）；`previousFaceArea` / `newFaceArea`
+ *    是替换前后目标面的精确面积，用来说明"确实换成了自然域面"，不是同一张面；
+ *  - `naturalBounds` 是该面底层 B 样条曲面的自然 UV 界；
+ *  - `closed=false` + `freeEdgeCount>0` 是正常结果：自然域超出原修剪边界时，
+ *    无法与相邻面缝合的边会成为自由边（壳开放）；`sewApplied` 说明是否用了
+ *    缝合结果（面序变化时退回单面替换，保证其它面/逐面颜色不变）。
+ */
+export interface NativeBrepUntrimResult {
+  readonly shapeId: string
+  readonly bytes: Uint8Array
+  readonly byteLength: number
+  readonly faceCount: number
+  readonly edgeCount: number
+  readonly vertexCount: number
+  readonly solid: boolean
+  readonly valid: boolean
+  readonly area: number
+  readonly bounds: SolidBBox
+  readonly mesh: MeshData
+  readonly topology: NativeBrepFilletTopology
+  /** 输入的 0 基面号（目标面）。 */
+  readonly faceId: number
+  /** 替换前目标面的精确面积（m²）。 */
+  readonly previousFaceArea: number
+  /** 自然参数域面的精确面积（m²）。 */
+  readonly newFaceArea: number
+  /** 底层 B 样条曲面的自然 UV 界。 */
+  readonly naturalBounds: {
+    readonly u: readonly [number, number]
+    readonly v: readonly [number, number]
+  }
+  readonly surfaceType: 'bspline'
+  readonly degreeU: number
+  readonly degreeV: number
+  /** 结果壳是否拓扑封闭（每条边恰好两面）。 */
+  readonly closed: boolean
+  readonly freeEdgeCount: number
+  readonly nonManifoldEdgeCount: number
+  readonly sewTolerance: number
+  /** 是否采用缝合后的形状（false = 面序会变化，退回单面替换结果）。 */
+  readonly sewApplied: boolean
 }
 
 /** 曲线网建面的输入分组模式（P274；与 sidecar 返回的 `mode` 同口径）。 */
@@ -666,6 +728,7 @@ function parseCapabilities(value: unknown): NativeSidecarCapabilities {
   const optionalKeys = [
     'meshToBrep',
     'filletBrepEdges',
+    'untrimBrepFace',
     'networkSurface',
     'brepExport',
     'stlExport',
@@ -1336,6 +1399,158 @@ export function parseBrepFilletResult(
     topology: { solid, faceAreas, faceTriangleCounts, edges },
     selectedEdgeCount,
     radius,
+  }
+}
+
+/**
+ * 校验 `untrimBrepFace` 结果（P307）。
+ *
+ * sidecar 是另一个程序的边界：BRep 字节长度、面/边/顶点计数、逐面面积与
+ * 逐面三角数、边拓扑、自然界、目标面面积都在这里判；任何一项对不上都按协议
+ * 错误拒绝，宁可失败也不把畸形快照写进 `polysurface`。
+ */
+export function parseBrepUntrimResult(
+  value: unknown,
+  maxTriangles = 5_000_000,
+  maxBytes = NATIVE_MESH_BREP_MAX_BYTES,
+): NativeBrepUntrimResult {
+  const record = requireRecord(value, 'untrimBrepFace 结果')
+  const brepBase64 = requireString(record['brepBase64'], 'brepBase64')
+  const bytes = decodeBase64(brepBase64, 'brepBase64')
+  if (bytes.length > maxBytes) {
+    throw protocolError(
+      `untrimBrepFace 返回 ${bytes.length} B BRep（上限 ${maxBytes} B）；` +
+        '请减小输入形状。',
+    )
+  }
+  const byteLength = requireInteger(record['byteLength'], 'byteLength', 1)
+  if (byteLength !== bytes.length) {
+    throw protocolError(
+      `byteLength ${byteLength} 与 brepBase64 解码长度 ${bytes.length} 不一致。`,
+    )
+  }
+  const faceCount = requireInteger(record['faceCount'], 'faceCount', 1)
+  const edgeCount = requireInteger(record['edgeCount'], 'edgeCount', 0)
+  const vertexCount = requireInteger(record['vertexCount'], 'vertexCount', 1)
+  const solid = requireBoolean(record['solid'], 'solid')
+  const valid = requireBoolean(record['valid'], 'valid')
+  const area = requireNonNegativeFinite(record['area'], 'area')
+  const faceId = requireInteger(record['faceId'], 'faceId', 0)
+  const previousFaceArea = requireNonNegativeFinite(
+    record['previousFaceArea'],
+    'previousFaceArea',
+  )
+  const newFaceArea = requireNonNegativeFinite(record['newFaceArea'], 'newFaceArea')
+  if (!(newFaceArea > 0)) {
+    throw protocolError(`untrimBrepFace.newFaceArea 必须是正有限数（收到 ${String(newFaceArea)}）。`)
+  }
+  const naturalBoundsRecord = requireRecord(record['naturalBounds'], 'naturalBounds')
+  const naturalU = requireNumberArray(naturalBoundsRecord['u'], 'naturalBounds.u')
+  const naturalV = requireNumberArray(naturalBoundsRecord['v'], 'naturalBounds.v')
+  if (naturalU.length !== 2 || naturalV.length !== 2) {
+    throw protocolError('naturalBounds.u / naturalBounds.v 必须各是 2 个数。')
+  }
+  const u: [number, number] = [
+    requireFinite(naturalU[0], 'naturalBounds.u[0]'),
+    requireFinite(naturalU[1], 'naturalBounds.u[1]'),
+  ]
+  const v: [number, number] = [
+    requireFinite(naturalV[0], 'naturalBounds.v[0]'),
+    requireFinite(naturalV[1], 'naturalBounds.v[1]'),
+  ]
+  if (!(u[1] > u[0]) || !(v[1] > v[0])) {
+    throw protocolError(
+      `naturalBounds 必须是递增区间（收到 u=[${String(u[0])}, ${String(u[1])}]，` +
+        `v=[${String(v[0])}, ${String(v[1])}]）。`,
+    )
+  }
+  const surfaceType = record['surfaceType']
+  if (surfaceType !== 'bspline') {
+    throw protocolError(`untrimBrepFace.surfaceType 必须是 'bspline'（收到 ${String(surfaceType)}）。`)
+  }
+  const degreeU = requireInteger(record['degreeU'], 'degreeU', 1)
+  const degreeV = requireInteger(record['degreeV'], 'degreeV', 1)
+  const closed = requireBoolean(record['closed'], 'closed')
+  const freeEdgeCount = requireInteger(record['freeEdgeCount'], 'freeEdgeCount', 0)
+  const nonManifoldEdgeCount = requireInteger(
+    record['nonManifoldEdgeCount'],
+    'nonManifoldEdgeCount',
+    0,
+  )
+  const sewTolerance = requireNonNegativeFinite(record['sewTolerance'], 'sewTolerance')
+  if (!(sewTolerance > 0)) {
+    throw protocolError('untrimBrepFace.sewTolerance 必须是正有限数。')
+  }
+  const sewApplied = requireBoolean(record['sewApplied'], 'sewApplied')
+  if (closed !== (freeEdgeCount === 0 && nonManifoldEdgeCount === 0)) {
+    throw protocolError(
+      `closed ${String(closed)} 与 freeEdgeCount/nonManifoldEdgeCount 不一致。`,
+    )
+  }
+
+  const topologyRecord = requireRecord(record['topology'], 'topology')
+  const topologySolid = requireBoolean(topologyRecord['solid'], 'topology.solid')
+  if (topologySolid !== solid) {
+    throw protocolError(`topology.solid ${String(topologySolid)} 与 solid ${String(solid)} 不一致。`)
+  }
+  const faceAreas = requireNumberArray(topologyRecord['faceAreas'], 'topology.faceAreas').map(
+    (faceArea, index) => requireNonNegativeFinite(faceArea, `topology.faceAreas[${index}]`),
+  )
+  if (faceAreas.length !== faceCount) {
+    throw protocolError(
+      `topology.faceAreas 长度 ${faceAreas.length} 与 faceCount ${faceCount} 不一致。`,
+    )
+  }
+  const faceTriangleCounts = requireNumberArray(
+    topologyRecord['faceTriangleCounts'],
+    'topology.faceTriangleCounts',
+  ).map((count, index) =>
+    requireInteger(count, `topology.faceTriangleCounts[${index}]`, 0),
+  )
+  if (faceTriangleCounts.length !== faceCount) {
+    throw protocolError(
+      `topology.faceTriangleCounts 长度 ${faceTriangleCounts.length} 与 faceCount ${faceCount} 不一致。`,
+    )
+  }
+  const edges = parseMeshBrepEdges(topologyRecord['edges'], faceCount, edgeCount)
+
+  const mesh = parseWireMesh(record['mesh'], faceCount, maxTriangles)
+  const triangleCount = mesh.indices.length / 3
+  if (triangleCount === 0) {
+    throw protocolError('untrimBrepFace 的显示网格为空（结果 B-Rep 应该可三角化）。')
+  }
+  const countedTriangles = faceTriangleCounts.reduce((sum, count) => sum + count, 0)
+  if (countedTriangles !== triangleCount) {
+    throw protocolError(
+      `topology.faceTriangleCounts 之和 ${countedTriangles} 与网格三角形数 ${triangleCount} 不一致。`,
+    )
+  }
+
+  return {
+    shapeId: requireString(record['shapeId'], 'shapeId'),
+    bytes,
+    byteLength,
+    faceCount,
+    edgeCount,
+    vertexCount,
+    solid,
+    valid,
+    area,
+    bounds: parseBounds(record['bounds']),
+    mesh,
+    topology: { solid, faceAreas, faceTriangleCounts, edges },
+    faceId,
+    previousFaceArea,
+    newFaceArea,
+    naturalBounds: { u, v },
+    surfaceType: 'bspline',
+    degreeU,
+    degreeV,
+    closed,
+    freeEdgeCount,
+    nonManifoldEdgeCount,
+    sewTolerance,
+    sewApplied,
   }
 }
 

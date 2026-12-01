@@ -49,6 +49,8 @@ import type {
 import type {
   NativeBrepFilletResult,
   NativeBrepFilletSpec,
+  NativeBrepUntrimResult,
+  NativeBrepUntrimSpec,
   NativeMeshBrepResult,
   NativeMeshBrepSpec,
   NativeNetworkSurfaceResult,
@@ -91,6 +93,8 @@ export interface NativeSurfaceKernel {
   meshToBrep(spec: NativeMeshBrepSpec): Promise<NativeMeshBrepResult>
   /** 任意 B-Rep 的选定边倒圆角（P269）；旧 sidecar 由调用方先查能力。 */
   filletBrepEdges(spec: NativeBrepFilletSpec): Promise<NativeBrepFilletResult>
+  /** B-Rep 单张面的反修剪（P307）；旧 sidecar 由调用方先查能力。 */
+  untrimBrepFace(spec: NativeBrepUntrimSpec): Promise<NativeBrepUntrimResult>
   /** 2–4 条曲线的曲线网建面（P274 NetworkSrf）；旧 sidecar 由调用方先查能力。 */
   buildNetworkSurface(spec: NativeNetworkSurfaceSpec): Promise<NativeNetworkSurfaceResult>
   close(): Promise<void>
@@ -118,6 +122,14 @@ export interface NativeSurfaceAvailability {
    * 或旧构建时为 `false`，命令禁用并显示原因。
    */
   readonly brepFillet?: boolean
+  /**
+   * 该构建是否声明**面级反修剪**（P307 Untrim 面，`untrimBrepFace`）。
+   *
+   * 同样与文档后端无关：只要原生 sidecar 握手声明 `untrimBrepFace`，
+   * `cad3d.surface.untrim-face` 就可以用原生端点；没有 binary / 旧构建时为
+   * `false`，命令禁用并显示原因。能力表 `brepUntrim` 由它推导。
+   */
+  readonly brepUntrim?: boolean
   /**
    * 该构建是否声明曲线网建面（P274 NetworkSrf，`networkSurface`）。
    *
@@ -717,6 +729,81 @@ export function parseBrepFilletRequest(value: unknown): Parsed<ParsedBrepFilletR
 }
 
 /**
+ * 面级反修剪请求（P307）：BRep 字节 + 0 基面号 + 可选缝合容差/弦高。
+ *
+ * 只做 HTTP 形状校验；"这张面是不是 B 样条面/是否已经未修剪/结果是否有效"
+ * 是几何事实，由 sidecar 的 OCCT 判定并把可操作原文透出（422）。
+ */
+export interface ParsedBrepUntrimRequest {
+  readonly bytesBase64: string
+  readonly faceId: number
+  readonly tolerance?: number
+  readonly deflection?: number
+}
+
+export function parseBrepUntrimRequest(value: unknown): Parsed<ParsedBrepUntrimRequest> {
+  if (!isRecord(value)) return { ok: false, response: badRequest('请求体必须是 JSON 对象', 'body') }
+  const bytesBase64 = value['bytesBase64']
+  if (typeof bytesBase64 !== 'string' || bytesBase64 === '') {
+    return {
+      ok: false,
+      response: badRequest('bytesBase64 必须是非空字符串（OCCT BREP 字节的 base64）', 'bytesBase64'),
+    }
+  }
+  if (bytesBase64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(bytesBase64)) {
+    return { ok: false, response: badRequest('bytesBase64 不是合法 base64', 'bytesBase64') }
+  }
+  const decodedLength = Buffer.from(bytesBase64, 'base64').length
+  if (decodedLength === 0) {
+    return { ok: false, response: badRequest('bytesBase64 解码后为空字节', 'bytesBase64') }
+  }
+  if (decodedLength > NATIVE_BREP_EDIT_MAX_BYTES) {
+    return {
+      ok: false,
+      response: badRequest(
+        `BRep 字节 ${String(decodedLength)} B 超过面级反修剪上限 ${String(NATIVE_BREP_EDIT_MAX_BYTES)} B`,
+        'bytesBase64',
+      ),
+    }
+  }
+  const faceId = value['faceId']
+  if (typeof faceId !== 'number' || !Number.isInteger(faceId) || faceId < 0) {
+    return {
+      ok: false,
+      response: badRequest('faceId 必须是 >= 0 的整数（0 基面号）', 'faceId'),
+    }
+  }
+  let tolerance: number | undefined
+  if (value['tolerance'] !== undefined && value['tolerance'] !== null) {
+    const raw = value['tolerance']
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0 || raw > 1) {
+      return {
+        ok: false,
+        response: badRequest('tolerance 必须在 (0, 1] 米内（缝合容差）', 'tolerance'),
+      }
+    }
+    tolerance = raw
+  }
+  let deflection: number | undefined
+  if (value['deflection'] !== undefined && value['deflection'] !== null) {
+    const raw = value['deflection']
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+      return { ok: false, response: badRequest('deflection 必须是正有限数（米）', 'deflection') }
+    }
+    deflection = raw
+  }
+  return {
+    ok: true,
+    value: {
+      bytesBase64,
+      faceId,
+      ...(tolerance === undefined ? {} : { tolerance }),
+      ...(deflection === undefined ? {} : { deflection }),
+    },
+  }
+}
+
+/**
  * 曲线网建面请求（P274）：2–4 条折线 + 可选 U 分组/容差/弦高。
  *
  * 只做 HTTP 层形状校验；"端点接不接、是否单闭环、面是否有效"是几何事实，
@@ -865,6 +952,56 @@ export function brepFilletSnapshotJson(result: NativeBrepFilletResult): Record<s
 }
 
 /**
+ * 面级反修剪结果 → 可写回 `polysurface` 的文档快照（P307）。
+ *
+ * 形状与 `brepFilletSnapshotJson` / `/api/solid/brep/snapshot` 对齐：客户端
+ * 收到后**不经转换**就能交给 `POST /api/geo/polysurfaces/recapture` 写回
+ * 同一个对象（一条 undo）。额外带出目标面号、替换前后面积、自然 UV 界与
+ * 壳开闭状态，通知/验收能如实回答"换的是哪张面、自然域到哪、壳是否开放"。
+ */
+export function brepUntrimSnapshotJson(
+  result: NativeBrepUntrimResult,
+): Record<string, unknown> {
+  const encoded = encodeMesh(result.mesh.positions, result.mesh.indices, result.mesh.normals)
+  return {
+    shapeId: result.shapeId,
+    brepBase64: Buffer.from(result.bytes).toString('base64'),
+    byteLength: result.byteLength,
+    topology: {
+      solid: result.solid,
+      faces: result.topology.faceAreas.map((area, index) => ({
+        area,
+        triangleCount: result.topology.faceTriangleCounts[index] ?? 0,
+      })),
+      edges: result.topology.edges.map((edge) => ({
+        points: vec3Array(edge.points),
+        faceIndices: Array.from(edge.faceIndices),
+      })),
+    },
+    mesh: encoded,
+    area: result.area,
+    bounds: result.bounds,
+    valid: result.valid,
+    faceCount: result.faceCount,
+    edgeCount: result.edgeCount,
+    vertexCount: result.vertexCount,
+    solid: result.solid,
+    faceId: result.faceId,
+    previousFaceArea: result.previousFaceArea,
+    newFaceArea: result.newFaceArea,
+    naturalBounds: result.naturalBounds,
+    surfaceType: result.surfaceType,
+    degreeU: result.degreeU,
+    degreeV: result.degreeV,
+    closed: result.closed,
+    freeEdgeCount: result.freeEdgeCount,
+    nonManifoldEdgeCount: result.nonManifoldEdgeCount,
+    sewTolerance: result.sewTolerance,
+    sewApplied: result.sewApplied,
+  }
+}
+
+/**
  * 曲线网建面结果 → 可写回 `polysurface` 的文档快照（P274）。
  *
  * 形状与 `brepFilletSnapshotJson` / `/api/solid/brep/snapshot` 对齐：客户端
@@ -953,6 +1090,8 @@ export interface NativeSurfaceService {
   meshToBrep(body: unknown): Promise<GeoShapeApiResponse>
   /** 任意 B-Rep 的选定边倒圆角（P269）；无 binary 时 503 + 可读原因。 */
   filletEdges(body: unknown): Promise<GeoShapeApiResponse>
+  /** B-Rep 单张面的反修剪（P307）；无 binary 时 503 + 可读原因。 */
+  untrimFace(body: unknown): Promise<GeoShapeApiResponse>
   /** 2–4 条曲线的曲线网建面（P274 NetworkSrf）；无 binary 时 503 + 可读原因。 */
   networkSurface(body: unknown): Promise<GeoShapeApiResponse>
   close(): Promise<GeoShapeApiResponse>
@@ -1001,6 +1140,7 @@ export function createNativeSurfaceService(
       return {
         available: false,
         brepFillet: false,
+        brepUntrim: false,
         meshToBrep: false,
         surfaceNetwork: false,
         reason: missing,
@@ -1011,6 +1151,7 @@ export function createNativeSurfaceService(
       return {
         available: false,
         brepFillet: false,
+        brepUntrim: false,
         meshToBrep: false,
         surfaceNetwork: false,
         reason: missingBinReason(),
@@ -1021,6 +1162,7 @@ export function createNativeSurfaceService(
       return {
         available: false,
         brepFillet: false,
+        brepUntrim: false,
         meshToBrep: false,
         surfaceNetwork: false,
         reason:
@@ -1037,20 +1179,25 @@ export function createNativeSurfaceService(
     // P269：边圆角是 native-only 的 B-rep 编辑；只有握手明确声明才报可用，
     // 不让"binary 存在"被误读成"能圆角"。
     const brepFillet = caps?.filletBrepEdges === true
+    // P307：面级反修剪也是 native-only；只有握手声明 untrimBrepFace 才让
+    // `cad3d.surface.untrim-face` 可用。
+    const brepUntrim = caps?.untrimBrepFace === true
     // P274：曲线网建面同样是 native-only；握手声明 networkSurface 才绑定
     // 能力表 surfaceNetwork，并允许 cad3d.surface.network-srf 发请求。
     const surfaceNetwork = caps?.networkSurface === true
-    if (!controlNet && !meshToBrep && !brepFillet && !surfaceNetwork) {
+    if (!controlNet && !meshToBrep && !brepFillet && !brepUntrim && !surfaceNetwork) {
       return {
         available: false,
         brepFillet: false,
+        brepUntrim: false,
         meshToBrep: false,
         surfaceNetwork: false,
         reason:
           `native sidecar（${target}）握手成功，但该构建未声明控制网能力` +
           '（createBsplineSurface / readSurfaceControlNet / setSurfacePole 需要同时为 true），' +
-          '也未声明 meshToBrep（P262 MeshToNURBS）、filletBrepEdges（P269 边圆角）或 ' +
-          'networkSurface（P274 曲线网建面）；换一个 K3/K4 构建，或继续用 wasm 的解析曲面。',
+          '也未声明 meshToBrep（P262 MeshToNURBS）、filletBrepEdges（P269 边圆角）、' +
+          'untrimBrepFace（P307 面级反修剪）或 networkSurface（P274 曲线网建面）；' +
+          '换一个 K3/K4 构建，或继续用 wasm 的解析曲面。',
       }
     }
     return {
@@ -1059,6 +1206,7 @@ export function createNativeSurfaceService(
       ...(result.occtVersion === undefined ? {} : { occtVersion: result.occtVersion }),
       meshToBrep,
       brepFillet,
+      brepUntrim,
       surfaceNetwork,
     }
   }
@@ -1230,6 +1378,32 @@ export function createNativeSurfaceService(
   }
 
   /**
+   * B-Rep 单张面的反修剪（P307）。
+   *
+   * 与 filletEdges 一样是"原生临时几何"入口：输入是已持久化 BRep 的字节 +
+   * 0 基面号，输出是完整快照；服务端**不写文档**，客户端拿到 `snapshot` 后
+   * 自己走 `polysurfaces/recapture`（一条 undo，失败保留原对象）。非 B 样条
+   * 面/已未修剪/结果无效由 sidecar 返回可操作 422 原文，HTTP 层不改写。
+   */
+  async function untrimFace(body: unknown): Promise<GeoShapeApiResponse> {
+    const request = parseBrepUntrimRequest(body)
+    if (!request.ok) return request.response
+    return withKernel(async (active) => {
+      const result = await active.untrimBrepFace({
+        bytes: Buffer.from(request.value.bytesBase64, 'base64'),
+        faceId: request.value.faceId,
+        ...(request.value.tolerance === undefined
+          ? {}
+          : { tolerance: request.value.tolerance }),
+        ...(request.value.deflection === undefined
+          ? {}
+          : { deflection: request.value.deflection }),
+      })
+      return success({ snapshot: brepUntrimSnapshotJson(result) })
+    })
+  }
+
+  /**
    * 2–4 条曲线的曲线网建面（P274 NetworkSrf）。
    *
    * 与 filletEdges 一样是"原生临时几何"入口：输入是曲线折线，输出是 BRep
@@ -1246,7 +1420,7 @@ export function createNativeSurfaceService(
     })
   }
 
-  return { status, create, read, pole, untrim, meshToBrep, filletEdges, networkSurface, close }
+  return { status, create, read, pole, untrim, meshToBrep, filletEdges, untrimFace, networkSurface, close }
 }
 
 /** 文件存在判断（默认实现单独抽出，便于测试注入）。 */

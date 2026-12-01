@@ -55,7 +55,7 @@ node native/occt-sidecar/scripts/package-sidecar.mjs \
 |---|---|
 | `src/main.cpp` | 进程入口（SIGPIPE、主循环） |
 | `src/sidecar.cpp` | 会话/上限/协议分发/NDJSON IO |
-| `src/geometry.cpp` | OCCT 几何：箱/球/倒圆角、B 样条控制网、未修剪面、网格化、三角网格→多面 B-Rep（P262）、任意 B-Rep 选定边倒圆角（P269）、曲线网建面（P274）、body 构造/布尔/变换/查询/BREP·STL IO（K3） |
+| `src/geometry.cpp` | OCCT 几何：箱/球/倒圆角、B 样条控制网、未修剪面、网格化、三角网格→多面 B-Rep（P262）、任意 B-Rep 选定边倒圆角（P269）、曲线网建面（P274）、B-Rep 单面反修剪（P307）、body 构造/布尔/变换/查询/BREP·STL IO（K3） |
 | `third_party/nlohmann/` | 单头 JSON 库（MIT，vendored） |
 | `scripts/build-occt-minimal.sh` | 下载 + 构建最小 OCCT |
 | `scripts/build-sidecar.sh` | 配置/编译/安装 sidecar |

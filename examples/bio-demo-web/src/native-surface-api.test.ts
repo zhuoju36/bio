@@ -15,6 +15,8 @@ import type {
 import type {
   NativeBrepFilletResult,
   NativeBrepFilletSpec,
+  NativeBrepUntrimResult,
+  NativeBrepUntrimSpec,
   NativeMeshBrepResult,
   NativeMeshBrepSpec,
   NativeNetworkSurfaceResult,
@@ -23,11 +25,13 @@ import type {
 
 import {
   brepFilletSnapshotJson,
+  brepUntrimSnapshotJson,
   createNativeSurfaceService,
   meshBrepToJson,
   networkSurfaceSnapshotJson,
   parseBsplineSurfaceSpec,
   parseBrepFilletRequest,
+  parseBrepUntrimRequest,
   parseMeshBrepRequest,
   parseNetworkSurfaceRequest,
   parsePoleEdit,
@@ -51,6 +55,7 @@ const SIDECAR_CAPS = {
   rebuildFace: true,
   meshToBrep: true,
   filletBrepEdges: true,
+  untrimBrepFace: true,
   networkSurface: true,
   brepImport: false,
   brepExport: false,
@@ -197,6 +202,56 @@ function fakeBrepFillet(): NativeBrepFilletResult {
   }
 }
 
+/** 最小面级反修剪结果（P307）：2 面、目标面 0.5→1 m²；字节是占位符。 */
+function fakeBrepUntrim(): NativeBrepUntrimResult {
+  return {
+    shapeId: 'shape-untrim-1',
+    bytes: Uint8Array.from([67, 65, 83, 67, 65, 68, 69]),
+    byteLength: 7,
+    faceCount: 2,
+    edgeCount: 2,
+    vertexCount: 4,
+    solid: false,
+    valid: true,
+    area: 1.5,
+    bounds: { min: [0, 0, 0], max: [1, 1, 0] },
+    mesh: {
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]),
+      normals: new Float32Array(12),
+      indices: Uint32Array.from([0, 1, 2, 0, 2, 3]),
+      faceOfTriangle: Uint32Array.from([0, 1]),
+      edges: [],
+    },
+    topology: {
+      solid: false,
+      faceAreas: [1, 0.5],
+      faceTriangleCounts: [1, 1],
+      edges: [
+        {
+          points: new Float32Array([0, 0, 0, 1, 0, 0]),
+          faceIndices: Uint32Array.from([0]),
+        },
+        {
+          points: new Float32Array([1, 0, 0, 1, 1, 0]),
+          faceIndices: Uint32Array.from([0, 1]),
+        },
+      ],
+    },
+    faceId: 0,
+    previousFaceArea: 0.5,
+    newFaceArea: 1,
+    naturalBounds: { u: [0, 1], v: [0, 1] },
+    surfaceType: 'bspline',
+    degreeU: 3,
+    degreeV: 3,
+    closed: false,
+    freeEdgeCount: 2,
+    nonManifoldEdgeCount: 0,
+    sewTolerance: 1e-4,
+    sewApplied: true,
+  }
+}
+
 /** 最小的曲线网建面结果（P274）：一张面、1 m²、valid；字节是占位符。 */
 function fakeNetworkSurface(
   overrides: Partial<NativeNetworkSurfaceResult> = {},
@@ -245,7 +300,11 @@ function fakeNetworkSurface(
 /** 记录调用的假内核；`failPole` 用来验证错误映射。 */
 function fakeKernel(
   state: FakeKernelState,
-  options: { readonly failPole?: boolean; readonly failNetwork?: boolean } = {},
+  options: {
+    readonly failPole?: boolean
+    readonly failNetwork?: boolean
+    readonly failUntrim?: boolean
+  } = {},
 ): NativeSurfaceKernel {
   const net = fakeNet([
     [
@@ -307,6 +366,16 @@ function fakeKernel(
       state.calls.push(`fillet:${spec.radius}:${selection}`)
       return fakeBrepFillet()
     },
+    async untrimBrepFace(spec: NativeBrepUntrimSpec) {
+      state.calls.push(`untrimFace:${spec.faceId}:${spec.tolerance ?? '-'}`)
+      if (options.failUntrim === true) {
+        throw solidError(
+          'solid-operation-failed',
+          '第 0 张面的底层曲面是 平面（Geom_Plane）；面级反修剪只支持 B 样条曲面。',
+        )
+      }
+      return fakeBrepUntrim()
+    },
     async buildNetworkSurface(spec: NativeNetworkSurfaceSpec) {
       state.calls.push(
         `network:${spec.curves.length}:${spec.uCount ?? '-'}:${spec.curves[0]?.length ?? 0}`,
@@ -347,7 +416,11 @@ function errorOf(response: GeoShapeApiResponse): { code?: unknown; message?: unk
 function makeService(
   options: Partial<NativeSurfaceServiceOptions> & {
     readonly env: Record<string, string | undefined>
-    readonly kernelOptions?: { readonly failPole?: boolean; readonly failNetwork?: boolean }
+    readonly kernelOptions?: {
+      readonly failPole?: boolean
+      readonly failNetwork?: boolean
+      readonly failUntrim?: boolean
+    }
   },
 ): { service: ReturnType<typeof createNativeSurfaceService>; state: FakeKernelState; opens: () => number } {
   const state: FakeKernelState = { calls: [], closed: false }
@@ -404,6 +477,7 @@ describe('原生曲面可用性（无 binary 明确原因）', () => {
           createBsplineSurface: false,
           meshToBrep: false,
           filletBrepEdges: false,
+          untrimBrepFace: false,
           networkSurface: false,
         } as never,
       }),
@@ -421,6 +495,7 @@ describe('原生曲面可用性（无 binary 明确原因）', () => {
     assert.equal(status.occtVersion, '7.9.1')
     assert.equal(status.meshToBrep, true)
     assert.equal(status.brepFillet, true)
+    assert.equal(status.brepUntrim, true)
   })
 
   test('不可用时 create/read/pole/untrim 全部 503，且从不打开内核（不伪造）', async () => {
@@ -798,6 +873,126 @@ describe('原生边圆角（P269）', () => {
     assert.equal(json['valid'], true)
     assert.equal(json['volume'], undefined)
     assert.equal((json['topology'] as { solid: boolean }).solid, false)
+  })
+})
+
+describe('原生面级反修剪（P307）', () => {
+  const brep = Buffer.from('CASCADE Topology V1\nfake\n', 'utf8').toString('base64')
+  const request = { bytesBase64: brep, faceId: 0 }
+
+  test('POST body → {snapshot}：面号/自然域/目标面面积/开闭状态带出、调用内核', async () => {
+    const { service, state } = makeService({ env: { BIO_OCCT_NATIVE_BIN: BIN } })
+    const response = await service.untrimFace(request)
+    assert.equal(response.status, 200)
+    const snapshot = response.body['snapshot'] as Record<string, unknown>
+    assert.equal(snapshot['faceCount'], 2)
+    assert.equal(snapshot['faceId'], 0)
+    assert.equal(snapshot['previousFaceArea'], 0.5)
+    assert.equal(snapshot['newFaceArea'], 1)
+    assert.equal(snapshot['closed'], false)
+    assert.equal(snapshot['freeEdgeCount'], 2)
+    assert.equal(snapshot['surfaceType'], 'bspline')
+    assert.equal(snapshot['sewApplied'], true)
+    assert.deepEqual(snapshot['naturalBounds'], { u: [0, 1], v: [0, 1] })
+    assert.equal(snapshot['brepBase64'], Buffer.from(fakeBrepUntrim().bytes).toString('base64'))
+    const topology = snapshot['topology'] as {
+      faces: { area: number; triangleCount: number }[]
+      edges: { points: number[][]; faceIndices: number[] }[]
+    }
+    assert.deepEqual(topology.faces, [
+      { area: 1, triangleCount: 1 },
+      { area: 0.5, triangleCount: 1 },
+    ])
+    assert.deepEqual(topology.edges[1]?.faceIndices, [0, 1])
+    assert.ok(state.calls.includes('untrimFace:0:-'))
+  })
+
+  test('sidecar 拒绝原文透传：422 + solid-operation-failed（不改写）', async () => {
+    const { service } = makeService({
+      env: { BIO_OCCT_NATIVE_BIN: BIN },
+      kernelOptions: { failUntrim: true },
+    })
+    const response = await service.untrimFace(request)
+    assert.equal(response.status, 422)
+    assert.equal(errorOf(response).code, 'solid-operation-failed')
+    assert.match(String(errorOf(response).message), /只支持 B 样条曲面/)
+  })
+
+  test('无 binary：503 geometry-native-unavailable，且不打开内核', async () => {
+    const { service, opens } = makeService({ env: {} })
+    const response = await service.untrimFace(request)
+    assert.equal(response.status, 503)
+    assert.equal(errorOf(response).code, 'geometry-native-unavailable')
+    assert.match(String(errorOf(response).message), /BIO_OCCT_NATIVE_BIN/)
+    assert.equal(opens(), 0)
+  })
+
+  test('非法请求：400 native-surface-invalid（不 spawn 内核）', async () => {
+    const { service, opens } = makeService({ env: { BIO_OCCT_NATIVE_BIN: BIN } })
+    for (const body of [
+      null,
+      { faceId: 0 },
+      { bytesBase64: '***', faceId: 0 },
+      { bytesBase64: brep, faceId: -1 },
+      { bytesBase64: brep, faceId: 1.5 },
+      { bytesBase64: brep, faceId: '0' },
+      { bytesBase64: brep, faceId: 0, tolerance: 0 },
+      { bytesBase64: brep, faceId: 0, tolerance: 2 },
+      { bytesBase64: brep, faceId: 0, deflection: 0 },
+    ]) {
+      const response = await service.untrimFace(body)
+      assert.equal(response.status, 400, JSON.stringify(body))
+      assert.equal(errorOf(response).code, 'native-surface-invalid')
+    }
+    assert.equal(opens(), 0)
+  })
+
+  test('解析器：faceId 非负整数、容差 (0,1]、base64 形状', () => {
+    assert.equal(parseBrepUntrimRequest(request).ok, true)
+    assert.equal(
+      parseBrepUntrimRequest({ bytesBase64: brep, faceId: 2, tolerance: 0.01 }).ok,
+      true,
+    )
+    for (const body of [
+      { bytesBase64: brep, faceId: -1 },
+      { bytesBase64: brep, faceId: 1.5 },
+      { bytesBase64: brep, faceId: '0' },
+      { bytesBase64: '', faceId: 0 },
+      { bytesBase64: 'AAAA', faceId: 0, tolerance: 0 },
+      { bytesBase64: 'AAAA', faceId: 0, tolerance: 1.5 },
+      { bytesBase64: 'AAAA', faceId: 0, deflection: -0.1 },
+    ]) {
+      assert.equal(parseBrepUntrimRequest(body).ok, false, JSON.stringify(body))
+    }
+  })
+
+  test('序列化：面号/自然域/开闭字段与 fake 结果一致', () => {
+    const json = brepUntrimSnapshotJson(fakeBrepUntrim())
+    assert.equal(json['valid'], true)
+    assert.equal(json['faceId'], 0)
+    assert.equal(json['closed'], false)
+    assert.equal(json['freeEdgeCount'], 2)
+    assert.deepEqual(json['naturalBounds'], { u: [0, 1], v: [0, 1] })
+    assert.deepEqual(
+      (json['topology'] as { faces: unknown }).faces,
+      [
+        { area: 1, triangleCount: 1 },
+        { area: 0.5, triangleCount: 1 },
+      ],
+    )
+  })
+
+  test('可用性视图：brepUntrim 由握手 untrimBrepFace 推导', async () => {
+    const enabled = await makeService({ env: { BIO_OCCT_NATIVE_BIN: BIN } }).service.status()
+    assert.equal(enabled.available, true)
+    assert.equal(enabled.brepUntrim, true)
+    const disabled = await makeService({
+      env: { BIO_OCCT_NATIVE_BIN: BIN },
+      probe: fakeProbe({
+        capabilities: { ...SIDECAR_CAPS, untrimBrepFace: false } as never,
+      }),
+    }).service.status()
+    assert.equal(disabled.brepUntrim, false)
   })
 })
 

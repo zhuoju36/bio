@@ -34,6 +34,7 @@
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepTools.hxx>
+#include <BRepTools_ReShape.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
@@ -1843,6 +1844,395 @@ BrepFilletResult filletBrepEdges(const TopoDS_Shape& shape,
   return {result, filletSnapshotJson(result, deflection, maxTriangles, shapeId,
                                      static_cast<int>(selected.size()), radius, isSolid,
                                      solidVolume)};
+}
+
+/* ─────────────── 面级反修剪（P307：B-Rep 单面 Untrim） ─────────────── */
+
+namespace {
+
+/** 曲面类型的中文可读名；未知类型回 OCCT 类名（不猜语义）。 */
+std::string surfaceTypeLabel(const Handle(Geom_Surface)& surface) {
+  const std::string type = surface->DynamicType()->Name();
+  if (type == "Geom_Plane") return "平面（Geom_Plane，自然参数域无界）";
+  if (type == "Geom_CylindricalSurface") {
+    return "圆柱面（Geom_CylindricalSurface，U 方向周期/局部无界）";
+  }
+  if (type == "Geom_ConicalSurface") {
+    return "圆锥面（Geom_ConicalSurface，U 方向周期/局部无界）";
+  }
+  if (type == "Geom_SphericalSurface") {
+    return "球面（Geom_SphericalSurface，UV 双周期）";
+  }
+  if (type == "Geom_ToroidalSurface") {
+    return "圆环面（Geom_ToroidalSurface，UV 双周期）";
+  }
+  if (type == "Geom_SurfaceOfLinearExtrusion") {
+    return "拉伸曲面（Geom_SurfaceOfLinearExtrusion，长度方向无界）";
+  }
+  if (type == "Geom_SurfaceOfRevolution") {
+    return "旋转曲面（Geom_SurfaceOfRevolution，角度/母线方向无界）";
+  }
+  if (type == "Geom_OffsetSurface") {
+    return "偏移曲面（Geom_OffsetSurface，自然域随底层曲面）";
+  }
+  return type + "（非 B 样条曲面，未实现自然域重建）";
+}
+
+/** 面级反修剪结果的完整快照（与 fillet 快照同口径 + 面/自然域信息）。 */
+json untrimFaceSnapshotJson(const TopoDS_Shape& shape,
+                            double previousFaceArea,
+                            double newFaceArea,
+                            int faceId,
+                            const Handle(Geom_BSplineSurface)& surface,
+                            double sewTolerance,
+                            bool sewApplied,
+                            double deflection,
+                            int maxTriangles,
+                            const std::string& shapeId) {
+  MeshResult meshed = buildMesh(shape, deflection, 0.5, maxTriangles);
+  const Bounds bounds = computeBounds(shape);
+  const double area = surfaceArea(shape);
+  const int faceCount = countSubShapes(shape, TopAbs_FACE);
+  const int edgeCount = countSubShapes(shape, TopAbs_EDGE);
+  const int vertexCount = countSubShapes(shape, TopAbs_VERTEX);
+  const bool solid = countSubShapes(shape, TopAbs_SOLID) > 0;
+
+  std::vector<int> triangleCounts(static_cast<std::size_t>(faceCount), 0);
+  for (const auto& triangleFace : meshed.mesh["faceOfTriangle"]) {
+    const int index = triangleFace.get<int>();
+    if (index >= 0 && index < faceCount) ++triangleCounts[static_cast<std::size_t>(index)];
+  }
+
+  json faceAreas = json::array();
+  json faceTriangleCounts = json::array();
+  int faceIndex = 0;
+  for (TopExp_Explorer explorer(shape, TopAbs_FACE); explorer.More(); explorer.Next()) {
+    const TopoDS_Face& face = TopoDS::Face(explorer.Current());
+    GProp_GProps props;
+    BRepGProp::SurfaceProperties(face, props);
+    faceAreas.push_back(props.Mass());
+    faceTriangleCounts.push_back(triangleCounts[static_cast<std::size_t>(faceIndex)]);
+    ++faceIndex;
+  }
+
+  json edges = json::array();
+  int freeEdgeCount = 0;
+  int nonManifoldEdgeCount = 0;
+  {
+    TopTools_DataMapOfShapeInteger faceIndices;
+    int nextFaceIndex = 0;
+    for (TopExp_Explorer explorer(shape, TopAbs_FACE); explorer.More(); explorer.Next()) {
+      faceIndices.Bind(explorer.Current(), nextFaceIndex);
+      ++nextFaceIndex;
+    }
+    TopTools_IndexedMapOfShape edgeMap;
+    TopExp::MapShapes(shape, TopAbs_EDGE, edgeMap);
+    TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
+    TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+    for (int index = 1; index <= edgeMap.Extent(); ++index) {
+      const TopoDS_Edge& edge = TopoDS::Edge(edgeMap(index));
+      std::vector<int> adjacent;
+      if (edgeFaces.Contains(edge)) {
+        for (const TopoDS_Shape& face : edgeFaces.FindFromKey(edge)) {
+          if (faceIndices.IsBound(face)) adjacent.push_back(faceIndices.Find(face));
+        }
+      }
+      std::sort(adjacent.begin(), adjacent.end());
+      if (adjacent.size() == 1) ++freeEdgeCount;
+      else if (adjacent.size() > 2) ++nonManifoldEdgeCount;
+      edges.push_back({
+          {"points", edgePolyline(edge, deflection)},
+          {"faceIndices", adjacent},
+      });
+    }
+  }
+  // `closed` 与 meshToBrep 同口径：每条边恰好两面才是封闭壳。
+  const bool closed = freeEdgeCount == 0 && nonManifoldEdgeCount == 0;
+
+  const std::string brep = exportBrepText(shape);
+  {
+    const TopoDS_Shape restored = importBrepText(brep);
+    if (countSubShapes(restored, TopAbs_FACE) != faceCount ||
+        std::abs(surfaceArea(restored) - area) > 1.0e-7 * std::max(1.0, area)) {
+      fail("sidecar-operation-failed",
+           "面级反修剪结果的 BRep 字节读回后面数/面积与写入前不一致（序列化问题）。");
+    }
+  }
+
+  double u1 = 0;
+  double u2 = 0;
+  double v1 = 0;
+  double v2 = 0;
+  surface->Bounds(u1, u2, v1, v2);
+
+  return {
+      {"shapeId", shapeId},
+      {"brepBase64", base64Encode(brep)},
+      {"byteLength", brep.size()},
+      {"faceCount", faceCount},
+      {"edgeCount", edgeCount},
+      {"vertexCount", vertexCount},
+      {"solid", solid},
+      {"valid", true},
+      {"area", area},
+      {"bounds", boundsJson(bounds)},
+      {"mesh", std::move(meshed.mesh)},
+      {"topology",
+       {{"solid", solid},
+        {"faceAreas", std::move(faceAreas)},
+        {"faceTriangleCounts", std::move(faceTriangleCounts)},
+        {"edges", std::move(edges)}}},
+      {"faceId", faceId},
+      {"previousFaceArea", previousFaceArea},
+      {"newFaceArea", newFaceArea},
+      {"naturalBounds", {{"u", json::array({u1, u2})}, {"v", json::array({v1, v2})}}},
+      {"surfaceType", "bspline"},
+      {"degreeU", surface->UDegree()},
+      {"degreeV", surface->VDegree()},
+      {"closed", closed},
+      {"freeEdgeCount", freeEdgeCount},
+      {"nonManifoldEdgeCount", nonManifoldEdgeCount},
+      {"sewTolerance", sewTolerance},
+      {"sewApplied", sewApplied},
+  };
+}
+
+/**
+ * 逐面面积序列是否保持不变（只允许目标面变化）。
+ *
+ * 缝合会重建壳；若它改变了其它面的顺序，"其它面不变"就无法保证（逐面颜色
+ * 按面号存储会串色）。这里逐位比较其它面的面积，任何漂移都退回 ReShape
+ * 结果（保留面序），而不是把可能串色的壳写进文档。
+ */
+bool otherFaceAreasPreserved(const std::vector<double>& before,
+                             const std::vector<double>& after,
+                             int faceId) {
+  if (before.size() != after.size() || faceId < 0 ||
+      static_cast<std::size_t>(faceId) >= before.size()) {
+    return false;
+  }
+  for (std::size_t index = 0; index < before.size(); ++index) {
+    if (static_cast<int>(index) == faceId) continue;
+    const double scale = std::max(1.0, std::abs(before[index]));
+    if (std::abs(before[index] - after[index]) > 1.0e-7 * scale) return false;
+  }
+  return true;
+}
+
+/** 若结果只剩一张封闭壳，提升为 Solid（保留实体的体积/查询语义）。 */
+TopoDS_Shape promoteSingleClosedShell(const TopoDS_Shape& shape, bool& solid) {
+  solid = false;
+  if (shape.ShapeType() == TopAbs_SOLID) {
+    solid = true;
+    return shape;
+  }
+  if (shape.ShapeType() != TopAbs_SHELL) return shape;
+  const TopoDS_Shell shell = TopoDS::Shell(shape);
+  if (!shell.Closed()) return shape;
+  BRepBuilderAPI_MakeSolid makeSolid(shell);
+  if (!makeSolid.IsDone()) return shape;
+  const TopoDS_Solid result = makeSolid.Solid();
+  const BRepCheck_Analyzer analyzer(result);
+  if (!analyzer.IsValid()) return shape;
+  solid = true;
+  return result;
+}
+
+}  // namespace
+
+UntrimFaceResult untrimBrepFace(const TopoDS_Shape& shape,
+                                int faceId,
+                                double sewTolerance,
+                                double deflection,
+                                int maxTriangles,
+                                const std::string& shapeId) {
+  if (shape.IsNull()) {
+    fail("sidecar-shape-not-found", "面级反修剪的输入形状为空。");
+  }
+  requireDeflection(deflection);
+  requirePositive(sewTolerance, "tolerance");
+  if (sewTolerance > 1.0) {
+    fail("sidecar-invalid-parameter", "tolerance 过大（> 1 m），请检查单位。");
+  }
+
+  std::vector<TopoDS_Face> faces;
+  for (TopExp_Explorer explorer(shape, TopAbs_FACE); explorer.More(); explorer.Next()) {
+    faces.push_back(TopoDS::Face(explorer.Current()));
+  }
+  const int faceCount = static_cast<int>(faces.size());
+  if (faceCount == 0) {
+    fail("sidecar-operation-failed", "输入形状没有面，无法做面级反修剪。");
+  }
+  if (faceId < 0 || faceId >= faceCount) {
+    fail("sidecar-invalid-parameter",
+         "faceId " + std::to_string(faceId) + " 越界（该形状共 " + std::to_string(faceCount) +
+             " 张面，0 基）；请先刷新多重曲面面号再试。");
+  }
+  const TopoDS_Face& target = faces[static_cast<std::size_t>(faceId)];
+
+  TopLoc_Location location;
+  const Handle(Geom_Surface) surface = BRep_Tool::Surface(target, location);
+  if (surface.IsNull()) {
+    fail("sidecar-operation-failed",
+         "第 " + std::to_string(faceId) + " 张面没有可用的底层曲面（BRep_Tool::Surface 为空）。");
+  }
+  const Handle(Geom_BSplineSurface) bspline = Handle(Geom_BSplineSurface)::DownCast(surface);
+  if (bspline.IsNull()) {
+    fail("sidecar-operation-failed",
+         "第 " + std::to_string(faceId) + " 张面的底层曲面是 " +
+             surfaceTypeLabel(surface) +
+             "；自然参数域无界/无法按自然域重建，面级反修剪只支持 B 样条曲面。"
+             "解析面（平面/圆柱/球面等）请先重建为 B 样条面，或使用曲面级「恢复修剪」。");
+  }
+
+  double u1 = 0;
+  double u2 = 0;
+  double v1 = 0;
+  double v2 = 0;
+  bspline->Bounds(u1, u2, v1, v2);
+  if (!std::isfinite(u1) || !std::isfinite(u2) || !std::isfinite(v1) || !std::isfinite(v2) ||
+      !(u2 > u1) || !(v2 > v1)) {
+    fail("sidecar-operation-failed",
+         "第 " + std::to_string(faceId) +
+             " 张面的 B 样条曲面自然参数域无效（UV 界不是有限递增区间）；无法重建未修剪面。");
+  }
+
+  // 原面若已经是自然参数域（单外环 + UV 界与自然域一致）就是空操作：
+  // 明确拒绝，不返回一份"看起来成功"的同一张面。
+  int wireCount = 0;
+  for (TopExp_Explorer wire(target, TopAbs_WIRE); wire.More(); wire.Next()) ++wireCount;
+  double tu1 = 0;
+  double tu2 = 0;
+  double tv1 = 0;
+  double tv2 = 0;
+  BRepTools::UVBounds(target, tu1, tu2, tv1, tv2);
+  const double uSpan = std::abs(u2 - u1);
+  const double vSpan = std::abs(v2 - v1);
+  const double uvScale = std::max({1.0, uSpan, vSpan});
+  const bool boundsMatch =
+      std::abs(tu1 - u1) <= 1.0e-7 * uvScale && std::abs(tu2 - u2) <= 1.0e-7 * uvScale &&
+      std::abs(tv1 - v1) <= 1.0e-7 * uvScale && std::abs(tv2 - v2) <= 1.0e-7 * uvScale;
+  if (wireCount <= 1 && boundsMatch) {
+    fail("sidecar-operation-failed",
+         "第 " + std::to_string(faceId) +
+             " 张面已经是 B 样条曲面的自然参数域（未修剪），无需反修剪；未写回任何结果。");
+  }
+
+  GProp_GProps previousProps;
+  BRepGProp::SurfaceProperties(target, previousProps);
+  const double previousFaceArea = previousProps.Mass();
+
+  TopoDS_Face naturalFace;
+  try {
+    // 自然域面：B 样条面是有界曲面，MakeFace(Geom_Surface, Tol) 按自然 UV 界建面。
+    BRepBuilderAPI_MakeFace makeFace(bspline, 1.0e-7);
+    if (!makeFace.IsDone()) {
+      fail("sidecar-operation-failed",
+           "OCCT 未能按第 " + std::to_string(faceId) +
+               " 张面的自然参数域建面（BRepBuilderAPI_MakeFace 未完成）；未写回任何结果。");
+    }
+    naturalFace = makeFace.Face();
+  } catch (const SidecarError&) {
+    throw;
+  } catch (const Standard_Failure& error) {
+    const std::string detail = error.GetMessageString();
+    fail("sidecar-operation-failed",
+         "按自然参数域重建第 " + std::to_string(faceId) + " 张面时 OCCT 抛出异常：" +
+             (detail.empty() ? "（无异常文本）" : detail) + "；未写回任何结果。");
+  }
+  if (naturalFace.IsNull()) {
+    fail("sidecar-operation-failed",
+         "按自然参数域重建第 " + std::to_string(faceId) + " 张面得到空面；未写回任何结果。");
+  }
+  if (!location.IsIdentity()) naturalFace = TopoDS::Face(naturalFace.Moved(location));
+  {
+    const BRepCheck_Analyzer naturalAnalyzer(naturalFace);
+    if (!naturalAnalyzer.IsValid()) {
+      fail("sidecar-operation-failed",
+           "按自然参数域重建的第 " + std::to_string(faceId) +
+               " 张面未通过 BRepCheck_Analyzer（几何无效）；未写回任何结果。");
+    }
+  }
+  GProp_GProps naturalProps;
+  BRepGProp::SurfaceProperties(naturalFace, naturalProps);
+  const double newFaceArea = naturalProps.Mass();
+  if (!(newFaceArea > 0)) {
+    fail("sidecar-operation-failed",
+         "按自然参数域重建的第 " + std::to_string(faceId) +
+             " 张面面积不是正数（几何退化）；未写回任何结果。");
+  }
+
+  // 替换单张面：其它面保持原 TShape 不变（这是"其它面不变"的结构保证）。
+  TopoDS_Shape replaced;
+  try {
+    BRepTools_ReShape reshape;
+    reshape.Replace(target, naturalFace);
+    replaced = reshape.Apply(shape);
+  } catch (const Standard_Failure& error) {
+    const std::string detail = error.GetMessageString();
+    fail("sidecar-operation-failed",
+         "替换第 " + std::to_string(faceId) + " 张面时 OCCT 抛出异常：" +
+             (detail.empty() ? "（无异常文本）" : detail) + "；未写回任何结果。");
+  }
+  if (replaced.IsNull()) {
+    fail("sidecar-operation-failed",
+         "替换第 " + std::to_string(faceId) + " 张面后得到空形状；未写回任何结果。");
+  }
+
+  std::vector<double> previousAreas;
+  for (TopExp_Explorer explorer(shape, TopAbs_FACE); explorer.More(); explorer.Next()) {
+    GProp_GProps props;
+    BRepGProp::SurfaceProperties(explorer.Current(), props);
+    previousAreas.push_back(props.Mass());
+  }
+
+  // 尽量缝合共享边：自然域超出原修剪边界时无法缝合的地方会成为自由边，这是
+  // 反修剪的几何事实（如实报告 closed=false），不是失败；只有缝合后拓扑丢面/
+  // 面序变化/结果无效才回退或拒绝。
+  TopoDS_Shape finalShape = replaced;
+  bool sewApplied = false;
+  try {
+    BRepBuilderAPI_Sewing sewing(sewTolerance);
+    sewing.Add(replaced);
+    sewing.Perform();
+    const TopoDS_Shape sewed = sewing.SewedShape();
+    if (!sewed.IsNull()) {
+      const int sewedFaceCount = countSubShapes(sewed, TopAbs_FACE);
+      std::vector<double> sewedAreas;
+      for (TopExp_Explorer explorer(sewed, TopAbs_FACE); explorer.More(); explorer.Next()) {
+        GProp_GProps props;
+        BRepGProp::SurfaceProperties(explorer.Current(), props);
+        sewedAreas.push_back(props.Mass());
+      }
+      if (sewedFaceCount == faceCount &&
+          otherFaceAreasPreserved(previousAreas, sewedAreas, faceId)) {
+        finalShape = sewed;
+        sewApplied = true;
+      }
+    }
+  } catch (const Standard_Failure&) {
+    // 缝合失败不影响已完成的单面替换：保留 ReShape 结果并如实标 sewApplied=false。
+    finalShape = replaced;
+    sewApplied = false;
+  }
+  if (finalShape.IsNull()) {
+    fail("sidecar-operation-failed",
+         "面级反修剪结果为空（替换/缝合都没有得到形状）；未写回任何结果。");
+  }
+
+  bool solid = false;
+  finalShape = promoteSingleClosedShell(finalShape, solid);
+
+  const BRepCheck_Analyzer analyzer(finalShape);
+  if (!analyzer.IsValid()) {
+    fail("sidecar-operation-failed",
+         "面级反修剪结果未通过 BRepCheck_Analyzer（几何无效，未返回结果）；"
+         "请确认该面与相邻面没有相互穿插，或换一张面再试。");
+  }
+
+  return {finalShape,
+          untrimFaceSnapshotJson(finalShape, previousFaceArea, newFaceArea, faceId, bspline,
+                                 sewTolerance, sewApplied, deflection, maxTriangles, shapeId)};
 }
 
 /* ─────────────────────── 曲线网建面（P274 NetworkSrf） ─────────────────────── */

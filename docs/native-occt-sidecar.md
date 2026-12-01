@@ -32,7 +32,8 @@
 | **K3 布尔 / 变换 / 网格 / 查询** | ✅ | `booleanBody` / `transformBody` / `tessellateBody` / `queryBody` |
 | **K3 IO / dispose** | ✅ | `importBody`/`exportBody`（BREP、STL）+ `disposeBody` |
 | STEP/IGES | ❌ | 最小构建未编 DataExchange；握手逐项 false，方法明确报 `sidecar-unsupported-format` |
-| 曲线编辑 / B-rep 编辑 / 真正的 untrim | ❌ | 未绑定；wasm 后端可用 |
+| 曲线编辑 / 通用 B-rep 编辑 | ❌ | 未绑定；wasm 后端可用 |
+| **面级 Untrim（P307）** | ✅ | `untrimBrepFace`：取面底层 B 样条曲面按自然参数域重建，单面替换并尽量缝合；解析面/已未修剪明确拒绝 |
 
 K2/K3 的边界原则：**不返回"接口全有但每个方法假成功"的内核**。sidecar 的
 `capabilities` 逐项声明；客户端与工厂在能力缺失时明确失败。
@@ -131,6 +132,7 @@ node native/occt-sidecar/scripts/package-sidecar.mjs --version 0.1.0
 | `rebuildFace` | `{sessionId, surfaceId, tolerance?, deflection?}` | 网格化结果 + `faceId` |
 | `meshToBrep` | `{sessionId, mesh:{positions,indices}, mergeCoplanar?, tolerance?, deflection?}` | 多面 B-Rep 快照（P262，见 [p262-mesh-to-nurbs.md](p262-mesh-to-nurbs.md)） |
 | `filletBrepEdges` | `{sessionId, bytesBase64, radius, edgeIndices?/edgeSelectors?/selectAll?, deflection?}` | 新 BRep 快照（P269，见 [p269-polysurface-fillet.md](p269-polysurface-fillet.md)） |
+| `untrimBrepFace` | `{sessionId, bytesBase64, faceId, tolerance?, deflection?}` | 新 BRep 快照 + 目标面号/自然 UV 界/壳开闭（P307，见 [p307-face-untrim.md](p307-face-untrim.md)） |
 | `networkSurface` | `{sessionId, curves[2..4][points], uCount?, tolerance?, deflection?}` | B 样条面 BRep 快照（P274，见 [p274-network-surface.md](p274-network-surface.md)） |
 | `createBody` | `{sessionId, kind, size, position?}` | `{bodyId, faceCount, mass}`（K3） |
 | `booleanBody` | `{sessionId, op, a, b}` | `{bodyId, faceCount, mass}`（K3） |

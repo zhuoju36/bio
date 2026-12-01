@@ -73,6 +73,7 @@ import {
   parseBodyQueryResult,
   parseBodyTessellationResult,
   parseBrepFilletResult,
+  parseBrepUntrimResult,
   parseControlNet,
   parseDisposedResult,
   parseExportResult,
@@ -91,6 +92,7 @@ import type {
   NativeBodyQueryResult,
   NativeBodyTessellation,
   NativeBrepFilletResult,
+  NativeBrepUntrimResult,
   NativeControlNet,
   NativeExportResult,
   NativeFaceResult,
@@ -224,6 +226,27 @@ export interface NativeBrepFilletSpec {
   readonly edgeSelectors?: readonly NativeEdgeSelector[]
   /** 全部唯一边；与前两者互斥。 */
   readonly selectAll?: boolean
+  /** 结果 B-Rep 三角化的弦高（米，缺省 sidecar 的 0.01）。 */
+  readonly deflection?: number
+}
+
+/**
+ * `untrimBrepFace` 参数（P307）：B-Rep 单张面的反修剪。
+ *
+ * `bytes` 是 OCCT BREP 文本字节（`polysurface.brepBase64` 解码后）。`faceId`
+ * 是 0 基面号，顺序与 `topology.faces` / `TopExp_Explorer` 的面号一致。
+ * sidecar 取该面底层 `Geom_BSplineSurface`，按自然参数域重建并用
+ * `BRepTools_ReShape` 替换单面；非 B 样条面（平面/圆柱/球面…）会被明确拒绝。
+ *
+ * `tolerance` 是缝合容差（米，缺省 1e-4）；自然域超出原修剪边界时无法缝合的
+ * 边会成为自由边，结果 `closed=false`——这是几何事实，不是失败。
+ */
+export interface NativeBrepUntrimSpec {
+  readonly bytes: Uint8Array | readonly number[]
+  /** 0 基面号（目标面）。 */
+  readonly faceId: number
+  /** 缝合容差（米，缺省 sidecar 的 1e-4，范围 (0,1]）。 */
+  readonly tolerance?: number
   /** 结果 B-Rep 三角化的弦高（米，缺省 sidecar 的 0.01）。 */
   readonly deflection?: number
 }
@@ -1085,6 +1108,38 @@ export class NativeOcctSidecar {
   }
 
   /**
+   * B-Rep 单张面的反修剪（P307，Untrim 面）。
+   *
+   * 取第 `faceId` 张面的底层 B 样条曲面，按自然参数域重建未修剪面，用
+   * `BRepTools_ReShape` 替换单面并尽量缝合，返回**新** BRep 的完整快照
+   * （字节/拓扑/显示网格/面积/valid），可直接当 `polysurface` 的几何部分
+   * 写回（一条 undo）。其它面保持原 TShape 不变，面序不变。
+   *
+   * 明确拒绝（sidecar 原文）：非 B 样条面（解析面自然域无界）、面号越界、
+   * 该面已经是自然参数域（空操作）、结果未通过 BRepCheck。旧 sidecar（握手
+   * `untrimBrepFace` 缺失/false）在发请求前就报 `sidecar-capability-missing`。
+   */
+  async untrimBrepFace(
+    sessionId: string,
+    spec: NativeBrepUntrimSpec,
+  ): Promise<NativeBrepUntrimResult> {
+    const params = assertBrepUntrimSpec(spec)
+    params['sessionId'] = assertId(sessionId, 'sessionId')
+    return this.#enqueue(async () => {
+      const handshake = this.#handshake
+      if (handshake?.capabilities.untrimBrepFace !== true) {
+        throw new NativeOcctSidecarError(
+          'sidecar-capability-missing',
+          '该 sidecar 构建未声明 untrimBrepFace 能力（旧 binary）；' +
+            '请按 native/occt-sidecar/README.md 重新构建 sidecar。',
+        )
+      }
+      const result = await this.#send('untrimBrepFace', params, this.#options.timeoutMs)
+      return parseBrepUntrimResult(result, this.#maxTriangles())
+    })
+  }
+
+  /**
    * 曲线网建面（P274 NetworkSrf）：2–4 条曲线 → 一张 B 样条面。
    *
    * 3/4 条曲线首先在 sidecar 里按端点接成**单闭环**（容差 `tolerance`），再用
@@ -1583,6 +1638,44 @@ function assertBrepFilletSpec(spec: NativeBrepFilletSpec): Record<string, unknow
     params['edgeSelectors'] = serialized
   } else {
     params['selectAll'] = true
+  }
+  if (spec.deflection !== undefined) params['deflection'] = assertDeflection(spec.deflection)
+  return params
+}
+
+/**
+ * 校验 `untrimBrepFace` 输入并压成协议参数（P307）。
+ *
+ * BRep 字节按 base64 传输（与 filletBrepEdges 同口径）。面号/容差先在客户端
+ * 判一次，能在进 OCCT 之前给出更早、更具体的错误；sidecar 仍会再判（它才是
+ * 几何可行性的权威）。
+ */
+function assertBrepUntrimSpec(spec: NativeBrepUntrimSpec): Record<string, unknown> {
+  const bytes = spec.bytes instanceof Uint8Array ? spec.bytes : Uint8Array.from(spec.bytes)
+  if (bytes.length === 0) {
+    throwInvalid('untrimBrepFace 需要非空 BRep 字节（OCCT BREP 文本）。')
+  }
+  if (bytes.length > NATIVE_BODY_IMPORT_MAX_BYTES) {
+    throw new NativeOcctSidecarError(
+      'sidecar-limit-exceeded',
+      `BRep 字节 ${bytes.length} B 超过导入上限 ${NATIVE_BODY_IMPORT_MAX_BYTES} B；` +
+        '请先简化/分割形状。',
+    )
+  }
+  if (!Number.isInteger(spec.faceId) || spec.faceId < 0) {
+    throwInvalid(`faceId 必须是 >= 0 的整数（收到 ${String(spec.faceId)}）。`)
+  }
+  const params: Record<string, unknown> = {
+    bytesBase64: Buffer.from(bytes).toString('base64'),
+    faceId: spec.faceId,
+  }
+  if (spec.tolerance !== undefined) {
+    if (!Number.isFinite(spec.tolerance) || spec.tolerance <= 0 || spec.tolerance > 1) {
+      throwInvalid(
+        `tolerance 必须是 (0, 1] 米的正有限数（收到 ${String(spec.tolerance)}）。`,
+      )
+    }
+    params['tolerance'] = spec.tolerance
   }
   if (spec.deflection !== undefined) params['deflection'] = assertDeflection(spec.deflection)
   return params
