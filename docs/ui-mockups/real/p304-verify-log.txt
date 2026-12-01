@@ -1,0 +1,99 @@
+演示服务 PID=705305（端口 5450，数据 /tmp/p304-struct-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5450
+演示服务已启动：http://127.0.0.1:5450/
+PASS 演示服务启动
+PASS 夹具：4 根框架 + 1 块面构件：5
+PASS 夹具：6 条荷载样式：6
+PASS 夹具：恒载 / 风载两条工况：2
+PASS 打开夹具文档（strict）：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
+PASS /api/state 下发 5 个派生单元：5
+PASS /api/state 的几何来自工作台文档：workbench
+PASS 截面形状覆盖 H / 箱 / 圆 / 矩形：h,box,circle,rect
+PASS 文档含两条工况
+PASS 文档含六条荷载样式
+PASS 浏览器：画布与功能区加载完成
+PASS 视图页已移除「显示荷载」总开关
+PASS 视图页新增「还原视图」命令
+PASS 「还原视图」是大按钮（is-large）：bio-shell-ribbon-button is-large
+PASS 「还原视图」tooltip 带快捷键 F4：还原视图（F4）
+PASS 「还原视图」按钮文案：还原视图
+PASS 荷载页出现独立「显示荷载」组
+PASS 组名 = 显示荷载：显示荷载
+PASS 组内 3 个开关 + 工况 / 方向两个下拉：struct.load.display.point,struct.load.display.frame,struct.load.display.surface,struct.load.display.case,struct.load.display.direction
+PASS 三个按钮文案 = 显示点 / 框架 / 面荷载：显示点荷载|显示框架荷载|显示面荷载|恒载 · 工况|全部方向（当前荷载方向）
+PASS 初始三类荷载都不画：{"point":0,"frame":0,"surface":0,"gravity":0}
+PASS 未选工况时显示层回落到文档第一条工况：恒载
+PASS 点「显示点荷载」写入 store
+PASS 只开点荷载：只画点荷载：{"point":1,"frame":0,"surface":0,"gravity":0}
+PASS 工况展开出 1 点 + 1 框架 + 1 面（过滤前）：{"point":1,"frame":1,"surface":1}
+PASS 再开框架荷载：点 + 框架，面仍关：{"point":1,"frame":1,"surface":0,"gravity":0}
+PASS 再开面荷载：三类都画：{"point":1,"frame":1,"surface":1,"gravity":0}
+PASS 信息标签默认关（与荷载符号是两个开关）
+PASS 关点荷载不影响框架 / 面：{"point":0,"frame":1,"surface":1,"gravity":0}
+PASS 打开信息标签后有荷载数值标签：3
+PASS 方向下拉写入 gravity
+PASS 重力过滤：只剩框架 / 面重力荷载（结点力含水平分量被排除）：{"point":0,"frame":1,"surface":1}
+PASS 方向分布口径：重力 2 / 全局 1：{"gravity":2,"global":1,"local":0,"unknown":0}
+PASS 工况下拉写入 caseName=风载
+PASS 风载展开 3 条荷载：3
+PASS 风载在重力过滤下一条都不画（方向真的变了）：{"point":0,"frame":0,"surface":0}
+PASS 方向下拉写入 local
+PASS 局部轴过滤：框架 + 面局部荷载，结点力（全局）排除：{"point":0,"frame":1,"surface":1}
+PASS 风载方向分布：局部 2 / 全局 1：{"gravity":0,"global":1,"local":2,"unknown":0}
+PASS 全局轴过滤：只剩结点力（含水平分量）：{"point":1,"frame":0,"surface":0}
+PASS 方向下拉可回到全部方向
+PASS 全部方向：三类都在：{"point":1,"frame":1,"surface":1}
+PASS 刷新后三个荷载开关不丢：[true,true,true]
+PASS 刷新后方向过滤不丢
+PASS H 型钢实体 1 根：{"h":1,"box":1,"circle":1,"rect":1}
+PASS 箱形实体 1 根：{"h":1,"box":1,"circle":1,"rect":1}
+PASS 圆截面实体 1 根：{"h":1,"box":1,"circle":1,"rect":1}
+PASS 矩形实体 1 根：{"h":1,"box":1,"circle":1,"rect":1}
+PASS 夹具截面全部可还原（无降级 / 无非法）：0/0
+PASS H：12 点凹轮廓：{"key":"h|b:number:0.2,h:number:0.4,tf:number:0.015,tw:number:0.01|","area":0.009700000000000007,"width":0.2,"height":0.4,"pointCount":12,"holeCount":0}
+PASS 矩形：4 点（对照组）：{"key":"rect|b:number:0.3,h:number:0.6|","area":0.18,"width":0.3,"height":0.6,"pointCount":4,"holeCount":0}
+PASS H：真实几何截面点集 = 12（退化成外接盒时只有 4）：12
+PASS 箱形：真实几何截面点集 = 8（外 + 内矩形，有孔）：8/1
+PASS 圆：真实几何截面点集 = 32 段（不是方块）：32
+PASS 矩形对照组几何点集 = 4：4
+PASS H：真实几何包围盒 0.2×0.4（宽高不相等）：{"min":[-0.10000000149011612,-0.20000000298023224,-0.5],"max":[0.10000000149011612,0.20000000298023224,0.5]}
+PASS 箱形：真实几何包围盒 0.3×0.5：{"min":[-0.15000000596046448,-0.25,-0.5],"max":[0.15000000596046448,0.25,0.5]}
+PASS 圆：真实几何包围盒 0.4×0.4：{"min":[-0.20000000298023224,-0.20000000298023224,-0.5],"max":[0.20000000298023224,0.20000000298023224,0.5]}
+PASS beta=30°：实体宽向 = [0, cos30, sin30]（绕杆轴转）：[0,0.8660254037844387,0.49999999999999994]
+PASS beta=30°：实体高向 = [0, -sin30, cos30]：[0,-0.49999999999999994,0.8660254037844387]
+PASS i 端偏移：实体端点 = 节点 + [0.3,0,0]：[8.3,0,0]
+PASS j 端偏移：实体端点 = 节点 + [0,0.2,0]：[8,0.2,4]
+PASS 派生 sectionId 失效时回退文档 sectionId：H 仍是 12 点轮廓：{"shape":"h","xy":12}
+PASS 文档 sectionId 也失效时回退**截面名**：H 仍是 12 点轮廓（不是外接盒）：{"shape":"h","xy":12}
+PASS 回退路径不产生"截面非法"降级：0
+PASS 实体截面截图已生成（>50 KB）：205222
+PASS 脏视图：变形 + 荷载 + 隐藏 + 附加信息齐全
+PASS 脏视图：1 根构件被隐藏
+PASS 点「还原视图」回到原始模型（resultView=none）
+PASS 还原视图：三个荷载开关全关
+PASS 还原视图：自重箭头关
+PASS 还原视图：信息标签关
+PASS 还原视图：原始构形叠加关
+PASS 还原视图不动方向过滤（它是显示偏好，不是附加信息）
+PASS 还原视图：隐藏构件清空（回到整栋结构）
+PASS 还原视图不改变选择：[1]
+PASS 还原视图 fit all：相机距离从缩放态回到全模型：13.252 → 20.079
+PASS 还原视图 fit all：相机 target 落在模型包围盒中心：{"target":[4,4,3],"center":[4,4,3]}
+PASS F4 快捷键执行同一「还原视图」
+PASS F4 清除隐藏构件
+PASS F4 给出「已还原视图」回执：已还原视图：只剩原始结构
+PASS 窄屏（900px）：荷载页按钮组超出内容区、可横滚：{"clientWidth":900,"scrollWidth":920}
+PASS 窄屏：五个「显示荷载」按钮都能滚到视口内：5/5
+PASS 窄屏：滚到按钮后仍可点击生效
+PASS 触屏：按钮 touch-action = manipulation（长按可滚动、不双击缩放）：{"touchAction":"manipulation","userSelect":"none","calloutRule":true}
+PASS 触屏：功能区禁止文本选中（长按不选字）：{"touchAction":"manipulation","userSelect":"none","calloutRule":true}
+PASS 触屏：样式表禁用长按 callout 菜单：{"touchAction":"manipulation","userSelect":"none","calloutRule":true}
+PASS 520px：选项卡条可横滚（页签不再被裁掉）：{"clientWidth":520,"scrollWidth":620,"overflowX":"auto","collapseVisible":true}
+PASS 520px：折叠按钮钉在视口内：{"clientWidth":520,"scrollWidth":620,"overflowX":"auto","collapseVisible":true}
+PASS 520px：滚到「视图」后「还原视图」完整落在视口内：{"x":463.5,"y":31,"width":56,"height":70}
+PASS 520px：荷载页横滚后「显示面荷载」仍可滚到视口内：{"x":199,"y":79,"width":122.5,"height":22}
+PASS 520px：滚到最右后「工具」页签完整可见：{"text":"工具","right":484.078125,"left":435.078125,"viewport":520}
+PASS 0 pageerror：[]
+PASS 0 console error：[]
+
+P304 真机验收：94/94 PASS

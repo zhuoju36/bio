@@ -1,4 +1,4 @@
-演示服务 PID=455163（端口 5423，数据 /tmp/p290-struct-data）
+演示服务 PID=682675（端口 5423，数据 /tmp/p290-struct-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5423
 演示服务已启动：http://127.0.0.1:5423/
 PASS 演示服务启动
@@ -50,7 +50,7 @@ PASS 包围盒可读
 PASS 包围盒覆盖偏移后的 i 端面（x ≥ 12.3）：{"min":[-0.15000000596046448,-0.4312500059604645,-0.25],"max":[20.150000005960464,8.150000005960464,4.026130108909404]}
 PASS 包围盒覆盖全部构件：{"min":[-0.15000000596046448,-0.4312500059604645,-0.25],"max":[20.150000005960464,8.150000005960464,4.026130108909404]}
 PASS 包围盒覆盖降级构件的兜底实体（x ≥ 20.15）：{"min":[-0.15000000596046448,-0.4312500059604645,-0.25],"max":[20.150000005960464,8.150000005960464,4.026130108909404]}
-PASS 实体截图已生成（>50 KB）：/tmp/p290-01-solid-sections.png 251008
+PASS 实体截图已生成（>50 KB）：/tmp/p290-01-solid-sections.png 253209
 PASS 诊断给出构件中心的屏幕投影（拾取探针）
 PASS 点击拾取命中箱梁 #4
 PASS 选中集合恰好 1 个实体 Mesh：1
@@ -63,7 +63,7 @@ PASS beta H 梁选中集合是 1 个实体：1
 PASS beta H 梁选中几何是截面轮廓（顶点数 > 24）：132
 PASS 切回点线后实体几何清零（保留线框模式）：0
 PASS 点线与实体画面不同（实体确实换了显示）：6fcd35738233513b vs 0c295fced1955b4d
-PASS /api/struct/state 快照仍是 8 根文档构件：{"document":{"formatVersion":6,"guid":"1aHhehpnnFpRc886H_Goiu","name":"P290 实体截面验收","units":"SI","conventions":"bio/v1","specializations":[],"codes":[],"nextId"
+PASS /api/struct/state 快照仍是 8 根文档构件：{"document":{"formatVersion":6,"guid":"1OYGNQDT5DqgXvMDwC81AQ","name":"P290 实体截面验收","units":"SI","conventions":"bio/v1","specializations":[],"codes":[],"nextId"
 PASS 工作台文档截面定义完整（6 条）
 PASS 0 pageerror
 PASS 0 console error
