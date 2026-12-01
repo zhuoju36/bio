@@ -55,6 +55,7 @@ function messageOf(error) {
  *   store: ReturnType<typeof import('./store.js').createWorkbenchStore>,
  *   render: (view: object) => object,
  *   createUi?: (repaint: () => void) => object,
+ *   keepUi?: boolean,
  * }} options
  */
 export function createPanel(options) {
@@ -72,6 +73,7 @@ export function createPanel(options) {
     store,
     render,
     createUi,
+    keepUi,
   } = options
 
   if (typeof render !== 'function') {
@@ -86,6 +88,20 @@ export function createPanel(options) {
    * `view.ui` 读它、改它（改完调 `repaint`）。放在这里而不是 store 里，
    * 是因为"用户切到了消息标签"不该让别的面板重画，也不该进任何持久化。
    */
+  /**
+   * 面板界面状态的**跨挂载**实例（`createUi` 只建一次）。
+   *
+   * 右栏改成标签页后，切换标签会卸载/重挂面板（生命周期契约不变）；如果
+   * `createUi` 每次挂载都重建，属性面板当前标签、模型树展开组/滚动位置、
+   * 工况树展开状态、表格当前页都会在切走再切回时丢失。这里保留实例，并把
+   * `repaint` 指向**当前这次挂载**的 paint，避免它继续画已移除的旧 DOM。
+   *
+   * 不在卸载时 `dispose`：卸载只是"标签被切走"，不是面板被注销；重建实例
+   * 正是要消灭的状态丢失。面板随应用一起消失，窗口监听由页面卸载回收。
+   */
+  let panelUi
+  let currentPaint = () => {}
+
   return {
     id,
     // 标题在**渲染时**求值：`title` 允许传函数（插件用 `() => t(key)`），
@@ -142,9 +158,6 @@ export function createPanel(options) {
           }
         }
       }
-
-      /** 面板自己的界面状态；在 `paint` 定义之后创建，避免重绘回调踩到 TDZ。 */
-      let ui
 
       const viewOf = () => ({
         ...store.state,
@@ -210,7 +223,23 @@ export function createPanel(options) {
 
       // 面板的界面状态可能需要看当前文档（例如模型树的折叠状态要在换工作区时
       // 重置），所以把 store 一起传进去；不传也不会影响其它面板。
-      ui = typeof createUi === 'function' ? createUi(paint, store) : undefined
+      // `keepUi` 的面板跨挂载复用界面状态；其余面板保持"卸载即销毁"的旧契约
+      // （底栏表格的待切标签请求依赖每次挂载重新消费，不能跨挂载保留）。
+      currentPaint = paint
+      let ui
+      if (typeof createUi === 'function') {
+        if (keepUi === true) {
+          if (panelUi === undefined) {
+            panelUi = createUi(() => currentPaint(), store)
+          } else {
+            // 切标签后重新挂回：界面状态是同一个实例，通知它重新接上外部监听。
+            panelUi.attach?.()
+          }
+          ui = panelUi
+        } else {
+          ui = createUi(paint, store)
+        }
+      }
       const unsubscribe = store.subscribe(paint)
       paint()
       // 面板第一次画出来时闪一下标签页：用户在别的面板上也能看到数据到了。
@@ -218,9 +247,13 @@ export function createPanel(options) {
 
       return () => {
         unsubscribe()
-        // 界面状态可能持有 DOM 监听（虚拟列表的 scroll/keydown）；卸载时一起解绑，
-        // 否则旧列表的监听器会一直挂在已移除的节点上。
-        if (ui !== undefined && typeof ui.dispose === 'function') {
+        if (keepUi === true) {
+          // 只切走后重挂，不销毁：重建界面状态等于把用户的滚动/展开/当前页
+          // 全部丢掉。`detach` 只解外部监听（下次挂载 `attach` 接回），
+          // 不重置展开集合/当前标签。虚拟列表下次 mount 时自会 destroy 旧实例。
+          panelUi?.detach?.()
+          currentPaint = () => {}
+        } else if (ui !== undefined && typeof ui.dispose === 'function') {
           try {
             ui.dispose()
           } catch (error) {

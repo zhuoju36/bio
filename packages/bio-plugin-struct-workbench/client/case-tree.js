@@ -767,11 +767,26 @@ function createCaseTreeUi(repaint, store) {
     typeof globalThis.window === 'object' && globalThis.window !== null
       ? globalThis.window
       : null
-  try {
-    eventTarget?.addEventListener?.(DOCUMENT_OPENED_EVENT, onDocumentOpened)
-  } catch {
-    // 旧宿主/测试替身没有 addEventListener：折叠仍有默认全折叠，只是少了重开重置。
+  let attached = false
+  const attach = () => {
+    if (attached) return
+    try {
+      eventTarget?.addEventListener?.(DOCUMENT_OPENED_EVENT, onDocumentOpened)
+      attached = true
+    } catch {
+      // 旧宿主/测试替身没有 addEventListener：折叠仍有默认全折叠，只是少了重开重置。
+    }
   }
+  const detach = () => {
+    if (!attached) return
+    try {
+      eventTarget?.removeEventListener?.(DOCUMENT_OPENED_EVENT, onDocumentOpened)
+    } catch {
+      // 与 addEventListener 同一理由：卸载时尽力解绑，不阻断面板卸载。
+    }
+    attached = false
+  }
+  attach()
   const documentIdentity = () => {
     const document = store?.state?.document
     if (document === null || document === undefined) return null
@@ -803,13 +818,10 @@ function createCaseTreeUi(repaint, store) {
       else expanded.add(key)
       repaint()
     },
-    dispose() {
-      try {
-        eventTarget?.removeEventListener?.(DOCUMENT_OPENED_EVENT, onDocumentOpened)
-      } catch {
-        // 与 addEventListener 同一理由：卸载时尽力解绑，不阻断面板卸载。
-      }
-    },
+    // 标签页切换：`detach` 解监听、`attach` 接回，展开集合不丢。
+    attach,
+    detach,
+    dispose: detach,
   }
 }
 
@@ -823,6 +835,8 @@ export function createCaseTreePanel(store) {
   order: 21,
   regions: ['analysis.sections'],
   store,
+  // 右栏标签切换会重挂面板；展开集合/选中状态要保留（监听由 attach/detach 管）。
+  keepUi: true,
   createUi(repaint, panelStore) {
     return createCaseTreeUi(repaint, panelStore)
   },
