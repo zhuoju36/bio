@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { GIZMO_MARGIN, GIZMO_SIZE, gizmoLayout } from '../gizmo-layout.js'
+import { GIZMO_MARGIN, GIZMO_SIZE, gizmoLayout, worldPerPixelAt } from '../gizmo-layout.js'
 
 test('gizmo：与结构视图同尺寸/边距，落在画布左上角', () => {
   assert.equal(GIZMO_SIZE, 92)
@@ -77,4 +77,34 @@ test('gizmo：显式尺寸覆盖只在画布容得下时生效', () => {
   assert.equal(clipped.css.size, 100)
   assert.equal(clipped.webgl.x, 0)
   assert.equal(clipped.webgl.y, 0)
+})
+
+
+test('gizmo：屏幕恒定尺寸按**该点深度**与相机 zoom 补偿（P302）', () => {
+  // 45° 视场、1000px 高、距离 10m：2*tan(22.5°)*10/1000 ≈ 0.008284 m/px。
+  const near = worldPerPixelAt({ fovDeg: 45, distanceAlongView: 10, viewportHeight: 1000 })
+  const far = worldPerPixelAt({ fovDeg: 45, distanceAlongView: 20, viewportHeight: 1000 })
+  assert.ok(Math.abs(near - 0.008284271247461902) < 1e-12)
+  // 距离翻倍 → 世界尺寸翻倍，投影回屏幕仍是同样像素。
+  assert.ok(Math.abs(far - near * 2) < 1e-12)
+  // zoom 变大 → 同一像素对应更小的世界尺寸（正交/透视同一约定）。
+  const zoomed = worldPerPixelAt({
+    fovDeg: 45,
+    distanceAlongView: 10,
+    viewportHeight: 1000,
+    zoom: 2,
+  })
+  assert.ok(Math.abs(zoomed - near / 2) < 1e-12)
+  // 正交相机按可视高度算，与距离无关。
+  const ortho = worldPerPixelAt({
+    projection: 'orthographic',
+    orthographicSpan: 20,
+    viewportHeight: 1000,
+    zoom: 2,
+  })
+  assert.equal(ortho, 0.01)
+  // 坏输入不返回 NaN。
+  for (const bad of [undefined, null, {}, { viewportHeight: 0 }, { distanceAlongView: Number.NaN }]) {
+    assert.equal(worldPerPixelAt(bad), 0)
+  }
 })
