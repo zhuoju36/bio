@@ -1,0 +1,17 @@
+
+=== 1 000 条曲线交互 ===
+打开 http://127.0.0.1:37611/bench-curves.html?autorun=1&count=1000&mix=line-polyline&interaction=1&quick=1&label=interaction-1000
+
+=== 10 000 条曲线交互 ===
+打开 http://127.0.0.1:37611/bench-curves.html?autorun=1&count=10000&mix=line-polyline&interaction=1&quick=1&label=interaction-10000
+
+=== 100 000 条曲线交互 ===
+打开 http://127.0.0.1:37611/bench-curves.html?autorun=1&count=100000&mix=line-polyline&interaction=1&quick=1&label=interaction-100000
+
+结果 JSON：/home/zhuoju36/software-automation/bio-wt/p301/docs/ui-mockups/real/p301-bench-after.json
+
+| 曲线 | 段 | rebuild | selectOne | clearOne | selectAll | clearAll | detect小 | 框选小 | detect半 | 框选半 | detect全 | 框选全 | deleteOne | restoreOne | fullRebuild |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 000 | 2 940 | 39.00 ms | 0.10 ms | 0.10 ms | 1.60 ms | 0.75 ms | 9.20 ms | 6.60 ms | 1.55 ms | 1.50 ms | 0.45 ms | 0.85 ms | 0.75 ms | 9.20 ms | 2 |
+| 10 000 | 28 280 | 219 ms | 0.00 ms | 0.00 ms | 15.35 ms | 5.30 ms | 26.40 ms | 21.10 ms | 13.00 ms | 12.10 ms | 3.75 ms | 8.25 ms | 2.25 ms | 71.20 ms | 2 |
+| 100 000 | 280 748 | 1111 ms | 0.00 ms | 0.00 ms | 144 ms | 70.50 ms | 239 ms | 185 ms | 195 ms | 219 ms | 27.10 ms | 120 ms | 27.85 ms | 708 ms | 2 |

@@ -824,11 +824,10 @@ export function createGeoBrowserPanel(session, options = {}) {
         const state = session.getState()
         const selected = selectedIdsOf(state)
         if (selected.length === 0) return
-        const objects = Array.isArray(state.document?.objects) ? state.document.objects : []
         const hit = selected.some((id) => {
           if (objectId !== null && id === objectId) return true
           if (layerId === null) return false
-          const object = objects.find((candidate) => candidate?.id === id)
+          const object = findObject(state.document, id)
           return object?.layerId === layerId
         })
         if (hit) session.select(null)
@@ -2259,8 +2258,53 @@ export function createGeoBrowserPanel(session, options = {}) {
 
       /* ── 总渲染 ───────────────────────────────────────────── */
 
+      /**
+       * 只改选中行的 class，不重建整棵树（P301）。
+       *
+       * 会话每次 emit 都会调用 `render()`；选中一个对象并不改变文档/页签/筛选，
+       * 但原实现会清空 body 并重建整个模型页签。10 万对象时一次点选要重新分组
+       * 整份文档，用户感觉“点了没反应”。选择变化只影响行的 `is-selected`。
+       */
+      function updateSelectionStyles(state) {
+        const selected = new Set(selectedIdsOf(state))
+        for (const row of body.querySelectorAll('[data-geo-id]')) {
+          const id = row.getAttribute('data-geo-id')
+          const isSelected = id !== null && selected.has(id)
+          row.classList.toggle('is-selected', isSelected)
+          if (isSelected && state.selectedId === id) row.setAttribute('aria-current', 'true')
+          else row.removeAttribute('aria-current')
+        }
+      }
+
+      /** 整棵树的“非选择”依赖；相同且选择变化时可走上面的快路径。 */
+      let lastFullRenderKey = null
+      let lastRenderDocument = null
+      function fullRenderKey(state) {
+        return [
+          activeTab,
+          search,
+          visibilityFilter,
+          modelLimit,
+          filters !== null && typeof filters.get === 'function' ? JSON.stringify(filters.get()) : '',
+          visibility !== null && typeof visibility.get === 'function'
+            ? JSON.stringify(visibility.get())
+            : '',
+        ].join('\u0000')
+      }
+
       function render() {
         const state = session.getState()
+        const key = fullRenderKey(state)
+        if (
+          key === lastFullRenderKey &&
+          activeTab === 'model' &&
+          state.document === lastRenderDocument
+        ) {
+          updateSelectionStyles(state)
+          return
+        }
+        lastFullRenderKey = key
+        lastRenderDocument = state.document
         const historySnapshot = historyCache.record(state.history)
         for (const [key, button] of tabButtons) {
           button.classList.toggle('is-active', key === activeTab)

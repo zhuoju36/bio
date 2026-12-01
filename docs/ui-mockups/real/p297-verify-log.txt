@@ -1,4 +1,4 @@
-演示服务 PID=710473（端口 5315，数据 /tmp/p297-arch-data）
+演示服务 PID=720077（端口 5315，数据 /tmp/p297-arch-data）
 PASS quadremesh wasm 可用（/tmp/p260-quad-wasm 或 BIO_QUADREMESH_WASM）：/tmp/p260-quad-wasm
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5315
 PASS 演示服务就绪（arch-scheme）：http://127.0.0.1:5315/
@@ -66,7 +66,7 @@ PASS 四边重网格命令在功能区可见可点
 PASS 四边重网格启动在目标边长步骤
 PASS 四边重网格默认目标边长 > 0：0.07745966692414834
 PASS 目标边长输入后到目标面数提示步骤：targetQuadCount
-PASS 四边重网格预览给质量报告（面数/覆盖率）：面 860（四边 860、三角 0、多边 0），四边覆盖率 100.0%，边界边 0，体积偏差 0.17%，耗时 826 ms
+PASS 四边重网格预览给质量报告（面数/覆盖率）：面 860（四边 860、三角 0、多边 0），四边覆盖率 100.0%，边界边 0，体积偏差 0.17%，耗时 537 ms
 PASS 四边重网格预览不写文档
 PASS 四边重网格预览进视口
 截图 /tmp/p297-04-quadremesh-preview.png

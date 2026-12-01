@@ -164,6 +164,9 @@ export const GEO_PICK_PRIORITY = Object.freeze({
   // 三角网格是实体表面（比曲面更“厚”）：点 > 线 > 面 > 网格。
   // 一个网格通常包住其它对象，若与面同级会让点中面的用户意外选到外壳。
   mesh: 3,
+  // SDF 预览（P301）：也是实体表面/近似网格，与网格同优先级；文档点/线
+  // 仍可压在它上面（用户点在曲线端点上时不应该被 SDF 抢走）。
+  sdf: 3,
   // 块实例整体拾取：不暴露内部对象，优先级与面同级（块里的线仍能压过邻面，
   // 但用户不会因为点中块内几何就选中“定义里的某个局部对象”）。
   'block-instance': 2,
@@ -847,10 +850,52 @@ function curvePointsOf(document, values) {
   return points
 }
 
-/** 按 id 取对象（含防御性判断；文档平时由服务端校验）。 */
+/**
+ * 文档对象 id → 对象索引（P301）。
+ *
+ * 为什么需要：选择/框选/功能区刷新会在一次交互里对同一份文档按 id 查成百上千
+ * 次（100 条命令 × 每次选中对象）。原来每次都 `objects.find()`，10 万曲线全选
+ * 变成 O(n²)——实测 1 万条全选 25 s。文档在客户端是**整体替换**的（服务端返回
+ * 新 doc，客户端只读），所以可以按 `objects` 数组缓存一份 Map；数组被替换时
+ * WeakMap 自然失效。
+ *
+ * 缓存键用 `objects` 数组而不是 document：有的调用方会构造 `{...doc, objects}`
+ * 的浅拷贝，键换成数组仍然命中同一份内容。长度变化（原地增删）会重建，
+ * 覆盖测试/脚本里“同一数组追加对象”的用法；元素内容原地替换不在产品路径里。
+ */
+const OBJECT_ID_INDEX = new WeakMap()
+
+function objectIdIndex(objects) {
+  const cached = OBJECT_ID_INDEX.get(objects)
+  if (cached !== undefined && cached.length === objects.length) return cached.map
+  const map = new Map()
+  for (const object of objects) {
+    if (object === null || object === undefined) continue
+    const id = object.id
+    // 重复 id：与 `Array.prototype.find` 一致，保留第一个。
+    if (typeof id === 'string' && !map.has(id)) map.set(id, object)
+  }
+  OBJECT_ID_INDEX.set(objects, { map, length: objects.length })
+  return map
+}
+
+/**
+ * 按 id 取对象（含防御性判断；文档平时由服务端校验）。
+ *
+ * 小文档（< 64）直接线性扫描：省掉 Map 构建，也不会把一次性的临时文档留在
+ * 缓存里；大文档走索引，把“每选一次都全表扫”变成 O(1)。
+ */
 export function findObject(document, id) {
   if (!isArchDocument(document)) return undefined
-  return document.objects.find((object) => object?.id === id)
+  const objects = document.objects
+  if (!Array.isArray(objects)) return undefined
+  if (objects.length < 64) return objects.find((object) => object?.id === id)
+  // 非字符串 id 不可能是合法对象 id；但在大文档上仍退回线性扫描，
+  // 保持与原 `Array.find` 完全一致的畸形输入行为（防御性契约）。
+  if (typeof id !== 'string' || id === '') {
+    return objects.find((object) => object?.id === id)
+  }
+  return objectIdIndex(objects).get(id)
 }
 
 /* ── 曲面引用解析（P172：文档侧，不含内核） ───────────────────── */
