@@ -18,6 +18,7 @@
  */
 
 import { NO_TOOLS_TEXT } from './agent.js'
+import { formatContextUsage } from './context-budget.js'
 import { IMPACT_LABELS, buildToolCatalog, profileContextOf, readContext, readToolStatus, resolveContextSource } from './context.js'
 import { formatDocumentBrief, readDocumentSnapshot } from './document.js'
 import { subscribeLocale, t } from './i18n.js'
@@ -58,6 +59,7 @@ const SLASH_COMMANDS = Object.freeze([
   { name: '/steer', label: '入队模式', description: '切换下一条入队指令的投递方式' },
   { name: '/stop', label: '停止', description: '停止当前 turn（已执行的写不回滚）' },
   { name: '/clear', label: '清空', description: '清空当前会话（对话与队列）' },
+  { name: '/compact', label: '压缩上下文', description: '按 P273 预算压缩上下文（24k 字符，保留最近 2 轮）' },
   { name: '/help', label: '帮助', description: '列出所有斜杠命令与键盘用法' },
 ])
 
@@ -349,11 +351,15 @@ export function createAssistantPanel(options = {}) {
       /* ────────────────────── 1. 输入条 ────────────────────── */
 
       /*
-       * P265：输入条只留输入框。发送/停止/计划模式/队列模式/状态/上下文 chip
-       * 全部移除——运行中仍直接 Enter 排队，模式切换与停止改走斜杠命令。
-       * 下拉本身也是输入框的一部分（选择后即执行），不是右侧常驻控件。
+       * P265：输入条不放发送/停止/计划模式/队列模式按钮；P311 起在输入框
+       * 左侧加与命令输入框 `>` 同款的 `✦` 前缀，右侧显示当前模型
+       * （`DeepSeek · deepseek-flash`）。下拉本身也是输入框的一部分
+       * （选择后即执行），不是右侧常驻控件。
        */
       const form = el('form', 'bio-ai-form')
+      const inputSign = el('span', 'bio-ai-sign', '✦')
+      inputSign.setAttribute('aria-hidden', 'true')
+      inputSign.dataset['role'] = 'ai-input-sign'
       const input = el('input', 'bio-ai-input')
       input.type = 'text'
       input.placeholder = t('ai.input-placeholder')
@@ -362,6 +368,9 @@ export function createAssistantPanel(options = {}) {
       input.dataset['role'] = 'ai-input'
       input.dataset['planMode'] = 'off'
       input.dataset['queueMode'] = 'followup'
+      /** 当前模型（P311 从抽屉标题栏移到输入框同一行右侧）。 */
+      const modelLabel = el('span', 'bio-ai-model', '')
+      modelLabel.dataset['role'] = 'ai-model'
 
       const slashMenu = el('div', 'bio-ai-slash-menu is-hidden')
       slashMenu.id = `bio-ai-slash-menu-${(slashMenuSerial += 1)}`
@@ -374,22 +383,20 @@ export function createAssistantPanel(options = {}) {
       input.setAttribute('aria-controls', slashMenu.id)
       input.setAttribute('aria-activedescendant', '')
 
-      form.append(input, slashMenu)
+      form.append(inputSign, input, modelLabel, slashMenu)
 
       /* ────────────────────── 3. 会话抽屉 ────────────────────── */
 
       const drawer = el('div', 'bio-ai-drawer is-hidden')
-      const drawerHead = el('div', 'bio-ai-drawer-head')
-      const drawerTitle = el('span', '', '会话')
-      const legend = el('span', 'bio-ai-legend', '● 写操作自动应用 · 每一步可用 undo 撤销')
+      /*
+       * P311：整个 drawer head 已移除（「会话」标题、自动应用说明、
+       * 状态、模型、清空/收起按钮都不再占一条独立行）。
+       *
+       * 仍需要的运行状态保留为 body 顶部的一行 `.bio-ai-status`（p265/p273
+       * 的「思考中… / 处理中 / 已清空会话」仍要能读到）；模型信息在输入行
+       * 右侧；清空走 `/clear`，收起走 Esc / 外壳的 dock 收起。
+       */
       const statusLabel = el('span', 'bio-ai-status', '')
-      const spacer = el('span', 'bio-ai-spacer', '')
-      const modelLabel = el('span', 'bio-ai-model', '')
-      const clearButton = el('button', 'bio-ai-head-btn', '清空')
-      clearButton.type = 'button'
-      const closeButton = el('button', 'bio-ai-head-btn', '收起 ▾')
-      closeButton.type = 'button'
-      drawerHead.append(drawerTitle, legend, statusLabel, spacer, modelLabel, clearButton, closeButton)
       // 队列条：running 中输入不阻塞，但用户必须能看到"排了几条、怎么发"。
       const queueBar = el('div', 'bio-ai-queue is-hidden')
       const queueSummary = el('div', 'bio-ai-queue-summary', '')
@@ -397,7 +404,13 @@ export function createAssistantPanel(options = {}) {
       queueBar.append(queueSummary, queueList)
 
       const drawerBody = el('div', 'bio-ai-drawer-body')
+      /** 对话列 = 状态行 + 对话区：状态不重开一条 head，也不会横向挤上下文栏。 */
+      const chatColumn = el('div', 'bio-ai-chat-column')
+      const statusRow = el('div', 'bio-ai-status-row')
+      statusRow.dataset['role'] = 'ai-status-row'
+      statusRow.append(statusLabel)
       const chatLog = el('div', 'bio-ai-chat')
+      chatColumn.append(statusRow, chatLog)
       const contextPane = el('aside', 'bio-ai-ctx')
       /**
        * dock 模式：上下文栏宽度按标签持久化（P235「每 tab 宽度」）。
@@ -408,23 +421,26 @@ export function createAssistantPanel(options = {}) {
       const ctxSplitter = el('div', 'bio-ai-ctx-splitter')
       ctxSplitter.setAttribute('data-role', 'ai-ctx-splitter')
       ctxSplitter.title = '拖动调整上下文栏宽度'
-      if (options.dock === true) drawerBody.append(chatLog, ctxSplitter, contextPane)
-      else drawerBody.append(chatLog, contextPane)
+      if (options.dock === true) drawerBody.append(chatColumn, ctxSplitter, contextPane)
+      else drawerBody.append(chatColumn, contextPane)
       /*
-       * AI 合规提示（P224）：固定在抽屉底部，**不随每一轮对话追加**。
-       *
-       * 为什么不是逐条系统消息：那会把提示混进对话记录，用户会误以为
-       * 是模型说的话，也会让"清空会话"之后提示消失。抽屉底部常驻一句，
-       * 打开抽屉即可看到，且不改变发送/提案流程。
+       * 输入框下方提示行（P311）：左端是斜杠命令 + 合规说明，右端是上下文
+       * 占用（`12.3k / 24k · 51%`）。它紧贴输入框，是输入的脚注而不是抽屉头。
        */
+      const foot = el('div', 'bio-ai-input-foot')
       const legalNote = el(
         'div',
         'bio-ai-legal-note',
-        'AI 输出可能错误，需人工复核；对话会发送给模型提供方。',
+        '/显示斜杠命令，AI输出可能错误，需人工复核；对话会发送给模型提供方',
       )
       legalNote.dataset['role'] = 'ai-legal-note'
       legalNote.setAttribute('role', 'note')
-      if (options.dock !== true) drawer.append(drawerHead, queueBar, drawerBody, legalNote)
+      /** 上下文占用：字符口径（system + 保存中的历史），不是 tokenizer。 */
+      const contextMeter = el('span', 'bio-ai-context-meter', '—')
+      contextMeter.dataset['role'] = 'ai-context-meter'
+      contextMeter.title = '上下文占用估算（字符口径：system + 保存中的历史；不是 tokenizer）'
+      foot.append(legalNote, contextMeter)
+      if (options.dock !== true) drawer.append(queueBar, drawerBody, foot)
 
       /* ────────────────────── 2.5 计划面板 ────────────────────── */
       //
@@ -502,8 +518,9 @@ export function createAssistantPanel(options = {}) {
           doc.removeEventListener('mousemove', onCtxMove)
           doc.removeEventListener('mouseup', onCtxUp)
         }
-        // 抽屉在上、输入框与合规提示在下；两者都留在抽屉内，保持同一滚动/高度链。
-        drawer.append(drawerHead, queueBar, drawerBody, form, legalNote)
+        // 队列条 / 对话区 / 输入行 / 脚注都在抽屉内，保持同一滚动/高度链；
+        // P311 起没有 drawer head，输入行紧贴在脚注上方。
+        drawer.append(queueBar, drawerBody, form, foot)
         root.append(drawer, planCard)
       } else {
         root.append(form, drawer, planCard)
@@ -681,9 +698,45 @@ export function createAssistantPanel(options = {}) {
       }
 
       const setStatus = (text) => {
-        // 抽屉收起时 status 看不见也没关系：折叠条状态区承担"一眼可见"
+        // 状态只在 body 顶部一行（P311：不再有 drawer head）；抽屉收起时
+        // dock 标签徽标承担"一眼可见"。
         statusLabel.textContent = text
         statusLabel.title = text
+      }
+
+      /* ──────────────── 上下文占用（P311） ──────────────── */
+
+      /**
+       * 画输入框下方右端的上下文占用：`12.3k / 24k · 51%`。
+       *
+       * 数据来自 `runtime.contextUsage()`（system 提示 + 保存中的历史，字符口径）
+       * 或 agent 每一步上报的 `context_usage`；不可用时显示
+       * `—`，不拿 0 冒充“没有占用”。超 80% 琥珀色、超 100% 错误色。
+       */
+      const renderContextUsage = (usage) => {
+        const available = usage !== null && typeof usage === 'object' && usage.available === true
+        contextMeter.textContent = formatContextUsage(usage)
+        const level = available ? usage.level : 'ok'
+        contextMeter.className =
+          level === 'warn'
+            ? 'bio-ai-context-meter is-warn'
+            : level === 'danger'
+              ? 'bio-ai-context-meter is-danger'
+              : 'bio-ai-context-meter'
+        contextMeter.title = available
+          ? `上下文占用 ${usage.chars} 字符（system ${usage.systemChars} + 历史 ${usage.historyChars}），` +
+            `预算 ${usage.budgetChars} 字符；约 ${usage.tokens} tokens（按 4 字符 ≈ 1 token 估算，不是 tokenizer）。` +
+            '历史为保存中的未裁剪长度；发请求时按 P273 预算按轮裁剪，/compact 可主动压缩。'
+          : '上下文占用暂不可用'
+      }
+
+      /** 现取一次占用（挂载 / 轮末 / 压缩 / 清空后调用）；失败显示 `—`。 */
+      const refreshContextMeter = () => {
+        try {
+          renderContextUsage(runtime.contextUsage())
+        } catch {
+          renderContextUsage(null)
+        }
       }
 
       /* ────────────────── 折叠条状态（不展开也能看到） ────────────────── */
@@ -1493,6 +1546,12 @@ export function createAssistantPanel(options = {}) {
             }
             finalizeAssistant(progress.text, progress.role)
             break
+          case 'context_usage':
+            // agent 每步 / 运行时轮末上报的**真实**字符数（system + 保存中的历史）：
+            // 界面只显示，不自己估。计划角色 turn 有自己的历史，不能拿来冒充
+            // "这段对话的上下文占用"，所以只采用队长（无 role）的数字。
+            if (progress.role === undefined) renderContextUsage(progress)
+            break
           case 'turn_finished':
             setInputBusy(false)
             // 命令标签里的同一条摘要（P235 的契约：AI 改了什么、怎么撤销，
@@ -1627,6 +1686,10 @@ export function createAssistantPanel(options = {}) {
             break
           case 'restored':
             renderRestored(progress)
+            break
+          case 'conversation_cleared':
+            // 运行时侧清空（不只是面板自己调）：占用显示归零。
+            refreshContextMeter()
             break
           case 'interrupted':
             appendNotice(
@@ -1827,6 +1890,17 @@ export function createAssistantPanel(options = {}) {
           return `${command.description}（当前：${composeMode === 'steer' ? '下一步注入' : '结束后发送'}）`
         }
         if (command.name === '/stop') return busy ? command.description : '当前没有运行中的 turn'
+        if (command.name === '/compact') {
+          // 打开下拉时就告诉用户"现在压不压得动"：占用不可用时只说命令用途。
+          try {
+            const usage = runtime.contextUsage()
+            return usage.available === true
+              ? `${command.description}（当前：${formatContextUsage(usage)}）`
+              : command.description
+          } catch {
+            return command.description
+          }
+        }
         return command.description
       }
 
@@ -1931,6 +2005,7 @@ export function createAssistantPanel(options = {}) {
         input.value = ''
         resetRecall()
         closeSlashMenu()
+        refreshContextMeter()
         notifyBadge()
       }
 
@@ -1976,6 +2051,50 @@ export function createAssistantPanel(options = {}) {
         }
         if (name === '/clear') {
           clearConversation()
+          return
+        }
+        if (name === '/compact') {
+          /*
+           * P311：用户主动压缩上下文。
+           *
+           * 复用运行时里的 P273 预算（compactHistory：工具结果 8192 头/尾、
+           * 历史 24k 字符、至少保留最近 2 轮）。运行中/空历史/无需压缩/失败
+           * 都给明确提示；只有成功时运行时才写回历史（失败零写入）。
+           */
+          const result = runtime.compact()
+          if (result.status === 'busy') {
+            appendNotice('运行中不能压缩上下文；先输入 /stop。', 'is-warn')
+            return
+          }
+          if (result.status === 'empty') {
+            appendNotice('当前没有可压缩的对话历史（0 轮）。', 'is-warn')
+            return
+          }
+          if (result.status === 'failed') {
+            appendNotice(`压缩失败：${result.message ?? '未知错误'}；上下文未改变。`, 'is-error')
+            return
+          }
+          if (result.status === 'noop') {
+            appendNotice(
+              `无需压缩：当前历史 ${result.beforeChars} 字符（估算 ${result.beforeTokens} tokens）` +
+                `未超过 ${result.budgetChars} 字符预算，保留 ${result.keptTurns} 轮。`,
+              'is-plan',
+            )
+            return
+          }
+          const toolNote =
+            result.toolResultsTruncated > 0
+              ? `，另有 ${result.toolResultsTruncated} 条工具结果按 8192 字符预算裁剪`
+              : ''
+          appendNotice(
+            `已压缩上下文：${result.beforeChars} → ${result.afterChars} 字符` +
+              `（估算 ${result.beforeTokens} → ${result.afterTokens} tokens）；` +
+              `保留最近 ${result.keptTurns} 轮，压缩 ${result.droppedTurns} 轮` +
+              `（${result.beforeMessages} → ${result.afterMessages} 条消息）${toolNote}。` +
+              '会话快照已同步：刷新后只恢复保留的轮次。',
+            'is-done',
+          )
+          refreshContextMeter()
           return
         }
         if (name === '/help') {
@@ -2140,8 +2259,8 @@ export function createAssistantPanel(options = {}) {
       revisePlanButton.addEventListener('click', () => void revisePlanFromPanel())
       exitPlanButton.addEventListener('click', () => exitPlanFromPanel())
 
-      closeButton.addEventListener('click', closeDrawer)
-      clearButton.addEventListener('click', clearConversation)
+      // P311：head 里的「清空 / 收起」按钮已移除；清空走 `/clear`，收起走 Esc
+      // 或外壳的 dock 收起按钮（`closeDrawer` 仍被键盘路径使用）。
 
       /* ────────────────────── 订阅 / 首屏 ────────────────────── */
 
@@ -2312,6 +2431,9 @@ export function createAssistantPanel(options = {}) {
 
       refreshContext()
       renderModeHints()
+      // P311：首屏先给出上下文占用（system 提示 + 空历史）；恢复会话后
+      // runtime 会再 emit context_usage 覆盖成真实值。
+      refreshContextMeter()
       void loadFallbackSnapshot()
       void loadStatus()
 

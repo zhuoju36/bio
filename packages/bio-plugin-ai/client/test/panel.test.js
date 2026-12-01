@@ -261,10 +261,10 @@ test('斜杠：首字符 / 立即打开 listbox，继续输入过滤，↑↓ �
   assert.doesNotMatch(menu.className, /is-hidden/, '首字符 / 必须立即打开下拉')
   assert.equal(input.getAttribute('aria-expanded'), 'true')
   const allOptions = findByClass(container, 'bio-ai-slash-option')
-  assert.equal(allOptions.length, 5, '至少 /plan /steer /stop /clear /help 五条')
+  assert.equal(allOptions.length, 6, '/plan /steer /stop /clear /compact /help 六条')
   assert.deepEqual(
     allOptions.map((option) => option.dataset['command']),
-    ['/plan', '/steer', '/stop', '/clear', '/help'],
+    ['/plan', '/steer', '/stop', '/clear', '/compact', '/help'],
   )
   for (const option of allOptions) assert.equal(option.getAttribute('role'), 'option')
   assert.equal(allOptions[0].getAttribute('aria-selected'), 'true')
@@ -806,7 +806,7 @@ test('无正文：只有工具调用时补「✓ 已完成」，不是发送后�
 test('收起抽屉：运行与结果都不抢焦点；重新展开能看到完整对话', async () => {
   const pending = deferredReply()
   const tools = fakeTools([{ name: 'struct.get_document', impact: 'read' }])
-  const { container } = mountPanel({
+  const { document, container } = mountPanel({
     chat: () => pending.promise,
     getTools: () => tools,
     readStatus: async () => ({ configured: true }),
@@ -820,8 +820,9 @@ test('收起抽屉：运行与结果都不抢焦点；重新展开能看到完�
   await flush()
   assert.doesNotMatch(drawer.className, /is-hidden/)
 
-  // 用户在这一轮跑完之前主动收起抽屉
-  buttonByText(container, '收起 ▾').dispatch('click')
+  // 用户在这一轮跑完之前主动收起抽屉（P311：head 的「收起」按钮已移除，
+  // 改为 Esc；键盘路径与旧按钮走同一个 closeDrawer）。
+  document.dispatch('keydown', { key: 'Escape' })
   assert.match(drawer.className, /is-hidden/)
   assert.equal(findByClass(container, 'bio-ai-state').length, 0, '不再有折叠条状态按钮')
 
@@ -1306,4 +1307,87 @@ test('刷新恢复：会话快照回放消息 + 计划，并标注上次 turn �
   assert.match(findByClass(container, 'bio-ai-plan-status')[0].textContent, /已停止/)
   const resume = findByTag(container, 'button').find((node) => node.textContent === '继续')
   assert.equal(resume.disabled, false, 'halted 计划可以显式继续')
+})
+
+/* ─────────────── P311：输入行重排 + 上下文占用 + /compact ─────────────── */
+
+test('布局（P311）：无 drawer head；✦ 前缀与模型同输入行；占用在脚注右端', async () => {
+  const { container } = mountPanel({
+    getTools: () => null,
+    readStatus: async () => ({
+      configured: true,
+      provider: 'deepseek',
+      providerLabel: 'DeepSeek',
+      model: 'deepseek-flash',
+    }),
+    storage: createMemoryStorage(),
+  })
+  await flush()
+
+  // 1) 旧 head 整行（会话 / 自动应用说明 / 清空 / 收起）全部移除。
+  assert.equal(findByClass(container, 'bio-ai-drawer-head').length, 0, '不再有 drawer head')
+  assert.equal(findByClass(container, 'bio-ai-legend').length, 0, '不再有自动应用说明行')
+  assert.equal(findByClass(container, 'bio-ai-head-btn').length, 0, '不再有清空/收起按钮')
+  assert.ok(!container.textContent.includes('● 写操作自动应用'), '旧说明文案不残留')
+  assert.ok(!container.textContent.includes('收起 ▾'), '收起按钮文案不残留')
+
+  // 2) 输入行：✦ 前缀 → 输入框 → 模型信息（右侧），顺序与命令输入框一致。
+  const form = findByTag(container, 'form')[0]
+  const children = form.childNodes.filter((node) => node.nodeType === 1)
+  assert.deepEqual(
+    children.map((node) => node.className),
+    ['bio-ai-sign', 'bio-ai-input', 'bio-ai-model', 'bio-ai-slash-menu is-hidden'],
+    '输入行的可见顺序：前缀 → 输入框 → 模型 → 下拉',
+  )
+  assert.equal(children[0].textContent, '✦', 'AI 四角星前缀')
+  assert.equal(children[2].textContent, 'DeepSeek · deepseek-flash', '模型信息右置')
+
+  // 3) 法律说明改成“/ 前缀 + 复核 + 提供方”的整句。
+  const legal = findByClass(container, 'bio-ai-legal-note')[0]
+  assert.equal(
+    legal.textContent,
+    '/显示斜杠命令，AI输出可能错误，需人工复核；对话会发送给模型提供方',
+  )
+
+  // 4) 输入框下方右端：上下文占用（字符口径 / P273 24k 预算）。
+  const meter = findByClass(container, 'bio-ai-context-meter')[0]
+  assert.ok(meter, '上下文占用必须存在')
+  assert.match(meter.textContent, /^[\d.]+k? \/ 24k · \d+%$/, `格式 12.3k / 24k · 51%：${meter.textContent}`)
+  assert.match(meter.title, /上下文占用 \d+ 字符（system \d+ \+ 历史 \d+）/, '标题说明字符口径的构成')
+  assert.match(meter.title, /不是 tokenizer/, '不把字符估算冒充 tokenizer')
+})
+
+test('P311 /compact：空历史明确提示；超预算后压缩并刷新占用百分比', async () => {
+  const { container } = mountPanel({ getTools: () => null, storage: createMemoryStorage() })
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  const meter = findByClass(container, 'bio-ai-context-meter')[0]
+  const percentOf = () => Number(/(\d+)%/.exec(meter.textContent)?.[1] ?? '0')
+  const runCompact = async () => {
+    typeInto(input, '/compact')
+    input.dispatch('keydown', { key: 'Enter' })
+    await flush()
+  }
+
+  // 1) 没有历史：给明确提示，不进模型、不改上下文。
+  const beforePercent = percentOf()
+  await runCompact()
+  assert.match(container.textContent, /当前没有可压缩的对话历史/, '无历史必须明确提示')
+  assert.equal(percentOf(), beforePercent, '无历史时占用不变')
+
+  // 2) 3 轮 × 约 9k 字符：超过 24k 预算后压缩，丢最旧一轮、保留最近 2 轮。
+  for (const prefix of ['a', 'b', 'c']) {
+    await sendCommand(form, input, `${prefix}${'x'.repeat(9000)}`)
+  }
+  const before = percentOf()
+  assert.ok(before >= 100, `压缩前应达到/超过 100%：${meter.textContent}`)
+
+  await runCompact()
+  assert.match(container.textContent, /已压缩上下文/, '成功时输出压缩结果')
+  assert.match(container.textContent, /保留最近 2 轮/)
+  assert.match(container.textContent, /压缩 1 轮/)
+  assert.match(container.textContent, /条消息/)
+  assert.match(container.textContent, /估算 \d+ → \d+ tokens/, '输出估算 tokens 的前后值')
+  assert.match(container.textContent, /会话快照已同步/)
+  assert.ok(percentOf() < before, `压缩后百分比必须下降：${meter.textContent}`)
 })
