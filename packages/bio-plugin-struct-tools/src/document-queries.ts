@@ -1,0 +1,899 @@
+/**
+ * 大文档工具：`struct.get_document_sample` / `struct.get_document_stats` /
+ * `struct.query_document`。
+ *
+ * ## 为什么把"读文档"拆成三件
+ *
+ * `struct.get_document` 是"一页摘要"：适合小模型，但对 9800 构件 / 5000 条荷载
+ * 的文档，模型真正需要的是先看**规模**（sample）、再看**分布与异常**（stats），
+ * 最后按特征**定位少量对象**（query）。三者都只返回少量样本 + 总数，任何一条
+ * 都不会把整份文档塞进上下文。
+ *
+ * ## 阈值由谁执行
+ *
+ * `get_document` 在 tools 层拒绝超过阈值的大文档；sample/stats/query 不拒绝——
+ * 它们本身就是为"看不完"设计的。阈值常量与判断放在 `get-document.ts`，避免
+ * 两个地方各写一套数字。
+ *
+ * ## 纯函数边界
+ *
+ * 本文件的 summarize 函数不读时钟、不碰 DOM、不调求解；只有 tool 的 `execute`
+ * 读一次 `analysis.document()`（深副本）与 `documentIssues()`。畸形文档按
+ * "跳过坏条目并计数"处理，不抛 TypeError。
+ */
+
+import { defineTool } from '@building-in-one/bio-sdk'
+import type { ToolDescriptor } from '@building-in-one/bio-sdk'
+import type {
+  DocumentIssue,
+  MemberKind,
+  ProjectDocument,
+} from '@building-in-one/bio-struct-analysis'
+
+import type { StructToolDeps } from './tools.ts'
+import { documentCounts, documentScale, memberSummary } from './get-document.ts'
+import type { DocumentScale, MemberSummary } from './get-document.ts'
+
+/** 样本条数默认值 / 上限：始终只回"前 N 个"，不随文档规模放大。 */
+export const SAMPLE_COUNT_DEFAULT = 10
+export const SAMPLE_COUNT_MAX = 20
+
+/** query 的一页默认值 / 上限。 */
+export const QUERY_LIMIT_DEFAULT = 50
+export const QUERY_LIMIT_MAX = 200
+
+/** 样本块允许的类型（字段特征说明用）。 */
+export const SAMPLE_FIELDS = Object.freeze({
+  members: ['id', 'kind', 'name', 'sectionId', 'materialId', 'points', 'corners', 'surfaceBehavior'],
+  patterns: ['id', 'name', 'kind', 'selfWeightMultiplier', 'loads'],
+  cases: ['name', 'type', 'loads', 'spec', 'continuesFrom'],
+  combinations: ['name', 'kind', 'category', 'factors'],
+  materials: ['id', 'name', 'kind', 'E', 'nu', 'density', 'alphaT'],
+  frameSections: ['id', 'name', 'shape', 'params'],
+  surfaceSections: ['id', 'name', 'params'],
+  supports: ['id', 'target', 'preset', 'fixed'],
+  groups: ['id', 'name', 'kind', 'attributes'],
+} as const)
+
+/** 样本的规范值。 */
+export interface DocumentSample {
+  readonly guid: string
+  readonly name: string
+  readonly formatVersion: number
+  readonly units: string
+  readonly scale: DocumentScale
+  readonly counts: ReturnType<typeof documentCounts>
+  readonly fields: typeof SAMPLE_FIELDS
+  readonly samples: {
+    readonly members: readonly MemberSummary[]
+    readonly patterns: readonly {
+      readonly id: number
+      readonly name: string
+      readonly kind: string
+      readonly count: number
+      readonly selfWeightMultiplier?: number
+    }[]
+    readonly cases: readonly { readonly name: string; readonly type: string; readonly patternCount: number }[]
+    readonly combinations: readonly {
+      readonly name: string
+      readonly kind: string
+      readonly category?: string
+      readonly factorCount: number
+    }[]
+    readonly materials: readonly { readonly id: number; readonly name: string; readonly kind: string }[]
+    readonly frameSections: readonly { readonly id: number; readonly name: string; readonly shape?: string }[]
+    readonly surfaceSections: readonly { readonly id: number; readonly name: string }[]
+  }
+  readonly loadScale: {
+    readonly total: number
+    readonly byKind: Readonly<Record<string, number>>
+    readonly byPattern: readonly {
+      readonly id: number
+      readonly name: string
+      readonly kind: string
+      readonly count: number
+    }[]
+    readonly largestPatternCount: number
+  }
+  readonly hint: string
+}
+
+function asArray<T>(value: readonly T[] | undefined): readonly T[] {
+  return Array.isArray(value) ? value : []
+}
+
+/** 非负整数参数归一；坏值退回默认。 */
+function pageCount(value: unknown, fallback: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) return fallback
+  return Math.min(value, max)
+}
+
+/** 文档样本（计数 + 前 N 个样本 + 字段特征 + 规模）。 */
+export function sampleDocument(
+  document: ProjectDocument,
+  options: { readonly count?: number } = {},
+): DocumentSample {
+  const count = pageCount(options.count, SAMPLE_COUNT_DEFAULT, SAMPLE_COUNT_MAX)
+  const patterns = asArray(document.patterns)
+  const byKind: Record<string, number> = {}
+  const byPattern = []
+  for (const pattern of patterns) {
+    const loads = asArray(pattern?.loads)
+    byKind[String(pattern?.kind ?? '?')] = (byKind[String(pattern?.kind ?? '?')] ?? 0) + loads.length
+    byPattern.push({
+      id: typeof pattern?.id === 'number' ? pattern.id : 0,
+      name: typeof pattern?.name === 'string' ? pattern.name : '',
+      kind: typeof pattern?.kind === 'string' ? pattern.kind : '?',
+      count: loads.length,
+    })
+  }
+  const scale = documentScale(document)
+  return {
+    guid: document.guid,
+    name: document.name,
+    formatVersion: document.formatVersion,
+    units: document.units,
+    scale,
+    counts: documentCounts(document),
+    fields: SAMPLE_FIELDS,
+    samples: {
+      members: asArray(document.members).slice(0, count).map(memberSummary),
+      patterns: patterns.slice(0, count).map((pattern) => ({
+        id: typeof pattern?.id === 'number' ? pattern.id : 0,
+        name: typeof pattern?.name === 'string' ? pattern.name : '',
+        kind: typeof pattern?.kind === 'string' ? pattern.kind : '?',
+        count: asArray(pattern?.loads).length,
+        ...(typeof pattern?.selfWeightMultiplier === 'number'
+          ? { selfWeightMultiplier: pattern.selfWeightMultiplier }
+          : {}),
+      })),
+      cases: asArray(document.loadCases)
+        .slice(0, count)
+        .map((loadCase) => ({
+          name: typeof loadCase?.name === 'string' ? loadCase.name : '',
+          type: typeof loadCase?.type === 'string' ? loadCase.type : '?',
+          patternCount: asArray(loadCase?.loads).length,
+        })),
+      combinations: asArray(document.loadCombinations)
+        .slice(0, count)
+        .map((combination) => ({
+          name: typeof combination?.name === 'string' ? combination.name : '',
+          kind: typeof combination?.kind === 'string' ? combination.kind : '?',
+          ...(typeof combination?.category === 'string' ? { category: combination.category } : {}),
+          factorCount:
+            combination?.factors !== null &&
+            combination?.factors !== undefined &&
+            typeof combination.factors === 'object' &&
+            !Array.isArray(combination.factors)
+              ? Object.keys(combination.factors).length
+              : 0,
+        })),
+      materials: asArray(document.materials).slice(0, count).map((material) => ({
+        id: typeof material?.id === 'number' ? material.id : 0,
+        name: typeof material?.name === 'string' ? material.name : '',
+        kind: typeof material?.kind === 'string' ? material.kind : '?',
+      })),
+      frameSections: asArray(document.frameSections).slice(0, count).map((section) => ({
+        id: typeof section?.id === 'number' ? section.id : 0,
+        name: typeof section?.name === 'string' ? section.name : '',
+        ...(typeof section?.shape === 'string' ? { shape: section.shape } : {}),
+      })),
+      surfaceSections: asArray(document.surfaceSections).slice(0, count).map((section) => ({
+        id: typeof section?.id === 'number' ? section.id : 0,
+        name: typeof section?.name === 'string' ? section.name : '',
+      })),
+    },
+    loadScale: {
+      total: scale.loads,
+      byKind,
+      byPattern,
+      largestPatternCount: byPattern.reduce((max, item) => Math.max(max, item.count), 0),
+    },
+    hint:
+      '这是样本，不是全量：先用 counts/loadScale 判断规模，再用 struct.query_document 按 kind/sectionId/materialId/patternId 等特征筛选；' +
+      '要改定义/构件前，用 struct.list_definitions / struct.get_member 取真实 id。',
+  }
+}
+
+/* ─────────────────────────── stats ─────────────────────────── */
+
+/** 一条异常分组（按 code 聚合，示例最多 5 条）。 */
+export interface AnomalyGroup {
+  readonly code: string
+  readonly severity: 'error' | 'warning'
+  readonly count: number
+  readonly sample: readonly string[]
+}
+
+/** 文档统计 + 异常。 */
+export interface DocumentStats {
+  readonly counts: ReturnType<typeof documentCounts>
+  readonly scale: DocumentScale
+  readonly members: {
+    readonly byKind: Readonly<Record<MemberKind, number>>
+    readonly length: { readonly min: number; readonly max: number; readonly total: number }
+    readonly zeroLength: number
+    readonly missingSection: number
+    readonly missingMaterial: number
+    readonly bbox: {
+      readonly min: readonly [number, number, number]
+      readonly max: readonly [number, number, number]
+    } | null
+  }
+  readonly loads: {
+    readonly total: number
+    readonly byKind: Readonly<Record<string, number>>
+    readonly byDirection: Readonly<Record<string, number>>
+    readonly byPattern: readonly { readonly id: number; readonly name: string; readonly kind: string; readonly count: number }[]
+    readonly qRange: { readonly min: number; readonly max: number } | null
+  }
+  readonly cases: {
+    readonly byType: Readonly<Record<string, number>>
+    readonly duplicateNames: readonly string[]
+    readonly missingPatternRefs: number
+  }
+  readonly combinations: {
+    readonly byKind: Readonly<Record<string, number>>
+    readonly byCategory: Readonly<Record<string, number>>
+    readonly duplicateNames: readonly string[]
+    readonly missingCaseRefs: number
+    readonly factorRange: { readonly min: number; readonly max: number } | null
+  }
+  readonly materials: {
+    readonly byKind: Readonly<Record<string, number>>
+    readonly duplicateNames: readonly string[]
+  }
+  readonly sections: {
+    readonly frameByShape: Readonly<Record<string, number>>
+    readonly surface: number
+    readonly duplicateNames: readonly string[]
+  }
+  readonly issues: {
+    readonly total: number
+    readonly errorCount: number
+    readonly warningCount: number
+    readonly byCode: readonly AnomalyGroup[]
+  }
+  readonly anomalies: readonly AnomalyGroup[]
+  readonly hint: string
+}
+
+function countBy(values: readonly string[]): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const value of values) out[value] = (out[value] ?? 0) + 1
+  return out
+}
+
+function duplicateNamesOf(values: readonly string[]): string[] {
+  const seen = new Set<string>()
+  const duplicated = new Set<string>()
+  for (const value of values) {
+    if (value === '') continue
+    if (seen.has(value)) duplicated.add(value)
+    else seen.add(value)
+  }
+  return [...duplicated].sort()
+}
+
+function issueGroups(issues: readonly DocumentIssue[]): AnomalyGroup[] {
+  const grouped = new Map<string, { severity: 'error' | 'warning'; count: number; sample: string[] }>()
+  for (const issue of issues) {
+    if (issue === null || typeof issue !== 'object') continue
+    const severity = issue.severity === 'warning' ? 'warning' : 'error'
+    const code = typeof issue.code === 'string' && issue.code !== '' ? issue.code : 'unknown'
+    const entry = grouped.get(code)
+    if (entry === undefined) {
+      grouped.set(code, { severity, count: 1, sample: [issue.message ?? ''] })
+    } else {
+      entry.count += 1
+      if (entry.sample.length < 5) entry.sample.push(issue.message ?? '')
+    }
+  }
+  return [...grouped.entries()]
+    .map(([code, value]) => ({ code, severity: value.severity, count: value.count, sample: value.sample }))
+    .sort((left, right) => right.count - left.count || left.code.localeCompare(right.code))
+}
+
+/** 点坐标：框架端点 / 面角点 / 体块顶点。 */
+function pointsOfMember(member: ProjectDocument['members'][number]): readonly (readonly [number, number, number])[] {
+  const points = asArray(member?.points)
+    .filter(
+      (point): point is readonly [number, number, number] =>
+        Array.isArray(point) &&
+        point.length === 3 &&
+        point.every((value) => typeof value === 'number' && Number.isFinite(value)),
+    )
+  const corners = asArray(member?.corners).filter(
+    (point): point is readonly [number, number, number] =>
+      Array.isArray(point) &&
+      point.length === 3 &&
+      point.every((value) => typeof value === 'number' && Number.isFinite(value)),
+  )
+  return [...points, ...corners]
+}
+
+/** 构件长度：frame 取两端点距离；面/体块没有单一长度，按 0 计。 */
+function frameLength(member: ProjectDocument['members'][number]): number {
+  if (member?.kind !== 'frame') return 0
+  const points = asArray(member.points)
+  const start = points[0]
+  const end = points[1]
+  if (!Array.isArray(start) || !Array.isArray(end) || start.length !== 3 || end.length !== 3) return 0
+  const dx = Number(end[0]) - Number(start[0])
+  const dy = Number(end[1]) - Number(start[1])
+  const dz = Number(end[2]) - Number(start[2])
+  if (![dx, dy, dz].every(Number.isFinite)) return 0
+  return Math.hypot(dx, dy, dz)
+}
+
+/** 文档统计（范围 + 引用完整性 + issues 聚合）。 */
+export function statsDocument(
+  document: ProjectDocument,
+  issues: readonly DocumentIssue[] = [],
+): DocumentStats {
+  const members = asArray(document.members)
+  const sectionIds = new Set<number>()
+  for (const section of [...asArray(document.frameSections), ...asArray(document.surfaceSections)]) {
+    if (typeof section?.id === 'number') sectionIds.add(section.id)
+  }
+  const materialIds = new Set<number>()
+  for (const material of asArray(document.materials)) {
+    if (typeof material?.id === 'number') materialIds.add(material.id)
+  }
+
+  const memberKinds = { frame: 0, surface: 0, solid: 0 } as Record<MemberKind, number>
+  let minLength = Number.POSITIVE_INFINITY
+  let maxLength = 0
+  let totalLength = 0
+  let zeroLength = 0
+  let missingSection = 0
+  let missingMaterial = 0
+  let minPoint: [number, number, number] | null = null
+  let maxPoint: [number, number, number] | null = null
+
+  for (const member of members) {
+    if (member !== null && typeof member === 'object' && member.kind in memberKinds) {
+      memberKinds[member.kind] += 1
+    }
+    const length = frameLength(member)
+    if (member?.kind === 'frame') {
+      minLength = Math.min(minLength, length)
+      maxLength = Math.max(maxLength, length)
+      totalLength += length
+      if (length <= 1e-9) zeroLength += 1
+    }
+    if (typeof member?.sectionId !== 'number' || !sectionIds.has(member.sectionId)) missingSection += 1
+    if (typeof member?.materialId !== 'number' || !materialIds.has(member.materialId)) missingMaterial += 1
+    for (const point of pointsOfMember(member)) {
+      if (minPoint === null) minPoint = [point[0], point[1], point[2]]
+      else {
+        minPoint[0] = Math.min(minPoint[0], point[0])
+        minPoint[1] = Math.min(minPoint[1], point[1])
+        minPoint[2] = Math.min(minPoint[2], point[2])
+      }
+      if (maxPoint === null) maxPoint = [point[0], point[1], point[2]]
+      else {
+        maxPoint[0] = Math.max(maxPoint[0], point[0])
+        maxPoint[1] = Math.max(maxPoint[1], point[1])
+        maxPoint[2] = Math.max(maxPoint[2], point[2])
+      }
+    }
+  }
+
+  const patterns = asArray(document.patterns)
+  const patternNames = new Set<string>()
+  const byKind: Record<string, number> = {}
+  const byDirection: Record<string, number> = {}
+  let minQ: number | null = null
+  let maxQ: number | null = null
+  for (const pattern of patterns) {
+    if (typeof pattern?.name === 'string') patternNames.add(pattern.name)
+    for (const load of asArray(pattern?.loads)) {
+      if (load === null || typeof load !== 'object') continue
+      // Load 是判别联合，不同 kind 的字段集不同；这里只按运行时字段统计，
+      // 先收窄成记录再读，避免为每个 kind 各写一条分支。
+      const record = load as unknown as Record<string, unknown>
+      const kind = typeof record['kind'] === 'string' ? record['kind'] : '?'
+      byKind[kind] = (byKind[kind] ?? 0) + 1
+      if (typeof record['direction'] === 'string') {
+        byDirection[record['direction']] = (byDirection[record['direction']] ?? 0) + 1
+      }
+      const q = typeof record['q'] === 'number' && Number.isFinite(record['q']) ? record['q'] : undefined
+      if (q !== undefined) {
+        minQ = minQ === null ? q : Math.min(minQ, q)
+        maxQ = maxQ === null ? q : Math.max(maxQ, q)
+      }
+    }
+  }
+  const loadByPattern = patterns.map((pattern) => ({
+    id: typeof pattern?.id === 'number' ? pattern.id : 0,
+    name: typeof pattern?.name === 'string' ? pattern.name : '',
+    kind: typeof pattern?.kind === 'string' ? pattern.kind : '?',
+    count: asArray(pattern?.loads).length,
+  }))
+
+  const cases = asArray(document.loadCases)
+  let missingPatternRefs = 0
+  for (const loadCase of cases) {
+    for (const ref of asArray(loadCase?.loads)) {
+      if (ref === null || typeof ref !== 'object') continue
+      const name = typeof ref.pattern === 'string' ? ref.pattern : ''
+      if (!patternNames.has(name)) missingPatternRefs += 1
+    }
+  }
+
+  const combinations = asArray(document.loadCombinations)
+  const caseNames = new Set<string>()
+  for (const loadCase of cases) {
+    if (typeof loadCase?.name === 'string') caseNames.add(loadCase.name)
+  }
+  let missingCaseRefs = 0
+  let minFactor: number | null = null
+  let maxFactor: number | null = null
+  const combinationKinds: string[] = []
+  const combinationCategories: string[] = []
+  for (const combination of combinations) {
+    if (combination === null || typeof combination !== 'object') continue
+    combinationKinds.push(typeof combination.kind === 'string' ? combination.kind : '?')
+    if (typeof combination.category === 'string') combinationCategories.push(combination.category)
+    const factors = combination.factors
+    if (factors === null || factors === undefined || typeof factors !== 'object' || Array.isArray(factors)) continue
+    for (const [caseName, rawFactor] of Object.entries(factors)) {
+      if (!caseNames.has(caseName)) missingCaseRefs += 1
+      if (typeof rawFactor === 'number' && Number.isFinite(rawFactor)) {
+        minFactor = minFactor === null ? rawFactor : Math.min(minFactor, rawFactor)
+        maxFactor = maxFactor === null ? rawFactor : Math.max(maxFactor, rawFactor)
+      }
+    }
+  }
+
+  const materials = asArray(document.materials)
+  const frameSections = asArray(document.frameSections)
+  const surfaceSections = asArray(document.surfaceSections)
+  const groupedIssues = issueGroups(issues)
+  const errorCount = issues.filter((issue) => issue?.severity === 'error').length
+  const warningCount = issues.filter((issue) => issue?.severity === 'warning').length
+
+  return {
+    counts: documentCounts(document),
+    scale: documentScale(document),
+    members: {
+      byKind: memberKinds,
+      length: {
+        min: Number.isFinite(minLength) ? minLength : 0,
+        max: maxLength,
+        total: totalLength,
+      },
+      zeroLength,
+      missingSection,
+      missingMaterial,
+      bbox: minPoint === null || maxPoint === null ? null : { min: minPoint, max: maxPoint },
+    },
+    loads: {
+      total: loadByPattern.reduce((sum, item) => sum + item.count, 0),
+      byKind,
+      byDirection,
+      byPattern: loadByPattern,
+      qRange: minQ === null || maxQ === null ? null : { min: minQ, max: maxQ },
+    },
+    cases: {
+      byType: countBy(cases.map((item) => (typeof item?.type === 'string' ? item.type : '?'))),
+      duplicateNames: duplicateNamesOf(cases.map((item) => (typeof item?.name === 'string' ? item.name : ''))),
+      missingPatternRefs,
+    },
+    combinations: {
+      byKind: countBy(combinationKinds),
+      byCategory: countBy(combinationCategories),
+      duplicateNames: duplicateNamesOf(
+        combinations.map((item) => (typeof item?.name === 'string' ? item.name : '')),
+      ),
+      missingCaseRefs,
+      factorRange: minFactor === null || maxFactor === null ? null : { min: minFactor, max: maxFactor },
+    },
+    materials: {
+      byKind: countBy(materials.map((item) => (typeof item?.kind === 'string' ? item.kind : '?'))),
+      duplicateNames: duplicateNamesOf(
+        materials.map((item) => (typeof item?.name === 'string' ? item.name : '')),
+      ),
+    },
+    sections: {
+      frameByShape: countBy(
+        frameSections.map((item) => (typeof item?.shape === 'string' ? item.shape : '?')),
+      ),
+      surface: surfaceSections.length,
+      duplicateNames: duplicateNamesOf(
+        [...frameSections, ...surfaceSections].map((item) =>
+          typeof item?.name === 'string' ? item.name : '',
+        ),
+      ),
+    },
+    issues: {
+      total: issues.length,
+      errorCount,
+      warningCount,
+      byCode: groupedIssues,
+    },
+    anomalies: groupedIssues,
+    hint:
+      '这里只有分组计数、范围与异常样例，没有逐对象清单。需要定位对象时用 struct.query_document 或 struct.get_member / struct.list_loads；' +
+      '恢复被截断的异常明细用 struct.validate。',
+  }
+}
+
+/* ─────────────────────────── query ─────────────────────────── */
+
+export const QUERY_COLLECTIONS = [
+  'members',
+  'loads',
+  'patterns',
+  'cases',
+  'combinations',
+  'materials',
+  'frame-sections',
+  'surface-sections',
+  'supports',
+  'nodes',
+] as const
+export type QueryCollection = (typeof QUERY_COLLECTIONS)[number]
+
+/** query 的规范参数。 */
+export interface QueryDocumentOptions {
+  readonly collection: QueryCollection
+  readonly limit?: number
+  readonly offset?: number
+  readonly where?: Readonly<Record<string, unknown>>
+  readonly sortBy?: string
+  readonly order?: 'asc' | 'desc'
+}
+
+/** query 的一页结果。 */
+export interface QueryDocumentResult {
+  readonly collection: QueryCollection
+  readonly total: number
+  readonly offset: number
+  readonly limit: number
+  readonly returned: number
+  readonly hasMore: boolean
+  readonly items: readonly unknown[]
+  readonly hint: string
+}
+
+function isCollection(value: unknown): value is QueryCollection {
+  return typeof value === 'string' && (QUERY_COLLECTIONS as readonly string[]).includes(value)
+}
+
+function limitOf(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) return QUERY_LIMIT_DEFAULT
+  return Math.min(value, QUERY_LIMIT_MAX)
+}
+
+function offsetOf(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) return 0
+  return value
+}
+
+/** 扁平化一条荷载：`patternId/patternName/loadIndex` 是定位键。 */
+function flattenLoads(document: ProjectDocument): Record<string, unknown>[] {
+  const rows: Record<string, unknown>[] = []
+  const patterns = asArray(document.patterns)
+  for (const pattern of patterns) {
+    const patternId = typeof pattern?.id === 'number' ? pattern.id : 0
+    const patternName = typeof pattern?.name === 'string' ? pattern.name : ''
+    const loads = asArray(pattern?.loads)
+    for (let index = 0; index < loads.length; index += 1) {
+      const load = loads[index]
+      if (load === null || typeof load !== 'object') continue
+      const record = load as unknown as Record<string, unknown>
+      rows.push({
+        patternId,
+        patternName,
+        loadIndex: index,
+        kind: typeof record['kind'] === 'string' ? record['kind'] : '?',
+        ...(typeof record['member'] === 'number' ? { member: record['member'] } : {}),
+        ...(typeof record['direction'] === 'string' ? { direction: record['direction'] } : {}),
+        load,
+      })
+    }
+  }
+  return rows
+}
+
+function valueOf(item: unknown, field: string): unknown {
+  return item !== null && typeof item === 'object'
+    ? (item as Record<string, unknown>)[field]
+    : undefined
+}
+
+/** 字段筛选：`where` 里的键按相等比较；`nameContains` 是子串（不区分大小写）。 */
+function matches(item: unknown, where: Readonly<Record<string, unknown>> | undefined): boolean {
+  if (where === undefined) return true
+  for (const [key, expected] of Object.entries(where)) {
+    if (key === 'nameContains') continue
+    if (valueOf(item, key) !== expected) return false
+  }
+  const needle = typeof where['nameContains'] === 'string' ? where['nameContains'].toLowerCase() : ''
+  if (needle !== '') {
+    const name = valueOf(item, 'name') ?? valueOf(item, 'patternName')
+    if (typeof name !== 'string' || !name.toLowerCase().includes(needle)) return false
+  }
+  return true
+}
+
+function compare(left: unknown, right: unknown): number {
+  if (typeof left === 'number' && typeof right === 'number') return left - right
+  if (typeof left === 'string' && typeof right === 'string') return left.localeCompare(right)
+  if (left === undefined) return right === undefined ? 0 : 1
+  if (right === undefined) return -1
+  return String(left).localeCompare(String(right))
+}
+
+/**
+ * 在文档里按集合 + 筛选 + 排序 + 分页取一页。
+ *
+ * 不返回整份数组：`items` 永远 ≤ `limit`；`total` 才是筛选后的总数。集合名
+ * 不认识 / 参数畸形时退回默认值并继续，不抛异常（工具层要让模型能修参数）。
+ */
+export function queryDocument(
+  document: ProjectDocument,
+  options: QueryDocumentOptions,
+): QueryDocumentResult {
+  const collection = isCollection(options.collection) ? options.collection : 'members'
+  const limit = limitOf(options.limit)
+  const offset = offsetOf(options.offset)
+  const where = options.where !== undefined && options.where !== null && typeof options.where === 'object'
+    ? options.where
+    : undefined
+
+  let rows: readonly unknown[]
+  switch (collection) {
+    case 'members':
+      rows = asArray(document.members).map(memberSummary)
+      break
+    case 'loads':
+      rows = flattenLoads(document)
+      break
+    case 'patterns':
+      rows = asArray(document.patterns).map((pattern) => ({
+        id: typeof pattern?.id === 'number' ? pattern.id : 0,
+        name: typeof pattern?.name === 'string' ? pattern.name : '',
+        kind: typeof pattern?.kind === 'string' ? pattern.kind : '?',
+        loadCount: asArray(pattern?.loads).length,
+        ...(typeof pattern?.selfWeightMultiplier === 'number'
+          ? { selfWeightMultiplier: pattern.selfWeightMultiplier }
+          : {}),
+      }))
+      break
+    case 'cases':
+      rows = asArray(document.loadCases).map((loadCase) => ({
+        name: typeof loadCase?.name === 'string' ? loadCase.name : '',
+        type: typeof loadCase?.type === 'string' ? loadCase.type : '?',
+        patternCount: asArray(loadCase?.loads).length,
+        ...(typeof loadCase?.continuesFrom === 'string'
+          ? { continuesFrom: loadCase.continuesFrom }
+          : {}),
+      }))
+      break
+    case 'combinations':
+      rows = asArray(document.loadCombinations).map((combination) => ({
+        name: typeof combination?.name === 'string' ? combination.name : '',
+        kind: typeof combination?.kind === 'string' ? combination.kind : '?',
+        ...(typeof combination?.category === 'string' ? { category: combination.category } : {}),
+        factorCount:
+          combination?.factors !== null &&
+          combination?.factors !== undefined &&
+          typeof combination.factors === 'object' &&
+          !Array.isArray(combination.factors)
+            ? Object.keys(combination.factors).length
+            : 0,
+      }))
+      break
+    case 'materials':
+      rows = asArray(document.materials).map((material) => ({
+        id: typeof material?.id === 'number' ? material.id : 0,
+        name: typeof material?.name === 'string' ? material.name : '',
+        kind: typeof material?.kind === 'string' ? material.kind : '?',
+        E: typeof material?.E === 'number' ? material.E : 0,
+      }))
+      break
+    case 'frame-sections':
+      rows = asArray(document.frameSections).map((section) => ({
+        id: typeof section?.id === 'number' ? section.id : 0,
+        name: typeof section?.name === 'string' ? section.name : '',
+        shape: typeof section?.shape === 'string' ? section.shape : '?',
+        category: 'frame',
+      }))
+      break
+    case 'surface-sections':
+      rows = asArray(document.surfaceSections).map((section) => ({
+        id: typeof section?.id === 'number' ? section.id : 0,
+        name: typeof section?.name === 'string' ? section.name : '',
+        category: 'surface',
+        params: section?.params ?? {},
+      }))
+      break
+    case 'supports':
+      rows = asArray(document.supports).map((support) => ({
+        id: typeof support?.id === 'number' ? support.id : 0,
+        preset: typeof support?.preset === 'string' ? support.preset : '?',
+        target: support?.target,
+      }))
+      break
+    case 'nodes':
+      rows = asArray(document.isolatedNodes).map((point, index) => ({
+        index,
+        point,
+      }))
+      break
+  }
+
+  const filtered = rows.filter((item) => matches(item, where))
+  const sortBy = typeof options.sortBy === 'string' && options.sortBy !== '' ? options.sortBy : undefined
+  if (sortBy !== undefined) {
+    filtered.sort((left, right) => compare(valueOf(left, sortBy), valueOf(right, sortBy)))
+    if (options.order === 'desc') filtered.reverse()
+  }
+  const slice = filtered.slice(offset, offset + limit)
+  return {
+    collection,
+    total: filtered.length,
+    offset,
+    limit,
+    returned: slice.length,
+    hasMore: offset + slice.length < filtered.length,
+    items: slice,
+    hint:
+      '一页样本，不是全量。继续读下一页用 offset；按特征缩小范围用 where（如 { kind:"frame", sectionId:3 }）；' +
+      '需要全部对象时请让用户提供分组/筛选条件，不要循环拉完整份文档。',
+  }
+}
+
+/* ─────────────────────────── 工具 ─────────────────────────── */
+
+function safeIssues(analysis: StructToolDeps['analysis']): readonly DocumentIssue[] {
+  try {
+    return analysis.documentIssues()
+  } catch {
+    return []
+  }
+}
+
+/** `struct.get_document_sample`：计数 + 前 N 个样本 + 字段特征。 */
+export function getDocumentSampleTool(deps: StructToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.get_document_sample',
+    impact: 'read',
+    execution: 'server',
+    description:
+      '看文档规模与前 N 个样本（默认 10、上限 20）：各类计数、构件/样式/工况/组合样本、字段特征、荷载与组合规模。' +
+      '大文档**先调它**，不要直接 struct.get_document（超过 500 构件 / 1000 荷载会被拒绝）。' +
+      '它不返回全量对象，也不返回求解结果。',
+    parameters: {
+      count: {
+        type: 'number',
+        integer: true,
+        minimum: 1,
+        maximum: SAMPLE_COUNT_MAX,
+        description: `每类返回几个样本，缺省 ${SAMPLE_COUNT_DEFAULT}，上限 ${SAMPLE_COUNT_MAX}`,
+      },
+    },
+    output: {
+      schema: { type: 'object', properties: {}, additionalProperties: true },
+      render: (_args, value) => {
+        const sample = value as DocumentSample
+        return [
+          {
+            type: 'text',
+            text:
+              `文档规模：${sample.counts.members} 构件 / ${sample.counts.loads} 荷载 / ` +
+              `${sample.counts.cases} 工况 / ${sample.counts.combinations} 组合；` +
+              `样本每类最多 ${SAMPLE_COUNT_DEFAULT} 个（不是全量）。`,
+          },
+        ]
+      },
+    },
+    execute(args) {
+      return sampleDocument(
+        deps.analysis.document(),
+        args.count === undefined ? {} : { count: args.count },
+      )
+    },
+  })
+}
+
+/** `struct.get_document_stats`：分组计数、范围、异常。 */
+export function getDocumentStatsTool(deps: StructToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.get_document_stats',
+    impact: 'read',
+    execution: 'server',
+    description:
+      '按类型统计当前文档：构件 byKind / 长度范围 / 包围盒 / 缺截面材料、荷载 byKind/方向/样式与 q 范围、' +
+      '工况按类型与缺失引用、组合按种类与缺失工况、材料/截面重复名，以及 issues 按 code 聚合的异常。' +
+      '大文档用它看分布与异常样例；逐对象定位用 struct.query_document。只读，不返回求解结果。',
+    parameters: {},
+    output: {
+      schema: { type: 'object', properties: {}, additionalProperties: true },
+      render: (_args, value) => {
+        const stats = value as DocumentStats
+        return [
+          {
+            type: 'text',
+            text:
+              `文档统计：${stats.counts.members} 构件 / ${stats.loads.total} 荷载；` +
+              `异常 ${stats.issues.errorCount} error / ${stats.issues.warningCount} warning。`,
+          },
+        ]
+      },
+    },
+    execute() {
+      const analysis = deps.analysis
+      return statsDocument(analysis.document(), safeIssues(analysis))
+    },
+  })
+}
+
+/** `struct.query_document`：筛选 / 排序 / 分页取一页。 */
+export function queryDocumentTool(deps: StructToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.query_document',
+    impact: 'read',
+    execution: 'server',
+    description:
+      '按集合筛选/排序/分页读取少量对象：collection = members / loads / patterns / cases / combinations / ' +
+      'materials / frame-sections / surface-sections / supports / nodes。' +
+      'where 按字段相等筛选（如 {kind:"frame"}），nameContains 按名字子串；结果只返回一页（默认 50、上限 200）与总数。' +
+      '这是大文档定位对象的主入口，不要用 struct.get_document 读整份。',
+    parameters: {
+      collection: {
+        type: 'string',
+        required: true,
+        enum: QUERY_COLLECTIONS,
+        description: '要查的集合',
+      },
+      limit: {
+        type: 'number',
+        integer: true,
+        minimum: 1,
+        maximum: QUERY_LIMIT_MAX,
+        description: `本页条数，缺省 ${QUERY_LIMIT_DEFAULT}，上限 ${QUERY_LIMIT_MAX}`,
+      },
+      offset: {
+        type: 'number',
+        integer: true,
+        minimum: 0,
+        description: '跳过前多少条，缺省 0',
+      },
+      where: {
+        type: 'object',
+        properties: {},
+        additionalProperties: true,
+        description:
+          '筛选条件（字段相等），例如 {kind:"frame", sectionId:3}；nameContains 为名字子串（不区分大小写）。',
+      },
+      sortBy: { type: 'string', description: '排序字段，例如 id / name / kind / member / count' },
+      order: { type: 'string', enum: ['asc', 'desc'], description: '排序方向，缺省 asc' },
+    },
+    output: {
+      schema: { type: 'object', properties: {}, additionalProperties: true },
+      render: (_args, value) => {
+        const page = value as QueryDocumentResult
+        return [
+          {
+            type: 'text',
+            text: `${page.collection}：共 ${page.total} 条，本页 ${page.returned} 条（offset ${page.offset}）。`,
+          },
+        ]
+      },
+    },
+    execute(args) {
+      return queryDocument(deps.analysis.document(), {
+        collection: args.collection,
+        ...(args.limit === undefined ? {} : { limit: args.limit }),
+        ...(args.offset === undefined ? {} : { offset: args.offset }),
+        ...(args.where === undefined ? {} : { where: args.where }),
+        ...(args.sortBy === undefined ? {} : { sortBy: args.sortBy }),
+        ...(args.order === undefined ? {} : { order: args.order }),
+      })
+    },
+  })
+}

@@ -73,4 +73,4 @@
 
 ## 相关工具（真实名）
 
-`struct.query_result`、`struct.check`、`struct.capacity`、`struct.get_document`、`struct.export_results`、`struct.export_model`、`struct.validate`、`struct.set_model_lock`、`struct.unlock_model`
+`struct.query_result`、`struct.check`、`struct.capacity`、`struct.get_document`、`struct.get_document_sample`、`struct.get_document_stats`、`struct.query_document`、`struct.export_results`、`struct.export_model`、`struct.validate`、`struct.set_model_lock`、`struct.unlock_model`

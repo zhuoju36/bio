@@ -1242,14 +1242,41 @@ export function createShell(options: ShellOptions): Shell {
     unmountFrom(panelId, unmount)
   }
 
+  /**
+   * 标签页切换时的槽位滚动位置（`slotId:panelId` → scrollTop）。
+   *
+   * 切换标签会卸载并重挂面板（生命周期契约不变），`slot.body` 的滚动位置随之
+   * 归零。用户只是从「属性」切到「结果」再切回来，不应该重新从顶部找一遍；
+   * 这里只记**槽位正文**的滚动，面板内部的虚拟列表（模型树/表格）由各自的
+   * `createUi` 跨挂载保留状态，不重复接管。
+   */
+  const tabScrollTops = new Map<string, number>()
+
   const activate = (slot: SlotState, panelId: string): void => {
     const panel = slot.panels.find((candidate) => candidate.id === panelId)
     if (panel === undefined) return
+    if (slot.activeId !== null) {
+      const previous = Number(slot.body.scrollTop)
+      if (Number.isFinite(previous) && previous > 0) {
+        tabScrollTops.set(`${slot.id}:${slot.activeId}`, previous)
+      }
+    }
     releaseActive(slot)
     slot.activeId = panelId
     slot.body.textContent = ''
     for (const [id, tab] of slot.tabButtons) tab.classList.toggle('is-active', id === panelId)
     slot.unmount = mountInto(slot.body, panel)
+    const saved = tabScrollTops.get(`${slot.id}:${panelId}`)
+    if (saved !== undefined && Number.isFinite(saved)) {
+      // 同步挂载后内容已经就位；下一帧再写一次，兜住浏览器对"刚插入就滚动"
+      // 的布局延迟（测试替身没有 rAF，直接写即可）。
+      slot.body.scrollTop = saved
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          slot.body.scrollTop = saved
+        })
+      }
+    }
   }
 
   const remountActive = (slot: SlotState): void => {

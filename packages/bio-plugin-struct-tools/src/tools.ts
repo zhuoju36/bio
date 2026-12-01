@@ -74,6 +74,11 @@
 
 import { defineTool } from '@building-in-one/bio-sdk'
 import { getDocumentTool } from './get-document.ts'
+import {
+  getDocumentSampleTool,
+  getDocumentStatsTool,
+  queryDocumentTool,
+} from './document-queries.ts'
 import type { ToolDescriptor } from '@building-in-one/bio-sdk'
 import {
   firstOutcomeOfKind,
@@ -3552,6 +3557,9 @@ function validateTool(deps: StructToolDeps): ToolDescriptor {
 export function structTools(deps: StructToolDeps): readonly ToolDescriptor[] {
   return [
     getDocumentTool(deps),
+    getDocumentSampleTool(deps),
+    getDocumentStatsTool(deps),
+    queryDocumentTool(deps),
     runTool(deps),
     checkTool(deps),
     queryResultTool(deps),

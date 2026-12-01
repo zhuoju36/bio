@@ -2556,7 +2556,26 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
       const expanded = L.expandCaseLoads(store.document, store.caseName)
       loadEntries = expanded.entries
-      if (expanded.error !== null) notes.loads.push(expanded.error)
+      if (expanded.error !== null) {
+        // "还没选工况"不是"当前结果缺引用"：文档里一条工况/组合都没有时，
+        // 只给一句中性的下一步；有结果、有候选却选不中时才显示错误原文。
+        const documentCases = Array.isArray(store.document.loadCases)
+          ? store.document.loadCases.length
+          : 0
+        const documentCombinations = Array.isArray(store.document.loadCombinations)
+          ? store.document.loadCombinations.length
+          : 0
+        if (
+          expanded.code === 'no-selection' &&
+          documentCases === 0 &&
+          documentCombinations === 0 &&
+          store.solution === null
+        ) {
+          notes.loads.push('尚未定义荷载工况/组合：荷载箭头暂不显示（先在「定义」页新建工况）')
+        } else {
+          notes.loads.push(expanded.error)
+        }
+      }
       if (expanded.entries.length === 0) return
 
       const maxima = L.maxLoadMagnitudes(expanded.entries)

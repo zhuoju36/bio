@@ -46,7 +46,13 @@ test('静态提示词：包含术语、对象关系、单位/符号、能力边�
   assert.match(STRUCT_DOMAIN_PROMPT, /help\.get/)
   assert.match(STRUCT_DOMAIN_PROMPT, /不要凭记忆拼流程/)
   assert.match(STRUCT_DOMAIN_PROMPT, /参数与必填项仍以工具 schema 为准/)
-  assert.ok(STRUCT_DOMAIN_PROMPT.length < 6000, `静态段长度 ${STRUCT_DOMAIN_PROMPT.length} 应保持 2k tokens 量级`)
+  // 大文档硬约束：sample/stats/query + 阈值。
+  assert.match(STRUCT_DOMAIN_PROMPT, /大文档策略/)
+  assert.match(STRUCT_DOMAIN_PROMPT, /struct\.get_document_sample/)
+  assert.match(STRUCT_DOMAIN_PROMPT, /struct\.get_document_stats/)
+  assert.match(STRUCT_DOMAIN_PROMPT, /struct\.query_document/)
+  assert.match(STRUCT_DOMAIN_PROMPT, /500 构件或 1000 条荷载/)
+  assert.ok(STRUCT_DOMAIN_PROMPT.length < 7000, `静态段长度 ${STRUCT_DOMAIN_PROMPT.length} 应保持 2k tokens 量级`)
 })
 
 test('动态上下文：按运行时字段渲染文档/选择/校验/结果/工具/锁，不编造缺省值', () => {

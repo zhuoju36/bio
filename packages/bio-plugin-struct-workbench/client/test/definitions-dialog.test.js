@@ -210,6 +210,7 @@ function createSource(store, overrides = {}) {
     libraries: 0,
     importDefinition: [],
   }
+  const documentHandlers = new Set()
   const source = {
     async definitions() {
       calls.definitions += 1
@@ -240,8 +241,17 @@ function createSource(store, overrides = {}) {
       return { ok: true, kind: 'section', id: 77 }
     },
     document: () => overrides.document?.() ?? sampleDocument(),
+    /** 文档变更事件（对话框订阅它来刷新列表）；`emitDocumentChanged()` 触发。 */
+    on(event, handler) {
+      if (event !== 'struct/document-changed' || typeof handler !== 'function') return () => {}
+      documentHandlers.add(handler)
+      return () => documentHandlers.delete(handler)
+    },
   }
-  return { source, calls }
+  const emitDocumentChanged = (payload = { invalidated: [] }) => {
+    for (const handler of [...documentHandlers]) handler(payload)
+  }
+  return { source, calls, emitDocumentChanged, documentHandlers }
 }
 
 /** 等微任务 / 一个定时器轮次。 */
@@ -293,6 +303,60 @@ test('材料对话框：打开后按当前定义填表（E 显示为 GPa），�
   assert.match(handle.root.textContent, /C30（4）/)
   assert.match(handle.root.textContent, /C40（0）/)
   assert.match(byClass(handle.root, 'defs-usage').textContent, /被 4 根构件引用/)
+})
+
+test('材料对话框：AI 写入后订阅文档变更，左侧列表立刻出现新定义', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  const { source, emitDocumentChanged } = createSource(store)
+  const { api } = makeApi(doc, source)
+  const handle = openMaterialDialog(api, { source })
+  await flush()
+  assert.doesNotMatch(handle.root.textContent, /AI-材料/)
+
+  // 模拟 struct.add_material（服务端 edit → SSE struct/document-changed）：
+  // 对话框没有自己保存，列表也必须刷新——树与对话框同源。
+  store.state.materials.push({
+    id: 101,
+    name: 'AI-材料',
+    kind: 'steel',
+    E: 2.06e11,
+    nu: 0.3,
+    density: 7850,
+  })
+  emitDocumentChanged()
+  await flush()
+
+  assert.match(handle.root.textContent, /AI-材料/, 'AI 新建的材料必须出现在列表里')
+  assert.equal(byClass(handle.root, 'defs-name').value, 'C30', '当前编辑项不被外部写入改掉')
+
+  // 关窗后解除订阅：再发事件不再读源。
+  handle.close()
+  store.state.materials.push({ id: 102, name: '关窗后', kind: 'steel', E: 2e11 })
+  emitDocumentChanged()
+  await flush()
+  assert.doesNotMatch(handle.root.textContent, /关窗后/)
+})
+
+test('材料对话框：有未保存草稿时外部写入只刷新列表，不覆盖右侧输入', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  const { source, emitDocumentChanged } = createSource(store)
+  const { api } = makeApi(doc, source)
+  const handle = openMaterialDialog(api, { source })
+  await flush()
+
+  typeInto(byClass(handle.root, 'defs-name'), '用户正在输入的新材料')
+  store.state.materials.push({ id: 103, name: 'AI-材料2', kind: 'steel', E: 2e11 })
+  emitDocumentChanged()
+  await flush()
+
+  assert.match(handle.root.textContent, /AI-材料2/, '列表仍然刷新')
+  assert.equal(
+    byClass(handle.root, 'defs-name').value,
+    '用户正在输入的新材料',
+    '未保存草稿不能被 AI 写入覆盖',
+  )
 })
 
 test('材料对话框：E 空 / E=-1 → 红框 + 中文错误 + 「应用/确定」禁用', async () => {
@@ -490,6 +554,22 @@ test('截面对话框：参数行完全由 spec.params 生成——矩形 2 行�
   shape.value = 'rect'
   shape.dispatch('change')
   assert.equal(findByClass(handle.root, 'defs-param').length, 2)
+})
+
+test('截面对话框：AI 写入后订阅文档变更，左侧列表立刻出现新截面', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  const { source, emitDocumentChanged } = createSource(store)
+  const { api } = makeApi(doc, source)
+  const handle = openSectionDialog(api, { source, shapes: [rectSpec(), hSpec()] })
+  await flush()
+  assert.doesNotMatch(handle.root.textContent, /AI-截面/)
+
+  store.state.frameSections.push({ id: 104, name: 'AI-截面', shape: 'rect', params: { b: 0.5, h: 0.5 } })
+  emitDocumentChanged()
+  await flush()
+
+  assert.match(handle.root.textContent, /AI-截面/, 'AI 新建的截面必须出现在列表里')
 })
 
 test('截面对话框：新建时按 defaultValue 预填，切形状后仍预填（真注册表）', async () => {

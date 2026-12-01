@@ -122,6 +122,59 @@ function documentWithNonlinear() {
   })
 }
 
+test('组合对话框：左侧列出全部组合，点选回填；取消删除不写服务端', async () => {
+  const doc = createStubDocument()
+  const source = createSource(v4Document())
+  const { api, host } = makeApi(doc, source)
+  openCombinationDialog(api, { source, confirm: () => false })
+  const record = host.last()
+  await flush()
+
+  const items = findByClass(record.root, 'combination-list-item')
+  assert.equal(items.length, v4Document().loadCombinations.length, '列表显示文档里的每一条组合')
+
+  items[0].dispatch('click')
+  await flush()
+  assert.equal(byClass(record.root, 'combination-name').value, v4Document().loadCombinations[0].name)
+
+  items[1].dispatch('click')
+  await flush()
+  assert.equal(byClass(record.root, 'combination-name').value, v4Document().loadCombinations[1].name)
+
+  byClass(record.footer, 'combination-delete').dispatch('click')
+  await flush()
+  assert.equal(source.calls.saveCombination.length, 0, '取消删除不写服务端')
+})
+
+test('组合对话框：AI 写入后刷新左列表（有草稿时不覆盖右侧）', async () => {
+  const doc = createStubDocument()
+  const fixture = v4Document()
+  const handlers = new Set()
+  const source = createSource(fixture)
+  source.on = (event, handler) => {
+    if (event !== 'struct/document-changed') return () => {}
+    handlers.add(handler)
+    return () => handlers.delete(handler)
+  }
+  const { api, host } = makeApi(doc, source)
+  openCombinationDialog(api, { source })
+  const record = host.last()
+  await flush()
+
+  byClass(record.root, 'combination-name').value = '正在输入'
+  byClass(record.root, 'combination-name').dispatch('input')
+  fixture.loadCombinations.push({
+    name: 'AI-组合',
+    kind: 'linear-add',
+    factors: { 恒载: 1 },
+  })
+  for (const handler of [...handlers]) handler({ invalidated: [] })
+  await flush()
+
+  assert.match(record.root.textContent, /AI-组合/, '外部写入后列表刷新')
+  assert.equal(byClass(record.root, 'combination-name').value, '正在输入', '草稿不被覆盖')
+})
+
 /* ─────────────────────────── 纯函数 ─────────────────────────── */
 
 test('草稿：预填 kind / category / 分项（工况名 → 系数）', () => {

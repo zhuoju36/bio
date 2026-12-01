@@ -136,6 +136,29 @@ test('expandCaseLoads：缺工况/缺样式都返回可操作错误，不抛异�
   assert.doesNotThrow(() => expandCaseLoads({ loadCases: [null], patterns: [null] }, 'x'))
 })
 
+test('expandCaseLoads：AI 只加荷载样式时，不把样式名误报成"当前结果缺引用"', () => {
+  // 用户刚让 AI 建了样式「恒载」，文档里还没有任何工况/组合：
+  // 视口的当前工况名可能仍是上一份文档留下的「恒载」。
+  const patternOnly = {
+    patterns: [{ id: 10, name: '恒载', kind: 'dead', loads: [] }],
+    loadCases: [],
+    loadCombinations: [],
+  }
+  const expanded = expandCaseLoads(patternOnly, '恒载')
+  assert.equal(expanded.code, 'missing-selection')
+  assert.doesNotMatch(expanded.error, /当前结果/)
+  assert.match(expanded.error, /是荷载样式/)
+  assert.match(expanded.error, /新建荷载工况/)
+  assert.equal(expanded.entries.length, 0)
+
+  // 没有选中（AI 加样式后 store 已把悬空的 caseName 清成 null）是另一种状态：
+  // 中性提示，不能被当成"结果坏了"。
+  const noSelection = expandCaseLoads(patternOnly, null)
+  assert.equal(noSelection.code, 'no-selection')
+  assert.match(noSelection.error, /没有选中/)
+  assert.doesNotMatch(noSelection.error, /当前结果/)
+})
+
 test('memberDirectionVector / plateDirectionVector：局部与全局方向', () => {
   const basis = {
     axis: [1, 0, 0],

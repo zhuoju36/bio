@@ -4252,6 +4252,8 @@ export function createPropertiesPanel(store) {
     store,
     render: renderProperties,
     createUi: createPropertiesUi,
+    // 右栏标签切换会重挂面板；属性页签（几何/物理/荷载）要保留。
+    keepUi: true,
   })
 }
 
