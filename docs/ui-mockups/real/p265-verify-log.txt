@@ -1,9 +1,9 @@
-演示服务 PID=345521（端口 5299，数据 /tmp/p265-arch-data）
+演示服务 PID=858275（端口 5299，数据 /tmp/p265-arch-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5299
 PASS 演示服务就绪（arch-scheme）
 PASS AI 面板在 dock 的 AI 标签里
 PASS 输入框可见
-PASS 输入条可见内容只有输入框：[{"tag":"INPUT","cls":"bio-ai-input","hidden":false}]
+PASS 输入行可见内容：✦ 前缀 + 输入框 + 模型信息：[{"tag":"SPAN","cls":"bio-ai-sign","hidden":false},{"tag":"INPUT","cls":"bio-ai-input","hidden":false},{"tag":"SPAN","cls":"bio-ai-model","hidden":false}]
 PASS 没有发送/停止/计划模式/队列模式/状态按钮：0
 PASS 没有上下文 chip / 单位提示：0
 PASS 没有折叠条状态按钮
@@ -14,7 +14,7 @@ PASS 输入框是 combobox 且下拉初始收起
 PASS 下拉 role=listbox
 PASS 首字符 / 立即打开下拉
 PASS / 打开时 aria-expanded=true
-PASS 至少 /plan /steer /stop /clear /help 五条命令：["/plan","/steer","/stop","/clear","/help"]
+PASS 六条命令（P311 加 /compact）：["/plan","/steer","/stop","/clear","/compact","/help"]
 PASS 每个命令项 role=option
 PASS 默认高亮第一项 /plan
 PASS aria-activedescendant 指向高亮项
@@ -72,6 +72,6 @@ PASS 0 原生 dialog
 断言：63/63 通过
 
 # P265 验收日志（AI 输入框只留输入框 + 斜杠命令）
-- 时间：2026-11-30T10:19:35.406Z
+- 时间：2026-12-01T11:16:14.371Z
 - 端口：5299（BIO_PROFILE=arch-scheme，假模型）
 - 结论：PASS（63/63，失败 0）
