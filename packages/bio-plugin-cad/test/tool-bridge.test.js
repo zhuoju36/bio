@@ -71,16 +71,17 @@ const near = (actual, expected, tolerance = 1e-9) =>
 
 /* ────────────────────────────── 工具表 ────────────────────────────── */
 
-test('工具表：15 个客户端工具，全部点分小写并声明在客户端执行', () => {
+test('工具表：57 个客户端工具（P1 的 15 + P314 补齐），全部点分小写并声明在客户端执行', () => {
   const { bridge } = bridgeOver()
   const tools = bridge.list()
-  assert.equal(tools.length, 15)
+  assert.equal(tools.length, 57)
   for (const tool of tools) {
     assert.match(tool.name, /^cad\.[a-z_]+$/)
     assert.equal(tool.execution, 'client')
   }
+  // 前 15 个是 P1 的工具，顺序不稳定会破坏模型的 KV 缓存，钉住前缀。
   assert.deepEqual(
-    tools.map((tool) => tool.name),
+    tools.slice(0, 15).map((tool) => tool.name),
     [
       'cad.get_state',
       'cad.query_entities',
@@ -99,12 +100,48 @@ test('工具表：15 个客户端工具，全部点分小写并声明在客户�
       'cad.fit_view',
     ],
   )
+  // P314 补齐：二维绘图/图层/标注/布局/参照/文件都有工具。
+  for (const name of [
+    'cad.create_entities',
+    'cad.break',
+    'cad.trim',
+    'cad.extend',
+    'cad.fillet',
+    'cad.chamfer',
+    'cad.explode',
+    'cad.divide',
+    'cad.measure',
+    'cad.intersections',
+    'cad.break_at_intersections',
+    'cad.batch_trim',
+    'cad.batch_extend',
+    'cad.layers',
+    'cad.set_layer',
+    'cad.set_snap',
+    'cad.set_ortho',
+    'cad.annotate',
+    'cad.clipboard',
+    'cad.group',
+    'cad.layouts',
+    'cad.create_layout',
+    'cad.create_viewport',
+    'cad.set_space',
+    'cad.xref_attach',
+    'cad.xref_list',
+    'cad.xref_reload',
+    'cad.xref_unload',
+    'cad.file_open',
+    'cad.file_save',
+    'cad.file_save_as',
+  ]) {
+    assert.ok(tools.some((tool) => tool.name === name), `缺工具 ${name}`)
+  }
 })
 
 test('functions() 投影出模型的 function schema', () => {
   const { bridge } = bridgeOver()
   const functions = bridge.functions()
-  assert.equal(functions.length, 15)
+  assert.equal(functions.length, 57)
   const move = functions.find((fn) => fn.name === 'cad.move')
   assert.ok(move)
   assert.equal(move.parameters.type, 'object')
@@ -115,23 +152,31 @@ test('functions() 投影出模型的 function schema', () => {
 
 test('未知工具返回可用清单，而不是抛错', async () => {
   const { bridge } = bridgeOver()
-  const outcome = await bridge.call('cad.explode', {})
+  const outcome = await bridge.call('cad.not_a_tool', {})
   assert.equal(outcome.ok, false)
-  assert.match(outcome.error, /工具不存在：cad\.explode。可用：cad\.get_state/)
+  assert.match(outcome.error, /工具不存在：cad\.not_a_tool。可用：cad\.get_state/)
 })
 
 /* ────────────────────────── 不可恢复的操作要确认 ────────────────────────── */
 
-test('客户端工具里没有不可恢复的操作：只读或可撤销', () => {
+test('影响面正确：读工具只读；文件写盘/换文档是 irreversible；其余可撤销', () => {
   const { bridge } = bridgeOver()
-  const impacts = bridge.list().map((tool) => tool.impact)
-  assert.equal(impacts.filter((impact) => impact === 'irreversible').length, 0)
+  const listed = bridge.list()
+  const impacts = listed.map((tool) => tool.impact)
   assert.deepEqual(
-    bridge
-      .list()
+    impacts.filter((impact) => impact === 'irreversible').length,
+    3,
+    '只有文件打开/保存/另存为是不可恢复（写盘或换掉当前文档）',
+  )
+  assert.deepEqual(
+    listed.filter((tool) => tool.impact === 'irreversible').map((tool) => tool.name),
+    ['cad.file_open', 'cad.file_save', 'cad.file_save_as'],
+  )
+  assert.deepEqual(
+    listed
       .filter((tool) => tool.impact === 'read')
       .map((tool) => tool.name),
-    ['cad.get_state', 'cad.query_entities'],
+    ['cad.get_state', 'cad.query_entities', 'cad.intersections', 'cad.layers', 'cad.layouts', 'cad.xref_list', 'cad.xref_reload'],
   )
 })
 
@@ -425,5 +470,5 @@ test('换视口时新桥不继承旧桥的工具（dispose 后登记会撞错）
   bridge.dispose()
   assert.equal(bridge.list().length, 0)
   const second = createToolBridge(fakeViewport())
-  assert.equal(second.list().length, 15)
+  assert.equal(second.list().length, 57)
 })

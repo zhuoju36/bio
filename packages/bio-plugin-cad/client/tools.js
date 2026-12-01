@@ -20,21 +20,49 @@
  * `breakAt` / `breakBetween`。因此它在 `click` 的结果里返回 `points`
  * 而不是 `entities`——视口据此分流。
  */
+import {
+  ANNOTATION_STEPS,
+  buildAngularDimension,
+  buildLeader,
+  buildLinearDimension,
+  buildText,
+} from './annotate.js'
 import { arcFromThreePoints, distance, rectangleCorners } from './geometry.js'
 
 /** 工具定义。 */
 export const TOOLS = {
   select: { id: 'select', label: '选择', hint: '点击选择图元' },
-  point: { id: 'point', label: '点', hint: '指定点位置' },
-  line: { id: 'line', label: '线段', hint: '指定起点与终点' },
-  circle: { id: 'circle', label: '圆', hint: '指定圆心与半径' },
-  arc: { id: 'arc', label: '圆弧', hint: '起点 → 弧上一点 → 终点' },
-  rectangle: { id: 'rectangle', label: '矩形', hint: '指定对角两点' },
-  polyline: { id: 'polyline', label: '多段线', hint: '连续点击，回车结束' },
+  point: { id: 'point', label: '点', hint: '指定点位置', steps: ['指定点位置'] },
+  line: { id: 'line', label: '线段', hint: '指定起点与终点', steps: ['指定起点', '指定下一点'] },
+  circle: {
+    id: 'circle',
+    label: '圆',
+    hint: '指定圆心与半径',
+    steps: ['指定圆心', '指定半径点'],
+  },
+  arc: {
+    id: 'arc',
+    label: '圆弧',
+    hint: '起点 → 弧上一点 → 终点',
+    steps: ['指定起点', '指定弧上一点', '指定终点'],
+  },
+  rectangle: {
+    id: 'rectangle',
+    label: '矩形',
+    hint: '指定对角两点',
+    steps: ['指定第一个角点', '指定对角点'],
+  },
+  polyline: {
+    id: 'polyline',
+    label: '多段线',
+    hint: '连续点击，回车结束',
+    steps: ['指定起点', '指定下一点（回车结束）'],
+  },
   break: {
     id: 'break',
     label: '打断',
     hint: '第一断点 → 第二断点（同一点 = 只断不删）',
+    steps: ['指定第一断点', '指定第二断点'],
     /** 命令型工具：不产出图元，点交给编辑器处理 */
     command: true,
   },
@@ -42,6 +70,7 @@ export const TOOLS = {
     id: 'trim',
     label: '修剪',
     hint: '点击要删掉的那一段（边界 = 选中；未选中 = 全部可见）',
+    steps: ['点击要删掉的那一段'],
     /** 指针型工具：点一次执行一次，不收集点序列，也不产出图元 */
     pointer: true,
   },
@@ -49,18 +78,21 @@ export const TOOLS = {
     id: 'extend',
     label: '延伸',
     hint: '点靠近要延长的那一端（边界 = 选中；未选中 = 全部可见）',
+    steps: ['点击要延长的那一端'],
     pointer: true,
   },
   fillet: {
     id: 'fillet',
     label: '圆角',
     hint: '依次点两条线（半径来自设置；0 = 只收角）',
+    steps: ['点击第一条线', '点击第二条线'],
     pointer: true,
   },
   chamfer: {
     id: 'chamfer',
     label: '倒角',
     hint: '依次点两条线（距离来自设置）',
+    steps: ['点击第一条线', '点击第二条线'],
     pointer: true,
   },
   arrayPolar: {
@@ -73,43 +105,103 @@ export const TOOLS = {
     id: 'move',
     label: '移动',
     hint: '点基点 → 点目标点（先选中对象）',
+    steps: ['指定基点', '指定目标点'],
     command: true,
   },
   copy: {
     id: 'copy',
     label: '复制',
     hint: '点基点 → 点目标点（先选中对象）',
+    steps: ['指定基点', '指定目标点'],
     command: true,
   },
   mirror: {
     id: 'mirror',
     label: '镜像',
     hint: '点镜像轴的两点（先选中对象）',
+    steps: ['指定镜像轴第一点', '指定镜像轴第二点'],
     command: true,
   },
   rotate: {
     id: 'rotate',
     label: '旋转',
     hint: '点基点 → 点方向（角度 = 从基点指向该点的方向角）',
+    steps: ['指定基点', '指定方向点'],
     command: true,
   },
   scale: {
     id: 'scale',
     label: '缩放',
     hint: '点基点（比例来自设置）',
+    steps: ['指定基点'],
     command: true,
   },
   divide: {
     id: 'divide',
     label: '定数等分',
     hint: '点图元，按设置段数放置等分点',
+    steps: ['点击要等分的图元'],
     pointer: true,
   },
   measure: {
     id: 'measure',
     label: '定距等分',
     hint: '点图元，按设置距离放置等分点',
+    steps: ['点击要等分的图元'],
     pointer: true,
+  },
+
+  // ── 注释（P314）：标注 / 文字 / 引线 ───────────────────────
+  text: {
+    id: 'text',
+    label: '单行文字',
+    hint: '点插入点，然后在命令栏输入文字并回车',
+    /** 点在位后要等文字输入，不立即产出图元。 */
+    awaitsText: true,
+    steps: ANNOTATION_STEPS.text,
+  },
+  dimLinear: {
+    id: 'dimLinear',
+    label: '线性标注',
+    hint: '两条尺寸界线原点 → 尺寸线位置',
+    annotation: true,
+    steps: ANNOTATION_STEPS.dimLinear,
+  },
+  dimAligned: {
+    id: 'dimAligned',
+    label: '对齐标注',
+    hint: '两条尺寸界线原点 → 尺寸线位置（平行于两点连线）',
+    annotation: true,
+    steps: ANNOTATION_STEPS.dimAligned,
+  },
+  dimRadius: {
+    id: 'dimRadius',
+    label: '半径标注',
+    hint: '点击圆或圆弧',
+    pointer: true,
+    steps: ANNOTATION_STEPS.dimRadius,
+  },
+  dimDiameter: {
+    id: 'dimDiameter',
+    label: '直径标注',
+    hint: '点击圆或圆弧',
+    pointer: true,
+    steps: ANNOTATION_STEPS.dimDiameter,
+  },
+  dimAngular: {
+    id: 'dimAngular',
+    label: '角度标注',
+    hint: '顶点 → 第一条边的方向点 → 第二条边的方向点',
+    annotation: true,
+    steps: ANNOTATION_STEPS.dimAngular,
+  },
+  leader: {
+    id: 'leader',
+    label: '引线标注',
+    hint: '起点 → 转折点 → 文字位置，然后输入文字',
+    annotation: true,
+    awaitsText: true,
+    steps: ANNOTATION_STEPS.leader,
   },
 }
 
@@ -131,6 +223,14 @@ export function requiredPoints(toolId) {
     case 'arrayPolar':
       return 1
     case 'arc':
+      return 3
+    case 'text':
+      return 1
+    case 'dimLinear':
+    case 'dimAligned':
+    case 'dimAngular':
+      return 3
+    case 'leader':
       return 3
     case 'polyline':
       return Infinity
@@ -169,6 +269,31 @@ function buildEntities(toolId, points) {
       const next = corners[(index + 1) % 4]
       return { kind: 'line', points: [corner[0], corner[1], next[0], next[1]] }
     })
+  }
+  if (toolId === 'dimLinear') {
+    if (points.length < 3) return []
+    const [[x1, y1], [x2, y2], [lx, ly]] = points
+    return buildLinearDimension({
+      p1: [x1, y1],
+      p2: [x2, y2],
+      linePoint: [lx, ly],
+      aligned: false,
+    })
+  }
+  if (toolId === 'dimAligned') {
+    if (points.length < 3) return []
+    const [[x1, y1], [x2, y2], [lx, ly]] = points
+    return buildLinearDimension({
+      p1: [x1, y1],
+      p2: [x2, y2],
+      linePoint: [lx, ly],
+      aligned: true,
+    })
+  }
+  if (toolId === 'dimAngular') {
+    if (points.length < 3) return []
+    const [[vx, vy], [ax, ay], [bx, by]] = points
+    return buildAngularDimension({ vertex: [vx, vy], legA: [ax, ay], legB: [bx, by] })
   }
   if (toolId === 'polyline') {
     if (points.length < 2) return []
@@ -210,6 +335,21 @@ export function createToolSession(toolId, layer) {
 
       if (toolId === 'polyline') {
         return { done: false, entities: [] }
+      }
+
+      // 文字/引线：点完最后的定位点后停在"等文字"状态，由视口在命令栏收到
+      // 文字后再落图元；这里不伪造一个空文字图元。
+      if (TOOLS[toolId]?.awaitsText) {
+        const need = requiredPoints(toolId) || 1
+        if (points.length < need) return { done: false, entities: [] }
+        const collected = points
+        points = []
+        return {
+          done: true,
+          entities: [],
+          awaitingText: true,
+          anchor: collected,
+        }
       }
 
       // 命令型工具：不构造图元，把点原样交回，由调用方执行编辑命令
@@ -272,6 +412,29 @@ export function createToolSession(toolId, layer) {
       if (points.length === 0) return []
       const withCursor = [...points, [cursorX, cursorY]]
 
+      // 注释预览：点够时直接画"落下来的样子"（虚线），少点时先画橡皮筋。
+      if (toolId === 'text') {
+        return [{ kind: 'polyline', points: withCursor.flat() }]
+      }
+      if (toolId === 'dimLinear' || toolId === 'dimAligned') {
+        if (withCursor.length < 3) return [{ kind: 'polyline', points: withCursor.flat() }]
+        const [[x1, y1], [x2, y2], [lx, ly]] = withCursor
+        return buildLinearDimension({
+          p1: [x1, y1],
+          p2: [x2, y2],
+          linePoint: [lx, ly],
+          aligned: toolId === 'dimAligned',
+        })
+      }
+      if (toolId === 'dimAngular') {
+        if (withCursor.length < 3) return [{ kind: 'polyline', points: withCursor.flat() }]
+        const [[vx, vy], [ax, ay], [bx, by]] = withCursor
+        return buildAngularDimension({ vertex: [vx, vy], legA: [ax, ay], legB: [bx, by] })
+      }
+      if (toolId === 'leader') {
+        if (withCursor.length < 3) return [{ kind: 'polyline', points: withCursor.flat() }]
+        return buildLeader({ points: withCursor.slice(0, 3), label: '' })
+      }
       if (TOOLS[toolId]?.command || toolId === 'polyline' || toolId === 'line') {
         return [{ kind: 'polyline', points: withCursor.flat() }]
       }

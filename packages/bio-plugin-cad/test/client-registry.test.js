@@ -2,7 +2,7 @@
  * CAD 客户端插件 → 应用工具注册表（P1）的接线测试。
  *
  * 钉三件事：
- *  1. `apply(api)` 把 **15 个** CAD 工具登记进 `api.tools`（不再只靠全局变量）；
+ *  1. `apply(api)` 把 **57 个** CAD 工具登记进 `api.tools`（不再只靠全局变量）；
  *  2. `window.__draftTools` 兼容层由注册表派生，内容与注册表一致；
  *  3. 卸载后工具注销、兼容层移除（换 profile = 整页重载，旧工具不能残留）。
  *
@@ -78,7 +78,7 @@ function fakeApi(registry) {
   }
 }
 
-test('CAD 插件：15 个工具全部登记进 api.tools，名字与影响面不变', async () => {
+test('CAD 插件：57 个工具全部登记进 api.tools，前 15 个名字与影响面不变', async () => {
   globalThis.window = {
     __draftViewportApi: fakeViewport(),
     addEventListener: () => {},
@@ -87,32 +87,30 @@ test('CAD 插件：15 个工具全部登记进 api.tools，名字与影响面不
   const registry = fakeRegistry()
   plugin.apply(fakeApi(registry))
 
-  assert.deepEqual(
-    registry.history,
-    [
-      'cad.get_state',
-      'cad.query_entities',
-      'cad.select',
-      'cad.move',
-      'cad.copy',
-      'cad.rotate',
-      'cad.scale',
-      'cad.mirror',
-      'cad.delete',
-      'cad.array_rect',
-      'cad.array_polar',
-      'cad.create_line',
-      'cad.undo',
-      'cad.redo',
-      'cad.fit_view',
-    ],
-  )
+  assert.equal(registry.history.length, 57)
+  assert.deepEqual(registry.history.slice(0, 15), [
+    'cad.get_state',
+    'cad.query_entities',
+    'cad.select',
+    'cad.move',
+    'cad.copy',
+    'cad.rotate',
+    'cad.scale',
+    'cad.mirror',
+    'cad.delete',
+    'cad.array_rect',
+    'cad.array_polar',
+    'cad.create_line',
+    'cad.undo',
+    'cad.redo',
+    'cad.fit_view',
+  ])
   for (const descriptor of registry.list()) {
     assert.equal(descriptor.namespace, 'cad')
     assert.equal(typeof descriptor.handler, 'function')
     assert.match(descriptor.name, /^cad\.[a-z_]+$/)
   }
-  assert.equal(registry.list().filter((tool) => tool.impact === 'read').length, 2)
+  assert.equal(registry.list().filter((tool) => tool.impact === 'read').length, 7)
 })
 
 test('CAD 插件：__draftTools 兼容层由注册表派生，call 走同一条路径', async () => {
@@ -126,8 +124,8 @@ test('CAD 插件：__draftTools 兼容层由注册表派生，call 走同一条�
 
   const legacy = globalThis.window.__draftTools
   assert.ok(legacy !== null && typeof legacy === 'object')
-  assert.equal(legacy.list().length, 15)
-  assert.equal(legacy.functions().length, 15)
+  assert.equal(legacy.list().length, 57)
+  assert.equal(legacy.functions().length, 57)
 
   const outcome = await legacy.call('cad.get_state', {})
   assert.equal(outcome.ok, true, outcome.ok === false ? outcome.error : '')
@@ -143,7 +141,7 @@ test('CAD 插件：卸载后工具注销、兼容层移除', async () => {
   const { default: plugin } = await import('../client/index.js')
   const registry = fakeRegistry()
   const dispose = plugin.apply(fakeApi(registry))
-  assert.equal(registry.list().length, 15)
+  assert.equal(registry.list().length, 57)
 
   dispose()
   assert.equal(registry.list().length, 0)

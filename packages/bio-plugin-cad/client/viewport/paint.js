@@ -3,7 +3,16 @@
  *
  * 只读状态，不修改任何东西——因此可以从面板里独立出来，
  * 参数就是它需要的全部（没有隐藏的闭包依赖）。
+ *
+ * P314 增加两种空间：
+ *  - **模型空间**：原来的画布；外部参照（真实文件引用）以只读虚线画在最上层。
+ *  - **布局空间**：先画纸面，再按每个视口的比例/中心把模型几何裁切后画进去；
+ *    没有夹点、没有捕捉、没有预览（模型几何在布局里只读）。
+ *
+ * 纸面/视口的颜色全部来自 `--bio-*` token（经 `getComputedStyle` 读）：
+ * 画布不能用 CSS 变量而是 JS 色值，硬编码色值会绕过主题，也会触发样式门禁。
  */
+import { modelToPaper } from '../layouts.js'
 import { arcPolyline } from '../geometry.js'
 import { TOOLS } from '../tools.js'
 
@@ -24,6 +33,29 @@ const TRIM_COLOR = '#ff8f5a'
 const SELECT_PREVIEW_COLOR = '#7fb2ff'
 const GRID_COLOR = 'rgba(130, 150, 170, 0.16)'
 
+/**
+ * 读一个 `--bio-*` token 的当前值（跟随主题/切语言后的重绘）。
+ *
+ * 拿不到样式表（Node 测试桩、canvas 未挂载）时返回 fallback——fallback 一律
+ * 用本文件已有的常量，不新增硬编码色值。
+ */
+function tokenColor(context, name, fallback) {
+  try {
+    const canvas = context?.canvas
+    const view =
+      canvas?.ownerDocument?.defaultView ??
+      (typeof globalThis.getComputedStyle === 'function' ? globalThis : null)
+    if (canvas === undefined || canvas === null || view === null || typeof view.getComputedStyle !== 'function') {
+      return fallback
+    }
+    const value = view.getComputedStyle(canvas).getPropertyValue(name)
+    const trimmed = typeof value === 'string' ? value.trim() : ''
+    return trimmed === '' ? fallback : trimmed
+  } catch {
+    return fallback
+  }
+}
+
 /** 选一个"整"间距，让栅格在屏幕上大约 50–80 像素一格。 */
 function gridStep(scale) {
   const target = 60 / scale
@@ -32,6 +64,10 @@ function gridStep(scale) {
     if (power * factor >= target) return power * factor
   }
   return power * 10
+}
+
+function colorOf(layer) {
+  return LAYER_COLORS[layer] ?? '#8e9aa8'
 }
 
 function drawGrid(context, toScreen, width, height, scale) {
@@ -59,11 +95,6 @@ function drawGrid(context, toScreen, width, height, scale) {
   context.stroke()
 }
 
-function colorOf(layer) {
-  return LAYER_COLORS[layer] ?? '#8e9aa8'
-}
-
-// ── 绘制 ──────────────────────────────────────────────────
 /** 画一个图元（共用实体与预览）。 */
 export function strokeEntity(context, toScreen, scale, entity, color, dashed) {
   const p = entity.points
@@ -192,11 +223,91 @@ export function drawSnapMarker(context, toScreen, snap) {
   context.lineWidth = 1.2
 }
 
+/** 当前可见的模型图元 + 外部参照（参照以只读虚线画）。 */
+function modelEntities(editor, xrefs) {
+  return { native: editor.visibleEntities(), references: Array.isArray(xrefs) ? xrefs : [] }
+}
+
+/** 布局空间：纸面 + 每个视口里的模型内容 + 边框/把柄。 */
+function drawLayoutSpace(context, deps) {
+  const {
+    layout, layoutView, paperToScreen, editor, xrefs, selectedViewportId, hover, width, height,
+  } = deps
+  const { native, references } = modelEntities(editor, xrefs)
+  const pageFill = tokenColor(context, '--bio-panel', colorOf('0'))
+  const fieldFill = tokenColor(context, '--bio-field', colorOf('0'))
+  const lineColor = tokenColor(context, '--bio-line', colorOf('0'))
+  const [pageLeft, pageTop] = paperToScreen(0, layout.page.height)
+  const [pageRight, pageBottom] = paperToScreen(layout.page.width, 0)
+  context.save()
+  // 纸面
+  context.fillStyle = pageFill
+  context.fillRect(pageLeft, pageTop, pageRight - pageLeft, pageBottom - pageTop)
+  context.strokeStyle = lineColor
+  context.lineWidth = 1.4
+  context.strokeRect(pageLeft, pageTop, pageRight - pageLeft, pageBottom - pageTop)
+  for (const viewport of layout.viewports) {
+    const [left, top] = paperToScreen(viewport.x, viewport.y + viewport.height)
+    const [right, bottom] = paperToScreen(viewport.x + viewport.width, viewport.y)
+    const viewportWidth = right - left
+    const viewportHeight = bottom - top
+    context.save()
+    context.beginPath()
+    context.rect(left, top, viewportWidth, viewportHeight)
+    context.clip()
+    // 视口内容底：与纸面区分开，模型几何才看得清边界
+    context.fillStyle = fieldFill
+    context.fillRect(left, top, viewportWidth, viewportHeight)
+    const scale = layoutView.scale * (viewport.scale > 0 ? viewport.scale : 1)
+    const toViewportScreen = (x, y) => {
+      const paper = modelToPaper(viewport, x, y)
+      return paper === null ? [left, top] : paperToScreen(paper[0], paper[1])
+    }
+    const selected = selectedViewportId === viewport.id
+    // 模型图元：选中集合在视口里同样高亮（只读，但仍看得见选了什么）。
+    for (const entity of native) {
+      const highlighted = editor.selection.has(entity.id)
+      context.lineWidth = highlighted ? 2.2 : 1.2
+      strokeEntity(
+        context,
+        toViewportScreen,
+        scale,
+        entity,
+        highlighted ? SELECTED_COLOR : colorOf(entity.layer),
+        false,
+      )
+    }
+    // 外部参照：只读虚线，颜色走 muted token
+    const referenceColor = tokenColor(context, '--bio-muted', colorOf('0'))
+    context.lineWidth = 1
+    for (const entity of references) {
+      strokeEntity(context, toViewportScreen, scale, entity, referenceColor, true)
+    }
+    context.restore()
+    // 视口边框：选中时加粗 + 右下角把柄
+    context.strokeStyle = selected ? SELECTED_COLOR : lineColor
+    context.lineWidth = selected ? 2.2 : 1.4
+    context.strokeRect(left, top, viewportWidth, viewportHeight)
+    if (selected) {
+      context.fillStyle = SELECTED_COLOR
+      context.fillRect(right - 4, bottom - 4, 8, 8)
+    }
+  }
+  // 悬停提示：布局空间里告诉用户拖拽/缩放怎么用（不画十字光标）
+  if (hover !== undefined && hover.worldX !== undefined && layout.viewports.length === 0) {
+    context.fillStyle = tokenColor(context, '--bio-muted', colorOf('0'))
+    context.font = '13px system-ui, sans-serif'
+    context.fillText('这个布局还没有视口：点功能区「新建视口」', pageLeft + 16, pageTop + 24)
+  }
+  context.restore()
+}
+
 export function drawScene(deps) {
   const {
     context, width, height, scale, error, drawing, editor, session, hover, lastSnap,
     pendingTarget, selectionBox, drag, tool, snapOptions, snapEnabled, gridEnabled,
     hoverGrip, toScreen, hud, status, statusOverride,
+    space, layout, layoutView, selectedViewportId, xrefs, paperToScreen,
   } = deps
 
   const w = width()
@@ -218,95 +329,121 @@ export function drawScene(deps) {
     return
   }
 
-  const visible = editor.visibleEntities()
-  if (gridEnabled) drawGrid(context, toScreen, w, h, scale)
-  // 指针型工具：光标下的图元高亮；圆角/倒角还要把已选的第一条线标出来
-  const pointerTool =
-    tool === 'select' ||
-    tool === 'trim' ||
-    tool === 'extend' ||
-    tool === 'fillet' ||
-    tool === 'chamfer' ||
-    tool === 'divide' ||
-    tool === 'measure'
-  const pointerTarget =
-    pointerTool && hover.worldX !== undefined
-      ? editor.hitTest(hover.worldX, hover.worldY, 8 / scale)
-      : null
-  for (const entity of visible) {
-    const selected = editor.selection.has(entity.id)
-    const highlighted = entity.id === pointerTarget || entity.id === pendingTarget
-    context.lineWidth = selected || highlighted ? 2.2 : 1.2
-    const color =
-      entity.id === pendingTarget
-        ? SELECTED_COLOR
-        : entity.id === pointerTarget
-          ? tool === 'select'
-            ? SELECT_PREVIEW_COLOR
-            : TRIM_COLOR
-          : selected
-            ? SELECTED_COLOR
-            : colorOf(entity.layer)
-    strokeEntity(context, toScreen, scale, entity, color, false)
-  }
-
-  // 绘制预览
-  if (session !== null && session.started) {
-    context.lineWidth = 1.4
-    for (const preview of session.preview(hover.worldX, hover.worldY)) {
-      strokeEntity(context, toScreen, scale, preview, PREVIEW_COLOR, true)
+  if (space !== undefined && space !== 'model' && layout !== null && layout !== undefined) {
+    drawLayoutSpace(context, {
+      layout,
+      layoutView: layoutView ?? { scale: 1, offsetX: 0, offsetY: 0 },
+      paperToScreen: paperToScreen ?? toScreen,
+      editor,
+      xrefs,
+      selectedViewportId,
+      hover,
+      width,
+      height,
+    })
+  } else {
+    const { native, references } = modelEntities(editor, xrefs)
+    if (gridEnabled) drawGrid(context, toScreen, w, h, scale)
+    // 指针型工具：光标下的图元高亮；圆角/倒角还要把已选的第一条线标出来
+    const pointerTool =
+      tool === 'select' ||
+      tool === 'trim' ||
+      tool === 'extend' ||
+      tool === 'fillet' ||
+      tool === 'chamfer' ||
+      tool === 'divide' ||
+      tool === 'measure'
+    const pointerTarget =
+      pointerTool && hover.worldX !== undefined
+        ? editor.hitTest(hover.worldX, hover.worldY, 8 / scale)
+        : null
+    for (const entity of native) {
+      const selected = editor.selection.has(entity.id)
+      const highlighted = entity.id === pointerTarget || entity.id === pendingTarget
+      context.lineWidth = selected || highlighted ? 2.2 : 1.2
+      const color =
+        entity.id === pendingTarget
+          ? SELECTED_COLOR
+          : entity.id === pointerTarget
+            ? tool === 'select'
+              ? SELECT_PREVIEW_COLOR
+              : TRIM_COLOR
+            : selected
+              ? SELECTED_COLOR
+              : colorOf(entity.layer)
+      strokeEntity(context, toScreen, scale, entity, color, false)
     }
-  }
 
-  // 夹点：选中图元的蓝色方块；悬停变白，拖动时红块跟着光标
-  if (tool === 'select' && (drag === null || drag.mode === 'grip')) {
-    const sameGrip = (left, right) =>
-      left !== null &&
-      left !== undefined &&
-      right !== null &&
-      right !== undefined &&
-      left.entityId === right.entityId &&
-      left.kind === right.kind &&
-      left.index === right.index
-    for (const grip of editor.grips()) {
-      if (sameGrip(drag?.mode === 'grip' ? drag.grip : null, grip)) continue
-      const [gx, gy] = toScreen(grip.x, grip.y)
-      context.fillStyle = sameGrip(hoverGrip, grip) ? '#ffffff' : '#4cc2ff'
-      context.strokeStyle = '#0d1117'
+    // 外部参照：只读虚线（不参与选择/编辑，但看得见、可捕捉）
+    if (references.length > 0) {
+      const referenceColor = tokenColor(context, '--bio-muted', colorOf('0'))
       context.lineWidth = 1
-      context.fillRect(gx - 4, gy - 4, 8, 8)
-      context.strokeRect(gx - 4, gy - 4, 8, 8)
+      for (const entity of references) {
+        strokeEntity(context, toScreen, scale, entity, referenceColor, true)
+      }
     }
-    if (drag?.mode === 'grip') {
-      const [hx, hy] = toScreen(hover.worldX, hover.worldY)
-      context.fillStyle = '#ff5c5c'
-      context.fillRect(hx - 4, hy - 4, 8, 8)
+
+    // 绘制预览
+    if (session !== null && session.started) {
+      context.lineWidth = 1.4
+      for (const preview of session.preview(hover.worldX, hover.worldY)) {
+        strokeEntity(context, toScreen, scale, preview, PREVIEW_COLOR, true)
+      }
+    }
+
+    // 夹点：选中图元的蓝色方块；悬停变白，拖动时红块跟着光标
+    if (tool === 'select' && (drag === null || drag.mode === 'grip')) {
+      const sameGrip = (left, right) =>
+        left !== null &&
+        left !== undefined &&
+        right !== null &&
+        right !== undefined &&
+        left.entityId === right.entityId &&
+        left.kind === right.kind &&
+        left.index === right.index
+      for (const grip of editor.grips()) {
+        if (sameGrip(drag?.mode === 'grip' ? drag.grip : null, grip)) continue
+        const [gx, gy] = toScreen(grip.x, grip.y)
+        context.fillStyle = sameGrip(hoverGrip, grip) ? '#ffffff' : '#4cc2ff'
+        context.strokeStyle = '#0d1117'
+        context.lineWidth = 1
+        context.fillRect(gx - 4, gy - 4, 8, 8)
+        context.strokeRect(gx - 4, gy - 4, 8, 8)
+      }
+      if (drag?.mode === 'grip') {
+        const [hx, hy] = toScreen(hover.worldX, hover.worldY)
+        context.fillStyle = '#ff5c5c'
+        context.fillRect(hx - 4, hy - 4, 8, 8)
+      }
+    }
+
+    drawSnapMarker(context, toScreen, lastSnap)
+
+    // 框选矩形：窗口（从左往右）= 蓝，交叉（从右往左）= 绿。
+    // 这两个颜色与 AutoCAD 一致，用户靠颜色就能判断"会选中什么"。
+    if (selectionBox !== null) {
+      const toLeft = drag !== null && drag.mode === 'box' && drag.endWorldX < drag.startWorldX
+      const color = toLeft ? '#7dffa8' : '#4cc2ff'
+      const [x1, y1] = toScreen(selectionBox.minX, selectionBox.maxY)
+      const [x2, y2] = toScreen(selectionBox.maxX, selectionBox.minY)
+      context.save()
+      context.fillStyle = toLeft ? 'rgba(125,255,168,0.12)' : 'rgba(76,194,255,0.12)'
+      context.fillRect(x1, y1, x2 - x1, y2 - y1)
+      context.strokeStyle = color
+      context.lineWidth = 1.4
+      context.setLineDash([6, 4])
+      context.strokeRect(x1, y1, x2 - x1, y2 - y1)
+      context.restore()
+      context.setLineDash([])
     }
   }
 
-  drawSnapMarker(context, toScreen, lastSnap)
-
-  // 框选矩形：窗口（从左往右）= 蓝，交叉（从右往左）= 绿。
-  // 这两个颜色与 AutoCAD 一致，用户靠颜色就能判断"会选中什么"。
-  if (selectionBox !== null) {
-    const toLeft = drag !== null && drag.mode === 'box' && drag.endWorldX < drag.startWorldX
-    const color = toLeft ? '#7dffa8' : '#4cc2ff'
-    const [x1, y1] = toScreen(selectionBox.minX, selectionBox.maxY)
-    const [x2, y2] = toScreen(selectionBox.maxX, selectionBox.minY)
-    context.save()
-    context.fillStyle = toLeft ? 'rgba(125,255,168,0.12)' : 'rgba(76,194,255,0.12)'
-    context.fillRect(x1, y1, x2 - x1, y2 - y1)
-    context.strokeStyle = color
-    context.lineWidth = 1.4
-    context.setLineDash([6, 4])
-    context.strokeRect(x1, y1, x2 - x1, y2 - y1)
-    context.restore()
-    context.setLineDash([])
-  }
-
+  const inLayout = space !== undefined && space !== 'model'
   hud.textContent =
-    `${drawing.title} · ${drawing.format.toUpperCase()} · ${drawing.backend}` +
-    (tool === 'select' ? '' : ` · ${TOOLS[tool]?.hint ?? ''}`)
+    inLayout && layout !== null && layout !== undefined
+      ? `${drawing.title} · 布局「${layout.name}」 · ${layout.viewports.length} 个视口`
+      : `${drawing.title} · ${drawing.format.toUpperCase()} · ${drawing.backend}` +
+        (tool === 'select' ? '' : ` · ${TOOLS[tool]?.hint ?? ''}`)
 
   const toolLabel = TOOLS[tool]?.label ?? tool
   const snapLabel = !snapEnabled
@@ -323,9 +460,13 @@ export function drawScene(deps) {
       ]
         .filter(Boolean)
         .join('+') || '关'
+  const layoutLabel =
+    inLayout && layout !== null && layout !== undefined
+      ? `布局 ${layout.name}${selectedViewportId === null || selectedViewportId === undefined ? '' : ` · 视口 #${selectedViewportId}`}`
+      : '模型空间'
   status.textContent =
     statusOverride ??
-    `工具 ${toolLabel} · 捕捉 ${snapLabel}` +
-      ` · 图元 ${visible.length}/${editor.entities.length}` +
+    `工具 ${toolLabel} · ${layoutLabel} · 捕捉 ${snapLabel}` +
+      ` · 图元 ${editor.visibleEntities().length}/${editor.entities.length}` +
       ` · 选中 ${editor.selection.size} · 可撤销 ${editor.stack.size}`
 }

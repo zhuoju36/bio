@@ -92,12 +92,78 @@ function installDom() {
   }
   globalThis.ResizeObserver = class { observe() {} disconnect() {} }
   globalThis.CustomEvent = class { constructor(type, options) { this.type = type; this.detail = options?.detail } }
-  globalThis.fetch = async (path) => {
-    if (String(path).startsWith('/api/profile')) {
+  globalThis.fetch = async (path, options = {}) => {
+    const url = String(path)
+    const body = typeof options.body === 'string' ? JSON.parse(options.body) : {}
+    if (url.startsWith('/api/profile')) {
       return { ok: true, json: async () => ({ capabilities: { struct: false } }) }
     }
-    if (String(path).startsWith('/api/draft?name=')) {
+    if (url.startsWith('/api/draft?name=')) {
       return { ok: true, json: async () => DRAWING }
+    }
+    if (url === '/api/draft/files') {
+      return {
+        ok: true,
+        json: async () => ({
+          dir: '/tmp/bio-test-drafts',
+          files: [
+            { name: 'xref.dxf', path: '/tmp/bio-test-drafts/xref.dxf', bytes: 256, mtime: '2026-01-01T00:00:00.000Z' },
+            { name: 'drawing.dxf', path: '/tmp/bio-test-drafts/drawing.dxf', bytes: 512, mtime: '2026-01-01T00:00:00.000Z' },
+          ],
+        }),
+      }
+    }
+    if (url === '/api/draft/xref') {
+      if (body.name === 'missing.dxf') {
+        return {
+          ok: false,
+          status: 404,
+          json: async () => ({
+            error:
+              '外部参照不存在：/tmp/bio-test-drafts/missing.dxf。请确认文件未被移动/删除，或把参照 DXF 放进图纸目录后重新附着。',
+          }),
+        }
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          name: body.name,
+          path: `/tmp/bio-test-drafts/${body.name}`,
+          mtime: '2026-01-01T00:00:00.000Z',
+          layers: ['0'],
+          skipped: 0,
+          entities: [{ kind: 'line', layer: '0', points: [0, 0, 50, 50] }],
+        }),
+      }
+    }
+    if (url === '/api/draft/open') {
+      if (body.name === 'missing.dxf') {
+        return {
+          ok: false,
+          status: 404,
+          json: async () => ({ error: '图纸不存在：/tmp/bio-test-drafts/missing.dxf。请放进图纸目录。' }),
+        }
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          ...DRAWING,
+          name: body.name,
+          title: body.name,
+          path: `/tmp/bio-test-drafts/${body.name}`,
+          entities: [{ kind: 'line', layer: '梁', points: [0, 0, 100, 0] }],
+        }),
+      }
+    }
+    if (url === '/api/draft/save-as' || url === '/api/draft/save-to') {
+      return {
+        ok: true,
+        json: async () => ({
+          name: body.name,
+          path: `/tmp/bio-test-drafts/${body.name}`,
+          bytes: 128,
+        }),
+      }
     }
     return { ok: false, status: 404, json: async () => ({}) }
   }
@@ -237,6 +303,133 @@ test('视口：外壳功能区入口（executeCommand/commandState）与状态�
     assert.equal(globalThis.window.__draftViewportApi, undefined)
     assert.ok(stateEvents.length > beforeDispose, '卸载后要再派发一次（按钮变回"视口尚未就绪"）')
   } finally {
+    dispose()
+  }
+})
+
+
+test('视口：布局/视口、外部参照、文件读写与命令栏逐步输入（P314）', async () => {
+  installDom()
+  const originalError = console.error
+  const errors = []
+  console.error = (...args) => errors.push(args.join(' '))
+  const { draftViewportPanel } = await import('../client/viewport.js')
+  const dispose = draftViewportPanel.mount(new Element('div'))
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  try {
+    const api = globalThis.window.__draftViewportApi
+    assert.ok(api !== undefined)
+
+    /* 命令栏：命令 → 坐标逐步输入 */
+    const before = api.editor.entities.length
+    assert.equal(api.runCommandLine('line').ok, true)
+    assert.equal(api.commandPrompt().active, true, '绘图命令启动后应有逐步提示')
+    assert.match(api.commandPrompt().text, /线段/)
+    assert.equal(api.runCommandLine('10,10').ok, true)
+    assert.equal(api.runCommandLine('@100,0').ok, true)
+    assert.equal(api.editor.entities.length, before + 1, '两点输入后应落一条线')
+    assert.equal(api.runCommandLine('').ok, true, '空回车 = 重复上一个命令/结束')
+
+    /* 文字：点插入点后在命令栏输入内容 */
+    api.setTool('text')
+    api.clickWorld([[0, 50]])
+    assert.equal(api.runCommandLine('标高 3.000').ok, true)
+    const textEntity = api.editor.entities.find((entity) => entity.kind === 'text')
+    assert.equal(textEntity?.text, '标高 3.000')
+
+    /* 线性标注：落成真实线段 + 文字图元（不是伪造 DIMENSION） */
+    const beforeDim = api.editor.entities.length
+    api.setTool('dimLinear')
+    api.clickWorld([
+      [0, 0],
+      [100, 0],
+      [50, 40],
+    ])
+    assert.ok(api.editor.entities.length > beforeDim + 3, '标注应创建尺寸线/界线/文字')
+    assert.ok(
+      api.editor.entities.some(
+        (entity) => entity.kind === 'text' && entity.text === '100',
+      ),
+      '线性标注文字应是测量值 100',
+    )
+
+    /* 图层：新建 → 当前层 → 可见性 */
+    assert.equal(api.createLayer('测试层').ok, true)
+    assert.equal(api.layers().currentLayer, '测试层')
+    assert.equal(api.setLayerVisible('测试层', false).ok, true)
+    assert.equal(
+      api.layers().layers.find((layer) => layer.name === '测试层')?.visible,
+      false,
+    )
+    api.setLayerVisible('测试层', true)
+
+    /* 布局：新建布局 → 自带视口 → 增/改/删视口 → 切回模型 */
+    const created = api.createLayout('布局A')
+    assert.equal(created.ok, true)
+    const layoutState = api.layoutState()
+    assert.notEqual(layoutState.space, 'model')
+    assert.equal(layoutState.layout.name, '布局A')
+    assert.equal(layoutState.layout.viewports.length, 1, '新布局自带一个视口')
+    assert.equal(api.createViewport().ok, true)
+    assert.equal(api.layoutState().layout.viewports.length, 2)
+    const second = api.layoutState().layout.viewports[1]
+    assert.equal(api.updateViewport(second.id, { width: 200, scaleText: '1:100' }).ok, true)
+    const updated = api.layoutState().layout.viewports.find((item) => item.id === second.id)
+    assert.equal(Math.round(updated.width), 200)
+    assert.equal(updated.scaleLabel, '1:100')
+    assert.equal(api.deleteViewport(second.id).ok, true)
+    assert.equal(api.layoutState().layout.viewports.length, 1)
+    assert.equal(api.setSpace('model').ok, true)
+    assert.equal(api.commandState().space, 'model')
+    assert.equal(api.deleteLayout(layoutState.layout.id).ok, true)
+    assert.equal(api.layoutState().layouts.length, 0)
+
+    /* 外部参照：真实读取（mock 服务端）→ 卸载 → 重载 → 绑定 */
+    const attach = await api.attachXref('xref.dxf')
+    assert.equal(attach.ok, true)
+    assert.equal(api.xrefs().length, 1)
+    assert.equal(api.xrefs()[0].entityCount, 1)
+    assert.equal(api.setXrefVisible('xref.dxf', false).ok, true)
+    assert.equal(api.xrefs()[0].visible, false)
+    const reload = await api.reloadXref('xref.dxf')
+    assert.equal(reload.ok, true)
+    const beforeBind = api.editor.entities.length
+    assert.equal(api.bindXref('xref.dxf').ok, true)
+    assert.equal(api.xrefs().length, 0)
+    assert.equal(api.editor.entities.length, beforeBind + 1, '绑定后参照变成普通图元')
+
+    /* 缺失参照：可操作错误（含路径与处理建议） */
+    const missing = await api.attachXref('missing.dxf')
+    assert.equal(missing.ok, false)
+    assert.match(missing.message, /外部参照不存在.*重新附着/s)
+
+    /* 文件：另存为真实路径 → 保存 → 打开 → 失败提示 */
+    const saveAs = await api.saveFileAs('drawing.dxf')
+    assert.equal(saveAs.ok, true)
+    assert.match(saveAs.path, /drawing\.dxf$/)
+    assert.equal(api.commandState().fileName, 'drawing.dxf')
+    const saved = await api.saveFile()
+    assert.equal(saved.ok, true)
+    const opened = await api.openFile('drawing.dxf')
+    assert.equal(opened.ok, true)
+    assert.equal(api.commandState().fileName, 'drawing.dxf')
+    const openFailed = await api.openFile('missing.dxf')
+    assert.equal(openFailed.ok, false)
+    assert.match(openFailed.message, /图纸不存在/)
+
+    /* 状态栏入口的写入方法（显式设值） */
+    api.setSnapEnabled(false)
+    assert.equal(api.commandState().snapEnabled, false)
+    api.setSnapOption('nearest', true)
+    assert.equal(api.commandState().snapOptions.nearest, true)
+    api.setOrtho(true)
+    assert.equal(api.commandState().orthoEnabled, true)
+    api.setGrid(false)
+    assert.equal(api.commandState().gridEnabled, false)
+
+    assert.deepEqual(errors, [], `不应有监听器错误：${errors.join(' | ')}`)
+  } finally {
+    console.error = originalError
     dispose()
   }
 })
