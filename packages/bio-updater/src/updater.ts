@@ -1,0 +1,312 @@
+/**
+ * 后台静默检查更新 + 本地缓存 + 受控安装与回滚。
+ */
+
+import { execFile } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+
+import {
+  compareSemver,
+  isAllowedPackageName,
+  isBreakingUpgrade,
+  parseSemver,
+} from './semver.ts'
+
+export const DEFAULT_NPM_REGISTRY = 'https://registry.npmjs.org'
+export const DEFAULT_CACHE_TTL_MS = 12 * 60 * 60 * 1000
+export const RESTART_EXIT_CODE = 75
+
+export interface UpdateStatus {
+  readonly enabled: boolean
+  readonly packageName: string
+  readonly currentVersion: string
+  readonly latestVersion: string | null
+  readonly hasUpdate: boolean
+  readonly isBreaking: boolean
+  readonly checkedAt: string | null
+  readonly fromCache: boolean
+  readonly registry: string
+  readonly error: string | undefined
+}
+
+export interface CheckUpdateOptions {
+  readonly packageName: string
+  readonly currentVersion: string
+  readonly enabled?: boolean
+  readonly registry?: string
+  readonly cachePath?: string
+  readonly ttlMs?: number
+  readonly force?: boolean
+  readonly timeoutMs?: number
+  readonly fetchImpl?: typeof fetch
+}
+
+interface CachedRecord {
+  readonly packageName: string
+  readonly latestVersion: string
+  readonly checkedAt: string
+  readonly registry: string
+}
+
+function readCache(cachePath: string | undefined): CachedRecord | null {
+  if (!cachePath || !existsSync(cachePath)) return null
+  try {
+    const raw = JSON.parse(readFileSync(cachePath, 'utf8')) as Partial<CachedRecord>
+    if (
+      typeof raw.packageName === 'string' &&
+      typeof raw.latestVersion === 'string' &&
+      typeof raw.checkedAt === 'string' &&
+      typeof raw.registry === 'string'
+    ) {
+      return raw as CachedRecord
+    }
+  } catch {
+    // 缓存文件损坏时忽略并重新拉取
+  }
+  return null
+}
+
+function writeCache(cachePath: string | undefined, record: CachedRecord): void {
+  if (!cachePath) return
+  try {
+    mkdirSync(dirname(cachePath), { recursive: true })
+    writeFileSync(cachePath, JSON.stringify(record, null, 2) + '\n', 'utf8')
+  } catch {
+    // 缓存写入失败不阻断检查流程
+  }
+}
+
+/**
+ * 检查指定 `@building-in-one/*` 包的最新版本。
+ * 离线或超时时返回带 `error` 说明的状态对象，绝不抛异常影响主程序运行。
+ */
+export async function checkForUpdates(options: CheckUpdateOptions): Promise<UpdateStatus> {
+  const enabled = options.enabled ?? true
+  const registry = (options.registry || DEFAULT_NPM_REGISTRY).replace(/\/+$/, '')
+  const ttlMs = options.ttlMs ?? DEFAULT_CACHE_TTL_MS
+
+  if (!enabled) {
+    return {
+      enabled: false,
+      packageName: options.packageName,
+      currentVersion: options.currentVersion,
+      latestVersion: null,
+      hasUpdate: false,
+      isBreaking: false,
+      checkedAt: null,
+      fromCache: false,
+      registry,
+      error: undefined,
+    }
+  }
+
+  if (!options.force) {
+    const cached = readCache(options.cachePath)
+    if (
+      cached &&
+      cached.packageName === options.packageName &&
+      cached.registry === registry &&
+      Date.now() - Date.parse(cached.checkedAt) < ttlMs
+    ) {
+      const hasUpdate = compareSemver(cached.latestVersion, options.currentVersion) > 0
+      return {
+        enabled: true,
+        packageName: options.packageName,
+        currentVersion: options.currentVersion,
+        latestVersion: cached.latestVersion,
+        hasUpdate,
+        isBreaking: hasUpdate && isBreakingUpgrade(options.currentVersion, cached.latestVersion),
+        checkedAt: cached.checkedAt,
+        fromCache: true,
+        registry,
+        error: undefined,
+      }
+    }
+  }
+
+  const fetchFn = options.fetchImpl ?? fetch
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 6000)
+
+  try {
+    const url = `${registry}/${encodeURIComponent(options.packageName)}/latest`
+    const res = await fetchFn(url, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    })
+    if (!res.ok) {
+      return {
+        enabled: true,
+        packageName: options.packageName,
+        currentVersion: options.currentVersion,
+        latestVersion: null,
+        hasUpdate: false,
+        isBreaking: false,
+        checkedAt: new Date().toISOString(),
+        fromCache: false,
+        registry,
+        error: `npm registry 返回 HTTP ${res.status}`,
+      }
+    }
+    const data = (await res.json()) as { version?: unknown }
+    const latestVersion = typeof data.version === 'string' ? data.version.trim() : ''
+    if (!parseSemver(latestVersion)) {
+      return {
+        enabled: true,
+        packageName: options.packageName,
+        currentVersion: options.currentVersion,
+        latestVersion: null,
+        hasUpdate: false,
+        isBreaking: false,
+        checkedAt: new Date().toISOString(),
+        fromCache: false,
+        registry,
+        error: 'registry 响应缺少合法 version 字段',
+      }
+    }
+
+    const checkedAt = new Date().toISOString()
+    writeCache(options.cachePath, {
+      packageName: options.packageName,
+      latestVersion,
+      checkedAt,
+      registry,
+    })
+
+    const hasUpdate = compareSemver(latestVersion, options.currentVersion) > 0
+    return {
+      enabled: true,
+      packageName: options.packageName,
+      currentVersion: options.currentVersion,
+      latestVersion,
+      hasUpdate,
+      isBreaking: hasUpdate && isBreakingUpgrade(options.currentVersion, latestVersion),
+      checkedAt,
+      fromCache: false,
+      registry,
+      error: undefined,
+    }
+  } catch (err) {
+    return {
+      enabled: true,
+      packageName: options.packageName,
+      currentVersion: options.currentVersion,
+      latestVersion: null,
+      hasUpdate: false,
+      isBreaking: false,
+      checkedAt: new Date().toISOString(),
+      fromCache: false,
+      registry,
+      error: err instanceof Error ? err.message : String(err),
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export interface PackageUpdateSpec {
+  readonly name: string
+  readonly version: string
+}
+
+export interface ApplyUpdateOptions {
+  readonly targetDir: string
+  readonly packages: readonly PackageUpdateSpec[]
+  readonly registry?: string
+  readonly npmBin?: string
+  readonly onProgress?: (stage: string, detail: string) => void
+}
+
+export interface ApplyUpdateResult {
+  readonly ok: boolean
+  readonly rolledBack: boolean
+  readonly message: string
+}
+
+const BACKUP_DIR_NAME = '.bio-update-backup'
+const SNAPSHOT_FILES = ['package.json', 'package-lock.json'] as const
+
+function saveSnapshot(targetDir: string): void {
+  const backupDir = join(targetDir, BACKUP_DIR_NAME)
+  mkdirSync(backupDir, { recursive: true })
+  for (const file of SNAPSHOT_FILES) {
+    const src = join(targetDir, file)
+    if (existsSync(src)) {
+      copyFileSync(src, join(backupDir, file))
+    }
+  }
+}
+
+/** 将最近一次更新前备份的 `package.json`（及锁文件）恢复到 `targetDir`。 */
+export function rollbackSnapshot(targetDir: string): boolean {
+  const backupDir = join(targetDir, BACKUP_DIR_NAME)
+  const pkgBackup = join(backupDir, 'package.json')
+  if (!existsSync(pkgBackup)) return false
+  for (const file of SNAPSHOT_FILES) {
+    const src = join(backupDir, file)
+    if (existsSync(src)) {
+      copyFileSync(src, join(targetDir, file))
+    }
+  }
+  return true
+}
+
+/**
+ * 在指定用户运行时目录中受控升级 `@building-in-one/*` 包。
+ * 安装前先保存快照；失败时自动恢复 `package.json` 避免损坏运行时目录。
+ */
+export async function applyPackageUpdates(
+  options: ApplyUpdateOptions,
+): Promise<ApplyUpdateResult> {
+  if (options.packages.length === 0) {
+    return { ok: false, rolledBack: false, message: '未指定需要更新的包' }
+  }
+
+  const specs: string[] = []
+  for (const pkg of options.packages) {
+    if (!isAllowedPackageName(pkg.name)) {
+      return { ok: false, rolledBack: false, message: `不允许更新非官方包：${pkg.name}` }
+    }
+    if (!parseSemver(pkg.version)) {
+      return { ok: false, rolledBack: false, message: `非法版本号：${pkg.name}@${pkg.version}` }
+    }
+    specs.push(`${pkg.name}@${pkg.version}`)
+  }
+
+  options.onProgress?.('backup', '正在备份当前版本清单...')
+  saveSnapshot(options.targetDir)
+
+  const npmBin = options.npmBin ?? (process.platform === 'win32' ? 'npm.cmd' : 'npm')
+  const args = ['install', '--no-audit', '--no-fund', '--save-exact']
+  if (options.registry) {
+    args.push('--registry', options.registry)
+  }
+  args.push(...specs)
+
+  options.onProgress?.('install', `正在安装 ${specs.join(', ')}...`)
+
+  const result = await new Promise<{ readonly code: number; readonly stderr: string }>((resolve) => {
+    execFile(npmBin, args, { cwd: options.targetDir, windowsHide: true }, (error, _stdout, stderr) => {
+      if (!error) {
+        resolve({ code: 0, stderr: stderr ?? '' })
+      } else {
+        const numericCode = typeof error.code === 'number' ? error.code : 1
+        resolve({ code: numericCode, stderr: stderr || error.message })
+      }
+    })
+  })
+
+  if (result.code === 0) {
+    options.onProgress?.('done', '更新安装完成，可重启生效。')
+    return { ok: true, rolledBack: false, message: `已安装 ${specs.join(', ')}` }
+  }
+
+  const rolledBack = rollbackSnapshot(options.targetDir)
+  options.onProgress?.('rollback', '安装失败，已恢复旧版本清单。')
+  return {
+    ok: false,
+    rolledBack,
+    message: `更新失败（exit=${result.code}）：${result.stderr.trim() || '未知错误'}`,
+  }
+}

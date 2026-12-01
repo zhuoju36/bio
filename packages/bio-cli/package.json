@@ -36,6 +36,9 @@
     "LICENSE-APACHE",
     "NOTICE"
   ],
+  "dependencies": {
+    "@building-in-one/bio-server": "workspace:*"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "node --test src/*.test.ts",
