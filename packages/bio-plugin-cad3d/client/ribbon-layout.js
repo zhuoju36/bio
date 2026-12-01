@@ -354,6 +354,7 @@ const LAYOUT = [
       'cad3d.surface.blend',
       'cad3d.surface.fillet-srf',
       'cad3d.surface.match-srf',
+      'cad3d.surface.match',
       'cad3d.surface.network',
       'cad3d.surface.network-srf',
       // P266：面级 B-rep 三项只登记能力表，始终禁用（native 未绑定）。

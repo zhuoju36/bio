@@ -76,6 +76,7 @@ export const NATIVE_SIDECAR_METHODS = [
   'meshToBrep',
   'filletBrepEdges',
   'networkSurface',
+  'matchSurface',
   'createBody',
   'booleanBody',
   'transformBody',
@@ -176,6 +177,14 @@ export interface NativeSidecarCapabilities {
    * `sidecar-capability-missing`，不会发未知方法。
    */
   readonly networkSurface: boolean
+  /**
+   * 两张非有理 B 样条面的边界匹配（P306，MatchSrf）。
+   *
+   * 输入是两侧控制网 + 边界侧（u0/u1/v0/v1）+ 连续级别（G0/G1/G2）；sidecar
+   * 只做**可精确匹配**的范围（沿边/跨边界同规格），返回匹配后的极点、BRep
+   * 快照与实测偏差。缺失按 false 处理（旧 sidecar 没有该方法）。
+   */
+  readonly matchSurface: boolean
   /** `SolidKernel` 的 body 构造/布尔/变换/网格/查询/dispose 是否已绑定。 */
   readonly bodyCreate: boolean
   readonly bodyBoolean: boolean
@@ -415,6 +424,74 @@ export interface NativeNetworkSurfaceResult {
   readonly surfaceType: 'bspline'
   readonly degreeU: number
   readonly degreeV: number
+}
+
+/** 曲面边界的四条自然等参边（P306：未修剪 B 样条面没有任意裁剪边）。 */
+export type NativeMatchSurfaceSide = 'u0' | 'u1' | 'v0' | 'v1'
+
+/** 匹配连续级别（G2 只在两侧跨边界规格相同时可精确做到）。 */
+export type NativeMatchSurfaceContinuity = 'G0' | 'G1' | 'G2'
+
+/**
+ * 匹配边界的方向映射。
+ *
+ * `reversed` 表示源边界与目标边界的参数方向相反（按端点距离自动选择）；
+ * 第二/第三行极点用同一映射，所以 G1/G2 与 G0 的对应关系一致。
+ */
+export type NativeMatchSurfaceOrientation = 'forward' | 'reversed'
+
+/**
+ * 匹配偏差的**实测**值（不是假设值）。
+ *
+ * `maxPosition` 是匹配边界采样点到目标曲面的最大正交投影距离
+ * （`GeomAPI_ProjectPointOnSurf`），`maxNormalAngleDeg` 是 `GeomLProp_SLProps`
+ * 法向夹角，`maxCurvatureDelta` 是主曲率最大差。容差是 sidecar 内部校验阈值：
+ * 超过即报 422，不会返回"匹配了但有缝"的面。
+ */
+export interface NativeMatchSurfaceDeviation {
+  readonly samples: number
+  readonly maxPosition: number
+  readonly maxNormalAngleDeg: number
+  readonly maxCurvatureDelta: number
+  readonly positionTolerance: number
+  readonly angleToleranceDeg: number
+  readonly curvatureTolerance: number
+}
+
+/**
+ * 曲面匹配结果（`matchSurface`，P306 MatchSrf）。
+ *
+ * `poles` 是**匹配后**的源曲面控制网（行列数/次数与源相同），文档层用它做
+ * 一条 update 即可写回（一条 undo）。`matchedEdge`/`targetEdge` 是两条边界
+ * 的采样折线（同一方向映射），用于界面核对；`bytes`/`mesh`/`topology` 是
+ * 结果面的完整快照（valid 面已由 sidecar 校验）。
+ */
+export interface NativeMatchSurfaceResult {
+  readonly shapeId: string
+  readonly bytes: Uint8Array
+  readonly byteLength: number
+  readonly faceCount: number
+  readonly edgeCount: number
+  readonly vertexCount: number
+  readonly solid: false
+  readonly valid: boolean
+  readonly area: number
+  readonly bounds: SolidBBox
+  readonly mesh: MeshData
+  readonly topology: NativeBrepFilletTopology
+  readonly surfaceType: 'bspline'
+  readonly degreeU: number
+  readonly degreeV: number
+  readonly poles: readonly (readonly Vec3[])[]
+  readonly sourceSide: NativeMatchSurfaceSide
+  readonly targetSide: NativeMatchSurfaceSide
+  readonly continuity: NativeMatchSurfaceContinuity
+  readonly orientation: NativeMatchSurfaceOrientation
+  /** 匹配是否真的改动了极点（源/目标边界本来就一致时为 false）。 */
+  readonly changed: boolean
+  readonly deviation: NativeMatchSurfaceDeviation
+  readonly matchedEdge: readonly Vec3[]
+  readonly targetEdge: readonly Vec3[]
 }
 
 /**
@@ -667,6 +744,7 @@ function parseCapabilities(value: unknown): NativeSidecarCapabilities {
     'meshToBrep',
     'filletBrepEdges',
     'networkSurface',
+    'matchSurface',
     'brepExport',
     'stlExport',
     'stepImport',
@@ -1489,5 +1567,240 @@ export function parseNetworkSurfaceResult(
     surfaceType: 'bspline',
     degreeU,
     degreeV,
+  }
+}
+
+/** 解析一个有限 Vec3（protocol 结果里的边界采样点）。 */
+function parseFiniteVec3(value: unknown, what: string): Vec3 {
+  const point = requireVec3(value, what)
+  for (const component of point) {
+    if (!Number.isFinite(component)) {
+      throw protocolError(`${what} 含非有限坐标。`)
+    }
+  }
+  return point
+}
+
+/**
+ * 校验 `matchSurface` 结果（P306 MatchSrf）。
+ *
+ * 与 `parseNetworkSurfaceResult` 同口径：sidecar 是另一个进程，BRep 长度、
+ * 拓扑计数、极点网格、边界采样与偏差都在客户端再判一次。匹配**只改极点**，
+ * 所以返回的 `poles` 必须矩形、行列数 >= 次数+1，且与 `degreeU/degreeV` 自洽；
+ * 偏差字段必须是有限非负数（sidecar 已按内部容差判定，超过就不会返回成功）。
+ */
+export function parseMatchSurfaceResult(
+  value: unknown,
+  maxTriangles = 5_000_000,
+  maxBytes = NATIVE_MESH_BREP_MAX_BYTES,
+): NativeMatchSurfaceResult {
+  const record = requireRecord(value, 'matchSurface 结果')
+  const parseSide = (raw: unknown, what: string): NativeMatchSurfaceSide => {
+    const side = requireString(raw, what)
+    if (side !== 'u0' && side !== 'u1' && side !== 'v0' && side !== 'v1') {
+      throw protocolError(`${what} 必须是 u0/u1/v0/v1（收到 ${side}）。`)
+    }
+    return side
+  }
+  const sourceSide = parseSide(record['sourceSide'], 'sourceSide')
+  const targetSide = parseSide(record['targetSide'], 'targetSide')
+  const continuityRaw = requireString(record['continuity'], 'continuity')
+  if (continuityRaw !== 'G0' && continuityRaw !== 'G1' && continuityRaw !== 'G2') {
+    throw protocolError(`matchSurface.continuity 未知：${continuityRaw}（只支持 G0/G1/G2）。`)
+  }
+  const continuity = continuityRaw
+  const orientationRaw = requireString(record['orientation'], 'orientation')
+  if (orientationRaw !== 'forward' && orientationRaw !== 'reversed') {
+    throw protocolError(`matchSurface.orientation 未知：${orientationRaw}（只支持 forward/reversed）。`)
+  }
+  const changed = requireBoolean(record['changed'], 'changed')
+  const surfaceType = requireString(record['surfaceType'], 'surfaceType')
+  if (surfaceType !== 'bspline') {
+    throw protocolError(`matchSurface.surfaceType 必须是 bspline（收到 ${surfaceType}）。`)
+  }
+  const degreeU = requireInteger(record['degreeU'], 'degreeU', 1, 25)
+  const degreeV = requireInteger(record['degreeV'], 'degreeV', 1, 25)
+
+  const rawPoles = record['poles']
+  if (!Array.isArray(rawPoles) || rawPoles.length < 2) {
+    throw protocolError('matchSurface.poles 必须是至少 2 行的二维 Vec3 数组。')
+  }
+  const poles: Vec3[][] = []
+  let columns = -1
+  for (let u = 0; u < rawPoles.length; u += 1) {
+    const row = rawPoles[u]
+    if (!Array.isArray(row) || row.length < 2) {
+      throw protocolError(`matchSurface.poles[${u}] 必须是至少 2 列的 Vec3 数组。`)
+    }
+    if (columns === -1) columns = row.length
+    else if (row.length !== columns) {
+      throw protocolError(
+        `matchSurface.poles 不是矩形网格：第 0 行 ${columns} 列，第 ${u} 行 ${row.length} 列。`,
+      )
+    }
+    const parsedRow: Vec3[] = []
+    for (let v = 0; v < row.length; v += 1) {
+      parsedRow.push(parseFiniteVec3(row[v], `poles[${u}][${v}]`))
+    }
+    poles.push(parsedRow)
+  }
+  if (poles.length < degreeU + 1) {
+    throw protocolError(
+      `matchSurface.poles 只有 ${poles.length} 行，少于 degreeU=${degreeU}+1。`,
+    )
+  }
+  if (columns < degreeV + 1) {
+    throw protocolError(
+      `matchSurface.poles 只有 ${columns} 列，少于 degreeV=${degreeV}+1。`,
+    )
+  }
+
+  const deviationRecord = requireRecord(record['deviation'], 'deviation')
+  const deviation: NativeMatchSurfaceDeviation = {
+    samples: requireInteger(deviationRecord['samples'], 'deviation.samples', 1),
+    maxPosition: requireNonNegativeFinite(deviationRecord['maxPosition'], 'deviation.maxPosition'),
+    maxNormalAngleDeg: requireNonNegativeFinite(
+      deviationRecord['maxNormalAngleDeg'],
+      'deviation.maxNormalAngleDeg',
+    ),
+    maxCurvatureDelta: requireNonNegativeFinite(
+      deviationRecord['maxCurvatureDelta'],
+      'deviation.maxCurvatureDelta',
+    ),
+    positionTolerance: requireFinite(
+      deviationRecord['positionTolerance'],
+      'deviation.positionTolerance',
+    ),
+    angleToleranceDeg: requireFinite(
+      deviationRecord['angleToleranceDeg'],
+      'deviation.angleToleranceDeg',
+    ),
+    curvatureTolerance: requireFinite(
+      deviationRecord['curvatureTolerance'],
+      'deviation.curvatureTolerance',
+    ),
+  }
+  for (const [key, tolerance] of [
+    ['positionTolerance', deviation.positionTolerance],
+    ['angleToleranceDeg', deviation.angleToleranceDeg],
+    ['curvatureTolerance', deviation.curvatureTolerance],
+  ] as const) {
+    if (!(tolerance > 0)) throw protocolError(`deviation.${key} 必须是正数。`)
+  }
+  if (deviation.maxPosition > deviation.positionTolerance) {
+    throw protocolError('matchSurface.deviation.maxPosition 超过容差；sidecar 本应报 422。')
+  }
+  if (continuity !== 'G0' && deviation.maxNormalAngleDeg > deviation.angleToleranceDeg) {
+    throw protocolError('matchSurface G1/G2 的法向夹角超过容差；sidecar 本应报 422。')
+  }
+
+  const edgePoints = (raw: unknown, what: string): Vec3[] => {
+    const edge = requireRecord(raw, what)
+    const points = requireNumberArray(edge['points'], `${what}.points`)
+    if (points.length < 6 || points.length % 3 !== 0) {
+      throw protocolError(`${what}.points 必须是至少 2 个 Vec3 的扁平数组（当前 ${points.length} 个数值）。`)
+    }
+    const result: Vec3[] = []
+    for (let index = 0; index < points.length; index += 3) {
+      const x = points[index]
+      const y = points[index + 1]
+      const z = points[index + 2]
+      if (x === undefined || y === undefined || z === undefined) {
+        throw protocolError(`${what}.points 越界。`)
+      }
+      result.push([x, y, z])
+    }
+    return result
+  }
+  const matchedEdge = edgePoints(record['matchedEdge'], 'matchedEdge')
+  const targetEdge = edgePoints(record['targetEdge'], 'targetEdge')
+  if (matchedEdge.length !== targetEdge.length) {
+    throw protocolError('matchSurface 的 matchedEdge 与 targetEdge 采样点数不一致。')
+  }
+
+  const brepBase64 = requireString(record['brepBase64'], 'brepBase64')
+  const bytes = decodeBase64(brepBase64, 'brepBase64')
+  if (bytes.length > maxBytes) {
+    throw protocolError(
+      `matchSurface 返回 ${bytes.length} B BRep（上限 ${maxBytes} B）；请降低控制网规模。`,
+    )
+  }
+  const byteLength = requireInteger(record['byteLength'], 'byteLength', 1)
+  if (byteLength !== bytes.length) {
+    throw protocolError(`byteLength ${byteLength} 与 brepBase64 解码长度 ${bytes.length} 不一致。`)
+  }
+  const faceCount = requireInteger(record['faceCount'], 'faceCount', 1)
+  const edgeCount = requireInteger(record['edgeCount'], 'edgeCount', 1)
+  const vertexCount = requireInteger(record['vertexCount'], 'vertexCount', 2)
+  const solid = requireBoolean(record['solid'], 'solid')
+  if (solid) throw protocolError('matchSurface 结果是一张面，solid 必须为 false。')
+  const valid = requireBoolean(record['valid'], 'valid')
+  if (!valid) {
+    throw protocolError('matchSurface 返回 valid=false；sidecar 本应报 422，不能把无效面当成功。')
+  }
+  const area = requireNonNegativeFinite(record['area'], 'area')
+  if (!(area > 0)) {
+    throw protocolError(`matchSurface.area 必须是正有限数（收到 ${String(area)}）。`)
+  }
+
+  const topologyRecord = requireRecord(record['topology'], 'topology')
+  if (requireBoolean(topologyRecord['solid'], 'topology.solid')) {
+    throw protocolError('matchSurface.topology.solid 必须为 false。')
+  }
+  const faceAreas = requireNumberArray(topologyRecord['faceAreas'], 'topology.faceAreas').map(
+    (faceArea, index) => requireNonNegativeFinite(faceArea, `topology.faceAreas[${index}]`),
+  )
+  if (faceAreas.length !== faceCount) {
+    throw protocolError(
+      `topology.faceAreas 长度 ${faceAreas.length} 与 faceCount ${faceCount} 不一致。`,
+    )
+  }
+  const faceTriangleCounts = requireNumberArray(
+    topologyRecord['faceTriangleCounts'],
+    'topology.faceTriangleCounts',
+  ).map((count, index) => requireInteger(count, `topology.faceTriangleCounts[${index}]`, 0))
+  if (faceTriangleCounts.length !== faceCount) {
+    throw protocolError(
+      `topology.faceTriangleCounts 长度 ${faceTriangleCounts.length} 与 faceCount ${faceCount} 不一致。`,
+    )
+  }
+  const edges = parseMeshBrepEdges(topologyRecord['edges'], faceCount, edgeCount)
+  const mesh = parseWireMesh(record['mesh'], faceCount, maxTriangles)
+  const triangleCount = mesh.indices.length / 3
+  if (triangleCount === 0) {
+    throw protocolError('matchSurface 的显示网格为空（结果面应该可三角化）。')
+  }
+  const countedTriangles = faceTriangleCounts.reduce((sum, count) => sum + count, 0)
+  if (countedTriangles !== triangleCount) {
+    throw protocolError(
+      `topology.faceTriangleCounts 之和 ${countedTriangles} 与网格三角形数 ${triangleCount} 不一致。`,
+    )
+  }
+
+  return {
+    shapeId: requireString(record['shapeId'], 'shapeId'),
+    bytes,
+    byteLength,
+    faceCount,
+    edgeCount,
+    vertexCount,
+    solid: false,
+    valid,
+    area,
+    bounds: parseBounds(record['bounds']),
+    mesh,
+    topology: { solid: false, faceAreas, faceTriangleCounts, edges },
+    surfaceType: 'bspline',
+    degreeU,
+    degreeV,
+    poles,
+    sourceSide,
+    targetSide,
+    continuity,
+    orientation: orientationRaw,
+    changed,
+    deviation,
+    matchedEdge,
+    targetEdge,
   }
 }

@@ -170,6 +170,8 @@ export const GEO_SURFACE_SHELL_DIALOG_ID = 'bio-plugin-cad3d.surface.shell'
 /** P269 边圆角（FilletEdge）：先预览（原生计算），成功才写回。 */
 export const GEO_SURFACE_FILLET_EDGE_DIALOG_ID = 'bio-plugin-cad3d.surface.fillet-edge'
 export const GEO_SURFACE_EDGE_DIALOG_ID = 'bio-plugin-cad3d.surface.edge-srf'
+/** P306 曲面匹配（MatchSrf）：连续级别 + 两侧边 + 是否保留目标面。 */
+export const GEO_SURFACE_MATCH_DIALOG_ID = 'bio-plugin-cad3d.surface.match-srf'
 
 /** S5 曲面分析/原生控制网对话框稳定 id（P258）。 */
 export const GEO_SURFACE_ANALYZE_DRAFT_DIALOG_ID = 'bio-plugin-cad3d.surface.analysis-draft'
@@ -2493,6 +2495,146 @@ export function openSurfaceEdgeDialog(api, options = {}) {
     actionText: '边缘曲面',
     submitText: '建面',
     busyText: '预览中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「匹配曲面…」对话框（P306 MatchSrf）。
+ *
+ * 选择已经确定（2 个 NURBS 控制网面：第一个 = 被修改的源面，第二个 = 目标面），
+ * 这里只收四个参数：连续级别、源边、目标边、是否保留目标面。
+ *
+ * 为什么边是「V=0/V=1/U=0/U=1」而不是任意 B-rep 边：本命令只支持**非有理
+ * 未修剪** B 样条面，它的边界就是四条自然等参边；任意裁剪边没有整行控制点可
+ * 复制，属于另一套能力（明确不在本期）。
+ *
+ * `data-geo-dialog="surface-match"`、`data-geo-param="continuity|sourceSide|
+ * targetSide|keepTarget"` 是验收脚本的稳定定位点。参数非法内联报错、零请求；
+ * 几何上不能精确匹配时保留服务端原文，不写文档。
+ *
+ * @param {object} api
+ * @param {{
+ *   sourceLabel: string,
+ *   targetLabel: string,
+ *   hintText?: string,
+ *   defaultValue?: {continuity?: string, sourceSide?: string, targetSide?: string, keepTarget?: boolean},
+ *   perform: (values: {continuity:string, sourceSide:string, targetSide:string, keepTarget:boolean})=>Promise<object>,
+ * }} options
+ */
+export function openSurfaceMatchDialog(api, options = {}) {
+  const sourceLabel =
+    typeof options.sourceLabel === 'string' && options.sourceLabel !== ''
+      ? options.sourceLabel
+      : '源面'
+  const targetLabel =
+    typeof options.targetLabel === 'string' && options.targetLabel !== ''
+      ? options.targetLabel
+      : '目标面'
+  const defaults = options.defaultValue ?? {}
+  const shell = openDialogShell(api, {
+    id: GEO_SURFACE_MATCH_DIALOG_ID,
+    title: '匹配曲面',
+    description: `把 ${sourceLabel} 的边界匹配到 ${targetLabel} 的边界。`,
+    dialogKind: 'surface-match',
+    actionText: '匹配曲面',
+    hintText:
+      options.hintText ??
+      '只支持非有理 NURBS 控制网面，且两侧沿边次数/极点数目相同（G1/G2 还需跨边界' +
+      '方向同规格）：匹配直接复制目标边界整行极点，结果由原生 OCCT 实测缝隙/法向夹角/' +
+      '主曲率差，做不到就明确拒绝，不做近似。成功后只改源面极点（一条 undo）。',
+    fields: [
+      {
+        key: 'continuity',
+        control: 'select',
+        label: '连续级别',
+        param: 'continuity',
+        value: defaults.continuity ?? 'G1',
+        options: [
+          { value: 'G0', label: 'G0 位置（只对齐边界）' },
+          { value: 'G1', label: 'G1 切向（同规格时可精确）' },
+          { value: 'G2', label: 'G2 曲率（两侧跨边界同规格时可精确）' },
+        ],
+      },
+      {
+        key: 'sourceSide',
+        control: 'select',
+        label: '源面边',
+        param: 'sourceSide',
+        value: defaults.sourceSide ?? 'v0',
+        options: [
+          { value: 'v0', label: 'V=0 边' },
+          { value: 'v1', label: 'V=1 边' },
+          { value: 'u0', label: 'U=0 边' },
+          { value: 'u1', label: 'U=1 边' },
+        ],
+      },
+      {
+        key: 'targetSide',
+        control: 'select',
+        label: '目标面边',
+        param: 'targetSide',
+        value: defaults.targetSide ?? 'v0',
+        options: [
+          { value: 'v0', label: 'V=0 边' },
+          { value: 'v1', label: 'V=1 边' },
+          { value: 'u0', label: 'U=0 边' },
+          { value: 'u1', label: 'U=1 边' },
+        ],
+      },
+      {
+        key: 'keepTarget',
+        control: 'checkbox',
+        label: '保留目标面（取消 = 同一条 undo 里删除目标对象）',
+        param: 'keepTarget',
+        value: defaults.keepTarget !== false,
+      },
+    ],
+    submitText: '匹配',
+    busyText: '匹配中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'continuity',
+        label: '连续级别',
+        parse: (value) => (typeof value === 'string' && value !== '' ? value : undefined),
+      },
+      {
+        key: 'sourceSide',
+        label: '源面边',
+        parse: (value) => (typeof value === 'string' && value !== '' ? value : undefined),
+      },
+      {
+        key: 'targetSide',
+        label: '目标面边',
+        parse: (value) => (typeof value === 'string' && value !== '' ? value : undefined),
+      },
+      {
+        key: 'keepTarget',
+        label: '保留目标面',
+        parse: (value) => value === true,
+      },
+    ],
+    validate: (values) => {
+      for (const [key, label] of [
+        ['continuity', '连续级别'],
+        ['sourceSide', '源面边'],
+        ['targetSide', '目标面边'],
+      ]) {
+        if (typeof values[key] !== 'string' || values[key] === '') {
+          return { message: `${label}必须是有效选项。` }
+        }
+      }
+      return null
+    },
+    perform: (values) => options.perform(values),
+    actionText: '匹配曲面',
+    submitText: '匹配',
+    busyText: '匹配中…',
   })
   return { ok: true, opened: true }
 }

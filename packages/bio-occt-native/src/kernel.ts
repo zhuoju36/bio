@@ -70,6 +70,7 @@ import type {
   CreateBsplineSurfaceSpec,
   NativeBodyTessellationOptions,
   NativeBrepFilletSpec,
+  NativeMatchSurfaceSpec,
   NativeMeshBrepSpec,
   NativeNetworkSurfaceSpec,
 } from './client.ts'
@@ -81,6 +82,7 @@ import type {
   NativeControlNet,
   NativeExportResult,
   NativeFaceResult,
+  NativeMatchSurfaceResult,
   NativeMeshBrepResult,
   NativeNetworkSurfaceResult,
   NativeSidecarCapabilities,
@@ -139,6 +141,14 @@ export interface NativeOcctKernelTransport {
     sessionId: string,
     spec: NativeNetworkSurfaceSpec,
   ): Promise<NativeNetworkSurfaceResult>
+  /**
+   * 曲面匹配（P306 MatchSrf）。可选：旧传输替身没有它时，内核按能力缺失
+   * 明确拒绝，而不是把未知方法发出去。
+   */
+  matchSurface?(
+    sessionId: string,
+    spec: NativeMatchSurfaceSpec,
+  ): Promise<NativeMatchSurfaceResult>
   /* K3 body 方法：可选是为了让旧内存替身继续编译；能力缺失时内核明确拒绝。 */
   createBody?(sessionId: string, spec: CreateBodySpec): Promise<NativeBodyInfo>
   booleanBody?(
@@ -469,6 +479,28 @@ export class NativeOcctKernel implements SolidKernel, GeoSurfaceControlNetKernel
         )
       }
       return transport.networkSurface(this.#sessionId, spec)
+    })
+  }
+
+  /**
+   * 曲面匹配（P306 MatchSrf，native-only 扩展）。
+   *
+   * 与 `buildNetworkSurface` 同属"传输层扩展"：调用方先查
+   * `capabilities.surfaceMatch`（本类从握手 `matchSurface` 推导）。结果只改
+   * 源曲面极点，行列/次数不变，因此可直接写回文档级 NURBS 曲面（一条 undo）。
+   */
+  async matchSurface(spec: NativeMatchSurfaceSpec): Promise<NativeMatchSurfaceResult> {
+    return this.#call(async () => {
+      const transport = this.#transport
+      if (transport.matchSurface === undefined || !this.#nativeCapabilities.matchSurface) {
+        throw solidError(
+          'solid-kernel-unavailable',
+          '该 sidecar 构建未绑定曲面匹配（matchSurface / surfaceMatch）；' +
+            '请按 native/occt-sidecar/README.md 重新构建 sidecar。',
+          'surfaceMatch',
+        )
+      }
+      return transport.matchSurface(this.#sessionId, spec)
     })
   }
 
@@ -877,6 +909,8 @@ function capabilitiesFromHandshake(handshake: NativeSidecarHandshake): KernelCap
     brepFillet: caps.filletBrepEdges === true,
     // P274：曲线网建面（surfaceNetwork）只在 sidecar 真的声明 networkSurface 时绑定。
     surfaceNetwork: caps.networkSurface === true,
+    // P306：曲面匹配（surfaceMatch）只在 sidecar 真的声明 matchSurface 时绑定。
+    surfaceMatch: caps.matchSurface === true,
   })
 }
 

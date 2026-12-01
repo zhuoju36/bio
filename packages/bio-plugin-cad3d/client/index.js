@@ -244,6 +244,7 @@ import {
   openSurfaceEdgeDialog,
   openSurfaceFilletEdgeDialog,
   openSurfaceJoinDialog,
+  openSurfaceMatchDialog,
   openSurfaceScalarDialog,
   openSurfaceTrimCurveDialog,
   openSurfaceTrimDialog,
@@ -370,6 +371,7 @@ import {
   buildEdgeSurfacePayload,
   buildFlipPatch,
   buildJoinPayload,
+  buildMatchSurfacePatch,
   buildNetworkSurfacePayload,
   buildOffsetSurfacePayload,
   buildPolySurfacePayload,
@@ -378,8 +380,11 @@ import {
   buildTrimCurvePayload,
   createGeoSurfaceCommands,
   createGeoSurfaceCreateCommands,
+  matchSurfaceReport,
   resolveEdgeSurfaceSpec,
   resolveNetworkSurfaceSpec,
+  resolveSurfaceMatchSpec,
+  suggestMatchSides,
   resolveTrimCutterPolygons,
   selectedSurfaceObjects,
   SURFACE_CREATE_COMMAND_IDS,
@@ -388,6 +393,8 @@ import {
   surfaceEdgeSelection,
   surfaceHistoryReason,
   surfaceHistorySelection,
+  surfaceMatchReason,
+  surfaceMatchSelection,
   surfaceNetworkReason,
   surfacePolyFilletReason,
   surfacePolySurfaceReason,
@@ -5800,6 +5807,92 @@ export default {
           'info',
         )
         return { ok: true, id: created.id }
+      },
+
+      /**
+       * MatchSrf（P306）：源面边界匹配到目标面边界（G0/G1/G2）。
+       *
+       * 全部走原生 sidecar（wasm 没有 surfaceMatch）；能力未声明时
+       * `surfaceMatchReason` 已经禁用命令，这里再复核一次防命令行绕过。
+       * 服务端只算新极点/偏差，不写文档；成功才一条 update（keepTarget=false
+       * 时用一条脚本事务同时删目标），失败零写入、原文 toast。
+       */
+      matchSrf: async () => {
+        const state = geoSession.getState()
+        const reason = surfaceMatchReason(
+          state,
+          session.getState(),
+          { nativeStatus: controlNetSession.getState().status },
+        )
+        if (reason !== null) return { ok: false, message: reason }
+        const current = geoSession.getState()
+        const selection = surfaceMatchSelection(current)
+        if (selection.missing.length > 0) {
+          return { ok: false, message: '选中的对象已不存在，请重新选择。' }
+        }
+        if (selection.others.length > 0) {
+          const other = selection.others[0]
+          return {
+            ok: false,
+            message:
+              `曲面匹配只接受 NURBS 控制网面（nurbs-surface）；选中的 ${String(other.id)} 是 ` +
+              `${String(other.kind)}。`,
+          }
+        }
+        if (selection.surfaces.length !== 2) {
+          return {
+            ok: false,
+            message:
+              `曲面匹配需要恰好 2 个 NURBS 控制网面（当前 ${selection.surfaces.length} 个）：` +
+              '先选被匹配/修改的源面，再选目标面。',
+          }
+        }
+        const [source, target] = selection.surfaces
+        const suggested = suggestMatchSides(source, target)
+        return openSurfaceMatchDialog(api, {
+          sourceLabel: `${source.id}（${String(source.kind)}）`,
+          targetLabel: `${target.id}（${String(target.kind)}）`,
+          ...(suggested === null
+            ? {}
+            : { defaultValue: { continuity: 'G1', sourceSide: suggested.sourceSide, targetSide: suggested.targetSide } }),
+          perform: async (values) => {
+            const latest = geoSession.getState()
+            const latestReason = surfaceMatchReason(
+              latest,
+              session.getState(),
+              { nativeStatus: controlNetSession.getState().status },
+            )
+            if (latestReason !== null) return { ok: false, message: latestReason }
+            const resolved = resolveSurfaceMatchSpec(latest, values)
+            if (resolved.ok !== true) return resolved
+            const result = await controlNetSession.matchSurface(resolved.spec)
+            if (result.ok !== true) return result
+            const snapshot = result.snapshot
+            const patch = buildMatchSurfacePatch(resolved.source, snapshot)
+            if (patch.ok !== true) return patch
+            const report = matchSurfaceReport(snapshot)
+            if (snapshot.changed === false) {
+              notify(`${report} 两侧边界本来就一致，文档未改动、未产生 undo。`, 'info')
+              return { ok: true, id: resolved.source.id, changed: false }
+            }
+            const keepTarget = values.keepTarget !== false
+            const written = keepTarget
+              ? await geoSession.update(resolved.source.id, patch.patch)
+              : await geoSession.script([
+                  { op: 'update', patches: [{ id: resolved.source.id, patch: patch.patch }] },
+                  { op: 'delete', ids: [resolved.target.id] },
+                ])
+            if (written.ok !== true) return written
+            if (keepTarget) geoSession.select(resolved.source.id)
+            notify(
+              `已匹配 ${resolved.source.id} ← ${resolved.target.id}：${report}；` +
+                (keepTarget ? '目标面保留' : '目标面已删除（同一条 undo）') +
+                '；一条 undo。',
+              'info',
+            )
+            return { ok: true, id: resolved.source.id, changed: true, deviation: snapshot.deviation }
+          },
+        })
       },
 
       /** Flip：options.flipped 取反，一条 update/undo。 */
