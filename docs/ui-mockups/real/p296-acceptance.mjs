@@ -210,6 +210,13 @@ try {
     expect(commandIds.includes(id), `M0 命令存在：${id}`)
   }
   expect(!commandIds.some((id) => /run_steel_design/.test(id)), 'M5 命令表没有 struct.run_steel_design')
+  // P308：钢结构结果只在对话框，右栏不得注册「钢结构设计」标签。
+  const rightTabsBefore = await page.locator('.bio-slot-right .bio-tab').allTextContents()
+  expect(
+    !rightTabsBefore.some((text) => text.includes('钢结构')),
+    'P308 右栏没有钢结构设计标签',
+    rightTabsBefore.join(' / '),
+  )
 
   const clientModule = await getJson('/plugins/bio-plugin-steel-design/index.js')
   // 静态文件不是 JSON；用 fetch 直接查状态。
@@ -300,8 +307,11 @@ try {
 
   await page.locator('.bio-shell-ribbon-tab', { hasText: '钢结构' }).click()
   await page.locator('.bio-shell-ribbon-button[data-command="steel.run"]').click()
-  await waitUntil(async () => (await page.locator('.bio-steel-panel').count()) === 1, '结果面板出现')
-  expect((await page.locator('.bio-steel-panel').innerText()).includes('构件 3'), 'M4 面板显示 3 根构件')
+  await waitUntil(async () => (await page.locator('.bio-steel-dialog').count()) === 1, '结果对话框出现')
+  const resultsDialog = page.locator('.bio-steel-dialog')
+  await waitUntil(async () => (await resultsDialog.innerText()).includes('构件 3'), '结果对话框显示 3 根构件')
+  expect((await resultsDialog.innerText()).includes('构件 3'), 'M4 结果对话框显示 3 根构件')
+  expect((await page.locator('.bio-slot-right .bio-tab', { hasText: '钢结构' }).count()) === 0, 'P308 右栏无钢结构标签（结果不占右栏）')
 
   const runState = await steelState()
   expect(runState.result !== null, 'M2 验算结果已缓存')
@@ -339,24 +349,26 @@ try {
 
   /* ── M4：面板控制项 / 结果表 / 云图 / 导出 ─────────────── */
   await page.screenshot({ path: resolve(HERE, 'p296-results.png') })
-  const governingRows = await page.locator('.bio-steel-panel tbody tr').count()
+  const governingRows = await page.locator('.bio-steel-dialog .bio-steel-panel tbody tr').count()
   expect(governingRows === 3, 'M4 控制项表 3 行', String(governingRows))
-  const governingText = await page.locator('.bio-steel-panel').innerText()
+  const governingText = await page.locator('.bio-steel-dialog .bio-steel-panel').innerText()
   expect(governingText.includes('8.2.5-2'), 'M4 控制项显示 8.2.5-2')
   expect(governingText.includes('7.3.1'), 'M4 控制项显示 7.3.1')
 
-  const panelTabs = page.locator('.bio-steel-tab')
+  const panelTabs = page.locator('.bio-steel-dialog .bio-steel-tab')
   await panelTabs.filter({ hasText: '结果表' }).click()
   await wait(400)
-  expect((await page.locator('.bio-steel-panel tbody tr').count()) === 42, 'M4 结果表 3×7×2=42 行')
-  const memberFilter = page.locator('.bio-steel-panel select').first()
+  expect((await page.locator('.bio-steel-dialog .bio-steel-panel tbody tr').count()) === 42, 'M4 结果表 3×7×2=42 行')
+  const memberFilter = page.locator('.bio-steel-dialog .bio-steel-panel select').first()
   await memberFilter.selectOption('3')
   await wait(300)
-  expect((await page.locator('.bio-steel-panel tbody tr').count()) === 14, 'M4 构件筛选后 14 行（7 站×2 组合）')
-  const statusFilter = page.locator('.bio-steel-panel select').nth(1)
+  expect((await page.locator('.bio-steel-dialog .bio-steel-panel tbody tr').count()) === 14, 'M4 构件筛选后 14 行（7 站×2 组合）')
+  const statusFilter = page.locator('.bio-steel-dialog .bio-steel-panel select').nth(1)
   await statusFilter.selectOption('fail')
   await wait(300)
-  expect((await page.locator('.bio-steel-panel tbody tr').count()) === 0, 'M4 状态筛选 fail = 0 行（全部通过）')
+  expect((await page.locator('.bio-steel-dialog .bio-steel-panel tbody tr').count()) === 0, 'M4 状态筛选 fail = 0 行（全部通过）')
+  await page.locator('.bio-steel-dialog .bio-steel-foot').getByRole('button', { name: '关闭', exact: true }).click()
+  await wait(200)
 
   await page.locator('.bio-shell-ribbon-button[data-command="steel.cloud"]').click()
   await waitUntil(async () => (await page.locator('.bio-steel-dialog svg.bio-steel-cloud').count()) === 1, 'D/C 云图对话框')
@@ -375,8 +387,10 @@ try {
   await page.locator('.bio-steel-dialog .bio-steel-foot').getByRole('button', { name: '关闭', exact: true }).click()
 
   await page.locator('.bio-shell-ribbon-button[data-command="steel.limits"]').click()
-  await wait(400)
-  expect((await page.locator('.bio-steel-panel').innerText()).includes('层间位移'), 'M4 体系/限制页显示层间位移提示')
+  await waitUntil(async () => (await page.locator('.bio-steel-dialog .bio-steel-panel').count()) === 1, '体系/限制对话框')
+  expect((await page.locator('.bio-steel-dialog .bio-steel-panel').innerText()).includes('层间位移'), 'M4 体系/限制页显示层间位移提示')
+  await page.locator('.bio-steel-dialog .bio-steel-foot').getByRole('button', { name: '关闭', exact: true }).click()
+  await wait(200)
 
   /* ── M4/M5：API 报告 / AI 工具 ───────────────────────────── */
   const csv = await getJson('/api/steel/report?format=csv')
@@ -456,6 +470,8 @@ try {
   await waitUntil(async () => (await page.locator('.bio-workspace-select').count()) === 1, '禁用后页面加载')
   const tabsAfterDisable = await page.locator('.bio-shell-ribbon-tab').allTextContents()
   expect(!tabsAfterDisable.includes('钢结构'), 'M5 禁用后 Ribbon 无「钢结构」残留')
+  const rightTabsAfterDisable = await page.locator('.bio-slot-right .bio-tab').allTextContents()
+  expect(!rightTabsAfterDisable.some((text) => text.includes('钢结构')), 'M5 禁用后右栏无钢结构残留', rightTabsAfterDisable.join(' / '))
   let enabled = await postJson('/api/plugins/toggle', {
     id: 'bio-plugin-steel-design',
     enabled: true,

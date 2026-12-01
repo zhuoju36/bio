@@ -137,10 +137,16 @@ export function openDialog(api, options) {
   )
   const mask = el('div', { class: 'bio-steel-mask' }, [dialog])
   const previousActive = doc.activeElement
+  // 关闭要**幂等**：Esc、遮罩、页脚按钮可能同时触发；`onClose` 只应执行一次
+  // （结果对话框用它释放事件订阅，重复调用不能抛）。
+  let closed = false
   const close = () => {
+    if (closed) return
+    closed = true
     doc.removeEventListener('keydown', onKeyDown, true)
     mask.remove()
     if (previousActive instanceof HTMLElement) previousActive.focus()
+    if (typeof options.onClose === 'function') options.onClose()
   }
   const onKeyDown = (event) => {
     if (event.key === 'Escape') {
