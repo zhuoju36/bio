@@ -1,12 +1,11 @@
 /**
- * CAD 命令 → 外壳功能区的映射测试。
+ * CAD 命令 → 外壳功能区的映射测试（P314 多页签版）。
  *
- * 守的是 P90 的核心契约：
- *  - 每个 CAD 命令都以 `<plugin-id>.<name>` 的 id 注册到 **CAD 自己的页签**
- *    （不是平台 tab，也不能出现第二条 ribbon 的 DOM）；
- *  - 显示字段（title/group/groupLabel/icon/hint/size/order）与 `commands.js`
- *    注册表一致；
- *  - checked 跟随视口工具/捕捉开关，enabled 跟随选择/撤销栈；
+ * 守的契约：
+ *  - 命令按页签映射：开始 → `cad.start`、布局 → `cad.layout`、注释 →
+ *    `cad.annotate`、文件 → 平台 `file`；
+ *  - 显示字段（title/group/groupLabel/icon/hint/size/order）与注册表一致；
+ *  - checked 跟随视口工具/开关，enabled 跟随选择/撤销栈/空间/后端能力；
  *  - 视口不在时按钮照常显示但禁用，run 给出可读的"视口尚未就绪"。
  */
 import assert from 'node:assert/strict'
@@ -16,6 +15,7 @@ import { COMMANDS, buildRibbonTabs } from '../client/commands.js'
 import {
   CAD_RIBBON_TAB_ID,
   CAD_RIBBON_TAB_ORDER,
+  CAD_RIBBON_TABS,
   cadRibbonAllowed,
   createCadRibbonCommands,
   shellCommandId,
@@ -45,6 +45,13 @@ function state(overrides = {}) {
     canUndo: false,
     canRedo: false,
     entityCount: 5,
+    space: 'model',
+    spaceName: '模型空间',
+    fileName: 'plan.dxf',
+    selectedViewport: null,
+    xrefCount: 0,
+    groupCount: 0,
+    clipboard: false,
     ...overrides,
   }
 }
@@ -81,14 +88,23 @@ function find(commands, commandId) {
   return command
 }
 
-test('映射：每个注册表命令都有一条外壳命令，id 带插件命名空间且唯一', () => {
+test('映射：可见注册表命令都有一条外壳命令，id 带插件命名空间且唯一', () => {
   const { commands } = build()
-  assert.equal(commands.length, Object.keys(COMMANDS).length)
+  const visible = Object.entries(COMMANDS).filter(([, entry]) => entry.hidden !== true)
+  assert.equal(commands.length, visible.length)
 
   const ids = commands.map((command) => command.id)
   assert.equal(new Set(ids).size, ids.length, '外壳命令 id 不能重复')
   for (const id of ids) assert.match(id, /^cad\.[^\s]+$/)
-  for (const command of commands) assert.equal(command.tab, CAD_RIBBON_TAB_ID)
+  for (const command of commands) {
+    assert.ok(
+      ['cad.start', 'cad.layout', 'cad.annotate', 'file'].includes(command.tab),
+      `未知页签 ${command.tab}`,
+    )
+  }
+  // 隐藏的捕捉/正交开关不映射成按钮
+  assert.equal(commands.some((command) => command.id === 'cad.snap.endpoint'), false)
+  assert.equal(commands.some((command) => command.id === 'cad.cmd.ortho'), false)
 
   // 原命令 id 能无损映射：tool:line ↔ cad.tool.line
   assert.equal(shellCommandId('tool:line'), 'cad.tool.line')
@@ -97,13 +113,12 @@ test('映射：每个注册表命令都有一条外壳命令，id 带插件命�
 
 test('映射：页签/分组/标题/图标/提示/尺寸与 commands.js 注册表一致', () => {
   const { commands } = build()
-  const [home] = buildRibbonTabs()
-
-  for (const group of home.groups) {
-    const groupCommands = commands.filter((command) => command.group === group.id)
-    assert.ok(groupCommands.length > 0, `分组 ${group.id} 没有映射出按钮`)
-    for (const command of groupCommands) {
-      assert.equal(command.groupLabel, group.label)
+  for (const tab of buildRibbonTabs()) {
+    for (const group of tab.groups) {
+      const groupCommands = commands.filter(
+        (command) => command.group === group.id && command.groupLabel === group.label,
+      )
+      assert.ok(groupCommands.length > 0, `分组 ${tab.id}/${group.id} 没有映射出按钮`)
     }
   }
 
@@ -115,57 +130,104 @@ test('映射：页签/分组/标题/图标/提示/尺寸与 commands.js 注册�
   assert.equal(line.size, 'large', '绘制动作是 AutoCAD 大按钮')
   assert.equal(line.tab, CAD_RIBBON_TAB_ID)
 
-  // 开关类用小按钮（外壳列布局里 3 个一列），不与动作按钮抢宽度
-  assert.equal(find(commands, 'snap:endpoint').size, 'small')
-  assert.equal(find(commands, 'cmd:osnap').size, 'small')
+  // 开关类用小按钮；撤销是动作大按钮
+  assert.equal(find(commands, 'cmd:grid').size, 'small')
   assert.equal(find(commands, 'cmd:undo').size, 'large')
 
-  // 组顺序沿用 RIBBON_GROUPS：绘制在最前、文件在最后
-  const draws = commands.filter((command) => command.group === 'draw')
-  const files = commands.filter((command) => command.group === 'file')
-  assert.ok(Math.max(...draws.map((c) => c.order)) < Math.min(...files.map((c) => c.order)))
-  // 组内按注册顺序排
+  // 分组顺序：绘图在最前、视图在最后（开始页）
+  const home = commands.filter((command) => command.tab === 'cad.start')
+  const draws = home.filter((command) => command.group === 'draw')
+  const views = home.filter((command) => command.group === 'view')
+  assert.ok(Math.max(...draws.map((command) => command.order)) < Math.min(...views.map((command) => command.order)))
   assert.deepEqual(
     draws.map((command) => command.id),
     ['cad.tool.point', 'cad.tool.line', 'cad.tool.circle', 'cad.tool.arc', 'cad.tool.rectangle', 'cad.tool.polyline'],
   )
 })
 
-test('checked：当前工具与捕捉/正交/栅格开关被勾选', () => {
-  const snapshot = state({ tool: 'line', orthoEnabled: true })
-  const { commands } = build({ viewport: fakeViewport(snapshot) })
+test('注释页签：标注/文字/引线都在「注释」页', () => {
+  const { commands } = build()
+  const annotate = commands.filter((command) => command.tab === 'cad.annotate')
+  assert.ok(annotate.length >= 7, `注释页按钮不足：${annotate.length}`)
+  const groups = new Set(annotate.map((command) => command.group))
+  assert.deepEqual([...groups].sort(), ['dim', 'leader', 'text'])
+  for (const id of ['dimLinear', 'dimAligned', 'dimRadius', 'dimDiameter', 'dimAngular', 'text', 'leader']) {
+    assert.ok(annotate.some((command) => command.id === shellCommandId(`tool:${id}`)), `注释页缺 ${id}`)
+  }
+})
 
+test('布局页签：布局/视口/空间三组齐全', () => {
+  const { commands } = build()
+  const layout = commands.filter((command) => command.tab === 'cad.layout')
+  assert.ok(layout.some((command) => command.id === 'cad.cmd.layoutNew'))
+  assert.ok(layout.some((command) => command.id === 'cad.cmd.viewportNew'))
+  assert.ok(layout.some((command) => command.id === 'cad.cmd.spaceModel'))
+  assert.ok(layout.some((command) => command.id === 'cad.cmd.spaceLayout'))
+  // 布局导出：后端能力不足，按钮必须在但禁用且给原因
+  const exportLayout = find(commands, 'cmd:layoutExport')
+  assert.equal(exportLayout.enabled(), false)
+  assert.match(exportLayout.disabledReason(), /LAYOUT/)
+})
+
+test('文件页：打开/保存/另存为 + 外部参照', () => {
+  const { commands } = build()
+  const file = commands.filter((command) => command.tab === 'file')
+  for (const id of ['cmd:fileOpen', 'cmd:fileSave', 'cmd:fileSaveAs', 'cmd:export']) {
+    assert.ok(file.some((command) => command.id === shellCommandId(id)), `文件页缺 ${id}`)
+  }
+  for (const id of ['cmd:xrefAttach', 'cmd:xrefManage', 'cmd:xrefReload', 'cmd:xrefUnload']) {
+    assert.ok(file.some((command) => command.id === shellCommandId(id)), `文件页缺参照 ${id}`)
+  }
+})
+
+test('checked：当前工具与栅格开关被勾选', () => {
+  const snapshot = state({ tool: 'line', gridEnabled: true, orthoEnabled: true })
+  const { commands } = build({ viewport: fakeViewport(snapshot) })
   assert.equal(find(commands, 'tool:line').checked(), true)
   assert.equal(find(commands, 'tool:select').checked(), false)
-  assert.equal(find(commands, 'cmd:ortho').checked(), true)
-  assert.equal(find(commands, 'snap:endpoint').checked(), true)
-  assert.equal(find(commands, 'snap:nearest').checked(), false)
-  assert.equal(find(commands, 'cmd:grid').checked(), false)
-
+  assert.equal(find(commands, 'tool:dimLinear').checked(), false)
+  assert.equal(find(commands, 'cmd:grid').checked(), true)
   // 非开关/非工具命令不渲染勾选槽
   assert.equal(find(commands, 'cmd:delete').checked, undefined)
 })
 
-test('enabled：选择/撤销栈决定可用性，并给出可操作原因', () => {
+test('enabled：选择/撤销栈/空间/后端能力决定可用性，并给出可操作原因', () => {
   const idle = build({ viewport: fakeViewport(state()) })
   assert.equal(find(idle.commands, 'cmd:delete').enabled(), false)
   assert.match(find(idle.commands, 'cmd:delete').disabledReason(), /请先选中对象/)
   assert.equal(find(idle.commands, 'cmd:undo').enabled(), false)
   assert.match(find(idle.commands, 'cmd:undo').disabledReason(), /没有可撤销的操作/)
-  assert.equal(find(idle.commands, 'cmd:explode').enabled(), false)
-  assert.match(find(idle.commands, 'cmd:explode').disabledReason(), /多段线/)
-  // 绘图/视图类不依赖选择
   assert.equal(find(idle.commands, 'tool:line').enabled(), true)
-  assert.equal(find(idle.commands, 'cmd:fit').enabled(), true)
+  // 块：后端没有 BLOCK/INSERT 表 → 永远禁用 + 原因
+  assert.equal(find(idle.commands, 'cmd:blockCreate').enabled(), false)
+  assert.match(find(idle.commands, 'cmd:blockCreate').disabledReason(), /BLOCK\/INSERT/)
+  // 保存：夹具没有文件路径 → 提示先另存为
+  const noPath = build({ viewport: fakeViewport(state({ fileName: null })) })
+  assert.equal(find(noPath.commands, 'cmd:fileSave').enabled(), false)
+  assert.match(find(noPath.commands, 'cmd:fileSave').disabledReason(), /另存为/)
+
+  // 布局空间：绘图命令禁用（只读模型几何），视口命令反而可用
+  const layoutSpace = build({
+    viewport: fakeViewport(state({ space: 'layout', spaceName: '布局1' })),
+  })
+  assert.equal(find(layoutSpace.commands, 'tool:line').enabled(), false)
+  assert.match(find(layoutSpace.commands, 'tool:line').disabledReason(), /布局空间只读/)
+  assert.equal(find(layoutSpace.commands, 'cmd:viewportFit').enabled(), false, '未选视口时仍禁用')
+  assert.equal(find(layoutSpace.commands, 'cmd:spaceModel').enabled(), true)
+  assert.equal(find(layoutSpace.commands, 'cmd:fileOpen').enabled(), true)
+
+  // 模型空间：视口命令禁用
+  assert.equal(find(idle.commands, 'cmd:viewportNew').enabled(), false)
+  assert.match(find(idle.commands, 'cmd:viewportNew').disabledReason(), /布局空间/)
 
   const busy = build({
-    viewport: fakeViewport(state({ selected: 2, selectedPolylines: 1, canUndo: true, canRedo: true })),
+    viewport: fakeViewport(
+      state({ selected: 2, selectedPolylines: 1, canUndo: true, canRedo: true, clipboard: true }),
+    ),
   })
   assert.equal(find(busy.commands, 'cmd:delete').enabled(), true)
-  assert.equal(find(busy.commands, 'cmd:delete').disabledReason(), '')
   assert.equal(find(busy.commands, 'cmd:undo').enabled(), true)
-  assert.equal(find(busy.commands, 'cmd:redo').enabled(), true)
-  assert.equal(find(busy.commands, 'cmd:explode').enabled(), true)
+  assert.equal(find(busy.commands, 'cmd:clipboardPaste').enabled(), true)
 })
 
 test('视口未挂载：按钮仍然显示但全部禁用，原因可操作', () => {
@@ -174,10 +236,16 @@ test('视口未挂载：按钮仍然显示但全部禁用，原因可操作', ()
     viewportOf: () => null,
     notify: (message) => notices.push(message),
   })
-  assert.equal(commands.length, Object.keys(COMMANDS).length, '数据不依赖视口，按钮照常出现')
+  const visible = Object.entries(COMMANDS).filter(([, entry]) => entry.hidden !== true)
+  assert.equal(commands.length, visible.length, '数据不依赖视口，按钮照常出现')
   for (const command of commands) {
     assert.equal(command.enabled(), false)
-    assert.match(command.disabledReason(), /图纸视口尚未就绪/)
+    // 后端能力不足的命令（块/布局导出）先报能力原因，其余报"视口尚未就绪"。
+    const reason = command.disabledReason()
+    assert.ok(
+      /图纸视口尚未就绪/.test(reason) || /draft-rs/.test(reason),
+      `${command.id} 的禁用原因不可操作：${reason}`,
+    )
   }
 
   find(commands, 'tool:line').run()
@@ -188,9 +256,9 @@ test('视口未挂载：按钮仍然显示但全部禁用，原因可操作', ()
 test('run：把原命令 id（不是外壳 id）交给视口 executeCommand', () => {
   const { commands, viewport } = build()
   find(commands, 'tool:line').run()
-  find(commands, 'snap:endpoint').run()
+  find(commands, 'cmd:grid').run()
   find(commands, 'cmd:undo').run()
-  assert.deepEqual(viewport.executed, ['tool:line', 'snap:endpoint', 'cmd:undo'])
+  assert.deepEqual(viewport.executed, ['tool:line', 'cmd:grid', 'cmd:undo'])
 })
 
 test('页签：cadRibbonAllowed 只在非结构 profile 注册；tab 元数据稳定', () => {
@@ -201,15 +269,13 @@ test('页签：cadRibbonAllowed 只在非结构 profile 注册；tab 元数据�
 
   assert.equal(CAD_RIBBON_TAB_ID, 'cad.start')
   assert.ok(CAD_RIBBON_TAB_ORDER < 100, 'CAD 页签排在平台默认 order 100 之前')
+  assert.deepEqual(
+    CAD_RIBBON_TABS.map((tab) => tab.id),
+    ['cad.start', 'cad.layout', 'cad.annotate'],
+  )
 })
 
 test('构造参数缺失时在装配期报可操作错误（不是点按钮才炸）', () => {
-  assert.throws(
-    () => createCadRibbonCommands({ notify: () => {} }),
-    /viewportOf/,
-  )
-  assert.throws(
-    () => createCadRibbonCommands({ viewportOf: () => null }),
-    /notify/,
-  )
+  assert.throws(() => createCadRibbonCommands({ notify: () => {} }), /viewportOf/)
+  assert.throws(() => createCadRibbonCommands({ viewportOf: () => null }), /notify/)
 })

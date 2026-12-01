@@ -92,13 +92,27 @@ test('装配：cad-only 注册 CAD 页签 + 全部命令，状态事件驱动 re
 
   const dispose = plugin.apply(api)
   try {
-    assert.equal(state.tabs.length, 1)
-    assert.equal(state.tabs[0].id, 'cad.start')
-    assert.equal(typeof state.tabs[0].title, 'function', '页签标题是函数，切语言可重新求值')
+    assert.equal(state.tabs.length, 3)
+    assert.deepEqual(
+      state.tabs.map((tab) => tab.id),
+      ['cad.start', 'cad.layout', 'cad.annotate'],
+    )
+    for (const tab of state.tabs) {
+      assert.equal(typeof tab.title, 'function', '页签标题是函数，切语言可重新求值')
+      assert.ok(tab.order < 100)
+    }
     assert.equal(state.tabs[0].title(), '开始')
-    assert.ok(state.tabs[0].order < 100)
-    assert.equal(state.commands.length, Object.keys(COMMANDS).length)
-    assert.ok(state.commands.every((command) => command.tab === 'cad.start'))
+    assert.equal(state.tabs[1].title(), '布局')
+    assert.equal(state.tabs[2].title(), '注释')
+    // 按钮只包含注册表里没 hidden 的条目；捕捉/正交/栅格开关不在功能区。
+    const visible = Object.entries(COMMANDS).filter(([, entry]) => entry.hidden !== true)
+    assert.equal(state.commands.length, visible.length)
+    assert.ok(
+      state.commands.every((command) =>
+        ['cad.start', 'cad.layout', 'cad.annotate', 'file'].includes(command.tab),
+      ),
+    )
+    assert.ok(!state.commands.some((command) => command.id === 'cad.snap.endpoint'))
 
     // 视口状态变化 → 外壳功能区刷新（按钮 enabled/checked 才能跟着选择变）
     const before = state.refreshCount
