@@ -1,5 +1,5 @@
-演示服务 PID=827266（端口 5415，数据 /tmp/p266-arch-data）
-SERVER BiO 最小 UI 已启动: http://127.0.0.1:5415
+演示服务 PID=842284（端口 5400，数据 /tmp/p266-arch-data）
+SERVER BiO 最小 UI 已启动: http://127.0.0.1:5400
 PASS 演示服务就绪
 PASS wasm 内核预热成功
 PASS chain(2 面 + sew) 内核成功：200

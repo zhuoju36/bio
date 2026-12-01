@@ -1,4 +1,4 @@
-演示服务 PID=828967（端口 5423，数据 /tmp/p290-struct-data）
+演示服务 PID=839816（端口 5423，数据 /tmp/p290-struct-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5423
 演示服务已启动：http://127.0.0.1:5423/
 PASS 演示服务启动
@@ -63,7 +63,7 @@ PASS beta H 梁选中集合是 1 个实体：1
 PASS beta H 梁选中几何是截面轮廓（顶点数 > 24）：132
 PASS 切回点线后实体几何清零（保留线框模式）：0
 PASS 点线与实体画面不同（实体确实换了显示）：0b4a848754f16340 vs 7930501031427866
-PASS /api/struct/state 快照仍是 8 根文档构件：{"document":{"formatVersion":6,"guid":"0ilxTczOX3J8Gwnzyb9zjV","name":"P290 实体截面验收","units":"SI","conventions":"bio/v1","specializations":[],"codes":[],"nextId"
+PASS /api/struct/state 快照仍是 8 根文档构件：{"document":{"formatVersion":6,"guid":"3peX16qN945AnCf91aifbh","name":"P290 实体截面验收","units":"SI","conventions":"bio/v1","specializations":[],"codes":[],"nextId"
 PASS 工作台文档截面定义完整（6 条）
 PASS 0 pageerror
 PASS 0 console error
