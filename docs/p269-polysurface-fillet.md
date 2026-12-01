@@ -172,7 +172,7 @@ UI（真实鼠标 + C3）：点边 → 命令 → 半径 0.05 → 6 面变 7 面
 - **接缝边 / 非流形边**（唯一相邻面不是 2）：明确拒绝；
 - **变半径圆角**：没有实现（协议只有一个 `radius`）；沿边不同半径、控制点
   半径表都没有；
-- **BlendEdge（边混接）**：`brepBlend` 仍 false，命令保持禁用；
+- **BlendEdge（边混接）**：P269 时 `brepBlend` 为 false、命令禁用；**P305 已补**（`docs/p305-blend.md`：变半径/两端不同/G1·G2 真实 `BRepFilletAPI_MakeFillet`）；
 - **面级 Untrim**：`brepUntrim` 仍 false；
 - **不同边不同半径**：一次调用只能一个半径；要不同半径需分多次调用（每次
   写回一个快照/一条 undo，当前 UI 不提供批量多半径对话框）；
