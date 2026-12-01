@@ -1166,6 +1166,137 @@ const STEEL_FRAME: DocumentWorkspaceDefinition = {
 }
 
 /**
+ * 混凝土门式刚架（P327 验收夹具）：**混凝土材料 + 矩形截面 + 梁上重力线荷载 + 水平地震**。
+ *
+ * 与 `steel-frame` 刻意分开：混凝土设计插件只接受 `kind: concrete` 与矩形
+ * 截面，拿钢夹具会让整根构件被跳过。几何平面取 **Y–Z**（梁沿 Y、柱沿 Z），
+ * 这样梁的强轴（重力）与柱的强轴（水平 Y 作用）都落在矩形截面的 h 方向，
+ * 不会因为弱轴弯矩超过强轴 5% 而被「双向受力」跳过。
+ *
+ * 尺寸：6 m 跨、3 m 高；柱 500×500、梁 300×600，C30 / HRB400；
+ * 梁恒载 20 kN/m + 活载 10 kN/m；柱顶水平地震等效荷载 2×20 kN。
+ * 组合：基本组合（1.2 恒 + 1.4 活）、地震组合（1.0 恒 + 1.0 地震）。
+ */
+const CONCRETE_C30_MATERIAL: MaterialDef = {
+  id: 1,
+  name: 'C30',
+  kind: 'concrete',
+  E: 30e9,
+  nu: 0.2,
+  density: 2500,
+  alphaT: 1e-5,
+}
+
+const CONCRETE_COLUMN_SECTION: FrameSectionDef = {
+  id: 2,
+  name: '矩形柱 500×500',
+  shape: 'rect',
+  params: { b: 0.5, h: 0.5 },
+}
+
+const CONCRETE_BEAM_SECTION: FrameSectionDef = {
+  id: 3,
+  name: '矩形梁 300×600',
+  shape: 'rect',
+  params: { b: 0.3, h: 0.6 },
+}
+
+function concreteFrameModel(): StructModel {
+  const members: StructMember[] = [
+    {
+      id: 1,
+      kind: 'frame',
+      name: '左柱',
+      sectionId: 2,
+      materialId: 1,
+      points: [
+        [0, 0, 0],
+        [0, 0, 3],
+      ],
+    },
+    {
+      id: 2,
+      kind: 'frame',
+      name: '右柱',
+      sectionId: 2,
+      materialId: 1,
+      points: [
+        [0, 6, 0],
+        [0, 6, 3],
+      ],
+    },
+    {
+      id: 3,
+      kind: 'frame',
+      name: '横梁',
+      sectionId: 3,
+      materialId: 1,
+      points: [
+        [0, 0, 3],
+        [0, 6, 3],
+      ],
+    },
+  ]
+  const supports: Support[] = [
+    { id: 4, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
+    { id: 5, target: { kind: 'member-end', member: 2, end: 'i' }, preset: 'fixed' },
+  ]
+  return {
+    name: '混凝土门式刚架',
+    members,
+    frameSections: [CONCRETE_COLUMN_SECTION, CONCRETE_BEAM_SECTION],
+    surfaceSections: [],
+    materials: [CONCRETE_C30_MATERIAL],
+    supports,
+    patterns: [
+      {
+        id: 6,
+        name: '梁恒载',
+        kind: 'dead',
+        loads: [{ kind: 'line', member: 3, direction: 'gravity', q: 20_000 }],
+      },
+      {
+        id: 7,
+        name: '梁活载',
+        kind: 'live',
+        loads: [{ kind: 'line', member: 3, direction: 'gravity', q: 10_000 }],
+      },
+      {
+        id: 8,
+        name: '水平地震',
+        kind: 'seismic',
+        loads: [
+          { kind: 'nodal', member: 3, end: 'i', components: { fy: 20_000 } },
+          { kind: 'nodal', member: 3, end: 'j', components: { fy: 20_000 } },
+        ],
+      },
+    ],
+    loadCases: [
+      linearCase('恒载', [{ pattern: '梁恒载', factor: 1 }]),
+      linearCase('活载', [{ pattern: '梁活载', factor: 1 }]),
+      linearCase('地震', [{ pattern: '水平地震', factor: 1 }]),
+    ],
+    loadCombinations: [
+      { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 活载: 1.4 } },
+      { name: '地震组合', kind: 'linear-add', factors: { 恒载: 1.0, 地震: 1.0 } },
+    ],
+  }
+}
+
+/** 混凝土门式刚架：矩形梁柱 + 混凝土材料，给混凝土设计插件一条真实验算链路。 */
+const CONCRETE_FRAME: DocumentWorkspaceDefinition = {
+  info: {
+    id: 'concrete-frame',
+    name: '混凝土门式刚架',
+    description:
+      '6 m 跨、3 m 高混凝土框架：柱 500×500、梁 300×600，C30 / HRB400、柱脚固接；' +
+      '梁恒载 20 kN/m + 活载 10 kN/m、柱顶水平地震等效荷载 2×20 kN；基本组合/地震组合。' +
+      '用于混凝土设计（P327）真机验收。',
+  },
+  buildDocument: () => new StructModelStore(concreteFrameModel()).snapshot(),
+}
+
+/**
  * 大跨度网架：约 9800 根构件的性能夹具（不是工程算例）。
  *
  * description 里必须把两件事说死，否则后面看演示的人会误读结果：
@@ -1192,6 +1323,7 @@ const DEFINITIONS: readonly DemoWorkspaceDefinition[] = [
   TWO_STORY_STAGED,
   SPACE_TRUSS,
   STEEL_FRAME,
+  CONCRETE_FRAME,
 ]
 
 /** 全部工作区描述。 */
