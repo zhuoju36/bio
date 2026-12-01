@@ -942,6 +942,10 @@ test('功能区：注册 struct.define.material / section / 材料库 / 截面�
   assert.ok(commands.has('struct.define.material'))
   assert.ok(commands.has('struct.define.frame-section'))
   assert.ok(commands.has('struct.define.surface-section'))
+  // P313：定义页「反应谱」分组（质量源 25 与时程函数 30 之间）。
+  assert.ok(commands.has('struct.define.response-spectrum'))
+  assert.equal(commands.get('struct.define.response-spectrum').group, 'response-spectrum')
+  assert.equal(commands.get('struct.define.response-spectrum').order, 27)
   // 「材料库… / 截面库…」本轮已接真命令（打开对话框并直接落到「从库导入」）。
   assert.ok(commands.has('struct.define.material-library'))
   assert.ok(commands.has('struct.define.section-library'))
@@ -952,22 +956,16 @@ test('功能区：注册 struct.define.material / section / 材料库 / 截面�
     commands.get('struct.define.frame-section').groupLabel(),
     translate('zh-CN', 'workbench.group.section'),
   )
-  // 标题是函数（ribbon.refresh() 会重算文字）：读得到文档时带定义数量，
-  // 数据源没连上/没打开文档时退化为不带计数的文字（见 definitionTitle）。
+  // 标题是函数（ribbon.refresh() 会重算文字），但 P313 起**不带数量**：
+  // `材料（3）` 会让按钮宽度随文档内容跳。
   assert.equal(typeof commands.get('struct.define.material').title, 'function')
   assert.equal(
     commands.get('struct.define.material').title(),
-    translate('zh-CN', 'workbench.define.with-count', {
-      label: translate('zh-CN', 'workbench.define.material'),
-      count: 1,
-    }),
+    translate('zh-CN', 'workbench.define.material'),
   )
   assert.equal(
     commands.get('struct.define.frame-section').title(),
-    translate('zh-CN', 'workbench.define.with-count', {
-      label: translate('zh-CN', 'workbench.define.frame-section'),
-      count: 2,
-    }),
+    translate('zh-CN', 'workbench.define.frame-section'),
   )
 })
 

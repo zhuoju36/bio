@@ -40,7 +40,9 @@ export const structMessages = {
     // 分组键是稳定 id（`group`），这里只提供显示文本；切语言由
     // `groupLabel: () => t(...)` 在渲染/refresh 时重新求值。
     'struct.panel.viewport': '结构视口',
-    'struct.group.members': '框架与面',
+    // P313：分组名改为「框架构件」（与「面构件」并列，不再用"框架与面"，
+    // 后者会让人以为这组同时管面）。
+    'struct.group.members': '框架构件',
     'struct.group.surface-members': '面构件',
     'struct.group.nodes-supports': '节点与支座',
     'struct.group.deformation': '变形与模态',
@@ -49,6 +51,10 @@ export const structMessages = {
     'struct.group.frameStress': '框架应力',
     'struct.group.output': '输出',
     'struct.group.display': '显示',
+    // P313：视图页新增三组；顺序为 显示 → 着色 → 点显示 → 框架显示 → 面显示。
+    'struct.group.color': '着色',
+    'struct.group.point': '点显示',
+    'struct.group.frame': '框架显示',
     'struct.group.surface': '面显示',
     'struct.group.view': '视图',
     'struct.group.workplane': '工作平面',
@@ -59,7 +65,20 @@ export const structMessages = {
     // ── 显示模式 ──────────────────────────────────────────────────────
     'struct.display.wire': '点线',
     'struct.display.solid': '实体',
+    'struct.display.hidden': '隐藏',
     'struct.display.title': '显示模式：{mode}',
+    // P313：「框架显示」组的三个互斥按钮（线 / 实体 / 隐藏）。按钮文字短，
+    // 状态由恒定 1em 的勾选槽表达；toast 用完整句子。
+    'struct.view.frame.wire': '线',
+    'struct.view.frame.solid': '实体',
+    'struct.view.frame.hidden': '隐藏',
+    'struct.view.frame.toast': '框架显示：{mode}',
+    'struct.view.noun.frame': '框架',
+    // P313：「点显示」组：显示 / 隐藏结点。
+    'struct.view.points.show': '显示',
+    'struct.view.points.hide': '隐藏',
+    'struct.view.points.toast': '点显示：{mode}',
+    'struct.view.noun.points': '节点',
 
     // ── 面显示模式（P157；与框架的显示模式互不影响）──────────────
     'struct.surface.wire': '线框',
@@ -78,10 +97,11 @@ export const structMessages = {
     'struct.view.colorByGroup.off': '已恢复默认着色',
     // P153：非结果视图的着色方式（原始模型才生效；结果视图有自己的色阶）。
     'struct.view.colorMode.default': '默认（按框架/面）',
+    // P313：Ribbon「着色」组四个按钮；文案与要求逐字一致（按类型 / 按组）。
     'struct.view.colorMode.material': '按材料',
     'struct.view.colorMode.section': '按截面',
-    'struct.view.colorMode.type': '按对象类型',
-    'struct.view.colorMode.group': '按分组',
+    'struct.view.colorMode.type': '按类型',
+    'struct.view.colorMode.group': '按组',
     'struct.view.colorMode.toast': '着色方式：{mode}',
     'struct.view.perspective': '透视',
     'struct.view.elevation': '立面',
@@ -227,7 +247,7 @@ export const structMessages = {
     'struct.result.stepToast.time': '第 {n} 步（t = {t} s）',
     'struct.result.stepToast.final': '第 1 步（终态）',
     'struct.result.table': '结果表',
-    'struct.result.report': '报告…',
+    'struct.result.report': '报告',
     // 内力视图：单位符号（M_y / V_z / N / T）不翻译
     'struct.result.momentY': '弯矩 M_y',
     'struct.result.momentZ': '弯矩 M_z',
@@ -451,6 +471,12 @@ export const structMessages = {
     'struct.contour.degenerate.symmetric': '{symbol} 全为 0',
     'struct.contour.max': '最大 {value}',
     'struct.viewport.deformation.no-values': '变形云图：无法从位移数组取结点{symbol}（自由度或长度不合法），本条只画橙色变形线、不做数值着色',
+    // P313：荷载箭头按量值着色后的右缘色条（相对量值；见 viewport 注释）。
+    'struct.viewport.loadLegend.title': '荷载量值（各类归一）',
+    'struct.viewport.loadLegend.point': '点 {value}',
+    'struct.viewport.loadLegend.line': '线 {value}',
+    'struct.viewport.loadLegend.surface': '面 {value}',
+    'struct.viewport.loadLegend.gravity': '自重按相对重量',
     'struct.viewport.stress.title': '利用率 / 应力',
     // 框架应力云图：标题/脚注写清口径；空态/错误不画假云图。
     'struct.viewport.frameStress.title': '框架应力 · {component} (MPa)',
@@ -511,7 +537,7 @@ export const structMessages = {
   },
   'en-US': {
     'struct.panel.viewport': 'Structural viewport', // needs-review
-    'struct.group.members': 'Frames & surfaces', // needs-review
+    'struct.group.members': 'Frame members', // needs-review
     'struct.group.surface-members': 'Surface members', // needs-review
     'struct.group.nodes-supports': 'Nodes & Supports', // needs-review
     'struct.group.deformation': 'Deformation & Modes', // needs-review
@@ -520,6 +546,9 @@ export const structMessages = {
     'struct.group.frameStress': 'Frame stress', // needs-review
     'struct.group.output': 'Output', // needs-review
     'struct.group.display': 'Display', // needs-review
+    'struct.group.color': 'Coloring', // needs-review
+    'struct.group.point': 'Point display', // needs-review
+    'struct.group.frame': 'Frame display', // needs-review
     'struct.group.surface': 'Surface display', // needs-review
     'struct.group.view': 'View', // needs-review
     'struct.group.workplane': 'Work plane', // needs-review
@@ -529,7 +558,17 @@ export const structMessages = {
 
     'struct.display.wire': 'Wireframe', // needs-review
     'struct.display.solid': 'Solid', // needs-review
+    'struct.display.hidden': 'Hidden', // needs-review
     'struct.display.title': 'Display: {mode}', // needs-review
+    'struct.view.frame.wire': 'Wire', // needs-review
+    'struct.view.frame.solid': 'Solid', // needs-review
+    'struct.view.frame.hidden': 'Hidden', // needs-review
+    'struct.view.frame.toast': 'Frame display: {mode}', // needs-review
+    'struct.view.noun.frame': 'frame', // needs-review
+    'struct.view.points.show': 'Show', // needs-review
+    'struct.view.points.hide': 'Hide', // needs-review
+    'struct.view.points.toast': 'Point display: {mode}', // needs-review
+    'struct.view.noun.points': 'points', // needs-review
 
     'struct.surface.wire': 'Wireframe', // needs-review
     'struct.surface.filled': 'Filled', // needs-review
@@ -546,7 +585,7 @@ export const structMessages = {
     'struct.view.colorMode.default': 'Default (frame/surface)', // needs-review
     'struct.view.colorMode.material': 'By material', // needs-review
     'struct.view.colorMode.section': 'By section', // needs-review
-    'struct.view.colorMode.type': 'By object type', // needs-review
+    'struct.view.colorMode.type': 'By type', // needs-review
     'struct.view.colorMode.group': 'By group', // needs-review
     'struct.view.colorMode.toast': 'Colouring: {mode}', // needs-review
     'struct.view.perspective': 'Perspective', // needs-review
@@ -681,7 +720,7 @@ export const structMessages = {
     'struct.result.stepToast.time': 'Step {n} (t = {t} s)', // needs-review
     'struct.result.stepToast.final': 'Step 1 (final state)', // needs-review
     'struct.result.table': 'Results table', // needs-review
-    'struct.result.report': 'Report…', // needs-review
+    'struct.result.report': 'Report', // needs-review
     'struct.result.momentY': 'Bending M_y', // needs-review
     'struct.result.momentZ': 'Bending M_z', // needs-review
     'struct.result.shearY': 'Shear V_y', // needs-review
@@ -887,6 +926,11 @@ export const structMessages = {
     'struct.contour.degenerate.symmetric': '{symbol} is all zero', // needs-review
     'struct.contour.max': 'Max {value}', // needs-review
     'struct.viewport.deformation.no-values': 'Deformed contour: cannot read nodal {symbol} from the displacement array (invalid DOFs or length); only the orange deformation lines are drawn, without value colouring', // needs-review
+    'struct.viewport.loadLegend.title': 'Load magnitude (normalized per type)', // needs-review
+    'struct.viewport.loadLegend.point': 'Point {value}', // needs-review
+    'struct.viewport.loadLegend.line': 'Line {value}', // needs-review
+    'struct.viewport.loadLegend.surface': 'Surface {value}', // needs-review
+    'struct.viewport.loadLegend.gravity': 'Self-weight by relative weight', // needs-review
     'struct.viewport.stress.title': 'Utilization / stress', // needs-review
     'struct.viewport.frameStress.title': 'Frame stress · {component} (MPa)', // needs-review
     'struct.viewport.frameStress.note': 'Frame-section average shear |V|/A_s; torsion and local flange shear excluded; Pa shown as MPa', // needs-review

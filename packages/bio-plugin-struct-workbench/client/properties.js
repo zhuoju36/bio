@@ -61,7 +61,7 @@ import {
 import { createPanel } from './panel.js'
 import { endpointAnchorsAt, loadTypeLabel } from './load-target.js'
 import { store as defaultStore } from './store.js'
-import { HEADING_STYLE, NOTE_STYLE, SUBHEADING_STYLE } from './styles.js'
+import { NOTE_STYLE, SUBHEADING_STYLE } from './styles.js'
 import {
   formatNumber,
   millimetreText,
@@ -3586,20 +3586,6 @@ function createActionButton(ui, doc, options) {
   return button
 }
 
-/** 面板头：Section（标题 + 选中实体标题/只读提示）。 */
-function buildHeaderSection(ui, doc) {
-  const section = ui.Section({ title: '', description: '' }, { doc })
-  return {
-    element: section.element,
-    update(title, description) {
-      section.update({ title, description })
-    },
-    destroy() {
-      section.destroy()
-    },
-  }
-}
-
 /** 空态/告警卡：Card（标题 + 描述）。 */
 function buildCardBlock(ui, doc, className) {
   const card = ui.Card({ title: '', description: '', padding: 'sm', className }, { doc })
@@ -3811,19 +3797,9 @@ function renderPropertiesWithPrimitives(view, ui, host) {
   const properties = buildProperties(view)
   const active = activePropertyTab(view)
   const tabs = properties.tabs ?? { geometry: properties.rows ?? [], physical: [], loads: buildLoadTab(view) }
-  const headerDescription =
-    properties.title === t('workbench.properties.title')
-      ? t('workbench.properties.readonly-hint')
-      : properties.title
-  const children = [
-    cachedSlot(
-      host,
-      'header',
-      (doc) => buildHeaderSection(ui, doc),
-      (entry) => entry.update(t('workbench.properties.title'), headerDescription),
-    ),
-    renderTabStrip(view),
-  ]
+  // P313：去掉面板标题 / 副标题。右栏标签已经是「属性」，再写一遍"属性 +
+  // 选中实体"只是重复；空态原因仍由下面的 message / Card 承担。
+  const children = [renderTabStrip(view)]
 
   // 只读引导：有可指定的对象时给出唯一的编辑入口（切到「指定」页）。
   if (properties.guidance === true) {
@@ -4023,15 +3999,8 @@ export function renderProperties(view) {
   const properties = buildProperties(view)
   const active = activePropertyTab(view)
   const tabs = properties.tabs ?? { geometry: properties.rows ?? [], physical: [], loads: buildLoadTab(view) }
+  // P313：去掉面板标题 / 副标题（理由同原语路径）。
   const children = [
-    h('h3', { style: HEADING_STYLE }, t('workbench.properties.title')),
-    h(
-      'p',
-      { style: NOTE_STYLE },
-      properties.title === t('workbench.properties.title')
-        ? t('workbench.properties.readonly-hint')
-        : properties.title,
-    ),
     renderTabStrip(view),
     // 只读引导：属性面板不再有输入框，唯一的编辑入口是「指定」页。
     properties.guidance === true

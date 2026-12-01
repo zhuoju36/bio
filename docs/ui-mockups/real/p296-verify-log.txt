@@ -1,6 +1,6 @@
-PASS M0 独立 Ribbon「钢结构」存在：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构 / 工具
-PASS M0 页签顺序：视图 < 钢结构 < 工具
-PASS M0 独立页签 8 条命令：steel.run,steel.results,steel.cloud,steel.export,steel.limits,steel.preferences,steel.groups,steel.overrides
+PASS M0 独立 Ribbon「钢结构」存在：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构
+PASS M0/P313 页签顺序：钢结构排在最后且没有「工具」页：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构
+PASS M0 独立页签 8 条命令：steel.preferences,steel.groups,steel.overrides,steel.run,steel.results,steel.cloud,steel.export,steel.limits
 PASS M0 命令存在：steel.preferences
 PASS M0 命令存在：steel.groups
 PASS M0 命令存在：steel.overrides
@@ -67,7 +67,7 @@ PASS M4 构件筛选后 14 行（7 站×2 组合）
 PASS M4 状态筛选 fail = 0 行（全部通过）
 PASS M4 D/C 云图 3 条构件线
 PASS M4 导出支持 Markdown
-PASS M4 导出 CSV 文件下载：steel-design-2026-12-01T07-01-13-943Z.csv
+PASS M4 导出 CSV 文件下载：steel-design-2026-12-01T11-37-22-174Z.csv
 PASS M4 体系/限制页显示层间位移提示
 PASS M4 报告 CSV API 200
 PASS M4 CSV 含构件编号/D-C 列
@@ -115,9 +115,9 @@ PASS 真机 0 pageerror
 
 合计：114/114 通过
 
-PASS M0 独立 Ribbon「钢结构」存在：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构 / 工具
-PASS M0 页签顺序：视图 < 钢结构 < 工具
-PASS M0 独立页签 8 条命令：steel.run,steel.results,steel.cloud,steel.export,steel.limits,steel.preferences,steel.groups,steel.overrides
+PASS M0 独立 Ribbon「钢结构」存在：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构
+PASS M0/P313 页签顺序：钢结构排在最后且没有「工具」页：文件 / 建模 / 定义 / 指定 / 荷载 / 分析 / 结果 / 视图 / 钢结构
+PASS M0 独立页签 8 条命令：steel.preferences,steel.groups,steel.overrides,steel.run,steel.results,steel.cloud,steel.export,steel.limits
 PASS M0 命令存在：steel.preferences
 PASS M0 命令存在：steel.groups
 PASS M0 命令存在：steel.overrides
@@ -184,7 +184,7 @@ PASS M4 构件筛选后 14 行（7 站×2 组合）
 PASS M4 状态筛选 fail = 0 行（全部通过）
 PASS M4 D/C 云图 3 条构件线
 PASS M4 导出支持 Markdown
-PASS M4 导出 CSV 文件下载：steel-design-2026-12-01T07-01-13-943Z.csv
+PASS M4 导出 CSV 文件下载：steel-design-2026-12-01T11-37-22-174Z.csv
 PASS M4 体系/限制页显示层间位移提示
 PASS M4 报告 CSV API 200
 PASS M4 CSV 含构件编号/D-C 列

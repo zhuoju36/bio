@@ -94,17 +94,20 @@ function createCountingBuilders() {
   }
 }
 
-test('isDisplayMode / displayPath：只有 solid 走实体，其余一律按默认点线', () => {
-  assert.deepEqual([...DISPLAY_MODES], ['wire', 'solid'])
+test('isDisplayMode / displayPath：wire / solid / hidden 三态，坏值回落点线', () => {
+  assert.deepEqual([...DISPLAY_MODES], ['wire', 'solid', 'hidden'])
   assert.equal(DEFAULT_DISPLAY_MODE, 'wire')
   assert.equal(DISPLAY_MODE_LABELS.wire, '点线')
+  assert.equal(DISPLAY_MODE_LABELS.hidden, '隐藏')
   assert.equal(isDisplayMode('wire'), true)
   assert.equal(isDisplayMode('solid'), true)
+  assert.equal(isDisplayMode('hidden'), true)
   for (const bad of ['', 'WIRE', null, undefined, 0, {}, 'shaded']) {
     assert.equal(isDisplayMode(bad), false)
     assert.equal(displayPath(bad), 'wire', '坏值不能把 10 万构件拖去建实体')
   }
   assert.equal(displayPath('solid'), 'solid')
+  assert.equal(displayPath('hidden'), 'hidden')
 })
 
 test('buildModelDisplay(wire)：只调线框 builder，实体 builder 调用次数为 0', () => {
@@ -700,4 +703,93 @@ test('buildSurfaceDisplay：wire 模式接受三角面（3 角点），filled �
   assert.equal(filled.surfacePath, 'filled')
   assert.equal(filled.plateObjects.length, 0, '三角面填充本轮不建棱柱')
   assert.equal(filled.skipped, 1)
+})
+
+test('buildModelDisplay(hidden)：框架一条不建，结点仍按点显示开关独立建', () => {
+  let memberCalls = 0
+  let nodeCalls = 0
+  const member = { id: 7, from: [0, 0, 0], to: [1, 0, 0], kind: 'frame' }
+  const hidden = buildModelDisplay(
+    { mode: 'hidden', visuals: [{ kind: 'member', member }], nodes: NODES },
+    {
+      wireMembers: () => {
+        memberCalls += 1
+        return { object: {} }
+      },
+      wireNodes: () => {
+        nodeCalls += 1
+        return { object: {} }
+      },
+    },
+  )
+  assert.equal(hidden.path, 'hidden')
+  assert.equal(memberCalls, 0, '隐藏模式不能建框架线')
+  assert.equal(hidden.wire.members, null)
+  assert.equal(nodeCalls, 1, '框架隐藏但结点显示开关为默认 true')
+  assert.notEqual(hidden.wire.nodes, null)
+
+  const noNodes = buildModelDisplay(
+    { mode: 'wire', showNodes: false, visuals: [{ kind: 'member', member }], nodes: NODES },
+    {
+      wireMembers: () => ({ object: {} }),
+      wireNodes: () => {
+        nodeCalls += 1
+        return { object: {} }
+      },
+    },
+  )
+  assert.equal(noNodes.wire.nodes, null, 'showNodes=false 不建结点批次')
+  assert.equal(nodeCalls, 1, '开关关闭后不再调 wireNodes')
+})
+
+test('buildModelDisplay(hidden)：面仍按 surfaceMode 自己的路径绘制', () => {
+  const plate = {
+    kind: 'plate',
+    member: { id: 9 },
+    corners: [
+      [0, 0, 0],
+      [1, 0, 0],
+      [1, 1, 0],
+      [0, 1, 0],
+    ],
+    thickness: 0.2,
+    kindName: 'surface',
+  }
+  const result = buildModelDisplay(
+    { mode: 'hidden', surfaceMode: 'wire', visuals: [plate] },
+    { wirePlates: (plates) => ({ object: { count: plates.length } }) },
+  )
+  assert.equal(result.surfacePath, 'wire')
+  assert.notEqual(result.wire.plates, null, '框架隐藏不影响面的线框')
+})
+
+test('buildModelDisplay(solid)：点显示默认也建结点批次，showNodes=false 时不建', () => {
+  const member = { id: 7, from: [0, 0, 0], to: [1, 0, 0], kind: 'frame' }
+  let nodeCalls = 0
+  const built = buildModelDisplay(
+    { mode: 'solid', visuals: [{ kind: 'member', member }], nodes: NODES },
+    {
+      solidMember: () => ({ userData: { memberId: 7 } }),
+      wireNodes: () => {
+        nodeCalls += 1
+        return { object: {} }
+      },
+    },
+  )
+  assert.equal(built.path, 'solid')
+  assert.equal(nodeCalls, 1)
+  assert.notEqual(built.wire.nodes, null)
+
+  const hidden = buildModelDisplay(
+    { mode: 'solid', showNodes: false, visuals: [{ kind: 'member', member }], nodes: NODES },
+    {
+      solidMember: () => ({ userData: { memberId: 7 } }),
+      wireNodes: () => {
+        nodeCalls += 1
+        return { object: {} }
+      },
+    },
+  )
+  assert.equal(hidden.wire.nodes, null)
+  assert.equal(nodeCalls, 1)
 })

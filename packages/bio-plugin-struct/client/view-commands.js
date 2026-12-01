@@ -3,8 +3,8 @@
  *
  * | 页 | 命令 | 行为 |
  * |---|---|---|
- * | 视图 | `struct.view.*` ×16 | 显示模式 / 3 个图层开关 / 显示·隐藏选中构件 3 条 / 3 个相机预设 / 缩放 / **还原视图** / 面显示 3 条；工作平面在「建模」页 3 条 |
- * | 结果 | `struct.result.none|deformation|moment-my|moment-mz|shear-y|shear-z|axial|torsion|stress` | `store.setResultView(...)`，标题 `弯矩 M_z` + `checked()` 勾选；`none` = 只看原始模型 |
+ * | 视图 | `struct.view.*` ×23 | 3 个图层开关 / 显示·隐藏选中构件 3 条 / 着色 4 条 / 点显示 2 条 / 框架显示 3 条 / 3 个相机预设 / 缩放 / **还原视图** / 面显示 3 条；工作平面在「建模」页 3 条 |
+ * | 结果 | `struct.result.deformation|moment-my|moment-mz|shear-y|shear-z|axial|torsion|stress` | `store.setResultView(...)`，标题 `弯矩 M_z` + `checked()` 勾选 |
  * | 结果 | `struct.result.scale-mode`（下拉，order 13） | 变形放大：自适应 / 用户指定；用户指定走非模态小对话框写 `store.scale` |
  * | 结果 | `struct.result.contour`（下拉，order 14） | 着色模式（位移矢量长度 / 全局 Ux·Uy·Uz），变形与振型共用 |
  * | 结果 | `struct.result.table` | 请求底栏切到「结果表」；宿主没入口就明确提示 |
@@ -121,8 +121,18 @@ const ICONS = {
   surfaceWire: svg('<path d="M4 5h16v14H4zM9 10h6v4H9z"/>'),
   surfaceFilled: svg('<path d="M4 5h16v14H4z"/><path d="M8 9h8v6H8z" fill="currentColor"/>'),
   surfaceHidden: svg('<path d="M4 5h16v14H4zM4 20L20 4"/>'),
-  // 「按组着色」：三个色块（颜色含义）。纯描边，与其它按钮同形。
+  // P313：「着色」组四个按钮。用"色块 + 不同标记"区分维度，全部 currentColor。
   colorByGroup: svg('<path d="M4 5h6v6H4zM14 5h6v6h-6zM9 13h6v6H9z"/>'),
+  colorMaterial: svg('<path d="M12 3l7 4v8l-7 4-7-4V7z"/><path d="M5 7l7 4 7-4M12 11v8"/>'),
+  colorSection: svg('<path d="M4 5h16v14H4zM4 12h16M12 5v14"/>'),
+  colorType: svg('<path d="M3 17h6v3H3zM10 12h5v8h-5zM16 4h5v16h-5z"/>'),
+  // 「点显示」：结点圆点 / 划掉的圆点。
+  pointShow: svg('<circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="7"/>'),
+  pointHide: svg('<circle cx="12" cy="12" r="3"/><path d="M4 4l16 16"/>'),
+  // 「框架显示」：单线 / 实体盒 / 隐藏。
+  frameWire: svg('<path d="M4 19L20 5M4 19h6M14 5h6"/>'),
+  frameSolid: svg('<path d="M4 6h16v12H4zM4 6l4-2h16l-4 2M20 6l-4 2v12"/>'),
+  frameHidden: svg('<path d="M4 19L20 5M4 5l16 14" opacity=".7"/>'),
   // 「显示/隐藏构件」：眼睛 = 显示，划线眼睛 = 隐藏，眼睛 + 四角 = 显示全部。
   // 三个图标只用 `currentColor` 描边，按钮态（禁用/勾选）由 bio-ui 管。
   hide: svg(
@@ -165,8 +175,10 @@ const ICONS = {
 
 /** 显示模式的界面名（与设置分区、视口菜单共用一份文案）。 */
 export function displayModeLabel(mode) {
+  if (mode === 'solid') return t('struct.display.solid')
+  if (mode === 'hidden') return t('struct.display.hidden')
   // 未知值按 wire 处理（与 display.js 的 isDisplayMode 同一约定）。
-  return t(mode === 'solid' ? 'struct.display.solid' : 'struct.display.wire')
+  return t('struct.display.wire')
 }
 
 /** 显示模式的按钮标题：直接写"当前是什么"，而不是"点了会怎样"。 */
@@ -207,8 +219,8 @@ export function workplaneTitle(label) {
 }
 
 /**
- * 生成 16 条视图命令（显示模式 / 3 个图层开关 / 显示·隐藏 3 条 / 按组着色 /
- * 3 个相机预设 / 缩放 / **还原视图** / 面显示 3 条）。
+ * 生成视图命令（3 个图层开关 / 显示·隐藏 3 条 / 着色 4 条 / 点显示 2 条 /
+ * 框架显示 3 条 / 3 个相机预设 / 缩放 / **还原视图** / 面显示 3 条）。
  *
  * @param {{
  *   store: object,
@@ -241,25 +253,6 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   const say = (message, tone = 'info') => {
     report(message, tone)
     return message
-  }
-
-  const displayMode = {
-    id: 'struct.view.display-mode',
-    // 函数标题：切语言后 `ribbon.refresh()` 会重新求值。
-    title: () => displayModeTitle(store.displayMode),
-    tab: VIEW_TAB,
-    group: 'display',
-    groupLabel: () => t('struct.group.display'),
-    order: 10,
-    size: 'small',
-    icon: ICONS.display,
-    shortcut: 'M',
-    run() {
-      store.toggleDisplayMode()
-      return say(
-        t('struct.view.displayMode.toast', { mode: displayModeLabel(store.displayMode) }),
-      )
-    },
   }
 
   /**
@@ -295,7 +288,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     labelKey: 'struct.view.showLabels',
     nounKey: 'struct.view.noun.labels',
     icon: ICONS.labels,
-    order: 12,
+    order: 10,
     read: () => store.showLabels,
     write: (value) => store.setShowLabels(value),
   })
@@ -305,7 +298,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     labelKey: 'struct.view.showSupports',
     nounKey: 'struct.view.noun.supports',
     icon: ICONS.supports,
-    order: 13,
+    order: 11,
     read: () => store.showSupports,
     write: (value) => store.setShowSupports(value),
   })
@@ -315,7 +308,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     labelKey: 'struct.view.grid',
     nounKey: 'struct.view.noun.grid',
     icon: ICONS.grid,
-    order: 14,
+    order: 12,
     read: () => store.showGrid,
     write: (value) => store.setShowGrid(value),
   })
@@ -395,7 +388,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     id: 'struct.view.hide-selected',
     titleKey: 'struct.view.hideSelected',
     icon: ICONS.hide,
-    order: 15,
+    order: 13,
     shortcut: 'H',
     candidates: () => pendingHide(selected(), hidden()),
     whyKey: 'struct.view.hideSelected.why',
@@ -407,7 +400,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     id: 'struct.view.show-selected',
     titleKey: 'struct.view.showSelected',
     icon: ICONS.show,
-    order: 16,
+    order: 14,
     shortcut: 'Shift+H',
     candidates: () => pendingShow(selected(), hidden()),
     whyKey: 'struct.view.showSelected.why',
@@ -421,7 +414,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     tab: VIEW_TAB,
     group: 'display',
     groupLabel: () => t('struct.group.display'),
-    order: 17,
+    order: 15,
     size: 'small',
     icon: ICONS.showAll,
     shortcut: 'Shift+A',
@@ -457,7 +450,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   const perspective = preset(
     'struct.view.perspective',
     'struct.view.perspective',
-    20,
+    30,
     1,
     ICONS.perspective,
     'struct.view.perspective.done',
@@ -465,7 +458,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   const elevation = preset(
     'struct.view.elevation',
     'struct.view.elevation',
-    21,
+    31,
     2,
     ICONS.elevation,
     'struct.view.elevation.done',
@@ -473,7 +466,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   const plan = preset(
     'struct.view.plan',
     'struct.view.plan',
-    22,
+    32,
     3,
     ICONS.plan,
     'struct.view.plan.done',
@@ -485,7 +478,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     tab: VIEW_TAB,
     group: 'view',
     groupLabel: () => t('struct.group.view'),
-    order: 23,
+    order: 33,
     size: 'small',
     icon: ICONS.zoom,
     shortcut: 'F',
@@ -511,8 +504,8 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     tab: VIEW_TAB,
     group: 'view',
     groupLabel: () => t('struct.group.view'),
-    // 24：「视图」组（20 透视 / 21 立面 / 22 平面 / 23 缩放）之后的复位入口。
-    order: 24,
+    // 34：「视图」组（30 透视 / 31 立面 / 32 平面 / 33 缩放）之后的复位入口。
+    order: 34,
     size: 'large',
     icon: ICONS.reset,
     shortcut: 'F4',
@@ -557,10 +550,10 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   })
 
   const workplaneXy = workplaneButton('xy', 'XY', 10, 'struct.workplane.hint.xy')
-  const workplaneYz = workplaneButton('yz', 'YZ', 20, 'struct.workplane.hint.yz')
+  const workplaneYz = workplaneButton('yz', 'YZ', 11, 'struct.workplane.hint.yz')
   // 用户要求的标签是 ZX；视口内部轴名是 xz（世界 XZ）。
   const workplaneZx = {
-    ...workplaneButton('xz', 'ZX', 30, 'struct.workplane.hint.zx'),
+    ...workplaneButton('xz', 'ZX', 12, 'struct.workplane.hint.zx'),
     id: 'struct.model.workplane.zx',
   }
   /**
@@ -592,55 +585,100 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   const surfaceWire = surfaceMode(
     'wire',
     'struct.surface.wire',
-    30,
+    50,
     ICONS.surfaceWire,
   )
   const surfaceFilled = surfaceMode(
     'filled',
     'struct.surface.filled',
-    31,
+    51,
     ICONS.surfaceFilled,
   )
   const surfaceHidden = surfaceMode(
     'hidden',
     'struct.surface.hidden',
-    32,
+    52,
     ICONS.surfaceHidden,
   )
 
   /**
-   * 按组着色（P7.3）：显式编组的 `attributes.color` 决定构件颜色。
+   * P313：「点显示」组（显示 / 隐藏结点）。
    *
-   * 与图层开关同一形态（勾选态 = 当前状态），但语义是**显示方案**而不是
-   * 图层：关闭即恢复维度默认色。只在原始模型视图生效——结果视图的色阶不该
-   * 与组色叠加（`group-color.js` 文件头）。
+   * 结点在图元里是独立的 Points 批次，与框架线段共用 `groups.members`。
+   * 隐藏只影响绘制与拾取，不删数据、不进撤销。默认**显示**，与旧行为一致。
    */
-  const colorByGroup = {
-    id: 'struct.view.color-by-group',
-    title: () => t('struct.view.colorByGroup'),
-    checked: () => store.colorByGroup === true,
+  const pointMode = (visible, labelKey, order, icon) => ({
+    id: visible ? 'struct.view.points.show' : 'struct.view.points.hide',
+    title: () => t(labelKey),
+    checked: () => (store.showNodes !== false) === visible,
     tab: VIEW_TAB,
-    group: 'display',
-    groupLabel: () => t('struct.group.display'),
-    order: 18,
+    group: 'points',
+    groupLabel: () => t('struct.group.point'),
+    order,
     size: 'small',
-    icon: ICONS.colorByGroup,
+    icon,
     run() {
-      const next = store.colorByGroup !== true
-      store.setColorByGroup?.(next)
-      // 组颜色是文档内容，但视口的文档只在"文档被替换 / 几何变化"时重读；
-      // 打开着色前先重拉一次，避免"刚改的颜色要刷新页面才生效"。
-      if (next) void store.refreshDocument?.()
-      return say(
-        next
-          ? t('struct.view.colorByGroup.on')
-          : t('struct.view.colorByGroup.off'),
-      )
+      store.setShowNodes?.(visible)
+      return say(t('struct.view.points.toast', { mode: t(labelKey) }))
     },
-  }
+  })
+  const pointsShow = pointMode(true, 'struct.view.points.show', 40, ICONS.pointShow)
+  const pointsHide = pointMode(false, 'struct.view.points.hide', 41, ICONS.pointHide)
+
+  /**
+   * P313：「框架显示」组（线 / 实体 / 隐藏），互斥勾选。
+   *
+   * 与「面显示」同一形态：只换框架与节点的画法，不重新求解；隐藏时框架
+   * 图元一条不建，结点是否还在由「点显示」独立决定。
+   */
+  const frameMode = (mode, labelKey, order, icon) => ({
+    id: `struct.view.frame.${mode}`,
+    title: () => t(labelKey),
+    checked: () => store.displayMode === mode,
+    tab: VIEW_TAB,
+    group: 'frame',
+    groupLabel: () => t('struct.group.frame'),
+    order,
+    size: 'small',
+    icon,
+    run() {
+      store.setDisplayMode(mode)
+      return say(t('struct.view.frame.toast', { mode: t(labelKey) }))
+    },
+  })
+  const frameWire = frameMode('wire', 'struct.view.frame.wire', 42, ICONS.frameWire)
+  const frameSolid = frameMode('solid', 'struct.view.frame.solid', 43, ICONS.frameSolid)
+  const frameHidden = frameMode('hidden', 'struct.view.frame.hidden', 44, ICONS.frameHidden)
+
+  /**
+   * P313：「着色」组（按材料 / 按截面 / 按类型 / 按组），互斥勾选。
+   *
+   * 复用 store 已有的 `colorMode`（P153 的设置下拉也是它）：这里是同一个
+   * 状态的第二个入口，不是第二套口径。「按组」需要最新文档颜色，切过去时
+   * 重拉一次文档，避免"刚改的组色要刷新页面才生效"。
+   */
+  const colorMode = (mode, labelKey, order, icon) => ({
+    id: `struct.view.color.${mode}`,
+    title: () => t(labelKey),
+    checked: () => store.colorMode === mode,
+    tab: VIEW_TAB,
+    group: 'color',
+    groupLabel: () => t('struct.group.color'),
+    order,
+    size: 'small',
+    icon,
+    run() {
+      store.setColorMode?.(mode)
+      if (mode === 'group') void store.refreshDocument?.()
+      return say(t('struct.view.colorMode.toast', { mode: t(labelKey) }))
+    },
+  })
+  const colorMaterial = colorMode('material', 'struct.view.colorMode.material', 20, ICONS.colorMaterial)
+  const colorSection = colorMode('section', 'struct.view.colorMode.section', 21, ICONS.colorSection)
+  const colorType = colorMode('type', 'struct.view.colorMode.type', 22, ICONS.colorType)
+  const colorGroup = colorMode('group', 'struct.view.colorMode.group', 23, ICONS.colorByGroup)
 
   return [
-    displayMode,
     labels,
     supports,
     grid,
@@ -648,8 +686,17 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     hideSelected,
     showSelected,
     showAll,
-    // 按组着色（order 18）：数组顺序与 order 一致，注册器按数组顺序注册。
-    colorByGroup,
+    // P313：「着色」组（按材料 / 按截面 / 按类型 / 按组）。
+    colorMaterial,
+    colorSection,
+    colorType,
+    colorGroup,
+    // P313：「点显示」「框架显示」在「面显示」之前（用户指定顺序）。
+    pointsShow,
+    pointsHide,
+    frameWire,
+    frameSolid,
+    frameHidden,
     perspective,
     elevation,
     plan,
@@ -658,8 +705,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     workplaneXy,
     workplaneYz,
     workplaneZx,
-    // 面显示（P157，组 `surface`，order 30–32）：互斥勾选，独立于框架显示模式。
-    // 放在「视图」组之后：组序由组内最小 order 决定，30 > 24。
+    // 面显示（P157，组 `surface`，order 50–52）：互斥勾选，独立于框架显示模式。
     surfaceWire,
     surfaceFilled,
     surfaceHidden,
@@ -721,36 +767,25 @@ function forceViewCommand(id, view, order, icon) {
  * `store.setResultView(view)` 是**纯视图状态**：无结果时也允许切——视口会显示
  * "暂无结果"，而模型/荷载仍然可看。禁用按钮反而会让用户以为"结果视图坏了"。
  *
- * 分组（用户 2026-11-24 裁决；2026-11-25 增「原始模型」于变形之前）：
+ * 分组（用户 2026-11-24 裁决）：
  *
  * | 分组 | 命令 | order |
  * |---|---|---|
- * | 变形与模态 | 原始模型 / 变形 / 振型 / 阶次 / **放大** / **着色** | 9–14 |
+ * | 变形与模态 | 变形 / 振型 / 阶次 / **放大** / **着色** | 10–14 |
  * | 内力 | 弯矩 M_y / M_z、剪力 V_y / V_z、轴力 N、扭矩 T | 20–25 |
  * | 应力 | 应力 | 30 |
  * | 框架应力 | 轴向应力 / y 向剪应力 / z 向剪应力 / 冯米斯应力 | 31–34 |
  * | 输出 | 结果表 / 报告… | 40–41 |
  * | 工况 | 工况 / 组合下拉（workbench） | 90 |
  *
- * `struct.result.none`（原始模型）是正式视图，不是"暂无结果"的别名：切过去
- * 只显示未变形的结构，用户主动选择不看结果。它与「变形」同组、排在前面，
- * 语义上先"看模型"再"看结果"。
+ * **不提供「原始」按钮（P313 用户裁决）**：它与视图页的「还原视图」语义
+ * 重复，且切回原始模型还能用「还原视图」/ 设置里的结果视图下拉完成。
+ * `none` 仍是合法视图状态（`store.resultView = 'none'`、还原视图会写它），
+ * 只是功能区不再有独立按钮。
  *
  * id 与旧骨架占位无关（旧 `struct.result.moment` / `.shear` 已被本组取代）。
  */
 export const RESULT_VIEW_COMMANDS = [
-  {
-    id: 'struct.result.none',
-    view: 'none',
-    label: '原始',
-    titleKey: 'struct.result.none',
-    group: RESULT_GROUP_DEFORMATION,
-    groupLabel: () => t('struct.group.deformation'),
-    order: 9,
-    // 现有 ICONS 没有"未变形模型"专用图标；取 grid（线框盒 = 未变形的结构
-    // 模型本身），与「显示工作平面网格」共用同一形状。
-    icon: ICONS.grid,
-  },
   {
     id: 'struct.result.deformation',
     view: 'deformation',
@@ -866,7 +901,7 @@ export function requestTableTab(tab, target = globalThis) {
 }
 
 /**
- * 生成「结果」页命令（9 条视图 + 放大/着色 2 个下拉 + 结果表 + 报告占位）。
+ * 生成「结果」页命令（12 条视图 + 放大/着色 2 个下拉 + 原始构形 + 结果表 + 报告占位）。
  *
  * @param {{
  *   store: object,

@@ -116,7 +116,7 @@ import {
   deletePlanNote,
   deletePlanTitle,
 } from './delete-flow.js'
-import { buildModelDisplay, buildSurfaceDisplay } from './display.js'
+import { buildModelDisplay, buildSurfaceDisplay, displayPath } from './display.js'
 import { modelColorMap } from './model-color.js'
 import { formatCoordinate, formatReadout, isNegligible, zeroText } from './display-number.js'
 import {
@@ -153,6 +153,7 @@ import {
   endpointLine,
   isSelfConnection,
   linkPositions,
+  linkSpringPolyline,
   stiffnessFromInputs,
   stiffnessFromLink,
   updateLinkPayload,
@@ -172,14 +173,14 @@ import { boxMode, isDrag, mouseButtonsFor, selectionModeFor } from './pointer-pr
 import { createPromptBar } from './prompt.js'
 import { createToast } from './toast.js'
 import {
-  buildArrowRow,
+  buildArrowLineRow,
   buildContourPoints,
   buildDeformedLine,
   buildFatLineSelection,
   buildForceFlag,
   buildLabel,
   buildMemberMesh,
-  buildNodalArrow,
+  buildNodalArrowLine,
   buildPlateMesh,
   buildSupportAxesTriad,
   buildSupportGroup,
@@ -452,6 +453,17 @@ export const viewportCommands = {
     return activeViewportCommands?.loadDiagnostics?.() ?? null
   },
   /**
+   * 连接三维显示的只读诊断快照（P313 真机验收用）。
+   *
+   * 返回每条连接的折线点数：普通直线是 2 点，带弹簧标记的中段是几十点。
+   * 验收据此证明画布上真的画了弹簧，而不是只读 store 的 links 数组。
+   *
+   * @returns {{count:number, objectCount:number, springSegments:number, minPoints:number}|null}
+   */
+  linkDiagnostics() {
+    return activeViewportCommands?.linkDiagnostics?.() ?? null
+  },
+  /**
    * 「还原视图」（P304，视图页大按钮 / F4）：清附加显示并 fit all。
    *
    * @returns {{changed:boolean, fitted:boolean}} 未挂载视口时 `{changed:false, fitted:false}`
@@ -489,7 +501,7 @@ export const viewportCommands = {
  * 填充注册表；返回的函数只清**自己填的**那一份（面板重挂时新旧实例交替，
  * 旧实例的卸载不能把新实例的命令抹掉）。
  *
- * @param {{preset: Function, fit: Function, cycleWorkplane: Function, workplaneLabel: Function, prompt: object, toast: (message: string, tone?: 'info'|'warn'|'error') => boolean, surfaceDiagnostics?: () => object|null, viewportDiagnostics?: () => object|null, solidDiagnostics?: () => object|null}} commands
+ * @param {{preset: Function, fit: Function, cycleWorkplane: Function, workplaneLabel: Function, prompt: object, toast: (message: string, tone?: 'info'|'warn'|'error') => boolean, surfaceDiagnostics?: () => object|null, viewportDiagnostics?: () => object|null, solidDiagnostics?: () => object|null, loadDiagnostics?: () => object|null, linkDiagnostics?: () => object|null}} commands
  * @returns {() => void}
  */
 function setViewportCommands(commands) {
@@ -1150,9 +1162,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       directions: { gravity: 0, global: 0, local: 0, unknown: 0 },
       expandedEntries: 0,
       labels: 0,
+      // P313：荷载箭头一律线段（不再是实体 Mesh），验收据此区分新旧实现。
+      arrowStyle: 'line',
       notes: [],
     })
     let loadStats = emptyLoadStats()
+    /**
+     * 荷载箭头色标的当前数据（P313）：`null` = 没有画任何荷载箭头。
+     * `renderLegend` 只在原始模型视图且没有结果色标时用它。
+     */
+    let loadArrowLegend = null
     /**
      * 画布左下角的问题清单：只留**真实数据问题**（模型几何、荷载数据）。
      *
@@ -1640,8 +1659,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     // ── 包围盒 / 相机适配 ──────────────────────────────────
     const selectedMeshes = () => {
-      // 线框模式的批次对象没有单一 `memberId`，选中范围另由 `selectionBounds` 算。
-      if (store.displayMode !== 'solid') return []
+      // 线框 / 隐藏模式的批次对象没有单一 `memberId`，选中范围另由
+      // `selectionBounds` 算。
+      if (displayPath(store.displayMode) !== 'solid') return []
       const ids = selectedMemberSet()
       if (ids.size === 0) return []
       return pickables.filter((mesh) => ids.has(mesh.userData.memberId))
@@ -1702,7 +1722,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const selectionBounds = () => {
       const ids = selectedMemberSet()
       if (ids.size === 0 && selectedNodeIdList().length === 0) return null
-      if (store.displayMode === 'solid') {
+      if (displayPath(store.displayMode) === 'solid') {
         const meshes = selectedMeshes()
         if (meshes.length > 0) return boundsOf(meshes)
       }
@@ -1922,7 +1942,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         mesh.material = baseMaterialFor(mesh)
         // 应力视图的板云图是既有行为（实体框架路径）；线框框架路径下的
         // 填充面保持中性色，不拿构件利用率冒充面的应力。
-        if (store.displayMode === 'solid') paintCloud(mesh, visual.member.id)
+        if (displayPath(store.displayMode) === 'solid') paintCloud(mesh, visual.member.id)
         return mesh
       },
       markInactive: (mesh) => {
@@ -2030,7 +2050,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const geometry = store.geometry
       if (geometry === null || !store.showSupports) return
       const unit = Math.max(0.16, Math.min(1.2, extent * 0.05))
-      if (store.displayMode === 'wire') {
+      if (displayPath(store.displayMode) !== 'solid') {
         const built = buildWireSupports(
           geometry.restraints ?? [],
           coordsByNodeId,
@@ -2109,39 +2129,42 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         if (!valid) continue
         segments.push({ id: link.id, from: from.slice(0, 3), to: to.slice(0, 3) })
       }
-      linkSegments = segments
+      // P313：连接不再是一根直线，而是"两端直线 + 中间弹簧"。弹簧折线由
+      // `linkSpringPolyline` 纯函数给出（圈数/幅度/正交基可测），这里只把
+      // 折线拆成线段对，与选中/编组高亮一起写进同一个顶点色批次。
+      linkSegments = segments.map((segment) => ({
+        ...segment,
+        points: linkSpringPolyline(segment.from, segment.to),
+      }))
       if (segments.length === 0) return
-      const positions = new Float32Array(segments.length * 6)
-      const colors = new Float32Array(segments.length * 6)
+      const positions = []
+      const colors = []
       const linkColors =
         modelColoring === null ? null : modelColoring.linkColors
       // 选中 / 编组高亮的连接直接写进**同一个顶点色批次**：1px 的叠加线在
       // 同色深度的基础线上会被遮蔽（实测高亮层不可见），而基础批次一定渲染。
       // 连接数量级很小（几十条），每次选择变化重建一批是廉价的。
       const accent = new THREE.Color(0x4cc2ff).toArray()
-      for (const [index, segment] of segments.entries()) {
-        const offset = index * 6
-        positions[offset + 0] = segment.from[0]
-        positions[offset + 1] = segment.from[1]
-        positions[offset + 2] = segment.from[2]
-        positions[offset + 3] = segment.to[0]
-        positions[offset + 4] = segment.to[1]
-        positions[offset + 5] = segment.to[2]
+      for (const segment of linkSegments) {
+        const points = segment.points.length >= 2 ? segment.points : [segment.from, segment.to]
         const highlighted = highlightIds !== null && highlightIds.has(segment.id)
         const rgb = highlighted
           ? accent
           : linkColors !== null && linkColors.has(segment.id)
             ? linkColors.get(segment.id)
             : defaultLinkRgb
-        for (let end = 0; end < 2; end += 1) {
-          colors[offset + end * 3 + 0] = rgb[0]
-          colors[offset + end * 3 + 1] = rgb[1]
-          colors[offset + end * 3 + 2] = rgb[2]
+        for (let index = 0; index < points.length - 1; index += 1) {
+          const from = points[index]
+          const to = points[index + 1]
+          positions.push(from[0], from[1], from[2], to[0], to[1], to[2])
+          for (let end = 0; end < 2; end += 1) {
+            colors.push(rgb[0], rgb[1], rgb[2])
+          }
         }
       }
       const geometry = new THREE.BufferGeometry()
-      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
-      geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+      geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3))
+      geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(colors), 3))
       const object = new THREE.LineSegments(geometry, palette.linkBase)
       object.userData.links = true
       groups.links.add(object)
@@ -2244,7 +2267,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             continue
           }
           // 截面轮廓只在实体模式构造：点线模式一次也不该为 10 万构件算轮廓。
-          const solid = store.displayMode === 'solid' ? solidVisualFor(member, size) : null
+          const solid = displayPath(store.displayMode) === 'solid' ? solidVisualFor(member, size) : null
           if (solid !== null) {
             if (solid.taper) solidStats.taperMembers.add(member.id)
             if (solid.profileFallback) solidStats.fallbackProfiles += 1
@@ -2293,6 +2316,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const displayed = buildModelDisplay(
         {
           mode: store.displayMode,
+          showNodes: store.showNodes !== false,
           surfaceMode: store.surfaceDisplayMode,
           visuals,
           nodes: (geometry.nodes ?? []).filter(
@@ -2307,7 +2331,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           // 隐藏构件在这一层统一不建图元（含体块/面的多个视口对象），
           // 拾取、框选、包围盒因此都不会碰到它们。
           hiddenIds: hiddenMemberSet(),
-          cloud: store.displayMode === 'wire' ? cloudValues : null,
+          cloud: displayPath(store.displayMode) === 'wire' ? cloudValues : null,
           groupColors: modelColoring === null ? null : modelColoring.colors,
         },
         modelBuilders,
@@ -2327,11 +2351,21 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           groups.members.add(displayed.wire.nodes.object)
           framePickables.push(displayed.wire.nodes.object)
         }
+      } else if (displayed.path === 'hidden') {
+        // P313 框架「隐藏」：构件一条不建，但结点受「点显示」独立控制——
+        // 用户可以只留结点当参考点。结点仍进拾取。
+        if (displayed.wire.nodes !== null) {
+          groups.members.add(displayed.wire.nodes.object)
+          framePickables.push(displayed.wire.nodes.object)
+        }
       } else {
         for (const mesh of displayed.memberObjects) {
           groups.members.add(mesh)
           framePickables.push(mesh)
         }
+        // 实体模式下的结点（P313 点显示）：只显示、不进拾取（见 display.js
+        // 同一段注释：Points 的 raycast 阈值会抢构件命中）。
+        if (displayed.wire.nodes !== null) groups.members.add(displayed.wire.nodes.object)
       }
       // 面：线框轮廓 / 填充面（两种框架路径共用同一份装载逻辑）。
       if (displayed.wire.plates !== null) {
@@ -2377,27 +2411,27 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
       // 截面尺寸 / 板厚只在**实体模式**参与绘制：线框模式画的是端点与轮廓，
       // 报"按默认 300×500 显示"会让用户以为线框的粗细代表截面，反而误导。
-      if (store.displayMode === 'solid' && fallbackSections > 0) {
+      if (displayPath(store.displayMode) === 'solid' && fallbackSections > 0) {
         notes.model.push(
           `${fallbackSections} 根构件没有可用的截面尺寸（文档未载入），按默认 300×500 显示`,
         )
       }
-      if (store.displayMode === 'solid' && solidStats.unsupported.size > 0) {
+      if (displayPath(store.displayMode) === 'solid' && solidStats.unsupported.size > 0) {
         const names = [...solidStats.unsupported.keys()].join(' / ')
         const total = [...solidStats.unsupported.values()].reduce((sum, count) => sum + count, 0)
         notes.model.push(`${total} 根构件的截面形状（${names}）暂无三维轮廓，按外接矩形显示`)
       }
-      if (store.displayMode === 'solid' && solidStats.invalidProfiles > 0) {
+      if (displayPath(store.displayMode) === 'solid' && solidStats.invalidProfiles > 0) {
         notes.model.push(
           `${solidStats.invalidProfiles} 根构件的截面参数不完整或非法，按外接矩形显示`,
         )
       }
-      if (store.displayMode === 'solid' && solidStats.taperMembers.size > 0) {
+      if (displayPath(store.displayMode) === 'solid' && solidStats.taperMembers.size > 0) {
         notes.model.push(
           `${solidStats.taperMembers.size} 根变截面构件按派生分段常截面显示（每段取段中点截面；连续渐变未细分）`,
         )
       }
-      if (store.displayMode === 'solid' && fallbackThickness > 0) {
+      if (displayPath(store.displayMode) === 'solid' && fallbackThickness > 0) {
         notes.model.push(G.fallbackThicknessNote(fallbackThickness))
       }
       if (invalidMembers > 0) {
@@ -2653,6 +2687,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       notes.loads = []
       loadEntries = []
       loadStats = emptyLoadStats()
+      loadArrowLegend = null
 
       /**
        * 当前的荷载显示过滤（P304）：点 / 框架 / 面三个独立开关 + 方向。
@@ -2787,7 +2822,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
                   (size.h / 2)
               tip = G.sub(point, G.mul(direction, tipOffset))
             }
-            const arrow = buildNodalArrow(tip, direction, length, palette.loadNodal, palette)
+            // P313：荷载箭头改线段，并按**该荷载数值**在本类最大值里的比例
+            // 取色（色阶与应力云图同一套 `colorScale`）。
+            const arrowColor = G.colorScale(magnitude * Math.abs(scale), 0, maxima.nodal)
+            const arrow = buildNodalArrowLine(tip, direction, length, arrowColor, palette)
             if (arrow !== null) {
               loadStats.drawn.point += 1
               groups.loads.add(arrow)
@@ -2847,7 +2885,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             tipOffset,
           })
           loadStats.drawn.frame += 1
-          groups.loads.add(buildArrowRow(arrows, palette.loadLine, palette))
+          const lineArrow = buildArrowLineRow(
+            arrows,
+            G.colorScale(magnitude, 0, maxima.line),
+            palette,
+          )
+          if (lineArrow !== null) groups.loads.add(lineArrow)
           const label = L.loadLabel(load, scale)
           if (label !== null && arrows.length > 0) {
             const middle = arrows[Math.floor(arrows.length / 2)]
@@ -2895,7 +2938,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             thickness,
           })
           loadStats.drawn.surface += 1
-          groups.loads.add(buildArrowRow(arrows, palette.loadSurface, palette))
+          const surfaceArrow = buildArrowLineRow(
+            arrows,
+            G.colorScale(magnitude, 0, maxima.surface),
+            palette,
+          )
+          if (surfaceArrow !== null) groups.loads.add(surfaceArrow)
           const label = L.loadLabel(load, scale)
           if (label !== null) {
             const centroid = G.quadPoint(corners, 0.5, 0.5)
@@ -2910,10 +2958,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 也不画，避免"只看局部轴荷载"时混进一组向下箭头。
       const gravityDirectionAllowed =
         filters.direction === 'all' || filters.direction === 'gravity'
+      let gravityMax = 0
       if (filters.frame && store.showGravity && gravityDirectionAllowed) {
         const selfWeight = L.selfWeightEntries(store.document, loadCaseName, documentMembers)
         if (selfWeight.multiplier > 0) {
           const maxWeight = Math.max(...selfWeight.entries.map((item) => item.weight), 0)
+          gravityMax = maxWeight
           for (const item of selfWeight.entries) {
             const member = memberById.get(item.memberId)
             if (member === undefined || !(maxWeight > 0)) continue
@@ -2925,13 +2975,32 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             const arrow = G.forceArrow({ point: tip, dir: [0, 0, -1], length })
             if (arrow === null) continue
             loadStats.drawn.gravity += 1
-            groups.loads.add(buildNodalArrow(tip, [0, 0, -1], length, palette.loadGravity, palette))
+            const gravityArrow = buildNodalArrowLine(
+              tip,
+              [0, 0, -1],
+              length,
+              G.colorScale(item.weight, 0, maxWeight),
+              palette,
+            )
+            if (gravityArrow !== null) groups.loads.add(gravityArrow)
           }
           if (selfWeight.entries.some((item) => !item.densityKnown)) {
             notes.loads.push('自重箭头按体积相对长度（材料未给密度，不能读成牛顿值）')
           }
         } else if (selfWeight.error === null) {
           notes.loads.push('当前工况没有自重系数（selfWeightMultiplier），未绘制自重箭头')
+        }
+      }
+      // 荷载色标数据（P313）：只有真的画出箭头才给，避免空图上一根假色条。
+      const drawnTotal =
+        loadStats.drawn.point +
+        loadStats.drawn.frame +
+        loadStats.drawn.surface +
+        loadStats.drawn.gravity
+      if (drawnTotal > 0) {
+        loadArrowLegend = {
+          maxima: { ...maxima },
+          gravityMax,
         }
       }
       // 诊断收尾：标签数与提示快照（验收读，不改任何显示状态）。
@@ -3033,7 +3102,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 线框模式把全部曲线压进**一个可复用的** LineSegments（见 reusableResult）：
       // 10 万根构件逐根建 Line 是 10 万次 draw call，切换视图重建整批几何又
       // 让"4 构件 200 ms"这种事发生。这里只收集数组，上传由 rebuildResults 做。
-      const wire = store.displayMode === 'wire'
+      // 隐藏框架仍按线框口径画结果层（没有实体网格可复用）；结果图层是否
+      // 可见由结果视图决定，框架「隐藏」只作用于基础模型。
+      const wire = displayPath(store.displayMode) !== 'solid'
       /** 线框模式的扁平顶点数据（线段：每段 2 个顶点）。 */
       const wirePositions = []
       const wireColors = []
@@ -3496,7 +3567,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           byMember.set(item.member, item)
         }
       }
-      const wire = store.displayMode === 'wire'
+      const wire = displayPath(store.displayMode) !== 'solid'
       const positions = []
       const colors = []
       let drawn = 0
@@ -3629,7 +3700,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 构件的旗面压进一个非索引 Mesh（1 个 draw call），曲线仍单独进曲线批次。
       // 点线模式的填充材质更淡、polygonOffset + depthWrite:false，线框骨架
       // 不会被盖住（见 scene.js 的 `wireFlag` 与 result-reuse.js 的 `createMesh`）。
-      const wire = store.displayMode === 'wire'
+      const wire = displayPath(store.displayMode) !== 'solid'
       const curves = []
       /** 点线模式的填充带：每根构件 6×(n−1) 个非索引顶点。 */
       const fillPositions = []
@@ -3912,7 +3983,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
 
       // 线框模式：所有结果图元写进同一对可复用对象；实体模式仍逐构件建。
-      if (store.displayMode === 'wire') reusableResult.apply(wireFrame ?? {})
+      if (displayPath(store.displayMode) !== 'solid') reusableResult.apply(wireFrame ?? {})
       else reusableResult.hide()
 
       // 结果层画完后才知道框架应力是否有图（`frameStressLegend`），这里再应用
@@ -4032,7 +4103,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 再按当前显示模式重建——取消选中/切模式都不该留下上一层的发光线。
       selectionGlowLayer.clear()
       clearGroup(groups.selection)
-      if (store.displayMode === 'wire') {
+      if (displayPath(store.displayMode) !== 'solid') {
         updateWireSelection()
         // 连接高亮写回连接批次（顶点色）；节点成员另画点标记（选择层）。
         rebuildLinks(highlightedLinkIds())
@@ -4256,6 +4327,36 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           ticks: frameStressLegendTicks(range, component),
           gradient: legendGradientCss(range),
           note: range.degenerate ? t('struct.viewport.frameStress.degenerate') : '',
+        })
+      } else if (store.resultView === 'none' && loadArrowLegend !== null && store.showLoads) {
+        // P313：荷载箭头按量值着色，右缘同时给色条。三类量纲不同（N / N/m /
+        // N/m²），不能共用绝对刻度；色条刻度是**各类分别归一后的相对量值**
+        // （1.0 = 本类最大值），脚注写出各类最大值的工程单位读数。
+        const maxima = loadArrowLegend.maxima
+        const parts = []
+        if (maxima.nodal > 0) {
+          parts.push(t('struct.viewport.loadLegend.point', {
+            value: L.formatMagnitude(maxima.nodal, 'N'),
+          }))
+        }
+        if (maxima.line > 0) {
+          parts.push(t('struct.viewport.loadLegend.line', {
+            value: L.formatMagnitude(maxima.line, 'N/m'),
+          }))
+        }
+        if (maxima.surface > 0) {
+          parts.push(t('struct.viewport.loadLegend.surface', {
+            value: L.formatMagnitude(maxima.surface, 'N/m²'),
+          }))
+        }
+        if (loadArrowLegend.gravityMax > 0) {
+          parts.push(t('struct.viewport.loadLegend.gravity'))
+        }
+        paintColorbar({
+          title: t('struct.viewport.loadLegend.title'),
+          ticks: ['1.0', '0.5', '0'],
+          gradient: legendGradientCss({ min: 0, max: 1 }),
+          note: parts.join(' · '),
         })
       } else {
         colorbar.style.display = 'none'
@@ -4598,7 +4699,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1
       pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
       raycaster.setFromCamera(pointer, camera)
-      if (store.displayMode === 'wire') {
+      if (displayPath(store.displayMode) !== 'solid') {
         const picked = pickWire()
         // 轮廓/构件都没命中时再试填充面：板内部没有线，只能靠面本身。
         return picked !== null ? picked : pickFilledSurface()
@@ -7382,6 +7483,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const gravityToggle = store.showGravity !== last.showGravity
       const ghostToggle = store.showUndeformed !== last.showUndeformed
       const modeChanged = store.displayMode !== last.displayMode
+      const nodesToggle = (store.showNodes !== false) !== last.showNodes
       // 面显示模式（P157）：纯视图状态，只重画面层，不重建框架、不重新求解。
       const surfaceModeChanged = store.surfaceDisplayMode !== last.surfaceDisplayMode
       const labelsToggle = store.showLabels !== last.showLabels
@@ -7405,6 +7507,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         selectionKey: selectionKeyOf(),
         showUndeformed: store.showUndeformed,
         displayMode: store.displayMode,
+        showNodes: store.showNodes !== false,
         showPointLoads: store.showPointLoads,
         showFrameLoads: store.showFrameLoads,
         showSurfaceLoads: store.showSurfaceLoads,
@@ -7436,7 +7539,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 实体模式的云图颜色烘焙在每块 Mesh 的顶点/材质里，只能重建模型；
       // 线框模式只重写构件批次的顶点色（见 repaintWireCloud）。
       const cloudNeedsModelRebuild =
-        (cloudChanged || needsCloudRepaint) && store.displayMode !== 'wire'
+        (cloudChanged || needsCloudRepaint) && displayPath(store.displayMode) === 'solid'
       //
       // 单个渲染器异常不许拖垮 store：`store.emit` 已经有 per-subscriber 的
       // try/catch，但异常一旦从 `sync` 里逃出去，本帧剩下的
@@ -7459,6 +7562,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           hiddenChanged ||
           cloudNeedsModelRebuild ||
           modeChanged ||
+          nodesToggle ||
           colorModeChanged ||
           colorViewChanged
         ) {
@@ -7499,7 +7603,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             // 重画位移后的填充面。
             if (hasDeformationOverlay() && !resultsRebuilt) rebuildResults()
           }
-          if ((cloudChanged || needsCloudRepaint) && store.displayMode === 'wire') {
+          if ((cloudChanged || needsCloudRepaint) && displayPath(store.displayMode) === 'wire') {
             repaintWireCloud()
           }
           if (
@@ -7703,6 +7807,22 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
+     * 连接显示的只读诊断快照（P313）。
+     *
+     * `springSegments` = 中间段点数 > 2 的连接条数（弹簧折线）；真实线段数
+     * 也按折线点数累计，避免"只读了 store 就说画了弹簧"。
+     */
+    const linkDiagnosticsSnapshot = () => ({
+      count: linkSegments.length,
+      objectCount: groups.links.children.length,
+      springSegments: linkSegments.filter((segment) => (segment.points?.length ?? 0) > 2).length,
+      minPoints: linkSegments.reduce(
+        (min, segment) => Math.min(min, segment.points?.length ?? 0),
+        Number.POSITIVE_INFINITY,
+      ),
+    })
+
+    /**
      * 荷载显示的只读诊断快照（P304 真机验收用）。
      *
      * 读的是 `rebuildLoads` 本轮算出来的统计（不是从 store 反推），
@@ -7729,6 +7849,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       directions: { ...loadStats.directions },
       expandedEntries: loadStats.expandedEntries,
       labels: loadStats.labels,
+      // P313：`line` = 荷载箭头是线段批次（性能验收）。`legend` 存在时画布
+      // 右缘有一条荷载量值色条（结果视图的色标优先，故只在原始视图显示）。
+      arrowStyle: loadStats.arrowStyle,
+      legend:
+        loadArrowLegend === null
+          ? null
+          : { maxima: { ...loadArrowLegend.maxima }, gravityMax: loadArrowLegend.gravityMax },
       objectCount: groups.loads.children.length,
       notes: [...loadStats.notes],
     })
@@ -7766,6 +7893,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       viewportDiagnostics: viewportDiagnosticsSnapshot,
       solidDiagnostics: solidDiagnosticsSnapshot,
       loadDiagnostics: loadDiagnosticsSnapshot,
+      linkDiagnostics: linkDiagnosticsSnapshot,
       resetView,
     })
 

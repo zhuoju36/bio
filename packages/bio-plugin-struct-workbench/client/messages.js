@@ -17,12 +17,12 @@ export const workbenchMessages = {
     // ── 功能区分组标题 ───────────────────────────────────────────────
     // 分组键是稳定 id（`group`），这里只提供显示文本；切语言由
     // `groupLabel: () => t(...)` 在渲染/refresh 时重新求值。
-    'workbench.define.material': '材料…',
-    'workbench.define.section': '截面…',
-    'workbench.define.frame-section': '框架截面…',
-    'workbench.define.surface-section': '面截面…',
-    'workbench.define.case': '工况…',
-    'workbench.define.combination': '组合…',
+    'workbench.define.material': '材料',
+    'workbench.define.section': '截面',
+    'workbench.define.frame-section': '框架截面',
+    'workbench.define.surface-section': '面截面',
+    'workbench.define.case': '工况',
+    'workbench.define.combination': '组合',
     'workbench.define.with-count': '{label}（{count}）',
     'workbench.model.grid': '轴网生成',
     // 荷载页的七条独立入口（同一对话框，类型锁定）。
@@ -88,7 +88,7 @@ export const workbenchMessages = {
     'workbench.group.section': '截面',
     'workbench.group.load-style': '荷载样式',
     'workbench.group.cases-combos': '工况与组合',
-    'workbench.group.generate': '生成',
+    'workbench.group.generate': '轴网',
     'workbench.group.apply': '施加',
     'workbench.group.nodal': '节点荷载',
     'workbench.group.frame': '框架荷载',
@@ -174,7 +174,7 @@ export const workbenchMessages = {
 
 
     // ── DXF 导入（P6.1，ADR-0031）─────────────────────────────────────
-    'workbench.file.importDxf': '导入 DXF…',
+    'workbench.file.importDxf': '导入 DXF',
     'workbench.file.action.importDxf': '导入 DXF',
     'workbench.dxf.title': '导入 DXF（线 → 框架 / 连接；区域 → 面）',
     'workbench.dxf.choose': '选择 .dxf 文件…',
@@ -247,7 +247,7 @@ export const workbenchMessages = {
     'workbench.dxf.import-success-status': '已导入 DXF：{frames} 根框架 / {links} 条连接 / {faces} 块面',
 
     // ── SAP2000 .s2k 导入（P7.17，ADR-0053）───────────────────────────
-    'workbench.file.importS2k': '导入 SAP2000 (.s2k)…',
+    'workbench.file.importS2k': '导入 SAP2000 (.s2k)',
     'workbench.file.action.importS2k': '导入 SAP2000',
     'workbench.s2k.title': '导入 SAP2000 (.s2k)',
     'workbench.s2k.choose': '选择 .s2k 文件…',
@@ -295,8 +295,8 @@ export const workbenchMessages = {
     'workbench.s2k.report.notes': '说明',
 
     // ── DXF 导出（P6.4，ADR-0037）─────────────────────────────────────
-    'workbench.file.exportDxf': '导出 DXF…',
-    'workbench.file.exportS2k': '导出 SAP2000…',
+    'workbench.file.exportDxf': '导出 DXF',
+    'workbench.file.exportS2k': '导出 SAP2000',
     'workbench.file.action.exportS2k': '导出 SAP2000',
     'workbench.file.action.exportDxf': '导出 DXF',
     'workbench.dxfExport.title': '导出 DXF（结构模型 → 二维图纸）',
@@ -357,11 +357,11 @@ export const workbenchMessages = {
     'workbench.s2kExport.exported': '已导出 {name}（{bytes} 字节）',
 
     // ── 文件页（11 条命令） ───────────────────────────────────────────
-    'workbench.file.open': '打开…',
+    'workbench.file.open': '打开',
     'workbench.file.save': '保存',
-    'workbench.file.saveAs': '另存为…',
-    'workbench.file.import': '导入…',
-    'workbench.file.importLibrary': '库导入…',
+    'workbench.file.saveAs': '另存为',
+    'workbench.file.import': '导入',
+    'workbench.file.importLibrary': '库导入',
     'workbench.file.exportResults': '结果 CSV',
     'workbench.file.exportModel': '模型 CSV',
 
@@ -369,16 +369,16 @@ export const workbenchMessages = {
     'workbench.analysis.solve': '求解',
     'workbench.analysis.solveCase': '运行选中工况',
     'workbench.analysis.solveStaged': '逐阶段求解',
-    'workbench.analysis.settings': '求解设置…',
+    'workbench.analysis.settings': '求解设置',
     'workbench.analysis.modelCheck': '模型检查',
     'workbench.analysis.balanceCheck': '平衡校核',
 
     // ── 定义页库入口 ──────────────────────────────────────────────────
-    'workbench.library.material': '材料库…',
-    'workbench.library.section': '截面库…',
+    'workbench.library.material': '材料库',
+    'workbench.library.section': '截面库',
 
     // ── 荷载命令（定义页：样式/生成组合；荷载页：删除） ─────────────
-    'workbench.load.style': '荷载样式…',
+    'workbench.load.style': '荷载样式',
     'workbench.load.generate': '生成组合',
     'workbench.load.remove': '删除荷载',
 
@@ -1010,7 +1010,7 @@ export const workbenchMessages = {
     'workbench.group.color.preset.purple': '紫',
     'workbench.group.color.preset.gray': '灰',
     'workbench.group.command-color': '编组颜色',
-    'workbench.group.command-batch-assign': '按组赋值…',
+    'workbench.group.command-batch-assign': '按组赋值',
     'workbench.group.batch-action': '按组赋值…',
     'workbench.group.batch-unavailable':
       '当前宿主没有提供按组赋值接口（缺 /api/struct/groups/batch-assign），无法批量赋值。',
@@ -1443,6 +1443,7 @@ export const workbenchMessages = {
     'workbench.case-tree.expand-node': '展开「{name}」的依赖',
     'workbench.case-tree.collapse-node': '折叠「{name}」的依赖',
     'workbench.case-tree.run': '运行此工况',
+    'workbench.case-tree.running': '运行中',
     'workbench.case-tree.run-hint': '运行这条工况，并把它的前置工况一起纳入（ADR-0024 §2）',
     'workbench.case-tree.no-run-handler': '没有收到「运行此工况」的处理方：请确认客户端插件已装配 analysis-commands。',
     'workbench.case-tree.delete-result': '删除结果',
@@ -1648,8 +1649,15 @@ export const workbenchMessages = {
     'workbench.case.series.trig': "简谐（a·sin(2πt/b + c)）",
     'workbench.case.series.table': "表格（时间-幅值点）",
     // ── 时程函数（SAP2000 风格）──────────────────────────────────
-    'workbench.define.time-function': '时程函数…',
-    'workbench.define.mass-source': '质量源…',
+    'workbench.define.time-function': '时程函数',
+    // P313：定义页独立「反应谱」分组。平台没有"命名谱库"这种定义；
+    // 谱点列 / 模态组合写在**反应谱工况**里，所以按钮打开工况对话框并把
+    // 类型预设为反应谱——真实入口，不伪造一个空的定义表。
+    'workbench.define.response-spectrum': '反应谱工况',
+    'workbench.group.response-spectrum': '反应谱',
+    'workbench.define.response-spectrum.hint':
+      '反应谱的谱点列 / 模态工况 / 组合方式在「反应谱工况」里定义（平台没有独立命名谱库）',
+    'workbench.define.mass-source': '质量源',
     'workbench.group.time-function': '时程函数',
     'workbench.group.mass-source': '质量源',
     'workbench.tree.time-functions': '时程函数',
@@ -2325,8 +2333,8 @@ export const workbenchMessages = {
     // 术语按 ADR-0028 / 提示词规范：结点 = node（派生有限元结点）、节点 = joint
     // （文档坐标簇）。这里对用户说的是"节点"（joint），与"拆开共享节点"一致。
     'workbench.transform.group': '变换',
-    'workbench.transform.move': '移动…',
-    'workbench.transform.rotate': '旋转…',
+    'workbench.transform.move': '移动',
+    'workbench.transform.rotate': '旋转',
     'workbench.transform.title': '移动 / 旋转选中对象',
     'workbench.transform.selection': '选中：{members} 个构件、{nodes} 个节点、{links} 条连接',
     'workbench.transform.tab.move': '移动',
@@ -2391,7 +2399,7 @@ export const workbenchMessages = {
     'workbench.transform.empty-selection': '当前没有选中可变换的对象：请先选构件 / 节点 / 连接。',
     'workbench.transform.no-anchor': '选中对象没有可用的几何，算不出"移动到点"的参考中心。',
     // ── 复制 / 阵列（P7.10，ADR-0048）──────────────────────────────
-    'workbench.clone.title-command': '复制…',
+    'workbench.clone.title-command': '复制',
     'workbench.clone.title': '复制选中对象',
     'workbench.clone.selection': '选中：{members} 个构件、{links} 条连接（节点随构件一起复制）',
     'workbench.clone.unit': '长度单位',
@@ -2427,7 +2435,7 @@ export const workbenchMessages = {
     'workbench.clone.dialog-unavailable': '当前宿主没有提供对话框能力（缺 api.openDialog）。',
     'workbench.clone.dialog-failed': '复制窗口打不开：{message}',
     'workbench.clone.document-failed': '读不到当前文档：{message}',
-    'workbench.mirror.title-command': '镜像复制…',
+    'workbench.mirror.title-command': '镜像复制',
     'workbench.mirror.title': '镜像复制选中对象',
     'workbench.mirror.selection': '选中：{members} 个构件、{links} 条连接（节点随构件一起复制）',
     'workbench.mirror.plane': '镜像平面',
@@ -2469,7 +2477,7 @@ export const workbenchMessages = {
     'workbench.mirror.dialog-unavailable': '当前宿主没有提供对话框能力（缺 api.openDialog）。',
     'workbench.mirror.dialog-failed': '镜像复制窗口打不开：{message}',
     'workbench.mirror.document-failed': '读不到当前文档：{message}',
-    'workbench.array.title-command': '阵列…',
+    'workbench.array.title-command': '阵列',
     'workbench.array.title': '阵列选中构件',
     'workbench.array.selection': '选中：{members} 个构件、{links} 条连接（阵列以构件为单位）',
     'workbench.array.kind': '阵列方式',
@@ -2534,19 +2542,19 @@ export const workbenchMessages = {
     'workbench.assign.group.links': '连接',
     'workbench.assign.group.surfaces': '面',
     'workbench.assign.group.solids': '体块',
-    'workbench.assign.command.node-axes': '局部轴…',
-    'workbench.assign.command.node-coordinates': '坐标…',
-    'workbench.assign.command.node-constraints': '约束…',
-    'workbench.assign.command.frame-section': '截面…',
-    'workbench.assign.command.material': '材料…',
-    'workbench.assign.command.releases': '释放…',
-    'workbench.assign.command.orientation': '局部轴…',
-    'workbench.assign.command.segments': '细分…',
-    'workbench.assign.command.taper': '变截面…',
-    'workbench.assign.command.link-stiffness': '刚度…',
-    'workbench.assign.command.surface-section': '截面…',
-    'workbench.assign.command.thickness': '厚度…',
-    'workbench.assign.command.surface-behavior': '行为…',
+    'workbench.assign.command.node-axes': '局部轴',
+    'workbench.assign.command.node-coordinates': '坐标',
+    'workbench.assign.command.node-constraints': '约束',
+    'workbench.assign.command.frame-section': '截面',
+    'workbench.assign.command.material': '材料',
+    'workbench.assign.command.releases': '释放',
+    'workbench.assign.command.orientation': '局部轴',
+    'workbench.assign.command.segments': '细分',
+    'workbench.assign.command.taper': '变截面',
+    'workbench.assign.command.link-stiffness': '刚度',
+    'workbench.assign.command.surface-section': '截面',
+    'workbench.assign.command.thickness': '厚度',
+    'workbench.assign.command.surface-behavior': '行为',
     'workbench.assign.command.solid-hint': '提示',
     'workbench.assign.kind.frame': '框架',
     'workbench.assign.kind.surface': '面',
@@ -2750,7 +2758,7 @@ export const workbenchMessages = {
   'en-US': {
 
     // ── DXF import (P6.1, ADR-0031) ───────────────────────────────────
-    'workbench.file.importDxf': 'Import DXF…', // needs-review
+    'workbench.file.importDxf': 'Import DXF', // needs-review
     'workbench.file.action.importDxf': 'Import DXF', // needs-review
     'workbench.dxf.title': 'Import DXF (lines → frames / links; regions → surfaces)', // needs-review
     'workbench.dxf.choose': 'Choose a .dxf file…', // needs-review
@@ -2823,7 +2831,7 @@ export const workbenchMessages = {
     'workbench.dxf.import-success-status': 'DXF imported: {frames} frames / {links} links / {faces} surfaces', // needs-review
 
     // ── SAP2000 .s2k import (P7.17, ADR-0053) ─────────────────────────
-    'workbench.file.importS2k': 'Import SAP2000 (.s2k)…', // needs-review
+    'workbench.file.importS2k': 'Import SAP2000 (.s2k)', // needs-review
     'workbench.file.action.importS2k': 'Import SAP2000', // needs-review
     'workbench.s2k.title': 'Import SAP2000 (.s2k)', // needs-review
     'workbench.s2k.choose': 'Choose a .s2k file…', // needs-review
@@ -2871,8 +2879,8 @@ export const workbenchMessages = {
     'workbench.s2k.report.notes': 'Notes', // needs-review
 
     // ── DXF export (P6.4, ADR-0037) ───────────────────────────────────
-    'workbench.file.exportDxf': 'Export DXF…', // needs-review
-    'workbench.file.exportS2k': 'Export SAP2000…', // needs-review
+    'workbench.file.exportDxf': 'Export DXF', // needs-review
+    'workbench.file.exportS2k': 'Export SAP2000', // needs-review
     'workbench.file.action.exportS2k': 'Export SAP2000', // needs-review
     'workbench.file.action.exportDxf': 'Export DXF', // needs-review
     'workbench.dxfExport.title': 'Export DXF (structural model → 2D drawing)', // needs-review
@@ -2934,12 +2942,12 @@ export const workbenchMessages = {
     'workbench.s2kExport.warnings': '; {count} warnings', // needs-review
     'workbench.s2kExport.exported': 'Exported {name} ({bytes} bytes)', // needs-review
 
-    'workbench.define.material': 'Materials…', // needs-review
-    'workbench.define.section': 'Sections…', // needs-review
-    'workbench.define.frame-section': 'Frame sections…', // needs-review
-    'workbench.define.surface-section': 'Surface sections…', // needs-review
-    'workbench.define.case': 'Load cases…', // needs-review
-    'workbench.define.combination': 'Load combinations…', // needs-review
+    'workbench.define.material': 'Materials', // needs-review
+    'workbench.define.section': 'Sections', // needs-review
+    'workbench.define.frame-section': 'Frame sections', // needs-review
+    'workbench.define.surface-section': 'Surface sections', // needs-review
+    'workbench.define.case': 'Load cases', // needs-review
+    'workbench.define.combination': 'Load combinations', // needs-review
     'workbench.define.with-count': '{label} ({count})', // needs-review
     'workbench.model.grid': 'Grid generation', // needs-review
     'workbench.load.apply': 'Apply loads', // needs-review
@@ -3002,7 +3010,7 @@ export const workbenchMessages = {
     'workbench.group.section': 'Sections', // needs-review
     'workbench.group.load-style': 'Load styles', // needs-review
     'workbench.group.cases-combos': 'Cases & Combinations', // needs-review
-    'workbench.group.generate': 'Generate', // needs-review
+    'workbench.group.generate': 'Grid', // needs-review
     'workbench.group.apply': 'Apply', // needs-review
     'workbench.group.nodal': 'Nodal loads', // needs-review
     'workbench.group.frame': 'Frame loads', // needs-review
@@ -3073,11 +3081,11 @@ export const workbenchMessages = {
     'workbench.lock.auto-lock-failed': 'Solve complete, but automatic locking failed: {message} (the model is currently unlocked; retry manually).', // needs-review
     'workbench.lock.results-cleared-unlock-failed': 'Results were cleared, but unlocking failed: {message} (the server is still locked; retry unlocking).', // needs-review
 
-    'workbench.file.open': 'Open…', // needs-review
+    'workbench.file.open': 'Open', // needs-review
     'workbench.file.save': 'Save', // needs-review
-    'workbench.file.saveAs': 'Save as…', // needs-review
-    'workbench.file.import': 'Import…', // needs-review
-    'workbench.file.importLibrary': 'Import from library…', // needs-review
+    'workbench.file.saveAs': 'Save as', // needs-review
+    'workbench.file.import': 'Import', // needs-review
+    'workbench.file.importLibrary': 'Import from library', // needs-review
     'workbench.file.exportResults': 'Results CSV', // needs-review
     'workbench.file.exportModel': 'Model CSV', // needs-review
 
@@ -3088,8 +3096,8 @@ export const workbenchMessages = {
     'workbench.analysis.modelCheck': 'Model check', // needs-review
     'workbench.analysis.balanceCheck': 'Balance check', // needs-review
 
-    'workbench.library.material': 'Material library…', // needs-review
-    'workbench.library.section': 'Section library…', // needs-review
+    'workbench.library.material': 'Material library', // needs-review
+    'workbench.library.section': 'Section library', // needs-review
 
     'workbench.load.style': 'Load pattern…', // needs-review
     'workbench.load.generate': 'Generate combinations', // needs-review
@@ -4126,6 +4134,7 @@ export const workbenchMessages = {
     'workbench.case-tree.expand-node': 'Expand dependencies of {name}', // needs-review
     'workbench.case-tree.collapse-node': 'Collapse dependencies of {name}', // needs-review
     'workbench.case-tree.run': 'Run this case', // needs-review
+    'workbench.case-tree.running': 'Running', // needs-review
     'workbench.case-tree.run-hint': 'Run this case together with its prerequisite cases (ADR-0024 §2)', // needs-review
     'workbench.case-tree.no-run-handler': 'No handler for "Run this case": make sure the analysis-commands client plugin is assembled.', // needs-review
     'workbench.case-tree.delete-result': 'Delete result', // needs-review
@@ -4326,8 +4335,12 @@ export const workbenchMessages = {
     'workbench.case.series.trig': "Harmonic (a·sin(2πt/b + c))", // needs-review
     'workbench.case.series.table': "Table (time–amplitude points)", // needs-review
     // ── Time functions (SAP2000 style) ──────────────────────────
-    'workbench.define.time-function': 'Time functions…',
-    'workbench.define.mass-source': 'Mass sources…',
+    'workbench.define.time-function': 'Time functions',
+    'workbench.define.mass-source': 'Mass sources',
+    'workbench.define.response-spectrum': 'Response-spectrum case', // needs-review
+    'workbench.group.response-spectrum': 'Response spectrum', // needs-review
+    'workbench.define.response-spectrum.hint':
+      'Spectrum points / modal case / combination are defined in a response-spectrum load case (the platform has no separate named spectrum library).', // needs-review
     'workbench.group.time-function': 'Time functions',
     'workbench.group.mass-source': 'Mass sources',
     'workbench.tree.time-functions': 'Time functions',
@@ -5002,8 +5015,8 @@ export const workbenchMessages = {
 
     // 3D transform (P7.9): move / rotate the selection (numeric panel).
     'workbench.transform.group': 'Transform', // needs-review
-    'workbench.transform.move': 'Move…', // needs-review
-    'workbench.transform.rotate': 'Rotate…', // needs-review
+    'workbench.transform.move': 'Move', // needs-review
+    'workbench.transform.rotate': 'Rotate', // needs-review
     'workbench.transform.title': 'Move / rotate selection', // needs-review
     'workbench.transform.selection': 'Selected: {members} members, {nodes} nodes, {links} links', // needs-review
     'workbench.transform.tab.move': 'Move', // needs-review
@@ -5068,7 +5081,7 @@ export const workbenchMessages = {
     'workbench.transform.empty-selection': 'Nothing selected to transform: select members / nodes / links first.', // needs-review
     'workbench.transform.no-anchor': 'The selection has no usable geometry, so the "move to point" center cannot be computed.', // needs-review
     // ── Copy / array (P7.10, ADR-0048) ─────────────────────────────
-    'workbench.clone.title-command': 'Copy…', // needs-review
+    'workbench.clone.title-command': 'Copy', // needs-review
     'workbench.clone.title': 'Copy selected objects', // needs-review
     'workbench.clone.selection': 'Selected: {members} members, {links} links (nodes are copied with their members)', // needs-review
     'workbench.clone.unit': 'Length unit', // needs-review
@@ -5145,7 +5158,7 @@ export const workbenchMessages = {
     'workbench.mirror.dialog-unavailable': 'This host provides no dialog capability (api.openDialog missing).', // needs-review
     'workbench.mirror.dialog-failed': 'Cannot open the mirror-copy dialog: {message}', // needs-review
     'workbench.mirror.document-failed': 'Cannot read the current document: {message}', // needs-review
-    'workbench.array.title-command': 'Array…', // needs-review
+    'workbench.array.title-command': 'Array', // needs-review
     'workbench.array.title': 'Array selected members', // needs-review
     'workbench.array.selection': 'Selected: {members} members, {links} links (arrays operate on members)', // needs-review
     'workbench.array.kind': 'Array type', // needs-review
@@ -5211,18 +5224,18 @@ export const workbenchMessages = {
     'workbench.assign.group.links': 'Links', // needs-review
     'workbench.assign.group.surfaces': 'Areas', // needs-review
     'workbench.assign.group.solids': 'Solids', // needs-review
-    'workbench.assign.command.node-axes': 'Local axes…', // needs-review
-    'workbench.assign.command.node-coordinates': 'Coordinates…', // needs-review
+    'workbench.assign.command.node-axes': 'Local axes', // needs-review
+    'workbench.assign.command.node-coordinates': 'Coordinates', // needs-review
     'workbench.assign.command.node-constraints': 'Restraints…', // needs-review
-    'workbench.assign.command.frame-section': 'Section…', // needs-review
-    'workbench.assign.command.material': 'Material…', // needs-review
-    'workbench.assign.command.releases': 'Releases…', // needs-review
-    'workbench.assign.command.orientation': 'Local axes…', // needs-review
-    'workbench.assign.command.segments': 'Segments…', // needs-review
+    'workbench.assign.command.frame-section': 'Section', // needs-review
+    'workbench.assign.command.material': 'Material', // needs-review
+    'workbench.assign.command.releases': 'Releases', // needs-review
+    'workbench.assign.command.orientation': 'Local axes', // needs-review
+    'workbench.assign.command.segments': 'Segments', // needs-review
     'workbench.assign.command.taper': 'Variable section…', // needs-review
-    'workbench.assign.command.link-stiffness': 'Stiffness…', // needs-review
+    'workbench.assign.command.link-stiffness': 'Stiffness', // needs-review
     'workbench.assign.command.surface-section': 'Area section…', // needs-review
-    'workbench.assign.command.thickness': 'Thickness…', // needs-review
+    'workbench.assign.command.thickness': 'Thickness', // needs-review
     'workbench.assign.command.surface-behavior': 'Area behaviour…', // needs-review
     'workbench.assign.command.solid-hint': 'Element / analysis note', // needs-review
     'workbench.assign.kind.frame': 'frames', // needs-review

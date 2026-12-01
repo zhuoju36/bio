@@ -1021,8 +1021,9 @@ test('功能区：off() 从 DOM 移除命令，重复注销无副作用，旧按
 
 test('功能区：平台默认选项卡顺序 —— 指定（assign）在定义与荷载之间', () => {
   // `docs/ribbon-assign-tab.md` §1：文件 → 建模 → 定义 → **指定** → 荷载 →
-  // 分析 → 结果 → 视图 → 工具。顺序是产品约定（Define → Assign → Loads），
-  // 不只是"存在"：用户按定义 → 指定 → 荷载的动线找命令。
+  // 分析 → 结果 → 视图。顺序是产品约定（Define → Assign → Loads），不只是
+  // "存在"：用户按定义 → 指定 → 荷载的动线找命令。
+  // P313：平台不再有「工具」页签。
   const ids = PLATFORM_RIBBON_TABS.map((tab) => tab.id)
   assert.deepEqual(ids, [
     'file',
@@ -1033,7 +1034,6 @@ test('功能区：平台默认选项卡顺序 —— 指定（assign）在定义
     'analysis',
     'result',
     'view',
-    'tools',
   ])
   const assign = PLATFORM_RIBBON_TABS.find((tab) => tab.id === 'assign')
   const title = typeof assign?.title === 'function' ? assign.title() : assign?.title
@@ -1042,7 +1042,7 @@ test('功能区：平台默认选项卡顺序 —— 指定（assign）在定义
 
 test('功能区：平台页签 order 是固定槽位，插件页签插进空隙', () => {
   // CAD 的「编辑」在 15、「曲线」85…「变换」90，平台槽位必须可预期，
-  // 否则插件页签会整体落到「工具」之后。
+  // 否则插件页签会整体落错位置。
   assert.deepEqual(
     PLATFORM_RIBBON_TABS.map((tab) => [tab.id, tab.order]),
     [
@@ -1054,7 +1054,6 @@ test('功能区：平台页签 order 是固定槽位，插件页签插进空隙'
       ['analysis', 60],
       ['result', 70],
       ['view', 80],
-      ['tools', 1000],
     ],
   )
 })

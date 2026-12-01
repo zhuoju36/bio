@@ -212,37 +212,6 @@ export const RIBBON_SKELETON_COMMANDS = [
 
   // ── 结果 ──────────────────────────────────────────────────
 
-  // ── 工具 ──────────────────────────────────────────────────
-  {
-    id: 'struct.tools.import-dxf',
-    title: () => t('demo.tools.import-dxf'),
-    tab: 'tools',
-    group: 'external',
-    groupLabel: () => t('demo.group.external'),
-    order: 10,
-    icon: ICONS.import,
-    planned: () => t('demo.planned.import-dxf'),
-  },
-  {
-    id: 'struct.tools.export',
-    title: () => t('demo.tools.export'),
-    tab: 'tools',
-    group: 'external',
-    groupLabel: () => t('demo.group.external'),
-    order: 11,
-    icon: ICONS.export,
-    planned: () => t('demo.planned.export'),
-  },
-  {
-    id: 'struct.tools.ai',
-    title: () => t('demo.tools.ai'),
-    tab: 'tools',
-    group: 'external',
-    groupLabel: () => t('demo.group.external'),
-    order: 21,
-    icon: ICONS.ai,
-    planned: () => t('demo.planned.ai'),
-  },
 ]
 
 /**

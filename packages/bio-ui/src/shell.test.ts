@@ -367,7 +367,7 @@ function createHarness(
  * 一条占位命令——这样测到的仍是平台选项卡集合本身，而不是装配顺序的副作用。
  */
 function seedPlatformTabs(shell: Shell): void {
-  const tabs = ['file', 'model', 'define', 'load', 'analysis', 'result', 'view', 'tools']
+  const tabs = ['file', 'model', 'define', 'load', 'analysis', 'result', 'view']
   for (const tab of tabs) {
     shell.registerRibbonCommand({
       id: `test.seed.${tab}`,
@@ -1876,7 +1876,7 @@ test('结构：功能区在通宽顶部槽位里，不在三栏工作行里', ()
   assert.equal(shell.ribbon.root, ribbon as unknown as HTMLElement)
   assert.deepEqual(
     byClass(ribbon, 'bio-shell-ribbon-tab').map((tab) => tab.textContent),
-    ['文件', '建模', '定义', '荷载', '分析', '结果', '视图', '工具'],
+    ['文件', '建模', '定义', '荷载', '分析', '结果', '视图'],
   )
 })
 
@@ -2131,10 +2131,10 @@ test('功能区：shell.registerRibbonCommand 注册的命令出现在对应分�
 test('功能区：shell.registerRibbonTab 增加插件选项卡；有命令才显示，注销后消失', () => {
   const { root, shell } = createHarness()
   const offTab = shell.registerRibbonTab({ id: 'cad.start', title: '开始', order: 50 })
-  // 还没有命令 → 不显示（空页签不渲染），只剩平台常驻的「工具」
+  // 还没有命令 → 不显示（空页签不渲染）；P313 删掉「工具」后平台没有常驻空页签。
   assert.deepEqual(
     byClass(root, 'bio-shell-ribbon-tab').map((tab) => tab.textContent),
-    ['工具'],
+    [],
   )
 
   let runs = 0
@@ -2149,8 +2149,8 @@ test('功能区：shell.registerRibbonTab 增加插件选项卡；有命令才�
   })
   assert.deepEqual(
     byClass(root, 'bio-shell-ribbon-tab').map((tab) => tab.textContent),
-    ['开始', '工具'],
-    'order 50 的 CAD 页签排在默认 order 100 之前',
+    ['开始'],
+    'CAD 页签有命令后显示',
   )
   assert.equal(shell.ribbon.activeTab, 'cad.start', '有内容的 CAD 页签自动激活')
   const button = byClass(root, 'bio-shell-ribbon-button').find(
@@ -2164,7 +2164,7 @@ test('功能区：shell.registerRibbonTab 增加插件选项卡；有命令才�
   offTab()
   assert.deepEqual(
     byClass(root, 'bio-shell-ribbon-tab').map((tab) => tab.textContent),
-    ['工具'],
+    [],
   )
 })
 
@@ -2225,16 +2225,16 @@ test('语言：切换到 en-US 后选项卡/栏位开关变英文，切回中文
   const { root, shell } = createHarness({ localeStore: localeStore() })
   seedPlatformTabs(shell)
   try {
-    assert.deepEqual(tabLabels(root), ['文件', '建模', '定义', '荷载', '分析', '结果', '视图', '工具'])
+    assert.deepEqual(tabLabels(root), ['文件', '建模', '定义', '荷载', '分析', '结果', '视图'])
 
     setLocale('en-US')
-    assert.deepEqual(tabLabels(root), ['File', 'Model', 'Define', 'Loads', 'Analysis', 'Results', 'View', 'Tools'])
+    assert.deepEqual(tabLabels(root), ['File', 'Model', 'Define', 'Loads', 'Analysis', 'Results', 'View'])
     const toggles = byClass(root, 'bio-status-toggle')
     assert.ok(toggles.some((button) => button.textContent === 'Left panel'), '状态栏的左栏开关也切英文')
     assert.ok(toggles.some((button) => button.textContent === 'Bottom panel'))
 
     setLocale('zh-CN')
-    assert.deepEqual(tabLabels(root), ['文件', '建模', '定义', '荷载', '分析', '结果', '视图', '工具'])
+    assert.deepEqual(tabLabels(root), ['文件', '建模', '定义', '荷载', '分析', '结果', '视图'])
     assert.ok(
       byClass(root, 'bio-status-toggle').some((button) => button.textContent === '左栏'),
       '切回中文后栏位开关恢复',
@@ -2330,7 +2330,7 @@ test('语言：设置里的「界面语言」下拉写入持久化并立即生�
 
     assert.equal(getLocale(), 'en-US')
     assert.equal(store.values.get(LOCALE_STORAGE_KEY), 'en-US', '切换写入 bio-ui.locale.v1')
-    assert.deepEqual(tabLabels(root), ['File', 'Model', 'Define', 'Loads', 'Analysis', 'Results', 'View', 'Tools'])
+    assert.deepEqual(tabLabels(root), ['File', 'Model', 'Define', 'Loads', 'Analysis', 'Results', 'View'])
   } finally {
     setLocale('zh-CN')
     shell.destroy()
@@ -2384,7 +2384,7 @@ test('语言：启动读持久化值（en-US）后首屏就是英文，且不覆
   seedPlatformTabs(shell)
   try {
     assert.equal(getLocale(), 'en-US')
-    assert.deepEqual(tabLabels(root), ['File', 'Model', 'Define', 'Loads', 'Analysis', 'Results', 'View', 'Tools'])
+    assert.deepEqual(tabLabels(root), ['File', 'Model', 'Define', 'Loads', 'Analysis', 'Results', 'View'])
     assert.equal(store.values.get(LOCALE_STORAGE_KEY), 'en-US')
   } finally {
     setLocale('zh-CN')
