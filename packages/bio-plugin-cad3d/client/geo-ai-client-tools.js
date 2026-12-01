@@ -222,6 +222,7 @@ import {
 } from './geo-sdf-model.js'
 import {
   buildExtractedPolySurfacePayload,
+  buildPolyEdgeSelectors,
   buildSplitPolySurfacePayload,
   checkPolySurfaceRebuild,
   splitFaceGroupsByEdges,
@@ -239,8 +240,10 @@ import {
   resolveNetworkSurfaceSpec,
   resolveTrimCutterPolygons,
   surfaceEditReason,
+  surfaceBlendReason,
   surfaceHistoryReason,
   surfaceNetworkReason,
+  surfacePolyBlendReason,
   surfacePolyFilletReason,
   surfacePolyRebuildReason,
   surfacePolySurfaceReason,
@@ -2898,6 +2901,189 @@ async function filletPolysurfaceEdges(session, brepSession, getKernelState, args
   )
 }
 
+/** 解析 BlendEdge 的半径参数：常量 / 两端不同 / 变半径控制点三者恰好一组。 */
+function resolveBlendRadiusArgs(args) {
+  const hasRadius = typeof args.radius === 'number'
+  const hasTwo = typeof args.startRadius === 'number' || typeof args.endRadius === 'number'
+  const hasPoints = Array.isArray(args.radiusPoints) && args.radiusPoints.length > 0
+  if ((hasRadius ? 1 : 0) + (hasTwo ? 1 : 0) + (hasPoints ? 1 : 0) !== 1) {
+    return {
+      error:
+        '半径需要 radius（常量）、startRadius+endRadius（两端不同）或 radiusPoints（变半径）恰好一组。',
+    }
+  }
+  if (hasRadius) {
+    if (!Number.isFinite(args.radius) || args.radius <= 0) {
+      return { error: 'radius 必须是大于 0 的有限数（米）。' }
+    }
+    return { radius: args.radius }
+  }
+  if (hasTwo) {
+    if (
+      !Number.isFinite(args.startRadius) ||
+      args.startRadius <= 0 ||
+      !Number.isFinite(args.endRadius) ||
+      args.endRadius <= 0
+    ) {
+      return { error: 'startRadius/endRadius 必须是大于 0 的有限数（米）。' }
+    }
+    return {
+      radiusLaw: {
+        type: 'two-radii',
+        startRadius: args.startRadius,
+        endRadius: args.endRadius,
+      },
+    }
+  }
+  const points = []
+  for (let index = 0; index < args.radiusPoints.length; index += 1) {
+    const point = args.radiusPoints[index]
+    if (
+      !isRecord(point) ||
+      typeof point.t !== 'number' ||
+      !Number.isFinite(point.t) ||
+      point.t < 0 ||
+      point.t > 1 ||
+      typeof point.radius !== 'number' ||
+      !Number.isFinite(point.radius) ||
+      point.radius <= 0
+    ) {
+      return {
+        error: `radiusPoints[${index}] 必须是 {t ∈ [0,1], radius > 0}。`,
+      }
+    }
+    points.push({ t: point.t, radius: point.radius })
+  }
+  return { radiusLaw: { type: 'variable', points } }
+}
+
+async function blendPolysurfaceEdges(session, brepSession, getKernelState, args) {
+  const loaded = documentForTool(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const found = requirePolysurfaceObject(document, args.objectId, 'objectId')
+  if (found.error !== undefined) return fail(found.error)
+  const object = found.object
+  const edgeCount = Array.isArray(object.topology?.edges) ? object.topology.edges.length : 0
+  if (edgeCount === 0) {
+    return fail(`多重曲面 ${object.id} 没有边拓扑，无法边混接；请先 cad.rebuild_polysurface。`)
+  }
+  const edges = parseIndexList(args.edgeIndices, 'edgeIndices', '边号', edgeCount)
+  if (edges.error !== undefined) return fail(edges.error, edges.issues)
+  const continuity = args.continuity ?? 'G1'
+  if (continuity !== 'G1' && continuity !== 'G2') {
+    return fail('continuity 只支持 G1 / G2。', ['continuity：应为 G1/G2'])
+  }
+  const radiusArgs = resolveBlendRadiusArgs(args)
+  if (radiusArgs.error !== undefined) return fail(radiusArgs.error)
+  if (brepSession === null || typeof brepSession.blendEdges !== 'function') {
+    return fail('B-rep 会话尚未就绪：三维视口还在加载，请稍后重试。')
+  }
+  const capability = surfacePolyBlendReason(
+    surfaceSelectionState(document, [object.id]),
+    kernelStateOf(getKernelState),
+    nativeBrepStateOf(brepSession),
+  )
+  if (capability !== null) return fail(capability)
+
+  const selectorResult = buildPolyEdgeSelectors(object, edges.indices)
+  if (selectorResult.ok !== true) return fail(selectorResult.message)
+  const computed = await brepSession.blendEdges(object.brepBase64, {
+    edgeSelectors: selectorResult.selectors,
+    continuity,
+    ...(radiusArgs.radius === undefined ? {} : { radius: radiusArgs.radius }),
+    ...(radiusArgs.radiusLaw === undefined ? {} : { radiusLaw: radiusArgs.radiusLaw }),
+  })
+  if (computed?.ok !== true) return passthrough(computed ?? {})
+  const snapshot = computed.snapshot
+  const checked = checkPolySurfaceRebuild(object, snapshot)
+  if (checked.ok !== true) return fail(checked.message)
+  const rebuilt = await session.recapturePolySurface(object.id, snapshot)
+  if (rebuilt?.ok !== true) return passthrough(rebuilt ?? {})
+  const extra = {
+    objectId: object.id,
+    edgeCount: edges.indices.length,
+    continuity,
+    faceCount: checked.nextFaceCount,
+    area: checked.nextArea,
+    faceCountChanged: checked.faceCountChanged,
+    radiusMode: radiusArgs.radius !== undefined ? 'constant' : radiusArgs.radiusLaw.type,
+  }
+  if (Number.isFinite(snapshot.volume)) extra.volume = snapshot.volume
+  return ok(
+    changeValue(rebuilt.document, rebuilt.history, [object.id], {
+      id: object.id,
+      ...extra,
+    }),
+  )
+}
+
+async function blendPolysurfaceSurfaces(session, brepSession, getKernelState, args) {
+  const loaded = documentForTool(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const found = requirePolysurfaceObject(document, args.objectId, 'objectId')
+  if (found.error !== undefined) return fail(found.error)
+  const object = found.object
+  const edgeCount = Array.isArray(object.topology?.edges) ? object.topology.edges.length : 0
+  if (edgeCount === 0) {
+    return fail(`多重曲面 ${object.id} 没有边拓扑，无法面混接；请先 cad.rebuild_polysurface。`)
+  }
+  const edges = parseIndexList(args.edgeIndices, 'edgeIndices', '边号', edgeCount)
+  if (edges.error !== undefined) return fail(edges.error, edges.issues)
+  if (edges.indices.length !== 2) {
+    return fail('面混接需要恰好 2 条边（同一个自由边界环上的开放边界边）。')
+  }
+  const continuity = args.continuity ?? 'G0'
+  if (continuity !== 'G0' && continuity !== 'G1') {
+    return fail('continuity 只支持 G0 / G1；G2 面混接明确不支持。', ['continuity：应为 G0/G1'])
+  }
+  const output = args.output ?? 'shell'
+  if (output !== 'face' && output !== 'shell') {
+    return fail('output 只支持 face / shell。')
+  }
+  if (brepSession === null || typeof brepSession.blendSurfaces !== 'function') {
+    return fail('B-rep 会话尚未就绪：三维视口还在加载，请稍后重试。')
+  }
+  const capability = surfaceBlendReason(
+    surfaceSelectionState(document, [object.id]),
+    kernelStateOf(getKernelState),
+    nativeBrepStateOf(brepSession),
+  )
+  if (capability !== null) return fail(capability)
+
+  const selectorResult = buildPolyEdgeSelectors(object, edges.indices)
+  if (selectorResult.ok !== true) return fail(selectorResult.message)
+  const computed = await brepSession.blendSurfaces(object.brepBase64, {
+    edgeSelectors: selectorResult.selectors,
+    continuity,
+    output,
+  })
+  if (computed?.ok !== true) return passthrough(computed ?? {})
+  const snapshot = computed.snapshot
+  const checked = checkPolySurfaceRebuild(object, snapshot)
+  if (checked.ok !== true) return fail(checked.message)
+  const rebuilt = await session.recapturePolySurface(object.id, snapshot)
+  if (rebuilt?.ok !== true) return passthrough(rebuilt ?? {})
+  const extra = {
+    objectId: object.id,
+    edgeCount: 2,
+    continuity,
+    output,
+    faceCount: checked.nextFaceCount,
+    area: checked.nextArea,
+    faceCountChanged: checked.faceCountChanged,
+  }
+  if (Number.isFinite(snapshot.volume)) extra.volume = snapshot.volume
+  if (Number.isFinite(snapshot.g1Error)) extra.g1Error = snapshot.g1Error
+  return ok(
+    changeValue(rebuilt.document, rebuilt.history, [object.id], {
+      id: object.id,
+      ...extra,
+    }),
+  )
+}
+
 /* ── 多重曲面（读 / 捕获 / 提取面 / 炸开 / 分割 / 重建） ── */
 
 function getPolysurface(session, args) {
@@ -5354,6 +5540,70 @@ export function createCadClientTools(options = {}) {
       execute: (args) => filletPolysurfaceEdges(session, brepSession, getKernelState, args),
     }),
     /* ── 阶段 2：B-rep 编辑（P202） ── */
+    define({
+      name: 'cad.blend_polysurface_edges',
+      title: '多重曲面边混接（原生 BlendEdge）',
+      description:
+        '对 1 个多重曲面选中的边做边混接（BlendEdge）：continuity G1/G2 映射为原生 BRepFilletAPI_MakeFillet 的曲面内部连续性（G2 不承诺与支撑面曲率连续）；半径可用 radius（常量）、startRadius+endRadius（两端不同）或 radiusPoints（沿边变半径，{t∈[0,1], radius}，首末 t 必须 0/1）。原生预览成功后写回同一个对象（一条 undo），失败保留原对象。能力 brepBlend 未握手时返回原文原因。',
+      parameters: {
+        objectId: { type: 'string', required: true, description: '多重曲面 id（polysurface）' },
+        edgeIndices: {
+          type: 'array',
+          items: { type: 'number' },
+          required: true,
+          description: '要混接的边号数组（0 基，≥1 条）',
+        },
+        continuity: {
+          type: 'string',
+          enum: ['G1', 'G2'],
+          description: 'G1（缺省，相切）/ G2（fillet 曲面内部 C2）',
+        },
+        radius: { type: 'number', description: '常量半径（米，> 0）' },
+        startRadius: { type: 'number', description: '两端不同时的起点半径（米，> 0）' },
+        endRadius: { type: 'number', description: '两端不同时的终点半径（米，> 0）' },
+        radiusPoints: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              t: { type: 'number' },
+              radius: { type: 'number' },
+            },
+            required: ['t', 'radius'],
+          },
+          description: '沿边变半径控制点 [{t, radius}, …]（首 t=0、末 t=1）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => blendPolysurfaceEdges(session, brepSession, getKernelState, args),
+    }),
+    define({
+      name: 'cad.blend_polysurface_surfaces',
+      title: '多重曲面面混接（原生 Surface Blend）',
+      description:
+        '在同一个多重曲面的同一个自由边界环上选 2 条开放边界边，用原生 BRepOffsetAPI_MakeFilling 生成过渡面：continuity G0/G1（G2 明确不支持），output face（只有混接面）或 shell（缺省，与输入缝合；闭合时成为实体）。G1 实测法向角误差超阈值时 sidecar 明确失败，不把“接近”说成“相切”。写回同一个对象（一条 undo）。能力 surfaceBlend 未握手时返回原文原因。',
+      parameters: {
+        objectId: { type: 'string', required: true, description: '多重曲面 id（polysurface）' },
+        edgeIndices: {
+          type: 'array',
+          items: { type: 'number' },
+          required: true,
+          description: '恰好 2 条开放边界边的 0 基边号',
+        },
+        continuity: {
+          type: 'string',
+          enum: ['G0', 'G1'],
+          description: 'G0（只贴合）/ G1（与支撑面相切）',
+        },
+        output: {
+          type: 'string',
+          enum: ['face', 'shell'],
+          description: 'face 只返回混接面；shell（缺省）与输入缝合',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => blendPolysurfaceSurfaces(session, brepSession, getKernelState, args),
+    }),
     define({
       name: 'cad.fillet_body',
       title: '实体倒圆角',

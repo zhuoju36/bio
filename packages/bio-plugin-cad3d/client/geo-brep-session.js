@@ -54,6 +54,8 @@ export const GEO_BREP_ENDPOINTS = Object.freeze({
 export const GEO_BREP_NATIVE_ENDPOINTS = Object.freeze({
   status: '/api/native/brep/status',
   filletEdges: '/api/native/brep/fillet-edges',
+  blendEdges: '/api/native/brep/blend-edges',
+  blendSurfaces: '/api/native/brep/blend-surfaces',
 })
 
 /** 六种实体 B-rep 编辑（内核 `GeoBrepOp['kind']`；`apply` 只接受这些）。 */
@@ -1218,6 +1220,8 @@ export function createGeoBrepSession(options = {}) {
         ui.nativeStatus = {
           available: false,
           brepFillet: false,
+          brepBlend: false,
+          surfaceBlend: false,
           reason: `原生 B-rep 状态请求失败：${messageOf(error)}`,
         }
         ui.nativeError = ui.nativeStatus.reason
@@ -1236,7 +1240,13 @@ export function createGeoBrepSession(options = {}) {
           isRecord(body) && isRecord(body.error) && typeof body.error.message === 'string'
             ? body.error.message
             : `原生 B-rep 状态请求失败（HTTP ${String(response.status)}）。`
-        ui.nativeStatus = { available: false, brepFillet: false, reason }
+        ui.nativeStatus = {
+          available: false,
+          brepFillet: false,
+          brepBlend: false,
+          surfaceBlend: false,
+          reason,
+        }
         ui.nativeError = reason
         emit()
         return fail(reason, 'brep-native-unavailable')
@@ -1244,6 +1254,8 @@ export function createGeoBrepSession(options = {}) {
       const status = {
         available: body.available === true,
         brepFillet: body.brepFillet === true,
+        brepBlend: body.brepBlend === true,
+        surfaceBlend: body.surfaceBlend === true,
         meshToBrep: body.meshToBrep === true,
         ...(typeof body.reason === 'string' && body.reason !== ''
           ? { reason: body.reason }
@@ -1306,6 +1318,139 @@ export function createGeoBrepSession(options = {}) {
         ...(hasEdges ? { edgeIndices: [...request.edgeIndices] } : {}),
         ...(hasSelectors ? { edgeSelectors: request.edgeSelectors } : {}),
         radius: request.radius,
+        ...(request.deflection === undefined ? {} : { deflection: request.deflection }),
+      })
+      if (!response.ok) return rejectLocal(response)
+      const snapshot = response.payload?.snapshot
+      const normalized = normalizeSnapshotResponse(snapshot)
+      if (normalized.ok !== true) return rejectLocal(normalized)
+      return normalized
+    })
+  }
+
+  /**
+   * 原生边混接（P305 BlendEdge）：BRep 字节 + 边选择 + 连续/半径规律 → 新快照。
+   *
+   * 与 `filletEdges` 同一契约：服务端不写文档，返回的 `snapshot` 与
+   * `/api/solid/brep/snapshot` 同形，命令层拿到后自己 recapture（一条 undo）。
+   *
+   * @param {string} brepBase64
+   * @param {{edgeIndices?: number[], edgeSelectors?: {points:number[][], tolerance?:number}[],
+   *   continuity: 'G1'|'G2', radius?: number,
+   *   radiusLaw?: {type:'two-radii',startRadius:number,endRadius:number}
+   *     | {type:'variable',points:{t:number,radius:number}[]},
+   *   angularTolerance?: number, deflection?: number}} request
+   */
+  function blendEdges(brepBase64, request) {
+    return queue(async () => {
+      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (typeof brepBase64 !== 'string' || brepBase64 === '') {
+        return fail('边混接需要多重曲面的 brepBase64。', 'brep-invalid-parameter', {
+          field: 'brepBase64',
+        })
+      }
+      if (!isRecord(request)) {
+        return fail('边混接需要 {edgeSelectors, continuity, radius|radiusLaw}。', 'brep-invalid-parameter', {
+          field: 'request',
+        })
+      }
+      const hasEdges = Array.isArray(request.edgeIndices) && request.edgeIndices.length > 0
+      const hasSelectors =
+        Array.isArray(request.edgeSelectors) && request.edgeSelectors.length > 0
+      if (hasEdges === hasSelectors) {
+        return fail(
+          '边混接需要 edgeIndices 或 edgeSelectors（非空），二者恰好给一个。',
+          'brep-invalid-parameter',
+          { field: hasEdges ? 'edgeSelectors' : 'edgeIndices' },
+        )
+      }
+      if (request.continuity !== 'G1' && request.continuity !== 'G2') {
+        return fail('边混接连续性只支持 G1 / G2。', 'brep-invalid-parameter', {
+          field: 'continuity',
+        })
+      }
+      const hasRadius = typeof request.radius === 'number'
+      const hasLaw = isRecord(request.radiusLaw)
+      if (hasRadius === hasLaw) {
+        return fail('边混接的 radius 与 radiusLaw 必须恰好给一个。', 'brep-invalid-parameter', {
+          field: 'radius',
+        })
+      }
+      if (hasRadius && !(request.radius > 0)) {
+        return fail('边混接半径必须是正数（米）。', 'brep-invalid-parameter', { field: 'radius' })
+      }
+      const response = await requestJson(GEO_BREP_NATIVE_ENDPOINTS.blendEdges, {
+        bytesBase64: brepBase64,
+        ...(hasEdges ? { edgeIndices: [...request.edgeIndices] } : {}),
+        ...(hasSelectors ? { edgeSelectors: request.edgeSelectors } : {}),
+        continuity: request.continuity,
+        ...(hasRadius ? { radius: request.radius } : {}),
+        ...(hasLaw ? { radiusLaw: request.radiusLaw } : {}),
+        ...(request.angularTolerance === undefined
+          ? {}
+          : { angularTolerance: request.angularTolerance }),
+        ...(request.deflection === undefined ? {} : { deflection: request.deflection }),
+      })
+      if (!response.ok) return rejectLocal(response)
+      const snapshot = response.payload?.snapshot
+      const normalized = normalizeSnapshotResponse(snapshot)
+      if (normalized.ok !== true) return rejectLocal(normalized)
+      return normalized
+    })
+  }
+
+  /**
+   * 原生面混接（P305 Surface Blend）：两条开放边界边 + G0/G1 → 新快照。
+   *
+   * `output` 缺省 shell（与输入形状缝合）；`face` 只返回混接面。失败（G1 未达
+   * 相切阈值/G2/不在同一自由边界环）原文透出，命令层零写入。
+   *
+   * @param {string} brepBase64
+   * @param {{edgeIndices?: number[], edgeSelectors?: {points:number[][], tolerance?:number}[],
+   *   continuity: 'G0'|'G1', output?: 'face'|'shell', tolerance?: number,
+   *   deflection?: number}} request
+   */
+  function blendSurfaces(brepBase64, request) {
+    return queue(async () => {
+      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (typeof brepBase64 !== 'string' || brepBase64 === '') {
+        return fail('面混接需要多重曲面的 brepBase64。', 'brep-invalid-parameter', {
+          field: 'brepBase64',
+        })
+      }
+      if (!isRecord(request)) {
+        return fail('面混接需要 {edgeSelectors, continuity, output}。', 'brep-invalid-parameter', {
+          field: 'request',
+        })
+      }
+      const hasEdges = Array.isArray(request.edgeIndices) && request.edgeIndices.length === 2
+      const hasSelectors =
+        Array.isArray(request.edgeSelectors) && request.edgeSelectors.length === 2
+      if (hasEdges === hasSelectors) {
+        return fail(
+          '面混接需要恰好 2 条边：edgeIndices 或 edgeSelectors（各 2 个）二选一。',
+          'brep-invalid-parameter',
+          { field: hasEdges ? 'edgeSelectors' : 'edgeIndices' },
+        )
+      }
+      if (request.continuity !== 'G0' && request.continuity !== 'G1') {
+        return fail('面混接连续性只支持 G0 / G1（G2 明确不支持）。', 'brep-invalid-parameter', {
+          field: 'continuity',
+        })
+      }
+      const output = request.output ?? 'shell'
+      if (output !== 'face' && output !== 'shell') {
+        return fail('面混接输出只支持 face / shell。', 'brep-invalid-parameter', {
+          field: 'output',
+        })
+      }
+      const response = await requestJson(GEO_BREP_NATIVE_ENDPOINTS.blendSurfaces, {
+        bytesBase64: brepBase64,
+        ...(hasEdges ? { edgeIndices: [...request.edgeIndices] } : {}),
+        ...(hasSelectors ? { edgeSelectors: request.edgeSelectors } : {}),
+        continuity: request.continuity,
+        output,
+        ...(request.tolerance === undefined ? {} : { tolerance: request.tolerance }),
         ...(request.deflection === undefined ? {} : { deflection: request.deflection }),
       })
       if (!response.ok) return rejectLocal(response)
@@ -1596,6 +1741,8 @@ export function createGeoBrepSession(options = {}) {
     recaptureSnapshot,
     refreshNativeStatus,
     filletEdges,
+    blendEdges,
+    blendSurfaces,
     tessellate,
     dispose,
     clearAll,

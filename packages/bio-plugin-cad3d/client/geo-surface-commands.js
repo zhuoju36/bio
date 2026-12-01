@@ -344,6 +344,41 @@ export const SURFACE_POLY_FILLET_SELECTION = Object.freeze({
   }),
 })
 
+/** 边混接的选择计划（P305）：多重曲面的边，一条或多条。 */
+export const SURFACE_POLY_BLEND_SELECTION = Object.freeze({
+  label: '多重曲面边',
+  min: 1,
+  action: '混接',
+  subObjects: Object.freeze({
+    kinds: Object.freeze(['poly-edge']),
+    min: 1,
+    label: '多重曲面边',
+    action: '混接',
+    required: true,
+  }),
+})
+
+/**
+ * 面混接的选择计划（P305）：同一个自由边界环上的**两条**开放边界边。
+ *
+ * `min: 2` 让进入命令时就必须有两条边；动作层再判"恰好 2 条且同一个对象"，
+ * 多选/少选都明确拒绝（面混接面必须由一整圈边界围成）。
+ */
+export const SURFACE_POLY_BLEND_SURFACE_SELECTION = Object.freeze({
+  label: '多重曲面边界边',
+  min: 2,
+  max: 2,
+  action: '混接曲面',
+  subObjects: Object.freeze({
+    kinds: Object.freeze(['poly-edge']),
+    min: 2,
+    max: 2,
+    label: '多重曲面边界边',
+    action: '混接曲面',
+    required: true,
+  }),
+})
+
 /** 重建多重曲面的对象选择计划：≥1 个多重曲面。 */
 export const SURFACE_POLY_REBUILD_SELECTION = Object.freeze({
   label: '多重曲面',
@@ -461,6 +496,68 @@ export function surfacePolyFilletReason(geoState, kernelState, nativeState) {
     return (
       '边圆角（FilletEdge）需要原生 OCCT 能力 brepFillet（wasm 后端恒为 false，' +
       `只有 sidecar 握手声明 filletBrepEdges 才可用）；当前不可用：${detail}`
+    )
+  }
+  return null
+}
+
+/**
+ * 边混接为什么不可用（P305）；可用时返回 null。
+ *
+ * 与 `surfacePolyFilletReason` 同口径：文档可编辑 + 原生能力 `brepBlend`
+ * （握手 `blendBrepEdges`）。没查过原生状态时禁用并显示"正在读取…"。
+ */
+export function surfacePolyBlendReason(geoState, kernelState, nativeState) {
+  if (geoState?.busy === true) return '正在执行几何操作，请稍候。'
+  if (geoState?.loaded !== true) {
+    if (typeof geoState?.lastError === 'string' && geoState.lastError !== '') {
+      return geoState.lastError
+    }
+    return '几何文档尚未加载。'
+  }
+  const native = nativeState?.nativeStatus ?? nativeState ?? null
+  if (native === null || native === undefined) {
+    return '正在读取原生 B-rep 边混接能力（brepBlend；首次查询可能启动 sidecar）…'
+  }
+  if (native.available !== true || native.brepBlend !== true) {
+    const detail =
+      typeof native.reason === 'string' && native.reason.trim() !== ''
+        ? native.reason.trim()
+        : '原生 sidecar 不可用（原因未知）。'
+    return (
+      '边混接（BlendEdge）需要原生 OCCT 能力 brepBlend（wasm 后端恒为 false，' +
+      `只有 sidecar 握手声明 blendBrepEdges 才可用）；当前不可用：${detail}`
+    )
+  }
+  return null
+}
+
+/**
+ * 面混接为什么不可用（P305）；可用时返回 null。
+ *
+ * 原生能力项是 `surfaceBlend`（握手 `blendBrepSurfaces`）；选择是否恰好两条
+ * 同一个自由边界环的边由动作层判。
+ */
+export function surfaceBlendReason(geoState, kernelState, nativeState) {
+  if (geoState?.busy === true) return '正在执行几何操作，请稍候。'
+  if (geoState?.loaded !== true) {
+    if (typeof geoState?.lastError === 'string' && geoState.lastError !== '') {
+      return geoState.lastError
+    }
+    return '几何文档尚未加载。'
+  }
+  const native = nativeState?.nativeStatus ?? nativeState ?? null
+  if (native === null || native === undefined) {
+    return '正在读取原生曲面混接能力（surfaceBlend；首次查询可能启动 sidecar）…'
+  }
+  if (native.available !== true || native.surfaceBlend !== true) {
+    const detail =
+      typeof native.reason === 'string' && native.reason.trim() !== ''
+        ? native.reason.trim()
+        : '原生 sidecar 不可用（原因未知）。'
+    return (
+      '混接曲面（Surface Blend）需要原生 OCCT 能力 surfaceBlend（wasm 后端恒为 false，' +
+      `只有 sidecar 握手声明 blendBrepSurfaces 才可用）；当前不可用：${detail}`
     )
   }
   return null
@@ -1516,18 +1613,36 @@ export function createGeoSurfaceCommands({
           nativeBrepStateOf(),
         ) ?? '',
     },
-    blockedCommand(
-      SURFACE_BLEND_EDGE_COMMAND_ID,
-      '边混接…',
-      452.98,
-      'blend-edge',
-      surfaceNativeBrepBlockedReason(
-        'brepBlend',
-        '边混接（BlendEdge）',
-        '阻塞点：wasm 没有接线 BRepFilletAPI 的变半径/混合过渡；native 未绑定。',
+    {
+      ...command(
+        SURFACE_BLEND_EDGE_COMMAND_ID,
+        '边混接…',
+        452.98,
+        'blend-edge',
+        () =>
+          surfacePolyBlendReason(
+            getGeoState(),
+            getKernelState(),
+            nativeBrepStateOf(),
+          ),
+        () => actions.blendPolySurfaceEdges(),
+        'BlendEdge：选中多重曲面的边 → 连续性 G1/G2 + 常量/两端不同/沿边变半径 → ' +
+          '原生 BRepFilletAPI 预览并写回同一个对象；一条 undo，失败保留原对象',
       ),
-      'BlendEdge：能力表 brepBlend 为 native-only 且当前构建未绑定；不伪造结果',
-    ),
+      selection: SURFACE_POLY_BLEND_SELECTION,
+      enabled: () =>
+        surfacePolyBlendReason(
+          getGeoState(),
+          getKernelState(),
+          nativeBrepStateOf(),
+        ) === null,
+      disabledReason: () =>
+        surfacePolyBlendReason(
+          getGeoState(),
+          getKernelState(),
+          nativeBrepStateOf(),
+        ) ?? '',
+    },
     blockedCommand(
       SURFACE_UNTRI_M_FACE_COMMAND_ID,
       '反修剪面…',
@@ -1541,14 +1656,37 @@ export function createGeoSurfaceCommands({
       ),
       'Untrim（面级）：能力表 brepUntrim 为 native-only 且当前构建未绑定；曲面级恢复修剪请用「恢复修剪…」',
     ),
-    blockedCommand(
-      'cad3d.surface.blend',
-      '混接曲面…',
-      456,
-      'blend',
-      surfaceNativeBlockedReason('surfaceBlend', '混接曲面（BlendSrf）'),
-      'BlendSrf：能力表 surfaceBlend 为 native-only；wasm 未实现，本版本不伪造',
-    ),
+    {
+      ...command(
+        'cad3d.surface.blend',
+        '混接曲面…',
+        456,
+        'blend',
+        () =>
+          surfaceBlendReason(
+            getGeoState(),
+            getKernelState(),
+            nativeBrepStateOf(),
+          ),
+        () => actions.blendPolySurfaceSurfaces(),
+        'Surface Blend：选中同一个自由边界环上的两条开放边界边 → G0/G1 → ' +
+          '原生 BRepOffsetAPI_MakeFilling 生成过渡面（面/壳），写回同一个对象；' +
+          '一条 undo，G2 明确不支持，G1 未达相切阈值时如实失败',
+      ),
+      selection: SURFACE_POLY_BLEND_SURFACE_SELECTION,
+      enabled: () =>
+        surfaceBlendReason(
+          getGeoState(),
+          getKernelState(),
+          nativeBrepStateOf(),
+        ) === null,
+      disabledReason: () =>
+        surfaceBlendReason(
+          getGeoState(),
+          getKernelState(),
+          nativeBrepStateOf(),
+        ) ?? '',
+    },
     blockedCommand(
       'cad3d.surface.fillet-srf',
       '曲面圆角…',
