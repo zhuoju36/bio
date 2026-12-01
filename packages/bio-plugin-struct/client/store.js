@@ -562,6 +562,9 @@ export const store = {
     this.timeHistories = null
     this.modal = null
     this.buckling = null
+    // 换工作区时当前工况名属于上一份文档：不清掉会在新模型上留下一句
+    // "当前结果不在文档里"的假警告（新模型可能连工况都还没建）。
+    this.caseName = null
     this.modeOrder = 1
     this.resultStep = 1
     this.clearFrameStress()
@@ -667,6 +670,9 @@ export const store = {
         if (this.solution === null && snapshot !== null && typeof snapshot === 'object') {
           applySnapshotRun(snapshot.run)
         }
+        // 快照换了文档：上一份文档的当前工况若已不存在，清掉选择。
+        // 放在 applySnapshotRun 之后，让"快照自带结果"的工况名先进入候选集合。
+        this.reconcileCaseName()
       }
     } catch (error) {
       if (token !== this.documentToken || workspaceId !== this.workspaceId) return
@@ -727,6 +733,11 @@ export const store = {
       this.buckling = null
       this.resultStep = 1
       this.clearFrameStress()
+      // 文档已换、结果已清：当前工况若已不在新文档里，必须在重绘前清掉。
+      // 否则下一帧会把上一份文档的工况名当成"当前结果"去展开荷载，报出
+      // "当前结果不在 loadCases / loadCombinations 中"——AI 只加一个样式时
+      // 这就是一条与事实无关的警告。
+      this.reconcileCaseName()
       this.setStatus(
         hadResult
           ? '模型已修改：结果已失效，按 F5 重新求解'
@@ -908,6 +919,46 @@ export const store = {
     this.clearFrameStress()
     if (this.resultView === 'frameStress') void this.ensureFrameStress()
     this.emit()
+  },
+
+  /**
+   * 当前选中的工况/组合在**新文档**里是否仍然存在；不存在就清空选择。
+   *
+   * 为什么不能只在求解响应里校正：文档事件（AI 加一个荷载样式、改材料、
+   * 撤销）也会换文档并清掉结果，但 `caseName` 是视口的本地选择，没人负责
+   * 收回。留着它，`expandCaseLoads` 会把一个"上一份文档的工况名"报成
+   * "当前结果不在文档的 loadCases / loadCombinations 中"——用户刚让 AI 加了
+   * 一个样式，却看到一条像"结果坏了"的警告。
+   *
+   * 有效名字取三处并集：文档的工况/组合（用户可选的来源）、当前结果的
+   * `cases`（静力/组合结果）、时程历史键（时程工况不在 `cases` 里）。
+   *
+   * @returns {boolean} 是否真的清掉了选择（调用方负责 emit）
+   */
+  reconcileCaseName() {
+    const name = this.caseName
+    if (typeof name !== 'string' || name === '') return false
+    const document = this.document
+    if (document === null || typeof document !== 'object') return false
+    const names = new Set()
+    const collect = (list) => {
+      for (const item of Array.isArray(list) ? list : []) {
+        if (item !== null && typeof item === 'object' && typeof item.name === 'string') {
+          names.add(item.name)
+        }
+      }
+    }
+    collect(document.loadCases)
+    collect(document.loadCombinations)
+    collect(this.solution?.cases)
+    if (this.timeHistories !== null && typeof this.timeHistories === 'object') {
+      for (const key of Object.keys(this.timeHistories)) names.add(key)
+    }
+    if (names.has(name)) return false
+    this.caseName = null
+    this.resultStep = 1
+    this.clearFrameStress()
+    return true
   },
 
   /**

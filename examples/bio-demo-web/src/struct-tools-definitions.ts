@@ -888,12 +888,15 @@ function addLoadPatternTool(deps: StructDefinitionToolDeps): ToolDescriptor {
         canUndo: session.historyState().canUndo,
         resultStale: stale,
         fields: Object.keys(pattern),
-        note: mutationNote(
-          session,
-          `已新建荷载样式「${args.name}」（id ${value.patternId}）`,
-          recorded,
-          stale,
-        ),
+        note:
+          mutationNote(
+            session,
+            `已新建荷载样式「${args.name}」（id ${value.patternId}）`,
+            recorded,
+            stale,
+          ) +
+          '；只加样式不会产生可求解的工况：需要参与计算请接着调用 struct.add_load_case 建一条工况引用它',
+
       }
     },
   })

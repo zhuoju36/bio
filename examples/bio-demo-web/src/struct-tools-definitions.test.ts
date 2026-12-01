@@ -475,6 +475,8 @@ test('荷载样式：新增（含荷载）→ 补丁更新（改名同步工况�
   if (!created.ok) return
   const patternId = created.value.patternId as number
   assert.equal(created.value.recorded, true)
+  // 只加样式不产生可求解工况：工具输出必须明确下一步，避免模型说"已算完"。
+  assert.match(String(created.value.note), /struct\.add_load_case/)
   assert.equal(undoSteps(harness), 1)
   const pattern = documentOf(harness).patterns.find((item) => item.id === patternId)
   assert.equal(pattern?.kind, 'live')

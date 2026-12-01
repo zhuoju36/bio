@@ -58,7 +58,7 @@ import {
   validateMaterialDraft,
   validateSectionDraft,
 } from './definitions-model.js'
-import { createDialogKit } from './load-editor-dialog.js'
+import { createDialogKit, onDocumentChanged } from './load-editor-dialog.js'
 import { resolveConfirm } from './dialog-confirm.js'
 import { sectionOutline } from './section-outline.js'
 import { formatNumber } from './units.js'
@@ -402,6 +402,8 @@ export function openMaterialDialog(api, options = {}) {
   let dirty = false
   let saving = false
   let closed = false
+  /** 文档变更订阅的解除函数；`onClose` 里调用（对话框可能被 ✕ / Esc / 确定关掉）。 */
+  let disposeDocumentChanged = () => {}
 
   const frame = createDialogFrame(api, {
     id: DEFINITIONS_DIALOG_IDS.material,
@@ -413,6 +415,8 @@ export function openMaterialDialog(api, options = {}) {
     isDirty: () => dirty && !closed,
     onClose: () => {
       closed = true
+      disposeDocumentChanged()
+      disposeDocumentChanged = () => {}
     },
     onNew: async () => {
       if (!(await confirmDiscard())) return
@@ -691,6 +695,27 @@ export function openMaterialDialog(api, options = {}) {
     }
   }
 
+  /**
+   * 文档被外部改动（AI 工具 / 脚本 / 另一个窗口）后刷新左侧列表。
+   *
+   * 有未保存草稿时**只换列表**、不碰右侧表单：AI 新建材料不该把用户正在输入的
+   * E/ν 覆盖掉。没有草稿时才走完整 `reload()`（按 id 保持当前选择，当前项被
+   * 删除则回落到第一条）。
+   */
+  async function reloadListOnly() {
+    let result
+    try {
+      result = await source.definitions()
+    } catch (error) {
+      result = { ok: false, error: { code: 'read-failed', message: messageOf(error) } }
+    }
+    if (closed || saving) return
+    if (!result?.ok) return
+    snapshot = result.definitions
+    renderList()
+    updateUsage()
+  }
+
   async function save(closeAfter) {
     if (saving) return false
     const validation = currentValidation()
@@ -847,6 +872,13 @@ export function openMaterialDialog(api, options = {}) {
 
   /* ── 初始化 ───────────────────────────────────────────── */
 
+  // AI 工具 / 脚本写同一份文档后必须让列表跟上：这是"树里有、对话框里没有"
+  // 的根因。有未保存草稿时只刷新列表（`reloadListOnly`），不动右侧输入。
+  disposeDocumentChanged = onDocumentChanged(source, () => {
+    if (closed || saving) return
+    void (dirty ? reloadListOnly() : reload())
+  })
+
   renderForm()
   frame.listNode.append(kit.note('defs-list-loading', '正在读取定义…', 'muted'))
   void (async () => {
@@ -946,6 +978,8 @@ export function openSectionDialog(api, options = {}) {
   let dirty = false
   let saving = false
   let closed = false
+  /** 文档变更订阅解除函数；`onClose` 里调用。 */
+  let disposeDocumentChanged = () => {}
 
   const frame = createDialogFrame(api, {
     id: surfaceMode ? DEFINITIONS_DIALOG_IDS.surfaceSection : DEFINITIONS_DIALOG_IDS.frameSection,
@@ -957,6 +991,8 @@ export function openSectionDialog(api, options = {}) {
     isDirty: () => dirty && !closed,
     onClose: () => {
       closed = true
+      disposeDocumentChanged()
+      disposeDocumentChanged = () => {}
     },
     onNew: async () => {
       if (!(await confirmDiscard())) return
@@ -1638,6 +1674,25 @@ export function openSectionDialog(api, options = {}) {
   }
 
   /**
+   * 外部写入后只刷新左侧列表（保留右侧未保存草稿）。
+   *
+   * 与材料对话框同一理由：AI 新建截面时，用户正在填的 b/h 不能被整份 `reload()`
+   * 覆盖；列表必须立刻出现新定义，否则树里已经有、对话框里没有。
+   */
+  async function reloadListOnly() {
+    let result
+    try {
+      result = await source.definitions()
+    } catch (error) {
+      result = { ok: false, error: { code: 'read-failed', message: messageOf(error) } }
+    }
+    if (closed || saving) return
+    if (!result?.ok) return
+    snapshot = result.definitions
+    renderList()
+  }
+
+  /**
    * 保存请求体里的 `section`。
    *
    * 用途由**端点的类别**表达（`saveSection(payload, category)` 路由到
@@ -1798,6 +1853,13 @@ export function openSectionDialog(api, options = {}) {
   renderParams()
   refresh()
   frame.listNode.append(kit.note('defs-list-loading', '正在读取定义…', 'muted'))
+
+  // 与材料对话框同一订阅：AI 工具新建截面后列表立刻出现；有未保存草稿时
+  // 只换列表，不覆盖右侧参数。
+  disposeDocumentChanged = onDocumentChanged(source, () => {
+    if (closed || saving) return
+    void (dirty ? reloadListOnly() : reload())
+  })
 
   // 形状注册表可能来自动态 import（浏览器）或注入（测试）：先画骨架，再填。
   void (async () => {
