@@ -33,11 +33,13 @@ import {
   buildDrawData,
   closedCurveVertices,
   collectBounds,
+  effectiveGeoStyle,
   findObject,
   isArchDocument,
   isObjectLocked,
   isObjectVisible,
   objectCenter,
+  objectOutline,
   pickByPriority,
   projectPointToScreen,
 } from './geo-model.js'
@@ -77,7 +79,12 @@ import {
   parseDragNumber,
   scaleFromRay,
 } from './geo-gumball.js'
-import { selectInRect, selectMeshSubObjectsInRect, selectPolySurfaceSubObjectsInRect } from './geo-select.js'
+import {
+  selectInRect,
+  selectInRectIndexed,
+  selectMeshSubObjectsInRect,
+  selectPolySurfaceSubObjectsInRect,
+} from './geo-select.js'
 import {
   formatSubSelectionState,
   meshSubModeOfKind,
@@ -117,6 +124,24 @@ import {
 
 /** 需要用连续折线（`THREE.Line`）绘制的新曲线；直线/多段线保持 LineSegments。 */
 const SAMPLED_CURVE_KINDS = Object.freeze([
+  'circle',
+  'arc',
+  'ellipse',
+  'spline',
+  'nurbs-curve',
+  'trimmed-curve',
+  'offset-curve',
+])
+
+/**
+ * 删除可以走增量脏更新的文档对象类型（P301）：它们都在合批几何里，
+ * 不需要为“删除一条”重新采样整份文档。注释/块/曲面/网格不在其中——它们
+ * 有独立的 three 对象（Sprite / 展开图元 / 网格），必须整层重建才不残留。
+ */
+const BATCHABLE_DELETE_KINDS = new Set([
+  'point',
+  'line',
+  'polyline',
   'circle',
   'arc',
   'ellipse',
@@ -510,6 +535,10 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     triangleCount: 0,
     vertexCount: 0,
   }
+  /** P301：预览也参与拾取/框选，并跟随 SDF 会话的选中态换高亮色。 */
+  let sdfPreviewSelected = null
+  let sdfPreviewBounds = null
+  let sdfPreviewSource = null
 
   /**
    * 网格编辑预览（P246/M1）：Weld/Unweld/清理/法向/补洞在**写文档前**被内核
@@ -2737,6 +2766,13 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   /** 上一次合批的几何指纹；文档变化但几何未变时复用分块与拾取代理。 */
   let lastCurvePlanHash = null
   let lastPointPlanHash = null
+  /**
+   * 大文档的批量框选索引（P301）：文档顺序的 `{id, locked, flat|points}`。
+   * 曲线直接引用合批计划的扁平坐标，不重新采样；框选只投影 + 矩形判定。
+   */
+  let boxIndex = null
+  /** 诊断：最近一次框选是否走了索引、索引规模（验收/基准读）。 */
+  let lastBoxSelectInfo = { indexed: false, entries: 0 }
   /** 上一次重建对应的文档引用：引用相同 = 只有选择/控制点/标注状态变化。 */
   let lastDocument = null
   /**
@@ -2754,6 +2790,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   let fullRebuildCount = 0
   let selectionRefreshCount = 0
   let lastSelectionUpdates = 0
+  /** P301：删除走“只脏更新受影响分块”的次数（不进 fullRebuildCount）。 */
+  let dirtyUpdateCount = 0
   /** 圆/弧/样条采样缓存（P295）：跨文档重建复用，键含 LOD 段数。 */
   const curveSampleCache = new Map()
   let disposed = false
@@ -2808,6 +2846,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     for (const resource of owned) resource?.dispose?.()
     owned = []
     pickables = []
+    boxIndex = null
     lockedIds = new Set()
     objectsById = new Map()
     legacyStyleById = new Map()
@@ -3896,6 +3935,45 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
   }
 
+  /**
+   * 建批量框选索引（P301）。
+   *
+   * 按**文档顺序**遍历，命中合批计划里已有扁平坐标的对象直接复用（无采样、
+   * 无复制），其余（网格/曲面/块/注释/被 LOD 剔除的曲线）用 `objectOutline`
+   * 生成一次轮廓。隐藏对象不进索引；锁定对象进索引但框选时跳过，保证能像
+   * 以前一样提示“命中但被锁定”的数量口径——锁定对象在 `selectInRect` 里也
+   * 是直接被跳过，不会出现在 ids 里。
+   */
+  function buildBoxIndex(document, plan) {
+    if (!isArchDocument(document)) return null
+    const flatById = new Map()
+    if (plan !== null && plan !== undefined) {
+      for (const entry of plan.segmentEntries) flatById.set(entry.id, entry.flat)
+      for (const entry of plan.pointEntries) flatById.set(entry.id, entry.position)
+    }
+    const entries = []
+    for (const object of document.objects) {
+      if (object === null || object === undefined || typeof object.id !== 'string') continue
+      if (object.kind === 'block-definition') continue
+      const style = effectiveGeoStyle(document, object)
+      if (!style.visible) continue
+      const flat = flatById.get(object.id)
+      if (flat !== undefined) {
+        entries.push({ id: object.id, locked: style.locked === true, flat })
+        continue
+      }
+      const outline = objectOutline(document, object)
+      if (outline === null || outline.points.length === 0) continue
+      entries.push({
+        id: object.id,
+        locked: style.locked === true,
+        points: outline.points,
+        closed: outline.closed === true,
+      })
+    }
+    return entries.length > 0 ? entries : null
+  }
+
   /** 建立/复用合批；`force` 为 true 时不看指纹，直接重建。 */
   function syncBatches(plan, selectedSet, force) {
     const reuse =
@@ -3971,6 +4049,90 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   }
 
   /**
+   * P301：删除是否能走增量路径。
+   *
+   * 只有“被删对象全在合批几何里、且类型是点/曲线”时才成立。返回 false 让
+   * `rebuild` 走原有整层重建——宁可慢一次，也不能为了快少删/多画：
+   *  - 注释有独立 Sprite 标签，只删线段会留下文字；
+   *  - 网格/曲面/块有独立 three 对象与材质；
+   *  - 隐藏/锁定的对象不在合批计划里，删了也没东西可脏更新。
+   */
+  function canIncrementalDelete(snapshot, ids) {
+    if (curveBatch === null || curveBatch.built === null) return false
+    if (lastDocument === null || !isArchDocument(snapshot?.document)) return false
+    if (!Array.isArray(ids) || ids.length === 0) return false
+    const annotationIds = new Set(annotationRenderInfo.ids)
+    for (const id of ids) {
+      if (typeof id !== 'string' || id === '') return false
+      const object = findObject(lastDocument, id)
+      if (object === undefined) return false
+      if (!BATCHABLE_DELETE_KINDS.has(object.kind)) return false
+      if (annotationIds.has(id)) return false
+      if (!curveBatch.hasRange(id) && curveBatch.built.pointRanges?.has?.(id) !== true) {
+        return false
+      }
+    }
+    return true
+  }
+
+  /**
+   * P301：删除的脏更新。
+   *
+   * 服务端删除后文档引用整体变化；通用路径会重建全部合批几何（10 万曲线
+   * ≈ 1 s）。这里只把被删记录置 removed、把段压成零长度并涂背景色，上传
+   * 受影响分块的 position/color；其它对象、采样缓存、拾取代理都不动。
+   *
+   * 返回 true = 已处理完；false = 状态不满足，调用方回退整层重建。
+   */
+  function applyIncrementalDelete(snapshot, ids) {
+    if (!canIncrementalDelete(snapshot, ids)) return false
+    const removed = curveBatch.removeEntries(ids)
+    if (removed.records === 0) return false
+    for (const id of ids) lockedIds.delete(id)
+    // 渲染摘要跟着减：验收读到的曲线数/多段线数必须是删除后的真实值。
+    if (removed.segments > 0) {
+      const removedSet = new Set(ids)
+      const keptIds = []
+      const keptKinds = []
+      for (let index = 0; index < curveRenderInfo.ids.length; index += 1) {
+        const id = curveRenderInfo.ids[index]
+        if (removedSet.has(id)) continue
+        keptIds.push(id)
+        keptKinds.push(curveRenderInfo.kinds[index])
+      }
+      curveRenderInfo = { count: keptIds.length, ids: keptIds, kinds: keptKinds }
+      polylineRenderInfo = {
+        count: polylineRenderInfo.entries.filter((entry) => !removedSet.has(entry.id)).length,
+        entries: polylineRenderInfo.entries.filter((entry) => !removedSet.has(entry.id)),
+      }
+    }
+    lastBatchPlanCounts = {
+      ...lastBatchPlanCounts,
+      curves: Math.max(0, lastBatchPlanCounts.curves - removed.segments),
+      points: Math.max(0, lastBatchPlanCounts.points - removed.points),
+    }
+    // 指纹已过期：下一次真正的几何变更必须重建，不能复用删过对象的分块。
+    lastCurvePlanHash = null
+    if (boxIndex !== null) {
+      const removedSet = new Set(ids)
+      boxIndex = boxIndex.filter((entry) => !removedSet.has(entry.id))
+    }
+    lastDocument = snapshot.document
+    snapDocument = isArchDocument(snapshot.document) ? snapshot.document : null
+    snapCandidateList = []
+    hideSnap()
+    selectedIdList = normalizeSelection(snapshot)
+    renderControlPoints(snapshot.document, selectedIdList)
+    renderSubSelection()
+    renderMeshEdgeHighlight()
+    rebuildGumball(snapshot)
+    sizeAnnotationLabels()
+    dirtyUpdateCount += 1
+    view.requestRender?.()
+    return true
+  }
+
+  /**
    * 把会话快照同步成覆盖层对象。
    *
    * 小文档（曲线 < 256 条、点 < 128 个）继续走"每对象一个 three 对象"的
@@ -3980,6 +4142,18 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   function rebuild(snapshot, options = {}) {
     if (disposed) return
     const document = snapshot?.document
+    const mutation = snapshot?.lastMutation ?? null
+    if (
+      options.force !== true &&
+      mutation !== null &&
+      mutation.kind === 'delete' &&
+      document !== null &&
+      document !== undefined &&
+      document !== lastDocument &&
+      applyIncrementalDelete(snapshot, mutation.ids)
+    ) {
+      return
+    }
     const sameDocument =
       document !== null && document !== undefined && document === lastDocument
     if (sameDocument && options.force !== true) {
@@ -4091,9 +4265,17 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       lastBatchPlanReused = synced.reused
       curveRenderInfo = plan.curveInfo
       polylineRenderInfo = plan.polylineInfo
+      boxIndex = buildBoxIndex(document, plan)
     } else {
       lastBatchPlanCounts = { curves: 0, points: 0, curveObjects: 0 }
       lastBatchPlanReused = false
+      // 小文档逐对象路径：对象数少，保持原来的全量投影口径（不建索引）。
+      boxIndex = null
+      // 切换到小文档/空文档时必须释放上一份合批：`pickAt` 还会把
+      // `curveBatch.built.pickables` 并进射线目标；只清 `pickables` 会把旧文档
+      // 的拾取代理留在内存里——点空白处会命中已经不存在的对象 id（P301 实测：
+      // 空文档里 SDF 预览旁边点出一个旧 `cv-1`）。几何/材质在小文档路径重新建。
+      disposeBatches()
     }
     if (!batchCurves) {
       for (const line of data.lines) {
@@ -5108,13 +5290,25 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       x: (point?.x ?? 0) - rect.left,
       y: (point?.y ?? 0) - rect.top,
     })
-    const result = selectInRect(
-      session.getState().document,
-      matrix.elements,
-      rect.width,
-      rect.height,
-      { start: local(drag.start), end: local(drag.end) },
-    )
+    // 大文档走批量索引（P301）：只投影，不再逐对象 sampleCurveObject/分配轮廓；
+    // 小文档保持原来的全量投影路径，行为逐像素一致。
+    lastBoxSelectInfo = { indexed: boxIndex !== null, entries: boxIndex?.length ?? 0 }
+    const result =
+      boxIndex !== null
+        ? selectInRectIndexed(
+            boxIndex,
+            matrix.elements,
+            rect.width,
+            rect.height,
+            { start: local(drag.start), end: local(drag.end) },
+          )
+        : selectInRect(
+            session.getState().document,
+            matrix.elements,
+            rect.width,
+            rect.height,
+            { start: local(drag.start), end: local(drag.end) },
+          )
     // 命令层（index）在 onBoxSelect 里过选择过滤器；把**生效后**的 id 返回给
     // 调试钩子，验收读到的就是“真正进入选择的对象”，而不是过滤前的原始命中。
     const handled = options.onBoxSelect?.(result.ids, modifiers, result.mode)
@@ -5148,7 +5342,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       const index = intersection.index
       if (!Number.isInteger(index) || index < 0) return null
       const record = curveBatch?.built?.records?.[chunk.recordIndex[index >> 1]]
-      if (record === undefined) return null
+      if (record === undefined || record.removed === true) return null
       const point = intersectionPointOf(intersection)
       return {
         id: record.id,
@@ -5162,11 +5356,25 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       const index = intersection.index
       if (!Number.isInteger(index) || index < 0) return null
       const record = curveBatch?.built?.pointRecords?.[chunk.recordIndex[index]]
-      if (record === undefined) return null
+      if (record === undefined || record.removed === true) return null
       const point = intersectionPointOf(intersection)
       return {
         id: record.id,
         kind: record.kind,
+        distance: intersection.distance,
+        ...(point === null ? {} : { point }),
+      }
+    }
+    if (userData.bioSdfPreview === true) {
+      const objectId =
+        typeof userData.bioSdfObjectId === 'string'
+          ? userData.bioSdfObjectId
+          : sdfPreviewState.objectId
+      if (typeof objectId !== 'string' || objectId === '') return null
+      const point = intersectionPointOf(intersection)
+      return {
+        id: objectId,
+        kind: 'sdf',
         distance: intersection.distance,
         ...(point === null ? {} : { point }),
       }
@@ -5197,10 +5405,11 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     raycaster.params.Points.threshold = 9 * unit
     raycaster.params.Line.threshold = 7 * unit
 
+    const sdfTargets = sdfPreviewState.visible === true ? [...sdfPreviewGroup.children] : []
     const targetObjects =
       curveBatch?.built === null || curveBatch?.built === undefined
-        ? pickables
-        : [...pickables, ...curveBatch.built.pickables]
+        ? [...pickables, ...sdfTargets]
+        : [...pickables, ...curveBatch.built.pickables, ...sdfTargets]
     const intersections = raycaster.intersectObjects(targetObjects, false)
     const unlocked = []
     const locked = []
@@ -5732,17 +5941,43 @@ export function createGeoViewportOverlay(session, view, options = {}) {
    * 没有法线时 `computeVertexNormals()` 兜底，保证光照下有体积感。
    *
    * @param {{objectId?:string, mesh?:{positions:Float32Array|number[], indices:Uint32Array|number[], normals?:Float32Array|number[]}, info?:object}|null} preview
+   * @param {string|null} [selectedId] SDF 会话当前选中的对象（换高亮色用）
    */
-  function setSdfPreview(preview) {
-    disposeSdfPreviewObjects()
-    if (preview === null || typeof preview !== 'object') {
-      sdfPreviewState = { visible: false, objectId: null, triangleCount: 0, vertexCount: 0 }
+  function setSdfPreview(preview, selectedId = null) {
+    sdfPreviewSelected = typeof selectedId === 'string' && selectedId !== '' ? selectedId : null
+    // 同一份预览只是选择变化：不动几何/材质，只换一个颜色（SDF 树可能很大）。
+    if (
+      preview !== null &&
+      preview !== undefined &&
+      typeof preview === 'object' &&
+      preview === sdfPreviewSource &&
+      sdfPreviewGroup.children.length > 0
+    ) {
+      for (const child of sdfPreviewGroup.children) {
+        const material = child.material
+        if (material?.color?.setHex !== undefined) {
+          material.color.setHex(
+            sdfPreviewSelected === sdfPreviewState.objectId ? colors.selected : colors.control,
+          )
+        }
+      }
       view.requestRender?.()
       return sdfPreviewInfo()
     }
+    disposeSdfPreviewObjects()
+    if (preview === null || typeof preview !== 'object') {
+      sdfPreviewState = { visible: false, objectId: null, triangleCount: 0, vertexCount: 0 }
+      sdfPreviewSource = null
+      sdfPreviewBounds = null
+      view.requestRender?.()
+      return sdfPreviewInfo()
+    }
+    sdfPreviewSource = preview
     const mesh = preview.mesh
     if (mesh === null || typeof mesh !== 'object') {
       sdfPreviewState = { visible: false, objectId: null, triangleCount: 0, vertexCount: 0 }
+      sdfPreviewSource = null
+      sdfPreviewBounds = null
       view.requestRender?.()
       return sdfPreviewInfo()
     }
@@ -5753,6 +5988,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     const indicesOk = indexSource instanceof Uint32Array || Array.isArray(indexSource)
     if (!positionsOk || !indicesOk) {
       sdfPreviewState = { visible: false, objectId: null, triangleCount: 0, vertexCount: 0 }
+      sdfPreviewSource = null
+      sdfPreviewBounds = null
       view.requestRender?.()
       return sdfPreviewInfo()
     }
@@ -5760,6 +5997,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     const indices = indexSource instanceof Uint32Array ? indexSource : Uint32Array.from(indexSource)
     if (positions.length < 9 || indices.length < 3) {
       sdfPreviewState = { visible: false, objectId: null, triangleCount: 0, vertexCount: 0 }
+      sdfPreviewSource = null
+      sdfPreviewBounds = null
       view.requestRender?.()
       return sdfPreviewInfo()
     }
@@ -5783,8 +6022,11 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         geometry.computeVertexNormals()
       }
       geometry.setIndex(new THREE.BufferAttribute(indices, 1))
+      const objectId = typeof preview.objectId === 'string' ? preview.objectId : null
       const material = new THREE.MeshStandardMaterial({
-        color: colors.control,
+        color: sdfPreviewSelected !== null && sdfPreviewSelected === objectId
+          ? colors.selected
+          : colors.control,
         metalness: 0.05,
         roughness: 0.65,
         transparent: true,
@@ -5796,7 +6038,29 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       meshObject.name = 'bio-sdf-preview-mesh'
       meshObject.renderOrder = 4
       meshObject.userData.bioSdfPreview = true
+      meshObject.userData.bioSdfObjectId = objectId
       sdfPreviewGroup.add(meshObject)
+      // 预览网格也参与“缩放全图”：否则在别的视图建 SDF，用户按 fit 也找不到它。
+      let minX = Infinity
+      let minY = Infinity
+      let minZ = Infinity
+      let maxX = -Infinity
+      let maxY = -Infinity
+      let maxZ = -Infinity
+      for (let index = 0; index + 2 < positions.length; index += 3) {
+        const x = positions[index]
+        const y = positions[index + 1]
+        const z = positions[index + 2]
+        if (x < minX) minX = x
+        if (y < minY) minY = y
+        if (z < minZ) minZ = z
+        if (x > maxX) maxX = x
+        if (y > maxY) maxY = y
+        if (z > maxZ) maxZ = z
+      }
+      sdfPreviewBounds = Number.isFinite(minX)
+        ? { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] }
+        : null
       sdfPreviewState = {
         visible: true,
         objectId: typeof preview.objectId === 'string' ? preview.objectId : null,
@@ -5807,6 +6071,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       // 坏几何/WebGL 上下文丢失：清空预览，不让一次渲染问题拖垮视口。
       disposeSdfPreviewObjects()
       sdfPreviewState = { visible: false, objectId: null, triangleCount: 0, vertexCount: 0 }
+      sdfPreviewSource = null
+      sdfPreviewBounds = null
     }
     view.requestRender?.()
     return sdfPreviewInfo()
@@ -5817,6 +6083,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     return {
       visible: sdfPreviewState.visible === true,
       objectId: sdfPreviewState.objectId,
+      selected: sdfPreviewSelected !== null && sdfPreviewSelected === sdfPreviewState.objectId,
       triangleCount: sdfPreviewState.triangleCount,
       vertexCount: sdfPreviewState.vertexCount,
       objectCount: sdfPreviewGroup.children.length,
@@ -7224,6 +7491,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   const removeBoundsProvider = view.addBoundsProvider?.(() =>
     collectBounds(session.getState().document),
   )
+  // P301：SDF 预览也要进“缩放全图”，否则新建的 SDF 在别的视图里像“没显示”。
+  const removeSdfBoundsProvider = view.addBoundsProvider?.(() => sdfPreviewBounds)
   view.requestRender?.()
 
   return {
@@ -7243,6 +7512,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       view.controls?.removeEventListener?.('change', onControlsChange)
       setPicking(false)
       if (typeof removeBoundsProvider === 'function') removeBoundsProvider()
+      if (typeof removeSdfBoundsProvider === 'function') removeSdfBoundsProvider()
       clearOverlay()
       disposeBatches()
       // 标签纹理跨重建缓存；覆盖层销毁时才释放（仍在用的 Sprite 已随 clearOverlay 移除）。
@@ -7386,6 +7656,48 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     meshAnalysisInfo,
     setMeshDisplayOptions,
     meshDisplayInfo,
+    /**
+     * 单个对象的**显示态**（P301 验收/调试）：走合批还是逐对象、是否选中、
+     * 实际材质颜色/透明度。高亮不能只看“状态里有 selectedIds”，要证明渲染层
+     * 真的换了颜色；这是同一帧里材质/顶点色的真实值。
+     */
+    objectVisual: (id) => {
+      if (typeof id !== 'string' || id === '') return null
+      const segmentRange = curveBatch?.built?.ranges.get(id)
+      if (segmentRange !== undefined) {
+        return {
+          path: 'batch-curve',
+          selected: segmentRange.record.selected === true,
+          removed: segmentRange.record.removed === true,
+          base: segmentRange.record.base,
+          color: [...segmentRange.record.color],
+        }
+      }
+      const pointRange = curveBatch?.built?.pointRanges.get(id)
+      if (pointRange !== undefined) {
+        return {
+          path: 'batch-point',
+          selected: pointRange.record.selected === true,
+          removed: pointRange.record.removed === true,
+          base: pointRange.record.base,
+          color: [...pointRange.record.color],
+        }
+      }
+      const legacy = legacyStyleById.get(id)
+      if (legacy !== undefined) {
+        return {
+          path: 'legacy',
+          locked: legacy.locked === true,
+          selected: legacy.entries.some((entry) => {
+            const selectedHex = colors.selected
+            return entry.material?.color?.getHex?.() === selectedHex
+          }),
+          colors: legacy.entries.map((entry) => entry.material?.color?.getHex?.() ?? null),
+          opacities: legacy.entries.map((entry) => entry.material?.opacity ?? null),
+        }
+      }
+      return null
+    },
     // P295：大文档合批快照（验收断言"10 万曲线只画少量 LineSegments"）。
     batchInfo: () => {
       const info = curveBatch?.info?.() ?? {
@@ -7406,6 +7718,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         fullRebuildCount,
         selectionRefreshCount,
         lastSelectionUpdates,
+        dirtyUpdateCount,
+        boxIndexSize: boxIndex?.length ?? 0,
+        lastBoxSelect: { ...lastBoxSelectInfo },
       }
     },
     // 供测试/调试读当前优先级表，不参与绘制。

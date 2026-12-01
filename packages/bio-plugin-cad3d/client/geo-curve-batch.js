@@ -255,6 +255,8 @@ export class CurveBatchBuilder {
           base: entry.base,
           locked: entry.locked,
           selected: entry.selected,
+          /** P301：删除只做脏更新——记录保留、标 removed，拾取与选中跳过。 */
+          removed: false,
           chunk,
           vertexStart: cursor,
           vertexCount: entry.flat.length / 3,
@@ -351,6 +353,7 @@ export class CurveBatchBuilder {
           base: entry.base,
           locked: entry.locked,
           selected: entry.selected,
+          removed: false,
           chunk,
           pointIndex: index,
           color: this.resolvePointColor(entry.base, entry.locked, entry.selected),
@@ -431,6 +434,7 @@ export class CurveBatchBuilder {
         const range = ranges.get(id)
         if (range === undefined) continue
         const record = range.record
+        if (record.removed === true) continue
         record.selected = selectedSet.has(id)
         record.color = write(record)
         dirtyChunks.add(range.chunk)
@@ -456,6 +460,7 @@ export class CurveBatchBuilder {
     const pointById = new Map(pointEntries.map((entry) => [entry.id, entry]))
     const dirtyChunks = new Set()
     for (const record of this.built.records) {
+      if (record.removed === true) continue
       const entry = segmentById.get(record.id)
       if (entry === undefined) continue
       record.base = entry.base
@@ -466,6 +471,7 @@ export class CurveBatchBuilder {
       dirtyChunks.add(record.chunk)
     }
     for (const record of this.built.pointRecords) {
+      if (record.removed === true) continue
       const entry = pointById.get(record.id)
       if (entry === undefined) continue
       record.base = entry.base
@@ -480,10 +486,86 @@ export class CurveBatchBuilder {
     }
   }
 
+  /**
+   * P301：删除对象的**脏更新**。
+   *
+   * 服务端删除一个对象后，文档引用会整体变化；如果走通用 rebuild，就要重新
+   * 采样/重算全部合批几何（10 万曲线约 1 s）。删除只是“少几条记录”，没必要
+   * 动其它对象的顶点与分块：这里把记录标 `removed`，并把该记录的段写成
+   * 零长度 + 背景色（视觉消失），只上传受影响的分块属性。拾取/选中通过
+   * `record.removed` 跳过，因此不可见也不可选。
+   *
+   * @param {Iterable<string>} ids
+   * @returns {{records:number, segments:number, points:number}} 实际移除量
+   */
+  removeEntries(ids) {
+    if (this.built === null) return { records: 0, segments: 0, points: 0 }
+    const removed = { records: 0, segments: 0, points: 0 }
+    let builtSegmentCount = 0
+    let builtPointCount = 0
+    const dirtyChunks = new Set()
+    const removeRange = (range, isPoint) => {
+      const record = range.record
+      if (record.removed === true) return
+      record.removed = true
+      const chunk = range.chunk
+      if (isPoint) {
+        // 点：涂背景色（点本身只有一个顶点，位置不动避免影响分块包围球）；
+        // 拾取/选中按 record.removed 跳过。
+        const base = record.pointIndex * 3
+        chunk.colors[base] = this.background.r
+        chunk.colors[base + 1] = this.background.g
+        chunk.colors[base + 2] = this.background.b
+        chunk.geometry.attributes.color.needsUpdate = true
+        removed.points += 1
+        builtPointCount += 1
+      } else {
+        const start = range.vertexStart * 3
+        // 段变成零长度：两个顶点都写到第一个顶点，LineSegments 不会画出线。
+        const x = chunk.positions[start]
+        const y = chunk.positions[start + 1]
+        const z = chunk.positions[start + 2]
+        const vertexCount = record.vertexCount
+        for (let vertex = 0; vertex < vertexCount; vertex += 1) {
+          const base = start + vertex * 3
+          chunk.positions[base] = x
+          chunk.positions[base + 1] = y
+          chunk.positions[base + 2] = z
+        }
+        for (let vertex = 0; vertex < vertexCount; vertex += 1) {
+          const base = (range.vertexStart + vertex) * 3
+          chunk.colors[base] = this.background.r
+          chunk.colors[base + 1] = this.background.g
+          chunk.colors[base + 2] = this.background.b
+        }
+        chunk.geometry.attributes.position.needsUpdate = true
+        chunk.geometry.attributes.color.needsUpdate = true
+        // 分块包围球仍是保守的（含已移除点），只影响宽相，不影响正确性。
+        removed.segments += record.segmentCount
+        builtSegmentCount += record.segmentCount
+      }
+      dirtyChunks.add(chunk)
+      removed.records += 1
+    }
+    for (const id of ids) {
+      const range = this.built.ranges.get(id)
+      if (range !== undefined) {
+        removeRange(range, false)
+        continue
+      }
+      const pointRange = this.built.pointRanges.get(id)
+      if (pointRange !== undefined) removeRange(pointRange, true)
+    }
+    // 调试/验收摘要同步减量（`info()` 的 segmentCount/pointCount）。
+    this.built.segmentCount = Math.max(0, this.built.segmentCount - builtSegmentCount)
+    this.built.pointCount = Math.max(0, this.built.pointCount - builtPointCount)
+    return removed
+  }
+
   /** 变换预览：把对象段写到位置属性（Gumball 拖拽实时预览）。 */
   writePreview(id, matrix) {
     const range = this.built?.ranges.get(id)
-    if (range === undefined) return false
+    if (range === undefined || range.record.removed === true) return false
     const attribute = range.chunk.geometry.attributes.position
     const array = attribute.array
     const base = range.base
@@ -502,7 +584,7 @@ export class CurveBatchBuilder {
   /** 预览还原：把对象原始段写回。 */
   restorePreview(id) {
     const range = this.built?.ranges.get(id)
-    if (range === undefined) return false
+    if (range === undefined || range.record.removed === true) return false
     const attribute = range.chunk.geometry.attributes.position
     attribute.array.set(range.base, range.vertexStart * 3)
     attribute.needsUpdate = true
@@ -511,7 +593,9 @@ export class CurveBatchBuilder {
 
   /** 对象是否进了合批（控制点/Gumball 预览要用）。 */
   hasRange(id) {
-    return this.built?.ranges.has(id) === true
+    const range = this.built?.ranges.get(id)
+    if (range === undefined) return false
+    return range.record.removed !== true
   }
 
   /** 调试/验收快照（不暴露内部数组引用）。 */
@@ -524,6 +608,7 @@ export class CurveBatchBuilder {
         pickProxies: 0,
         segmentObjects: 0,
         pointObjects: 0,
+        removedCount: 0,
       }
     }
     return {
@@ -533,6 +618,9 @@ export class CurveBatchBuilder {
       pickProxies: this.built.pickables.length,
       segmentObjects: this.built.objects.filter((object) => object.isLineSegments === true).length,
       pointObjects: this.built.objects.filter((object) => object.isPoints === true).length,
+      removedCount:
+        this.built.records.filter((record) => record.removed === true).length +
+        this.built.pointRecords.filter((record) => record.removed === true).length,
     }
   }
 
