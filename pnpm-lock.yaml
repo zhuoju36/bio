@@ -113,6 +113,9 @@ importers:
       '@building-in-one/bio-ui':
         specifier: workspace:*
         version: link:../../packages/bio-ui
+      '@building-in-one/bio-updater':
+        specifier: workspace:*
+        version: link:../../packages/bio-updater
       opencascade.js:
         specifier: 1.1.1
         version: 1.1.1
@@ -153,7 +156,11 @@ importers:
         specifier: workspace:*
         version: link:../bio-plugin-cad3d
 
-  packages/bio-cli: {}
+  packages/bio-cli:
+    dependencies:
+      '@building-in-one/bio-server':
+        specifier: workspace:*
+        version: link:../../examples/bio-demo-web
 
   packages/bio-core: {}
 
@@ -483,6 +490,8 @@ importers:
       '@building-in-one/bio-i18n':
         specifier: workspace:*
         version: link:../bio-i18n
+
+  packages/bio-updater: {}
 
 packages:
 

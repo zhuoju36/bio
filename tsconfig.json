@@ -108,6 +108,9 @@
     },
     {
       "path": "packages/bio-cli"
+    },
+    {
+      "path": "packages/bio-updater"
     }
   ]
 }

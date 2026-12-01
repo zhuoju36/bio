@@ -49,16 +49,19 @@ jobs:
             const fs = require("node:fs");
             const path = require("node:path");
             const legalFiles = ["LICENSE", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"];
-            for (const dir of fs.readdirSync("packages")) {
-              const pkgPath = path.join("packages", dir, "package.json");
-              if (!fs.existsSync(pkgPath)) continue;
-              const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
-              if (pkg.private === true) continue;
-              console.log("Preparing publishable package:", pkg.name + "@" + pkg.version);
-              for (const file of legalFiles) {
-                const dest = path.join("packages", dir, file);
-                if (!fs.existsSync(dest)) {
-                  fs.copyFileSync(file, dest);
+            for (const root of ["packages", "examples"]) {
+              if (!fs.existsSync(root)) continue;
+              for (const dir of fs.readdirSync(root)) {
+                const pkgPath = path.join(root, dir, "package.json");
+                if (!fs.existsSync(pkgPath)) continue;
+                const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+                if (pkg.private === true) continue;
+                console.log("Preparing publishable package:", pkg.name + "@" + pkg.version);
+                for (const file of legalFiles) {
+                  const dest = path.join(root, dir, file);
+                  if (!fs.existsSync(dest)) {
+                    fs.copyFileSync(file, dest);
+                  }
                 }
               }
             }
