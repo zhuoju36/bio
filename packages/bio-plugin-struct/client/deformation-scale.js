@@ -92,6 +92,60 @@ export function openDeformationScaleDialog({ api, value, onConfirm } = /** @type
   if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') return null
   if (typeof onConfirm !== 'function') return null
 
+  // P318：宿主有统一壳 + NumberInput 时走原语路径（步进/单位后缀/就地校验，
+  // 颜色与间距由 token 决定，不再写内联样式）；旧宿主/单测替身退回下面的
+  // 既有实现，类名与行为保持不变。
+  const ui = api.ui
+  if (
+    typeof api.openDialogShell === 'function' &&
+    ui !== null &&
+    typeof ui === 'object' &&
+    typeof ui.NumberInput === 'function'
+  ) {
+    const shell = api.openDialogShell({
+      id: DEFORMATION_SCALE_DIALOG_ID,
+      title: t('struct.result.scaleMode.dialog.title'),
+      size: 'compact',
+      description: t('struct.result.scaleMode.dialog.hint'),
+    })
+    const doc = shell.body.ownerDocument ?? shell.root.ownerDocument
+    const root = doc.createElement('div')
+    root.className = 'deformation-scale-root'
+    const control = ui.NumberInput({
+      value,
+      min: 0,
+      step: 0.1,
+      precision: 4,
+      unit: '×',
+      ariaLabel: t('struct.result.scaleMode.dialog.label'),
+    })
+    control.element.classList.add('deformation-scale-field')
+    control.input.classList.add('deformation-scale-input')
+    const hint = doc.createElement('p')
+    hint.className = 'deformation-scale-hint'
+    hint.textContent = t('struct.result.scaleMode.dialog.hint')
+    root.append(control.element, hint)
+    shell.body.append(root)
+
+    const confirm = () => {
+      const parsed = parseDeformationScaleInput(control.value)
+      if (parsed === null) {
+        // 就地报错、不关窗：清空/手滑时用户能接着改，不用重新点开。
+        control.setError(t('struct.result.scaleMode.dialog.invalid'))
+        return
+      }
+      onConfirm(parsed)
+      shell.close()
+    }
+    shell.setActions([
+      { label: t('dialog.cancel'), closeOnClick: true },
+      { label: t('dialog.ok'), variant: 'primary', onClick: confirm },
+    ])
+    shell.setOnSubmit(confirm)
+    shell.focusInitial()
+    return shell
+  }
+
   const handle = api.openDialog({
     id: DEFORMATION_SCALE_DIALOG_ID,
     title: t('struct.result.scaleMode.dialog.title'),

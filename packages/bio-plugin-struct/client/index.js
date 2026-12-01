@@ -122,7 +122,15 @@ export default {
      * 的点画命令留给 `flash` 的提示条（`prompt.js`）。
      */
     const toastResult = createResultToast({
-      toast: (message, tone) => viewportCommands.toast(message, tone),
+      // P318：优先平台统一 `.bio-toast` 宿主（与 `api.notify` 同一位置/队列/
+      // 时长/语义色）。旧宿主没有 `api.ui.toast` 时退回视口自己的顶部回声，
+      // 单测替身与未升级的宿主行为不变。
+      toast: (message, tone) => {
+        if (typeof api.ui?.toast === 'function' && api.ui.toast(message, tone) === true) {
+          return true
+        }
+        return viewportCommands.toast(message, tone)
+      },
       notify: (message, tone) => api.notify(message, tone),
     })
     // 「切到结果视图但没有结果」是**降级**而非失败：视图已经切过去，只是没图

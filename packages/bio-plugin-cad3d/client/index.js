@@ -3826,6 +3826,8 @@ export default {
           : '当前工作台'
     const projectBrowser = createGeoBrowserPanel(geoSession, {
       notify,
+      // P318：左栏搜索框 / 图层色块用平台原语（旧宿主自动退回原生控件）。
+      ui: api.ui,
       prompt: (promptOptions) => api.ui.prompt(promptOptions),
       profileName,
       workspaceName: api.shell?.activeWorkspace?.name ?? '',
