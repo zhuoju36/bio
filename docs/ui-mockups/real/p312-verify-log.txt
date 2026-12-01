@@ -1,7 +1,7 @@
-服务 http://127.0.0.1:45897/
+服务 http://127.0.0.1:34437/
 PASS 左栏标签页：模型放最后：["layers","groups","blocks","annotations","views","model"]
 PASS 左栏默认打开「图层」页：layers
-PASS 左栏标签共用 .bio-tab-base 组件类：true
+PASS 左栏标签共用 .bio-tab 组件类：true
 PASS 左栏标签统一字号 12.5px：["12.5px","12.5px","12.5px","12.5px","12.5px","12.5px"]
 PASS 底栏标签与左栏同一组件类：[{"base":true,"size":"12.5px"},{"base":true,"size":"12.5px"}]
 PASS 功能区页签与左栏同一组件类：11
@@ -62,8 +62,8 @@ PASS 移动/复制/旋转/缩放/镜像/阵列提示对齐 Rhino（选取要…�
 PASS Ribbon 网格页没有「导入网格」按钮：0
 PASS Ribbon 网格页没有「导出网格」按钮：0
 PASS 主题默认跟随系统（data-theme = prefers-color-scheme）：{"preference":"light","resolved":"light"}
-PASS 短暂信息提示移到视图顶部（不再右下角）：{"top":142,"bottom":266,"centerX":720,"viewportCenterX":720}
-PASS 提示条水平居中（视图顶部中间）：{"top":142,"bottom":266,"centerX":720,"viewportCenterX":720}
+PASS 短暂信息提示移到视图顶部（不再右下角）：{"top":142,"bottom":310,"centerX":720,"viewportCenterX":720}
+PASS 提示条水平居中（视图顶部中间）：{"top":142,"bottom":310,"centerX":720,"viewportCenterX":720}
 SHOT p312-final.png
 PASS 0 pageerror
 PASS 0 原生 dialog
