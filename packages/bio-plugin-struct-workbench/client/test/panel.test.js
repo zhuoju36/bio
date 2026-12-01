@@ -193,7 +193,9 @@ test('面板：切换选中构件后属性面板重画（不是只在首次渲�
   state.select({ kind: 'member', id: 3 })
   assert.match(properties.container.textContent, /构件 #3/)
   state.select({ kind: 'material', id: 20 })
-  assert.match(properties.container.textContent, /材料 C30/)
+  // P313：面板不再显示「材料 C30」大标题，改为行内/表头显示材料 #20 + C30。
+  assert.match(properties.container.textContent, /C30/)
+  assert.match(properties.container.textContent, /#20/)
 })
 
 test('事件：struct/document-changed 后模型树重渲染（重新读源）', () => {
