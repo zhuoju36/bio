@@ -32,6 +32,8 @@ export const CONTROL_NET_ENDPOINTS = Object.freeze({
   untrim: '/api/native/surface/untrim',
   /** P274：2–4 条曲线的曲线网建面（NetworkSrf）。 */
   network: '/api/native/surface/network',
+  /** P306：两张非有理 NURBS 控制网面的边界匹配（MatchSrf）。 */
+  match: '/api/native/surface/match',
   close: '/api/native/surface/close',
 })
 
@@ -553,6 +555,7 @@ export function createControlNetSession(options = {}) {
         meshToBrep: payload.meshToBrep === true,
         brepFillet: payload.brepFillet === true,
         surfaceNetwork: payload.surfaceNetwork === true,
+        surfaceMatch: payload.surfaceMatch === true,
       }
       emit()
       return { ok: true, status: state.status }
@@ -598,6 +601,42 @@ export function createControlNetSession(options = {}) {
       if (!isRecord(snapshot) || typeof snapshot.brepBase64 !== 'string' || snapshot.brepBase64 === '') {
         return setError(
           '原生 sidecar 返回的曲线网结果无法识别（缺 brepBase64/网格快照）。',
+          'native-surface-invalid',
+        )
+      }
+      state.error = null
+      emit()
+      return { ok: true, snapshot }
+    })
+  }
+
+  /**
+   * 曲面匹配（P306 MatchSrf）：两张非有理 NURBS 控制网面 → 匹配后的源极点快照。
+   *
+   * 不写文档：调用方拿到 `snapshot` 后把 `poles` 写回源曲面（一条 undo）。
+   * 两侧规格无法精确匹配（沿边/跨边界次数或极点数目不同、有理曲面）由
+   * sidecar 返回可操作 422 原文，客户端不做近似。
+   */
+  function matchSurface(spec) {
+    return serialize(async () => {
+      state.busy = true
+      state.error = null
+      emit()
+      const result = await requestJson(CONTROL_NET_ENDPOINTS.match, {
+        method: 'POST',
+        body: spec,
+      })
+      state.busy = false
+      if (!result.ok) return setError(result.message, result.code)
+      const snapshot = result.payload?.snapshot
+      if (
+        !isRecord(snapshot) ||
+        typeof snapshot.brepBase64 !== 'string' ||
+        snapshot.brepBase64 === '' ||
+        !Array.isArray(snapshot.poles)
+      ) {
+        return setError(
+          '原生 sidecar 返回的匹配结果无法识别（缺 brepBase64/poles 快照）。',
           'native-surface-invalid',
         )
       }
@@ -743,6 +782,7 @@ export function createControlNetSession(options = {}) {
     refreshStatus: guard(refreshStatus),
     create: guard(create),
     networkSurface: guard(networkSurface),
+    matchSurface: guard(matchSurface),
     setPole: guard(setPole),
     untrim: guard(untrim),
     read: guard(read),

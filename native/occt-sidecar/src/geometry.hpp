@@ -83,6 +83,33 @@ BrepFilletResult filletBrepEdges(const TopoDS_Shape& shape,
                                  const std::string& shapeId);
 
 /**
+ * 面级反修剪（P307，Untrim 单张面）：把 B-Rep 的第 `faceId` 张面换成它底层
+ * B 样条曲面的**自然参数域**面（`BRep_Tool::Surface` →
+ * `BRepBuilderAPI_MakeFace` → `BRepTools_ReShape` 单面替换 → 尽量 `Sewing`）。
+ *
+ * 明确拒绝（不伪造"已恢复"）：
+ *  - 面号越界；
+ *  - 底层曲面不是 `Geom_BSplineSurface`（解析面自然域无界，无法按自然域重建）；
+ *  - 原面已经是自然参数域（空操作）；
+ *  - 重建面/结果未通过 `BRepCheck_Analyzer`。
+ *
+ * 自然域超出原修剪边界时，无法缝合的边会成为自由边（`closed=false`），这是
+ * 反修剪的几何事实；结果仍如实返回，由调用方决定是否接受。其它面保持原
+ * TShape 不变（面序不变，逐面颜色不会串）。
+ */
+struct UntrimFaceResult {
+  TopoDS_Shape shape;
+  json payload;
+};
+
+UntrimFaceResult untrimBrepFace(const TopoDS_Shape& shape,
+                                int faceId,
+                                double sewTolerance,
+                                double deflection,
+                                int maxTriangles,
+                                const std::string& shapeId);
+
+/**
  * BlendEdge（P305）的半径规律：常量 / 两端不同 / 沿边多点变半径。
  *
  * 三条规律都映射到 `BRepFilletAPI_MakeFillet` 的真实重载，不做近似：
@@ -314,5 +341,56 @@ std::string exportStlBinary(const TopoDS_Shape& shape,
                             double deflection,
                             double angle,
                             int maxTriangles);
+
+/* ─────────────────────── 曲面匹配（P306 MatchSrf） ─────────────────────── */
+
+/**
+ * 曲面匹配结果：匹配后的曲面 + 完整快照。
+ *
+ * 匹配**只改控制网极点**（文档级 NURBS 曲面可直接用它的一条 update 写回），
+ * 不重建节点/次数，因此结果曲面与源曲面同规格。
+ */
+struct MatchSurfaceResult {
+  TopoDS_Shape shape;
+  json payload;
+};
+
+/**
+ * 把 `sourceSide` 这条边界与 `targetSide` 这条边界做 G0/G1/G2 匹配。
+ *
+ * 两侧都是**非有理** clamped B 样条曲面（控制网 + 双次数，与
+ * `createBsplineSurface` 同口径）；`side` 取 `u0`/`u1`/`v0`/`v1`，即四张
+ * 自然边界等参曲线之一。
+ *
+ * ## 为什么能"精确"而不是拟合
+ *
+ * 沿边方向的极点数组本身就是那条边界等参曲线的控制点：两侧沿边次数与极点
+ * 数相同时，clamped 均匀节点向量逐项相同，**直接复制目标边界整行极点**就让
+ * 源边界曲线与目标边界曲线逐点重合（G0 精确，残差只来自浮点）。
+ *
+ * - G1：再复制目标"跨边界方向的第二行"极点，源曲面的跨边界一阶导数与目标
+ *   的完全相同 ⇒ 切平面逐点一致；
+ * - G2：再复制第三行，二阶导数一致 ⇒ 法曲率一致。
+ *
+ * 后两项要求跨边界方向的次数与极点数也相同（否则导数函数不在同一空间里，
+ * 无法精确复制）。达不到时**明确拒绝**，不做最小二乘近似——那会是"看起来
+ * 匹配、实际有缝"的假结果。
+ *
+ * 沿边方向反向时按端点距离自动选同向/反向映射（复制第二/三行时使用同一
+ * 映射），并把选择写进结果的 `orientation`。
+ *
+ * 结果里带**实测**偏差（`deviation`）：匹配边界到目标曲面的最大投影距离
+ * （`GeomAPI_ProjectPointOnSurf`）、法向夹角（`GeomLProp_SLProps`）、主曲率
+ * 差；超过内部容差即报 `sidecar-operation-failed`，不返回"匹配了但有缝"的面。
+ */
+MatchSurfaceResult matchSurface(const json& sourceNet,
+                                const json& targetNet,
+                                const std::string& sourceSide,
+                                const std::string& targetSide,
+                                const std::string& continuity,
+                                int samples,
+                                double deflection,
+                                int maxTriangles,
+                                const std::string& shapeId);
 
 }  // namespace bio::occt

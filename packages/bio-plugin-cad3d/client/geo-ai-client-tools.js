@@ -233,20 +233,25 @@ import {
   buildJoinPayload,
   buildNetworkSurfacePayload,
   buildOffsetSurfacePayload,
+  buildMatchSurfacePatch,
   buildPolySurfacePayload,
   buildSewPayload,
   buildShellSurfacePayload,
   buildTrimCurvePayload,
+  matchSurfaceReport,
   resolveNetworkSurfaceSpec,
+  resolveSurfaceMatchSpec,
   resolveTrimCutterPolygons,
   surfaceEditReason,
   surfaceBlendReason,
+  surfaceMatchReason,
   surfaceHistoryReason,
   surfaceNetworkReason,
   surfacePolyBlendReason,
   surfacePolyFilletReason,
   surfacePolyRebuildReason,
   surfacePolySurfaceReason,
+  surfacePolyUntrimReason,
   surfaceSplitReason,
   trimPlaneOf,
 } from './geo-surface-commands.js'
@@ -2826,6 +2831,92 @@ async function networkSurface(session, nativeSurfaceSession, getKernelState, get
   return surfaceHistoryValue(created, id, extra)
 }
 
+async function matchSurface(
+  session,
+  nativeSurfaceSession,
+  getKernelState,
+  getNativeSurfaceState,
+  args,
+) {
+  const loaded = documentForTool(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  for (const [field, value] of [
+    ['sourceId', args.sourceId],
+    ['targetId', args.targetId],
+  ]) {
+    if (typeof value !== 'string' || value === '') return fail(`${field} 必须是非空对象 id。`)
+    const object = findObject(document, value)
+    if (object === undefined) {
+      return fail(`${field} 引用的对象 ${value} 不存在；请先用 cad.list_objects 查看可用 id。`)
+    }
+    if (!isNurbsSurfaceObject(object)) {
+      return fail(
+        `${field} 引用的 ${value} 是 ${object.kind}，不是 NURBS 控制网面（nurbs-surface）；` +
+          '曲面匹配只改控制网极点，不接受参数曲面/多重曲面。',
+      )
+    }
+  }
+  if (args.sourceId === args.targetId) {
+    return fail('sourceId 与 targetId 不能是同一个对象（匹配需要一条目标边）。')
+  }
+  const synthetic = surfaceSelectionState(document, [args.sourceId, args.targetId])
+  const reason = surfaceMatchReason(
+    synthetic,
+    kernelStateOf(getKernelState),
+    nativeSurfaceStateOf(getNativeSurfaceState),
+  )
+  if (reason !== null) return fail(reason)
+  const resolved = resolveSurfaceMatchSpec(synthetic, {
+    continuity: args.continuity,
+    sourceSide: args.sourceSide,
+    targetSide: args.targetSide,
+  })
+  if (resolved.ok !== true) return fail(resolved.message)
+  if (nativeSurfaceSession === null || typeof nativeSurfaceSession.matchSurface !== 'function') {
+    return fail('原生曲面会话尚未就绪：无法执行曲面匹配，请稍后重试。')
+  }
+  const result = await nativeSurfaceSession.matchSurface(resolved.spec)
+  if (result?.ok !== true) return passthrough(result ?? {})
+  const snapshot = result.snapshot
+  const patch = buildMatchSurfacePatch(resolved.source, snapshot)
+  if (patch.ok !== true) return fail(patch.message)
+  const deviation = isRecord(snapshot.deviation) ? snapshot.deviation : {}
+  const extra = {
+    sourceId: resolved.source.id,
+    targetId: resolved.target.id,
+    continuity: resolved.spec.continuity,
+    sourceSide: resolved.spec.sourceSide,
+    targetSide: resolved.spec.targetSide,
+    orientation: snapshot.orientation,
+    changed: snapshot.changed === true,
+    ...(Number.isFinite(deviation.maxPosition) ? { maxPosition: deviation.maxPosition } : {}),
+    ...(Number.isFinite(deviation.maxNormalAngleDeg)
+      ? { maxNormalAngleDeg: deviation.maxNormalAngleDeg }
+      : {}),
+    ...(Number.isFinite(deviation.maxCurvatureDelta)
+      ? { maxCurvatureDelta: deviation.maxCurvatureDelta }
+      : {}),
+    summary: matchSurfaceReport(snapshot),
+  }
+  if (snapshot.changed === false) {
+    const state = stateOf(session)
+    return ok(changeValue(state?.document, state?.history, [], extra))
+  }
+  // keepTarget=false：在同一条 undo 里更新源面并删除目标对象。删除受引用保护，
+  // 被其它对象引用时服务端拒绝，整条事务零写入（不会出现"源面改了、目标没删"）。
+  const keepTarget = args.keepTarget !== false
+  const result2 = keepTarget
+    ? await session.update(resolved.source.id, patch.patch)
+    : await session.script([
+        { op: 'update', patches: [{ id: resolved.source.id, patch: patch.patch }] },
+        { op: 'delete', ids: [resolved.target.id] },
+      ])
+  if (result2?.ok !== true) return passthrough(result2 ?? {})
+  if (typeof session.select === 'function' && keepTarget) session.select(resolved.source.id)
+  return surfaceHistoryValue(result2, resolved.source.id, extra)
+}
+
 async function filletPolysurfaceEdges(session, brepSession, getKernelState, args) {
   const loaded = documentForTool(session)
   if (loaded.error !== undefined) return fail(loaded.error)
@@ -3076,6 +3167,69 @@ async function blendPolysurfaceSurfaces(session, brepSession, getKernelState, ar
   }
   if (Number.isFinite(snapshot.volume)) extra.volume = snapshot.volume
   if (Number.isFinite(snapshot.g1Error)) extra.g1Error = snapshot.g1Error
+  return ok(
+    changeValue(rebuilt.document, rebuilt.history, [object.id], {
+      id: object.id,
+      ...extra,
+    }),
+  )
+}
+
+/**
+ * 面级反修剪（P307）：对 1 个多重曲面的 1 张面恢复自然参数域。
+ *
+ * 与命令层同一判据（`surfacePolyUntrimReason`：文档后端 + 原生 `brepUntrim`）
+ * 和同一条写回路径（`recapturePolySurface`，一条 undo）。只支持 B 样条面：
+ * 解析面由 sidecar 明确拒绝；结果壳开放是几何事实，原样返回 `closed`/
+ * `freeEdgeCount`，不伪造"已恢复"。
+ */
+async function untrimPolysurfaceFace(session, brepSession, getKernelState, args) {
+  const loaded = documentForTool(session)
+  if (loaded.error !== undefined) return fail(loaded.error)
+  const { document } = loaded
+  const found = requirePolysurfaceObject(document, args.objectId, 'objectId')
+  if (found.error !== undefined) return fail(found.error)
+  const object = found.object
+  const faceCount = Array.isArray(object.topology?.faces) ? object.topology.faces.length : 0
+  if (faceCount === 0) {
+    return fail(`多重曲面 ${object.id} 没有面拓扑，无法反修剪；请先 cad.rebuild_polysurface。`)
+  }
+  if (!Number.isInteger(args.faceIndex) || args.faceIndex < 0 || args.faceIndex >= faceCount) {
+    return fail(
+      `faceIndex 必须是 0..${faceCount - 1} 的整数（${object.id} 共 ${faceCount} 张面，0 基；` +
+        '见 cad.get_polysurface）。',
+      [`faceIndex：应为 0..${faceCount - 1} 的整数`],
+    )
+  }
+  if (brepSession === null || typeof brepSession.untrimFace !== 'function') {
+    return fail('B-rep 会话尚未就绪：三维视口还在加载，请稍后重试。')
+  }
+  // 能力判据与命令层同一句：wasm 恒不支持，只有 native sidecar 声明 untrimBrepFace 才可用。
+  const capability = surfacePolyUntrimReason(
+    surfaceSelectionState(document, [object.id]),
+    kernelStateOf(getKernelState),
+    nativeBrepStateOf(brepSession),
+  )
+  if (capability !== null) return fail(capability)
+
+  const computed = await brepSession.untrimFace(object.brepBase64, args.faceIndex)
+  if (computed?.ok !== true) return passthrough(computed ?? {})
+  const snapshot = computed.snapshot
+  const checked = checkPolySurfaceRebuild(object, snapshot)
+  if (checked.ok !== true) return fail(checked.message)
+  const rebuilt = await session.recapturePolySurface(object.id, snapshot)
+  if (rebuilt?.ok !== true) return passthrough(rebuilt ?? {})
+  const extra = {
+    objectId: object.id,
+    faceIndex: args.faceIndex,
+    faceCount: checked.nextFaceCount,
+    area: checked.nextArea,
+    faceCountChanged: checked.faceCountChanged,
+    closed: snapshot.closed === true,
+  }
+  if (Number.isFinite(snapshot.previousFaceArea)) extra.previousFaceArea = snapshot.previousFaceArea
+  if (Number.isFinite(snapshot.newFaceArea)) extra.newFaceArea = snapshot.newFaceArea
+  if (Number.isFinite(snapshot.freeEdgeCount)) extra.freeEdgeCount = snapshot.freeEdgeCount
   return ok(
     changeValue(rebuilt.document, rebuilt.history, [object.id], {
       id: object.id,
@@ -5522,6 +5676,52 @@ export function createCadClientTools(options = {}) {
         networkSurface(session, nativeSurfaceSession, getKernelState, getNativeSurfaceState, args),
     }),
     define({
+      name: 'cad.match_surface',
+      title: '曲面匹配（原生 MatchSrf）',
+      description:
+        '把 1 个非有理 NURBS 控制网面（sourceId）的边界按 G0/G1/G2 精确匹配到另一个 NURBS 面（targetId）的边界。' +
+        '两侧沿边次数/极点数目必须相同（G1/G2 还需跨边界方向同规格），否则返回原文原因、不做近似；' +
+        '成功后只改源面极点（一条 undo），keepTarget=false 时同一条 undo 里删除目标对象。' +
+        '结果带实测偏差：最大缝隙（米）、法向夹角（度）、主曲率差（1/m）。',
+      parameters: {
+        sourceId: {
+          type: 'string',
+          required: true,
+          description: '被匹配/修改的 NURBS 控制网面 id（nurbs-surface）',
+        },
+        targetId: {
+          type: 'string',
+          required: true,
+          description: '目标 NURBS 控制网面 id（nurbs-surface，保持不改）',
+        },
+        sourceSide: {
+          type: 'string',
+          enum: ['u0', 'u1', 'v0', 'v1'],
+          required: true,
+          description: '源面的边界边：四条自然等参边之一',
+        },
+        targetSide: {
+          type: 'string',
+          enum: ['u0', 'u1', 'v0', 'v1'],
+          required: true,
+          description: '目标面的边界边：四条自然等参边之一',
+        },
+        continuity: {
+          type: 'string',
+          enum: ['G0', 'G1', 'G2'],
+          required: true,
+          description: '连续级别：G0 位置 / G1 切向 / G2 曲率',
+        },
+        keepTarget: {
+          type: 'boolean',
+          description: '是否保留目标面（缺省 true；false = 同一条 undo 里删除目标对象）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) =>
+        matchSurface(session, nativeSurfaceSession, getKernelState, getNativeSurfaceState, args),
+    }),
+    define({
       name: 'cad.fillet_polysurface_edges',
       title: '多重曲面边圆角（原生）',
       description:
@@ -5603,6 +5803,22 @@ export function createCadClientTools(options = {}) {
       },
       impact: 'reversible',
       execute: (args) => blendPolysurfaceSurfaces(session, brepSession, getKernelState, args),
+    }),
+    define({
+      name: 'cad.untrim_surface_face',
+      title: '多重曲面面反修剪（原生）',
+      description:
+        '对 1 个多重曲面的 1 张面做 Untrim：原生 sidecar 取该面底层 B 样条曲面，按自然参数域重建未修剪面并替换，其它面/逐面颜色不变；写回同一个对象（一条 undo），失败保留原对象。只支持 B 样条面（平面/圆柱/球面等解析面会被拒绝，不伪造"已恢复"）；自然域超出相邻面时壳会开放，返回 closed/freeEdgeCount。能力 brepUntrim 未握手时返回原文原因。',
+      parameters: {
+        objectId: { type: 'string', required: true, description: '多重曲面 id（polysurface）' },
+        faceIndex: {
+          type: 'number',
+          required: true,
+          description: '要反修剪的面号（0 基，见 cad.get_polysurface）',
+        },
+      },
+      impact: 'reversible',
+      execute: (args) => untrimPolysurfaceFace(session, brepSession, getKernelState, args),
     }),
     define({
       name: 'cad.fillet_body',

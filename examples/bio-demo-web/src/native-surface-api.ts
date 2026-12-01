@@ -53,6 +53,10 @@ import type {
   NativeBrepBlendSurfaceSpec,
   NativeBrepFilletResult,
   NativeBrepFilletSpec,
+  NativeBrepUntrimResult,
+  NativeBrepUntrimSpec,
+  NativeMatchSurfaceResult,
+  NativeMatchSurfaceSpec,
   NativeMeshBrepResult,
   NativeMeshBrepSpec,
   NativeNetworkSurfaceResult,
@@ -95,12 +99,16 @@ export interface NativeSurfaceKernel {
   meshToBrep(spec: NativeMeshBrepSpec): Promise<NativeMeshBrepResult>
   /** 任意 B-Rep 的选定边倒圆角（P269）；旧 sidecar 由调用方先查能力。 */
   filletBrepEdges(spec: NativeBrepFilletSpec): Promise<NativeBrepFilletResult>
+  /** B-Rep 单张面的反修剪（P307）；旧 sidecar 由调用方先查能力。 */
+  untrimBrepFace(spec: NativeBrepUntrimSpec): Promise<NativeBrepUntrimResult>
   /** 边混接 BlendEdge（P305）；旧 sidecar 由调用方先查能力。 */
   blendBrepEdges(spec: NativeBrepBlendEdgeSpec): Promise<NativeBrepBlendEdgeResult>
   /** 面混接 Surface Blend（P305）；旧 sidecar 由调用方先查能力。 */
   blendBrepSurfaces(spec: NativeBrepBlendSurfaceSpec): Promise<NativeBrepBlendSurfaceResult>
   /** 2–4 条曲线的曲线网建面（P274 NetworkSrf）；旧 sidecar 由调用方先查能力。 */
   buildNetworkSurface(spec: NativeNetworkSurfaceSpec): Promise<NativeNetworkSurfaceResult>
+  /** 两张非有理 B 样条面的边界匹配（P306 MatchSrf）；旧 sidecar 由调用方先查能力。 */
+  matchSurface(spec: NativeMatchSurfaceSpec): Promise<NativeMatchSurfaceResult>
   close(): Promise<void>
 }
 
@@ -126,6 +134,14 @@ export interface NativeSurfaceAvailability {
    * 或旧构建时为 `false`，命令禁用并显示原因。
    */
   readonly brepFillet?: boolean
+  /**
+   * 该构建是否声明**面级反修剪**（P307 Untrim 面，`untrimBrepFace`）。
+   *
+   * 同样与文档后端无关：只要原生 sidecar 握手声明 `untrimBrepFace`，
+   * `cad3d.surface.untrim-face` 就可以用原生端点；没有 binary / 旧构建时为
+   * `false`，命令禁用并显示原因。能力表 `brepUntrim` 由它推导。
+   */
+  readonly brepUntrim?: boolean
   /** 该构建是否声明边混接 BlendEdge（P305，握手 `blendBrepEdges`）。 */
   readonly brepBlend?: boolean
   /** 该构建是否声明面混接 Surface Blend（P305，握手 `blendBrepSurfaces`）。 */
@@ -138,6 +154,13 @@ export interface NativeSurfaceAvailability {
    * `false`，命令禁用并显示原因。能力表 `surfaceNetwork` 由它推导。
    */
   readonly surfaceNetwork?: boolean
+  /**
+   * 该构建是否声明曲面匹配（P306 MatchSrf，`matchSurface`）。
+   *
+   * 只有两侧都是**非有理 NURBS 控制网面**、且沿边（G1/G2 还要跨边界方向）
+   * 规格相同时才能精确匹配；能力不可用时命令禁用并显示原因，不做近似。
+   */
+  readonly surfaceMatch?: boolean
 }
 
 type Parsed<T> =
@@ -1163,6 +1186,81 @@ export function parseBrepBlendSurfaceRequest(
   }
 }
 
+/**
+ * 面级反修剪请求（P307）：BRep 字节 + 0 基面号 + 可选缝合容差/弦高。
+ *
+ * 只做 HTTP 形状校验；"这张面是不是 B 样条面/是否已经未修剪/结果是否有效"
+ * 是几何事实，由 sidecar 的 OCCT 判定并把可操作原文透出（422）。
+ */
+export interface ParsedBrepUntrimRequest {
+  readonly bytesBase64: string
+  readonly faceId: number
+  readonly tolerance?: number
+  readonly deflection?: number
+}
+
+export function parseBrepUntrimRequest(value: unknown): Parsed<ParsedBrepUntrimRequest> {
+  if (!isRecord(value)) return { ok: false, response: badRequest('请求体必须是 JSON 对象', 'body') }
+  const bytesBase64 = value['bytesBase64']
+  if (typeof bytesBase64 !== 'string' || bytesBase64 === '') {
+    return {
+      ok: false,
+      response: badRequest('bytesBase64 必须是非空字符串（OCCT BREP 字节的 base64）', 'bytesBase64'),
+    }
+  }
+  if (bytesBase64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(bytesBase64)) {
+    return { ok: false, response: badRequest('bytesBase64 不是合法 base64', 'bytesBase64') }
+  }
+  const decodedLength = Buffer.from(bytesBase64, 'base64').length
+  if (decodedLength === 0) {
+    return { ok: false, response: badRequest('bytesBase64 解码后为空字节', 'bytesBase64') }
+  }
+  if (decodedLength > NATIVE_BREP_EDIT_MAX_BYTES) {
+    return {
+      ok: false,
+      response: badRequest(
+        `BRep 字节 ${String(decodedLength)} B 超过面级反修剪上限 ${String(NATIVE_BREP_EDIT_MAX_BYTES)} B`,
+        'bytesBase64',
+      ),
+    }
+  }
+  const faceId = value['faceId']
+  if (typeof faceId !== 'number' || !Number.isInteger(faceId) || faceId < 0) {
+    return {
+      ok: false,
+      response: badRequest('faceId 必须是 >= 0 的整数（0 基面号）', 'faceId'),
+    }
+  }
+  let tolerance: number | undefined
+  if (value['tolerance'] !== undefined && value['tolerance'] !== null) {
+    const raw = value['tolerance']
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0 || raw > 1) {
+      return {
+        ok: false,
+        response: badRequest('tolerance 必须在 (0, 1] 米内（缝合容差）', 'tolerance'),
+      }
+    }
+    tolerance = raw
+  }
+  let deflection: number | undefined
+  if (value['deflection'] !== undefined && value['deflection'] !== null) {
+    const raw = value['deflection']
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+      return { ok: false, response: badRequest('deflection 必须是正有限数（米）', 'deflection') }
+    }
+    deflection = raw
+  }
+  return {
+    ok: true,
+    value: {
+      bytesBase64,
+      faceId,
+      ...(tolerance === undefined ? {} : { tolerance }),
+      ...(deflection === undefined ? {} : { deflection }),
+    },
+  }
+}
+
 /** 曲线网建面请求（P274）：2–4 条折线 + 可选 U 分组/容差/弦高。
  *
  * 只做 HTTP 层形状校验；"端点接不接、是否单闭环、面是否有效"是几何事实，
@@ -1265,6 +1363,218 @@ export function parseNetworkSurfaceRequest(
   return { ok: true, value: spec }
 }
 
+/**
+ * 曲面匹配请求（P306 MatchSrf）：两侧控制网 + 边界侧 + 连续级别。
+ *
+ * 只做 HTTP 层形状校验；"两侧规格是否相同、能不能精确匹配"是几何事实，由
+ * sidecar 用 OCCT 判定并返回 422 —— 这里不复制规格判断，避免两处漂移。
+ * 明确拒绝 `weights`：精确匹配要求非有理控制网（有理权值会改变极点与边界
+ * 控制点的对应关系）。
+ */
+export function parseMatchSurfaceRequest(value: unknown): Parsed<NativeMatchSurfaceSpec> {
+  if (!isRecord(value)) return { ok: false, response: badRequest('请求体必须是 JSON 对象', 'body') }
+  const parseNet = (
+    raw: unknown,
+    label: 'source' | 'target',
+  ): { poles: Vec3[][]; degreeU: number; degreeV: number } | GeoShapeApiResponse => {
+    if (!isRecord(raw)) {
+      return badRequest(`${label} 必须是 {poles, degreeU, degreeV} 控制网对象`, label)
+    }
+    if (raw['weights'] !== undefined && raw['weights'] !== null) {
+      return badRequest(
+        `${label}.weights 不支持：精确匹配只接受非有理 B 样条控制网（有理权值无法精确复制边界）`,
+        `${label}.weights`,
+      )
+    }
+    const rawPoles = raw['poles']
+    if (!Array.isArray(rawPoles) || rawPoles.length < 2) {
+      return badRequest(`${label}.poles 必须是至少 2 行的二维 Vec3 数组`, `${label}.poles`)
+    }
+    const rows = rawPoles.length
+    if (rows > 64) {
+      return badRequest(`${label}.poles 行数 ${String(rows)} 超过 64`, `${label}.poles`)
+    }
+    const poles: Vec3[][] = []
+    let columns = -1
+    for (let u = 0; u < rows; u += 1) {
+      const row = rawPoles[u]
+      if (!Array.isArray(row) || row.length < 2) {
+        return badRequest(
+          `${label}.poles[${String(u)}] 必须是至少 2 列的 Vec3 数组`,
+          `${label}.poles[${String(u)}]`,
+        )
+      }
+      if (row.length > 64) {
+        return badRequest(
+          `${label}.poles[${String(u)}] 列数 ${String(row.length)} 超过 64`,
+          `${label}.poles[${String(u)}]`,
+        )
+      }
+      if (columns === -1) columns = row.length
+      else if (row.length !== columns) {
+        return badRequest(
+          `${label}.poles 不是矩形网格（第 ${String(u)} 行 ${String(row.length)} 列，期望 ${String(columns)} 列）`,
+          `${label}.poles`,
+        )
+      }
+      const parsedRow: Vec3[] = []
+      for (let v = 0; v < row.length; v += 1) {
+        const point = readFiniteVec3(row[v])
+        if (point === null) {
+          return badRequest(
+            `${label}.poles[${String(u)}][${String(v)}] 必须是 3 个有限数值 [x, y, z]`,
+            `${label}.poles[${String(u)}][${String(v)}]`,
+          )
+        }
+        parsedRow.push(point)
+      }
+      poles.push(parsedRow)
+    }
+    const degreeU = raw['degreeU']
+    const degreeV = raw['degreeV']
+    if (
+      typeof degreeU !== 'number' ||
+      !Number.isInteger(degreeU) ||
+      degreeU < 1 ||
+      degreeU > 25 ||
+      rows < degreeU + 1
+    ) {
+      return badRequest(
+        `${label}.degreeU 必须是 1..25 的整数且小于极点行数（收到 ${String(degreeU)}）`,
+        `${label}.degreeU`,
+      )
+    }
+    if (
+      typeof degreeV !== 'number' ||
+      !Number.isInteger(degreeV) ||
+      degreeV < 1 ||
+      degreeV > 25 ||
+      columns < degreeV + 1
+    ) {
+      return badRequest(
+        `${label}.degreeV 必须是 1..25 的整数且小于极点列数（收到 ${String(degreeV)}）`,
+        `${label}.degreeV`,
+      )
+    }
+    return { poles, degreeU, degreeV }
+  }
+  const source = parseNet(value['source'], 'source')
+  if ('status' in source) return { ok: false, response: source }
+  const target = parseNet(value['target'], 'target')
+  if ('status' in target) return { ok: false, response: target }
+
+  const sideOf = (
+    raw: unknown,
+    field: 'sourceSide' | 'targetSide',
+  ): 'u0' | 'u1' | 'v0' | 'v1' | GeoShapeApiResponse => {
+    if (raw !== 'u0' && raw !== 'u1' && raw !== 'v0' && raw !== 'v1') {
+      return badRequest(`${field} 必须是 u0/u1/v0/v1（自然边界等参曲线）`, field)
+    }
+    return raw
+  }
+  const sourceSide = sideOf(value['sourceSide'], 'sourceSide')
+  if (typeof sourceSide !== 'string') return { ok: false, response: sourceSide }
+  const targetSide = sideOf(value['targetSide'], 'targetSide')
+  if (typeof targetSide !== 'string') return { ok: false, response: targetSide }
+
+  const continuity = value['continuity']
+  if (continuity !== 'G0' && continuity !== 'G1' && continuity !== 'G2') {
+    return {
+      ok: false,
+      response: badRequest(
+        'continuity 必须是 G0/G1/G2（G2 只在两侧跨边界规格相同时可精确匹配）',
+        'continuity',
+      ),
+    }
+  }
+
+  const spec: {
+    source: { poles: Vec3[][]; degreeU: number; degreeV: number }
+    target: { poles: Vec3[][]; degreeU: number; degreeV: number }
+    sourceSide: 'u0' | 'u1' | 'v0' | 'v1'
+    targetSide: 'u0' | 'u1' | 'v0' | 'v1'
+    continuity: 'G0' | 'G1' | 'G2'
+    samples?: number
+    deflection?: number
+  } = { source, target, sourceSide, targetSide, continuity }
+
+  const samples = value['samples']
+  if (samples !== undefined && samples !== null) {
+    if (typeof samples !== 'number' || !Number.isInteger(samples) || samples < 5 || samples > 201) {
+      return {
+        ok: false,
+        response: badRequest('samples 必须是 5..201 的整数（匹配边实测采样数）', 'samples'),
+      }
+    }
+    spec.samples = samples
+  }
+  const deflection = value['deflection']
+  if (deflection !== undefined && deflection !== null) {
+    if (typeof deflection !== 'number' || !Number.isFinite(deflection) || deflection <= 0) {
+      return { ok: false, response: badRequest('deflection 必须是正有限数（米）', 'deflection') }
+    }
+    spec.deflection = deflection
+  }
+  return { ok: true, value: spec }
+}
+
+/**
+ * 曲面匹配结果 → 客户端可消费的快照（P306）。
+ *
+ * 与曲线网快照同口径（BRep base64 + 网格 + 拓扑），额外带**匹配后的极点**、
+ * 方向映射与实测偏差：客户端用极点做一条 update 写回文档，偏差用于如实通知
+ * "匹配到了什么程度"，不靠假设。
+ */
+export function matchSurfaceSnapshotJson(
+  result: NativeMatchSurfaceResult,
+): Record<string, unknown> {
+  const encoded = encodeMesh(result.mesh.positions, result.mesh.indices, result.mesh.normals)
+  return {
+    shapeId: result.shapeId,
+    brepBase64: Buffer.from(result.bytes).toString('base64'),
+    byteLength: result.byteLength,
+    topology: {
+      solid: false,
+      faces: result.topology.faceAreas.map((area, index) => ({
+        area,
+        triangleCount: result.topology.faceTriangleCounts[index] ?? 0,
+      })),
+      edges: result.topology.edges.map((edge) => ({
+        points: vec3Array(edge.points),
+        faceIndices: Array.from(edge.faceIndices),
+      })),
+    },
+    mesh: encoded,
+    area: result.area,
+    bounds: result.bounds,
+    valid: result.valid,
+    faceCount: result.faceCount,
+    edgeCount: result.edgeCount,
+    vertexCount: result.vertexCount,
+    solid: false,
+    surfaceType: result.surfaceType,
+    degreeU: result.degreeU,
+    degreeV: result.degreeV,
+    poles: result.poles.map((row) => row.map((point) => [point[0], point[1], point[2]])),
+    sourceSide: result.sourceSide,
+    targetSide: result.targetSide,
+    continuity: result.continuity,
+    orientation: result.orientation,
+    changed: result.changed,
+    deviation: {
+      samples: result.deviation.samples,
+      maxPosition: result.deviation.maxPosition,
+      maxNormalAngleDeg: result.deviation.maxNormalAngleDeg,
+      maxCurvatureDelta: result.deviation.maxCurvatureDelta,
+      positionTolerance: result.deviation.positionTolerance,
+      angleToleranceDeg: result.deviation.angleToleranceDeg,
+      curvatureTolerance: result.deviation.curvatureTolerance,
+    },
+    matchedEdge: { points: result.matchedEdge.map((point) => [point[0], point[1], point[2]]) },
+    targetEdge: { points: result.targetEdge.map((point) => [point[0], point[1], point[2]]) },
+  }
+}
+
 /** Float32 扁平坐标 → Vec3[]（polysurface 拓扑的边折线口径）。 */
 function vec3Array(points: Float32Array): number[][] {  const result: number[][] = []
   for (let index = 0; index + 2 < points.length; index += 3) {
@@ -1365,6 +1675,56 @@ function brepEditSnapshotBase(
 }
 
 /**
+ * 面级反修剪结果 → 可写回 `polysurface` 的文档快照（P307）。
+ *
+ * 形状与 `brepFilletSnapshotJson` / `/api/solid/brep/snapshot` 对齐：客户端
+ * 收到后**不经转换**就能交给 `POST /api/geo/polysurfaces/recapture` 写回
+ * 同一个对象（一条 undo）。额外带出目标面号、替换前后面积、自然 UV 界与
+ * 壳开闭状态，通知/验收能如实回答"换的是哪张面、自然域到哪、壳是否开放"。
+ */
+export function brepUntrimSnapshotJson(
+  result: NativeBrepUntrimResult,
+): Record<string, unknown> {
+  const encoded = encodeMesh(result.mesh.positions, result.mesh.indices, result.mesh.normals)
+  return {
+    shapeId: result.shapeId,
+    brepBase64: Buffer.from(result.bytes).toString('base64'),
+    byteLength: result.byteLength,
+    topology: {
+      solid: result.solid,
+      faces: result.topology.faceAreas.map((area, index) => ({
+        area,
+        triangleCount: result.topology.faceTriangleCounts[index] ?? 0,
+      })),
+      edges: result.topology.edges.map((edge) => ({
+        points: vec3Array(edge.points),
+        faceIndices: Array.from(edge.faceIndices),
+      })),
+    },
+    mesh: encoded,
+    area: result.area,
+    bounds: result.bounds,
+    valid: result.valid,
+    faceCount: result.faceCount,
+    edgeCount: result.edgeCount,
+    vertexCount: result.vertexCount,
+    solid: result.solid,
+    faceId: result.faceId,
+    previousFaceArea: result.previousFaceArea,
+    newFaceArea: result.newFaceArea,
+    naturalBounds: result.naturalBounds,
+    surfaceType: result.surfaceType,
+    degreeU: result.degreeU,
+    degreeV: result.degreeV,
+    closed: result.closed,
+    freeEdgeCount: result.freeEdgeCount,
+    nonManifoldEdgeCount: result.nonManifoldEdgeCount,
+    sewTolerance: result.sewTolerance,
+    sewApplied: result.sewApplied,
+  }
+}
+
+/**
  * 曲线网建面结果 → 可写回 `polysurface` 的文档快照（P274）。
  *
  * 形状与 `brepFilletSnapshotJson` / `/api/solid/brep/snapshot` 对齐：客户端
@@ -1453,12 +1813,16 @@ export interface NativeSurfaceService {
   meshToBrep(body: unknown): Promise<GeoShapeApiResponse>
   /** 任意 B-Rep 的选定边倒圆角（P269）；无 binary 时 503 + 可读原因。 */
   filletEdges(body: unknown): Promise<GeoShapeApiResponse>
+  /** B-Rep 单张面的反修剪（P307）；无 binary 时 503 + 可读原因。 */
+  untrimFace(body: unknown): Promise<GeoShapeApiResponse>
   /** 边混接 BlendEdge（P305）；无 binary 时 503 + 可读原因。 */
   blendEdges(body: unknown): Promise<GeoShapeApiResponse>
   /** 面混接 Surface Blend（P305）；无 binary 时 503 + 可读原因。 */
   blendSurfaces(body: unknown): Promise<GeoShapeApiResponse>
   /** 2–4 条曲线的曲线网建面（P274 NetworkSrf）；无 binary 时 503 + 可读原因。 */
   networkSurface(body: unknown): Promise<GeoShapeApiResponse>
+  /** 两张非有理 B 样条面的边界匹配（P306 MatchSrf）；无 binary 时 503 + 可读原因。 */
+  matchSurface(body: unknown): Promise<GeoShapeApiResponse>
   close(): Promise<GeoShapeApiResponse>
 }
 
@@ -1505,10 +1869,12 @@ export function createNativeSurfaceService(
       return {
         available: false,
         brepFillet: false,
+        brepUntrim: false,
         brepBlend: false,
         surfaceBlend: false,
         meshToBrep: false,
         surfaceNetwork: false,
+        surfaceMatch: false,
         reason: missing,
       }
     }
@@ -1517,10 +1883,12 @@ export function createNativeSurfaceService(
       return {
         available: false,
         brepFillet: false,
+        brepUntrim: false,
         brepBlend: false,
         surfaceBlend: false,
         meshToBrep: false,
         surfaceNetwork: false,
+        surfaceMatch: false,
         reason: missingBinReason(),
       }
     }
@@ -1529,10 +1897,12 @@ export function createNativeSurfaceService(
       return {
         available: false,
         brepFillet: false,
+        brepUntrim: false,
         brepBlend: false,
         surfaceBlend: false,
         meshToBrep: false,
         surfaceNetwork: false,
+        surfaceMatch: false,
         reason:
           `原生 OCCT sidecar 握手失败（${NATIVE_BIN_ENV}=${target}）：` +
           `${result.reason ?? '原因未知'}。${NATIVE_SETUP_HINT}`,
@@ -1547,26 +1917,44 @@ export function createNativeSurfaceService(
     // P269：边圆角是 native-only 的 B-rep 编辑；只有握手明确声明才报可用，
     // 不让"binary 存在"被误读成"能圆角"。
     const brepFillet = caps?.filletBrepEdges === true
+    // P307：面级反修剪也是 native-only；只有握手声明 untrimBrepFace 才让
+    // `cad3d.surface.untrim-face` 可用。
+    const brepUntrim = caps?.untrimBrepFace === true
     // P305：边混接/面混接同样是 native-only；只有握手明确声明才报可用。
     const brepBlend = caps?.blendBrepEdges === true
     const surfaceBlend = caps?.blendBrepSurfaces === true
     // P274：曲线网建面同样是 native-only；握手声明 networkSurface 才绑定
     // 能力表 surfaceNetwork，并允许 cad3d.surface.network-srf 发请求。
     const surfaceNetwork = caps?.networkSurface === true
-    if (!controlNet && !meshToBrep && !brepFillet && !brepBlend && !surfaceBlend && !surfaceNetwork) {
+    // P306：曲面匹配（MatchSrf）是 native-only 能力；只有握手声明 matchSurface
+    // 才允许 /match 发请求。两侧必须是可精确匹配的非有理控制网面。
+    const surfaceMatch = caps?.matchSurface === true
+    if (
+      !controlNet &&
+      !meshToBrep &&
+      !brepFillet &&
+      !brepUntrim &&
+      !brepBlend &&
+      !surfaceBlend &&
+      !surfaceNetwork &&
+      !surfaceMatch
+    ) {
       return {
         available: false,
         brepFillet: false,
+        brepUntrim: false,
         brepBlend: false,
         surfaceBlend: false,
         meshToBrep: false,
         surfaceNetwork: false,
+        surfaceMatch: false,
         reason:
           `native sidecar（${target}）握手成功，但该构建未声明控制网能力` +
           '（createBsplineSurface / readSurfaceControlNet / setSurfacePole 需要同时为 true），' +
           '也未声明 meshToBrep（P262 MeshToNURBS）、filletBrepEdges（P269 边圆角）、' +
-          'blendBrepEdges/blendBrepSurfaces（P305 边/面混接）或 networkSurface（P274 ' +
-          '曲线网建面）；换一个 K3/K4 构建，或继续用 wasm 的解析曲面。',
+          'untrimBrepFace（P307 面级反修剪）、blendBrepEdges/blendBrepSurfaces（P305 ' +
+          '边/面混接）、networkSurface（P274 曲线网建面）或 matchSurface（P306 ' +
+          '曲面匹配）；换一个 K3/K4 构建，或继续用 wasm 的解析曲面。',
       }
     }
     return {
@@ -1575,9 +1963,11 @@ export function createNativeSurfaceService(
       ...(result.occtVersion === undefined ? {} : { occtVersion: result.occtVersion }),
       meshToBrep,
       brepFillet,
+      brepUntrim,
       brepBlend,
       surfaceBlend,
       surfaceNetwork,
+      surfaceMatch,
     }
   }
 
@@ -1748,6 +2138,32 @@ export function createNativeSurfaceService(
   }
 
   /**
+   * B-Rep 单张面的反修剪（P307）。
+   *
+   * 与 filletEdges 一样是"原生临时几何"入口：输入是已持久化 BRep 的字节 +
+   * 0 基面号，输出是完整快照；服务端**不写文档**，客户端拿到 `snapshot` 后
+   * 自己走 `polysurfaces/recapture`（一条 undo，失败保留原对象）。非 B 样条
+   * 面/已未修剪/结果无效由 sidecar 返回可操作 422 原文，HTTP 层不改写。
+   */
+  async function untrimFace(body: unknown): Promise<GeoShapeApiResponse> {
+    const request = parseBrepUntrimRequest(body)
+    if (!request.ok) return request.response
+    return withKernel(async (active) => {
+      const result = await active.untrimBrepFace({
+        bytes: Buffer.from(request.value.bytesBase64, 'base64'),
+        faceId: request.value.faceId,
+        ...(request.value.tolerance === undefined
+          ? {}
+          : { tolerance: request.value.tolerance }),
+        ...(request.value.deflection === undefined
+          ? {}
+          : { deflection: request.value.deflection }),
+      })
+      return success({ snapshot: brepUntrimSnapshotJson(result) })
+    })
+  }
+
+  /**
    * 边混接 BlendEdge（P305）。
    *
    * 与 filletEdges 同一契约：服务端**不写文档**，只把原生快照返回给客户端
@@ -1832,6 +2248,22 @@ export function createNativeSurfaceService(
     })
   }
 
+  /**
+   * 两张非有理 B 样条面的边界匹配（P306 MatchSrf）。
+   *
+   * 与 networkSurface 一样是"原生临时几何"入口：服务端**不写文档**；返回
+   * 匹配后的极点、BRep 快照与实测偏差，客户端拿到后自己更新源曲面文档对象
+   * （一条 undo）。两侧规格不匹配/无法精确匹配由 sidecar 返回可操作 422 原文。
+   */
+  async function matchSurface(body: unknown): Promise<GeoShapeApiResponse> {
+    const request = parseMatchSurfaceRequest(body)
+    if (!request.ok) return request.response
+    return withKernel(async (active) => {
+      const result = await active.matchSurface(request.value)
+      return success({ snapshot: matchSurfaceSnapshotJson(result) })
+    })
+  }
+
   return {
     status,
     create,
@@ -1840,9 +2272,11 @@ export function createNativeSurfaceService(
     untrim,
     meshToBrep,
     filletEdges,
+    untrimFace,
     blendEdges,
     blendSurfaces,
     networkSurface,
+    matchSurface,
     close,
   }
 }

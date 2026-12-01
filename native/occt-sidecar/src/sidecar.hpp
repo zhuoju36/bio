@@ -80,12 +80,16 @@ class Sidecar {
   json meshToBrep(const json& params);
   /** P269：任意 B-Rep 的选定边倒圆角（FilletEdge）。 */
   json filletBrepEdges(const json& params);
+  /** P307：B-Rep 单张面的反修剪（Untrim 面，自然参数域重建）。 */
+  json untrimBrepFace(const json& params);
   /** P305：任意 B-Rep 的选定边混接（BlendEdge：变半径/两端不同/G1·G2）。 */
   json blendBrepEdges(const json& params);
   /** P305：两条边界边之间的面混接（Surface Blend，G0/G1，输出面/壳）。 */
   json blendBrepSurfaces(const json& params);
   /** P274：2–4 条曲线的曲线网建面（NetworkSrf）。 */
   json networkSurface(const json& params);
+  /** P306：两张非有理 B 样条面的边界匹配（MatchSrf，G0/G1/G2）。 */
+  json matchSurface(const json& params);
 
   /* K3：完整 SolidKernel 核心方法（body 句柄与 shapes 分开）。 */
   json createBody(const json& params);

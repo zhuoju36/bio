@@ -54,6 +54,8 @@ export const GEO_BREP_ENDPOINTS = Object.freeze({
 export const GEO_BREP_NATIVE_ENDPOINTS = Object.freeze({
   status: '/api/native/brep/status',
   filletEdges: '/api/native/brep/fillet-edges',
+  // P307：B-Rep 单张面的反修剪（Untrim 面）。
+  untrimFace: '/api/native/brep/untrim-face',
   blendEdges: '/api/native/brep/blend-edges',
   blendSurfaces: '/api/native/brep/blend-surfaces',
 })
@@ -1220,6 +1222,7 @@ export function createGeoBrepSession(options = {}) {
         ui.nativeStatus = {
           available: false,
           brepFillet: false,
+          brepUntrim: false,
           brepBlend: false,
           surfaceBlend: false,
           reason: `原生 B-rep 状态请求失败：${messageOf(error)}`,
@@ -1243,6 +1246,7 @@ export function createGeoBrepSession(options = {}) {
         ui.nativeStatus = {
           available: false,
           brepFillet: false,
+          brepUntrim: false,
           brepBlend: false,
           surfaceBlend: false,
           reason,
@@ -1254,6 +1258,8 @@ export function createGeoBrepSession(options = {}) {
       const status = {
         available: body.available === true,
         brepFillet: body.brepFillet === true,
+        // P307：面级反修剪能力（brepUntrim）由 native 握手声明推导。
+        brepUntrim: body.brepUntrim === true,
         brepBlend: body.brepBlend === true,
         surfaceBlend: body.surfaceBlend === true,
         meshToBrep: body.meshToBrep === true,
@@ -1452,6 +1458,51 @@ export function createGeoBrepSession(options = {}) {
         output,
         ...(request.tolerance === undefined ? {} : { tolerance: request.tolerance }),
         ...(request.deflection === undefined ? {} : { deflection: request.deflection }),
+      })
+      if (!response.ok) return rejectLocal(response)
+      const snapshot = response.payload?.snapshot
+      const normalized = normalizeSnapshotResponse(snapshot)
+      if (normalized.ok !== true) return rejectLocal(normalized)
+      return normalized
+    })
+  }
+
+  /**
+   * 面级反修剪（P307）：BRep 字节 + 0 基面号 → 新快照。
+   *
+   * 原生 sidecar 取该面底层 B 样条曲面按自然参数域重建，替换单面并尽量缝合。
+   * 服务端不写文档：返回的 `snapshot` 与 `/api/solid/brep/snapshot` 同形，
+   * 命令层拿到后走 `geoSession.recapturePolySurface`（一条 undo）。非 B 样条
+   * 面/已未修剪/面号越界/结果无效时原文透出，**零写入**，原对象保留。
+   *
+   * @param {string} brepBase64 多重曲面的 BRep 字节（文档对象字段）
+   * @param {number} faceId 0 基面号（`topology.faces` 口径）
+   * @param {{tolerance?: number, deflection?: number}} [request]
+   */
+  function untrimFace(brepBase64, faceId, request = {}) {
+    return queue(async () => {
+      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (typeof brepBase64 !== 'string' || brepBase64 === '') {
+        return fail('面级反修剪需要多重曲面的 brepBase64。', 'brep-invalid-parameter', {
+          field: 'brepBase64',
+        })
+      }
+      if (!Number.isInteger(faceId) || faceId < 0) {
+        return fail('面级反修剪需要非负整数 faceId（0 基面号）。', 'brep-invalid-parameter', {
+          field: 'faceId',
+        })
+      }
+      if (request !== undefined && request !== null && !isRecord(request)) {
+        return fail('面级反修剪的选项必须是对象。', 'brep-invalid-parameter', {
+          field: 'request',
+        })
+      }
+      const options = isRecord(request) ? request : {}
+      const response = await requestJson(GEO_BREP_NATIVE_ENDPOINTS.untrimFace, {
+        bytesBase64: brepBase64,
+        faceId,
+        ...(options.tolerance === undefined ? {} : { tolerance: options.tolerance }),
+        ...(options.deflection === undefined ? {} : { deflection: options.deflection }),
       })
       if (!response.ok) return rejectLocal(response)
       const snapshot = response.payload?.snapshot
@@ -1741,6 +1792,7 @@ export function createGeoBrepSession(options = {}) {
     recaptureSnapshot,
     refreshNativeStatus,
     filletEdges,
+    untrimFace,
     blendEdges,
     blendSurfaces,
     tessellate,

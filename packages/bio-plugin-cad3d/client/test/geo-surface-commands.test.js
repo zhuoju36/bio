@@ -14,6 +14,7 @@ import { test } from 'node:test'
 import {
   SURFACE_JOIN_SELECTION,
   SURFACE_POLY_FILLET_SELECTION,
+  SURFACE_POLY_UNTRI_M_SELECTION,
   SURFACE_TRIM_CURVE_KEEPS,
   SURFACE_TRIM_CURVE_SELECTION,
   SURFACE_TRIM_KEEP_SIDES,
@@ -21,6 +22,7 @@ import {
   buildEdgeSurfacePayload,
   buildFlipPatch,
   buildJoinPayload,
+  buildMatchSurfacePatch,
   buildNetworkSurfacePayload,
   buildOffsetSurfacePayload,
   buildPolySurfacePayload,
@@ -30,8 +32,10 @@ import {
   createGeoSurfaceCommands,
   isClosedCurveObject,
   isGeneratedSurfaceObject,
+  matchSurfaceReport,
   resolveEdgeSurfaceSpec,
   resolveNetworkSurfaceSpec,
+  resolveSurfaceMatchSpec,
   resolveTrimCutterPolygons,
   surfaceEdgeReason,
   surfaceEdgeSelection,
@@ -41,12 +45,16 @@ import {
   surfaceHistoryBaseReason,
   surfaceHistoryReason,
   surfaceBlendReason,
+  surfaceMatchReason,
+  surfaceMatchSelection,
   surfaceNetworkReason,
   surfaceNetworkSelection,
   surfacePolyBlendReason,
   surfaceHistorySelection,
   surfacePolyFilletReason,
   surfacePolySurfaceReason,
+  surfacePolyUntrimReason,
+  suggestMatchSides,
   trimPlaneOf,
 } from '../geo-surface-commands.js'
 
@@ -184,6 +192,10 @@ function makeHarness({
       calls.push('networkSrf')
       return { ok: true }
     },
+    matchSrf: async () => {
+      calls.push('matchSrf')
+      return { ok: true }
+    },
   }
   const commands = createGeoSurfaceCommands({
     getGeoState: () => state,
@@ -226,6 +238,7 @@ test('命令表：S3+S4 固定 id + 建模页「曲面编辑」组', () => {
       'cad3d.surface.fillet-srf',
       'cad3d.surface.match-srf',
       'cad3d.surface.network',
+      'cad3d.surface.match',
       'cad3d.surface.network-srf',
     ],
   )
@@ -841,6 +854,85 @@ test('边圆角命令 run：调用 filletPolySurfaceEdges 并 finally 刷新功�
   assert.equal(toasts.at(-1).kind, 'error')
 })
 
+/* ─────────────────── P307：面级反修剪能力闸门 ─────────────────── */
+
+test('surfacePolyUntrimReason：没查过/不可用都禁用且文案带 brepUntrim，可用才 null', () => {
+  const geo = geoState()
+  const kernel = kernelState()
+  assert.match(
+    surfacePolyUntrimReason(geo, kernel, null),
+    /正在读取.*brepUntrim/,
+    '没查完不能假装可用',
+  )
+  const unavailable = {
+    nativeStatus: {
+      available: false,
+      brepUntrim: false,
+      reason: 'BIO_OCCT_NATIVE_BIN 未设置',
+    },
+  }
+  const reason = surfacePolyUntrimReason(geo, kernel, unavailable)
+  assert.match(reason, /brepUntrim/)
+  assert.match(reason, /BIO_OCCT_NATIVE_BIN/)
+  assert.match(reason, /wasm 后端恒为 false/)
+  assert.equal(
+    surfacePolyUntrimReason(geo, kernel, {
+      nativeStatus: { available: true, brepUntrim: true },
+    }),
+    null,
+  )
+  // available 但该构建没声明 untrimBrepFace → 仍禁用。
+  assert.match(
+    surfacePolyUntrimReason(geo, kernel, {
+      nativeStatus: { available: true, brepUntrim: false, reason: '旧构建' },
+    }),
+    /brepUntrim/,
+  )
+  // 文档未加载优先于能力。
+  assert.match(
+    surfacePolyUntrimReason(geoState({ loaded: false }), kernel, {
+      nativeStatus: { available: true, brepUntrim: true },
+    }),
+    /尚未加载/,
+  )
+})
+
+test('面反修剪命令：能力缺失始终禁用（原因带 brepUntrim），能力可用时启用', () => {
+  const disabled = makeHarness()
+  const untrim = disabled.byId.get('cad3d.surface.untrim-face')
+  assert.equal(untrim.enabled(), false)
+  assert.match(untrim.disabledReason(), /brepUntrim/)
+
+  const enabled = makeHarness({
+    native: { nativeStatus: { available: true, brepUntrim: true } },
+  })
+  const live = enabled.byId.get('cad3d.surface.untrim-face')
+  assert.equal(live.enabled(), true)
+  assert.equal(live.disabledReason(), '')
+  assert.equal(typeof live.run, 'function')
+  // 选择计划：只接受多重曲面的面，且必须进入子对象档。
+  assert.equal(live.selection, SURFACE_POLY_UNTRI_M_SELECTION)
+  assert.deepEqual(live.selection.subObjects.kinds, ['poly-face'])
+  assert.equal(live.selection.subObjects.required, true)
+})
+
+test('面反修剪命令 run：调用 untrimPolySurfaceFace 并 finally 刷新功能区', async () => {
+  const calls = []
+  const { byId, toasts } = makeHarness({
+    native: { nativeStatus: { available: true, brepUntrim: true } },
+    actions: {
+      untrimPolySurfaceFace: async () => {
+        calls.push('untrimFace')
+        return { ok: false, message: '第 0 张面是平面，只支持 B 样条面' }
+      },
+    },
+  })
+  await byId.get('cad3d.surface.untrim-face').run()
+  assert.deepEqual(calls, ['untrimFace'])
+  assert.equal(toasts.at(-1).message, '第 0 张面是平面，只支持 B 样条面')
+  assert.equal(toasts.at(-1).kind, 'error')
+})
+
 test('P274 NetworkSrf 能力原因：只有原生握手声明 surfaceNetwork 才启用', () => {
   const geo = geoState()
   const kernel = kernelState()
@@ -991,4 +1083,240 @@ test('P274 buildNetworkSurfacePayload：sources 为空、BRep/拓扑/网格必�
   ]) {
     assert.equal(buildNetworkSurfacePayload(bad).ok, false, JSON.stringify(bad))
   }
+})
+
+/* ───────────────────────── 曲面匹配（P306 MatchSrf） ───────────────────────── */
+
+const MATCH_POLES = [
+  [[0, 0, 0], [0, 1, 0], [0, 2, 0]],
+  [[1, 0, 0], [1, 1, 0], [1, 2, 0]],
+  [[2, 0, 0], [2, 1, 0], [2, 2, 0]],
+]
+const NURBS_A = {
+  kind: 'nurbs-surface',
+  id: 'sf-91',
+  layerId: 'ly-1',
+  degreeU: 2,
+  degreeV: 2,
+  poles: MATCH_POLES,
+  knotsU: [0, 1],
+  multiplicitiesU: [3, 3],
+  knotsV: [0, 1],
+  multiplicitiesV: [3, 3],
+  closedU: false,
+  closedV: false,
+}
+const NURBS_B = {
+  ...NURBS_A,
+  id: 'sf-92',
+  poles: MATCH_POLES.map((row) => row.map((point) => [point[0], point[1] + 4, 0])),
+}
+
+function matchSnapshot(overrides = {}) {
+  return {
+    brepBase64: 'ZmFrZQ==',
+    valid: true,
+    poles: [
+      [[0, 0, 0], [0, 1, 0], [0, 2, 0]],
+      [[1, 0, 0], [1, 1, 0], [1, 2, 0]],
+      [[2, 0, 0], [2, 1, 0], [2, 2, 0]],
+    ],
+    deviation: {
+      samples: 34,
+      maxPosition: 4.9e-16,
+      maxNormalAngleDeg: 0,
+      maxCurvatureDelta: 8.9e-16,
+    },
+    sourceSide: 'v1',
+    targetSide: 'v0',
+    continuity: 'G1',
+    orientation: 'forward',
+    changed: true,
+    ...overrides,
+  }
+}
+
+test('P306 能力原因：只有原生握手声明 surfaceMatch 才启用', () => {
+  const geo = geoState()
+  const kernel = kernelState()
+  assert.match(surfaceMatchReason(geo, kernel, null), /正在读取/)
+  assert.match(surfaceMatchReason(geo, kernel, null), /surfaceMatch/)
+  assert.match(surfaceMatchReason(geo, kernel, null), /native/i)
+  const unavailable = surfaceMatchReason(geo, kernel, {
+    nativeStatus: { available: false, surfaceMatch: false, reason: 'BIO_OCCT_NATIVE_BIN 未设置' },
+  })
+  assert.match(unavailable, /surfaceMatch/)
+  assert.match(unavailable, /BIO_OCCT_NATIVE_BIN/)
+  const notBound = surfaceMatchReason(geo, kernel, {
+    nativeStatus: { available: true, surfaceMatch: false, reason: '旧 sidecar' },
+  })
+  assert.match(notBound, /旧 sidecar/)
+  assert.equal(
+    surfaceMatchReason(geo, kernel, { nativeStatus: { available: true, surfaceMatch: true } }),
+    null,
+  )
+  assert.match(
+    surfaceMatchReason(geoState({ busy: true }), kernel, {
+      nativeStatus: { available: true, surfaceMatch: true },
+    }),
+    /请稍候/,
+  )
+  assert.match(surfaceMatchReason(geoState({ loaded: false }), kernel, null), /尚未加载/)
+})
+
+test('P306 命令：注册 cad3d.surface.match；能力绑定后启用并调用 matchSrf', async () => {
+  const doc = makeDocument([NURBS_A, NURBS_B])
+  const { byId, calls } = makeHarness({
+    state: geoState({ document: doc, selectedIds: ['sf-91', 'sf-92'] }),
+    nativeSurface: { nativeStatus: { available: true, surfaceMatch: true } },
+  })
+  const command = byId.get('cad3d.surface.match')
+  assert.ok(command !== undefined)
+  assert.equal(command.enabled(), true)
+  assert.equal(command.disabledReason(), '')
+  await command.run()
+  assert.deepEqual(calls, ['matchSrf'])
+
+  const disabled = makeHarness({ state: geoState({ document: doc }) }).byId.get(
+    'cad3d.surface.match',
+  )
+  assert.equal(disabled.enabled(), false)
+  assert.match(disabled.disabledReason(), /surfaceMatch/)
+  assert.match(disabled.disabledReason(), /native/i)
+
+  // 旧占位 id 保持始终禁用（p257 断言口径不变）。
+  const legacy = byId.get('cad3d.surface.match-srf')
+  assert.ok(legacy !== undefined)
+  assert.equal(legacy.enabled(), false)
+  assert.match(legacy.disabledReason(), /native/i)
+})
+
+test('P306 选择：恰好 2 个 nurbs-surface，第一个是源面', () => {
+  const doc = makeDocument([NURBS_A, NURBS_B, PLANAR_A])
+  const picked = surfaceMatchSelection(
+    geoState({ document: doc, selectedIds: ['sf-91', 'sf-92'] }),
+  )
+  assert.deepEqual(picked.surfaces.map((object) => object.id), ['sf-91', 'sf-92'])
+  assert.equal(picked.others.length, 0)
+  const mixed = surfaceMatchSelection(
+    geoState({ document: doc, selectedIds: ['sf-91', 'sf-1'] }),
+  )
+  assert.deepEqual(mixed.others.map((object) => object.id), ['sf-1'])
+  const missing = surfaceMatchSelection(
+    geoState({ document: doc, selectedIds: ['sf-404'] }),
+  )
+  assert.deepEqual(missing.missing, ['sf-404'])
+})
+
+test('P306 resolveSurfaceMatchSpec：合法 / 数量 / 类型 / 有理 / 边 / 连续级别', () => {
+  const doc = makeDocument([NURBS_A, NURBS_B, PLANAR_A])
+  const ok = resolveSurfaceMatchSpec(
+    geoState({ document: doc, selectedIds: ['sf-91', 'sf-92'] }),
+    { continuity: 'G1', sourceSide: 'v1', targetSide: 'v0' },
+  )
+  assert.equal(ok.ok, true)
+  assert.equal(ok.spec.sourceSide, 'v1')
+  assert.equal(ok.spec.targetSide, 'v0')
+  assert.equal(ok.spec.continuity, 'G1')
+  assert.deepEqual(ok.spec.source.poles, MATCH_POLES)
+  assert.equal(ok.source.id, 'sf-91')
+
+  const count = resolveSurfaceMatchSpec(
+    geoState({ document: doc, selectedIds: ['sf-91'] }),
+    {},
+  )
+  assert.equal(count.ok, false)
+  assert.match(count.message, /恰好 2 个/)
+  const kind = resolveSurfaceMatchSpec(
+    geoState({ document: doc, selectedIds: ['sf-91', 'sf-1'] }),
+    {},
+  )
+  assert.equal(kind.ok, false)
+  assert.match(kind.message, /nurbs-surface/)
+  const badSide = resolveSurfaceMatchSpec(
+    geoState({ document: doc, selectedIds: ['sf-91', 'sf-92'] }),
+    { sourceSide: 'e0' },
+  )
+  assert.equal(badSide.ok, false)
+  assert.match(badSide.message, /u0\/u1\/v0\/v1/)
+  const badContinuity = resolveSurfaceMatchSpec(
+    geoState({ document: doc, selectedIds: ['sf-91', 'sf-92'] }),
+    { continuity: 'C1' },
+  )
+  assert.equal(badContinuity.ok, false)
+  assert.match(badContinuity.message, /G0\/G1\/G2/)
+  const rational = {
+    ...NURBS_A,
+    weights: [1, 2, 3].map(() => [1, 1, 1]),
+  }
+  const rationalDoc = makeDocument([rational, NURBS_B])
+  const rationalResult = resolveSurfaceMatchSpec(
+    geoState({ document: rationalDoc, selectedIds: ['sf-91', 'sf-92'] }),
+    {},
+  )
+  assert.equal(rationalResult.ok, false)
+  assert.match(rationalResult.message, /有理/)
+})
+
+test('P306 suggestMatchSides：按端点/中点距离建议最贴近的一对边', () => {
+  const source = {
+    ...NURBS_A,
+    poles: MATCH_POLES.map((row) => row.map((point) => [point[0], point[1], 0])),
+  }
+  const target = {
+    ...NURBS_B,
+    poles: MATCH_POLES.map((row) => row.map((point) => [point[0], 4 - 0.25 * point[1] ** 2, 0.5 * point[1]])),
+  }
+  const suggestion = suggestMatchSides(source, target)
+  assert.notEqual(suggestion, null)
+  assert.equal(typeof suggestion.sourceSide, 'string')
+  assert.equal(typeof suggestion.targetSide, 'string')
+  assert.ok(Number.isFinite(suggestion.cost))
+})
+
+test('P306 buildMatchSurfacePatch：只改极点；形状/有效性/缺字段都拒绝', () => {
+  const source = NURBS_A
+  const built = buildMatchSurfacePatch(source, matchSnapshot())
+  assert.equal(built.ok, true)
+  assert.deepEqual(Object.keys(built.patch), ['poles'])
+  assert.equal(built.patch.poles.length, 3)
+  assert.equal(built.shape.rows, 3)
+
+  assert.equal(buildMatchSurfacePatch(source, null).ok, false)
+  assert.equal(
+    buildMatchSurfacePatch(source, matchSnapshot({ brepBase64: '' })).ok,
+    false,
+  )
+  assert.equal(buildMatchSurfacePatch(source, matchSnapshot({ valid: false })).ok, false)
+  assert.equal(
+    buildMatchSurfacePatch(source, matchSnapshot({ poles: [[[0, 0, 0], [0, 1, 0]]] })).ok,
+    false,
+  )
+  assert.equal(
+    buildMatchSurfacePatch(source, matchSnapshot({ poles: MATCH_POLES.slice(0, 2) })).ok,
+    false,
+    '极点网格行数与源曲面不同应拒绝',
+  )
+  assert.equal(
+    buildMatchSurfacePatch(source, matchSnapshot({ poles: [MATCH_POLES[0]] })).ok,
+    false,
+  )
+})
+
+test('P306 matchSurfaceReport：只报实测偏差，按连续级别给不同文案', () => {
+  const g0 = matchSurfaceReport(matchSnapshot({ continuity: 'G0', deviation: { samples: 34, maxPosition: 4.9e-16, maxNormalAngleDeg: 63.4, maxCurvatureDelta: 1 } }))
+  assert.match(g0, /G0 位置/)
+  assert.match(g0, /最大缝隙/)
+  assert.match(g0, /法向夹角/)
+  assert.doesNotMatch(g0, /主曲率差/)
+  const g1 = matchSurfaceReport(matchSnapshot({ continuity: 'G1' }))
+  assert.match(g1, /G1 切向/)
+  assert.doesNotMatch(g1, /主曲率差/)
+  const g2 = matchSurfaceReport(matchSnapshot({ continuity: 'G2' }))
+  assert.match(g2, /G2 曲率/)
+  assert.match(g2, /主曲率差/)
+  const reversed = matchSurfaceReport(
+    matchSnapshot({ continuity: 'G1', orientation: 'reversed' }),
+  )
+  assert.match(reversed, /反向对齐/)
 })
