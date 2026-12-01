@@ -7,7 +7,6 @@
  */
 
 import { steelApi } from './api.js'
-import { dcColor, formatDc, pathOf, projectCloud } from './logic.js'
 import {
   SEISMIC_CATEGORIES,
   SEISMIC_GRADES,
@@ -636,94 +635,5 @@ export async function openMemberPickerDialog(api) {
     },
     { primary: true, onError: (message) => error.show(message) },
   )
-  return dialog
-}
-
-
-/* ───────────────────────── D/C 云图（宽对话框） ───────────────────────── */
-
-/**
- * D/C 云图对话框：右栏面板太窄时仍能看清。
- *
- * 投影是**自绘 SVG**（立面 XZ / 立面 YZ / 平面 XY），按构件控制 D/C 着色；
- * 不伪造三维视口，也不读浏览器 WebGL。没有结果时明确提示先运行验算。
- */
-export async function openCloudDialog(api) {
-  const state = await steelApi.state()
-  if (state.result === null) {
-    const content = el('div', { class: 'bio-steel-empty', text: state.resultStale ? '结果已过期，请重新运行验算。' : '还没有可用结果：请先求解，再点「运行验算」。' })
-    const dialog = openDialog(api, { title: 'D/C 云图', content })
-    addButton(dialog.footer, '关闭', () => dialog.close())
-    return dialog
-  }
-  let view = 'elevation-x'
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
-  svg.setAttribute('class', 'bio-steel-cloud')
-  svg.setAttribute('viewBox', '0 0 1000 520')
-  svg.setAttribute('role', 'img')
-  svg.setAttribute('aria-label', '按构件控制 D/C 着色的投影云图')
-  const legend = el('div', { class: 'bio-steel-legend' }, [
-    el('span', {}, [el('i', { style: `background:${dcColor(0.5)}` }), 'D/C ≤ 0.8']),
-    el('span', {}, [el('i', { style: `background:${dcColor(0.9)}` }), '0.8 < D/C ≤ 1.0']),
-    el('span', {}, [el('i', { style: `background:${dcColor(1.2)}` }), 'D/C > 1.0']),
-    el('span', {}, [el('i', { style: `background:${dcColor(null)}` }), '无可用判据']),
-  ])
-  const render = () => {
-    svg.replaceChildren()
-    const projected = projectCloud(state.result, view)
-    const padding = 60
-    const width = 1000 - 2 * padding
-    const height = 520 - 2 * padding
-    for (const line of projected.lines) {
-      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
-      path.setAttribute(
-        'd',
-        pathOf({
-          u1: padding + line.u1 * width,
-          v1: padding + height - line.v1 * height,
-          u2: padding + line.u2 * width,
-          v2: padding + height - line.v2 * height,
-        }),
-      )
-      path.setAttribute('stroke', dcColor(line.dc))
-      path.setAttribute('stroke-width', '5')
-      path.setAttribute('stroke-linecap', 'round')
-      path.setAttribute('fill', 'none')
-      const title = document.createElementNS('http://www.w3.org/2000/svg', 'title')
-      title.textContent =
-        `#${line.memberId} ${line.name}　D/C ${formatDc(line.dc)}` +
-        (line.combination === null ? '' : `　组合 ${line.combination}`) +
-        (line.checkId === null ? '' : `　${line.checkId}`)
-      path.append(title)
-      svg.append(path)
-    }
-  }
-  const viewSelect = selectInput(view, [
-    { value: 'elevation-x', label: '立面 XZ（沿 X 看）' },
-    { value: 'elevation-y', label: '立面 YZ（沿 Y 看）' },
-    { value: 'plan', label: '平面 XY' },
-  ])
-  viewSelect.addEventListener('change', () => {
-    view = viewSelect.value
-    render()
-  })
-  const content = el('div', {}, [
-    el('div', { class: 'bio-steel-toolbar' }, [
-      viewSelect,
-      el('span', {
-        class: 'bio-steel-note',
-        text: `共 ${state.result.members.length} 根构件；按构件控制 D/C 着色。悬停线条看构件号、D/C、控制组合与判据。`,
-      }),
-    ]),
-    legend,
-    svg,
-    el('div', {
-      class: 'bio-steel-note',
-      text: '这是二维投影云图（不是三维视口着色）：用于快速定位超限构件；三维视口仍显示结构分析的变形/内力结果。',
-    }),
-  ])
-  const dialog = openDialog(api, { title: 'D/C 云图', content, wide: true })
-  addButton(dialog.footer, '关闭', () => dialog.close())
-  render()
   return dialog
 }

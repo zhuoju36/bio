@@ -6,8 +6,8 @@
  *  2. **勾选态**标题纯名称、`checked()` 现读 store（与其它图层开关同契约）；
  *  3. **过滤纯函数**：分类与方向（重力 / 全局轴 / 局部轴）由 `loads.js` 唯一口径，
  *     测试直接对表格，不经过视口；
- *  4. 工况下拉写 `store.setCase` 并广播 `bio:struct-case-changed`，结果页与
- *     荷载页不会出现两个"当前工况"。
+ *  4. 工况下拉**只写** `store.previewCaseName`（P308）：切荷载显示工况不会
+ *     改结果页的 `caseName`，也不广播 `bio:struct-case-changed`。
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -50,6 +50,7 @@ function createStore(initial = {}) {
   const values = {
     document: DOCUMENT,
     caseName: null,
+    previewCaseName: null,
     showPointLoads: false,
     showFrameLoads: false,
     showSurfaceLoads: false,
@@ -64,6 +65,9 @@ function createStore(initial = {}) {
     },
     get caseName() {
       return values.caseName
+    },
+    get previewCaseName() {
+      return values.previewCaseName
     },
     get showPointLoads() {
       return values.showPointLoads
@@ -81,6 +85,9 @@ function createStore(initial = {}) {
       return values.showPointLoads || values.showFrameLoads || values.showSurfaceLoads
     },
     loadDisplayCaseName() {
+      if (typeof values.previewCaseName === 'string' && values.previewCaseName !== '') {
+        return values.previewCaseName
+      }
       if (typeof values.caseName === 'string' && values.caseName !== '') return values.caseName
       return '恒载'
     },
@@ -112,17 +119,9 @@ function createStore(initial = {}) {
       calls.push(`setCase:${String(value)}`)
       values.caseName = value
     },
-  }
-}
-
-/** 记录派发的窗口事件（只关心 `bio:struct-case-changed`）。 */
-function createTargetWindow() {
-  const events = []
-  return {
-    events,
-    dispatchEvent(event) {
-      events.push({ type: event.type, detail: event.detail })
-      return true
+    setPreviewCase(value) {
+      calls.push(`setPreviewCase:${String(value)}`)
+      values.previewCaseName = value
     },
   }
 }
@@ -130,14 +129,12 @@ function createTargetWindow() {
 function build(storeOptions = {}, extra = {}) {
   const store = createStore(storeOptions)
   const reports = []
-  const targetWindow = extra.targetWindow ?? createTargetWindow()
   const commands = createLoadDisplayCommands({
     store,
     report: (message) => reports.push(message),
-    targetWindow,
     ...extra,
   })
-  return { store, reports, commands, targetWindow }
+  return { store, reports, commands }
 }
 
 /* ───────────────────────────── 纯函数 ───────────────────────────── */
@@ -288,41 +285,48 @@ test('三个开关独立：run 只改自己那一类，勾选态现读 store', (
   )
 })
 
-test('打开某一类荷载时若还没有当前工况，自动选文档第一条（否则画布没有箭头）', () => {
-  const { store, commands } = build({ caseName: null })
+test('打开某一类荷载不写任何工况：画布由 loadDisplayCaseName 回落到第一条', () => {
+  const { store, commands } = build({ caseName: null, previewCaseName: null })
   byId(commands, 'struct.load.display.surface').run()
-  assert.equal(store.caseName, '恒载')
-  assert.deepEqual(store.calls, ['setShowSurfaceLoads:true', 'setCase:恒载'])
+  assert.equal(store.showSurfaceLoads, true)
+  assert.equal(store.caseName, null, '结果当前工况不能被荷载开关改写')
+  assert.equal(store.previewCaseName, null, '没有点下拉就不伪造预览选择')
+  assert.deepEqual(store.calls, ['setShowSurfaceLoads:true'])
 
-  // 已有显式工况时不动它（用户的"当前工况"是共享状态）。
-  const ready = build({ caseName: '风载' })
+  // 已有预览/结果工况时同样不动：开关只改显示，不改"看哪条工况"。
+  const ready = build({ caseName: '风载', previewCaseName: '恒载' })
   byId(ready.commands, 'struct.load.display.point').run()
   assert.equal(ready.store.caseName, '风载')
-  assert.equal(ready.store.calls.includes('setCase:恒载'), false)
+  assert.equal(ready.store.previewCaseName, '恒载')
+  assert.equal(ready.store.calls.includes('setCase:风载'), false)
+  assert.equal(ready.store.calls.includes('setPreviewCase:恒载'), false)
 })
 
-test('工况下拉：选项来自文档，选中值回落到第一条，选择写 store 并广播', () => {
-  const { store, commands, targetWindow, reports } = build({ caseName: null })
+test('荷载工况下拉：只写 previewCaseName，结果 caseName 不变', () => {
+  const { store, commands, reports } = build({ caseName: '基本组合', previewCaseName: null })
   const command = byId(commands, 'struct.load.display.case')
   assert.equal(command.options().length, 3)
-  assert.equal(command.selected(), '恒载', '没有显式 caseName 时显示文档第一条')
+  assert.equal(command.selected(), '基本组合', '没有预览选择时回落到结果当前工况')
   assert.equal(command.enabled(), true)
-  assert.equal(titleOf(command), zh('struct.load.display.case', { case: '恒载' }))
+  assert.equal(titleOf(command), zh('struct.load.display.case', { case: '基本组合' }))
 
   command.select('风载')
-  assert.equal(store.caseName, '风载')
-  assert.deepEqual(store.calls, ['setCase:风载'])
-  assert.equal(titleOf(command), zh('struct.load.display.case', { case: '风载' }), '标题现读当前值')
-  assert.deepEqual(targetWindow.events, [
-    { type: 'bio:struct-case-changed', detail: { caseName: '风载' } },
-  ])
+  assert.equal(store.previewCaseName, '风载')
+  assert.equal(store.caseName, '基本组合', '切荷载显示工况不能改结果当前工况')
+  assert.deepEqual(store.calls, ['setPreviewCase:风载'])
+  assert.equal(titleOf(command), zh('struct.load.display.case', { case: '风载' }), '标题现读预览值')
   assert.deepEqual(reports, [zh('struct.load.display.case.toast', { case: '风载' })])
 
-  // 过期 / 非法名字：不写 store、不广播。
+  // 结果页换工况不影响荷载预览；荷载预览仍优先。
+  store.setCase('恒载')
+  assert.equal(command.selected(), '风载')
+  assert.equal(command.title(), zh('struct.load.display.case', { case: '风载' }))
+
+  // 过期 / 非法名字：不写 store。
   command.select('不存在')
   command.select('')
-  assert.equal(store.caseName, '风载')
-  assert.equal(targetWindow.events.length, 1)
+  assert.equal(store.previewCaseName, '风载')
+  assert.deepEqual(store.calls, ['setPreviewCase:风载', 'setCase:恒载'])
 })
 
 test('工况下拉：没有文档 / 没有工况时禁用并给出可操作原因', () => {

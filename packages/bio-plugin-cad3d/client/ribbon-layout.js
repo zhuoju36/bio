@@ -85,9 +85,6 @@ const LAYOUT = [
       'cad3d.geo.export-3dm',
       'cad3d.geo.import-dxf',
       'cad3d.geo.export-dxf',
-      // 三维交换组里的 STL 也走小按钮（用户可一眼分辨整模交换与网格交换）。
-      'cad3d.import.stl',
-      'cad3d.export.stl',
     ],
   },
 

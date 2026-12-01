@@ -9,7 +9,7 @@
 |---|---|---|
 | 基础结构包不得 import steel-design | 基础包只读自有代码；插件通过结构化 `SteelAnalysisPort` 读 `ctx.structAnalysis` 的 document/result/derivedModel | `p296-acceptance.mjs` 递归扫描 6 个基础包源码 |
 | 设计参数不进基础文档 | sidecar `<DATA_DIR>/steel-design/<guid>.json`（普通 JSON、原子写） | `src/sidecar.ts`、`src/sidecar.test.ts` |
-| 禁用插件后基础结构正常 | profile 清单可拔插；禁用后客户端模块不加载、Ribbon 无「钢结构」、`/api/steel/*` 503 | 真机 111/111 中禁用/重启段 |
+| 禁用插件后基础结构正常 | profile 清单可拔插；禁用后客户端模块不加载、Ribbon 无「钢结构」、`/api/steel/*` 503 | 真机 114/114 中禁用/重启段 |
 | 运行验算只能用户点击 | AI 工具表 **11 条**，无 `steel.run`、无 `struct.run_steel_design`；求解也未暴露给 AI | `/api/tools` 过滤 + 真机断言 |
 | 只通过公开 API 读模型/结果 | 插件不 import workbench；不调用 `run()`、不派生、不改文档 | `design.ts` 的窄接口 |
 
@@ -17,7 +17,7 @@
 
 - 界面：设置 → 插件管理 → 取消 `bio-plugin-steel-design`（按 `requires` 级联确认）。
 - 清单：把 `examples/bio-demo-web/src/profiles.ts` 的 STRUCT_LAYER 中该条目 `disabled: true` 或删除。
-- 效果：Ribbon/命令/面板/路由全部消失；基础结构建模/分析/求解/结果照常。sidecar 文件保留在插件目录，重新启用后继续用（不污染文档）。
+- 效果：Ribbon/命令/对话框/路由全部消失；基础结构建模/分析/求解/结果照常。sidecar 文件保留在插件目录，重新启用后继续用（不污染文档）。
 
 ## 2. 首选项 / 设计组 / 构件覆盖项
 
@@ -32,6 +32,8 @@
 默认值可解释：K=1.0、L=null（几何长度）、Cb=1.0、β=null（按端弯矩自动）、截面分类 auto、稳定曲线 auto（H 强 b/弱 c，箱形按宽厚比 b/c，圆管 a）、D/C=1.0、**抗震等级=非抗震**（默认不套抗震构造限值）、高层=关。
 
 UI：Ribbon「钢结构」→ 首选项 / 设计组 / 构件覆盖项；覆盖项表格按「默认 / 设计组 / 构件覆盖 / 生效 / 来源」五列展示，每行可单独「恢复继承」。
+
+结果入口（P308 用户裁决）：Ribbon「钢结构」→「运行验算 / 结果表 / D/C 云图 / 体系限制」打开**结果对话框**（四个页签 + 运行/刷新 + 导出入口），**不注册右栏面板**、不占右栏标签。
 
 ## 3. 输入与截面
 
@@ -146,7 +148,7 @@ Mx/(γx·Wx) = 100e3/(1.05×1.978146e-3) = 48.14e6 Pa
 
 以上数值在 `src/design.test.ts`（三个手算例题）与 `src/stability.test.ts`（附录 D 表行反算）里逐条断言。
 
-## 6. 真机实测（`p296-acceptance.mjs`，111/111）
+## 6. 真机实测（`p296-acceptance.mjs`，114/114）
 
 - 独立 Ribbon「钢结构」8 条命令；客户端 bundle 200；
 - 首选项/设计组/覆盖项保存/重开、五列继承表、恢复继承；
