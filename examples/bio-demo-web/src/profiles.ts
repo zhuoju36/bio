@@ -155,6 +155,18 @@ const STRUCT_LAYER = {
       client: './client/index.js',
     },
     {
+      id: 'bio-plugin-concrete-design',
+      entry: '@building-in-one/bio-plugin-concrete-design',
+      name: '混凝土设计',
+      trustLevel: 'official' as const,
+      // 只提供设计参数/验算服务（sidecar 不写基础文档）；读 workbench 的只读结果。
+      provides: ['concreteDesign'],
+      capabilities: ['struct.concrete-design'],
+      requires: ['bio-plugin-struct-workbench'],
+      // 独立 Ribbon「混凝土」+ 结果对话框（不注册右栏面板）；禁用后客户端模块不加载。
+      client: './client/index.js',
+    },
+    {
       id: 'bio-plugin-files',
       entry: '@building-in-one/bio-plugin-files',
       name: '文件管理器',

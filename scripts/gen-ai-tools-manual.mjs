@@ -63,6 +63,8 @@ export const REQUIRED_TOPICS = [
   'cad-2d',
   // 钢结构设计（P296）：独立插件，首选项/设计组/覆盖项/查结果；运行验算只能用户触发。
   'steel-design',
+  // 混凝土设计（P327）：独立插件，首选项/设计组/覆盖项/查结果；运行验算只能用户触发。
+  'concrete-design',
 ]
 
 /**
@@ -87,7 +89,7 @@ export const INTERNAL_TOOLS = new Map([
 ])
 
 /** 工具名引用（文档里出现的真实名形态；`struct.*` / `help.*` / `cad.*`）。 */
-const TOOL_REFERENCE = /\b(?:struct|help|cad|steel)\.[a-z][a-z0-9_]*\b/g
+const TOOL_REFERENCE = /\b(?:struct|help|cad|steel|concrete)\.[a-z][a-z0-9_]*\b/g
 
 /* ────────────────────────────── 工具注册表 ────────────────────────────── */
 
@@ -116,6 +118,8 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
       import('../packages/bio-plugin-cad/client/tool-table.js'),
       // 钢结构设计（P296）：工具工厂只做闭包，execute 不在这里调用。
       import('../packages/bio-plugin-steel-design/src/tools.ts'),
+      // 混凝土设计（P327）：同上。
+      import('../packages/bio-plugin-concrete-design/src/tools.ts'),
     ])
   } catch (error) {
     throw new Error(
@@ -135,6 +139,7 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     cadModule,
     cad2dModule,
     steelToolsModule,
+    concreteToolsModule,
   ] = modules
   const noAnalysis = () => undefined
   const noSession = () => ({})
@@ -163,6 +168,7 @@ export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
     // 二维：`cadClientTools({})` 的 execute 不会被调用（只读 name/impact/description）。
     ...cad2dModule.cadClientTools({}),
     ...steelToolsModule.steelTools({ service: {} }),
+    ...concreteToolsModule.concreteTools({ service: {} }),
   ].map((tool) => ({
     name: tool.name,
     impact: tool.impact,
