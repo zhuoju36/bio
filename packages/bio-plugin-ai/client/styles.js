@@ -15,9 +15,12 @@
  *
  * | 块 | 高度 | 溢出策略 |
  * |---|---|---|
- * | 输入条 | 38px（外壳给） | 横向 `flex`，输入框 `flex:1;min-width:0`；不再有按钮/chip |
-
- * | 会话抽屉 | 340px（小屏 `55vh`） | 对话区与右侧上下文各自滚动 |
+ * | 输入行 | dock 内 37px（1px 上边框 + 4px + 28px + 4px） | 横向 `flex`：`✦` 前缀 + 输入框 `flex:1;min-width:0` + 右侧模型信息；不再有按钮/chip |
+ * | 输入脚注 | 一行 11.5px/1.5 | 左端斜杠命令 + 合规说明，右端上下文占用 `12.3k / 24k · 51%` |
+ * | 会话抽屉 | 340px（小屏 `55vh`） | 无 drawer head；状态行固定一行，对话区与右侧上下文各自滚动 |
+ *
+ * P311：模型信息在输入行右侧、`✦` 前缀与命令输入框的 `>` 同款；
+ * 抽屉 head（会话 / 自动应用说明 / 清空 / 收起）已整体移除。
  *
  * 两块浮层都贴在输入条上沿（`bottom: 38px + 26px`：AI 条 + 状态栏），
  * 不遮画布中心，也不用 modal/遮罩——用户仍然可以点画布（见任务书 §1）。
@@ -36,9 +39,23 @@ export const ASSISTANT_STYLES = `
   min-width: 0;
   display: flex;
   align-items: center;
+  /* 与命令输入行一致：前缀 / 输入框 / 模型信息之间留同一档间距（P311）。 */
+  gap: var(--bio-space-1);
   margin: 0;
   /* 斜杠下拉以输入条为锚点（absolute）；非 dock 宿主改用 fixed，见下。 */
   position: relative;
+}
+
+/*
+ * P311：输入框前缀 ✦ 与命令输入框的 >（.bio-cmd-dock-sign）同一套
+ * 颜色/字号/行高/宽度策略——两者都是 flex:none 的单字符，行高小于
+ * 28px 的输入框，所以加前缀不会把输入行撑高（AI/命令行等高）。
+ */
+.bio-ai-form .bio-ai-sign {
+  flex: none;
+  color: var(--bio-accent-text);
+  font: var(--bio-font-ui) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+  user-select: none;
 }
 
 /*
@@ -74,6 +91,22 @@ export const ASSISTANT_STYLES = `
 .bio-ai-form .bio-ai-input:disabled {
   opacity: 0.65;
   cursor: progress;
+}
+
+/*
+ * P311：模型信息从抽屉标题栏移到输入框同一行右侧
+ * （DeepSeek · deepseek-flash）。flex:none + ellipsis，长模型名不会
+ * 把输入框挤到不可用；配色与原来的标题栏一致（muted）。
+ */
+.bio-ai-form .bio-ai-model {
+  flex: none;
+  max-width: 36%;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--bio-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--bio-font-ui) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 /* ── 斜杠命令下拉（P265） ───────────────────────────────────────
@@ -200,52 +233,37 @@ export const ASSISTANT_STYLES = `
   display: none;
 }
 
-.bio-ai-drawer-head {
+/*
+ * P311：整个 drawer head 已移除（会话标题 / 自动应用说明 / 模型 / 清空 /
+ * 收起都不再占一条独立行）。运行状态改为 body 顶部的一行：固定一行高，
+ * 状态出现/消失时不把对话区顶得跳上跳下。
+ */
+.bio-ai-status-row {
   flex: none;
-  height: 28px;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 0 12px;
-  border-bottom: 1px solid var(--bio-line, #26313d);
-  color: var(--bio-muted, #7d8b9a);
-  font-size: var(--bio-font-ui);
-}
-
-.bio-ai-legend {
-  color: var(--bio-ok, #5dd39e);
+  gap: var(--bio-space-2);
+  min-height: calc(var(--bio-font-ui) * 1.5);
+  padding: 0 14px;
+  overflow: hidden;
+  font: var(--bio-font-ui) / 1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 .bio-ai-status {
+  min-width: 0;
+  overflow: hidden;
   color: var(--bio-muted, #7d8b9a);
-  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.bio-ai-spacer {
+/* 对话列：状态行在上、对话区占满剩余高度（文内滚动）。 */
+.bio-ai-chat-column {
   flex: 1 1 auto;
-}
-
-.bio-ai-model {
-  max-width: 240px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.bio-ai-head-btn {
-  border: none;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: var(--bio-font-ui);
-  cursor: pointer;
-  padding: 2px 4px;
-}
-
-.bio-ai-head-btn:hover {
-  color: var(--bio-text, #d8e2ec);
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .bio-ai-drawer-body {
@@ -254,11 +272,22 @@ export const ASSISTANT_STYLES = `
   display: flex;
 }
 
-/* 抽屉底部的合规提示（P224）：常驻一行，不参与对话滚动，也不逐轮追加。 */
-.bio-ai-legal-note {
+/* 输入框下方脚注（P311）：左端斜杠命令 + 合规说明，右端上下文占用。 */
+.bio-ai-input-foot {
   flex: none;
+  display: flex;
+  align-items: baseline;
+  gap: var(--bio-space-2);
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* 合规提示（P224/P311）：常驻一行，不参与对话滚动，也不逐轮追加。 */
+.bio-ai-legal-note {
+  flex: 1 1 auto;
+  min-width: 0;
   /* 与命令输入框下方提示行完全同一套排版（P285：11.5px / 1.5）。 */
-  padding: 0 var(--bio-space-2) var(--bio-space-1);
+  padding: 0 0 var(--bio-space-1) var(--bio-space-2);
   border-top: none;
   color: var(--bio-muted);
   font: var(--bio-font-ui) / 1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -267,9 +296,32 @@ export const ASSISTANT_STYLES = `
   text-overflow: ellipsis;
 }
 
+/*
+ * 上下文占用（P311）：12.3k / 24k · 51%。
+ * 数字用 tabular-nums，发送/压缩前后不抖动；>=80% 琥珀色、>=100% 错误色。
+ */
+.bio-ai-context-meter {
+  flex: none;
+  padding: 0 var(--bio-space-2) var(--bio-space-1) 0;
+  color: var(--bio-muted);
+  font: var(--bio-font-ui) / 1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.bio-ai-context-meter.is-warn {
+  color: var(--bio-warn);
+}
+
+.bio-ai-context-meter.is-danger {
+  color: var(--bio-error);
+}
+
 .bio-ai-chat {
   flex: 1 1 auto;
   min-width: 0;
+  /* 在 .bio-ai-chat-column 里按列方向伸缩，必须允许收缩到 0 才能文内滚动。 */
+  min-height: 0;
   overflow: auto;
   padding: 10px 14px;
   display: flex;

@@ -16,6 +16,9 @@ import {
   TOOL_RESULT_BUDGET,
   boundedToolPayload,
   codePointLength,
+  compactHistory,
+  contextUsageOf,
+  formatContextUsage,
   modelHistoryOf,
   trimHistory,
   truncateText,
@@ -126,4 +129,76 @@ test('modelHistoryOf：去掉 system，保留 user/assistant/tool 配对，工�
   assert.ok(codePointLength(tool.content) <= TOOL_RESULT_BUDGET.thresholdChars)
   assert.equal(JSON.parse(tool.content).truncated, true)
   assert.equal(result.messages.filter((message) => message.role === 'assistant').length, 2, '空 assistant 被丢掉')
+})
+
+/* ─────────────────── P311：上下文占用显示 + /compact ─────────────────── */
+
+test('contextUsageOf / formatContextUsage：字符占比、阈值与不可用显示 —', () => {
+  const usage = contextUsageOf({ systemChars: 8000, historyChars: 4300, budgetChars: 24000 })
+  assert.equal(usage.available, true)
+  assert.equal(usage.chars, 12300)
+  assert.equal(usage.percent, 51)
+  assert.equal(usage.level, 'ok')
+  assert.equal(usage.tokens, 3075, '按 4 字符 ≈ 1 token 粗估')
+  assert.equal(formatContextUsage(usage), '12.3k / 24k · 51%')
+
+  assert.equal(formatContextUsage(null), '—')
+  assert.equal(formatContextUsage({ available: false, chars: 0 }), '—')
+  assert.equal(formatContextUsage(contextUsageOf({ available: false })), '—')
+
+  const warn = contextUsageOf({ systemChars: 0, historyChars: 20000, budgetChars: 24000 })
+  assert.equal(warn.percent, 83)
+  assert.equal(warn.level, 'warn', '>=80% 变色')
+  const danger = contextUsageOf({ systemChars: 6000, historyChars: 24000, budgetChars: 24000 })
+  assert.equal(danger.percent, 125)
+  assert.equal(danger.level, 'danger', '>=100% 用错误色（不截到 100）')
+  assert.match(formatContextUsage(danger), /30k \/ 24k · 125%/)
+})
+
+test('compactHistory：空历史 empty、未超预算 noop、失败零写入', () => {
+  assert.deepEqual(compactHistory([]), { status: 'empty', beforeChars: 0 })
+  assert.equal(compactHistory(null).status, 'failed', '非数组历史明确失败，不抛错')
+
+  const short = [
+    { role: 'user', content: '你好' },
+    { role: 'assistant', content: '你好，有什么可以帮你？' },
+  ]
+  const noop = compactHistory(short)
+  assert.equal(noop.status, 'noop')
+  assert.equal(noop.droppedTurns, 0)
+  assert.equal(noop.keptTurns, 1)
+  assert.equal(noop.beforeChars, noop.afterChars)
+  assert.equal(noop.messages, undefined, 'noop 不返回改写后的消息（调用方零写入）')
+})
+
+test('compactHistory：复用 P273（24k / 最近 2 轮 / 工具结果 8192）并给出 before-after', () => {
+  const bigTool = JSON.stringify({
+    ok: true,
+    result: { rows: Array.from({ length: 5000 }, (_, index) => ({ id: `pt-${index}` })) },
+  })
+  assert.ok(codePointLength(bigTool) > TOOL_RESULT_BUDGET.thresholdChars)
+  const messages = []
+  for (let index = 1; index <= 4; index += 1) {
+    messages.push({ role: 'user', content: `第 ${index} 轮：${'x'.repeat(9000)}` })
+    messages.push({ role: 'assistant', content: null, tool_calls: [{ id: `c${index}`, type: 'function', function: { name: 'cad.list_objects', arguments: '{}' } }] })
+    messages.push({ role: 'tool', tool_call_id: `c${index}`, content: bigTool })
+    messages.push({ role: 'assistant', content: `第 ${index} 轮完成` })
+  }
+  const result = compactHistory(messages)
+  assert.equal(result.status, 'compacted')
+  assert.equal(result.keptTurns, 2, '至少保留最近 2 轮')
+  assert.equal(result.droppedTurns, 2)
+  assert.ok(result.afterChars < result.beforeChars)
+  assert.ok(result.beforeTokens > result.afterTokens)
+  assert.equal(result.toolResultsTruncated, 2, '保留轮里的工具结果按 8192 预算裁剪')
+  assert.ok(result.summary.startsWith(HISTORY_NOTE_TITLE))
+  // 保留段从第 3 轮的 user 开始，且 tool_calls 与 tool 配对没被拆开。
+  assert.match(result.messages[0].content, /^第 3 轮/)
+  for (let index = 0; index < result.messages.length; index += 1) {
+    const message = result.messages[index]
+    if (message.role !== 'assistant' || !Array.isArray(message.tool_calls)) continue
+    assert.equal(result.messages[index + 1]?.role, 'tool')
+  }
+  // 纯函数：不修改入参。
+  assert.equal(messages.length, 16)
 })
