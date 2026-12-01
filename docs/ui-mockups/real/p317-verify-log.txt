@@ -1,0 +1,87 @@
+PASS 服务端 profile = cad-only：cad-only
+PASS 图纸视口就绪且有图元：63
+PASS 块分组有创建/插入两个按钮：["创建块","插入块"]
+PASS 无选中、无块定义时块按钮禁用（原因可操作）：["请先选中对象","还没有块定义：先选中图元用「创建块」"]
+PASS 块按钮不再出现"后端没有 BLOCK/INSERT"的禁用原因：请先选中对象 | 还没有块定义：先选中图元用「创建块」
+PASS 创建块定义成功：已创建块「P317BLK」（2 个图元）并插入
+PASS 块定义进入 blocks 清单：[{"name":"P317BLK","entityCount":2,"description":""}]
+PASS 块定义内部保留选中图元：2
+PASS 选中集被一个真实 INSERT 替换：1
+PASS 在 (1500,1500) 插入第二个块实例：已插入块「P317BLK」（1 个实例）
+PASS 现在有 2 个 INSERT：2
+PASS 炸开块插入成功：已炸开 1 个块插入：2 个图元
+PASS 炸开产生普通图元：63 → 64
+PASS 炸开后只保留另一个 INSERT：1
+PASS 炸开不移除块定义
+PASS 有选中时「创建块」按钮可用：["创建块:false","插入块:false"]
+PASS 有块定义时「插入块」按钮可用：["创建块:false","插入块:false"]
+PASS 线性标注只落一个图元（不是散线组合）：65
+PASS 标注是 dimType=linear 的真实 DIMENSION：linear
+PASS DIMENSION 文字 = 测量值 1000：1000
+PASS DIMENSION 带三个定义点（9 分量）：[0,0,0,1000,0,0,500,300,0]
+PASS 创建编组成功：已创建编组「P317GRP」（2 个图元）
+PASS 编组进入清单
+PASS 新建布局并切换过去：已新建布局「P317布局」
+PASS 当前空间是布局：P317布局
+PASS 布局有稳定 id：layout-2
+PASS 新布局自带一个视口：1
+PASS 新建第二个视口：已新建视口 #3
+PASS 布局里有 2 个视口：2
+PASS 改视口比例为 1:50：已更新视口 #3
+PASS 视口比例 1:50 生效（scale=0.02）：0.02
+PASS 删除选中的视口：已删除视口 #3
+PASS 删除后剩 1 个视口：1
+PASS 选中剩余视口：已选中视口 #2
+PASS 剩余视口比例设为 1:50：已更新视口 #2
+PASS 重命名布局：布局已重命名为「P317图纸」
+PASS 布局名已更新
+PASS 模型 / 布局切换（回模型空间）：已切换到模型空间
+PASS commandState 空间同步为 model
+PASS 布局空间里「导出布局」按钮可用：{"id":"cad.cmd.layoutExport","title":"导出布局","disabled":false,"tooltip":"导出布局（把布局与视口真实写入 DXF 并下载）"}
+PASS 导出布局返回真实 DXF 字节数：已导出布局「P317图纸」（1 个视口，60977 字节）
+PASS 导出结果点名当前布局：已导出布局「P317图纸」（1 个视口，60977 字节）
+PASS 另存为参照目标 p317-xref.dxf：已另存为：/tmp/p317-acc-data/drafts/p317-xref.dxf
+PASS 参照目标真实落盘：/tmp/p317-acc-data/drafts/p317-xref.dxf
+PASS 附着外部参照成功：已附着外部参照「p317-xref.dxf」：66 个图元（/tmp/p317-acc-data/drafts/p317-xref.dxf）
+PASS 外部参照进入参照表：[{"id":"xref-1","name":"p317-xref.dxf","path":"/tmp/p317-acc-data/drafts/p317-xref.dxf","mtime":"2026-12-01T12:40:32.349Z","missing":false,"visible":true,"entityCount":66}]
+PASS 参照读到真实图元：66
+PASS 卸载外部参照（只隐藏）：外部参照「p317-xref.dxf」已卸载
+PASS 参照记录 visible=false
+PASS 另存为主图 p317-main.dxf：已另存为：/tmp/p317-acc-data/drafts/p317-main.dxf
+PASS 主图真实落盘：/tmp/p317-acc-data/drafts/p317-main.dxf
+PASS 重新打开主图成功：已打开：/tmp/p317-acc-data/drafts/p317-main.dxf
+PASS 重开后块定义仍在：[{"name":"P317BLK","entityCount":2,"description":""}]
+PASS 重开后 INSERT 仍在：1
+PASS 重开后布局仍在：["Layout1","P317图纸"]
+PASS 重开后视口仍在：1
+PASS 重开后视口比例仍是 1:50：0.02
+PASS 重开后编组仍在：[{"name":"P317GRP","count":2}]
+PASS 重开后 DIMENSION 仍在：1
+PASS 重开后外部参照仍在：[{"id":"xref-2","name":"p317-xref.dxf","path":"/tmp/p317-acc-data/drafts/p317-xref.dxf","mtime":"2026-12-01T12:40:32.349Z","missing":false,"visible":true,"entityCount":66}]
+PASS 重开后参照自动加载（DXF 不携带卸载位）：true
+PASS 重开后按名选择编组：已选择编组「P317GRP」（2 个图元）
+PASS 编组成员 2 个：2
+PASS 带参照再保存一次主图：已另存为：/tmp/p317-acc-data/drafts/p317-main.dxf
+PASS DXF 里有 BLOCK：BLOCK
+PASS DXF 里有 INSERT：INSERT
+PASS DXF 里有 LAYOUT：LAYOUT
+PASS DXF 里有 VIEWPORT：VIEWPORT
+PASS DXF 里有 ACAD_GROUP 字典：ACAD_GROUP
+PASS DXF 里有 GROUP 对象：GROUP
+PASS DXF 里有 DIMENSION：DIMENSION
+PASS DXF 里有外部参照块名/路径：p317-xref
+PASS 重载外部参照成功：已重载外部参照「p317-xref.dxf」：66 个图元
+PASS 绑定外部参照成功：已绑定「p317-xref.dxf」：67 个图元（现在可编辑/保存）
+PASS 绑定后参照记录移除
+PASS 不支持的图元写出返回 422（不是假装成功）：422
+PASS 错误点名不支持的 kind：第 0 个图元的类型 "spline" 不支持写出。
+                支持的图元：line/circle/arc/polyline/polyline3d/point/text/face3d/hatch/insert/dime
+PASS 没有 CAD 的 profile 下 /api/draft/files 返回 503：503
+PASS 503 错误说明"没有装配 CAD 插件"：当前 profile（struct）没有装配 CAD 插件。可在「文件 → 系统 → 切换专业」换到包含该能力的 profile。
+PASS 0 个 pageerror
+PASS 0 个非预期 console error
+PASS 0 个浏览器原生 dialog
+PASS 0 个非预期 4xx/5xx 响应：[]
+截图 p317-01-blocks-layout.png
+
+P317 真机验收：83/83 PASS

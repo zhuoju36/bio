@@ -317,16 +317,16 @@ async function main() {
       expect(homeLabels.includes(label), `开始页有分组「${label}」`, homeLabels.join('/'))
     }
     const blockGroup = home.groups.find((group) => group.label === '块')
-    expect(blockGroup !== undefined && blockGroup.buttons.length > 0, '块分组有按钮（不藏起来）')
+    expect(blockGroup !== undefined && blockGroup.buttons.length === 2, '块分组有创建/插入两个按钮（不藏起来）')
     expect(
-      blockGroup?.buttons.every((button) => button.disabled === true),
-      '块按钮全部置灰（draft-rs 无 BLOCK/INSERT）',
-      JSON.stringify(blockGroup?.buttons.map((button) => button.title)),
+      blockGroup?.buttons.every((button) => !/BLOCK\/INSERT/.test(button.tooltip)),
+      '块按钮不再有"无 BLOCK/INSERT 表"的限制原因（P317 已支持）',
+      blockGroup?.buttons.map((button) => button.tooltip).join(' | '),
     )
     expect(
-      blockGroup?.buttons.some((button) => /BLOCK\/INSERT/.test(button.tooltip)),
-      '块按钮 tooltip 给出后端限制原因',
-      blockGroup?.buttons.map((button) => button.tooltip).join(' | '),
+      blockGroup?.buttons.some((button) => button.id === 'cad.cmd.blockCreate'),
+      '块分组含「创建块」命令',
+      blockGroup?.buttons.map((button) => button.id).join(','),
     )
 
     /* ── 3. 注释页签 ──────────────────────────────────── */
@@ -405,7 +405,7 @@ async function main() {
     await wait(150)
     expect((await stateOf(page)).orthoEnabled === false, '状态栏关闭正交')
 
-    /* ── 5. 标注落成真实图元（命令栏逐步输入） ─────────── */
+    /* ── 5. 标注落成真实 DIMENSION（命令栏逐步输入） ────── */
     const beforeAnnotate = await page.evaluate(() => window.__draftViewportApi.editor.entities.length)
     await clickRibbon(page, '注释', 'cad.tool.dimLinear')
     await typeCommand(page, '-6000,-6000')
@@ -414,18 +414,19 @@ async function main() {
     const afterLinear = await page.evaluate(() =>
       window.__draftViewportApi.editor.entities.map((entity) => ({
         kind: entity.kind,
+        dimType: entity.dimType,
         text: entity.text,
         layer: entity.layer,
       })),
     )
-    expect(afterLinear.length > beforeAnnotate + 3, '线性标注创建多个真实图元', String(afterLinear.length - beforeAnnotate))
+    expect(afterLinear.length === beforeAnnotate + 1, '线性标注落成一个真实 DIMENSION', String(afterLinear.length - beforeAnnotate))
     expect(
-      afterLinear.some((entity) => entity.kind === 'text' && entity.text === '1000'),
-      '线性标注文字 = 测量值 1000',
-      afterLinear.filter((entity) => entity.kind === 'text').slice(-6).map((entity) => entity.text).join(','),
+      afterLinear.some((entity) => entity.kind === 'dimension' && entity.dimType === 'linear' && entity.text === '1000'),
+      '线性标注 dimType=linear、文字 = 测量值 1000',
+      JSON.stringify(afterLinear.filter((entity) => entity.kind === 'dimension')),
     )
     expect(
-      afterLinear.some((entity) => entity.layer === '标注'),
+      afterLinear.some((entity) => entity.kind === 'dimension' && entity.layer === '标注'),
       '标注落到「标注」图层',
     )
 
@@ -437,10 +438,10 @@ async function main() {
     expect(
       (await page.evaluate(() =>
         window.__draftViewportApi.editor.entities.some(
-          (entity) => entity.kind === 'text' && entity.text === '500',
+          (entity) => entity.kind === 'dimension' && entity.dimType === 'aligned' && entity.text === '500',
         ),
       )) === true,
-      '对齐标注文字 = 500（斜边长度）',
+      '对齐标注 dimType=aligned、文字 = 500（斜边长度）',
     )
 
     // 可见范围内的圆 + 半径/直径标注（指针型命令点圆周）
@@ -669,15 +670,22 @@ async function main() {
     const exportLayout = layoutRibbon.groups
       .flatMap((group) => group.buttons)
       .find((button) => button.id === 'cad.cmd.layoutExport')
-    expect(exportLayout?.disabled === true, '「导出布局」按后端能力置灰')
-    expect(/LAYOUT/.test(exportLayout?.tooltip ?? ''), '导出布局 tooltip 说明 draft-rs 无 LAYOUT 表', exportLayout?.tooltip)
+    expect(exportLayout !== undefined, '「导出布局」按钮存在')
+    expect(!/LAYOUT/.test(exportLayout?.tooltip ?? '') || /写入/.test(exportLayout?.tooltip ?? ''), '导出布局 tooltip 不再说"无 LAYOUT 表"', exportLayout?.tooltip)
 
     const spaceTabs = await page.locator('[data-role="cad-space-tab"]').count()
     expect(spaceTabs >= 1, '视口底部有模型/布局页签', String(spaceTabs))
+    // 图纸文件本身可能已经带布局（P317 起 LAYOUT 会真实读出），所以用相对数量断言。
+    const layoutsBefore = (await page.evaluate(() => window.__draftViewportApi.layoutState())).layouts.length
     await page.locator('[data-role="cad-space-add"]').click()
     await wait(400)
     const layoutState1 = await page.evaluate(() => window.__draftViewportApi.layoutState())
     expect(layoutState1.space !== 'model', '点「+」新建布局并切换过去')
+    const layoutRibbon2 = await ribbonSnapshot(page)
+    const exportLayout2 = layoutRibbon2.groups
+      .flatMap((group) => group.buttons)
+      .find((button) => button.id === 'cad.cmd.layoutExport')
+    expect(exportLayout2?.disabled === false, '布局空间里「导出布局」可用（P317 写真实 DXF）', JSON.stringify(exportLayout2))
     expect(layoutState1.layout.viewports.length === 1, '新布局自带一个视口', String(layoutState1.layout.viewports.length))
     expect((await stateOf(page)).space === 'layout', '命令状态同步布局空间', String((await stateOf(page)).space))
 
@@ -752,7 +760,11 @@ async function main() {
       .first()
     await deleteLayoutButton.click()
     await wait(400)
-    expect((await page.evaluate(() => window.__draftViewportApi.layoutState())).layouts.length === 0, '删除布局生效')
+    expect(
+      (await page.evaluate(() => window.__draftViewportApi.layoutState())).layouts.length === layoutsBefore,
+      '删除布局生效',
+      `${layoutsBefore} → ${(await page.evaluate(() => window.__draftViewportApi.layoutState())).layouts.length}`,
+    )
     await page.locator('.bio-cad-dialog-footer button', { hasText: '关闭' }).first().click()
     await wait(200)
     expect((await stateOf(page)).space === 'model', '删除当前布局后回到模型空间', String((await stateOf(page)).space))
@@ -792,7 +804,7 @@ async function main() {
     const tools = await page.evaluate(() =>
       (window.__draftTools?.list() ?? []).map((tool) => ({ name: tool.name, impact: tool.impact })),
     )
-    expect(tools.length === 57, 'CAD 客户端 AI 工具 = 57 个', String(tools.length))
+    expect(tools.length === 62, 'CAD 客户端 AI 工具 = 62 个', String(tools.length))
     for (const name of [
       'cad.create_entities',
       'cad.annotate',
@@ -800,6 +812,11 @@ async function main() {
       'cad.set_layer',
       'cad.set_snap',
       'cad.layouts',
+      'cad.blocks',
+      'cad.block_create',
+      'cad.block_insert',
+      'cad.block_explode',
+      'cad.export_layout',
       'cad.create_layout',
       'cad.create_viewport',
       'cad.set_space',
@@ -815,6 +832,7 @@ async function main() {
     expect(
       JSON.stringify(readTools) ===
         JSON.stringify([
+          'cad.blocks',
           'cad.get_state',
           'cad.intersections',
           'cad.layers',

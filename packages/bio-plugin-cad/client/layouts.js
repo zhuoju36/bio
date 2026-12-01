@@ -1,14 +1,14 @@
 /**
  * 布局与视口模型（纯逻辑，不碰 DOM、不发请求）。
  *
- * 为什么是客户端模型而不是 DXF 布局：draft-rs 的读写只覆盖模型空间图元
- * （LINE/CIRCLE/ARC/LWPOLYLINE/…），DXF 的 LAYOUT / VIEWPORT 表既读不出也
- * 写不出。把布局**画在 DXF 里**就是伪造——所以这里如实做成"当前会话的
- * 布局视图"：
+ * P317 起布局与视口是**真实 DXF 对象**：draft-rs 的读写覆盖 LAYOUT /
+ * VIEWPORT，本模块的内存模型在保存/打开时与 DXF 互转（视口 ↔ 图纸空间
+ * VIEWPORT 图元；页面 ↔ LAYOUT 表项，见 `viewport.js` 的
+ * `drawingPayload` / `applyLoadedDrawing`）。
  *
- *  - 布局页（图纸）与视口是真实可编辑、可切换的，视口按比例显示模型几何；
- *  - 布局不参与 DXF 写出（`save`/`export` 只写模型空间），界面与 AI 工具都
- *    把这个限制写清楚（`layoutDxfWriteReason()`），不静默丢弃。
+ * 内存模型仍然保留"页面左下角 + 宽高 + 比例"这套友好表示：它是渲染与
+ * 拖拽/缩放交互最直接的形状，DXF 的"中心点 + viewHeight"在对接层换算一次
+ * 即可（`viewportPayload` / `viewportFromDxf`）。
  *
  * 坐标系：布局页用**图纸单位**（A3 横向 420×297），原点在页面左下角，
  * 与模型空间的 y 轴方向一致（向上为正），这样渲染与夹点逻辑可以共用一套
@@ -96,7 +96,9 @@ export function createViewport(layout, rect = null) {
   const height = clampNumber(source.height, 5, page.height)
   const x = clampNumber(source.x, 0, Math.max(page.width - width, 0))
   const y = clampNumber(source.y, 0, Math.max(page.height - height, 0))
-  const nextId = layout.viewports.reduce((max, viewport) => Math.max(max, viewport.id), 0) + 1
+  // DXF 的视口编号 1 是"图纸空间整体视口"（纸框），不是用户视口；用户视口
+  // 从 2 开始，保存/读回时编号与 DXF 一致，不需要在对接层再映射。
+  const nextId = layout.viewports.reduce((max, viewport) => Math.max(max, viewport.id), 1) + 1
   return {
     id: nextId,
     x,
@@ -237,13 +239,12 @@ function clampNumber(value, min, max) {
 }
 
 /**
- * 布局/视口不写 DXF 的原因：所有"导出/保存"路径共用这一句，避免两处漂移。
+ * 布局/视口在 DXF 里的落点（给 AI 工具/手册共用的一句说明）。
+ *
+ * 与 P314 的"不能写"相反：现在布局与视口**会**写进 DXF 的 LAYOUT/VIEWPORT，
+ * 但纸张尺寸来自文件、未知时为 0；模型几何仍然只画在视口里（图纸空间不放
+ * 模型几何），这是 AutoCAD 的同一口径。
  */
-export function layoutDxfWriteReason() {
-  return '布局与视口只存在于当前会话：draft-rs 没有 DXF LAYOUT / VIEWPORT 读写能力，保存只写模型空间（不伪造布局）'
-}
-
-/** 组不写 DXF 的原因（编组是选择集，不是 DXF 实体）。 */
-export function groupDxfWriteReason() {
-  return '编组只存在于当前会话：draft-rs 没有 DXF GROUP 字典读写能力，保存只写图元'
+export function layoutPersistenceNote() {
+  return '布局与视口写入 DXF 的 LAYOUT / VIEWPORT（纸张尺寸取自文件，未知为 0）；模型几何只画在视口里，不复制到图纸空间'
 }

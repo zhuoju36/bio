@@ -3179,6 +3179,12 @@ async function handleRequest(
           bbox: document.bbox,
           skipped: document.skipped,
           entities: document.entities(),
+          // P317：块 / 布局 / 外部参照 / 编组随图纸一起返回，客户端据此复原
+          // 真实 DXF 结构（而不是把它们当成会话状态）。
+          blocks: document.blocks,
+          layouts: document.layouts,
+          xrefs: document.xrefs,
+          groups: document.groups,
         })
       } catch (error) {
         json(response, 422, {
@@ -3197,7 +3203,15 @@ async function handleRequest(
         return
       }
       const body = await readBody(request)
-      let payload: { name?: unknown; layers?: unknown; entities?: unknown } = {}
+      let payload: {
+        name?: unknown
+        layers?: unknown
+        entities?: unknown
+        blocks?: unknown
+        layouts?: unknown
+        xrefs?: unknown
+        groups?: unknown
+      } = {}
       try {
         payload = body ? (JSON.parse(body) as typeof payload) : {}
       } catch {
@@ -3219,6 +3233,10 @@ async function handleRequest(
         bytes = await host.ctx.cad.save({
           layers: Array.isArray(payload.layers) ? (payload.layers as string[]) : [],
           entities: payload.entities as never,
+          ...(Array.isArray(payload.blocks) ? { blocks: payload.blocks as never } : {}),
+          ...(Array.isArray(payload.layouts) ? { layouts: payload.layouts as never } : {}),
+          ...(Array.isArray(payload.xrefs) ? { xrefs: payload.xrefs as never } : {}),
+          ...(Array.isArray(payload.groups) ? { groups: payload.groups as never } : {}),
         })
       } catch (error) {
         // 未支持的图元类型必须把错误透出去，不能假装保存成功
@@ -3301,6 +3319,7 @@ async function handleRequest(
           layers: document.layers,
           skipped: document.skipped,
           entities: document.entities(),
+          blocks: document.blocks,
         })
       } catch (error) {
         json(response, 422, {
@@ -3339,6 +3358,10 @@ async function handleRequest(
         bbox: document.bbox,
         skipped: document.skipped,
         entities: document.entities(),
+        blocks: document.blocks,
+        layouts: document.layouts,
+        xrefs: document.xrefs,
+        groups: document.groups,
       })
       return
     }
@@ -3350,7 +3373,14 @@ async function handleRequest(
       }
       const body = await readBody(request)
       const payload = body
-        ? (JSON.parse(body) as { layers?: string[]; entities?: unknown[] })
+        ? (JSON.parse(body) as {
+            layers?: string[]
+            entities?: unknown[]
+            blocks?: unknown[]
+            layouts?: unknown[]
+            xrefs?: unknown[]
+            groups?: unknown[]
+          })
         : {}
       if (!Array.isArray(payload.entities) || payload.entities.length === 0) {
         json(response, 400, { error: '没有可写出的图元' })
@@ -3361,6 +3391,10 @@ async function handleRequest(
         const bytes = await host.ctx.cad.save({
           layers: payload.layers ?? [],
           entities: payload.entities as never,
+          ...(Array.isArray(payload.blocks) ? { blocks: payload.blocks as never } : {}),
+          ...(Array.isArray(payload.layouts) ? { layouts: payload.layouts as never } : {}),
+          ...(Array.isArray(payload.xrefs) ? { xrefs: payload.xrefs as never } : {}),
+          ...(Array.isArray(payload.groups) ? { groups: payload.groups as never } : {}),
         })
         json(response, 200, {
           bytes: bytes.length,

@@ -63,6 +63,10 @@ const FAKE_DOCUMENT: DraftDocument = {
   layers: ['梁', '轴网'],
   bbox: null,
   skipped: 2,
+  blocks: [],
+  layouts: [],
+  xrefs: [],
+  groups: [],
   entities: (): readonly DraftEntity[] => [
     { kind: 'line', rawType: 'LINE', layer: '梁', points: [0, 0, 1, 0] },
     { kind: 'text', rawType: 'TEXT', layer: '轴网', points: [0, 0], text: 'B1' },
@@ -336,7 +340,7 @@ test('query 拒绝未知种类，问题清单可读', async () => {
   const drawingId = await sampleDrawing(registry)
   const failure = await callFail(registry, 'cad.query', { drawingId, kinds: ['spline'] })
   assert.deepEqual(failure.issues, [
-    'kinds[0]: 只接受 "line" | "circle" | "arc" | "polyline" | "point" | "text" | "polyline3d" | "face3d" | "hatch" | "other"，实际是 "spline"',
+    'kinds[0]: 只接受 "line" | "circle" | "arc" | "polyline" | "point" | "text" | "polyline3d" | "face3d" | "hatch" | "insert" | "dimension" | "viewport" | "other"，实际是 "spline"',
   ])
 })
 

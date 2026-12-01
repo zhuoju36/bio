@@ -219,7 +219,7 @@ test('图层：读、建、改当前层、改选中层、可见性', async () =>
   assert.match(hidden.content[0].text, /隐藏/)
 })
 
-test('标注：AI 创建的线性标注是真实线段 + 测量文字', async () => {
+test('标注：AI 创建的线性标注是真实 DIMENSION（dimType/定义点/文字）', async () => {
   const { bridge, viewport } = bridgeOver()
   const before = viewport.editor.entities.length
   const outcome = await ok(bridge, 'cad.annotate', {
@@ -228,15 +228,14 @@ test('标注：AI 创建的线性标注是真实线段 + 测量文字', async ()
     p2: [100, 0],
     linePoint: [50, 40],
   })
-  assert.match(outcome.content[0].text, /新增 8 个/)
-  assert.ok(viewport.editor.entities.length > before + 3)
-  assert.ok(
-    viewport.editor.entities.some((entity) => entity.kind === 'text' && entity.text === '100'),
-  )
-  assert.ok(
-    viewport.editor.entities.some((entity) => entity.layer === '标注'),
-    '标注落到「标注」层',
-  )
+  assert.match(outcome.content[0].text, /新增 1 个/)
+  assert.equal(viewport.editor.entities.length, before + 1)
+  const dimension = viewport.editor.entities.find((entity) => entity.kind === 'dimension')
+  assert.ok(dimension, '线性标注应落成真实 dimension 图元')
+  assert.equal(dimension.dimType, 'linear')
+  assert.deepEqual(dimension.points3d, [0, 0, 0, 100, 0, 0, 50, 40, 0])
+  assert.equal(dimension.text, '100')
+  assert.equal(dimension.layer, '标注', '标注落到「标注」层')
 })
 
 test('标注：半径/直径/角度/文字都可用；参数缺失给可操作错误', async () => {

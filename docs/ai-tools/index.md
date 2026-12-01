@@ -21,10 +21,10 @@
 | [三维 CAD 几何：文档对象、曲线、曲面、多重曲面、块与 3dm/DXF 交换](cad-geometry.md) | 先 `cad.get_state` 读当前文档，再按“点/曲线 → 曲面 → 多重曲面/块”推进；创建/编辑都记**一条 undo**，失败零写入；native-only 能力未握手时原文拒绝，不伪造。 | 73 |
 | [三维网格：编辑、布尔/切割/修剪/合并、边线与只读分析](cad-mesh.md) | 网格操作的目标是**文档网格 id**（`ms-*`，见 `cad.list_objects`），不是 B-rep 的 `bodyId`；每个写工具只改一次文档 = 一条 undo，失败零写入，内核原因原文返回。 | 25 |
 | [SDF 客户端树：建基元、组合、变换、分辨率、预览与转网格](cad-sdf.md) | SDF 树只在**当前页面会话**里：不进几何文档 schema、没有 undo、刷新即丢；只有 `cad.sdf_to_mesh` 会把结果写成文档网格（一条 undo）。转出的是 Dual Contouring 近似网格，不是 B-rep 实体。 | 15 |
-| [二维图纸（cad.*，cad-only）](cad-2d.md) | 二维图纸用 `cad.*` 工具改"用户眼前这张图"：先 `cad.get_state`，再建/改/标注；每次写调用都是**一步撤销**，保存是真实 DXF 文件路径。 | 57 |
+| [二维图纸（cad.*，cad-only）](cad-2d.md) | 二维图纸用 `cad.*` 工具改"用户眼前这张图"：先 `cad.get_state`，再建/改/标注；每次写调用都是**一步撤销**，保存是真实 DXF 文件路径。 | 62 |
 | [钢结构设计：首选项、设计组、构件覆盖项与查结果](steel-design.md) | 钢结构设计插件（`bio-plugin-steel-design`）是独立包：设计参数存插件自有 sidecar，不写基础结构文档。AI 能读状态、改首选项/设计组/覆盖项、查已运行结果；**运行验算只能由用户点 Ribbon「钢结构 → 运行验算」触发**，没有对应的 AI 工具。 | 12 |
 
-## 工具 → 主题（245 个）
+## 工具 → 主题（250 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -244,19 +244,24 @@
 | `cad.annotate` | reversible | 创建标注：text(文字)、linear(线性)、aligned(对齐)、radius(半径)、diameter(直径)、angular(角度)、leader(引线) | [cad-2d](cad-2d.md) |
 | `cad.update_text` | reversible | 修改一个文字图元的内容（一次撤销可还原） | [cad-2d](cad-2d.md) |
 | `cad.clipboard` | reversible | 剪贴板：copy 复制选中、cut 剪切选中、paste 偏移粘贴 | [cad-2d](cad-2d.md) |
-| `cad.group` | reversible | 编组（当前会话的选择集）：create 从选中创建、select 选中整组、ungroup 解除 | [cad-2d](cad-2d.md) |
+| `cad.group` | reversible | 编组（DXF ACAD_GROUP）：create 从选中创建、select 选中整组、ungroup 解除 | [cad-2d](cad-2d.md) |
 | `cad.layouts` | read | 读布局与视口：当前空间、布局页、每个视口的矩形/比例/选中项 | [cad-2d](cad-2d.md) |
 | `cad.create_layout` | reversible | 新建布局页（自动带一个铺满纸面的视口）并切换过去 | [cad-2d](cad-2d.md) |
 | `cad.rename_layout` | reversible | 重命名布局；id 省略时改当前布局 | [cad-2d](cad-2d.md) |
-| `cad.delete_layout` | reversible | 删除布局（不可恢复；布局只在当前会话） | [cad-2d](cad-2d.md) |
+| `cad.delete_layout` | reversible | 删除布局（不可恢复；布局随保存写入 DXF LAYOUT） | [cad-2d](cad-2d.md) |
 | `cad.create_viewport` | reversible | 在当前布局新建视口（默认铺满纸面、按模型范围自动定比例） | [cad-2d](cad-2d.md) |
 | `cad.update_viewport` | reversible | 改视口矩形/比例（图纸单位）：x/y/width/height/scale（如 "1:100" 或 0.01） | [cad-2d](cad-2d.md) |
 | `cad.delete_viewport` | reversible | 删除视口；id 省略时删选中视口 | [cad-2d](cad-2d.md) |
 | `cad.set_space` | reversible | 切换模型空间 / 布局空间 | [cad-2d](cad-2d.md) |
-| `cad.xref_attach` | reversible | 附着外部参照：从图纸目录读一张真实 DXF，只读显示并参与捕捉 | [cad-2d](cad-2d.md) |
+| `cad.blocks` | read | 读块定义（DXF BLOCKS）：名称、图元数、说明 | [cad-2d](cad-2d.md) |
+| `cad.block_create` | reversible | 把选中图元定义成块（DXF BLOCK），并用一个真实 INSERT 替换选中集 | [cad-2d](cad-2d.md) |
+| `cad.block_insert` | reversible | 在 (x, y) 插入一个块定义（真实 DXF INSERT，带块名/比例/旋转） | [cad-2d](cad-2d.md) |
+| `cad.block_explode` | reversible | 炸开选中的块插入：按插入变换展开块定义里的图元，INSERT 被替换成普通图元 | [cad-2d](cad-2d.md) |
+| `cad.export_layout` | reversible | 导出布局：把当前图纸（含 LAYOUT / VIEWPORT）写成 DXF 并触发下载 | [cad-2d](cad-2d.md) |
+| `cad.xref_attach` | reversible | 附着外部参照：从图纸目录读一张真实 DXF，只读显示并参与捕捉；参照表（路径/插入点/比例/旋转）随保存写入 DXF | [cad-2d](cad-2d.md) |
 | `cad.xref_list` | read | 列出已附着的外部参照（路径/图元数/是否缺失/是否卸载） | [cad-2d](cad-2d.md) |
 | `cad.xref_reload` | read | 重载外部参照（重新读磁盘文件）；name 省略时重载全部 | [cad-2d](cad-2d.md) |
-| `cad.xref_unload` | reversible | 卸载外部参照（只隐藏，不删文件/记录）；name 省略时卸载全部 | [cad-2d](cad-2d.md) |
+| `cad.xref_unload` | reversible | 卸载外部参照（会话级：只隐藏，不删记录；DXF 不携带 xref 卸载位，重开后自动加载）；name 省略时卸载全部 | [cad-2d](cad-2d.md) |
 | `cad.xref_detach` | reversible | 移除外部参照记录（不删磁盘文件） | [cad-2d](cad-2d.md) |
 | `cad.xref_bind` | reversible | 绑定外部参照：把参照图元变成普通图元（可编辑、可保存），参照记录移除；一次撤销可还原 | [cad-2d](cad-2d.md) |
 | `cad.file_open` | irreversible | 从图纸目录打开一张 DXF，替换当前图纸（未保存改动会丢失，没有撤销） | [cad-2d](cad-2d.md) |

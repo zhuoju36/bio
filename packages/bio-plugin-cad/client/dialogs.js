@@ -457,7 +457,7 @@ export function openXrefManagerDialog(api, viewport) {
     id: 'bio-plugin-cad.xref-manager',
     title: '外部参照管理器',
     description: '外部参照是只读的真实文件引用；重载会重新读取磁盘文件，卸载只隐藏不改文件。',
-    hint: 'draft-rs 没有 XREF 表：参照不写入 DXF。需要把参照变成普通图元时用「绑定」。',
+    hint: '外部参照写入 DXF 的参照表（路径/插入点/比例/旋转）；被参照文件的几何不合并进本图，需要时用「绑定」。',
     role: 'cad-xref-manager',
     size: 'medium',
   })
@@ -564,7 +564,7 @@ export function openLayoutManagerDialog(api, viewport) {
     id: 'bio-plugin-cad.layout-manager',
     title: '布局管理器',
     description:
-      '布局与视口只存在于当前会话：draft-rs 没有 DXF LAYOUT/VIEWPORT 表，保存只写模型空间（不伪造布局）。',
+      '布局与视口写入 DXF 的 LAYOUT / VIEWPORT（纸张尺寸取自文件）；模型几何只画在视口里，不复制到图纸空间。',
     hint: '布局页内可以拖拽视口、拖右下角改大小；比例支持 1:100 或 0.01。',
     role: 'cad-layout-manager',
     size: 'medium',
@@ -735,7 +735,7 @@ export function openGroupManagerDialog(api, viewport) {
     id: 'bio-plugin-cad.group-manager',
     title: '编组管理器',
     description: '编组把若干图元当成一个选择集：选中组内任一图元即选中整组。',
-    hint: '编组只存在于当前会话（draft-rs 没有 DXF GROUP 字典），保存不写编组；几何本身照常保存。',
+    hint: '编组写入 DXF 的 ACAD_GROUP 字典（成员是图元下标）；几何本身照常保存。',
     role: 'cad-group-manager',
   })
   if (shell === null) return

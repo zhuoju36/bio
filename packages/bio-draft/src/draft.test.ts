@@ -195,3 +195,125 @@ test('契约：内存后端可产出新 kind 与 $INSUNITS（UI 联调 / 测试�
   assert.equal(document.entities()[0]!.loops?.length, 1)
   assert.deepEqual(document.bbox, { minX: 0, minY: 0, maxX: 2, maxY: 2 })
 })
+
+test('契约：块 / 布局 / 外部参照 / 编组 / DIMENSION 进入只读文档', async () => {
+  const backend = createMemoryBackend({
+    entities: [
+      {
+        kind: 'insert',
+        rawType: 'INSERT',
+        layer: '0',
+        points: [100, 200],
+        blockName: 'GIRDER',
+        scale: [2, 2, 1],
+        rotation: 0.5,
+        attributes: [{ tag: 'NO', value: 'B1' }],
+      },
+      {
+        kind: 'dimension',
+        rawType: 'DIMENSION',
+        layer: '标注',
+        points: [],
+        dimType: 'linear',
+        points3d: [0, 0, 0, 1000, 0, 0, 500, -200, 0],
+        text: '1000',
+        measurement: 1000,
+        style: 'Standard',
+      },
+    ],
+    blocks: [
+      {
+        name: 'GIRDER',
+        basePoint: [0, 0, 0],
+        anonymous: true,
+        entities: [{ kind: 'line', rawType: 'LINE', layer: '0', points: [0, 0, 1, 0] }],
+      },
+    ],
+    layouts: [{ name: 'Sheet2', tabOrder: 2, paperWidth: 420, paperHeight: 297 }],
+    xrefs: [{ name: 'XREF_PLAN', path: 'plan.dxf', insertPoint: [0, 0, 0] }],
+    groups: [{ name: 'GRP1', description: '测试', entities: [0, 1] }],
+  })
+  const document = await createDraftService(backend).open(new Uint8Array([1]))
+
+  assert.equal(document.blocks.length, 1)
+  assert.equal(document.blocks[0]!.name, 'GIRDER')
+  assert.equal(document.blocks[0]!.anonymous, true)
+  assert.equal(document.blocks[0]!.entities.length, 1)
+
+  assert.equal(document.layouts.length, 1)
+  assert.equal(document.layouts[0]!.name, 'Sheet2')
+  assert.equal(document.layouts[0]!.paperWidth, 420)
+
+  assert.equal(document.xrefs.length, 1)
+  assert.equal(document.xrefs[0]!.path, 'plan.dxf')
+
+  assert.equal(document.groups.length, 1)
+  assert.deepEqual(document.groups[0]!.entities, [0, 1])
+
+  const insert = document.entities()[0]!
+  assert.equal(insert.kind, 'insert')
+  assert.equal(insert.blockName, 'GIRDER')
+  assert.deepEqual(insert.scale, [2, 2, 1])
+  assert.equal(insert.attributes?.[0]?.value, 'B1')
+
+  const dimension = document.entities()[1]!
+  assert.equal(dimension.kind, 'dimension')
+  assert.equal(dimension.dimType, 'linear')
+  assert.equal(dimension.measurement, 1000)
+  assert.equal(dimension.points3d?.length, 9)
+
+  // 写出载荷原样带上顶层结构（后端据此写 DXF）
+  const written: string[] = []
+  const capture = {
+    name: 'capture',
+    version: '0',
+    read: () => '{}',
+    write: (json: string) => {
+      written.push(json)
+      return new Uint8Array([1])
+    },
+  }
+  await createDraftService(capture).save({
+    layers: ['0'],
+    entities: document.entities(),
+    blocks: document.blocks,
+    layouts: document.layouts,
+    xrefs: document.xrefs,
+    groups: document.groups,
+  })
+  const payload = JSON.parse(written[0]!) as Record<string, unknown>
+  assert.equal((payload.blocks as unknown[]).length, 1)
+  assert.equal((payload.layouts as unknown[]).length, 1)
+  assert.equal((payload.xrefs as unknown[]).length, 1)
+  assert.equal((payload.groups as unknown[]).length, 1)
+})
+
+test('契约：块/布局/编组的畸形字段降级而不是抛异常', async () => {
+  const backend = createMemoryBackend({ entities: [{ kind: 'line', rawType: 'LINE', layer: '0', points: [0, 0, 1, 1] }] })
+  const document = await createDraftService(backend).open(new Uint8Array([1]))
+  // 后端没给顶层数组时一律是空数组（旧后端兼容）
+  assert.deepEqual(document.blocks, [])
+  assert.deepEqual(document.layouts, [])
+  assert.deepEqual(document.xrefs, [])
+  assert.deepEqual(document.groups, [])
+
+  // 手改的 JSON：坏项单丢、越界编组成员被过滤
+  const { createDocumentFromJson } = await import('./document.ts')
+  const handMade = createDocumentFromJson(
+    JSON.stringify({
+      entities: [{ kind: 'line', layer: '0', points: [0, 0, 1, 1] }],
+      blocks: [{ name: '', entities: [] }, { name: 'OK', entities: 'nope' }],
+      layouts: [{ name: 'L', paperWidth: 'x' }, null],
+      xrefs: [{ name: 'X', path: 42 }],
+      groups: [{ name: 'G', entities: [0, 99, 'bad'] }],
+    }),
+  )
+  assert.equal(handMade.blocks.length, 1, '空名块被丢')
+  assert.equal(handMade.blocks[0]!.name, 'OK')
+  assert.equal(handMade.blocks[0]!.entities.length, 0, '非数组 entities 降级为空')
+  assert.equal(handMade.layouts.length, 1)
+  assert.equal(handMade.layouts[0]!.paperWidth, 0, '非法纸张宽度降级为 0')
+  assert.equal(handMade.xrefs.length, 1)
+  assert.equal(handMade.xrefs[0]!.path, '', '非法 path 降级为空串')
+  assert.deepEqual(handMade.groups[0]!.entities, [0], '越界/非整数成员被过滤')
+})
