@@ -138,7 +138,7 @@ test('reportLines：摘要 / 弦高 / 按层 / 跳过 / 说明都成为可读行
   assert.match(lines.summary, /框架 26/)
   assert.match(lines.summary, /吸附 2 对/)
   assert.match(lines.chord, /弦高误差/)
-  assert.match(lines.chord, /mm/)
+  assert.match(lines.chord, /m/)
   assert.ok(lines.layers.some((line) => line.includes('BEAM') && line.includes('框架 4')))
   assert.ok(lines.skipped[0].includes('layer-not-mapped'))
   assert.deepEqual(lines.notes, ['P6.1 不含真实 Z'])

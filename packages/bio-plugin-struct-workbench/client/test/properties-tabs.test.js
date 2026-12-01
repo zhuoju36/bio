@@ -229,13 +229,13 @@ test('渲染（旧 DOM 路径）：默认几何，点击物理 / 荷载切换；
   assert.equal(tabOf(root, 'geometry').getAttribute('aria-selected'), 'true')
   assert.equal(tabOf(root, 'physical').getAttribute('aria-selected'), 'false')
   assert.match(root.textContent, /KL-1 300×600 #10/)
-  assert.doesNotMatch(root.textContent, /3e7 kN\/m²/)
+  assert.doesNotMatch(root.textContent, /3e7 kPa/)
 
   tabButton(root, 'physical').dispatch('click')
   assert.equal(view.ui.activeTab, 'physical')
   root = renderDom(renderProperties(view), createStubDocument())
   assert.equal(tabOf(root, 'physical').getAttribute('aria-selected'), 'true')
-  assert.match(root.textContent, /3e7 kN\/m²/)
+  assert.match(root.textContent, /3e7 kPa/)
   assert.doesNotMatch(root.textContent, /KL-1 300×600 #10/, '物理标签不重复几何行')
 
   tabButton(root, 'loads').dispatch('click')
@@ -256,7 +256,7 @@ test('渲染（旧 DOM 路径）：切换选中保留当前标签；方向键循
   const materialView = { document, selection: { kind: 'material', id: 20 }, ui }
   root = renderDom(renderProperties(materialView), createStubDocument())
   assert.equal(tabOf(root, 'physical').getAttribute('aria-selected'), 'true')
-  assert.match(root.textContent, /3e7 kN\/m²/)
+  assert.match(root.textContent, /3e7 kPa/)
 
   tabButton(root, 'physical').dispatch('keydown', { key: 'ArrowRight' })
   assert.equal(ui.activeTab, 'loads')
@@ -390,7 +390,7 @@ test('多选：几何 / 物理表格严格按交集，表格里出现「多种�
   ui.setActiveTab('physical')
   root = renderDom(renderProperties(view), createStubDocument())
   assert.match(root.textContent, /C30 #20/)
-  assert.match(root.textContent, /3e7 kN\/m²/)
+  assert.match(root.textContent, /3e7 kPa/)
 })
 
 test('单选：表格逐行给属性，不受多选交集规则影响', () => {

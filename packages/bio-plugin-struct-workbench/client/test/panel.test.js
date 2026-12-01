@@ -170,7 +170,7 @@ test('面板：点击模型树构件 → 属性面板显示该构件的紧凑字
   assert.match(text, /物理/)
   assert.match(text, /荷载/)
   assert.match(text, /宽 300 mm × 高 600 mm/)
-  assert.doesNotMatch(text, /3e7 kN\/m²/, '几何标签不混入材料 E')
+  assert.doesNotMatch(text, /3e7 kPa/, '几何标签不混入材料 E')
 
   const physical = collectElements(
     properties.container,
@@ -179,7 +179,7 @@ test('面板：点击模型树构件 → 属性面板显示该构件的紧凑字
   assert.ok(physical, '「物理」必须是可点的标签')
   physical.dispatch('click')
   text = properties.container.textContent
-  assert.match(text, /3e7 kN\/m²/)
+  assert.match(text, /3e7 kPa/)
   assert.match(text, /端部释放/)
 })
 
@@ -237,11 +237,11 @@ test('事件：struct/result-changed 后结果面板显示选中结点的新数�
   const state = createWorkbenchStore()
   const source = createFakeSource({ document: sampleDocument(), run: sampleRun() })
   state.connect(source)
-  // P158：结果面板只显示唯一选中目标；这里选结点 1（uZ = -0.075 mm）。
+  // P158：结果面板只显示唯一选中目标；这里选结点 1（uZ = -7.5e-5 m）。
   state.select({ kind: 'node', id: 1 })
   state.setResultCase('恒载')
   const { container } = mountPanel(createResultsPanel(state))
-  assert.match(container.textContent, /0\.075 mm/)
+  assert.match(container.textContent, /7\.5e-5 m/)
   assert.match(container.textContent, /90 kN/)
 
   const nextRun = sampleRun()
@@ -249,8 +249,8 @@ test('事件：struct/result-changed 后结果面板显示选中结点的新数�
   source.setResult(nextRun, false)
   source.emit(STRUCT_EVENTS.resultChanged, { run: nextRun })
 
-  assert.match(container.textContent, /0\.21 mm/)
-  assert.doesNotMatch(container.textContent, /0\.075 mm/)
+  assert.match(container.textContent, /2\.1e-4 m/)
+  assert.doesNotMatch(container.textContent, /7\.5e-5 m/)
 })
 
 test('事件：文档变更导致结果过期后，结果面板只显示过期提示且没有旧数字', () => {
@@ -266,7 +266,7 @@ test('事件：文档变更导致结果过期后，结果面板只显示过期�
   state.select({ kind: 'node', id: 1 })
   state.setResultCase('恒载')
   const { container } = mountPanel(createResultsPanel(state))
-  assert.match(container.textContent, /0\.075 mm/)
+  assert.match(container.textContent, /7\.5e-5 m/)
 
   source.setResult(run, true)
   source.emit(STRUCT_EVENTS.documentChanged, { invalidated: ['member:1'] })
@@ -305,7 +305,7 @@ test('事件：没有事件桥时宿主可直接 applyEvent（同一套处理）
   state.select({ kind: 'node', id: 1 })
   state.setResultCase('恒载')
   const { container } = mountPanel(createResultsPanel(state))
-  assert.match(container.textContent, /0\.075 mm/)
+  assert.match(container.textContent, /7\.5e-5 m/)
 
   state.applyEvent(STRUCT_EVENTS.documentChanged, { invalidated: ['result'] })
   assert.match(container.textContent, /结果已过期/)

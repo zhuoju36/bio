@@ -189,7 +189,16 @@ export function handleSteelApi(
                   `format 只支持 csv / markdown / html（md 也接受），实际 ${JSON.stringify(raw)}`,
                 )
               })()
-      const report = service.report(format)
+      // 报告显示单位（力 + 长度）：只影响导出文本的换算，不改结果数据。
+      const force = search.get('force') ?? 'kN'
+      const length = search.get('length') ?? 'm'
+      if (force !== 'kN' && force !== 'N') {
+        return failure(400, 'steel-report-units-invalid', 'force 只支持 kN / N', 'force')
+      }
+      if (length !== 'm' && length !== 'mm') {
+        return failure(400, 'steel-report-units-invalid', 'length 只支持 m / mm', 'length')
+      }
+      const report = service.report(format, { force, length })
       return ok(report)
     }
     return failure(

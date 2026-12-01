@@ -20,7 +20,8 @@ import type { ProjectDocument } from '@building-in-one/bio-struct-analysis'
 
 import { memberSummaries, runSteelDesign, SteelDesignError } from './design.ts'
 import type { RunDesignOptions, SteelAnalysisPort } from './design.ts'
-import { buildReport } from './report.ts'
+import { DEFAULT_REPORT_UNITS, buildReport } from './report.ts'
+import type { ReportUnits } from './report.ts'
 import type { ReportFormat } from './report.ts'
 import { readSidecar, writeSidecar } from './sidecar.ts'
 import {
@@ -306,15 +307,23 @@ export class SteelDesignService {
     return result
   }
 
-  /** 导出报告（csv / markdown / html）。 */
-  report(format: ReportFormat): { readonly format: ReportFormat; readonly filename: string; readonly content: string; readonly mime: string } {
+  /**
+   * 导出报告（csv / markdown / html）。
+   *
+   * `units` 是**报告显示单位**（力 + 长度；应力/弯矩自动派生）；省略 = kN-m，
+   * 与引入单位系统前的导出逐字一致。只影响导出文本，结果数据仍是 SI。
+   */
+  report(
+    format: ReportFormat,
+    units: ReportUnits = DEFAULT_REPORT_UNITS,
+  ): { readonly format: ReportFormat; readonly filename: string; readonly content: string; readonly mime: string } {
     const result = this.result()
     if (result === null) {
       throw new SteelDesignError(
         '没有可导出的验算结果（未运行或已过期）；请先点「运行验算」，模型/结果变化后需重新运行。',
       )
     }
-    return buildReport(result, format)
+    return buildReport(result, format, units)
   }
 
   /** 设计组列表（只读）。 */

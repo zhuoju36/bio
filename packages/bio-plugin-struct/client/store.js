@@ -38,6 +38,7 @@ import {
 import { createDefaultDisplayPersistence } from './persist.js'
 import { isColorMode } from './model-color.js'
 import { isPointerProfile } from './pointer-profile.js'
+import { isSolidDisplayMode } from './solid-display.js'
 import { isSurfaceDisplayMode } from './surface-display.js'
 import { normalizeMemberIds, pruneHiddenMembers, sameMemberIds } from './visibility.js'
 import { t } from './i18n.js'
@@ -360,6 +361,14 @@ export const store = {
    * 与 P157 之前的面外观一致。
    */
   surfaceDisplayMode: storedDisplay.surfaceDisplayMode,
+  /**
+   * 体块的独立显示开关（P315）：`show`（默认）/ `hidden`。
+   *
+   * 体块（`kind: 'solid'`）是三维实体，显示与否与框架线 / 面填充是三个问题。
+   * 隐藏时**体块本身与它的结果（应力 / 云图）一起不画**；结点仍由
+   * `showNodes` 独立控制。
+   */
+  solidDisplayMode: storedDisplay.solidDisplayMode ?? 'show',
   /**
    * 荷载显示（P304）：**点 / 框架 / 面三个独立开关**。
    *
@@ -1248,6 +1257,20 @@ export const store = {
   },
 
   /**
+   * 切体块显示（`show` / `hidden`）。非法值忽略，同值不 emit。
+   *
+   * 与 `setDisplayMode` / `setSurfaceDisplayMode` 同一纪律：只改显示，不重建
+   * 求解结果、不重新求解；视口按 `solidModeChanged` 只重建模型与结果层。
+   */
+  setSolidDisplayMode(mode) {
+    if (!isSolidDisplayMode(mode)) return
+    if (this.solidDisplayMode === mode) return
+    this.solidDisplayMode = mode
+    this.persistDisplay()
+    this.emit()
+  },
+
+  /**
    * 写一组荷载分类开关（P304）。
    *
    * 三个分类是**独立**的：只改传入的键，其余保持原值；同一个值重复写不
@@ -1405,6 +1428,7 @@ export const store = {
       displayMode: this.displayMode,
       showNodes: this.showNodes,
       surfaceDisplayMode: this.surfaceDisplayMode,
+      solidDisplayMode: this.solidDisplayMode,
       showPointLoads: this.showPointLoads,
       showFrameLoads: this.showFrameLoads,
       showSurfaceLoads: this.showSurfaceLoads,

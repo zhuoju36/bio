@@ -15,6 +15,7 @@
  */
 
 import { t } from './i18n.js'
+import { forceUnit, lengthUnit, momentUnit, stressUnit } from './units.js'
 
 /** 稳定 id：验收脚本与用户偏好都按它定位，不能随文案变。 */
 export const UNITS_STATUS_ITEM_ID = 'struct-workbench.units'
@@ -32,8 +33,17 @@ export function createUnitsStatusItem() {
     id: UNITS_STATUS_ITEM_ID,
     // 状态栏按钮的 `data-command`：验收脚本/选择器按稳定命令名找它，与 id 同值。
     commandId: UNITS_STATUS_ITEM_ID,
-    text: () => t('workbench.units.status'),
-    title: () => t('workbench.units.status-title'),
+    // 文案在 render 时现取：设置里切单位系统后，状态栏下一次刷新就是新口径
+    // （不再是"单位：m · kN"这种写死的旧值）。
+    text: () =>
+      t('workbench.units.status', { length: lengthUnit(), force: forceUnit() }),
+    title: () =>
+      t('workbench.units.status-title', {
+        length: lengthUnit(),
+        force: forceUnit(),
+        moment: momentUnit(),
+        stress: stressUnit(),
+      }),
     tone: () => 'muted',
     // 排在求解状态（0）之后；模型锁是 leading 区，两者不在同一容器里比较。
     order: 20,
