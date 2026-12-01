@@ -1,4 +1,4 @@
-演示服务 PID=431710（端口 5397，数据 /tmp/p257-arch-data）
+演示服务 PID=789020（端口 5397，数据 /tmp/p257-arch-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5397
 PASS 演示服务就绪
 PASS 能力 cad3d = true

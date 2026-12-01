@@ -1,4 +1,4 @@
-演示服务 PID=682675（端口 5423，数据 /tmp/p290-struct-data）
+演示服务 PID=789210（端口 5423，数据 /tmp/p290-struct-data）
 SERVER BiO 最小 UI 已启动: http://127.0.0.1:5423
 演示服务已启动：http://127.0.0.1:5423/
 PASS 演示服务启动
@@ -13,7 +13,7 @@ PASS beta=30° 的派生 bDir = [0, cos, sin]（已绕杆轴转）：[0,0.866025
 PASS /api/state 同时下发 hDir = [0, -sin, cos]：[0,-0.49999999999999994,0.8660254037844387]
 PASS /api/state 透出 i/j 全局偏移：[0.3,0,0] / [0,0.2,0]
 PASS 浏览器：画布与功能区加载完成
-PASS 画布尺寸有效：{"x":283,"y":122,"width":1002,"height":615}
+PASS 画布尺寸有效：{"x":283,"y":132,"width":1002,"height":605}
 PASS 默认仍是点线模式：wire
 PASS 点线模式不建实体 Mesh（性能契约保留）：0
 PASS 实体 Mesh 数 = 11（7 常截面 + 4 变截面段）：11
@@ -50,7 +50,7 @@ PASS 包围盒可读
 PASS 包围盒覆盖偏移后的 i 端面（x ≥ 12.3）：{"min":[-0.15000000596046448,-0.4312500059604645,-0.25],"max":[20.150000005960464,8.150000005960464,4.026130108909404]}
 PASS 包围盒覆盖全部构件：{"min":[-0.15000000596046448,-0.4312500059604645,-0.25],"max":[20.150000005960464,8.150000005960464,4.026130108909404]}
 PASS 包围盒覆盖降级构件的兜底实体（x ≥ 20.15）：{"min":[-0.15000000596046448,-0.4312500059604645,-0.25],"max":[20.150000005960464,8.150000005960464,4.026130108909404]}
-PASS 实体截图已生成（>50 KB）：/tmp/p290-01-solid-sections.png 253209
+PASS 实体截图已生成（>50 KB）：/tmp/p290-01-solid-sections.png 219660
 PASS 诊断给出构件中心的屏幕投影（拾取探针）
 PASS 点击拾取命中箱梁 #4
 PASS 选中集合恰好 1 个实体 Mesh：1
@@ -62,8 +62,8 @@ PASS H 型钢 / beta 放大截图已生成：/tmp/p290-03-h-beta.png
 PASS beta H 梁选中集合是 1 个实体：1
 PASS beta H 梁选中几何是截面轮廓（顶点数 > 24）：132
 PASS 切回点线后实体几何清零（保留线框模式）：0
-PASS 点线与实体画面不同（实体确实换了显示）：6fcd35738233513b vs 0c295fced1955b4d
-PASS /api/struct/state 快照仍是 8 根文档构件：{"document":{"formatVersion":6,"guid":"1OYGNQDT5DqgXvMDwC81AQ","name":"P290 实体截面验收","units":"SI","conventions":"bio/v1","specializations":[],"codes":[],"nextId"
+PASS 点线与实体画面不同（实体确实换了显示）：0b4a848754f16340 vs 7930501031427866
+PASS /api/struct/state 快照仍是 8 根文档构件：{"document":{"formatVersion":6,"guid":"1ZzkXJzxr7EwFg3P9Di7Hy","name":"P290 实体截面验收","units":"SI","conventions":"bio/v1","specializations":[],"codes":[],"nextId"
 PASS 工作台文档截面定义完整（6 条）
 PASS 0 pageerror
 PASS 0 console error
