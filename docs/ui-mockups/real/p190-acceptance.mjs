@@ -5,10 +5,11 @@
  *   node docs/ui-mockups/real/p190-acceptance.mjs
  *
  * 自起演示服务（端口 5258，隔离 /tmp/p190-acc-*，BIO_PROFILE=arch-scheme）：
- *  底稿：6 个点 + 4 条直线（ln-1/ln-2 共端点；ln-1/ln-3/ln-4 共 pt-1）+ 1 个圆。
- *  ① 连接：选 ln-1 + ln-2 → 点「连接」→ 1 条 3 点开放 polyline、对象数 -1、
+ *  底稿：6 个点 + 4 条 v4 坐标直线（服务端把点 id 入参解析成坐标：ln-1/ln-2 共端点；
+ *    ln-1/ln-3/ln-4 共 pt-1 坐标）+ 1 个圆。
+ *  ① 连接：选 ln-1 + ln-2 → 点「连接」→ 1 条 3 顶点开放坐标 polyline、对象数 -1、
  *    一条 undo；undo 后 2 条直线恢复、polyline 消失、对象数还原；
- *  ② 连接错误：选 ln-1/ln-3/ln-4（共 pt-1 三条）→ 分叉错误列出端点与最近端点距离，零写入；
+ *  ② 连接错误：选 ln-1/ln-3/ln-4（共坐标 (0,0,0) 三条）→ 分叉错误列出端点与最近端点距离，零写入；
  *  ③ 投影：选 pt-5（23,0,0）+ 圆（圆心 20,0,0、r=2）→ 点「投影到曲线」→
  *    新点 (22,0,0)、距离 1 m、一条 undo；再次投影不新增点（<1e-6 去重）；
  *  ④ 不支持类型：点+直线禁用投影（原因「内核没有精确直线/折线曲线」）；
@@ -282,9 +283,20 @@ try {
   )
   expect(
     JSON.stringify(joinedPolyline?.points) ===
-      JSON.stringify([ids.points.p1, ids.points.p2, ids.points.p3]),
-    'polyline 点引用按链顺序 pt-1 → pt-2 → pt-3',
+      JSON.stringify([
+        [0, 0, 0],
+        [5, 0, 0],
+        [5, 5, 0],
+      ]),
+    'polyline 顶点按链顺序落成坐标 (0,0,0) → (5,0,0) → (5,5,0)',
     JSON.stringify(joinedPolyline?.points),
+  )
+  expect(
+    [ids.lines.ln1, ids.lines.ln2].every(
+      (id) => afterJoin.some((object) => object.id === id) === false,
+    ),
+    '连接删除选中的 2 条源直线',
+    JSON.stringify([ids.lines.ln1, ids.lines.ln2]),
   )
   expect(
     afterJoin.length === objectsBeforeJoin - 1,
@@ -301,11 +313,12 @@ try {
     '连接成功后选中新 polyline',
     String((await geoState()).selectedId),
   )
+  // v4 直线自带坐标，连接不再依赖点引用；夹具点对象是独立对象，连接不会删它们。
   expect(
     [ids.points.p1, ids.points.p2, ids.points.p3].every((id) =>
       afterJoin.some((object) => object.id === id),
     ),
-    '源点对象保留（连接只删线，不删点）',
+    '夹具点对象保留（连接只删线，不删点）',
   )
   await screenshot('p190-01-join.png')
 
